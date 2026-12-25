@@ -10,7 +10,7 @@ const MAX_VOXEL_TOTAL_BYTES := 524288
 const LAYERS := ["face", "skin", "hair", "top", "bottom", "shoes", "hat", "back"]
 const V2_LAYERS := ["face", "skin", "hair", "top", "bottom", "shoes", "hat"]
 const OLD_LAYERS := ["skin", "hair", "top", "bottom", "shoes"]
-const VERSION := 7
+const VERSION := 8
 const MARK := "4d5633"
 const CACHED := ["bangs", "sides", "rear", "locks", "top", "bottom", "shoes", "hat", "back"]
 const V2_EMPTY := {"bangs": 7, "sides": 5, "rear": 5, "top": 5, "bottom": 3, "shoes": 3}
@@ -18,6 +18,7 @@ const V3_EMPTY := {"bangs": 13, "sides": 10, "rear": 11, "top": 18, "bottom": 12
 const V4_EMPTY := {"bangs": 14, "sides": 11, "rear": 12, "top": 19, "bottom": 13, "shoes": 10}
 const V5_EMPTY := {"bangs": 14, "sides": 11, "rear": 12, "top": 21, "bottom": 13, "shoes": 11}
 const V6_EMPTY := {"bangs": 15, "sides": 12, "rear": 13, "top": 22, "bottom": 14, "shoes": 12}
+const V7_EMPTY := {"bangs": 15, "sides": 12, "rear": 13, "top": 30, "bottom": 20, "shoes": 16}
 
 var images: Dictionary = {}
 var bases: Dictionary = {}
@@ -624,6 +625,8 @@ static func _map_legacy_slot(slot: String, idx: int, ver: int) -> int:
 		return (P.OPTIONS[slot] as Array).size() - 1
 	if ver == 6 and V6_EMPTY.has(slot) and idx == int(V6_EMPTY[slot]):
 		return (P.OPTIONS[slot] as Array).size() - 1
+	if ver == 7 and V7_EMPTY.has(slot) and idx == int(V7_EMPTY[slot]):
+		return (P.OPTIONS[slot] as Array).size() - 1
 	return idx
 
 
@@ -680,7 +683,7 @@ func load_layer(raw: Image, record := true) -> String:
 	var ver: int = tag.r8
 	var old := ver == 1
 	var strokes := tag.b8 == 128
-	if ver not in [1, 2, 3, 4, 5, 6, VERSION]:
+	if ver not in [1, 2, 3, 4, 5, 6, 7, VERSION]:
 		return ""
 	var expected_layers: Array = OLD_LAYERS if ver == 1 else (V2_LAYERS if ver == 2 else LAYERS)
 	if tag.g8 != expected_layers.find(layer):

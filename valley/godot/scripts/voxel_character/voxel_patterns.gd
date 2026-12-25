@@ -91,19 +91,23 @@ const RATIOS := [1.00, 1.05, 1.10, 1.15, 1.20, 1.25]
 const OPTIONS := {
 	"bangs": [
 		"麦麦前发","公主切","羽毛碎发","空气刘海","斜分刘海","中分八字","桃心刘海",
-		"包脸齐刘海","星月碎盖","修脸长中分","绒羽盖颊","单边遮眼","双侧龙须","潮鲸柔卷发","银羽尖刘海","无前发"
+		"包脸齐刘海","星月碎盖","修脸长中分","绒羽盖颊","单边遮眼","双侧龙须","潮鲸柔卷发","银羽尖刘海",
+		"眉上齐刘海","括号逗号发","清爽大背头","绵羊卷刘海","编发额际线","凌乱翘碎发","无前发"
 	],
 	"sides": [
 		"麦麦侧发","长卷侧发","水母侧发","狼尾侧发","利落侧发",
-		"贴颊内扣","双缕长鬓","蓬松大卷","垂肩长直","编发绕耳","潮鲸浪卷侧","银羽锁骨侧","无侧发"
+		"贴颊内扣","双缕长鬓","蓬松大卷","垂肩长直","编发绕耳","潮鲸浪卷侧","银羽锁骨侧",
+		"露耳超短鬓","绵羊蓬蓬卷","外翘小鸭尾","垂耳细麻花","螺旋蛋卷侧","无侧发"
 	],
 	"rear": [
 		"麦麦短发","柔波大长卷","水母头","层次狼尾","利落短发",
-		"齐肩波波","顺滑及腰直","星海大波浪","银瀑层次卷","幽兰披肩卷","飘逸超长直","潮鲸海浪卷","银羽齐肩卷","无后发"
+		"齐肩波波","顺滑及腰直","星海大波浪","银瀑层次卷","幽兰披肩卷","飘逸超长直","潮鲸海浪卷","银羽齐肩卷",
+		"外翘小波波","蓬松绵羊卷","精灵超短发","刺猬翘短发","复古水波纹","无后发"
 	],
 	"locks": [
 		"无发束","活力双马尾","圆润双丸子","垂肩单麻花","后脑高马尾","螺旋钻头卷","灵动弯呆毛",
-		"小花苞呆毛","低垂双马尾","后脑蝴蝶结","半扎公主结","双肩长麻花","潮鲸大呆毛","呆毛短双尾"
+		"小花苞呆毛","低垂双马尾","后脑蝴蝶结","半扎公主结","双肩长麻花","潮鲸大呆毛","呆毛短双尾",
+		"高盘大丸子","低挽发髻结","歪扎侧马尾","低扎单马尾","双环麻花辫","双芽小呆毛","头顶小揪揪"
 	],
 	"hat": [
 		"无头饰","贝雷帽","鸭舌帽","草帽","基础猫耳",
@@ -157,7 +161,10 @@ const PRESETS := [
 ]
 
 const TONES := ["ffdbc0","fff0e3","f4be95","dc9569","b97552","854e3d","573531"]
-const DYES := ["f9a263","d9653b","84503c","f08da8","8884f0","5e82c1","4c998c","33364a","eceff8"]
+const DYES := [
+	"f9a263","d9653b","84503c","f08da8","8884f0","5e82c1","4c998c","33364a","eceff8",
+	"ebcb7e","c8a98a","8e3b4e","7c9a68","8fa4bc","d2a8dc"
+]
 const PARTS := ["前发","侧发","后发","头顶","发束"]
 const HAIR_SLOTS := {"bangs": ["前发"], "sides": ["侧发"], "rear": ["后发","头顶"], "locks": ["发束"]}
 const MATERIALS := ["hair","top","bottom","shoes","hat","back"]
@@ -355,12 +362,12 @@ static func _paint_strand_detail(img: Image, r: Rect2i, mid: Color, tip: Color, 
 
 
 static func hair_rows_rear(style: int) -> int:
-	var table: Array[int] = [16, 24, 24, 20, 16, 18, 24, 24, 24, 24, 24, 24, 19]
+	var table: Array[int] = [16, 24, 24, 20, 16, 18, 24, 24, 24, 24, 24, 24, 19, 18, 20, 13, 16, 22]
 	return table[clampi(style, 0, table.size() - 1)]
 
 
 static func hair_rows_side(style: int) -> int:
-	var table: Array[int] = [16, 18, 16, 16, 16, 16, 22, 22, 22, 20, 24, 20]
+	var table: Array[int] = [16, 18, 16, 16, 16, 16, 22, 22, 22, 20, 24, 20, 12, 18, 16, 22, 22]
 	return table[clampi(style, 0, table.size() - 1)]
 
 
@@ -610,6 +617,88 @@ static func hair_area(img: Image, part: String, style: int, tint: Color, legacy:
 				for hx2 in [4, 5, 10, 11]:
 					img.set_pixel(hx2, 3, hi)
 				return
+			15:
+				# 眉上齐刘海：短俏眉上碎齐刘海（露出额头与眉眼，清甜活泼）
+				img.fill_rect(Rect2i(0, 0, 16, 4), mid)
+				for x in [0, 1, 2, 3, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15]:
+					img.set_pixel(x, 4, tip)
+				img.fill_rect(Rect2i(0, 5, 2, 5), mid)
+				img.fill_rect(Rect2i(14, 5, 2, 5), mid)
+				img.fill_rect(Rect2i(0, 9, 2, 2), tip)
+				img.fill_rect(Rect2i(14, 9, 2, 2), tip)
+				img.fill_rect(Rect2i(3, 1, 10, 1), hi)
+				return
+			16:
+				# 括号逗号发：三七分清爽逗号刘海（左侧饱满C弯弧度，右侧挑高露眉）
+				img.fill_rect(Rect2i(0, 0, 16, 3), mid)
+				img.fill_rect(Rect2i(0, 3, 9, 3), mid)
+				img.fill_rect(Rect2i(4, 6, 4, 2), tip)
+				img.fill_rect(Rect2i(0, 6, 2, 5), mid)
+				img.fill_rect(Rect2i(0, 10, 2, 2), tip)
+				img.fill_rect(Rect2i(12, 3, 4, 2), mid)
+				img.fill_rect(Rect2i(14, 5, 2, 5), mid)
+				img.fill_rect(Rect2i(14, 9, 2, 2), tip)
+				for hx in [2, 3, 4, 5, 6, 7, 12, 13]:
+					img.set_pixel(hx, 2, hi)
+				return
+			17:
+				# 清爽大背头：额前利落向后梳拢的蓬松发际线，完整露出饱满额头与双眉
+				img.fill_rect(Rect2i(0, 0, 16, 2), mid)
+				img.fill_rect(Rect2i(0, 2, 4, 2), mid)
+				img.fill_rect(Rect2i(12, 2, 4, 2), mid)
+				img.fill_rect(Rect2i(0, 4, 2, 4), tip)
+				img.fill_rect(Rect2i(14, 4, 2, 4), tip)
+				for hx in range(2, 14, 2):
+					img.set_pixel(hx, 0, hi)
+					img.set_pixel(hx, 1, tip)
+				return
+			18:
+				# 绵羊卷刘海：蓬松波浪云朵小卷刘海（圆润波浪下缘与绵密绒卷点状高光）
+				img.fill_rect(Rect2i(0, 0, 16, 5), mid)
+				for x in [0, 1, 2, 4, 5, 6, 8, 9, 10, 12, 13, 14, 15]:
+					img.set_pixel(x, 5, mid)
+				for x in [1, 5, 9, 13, 14]:
+					img.set_pixel(x, 6, tip)
+				img.fill_rect(Rect2i(0, 6, 2, 6), mid)
+				img.fill_rect(Rect2i(14, 6, 2, 6), mid)
+				img.fill_rect(Rect2i(0, 10, 2, 2), tip)
+				img.fill_rect(Rect2i(14, 10, 2, 2), tip)
+				var wool_g := _strand_groove(mid, tip)
+				for cy in [1, 3]:
+					for cx in range(1, 15, 3):
+						img.set_pixel(cx, cy, hi)
+						img.set_pixel(cx + 1, cy + 1, wool_g)
+				return
+			19:
+				# 编发额际线：额前横向法式编发发带纹理 + 清透细碎小刘海与颊侧轻柔发丝
+				img.fill_rect(Rect2i(0, 0, 16, 4), mid)
+				var braid_g := _strand_groove(mid, tip)
+				for bx in range(16):
+					img.set_pixel(bx, 1, hi if (bx % 3 == 0) else (braid_g if (bx % 3 == 2) else mid))
+					img.set_pixel(bx, 2, hi if ((bx + 1) % 3 == 0) else (braid_g if ((bx + 1) % 3 == 2) else mid))
+				img.fill_rect(Rect2i(0, 3, 16, 1), braid_g)
+				for wx in [0, 1, 2, 6, 9, 13, 14, 15]:
+					img.set_pixel(wx, 4, mid)
+					img.set_pixel(wx, 5, tip)
+				img.fill_rect(Rect2i(0, 6, 2, 6), mid)
+				img.fill_rect(Rect2i(14, 6, 2, 6), mid)
+				img.fill_rect(Rect2i(0, 10, 2, 2), tip)
+				img.fill_rect(Rect2i(14, 10, 2, 2), tip)
+				return
+			20:
+				# 凌乱翘碎发：活力不对称锯齿挑碎刘海（少年/元气短发必备）
+				img.fill_rect(Rect2i(0, 0, 16, 4), mid)
+				for x in [0, 1, 2, 3, 5, 6, 7, 9, 10, 11, 13, 14, 15]:
+					img.set_pixel(x, 4, mid)
+				for x in [0, 1, 3, 6, 7, 10, 13, 14, 15]:
+					img.set_pixel(x, 5, mid)
+				for x in [0, 3, 6, 10, 14, 15]:
+					img.set_pixel(x, 6, tip)
+				img.fill_rect(Rect2i(0, 6, 2, 4), tip)
+				img.fill_rect(Rect2i(14, 6, 2, 4), tip)
+				for hx in [2, 5, 8, 11, 13]:
+					img.set_pixel(hx, 2, hi)
+				return
 		_paint_strand_detail(img, Rect2i(0, 0, 16, 16), mid, tip, hi, [3, 7, 12], 2, 1)
 		return
 	if part == "侧发":
@@ -640,6 +729,25 @@ static func hair_area(img: Image, part: String, style: int, tint: Color, legacy:
 			for gx in [4, 9]:
 				for gy in range(4, rows - 2):
 					img.set_pixel(16 + gx, gy, soft_s if gy < 15 else cool_s)
+			return
+		if style == 12:
+			# 露耳超短鬓：清爽短鬓角，太阳穴完全覆盖、下颌耳侧干净利落
+			img.fill_rect(Rect2i(16, 0, 16, 7), mid)
+			img.fill_rect(Rect2i(16, 7, 12, rows - 7), mid)
+			img.fill_rect(Rect2i(16, rows - 2, 12, 2), tip)
+			img.fill_rect(Rect2i(17, 2, 13, 1), hi)
+			_paint_strand_detail(img, Rect2i(16, 0, 14, rows), mid, tip, hi, [4, 9], 2, 2)
+			return
+		if style == 13:
+			# 绵羊蓬蓬卷侧：圆润绵密卷云质感
+			var w_gr := _strand_groove(mid, tip)
+			img.fill_rect(Rect2i(16, 0, 16, 8), mid)
+			img.fill_rect(Rect2i(16, 8, 14, rows - 8), mid)
+			img.fill_rect(Rect2i(16, rows - 3, 14, 3), tip)
+			for wy in range(2, rows - 2, 3):
+				for wx in range(1, 13, 3):
+					img.set_pixel(16 + wx, wy, hi)
+					img.set_pixel(16 + wx + 1, wy + 1, w_gr)
 			return
 		var tip_rows := 4 if style == 0 else 3
 		var mid_rows := maxi(6, rows - tip_rows)
@@ -675,6 +783,25 @@ static func hair_area(img: Image, part: String, style: int, tint: Color, legacy:
 			for gx in [4, 8, 12]:
 				for gy in range(5, rows - 2):
 					img.set_pixel(32 + gx, gy, soft_r if gy < 14 else cool_r)
+			return
+		if style == 14:
+			# 蓬松绵羊卷后发：饱满卷云层次纹理
+			var wr_g := _strand_groove(mid, tip)
+			img.fill_rect(Rect2i(32, 0, 16, rows), mid)
+			img.fill_rect(Rect2i(32, rows - 3, 16, 3), tip)
+			for wy in range(2, rows - 2, 3):
+				for wx in range(1, 15, 3):
+					img.set_pixel(32 + wx, wy, hi)
+					img.set_pixel(32 + wx + 1, wy + 1, wr_g)
+			return
+		if style == 17:
+			# 复古水波纹后发：横向交替高光与深谷水波纹层次
+			var wv_g := _strand_groove(mid, tip)
+			img.fill_rect(Rect2i(32, 0, 16, rows), mid)
+			img.fill_rect(Rect2i(32, rows - 3, 16, 3), tip)
+			for wy in range(2, rows - 3, 4):
+				img.fill_rect(Rect2i(33, wy, 14, 1), hi)
+				img.fill_rect(Rect2i(32, wy + 2, 16, 1), wv_g)
 			return
 		img.fill_rect(Rect2i(32, 0, 16, rows), tip)
 		img.fill_rect(Rect2i(32, 0, 16, mini(12 if style == 0 else 13, rows)), mid)

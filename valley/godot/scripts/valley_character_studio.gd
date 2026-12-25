@@ -543,18 +543,29 @@ class _StudioStyleCanvas extends Control:
 
 	func _layout_hair_tab(ix: float, iy: float, iw: float, ih: float) -> void:
 		var compact_h := ih < 252.0
-		# Top Row: Hair Dye Swatches (9 presets + 1 custom color picker)
-		var dye_h := 22.0 if compact_h else 24.0
-		var lbl_w := 34.0
+		# Top Band: Hair Dye Swatches (15 presets + 1 custom color picker in clean 2x8 grid)
 		var d_n := P.DYES.size() + 1
+		var d_cols := 8 if d_n > 10 else d_n
+		var d_rows := int(ceil(float(d_n) / float(d_cols)))
+		var dye_h := (15.0 if compact_h else 19.0) if d_rows > 1 else (22.0 if compact_h else 24.0)
+		var r_gap := 2.0 if compact_h else 3.0
+		var dye_band_h := float(d_rows) * dye_h + float(maxi(0, d_rows - 1)) * r_gap
+		var lbl_w := 34.0
 		var d_gap := 2.0 if iw < 360.0 else 3.0
-		var d_w := minf(30.0, floorf((iw - lbl_w - d_gap * float(d_n - 1)) / float(d_n)))
+		var d_w := minf(30.0, floorf((iw - lbl_w - d_gap * float(d_cols - 1)) / float(d_cols)))
 		for hi in range(P.DYES.size()):
-			_add_item("hair_dye_%d" % hi, Rect2(ix + lbl_w + float(hi) * (d_w + d_gap), iy, d_w, dye_h), "hair_dye", hi)
-		_add_item("hair_custom", Rect2(ix + lbl_w + float(P.DYES.size()) * (d_w + d_gap), iy, d_w, dye_h), "hair_custom", null)
+			var col := hi % d_cols
+			var row := hi / d_cols
+			var sx := ix + lbl_w + float(col) * (d_w + d_gap)
+			var sy := iy + float(row) * (dye_h + r_gap)
+			_add_item("hair_dye_%d" % hi, Rect2(sx, sy, d_w, dye_h), "hair_dye", hi, {"band_h": dye_band_h})
+		var cust_i := P.DYES.size()
+		var cust_x := ix + lbl_w + float(cust_i % d_cols) * (d_w + d_gap)
+		var cust_y := iy + float(cust_i / d_cols) * (dye_h + r_gap)
+		_add_item("hair_custom", Rect2(cust_x, cust_y, d_w, dye_h), "hair_custom", null)
 
 		# Sub-tab Row: 4 Hair Slots (前发 / 侧发 / 后发 / 发束)
-		var sub_y := iy + dye_h + (5.0 if compact_h else 6.0)
+		var sub_y := iy + dye_band_h + (5.0 if compact_h else 6.0)
 		var sub_h := 22.0 if compact_h else 24.0
 		var s_gap := 4.0
 		var s_w := floorf((iw - s_gap * 3.0) / 4.0)
@@ -790,7 +801,8 @@ class _StudioStyleCanvas extends Control:
 				"hair_dye":
 					var hi := int(it["payload"])
 					if hi == 0:
-						M.draw_text(self, f, Vector2(ix, M.text_baseline_y(r.position.y, r.size.y, 12)), "发色", HORIZONTAL_ALIGNMENT_LEFT, 34.0, 12, M.COL_INK)
+						var bh := float(it.get("band_h", r.size.y))
+						M.draw_text(self, f, Vector2(ix, M.text_baseline_y(r.position.y, bh, 12)), "发色", HORIZONTAL_ALIGNMENT_LEFT, 34.0, 12, M.COL_INK)
 					var hc := Color(String(P.DYES[hi]))
 					_draw_swatch_tile(r, hc, bk.dye.to_rgba32() == hc.to_rgba32(), hov)
 				"hair_custom":
@@ -1920,7 +1932,8 @@ func _auto_frame_hair_slot(sl: String) -> void:
 		"rear": _focus_camera_zone("head", 138.0, true)
 		"locks":
 			var cur_l := int(book.settings.get("locks", 0))
-			_focus_camera_zone("hat", 142.0 if cur_l in Thumbs.REAR_LOCKS_INDICES else 32.0, true)
+			var lock_yaw := 142.0 if cur_l in Thumbs.REAR_LOCKS_INDICES else (-28.0 if cur_l in Thumbs.RIGHT_SIDE_LOCKS_INDICES else 32.0)
+			_focus_camera_zone("hat", lock_yaw, true)
 
 
 func _auto_frame_wardrobe_slot(sl: String) -> void:

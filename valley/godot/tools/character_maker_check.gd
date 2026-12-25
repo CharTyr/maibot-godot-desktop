@@ -11,6 +11,7 @@ const Book = preload("res://scripts/voxel_character/voxel_paint_book.gd")
 const Rig = preload("res://scripts/voxel_character/voxel_actor_rig.gd")
 const Bridge = preload("res://scripts/voxel_character/voxel_recipe_bridge.gd")
 const Baker = preload("res://scripts/voxel_character/voxel_portrait_baker.gd")
+const StudioThumbs = preload("res://scripts/isle/ui/isle_character_studio_thumbs.gd")
 
 var failures := 0
 var checks := 0
@@ -73,7 +74,14 @@ func _check_voxel_core(reg: ValleyCharacterRegistry) -> void:
 	check(not has_green_clover, "no green clover baked on default face")
 	check(P.RATIOS.size() == 6 and is_equal_approx(P.RATIOS[0], 1.0) and is_equal_approx(P.RATIOS[5], 1.25), "ratio range 1:1.00..1:1.25 (6 steps)")
 	check(P.PRESETS.size() == 8, "8 character presets (Maimai + 7 reference characters incl. Whale Maid & Silver Rose)")
-	check(P.OPTIONS["bangs"].size() >= 16 and P.OPTIONS["sides"].size() >= 13 and P.OPTIONS["rear"].size() >= 14 and P.OPTIONS["locks"].size() >= 14, "expanded modular hair options incl. Whale Wave & Silver Rose")
+	check(P.OPTIONS["bangs"].size() >= 22 and P.OPTIONS["sides"].size() >= 18 and P.OPTIONS["rear"].size() >= 19 and P.OPTIONS["locks"].size() >= 21, "expanded modular hair options incl. 23 new 3D silhouettes")
+	check(P.DYES.size() == 15, "expanded quick hair dyes to 15 curated swatches")
+	var dyes_non_black := true
+	for dh_i in range(P.DYES.size()):
+		var dc := Color(String(P.DYES[dh_i]))
+		if dc.r8 == 0 and dc.g8 == 0 and dc.b8 == 0:
+			dyes_non_black = false
+	check(dyes_non_black, "all 15 quick hair dyes respect non-pure-black floor")
 	check(P.OPTIONS["top"].size() >= 23 and P.OPTIONS["bottom"].size() >= 15 and P.OPTIONS["shoes"].size() >= 13 and P.OPTIONS["hat"].size() >= 19 and P.OPTIONS["back"].size() >= 9, "expanded wardrobe + back layer counts incl. Whale Maid & Silver Rose")
 
 	# 1b. Builtin whale / silver_rose + v3/v5->v6 legacy empty-slot migration
@@ -113,8 +121,77 @@ func _check_voxel_core(reg: ValleyCharacterRegistry) -> void:
 		and int(v6_legacy.settings["bottom"]) == int(P.Wardrobe.EMPTY["bottom"])
 		and int(v6_legacy.settings["shoes"]) == int(P.Wardrobe.EMPTY["shoes"])
 		and v6_legacy.glasses_id == "glasses_round",
-		"v6 legacy empty indices & default glasses_id migrate losslessly to v7"
+		"v6 legacy empty indices & default glasses_id migrate losslessly to v8"
 	)
+	var v7_legacy := Book.new()
+	check(v7_legacy.from_voxel_dict({"v": 7, "settings": {"bangs": 15, "sides": 12, "rear": 13, "top": 30, "bottom": 20, "shoes": 16}}), "v7 legacy empty-slot voxel dict parses cleanly")
+	check(
+		int(v7_legacy.settings["bangs"]) == (P.OPTIONS["bangs"] as Array).size() - 1
+		and int(v7_legacy.settings["sides"]) == (P.OPTIONS["sides"] as Array).size() - 1
+		and int(v7_legacy.settings["rear"]) == (P.OPTIONS["rear"] as Array).size() - 1
+		and int(v7_legacy.settings["top"]) == int(P.Wardrobe.EMPTY["top"])
+		and int(v7_legacy.settings["bottom"]) == int(P.Wardrobe.EMPTY["bottom"])
+		and int(v7_legacy.settings["shoes"]) == int(P.Wardrobe.EMPTY["shoes"]),
+		"v7 legacy empty hair/garment indices migrate losslessly to v8"
+	)
+
+	# 1c. Verify all 23 new non-duplicate 3D hairstyle silhouettes render distinctly (StudioThumbs + Rig + crown-hat auto-hide)
+	var new_hair_batches: Dictionary = {
+		"bangs": [15, 16, 17, 18, 19, 20],
+		"sides": [12, 13, 14, 15, 16],
+		"rear": [13, 14, 15, 16, 17],
+		"locks": [14, 15, 16, 17, 18, 19, 20],
+	}
+	var hair_test_dye := Color(String(P.DYES[9]))
+	for h_slot in new_hair_batches.keys():
+		var h_seen: Dictionary = {}
+		var h_indices: Array = new_hair_batches[h_slot] as Array
+		var h_ok := true
+		var h_pb := 0
+		for h_idx in h_indices:
+			var th_tex := StudioThumbs._bake_hair_thumb_now(String(h_slot), int(h_idx), hair_test_dye)
+			if th_tex == null:
+				h_ok = false
+				break
+			var th_im := th_tex.get_image()
+			if th_im == null or th_im.is_empty():
+				h_ok = false
+				break
+			h_pb += _count_pure_black(th_im)
+			var h_sig := th_im.get_data().hex_encode().md5_text()
+			if h_seen.has(h_sig):
+				h_ok = false
+				break
+			h_seen[h_sig] = int(h_idx)
+		check(h_ok and h_seen.size() == h_indices.size() and h_pb == 0, "all %d new %s hairstyles render 100%% distinct 3D thumbnails with 0 pure-black px" % [h_indices.size(), String(h_slot)])
+
+	var rig_crown := Rig.new()
+	var b_crown := Book.new()
+	b_crown.settings["hat"] = 0
+	b_crown.settings["locks"] = 0
+	b_crown.rebuild()
+	rig_crown.setup(b_crown)
+	var base_head_top := rig_crown.get_head_top_m()
+	for crown_lock_idx in [14, 19, 20]:
+		b_crown.settings["locks"] = crown_lock_idx
+		b_crown.settings["hat"] = 0
+		b_crown.rebuild()
+		rig_crown.apply_book(b_crown)
+		var tall_top := rig_crown.get_head_top_m()
+		var had_visible_crown := false
+		for ch_n in rig_crown.locks_rig.get_children():
+			var nm := String(ch_n.name)
+			if (nm.begins_with("TopBun") or nm.begins_with("Ahoge")) and (ch_n as Node3D).visible:
+				had_visible_crown = true
+		b_crown.settings["hat"] = 1
+		rig_crown.apply_book(b_crown)
+		var all_hidden_under_hat := true
+		for ch_n in rig_crown.locks_rig.get_children():
+			var nm := String(ch_n.name)
+			if (nm.begins_with("TopBun") or nm.begins_with("Ahoge")) and (ch_n as Node3D).visible:
+				all_hidden_under_hat = false
+		check(tall_top > base_head_top + 0.05 and had_visible_crown and all_hidden_under_hat, "crown lock %d raises head_top_m and auto-hides cleanly under full-crown hat" % crown_lock_idx)
+	rig_crown.free()
 
 	# 2. Preset switching preserves custom face & skin
 	def_book.begin()
@@ -220,6 +297,26 @@ func _check_voxel_core(reg: ValleyCharacterRegistry) -> void:
 		var min_paint := isle_st.get_combined_minimum_size()
 		check(min_paint.x <= target_w + 1.0 and min_paint.y <= target_h + 1.0, "studio paint min_size %s fits within panel %s at %s" % [str(min_paint), str(Vector2(target_w, target_h)), str(vp_sz)])
 		isle_st._set_right_mode(0)
+		# Verify Hair tab 2x8 dye swatch grid (15 dyes + 1 custom) has zero overlap and stays inside panel
+		isle_st._set_tab(1)
+		isle_st._style_canvas.size = Vector2(maxf(200.0, target_w * 0.54), maxf(180.0, target_h - 90.0))
+		isle_st._style_canvas._rebuild_items()
+		var dye_rects: Array[Rect2] = []
+		var dye_in_bounds := true
+		for g_it in isle_st._style_canvas.items:
+			var gk := String(g_it.get("kind", ""))
+			if gk == "hair_dye" or gk == "hair_custom":
+				var dr: Rect2 = g_it["rect"]
+				dye_rects.append(dr)
+				if dr.position.x < 0.0 or dr.position.y < 0.0 or dr.end.x > isle_st._style_canvas.size.x + 1.0 or dr.end.y > isle_st._style_canvas.size.y + 1.0:
+					dye_in_bounds = false
+		var dye_overlap := false
+		for di_a in range(dye_rects.size()):
+			for di_b in range(di_a + 1, dye_rects.size()):
+				if dye_rects[di_a].intersects(dye_rects[di_b]):
+					dye_overlap = true
+		check(dye_rects.size() == P.DYES.size() + 1 and dye_in_bounds and not dye_overlap, "studio Hair tab 2x8 dye grid (%d swatches) has zero overlap/overflow at %s" % [dye_rects.size(), str(vp_sz)])
+		isle_st._set_tab(0)
 	isle_st.free()
 
 

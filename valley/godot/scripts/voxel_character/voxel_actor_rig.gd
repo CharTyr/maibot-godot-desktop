@@ -110,7 +110,8 @@ static func _local_xf_u(pos_u: Vector3, rot_deg: Vector3) -> Transform3D:
 
 
 func _add_solid_cuboid(parent: Node3D, title: String, sz: Vector3, hex_c: String, pos: Vector3, rot := Vector3.ZERO) -> MeshInstance3D:
-	if _active_solid_batch != null and parent == _active_solid_parent:
+	var keep_named := title.begins_with("TopBun") or title.begins_with("Ahoge")
+	if not keep_named and _active_solid_batch != null and parent == _active_solid_parent:
 		(_active_solid_batch as Patch).box(Vector3.ZERO, sz, title, Color(hex_c), Rect2i(), _local_xf_u(pos, rot))
 		return null
 	var builder := Patch.new("")
@@ -342,7 +343,8 @@ func show_layers() -> void:
 		item.visible = (isolated.is_empty() or key == "skin" or key == isolated or (isolated == "hair" and locks_rig.is_ancestor_of(item)))
 		if key == "bottom" and is_full_dress:
 			item.visible = false
-		if item.name in ["Ahoge", "AhogeArc", "AhogeTip", "CrownCap"] and hide_crown:
+		var nm := String(item.name)
+		if (nm == "CrownCap" or nm.begins_with("Ahoge") or nm.begins_with("TopBun")) and hide_crown:
 			item.visible = false
 	if _skin_tex_open == null:
 		compose_face()
@@ -590,7 +592,7 @@ func get_head_top_m() -> float:
 			top_vox += 4.2
 		elif hat_id > 0:
 			top_vox += 2.6
-		elif int(book.settings.get("locks", 0)) in [2, 6, 7, 12, 13]:
+		elif int(book.settings.get("locks", 0)) in [2, 6, 7, 12, 13, 14, 19, 20]:
 			top_vox += 2.2
 	return top_vox * U * scale.y
 
@@ -655,7 +657,7 @@ func get_swim_submerge_mix() -> float:
 
 
 func hair_box(parent: Node3D, title: String, sz: Vector3, clip: Rect2i, pos: Vector3, rot := Vector3.ZERO, track := "") -> MeshInstance3D:
-	var is_dyn := (parent.name == "侧发") or (not track.is_empty()) or (title in ["Ahoge", "AhogeArc", "AhogeTip", "CrownCap"])
+	var is_dyn := (parent.name == "侧发") or (not track.is_empty()) or title == "CrownCap" or title.begins_with("Ahoge") or title.begins_with("TopBun")
 	if not is_dyn and _active_hair_batch != null and parent == _active_hair_parent:
 		(_active_hair_batch as Patch).box(Vector3.ZERO, sz, "发束" if parent == locks_rig else String(parent.name), Color.WHITE, clip, _local_xf_u(pos, rot))
 		return null
@@ -832,6 +834,56 @@ func _build_bangs(parent: Node3D, style: int) -> void:
 				var t: String = "R" if sx < 0.0 else "L"
 				hair_box(parent, "SilverCheekUp_%s" % t, Vector3(1.26, 4.35, 0.98), Rect2i(0 if sx < 0.0 else 14, 7, 2, 7), Vector3(sx * 3.72, 3.82, 4.08), Vector3(2.0, sx * 14.0, sx * 5.0), "front_side")
 				hair_box(parent, "SilverCheekTip_%s" % t, Vector3(1.16, 2.85, 0.94), Rect2i(0 if sx < 0.0 else 14, 12, 2, 4), Vector3(sx * 3.38, 0.95, 4.04), Vector3(5.0, sx * 18.0, sx * 15.0), "front_side")
+		15: # 眉上齐刘海（可爱高眉上短齐刘海，露出眉眼与清爽额际）
+			_lock(parent, "MicroMid", Vector3(5.90, 2.38, 0.96), Vector3(0.0, 6.72, 4.24), Vector3(-5.0, 0.0, 0.0))
+			for sx: float in [-1.0, 1.0]:
+				var t: String = "R" if sx < 0.0 else "L"
+				_lock(parent, "MicroCorner_%s" % t, Vector3(1.56, 2.52, 0.94), Vector3(sx * 3.42, 6.66, 4.16), Vector3(-4.0, sx * 10.0, 0.0))
+				_lock(parent, "MicroCheek_%s" % t, Vector3(1.18, 3.85, 0.90), Vector3(sx * 3.74, 4.48, 4.08), Vector3(0.0, sx * 12.0, sx * 4.5))
+		16: # 括号逗号发（三七分C形弧度逗号刘海，少年/中性文艺百搭）
+			_lock(parent, "CommaUp", Vector3(3.15, 3.25, 1.02), Vector3(-2.12, 6.26, 4.26), Vector3(-4.0, -6.0, 12.0))
+			_lock(parent, "CommaHook", Vector3(1.88, 2.28, 1.06), Vector3(-0.92, 4.74, 4.34), Vector3(-6.0, -8.0, -28.0))
+			_lock(parent, "CommaOpen", Vector3(3.38, 2.48, 0.94), Vector3(2.26, 6.72, 4.22), Vector3(-6.0, 10.0, -18.0))
+			for sx: float in [-1.0, 1.0]:
+				var t: String = "R" if sx < 0.0 else "L"
+				_lock(parent, "CommaSide_%s" % t, Vector3(1.15, 3.68, 0.90), Vector3(sx * 3.74, 4.65, 4.08), Vector3(0.0, sx * 12.0, sx * 4.0))
+		17: # 清爽大背头（额前蓬松后梳立浪造型，干净露出整张额头与英气眉目）
+			_lock(parent, "PompCenter", Vector3(5.45, 1.92, 1.95), Vector3(0.0, 7.98, 3.55), Vector3(-28.0, 0.0, 0.0))
+			for sx: float in [-1.0, 1.0]:
+				var t: String = "R" if sx < 0.0 else "L"
+				_lock(parent, "PompWave_%s" % t, Vector3(2.35, 1.80, 1.55), Vector3(sx * 2.85, 7.56, 3.85), Vector3(-18.0, sx * 14.0, sx * -10.0))
+				_lock(parent, "PompTemple_%s" % t, Vector3(1.12, 2.85, 0.92), Vector3(sx * 3.82, 5.56, 3.92), Vector3(0.0, sx * 14.0, sx * 3.0))
+		18: # 绵羊卷刘海（错落立体绒球卷团组成的软绵蓬松卷刘海）
+			var wx18: Array[float] = [-2.95, -1.52, 0.0, 1.52, 2.95]
+			var wy18: Array[float] = [6.36, 5.96, 6.26, 5.96, 6.36]
+			var wz18: Array[float] = [4.26, 4.46, 4.38, 4.46, 4.26]
+			for i in 5:
+				_lock(parent, "WoolBang_%d" % i, Vector3(1.92, 2.55, 1.38), Vector3(wx18[i], wy18[i], wz18[i]), Vector3(-6.0 if (i % 2 == 0) else 5.0, 0.0, (float(i) - 2.0) * -6.0))
+			for sx: float in [-1.0, 1.0]:
+				var t: String = "R" if sx < 0.0 else "L"
+				_lock(parent, "WoolCheekA_%s" % t, Vector3(1.68, 2.45, 1.36), Vector3(sx * 3.84, 4.15, 4.14), Vector3(4.0, sx * 12.0, sx * -8.0), "front_side")
+				_lock(parent, "WoolCheekB_%s" % t, Vector3(1.56, 2.18, 1.28), Vector3(sx * 3.72, 2.28, 4.10), Vector3(-4.0, sx * 14.0, sx * 12.0), "front_side")
+		19: # 编发额际线（横跨前额的 5 节立体法式编发发带 + 颊侧清透细缕）
+			for i in 5:
+				var sgn := 1.0 if (i % 2 == 0) else -1.0
+				var bx := (-2.0 + float(i)) * 1.52
+				_lock(parent, "FrontBraid_%d" % i, Vector3(1.66, 1.38, 1.20), Vector3(bx, 7.12 + 0.14 * sgn, 4.38), Vector3(-6.0, 0.0, 26.0 * sgn))
+			_lock(parent, "BraidWispL", Vector3(1.15, 2.35, 0.86), Vector3(-1.85, 5.75, 4.20), Vector3(-4.0, 0.0, 10.0))
+			_lock(parent, "BraidWispR", Vector3(1.15, 2.35, 0.86), Vector3(1.85, 5.75, 4.20), Vector3(-4.0, 0.0, -10.0))
+			for sx: float in [-1.0, 1.0]:
+				var t: String = "R" if sx < 0.0 else "L"
+				_lock(parent, "BraidCheek_%s" % t, Vector3(1.22, 4.45, 0.92), Vector3(sx * 3.74, 3.92, 4.10), Vector3(2.0, sx * 14.0, sx * 5.0), "front_side")
+		20: # 凌乱翘碎发（外挑蓬松错落少年碎发尖，充满元气冒险感）
+			_lock(parent, "TousleRoot", Vector3(6.85, 2.15, 0.94), Vector3(0.0, 7.12, 4.18), Vector3(-4.0, 0.0, 0.0))
+			var xs20: Array[float] = [-3.05, -1.85, -0.55, 0.72, 1.95, 3.05]
+			var hs20: Array[float] = [2.95, 3.65, 3.15, 3.82, 3.05, 2.88]
+			var rzs20: Array[float] = [20.0, 10.0, -12.0, 14.0, -10.0, -22.0]
+			var rxs20: Array[float] = [-10.0, -8.0, -12.0, -9.0, -11.0, -10.0]
+			for i in 6:
+				_lock(parent, "Tousle_%d" % i, Vector3(1.42, hs20[i], 1.02), Vector3(xs20[i], 7.82 - hs20[i] * 0.48, 4.26 + (0.12 if (i % 2 == 1) else 0.0)), Vector3(rxs20[i], 0.0, rzs20[i]))
+			for sx: float in [-1.0, 1.0]:
+				var t: String = "R" if sx < 0.0 else "L"
+				_lock(parent, "TousleFlick_%s" % t, Vector3(1.24, 2.85, 0.96), Vector3(sx * 3.90, 5.05, 4.06), Vector3(-6.0, sx * 14.0, sx * -18.0))
 
 
 func _build_sides(parent: Node3D, style: int) -> void:
@@ -873,13 +925,38 @@ func _build_sides(parent: Node3D, style: int) -> void:
 			11: # 银羽锁骨侧（修长轻盈齐锁骨内扣侧发，干净利落露出雾蓝短盖肩袖与露臂袖套）
 				_lock(parent, "SilverSideA_%s" % t, Vector3(1.38, 4.35, 3.65), Vector3(sx * 0.06, -2.10, -0.35), Vector3(1.0, 0.0, sx * -3.0))
 				_lock(parent, "SilverSideB_%s" % t, Vector3(1.22, 3.35, 2.55), Vector3(sx * -0.22, -5.25, 0.28), Vector3(3.0, 0.0, sx * 12.0))
+			12: # 露耳超短鬓（清爽收高短鬓角，完全露出侧颊与颈线，适配少年/精灵短发）
+				_lock(parent, "CroppedSide_%s" % t, Vector3(1.22, 3.25, 3.45), Vector3(0.0, -1.62, -0.35), Vector3(0.0, 0.0, sx * -2.0))
+				_lock(parent, "CroppedBurn_%s" % t, Vector3(1.06, 1.78, 1.16), Vector3(sx * -0.05, -3.48, 1.05), Vector3(0.0, 0.0, sx * 4.0))
+			13: # 绵羊蓬蓬卷（圆润鼓胀的云朵绒球叠层侧发）
+				_lock(parent, "WoolSideUpF_%s" % t, Vector3(1.88, 2.65, 2.55), Vector3(sx * 0.26, -1.45, 0.55), Vector3(4.0, 0.0, sx * -8.0))
+				_lock(parent, "WoolSideUpB_%s" % t, Vector3(1.94, 2.65, 2.55), Vector3(sx * 0.34, -1.55, -1.55), Vector3(-4.0, 0.0, sx * -10.0))
+				_lock(parent, "WoolSideMid_%s" % t, Vector3(2.10, 2.75, 2.95), Vector3(sx * 0.58, -3.75, -0.45), Vector3(5.0, 0.0, sx * -14.0))
+				_lock(parent, "WoolSideLow_%s" % t, Vector3(1.86, 2.28, 2.45), Vector3(sx * 0.28, -5.65, -0.15), Vector3(-4.0, 0.0, sx * 10.0))
+			14: # 外翘小鸭尾（复古俏皮齐颌向外翻翘的鸭尾侧发）
+				_lock(parent, "FlipSideA_%s" % t, Vector3(1.38, 4.08, 3.85), Vector3(sx * 0.06, -2.04, -0.30), Vector3(0.0, 0.0, sx * -2.0))
+				_lock(parent, "FlipSideB_%s" % t, Vector3(1.58, 2.68, 3.75), Vector3(sx * 0.64, -4.96, -0.18), Vector3(2.0, 0.0, sx * -28.0))
+			15: # 垂耳细麻花（左右耳畔自然垂落的纤细交错麻花侧辫）
+				_lock(parent, "BraidSideTop_%s" % t, Vector3(1.28, 3.45, 3.55), Vector3(sx * 0.05, -1.72, -0.45), Vector3(0.0, 0.0, sx * -3.0))
+				for bi in 4:
+					var sgn := 1.0 if (bi % 2 == 0) else -1.0
+					_lock(parent, "BraidSide_%d_%s" % [bi, t], Vector3(1.26 - float(bi) * 0.05, 1.72, 1.34), Vector3(sx * (0.14 - float(bi) * 0.04), -3.55 - float(bi) * 1.30, 0.88), Vector3(10.0 * sgn, 0.0, sx * (9.0 * sgn)))
+				_lock(parent, "BraidTip_%s" % t, Vector3(0.92, 1.25, 0.96), Vector3(sx * -0.02, -8.55, 0.92), Vector3(4.0, 0.0, sx * 4.0))
+			16: # 螺旋蛋卷侧（经典复古洋娃娃感双侧螺旋蛋卷）
+				_lock(parent, "RingSideTop_%s" % t, Vector3(1.36, 3.55, 3.65), Vector3(sx * 0.08, -1.72, -0.35), Vector3(0.0, 0.0, sx * -3.0))
+				for ri in 4:
+					var sgn := 1.0 if (ri % 2 == 0) else -1.0
+					var rw := 1.78 - float(ri) * 0.14
+					_lock(parent, "RingSide_%d_%s" % [ri, t], Vector3(rw, 1.88, rw), Vector3(sx * (0.34 + float(ri) * 0.08), -3.35 - float(ri) * 1.38, 0.08), Vector3(4.0, 26.0 * sgn, sx * -7.0))
 
 
 func _build_rear(parent: Node3D, style: int) -> void:
 	_lock(parent, "OccipitalPillow", Vector3(8.25, 4.35, 2.25), Vector3(0.0, 5.55, -3.95), Vector3(6.0, 0.0, 0.0))
+	var cb_h := 4.15 if style == 15 else 6.05
+	var cb_y := 5.38 if style == 15 else 4.45
 	for sxc: float in [-1.0, 1.0]:
 		var stc: String = "R" if sxc < 0.0 else "L"
-		_lock(parent, "CornerBridge_%s" % stc, Vector3(2.15, 6.05, 2.65), Vector3(sxc * 3.82, 4.45, -3.28), Vector3(4.0, sxc * -24.0, 0.0))
+		_lock(parent, "CornerBridge_%s" % stc, Vector3(2.15, cb_h, 2.65), Vector3(sxc * 3.82, cb_y, -3.28), Vector3(4.0, sxc * -24.0, 0.0))
 	match style:
 		1:
 			var xs: Array[float] = [-2.95, -1.48, 0.0, 1.48, 2.95]
@@ -986,6 +1063,47 @@ func _build_rear(parent: Node3D, style: int) -> void:
 				var mid_ext := 0.55 if i == 2 else (0.25 if i in [1, 3] else 0.0)
 				_lock(parent, "SilverRearA_%d" % i, Vector3(2.02, 4.65, 2.08), Vector3(xs12[i], 3.55, zs12[i]), Vector3(3.5, 0.0, rzs12[i]))
 				_lock(parent, "SilverRearB_%d" % i, Vector3(1.88, 3.45 + mid_ext, 1.90), Vector3(xs12[i] * 1.08, -0.15 - mid_ext * 0.35, zs12[i] - 0.18), Vector3(7.0, 0.0, rzs12[i] * 1.25))
+		13: # 外翘小波波（复古俏皮发尾整体外翻翘起的齐肩波波头）
+			var xs13: Array[float] = [-2.88, -1.44, 0.0, 1.44, 2.88]
+			var zs13: Array[float] = [-4.32, -4.68, -4.82, -4.68, -4.32]
+			var rzs13: Array[float] = [7.0, 3.5, 0.0, -3.5, -7.0]
+			for i in 5:
+				_lock(parent, "FlipBobUp_%d" % i, Vector3(1.98, 4.45, 2.05), Vector3(xs13[i], 4.28, zs13[i]), Vector3(2.0, 0.0, rzs13[i]))
+				_lock(parent, "FlipBobOut_%d" % i, Vector3(2.08, 2.75, 2.05), Vector3(xs13[i] * 1.12, 1.12, zs13[i] - 0.58), Vector3(24.0, 0.0, rzs13[i] * 1.6))
+			for sxf: float in [-1.0, 1.0]:
+				_lock(parent, "FlipBobWing_%s" % ("R" if sxf < 0.0 else "L"), Vector3(1.88, 2.55, 1.95), Vector3(sxf * 4.45, 1.25, -3.35), Vector3(16.0, sxf * -20.0, sxf * -24.0))
+		14: # 蓬松绵羊卷（圆鼓鼓云朵绒球错落排布的羊羔卷后发）
+			var xs14: Array[float] = [-3.05, -1.52, 0.0, 1.52, 3.05]
+			var zs14: Array[float] = [-4.55, -5.05, -5.22, -5.05, -4.55]
+			for i in 5:
+				var yo := 0.35 if (i % 2 == 0) else -0.25
+				_lock(parent, "WoolRearUp_%d" % i, Vector3(2.25, 3.25, 2.38), Vector3(xs14[i], 4.45 + yo, zs14[i]), Vector3(6.0 if (i % 2 == 0) else -4.0, 0.0, (2.0 - float(i)) * 5.0))
+				_lock(parent, "WoolRearLo_%d" % i, Vector3(2.38, 3.15, 2.45), Vector3(xs14[i] * 1.12, 1.42 - yo * 0.6, zs14[i] - 0.32), Vector3(10.0, 0.0, (2.0 - float(i)) * 7.5))
+			for sxf: float in [-1.0, 1.0]:
+				_lock(parent, "WoolRearCloud_%s" % ("R" if sxf < 0.0 else "L"), Vector3(2.15, 3.15, 2.25), Vector3(sxf * 4.55, 2.45, -3.45), Vector3(6.0, sxf * -18.0, sxf * -16.0))
+		15: # 精灵超短发（利落贴颈收高的少年/精灵超短发，干净露出后颈与领饰）
+			var xs15: Array[float] = [-2.55, -0.88, 0.88, 2.55]
+			var zs15: Array[float] = [-4.15, -4.46, -4.46, -4.15]
+			var rzs15: Array[float] = [4.0, 1.5, -1.5, -4.0]
+			for i in 4:
+				_lock(parent, "PixieRear_%d" % i, Vector3(1.96, 3.85, 1.68), Vector3(xs15[i], 4.72, zs15[i]), Vector3(-10.0, 0.0, rzs15[i]))
+		16: # 刺猬翘短发（蓬松向外放射挑翘的元气短发后脑勺）
+			var xs16: Array[float] = [-2.75, -0.95, 0.95, 2.75]
+			var zs16: Array[float] = [-4.45, -4.85, -4.85, -4.45]
+			var rzs16: Array[float] = [14.0, 5.0, -5.0, -14.0]
+			for i in 4:
+				_lock(parent, "SpikeUp_%d" % i, Vector3(1.95, 3.05, 2.08), Vector3(xs16[i], 4.65, zs16[i] - 0.15), Vector3(22.0, 0.0, rzs16[i]))
+				_lock(parent, "SpikeLo_%d" % i, Vector3(1.75, 2.85, 1.95), Vector3(xs16[i] * 1.10, 2.15, zs16[i] - 0.42), Vector3(28.0, 0.0, rzs16[i] * 1.35))
+			for sxs: float in [-1.0, 1.0]:
+				_lock(parent, "SpikeTuft_%s" % ("R" if sxs < 0.0 else "L"), Vector3(1.72, 2.35, 1.85), Vector3(sxs * 4.42, 3.25, -3.28), Vector3(14.0, sxs * -18.0, sxs * -28.0))
+		17: # 复古水波纹（三层起伏清晰凹凸 Z 深度的复古 S 形水波纹中长发）
+			var xs17: Array[float] = [-2.95, -1.48, 0.0, 1.48, 2.95]
+			var zs17: Array[float] = [-4.32, -4.68, -4.82, -4.68, -4.32]
+			var rzs17: Array[float] = [6.0, 3.0, 0.0, -3.0, -6.0]
+			for i in 5:
+				_lock(parent, "CrimpedA_%d" % i, Vector3(2.04, 3.45, 2.15), Vector3(xs17[i], 4.35, zs17[i] - 0.12), Vector3(12.0, 0.0, rzs17[i]))
+				_lock(parent, "CrimpedB_%d" % i, Vector3(2.00, 3.35, 2.08), Vector3(xs17[i] * 1.04, 1.38, zs17[i] + 0.48), Vector3(-14.0, 0.0, rzs17[i] * 1.1))
+				_lock(parent, "CrimpedC_%d" % i, Vector3(2.06, 3.35, 2.12), Vector3(xs17[i] * 1.12, -1.52, zs17[i] - 0.36), Vector3(14.0, 0.0, rzs17[i] * 1.25))
 
 
 func build_hair(part: String) -> void:
@@ -1718,6 +1836,50 @@ func locks(id: int) -> void:
 				lock_block("ShortTwinA_%s" % stt, Vector3(1.68, 2.85, 1.65), Vector3(sxt * 5.26, 4.92, -0.18), Vector3(4.0, 0.0, sxt * -26.0))
 				lock_block("ShortTwinB_%s" % stt, Vector3(1.36, 2.72, 1.34), Vector3(sxt * 5.90, 2.58, -0.32), Vector3(5.0, 0.0, sxt * -14.0))
 				lock_block("ShortTwinTip_%s" % stt, Vector3(1.04, 1.58, 1.04), Vector3(sxt * 6.20, 1.05, -0.40), Vector3(4.0, 0.0, sxt * -24.0))
+		14: # 高盘大丸子（发顶饱满圆润单丸子头 + 暖莓色发圈，戴满冠帽自动隐藏不穿模）
+			_add_solid_cuboid(locks_rig, "TopBunTie", Vector3(2.45, 0.85, 2.45), "#C45D6E", Vector3(0.0, 8.22, -0.55))
+			lock_block("TopBunCore", Vector3(3.68, 2.05, 3.05), Vector3(0.0, 9.52, -0.55))
+			lock_block("TopBunCross", Vector3(3.05, 2.05, 3.68), Vector3(0.0, 9.52, -0.55))
+			lock_block("TopBunDome", Vector3(2.65, 2.95, 2.65), Vector3(0.0, 9.68, -0.55))
+		15: # 低挽发髻结（后颈温柔优雅低挽丸子髻 + 暖木珍珠发簪）
+			lock_block("LowBunA", Vector3(3.52, 2.38, 2.35), Vector3(0.0, 2.25, -5.56))
+			lock_block("LowBunB", Vector3(2.72, 2.86, 2.22), Vector3(0.0, 2.25, -5.56))
+			lock_block("LowBunDome", Vector3(2.55, 2.15, 2.85), Vector3(0.0, 2.25, -5.72))
+			_add_solid_cuboid(locks_rig, "LowBunPin", Vector3(5.20, 0.62, 0.62), "#B67A48", Vector3(0.0, 2.45, -5.88), Vector3(0.0, 0.0, 18.0))
+			_add_solid_cuboid(locks_rig, "LowBunPearl", Vector3(1.08, 1.08, 1.08), "#FFF6E0", Vector3(2.46, 3.24, -5.88))
+		16: # 歪扎侧马尾（不对称俏皮单侧高位马尾 + 珊瑚缎带发圈，4段顺滑弧线自然垂落）
+			_add_solid_cuboid(locks_rig, "SidePonyTie", Vector3(1.38, 1.22, 1.38), "#D66A78", Vector3(4.25, 6.25, -0.55), Vector3(0.0, 0.0, -18.0))
+			lock_block("SidePonyArch", Vector3(1.92, 2.65, 1.92), Vector3(4.92, 5.58, -0.68), Vector3(6.0, 0.0, -42.0))
+			lock_block("SidePonyUpper", Vector3(2.15, 3.15, 2.05), Vector3(5.68, 3.68, -0.82), Vector3(8.0, 0.0, -18.0))
+			lock_block("SidePonyMid", Vector3(2.05, 3.25, 1.92), Vector3(6.02, 1.25, -0.96), Vector3(7.0, 0.0, -8.0))
+			lock_block("SidePonyTip", Vector3(1.48, 2.55, 1.48), Vector3(6.14, -1.05, -1.08), Vector3(5.0, 0.0, -2.0))
+		17: # 低扎单马尾（温婉后颈低马尾 + 雾蓝蝴蝶缎带 + 柔顺微蓬收尖发尾）
+			_add_solid_cuboid(locks_rig, "LowPonyTie", Vector3(2.05, 1.05, 1.28), "#586E9A", Vector3(0.0, 2.48, -5.05))
+			for sxb: float in [-1.0, 1.0]:
+				var stb: String = "R" if sxb < 0.0 else "L"
+				_add_solid_cuboid(locks_rig, "LowPonyRib_%s" % stb, Vector3(0.62, 1.55, 0.42), "#7C92BE", Vector3(sxb * 0.72, 1.55, -5.45), Vector3(16.0, 0.0, sxb * 14.0))
+			lock_block("LowPonyUpper", Vector3(2.55, 2.85, 2.05), Vector3(0.0, 1.18, -5.65), Vector3(22.0, 0.0, 0.0))
+			lock_block("LowPonyMid", Vector3(2.82, 3.35, 2.02), Vector3(0.0, -1.15, -6.28), Vector3(12.0, 0.0, 0.0))
+			lock_block("LowPonyTip", Vector3(1.92, 2.75, 1.52), Vector3(0.0, -3.45, -6.48), Vector3(4.0, 0.0, 0.0))
+		18: # 双环麻花辫（甜美可爱的耳侧双镂空环状麻花辫 + 暖金缎带结）
+			for sxl: float in [-1.0, 1.0]:
+				var stl: String = "R" if sxl < 0.0 else "L"
+				_add_solid_cuboid(locks_rig, "LoopTie_%s" % stl, Vector3(1.28, 0.92, 1.18), "#E6B866", Vector3(sxl * 4.45, 3.15, -0.58))
+				lock_block("LoopOut_%s" % stl, Vector3(1.24, 3.35, 1.26), Vector3(sxl * 5.52, 1.48, -0.65), Vector3(4.0, 0.0, sxl * -12.0))
+				lock_block("LoopIn_%s" % stl, Vector3(1.18, 2.95, 1.22), Vector3(sxl * 3.96, 1.52, -0.62), Vector3(4.0, 0.0, sxl * 8.0))
+				lock_block("LoopBot_%s" % stl, Vector3(2.12, 1.16, 1.26), Vector3(sxl * 4.78, -0.22, -0.68), Vector3(4.0, 0.0, sxl * -4.0))
+		19: # 双芽小呆毛（对称可爱嫩芽状双呆毛，戴满冠帽自动隐藏）
+			for sxa: float in [-1.0, 1.0]:
+				var sta: String = "R" if sxa < 0.0 else "L"
+				lock_block("Ahoge_%s" % sta, Vector3(0.86, 1.92, 0.82), Vector3(sxa * 0.42, 9.08, 0.48), Vector3(-8.0, 0.0, sxa * -22.0))
+				lock_block("AhogeArc_%s" % sta, Vector3(1.36, 0.86, 0.80), Vector3(sxa * 1.38, 10.12, 0.52), Vector3(-8.0, 0.0, sxa * -32.0))
+				lock_block("AhogeTip_%s" % sta, Vector3(0.86, 1.08, 0.78), Vector3(sxa * 2.02, 9.76, 0.54), Vector3(-6.0, 0.0, sxa * 24.0))
+		20: # 头顶小揪揪（俏皮朝天小苹果揪揪发束 + 珊瑚小皮筋，戴满冠帽自动隐藏）
+			_add_solid_cuboid(locks_rig, "TopBunSproutTie", Vector3(1.62, 0.84, 1.62), "#E87886", Vector3(0.0, 8.48, 0.65))
+			lock_block("TopBunSproutM", Vector3(1.35, 2.08, 1.32), Vector3(0.0, 9.68, 0.65), Vector3(-6.0, 0.0, 0.0))
+			for sxs: float in [-1.0, 1.0]:
+				var sts: String = "R" if sxs < 0.0 else "L"
+				lock_block("TopBunSprout_%s" % sts, Vector3(1.22, 1.72, 1.12), Vector3(sxs * 0.92, 9.85, 0.68), Vector3(-8.0, 0.0, sxs * -34.0))
 
 
 func _rebuild_accessory_slots(glasses_id: String, clip_id: String, clip_dye: String = "") -> void:

@@ -85,6 +85,9 @@ var _mb_perm_proactive_rect: Rect2 = Rect2()
 var _mb_perm_screen_rect: Rect2 = Rect2()
 var _mb_perm_apps_rect: Rect2 = Rect2()
 var _mb_revoke_desktop_rect: Rect2 = Rect2()
+var _mb_screen_pick_rect: Rect2 = Rect2()
+var _mb_confirm_toggle_rect: Rect2 = Rect2()
+var _mb_perm_helper_rect: Rect2 = Rect2()
 var _mb_open_chat_rect: Rect2 = Rect2()
 var _mb_open_pet_rect: Rect2 = Rect2()
 var _mb_read_screen_rect: Rect2 = Rect2()
@@ -305,6 +308,7 @@ func get_layout_audit() -> Dictionary:
 			_mb_bot_prev_rect, _mb_bot_mid_rect, _mb_bot_next_rect, _mb_bind_rect, _mb_connect_rect, _mb_logout_rect,
 			_mb_perm_facts_rect, _mb_perm_actions_rect, _mb_perm_proactive_rect,
 			_mb_perm_screen_rect, _mb_perm_apps_rect, _mb_revoke_desktop_rect,
+			_mb_screen_pick_rect, _mb_confirm_toggle_rect, _mb_perm_helper_rect,
 			_mb_open_chat_rect, _mb_open_pet_rect, _mb_read_screen_rect, _mb_token_rect, _mb_token_revoke_rect,
 		]
 		check_rects.append_array(mb_rects)
@@ -763,6 +767,9 @@ func _collect_hit_rects() -> Dictionary:
 		hits["mb_perm_screen"] = _mb_perm_screen_rect
 		hits["mb_perm_apps"] = _mb_perm_apps_rect
 		hits["mb_revoke_desktop"] = _mb_revoke_desktop_rect
+		hits["mb_screen_pick"] = _mb_screen_pick_rect
+		hits["mb_confirm_toggle"] = _mb_confirm_toggle_rect
+		hits["mb_perm_helper"] = _mb_perm_helper_rect
 		hits["mb_open_chat"] = _mb_open_chat_rect
 		hits["mb_open_pet"] = _mb_open_pet_rect
 		hits["mb_read_screen"] = _mb_read_screen_rect
@@ -903,6 +910,12 @@ func _compute_layout() -> void:
 	_mb_perm_screen_rect = Rect2(ix, mb_y, p3_w, mb_row_h)
 	_mb_perm_apps_rect = Rect2(_mb_perm_screen_rect.end.x + gap_x, mb_y, p3_w, mb_row_h)
 	_mb_revoke_desktop_rect = Rect2(_mb_perm_apps_rect.end.x + gap_x, mb_y, iw - p3_w * 2.0 - gap_x * 2.0, mb_row_h)
+	mb_y += mb_row_h + mb_gap
+
+	# Row 4b: Desktop options [截屏:主屏/屏N] [发前确认:开/关] [录屏权限(macOS) / 分享应用]
+	_mb_screen_pick_rect = Rect2(ix, mb_y, p3_w, mb_row_h)
+	_mb_confirm_toggle_rect = Rect2(_mb_screen_pick_rect.end.x + gap_x, mb_y, p3_w, mb_row_h)
+	_mb_perm_helper_rect = Rect2(_mb_confirm_toggle_rect.end.x + gap_x, mb_y, iw - p3_w * 2.0 - gap_x * 2.0, mb_row_h)
 
 	# Row 5 (anchored neatly at bottom of body LCD): [岛内聊天] [进入桌宠] [看一眼屏] [伴侣令牌] [吊销]
 	var bot_row_y := _body_rect.end.y - (10.0 if not is_large else 14.0) - mb_row_h
@@ -1060,6 +1073,35 @@ func _handle_maibot_tab_click(mp: Vector2) -> void:
 		ValleyPocketUiTheme.play_sfx("tab", self)
 		queue_redraw()
 		return
+	if _mb_screen_pick_rect.has_point(mp) and maibot_companion != null:
+		var cyc: Dictionary = maibot_companion.call("cycle_selected_screen") as Dictionary
+		if bool(cyc.get("ok", false)):
+			_feedback_text = "已切换截屏目标：%s" % String(cyc.get("detail", cyc.get("label", "主屏")))
+			ValleyPocketUiTheme.play_sfx("tab", self)
+		else:
+			_feedback_text = String(cyc.get("error", "当前仅检测到 1 块屏幕"))
+			ValleyPocketUiTheme.play_sfx("deny", self)
+		queue_redraw()
+		return
+	if _mb_confirm_toggle_rect.has_point(mp) and maibot_companion != null:
+		var next_cf := not bool(maibot_companion.get("confirm_before_desktop_send"))
+		maibot_companion.call("set_confirm_before_desktop_send", next_cf)
+		_feedback_text = "已开启发前预览确认" if next_cf else "已关闭发前预览确认"
+		ValleyPocketUiTheme.play_sfx("tab", self)
+		queue_redraw()
+		return
+	if _mb_perm_helper_rect.has_point(mp) and maibot_companion != null:
+		var caps_h: Dictionary = maibot_companion.call("get_platform_capabilities") as Dictionary if maibot_companion.has_method("get_platform_capabilities") else {}
+		if bool(caps_h.get("permission_settings_supported", false)):
+			var ops: Dictionary = maibot_companion.call("open_screen_permission_settings") as Dictionary
+			_feedback_text = "已打开系统录屏权限设置" if bool(ops.get("ok", false)) else String(ops.get("error", "无法打开系统设置"))
+			ValleyPocketUiTheme.play_sfx("confirm" if bool(ops.get("ok", false)) else "deny", self)
+		else:
+			var asr: Dictionary = maibot_companion.call("trigger_apps_share") as Dictionary
+			_feedback_text = "请确认要分享的应用列表" if bool(asr.get("pending_confirm", false)) else ("已分享当前运行应用" if bool(asr.get("ok", false)) else String(asr.get("error", "无法分享运行应用")))
+			ValleyPocketUiTheme.play_sfx("confirm" if bool(asr.get("ok", false)) else "deny", self)
+		queue_redraw()
+		return
 	if _mb_open_chat_rect.has_point(mp):
 		ValleyPocketUiTheme.play_sfx("confirm", self)
 		close_modal()
@@ -1072,7 +1114,14 @@ func _handle_maibot_tab_click(mp: Vector2) -> void:
 		return
 	if _mb_read_screen_rect.has_point(mp) and maibot_companion != null:
 		var rsr: Dictionary = maibot_companion.call("trigger_screen_read") as Dictionary
-		_feedback_text = "已发送读屏请求" if bool(rsr.get("ok", false)) else String(rsr.get("error", "当前不可读屏"))
+		if bool(rsr.get("pending_confirm", false)):
+			_feedback_text = "请预览截图并确认发送"
+		elif bool(rsr.get("ok", false)):
+			_feedback_text = "已发送读屏请求"
+		elif bool(rsr.get("needs_macos_permission", false)):
+			_feedback_text = "缺少录屏权限，请点上方「录屏权限」前往授权"
+		else:
+			_feedback_text = String(rsr.get("error", "当前不可读屏"))
 		ValleyPocketUiTheme.play_sfx("confirm" if bool(rsr.get("ok", false)) else "deny", self)
 		queue_redraw()
 		return
@@ -1287,14 +1336,27 @@ func _draw_maibot_tab(f: Font, ix: float, iw: float, is_large: bool) -> void:
 	var has_desk := p_scr or p_app
 	M.draw_icon_keycap(self, _mb_revoke_desktop_rect, "close", "撤回桌面", "normal" if has_desk else "locked", has_desk and _kstate.is_pressed("mb_revoke_desktop"), has_desk and _kstate.is_hovered("mb_revoke_desktop"))
 
-	# Platform capability note & feedback line
-	var info_y := _mb_perm_screen_rect.end.y + (6.0 if not is_large else 10.0)
+	# Row 4b: Desktop options [截屏:主屏/屏幕N] [发前确认:开/关] [录屏权限 / 分享应用]
 	var caps: Dictionary = mc.call("get_platform_capabilities") as Dictionary if (mc != null and mc.has_method("get_platform_capabilities")) else {}
+	var scr_lbl := String(mc.call("get_selected_screen_label")) if (mc != null and mc.has_method("get_selected_screen_label")) else "主屏"
+	var multi_scr := mc != null and (mc.call("get_available_screens") as Array).size() > 1
+	M.draw_icon_keycap(self, _mb_screen_pick_rect, "", "截屏:%s" % scr_lbl, "normal" if (scr_sup and multi_scr) else "locked", scr_sup and multi_scr and _kstate.is_pressed("mb_screen_pick"), scr_sup and multi_scr and _kstate.is_hovered("mb_screen_pick"))
+	var cf_on := mc != null and bool(mc.get("confirm_before_desktop_send"))
+	M.draw_icon_keycap(self, _mb_confirm_toggle_rect, "", "发前确认:" + ("开" if cf_on else "关"), "mint" if cf_on else "normal", _kstate.is_pressed("mb_confirm_toggle"), _kstate.is_hovered("mb_confirm_toggle"))
+	var has_perm_jump := bool(caps.get("permission_settings_supported", false))
+	if has_perm_jump:
+		M.draw_icon_keycap(self, _mb_perm_helper_rect, "gear", "录屏权限", "normal", _kstate.is_pressed("mb_perm_helper"), _kstate.is_hovered("mb_perm_helper"))
+	else:
+		var can_share_apps := ready and p_app and mc != null and not bool(mc.get("sending"))
+		M.draw_icon_keycap(self, _mb_perm_helper_rect, "terminal", "分享应用", "normal" if can_share_apps else "locked", can_share_apps and _kstate.is_pressed("mb_perm_helper"), can_share_apps and _kstate.is_hovered("mb_perm_helper"))
+
+	# Platform capability note & feedback line
+	var info_y := _mb_screen_pick_rect.end.y + (6.0 if not is_large else 10.0)
 	var cap_txt := "平台：%s · %s" % [String(caps.get("screen_capture_note", "不支持截屏")), String(caps.get("applications_note", "不支持应用读取"))]
 	M.draw_text(self, f, Vector2(ix, M.text_baseline_y(info_y, 16.0, 12)), M.fit_text_px(cap_txt, iw, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
 	var fb_txt := _feedback_text if not _feedback_text.is_empty() else (String(mc.get("last_error")) if mc != null else "")
 	if not fb_txt.is_empty() and info_y + 18.0 < _mb_open_chat_rect.position.y - 4.0:
-		M.draw_text(self, f, Vector2(ix, M.text_baseline_y(info_y + 18.0, 16.0, 12)), M.fit_text_px(fb_txt, iw, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT if ("成功" in fb_txt or "已复制" in fb_txt or "已请求复制" in fb_txt or "已存本地" in fb_txt or "已吊销" in fb_txt or "已撤回" in fb_txt or "已授权" in fb_txt or "已允许" in fb_txt or "已发送" in fb_txt) else M.COL_DANGER)
+		M.draw_text(self, f, Vector2(ix, M.text_baseline_y(info_y + 18.0, 16.0, 12)), M.fit_text_px(fb_txt, iw, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT if ("成功" in fb_txt or "已复制" in fb_txt or "已请求复制" in fb_txt or "已存本地" in fb_txt or "已吊销" in fb_txt or "已撤回" in fb_txt or "已授权" in fb_txt or "已允许" in fb_txt or "已发送" in fb_txt or "已切换" in fb_txt or "已开启" in fb_txt or "已关闭" in fb_txt or "已打开" in fb_txt or "已分享" in fb_txt or "请预览" in fb_txt or "请确认" in fb_txt) else M.COL_DANGER)
 
 	# Row 5: Quick actions
 	M.draw_icon_keycap(self, _mb_open_chat_rect, "chat", "岛内聊天", "mint", _kstate.is_pressed("mb_open_chat"), _kstate.is_hovered("mb_open_chat"))

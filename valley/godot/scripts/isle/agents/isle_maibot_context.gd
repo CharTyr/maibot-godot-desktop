@@ -13,6 +13,7 @@ const IsleAgentLivingScript = preload("res://scripts/isle/agents/isle_agent_livi
 const IsleDailyLifeScript = preload("res://scripts/isle/social/isle_daily_life.gd")
 
 const CONTEXT_TAG_PREFIX := "[山谷实况]"
+const DESKTOP_APPS_TAG_PREFIX := "[桌面应用]"
 
 const WEATHER_ZH := {
 	"clear": "晴朗",
@@ -314,23 +315,40 @@ static func format_context_header(snap: Dictionary) -> String:
 	return "%s %s" % [CONTEXT_TAG_PREFIX, "｜".join(segs)]
 
 
-static func attach_context_to_wire_text(user_text: String, snap: Dictionary) -> String:
+static func format_desktop_apps_header(summary_text: String, total_count: int = 0) -> String:
+	var clean := summary_text.strip_edges()
+	if clean.is_empty():
+		return ""
+	if total_count > 0:
+		return "%s 当前运行应用：%s（共 %d 个进程）" % [DESKTOP_APPS_TAG_PREFIX, clean, total_count]
+	return "%s 当前运行应用：%s" % [DESKTOP_APPS_TAG_PREFIX, clean]
+
+
+static func attach_context_to_wire_text(user_text: String, snap: Dictionary, extra_headers: PackedStringArray = PackedStringArray()) -> String:
 	var clean := user_text.strip_edges()
+	var lines: PackedStringArray = PackedStringArray()
 	var hdr := format_context_header(snap)
-	if hdr.is_empty():
+	if not hdr.is_empty():
+		lines.append(hdr)
+	for eh in extra_headers:
+		var eh_clean := eh.strip_edges()
+		if not eh_clean.is_empty():
+			lines.append(eh_clean)
+	if lines.is_empty():
 		return clean
-	return "%s\n%s" % [hdr, clean]
+	lines.append(clean)
+	return "\n".join(lines)
 
 
 static func strip_context_from_display_text(raw_text: String) -> String:
-	## Removes leading `[山谷实况] ...` header line when displaying user messages or synced history.
+	## Removes leading `[山谷实况] ...` / `[桌面应用] ...` header lines when displaying user messages or synced history.
 	var s := raw_text.strip_edges()
-	if not s.begins_with(CONTEXT_TAG_PREFIX):
-		return s
-	var nl := s.find("\n")
-	if nl < 0:
-		return ""
-	return s.substr(nl + 1).strip_edges()
+	while s.begins_with(CONTEXT_TAG_PREFIX) or s.begins_with(DESKTOP_APPS_TAG_PREFIX):
+		var nl := s.find("\n")
+		if nl < 0:
+			return ""
+		s = s.substr(nl + 1).strip_edges()
+	return s
 
 
 static func format_proactive_moment(entry: Dictionary, resident_name: String = "麦麦") -> Dictionary:

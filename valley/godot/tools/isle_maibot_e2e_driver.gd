@@ -215,7 +215,30 @@ func _run() -> void:
 	var app_en: Dictionary = comp.set_desktop_app_read(true)
 	_assert(bool(scr_en.get("ok", false)) and bool(app_en.get("ok", false)), "Authorized synthetic desktop perception")
 	_assert(await _wait_until(func() -> bool: return comp.is_ready(), 5.0), "WS reconnected cleanly after screen_read authorization")
-	for _i in range(30):
+
+	# With confirm_before_desktop_send=true (default), probe_auth_scr pauses for preview confirmation!
+	_assert(await _wait_until(func() -> bool: return comp.has_pending_desktop_confirm(), 5.0), "Authorized capture_screen paused for pre-send preview confirmation")
+	var pet_cf: Dictionary = k.desktop_pet_mode.get_debug_snapshot()
+	_assert(bool(pet_cf.get("desktop_confirm_open", false)) and (pet_cf.get("confirm_rect", Rect2()) as Rect2).has_area(), "Desktop Pet Mode opened preview confirmation card")
+	var appr_res: Dictionary = comp.approve_pending_desktop_confirm()
+	_assert(bool(appr_res.get("ok", false)), "Approved first synthetic screen capture confirmation")
+
+	# Mock server sends second probe_reject_scr -> reject it over live WS!
+	_assert(await _wait_until(func() -> bool: return comp.has_pending_desktop_confirm(), 5.0), "Second capture_screen probe paused for confirmation")
+	var rej_res: Dictionary = comp.reject_pending_desktop_confirm("用户取消了本次截屏")
+	_assert(bool(rej_res.get("ok", false)), "Rejected second synthetic screen capture confirmation")
+
+	# Proactively share running apps (synthetic!) -> confirm -> sends [桌面应用] header over live HTTP chat
+	var pre_app_msgs: int = comp.get_messages().size()
+	var app_sh: Dictionary = comp.trigger_apps_share()
+	_assert(bool(app_sh.get("ok", false)) and bool(app_sh.get("pending_confirm", false)), "Active app share entered preview confirmation")
+	var app_ok: Dictionary = comp.approve_pending_desktop_confirm()
+	_assert(bool(app_ok.get("ok", false)), "Approved active running-apps share")
+	_assert(await _wait_until(func() -> bool:
+		var ms2: Array = comp.get_messages()
+		return ms2.size() >= pre_app_msgs + 2 and String(ms2[ms2.size() - 1].get("who", "")) == "bot"
+	, 5.0), "Live HTTP chat delivered [桌面应用] share and received reply")
+	for _i in range(10):
 		await process_frame
 
 	# Revoke desktop perception -> WS reconnects with screen_read=false

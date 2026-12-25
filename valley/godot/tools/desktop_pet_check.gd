@@ -129,15 +129,38 @@ func _run() -> void:
 	var expected_support: bool = (
 		(OS.get_name() == "Windows" and DisplayServer.get_name() == "Windows")
 		or (OS.get_name() == "macOS" and DisplayServer.get_name() == "macOS" and DisplayServer.has_feature(DisplayServer.FEATURE_SCREEN_CAPTURE))
+		or (OS.get_name() in ["Linux", "FreeBSD", "NetBSD", "OpenBSD"] and DisplayServer.get_name() != "headless" and DisplayServer.has_feature(DisplayServer.FEATURE_SCREEN_CAPTURE))
 	)
 	_assert(
 		DesktopCapsScript.is_screen_capture_supported() == expected_support,
 		"3.1 Screen capture support matches platform gate (%s)" % str(expected_support)
 	)
+	_assert(
+		DesktopCapsScript.is_screen_capture_supported_for("Windows", "Windows", true, false)
+		and DesktopCapsScript.is_screen_capture_supported_for("macOS", "macOS", true, false)
+		and not DesktopCapsScript.is_screen_capture_supported_for("macOS", "macOS", false, false)
+		and DesktopCapsScript.is_screen_capture_supported_for("Linux", "X11", true, false)
+		and not DesktopCapsScript.is_screen_capture_supported_for("Linux", "Wayland", false, false)
+		and not DesktopCapsScript.is_screen_capture_supported_for("Linux", "headless", true, false)
+		and not DesktopCapsScript.is_screen_capture_supported_for("Windows", "Windows", true, true),
+		"3.1a Pure platform matrix covers Windows, macOS, Linux X11/Wayland, headless, and web/mobile"
+	)
 	var caps: Dictionary = DesktopCapsScript.get_platform_capabilities()
 	_assert(
-		bool(caps.get("screen_capture_supported", false)) == expected_support and not String(caps.get("os", "")).is_empty(),
-		"3.1b Platform capability summary reports truthfully (%s)" % String(caps.get("os", ""))
+		bool(caps.get("screen_capture_supported", false)) == expected_support
+		and not String(caps.get("os", "")).is_empty()
+		and (OS.get_name() != "macOS" or bool(caps.get("app_titles_supported", false))),
+		"3.1b Platform capability summary reports truthfully including macOS titles (%s)" % String(caps.get("os", ""))
+	)
+	_assert(
+		int(enc.get("width", 0)) == 64 and int(enc.get("height", 0)) == 32
+		and DesktopCapsScript.build_screen_ack_from_capture(enc).has("result"),
+		"3.1c encode_screen_image reports output dimensions and builds valid ack payload"
+	)
+	var perm_res: Dictionary = DesktopCapsScript.open_screen_permission_settings()
+	_assert(
+		not bool(perm_res.get("ok", true)) and not String(perm_res.get("error", "")).is_empty(),
+		"3.1d open_screen_permission_settings safely declines in headless mode"
 	)
 	var ack: Dictionary = DesktopCapsScript.capture_screen_ack()
 	if expected_support:
@@ -178,6 +201,45 @@ func _run() -> void:
 	_assert(
 		DesktopCapsScript._limit_field("x".repeat(5000)).length() == DesktopCapsScript.MAX_FIELD_LENGTH,
 		"4.4 Fields cap at 4096 characters"
+	)
+	var merged_mac: Array = DesktopCapsScript._merge_macos_window_titles(
+		[
+			{"pid": 100, "process": "Code"},
+			{"pid": 200, "process": "Finder"},
+			{"pid": 300, "process": "daemon_bg"},
+		],
+		[
+			{"pid": 100, "owner": "Code", "title": "MaiValley\tWorkspace"},
+			{"pid": 100, "owner": "Code", "title": "Older Back Window"},
+			{"pid": 200, "owner": "Finder", "title": ""},
+			{"pid": 400, "owner": "Preview", "title": "Sketch.png"},
+		]
+	)
+	_assert(
+		merged_mac.size() == 4
+		and String((merged_mac[0] as Dictionary).get("title", "")) == "MaiValley Workspace"
+		and String((merged_mac[1] as Dictionary).get("title", "")) == ""
+		and String((merged_mac[3] as Dictionary).get("process", "")) == "Preview"
+		and String((merged_mac[3] as Dictionary).get("title", "")) == "Sketch.png",
+		"4.5 macOS window title merge attaches frontmost title, sanitizes whitespace, and keeps untitled/fallback rows"
+	)
+	var app_sum: Dictionary = DesktopCapsScript.summarize_running_applications([
+		{"process": "launchd", "title": ""},
+		{"process": "svchost", "title": ""},
+		{"process": "Electron Helper", "title": ""},
+		{"process": "T3 Code", "title": "MaiValley"},
+		{"process": "T3 Code", "title": "MaiValley"},
+		{"process": "QQ", "title": "QQ"},
+		{"process": "Godot", "title": ""},
+	], 5)
+	var sum_entries: Array = app_sum.get("entries", []) as Array
+	_assert(
+		sum_entries.size() == 3
+		and String(sum_entries[0]) == "T3 Code「MaiValley」"
+		and String(sum_entries[1]) == "QQ"
+		and String(sum_entries[2]) == "Godot"
+		and int(app_sum.get("titled_count", 0)) == 2,
+		"4.6 summarize_running_applications prioritizes titled apps, filters OS noise, and deduplicates (%s)" % str(sum_entries)
 	)
 
 	# 5. Presenter binds chat events to actor motion and owned world bubbles

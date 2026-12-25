@@ -10,6 +10,7 @@ const IsleDialogueBoxScript = preload("res://scripts/isle/ui/isle_dialogue_box.g
 const IsleContextMenuScript = preload("res://scripts/isle/ui/isle_context_menu.gd")
 const IslePentatonicBarScript = preload("res://scripts/isle/ui/isle_pentatonic_bar.gd")
 const IsleHarborOverlayScript = preload("res://scripts/isle/ui/isle_harbor_overlay.gd")
+const IsleDesktopConfirmOverlayScript = preload("res://scripts/isle/ui/isle_desktop_confirm_overlay.gd")
 const IsleMotionScript = preload("res://scripts/isle/ui/isle_motion.gd")
 
 const MODAL_DEFS: Dictionary = {
@@ -199,6 +200,7 @@ var pentatonic_bar: IslePentatonicBarScript
 var harbor_overlay: IsleHarborOverlayScript
 var context_menu: IsleContextMenuScript
 var dialogue: IsleDialogueBoxScript
+var desktop_confirm_overlay: IsleDesktopConfirmOverlayScript
 var room_wipe_rect: ColorRect
 var _room_wipe_tw: Tween = null
 var _room_wipe_active: bool = false
@@ -518,6 +520,8 @@ func set_maibot_companion(p_companion: Variant) -> void:
 	var cm = _peek_modal("companion_chat_modal")
 	if cm != null and cm.has_method("setup"):
 		cm.call("setup", p_companion)
+	if desktop_confirm_overlay != null and desktop_confirm_overlay.has_method("setup"):
+		desktop_confirm_overlay.call("setup", p_companion)
 
 
 func _notification(what: int) -> void:
@@ -596,7 +600,7 @@ func _sync_viewport_sizes() -> void:
 	if ui_blit_rect != null:
 		ui_blit_rect.position = Vector2.ZERO
 		ui_blit_rect.size = Vector2(float(vp_w * ui_pixel_scale), float(vp_h * ui_pixel_scale))
-	for c in [world_bubble_overlay, hud, pentatonic_bar, harbor_overlay, context_menu, dialogue, room_wipe_rect]:
+	for c in [world_bubble_overlay, hud, pentatonic_bar, harbor_overlay, context_menu, dialogue, desktop_confirm_overlay, room_wipe_rect]:
 		_apply_ctrl_rect(c, vis_sz)
 	for k in _modals.keys():
 		_apply_ctrl_rect(_modals[k], vis_sz)
@@ -791,6 +795,14 @@ func _ensure_built() -> void:
 	ui_sub_viewport.add_child(dialogue)
 	_bind_idle_process_gate(dialogue)
 
+	desktop_confirm_overlay = IsleDesktopConfirmOverlayScript.new()
+	desktop_confirm_overlay.name = "IsleDesktopConfirmOverlay"
+	ui_sub_viewport.add_child(desktop_confirm_overlay)
+	_apply_ctrl_rect(desktop_confirm_overlay, ui_viewport_size)
+	_bind_idle_process_gate(desktop_confirm_overlay)
+	if _ctx.has("maibot_companion"):
+		desktop_confirm_overlay.setup(_ctx.get("maibot_companion"))
+
 	room_wipe_rect = ColorRect.new()
 	room_wipe_rect.name = "WarmInkRoomWipe"
 	room_wipe_rect.set_anchors_preset(Control.PRESET_FULL_RECT)
@@ -850,6 +862,8 @@ func _reorder_ui_layers() -> void:
 		ordered.append(dialogue)
 	if context_menu != null and context_menu.get_parent() == ui_sub_viewport:
 		ordered.append(context_menu)
+	if desktop_confirm_overlay != null and desktop_confirm_overlay.get_parent() == ui_sub_viewport:
+		ordered.append(desktop_confirm_overlay)
 	if room_wipe_rect != null and room_wipe_rect.get_parent() == ui_sub_viewport:
 		ordered.append(room_wipe_rect)
 	for idx in range(ordered.size()):
@@ -1497,7 +1511,7 @@ func is_modal_blocking() -> bool:
 
 
 func is_input_blocked() -> bool:
-	return _room_wipe_active or is_any_modal_open() or (dialogue != null and dialogue.is_open) or (context_menu != null and context_menu.is_open)
+	return _room_wipe_active or is_any_modal_open() or (dialogue != null and dialogue.is_open) or (context_menu != null and context_menu.is_open) or (desktop_confirm_overlay != null and desktop_confirm_overlay.is_open)
 
 
 func is_autonomy_blocked() -> bool:
@@ -2080,6 +2094,14 @@ func _unhandled_input(event: InputEvent) -> void:
 		return
 	var ke := event as InputEventKey
 	if not ke.pressed or ke.echo:
+		return
+	if desktop_confirm_overlay != null and desktop_confirm_overlay.is_open:
+		if ke.keycode == KEY_ESCAPE:
+			desktop_confirm_overlay.reject()
+			get_viewport().set_input_as_handled()
+		elif ke.keycode == KEY_ENTER or ke.keycode == KEY_KP_ENTER:
+			desktop_confirm_overlay.approve()
+			get_viewport().set_input_as_handled()
 		return
 	if is_modal_open("daily_book"):
 		if ke.keycode == KEY_ESCAPE:

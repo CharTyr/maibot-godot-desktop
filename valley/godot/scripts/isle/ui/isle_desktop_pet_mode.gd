@@ -134,6 +134,7 @@ var _chat_settings_rect_ui: Rect2 = Rect2()
 var _chat_log_rect_ui: Rect2 = Rect2()
 var _chat_composer_rect_ui: Rect2 = Rect2()
 var _chat_screen_rect_ui: Rect2 = Rect2()
+var _chat_apps_rect_ui: Rect2 = Rect2()
 var _chat_send_rect_ui: Rect2 = Rect2()
 var _chat_scroll_offset: float = 0.0
 var _chat_max_scroll: float = 0.0
@@ -141,6 +142,14 @@ var _chat_stick_to_bottom: bool = true
 var _chat_moment_hits_ui: Array[Dictionary] = []
 var _chat_feedback_text: String = ""
 var _companion_bound: Variant = null
+var _confirm_rect_ui: Rect2 = Rect2()
+var _confirm_close_rect_ui: Rect2 = Rect2()
+var _confirm_preview_rect_ui: Rect2 = Rect2()
+var _confirm_cancel_rect_ui: Rect2 = Rect2()
+var _confirm_approve_rect_ui: Rect2 = Rect2()
+var _confirm_tex: ImageTexture = null
+var _confirm_sig: String = ""
+var _confirm_tick_acc: float = 0.0
 
 var _magnify_accum: float = 0.0
 var _last_magnify_ms: int = 0
@@ -468,6 +477,11 @@ func enter_mode() -> Dictionary:
 		_chat_composer.visible = false
 		_chat_composer.clear()
 	_bind_companion_signals()
+	var comp_ent: Variant = _get_companion()
+	if comp_ent != null and comp_ent.has_method("get_pending_desktop_confirm"):
+		_sync_confirm_texture(comp_ent.call("get_pending_desktop_confirm") as Dictionary)
+	if _has_desktop_confirm():
+		_resize_for_chat_drawer_toggle()
 	_kstate.reset(_overlay_ctrl)
 	_pet_presenter.reset()
 
@@ -534,6 +548,8 @@ func exit_mode(immediate: bool = false) -> Dictionary:
 	_dragging = false
 	_menu_open = false
 	_toolbar_visible = false
+	_confirm_tex = null
+	_confirm_sig = ""
 	_pet_presenter.reset()
 	visible = false
 	if _pet_viewport != null and is_instance_valid(_pet_viewport):
@@ -666,6 +682,41 @@ func _bind_companion_signals() -> void:
 		comp.activity_changed.connect(_on_companion_activity_changed)
 	if comp.has_signal("permissions_changed") and not comp.permissions_changed.is_connected(_on_companion_changed):
 		comp.permissions_changed.connect(_on_companion_changed)
+	if comp.has_signal("desktop_confirm_changed") and not comp.desktop_confirm_changed.is_connected(_on_companion_desktop_confirm_changed):
+		comp.desktop_confirm_changed.connect(_on_companion_desktop_confirm_changed)
+
+
+func _has_desktop_confirm() -> bool:
+	var comp: Variant = _get_companion()
+	return comp != null and comp.has_method("has_pending_desktop_confirm") and bool(comp.call("has_pending_desktop_confirm"))
+
+
+func _sync_confirm_texture(pending: Dictionary) -> void:
+	if pending.is_empty() or String(pending.get("kind", "")) != "screen":
+		_confirm_tex = null
+		_confirm_sig = ""
+		return
+	var sig := "%s|%d|%s" % [String(pending.get("cmd_id", "")), int(pending.get("screen_index", 0)), String(pending.get("captured_at", ""))]
+	if sig == _confirm_sig and _confirm_tex != null:
+		return
+	_confirm_sig = sig
+	_confirm_tex = null
+	var raw_v: Variant = pending.get("png", PackedByteArray())
+	if raw_v is PackedByteArray and not (raw_v as PackedByteArray).is_empty():
+		var img := Image.new()
+		if img.load_png_from_buffer(raw_v as PackedByteArray) == OK and not img.is_empty():
+			_confirm_tex = ImageTexture.create_from_image(img)
+
+
+func _on_companion_desktop_confirm_changed(pending: Dictionary) -> void:
+	_sync_confirm_texture(pending)
+	if not is_active:
+		return
+	_confirm_tick_acc = 0.0
+	_resize_for_chat_drawer_toggle()
+	_request_passthrough_refresh(1)
+	if _overlay_ctrl != null:
+		_overlay_ctrl.queue_redraw()
 
 
 func _on_companion_changed() -> void:
@@ -688,7 +739,7 @@ func _on_companion_activity_changed(_thinking: bool, _caption: String) -> void:
 
 
 func _resolve_active_window_size(compact_sz: Vector2i) -> Vector2i:
-	if not _chat_open:
+	if not _chat_open and not _has_desktop_confirm():
 		return compact_sz
 	var extra_w := int(roundf(float(CHAT_DRAWER_BASE_W + CHAT_DRAWER_PAD_RIGHT) * maxf(1.0, _ui_scale_f)))
 	return Vector2i(compact_sz.x + extra_w, compact_sz.y)
@@ -960,6 +1011,31 @@ func _compute_control_layout() -> void:
 	_btn_zoom_out_ui = Rect2(_btn_return_ui.end.x + gap, bar_y + pad_y, zm_w, btn_h)
 	_btn_zoom_in_ui = Rect2(_btn_zoom_out_ui.end.x + gap, bar_y + pad_y, zm_w, btn_h)
 
+	var has_confirm := _has_desktop_confirm()
+	if has_confirm:
+		var qx := roundf(stage_vs.x + 4.0)
+		var qy := 12.0
+		var qw := float(CHAT_DRAWER_BASE_W)
+		var qh := maxf(184.0, stage_vs.y - 24.0)
+		_confirm_rect_ui = Rect2(qx, qy, qw, qh)
+		var qpad := 8.0
+		var qhdr_h := 24.0
+		_confirm_close_rect_ui = Rect2(qx + qw - qpad - 24.0, qy + qpad, 24.0, qhdr_h)
+		var qfoot_h := 26.0
+		var qfoot_y := qy + qh - qpad - qfoot_h
+		var qbtn_w := floorf((qw - qpad * 2.0 - 6.0) * 0.5)
+		_confirm_cancel_rect_ui = Rect2(qx + qpad, qfoot_y, qbtn_w, qfoot_h)
+		_confirm_approve_rect_ui = Rect2(_confirm_cancel_rect_ui.end.x + 6.0, qfoot_y, qw - qpad * 2.0 - qbtn_w - 6.0, qfoot_h)
+		var qprev_y := qy + qpad + qhdr_h + 6.0
+		var qprev_h := maxf(72.0, qfoot_y - 22.0 - qprev_y)
+		_confirm_preview_rect_ui = Rect2(qx + qpad, qprev_y, qw - qpad * 2.0, qprev_h)
+	else:
+		_confirm_rect_ui = Rect2()
+		_confirm_close_rect_ui = Rect2()
+		_confirm_preview_rect_ui = Rect2()
+		_confirm_cancel_rect_ui = Rect2()
+		_confirm_approve_rect_ui = Rect2()
+
 	if _chat_open:
 		var cx := roundf(stage_vs.x + 4.0)
 		var cy := 12.0
@@ -974,18 +1050,26 @@ func _compute_control_layout() -> void:
 		_chat_settings_rect_ui = Rect2(_chat_close_rect_ui.position.x - 4.0 - set_w, cy + pad, set_w, hdr_h)
 		var foot_h := 26.0
 		var foot_y := cy + ch - pad - foot_h
-		var send_w := 46.0
+		var send_w := 44.0
 		_chat_send_rect_ui = Rect2(cx + cw - pad - send_w, foot_y, send_w, foot_h)
 		var comp: Variant = _get_companion()
+		var cur_x := cx + pad
 		var show_scr := comp != null and bool(comp.call("is_ready")) and bool(comp.call("is_screen_read_authorized_for_active_target")) and bool(comp.get("remote_screen_enabled"))
-		var scr_w := 38.0 if show_scr else 0.0
 		if show_scr:
-			_chat_screen_rect_ui = Rect2(cx + pad, foot_y, scr_w, foot_h)
+			var scr_w := 36.0
+			_chat_screen_rect_ui = Rect2(cur_x, foot_y, scr_w, foot_h)
+			cur_x = _chat_screen_rect_ui.end.x + 4.0
 		else:
 			_chat_screen_rect_ui = Rect2()
-		var inp_x := (_chat_screen_rect_ui.end.x + 4.0) if show_scr else (cx + pad)
-		var inp_w := maxf(80.0, _chat_send_rect_ui.position.x - 4.0 - inp_x)
-		_chat_composer_rect_ui = Rect2(inp_x, foot_y, inp_w, foot_h)
+		var show_apps := comp != null and bool(comp.call("is_ready")) and bool(comp.call("is_app_read_authorized_for_active_target"))
+		if show_apps:
+			var app_w := 36.0
+			_chat_apps_rect_ui = Rect2(cur_x, foot_y, app_w, foot_h)
+			cur_x = _chat_apps_rect_ui.end.x + 4.0
+		else:
+			_chat_apps_rect_ui = Rect2()
+		var inp_w := maxf(72.0, _chat_send_rect_ui.position.x - 4.0 - cur_x)
+		_chat_composer_rect_ui = Rect2(cur_x, foot_y, inp_w, foot_h)
 		var log_y := cy + pad + hdr_h + 6.0
 		var log_h := maxf(80.0, foot_y - 6.0 - log_y)
 		_chat_log_rect_ui = Rect2(cx + pad, log_y, cw - pad * 2.0, log_h)
@@ -993,7 +1077,7 @@ func _compute_control_layout() -> void:
 			_chat_composer.position = _chat_composer_rect_ui.position * _ui_scale_f
 			_chat_composer.size = _chat_composer_rect_ui.size * _ui_scale_f
 			_chat_composer.add_theme_font_size_override("font_size", int(roundf(12.0 * _ui_scale_f)))
-			_chat_composer.visible = true
+			_chat_composer.visible = not has_confirm
 	else:
 		_chat_rect_ui = Rect2()
 		_chat_close_rect_ui = Rect2()
@@ -1001,6 +1085,7 @@ func _compute_control_layout() -> void:
 		_chat_log_rect_ui = Rect2()
 		_chat_composer_rect_ui = Rect2()
 		_chat_screen_rect_ui = Rect2()
+		_chat_apps_rect_ui = Rect2()
 		_chat_send_rect_ui = Rect2()
 		if _chat_composer != null:
 			_chat_composer.visible = false
@@ -1014,11 +1099,14 @@ func _build_context_menu_layout() -> void:
 	var vs := _get_overlay_size()
 	var comp: Variant = _get_companion()
 	var can_read_scr := comp != null and bool(comp.call("is_ready")) and bool(comp.call("is_screen_read_authorized_for_active_target")) and bool(comp.get("remote_screen_enabled"))
+	var can_share_apps := comp != null and bool(comp.call("is_ready")) and bool(comp.call("is_app_read_authorized_for_active_target"))
 	var defs: Array[Dictionary] = [
 		{"id": "toggle_chat", "label": "收起聊天" if _chat_open else "聊天", "icon": "chat", "enabled": true, "tone": "mint"},
 	]
 	if can_read_scr:
 		defs.append({"id": "read_screen", "label": "看一眼屏幕", "icon": "", "enabled": not bool(comp.get("reading_screen")), "tone": "normal"})
+	if can_share_apps:
+		defs.append({"id": "share_apps", "label": "看看我在用什么", "icon": "", "enabled": not bool(comp.get("sending")), "tone": "normal"})
 	defs.append({"id": "open_companion_settings", "label": "陪伴设置", "icon": "", "enabled": true, "tone": "normal"})
 	defs.append({"id": "return_isle", "label": "返回小岛", "icon": "home", "enabled": true, "tone": "normal"})
 	defs.append({"id": "zoom_in", "label": "+ 放大", "icon": "", "enabled": zoom_index < BASE_SIZES.size() - 1, "tone": "normal"})
@@ -1045,12 +1133,18 @@ func _collect_hit_rects() -> Dictionary:
 			hits["zoom_out"] = _btn_zoom_out_ui
 		if zoom_index < BASE_SIZES.size() - 1:
 			hits["zoom_in"] = _btn_zoom_in_ui
-	if _chat_open:
+	if _has_desktop_confirm():
+		hits["confirm_close"] = _confirm_close_rect_ui
+		hits["confirm_cancel"] = _confirm_cancel_rect_ui
+		hits["confirm_approve"] = _confirm_approve_rect_ui
+	elif _chat_open:
 		hits["chat_close"] = _chat_close_rect_ui
 		hits["chat_settings"] = _chat_settings_rect_ui
 		hits["chat_send"] = _chat_send_rect_ui
 		if _chat_screen_rect_ui.has_area():
 			hits["chat_screen"] = _chat_screen_rect_ui
+		if _chat_apps_rect_ui.has_area():
+			hits["chat_apps"] = _chat_apps_rect_ui
 		for i in range(_chat_moment_hits_ui.size()):
 			hits["chat_moment_%d" % i] = _chat_moment_hits_ui[i]["rect"] as Rect2
 	if _menu_open:
@@ -1160,6 +1254,8 @@ func _in_hover_area(point: Vector2) -> bool:
 			bar = bar.expand(Vector2(bar.position.x, body.end.y))
 		if bar.grow(6.0 * _ui_scale_f).has_point(point):
 			return true
+	if _has_desktop_confirm() and _confirm_rect_ui.grow(6.0).has_point(point / _ui_scale_f):
+		return true
 	if _chat_open and _chat_rect_ui.grow(6.0).has_point(point / _ui_scale_f):
 		return true
 	return _menu_open and _menu_rect_ui.grow(6.0).has_point(point / _ui_scale_f)
@@ -1184,7 +1280,9 @@ func _input(event: InputEvent) -> void:
 			var comp_focused := _chat_composer != null and _chat_composer.visible and _chat_composer.has_focus()
 			match ke.keycode:
 				KEY_ESCAPE:
-					if _menu_open:
+					if _has_desktop_confirm():
+						_reject_desktop_confirm()
+					elif _menu_open:
 						_menu_open = false
 						_request_passthrough_refresh(1)
 						if _overlay_ctrl != null:
@@ -1196,6 +1294,12 @@ func _input(event: InputEvent) -> void:
 					if get_viewport() != null:
 						get_viewport().set_input_as_handled()
 					return
+				KEY_ENTER, KEY_KP_ENTER:
+					if _has_desktop_confirm():
+						_approve_desktop_confirm()
+						if get_viewport() != null:
+							get_viewport().set_input_as_handled()
+						return
 				KEY_EQUAL, KEY_KP_ADD:
 					if not comp_focused:
 						step_zoom(1)
@@ -1299,6 +1403,18 @@ func _on_overlay_gui_input(event: InputEvent) -> void:
 					_menu_open = false
 					_request_passthrough_refresh(1)
 					_overlay_ctrl.queue_redraw()
+				# 1a. Desktop pre-send confirmation card takes top priority
+				if _has_desktop_confirm() and _confirm_rect_ui.has_point(mp):
+					if _confirm_approve_rect_ui.has_point(mp):
+						_approve_desktop_confirm()
+						_overlay_ctrl.accept_event()
+						return
+					if _confirm_cancel_rect_ui.has_point(mp) or _confirm_close_rect_ui.has_point(mp):
+						_reject_desktop_confirm()
+						_overlay_ctrl.accept_event()
+						return
+					_overlay_ctrl.accept_event()
+					return
 				# 1b. Floating chat drawer interactions
 				if _chat_open and _chat_rect_ui.has_point(mp):
 					if _chat_close_rect_ui.has_point(mp):
@@ -1315,6 +1431,10 @@ func _on_overlay_gui_input(event: InputEvent) -> void:
 						return
 					if _chat_screen_rect_ui.has_area() and _chat_screen_rect_ui.has_point(mp):
 						_trigger_desktop_screen_read()
+						_overlay_ctrl.accept_event()
+						return
+					if _chat_apps_rect_ui.has_area() and _chat_apps_rect_ui.has_point(mp):
+						_trigger_desktop_apps_share()
 						_overlay_ctrl.accept_event()
 						return
 					for mh in _chat_moment_hits_ui:
@@ -1364,6 +1484,8 @@ func _execute_menu_action(act_id: String) -> void:
 			toggle_chat_drawer()
 		"read_screen":
 			_trigger_desktop_screen_read()
+		"share_apps":
+			_trigger_desktop_apps_share()
 		"open_companion_settings":
 			_open_companion_settings_from_pet()
 		"return_isle":
@@ -1389,8 +1511,41 @@ func _trigger_desktop_screen_read() -> void:
 	if comp == null or not comp.has_method("trigger_screen_read"):
 		return
 	var sr: Dictionary = comp.call("trigger_screen_read") as Dictionary
-	_chat_feedback_text = "已请求看一眼屏幕" if bool(sr.get("ok", false)) else String(sr.get("error", "无法读取屏幕"))
+	_chat_feedback_text = "请预览截图并确认发送" if bool(sr.get("pending_confirm", false)) else ("已请求看一眼屏幕" if bool(sr.get("ok", false)) else String(sr.get("error", "无法读取屏幕")))
 	ValleyPocketUiTheme.play_sfx("confirm" if bool(sr.get("ok", false)) else "deny", self)
+	if _overlay_ctrl != null:
+		_overlay_ctrl.queue_redraw()
+
+
+func _trigger_desktop_apps_share() -> void:
+	var comp: Variant = _get_companion()
+	if comp == null or not comp.has_method("trigger_apps_share"):
+		return
+	var ar: Dictionary = comp.call("trigger_apps_share") as Dictionary
+	_chat_feedback_text = "请确认要分享的应用列表" if bool(ar.get("pending_confirm", false)) else ("已分享当前运行应用" if bool(ar.get("ok", false)) else String(ar.get("error", "无法分享应用")))
+	ValleyPocketUiTheme.play_sfx("confirm" if bool(ar.get("ok", false)) else "deny", self)
+	if _overlay_ctrl != null:
+		_overlay_ctrl.queue_redraw()
+
+
+func _approve_desktop_confirm() -> void:
+	var comp: Variant = _get_companion()
+	if comp == null or not comp.has_method("approve_pending_desktop_confirm"):
+		return
+	var res: Dictionary = comp.call("approve_pending_desktop_confirm") as Dictionary
+	_chat_feedback_text = "已确认发送" if bool(res.get("ok", false)) else String(res.get("error", "发送失败"))
+	ValleyPocketUiTheme.play_sfx("confirm" if bool(res.get("ok", false)) else "deny", self)
+	if _overlay_ctrl != null:
+		_overlay_ctrl.queue_redraw()
+
+
+func _reject_desktop_confirm() -> void:
+	var comp: Variant = _get_companion()
+	if comp == null or not comp.has_method("reject_pending_desktop_confirm"):
+		return
+	comp.call("reject_pending_desktop_confirm", "用户取消了本次发送")
+	_chat_feedback_text = "已取消发送"
+	ValleyPocketUiTheme.play_sfx("close", self)
 	if _overlay_ctrl != null:
 		_overlay_ctrl.queue_redraw()
 
@@ -1594,6 +1749,12 @@ func _process(delta: float) -> void:
 		_request_passthrough_refresh(0)
 		overlay_dirty = true
 
+	if _has_desktop_confirm():
+		_confirm_tick_acc += maxf(delta, 0.0)
+		if _confirm_tick_acc >= 0.25:
+			_confirm_tick_acc = 0.0
+			overlay_dirty = true
+
 
 	# 3. Mirror authoritative protagonist appearance, props, actions & poses every frame
 	var cat: ValleyCatalog = game.get("catalog") as ValleyCatalog if game != null else null
@@ -1750,6 +1911,9 @@ func _rebuild_passthrough_polygon() -> void:
 	if _toolbar_visible and _toolbar_rect_ui.has_area():
 		var tb_phys := Rect2(_toolbar_rect_ui.position * _ui_scale_f, _toolbar_rect_ui.size * _ui_scale_f).grow(2.0 * _ui_scale_f)
 		_stamp_connected_rect(bitmap, tb_phys, rect, has_char_px, char_min_x, char_max_x, char_min_y, char_max_y)
+	if _has_desktop_confirm() and _confirm_rect_ui.has_area():
+		var cf_phys := Rect2(_confirm_rect_ui.position * _ui_scale_f, _confirm_rect_ui.size * _ui_scale_f).grow(2.0 * _ui_scale_f)
+		_stamp_connected_rect(bitmap, cf_phys, rect, has_char_px, char_min_x, char_max_x, char_min_y, char_max_y)
 	if _chat_open and _chat_rect_ui.has_area():
 		var ch_phys := Rect2(_chat_rect_ui.position * _ui_scale_f, _chat_rect_ui.size * _ui_scale_f).grow(2.0 * _ui_scale_f)
 		_stamp_connected_rect(bitmap, ch_phys, rect, has_char_px, char_min_x, char_max_x, char_min_y, char_max_y)
@@ -1953,7 +2117,9 @@ func _draw_overlay() -> void:
 		M.draw_icon_keycap(ci, _btn_zoom_in_ui, "", "+", "normal" if can_in else "locked", can_in and _kstate.is_pressed("zoom_in"), can_in and _kstate.is_hovered("zoom_in"))
 
 	# 2b. Lightweight floating desktop chat drawer (same session as island chat)
-	if _chat_open and _chat_rect_ui.has_area():
+	if _has_desktop_confirm() and _confirm_rect_ui.has_area():
+		_draw_desktop_confirm_card(ci, f)
+	elif _chat_open and _chat_rect_ui.has_area():
 		_draw_desktop_chat_drawer(ci, f)
 
 	# 3. Right-click mini context menu
@@ -2213,8 +2379,62 @@ func _draw_desktop_chat_drawer(ci: Control, font: Font) -> void:
 	# Footer buttons
 	if _chat_screen_rect_ui.has_area():
 		M.draw_icon_keycap(ci, _chat_screen_rect_ui, "", "看屏", "normal", _kstate.is_pressed("chat_screen"), _kstate.is_hovered("chat_screen"))
+	if _chat_apps_rect_ui.has_area():
+		M.draw_icon_keycap(ci, _chat_apps_rect_ui, "", "应用", "normal", _kstate.is_pressed("chat_apps"), _kstate.is_hovered("chat_apps"))
 	var can_send := ready_now and not (comp != null and bool(comp.get("sending")))
 	M.draw_icon_keycap(ci, _chat_send_rect_ui, "", "发送", "mint" if can_send else "locked", can_send and _kstate.is_pressed("chat_send"), can_send and _kstate.is_hovered("chat_send"))
+
+
+func _draw_desktop_confirm_card(ci: Control, font: Font) -> void:
+	var comp: Variant = _get_companion()
+	var pending: Dictionary = comp.call("get_pending_desktop_confirm") as Dictionary if (comp != null and comp.has_method("get_pending_desktop_confirm")) else {}
+	if pending.is_empty():
+		return
+	_sync_confirm_texture(pending)
+	M.draw_chassis(ci, _confirm_rect_ui, true, M.COL_PANEL)
+	var kind := String(pending.get("kind", "screen"))
+	var hx := _confirm_rect_ui.position.x + 8.0
+	var hy := _confirm_rect_ui.position.y + 8.0
+	var title_s := "发送截图确认" if kind == "screen" else "分享应用确认"
+	var rem_s := float(pending.get("remaining_sec", -1.0))
+	if rem_s >= 0.0:
+		title_s += " · %d秒" % maxi(1, int(ceilf(rem_s)))
+	var max_tw := maxf(48.0, _confirm_close_rect_ui.position.x - hx - 4.0)
+	M.draw_text(ci, font, Vector2(hx, hy + 16.0), M.fit_text_px(title_s, max_tw, 11), HORIZONTAL_ALIGNMENT_LEFT, -1.0, 11, M.COL_INK_DEEP)
+	M.draw_icon_keycap(ci, _confirm_close_rect_ui, "", "×", "normal", _kstate.is_pressed("confirm_close"), _kstate.is_hovered("confirm_close"))
+
+	M._draw_round_box(ci, _confirm_preview_rect_ui, M.COL_SCREEN, M.COL_LINE, 1, 8)
+	var inner := Rect2(_confirm_preview_rect_ui.position + Vector2(6.0, 6.0), _confirm_preview_rect_ui.size - Vector2(12.0, 12.0))
+	if kind == "screen":
+		if _confirm_tex != null and _confirm_tex.get_width() > 0 and _confirm_tex.get_height() > 0:
+			var tw := float(_confirm_tex.get_width())
+			var th := float(_confirm_tex.get_height())
+			var sc := minf(inner.size.x / tw, inner.size.y / th)
+			var dw := maxf(16.0, roundf(tw * sc))
+			var dh := maxf(16.0, roundf(th * sc))
+			var dr := Rect2(roundf(inner.position.x + (inner.size.x - dw) * 0.5), roundf(inner.position.y + (inner.size.y - dh) * 0.5), dw, dh)
+			ci.draw_texture_rect(_confirm_tex, dr, false)
+			ci.draw_rect(dr, M.COL_RULE, false, 1.0)
+		var slbl := String(pending.get("screen_label", "主屏"))
+		var sw := int(pending.get("width", 0))
+		var sh := int(pending.get("height", 0))
+		var meta := "%s · %d×%d" % [slbl, sw, sh] if (sw > 0 and sh > 0) else slbl
+		M.draw_text(ci, font, Vector2(_confirm_preview_rect_ui.position.x + 2.0, _confirm_preview_rect_ui.end.y + 14.0), M.fit_text_px(meta, _confirm_preview_rect_ui.size.x - 4.0, 10), HORIZONTAL_ALIGNMENT_LEFT, -1.0, 10, M.COL_SCREEN_DIM)
+	else:
+		var entries: Array = pending.get("entries", []) as Array
+		var line_h := 14.0
+		var ly := inner.position.y + 11.0
+		for i in range(entries.size()):
+			if ly > inner.end.y:
+				break
+			var txt := "%d. %s" % [i + 1, String(entries[i])]
+			M.draw_text(ci, font, Vector2(inner.position.x + 2.0, ly), M.fit_text_px(txt, inner.size.x - 4.0, 10), HORIZONTAL_ALIGNMENT_LEFT, -1.0, 10, M.COL_INK_DEEP)
+			ly += line_h
+		var meta_a := "共 %d 个进程，仅发摘要" % int(pending.get("total_count", entries.size()))
+		M.draw_text(ci, font, Vector2(_confirm_preview_rect_ui.position.x + 2.0, _confirm_preview_rect_ui.end.y + 14.0), M.fit_text_px(meta_a, _confirm_preview_rect_ui.size.x - 4.0, 10), HORIZONTAL_ALIGNMENT_LEFT, -1.0, 10, M.COL_SCREEN_DIM)
+
+	M.draw_icon_keycap(ci, _confirm_cancel_rect_ui, "", "取消", "normal", _kstate.is_pressed("confirm_cancel"), _kstate.is_hovered("confirm_cancel"))
+	M.draw_icon_keycap(ci, _confirm_approve_rect_ui, "", "确认发送", "coral", _kstate.is_pressed("confirm_approve"), _kstate.is_hovered("confirm_approve"))
 
 
 func get_debug_snapshot() -> Dictionary:
@@ -2259,6 +2479,8 @@ func get_debug_snapshot() -> Dictionary:
 		"bubble_rect": _last_bubble_rect_ui,
 		"chat_open": _chat_open,
 		"chat_rect": _chat_rect_ui,
+		"desktop_confirm_open": _has_desktop_confirm(),
+		"confirm_rect": _confirm_rect_ui,
 		"companion_state": String(_get_companion().call("get_status_label")) if (_get_companion() != null and _get_companion().has_method("get_status_label")) else "",
 		"companion_message_count": int((_get_companion().call("get_messages") as Array).size()) if (_get_companion() != null and _get_companion().has_method("get_messages")) else 0,
 	}

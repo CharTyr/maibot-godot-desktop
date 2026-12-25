@@ -27,6 +27,7 @@ var _log_rect: Rect2 = Rect2()
 var _footer_rect: Rect2 = Rect2()
 var _pat_rect: Rect2 = Rect2()
 var _screen_rect: Rect2 = Rect2()
+var _apps_rect: Rect2 = Rect2()
 var _send_rect: Rect2 = Rect2()
 var _composer_rect: Rect2 = Rect2()
 
@@ -205,6 +206,8 @@ func get_layout_audit() -> Dictionary:
 	var rects: Array[Rect2] = [_close_rect, _settings_rect, _pet_rect, _log_rect, _pat_rect, _composer_rect, _send_rect]
 	if _screen_rect.has_area():
 		rects.append(_screen_rect)
+	if _apps_rect.has_area():
+		rects.append(_apps_rect)
 	var ov := 0
 	for i in range(rects.size()):
 		var r := rects[i]
@@ -255,20 +258,30 @@ func _compute_layout() -> void:
 	var foot_y := py + ph - pad - foot_h
 	_footer_rect = Rect2(px + pad, foot_y, pw - pad * 2.0, foot_h)
 
-	var pat_w := 60.0 if not is_desk else 68.0
+	var pat_w := 56.0 if not is_desk else 64.0
 	_pat_rect = Rect2(_footer_rect.position.x, foot_y, pat_w, foot_h)
 
+	var cur_x := _pat_rect.end.x
 	var show_scr := companion != null and bool(companion.call("is_screen_read_authorized_for_active_target"))
-	var scr_w := (60.0 if not is_desk else 68.0) if show_scr else 0.0
 	if show_scr:
-		_screen_rect = Rect2(_pat_rect.end.x + M.SP_4, foot_y, scr_w, foot_h)
+		var scr_w := 54.0 if not is_desk else 64.0
+		_screen_rect = Rect2(cur_x + M.SP_4, foot_y, scr_w, foot_h)
+		cur_x = _screen_rect.end.x
 	else:
 		_screen_rect = Rect2()
 
-	var send_w := 58.0 if not is_desk else 68.0
+	var show_apps := companion != null and bool(companion.call("is_app_read_authorized_for_active_target"))
+	if show_apps:
+		var app_w := 54.0 if not is_desk else 64.0
+		_apps_rect = Rect2(cur_x + M.SP_4, foot_y, app_w, foot_h)
+		cur_x = _apps_rect.end.x
+	else:
+		_apps_rect = Rect2()
+
+	var send_w := 56.0 if not is_desk else 66.0
 	_send_rect = Rect2(_footer_rect.end.x - send_w, foot_y, send_w, foot_h)
 
-	var comp_x := (_screen_rect.end.x if show_scr else _pat_rect.end.x) + M.SP_4
+	var comp_x := cur_x + M.SP_4
 	var comp_w := maxf(80.0, _send_rect.position.x - M.SP_4 - comp_x)
 	_composer_rect = Rect2(comp_x, foot_y, comp_w, foot_h)
 
@@ -292,6 +305,8 @@ func _collect_hit_rects() -> Dictionary:
 	}
 	if _screen_rect.has_area():
 		hits["screen"] = _screen_rect
+	if _apps_rect.has_area():
+		hits["apps"] = _apps_rect
 	for i in range(_moment_cta_hits.size()):
 		hits["moment_%d" % i] = _moment_cta_hits[i]["rect"] as Rect2
 	return hits
@@ -354,8 +369,16 @@ func _gui_input(event: InputEvent) -> void:
 		if _screen_rect.has_area() and _screen_rect.has_point(mp):
 			if companion != null and companion.has_method("trigger_screen_read"):
 				var sr: Dictionary = companion.call("trigger_screen_read") as Dictionary
-				_feedback_text = "已请求看屏" if bool(sr.get("ok", false)) else String(sr.get("error", "无法读屏"))
+				_feedback_text = "请预览截图并确认发送" if bool(sr.get("pending_confirm", false)) else ("已请求看屏" if bool(sr.get("ok", false)) else String(sr.get("error", "无法读屏")))
 				ValleyPocketUiTheme.play_sfx("confirm" if bool(sr.get("ok", false)) else "deny", self)
+				queue_redraw()
+			accept_event()
+			return
+		if _apps_rect.has_area() and _apps_rect.has_point(mp):
+			if companion != null and companion.has_method("trigger_apps_share"):
+				var ar: Dictionary = companion.call("trigger_apps_share") as Dictionary
+				_feedback_text = "请确认要分享的应用列表" if bool(ar.get("pending_confirm", false)) else ("已分享当前应用" if bool(ar.get("ok", false)) else String(ar.get("error", "无法分享应用")))
+				ValleyPocketUiTheme.play_sfx("confirm" if bool(ar.get("ok", false)) else "deny", self)
 				queue_redraw()
 			accept_event()
 			return
@@ -421,6 +444,9 @@ func _draw() -> void:
 	if _screen_rect.has_area():
 		var can_scr := ready and companion != null and bool(companion.get("remote_screen_enabled")) and not bool(companion.get("reading_screen"))
 		M.draw_icon_keycap(self, _screen_rect, "camera", "看屏", "normal" if can_scr else "locked", can_scr and _kstate.is_pressed("screen"), can_scr and _kstate.is_hovered("screen"))
+	if _apps_rect.has_area():
+		var can_apps := ready and companion != null and not bool(companion.get("sending"))
+		M.draw_icon_keycap(self, _apps_rect, "terminal", "应用", "normal" if can_apps else "locked", can_apps and _kstate.is_pressed("apps"), can_apps and _kstate.is_hovered("apps"))
 	var can_send := ready and _composer != null and not _composer.text.strip_edges().is_empty() and not (companion != null and bool(companion.get("sending")))
 	M.draw_icon_keycap(self, _send_rect, "", "发送", "coral" if can_send else "locked", can_send and _kstate.is_pressed("send"), can_send and _kstate.is_hovered("send"))
 

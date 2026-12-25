@@ -285,7 +285,8 @@ class MockMaiBotHostServer:
                         {"accepted": True, "request_id": req_id, "message_id": f"msg_{req_id[:8]}", "timestamp": int(time.time())},
                     )
                     # Push thinking -> thinking_caption -> reply asynchronously over WS
-                    threading.Thread(target=self._push_reply_flow, args=(txt,), daemon=True).start()
+                    reply_seq = len(self.received_chats)
+                    threading.Thread(target=self._push_reply_flow, args=(txt, reply_seq), daemon=True).start()
             else:
                 self._send_http(conn, 404, {"detail": "not_found"})
             conn.close()
@@ -295,18 +296,24 @@ class MockMaiBotHostServer:
             except OSError:
                 pass
 
-    def _push_reply_flow(self, user_wire_text: str) -> None:
+    def _push_reply_flow(self, user_wire_text: str, reply_seq: int = 1) -> None:
         time.sleep(0.05)
-        self.send_ws_json({"id": "cmd_think_1", "type": "thinking"})
+        self.send_ws_json({"id": f"cmd_think_{reply_seq}", "type": "thinking"})
         time.sleep(0.05)
-        self.send_ws_json({"id": "cmd_cap_1", "type": "thinking_caption", "text": "正在看看小岛近况"})
+        self.send_ws_json({"id": f"cmd_cap_{reply_seq}", "type": "thinking_caption", "text": "正在看看小岛近况"})
         time.sleep(0.05)
+        has_apps = "[桌面应用]" in user_wire_text
         has_facts = "[山谷实况]" in user_wire_text
-        reply_txt = "收到实况啦，我现在在岛上散步呢！" if has_facts else "你好呀！"
+        if has_apps:
+            reply_txt = "看到你在用这些应用啦！"
+        elif has_facts:
+            reply_txt = "收到实况啦，我现在在岛上散步呢！"
+        else:
+            reply_txt = "你好呀！"
         self.send_ws_json({
-            "id": "cmd_reply_1",
+            "id": f"cmd_reply_{reply_seq}",
             "type": "reply",
-            "message_id": "bot_reply_001",
+            "message_id": f"bot_reply_{reply_seq:03d}",
             "parts": [{"kind": "text", "text": reply_txt}],
         })
 
@@ -425,9 +432,20 @@ class MockMaiBotHostServer:
             self.send_ws_json({"id": "probe_unauth_scr", "type": "capture_screen"})
             self.send_ws_json({"id": "probe_unauth_app", "type": "applications"})
         elif wc == 2 and sr_cap:
-            # Second connection (authorized synthetic providers): BOTH succeed with synthetic data!
+            # Second connection (authorized synthetic providers):
+            # 1) probe_auth_scr waits for user approval -> returns PNG base64
+            # 2) probe_auth_app returns synthetic apps immediately
+            # 3) probe_reject_scr waits for user rejection -> returns cancel error
             self.send_ws_json({"id": "probe_auth_scr", "type": "capture_screen"})
             self.send_ws_json({"id": "probe_auth_app", "type": "applications"})
+            ev = threading.Event()
+            with self._lock:
+                if "probe_auth_scr" in self.acks:
+                    ev.set()
+                else:
+                    self.ack_events["probe_auth_scr"] = ev
+            ev.wait(5.0)
+            self.send_ws_json({"id": "probe_reject_scr", "type": "capture_screen"})
         elif wc == 3 and not sr_cap:
             # Third connection (revoked): capture_screen MUST be denied again!
             self.send_ws_json({"id": "probe_revoked_scr", "type": "capture_screen"})
@@ -526,17 +544,20 @@ def main() -> int:
             # Verify Mock MaiBot Server observations from Part A
             _check(mock.ws_connect_count >= 3, f"1.3 WS negotiated initial, authorized & revoked sessions ({mock.ws_connect_count})", counters)
             _check(mock.hello_capabilities[:3] == [False, True, False], f"1.4 WS hello screen_read capabilities toggled False->True->False ({mock.hello_capabilities})", counters)
-            _check(len(mock.received_chats) == 1 and "[山谷实况]" in mock.received_chats[0]["text"], "1.5 Live HTTP chat carried [山谷实况] island facts & X-Desktop-Pet-Connection", counters)
+            _check(len(mock.received_chats) >= 2 and "[山谷实况]" in mock.received_chats[0]["text"], f"1.5 Live HTTP chat carried [山谷实况] island facts & X-Desktop-Pet-Connection (chats={len(mock.received_chats)})", counters)
+            _check(any("[桌面应用]" in c["text"] and "SyntheticEditor" in c["text"] for c in mock.received_chats), f"1.5b Live active app share carried [桌面应用] summary header ({mock.received_chats})", counters)
             _check(mock.received_clicks >= 1, f"1.6 Live desktop pet click sent WS clicked event ({mock.received_clicks})", counters)
 
             unauth_scr = mock.acks.get("probe_unauth_scr", {})
             unauth_app = mock.acks.get("probe_unauth_app", {})
             auth_scr = mock.acks.get("probe_auth_scr", {})
             auth_app = mock.acks.get("probe_auth_app", {})
+            reject_scr = mock.acks.get("probe_reject_scr", {})
             revoked_scr = mock.acks.get("probe_revoked_scr") or mock.send_command("probe_revoked_scr_sync", "capture_screen")
             _check(bool(unauth_scr.get("error")), f"1.7 Unauthorized capture_screen rejected ({unauth_scr})", counters)
             _check(bool(unauth_app.get("error")), f"1.8 Unauthorized applications rejected ({unauth_app})", counters)
-            _check(bool((auth_scr.get("result") or {}).get("base64")), "1.9 Authorized synthetic capture_screen returned PNG base64", counters)
+            _check(bool((auth_scr.get("result") or {}).get("base64")), "1.9 Authorized synthetic capture_screen returned PNG base64 after confirmation", counters)
+            _check(bool(reject_scr.get("error")) and "取消" in str(reject_scr.get("error", "")), f"1.9b Rejected capture_screen returned user-cancel ack error ({reject_scr})", counters)
             _check(len((auth_app.get("result") or {}).get("items", [])) == 2, f"1.10 Authorized synthetic applications returned 2 mock items ({auth_app})", counters)
             _check(bool(revoked_scr.get("error")), f"1.11 Revoked capture_screen rejected again ({revoked_scr})", counters)
 

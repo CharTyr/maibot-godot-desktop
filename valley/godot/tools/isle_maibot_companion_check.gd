@@ -15,6 +15,23 @@ const ClientScript = preload("res://scripts/isle/agents/isle_maibot_client.gd")
 const DesktopCapsScript = preload("res://scripts/valley_desktop_caps.gd")
 const IsleNookPhoneScript = preload("res://scripts/isle/ui/isle_nook_phone.gd")
 
+
+class FakeReadyClient extends ClientScript:
+	var sent_acks: Array[Dictionary] = []
+	var screen_read_requests: int = 0
+
+	func is_ready() -> bool:
+		return state == ConnState.READY and not connection_id.is_empty()
+
+	func send_ack(cmd_id: String, result: Variant = null, error_text: String = "") -> bool:
+		sent_acks.append({"id": cmd_id, "result": result, "error": error_text})
+		return true
+
+	func request_screen_read() -> bool:
+		screen_read_requests += 1
+		return true
+
+
 var _pass: int = 0
 var _fail: int = 0
 var _temp_save_dir: String = ""
@@ -134,6 +151,9 @@ func _run() -> void:
 	var wire := ContextScript.attach_context_to_wire_text("今天收获怎样？", snap)
 	_assert(wire.begins_with("[山谷实况]") and wire.ends_with("今天收获怎样？"), "2.2 Wire text includes compact [山谷实况] fact header")
 	_assert(ContextScript.strip_context_from_display_text(wire) == "今天收获怎样？", "2.3 Display stripper removes [山谷实况] cleanly")
+	var app_hdr := ContextScript.format_desktop_apps_header("Code「MaiValley」、QQ", 42)
+	var wire_both := ContextScript.attach_context_to_wire_text("看看我在用什么", snap, PackedStringArray([app_hdr]))
+	_assert(wire_both.find("[桌面应用]") > 0 and ContextScript.strip_context_from_display_text(wire_both) == "看看我在用什么", "2.3b Display stripper removes both [山谷实况] and [桌面应用] headers cleanly")
 
 	# Open island chat modal -> world input blocked, hero_life NOT blocked!
 	k.ui_root.open_companion_chat()
@@ -410,10 +430,118 @@ func _run() -> void:
 	comp.select_bot(fake_bot_1)
 	comp.set_desktop_screen_read(true)
 	comp.set_desktop_app_read(true)
-	comp.revoke_all_desktop_permissions()
-	_assert(not comp.is_screen_read_authorized_for_active_target() and not comp.is_app_read_authorized_for_active_target(), "6.5 Instant revocation clears all desktop permissions")
 
-	# 8. Multi-res UI layout audits + zero HUD clutter (including 1280x720 and Tab 1 revoke button)
+	# 6.6 Multi-monitor selection, screen preview confirm, remote timeout & active app share
+	comp.screens_override = [
+		{"index": 0, "primary": true, "size": Vector2i(1920, 1080), "position": Vector2i(0, 0), "label": "主屏", "detail": "主屏 (1920×1080)"},
+		{"index": 1, "primary": false, "size": Vector2i(2560, 1440), "position": Vector2i(1920, 0), "label": "屏幕2", "detail": "屏幕2 (2560×1440)"},
+	]
+	_assert(comp.get_selected_screen_label() == "主屏" and comp.get_resolved_screen_index() == 0, "6.6a Default capture target resolves to primary screen")
+	var cyc_res: Dictionary = comp.cycle_selected_screen()
+	_assert(bool(cyc_res.get("ok", false)) and comp.selected_screen_index == 1 and comp.get_selected_screen_label() == "屏幕2", "6.6b cycle_selected_screen switches to secondary monitor")
+	var captured_screens: Array = []
+	comp.capture_provider = func(scr_idx: int) -> Dictionary:
+		captured_screens.append(scr_idx)
+		var syn := Image.create(8, 6, false, Image.FORMAT_RGB8)
+		syn.fill(Color("#DCE8F2"))
+		return {"result": {"base64": Marshalls.raw_to_base64(syn.save_png_to_buffer()), "captured_at": "2026-12-25T00:00:00Z", "width": 8, "height": 6}}
+	comp.applications_provider = func() -> Dictionary:
+		return {"result": {"items": [{"process": "T3 Code", "title": "MaiValley"}, {"process": "launchd", "title": ""}, {"process": "Finder", "title": "下载"}]}}
+	# Swap in offline FakeReadyClient for manual/remote preview confirmation tests (no real network)
+	var real_cli: Variant = comp.client
+	var fake_cli := FakeReadyClient.new()
+	fake_cli.state = ClientScript.ConnState.READY
+	fake_cli.connection_id = "confirm-test-conn"
+	comp.client = fake_cli
+	comp.remote_screen_enabled = true
+	_assert(comp.confirm_before_desktop_send, "6.6c Pre-send preview confirmation defaults to ON")
+
+	# Manual screen read -> holds pending confirm with thumbnail texture on Island overlay (blocks world click, NOT autonomy)
+	var man_scr: Dictionary = comp.trigger_screen_read()
+	await process_frame
+	_assert(
+		bool(man_scr.get("ok", false)) and bool(man_scr.get("pending_confirm", false))
+		and comp.has_pending_desktop_confirm()
+		and captured_screens == [1]
+		and k.ui_root.desktop_confirm_overlay != null
+		and k.ui_root.desktop_confirm_overlay.is_open
+		and k.ui_root.desktop_confirm_overlay.size == k.ui_root.ui_viewport_size
+		and k.ui_root.desktop_confirm_overlay.size.x > 0.0
+		and k.ui_root.desktop_confirm_overlay._preview_tex != null
+		and k.ui_root.is_input_blocked()
+		and not k.ui_root.is_autonomy_blocked(),
+		"6.6d Manual screen read captures selected screen (idx=1) and opens non-autonomy-blocking thumbnail confirmation (sz=%s, ui_vp=%s)" % [
+			str(k.ui_root.desktop_confirm_overlay.size if k.ui_root.desktop_confirm_overlay != null else Vector2.ZERO),
+			str(k.ui_root.ui_viewport_size),
+		]
+	)
+	for sz_cf in [Vector2(1320, 828), Vector2(1280, 720), Vector2(800, 500), Vector2(540, 360)]:
+		k.ui_root.desktop_confirm_overlay.size = sz_cf
+		var aud_cf: Dictionary = k.ui_root.desktop_confirm_overlay.get_layout_audit()
+		_assert(bool(aud_cf.get("ok", false)), "6.6e Screen confirm overlay layout clean at %s" % str(sz_cf))
+	comp.reject_pending_desktop_confirm()
+	await process_frame
+	_assert(not comp.has_pending_desktop_confirm() and not k.ui_root.desktop_confirm_overlay.is_open and fake_cli.screen_read_requests == 0, "6.6f Rejecting screen confirmation clears overlay cleanly without sending remote request")
+
+	# Approving manual screen read caches single-use frame -> remote capture_screen consumes it without second prompt!
+	comp.trigger_screen_read()
+	var appr_man: Dictionary = comp.approve_pending_desktop_confirm()
+	_assert(bool(appr_man.get("ok", false)) and fake_cli.screen_read_requests == 1, "6.6f2 Approving manual screen preview requests remote screen read")
+	comp._handle_capture_screen_cmd("cmd_preapproved_1")
+	_assert(
+		not comp.has_pending_desktop_confirm()
+		and fake_cli.sent_acks.size() == 1
+		and String(fake_cli.sent_acks[0].get("id", "")) == "cmd_preapproved_1"
+		and String(fake_cli.sent_acks[0].get("error", "")).is_empty(),
+		"6.6f3 Remote capture_screen consumes single-use pre-approved frame without re-prompting"
+	)
+	comp.reading_screen = false
+
+	# Remote capture_screen command timeout auto-cancels pending confirmation & sends timeout error ack
+	comp._handle_capture_screen_cmd("cmd_timeout_probe")
+	_assert(comp.has_pending_desktop_confirm() and String(comp.get_pending_desktop_confirm().get("source", "")) == "remote_cmd", "6.6g Remote capture_screen enters timed confirmation")
+	comp.tick(20.5)
+	_assert(
+		not comp.has_pending_desktop_confirm()
+		and fake_cli.sent_acks.size() == 2
+		and String(fake_cli.sent_acks[1].get("id", "")) == "cmd_timeout_probe"
+		and String(fake_cli.sent_acks[1].get("error", "")).find("超时") >= 0,
+		"6.6h Remote screen confirmation auto-cancels after 20s timeout with error ack"
+	)
+
+	# Active app share -> opens apps preview confirmation with filtered entries, AND works in Desktop Pet Mode
+	var man_app: Dictionary = comp.trigger_apps_share()
+	await process_frame
+	var pend_app: Dictionary = comp.get_pending_desktop_confirm()
+	_assert(
+		bool(man_app.get("ok", false)) and bool(man_app.get("pending_confirm", false))
+		and String(pend_app.get("kind", "")) == "apps"
+		and (pend_app.get("entries", []) as Array).size() == 2
+		and k.ui_root.desktop_confirm_overlay.is_open,
+		"6.6i Active app share opens filtered apps preview confirmation (%s)" % str(pend_app.get("entries", []))
+	)
+	# Desktop Pet Mode shows confirmation card & first Escape rejects confirmation without exiting pet mode
+	k.enter_desktop_pet_mode()
+	await process_frame
+	var pet_cf_snap: Dictionary = k.desktop_pet_mode.get_debug_snapshot()
+	_assert(bool(pet_cf_snap.get("desktop_confirm_open", false)) and (pet_cf_snap.get("confirm_rect", Rect2()) as Rect2).has_area(), "6.6j Desktop Pet Mode renders confirmation card cleanly")
+	var esc_cf := InputEventKey.new()
+	esc_cf.keycode = KEY_ESCAPE
+	esc_cf.pressed = true
+	k.desktop_pet_mode._input(esc_cf)
+	await process_frame
+	_assert(k.is_desktop_pet_active() and not comp.has_pending_desktop_confirm(), "6.6k First Escape in Desktop Pet Mode cancels confirmation without exiting pet mode")
+	k.exit_desktop_pet_mode(true)
+	await process_frame
+
+	comp.client = real_cli
+	comp.remote_screen_enabled = false
+	comp.capture_provider = Callable()
+	comp.applications_provider = Callable()
+	comp.screens_override.clear()
+	comp.set_selected_screen_index(-1)
+
+	# 8. Multi-res UI layout audits + zero HUD clutter (including BOTH screen + apps buttons active!)
 	for sz in [Vector2(1320, 828), Vector2(1280, 720), Vector2(800, 500), Vector2(540, 360)]:
 		var sm: Variant = k.ui_root.settings_modal
 		sm.size = sz
@@ -429,8 +557,11 @@ func _run() -> void:
 		cm.size = sz
 		cm.open_modal()
 		var audc: Dictionary = cm.get_layout_audit()
-		_assert(bool(audc.get("ok", false)), "7.3 Companion Chat modal layout clean at %s (%s)" % [str(sz), str(audc.get("issues", []))])
+		_assert(bool(audc.get("ok", false)), "7.3 Companion Chat modal layout clean with screen+apps active at %s (%s)" % [str(sz), str(audc.get("issues", []))])
 		cm.close_modal()
+
+	comp.revoke_all_desktop_permissions()
+	_assert(not comp.is_screen_read_authorized_for_active_target() and not comp.is_app_read_authorized_for_active_target(), "6.5 Instant revocation clears all desktop permissions")
 
 	_assert(IsleNookPhoneScript.APPS.size() == 15 and String(IsleNookPhoneScript.APPS[14].get("id", "")) == "desktop_pet", "7.4 NookPhone preserves 15 apps with desktop_pet at page 2 last slot")
 	_assert(k.ui_root.hud.get("_desktop_pet_rect") == null and k.ui_root.hud.get("_companion_chat_rect") == null, "7.5 Resting HUD adds zero companion/desktop-pet buttons")

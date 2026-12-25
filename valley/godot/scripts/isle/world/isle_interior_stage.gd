@@ -1755,12 +1755,14 @@ func _apply_indoor_camera_constraints(in_decor: bool) -> void:
 		var pitch_rad := absf(deg_to_rad(pitch_d))
 		var fit_w_m := room_w_m + left_door_extra + right_door_extra + 2.2
 		var fit_h_m := room_d_m * sin(pitch_rad) + wall_h_m * cos(pitch_rad) + 1.8
-		var shop_span_m := room_w_m + (5.0 if room_id == "main" else 3.0)
-		camera_rig.call("set_indoor_constraints", brect, peek_lim, zoom_t, pitch_d, target_y, site_id == Cabin.SITE, shop_span_m * 16.0, fit_w_m * 16.0, fit_h_m * 16.0)
+		var is_wide_venue := (site_id == Cabin.SITE) or (site_id == "cafe_shop" and room_w_m >= 22.0)
+		var shop_span_m := room_w_m + (5.0 if (site_id == Cabin.SITE and room_id == "main") else 3.0)
+		camera_rig.call("set_indoor_constraints", brect, peek_lim, zoom_t, pitch_d, target_y, is_wide_venue, shop_span_m * 16.0, fit_w_m * 16.0, fit_h_m * 16.0)
 	if player_actor != null and camera_rig.has_method("snap_immediate"):
 		camera_rig.call("set_follow_actor", not in_decor)
 		var focus_p: Vector3 = Vector3(0.0, 0.0, 0.25) if in_decor else (camera_rig.call("_target_for_actor") as Vector3)
-		if site_id == Cabin.SITE:
+		var wide_focus := (site_id == Cabin.SITE) or (site_id == "cafe_shop" and float(current_spec.get("width_m", 0.0)) >= 22.0)
+		if wide_focus:
 			focus_p = Vector3.ZERO
 			camera_rig.set_follow_actor(true)
 		camera_rig.call("snap_immediate", focus_p)

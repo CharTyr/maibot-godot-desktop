@@ -425,37 +425,51 @@ def main() -> int:
                 elif st_name == "shot2a_lighthouse_chat":
                     peer3.call("say", text="海港大灯塔配东岸浪花太治愈啦！", target_fp="")
                 elif st_name == "shot2b_pavilion_setup":
-                    def _p1_and_p3_pav() -> None:
+                    def _p1_pav() -> None:
                         peer1.call("stand_up")
-                        peer1.call("move_to_cell", cx=69, cz=30)
-                        peer1.call("sit_builtin_furniture", pid="hb_ne_tea_bench", item_id="furn_garden_bench", hint_cx=69, hint_cz=30)
-                        peer3.call("stand_up")
-                        peer3.call("move_to_cell", cx=70, cz=30)
-                        peer3.call("sit_builtin_furniture", pid="hb_ne_tea_bench", item_id="furn_garden_bench", hint_cx=70, hint_cz=30)
+                        peer1.call("move_to_cell", cx=68, cz=32)
+                        peer1.call("sit_builtin_furniture", pid="hb_ne_tea_bench", item_id="furn_garden_bench", hint_cx=68, hint_cz=31)
 
                     def _p2_pav() -> None:
                         peer2.call("stand_up")
-                        peer2.call("move_to_cell", cx=72, cz=32)
-                        peer2.call("sit_builtin_furniture", pid="hb_ne_stool_e", item_id="furn_stone_stool", hint_cx=72, hint_cz=32)
+                        peer2.call("move_to_cell", cx=71, cz=32)
+                        peer2.call("sit_builtin_furniture", pid="hb_ne_tea_bench_e", item_id="furn_garden_bench", hint_cx=71, hint_cz=31)
 
-                    _run_parallel([_p1_and_p3_pav, _p2_pav])
+                    def _p3_pav() -> None:
+                        peer3.call("stand_up")
+                        peer3.call("move_to_cell", cx=72, cz=34)
+                        peer3.call("sit_builtin_furniture", pid="hb_ne_stool_e", item_id="furn_stone_stool", hint_cx=72, hint_cz=33)
+
+                    _run_parallel([_p1_pav, _p2_pav, _p3_pav])
                 elif st_name == "shot3_cafe_exterior_setup":
-                    def _enter_p(cl: GodotHarborClient) -> None:
-                        cl.call("stand_up")
-                        cl.call("move_to_cell", cx=56, cz=55)
-                        cl.call("enter_cafe")
+                    def _p1_patio() -> None:
+                        peer1.call("stand_up")
+                        peer1.call("move_to_cell", cx=58, cz=55)
+                        peer1.call("sit_builtin_furniture", pid="hb_cafe_patio_chair_el", item_id="furn_wooden_chair", hint_cx=58, hint_cz=54)
 
-                    _run_parallel([
-                        lambda: _enter_p(peer1),
-                        lambda: _enter_p(peer2),
-                        lambda: _enter_p(peer3),
-                    ])
+                    def _p2_behind_cafe() -> None:
+                        peer2.call("stand_up")
+                        # Stand behind the east roof half of "潮音咖啡馆" (cx=57, cz=49) so full voxel_occlusion silhouette is clear of the entrance plaque!
+                        peer2.call("move_to_cell", cx=57, cz=49)
+
+                    def _p3_in_cafe() -> None:
+                        peer3.call("stand_up")
+                        peer3.call("move_to_cell", cx=56, cz=55)
+                        peer3.call("enter_cafe")
+
+                    _run_parallel([_p1_patio, _p2_behind_cafe, _p3_in_cafe])
                 elif st_name == "shot4_cafe_interior_setup":
                     def _p1_cf() -> None:
+                        peer1.call("stand_up")
+                        peer1.call("move_to_cell", cx=56, cz=55)
+                        peer1.call("enter_cafe")
                         peer1.call("order_cafe_takeout", brew_id="cafe_cane_mocha")
                         peer1.call("sit_cafe_seat", uid="cf_stool2")
 
                     def _p2_cf() -> None:
+                        peer2.call("stand_up")
+                        peer2.call("move_to_cell", cx=56, cz=55)
+                        peer2.call("enter_cafe")
                         peer2.call("sit_cafe_seat", uid="cf_west_chair4")
                         peer2.call("order_cafe_dine_in", brew_id="cafe_blend_tide")
 
@@ -521,6 +535,10 @@ def main() -> int:
                 "harbor_phase5_shot2_landmarks.png": int(kf_map.get(shot2_key, 128)),
                 "harbor_phase5_shot3_cafe_exterior.png": int(kf_map.get("shot3_cafe_exterior", 280)),
                 "harbor_phase5_shot4_cafe_interior.png": int(kf_map.get("shot4_cafe_interior", 378)),
+                "harbor_p5_rework_port_arch.png": int(kf_map.get("shot1_arch", 45)),
+                "harbor_p5_rework_pavilion.png": int(kf_map.get("shot2_pavilion", 200)),
+                "harbor_p5_rework_cafe_patio_silhouette.png": int(kf_map.get("shot3_cafe_exterior", 280)),
+                "harbor_p5_rework_cafe_26x20_full.png": int(kf_map.get("shot4_cafe_interior", 378)),
             }
             for fname, fidx in out_kfs.items():
                 fidx_clamped = max(0, min(len(frame_files) - 1, fidx))

@@ -141,6 +141,7 @@ func detach_indoor_peers_before_interior_exit() -> void:
 				act.visible = false
 				act.set_process(false)
 				act.set_meta("harbor_sleeping", true)
+				act.set_occlusion_hint(false)
 				if act.voxel_rig != null:
 					act.voxel_rig.visible = false
 				act.clear_pixel_bubble()
@@ -159,7 +160,7 @@ func _parent_root_for_zone(zone_id: String) -> Node:
 
 func _zone_coords_to_world(zone_id: String, cx: float, cz: float) -> Vector3:
 	if zone_id == "cafe":
-		var wp := Vector3(clampf(cx, -11.0, 11.0), 0.0, clampf(cz, -7.5, 7.5))
+		var wp := Vector3(clampf(cx, -14.5, 14.5), 0.0, clampf(cz, -11.5, 11.5))
 		if get_local_zone() == "cafe" and kernel != null and is_instance_valid(kernel):
 			var ist: Variant = kernel.get("interior_stage")
 			if ist != null and is_instance_valid(ist) and bool(ist.get("is_active")):
@@ -190,11 +191,14 @@ func _sync_peer_zone_parent_and_visibility(pd: Dictionary) -> void:
 		act.visible = false
 		act.set_process(false)
 		act.set_meta("harbor_sleeping", true)
+		act.set_occlusion_hint(false)
 		if act.voxel_rig != null:
 			act.voxel_rig.visible = false
 		act.clear_pixel_bubble()
 	else:
 		act.visible = true
+		if lz != "outdoors":
+			act.set_occlusion_hint(false)
 		var wp: Vector3 = pd["world_pos"] as Vector3
 		act.position = wp
 		act.current_anchor_pos = wp
@@ -336,6 +340,15 @@ func get_sleeping_peer_count() -> int:
 	return n
 
 
+func get_occlusion_enabled_peer_count() -> int:
+	var n := 0
+	for pd_v in _peers.values():
+		var act := _safe_actor((pd_v as Dictionary).get("actor", null))
+		if act != null and act.voxel_rig != null and bool(act.voxel_rig.get("_occlusion_enabled")):
+			n += 1
+	return n
+
+
 func is_peer_sleeping(fp_id: String) -> bool:
 	var key := fp_id.strip_edges().to_lower()
 	if not _peers.has(key):
@@ -446,7 +459,7 @@ func add_or_update_peer(p_dict: Dictionary) -> Dictionary:
 
 	var zone_id := normalize_zone(String(p_dict.get("zone", "outdoors")))
 	var cx := float(p_dict.get("cx", 0.0 if zone_id == "cafe" else 56.0))
-	var cz := float(p_dict.get("cz", 3.5 if zone_id == "cafe" else 73.0))
+	var cz := float(p_dict.get("cz", 8.6 if zone_id == "cafe" else 73.0))
 	var tx := float(p_dict.get("tx", cx))
 	var tz := float(p_dict.get("tz", cz))
 	var wp := _zone_coords_to_world(zone_id, cx, cz)
@@ -519,6 +532,7 @@ func add_or_update_peer(p_dict: Dictionary) -> Dictionary:
 	# Apply initial seat, umbrella, and held tool
 	if normalize_zone(String(pd.get("zone", "outdoors"))) == get_local_zone():
 		_apply_peer_equipment_and_seat(pd)
+	update_visibility_sleep()
 	_notify_zone_counts_changed()
 
 	# Handle appearance hydration or blocklist stripping
@@ -555,6 +569,7 @@ func _spawn_peer_actor(fp_id: String, world_pos: Vector3, zone_id: String = "out
 	act._finalize_initial_pose(world_pos, {}, _cam_pitch_deg, _cam_yaw_deg, false)
 	act.begin_driven_control()
 	act.apply_driven_motion(world_pos, Vector2(0.0, 1.0), 0.0, 0.0)
+	act.set_occlusion_hint(false)
 	if use_hud_bubbles:
 		var uir2: Variant = kernel.get("ui_root")
 		var wbo: Variant = uir2.get("world_bubble_overlay") if uir2 != null else null
@@ -1186,7 +1201,9 @@ func update_visibility_sleep(cam_override: Camera3D = null) -> void:
 		var act := _safe_actor(pd.get("actor", null))
 		if act != null:
 			act.visible = same_zone
+			var want_occ := (not want_sleep) and local_z == "outdoors"
 			if want_sleep:
+				act.set_occlusion_hint(false)
 				if not was_sleep or act.is_processing():
 					act.set_process(false)
 					act.set_meta("harbor_sleeping", true)
@@ -1206,6 +1223,9 @@ func update_visibility_sleep(cam_override: Camera3D = null) -> void:
 						var wbo: Variant = kernel.get("ui_root").get("world_bubble_overlay")
 						if wbo != null and wbo.has_method("notify_actors_changed"):
 							wbo.call("notify_actors_changed")
+				# Couple voxel_occlusion.gdshader silhouette strictly to on-screen awake outdoor peers
+				# (0 overlay draw passes off-screen or indoors; auto-updates actor_floor_y across elevation tiers!)
+				act.set_occlusion_hint(want_occ)
 		var bob := _safe_node3d(pd.get("bobber_node", null))
 		if bob != null:
 			bob.visible = same_zone and (not want_sleep)

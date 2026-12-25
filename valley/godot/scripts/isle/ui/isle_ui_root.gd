@@ -1287,9 +1287,7 @@ func _apply_modal_setup(key: String, m: Variant) -> void:
 				m.setup(_ctx.get("db"), _ctx.get("pockets"), _ctx.get("wallet"), _ctx.get("onboarding"), _ctx.get("thumb_baker"))
 			if _ctx.has("pocket_allow_lock"):
 				m.allow_lock = bool(_ctx["pocket_allow_lock"])
-			var atm_p: Variant = _ctx.get("active_tile_map", _ctx.get("tile_map"))
-			m.on_harbor_mode = (atm_p != null and atm_p.has_method("is_harbor_bay") and bool(atm_p.call("is_harbor_bay")))
-			m.in_harbor_interior = bool(_ctx.get("in_harbor_interior", false))
+			_sync_pocket_modal_context(m)
 		"nook_phone":
 			if _ctx.has("clock"):
 				m.setup(_ctx.get("clock"), _ctx.get("nook_miles"), _ctx.get("onboarding"), _ctx.get("wallet"), _ctx.get("active_tile_map", _ctx.get("tile_map")))
@@ -1684,11 +1682,29 @@ func set_active_world_map(p_tile_map: Variant, is_tour: bool = false, tour_name:
 		cm.kernel_ref = _ctx.get("kernel", null)
 
 
+func _sync_pocket_modal_context(pm: Variant) -> void:
+	if pm == null or not is_instance_valid(pm):
+		return
+	var atm_p: Variant = _ctx.get("active_tile_map", _ctx.get("tile_map"))
+	pm.on_harbor_mode = (atm_p != null and atm_p.has_method("is_harbor_bay") and bool(atm_p.call("is_harbor_bay")))
+	var k_ref: Variant = _ctx.get("kernel", null)
+	var is_in := false
+	var is_sw := false
+	if k_ref != null and is_instance_valid(k_ref):
+		var stg: Variant = k_ref.get("interior_stage")
+		is_in = (stg != null and bool(stg.get("is_active")))
+		var sws: Variant = k_ref.get("swim_state")
+		is_sw = (sws != null and sws.has_method("is_in_water") and bool(sws.call("is_in_water")))
+	pm.in_interior = is_in
+	pm.is_swimming = is_sw
+	pm.in_harbor_interior = (bool(_ctx.get("in_harbor_interior", false)) or is_in) and pm.on_harbor_mode
+
+
 func set_harbor_interior_active(active: bool) -> void:
 	_ctx["in_harbor_interior"] = active
 	var pm = _peek_modal("pocket_modal")
 	if pm != null:
-		pm.in_harbor_interior = active and pm.on_harbor_mode
+		_sync_pocket_modal_context(pm)
 		if pm.is_open:
 			pm.queue_redraw()
 
@@ -2084,6 +2100,7 @@ func toggle_pockets() -> void:
 		pocket_modal.close_modal()
 	else:
 		close_all_modals(true)
+		_sync_pocket_modal_context(pocket_modal)
 		pocket_modal.open_modal()
 		_animate_modal_open_if_idle(pocket_modal, IsleMotionScript.MODAL_COMPACT_OPEN_DUR_S)
 	_sync_hud_modal_flags()
@@ -2153,6 +2170,8 @@ func refresh_all_views() -> void:
 		if not is_instance_valid(m):
 			continue
 		if k in ["pocket_modal", "miles_modal"]:
+			if k == "pocket_modal":
+				_sync_pocket_modal_context(m)
 			m.refresh()
 		elif k == "map_modal":
 			if m.is_open:

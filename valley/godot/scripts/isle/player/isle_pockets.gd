@@ -878,7 +878,7 @@ func from_dict(d: Dictionary) -> void:
 				_import_errors.append("empty_item_id_%d" % i)
 				slots.append({})
 				continue
-			if db != null and not db.has_item(iid):
+			if iid in ["tool_slingshot", "tool_golden_slingshot", "tool_ladder"] or (db != null and not db.has_item(iid)):
 				# Sanitize unknown/retired catalog items cleanly to empty slots without poisoning save load.
 				slots.append({})
 				continue

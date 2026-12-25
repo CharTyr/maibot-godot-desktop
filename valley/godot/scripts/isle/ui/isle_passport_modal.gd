@@ -21,6 +21,7 @@ const VoxelPaintBookScript = preload("res://scripts/voxel_character/voxel_paint_
 const VoxelBridgeScript = preload("res://scripts/voxel_character/voxel_recipe_bridge.gd")
 const VoxelPatchScript = preload("res://scripts/voxel_character/voxel_patch_mesh.gd")
 const StudioThumbsScript = preload("res://scripts/isle/ui/isle_character_studio_thumbs.gd")
+const IsleScrollbarDragScript = preload("res://scripts/isle/ui/isle_scrollbar_drag.gd")
 
 signal title_changed(prefix: String, suffix: String)
 signal profile_requested()
@@ -113,6 +114,8 @@ var _pref_scroll_y: float = 0.0
 var _suff_scroll_y: float = 0.0
 var _pref_max_scroll: float = 0.0
 var _suff_max_scroll: float = 0.0
+var _pref_scrollbar: IsleScrollbarDragScript = IsleScrollbarDragScript.new()
+var _suff_scrollbar: IsleScrollbarDragScript = IsleScrollbarDragScript.new()
 var _title_pop_t: float = 0.0
 
 var _panel_rect: Rect2 = Rect2()
@@ -577,6 +580,8 @@ func open_remote_peer_card(peer_info: Dictionary) -> void:
 	_yaw_deg = SNAP_YAWS_DEG[0]
 	_dragging_portrait = false
 	_word_tray_open = false
+	_pref_scrollbar.reset()
+	_suff_scrollbar.reset()
 	_layout_dirty = true
 	_sync_remote_buttons()
 	_init_voxel_portrait_stage()
@@ -667,6 +672,8 @@ func open_modal() -> void:
 	_yaw_deg = SNAP_YAWS_DEG[0]
 	_dragging_portrait = false
 	_word_tray_open = false
+	_pref_scrollbar.reset()
+	_suff_scrollbar.reset()
 	_life_visa_dirty = true
 	_layout_dirty = true
 	_init_voxel_portrait_stage()
@@ -686,6 +693,8 @@ func close_modal() -> void:
 		return
 	is_open = false
 	_dragging_portrait = false
+	_pref_scrollbar.reset()
+	_suff_scrollbar.reset()
 	_reset_remote_peer_state()
 	set_process(false)
 	_teardown_voxel_portrait_stage()
@@ -707,6 +716,8 @@ func _toggle_word_tray() -> void:
 	if _remote_peer_mode:
 		return
 	_word_tray_open = not _word_tray_open
+	_pref_scrollbar.reset()
+	_suff_scrollbar.reset()
 	_compute_layout()
 	if _word_tray_open:
 		_scroll_equipped_words_into_view()
@@ -1057,7 +1068,13 @@ func _rebuild_interactive_hits() -> void:
 				_suff_max_scroll = max_sc
 				_suff_scroll_y = clampf(_suff_scroll_y, 0.0, _suff_max_scroll)
 			var sc := _pref_scroll_y if side == 0 else _suff_scroll_y
-			var chip_w := lr.size.x - (5.0 if max_sc > 1.0 else 0.0)
+			var sb := _pref_scrollbar if side == 0 else _suff_scrollbar
+			if max_sc > 0.5:
+				var track_r := Rect2(roundf(lr.end.x - 3.0), lr.position.y + 1.0, 3.0, maxf(4.0, lr.size.y - 2.0))
+				sb.configure(track_r, total_h, lr.size.y, sc, max_sc, 14.0, 6.0)
+			else:
+				sb.clear_geometry()
+			var chip_w := lr.size.x - (8.0 if max_sc > 0.5 else 0.0)
 			for idx in range(words.size()):
 				var cy := roundf(lr.position.y + float(idx) * step - sc)
 				var cr := Rect2(lr.position.x, cy, chip_w, m.x)
@@ -1073,6 +1090,9 @@ func _rebuild_interactive_hits() -> void:
 						"draw_rect": cr,
 						"clip_rect": lr,
 					})
+	else:
+		_pref_scrollbar.clear_geometry()
+		_suff_scrollbar.clear_geometry()
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -1091,8 +1111,56 @@ func _unhandled_input(event: InputEvent) -> void:
 				vp.set_input_as_handled()
 
 
+func _handle_word_scrollbars_event(event: InputEvent) -> bool:
+	if _remote_peer_mode or not _word_tray_open:
+		return false
+	var any_consumed := false
+	var any_changed := false
+	var any_redraw := false
+	if not _suff_scrollbar.is_dragging:
+		var pres := _pref_scrollbar.handle_event(event, Vector2.ZERO, _pref_scroll_y, _pref_max_scroll)
+		if bool(pres.get("changed", false)):
+			_pref_scroll_y = clampf(float(pres["scroll"]), 0.0, _pref_max_scroll)
+			any_changed = true
+		if bool(pres.get("redraw", false)):
+			any_redraw = true
+		if bool(pres.get("consumed", false)):
+			any_consumed = true
+	if not any_consumed and not _pref_scrollbar.is_dragging:
+		var sres := _suff_scrollbar.handle_event(event, Vector2.ZERO, _suff_scroll_y, _suff_max_scroll)
+		if bool(sres.get("changed", false)):
+			_suff_scroll_y = clampf(float(sres["scroll"]), 0.0, _suff_max_scroll)
+			any_changed = true
+		if bool(sres.get("redraw", false)):
+			any_redraw = true
+		if bool(sres.get("consumed", false)):
+			any_consumed = true
+	if any_changed:
+		_rebuild_interactive_hits()
+	if any_changed or any_redraw:
+		queue_redraw()
+	if any_consumed:
+		IsleScrollbarDragScript.apply_cursor(self, [_pref_scrollbar, _suff_scrollbar])
+	return any_consumed
+
+
+func _input(event: InputEvent) -> void:
+	if not is_open or (not _pref_scrollbar.is_dragging and not _suff_scrollbar.is_dragging):
+		return
+	if event is InputEventMouseMotion or event is InputEventMouseButton or event is InputEventScreenTouch or event is InputEventScreenDrag:
+		var local_ev := make_input_local(event)
+		if _handle_word_scrollbars_event(local_ev):
+			var vp := get_viewport()
+			if vp != null:
+				vp.set_input_as_handled()
+
+
 func _gui_input(event: InputEvent) -> void:
 	if not is_open:
+		return
+
+	if _handle_word_scrollbars_event(event):
+		accept_event()
 		return
 
 	if event is InputEventMouseMotion:
@@ -1115,6 +1183,7 @@ func _gui_input(event: InputEvent) -> void:
 
 	if _kstate != null:
 		_kstate.update(self, event, _hit_rects)
+	IsleScrollbarDragScript.apply_cursor(self, [_pref_scrollbar, _suff_scrollbar])
 
 	if event is InputEventPanGesture:
 		var pg := event as InputEventPanGesture
@@ -2087,14 +2156,9 @@ func _draw_word_picker_tray(f: Font, _is_large: bool, ct: Dictionary) -> void:
 		M.draw_text(self, f, Vector2(col_r.end.x - cnt_w - 8.0, M.text_baseline_y(col_r.position.y + 1.0, hdr_h, 12)), cnt_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, ct["biome_ink"] as Color)
 
 		var max_sc := float(hd["max_sc"])
-		if max_sc > 1.0:
-			var sc := float(hd["scroll"])
-			var tx := roundf(lr.end.x - 2.0)
-			draw_rect(Rect2(tx, lr.position.y + 1.0, 2.0, lr.size.y - 2.0), Color("#E5DDD0"), true)
-			var ratio := clampf(lr.size.y / (lr.size.y + max_sc), 0.22, 0.90)
-			var th_h := maxf(14.0, roundf((lr.size.y - 2.0) * ratio))
-			var th_y := roundf(lr.position.y + 1.0 + (sc / max_sc) * (lr.size.y - 2.0 - th_h))
-			draw_rect(Rect2(tx, th_y, 2.0, th_h), Color("#B3A58C"), true)
+		var sb := _pref_scrollbar if side == 0 else _suff_scrollbar
+		if max_sc > 0.5:
+			sb.draw(self, Color("#E5DDD0"), Color("#B3A58C"), Color("#8F826A"), ct["biome_ink"] as Color)
 
 	for ch in _chip_hits:
 		var hid := String(ch["id"])

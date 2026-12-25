@@ -8,11 +8,35 @@ class_name IslePlant3D
 const Sculpt = preload("res://scripts/isle/world/isle_critter_3d_sculpt.gd")
 
 static var _mesh_cache: Dictionary = {}
+static var _wet_soil_mat: StandardMaterial3D = null
+static var _wet_skirt_mat: StandardMaterial3D = null
 const MAX_MESH_CACHE: int = 256
 
 
 static func clear_cache() -> void:
 	_mesh_cache.clear()
+	_wet_soil_mat = null
+	_wet_skirt_mat = null
+
+
+static func _get_wet_soil_material() -> StandardMaterial3D:
+	if _wet_soil_mat == null:
+		_wet_soil_mat = StandardMaterial3D.new()
+		_wet_soil_mat.albedo_color = Color("#3A271C")
+		_wet_soil_mat.roughness = 0.42
+		_wet_soil_mat.metallic = 0.04
+		_wet_soil_mat.diffuse_mode = BaseMaterial3D.DIFFUSE_TOON
+	return _wet_soil_mat
+
+
+static func _get_wet_skirt_material() -> StandardMaterial3D:
+	if _wet_skirt_mat == null:
+		_wet_skirt_mat = StandardMaterial3D.new()
+		_wet_skirt_mat.albedo_color = Color("#2E1E16")
+		_wet_skirt_mat.roughness = 0.34
+		_wet_skirt_mat.metallic = 0.05
+		_wet_skirt_mat.diffuse_mode = BaseMaterial3D.DIFFUSE_TOON
+	return _wet_skirt_mat
 
 
 static func _get_or_build_mesh(cache_key: String, catalog: ValleyCatalog, build_fn: Callable) -> ArrayMesh:
@@ -744,11 +768,11 @@ static func build_planted_crop(
 	elif produce_id == "crop_pumpkin_white": pk_col = "white"
 	elif produce_id == "crop_pumpkin_green": pk_col = "green"
 
-	# 1. Sculpted rounded tilled soil bed (palette slot, never sways!)
-	var soil_key := "soil|%d|%d|%d" % [1 if is_watered else 0, 1 if is_wilted else 0, 1 if is_lush else 0]
+	# 1. Sculpted rounded tilled soil bed (unmistakable warm dry earth vs rich dark damp watered soil!)
+	var soil_r := "wood_dark" if is_watered else ("wood_drift" if is_wilted else "wood_oak")
+	var top_r := "outline" if is_watered else ("stone_warm" if is_wilted else "wood_cedar")
+	var soil_key := "soil_v2|%s|%s|%d" % [soil_r, top_r, 1 if is_watered else 0]
 	var soil_mi := _get_or_build(soil_key, catalog, func(sctx: Sculpt.SculptCtx) -> void:
-		var soil_r := "wood_dark" if (is_watered or is_lush) else ("wood_drift" if is_wilted else "wood_cedar")
-		var top_r := "wood_dark" if is_watered else ("wood_oak" if is_wilted else "wood_dark")
 		add_lathe(sctx, Vector3.ZERO, [
 			Vector2(0.45, 0.0), Vector2(0.42, 0.055), Vector2(0.32, 0.095), Vector2(0.14, 0.108), Vector2(0.002, 0.112)
 		], soil_r, 12, Vector3.ZERO, 6, 0.04, "palette", true, true)
@@ -756,7 +780,30 @@ static func build_planted_crop(
 			Vector2(0.30, 0.068), Vector2(0.24, 0.092), Vector2(0.002, 0.098)
 		], top_r, 10, Vector3.ZERO, 0, 0.0, "palette", false, true)
 	, "SoilBedMesh", "warm", false)
+	if is_watered:
+		soil_mi.material_override = _get_wet_soil_material()
+	soil_mi.set_meta("soil_ramp", soil_r)
+	soil_mi.set_meta("top_ramp", top_r)
+	soil_mi.set_meta("is_watered", is_watered)
 	root.add_child(soil_mi)
+
+	if is_watered:
+		var skirt_mi := _get_or_build("soil_wet_skirt_v1", catalog, func(sctx: Sculpt.SculptCtx) -> void:
+			add_lathe(sctx, Vector3.ZERO, [
+				Vector2(0.51, 0.003), Vector2(0.495, 0.020), Vector2(0.42, 0.026), Vector2(0.34, 0.012)
+			], "wood_dark", 14, Vector3.ZERO, 0, 0.0, "palette", false, true)
+		, "WetMoistureSkirtMesh", "warm", false)
+		skirt_mi.material_override = _get_wet_skirt_material()
+		root.add_child(skirt_mi)
+
+		var dew_key := "soil_wet_dew_v1|%d" % stg
+		var dew_mi := _get_or_build(dew_key, catalog, func(sctx: Sculpt.SculptCtx) -> void:
+			var hi_y := 0.22 + float(stg) * 0.11
+			Sculpt.add_ellipsoid(sctx, Vector3(0.24, 0.115, 0.16), Vector3(0.046, 0.036, 0.046), "sky_water", Vector3.ZERO, 4, 6, 0.85, "glass")
+			Sculpt.add_ellipsoid(sctx, Vector3(-0.23, 0.105, 0.19), Vector3(0.038, 0.030, 0.038), "sky_water", Vector3.ZERO, 4, 6, 0.85, "glass")
+			Sculpt.add_ellipsoid(sctx, Vector3(0.14, hi_y, -0.13), Vector3(0.034, 0.042, 0.034), "sky_water", Vector3.ZERO, 4, 6, 1.0, "glass")
+		, "WetDewDropsMesh", "warm", false)
+		root.add_child(dew_mi)
 
 	# 2. Living wind-swaying foliage + stage/yield produce!
 	var holder := Node3D.new()

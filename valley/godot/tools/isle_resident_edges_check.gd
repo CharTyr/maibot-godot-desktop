@@ -233,9 +233,9 @@ func _check_greeting() -> void:
 	var online_hero := login("clover", 10)
 	var question := "衣服可以试穿吗？"
 	var service := submit(online_hero, "talk", {"text": question}, "service")
-	check(service.get("reply") == Lines.CLOTHES and k.player_actor.active_bubble_info.get("full_text") == question, "connected hero speaks her own line", service)
+	check(service.ok and not service.has("reply") and not String(service.get("reply_emote", "")).is_empty() and k.player_actor.active_bubble_info.get("full_text") == question, "connected hero speaks; offline manager stays non-verbal", service)
 	await create_timer(1.7).timeout
-	check(manager.active_bubble_info.get("full_text") == Lines.CLOTHES, "offline service response reaches the bubble")
+	check(manager.active_bubble_info.get("full_text") == "" and not String(manager.active_bubble_info.get("emote", "")).is_empty(), "offline manager reacts with silent pixel emote only", manager.active_bubble_info)
 	k.resident_gateway.revoke_resident("clover")
 	k.player_actor.global_position = origin
 

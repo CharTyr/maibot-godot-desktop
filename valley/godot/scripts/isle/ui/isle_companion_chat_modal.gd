@@ -9,6 +9,7 @@ class_name IsleCompanionChatModal
 const M = preload("res://scripts/isle/ui/isle_millennium_theme.gd")
 const IsleMotionScript = preload("res://scripts/isle/ui/isle_motion.gd")
 const ClientScript = preload("res://scripts/isle/agents/isle_maibot_client.gd")
+const IsleScrollbarDragScript = preload("res://scripts/isle/ui/isle_scrollbar_drag.gd")
 
 signal open_settings_requested()
 signal enter_desktop_pet_requested()
@@ -35,6 +36,7 @@ var _composer: LineEdit = null
 var _scroll_offset: float = 0.0
 var _max_scroll: float = 0.0
 var _stick_to_bottom: bool = true
+var _scrollbar: IsleScrollbarDragScript = IsleScrollbarDragScript.new()
 var _moment_cta_hits: Array[Dictionary] = []
 var _feedback_text: String = ""
 var _kstate: M.KeycapState = M.KeycapState.new()
@@ -99,6 +101,7 @@ func _on_companion_messages_changed() -> void:
 	if _stick_to_bottom:
 		_scroll_offset = 1e9
 	if is_open:
+		_compute_log_layout(companion != null and bool(companion.call("is_ready")))
 		queue_redraw()
 
 
@@ -131,6 +134,7 @@ func open_modal() -> void:
 	_feedback_text = ""
 	_stick_to_bottom = true
 	_scroll_offset = 1e9
+	_scrollbar.reset()
 	_kstate.reset(self)
 	if companion != null and companion.has_method("set_chat_view_open"):
 		companion.call("set_chat_view_open", true)
@@ -147,6 +151,7 @@ func close_modal() -> void:
 	if not is_open:
 		return
 	is_open = false
+	_scrollbar.reset()
 	_kstate.reset(self)
 	if _composer != null:
 		_composer.release_focus()
@@ -293,6 +298,78 @@ func _compute_layout() -> void:
 		_composer.position = _composer_rect.position
 		_composer.size = _composer_rect.size
 		_composer.visible = is_open
+	_compute_log_layout(companion != null and bool(companion.call("is_ready")))
+
+
+func _compute_log_layout(ready: bool) -> Dictionary:
+	var inner := Rect2(_log_rect.position + Vector2(8.0, 6.0), _log_rect.size - Vector2(16.0, 12.0))
+	var msgs: Array = companion.call("get_messages") as Array if (companion != null and companion.has_method("get_messages")) else []
+	var thinking := companion != null and bool(companion.get("is_thinking"))
+	var caption := String(companion.get("activity_caption")) if companion != null else ""
+	var err_s := _feedback_text if not _feedback_text.is_empty() else (String(companion.get("last_error")) if companion != null else "")
+	var footer_banner_h := 18.0 if (thinking or not err_s.is_empty()) else 0.0
+	var view_h := maxf(24.0, inner.size.y - footer_banner_h)
+	var blocks: Array[Dictionary] = []
+	var total_h := 0.0
+	var pad_x := 8.0
+	var pad_y := 5.0
+	var line_h := 16.0
+	if msgs.is_empty():
+		_max_scroll = 0.0
+		_scroll_offset = 0.0
+		_scrollbar.clear_geometry()
+	else:
+		var max_bub_w := minf(inner.size.x * 0.78, 360.0)
+		for mv in msgs:
+			if not (mv is Dictionary):
+				continue
+			var md := mv as Dictionary
+			var who := String(md.get("who", "bot"))
+			var txt := String(md.get("text", "")).strip_edges()
+			if txt.is_empty():
+				continue
+			var lines := M.wrap_text_px(txt, max_bub_w - pad_x * 2.0, 12)
+			var tw := 0.0
+			for ln in lines:
+				tw = maxf(tw, M.measure_text_px(ln, 12))
+			var has_cta := (who == "moment" and ready)
+			var bw := clampf(tw + pad_x * 2.0 + (58.0 if has_cta else 0.0), 48.0, max_bub_w)
+			var bh := pad_y * 2.0 + float(maxi(1, lines.size())) * line_h
+			blocks.append({
+				"who": who,
+				"lines": lines,
+				"w": bw,
+				"h": bh,
+				"y": total_h,
+				"pending": bool(md.get("pending", false)),
+				"has_cta": has_cta,
+				"summary": String(md.get("moment_summary", txt)),
+			})
+			total_h += bh + 6.0
+		_max_scroll = maxf(0.0, total_h - view_h)
+		if _stick_to_bottom and not _scrollbar.is_dragging:
+			_scroll_offset = _max_scroll
+		else:
+			_scroll_offset = clampf(_scroll_offset, 0.0, _max_scroll)
+		if _max_scroll > 0.5:
+			var track_r := Rect2(roundf(_log_rect.end.x - 6.0), inner.position.y, 3.0, view_h)
+			_scrollbar.configure(track_r, total_h, view_h, _scroll_offset, _max_scroll, 18.0, 6.0)
+		else:
+			_scrollbar.clear_geometry()
+	return {
+		"inner": inner,
+		"msgs": msgs,
+		"thinking": thinking,
+		"caption": caption,
+		"err_s": err_s,
+		"footer_banner_h": footer_banner_h,
+		"view_h": view_h,
+		"blocks": blocks,
+		"total_h": total_h,
+		"pad_x": pad_x,
+		"pad_y": pad_y,
+		"line_h": line_h,
+	}
 
 
 func _collect_hit_rects() -> Dictionary:
@@ -312,6 +389,30 @@ func _collect_hit_rects() -> Dictionary:
 	return hits
 
 
+func _handle_scrollbar_event(event: InputEvent) -> bool:
+	var sres := _scrollbar.handle_event(event, Vector2.ZERO, _scroll_offset, _max_scroll)
+	if bool(sres.get("changed", false)):
+		_scroll_offset = clampf(float(sres["scroll"]), 0.0, _max_scroll)
+		_stick_to_bottom = (_scroll_offset >= _max_scroll - 4.0)
+	if bool(sres.get("changed", false)) or bool(sres.get("redraw", false)):
+		queue_redraw()
+	if bool(sres.get("consumed", false)):
+		IsleScrollbarDragScript.apply_cursor(self, [_scrollbar])
+		return true
+	return false
+
+
+func _input(event: InputEvent) -> void:
+	if not is_open or not _scrollbar.is_dragging:
+		return
+	if event is InputEventMouseMotion or event is InputEventMouseButton or event is InputEventScreenTouch or event is InputEventScreenDrag:
+		var local_ev := make_input_local(event)
+		if _handle_scrollbar_event(local_ev):
+			var vp := get_viewport()
+			if vp != null:
+				vp.set_input_as_handled()
+
+
 func _gui_input(event: InputEvent) -> void:
 	if not is_open:
 		return
@@ -320,18 +421,24 @@ func _gui_input(event: InputEvent) -> void:
 			close_modal()
 			accept_event()
 			return
+	if _handle_scrollbar_event(event):
+		accept_event()
+		return
 	_kstate.update(self, event, _collect_hit_rects())
+	IsleScrollbarDragScript.apply_cursor(self, [_scrollbar])
 	if event is InputEventMouseButton and (event as InputEventMouseButton).pressed:
 		var mb := event as InputEventMouseButton
 		if mb.button_index == MOUSE_BUTTON_WHEEL_UP:
 			_stick_to_bottom = false
 			_scroll_offset = maxf(0.0, _scroll_offset - 28.0)
+			_compute_log_layout(companion != null and bool(companion.call("is_ready")))
 			queue_redraw()
 			accept_event()
 			return
 		if mb.button_index == MOUSE_BUTTON_WHEEL_DOWN:
 			_scroll_offset = minf(_max_scroll, _scroll_offset + 28.0)
 			_stick_to_bottom = (_scroll_offset >= _max_scroll - 4.0)
+			_compute_log_layout(companion != null and bool(companion.call("is_ready")))
 			queue_redraw()
 			accept_event()
 			return
@@ -452,59 +559,25 @@ func _draw() -> void:
 
 
 func _draw_message_log(f: Font, ready: bool) -> void:
-	var inner := Rect2(_log_rect.position + Vector2(8.0, 6.0), _log_rect.size - Vector2(16.0, 12.0))
-	var msgs: Array = companion.call("get_messages") as Array if (companion != null and companion.has_method("get_messages")) else []
-	var thinking := companion != null and bool(companion.get("is_thinking"))
-	var caption := String(companion.get("activity_caption")) if companion != null else ""
-	var err_s := _feedback_text if not _feedback_text.is_empty() else (String(companion.get("last_error")) if companion != null else "")
+	var lay := _compute_log_layout(ready)
+	var inner: Rect2 = lay["inner"] as Rect2
+	var msgs: Array = lay["msgs"] as Array
+	var thinking := bool(lay["thinking"])
+	var caption := String(lay["caption"])
+	var err_s := String(lay["err_s"])
+	var footer_banner_h := float(lay["footer_banner_h"])
+	var view_h := float(lay["view_h"])
+	var blocks: Array = lay["blocks"] as Array
+	var pad_x := float(lay["pad_x"])
+	var pad_y := float(lay["pad_y"])
+	var line_h := float(lay["line_h"])
 
-	var footer_banner_h := 18.0 if (thinking or not err_s.is_empty()) else 0.0
-	var view_h := maxf(24.0, inner.size.y - footer_banner_h)
 	if msgs.is_empty():
 		var empty_sub := "在下方输入一句话开始聊天" if ready else "先点右上「接入」登录并连接 Bot"
 		M.draw_empty_state(self, Rect2(inner.position, Vector2(inner.size.x, view_h)), "chat", "还没有聊天记录", empty_sub)
-		_max_scroll = 0.0
-		_scroll_offset = 0.0
 	else:
-		var max_bub_w := minf(inner.size.x * 0.78, 360.0)
-		var pad_x := 8.0
-		var pad_y := 5.0
-		var line_h := 16.0
-		var blocks: Array[Dictionary] = []
-		var total_h := 0.0
-		for mv in msgs:
-			if not (mv is Dictionary):
-				continue
-			var md := mv as Dictionary
-			var who := String(md.get("who", "bot"))
-			var txt := String(md.get("text", "")).strip_edges()
-			if txt.is_empty():
-				continue
-			var lines := M.wrap_text_px(txt, max_bub_w - pad_x * 2.0, 12)
-			var tw := 0.0
-			for ln in lines:
-				tw = maxf(tw, M.measure_text_px(ln, 12))
-			var has_cta := (who == "moment" and ready)
-			var bw := clampf(tw + pad_x * 2.0 + (58.0 if has_cta else 0.0), 48.0, max_bub_w)
-			var bh := pad_y * 2.0 + float(maxi(1, lines.size())) * line_h
-			blocks.append({
-				"who": who,
-				"lines": lines,
-				"w": bw,
-				"h": bh,
-				"y": total_h,
-				"pending": bool(md.get("pending", false)),
-				"has_cta": has_cta,
-				"summary": String(md.get("moment_summary", txt)),
-			})
-			total_h += bh + 6.0
-		_max_scroll = maxf(0.0, total_h - view_h)
-		if _stick_to_bottom:
-			_scroll_offset = _max_scroll
-		else:
-			_scroll_offset = clampf(_scroll_offset, 0.0, _max_scroll)
-
-		for blk in blocks:
+		for blk_v in blocks:
+			var blk := blk_v as Dictionary
 			var by := inner.position.y + float(blk["y"]) - _scroll_offset
 			var bh := float(blk["h"])
 			if by + bh < inner.position.y or by > inner.position.y + view_h:
@@ -537,13 +610,8 @@ func _draw_message_log(f: Font, ready: bool) -> void:
 				M.draw_text(self, f, Vector2(cta_r.position.x, M.text_baseline_y(cta_r.position.y, cta_r.size.y, 12)), "聊聊", HORIZONTAL_ALIGNMENT_CENTER, cta_r.size.x, 12, M.COL_ACCENT_TEXT)
 				_moment_cta_hits.append({"rect": cta_r, "summary": String(blk["summary"])})
 
-		if _max_scroll > 2.0:
-			var track_x := _log_rect.end.x - 5.0
-			var thumb_h := maxf(18.0, view_h * (view_h / maxf(view_h, total_h)))
-			var ratio := _scroll_offset / maxf(1.0, _max_scroll)
-			var thumb_y := inner.position.y + ratio * (view_h - thumb_h)
-			draw_rect(Rect2(track_x, inner.position.y, 2.0, view_h), Color("#E2DAC7"), true)
-			draw_rect(Rect2(track_x, roundf(thumb_y), 2.0, roundf(thumb_h)), Color("#9A907C"), true)
+		if _max_scroll > 0.5:
+			_scrollbar.draw(self, Color("#E2DAC7"), Color("#9A907C"), Color("#786D5B"), M.COL_ACCENT_TEXT)
 
 	if footer_banner_h > 0.0:
 		var ban_y := inner.position.y + view_h + 2.0

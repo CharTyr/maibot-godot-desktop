@@ -30,6 +30,8 @@ var is_open: bool = false
 var allow_lock := false
 var on_harbor_mode: bool = false
 var in_harbor_interior: bool = false
+var in_interior: bool = false
+var is_swimming: bool = false
 var _selected_slot: int = -1
 var _hover_slot: int = -1
 var _popover_open: bool = false
@@ -49,6 +51,7 @@ var _split_btn_rects: Dictionary = {} # minus, plus, q_one, q_half, q_keep1, can
 # Direct drag-and-drop reordering / stacking / swapping across pocket slots
 var _drag_press_slot: int = -1
 var _drag_press_pos: Vector2 = Vector2.ZERO
+var _drag_press_sig: String = ""
 var _drag_active: bool = false
 var _drag_pos: Vector2 = Vector2.ZERO
 var _drag_target_slot: int = -1
@@ -152,6 +155,10 @@ func close_modal() -> void:
 
 func refresh() -> void:
 	if is_open:
+		if _drag_press_slot >= 0 and _slot_drag_sig(_peek_slot(_drag_press_slot)) != _drag_press_sig:
+			_reset_drag()
+		if _selected_slot >= 0 and _peek_slot(_selected_slot).is_empty():
+			_selected_slot = -1
 		if _split_pop_open:
 			var sp_sd := _peek_slot(_split_slot)
 			var sp_q := int(sp_sd.get("qty", 1))
@@ -168,8 +175,15 @@ func refresh() -> void:
 		queue_redraw()
 
 
+static func _slot_drag_sig(sd: Dictionary) -> String:
+	if sd.is_empty():
+		return ""
+	return "%s|%d|%s" % [String(sd.get("id", "")), int(sd.get("qty", 1)), String(sd.get("variant", ""))]
+
+
 func _reset_drag() -> void:
 	_drag_press_slot = -1
+	_drag_press_sig = ""
 	_drag_active = false
 	_drag_target_slot = -1
 
@@ -524,6 +538,46 @@ func _drag_drop_mode(from_idx: int, to_idx: int) -> String:
 	return "swap"
 
 
+func _resolve_outside_drop_state(slot_idx: int, cursor_pos: Vector2) -> Dictionary:
+	if not _drag_active or slot_idx < 0 or pockets == null:
+		return {}
+	if _slot_at_point(cursor_pos) >= 0:
+		return {}
+	if _panel_rect.grow(10.0).has_point(cursor_pos):
+		return {}
+	if (_popover_open and _popover_rect.has_point(cursor_pos)) \
+		or (_bells_pop_open and _bells_pop_rect.has_point(cursor_pos)) \
+		or (_split_pop_open and _split_pop_rect.has_point(cursor_pos)):
+		return {}
+	var sd := _peek_slot(slot_idx)
+	if sd.is_empty():
+		return {}
+	var iid := String(sd.get("id", ""))
+	var is_locked := pockets.is_slot_locked(slot_idx)
+	if is_locked:
+		return {"mode": "blocked", "badge": "已锁定", "toast": "已锁定的物品不可直接丢出"}
+	if iid in ["camp_tent_kit", "partner_cabin_kit", "harbor_pass"]:
+		return {"mode": "blocked", "badge": "不可丢出", "toast": "重要物品不可直接丢出"}
+	if on_harbor_mode:
+		if in_harbor_interior or in_interior:
+			return {"mode": "blocked", "badge": "室内不可放", "toast": "室内公共空间不能放置或丢下物品"}
+		var chk := IsleHarborSharedItemsScript.can_drop_in_harbor(sd, slot_idx, pockets, db)
+		if bool(chk.get("ok", false)):
+			return {"mode": "harbor_drop", "badge": "松开分享", "toast": ""}
+		var chk_reason := String(chk.get("reason", ""))
+		var fallback_toast := "该物品不可在海港放下"
+		if chk_reason == "equipped_slot":
+			fallback_toast = "正在手持的物品不可直接丢出"
+		elif chk_reason == "habitat_not_empty":
+			fallback_toast = "放有生物的容器不可在海港放下"
+		return {"mode": "blocked", "badge": "不可丢出", "toast": String(chk.get("toast", fallback_toast))}
+	if in_interior:
+		return {"mode": "blocked", "badge": "室内不可丢", "toast": "室内请使用布置模式摆放物品"}
+	if is_swimming:
+		return {"mode": "blocked", "badge": "海面不可丢", "toast": "游泳时无法丢弃物品"}
+	return {"mode": "drop", "badge": "松开放下", "toast": ""}
+
+
 func _open_bells_popover() -> void:
 	_popover_open = false
 	_split_pop_open = false
@@ -661,15 +715,32 @@ func _gui_input(event: InputEvent) -> void:
 		if not mb.pressed:
 			if mb.button_index == MOUSE_BUTTON_LEFT and _drag_press_slot >= 0:
 				var src_s := _drag_press_slot
+				var expected_sig := _drag_press_sig
 				var was_drag := _drag_active
+				var cur_sig := _slot_drag_sig(_peek_slot(src_s))
+				var sig_valid := (not expected_sig.is_empty()) and (cur_sig == expected_sig)
 				var dst_s := _slot_at_point(mb.position)
+				var outside_drop := _resolve_outside_drop_state(src_s, mb.position) if (was_drag and sig_valid and dst_s < 0) else {}
 				_reset_drag()
 				if was_drag:
-					if dst_s >= 0 and dst_s != src_s:
+					if sig_valid and dst_s >= 0 and dst_s != src_s:
 						var mode := _drag_drop_mode(src_s, dst_s)
 						ValleyPocketUiTheme.play_sfx("confirm" if mode == "merge" else "tab", self)
 						_selected_slot = dst_s
 						action_requested.emit("move_slot", src_s, {"target_slot": dst_s})
+					elif sig_valid and not outside_drop.is_empty():
+						var od_mode := String(outside_drop.get("mode", ""))
+						if od_mode == "drop":
+							ValleyPocketUiTheme.play_sfx("confirm", self)
+							action_requested.emit("drop", src_s, {"keep_open": true})
+						elif od_mode == "harbor_drop":
+							ValleyPocketUiTheme.play_sfx("confirm", self)
+							action_requested.emit("harbor_drop", src_s, {"keep_open": true})
+						elif od_mode == "blocked":
+							ValleyPocketUiTheme.play_sfx("deny", self)
+							var od_toast := String(outside_drop.get("toast", ""))
+							if not od_toast.is_empty():
+								action_requested.emit("drop_blocked_toast", src_s, {"toast": od_toast})
 				else:
 					ValleyPocketUiTheme.play_sfx("press", self)
 					var sd_rel := _peek_slot(src_s)
@@ -761,6 +832,7 @@ func _gui_input(event: InputEvent) -> void:
 			if not sd.is_empty():
 				_drag_press_slot = hit_i
 				_drag_press_pos = mb.position
+				_drag_press_sig = _slot_drag_sig(sd)
 				_drag_pos = mb.position
 				_drag_active = false
 				_drag_target_slot = hit_i
@@ -912,7 +984,7 @@ func _draw() -> void:
 			var iid := String(sd.get("id", ""))
 			var var_s := String(sd.get("variant", ""))
 			var qty := int(sd.get("qty", 1))
-			var is_locked := (sd.get("meta") is Dictionary and bool((sd.get("meta") as Dictionary).get("locked", false)))
+			var is_locked := pockets != null and pockets.is_slot_locked(i)
 			var thumb := _get_item_thumb(iid, var_s)
 			var item_mod := Color(1.0, 1.0, 1.0, 0.34) if is_drag_src else Color.WHITE
 			if is_locked and not is_drag_src:
@@ -1090,14 +1162,17 @@ func _draw() -> void:
 	# Floating Lifted Item Ghost Following Cursor While Dragging!
 	if _drag_active and _drag_press_slot >= 0 and pockets != null:
 		var dsd := _peek_slot(_drag_press_slot)
-		if not dsd.is_empty():
+		if not dsd.is_empty() and _slot_drag_sig(dsd) == _drag_press_sig:
 			var d_iid := String(dsd.get("id", ""))
 			var d_var := String(dsd.get("variant", ""))
 			var d_qty := int(dsd.get("qty", 1))
 			var gsz := 48.0 if _is_compact else 54.0
 			var gr := Rect2(roundf(_drag_pos.x - gsz * 0.5), roundf(_drag_pos.y - gsz * 0.5), gsz, gsz)
+			var outside_drop := _resolve_outside_drop_state(_drag_press_slot, _drag_pos) if drag_mode.is_empty() else {}
+			var od_mode_draw := String(outside_drop.get("mode", ""))
+			var ghost_bd := Color("#42A868") if od_mode_draw in ["drop", "harbor_drop"] else (Color("#D9534F") if od_mode_draw == "blocked" else M.COL_ON_SIDE)
 			M._draw_round_box(self, Rect2(gr.position + Vector2(2.0, 5.0), gr.size), M.COL_FLOAT_SHADOW, Color(0, 0, 0, 0), 0, 9)
-			M._draw_round_box(self, gr, Color("#FFFDF7"), M.COL_ON_SIDE, 2, 9)
+			M._draw_round_box(self, gr, Color("#FFFDF7"), ghost_bd, 2, 9)
 			var d_thumb := _get_item_thumb(d_iid, d_var)
 			if d_thumb != null:
 				M.draw_pixel_thumb(self, d_thumb, gr.grow(-4.0))
@@ -1121,3 +1196,13 @@ func _draw() -> void:
 				var br := Rect2(roundf(gr.get_center().x - bw * 0.5), roundf(gr.position.y - 20.0), bw, 17.0)
 				M._draw_round_box(self, br, badge_bg, badge_bd, 1, 5)
 				M.draw_text(self, f, Vector2(br.position.x, M.text_baseline_y(br.position.y, br.size.y, 12)), badge_txt, HORIZONTAL_ALIGNMENT_CENTER, br.size.x, 12, badge_fg, true)
+			elif not outside_drop.is_empty():
+				var od_txt := String(outside_drop.get("badge", ""))
+				var od_ok := od_mode_draw in ["drop", "harbor_drop"]
+				var od_bg := Color("#E4F5E8") if od_ok else Color("#FCE8E6")
+				var od_bd := Color("#42A868") if od_ok else Color("#D9534F")
+				var od_fg := Color("#216E3F") if od_ok else Color("#9C2B27")
+				var obw := M.measure_text_px(od_txt, 12) + 14.0
+				var obr := Rect2(roundf(clampf(gr.get_center().x - obw * 0.5, 4.0, maxf(4.0, size.x - obw - 4.0))), roundf(maxf(4.0, gr.position.y - 20.0)), obw, 17.0)
+				M._draw_round_box(self, obr, od_bg, od_bd, 1, 5)
+				M.draw_text(self, f, Vector2(obr.position.x, M.text_baseline_y(obr.position.y, obr.size.y, 12)), od_txt, HORIZONTAL_ALIGNMENT_CENTER, obr.size.x, 12, od_fg, true)

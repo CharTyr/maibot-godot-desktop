@@ -478,7 +478,7 @@ func _compute_layout() -> void:
 	_card_rects.clear()
 	_batch_rects.clear()
 
-	var left_w := 260.0 if is_tiny else (324.0 if _tier == M.TIER_WIDE_SHORT else floorf((inner_w - split_gap) * 0.54))
+	var left_w := minf(260.0, floorf((inner_w - split_gap) * 0.56)) if is_tiny else (324.0 if _tier == M.TIER_WIDE_SHORT else floorf((inner_w - split_gap) * 0.54))
 	var right_x := px + pad + left_w + split_gap
 	var right_w := px + pw - pad - right_x
 
@@ -738,7 +738,7 @@ func _draw() -> void:
 	var split_gap := M.SP_12 if _tier != M.TIER_DESKTOP else M.SP_16
 	var inner_w := pw - pad * 2.0
 
-	var left_w := 260.0 if is_tiny else (324.0 if _tier == M.TIER_WIDE_SHORT else floorf((inner_w - split_gap) * 0.54))
+	var left_w := minf(260.0, floorf((inner_w - split_gap) * 0.56)) if is_tiny else (324.0 if _tier == M.TIER_WIDE_SHORT else floorf((inner_w - split_gap) * 0.54))
 	var left_r := Rect2(px + pad, body_y, left_w, body_h)
 	M.draw_lcd_screen(self, left_r, false, true)
 	var right_x := left_r.end.x + split_gap

@@ -843,7 +843,7 @@ func _compute_layout() -> void:
 	var pill_txt := get_route_pill_text()
 	var txt_w := M.measure_text_px(pill_txt, 12)
 	var show_top_copy := is_private_room and not current_passcode.is_empty() and status_mode == "connected"
-	var copy_w := (58.0 if is_compact else 66.0) if show_top_copy else 0.0
+	var copy_w := (62.0 if is_compact else 66.0) if show_top_copy else 0.0
 	var copy_gap := 4.0 if show_top_copy else 0.0
 	var pill_w := clampf(txt_w + 30.0, 124.0, minf(260.0, vs.x - m * 2.0 - copy_w - copy_gap))
 	var total_top_w := pill_w + copy_gap + copy_w
@@ -974,7 +974,7 @@ func _compute_layout() -> void:
 	var inner_y := _chat_bar_rect.position.y + pad_in
 	var inner_h := _chat_bar_rect.size.y - pad_in * 2.0
 	var send_w := 40.0 if is_compact else 48.0
-	var toggle_w := 56.0 if is_compact else 68.0
+	var toggle_w := 60.0 if is_compact else 68.0
 	_log_toggle_rect = Rect2(_chat_bar_rect.end.x - pad_in - toggle_w, inner_y, toggle_w, inner_h)
 	_send_btn_rect = Rect2(_log_toggle_rect.position.x - 4.0 - send_w, inner_y, send_w, inner_h)
 

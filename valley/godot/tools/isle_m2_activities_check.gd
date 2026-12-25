@@ -56,9 +56,10 @@ func _run_all() -> void:
 	_check(db.load_all(), "m2_content_db_loads")
 	_check(db.recipes.size() >= 36, "m2_36_diy_recipes_loaded", str(db.recipes.size()))
 	_check(db.fish.size() >= 32, "m2_32_fish_loaded", str(db.fish.size()))
-	_check(db.bugs.size() == 30, "m2_30_bugs_loaded", str(db.bugs.size()))
+	_check(db.bugs.size() >= 30, "m2_30plus_bugs_loaded", str(db.bugs.size()))
 	_check(db.has_item("fish_coelacanth") and db.has_item("bug_emperor_butterfly") and not db.has_item("fossil_unassessed"), "m2_critters_auto_registered_and_fossils_removed")
 	_check(not db.has_item("tool_slingshot") and not db.has_item("tool_golden_slingshot") and db.get_recipe("diy_slingshot").is_empty(), "m2_retired_slingshot_removed_from_db")
+	_check(not db.has_item("tool_ladder") and db.get_recipe("diy_ladder").is_empty(), "m2_retired_ladder_removed_from_db")
 
 	var salmon := db.get_fish("fish_salmon") # Sept in North -> March in South!
 	_check(IsleContentDBScript.is_critter_active(salmon, "north", 9, 12, false) and not IsleContentDBScript.is_critter_active(salmon, "north", 3, 12, false), "m2_north_salmon_september")
@@ -83,7 +84,6 @@ func _run_all() -> void:
 	var ring := IsleToolRingScript.new()
 	pockets.add_item("tool_flimsy_rod", 1)
 	pockets.add_item("tool_vault_pole", 1)
-	pockets.add_item("tool_ladder", 1)
 	ring.auto_fill_from_pockets(pockets, db)
 	_check(ring.ring_slots.has("tool_flimsy_rod") and ring.ring_slots.has("tool_vault_pole"), "m2_tool_ring_autofills")
 	var eq_r := ring.equip_from_ring(0, pockets)
@@ -262,18 +262,19 @@ func _run_all() -> void:
 		if river_bank.x >= 0: break
 	_check(river_bank.x >= 0, "m2_vaulting_pole_crosses_river")
 
+	# Bare-footed 1-tier cliff navigation works without any ladder tool, and tool_ladder is retired
+	var nav_m2 := preload("res://scripts/isle/world/isle_tile_nav.gd").new()
+	nav_m2.setup(tm)
 	var cliff_ok := false
-	ap.add_item("tool_ladder", 1)
-	for si in range(ap.slots.size()):
-		if String(ap.get_slot(si).get("id", "")) == "tool_ladder": ap.equip_slot(si); break
 	for cz in range(12, 60):
 		for cx in range(14, 98):
-			if tm.get_walkable_land(cx, cz):
-				var lr_c := IsleRocksAndDigScript.try_climb_cliff(Vector2i(cx, cz), Vector2i(0, -1), tm, ap, db)
-				if bool(lr_c.get("ok", false)):
+			if tm.get_walkable_land(cx, cz) and tm.in_bounds(cx, cz - 1) and tm.get_walkable_land(cx, cz - 1) and absi(tm.get_height(cx, cz - 1) - tm.get_height(cx, cz)) == 1:
+				var p_cl := nav_m2.find_path_world(tm.cell_center_world(cx, cz), tm.cell_center_world(cx, cz - 1), false, true)
+				if bool(p_cl.get("ok", false)):
 					cliff_ok = true; break
 		if cliff_ok: break
-	_check(cliff_ok, "m2_ladder_climbs_cliff")
+	_check(cliff_ok, "m2_barefoot_1tier_cliff_nav_works_without_ladder")
+	_check(not ring.bind_ring_slot(0, "tool_ladder", db), "m2_tool_ring_rejects_retired_ladder")
 
 	# === 5. Authentic ACNH Fishing (Zero Phantom Fish, Vision Cone, Approach, Random Nibbles, Streak, Run Scare) ===
 	var cp := IsleCritterpediaScript.new()

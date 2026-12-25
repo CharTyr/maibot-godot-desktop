@@ -506,6 +506,7 @@ func set_bound_resident(rid: String) -> void:
 	disconnect_companion()
 	# Clear active login session on identity switch so credentials never cross identities
 	logout()
+	presenter.reset()
 	_load_resident_profile(clean)
 	_seed_life_serial_cursor()
 
@@ -651,6 +652,7 @@ func logout() -> void:
 	_screen_read_target = ""
 	_app_read_target = ""
 	_clear_activity()
+	presenter.reset()
 	bots_changed.emit(bots)
 	permissions_changed.emit()
 	status_changed.emit(ClientScript.ConnState.DISCONNECTED, "未连接")
@@ -743,10 +745,21 @@ func disconnect_companion() -> void:
 	_reading_screen_started_sec = -1.0
 	sending = false
 	_clear_activity()
+	presenter.reset()
 
 
 func is_ready() -> bool:
 	return client != null and client.is_ready()
+
+
+func has_live_agent_connection() -> bool:
+	if is_ready():
+		return true
+	if kernel != null and is_instance_valid(kernel):
+		var gw: Variant = kernel.get("resident_gateway")
+		if gw != null and gw.has_method("is_resident_ai_online") and bool(gw.call("is_resident_ai_online", bound_resident_id)):
+			return true
+	return false
 
 
 func get_status_label() -> String:
@@ -1316,6 +1329,8 @@ func _poll_real_island_moments() -> void:
 		return
 	var prev_serial := _last_seen_life_serial
 	_last_seen_life_serial = cur_serial
+	if not has_live_agent_connection():
+		return
 	if not proactive_enabled:
 		return
 	# Low-intrusion suppression: never interrupt active thinking/talking, recent chat, or deep sleep
@@ -1356,6 +1371,8 @@ func _poll_real_island_moments() -> void:
 
 
 func _emit_proactive_moment(moment: Dictionary) -> void:
+	if not has_live_agent_connection():
+		return
 	var eid := int(moment.get("entry_id", 0))
 	if eid > 0:
 		_proactive_emitted_ids[eid] = true
@@ -1463,6 +1480,7 @@ func _on_client_state_changed(next_state: int, detail: String) -> void:
 		reading_screen = false
 		_reading_screen_started_sec = -1.0
 		_clear_activity()
+		presenter.reset()
 		if next_state in [ClientScript.ConnState.RECONNECTING, ClientScript.ConnState.REJECTED]:
 			last_error = detail
 	status_changed.emit(next_state, detail)
@@ -1473,6 +1491,8 @@ func _on_client_chat_receipt(ok: bool, receipt: Dictionary, error_text: String) 
 	var req_id := String(receipt.get("request_id", ""))
 	var pending_info: Dictionary = _pending_drafts.get(req_id, {}) as Dictionary
 	_pending_drafts.erase(req_id)
+	if not is_ready() or pending_info.is_empty() or String(pending_info.get("conv_key", "")) != _conversation_key:
+		return
 	var draft_id := String(pending_info.get("draft_id", ""))
 	if not ok:
 		if not draft_id.is_empty():
@@ -1496,6 +1516,17 @@ func _on_client_chat_receipt(ok: bool, receipt: Dictionary, error_text: String) 
 
 
 func _on_client_command_received(cmd: Dictionary) -> void:
+	if not is_ready():
+		return
+	var cmd_conn_id := String(cmd.get("connection_id", "")).strip_edges()
+	if not cmd_conn_id.is_empty() and client != null and cmd_conn_id != client.connection_id:
+		return
+	var cmd_bot_id := String(cmd.get("bot_id", "")).strip_edges()
+	if not cmd_bot_id.is_empty() and not selected_bot_id.is_empty() and cmd_bot_id != selected_bot_id:
+		return
+	var cmd_rid := String(cmd.get("resident_id", "")).strip_edges().to_lower()
+	if not cmd_rid.is_empty() and cmd_rid != bound_resident_id:
+		return
 	var cmd_id := String(cmd.get("id", ""))
 	var cmd_type := String(cmd.get("type", ""))
 	match cmd_type:
@@ -1688,12 +1719,18 @@ func _can_drive_actor_presentation(actor: ValleyResidentActor) -> bool:
 
 
 func _apply_presenter_thinking() -> void:
+	if not has_live_agent_connection():
+		presenter.cancel_conversation()
+		return
 	var actor := get_bound_actor()
 	if _can_drive_actor_presentation(actor):
 		presenter.wait_for_reply(actor)
 
 
 func _apply_presenter_reply(text: String) -> void:
+	if not has_live_agent_connection():
+		presenter.cancel_conversation()
+		return
 	var actor := get_bound_actor()
 	if _can_drive_actor_presentation(actor):
 		presenter.show_reply(actor, text)

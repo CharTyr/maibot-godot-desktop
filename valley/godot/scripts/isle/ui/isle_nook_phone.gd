@@ -7,8 +7,8 @@ class_name IsleNookPhone
 ##   TOP DISPLAY showing live status bar (w/ optional live clothed player portrait badge)
 ##   + dynamic contextual preview for the focused App.
 ## - Central Cylindrical Hinge Barrel: Sleek molded knuckles, mic dot, and glowing green Power LED.
-## - Lower Touch Deck: Matching-width recessed airy 4x2 two-page Touch LCD (15 rounded duotone-icon
-##   app tiles: 8 on Page 1, 7 on Page 2, w/ tactile page strip) + 3 sleek bottom hardware micro-buttons.
+## - Lower Touch Deck: Matching-width recessed airy 4x2 two-page Touch LCD (16 rounded duotone-icon
+##   app tiles: 8 on Page 1, 8 on Page 2, w/ tactile page strip) + centered companion chat hardware button.
 ## - Supports mouse hover/press keycap feedback + silent keyboard navigation;
 ##   strictly zero-overflow at 1320x828, 800x500, and 540x360!
 
@@ -41,13 +41,14 @@ const APPS := [
 	{"id": "passport", "short": "护照", "title": "住民护照", "desc": "查看住民称号、特产与档案", "icon": "passport", "bg": "#E8EED8"},
 	{"id": "neighbors", "short": "伙伴", "title": "家园伙伴", "desc": "查看伙伴的状态与日常动态", "icon": "users", "bg": "#EFE8F6"},
 	{"id": "journal", "short": "晨报", "title": "每日晨报", "desc": "查看今日天气与山谷生活速递", "icon": "newspaper", "bg": "#E6F2E8"},
-	# Page 2: 7 creative & utility apps (Pattern Studio refactored for full wardrobe support!)
+	# Page 2: 8 creative & utility apps (Pattern Studio refactored for full wardrobe support!)
 	{"id": "designs", "short": "图案", "title": "图案工坊", "desc": "绘制专属像素图案，适配全衣橱服饰与旗帜", "icon": "shirt_pen", "bg": "#F9E2E8"},
 	{"id": "designer", "short": "施工", "title": "地形施工", "desc": "铺设小径、水岸与地形地貌", "icon": "hardhat", "bg": "#FCEAC0"},
 	{"id": "album", "short": "相册", "title": "拍立得相册", "desc": "回味收藏在相册里的生活瞬间", "icon": "camera_album", "bg": "#F7EBD8"},
 	{"id": "saves", "short": "存档", "title": "家园存档", "desc": "立即保存、切换家园或导出备份存档", "icon": "save_card", "bg": "#E2F1F5"},
 	{"id": "settings", "short": "设置", "title": "系统设置", "desc": "调节音量、画质与伙伴接入", "icon": "gear", "bg": "#EAE6DE"},
 	{"id": "rescue", "short": "救援", "title": "紧急返家", "desc": "迷路时一键安全返回家门前", "icon": "lifebuoy", "bg": "#E2EFF8"},
+	{"id": "focus", "short": "专注", "title": "番茄专注", "desc": "开启番茄专注计时，完成后获得生活印记", "icon": "clock", "bg": "#E7F4EC"},
 	{"id": "desktop_pet", "short": "桌宠", "title": "桌面陪伴", "desc": "只留主角常驻桌面，岛屿继续生活", "icon": "desktop_pet", "bg": "#E1F2EE"},
 ]
 
@@ -93,6 +94,7 @@ var _card_sz: float = 36.0
 var _open_anim_t: float = 1.0 # 0.0 -> 1.0 over 0.38s (dramatic clamshell hinge snap + double-stripe LCD wake + tile wave!)
 var _animating_open: bool = false
 var _layout_vp_size: Vector2 = Vector2.ZERO
+var _last_focus_sec_drawn: int = -1
 var _kstate: M.KeycapState = M.KeycapState.new()
 
 
@@ -172,7 +174,9 @@ func open_phone() -> void:
 	_open_anim_t = 1.0 if is_hl else 0.0
 	_animating_open = not is_hl
 	modulate.a = 0.0 if (_animating_open and IsleMotionScript.is_reduced_motion()) else 1.0
-	set_process(_animating_open)
+	var f_act_open := (nook_miles != null and nook_miles.focus_active)
+	_last_focus_sec_drawn = nook_miles.get_focus_remaining_sec() if f_act_open else -1
+	set_process(_animating_open or f_act_open)
 	ValleyPocketUiTheme.play_sfx("drawer", self)
 	_compute_layout()
 	queue_redraw()
@@ -208,7 +212,7 @@ func finish_open_animation_immediately() -> void:
 	_page_slide_t = 1.0
 	_tile_hop_t = 1.0
 	modulate.a = 1.0
-	set_process(false)
+	set_process(is_open and nook_miles != null and nook_miles.focus_active)
 	queue_redraw()
 
 
@@ -243,9 +247,18 @@ func _process(delta: float) -> void:
 		else:
 			_tile_hop_t = minf(1.0, _tile_hop_t + delta / 0.15)
 		dirty = true
+	var f_act := (nook_miles != null and nook_miles.focus_active)
+	if f_act:
+		var f_rem := nook_miles.get_focus_remaining_sec()
+		if f_rem != _last_focus_sec_drawn:
+			_last_focus_sec_drawn = f_rem
+			dirty = true
+	elif _last_focus_sec_drawn != -1:
+		_last_focus_sec_drawn = -1
+		dirty = true
 	if dirty:
 		queue_redraw()
-	else:
+	if not _animating_open and _page_slide_t >= 1.0 and _tile_hop_t >= 1.0 and not f_act:
 		set_process(false)
 
 
@@ -274,7 +287,7 @@ func _is_app_unlocked(aid: String) -> bool:
 		return true
 	if not onboarding.phone_unlocked:
 		return false
-	if aid in ["journal", "album"]:
+	if aid in ["journal", "album", "focus"]:
 		return true
 	if aid == "desktop_pet":
 		return onboarding.phase == IsleOnboardingScript.PHASE_ACTIVE
@@ -342,9 +355,6 @@ func _move_cursor(dx: int, dy: int) -> void:
 func _collect_hit_rects() -> Dictionary:
 	var hits: Dictionary = {
 		"pill_chat": _pill_chat_rect,
-		"pill_miles": _pill_miles_rect,
-		"pill_mute": _pill_mute_rect,
-		"pill_close": _pill_close_rect,
 		"page_prev": _page_prev_rect,
 		"page_next": _page_next_rect,
 	}
@@ -432,19 +442,13 @@ func _compute_layout() -> void:
 	var bot_lcd_h := maxf(104.0, bot_h - bot_pad_t - pill_gap_top - pill_h - pill_gap_bot)
 	_bot_lcd = Rect2(lcd_x, _bot_shell.position.y + bot_pad_t, lcd_w, bot_lcd_h)
 
-	# Proximity Grouping on Bottom Hardware Deck: [聊天 + 印记 + 静音] quick cluster (4px intra-gap) vs [合盖] exit (12px inter-group gap!)
+	# Single centered companion chat hardware button cleanly beneath lower touch LCD
 	var py_b := roundf(_bot_lcd.end.y + pill_gap_top)
-	var intra_p_gap := M.SP_4
-	var exit_p_gap := M.SP_12
-	var close_w := 68.0 if lcd_w >= 310.0 else 58.0
-	var rem_w := lcd_w - close_w - intra_p_gap * 2.0 - exit_p_gap
-	var chat_w := floorf(rem_w * 0.34)
-	var miles_w := floorf(rem_w * 0.28)
-	var mute_w := rem_w - chat_w - miles_w
-	_pill_chat_rect = Rect2(lcd_x, py_b, chat_w, pill_h)
-	_pill_miles_rect = Rect2(_pill_chat_rect.end.x + intra_p_gap, py_b, miles_w, pill_h)
-	_pill_mute_rect = Rect2(_pill_miles_rect.end.x + intra_p_gap, py_b, mute_w, pill_h)
-	_pill_close_rect = Rect2(lcd_x + lcd_w - close_w, py_b, close_w, pill_h)
+	var chat_w := clampf(roundf(lcd_w * 0.44), 112.0, 148.0)
+	_pill_chat_rect = Rect2(lcd_x + roundf((lcd_w - chat_w) * 0.5), py_b, chat_w, pill_h)
+	_pill_miles_rect = Rect2()
+	_pill_mute_rect = Rect2()
+	_pill_close_rect = Rect2()
 
 	# Airy 4x2 Touch-Screen App Grid (4px micro-margins, clear separation from page indicator strip!)
 	_app_rects.clear()
@@ -539,33 +543,11 @@ func _gui_input(event: InputEvent) -> void:
 			companion_settings_requested.emit()
 			accept_event()
 			return
-		# 1. Bottom sleek hardware micro-buttons
+		# 1. Bottom sleek centered companion chat hardware button
 		if _pill_chat_rect.has_point(mb.position):
 			ValleyPocketUiTheme.play_sfx("confirm", self)
 			close_phone()
 			companion_chat_requested.emit()
-			accept_event()
-			return
-		if _pill_miles_rect.has_point(mb.position):
-			_launch_idx(1)
-			accept_event()
-			return
-		if _pill_mute_rect.has_point(mb.position):
-			if ValleyPocketUiTheme.sfx_volume_level in ["soft", "medium", "full"]:
-				_last_audible_sfx_level = ValleyPocketUiTheme.sfx_volume_level
-			ValleyPocketUiTheme.sfx_muted = not ValleyPocketUiTheme.sfx_muted
-			var keep_sfx := ValleyPocketUiTheme.sfx_volume_level
-			if not ValleyPocketUiTheme.sfx_muted and keep_sfx == "off":
-				keep_sfx = _last_audible_sfx_level
-			ValleyPocketUiTheme.apply_bus_volume_levels(ValleyPocketUiTheme.ambience_volume_level, keep_sfx)
-			if not ValleyPocketUiTheme.sfx_muted:
-				ValleyPocketUiTheme.play_sfx("tab", self)
-			queue_redraw()
-			accept_event()
-			return
-		if _pill_close_rect.has_point(mb.position):
-			ValleyPocketUiTheme.play_sfx("close", self)
-			close_phone()
 			accept_event()
 			return
 		# 2. Touch-screen app icon click
@@ -603,6 +585,10 @@ func _unhandled_input(event: InputEvent) -> void:
 				get_viewport().set_input_as_handled()
 			KEY_ENTER, KEY_KP_ENTER, KEY_SPACE, KEY_E:
 				_launch_idx(_focus_idx)
+				get_viewport().set_input_as_handled()
+			KEY_ESCAPE:
+				ValleyPocketUiTheme.play_sfx("close", self)
+				close_phone()
 				get_viewport().set_input_as_handled()
 
 
@@ -796,7 +782,7 @@ func _draw() -> void:
 				var glint_u := sin(((tile_u - 0.75) / 0.23) * PI)
 				draw_rect(Rect2(face.position + Vector2(1.0, 1.0), face.size - Vector2(2.0, 2.0)), Color(1.0, 0.99, 0.94, 0.42 * glint_u), true)
 				draw_rect(Rect2(face.position.x + 2.0, face.position.y + 1.0, maxf(2.0, face.size.x - 4.0), 2.0), Color(1.0, 1.0, 0.97, 0.78 * glint_u), true)
-			if aid == "nook_miles" and unlocked and nook_miles != null and nook_miles.focus_active:
+			if aid in ["focus", "nook_miles"] and unlocked and nook_miles != null and nook_miles.focus_active:
 				M.draw_led(self, Vector2(cr.end.x - 7.0, cr.position.y - 2.0), true)
 			var lbl_band_y := cr.end.y + 1.0
 			M.draw_text(self, f, Vector2(lbl_x, M.text_baseline_y(lbl_band_y, lbl_h, 12)), lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_INK if unlocked else M.COL_SCREEN_DIM)
@@ -830,7 +816,7 @@ func _draw() -> void:
 			draw_rect(Rect2(anim_bot_lcd.position.x + 4.0, scan_yb1, anim_bot_lcd.size.x - 8.0, 3.0), Color(0.46, 0.92, 0.62, 0.88 * (1.0 - lcd_wake)), true)
 			draw_rect(Rect2(anim_bot_lcd.position.x + 4.0, scan_yb2, anim_bot_lcd.size.x - 8.0, 2.0), Color(0.68, 0.98, 0.78, 0.62 * (1.0 - lcd_wake)), true)
 
-	# === 5. SLEEK BOTTOM HARDWARE MICRO-BUTTONS (Ride smoothly with bot_r from frame 1 — zero mid-unfold pop-in!) ===
+	# === 5. CENTERED BOTTOM COMPANION CHAT HARDWARE BUTTON (Rides smoothly with bot_r from frame 1!) ===
 	var pill_off := Vector2(0.0, slide_y)
 	var mb_ready := maibot_companion != null and bool(maibot_companion.call("is_ready"))
 	var mb_unread := int(maibot_companion.get("unread_count")) if maibot_companion != null else 0
@@ -838,32 +824,17 @@ func _draw() -> void:
 	var ch_txt := "聊天"
 	var ch_tw := M.measure_text_px(ch_txt, 12)
 	var ch_led := mb_ready or mb_unread > 0
-	var ch_uw := (12.0 if ch_led else 0.0) + ch_tw
+	var ch_ic := M.get_duotone_icon("chat", 12, false)
+	var ch_ic_span := 16.0 if ch_ic != null else 0.0
+	var ch_uw := (10.0 if ch_led else 0.0) + ch_ic_span + ch_tw
 	var ch_ux := roundf(f_ch.position.x + maxf(4.0, (f_ch.size.x - ch_uw) * 0.5))
 	if ch_led:
 		M.draw_colored_led(self, Vector2(ch_ux, roundf(f_ch.position.y + (f_ch.size.y - 6.0) * 0.5)), true, M.COL_HOT if mb_unread > 0 else M.COL_LED, Color("#FFF0D8") if mb_unread > 0 else Color("#C9F7D9"))
 		ch_ux += 10.0
+	if ch_ic != null:
+		draw_texture(ch_ic, Vector2(ch_ux, roundf(f_ch.position.y + (f_ch.size.y - 12.0) * 0.5)))
+		ch_ux += ch_ic_span
 	M.draw_text(self, f, Vector2(ch_ux, M.text_baseline_y(f_ch.position.y, f_ch.size.y, 12)), ch_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ON_INK if mb_ready else M.COL_INK_DEEP)
-
-	var f_m := M.draw_keycap(self, Rect2(_pill_miles_rect.position + pill_off, _pill_miles_rect.size), "normal", _kstate.is_pressed("pill_miles"), _kstate.is_hovered("pill_miles"))
-	var m_txt := "印记"
-	var m_tw := M.measure_text_px(m_txt, 12)
-	M.draw_text(self, f, Vector2(roundf(f_m.position.x + (f_m.size.x - m_tw) * 0.5), M.text_baseline_y(f_m.position.y, f_m.size.y, 12)), m_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
-
-	var is_muted := ValleyPocketUiTheme.sfx_muted
-	var f_s := M.draw_keycap(self, Rect2(_pill_mute_rect.position + pill_off, _pill_mute_rect.size), "locked" if is_muted else "normal", _kstate.is_pressed("pill_mute"), _kstate.is_hovered("pill_mute"))
-	var s_txt := "静音" if is_muted else "音效"
-	var s_led_sz := 6.0
-	var s_gap := 5.0
-	var s_unit_w := s_led_sz + s_gap + M.measure_text_px(s_txt, 12)
-	var s_ux := roundf(f_s.position.x + maxf(5.0, (f_s.size.x - s_unit_w) * 0.5))
-	M.draw_led(self, Vector2(s_ux, roundf(f_s.position.y + (f_s.size.y - s_led_sz) * 0.5)), not is_muted)
-	M.draw_text(self, f, Vector2(s_ux + s_led_sz + s_gap, M.text_baseline_y(f_s.position.y, f_s.size.y, 12)), s_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM if is_muted else M.COL_INK_DEEP)
-
-	var f_c := M.draw_keycap(self, Rect2(_pill_close_rect.position + pill_off, _pill_close_rect.size), "normal", _kstate.is_pressed("pill_close"), _kstate.is_hovered("pill_close"))
-	var c_txt := "合盖"
-	var c_tw := M.measure_text_px(c_txt, 12)
-	M.draw_text(self, f, Vector2(roundf(f_c.position.x + (f_c.size.x - c_tw) * 0.5), M.text_baseline_y(f_c.position.y, f_c.size.y, 12)), c_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
 
 
 func _get_phone_clock_snapshot() -> Dictionary:
@@ -983,6 +954,17 @@ func _draw_top_screen_content(f: Font) -> void:
 		badge_bg = Color("#EAF6ED") if (maibot_companion != null and bool(maibot_companion.call("is_ready"))) else Color("#FDF3E7")
 		badge_bd = Color("#98C9A4") if (maibot_companion != null and bool(maibot_companion.call("is_ready"))) else Color("#E6B08E")
 		badge_fg = Color("#246E44") if (maibot_companion != null and bool(maibot_companion.call("is_ready"))) else M.COL_HOT_SIDE
+	elif aid == "focus":
+		if nook_miles != null and nook_miles.focus_active:
+			badge_s = "专注中 %s" % nook_miles.format_focus_mm_ss()
+			badge_bg = Color("#EAF6ED")
+			badge_bd = Color("#98C9A4")
+			badge_fg = Color("#246E44")
+		elif nook_miles != null:
+			badge_s = "%d 分钟" % nook_miles.preferred_focus_minutes
+			badge_bg = Color("#EAF6ED")
+			badge_bd = Color("#98C9A4")
+			badge_fg = Color("#246E44")
 	elif aid == "nook_miles" and claim_n > 0:
 		badge_s = "可盖章"
 		badge_bg = Color("#EAF6ED")

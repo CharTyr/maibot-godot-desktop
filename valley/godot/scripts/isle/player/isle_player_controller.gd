@@ -108,6 +108,8 @@ var _lmb_hold_pending: bool = false
 var _lmb_down_pos: Vector2 = Vector2.ZERO
 var _lmb_down_ms: int = 0
 var _lmb_down_hit: Dictionary = {}
+var _last_lmb_press_ms: int = -99999
+var _last_lmb_press_pos: Vector2 = Vector2(-9999.0, -9999.0)
 var _hover_last_cam_pos: Vector3 = Vector3(99999.0, 0.0, 0.0)
 var _hover_last_cam_yaw: float = -999.0
 var _hover_last_cam_step: int = -1
@@ -847,11 +849,16 @@ func _unhandled_input(event: InputEvent) -> void:
 				var lhit := raycast_indoor_floor_from_screen(mb.position, 0.0) if interior_walk != null else raycast_terrain_from_screen(mb.position)
 				if not bool(lhit.get("ok", false)):
 					return
+				var now_lmb_ms := Time.get_ticks_msec()
+				var is_fast_dbl := mb.double_click or (_last_lmb_press_ms >= 0 and (now_lmb_ms - _last_lmb_press_ms) <= 380 and mb.position.distance_to(_last_lmb_press_pos) <= 28.0)
+				_last_lmb_press_ms = now_lmb_ms
+				_last_lmb_press_pos = mb.position
+				lhit["is_double_click"] = is_fast_dbl
 				if rod_hold_enabled and interior_walk == null and swim_field == null:
 					_hover_mouse_pos = mb.position
 					_has_hover_mouse_pos = true
 					_lmb_down_pos = mb.position
-					_lmb_down_ms = Time.get_ticks_msec()
+					_lmb_down_ms = now_lmb_ms
 					_lmb_down_hit = lhit
 					var lc: Vector2i = lhit.get("cell", Vector2i(-1, -1)) as Vector2i
 					var is_water_press := tile_map != null and tile_map.in_bounds(lc.x, lc.y) and not tile_map.is_bridge_cell(lc.x, lc.y) and tile_map.get_ground(lc.x, lc.y) in [IsleTileMapScript.Ground.RIVER, IsleTileMapScript.Ground.SEA, IsleTileMapScript.Ground.POND]

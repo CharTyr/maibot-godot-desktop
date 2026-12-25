@@ -83,6 +83,7 @@ func setup(p_db: IsleContentDBScript) -> void:
 		unlocked_suffixes.append("岛民")
 	equipped_prefix = unlocked_prefixes[0]
 	equipped_suffix = unlocked_suffixes[0]
+	_refresh_active_plus_card_labels()
 
 
 func reset_fresh(_seed: int = 0) -> void:
@@ -137,6 +138,24 @@ func _get_plus_pool_by_id() -> Dictionary:
 	if _miles_plus_by_id.is_empty() and not db.miles_plus_pool.is_empty():
 		_rebuild_plus_pool_index()
 	return _miles_plus_by_id
+
+
+func _refresh_active_plus_card_labels() -> void:
+	if db == null or active_plus_cards.is_empty():
+		return
+	var pool_by_id := _get_plus_pool_by_id()
+	if pool_by_id.is_empty():
+		return
+	for i in range(active_plus_cards.size()):
+		if not (active_plus_cards[i] is Dictionary):
+			continue
+		var card := (active_plus_cards[i] as Dictionary).duplicate(true)
+		var cid := String(card.get("id", ""))
+		if pool_by_id.has(cid):
+			var tmpl: Dictionary = pool_by_id[cid] as Dictionary
+			card["title"] = String(tmpl.get("title", card.get("title", "")))
+			card["place"] = String(tmpl.get("place", card.get("place", "")))
+			active_plus_cards[i] = card
 
 
 static func _canonical_plus_stat(card_id: String, raw_stat: String) -> String:
@@ -556,7 +575,10 @@ func refresh_daily_plus_cards(day_key: int, world_seed: int, ctx: Dictionary = {
 
 func sanitize_active_cards_for_context(world_seed: int, ctx: Dictionary = {}) -> bool:
 	var eff: Dictionary = _effective_context(ctx)
-	if eff.is_empty() or db == null or active_plus_cards.is_empty():
+	if db == null or active_plus_cards.is_empty():
+		return false
+	if eff.is_empty():
+		_refresh_active_plus_card_labels()
 		return false
 	var pool_by_id := _get_plus_pool_by_id()
 	var used_ids: Dictionary = {}
@@ -586,6 +608,7 @@ func sanitize_active_cards_for_context(world_seed: int, ctx: Dictionary = {}) ->
 		used_ids[String(picked.get("id", ""))] = true
 		active_plus_cards[slot] = _build_plus_card(slot, picked, false)
 		changed = true
+	_refresh_active_plus_card_labels()
 	return changed
 
 
@@ -1243,6 +1266,10 @@ func _read_strict_int(d: Dictionary, key: String, default_val: int, err_tag: Str
 	return default_val
 
 
+func import_save_dict(d: Dictionary) -> void:
+	from_dict(d)
+
+
 func from_dict(d: Dictionary) -> void:
 	_import_errors.clear()
 	stats.clear()
@@ -1530,6 +1557,7 @@ func from_dict(d: Dictionary) -> void:
 				})
 		else:
 			_import_errors.append("invalid_harbor_escrow_type")
+	_refresh_active_plus_card_labels()
 
 
 func validate_state() -> Array[String]:

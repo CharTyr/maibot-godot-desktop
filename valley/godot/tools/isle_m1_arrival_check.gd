@@ -306,16 +306,22 @@ func _test_live_kernel_and_ui() -> void:
 		k.ui_root.nook_phone.open_phone()
 		var phr: Rect2 = k.ui_root.nook_phone._phone_rect
 		_check(phr.position.x >= 0.0 and phr.position.y >= 0.0 and phr.end.x <= sz.x and phr.end.y <= sz.y, "phone_fits_%dx%d" % [int(sz.x), int(sz.y)], str(phr))
-		# Symmetric DS Lite proportions: upper & lower screens match exact width & bottom utility pills are strictly disjoint!
+		# Symmetric DS Lite proportions: upper & lower screens match exact width, bottom bar keeps only centered chat button!
 		var top_l: Rect2 = k.ui_root.nook_phone._top_lcd
 		var bot_l: Rect2 = k.ui_root.nook_phone._bot_lcd
-		var pills: Array[Rect2] = [k.ui_root.nook_phone._pill_miles_rect, k.ui_root.nook_phone._pill_mute_rect, k.ui_root.nook_phone._pill_close_rect]
-		var any_ov := (absf(top_l.size.x - bot_l.size.x) > 0.5)
-		for i_a in range(pills.size()):
-			for i_b in range(i_a + 1, pills.size()):
-				if pills[i_a].intersects(pills[i_b], true):
-					any_ov = true
-		_check(not any_ov, "ds_handheld_symmetric_and_disjoint_%dx%d" % [int(sz.x), int(sz.y)])
+		var chat_p: Rect2 = k.ui_root.nook_phone._pill_chat_rect
+		var bot_s: Rect2 = k.ui_root.nook_phone._bot_shell
+		var sym_ok: bool = (
+			absf(top_l.size.x - bot_l.size.x) <= 0.5
+			and chat_p.has_area()
+			and chat_p.position.y >= bot_l.end.y
+			and bot_s.encloses(chat_p)
+			and absf(chat_p.get_center().x - bot_l.get_center().x) <= 1.5
+			and not (k.ui_root.nook_phone._pill_miles_rect as Rect2).has_area()
+			and not (k.ui_root.nook_phone._pill_mute_rect as Rect2).has_area()
+			and not (k.ui_root.nook_phone._pill_close_rect as Rect2).has_area()
+		)
+		_check(sym_ok, "ds_handheld_symmetric_and_disjoint_%dx%d" % [int(sz.x), int(sz.y)])
 		k.ui_root.nook_phone.close_phone()
 
 		k.ui_root.miles_modal.size = sz

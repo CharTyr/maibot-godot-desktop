@@ -17,6 +17,7 @@ const ToyboxSfx = preload("res://scripts/valley_toybox_sfx.gd")
 const ActorScript = preload("res://scripts/valley_resident_actor.gd")
 const PetStateScript = preload("res://scripts/valley_pet_state.gd")
 const PetPresenterScript = preload("res://scripts/valley_pet_presenter.gd")
+const IsleScrollbarDragScript = preload("res://scripts/isle/ui/isle_scrollbar_drag.gd")
 
 signal mode_entered()
 signal mode_exited()
@@ -160,6 +161,11 @@ var _chat_send_rect_ui: Rect2 = Rect2()
 var _chat_scroll_offset: float = 0.0
 var _chat_max_scroll: float = 0.0
 var _chat_stick_to_bottom: bool = true
+var _chat_sb_track_ui: Rect2 = Rect2()
+var _chat_sb_thumb_ui: Rect2 = Rect2()
+var _chat_sb_dragging: bool = false
+var _chat_sb_drag_grab_y: float = 0.0
+var _chat_sb_drag: IsleScrollbarDragScript = IsleScrollbarDragScript.new()
 var _chat_moment_hits_ui: Array[Dictionary] = []
 var _chat_feedback_text: String = ""
 var _companion_bound: Variant = null
@@ -239,6 +245,10 @@ func _clear_chat_layout_rects() -> void:
 	_chat_screen_rect_ui = Rect2()
 	_chat_apps_rect_ui = Rect2()
 	_chat_send_rect_ui = Rect2()
+	_chat_sb_track_ui = Rect2()
+	_chat_sb_thumb_ui = Rect2()
+	_chat_sb_dragging = false
+	_chat_sb_drag.clear_geometry()
 
 
 func _ready() -> void:
@@ -439,6 +449,26 @@ func _clamp_window_pos_to_screen(pos: Vector2i, win_sz: Vector2i, ref_point: Vec
 	return pos.clamp(usable.position, max_p)
 
 
+func _is_game_unfocused_throttled() -> bool:
+	if game == null:
+		return false
+	var v: Variant = game.get("_unfocused_fps_throttled")
+	return (v is bool) and (v as bool)
+
+
+func _set_game_unfocused_throttled(throttled: bool) -> void:
+	if game != null and game.get("_unfocused_fps_throttled") != null:
+		game.set("_unfocused_fps_throttled", throttled)
+
+
+func _get_game_unfocused_bg_fps() -> int:
+	if game != null:
+		var v: Variant = game.get("UNFOCUSED_BG_MAX_FPS")
+		if v is int or v is float:
+			return int(v)
+	return 30
+
+
 func enter_mode() -> Dictionary:
 	if is_active:
 		return {"ok": true, "already_active": true}
@@ -488,7 +518,9 @@ func enter_mode() -> Dictionary:
 	if sess != null and bool(sess.get("dirty_unflushed")) and not bool(sess.get("volatile_mode")) and not bool(sess.get("read_only")) and not bool(sess.get("is_ephemeral_scene")):
 		sess.call("flush_pending_save", false, "desktop_pet_enter_flush")
 
-	# Snapshot original window state before any mutations
+	# Snapshot original window state before any mutations (never capture transient unfocused throttle cap!)
+	var game_unfocused_throttled := _is_game_unfocused_throttled()
+	var saved_baseline_fps: int = 0 if game_unfocused_throttled else Engine.max_fps
 	_saved_win = {
 		"mode": root_win.mode,
 		"position": root_win.position,
@@ -504,7 +536,7 @@ func enter_mode() -> Dictionary:
 		"content_scale_size": root_win.content_scale_size,
 		"mouse_passthrough": root_win.mouse_passthrough,
 		"mouse_passthrough_polygon": root_win.mouse_passthrough_polygon.duplicate(),
-		"max_fps": Engine.max_fps,
+		"max_fps": saved_baseline_fps,
 		"screen": root_win.current_screen,
 	}
 	last_saved_window_state = _saved_win.duplicate(true)
@@ -670,6 +702,8 @@ func exit_mode(immediate: bool = false) -> Dictionary:
 	set_process_input(false)
 	_lmb_down = false
 	_dragging = false
+	_chat_sb_dragging = false
+	_chat_sb_drag.clear_geometry()
 	_menu_open = false
 	_toolbar_visible = false
 	_toolbar_vis_t = 0.0
@@ -689,6 +723,7 @@ func exit_mode(immediate: bool = false) -> Dictionary:
 		_pet_viewport.size = Vector2i(2, 2)
 
 	if root_win != null:
+		var win_focused_now: bool = root_win.has_focus() if _is_graphical_host() else not _is_game_unfocused_throttled()
 		if root_win.focus_exited.is_connected(_on_root_focus_exited):
 			root_win.focus_exited.disconnect(_on_root_focus_exited)
 		root_win.mouse_passthrough_polygon = PackedVector2Array()
@@ -713,7 +748,6 @@ func exit_mode(immediate: bool = false) -> Dictionary:
 			var prev_poly: PackedVector2Array = _saved_win.get("mouse_passthrough_polygon", PackedVector2Array()) as PackedVector2Array
 			if not prev_poly.is_empty():
 				root_win.mouse_passthrough_polygon = prev_poly
-			Engine.max_fps = int(_saved_win.get("max_fps", 0))
 			if prev_mode != Window.MODE_WINDOWED:
 				if immediate or get_tree() == null:
 					root_win.mode = prev_mode
@@ -721,6 +755,15 @@ func exit_mode(immediate: bool = false) -> Dictionary:
 					call_deferred("_restore_window_mode_deferred", prev_mode)
 		elif not _saved_win.is_empty():
 			root_win.title = String(_saved_win.get("title", "Mai Valley"))
+		if not _saved_win.is_empty():
+			var base_fps := int(_saved_win.get("max_fps", 0))
+			var bg_fps := _get_game_unfocused_bg_fps()
+			if win_focused_now:
+				Engine.max_fps = base_fps
+				_set_game_unfocused_throttled(false)
+			else:
+				Engine.max_fps = bg_fps
+				_set_game_unfocused_throttled(true)
 
 	# Restore island rendering, camera rig, UI, and player world input
 	_idle_throttle_acc = 0.0
@@ -917,6 +960,7 @@ func open_chat_drawer() -> void:
 	if comp != null and comp.has_method("set_chat_view_open"):
 		comp.call("set_chat_view_open", true)
 	_resize_for_chat_drawer_toggle()
+	_update_chat_scrollbar_metrics()
 	if _chat_composer != null:
 		_chat_composer.visible = not _has_desktop_confirm()
 		if _is_graphical_host() and _chat_composer.visible:
@@ -931,6 +975,8 @@ func close_chat_drawer() -> void:
 	if not _chat_open:
 		return
 	_chat_open = false
+	_chat_sb_dragging = false
+	_chat_sb_drag.clear_geometry()
 	_chat_feedback_text = ""
 	if _chat_composer != null:
 		_chat_composer.visible = false
@@ -1244,6 +1290,7 @@ func _compute_control_layout() -> void:
 			_chat_composer.visible = is_active and not has_confirm
 			_chat_composer.modulate = Color(1.0, 1.0, 1.0, k_ch if (is_active and not has_confirm) else 1.0)
 	else:
+		_chat_sb_dragging = false
 		if _chat_vis_t <= 0.01:
 			_clear_chat_layout_rects()
 		if _chat_composer != null:
@@ -1308,6 +1355,8 @@ func _collect_hit_rects() -> Dictionary:
 			hits["chat_screen"] = _chat_screen_rect_ui
 		if _chat_apps_rect_ui.has_area():
 			hits["chat_apps"] = _chat_apps_rect_ui
+		if _chat_sb_thumb_ui.has_area():
+			hits["chat_sb_thumb"] = _chat_sb_thumb_ui.grow(2.0)
 		for i in range(_chat_moment_hits_ui.size()):
 			hits["chat_moment_%d" % i] = _chat_moment_hits_ui[i]["rect"] as Rect2
 	if _menu_open:
@@ -1424,6 +1473,8 @@ func _in_hover_area(point: Vector2) -> bool:
 
 
 func _on_root_focus_exited() -> void:
+	_chat_sb_dragging = false
+	_chat_sb_drag.reset()
 	if _lmb_down or _dragging:
 		_finish_pointer_release(false)
 	if _menu_open:
@@ -1484,6 +1535,16 @@ func _sync_pet_dynamic_fps(delta: float, pa: ValleyResidentActor) -> void:
 func _input(event: InputEvent) -> void:
 	if not is_active or event == null:
 		return
+	if _chat_sb_dragging and (event is InputEventMouseMotion or event is InputEventMouseButton or event is InputEventScreenTouch or event is InputEventScreenDrag):
+		var inv_s_in := 1.0 / maxf(1.0, _ui_scale_f)
+		var ev_sb: InputEvent = event
+		if event is InputEventMouse or event is InputEventScreenTouch or event is InputEventScreenDrag:
+			ev_sb = event.xformed_by(Transform2D(0.0, Vector2(inv_s_in, inv_s_in), 0.0, Vector2.ZERO))
+		var sres_in := _handle_chat_scrollbar_event(ev_sb)
+		if bool(sres_in.get("consumed", false)):
+			if get_viewport() != null:
+				get_viewport().set_input_as_handled()
+			return
 	if event is InputEventKey:
 		var ke := event as InputEventKey
 		if ke.pressed and not ke.echo:
@@ -1530,12 +1591,23 @@ func _on_overlay_gui_input(event: InputEvent) -> void:
 	_wake_pet_fps()
 	_compute_control_layout()
 	_build_context_menu_layout()
+	if _chat_open and not _has_desktop_confirm() and not _chat_sb_track_ui.has_area():
+		_update_chat_scrollbar_metrics()
 	var inv_s := 1.0 / maxf(1.0, _ui_scale_f)
 	var ev_ui: InputEvent = event
-	if event is InputEventMouse or event is InputEventGesture:
+	if event is InputEventMouse or event is InputEventGesture or event is InputEventScreenTouch or event is InputEventScreenDrag:
 		ev_ui = event.xformed_by(Transform2D(0.0, Vector2(inv_s, inv_s), 0.0, Vector2.ZERO))
+	if _chat_open and not _has_desktop_confirm():
+		var sb_res := _handle_chat_scrollbar_event(ev_ui)
+		if bool(sb_res.get("consumed", false)):
+			_overlay_ctrl.accept_event()
+			return
+	elif _chat_sb_dragging:
+		_chat_sb_dragging = false
+		_chat_sb_drag.reset()
 	if _kstate.update(_overlay_ctrl, ev_ui, _collect_hit_rects()):
 		_queue_chrome_layers_redraw()
+	IsleScrollbarDragScript.apply_cursor(_overlay_ctrl, [_chat_sb_drag])
 
 	if ev_ui is InputEventMagnifyGesture:
 		var mg := ev_ui as InputEventMagnifyGesture
@@ -1900,8 +1972,8 @@ func _process(delta: float) -> void:
 		_apply_stage_geometry(_pending_pet_sz)
 		_request_passthrough_refresh(3)
 
-	# 1. Handle active window dragging across screens with smooth clamping
-	if _lmb_down and _is_graphical_host() and root_win != null and not _pending_fullscreen_apply:
+	# 1. Handle active window dragging across screens with smooth clamping (NEVER while dragging chat scrollbar!)
+	if _lmb_down and not _chat_sb_dragging and _is_graphical_host() and root_win != null and not _pending_fullscreen_apply:
 		var cur_mouse := DisplayServer.mouse_get_position()
 		var d := cur_mouse - _drag_down_mouse
 		if not _dragging and Vector2(float(d.x), float(d.y)).length() > DRAG_THRESHOLD_PX:
@@ -2022,7 +2094,7 @@ func _process(delta: float) -> void:
 	var drag_st := PetStateScript.State.DRAGGING if _drag_weight > 0.001 else PetStateScript.State.IDLE
 	if drag_st == PetStateScript.State.IDLE:
 		var comp_st: Variant = _get_companion()
-		if comp_st != null and comp_st.get("presenter") != null and comp_st.presenter.get("machine") != null:
+		if comp_st != null and comp_st.has_method("has_live_agent_connection") and bool(comp_st.call("has_live_agent_connection")) and comp_st.get("presenter") != null and comp_st.presenter.get("machine") != null:
 			var pst := int(comp_st.presenter.machine.state)
 			if pst in [PetStateScript.State.THINKING, PetStateScript.State.TALKING]:
 				drag_st = pst
@@ -2231,7 +2303,8 @@ func _resolve_active_bubble_info(pa: ValleyResidentActor) -> Dictionary:
 		return pa.active_bubble_info
 	var is_sleeping := pa != null and is_instance_valid(pa) and (bool(pa.get_meta("resting_on_bed", false)) or pa.active_activity_posture == "napping")
 	var comp: Variant = _get_companion()
-	if not is_sleeping and comp != null and bool(comp.get("is_thinking")):
+	var comp_live: bool = comp != null and comp.has_method("has_live_agent_connection") and bool(comp.call("has_live_agent_connection"))
+	if not is_sleeping and comp_live and bool(comp.get("is_thinking")):
 		var cap_v: Variant = comp.get("activity_caption")
 		var cap := String(cap_v).strip_edges() if cap_v != null else ""
 		return {"emote": "question", "kind": "speech", "text": cap if not cap.is_empty() else "思考中…", "full_text": cap if not cap.is_empty() else "思考中…"}
@@ -2550,34 +2623,42 @@ func _wrap_chat_lines(font: Font, text_s: String, fsize: int, max_w: float) -> P
 	return out
 
 
-func _draw_desktop_chat_drawer(ci: Control, font: Font) -> void:
-	_chat_moment_hits_ui.clear()
-	M.draw_chassis(ci, _chat_rect_ui, true, M.COL_PANEL)
+func _handle_chat_scrollbar_event(ev_ui: InputEvent) -> Dictionary:
+	var sres := _chat_sb_drag.handle_event(ev_ui, Vector2.ZERO, _chat_scroll_offset, _chat_max_scroll)
+	_chat_sb_dragging = _chat_sb_drag.is_dragging
+	if _chat_sb_drag.thumb_rect.has_area():
+		_chat_sb_thumb_ui = _chat_sb_drag.thumb_rect
+	if bool(sres.get("changed", false)):
+		_chat_scroll_offset = clampf(float(sres["scroll"]), 0.0, _chat_max_scroll)
+		_chat_stick_to_bottom = (_chat_scroll_offset >= _chat_max_scroll - 2.0)
+	if bool(sres.get("consumed", false)) or bool(sres.get("redraw", false)) or bool(sres.get("changed", false)):
+		IsleScrollbarDragScript.apply_cursor(_overlay_ctrl, [_chat_sb_drag])
+		_queue_overlay_redraw()
+	return sres
+
+
+func _apply_chat_scrollbar_drag_y(ui_y: float) -> void:
+	if _chat_max_scroll <= 0.5 or not _chat_sb_track_ui.has_area():
+		return
+	var travel := maxf(1.0, _chat_sb_track_ui.size.y - _chat_sb_thumb_ui.size.y)
+	var thumb_top := clampf(ui_y - _chat_sb_drag_grab_y, _chat_sb_track_ui.position.y, _chat_sb_track_ui.position.y + travel)
+	var frac := clampf((thumb_top - _chat_sb_track_ui.position.y) / travel, 0.0, 1.0)
+	_chat_scroll_offset = frac * _chat_max_scroll
+	_chat_stick_to_bottom = (_chat_scroll_offset >= _chat_max_scroll - 2.0)
+	_chat_sb_thumb_ui.position.y = roundf(_chat_sb_track_ui.position.y + travel * frac)
+
+
+func _compute_chat_blocks_and_scroll(font: Font) -> Dictionary:
 	var comp: Variant = _get_companion()
 	var rname := String(comp.call("get_bound_resident_name")) if (comp != null and comp.has_method("get_bound_resident_name")) else "麦麦"
-	var ready_now := comp != null and bool(comp.call("is_ready"))
-	var st_lbl := String(comp.call("get_status_label")) if (comp != null and comp.has_method("get_status_label")) else "未连接"
-
-	# Header
-	var hx := _chat_rect_ui.position.x + 10.0
-	var hy := _chat_rect_ui.position.y + 8.0
-	var dot_col: Color = M.COL_LED if ready_now else M.COL_HOT_SIDE
-	M._draw_round_box(ci, Rect2(hx, hy + 8.0, 7.0, 7.0), dot_col, M.COL_LINE, 1, 3)
-	var title_txt := "%s · %s" % [rname, st_lbl]
-	var max_tw := maxf(40.0, _chat_settings_rect_ui.position.x - (hx + 12.0) - 4.0)
-	M.draw_text(ci, font, Vector2(hx + 12.0, hy + 16.0), M.fit_text_px(title_txt, max_tw, 11), HORIZONTAL_ALIGNMENT_LEFT, -1.0, 11, M.COL_INK_DEEP)
-	M.draw_icon_keycap(ci, _chat_settings_rect_ui, "", "设置", "normal", _kstate.is_pressed("chat_settings"), _kstate.is_hovered("chat_settings"))
-	M.draw_icon_keycap(ci, _chat_close_rect_ui, "", "×", "normal", _kstate.is_pressed("chat_close"), _kstate.is_hovered("chat_close"))
-
-	# Log screen well
-	M._draw_round_box(ci, _chat_log_rect_ui, M.COL_SCREEN, M.COL_LINE, 1, 8)
 	var msgs: Array = comp.call("get_messages") as Array if (comp != null and comp.has_method("get_messages")) else []
 	var thinking_now := comp != null and bool(comp.get("is_thinking"))
 	var act_cap_v: Variant = comp.get("activity_caption") if comp != null else null
 	var act_cap := String(act_cap_v) if act_cap_v != null else ""
 
 	var pad := 7.0
-	var inner := Rect2(_chat_log_rect_ui.position + Vector2(pad, pad), _chat_log_rect_ui.size - Vector2(pad * 2.0, pad * 2.0))
+	var sb_gutter := 8.0
+	var inner := Rect2(_chat_log_rect_ui.position + Vector2(pad, pad), _chat_log_rect_ui.size - Vector2(pad * 2.0 + sb_gutter, pad * 2.0))
 	var fsize := 11
 	var line_h := 14.0
 	var max_bw := maxf(88.0, inner.size.x * 0.84)
@@ -2614,6 +2695,58 @@ func _draw_desktop_chat_drawer(ci: Control, font: Font) -> void:
 		_chat_scroll_offset = _chat_max_scroll
 	else:
 		_chat_scroll_offset = clampf(_chat_scroll_offset, 0.0, _chat_max_scroll)
+	if _chat_max_scroll > 0.5 and _chat_log_rect_ui.has_area():
+		_chat_sb_track_ui = Rect2(_chat_log_rect_ui.end.x - 8.0, _chat_log_rect_ui.position.y + 5.0, 5.0, maxf(24.0, _chat_log_rect_ui.size.y - 10.0))
+		var sb_content_h := maxf(1.0, inner.size.y + _chat_max_scroll)
+		_chat_sb_drag.configure(_chat_sb_track_ui, sb_content_h, inner.size.y, _chat_scroll_offset, _chat_max_scroll, 18.0, 5.0)
+		_chat_sb_thumb_ui = _chat_sb_drag.thumb_rect
+		_chat_sb_dragging = _chat_sb_drag.is_dragging
+	else:
+		_chat_sb_track_ui = Rect2()
+		_chat_sb_thumb_ui = Rect2()
+		_chat_sb_dragging = false
+		_chat_sb_drag.clear_geometry()
+	return {"inner": inner, "blocks": blocks, "fsize": fsize, "line_h": line_h}
+
+
+func _update_chat_scrollbar_metrics() -> void:
+	if not _chat_open or not _chat_log_rect_ui.has_area():
+		return
+	var f := M.get_body_font()
+	if f != null:
+		_compute_chat_blocks_and_scroll(f)
+
+
+func _draw_desktop_chat_drawer(ci: Control, font: Font) -> void:
+	_chat_moment_hits_ui.clear()
+	M.draw_chassis(ci, _chat_rect_ui, true, M.COL_PANEL)
+	var comp: Variant = _get_companion()
+	var rname := String(comp.call("get_bound_resident_name")) if (comp != null and comp.has_method("get_bound_resident_name")) else "麦麦"
+	var ready_now := comp != null and bool(comp.call("is_ready"))
+	var st_lbl := String(comp.call("get_status_label")) if (comp != null and comp.has_method("get_status_label")) else "未连接"
+
+	# Header
+	var hx := _chat_rect_ui.position.x + 10.0
+	var hy := _chat_rect_ui.position.y + 8.0
+	var dot_col: Color = M.COL_LED if ready_now else M.COL_HOT_SIDE
+	M._draw_round_box(ci, Rect2(hx, hy + 8.0, 7.0, 7.0), dot_col, M.COL_LINE, 1, 3)
+	var title_txt := "%s · %s" % [rname, st_lbl]
+	var max_tw := maxf(40.0, _chat_settings_rect_ui.position.x - (hx + 12.0) - 4.0)
+	M.draw_text(ci, font, Vector2(hx + 12.0, hy + 16.0), M.fit_text_px(title_txt, max_tw, 11), HORIZONTAL_ALIGNMENT_LEFT, -1.0, 11, M.COL_INK_DEEP)
+	M.draw_icon_keycap(ci, _chat_settings_rect_ui, "", "设置", "normal", _kstate.is_pressed("chat_settings"), _kstate.is_hovered("chat_settings"))
+	M.draw_icon_keycap(ci, _chat_close_rect_ui, "", "×", "normal", _kstate.is_pressed("chat_close"), _kstate.is_hovered("chat_close"))
+
+	# Log screen well
+	M._draw_round_box(ci, _chat_log_rect_ui, M.COL_SCREEN, M.COL_LINE, 1, 8)
+	var layout_c := _compute_chat_blocks_and_scroll(font)
+	var inner: Rect2 = layout_c["inner"] as Rect2
+	var blocks: Array[Dictionary] = layout_c["blocks"] as Array[Dictionary]
+	var fsize: int = int(layout_c["fsize"])
+	var line_h: float = float(layout_c["line_h"])
+	if _chat_sb_track_ui.has_area() and _chat_sb_thumb_ui.has_area():
+		M._draw_round_box(ci, _chat_sb_track_ui, Color("#EAE3D3"), Color("#CFC5B1"), 1, 2)
+		var sb_col := M.COL_HOT if _chat_sb_dragging else (Color("#8C7D6A") if (_chat_sb_drag.is_hovered or _kstate.is_hovered("chat_sb_thumb")) else Color("#A89A84"))
+		M._draw_round_box(ci, _chat_sb_thumb_ui, sb_col, M.COL_LINE, 1, 2)
 
 	if blocks.is_empty():
 		var empty_txt := "还没有对话，给%s打个招呼吧" % rname if ready_now else "尚未连接 MaiBot，点右上角「设置」接入"

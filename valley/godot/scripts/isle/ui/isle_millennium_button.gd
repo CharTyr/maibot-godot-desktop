@@ -9,6 +9,7 @@ const IsleMotionScript = preload("res://scripts/isle/ui/isle_motion.gd")
 
 var icon_name: String = ""
 var display_label: String = ""
+var hover_label: String = ""
 var tone: String = "normal" # "normal" | "mint" | "coral" | "danger" | "gold" | "locked"
 var icon_only: bool = false
 var is_active_pressed: bool = false
@@ -145,6 +146,17 @@ func set_key_size(sz: Vector2) -> void:
 	size = sz
 	_sync_pivot()
 	queue_redraw()
+
+
+func get_fitted_label() -> String:
+	if icon_only or display_label.is_empty():
+		return ""
+	var face_w := maxf(6.0, roundf(size.x) - 2.0)
+	var led_space := 9.0 if show_led else 0.0
+	var dots_space := 11.0 if show_more_dots else 0.0
+	var gap := 16.0 if not icon_name.is_empty() else 0.0
+	var max_lbl_w := maxf(8.0, face_w - gap - led_space - dots_space - 8.0)
+	return M.fit_text_px(display_label, max_lbl_w, 12)
 
 
 func _draw() -> void:

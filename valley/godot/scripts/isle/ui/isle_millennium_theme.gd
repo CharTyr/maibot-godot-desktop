@@ -1725,7 +1725,7 @@ static func draw_icon_keycap(
 	var tex_l: ImageTexture = get_duotone_icon(icon_name, 12, muted, p_ov, a_ov) if not icon_name.is_empty() else null
 	var gap_px := SP_4
 	var ic_gap := (12.0 + gap_px) if tex_l != null else 0.0
-	var side_pad := SP_4 if face.size.x < 56.0 else SP_8
+	var side_pad := SP_4
 	var clean_lbl := fit_text_px(label, maxf(12.0, face.size.x - ic_gap - side_pad * 2.0), 12)
 	var tw := measure_text_px(clean_lbl, 12)
 	var sx := roundf(face.position.x + maxf(side_pad, (face.size.x - (ic_gap + tw)) * 0.5))

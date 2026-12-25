@@ -395,7 +395,9 @@ func _last_appearance_hash_frame(frames: Array[Dictionary]) -> String:
 
 func _run() -> void:
 	path = OS.get_user_data_dir().path_join("free_wardrobe_dev_%d" % Time.get_ticks_usec())
-	if FileAccess.file_exists("user://audio_settings.json"):
+	var orig_audio_exists := FileAccess.file_exists("user://audio_settings.json")
+	var orig_audio_bytes := FileAccess.get_file_as_bytes("user://audio_settings.json") if orig_audio_exists else PackedByteArray()
+	if orig_audio_exists:
 		DirAccess.remove_absolute(ProjectSettings.globalize_path("user://audio_settings.json"))
 
 	_open_with_args()
@@ -828,6 +830,15 @@ func _run() -> void:
 	#    STATE_RECONNECTING and STATE_HANDSHAKING (PUT /blob/<ahash>, 0x 404, server convergence)
 	# =========================================================================
 	await _verify_p1_1_live_http_ws_appearance_sync()
+
+	# Restore pre-existing user://audio_settings.json (or remove test artifact) so test runs never pollute user config
+	if orig_audio_exists:
+		var rf_au := FileAccess.open("user://audio_settings.json", FileAccess.WRITE)
+		if rf_au != null:
+			rf_au.store_buffer(orig_audio_bytes)
+			rf_au.close()
+	elif FileAccess.file_exists("user://audio_settings.json"):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path("user://audio_settings.json"))
 
 	print("[SUMMARY] free_wardrobe_dev catalog=%d passed=%d failed=%d" % [full_acc.size(), passed, failed])
 	quit(1 if failed else 0)

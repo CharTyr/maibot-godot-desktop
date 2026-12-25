@@ -93,6 +93,8 @@ var _cached_focus_active: bool = false
 var _cached_focus_rem_sec: int = 0
 var _wake_btn: MBtn
 var _place_cancel_btn: MBtn
+var _hovered_icon_btn: MBtn = null
+var _hover_chip_layer: Control = null
 
 var _minimap_tex: ImageTexture = null
 var _minimap_img: Image = null
@@ -190,8 +192,11 @@ func _sync_recenter_btn_state() -> void:
 	_recenter_btn.show_led = true
 	_recenter_btn.tone = "mint" if camera_following else "normal"
 	_recenter_btn.led_active = camera_following
-	_recenter_btn.tooltip_text = "跟随主角中" if camera_following else "定位并跟随"
+	_recenter_btn.hover_label = "跟随主角中" if camera_following else "定位并跟随"
+	_recenter_btn.tooltip_text = ""
 	_recenter_btn.queue_redraw()
+	if _hovered_icon_btn == _recenter_btn:
+		_redraw_hover_chip()
 
 
 func is_offscreen_indicator_visible() -> bool:
@@ -286,6 +291,9 @@ func set_mouse_outside_window(outside: bool) -> void:
 	if outside:
 		_idle_sec = maxf(_idle_sec, 0.0)
 		_offscreen_hovered = false
+		if _hovered_icon_btn != null:
+			_hovered_icon_btn = null
+			_redraw_hover_chip()
 		if _offscreen_touch_idx < 0:
 			_offscreen_pressed = false
 	else:
@@ -424,26 +432,99 @@ func get_top_left_layout_audit() -> Dictionary:
 	return {"compact": _is_compact, "count": rects.size(), "overlaps": overlaps, "overflows": overflows, "stamina_rect": _compute_stamina_rect()}
 
 
+func _bind_hud_button_hover(btn: MBtn, label: String) -> void:
+	if btn == null:
+		return
+	btn.hover_label = label
+	btn.tooltip_text = ""
+	btn.mouse_entered.connect(func() -> void:
+		if _hovered_icon_btn != btn:
+			_hovered_icon_btn = btn
+			_redraw_hover_chip()
+	)
+	btn.mouse_exited.connect(func() -> void:
+		if _hovered_icon_btn == btn:
+			_hovered_icon_btn = null
+			_redraw_hover_chip()
+	)
+	btn.visibility_changed.connect(func() -> void:
+		if not btn.visible and _hovered_icon_btn == btn:
+			_hovered_icon_btn = null
+			_redraw_hover_chip()
+	)
+
+
+func _redraw_hover_chip() -> void:
+	queue_redraw()
+	if _hover_chip_layer != null and is_instance_valid(_hover_chip_layer):
+		_hover_chip_layer.queue_redraw()
+
+
+func _get_hover_chip_buttons() -> Array[MBtn]:
+	return [_phone_btn, _settings_btn, book_btn, _recenter_btn, _decor_btn, _storage_btn, _room_light_btn, _exit_in_btn, _pockets_btn, _tools_btn]
+
+
+func get_active_hover_label_info() -> Dictionary:
+	if modal_blocking or dialogue_open or not visible or _chrome_alpha <= 0.15:
+		return {}
+	var b := _hovered_icon_btn
+	if b == null or not is_instance_valid(b) or not b.visible or not b.icon_only:
+		return {}
+	var lbl := b.hover_label.strip_edges()
+	if lbl.is_empty():
+		return {}
+	var vs := size
+	if vs.x < 10.0 or vs.y < 10.0:
+		return {}
+	var tw := M.measure_text_px(lbl, 12)
+	var chip_w := roundf(tw + 14.0)
+	var chip_h := 20.0
+	var btn_r := Rect2(b.position, b.size)
+	var cx := roundf(clampf(btn_r.get_center().x - chip_w * 0.5, 6.0, maxf(6.0, vs.x - chip_w - 6.0)))
+	var place_above := (btn_r.get_center().y > vs.y * 0.5) or (btn_r.end.y + 4.0 + chip_h > vs.y - 6.0)
+	var cy := roundf(maxf(6.0, btn_r.position.y - chip_h - 4.0)) if place_above else roundf(btn_r.end.y + 4.0)
+	return {"label": lbl, "rect": Rect2(cx, cy, chip_w, chip_h)}
+
+
+func _draw_hover_label_chip(ci: Control) -> void:
+	if ci == null:
+		return
+	var info := get_active_hover_label_info()
+	if info.is_empty():
+		return
+	var f := ValleyPocketUiTheme.get_pixel_font()
+	if f == null:
+		return
+	var hr: Rect2 = info["rect"] as Rect2
+	var lbl: String = String(info["label"])
+	M._draw_round_box(ci, Rect2(hr.position.x + 1.0, hr.position.y + 2.0, hr.size.x, hr.size.y), M.COL_FLOAT_SHADOW, Color(0, 0, 0, 0), 0, 5)
+	M.draw_lcd_screen(ci, hr, false, false)
+	M.draw_text(ci, f, Vector2(hr.position.x, M.text_baseline_y(hr.position.y, hr.size.y, 12)), lbl, HORIZONTAL_ALIGNMENT_CENTER, hr.size.x, 12, M.COL_INK_DEEP)
+
+
 func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	set_anchors_preset(Control.PRESET_FULL_RECT)
 	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	theme = ValleyPocketUiTheme.get_root_theme()
 
-	_phone_btn = MBtn.new("phone", "掌机", "normal", Vector2(40, 40), true, "")
+	_phone_btn = MBtn.new("phone", "", "normal", Vector2(40, 40), true, "")
 	_phone_btn.show_led = false
 	_phone_btn.led_active = false
 	_phone_btn.pressed.connect(func() -> void: phone_pressed.emit())
 	add_child(_phone_btn)
+	_bind_hud_button_hover(_phone_btn, "掌机")
 
-	_pockets_btn = MBtn.new("bag", "随身口袋", "normal", Vector2(76, 36), false, "口袋")
+	_pockets_btn = MBtn.new("bag", "", "normal", Vector2(76, 36), false, "口袋")
 	_pockets_btn.show_led = true
 	_pockets_btn.pressed.connect(func() -> void: pockets_pressed.emit())
 	add_child(_pockets_btn)
+	_bind_hud_button_hover(_pockets_btn, "口袋")
 
-	_tools_btn = MBtn.new("tool_ring", "工具轮盘", "normal", Vector2(76, 36), false, "工具")
+	_tools_btn = MBtn.new("tool_ring", "", "normal", Vector2(76, 36), false, "工具")
 	_tools_btn.pressed.connect(func() -> void: tools_pressed.emit())
 	add_child(_tools_btn)
+	_bind_hud_button_hover(_tools_btn, "工具")
 
 	_nearby_btns.clear()
 	for ni in range(MAX_NEARBY_BTNS):
@@ -461,60 +542,67 @@ func _ready() -> void:
 		_nearby_btns.append(nb)
 	_ctx_btn = _nearby_btns[0]
 
-	_decor_btn = MBtn.new("house_edit", "布置房间", "mint", Vector2(66, 34), false, "布置")
+	_decor_btn = MBtn.new("house_edit", "", "mint", Vector2(66, 34), false, "布置")
 	_decor_btn.visible = false
 	_decor_btn.pressed.connect(func() -> void: decor_mode_pressed.emit())
 	add_child(_decor_btn)
+	_bind_hud_button_hover(_decor_btn, "布置")
 
-	_storage_btn = MBtn.new("package", "居家仓库", "normal", Vector2(66, 34), false, "仓库")
+	_storage_btn = MBtn.new("package", "", "normal", Vector2(66, 34), false, "仓库")
 	_storage_btn.visible = false
 	_storage_btn.pressed.connect(func() -> void: home_storage_pressed.emit())
 	add_child(_storage_btn)
+	_bind_hud_button_hover(_storage_btn, "仓库")
 
-	_room_light_btn = MBtn.new("lamp", "总灯开关", "mint", Vector2(66, 34), false, "关灯")
+	_room_light_btn = MBtn.new("lamp", "", "mint", Vector2(66, 34), false, "关灯")
 	_room_light_btn.visible = false
 	_room_light_btn.pressed.connect(func() -> void: room_light_toggle_pressed.emit())
 	add_child(_room_light_btn)
+	_bind_hud_button_hover(_room_light_btn, "关灯")
 
-	_exit_in_btn = MBtn.new("logout", "走出家门", "normal", Vector2(36, 34), true, "")
+	_exit_in_btn = MBtn.new("logout", "", "normal", Vector2(36, 34), true, "")
 	_exit_in_btn.visible = false
 	_exit_in_btn.pressed.connect(func() -> void: exit_interior_pressed.emit())
 	add_child(_exit_in_btn)
+	_bind_hud_button_hover(_exit_in_btn, "走出家门")
 
-	_recenter_btn = MBtn.new("pin", "定位并跟随", "normal", Vector2(36, 34), true, "")
+	_recenter_btn = MBtn.new("pin", "", "normal", Vector2(36, 34), true, "")
 	_recenter_btn.show_led = true
 	_recenter_btn.led_active = false
 	_recenter_btn.visible = false
 	_recenter_btn.pressed.connect(func() -> void: recenter_camera_pressed.emit())
 	add_child(_recenter_btn)
+	_bind_hud_button_hover(_recenter_btn, "定位并跟随")
 	_sync_recenter_btn_state()
 
-	_settings_btn = MBtn.new("gear", "系统设置", "normal", Vector2(36, 34), true, "")
+	_settings_btn = MBtn.new("gear", "", "normal", Vector2(36, 34), true, "")
 	_settings_btn.visible = false
 	_settings_btn.pressed.connect(func() -> void: settings_pressed.emit())
 	add_child(_settings_btn)
+	_bind_hud_button_hover(_settings_btn, "设置")
 
-	_saves_btn = MBtn.new("save_card", "家园存档", "normal", Vector2(36, 34), true, "")
+	_saves_btn = MBtn.new("save_card", "", "normal", Vector2(36, 34), true, "")
 	_saves_btn.visible = false
 	_saves_btn.pressed.connect(func() -> void: saves_pressed.emit())
 	add_child(_saves_btn)
 
-	book_btn = MBtn.new("status_heart", "角色状态", "normal", Vector2(36, 34), false, "状态")
+	book_btn = MBtn.new("status_heart", "", "normal", Vector2(36, 34), true, "")
 	book_btn.hide()
 	book_btn.pressed.connect(func() -> void: book_pressed.emit())
 	add_child(book_btn)
+	_bind_hud_button_hover(book_btn, "状态")
 
-	_focus_btn = MBtn.new("clock", "番茄专注", "normal", Vector2(56, 34), false, "专注")
+	_focus_btn = MBtn.new("clock", "", "normal", Vector2(56, 34), false, "专注")
 	_focus_btn.hide()
 	_focus_btn.pressed.connect(func() -> void: focus_pressed.emit())
 	add_child(_focus_btn)
 
-	_wake_btn = MBtn.new("sun", "唤醒角色", "mint", Vector2(58, 24), false, "唤醒")
+	_wake_btn = MBtn.new("sun", "", "mint", Vector2(60, 24), false, "唤醒")
 	_wake_btn.hide()
 	_wake_btn.pressed.connect(func() -> void: wake_requested.emit())
 	add_child(_wake_btn)
 
-	_place_cancel_btn = MBtn.new("close", "取消选址", "normal", Vector2(58, 24), false, "取消")
+	_place_cancel_btn = MBtn.new("close", "", "normal", Vector2(60, 24), false, "取消")
 	_place_cancel_btn.hide()
 	_place_cancel_btn.pressed.connect(func() -> void: cancel_building_place_requested.emit())
 	add_child(_place_cancel_btn)
@@ -537,6 +625,15 @@ func _ready() -> void:
 	_toast_proxy.draw.connect(_draw_toast_proxy)
 	add_child(_toast_proxy)
 	_sync_banner_proxies(false)
+
+	_hover_chip_layer = Control.new()
+	_hover_chip_layer.name = "HudHoverChipLayer"
+	_hover_chip_layer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_hover_chip_layer.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_hover_chip_layer.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	_hover_chip_layer.z_index = 2
+	_hover_chip_layer.draw.connect(func() -> void: _draw_hover_label_chip(_hover_chip_layer))
+	add_child(_hover_chip_layer)
 
 
 func setup(p_db: IsleContentDBScript, p_map: IsleTileMapScript, p_clock: IsleClockScript, p_stamina: IsleStaminaScript, p_miles: IsleNookMilesScript, p_onb: IsleOnboardingScript, p_pockets: IslePocketsScript) -> void:
@@ -830,12 +927,12 @@ func _layout_controls() -> void:
 	_phone_btn.visible = phone_unlocked and not modal_blocking and not dialogue_open
 	var in_h := M.H_KEY_SM if px_desk else (M.H_KEY_MD if _is_compact else M.H_KEY_LG)
 	var sq_w := in_h
-	var pill_w := 56.0 if px_desk else (sq_w if _is_compact else 68.0)
+	var pill_w := 60.0 if px_desk else (sq_w if _is_compact else 68.0)
 	var in_y := roundf(m)
 	var gap_intra := M.SP_4 if (px_desk or _is_compact) else M.SP_8
 	var gap_group := M.SP_12 if (px_desk or _is_compact) else M.SP_16
 
-	# Group 1 (System & Meta Anchor): [掌机] + [设置] + [状态] stay fixed indoors & outdoors (Nintendo muscle-memory rule!)
+	# Group 1 (System & Meta Anchor): [掌机] + [设置] + [状态] stay fixed icon-only indoors & outdoors!
 	var in_x := roundf(m)
 	var has_sys_group := false
 	_phone_btn.set_key_size(Vector2(sq_w, in_h))
@@ -854,31 +951,14 @@ func _layout_controls() -> void:
 	_saves_btn.visible = false
 	book_btn.visible = book_enabled and _settings_btn.visible
 	if book_btn.visible:
-		book_btn.icon_only = _is_compact and not px_desk
-		book_btn.set_key_size(Vector2(56.0 if px_desk else (sq_w if _is_compact else 72.0), in_h))
+		book_btn.icon_only = true
+		book_btn.display_label = ""
+		book_btn.set_key_size(Vector2(sq_w, in_h))
 		book_btn.position = Vector2(roundf(in_x), in_y)
 		in_x = book_btn.position.x + book_btn.size.x + gap_intra
 		has_sys_group = true
 	if _focus_btn != null:
-		var show_foc := phone_unlocked and (onboarding == null or onboarding.phase != IsleOnboardingScript.PHASE_CHECKIN) and not modal_blocking and not dialogue_open
-		_focus_btn.visible = show_foc
-		if show_foc:
-			var f_act := (nook_miles != null and nook_miles.focus_active)
-			_focus_btn.tone = "mint" if f_act else "normal"
-			if f_act:
-				_focus_btn.icon_only = false
-				_focus_btn.display_label = nook_miles.format_focus_mm_ss()
-				var fw_act := 66.0 if (px_desk or _is_compact) else 84.0
-				_focus_btn.set_key_size(Vector2(fw_act, in_h))
-			else:
-				var foc_icon_only := _is_compact and not px_desk
-				_focus_btn.icon_only = foc_icon_only
-				_focus_btn.display_label = "" if foc_icon_only else "专注"
-				var fw_idle := 56.0 if px_desk else (sq_w if _is_compact else 72.0)
-				_focus_btn.set_key_size(Vector2(fw_idle, in_h))
-			_focus_btn.position = Vector2(roundf(in_x), in_y)
-			in_x = _focus_btn.position.x + _focus_btn.size.x + gap_intra
-			has_sys_group = true
+		_focus_btn.visible = false
 	if has_sys_group:
 		in_x = in_x - gap_intra + gap_group
 
@@ -915,6 +995,7 @@ func _layout_controls() -> void:
 	if _room_light_btn.visible:
 		_room_light_btn.icon_only = _is_compact and not px_desk
 		_room_light_btn.display_label = "" if (_is_compact and not px_desk) else ("关灯" if room_light_on else "开灯")
+		_room_light_btn.hover_label = "关灯" if room_light_on else "开灯"
 		_room_light_btn.tone = "mint" if room_light_on else "normal"
 		_room_light_btn.set_key_size(Vector2(pill_w, in_h))
 		_room_light_btn.position = Vector2(roundf(in_x), in_y)
@@ -943,9 +1024,9 @@ func _layout_controls() -> void:
 	if px_desk:
 		_pockets_btn.icon_only = false
 		_tools_btn.icon_only = false
-		var bw_d := 56.0
+		var bw_d := 64.0
 		var bh_d := M.H_KEY_SM
-		var pair_w_d := bw_d * 2.0 + M.SP_4 # 116px unified column width
+		var pair_w_d := bw_d * 2.0 + M.SP_4 # 132px unified column width flush with minimap!
 		var mm_h_d := 64.0
 		_tools_btn.set_key_size(Vector2(bw_d, bh_d))
 		_pockets_btn.set_key_size(Vector2(bw_d, bh_d))
@@ -1067,7 +1148,7 @@ func _compute_top_banners(redraw_proxies: bool = true) -> void:
 		var is_sleep := String(rst["mode"]) == "sleep"
 		var ene := int(rst["energy"])
 		var txt := ("睡梦中 · 精力 %d/100" if is_sleep else "休息中 · 精力 %d/100") % ene
-		var wk_w := 56.0 if _is_compact else 64.0
+		var wk_w := 60.0 if _is_compact else 64.0
 		var wk_h := 20.0 if _is_compact else 24.0
 		var sp_w := minf(vs.x - m * 2.0, roundf(M.measure_text_px(txt, 12) + wk_w + 40.0))
 		var sp_h := 28.0 if _is_compact else 32.0
@@ -1093,7 +1174,7 @@ func _compute_top_banners(redraw_proxies: bool = true) -> void:
 	# Live Direct-Mouse Building Placement Banner with inline pixel keycaps + [取消] button
 	_place_banner_rect = Rect2()
 	if not _place_banner.is_empty() and not modal_blocking and not dialogue_open:
-		var cb_w := 56.0 if _is_compact else 60.0
+		var cb_w := 60.0 if _is_compact else 64.0
 		var cb_h := 24.0
 		var pb_w := minf(vs.x - m * 2.0, roundf(M.measure_rich_tokens_px(_place_banner_tokens, 12) + cb_w + 40.0))
 		var pb_h := 32.0
@@ -1162,6 +1243,9 @@ func _notification(what: int) -> void:
 		_mouse_outside_window = true
 		_idle_sec = maxf(_idle_sec, 0.0)
 		_offscreen_hovered = false
+		if _hovered_icon_btn != null:
+			_hovered_icon_btn = null
+			_redraw_hover_chip()
 		if _offscreen_touch_idx < 0:
 			_offscreen_pressed = false
 	elif what == NOTIFICATION_WM_MOUSE_ENTER:
@@ -1574,18 +1658,14 @@ func _process(delta: float) -> void:
 	_chrome_vis_t = move_toward(_chrome_vis_t, target_a, delta / (0.20 if target_a > _chrome_vis_t else 0.26))
 	_chrome_alpha = IsleMotionScript.ease_out_ui(_chrome_vis_t)
 	_phone_btn.led_active = false
+	if (modal_blocking or dialogue_open or _chrome_alpha <= 0.15) and _hovered_icon_btn != null:
+		_hovered_icon_btn = null
+		_redraw_hover_chip()
 	var cur_f_act := (nook_miles != null and nook_miles.focus_active)
 	var cur_f_rem := nook_miles.get_focus_remaining_sec() if cur_f_act else 0
-	var focus_state_changed := (cur_f_act != _cached_focus_active) or (cur_f_rem != _cached_focus_rem_sec)
-	if focus_state_changed:
-		var mode_flipped := (cur_f_act != _cached_focus_active)
+	if cur_f_act != _cached_focus_active or cur_f_rem != _cached_focus_rem_sec:
 		_cached_focus_active = cur_f_act
 		_cached_focus_rem_sec = cur_f_rem
-		if mode_flipped:
-			_layout_controls()
-		elif _focus_btn != null and _focus_btn.visible and cur_f_act:
-			_focus_btn.display_label = nook_miles.format_focus_mm_ss()
-			_focus_btn.queue_redraw()
 	if not is_equal_approx(_chrome_alpha, _last_applied_chrome_alpha):
 		_last_applied_chrome_alpha = _chrome_alpha
 		for tb_a in _get_top_left_buttons():
@@ -1604,7 +1684,6 @@ func _process(delta: float) -> void:
 	var next_settings_vis := (onboarding == null or onboarding.phone_unlocked) and (not modal_blocking) and (not dialogue_open)
 	var next_saves_vis := false
 	var next_book_vis := book_enabled and next_settings_vis
-	var next_focus_vis := next_phone_vis and (onboarding == null or onboarding.phase != IsleOnboardingScript.PHASE_CHECKIN)
 	var show_in := in_interior and not modal_blocking and not dialogue_open
 	var next_decor_vis := show_in and interior_editable
 	var next_storage_vis := show_in and interior_editable and home_stage >= 1
@@ -1616,7 +1695,7 @@ func _process(delta: float) -> void:
 		or _settings_btn.visible != next_settings_vis
 		or _saves_btn.visible != next_saves_vis
 		or book_btn.visible != next_book_vis
-		or (_focus_btn != null and _focus_btn.visible != next_focus_vis)
+		or (_focus_btn != null and _focus_btn.visible)
 		or _decor_btn.visible != next_decor_vis
 		or _storage_btn.visible != next_storage_vis
 		or (_room_light_btn != null and _room_light_btn.visible != next_light_vis)
@@ -1630,7 +1709,7 @@ func _process(delta: float) -> void:
 	_saves_btn.visible = next_saves_vis
 	book_btn.visible = next_book_vis
 	if _focus_btn != null:
-		_focus_btn.visible = next_focus_vis
+		_focus_btn.visible = false
 	_pockets_btn.visible = not modal_blocking and not dialogue_open
 	_pockets_btn.led_active = (onboarding != null and onboarding.tent_pending) or (villagers != null and bool(villagers.get("manager_only")) and bool(villagers.get("cabin_pending")))
 	_tools_btn.visible = not modal_blocking and not dialogue_open
@@ -1834,6 +1913,14 @@ func _input(event: InputEvent) -> void:
 		var mm := event as InputEventMouseMotion
 		if mm.device == InputEvent.DEVICE_ID_EMULATION:
 			return
+		var next_hov_btn: MBtn = null
+		for hb in _get_hover_chip_buttons():
+			if hb != null and hb.visible and hb.icon_only and Rect2(hb.position, hb.size).has_point(mm.position):
+				next_hov_btn = hb
+				break
+		if next_hov_btn != _hovered_icon_btn:
+			_hovered_icon_btn = next_hov_btn
+			_redraw_hover_chip()
 		if _is_offscreen_pill_interactive():
 			var next_hov := _hit_test_offscreen_indicator(mm.position)
 			if next_hov != _offscreen_hovered:

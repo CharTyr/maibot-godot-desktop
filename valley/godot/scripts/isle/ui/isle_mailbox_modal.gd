@@ -16,6 +16,7 @@ const IsleMailboxScript = preload("res://scripts/isle/meta/isle_mailbox.gd")
 const IsleClockScript = preload("res://scripts/isle/world/isle_clock.gd")
 const IsleWeatherScript = preload("res://scripts/isle/world/isle_weather.gd")
 const IsleWalletScript = preload("res://scripts/isle/player/isle_wallet.gd")
+const IsleScrollbarDragScript = preload("res://scripts/isle/ui/isle_scrollbar_drag.gd")
 
 signal mark_read_requested(mail_id: String)
 signal claim_attachment_requested(mail_id: String)
@@ -47,6 +48,8 @@ var _selected_id: String = ""
 var _page: int = 0
 var _body_scroll_line: int = 0
 var _body_max_scroll: int = 0
+var _body_scroll_f: float = 0.0
+var _body_scrollbar: IsleScrollbarDragScript = IsleScrollbarDragScript.new()
 var _is_compact: bool = false
 var _tier: int = M.TIER_DESKTOP
 var _tab_anim_elapsed: float = 1.0
@@ -122,6 +125,8 @@ func open_modal(initial_tab: int = 0) -> void:
 	visible = true
 	_page = 0
 	_body_scroll_line = 0
+	_body_scroll_f = 0.0
+	_body_scrollbar.reset()
 	_tab_anim_elapsed = 0.0
 	_wrapped_cache_key = ""
 	_almanac_cache_key = ""
@@ -153,6 +158,8 @@ func close_modal() -> void:
 	_can_click_claim_all = false
 	_wrapped_cache_key = ""
 	_almanac_cache_key = ""
+	_body_scroll_f = 0.0
+	_body_scrollbar.reset()
 	_kstate.reset(self)
 	IsleMotionScript.animate_modal_close(self, func() -> void:
 		closed.emit()
@@ -181,6 +188,8 @@ func _switch_tab(tab_idx: int) -> void:
 		return
 	_active_tab = next_t
 	_tab_anim_elapsed = 0.0
+	_body_scroll_f = float(_body_scroll_line)
+	_body_scrollbar.reset()
 	_row_rects.clear()
 	_pag_rects.clear()
 	_goto_inbox_rect = Rect2()
@@ -423,6 +432,91 @@ func _compute_layout() -> void:
 			})
 		var pag_r := Rect2(_left_rect.position.x + 6.0, _left_rect.end.y - pag_h - 4.0, _left_rect.size.x - 12.0, pag_h)
 		_pag_rects = _calc_pag_rects(pag_r, _total_pages, is_tiny)
+	_sync_body_scroll_metrics(0.0)
+
+
+func _sync_body_scroll_metrics(tab_dy: float = 0.0) -> Dictionary:
+	if _active_tab != 0 or mailbox == null:
+		_body_max_scroll = 0
+		_body_scroll_line = 0
+		_body_scroll_f = 0.0
+		_body_scrollbar.clear_geometry()
+		return {}
+	var sel_letter := _find_selected_letter()
+	if sel_letter.is_empty():
+		_body_max_scroll = 0
+		_body_scroll_line = 0
+		_body_scroll_f = 0.0
+		_body_scrollbar.clear_geometry()
+		return {}
+	var rr := Rect2(_right_rect.position + Vector2(0.0, tab_dy), _right_rect.size)
+	var sheet_pad := 6.0 if _tier != M.TIER_DESKTOP else 8.0
+	var sheet_r := Rect2(rr.position.x + sheet_pad, rr.position.y + sheet_pad, rr.size.x - sheet_pad * 2.0, rr.size.y - sheet_pad * 2.0)
+	var rpad := 10.0 if _tier == M.TIER_TINY else 12.0
+	var rx := sheet_r.position.x + rpad
+	var title_band_y := sheet_r.position.y + 10.0
+	var title_band_h := 16.0
+	var snd_band_y := title_band_y + title_band_h + 2.0
+	var snd_band_h := 16.0
+	var hl_top := snd_band_y + snd_band_h + 7.0
+	var text_w := sheet_r.size.x - rpad * 2.0
+
+	var att := sel_letter.get("attachment", {}) as Dictionary
+	var has_att := not att.is_empty()
+	var can_claim := has_att and not bool(sel_letter.get("claimed", true))
+	var uncl_total := mailbox.unclaimed_count()
+	var show_claim_all := (uncl_total >= 2)
+	var show_footer := has_att or show_claim_all
+	var footer_h := (40.0 if _tier != M.TIER_DESKTOP else 44.0) if show_footer else 0.0
+	var footer_top := sheet_r.end.y - footer_h if show_footer else (sheet_r.end.y - rpad)
+
+	var body_top_y := hl_top + 10.0
+	var line_h := 18.0 if _tier != M.TIER_DESKTOP else 20.0
+	var avail_h := maxf(line_h, footer_top - body_top_y - 4.0)
+	var vis_lines := maxi(1, int(floor(avail_h / line_h)))
+	var wrapped := _get_wrapped_body(_selected_id, String(sel_letter.get("body", "")), text_w - 10.0)
+	_body_max_scroll = maxi(0, wrapped.size() - vis_lines)
+	_body_scroll_line = clampi(_body_scroll_line, 0, _body_max_scroll)
+	if not _body_scrollbar.is_dragging:
+		_body_scroll_f = float(_body_scroll_line)
+	if _body_max_scroll > 0:
+		var track_x := roundf(sheet_r.end.x - rpad + 2.0)
+		var track_y := body_top_y
+		var track_h := maxf(20.0, footer_top - track_y - 6.0)
+		var cur_s := clampf(_body_scroll_f, 0.0, float(_body_max_scroll)) if _body_scrollbar.is_dragging else float(_body_scroll_line)
+		_body_scrollbar.configure(
+			Rect2(track_x, track_y, 3.0, track_h),
+			float(wrapped.size()),
+			float(vis_lines),
+			cur_s,
+			float(_body_max_scroll),
+			16.0,
+			6.0
+		)
+	else:
+		_body_scrollbar.clear_geometry()
+	return {
+		"sel_letter": sel_letter,
+		"sheet_r": sheet_r,
+		"rpad": rpad,
+		"rx": rx,
+		"title_band_y": title_band_y,
+		"title_band_h": title_band_h,
+		"snd_band_y": snd_band_y,
+		"snd_band_h": snd_band_h,
+		"hl_top": hl_top,
+		"text_w": text_w,
+		"att": att,
+		"has_att": has_att,
+		"can_claim": can_claim,
+		"show_claim_all": show_claim_all,
+		"show_footer": show_footer,
+		"footer_top": footer_top,
+		"body_top_y": body_top_y,
+		"line_h": line_h,
+		"vis_lines": vis_lines,
+		"wrapped": wrapped,
+	}
 
 
 func _trigger_claim_all() -> void:
@@ -451,10 +545,43 @@ func _trigger_claim_all() -> void:
 	queue_redraw()
 
 
+func _handle_body_scrollbar_event(event: InputEvent) -> bool:
+	if _active_tab != 0 or _body_max_scroll <= 0:
+		return false
+	var cur_s := _body_scroll_f if _body_scrollbar.is_dragging else float(_body_scroll_line)
+	var sres := _body_scrollbar.handle_event(event, Vector2.ZERO, cur_s, float(_body_max_scroll))
+	if bool(sres.get("changed", false)):
+		_body_scroll_f = clampf(float(sres["scroll"]), 0.0, float(_body_max_scroll))
+		_body_scroll_line = clampi(int(roundf(_body_scroll_f)), 0, _body_max_scroll)
+	if not _body_scrollbar.is_dragging:
+		_body_scroll_f = float(_body_scroll_line)
+	if bool(sres.get("changed", false)) or bool(sres.get("redraw", false)):
+		queue_redraw()
+	if bool(sres.get("consumed", false)):
+		IsleScrollbarDragScript.apply_cursor(self, [_body_scrollbar])
+		return true
+	return false
+
+
+func _input(event: InputEvent) -> void:
+	if not is_open or not _body_scrollbar.is_dragging:
+		return
+	if event is InputEventMouseMotion or event is InputEventMouseButton or event is InputEventScreenTouch or event is InputEventScreenDrag:
+		var local_ev := make_input_local(event)
+		if _handle_body_scrollbar_event(local_ev):
+			var vp := get_viewport()
+			if vp != null:
+				vp.set_input_as_handled()
+
+
 func _gui_input(event: InputEvent) -> void:
 	if not is_open:
 		return
+	if _handle_body_scrollbar_event(event):
+		accept_event()
+		return
 	_kstate.update(self, event, _collect_hit_rects())
+	IsleScrollbarDragScript.apply_cursor(self, [_body_scrollbar])
 	if event is InputEventMouseButton and (event as InputEventMouseButton).pressed:
 		var mb := event as InputEventMouseButton
 		var mp := mb.position
@@ -462,6 +589,8 @@ func _gui_input(event: InputEvent) -> void:
 			if _active_tab == 0:
 				if _right_rect.has_point(mp) and _body_max_scroll > 0:
 					_body_scroll_line = maxi(0, _body_scroll_line - 1)
+					_body_scroll_f = float(_body_scroll_line)
+					_sync_body_scroll_metrics(0.0)
 					queue_redraw()
 				elif _page > 0:
 					_page -= 1
@@ -474,6 +603,8 @@ func _gui_input(event: InputEvent) -> void:
 			if _active_tab == 0:
 				if _right_rect.has_point(mp) and _body_max_scroll > 0:
 					_body_scroll_line = mini(_body_max_scroll, _body_scroll_line + 1)
+					_body_scroll_f = float(_body_scroll_line)
+					_sync_body_scroll_metrics(0.0)
 					queue_redraw()
 				elif _page + 1 < _total_pages:
 					_page += 1
@@ -528,6 +659,8 @@ func _gui_input(event: InputEvent) -> void:
 				if next_id != _selected_id:
 					_selected_id = next_id
 					_body_scroll_line = 0
+					_body_scroll_f = 0.0
+					_body_scrollbar.reset()
 					ValleyPocketUiTheme.play_sfx("tab", self)
 					_compute_layout()
 				if not bool((rr["letter"] as Dictionary).get("read", false)):
@@ -658,16 +791,18 @@ func _draw_inbox_tab(f: Font, tab_dy: float, uncl_total: int) -> void:
 		return
 
 	# Right Warm Parchment Stationery Sheet w/ Coral Wax Seal Emblem!
-	var sheet_pad := 6.0 if _tier != M.TIER_DESKTOP else 8.0
-	var sheet_r := Rect2(rr.position.x + sheet_pad, rr.position.y + sheet_pad, rr.size.x - sheet_pad * 2.0, rr.size.y - sheet_pad * 2.0)
+	var bm := _sync_body_scroll_metrics(tab_dy)
+	if bm.is_empty():
+		return
+	var sheet_r: Rect2 = bm["sheet_r"] as Rect2
 	M.draw_cozy_card(self, sheet_r, Color("#FCF6E6"), Color("#DDD0B4"), Color("#E6DCC6"), 3.5)
 
-	var rpad := 10.0 if _tier == M.TIER_TINY else 12.0
-	var rx := sheet_r.position.x + rpad
-	var title_band_y := sheet_r.position.y + 10.0
-	var title_band_h := 16.0
-	var snd_band_y := title_band_y + title_band_h + 2.0
-	var snd_band_h := 16.0
+	var rpad := float(bm["rpad"])
+	var rx := float(bm["rx"])
+	var title_band_y := float(bm["title_band_y"])
+	var title_band_h := float(bm["title_band_h"])
+	var snd_band_y := float(bm["snd_band_y"])
+	var snd_band_h := float(bm["snd_band_h"])
 	var seal_sz := 20.0 if _tier == M.TIER_TINY else 26.0
 	var seal_r := Rect2(sheet_r.end.x - rpad - seal_sz, roundf(title_band_y + ((snd_band_y + snd_band_h) - title_band_y - seal_sz) * 0.5), seal_sz, seal_sz)
 	M._draw_round_box(self, seal_r, Color("#F8DFD6"), Color("#D97A66"), 1, int(seal_sz * 0.5))
@@ -675,31 +810,25 @@ func _draw_inbox_tab(f: Font, tab_dy: float, uncl_total: int) -> void:
 	M.draw_icon(self, Vector2(seal_r.position.x + (seal_sz - float(seal_ic_px)) * 0.5, seal_r.position.y + (seal_sz - float(seal_ic_px)) * 0.5), "wax_seal", seal_ic_px)
 
 	var head_w := seal_r.position.x - rx - 8.0
-	var text_w := sheet_r.size.x - rpad * 2.0
+	var text_w := float(bm["text_w"])
 	M.draw_text(self, f, Vector2(rx, M.text_baseline_y(title_band_y, title_band_h, 12)), M.fit_text_px(String(sel_letter.get("title", "")), head_w, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
 	M.draw_text(self, f, Vector2(rx, M.text_baseline_y(snd_band_y, snd_band_h, 12)), M.fit_text_px("来自  %s" % String(sel_letter.get("sender", "")), head_w, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
-	var hl_top := snd_band_y + snd_band_h + 7.0
+	var hl_top := float(bm["hl_top"])
 	M.draw_dashed_rule(self, rx, hl_top, text_w, Color("#D2C4A8"), Color("#FFFDF6"))
 
-	var att := sel_letter.get("attachment", {}) as Dictionary
-	var has_att := not att.is_empty()
-	var can_claim := has_att and not bool(sel_letter.get("claimed", true))
-	var show_claim_all := (uncl_total >= 2)
-	var show_footer := has_att or show_claim_all
+	var att: Dictionary = bm["att"] as Dictionary
+	var has_att := bool(bm["has_att"])
+	var can_claim := bool(bm["can_claim"])
+	var show_claim_all := bool(bm["show_claim_all"])
+	var show_footer := bool(bm["show_footer"])
 	_can_click_claim = can_claim
 	_can_click_claim_all = show_claim_all
 
-	var footer_h := (40.0 if _tier != M.TIER_DESKTOP else 44.0) if show_footer else 0.0
-	var footer_top := sheet_r.end.y - footer_h if show_footer else (sheet_r.end.y - rpad)
-
-	# Scrollable Stationery Body with warm horizontal paper rules!
-	var body_top_y := hl_top + 10.0
-	var line_h := 18.0 if _tier != M.TIER_DESKTOP else 20.0
-	var avail_h := maxf(line_h, footer_top - body_top_y - 4.0)
-	var vis_lines := maxi(1, int(floor(avail_h / line_h)))
-	var wrapped := _get_wrapped_body(_selected_id, String(sel_letter.get("body", "")), text_w - 10.0)
-	_body_max_scroll = maxi(0, wrapped.size() - vis_lines)
-	_body_scroll_line = clampi(_body_scroll_line, 0, _body_max_scroll)
+	var footer_top := float(bm["footer_top"])
+	var body_top_y := float(bm["body_top_y"])
+	var line_h := float(bm["line_h"])
+	var vis_lines := int(bm["vis_lines"])
+	var wrapped: PackedStringArray = bm["wrapped"] as PackedStringArray
 
 	for li in range(vis_lines):
 		var row_top := body_top_y + float(li) * line_h
@@ -710,17 +839,9 @@ func _draw_inbox_tab(f: Font, tab_dy: float, uncl_total: int) -> void:
 		if src_i < wrapped.size():
 			M.draw_text(self, f, Vector2(rx, M.text_baseline_y(row_top, line_h, 12)), wrapped[src_i], HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, M.COL_SCREEN_INK)
 
-	# Crisp Scrollbar Indicator whenever letter exceeds visible height
+	# Draggable Scrollbar whenever letter exceeds visible height
 	if _body_max_scroll > 0:
-		var track_x := sheet_r.end.x - rpad + 2.0
-		var track_y := body_top_y
-		var track_h := maxf(20.0, footer_top - track_y - 6.0)
-		draw_rect(Rect2(track_x, track_y, 3.0, track_h), Color("#E3D9C3"), true)
-		var frac_vis := clampf(float(vis_lines) / float(maxi(1, wrapped.size())), 0.22, 1.0)
-		var thumb_h := maxf(14.0, roundf(track_h * frac_vis))
-		var scroll_u := float(_body_scroll_line) / float(_body_max_scroll)
-		var thumb_y := roundf(track_y + (track_h - thumb_h) * scroll_u)
-		draw_rect(Rect2(track_x, thumb_y, 3.0, thumb_h), M.COL_HOT, true)
+		_body_scrollbar.draw(self, Color("#E3D9C3"), M.COL_HOT, Color("#D96C42"), M.COL_HOT_SIDE)
 
 	# On-Demand Footer (Attachment Claim and/or Batch "一键全收")
 	if show_footer:
@@ -837,20 +958,22 @@ func _weather_meta(w_info: Dictionary, season_id: String = "") -> Dictionary:
 
 
 func _editorial_line(w_info: Dictionary, season_id: String) -> String:
-	## Weather- & season-aware editorial filler (never claims calm weather while it snows/rains).
+	## Concise, factual weather- & season-aware status line when no festival is active.
 	var precip := String(w_info.get("precipitation", ""))
 	var sky := String(w_info.get("sky", "clear"))
 	if precip == "snow" or sky == "snow":
-		return "冬雪纷飞，适合围炉叙旧"
+		return "今日飘雪，暂无特殊节庆"
 	if precip == "rain" or sky == "rain":
-		return "细雨润园，出门记得带伞"
+		return "今日有雨，花草作物自动浇水"
 	if season_id == "winter":
-		return "瑞雪轻落，适合围炉叙旧"
+		return "冬日微雪，暂无特殊节庆"
+	if sky == "cloudy":
+		return "今日多云，暂无特殊节庆"
 	if season_id == "autumn":
-		return "秋风送爽，适合打理家园"
+		return "秋日晴朗，暂无特殊节庆"
 	if season_id == "summer":
-		return "夏日晴好，适合海边漫步"
-	return "春风和煦，适合打理家园"
+		return "夏日晴朗，暂无特殊节庆"
+	return "春日晴朗，暂无特殊节庆"
 
 
 func _draw_almanac_tab(f: Font, area_r: Rect2, uncl_n: int, unrd_n: int) -> void:

@@ -389,21 +389,40 @@ func _run() -> void:
 	await process_frame
 	_assert(not k.is_desktop_pet_active(), "4.8 Second Escape returns cleanly to Island")
 
-	# 6. Low-intrusion proactive moment (dedup, cooldown, sleep suppression, zero fake user msg)
+	# 6. Offline silence + connected low-intrusion proactive moment (dedup, cooldown, zero fake user msg)
 	comp.proactive_cooldown_sec = 60.0
 	comp.proactive_after_chat_quiet_sec = 0.0
 	comp._last_proactive_sec = -999.0
 	comp._last_chat_activity_sec = -999.0
+	comp.client.state = ClientScript.ConnState.DISCONNECTED
+	k.player_actor.clear_pixel_bubble()
+	var msg_count_offline: int = comp.get_messages().size()
+	var unread_offline: int = comp.unread_count
+	k.villagers.life.record(k, "fish", "离线时在海边钓到了一条鲈鱼", {}, ["clover"])
+	comp._poll_real_island_moments()
+	_assert(not comp.has_live_agent_connection(), "5.0a Disconnected companion reports has_live_agent_connection() == false")
+	_assert(comp.get_messages().size() == msg_count_offline and comp.unread_count == unread_offline, "5.0b Offline life event emits 0 moment messages and 0 unread bumps")
+	_assert(k.player_actor.active_bubble_info.is_empty(), "5.0c Offline life event emits 0 unprompted dialogue text bubbles")
+	_assert(comp._last_seen_life_serial == int(k.villagers.life.serial), "5.0d Offline poll silently advances _last_seen_life_serial so past events never replay")
+
+	# Connected mode restores low-intrusion proactive moments
+	var saved_cli_p: Variant = comp.client
+	var ready_cli_p := FakeReadyClient.new()
+	ready_cli_p.state = ClientScript.ConnState.READY
+	ready_cli_p.connection_id = "proactive-test-conn"
+	comp.client = ready_cli_p
 	var msg_count_before: int = comp.get_messages().size()
 	k.villagers.life.record(k, "fish", "在海滩钓到一条红鲷鱼", {}, ["clover"])
 	comp._poll_real_island_moments()
-	_assert(comp.get_messages().size() == msg_count_before + 1, "5.1 Real island life event emits low-intrusion proactive moment")
+	_assert(comp.has_live_agent_connection(), "5.0e Connected companion reports has_live_agent_connection() == true")
+	_assert(comp.get_messages().size() == msg_count_before + 1, "5.1 Real island life event emits low-intrusion proactive moment when connected")
 	var last_m: Dictionary = comp.get_messages()[comp.get_messages().size() - 1]
 	_assert(String(last_m.get("who", "")) == "moment", "5.2 Proactive moment is typed 'moment' (never faked as user 'me' message)")
 	# Cooldown suppresses immediate second moment
 	k.villagers.life.record(k, "harvest", "在果园摘了几个红苹果", {}, ["clover"])
 	comp._poll_real_island_moments()
 	_assert(comp.get_messages().size() == msg_count_before + 1, "5.3 Proactive cooldown suppresses rapid back-to-back moments")
+	comp.client = saved_cli_p
 
 	# 7. Desktop perception consent, platform honesty & instant revocation (synthetic providers ONLY!)
 	comp.platform_caps_override = {
@@ -609,7 +628,7 @@ func _run() -> void:
 	comp.revoke_all_desktop_permissions()
 	_assert(not comp.is_screen_read_authorized_for_active_target() and not comp.is_app_read_authorized_for_active_target(), "6.5 Instant revocation clears all desktop permissions")
 
-	_assert(IsleNookPhoneScript.APPS.size() == 15 and String(IsleNookPhoneScript.APPS[14].get("id", "")) == "desktop_pet", "7.4 NookPhone preserves 15 apps with desktop_pet at page 2 last slot")
+	_assert(IsleNookPhoneScript.APPS.size() == 16 and String(IsleNookPhoneScript.APPS[15].get("id", "")) == "desktop_pet", "7.4 NookPhone preserves 16 apps with desktop_pet at page 2 last slot")
 	_assert(k.ui_root.hud.get("_desktop_pet_rect") == null and k.ui_root.hud.get("_companion_chat_rect") == null, "7.5 Resting HUD adds zero companion/desktop-pet buttons")
 
 	# 9. Cross-slot isolation check (slot_2 must NOT see slot_1 messages or bot)

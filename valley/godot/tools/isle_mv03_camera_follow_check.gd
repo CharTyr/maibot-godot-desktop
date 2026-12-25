@@ -95,9 +95,10 @@ func _run_all() -> void:
 		and hud._recenter_btn.tone == "mint"
 		and hud._recenter_btn.show_led
 		and hud._recenter_btn.led_active
-		and hud._recenter_btn.tooltip_text == "跟随主角中",
+		and hud._recenter_btn.hover_label == "跟随主角中"
+		and hud._recenter_btn.tooltip_text.is_empty(),
 		"recenter_btn_active_follow_style",
-		"vis=%s tone=%s led=%s tip=%s" % [str(hud._recenter_btn.visible), hud._recenter_btn.tone, str(hud._recenter_btn.led_active), hud._recenter_btn.tooltip_text]
+		"vis=%s tone=%s led=%s tip=%s" % [str(hud._recenter_btn.visible), hud._recenter_btn.tone, str(hud._recenter_btn.led_active), hud._recenter_btn.hover_label]
 	)
 
 	# Toggle OFF via button click unlocks free camera in place without jumping
@@ -109,9 +110,10 @@ func _run_all() -> void:
 		and cam_rig.locked_target_pos.distance_to(cam_before_unlock) < 0.02
 		and hud._recenter_btn.tone == "normal"
 		and not hud._recenter_btn.led_active
-		and hud._recenter_btn.tooltip_text == "定位并跟随",
+		and hud._recenter_btn.hover_label == "定位并跟随"
+		and hud._recenter_btn.tooltip_text.is_empty(),
 		"recenter_btn_toggle_off_unlocks_in_place",
-		"follow=%s tone=%s led=%s tip=%s" % [str(cam_rig.follow_actor), hud._recenter_btn.tone, str(hud._recenter_btn.led_active), hud._recenter_btn.tooltip_text]
+		"follow=%s tone=%s led=%s tip=%s" % [str(cam_rig.follow_actor), hud._recenter_btn.tone, str(hud._recenter_btn.led_active), hud._recenter_btn.hover_label]
 	)
 
 	# Pan far away, then click button -> flies smoothly back & enables follow
@@ -125,7 +127,8 @@ func _run_all() -> void:
 		cam_rig.follow_actor
 		and hud._recenter_btn.tone == "mint"
 		and hud._recenter_btn.led_active
-		and hud._recenter_btn.tooltip_text == "跟随主角中",
+		and hud._recenter_btn.hover_label == "跟随主角中"
+		and hud._recenter_btn.tooltip_text.is_empty(),
 		"recenter_btn_toggle_on_enables_follow_and_lights_led"
 	)
 	_step_camera_sim(cam_rig, 0.7)

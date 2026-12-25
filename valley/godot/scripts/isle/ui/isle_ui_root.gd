@@ -180,6 +180,8 @@ signal outdoor_stow_requested(pid: String)
 signal decor_session_closed()
 signal room_ceiling_light_toggle_requested()
 signal settings_quality_changed(mode_id: String)
+signal free_wardrobe_toggled(enabled: bool)
+signal quick_wardrobe_requested()
 signal gateway_token_issued(resident_id: String)
 signal gateway_token_revoked(resident_id: String)
 signal companion_chat_requested()
@@ -516,6 +518,19 @@ func set_almanac_context(almanac_d: Dictionary) -> void:
 	var mb = _peek_modal("mailbox_modal")
 	if mb != null and mb.has_method("set_almanac_context"):
 		mb.call("set_almanac_context", almanac_d)
+
+
+func set_free_wardrobe_enabled(enabled: bool) -> void:
+	_ctx["dev_free_wardrobe"] = enabled
+	var sm = _peek_modal("settings_modal")
+	if sm != null and sm.has_method("sync_free_wardrobe_state"):
+		sm.call("sync_free_wardrobe_state", enabled)
+	var tm = _peek_modal("tailor_modal")
+	if tm != null and tm.has_method("set_free_wardrobe_mode"):
+		tm.call("set_free_wardrobe_mode", enabled)
+	var ob = _peek_modal("onboarding_ui")
+	if ob != null and ob.has_method("set_free_wardrobe_enabled"):
+		ob.call("set_free_wardrobe_enabled", enabled)
 
 
 func set_maibot_companion(p_companion: Variant) -> void:
@@ -1059,6 +1074,8 @@ func _wire_modal_signals(key: String, m: Variant) -> void:
 			m.mode_closed.connect(_sync_hud_modal_flags)
 		"settings_modal":
 			m.quality_mode_changed.connect(func(mid: String) -> void: settings_quality_changed.emit(mid))
+			m.free_wardrobe_toggled.connect(func(en: bool) -> void: free_wardrobe_toggled.emit(en))
+			m.quick_wardrobe_requested.connect(func() -> void: quick_wardrobe_requested.emit())
 			m.gateway_token_issued.connect(func(rid: String) -> void: gateway_token_issued.emit(rid))
 			m.gateway_token_revoked.connect(func(rid: String) -> void: gateway_token_revoked.emit(rid))
 			m.companion_chat_requested.connect(func() -> void: companion_chat_requested.emit())
@@ -1218,6 +1235,7 @@ func _wire_modal_signals(key: String, m: Variant) -> void:
 			m.open_studio_requested.connect(func() -> void: studio_open_requested.emit("onboarding"))
 			m.open_partner_studio_requested.connect(func() -> void: studio_open_requested.emit("onboarding_partner"))
 			m.return_to_saves_requested.connect(func() -> void: onboarding_return_to_saves_requested.emit())
+			m.free_wardrobe_toggled.connect(func(en: bool) -> void: free_wardrobe_toggled.emit(en))
 
 
 func _apply_modal_setup(key: String, m: Variant) -> void:
@@ -1276,6 +1294,8 @@ func _apply_modal_setup(key: String, m: Variant) -> void:
 		"onboarding_ui":
 			if _ctx.has("db"):
 				m.setup(_ctx.get("db"), int(_ctx.get("world_seed", 20260501)))
+			if _ctx.has("dev_free_wardrobe") and m.has_method("set_free_wardrobe_enabled"):
+				m.call("set_free_wardrobe_enabled", bool(_ctx["dev_free_wardrobe"]))
 		"tool_ring_ui":
 			if _ctx.has("tool_ring"):
 				m.setup(_ctx.get("db"), _ctx.get("pockets"), _ctx.get("tool_ring"), _ctx.get("thumb_baker"))
@@ -1331,6 +1351,8 @@ func _apply_modal_setup(key: String, m: Variant) -> void:
 				m.setup(_ctx.get("gateway"), _ctx.get("villagers"), _ctx.get("db"), hud.onboarding if hud != null else _ctx.get("onboarding"), _ctx.get("maibot_companion"))
 			elif _ctx.has("maibot_companion") and m.has_method("set_maibot_companion"):
 				m.call("set_maibot_companion", _ctx.get("maibot_companion"))
+			if _ctx.has("dev_free_wardrobe") and m.has_method("sync_free_wardrobe_state"):
+				m.call("sync_free_wardrobe_state", bool(_ctx["dev_free_wardrobe"]))
 		"companion_chat_modal":
 			if _ctx.has("maibot_companion"):
 				m.setup(_ctx.get("maibot_companion"))
@@ -1339,6 +1361,8 @@ func _apply_modal_setup(key: String, m: Variant) -> void:
 				m.setup(_ctx.get("db"), _ctx.get("closet"), _ctx.get("tailor"), _ctx.get("wallet"), _ctx.get("town_hall"), _ctx.get("designs"))
 			if _ctx.has("player_base_recipe") and m.has_method("set_player_base_recipe"):
 				m.call("set_player_base_recipe", _ctx.get("player_base_recipe"))
+			if _ctx.has("dev_free_wardrobe") and m.has_method("set_free_wardrobe_mode"):
+				m.call("set_free_wardrobe_mode", bool(_ctx["dev_free_wardrobe"]))
 		"design_modal":
 			if _ctx.has("designs"):
 				m.setup(_ctx.get("designs"), _ctx.get("closet"))
@@ -1769,14 +1793,14 @@ func open_outdoor_decor_edit(pid: String) -> void:
 	_sync_hud_modal_flags()
 
 
-func open_character_studio(maker: Variant, initial_recipe: Dictionary, display_name: String, keep_onboarding_open: bool = false, wardrobe_access: Variant = null, source_tag: String = "") -> void:
+func open_character_studio(maker: Variant, initial_recipe: Dictionary, display_name: String, keep_onboarding_open: bool = false, wardrobe_access: Variant = null, source_tag: String = "", allow_full_wardrobe: bool = false) -> void:
 	if not keep_onboarding_open:
 		close_all_modals(true)
 	if character_studio != null and character_studio.has_method("begin_isle_player"):
 		var vs := ui_viewport_size if (ui_viewport_size.x >= 10.0 and ui_viewport_size.y >= 10.0) else (get_ui_viewport().get_visible_rect().size if get_ui_viewport() != null else Vector2(660.0, 414.0))
 		if vs.x >= 10.0 and vs.y >= 10.0 and character_studio.has_method("adapt_to_viewport"):
 			character_studio.call("adapt_to_viewport", vs)
-		character_studio.call("begin_isle_player", maker, initial_recipe, display_name, wardrobe_access != null, wardrobe_access if wardrobe_access != null else {}, source_tag)
+		character_studio.call("begin_isle_player", maker, initial_recipe, display_name, wardrobe_access != null, wardrobe_access if wardrobe_access != null else {}, source_tag, allow_full_wardrobe)
 	_sync_hud_modal_flags()
 
 

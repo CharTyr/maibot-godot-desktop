@@ -28,6 +28,7 @@ signal naming_opened()
 signal hemisphere_preview_changed(hemisphere: String)
 signal region_preview_changed(is_lake: bool, layout_idx: int)
 signal return_to_saves_requested()
+signal free_wardrobe_toggled(enabled: bool)
 
 const CHECKIN_STEP_COUNT: int = 5
 const LAST_CHECKIN_STEP: int = 4
@@ -63,6 +64,7 @@ var custom_partner_preview_tex: Texture2D = null
 var custom_partner_recipe: Dictionary = {}
 var use_live_3d_backdrop: bool = false
 var can_return_to_saves: bool = false
+var dev_free_wardrobe: bool = false
 
 var _candidate_texs: Array[ImageTexture] = []
 var _minimap_cache_key: String = ""
@@ -82,6 +84,7 @@ var _step0_port_rect: Rect2 = Rect2()
 var _partner_port_rect: Rect2 = Rect2()
 var _partner_studio_rect: Rect2 = Rect2()
 var _reset_partner_rect: Rect2 = Rect2()
+var _dev_wardrobe_rect: Rect2 = Rect2()
 var _ui_tier: int = M.TIER_DESKTOP
 var _is_compact: bool = false
 var _anim_t: float = 0.0
@@ -200,6 +203,14 @@ func _sync_region_button_label() -> void:
 	_region_btn.display_label = "切至海岛" if chosen_lake else "切至湖区"
 	_region_btn.icon_name = "sun" if chosen_lake else "water"
 	_region_btn.queue_redraw()
+
+
+func set_free_wardrobe_enabled(enabled: bool) -> void:
+	if dev_free_wardrobe == enabled:
+		return
+	dev_free_wardrobe = enabled
+	if visible:
+		queue_redraw()
 
 
 func setup(p_db: IsleContentDBScript, p_seed: int) -> void:
@@ -533,6 +544,9 @@ func get_layout_audit() -> Dictionary:
 	if _reset_partner_rect.size.x > 0.0:
 		rects.append(_reset_partner_rect)
 		interactive.append(_reset_partner_rect)
+	if _dev_wardrobe_rect.size.x > 0.0:
+		rects.append(_dev_wardrobe_rect)
+		interactive.append(_dev_wardrobe_rect)
 	for bk in _bday_rects.keys():
 		var bkr := _bday_rects[bk] as Rect2
 		rects.append(bkr)
@@ -595,6 +609,7 @@ func _sync_controls() -> void:
 	_partner_port_rect = Rect2()
 	_partner_studio_rect = Rect2()
 	_reset_partner_rect = Rect2()
+	_dev_wardrobe_rect = Rect2()
 	_item_rects.clear()
 
 	var hdr_h := 46.0 if is_wide_raw else (42.0 if is_desk else 38.0)
@@ -739,7 +754,23 @@ func _sync_controls() -> void:
 	_region_btn.visible = mode == "checkin" and step == 3
 	_sync_region_button_label()
 	_region_btn.set_key_size(Vector2(reg_w, btn_h))
-	_region_btn.position = Vector2(roundf(cx + (cw - reg_w) * 0.5), btn_y)
+	if mode == "checkin":
+		var dev_w := 142.0 if is_desk else 130.0
+		if step == 3:
+			var mid_left := cx + pad + back_w + 8.0
+			var mid_right := cx + cw - pad - next_w - 8.0
+			var mid_span := maxf(reg_w + 8.0 + 96.0, mid_right - mid_left)
+			dev_w = minf(dev_w, maxf(96.0, floorf(mid_span - reg_w - 8.0)))
+			var pair_w := reg_w + 8.0 + dev_w
+			var pair_x := roundf(mid_left + maxf(0.0, (mid_right - mid_left - pair_w) * 0.5))
+			_region_btn.position = Vector2(pair_x, btn_y)
+			_dev_wardrobe_rect = Rect2(roundf(pair_x + reg_w + 8.0), btn_y, dev_w, btn_h)
+		else:
+			_region_btn.position = Vector2(roundf(cx + (cw - reg_w) * 0.5), btn_y)
+			_dev_wardrobe_rect = Rect2(roundf(cx + (cw - dev_w) * 0.5), btn_y, dev_w, btn_h)
+	else:
+		_region_btn.position = Vector2(roundf(cx + (cw - reg_w) * 0.5), btn_y)
+		_dev_wardrobe_rect = Rect2()
 	_back_btn.visible = (mode == "checkin" and (step > 0 or can_return_to_saves))
 	_back_btn.display_label = "选档页" if (mode == "checkin" and step == 0 and can_return_to_saves) else "上一步"
 	_back_btn.set_key_size(Vector2(back_w, btn_h))
@@ -773,6 +804,8 @@ func _collect_hit_rects() -> Dictionary:
 		hits["partner_studio"] = _partner_studio_rect
 	if _reset_partner_rect.size.x > 0.0:
 		hits["reset_partner"] = _reset_partner_rect
+	if _dev_wardrobe_rect.size.x > 0.0:
+		hits["dev_wardrobe"] = _dev_wardrobe_rect
 	for bk in _bday_rects.keys():
 		hits["bday_" + String(bk)] = _bday_rects[bk]
 	for i in range(_item_rects.size()):
@@ -812,6 +845,13 @@ func _gui_input(event: InputEvent) -> void:
 			if _reset_partner_rect.size.x > 0.0 and _reset_partner_rect.has_point(pos):
 				ValleyPocketUiTheme.play_sfx("tab", self)
 				select_partner_preset(chosen_partner_preset)
+				accept_event()
+				return
+			if _dev_wardrobe_rect.size.x > 0.0 and _dev_wardrobe_rect.has_point(pos):
+				dev_free_wardrobe = not dev_free_wardrobe
+				ValleyPocketUiTheme.play_sfx("tab", self)
+				free_wardrobe_toggled.emit(dev_free_wardrobe)
+				queue_redraw()
 				accept_event()
 				return
 			for bk in _bday_rects.keys():
@@ -953,6 +993,18 @@ func _draw() -> void:
 
 	# Perforated Dashed Stub Rule
 	_draw_dashed_stub_rule(cx + 12.0, stub_y, cw - 24.0)
+
+	if mode == "checkin" and _dev_wardrobe_rect.has_area():
+		var dw_lbl := ("开发：全服饰 开启" if dev_free_wardrobe else "开发：全服饰 关闭") if _dev_wardrobe_rect.size.x >= 126.0 else ("全服饰 开启" if dev_free_wardrobe else "全服饰 关闭")
+		M.draw_icon_keycap(
+			self,
+			_dev_wardrobe_rect,
+			"shirt",
+			dw_lbl,
+			"mint" if dev_free_wardrobe else "normal",
+			_kstate.is_pressed("dev_wardrobe"),
+			_kstate.is_hovered("dev_wardrobe")
+		)
 
 	if mode == "naming":
 		M.draw_text(self, f, Vector2(roundf(cx + pad), roundf(_name_edit.position.y - 8.0)), "为你的新家园取一个喜欢的名字", HORIZONTAL_ALIGNMENT_LEFT, cw - pad * 2.0, 12, M.COL_SCREEN_DIM)

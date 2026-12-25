@@ -87,6 +87,7 @@ var undo: MBtn = null
 var redo: MBtn = null
 
 var _starter_only: bool = false
+var _allow_full_wardrobe: bool = false
 var _source_tag: String = ""
 var _unlocked_ids: Dictionary = {}
 var _choices: Dictionary = {}
@@ -582,6 +583,21 @@ class _StudioStyleCanvas extends Control:
 
 	func _layout_wardrobe_tab(ix: float, iy: float, iw: float, ih: float) -> void:
 		var compact_h := ih < 252.0
+		var cur_slot := String(owner_studio.get("_wardrobe_slot"))
+		var dye_info: Dictionary = owner_studio.call("_wardrobe_dye_options_for_current") as Dictionary
+		var allowed_dyes: Array = dye_info.get("allowed", []) as Array
+		var show_dye_row := bool(dye_info.get("supported", false)) and allowed_dyes.size() > 1
+		var top_y := iy
+		if show_dye_row:
+			var dye_h := 22.0 if compact_h else 24.0
+			var lbl_w := 34.0
+			var d_n := Maker.DYES.size()
+			var d_gap := 2.0 if iw < 360.0 else 3.0
+			var d_w := minf(30.0, floorf((iw - lbl_w - d_gap * float(d_n - 1)) / float(d_n)))
+			for di in range(d_n):
+				_add_item("ward_dye_%d" % di, Rect2(ix + lbl_w + float(di) * (d_w + d_gap), top_y, d_w, dye_h), "ward_dye", di, {"allowed": (di in allowed_dyes), "current": int(dye_info.get("current", 0))})
+			top_y += dye_h + (5.0 if compact_h else 6.0)
+
 		# Sub-tab Row: 6 Wardrobe Slots
 		var sub_h := 22.0 if compact_h else 24.0
 		var s_gap := 3.0 if iw < 360.0 else 4.0
@@ -590,14 +606,26 @@ class _StudioStyleCanvas extends Control:
 		for si in range(n_sub):
 			var st := WARDROBE_SUBTABS[si]
 			var sl := String(st["slot"])
-			_add_item("wsub_%s" % sl, Rect2(ix + float(si) * (s_w + s_gap), iy, s_w, sub_h), "ward_sub", sl, {"label": String(st["label"]), "icon": String(st["icon"])})
+			_add_item("wsub_%s" % sl, Rect2(ix + float(si) * (s_w + s_gap), top_y, s_w, sub_h), "ward_sub", sl, {"label": String(st["label"]), "icon": String(st["icon"])})
 
 		# 4x2 Visual Garment Thumbnail Grid + Pagination Bar
-		var cur_slot := String(owner_studio.get("_wardrobe_slot"))
-		var grid_y := iy + sub_h + (6.0 if compact_h else 8.0)
+		var grid_y := top_y + sub_h + (5.0 if compact_h else 7.0)
 		var pag_h := 22.0
 		var grid_h := (iy + ih) - grid_y - pag_h - 4.0
 		_layout_card_grid(cur_slot, ix, grid_y, iw, grid_h, pag_h, int(owner_studio.get("_wardrobe_page")), false)
+		if cur_slot == "pin":
+			var gl_list: Array = owner_studio.call("_available_pin_glasses_ids") as Array
+			if gl_list.size() > 1:
+				var cols_g := 4
+				var gap_xg := 5.0 if iw >= 350.0 else 4.0
+				var gap_yg := 5.0 if grid_h >= 150.0 else 4.0
+				var cw_g := floorf((iw - gap_xg * float(cols_g - 1)) / float(cols_g))
+				var ch_g := floorf((grid_h - gap_yg) * 0.5)
+				var row1_y := grid_y + ch_g + gap_yg
+				for gi in range(mini(cols_g, gl_list.size())):
+					var gid_g := String(gl_list[gi])
+					var gr := Rect2(ix + float(gi) * (cw_g + gap_xg), row1_y, cw_g, ch_g)
+					_add_item("pin_gl_%s" % gid_g, gr, "pin_glasses", gid_g)
 
 	func _layout_card_grid(slot: String, gx: float, gy: float, gw: float, gh: float, pag_h: float, cur_page: int, is_hair: bool) -> void:
 		var avail_indices: Array[int] = owner_studio.call("_available_indices_for_slot", slot)
@@ -815,6 +843,41 @@ class _StudioStyleCanvas extends Control:
 				"hair_sub":
 					var sl := String(it["payload"])
 					M.draw_icon_keycap(self, r, "", String(it["label"]), "mint" if sl == active_slot else "normal", prs, hov)
+				"ward_dye":
+					var wdi := int(it["payload"])
+					if wdi == 0:
+						M.draw_text(self, f, Vector2(ix, M.text_baseline_y(r.position.y, r.size.y, 12)), "配色", HORIZONTAL_ALIGNMENT_LEFT, 34.0, 12, M.COL_INK)
+					var sw_c := Color("#D8CEBE")
+					if wdi > 0 and wdi < Maker.RAMPS.size() and not (Maker.RAMPS[wdi] as Array).is_empty():
+						var hx_i := int((Maker.RAMPS[wdi] as Array)[2])
+						sw_c = Color.hex((hx_i << 8) | 255)
+					var w_allow := bool(it.get("allowed", true))
+					if not w_allow:
+						sw_c = sw_c.lerp(Color("#D4CEC0"), 0.68)
+					_draw_swatch_tile(r, sw_c, int(it.get("current", 0)) == wdi, w_allow and hov, false)
+				"pin_glasses":
+					r.position.y += dy_anim
+					var gl_gid := String(it["payload"])
+					var is_gl_sel := (int(bk.settings.get("pin", 0)) >= 2 and bk.glasses_id == gl_gid)
+					var face_g := M.draw_keycap(self, r, "mint" if is_gl_sel else "normal", prs, hov)
+					var gname_y := face_g.end.y - 4.0
+					var gthumb_h := maxf(16.0, (gname_y - 11.0) - (face_g.position.y + 1.0))
+					var gthumb_r := Rect2(face_g.position.x + 2.0, face_g.position.y + 1.0, face_g.size.x - 4.0, gthumb_h)
+					var gtex := Thumbs.get_wardrobe_thumb("pin", 2, "", bk.clip_id, bk.clip_dye, gl_gid)
+					if gtex != null:
+						var gtsz := minf(gthumb_r.size.x, gthumb_r.size.y)
+						draw_texture_rect(gtex, Rect2(roundf(gthumb_r.position.x + (gthumb_r.size.x - gtsz) * 0.5), roundf(gthumb_r.position.y + (gthumb_r.size.y - gtsz) * 0.5), gtsz, gtsz), false)
+					if is_gl_sel:
+						M.draw_led(self, Vector2(face_g.end.x - 8.0, face_g.position.y + 2.0), true)
+						M.draw_focus_brackets(self, r, phase_s, M.COL_HOT)
+					var gl_lbl_map := {
+						"glasses_round": "圆框镜",
+						"glasses_sunglasses": "墨镜",
+						"glasses_half_rim": "半框镜",
+						"glasses_monocle": "单片镜",
+					}
+					var gl_lbl := String(gl_lbl_map.get(gl_gid, "眼镜"))
+					M.draw_text(self, f, Vector2(face_g.position.x + 2.0, gname_y), M.fit_text_px(gl_lbl, face_g.size.x - 4.0, 12), HORIZONTAL_ALIGNMENT_CENTER, face_g.size.x - 4.0, 12, M.COL_ON_INK if is_gl_sel else M.COL_INK_DEEP)
 				"ward_sub":
 					var sl := String(it["payload"])
 					var show_ic := r.size.x >= 56.0
@@ -860,7 +923,8 @@ class _StudioStyleCanvas extends Control:
 						if tab_i == 2 and bool(owner_studio.get("_starter_only")):
 							var hint_w := (pr.size.x - 116.0) * 0.5 if tot_i > 1 else pr.size.x
 							if hint_w >= 96.0:
-								M.draw_text(self, f, Vector2(pr.position.x, M.text_baseline_y(pr.position.y, pr.size.y, 12)), M.fit_text_px("仅显示已拥有款式", hint_w, 12), HORIZONTAL_ALIGNMENT_LEFT, hint_w, 12, M.COL_SCREEN_DIM)
+								var w_hint := "全服饰选搭 · 全部款式可用" if bool(owner_studio.get("_allow_full_wardrobe")) else "仅显示已拥有款式"
+								M.draw_text(self, f, Vector2(pr.position.x, M.text_baseline_y(pr.position.y, pr.size.y, 12)), M.fit_text_px(w_hint, hint_w, 12), HORIZONTAL_ALIGNMENT_LEFT, hint_w, 12, M.COL_ACCENT_TEXT if bool(owner_studio.get("_allow_full_wardrobe")) else M.COL_SCREEN_DIM)
 
 	func _gui_input(ev: InputEvent) -> void:
 		if owner_studio == null:
@@ -925,6 +989,15 @@ class _StudioStyleCanvas extends Control:
 			"ward_sub":
 				ValleyPocketUiTheme.play_sfx("tab", self)
 				owner_studio.call("_select_wardrobe_subtab", String(it["payload"]))
+			"ward_dye":
+				if bool(it.get("allowed", false)):
+					ValleyPocketUiTheme.play_sfx("press", self)
+					owner_studio.call("select_wardrobe_dye", int(it["payload"]))
+				else:
+					ValleyPocketUiTheme.play_sfx("deny", self)
+			"pin_glasses":
+				ValleyPocketUiTheme.play_sfx("confirm", self)
+				owner_studio.call("select_wardrobe_garment", "glasses", String(it["payload"]), 0)
 			"style_card":
 				ValleyPocketUiTheme.play_sfx("confirm", self)
 				var pair: Array = it["payload"] as Array
@@ -1337,7 +1410,7 @@ func _on_visibility_changed() -> void:
 
 
 func _is_hero_grooming_only() -> bool:
-	return _source_tag in ["vanity", "hero"]
+	return _source_tag in ["vanity", "hero"] and not _allow_full_wardrobe
 
 
 func _context_title() -> String:
@@ -1345,15 +1418,16 @@ func _context_title() -> String:
 		"onboarding": return "角色自定义"
 		"vanity": return "梳妆台"
 		"tailor": return "造型工坊"
-		"hero": return "梳妆造型"
+		"hero": return "全服饰造型" if _allow_full_wardrobe else "梳妆造型"
 		"manager": return "搭档造型"
 		_: return "角色工坊"
 
 
 func _context_hint() -> String:
 	match _source_tag:
-		"onboarding": return "入住后可随时在梳妆台修改"
-		"vanity", "hero": return "调整头身比、五官与发型妆容"
+		"onboarding": return "开发全服饰 · 可选用全部款式与配色" if _allow_full_wardrobe else "入住后可随时在梳妆台修改"
+		"vanity": return "调整头身比、五官与发型妆容"
+		"hero": return "开发全服饰 · 可自由搭配全部外形与穿搭" if _allow_full_wardrobe else "调整头身比、五官与发型妆容"
 		"manager": return "可自由搭配全套造型"
 		_: return ""
 
@@ -1727,6 +1801,7 @@ func begin(reg: ValleyCharacterRegistry, cid: String, scene_path: String = "") -
 	_cp_start_snap = {}
 	_cp_dirty = false
 	_source_tag = ""
+	_allow_full_wardrobe = false
 	maker = reg.character_maker() if reg != null else Maker.new()
 	source_id = cid
 	source_scene = scene_path
@@ -1764,7 +1839,8 @@ func begin_isle_player(
 	p_display_name: String,
 	p_starter_only: bool = true,
 	p_unlocked_ids: Dictionary = {},
-	source_tag: String = ""
+	source_tag: String = "",
+	p_allow_full_wardrobe: bool = false
 ) -> void:
 	_end_input()
 	dismiss_picker()
@@ -1772,6 +1848,7 @@ func begin_isle_player(
 	_cp_start_snap = {}
 	_cp_dirty = false
 	_source_tag = source_tag
+	_allow_full_wardrobe = p_allow_full_wardrobe
 	maker = p_maker if p_maker != null else Maker.new()
 	source_id = "isle_player_live"
 	source_scene = ""
@@ -2224,6 +2301,135 @@ func _select_style(idx: int, key: String) -> void:
 		_focus_camera_zone("hat", 142.0 if idx in Thumbs.REAR_LOCKS_INDICES else 32.0, true)
 	else:
 		_update_camera()
+
+
+func _available_pin_glasses_ids() -> Array[String]:
+	var out: Array[String] = []
+	for gid_v in Closet.Wardrobe.SLOTS.get("glasses", []):
+		var gid := String(gid_v)
+		if gid.is_empty():
+			continue
+		if not _starter_only or not _unlocked_ids.get(gid, []).is_empty():
+			out.append(gid)
+	return out
+
+
+func _wardrobe_dye_options_for_current() -> Dictionary:
+	var sl := _wardrobe_slot
+	if sl == "back":
+		return {"supported": false, "slot": "back", "layer": "back", "gid": "", "allowed": [], "current": 0}
+	var closet_slot := "outfit" if sl == "top" else ("clip" if sl == "pin" else sl)
+	var gid := ""
+	var cur_hex := ""
+	if sl == "pin":
+		if (int(book.settings.get("pin", 0)) % 2) != 1:
+			return {"supported": false, "slot": "clip", "layer": "pin", "gid": "", "allowed": [], "current": 0}
+		gid = book.clip_id
+		cur_hex = book.clip_dye
+	else:
+		gid = Closet.garment_from_recipe(recipe, closet_slot)
+		if gid.is_empty():
+			return {"supported": false, "slot": closet_slot, "layer": sl, "gid": "", "allowed": [], "current": 0}
+		cur_hex = String(book.dyes.get(sl, ""))
+	var allowed: Array = Closet.all_dye_indices() if not _starter_only else (_unlocked_ids.get(gid, [0]) as Array).duplicate()
+	var cur_idx := Bridge.MAKER_DYE_HEX.find(cur_hex.strip_edges().trim_prefix("#").to_lower())
+	if cur_idx < 0:
+		cur_idx = 0
+	return {
+		"supported": true,
+		"slot": closet_slot,
+		"layer": sl,
+		"gid": gid,
+		"allowed": allowed,
+		"current": cur_idx,
+	}
+
+
+func select_wardrobe_dye(dye_idx: int) -> bool:
+	var info := _wardrobe_dye_options_for_current()
+	if not bool(info.get("supported", false)):
+		return false
+	var dv := clampi(dye_idx, 0, Maker.DYES.size() - 1)
+	var allowed: Array = info.get("allowed", []) as Array
+	if not (dv in allowed):
+		return false
+	_end_input()
+	var closet_slot := String(info["slot"])
+	var layer := String(info["layer"])
+	var gid := String(info["gid"])
+	var hex := String(Bridge.MAKER_DYE_HEX[dv])
+	book.begin()
+	if closet_slot == "clip":
+		book.clip_dye = hex
+	elif dv == 0:
+		book.dyes.erase(layer)
+	else:
+		book.dyes[layer] = hex
+	if dv == 0 and gid == Closet.garment_from_recipe(original, closet_slot):
+		var dk := Closet._primary_dye_key(closet_slot)
+		if not dk.is_empty():
+			original[dk] = 0
+	if closet_slot != "clip":
+		book.rebuild(layer)
+	book.edited = true
+	book.commit()
+	_sync_recipe_from_book()
+	actor.refresh(layer)
+	_sync_all_ui()
+	return true
+
+
+func select_wardrobe_garment(closet_slot: String, gid: String, dye_idx: int = -1) -> bool:
+	if not (closet_slot in Closet.VALID_SLOTS):
+		return false
+	if _starter_only and not gid.is_empty():
+		var allowed_g: Array = _unlocked_ids.get(gid, []) as Array
+		if allowed_g.is_empty():
+			return false
+		if dye_idx >= 0 and not (dye_idx in allowed_g):
+			return false
+	_end_input()
+	if closet_slot == "glasses":
+		book.begin()
+		if gid.is_empty():
+			book.settings["pin"] = int(book.settings.get("pin", 0)) & 1
+		else:
+			book.glasses_id = gid
+			book.settings["pin"] = int(book.settings.get("pin", 0)) | 2
+		book.edited = true
+		book.commit()
+		_sync_recipe_from_book()
+		actor.refresh("pin")
+		_sync_all_ui()
+		return true
+	if closet_slot == "clip":
+		book.begin()
+		if gid.is_empty():
+			book.settings["pin"] = int(book.settings.get("pin", 0)) & 2
+		else:
+			book.clip_id = gid
+			book.settings["pin"] = int(book.settings.get("pin", 0)) | 1
+			if dye_idx >= 0:
+				book.clip_dye = String(Bridge.MAKER_DYE_HEX[clampi(dye_idx, 0, Maker.DYES.size() - 1)])
+		book.edited = true
+		book.commit()
+		_sync_recipe_from_book()
+		actor.refresh("pin")
+		_sync_all_ui()
+		return true
+	var layer := "top" if closet_slot == "outfit" else closet_slot
+	var ids_map: Dictionary = Closet.STUDIO_LAYERS.get(layer, {}) as Dictionary
+	var mid := Closet.maker_id_for_garment(gid)
+	var target_idx := int(P.Wardrobe.EMPTY.get(layer, 0)) if gid.is_empty() else int(ids_map.get(mid, -1))
+	if target_idx < 0:
+		return false
+	if _choices.has(layer) and not gid.is_empty():
+		_choices[layer][target_idx] = gid
+	_wardrobe_slot = layer
+	_select_style(target_idx, layer)
+	if not gid.is_empty() and dye_idx >= 0 and not Closet._primary_dye_key(closet_slot).is_empty():
+		return select_wardrobe_dye(dye_idx)
+	return true
 
 
 func _pick_skin_tone(idx: int) -> void:

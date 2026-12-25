@@ -70,6 +70,7 @@ var base_recipe: Dictionary = {}
 
 var is_open: bool = false
 var mode: String = "wardrobe" # "wardrobe" | "boutique_fitting"
+var free_wardrobe_mode: bool = false
 var _tab_id: String = "outfit"
 var _focus_edit_slot: String = "outfit"
 var _page: int = 0
@@ -219,8 +220,28 @@ func clear_cart_after_checkout() -> void:
 	queue_redraw()
 
 
+func set_free_wardrobe_mode(enabled: bool) -> void:
+	if free_wardrobe_mode == enabled:
+		return
+	free_wardrobe_mode = enabled
+	_tab_items_dirty = true
+	_tab_stock_dirty = true
+	if is_open:
+		_page = 0
+		_compute_layout()
+		queue_redraw()
+
+
+func _is_free_wardrobe_active() -> bool:
+	return mode == "wardrobe" and free_wardrobe_mode
+
+
 func _build_active_tab_defs() -> Array[Dictionary]:
 	if mode != "boutique_fitting":
+		if free_wardrobe_mode:
+			var free_tabs: Array[Dictionary] = [{"id": "all", "label": "全部", "short": "全", "icon": "shirt"}]
+			free_tabs.append_array(WARDROBE_TABS.duplicate(true))
+			return free_tabs
 		return WARDROBE_TABS.duplicate(true)
 	var tabs: Array[Dictionary] = BOUTIQUE_TABS_BASE.duplicate(true)
 	for gid_k in _boutique_stock.keys():
@@ -337,7 +358,11 @@ func _garment_price(gid: String) -> int:
 
 func _valid_dyes_for_garment(gid: String) -> Array[int]:
 	var out: Array[int] = []
-	if gid.is_empty() or db == null:
+	if gid.is_empty():
+		return [0]
+	if _is_free_wardrobe_active():
+		return IsleClosetScript.all_dye_indices()
+	if db == null:
 		return [0]
 	var gdef := db.get_garment_def(gid)
 	var raw_arr: Variant = gdef.get("dyes", [0])
@@ -354,6 +379,8 @@ func _valid_dyes_for_garment(gid: String) -> Array[int]:
 func _can_use_dye_in_current_mode(gid: String, di: int) -> bool:
 	if gid.is_empty():
 		return di == 0
+	if _is_free_wardrobe_active():
+		return di >= 0 and di < Maker.DYES.size() and not IsleClosetScript.slot_for_garment(gid).is_empty()
 	if mode == "boutique_fitting" and _boutique_stock.has(gid):
 		return di in _valid_dyes_for_garment(gid)
 	return _owns_garment_dye(gid, di)
@@ -485,6 +512,8 @@ func _active_slot() -> String:
 
 
 func _owns_garment_any(gid: String) -> bool:
+	if _is_free_wardrobe_active():
+		return gid.is_empty() or not IsleClosetScript.slot_for_garment(gid).is_empty()
 	if closet == null:
 		return false
 	if closet.owns_any_variant(gid):
@@ -494,6 +523,10 @@ func _owns_garment_any(gid: String) -> bool:
 
 
 func _owns_garment_dye(gid: String, di: int) -> bool:
+	if _is_free_wardrobe_active():
+		if di < 0 or di >= Maker.DYES.size():
+			return false
+		return gid.is_empty() or not IsleClosetScript.slot_for_garment(gid).is_empty()
 	if closet == null or gid.is_empty():
 		return true
 	if di == 0 and (gid == "base_daily" or gid == "shoes_boots"):
@@ -533,7 +566,10 @@ func _real_garments_for_tab() -> Array[Dictionary]:
 		var slot := String(gd.get("slot", ""))
 		var is_ws := bool(gd.get("wetsuit", false))
 		if _tab_id == "all":
-			if mode != "boutique_fitting" or not _boutique_stock.has(gid):
+			if mode == "boutique_fitting":
+				if not _boutique_stock.has(gid):
+					continue
+			elif not _is_free_wardrobe_active():
 				continue
 			out.append(gd)
 			continue
@@ -636,7 +672,9 @@ func select_garment_in_draft(sl: String, gid: String, preferred_dye: int = -1) -
 		return
 	var use_dye := preferred_dye if preferred_dye >= 0 else _active_dye
 	var resolved_gid := gid
-	if mode == "boutique_fitting" and _boutique_stock.has(gid):
+	if _is_free_wardrobe_active():
+		use_dye = clampi(use_dye, 0, Maker.DYES.size() - 1)
+	elif mode == "boutique_fitting" and _boutique_stock.has(gid):
 		var v_dyes := _valid_dyes_for_garment(gid)
 		if not (use_dye in v_dyes):
 			use_dye = v_dyes[0]
@@ -1324,7 +1362,7 @@ func _draw() -> void:
 	var px := _panel_rect.position.x
 	var py := _panel_rect.position.y
 	M.draw_rainbow_emblem(self, Vector2(px + pad, roundf(py + pad + (hdr_h - 14.0) * 0.5)), 10.0)
-	var hdr_title := "试衣间 · 当日现货混搭" if mode == "boutique_fitting" else "我的衣柜"
+	var hdr_title := "试衣间 · 当日现货混搭" if mode == "boutique_fitting" else ("我的衣柜 · 全服饰选搭" if _is_free_wardrobe_active() else "我的衣柜")
 	M.draw_text(self, f, Vector2(px + pad + 30.0, M.text_baseline_y(py + pad, hdr_h, 12)), hdr_title, HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, M.COL_INK_DEEP, true)
 	if mode == "boutique_fitting":
 		var w_txt := "余 %s G" % IsleWalletScript.format_number(_wallet_available())

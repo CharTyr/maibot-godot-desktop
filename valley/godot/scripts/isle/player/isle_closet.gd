@@ -77,8 +77,25 @@ func reset_fresh(_seed: int = 0) -> void:
 	_import_errors.clear()
 
 
-func bootstrap_from_recipe(base_recipe: Dictionary) -> void:
-	# Starting clothes are an entitlement, never a grant inferred from a model.
+func grant_equipped_from_recipe(recipe: Dictionary) -> void:
+	if recipe.is_empty():
+		return
+	for slot in VALID_SLOTS:
+		var gid := garment_from_recipe(recipe, slot)
+		if gid.is_empty() or slot_for_garment(gid) != slot:
+			continue
+		var dk := _primary_dye_key(slot)
+		var dye := 0
+		if not dk.is_empty() and recipe.has(dk):
+			var dp := _parse_strict_int_val(recipe[dk])
+			if bool(dp["ok"]):
+				dye = clampi(int(dp["val"]), 0, Maker.DYES.size() - 1)
+		grant_garment(gid, dye)
+
+
+func bootstrap_from_recipe(base_recipe: Dictionary, grant_equipped: bool = false) -> void:
+	# Starting clothes are an entitlement, never a grant inferred from a model
+	# unless explicitly authorized by grant_equipped (developer free wardrobe check-in).
 	if bootstrapped:
 		return
 	for gid in STARTER_GARMENTS:
@@ -86,18 +103,102 @@ func bootstrap_from_recipe(base_recipe: Dictionary) -> void:
 	for cgid in CANVAS_GARMENTS:
 		grant_garment(cgid, 0)
 	if not base_recipe.is_empty():
+		if grant_equipped:
+			grant_equipped_from_recipe(base_recipe)
 		for slot in VALID_SLOTS:
 			var gid := garment_from_recipe(base_recipe, slot)
-			if owns(gid):
+			var dk := _primary_dye_key(slot)
+			var dye := 0
+			if not dk.is_empty() and base_recipe.has(dk):
+				var dp := _parse_strict_int_val(base_recipe[dk])
+				if bool(dp["ok"]):
+					dye = clampi(int(dp["val"]), 0, Maker.DYES.size() - 1)
+			if gid.is_empty():
+				if slot == "outfit":
+					equipped[slot] = "base_daily"
+					equipped_variant[slot] = 0
+				elif slot == "shoes":
+					equipped[slot] = "shoes_boots"
+					equipped_variant[slot] = 0
+				else:
+					equipped[slot] = ""
+					equipped_variant[slot] = 0
+			elif owns(gid, dye):
+				equipped[slot] = gid
+				equipped_variant[slot] = dye
+			elif owns(gid, 0):
 				equipped[slot] = gid
 				equipped_variant[slot] = 0
+		if is_full_dress(String(equipped.get("outfit", ""))):
+			equipped["bottom"] = ""
+			equipped_variant["bottom"] = 0
+			worn_design.erase("bottom")
 	bootstrapped = true
+
+
+static func all_dye_indices() -> Array[int]:
+	var dyes: Array[int] = []
+	for di in range(Maker.DYES.size()):
+		dyes.append(di)
+	return dyes
 
 
 static func starter_access() -> Dictionary:
 	var access := {}
 	for gid in STARTER_GARMENTS:
 		access[gid] = [0]
+	return access
+
+
+static func _add_catalog_access_id(access: Dictionary, raw_gid: String, dyes: Array[int]) -> void:
+	var gid := raw_gid.strip_edges()
+	if gid.is_empty():
+		return
+	var alias: Variant = GARMENT_TO_MAKER_ID.find_key(gid)
+	if alias != null:
+		gid = String(alias)
+	if slot_for_garment(gid).is_empty():
+		return
+	if not access.has(gid):
+		access[gid] = dyes.duplicate()
+
+
+static func full_catalog_access(db: Variant = null) -> Dictionary:
+	var dyes := all_dye_indices()
+	var access: Dictionary = {}
+	for gid in STARTER_GARMENTS:
+		_add_catalog_access_id(access, gid, dyes)
+	for gid in CANVAS_GARMENTS:
+		_add_catalog_access_id(access, gid, dyes)
+	for gid in WETSUIT_IDS:
+		_add_catalog_access_id(access, gid, dyes)
+	for gid_k in GARMENT_TO_MAKER_ID.keys():
+		_add_catalog_access_id(access, String(gid_k), dyes)
+	for slot in VALID_SLOTS:
+		var arr: Array = Wardrobe.SLOTS.get(slot, []) as Array
+		for raw_v in arr:
+			var raw_s := String(raw_v)
+			if raw_s.is_empty():
+				if slot == "outfit":
+					_add_catalog_access_id(access, "base_daily", dyes)
+				elif slot == "shoes":
+					_add_catalog_access_id(access, "shoes_boots", dyes)
+			else:
+				_add_catalog_access_id(access, raw_s, dyes)
+	if db != null:
+		var by_id: Variant = db.get("garments_by_id")
+		if by_id is Dictionary:
+			for gid_k in (by_id as Dictionary).keys():
+				_add_catalog_access_id(access, String(gid_k), dyes)
+		var cm5: Variant = db.get("clothing_m5")
+		if cm5 is Dictionary and (cm5 as Dictionary).get("garments") is Array:
+			for gv in ((cm5 as Dictionary)["garments"] as Array):
+				if gv is Dictionary:
+					_add_catalog_access_id(access, String((gv as Dictionary).get("id", "")), dyes)
+		var items_v: Variant = db.get("items")
+		if items_v is Dictionary:
+			for item_k in (items_v as Dictionary).keys():
+				_add_catalog_access_id(access, String(item_k), dyes)
 	return access
 
 
@@ -170,9 +271,15 @@ static func sync_studio_outfit(recipe: Dictionary, book: Bridge.PaintBook, origi
 		recipe._voxel_sync[slot] = Wardrobe.item(recipe, slot)
 		var dye_key := _primary_dye_key(slot)
 		if not dye_key.is_empty():
-			var dye := int(original.get(dye_key, 0)) if gid == garment_from_recipe(original, slot) else 0
-			if not gid.is_empty() and not dye in access[gid]:
-				dye = int(access[gid][0])
+			var cur_hex := book.clip_dye if slot == "clip" else String(book.dyes.get(layer, ""))
+			var book_dye := Bridge.MAKER_DYE_HEX.find(cur_hex.strip_edges().trim_prefix("#").to_lower())
+			var dye := 0
+			if not gid.is_empty() and book_dye > 0 and (book_dye in access.get(gid, [])):
+				dye = book_dye
+			else:
+				dye = int(original.get(dye_key, 0)) if gid == garment_from_recipe(original, slot) else 0
+				if not gid.is_empty() and not dye in access[gid]:
+					dye = int(access[gid][0])
 			recipe[dye_key] = dye
 			recipe._voxel_sync[dye_key] = str(dye)
 			# Changing cuts clears the paint book's dye. Restore the owned

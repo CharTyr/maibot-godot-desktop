@@ -106,7 +106,6 @@ const GARMENT_LABEL_OVERRIDES: Dictionary = {
 	"back_cape": "轻盈短披风",
 	"back_backpack": "双肩小书包",
 	"back_satchel": "斜挎邮差包",
-	"back_butterfly_wings": "彩绘蝴蝶翼",
 	"back_windup_key": "人偶大发条",
 	"back_guitar": "斜背木吉他",
 	"back_bunny_tail": "毛绒小兔尾",

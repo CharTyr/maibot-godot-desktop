@@ -69,7 +69,7 @@ const OPTIONS := {
 		"渔夫帽", "头戴耳机", "飞行员帽", "垂耳兔耳", "竹编斗笠", "迷你皇冠"], "hat_color": DYES, "glasses": ["无", "圆镜", "太阳镜", "半框镜", "单片镜"],
 	"clip": CLIPS, "clip_color": DYES,
 	"back": ["无", "蓬松猫尾", "圣白龙翼", "龙翼与龙尾", "大毛绒狼尾", "后腰蝴蝶结", "轻盈短披风", "双肩小书包", "蓝鲸摆尾",
-		"斜挎挎包", "蝴蝶双翼", "人偶发条", "斜背吉他", "毛绒兔尾"],
+		"斜挎挎包", "人偶发条", "斜背吉他", "毛绒兔尾"],
 }
 const UMBRELLA_RAMPS_BY_DYE := [
 	"fabric_teal", "roof_slate_blue", "wood_cedar", "fabric_ochre", "fabric_coral",

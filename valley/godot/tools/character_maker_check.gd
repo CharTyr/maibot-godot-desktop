@@ -501,13 +501,13 @@ func _run() -> void:
 	cl_noclip.equip_garment("clip", "")
 	check(int(Bridge.book_from_recipe(cl_noclip.apply_to_recipe(base_st)).settings.get("pin", -1)) == 0, "empty clip maps to pin=0")
 
-	# 2b. Verify all 32 new non-duplicate 3D silhouettes render distinctly (incl. 4 distinct glasses styles & custom UGC pattern projection!)
+	# 2b. Verify all 31 new non-duplicate 3D silhouettes render distinctly (incl. 4 distinct glasses styles & custom UGC pattern projection!)
 	var new_slot_batches: Dictionary = {
 		"outfit": ["top_poncho", "dress_overalls", "top_scarf_knit", "top_haori", "top_apron_shirt", "top_cropped_jacket", "top_off_shoulder", "top_asymmetric"],
 		"bottom": ["pants_cargo", "pants_flare", "pants_pumpkin", "pants_skort", "skirt_mermaid", "skirt_highlow"],
 		"hat": ["hat_bucket", "hat_headphones", "hat_aviator", "hat_bunny_floppy", "hat_bamboo_cone", "hat_crown"],
 		"shoes": ["shoes_geta", "shoes_snow_boots", "shoes_slippers", "shoes_lace_sandals"],
-		"back": ["back_satchel", "back_butterfly_wings", "back_windup_key", "back_guitar", "back_bunny_tail"],
+		"back": ["back_satchel", "back_windup_key", "back_guitar", "back_bunny_tail"],
 		"glasses": ["glasses_round", "glasses_sunglasses", "glasses_half_rim", "glasses_monocle"],
 	}
 	for sl_k in new_slot_batches.keys():

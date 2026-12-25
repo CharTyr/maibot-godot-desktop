@@ -135,7 +135,7 @@ const OPTIONS := {
 	"back": [
 		"无背饰","蓬松猫尾","圣白龙翼","龙翼与龙尾","大毛绒狼尾",
 		"后腰蝴蝶结","轻盈短披风","双肩小书包","蓝鲸摆尾",
-		"斜挎挎包","蝴蝶双翼","人偶发条","斜背吉他","毛绒兔尾"
+		"斜挎挎包","人偶发条","斜背吉他","毛绒兔尾"
 	],
 	"ratio": ["1:1.00","1:1.05","1:1.10","1:1.15","1:1.20","1:1.25"]
 }
@@ -3186,43 +3186,7 @@ static func _paint_back_style(img: Image, style: int, regions: Dictionary) -> vo
 					var sr9 := rect("back", "饰结", s)
 					if sr9.size.x >= 3 and sr9.size.y >= 4:
 						img.fill_rect(Rect2i(sr9.position.x + 1, sr9.position.y + 3, maxi(1, sr9.size.x - 2), 2), st_brass)
-		10: # 彩绘圆弧蝴蝶翼 (back_butterfly_wings): iridescent azure-to-ice-blue swallowtail butterfly wings with indigo veins & glowing eyespots
-			var bf_up := Color("6fa2e8")
-			var bf_ice := Color("a8d4fa")
-			var bf_lo := Color("9480de")
-			var bf_rim := Color("34437a")
-			var bf_gold := Color("f5da8c")
-			var bf_dot := Color("fcfaff")
-			if regions.has("主体"):
-				_fill_part(img, "back", "主体", "6fa2e8")
-				for s in [0, 1]:
-					var wr10 := rect("back", "主体", s)
-					img.fill_rect(Rect2i(wr10.position.x + 1, wr10.position.y + 1, wr10.size.x - 2, 2), bf_ice)
-					img.fill_rect(Rect2i(wr10.position.x, wr10.position.y, wr10.size.x, 1), bf_rim)
-					img.fill_rect(Rect2i(wr10.position.x, wr10.end.y - 1, wr10.size.x, 1), bf_rim)
-					img.fill_rect(Rect2i(wr10.position.x, wr10.position.y, 1, wr10.size.y), bf_rim)
-					img.fill_rect(Rect2i(wr10.end.x - 1, wr10.position.y, 1, wr10.size.y), bf_rim)
-					if wr10.size.x >= 10 and wr10.size.y >= 6:
-						img.fill_rect(Rect2i(wr10.position.x + 3, wr10.position.y + 2, 3, 2), bf_gold)
-						img.set_pixel(wr10.position.x + 4, wr10.position.y + 2, bf_dot)
-						img.fill_rect(Rect2i(wr10.position.x + 7, wr10.position.y + 4, 3, 2), bf_lo)
-			if regions.has("副翼"):
-				_fill_part(img, "back", "副翼", "9480de")
-				for s in [0, 1]:
-					var lr10 := rect("back", "副翼", s)
-					img.fill_rect(Rect2i(lr10.position.x, lr10.position.y, lr10.size.x, 1), bf_up)
-					img.fill_rect(Rect2i(lr10.position.x, lr10.end.y - 1, lr10.size.x, 1), bf_rim)
-					if lr10.size.x >= 5 and lr10.size.y >= 5:
-						img.fill_rect(Rect2i(lr10.position.x + 2, lr10.position.y + 3, 2, 2), bf_gold)
-						img.set_pixel(lr10.position.x + 2, lr10.position.y + 3, bf_dot)
-			if regions.has("尾尖"):
-				_fill_part(img, "back", "尾尖", "4a5b9c")
-				for s in [0, 1]:
-					var tr10 := rect("back", "尾尖", s)
-					img.fill_rect(Rect2i(tr10.position.x, tr10.end.y - 1, tr10.size.x, 1), bf_gold)
-			if regions.has("饰结"):
-				_fill_part(img, "back", "饰结", "34437a")
-		11: # 童话人偶大发条 (back_windup_key): gleaming antique brass doll wind-up key with bright gold bevels & engraved shadow
+		10: # 童话人偶大发条 (back_windup_key): gleaming antique brass doll wind-up key with bright gold bevels & engraved shadow
 			var wk_gold := Color("e4b85a")
 			var wk_hi := Color("fce49e")
 			var wk_dk := Color("a2782e")
@@ -3234,7 +3198,7 @@ static func _paint_back_style(img: Image, style: int, regions: Dictionary) -> vo
 					var kr11 := rect("back", part_k, s)
 					img.fill_rect(Rect2i(kr11.position.x, kr11.position.y, kr11.size.x, 1), wk_hi)
 					img.fill_rect(Rect2i(kr11.position.x, kr11.end.y - 1, kr11.size.x, 1), wk_dk)
-		12: # 旅人斜背木吉他 (back_guitar): warm spruce acoustic guitar with ivory rosette, soundhole, silver frets & ivory tuning pegs
+		11: # 旅人斜背木吉他 (back_guitar): warm spruce acoustic guitar with ivory rosette, soundhole, silver frets & ivory tuning pegs
 			var gt_spruce := Color("d69b5e")
 			var gt_hi := Color("eab980")
 			var gt_rose := Color("563428")
@@ -3271,7 +3235,7 @@ static func _paint_back_style(img: Image, style: int, regions: Dictionary) -> vo
 					var pg12 := rect("back", "饰结", s)
 					img.fill_rect(Rect2i(pg12.position.x, pg12.position.y, 1, pg12.size.y), gt_cream)
 					img.fill_rect(Rect2i(pg12.end.x - 1, pg12.position.y, 1, pg12.size.y), gt_cream)
-		13: # 圆球毛绒小兔尾 (back_bunny_tail): soft snow-white fluffy cottontail puff with gentle warm-lilac cloud shading
+		12: # 圆球毛绒小兔尾 (back_bunny_tail): soft snow-white fluffy cottontail puff with gentle warm-lilac cloud shading
 			var bt_wh := Color("faf6f0")
 			var bt_mid := Color("efe8e4")
 			var bt_sh := Color("d4ccdc")

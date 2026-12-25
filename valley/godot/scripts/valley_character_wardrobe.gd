@@ -37,7 +37,7 @@ const SLOTS := {
 	"back": [
 		"", "back_cat_tail", "back_dragon_wings", "back_dragon_set",
 		"back_wolf_tail", "back_bow", "back_cape", "back_backpack", "back_whale_tail",
-		"back_satchel", "back_butterfly_wings", "back_windup_key", "back_guitar", "back_bunny_tail",
+		"back_satchel", "back_windup_key", "back_guitar", "back_bunny_tail",
 	],
 }
 const STARTER_IDS := {

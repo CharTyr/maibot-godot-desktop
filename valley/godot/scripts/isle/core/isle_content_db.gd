@@ -43,7 +43,7 @@ const GARMENT_COLORS := {
 	"hat_bucket": "#E8DAC2", "hat_headphones": "#D86854", "hat_aviator": "#7C4B32",
 	"hat_bunny_floppy": "#F6F1EB", "hat_bamboo_cone": "#D8B874", "hat_crown": "#F0C85C",
 	"shoes_geta": "#D6AC78", "shoes_snow_boots": "#B88254", "shoes_slippers": "#E8A8B2", "shoes_lace_sandals": "#9C5C3A",
-	"back_satchel": "#965C3A", "back_butterfly_wings": "#7AA8E8", "back_windup_key": "#E2B658",
+	"back_satchel": "#965C3A", "back_windup_key": "#E2B658",
 	"back_guitar": "#D49A5E", "back_bunny_tail": "#F6F2EC",
 	"pin_daisy": "#E4BC5C", "pin_bow": "#CA4A67", "pin_leaf": "#6DA44D", "pin_star": "#FFB846",
 }

@@ -938,18 +938,7 @@ static func _backs(id: int, m: Dictionary) -> Array:
 			# Twin vertical brass-buckled postman flap straps on satchel outer face
 			parts.append(["body", "饰结", Vector3(0.46, 1.48, 0.46), Vector3(-3.66, 0.76, -1.04), Vector3(4.0, 24.0, -6.0)])
 			parts.append(["body", "饰结", Vector3(0.46, 1.48, 0.46), Vector3(-4.18, 0.76, -2.28), Vector3(4.0, 24.0, -6.0)])
-		10: # 彩绘圆弧蝴蝶翼 (back_butterfly_wings): tightly merged organic swallowtail butterfly wings (seamless upper & lower curves, zero detached chunks!)
-			parts.append(["body", "饰结", Vector3(1.18, 2.42, 0.92), Vector3(0.0, th * 0.58, -1.98)])
-			for sx_bf: float in [-1.0, 1.0]:
-				# Tightly overlapped sweeping upper forewings forming one seamless tapered arch
-				parts.append(["body", "主体", Vector3(4.55, 3.76, 0.56), Vector3(sx_bf * 3.18, th * 0.84, -2.38), Vector3(6.0, -sx_bf * 18.0, sx_bf * 22.0)])
-				parts.append(["body", "主体", Vector3(3.65, 3.04, 0.54), Vector3(sx_bf * 5.56, th * 1.12, -3.12), Vector3(6.0, -sx_bf * 20.0, sx_bf * 15.0)])
-				parts.append(["body", "主体", Vector3(2.35, 2.15, 0.50), Vector3(sx_bf * 6.96, th * 1.26, -3.56), Vector3(6.0, -sx_bf * 22.0, sx_bf * 9.0)])
-				# Tightly overlapped rounded lower hindwings + snug swallowtail lobe
-				parts.append(["body", "副翼", Vector3(3.86, 3.32, 0.54), Vector3(sx_bf * 2.88, th * 0.24, -2.34), Vector3(10.0, -sx_bf * 16.0, -sx_bf * 15.0)])
-				parts.append(["body", "副翼", Vector3(2.58, 2.48, 0.50), Vector3(sx_bf * 4.46, th * 0.06, -2.84), Vector3(10.0, -sx_bf * 18.0, -sx_bf * 21.0)])
-				parts.append(["body", "尾尖", Vector3(1.48, 1.56, 0.48), Vector3(sx_bf * 3.68, th * -0.14, -2.62), Vector3(11.0, -sx_bf * 17.0, -sx_bf * 10.0)])
-		11: # 童话人偶大发条 (back_windup_key): wide antique brass figure-8 doll wind-up key clearing even long wavy hair cleanly with huge open keyholes!
+		10: # 童话人偶大发条 (back_windup_key): wide antique brass figure-8 doll wind-up key clearing even long wavy hair cleanly with huge open keyholes!
 			parts.append(["body", "饰结", Vector3(1.88, 1.88, 0.72), Vector3(0.0, th * 0.54, -1.92)])
 			parts.append(["body", "尾身", Vector3(1.22, 1.22, 3.12), Vector3(0.0, th * 0.54, -3.28)])
 			# Wide vertical figure-8 key loops clearing long rear hair (all bars >= 1.12 vox thick so outline shader stays gleaming gold!)
@@ -958,7 +947,7 @@ static func _backs(id: int, m: Dictionary) -> Array:
 				parts.append(["body", "副翼", Vector3(4.92, 1.14, 1.12), Vector3(0.0, th * 0.54 + sy_wk * 2.94, -4.88)])
 				parts.append(["body", "主体", Vector3(1.16, 2.75, 1.12), Vector3(-2.02, th * 0.54 + sy_wk * 1.52, -4.88)])
 				parts.append(["body", "主体", Vector3(1.16, 2.75, 1.12), Vector3(2.02, th * 0.54 + sy_wk * 1.52, -4.88)])
-		12: # 旅人斜背木吉他 (back_guitar): diagonal acoustic guitar with hourglass spruce body, proud neck/headstock & ivory tuning pegs clearing long wavy hair!
+		11: # 旅人斜背木吉他 (back_guitar): diagonal acoustic guitar with hourglass spruce body, proud neck/headstock & ivory tuning pegs clearing long wavy hair!
 			# Front chest strap matching guitar tilt
 			parts.append(["body", "饰结", Vector3(0.76, th * 1.08, 0.42), Vector3(0.12, th * 0.54, 1.92), Vector3(0.0, 0.0, 36.0)])
 			# Acoustic hourglass body tilted diagonally across back
@@ -968,7 +957,7 @@ static func _backs(id: int, m: Dictionary) -> Array:
 			parts.append(["body", "尾身", Vector3(1.22, 5.72, 0.88), Vector3(3.52, th * 1.32, -3.56), Vector3(10.0, 0.0, -42.0)])
 			parts.append(["body", "尾尖", Vector3(1.78, 1.76, 0.92), Vector3(6.02, th * 1.92, -3.96), Vector3(10.0, 0.0, -42.0)])
 			parts.append(["body", "饰结", Vector3(2.42, 0.64, 0.56), Vector3(6.14, th * 1.96, -3.96), Vector3(10.0, 0.0, -42.0)])
-		13: # 圆球毛绒小兔尾 (back_bunny_tail): plump round faceted cottontail puff tucked neatly at lower back waist
+		12: # 圆球毛绒小兔尾 (back_bunny_tail): plump round faceted cottontail puff tucked neatly at lower back waist
 			parts.append(["body", "尾身", Vector3(2.72, 2.48, 2.52), Vector3(0.0, 0.58, -2.48)])
 			parts.append(["body", "尾尖", Vector3(2.15, 2.92, 2.02), Vector3(0.0, 0.58, -2.52)])
 			parts.append(["body", "尾尖", Vector3(3.04, 1.98, 2.02), Vector3(0.0, 0.58, -2.52)])

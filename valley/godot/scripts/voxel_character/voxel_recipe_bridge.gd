@@ -145,7 +145,7 @@ const HAT_ID_TO_VOXEL: Dictionary = {
 	"hat_crown": 24,
 }
 
-# Back ID -> VoxelPatterns back index (0..13)
+# Back ID -> VoxelPatterns back index (0..12)
 const BACK_ID_TO_VOXEL: Dictionary = {
 	"": 0,
 	"back_cat_tail": 1,
@@ -157,10 +157,9 @@ const BACK_ID_TO_VOXEL: Dictionary = {
 	"back_backpack": 7,
 	"back_whale_tail": 8,
 	"back_satchel": 9,
-	"back_butterfly_wings": 10,
-	"back_windup_key": 11,
-	"back_guitar": 12,
-	"back_bunny_tail": 13,
+	"back_windup_key": 10,
+	"back_guitar": 11,
+	"back_bunny_tail": 12,
 }
 
 # Reverse maps (Voxel index -> canonical Wardrobe garment ID)
@@ -192,7 +191,7 @@ const HAT_TO_ID: Array[String] = [
 const BACK_TO_ID: Array[String] = [
 	"", "back_cat_tail", "back_dragon_wings", "back_dragon_set",
 	"back_wolf_tail", "back_bow", "back_cape", "back_backpack", "back_whale_tail",
-	"back_satchel", "back_butterfly_wings", "back_windup_key", "back_guitar", "back_bunny_tail",
+	"back_satchel", "back_windup_key", "back_guitar", "back_bunny_tail",
 ]
 
 # Legacy 2D hair (0..20) -> [rear, sides]

@@ -160,7 +160,7 @@ const EXTRA_ACCESSORIES := [
 	"glasses_sunglasses", "glasses_half_rim", "glasses_monocle",
 	"back_cat_tail", "back_dragon_wings", "back_dragon_set", "back_wolf_tail",
 	"back_bow", "back_cape", "back_backpack", "back_whale_tail",
-	"back_satchel", "back_butterfly_wings", "back_windup_key", "back_guitar", "back_bunny_tail",
+	"back_satchel", "back_windup_key", "back_guitar", "back_bunny_tail",
 ]
 const FLOWER_SEED_GROUPS := [
 	["seed_rose_red", "seed_rose_yellow", "seed_rose_white"],

@@ -118,7 +118,6 @@
     {"id": "back_backpack", "slot": "back", "name": "皮革双肩小书包", "short": "双肩书包", "price": 1240, "starter": true, "dyes": [0]},
     {"id": "back_whale_tail", "slot": "back", "name": "深海蓝鲸摆尾", "short": "蓝鲸摆尾", "price": 1520, "starter": false, "dyes": [0]},
     {"id": "back_satchel", "slot": "back", "name": "复古斜挎邮差包", "short": "斜挎挎包", "price": 1220, "starter": true, "dyes": [0]},
-    {"id": "back_butterfly_wings", "slot": "back", "name": "彩绘圆弧蝴蝶翼", "short": "蝴蝶双翼", "price": 1760, "starter": false, "dyes": [0]},
     {"id": "back_windup_key", "slot": "back", "name": "童话人偶大发条", "short": "人偶发条", "price": 1540, "starter": false, "dyes": [0]},
     {"id": "back_guitar", "slot": "back", "name": "旅人斜背木吉他", "short": "斜背吉他", "price": 1620, "starter": false, "dyes": [0]},
     {"id": "back_bunny_tail", "slot": "back", "name": "圆球毛绒小兔尾", "short": "毛绒兔尾", "price": 960, "starter": true, "dyes": [0]}
@@ -212,7 +211,6 @@
     {"id": "shoes_slippers", "slot": "shoes", "dye": 0, "price": 820, "name": "毛绒露跟室内拖"},
     {"id": "shoes_lace_sandals", "slot": "shoes", "dye": 0, "price": 1240, "name": "小腿镂空绑带鞋"},
     {"id": "back_satchel", "slot": "back", "dye": 0, "price": 1220, "name": "复古斜挎邮差包"},
-    {"id": "back_butterfly_wings", "slot": "back", "dye": 0, "price": 1760, "name": "彩绘圆弧蝴蝶翼"},
     {"id": "back_windup_key", "slot": "back", "dye": 0, "price": 1540, "name": "童话人偶大发条"},
     {"id": "back_guitar", "slot": "back", "dye": 0, "price": 1620, "name": "旅人斜背木吉他"},
     {"id": "back_bunny_tail", "slot": "back", "dye": 0, "price": 960, "name": "圆球毛绒小兔尾"},

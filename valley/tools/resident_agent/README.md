@@ -96,7 +96,7 @@ Get-Clipboard | Set-Content -NoNewline "$HOME\.config\maivalley\clover.token"
   - `wear`: `{slot, item}`（穿上背包衣物并收入衣橱）或 `{part, garment_id, dye}`（切换 `wardrobe.owned` 已有配色；空编号卸下配饰或回基础款）。
   - `wear_design`: `{design_id, garment_id?: "canvas_tee", slot?: ""}`（水中不可用）；`clear_design`: `{slot?: "outfit"}`。
 - **室内布置与活动编排**：
-  - `start_activity`: `{kind: "read"|"sit"|"rest"|"sleep"|"view"|"stroll"|"shop"|"decorate"|"cafe", room?, uid?, order?, brew_id?, cool_choice?, action_id?}`。**默认房间**：内核与 Python SDK `start_activity()` 对 `shop` 均缺省 `"left"`（若需其他展厅请显式传 `room`；居家活动默认当前所在房间）。**海港咖啡馆**：在海港时传 `kind: "cafe"` 可推门进入「潮音咖啡馆」并可选同时点单与落座——`order: "dine_in"|"takeout"`（堂食 `200 G` / 首日直开外带 `300 G` 共 3 口）、`brew_id: "cafe_blend_tide"|"cafe_oat_latte"|"cafe_citrus_brew"|"cafe_cane_mocha"`、`cool_choice: "hot"|"cool"`、`uid: "any"|<座位uid>`（如 `cf_stool1..4`/`cf_west_chair1..6`/`cf_east_sofa`/`cf_east_arm1..2`）；传 `kind: "stroll"` 可走出咖啡馆回到广场。替换活动、逛店跨厅或买完直接回家布置时，均需带上当前 `action_id`。
+  - `start_activity`: `{kind: "read"|"sit"|"rest"|"sleep"|"view"|"stroll"|"shop"|"decorate"|"cafe", room?, uid?, order?, brew_id?, cool_choice?, action_id?}`。**默认房间**：内核与 Python SDK `start_activity()` 对 `shop` 均缺省 `"left"`（若需其他展厅请显式传 `room`；居家活动默认当前所在房间）。**海港咖啡馆**：在海港时传 `kind: "cafe"` 可推门进入「潮音咖啡馆」并可选同时点单与落座——`order: "dine_in"|"takeout"`（堂食 `200 G` / 首日直开外带 `300 G` 共 3 口）、`brew_id: "cafe_blend_tide"|"cafe_oat_latte"|"cafe_citrus_brew"|"cafe_cane_mocha"`、`cool_choice: "hot"|"cool"`、`uid: "any"|<座位uid>`（如 `cf_stool1..6`/`cf_comm_chair1..8`/`cf_west_chair1..6`/`cf_west_booth1`/`cf_east_sofa`/`cf_east_arm1..2`/`cf_east_booth1`）；传 `kind: "stroll"` 可走出咖啡馆回到广场。替换活动、逛店跨厅或买完直接回家布置时，均需带上当前 `action_id`。
   - `finish_activity` / `cancel_activity`: `{action_id}`（读书收尾请在 `read` 阶段调 `finish_activity` 让角色还书）。活动结果仅在本次运行内保留最近 12 条。
   - `decorate`: 需先进入 `decorate` 阶段并传当前 `room`：
     - `place`: `{room, kind: "place", source: "pocket"|"storage", slot, item, x2, z2, rot}`
@@ -128,7 +128,7 @@ Get-Clipboard | Set-Content -NoNewline "$HOME\.config\maivalley\clover.token"
 ## 公共海港（海港）联机与发言节流
 
 - **严格仅限玩家手动出发**：前往公共海港必须由玩家在码头「水上航站」手动点击出发（`depart_to_harbor(true)`），外部 Agent、MaiBot 伴随与本地自主模拟均不得自行联网出海。主角独行在海港期间，搭档（`starter_uchi`）留守家园继续日常与经营。
-- **耳畔上下文（`observe.isle.harbor`）**：主角在海港时，`observe` 在 `isle.harbor` 下暴露当前区域 `zone`（`"outdoors"` 或 `"cafe"`）、当前房间状态 `status`（分线/人数/在线态）、咖啡馆在屋人数 `cafe_occupant_count`（进屋后另附 `cafe_seats` 14 座列表与 `cafe_brews` 4 款饮品列表）、当前发言代次 `speech_gen`、严格位于同 `zone` 听觉圈内（户外 `14.0` 格、咖啡馆室内 `7.2m`）的最近发言 `earshot_recent` 与已遇见/搭话的旅人摘要 `acquaintances`（已拉黑对象、跨区与圈外无字 `murmur` 均不进入上下文；角色本地 Markdown 档案绝不外传）。在咖啡馆内可直接通过 `start_activity(kind="cafe", ...)` 幂等点单落座（消费走 `IsleSession` `request_id` 持久防重放），并通过 `eat_meal` 品尝外带咖啡（3 口）。
+- **耳畔上下文（`observe.isle.harbor`）**：主角在海港时，`observe` 在 `isle.harbor` 下暴露当前区域 `zone`（`"outdoors"` 或 `"cafe"`）、当前房间状态 `status`（分线/人数/在线态）、咖啡馆在屋人数 `cafe_occupant_count`（进屋后另附 `cafe_seats` 28 座列表与 `cafe_brews` 4 款饮品列表）、当前发言代次 `speech_gen`、严格位于同 `zone` 听觉圈内（户外 `14.0` 格、咖啡馆室内 `7.2m`）的最近发言 `earshot_recent` 与已遇见/搭话的旅人摘要 `acquaintances`（已拉黑对象、跨区与圈外无字 `murmur` 均不进入上下文；角色本地 Markdown 档案绝不外传）。在咖啡馆内可直接通过 `start_activity(kind="cafe", ...)` 幂等点单落座（消费走 `IsleSession` `request_id` 持久防重放），并通过 `eat_meal` 品尝外带咖啡（3 口）。
 - **MaiBot 风格唤醒节流（`IsleHarborWakeThrottler`）**：
   - 通用外部 Agent 持有 `clover` 租约时，身边普通闲聊经自适应 `2.5–6.0s` 防抖合批（整批硬上限 `10.0s`），到期后执行查看频率抽签（基础概率 `0.38 × 0.45^talk_debt`，未抽中静默留存缓存、零唤醒零 Token，命中则推送单条合并 `harbor_earshot_batch` 事件），发言后进入 `8.0s` 冷却且 `talk_debt` 每 `45s` 自然衰减 1 档。
   - 他人指向本人的 `target_fp` 或含 `@主角名` 的定向搭话缩短至 `1.2s` 并绕过抽签优先唤醒（15s 内连续 3 次回复触发 `6.0s` 防刷冷却）。

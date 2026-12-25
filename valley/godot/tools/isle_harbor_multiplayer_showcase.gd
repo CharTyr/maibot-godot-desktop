@@ -11,7 +11,7 @@ extends SceneTree
 ##      under the open 4-pillar `hip_pavilion` timber roof in the terraced flower garden.
 ##   3. North Plaza "潮音咖啡馆" Exterior Presence: warm amber glowing windows, readable
 ##      entrance occupancy plaque "屋内 3 人", and Hero holding a 3D takeout coffee cup outdoors.
-##   4. Spacious 19.2m x 12.0m "潮音咖啡馆" Multi-Group Interior: Barista "焙豆" behind the
+##   4. Spacious 26.0m x 20.0m (28-seat) "潮音咖啡馆" Multi-Group Interior: Barista "焙豆" behind the
 ##      walnut siphon bar, 3-wall curtains & afternoon window light shafts, and 4 hydrated 3D
 ##      voxel travelers co-sitting across barstools, west window bistro booths, and east hearth
 ##      sofa lounge with indoor chat bubbles & 4 distinct 3D coffee cups
@@ -404,15 +404,17 @@ func _run() -> void:
 	print("HARBOR_QA_SHOT2A_DONE kf=%d" % shot2_lh_kf)
 
 	# =========================================================================
-	# SHOT 2B (75 frames, 2.50s): NE L2 "山坡木凉亭" (`harbor_hill_pavilion`)
-	#   - 4 travelers co-sitting under the open 4-pillar `hip_pavilion` moss-green timber roof
-	#     around the stone tea table in the terraced wildflower garden!
+	# SHOT 2B (75 frames, 2.50s): NE L2 South-Facing Open Stage "山坡木凉亭" (`harbor_hill_pavilion`)
+	#   - Shallow moss-green hip roof shifted north over lattice-window & tea-counter backdrop (cz=28..30)
+	#   - Travelers seated across south-facing benches (cz=31) & forecourt stone stool (cz=33) + standing on
+	#     the open center verandah aisle (70, 31) with 100% head/face/body visibility & ZERO roof occlusion!
 	# =========================================================================
 	print("HARBOR_QA_SHOT2B_BEGIN")
 	k._stand_up_if_seated(true)
 	_clear_all_bubbles(k)
 	_stream_outdoor_area(k, 70, 31)
-	k.teleport_player_to_cell(Vector2i(68, 32))
+	k.teleport_player_to_cell(Vector2i(70, 31))
+	k.player_actor.apply_driven_motion(k.player_actor.current_anchor_pos, Vector2(0.0, 1.0), 0.0, 0.0)
 	k._sync_harbor_local_move(k.player_actor.current_anchor_pos, false)
 	await _sync_stage("shot2b_pavilion_setup")
 	await _wait_until(func() -> bool:
@@ -420,41 +422,49 @@ func _run() -> void:
 		var p2s: Dictionary = k.harbor_peers.get_peer_state(_peer2_fp)
 		var p3s: Dictionary = k.harbor_peers.get_peer_state(_peer3_fp)
 		return String(p1s.get("seat_uid", "")).begins_with("hb:hb_ne_tea_bench:") \
-			and String(p2s.get("seat_uid", "")).begins_with("hb:hb_ne_stool_e:") \
-			and String(p3s.get("seat_uid", "")).begins_with("hb:hb_ne_tea_bench:")
+			and String(p2s.get("seat_uid", "")).begins_with("hb:hb_ne_tea_bench_e:") \
+			and String(p3s.get("seat_uid", "")).begins_with("hb:hb_ne_stool_e:")
 	, 8.0)
-	k._handle_outdoor_furniture_interact({
-		"kind": "outdoor_sit",
-		"pid": "hb_ne_stool_w",
-		"item_id": "furn_stone_stool",
-		"seat_hint": hmap.cell_center_world(68, 32),
-	})
+	# Also seat 3 extra showcase travelers on the remaining 3 pavilion seats + 1 forecourt visitor so EVERY SINGLE
+	# seat (6/6) of "山坡木凉亭" + standing forecourt characters are verified simultaneously with ZERO roof occlusion!
+	var extra_pav_peers := [
+		{"fp_id": "1111222233334444", "name": "茶香", "home": "松风谷", "zone": "outdoors", "cx": 69.0, "cz": 31.0, "seat_uid": "hb:hb_ne_tea_bench:1"},
+		{"fp_id": "2222333344445555", "name": "青岚", "home": "云崖湾", "zone": "outdoors", "cx": 72.0, "cz": 31.0, "seat_uid": "hb:hb_ne_tea_bench_e:1"},
+		{"fp_id": "3333444455556666", "name": "橘子", "home": "晴滩岛", "zone": "outdoors", "cx": 68.0, "cz": 33.0, "seat_uid": "hb:hb_ne_stool_w:0"},
+		{"fp_id": "4444555566667777", "name": "海星", "home": "潮汐坪", "zone": "outdoors", "cx": 69.0, "cz": 32.0, "seat_uid": ""},
+	]
+	for ep_d in extra_pav_peers:
+		k.harbor_peers.add_or_update_peer(ep_d)
+	k.harbor_peers.update_visibility_sleep()
 	_clear_all_bubbles(k)
 	_clear_hud_noise(k)
 	await _wait_frames(10)
 
-	var pav_cam_p: Vector3 = hmap.cell_center_world(70, 30) + Vector3(0.0, 0.2, 0.5)
+	var pav_cam_p: Vector3 = hmap.cell_center_world(70, 31) + Vector3(0.0, 0.1, 0.35)
 	k.camera_rig.set_zoom_target(1.40, true)
-	k.camera_rig.set_peek_yaw_immediate(-8.0)
+	k.camera_rig.set_peek_yaw_immediate(-6.0)
 	k.camera_rig.snap_immediate(pav_cam_p)
 	await _wait_frames(3)
-	var shot2_pav_kf := frame_idx + 30
+	var shot2_pav_kf := frame_idx + 14
 	for i in range(75):
 		var u := float(i) / 74.0
 		var su := u * u * (3.0 - 2.0 * u)
 		k.camera_rig.snap_immediate(pav_cam_p)
-		k.camera_rig.set_peek_yaw_immediate(lerpf(-8.0, 8.0, su))
-		if i == 18:
-			k.harbor_player_say("山坡木凉亭里吹风喝茶真惬意~", _peer2_fp)
+		k.camera_rig.set_peek_yaw_immediate(lerpf(-6.0, 6.0, su))
+		if i == 24:
+			k.harbor_player_say("面南敞亭吹风喝茶，每个座位都看得清清楚楚~", _peer2_fp)
 		await _capture_frame(frame_idx)
 		frame_idx += 1
+	for ep_d in extra_pav_peers:
+		k.harbor_peers.remove_peer(String(ep_d["fp_id"]))
 	_keyframes["shot2_pavilion"] = shot2_pav_kf
 	print("HARBOR_QA_SHOT2B_DONE kf=%d" % shot2_pav_kf)
 
 	# =========================================================================
-	# SHOT 3 (85 frames, 2.83s): North Plaza "潮音咖啡馆" Exterior Presence
-	#   - Warm amber glowing windows + crisp readable entrance occupancy plaque "屋内 3 人"
-	#   - Hero holding a real 3D takeout coffee cup (`cafe_takeout_oat`) outdoors in forecourt!
+	# SHOT 3 (85 frames, 2.83s): North Plaza "潮音咖啡馆" Open-Air Patio + Remote Peer Occlusion Silhouette
+	#   - Compact striped awning over doorway only (zero parasol!), warm amber glowing windows + "屋内 1 人" plaque
+	#   - Hero & Peer 1 seated at sunny open-air cobblestone bistro patio (cz=54) south of awning (100% unoccluded!)
+	#   - Peer 2 standing directly behind "潮音咖啡馆" displaying the warm voxel_occlusion.gdshader silhouette!
 	# =========================================================================
 	print("HARBOR_QA_SHOT3_BEGIN")
 	k._stand_up_if_seated(true)
@@ -477,34 +487,50 @@ func _run() -> void:
 		String(k.player_actor.equipped_prop_id),
 	])
 
-	# Send all 3 remote peers inside "cafe" so outdoor occupancy reaches 3 -> plaque "屋内 3 人"!
+	# Stage Shot 3: Peer 1 seated at east open-air patio (58, 54), Peer 2 behind cafe (55, 49) showing silhouette,
+	# and Peer 3 indoors inside "cafe" so warm windows + "屋内 1 人" plaque light up simultaneously!
 	await _sync_stage("shot3_cafe_exterior_setup")
 	await _wait_until(func() -> bool:
 		k._sync_harbor_cafe_outdoor_presence()
-		return int(k.get_harbor_cafe_occupant_count()) >= 3
+		var p1s: Dictionary = k.harbor_peers.get_peer_state(_peer1_fp)
+		var p2s: Dictionary = k.harbor_peers.get_peer_state(_peer2_fp)
+		return int(k.get_harbor_cafe_occupant_count()) >= 1 \
+			and String(p1s.get("seat_uid", "")).begins_with("hb:hb_cafe_patio_chair_el:") \
+			and String(p2s.get("zone", "")) == "outdoors" \
+			and float(p2s.get("cz", 99.0)) <= 50.5
 	, 10.0)
 
 	# Golden twilight hour (17:42 UTC+8) boosts warm amber window glow & OmniLights while keeping crisp readability!
 	_apply_harbor_time(game, k, golden_dusk_utc)
 	_stream_outdoor_area(k, 56, 53)
-	k.teleport_player_to_cell(Vector2i(55, 55))
-	# Three-quarter left-front stance shows Hero's right hand holding the 3D takeout cup cleanly against the cobblestone!
-	k.player_actor.apply_driven_motion(k.player_actor.current_anchor_pos, Vector2(-0.78, 0.62).normalized(), 0.0, 0.0)
+	# Hero sits on the sunny East open-air patio chair (60, 54) across from Peer 1, holding 3D cafe_takeout_oat cup!
+	k.teleport_player_to_cell(Vector2i(60, 55))
+	k._handle_outdoor_furniture_interact({
+		"kind": "outdoor_sit",
+		"pid": "hb_cafe_patio_chair_er",
+		"item_id": "furn_wooden_chair",
+		"seat_hint": hmap.cell_center_world(60, 54),
+	})
 	k._sync_player_handheld_prop()
-	k._sync_harbor_local_move(k.player_actor.current_anchor_pos, false)
 	k._sync_harbor_cafe_outdoor_presence()
+	k.harbor_peers.update_visibility_sleep()
 	_clear_all_bubbles(k)
 	_clear_hud_noise(k)
 	await _wait_frames(12)
 
 	var occ_st: Dictionary = k.world_props.get_harbor_cafe_occupancy_state()
-	print("HARBOR_QA_SHOT3_OCC state=%s prop=%s" % [str(occ_st), String(k.player_actor.equipped_prop_id)])
+	print("HARBOR_QA_SHOT3_OCC state=%s prop=%s peer_occ_cnt=%d" % [
+		str(occ_st),
+		String(k.player_actor.equipped_prop_id),
+		int(k.harbor_peers.get_occlusion_enabled_peer_count()),
+	])
 
-	# Medium scenic framing (zoom 1.40 -> step 3) showing full cafe roof, warm windows, "屋内 3 人" badge & Hero's 3D cup!
-	var cafe_ext_cam: Vector3 = hmap.cell_center_world(56, 51) + Vector3(-0.1, 0.25, 1.35)
+	# Medium scenic framing (zoom 1.40 -> step 3) showing cafe facade, trimmed awning, "屋内 1 人" plaque,
+	# open-air patio sitters (cz=54), AND Peer 2's warm voxel_occlusion.gdshader silhouette behind the cafe roof!
+	var cafe_ext_cam: Vector3 = hmap.cell_center_world(56, 51) + Vector3(0.4, 0.25, 1.35)
 	k.camera_rig.set_follow_actor(false)
 	k.camera_rig.set_zoom_target(1.40, true)
-	k.camera_rig.set_peek_yaw_immediate(-4.0)
+	k.camera_rig.set_peek_yaw_immediate(-3.0)
 	k.camera_rig.snap_immediate(cafe_ext_cam)
 	await _wait_frames(3)
 	var shot3_kf := frame_idx + 44
@@ -512,33 +538,37 @@ func _run() -> void:
 		var u := float(i) / 84.0
 		var su := u * u * (3.0 - 2.0 * u)
 		k.camera_rig.snap_immediate(cafe_ext_cam + Vector3(0.0, 0.0, lerpf(0.20, -0.15, su)))
-		k.camera_rig.set_peek_yaw_immediate(lerpf(-4.0, 4.0, su))
+		k.camera_rig.set_peek_yaw_immediate(lerpf(-3.0, 4.0, su))
 		await _capture_frame(frame_idx)
 		frame_idx += 1
 	_keyframes["shot3_cafe_exterior"] = shot3_kf
 	print("HARBOR_QA_SHOT3_DONE kf=%d" % shot3_kf)
 
 	# =========================================================================
-	# SHOT 4 (110 frames, 3.67s): Spacious 19.2m x 12.0m "潮音咖啡馆" Multi-Group Interior
-	#   - Barista "焙豆" behind the walnut siphon bar
-	#   - 3-wall curtains & crisp sunny afternoon volumetric window light shafts
-	#   - 4 hydrated 3D voxel travelers co-sitting across ALL 3 seating zones:
-	#       * Walnut Siphon Bar: Hero ("麦麦", `cafe_takeout_oat`) on `cf_stool3`
-	#                            + Peer 1 ("阿树", `cafe_takeout_mocha`) on `cf_stool2`
-	#       * West Window Bistro: Peer 2 ("小风", `cafe_blend_tide`) on `cf_west_chair3` (facing east so 3D cup pops!)
-	#       * East Hearth Sofa Lounge: Peer 3 ("云朵", `cafe_citrus_brew`) on `cf_east_sofa`
-	#   - Live multi-cluster indoor chat bubbles!
+	# SHOT 4 (110 frames, 3.67s): Grand 26.0m x 20.0m, 28-Seat "潮音咖啡馆" Single-Screen Full-Room View
+	#   - Barista "焙豆" behind the expanded 6-seat North Walnut Siphon Bar
+	#   - 10 interactive 3-wall curtains & crisp sunny afternoon volumetric window light shafts
+	#   - ALL 4 distinct areas visible on ONE SINGLE 1320x828 screen (`shop_framing`, `pixel_scale = 2`):
+	#       * North Bar: Peer 1 ("阿树", `cafe_takeout_mocha`) on `cf_stool2`
+	#       * Central Long Communal Table (8 seats): Hero ("麦麦", `cafe_takeout_oat`) on `cf_comm_chair2`
+	#       * West Window Bistro & Booth (8 seats): Peer 2 ("小风", `cafe_blend_tide`) on `cf_west_chair4`
+	#       * East Hearth Lounge & SE Booth (6 seats): Peer 3 ("云朵", `cafe_citrus_brew`) on `cf_east_sofa`
 	# =========================================================================
 	print("HARBOR_QA_SHOT4_BEGIN")
+	k._stand_up_if_seated(true)
 	# Restore sunny afternoon (15:15 UTC+8) BEFORE entering so bright golden afternoon window light shafts shine!
 	_apply_harbor_time(game, k, sunny_utc)
 	var ent_in: Dictionary = k.enter_cafe_shop()
-	print("HARBOR_QA_SHOT4_ENTER res=%s in_cafe=%s" % [str(ent_in.get("ok", false)), str(k.is_in_harbor_cafe())])
+	print("HARBOR_QA_SHOT4_ENTER res=%s in_cafe=%s px_scale=%d" % [
+		str(ent_in.get("ok", false)),
+		str(k.is_in_harbor_cafe()),
+		int(k.camera_rig.pixel_scale_step),
+	])
 	k.interior_stage._apply_indoor_environment(true)
 	k.interior_stage._rebuild_window_lighting_rig()
 	await _wait_frames(6)
 
-	# Coordinate all 3 remote peers to take their 3 cluster seats & order their 3 distinct 3D cups!
+	# Coordinate all 3 remote peers into cafe & onto their 3 distinct seating areas with 3 distinct 3D cups!
 	await _sync_stage("shot4_cafe_interior_setup")
 	await _wait_until(func() -> bool:
 		var p1s: Dictionary = k.harbor_peers.get_peer_state(_peer1_fp)
@@ -551,15 +581,15 @@ func _run() -> void:
 			and String(p2s.get("held_tool", "")) == "cafe_blend_tide" \
 			and String(p3s.get("held_tool", "")) == "cafe_citrus_brew"
 		return ok_seats and ok_cups
-	, 12.0)
+	, 14.0)
 
-	# Hero sits on `cf_stool3` right beside Peer 1 across from Barista "焙豆", holding `cafe_takeout_oat`!
-	var s3_ent: Dictionary = k.interior_stage.get_furniture_entry("cf_stool3")
+	# Hero sits at the brand-new Central Long Communal Table (`cf_comm_chair2`), holding `cafe_takeout_oat`!
+	var comm_ent: Dictionary = k.interior_stage.get_furniture_entry("cf_comm_chair2")
 	k._handle_indoor_furniture_interact({
-		"uid": "cf_stool3",
+		"uid": "cf_comm_chair2",
 		"sub": "sit",
-		"item_id": "furn_cafe_barstool",
-		"seat_hint": s3_ent.get("world_pos", Vector3.ZERO),
+		"item_id": "furn_wooden_chair",
+		"seat_hint": comm_ent.get("world_pos", Vector3.ZERO),
 	})
 	k._sync_player_handheld_prop()
 	_clear_all_bubbles(k)
@@ -574,25 +604,25 @@ func _run() -> void:
 		int(k.get_harbor_cafe_occupant_count()),
 	])
 
-	# Frame the full 19.2m x 12.0m interior showing all 3 seating clusters, Barista "焙豆", 3-wall curtains & light shafts!
+	# Single-screen full-room framing (`shop_framing` at default zoom 1.0 -> pixel_scale = 2, 41.25m x 25.875m span!)
 	k.camera_rig.set_follow_actor(false)
 	k.camera_rig.set_zoom_target(1.0, true)
-	k.camera_rig.set_peek_yaw_immediate(-5.0)
-	k.camera_rig.snap_immediate(Vector3(0.0, 0.0, 0.15))
+	k.camera_rig.set_peek_yaw_immediate(-4.0)
+	k.camera_rig.snap_immediate(Vector3(0.0, 0.0, 0.0))
 	await _wait_frames(3)
 
-	var shot4_kf := frame_idx + 60
+	var shot4_kf := frame_idx + 22
 	for i in range(110):
 		var u := float(i) / 109.0
 		var su := u * u * (3.0 - 2.0 * u)
-		k.camera_rig.snap_immediate(Vector3(lerpf(-0.35, 0.35, su), 0.0, lerpf(0.25, -0.05, su)))
-		k.camera_rig.set_peek_yaw_immediate(lerpf(-5.0, 5.0, su))
+		k.camera_rig.snap_immediate(Vector3(lerpf(-0.20, 0.20, su), 0.0, lerpf(0.15, -0.10, su)))
+		k.camera_rig.set_peek_yaw_immediate(lerpf(-4.0, 4.0, su))
 		if i == 34:
 			await _sync_stage("shot4_cafe_chat_1")
 		elif i == 44:
 			await _sync_stage("shot4_cafe_chat_2")
 		elif i == 50:
-			k.harbor_player_say("焙豆老板的燕麦拿铁外带超顺口！", _peer1_fp)
+			k.harbor_player_say("扩建后的 26×20 米咖啡馆太宽敞啦，中央长桌真热闹！", _peer1_fp)
 		await _capture_frame(frame_idx)
 		frame_idx += 1
 	_keyframes["shot4_cafe_interior"] = shot4_kf

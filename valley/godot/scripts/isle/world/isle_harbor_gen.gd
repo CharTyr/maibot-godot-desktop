@@ -58,8 +58,8 @@ const HARBOR_BUILDINGS: Array[Dictionary] = [
 		"id": "harbor_port_arch",
 		"kind": "harbor_port_arch",
 		"name_zh": "港务拱门门楼",
-		"cell": [56, 68],
-		"size": [1, 2],
+		"cell": [56, 69],
+		"size": [1, 1],
 		"stand_cell": [56, 69],
 		"enterable": false,
 	},
@@ -201,7 +201,7 @@ static func generate_harbor_map(db: Variant = null) -> Dictionary:
 			# South & East curved sandy beaches (wider warm golden sand along South & SE cove; rocky headland accents on far W/NE flanks)
 			var d_east := ex - cx
 			var d_south := sz - cz
-			var beach_w_east := 5 if (cz >= 54 and cz <= 63) else 6
+			var beach_w_east := 4 if (cz >= 25 and cz <= 36) else (5 if (cz >= 54 and cz <= 63) else 6)
 			var beach_w_south := 5 if absi(cx - PIER_ORIGIN.x) <= 8 else 6
 			if d_east <= beach_w_east or d_south <= beach_w_south:
 				var is_rock_flank := (cx < 14 and cz >= sz - 4) or (cz < 14 and cx >= ex - 5) or (cx >= ex - 2 and cz >= 54 and cz <= 61)
@@ -225,6 +225,11 @@ static func generate_harbor_map(db: Variant = null) -> Dictionary:
 				var d_ne_p := Vector2((float(cx) - 69.0) / 7.2, (float(cz) - 32.5) / 6.2).length()
 				if d_ne_p <= 1.06:
 					tm.set_height(cx, cz, 2)
+	# Guarantee the full NE Hill Pavilion L2 terrace pad (cx=67..72, cz=27..35) stays uniformly L2 after cliff smoothing
+	for cz in range(27, 36):
+		for cx in range(67, 73):
+			if tm.get_ground(cx, cz) == IsleTileMapScript.Ground.GRASS and tm.get_height(cx, cz) < 2:
+				tm.set_height(cx, cz, 2)
 
 	# Smooth all cliff tiers BEFORE carving waters so |dh| <= 1 holds everywhere!
 	_smooth_cliff_tiers(tm)
@@ -359,8 +364,8 @@ static func generate_harbor_map(db: Variant = null) -> Dictionary:
 	# 7f. SE Beach Cove Boardwalk Trail (East Plaza -> SE Tidal Beach Cove)
 	_paint_walkway_rect(tm, 63, 62, 65, 68, IsleTileMapScript.PathKind.WOOD)
 	_paint_walkway_rect(tm, 65, 67, 72, 68, IsleTileMapScript.PathKind.WOOD)
-	# 7g. North Plaza "潮音咖啡馆" Warm Cobblestone Forecourt connecting porch seamlessly into Central Plaza
-	_paint_walkway_rect(tm, 53, 53, 59, 55, IsleTileMapScript.PathKind.STONE)
+	# 7g. North Plaza "潮音咖啡馆" Warm Cobblestone Forecourt connecting open-air bistro & porch into Central Plaza
+	_paint_walkway_rect(tm, 51, 53, 61, 55, IsleTileMapScript.PathKind.STONE)
 
 	# 8. Populate Phase 5 Architectural Landmarks (1 Enterable Cafe + 3 Pure-Outdoor Landmarks) & Interactive Props
 	_populate_harbor_buildings(tm)
@@ -511,14 +516,14 @@ static func _populate_harbor_buildings(tm: IsleTileMapScript) -> void:
 		"meta": {"harbor_builtin": true, "harbor_cafe": true, "title_zh": "潮音咖啡馆"},
 	})
 
-	# 2. Landmark A: South Pier Walk-Through "港务拱门门楼" across arrival_promenade (cx=55..57, cz=68..69 stay 100% walkable!)
+	# 2. Landmark A: Shallow Walk-Through South Pier "港务拱门门楼" (depth <= 1.5m on cz=69; cx=55..57 stay 100% walkable!)
 	tm.add_placement({
 		"id": "harbor_port_arch",
 		"kind": "harbor_port_arch",
 		"cx": 56,
-		"cz": 68,
+		"cz": 69,
 		"w": 1,
-		"h": 2,
+		"h": 1,
 		"blocking": false,
 		"meta": {"harbor_builtin": true, "title_zh": "港务拱门门楼"},
 	})
@@ -526,9 +531,9 @@ static func _populate_harbor_buildings(tm: IsleTileMapScript) -> void:
 		"id": "harbor_port_arch_wing_w",
 		"kind": "harbor_arch_wing",
 		"cx": 53,
-		"cz": 68,
+		"cz": 69,
 		"w": 2,
-		"h": 2,
+		"h": 1,
 		"blocking": true,
 		"meta": {"harbor_builtin": true, "parent_landmark": "harbor_port_arch"},
 	})
@@ -536,14 +541,16 @@ static func _populate_harbor_buildings(tm: IsleTileMapScript) -> void:
 		"id": "harbor_port_arch_wing_e",
 		"kind": "harbor_arch_wing",
 		"cx": 58,
-		"cz": 68,
+		"cz": 69,
 		"w": 2,
-		"h": 2,
+		"h": 1,
 		"blocking": true,
 		"meta": {"harbor_builtin": true, "parent_landmark": "harbor_port_arch"},
 	})
 
-	# 3. Landmark B: NE L2 Semi-Open "山坡木凉亭" (interior floor cx=68..72, cz=30..32 stays 100% walkable for co-sitting!)
+	# 3. Landmark B: NE L2 South-Facing Open Stage "山坡木凉亭" (面南敞亭):
+	#    - North half (cx=68..72, cz=28..30) is STRICTLY BLOCKED scenic tea backdrop under shallow hip roof!
+	#    - South eave verandah (cz=31..33, incl. center standing aisle (70,31)) is 100% unoccluded & walkable!
 	tm.add_placement({
 		"id": "harbor_hill_pavilion",
 		"kind": "harbor_hill_pavilion",
@@ -553,6 +560,16 @@ static func _populate_harbor_buildings(tm: IsleTileMapScript) -> void:
 		"h": 1,
 		"blocking": false,
 		"meta": {"harbor_builtin": true, "title_zh": "山坡木凉亭"},
+	})
+	tm.add_placement({
+		"id": "harbor_hill_pavilion_backdrop",
+		"kind": "harbor_pavilion_backdrop",
+		"cx": 68,
+		"cz": 28,
+		"w": 5,
+		"h": 3,
+		"blocking": true,
+		"meta": {"harbor_builtin": true, "parent_landmark": "harbor_hill_pavilion"},
 	})
 
 	# 4. Landmark C: East Coastal Headland Stone-Plinth "海港大灯塔" (replaces 1x1 miniature lighthouse; keeps hb_east_bench at 74,58..59 clear!)
@@ -581,11 +598,17 @@ static func _populate_harbor_furniture(tm: IsleTileMapScript, db: Variant = null
 	_place_harbor_prop(tm, "hb_plaza_bush_w", "furn_hydrangea_bush", 50, 58, 0, 1, 1, db)
 	_place_harbor_prop(tm, "hb_plaza_bush_e", "furn_hydrangea_bush", 62, 58, 0, 1, 1, db)
 
-	# North Plaza "潮音咖啡馆" Cozy Forecourt Flanks (outside doorway line cx=54..58!)
-	_place_harbor_prop(tm, "hb_cafe_lamp_w", "furn_wood_streetlamp", 52, 53, 0, 1, 1, db)
-	_place_harbor_prop(tm, "hb_cafe_lamp_e", "furn_wood_streetlamp", 59, 53, 0, 1, 1, db)
+	# North Plaza "潮音咖啡馆" Sunny Open-Air Bistro Patio SOUTH of awning (no parasols, central doorway cx=55..57 100% open!)
+	_place_harbor_prop(tm, "hb_cafe_lamp_w", "furn_wood_streetlamp", 51, 53, 0, 1, 1, db)
+	_place_harbor_prop(tm, "hb_cafe_lamp_e", "furn_wood_streetlamp", 61, 53, 0, 1, 1, db)
 	_place_harbor_prop(tm, "hb_cafe_bush_w", "furn_hydrangea_bush", 52, 51, 0, 1, 1, db)
 	_place_harbor_prop(tm, "hb_cafe_bush_e", "furn_hydrangea_bush", 59, 51, 0, 1, 1, db)
+	_place_harbor_prop(tm, "hb_cafe_patio_chair_wl", "furn_wooden_chair", 52, 54, 90, 1, 1, db)
+	_place_harbor_prop(tm, "hb_cafe_patio_table_w", "furn_stone_table", 53, 54, 0, 1, 1, db)
+	_place_harbor_prop(tm, "hb_cafe_patio_chair_wr", "furn_wooden_chair", 54, 54, 270, 1, 1, db)
+	_place_harbor_prop(tm, "hb_cafe_patio_chair_el", "furn_wooden_chair", 58, 54, 90, 1, 1, db)
+	_place_harbor_prop(tm, "hb_cafe_patio_table_e", "furn_stone_table", 59, 54, 0, 1, 1, db)
+	_place_harbor_prop(tm, "hb_cafe_patio_chair_er", "furn_wooden_chair", 60, 54, 270, 1, 1, db)
 
 	# Corner 1: East Coastal Outlook & Grand Lighthouse Nook (东岸灯塔观海角)
 	_place_harbor_prop(tm, "hb_east_bench", "furn_garden_bench", 74, 58, 90, 1, 2, db)
@@ -605,11 +628,13 @@ static func _populate_harbor_furniture(tm: IsleTileMapScript, db: Variant = null
 	_place_harbor_prop(tm, "hb_nw_deck_creel", "furn_lakeside_creel", 34, 37, 0, 1, 1, db)
 	_place_harbor_prop(tm, "hb_nw_deck_lamp", "furn_wood_streetlamp", 24, 36, 0, 1, 1, db)
 
-	# Corner 4: NE Terraced Garden & Sheltered Pavilion Tea Nook (东北山坡花庭茶座, L2)
-	_place_harbor_prop(tm, "hb_ne_tea_bench", "furn_garden_bench", 69, 30, 0, 2, 1, db)
-	_place_harbor_prop(tm, "hb_ne_stone_table", "furn_stone_table", 70, 32, 0, 1, 1, db)
-	_place_harbor_prop(tm, "hb_ne_stool_w", "furn_stone_stool", 68, 32, 90, 1, 1, db)
-	_place_harbor_prop(tm, "hb_ne_stool_e", "furn_stone_stool", 72, 32, 270, 1, 1, db)
+	# Corner 4: NE Terraced Garden & South-Facing Open Stage Pavilion (面南敞亭, L2)
+	# All seatable spots sit in the unobstructed south-eave visible strip (cz=31..33), facing South toward camera!
+	_place_harbor_prop(tm, "hb_ne_tea_bench", "furn_garden_bench", 68, 31, 0, 2, 1, db)
+	_place_harbor_prop(tm, "hb_ne_tea_bench_e", "furn_garden_bench", 71, 31, 0, 2, 1, db)
+	_place_harbor_prop(tm, "hb_ne_stone_table", "furn_stone_table", 70, 33, 0, 1, 1, db)
+	_place_harbor_prop(tm, "hb_ne_stool_w", "furn_stone_stool", 68, 33, 0, 1, 1, db)
+	_place_harbor_prop(tm, "hb_ne_stool_e", "furn_stone_stool", 72, 33, 0, 1, 1, db)
 	_place_harbor_prop(tm, "hb_ne_lamp", "furn_wood_streetlamp", 65, 34, 0, 1, 1, db)
 	_place_harbor_prop(tm, "hb_ne_bush_1", "furn_hydrangea_bush", 66, 30, 0, 1, 1, db)
 	_place_harbor_prop(tm, "hb_ne_bush_2", "furn_hydrangea_bush", 74, 30, 0, 1, 1, db)

@@ -600,6 +600,16 @@ static func _merge_mesh_bounds_recursive(node: Node, rel_xform: Transform3D, out
 		_merge_mesh_bounds_recursive(ch, cur_xf, out_state)
 
 
+func _is_item_pickable_in_current_mode(uid: String, iid: String) -> bool:
+	if site_id == "cafe_shop" and not decor_mode:
+		if db != null and db.item_has_tag(iid, "seat"):
+			return true
+		if uid in ["cf_counter", "cf_siphon", "cf_grinder"] or iid in ["furn_cafe_curved_counter", "furn_cafe_siphon_rig", "furn_cafe_vintage_grinder"]:
+			return true
+		return false
+	return true
+
+
 func pick_placed_item_hit_by_ray(ro: Vector3, rd: Vector3) -> Dictionary:
 	## Exact 3D ray-vs-AABB picking for indoor furniture using actual rendered MeshInstance3D bounds
 	## merged with footprint fallback AABB, returning {"uid", "t"} for cross-category depth sorting!
@@ -611,6 +621,8 @@ func pick_placed_item_hit_by_ray(ro: Vector3, rd: Vector3) -> Dictionary:
 		var it := it_v as Dictionary
 		var uid := String(it.get("uid", ""))
 		var iid := String(it.get("id", ""))
+		if not _is_item_pickable_in_current_mode(uid, iid):
+			continue
 		var rot := int(it.get("rot", 0))
 		var fp := IsleRoomLayoutScript.get_item_footprint(iid, db, rot)
 		var layer := IsleRoomLayoutScript.get_item_place_layer(iid, db)
@@ -677,7 +689,10 @@ func pick_placed_item_uid_at_world(wx: float, wz: float) -> String:
 	var c := IsleRoomLayoutScript.world_to_cell2(wx, wz)
 	for it_v in items:
 		var it := it_v as Dictionary
+		var uid := String(it.get("uid", ""))
 		var iid := String(it.get("id", ""))
+		if not _is_item_pickable_in_current_mode(uid, iid):
+			continue
 		var rot := int(it.get("rot", 0))
 		var fp := IsleRoomLayoutScript.get_item_footprint(iid, db, rot)
 		var r := Rect2i(int(it.get("x2", 0)), int(it.get("z2", 0)), fp.x, fp.y)
@@ -686,7 +701,7 @@ func pick_placed_item_uid_at_world(wx: float, wz: float) -> String:
 			var prio := 3 if layer == "surface" else (2 if layer == "floor" else (1 if layer == "wall" else 0))
 			if prio >= best_prio:
 				best_prio = prio
-				best_uid = String(it.get("uid", ""))
+				best_uid = uid
 	return best_uid
 
 
@@ -1755,12 +1770,14 @@ func _apply_indoor_camera_constraints(in_decor: bool) -> void:
 		var pitch_rad := absf(deg_to_rad(pitch_d))
 		var fit_w_m := room_w_m + left_door_extra + right_door_extra + 2.2
 		var fit_h_m := room_d_m * sin(pitch_rad) + wall_h_m * cos(pitch_rad) + 1.8
-		var shop_span_m := room_w_m + (5.0 if room_id == "main" else 3.0)
-		camera_rig.call("set_indoor_constraints", brect, peek_lim, zoom_t, pitch_d, target_y, site_id == Cabin.SITE, shop_span_m * 16.0, fit_w_m * 16.0, fit_h_m * 16.0)
+		var is_wide_venue := (site_id == Cabin.SITE) or (site_id == "cafe_shop" and room_w_m >= 22.0)
+		var shop_span_m := room_w_m + (5.0 if (site_id == Cabin.SITE and room_id == "main") else 3.0)
+		camera_rig.call("set_indoor_constraints", brect, peek_lim, zoom_t, pitch_d, target_y, is_wide_venue, shop_span_m * 16.0, fit_w_m * 16.0, fit_h_m * 16.0)
 	if player_actor != null and camera_rig.has_method("snap_immediate"):
 		camera_rig.call("set_follow_actor", not in_decor)
 		var focus_p: Vector3 = Vector3(0.0, 0.0, 0.25) if in_decor else (camera_rig.call("_target_for_actor") as Vector3)
-		if site_id == Cabin.SITE:
+		var wide_focus := (site_id == Cabin.SITE) or (site_id == "cafe_shop" and float(current_spec.get("width_m", 0.0)) >= 22.0)
+		if wide_focus:
 			focus_p = Vector3.ZERO
 			camera_rig.set_follow_actor(true)
 		camera_rig.call("snap_immediate", focus_p)

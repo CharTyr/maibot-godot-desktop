@@ -162,7 +162,8 @@ static func wing_label_zh(w_mode: String) -> String:
 
 
 static func _resolve_depth_z(spec: Dictionary) -> float:
-	return clampf(float(spec.get("depth_m", 3.0)), 2.0, 16.0)
+	var min_d: float = 1.15 if bool(spec.get("pass_through_arch", false)) else 2.0
+	return clampf(float(spec.get("depth_m", 3.0)), min_d, 16.0)
 
 
 static func compute_wing_world_xz(origin_xz: Vector2, rot_y_rad: float, local_offset: Vector2) -> Vector2:

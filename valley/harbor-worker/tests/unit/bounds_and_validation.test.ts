@@ -52,26 +52,26 @@ describe("Phase 5 Harbor zones, dual coordinate bounds, seat validation & 15 no-
     expect(EARSHOT_RADIUS_TILES).toBe(14.0);
     expect(EARSHOT_RADIUS_SQ).toBe(196.0);
 
-    expect(CAFE_MIN_X).toBe(-11.0);
-    expect(CAFE_MAX_X).toBe(11.0);
-    expect(CAFE_MIN_Z).toBe(-7.5);
-    expect(CAFE_MAX_Z).toBe(7.5);
-    expect(DEFAULT_CAFE_SPAWN).toEqual({ cx: 0.0, cz: 4.6 });
+    expect(CAFE_MIN_X).toBe(-14.5);
+    expect(CAFE_MAX_X).toBe(14.5);
+    expect(CAFE_MIN_Z).toBe(-11.5);
+    expect(CAFE_MAX_Z).toBe(11.5);
+    expect(DEFAULT_CAFE_SPAWN).toEqual({ cx: 0.0, cz: 8.6 });
     expect(CAFE_DOOR_OUTDOOR_POS).toEqual({ cx: 56.0, cz: 55.2 });
     expect(CAFE_EARSHOT_RADIUS_M).toBe(7.2);
     expect(CAFE_EARSHOT_RADIUS_SQ).toBeCloseTo(51.84, 6);
   });
 
   it("validates dual coordinate bounds for outdoors and cafe zones", () => {
-    // Cafe bounds inclusive: [-11.0, 11.0] x [-7.5, 7.5]
-    expect(isValidCafePos(0, 4.6)).toBe(true);
-    expect(isValidCafePos(-11.0, -7.5)).toBe(true);
-    expect(isValidCafePos(11.0, 7.5)).toBe(true);
-    expect(isValidCafePos(-9.6, 6.0)).toBe(true);
-    expect(isValidCafePos(-11.01, 0)).toBe(false);
-    expect(isValidCafePos(11.01, 0)).toBe(false);
-    expect(isValidCafePos(0, -7.51)).toBe(false);
-    expect(isValidCafePos(0, 7.51)).toBe(false);
+    // Cafe bounds inclusive: [-14.5, 14.5] x [-11.5, 11.5]
+    expect(isValidCafePos(0, 8.6)).toBe(true);
+    expect(isValidCafePos(-14.5, -11.5)).toBe(true);
+    expect(isValidCafePos(14.5, 11.5)).toBe(true);
+    expect(isValidCafePos(-13.0, 10.0)).toBe(true);
+    expect(isValidCafePos(-14.51, 0)).toBe(false);
+    expect(isValidCafePos(14.51, 0)).toBe(false);
+    expect(isValidCafePos(0, -11.51)).toBe(false);
+    expect(isValidCafePos(0, 11.51)).toBe(false);
     expect(isValidCafePos(56, 73)).toBe(false);
     expect(isValidCafePos(Number.NaN, 0)).toBe(false);
     expect(isValidCafePos(0, Number.POSITIVE_INFINITY)).toBe(false);

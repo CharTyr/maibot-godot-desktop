@@ -694,7 +694,10 @@ static func build_item_model(item_id: String, db: IsleContentDBScript, catalog: 
 		"furn_stone_stool":
 			_build_stone_piece(root, false)
 		"furn_stone_table":
-			_build_stone_piece(root, true)
+			if variant_override.strip_edges().to_lower() == "walnut_communal":
+				_build_walnut_communal_table(root)
+			else:
+				_build_stone_piece(root, true)
 		"furn_hay_bed":
 			_build_hay_bed(root)
 		"furn_brick_oven":
@@ -780,7 +783,7 @@ static func build_item_model(item_id: String, db: IsleContentDBScript, catalog: 
 		elif item_id.begins_with("dish_"):
 			_build_cooked_dish(root, item_id)
 		elif item_id.begins_with("cafe_") or item_id in ["furn_coffee_beans", "furn_bone_china_cup", "furn_siphon_brewer", "furn_cafe_curved_counter", "furn_cafe_siphon_rig", "furn_cafe_vintage_grinder", "furn_cafe_barstool", "furn_cafe_back_shelf", "furn_cafe_pendant_trio"]:
-			_build_cafe_item_or_prop(root, item_id, catalog, spawn_lights)
+			_build_cafe_item_or_prop(root, item_id, catalog, spawn_lights, variant_override)
 		else:
 			var col_s := String(idef.get("color", "#D4A876")) if not idef.is_empty() else "#D4A876"
 			var col := Color.html(col_s) if Color.html_is_valid(col_s) else Color("#D4A876")
@@ -2440,7 +2443,27 @@ static func _attach_coffee_steam_quads(parent: Node3D, pos: Vector3, sc: float =
 		parent.add_child(mi)
 
 
-static func _build_cafe_item_or_prop(root: Node3D, item_id: String, catalog: ValleyCatalog = null, spawn_lights: bool = true) -> void:
+static func _build_walnut_communal_table(root: Node3D) -> void:
+	## Warm walnut & antique-brass long communal cafe table segment (3.12m x 1.24m x 0.80m).
+	## Joined end-to-end in pairs to form the grand 7.0m centerpiece communal table in Harbor's 26x20m cafe!
+	_add_m7_petal_box(root, Vector3(0.0, 0.76, 0.0), Vector3(3.12, 0.09, 1.24), Color("#7A4E34"))
+	_add_m7_petal_box(root, Vector3(0.0, 0.71, 0.0), Vector3(2.96, 0.06, 1.08), Color("#583828"))
+	# Warm cream woven linen runner + subtle brass center trim
+	_add_m7_petal_box(root, Vector3(0.0, 0.812, 0.0), Vector3(3.04, 0.016, 0.38), Color("#F4E7CF"))
+	_add_m7_petal_box(root, Vector3(0.0, 0.822, 0.17), Vector3(3.02, 0.008, 0.025), Color("#C99A58"))
+	_add_m7_petal_box(root, Vector3(0.0, 0.822, -0.17), Vector3(3.02, 0.008, 0.025), Color("#C99A58"))
+	# Sturdy walnut trestle legs + lower brass foot stretcher
+	for lx in [-1.22, 1.22]:
+		for lz in [-0.42, 0.42]:
+			_add_m7_petal_box(root, Vector3(lx, 0.36, lz), Vector3(0.11, 0.70, 0.11), Color("#4E3226"))
+		_add_m7_petal_box(root, Vector3(lx, 0.18, 0.0), Vector3(0.09, 0.09, 0.84), Color("#5A3B2C"))
+	_add_m7_cyl(root, Vector3(0.0, 0.18, 0.0), 0.024, 0.024, 2.44, Color("#EAC465"), Vector3(0, 0, 90), 8, 0.42)
+	# Cozy stacked coffee journal books accent near one end
+	_add_m7_petal_box(root, Vector3(-0.78, 0.835, 0.02), Vector3(0.34, 0.04, 0.24), Color("#4A6B5C"), Vector3(0.0, 8.0, 0.0))
+	_add_m7_petal_box(root, Vector3(-0.76, 0.870, 0.01), Vector3(0.28, 0.032, 0.20), Color("#D87B5A"), Vector3(0.0, -6.0, 0.0))
+
+
+static func _build_cafe_item_or_prop(root: Node3D, item_id: String, catalog: ValleyCatalog = null, spawn_lights: bool = true, variant_override: String = "") -> void:
 	## Carbon §3.2 & §3.5: Cafe brews, takeout cup, 4 patron reward furniture, and 6 interior bar sculptures!
 	match item_id:
 		"cafe_takeout_coffee", "cafe_takeout_tide":
@@ -2531,14 +2554,27 @@ static func _build_cafe_item_or_prop(root: Node3D, item_id: String, catalog: Val
 				_add_m7_sphere_scaled(root, Vector3(sx, 0.39, 0.02), 0.088, Vector3.ONE, Color("#CBE8F6"))
 				_add_m7_sphere_scaled(root, Vector3(sx, 0.09, 0.02), 0.032, Vector3.ONE, Color("#FFAD4E"), Vector3.ZERO, Color("#FFAD4E"), 0.55)
 		"furn_cafe_curved_counter":
-			_add_m7_petal_box(root, Vector3(0.0, 0.50, 0.0), Vector3(4.6, 0.98, 0.88), Color("#6E4834"))
-			_add_m7_petal_box(root, Vector3(0.0, 1.02, 0.03), Vector3(4.76, 0.09, 1.02), Color("#4E3226"))
-			_add_m7_petal_box(root, Vector3(-2.15, 0.50, -0.58), Vector3(0.88, 0.98, 1.25), Color("#6E4834"))
-			_add_m7_petal_box(root, Vector3(-2.15, 1.02, -0.58), Vector3(1.02, 0.09, 1.35), Color("#4E3226"))
-			_add_m7_cyl(root, Vector3(0.0, 0.16, 0.50), 0.028, 0.028, 4.4, Color("#EAC465"), Vector3(0, 0, 90), 8, 0.42)
-			for si in range(14):
-				var sx := -2.0 + float(si) * 0.30
-				_add_m7_petal_box(root, Vector3(sx, 0.52, 0.45), Vector3(0.08, 0.86, 0.04), Color("#946244"))
+			var is_wide_hb := variant_override.strip_edges().to_lower() == "wide_harbor"
+			if is_wide_hb:
+				# Expanded 7.6m Harbor North Walnut Siphon Bar (seats 6 barstools cleanly!)
+				_add_m7_petal_box(root, Vector3(0.0, 0.50, 0.0), Vector3(7.6, 0.98, 0.88), Color("#6E4834"))
+				_add_m7_petal_box(root, Vector3(0.0, 1.02, 0.03), Vector3(7.78, 0.09, 1.02), Color("#4E3226"))
+				for rx_w in [-3.65, 3.65]:
+					_add_m7_petal_box(root, Vector3(rx_w, 0.50, -0.58), Vector3(0.88, 0.98, 1.25), Color("#6E4834"))
+					_add_m7_petal_box(root, Vector3(rx_w, 1.02, -0.58), Vector3(1.02, 0.09, 1.35), Color("#4E3226"))
+				_add_m7_cyl(root, Vector3(0.0, 0.16, 0.50), 0.028, 0.028, 7.4, Color("#EAC465"), Vector3(0, 0, 90), 8, 0.42)
+				for si in range(25):
+					var sx := -3.6 + float(si) * 0.30
+					_add_m7_petal_box(root, Vector3(sx, 0.52, 0.45), Vector3(0.08, 0.86, 0.04), Color("#946244"))
+			else:
+				_add_m7_petal_box(root, Vector3(0.0, 0.50, 0.0), Vector3(4.6, 0.98, 0.88), Color("#6E4834"))
+				_add_m7_petal_box(root, Vector3(0.0, 1.02, 0.03), Vector3(4.76, 0.09, 1.02), Color("#4E3226"))
+				_add_m7_petal_box(root, Vector3(-2.15, 0.50, -0.58), Vector3(0.88, 0.98, 1.25), Color("#6E4834"))
+				_add_m7_petal_box(root, Vector3(-2.15, 1.02, -0.58), Vector3(1.02, 0.09, 1.35), Color("#4E3226"))
+				_add_m7_cyl(root, Vector3(0.0, 0.16, 0.50), 0.028, 0.028, 4.4, Color("#EAC465"), Vector3(0, 0, 90), 8, 0.42)
+				for si in range(14):
+					var sx := -2.0 + float(si) * 0.30
+					_add_m7_petal_box(root, Vector3(sx, 0.52, 0.45), Vector3(0.08, 0.86, 0.04), Color("#946244"))
 			# Freshly brewed steaming cup waiting on center counter!
 			var cup_n := Node3D.new()
 			cup_n.position = Vector3(0.12, 1.06, 0.10)

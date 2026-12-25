@@ -14581,51 +14581,80 @@ func toggle_indoor_gyroid_mute_op(uid: String) -> Dictionary:
 
 
 static func _build_harbor_cafe_room_dict() -> Dictionary:
-	## Phase 5 Spacious Harbor "潮音咖啡馆" (19.2m x 12.0m x 5.2m, 14 fixed seats across 3 acoustic zones):
-	## 1. Center North Walnut Siphon Bar (4 barstools: cf_stool1..cf_stool4)
-	## 2. West Window Bistro Tables (3 tables x 2 chairs = 6 seats: cf_west_chair1..cf_west_chair6, x ~ -8.5..-5.0)
-	## 3. East Stone Hearth & Plush Sofa Lounge (1 two-seat sofa + 2 armchairs = 4 seats, x ~ +4.5..+8.5)
+	## Phase 5 Rework Grand Harbor "潮音咖啡馆" (26.0m x 20.0m x 5.4m, 28 fixed seats across 4 distinct areas,
+	## single-screen full-room framing at 1320x828 via shop_framing):
+	##   1. North Center Walnut Siphon Bar (6 barstools: cf_stool1..cf_stool6)
+	##   2. Central Long Communal Table (中央长条公共桌, 8 seats: cf_comm_chair1..cf_comm_chair8)
+	##   3. West Window Bistro Tables & Cushioned Window Booth (8 seats: cf_west_chair1..6 + 2-seat cf_west_booth1)
+	##   4. East Stone Hearth Lounge & SE Window Booth (6 seats: 2-seat cf_east_sofa + cf_east_arm1..2 + 2-seat cf_east_booth1)
 	return {
 		"theme": "walnut_cafe",
-		"width_m": 19.2,
-		"depth_m": 12.0,
-		"wall_height_m": 5.2,
+		"width_m": 26.0,
+		"depth_m": 20.0,
+		"wall_height_m": 5.4,
 		"items": [
-			# Cluster 1: Center North Walnut Siphon Bar (4 seats)
-			{"uid": "cf_shelf", "id": "furn_cafe_back_shelf", "x2": -3, "z2": -11, "rot": 0},
-			{"uid": "cf_counter", "id": "furn_cafe_curved_counter", "x2": -4, "z2": -7, "rot": 0},
-			{"uid": "cf_siphon", "id": "furn_cafe_siphon_rig", "x2": -3, "z2": -7, "rot": 0},
-			{"uid": "cf_grinder", "id": "furn_cafe_vintage_grinder", "x2": 3, "z2": -7, "rot": 0},
-			{"uid": "cf_pendant", "id": "furn_cafe_pendant_trio", "x2": 0, "z2": -7, "rot": 0},
-			{"uid": "cf_stool1", "id": "furn_cafe_barstool", "x2": -6, "z2": -3, "rot": 180},
-			{"uid": "cf_stool2", "id": "furn_cafe_barstool", "x2": -3, "z2": -3, "rot": 180},
-			{"uid": "cf_stool3", "id": "furn_cafe_barstool", "x2": 1, "z2": -3, "rot": 180},
-			{"uid": "cf_stool4", "id": "furn_cafe_barstool", "x2": 4, "z2": -3, "rot": 180},
-			{"uid": "cf_books", "id": "furn_bookshelf", "x2": -11, "z2": -11, "rot": 0},
-			# Cluster 2: West Window Bistro Tables (3 tables x 2 = 6 seats)
-			{"uid": "cf_w_plant", "id": "furn_coffee_plant", "x2": -18, "z2": -11, "rot": 0},
-			{"uid": "cf_w_tbl1", "id": "furn_stone_table", "x2": -15, "z2": -8, "rot": 0},
-			{"uid": "cf_w_cup1", "id": "furn_bone_china_cup", "x2": -14, "z2": -7, "rot": 0},
-			{"uid": "cf_west_chair1", "id": "furn_wooden_chair", "x2": -18, "z2": -7, "rot": 90},
-			{"uid": "cf_west_chair2", "id": "furn_wooden_chair", "x2": -11, "z2": -7, "rot": 270},
-			{"uid": "cf_w_tbl2", "id": "furn_stone_table", "x2": -15, "z2": -1, "rot": 0},
-			{"uid": "cf_w_cup2", "id": "furn_bone_china_cup", "x2": -14, "z2": 0, "rot": 0},
-			{"uid": "cf_west_chair3", "id": "furn_wooden_chair", "x2": -18, "z2": 0, "rot": 90},
-			{"uid": "cf_west_chair4", "id": "furn_wooden_chair", "x2": -11, "z2": 0, "rot": 270},
-			{"uid": "cf_w_tbl3", "id": "furn_stone_table", "x2": -15, "z2": 6, "rot": 0},
-			{"uid": "cf_w_cup3", "id": "furn_bone_china_cup", "x2": -14, "z2": 7, "rot": 0},
-			{"uid": "cf_west_chair5", "id": "furn_wooden_chair", "x2": -18, "z2": 7, "rot": 90},
-			{"uid": "cf_west_chair6", "id": "furn_wooden_chair", "x2": -11, "z2": 7, "rot": 270},
-			# Cluster 3: East Stone Hearth & Plush Sofa Lounge (2-seat sofa + 2 armchairs = 4 seats)
-			{"uid": "cf_rec", "id": "furn_record_player", "x2": 8, "z2": -11, "rot": 0},
-			{"uid": "cf_hearth", "id": "furn_harvest_hearth", "x2": 11, "z2": -11, "rot": 0},
-			{"uid": "cf_lamp", "id": "furn_floor_lamp", "x2": 17, "z2": -10, "rot": 0},
-			{"uid": "cf_east_rug", "id": "rug_harbor_mosaic", "x2": 12, "z2": -4, "rot": 0},
-			{"uid": "cf_east_coffee_tbl", "id": "furn_stone_table", "x2": 12, "z2": -4, "rot": 0},
-			{"uid": "cf_east_cup", "id": "furn_bone_china_cup", "x2": 13, "z2": -3, "rot": 0},
-			{"uid": "cf_east_sofa", "id": "furn_plush_sofa", "x2": 11, "z2": 2, "rot": 180},
-			{"uid": "cf_east_arm1", "id": "furn_harvest_chair", "x2": 8, "z2": -3, "rot": 90},
-			{"uid": "cf_east_arm2", "id": "furn_harvest_chair", "x2": 16, "z2": -3, "rot": 270},
+			# Area 1: North Center Walnut Siphon Bar (6 seats)
+			{"uid": "cf_shelf", "id": "furn_cafe_back_shelf", "x2": -11, "z2": -19, "rot": 0},
+			{"uid": "cf_books", "id": "furn_bookshelf", "x2": -3, "z2": -19, "rot": 0},
+			{"uid": "cf_shelf_e", "id": "furn_cafe_back_shelf", "x2": 5, "z2": -19, "rot": 0},
+			{"uid": "cf_counter", "id": "furn_cafe_curved_counter", "variant": "wide_harbor", "x2": -5, "z2": -14, "rot": 0},
+			{"uid": "cf_siphon", "id": "furn_cafe_siphon_rig", "x2": -6, "z2": -14, "rot": 0},
+			{"uid": "cf_grinder", "id": "furn_cafe_vintage_grinder", "x2": 5, "z2": -14, "rot": 0},
+			{"uid": "cf_pendant", "id": "furn_cafe_pendant_trio", "x2": -4, "z2": -14, "rot": 0},
+			{"uid": "cf_pendant_e", "id": "furn_cafe_pendant_trio", "x2": 4, "z2": -14, "rot": 0},
+			{"uid": "cf_stool1", "id": "furn_cafe_barstool", "x2": -9, "z2": -11, "rot": 180},
+			{"uid": "cf_stool2", "id": "furn_cafe_barstool", "x2": -6, "z2": -11, "rot": 180},
+			{"uid": "cf_stool3", "id": "furn_cafe_barstool", "x2": -3, "z2": -11, "rot": 180},
+			{"uid": "cf_stool4", "id": "furn_cafe_barstool", "x2": 0, "z2": -11, "rot": 180},
+			{"uid": "cf_stool5", "id": "furn_cafe_barstool", "x2": 3, "z2": -11, "rot": 180},
+			{"uid": "cf_stool6", "id": "furn_cafe_barstool", "x2": 6, "z2": -11, "rot": 180},
+			# Area 2: Central Long Communal Table (中央长条公共桌, 8 seats)
+			{"uid": "cf_comm_rug", "id": "rug_woven_kilim", "x2": -2, "z2": 1, "rot": 0},
+			{"uid": "cf_comm_tbl_w", "id": "furn_stone_table", "variant": "walnut_communal", "x2": -5, "z2": 1, "rot": 0},
+			{"uid": "cf_comm_tbl_e", "id": "furn_stone_table", "variant": "walnut_communal", "x2": 2, "z2": 1, "rot": 0},
+			{"uid": "cf_comm_siphon", "id": "furn_siphon_brewer", "x2": -2, "z2": 2, "rot": 0},
+			{"uid": "cf_comm_beans", "id": "furn_coffee_beans", "x2": 1, "z2": 1, "rot": 0},
+			{"uid": "cf_comm_cup1", "id": "furn_bone_china_cup", "x2": -6, "z2": 1, "rot": 0},
+			{"uid": "cf_comm_cup2", "id": "furn_bone_china_cup", "x2": 4, "z2": 1, "rot": 0},
+			{"uid": "cf_comm_chair1", "id": "furn_wooden_chair", "x2": -7, "z2": -2, "rot": 0},
+			{"uid": "cf_comm_chair2", "id": "furn_wooden_chair", "x2": -3, "z2": -2, "rot": 0},
+			{"uid": "cf_comm_chair3", "id": "furn_wooden_chair", "x2": 1, "z2": -2, "rot": 0},
+			{"uid": "cf_comm_chair4", "id": "furn_wooden_chair", "x2": 5, "z2": -2, "rot": 0},
+			{"uid": "cf_comm_chair5", "id": "furn_wooden_chair", "x2": -7, "z2": 6, "rot": 180},
+			{"uid": "cf_comm_chair6", "id": "furn_wooden_chair", "x2": -3, "z2": 6, "rot": 180},
+			{"uid": "cf_comm_chair7", "id": "furn_wooden_chair", "x2": 1, "z2": 6, "rot": 180},
+			{"uid": "cf_comm_chair8", "id": "furn_wooden_chair", "x2": 5, "z2": 6, "rot": 180},
+			# Area 3: West Window Bistro Tables & Cushioned Window Booth (8 seats)
+			{"uid": "cf_w_plant", "id": "furn_coffee_plant", "x2": -24, "z2": -18, "rot": 0},
+			{"uid": "cf_w_tbl1", "id": "furn_stone_table", "x2": -20, "z2": -13, "rot": 0},
+			{"uid": "cf_w_cup1", "id": "furn_bone_china_cup", "x2": -19, "z2": -12, "rot": 0},
+			{"uid": "cf_west_chair1", "id": "furn_wooden_chair", "x2": -24, "z2": -13, "rot": 90},
+			{"uid": "cf_west_chair2", "id": "furn_wooden_chair", "x2": -15, "z2": -13, "rot": 270},
+			{"uid": "cf_w_tbl2", "id": "furn_stone_table", "x2": -20, "z2": -5, "rot": 0},
+			{"uid": "cf_w_cup2", "id": "furn_bone_china_cup", "x2": -19, "z2": -4, "rot": 0},
+			{"uid": "cf_west_chair3", "id": "furn_wooden_chair", "x2": -24, "z2": -5, "rot": 90},
+			{"uid": "cf_west_chair4", "id": "furn_wooden_chair", "x2": -15, "z2": -5, "rot": 270},
+			{"uid": "cf_west_booth1", "id": "furn_window_daybed_bench", "x2": -25, "z2": 1, "rot": 90},
+			{"uid": "cf_w_tbl3", "id": "furn_stone_table", "x2": -18, "z2": 3, "rot": 0},
+			{"uid": "cf_w_cup3", "id": "furn_bone_china_cup", "x2": -17, "z2": 4, "rot": 0},
+			{"uid": "cf_w_tbl4", "id": "furn_stone_table", "x2": -20, "z2": 14, "rot": 0},
+			{"uid": "cf_w_cup4", "id": "furn_bone_china_cup", "x2": -19, "z2": 15, "rot": 0},
+			{"uid": "cf_west_chair5", "id": "furn_wooden_chair", "x2": -24, "z2": 14, "rot": 90},
+			{"uid": "cf_west_chair6", "id": "furn_wooden_chair", "x2": -15, "z2": 14, "rot": 270},
+			# Area 4: East Stone Hearth Lounge & SE East-Window Booth (6 seats)
+			{"uid": "cf_rec", "id": "furn_record_player", "x2": 11, "z2": -19, "rot": 0},
+			{"uid": "cf_hearth", "id": "furn_harvest_hearth", "x2": 15, "z2": -19, "rot": 0},
+			{"uid": "cf_lamp", "id": "furn_floor_lamp", "x2": 22, "z2": -18, "rot": 0},
+			{"uid": "cf_east_rug", "id": "rug_harbor_mosaic", "x2": 16, "z2": -11, "rot": 0},
+			{"uid": "cf_east_coffee_tbl", "id": "furn_stone_table", "x2": 17, "z2": -10, "rot": 0},
+			{"uid": "cf_east_cup", "id": "furn_bone_china_cup", "x2": 18, "z2": -9, "rot": 0},
+			{"uid": "cf_east_sofa", "id": "furn_plush_sofa", "x2": 15, "z2": -3, "rot": 180},
+			{"uid": "cf_east_arm1", "id": "furn_harvest_chair", "x2": 12, "z2": -10, "rot": 90},
+			{"uid": "cf_east_arm2", "id": "furn_harvest_chair", "x2": 22, "z2": -10, "rot": 270},
+			{"uid": "cf_east_booth1", "id": "furn_window_daybed_bench", "x2": 22, "z2": 5, "rot": 270},
+			{"uid": "cf_e_tbl2", "id": "furn_stone_table", "x2": 15, "z2": 7, "rot": 0},
+			{"uid": "cf_e_cup2", "id": "furn_bone_china_cup", "x2": 16, "z2": 8, "rot": 0},
+			{"uid": "cf_e_plant", "id": "furn_potted_plant", "x2": 11, "z2": 15, "rot": 0},
 		],
 	}
 
@@ -14667,12 +14696,17 @@ func enter_cafe_shop() -> Dictionary:
 		_play_world_foley("door_step")
 		ValleyPocketUiTheme.play_sfx("open", self)
 		# Elevate counter-top coffee gear & tabletop cups cleanly!
+		var bar_top_y := 1.20 if on_harbor_now else 1.06
 		for top_uid in ["cf_siphon", "cf_grinder"]:
 			var tn := interior_stage.get_furniture_node(top_uid)
 			if tn != null:
-				tn.position.y = 1.06
+				tn.position.y = bar_top_y
 		if on_harbor_now:
-			for cup_uid in ["cf_w_cup1", "cf_w_cup2", "cf_w_cup3", "cf_east_cup"]:
+			for comm_uid in ["cf_comm_siphon", "cf_comm_beans", "cf_comm_cup1", "cf_comm_cup2"]:
+				var cmn := interior_stage.get_furniture_node(comm_uid)
+				if cmn != null:
+					cmn.position.y = 0.92
+			for cup_uid in ["cf_w_cup1", "cf_w_cup2", "cf_w_cup3", "cf_w_cup4", "cf_east_cup", "cf_e_cup2"]:
 				var cn := interior_stage.get_furniture_node(cup_uid)
 				if cn != null:
 					cn.position.y = 0.78
@@ -14681,13 +14715,13 @@ func enter_cafe_shop() -> Dictionary:
 		if world_props != null and reg_cf != null:
 			var b_rec := world_props._ensure_unique_npc_record(reg_cf, "barista_beidou", "焙豆")
 			if not b_rec.is_empty():
-				var barista_pos := Vector3(0.25, 0.0, -4.15) if on_harbor_now else Vector3(0.15, 0.0, -1.72)
+				var barista_pos := Vector3(0.0, 0.0, -7.85) if on_harbor_now else Vector3(0.15, 0.0, -1.72)
 				interior_stage.spawn_indoor_npc("barista_beidou", barista_pos, Vector2(0.0, 1.0), b_rec, "焙豆")
 		if on_harbor_now:
 			if harbor_peers != null:
 				harbor_peers.ensure_indoor_peers_root(interior_stage)
 				harbor_peers.refresh_for_local_zone()
-			var sp_in := player_actor.current_anchor_pos if player_actor != null else Vector3(0.0, 0.0, 4.35)
+			var sp_in := player_actor.current_anchor_pos if player_actor != null else Vector3(0.0, 0.0, 8.55)
 			if harbor_net != null:
 				harbor_net.send_move(sp_in.x, sp_in.z, sp_in.x, sp_in.z, [], "cafe")
 				harbor_net.send_state({"zone": "cafe", "cx": sp_in.x, "cz": sp_in.z, "seat_uid": "", "umbrella_id": ""})

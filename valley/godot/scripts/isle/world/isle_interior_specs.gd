@@ -548,7 +548,34 @@ static func site_room_spec(site_id: String, room_id: String, ctx: Dictionary = {
 		if base_theme.is_empty() or not _rsb().has_theme_id(base_theme):
 			base_theme = "oak_warm"
 		if is_spacious_harbor:
-			var ortho_h := clampf(maxf(cw_m * 0.92, cd_m * 1.38) + 2.0, 13.8, 21.2)
+			var is_grand_harbor := cw_m >= 24.0
+			var ortho_h := 20.5 if is_grand_harbor else clampf(maxf(cw_m * 0.92, cd_m * 1.38) + 2.0, 13.8, 21.2)
+			var harbor_floor_zones: Array = [
+				{"theme": "terracotta_bakery", "rect": [-5.2, -cd_m * 0.5 + 0.3, 10.4, 4.4]},
+				{"theme": "terracotta_bakery", "rect": [5.8, -cd_m * 0.5 + 0.5, 6.8, 7.6]},
+			] if is_grand_harbor else [
+				{"theme": "terracotta_bakery", "rect": [-4.4, -cd_m * 0.5 + 0.3, 8.8, 3.6]},
+				{"theme": "terracotta_bakery", "rect": [4.2, -cd_m * 0.5 + 0.5, 4.9, 5.2]},
+			]
+			var harbor_windows: Array = [
+				{"wall": "back", "offset": -10.8, "y": 2.75},
+				{"wall": "back", "offset": -7.4, "y": 2.75},
+				{"wall": "back", "offset": 7.4, "y": 2.75},
+				{"wall": "back", "offset": 10.8, "y": 2.75},
+				{"wall": "left", "offset": -5.6, "y": 2.75},
+				{"wall": "left", "offset": 0.0, "y": 2.75},
+				{"wall": "left", "offset": 5.6, "y": 2.75},
+				{"wall": "right", "offset": -5.6, "y": 2.75},
+				{"wall": "right", "offset": 0.0, "y": 2.75},
+				{"wall": "right", "offset": 5.6, "y": 2.75},
+			] if is_grand_harbor else [
+				{"wall": "back", "offset": -5.8, "y": 2.65},
+				{"wall": "back", "offset": 5.8, "y": 2.65},
+				{"wall": "left", "offset": -2.0, "y": 2.65},
+				{"wall": "left", "offset": 2.2, "y": 2.65},
+				{"wall": "right", "offset": -2.0, "y": 2.65},
+				{"wall": "right", "offset": 2.2, "y": 2.65},
+			]
 			return {
 				"site_id": "cafe_shop",
 				"room_id": "main",
@@ -568,10 +595,7 @@ static func site_room_spec(site_id: String, room_id: String, ctx: Dictionary = {
 					"left": "butter_moss",
 					"right": "butter_moss",
 				},
-				"floor_zones": [
-					{"theme": "terracotta_bakery", "rect": [-4.4, -cd_m * 0.5 + 0.3, 8.8, 3.6]},
-					{"theme": "terracotta_bakery", "rect": [4.2, -cd_m * 0.5 + 0.5, 4.9, 5.2]},
-				],
+				"floor_zones": harbor_floor_zones,
 				"finishes": {
 					"paper": "wall_cream",
 					"dado": "wood_dark",
@@ -583,14 +607,7 @@ static func site_room_spec(site_id: String, room_id: String, ctx: Dictionary = {
 				"camera_zoom": 1.0,
 				"camera_peek_limit": 16.0,
 				"editable": false,
-				"windows": [
-					{"wall": "back", "offset": -5.8, "y": 2.65},
-					{"wall": "back", "offset": 5.8, "y": 2.65},
-					{"wall": "left", "offset": -2.0, "y": 2.65},
-					{"wall": "left", "offset": 2.2, "y": 2.65},
-					{"wall": "right", "offset": -2.0, "y": 2.65},
-					{"wall": "right", "offset": 2.2, "y": 2.65},
-				],
+				"windows": harbor_windows,
 				"links": [],
 			}
 		return {

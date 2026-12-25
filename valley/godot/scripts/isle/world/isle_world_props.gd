@@ -5027,7 +5027,8 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 				w_c.position = Vector3(wx_c, 1.17, fz + 0.02); cf_piv.add_child(w_c)
 			_add_catalog_piece(cf_piv, "door_double_glass_french", Vector3(-0.12, 0.72, fz), 0.0, Vector3.ONE * 0.95, "oak_classic")
 			_add_catalog_piece(cf_piv, "stone_steps_2m", Vector3(-0.12, 0.0, fz + 0.64), 0.0, Vector3(0.98, 0.74, 0.62))
-			_add_catalog_piece(cf_piv, "awning_striped_cafe_3m", Vector3(-0.12, 3.66, fz + 0.05), 0.0, Vector3(0.80, 1.00, 1.02), "teal_stripe")
+			# Compact striped facade awning covering ONLY the doorway/window strip (never overhanging forecourt seating!)
+			_add_catalog_piece(cf_piv, "awning_striped_cafe_3m", Vector3(-0.12, 3.66, fz + 0.04), 0.0, Vector3(0.80, 1.00, 0.76), "teal_stripe")
 			# Mahogany Signboard w/ Brass Coffee Bean Emblem (seated cleanly below 4.92m roof eave & above awning)
 			var sb_out := _make_palette_box(Vector3(2.36, 0.56, 0.12), "wood_dark")
 			sb_out.position = Vector3(-0.12, 4.48, fz + 0.11); cf_piv.add_child(sb_out)
@@ -5064,22 +5065,27 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 			cl.position = Vector3(-1.54, 2.88, fz + 0.55)
 			cl.light_color = Color("#FFB85C"); cl.light_energy = 0.48; cl.omni_range = 4.0; cl.omni_attenuation = 1.8
 			cf_piv.add_child(cl)
-			# Outdoor Patio Bistro Table + Parasol Set tucked cleanly inside 4x3 cafe plot!
-			if catalog != null and catalog.has_block("outdoor_cafe_bistro_set"):
-				var cf_bistro := _add_catalog_piece(cf_piv, "outdoor_cafe_bistro_set", Vector3(2.22, 0.0, fz + 0.72), -14.0, Vector3.ONE * 0.72, "teal_parasol")
-				if cf_bistro != null:
-					_attach_model_solid_collider(cf_piv, cf_bistro, "CafeBistroSolid", 0.06, 1.45)
-			else:
+			# Anti-occlusion outdoor patio rule: NEVER place a parasol-covered bistro under the eave!
+			# On Harbor, real seatable open-air bistro tables & chairs sit south of the awning on the cobblestone forecourt (cz=54).
+			# On home island (self-contained 4x3 plot), render an open-air parasol-free bistro table + chairs clear of the awning.
+			var cafe_meta: Dictionary = p.get("meta", {}) as Dictionary if (p.get("meta") is Dictionary) else {}
+			var is_harbor_cafe := bool(cafe_meta.get("harbor_cafe", false)) or (tile_map != null and tile_map.is_harbor_bay())
+			if not is_harbor_cafe:
+				var bt_z := fz + 0.96
 				var bt_post := _make_palette_box(Vector3(0.12, 0.66, 0.12), "iron_dark")
-				bt_post.position = Vector3(2.12, 0.33, fz + 0.74); cf_piv.add_child(bt_post)
+				bt_post.position = Vector3(2.18, 0.33, bt_z); cf_piv.add_child(bt_post)
 				var bt_top := _make_palette_box(Vector3(0.84, 0.07, 0.84), "wood_cedar")
-				bt_top.position = Vector3(2.12, 0.68, fz + 0.74); cf_piv.add_child(bt_top)
-				for ch_x in [1.54, 2.70]:
-					var ch_s := _make_palette_box(Vector3(0.40, 0.06, 0.40), "wood_oak")
-					ch_s.position = Vector3(ch_x, 0.40, fz + 0.74); cf_piv.add_child(ch_s)
-					var ch_l := _make_palette_box(Vector3(0.10, 0.40, 0.10), "wood_dark")
-					ch_l.position = Vector3(ch_x, 0.20, fz + 0.74); cf_piv.add_child(ch_l)
-				_add_solid_box_collider(cf_piv, "CafeBistroSolid", Vector3(1.56, 0.90, 0.90), Vector3(2.12, 0.45, fz + 0.74))
+				bt_top.position = Vector3(2.18, 0.68, bt_z); cf_piv.add_child(bt_top)
+				var bt_cup := _make_palette_box(Vector3(0.18, 0.14, 0.18), "wall_cream")
+				bt_cup.position = Vector3(2.10, 0.78, bt_z); cf_piv.add_child(bt_cup)
+				for ch_x in [1.56, 2.80]:
+					var ch_s := _make_palette_box(Vector3(0.42, 0.06, 0.42), "wood_oak")
+					ch_s.position = Vector3(ch_x, 0.42, bt_z); cf_piv.add_child(ch_s)
+					var ch_b := _make_palette_box(Vector3(0.06, 0.46, 0.40), "wood_dark")
+					ch_b.position = Vector3(ch_x + (-0.18 if ch_x < 2.18 else 0.18), 0.66, bt_z); cf_piv.add_child(ch_b)
+					var ch_l := _make_palette_box(Vector3(0.10, 0.42, 0.10), "wood_dark")
+					ch_l.position = Vector3(ch_x, 0.21, bt_z); cf_piv.add_child(ch_l)
+				_add_solid_box_collider(cf_piv, "CafeBistroSolid", Vector3(1.66, 0.90, 0.92), Vector3(2.18, 0.45, bt_z))
 			var ab_f := _make_palette_box(Vector3(0.54, 0.72, 0.08), "wood_dark")
 			ab_f.position = Vector3(-1.72, 0.36, fz + 0.68); ab_f.rotation_degrees = Vector3(-12.0, 16.0, 0.0); cf_piv.add_child(ab_f)
 			var ab_b := _make_palette_box(Vector3(0.44, 0.58, 0.10), "roof_moss_green")
@@ -5087,8 +5093,6 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 			_add_solid_box_collider(cf_piv, "CafeBoardSolid", Vector3(0.56, 0.78, 0.34), Vector3(-1.72, 0.39, fz + 0.68))
 
 			# Phase 5 Outdoor Presence Awareness: Warm Interior Window Glow + Live "屋内 N 人" Entrance Plaque
-			var cafe_meta: Dictionary = p.get("meta", {}) as Dictionary if (p.get("meta") is Dictionary) else {}
-			var is_harbor_cafe := bool(cafe_meta.get("harbor_cafe", false)) or (tile_map != null and tile_map.is_harbor_bay())
 			var occ_excl: Array[Node] = [piv_c]
 			if is_harbor_cafe:
 				_harbor_cafe_window_panes.clear()
@@ -5164,12 +5168,12 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 			_merge_static_landmark_meshes(cf_piv, "CafeCabinStatic", occ_excl)
 		return root
 
-	if kind == "harbor_arch_wing":
-		# Invisible 2D tile nav footprint paired with harbor_port_arch's 3D BuildingWingL / BuildingWingR colliders.
+	if kind == "harbor_arch_wing" or kind == "harbor_pavilion_backdrop":
+		# Invisible 2D tile nav footprint paired with harbor_port_arch's wing colliders or harbor_hill_pavilion's backdrop collider.
 		return root
 
 	if kind == "harbor_port_arch":
-		# Phase 5 Landmark A: Walk-through South Pier Gatehouse ("港务拱门门楼") built via OutdoorBuildingBuilder pass_through_arch!
+		# Phase 5 Landmark A: Shallow Walk-Through South Pier Gatehouse ("港务拱门门楼", depth = 1.42m <= 1.5m -> <0.5s transit!)
 		if catalog != null:
 			var arch_piv := Node3D.new()
 			arch_piv.name = "HarborPortArchPivot"
@@ -5178,12 +5182,12 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 				"id": "harbor_port_arch_bldg",
 				"pos": [0.0, 0.0, 0.0],
 				"width_m": 10.8,
-				"depth_m": 3.4,
+				"depth_m": 1.42,
 				"floors": 1,
-				"floor_height_m": 3.85,
-				"plinth_height_m": 0.64,
-				"roof_type": "hip_pavilion",
-				"roof_height_m": 2.15,
+				"floor_height_m": 3.80,
+				"plinth_height_m": 0.62,
+				"roof_type": "gable_wide",
+				"roof_height_m": 1.56,
 				"pass_through_arch": true,
 				"arch_width_m": 5.4,
 				"arch_height_m": 3.35,
@@ -5196,56 +5200,65 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 			}
 			var arch_bldg := OutdoorBuildingBuilder.build_building_node(arch_spec, catalog)
 			arch_piv.add_child(arch_bldg)
+			root.set_meta("arch_depth_m", float(arch_spec["depth_m"]))
 			var fz_a := OutdoorBuildingBuilder.compute_front_wall_local_z(arch_spec, 0)
-			# Cantilevered striped harbor eaves awnings flanking both wings + warm gatehouse plaque
+			# Compact striped harbor eaves awnings flanking ONLY the solid wings (never over the central archway!)
 			for sx_a in [-3.95, 3.95]:
 				if catalog.has_block("awning_striped_cafe_3m"):
-					_add_catalog_piece(arch_piv, "awning_striped_cafe_3m", Vector3(sx_a, 3.28, fz_a + 0.05), 0.0, Vector3(0.84, 0.96, 0.96), "teal_stripe")
-					_add_catalog_piece(arch_piv, "awning_striped_cafe_3m", Vector3(sx_a, 3.28, -fz_a - 0.05), 180.0, Vector3(0.84, 0.96, 0.96), "teal_stripe")
+					_add_catalog_piece(arch_piv, "awning_striped_cafe_3m", Vector3(sx_a, 3.24, fz_a + 0.04), 0.0, Vector3(0.82, 0.92, 0.68), "teal_stripe")
+					_add_catalog_piece(arch_piv, "awning_striped_cafe_3m", Vector3(sx_a, 3.24, -fz_a - 0.04), 180.0, Vector3(0.82, 0.92, 0.68), "teal_stripe")
 				else:
-					var eave_b := _make_palette_box(Vector3(2.45, 0.16, 0.85), "roof_terracotta")
-					eave_b.position = Vector3(sx_a, 3.22, fz_a + 0.42)
+					var eave_b := _make_palette_box(Vector3(2.45, 0.16, 0.64), "roof_terracotta")
+					eave_b.position = Vector3(sx_a, 3.20, fz_a + 0.32)
 					arch_piv.add_child(eave_b)
 			for fz_sign: float in [-1.0, 1.0]:
-				var plaque_z: float = fz_sign * (fz_a + 0.14)
-				var sg_frame := _make_palette_box(Vector3(3.10, 0.56, 0.12), "wood_dark")
-				sg_frame.position = Vector3(0.0, 3.96, plaque_z)
+				var plaque_z: float = fz_sign * (fz_a + 0.12)
+				var sg_frame := _make_palette_box(Vector3(3.10, 0.54, 0.12), "wood_dark")
+				sg_frame.position = Vector3(0.0, 3.92, plaque_z)
 				arch_piv.add_child(sg_frame)
-				var sg_inlay := _make_palette_box(Vector3(2.82, 0.38, 0.14), "fabric_navy")
-				sg_inlay.position = Vector3(0.0, 3.96, plaque_z + fz_sign * 0.02)
+				var sg_inlay := _make_palette_box(Vector3(2.82, 0.36, 0.14), "fabric_navy")
+				sg_inlay.position = Vector3(0.0, 3.92, plaque_z + fz_sign * 0.02)
 				arch_piv.add_child(sg_inlay)
 				var sg_crest := _make_palette_box(Vector3(0.32, 0.24, 0.16), "brass_gold")
-				sg_crest.position = Vector3(0.0, 3.96, plaque_z + fz_sign * 0.04)
+				sg_crest.position = Vector3(0.0, 3.92, plaque_z + fz_sign * 0.04)
 				arch_piv.add_child(sg_crest)
 			# Warm iron wall lanterns + OmniLight3Ds flanking the archway on pier-facing side
 			for lx_a in [-2.92, 2.92]:
-				_add_catalog_piece(arch_piv, "lantern_wall_iron", Vector3(lx_a, 2.75, fz_a + 0.08), 0.0, Vector3.ONE * 1.02)
+				_add_catalog_piece(arch_piv, "lantern_wall_iron", Vector3(lx_a, 2.72, fz_a + 0.06), 0.0, Vector3.ONE * 1.00)
 				var alt := OmniLight3D.new()
-				alt.position = Vector3(lx_a, 2.92, fz_a + 0.62)
+				alt.position = Vector3(lx_a, 2.90, fz_a + 0.56)
 				alt.light_color = Color("#FFBC64")
 				alt.light_energy = 0.56
 				alt.omni_range = 5.4
 				alt.omni_attenuation = 1.65
 				alt.shadow_enabled = false
 				arch_piv.add_child(alt)
-			var arch_crown := OutdoorBuildingBuilder.compute_crown_placement(arch_spec, "roof_weathervane_spire", 1.24)
-			_add_catalog_piece(arch_piv, "roof_weathervane_spire", arch_crown["pos"] as Vector3, float(arch_crown["rot_y"]), Vector3.ONE * 1.24)
+			var arch_crown := OutdoorBuildingBuilder.compute_crown_placement(arch_spec, "roof_weathervane_spire", 1.18)
+			_add_catalog_piece(arch_piv, "roof_weathervane_spire", arch_crown["pos"] as Vector3, float(arch_crown["rot_y"]), Vector3.ONE * 1.18)
 			_merge_static_landmark_meshes(arch_piv, "HarborPortArchStatic", [arch_bldg])
 		return root
 
 	if kind == "harbor_hill_pavilion":
-		# Phase 5 Landmark B: Semi-Open NE L2 Timber Pavilion ("山坡木凉亭") with 0 walls & walkable tea seating inside!
+		# Phase 5 Landmark B: South-Facing Open Stage Timber Pavilion ("面南敞亭 · 山坡木凉亭")
+		# - Shallow 10.2m x 4.0m hip_pavilion roof shifted NORTH over cz=28.8..30.8 (south eave at local z=-0.43m, y=3.79m)
+		# - Northern covered half houses ornate lattice-window back screen (花窗背墙), carved tea counter (茶台) + tea set,
+		#   and decorative backed benches, strictly blocked by PavilionBackdropSolid (cz=28..30) so characters never hide under roof!
+		# - Sunny south-eave verandah (cz=31..33) hosts all seatable benches & stone tea stools facing South with 0% occlusion!
 		if catalog != null:
+			var pav_piv := Node3D.new()
+			pav_piv.name = "HarborHillPavilionPivot"
+			root.add_child(pav_piv)
+			var pav_roof_z := -2.85
 			var pav_spec := {
 				"id": "harbor_hill_pavilion_bldg",
-				"pos": [0.0, 0.0, 0.0],
-				"width_m": 10.6,
-				"depth_m": 9.0,
+				"pos": [0.0, 0.0, pav_roof_z],
+				"width_m": 10.2,
+				"depth_m": 4.0,
 				"floors": 1,
-				"floor_height_m": 3.35,
+				"floor_height_m": 3.55,
 				"plinth_height_m": 0.24,
 				"roof_type": "hip_pavilion",
-				"roof_height_m": 2.15,
+				"roof_height_m": 1.95,
 				"open_pavilion": true,
 				"wing_mode": "none",
 				"theme": "timber_cream",
@@ -5254,7 +5267,102 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 				"roof_alt_ramp": "wood_dark",
 			}
 			var pav_node := OutdoorBuildingBuilder.build_building_node(pav_spec, catalog)
-			root.add_child(pav_node)
+			pav_piv.add_child(pav_node)
+			root.set_meta("pavilion_roof_depth_m", float(pav_spec["depth_m"]))
+			root.set_meta("pavilion_south_eave_local_z", pav_roof_z + float(pav_spec["depth_m"]) * 0.5 + 0.42)
+
+			# Unified low stone-bordered timber stage deck visually linking north tea backdrop & south verandah seating!
+			var deck_stone := _make_palette_box(Vector3(10.6, 0.05, 5.95), "stone_warm")
+			deck_stone.position = Vector3(0.0, 0.02, -1.95)
+			pav_piv.add_child(deck_stone)
+			var deck_wood := _make_palette_box(Vector3(10.0, 0.04, 5.45), "wood_oak")
+			deck_wood.position = Vector3(0.0, 0.045, -1.95)
+			pav_piv.add_child(deck_wood)
+
+			# Ornate 3-bay wooden lattice-window back screen (花窗背墙) along the northern covered edge (z = -4.60m)
+			var back_z := -4.60
+			var wainscot := _make_palette_box(Vector3(9.60, 1.02, 0.16), "wood_cedar")
+			wainscot.position = Vector3(0.0, 0.72, back_z)
+			pav_piv.add_child(wainscot)
+			var top_beam := _make_palette_box(Vector3(9.72, 0.22, 0.22), "wood_dark")
+			top_beam.position = Vector3(0.0, 3.44, back_z)
+			pav_piv.add_child(top_beam)
+			var mid_rail := _make_palette_box(Vector3(9.64, 0.14, 0.20), "wood_dark")
+			mid_rail.position = Vector3(0.0, 1.24, back_z)
+			pav_piv.add_child(mid_rail)
+			for mx_p in [-4.72, -1.62, 1.62, 4.72]:
+				var mull := _make_palette_box(Vector3(0.18, 3.28, 0.22), "wood_dark")
+				mull.position = Vector3(mx_p, 1.88, back_z)
+				pav_piv.add_child(mull)
+			for bay_cx in [-3.17, 0.0, 3.17]:
+				var shoji := _make_palette_box(Vector3(2.92, 2.04, 0.07), "wall_cream")
+				shoji.position = Vector3(bay_cx, 2.32, back_z - 0.02)
+				pav_piv.add_child(shoji)
+				# Horizontal & vertical cedar lattice muntin bars (花窗格栅)
+				for ly_b in [1.72, 2.32, 2.92]:
+					var h_bar := _make_palette_box(Vector3(2.94, 0.07, 0.12), "wood_cedar")
+					h_bar.position = Vector3(bay_cx, ly_b, back_z + 0.02)
+					pav_piv.add_child(h_bar)
+				for lx_off in [-0.96, -0.32, 0.32, 0.96]:
+					var v_bar := _make_palette_box(Vector3(0.07, 2.06, 0.12), "wood_cedar")
+					v_bar.position = Vector3(bay_cx + lx_off, 2.32, back_z + 0.02)
+					pav_piv.add_child(v_bar)
+				# Decorative circular lattice medallion in center of each bay
+				var med_ring := _make_palette_box(Vector3(0.72, 0.72, 0.14), "wood_dark")
+				med_ring.position = Vector3(bay_cx, 2.32, back_z + 0.03)
+				med_ring.rotation_degrees.z = 45.0
+				pav_piv.add_child(med_ring)
+				var med_in := _make_palette_box(Vector3(0.50, 0.50, 0.16), "wall_cream")
+				med_in.position = Vector3(bay_cx, 2.32, back_z + 0.04)
+				med_in.rotation_degrees.z = 45.0
+				pav_piv.add_child(med_in)
+
+			# Decorative carved timber tea-preparation counter (茶台) + teapot & cups centered in north backdrop!
+			var tea_z := -3.15
+			var tc_body := _make_palette_box(Vector3(2.64, 0.78, 0.92), "wood_dark")
+			tc_body.position = Vector3(0.0, 0.48, tea_z)
+			pav_piv.add_child(tc_body)
+			var tc_top := _make_palette_box(Vector3(2.86, 0.10, 1.06), "wood_cedar")
+			tc_top.position = Vector3(0.0, 0.90, tea_z)
+			pav_piv.add_child(tc_top)
+			for slat_i in range(7):
+				var sl_x := -1.08 + float(slat_i) * 0.36
+				var sl_b := _make_palette_box(Vector3(0.08, 0.64, 0.06), "wood_oak")
+				sl_b.position = Vector3(sl_x, 0.48, tea_z + 0.46)
+				pav_piv.add_child(sl_b)
+			if catalog.has_block("prop_teapot_cups"):
+				_add_catalog_piece(pav_piv, "prop_teapot_cups", Vector3(-0.35, 0.95, tea_z + 0.05), 14.0, Vector3.ONE * 1.18)
+			else:
+				var tp_b := _make_palette_box(Vector3(0.32, 0.24, 0.32), "terracotta_pot")
+				tp_b.position = Vector3(-0.30, 1.07, tea_z)
+				pav_piv.add_child(tp_b)
+			var tea_tray := _make_palette_box(Vector3(0.68, 0.05, 0.44), "wood_dark")
+			tea_tray.position = Vector3(0.58, 0.97, tea_z + 0.04)
+			pav_piv.add_child(tea_tray)
+			for cup_off in [-0.18, 0.04, 0.24]:
+				var cup_m := _make_palette_box(Vector3(0.12, 0.11, 0.12), "wall_cream")
+				cup_m.position = Vector3(0.58 + cup_off, 1.05, tea_z + 0.04)
+				pav_piv.add_child(cup_m)
+
+			# Decorative backed timber backdrop benches flanking the tea counter against the lattice screen (scenic only!)
+			for bench_sx in [-3.15, 3.15]:
+				var db_seat := _make_palette_box(Vector3(2.15, 0.10, 0.64), "wood_oak")
+				db_seat.position = Vector3(bench_sx, 0.56, -3.72)
+				pav_piv.add_child(db_seat)
+				var db_back := _make_palette_box(Vector3(2.15, 0.62, 0.10), "wood_cedar")
+				db_back.position = Vector3(bench_sx, 0.92, -4.00)
+				pav_piv.add_child(db_back)
+				for leg_off in [-0.88, 0.88]:
+					var db_leg := _make_palette_box(Vector3(0.12, 0.52, 0.56), "wood_dark")
+					db_leg.position = Vector3(bench_sx + leg_off, 0.28, -3.72)
+					pav_piv.add_child(db_leg)
+				var cush := _make_palette_box(Vector3(0.62, 0.10, 0.48), "fabric_ochre")
+				cush.position = Vector3(bench_sx, 0.65, -3.70)
+				pav_piv.add_child(cush)
+
+			# Solid 3D StaticBody3D aligned 1:1 with the 5x3 (10m x 6m) harbor_hill_pavilion_backdrop nav block (cz=28..30, local z in [-6.95, -1.05])
+			_add_solid_box_collider(pav_piv, "PavilionBackdropSolid", Vector3(10.0, 3.6, 5.90), Vector3(0.0, 1.80, -4.00))
+			_merge_static_landmark_meshes(pav_piv, "HarborHillPavilionBackdropStatic", [pav_node])
 		return root
 
 	if kind == "harbor_grand_lighthouse":

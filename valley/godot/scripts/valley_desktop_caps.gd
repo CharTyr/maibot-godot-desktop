@@ -177,14 +177,17 @@ static func get_platform_capabilities() -> Dictionary:
 	}
 
 
+static func can_use_worker_threads() -> bool:
+	return not OS.has_feature("web")
+
+
 static func capture_primary_screen() -> Dictionary:
 	return capture_screen(-1)
 
 
-static func capture_screen(screen_index: int = -1) -> Dictionary:
-	## Returns {"ok": true, "png": PackedByteArray, "captured_at": String, "screen_index": int,
-	##          "width": int, "height": int, "screen_width": int, "screen_height": int}
-	## or {"ok": false, "error": String, "needs_macos_permission": bool}.
+static func grab_screen_image(screen_index: int = -1) -> Dictionary:
+	## Main-thread display grab ONLY. Pair with `submit_encode_screen_job` to keep Lanczos
+	## downscaling and PNG/Base64 encoding off the main rendering thread.
 	if not is_screen_capture_supported():
 		return {"ok": false, "error": ERR_SCREEN_UNSUPPORTED, "needs_macos_permission": false}
 	var target_idx := resolve_screen_index(screen_index)
@@ -196,16 +199,120 @@ static func capture_screen(screen_index: int = -1) -> Dictionary:
 			"error": ERR_SCREEN_MACOS_PERM if is_mac else ERR_SCREEN_EMPTY,
 			"needs_macos_permission": is_mac,
 		}
-	var raw_w := image.get_width()
-	var raw_h := image.get_height()
-	var enc := encode_screen_image(image)
+	return {
+		"ok": true,
+		"image": image,
+		"screen_index": target_idx,
+		"screen_width": image.get_width(),
+		"screen_height": image.get_height(),
+	}
+
+
+static func capture_screen(screen_index: int = -1) -> Dictionary:
+	## Returns {"ok": true, "png": PackedByteArray, "captured_at": String, "screen_index": int,
+	##          "width": int, "height": int, "screen_width": int, "screen_height": int}
+	## or {"ok": false, "error": String, "needs_macos_permission": bool}.
+	var grab := grab_screen_image(screen_index)
+	if not bool(grab.get("ok", false)):
+		return grab
+	var enc := encode_screen_image(grab["image"] as Image)
 	if not bool(enc.get("ok", false)):
 		enc["needs_macos_permission"] = false
 		return enc
-	enc["screen_index"] = target_idx
-	enc["screen_width"] = raw_w
-	enc["screen_height"] = raw_h
+	enc["screen_index"] = int(grab.get("screen_index", 0))
+	enc["screen_width"] = int(grab.get("screen_width", 0))
+	enc["screen_height"] = int(grab.get("screen_height", 0))
 	return enc
+
+
+static func _encode_screen_worker_result(image: Image, screen_index: int, screen_label: String, raw_w: int, raw_h: int) -> Dictionary:
+	## Thread-safe pure CPU helper safe to run inside WorkerThreadPool.
+	var enc := encode_screen_image(image)
+	if not bool(enc.get("ok", false)):
+		return {
+			"ok": false,
+			"error": PREFIX_CAPTURE + String(enc.get("error", ERR_SCREEN_EMPTY)),
+			"needs_macos_permission": false,
+		}
+	var ack := build_screen_ack_from_capture(enc)
+	var ack_res_d: Dictionary = ack.get("result", {}) as Dictionary
+	return {
+		"ok": true,
+		"png": enc["png"] as PackedByteArray,
+		"base64": String(ack_res_d.get("base64", "")),
+		"captured_at": String(enc.get("captured_at", "")),
+		"width": int(enc.get("width", 0)),
+		"height": int(enc.get("height", 0)),
+		"screen_index": screen_index,
+		"screen_label": screen_label,
+		"screen_width": raw_w if raw_w > 0 else int(enc.get("width", 0)),
+		"screen_height": raw_h if raw_h > 0 else int(enc.get("height", 0)),
+		"ack_result": ack_res_d,
+	}
+
+
+static func _read_apps_worker_result() -> Dictionary:
+	## Thread-safe process & window-title scan safe to run inside WorkerThreadPool.
+	var apps := read_running_applications()
+	if not bool(apps.get("ok", false)):
+		return {"ok": false, "error": PREFIX_APPLICATIONS + String(apps.get("error", ""))}
+	return {"ok": true, "items": apps.get("items", [])}
+
+
+static func submit_encode_screen_job(
+	image: Image,
+	screen_index: int = 0,
+	screen_label: String = "主屏",
+	raw_w: int = 0,
+	raw_h: int = 0,
+	force_sync: bool = false
+) -> Dictionary:
+	## Submits RGB8 conversion + Lanczos resize + PNG/Base64 encoding to WorkerThreadPool
+	## (falls back synchronously on Web or when force_sync=true).
+	var box: Dictionary = {"result": {}}
+	if force_sync or not can_use_worker_threads():
+		box["result"] = _encode_screen_worker_result(image, screen_index, screen_label, raw_w, raw_h)
+		return {"task_id": -1, "box": box, "used_worker": false}
+	var tid: int = WorkerThreadPool.add_task(func() -> void:
+		box["result"] = _encode_screen_worker_result(image, screen_index, screen_label, raw_w, raw_h)
+	)
+	return {"task_id": tid, "box": box, "used_worker": true}
+
+
+static func submit_read_applications_job(force_sync: bool = false) -> Dictionary:
+	## Submits OS process/window-title enumeration to WorkerThreadPool
+	## (falls back synchronously on Web or when force_sync=true).
+	var box: Dictionary = {"result": {}}
+	if force_sync or not can_use_worker_threads():
+		box["result"] = _read_apps_worker_result()
+		return {"task_id": -1, "box": box, "used_worker": false}
+	var tid: int = WorkerThreadPool.add_task(func() -> void:
+		box["result"] = _read_apps_worker_result()
+	)
+	return {"task_id": tid, "box": box, "used_worker": true}
+
+
+static func poll_job(job: Dictionary) -> Dictionary:
+	## Non-blocking poll; reaps completed WorkerThreadPool task handle cleanly before reading result.
+	var tid := int(job.get("task_id", -1))
+	var box: Dictionary = job.get("box", {}) as Dictionary
+	if tid < 0:
+		return {"done": true, "result": box.get("result", {})}
+	if not WorkerThreadPool.is_task_completed(tid):
+		return {"done": false}
+	WorkerThreadPool.wait_for_task_completion(tid)
+	job["task_id"] = -1
+	return {"done": true, "result": box.get("result", {})}
+
+
+static func wait_job(job: Dictionary) -> Dictionary:
+	## Blocks until a submitted WorkerThreadPool job finishes and reaps its handle.
+	var tid := int(job.get("task_id", -1))
+	var box: Dictionary = job.get("box", {}) as Dictionary
+	if tid >= 0:
+		WorkerThreadPool.wait_for_task_completion(tid)
+		job["task_id"] = -1
+	return box.get("result", {}) as Dictionary
 
 
 static func encode_screen_image(image: Image, captured_at_unix: float = -1.0) -> Dictionary:

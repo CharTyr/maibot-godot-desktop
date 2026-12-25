@@ -241,6 +241,27 @@ func _run() -> void:
 		and int(app_sum.get("titled_count", 0)) == 2,
 		"4.6 summarize_running_applications prioritizes titled apps, filters OS noise, and deduplicates (%s)" % str(sum_entries)
 	)
+	var bg_img := Image.create(2560, 1440, false, Image.FORMAT_RGBA8)
+	bg_img.fill(Color(0.3, 0.5, 0.7, 1.0))
+	var scr_job := DesktopCapsScript.submit_encode_screen_job(bg_img, 1, "屏幕2", 2560, 1440)
+	var scr_res := DesktopCapsScript.wait_job(scr_job)
+	_assert(
+		bool(scr_job.get("used_worker", false)) == DesktopCapsScript.can_use_worker_threads()
+		and bool(scr_res.get("ok", false))
+		and int(scr_res.get("width", 0)) == 1920
+		and int(scr_res.get("height", 0)) == 1080
+		and int(scr_res.get("screen_index", -1)) == 1
+		and not String(scr_res.get("base64", "")).is_empty(),
+		"4.7 WorkerThreadPool screen encode job downscales 2560x1440 -> 1920x1080 PNG off main thread"
+	)
+	var apps_job := DesktopCapsScript.submit_read_applications_job()
+	var apps_bg_res := DesktopCapsScript.wait_job(apps_job)
+	_assert(
+		bool(apps_job.get("used_worker", false)) == DesktopCapsScript.can_use_worker_threads()
+		and bool(apps_bg_res.get("ok", false))
+		and (apps_bg_res.get("items", []) as Array).size() > 0,
+		"4.8 WorkerThreadPool running-applications scan completes off main thread (%d items)" % (apps_bg_res.get("items", []) as Array).size()
+	)
 
 	# 5. Presenter binds chat events to actor motion and owned world bubbles
 	var fake := FakeActor.new()

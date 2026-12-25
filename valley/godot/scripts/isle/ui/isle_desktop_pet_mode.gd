@@ -1511,7 +1511,7 @@ func _trigger_desktop_screen_read() -> void:
 	if comp == null or not comp.has_method("trigger_screen_read"):
 		return
 	var sr: Dictionary = comp.call("trigger_screen_read") as Dictionary
-	_chat_feedback_text = "请预览截图并确认发送" if bool(sr.get("pending_confirm", false)) else ("已请求看一眼屏幕" if bool(sr.get("ok", false)) else String(sr.get("error", "无法读取屏幕")))
+	_chat_feedback_text = "正在准备截图预览…" if bool(sr.get("pending_async", false)) else ("请预览截图并确认发送" if bool(sr.get("pending_confirm", false)) else ("已请求看一眼屏幕" if bool(sr.get("ok", false)) else String(sr.get("error", "无法读取屏幕"))))
 	ValleyPocketUiTheme.play_sfx("confirm" if bool(sr.get("ok", false)) else "deny", self)
 	if _overlay_ctrl != null:
 		_overlay_ctrl.queue_redraw()
@@ -1522,7 +1522,7 @@ func _trigger_desktop_apps_share() -> void:
 	if comp == null or not comp.has_method("trigger_apps_share"):
 		return
 	var ar: Dictionary = comp.call("trigger_apps_share") as Dictionary
-	_chat_feedback_text = "请确认要分享的应用列表" if bool(ar.get("pending_confirm", false)) else ("已分享当前运行应用" if bool(ar.get("ok", false)) else String(ar.get("error", "无法分享应用")))
+	_chat_feedback_text = "正在读取运行中的应用…" if bool(ar.get("pending_async", false)) else ("请确认要分享的应用列表" if bool(ar.get("pending_confirm", false)) else ("已分享当前运行应用" if bool(ar.get("ok", false)) else String(ar.get("error", "无法分享应用"))))
 	ValleyPocketUiTheme.play_sfx("confirm" if bool(ar.get("ok", false)) else "deny", self)
 	if _overlay_ctrl != null:
 		_overlay_ctrl.queue_redraw()

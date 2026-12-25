@@ -1098,7 +1098,7 @@ func _handle_maibot_tab_click(mp: Vector2) -> void:
 			ValleyPocketUiTheme.play_sfx("confirm" if bool(ops.get("ok", false)) else "deny", self)
 		else:
 			var asr: Dictionary = maibot_companion.call("trigger_apps_share") as Dictionary
-			_feedback_text = "请确认要分享的应用列表" if bool(asr.get("pending_confirm", false)) else ("已分享当前运行应用" if bool(asr.get("ok", false)) else String(asr.get("error", "无法分享运行应用")))
+			_feedback_text = "正在读取运行中的应用…" if bool(asr.get("pending_async", false)) else ("请确认要分享的应用列表" if bool(asr.get("pending_confirm", false)) else ("已分享当前运行应用" if bool(asr.get("ok", false)) else String(asr.get("error", "无法分享运行应用"))))
 			ValleyPocketUiTheme.play_sfx("confirm" if bool(asr.get("ok", false)) else "deny", self)
 		queue_redraw()
 		return
@@ -1114,7 +1114,9 @@ func _handle_maibot_tab_click(mp: Vector2) -> void:
 		return
 	if _mb_read_screen_rect.has_point(mp) and maibot_companion != null:
 		var rsr: Dictionary = maibot_companion.call("trigger_screen_read") as Dictionary
-		if bool(rsr.get("pending_confirm", false)):
+		if bool(rsr.get("pending_async", false)):
+			_feedback_text = "正在准备截图预览…"
+		elif bool(rsr.get("pending_confirm", false)):
 			_feedback_text = "请预览截图并确认发送"
 		elif bool(rsr.get("ok", false)):
 			_feedback_text = "已发送读屏请求"
@@ -1356,7 +1358,7 @@ func _draw_maibot_tab(f: Font, ix: float, iw: float, is_large: bool) -> void:
 	M.draw_text(self, f, Vector2(ix, M.text_baseline_y(info_y, 16.0, 12)), M.fit_text_px(cap_txt, iw, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
 	var fb_txt := _feedback_text if not _feedback_text.is_empty() else (String(mc.get("last_error")) if mc != null else "")
 	if not fb_txt.is_empty() and info_y + 18.0 < _mb_open_chat_rect.position.y - 4.0:
-		M.draw_text(self, f, Vector2(ix, M.text_baseline_y(info_y + 18.0, 16.0, 12)), M.fit_text_px(fb_txt, iw, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT if ("成功" in fb_txt or "已复制" in fb_txt or "已请求复制" in fb_txt or "已存本地" in fb_txt or "已吊销" in fb_txt or "已撤回" in fb_txt or "已授权" in fb_txt or "已允许" in fb_txt or "已发送" in fb_txt or "已切换" in fb_txt or "已开启" in fb_txt or "已关闭" in fb_txt or "已打开" in fb_txt or "已分享" in fb_txt or "请预览" in fb_txt or "请确认" in fb_txt) else M.COL_DANGER)
+		M.draw_text(self, f, Vector2(ix, M.text_baseline_y(info_y + 18.0, 16.0, 12)), M.fit_text_px(fb_txt, iw, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT if ("成功" in fb_txt or "已复制" in fb_txt or "已请求复制" in fb_txt or "已存本地" in fb_txt or "已吊销" in fb_txt or "已撤回" in fb_txt or "已授权" in fb_txt or "已允许" in fb_txt or "已发送" in fb_txt or "已切换" in fb_txt or "已开启" in fb_txt or "已关闭" in fb_txt or "已打开" in fb_txt or "已分享" in fb_txt or "请预览" in fb_txt or "请确认" in fb_txt or "正在准备" in fb_txt or "正在读取" in fb_txt) else M.COL_DANGER)
 
 	# Row 5: Quick actions
 	M.draw_icon_keycap(self, _mb_open_chat_rect, "chat", "岛内聊天", "mint", _kstate.is_pressed("mb_open_chat"), _kstate.is_hovered("mb_open_chat"))

@@ -36,6 +36,7 @@ const PROACTIVE_DEFAULT_COOLDOWN_SEC: float = 180.0
 const PROACTIVE_AFTER_CHAT_QUIET_SEC: float = 30.0
 const REMOTE_SCREEN_CONFIRM_TIMEOUT_SEC: float = 20.0
 const PREAPPROVED_SCREEN_TTL_SEC: float = 15.0
+const SCREEN_READ_WATCHDOG_SEC: float = 30.0
 
 var kernel: Node = null
 var client: ClientScript = null
@@ -60,6 +61,7 @@ var is_thinking: bool = false
 var activity_caption: String = ""
 var remote_screen_enabled: bool = false
 var reading_screen: bool = false
+var _reading_screen_started_sec: float = -1.0
 var last_preview_text: String = ""
 var unread_count: int = 0
 var chat_view_open: bool = false
@@ -77,6 +79,9 @@ var _app_read_target: String = ""
 var _pending_desktop_confirm: Dictionary = {}
 var _preapproved_screen_ack: Dictionary = {}
 var _preapproved_screen_expires_sec: float = 0.0
+var async_desktop_caps_enabled: bool = true
+var _desktop_bg_jobs: Array[Dictionary] = []
+var _desktop_job_gen: int = 0
 
 # Unified conversation history shared between Island chat modal and Desktop Pet Mode
 var _messages: Array[Dictionary] = []
@@ -105,6 +110,10 @@ var screens_override: Array = []
 
 func _ready() -> void:
 	_ensure_client()
+
+
+func _exit_tree() -> void:
+	_drain_bg_jobs_on_shutdown()
 
 
 func _ensure_client() -> void:
@@ -239,6 +248,8 @@ func _load_resident_profile(rid: String) -> void:
 	_pending_desktop_confirm.clear()
 	_preapproved_screen_ack.clear()
 	_preapproved_screen_expires_sec = 0.0
+	_reading_screen_started_sec = -1.0
+	_invalidate_bg_jobs()
 	_messages.clear()
 	_pending_drafts.clear()
 	_seen_message_ids.clear()
@@ -538,8 +549,10 @@ func set_desktop_screen_read(allowed: bool) -> Dictionary:
 	desktop_screen_read = allowed
 	_screen_read_target = key if allowed else ""
 	if not allowed:
+		_invalidate_bg_jobs("screen", "已关闭屏幕感知授权")
 		_clear_preapproved_screen()
 		_clear_pending_desktop_confirm("已关闭屏幕感知授权", "screen")
+		_reset_reading_screen()
 	if client != null and client.is_connecting_or_active():
 		_restart_for_screen_permission = true
 		client.disconnect_pet(false)
@@ -566,6 +579,7 @@ func set_desktop_app_read(allowed: bool) -> Dictionary:
 	desktop_app_read = allowed
 	_app_read_target = key if allowed else ""
 	if not allowed:
+		_invalidate_bg_jobs("apps", "已关闭应用感知授权")
 		_clear_pending_desktop_confirm("已关闭应用感知授权", "apps")
 	permissions_changed.emit()
 	return {"ok": true, "enabled": desktop_app_read}
@@ -573,6 +587,7 @@ func set_desktop_app_read(allowed: bool) -> Dictionary:
 
 func revoke_all_desktop_permissions() -> void:
 	var had_screen := desktop_screen_read
+	_invalidate_bg_jobs("", "已撤回桌面感知授权")
 	_clear_preapproved_screen()
 	_clear_pending_desktop_confirm("已撤回桌面感知授权")
 	desktop_screen_read = false
@@ -581,6 +596,7 @@ func revoke_all_desktop_permissions() -> void:
 	_app_read_target = ""
 	remote_screen_enabled = false
 	reading_screen = false
+	_reading_screen_started_sec = -1.0
 	if had_screen and client != null and client.is_connecting_or_active():
 		_restart_for_screen_permission = true
 		client.disconnect_pet(false)
@@ -620,6 +636,7 @@ func logout() -> void:
 	if client != null:
 		client.shutdown()
 	_discard_pending_drafts()
+	_invalidate_bg_jobs("", "已登出")
 	_clear_preapproved_screen()
 	_clear_pending_desktop_confirm("已登出")
 	signed_in = false
@@ -628,6 +645,7 @@ func logout() -> void:
 	bots.clear()
 	remote_screen_enabled = false
 	reading_screen = false
+	_reading_screen_started_sec = -1.0
 	desktop_screen_read = false
 	desktop_app_read = false
 	_screen_read_target = ""
@@ -645,6 +663,7 @@ func select_bot(bid: String) -> void:
 	selected_bot_id = bid
 	_reset_conversation()
 	# Switching Bot invalidates prior target-bound desktop screen/app authorizations!
+	_invalidate_bg_jobs("", "已切换 Bot")
 	_clear_preapproved_screen()
 	_clear_pending_desktop_confirm("已切换 Bot")
 	desktop_screen_read = false
@@ -711,6 +730,7 @@ func _start_ws_connection(refresh_screen_perm: bool) -> Dictionary:
 
 func disconnect_companion() -> void:
 	_restart_for_screen_permission = false
+	_invalidate_bg_jobs("", "连接已断开")
 	_clear_preapproved_screen()
 	_clear_pending_desktop_confirm("连接已断开")
 	if client != null:
@@ -720,6 +740,7 @@ func disconnect_companion() -> void:
 	_discard_pending_drafts()
 	remote_screen_enabled = false
 	reading_screen = false
+	_reading_screen_started_sec = -1.0
 	sending = false
 	_clear_activity()
 
@@ -902,6 +923,90 @@ func _read_apps_for_companion() -> Dictionary:
 	return {"ok": true, "items": apps.get("items", [])}
 
 
+func _set_reading_screen(reading: bool, err_text: String = "") -> void:
+	if reading:
+		if not reading_screen or _reading_screen_started_sec < 0.0:
+			_reading_screen_started_sec = _runtime_sec
+	else:
+		_reading_screen_started_sec = -1.0
+	reading_screen = reading
+	if not err_text.is_empty():
+		last_error = err_text
+	screen_state_changed.emit(remote_screen_enabled, reading_screen, err_text)
+
+
+func _reset_reading_screen(err_text: String = "") -> void:
+	if reading_screen or not err_text.is_empty():
+		_set_reading_screen(false, err_text)
+	else:
+		_reading_screen_started_sec = -1.0
+
+
+func _has_inflight_bg_job(job_kind: String) -> bool:
+	for entry in _desktop_bg_jobs:
+		if not bool(entry.get("invalidated", false)) and String(entry.get("kind", "")) == job_kind:
+			return true
+	return false
+
+
+func _invalidate_bg_jobs(category: String = "", reject_reason: String = "") -> void:
+	_desktop_job_gen += 1
+	for entry in _desktop_bg_jobs:
+		if bool(entry.get("invalidated", false)):
+			continue
+		var ekind := String(entry.get("kind", ""))
+		var match_cat := (
+			category.is_empty()
+			or (category == "screen" and ekind in ["manual_screen", "remote_screen"])
+			or (category == "apps" and ekind in ["manual_apps", "remote_apps"])
+		)
+		if not match_cat:
+			continue
+		entry["invalidated"] = true
+		var cid := String(entry.get("cmd_id", ""))
+		if not cid.is_empty() and not reject_reason.is_empty() and client != null and client.is_ready():
+			client.send_ack(cid, null, reject_reason)
+
+
+func _drain_bg_jobs_on_shutdown() -> void:
+	_desktop_job_gen += 1
+	for entry in _desktop_bg_jobs:
+		entry["invalidated"] = true
+		var job_v: Variant = entry.get("job", {})
+		if job_v is Dictionary:
+			DesktopCapsScript.wait_job(job_v as Dictionary)
+	_desktop_bg_jobs.clear()
+
+
+func _poll_desktop_bg_jobs() -> void:
+	if _desktop_bg_jobs.is_empty():
+		return
+	var idx := 0
+	while idx < _desktop_bg_jobs.size():
+		var entry: Dictionary = _desktop_bg_jobs[idx]
+		var job_d: Dictionary = entry.get("job", {}) as Dictionary
+		var polled := DesktopCapsScript.poll_job(job_d)
+		if not bool(polled.get("done", false)):
+			idx += 1
+			continue
+		_desktop_bg_jobs.remove_at(idx)
+		if bool(entry.get("invalidated", false)) or int(entry.get("gen", -1)) != _desktop_job_gen:
+			continue
+		if String(entry.get("target_key", "")) != _current_target_key():
+			continue
+		var res_d: Dictionary = polled.get("result", {}) as Dictionary
+		var ekind := String(entry.get("kind", ""))
+		match ekind:
+			"manual_screen":
+				_finish_manual_screen_capture(res_d)
+			"remote_screen":
+				_finish_remote_screen_capture(String(entry.get("cmd_id", "")), res_d)
+			"manual_apps":
+				_finish_manual_apps_read(res_d)
+			"remote_apps":
+				_finish_remote_apps_read(String(entry.get("cmd_id", "")), res_d)
+
+
 func _clear_preapproved_screen() -> void:
 	_preapproved_screen_ack.clear()
 	_preapproved_screen_expires_sec = 0.0
@@ -918,34 +1023,61 @@ func _clear_pending_desktop_confirm(reject_reason: String = "", only_kind: Strin
 		var cid := String(prev.get("cmd_id", ""))
 		if not cid.is_empty() and client != null and client.is_ready():
 			client.send_ack(cid, null, reject_reason)
+		if String(prev.get("kind", "")) == "screen":
+			_reset_reading_screen()
 	desktop_confirm_changed.emit({})
 
 
-func trigger_screen_read() -> Dictionary:
+func _finish_manual_screen_capture(cap: Dictionary) -> Dictionary:
+	if not is_ready() or not is_screen_read_authorized_for_active_target() or not remote_screen_enabled:
+		return {"ok": false, "error": "屏幕感知状态已变更"}
+	if not bool(cap.get("ok", false)):
+		var err_s := String(cap.get("error", DesktopCapsScript.ERR_SCREEN_EMPTY))
+		last_error = err_s
+		screen_state_changed.emit(remote_screen_enabled, reading_screen, err_s)
+		return {
+			"ok": false,
+			"error": err_s,
+			"needs_macos_permission": bool(cap.get("needs_macos_permission", false)),
+		}
+	_pending_desktop_confirm = {
+		"kind": "screen",
+		"source": "manual_read",
+		"cmd_id": "",
+		"png": cap["png"],
+		"base64": String(cap.get("base64", "")),
+		"captured_at": String(cap.get("captured_at", "")),
+		"width": int(cap.get("width", 0)),
+		"height": int(cap.get("height", 0)),
+		"screen_index": int(cap.get("screen_index", 0)),
+		"screen_label": String(cap.get("screen_label", "主屏")),
+		"ack_result": cap["ack_result"],
+		"created_sec": _runtime_sec,
+		"timeout_sec": 0.0,
+	}
+	desktop_confirm_changed.emit(get_pending_desktop_confirm())
+	return {"ok": true, "pending_confirm": true}
+
+
+func _finish_remote_screen_capture(cmd_id: String, cap: Dictionary) -> void:
 	if not is_ready():
-		return {"ok": false, "error": "尚未连接 MaiBot"}
+		return
 	if not is_screen_read_authorized_for_active_target():
-		return {"ok": false, "error": "请先在设置中允许屏幕感知"}
-	if not remote_screen_enabled:
-		return {"ok": false, "error": "请在 MaiBot WebUI 开启「允许读取桌面」"}
-	if reading_screen:
-		return {"ok": false, "error": "正在读取屏幕"}
-	if has_pending_desktop_confirm():
-		return {"ok": false, "error": "请先处理当前待确认的桌面发送"}
+		client.send_ack(cmd_id, null, "请在设置中允许读取主屏")
+		_reset_reading_screen()
+		return
+	if not bool(cap.get("ok", false)):
+		var err_s := String(cap.get("error", DesktopCapsScript.PREFIX_CAPTURE + DesktopCapsScript.ERR_SCREEN_EMPTY))
+		client.send_ack(cmd_id, null, err_s)
+		_reset_reading_screen(err_s)
+		return
 	if confirm_before_desktop_send:
-		var cap := _capture_for_selected_screen()
-		if not bool(cap.get("ok", false)):
-			var err_s := String(cap.get("error", DesktopCapsScript.ERR_SCREEN_EMPTY))
-			last_error = err_s
-			return {
-				"ok": false,
-				"error": err_s,
-				"needs_macos_permission": bool(cap.get("needs_macos_permission", false)),
-			}
+		if not _pending_desktop_confirm.is_empty():
+			_clear_pending_desktop_confirm("被新的截屏请求替代")
 		_pending_desktop_confirm = {
 			"kind": "screen",
-			"source": "manual_read",
-			"cmd_id": "",
+			"source": "remote_cmd",
+			"cmd_id": cmd_id,
 			"png": cap["png"],
 			"base64": String(cap.get("base64", "")),
 			"captured_at": String(cap.get("captured_at", "")),
@@ -955,35 +1087,18 @@ func trigger_screen_read() -> Dictionary:
 			"screen_label": String(cap.get("screen_label", "主屏")),
 			"ack_result": cap["ack_result"],
 			"created_sec": _runtime_sec,
-			"timeout_sec": 0.0,
+			"timeout_sec": REMOTE_SCREEN_CONFIRM_TIMEOUT_SEC,
 		}
 		desktop_confirm_changed.emit(get_pending_desktop_confirm())
-		return {"ok": true, "pending_confirm": true}
-	return _dispatch_remote_screen_read()
+		return
+	client.send_ack(cmd_id, cap.get("ack_result", {}))
 
 
-func _dispatch_remote_screen_read() -> Dictionary:
-	reading_screen = true
-	screen_state_changed.emit(remote_screen_enabled, reading_screen, "")
-	var sent := client.request_screen_read()
-	if not sent:
-		reading_screen = false
-		_clear_preapproved_screen()
-		screen_state_changed.emit(remote_screen_enabled, reading_screen, "请求读屏失败")
-		return {"ok": false, "error": "请求读屏失败"}
-	return {"ok": true}
-
-
-func trigger_apps_share() -> Dictionary:
-	if not is_ready():
-		return {"ok": false, "error": "尚未连接 MaiBot"}
-	if not is_app_read_authorized_for_active_target():
-		return {"ok": false, "error": "请先在设置中允许应用感知"}
+func _finish_manual_apps_read(res: Dictionary) -> Dictionary:
+	if not is_ready() or not is_app_read_authorized_for_active_target():
+		return {"ok": false, "error": "应用感知状态已变更"}
 	if sending:
 		return {"ok": false, "error": "上一条消息正在发送中"}
-	if has_pending_desktop_confirm():
-		return {"ok": false, "error": "请先处理当前待确认的桌面发送"}
-	var res := _read_apps_for_companion()
 	if not bool(res.get("ok", false)):
 		last_error = String(res.get("error", "无法读取运行中的应用"))
 		return {"ok": false, "error": last_error}
@@ -993,7 +1108,8 @@ func trigger_apps_share() -> Dictionary:
 	var summary_text := String(summary.get("summary_text", "")).strip_edges()
 	var total_n := int(summary.get("total_count", items.size()))
 	if summary_text.is_empty():
-		return {"ok": false, "error": "未检测到可分享的运行中应用"}
+		last_error = "未检测到可分享的运行中应用"
+		return {"ok": false, "error": last_error}
 	if confirm_before_desktop_send:
 		_pending_desktop_confirm = {
 			"kind": "apps",
@@ -1008,6 +1124,99 @@ func trigger_apps_share() -> Dictionary:
 		desktop_confirm_changed.emit(get_pending_desktop_confirm())
 		return {"ok": true, "pending_confirm": true}
 	return _send_apps_share_message(summary_text, total_n)
+
+
+func _finish_remote_apps_read(cmd_id: String, res: Dictionary) -> void:
+	if not is_ready():
+		return
+	if not is_app_read_authorized_for_active_target():
+		client.send_ack(cmd_id, null, "请在设置中允许读取运行中的应用")
+		return
+	if not bool(res.get("ok", false)):
+		client.send_ack(cmd_id, null, String(res.get("error", "")))
+	else:
+		client.send_ack(cmd_id, {"items": res.get("items", [])})
+
+
+func trigger_screen_read() -> Dictionary:
+	if not is_ready():
+		return {"ok": false, "error": "尚未连接 MaiBot"}
+	if not is_screen_read_authorized_for_active_target():
+		return {"ok": false, "error": "请先在设置中允许屏幕感知"}
+	if not remote_screen_enabled:
+		return {"ok": false, "error": "请在 MaiBot WebUI 开启「允许读取桌面」"}
+	if reading_screen:
+		return {"ok": false, "error": "正在读取屏幕"}
+	if has_pending_desktop_confirm():
+		return {"ok": false, "error": "请先处理当前待确认的桌面发送"}
+	if _has_inflight_bg_job("manual_screen"):
+		return {"ok": false, "error": "正在处理上一帧截屏，请稍候"}
+	if confirm_before_desktop_send:
+		if capture_provider.is_valid() or not async_desktop_caps_enabled or not DesktopCapsScript.can_use_worker_threads():
+			var cap := _capture_for_selected_screen()
+			return _finish_manual_screen_capture(cap)
+		var grab := DesktopCapsScript.grab_screen_image(selected_screen_index)
+		if not bool(grab.get("ok", false)):
+			var err_s := DesktopCapsScript.PREFIX_CAPTURE + String(grab.get("error", DesktopCapsScript.ERR_SCREEN_EMPTY))
+			last_error = err_s
+			return {
+				"ok": false,
+				"error": err_s,
+				"needs_macos_permission": bool(grab.get("needs_macos_permission", false)),
+			}
+		var job := DesktopCapsScript.submit_encode_screen_job(
+			grab["image"] as Image,
+			int(grab.get("screen_index", get_resolved_screen_index())),
+			get_selected_screen_label(),
+			int(grab.get("screen_width", 0)),
+			int(grab.get("screen_height", 0))
+		)
+		_desktop_bg_jobs.append({
+			"kind": "manual_screen",
+			"cmd_id": "",
+			"gen": _desktop_job_gen,
+			"target_key": _current_target_key(),
+			"job": job,
+			"invalidated": false,
+		})
+		return {"ok": true, "pending_async": true}
+	return _dispatch_remote_screen_read()
+
+
+func _dispatch_remote_screen_read() -> Dictionary:
+	_set_reading_screen(true, "")
+	var sent := client.request_screen_read()
+	if not sent:
+		_clear_preapproved_screen()
+		_set_reading_screen(false, "请求读屏失败")
+		return {"ok": false, "error": "请求读屏失败"}
+	return {"ok": true}
+
+
+func trigger_apps_share() -> Dictionary:
+	if not is_ready():
+		return {"ok": false, "error": "尚未连接 MaiBot"}
+	if not is_app_read_authorized_for_active_target():
+		return {"ok": false, "error": "请先在设置中允许应用感知"}
+	if sending:
+		return {"ok": false, "error": "上一条消息正在发送中"}
+	if has_pending_desktop_confirm():
+		return {"ok": false, "error": "请先处理当前待确认的桌面发送"}
+	if _has_inflight_bg_job("manual_apps"):
+		return {"ok": false, "error": "正在读取运行中的应用，请稍候"}
+	if applications_provider.is_valid() or not async_desktop_caps_enabled or not DesktopCapsScript.can_use_worker_threads():
+		var res := _read_apps_for_companion()
+		return _finish_manual_apps_read(res)
+	var job := DesktopCapsScript.submit_read_applications_job()
+	_desktop_bg_jobs.append({
+		"kind": "manual_apps",
+		"cmd_id": "",
+		"gen": _desktop_job_gen,
+		"target_key": _current_target_key(),
+		"job": job,
+		"invalidated": false,
+	})
+	return {"ok": true, "pending_async": true}
 
 
 func _send_apps_share_message(summary_text: String, total_count: int) -> Dictionary:
@@ -1070,12 +1279,16 @@ func _process(delta: float) -> void:
 func tick(delta: float) -> void:
 	var dt := maxf(delta, 0.0)
 	_runtime_sec += dt
+	_poll_desktop_bg_jobs()
 	if not _preapproved_screen_ack.is_empty() and _runtime_sec >= _preapproved_screen_expires_sec:
 		_clear_preapproved_screen()
 	if not _pending_desktop_confirm.is_empty():
 		var to_s := float(_pending_desktop_confirm.get("timeout_sec", 0.0))
 		if to_s > 0.0 and (_runtime_sec - float(_pending_desktop_confirm.get("created_sec", _runtime_sec))) >= to_s:
 			_clear_pending_desktop_confirm("截屏确认已超时，已取消发送")
+	if reading_screen and _reading_screen_started_sec >= 0.0 and (_runtime_sec - _reading_screen_started_sec) >= SCREEN_READ_WATCHDOG_SEC:
+		_clear_preapproved_screen()
+		_set_reading_screen(false, "读屏响应超时，请稍后重试")
 	if client != null:
 		client.poll(dt)
 	presenter.tick(dt)
@@ -1237,13 +1450,18 @@ func _on_client_state_changed(next_state: int, detail: String) -> void:
 		signed_in = false
 		remote_screen_enabled = false
 		reading_screen = false
+		_reading_screen_started_sec = -1.0
 		_clear_activity()
 	elif next_state == ClientScript.ConnState.READY:
 		last_error = ""
 		client.request_history()
 	else:
+		_invalidate_bg_jobs("", "连接已断开")
+		_clear_preapproved_screen()
+		_clear_pending_desktop_confirm("连接已断开")
 		remote_screen_enabled = false
 		reading_screen = false
+		_reading_screen_started_sec = -1.0
 		_clear_activity()
 		if next_state in [ClientScript.ConnState.RECONNECTING, ClientScript.ConnState.REJECTED]:
 			last_error = detail
@@ -1345,7 +1563,12 @@ func _on_client_command_received(cmd: Dictionary) -> void:
 			return
 		"screen_state":
 			remote_screen_enabled = bool(cmd.get("enabled", false))
-			reading_screen = bool(cmd.get("busy", false)) or bool(cmd.get("reading", false))
+			var next_rd := bool(cmd.get("busy", false)) or bool(cmd.get("reading", false))
+			if next_rd and (not reading_screen or _reading_screen_started_sec < 0.0):
+				_reading_screen_started_sec = _runtime_sec
+			elif not next_rd:
+				_reading_screen_started_sec = -1.0
+			reading_screen = next_rd
 			var serr := String(cmd.get("error", "")).strip_edges()
 			if desktop_screen_read and not serr.is_empty():
 				last_error = serr
@@ -1362,48 +1585,57 @@ func _on_client_command_received(cmd: Dictionary) -> void:
 func _handle_capture_screen_cmd(cmd_id: String) -> void:
 	if not is_screen_read_authorized_for_active_target():
 		client.send_ack(cmd_id, null, "请在设置中允许读取主屏")
+		_reset_reading_screen()
 		return
 	if not _preapproved_screen_ack.is_empty() and _runtime_sec < _preapproved_screen_expires_sec:
 		var approved := _preapproved_screen_ack
 		_clear_preapproved_screen()
 		client.send_ack(cmd_id, approved)
 		return
-	var cap := _capture_for_selected_screen()
-	if not bool(cap.get("ok", false)):
-		client.send_ack(cmd_id, null, String(cap.get("error", DesktopCapsScript.PREFIX_CAPTURE + DesktopCapsScript.ERR_SCREEN_EMPTY)))
+	if capture_provider.is_valid() or not async_desktop_caps_enabled or not DesktopCapsScript.can_use_worker_threads():
+		var cap := _capture_for_selected_screen()
+		_finish_remote_screen_capture(cmd_id, cap)
 		return
-	if confirm_before_desktop_send:
-		if not _pending_desktop_confirm.is_empty():
-			_clear_pending_desktop_confirm("被新的截屏请求替代")
-		_pending_desktop_confirm = {
-			"kind": "screen",
-			"source": "remote_cmd",
-			"cmd_id": cmd_id,
-			"png": cap["png"],
-			"base64": String(cap.get("base64", "")),
-			"captured_at": String(cap.get("captured_at", "")),
-			"width": int(cap.get("width", 0)),
-			"height": int(cap.get("height", 0)),
-			"screen_index": int(cap.get("screen_index", 0)),
-			"screen_label": String(cap.get("screen_label", "主屏")),
-			"ack_result": cap["ack_result"],
-			"created_sec": _runtime_sec,
-			"timeout_sec": REMOTE_SCREEN_CONFIRM_TIMEOUT_SEC,
-		}
-		desktop_confirm_changed.emit(get_pending_desktop_confirm())
+	var grab := DesktopCapsScript.grab_screen_image(selected_screen_index)
+	if not bool(grab.get("ok", false)):
+		var err_s := DesktopCapsScript.PREFIX_CAPTURE + String(grab.get("error", DesktopCapsScript.ERR_SCREEN_EMPTY))
+		client.send_ack(cmd_id, null, err_s)
+		_reset_reading_screen(err_s)
 		return
-	client.send_ack(cmd_id, cap.get("ack_result", {}))
+	var job := DesktopCapsScript.submit_encode_screen_job(
+		grab["image"] as Image,
+		int(grab.get("screen_index", get_resolved_screen_index())),
+		get_selected_screen_label(),
+		int(grab.get("screen_width", 0)),
+		int(grab.get("screen_height", 0))
+	)
+	_desktop_bg_jobs.append({
+		"kind": "remote_screen",
+		"cmd_id": cmd_id,
+		"gen": _desktop_job_gen,
+		"target_key": _current_target_key(),
+		"job": job,
+		"invalidated": false,
+	})
 
 
 func _handle_applications_cmd(cmd_id: String) -> void:
 	if not is_app_read_authorized_for_active_target():
 		client.send_ack(cmd_id, null, "请在设置中允许读取运行中的应用")
 		return
-	var res := _read_apps_for_companion()
-	if not bool(res.get("ok", false)):
-		client.send_ack(cmd_id, null, String(res.get("error", "")))
-	else:
-		client.send_ack(cmd_id, {"items": res.get("items", [])})
+	if applications_provider.is_valid() or not async_desktop_caps_enabled or not DesktopCapsScript.can_use_worker_threads():
+		var res := _read_apps_for_companion()
+		_finish_remote_apps_read(cmd_id, res)
+		return
+	var job := DesktopCapsScript.submit_read_applications_job()
+	_desktop_bg_jobs.append({
+		"kind": "remote_apps",
+		"cmd_id": cmd_id,
+		"gen": _desktop_job_gen,
+		"target_key": _current_target_key(),
+		"job": job,
+		"invalidated": false,
+	})
 
 
 func _merge_history_command(cmd: Dictionary) -> void:
@@ -1510,12 +1742,15 @@ func get_debug_snapshot() -> Dictionary:
 		"selected_screen_index": selected_screen_index,
 		"selected_screen_label": get_selected_screen_label(),
 		"has_pending_desktop_confirm": has_pending_desktop_confirm(),
+		"inflight_desktop_jobs": _desktop_bg_jobs.size(),
 		"remote_screen_enabled": remote_screen_enabled,
+		"reading_screen": reading_screen,
 		"has_session_cookie": client.has_session_cookie() if client != null else false,
 	}
 
 
 func shutdown() -> void:
+	_drain_bg_jobs_on_shutdown()
 	_clear_preapproved_screen()
 	_clear_pending_desktop_confirm("客户端已关闭")
 	_save_resident_profile()
@@ -1525,6 +1760,8 @@ func shutdown() -> void:
 	signed_in = false
 	logging_in = false
 	sending = false
+	reading_screen = false
+	_reading_screen_started_sec = -1.0
 	bots.clear()
 	desktop_screen_read = false
 	desktop_app_read = false

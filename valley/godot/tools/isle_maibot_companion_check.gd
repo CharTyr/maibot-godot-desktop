@@ -509,6 +509,52 @@ func _run() -> void:
 		"6.6h Remote screen confirmation auto-cancels after 20s timeout with error ack"
 	)
 
+	# 30s screen-read watchdog resets stuck reading_screen state and reports timeout cleanly
+	var wd_sig := {"reading": true, "err": ""}
+	var wd_cb := func(_re: bool, rd: bool, err: String) -> void:
+		wd_sig["reading"] = rd
+		wd_sig["err"] = err
+	comp.screen_state_changed.connect(wd_cb)
+	comp.set_confirm_before_desktop_send(false)
+	var wd_start: Dictionary = comp.trigger_screen_read()
+	_assert(bool(wd_start.get("ok", false)) and comp.reading_screen, "6.6h2 Direct screen read arms 30s watchdog")
+	comp.tick(15.0)
+	_assert(comp.reading_screen, "6.6h3 Watchdog does not fire early at 15s")
+	comp.tick(15.5)
+	comp.screen_state_changed.disconnect(wd_cb)
+	_assert(
+		not comp.reading_screen
+		and not bool(wd_sig["reading"])
+		and String(wd_sig["err"]).find("超时") >= 0,
+		"6.6h4 30s screen-read watchdog resets reading_screen and emits timeout error"
+	)
+	comp.set_confirm_before_desktop_send(true)
+
+	# Real WorkerThreadPool background job invalidation: revoking permission discards in-flight result cleanly!
+	var bg_job_img := Image.create(32, 24, false, Image.FORMAT_RGBA8)
+	bg_job_img.fill(Color("#DCE8F2"))
+	var stale_job := DesktopCapsScript.submit_encode_screen_job(bg_job_img, 0, "主屏", 32, 24)
+	comp._desktop_bg_jobs.append({
+		"kind": "remote_screen",
+		"cmd_id": "cmd_stale_bg",
+		"gen": comp._desktop_job_gen,
+		"target_key": comp._current_target_key(),
+		"job": stale_job,
+		"invalidated": false,
+	})
+	var acks_pre_inv: int = fake_cli.sent_acks.size()
+	comp._invalidate_bg_jobs("screen", "已撤回屏幕感知")
+	DesktopCapsScript.wait_job(stale_job)
+	comp._poll_desktop_bg_jobs()
+	_assert(
+		comp._desktop_bg_jobs.is_empty()
+		and not comp.has_pending_desktop_confirm()
+		and fake_cli.sent_acks.size() == acks_pre_inv + 1
+		and String(fake_cli.sent_acks[acks_pre_inv].get("id", "")) == "cmd_stale_bg"
+		and not String(fake_cli.sent_acks[acks_pre_inv].get("error", "")).is_empty(),
+		"6.6h5 Invalidating in-flight WorkerThreadPool screen job sends reject ack and drops stale frame"
+	)
+
 	# Active app share -> opens apps preview confirmation with filtered entries, AND works in Desktop Pet Mode
 	var man_app: Dictionary = comp.trigger_apps_share()
 	await process_frame

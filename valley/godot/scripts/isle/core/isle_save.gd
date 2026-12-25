@@ -692,7 +692,29 @@ func save_slot_atomic(slot_name: String, world_dict: Dictionary, next_generation
 		"size": expected_bytes.size(),
 		"raw_sha256": _sha256_bytes(expected_bytes),
 	}
+	sync_web_idbfs("save_slot")
 	return {"ok": true, "status": "committed", "generation": next_generation, "saved_at_unix": saved_at, "path": p_path}
+
+
+static func sync_web_idbfs(reason: String = "") -> void:
+	## Flushes Emscripten MEMFS -> IndexedDB on Godot Web exports (no-op on desktop/headless).
+	if not OS.has_feature("web"):
+		return
+	var reason_js := JSON.stringify(reason)
+	JavaScriptBridge.eval("""
+		(function(rsn){
+			try {
+				if (typeof window._mvSyncIdbfs === 'function') {
+					window._mvSyncIdbfs(rsn);
+					return;
+				}
+				var fs = (window.Module && window.Module.FS) || window.FS || (typeof FS !== 'undefined' ? FS : null);
+				if (fs && typeof fs.syncfs === 'function') {
+					fs.syncfs(false, function(_err){});
+				}
+			} catch (_e) {}
+		})(%s);
+	""" % reason_js, true)
 
 
 func create_recovery_copy(source_slot: String, world_dict: Dictionary, recovery_id: String = "") -> Dictionary:
@@ -1156,6 +1178,7 @@ func delete_slot(slot_name: String) -> Dictionary:
 
 	if rm_err != OK and still_exists:
 		return {"ok": false, "reason": "rmdir_failed", "err": rm_err}
+	sync_web_idbfs("delete_slot")
 	return {"ok": true, "deleted_slot": raw_clean}
 
 
@@ -1225,6 +1248,7 @@ func recover_slot_from_backup(slot_name: String, target_slot: String = "") -> Di
 		delete_slot(dst)
 		return s_res
 	set_last_active_slot(dst)
+	sync_web_idbfs("recover_slot")
 	return {
 		"ok": true,
 		"source_slot": src,
@@ -1429,6 +1453,7 @@ func import_slot_bundle(src_path: String, target_slot: String = "") -> Dictionar
 		delete_slot(dst)
 		return s_res
 	set_last_active_slot(dst)
+	sync_web_idbfs("import_slot")
 	return {
 		"ok": true,
 		"slot_id": dst,
@@ -1436,6 +1461,55 @@ func import_slot_bundle(src_path: String, target_slot: String = "") -> Dictionar
 		"missing_ugc_hashes": chk.get("missing_ugc_hashes", []),
 		"summary": inspect_slot_summary(dst),
 	}
+
+
+func prune_exported_bundles(keep_latest: int = 3, dir_path: String = "") -> int:
+	## Keeps only the newest `keep_latest` exported bundle JSONs in `dir_path` (default `user://save_exports/`)
+	## so browser IndexedDB storage is never exhausted by repeated exports.
+	var limit := maxi(0, keep_latest)
+	var scan_p := dir_path.strip_edges() if not dir_path.strip_edges().is_empty() else default_export_dir()
+	var abs_dir := ProjectSettings.globalize_path(scan_p) if (scan_p.begins_with("user://") or scan_p.begins_with("res://")) else scan_p
+	var d := DirAccess.open(abs_dir)
+	if d == null:
+		return 0
+	var entries: Array[Dictionary] = []
+	d.list_dir_begin()
+	var fn := d.get_next()
+	while not fn.is_empty():
+		if not d.current_is_dir() and not fn.begins_with(".") and fn.ends_with(".json"):
+			var full_p := "%s/%s" % [abs_dir.trim_suffix("/"), fn]
+			var mtime := int(FileAccess.get_modified_time(full_p))
+			var exp_ts := mtime
+			var info := inspect_bundle_file(full_p)
+			if bool(info.get("ok", false)):
+				exp_ts = int(info.get("exported_at_unix", mtime))
+			entries.append({
+				"abs_path": full_p,
+				"filename": fn,
+				"exported_at_unix": exp_ts,
+				"mtime": mtime,
+			})
+		fn = d.get_next()
+	d.list_dir_end()
+	if entries.size() <= limit:
+		return 0
+	entries.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		var ta := int(a.get("exported_at_unix", 0))
+		var tb := int(b.get("exported_at_unix", 0))
+		if ta != tb:
+			return ta > tb
+		var ma := int(a.get("mtime", 0))
+		var mb := int(b.get("mtime", 0))
+		if ma != mb:
+			return ma > mb
+		return String(a.get("filename", "")) > String(b.get("filename", ""))
+	)
+	var removed := 0
+	for i in range(limit, entries.size()):
+		var p_rm := String(entries[i].get("abs_path", ""))
+		if not p_rm.is_empty() and DirAccess.remove_absolute(p_rm) == OK:
+			removed += 1
+	return removed
 
 
 func list_exported_bundles(dir_path: String = "") -> Array[Dictionary]:

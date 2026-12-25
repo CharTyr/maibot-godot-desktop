@@ -1,7 +1,8 @@
 extends Node
 class_name IsleHarborNetClient
 ## Public Harbor ("海港") Multiplayer Transport & Content-Addressed Blob Client.
-## - URL priority: CLI `--harbor-url=` -> env `MAIVALLEY_HARBOR_URL` -> `server_base_url` -> graceful offline solo stroll.
+## - URL priority: CLI `--harbor-url=` -> env `MAIVALLEY_HARBOR_URL` -> Web URL `?harbor_url=`/`?harbor=`
+##   -> Web `window.MAIVALLEY_CONFIG.harborUrl` -> `server_base_url` -> graceful offline solo stroll.
 ## - Exact protocol parity with `valley/harbor-worker/src/room_do.ts`, `lobby_do.ts`, `blobs.ts`:
 ##   * PUT/GET `/blob/:hash` with strict SHA-256 byte verification (<= 24 KB) & 128-entry LRU cache
 ##   * POST `/match` (auto / channel / passcode) & GET `/channels`
@@ -60,8 +61,10 @@ const DEFAULT_ROOM_SOFT_CAP: int = 18
 const MIN_ROOM_CAP: int = 2
 const MAX_ROOM_CAP: int = 99
 
-var server_base_url: String = "" # Injectable default / test URL (priority #3 after CLI & env)
+var server_base_url: String = "" # Injectable default / test URL (priority #5 after CLI, env & Web bridges)
 var cli_args_override: PackedStringArray = PackedStringArray()
+var web_config_override: Dictionary = {} # Test-injectable Web bridge ({search, query_harbor_url, harborUrl, config, page_protocol})
+var last_mixed_content_warning: String = ""
 var harbor_identity: IsleHarborIdentityScript = null
 var harbor_excursion: Variant = null
 
@@ -144,9 +147,134 @@ static func normalize_base_url(raw_url: String) -> String:
 		s = s.substr(0, s.length() - 1)
 	if s.is_empty():
 		return ""
-	if s.begins_with("http://") or s.begins_with("https://"):
-		return s
-	return ""
+	for i in range(s.length()):
+		var c := s.unicode_at(i)
+		if c <= 32 or c == 127:
+			return ""
+	var rest := ""
+	if s.begins_with("http://"):
+		rest = s.substr("http://".length())
+	elif s.begins_with("https://"):
+		rest = s.substr("https://".length())
+	else:
+		return ""
+	if rest.is_empty() or rest.begins_with("/"):
+		return ""
+	return s
+
+
+static func _parse_query_params(raw_search: String) -> Dictionary:
+	var out: Dictionary = {}
+	var s := raw_search.strip_edges()
+	var hash_pos := s.find("#")
+	if hash_pos >= 0:
+		s = s.substr(0, hash_pos)
+	if s.begins_with("?"):
+		s = s.substr(1)
+	if s.is_empty():
+		return out
+	for part in s.split("&", false):
+		var eq := part.find("=")
+		var raw_k := part.substr(0, eq) if eq >= 0 else part
+		var raw_v := part.substr(eq + 1) if eq >= 0 else ""
+		var k := raw_k.replace("+", " ").uri_decode().strip_edges().to_lower()
+		if k.is_empty():
+			continue
+		var v := raw_v.replace("+", " ").uri_decode().strip_edges()
+		if not out.has(k) or String(out[k]).is_empty():
+			out[k] = v
+	return out
+
+
+static func _extract_url_host(norm_url: String) -> String:
+	var rest := ""
+	if norm_url.begins_with("https://"):
+		rest = norm_url.substr("https://".length())
+	elif norm_url.begins_with("http://"):
+		rest = norm_url.substr("http://".length())
+	else:
+		return ""
+	var slash_pos := rest.find("/")
+	var authority := rest.substr(0, slash_pos) if slash_pos >= 0 else rest
+	var at_pos := authority.rfind("@")
+	if at_pos >= 0:
+		authority = authority.substr(at_pos + 1)
+	if authority.begins_with("["):
+		var rb := authority.find("]")
+		return authority.substr(0, rb + 1).to_lower() if rb > 0 else authority.to_lower()
+	var colon := authority.find(":")
+	return (authority.substr(0, colon) if colon >= 0 else authority).to_lower()
+
+
+static func _is_loopback_host(host: String) -> bool:
+	var h := host.strip_edges().to_lower()
+	return h in ["localhost", "127.0.0.1", "::1", "[::1]"]
+
+
+func _read_web_runtime_hints() -> Dictionary:
+	var hints := {"query_url": "", "config_url": "", "page_protocol": ""}
+	if not web_config_override.is_empty():
+		var ov := web_config_override
+		hints["page_protocol"] = String(ov.get("page_protocol", ov.get("protocol", ""))).strip_edges().to_lower()
+		var q_url := ""
+		if ov.has("search"):
+			var qp := _parse_query_params(String(ov.get("search", "")))
+			q_url = String(qp.get("harbor_url", ""))
+			if q_url.is_empty():
+				q_url = String(qp.get("harbor", ""))
+		if q_url.is_empty() and ov.get("query_params") is Dictionary:
+			var qpd := ov["query_params"] as Dictionary
+			q_url = String(qpd.get("harbor_url", qpd.get("harbor", "")))
+		if q_url.is_empty():
+			q_url = String(ov.get("query_harbor_url", ov.get("harbor_url", ov.get("harbor", ""))))
+		hints["query_url"] = q_url
+
+		var c_url := ""
+		var cfg_v: Variant = ov.get("maivalley_config", ov.get("config", null))
+		if cfg_v is Dictionary:
+			var cfg_d := cfg_v as Dictionary
+			c_url = String(cfg_d.get("harborUrl", cfg_d.get("harbor_url", "")))
+		if c_url.is_empty():
+			c_url = String(ov.get("config_harbor_url", ov.get("harborUrl", "")))
+		hints["config_url"] = c_url
+		return hints
+
+	if not OS.has_feature("web"):
+		return hints
+
+	var raw_res: Variant = JavaScriptBridge.eval("""
+		(function(){
+			try {
+				var sp = new URLSearchParams((window.location && window.location.search) ? window.location.search : '');
+				var q = sp.get('harbor_url') || sp.get('harbor') || '';
+				var cfg = (window.MAIVALLEY_CONFIG && typeof window.MAIVALLEY_CONFIG === 'object') ? window.MAIVALLEY_CONFIG : {};
+				var c = (typeof cfg.harborUrl === 'string') ? cfg.harborUrl : ((typeof cfg.harbor_url === 'string') ? cfg.harbor_url : '');
+				var proto = (window.location && window.location.protocol) ? String(window.location.protocol) : '';
+				return JSON.stringify({ q: q, c: c, proto: proto });
+			} catch (_e) {
+				return '{}';
+			}
+		})();
+	""", true)
+	if raw_res is String and not (raw_res as String).is_empty():
+		var parsed: Variant = JSON.parse_string(raw_res as String)
+		if parsed is Dictionary:
+			var pd := parsed as Dictionary
+			hints["query_url"] = String(pd.get("q", ""))
+			hints["config_url"] = String(pd.get("c", ""))
+			hints["page_protocol"] = String(pd.get("proto", "")).strip_edges().to_lower()
+	return hints
+
+
+func _warn_if_mixed_content(resolved_url: String, page_protocol: String) -> void:
+	last_mixed_content_warning = ""
+	if resolved_url.is_empty():
+		return
+	if page_protocol == "https:" and resolved_url.begins_with("http://"):
+		var host := _extract_url_host(resolved_url)
+		if not _is_loopback_host(host):
+			last_mixed_content_warning = "IsleHarborNetClient: HTTPS page uses non-loopback HTTP Harbor URL (%s); browser mixed-content policy may block connections." % resolved_url
+			push_warning(last_mixed_content_warning)
 
 
 static func http_to_ws_base(http_base: String) -> String:
@@ -185,7 +313,17 @@ static func parse_room_meta(room_id: String) -> Dictionary:
 
 
 func resolve_server_base_url(extra_args: PackedStringArray = PackedStringArray()) -> String:
-	## Resolution priority: 1) --harbor-url= CLI arg; 2) MAIVALLEY_HARBOR_URL env; 3) server_base_url property; 4) "" (offline).
+	## Resolution priority:
+	##   1) CLI `--harbor-url=`
+	##   2) Env `MAIVALLEY_HARBOR_URL`
+	##   3) Web URL query `?harbor_url=` (or `?harbor=`)
+	##   4) Web `window.MAIVALLEY_CONFIG.harborUrl`
+	##   5) `server_base_url` property
+	##   6) `""` (graceful offline solo stroll)
+	var web_hints := _read_web_runtime_hints()
+	var page_proto := String(web_hints.get("page_protocol", ""))
+	var resolved := ""
+
 	var arg_sources: Array[PackedStringArray] = [
 		extra_args,
 		cli_args_override,
@@ -198,11 +336,22 @@ func resolve_server_base_url(extra_args: PackedStringArray = PackedStringArray()
 			if a.begins_with("--harbor-url="):
 				var norm := normalize_base_url(a.substr("--harbor-url=".length()))
 				if not norm.is_empty():
-					return norm
-	var env_u := normalize_base_url(OS.get_environment("MAIVALLEY_HARBOR_URL"))
-	if not env_u.is_empty():
-		return env_u
-	return normalize_base_url(server_base_url)
+					resolved = norm
+					break
+		if not resolved.is_empty():
+			break
+
+	if resolved.is_empty():
+		resolved = normalize_base_url(OS.get_environment("MAIVALLEY_HARBOR_URL"))
+	if resolved.is_empty():
+		resolved = normalize_base_url(String(web_hints.get("query_url", "")))
+	if resolved.is_empty():
+		resolved = normalize_base_url(String(web_hints.get("config_url", "")))
+	if resolved.is_empty():
+		resolved = normalize_base_url(server_base_url)
+
+	_warn_if_mixed_content(resolved, page_proto)
+	return resolved
 
 
 func is_connected_online() -> bool:

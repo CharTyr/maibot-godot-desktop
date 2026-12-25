@@ -72,6 +72,8 @@ var _tex_lru: Array[String] = [] # oldest at 0, newest at end
 var _aspect_cache: Dictionary = {} # path -> float (parsed from sidecar or 24-byte PNG IHDR)
 var _failed_paths: Dictionary = {} # path -> true (prevent retrying unreadable files)
 var _decode_inflight: Dictionary = {} # path -> true
+var _web_decode_queue: Array[String] = [] # Single-threaded Web WASM 1-per-frame decode queue
+var force_web_sliced_decode_for_test: bool = false
 var _pending_task_ids: Array[int] = []
 var _decode_mailbox: _DecodeMailbox = _DecodeMailbox.new()
 var _decode_epoch: int = 0
@@ -183,6 +185,7 @@ func _clear_texture_caches() -> void:
 	_tex_lru.clear()
 	_failed_paths.clear()
 	_decode_inflight.clear()
+	_web_decode_queue.clear()
 	_decode_mailbox.mutex.lock()
 	_decode_mailbox.ready.clear()
 	_decode_mailbox.mutex.unlock()
@@ -489,6 +492,13 @@ func _get_or_request_photo_texture(photo_path: String) -> ImageTexture:
 		return _tex_cache[photo_path] as ImageTexture
 	if _failed_paths.has(photo_path):
 		return null
+	if OS.has_feature("web") or force_web_sliced_decode_for_test:
+		# Single-threaded Web WASM (threads=false): decode 1 thumbnail per frame on main thread, never WorkerThreadPool!
+		if not _decode_inflight.has(photo_path):
+			_decode_inflight[photo_path] = true
+			_web_decode_queue.append(photo_path)
+			set_process(true)
+		return null
 	if DisplayServer.get_name() == "headless":
 		return _decode_and_upload_sync(photo_path)
 	if not _decode_inflight.has(photo_path):
@@ -514,6 +524,14 @@ func _get_or_request_photo_texture(photo_path: String) -> ImageTexture:
 
 
 func _process(_delta: float) -> void:
+	var any_loaded := false
+	if not _web_decode_queue.is_empty():
+		var wp: String = String(_web_decode_queue.pop_front())
+		_decode_inflight.erase(wp)
+		if is_open and not _tex_cache.has(wp) and not _failed_paths.has(wp):
+			if _decode_and_upload_sync(wp) != null:
+				any_loaded = true
+
 	# Reap finished WorkerThreadPool task handles
 	var remaining: Array[int] = []
 	for tid in _pending_task_ids:
@@ -530,7 +548,6 @@ func _process(_delta: float) -> void:
 		_decode_mailbox.ready.clear()
 	_decode_mailbox.mutex.unlock()
 
-	var any_loaded := false
 	for item in batch:
 		var p := String(item.get("path", ""))
 		_decode_inflight.erase(p)
@@ -548,7 +565,7 @@ func _process(_delta: float) -> void:
 
 	if any_loaded and is_open:
 		_request_redraw()
-	if _pending_task_ids.is_empty() and _decode_inflight.is_empty():
+	if _pending_task_ids.is_empty() and _decode_inflight.is_empty() and _web_decode_queue.is_empty():
 		set_process(false)
 
 

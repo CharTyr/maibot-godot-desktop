@@ -130,6 +130,8 @@ var harbor_net: IsleHarborNetClientScript = null
 var harbor_peers: IsleHarborPeersScript = null
 var harbor_shared_items: IsleHarborSharedItemsScript = null
 var _harbor_boot_args: PackedStringArray = PackedStringArray()
+var web_config_override: Dictionary = {} # Test-injectable Web bridge ({search, config, free_wardrobe, freeWardrobe})
+var _web_lifecycle_cb: Variant = null
 var _dev_free_wardrobe: bool = false
 var _harbor_speech_gen: int = 0
 var _harbor_active_seat_uid: String = ""
@@ -780,6 +782,7 @@ func boot(p_game: Node, args: PackedStringArray = PackedStringArray(), p_custom_
 			ui_root.open_companion_chat()
 	)
 	_dev_free_wardrobe = _resolve_initial_free_wardrobe(_harbor_boot_args)
+	_install_web_lifecycle_hooks()
 	_mount_ui()
 	if ui_root != null:
 		ui_root.set_free_wardrobe_enabled(_dev_free_wardrobe, false)
@@ -6419,6 +6422,7 @@ func _on_checkin_completed(p_name: String, preset_id: String, hemi: String, layo
 		else:
 			ui_root.show_toast("存档保存失败，请检查存档状态后重试")
 		return
+	IsleSaveScript.sync_web_idbfs("complete_checkin")
 	if villagers.manager_only and not villagers.manager_name.is_empty() and db.npcs.has(IsleVillagersScript.MANAGER_ID):
 		db.npcs[IsleVillagersScript.MANAGER_ID]["name"] = villagers.manager_name
 	_sync_nook_miles_context(true)
@@ -11478,8 +11482,56 @@ func flush_for_quit() -> Dictionary:
 	if villagers != null and villagers.manager_only:
 		hero_life.advance(self)
 	if session.dirty_unflushed:
-		return session.flush_pending_save(false, "exit_flush")
+		var fl_q := session.flush_pending_save(false, "exit_flush")
+		IsleSaveScript.sync_web_idbfs("flush_quit")
+		return fl_q
+	IsleSaveScript.sync_web_idbfs("flush_quit")
 	return {"ok": true, "clean": true}
+
+
+func _install_web_lifecycle_hooks() -> void:
+	if not OS.has_feature("web"):
+		return
+	_web_lifecycle_cb = JavaScriptBridge.create_callback(_on_web_lifecycle_flush)
+	var win := JavaScriptBridge.get_interface("window")
+	if win == null:
+		return
+	win._mvKernelLifecycleCb = _web_lifecycle_cb
+	JavaScriptBridge.eval("""
+		(function(){
+			if (window._mvKernelLifecycleBound) return;
+			window._mvKernelLifecycleBound = true;
+			document.addEventListener('visibilitychange', function(){
+				if (document.visibilityState === 'hidden' && window._mvKernelLifecycleCb) {
+					try { window._mvKernelLifecycleCb('visibility_hidden'); } catch (_e) {}
+				}
+			});
+			window.addEventListener('pagehide', function(){
+				if (window._mvKernelLifecycleCb) {
+					try { window._mvKernelLifecycleCb('pagehide'); } catch (_e) {}
+				}
+			});
+		})();
+	""", true)
+
+
+func _cleanup_web_lifecycle_hooks() -> void:
+	_web_lifecycle_cb = null
+	if OS.has_feature("web"):
+		var win := JavaScriptBridge.get_interface("window")
+		if win != null:
+			win._mvKernelLifecycleCb = null
+
+
+func _on_web_lifecycle_flush(args: Array) -> void:
+	var tag := String(args[0]) if not args.is_empty() else "web_lifecycle"
+	_tick_pomodoro_focus(0.0)
+	if _is_booted and not _startup_select_mode and session != null and not session.read_only and not session.volatile_mode and not session.is_ephemeral_scene:
+		if villagers != null and villagers.manager_only:
+			hero_life.advance(self)
+		if session.dirty_unflushed:
+			session.flush_pending_save(false, "exit_flush")
+	IsleSaveScript.sync_web_idbfs(tag)
 
 
 func _notification(what: int) -> void:
@@ -11492,6 +11544,7 @@ func _notification(what: int) -> void:
 				hero_life.advance(self)
 			if session.dirty_unflushed:
 				session.flush_pending_save(false, "exit_flush")
+			IsleSaveScript.sync_web_idbfs("notification")
 
 
 var _shutdown_done: bool = false
@@ -11530,6 +11583,8 @@ func shutdown_kernel() -> void:
 			hero_life.advance(self)
 		if session.dirty_unflushed:
 			session.flush_pending_save(false, "shutdown_flush")
+		IsleSaveScript.sync_web_idbfs("shutdown")
+	_cleanup_web_lifecycle_hooks()
 	_is_booted = false
 	set_process(false)
 	set_physics_process(false)
@@ -11674,6 +11729,7 @@ func manual_save_now() -> Dictionary:
 	if bool(res.get("ok", false)):
 		_last_autosave_hud_s = _live_time_s
 		save_store.set_last_active_slot(session.slot_name)
+		IsleSaveScript.sync_web_idbfs("manual_save")
 		if ui_root != null:
 			if ui_root.hud != null:
 				ui_root.hud.pulse_autosave("已手动保存", 1.8)
@@ -17011,6 +17067,54 @@ func _on_gateway_credential_changed(resident_id: String) -> void:
 	)
 
 
+static func _is_truthy_web_flag(val: Variant) -> bool:
+	if val is bool:
+		return bool(val)
+	if val is int or val is float:
+		return int(val) == 1
+	if val is String:
+		return String(val).strip_edges().to_lower() in ["1", "true", "yes", "on"]
+	return false
+
+
+static func read_web_free_wardrobe_flag(web_override: Dictionary = {}) -> bool:
+	if not web_override.is_empty():
+		if web_override.has("search"):
+			var qp := IsleHarborNetClientScript._parse_query_params(String(web_override.get("search", "")))
+			if _is_truthy_web_flag(qp.get("free_wardrobe", "")):
+				return true
+		if web_override.get("query_params") is Dictionary:
+			var qpd := web_override["query_params"] as Dictionary
+			if _is_truthy_web_flag(qpd.get("free_wardrobe", "")):
+				return true
+		var cfg_v: Variant = web_override.get("maivalley_config", web_override.get("config", null))
+		if cfg_v is Dictionary:
+			var cfg_d := cfg_v as Dictionary
+			if _is_truthy_web_flag(cfg_d.get("freeWardrobe", cfg_d.get("free_wardrobe", false))):
+				return true
+		if _is_truthy_web_flag(web_override.get("freeWardrobe", web_override.get("free_wardrobe", false))):
+			return true
+		return false
+	if not OS.has_feature("web"):
+		return false
+	var raw_res: Variant = JavaScriptBridge.eval("""
+		(function(){
+			try {
+				var sp = new URLSearchParams((window.location && window.location.search) ? window.location.search : '');
+				var q = String(sp.get('free_wardrobe') || '').trim().toLowerCase();
+				if (q === '1' || q === 'true') return '1';
+				var cfg = (window.MAIVALLEY_CONFIG && typeof window.MAIVALLEY_CONFIG === 'object') ? window.MAIVALLEY_CONFIG : {};
+				var c = cfg.freeWardrobe !== undefined ? cfg.freeWardrobe : cfg.free_wardrobe;
+				if (c === true || c === 1 || String(c || '').trim().toLowerCase() === 'true' || String(c || '').trim() === '1') return '1';
+				return '0';
+			} catch (_e) {
+				return '0';
+			}
+		})();
+	""", true)
+	return _is_truthy_web_flag(raw_res)
+
+
 func _resolve_initial_free_wardrobe(extra_args: PackedStringArray = PackedStringArray()) -> bool:
 	var enabled := false
 	if FileAccess.file_exists("user://audio_settings.json"):
@@ -17031,6 +17135,8 @@ func _resolve_initial_free_wardrobe(extra_args: PackedStringArray = PackedString
 				return true
 	var env_v := OS.get_environment("MAIVALLEY_FREE_WARDROBE").strip_edges().to_lower()
 	if env_v in ["1", "true"]:
+		return true
+	if read_web_free_wardrobe_flag(web_config_override):
 		return true
 	return enabled
 

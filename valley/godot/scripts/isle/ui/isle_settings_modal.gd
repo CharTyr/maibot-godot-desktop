@@ -382,7 +382,27 @@ static func has_free_wardrobe_launch_flag(extra_args: PackedStringArray = Packed
 			if a == "--free-wardrobe" or a == "--dev-mode":
 				return true
 	var env_v := OS.get_environment("MAIVALLEY_FREE_WARDROBE").strip_edges().to_lower()
-	return env_v in ["1", "true"]
+	if env_v in ["1", "true"]:
+		return true
+	if OS.has_feature("web"):
+		var raw_web: Variant = JavaScriptBridge.eval("""
+			(function(){
+				try {
+					var sp = new URLSearchParams((window.location && window.location.search) ? window.location.search : '');
+					var q = String(sp.get('free_wardrobe') || '').trim().toLowerCase();
+					if (q === '1' || q === 'true') return '1';
+					var cfg = (window.MAIVALLEY_CONFIG && typeof window.MAIVALLEY_CONFIG === 'object') ? window.MAIVALLEY_CONFIG : {};
+					var c = cfg.freeWardrobe !== undefined ? cfg.freeWardrobe : cfg.free_wardrobe;
+					if (c === true || c === 1 || String(c || '').trim().toLowerCase() === 'true' || String(c || '').trim() === '1') return '1';
+					return '0';
+				} catch (_e) {
+					return '0';
+				}
+			})();
+		""", true)
+		if String(raw_web).strip_edges().to_lower() in ["1", "true"]:
+			return true
+	return false
 
 
 static func read_persisted_free_wardrobe() -> bool:

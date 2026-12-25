@@ -1,0 +1,668 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+	<meta name="theme-color" content="#EDE4D3">
+	<meta name="apple-mobile-web-app-capable" content="yes">
+	<title>$GODOT_PROJECT_NAME</title>
+	<style>
+		:root {
+			--mv-linen: #EDE4D3;
+			--mv-linen-deep: #E2D5BE;
+			--mv-card: #FAF5E8;
+			--mv-card-hi: #FFFDF7;
+			--mv-border: #C8B79E;
+			--mv-border-soft: #DED2BC;
+			--mv-walnut: #4A3728;
+			--mv-walnut-muted: #7C6654;
+			--mv-coral: #E56B4E;
+			--mv-coral-hi: #F18B6E;
+			--mv-coral-deep: #C45238;
+			--mv-track: #E8DEC8;
+			--mv-mint: #59A874;
+			--mv-danger-bg: #FCECE7;
+			--mv-danger-bd: #DF9E8E;
+			--mv-danger-ink: #8E3120;
+		}
+
+		* {
+			box-sizing: border-box;
+			-webkit-tap-highlight-color: transparent;
+		}
+
+		html, body {
+			margin: 0;
+			padding: 0;
+			width: 100%;
+			height: 100%;
+			overflow: hidden;
+			background-color: var(--mv-linen);
+			background-image: radial-gradient(circle at 50% 35%, #F5EFE1 0%, var(--mv-linen) 62%, var(--mv-linen-deep) 100%);
+			color: var(--mv-walnut);
+			font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+			overscroll-behavior: none;
+			touch-action: none;
+			user-select: none;
+			-webkit-user-select: none;
+		}
+
+		#canvas {
+			display: block;
+			width: 100%;
+			height: 100%;
+			margin: 0;
+			padding: 0;
+			border: 0;
+			background-color: var(--mv-linen);
+			touch-action: none;
+			image-rendering: pixelated;
+		}
+
+		#canvas:focus {
+			outline: none;
+		}
+
+		#mv-loader {
+			position: fixed;
+			inset: 0;
+			z-index: 10;
+			display: flex;
+			align-items: center;
+			justify-content: center;
+			padding: max(16px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) max(16px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+			background-color: var(--mv-linen);
+			background-image:
+				radial-gradient(circle at 50% 32%, #F7F1E4 0%, var(--mv-linen) 65%, var(--mv-linen-deep) 100%);
+			transition: opacity 280ms ease-out, visibility 280ms ease-out;
+		}
+
+		#mv-loader.is-hidden {
+			opacity: 0;
+			visibility: hidden;
+			pointer-events: none;
+		}
+
+		.mv-chassis {
+			width: min(440px, 100%);
+			background: linear-gradient(180deg, var(--mv-card-hi) 0%, var(--mv-card) 100%);
+			border: 2px solid var(--mv-border);
+			border-radius: 20px;
+			padding: 22px 22px 20px;
+			box-shadow:
+				0 10px 28px rgba(74, 55, 40, 0.14),
+				0 2px 0 var(--mv-border-soft),
+				inset 0 2px 0 rgba(255, 253, 247, 0.92);
+		}
+
+		.mv-header {
+			display: flex;
+			align-items: center;
+			justify-content: space-between;
+			gap: 12px;
+			padding-bottom: 12px;
+			border-bottom: 1px solid var(--mv-border-soft);
+			margin-bottom: 16px;
+		}
+
+		.mv-brand {
+			display: flex;
+			align-items: center;
+			gap: 10px;
+		}
+
+		.mv-led {
+			width: 10px;
+			height: 10px;
+			border-radius: 999px;
+			background: var(--mv-mint);
+			border: 1.5px solid #3C7F54;
+			box-shadow: 0 0 0 3px rgba(89, 168, 116, 0.22);
+			flex-shrink: 0;
+		}
+
+		.mv-led.is-error {
+			background: var(--mv-coral);
+			border-color: var(--mv-coral-deep);
+			box-shadow: 0 0 0 3px rgba(229, 107, 78, 0.24);
+		}
+
+		.mv-title {
+			margin: 0;
+			font-size: 18px;
+			font-weight: 700;
+			letter-spacing: 0.03em;
+			color: var(--mv-walnut);
+		}
+
+		.mv-tag {
+			font-size: 12px;
+			font-weight: 600;
+			color: var(--mv-walnut-muted);
+			background: #F1E9D6;
+			border: 1px solid var(--mv-border-soft);
+			border-radius: 999px;
+			padding: 3px 10px;
+			white-space: nowrap;
+		}
+
+		.mv-screen {
+			background: #F4ECDB;
+			border: 1.5px solid var(--mv-border-soft);
+			border-radius: 14px;
+			padding: 16px;
+			box-shadow: inset 0 2px 5px rgba(74, 55, 40, 0.07);
+		}
+
+		.mv-status-row {
+			display: flex;
+			align-items: baseline;
+			justify-content: space-between;
+			gap: 8px;
+			margin-bottom: 10px;
+		}
+
+		#mv-status-text {
+			font-size: 14px;
+			font-weight: 600;
+			color: var(--mv-walnut);
+		}
+
+		#mv-status-bytes {
+			font-size: 12px;
+			font-variant-numeric: tabular-nums;
+			color: var(--mv-walnut-muted);
+			white-space: nowrap;
+		}
+
+		.mv-bar-track {
+			width: 100%;
+			height: 14px;
+			border-radius: 999px;
+			background: var(--mv-track);
+			border: 1px solid var(--mv-border);
+			overflow: hidden;
+			padding: 2px;
+		}
+
+		#mv-bar-fill {
+			width: 4%;
+			height: 100%;
+			border-radius: 999px;
+			background: linear-gradient(180deg, var(--mv-coral-hi) 0%, var(--mv-coral) 58%, var(--mv-coral-deep) 100%);
+			transition: width 140ms ease-out;
+		}
+
+		#mv-bar-fill.is-indeterminate {
+			width: 34%;
+			animation: mv-slide 1.15s ease-in-out infinite alternate;
+		}
+
+		@keyframes mv-slide {
+			from { transform: translateX(0%); }
+			to { transform: translateX(194%); }
+		}
+
+		#mv-notice {
+			display: none;
+			margin-top: 14px;
+			padding: 12px 14px;
+			border-radius: 12px;
+			background: var(--mv-danger-bg);
+			border: 1.5px solid var(--mv-danger-bd);
+			color: var(--mv-danger-ink);
+			font-size: 13px;
+			line-height: 1.55;
+			word-break: break-word;
+		}
+
+		#mv-notice.is-visible {
+			display: block;
+		}
+
+		#mv-retry-btn {
+			display: none;
+			margin-top: 12px;
+			width: 100%;
+			height: 36px;
+			border-radius: 10px;
+			border: 1.5px solid var(--mv-coral-deep);
+			background: linear-gradient(180deg, var(--mv-coral-hi) 0%, var(--mv-coral) 100%);
+			color: #FFFDF7;
+			font-size: 14px;
+			font-weight: 700;
+			cursor: pointer;
+			box-shadow: 0 2px 0 var(--mv-coral-deep);
+		}
+
+		#mv-retry-btn.is-visible {
+			display: inline-block;
+		}
+
+		#mv-retry-btn:active {
+			transform: translateY(1px);
+			box-shadow: 0 1px 0 var(--mv-coral-deep);
+		}
+
+		.mv-drop-banner {
+			position: fixed;
+			inset: 16px;
+			z-index: 20;
+			display: none;
+			align-items: center;
+			justify-content: center;
+			border: 3px dashed var(--mv-coral);
+			border-radius: 22px;
+			background: rgba(250, 245, 232, 0.88);
+			color: var(--mv-walnut);
+			font-size: 16px;
+			font-weight: 700;
+			pointer-events: none;
+		}
+
+		.mv-drop-banner.is-active {
+			display: flex;
+		}
+	</style>
+	$GODOT_HEAD_INCLUDE
+</head>
+<body>
+	<canvas id="canvas" tabindex="0">当前浏览器不支持 WebGL2 画布。</canvas>
+
+	<noscript>
+		<div id="mv-loader">
+			<div class="mv-chassis">
+				<h1 class="mv-title">麦麦谷 · MaiValley</h1>
+				<p>请启用浏览器 JavaScript 后刷新页面。</p>
+			</div>
+		</div>
+	</noscript>
+
+	<div id="mv-loader" role="status" aria-live="polite">
+		<div class="mv-chassis">
+			<div class="mv-header">
+				<div class="mv-brand">
+					<span id="mv-led" class="mv-led" aria-hidden="true"></span>
+					<h1 class="mv-title">麦麦谷 · MaiValley</h1>
+				</div>
+				<span class="mv-tag">网页版</span>
+			</div>
+			<div class="mv-screen">
+				<div class="mv-status-row">
+					<span id="mv-status-text">正在准备海湾与家园…</span>
+					<span id="mv-status-bytes">0.0 MB</span>
+				</div>
+				<div class="mv-bar-track">
+					<div id="mv-bar-fill"></div>
+				</div>
+				<div id="mv-notice"></div>
+				<button id="mv-retry-btn" type="button">重新加载</button>
+			</div>
+		</div>
+	</div>
+
+	<div id="mv-drop-banner" class="mv-drop-banner" aria-hidden="true">
+		松开鼠标即可导入 .mvsave.json 家园存档
+	</div>
+
+	<script src="./maivalley-config.js"></script>
+	<script src="$GODOT_URL"></script>
+	<script>
+(function () {
+	'use strict';
+
+	window.MAIVALLEY_CONFIG = Object.assign({}, window.MAIVALLEY_CONFIG || {});
+	window._mvReady = false;
+
+	const canvas = document.getElementById('canvas');
+	const loaderEl = document.getElementById('mv-loader');
+	const ledEl = document.getElementById('mv-led');
+	const statusTextEl = document.getElementById('mv-status-text');
+	const statusBytesEl = document.getElementById('mv-status-bytes');
+	const barFillEl = document.getElementById('mv-bar-fill');
+	const noticeEl = document.getElementById('mv-notice');
+	const retryBtn = document.getElementById('mv-retry-btn');
+	const dropBannerEl = document.getElementById('mv-drop-banner');
+
+	retryBtn.addEventListener('click', function () {
+		window.location.reload();
+	});
+
+	// Disable native browser context menu on canvas so right-click peek & cancel work seamlessly.
+	canvas.addEventListener('contextmenu', function (ev) {
+		ev.preventDefault();
+	});
+	canvas.addEventListener('pointerdown', function () {
+		if (document.activeElement !== canvas) {
+			try { canvas.focus({ preventScroll: true }); } catch (_e) { canvas.focus(); }
+		}
+	});
+
+	// Show a gentle drop indicator while dragging a .mvsave.json file over the Save Manager modal.
+	let dragDepth = 0;
+	window.addEventListener('dragenter', function (ev) {
+		if (!window._mvSaveDropEnabled) return;
+		dragDepth += 1;
+		if (dropBannerEl) dropBannerEl.classList.add('is-active');
+	});
+	window.addEventListener('dragleave', function () {
+		if (!window._mvSaveDropEnabled) return;
+		dragDepth = Math.max(0, dragDepth - 1);
+		if (dragDepth === 0 && dropBannerEl) dropBannerEl.classList.remove('is-active');
+	});
+	window.addEventListener('drop', function () {
+		dragDepth = 0;
+		if (dropBannerEl) dropBannerEl.classList.remove('is-active');
+	});
+
+	// Track WebAudio AudioContexts and auto-resume on first user gesture.
+	const trackedAudioContexts = [];
+	const NativeAudioCtx = window.AudioContext || window.webkitAudioContext;
+	if (typeof NativeAudioCtx === 'function') {
+		const WrappedAudioCtx = function () {
+			const ctx = new (Function.prototype.bind.apply(NativeAudioCtx, [null].concat(Array.prototype.slice.call(arguments))))();
+			trackedAudioContexts.push(ctx);
+			return ctx;
+		};
+		WrappedAudioCtx.prototype = NativeAudioCtx.prototype;
+		try {
+			Object.setPrototypeOf(WrappedAudioCtx, NativeAudioCtx);
+			if (window.AudioContext) window.AudioContext = WrappedAudioCtx;
+			if (window.webkitAudioContext) window.webkitAudioContext = WrappedAudioCtx;
+		} catch (_e) {}
+	}
+	function unlockWebAudio() {
+		for (let i = 0; i < trackedAudioContexts.length; i++) {
+			const ctx = trackedAudioContexts[i];
+			if (ctx && ctx.state === 'suspended' && typeof ctx.resume === 'function') {
+				try { ctx.resume().catch(function () {}); } catch (_e) {}
+			}
+		}
+	}
+	window.addEventListener('pointerdown', unlockWebAudio, { passive: true });
+	window.addEventListener('touchstart', unlockWebAudio, { passive: true });
+	window.addEventListener('keydown', unlockWebAudio, { passive: true });
+
+	// Request persistent browser storage so IndexedDB saves are protected from eviction.
+	try {
+		if (navigator.storage && typeof navigator.storage.persist === 'function') {
+			navigator.storage.persist().catch(function () {});
+		}
+	} catch (_e) {}
+
+	function formatMb(bytes) {
+		return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
+	}
+
+	let bestLoaded = 0;
+	let bestTotal = 0;
+
+	function updateProgress(current, total, stageLabel) {
+		if (stageLabel && statusTextEl) {
+			statusTextEl.textContent = stageLabel;
+		}
+		if (typeof total === 'number' && total > 0) {
+			bestTotal = Math.max(bestTotal, total);
+		}
+		if (typeof current === 'number' && current >= 0) {
+			bestLoaded = Math.max(bestLoaded, current);
+		}
+		if (bestTotal > 0) {
+			const clamped = Math.min(bestLoaded, bestTotal);
+			const pct = Math.max(3, Math.min(100, (clamped / bestTotal) * 100));
+			barFillEl.classList.remove('is-indeterminate');
+			barFillEl.style.width = pct.toFixed(1) + '%';
+			statusBytesEl.textContent = formatMb(clamped) + ' / ' + formatMb(bestTotal);
+			if (clamped >= bestTotal && statusTextEl) {
+				statusTextEl.textContent = '正在唤醒 3D 海湾与选档台…';
+			}
+		} else {
+			barFillEl.classList.add('is-indeterminate');
+			statusBytesEl.textContent = bestLoaded > 0 ? formatMb(bestLoaded) : '准备中';
+		}
+	}
+
+	function showError(err) {
+		console.error('[MaiValley Web]', err);
+		let msg = '启动失败，请刷新重试。';
+		if (err instanceof Error && err.message) {
+			msg = err.message;
+		} else if (typeof err === 'string' && err.trim()) {
+			msg = err;
+		}
+		ledEl.classList.add('is-error');
+		statusTextEl.textContent = '未能启动麦麦谷';
+		barFillEl.classList.remove('is-indeterminate');
+		noticeEl.textContent = msg;
+		noticeEl.classList.add('is-visible');
+		retryBtn.classList.add('is-visible');
+	}
+
+	function hideLoader() {
+		window._mvReady = true;
+		loaderEl.classList.add('is-hidden');
+		window.setTimeout(function () {
+			if (loaderEl && loaderEl.parentNode) {
+				loaderEl.parentNode.removeChild(loaderEl);
+			}
+		}, 320);
+	}
+
+	// Transparent streaming chunk reassembler for Cloudflare Pages (< 25 MiB per file).
+	const nativeFetch = window.fetch.bind(window);
+	const pageBaseUrl = new URL('./', window.location.href);
+
+	function resolveRelativeAssetKey(input) {
+		try {
+			const rawUrl = (typeof input === 'string') ? input : (input && input.url ? input.url : '');
+			if (!rawUrl) return null;
+			const resolved = new URL(rawUrl, window.location.href);
+			if (resolved.origin !== pageBaseUrl.origin) return null;
+			if (!resolved.pathname.startsWith(pageBaseUrl.pathname)) return null;
+			return resolved.pathname.slice(pageBaseUrl.pathname.length);
+		} catch (_e) {
+			return null;
+		}
+	}
+
+	function createChunkedResponse(entry, init) {
+		const parts = Array.isArray(entry.parts) ? entry.parts : [];
+		const mime = entry.mime || 'application/octet-stream';
+		const totalBytes = Number(entry.totalBytes || 0);
+		let partIdx = 0;
+		let activeReader = null;
+		let cancelled = false;
+
+		const stream = new ReadableStream({
+			async pull(controller) {
+				try {
+					while (!cancelled) {
+						if (!activeReader) {
+							if (partIdx >= parts.length) {
+								controller.close();
+								return;
+							}
+							const partUrl = new URL(parts[partIdx], pageBaseUrl).toString();
+							partIdx += 1;
+							const partInit = {};
+							if (init && init.credentials) partInit.credentials = init.credentials;
+							if (init && init.signal) partInit.signal = init.signal;
+							const resp = await nativeFetch(partUrl, partInit);
+							if (!resp.ok) {
+								throw new Error('资源分片加载失败：' + parts[partIdx - 1] + ' (HTTP ' + resp.status + ')');
+							}
+							if (resp.body && typeof resp.body.getReader === 'function') {
+								activeReader = resp.body.getReader();
+							} else {
+								const buf = new Uint8Array(await resp.arrayBuffer());
+								if (buf.byteLength > 0) {
+									controller.enqueue(buf);
+								}
+								return;
+							}
+						}
+						const res = await activeReader.read();
+						if (res.done) {
+							activeReader = null;
+							continue;
+						}
+						if (res.value && res.value.byteLength > 0) {
+							controller.enqueue(res.value);
+							return;
+						}
+					}
+				} catch (err) {
+					controller.error(err);
+				}
+			},
+			cancel() {
+				cancelled = true;
+				if (activeReader && typeof activeReader.cancel === 'function') {
+					activeReader.cancel().catch(function () {});
+				}
+			},
+		});
+
+		const headers = new Headers();
+		headers.set('Content-Type', mime);
+		if (totalBytes > 0) {
+			headers.set('Content-Length', String(totalBytes));
+		}
+		return new Response(stream, { status: 200, statusText: 'OK', headers: headers });
+	}
+
+	async function installChunkInterceptor() {
+		try {
+			const manifestUrl = new URL('./chunks-manifest.json', pageBaseUrl).toString();
+			const resp = await nativeFetch(manifestUrl, { cache: 'no-cache' });
+			if (!resp.ok) {
+				return null;
+			}
+			const manifest = await resp.json();
+			const files = (manifest && manifest.files && typeof manifest.files === 'object') ? manifest.files : {};
+			const keys = Object.keys(files);
+			if (keys.length === 0) {
+				return manifest;
+			}
+			let manifestTotal = 0;
+			for (let i = 0; i < keys.length; i++) {
+				manifestTotal += Number(files[keys[i]].totalBytes || 0);
+			}
+			if (manifestTotal > 0) {
+				updateProgress(0, manifestTotal, '正在下载海湾与家园资源…');
+			}
+			window._mvChunksManifest = manifest;
+			window.fetch = function (input, init) {
+				const method = (init && init.method)
+					? String(init.method).toUpperCase()
+					: ((input && typeof input === 'object' && input.method) ? String(input.method).toUpperCase() : 'GET');
+				if (method === 'GET') {
+					const relKey = resolveRelativeAssetKey(input);
+					if (relKey && Object.prototype.hasOwnProperty.call(files, relKey)) {
+						return Promise.resolve(createChunkedResponse(files[relKey], init));
+					}
+				}
+				return nativeFetch(input, init);
+			};
+			return manifest;
+		} catch (err) {
+			console.warn('[MaiValley Web] chunks-manifest.json skipped:', err);
+			return null;
+		}
+	}
+
+	const GODOT_CONFIG = $GODOT_CONFIG;
+	const GODOT_THREADS_ENABLED = $GODOT_THREADS_ENABLED;
+	const engine = new Engine(GODOT_CONFIG);
+	window._mvEngine = engine;
+
+	// Coalesced IDBFS sync bridge used by IsleSave.sync_web_idbfs() & browser lifecycle flush hooks.
+	let syncInFlight = false;
+	let syncQueued = false;
+	const syncWaiters = [];
+
+	function resolveSyncWaiters(ok, errMsg) {
+		const list = syncWaiters.splice(0, syncWaiters.length);
+		for (let i = 0; i < list.length; i++) {
+			try { list[i](ok, errMsg); } catch (_e) {}
+		}
+	}
+
+	window._mvSyncIdbfs = function (reason, cb) {
+		if (typeof cb === 'function') {
+			syncWaiters.push(cb);
+		}
+		if (syncInFlight) {
+			syncQueued = true;
+			return true;
+		}
+		const rtenv = engine && engine.rtenv;
+		const finish = function (ok, errMsg) {
+			syncInFlight = false;
+			resolveSyncWaiters(ok, errMsg);
+			if (syncQueued) {
+				syncQueued = false;
+				window._mvSyncIdbfs('coalesced');
+			}
+		};
+		try {
+			if (rtenv && typeof rtenv.syncFS === 'function') {
+				syncInFlight = true;
+				Promise.resolve(rtenv.syncFS()).then(function (err) {
+					if (err) console.warn('[MaiValley Web] IDBFS sync error (' + (reason || '') + '):', err);
+					finish(!err, err ? String(err) : '');
+				}).catch(function (e) {
+					console.warn('[MaiValley Web] IDBFS sync rejected:', e);
+					finish(false, String(e));
+				});
+				return true;
+			}
+			const fs = (rtenv && rtenv.FS) || window.FS || (window.Module && window.Module.FS);
+			if (fs && typeof fs.syncfs === 'function') {
+				syncInFlight = true;
+				fs.syncfs(false, function (err) {
+					if (err) console.warn('[MaiValley Web] FS.syncfs error (' + (reason || '') + '):', err);
+					finish(!err, err ? String(err) : '');
+				});
+				return true;
+			}
+		} catch (e) {
+			console.warn('[MaiValley Web] IDBFS sync skipped:', e);
+		}
+		resolveSyncWaiters(false, 'unavailable');
+		return false;
+	};
+
+	window._mvSyncIdbfsAsync = function (reason) {
+		return new Promise(function (resolve) {
+			const started = window._mvSyncIdbfs(reason || 'async', function (ok, errMsg) {
+				resolve({ ok: ok, error: errMsg });
+			});
+			if (!started) {
+				resolve({ ok: false, error: 'unavailable' });
+			}
+		});
+	};
+
+	const missing = Engine.getMissingFeatures({
+		threads: GODOT_THREADS_ENABLED,
+	});
+	if (missing.length !== 0) {
+		showError('当前浏览器缺少运行所需特性：\n' + missing.join('、'));
+		return;
+	}
+
+	installChunkInterceptor().then(function () {
+		updateProgress(0, bestTotal, '正在加载麦麦谷引擎与岛屿资源…');
+		return engine.startGame({
+			onProgress: function (current, total) {
+				updateProgress(current, total, '正在下载海湾与家园资源…');
+			},
+		});
+	}).then(function () {
+		hideLoader();
+	}).catch(showError);
+}());
+	</script>
+</body>
+</html>

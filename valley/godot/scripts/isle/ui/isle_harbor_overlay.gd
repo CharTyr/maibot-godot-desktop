@@ -432,8 +432,18 @@ static func _sanitize_passcode(raw: String) -> String:
 func _trigger_copy_passcode() -> void:
 	if current_passcode.is_empty():
 		return
-	if not OS.has_feature("web"):
-		DisplayServer.clipboard_set(current_passcode)
+	DisplayServer.clipboard_set(current_passcode)
+	if OS.has_feature("web"):
+		var code_js := JSON.stringify(current_passcode)
+		JavaScriptBridge.eval("""
+			(function(txt){
+				try {
+					if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+						navigator.clipboard.writeText(txt).catch(function(){});
+					}
+				} catch (_e) {}
+			})(%s);
+		""" % code_js, true)
 	copy_passcode_requested.emit(current_passcode)
 	ValleyPocketUiThemeScript.play_sfx("confirm", self)
 

@@ -34,6 +34,8 @@ signal closed()
 
 const CARDS_PER_PAGE: int = 3
 const BUNDLES_PER_PAGE: int = 3
+const WEB_MAX_IMPORT_BYTES: int = 16 * 1024 * 1024
+const WEB_EXPORT_CACHE_KEEP: int = 3
 
 const SEASON_META: Dictionary = {
 	"spring": {"label": "春季", "icon": "sakura", "bg": "#FBF0F4", "bd": "#E5BAC9", "fg": "#8E3D58"},
@@ -66,6 +68,7 @@ var _feedback_is_error: bool = false
 var _tab_anim_s: float = 1.0
 var _cursor_phase_s: float = 0.0
 var _web_upload_cb: Variant = null
+var force_web_ui_for_test: bool = false
 
 var _tier: int = M.TIER_DESKTOP
 var _is_compact: bool = false
@@ -111,11 +114,94 @@ func _exit_tree() -> void:
 	_portrait_cache.clear()
 
 
+func _is_web_runtime() -> bool:
+	return OS.has_feature("web") or force_web_ui_for_test
+
+
+func _ensure_web_import_bridge() -> void:
+	if not OS.has_feature("web") or DisplayServer.get_name() == "headless":
+		return
+	if _web_upload_cb == null:
+		_web_upload_cb = JavaScriptBridge.create_callback(_on_web_bundle_uploaded)
+	var win := JavaScriptBridge.get_interface("window")
+	if win == null:
+		return
+	win._mvSaveImportCb = _web_upload_cb
+	JavaScriptBridge.eval("""
+		(function(maxBytes){
+			if (!window._mvReadSaveFile) {
+				window._mvReadSaveFile = function(f){
+					var cb = window._mvSaveImportCb;
+					if (!cb) return;
+					if (!f) { cb('__ERR__:invalid_file'); return; }
+					if (typeof f.size === 'number' && f.size > maxBytes) { cb('__ERR__:file_too_large'); return; }
+					if (typeof f.size === 'number' && f.size <= 0) { cb('__ERR__:empty_file'); return; }
+					try {
+						var r = new FileReader();
+						r.onload = function(){
+							if (window._mvSaveImportCb) window._mvSaveImportCb(String(r.result || ''));
+						};
+						r.onerror = function(){
+							if (window._mvSaveImportCb) window._mvSaveImportCb('__ERR__:read_failed');
+						};
+						r.onabort = function(){
+							if (window._mvSaveImportCb) window._mvSaveImportCb('__ERR__:read_failed');
+						};
+						r.readAsText(f, 'UTF-8');
+					} catch (_e) {
+						if (window._mvSaveImportCb) window._mvSaveImportCb('__ERR__:read_failed');
+					}
+				};
+			}
+			var inp = document.getElementById('_mv_save_file_input');
+			if (!inp && document.body) {
+				inp = document.createElement('input');
+				inp.id = '_mv_save_file_input';
+				inp.type = 'file';
+				inp.accept = '.json,.mvsave.json,application/json';
+				inp.style.display = 'none';
+				inp.setAttribute('aria-hidden', 'true');
+				inp.addEventListener('change', function(ev){
+					var files = ev.target && ev.target.files;
+					var f = files && files[0];
+					if (f && window._mvReadSaveFile) window._mvReadSaveFile(f);
+				});
+				document.body.appendChild(inp);
+			}
+			if (!window._mvSaveDropBound) {
+				window._mvSaveDropBound = true;
+				window.addEventListener('dragover', function(ev){
+					if (!window._mvSaveDropEnabled) return;
+					ev.preventDefault();
+					if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'copy';
+				});
+				window.addEventListener('drop', function(ev){
+					if (!window._mvSaveDropEnabled) return;
+					ev.preventDefault();
+					var files = ev.dataTransfer && ev.dataTransfer.files;
+					var f = files && files[0];
+					if (window._mvReadSaveFile) window._mvReadSaveFile(f || null);
+				});
+			}
+		})(%d);
+	""" % WEB_MAX_IMPORT_BYTES, true)
+
+
+func _enable_web_drop_zone() -> void:
+	if not OS.has_feature("web") or DisplayServer.get_name() == "headless":
+		return
+	_ensure_web_import_bridge()
+	var win := JavaScriptBridge.get_interface("window")
+	if win != null:
+		win._mvSaveDropEnabled = true
+
+
 func _cleanup_web_import() -> void:
 	_web_upload_cb = null
 	if OS.has_feature("web"):
 		var win := JavaScriptBridge.get_interface("window")
 		if win != null:
+			win._mvSaveDropEnabled = false
 			win._mvSaveImportCb = null
 	var tmp_path := "user://web_upload_bundle.mvsave.json"
 	if FileAccess.file_exists(tmp_path):
@@ -162,6 +248,7 @@ func open_startup(focus_slot_id: String = "") -> void:
 	refresh_slots(focus_slot_id)
 	_layout_dirty = true
 	_compute_layout()
+	_enable_web_drop_zone()
 	set_process(DisplayServer.get_name() != "headless")
 	IsleMotionScript.animate_modal_open(self, 0.185)
 	ValleyPocketUiTheme.play_sfx("open", self)
@@ -193,6 +280,7 @@ func open_ingame(p_active_slot: String, p_read_only: bool = false, p_recovered_b
 	refresh_slots(p_active_slot)
 	_layout_dirty = true
 	_compute_layout()
+	_enable_web_drop_zone()
 	set_process(DisplayServer.get_name() != "headless")
 	IsleMotionScript.animate_modal_open(self, 0.175)
 	ValleyPocketUiTheme.play_sfx("open", self)
@@ -567,13 +655,14 @@ func _layout_import_subview(footer_y: float, footer_h: float, pad: float) -> voi
 
 	var left_x := roundf(_panel_rect.position.x + pad)
 	var right_x := roundf(_panel_rect.end.x - pad)
+	var is_web_ui := _is_web_runtime()
 	var back_w := 70.0 if _tier == M.TIER_TINY else 76.0
-	var browse_w := 96.0 if _tier == M.TIER_TINY else 102.0
+	var browse_w := (112.0 if _tier == M.TIER_TINY else 128.0) if is_web_ui else (96.0 if _tier == M.TIER_TINY else 102.0)
 	var folder_w := 96.0 if _tier == M.TIER_TINY else 102.0
 	var apply_w := 104.0 if _tier == M.TIER_TINY else 116.0
 	_btn_imp_back_rect = Rect2(left_x, footer_y, back_w, footer_h)
 	_btn_imp_browse_rect = Rect2(roundf(_btn_imp_back_rect.end.x + 6.0), footer_y, browse_w, footer_h)
-	if right_x - (_btn_imp_browse_rect.end.x + 6.0) >= apply_w + folder_w + 8.0:
+	if not is_web_ui and right_x - (_btn_imp_browse_rect.end.x + 6.0) >= apply_w + folder_w + 8.0:
 		_btn_imp_folder_rect = Rect2(roundf(_btn_imp_browse_rect.end.x + 6.0), footer_y, folder_w, footer_h)
 	_btn_imp_apply_rect = Rect2(roundf(right_x - apply_w), footer_y, apply_w, footer_h)
 
@@ -715,6 +804,8 @@ func trigger_export_selected(dest_path: String = "") -> Dictionary:
 			var dl_bytes := FileAccess.get_file_as_bytes(out_p)
 			if not dl_bytes.is_empty():
 				JavaScriptBridge.download_buffer(dl_bytes, fn.get_file() if not fn.is_empty() else ("%s.mvsave.json" % sid), "application/json")
+			save_store.prune_exported_bundles(WEB_EXPORT_CACHE_KEEP)
+			IsleSaveScript.sync_web_idbfs("slot_export")
 		var ugc_n := int(res.get("ugc_count", 0))
 		var ugc_tag := "（含 %d 件自制物）" % ugc_n if ugc_n > 0 else ""
 		set_feedback("已导出存档包：%s%s" % [fn, ugc_tag], false)
@@ -815,23 +906,42 @@ func confirm_delete_selected() -> Dictionary:
 	return res
 
 
-func _on_web_bundle_uploaded(args: Array) -> void:
-	if args.is_empty():
-		return
-	var raw_json := String(args[0])
-	if raw_json.is_empty():
+func import_web_bundle_json(raw_json: String) -> Dictionary:
+	## Parses and imports a `.mvsave.json` payload delivered by browser file-picker or drag-and-drop.
+	if raw_json == "__ERR__:file_too_large":
+		set_feedback("存档文件超过 16 MB 上限，无法导入", true)
+		return {"ok": false, "reason": "file_too_large"}
+	if raw_json == "__ERR__:read_failed":
+		set_feedback("读取存档文件失败，请重新选择", true)
+		return {"ok": false, "reason": "read_failed"}
+	if raw_json == "__ERR__:invalid_file":
+		set_feedback("请拖入有效的 .mvsave.json 存档文件", true)
+		return {"ok": false, "reason": "invalid_file"}
+	if raw_json == "__ERR__:empty_file" or raw_json.strip_edges().is_empty():
 		set_feedback("读取存档文件为空", true)
-		return
+		return {"ok": false, "reason": "empty_file"}
+	var raw_bytes := raw_json.to_utf8_buffer()
+	if raw_bytes.size() > WEB_MAX_IMPORT_BYTES:
+		set_feedback("存档文件超过 16 MB 上限，无法导入", true)
+		return {"ok": false, "reason": "file_too_large"}
 	var tmp_path := "user://web_upload_bundle.mvsave.json"
 	var wf := FileAccess.open(tmp_path, FileAccess.WRITE)
 	if wf == null:
 		set_feedback("无法写入浏览器暂存区", true)
-		return
-	wf.store_string(raw_json)
+		return {"ok": false, "reason": "tmp_write_failed"}
+	wf.store_buffer(raw_bytes)
+	wf.flush()
 	wf.close()
-	trigger_import_path(tmp_path)
+	var res := trigger_import_path(tmp_path)
 	if FileAccess.file_exists(tmp_path):
 		DirAccess.remove_absolute(ProjectSettings.globalize_path(tmp_path))
+	return res
+
+
+func _on_web_bundle_uploaded(args: Array) -> void:
+	if args.is_empty():
+		return
+	import_web_bundle_json(String(args[0]))
 
 
 func _open_native_import_dialog() -> void:
@@ -840,25 +950,15 @@ func _open_native_import_dialog() -> void:
 	if save_store == null:
 		save_store = IsleSaveScript.new()
 	if OS.has_feature("web"):
-		_web_upload_cb = JavaScriptBridge.create_callback(_on_web_bundle_uploaded)
-		var win := JavaScriptBridge.get_interface("window")
-		if win != null:
-			win._mvSaveImportCb = _web_upload_cb
-			JavaScriptBridge.eval("""
-				(function(){
-					var inp = document.createElement('input');
-					inp.type = 'file';
-					inp.accept = '.json,application/json';
-					inp.onchange = function(ev){
-						var f = ev.target.files && ev.target.files[0];
-						if (!f) return;
-						var r = new FileReader();
-						r.onload = function(){ if (window._mvSaveImportCb) window._mvSaveImportCb(String(r.result || '')); };
-						r.readAsText(f);
-					};
-					inp.click();
-				})();
-			""")
+		_ensure_web_import_bridge()
+		JavaScriptBridge.eval("""
+			(function(){
+				var inp = document.getElementById('_mv_save_file_input');
+				if (!inp) return;
+				inp.value = '';
+				inp.click();
+			})();
+		""", true)
 		return
 	var start_dir := ProjectSettings.globalize_path(save_store.default_export_dir())
 	DirAccess.make_dir_recursive_absolute(start_dir)
@@ -1005,6 +1105,8 @@ func _activate_hit(hit_id: String) -> void:
 			_tab_anim_s = 0.0
 			ValleyPocketUiTheme.play_sfx("tab", self)
 			refresh_bundles()
+			if OS.has_feature("web") and _bundles.is_empty():
+				_open_native_import_dialog()
 		"delete_slot":
 			request_delete_selected()
 		"confirm_del":
@@ -1623,7 +1725,8 @@ func _draw_slots_footer(f: Font) -> void:
 func _draw_import_lcd(f: Font, y_off: float) -> void:
 	var inner_pad := 7.0 if _is_compact else 9.0
 	var note_y := roundf(_lcd_rect.position.y + inner_pad)
-	var note_s := "本地存档包 · 导入后生成独立新档"
+	var is_web_ui := _is_web_runtime()
+	var note_s := "选择存档文件，或直接将 .mvsave.json 拖入窗口" if is_web_ui else "本地存档包 · 导入后生成独立新档"
 	M.draw_text(
 		self,
 		f,
@@ -1637,12 +1740,14 @@ func _draw_import_lcd(f: Font, y_off: float) -> void:
 
 	if _bundles.is_empty():
 		var emp_r := Rect2(_lcd_rect.position.x, note_y + 18.0, _lcd_rect.size.x, _lcd_rect.size.y - 24.0)
+		var emp_title := "拖入或选择 .mvsave.json 存档包" if is_web_ui else "备份目录中暂无 .mvsave.json 存档包"
+		var emp_sub := "点击下方「选择存档文件」或直接拖入浏览器窗口" if is_web_ui else "可点击下方「选择文件」从电脑任意位置选择存档包导入"
 		M.draw_empty_state(
 			self,
 			emp_r,
 			"folder",
-			"备份目录中暂无 .mvsave.json 存档包",
-			"可点击下方「选择文件」从电脑任意位置选择存档包导入"
+			emp_title,
+			emp_sub
 		)
 		return
 
@@ -1689,6 +1794,9 @@ func _draw_import_lcd(f: Font, y_off: float) -> void:
 
 
 func _draw_import_footer() -> void:
+	var is_web_ui := _is_web_runtime()
+	var can_imp := (_selected_bundle_idx >= 0 and _selected_bundle_idx < _bundles.size())
+	var browse_is_primary := is_web_ui and not can_imp
 	M.draw_icon_keycap(
 		self,
 		_btn_imp_back_rect,
@@ -1702,8 +1810,8 @@ func _draw_import_footer() -> void:
 		self,
 		_btn_imp_browse_rect,
 		"folder",
-		"选择文件",
-		"normal",
+		"选择存档文件" if is_web_ui else "选择文件",
+		"coral" if browse_is_primary else "normal",
 		_kstate.is_pressed("imp_browse"),
 		_kstate.is_hovered("imp_browse")
 	)
@@ -1717,7 +1825,6 @@ func _draw_import_footer() -> void:
 			_kstate.is_pressed("imp_folder"),
 			_kstate.is_hovered("imp_folder")
 		)
-	var can_imp := (_selected_bundle_idx >= 0 and _selected_bundle_idx < _bundles.size())
 	M.draw_icon_keycap(
 		self,
 		_btn_imp_apply_rect,

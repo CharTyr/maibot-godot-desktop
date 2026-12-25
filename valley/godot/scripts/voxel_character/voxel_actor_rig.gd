@@ -1729,20 +1729,22 @@ func _rebuild_accessory_slots(glasses_id: String, clip_id: String, clip_dye: Str
 		_active_solid_parent = glasses_socket
 		match glasses_id:
 			"glasses_sunglasses":
-				# Bold coastal wide-frame sunglasses with dark tinted ocean-plum lenses & crisp specular bar
+				# Bold coastal wide-frame sunglasses with dark tinted ocean-plum lenses, specular bar & temple arms
 				_add_solid_cuboid(glasses_socket, "SunBridge", Vector3(1.55, 0.50, 0.42), "#2C2634", Vector3(0.0, 0.44, 0.04))
 				for sxg: float in [-2.12, 2.12]:
 					var stg: String = "R" if sxg < 0.0 else "L"
 					_add_solid_cuboid(glasses_socket, "SunFrame_%s" % stg, Vector3(2.85, 2.25, 0.44), "#2C2634", Vector3(sxg, 0.04, 0.02))
 					_add_solid_cuboid(glasses_socket, "SunLens_%s" % stg, Vector3(2.25, 1.58, 0.48), "#3A3E5E", Vector3(sxg, 0.02, 0.06))
 					_add_solid_cuboid(glasses_socket, "SunGlint_%s" % stg, Vector3(0.95, 0.34, 0.52), "#8CA8D4", Vector3(sxg - 0.38, 0.38, 0.08), Vector3(0.0, 0.0, 26.0))
+					_add_solid_cuboid(glasses_socket, "SunTemple_%s" % stg, Vector3(0.36, 0.44, 2.25), "#2C2634", Vector3(sxg + (1.32 if sxg > 0.0 else -1.32), 0.58, -1.04))
 			"glasses_half_rim":
-				# Refined tortoiseshell browline half-rim glasses (open lower view + delicate gold bridge)
+				# Refined tortoiseshell browline half-rim glasses (open lower view + gold bridge + temple arms)
 				_add_solid_cuboid(glasses_socket, "HalfBridge", Vector3(1.48, 0.36, 0.36), "#D8B464", Vector3(0.0, 0.48, 0.04))
 				for sxg: float in [-2.08, 2.08]:
 					var stg: String = "R" if sxg < 0.0 else "L"
 					_add_solid_cuboid(glasses_socket, "HalfBrow_%s" % stg, Vector3(2.68, 0.62, 0.44), "#6E3E2C", Vector3(sxg, 1.02, 0.04))
 					_add_solid_cuboid(glasses_socket, "HalfSide_%s" % stg, Vector3(0.40, 0.82, 0.38), "#D8B464", Vector3(sxg + (1.18 if sxg > 0.0 else -1.18), 0.54, 0.02))
+					_add_solid_cuboid(glasses_socket, "HalfTemple_%s" % stg, Vector3(0.32, 0.34, 2.15), "#6E3E2C", Vector3(sxg + (1.26 if sxg > 0.0 else -1.26), 0.88, -0.98))
 			"glasses_monocle":
 				# Asymmetric antique gold left-eye monocle with delicate hanging gold chain along outer cheek
 				_add_solid_cuboid(glasses_socket, "MonoTop", Vector3(2.38, 0.36, 0.38), "#E4BE62", Vector3(2.08, 0.96, 0.04))
@@ -1757,6 +1759,7 @@ func _rebuild_accessory_slots(glasses_id: String, clip_id: String, clip_dye: Str
 					var stg: String = "R" if sxg < 0.0 else "L"
 					_add_solid_cuboid(glasses_socket, "RimTop_%s" % stg, Vector3(2.35, 0.34, 0.34), "#413647", Vector3(sxg, 0.95, 0.0))
 					_add_solid_cuboid(glasses_socket, "RimBot_%s" % stg, Vector3(2.35, 0.34, 0.34), "#413647", Vector3(sxg, -0.95, 0.0))
+					_add_solid_cuboid(glasses_socket, "RimTemple_%s" % stg, Vector3(0.30, 0.32, 2.05), "#413647", Vector3(sxg + (1.16 if sxg > 0.0 else -1.16), 0.72, -0.95))
 		g_batch.attach(glasses_socket, solid, "GlassesMerged")
 		_active_solid_batch = null
 		_active_solid_parent = null

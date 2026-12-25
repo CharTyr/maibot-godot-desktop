@@ -152,11 +152,13 @@ static func _raster_glasses(
 				_raster_box(img, zbuf, sheets, "", "SunLens", gl_xf, Vector3(sxg, 0.02, 0.06), Vector3(2.25, 1.58, 0.48), model_rot, cam_rot, scale_px, origin_x, origin_y, Color("3a3e5e"))
 				var g_xf := gl_xf * Transform3D(Basis(Vector3.BACK, deg_to_rad(26.0)), Vector3(sxg - 0.38, 0.38, 0.08))
 				_raster_box(img, zbuf, sheets, "", "SunGlint", g_xf, Vector3.ZERO, Vector3(0.95, 0.34, 0.52), model_rot, cam_rot, scale_px, origin_x, origin_y, Color("8ca8d4"))
+				_raster_box(img, zbuf, sheets, "", "SunTemple", gl_xf, Vector3(sxg + (1.32 if sxg > 0.0 else -1.32), 0.58, -1.04), Vector3(0.36, 0.44, 2.25), model_rot, cam_rot, scale_px, origin_x, origin_y, Color("2c2634"))
 		"glasses_half_rim":
 			_raster_box(img, zbuf, sheets, "", "HalfBridge", gl_xf, Vector3(0.0, 0.48, 0.04), Vector3(1.48, 0.36, 0.36), model_rot, cam_rot, scale_px, origin_x, origin_y, Color("d8b464"))
 			for sxg: float in [-2.08, 2.08]:
 				_raster_box(img, zbuf, sheets, "", "HalfBrow", gl_xf, Vector3(sxg, 1.02, 0.04), Vector3(2.68, 0.62, 0.44), model_rot, cam_rot, scale_px, origin_x, origin_y, Color("6e3e2c"))
 				_raster_box(img, zbuf, sheets, "", "HalfSide", gl_xf, Vector3(sxg + (1.18 if sxg > 0.0 else -1.18), 0.54, 0.02), Vector3(0.40, 0.82, 0.38), model_rot, cam_rot, scale_px, origin_x, origin_y, Color("d8b464"))
+				_raster_box(img, zbuf, sheets, "", "HalfTemple", gl_xf, Vector3(sxg + (1.26 if sxg > 0.0 else -1.26), 0.88, -0.98), Vector3(0.32, 0.34, 2.15), model_rot, cam_rot, scale_px, origin_x, origin_y, Color("6e3e2c"))
 		"glasses_monocle":
 			_raster_box(img, zbuf, sheets, "", "MonoTop", gl_xf, Vector3(2.08, 0.96, 0.04), Vector3(2.38, 0.36, 0.38), model_rot, cam_rot, scale_px, origin_x, origin_y, Color("e4be62"))
 			_raster_box(img, zbuf, sheets, "", "MonoBot", gl_xf, Vector3(2.08, -0.96, 0.04), Vector3(2.38, 0.36, 0.38), model_rot, cam_rot, scale_px, origin_x, origin_y, Color("e4be62"))
@@ -171,6 +173,7 @@ static func _raster_glasses(
 			for sxg: float in [-2.05, 2.05]:
 				_raster_box(img, zbuf, sheets, "", "RimT", gl_xf, Vector3(sxg, 0.95, 0.0), Vector3(2.35, 0.34, 0.34), model_rot, cam_rot, scale_px, origin_x, origin_y, Color("413647"))
 				_raster_box(img, zbuf, sheets, "", "RimB", gl_xf, Vector3(sxg, -0.95, 0.0), Vector3(2.35, 0.34, 0.34), model_rot, cam_rot, scale_px, origin_x, origin_y, Color("413647"))
+				_raster_box(img, zbuf, sheets, "", "RimTemple", gl_xf, Vector3(sxg + (1.16 if sxg > 0.0 else -1.16), 0.72, -0.95), Vector3(0.30, 0.32, 2.05), model_rot, cam_rot, scale_px, origin_x, origin_y, Color("413647"))
 
 
 static func _raster_clip(

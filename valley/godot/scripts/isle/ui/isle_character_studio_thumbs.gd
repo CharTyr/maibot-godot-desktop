@@ -724,11 +724,13 @@ static func _emit_accessories_geom(out_quads: Array, joints: Dictionary, pin: in
 					_emit_solid(out_quads, g_xf, Vector3(2.85, 2.25, 0.44), "#2C2634", Vector3(sxg, 0.04, 0.02))
 					_emit_solid(out_quads, g_xf, Vector3(2.25, 1.58, 0.48), "#3A3E5E", Vector3(sxg, 0.02, 0.06))
 					_emit_solid(out_quads, g_xf, Vector3(0.95, 0.34, 0.52), "#8CA8D4", Vector3(sxg - 0.38, 0.38, 0.08), Vector3(0.0, 0.0, 26.0))
+					_emit_solid(out_quads, g_xf, Vector3(0.36, 0.44, 2.25), "#2C2634", Vector3(sxg + (1.32 if sxg > 0.0 else -1.32), 0.58, -1.04))
 			"glasses_half_rim":
 				_emit_solid(out_quads, g_xf, Vector3(1.48, 0.36, 0.36), "#D8B464", Vector3(0.0, 0.48, 0.04))
 				for sxg: float in [-2.08, 2.08]:
 					_emit_solid(out_quads, g_xf, Vector3(2.68, 0.62, 0.44), "#6E3E2C", Vector3(sxg, 1.02, 0.04))
 					_emit_solid(out_quads, g_xf, Vector3(0.40, 0.82, 0.38), "#D8B464", Vector3(sxg + (1.18 if sxg > 0.0 else -1.18), 0.54, 0.02))
+					_emit_solid(out_quads, g_xf, Vector3(0.32, 0.34, 2.15), "#6E3E2C", Vector3(sxg + (1.26 if sxg > 0.0 else -1.26), 0.88, -0.98))
 			"glasses_monocle":
 				_emit_solid(out_quads, g_xf, Vector3(2.38, 0.36, 0.38), "#E4BE62", Vector3(2.08, 0.96, 0.04))
 				_emit_solid(out_quads, g_xf, Vector3(2.38, 0.36, 0.38), "#E4BE62", Vector3(2.08, -0.96, 0.04))
@@ -741,6 +743,7 @@ static func _emit_accessories_geom(out_quads: Array, joints: Dictionary, pin: in
 				for sxg: float in [-2.05, 2.05]:
 					_emit_solid(out_quads, g_xf, Vector3(2.35, 0.34, 0.34), "#413647", Vector3(sxg, 0.95, 0.0))
 					_emit_solid(out_quads, g_xf, Vector3(2.35, 0.34, 0.34), "#413647", Vector3(sxg, -0.95, 0.0))
+					_emit_solid(out_quads, g_xf, Vector3(0.30, 0.32, 2.05), "#413647", Vector3(sxg + (1.16 if sxg > 0.0 else -1.16), 0.72, -0.95))
 	if (pin % 2) != 1 or clip_id.is_empty() or clip_id == "none":
 		return
 	var c_xf: Transform3D = joints["clip"] as Transform3D

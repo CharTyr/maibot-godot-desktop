@@ -38,7 +38,7 @@ const GARMENT_COLORS := {
 	"top_poncho": "#D4B896", "dress_overalls": "#4E6D96", "top_scarf_knit": "#A83E48",
 	"top_haori": "#364A78", "top_apron_shirt": "#5C7A5B", "top_cropped_jacket": "#546850",
 	"top_off_shoulder": "#E8B2BE", "top_asymmetric": "#6D6896",
-	"pants_cargo": "#5E6E54", "pants_flare": "#4C6B94", "pants_pumpkin": "#EBD8BE",
+	"pants_cargo": "#5E6E54", "pants_flare": "#4C6B94", "pants_pumpkin": "#CF7E56",
 	"pants_skort": "#485570", "skirt_mermaid": "#3C6E78", "skirt_highlow": "#9C3C52",
 	"hat_bucket": "#E8DAC2", "hat_headphones": "#D86854", "hat_aviator": "#7C4B32",
 	"hat_bunny_floppy": "#F6F1EB", "hat_bamboo_cone": "#D8B874", "hat_crown": "#F0C85C",

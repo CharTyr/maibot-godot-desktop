@@ -135,6 +135,12 @@ var _concert_active: bool = false
 var _lily_pivots: Array[Dictionary] = []
 var _concert_spectator_ids: Array[String] = []
 var _cafe_sign_pivot: Node3D = null
+var _harbor_cafe_occ_count: int = 0
+var _harbor_cafe_render_hour: float = 12.0
+var _harbor_cafe_occ_plaque: Node3D = null
+var _harbor_cafe_occ_label: Label3D = null
+var _harbor_cafe_window_panes: Array[MeshInstance3D] = []
+var _harbor_cafe_window_lights: Array[OmniLight3D] = []
 var _terraform_cursor: Node3D = null
 var _terraform_cursor_target: Vector3 = Vector3.ZERO
 var _terraform_cursor_shake_t: float = 0.0
@@ -3292,6 +3298,10 @@ func clear_dynamic_props() -> void:
 	hidden_edit_pid = ""
 	_spinning_wheel_pivot = null
 	_cafe_sign_pivot = null
+	_harbor_cafe_occ_plaque = null
+	_harbor_cafe_occ_label = null
+	_harbor_cafe_window_panes.clear()
+	_harbor_cafe_window_lights.clear()
 	_mailbox_flag_pivot = null
 	_mailbox_holder = null
 	_clear_design_ground_batches()
@@ -3551,7 +3561,7 @@ func _rebuild_building_footprint_cache() -> void:
 	for pv in tile_map.placements.values():
 		var p := pv as Dictionary
 		var k := String(p.get("kind", ""))
-		if k in ["player_tent", "villager_tent", "villager_house", "player_house", "shop_t1", "shop_t2", "tailor_site", "tailor_shop", "cafe_cabin", "campsite"]:
+		if k in ["player_tent", "villager_tent", "villager_house", "player_house", "shop_t1", "shop_t2", "tailor_site", "tailor_shop", "cafe_cabin", "campsite", "harbor_grand_lighthouse"]:
 			var cx := int(p.get("cx", 0))
 			var cz := int(p.get("cz", 0))
 			var w := maxi(1, int(p.get("w", 3)))
@@ -5062,7 +5072,287 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 			var ab_b := _make_palette_box(Vector3(0.44, 0.58, 0.10), "roof_moss_green")
 			ab_b.position = Vector3(-1.72, 0.36, fz + 0.68); ab_b.rotation_degrees = Vector3(-12.0, 16.0, 0.0); cf_piv.add_child(ab_b)
 			_add_solid_box_collider(cf_piv, "CafeBoardSolid", Vector3(0.56, 0.78, 0.34), Vector3(-1.72, 0.39, fz + 0.68))
-			_merge_static_landmark_meshes(cf_piv, "CafeCabinStatic", [piv_c])
+
+			# Phase 5 Outdoor Presence Awareness: Warm Interior Window Glow + Live "屋内 N 人" Entrance Plaque
+			var cafe_meta: Dictionary = p.get("meta", {}) as Dictionary if (p.get("meta") is Dictionary) else {}
+			var is_harbor_cafe := bool(cafe_meta.get("harbor_cafe", false)) or (tile_map != null and tile_map.is_harbor_bay())
+			var occ_excl: Array[Node] = [piv_c]
+			if is_harbor_cafe:
+				_harbor_cafe_window_panes.clear()
+				_harbor_cafe_window_lights.clear()
+				var pane_specs := [
+					{"name": "CafeWindowGlowPane_L", "pos": Vector3(-2.42, 2.52, fz + 0.16), "sz": Vector3(0.92, 1.02, 0.06)},
+					{"name": "CafeWindowGlowPane_R", "pos": Vector3(2.24, 2.38, fz + 0.34), "sz": Vector3(1.16, 1.12, 0.06)},
+				]
+				for ps in pane_specs:
+					var gp := MeshInstance3D.new()
+					gp.name = String(ps["name"])
+					var bm_gp := BoxMesh.new()
+					bm_gp.size = ps["sz"] as Vector3
+					gp.mesh = bm_gp
+					var gmat := StandardMaterial3D.new()
+					gmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+					gmat.albedo_color = Color("#FFD07A")
+					gmat.emission_enabled = true
+					gmat.emission = Color("#FFB85C")
+					gmat.emission_energy_multiplier = 1.35
+					gp.material_override = gmat
+					gp.position = ps["pos"] as Vector3
+					gp.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+					cf_piv.add_child(gp)
+					_harbor_cafe_window_panes.append(gp)
+					occ_excl.append(gp)
+
+					var wlt := OmniLight3D.new()
+					wlt.name = String(ps["name"]).replace("Pane", "Light")
+					wlt.position = (ps["pos"] as Vector3) + Vector3(0.0, 0.05, 0.58)
+					wlt.light_color = Color("#FFBF62")
+					wlt.light_energy = 0.0
+					wlt.omni_range = 5.4
+					wlt.omni_attenuation = 1.55
+					wlt.shadow_enabled = false
+					wlt.visible = false
+					wlt.set_meta("harbor_cafe_occ_light", true)
+					cf_piv.add_child(wlt)
+					_harbor_cafe_window_lights.append(wlt)
+
+				var plaque := Node3D.new()
+				plaque.name = "CafeOccupancyPlaque"
+				plaque.position = Vector3(-0.12, 4.08, fz + 0.56)
+				plaque.visible = false
+				var p_frame := _make_box_mesh(Vector3(1.76, 0.44, 0.09), Color("#3A2A22"))
+				plaque.add_child(p_frame)
+				var p_face := _make_box_mesh(Vector3(1.62, 0.34, 0.10), Color("#5B3F30"))
+				p_face.position = Vector3(0.0, 0.0, 0.01)
+				plaque.add_child(p_face)
+				var p_dot := _make_box_mesh(Vector3(0.11, 0.11, 0.12), Color("#FFB85C"), true)
+				p_dot.position = Vector3(-0.62, 0.0, 0.02)
+				plaque.add_child(p_dot)
+				var lbl := Label3D.new()
+				lbl.name = "CafeOccupancyLabel"
+				lbl.position = Vector3(0.10, 0.0, 0.08)
+				lbl.text = ""
+				lbl.pixel_size = 0.014
+				lbl.font_size = 24
+				lbl.outline_size = 6
+				lbl.modulate = Color("#FAF3E3")
+				lbl.outline_modulate = Color("#3A2A22")
+				lbl.shaded = false
+				var px_f := ValleyPocketUiTheme.get_pixel_font()
+				if px_f != null:
+					lbl.font = px_f
+				plaque.add_child(lbl)
+				cf_piv.add_child(plaque)
+				_harbor_cafe_occ_plaque = plaque
+				_harbor_cafe_occ_label = lbl
+				occ_excl.append(plaque)
+				set_harbor_cafe_occupancy(_harbor_cafe_occ_count, _harbor_cafe_render_hour)
+
+			_merge_static_landmark_meshes(cf_piv, "CafeCabinStatic", occ_excl)
+		return root
+
+	if kind == "harbor_arch_wing":
+		# Invisible 2D tile nav footprint paired with harbor_port_arch's 3D BuildingWingL / BuildingWingR colliders.
+		return root
+
+	if kind == "harbor_port_arch":
+		# Phase 5 Landmark A: Walk-through South Pier Gatehouse ("港务拱门门楼") built via OutdoorBuildingBuilder pass_through_arch!
+		if catalog != null:
+			var arch_piv := Node3D.new()
+			arch_piv.name = "HarborPortArchPivot"
+			root.add_child(arch_piv)
+			var arch_spec := {
+				"id": "harbor_port_arch_bldg",
+				"pos": [0.0, 0.0, 0.0],
+				"width_m": 10.8,
+				"depth_m": 3.4,
+				"floors": 1,
+				"floor_height_m": 3.85,
+				"plinth_height_m": 0.64,
+				"roof_type": "hip_pavilion",
+				"roof_height_m": 2.15,
+				"pass_through_arch": true,
+				"arch_width_m": 5.4,
+				"arch_height_m": 3.35,
+				"wing_mode": "none",
+				"theme": "harbor_navy_inn",
+				"wall_ramp": "wall_cream",
+				"trim_ramp": "wood_dark",
+				"roof_ramp": "roof_slate_blue",
+				"roof_alt_ramp": "roof_terracotta",
+			}
+			var arch_bldg := OutdoorBuildingBuilder.build_building_node(arch_spec, catalog)
+			arch_piv.add_child(arch_bldg)
+			var fz_a := OutdoorBuildingBuilder.compute_front_wall_local_z(arch_spec, 0)
+			# Cantilevered striped harbor eaves awnings flanking both wings + warm gatehouse plaque
+			for sx_a in [-3.95, 3.95]:
+				if catalog.has_block("awning_striped_cafe_3m"):
+					_add_catalog_piece(arch_piv, "awning_striped_cafe_3m", Vector3(sx_a, 3.28, fz_a + 0.05), 0.0, Vector3(0.84, 0.96, 0.96), "teal_stripe")
+					_add_catalog_piece(arch_piv, "awning_striped_cafe_3m", Vector3(sx_a, 3.28, -fz_a - 0.05), 180.0, Vector3(0.84, 0.96, 0.96), "teal_stripe")
+				else:
+					var eave_b := _make_palette_box(Vector3(2.45, 0.16, 0.85), "roof_terracotta")
+					eave_b.position = Vector3(sx_a, 3.22, fz_a + 0.42)
+					arch_piv.add_child(eave_b)
+			for fz_sign: float in [-1.0, 1.0]:
+				var plaque_z: float = fz_sign * (fz_a + 0.14)
+				var sg_frame := _make_palette_box(Vector3(3.10, 0.56, 0.12), "wood_dark")
+				sg_frame.position = Vector3(0.0, 3.96, plaque_z)
+				arch_piv.add_child(sg_frame)
+				var sg_inlay := _make_palette_box(Vector3(2.82, 0.38, 0.14), "fabric_navy")
+				sg_inlay.position = Vector3(0.0, 3.96, plaque_z + fz_sign * 0.02)
+				arch_piv.add_child(sg_inlay)
+				var sg_crest := _make_palette_box(Vector3(0.32, 0.24, 0.16), "brass_gold")
+				sg_crest.position = Vector3(0.0, 3.96, plaque_z + fz_sign * 0.04)
+				arch_piv.add_child(sg_crest)
+			# Warm iron wall lanterns + OmniLight3Ds flanking the archway on pier-facing side
+			for lx_a in [-2.92, 2.92]:
+				_add_catalog_piece(arch_piv, "lantern_wall_iron", Vector3(lx_a, 2.75, fz_a + 0.08), 0.0, Vector3.ONE * 1.02)
+				var alt := OmniLight3D.new()
+				alt.position = Vector3(lx_a, 2.92, fz_a + 0.62)
+				alt.light_color = Color("#FFBC64")
+				alt.light_energy = 0.56
+				alt.omni_range = 5.4
+				alt.omni_attenuation = 1.65
+				alt.shadow_enabled = false
+				arch_piv.add_child(alt)
+			var arch_crown := OutdoorBuildingBuilder.compute_crown_placement(arch_spec, "roof_weathervane_spire", 1.24)
+			_add_catalog_piece(arch_piv, "roof_weathervane_spire", arch_crown["pos"] as Vector3, float(arch_crown["rot_y"]), Vector3.ONE * 1.24)
+			_merge_static_landmark_meshes(arch_piv, "HarborPortArchStatic", [arch_bldg])
+		return root
+
+	if kind == "harbor_hill_pavilion":
+		# Phase 5 Landmark B: Semi-Open NE L2 Timber Pavilion ("山坡木凉亭") with 0 walls & walkable tea seating inside!
+		if catalog != null:
+			var pav_spec := {
+				"id": "harbor_hill_pavilion_bldg",
+				"pos": [0.0, 0.0, 0.0],
+				"width_m": 10.6,
+				"depth_m": 9.0,
+				"floors": 1,
+				"floor_height_m": 3.35,
+				"plinth_height_m": 0.24,
+				"roof_type": "hip_pavilion",
+				"roof_height_m": 2.15,
+				"open_pavilion": true,
+				"wing_mode": "none",
+				"theme": "timber_cream",
+				"trim_ramp": "wood_cedar",
+				"roof_ramp": "roof_moss_green",
+				"roof_alt_ramp": "wood_dark",
+			}
+			var pav_node := OutdoorBuildingBuilder.build_building_node(pav_spec, catalog)
+			root.add_child(pav_node)
+		return root
+
+	if kind == "harbor_grand_lighthouse":
+		# Phase 5 Landmark C: East Coastal Headland Stone-Plinth Grand Lighthouse ("海港大灯塔", ~10.6m tall!)
+		if catalog != null:
+			var lh_piv := Node3D.new()
+			lh_piv.name = "HarborGrandLighthousePivot"
+			root.add_child(lh_piv)
+			var base_spec := {
+				"id": "harbor_lighthouse_base",
+				"pos": [0.0, 0.0, 0.0],
+				"width_m": 4.8,
+				"depth_m": 4.8,
+				"floors": 1,
+				"floor_height_m": 2.45,
+				"plinth_height_m": 0.72,
+				"roof_type": "flat_parapet",
+				"roof_height_m": 0.62,
+				"wing_mode": "none",
+				"theme": "stone_cottage",
+				"wall_ramp": "stone_warm",
+				"trim_ramp": "stone_slate",
+				"roof_ramp": "stone_field",
+				"roof_alt_ramp": "roof_terracotta",
+			}
+			var lh_base := OutdoorBuildingBuilder.build_building_node(base_spec, catalog)
+			lh_piv.add_child(lh_base)
+			# Keeper stone doorway on west-facing side (facing Harbor plaza & benches)
+			var k_door := _make_palette_box(Vector3(0.16, 1.75, 1.08), "wood_dark")
+			k_door.position = Vector3(-2.44, 1.60, 0.0)
+			lh_piv.add_child(k_door)
+			var k_lintel := _make_palette_box(Vector3(0.24, 0.22, 1.36), "stone_slate")
+			k_lintel.position = Vector3(-2.46, 2.52, 0.0)
+			lh_piv.add_child(k_lintel)
+
+			# Multi-tier tapered white & coral-banded masonry tower rising from y=3.15m to y=8.55m
+			var tier_defs := [
+				{"w": 2.90, "h": 1.12, "y": 3.70, "ramp": "wall_cream"},
+				{"w": 2.66, "h": 1.08, "y": 4.78, "ramp": "roof_terracotta"},
+				{"w": 2.42, "h": 1.08, "y": 5.84, "ramp": "wall_cream"},
+				{"w": 2.18, "h": 1.08, "y": 6.90, "ramp": "roof_terracotta"},
+				{"w": 1.96, "h": 1.04, "y": 7.94, "ramp": "wall_cream"},
+			]
+			for ti in range(tier_defs.size()):
+				var td := tier_defs[ti] as Dictionary
+				var tw := float(td["w"])
+				var th := float(td["h"])
+				var ty := float(td["y"])
+				var rmp := String(td["ramp"])
+				var t_sq := _make_palette_box(Vector3(tw, th, tw), rmp)
+				t_sq.position = Vector3(0.0, ty, 0.0)
+				lh_piv.add_child(t_sq)
+				var t_oct := _make_palette_box(Vector3(tw * 0.94, th * 0.98, tw * 0.94), rmp)
+				t_oct.position = Vector3(0.0, ty, 0.0)
+				t_oct.rotation.y = PI * 0.25
+				lh_piv.add_child(t_oct)
+				if ti == 1 or ti == 3:
+					for p_ang in [0.0, 90.0, 180.0, 270.0]:
+						var rad := deg_to_rad(p_ang)
+						var pw_box := _make_palette_box(Vector3(0.32, 0.44, 0.14), "wood_dark")
+						pw_box.position = Vector3(sin(rad) * (tw * 0.5 + 0.03), ty, cos(rad) * (tw * 0.5 + 0.03))
+						pw_box.rotation_degrees.y = p_ang
+						lh_piv.add_child(pw_box)
+
+			# Cantilevered watch gallery deck & brass perimeter railing at y=8.55m
+			var gal_deck := _make_palette_box(Vector3(2.86, 0.22, 2.86), "stone_slate")
+			gal_deck.position = Vector3(0.0, 8.56, 0.0)
+			lh_piv.add_child(gal_deck)
+			for s_g in [-1.0, 1.0]:
+				var rail_x := _make_palette_box(Vector3(2.82, 0.10, 0.10), "brass_gold")
+				rail_x.position = Vector3(0.0, 9.18, s_g * 1.36)
+				lh_piv.add_child(rail_x)
+				var rail_z := _make_palette_box(Vector3(0.10, 0.10, 2.82), "brass_gold")
+				rail_z.position = Vector3(s_g * 1.36, 9.18, 0.0)
+				lh_piv.add_child(rail_z)
+				for s_g2 in [-1.0, 1.0]:
+					var rpost := _make_palette_box(Vector3(0.11, 0.62, 0.11), "iron_dark")
+					rpost.position = Vector3(s_g * 1.34, 8.94, s_g2 * 1.34)
+					lh_piv.add_child(rpost)
+
+			# Glowing Glass Beacon Lantern Room + Slate Cupola Roof + Brass Finial Spire (~10.8m total height!)
+			var glass_core := _make_box_mesh(Vector3(1.42, 1.18, 1.42), Color("#FFE294"), true)
+			glass_core.position = Vector3(0.0, 9.26, 0.0)
+			lh_piv.add_child(glass_core)
+			for m_sx in [-0.72, 0.72]:
+				for m_sz in [-0.72, 0.72]:
+					var mull := _make_palette_box(Vector3(0.14, 1.24, 0.14), "iron_dark")
+					mull.position = Vector3(m_sx, 9.26, m_sz)
+					lh_piv.add_child(mull)
+			var cup_base := _make_palette_box(Vector3(1.96, 0.24, 1.96), "roof_slate_blue")
+			cup_base.position = Vector3(0.0, 9.96, 0.0)
+			lh_piv.add_child(cup_base)
+			var cup_mid := _make_palette_box(Vector3(1.32, 0.36, 1.32), "roof_slate_blue")
+			cup_mid.position = Vector3(0.0, 10.22, 0.0)
+			lh_piv.add_child(cup_mid)
+			var cup_finial := _make_palette_box(Vector3(0.18, 0.52, 0.18), "brass_gold")
+			cup_finial.position = Vector3(0.0, 10.62, 0.0)
+			lh_piv.add_child(cup_finial)
+
+			# Warm Nighttime Coastal Beacon OmniLight3D
+			var beacon_lt := OmniLight3D.new()
+			beacon_lt.name = "LighthouseBeaconLight"
+			beacon_lt.position = Vector3(0.0, 9.35, 0.0)
+			beacon_lt.light_color = Color("#FFD47A")
+			beacon_lt.light_energy = 0.96
+			beacon_lt.omni_range = 11.5
+			beacon_lt.omni_attenuation = 1.45
+			beacon_lt.shadow_enabled = false
+			lh_piv.add_child(beacon_lt)
+
+			_merge_static_landmark_meshes(lh_piv, "HarborGrandLighthouseStatic", [lh_base, glass_core])
 		return root
 
 	if kind == "gyroid_spot":
@@ -7390,6 +7680,60 @@ const MAX_OUTDOOR_CLUSTER_LIGHTS: int = 28
 const MAX_OUTDOOR_CLUSTER_LIGHTS_WEB: int = 6
 
 
+func set_harbor_cafe_occupancy(count: int, render_hour: float = -1.0) -> void:
+	## Drives North Plaza "潮音咖啡馆" outdoor warm window glow + live "屋内 N 人" entrance plaque!
+	_harbor_cafe_occ_count = maxi(0, count)
+	if render_hour >= 0.0:
+		_harbor_cafe_render_hour = render_hour
+	var is_occ := _harbor_cafe_occ_count >= 1
+	var is_night_or_dusk := (_harbor_cafe_render_hour < 6.5 or _harbor_cafe_render_hour >= 17.5)
+	if _harbor_cafe_occ_plaque != null and is_instance_valid(_harbor_cafe_occ_plaque):
+		_harbor_cafe_occ_plaque.visible = is_occ
+	if _harbor_cafe_occ_label != null and is_instance_valid(_harbor_cafe_occ_label):
+		_harbor_cafe_occ_label.text = ("屋内 %d 人" % _harbor_cafe_occ_count) if is_occ else ""
+	for gp in _harbor_cafe_window_panes:
+		if gp != null and is_instance_valid(gp):
+			gp.visible = is_occ or is_night_or_dusk
+			var mat := gp.material_override as StandardMaterial3D
+			if mat != null:
+				mat.albedo_color = Color("#FFD47E") if is_occ else Color("#F5C478")
+				mat.emission_energy_multiplier = 1.55 if (is_occ and is_night_or_dusk) else (1.25 if is_occ else 0.75)
+	for wlt in _harbor_cafe_window_lights:
+		if wlt != null and is_instance_valid(wlt):
+			if is_occ:
+				wlt.visible = true
+				wlt.light_energy = 0.92 if is_night_or_dusk else 0.52
+			elif is_night_or_dusk:
+				wlt.visible = true
+				wlt.light_energy = 0.28
+			else:
+				wlt.visible = false
+				wlt.light_energy = 0.0
+
+
+func get_harbor_cafe_occupancy_state() -> Dictionary:
+	var plaque_vis := _harbor_cafe_occ_plaque != null and is_instance_valid(_harbor_cafe_occ_plaque) and _harbor_cafe_occ_plaque.visible
+	var label_txt := _harbor_cafe_occ_label.text if (_harbor_cafe_occ_label != null and is_instance_valid(_harbor_cafe_occ_label)) else ""
+	var lit_lights := 0
+	var max_energy := 0.0
+	for wlt in _harbor_cafe_window_lights:
+		if wlt != null and is_instance_valid(wlt) and wlt.visible and wlt.light_energy > 0.01:
+			lit_lights += 1
+			max_energy = maxf(max_energy, wlt.light_energy)
+	var lit_panes := 0
+	for gp in _harbor_cafe_window_panes:
+		if gp != null and is_instance_valid(gp) and gp.visible:
+			lit_panes += 1
+	return {
+		"count": _harbor_cafe_occ_count,
+		"plaque_visible": plaque_vis,
+		"label_text": label_txt,
+		"lit_window_lights": lit_lights,
+		"lit_window_panes": lit_panes,
+		"max_window_energy": max_energy,
+	}
+
+
 func _register_subtree_outdoor_lights(subtree: Node, pid: String) -> void:
 	if subtree == null or not is_instance_valid(subtree):
 		return
@@ -7397,7 +7741,7 @@ func _register_subtree_outdoor_lights(subtree: Node, pid: String) -> void:
 		var ol := lv as OmniLight3D
 		if ol == null or not is_instance_valid(ol) or ol.has_meta("_mv_light_reg"):
 			continue
-		if ol == _campfire_light or ol.has_meta("always_on_fire") or ol.has_meta("meteor_light"):
+		if ol == _campfire_light or ol.has_meta("always_on_fire") or ol.has_meta("meteor_light") or ol.has_meta("harbor_cafe_occ_light"):
 			continue
 		var pname: String = ol.get_parent().name if ol.get_parent() != null else ""
 		if "Campfire" in pname or "campfire" in pname or "Meteor" in pname:

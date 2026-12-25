@@ -96,6 +96,10 @@ static func _describe_location(k: Node, cid: String) -> String:
 			if site == IsleCabinScript.SITE:
 				var c_zh := String(IsleCabinScript.TITLES.get(room, "大厅"))
 				return "%s·搭档小屋（%s）" % [island_nm, c_zh]
+			if site == "cafe_shop":
+				if k.has_method("is_on_harbor") and bool(k.call("is_on_harbor")):
+					return "海港 · 潮音咖啡馆"
+				return "%s·潮音咖啡角" % island_nm
 			return "%s·室内" % island_nm
 		var tour: Variant = k.get("mystery_tour")
 		if tour != null and bool(tour.get("is_active")):

@@ -74,6 +74,7 @@ var last_channels: Array[Dictionary] = []
 
 var last_sent_cx: float = 56.0
 var last_sent_cz: float = 73.0
+var last_sent_zone: String = "outdoors"
 var record_sent_for_test: bool = false
 var sent_frames_log: Array[Dictionary] = []
 
@@ -105,6 +106,10 @@ func setup(p_identity: IsleHarborIdentityScript, p_excursion: Variant = null, p_
 	harbor_excursion = p_excursion
 	if not p_cli_args.is_empty():
 		cli_args_override = p_cli_args.duplicate()
+
+
+static func normalize_zone(raw_zone: String) -> String:
+	return "cafe" if raw_zone.strip_edges().to_lower() == "cafe" else "outdoors"
 
 
 static func is_valid_sha256_hex(h: String) -> bool:
@@ -487,6 +492,7 @@ func leave_room_gracefully() -> void:
 	current_passcode = ""
 	is_private_room = false
 	last_resumed = false
+	last_sent_zone = "outdoors"
 	_set_state(STATE_OFFLINE, OFFLINE_DISPLAY_LABEL)
 
 
@@ -614,6 +620,7 @@ func _enter_offline(reason: String) -> void:
 	current_passcode = ""
 	is_private_room = false
 	last_resumed = false
+	last_sent_zone = "outdoors"
 	_set_state(STATE_OFFLINE, OFFLINE_DISPLAY_LABEL)
 
 
@@ -745,8 +752,10 @@ func _send_hello_handshake() -> void:
 	if not bool(signed.get("ok", false)):
 		_enter_offline("sign_failed")
 		return
+	var zone_v := normalize_zone(String(_self_profile_ctx.get("zone", last_sent_zone)))
 	var cx_v := float(_self_profile_ctx.get("cx", last_sent_cx))
 	var cz_v := float(_self_profile_ctx.get("cz", last_sent_cz))
+	last_sent_zone = zone_v
 	last_sent_cx = cx_v
 	last_sent_cz = cz_v
 	var hello_msg: Dictionary = {
@@ -763,6 +772,7 @@ func _send_hello_handshake() -> void:
 		"is_lake": bool(_self_profile_ctx.get("is_lake", false)),
 		"appearance_hash": String(_self_profile_ctx.get("appearance_hash", "")),
 		"profile": (_self_profile_ctx.get("profile", {}) as Dictionary).duplicate(true) if (_self_profile_ctx.get("profile") is Dictionary) else {},
+		"zone": zone_v,
 		"cx": snappedf(cx_v, 0.01),
 		"cz": snappedf(cz_v, 0.01),
 	}
@@ -842,8 +852,10 @@ func _handle_welcome(msg: Dictionary) -> void:
 	last_resumed = bool(msg.get("resumed", false))
 	var self_st: Variant = msg.get("self_state", null)
 	if self_st is Dictionary:
-		last_sent_cx = float((self_st as Dictionary).get("cx", last_sent_cx))
-		last_sent_cz = float((self_st as Dictionary).get("cz", last_sent_cz))
+		var ssd := self_st as Dictionary
+		last_sent_zone = normalize_zone(String(ssd.get("zone", last_sent_zone)))
+		last_sent_cx = float(ssd.get("cx", last_sent_cx))
+		last_sent_cz = float(ssd.get("cz", last_sent_cz))
 
 	# Calibrate Harbor UTC+8 clock against authoritative server_utc_ms (unless deterministic sim_utc_override is active)
 	var srv_utc_ms := int(msg.get("server_utc_ms", 0))
@@ -872,11 +884,25 @@ func _send_json_frame(payload: Dictionary) -> bool:
 	return _send_raw_text(JSON.stringify(payload)) or record_sent_for_test
 
 
-func send_move(cx: float, cz: float, tx: float, tz: float, waypoints: Array = []) -> bool:
-	var c_cx := snappedf(clampf(cx, 0.0, 111.0), 0.01)
-	var c_cz := snappedf(clampf(cz, 0.0, 95.0), 0.01)
-	var c_tx := snappedf(clampf(tx, 0.0, 111.0), 0.01)
-	var c_tz := snappedf(clampf(tz, 0.0, 95.0), 0.01)
+func _clamp_zone_coord_x(v: float, zone_id: String) -> float:
+	if zone_id == "cafe":
+		return snappedf(clampf(v, -12.0, 12.0), 0.01)
+	return snappedf(clampf(v, 0.0, 111.0), 0.01)
+
+
+func _clamp_zone_coord_z(v: float, zone_id: String) -> float:
+	if zone_id == "cafe":
+		return snappedf(clampf(v, -8.0, 8.0), 0.01)
+	return snappedf(clampf(v, 0.0, 95.0), 0.01)
+
+
+func send_move(cx: float, cz: float, tx: float, tz: float, waypoints: Array = [], zone: String = "") -> bool:
+	var eff_zone := normalize_zone(zone if not zone.strip_edges().is_empty() else last_sent_zone)
+	var c_cx := _clamp_zone_coord_x(cx, eff_zone)
+	var c_cz := _clamp_zone_coord_z(cz, eff_zone)
+	var c_tx := _clamp_zone_coord_x(tx, eff_zone)
+	var c_tz := _clamp_zone_coord_z(tz, eff_zone)
+	last_sent_zone = eff_zone
 	last_sent_cx = c_cx
 	last_sent_cz = c_cz
 	if not is_connected_online() and not record_sent_for_test:
@@ -886,15 +912,16 @@ func send_move(cx: float, cz: float, tx: float, tz: float, waypoints: Array = []
 	for i in range(cap):
 		var wp_v: Variant = waypoints[i]
 		if wp_v is Array and (wp_v as Array).size() >= 2:
-			wps_out.append([snappedf(clampf(float((wp_v as Array)[0]), 0.0, 111.0), 0.01), snappedf(clampf(float((wp_v as Array)[1]), 0.0, 95.0), 0.01)])
+			wps_out.append([_clamp_zone_coord_x(float((wp_v as Array)[0]), eff_zone), _clamp_zone_coord_z(float((wp_v as Array)[1]), eff_zone)])
 		elif wp_v is Vector2:
 			var v2 := wp_v as Vector2
-			wps_out.append([snappedf(clampf(v2.x, 0.0, 111.0), 0.01), snappedf(clampf(v2.y, 0.0, 95.0), 0.01)])
+			wps_out.append([_clamp_zone_coord_x(v2.x, eff_zone), _clamp_zone_coord_z(v2.y, eff_zone)])
 		elif wp_v is Vector2i:
 			var v2i := wp_v as Vector2i
-			wps_out.append([clampi(v2i.x, 0, 111), clampi(v2i.y, 0, 95)])
+			wps_out.append([_clamp_zone_coord_x(float(v2i.x), eff_zone), _clamp_zone_coord_z(float(v2i.y), eff_zone)])
 	return _send_json_frame({
 		"t": "move",
+		"zone": eff_zone,
 		"cx": c_cx,
 		"cz": c_cz,
 		"tx": c_tx,
@@ -907,6 +934,19 @@ func send_state(patch: Dictionary) -> bool:
 	if not is_connected_online() and not record_sent_for_test:
 		return false
 	var msg: Dictionary = {"t": "state"}
+	var eff_zone := last_sent_zone
+	if patch.has("zone"):
+		eff_zone = normalize_zone(String(patch["zone"]))
+		last_sent_zone = eff_zone
+		msg["zone"] = eff_zone
+	if patch.has("cx"):
+		var ccx := _clamp_zone_coord_x(float(patch["cx"]), eff_zone)
+		last_sent_cx = ccx
+		msg["cx"] = ccx
+	if patch.has("cz"):
+		var ccz := _clamp_zone_coord_z(float(patch["cz"]), eff_zone)
+		last_sent_cz = ccz
+		msg["cz"] = ccz
 	for k: String in ["seat_uid", "umbrella_id", "held_tool", "reaction", "appearance_hash"]:
 		if patch.has(k):
 			msg[k] = String(patch[k])

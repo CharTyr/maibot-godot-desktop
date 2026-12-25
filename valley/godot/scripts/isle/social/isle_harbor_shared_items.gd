@@ -676,9 +676,42 @@ func _prepare_ugc_blueprint_blob_hash(iid: String) -> String:
 	return ""
 
 
+func is_in_harbor_interior() -> bool:
+	if kernel != null and kernel.has_method("is_in_harbor_cafe") and bool(kernel.call("is_in_harbor_cafe")):
+		return true
+	if kernel != null:
+		var ist: Variant = kernel.get("interior_stage")
+		if ist != null and bool(ist.get("is_active")):
+			return true
+	return false
+
+
+static func convert_to_claimed_gift(slot_dict: Dictionary, owner_fp: String = "", owner_name: String = "", owner_home: String = "") -> Dictionary:
+	var out := slot_dict.duplicate(true)
+	var raw_m: Variant = out.get("meta", {})
+	var meta_d: Dictionary = (raw_m as Dictionary).duplicate(true) if (raw_m is Dictionary) else {}
+	meta_d["harbor_gift"] = true
+	meta_d["sell_price_override"] = 0
+	meta_d.erase("locked")
+	if not owner_fp.strip_edges().is_empty():
+		meta_d["gift_from_fp"] = owner_fp.strip_edges().to_lower()
+	if not owner_name.strip_edges().is_empty():
+		meta_d["gift_from_name"] = owner_name.strip_edges()
+	if not owner_home.strip_edges().is_empty():
+		meta_d["gift_from_home"] = owner_home.strip_edges()
+	out["meta"] = meta_d
+	return out
+
+
+func request_place_from_pocket(slot_idx: int, player_cell: Vector2i, facing_dir: Vector2i, explicit_cell: Vector2i = Vector2i(-99999, -99999), rot_idx: int = 0) -> Dictionary:
+	return place_furniture_from_pocket(slot_idx, player_cell, facing_dir, explicit_cell, rot_idx)
+
+
 func place_furniture_from_pocket(slot_idx: int, player_cell: Vector2i, facing_dir: Vector2i, explicit_cell: Vector2i = Vector2i(-99999, -99999), rot_idx: int = 0) -> Dictionary:
 	if harbor_excursion == null or not bool(harbor_excursion.get("is_active")):
 		return {"ok": false, "reason": "not_at_harbor"}
+	if is_in_harbor_interior():
+		return {"ok": false, "reason": "indoor_no_place", "toast": "咖啡馆室内不能摆放或丢放私人物品，请到户外空地操作"}
 	if pockets == null or nook_miles == null or db == null:
 		return {"ok": false, "reason": "not_ready"}
 	var sd: Dictionary = pockets.get_slot(slot_idx) as Dictionary
@@ -997,9 +1030,15 @@ static func _sanitize_drop_meta_for_wire(raw_meta: Dictionary) -> Dictionary:
 	return out
 
 
+func request_drop_from_pocket(slot_idx: int, player_cell: Vector2i, facing_dir: Vector2i, explicit_cell: Vector2i = Vector2i(-99999, -99999)) -> Dictionary:
+	return drop_gift_from_pocket(slot_idx, player_cell, facing_dir, explicit_cell)
+
+
 func drop_gift_from_pocket(slot_idx: int, player_cell: Vector2i, facing_dir: Vector2i, explicit_cell: Vector2i = Vector2i(-99999, -99999)) -> Dictionary:
 	if harbor_excursion == null or not bool(harbor_excursion.get("is_active")):
 		return {"ok": false, "reason": "not_at_harbor"}
+	if is_in_harbor_interior():
+		return {"ok": false, "reason": "indoor_no_place", "toast": "咖啡馆室内不能摆放或丢放私人物品，请到户外空地操作"}
 	if net_client == null or not bool(net_client.call("is_connected_online")):
 		return {"ok": false, "reason": "offline_no_drop", "toast": "连入海港在线航线后，才可将礼物放在地上赠予其他旅人"}
 	if pockets == null or nook_miles == null or db == null:

@@ -140,7 +140,7 @@ func _test_harbor_map_and_bay_skirt(db: IsleContentDBScript) -> void:
 		var iid := String(pd.get("item_id", ""))
 		if iid == "furn_campfire":
 			has_campfire = true
-		if iid == "furn_harbor_lighthouse":
+		if iid == "furn_harbor_lighthouse" or String(pd.get("kind", "")) == "harbor_grand_lighthouse":
 			has_lighthouse = true
 		if db.item_has_tag(iid, "seat"):
 			seat_cnt += 1
@@ -155,7 +155,7 @@ func _test_harbor_map_and_bay_skirt(db: IsleContentDBScript) -> void:
 	var spawn_c: Vector2i = g1.get("spawn_cell", IsleHarborGenScript.SPAWN_CELL) as Vector2i
 	var rules: Dictionary = IsleHarborGenScript.export_no_place_rules_dict()
 	var rects_arr: Array = rules.get("rects", []) as Array
-	_assert(rects_arr.size() == 11, "1.17 export_no_place_rules_dict has all 11 server-aligned rects", rects_arr.size())
+	_assert(rects_arr.size() == 15, "1.17 export_no_place_rules_dict has all 15 server-aligned rects (incl. 4 Phase 5 landmarks)", rects_arr.size())
 	_assert(IsleHarborGenScript.is_harbor_no_place_cell(spawn_c.x, spawn_c.y), "1.18 spawn arrival cell is in no-place mask")
 	_assert(IsleHarborGenScript.is_harbor_no_place_cell(56, 76), "1.19 south twin-berth pier deck is in no-place mask")
 	_assert(IsleHarborGenScript.is_harbor_no_place_cell(56, 62), "1.20 central arrival walkway is in no-place mask")

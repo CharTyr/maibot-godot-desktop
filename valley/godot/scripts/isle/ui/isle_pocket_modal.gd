@@ -29,6 +29,7 @@ var thumb_baker: Variant = null
 var is_open: bool = false
 var allow_lock := false
 var on_harbor_mode: bool = false
+var in_harbor_interior: bool = false
 var _selected_slot: int = -1
 var _hover_slot: int = -1
 var _popover_open: bool = false
@@ -381,6 +382,10 @@ func _open_slot_popover(slot_idx: int) -> void:
 	elif iid == "cafe_takeout_coffee":
 		var sips := int((sd.get("meta", {}) as Dictionary).get("sips_left", 3)) if (sd.get("meta") is Dictionary) else 3
 		_popover_actions.append({"id": "eat", "label": "喝一口 (%d)" % clampi(sips, 1, 3), "primary": true})
+		if pockets.equipped_slot == slot_idx:
+			_popover_actions.append({"id": "unequip", "label": "收起"})
+		else:
+			_popover_actions.append({"id": "equip", "label": "拿在手上"})
 	elif db.get_edible_stamina(iid) > 0:
 		_popover_actions.append({"id": "eat", "label": "享用", "primary": true})
 		if not on_harbor_mode and iid in ["crop_pumpkin_orange", "crop_pumpkin_yellow", "crop_pumpkin_white", "crop_pumpkin_green"]:
@@ -393,7 +398,7 @@ func _open_slot_popover(slot_idx: int) -> void:
 			_popover_actions.append({"id": "place_3d", "label": "摆放", "icon": "sofa", "primary": not is_music_rec})
 	elif bool(IsleFoodEcologyScript.can_prep_live_critter(iid, db).get("ok", false)):
 		_popover_actions.append({"id": "prep_fresh", "label": "处理成生鲜"})
-	if on_harbor_mode:
+	if on_harbor_mode and not in_harbor_interior:
 		if bool(IsleHarborSharedItemsScript.can_place_in_harbor(sd, db).get("ok", false)):
 			_popover_actions.append({"id": "harbor_place", "label": "在海港摆放", "icon": "sofa", "primary": not is_music_rec})
 		if bool(IsleHarborSharedItemsScript.can_drop_in_harbor(sd, slot_idx, pockets, db).get("ok", false)):

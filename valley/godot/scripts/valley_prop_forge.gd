@@ -759,6 +759,70 @@ static func build_handheld_prop_node(
 				UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.22, 0.05, 0.22), Vector3(0.0, 0.35, 0.0), "wood_dark", 0.01)
 				UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.10, 0.18, 0.07), Vector3(0.18, 0.21, 0.0), "wall_cream", 0.015)
 
+			"cafe_takeout_coffee", "cafe_takeout_tide":
+				# 潮音深烘拼配外带杯：象牙纸杯 + 深海蓝隔热杯套 + 深咖防洒饮口盖 + 黄铜杯塞
+				UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.095, 0.132, Vector3(0.0, 0.01, 0.0), Vector3(0.0, 0.35, 0.0), "wall_cream", 10)
+				UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.112, 0.125, Vector3(0.0, 0.11, 0.0), Vector3(0.0, 0.25, 0.0), "fabric_navy", 10)
+				UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.138, 0.142, Vector3(0.0, 0.34, 0.0), Vector3(0.0, 0.39, 0.0), "wood_dark", 10)
+				UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.045, 0.024, 0.032), Vector3(0.05, 0.40, 0.04), "brass_gold", 0.006)
+
+			"cafe_takeout_oat":
+				# 海盐燕麦拿铁外带杯：三层分层冰杯（深烘底 + 燕麦奶 + 海盐奶盖）+ 透明拱盖 + 纸吸管
+				UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.092, 0.106, Vector3(0.0, 0.01, 0.0), Vector3(0.0, 0.13, 0.0), "wood_cedar", 10)
+				UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.106, 0.122, Vector3(0.0, 0.13, 0.0), Vector3(0.0, 0.26, 0.0), "wood_drift", 10)
+				UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.122, 0.132, Vector3(0.0, 0.26, 0.0), Vector3(0.0, 0.33, 0.0), "wall_cream", 10)
+				UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.130, 0.072, Vector3(0.0, 0.33, 0.0), Vector3(0.0, 0.42, 0.0), "wall_sky", 10)
+				UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.016, 0.016, Vector3(0.01, 0.34, 0.0), Vector3(0.055, 0.56, -0.02), "fabric_ochre", 6)
+
+			"cafe_takeout_citrus":
+				# 蜜柑手冲外带杯：琥珀柑橘冷萃杯 + 奶油纸环 + 蜜柑切片装饰 + 青绿吸管
+				UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.096, 0.128, Vector3(0.0, 0.01, 0.0), Vector3(0.0, 0.32, 0.0), "fabric_ochre", 10)
+				UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.114, 0.124, Vector3(0.0, 0.12, 0.0), Vector3(0.0, 0.22, 0.0), "wall_cream", 10)
+				UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.132, 0.136, Vector3(0.0, 0.32, 0.0), Vector3(0.0, 0.36, 0.0), "fabric_cream", 10)
+				UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.11, 0.11, 0.032), Vector3(-0.08, 0.37, 0.05), "roof_terracotta", 0.022, Vector3(14.0, 0.0, -24.0))
+				UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.016, 0.016, Vector3(0.015, 0.33, 0.0), Vector3(0.055, 0.54, -0.02), "foliage_meadow", 6)
+
+			"cafe_takeout_mocha":
+				# 蔗香琥珀摩卡外带杯：陶红隔热杯套 + 高耸双层鲜奶油塔 + 肉桂棒
+				UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.094, 0.128, Vector3(0.0, 0.01, 0.0), Vector3(0.0, 0.31, 0.0), "wall_cream", 10)
+				UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.112, 0.124, Vector3(0.0, 0.11, 0.0), Vector3(0.0, 0.24, 0.0), "roof_terracotta", 10)
+				UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.122, 0.088, Vector3(0.0, 0.31, 0.0), Vector3(0.0, 0.40, 0.0), "fabric_cream", 10)
+				UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.082, 0.028, Vector3(0.0, 0.40, 0.0), Vector3(0.0, 0.47, 0.0), "wall_cream", 8)
+				UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.018, 0.018, Vector3(0.03, 0.36, 0.02), Vector3(0.095, 0.51, 0.03), "wood_cedar", 6)
+
+			"cafe_blend_tide":
+				# 堂食 1：深海蓝骨瓷意式杯碟 + 黄铜杯耳与小勺
+				UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.18, 0.24, Vector3(0.0, 0.01, 0.0), Vector3(0.0, 0.05, 0.0), "wall_cream", 12)
+				UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.098, 0.142, Vector3(0.0, 0.05, 0.0), Vector3(0.0, 0.24, 0.0), "fabric_navy", 12)
+				UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.124, 0.124, Vector3(0.0, 0.22, 0.0), Vector3(0.0, 0.245, 0.0), "wood_dark", 10)
+				UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.08, 0.12, 0.035), Vector3(0.155, 0.15, 0.0), "brass_gold", 0.01)
+
+			"cafe_oat_latte":
+				# 堂食 2：软木杯垫上的三层海盐燕麦玻璃高脚拿铁杯 + 焦糖饼干棒
+				UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.16, 0.16, Vector3(0.0, 0.01, 0.0), Vector3(0.0, 0.04, 0.0), "wood_oak", 12)
+				UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.10, 0.114, Vector3(0.0, 0.04, 0.0), Vector3(0.0, 0.16, 0.0), "wood_cedar", 10)
+				UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.114, 0.128, Vector3(0.0, 0.16, 0.0), Vector3(0.0, 0.29, 0.0), "wood_drift", 10)
+				UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.128, 0.136, Vector3(0.0, 0.29, 0.0), Vector3(0.0, 0.36, 0.0), "wall_cream", 10)
+				UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.018, 0.018, Vector3(0.04, 0.32, 0.0), Vector3(0.095, 0.48, -0.02), "fabric_ochre", 6)
+
+			"cafe_citrus_brew":
+				# 堂食 3：橡木方托上的蜜柑琥珀手冲壶杯 + 鲜橙片与薄荷叶
+				UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.32, 0.04, 0.32), Vector3(0.0, 0.02, 0.0), "wood_oak", 0.012)
+				UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.15, 0.118, Vector3(0.0, 0.04, 0.0), Vector3(0.0, 0.23, 0.0), "fabric_ochre", 10)
+				UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.112, 0.138, Vector3(0.0, 0.23, 0.0), Vector3(0.0, 0.30, 0.0), "wall_butter", 10)
+				UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.075, 0.13, 0.032), Vector3(0.15, 0.16, 0.0), "wood_dark", 0.01)
+				UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.12, 0.12, 0.03), Vector3(-0.095, 0.31, 0.04), "roof_terracotta", 0.022, Vector3(16.0, 0.0, -28.0))
+				UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.08, 0.03, 0.055), Vector3(0.045, 0.31, -0.04), "foliage_meadow", 0.008)
+
+			"cafe_cane_mocha":
+				# 堂食 4：圆润红陶马克杯 + 奶油顶 + 可可威化与肉桂棒
+				UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.122, 0.148, Vector3(0.0, 0.02, 0.0), Vector3(0.0, 0.28, 0.0), "roof_terracotta", 12)
+				UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.082, 0.135, 0.038), Vector3(0.168, 0.16, 0.0), "roof_terracotta", 0.012)
+				UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.134, 0.092, Vector3(0.0, 0.28, 0.0), Vector3(0.0, 0.37, 0.0), "fabric_cream", 10)
+				UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.086, 0.03, Vector3(0.0, 0.37, 0.0), Vector3(0.0, 0.44, 0.0), "wall_cream", 8)
+				UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.06, 0.07, 0.02), Vector3(-0.05, 0.41, 0.03), "wood_dark", 0.006)
+				UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.018, 0.018, Vector3(0.04, 0.34, -0.01), Vector3(0.095, 0.49, -0.02), "wood_cedar", 6)
+
 			"soup_bowl", "stew_bowl":
 				# 暖陶深汤碗 + 金暖浓汤液面 + 小木汤匙
 				UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.44, 0.07, 0.44), Vector3(0.0, 0.035, 0.0), "wood_oak", 0.02)

@@ -141,22 +141,26 @@ func eat(k: Node, slot: int, expected: Dictionary, automatic: bool) -> Dictionar
 	var item: Dictionary = k.pockets.get_slot(slot)
 	if item.is_empty() or _normalize_eat_snapshot(item) != _normalize_eat_snapshot(expected):
 		return {"ok": false, "reason": "item_changed"}
-	if automatic and (protected(item) or slot == k.pockets.equipped_slot):
-		return {"ok": false, "reason": "protected"}
 	var id: String = item.id
+	var is_takeout_coffee := (id == "cafe_takeout_coffee")
+	if automatic and (protected(item) or (slot == k.pockets.equipped_slot and not is_takeout_coffee)):
+		return {"ok": false, "reason": "protected"}
 	var points: int = k.db.get_edible_stamina(id)
 	if points <= 0 or mode != "awake":
 		return {"ok": false, "reason": "cannot_eat"}
 	# Daily meals must never arm the player's rock-smashing power.
 	var res: Dictionary
 	if automatic:
-		if fullness >= 100 or k.db.get_item(id).get("max_sips", 0) > 1:
-			return {"ok": false, "reason": "not_meal"}
-		res = k.pockets.remove_slot(slot, 1)
+		if is_takeout_coffee:
+			res = k.trees.eat_from_pocket(slot, true)
+		else:
+			if fullness >= 100 or k.db.get_item(id).get("max_sips", 0) > 1:
+				return {"ok": false, "reason": "not_meal"}
+			res = k.pockets.remove_slot(slot, 1)
 	else:
 		res = k.trees.eat_from_pocket(slot, fullness < 100)
 	if res.ok:
-		if automatic and k.nook_miles != null:
+		if automatic and not is_takeout_coffee and k.nook_miles != null:
 			k.nook_miles.record_stat("fruit_eaten", 1)
 		if food_ecology != null and food_ecology.has_method("apply_eat_buff"):
 			var is_rain := bool(k.call("is_currently_raining")) if k.has_method("is_currently_raining") else false
@@ -167,6 +171,8 @@ func eat(k: Node, slot: int, expected: Dictionary, automatic: bool) -> Dictionar
 		var verb := "喝了一口" if k.db.get_item(id).get("max_sips", 0) > 1 else "吃了"
 		record(k, "eat", verb + k.db.get_item_name(id), {"item_id": id})
 		res["item_id"] = id
+		if is_takeout_coffee and k.has_method("_sync_player_handheld_prop"):
+			k.call("_sync_player_handheld_prop")
 	return res
 
 

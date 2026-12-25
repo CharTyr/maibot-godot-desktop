@@ -109,6 +109,9 @@ static func resolve(db, catalog: ValleyCatalog, iid: String, uid: String, origin
 			"furn_stone_stool":
 				offset.y = 0.62 * fb_sc
 				front = 0.42 * fb_sc
+			"furn_cafe_barstool":
+				offset = Vector3(0.0, 0.72, 0.04) * fb_sc
+				front = 0.36 * fb_sc
 			"furn_crescent_chair":
 				offset = Vector3(-0.10, 0.60, 0.12) * fb_sc
 				front = 0.47 * fb_sc

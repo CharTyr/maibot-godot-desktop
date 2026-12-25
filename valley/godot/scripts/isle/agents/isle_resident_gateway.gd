@@ -253,6 +253,170 @@ func get_harbor_speech_gen() -> int:
 	return harbor_wake_throttler.get_speech_gen()
 
 
+func _collect_harbor_cafe_seats() -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	if isle_kernel == null or not isle_kernel.has_method("is_in_harbor_cafe") or not bool(isle_kernel.call("is_in_harbor_cafe")):
+		return out
+	var ist: Variant = isle_kernel.get("interior_stage")
+	var db_v: Variant = isle_kernel.get("db")
+	var hp_v: Variant = isle_kernel.get("harbor_peers")
+	var my_seat := String(isle_kernel.get("_harbor_active_seat_uid"))
+	if ist == null or db_v == null:
+		return out
+	for it_v in (ist.call("get_room_items") as Array):
+		if not (it_v is Dictionary):
+			continue
+		var it := it_v as Dictionary
+		var uid := String(it.get("uid", ""))
+		var iid := String(it.get("id", ""))
+		if uid.is_empty() or not bool(db_v.call("item_has_tag", iid, "seat")):
+			continue
+		var fent: Dictionary = ist.call("get_furniture_entry", uid) as Dictionary
+		if fent.is_empty():
+			continue
+		var seen_slots: Dictionary = {}
+		for sl_i in range(4):
+			var seat_d: Dictionary = isle_kernel.call("_indoor_seat", fent, fent.get("world_pos", Vector3.ZERO), sl_i) as Dictionary
+			if seat_d.is_empty():
+				continue
+			var actual_sl := int(seat_d.get("slot", 0))
+			if seen_slots.has(actual_sl):
+				continue
+			seen_slots[actual_sl] = true
+			var wire_suid := "cafe:%s:%d" % [uid, actual_sl]
+			var occ := (my_seat == wire_suid) or (hp_v != null and bool(hp_v.call("is_seat_occupied_by_peer", wire_suid)))
+			out.append({
+				"uid": uid,
+				"item_id": iid,
+				"slot": actual_sl,
+				"seat_uid": wire_suid,
+				"occupied": occ,
+			})
+	return out
+
+
+func _sit_clover_in_harbor_cafe(target_uid: String = "any") -> Dictionary:
+	if isle_kernel == null or not bool(isle_kernel.call("is_in_harbor_cafe")):
+		return {"ok": false, "reason": "not_in_cafe"}
+	var ist: Variant = isle_kernel.get("interior_stage")
+	var db_v: Variant = isle_kernel.get("db")
+	if ist == null or db_v == null:
+		return {"ok": false, "reason": "not_ready"}
+	var want_u := target_uid.strip_edges()
+	var pick_uid := ""
+	var pick_fent: Dictionary = {}
+	var pick_seat: Dictionary = {}
+	if not want_u.is_empty() and want_u != "any":
+		var fe: Dictionary = ist.call("get_furniture_entry", want_u) as Dictionary
+		if fe.is_empty() or not bool(db_v.call("item_has_tag", String(fe.get("id", "")), "seat")):
+			return {"ok": false, "reason": "seat_not_found"}
+		var fs: Dictionary = isle_kernel.call("_resolve_free_indoor_seat", fe, fe.get("world_pos", Vector3.ZERO)) as Dictionary
+		if fs.is_empty():
+			return {"ok": false, "reason": "seat_occupied"}
+		pick_uid = want_u
+		pick_fent = fe
+		pick_seat = fs
+	else:
+		for it_v in (ist.call("get_room_items") as Array):
+			if not (it_v is Dictionary):
+				continue
+			var it := it_v as Dictionary
+			var uid := String(it.get("uid", ""))
+			var iid := String(it.get("id", ""))
+			if uid.is_empty() or not bool(db_v.call("item_has_tag", iid, "seat")):
+				continue
+			var fe2: Dictionary = ist.call("get_furniture_entry", uid) as Dictionary
+			if fe2.is_empty():
+				continue
+			var fs2: Dictionary = isle_kernel.call("_resolve_free_indoor_seat", fe2, fe2.get("world_pos", Vector3.ZERO)) as Dictionary
+			if not fs2.is_empty():
+				pick_uid = uid
+				pick_fent = fe2
+				pick_seat = fs2
+				break
+	if pick_uid.is_empty() or pick_seat.is_empty():
+		return {"ok": false, "reason": "no_free_seat"}
+	isle_kernel.call("_handle_indoor_furniture_interact", {
+		"uid": pick_uid,
+		"sub": "sit",
+		"item_id": String(pick_fent.get("id", "")),
+		"seat_hint": pick_seat.get("anchor_pos", pick_fent.get("world_pos", Vector3.ZERO)),
+	})
+	return {
+		"ok": true,
+		"uid": pick_uid,
+		"seat_uid": String(isle_kernel.get("_harbor_active_seat_uid")),
+	}
+
+
+func _exec_harbor_clover_walk(args: Dictionary) -> Dictionary:
+	var k := isle_kernel
+	if k.has_method("is_in_harbor_cafe") and bool(k.call("is_in_harbor_cafe")):
+		k.call("exit_interior")
+	var amap: Variant = k.call("_active_outdoor_map")
+	var target := Navigation.destination(k, args, _parse_optional_cell_coords(args, amap))
+	if not bool(target.get("ok", false)):
+		return target
+	var cell: Vector2i = target["cell"] as Vector2i
+	var wp: Vector3 = amap.call("cell_center_world", cell.x, cell.y) as Vector3
+	if k.player_controller != null:
+		k.player_controller.walk_to_world_point(wp, false, true, false)
+	if k.has_method("_sync_harbor_local_move"):
+		k.call("_sync_harbor_local_move", wp, true)
+	return {"ok": true, "zone": "outdoors", "destination_cell": [cell.x, cell.y], "state": "running"}
+
+
+func _exec_harbor_clover_activity(verb: String, args: Dictionary) -> Dictionary:
+	var k := isle_kernel
+	if verb in ["cancel_activity", "finish_activity"]:
+		if k.has_method("is_in_harbor_cafe") and bool(k.call("is_in_harbor_cafe")):
+			k.call("exit_interior")
+		elif bool(k.get("_outdoor_seated")):
+			k.call("_stand_up_if_seated", true)
+		return {"ok": true, "zone": "outdoors"}
+	var kind := String(args.get("kind", "")).strip_edges().to_lower()
+	if kind == "cafe":
+		if not bool(k.call("is_in_harbor_cafe")):
+			var ent_r: Dictionary = k.call("enter_cafe_shop") as Dictionary
+			if not bool(ent_r.get("ok", false)):
+				return ent_r
+		var out_r: Dictionary = {"ok": true, "kind": "cafe", "zone": "cafe"}
+		var order_mode := String(args.get("order", "")).strip_edges().to_lower()
+		if not order_mode.is_empty():
+			var brew_id := String(args.get("brew_id", "cafe_blend_tide")).strip_edges()
+			var cool_c := String(args.get("cool_choice", "hot")).strip_edges()
+			var ord_r: Dictionary
+			if order_mode == "dine_in":
+				ord_r = k.call("cafe_order_dine_in_op", brew_id, cool_c) as Dictionary
+			elif order_mode == "takeout":
+				ord_r = k.call("cafe_order_takeout_op", brew_id) as Dictionary
+			else:
+				return {"ok": false, "reason": "invalid_order_mode"}
+			if not bool(ord_r.get("ok", false)):
+				return ord_r
+			out_r["order"] = ord_r
+		var sit_uid := String(args.get("uid", "")).strip_edges()
+		if not sit_uid.is_empty():
+			var sr := _sit_clover_in_harbor_cafe(sit_uid)
+			if not bool(sr.get("ok", false)):
+				return sr
+			out_r["seat"] = sr
+			out_r["seat_uid"] = String(sr.get("seat_uid", ""))
+		return out_r
+	if kind == "sit":
+		if bool(k.call("is_in_harbor_cafe")):
+			var sr2 := _sit_clover_in_harbor_cafe(String(args.get("uid", "any")))
+			if not bool(sr2.get("ok", false)):
+				return sr2
+			return {"ok": true, "kind": "sit", "zone": "cafe", "uid": sr2["uid"], "seat_uid": sr2["seat_uid"]}
+		return {"ok": false, "reason": "unsupported_harbor_activity"}
+	if kind == "stroll":
+		if bool(k.call("is_in_harbor_cafe")):
+			k.call("exit_interior")
+		return {"ok": true, "kind": "stroll", "zone": "outdoors"}
+	return {"ok": false, "reason": "unsupported_harbor_activity"}
+
+
 func _dispatch_harbor_agent_say(text: String, target_fp: String, expected_gen: int, now_sec: float = -1.0) -> Dictionary:
 	var clean_txt := sanitize_speech_text(text, 100)
 	if clean_txt.is_empty():
@@ -858,12 +1022,22 @@ func _handle_observe(bound_cid: String) -> Dictionary:
 			var hb_st_v: Variant = isle_kernel.call("get_harbor_status_snapshot")
 			if hb_st_v is Dictionary:
 				hb_status = (hb_st_v as Dictionary).duplicate(true)
-		isle_obs["harbor"] = {
+		var in_harbor_cf := isle_kernel.has_method("is_in_harbor_cafe") and bool(isle_kernel.call("is_in_harbor_cafe"))
+		var occ_cf := int(isle_kernel.call("get_harbor_cafe_occupant_count")) if isle_kernel.has_method("get_harbor_cafe_occupant_count") else 0
+		var harbor_obs := {
+			"zone": "cafe" if in_harbor_cf else "outdoors",
+			"cafe_occupant_count": occ_cf,
+			"cafe_door_cell": [56, 54],
+			"landmarks": Navigation.landmarks(isle_kernel),
 			"speech_gen": harbor_wake_throttler.get_speech_gen(),
 			"earshot_recent": harbor_wake_throttler.get_heard_ring(16),
 			"acquaintances": harbor_wake_throttler.get_acquaintances_summary(),
 			"status": hb_status,
 		}
+		if in_harbor_cf:
+			harbor_obs["cafe_brews"] = ["cafe_blend_tide", "cafe_oat_latte", "cafe_citrus_brew", "cafe_cane_mocha"]
+			harbor_obs["cafe_seats"] = _collect_harbor_cafe_seats()
+		isle_obs["harbor"] = harbor_obs
 	if is_mgr_only and cid in ["clover", "starter_uchi"] and isle_obs.has("scene") and isle_kernel.get("db") != null:
 		var context := preload("res://scripts/isle/agents/isle_maibot_context.gd")
 		isle_obs.scene.place = context._describe_location(isle_kernel, cid)
@@ -941,8 +1115,14 @@ func _household_verb(cid: String, verb: String, args: Dictionary) -> Dictionary:
 			return {"ok": false, "reason": "busy"}
 		if verb in ["set_rest", "eat_meal"]:
 			var waking: bool = verb == "set_rest" and args.get("mode") == "awake" and k.villagers.life.mode != "awake"
-			busy = k.hero_life.blocked(k, waking) or k.fishing.cast_state != "idle" or (k.interior_stage.is_active and k.interior_stage.site_id != "home:player")
-		if k.mystery_tour.is_active or (k.harbor_excursion != null and k.harbor_excursion.is_active) or (cid == "clover" and (busy or k.player_controller.is_moving())):
+			var allow_harbor_eat: bool = (verb == "eat_meal" and cid == "clover" and _is_clover_on_harbor())
+			if allow_harbor_eat:
+				var ui_blk_h: bool = k.ui_root == null or (bool(k.ui_root.call("is_autonomy_blocked")) if k.ui_root.has_method("is_autonomy_blocked") else bool(k.ui_root.is_input_blocked()))
+				busy = k.onboarding.phase != "active" or ui_blk_h or k.swim_state.is_in_water() or k.fishing.cast_state != "idle" or k.villagers.life.mode != "awake"
+			else:
+				busy = k.hero_life.blocked(k, waking) or k.fishing.cast_state != "idle" or (k.interior_stage.is_active and k.interior_stage.site_id != "home:player")
+		var harbor_blocked_here: bool = (k.harbor_excursion != null and k.harbor_excursion.is_active) and not (verb == "eat_meal" and cid == "clover")
+		if k.mystery_tour.is_active or harbor_blocked_here or (cid == "clover" and (busy or k.player_controller.is_moving())):
 			return {"ok": false, "reason": "player_priority_active"}
 		if verb in ["buy_display", "sell_pocket"]:
 			var required: String = "main"
@@ -1086,7 +1266,8 @@ func _household_verb(cid: String, verb: String, args: Dictionary) -> Dictionary:
 		elif verb == "eat_meal":
 			var meal_iid := String((args.get("item", {}) as Dictionary).get("id", "")) if (args.get("item") is Dictionary) else ""
 			k.play_actor_interaction(k.player_actor, "eat_item", Vector3.ZERO, meal_iid, "", "eat")
-			k.player_actor.show_pixel_bubble("apple", "", 2.6)
+			k.player_actor.show_pixel_bubble("coffee" if meal_iid == "cafe_takeout_coffee" else "apple", "", 2.6)
+			k._sync_player_handheld_prop()
 			k.ui_root.refresh_all_views()
 		elif verb == "tend":
 			k.hero_life.feedback(k, args.pid, result)
@@ -1155,10 +1336,13 @@ func _execute_resident_verb(bound_cid: String, verb: String, args: Dictionary) -
 		if not bool(g_chk.get("ok", false)):
 			return g_chk
 	if cid == "clover" and isle_kernel.villagers.manager_only and not route_command and verb not in hero_direct_verbs:
-		var allow_harbor_say := (verb == "say" and _is_clover_on_harbor())
-		if not allow_harbor_say and (isle_kernel.hero_life.busy(isle_kernel) or isle_kernel.player_controller.is_moving()):
+		var clover_on_harbor_act := _is_clover_on_harbor()
+		var allow_harbor_leisure := clover_on_harbor_act and (verb in ["say", "react", "emote", "walk", "move_to"])
+		if not allow_harbor_leisure and (isle_kernel.hero_life.busy(isle_kernel) or isle_kernel.player_controller.is_moving()):
 			return {"ok": false, "reason": "player_priority_active"}
 		if verb in ["walk", "move_to"]:
+			if clover_on_harbor_act:
+				return _exec_harbor_clover_walk(args)
 			var target := Navigation.destination(isle_kernel, args, _parse_optional_cell_coords(args, isle_kernel.tile_map))
 			if not target.ok:
 				return target
@@ -1170,6 +1354,8 @@ func _execute_resident_verb(bound_cid: String, verb: String, args: Dictionary) -
 		"start_activity", "cancel_activity", "finish_activity":
 			if cid != "clover":
 				return {"ok": false, "reason": "wrong_role"}
+			if _is_clover_on_harbor():
+				return _exec_harbor_clover_activity(verb, args)
 			return isle_kernel.hero_life.direct(isle_kernel, verb, args)
 		"talk", "wear", "decorate", "set_light", "edit_document", "preview_renovation", "propose_renovation", "contribute_renovation", "buy_display", "sell_pocket", "order_display", "arrange_display", "eat_meal", "set_rest", "cast_line":
 			return _household_verb(cid, verb, args)
@@ -1205,6 +1391,8 @@ func _execute_resident_verb(bound_cid: String, verb: String, args: Dictionary) -
 			if act != null:
 				act.show_pixel_bubble(emo if not emo.is_empty() else "sparkle", "", 2.4)
 				act.trigger_greet_hop()
+			if cid == "clover" and _is_clover_on_harbor() and isle_kernel.get("harbor_net") != null:
+				isle_kernel.get("harbor_net").call("send_state", {"reaction": emo if not emo.is_empty() else "sparkle"})
 			return {"ok": true, "emote": emo}
 		"say":
 			if args.has("text") and args["text"] != null and typeof(args["text"]) != TYPE_STRING:

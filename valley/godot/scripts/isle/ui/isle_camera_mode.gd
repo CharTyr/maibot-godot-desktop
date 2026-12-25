@@ -56,6 +56,7 @@ var harbor_excursion: Variant = null
 var hud_ref: Control = null
 var force_fail_for_test: bool = false
 var allow_headless_capture_for_test: bool = false
+var simulate_async_frame_for_test: bool = false
 var subject_context_provider: Callable = Callable()
 var player_actor_ref: Variant = null
 var world_props_ref: Variant = null
@@ -66,6 +67,7 @@ var _polaroid_only_mode: bool = false
 var _is_compact: bool = false
 var _tier: int = M.TIER_DESKTOP
 var _is_capturing: bool = false
+var _auto_capture_queued: bool = false
 var _capture_token: int = 0
 var _auto_capture_saved_cam_snap: Dictionary = {}
 var _auto_capture_borrowed_cam: bool = false
@@ -534,6 +536,7 @@ func cancel_pending_auto_capture(restore_camera: bool = false) -> void:
 	var saved_snap := _auto_capture_saved_cam_snap.duplicate(true)
 	var saved_group := _auto_capture_saved_group_flag
 	var was_harbor_auto := _auto_capture_is_harbor
+	_auto_capture_queued = false
 	_is_capturing = false
 	_auto_capture_borrowed_cam = false
 	_auto_capture_saved_cam_snap.clear()
@@ -571,6 +574,7 @@ func open_mode() -> void:
 		inherited_cam_snap = _auto_capture_saved_cam_snap.duplicate(true)
 	var was_capturing := _is_capturing
 	_capture_token += 1
+	_auto_capture_queued = false
 	_is_capturing = false
 	_auto_capture_borrowed_cam = false
 	_auto_capture_saved_cam_snap.clear()
@@ -627,6 +631,7 @@ func close_mode() -> void:
 	is_open = false
 	_polaroid_only_mode = false
 	visible = false
+	_auto_capture_queued = false
 	_is_capturing = false
 	_auto_capture_borrowed_cam = false
 	_auto_capture_saved_cam_snap.clear()
@@ -761,10 +766,11 @@ func trigger_shutter() -> void:
 func trigger_auto_group_photo(opts: Dictionary = {}) -> void:
 	## Captures a native-pixel Harbor group photo either directly from open CameraMode or silently
 	## borrowing the unified Group Photo camera preset ("合影机位") while CameraMode is closed!
-	if _is_capturing:
+	if _is_capturing or _auto_capture_queued:
 		return
 	var packed := opts.duplicate(true)
 	packed["_expected_token"] = _capture_token
+	_auto_capture_queued = true
 	call_deferred("_capture_polaroid_async", packed)
 
 
@@ -904,6 +910,7 @@ static func _build_headless_harbor_fallback_image(w: int = 440, h: int = 276) ->
 func _capture_polaroid_async(opts: Dictionary = {}) -> void:
 	if opts.has("_expected_token") and int(opts["_expected_token"]) != _capture_token:
 		return
+	_auto_capture_queued = false
 	var silent_auto := not is_open
 	if _is_capturing:
 		return
@@ -987,6 +994,27 @@ func _capture_polaroid_async(opts: Dictionary = {}) -> void:
 			_request_sync_hud_modal_flags()
 			return
 		await RenderingServer.frame_post_draw
+		if not is_instance_valid(self) or not is_inside_tree():
+			return
+		if tok != _capture_token:
+			return
+		if (not silent_auto and not is_open) or (is_harbor_auto and not _is_harbor_outdoors_safe()):
+			capture_bubbles_suppressed.emit(false)
+			if borrowed_group_cam and not saved_cam_snap.is_empty() and camera_rig != null and camera_rig.has_method("restore_camera_state_snapshot"):
+				if (not is_harbor_auto) or _is_harbor_outdoors_safe():
+					camera_rig.call("restore_camera_state_snapshot", saved_cam_snap, true)
+					if not silent_auto and is_open:
+						group_photo_preset_active = saved_group_flag
+						_sync_zoom_idx_from_rig()
+			_auto_capture_borrowed_cam = false
+			_auto_capture_saved_cam_snap.clear()
+			_auto_capture_saved_group_flag = false
+			_auto_capture_is_harbor = false
+			_is_capturing = false
+			_request_sync_hud_modal_flags()
+			return
+	elif simulate_async_frame_for_test:
+		await tree.process_frame
 		if not is_instance_valid(self) or not is_inside_tree():
 			return
 		if tok != _capture_token:
@@ -1203,6 +1231,7 @@ func _capture_polaroid_async(opts: Dictionary = {}) -> void:
 		mouse_filter = Control.MOUSE_FILTER_IGNORE
 		visible = true
 		_compute_layout()
+	_request_sync_hud_modal_flags()
 	set_process(true)
 	photo_saved.emit(photo_path)
 	polaroid_captured.emit(photo_info)
@@ -1229,6 +1258,7 @@ func _process(delta: float) -> void:
 			if _polaroid_only_mode and not is_open:
 				_polaroid_only_mode = false
 				visible = false
+			_request_sync_hud_modal_flags()
 	if dirty:
 		queue_redraw()
 	else:

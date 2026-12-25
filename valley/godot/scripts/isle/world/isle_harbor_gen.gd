@@ -52,19 +52,19 @@ const HARBOR_CLOCK_TOWER_CELL: Vector2i = Vector2i(59, 49)
 const PHOTO_STAGE_WINGS: Array[String] = ["w", "e"]
 const PHOTO_STAGE_TIERS: int = 3
 const PHOTO_STAGE_SLOTS_PER_TIER: int = 8
-const PHOTO_STAGE_TIER_RISES: Array[float] = [0.14, 0.34, 0.54]
+const PHOTO_STAGE_TIER_RISES: Array[float] = [0.12, 0.62, 1.12]
 const PHOTO_STAGE_TIER_Z_WORLD: Array[float] = [
-	IsleTileMapScript.ORIGIN_Z + 115.25, # tier 0 (front/south)
-	IsleTileMapScript.ORIGIN_Z + 114.30, # tier 1 (middle)
-	IsleTileMapScript.ORIGIN_Z + 113.35, # tier 2 (back/north)
+	IsleTileMapScript.ORIGIN_Z + 115.65, # tier 0 (front/south)
+	IsleTileMapScript.ORIGIN_Z + 114.45, # tier 1 (middle)
+	IsleTileMapScript.ORIGIN_Z + 113.25, # tier 2 (back/north)
 ]
 const PHOTO_STAGE_WING_CENTER_X: Dictionary = {
 	"w": IsleTileMapScript.ORIGIN_X + 106.0, # -6.0 m (cx=51..54)
 	"e": IsleTileMapScript.ORIGIN_X + 120.0, # +8.0 m (cx=58..61)
 }
 const PHOTO_STAGE_SLOT_SPACING_M: float = 0.98
-const PHOTO_STAGE_MID_TIER_STAGGER_M: float = 0.22
-const PHOTO_STAGE_APPROACH_Z_WORLD: float = IsleTileMapScript.ORIGIN_Z + 116.65 # +20.65 m (clean walkable cz=58)
+const PHOTO_STAGE_MID_TIER_STAGGER_M: float = 0.245 # ±0.245m even/odd row shift -> 0.49m (exact 50% half-slot checkerboard!)
+const PHOTO_STAGE_APPROACH_Z_WORLD: float = IsleTileMapScript.ORIGIN_Z + 117.05 # +21.05 m (clean walkable cz=58, clear of front step)
 
 const HARBOR_BUILDINGS: Array[Dictionary] = [
 	{
@@ -152,7 +152,9 @@ static func resolve_photo_stage_slot(seat_uid: String) -> Dictionary:
 	if tier < 0 or tier >= PHOTO_STAGE_TIERS or slot < 0 or slot >= PHOTO_STAGE_SLOTS_PER_TIER:
 		return {}
 	var center_x := float(PHOTO_STAGE_WING_CENTER_X[wing])
-	var stagger := (PHOTO_STAGE_MID_TIER_STAGGER_M if wing == "w" else -PHOTO_STAGE_MID_TIER_STAGGER_M) if tier == 1 else 0.0
+	var row_sign := 1.0 if (tier % 2 == 1) else -1.0
+	var wing_sign := 1.0 if wing == "w" else -1.0
+	var stagger := PHOTO_STAGE_MID_TIER_STAGGER_M * row_sign * wing_sign
 	var wx := center_x + (float(slot) - 3.5) * PHOTO_STAGE_SLOT_SPACING_M + stagger
 	var wz := PHOTO_STAGE_TIER_Z_WORLD[tier]
 	var rise_y := PHOTO_STAGE_TIER_RISES[tier]

@@ -512,10 +512,10 @@ func _start_blob_get(base: String, hash_hex: String, epoch: int) -> void:
 	var req := _spawn_http_request(MAX_BLOB_BYTES)
 	var url := "%s/blob/%s" % [base, hash_hex]
 	req.request_completed.connect(func(result: int, response_code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
-		_inflight_blob_gets.erase(hash_hex)
 		_release_http_request(req)
 		if epoch != _session_epoch:
 			return
+		_inflight_blob_gets.erase(hash_hex)
 		if result != HTTPRequest.RESULT_SUCCESS or response_code != 200:
 			blob_failed.emit(hash_hex, "http_%d" % response_code)
 			_pump_blob_get_queue()
@@ -542,9 +542,9 @@ func _start_blob_get(base: String, hash_hex: String, epoch: int) -> void:
 	)
 	var err := req.request(url, PackedStringArray(), HTTPClient.METHOD_GET)
 	if err != OK:
-		_inflight_blob_gets.erase(hash_hex)
 		_release_http_request(req)
 		if epoch == _session_epoch:
+			_inflight_blob_gets.erase(hash_hex)
 			blob_failed.emit(hash_hex, "request_failed")
 			_pump_blob_get_queue()
 

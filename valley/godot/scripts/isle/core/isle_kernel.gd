@@ -16971,6 +16971,8 @@ func _set_world_bubbles_suppressed(suppressed: bool) -> void:
 	_world_bubbles_suppressed = suppressed
 	if ui_root != null and ui_root.get("world_bubble_overlay") != null:
 		ui_root.get("world_bubble_overlay").set("suppressed_for_capture", suppressed)
+	if world_props != null and world_props.has_method("set_harbor_cafe_plaque_suppressed_for_capture"):
+		world_props.call("set_harbor_cafe_plaque_suppressed_for_capture", suppressed)
 	if suppressed:
 		_saved_capture_bubble_vis.clear()
 		var actors: Array = []

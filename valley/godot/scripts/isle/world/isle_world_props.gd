@@ -139,6 +139,8 @@ var _harbor_cafe_occ_count: int = 0
 var _harbor_cafe_render_hour: float = 12.0
 var _harbor_cafe_occ_plaque: Node3D = null
 var _harbor_cafe_occ_label: Label3D = null
+var _harbor_cafe_plaque_suppressed_for_capture: bool = false
+var _harbor_cafe_plaque_pre_suppress_vis: bool = false
 var _harbor_cafe_window_panes: Array[MeshInstance3D] = []
 var _harbor_cafe_window_lights: Array[OmniLight3D] = []
 var _harbor_clock_tower_root: Node3D = null
@@ -3317,6 +3319,8 @@ func clear_dynamic_props() -> void:
 	_cafe_sign_pivot = null
 	_harbor_cafe_occ_plaque = null
 	_harbor_cafe_occ_label = null
+	_harbor_cafe_plaque_suppressed_for_capture = false
+	_harbor_cafe_plaque_pre_suppress_vis = false
 	_harbor_cafe_window_panes.clear()
 	_harbor_cafe_window_lights.clear()
 	_harbor_clock_tower_root = null
@@ -5759,15 +5763,15 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 	if kind == "harbor_photo_stage_wing":
 		# Phase 6 Split-Wing 3-Tier Open-Air Group Photo Stage ("合影台", ZERO roof/canopy, cedar + brass trim!)
 		# Centered at cx=51..54 (wx=-6.0, wz=+18.0) or cx=58..61 (wx=+8.0, wz=+18.0), local Z aligned to tier centers:
-		#   tier 0 (front south): local z=+1.25 (y=+0.14m), tier 1 (mid): z=+0.30 (y=+0.34m), tier 2 (back north): z=-0.65 (y=+0.54m)
+		#   tier 0 (front south): local z=+1.65 (y=+0.12m), tier 1 (mid): z=+0.45 (y=+0.62m), tier 2 (back north): z=-0.75 (y=+1.12m)
 		var st_piv := Node3D.new()
 		st_piv.name = "HarborPhotoStageWingPivot"
 		root.add_child(st_piv)
-		var deck_w := 8.20
+		var deck_w := 8.36
 		var tier_specs := [
-			{"z": 1.25, "d": 0.96, "h": 0.14, "ramp": "wood_oak"},
-			{"z": 0.30, "d": 0.96, "h": 0.34, "ramp": "wood_cedar"},
-			{"z": -0.65, "d": 0.98, "h": 0.54, "ramp": "wood_oak"},
+			{"z": 1.65, "d": 1.20, "h": 0.12, "ramp": "wood_oak"},
+			{"z": 0.45, "d": 1.20, "h": 0.62, "ramp": "wood_cedar"},
+			{"z": -0.75, "d": 1.20, "h": 1.12, "ramp": "wood_oak"},
 		]
 		for ts in tier_specs:
 			var tz := float(ts["z"])
@@ -5777,28 +5781,37 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 			body.position = Vector3(0.0, th * 0.5, tz)
 			st_piv.add_child(body)
 			# Gleaming brass front step nosing strip along south lip
-			var lip := _make_palette_box(Vector3(deck_w + 0.04, 0.045, 0.06), "brass_gold")
-			lip.position = Vector3(0.0, th - 0.022, tz + td * 0.5 + 0.01)
+			var lip := _make_palette_box(Vector3(deck_w + 0.04, 0.05, 0.06), "brass_gold")
+			lip.position = Vector3(0.0, th - 0.025, tz + td * 0.5 + 0.01)
 			st_piv.add_child(lip)
-		# Walnut side cheeks framing left & right riser edges cleanly
-		for sx_st in [-deck_w * 0.5 - 0.06, deck_w * 0.5 + 0.06]:
-			var cheek_lo := _make_palette_box(Vector3(0.14, 0.22, 2.94), "wood_dark")
-			cheek_lo.position = Vector3(sx_st, 0.11, 0.29); st_piv.add_child(cheek_lo)
-			var cheek_hi := _make_palette_box(Vector3(0.14, 0.40, 1.94), "wood_dark")
-			cheek_hi.position = Vector3(sx_st, 0.36, -0.18); st_piv.add_child(cheek_hi)
-			# Discreet warm brass front corner bollard dot (low height 0.32m, never obscures faces!)
-			var fpost := _make_palette_box(Vector3(0.18, 0.32, 0.18), "wood_dark")
-			fpost.position = Vector3(sx_st, 0.16, 1.72); st_piv.add_child(fpost)
+			# Crisp dark-walnut intermediate dado molding along taller 0.50m step faces
+			if th >= 0.50:
+				var dado := _make_palette_box(Vector3(deck_w + 0.02, 0.06, 0.04), "wood_dark")
+				dado.position = Vector3(0.0, th - 0.25, tz + td * 0.5 + 0.01)
+				st_piv.add_child(dado)
+		# Stepped walnut side cheeks framing left & right riser edges cleanly across all 3 tiers
+		for sx_st in [-deck_w * 0.5 - 0.07, deck_w * 0.5 + 0.07]:
+			var cheek_0 := _make_palette_box(Vector3(0.14, 0.20, 3.62), "wood_dark")
+			cheek_0.position = Vector3(sx_st, 0.10, 0.45); st_piv.add_child(cheek_0)
+			var cheek_1 := _make_palette_box(Vector3(0.14, 0.52, 2.42), "wood_dark")
+			cheek_1.position = Vector3(sx_st, 0.44, -0.15); st_piv.add_child(cheek_1)
+			var cheek_2 := _make_palette_box(Vector3(0.14, 0.52, 1.22), "wood_dark")
+			cheek_2.position = Vector3(sx_st, 0.94, -0.75); st_piv.add_child(cheek_2)
+			# Discreet warm brass front corner bollard dot (low height 0.30m, never obscures faces!)
+			var fpost := _make_palette_box(Vector3(0.18, 0.30, 0.18), "wood_dark")
+			fpost.position = Vector3(sx_st, 0.15, 2.22); st_piv.add_child(fpost)
 			var fcap := _make_box_mesh(Vector3(0.16, 0.09, 0.16), Color("#FFE288"), true)
-			fcap.position = Vector3(sx_st, 0.34, 1.72); st_piv.add_child(fcap)
-		# Low rear waist guardrail on back edge only (z=-1.12, top y=0.96m — cleanly below tier-2 shoulders)
-		var rear_rail := _make_palette_box(Vector3(deck_w + 0.12, 0.08, 0.08), "brass_gold")
-		rear_rail.position = Vector3(0.0, 0.94, -1.12); st_piv.add_child(rear_rail)
+			fcap.position = Vector3(sx_st, 0.32, 2.22); st_piv.add_child(fcap)
+		# Low rear waist guardrail on back edge of tier 2 (z=-1.32, top y=1.58m — cleanly below tier-2 shoulders)
+		var rear_rail := _make_palette_box(Vector3(deck_w + 0.14, 0.08, 0.08), "brass_gold")
+		rear_rail.position = Vector3(0.0, 1.54, -1.32); st_piv.add_child(rear_rail)
+		var rear_mid := _make_palette_box(Vector3(deck_w + 0.08, 0.06, 0.06), "wood_dark")
+		rear_mid.position = Vector3(0.0, 1.32, -1.32); st_piv.add_child(rear_mid)
 		for rx_p in [-deck_w * 0.5, -deck_w * 0.17, deck_w * 0.17, deck_w * 0.5]:
-			var rpost := _make_palette_box(Vector3(0.10, 0.44, 0.10), "wood_dark")
-			rpost.position = Vector3(rx_p, 0.74, -1.12); st_piv.add_child(rpost)
+			var rpost := _make_palette_box(Vector3(0.10, 0.48, 0.10), "wood_dark")
+			rpost.position = Vector3(rx_p, 1.34, -1.32); st_piv.add_child(rpost)
 
-		_add_solid_box_collider(st_piv, "HarborPhotoStageSolid", Vector3(deck_w, 0.56, 2.90), Vector3(0.0, 0.28, 0.30))
+		_add_solid_box_collider(st_piv, "HarborPhotoStageSolid", Vector3(deck_w, 1.14, 3.60), Vector3(0.0, 0.57, 0.45))
 		_merge_static_landmark_meshes(st_piv, "HarborPhotoStageWingStatic")
 		return root
 
@@ -8235,7 +8248,11 @@ func set_harbor_cafe_occupancy(count: int, render_hour: float = -1.0) -> void:
 	var is_occ := _harbor_cafe_occ_count >= 1
 	var is_night_or_dusk := (_harbor_cafe_render_hour < 6.5 or _harbor_cafe_render_hour >= 17.5)
 	if _harbor_cafe_occ_plaque != null and is_instance_valid(_harbor_cafe_occ_plaque):
-		_harbor_cafe_occ_plaque.visible = is_occ
+		if _harbor_cafe_plaque_suppressed_for_capture:
+			_harbor_cafe_plaque_pre_suppress_vis = is_occ
+			_harbor_cafe_occ_plaque.visible = false
+		else:
+			_harbor_cafe_occ_plaque.visible = is_occ
 	if _harbor_cafe_occ_label != null and is_instance_valid(_harbor_cafe_occ_label):
 		_harbor_cafe_occ_label.text = ("屋内 %d 人" % _harbor_cafe_occ_count) if is_occ else ""
 	for gp in _harbor_cafe_window_panes:
@@ -8256,6 +8273,21 @@ func set_harbor_cafe_occupancy(count: int, render_hour: float = -1.0) -> void:
 			else:
 				wlt.visible = false
 				wlt.light_energy = 0.0
+
+
+func set_harbor_cafe_plaque_suppressed_for_capture(suppressed: bool) -> void:
+	## Temporarily hides the 3D wooden CafeOccupancyPlaque during camera shutter frames so no empty plaque
+	## lingers above the striped cafe awning while 2D IsleWorldBubbleOverlay text is suppressed!
+	if suppressed == _harbor_cafe_plaque_suppressed_for_capture:
+		return
+	_harbor_cafe_plaque_suppressed_for_capture = suppressed
+	if _harbor_cafe_occ_plaque != null and is_instance_valid(_harbor_cafe_occ_plaque):
+		if suppressed:
+			_harbor_cafe_plaque_pre_suppress_vis = _harbor_cafe_occ_plaque.visible
+			_harbor_cafe_occ_plaque.visible = false
+		else:
+			_harbor_cafe_occ_plaque.visible = _harbor_cafe_plaque_pre_suppress_vis
+			_harbor_cafe_plaque_pre_suppress_vis = false
 
 
 func get_harbor_cafe_plaque_anchor_world() -> Variant:

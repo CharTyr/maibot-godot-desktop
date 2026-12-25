@@ -477,9 +477,9 @@ func _run() -> void:
 			print("HARBOR_P6_QA_KF_MIDNIGHT frame=%d since_mid=%.2f led=%s fw=%d chimes=%d" % [
 				i,
 				since_mid,
-				String(ct_st.get("led_text", "")),
+				String(ct_st.get("board_text", "")),
 				fw_cnt,
-				int(ct_st.get("chime_count", 0)),
+				int(ct_st.get("bell_chime_count", 0)),
 			])
 
 	var saved_png := String(_captured_polaroid_info.get("path", ""))

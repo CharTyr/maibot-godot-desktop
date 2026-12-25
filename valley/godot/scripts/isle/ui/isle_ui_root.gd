@@ -1693,9 +1693,8 @@ func close_all_modals(immediate: bool = false) -> void:
 		elif k == "camera_mode":
 			if m.is_open:
 				m.close_mode()
-			elif bool(m.get("_polaroid_only_mode")) or bool(m.get("_is_capturing")):
-				if m.has_method("cancel_pending_auto_capture"):
-					m.call("cancel_pending_auto_capture", false)
+			elif m.has_method("cancel_pending_auto_capture"):
+				m.call("cancel_pending_auto_capture", true)
 		elif k in ["decor_ui", "outdoor_decor_ui"]:
 			if m.is_open:
 				m.close_mode()
@@ -2093,11 +2092,15 @@ func open_dialogue(pages: Array, on_done: Callable = Callable()) -> void:
 
 func show_toast(msg: String, duration: float = 2.6) -> void:
 	hud.show_toast(msg, duration)
+	if harbor_overlay != null and harbor_overlay.visible:
+		harbor_overlay.queue_redraw()
 
 
 func clear_toast() -> void:
 	if hud != null and hud.has_method("clear_toast"):
 		hud.clear_toast()
+	if harbor_overlay != null and harbor_overlay.visible:
+		harbor_overlay.queue_redraw()
 
 
 func refresh_all_views() -> void:
@@ -2188,12 +2191,15 @@ func _sync_hud_modal_flags() -> void:
 		return
 	var cm_p = _peek_modal("camera_mode")
 	var cm_capturing := cm_p != null and bool(cm_p.get("_is_capturing"))
+	var cm_polaroid_reveal := cm_p != null and bool(cm_p.get("_polaroid_visible")) and bool(cm_p.get("_polaroid_only_mode"))
 	hud.modal_blocking = is_any_modal_open()
 	hud.dialogue_open = dialogue != null and dialogue.is_open
 	hud.visible = (not cm_capturing) and (not is_modal_open("camera_mode")) and (not is_modal_open("decor_ui")) and (not is_modal_open("outdoor_decor_ui")) and (_character_studio == null or not _character_studio.visible)
 	if harbor_overlay != null:
 		var sup_hb := cm_capturing or is_any_modal_open() or (dialogue != null and dialogue.is_open) or is_modal_open("camera_mode") or is_modal_open("decor_ui") or is_modal_open("outdoor_decor_ui") or (_character_studio != null and _character_studio.visible) or _desktop_pet_suspended
 		harbor_overlay.set_suppressed_by_ui(sup_hb)
+		if harbor_overlay.has_method("set_polaroid_reveal_active"):
+			harbor_overlay.call("set_polaroid_reveal_active", cm_polaroid_reveal)
 	hud._layout_controls()
 	hud.queue_redraw()
 

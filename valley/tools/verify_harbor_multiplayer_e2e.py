@@ -1168,7 +1168,7 @@ def main() -> int:
             (bad_stage_furn_cli, bad_stage_drop_cli, bad_stage_furn_ws.get("errors"), bad_stage_drop_ws.get("errors")),
         )
 
-        # 4C.2 Client A ("stage:w:0:2", +0.14m) & Client B ("stage:e:1:5", +0.34m) stand on photo stage while Client C enters Cafe!
+        # 4C.2 Client A ("stage:w:0:2", +0.12m) & Client B ("stage:e:1:5", +0.62m) stand on photo stage while Client C enters Cafe!
         st_a_ent = client_a.call("enter_photo_stage", seat_uid="stage:w:0:2")
         st_b_ent = client_b.call("enter_photo_stage", seat_uid="stage:e:1:5")
         c_in_cf = client_c.call("enter_cafe")
@@ -1180,9 +1180,9 @@ def main() -> int:
             bool(st_a_ent.get("ok")) and not bool(st_a_ent.get("is_seated"))
             and bool(st_b_ent.get("ok")) and not bool(st_b_ent.get("is_seated"))
             and bool(c_in_cf.get("ok"))
-            and bool(b_on_a.get("ok")) and not bool(b_on_a.get("actor_seated")) and abs(float(b_pos[1]) - 0.34) < 0.03 and float((b_on_a.get("facing_xz") or [0, 0])[1]) > 0.9
-            and bool(a_on_b.get("ok")) and not bool(a_on_b.get("actor_seated")) and abs(float(a_pos[1]) - 0.14) < 0.03 and float((a_on_b.get("facing_xz") or [0, 0])[1]) > 0.9,
-            "4C.2 Client A (stage:w:0:2, +0.14m) & Client B (stage:e:1:5, +0.34m) see each other standing upright South-facing while C is indoors in Cafe",
+            and bool(b_on_a.get("ok")) and not bool(b_on_a.get("actor_seated")) and abs(float(b_pos[1]) - 0.62) < 0.03 and float((b_on_a.get("facing_xz") or [0, 0])[1]) > 0.9
+            and bool(a_on_b.get("ok")) and not bool(a_on_b.get("actor_seated")) and abs(float(a_pos[1]) - 0.12) < 0.03 and float((a_on_b.get("facing_xz") or [0, 0])[1]) > 0.9,
+            "4C.2 Client A (stage:w:0:2, +0.12m) & Client B (stage:e:1:5, +0.62m) see each other standing upright South-facing while C is indoors in Cafe",
             counters,
             (st_a_ent, st_b_ent, b_on_a, a_on_b),
         )

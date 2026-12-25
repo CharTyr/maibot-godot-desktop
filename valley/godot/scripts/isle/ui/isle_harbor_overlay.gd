@@ -50,6 +50,7 @@ var channels_list: Array[Dictionary] = []
 var target_fp: String = ""
 var target_name: String = ""
 var on_photo_stage: bool = false
+var polaroid_reveal_active: bool = false
 var photo_cue_cooldown_sec: float = 0.0
 var photo_cd_active: bool = false
 var photo_cd_number: int = 3
@@ -158,6 +159,7 @@ func set_harbor_active(active: bool) -> void:
 		_earshot_expanded = false
 		_pending_focus_chat = false
 		on_photo_stage = false
+		polaroid_reveal_active = false
 		photo_cue_cooldown_sec = 0.0
 		photo_cd_active = false
 		_earshot_messages.clear()
@@ -225,6 +227,16 @@ func update_photo_stage_state(p_on_stage: bool, p_cooldown_sec: float = 0.0) -> 
 	photo_cue_cooldown_sec = maxf(0.0, p_cooldown_sec)
 	if changed and visible:
 		_layout_sig = ""
+		_compute_layout()
+		queue_redraw()
+
+
+func set_polaroid_reveal_active(active: bool) -> void:
+	if polaroid_reveal_active == active:
+		return
+	polaroid_reveal_active = active
+	_layout_sig = ""
+	if visible:
 		_compute_layout()
 		queue_redraw()
 
@@ -681,18 +693,45 @@ func _compute_layout() -> void:
 		_copy_code_rect = Rect2()
 
 	# --- 1b. Harbor Group Photo "3-2-1 合影" Button & Top-Center 3-2-1 Countdown Capsule ---
+	# Always anchored to the screen top-center axis (directly beneath a top-center HUD status pill if active),
+	# NEVER following a right-shifted route pill over the east Harbor Clock Tower, and tucked away during
+	# developing Polaroid reveal or active countdown!
+	var top_blockers: Array[Rect2] = [_route_pill_rect]
+	if _copy_code_rect.has_area():
+		top_blockers.append(_copy_code_rect)
+	for ob_top in hud_obs:
+		if ob_top.position.y < vs.y * 0.45:
+			top_blockers.append(ob_top)
 	if photo_cd_active:
 		var cd_w := minf(vs.x - m * 2.0, 174.0 if is_compact else 212.0)
 		var cd_h := 28.0 if is_compact else 32.0
 		var cd_x := roundf(clampf((vs.x - cd_w) * 0.5, m, maxf(m, vs.x - m - cd_w)))
-		var cd_y := roundf(_route_pill_rect.end.y + 6.0)
+		var cd_y := roundf(m)
+		for _cd_pass in range(4):
+			var cd_cand := Rect2(cd_x, cd_y, cd_w, cd_h)
+			var cd_pushed := false
+			for blk_cd in top_blockers:
+				if blk_cd.has_area() and cd_cand.intersects(blk_cd.grow(2.0)):
+					cd_y = roundf(blk_cd.end.y + 6.0)
+					cd_pushed = true
+			if not cd_pushed:
+				break
 		_photo_cd_pill_rect = Rect2(cd_x, cd_y, cd_w, cd_h)
 		_photo_cue_btn_rect = Rect2()
-	elif on_photo_stage and not _route_panel_open:
+	elif on_photo_stage and not _route_panel_open and not polaroid_reveal_active:
 		var pc_w := 96.0 if is_compact else 110.0
 		var pc_h := 24.0 if is_compact else 26.0
-		var pc_x := roundf(clampf(_route_pill_rect.get_center().x - pc_w * 0.5, m, maxf(m, vs.x - m - pc_w)))
-		var pc_y := roundf(_route_pill_rect.end.y + 6.0)
+		var pc_x := roundf(clampf((vs.x - pc_w) * 0.5, m, maxf(m, vs.x - m - pc_w)))
+		var pc_y := roundf(m)
+		for _pc_pass in range(4):
+			var pc_cand := Rect2(pc_x, pc_y, pc_w, pc_h)
+			var pc_pushed := false
+			for blk_pc in top_blockers:
+				if blk_pc.has_area() and pc_cand.intersects(blk_pc.grow(2.0)):
+					pc_y = roundf(blk_pc.end.y + 6.0)
+					pc_pushed = true
+			if not pc_pushed:
+				break
 		_photo_cue_btn_rect = Rect2(pc_x, pc_y, pc_w, pc_h)
 		_photo_cd_pill_rect = Rect2()
 	else:
@@ -767,6 +806,10 @@ func _compute_layout() -> void:
 		var ear_l := _chat_bar_rect.position.x
 		var ear_r := _chat_bar_rect.end.x
 		var ear_top_lim := _route_pill_rect.end.y + 8.0
+		if _photo_cue_btn_rect.has_area():
+			ear_top_lim = maxf(ear_top_lim, _photo_cue_btn_rect.end.y + 6.0)
+		if _photo_cd_pill_rect.has_area():
+			ear_top_lim = maxf(ear_top_lim, _photo_cd_pill_rect.end.y + 6.0)
 		var ear_bot_lim := _chat_bar_rect.position.y - 6.0
 		# Any HUD chrome in the lower half overlapping our X corridor lifts the drawer cleanly above it;
 		# any HUD chrome in the upper half lowers the ceiling cleanly below it.
@@ -802,7 +845,7 @@ func _compute_layout() -> void:
 	if _route_panel_open:
 		var rp_w := clampf(228.0 if is_compact else 264.0, 196.0, vs.x - m * 2.0)
 		var rp_x := roundf(clampf(_route_pill_rect.get_center().x - rp_w * 0.5, m, maxf(m, vs.x - m - rp_w)))
-		var rp_anchor_bot := _photo_cd_pill_rect.end.y if _photo_cd_pill_rect.has_area() else _route_pill_rect.end.y
+		var rp_anchor_bot := maxf(_route_pill_rect.end.y, _photo_cd_pill_rect.end.y) if _photo_cd_pill_rect.has_area() else _route_pill_rect.end.y
 		var rp_y := roundf(rp_anchor_bot + 6.0)
 		var ch_rows := _build_display_channels()
 		var row_btn_h := 20.0 if (vs.y < 320.0) else 22.0

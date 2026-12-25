@@ -5,13 +5,13 @@ extends SceneTree
 ##      cx=55..57 & NW/NE bridge arteries, plus 48 photo stage slot geometry.
 ##   2. Dynamic room capacity (cap=50 -> max_remote_peers=49, compat MAX_REMOTE_PEERS==23),
 ##      48 remote peers injected with zero drops, frame-sliced hydration (<=2/frame),
-##      upright South-facing stage standing poses at exact tier rises (+0.14/+0.34/+0.54m),
+##      upright South-facing stage standing poses at exact tier rises (+0.12/+0.62/+1.12m) & half-slot stagger,
 ##      and Phase 5 off-screen sleeping peer voxel_rig.visible == false fix.
 ##   3. Harbor Clock Tower 3D landmark (~9.8m), real-time UTC+8 hands rotation, mounted LED countdown
 ##      board below clock dial during NYE window with ZERO standalone plaza ground board collision.
-##   4. Real 1320x828 (scale=3) & 800x500 (scale=2) Group Photo Camera Preset ("合影机位") geometric
+##   4. Real 1320x828 (scale=3) & 800x500 (scale=1) Group Photo Camera Preset ("合影机位") geometric
 ##      projection proof via Camera3D.unproject_position: all 48 stage feet+heads + Tidewater Cafe
-##      facade + Clock Tower dial/LED/spire + 8.0..10.8m midnight fireworks inside [0.03..0.97].
+##      facade + Clock Tower dial/LED/spire + 7.6..9.0m (quad_size 4.8..5.2m) midnight fireworks inside [0.02..0.97].
 ##   5. Midnight crossing (2026-12-31 23:59:58 -> 2027-01-01 00:00:00.5 UTC+8): instant deterministic
 ##      fireworks salvo over Cafe & Clock Tower, midnight bell chime, stage poses, shutter-frame
 ##      bubble suppression + restoration, saved PNG pure_black_px == 0, mai_valley_photo_v2 remote_peers
@@ -307,11 +307,22 @@ func _section_1_map_rects_clock_tower_walkability() -> void:
 	var all_slots := IsleHarborGenScript.get_all_photo_stage_slot_ids()
 	_assert(all_slots.size() == 48, "exactly 48 photo stage slots", all_slots.size())
 	var s_first := IsleHarborGenScript.resolve_photo_stage_slot("stage:w:0:0")
-	var s_mid := IsleHarborGenScript.resolve_photo_stage_slot("stage:w:1:3")
+	var s_mid := IsleHarborGenScript.resolve_photo_stage_slot("stage:w:1:0")
 	var s_last := IsleHarborGenScript.resolve_photo_stage_slot("stage:e:2:7")
-	_assert(absf(float(s_first.get("rise_y", -1.0)) - 0.14) < 0.005, "tier 0 rise_y == 0.14m", s_first)
-	_assert(absf(float(s_mid.get("rise_y", -1.0)) - 0.34) < 0.005, "tier 1 rise_y == 0.34m", s_mid)
-	_assert(absf(float(s_last.get("rise_y", -1.0)) - 0.54) < 0.005, "tier 2 rise_y == 0.54m", s_last)
+	var s_e1 := IsleHarborGenScript.resolve_photo_stage_slot("stage:e:1:7")
+	_assert(absf(float(s_first.get("rise_y", -1.0)) - 0.12) < 0.005, "tier 0 rise_y == 0.12m", s_first)
+	_assert(absf(float(s_mid.get("rise_y", -1.0)) - 0.62) < 0.005, "tier 1 rise_y == 0.62m", s_mid)
+	_assert(absf(float(s_last.get("rise_y", -1.0)) - 1.12) < 0.005, "tier 2 rise_y == 1.12m", s_last)
+	var w_stagger := float((s_mid["world_pos"] as Vector3).x - (s_first["world_pos"] as Vector3).x)
+	var e_stagger := float((s_e1["world_pos"] as Vector3).x - (s_last["world_pos"] as Vector3).x)
+	_assert(absf(w_stagger - 0.49) < 0.01 and absf(e_stagger + 0.49) < 0.01, "even/odd stage rows use exact 50% half-slot checkerboard stagger (±0.245m -> 0.49m)", [w_stagger, e_stagger])
+	var stage_deck_oob := 0
+	for su_chk in all_slots:
+		var si_chk := IsleHarborGenScript.resolve_photo_stage_slot(su_chk)
+		var w_c := float(IsleHarborGenScript.PHOTO_STAGE_WING_CENTER_X[String(si_chk["wing"])])
+		if absf((si_chk["world_pos"] as Vector3).x - w_c) > 3.75:
+			stage_deck_oob += 1
+	_assert(stage_deck_oob == 0, "all 48 staggered stage slots remain well inside their wooden wing deck", stage_deck_oob)
 
 	# Central cafe aisle cx=55..57 from (56,60) straight to cafe door (56,54) 100% open & straight!
 	var cafe_path: Dictionary = nav.find_path_cells(Vector2i(56, 60), Vector2i(56, 54))
@@ -418,9 +429,9 @@ func _section_2_dynamic_capacity_48_peers_and_sleep_fix(k: IsleKernel) -> void:
 	var drop_pd: Dictionary = k.harbor_peers._peers.get(stage_drop_fp, {}) as Dictionary
 	var drop_act := drop_pd.get("actor", null) as ValleyResidentActor
 	if drop_act != null:
-		# Move peer onto tier 2 (+0.54m) first, then clear seat_uid without coordinates
+		# Move peer onto tier 2 (+1.12m) first, then clear seat_uid without coordinates
 		k.harbor_peers.apply_peer_state({"fp_id": stage_drop_fp, "seat_uid": "stage:w:2:0"})
-		_assert(absf(drop_act.position.y - 0.54) < 0.03, "[P2-3] peer stands at tier 2 (+0.54m) before clearing seat", drop_act.position.y)
+		_assert(absf(drop_act.position.y - 1.12) < 0.03, "[P2-3] peer stands at tier 2 (+1.12m) before clearing seat", drop_act.position.y)
 		k.harbor_peers.apply_peer_state({"fp_id": stage_drop_fp, "seat_uid": ""})
 		_assert(absf(drop_act.position.y) < 0.03 and absf(drop_act.current_anchor_pos.y) < 0.03, "[P2-3] peer clearing stage:* without cx/cz drops immediately to ground y (~0.0m)", [drop_act.position.y, drop_act.current_anchor_pos.y])
 		# Restore peer back onto stage:w:0:0 for subsequent framing tests
@@ -467,7 +478,7 @@ func _section_3_clock_tower_3d_hands_and_mounted_led(k: IsleKernel) -> void:
 		_assert(solid != null, "harbor_clock_tower has HarborClockTowerSolid collider")
 		_assert(lights.size() >= 2, "harbor_clock_tower has warm brass corner lanterns (%d)" % lights.size(), lights.size())
 
-	# Photo stage 3D wings exist & are strictly open-air (no canopy meshes above 1.2m)
+	# Photo stage 3D wings exist & are strictly open-air (no canopy meshes above low rear waist rail ~1.58m)
 	for wid in ["harbor_photo_stage_w", "harbor_photo_stage_e"]:
 		var st_n: Node3D = wp._prop_nodes.get(wid, null) as Node3D
 		_assert(st_n != null and is_instance_valid(st_n), "%s 3D node spawned" % wid)
@@ -476,8 +487,9 @@ func _section_3_clock_tower_3d_hands_and_mounted_led(k: IsleKernel) -> void:
 			var max_local_y := 0.0
 			for m_v in st_n.find_children("*", "MeshInstance3D", true, false):
 				var mi := m_v as MeshInstance3D
-				max_local_y = maxf(max_local_y, mi.position.y + 0.3)
-			_assert(max_local_y <= 1.2, "%s is 100%% open-air with zero canopy/roof (max_y=%.2fm)" % [wid, max_local_y], max_local_y)
+				var aabb_top := mi.position.y + mi.get_aabb().end.y
+				max_local_y = maxf(max_local_y, aabb_top)
+			_assert(max_local_y >= 1.45 and max_local_y <= 1.85, "%s is 100%% open-air 3-tier bleacher with rear waist rail & zero canopy/roof (max_y=%.2fm)" % [wid, max_local_y], max_local_y)
 
 	# UTC+8 real-time hands rotation check across two times of day
 	var t_morning := float(Time.get_unix_time_from_datetime_dict({"year": 2026, "month": 6, "day": 25, "hour": 1, "minute": 15, "second": 0})) # 09:15 UTC+8
@@ -631,15 +643,21 @@ func _section_5_midnight_auto_photo_fireworks_and_journal(k: IsleKernel) -> void
 	_assert(k.harbor_identity.set_blocked(blocked_fp, true), "[P1-3] harbor_identity.set_blocked accepted valid hb_<16hex> fp_id")
 	k.harbor_peers.apply_block_state(blocked_fp, true)
 
-	# Show speech bubbles on hero & first peer to verify shutter-frame bubble suppression + restoration!
+	# Show speech bubbles on hero & first peer AND enable 3D CafeOccupancyPlaque to verify shutter-frame suppression + restoration!
+	k.world_props.set_harbor_cafe_occupancy(1, 23.99)
+	_assert(k.world_props._harbor_cafe_occ_plaque != null and k.world_props._harbor_cafe_occ_plaque.visible, "3D CafeOccupancyPlaque visible before shutter when cafe occupied")
 	k.player_actor.show_pixel_bubble("happy", "跨年快乐！", 10.0)
 	var p0_act: ValleyResidentActor = (k.harbor_peers._peers["hb_%016x" % 1] as Dictionary).get("actor") as ValleyResidentActor
 	p0_act.show_pixel_bubble("say", "干杯！", 10.0)
 	var bubble_trace: Array[bool] = []
+	var plaque_trace: Array[bool] = []
 	k.ui_root.capture_bubbles_suppressed.connect(func(sup: bool) -> void:
 		bubble_trace.append(sup)
+		if k.world_props._harbor_cafe_occ_plaque != null:
+			plaque_trace.append(k.world_props._harbor_cafe_occ_plaque.visible)
 		if sup:
 			_assert(not p0_act.bubble_mi.visible, "remote peer 3D bubble_mi hidden during shutter frame")
+			_assert(k.world_props._harbor_cafe_occ_plaque != null and not k.world_props._harbor_cafe_occ_plaque.visible, "3D CafeOccupancyPlaque hidden during shutter frame")
 	)
 
 	var cm: Variant = k.ui_root.prepare_camera_mode_for_auto_capture(true, true, 0.0)
@@ -669,6 +687,7 @@ func _section_5_midnight_auto_photo_fireworks_and_journal(k: IsleKernel) -> void
 	_assert(int(st_post.get("bell_chime_count", 0)) >= 1, "midnight clock tower bell chime triggered", st_post)
 	_assert(int(st_post.get("live_firework_node_count", 0)) >= 4, "midnight fireworks nodes active in world_props", st_post.get("live_firework_node_count"))
 	_assert(bubble_trace.size() >= 2 and bubble_trace[0] == true and bubble_trace[bubble_trace.size() - 1] == false, "world bubbles suppressed during shutter and restored after", bubble_trace)
+	_assert(plaque_trace.size() >= 2 and plaque_trace[0] == false and plaque_trace[plaque_trace.size() - 1] == true and k.world_props._harbor_cafe_occ_plaque != null and k.world_props._harbor_cafe_occ_plaque.visible, "3D CafeOccupancyPlaque hidden during shutter frame and restored after", [plaque_trace, k.world_props._harbor_cafe_occ_plaque.visible if k.world_props._harbor_cafe_occ_plaque != null else null])
 	_assert(p0_act.bubble_mi.visible, "remote peer 3D bubble_mi restored after shutter")
 
 	# Validate saved PNG + mai_valley_photo_v2 JSON sidecar
@@ -817,6 +836,37 @@ func _section_6_sync_321_shutter_and_offline_fallback(k: IsleKernel) -> void:
 	_assert(k._harbor_last_auto_photo_info.is_empty() and not cm_r._is_capturing and not cm_r._polaroid_only_mode, "[P1-1] queued auto capture aborted cleanly upon entering cafe (no outdoor photo or stale state)", [k._harbor_last_auto_photo_info, cm_r._is_capturing, cm_r._polaroid_only_mode])
 	k.exit_interior()
 
+	# [P2-1] Probe A: Same-frame trigger_auto_group_photo + open_settings() cancels deferred shutter cleanly!
+	k._harbor_last_auto_photo_info.clear()
+	k.trigger_harbor_group_photo_capture("photo_cue", "", false)
+	_assert(cm_r._auto_capture_queued, "[P2-1] trigger_auto_group_photo marks _auto_capture_queued == true before frame end")
+	k.ui_root.open_settings()
+	_assert(not cm_r._auto_capture_queued and k.ui_root.is_modal_open("settings_modal"), "[P2-1] open_settings() immediately cancels same-frame queued auto capture")
+	await process_frame
+	await process_frame
+	_assert(k._harbor_last_auto_photo_info.is_empty() and not cm_r._is_capturing and not cm_r._polaroid_only_mode, "[P2-1] same-frame open_settings prevented deferred shutter from firing", [k._harbor_last_auto_photo_info, cm_r._is_capturing])
+	k.ui_root.close_all_modals(true)
+
+	# [P2-1] Probe B: In-flight frame-1 open_settings() restores follow_actor & original outdoor camera position!
+	k.camera_rig.follow_actor = true
+	k.camera_rig.snap_immediate(k.player_actor.current_anchor_pos)
+	k.camera_rig.step_zoom(-1)
+	var p2_orig_follow: bool = k.camera_rig.follow_actor
+	var p2_orig_pos: Vector3 = k.camera_rig.locked_target_pos
+	var p2_orig_step: int = k.camera_rig.pixel_scale_step
+	cm_r.simulate_async_frame_for_test = true
+	k._harbor_last_auto_photo_info.clear()
+	k.trigger_harbor_group_photo_capture("photo_cue", "", false)
+	await process_frame
+	_assert(cm_r._is_capturing and cm_r._auto_capture_borrowed_cam and not k.camera_rig.follow_actor and k.camera_rig.locked_target_pos.distance_to(p2_orig_pos) > 2.0, "[P2-1] in-flight frame-1 auto capture borrowed Harbor Group Photo camera", [cm_r._is_capturing, cm_r._auto_capture_borrowed_cam, k.camera_rig.follow_actor, k.camera_rig.locked_target_pos, p2_orig_pos])
+	k.ui_root.open_settings()
+	_assert(not cm_r._is_capturing and not cm_r._auto_capture_borrowed_cam and k.camera_rig.follow_actor == p2_orig_follow and k.camera_rig.locked_target_pos.distance_to(p2_orig_pos) < 0.1 and k.camera_rig.pixel_scale_step == p2_orig_step, "[P2-1] in-flight open_settings() cleanly restored follow_actor, camera pos & zoom step", [k.camera_rig.follow_actor, p2_orig_follow, k.camera_rig.locked_target_pos, p2_orig_pos, k.camera_rig.pixel_scale_step, p2_orig_step])
+	await process_frame
+	await process_frame
+	_assert(k._harbor_last_auto_photo_info.is_empty() and k.camera_rig.follow_actor == p2_orig_follow and k.camera_rig.locked_target_pos.distance_to(p2_orig_pos) < 0.1, "[P2-1] cancelled in-flight coroutine exited cleanly with zero photo saved or camera drift", [k._harbor_last_auto_photo_info.is_empty(), k.camera_rig.follow_actor, k.camera_rig.locked_target_pos, p2_orig_pos])
+	cm_r.simulate_async_frame_for_test = false
+	k.ui_root.close_all_modals(true)
+
 	# 6) Return from Harbor -> objective fact persisted into IsleDailyLife & fireworks/events cleanly restored!
 	var ret := k.return_from_harbor()
 	_assert(bool(ret.get("ok", false)) and not k.is_on_harbor(), "return_from_harbor succeeded", ret)
@@ -845,6 +895,26 @@ func _section_7_review_regressions_and_layout_audits(k: IsleKernel) -> void:
 	var disp_chs: Array[Dictionary] = ov._build_display_channels()
 	_assert(not disp_chs.is_empty() and int(disp_chs[0].get("cap", 0)) == 50, "[P2-2] IsleHarborOverlay fallback channel cap reflects live room_cap (50)", disp_chs)
 	ov.update_photo_stage_state(true, 0.0)
+	# Polaroid reveal window hides "3-2-1 合影" cleanly so fireworks & developing card shine unobstructed!
+	ov.set_polaroid_reveal_active(true)
+	ov.size = Vector2(1320, 828)
+	ov._compute_layout()
+	_assert(not ov._photo_cue_btn_rect.has_area(), "IsleHarborOverlay hides 3-2-1 button during Polaroid reveal window", ov._photo_cue_btn_rect)
+	ov.set_polaroid_reveal_active(false)
+
+	# With a top-center HUD status toast pushing the route pill right, "3-2-1 合影" stays anchored at top-center below the toast (never over east Clock Tower)!
+	var hud_c: Control = k.ui_root.hud
+	var saved_toast_r: Rect2 = hud_c.get("_last_toast_rect") as Rect2
+	for vp_sz in [Vector2(1320, 828), Vector2(800, 500), Vector2(540, 360), Vector2(440, 276)]:
+		ov.size = vp_sz
+		var mock_tw := minf(196.0, vp_sz.x * 0.44)
+		hud_c.set("_last_toast_rect", Rect2(roundf((vp_sz.x - mock_tw) * 0.5), 10.0, mock_tw, 28.0))
+		ov._compute_layout()
+		var issues_cue: Array = ov.get_layout_audit()
+		_assert(issues_cue.is_empty(), "IsleHarborOverlay (3-2-1 button + top-center toast) clean at %dx%d" % [int(vp_sz.x), int(vp_sz.y)], issues_cue)
+		_assert(ov._photo_cue_btn_rect.has_area() and absf(ov._photo_cue_btn_rect.get_center().x - vp_sz.x * 0.5) <= 2.0, "3-2-1 button stays centered on top-center axis (clear of Clock Tower) at %dx%d" % [int(vp_sz.x), int(vp_sz.y)], [ov._photo_cue_btn_rect, vp_sz])
+	hud_c.set("_last_toast_rect", saved_toast_r)
+
 	ov.update_photo_countdown(true, 2, "跨年友01")
 	ov.set_route_panel_open(true)
 	for vp_sz in [Vector2(1320, 828), Vector2(800, 500), Vector2(540, 360), Vector2(440, 276)]:

@@ -203,11 +203,26 @@ func _section_1_map_and_landmarks(_cat: ValleyCatalog) -> void:
 				stayed_in_arch = false
 	_assert(crossed_arch_z and stayed_in_arch, "A* path walks straight through port arch cx in [55..57] without detour")
 
-	# Critical: NE Hill Pavilion interior (68..72, 30..32) & tea seats remain walkable and reachable!
+	# Critical: NE Hill Pavilion (面南敞亭) north half (cx=68..72, cz=28..30) is STRICTLY BLOCKED,
+	# while south-eave verandah (70,31) & all south-facing seating (cz=31..33) remain walkable/reachable!
+	var north_blocked := true
+	for ncz in range(28, 31):
+		for ncx in range(68, 73):
+			if nav.is_walkable(ncx, ncz):
+				north_blocked = false
+	_assert(north_blocked, "harbor_hill_pavilion northern covered backdrop (cx=68..72, cz=28..30) strictly non-walkable")
 	var pav_path: Dictionary = nav.find_path_cells(Vector2i(56, 60), Vector2i(70, 31))
-	_assert(bool(pav_path.get("ok", false)), "A* path reaches under harbor_hill_pavilion (70,31)", pav_path)
-	_assert(nav.is_walkable(70, 31) and nav.is_walkable(69, 31), "harbor_hill_pavilion interior floor is walkable")
-	_assert(hm.placements.has("hb_ne_tea_bench") and hm.placements.has("hb_ne_stool_w") and hm.placements.has("hb_ne_stool_e"), "sheltered NE tea seats preserved under pavilion")
+	_assert(bool(pav_path.get("ok", false)), "A* path reaches harbor_hill_pavilion south-eave aisle (70,31)", pav_path)
+	_assert(nav.is_walkable(70, 31) and nav.is_walkable(69, 32) and nav.is_walkable(71, 32), "harbor_hill_pavilion south eave & forecourt walkable")
+	_assert(hm.placements.has("hb_ne_tea_bench") and hm.placements.has("hb_ne_tea_bench_e") and hm.placements.has("hb_ne_stool_w") and hm.placements.has("hb_ne_stool_e") and hm.placements.has("hb_ne_stone_table"), "south-facing NE pavilion benches (cz=31) & front stone stools/table (cz=33) present")
+	_assert(int((hm.placements["hb_ne_tea_bench"] as Dictionary).get("cz", -1)) == 31 and int((hm.placements["hb_ne_tea_bench"] as Dictionary).get("rot", -1)) == 0, "hb_ne_tea_bench sits on south eave row cz=31 facing South (rot=0)")
+	_assert(int((hm.placements["hb_ne_tea_bench_e"] as Dictionary).get("cz", -1)) == 31 and int((hm.placements["hb_ne_tea_bench_e"] as Dictionary).get("rot", -1)) == 0, "hb_ne_tea_bench_e sits on south eave row cz=31 facing South (rot=0)")
+	# Open-air cafe patio south of awning (cz=54) with clear central doorway approach (cx=55..57)!
+	for pat_id in ["hb_cafe_patio_chair_wl", "hb_cafe_patio_table_w", "hb_cafe_patio_chair_wr", "hb_cafe_patio_chair_el", "hb_cafe_patio_table_e", "hb_cafe_patio_chair_er"]:
+		_assert(hm.placements.has(pat_id) and int((hm.placements[pat_id] as Dictionary).get("cz", -1)) == 54, "open-air cafe patio prop %s sits south of awning at cz=54" % pat_id)
+	_assert(nav.is_walkable(55, 53) and nav.is_walkable(56, 53) and nav.is_walkable(56, 54) and nav.is_walkable(56, 55), "cafe front doorway corridor remains 100% open & walkable")
+	# Shallow 1-tile port arch wings on cz=69
+	_assert(int((hm.placements["harbor_port_arch_wing_w"] as Dictionary).get("h", 0)) == 1 and int((hm.placements["harbor_port_arch_wing_e"] as Dictionary).get("h", 0)) == 1, "port arch wings use slim 1-tile depth on cz=69")
 	_assert(hm.placements.has("hb_east_bench") and nav.is_walkable(75, 58), "east headland bench clear beside grand lighthouse")
 
 
@@ -236,7 +251,14 @@ func _section_2_outdoor_props_and_occupancy(k: IsleKernel) -> void:
 			_assert(bodies.size() >= 1, "%s has physics collider(s) (%d)" % [bid, bodies.size()])
 			_assert(lights.size() >= 1, "%s has warm OmniLight3D(s) (%d)" % [bid, lights.size()])
 			if bid == "harbor_hill_pavilion":
-				_assert(bodies.size() >= 4, "harbor_hill_pavilion uses slim corner post colliders (no solid box)", bodies.size())
+				_assert(bodies.size() >= 5, "harbor_hill_pavilion has corner post + PavilionBackdropSolid colliders", bodies.size())
+				_assert(node.find_child("PavilionBackdropSolid", true, false) != null, "harbor_hill_pavilion has solid 3D north backdrop collider")
+				_assert(float(node.get_meta("pavilion_roof_depth_m", 99.0)) <= 4.2 and float(node.get_meta("pavilion_south_eave_local_z", 99.0)) < 0.0, "harbor_hill_pavilion roof is shallow (<=4.2m) & shifted north of cz=31 seating", [node.get_meta("pavilion_roof_depth_m"), node.get_meta("pavilion_south_eave_local_z")])
+			if bid == "harbor_port_arch":
+				var ad_m := float(node.get_meta("arch_depth_m", 99.0))
+				_assert(ad_m > 1.1 and ad_m <= 1.5, "harbor_port_arch depth_m <= 1.5m (got %.2fm)" % ad_m, ad_m)
+			if bid == "harbor_cafe":
+				_assert(node.find_child("CafeBistroSolid", true, false) == null, "harbor_cafe removes parasol bistro set under eave (uses real forecourt seats)")
 
 	# Outdoor cafe occupancy awareness: 0 -> hidden, 1 -> "屋内 1 人", 3 -> "屋内 3 人"
 	k.harbor_excursion.sim_utc_override = 1782360000 # 2026-06-25 12:00 UTC+8 (midday!)
@@ -280,7 +302,8 @@ func _section_2_outdoor_props_and_occupancy(k: IsleKernel) -> void:
 	var st3: Dictionary = wp.get_harbor_cafe_occupancy_state()
 	_assert(int(st3.get("count", -1)) == 3 and String(st3.get("label_text", "")) == "屋内 3 人", "plaque updates to '屋内 3 人'", st3)
 
-	# Verify outdoor peer stays separate from cafe count
+	# Verify outdoor peer stays separate from cafe count AND receives voxel_occlusion.gdshader ONLY when on-screen awake outdoors!
+	k.teleport_player_to_cell(Vector2i(56, 60))
 	k.harbor_peers.add_or_update_peer({
 		"fp_id": "9999888877776666",
 		"name": "港湾漫步者",
@@ -289,11 +312,29 @@ func _section_2_outdoor_props_and_occupancy(k: IsleKernel) -> void:
 		"cx": 56.0,
 		"cz": 61.0,
 	})
+	# Far off-screen peer (cz=20, >40 tiles away) MUST sleep and keep occlusion overlay OFF!
+	k.harbor_peers.add_or_update_peer({
+		"fp_id": "7777666655554444",
+		"name": "远山旅人",
+		"home": "松岭",
+		"zone": "outdoors",
+		"cx": 20.0,
+		"cz": 20.0,
+	})
+	k.harbor_peers.update_visibility_sleep()
+	var near_act: ValleyResidentActor = (k.harbor_peers._peers["9999888877776666"] as Dictionary)["actor"] as ValleyResidentActor
+	var far_act: ValleyResidentActor = (k.harbor_peers._peers["7777666655554444"] as Dictionary)["actor"] as ValleyResidentActor
+	var cafe_p_act: ValleyResidentActor = (k.harbor_peers._peers["aaaa1111bbbb2222"] as Dictionary)["actor"] as ValleyResidentActor
+	_assert(not k.harbor_peers.is_peer_sleeping("9999888877776666") and near_act.voxel_rig != null and bool(near_act.voxel_rig.get("_occlusion_enabled")), "on-screen awake outdoor peer enables voxel_occlusion.gdshader silhouette")
+	_assert(k.harbor_peers.is_peer_sleeping("7777666655554444") and far_act.voxel_rig != null and not bool(far_act.voxel_rig.get("_occlusion_enabled")), "off-screen sleeping outdoor peer disables occlusion overlay (0 extra draw passes)")
+	_assert(cafe_p_act.voxel_rig != null and not bool(cafe_p_act.voxel_rig.get("_occlusion_enabled")), "different-zone indoor peer keeps occlusion overlay OFF")
+	_assert(k.harbor_peers.get_occlusion_enabled_peer_count() == 1, "exactly 1 on-screen outdoor peer has occlusion enabled", k.harbor_peers.get_occlusion_enabled_peer_count())
+	k.harbor_peers.remove_peer("7777666655554444")
 	_assert(k.get_harbor_cafe_occupant_count() == 3, "outdoor peer does not inflate cafe occupant count")
 
 
 func _section_3_cafe_interior_and_sync(k: IsleKernel) -> void:
-	print("[3/6] Harbor cafe 19.2x12m interior, 14 seats, co-sitting, peer ray-pick & safe exit...")
+	print("[3/6] Harbor cafe 26.0x20.0m interior, 28 seats, single-screen framing, co-sitting & safe exit...")
 	_assert(not k.cafe.is_open, "home island cafe starts closed (is_open == false)")
 	k.harbor_net.sent_frames_log.clear()
 
@@ -309,13 +350,15 @@ func _section_3_cafe_interior_and_sync(k: IsleKernel) -> void:
 	var ent := k.enter_cafe_shop()
 	_assert(bool(ent.get("ok", false)) and k.is_in_harbor_cafe(), "enter_cafe_shop succeeds on Harbor even with home cafe closed", ent)
 	var spec := k.interior_stage.current_spec
-	_assert(absf(float(spec.get("width_m", 0.0)) - 19.2) < 0.05 and absf(float(spec.get("depth_m", 0.0)) - 12.0) < 0.05, "Harbor cafe interior is 19.2m x 12.0m", spec)
+	_assert(absf(float(spec.get("width_m", 0.0)) - 26.0) < 0.05 and absf(float(spec.get("depth_m", 0.0)) - 20.0) < 0.05, "Harbor cafe interior is 26.0m x 20.0m", spec)
 	_assert(String(spec.get("title_zh", "")) == "潮音咖啡馆" and not bool(spec.get("editable", true)), "title is 潮音咖啡馆 and editable == false")
+	_assert(k.camera_rig != null and bool(k.camera_rig.shop_framing), "26x20m Harbor cafe enables single-screen shop_framing")
+	_assert(k.harbor_peers.get_occlusion_enabled_peer_count() == 0, "ALL remote peers disable occlusion overlay when local hero enters cafe", k.harbor_peers.get_occlusion_enabled_peer_count())
 	var wins: Array = spec.get("windows", []) as Array
 	var wall_set := {}
 	for wv in wins:
 		wall_set[String((wv as Dictionary).get("wall", ""))] = true
-	_assert(wall_set.has("back") and wall_set.has("left") and wall_set.has("right") and wins.size() == 6, "3-wall interactive windows present (6 total)", wall_set)
+	_assert(wall_set.has("back") and wall_set.has("left") and wall_set.has("right") and wins.size() == 10, "3-wall interactive windows present (10 total: 4 back + 3 left + 3 right)", [wall_set, wins.size()])
 	var cur_tog := k.interior_stage.toggle_window_curtain(0)
 	_assert(bool(cur_tog.get("ok", false)) and bool(cur_tog.get("closed", false)), "curtain toggle works inside Harbor cafe")
 	k.interior_stage.toggle_window_curtain(0)
@@ -332,9 +375,10 @@ func _section_3_cafe_interior_and_sync(k: IsleKernel) -> void:
 			break
 	_assert(sent_cafe_zone, "entering cafe sent wire move with zone='cafe'")
 
-	# Verify ALL 14 fixed seats across 3 clusters are reachable and West vs East > 7.2m!
+	# Verify ALL 28 fixed seats across 4 areas (6 bar + 8 communal + 8 west + 6 east) are reachable and West vs East > 7.2m!
 	var seat_slots := 0
 	var reachable_slots := 0
+	var unreachable_uids: Array[String] = []
 	var west_xs: Array[float] = []
 	var east_xs: Array[float] = []
 	var spawn_p := k.player_actor.current_anchor_pos
@@ -364,8 +408,10 @@ func _section_3_cafe_interior_and_sync(k: IsleKernel) -> void:
 			var pr := k.interior_stage.walk.find_path_world(spawn_p, approach)
 			if bool(pr.get("ok", false)):
 				reachable_slots += 1
-	_assert(seat_slots == 14, "Harbor cafe has exactly 14 fixed seats (4 bar + 6 west + 4 east)", seat_slots)
-	_assert(reachable_slots == 14, "ALL 14 cafe seats are walkable/reachable from spawn", "%d/14" % reachable_slots)
+			else:
+				unreachable_uids.append("%s:%d" % [uid, actual_sl])
+	_assert(seat_slots == 28, "Harbor cafe has exactly 28 fixed seats (6 bar + 8 communal + 8 west + 6 east)", seat_slots)
+	_assert(reachable_slots == 28, "ALL 28 cafe seats are walkable/reachable from spawn", "%d/28 unreachable=%s" % [reachable_slots, str(unreachable_uids)])
 	var max_west := -99.0
 	for wx in west_xs:
 		max_west = maxf(max_west, wx)
@@ -567,7 +613,7 @@ func _section_6_external_agent_and_maibot(k: IsleKernel) -> void:
 	var hobs: Dictionary = (obs.get("isle", {}) as Dictionary).get("harbor", {}) as Dictionary
 	_assert(String(hobs.get("zone", "")) == "cafe", "observe.isle.harbor.zone == 'cafe'", hobs)
 	_assert(int(hobs.get("cafe_occupant_count", 0)) >= 1, "observe.isle.harbor.cafe_occupant_count >= 1", hobs)
-	_assert((hobs.get("cafe_seats", []) as Array).size() == 14, "observe.isle.harbor.cafe_seats lists all 14 seats", (hobs.get("cafe_seats", []) as Array).size())
+	_assert((hobs.get("cafe_seats", []) as Array).size() == 28, "observe.isle.harbor.cafe_seats lists all 28 seats", (hobs.get("cafe_seats", []) as Array).size())
 	_assert((hobs.get("cafe_brews", []) as Array).size() == 4, "observe.isle.harbor.cafe_brews lists all 4 brews")
 	_assert(IsleMaiBotContextScript._describe_location(k, "clover") == "海港 · 潮音咖啡馆", "MaiBot context describes location as '海港 · 潮音咖啡馆'", IsleMaiBotContextScript._describe_location(k, "clover"))
 
@@ -669,14 +715,14 @@ func _section_7_review_fix_regressions(k: IsleKernel) -> void:
 	})
 	_assert(String(k.harbor_peers.get_peer_state(p_reconcile_fp).get("seat_uid", "x")).is_empty() and not peer_act_before.is_seated_or_seating(), "[P1-5] explicit seat_uid='' on peer_move clears seat even for 0.05m step")
 
-	# [P2-6] Client "cafe" coordinate clamps aligned 1:1 to server [-11.0..11.0, -7.5..7.5]
+	# [P2-6] Client "cafe" coordinate clamps aligned 1:1 to server [-14.5..14.5, -11.5..11.5]
 	k.harbor_net.sent_frames_log.clear()
-	k.harbor_net.send_move(-12.0, -8.0, 12.0, 8.0, [[-12.0, 8.0], [12.0, -8.0]], "cafe")
+	k.harbor_net.send_move(-16.0, -13.0, 16.0, 13.0, [[-16.0, 13.0], [16.0, -13.0]], "cafe")
 	var last_mv: Dictionary = k.harbor_net.sent_frames_log.back() as Dictionary
-	_assert(is_equal_approx(float(last_mv.get("cx", 0.0)), -11.0) and is_equal_approx(float(last_mv.get("cz", 0.0)), -7.5), "[P2-6] net_client clamps cafe min coords to [-11.0, -7.5]", last_mv)
-	_assert(is_equal_approx(float(last_mv.get("tx", 0.0)), 11.0) and is_equal_approx(float(last_mv.get("tz", 0.0)), 7.5), "[P2-6] net_client clamps cafe max coords to [11.0, 7.5]", last_mv)
-	var peer_clamped_wp: Vector3 = k.harbor_peers._zone_coords_to_world("cafe", 12.0, 8.0)
-	_assert(peer_clamped_wp.x <= 11.001 and peer_clamped_wp.z <= 7.501, "[P2-6] harbor_peers clamps cafe world pos within [-11..11, -7.5..7.5]", peer_clamped_wp)
+	_assert(is_equal_approx(float(last_mv.get("cx", 0.0)), -14.5) and is_equal_approx(float(last_mv.get("cz", 0.0)), -11.5), "[P2-6] net_client clamps cafe min coords to [-14.5, -11.5]", last_mv)
+	_assert(is_equal_approx(float(last_mv.get("tx", 0.0)), 14.5) and is_equal_approx(float(last_mv.get("tz", 0.0)), 11.5), "[P2-6] net_client clamps cafe max coords to [14.5, 11.5]", last_mv)
+	var peer_clamped_wp: Vector3 = k.harbor_peers._zone_coords_to_world("cafe", 16.0, 13.0)
+	_assert(peer_clamped_wp.x <= 14.501 and peer_clamped_wp.z <= 11.501, "[P2-6] harbor_peers clamps cafe world pos within [-14.5..14.5, -11.5..11.5]", peer_clamped_wp)
 
 	# [P2-7] _sync_cafe_cameo_npc() NEVER spawns home-island cameos on Harbor even when home cafe.is_open == true
 	var prev_cafe_open := k.cafe.is_open
@@ -699,7 +745,7 @@ func _section_7_review_fix_regressions(k: IsleKernel) -> void:
 		if String((fr_h as Dictionary).get("t", "")) == "hello":
 			hello_fr = fr_h as Dictionary
 	_assert(String(hello_fr.get("zone", "")) == "cafe", "[P1-2] _send_hello_handshake queries live cafe zone instead of stale outdoors", hello_fr)
-	_assert(absf(float(hello_fr.get("cx", 99.0))) <= 11.0 and absf(float(hello_fr.get("cz", 99.0))) <= 7.5, "[P1-2] _send_hello_handshake sends live cafe coordinates", hello_fr)
+	_assert(absf(float(hello_fr.get("cx", 99.0))) <= 14.5 and absf(float(hello_fr.get("cz", 99.0))) <= 11.5, "[P1-2] _send_hello_handshake sends live cafe coordinates", hello_fr)
 
 	# Sub-case 2a: Resumed welcome preserving SAME cafe seat MUST NOT emit spurious seat_uid=""!
 	var stool2_ent := k.interior_stage.get_furniture_entry("cf_stool2")

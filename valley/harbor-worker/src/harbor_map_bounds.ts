@@ -11,12 +11,12 @@ export const DEFAULT_HARBOR_SPAWN = { cx: 56, cz: 73 } as const;
 export const EARSHOT_RADIUS_TILES = 14.0;
 export const EARSHOT_RADIUS_SQ = EARSHOT_RADIUS_TILES * EARSHOT_RADIUS_TILES; // 196.0
 
-// Phase 5 "潮音咖啡馆" indoor zone (19.2m x 12.0m centered at (0, 0), padded validation bounds)
-export const CAFE_MIN_X = -11.0;
-export const CAFE_MAX_X = 11.0;
-export const CAFE_MIN_Z = -7.5;
-export const CAFE_MAX_Z = 7.5;
-export const DEFAULT_CAFE_SPAWN = { cx: 0.0, cz: 4.6 } as const;
+// Phase 5 "潮音咖啡馆" indoor zone (26.0m x 20.0m centered at (0, 0), padded validation bounds)
+export const CAFE_MIN_X = -14.5;
+export const CAFE_MAX_X = 14.5;
+export const CAFE_MIN_Z = -11.5;
+export const CAFE_MAX_Z = 11.5;
+export const DEFAULT_CAFE_SPAWN = { cx: 0.0, cz: 8.6 } as const;
 export const CAFE_DOOR_OUTDOOR_POS = { cx: 56.0, cz: 55.2 } as const;
 export const CAFE_EARSHOT_RADIUS_M = 7.2;
 export const CAFE_EARSHOT_RADIUS_SQ = CAFE_EARSHOT_RADIUS_M * CAFE_EARSHOT_RADIUS_M; // 51.84

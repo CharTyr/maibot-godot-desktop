@@ -900,13 +900,13 @@ func _send_json_frame(payload: Dictionary) -> bool:
 
 func _clamp_zone_coord_x(v: float, zone_id: String) -> float:
 	if zone_id == "cafe":
-		return snappedf(clampf(v, -11.0, 11.0), 0.01)
+		return snappedf(clampf(v, -14.5, 14.5), 0.01)
 	return snappedf(clampf(v, 0.0, 111.0), 0.01)
 
 
 func _clamp_zone_coord_z(v: float, zone_id: String) -> float:
 	if zone_id == "cafe":
-		return snappedf(clampf(v, -7.5, 7.5), 0.01)
+		return snappedf(clampf(v, -11.5, 11.5), 0.01)
 	return snappedf(clampf(v, 0.0, 95.0), 0.01)
 
 

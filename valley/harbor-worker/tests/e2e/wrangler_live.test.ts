@@ -584,7 +584,7 @@ describe("Live wrangler dev --local HTTP + multi-client WebSocket E2E", () => {
 
       dave.send(await buildHelloMessage(idD, "code-CAFE_P5_E2E", { name: "焙友", zone: "cafe" }));
       const wD = (await dave.waitFor((m) => m.t === "welcome", "dave welcome")).json;
-      expect(wD.self_state).toMatchObject({ zone: "cafe", cx: 0, cz: 4.6 });
+      expect(wD.self_state).toMatchObject({ zone: "cafe", cx: 0, cz: 8.6 });
 
       // Outdoor Bob drops an item so we can verify indoor item_claim rejection
       bob.send({ t: "item_drop", item: { id: "apple", qty: 1 }, gx: 50, gz: 54 });

@@ -712,7 +712,7 @@ func _compute_layout() -> void:
 			var cd_pushed := false
 			for blk_cd in top_blockers:
 				if blk_cd.has_area() and cd_cand.intersects(blk_cd.grow(2.0)):
-					cd_y = roundf(blk_cd.end.y + 6.0)
+					cd_y = maxf(cd_y, roundf(blk_cd.end.y + 6.0))
 					cd_pushed = true
 			if not cd_pushed:
 				break
@@ -728,7 +728,7 @@ func _compute_layout() -> void:
 			var pc_pushed := false
 			for blk_pc in top_blockers:
 				if blk_pc.has_area() and pc_cand.intersects(blk_pc.grow(2.0)):
-					pc_y = roundf(blk_pc.end.y + 6.0)
+					pc_y = maxf(pc_y, roundf(blk_pc.end.y + 6.0))
 					pc_pushed = true
 			if not pc_pushed:
 				break

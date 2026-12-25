@@ -2897,7 +2897,7 @@ func _pick_outdoor_volume_target(ro: Vector3, rd: Vector3, amap: IsleTileMapScri
 					var rw := amap.cell_center_world(px, pz)
 					p_aabb = AABB(Vector3(rw.x - 0.95, rw.y, rw.z - 0.95), Vector3(1.90, 1.35, 1.90))
 				elif pk == "harbor_photo_stage_wing":
-					p_aabb = _building_world_aabb(amap, px, pz, pw, ph, 0.72, 0.08)
+					p_aabb = _building_world_aabb(amap, px, pz, pw, ph, 1.48, 0.22)
 				elif pk in ["furniture", "fence", "construction_site"]:
 					var p_iid := String(p.get("item_id", ""))
 					is_seat_furn = (pk == "furniture" and db != null and db.item_has_tag(p_iid, "seat"))

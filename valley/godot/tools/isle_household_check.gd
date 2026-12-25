@@ -553,7 +553,7 @@ func _check_watering() -> void:
 func _check_shop_days() -> void:
 	var shop := CabinUi.Cabin.new()
 	shop.open_for_business(100)
-	check(shop.supply.size() == 191 and shop.supply.keys().all(func(id): return k.db.has_item(id) and k.db.get_item(id).buy_price > 0), "all 191 suppliers (incl. 5 split matching skirts) have purchase prices", shop.supply.size())
+	check(shop.supply.size() == 223 and shop.supply.keys().all(func(id): return k.db.has_item(id) and k.db.get_item(id).buy_price > 0), "all 223 suppliers (incl. 32 new unique 3D silhouettes) have purchase prices", shop.supply.size())
 	shop.manage(100, 42)
 	var first := shop.to_dict()
 	shop.manage(100, 777)
@@ -590,14 +590,14 @@ func _check_shop_days() -> void:
 	check(cap.valid() and cap.warehouse.is_empty() and cap.stock == legacy.stock, "migrate v2 without extra goods")
 	check(cap.request_stock("canvas_tee", 1, 24).ok and cap.request_stock("coat_post", 1).get("reason") == "boat_full" and cap.warehouse.is_empty(), "24 boat slots by unit")
 	cap.deliver(2, k.mailbox, k.db)
-	for fill_d in range(2, 8):
+	for fill_d in range(2, 10):
 		var step_q := mini(CabinUi.Cabin.BOAT_CAPACITY, cap.storage_free())
 		if step_q <= 0:
 			break
 		check(cap.request_stock("coat_post", fill_d, step_q).ok, "fill warehouse batch day %d" % fill_d)
 		if cap.storage_free() > 0:
 			cap.deliver(fill_d + 1, k.mailbox, k.db)
-	check(cap.storage_free() == 0 and cap.request_stock("canvas_tee", 9, 1).get("reason") == "warehouse_full" and cap.valid(), "reserve space before dispatch")
+	check(cap.storage_free() == 0 and cap.request_stock("canvas_tee", 11, 1).get("reason") == "warehouse_full" and cap.valid(), "reserve space before dispatch")
 	var shirts := cap.stock.duplicate()
 	check(cap.arrange("clothes", 0, shirts.canvas_tee, "", 2).get("reason") == "warehouse_full", "no putting away a shirt in reserved space")
 	check(cap.arrange("clothes", 0, shirts.canvas_tee, shirts.canvas_dress, 2).ok and cap.rooms.clothes[1] == "canvas_tee" and cap.stock == shirts and cap.valid(), "swap two displays at full capacity")

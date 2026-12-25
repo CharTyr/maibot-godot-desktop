@@ -10,13 +10,14 @@ const MAX_VOXEL_TOTAL_BYTES := 524288
 const LAYERS := ["face", "skin", "hair", "top", "bottom", "shoes", "hat", "back"]
 const V2_LAYERS := ["face", "skin", "hair", "top", "bottom", "shoes", "hat"]
 const OLD_LAYERS := ["skin", "hair", "top", "bottom", "shoes"]
-const VERSION := 6
+const VERSION := 7
 const MARK := "4d5633"
 const CACHED := ["bangs", "sides", "rear", "locks", "top", "bottom", "shoes", "hat", "back"]
 const V2_EMPTY := {"bangs": 7, "sides": 5, "rear": 5, "top": 5, "bottom": 3, "shoes": 3}
 const V3_EMPTY := {"bangs": 13, "sides": 10, "rear": 11, "top": 18, "bottom": 12, "shoes": 9}
 const V4_EMPTY := {"bangs": 14, "sides": 11, "rear": 12, "top": 19, "bottom": 13, "shoes": 10}
 const V5_EMPTY := {"bangs": 14, "sides": 11, "rear": 12, "top": 21, "bottom": 13, "shoes": 11}
+const V6_EMPTY := {"bangs": 15, "sides": 12, "rear": 13, "top": 22, "bottom": 14, "shoes": 12}
 
 var images: Dictionary = {}
 var bases: Dictionary = {}
@@ -27,6 +28,7 @@ var dyes: Dictionary = {}
 var garment_ids: Dictionary = {}
 var clip_id := "pin_clover"
 var clip_dye := ""
+var glasses_id := "glasses_round"
 var tone := Color(P.TONES[0])
 var dye := Color(P.DYES[0])
 var past: Array = []
@@ -44,6 +46,7 @@ func _init(rebuild_now: bool = true) -> void:
 	garment_ids = {}
 	clip_id = "pin_clover"
 	clip_dye = ""
+	glasses_id = "glasses_round"
 	images["skin"] = P.bare(tone)
 	images["face"] = P.faces()
 	for k: String in P.MATERIALS:
@@ -87,6 +90,7 @@ func snapshot() -> Dictionary:
 		"garment_ids": garment_ids.duplicate(),
 		"clip_id": clip_id,
 		"clip_dye": clip_dye,
+		"glasses_id": glasses_id,
 		"tone": tone,
 		"dye": dye,
 		"face": (images["face"] as Image).duplicate(),
@@ -102,6 +106,7 @@ func restore(d: Dictionary) -> void:
 	garment_ids = (d.get("garment_ids", {}) as Dictionary).duplicate()
 	clip_id = String(d.get("clip_id", "pin_clover"))
 	clip_dye = String(d.get("clip_dye", ""))
+	glasses_id = String(d.get("glasses_id", "glasses_round"))
 	tone = d["tone"]
 	dye = d["dye"]
 	images["face"] = (d["face"] as Image).duplicate()
@@ -617,6 +622,8 @@ static func _map_legacy_slot(slot: String, idx: int, ver: int) -> int:
 		return (P.OPTIONS[slot] as Array).size() - 1
 	if ver == 5 and V5_EMPTY.has(slot) and idx == int(V5_EMPTY[slot]):
 		return (P.OPTIONS[slot] as Array).size() - 1
+	if ver == 6 and V6_EMPTY.has(slot) and idx == int(V6_EMPTY[slot]):
+		return (P.OPTIONS[slot] as Array).size() - 1
 	return idx
 
 
@@ -673,7 +680,7 @@ func load_layer(raw: Image, record := true) -> String:
 	var ver: int = tag.r8
 	var old := ver == 1
 	var strokes := tag.b8 == 128
-	if ver not in [1, 2, 3, 4, 5, VERSION]:
+	if ver not in [1, 2, 3, 4, 5, 6, VERSION]:
 		return ""
 	var expected_layers: Array = OLD_LAYERS if ver == 1 else (V2_LAYERS if ver == 2 else LAYERS)
 	if tag.g8 != expected_layers.find(layer):
@@ -790,6 +797,7 @@ func to_voxel_dict(include_inactive := false) -> Dictionary:
 		"dyes": dyes.duplicate(),
 		"clip_id": clip_id,
 		"clip_dye": clip_dye,
+		"glasses_id": glasses_id,
 		"face": Marshalls.raw_to_base64((images["face"] as Image).save_png_to_buffer()),
 		"skin": Marshalls.raw_to_base64((images["skin"] as Image).save_png_to_buffer()),
 		"overlays": ov_b64,
@@ -856,6 +864,9 @@ func from_voxel_dict(d: Dictionary, rebuild_now: bool = true) -> bool:
 		clip_id = "pin_clover"
 	var cd_hex := String(d.get("clip_dye", "")).strip_edges().trim_prefix("#").to_lower()
 	clip_dye = cd_hex if (cd_hex.length() == 6 and cd_hex.is_valid_hex_number(false)) else ""
+	glasses_id = String(d.get("glasses_id", "glasses_round")).strip_edges()
+	if glasses_id.is_empty() or glasses_id.length() > 48:
+		glasses_id = "glasses_round"
 	images["skin"] = P.bare(tone)
 	images["face"] = P.faces()
 	var total_bytes := 0

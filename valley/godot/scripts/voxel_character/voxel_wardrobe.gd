@@ -1,6 +1,6 @@
 extends RefCounted
 ## Mai Valley Voxel Character · Parametric Wardrobe & Accessory Cuboid Catalog.
-const EMPTY := {"top": 22, "bottom": 14, "shoes": 12, "hat": 0, "back": 0}
+const EMPTY := {"top": 30, "bottom": 20, "shoes": 16, "hat": 0, "back": 0}
 
 
 static func _default_metrics() -> Dictionary:
@@ -213,6 +213,90 @@ static func _headwear(id: int) -> Array:
 				["hat", "角饰", Vector3(1.02, 2.55, 0.92), Vector3(5.22, -3.35, 0.70), Vector3(4.0, -18.0, -8.0)],
 			]
 			return p
+		19: # 垂檐纯棉渔夫帽 (hat_bucket): snug octagonal bucket crown + clean rounded downward-sloped bell brim (zero sharp corner overhang!)
+			return [
+				["hat", "帽身", Vector3(8.2, 1.42, 6.8), Vector3(0.0, 1.05, 0.0)],
+				["hat", "帽身", Vector3(6.8, 1.42, 8.2), Vector3(0.0, 1.05, 0.0)],
+				["hat", "帽顶", Vector3(6.6, 0.62, 6.6), Vector3(0.0, 1.96, 0.0)],
+				["hat", "帽带", Vector3(8.35, 0.56, 6.95), Vector3(0.0, 0.42, 0.0)],
+				["hat", "帽带", Vector3(6.95, 0.56, 8.35), Vector3(0.0, 0.42, 0.0)],
+				# Smooth octagonal transition ring + tucked downward-sloped bucket brim panels with clean mitered silhouette
+				["hat", "帽檐", Vector3(9.4, 0.52, 7.6), Vector3(0.0, 0.04, 0.0)],
+				["hat", "帽檐", Vector3(7.6, 0.52, 9.4), Vector3(0.0, 0.04, 0.0)],
+				["hat", "帽檐", Vector3(7.6, 0.54, 1.85), Vector3(0.0, -0.34, 4.65), Vector3(28.0, 0.0, 0.0)],
+				["hat", "帽檐", Vector3(7.6, 0.54, 1.85), Vector3(0.0, -0.34, -4.65), Vector3(-28.0, 0.0, 0.0)],
+				["hat", "帽檐", Vector3(1.85, 0.54, 7.6), Vector3(-4.65, -0.34, 0.0), Vector3(0.0, 0.0, 28.0)],
+				["hat", "帽檐", Vector3(1.85, 0.54, 7.6), Vector3(4.65, -0.34, 0.0), Vector3(0.0, 0.0, -28.0)],
+			]
+		20: # 头戴大耳罩耳机 (hat_headphones): cushioned crown arch headband + sculpted over-ear studio earcups clearing puffy hair cleanly
+			var p: Array = [
+				["hat", "帽带", Vector3(9.8, 0.88, 1.82), Vector3(0.0, 0.78, 0.15)],
+				["hat", "饰件", Vector3(6.2, 0.52, 1.52), Vector3(0.0, 0.34, 0.15)],
+			]
+			for sx: float in [-1.0, 1.0]:
+				# Widened temple arms + chunky studio earcups proud of fluffy side curls!
+				p.append(["hat", "帽带", Vector3(0.88, 3.85, 1.38), Vector3(sx * 5.08, -1.22, 0.15), Vector3(0.0, 0.0, sx * 4.0)])
+				p.append(["hat", "帽檐", Vector3(0.92, 3.05, 2.95), Vector3(sx * 4.88, -3.70, 0.20)])
+				p.append(["hat", "帽身", Vector3(1.38, 3.35, 3.22), Vector3(sx * 5.52, -3.70, 0.20)])
+				p.append(["hat", "饰件", Vector3(0.72, 1.92, 1.92), Vector3(sx * 6.18, -3.70, 0.20)])
+			return p
+		21: # 护目镜飞行员帽 (hat_aviator): rounded leather flight cap + proud plush earflaps + dual 3D brass forehead goggles
+			var p: Array = [
+				["hat", "帽身", Vector3(8.6, 1.32, 7.0), Vector3(0.0, 0.68, -0.08)],
+				["hat", "帽身", Vector3(7.0, 1.32, 8.6), Vector3(0.0, 0.68, -0.08)],
+				["hat", "帽顶", Vector3(7.0, 0.78, 5.8), Vector3(0.0, 1.56, -0.08)],
+				["hat", "帽顶", Vector3(5.8, 0.78, 7.0), Vector3(0.0, 1.56, -0.08)],
+				["hat", "帽带", Vector3(8.75, 0.74, 8.75), Vector3(0.0, 0.52, 0.02)],
+				# Forehead aviator goggle bridge & twin brass-framed blue glass lenses
+				["hat", "饰件", Vector3(1.25, 0.72, 0.85), Vector3(0.0, 0.62, 4.46)],
+			]
+			for sx: float in [-1.0, 1.0]:
+				# Plush fur-lined dangling earflaps clearing fluffy side hair cleanly!
+				p.append(["hat", "猫耳", Vector3(1.25, 3.65, 2.75), Vector3(sx * 5.05, -1.78, 0.14), Vector3(0.0, 0.0, -sx * 12.0)])
+				p.append(["hat", "内耳", Vector3(1.08, 1.24, 2.92), Vector3(sx * 5.42, -3.48, 0.16), Vector3(0.0, 0.0, -sx * 14.0)])
+				# Twin 3D goggle rims & glossy lenses
+				p.append(["hat", "饰件", Vector3(2.55, 2.15, 0.92), Vector3(sx * 1.98, 0.68, 4.42), Vector3(-6.0, -sx * 8.0, 0.0)])
+				p.append(["hat", "眼罩", Vector3(1.85, 1.48, 0.56), Vector3(sx * 1.98, 0.68, 4.78), Vector3(-6.0, -sx * 8.0, 0.0)])
+			return p
+		22: # 软萌垂耳兔耳箍 (hat_bunny_floppy): headband + asymmetric tall bent right bunny ear & soft drooping left bunny ear clearing hair cleanly
+			return [
+				["hat", "帽带", Vector3(8.8, 0.68, 1.18), Vector3(0.0, 0.45, 0.42)],
+				# Character's right ear (-X): tall perky upright base + cute forward-flopped ear tip
+				["hat", "猫耳", Vector3(1.95, 3.35, 1.25), Vector3(-2.45, 1.95, 0.36), Vector3(-4.0, 8.0, 12.0)],
+				["hat", "内耳", Vector3(1.12, 2.55, 0.48), Vector3(-2.42, 1.90, 0.88), Vector3(-4.0, 8.0, 12.0)],
+				["hat", "猫耳", Vector3(1.85, 2.45, 1.15), Vector3(-3.05, 3.95, 1.12), Vector3(42.0, 10.0, 22.0)],
+				["hat", "内耳", Vector3(1.04, 1.85, 0.44), Vector3(-3.04, 3.68, 1.45), Vector3(42.0, 10.0, 22.0)],
+				# Character's left ear (+X): soft lop ear curving boldly outward past puffy hair & drooping cleanly down!
+				["hat", "猫耳", Vector3(2.45, 1.78, 1.28), Vector3(3.62, 1.08, 0.46), Vector3(-4.0, -8.0, -42.0)],
+				["hat", "猫耳", Vector3(1.92, 4.05, 1.26), Vector3(5.55, -1.18, 0.58), Vector3(-4.0, -10.0, -14.0)],
+				["hat", "内耳", Vector3(1.10, 3.05, 0.50), Vector3(5.40, -1.22, 1.10), Vector3(-4.0, -10.0, -14.0)],
+				# Small ribbon bow tucked cleanly at left ear root
+				["hat", "饰件", Vector3(1.88, 1.16, 0.88), Vector3(3.12, 1.24, 1.26), Vector3(-6.0, -14.0, -14.0)],
+			]
+		23: # 竹编旅人圆锥斗笠 (hat_bamboo_cone): clean wide-span 4-tier conical bamboo hat (zero vertical cylinder crown!)
+			return [
+				["hat", "帽檐", Vector3(13.6, 0.54, 10.2), Vector3(0.0, -0.08, 0.0)],
+				["hat", "帽檐", Vector3(10.2, 0.54, 13.6), Vector3(0.0, -0.08, 0.0)],
+				["hat", "帽身", Vector3(10.8, 0.82, 8.2), Vector3(0.0, 0.58, 0.0)],
+				["hat", "帽身", Vector3(8.2, 0.82, 10.8), Vector3(0.0, 0.58, 0.0)],
+				["hat", "帽身", Vector3(7.8, 0.86, 6.0), Vector3(0.0, 1.38, 0.0)],
+				["hat", "帽身", Vector3(6.0, 0.86, 7.8), Vector3(0.0, 1.38, 0.0)],
+				["hat", "帽顶", Vector3(4.6, 0.88, 4.6), Vector3(0.0, 2.20, 0.0)],
+				["hat", "帽钮", Vector3(2.15, 0.92, 2.15), Vector3(0.0, 2.98, 0.0)],
+				["hat", "帽带", Vector3(1.10, 0.65, 1.10), Vector3(0.0, 3.60, 0.0)],
+			]
+		24: # 迷你金丝小皇冠 (hat_crown): perched tilted mini royal gold crown with 5 crisp points, velvet cushion & ruby gem
+			return [
+				["hat", "帽带", Vector3(4.35, 0.92, 4.35), Vector3(-1.35, 0.52, 0.45), Vector3(-8.0, 8.0, 16.0)],
+				["hat", "帽顶", Vector3(3.45, 1.25, 3.45), Vector3(-1.52, 1.05, 0.36), Vector3(-8.0, 8.0, 16.0)],
+				# 5 crisp >=1.05-vox gold prongs so outline shader stays razor clean
+				["hat", "角饰", Vector3(1.12, 1.48, 1.08), Vector3(-1.68, 1.72, 2.15), Vector3(-14.0, 8.0, 16.0)],
+				["hat", "角饰", Vector3(1.10, 1.32, 1.08), Vector3(-3.38, 1.18, 0.72), Vector3(-8.0, 8.0, 24.0)],
+				["hat", "角饰", Vector3(1.10, 1.32, 1.08), Vector3(0.35, 2.08, 0.48), Vector3(-8.0, 8.0, 8.0)],
+				["hat", "角饰", Vector3(1.08, 1.25, 1.08), Vector3(-2.65, 1.38, -1.25), Vector3(6.0, 8.0, 18.0)],
+				["hat", "角饰", Vector3(1.08, 1.25, 1.08), Vector3(-0.35, 1.92, -1.35), Vector3(6.0, 8.0, 12.0)],
+				["hat", "饰件", Vector3(1.12, 1.12, 0.72), Vector3(-1.62, 1.08, 2.48), Vector3(-8.0, 8.0, 61.0)],
+			]
 	return []
 
 
@@ -367,6 +451,89 @@ static func _tops(id: int, m: Dictionary) -> Array:
 				parts.append([side + "臂", side + "袖", Vector3(2.44, uh * 0.42, 2.44), Vector3(0.0, -uh * 0.14, 0.0)])
 				# Detached dark charcoal vertically-pinstriped forearm warmers / fingerless cuffs exposing fingertips
 				parts.append([side + "手", side + "袖口", Vector3(2.36, lh * 0.78, 2.36), Vector3(0.0, -lh * 0.40, 0.0)])
+		22: # 旅人斗篷披肩 (top_poncho): seamless draped trapezoid poncho using full 12x10 high-res 衣身 UV for crisp woven patterns & UGC painting!
+			parts.append(["body", "衣身", Vector3(5.88, 4.78 * ts, 3.86), Vector3(0.0, 2.46 * ts, 0.0)])
+			parts.append(["body", "领饰", Vector3(5.82, 1.12, 3.96), Vector3(0.0, th - 0.38, 0.0)])
+			var poncho_h := clampf(th * 0.72 + 0.90, 3.85, 4.85)
+			parts.append_array(_flared_skirt("衣身", poncho_h, th - 0.92, 6.18, 4.18, 20.0, 0.94))
+			for side: String in ["右", "左"]:
+				var sx_p := -1.0 if side == "右" else 1.0
+				# Wide draped cape-shoulder wings moving cleanly with arms while leaving bare forearms/hands free!
+				parts.append([side + "臂", side + "袖", Vector3(3.16, uh * 1.18, 3.42), Vector3(sx_p * 0.16, -uh * 0.48, 0.0), Vector3(0.0, 0.0, -sx_p * 6.0)])
+		23: # 工装背带长裤 (dress_overalls, FULL_DRESS_TOPS): short-sleeve tee + protruding 3D front denim bib/pocket + shoulder straps + straight denim trouser legs
+			parts.append(["body", "衣身", Vector3(5.22, 4.82 * ts, 3.28), Vector3(0.0, 2.41 * ts, 0.0)])
+			# Protruding 3D denim chest bib, twin straps & front utility bib pocket
+			parts.append(["body", "领饰", Vector3(4.15, 2.55 * ts, 0.62), Vector3(0.0, 2.15 * ts, 1.66)])
+			parts.append(["body", "领饰", Vector3(2.38, 1.18 * ts, 0.44), Vector3(0.0, 2.18 * ts, 1.96)])
+			for sx_o: float in [-1.0, 1.0]:
+				parts.append(["body", "领饰", Vector3(0.92, 1.88 * ts, 3.66), Vector3(sx_o * 1.48, th - 0.94 * ts, 0.04)])
+			# Pelvis trouser seat & full cuffed denim trouser legs bound to leg bones
+			parts.append(["body", "衣摆", Vector3(5.38, 1.32, 3.44), Vector3(0.0, 0.22, 0.0)])
+			var ov_leg := maxf(2.78, m.leg_h - 0.26)
+			for side: String in ["右", "左"]:
+				parts.append([side + "臂", side + "袖", Vector3(2.32, 1.88 * arm_s, 2.32), Vector3(0.0, -0.86 * arm_s, 0.0)])
+				parts.append([side + "腿", "衣摆", Vector3(2.46, ov_leg, 2.52), Vector3(0.0, -ov_leg * 0.48, 0.0)])
+		24: # 暖绒围巾毛衣 (top_scarf_knit): chunky knit pullover + true 3D wrapped scarf ring + asymmetric hanging scarf tail
+			parts.append(["body", "衣身", Vector3(5.54, 4.92 * ts, 3.58), Vector3(0.0, 2.44 * ts, 0.0)])
+			# Thick plush 3D wrapped turtleneck/scarf ring around neck & shoulders
+			parts.append(["body", "领饰", Vector3(6.16, 1.38, 4.24), Vector3(0.0, th - 0.56, 0.06)])
+			# Asymmetric sculpted front scarf tail draped off-center with slight swing angle
+			parts.append(["body", "衣摆", Vector3(1.88, 3.12 * ts, 0.72), Vector3(1.36, th - 2.42 * ts, 1.98), Vector3(-6.0, 0.0, -5.0)])
+			for side: String in ["右", "左"]:
+				parts.append([side + "臂", side + "袖", Vector3(2.64, uh * 1.04, 2.64), Vector3(0.0, -uh * 0.48, 0.0)])
+				parts.append([side + "手", side + "袖口", Vector3(2.54, lh * 0.78, 2.54), Vector3(0.0, -lh * 0.36, 0.0)])
+		25: # 敞襟和风羽织 (top_haori): inner cream tunic on 领饰 + twin independent open 3D front lapels & full back on high-res 12x10 衣身 UV + wide boxy 3/4 sleeves!
+			parts.append(["body", "领饰", Vector3(5.12, 4.80 * ts, 3.18), Vector3(0.0, 2.40 * ts, 0.0)])
+			# Independent open left & right front haori flaps + full back & side panels using high-res 12x10 衣身 UV!
+			var haori_h := clampf(4.85 * ts + m.leg_h * 0.34, 5.20, 6.60)
+			var haori_y := th - haori_h * 0.5 - 0.12
+			for sx_h: float in [-1.0, 1.0]:
+				parts.append(["body", "衣身", Vector3(1.94, haori_h, 0.72), Vector3(sx_h * 1.98, haori_y, 1.64), Vector3(-3.5, 0.0, sx_h * 3.0)])
+				parts.append(["body", "衣身", Vector3(0.76, haori_h, 3.65), Vector3(sx_h * 2.86, haori_y, -0.05), Vector3(0.0, 0.0, sx_h * 4.5)])
+			parts.append(["body", "衣身", Vector3(5.86, haori_h, 0.76), Vector3(0.0, haori_y, -1.78), Vector3(5.0, 0.0, 0.0)])
+			# Haori himo braided cord bow bridging the open front lapels
+			parts.append(["body", "衣摆", Vector3(2.25, 0.62, 0.46), Vector3(0.0, th - 2.10 * ts, 1.88)])
+			for side: String in ["右", "左"]:
+				var sx_s := -1.0 if side == "右" else 1.0
+				parts.append([side + "臂", side + "袖", Vector3(2.74, uh * 1.08, 3.28), Vector3(sx_s * 0.12, -uh * 0.48, -0.18)])
+				# Wide boxy hanging kimono 3/4 sleeve panel exposing wrists & hands cleanly
+				parts.append([side + "手", side + "袖口", Vector3(2.68, lh * 0.62, 3.92), Vector3(sx_s * 0.18, -lh * 0.28, -0.52)])
+		26: # 工匠围裙衬衫 (top_apron_shirt): rolled 3/4 sleeve shirt + sculpted 3D front artisan apron using high-res 12x10 衣身 front UV!
+			parts.append(["body", "衣身", Vector3(5.26, 4.84 * ts, 3.30), Vector3(0.0, 2.42 * ts, 0.0)])
+			parts.append(["body", "领饰", Vector3(4.86, 0.72, 3.52), Vector3(0.0, th - 0.42, 0.06)])
+			# Protruding 3D apron front bib on high-res 衣身 UV + angled lower apron flap & waist pocket + back tie knot
+			parts.append(["body", "衣身", Vector3(4.32, 4.18 * ts, 0.56), Vector3(0.0, 2.02 * ts, 1.78)])
+			parts.append(["body", "衣摆", Vector3(4.56, 1.62, 0.56), Vector3(0.0, -0.58, 1.98), Vector3(-13.0, 0.0, 0.0)])
+			parts.append(["body", "衣摆", Vector3(3.65, 1.18, 0.42), Vector3(0.0, 0.62, 2.08), Vector3(-4.0, 0.0, 0.0)])
+			parts.append(["body", "领饰", Vector3(2.35, 1.05, 0.72), Vector3(0.0, 0.92, -1.86)])
+			for side: String in ["右", "左"]:
+				parts.append([side + "臂", side + "袖", Vector3(2.36, uh * 1.02, 2.36), Vector3(0.0, -uh * 0.48, 0.0)])
+				# Rolled 3/4 cuff ring exposing bare forearms for crafting/cooking!
+				parts.append([side + "手", side + "袖口", Vector3(2.44, lh * 0.34, 2.44), Vector3(0.0, -lh * 0.16, 0.0)])
+		27: # 短款露腰夹克 (top_cropped_jacket): boxy high-waist cropped bomber jacket with stand collar & puffy cuffed sleeves
+			parts.append(["body", "衣身", Vector3(5.68, 3.42 * ts, 3.70), Vector3(0.0, 3.10 * ts, 0.0)])
+			parts.append(["body", "领饰", Vector3(4.62, 0.94, 3.68), Vector3(0.0, th - 0.24, 0.04)])
+			parts.append(["body", "衣摆", Vector3(5.52, 0.64, 3.54), Vector3(0.0, 1.32 * ts, 0.0)])
+			for side: String in ["右", "左"]:
+				parts.append([side + "臂", side + "袖", Vector3(2.74, uh * 1.04, 2.74), Vector3(0.0, -uh * 0.48, 0.0)])
+				parts.append([side + "手", side + "袖口", Vector3(2.38, lh * 0.76, 2.38), Vector3(0.0, -lh * 0.36, 0.0)])
+		28: # 一字露肩荷叶衫 (top_off_shoulder): bare-shoulder bardot bodice + wide wrap-around 3D chest ruffle ring + low-set balloon sleeves
+			parts.append(["body", "衣身", Vector3(5.18, 3.84 * ts, 3.24), Vector3(0.0, 1.92 * ts, 0.0)])
+			parts.append(["body", "领饰", Vector3(6.28, 1.32, 4.08), Vector3(0.0, 3.46 * ts, 0.02)])
+			parts.append(["body", "衣摆", Vector3(5.36, 0.62, 3.42), Vector3(0.0, 0.24, 0.0)])
+			for side: String in ["右", "左"]:
+				# Low-set sleeves starting mid-upper-arm to leave bare shoulders exposed!
+				parts.append([side + "臂", side + "袖", Vector3(2.78, uh * 0.56, 2.78), Vector3(0.0, -uh * 0.72, 0.0)])
+				parts.append([side + "手", side + "袖口", Vector3(2.68, lh * 0.78, 2.68), Vector3(0.0, -lh * 0.36, 0.0)])
+		29: # 斜肩单袖披衫 (top_asymmetric): first true asymmetric silhouette — bare right shoulder/arm, draped left sleeve & diagonal hem
+			parts.append(["body", "衣身", Vector3(5.24, 4.80 * ts, 3.28), Vector3(0.0, 2.40 * ts, 0.0)])
+			# Diagonal one-shoulder neckline & draped shawl strap sloping from left shoulder (+X) down toward right side (-X)
+			parts.append(["body", "领饰", Vector3(5.58, 1.15, 3.68), Vector3(0.32, th - 0.78, 0.04), Vector3(0.0, 0.0, 14.0)])
+			# Asymmetric hanging hem sash on left (+X) hip only!
+			parts.append(["body", "衣摆", Vector3(3.15, 2.35, 3.74), Vector3(1.52, -0.35, 0.0), Vector3(0.0, 0.0, 12.0)])
+			# Left arm ONLY gets a flowing flared sleeve; right arm stays completely bare!
+			parts.append(["左臂", "左袖", Vector3(2.62, uh * 1.04, 2.62), Vector3(0.0, -uh * 0.48, 0.0)])
+			parts.append(["左手", "左袖口", Vector3(2.96, lh * 0.88, 3.25), Vector3(0.18, -lh * 0.40, -0.14), Vector3(4.0, 0.0, 6.0)])
 	return parts
 
 
@@ -519,6 +686,63 @@ static func _bottoms(id: int, m: Dictionary) -> Array:
 			parts.append_array(_flared_skirt("下摆", kh, 0.76, 5.92, 3.88, 19.5, 1.08))
 			parts.append(["body", "外裙", Vector3(4.15, kh * 0.90, 0.90), Vector3(0.0, 0.76 - kh * 0.40, 2.08 + kh * 0.14), Vector3(-19.5, 0.0, 0.0)])
 			parts.append(["body", "外裙", Vector3(4.05, kh * 0.88, 0.88), Vector3(0.0, 0.76 - kh * 0.40, -(2.06 + kh * 0.14)), Vector3(19.5, 0.0, 0.0)])
+		14: # 束脚工装哈伦裤 (pants_cargo): puffed thigh cargo trousers + protruding outer thigh pockets + snug tapered ankle cuffs
+			parts.append(["body", "腰饰", Vector3(5.38, 0.72, 3.44), Vector3(0.0, 0.48, 0.0)])
+			parts.append(["body", "下摆", Vector3(5.34, 1.24, 3.34), Vector3(0.0, 0.18, 0.0)])
+			var c_full := maxf(2.86, leg_h - 0.22)
+			var c_up := c_full * 0.66
+			var c_lo := c_full * 0.38
+			for side: String in ["右", "左"]:
+				var sx_c := -1.0 if side == "右" else 1.0
+				parts.append([side + "腿", side + "裤脚", Vector3(2.74, c_up, 2.86), Vector3(sx_c * 0.06, -c_up * 0.48, 0.0)])
+				parts.append([side + "腿", "外裙", Vector3(0.68, c_up * 0.56, 1.62), Vector3(sx_c * 1.48, -c_up * 0.56, 0.06)])
+				parts.append([side + "腿", side + "裤脚", Vector3(2.26, c_lo, 2.30), Vector3(0.0, -c_up - c_lo * 0.40, 0.0)])
+		15: # 微喇喇叭长裤 (pants_flare): fitted thigh clearing all boot socks + wide outward-flaring bell-bottom lower calf!
+			parts.append(["body", "腰饰", Vector3(5.36, 0.70, 3.40), Vector3(0.0, 0.46, 0.0)])
+			parts.append(["body", "下摆", Vector3(5.22, 1.18, 3.24), Vector3(0.0, 0.16, 0.0)])
+			var f_full := maxf(2.86, leg_h - 0.22)
+			var f_up := f_full * 0.54
+			var f_lo := f_full * 0.50
+			for side: String in ["右", "左"]:
+				var sx_f := -1.0 if side == "右" else 1.0
+				parts.append([side + "腿", side + "裤脚", Vector3(2.42, f_up, 2.48), Vector3(0.0, -f_up * 0.48, 0.0)])
+				# Outward-biased wide bell flare encloses socks cleanly while sweeping boldly outward!
+				parts.append([side + "腿", "外裙", Vector3(3.02, f_lo, 3.16), Vector3(sx_f * 0.22, -f_up - f_lo * 0.42, 0.0), Vector3(0.0, 0.0, sx_f * 9.0)])
+		16: # 蓬蓬南瓜灯笼短裤 (pants_pumpkin): plump ballooning pumpkin shorts with gathered ruffle leg cuffs
+			parts.append(["body", "腰饰", Vector3(5.42, 0.74, 3.46), Vector3(0.0, 0.50, 0.0)])
+			parts.append(["body", "下摆", Vector3(5.68, 1.38, 3.72), Vector3(0.0, 0.12, 0.0)])
+			var pk_h := clampf(leg_h * 0.46, 1.38, 1.98)
+			for side: String in ["右", "左"]:
+				var sx_pk := -1.0 if side == "右" else 1.0
+				parts.append([side + "腿", side + "裤脚", Vector3(2.84, pk_h, 2.98), Vector3(sx_pk * 0.10, -pk_h * 0.42, 0.0)])
+				parts.append([side + "腿", "外裙", Vector3(2.36, 0.50, 2.42), Vector3(sx_pk * 0.04, -pk_h * 0.90, 0.0)])
+		17: # 不对称斜片裙裤 (pants_skort): tailored shorts base + asymmetric diagonal wrap overskirt exposing right shorts leg!
+			parts.append(["body", "腰饰", Vector3(5.38, 0.74, 3.44), Vector3(0.0, 0.50, 0.0)])
+			parts.append(["body", "下摆", Vector3(5.24, 1.22, 3.24), Vector3(0.0, 0.16, 0.0)])
+			var sk_sh := clampf(leg_h * 0.46, 1.36, 1.98)
+			for side: String in ["右", "左"]:
+				parts.append([side + "腿", side + "裤脚", Vector3(2.42, sk_sh, 2.48), Vector3(0.0, -sk_sh * 0.46, 0.0)])
+			# Asymmetric wrap overskirt covering left hip, front-left diagonal & back while leaving right leg clearly visible
+			var wrap_h := clampf(leg_h * 0.74 + 0.56, 2.68, 3.66)
+			parts.append(_skirt_panel_fore("外裙", 3.55, wrap_h, 0.58, 3.66, 15.0, 0.84, 0.34, 1.18, 9.0, 1.0))
+			parts.append(_skirt_panel_side("外裙", 4.05, wrap_h * 0.96, 0.58, 5.66, 15.0, 0.86, 0.32, 1.0, -0.06))
+			parts.append(_skirt_panel_fore("外裙", 5.88, wrap_h * 0.88, 0.58, 3.66, 15.0, 0.86, 0.32, 0.0, 0.0, -1.0))
+		18: # 鱼尾修身长裙 (skirt_mermaid): slim straight fitted upper skirt + dramatic wide outward-flaring lower mermaid flounce
+			parts.append(["body", "腰饰", Vector3(5.38, 0.78, 3.42), Vector3(0.0, 0.54, 0.0)])
+			var m_up := clampf(leg_h * 0.58 + 0.38, 2.18, 3.05)
+			var m_fl := clampf(leg_h * 0.48 + 0.34, 1.88, 2.65)
+			parts.append_array(_flared_skirt("下摆", m_up, 0.56, 5.26, 3.32, 3.5, 0.94))
+			parts.append_array(_flared_skirt("外裙", m_fl, 0.56 - m_up * 0.80, 5.44, 3.52, 26.5, 0.96))
+		19: # 前短后长燕尾裙 (skirt_highlow): knee-short front exposing legs + graded swept sides + long sweeping back train!
+			parts.append(["body", "腰饰", Vector3(5.42, 0.82, 3.46), Vector3(0.0, 0.56, 0.0)])
+			var hl_front := clampf(leg_h * 0.46 + 0.36, 1.88, 2.52)
+			var hl_side := clampf(leg_h * 0.84 + 0.42, 3.12, 4.32)
+			var hl_back := leg_h + 0.68
+			# Short front hem + sweeping angled side curtains + dramatic trailing back train
+			parts.append(_skirt_panel_fore("下摆", 5.56, hl_front, 0.58, 3.64, 15.0, 0.96, 0.0, 0.0, 0.0, 1.0))
+			for sx_hl: float in [-1.0, 1.0]:
+				parts.append(["body", "外裙", Vector3(0.94, hl_side, 3.85), Vector3(sx_hl * (2.82 + hl_side * 0.14), 0.58 - hl_side * 0.44, -0.42), Vector3(14.0, 0.0, sx_hl * 16.0)])
+			parts.append(_skirt_panel_fore("外裙", 6.28, hl_back, 0.60, 3.72, 23.0, 1.00, 0.08, 0.0, 0.0, -1.0))
 	return parts
 
 
@@ -588,6 +812,30 @@ static func _shoes(id: int, m: Dictionary) -> Array:
 				parts.append([side + "腿", side + "鞋", Vector3(2.44, sh, 2.84), Vector3(0.0, -leg_h + sh * 0.5 - 0.05, 0.18)])
 				parts.append([side + "腿", side + "袜", Vector3(2.26, sock_h, 2.32), Vector3(0.0, -leg_h + sh + sock_h * 0.48, 0.0)])
 				parts.append([side + "腿", side + "袜", Vector3(0.72, 1.02, 0.72), Vector3(sx_s * 1.18, -leg_h + sh + sock_h - 0.56, 0.12), Vector3(0.0, 0.0, -sx_s * 12.0)])
+			12: # 双齿日式木屐 (shoes_geta): elevated wooden platform + TWO spaced wooden teeth (clear hollow gap underneath!) + white tabi socks
+				var sock_h := clampf(leg_h * 0.42, 1.25, 1.75)
+				# Two elevated front/rear wooden geta teeth (ha) leaving unmistakable hollow center arch!
+				parts.append([side + "腿", side + "鞋", Vector3(2.26, 0.54, 0.56), Vector3(0.0, -leg_h + 0.24, 0.88)])
+				parts.append([side + "腿", side + "鞋", Vector3(2.26, 0.54, 0.56), Vector3(0.0, -leg_h + 0.24, -0.58)])
+				# Thick wooden geta deck resting atop the two teeth + front hanao strap block
+				parts.append([side + "腿", side + "鞋", Vector3(2.48, 0.42, 2.94), Vector3(0.0, -leg_h + 0.70, 0.16)])
+				parts.append([side + "腿", side + "鞋", Vector3(2.38, 0.34, 0.92), Vector3(0.0, -leg_h + 1.02, 0.68)])
+				parts.append([side + "腿", side + "袜", Vector3(2.24, sock_h, 2.30), Vector3(0.0, -leg_h + 0.92 + sock_h * 0.46, 0.0)])
+			13: # 厚毛领雪地靴 (shoes_snow_boots): chunky rounded suede snow boots + wide plush fur-trimmed collar cuff
+				var sh := 1.28
+				var cuff_h := 0.94
+				parts.append([side + "腿", side + "鞋", Vector3(2.58, sh, 2.96), Vector3(0.0, -leg_h + sh * 0.5 - 0.04, 0.18)])
+				parts.append([side + "腿", side + "袜", Vector3(2.86, cuff_h, 2.94), Vector3(0.0, -leg_h + sh + cuff_h * 0.42, 0.04)])
+			14: # 毛绒露跟室内拖 (shoes_slippers): open-heel plush house slippers with puffy closed toe vamp & cute decorative front tuft
+				parts.append([side + "腿", side + "鞋", Vector3(2.48, 0.34, 2.86), Vector3(0.0, -leg_h + 0.14, 0.14)])
+				parts.append([side + "腿", side + "鞋", Vector3(2.58, 0.78, 1.82), Vector3(0.0, -leg_h + 0.54, 0.68)])
+				parts.append([side + "腿", side + "袜", Vector3(1.56, 0.48, 0.86), Vector3(0.0, -leg_h + 0.94, 0.96)])
+			15: # 小腿镂空绑带鞋 (shoes_lace_sandals): low delicate sandal base + 3 spaced crisscrossed calf lace straps (skin peeks cleanly between straps!)
+				parts.append([side + "腿", side + "鞋", Vector3(2.40, 0.36, 2.82), Vector3(0.0, -leg_h + 0.14, 0.16)])
+				parts.append([side + "腿", side + "鞋", Vector3(2.42, 0.36, 0.88), Vector3(0.0, -leg_h + 0.46, 0.72)])
+				parts.append([side + "腿", side + "袜", Vector3(2.36, 0.30, 2.38), Vector3(0.0, -leg_h + 0.96, 0.02), Vector3(0.0, 0.0, 9.0)])
+				parts.append([side + "腿", side + "袜", Vector3(2.36, 0.30, 2.38), Vector3(0.0, -leg_h + 1.58, 0.02), Vector3(0.0, 0.0, -9.0)])
+				parts.append([side + "腿", side + "袜", Vector3(2.36, 0.30, 2.38), Vector3(0.0, -leg_h + 2.20, 0.02), Vector3(0.0, 0.0, 9.0)])
 	return parts
 
 
@@ -647,6 +895,46 @@ static func _backs(id: int, m: Dictionary) -> Array:
 			# Blade 2 (Outer-Right Fluke Wing): sweeps boldly OUTWARD-RIGHT & UP forming unmistakable whale tail V-fork!
 			parts.append(["body", "副翼", Vector3(2.45, 1.62, 0.92), Vector3(8.78, 0.72, -2.10), Vector3(6.0, 10.0, 24.0)])
 			parts.append(["body", "副翼", Vector3(1.85, 1.12, 0.84), Vector3(10.35, 1.58, -2.15), Vector3(6.0, 10.0, 40.0)])
+		9: # 复古斜挎邮差包 (back_satchel): crossbody front+back diagonal leather strap + side-rear hip messenger bag with flap & brass clasp
+			# Diagonal crossbody strap over left shoulder (+X) down to right hip (-X) — clearly visible from FRONT & BACK!
+			parts.append(["body", "饰结", Vector3(0.84, th * 1.12, 0.44), Vector3(-0.18, th * 0.54, 1.94), Vector3(0.0, 0.0, -34.0)])
+			parts.append(["body", "饰结", Vector3(0.84, th * 1.12, 0.44), Vector3(-0.18, th * 0.54, -1.94), Vector3(0.0, 0.0, -34.0)])
+			parts.append(["body", "饰结", Vector3(1.12, 0.56, 4.18), Vector3(1.62, th - 0.14, 0.0)])
+			# Messenger satchel body seated cleanly at right side-rear hip (zero swing collision with right arm!)
+			parts.append(["body", "主体", Vector3(1.86, 2.95, 2.86), Vector3(-2.92, 0.25, -1.68), Vector3(4.0, 24.0, -6.0)])
+			parts.append(["body", "副翼", Vector3(2.04, 1.46, 3.04), Vector3(-2.96, 1.06, -1.72), Vector3(4.0, 24.0, -6.0)])
+			parts.append(["body", "饰结", Vector3(0.56, 0.92, 0.88), Vector3(-3.84, 0.56, -1.66), Vector3(4.0, 24.0, -6.0)])
+		10: # 彩绘圆弧蝴蝶翼 (back_butterfly_wings): graceful 4-wing rounded fairy/butterfly silhouette clearly visible from front & back!
+			parts.append(["body", "饰结", Vector3(1.18, 2.35, 0.92), Vector3(0.0, th * 0.58, -1.98)])
+			for sx_bf: float in [-1.0, 1.0]:
+				# Sweeping rounded upper forewings
+				parts.append(["body", "主体", Vector3(4.65, 3.85, 0.56), Vector3(sx_bf * 3.48, th * 0.86, -2.42), Vector3(6.0, -sx_bf * 18.0, sx_bf * 20.0)])
+				parts.append(["body", "主体", Vector3(3.85, 3.25, 0.54), Vector3(sx_bf * 6.38, th * 1.14, -3.28), Vector3(6.0, -sx_bf * 22.0, sx_bf * 12.0)])
+				# Plump rounded lower hindwings
+				parts.append(["body", "副翼", Vector3(3.95, 3.45, 0.54), Vector3(sx_bf * 3.12, th * 0.22, -2.35), Vector3(10.0, -sx_bf * 16.0, -sx_bf * 16.0)])
+				parts.append(["body", "副翼", Vector3(2.75, 2.55, 0.50), Vector3(sx_bf * 4.95, th * 0.04, -2.95), Vector3(10.0, -sx_bf * 20.0, -sx_bf * 24.0)])
+		11: # 童话人偶大发条 (back_windup_key): bold oversized brass figure-8 doll wind-up key protruding cleanly from center back
+			parts.append(["body", "饰结", Vector3(1.85, 1.85, 0.72), Vector3(0.0, th * 0.54, -1.92)])
+			parts.append(["body", "尾身", Vector3(1.22, 1.22, 2.65), Vector3(0.0, th * 0.54, -3.05)])
+			# Giant vertical figure-8 key loops (all bars >= 1.12 vox thick so outline shader stays crisp gold!)
+			parts.append(["body", "主体", Vector3(1.22, 5.95, 1.12), Vector3(0.0, th * 0.54, -4.42)])
+			for sy_wk: float in [-1.0, 1.0]:
+				parts.append(["body", "副翼", Vector3(3.55, 1.14, 1.12), Vector3(0.0, th * 0.54 + sy_wk * 2.68, -4.42)])
+				parts.append(["body", "主体", Vector3(1.16, 2.55, 1.12), Vector3(-1.42, th * 0.54 + sy_wk * 1.48, -4.42)])
+				parts.append(["body", "主体", Vector3(1.16, 2.55, 1.12), Vector3(1.42, th * 0.54 + sy_wk * 1.48, -4.42)])
+		12: # 旅人斜背木吉他 (back_guitar): diagonal acoustic guitar with hourglass spruce body & proud neck/headstock clearing hair silhouette!
+			# Front chest strap matching guitar tilt
+			parts.append(["body", "饰结", Vector3(0.76, th * 1.08, 0.42), Vector3(0.12, th * 0.54, 1.92), Vector3(0.0, 0.0, 36.0)])
+			# Acoustic hourglass body tilted diagonally across back
+			parts.append(["body", "主体", Vector3(4.55, 3.65, 1.46), Vector3(-1.05, th * 0.22, -2.68), Vector3(10.0, 0.0, -42.0)])
+			parts.append(["body", "副翼", Vector3(3.45, 2.65, 1.42), Vector3(0.76, th * 0.66, -2.86), Vector3(10.0, 0.0, -42.0)])
+			# Protruding rosewood neck & headstock sweeping cleanly past character's left hair silhouette!
+			parts.append(["body", "尾身", Vector3(1.22, 5.15, 0.88), Vector3(3.22, th * 1.24, -3.22), Vector3(10.0, 0.0, -42.0)])
+			parts.append(["body", "尾尖", Vector3(1.76, 1.72, 0.92), Vector3(5.28, th * 1.74, -3.52), Vector3(10.0, 0.0, -42.0)])
+		13: # 圆球毛绒小兔尾 (back_bunny_tail): plump round faceted cottontail puff tucked neatly at lower back waist
+			parts.append(["body", "尾身", Vector3(2.72, 2.48, 2.52), Vector3(0.0, 0.58, -2.48)])
+			parts.append(["body", "尾尖", Vector3(2.15, 2.92, 2.02), Vector3(0.0, 0.58, -2.52)])
+			parts.append(["body", "尾尖", Vector3(3.04, 1.98, 2.02), Vector3(0.0, 0.58, -2.52)])
 	return parts
 
 

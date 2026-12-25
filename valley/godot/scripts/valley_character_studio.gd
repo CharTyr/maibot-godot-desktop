@@ -827,7 +827,7 @@ class _StudioStyleCanvas extends Control:
 							tex = Thumbs.get_hair_thumb(sl, idx, bk.dye)
 						else:
 							var dye_s := String(bk.dyes.get(sl, "")) if is_sel else ""
-							tex = Thumbs.get_wardrobe_thumb(sl, idx, dye_s, bk.clip_id, bk.clip_dye)
+							tex = Thumbs.get_wardrobe_thumb(sl, idx, dye_s, bk.clip_id, bk.clip_dye, bk.glasses_id)
 						if tex != null:
 							var tsz := minf(thumb_rect.size.x, thumb_rect.size.y)
 							draw_texture_rect(tex, Rect2(roundf(thumb_rect.position.x + (thumb_rect.size.x - tsz) * 0.5), roundf(thumb_rect.position.y + (thumb_rect.size.y - tsz) * 0.5), tsz, tsz), false)

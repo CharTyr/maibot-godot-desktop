@@ -11,7 +11,7 @@ static func _clothes(): return load("res://scripts/valley_character_clothes.gd")
 const Bridge = Maker.VoxelBridge
 const WETSUIT_IDS: Array[String] = ["wetsuit_stripe", "wetsuit_leaf"]
 const FULL_DRESS_IDS: Array[String] = [
-	"canvas_dress", "dress_sundress",
+	"canvas_dress", "dress_sundress", "dress_overalls",
 ]
 const FALLBACK_BOTTOM_ORDER: Array[String] = [
 	"skirt_pleated", "pants_short", "pants_long", "skirt_midi", "pants_wide",
@@ -33,14 +33,19 @@ const STARTER_GARMENTS: Array[String] = [
 	"base_daily", "tee_stripe", "hoodie_casual", "vest_shirt", "dress_sundress",
 	"coat_post", "coat_school",
 	"top_long_tee", "top_sailor", "top_puff_blouse", "top_trench", "top_halter",
+	"top_poncho", "dress_overalls", "top_scarf_knit", "top_apron_shirt", "top_cropped_jacket",
 	"skirt_pleated", "pants_short", "pants_long",
 	"skirt_midi", "skirt_cake", "pants_wide", "skirt_floor",
+	"pants_cargo", "pants_flare", "pants_pumpkin",
 	"shoes_boots", "shoes_canvas", "shoes_sandals", "shoes_barefoot",
 	"shoes_mid_boots", "shoes_knee_socks",
+	"shoes_snow_boots", "shoes_slippers",
 	"beret_clover", "band_lace", "cap_casual", "hat_straw", "hat_beanie",
-	"glasses_round",
+	"hat_bucket", "hat_headphones",
+	"glasses_round", "glasses_sunglasses", "glasses_half_rim",
 	"pin_daisy", "pin_bow", "pin_leaf",
 	"back_bow", "back_cape", "back_backpack",
+	"back_satchel", "back_bunny_tail",
 ]
 
 # The studio edits model indices. Shop IDs can share a cut, so keep the
@@ -122,8 +127,15 @@ static func studio_choices(access: Dictionary, current: Dictionary) -> Dictionar
 				break
 	if not clip.is_empty():
 		choices.pin[1] = clip
-	if not access.get("glasses_round", []).is_empty():
-		choices.pin[2] = ""
+	var gl := garment_from_recipe(current, "glasses")
+	if access.get(gl, []).is_empty():
+		gl = ""
+		for gid_gl: String in Wardrobe.SLOTS.glasses:
+			if not access.get(gid_gl, []).is_empty():
+				gl = gid_gl
+				break
+	if not gl.is_empty():
+		choices.pin[2] = gl
 		if choices.pin.has(1):
 			choices.pin[3] = clip
 	return choices
@@ -135,12 +147,23 @@ static func sync_studio_outfit(recipe: Dictionary, book: Bridge.PaintBook, origi
 		var idx: int = book.settings[layer]
 		var gid: String = choices[layer].get(idx, "")
 		if slot == "glasses":
-			gid = "glasses_round" if idx >= 2 else ""
-		elif slot == "clip" and not gid.is_empty():
-			if book.clip_id in Wardrobe.SLOTS.clip and not access.get(book.clip_id, []).is_empty():
-				gid = book.clip_id
-			book.clip_id = gid
-			recipe.voxel.clip_id = gid
+			if idx >= 2:
+				if book.glasses_id in Wardrobe.SLOTS.glasses and not access.get(book.glasses_id, []).is_empty():
+					gid = book.glasses_id
+				else:
+					gid = String(choices.pin.get(2, "glasses_round"))
+				book.glasses_id = gid
+				recipe.voxel.glasses_id = gid
+			else:
+				gid = ""
+		elif slot == "clip":
+			if (idx % 2) == 1:
+				if book.clip_id in Wardrobe.SLOTS.clip and not access.get(book.clip_id, []).is_empty():
+					gid = book.clip_id
+				book.clip_id = gid
+				recipe.voxel.clip_id = gid
+			else:
+				gid = ""
 		var mid := maker_id_for_garment(gid)
 		var lookup := "" if mid in ["shoes_boots", "base_daily"] else mid
 		recipe[slot] = Wardrobe.SLOTS[slot].find(lookup)
@@ -256,7 +279,7 @@ static func permits_studio_outfit(r: Dictionary, access: Dictionary) -> bool:
 		elif not clip_gid.is_empty():
 			return false
 		if has_glasses:
-			if glasses_gid != "glasses_round":
+			if glasses_gid.is_empty() or String(vox.get("glasses_id", "glasses_round")) != glasses_gid:
 				return false
 		elif not glasses_gid.is_empty():
 			return false
@@ -706,9 +729,17 @@ func from_dict(d: Dictionary) -> void:
 			bootstrapped = not owned.is_empty()
 	else:
 		bootstrapped = not owned.is_empty()
-	# Seamless forward migration for existing v5..v8 saves predating the independent "shoes"/"back" slots
+	# Seamless forward migration for existing v5..v8 saves predating newer starter silhouettes
 	if bootstrapped:
-		for sg in ["shoes_boots", "shoes_canvas", "shoes_barefoot", "back_bow", "back_cape", "back_backpack"]:
+		for sg in [
+			"shoes_boots", "shoes_canvas", "shoes_barefoot", "back_bow", "back_cape", "back_backpack",
+			"top_poncho", "dress_overalls", "top_scarf_knit", "top_apron_shirt", "top_cropped_jacket",
+			"pants_cargo", "pants_flare", "pants_pumpkin",
+			"shoes_snow_boots", "shoes_slippers",
+			"hat_bucket", "hat_headphones",
+			"glasses_sunglasses", "glasses_half_rim",
+			"back_satchel", "back_bunny_tail",
+		]:
 			if not owns_any_variant(sg):
 				grant_garment(sg, 0)
 		for cgid in CANVAS_GARMENTS:

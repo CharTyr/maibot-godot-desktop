@@ -103,6 +103,18 @@ func _check_voxel_core(reg: ValleyCharacterRegistry) -> void:
 		and int(v5_legacy.settings["shoes"]) == int(P.Wardrobe.EMPTY["shoes"]),
 		"v5 legacy empty indices migrate losslessly to current empty indices"
 	)
+	var v6_legacy := Book.new()
+	check(v6_legacy.from_voxel_dict({"v": 6, "settings": {"bangs": 15, "sides": 12, "rear": 13, "top": 22, "bottom": 14, "shoes": 12}}), "v6 legacy empty-slot voxel dict parses cleanly")
+	check(
+		int(v6_legacy.settings["bangs"]) == (P.OPTIONS["bangs"] as Array).size() - 1
+		and int(v6_legacy.settings["sides"]) == (P.OPTIONS["sides"] as Array).size() - 1
+		and int(v6_legacy.settings["rear"]) == (P.OPTIONS["rear"] as Array).size() - 1
+		and int(v6_legacy.settings["top"]) == int(P.Wardrobe.EMPTY["top"])
+		and int(v6_legacy.settings["bottom"]) == int(P.Wardrobe.EMPTY["bottom"])
+		and int(v6_legacy.settings["shoes"]) == int(P.Wardrobe.EMPTY["shoes"])
+		and v6_legacy.glasses_id == "glasses_round",
+		"v6 legacy empty indices & default glasses_id migrate losslessly to v7"
+	)
 
 	# 2. Preset switching preserves custom face & skin
 	def_book.begin()
@@ -488,6 +500,40 @@ func _run() -> void:
 	cl_noclip.bootstrap_from_recipe(base_st)
 	cl_noclip.equip_garment("clip", "")
 	check(int(Bridge.book_from_recipe(cl_noclip.apply_to_recipe(base_st)).settings.get("pin", -1)) == 0, "empty clip maps to pin=0")
+
+	# 2b. Verify all 32 new non-duplicate 3D silhouettes render distinctly (incl. 4 distinct glasses styles & custom UGC pattern projection!)
+	var new_slot_batches: Dictionary = {
+		"outfit": ["top_poncho", "dress_overalls", "top_scarf_knit", "top_haori", "top_apron_shirt", "top_cropped_jacket", "top_off_shoulder", "top_asymmetric"],
+		"bottom": ["pants_cargo", "pants_flare", "pants_pumpkin", "pants_skort", "skirt_mermaid", "skirt_highlow"],
+		"hat": ["hat_bucket", "hat_headphones", "hat_aviator", "hat_bunny_floppy", "hat_bamboo_cone", "hat_crown"],
+		"shoes": ["shoes_geta", "shoes_snow_boots", "shoes_slippers", "shoes_lace_sandals"],
+		"back": ["back_satchel", "back_butterfly_wings", "back_windup_key", "back_guitar", "back_bunny_tail"],
+		"glasses": ["glasses_round", "glasses_sunglasses", "glasses_half_rim", "glasses_monocle"],
+	}
+	for sl_k in new_slot_batches.keys():
+		var seen_hashes: Dictionary = {}
+		var batch_ids: Array = new_slot_batches[sl_k] as Array
+		var unique_ok := true
+		for gid_n in batch_ids:
+			var icon_im: Image = Baker.render_garment_icon(String(gid_n), String(sl_k), 0)
+			if icon_im == null or icon_im.is_empty():
+				unique_ok = false
+				break
+			var h_key := icon_im.get_data().hex_encode().md5_text()
+			if seen_hashes.has(h_key):
+				unique_ok = false
+				break
+			seen_hashes[h_key] = gid_n
+		check(unique_ok and seen_hashes.size() == batch_ids.size(), "all %d %s silhouettes render cleanly with 100%% distinct 3D pixels" % [batch_ids.size(), String(sl_k)])
+	var ugc_book := Book.new()
+	ugc_book.settings["top"] = Bridge.OUTFIT_ID_TO_TOP["top_poncho"]
+	ugc_book.rebuild("top")
+	var pre_ugc := (ugc_book.images["top"] as Image).get_data()
+	var ugc_px := ""
+	for _ui in range(256):
+		ugc_px += "5"
+	ugc_book.apply_ugc_design("top", {"kind": "s16", "px": ugc_px}, preload("res://scripts/isle/facilities/isle_town_hall.gd").FLAG_PALETTE_HEX)
+	check((ugc_book.images["top"] as Image).get_data() != pre_ugc, "custom UGC pattern projects cleanly onto new 3D poncho silhouette")
 
 	# 3. v4 -> v5 legacy empty-slot migration
 	var v4_book := Book.new()

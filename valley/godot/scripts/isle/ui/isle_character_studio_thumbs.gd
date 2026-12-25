@@ -713,13 +713,34 @@ static func _emit_locks_geom(out_quads: Array, head_xf: Transform3D, id: int, hi
 				_emit_hair_box(out_quads, head_xf, Vector3(1.04, 1.58, 1.04), lr, Vector3(sxt * 6.20, 1.05, -0.40), Vector3(4.0, 0.0, sxt * -24.0))
 
 
-static func _emit_accessories_geom(out_quads: Array, joints: Dictionary, pin: int, clip_id: String, clip_dye: String) -> void:
+static func _emit_accessories_geom(out_quads: Array, joints: Dictionary, pin: int, clip_id: String, clip_dye: String, glasses_id: String = "glasses_round") -> void:
 	if pin >= 2:
 		var g_xf: Transform3D = joints["glasses"] as Transform3D
-		_emit_solid(out_quads, g_xf, Vector3(1.35, 0.35, 0.32), "#413647", Vector3(0.0, 0.25, 0.0))
-		for sxg: float in [-2.05, 2.05]:
-			_emit_solid(out_quads, g_xf, Vector3(2.35, 0.34, 0.34), "#413647", Vector3(sxg, 0.95, 0.0))
-			_emit_solid(out_quads, g_xf, Vector3(2.35, 0.34, 0.34), "#413647", Vector3(sxg, -0.95, 0.0))
+		var gl_id := glasses_id if not glasses_id.is_empty() else "glasses_round"
+		match gl_id:
+			"glasses_sunglasses":
+				_emit_solid(out_quads, g_xf, Vector3(1.55, 0.50, 0.42), "#2C2634", Vector3(0.0, 0.44, 0.04))
+				for sxg: float in [-2.12, 2.12]:
+					_emit_solid(out_quads, g_xf, Vector3(2.85, 2.25, 0.44), "#2C2634", Vector3(sxg, 0.04, 0.02))
+					_emit_solid(out_quads, g_xf, Vector3(2.25, 1.58, 0.48), "#3A3E5E", Vector3(sxg, 0.02, 0.06))
+					_emit_solid(out_quads, g_xf, Vector3(0.95, 0.34, 0.52), "#8CA8D4", Vector3(sxg - 0.38, 0.38, 0.08), Vector3(0.0, 0.0, 26.0))
+			"glasses_half_rim":
+				_emit_solid(out_quads, g_xf, Vector3(1.48, 0.36, 0.36), "#D8B464", Vector3(0.0, 0.48, 0.04))
+				for sxg: float in [-2.08, 2.08]:
+					_emit_solid(out_quads, g_xf, Vector3(2.68, 0.62, 0.44), "#6E3E2C", Vector3(sxg, 1.02, 0.04))
+					_emit_solid(out_quads, g_xf, Vector3(0.40, 0.82, 0.38), "#D8B464", Vector3(sxg + (1.18 if sxg > 0.0 else -1.18), 0.54, 0.02))
+			"glasses_monocle":
+				_emit_solid(out_quads, g_xf, Vector3(2.38, 0.36, 0.38), "#E4BE62", Vector3(2.08, 0.96, 0.04))
+				_emit_solid(out_quads, g_xf, Vector3(2.38, 0.36, 0.38), "#E4BE62", Vector3(2.08, -0.96, 0.04))
+				_emit_solid(out_quads, g_xf, Vector3(0.36, 1.98, 0.38), "#E4BE62", Vector3(1.04, 0.0, 0.04))
+				_emit_solid(out_quads, g_xf, Vector3(0.36, 1.98, 0.38), "#E4BE62", Vector3(3.12, 0.0, 0.04))
+				_emit_solid(out_quads, g_xf, Vector3(0.34, 1.15, 0.32), "#CFA248", Vector3(3.38, -0.82, -0.02), Vector3(0.0, 0.0, -14.0))
+				_emit_solid(out_quads, g_xf, Vector3(0.34, 1.25, 0.32), "#E4BE62", Vector3(3.62, -1.96, -0.10), Vector3(0.0, 0.0, -6.0))
+			_:
+				_emit_solid(out_quads, g_xf, Vector3(1.35, 0.35, 0.32), "#413647", Vector3(0.0, 0.25, 0.0))
+				for sxg: float in [-2.05, 2.05]:
+					_emit_solid(out_quads, g_xf, Vector3(2.35, 0.34, 0.34), "#413647", Vector3(sxg, 0.95, 0.0))
+					_emit_solid(out_quads, g_xf, Vector3(2.35, 0.34, 0.34), "#413647", Vector3(sxg, -0.95, 0.0))
 	if (pin % 2) != 1 or clip_id.is_empty() or clip_id == "none":
 		return
 	var c_xf: Transform3D = joints["clip"] as Transform3D
@@ -1109,7 +1130,7 @@ static func _render_rig_thumb(
 	_emit_hair_part(raw_quads, head_xf, "后发", rear_s, sides_s, rear_s, hide_crown)
 	_emit_hair_part(raw_quads, head_xf, "头顶", rear_s, sides_s, rear_s, hide_crown)
 	_emit_locks_geom(raw_quads, head_xf, locks_s, hide_crown)
-	_emit_accessories_geom(raw_quads, joints, int(b.settings.get("pin", 0)), String(b.clip_id), String(b.clip_dye))
+	_emit_accessories_geom(raw_quads, joints, int(b.settings.get("pin", 0)), String(b.clip_id), String(b.clip_dye), String(b.glasses_id))
 	return _render_cpu_quads_thumb(raw_quads, sheets, yaw_deg, pitch_deg, canvas_side)
 
 
@@ -1180,7 +1201,7 @@ static func _bake_hair_thumb_now(slot: String, idx: int, dye: Color) -> ImageTex
 	return _render_cpu_quads_thumb(raw_quads, {"skin": skin_img, "hair": hair_img}, yaw_deg, THUMB_PITCH_DEG, 58)
 
 
-static func _bake_wardrobe_thumb_now(slot: String, idx: int, clean_dye: String, clip_id: String, clean_cdye: String) -> ImageTexture:
+static func _bake_wardrobe_thumb_now(slot: String, idx: int, clean_dye: String, clip_id: String, clean_cdye: String, glasses_id: String = "glasses_round") -> ImageTexture:
 	_ensure_luts()
 	var body_parts: Array[String] = []
 	var yaw_deg := 22.0
@@ -1218,7 +1239,8 @@ static func _bake_wardrobe_thumb_now(slot: String, idx: int, clean_dye: String, 
 
 	if slot == "pin":
 		var cid := clip_id if not clip_id.is_empty() else "pin_clover"
-		_emit_accessories_geom(raw_quads, joints, idx, cid, clean_cdye)
+		var gid_use := glasses_id if not glasses_id.is_empty() else "glasses_round"
+		_emit_accessories_geom(raw_quads, joints, idx, cid, clean_cdye, gid_use)
 	elif Wardrobe.EMPTY.has(slot):
 		sheets[slot] = P.garment(slot, idx, clean_dye)
 		for item: Array in Wardrobe.pieces(slot, idx, _cached_metrics):
@@ -1238,7 +1260,8 @@ static func _execute_bake_job(job: Dictionary) -> ImageTexture:
 		int(job["idx"]),
 		String(job.get("dye_hex", "")),
 		String(job.get("clip_id", "pin_clover")),
-		String(job.get("clip_dye", ""))
+		String(job.get("clip_dye", "")),
+		String(job.get("glasses_id", "glasses_round"))
 	)
 
 
@@ -1262,17 +1285,17 @@ static func get_hair_thumb(slot: String, idx: int, dye: Color) -> ImageTexture:
 	return _get_placeholder_tex()
 
 
-static func get_wardrobe_thumb(slot: String, idx: int, dye_hex: String = "", clip_id: String = "pin_clover", clip_dye: String = "") -> ImageTexture:
+static func get_wardrobe_thumb(slot: String, idx: int, dye_hex: String = "", clip_id: String = "pin_clover", clip_dye: String = "", glasses_id: String = "glasses_round") -> ImageTexture:
 	if is_empty_style(slot, idx):
 		return null
 	var clean_dye := dye_hex.strip_edges().trim_prefix("#").to_lower()
 	var clean_cdye := clip_dye.strip_edges().trim_prefix("#").to_lower()
-	var key := "rig_ward:%s:%d:%s:%s:%s" % [slot, idx, clean_dye, clip_id if slot == "pin" else "", clean_cdye if slot == "pin" else ""]
+	var key := "rig_ward:%s:%d:%s:%s:%s:%s" % [slot, idx, clean_dye, clip_id if slot == "pin" else "", clean_cdye if slot == "pin" else "", glasses_id if slot == "pin" else ""]
 	if _cache.has(key):
 		_touch_lru(key)
 		return _cache[key] as ImageTexture
 	if _can_bake_sync_this_frame():
-		var tex := _bake_wardrobe_thumb_now(slot, idx, clean_dye, clip_id, clean_cdye)
+		var tex := _bake_wardrobe_thumb_now(slot, idx, clean_dye, clip_id, clean_cdye, glasses_id)
 		if tex != null:
 			return _put_cache(key, tex)
 		return null
@@ -1286,6 +1309,7 @@ static func get_wardrobe_thumb(slot: String, idx: int, dye_hex: String = "", cli
 			"dye_hex": clean_dye,
 			"clip_id": clip_id,
 			"clip_dye": clean_cdye,
+			"glasses_id": glasses_id,
 		})
 		_schedule_queue_drain()
 	return _get_placeholder_tex()

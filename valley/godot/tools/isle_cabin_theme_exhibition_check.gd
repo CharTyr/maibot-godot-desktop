@@ -220,9 +220,9 @@ func _test_g11_cabin_v3_v4_themes_and_pricing(db: IsleContentDBScript) -> void:
 	_assert(int(v4_out.get("layout_version", 0)) == 4, "2.2 Migrated IsleCabin exports layout_version == 4", v4_out.get("layout_version"))
 	_assert(cabin_mig.stock == cabin_src.stock and cabin_mig.rooms == cabin_src.rooms and cabin_mig.warehouse == cabin_src.warehouse and cabin_mig.serial == cabin_src.serial, "2.3 v3 -> v4 migration is 100% lossless across stock/rooms/warehouse/serial")
 
-	# 2.2 All 8 biome theme presets stay strictly inside 191-SKU supply with 100% canonical fixed G buy_price
+	# 2.2 All 8 biome theme presets stay strictly inside 223-SKU supply with 100% canonical fixed G buy_price
 	_assert(IsleCabinScript.CABIN_THEME_PRESETS.size() == 8, "2.4 Exactly 8 CABIN_THEME_PRESETS defined", IsleCabinScript.CABIN_THEME_PRESETS.size())
-	_assert(cabin_mig.supply.size() == 191, "2.5 IsleCabin supply catalog holds exactly 191 canonical SKUs", cabin_mig.supply.size())
+	_assert(cabin_mig.supply.size() == 223, "2.5 IsleCabin supply catalog holds exactly 223 canonical SKUs", cabin_mig.supply.size())
 	var bad_skus: Array[String] = []
 	var unpriced_skus: Array[String] = []
 	for preset in IsleCabinScript.CABIN_THEME_PRESETS:

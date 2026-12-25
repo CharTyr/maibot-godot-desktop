@@ -47,17 +47,26 @@ const OUTFIT_ID_TO_TOP: Dictionary = {
 	"wetsuit_stripe": 16,
 	"wetsuit_leaf": 17,
 	"dress_silver_rose": 21,
+	"top_poncho": 22,
+	"dress_overalls": 23,
+	"top_scarf_knit": 24,
+	"top_haori": 25,
+	"top_apron_shirt": 26,
+	"top_cropped_jacket": 27,
+	"top_off_shoulder": 28,
+	"top_asymmetric": 29,
 }
 
 # Full-set outfits that imply a signature skirt/bottom & shoes when unset (never overrides explicit empty back/bottom unequip!)
 const OUTFIT_SIGNATURE_EXTRAS: Dictionary = {
-	"wetsuit_stripe": {"bottom": 14},
-	"wetsuit_leaf": {"bottom": 14},
+	"wetsuit_stripe": {"bottom": 20},
+	"wetsuit_leaf": {"bottom": 20},
+	"dress_overalls": {"bottom": 20},
 }
 
-# Bottom ID -> VoxelPatterns bottom index (0..14)
+# Bottom ID -> VoxelPatterns bottom index (0..20)
 const BOTTOM_ID_TO_VOXEL: Dictionary = {
-	"": 14,
+	"": 20,
 	"skirt_pleated": 0,
 	"pants_short": 1,
 	"pants_long": 2,
@@ -72,9 +81,15 @@ const BOTTOM_ID_TO_VOXEL: Dictionary = {
 	"skirt_maid": 11,
 	"skirt_whale_maid": 12,
 	"skirt_silver_rose": 13,
+	"pants_cargo": 14,
+	"pants_flare": 15,
+	"pants_pumpkin": 16,
+	"pants_skort": 17,
+	"skirt_mermaid": 18,
+	"skirt_highlow": 19,
 }
 
-# Shoes ID -> VoxelPatterns shoes index (0..12)
+# Shoes ID -> VoxelPatterns shoes index (0..16)
 const SHOES_ID_TO_VOXEL: Dictionary = {
 	"": 0,
 	"shoes_boots": 0,
@@ -89,10 +104,14 @@ const SHOES_ID_TO_VOXEL: Dictionary = {
 	"shoes_heels": 8,
 	"shoes_whale_maid": 9,
 	"shoes_silver_rose": 11,
-	"shoes_barefoot": 12,
+	"shoes_geta": 12,
+	"shoes_snow_boots": 13,
+	"shoes_slippers": 14,
+	"shoes_lace_sandals": 15,
+	"shoes_barefoot": 16,
 }
 
-# Hat ID -> VoxelPatterns hat index (0..18)
+# Hat ID -> VoxelPatterns hat index (0..24)
 const HAT_ID_TO_VOXEL: Dictionary = {
 	"": 0,
 	"beret_clover": 1,
@@ -118,9 +137,15 @@ const HAT_ID_TO_VOXEL: Dictionary = {
 	"hat_lion_dance_hood": 16,
 	"hat_whale_maid": 17,
 	"hat_silver_rose": 18,
+	"hat_bucket": 19,
+	"hat_headphones": 20,
+	"hat_aviator": 21,
+	"hat_bunny_floppy": 22,
+	"hat_bamboo_cone": 23,
+	"hat_crown": 24,
 }
 
-# Back ID -> VoxelPatterns back index (0..7)
+# Back ID -> VoxelPatterns back index (0..13)
 const BACK_ID_TO_VOXEL: Dictionary = {
 	"": 0,
 	"back_cat_tail": 1,
@@ -131,6 +156,11 @@ const BACK_ID_TO_VOXEL: Dictionary = {
 	"back_cape": 6,
 	"back_backpack": 7,
 	"back_whale_tail": 8,
+	"back_satchel": 9,
+	"back_butterfly_wings": 10,
+	"back_windup_key": 11,
+	"back_guitar": 12,
+	"back_bunny_tail": 13,
 }
 
 # Reverse maps (Voxel index -> canonical Wardrobe garment ID)
@@ -138,25 +168,31 @@ const TOP_TO_OUTFIT_ID: Array[String] = [
 	"coat_school", "tee_stripe", "hoodie_casual", "coat_post", "dress_sundress",
 	"vest_shirt", "top_long_tee", "top_sailor", "top_puff_blouse", "top_trench", "top_halter",
 	"dress_starcat", "dress_scholar", "dress_dragon", "dress_lady", "dress_maid",
-	"wetsuit_stripe", "wetsuit_leaf", "dress_whale_maid", "", "coat_check", "dress_silver_rose", "",
+	"wetsuit_stripe", "wetsuit_leaf", "dress_whale_maid", "", "coat_check", "dress_silver_rose",
+	"top_poncho", "dress_overalls", "top_scarf_knit", "top_haori", "top_apron_shirt",
+	"top_cropped_jacket", "top_off_shoulder", "top_asymmetric", "",
 ]
 const BOTTOM_TO_ID: Array[String] = [
 	"skirt_pleated", "pants_short", "pants_long", "skirt_midi", "skirt_cake", "pants_wide", "skirt_floor",
-	"skirt_starcat", "skirt_scholar", "skirt_dragon", "skirt_lady", "skirt_maid", "skirt_whale_maid", "skirt_silver_rose", "",
+	"skirt_starcat", "skirt_scholar", "skirt_dragon", "skirt_lady", "skirt_maid", "skirt_whale_maid", "skirt_silver_rose",
+	"pants_cargo", "pants_flare", "pants_pumpkin", "pants_skort", "skirt_mermaid", "skirt_highlow", "",
 ]
 const SHOES_TO_ID: Array[String] = [
 	"shoes_boots", "shoes_canvas", "shoes_sandals", "shoes_maryjane", "shoes_mid_boots",
-	"shoes_knee_socks", "shoes_starcat", "shoes_lace_boots", "shoes_heels", "shoes_whale_maid", "shoes_rain", "shoes_silver_rose", "shoes_barefoot",
+	"shoes_knee_socks", "shoes_starcat", "shoes_lace_boots", "shoes_heels", "shoes_whale_maid", "shoes_rain", "shoes_silver_rose",
+	"shoes_geta", "shoes_snow_boots", "shoes_slippers", "shoes_lace_sandals", "shoes_barefoot",
 ]
 const HAT_TO_ID: Array[String] = [
 	"", "beret_clover", "cap_casual", "hat_straw", "hat_cat_basic",
 	"band_lace", "hat_beanie", "hat_wizard",
 	"hat_starcat", "hat_sunflower_bow", "hat_dragon_horns", "hat_lady_bonnet", "hat_maid_mask",
 	"bopper_star", "bopper_heart", "nye_silk_top", "lion_dance_hood", "hat_whale_maid", "hat_silver_rose",
+	"hat_bucket", "hat_headphones", "hat_aviator", "hat_bunny_floppy", "hat_bamboo_cone", "hat_crown",
 ]
 const BACK_TO_ID: Array[String] = [
 	"", "back_cat_tail", "back_dragon_wings", "back_dragon_set",
 	"back_wolf_tail", "back_bow", "back_cape", "back_backpack", "back_whale_tail",
+	"back_satchel", "back_butterfly_wings", "back_windup_key", "back_guitar", "back_bunny_tail",
 ]
 
 # Legacy 2D hair (0..20) -> [rear, sides]
@@ -325,10 +361,13 @@ static func _apply_recipe_garments_to_book(book: PaintBook, recipe: Dictionary, 
 			book.garment_ids.erase("back")
 
 	if apply_all or "glasses" in force_slots or "clip" in force_slots:
-		var has_gl := int(recipe.get("glasses", 0)) > 0
+		var glasses_id := _slot_id_from_recipe(recipe, "glasses")
+		var has_gl := not glasses_id.is_empty()
 		var clip_id := _slot_id_from_recipe(recipe, "clip")
 		var has_cl := not clip_id.is_empty()
 		book.settings["pin"] = (2 if has_gl else 0) + (1 if has_cl else 0)
+		if has_gl:
+			book.glasses_id = glasses_id
 		if has_cl:
 			book.clip_id = clip_id
 			book.clip_dye = _color_hex_from_maker(recipe.get("clip_color", 0), false)
@@ -428,7 +467,7 @@ static func book_from_recipe(recipe: Dictionary, char_id: String = "") -> PaintB
 							var bki := clampi(int(book.settings.get("back", 0)), 0, BACK_TO_ID.size() - 1)
 							bk_id = BACK_TO_ID[bki]
 						"glasses":
-							bk_id = "glasses_round" if int(book.settings.get("pin", 0)) >= 2 else ""
+							bk_id = book.glasses_id if int(book.settings.get("pin", 0)) >= 2 else ""
 						"clip":
 							bk_id = book.clip_id if (int(book.settings.get("pin", 0)) % 2) == 1 else ""
 					if bk_id != cur_id:
@@ -679,7 +718,8 @@ static func recipe_from_book(book: PaintBook, base_recipe: Dictionary = {}) -> D
 	if Wardrobe.SLOTS.has("back"):
 		var bk_arr: Array = Wardrobe.SLOTS.get("back", []) as Array
 		r["back"] = bk_arr.find(bkid) if bk_arr.has(bkid) else 0
-	r["glasses"] = 1 if pin_i >= 2 else 0
+	var gl_arr: Array = Wardrobe.SLOTS.get("glasses", []) as Array
+	r["glasses"] = gl_arr.find(book.glasses_id) if (pin_i >= 2 and gl_arr.has(book.glasses_id)) else (1 if pin_i >= 2 else 0)
 	var clip_arr: Array = Wardrobe.SLOTS.get("clip", []) as Array
 	var clip_idx := clip_arr.find(book.clip_id) if ((pin_i % 2) == 1 and clip_arr.has(book.clip_id)) else (5 if (pin_i % 2) == 1 else 0)
 	r["clip"] = clip_idx

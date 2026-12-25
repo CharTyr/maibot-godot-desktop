@@ -1154,6 +1154,7 @@ static func _build_isolated_fixture_book(id: String, slot: String, display_dye: 
 		book.dyes.erase("back")
 	if slot == "glasses":
 		book.settings["pin"] = 2
+		book.glasses_id = id
 		book.clip_id = ""
 		book.clip_dye = ""
 	elif slot == "clip":

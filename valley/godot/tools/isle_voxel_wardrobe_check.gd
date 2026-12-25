@@ -36,6 +36,9 @@ func _run() -> void:
 	var tampered: Dictionary = studio.recipe.duplicate(true)
 	tampered.voxel.clip_id = "pin_clover"
 	check(not Closet.permits_studio_outfit(tampered, Closet.starter_access()), "reject locked clip under a starter ID")
+	var tampered_gl: Dictionary = studio.recipe.duplicate(true)
+	tampered_gl.voxel.glasses_id = "glasses_monocle"
+	check(not Closet.permits_studio_outfit(tampered_gl, Closet.starter_access()), "reject locked glasses_monocle under a starter ID")
 	studio._select_style(Bridge.BACK_ID_TO_VOXEL.back_backpack, "back")
 	studio._select_style(Bridge.BOTTOM_ID_TO_VOXEL.pants_long, "bottom")
 	studio._on_apply(false)
@@ -232,7 +235,16 @@ func _check_nintendo_boutique_and_starter_recipes() -> void:
 	k._on_wardrobe_apply(tm._draft_eq, tm._draft_var, {"outfit": "", "bottom": "", "hat": "", "shoes": "", "back": ""})
 	check(k.closet.worn_design.is_empty(), "wardrobe atomic commit clears all decals cleanly")
 
-	# E. True Top/Bottom Split (1:1 WYSIWYG) + Full-Body 3D Mirror Framing + 4-Resolution Layout Audit!
+	# E. True Top/Bottom Split (1:1 WYSIWYG) + New 32-Cut Non-Duplicate Silhouettes + Full-Body 3D Mirror Framing + 4-Resolution Layout Audit!
+	check(Closet.is_full_dress("dress_overalls") and not Closet.is_full_dress("top_poncho") and not Closet.is_full_dress("top_haori"), "dress_overalls is full-body while poncho/haori remain mix-and-match tops")
+	tm.select_garment_in_draft("bottom", "pants_cargo", 0)
+	tm.select_garment_in_draft("outfit", "dress_overalls", 0)
+	check(String(tm._draft_eq.get("bottom", "")) == "", "trying dress_overalls hides separate bottom")
+	tm.select_garment_in_draft("outfit", "top_cropped_jacket", 0)
+	check(String(tm._draft_eq.get("bottom", "")) == "pants_cargo", "switching from dress_overalls to cropped jacket restores pants_cargo")
+	tm.select_garment_in_draft("glasses", "glasses_sunglasses", 0)
+	check(String(tm._draft_eq.get("glasses", "")) == "glasses_sunglasses", "home wardrobe equips new glasses_sunglasses cleanly")
+	tm.select_garment_in_draft("glasses", "", 0)
 	for split_pair in [
 		["dress_starcat", "skirt_starcat"],
 		["dress_scholar", "skirt_scholar"],

@@ -257,9 +257,12 @@ func refresh(key := "") -> void:
 		_active_solid_parent = null
 	if key in ["", "pin"]:
 		var pin: int = int(book.settings.get("pin", 0))
+		var gid_use: String = String(book.glasses_id) if pin >= 2 else "none"
+		if pin >= 2 and gid_use.is_empty():
+			gid_use = "glasses_round"
 		var cid_use: String = String(book.clip_id) if (pin % 2) == 1 else "none"
 		var cdye_use: String = String(book.clip_dye) if (pin % 2) == 1 else ""
-		_rebuild_accessory_slots("glasses_round" if pin >= 2 else "none", cid_use, cdye_use)
+		_rebuild_accessory_slots(gid_use, cid_use, cdye_use)
 	if key in ["", "face", "skin", "ratio"]:
 		compose_face()
 	reindex()
@@ -1720,15 +1723,40 @@ func locks(id: int) -> void:
 func _rebuild_accessory_slots(glasses_id: String, clip_id: String, clip_dye: String = "") -> void:
 	_clear_children(glasses_socket)
 	_clear_children(clip_socket)
-	if glasses_id == "glasses_round":
+	if not glasses_id.is_empty() and glasses_id != "none":
 		var g_batch := Patch.new("")
 		_active_solid_batch = g_batch
 		_active_solid_parent = glasses_socket
-		_add_solid_cuboid(glasses_socket, "Bridge", Vector3(1.35, 0.35, 0.32), "#413647", Vector3(0.0, 0.25, 0.0))
-		for sxg: float in [-2.05, 2.05]:
-			var stg: String = "R" if sxg < 0.0 else "L"
-			_add_solid_cuboid(glasses_socket, "RimTop_%s" % stg, Vector3(2.35, 0.34, 0.34), "#413647", Vector3(sxg, 0.95, 0.0))
-			_add_solid_cuboid(glasses_socket, "RimBot_%s" % stg, Vector3(2.35, 0.34, 0.34), "#413647", Vector3(sxg, -0.95, 0.0))
+		match glasses_id:
+			"glasses_sunglasses":
+				# Bold coastal wide-frame sunglasses with dark tinted ocean-plum lenses & crisp specular bar
+				_add_solid_cuboid(glasses_socket, "SunBridge", Vector3(1.55, 0.50, 0.42), "#2C2634", Vector3(0.0, 0.44, 0.04))
+				for sxg: float in [-2.12, 2.12]:
+					var stg: String = "R" if sxg < 0.0 else "L"
+					_add_solid_cuboid(glasses_socket, "SunFrame_%s" % stg, Vector3(2.85, 2.25, 0.44), "#2C2634", Vector3(sxg, 0.04, 0.02))
+					_add_solid_cuboid(glasses_socket, "SunLens_%s" % stg, Vector3(2.25, 1.58, 0.48), "#3A3E5E", Vector3(sxg, 0.02, 0.06))
+					_add_solid_cuboid(glasses_socket, "SunGlint_%s" % stg, Vector3(0.95, 0.34, 0.52), "#8CA8D4", Vector3(sxg - 0.38, 0.38, 0.08), Vector3(0.0, 0.0, 26.0))
+			"glasses_half_rim":
+				# Refined tortoiseshell browline half-rim glasses (open lower view + delicate gold bridge)
+				_add_solid_cuboid(glasses_socket, "HalfBridge", Vector3(1.48, 0.36, 0.36), "#D8B464", Vector3(0.0, 0.48, 0.04))
+				for sxg: float in [-2.08, 2.08]:
+					var stg: String = "R" if sxg < 0.0 else "L"
+					_add_solid_cuboid(glasses_socket, "HalfBrow_%s" % stg, Vector3(2.68, 0.62, 0.44), "#6E3E2C", Vector3(sxg, 1.02, 0.04))
+					_add_solid_cuboid(glasses_socket, "HalfSide_%s" % stg, Vector3(0.40, 0.82, 0.38), "#D8B464", Vector3(sxg + (1.18 if sxg > 0.0 else -1.18), 0.54, 0.02))
+			"glasses_monocle":
+				# Asymmetric antique gold left-eye monocle with delicate hanging gold chain along outer cheek
+				_add_solid_cuboid(glasses_socket, "MonoTop", Vector3(2.38, 0.36, 0.38), "#E4BE62", Vector3(2.08, 0.96, 0.04))
+				_add_solid_cuboid(glasses_socket, "MonoBot", Vector3(2.38, 0.36, 0.38), "#E4BE62", Vector3(2.08, -0.96, 0.04))
+				_add_solid_cuboid(glasses_socket, "MonoIn", Vector3(0.36, 1.98, 0.38), "#E4BE62", Vector3(1.04, 0.0, 0.04))
+				_add_solid_cuboid(glasses_socket, "MonoOut", Vector3(0.36, 1.98, 0.38), "#E4BE62", Vector3(3.12, 0.0, 0.04))
+				_add_solid_cuboid(glasses_socket, "MonoChainA", Vector3(0.34, 1.15, 0.32), "#CFA248", Vector3(3.38, -0.82, -0.02), Vector3(0.0, 0.0, -14.0))
+				_add_solid_cuboid(glasses_socket, "MonoChainB", Vector3(0.34, 1.25, 0.32), "#E4BE62", Vector3(3.62, -1.96, -0.10), Vector3(0.0, 0.0, -6.0))
+			_:
+				_add_solid_cuboid(glasses_socket, "Bridge", Vector3(1.35, 0.35, 0.32), "#413647", Vector3(0.0, 0.25, 0.0))
+				for sxg: float in [-2.05, 2.05]:
+					var stg: String = "R" if sxg < 0.0 else "L"
+					_add_solid_cuboid(glasses_socket, "RimTop_%s" % stg, Vector3(2.35, 0.34, 0.34), "#413647", Vector3(sxg, 0.95, 0.0))
+					_add_solid_cuboid(glasses_socket, "RimBot_%s" % stg, Vector3(2.35, 0.34, 0.34), "#413647", Vector3(sxg, -0.95, 0.0))
 		g_batch.attach(glasses_socket, solid, "GlassesMerged")
 		_active_solid_batch = null
 		_active_solid_parent = null

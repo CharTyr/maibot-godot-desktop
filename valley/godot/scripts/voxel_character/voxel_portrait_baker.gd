@@ -130,16 +130,47 @@ static func render_book_pose(book: PaintBook, pose: int, blink: bool = false, ou
 	# 4. Pin accessories (glasses & clover clip)
 	var pin_i := int(book.settings.get("pin", 0))
 	if pin_i >= 2:
-		var gl_xf := head_xf * Transform3D(Basis.IDENTITY, Vector3(0.0, 2.41, 4.28))
-		_raster_box(img, zbuf, sheets, "", "Bridge", gl_xf, Vector3(0.0, 0.25, 0.0), Vector3(1.35, 0.35, 0.32), model_rot, cam_rot, scale_px, origin_x, origin_y, Color("413647"))
-		for sxg: float in [-2.05, 2.05]:
-			_raster_box(img, zbuf, sheets, "", "RimT", gl_xf, Vector3(sxg, 0.95, 0.0), Vector3(2.35, 0.34, 0.34), model_rot, cam_rot, scale_px, origin_x, origin_y, Color("413647"))
-			_raster_box(img, zbuf, sheets, "", "RimB", gl_xf, Vector3(sxg, -0.95, 0.0), Vector3(2.35, 0.34, 0.34), model_rot, cam_rot, scale_px, origin_x, origin_y, Color("413647"))
+		_raster_glasses(img, zbuf, sheets, head_xf, String(book.glasses_id), model_rot, cam_rot, scale_px, origin_x, origin_y)
 	if (pin_i % 2) == 1:
 		_raster_clip(img, zbuf, sheets, head_xf, String(book.clip_id), String(book.clip_dye), model_rot, cam_rot, scale_px, origin_x, origin_y)
 
 	_apply_chromatic_outline(img)
 	return img
+
+
+static func _raster_glasses(
+	img: Image, zbuf: PackedFloat32Array, sheets: Dictionary, head_xf: Transform3D,
+	glasses_id: String, model_rot: Basis, cam_rot: Basis, scale_px: float, origin_x: float, origin_y: float
+) -> void:
+	var gl_xf := head_xf * Transform3D(Basis.IDENTITY, Vector3(0.0, 2.41, 4.28))
+	var gl_id := glasses_id if not glasses_id.is_empty() else "glasses_round"
+	match gl_id:
+		"glasses_sunglasses":
+			_raster_box(img, zbuf, sheets, "", "SunBridge", gl_xf, Vector3(0.0, 0.44, 0.04), Vector3(1.55, 0.50, 0.42), model_rot, cam_rot, scale_px, origin_x, origin_y, Color("2c2634"))
+			for sxg: float in [-2.12, 2.12]:
+				_raster_box(img, zbuf, sheets, "", "SunFrame", gl_xf, Vector3(sxg, 0.04, 0.02), Vector3(2.85, 2.25, 0.44), model_rot, cam_rot, scale_px, origin_x, origin_y, Color("2c2634"))
+				_raster_box(img, zbuf, sheets, "", "SunLens", gl_xf, Vector3(sxg, 0.02, 0.06), Vector3(2.25, 1.58, 0.48), model_rot, cam_rot, scale_px, origin_x, origin_y, Color("3a3e5e"))
+				var g_xf := gl_xf * Transform3D(Basis(Vector3.BACK, deg_to_rad(26.0)), Vector3(sxg - 0.38, 0.38, 0.08))
+				_raster_box(img, zbuf, sheets, "", "SunGlint", g_xf, Vector3.ZERO, Vector3(0.95, 0.34, 0.52), model_rot, cam_rot, scale_px, origin_x, origin_y, Color("8ca8d4"))
+		"glasses_half_rim":
+			_raster_box(img, zbuf, sheets, "", "HalfBridge", gl_xf, Vector3(0.0, 0.48, 0.04), Vector3(1.48, 0.36, 0.36), model_rot, cam_rot, scale_px, origin_x, origin_y, Color("d8b464"))
+			for sxg: float in [-2.08, 2.08]:
+				_raster_box(img, zbuf, sheets, "", "HalfBrow", gl_xf, Vector3(sxg, 1.02, 0.04), Vector3(2.68, 0.62, 0.44), model_rot, cam_rot, scale_px, origin_x, origin_y, Color("6e3e2c"))
+				_raster_box(img, zbuf, sheets, "", "HalfSide", gl_xf, Vector3(sxg + (1.18 if sxg > 0.0 else -1.18), 0.54, 0.02), Vector3(0.40, 0.82, 0.38), model_rot, cam_rot, scale_px, origin_x, origin_y, Color("d8b464"))
+		"glasses_monocle":
+			_raster_box(img, zbuf, sheets, "", "MonoTop", gl_xf, Vector3(2.08, 0.96, 0.04), Vector3(2.38, 0.36, 0.38), model_rot, cam_rot, scale_px, origin_x, origin_y, Color("e4be62"))
+			_raster_box(img, zbuf, sheets, "", "MonoBot", gl_xf, Vector3(2.08, -0.96, 0.04), Vector3(2.38, 0.36, 0.38), model_rot, cam_rot, scale_px, origin_x, origin_y, Color("e4be62"))
+			_raster_box(img, zbuf, sheets, "", "MonoIn", gl_xf, Vector3(1.04, 0.0, 0.04), Vector3(0.36, 1.98, 0.38), model_rot, cam_rot, scale_px, origin_x, origin_y, Color("e4be62"))
+			_raster_box(img, zbuf, sheets, "", "MonoOut", gl_xf, Vector3(3.12, 0.0, 0.04), Vector3(0.36, 1.98, 0.38), model_rot, cam_rot, scale_px, origin_x, origin_y, Color("e4be62"))
+			var ca_xf := gl_xf * Transform3D(Basis(Vector3.BACK, deg_to_rad(-14.0)), Vector3(3.38, -0.82, -0.02))
+			var cb_xf := gl_xf * Transform3D(Basis(Vector3.BACK, deg_to_rad(-6.0)), Vector3(3.62, -1.96, -0.10))
+			_raster_box(img, zbuf, sheets, "", "MonoChainA", ca_xf, Vector3.ZERO, Vector3(0.34, 1.15, 0.32), model_rot, cam_rot, scale_px, origin_x, origin_y, Color("cfa248"))
+			_raster_box(img, zbuf, sheets, "", "MonoChainB", cb_xf, Vector3.ZERO, Vector3(0.34, 1.25, 0.32), model_rot, cam_rot, scale_px, origin_x, origin_y, Color("e4be62"))
+		_:
+			_raster_box(img, zbuf, sheets, "", "Bridge", gl_xf, Vector3(0.0, 0.25, 0.0), Vector3(1.35, 0.35, 0.32), model_rot, cam_rot, scale_px, origin_x, origin_y, Color("413647"))
+			for sxg: float in [-2.05, 2.05]:
+				_raster_box(img, zbuf, sheets, "", "RimT", gl_xf, Vector3(sxg, 0.95, 0.0), Vector3(2.35, 0.34, 0.34), model_rot, cam_rot, scale_px, origin_x, origin_y, Color("413647"))
+				_raster_box(img, zbuf, sheets, "", "RimB", gl_xf, Vector3(sxg, -0.95, 0.0), Vector3(2.35, 0.34, 0.34), model_rot, cam_rot, scale_px, origin_x, origin_y, Color("413647"))
 
 
 static func _raster_clip(
@@ -251,6 +282,8 @@ static func render_garment_icon(garment_id: String, slot: String, dye_idx: int =
 			book.settings["back"] = int(Bridge.BACK_ID_TO_VOXEL.get(garment_id, 0))
 		"glasses":
 			book.settings["pin"] = 2 if not garment_id.is_empty() else 0
+			if not garment_id.is_empty():
+				book.glasses_id = garment_id
 		"clip":
 			book.settings["pin"] = 1 if not garment_id.is_empty() else 0
 			if not garment_id.is_empty():
@@ -377,11 +410,7 @@ static func _render_focused_garment(book: PaintBook, slot: String) -> Image:
 	# Pins (glasses / clip)
 	var pin_i := int(book.settings.get("pin", 0))
 	if pin_i >= 2:
-		var gl_xf := head_xf * Transform3D(Basis.IDENTITY, Vector3(0.0, 2.41, 4.28))
-		_raster_box(img, zbuf, sheets, "", "Bridge", gl_xf, Vector3(0.0, 0.25, 0.0), Vector3(1.35, 0.35, 0.32), model_rot, cam_rot, scale_px, origin_x, origin_y, Color("413647"))
-		for sxg: float in [-2.05, 2.05]:
-			_raster_box(img, zbuf, sheets, "", "RimT", gl_xf, Vector3(sxg, 0.95, 0.0), Vector3(2.35, 0.34, 0.34), model_rot, cam_rot, scale_px, origin_x, origin_y, Color("413647"))
-			_raster_box(img, zbuf, sheets, "", "RimB", gl_xf, Vector3(sxg, -0.95, 0.0), Vector3(2.35, 0.34, 0.34), model_rot, cam_rot, scale_px, origin_x, origin_y, Color("413647"))
+		_raster_glasses(img, zbuf, sheets, head_xf, String(book.glasses_id), model_rot, cam_rot, scale_px, origin_x, origin_y)
 	if (pin_i % 2) == 1:
 		_raster_clip(img, zbuf, sheets, head_xf, String(book.clip_id), String(book.clip_dye), model_rot, cam_rot, scale_px, origin_x, origin_y)
 

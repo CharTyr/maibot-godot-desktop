@@ -46,7 +46,7 @@ var rooms := {
 	"crops": ["start_tomato", "start_potato", "start_carrot", "start_sugarcane", "start_pumpkin", "start_wheat", "fruit_apple", "fruit_pear"],
 }
 const BOAT_CAPACITY := 24
-const STORAGE_CAPACITY := 160
+const STORAGE_CAPACITY := 200
 const LAYOUT_VERSION := 4
 const THEME_MIN_DAYS := 3
 const THEME_MAX_DAYS := 5
@@ -141,19 +141,26 @@ const EXTRA_CLOTHES := [
 	"tee_stripe", "hoodie_casual", "vest_shirt", "dress_sundress",
 	"canvas_coat", "coat_clover", "coat_asya", "coat_marina",
 	"top_long_tee", "top_sailor", "top_puff_blouse", "top_trench", "top_halter",
+	"top_poncho", "dress_overalls", "top_scarf_knit", "top_haori",
+	"top_apron_shirt", "top_cropped_jacket", "top_off_shoulder", "top_asymmetric",
 	"skirt_pleated", "pants_short", "pants_long", "skirt_midi",
 	"skirt_cake", "pants_wide", "skirt_floor", "base_daily", "skirt_silver_rose",
 	"skirt_starcat", "skirt_scholar", "skirt_dragon", "skirt_lady", "skirt_maid",
+	"pants_cargo", "pants_flare", "pants_pumpkin", "pants_skort", "skirt_mermaid", "skirt_highlow",
 ]
 const EXTRA_ACCESSORIES := [
 	"canvas_cap", "shoes_canvas", "shoes_maryjane", "shoes_rain", "shoes_sandals",
 	"shoes_boots", "shoes_mid_boots", "shoes_knee_socks", "shoes_starcat",
 	"shoes_lace_boots", "shoes_heels", "shoes_whale_maid", "shoes_silver_rose",
+	"shoes_geta", "shoes_snow_boots", "shoes_slippers", "shoes_lace_sandals",
 	"cap_casual", "hat_straw", "hat_cat_basic", "hat_beanie", "hat_wizard",
 	"hat_starcat", "hat_sunflower_bow", "hat_dragon_horns", "hat_lady_bonnet",
 	"hat_maid_mask", "hat_whale_maid", "hat_silver_rose", "pin_clover",
+	"hat_bucket", "hat_headphones", "hat_aviator", "hat_bunny_floppy", "hat_bamboo_cone", "hat_crown",
+	"glasses_sunglasses", "glasses_half_rim", "glasses_monocle",
 	"back_cat_tail", "back_dragon_wings", "back_dragon_set", "back_wolf_tail",
 	"back_bow", "back_cape", "back_backpack", "back_whale_tail",
+	"back_satchel", "back_butterfly_wings", "back_windup_key", "back_guitar", "back_bunny_tail",
 ]
 const FLOWER_SEED_GROUPS := [
 	["seed_rose_red", "seed_rose_yellow", "seed_rose_white"],
@@ -169,7 +176,7 @@ const FRUITS := [
 	"fruit_apple", "fruit_pear", "fruit_peach", "fruit_cherry",
 	"fruit_orange", "fruit_coconut", "sapling_hardwood", "sapling_cedar",
 ]
-const ROTATE := {"furniture": 6, "clothes": 4, "accessories": 4, "garden": 3, "crops": 2}
+const ROTATE := {"furniture": 6, "clothes": 5, "accessories": 5, "garden": 3, "crops": 2}
 var initial: Dictionary
 var supply := {}
 var warehouse := {} # stock UID -> item id

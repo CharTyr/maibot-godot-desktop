@@ -3703,6 +3703,7 @@ func sync_active_props(center_acre: Vector2i, radius: int = 1, force: bool = fal
 		_context_chemistry = ContextChemistryScript.new()
 		_context_chemistry.name = "IsleContextChemistry"
 		add_child(_context_chemistry)
+		_context_chemistry.set_process(not _desktop_pet_paused)
 		_last_chemistry_sig = ""
 	if _context_chemistry != null and is_instance_valid(_context_chemistry):
 		var chem_sig := "%d|%d|%d|%d|%d|%d|%d" % [
@@ -4071,8 +4072,20 @@ func hide_partner_cabin_ghost() -> void:
 		_cabin_ghost_node.visible = false
 
 
+var _desktop_pet_paused: bool = false
+
+
+func set_desktop_pet_paused(paused: bool) -> void:
+	if _desktop_pet_paused == paused:
+		return
+	_desktop_pet_paused = paused
+	set_process(not paused)
+	if _context_chemistry != null and is_instance_valid(_context_chemistry):
+		_context_chemistry.set_process(not paused)
+
+
 func _process(delta: float) -> void:
-	if not is_visible_in_tree():
+	if _desktop_pet_paused or not is_visible_in_tree():
 		return
 	_time_acc += delta
 	if _seaplane_node != null and is_instance_valid(_seaplane_node):

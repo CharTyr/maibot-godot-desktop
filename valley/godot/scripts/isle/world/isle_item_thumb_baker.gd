@@ -57,6 +57,21 @@ func _exit_tree() -> void:
 	_teardown_studio()
 
 
+func trim_for_low_memory() -> int:
+	## Releases in-memory baked thumbnail ImageTextures and tears down the idle 3D micro-studio
+	## SubViewport (e.g. when entering Desktop Pet Mode). Disk tiles remain intact and get_thumb()
+	## restores or lazily re-bakes any requested icon transparently when UI reopens.
+	_flush_disk_cache()
+	var evicted := textures.size()
+	textures.clear()
+	_tex_lru.clear()
+	if not _baking:
+		_bake_queue.clear()
+		_queued_keys.clear()
+		_teardown_studio()
+	return evicted
+
+
 func setup(p_db: IsleContentDBScript, p_catalog: ValleyCatalog) -> void:
 	db = p_db
 	catalog = p_catalog

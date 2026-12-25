@@ -294,6 +294,15 @@ var _woodcraft_return_diy_state: Dictionary = {}
 var _last_vp_size: Vector2 = Vector2.ZERO
 var _forwarding_input: bool = false
 var _desktop_pet_suspended: bool = false
+var _saved_ui_vp_size: Vector2i = Vector2i(660, 414)
+var last_pet_trimmed_modal_count: int = 0
+const PET_RESIDENT_MODALS: Array[String] = [
+	"onboarding_ui",
+	"terraforming_bar",
+	"nook_phone",
+	"settings_modal",
+	"companion_chat_modal",
+]
 var _was_hovering_ui: bool = false
 var _hovering_blocking_ui: bool = false
 var _vp_mouse_inside: bool = false
@@ -550,13 +559,53 @@ func _process(_delta: float) -> void:
 			_sync_viewport_sizes()
 
 
+func trim_closed_modals_for_pet_mode() -> int:
+	## Releases closed heavy lazy-loaded modals (3D fitting stages, photo album, woodcraft studio,
+	## renovation preview, passport portrait, character studio, catalogs) while preserving lightweight
+	## stateful core controllers. Every evicted modal rebuilds transparently via _ensure_modal() on demand.
+	var evicted := 0
+	var keys := _modals.keys()
+	for k_v in keys:
+		var k := String(k_v)
+		if k in PET_RESIDENT_MODALS or is_modal_open(k):
+			continue
+		var m: Variant = _modals.get(k, null)
+		_modals.erase(k)
+		if m != null and is_instance_valid(m):
+			if m is Node:
+				var mn := m as Node
+				if mn.get_parent() != null:
+					mn.get_parent().remove_child(mn)
+				mn.queue_free()
+			evicted += 1
+	if _character_studio != null and is_instance_valid(_character_studio) and not _character_studio.visible:
+		if _character_studio.get_parent() != null:
+			_character_studio.get_parent().remove_child(_character_studio)
+		_character_studio.queue_free()
+		_character_studio = null
+		evicted += 1
+	last_pet_trimmed_modal_count = evicted
+	return evicted
+
+
 func set_desktop_pet_suspended(suspended: bool) -> void:
 	if _desktop_pet_suspended == suspended:
 		return
 	_desktop_pet_suspended = suspended
 	visible = not suspended
+	set_process(not suspended)
+	if hud != null and is_instance_valid(hud):
+		hud.set_process((not suspended) and hud.visible)
+	if world_bubble_overlay != null and is_instance_valid(world_bubble_overlay):
+		world_bubble_overlay.set_process(not suspended)
 	if ui_sub_viewport != null and is_instance_valid(ui_sub_viewport):
 		ui_sub_viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED if suspended else SubViewport.UPDATE_ALWAYS
+		if suspended:
+			if ui_sub_viewport.size.x >= 16 and ui_sub_viewport.size.y >= 16:
+				_saved_ui_vp_size = ui_sub_viewport.size
+			ui_sub_viewport.size = Vector2i(2, 2)
+		elif _saved_ui_vp_size.x >= 16 and _saved_ui_vp_size.y >= 16:
+			ui_sub_viewport.size = _saved_ui_vp_size
 	if suspended:
 		_was_hovering_ui = false
 		_hovering_blocking_ui = false
@@ -564,6 +613,7 @@ func set_desktop_pet_suspended(suspended: bool) -> void:
 			context_menu.clear_hover_hint()
 		if harbor_overlay != null:
 			harbor_overlay.set_suppressed_by_ui(true)
+		trim_closed_modals_for_pet_mode()
 	else:
 		_last_vp_size = Vector2.ZERO
 		_sync_viewport_sizes()

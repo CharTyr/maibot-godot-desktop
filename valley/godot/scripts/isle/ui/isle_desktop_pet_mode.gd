@@ -39,6 +39,8 @@ const DRAG_THRESHOLD_PX: float = 5.0
 const INTRO_BAR_HOLD_SEC: float = 2.8
 const PASSTHROUGH_REFRESH_SEC: float = 0.28
 const PET_MAX_FPS: int = 30
+const PET_IDLE_MAX_FPS: int = 12
+const PET_IDLE_HOLD_SEC: float = 1.8
 const CHAT_DRAWER_BASE_W: int = 276
 const CHAT_DRAWER_PAD_RIGHT: int = 12
 const KINSOKU_HEAD_FORBIDDEN: String = "。，！？、：；》）」』】”’…—～·.,!?;:)]}"
@@ -58,7 +60,11 @@ var last_click_feedback_count: int = 0
 var last_click_emote: String = ""
 var last_passthrough_polygon: PackedVector2Array = PackedVector2Array()
 var last_saved_window_state: Dictionary = {}
+var current_pet_max_fps: int = PET_MAX_FPS
+var last_trimmed_modals_count: int = 0
+var last_trimmed_thumbs_count: int = 0
 
+var _idle_throttle_acc: float = 0.0
 var _transitioning: bool = false
 var _pending_fullscreen_apply: bool = false
 var _windowed_timeout: float = 0.0
@@ -410,10 +416,26 @@ func enter_mode() -> Dictionary:
 	var cam_rig: Variant = kernel.get("camera_rig")
 	if cam_rig != null:
 		cam_rig.set("desktop_pet_paused", true)
+	var wprops: Variant = kernel.get("world_props")
+	if wprops != null and wprops.has_method("set_desktop_pet_paused"):
+		wprops.call("set_desktop_pet_paused", true)
+	var istage_ent: Variant = kernel.get("interior_stage")
+	if istage_ent != null:
+		var chem_ent: Variant = istage_ent.get("_context_chemistry")
+		if chem_ent != null and is_instance_valid(chem_ent) and chem_ent is Node:
+			(chem_ent as Node).set_process(false)
+	var tbaker: Variant = kernel.get("thumb_baker")
+	if tbaker != null and tbaker.has_method("trim_for_low_memory"):
+		last_trimmed_thumbs_count = int(tbaker.call("trim_for_low_memory"))
+	else:
+		last_trimmed_thumbs_count = 0
 	if game != null and game.has_method("set_desktop_pet_mode"):
 		game.call("set_desktop_pet_mode", true)
 	if uir != null and uir.has_method("set_desktop_pet_suspended"):
 		uir.call("set_desktop_pet_suspended", true)
+	last_trimmed_modals_count = int(uir.get("last_pet_trimmed_modal_count")) if uir != null else 0
+	_idle_throttle_acc = 0.0
+	current_pet_max_fps = PET_MAX_FPS
 
 	_ensure_stage_built()
 
@@ -554,6 +576,7 @@ func exit_mode(immediate: bool = false) -> Dictionary:
 	visible = false
 	if _pet_viewport != null and is_instance_valid(_pet_viewport):
 		_pet_viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED
+		_pet_viewport.size = Vector2i(2, 2)
 
 	if root_win != null:
 		if root_win.focus_exited.is_connected(_on_root_focus_exited):
@@ -590,9 +613,19 @@ func exit_mode(immediate: bool = false) -> Dictionary:
 			root_win.title = String(_saved_win.get("title", "Mai Valley"))
 
 	# Restore island rendering, camera rig, UI, and player world input
+	_idle_throttle_acc = 0.0
+	current_pet_max_fps = PET_MAX_FPS
 	if game != null and game.has_method("set_desktop_pet_mode"):
 		game.call("set_desktop_pet_mode", false)
 	if kernel != null and is_instance_valid(kernel):
+		var wprops_ex: Variant = kernel.get("world_props")
+		if wprops_ex != null and wprops_ex.has_method("set_desktop_pet_paused"):
+			wprops_ex.call("set_desktop_pet_paused", false)
+		var istage_ex: Variant = kernel.get("interior_stage")
+		if istage_ex != null:
+			var chem_ex: Variant = istage_ex.get("_context_chemistry")
+			if chem_ex != null and is_instance_valid(chem_ex) and chem_ex is Node:
+				(chem_ex as Node).set_process(true)
 		var cam_rig: Variant = kernel.get("camera_rig")
 		if cam_rig != null:
 			if cam_rig.has_method("resume_from_desktop_pet"):
@@ -1199,6 +1232,7 @@ func trigger_desktop_click_feedback() -> Dictionary:
 	_local_bubble_ttl = 1.9
 	last_click_emote = emote
 	last_click_feedback_count += 1
+	_wake_pet_fps()
 	ToyboxSfx.play_resident_chirp("clover", self)
 	var comp: Variant = _get_companion()
 	if comp != null and comp.has_method("notify_pet_clicked"):
@@ -1227,6 +1261,7 @@ func set_dragging_for_test(active: bool) -> void:
 
 func _on_overlay_mouse_entered() -> void:
 	_hover_inside = true
+	_wake_pet_fps()
 	if not _toolbar_visible:
 		_toolbar_visible = true
 		_request_passthrough_refresh(0)
@@ -1271,12 +1306,57 @@ func _on_root_focus_exited() -> void:
 		_overlay_ctrl.queue_redraw()
 
 
+func _wake_pet_fps() -> void:
+	_idle_throttle_acc = 0.0
+	if current_pet_max_fps != PET_MAX_FPS:
+		current_pet_max_fps = PET_MAX_FPS
+		if is_active and _is_graphical_host():
+			Engine.max_fps = PET_MAX_FPS
+
+
+func _is_pet_motion_active(pa: ValleyResidentActor) -> bool:
+	if _lmb_down or _dragging or _drag_weight > 0.001 or _hover_inside or _intro_bar_ttl > 0.0:
+		return true
+	if _menu_open or _chat_open or _has_desktop_confirm() or _passthrough_dirty:
+		return true
+	if _local_hop_timer > 0.0 or _local_blink_timer > 0.0 or _local_bubble_ttl > 0.0:
+		return true
+	if pa != null and is_instance_valid(pa):
+		if pa.state == ActorScript.State.WALKING or pa.pet_presentation_weight > 0.01:
+			return true
+		if not pa.get_tool_action_kind().is_empty():
+			return true
+		if pa.get_fishing_motion_phase() in ["casting", "biting", "reeling"]:
+			return true
+	var comp: Variant = _get_companion()
+	if comp != null:
+		if bool(comp.get("is_thinking")) or bool(comp.get("sending")) or bool(comp.get("reading_screen")):
+			return true
+		var bg_v: Variant = comp.get("_desktop_bg_jobs")
+		if bg_v is Array and not (bg_v as Array).is_empty():
+			return true
+	return false
+
+
+func _sync_pet_dynamic_fps(delta: float, pa: ValleyResidentActor) -> void:
+	if _is_pet_motion_active(pa):
+		_wake_pet_fps()
+		return
+	_idle_throttle_acc += maxf(delta, 0.0)
+	var target_fps := PET_IDLE_MAX_FPS if _idle_throttle_acc >= PET_IDLE_HOLD_SEC else PET_MAX_FPS
+	if current_pet_max_fps != target_fps:
+		current_pet_max_fps = target_fps
+		if is_active and _is_graphical_host():
+			Engine.max_fps = target_fps
+
+
 func _input(event: InputEvent) -> void:
 	if not is_active or event == null:
 		return
 	if event is InputEventKey:
 		var ke := event as InputEventKey
 		if ke.pressed and not ke.echo:
+			_wake_pet_fps()
 			var comp_focused := _chat_composer != null and _chat_composer.visible and _chat_composer.has_focus()
 			match ke.keycode:
 				KEY_ESCAPE:
@@ -1317,6 +1397,7 @@ func _input(event: InputEvent) -> void:
 func _on_overlay_gui_input(event: InputEvent) -> void:
 	if not is_active or event == null:
 		return
+	_wake_pet_fps()
 	_compute_control_layout()
 	_build_context_menu_layout()
 	var inv_s := 1.0 / maxf(1.0, _ui_scale_f)
@@ -1754,6 +1835,8 @@ func _process(delta: float) -> void:
 		if _confirm_tick_acc >= 0.25:
 			_confirm_tick_acc = 0.0
 			overlay_dirty = true
+
+	_sync_pet_dynamic_fps(delta, pa)
 
 
 	# 3. Mirror authoritative protagonist appearance, props, actions & poses every frame
@@ -2481,6 +2564,10 @@ func get_debug_snapshot() -> Dictionary:
 		"chat_rect": _chat_rect_ui,
 		"desktop_confirm_open": _has_desktop_confirm(),
 		"confirm_rect": _confirm_rect_ui,
+		"current_pet_max_fps": current_pet_max_fps,
+		"pet_idle_throttled": current_pet_max_fps == PET_IDLE_MAX_FPS,
+		"trimmed_modals_count": last_trimmed_modals_count,
+		"trimmed_thumbs_count": last_trimmed_thumbs_count,
 		"companion_state": String(_get_companion().call("get_status_label")) if (_get_companion() != null and _get_companion().has_method("get_status_label")) else "",
 		"companion_message_count": int((_get_companion().call("get_messages") as Array).size()) if (_get_companion() != null and _get_companion().has_method("get_messages")) else 0,
 	}

@@ -142,6 +142,23 @@ func _run() -> void:
 	)
 	k.onboarding.phase = saved_phase
 
+	# Materialize a few closed heavy modals + synthetic thumbnail texture before entering Desktop Pet Mode
+	# to verify Tier-1 memory relief (cache eviction + suspended SubViewport shrink + visual loop pause).
+	var _m_crit: Variant = k.ui_root.critterpedia_modal
+	var _m_diy: Variant = k.ui_root.diy_modal
+	var _m_pass: Variant = k.ui_root.passport_modal
+	var _probe_img := Image.create(8, 8, false, Image.FORMAT_RGBA8)
+	if k.thumb_baker != null:
+		k.thumb_baker.textures["__pet_trim_probe__"] = ImageTexture.create_from_image(_probe_img)
+	_assert(
+		_m_crit != null and _m_diy != null and _m_pass != null
+		and k.ui_root.has_modal_built("critterpedia_modal")
+		and k.ui_root.has_modal_built("diy_modal")
+		and k.ui_root.has_modal_built("passport_modal")
+		and (k.thumb_baker == null or k.thumb_baker.textures.has("__pet_trim_probe__")),
+		"2.4 Pre-built closed heavy modals and synthetic thumbnail cache ready for pet-mode trim check"
+	)
+
 	# 3. Use the phone's page control and tap the last icon.
 	k.ui_root.toggle_phone()
 	var tap := InputEventMouseButton.new()
@@ -198,6 +215,41 @@ func _run() -> void:
 	pet._on_overlay_mouse_exited()
 	_assert(pet._in_hover_area(gap_point) and not pet._in_hover_area(Vector2.ONE),
 		"3.11 Cursor can reach toolbar across clear space without latching at window edges")
+
+	# 3.12-3.15 Tier-1 low-footprint relief invariants (2x2 suspended viewports, paused visual loops, evicted caches)
+	_assert(
+		game.sub_viewport.size == Vector2i(2, 2)
+		and k.ui_root.ui_sub_viewport.size == Vector2i(2, 2),
+		"3.12 Suspended island 3D and UI SubViewports shrink to 2x2 during Desktop Pet Mode"
+	)
+	var chem_node: Node = (k.interior_stage.get("_context_chemistry") as Node) if k.interior_stage != null else null
+	var out_chem_node: Node = (k.world_props.get("_context_chemistry") as Node) if k.world_props != null else null
+	_assert(
+		not game.is_processing()
+		and not k.ui_root.is_processing()
+		and not k.ui_root.hud.is_processing()
+		and not k.ui_root.world_bubble_overlay.is_processing()
+		and not k.world_props.is_processing()
+		and (chem_node == null or not chem_node.is_processing())
+		and (out_chem_node == null or not out_chem_node.is_processing()),
+		"3.13 Pure-visual island/UI/world_props/chemistry _process loops pause during Desktop Pet Mode"
+	)
+	_assert(
+		not k.ui_root.has_modal_built("critterpedia_modal")
+		and not k.ui_root.has_modal_built("diy_modal")
+		and not k.ui_root.has_modal_built("passport_modal")
+		and k.ui_root.has_modal_built("nook_phone")
+		and pet.last_trimmed_modals_count >= 3
+		and (k.thumb_baker == null or (k.thumb_baker.textures.is_empty() and pet.last_trimmed_thumbs_count >= 1)),
+		"3.14 Closed heavy modals and in-memory thumbnail textures are evicted while core controllers stay resident"
+	)
+	k.player_actor.show_dialogue_bubble("静默气泡唤醒测试", 1.5)
+	await process_frame
+	_assert(
+		not k.ui_root.world_bubble_overlay.is_processing(),
+		"3.15 Island actor bubble_changed does not wake hidden IsleWorldBubbleOverlay during Desktop Pet Mode"
+	)
+	k.player_actor.clear_pixel_bubble()
 
 	# 4. Sync real appearance/wardrobe, props, actions (fishing, reading, sleeping) & bubbles
 	var prev_rev: int = k.player_actor.appearance_revision
@@ -345,6 +397,51 @@ func _run() -> void:
 	var rest_ok: bool = bool(snap_rest["pixelation_enabled"]) and is_equal_approx(float(snap_rest["pet_px_per_m"]), IsleDesktopPetModeScript.PET_PX_PER_M_PRESETS[pet.zoom_index]) and pet._mirror_actor.voxel_rig.is_pixel_perfect_enabled()
 	_assert(raw_ok and rest_ok, "4.10 Pixelation toggle cleanly switches between native and fine pixel-perfect rendering")
 
+	# 4.11 Dynamic idle FPS throttling (30 FPS active -> 12 FPS calm idle -> instant 30 FPS wake on click or walk)
+	k.player_actor.state = ValleyResidentActorScript.State.DRIVEN
+	k.player_actor.set_fishing_motion_phase("")
+	k.player_actor.unequip_handheld_prop(false)
+	k.player_actor.clear_pet_presentation()
+	pet._intro_bar_ttl = 0.0
+	pet._passthrough_dirty = false
+	pet._hover_inside = false
+	pet._menu_open = false
+	pet._chat_open = false
+	pet._lmb_down = false
+	pet._dragging = false
+	pet._drag_weight = 0.0
+	pet._local_hop_timer = 0.0
+	pet._local_blink_timer = 0.0
+	pet._local_bubble_ttl = 0.0
+	pet._idle_throttle_acc = 0.0
+	pet._wake_pet_fps()
+	pet._sync_pet_dynamic_fps(0.5, k.player_actor)
+	var before_hold_fps: int = pet.current_pet_max_fps
+	pet._sync_pet_dynamic_fps(IsleDesktopPetModeScript.PET_IDLE_HOLD_SEC, k.player_actor)
+	var throttled_fps: int = pet.current_pet_max_fps
+	var throttled_flag: bool = bool(pet.get_debug_snapshot().get("pet_idle_throttled", false))
+	pet.trigger_desktop_click_feedback()
+	var wake_click_fps: int = pet.current_pet_max_fps
+	# Also verify walking wakes from throttled idle automatically
+	pet._local_hop_timer = 0.0
+	pet._local_blink_timer = 0.0
+	pet._local_bubble_ttl = 0.0
+	pet._sync_pet_dynamic_fps(IsleDesktopPetModeScript.PET_IDLE_HOLD_SEC + 0.2, k.player_actor)
+	var rethrottled_fps: int = pet.current_pet_max_fps
+	k.player_actor.state = ValleyResidentActorScript.State.WALKING
+	pet._sync_pet_dynamic_fps(0.05, k.player_actor)
+	var wake_walk_fps: int = pet.current_pet_max_fps
+	k.player_actor.state = ValleyResidentActorScript.State.DRIVEN
+	_assert(
+		before_hold_fps == IsleDesktopPetModeScript.PET_MAX_FPS
+		and throttled_fps == IsleDesktopPetModeScript.PET_IDLE_MAX_FPS
+		and throttled_flag
+		and wake_click_fps == IsleDesktopPetModeScript.PET_MAX_FPS
+		and rethrottled_fps == IsleDesktopPetModeScript.PET_IDLE_MAX_FPS
+		and wake_walk_fps == IsleDesktopPetModeScript.PET_MAX_FPS,
+		"4.11 Dynamic idle FPS throttles 30->12 FPS after calm hold and wakes instantly to 30 FPS on click or walk"
+	)
+
 	# 5. Continuous island simulation during Desktop Pet Mode (time, day rollover, crops, partner autonomy, autosave)
 
 	var hour_before: float = k.clock.get_hour_float()
@@ -401,6 +498,24 @@ func _run() -> void:
 	_assert(not k.camera_rig.desktop_pet_paused and not k.player_controller.input_blocked, "6.4 IsleCameraRig and player world input fully restored")
 	_assert(root.mouse_passthrough_polygon.is_empty(), "6.5 Window mouse_passthrough_polygon cleared on exit")
 	_assert(k.clock.get_current_day_key() == expected_day, "6.6 Same session preserved island day/state progress after returning")
+	var chem_node_ex: Node = (k.interior_stage.get("_context_chemistry") as Node) if k.interior_stage != null else null
+	var out_chem_ex: Node = (k.world_props.get("_context_chemistry") as Node) if k.world_props != null else null
+	_assert(
+		game.sub_viewport.size.x >= 16 and game.sub_viewport.size.y >= 16
+		and k.ui_root.ui_sub_viewport.size.x >= 16 and k.ui_root.ui_sub_viewport.size.y >= 16
+		and (pet._pet_viewport == null or pet._pet_viewport.size == Vector2i(2, 2))
+		and game.is_processing()
+		and k.ui_root.is_processing()
+		and k.ui_root.hud.is_processing()
+		and k.world_props.is_processing()
+		and (chem_node_ex == null or chem_node_ex.is_processing())
+		and (out_chem_ex == null or out_chem_ex.is_processing()),
+		"6.7 Suspended SubViewport sizes, pet 2x2 release, and paused visual _process loops fully restored on return"
+	)
+	k.ui_root.open_critterpedia()
+	var crit_rebuilt_ok: bool = k.ui_root.has_modal_built("critterpedia_modal") and k.ui_root.is_modal_open("critterpedia_modal")
+	k.ui_root.close_all_modals(true)
+	_assert(crit_rebuilt_ok, "6.8 Evicted heavy modal rebuilds and opens seamlessly on demand after returning to island")
 
 	# 7. Re-enter via NookPhone app and exit via Escape key + test shutdown cleanup while active
 	phone.open_phone()

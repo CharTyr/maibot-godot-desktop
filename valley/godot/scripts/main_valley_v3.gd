@@ -99,6 +99,7 @@ var _unfocused_fps_throttled: bool = false
 var desktop_pet_mode_active: bool = false
 var _desktop_pet_saved_win_size: Vector2 = Vector2(1320.0, 828.0)
 var _desktop_pet_saved_subvp_mode: int = SubViewport.UPDATE_ALWAYS
+var _desktop_pet_saved_subvp_size: Vector2i = Vector2i(VP_W, VP_H)
 var _turbo_last_sig: int = -1
 var _turbo_ambient_accum: float = 0.0
 var _turbo_force_frames: int = 2
@@ -707,15 +708,24 @@ func set_desktop_pet_mode(active: bool) -> void:
 		_desktop_pet_saved_win_size = _get_active_window_size()
 		if sub_viewport != null:
 			_desktop_pet_saved_subvp_mode = sub_viewport.render_target_update_mode
+			if sub_viewport.size.x >= 16 and sub_viewport.size.y >= 16:
+				_desktop_pet_saved_subvp_size = sub_viewport.size
 			sub_viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED
+			# Release main island HDR/depth/glow render target buffers while pet window owns display
+			# (Agent `look` uses IsleAgentVision's own dedicated SubViewport, completely unaffected).
+			sub_viewport.size = Vector2i(2, 2)
 		if upscaler_rect != null:
 			upscaler_rect.visible = false
 		desktop_pet_mode_active = true
+		set_process(false)
 	else:
 		desktop_pet_mode_active = false
+		set_process(true)
 		if upscaler_rect != null:
 			upscaler_rect.visible = true
 		if sub_viewport != null:
+			if _desktop_pet_saved_subvp_size.x >= 16 and _desktop_pet_saved_subvp_size.y >= 16:
+				sub_viewport.size = _desktop_pet_saved_subvp_size
 			sub_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE if performance_tier == "turbo" else _desktop_pet_saved_subvp_mode
 		sync_viewport_aspect()
 		request_3d_frame(3)

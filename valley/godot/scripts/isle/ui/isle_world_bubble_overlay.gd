@@ -39,13 +39,17 @@ const SPIRAL_OFFSETS: Array[Vector2] = [
 
 var ui_root: CanvasLayer = null
 var kernel: Node = null
+func _is_suspended_for_pet() -> bool:
+	return ui_root != null and is_instance_valid(ui_root) and bool(ui_root.get("_desktop_pet_suspended"))
+
+
 var suppressed_for_capture: bool = false:
 	set(v):
 		if suppressed_for_capture == v:
 			return
 		suppressed_for_capture = v
 		_last_settled_sig = 0
-		if not v and _has_any_active_bubble_quick():
+		if not v and not _is_suspended_for_pet() and _has_any_active_bubble_quick():
 			set_process(true)
 		queue_redraw()
 
@@ -85,7 +89,8 @@ func setup(p_ui_root: CanvasLayer, p_kernel: Node) -> void:
 
 func notify_actors_changed() -> void:
 	_hook_actor_containers()
-	set_process(true)
+	if not _is_suspended_for_pet():
+		set_process(true)
 
 
 func _peek_ui_modal(key: String) -> Control:
@@ -148,7 +153,8 @@ func _on_container_child_entered(node: Node) -> void:
 	if node is ValleyResidentActor:
 		var act := node as ValleyResidentActor
 		_bind_actor(act)
-		set_process(true)
+		if not _is_suspended_for_pet():
+			set_process(true)
 		return
 	var nm := String(node.name)
 	if nm == "InteriorNpcs" or nm == "NpcsRoot" or nm == "HarborPeersRoot" or nm.find("Npc") >= 0:
@@ -156,7 +162,8 @@ func _on_container_child_entered(node: Node) -> void:
 		for ch in node.get_children():
 			if ch is ValleyResidentActor:
 				_bind_actor(ch as ValleyResidentActor)
-		set_process(true)
+		if not _is_suspended_for_pet():
+			set_process(true)
 
 
 func _has_any_active_bubble_quick() -> bool:
@@ -409,8 +416,9 @@ func _on_actor_bubble_changed(cid: String, emote_s: String, text_s: String, is_s
 		# Avoid resetting pop animation on multi-page advance of the exact same full_text!
 		if prev_st is Dictionary and String((prev_st as Dictionary).get("sig", "")) == sig:
 			_last_settled_sig = 0
-			set_process(true)
-			queue_redraw()
+			if not _is_suspended_for_pet():
+				set_process(true)
+				queue_redraw()
 			return
 		_anim_states[cid] = {
 			"pop": 0.01,
@@ -419,12 +427,15 @@ func _on_actor_bubble_changed(cid: String, emote_s: String, text_s: String, is_s
 			"sig": sig,
 		}
 		_last_settled_sig = 0
-		set_process(true)
+		if not _is_suspended_for_pet():
+			set_process(true)
 	else:
 		_anim_states.erase(cid)
 		_last_settled_sig = 0
-		set_process(true)
-	queue_redraw()
+		if not _is_suspended_for_pet():
+			set_process(true)
+	if not _is_suspended_for_pet():
+		queue_redraw()
 
 
 static func _hash_obstacles(obstacles: Array[Rect2]) -> int:
@@ -436,7 +447,7 @@ static func _hash_obstacles(obstacles: Array[Rect2]) -> int:
 
 func _process(delta: float) -> void:
 	_last_delta = clampf(delta, 0.001, 0.1)
-	if kernel == null or not is_instance_valid(kernel):
+	if kernel == null or not is_instance_valid(kernel) or _is_suspended_for_pet():
 		set_process(false)
 		return
 	_hook_actor_containers()

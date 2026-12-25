@@ -146,8 +146,6 @@ func setup(p_db: IsleContentDBScript, p_miles: IsleNookMilesScript, p_wallet: Is
 	wallet = p_wallet
 	if wallet != null:
 		_display_miles = float(wallet.miles)
-	if nook_miles != null and not nook_miles.pinned_offer_id.is_empty():
-		selected_offer_id = nook_miles.pinned_offer_id
 
 
 func setup_extended(
@@ -197,8 +195,6 @@ func open_modal(initial_tab: String = "") -> void:
 	_last_focus_rem_drawn = nook_miles.get_focus_remaining_sec() if nook_miles != null else 0
 	if wallet != null:
 		_display_miles = float(wallet.miles)
-	if nook_miles != null and not nook_miles.pinned_offer_id.is_empty():
-		selected_offer_id = nook_miles.pinned_offer_id
 	_refresh_milestone_cache()
 	_ensure_valid_selections()
 	_kstate.reset(self)
@@ -471,13 +467,9 @@ func _offer_spec_line(offer: Dictionary) -> String:
 	return "常备生活补给"
 
 
-func _resolve_pinned_offer(offers: Array[Dictionary]) -> Dictionary:
+func _resolve_default_offer(offers: Array[Dictionary]) -> Dictionary:
 	if offers.is_empty():
 		return {}
-	var pin_id := nook_miles.pinned_offer_id if nook_miles != null else selected_offer_id
-	for o in offers:
-		if String(o.get("id", "")) == pin_id and not _is_offer_redeemed(o):
-			return o
 	for o2 in offers:
 		if not _is_offer_redeemed(o2):
 			return o2
@@ -503,8 +495,8 @@ func _ensure_valid_selections() -> void:
 				found_sel = true
 				break
 		if not found_sel:
-			var pin_d := _resolve_pinned_offer(vis_of)
-			selected_offer_id = String(pin_d.get("id", String(vis_of[0].get("id", ""))))
+			var def_o := _resolve_default_offer(vis_of)
+			selected_offer_id = String(def_o.get("id", String(vis_of[0].get("id", ""))))
 
 
 func _compute_layout() -> void:
@@ -793,12 +785,6 @@ func _dispatch_hit_action(item: Dictionary, click_pt: Vector2) -> void:
 		var oid := String(item.get("offer_id", ""))
 		selected_offer_id = oid
 		ValleyPocketUiTheme.play_sfx("select", self)
-		_redraw_all()
-	elif kind == "pin_offer":
-		var poid := String(item.get("offer_id", ""))
-		selected_offer_id = poid
-		ValleyPocketUiTheme.play_sfx("confirm", self)
-		pin_offer_requested.emit(poid)
 		_redraw_all()
 	elif kind == "goto_tab":
 		_switch_tab(String(item.get("tab", "redeem")))
@@ -1444,6 +1430,104 @@ func _draw_right_today(f: Font, inner: Rect2) -> void:
 		var st_f := M.draw_keycap(self, start_r, "mint", _kstate.is_pressed("foc_start"), _kstate.is_hovered("foc_start"))
 		M.draw_text(self, f, Vector2(st_f.position.x, M.text_baseline_y(st_f.position.y, st_f.size.y, 12)), "开启专注 · +%d 印记" % f_rew, HORIZONTAL_ALIGNMENT_CENTER, st_f.size.x, 12, M.COL_ON_INK)
 		_right_hit_items.append({"id": "foc_start", "kind": "focus_start", "minutes": pref_m, "rect_global": start_r})
+
+	# 3. Factual Passbook Overview Card (reclaims lower right-page space cleanly with live stats + direct tab jumps)
+	var sum_y := roundf(foc_r.end.y + gap_sec)
+	var sum_h := inner.end.y - sum_y
+	if sum_h >= 84.0:
+		var sum_r := Rect2(inner.position.x, sum_y, inner.size.x, sum_h)
+		M.draw_cozy_card(self, sum_r, Color("#FFFDF7"), Color("#C9BEA7"), Color("#DFD5BF"), 2.0)
+		var sx := sum_r.position.x + 10.0
+		var sw := sum_r.size.x - 20.0
+		var sy := sum_r.position.y + (8.0 if tight_rp else 10.0)
+		var st_ic := M.get_duotone_icon("nook_stamp", 12, false)
+		if st_ic != null:
+			draw_texture(st_ic, Vector2(sx, sy + 2.0))
+		M.draw_text(self, f, Vector2(sx + 16.0, sy + 12.0), "印记一览", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
+
+		var cur_miles_ov := wallet.miles if wallet != null else 0
+		M.draw_text(self, f, Vector2(sx, sy + 12.0), "%s 印记" % IsleWalletScript.format_number(cur_miles_ov), HORIZONTAL_ALIGNMENT_RIGHT, sw, 12, Color("#246E44"))
+
+		# Gather concrete factual counters
+		var is_arr_ov := nook_miles != null and nook_miles.is_arrival_guide_active()
+		var done_today_n := 0
+		var total_today_n := 0
+		if nook_miles != null:
+			if is_arr_ov:
+				total_today_n = db.arrival_guide_steps.size() if db != null else 6
+				for ag_v in (db.arrival_guide_steps if db != null else []):
+					if nook_miles.is_arrival_step_claimed(String((ag_v as Dictionary).get("id", ""))):
+						done_today_n += 1
+			else:
+				total_today_n = nook_miles.active_plus_cards.size()
+				for ci_ov in range(total_today_n):
+					if nook_miles.is_plus_card_claimed(ci_ov):
+						done_today_n += 1
+
+		var vis_ms_ov := _cached_visible_milestones if not _cached_visible_milestones.is_empty() else (nook_miles.get_sorted_visible_milestones() if nook_miles != null else [])
+		var total_tiers_ov := 0
+		for ms_ov in vis_ms_ov:
+			total_tiers_ov += ((ms_ov as Dictionary).get("tiers", []) as Array).size()
+
+		var offers_ov := _get_visible_offers()
+		var affordable_cnt := 0
+		var unredeemed_cnt := 0
+		for of_v in offers_ov:
+			if not _is_offer_redeemed(of_v):
+				unredeemed_cnt += 1
+				if cur_miles_ov >= int(of_v.get("cost", 0)):
+					affordable_cnt += 1
+
+		var rows_ov: Array[Dictionary] = [
+			{
+				"k": "初到清单" if is_arr_ov else "今日随记",
+				"v": ("%d / %d（可盖 %d）" % [done_today_n, total_today_n, _cached_claimable_today]) if _cached_claimable_today > 0 else ("%d / %d 已记" % [done_today_n, total_today_n]),
+				"col": Color("#246E44") if _cached_claimable_today > 0 else M.COL_INK_DEEP,
+			},
+			{
+				"k": "印章收藏",
+				"v": ("%d / %d（可盖 %d）" % [total_stamps, total_tiers_ov, _cached_claimable_stamps]) if _cached_claimable_stamps > 0 else ("%d / %d 枚" % [total_stamps, total_tiers_ov]),
+				"col": Color("#246E44") if _cached_claimable_stamps > 0 else M.COL_INK_DEEP,
+			},
+			{
+				"k": "兑换柜台",
+				"v": ("%d 项可立即兑换" % affordable_cnt) if affordable_cnt > 0 else ("%d 项待解锁" % unredeemed_cnt if unredeemed_cnt > 0 else "已全部解锁"),
+				"col": Color("#C84B3E") if affordable_cnt > 0 else M.COL_SCREEN_DIM,
+			},
+		]
+
+		var btn_h_ov := 24.0 if tight_rp else 26.0
+		var btn_y_ov := sum_r.end.y - btn_h_ov - (8.0 if tight_rp else 10.0)
+		var list_y0 := sy + (20.0 if tight_rp else 24.0)
+		var list_h := btn_y_ov - 6.0 - list_y0
+		var max_rows_fit := mini(rows_ov.size(), int(floorf(list_h / 20.0)))
+		if max_rows_fit > 0 and list_h >= 24.0:
+			var box_h := minf(list_h, float(max_rows_fit) * (22.0 if not tight_rp else 20.0) + 8.0)
+			var box_r := Rect2(sx, list_y0, sw, box_h)
+			M._draw_round_box(self, box_r, Color("#F5EFE0"), Color("#DDD3BE"), 1, 7)
+			var r_step := (box_h - 6.0) / float(max_rows_fit)
+			for ri_ov in range(max_rows_fit):
+				var rd_ov := rows_ov[ri_ov]
+				var ry_ov := box_r.position.y + 3.0 + float(ri_ov) * r_step
+				var r_base := M.text_baseline_y(ry_ov, r_step, 12)
+				var k_str := String(rd_ov["k"])
+				var k_w := M.measure_text_px(k_str, 12)
+				M.draw_text(self, f, Vector2(box_r.position.x + 8.0, r_base), k_str, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+				var v_str := M.fit_text_px(String(rd_ov["v"]), maxf(40.0, sw - k_w - 24.0), 12)
+				M.draw_text(self, f, Vector2(box_r.position.x + 8.0, r_base), v_str, HORIZONTAL_ALIGNMENT_RIGHT, sw - 16.0, 12, rd_ov["col"] as Color)
+
+		var gap_b := 6.0
+		var half_w := floorf((sw - gap_b) * 0.5)
+		var stamps_btn_r := Rect2(sx, btn_y_ov, half_w, btn_h_ov)
+		var redeem_btn_r := Rect2(sx + half_w + gap_b, btn_y_ov, sw - half_w - gap_b, btn_h_ov)
+		var st_tone := "mint" if _cached_claimable_stamps > 0 else "normal"
+		var st_bf := M.draw_keycap(self, stamps_btn_r, st_tone, _kstate.is_pressed("ov_goto_stamps"), _kstate.is_hovered("ov_goto_stamps"))
+		M.draw_text(self, f, Vector2(st_bf.position.x, M.text_baseline_y(st_bf.position.y, st_bf.size.y, 12)), "印章册", HORIZONTAL_ALIGNMENT_CENTER, st_bf.size.x, 12, M.COL_ON_INK if st_tone == "mint" else M.COL_INK_DEEP)
+		_right_hit_items.append({"id": "ov_goto_stamps", "kind": "goto_tab", "tab": "stamps", "rect_global": stamps_btn_r})
+		var rd_tone := "coral" if affordable_cnt > 0 else "normal"
+		var rd_bf := M.draw_keycap(self, redeem_btn_r, rd_tone, _kstate.is_pressed("ov_goto_redeem"), _kstate.is_hovered("ov_goto_redeem"))
+		M.draw_text(self, f, Vector2(rd_bf.position.x, M.text_baseline_y(rd_bf.position.y, rd_bf.size.y, 12)), "前往兑换", HORIZONTAL_ALIGNMENT_CENTER, rd_bf.size.x, 12, M.COL_HOT_INK if rd_tone == "coral" else M.COL_INK_DEEP)
+		_right_hit_items.append({"id": "ov_goto_redeem", "kind": "goto_tab", "tab": "redeem", "rect_global": redeem_btn_r})
 
 
 func _draw_right_stamp_inspector(f: Font, inner: Rect2) -> void:

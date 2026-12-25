@@ -506,7 +506,7 @@ static func can_place_in_harbor(slot_dict: Dictionary, p_db: Variant) -> Diction
 		return {"ok": false, "reason": "banned_item"}
 	var raw_meta: Variant = slot_dict.get("meta", {})
 	var meta_d: Dictionary = raw_meta as Dictionary if (raw_meta is Dictionary) else {}
-	if bool(meta_d.get("locked", false)):
+	if bool(meta_d.get("locked", false)) or bool(meta_d.get("protected", false)) or bool(meta_d.get("keepsake", false)):
 		return {"ok": false, "reason": "locked"}
 	var cat := String(p_db.call("get_item_category", iid))
 	if cat != "furniture":
@@ -530,7 +530,7 @@ static func can_drop_in_harbor(slot_dict: Dictionary, slot_idx: int, p_pockets: 
 		return {"ok": false, "reason": "equipped_slot"}
 	var raw_meta: Variant = slot_dict.get("meta", {})
 	var meta_d: Dictionary = raw_meta as Dictionary if (raw_meta is Dictionary) else {}
-	if bool(meta_d.get("locked", false)):
+	if bool(meta_d.get("locked", false)) or bool(meta_d.get("protected", false)) or bool(meta_d.get("keepsake", false)):
 		return {"ok": false, "reason": "locked"}
 	var iid := String(slot_dict.get("id", "")).strip_edges()
 	var lower_id := iid.to_lower()

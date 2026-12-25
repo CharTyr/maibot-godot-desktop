@@ -51,6 +51,7 @@ var _split_btn_rects: Dictionary = {} # minus, plus, q_one, q_half, q_keep1, can
 # Direct drag-and-drop reordering / stacking / swapping across pocket slots
 var _drag_press_slot: int = -1
 var _drag_press_pos: Vector2 = Vector2.ZERO
+var _drag_press_sig: String = ""
 var _drag_active: bool = false
 var _drag_pos: Vector2 = Vector2.ZERO
 var _drag_target_slot: int = -1
@@ -154,6 +155,8 @@ func close_modal() -> void:
 
 func refresh() -> void:
 	if is_open:
+		if _drag_press_slot >= 0 and _slot_drag_sig(_peek_slot(_drag_press_slot)) != _drag_press_sig:
+			_reset_drag()
 		if _selected_slot >= 0 and _peek_slot(_selected_slot).is_empty():
 			_selected_slot = -1
 		if _split_pop_open:
@@ -172,8 +175,15 @@ func refresh() -> void:
 		queue_redraw()
 
 
+static func _slot_drag_sig(sd: Dictionary) -> String:
+	if sd.is_empty():
+		return ""
+	return "%s|%d|%s" % [String(sd.get("id", "")), int(sd.get("qty", 1)), String(sd.get("variant", ""))]
+
+
 func _reset_drag() -> void:
 	_drag_press_slot = -1
+	_drag_press_sig = ""
 	_drag_active = false
 	_drag_target_slot = -1
 
@@ -540,8 +550,7 @@ func _resolve_outside_drop_state(slot_idx: int, cursor_pos: Vector2) -> Dictiona
 	if sd.is_empty():
 		return {}
 	var iid := String(sd.get("id", ""))
-	var meta_d: Dictionary = (sd.get("meta", {}) as Dictionary) if (sd.get("meta") is Dictionary) else {}
-	var is_locked := bool(meta_d.get("locked", false))
+	var is_locked := pockets.is_slot_locked(slot_idx)
 	if is_locked:
 		return {"mode": "blocked", "badge": "已锁定", "toast": "已锁定的物品不可直接丢出"}
 	if iid in ["camp_tent_kit", "partner_cabin_kit", "harbor_pass"]:
@@ -703,24 +712,27 @@ func _gui_input(event: InputEvent) -> void:
 		if not mb.pressed:
 			if mb.button_index == MOUSE_BUTTON_LEFT and _drag_press_slot >= 0:
 				var src_s := _drag_press_slot
+				var expected_sig := _drag_press_sig
 				var was_drag := _drag_active
+				var cur_sig := _slot_drag_sig(_peek_slot(src_s))
+				var sig_valid := (not expected_sig.is_empty()) and (cur_sig == expected_sig)
 				var dst_s := _slot_at_point(mb.position)
-				var outside_drop := _resolve_outside_drop_state(src_s, mb.position) if (was_drag and dst_s < 0) else {}
+				var outside_drop := _resolve_outside_drop_state(src_s, mb.position) if (was_drag and sig_valid and dst_s < 0) else {}
 				_reset_drag()
 				if was_drag:
-					if dst_s >= 0 and dst_s != src_s:
+					if sig_valid and dst_s >= 0 and dst_s != src_s:
 						var mode := _drag_drop_mode(src_s, dst_s)
 						ValleyPocketUiTheme.play_sfx("confirm" if mode == "merge" else "tab", self)
 						_selected_slot = dst_s
 						action_requested.emit("move_slot", src_s, {"target_slot": dst_s})
-					elif not outside_drop.is_empty():
+					elif sig_valid and not outside_drop.is_empty():
 						var od_mode := String(outside_drop.get("mode", ""))
 						if od_mode == "drop":
 							ValleyPocketUiTheme.play_sfx("confirm", self)
 							action_requested.emit("drop", src_s, {"keep_open": true})
 						elif od_mode == "harbor_drop":
 							ValleyPocketUiTheme.play_sfx("confirm", self)
-							action_requested.emit("harbor_drop", src_s, {})
+							action_requested.emit("harbor_drop", src_s, {"keep_open": true})
 						elif od_mode == "blocked":
 							ValleyPocketUiTheme.play_sfx("deny", self)
 							var od_toast := String(outside_drop.get("toast", ""))
@@ -817,6 +829,7 @@ func _gui_input(event: InputEvent) -> void:
 			if not sd.is_empty():
 				_drag_press_slot = hit_i
 				_drag_press_pos = mb.position
+				_drag_press_sig = _slot_drag_sig(sd)
 				_drag_pos = mb.position
 				_drag_active = false
 				_drag_target_slot = hit_i
@@ -968,7 +981,7 @@ func _draw() -> void:
 			var iid := String(sd.get("id", ""))
 			var var_s := String(sd.get("variant", ""))
 			var qty := int(sd.get("qty", 1))
-			var is_locked := (sd.get("meta") is Dictionary and bool((sd.get("meta") as Dictionary).get("locked", false)))
+			var is_locked := pockets != null and pockets.is_slot_locked(i)
 			var thumb := _get_item_thumb(iid, var_s)
 			var item_mod := Color(1.0, 1.0, 1.0, 0.34) if is_drag_src else Color.WHITE
 			if is_locked and not is_drag_src:
@@ -1144,7 +1157,7 @@ func _draw() -> void:
 	# Floating Lifted Item Ghost Following Cursor While Dragging!
 	if _drag_active and _drag_press_slot >= 0 and pockets != null:
 		var dsd := _peek_slot(_drag_press_slot)
-		if not dsd.is_empty():
+		if not dsd.is_empty() and _slot_drag_sig(dsd) == _drag_press_sig:
 			var d_iid := String(dsd.get("id", ""))
 			var d_var := String(dsd.get("variant", ""))
 			var d_qty := int(dsd.get("qty", 1))

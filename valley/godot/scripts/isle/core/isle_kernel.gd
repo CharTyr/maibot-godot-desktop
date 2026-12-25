@@ -4164,6 +4164,11 @@ func _on_world_hovered(screen_pos: Vector2, hit: Dictionary) -> void:
 		ui_root.set_world_hover(screen_pos, String(acts[0].get("label", "")), String(acts[0].get("icon", "")))
 
 
+var _last_single_click_ms: int = -99999
+var _last_single_click_pos: Vector2 = Vector2(-9999.0, -9999.0)
+var _last_single_click_cell: Vector2i = Vector2i(-999, -999)
+
+
 func _on_world_left_clicked(screen_pos: Vector2, hit: Dictionary) -> void:
 	_cancel_fell_tree_sequence()
 	if is_building_place_mode():
@@ -4187,6 +4192,13 @@ func _on_world_left_clicked(screen_pos: Vector2, hit: Dictionary) -> void:
 		return
 	if ui_root != null:
 		ui_root.close_context_menu()
+	var now_lmb_ms := Time.get_ticks_msec()
+	var hit_cell_sc: Vector2i = hit.get("cell", Vector2i(-999, -999)) as Vector2i
+	if bool(hit.get("is_double_click", false)) and _last_single_click_ms >= 0 and (now_lmb_ms - _last_single_click_ms) <= IsleContextMenuScript.DOUBLE_CLICK_MS:
+		var same_spot := screen_pos.distance_to(_last_single_click_pos) <= 28.0 or (hit_cell_sc.x >= 0 and hit_cell_sc == _last_single_click_cell)
+		if same_spot:
+			_last_single_click_ms = -99999
+			return
 	if bool(hit.get("ok", false)) and not bool(hit.get("indoor", false)) and terrain_chunks != null and hit.has("cell"):
 		var hc := hit["cell"] as Vector2i
 		var amap_h := _active_outdoor_map()
@@ -4195,14 +4207,22 @@ func _on_world_left_clicked(screen_pos: Vector2, hit: Dictionary) -> void:
 			terrain_chunks.push_water_ripple(Vector2(hwp.x, hwp.z), 0.95)
 	var acts := resolve_world_actions(hit)
 	if acts.is_empty():
+		_last_single_click_ms = -99999
 		return
 	var k0 := String(acts[0].get("kind", ""))
 	# Single-option non-consumable interactions execute directly on left-click without popping a 1-item menu!
 	# Multi-option interactables (acts.size() >= 2) & explicit-confirmation trades spring open bouncy icon-led action pills.
-	var require_menu := bool(acts[0].get("confirm_menu", false)) or k0 == "trade_otter"
+	var require_menu := bool(acts[0].get("confirm_menu", false)) or k0 == "trade_otter" or k0 == "return_from_harbor"
 	if (acts.size() == 1 and not require_menu) or k0 == "reel_fish":
+		if acts.size() == 1 and not require_menu and k0 != "walk" and k0 != "reel_fish":
+			_last_single_click_ms = now_lmb_ms
+			_last_single_click_pos = screen_pos
+			_last_single_click_cell = hit_cell_sc
+		else:
+			_last_single_click_ms = -99999
 		_dispatch_rimworld_action(acts[0])
 		return
+	_last_single_click_ms = -99999
 	if ui_root != null:
 		_show_world_menu(screen_pos, acts)
 	else:
@@ -7854,8 +7874,9 @@ func _on_pocket_action(action: String, slot_idx: int, extra: Dictionary) -> void
 			var hd_r: Dictionary = harbor_shared_items.drop_gift_from_pocket(slot_idx, get_player_cell(), _get_facing_cell_dir())
 			if bool(hd_r.get("ok", false)):
 				ValleyPocketUiTheme.play_sfx("confirm", self)
+				_sync_player_handheld_prop()
 				if ui_root != null:
-					if ui_root.has_modal_built("pocket_modal") and ui_root.pocket_modal.is_open:
+					if not bool(extra.get("keep_open", false)) and ui_root.has_modal_built("pocket_modal") and ui_root.pocket_modal.is_open:
 						ui_root.pocket_modal.close_modal()
 					ui_root.refresh_all_views()
 					ui_root.show_toast("已将礼物放在海港地面")
@@ -7867,6 +7888,11 @@ func _on_pocket_action(action: String, slot_idx: int, extra: Dictionary) -> void
 	if is_on_harbor() and action in ["place", "place_3d", "drop", "plant", "bury_bells", "apply_compost", "pitch_tent", "place_partner_cabin", "place_tailor_kit"]:
 		if ui_root != null:
 			ui_root.show_toast("海港暂不支持摆放、栽种或丢弃物品")
+		return
+	if action == "drop" and pockets.is_slot_locked(slot_idx):
+		ValleyPocketUiTheme.play_sfx("deny", self)
+		if ui_root != null:
+			ui_root.show_toast("已锁定的物品不可丢弃")
 		return
 	if action == "drop" and String(pockets.get_slot(slot_idx).get("id", "")) in ["camp_tent_kit", "partner_cabin_kit", "harbor_pass"]:
 		if ui_root != null:
@@ -10641,7 +10667,7 @@ func _sync_rain_crop_watering_if_raining() -> void:
 			return
 	else:
 		touched = farming.sync_rain_watering(tile_map)
-	if not touched.is_empty() and world_props != null:
+	if not touched.is_empty() and world_props != null and (interior_stage == null or not interior_stage.is_active):
 		var pc_rw := get_player_cell()
 		world_props.sync_active_props(IsleTileMapScript.cell_to_acre(pc_rw.x, pc_rw.y), 1, true)
 
@@ -16450,7 +16476,7 @@ func _sync_isle_atmosphere(force: bool = false) -> void:
 		autonomy.sync_weather_and_time_props(rain_now, eff_h, cat_a)
 	if not is_in and not _temporary_tool_visible and hero_life != null and hero_life.local(self):
 		_sync_player_handheld_prop()
-	if not is_in and not checkin_open:
+	if not checkin_open:
 		_sync_rain_crop_watering_if_raining()
 
 

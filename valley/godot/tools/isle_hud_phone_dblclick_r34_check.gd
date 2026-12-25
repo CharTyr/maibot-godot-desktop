@@ -207,9 +207,40 @@ func _test_1_stationary_fps_and_focus_pet_hygiene(game: Control, k: Node) -> voi
 		mb_up.position = mm_up.position
 		pet._on_overlay_gui_input(mb_up)
 	_assert(
-		sb_ok and pet._chat_scroll_offset < scroll_before - 5.0 and not pet._chat_sb_dragging and not pet._dragging,
+		sb_ok and pet._chat_scroll_offset < scroll_before - 5.0 and not pet._chat_sb_dragging and not pet._dragging and not pet._lmb_down,
 		"1.3d Desktop Pet chat drawer scrollbar drags smoothly without starting window drag",
 		{"max_scroll": pet._chat_max_scroll, "before": scroll_before, "after": pet._chat_scroll_offset}
+	)
+	# 1.3e Mid-thumb zero-jump + off-control release via _input + track click jump never sets _lmb_down/_dragging
+	if sb_ok:
+		pet._update_chat_scrollbar_metrics()
+		var sc_mid_before: float = pet._chat_scroll_offset
+		var th_now: Rect2 = pet._chat_sb_thumb_ui
+		var dn_mid := InputEventMouseButton.new()
+		dn_mid.button_index = MOUSE_BUTTON_LEFT
+		dn_mid.pressed = true
+		dn_mid.position = Vector2(th_now.get_center().x, th_now.position.y + th_now.size.y * 0.65) * pet._ui_scale_f
+		pet._on_overlay_gui_input(dn_mid)
+		var no_jump_ok: bool = bool(pet._chat_sb_dragging) and is_equal_approx(float(pet._chat_scroll_offset), sc_mid_before) and not bool(pet._lmb_down) and not bool(pet._dragging)
+		var rel_off := InputEventMouseButton.new()
+		rel_off.button_index = MOUSE_BUTTON_LEFT
+		rel_off.pressed = false
+		rel_off.position = Vector2(-20.0, -20.0)
+		pet._input(rel_off)
+		_assert(
+			no_jump_ok and not pet._chat_sb_dragging and not pet._lmb_down and not pet._dragging,
+			"1.3e Desktop Pet IsleScrollbarDrag preserves mid-thumb grab with zero jump and releases cleanly off-control",
+			{"no_jump_ok": no_jump_ok, "sb_drag": pet._chat_sb_dragging, "lmb": pet._lmb_down}
+		)
+	# 1.3f Offline Desktop Pet never emits unprompted thinking/speech bubbles even if stale flag set
+	var prev_think := bool(comp.get("is_thinking"))
+	comp.is_thinking = true
+	var off_bub: Dictionary = pet._resolve_active_bubble_info(k.player_actor)
+	comp.is_thinking = prev_think
+	_assert(
+		off_bub.is_empty() or String(off_bub.get("full_text", "")).is_empty(),
+		"1.3f Offline Desktop Pet emits zero unprompted speech/thinking text bubbles",
+		off_bub
 	)
 	pet.close_chat_drawer()
 
@@ -742,8 +773,81 @@ func _test_5_fast_double_click_and_tree_safety(k: Node) -> void:
 	var conf_acts: Array[Dictionary] = [{"kind": "return_from_harbor", "label": "返航回家", "confirm_menu": true}]
 	cm.open_at(Vector2(300, 220), conf_acts)
 	cm._input(mb_tk)
-	cm.action_selected.disconnect(td_cb)
 	_assert(
 		int(ticket_dispatched["count"]) == 0 and not cm.is_open,
 		"5.6 Fast double-click on confirm_menu action never auto-dispatches"
 	)
+
+	# 5.7 Far-away double_click (>28px from _anchor_pos) MUST NOT trigger first action even when mb.double_click==true!
+	var safe_acts: Array[Dictionary] = [
+		{"kind": "chop_tree", "label": "取木"},
+		{"kind": "tree", "label": "摇树"},
+	]
+	cm.open_at(Vector2(300, 220), safe_acts)
+	var mb_far := InputEventMouseButton.new()
+	mb_far.button_index = MOUSE_BUTTON_LEFT
+	mb_far.pressed = true
+	mb_far.double_click = true
+	mb_far.position = Vector2(360, 220) # 60px away (> 28px)
+	cm._input(mb_far)
+	_assert(
+		int(ticket_dispatched["count"]) == 0 and not cm.is_open,
+		"5.7 Far-away mb.double_click (>28px from anchor) closes menu without auto-executing"
+	)
+
+	# 5.8 fell_tree & return_from_harbor & trade_otter blocked by kind even if flags omitted!
+	for blk_act in [
+		{"kind": "fell_tree", "label": "砍断"},
+		{"kind": "return_from_harbor", "label": "返航回家"},
+		{"kind": "trade_otter", "label": "送扇贝给浪哲"},
+	]:
+		var ba_arr: Array[Dictionary] = [blk_act]
+		cm.open_at(Vector2(300, 220), ba_arr)
+		cm._input(mb_tk)
+	cm.action_selected.disconnect(td_cb)
+	_assert(
+		int(ticket_dispatched["count"]) == 0,
+		"5.8 fell_tree, return_from_harbor, and trade_otter NEVER auto-dispatch on double-click even without flags",
+		ticket_dispatched
+	)
+
+	# 5.9 Single-option double-click dedup: double-clicking a single-option bare-handed mature crop harvests ONCE and never triggers a 2nd action!
+	k.pockets.unequip()
+	var c_dbl := Vector2i(-1, -1)
+	var c_stand := Vector2i(-1, -1)
+	for cz in range(25, 85):
+		for cx in range(25, 85):
+			if k.tile_map.get_ground(cx, cz) == 1 and k.tile_map.get_any_placement_at(cx, cz).is_empty() and k.tile_map.get_walkable_land(cx, cz + 1):
+				c_dbl = Vector2i(cx, cz)
+				c_stand = Vector2i(cx, cz + 1)
+				break
+		if c_dbl.x >= 0:
+			break
+	if c_dbl.x >= 0:
+		k.tile_map.add_placement({
+			"id": "r34_dbl_single_crop",
+			"kind": "crop",
+			"item_id": "start_tomato",
+			"cx": c_dbl.x,
+			"cz": c_dbl.y,
+			"w": 1,
+			"h": 1,
+			"blocking": false,
+			"meta": {"crop_type": "tomato", "produce_id": "crop_tomato", "stage": 3, "yield_count": 1, "watered_days": 0},
+		})
+		k.teleport_player_to_cell(c_stand)
+		var crop_wp: Vector3 = k.tile_map.cell_center_world(c_dbl.x, c_dbl.y)
+		var hit_c1 := {"ok": true, "indoor": false, "cell": c_dbl, "pos": crop_wp, "is_double_click": false}
+		var hit_c2 := {"ok": true, "indoor": false, "cell": c_dbl, "pos": crop_wp, "is_double_click": true}
+		var before_tom: int = k.pockets.count_item("crop_tomato")
+		k._on_world_left_clicked(Vector2(330, 207), hit_c1)
+		var stage_after_1: int = int(((k.tile_map.placements["r34_dbl_single_crop"] as Dictionary).get("meta", {}) as Dictionary).get("stage", 0))
+		k._on_world_left_clicked(Vector2(330, 207), hit_c2)
+		_assert(
+			k.pockets.count_item("crop_tomato") == before_tom + 1
+			and stage_after_1 == 1
+			and not k.player_controller.is_moving()
+			and not cm.is_open,
+			"5.9 Single-option double-click executes harvest once on click #1 and swallows duplicate click #2 without walking or opening menu",
+			{"tom": k.pockets.count_item("crop_tomato"), "stage": stage_after_1, "moving": k.player_controller.is_moving(), "menu": cm.is_open}
+		)

@@ -213,6 +213,21 @@ func _test_data_and_legacy_hydration() -> void:
 			bad_hits.append("short_ms_desc:%s" % String(ms.get("id", "")))
 	_assert(bad_hits.is_empty(), "all_life_marks_descriptions_crystal_clear_with_targets", bad_hits)
 
+	# Verify focus_sessions_completed milestone & daily task describe completing Pomodoro focus (not merely opening)
+	var focus_ms_ok := false
+	for ms_f in db.milestones:
+		var mfd := ms_f as Dictionary
+		if String(mfd.get("stat", "")) == "focus_sessions_completed":
+			var fdsc := String(mfd.get("desc", ""))
+			focus_ms_ok = ("完成" in fdsc or "完整结束" in fdsc) and ("番茄" in fdsc or "专注" in fdsc)
+	var focus_mp_ok := false
+	for mp_f in db.miles_plus_pool:
+		var mpd := mp_f as Dictionary
+		if String(mpd.get("stat", "")) == "focus_sessions_completed":
+			var ft := String(mpd.get("title", ""))
+			focus_mp_ok = ("完成" in ft) and ("番茄" in ft or "专注" in ft)
+	_assert(focus_ms_ok and focus_mp_ok, "focus_sessions_completed_copy_accurately_requires_completion")
+
 	# Verify existing save import_save_dict hydrates stale card titles/places from nook_miles.json!
 	var nm := IsleNookMilesScript.new()
 	nm.setup(db)
@@ -258,6 +273,7 @@ func _test_copy_contract_audit() -> void:
 		if miles_src.find(bad) >= 0:
 			leaks.append(bad)
 	_assert(leaks.is_empty(), "nook_miles_modal_zero_preachy_filler_and_zero_pinned_tag", leaks)
+	_assert(miles_src.find("pinned_offer_id") < 0 and miles_src.find("\"pin_offer\"") < 0, "nook_miles_modal_zero_dead_pinned_offer_refs")
 	_assert(miles_src.find("signal pin_offer_requested") >= 0, "nook_miles_modal_preserves_pin_offer_signal")
 	_assert(miles_src.find("还差 %s 印记") >= 0, "nook_miles_modal_redeem_counter_shows_deficit_pill")
 	_assert(miles_src.find("当前累计：%s") >= 0, "nook_miles_modal_stamp_inspector_shows_factual_total")
@@ -308,6 +324,22 @@ func _test_multi_res_layouts(kernel: Node) -> void:
 			var mr: Rect2 = mm._panel_rect
 			var ok_m := mr.position.x >= -0.5 and mr.position.y >= -0.5 and mr.end.x <= float(res.x) + 0.5 and mr.end.y <= float(res.y) + 0.5
 			_assert(ok_m, "miles_modal_bounds_%s_%s" % [tab, rtag], mr)
+		if res.x >= 800:
+			mm.open_modal("today")
+			mm._draw()
+			var has_ov_redeem := false
+			var has_ov_stamps := false
+			var has_dead_pin := false
+			for rh in mm._right_hit_items:
+				var rk := String((rh as Dictionary).get("kind", ""))
+				var rid := String((rh as Dictionary).get("id", ""))
+				if rk == "pin_offer":
+					has_dead_pin = true
+				elif rid == "ov_goto_redeem":
+					has_ov_redeem = true
+				elif rid == "ov_goto_stamps":
+					has_ov_stamps = true
+			_assert(has_ov_redeem and has_ov_stamps and not has_dead_pin, "miles_today_right_page_overview_reclaims_space_without_pin_%s" % rtag, mm._right_hit_items)
 		mm.close_modal()
 
 		_set_res(pm, res)

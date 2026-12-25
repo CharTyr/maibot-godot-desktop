@@ -25,6 +25,7 @@ const IsleMaiBotClientScript = preload("res://scripts/isle/agents/isle_maibot_cl
 const IsleAgentLivingScript = preload("res://scripts/isle/agents/isle_agent_living.gd")
 const IsleHousekeepingScript = preload("res://scripts/isle/agents/isle_housekeeping.gd")
 const IsleHarborGenScript = preload("res://scripts/isle/world/isle_harbor_gen.gd")
+const IsleWeatherScript = preload("res://scripts/isle/world/isle_weather.gd")
 
 class FakeReadyClient extends IsleMaiBotClientScript:
 	func is_ready() -> bool:
@@ -169,6 +170,51 @@ func _test_item_10_agent_silence(k: IsleKernelScript) -> void:
 	gw.revoke_resident("clover")
 	_assert(not comp.has_live_agent_connection(), "10.12 Revoking gateway returns companion to offline silence")
 
+	# 10.13 Late/in-flight async reply arriving AFTER disconnect or bound-resident mismatch is dropped cleanly!
+	comp.client.state = IsleMaiBotClientScript.ConnState.DISCONNECTED
+	k.player_actor.clear_pixel_bubble()
+	var msgs_pre_late: int = comp.get_messages().size()
+	comp._on_client_command_received({
+		"id": "late_cmd_1",
+		"type": "reply",
+		"message_id": "late_msg_1",
+		"parts": [{"type": "text", "text": "断连后迟到的回复"}],
+	})
+	_assert(
+		comp.get_messages().size() == msgs_pre_late and k.player_actor.active_bubble_info.is_empty(),
+		"10.13a Late reply arriving after disconnect is dropped with zero message & zero bubble"
+	)
+	var late_cli := FakeReadyClient.new()
+	late_cli.state = IsleMaiBotClientScript.ConnState.READY
+	late_cli.connection_id = "active-conn-2"
+	var saved_c2: Variant = comp.client
+	comp.client = late_cli
+	comp._on_client_command_received({
+		"id": "late_cmd_2",
+		"type": "reply",
+		"message_id": "late_msg_2",
+		"connection_id": "stale-conn-1",
+		"parts": [{"type": "text", "text": "旧连接迟到回复"}],
+	})
+	comp._on_client_command_received({
+		"id": "late_cmd_3",
+		"type": "reply",
+		"message_id": "late_msg_3",
+		"resident_id": "starter_uchi",
+		"parts": [{"type": "text", "text": "错误居民回复"}],
+	})
+	_assert(
+		comp.get_messages().size() == msgs_pre_late and k.player_actor.active_bubble_info.is_empty(),
+		"10.13b Stale connection_id or mismatched resident_id reply is dropped cleanly"
+	)
+	# 10.14 Switching bound_resident_id resets presenter and clears owned bubble on old resident
+	comp._apply_presenter_reply("连线中的一句对话")
+	_assert(not k.player_actor.active_bubble_info.is_empty(), "10.14a Connected presenter displays reply bubble on bound resident")
+	comp.set_bound_resident("starter_uchi")
+	_assert(k.player_actor.active_bubble_info.is_empty(), "10.14b Switching bound_resident_id resets presenter and clears old resident bubble")
+	comp.set_bound_resident("clover")
+	comp.client = saved_c2
+
 
 func _test_item_11_ornamental_and_auto_farming(k: IsleKernelScript) -> void:
 	print("-- Item 11: Delete Ornamental & Autonomous Flora/Crop Rules --")
@@ -249,6 +295,18 @@ func _test_item_11_ornamental_and_auto_farming(k: IsleKernelScript) -> void:
 	k.villagers.life.fullness = 80.0
 	k.home.fridge_items.clear()
 
+	# 11.14 Arrival-time re-check in hero_life.work(): if fridge refills mid-walk before arrival, cancels without harvesting!
+	k.home.fridge_items.append({"id": "crop_wheat", "qty": 8, "meta": {}})
+	k.teleport_player_to_cell(Vector2i(auto_cell.x, auto_cell.y + 1))
+	var work_cancel := k.hero_life.work(k, ap_pid, true, "harvest_crop")
+	var stg_still: int = int(((k.tile_map.placements[ap_pid] as Dictionary).get("meta", {}) as Dictionary).get("stage", 0))
+	_assert(
+		not bool(work_cancel.get("ok", true)) and String(work_cancel.get("reason", "")) == "not_auto_harvestable" and stg_still == 3,
+		"11.14 hero_life.work() re-checks can_auto_harvest_crop on arrival and aborts cleanly when fridge was refilled",
+		{"res": work_cancel, "stage": stg_still}
+	)
+	k.home.fridge_items.clear()
+
 
 func _test_item_12_pocket_outside_drop(k: IsleKernelScript) -> void:
 	print("-- Item 12: Pocket Drag-Outside-Panel Drop --")
@@ -327,14 +385,90 @@ func _test_item_12_pocket_outside_drop(k: IsleKernelScript) -> void:
 	var st_sw: Dictionary = do_drag.call(0, outside_pt)
 	_assert(String(st_sw.get("mode", "")) == "blocked" and String(st_sw.get("badge", "")) == "海面不可丢", "12.9 Swimming outside drag blocked cleanly", st_sw)
 
-	# 6. Harbor outdoors -> harbor_drop; Harbor indoors -> blocked!
+	# 6. Harbor outdoors -> harbor_drop with keep_open=true; Harbor indoors -> blocked!
 	pm.is_swimming = false; pm.on_harbor_mode = true; pm.in_harbor_interior = false
 	var st_hb: Dictionary = do_drag.call(0, outside_pt)
 	_assert(String(st_hb.get("mode", "")) == "harbor_drop" and String(st_hb.get("badge", "")) == "松开分享", "12.10 Harbor outdoors resolves to harbor_drop / 松开分享", st_hb)
-	_assert(emitted.size() == 1 and String(emitted[0]["action"]) == "harbor_drop", "12.11 Harbor outdoors emits harbor_drop", emitted)
+	_assert(emitted.size() == 1 and String(emitted[0]["action"]) == "harbor_drop" and bool((emitted[0]["extra"] as Dictionary).get("keep_open", false)), "12.11 Harbor outdoors emits harbor_drop with keep_open=true", emitted)
 	pm.in_harbor_interior = true
 	var st_hbi: Dictionary = do_drag.call(0, outside_pt)
 	_assert(String(st_hbi.get("mode", "")) == "blocked" and String(st_hbi.get("badge", "")) == "室内不可放", "12.12 Harbor indoors blocks outside drop", st_hbi)
+
+	# 7. Hardening: protected & keepsake meta flags blocked in BOTH UI & kernel drop_from_pocket!
+	pm.on_harbor_mode = false; pm.in_harbor_interior = false; pm.in_interior = false; pm.is_swimming = false
+	k.pockets.reset_fresh(20)
+	k.pockets.add_item("wood_normal", 1, -1, "", {"protected": true}) # slot 0
+	k.pockets.add_item("stone", 1, -1, "", {"keepsake": true}) # slot 1
+	k.pockets.add_item("tool_shovel", 1) # slot 2
+	k.pockets.equip_slot(2)
+	pm.refresh()
+	var st_prot: Dictionary = do_drag.call(0, outside_pt)
+	var st_keep: Dictionary = do_drag.call(1, outside_pt)
+	var kr_prot := k.trees.drop_from_pocket(0, drop_cell, Vector2i(0, 1))
+	var kr_keep := k.trees.drop_from_pocket(1, drop_cell, Vector2i(0, 1))
+	_assert(
+		String(st_prot.get("mode", "")) == "blocked" and String(st_keep.get("mode", "")) == "blocked"
+		and not bool(kr_prot.get("ok", true)) and String(kr_prot.get("reason", "")) == "item_protected"
+		and not bool(kr_keep.get("ok", true)) and String(kr_keep.get("reason", "")) == "item_protected"
+		and k.pockets.count_item("wood_normal") == 1 and k.pockets.count_item("stone") == 1,
+		"12.13 protected & keepsake slots are blocked in both UI drag-outside and kernel drop_from_pocket",
+		{"prot": kr_prot, "keep": kr_keep}
+	)
+
+	# 8. Hardening: Mid-drag slot fingerprint verification cancels drop if inventory changes mid-drag!
+	k.pockets.add_item("fruit_apple", 2) # slot 3
+	pm.refresh()
+	emitted.clear()
+	var start_s3 := pm._slot_rects[3].get_center()
+	var dn_fp := InputEventMouseButton.new()
+	dn_fp.button_index = MOUSE_BUTTON_LEFT; dn_fp.pressed = true; dn_fp.position = start_s3
+	pm._gui_input(dn_fp)
+	var mv_fp := InputEventMouseMotion.new()
+	mv_fp.button_mask = MOUSE_BUTTON_MASK_LEFT; mv_fp.position = outside_pt
+	pm._gui_input(mv_fp)
+	# Mutate slot 3 mid-drag (e.g. inventory sorted or replaced) BEFORE mouse release!
+	k.pockets.slots[3] = {"id": "fruit_peach", "qty": 1, "durability": 0, "variant": "", "meta": {}}
+	var up_fp := InputEventMouseButton.new()
+	up_fp.button_index = MOUSE_BUTTON_LEFT; up_fp.pressed = false; up_fp.position = outside_pt
+	pm._gui_input(up_fp)
+	_assert(
+		emitted.is_empty() and k.pockets.count_item("fruit_peach") == 1,
+		"12.14 Mid-drag slot change fails fingerprint check and cancels drop without dropping wrong item",
+		emitted
+	)
+
+	# 9. Hardening: Dropping an equipped tool clears equipped_slot cleanly; failed drop leaves state intact!
+	var eq_drop_cell := _find_open_grass_cell(k.tile_map, k.onboarding.player_tent_cell, 12)
+	k.teleport_player_to_cell(eq_drop_cell)
+	k._on_pocket_action("drop", 2, {"keep_open": true})
+	_assert(
+		k.pockets.equipped_slot == -1 and k.pockets.get_slot(2).is_empty(),
+		"12.15 Dropping equipped tool clears equipped_slot safely"
+	)
+
+	# Surrounded by blocked placements -> drop fails atomically without altering pocket qty or equipped_slot!
+	k.pockets.add_item("tool_net", 1) # slot 2
+	k.pockets.equip_slot(2)
+	var blk_c := _find_open_grass_cell(k.tile_map, k.onboarding.player_tent_cell, 15)
+	var blk_pids: Array[String] = []
+	for dz_b in range(-2, 3):
+		for dx_b in range(-2, 3):
+			var bc := Vector2i(blk_c.x + dx_b, blk_c.y + dz_b)
+			if k.tile_map.in_bounds(bc.x, bc.y) and k.tile_map.get_any_placement_at(bc.x, bc.y).is_empty():
+				var bpid := "r34_blk_%d_%d" % [bc.x, bc.y]
+				if k.tile_map.add_placement({"id": bpid, "kind": "hole", "cx": bc.x, "cz": bc.y, "w": 1, "h": 1, "blocking": false}):
+					blk_pids.append(bpid)
+	var fail_drop := k.trees.drop_from_pocket(2, blk_c, Vector2i(0, 1))
+	for bpid_r in blk_pids:
+		k.tile_map.remove_placement(bpid_r)
+	_assert(
+		not bool(fail_drop.get("ok", true))
+		and String(fail_drop.get("reason", "")) == "no_space_around"
+		and k.pockets.count_item("tool_net") == 1
+		and k.pockets.equipped_slot == 2,
+		"12.16 Failed drop when surrounded leaves pocket quantity and equipped_slot completely intact",
+		fail_drop
+	)
 
 	pm.queue_free()
 	var _s0_keep := s0_center # keep static warning silent
@@ -455,6 +589,30 @@ func _test_item_13_ambient_flora_shovel(k: IsleKernelScript) -> void:
 			break
 	_assert(not hb_any, "13.15 Harbor map disables ambient flora shovel queries cleanly")
 
+	# Real placements ALWAYS take priority over ambient flora, and cleared flora stays cleared across season changes!
+	var prio_cell := Vector2i(-1, -1)
+	for ak_p in after_hole_map.keys():
+		var cand_c := (after_hole_map[ak_p] as Dictionary)["cell"] as Vector2i
+		if cand_c != other_cell and tm.get_ground(cand_c.x, cand_c.y) == IsleTileMapScript.Ground.GRASS and tm.get_any_placement_at(cand_c.x, cand_c.y).is_empty():
+			prio_cell = cand_c
+			break
+	if prio_cell.x >= 0:
+		k.flora_genetics.plant_flower_from_item("flower_rose_red", prio_cell, tm, k.db, 100, {})
+		k.pockets.reset_fresh(20)
+		k.pockets.add_item("tool_shovel", 1)
+		k.pockets.equip_slot(0)
+		var sh_prio := k.rocks_dig.shovel_interact(prio_cell, tm, k.pockets, k.stamina, k.wallet, k.db, k.nook_miles, k.gyroids, season_s)
+		_assert(
+			bool(sh_prio.get("ok", false)) and String(sh_prio.get("action", "")) == "dug_flower",
+			"13.16 Real flower placement takes priority over ambient flora on same cell",
+			sh_prio
+		)
+	var stay_cleared_seasons := true
+	for sea_chk in ["spring", "summer", "autumn", "winter"]:
+		if not IsleWorldPropsScript.query_ambient_flora_at_cell(tm, target_cell.x, target_cell.y, sea_chk, k.rocks_dig.cleared_ambient_flora).is_empty():
+			stay_cleared_seasons = false
+	_assert(stay_cleared_seasons, "13.17 Cleared ambient flora stays cleared across all 4 seasons")
+
 
 func _test_item_14_wet_soil_and_rain_watering(k: IsleKernelScript) -> void:
 	print("-- Item 14: Wet Soil 3D Craft & Rainy-Day Crop Watering --")
@@ -514,6 +672,61 @@ func _test_item_14_wet_soil_and_rain_watering(k: IsleKernelScript) -> void:
 	var touched_ac := k.farming.sync_rain_watering(k.tile_map)
 	var md_synced: Dictionary = k.tile_map.get_ground_placement_at(c_rain_d.x, c_rain_d.y).get("meta", {}) as Dictionary
 	_assert(not touched_ac.is_empty() and bool(md_synced.get("watered_today", false)) and int(md_synced.get("dry_days", 9)) == 0 and not bool(md_synced.get("wilted", true)), "14.14 sync_rain_watering immediately waters & revives outdoor crops", md_synced)
+
+	# 14.15 Rainy-day live transition via _sync_isle_atmosphere waters crops and keeps watered_today=true after rain stops, while winter snow does not trigger is_currently_raining()!
+	var found_rain_sec := -1
+	var found_dry_after_sec := -1
+	var found_snow_sec := -1
+	var base_sec: int = k.clock.get_local_unix_sec()
+	for day_off in range(0, 365):
+		var probe_day_sec := base_sec + day_off * 86400
+		var smp := IsleWeatherScript.sample_at(k.session.world_seed, probe_day_sec, k.clock.hemisphere, k.tile_map.is_lake())
+		if found_rain_sec < 0 and String(smp.get("precipitation", "")) == "rain" and int(smp.get("precip_start_sec", -1)) > 0:
+			var pdk := int(smp["day_key"])
+			var mid_t := pdk * 86400 + int(smp["precip_start_sec"]) + 1800
+			var after_t := pdk * 86400 + int(smp["precip_end_sec"]) + 1800
+			var smp_mid := IsleWeatherScript.sample_at(k.session.world_seed, mid_t, k.clock.hemisphere, k.tile_map.is_lake())
+			var smp_aft := IsleWeatherScript.sample_at(k.session.world_seed, after_t, k.clock.hemisphere, k.tile_map.is_lake())
+			if bool(smp_mid.get("is_raining_liquid", false)) and not bool(smp_aft.get("is_raining_liquid", true)):
+				found_rain_sec = mid_t
+				found_dry_after_sec = after_t
+		if found_snow_sec < 0 and String(smp.get("precipitation", "")) == "snow" and int(smp.get("precip_start_sec", -1)) > 0:
+			var sdk := int(smp["day_key"])
+			var snow_t := sdk * 86400 + int(smp["precip_start_sec"]) + 1800
+			var smp_sn := IsleWeatherScript.sample_at(k.session.world_seed, snow_t, k.clock.hemisphere, k.tile_map.is_lake())
+			if bool(smp_sn.get("is_snowing", false)):
+				found_snow_sec = snow_t
+		if found_rain_sec >= 0 and found_snow_sec >= 0:
+			break
+	if found_rain_sec >= 0 and found_snow_sec >= 0:
+		var orig_sim_utc: int = k.clock.sim_now_utc_override
+		var tz_off: int = k.clock.timezone_offset_sec + k.clock.fixed_offset_sec
+		# Set crop dry before rain transition
+		var gp_tr := k.tile_map.get_ground_placement_at(c_rain_d.x, c_rain_d.y).duplicate(true)
+		var md_tr := (gp_tr["meta"] as Dictionary).duplicate(true)
+		md_tr["watered_today"] = false
+		gp_tr["meta"] = md_tr
+		k.tile_map.update_placement(String(gp_tr["id"]), gp_tr)
+		# Transition into liquid rain hour
+		k.clock.sim_now_utc_override = found_rain_sec - tz_off
+		k._sync_isle_atmosphere(true)
+		var rain_flag_on := k.is_currently_raining()
+		var wet_on_rain := bool((k.tile_map.get_ground_placement_at(c_rain_d.x, c_rain_d.y).get("meta", {}) as Dictionary).get("watered_today", false))
+		# Rain stops later same day -> watered_today stays true!
+		k.clock.sim_now_utc_override = found_dry_after_sec - tz_off
+		k._sync_isle_atmosphere(true)
+		var rain_flag_off := k.is_currently_raining()
+		var wet_after_stop := bool((k.tile_map.get_ground_placement_at(c_rain_d.x, c_rain_d.y).get("meta", {}) as Dictionary).get("watered_today", false))
+		# Winter snow hour -> is_currently_raining() == false
+		k.clock.sim_now_utc_override = found_snow_sec - tz_off
+		var snow_rain_flag := k.is_currently_raining()
+		k.clock.sim_now_utc_override = orig_sim_utc
+		k._sync_isle_atmosphere(true)
+		_assert(
+			rain_flag_on and wet_on_rain and not rain_flag_off and wet_after_stop and not snow_rain_flag,
+			"14.15 Liquid rain transition waters crops immediately, stays wet after rain stops, and winter snow returns is_currently_raining()==false",
+			{"on": rain_flag_on, "wet_on": wet_on_rain, "off": rain_flag_off, "wet_aft": wet_after_stop, "snow": snow_rain_flag}
+		)
 
 
 func _test_item_15_ladder_retirement(k: IsleKernelScript) -> void:

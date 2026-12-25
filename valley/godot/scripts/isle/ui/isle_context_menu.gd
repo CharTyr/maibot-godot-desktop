@@ -1088,12 +1088,13 @@ func _input(event: InputEvent) -> void:
 			# Fast double-click near anchor directly executes first non-confirmation world interaction (e.g. Tree -> 取木)!
 			if _ticket.is_empty() and not _actions.is_empty():
 				var elapsed_ms := Time.get_ticks_msec() - _open_msec
-				if (mb.double_click or (elapsed_ms >= 0 and elapsed_ms <= DOUBLE_CLICK_MS)) and mp.distance_to(_anchor_pos) <= DOUBLE_CLICK_RADIUS_UI:
+				var max_dbl_ms := 650 if mb.double_click else DOUBLE_CLICK_MS
+				if elapsed_ms >= 0 and elapsed_ms <= max_dbl_ms and mp.distance_to(_anchor_pos) <= DOUBLE_CLICK_RADIUS_UI:
 					var first_act := _actions[0]
 					var k0 := String(first_act.get("kind", ""))
-					var is_confirm := bool(first_act.get("confirm_menu", false)) or k0 == "trade_otter"
+					var is_confirm := bool(first_act.get("confirm_menu", false)) or k0 == "trade_otter" or k0 == "return_from_harbor"
 					if not is_confirm:
-						if bool(first_act.get("no_double_click", false)):
+						if bool(first_act.get("no_double_click", false)) or k0 == "fell_tree":
 							ValleyPocketUiTheme.play_sfx("deny", self)
 							var blk_toast := String(first_act.get("double_click_blocked_toast", ""))
 							close_menu(false)

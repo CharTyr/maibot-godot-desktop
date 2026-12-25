@@ -417,6 +417,8 @@ func drop_from_pocket(slot_idx: int, player_cell: Vector2i, facing_dir: Vector2i
 		return {"ok": false, "reason": "empty_slot"}
 	if String(sd.get("id", "")) in ["camp_tent_kit", "partner_cabin_kit", "harbor_pass"]:
 		return {"ok": false, "reason": "item_undroppable"}
+	if pockets.is_slot_locked(slot_idx):
+		return {"ok": false, "reason": "item_protected"}
 	var target := player_cell + facing_dir
 	var drop_cell := Vector2i(-1, -1)
 	if _can_drop_at(target.x, target.y) and tile_map.get_height(target.x, target.y) == tile_map.get_height(player_cell.x, player_cell.y):

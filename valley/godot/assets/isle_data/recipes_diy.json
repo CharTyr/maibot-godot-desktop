@@ -7,7 +7,6 @@
     {"id": "diy_flimsy_shovel", "output": "tool_flimsy_shovel", "qty": 1, "category": "tools", "starter": true, "ingredients": {"wood_hard": 5}},
     {"id": "diy_flimsy_watering_can", "output": "tool_flimsy_watering_can", "qty": 1, "category": "tools", "starter": true, "ingredients": {"wood_soft": 5}},
     {"id": "diy_vault_pole", "output": "tool_vault_pole", "qty": 1, "category": "tools", "starter": true, "ingredients": {"wood_soft": 5}},
-    {"id": "diy_ladder", "output": "tool_ladder", "qty": 1, "category": "tools", "starter": true, "ingredients": {"wood_normal": 4, "wood_hard": 4, "wood_soft": 4}},
 
     {"id": "diy_rod", "output": "tool_rod", "qty": 1, "category": "tools", "starter": false, "ingredients": {"tool_flimsy_rod": 1, "iron_nugget": 1}},
     {"id": "diy_net", "output": "tool_net", "qty": 1, "category": "tools", "starter": false, "ingredients": {"tool_flimsy_net": 1, "iron_nugget": 1}},

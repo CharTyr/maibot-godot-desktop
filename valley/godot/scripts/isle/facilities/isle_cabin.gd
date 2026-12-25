@@ -1197,79 +1197,80 @@ func from_dict(d: Dictionary) -> void:
 
 
 func _migrate_retired_items() -> void:
-	## Seamlessly migrate retired slingshot shelf entries in existing saves to standard shovel.
-	const OLD_ID := "tool_slingshot"
+	## Seamlessly migrate retired slingshot / ladder shelf entries in existing saves to standard shovel.
+	const RETIRED_IDS: Array[String] = ["tool_slingshot", "tool_ladder"]
 	const NEW_ID := "tool_shovel"
-	if rooms.get("tools") is Array:
-		var t_arr: Array = rooms["tools"]
-		var idx := t_arr.find(OLD_ID)
-		if idx >= 0:
-			if t_arr.has(NEW_ID):
-				var replacement := ""
-				var default_tools: Array = initial["tools"] as Array
-				if idx < default_tools.size() and not t_arr.has(default_tools[idx]):
-					replacement = String(default_tools[idx])
+	for old_id in RETIRED_IDS:
+		if rooms.get("tools") is Array:
+			var t_arr: Array = rooms["tools"]
+			var idx := t_arr.find(old_id)
+			if idx >= 0:
+				if t_arr.has(NEW_ID):
+					var replacement := ""
+					var default_tools: Array = initial["tools"] as Array
+					if idx < default_tools.size() and not t_arr.has(default_tools[idx]):
+						replacement = String(default_tools[idx])
+					else:
+						for dt_v in default_tools:
+							var dt_s := String(dt_v)
+							if not t_arr.has(dt_s):
+								replacement = dt_s
+								break
+					t_arr[idx] = replacement if not replacement.is_empty() else NEW_ID
 				else:
-					for dt_v in default_tools:
-						var dt_s := String(dt_v)
-						if not t_arr.has(dt_s):
-							replacement = dt_s
-							break
-				t_arr[idx] = replacement if not replacement.is_empty() else NEW_ID
+					t_arr[idx] = NEW_ID
+			# Ensure each tool slot matches its fixed initial tool slot when a duplicate migration occurred.
+			var def_t: Array = initial["tools"] as Array
+			if t_arr.size() == def_t.size() and t_arr.has(NEW_ID):
+				for ti in range(t_arr.size()):
+					var cur_t := String(t_arr[ti])
+					if cur_t != String(def_t[ti]) and cur_t == NEW_ID and String(def_t[ti]) not in t_arr:
+						t_arr[ti] = def_t[ti]
+		if stock.has(old_id):
+			var uid_old: Variant = stock[old_id]
+			stock.erase(old_id)
+			if not stock.has(NEW_ID):
+				stock[NEW_ID] = uid_old
+			elif storage_free() > 0:
+				warehouse[String(uid_old)] = NEW_ID
+		for w_uid in warehouse.keys():
+			if String(warehouse[w_uid]) == old_id:
+				warehouse[w_uid] = NEW_ID
+		var k_idx := known.find(old_id)
+		if k_idx >= 0:
+			known.remove_at(k_idx)
+			if not known.has(NEW_ID):
+				known.append(NEW_ID)
+		var ps_idx := pending_sales.find(old_id)
+		if ps_idx >= 0:
+			pending_sales.remove_at(ps_idx)
+			if not pending_sales.has(NEW_ID):
+				pending_sales.append(NEW_ID)
+		if inbound.has(old_id):
+			var in_due := int(inbound[old_id])
+			inbound.erase(old_id)
+			if not inbound.has(NEW_ID):
+				inbound[NEW_ID] = in_due
 			else:
-				t_arr[idx] = NEW_ID
-		# Ensure each tool slot matches its fixed initial tool slot when a duplicate migration occurred.
-		var def_t: Array = initial["tools"] as Array
-		if t_arr.size() == def_t.size() and t_arr.has(NEW_ID):
-			for ti in range(t_arr.size()):
-				var cur_t := String(t_arr[ti])
-				if cur_t != String(def_t[ti]) and cur_t == NEW_ID and String(def_t[ti]) not in t_arr:
-					t_arr[ti] = def_t[ti]
-	if stock.has(OLD_ID):
-		var uid_old: Variant = stock[OLD_ID]
-		stock.erase(OLD_ID)
-		if not stock.has(NEW_ID):
-			stock[NEW_ID] = uid_old
-		elif storage_free() > 0:
-			warehouse[String(uid_old)] = NEW_ID
-	for w_uid in warehouse.keys():
-		if String(warehouse[w_uid]) == OLD_ID:
-			warehouse[w_uid] = NEW_ID
-	var k_idx := known.find(OLD_ID)
-	if k_idx >= 0:
-		known.remove_at(k_idx)
-		if not known.has(NEW_ID):
-			known.append(NEW_ID)
-	var ps_idx := pending_sales.find(OLD_ID)
-	if ps_idx >= 0:
-		pending_sales.remove_at(ps_idx)
-		if not pending_sales.has(NEW_ID):
-			pending_sales.append(NEW_ID)
-	if inbound.has(OLD_ID):
-		var in_due := int(inbound[OLD_ID])
-		inbound.erase(OLD_ID)
-		if not inbound.has(NEW_ID):
-			inbound[NEW_ID] = in_due
-		else:
-			inbound[NEW_ID] = mini(int(inbound[NEW_ID]), in_due)
-	if quantities.has(OLD_ID):
-		var q_old := int(quantities[OLD_ID])
-		quantities.erase(OLD_ID)
-		if inbound.has(NEW_ID):
-			if not quantities.has(NEW_ID):
-				quantities[NEW_ID] = clampi(q_old, 1, BOAT_CAPACITY)
-			else:
-				var cur_q := int(quantities[NEW_ID])
-				var max_add := mini(BOAT_CAPACITY - cur_q, mini(boat_free(), storage_free()))
-				quantities[NEW_ID] = cur_q + maxi(0, mini(q_old, max_add))
-	if last_shown.has(OLD_ID):
-		var ls_old: Variant = last_shown[OLD_ID]
-		last_shown.erase(OLD_ID)
-		if not last_shown.has(NEW_ID):
-			last_shown[NEW_ID] = ls_old
-	for ord_v in orders:
-		if ord_v is Dictionary and String((ord_v as Dictionary).get("id", "")) == OLD_ID:
-			(ord_v as Dictionary)["id"] = NEW_ID
+				inbound[NEW_ID] = mini(int(inbound[NEW_ID]), in_due)
+		if quantities.has(old_id):
+			var q_old := int(quantities[old_id])
+			quantities.erase(old_id)
+			if inbound.has(NEW_ID):
+				if not quantities.has(NEW_ID):
+					quantities[NEW_ID] = clampi(q_old, 1, BOAT_CAPACITY)
+				else:
+					var cur_q := int(quantities[NEW_ID])
+					var max_add := mini(BOAT_CAPACITY - cur_q, mini(boat_free(), storage_free()))
+					quantities[NEW_ID] = cur_q + maxi(0, mini(q_old, max_add))
+		if last_shown.has(old_id):
+			var ls_old: Variant = last_shown[old_id]
+			last_shown.erase(old_id)
+			if not last_shown.has(NEW_ID):
+				last_shown[NEW_ID] = ls_old
+		for ord_v in orders:
+			if ord_v is Dictionary and String((ord_v as Dictionary).get("id", "")) == old_id:
+				(ord_v as Dictionary)["id"] = NEW_ID
 
 
 func valid() -> bool:

@@ -5,6 +5,7 @@ const Cabin = preload("res://scripts/isle/facilities/isle_cabin.gd")
 const Map = preload("res://scripts/isle/world/isle_tile_map.gd")
 const CASH_BUFFER := 2400
 const FREE_SLOTS := 5
+const AUTO_GARDEN_OFFSETS: Array[Vector2i] = [Vector2i(5, 1), Vector2i(6, 1), Vector2i(5, 2), Vector2i(6, 2)]
 
 
 static func funds(k: Node) -> int:
@@ -185,7 +186,7 @@ static func plot(k: Node) -> Dictionary:
 	if supply.is_empty():
 		return {}
 	# A small patch beside the house, clear of the entrance and existing paths.
-	for offset in [Vector2i(5, 1), Vector2i(6, 1), Vector2i(5, 2), Vector2i(6, 2)]:
+	for offset in AUTO_GARDEN_OFFSETS:
 		var cell: Vector2i = home + offset
 		if not free_plot(k, cell):
 			continue
@@ -194,6 +195,50 @@ static func plot(k: Node) -> Dictionary:
 			if k.tile_nav.is_walkable(stand.x, stand.y) and k.tile_map.get_height(stand.x, stand.y) == k.tile_map.get_height(cell.x, cell.y):
 				return {"cell": cell, "stand": stand, "seed": supply}
 	return {}
+
+
+static func is_in_auto_garden(k: Node, cell: Vector2i) -> bool:
+	if k == null or k.onboarding == null or k.onboarding.player_tent_cell.x < 0:
+		return false
+	var home: Vector2i = k.onboarding.player_tent_cell
+	for offset in AUTO_GARDEN_OFFSETS:
+		if home + offset == cell:
+			return true
+	return false
+
+
+static func total_available_item_count(k: Node, item_id: String) -> int:
+	if k == null or item_id.is_empty():
+		return 0
+	var total := 0
+	if k.pockets != null:
+		total += int(k.pockets.count_item(item_id))
+	if k.home != null and k.home.fridge_items is Array:
+		for fi_v in (k.home.fridge_items as Array):
+			if fi_v is Dictionary and String((fi_v as Dictionary).get("id", "")) == item_id:
+				total += int((fi_v as Dictionary).get("qty", 1))
+	return total
+
+
+static func can_auto_harvest_crop(k: Node, p: Dictionary) -> bool:
+	if k == null or p.is_empty() or String(p.get("kind", "")) != "crop":
+		return false
+	var md: Dictionary = p.get("meta", {}) as Dictionary if (p.get("meta") is Dictionary) else {}
+	if int(md.get("stage", 0)) < 3:
+		return false
+	var cell := Vector2i(int(p.get("cx", -1)), int(p.get("cz", -1)))
+	var owns_plot := bool(md.get("auto_plot", false)) or is_in_auto_garden(k, cell)
+	if not owns_plot:
+		return false
+	if k.villagers != null and k.villagers.life != null and float(k.villagers.life.fullness) <= Life.HUNGRY:
+		return true
+	var ct := String(md.get("crop_type", ""))
+	var prod_id := String(md.get("produce_id", ""))
+	if prod_id.is_empty() and not ct.is_empty():
+		prod_id = "crop_%s" % ct
+	if prod_id.is_empty():
+		return false
+	return total_available_item_count(k, prod_id) < maxi(4, reserve(k, prod_id))
 
 
 static func free_plot(k: Node, cell: Vector2i) -> bool:
@@ -226,6 +271,13 @@ static func plant(k: Node, plan: Dictionary) -> Dictionary:
 	var result: Dictionary = k.rocks_dig.plant_from_pocket(slot, cell, k.tile_map, k.pockets, k.db, k.nook_miles, here,
 		k.flora_genetics, k.farming, k.gyroids, k.session.world_seed, k.clock.get_current_day_key(), k.is_currently_raining())
 	if result.ok:
+		var pid := String(result.get("placement_id", ""))
+		if not pid.is_empty() and k.tile_map != null and k.tile_map.placements.has(pid):
+			var upd := (k.tile_map.placements[pid] as Dictionary).duplicate(true)
+			var md: Dictionary = (upd.get("meta", {}) as Dictionary).duplicate(true) if (upd.get("meta") is Dictionary) else {}
+			md["auto_plot"] = true
+			upd["meta"] = md
+			k.tile_map.update_placement(pid, upd)
 		k.villagers.life.record(k, "plant", "种下" + k.db.get_item_name(item.id), {"item_id": item.id, "x": cell.x, "z": cell.y})
 		k.villagers.life.effort(2)
 	return result

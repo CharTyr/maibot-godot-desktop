@@ -9,6 +9,7 @@ class_name IsleRocksAndDig
 ##   - Vaulting Pole river jump & Ladder cliff climb!
 
 const IsleTileMapScript = preload("res://scripts/isle/world/isle_tile_map.gd")
+const IsleWorldPropsScript = preload("res://scripts/isle/world/isle_world_props.gd")
 const IslePocketsScript = preload("res://scripts/isle/player/isle_pockets.gd")
 const IsleWalletScript = preload("res://scripts/isle/player/isle_wallet.gd")
 const IsleStaminaScript = preload("res://scripts/isle/player/isle_stamina.gd")
@@ -32,6 +33,8 @@ var rock_combo_start_unix: Dictionary = {} # rock_pid -> int unix sec (persisted
 var tree_chops_today: Dictionary = {} # tree_pid -> int (0..3)
 var glow_spot_day: int = -1
 var _mrock_seq: int = 0
+var cleared_ambient_flora: Dictionary = {} # int(cx + cz * WIDTH) -> true
+var ambient_flora_revision: int = 0
 
 
 func reset_fresh(_seed: int = 0) -> void:
@@ -43,6 +46,8 @@ func reset_fresh(_seed: int = 0) -> void:
 	tree_chops_today.clear()
 	glow_spot_day = -1
 	_mrock_seq = 0
+	cleared_ambient_flora.clear()
+	ambient_flora_revision = 0
 
 
 func on_day_rollover(tile_map: IsleTileMapScript, world_seed: int, day_key: int) -> Dictionary:
@@ -470,7 +475,9 @@ func shovel_interact(
 	wallet: IsleWalletScript,
 	db: IsleContentDBScript,
 	nook_miles: IsleNookMilesScript,
-	gyroids: Variant = null
+	gyroids: Variant = null,
+	season_id: String = "summer",
+	cleared_override: Variant = null
 ) -> Dictionary:
 	if tile_map == null or not tile_map.in_bounds(cell.x, cell.y):
 		return {"ok": false, "reason": "oob"}
@@ -644,6 +651,35 @@ func shovel_interact(
 
 		return {"ok": false, "reason": "cell_occupied"}
 
+	# Ambient ground flora (reeds / tall grass / wildflowers / hydrangea bushes) clears & harvests FIRST,
+	# leaving the cell bare so a second shovel digs a hole!
+	var active_cleared: Dictionary = (cleared_override as Dictionary) if (cleared_override is Dictionary) else cleared_ambient_flora
+	var af := IsleWorldPropsScript.query_ambient_flora_at_cell(tile_map, cell.x, cell.y, season_id, active_cleared)
+	if not af.is_empty():
+		var harvest_iid := String(af.get("harvest_item_id", "weed_clump"))
+		if db != null and not db.has_item(harvest_iid):
+			harvest_iid = "weed_clump"
+		if not pockets.can_add(harvest_iid, 1):
+			return {"ok": false, "reason": "pocket_full"}
+		var ar_af := pockets.add_item(harvest_iid, 1)
+		if not bool(ar_af.get("ok", false)):
+			return ar_af
+		var c_idx := cell.x + cell.y * IsleTileMapScript.WIDTH
+		active_cleared[c_idx] = true
+		if cleared_override == null:
+			ambient_flora_revision += 1
+		var dur_af := IsleToolRingScript.consume_equipped_durability(pockets, db, nook_miles)
+		if harvest_iid == "weed_clump" and nook_miles != null:
+			nook_miles.record_stat("weeds_picked", 1)
+		return {
+			"ok": true,
+			"action": "cleared_ambient_flora",
+			"item_id": harvest_iid,
+			"flora_id": String(af.get("flora_id", "")),
+			"label": String(af.get("label", "")),
+			"tool_broke": bool(dur_af.get("broke", false)),
+		}
+
 	# Empty land tile -> dig a fresh hole (no durability cost on empty dirt!)
 	var g := tile_map.get_ground(cell.x, cell.y)
 	if g != IsleTileMapScript.Ground.GRASS and g != IsleTileMapScript.Ground.BEACH:
@@ -760,7 +796,7 @@ func plant_from_pocket(
 
 	# M7: Crop starts & replantable colored pumpkins!
 	if is_crop_item:
-		var c_res: Dictionary = farming.call("plant_crop_at", iid, cell, tile_map, db, world_seed, dk_use) as Dictionary
+		var c_res: Dictionary = farming.call("plant_crop_at", iid, cell, tile_map, db, world_seed, dk_use, raining_now) as Dictionary
 		if not bool(c_res.get("ok", false)):
 			if not removed_hole.is_empty():
 				tile_map.add_placement(removed_hole)
@@ -1340,6 +1376,10 @@ func _find_clear_beach_spot(tile_map: IsleTileMapScript, rng: Variant) -> Vector
 
 
 func to_dict() -> Dictionary:
+	var cleared_arr: Array[int] = []
+	for ck in cleared_ambient_flora.keys():
+		cleared_arr.append(int(ck))
+	cleared_arr.sort()
 	return {
 		"_v": 2,
 		"daily_day_key": daily_day_key,
@@ -1349,6 +1389,7 @@ func to_dict() -> Dictionary:
 		"tree_chops_today": tree_chops_today.duplicate(true),
 		"glow_spot_day": glow_spot_day,
 		"mrock_seq": _mrock_seq,
+		"cleared_ambient_flora": cleared_arr,
 	}
 
 
@@ -1367,6 +1408,14 @@ func from_dict(d: Dictionary) -> void:
 	var tc := d.get("tree_chops_today", {}) as Dictionary
 	for k in tc.keys():
 		tree_chops_today[String(k)] = clampi(int(tc[k]), 0, 3)
+	var caf_v: Variant = d.get("cleared_ambient_flora", [])
+	if caf_v is Array:
+		for cv in (caf_v as Array):
+			var idx := int(cv)
+			if idx >= 0 and idx < IsleTileMapScript.CELL_COUNT:
+				cleared_ambient_flora[idx] = true
+		if not cleared_ambient_flora.is_empty():
+			ambient_flora_revision += 1
 
 
 func validate_state() -> Array[String]:

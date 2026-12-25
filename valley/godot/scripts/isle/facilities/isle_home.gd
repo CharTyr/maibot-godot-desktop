@@ -1424,7 +1424,7 @@ func from_dict(d: Dictionary, db_ref: IsleContentDBScript = null) -> void:
 		for sv in (st_in as Array):
 			if sv is Dictionary:
 				var sv_id := String((sv as Dictionary).get("id", ""))
-				if sv_id in ["tool_slingshot", "tool_golden_slingshot"]:
+				if sv_id in ["tool_slingshot", "tool_golden_slingshot", "tool_ladder"]:
 					continue
 				storage_items.append((sv as Dictionary).duplicate(true))
 			else:
@@ -1449,7 +1449,7 @@ func from_dict(d: Dictionary, db_ref: IsleContentDBScript = null) -> void:
 		for mv in (mo_in as Array):
 			if mv is Dictionary:
 				var mv_id := String((mv as Dictionary).get("id", ""))
-				if mv_id.is_empty() or mv_id in ["tool_slingshot", "tool_golden_slingshot"]:
+				if mv_id.is_empty() or mv_id in ["tool_slingshot", "tool_golden_slingshot", "tool_ladder"]:
 					continue
 				migration_overflow.append((mv as Dictionary).duplicate(true))
 			else:

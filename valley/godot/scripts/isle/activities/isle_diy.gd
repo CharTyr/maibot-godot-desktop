@@ -16,6 +16,7 @@ const PROGRESSION_LOCKED_RECIPES: Array[String] = [
 const RETIRED_RECIPES: Array[String] = [
 	"diy_slingshot",
 	"diy_golden_slingshot",
+	"diy_ladder",
 ]
 
 var db: IsleContentDBScript

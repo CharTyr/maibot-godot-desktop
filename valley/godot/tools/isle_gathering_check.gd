@@ -31,6 +31,8 @@ func _run() -> void:
 	k.ui_root.onboarding_ui.chosen_lake = true
 	k._on_checkin_completed("小满", "clover", "north", 1)
 	k.ui_root.dialogue.close_dialogue()
+	if k.villagers.cabin_pending:
+		k._do_place_partner_cabin(k.tile_map.get_plaza_cabin_cell(), false)
 	_pitch_near_spawn()
 	_check_handhelds()
 	if k != null and is_instance_valid(k):
@@ -253,14 +255,9 @@ func _check_handhelds() -> void:
 	check(bool(pw.get("ok", false)) and k.player_actor.get_tool_action_kind() == "water_can" and k.player_actor.equipped_prop_id == "watering_can_flimsy", "planter water pours when holding watering can", pw)
 	_frames(45)
 	k.pockets.add_item("tool_vault_pole", 1)
-	k.pockets.add_item("tool_ladder", 1)
 	k._on_pocket_action("equip", k.pockets.find_first_tool_slot("tool_vault_pole"), {})
 	k._on_pending_action_arrived({"kind": "vault_river", "require_tool": "vault_pole", "target_cell": bank + Vector2i(2, 0)})
 	check(k.player_actor.get_tool_action_kind() == "vault_river" and k.player_actor._tool_action_delta_world.length() > 1.0, "vault river animates parabolic travel")
-	_frames(40)
-	k._on_pocket_action("equip", k.pockets.find_first_tool_slot("tool_ladder"), {})
-	k._on_pending_action_arrived({"kind": "climb_cliff", "require_tool": "ladder", "target_cell": bank})
-	check(k.player_actor.get_tool_action_kind() == "climb_cliff" and k.player_actor._tool_action_delta_world.length() > 1.0, "climb cliff animates ladder travel")
 	_frames(40)
 	k._on_pocket_action("equip", k.pockets.find_first_tool_slot("toy_pinwheel"), {})
 	var mgr_actor: Node3D = k.world_props._npc_actors.get("starter_uchi", null)

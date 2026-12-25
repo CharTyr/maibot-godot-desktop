@@ -82,7 +82,8 @@ func plant_crop_at(
 	tile_map: IsleTileMapScript,
 	db: IsleContentDBScript,
 	world_seed: int,
-	cur_dk: int
+	cur_dk: int,
+	raining_now: bool = false
 ) -> Dictionary:
 	if tile_map == null or tile_map.write_fence:
 		return {"ok": false, "reason": "map_unavailable"}
@@ -131,7 +132,9 @@ func plant_crop_at(
 		"meta": {
 			"crop_type": ct,
 			"stage": 0,
-			"watered_today": false,
+			"watered_today": raining_now,
+			"dry_days": 0,
+			"wilted": false,
 			"watered_days": 0,
 			"grow_span": 3,
 			"yield_count": 1,
@@ -186,7 +189,8 @@ func harvest_crop_at(
 	tile_map: IsleTileMapScript,
 	pockets: IslePocketsScript,
 	nook_miles: Variant = null,
-	respect_ornamental: bool = false
+	_respect_ornamental: bool = false,
+	raining_now: bool = false
 ) -> Dictionary:
 	if tile_map == null or pockets == null or tile_map.write_fence:
 		return {"ok": false, "reason": "missing_dep"}
@@ -195,8 +199,6 @@ func harvest_crop_at(
 		return {"ok": false, "reason": "no_crop"}
 	var pid := String(gp.get("id", ""))
 	var md: Dictionary = (gp.get("meta", {}) as Dictionary).duplicate(true) if (gp.get("meta") is Dictionary) else {}
-	if respect_ornamental and bool(md.get("ornamental", false)):
-		return {"ok": false, "reason": "ornamental_protected"}
 	if int(md.get("stage", 0)) < 3:
 		return {"ok": false, "reason": "not_mature"}
 	var ct := String(md.get("crop_type", ""))
@@ -217,6 +219,10 @@ func harvest_crop_at(
 	md["yield_count"] = 1
 	md["lush_bonus"] = 0
 	md["mulched"] = false
+	if raining_now:
+		md["watered_today"] = true
+		md["dry_days"] = 0
+		md["wilted"] = false
 	var upd := gp.duplicate(true)
 	upd["meta"] = md
 	if not tile_map.update_placement(pid, upd):
@@ -230,6 +236,43 @@ func harvest_crop_at(
 	if nook_miles != null and nook_miles.has_method("record_stat"):
 		nook_miles.call("record_stat", "crops_harvested", qty)
 	return {"ok": true, "produce_id": prod_id, "crop_type": ct, "qty": qty, "lush_bonus": lush_bonus, "cell": cell}
+
+
+static func has_unwatered_or_wilted_crop(tile_map: IsleTileMapScript) -> bool:
+	if tile_map == null or tile_map.is_harbor_bay():
+		return false
+	for pv in tile_map.placements.values():
+		if not (pv is Dictionary) or String((pv as Dictionary).get("kind", "")) != "crop":
+			continue
+		var md: Dictionary = ((pv as Dictionary).get("meta", {}) as Dictionary) if ((pv as Dictionary).get("meta") is Dictionary) else {}
+		if not bool(md.get("watered_today", false)) or bool(md.get("wilted", false)) or int(md.get("dry_days", 0)) > 0:
+			return true
+	return false
+
+
+func sync_rain_watering(tile_map: IsleTileMapScript) -> Array[Vector2i]:
+	var touched: Dictionary = {}
+	if tile_map == null or tile_map.write_fence or tile_map.is_harbor_bay():
+		return []
+	for pid_v in tile_map.placements.keys():
+		var pid := String(pid_v)
+		var p := tile_map.placements[pid] as Dictionary
+		if String(p.get("kind", "")) != "crop":
+			continue
+		var md: Dictionary = (p.get("meta", {}) as Dictionary).duplicate(true) if (p.get("meta") is Dictionary) else {}
+		if bool(md.get("watered_today", false)) and not bool(md.get("wilted", false)) and int(md.get("dry_days", 0)) == 0:
+			continue
+		md["watered_today"] = true
+		md["dry_days"] = 0
+		md["wilted"] = false
+		var upd := p.duplicate(true)
+		upd["meta"] = md
+		if tile_map.update_placement(pid, upd):
+			touched[IsleTileMapScript.cell_to_acre(int(p.get("cx", 0)), int(p.get("cz", 0)))] = true
+	var out: Array[Vector2i] = []
+	for ak in touched.keys():
+		out.append(ak as Vector2i)
+	return out
 
 
 func count_unwatered_for_resident(tile_map: IsleTileMapScript, _cid: String = "") -> int:

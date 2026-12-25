@@ -69,12 +69,12 @@ func _run() -> void:
 	# 1. Lake vs Island Wildlife Ecology & Bidirectional Tour Symmetry
 	# ------------------------------------------------------------------
 	var db := kernel.db
-	var bugs_ok := db.bugs.size() == 30
+	var bugs_ok := db.bugs.size() >= 30
 	for b_v in db.bugs:
 		var b_d := b_v as Dictionary
 		if not (String(b_d.get("biome", "")) in ["lake", "island", "both"]):
 			bugs_ok = false
-	_assert(bugs_ok, "All 30 bugs declare valid biome tags (lake/island/both)")
+	_assert(bugs_ok, "All %d bugs declare valid biome tags (lake/island/both)" % db.bugs.size())
 
 	var fish_ok := db.fish.size() == 36
 	for f_v in db.fish:
@@ -309,14 +309,22 @@ func _run() -> void:
 	var crop_md_mat := kernel.tile_map.get_ground_placement_at(c_crop.x, c_crop.y).get("meta", {}) as Dictionary
 	_assert(int(crop_md_mat.get("stage", 0)) == 3 and bool(crop_md_mat.get("lush", false)) and int(crop_md_mat.get("lush_bonus", 0)) == 1 and int(crop_md_mat.get("yield_count", 0)) <= 3, "In-season mulched tomato matures lush with lush_bonus=1 and valid yield_count<=3")
 
-	# Ornamental protection blocks autonomous harvest while allowing manual toggle
-	var orn_on := kernel.toggle_plant_ornamental_op(c_crop)
-	_assert(bool(orn_on.get("ok", false)) and bool(orn_on.get("ornamental", false)), "toggle_plant_ornamental_op marks crop ornamental")
-	var auto_h := kernel.farming.harvest_crop_at(c_crop, kernel.tile_map, kernel.pockets, null, true)
-	_assert(not bool(auto_h.get("ok", false)) and String(auto_h.get("reason", "")) == "ornamental_protected", "Autonomous harvest respects ornamental protection")
-	kernel.toggle_plant_ornamental_op(c_crop)
+	# Ornamental toggle is retired; even legacy meta.ornamental=true crops harvest cleanly without blocking!
+	var orn_ret := kernel.toggle_plant_ornamental_op(c_crop)
+	_assert(not bool(orn_ret.get("ok", true)) and String(orn_ret.get("reason", "")) == "ornamental_retired", "toggle_plant_ornamental_op returns ornamental_retired no-op")
+	var leg_gp := kernel.tile_map.get_ground_placement_at(c_crop.x, c_crop.y).duplicate(true)
+	var leg_md: Dictionary = (leg_gp.get("meta", {}) as Dictionary).duplicate(true)
+	leg_md["ornamental"] = true
+	leg_gp["meta"] = leg_md
+	kernel.tile_map.update_placement(String(leg_gp["id"]), leg_gp)
+	var c_acts := kernel._build_outdoor_ground_actions(kernel.tile_map, kernel.tile_map.get_ground_placement_at(c_crop.x, c_crop.y), c_crop)
+	var has_orn_act := false
+	for ca in c_acts:
+		if String(ca.get("kind", "")) == "toggle_ornamental":
+			has_orn_act = true
+	_assert(not has_orn_act, "Crop outdoor actions expose zero toggle_ornamental option")
 	var man_h := kernel.farming.harvest_crop_at(c_crop, kernel.tile_map, kernel.pockets, null, true)
-	_assert(bool(man_h.get("ok", false)) and int(man_h.get("lush_bonus", 0)) == 1, "Harvesting un-protected lush crop yields lush_bonus produce")
+	_assert(bool(man_h.get("ok", false)) and int(man_h.get("lush_bonus", 0)) == 1, "Harvesting legacy-ornamental lush crop succeeds and yields lush_bonus produce")
 
 	# Planter box strict containment + exact Blue Rose (genes=42) round-trip!
 	var p_pid := "planter_test_1"

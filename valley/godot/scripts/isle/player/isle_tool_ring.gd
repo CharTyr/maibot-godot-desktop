@@ -16,13 +16,13 @@ const DEFAULT_KIND_ORDER: Array[String] = [
 	"shovel",
 	"watering_can",
 	"vault_pole",
-	"ladder",
 	"wand",
 ]
 
 const RETIRED_TOOL_IDS: Array[String] = [
 	"tool_slingshot",
 	"tool_golden_slingshot",
+	"tool_ladder",
 ]
 
 var ring_slots: Array[String] = [] # 8 entries: item_id or ""

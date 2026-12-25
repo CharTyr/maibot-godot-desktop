@@ -117,11 +117,7 @@ static func talk(k: Node, cid: String, args: Dictionary) -> Dictionary:
 	var online: bool = k.resident_gateway.is_resident_ai_online(other)
 	var turn := {"speaker": cid, "text": text, "listener": other, "listener_online": online}
 	if not online:
-		var answer := _answer(k, text) if other == MANAGER else ""
-		if answer.is_empty():
-			turn.reply_emote = _reaction(text)
-		else:
-			turn.reply = answer
+		turn.reply_emote = _reaction(text)
 	var name: String = k.onboarding.player_name if cid == HERO else k.db.get_npc_name(MANAGER)
 	k.villagers.life.record(k, "talk", name + "说「" + text.left(22) + "」", turn, [HERO, MANAGER])
 	return {"ok": true, "turn_id": k.villagers.life.serial}.merged(turn)
@@ -129,10 +125,15 @@ static func talk(k: Node, cid: String, args: Dictionary) -> Dictionary:
 
 static func show_turn(k: Node, result: Dictionary) -> void:
 	var manager = _manager_actor(k)
-	var speaker = k.player_actor if result.speaker == HERO else manager
+	var speaker_id := String(result.get("speaker", ""))
+	var speaker = k.player_actor if speaker_id == HERO else manager
 	if not is_instance_valid(speaker):
 		return
-	speaker.show_dialogue_bubble(result.text, 5.5)
+	var speaker_online: bool = k.resident_gateway != null and k.resident_gateway.is_resident_ai_online(speaker_id)
+	if speaker_online:
+		speaker.show_dialogue_bubble(result.text, 5.5)
+	else:
+		speaker.show_pixel_bubble("happy", "", 2.4)
 	if result.listener_online:
 		return
 	var listener = manager if result.listener == MANAGER else k.player_actor
@@ -150,10 +151,7 @@ static func show_turn(k: Node, result: Dictionary) -> void:
 			return
 		if k.autonomy.get_owner(MANAGER) == "player" or k.hero_life.blocked(k):
 			return
-		if result.has("reply"):
-			listener.show_dialogue_bubble(result.reply, 6.0)
-		else:
-			listener.show_pixel_bubble(result.reply_emote, "", 2.4)
+		listener.show_pixel_bubble(String(result.get("reply_emote", "happy")), "", 2.4)
 	, CONNECT_ONE_SHOT)
 
 

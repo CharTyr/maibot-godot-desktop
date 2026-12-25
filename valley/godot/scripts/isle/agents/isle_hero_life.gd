@@ -1027,8 +1027,12 @@ func targets(k: Node, limit := 10) -> Array:
 		var task := ""
 		var priority := 0
 		if p.kind == "crop":
-			task = "harvest_crop" if int(p.meta.get("stage", 0)) >= 3 else "water"
-			if task == "water":
+			if int(p.meta.get("stage", 0)) >= 3:
+				if not House.can_auto_harvest_crop(k, p):
+					continue
+				task = "harvest_crop"
+			else:
+				task = "water"
 				if p.meta.get("watered_today", false) or k.is_currently_raining():
 					continue
 				if k._find_tool_slot_by_kind("watering_can") < 0 and (not k.villagers.cabin.stock.has(CAN) or k.wallet.pocket_bells + k.wallet.abd_bells < int(k.db.get_item(CAN).buy_price)):
@@ -1245,7 +1249,9 @@ func work(k: Node, pid: String, automatic: bool, task := "") -> Dictionary:
 			k.villagers.life.effort(2)
 		return {"ok": watered.ok, "watered": true, "spent": cost}
 	if p.kind == "crop":
-		var crop: Dictionary = k.farming.harvest_crop_at(cell, k.tile_map, k.pockets, k.nook_miles)
+		if automatic and not House.can_auto_harvest_crop(k, p):
+			return {"ok": false, "reason": "not_auto_harvestable"}
+		var crop: Dictionary = k.farming.harvest_crop_at(cell, k.tile_map, k.pockets, k.nook_miles, false, k.is_currently_raining())
 		if not crop.ok:
 			return crop
 		id = crop.produce_id

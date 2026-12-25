@@ -749,6 +749,16 @@ func is_ready() -> bool:
 	return client != null and client.is_ready()
 
 
+func has_live_agent_connection() -> bool:
+	if is_ready():
+		return true
+	if kernel != null and is_instance_valid(kernel):
+		var gw: Variant = kernel.get("resident_gateway")
+		if gw != null and gw.has_method("is_resident_ai_online") and bool(gw.call("is_resident_ai_online", bound_resident_id)):
+			return true
+	return false
+
+
 func get_status_label() -> String:
 	if logging_in:
 		return "登录中"
@@ -1316,6 +1326,8 @@ func _poll_real_island_moments() -> void:
 		return
 	var prev_serial := _last_seen_life_serial
 	_last_seen_life_serial = cur_serial
+	if not has_live_agent_connection():
+		return
 	if not proactive_enabled:
 		return
 	# Low-intrusion suppression: never interrupt active thinking/talking, recent chat, or deep sleep
@@ -1356,6 +1368,8 @@ func _poll_real_island_moments() -> void:
 
 
 func _emit_proactive_moment(moment: Dictionary) -> void:
+	if not has_live_agent_connection():
+		return
 	var eid := int(moment.get("entry_id", 0))
 	if eid > 0:
 		_proactive_emitted_ids[eid] = true

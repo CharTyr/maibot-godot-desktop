@@ -12,6 +12,7 @@ class_name IsleHarborPeers
 ##   shared bench & furniture co-sitting, umbrellas, held tools, reactions, and click-to-passport cards.
 
 const IsleTileMapScript = preload("res://scripts/isle/world/isle_tile_map.gd")
+const IsleHarborGenScript = preload("res://scripts/isle/world/isle_harbor_gen.gd")
 const IsleHarborIdentityScript = preload("res://scripts/isle/social/isle_harbor_identity.gd")
 const IsleItemModelForgeScript = preload("res://scripts/isle/world/isle_item_model_forge.gd")
 const Seating = preload("res://scripts/isle/world/isle_seating.gd")
@@ -20,6 +21,7 @@ const VoxelBridgeScript = preload("res://scripts/voxel_character/voxel_recipe_br
 const ValleyResidentActorScript = preload("res://scripts/valley_resident_actor.gd")
 
 const MAX_REMOTE_PEERS: int = 23
+const HARD_MAX_REMOTE_PEERS: int = 98
 
 signal peer_hydrated(fp_id: String)
 signal zone_counts_changed(cafe_peer_count: int)
@@ -28,6 +30,8 @@ const MAX_HEARD_LINES_PER_PEER: int = 16
 const WALK_SPEED_MPS: float = 3.9
 const CATCHUP_SPEED_MPS: float = 5.8
 const OFFSCREEN_MARGIN_M: float = 3.5
+
+var max_remote_peers: int = MAX_REMOTE_PEERS
 
 var kernel: Node = null
 var net_client: Variant = null
@@ -59,6 +63,10 @@ func setup(p_kernel: Node, p_net: Variant, p_identity: IsleHarborIdentityScript,
 	harbor_excursion = p_excursion
 	db = p_db
 	catalog = p_catalog
+
+
+func set_room_capacity(cap: int) -> void:
+	max_remote_peers = clampi(cap - 1, 1, HARD_MAX_REMOTE_PEERS)
 
 
 func ensure_peers_root(parent_node: Node3D) -> Node3D:
@@ -437,6 +445,8 @@ func _apply_plain_default_book(pd: Dictionary) -> void:
 		act.appearance_revision += 1
 		if act.is_seated_or_seating() or not bool(pd.get("sleeping", false)):
 			act._sync_voxel_rig(0.0, true)
+			if bool(pd.get("sleeping", false)) and act.voxel_rig != null:
+				act.voxel_rig.visible = false
 
 
 func sync_initial_peers(peers_list: Array) -> void:
@@ -458,7 +468,7 @@ func add_or_update_peer(p_dict: Dictionary) -> Dictionary:
 	if harbor_identity != null and fp == harbor_identity.fp_id:
 		return {}
 	var is_new := not _peers.has(fp)
-	if is_new and _peers.size() >= MAX_REMOTE_PEERS:
+	if is_new and _peers.size() >= max_remote_peers:
 		return {}
 
 	var zone_id := normalize_zone(String(p_dict.get("zone", "outdoors")))
@@ -664,10 +674,13 @@ func apply_peer_move(msg: Dictionary) -> void:
 		if explicit_clear_seat or move_dist_m > stand_thresh_m:
 			pd["seat_uid"] = ""
 			var act_s := _safe_actor(pd.get("actor", null))
-			if act_s != null and act_s.is_seated_or_seating():
-				act_s.clear_activity_posture()
-				act_s.stand_up_to(cur_wp, true)
-				act_s.begin_driven_control()
+			if act_s != null:
+				if act_s.occupied_socket_uid.begins_with("stage:"):
+					act_s.occupied_socket_uid = ""
+				if act_s.is_seated_or_seating():
+					act_s.clear_activity_posture()
+					act_s.stand_up_to(cur_wp, true)
+					act_s.begin_driven_control()
 
 	# Build smooth walkable waypoint path (indoor meter walk for "cafe", Harbor navmesh for "outdoors")
 	var target_wp := dst_wp_chk
@@ -786,7 +799,24 @@ func _apply_peer_equipment_and_seat(pd: Dictionary) -> void:
 		return
 	var pz := normalize_zone(String(pd.get("zone", "outdoors")))
 	var seat_uid := String(pd.get("seat_uid", "")).strip_edges()
-	if not seat_uid.is_empty():
+	if seat_uid.begins_with("stage:") and pz == "outdoors":
+		var stage_info := IsleHarborGenScript.resolve_photo_stage_slot(seat_uid)
+		if not stage_info.is_empty():
+			(pd["waypoints"] as Array).clear()
+			var stage_wp: Vector3 = stage_info["world_pos"] as Vector3
+			pd["world_pos"] = stage_wp
+			pd["facing_xz"] = Vector2(0.0, 1.0)
+			if act.is_seated_or_seating():
+				act.clear_activity_posture()
+				act.stand_up_to(stage_wp, true)
+			act.occupied_socket_uid = seat_uid
+			act.position = stage_wp
+			act.current_anchor_pos = stage_wp
+			act.begin_driven_control()
+			act.apply_driven_motion(stage_wp, Vector2(0.0, 1.0), 0.0, 0.0)
+			if bool(pd.get("sleeping", false)) and act.voxel_rig != null:
+				act.voxel_rig.visible = false
+	elif not seat_uid.is_empty():
 		var seat_info := _resolve_harbor_seat_uid(seat_uid, pz)
 		if not seat_info.is_empty():
 			(pd["waypoints"] as Array).clear()
@@ -794,10 +824,15 @@ func _apply_peer_equipment_and_seat(pd: Dictionary) -> void:
 			pd["world_pos"] = anc
 			act.sit_at_socket(seat_info, true)
 			act.set_activity_posture("sitting")
-	elif act.is_seated_or_seating():
-		act.clear_activity_posture()
-		act.stand_up_to(pd["world_pos"] as Vector3, true)
-		act.begin_driven_control()
+			if bool(pd.get("sleeping", false)) and act.voxel_rig != null:
+				act.voxel_rig.visible = false
+	else:
+		if act.occupied_socket_uid.begins_with("stage:"):
+			act.occupied_socket_uid = ""
+		if act.is_seated_or_seating():
+			act.clear_activity_posture()
+			act.stand_up_to(pd["world_pos"] as Vector3, true)
+			act.begin_driven_control()
 
 	# Equip umbrella (outdoors only) or held tool / coffee cup
 	if catalog != null:
@@ -1129,6 +1164,8 @@ func step_hydration_budget(cam_world_pos: Vector3) -> int:
 			act.appearance_revision += 1
 			if act.is_seated_or_seating() or not bool(pd.get("sleeping", false)):
 				act._sync_voxel_rig(0.0, true)
+				if bool(pd.get("sleeping", false)) and act.voxel_rig != null:
+					act.voxel_rig.visible = false
 		pd["hydrated_hash"] = ahash
 		pd["is_custom_hydrated"] = true
 		pd["paint_book_dict"] = blob_d.duplicate(true)
@@ -1215,8 +1252,8 @@ func update_visibility_sleep(cam_override: Camera3D = null) -> void:
 				if not was_sleep or act.is_processing():
 					act.set_process(false)
 					act.set_meta("harbor_sleeping", true)
-					if act.voxel_rig != null:
-						act.voxel_rig.visible = false
+				if act.voxel_rig != null and act.voxel_rig.visible:
+					act.voxel_rig.visible = false
 			else:
 				if was_sleep or not act.is_processing():
 					act.set_process(true)
@@ -1240,6 +1277,54 @@ func update_visibility_sleep(cam_override: Camera3D = null) -> void:
 		var fl := _safe_mesh_inst(pd.get("fish_line_mi", null))
 		if fl != null:
 			fl.visible = same_zone and (not want_sleep)
+
+
+func trigger_stage_peers_camera_pose() -> int:
+	## Faces all outdoor Harbor photo-stage peers squarely South toward the Group Photo camera & hops joyfully!
+	var posed := 0
+	for pd_v in _peers.values():
+		var pd := pd_v as Dictionary
+		if normalize_zone(String(pd.get("zone", "outdoors"))) != "outdoors":
+			continue
+		var suid := String(pd.get("seat_uid", "")).strip_edges()
+		if not suid.begins_with("stage:"):
+			continue
+		pd["facing_xz"] = Vector2(0.0, 1.0)
+		var act := _safe_actor(pd.get("actor", null))
+		if act != null:
+			var wp: Vector3 = pd.get("world_pos", act.current_anchor_pos) as Vector3
+			if not act.is_seated_or_seating():
+				act.apply_driven_motion(wp, Vector2(0.0, 1.0), 0.0, 0.0)
+			act.trigger_greet_hop()
+			posed += 1
+	return posed
+
+
+func get_visible_same_zone_peer_records() -> Array[Dictionary]:
+	## Returns structured metadata for every visible peer in the local zone (used by CameraMode photo recognition).
+	var local_z := get_local_zone()
+	var out: Array[Dictionary] = []
+	for fp_k in _peers.keys():
+		var pd := _peers[fp_k] as Dictionary
+		if normalize_zone(String(pd.get("zone", "outdoors"))) != local_z:
+			continue
+		var act := _safe_actor(pd.get("actor", null))
+		if act == null or not act.visible:
+			continue
+		var fp_s := String(pd.get("fp_id", fp_k)).strip_edges().to_lower()
+		var short_fp := fp_s.substr(3, 8) if fp_s.begins_with("hb_") else fp_s.substr(0, 8)
+		out.append({
+			"id": fp_s,
+			"pos": pd.get("world_pos", act.current_anchor_pos) as Vector3,
+			"visible": true,
+			"is_remote_peer": true,
+			"fp_id": fp_s,
+			"fp_short": short_fp,
+			"name": String(pd.get("name", "旅人")),
+			"home": String(pd.get("home", "麦谷")),
+			"seat_uid": String(pd.get("seat_uid", "")),
+		})
+	return out
 
 
 func tick_peers(delta: float, cam_override: Camera3D = null) -> void:

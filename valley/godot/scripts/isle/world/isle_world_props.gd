@@ -141,6 +141,22 @@ var _harbor_cafe_occ_plaque: Node3D = null
 var _harbor_cafe_occ_label: Label3D = null
 var _harbor_cafe_window_panes: Array[MeshInstance3D] = []
 var _harbor_cafe_window_lights: Array[OmniLight3D] = []
+var _harbor_clock_tower_root: Node3D = null
+var _harbor_clock_hour_hand: Node3D = null
+var _harbor_clock_min_hand: Node3D = null
+var _harbor_clock_bell_pivot: Node3D = null
+var _harbor_clock_bell_swing_t: float = 0.0
+var _harbor_clock_bell_chime_count: int = 0
+var _harbor_clock_board_holder: Node3D = null
+var _harbor_clock_led_tex: ImageTexture = null
+var _harbor_clock_led_img: Image = null
+var _harbor_clock_led_last_txt: String = ""
+var _harbor_clock_led_last_celeb: bool = false
+var _harbor_clock_led_light: OmniLight3D = null
+var _harbor_clock_last_dt: Dictionary = {}
+var _harbor_clock_nye_active: bool = false
+var _harbor_clock_nye_text: String = ""
+var _harbor_clock_nye_celeb: bool = false
 var _terraform_cursor: Node3D = null
 var _terraform_cursor_target: Vector3 = Vector3.ZERO
 var _terraform_cursor_shake_t: float = 0.0
@@ -822,7 +838,7 @@ func rebuild_landmarks(onboarding: IsleOnboardingScript, town_hall: Variant = nu
 		return
 	var is_harbor_map: bool = tile_map.is_harbor_bay()
 	if _events_root != null and is_instance_valid(_events_root):
-		_events_root.visible = (not is_tour_island) and (not is_harbor_map)
+		_events_root.visible = not is_tour_island
 	var home_is_lake: bool = (home_is_lake_override == 1) if home_is_lake_override >= 0 else tile_map.is_lake()
 	if is_harbor_map:
 		_build_harbor_bay_landmarks()
@@ -3302,6 +3318,15 @@ func clear_dynamic_props() -> void:
 	_harbor_cafe_occ_label = null
 	_harbor_cafe_window_panes.clear()
 	_harbor_cafe_window_lights.clear()
+	_harbor_clock_tower_root = null
+	_harbor_clock_hour_hand = null
+	_harbor_clock_min_hand = null
+	_harbor_clock_bell_pivot = null
+	_harbor_clock_bell_swing_t = 0.0
+	_harbor_clock_board_holder = null
+	_harbor_clock_led_tex = null
+	_harbor_clock_led_last_txt = ""
+	_harbor_clock_led_light = null
 	_mailbox_flag_pivot = null
 	_mailbox_holder = null
 	_clear_design_ground_batches()
@@ -3561,7 +3586,7 @@ func _rebuild_building_footprint_cache() -> void:
 	for pv in tile_map.placements.values():
 		var p := pv as Dictionary
 		var k := String(p.get("kind", ""))
-		if k in ["player_tent", "villager_tent", "villager_house", "player_house", "shop_t1", "shop_t2", "tailor_site", "tailor_shop", "cafe_cabin", "campsite", "harbor_grand_lighthouse"]:
+		if k in ["player_tent", "villager_tent", "villager_house", "player_house", "shop_t1", "shop_t2", "tailor_site", "tailor_shop", "cafe_cabin", "campsite", "harbor_grand_lighthouse", "harbor_clock_tower"]:
 			var cx := int(p.get("cx", 0))
 			var cz := int(p.get("cz", 0))
 			var w := maxi(1, int(p.get("w", 3)))
@@ -4203,6 +4228,11 @@ func _process(delta: float) -> void:
 		_spinning_wheel_pivot.rotation.z += delta * 0.65
 	if _cafe_sign_pivot != null and is_instance_valid(_cafe_sign_pivot):
 		_cafe_sign_pivot.rotation_degrees.z = sin(_time_acc * 1.85) * 3.4
+	if _harbor_clock_bell_swing_t > 0.0:
+		_harbor_clock_bell_swing_t = maxf(0.0, _harbor_clock_bell_swing_t - delta)
+		if _harbor_clock_bell_pivot != null and is_instance_valid(_harbor_clock_bell_pivot):
+			var elapsed_b := 5.4 - _harbor_clock_bell_swing_t
+			_harbor_clock_bell_pivot.rotation.z = sin(elapsed_b * 5.2) * 0.42 * exp(-elapsed_b * 0.48) if _harbor_clock_bell_swing_t > 0.01 else 0.0
 	if _terraform_cursor != null and is_instance_valid(_terraform_cursor) and _terraform_cursor.visible:
 		var k_lerp := 1.0 - exp(-26.0 * delta)
 		var cur_p := _terraform_cursor.position.lerp(_terraform_cursor_target, k_lerp)
@@ -5474,6 +5504,299 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 			lh_piv.add_child(beacon_lt)
 
 			_merge_static_landmark_meshes(lh_piv, "HarborGrandLighthouseStatic", [lh_base, glass_core])
+		return root
+
+	if kind == "harbor_clock_tower":
+		# Phase 6 Landmark D: Harbor Stone & Timber Clock Tower ("港务钟楼", ~9.8m tall, cx=59..60, cz=49..50)
+		# Real-time UTC+8 rotating hands at y=6.90m, NYE countdown LED mount directly below dial at y=5.25m,
+		# 4-sided open timber belfry with swinging brass bell at y=8.22m, slate spire + brass weathervane at y=9.78m.
+		var ct_piv := Node3D.new()
+		ct_piv.name = "HarborClockTowerPivot"
+		root.add_child(ct_piv)
+
+		# 1. Granite Ashlar Plinth (y = 0.0 .. 1.96 m) + arched walnut service door on south face
+		var foot := _make_palette_box(Vector3(3.40, 0.42, 3.40), "stone_slate")
+		foot.position = Vector3(0.0, 0.21, 0.0); ct_piv.add_child(foot)
+		var base_b := _make_palette_box(Vector3(3.04, 1.44, 3.04), "stone_warm")
+		base_b.position = Vector3(0.0, 1.14, 0.0); ct_piv.add_child(base_b)
+		var base_corn := _make_palette_box(Vector3(3.26, 0.20, 3.26), "stone_slate")
+		base_corn.position = Vector3(0.0, 1.94, 0.0); ct_piv.add_child(base_corn)
+		var s_door := _make_palette_box(Vector3(0.96, 1.32, 0.14), "wood_dark")
+		s_door.position = Vector3(0.0, 1.08, 1.50); ct_piv.add_child(s_door)
+		var s_door_trim := _make_palette_box(Vector3(1.16, 0.18, 0.18), "stone_slate")
+		s_door_trim.position = Vector3(0.0, 1.76, 1.51); ct_piv.add_child(s_door_trim)
+		var s_knob := _make_palette_box(Vector3(0.10, 0.16, 0.10), "brass_gold")
+		s_knob.position = Vector3(0.28, 1.04, 1.58); ct_piv.add_child(s_knob)
+
+		# 2. Walnut & Cedar Framed Tower Shaft (y = 2.04 .. 7.68 m)
+		var shaft := _make_palette_box(Vector3(2.54, 5.64, 2.54), "wall_cream")
+		shaft.position = Vector3(0.0, 4.86, 0.0); ct_piv.add_child(shaft)
+		for cx_p in [-1.24, 1.24]:
+			for cz_p in [-1.24, 1.24]:
+				var pil := _make_palette_box(Vector3(0.26, 5.68, 0.26), "wood_cedar")
+				pil.position = Vector3(cx_p, 4.86, cz_p); ct_piv.add_child(pil)
+		for band_y in [3.86, 5.88, 7.62]:
+			var band := _make_palette_box(Vector3(2.86, 0.20, 2.86), "wood_dark")
+			band.position = Vector3(0.0, band_y, 0.0); ct_piv.add_child(band)
+		# Lower lancet timber louvers on south/east/west faces
+		for l_ang in [0.0, 90.0, 270.0]:
+			var l_rad := deg_to_rad(l_ang)
+			var l_fr := _make_palette_box(Vector3(0.56, 1.02, 0.14), "wood_dark")
+			l_fr.position = Vector3(sin(l_rad) * 1.28, 2.94, cos(l_rad) * 1.28)
+			l_fr.rotation_degrees.y = l_ang
+			ct_piv.add_child(l_fr)
+			var l_in := _make_palette_box(Vector3(0.38, 0.84, 0.16), "roof_slate_blue")
+			l_in.position = Vector3(sin(l_rad) * 1.29, 2.94, cos(l_rad) * 1.29)
+			l_in.rotation_degrees.y = l_ang
+			ct_piv.add_child(l_in)
+
+		# Corner warm brass wind-lanterns (connected to outdoor night lighting budget!)
+		for lx_c in [-1.42, 1.42]:
+			var brk := _make_palette_box(Vector3(0.28, 0.10, 0.28), "iron_dark")
+			brk.position = Vector3(lx_c * 0.94, 3.84, 1.38); ct_piv.add_child(brk)
+			var l_cap := _make_palette_box(Vector3(0.28, 0.10, 0.28), "brass_gold")
+			l_cap.position = Vector3(lx_c, 3.74, 1.44); ct_piv.add_child(l_cap)
+			var l_gl := _make_box_mesh(Vector3(0.22, 0.30, 0.22), Color("#FFD884"), true)
+			l_gl.position = Vector3(lx_c, 3.54, 1.44); ct_piv.add_child(l_gl)
+			var l_bot := _make_palette_box(Vector3(0.24, 0.08, 0.24), "brass_gold")
+			l_bot.position = Vector3(lx_c, 3.36, 1.44); ct_piv.add_child(l_bot)
+			var c_lt := OmniLight3D.new()
+			c_lt.name = "ClockTowerLantern_%s" % ("W" if lx_c < 0.0 else "E")
+			c_lt.position = Vector3(lx_c, 3.55, 1.88)
+			c_lt.light_color = Color("#FFBF62")
+			c_lt.light_energy = 0.62
+			c_lt.omni_range = 6.2
+			c_lt.omni_attenuation = 1.55
+			c_lt.shadow_enabled = false
+			ct_piv.add_child(c_lt)
+
+		# 3. South-Facing Large Ivory & Brass Physical Clock Face (center y = 6.90 m, +Z facing camera!)
+		var dial_center := Vector3(0.0, 6.90, 1.34)
+		var bezel_mi := MeshInstance3D.new()
+		var bez_cyl := CylinderMesh.new()
+		bez_cyl.top_radius = 0.98
+		bez_cyl.bottom_radius = 0.98
+		bez_cyl.height = 0.16
+		bez_cyl.radial_segments = 16
+		bezel_mi.mesh = bez_cyl
+		bezel_mi.rotation_degrees.x = 90.0
+		bezel_mi.position = dial_center
+		var bez_mat := StandardMaterial3D.new()
+		bez_mat.albedo_color = Color("#D8B056")
+		bez_mat.roughness = 0.45
+		bezel_mi.material_override = bez_mat
+		ct_piv.add_child(bezel_mi)
+
+		var dial_mi := MeshInstance3D.new()
+		dial_mi.name = "HarborClockDialFace"
+		var dial_cyl := CylinderMesh.new()
+		dial_cyl.top_radius = 0.86
+		dial_cyl.bottom_radius = 0.86
+		dial_cyl.height = 0.12
+		dial_cyl.radial_segments = 16
+		dial_mi.mesh = dial_cyl
+		dial_mi.rotation_degrees.x = 90.0
+		dial_mi.position = dial_center + Vector3(0.0, 0.0, 0.04)
+		var dial_mat := StandardMaterial3D.new()
+		dial_mat.albedo_color = Color("#FAF4E6")
+		dial_mat.emission_enabled = true
+		dial_mat.emission = Color("#F5E8CE")
+		dial_mat.emission_energy_multiplier = 0.35
+		dial_mi.material_override = dial_mat
+		ct_piv.add_child(dial_mi)
+
+		# 12 Hour Tick Marks (warm espresso #3A2A22 / #5B4638, zero pure black!)
+		for h_idx in range(12):
+			var ang_h := float(h_idx) * TAU / 12.0
+			var is_card := (h_idx % 3 == 0)
+			var tick_w := 0.075 if is_card else 0.052
+			var tick_len := 0.18 if is_card else 0.11
+			var tick_r := 0.72 if is_card else 0.75
+			var tick := _make_box_mesh(Vector3(tick_w, tick_len, 0.04), Color("#3A2A22") if is_card else Color("#5B4638"), true)
+			tick.position = dial_center + Vector3(sin(ang_h) * tick_r, cos(ang_h) * tick_r, 0.11)
+			tick.rotation.z = -ang_h
+			ct_piv.add_child(tick)
+
+		# Real Rotating Hour & Minute Hands
+		var hr_piv := Node3D.new()
+		hr_piv.name = "HarborClockHourHand"
+		hr_piv.position = dial_center + Vector3(0.0, 0.0, 0.14)
+		var hr_bar := _make_box_mesh(Vector3(0.09, 0.48, 0.04), Color("#3A2A22"), true)
+		hr_bar.position = Vector3(0.0, 0.19, 0.0)
+		hr_piv.add_child(hr_bar)
+		ct_piv.add_child(hr_piv)
+
+		var min_piv := Node3D.new()
+		min_piv.name = "HarborClockMinHand"
+		min_piv.position = dial_center + Vector3(0.0, 0.0, 0.17)
+		var min_bar := _make_box_mesh(Vector3(0.065, 0.68, 0.04), Color("#4A342B"), true)
+		min_bar.position = Vector3(0.0, 0.28, 0.0)
+		min_piv.add_child(min_bar)
+		ct_piv.add_child(min_piv)
+
+		var pin_cap := _make_box_mesh(Vector3(0.14, 0.14, 0.07), Color("#E5BD58"), true)
+		pin_cap.position = dial_center + Vector3(0.0, 0.0, 0.20)
+		ct_piv.add_child(pin_cap)
+
+		var dial_lt := OmniLight3D.new()
+		dial_lt.name = "ClockTowerDialLight"
+		dial_lt.position = dial_center + Vector3(0.0, 0.12, 0.66)
+		dial_lt.light_color = Color("#FFE296")
+		dial_lt.light_energy = 0.52
+		dial_lt.omni_range = 4.6
+		dial_lt.omni_attenuation = 1.65
+		dial_lt.shadow_enabled = false
+		ct_piv.add_child(dial_lt)
+
+		# 4. Mounted NYE LED Countdown Board Holder directly below dial (y = 5.25 m, visible strictly during NYE window!)
+		var board_holder := Node3D.new()
+		board_holder.name = "HarborClockCountdownMount"
+		board_holder.position = Vector3(0.0, 5.25, 1.38)
+		board_holder.visible = false
+		var b_frame := _make_box_mesh(Vector3(2.74, 1.12, 0.18), Color("#4E3C32"))
+		board_holder.add_child(b_frame)
+		var b_top := _make_box_mesh(Vector3(2.86, 0.14, 0.24), Color("#F8D466"), true)
+		b_top.position = Vector3(0.0, 0.60, 0.02); board_holder.add_child(b_top)
+		var b_bot := _make_box_mesh(Vector3(2.80, 0.10, 0.22), Color("#D8B056"), true)
+		b_bot.position = Vector3(0.0, -0.58, 0.02); board_holder.add_child(b_bot)
+		if _harbor_clock_led_img == null:
+			_harbor_clock_led_img = Image.create(96, 32, false, Image.FORMAT_RGBA8)
+		_harbor_clock_led_tex = ImageTexture.create_from_image(_harbor_clock_led_img)
+		var b_screen := MeshInstance3D.new()
+		b_screen.name = "HarborClockCountdownScreen"
+		var b_qm := QuadMesh.new()
+		b_qm.size = Vector2(2.48, 0.88)
+		b_screen.mesh = b_qm
+		b_screen.position = Vector3(0.0, 0.0, 0.115)
+		var b_smat := StandardMaterial3D.new()
+		b_smat.albedo_texture = _harbor_clock_led_tex
+		b_smat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST
+		b_smat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		b_screen.material_override = b_smat
+		board_holder.add_child(b_screen)
+		var b_lt := OmniLight3D.new()
+		b_lt.name = "HarborClockBoardLight"
+		b_lt.position = Vector3(0.0, 0.0, 0.85)
+		b_lt.light_color = Color("#FFE288")
+		b_lt.light_energy = 0.72
+		b_lt.omni_range = 6.8
+		b_lt.omni_attenuation = 1.50
+		b_lt.shadow_enabled = false
+		b_lt.visible = false
+		b_lt.set_meta("harbor_clock_board_light", true)
+		board_holder.add_child(b_lt)
+		ct_piv.add_child(board_holder)
+
+		# 5. Open 4-Sided Timber Belfry (y = 7.70 .. 8.80 m) with Hanging Swinging Brass Bell (y = 8.22 m)
+		for bx_p in [-1.04, 1.04]:
+			for bz_p in [-1.04, 1.04]:
+				var bpost := _make_palette_box(Vector3(0.22, 1.12, 0.22), "wood_cedar")
+				bpost.position = Vector3(bx_p, 8.24, bz_p); ct_piv.add_child(bpost)
+		for s_b in [-1.0, 1.0]:
+			var r_x := _make_palette_box(Vector3(2.20, 0.14, 0.14), "wood_dark")
+			r_x.position = Vector3(0.0, 7.82, s_b * 1.04); ct_piv.add_child(r_x)
+			var r_z := _make_palette_box(Vector3(0.14, 0.14, 2.20), "wood_dark")
+			r_z.position = Vector3(s_b * 1.04, 7.82, 0.0); ct_piv.add_child(r_z)
+		var belfry_eave := _make_palette_box(Vector3(2.68, 0.18, 2.68), "wood_dark")
+		belfry_eave.position = Vector3(0.0, 8.78, 0.0); ct_piv.add_child(belfry_eave)
+
+		var bell_piv := Node3D.new()
+		bell_piv.name = "HarborClockBellPivot"
+		bell_piv.position = Vector3(0.0, 8.66, 0.0)
+		var bell_yoke := _make_palette_box(Vector3(0.76, 0.14, 0.20), "wood_dark")
+		bell_yoke.position = Vector3(0.0, -0.06, 0.0); bell_piv.add_child(bell_yoke)
+		var bell_crown := _make_palette_box(Vector3(0.42, 0.24, 0.42), "brass_gold")
+		bell_crown.position = Vector3(0.0, -0.26, 0.0); bell_piv.add_child(bell_crown)
+		var bell_waist := _make_palette_box(Vector3(0.58, 0.28, 0.58), "brass_gold")
+		bell_waist.position = Vector3(0.0, -0.44, 0.0); bell_piv.add_child(bell_waist)
+		var bell_lip := _make_palette_box(Vector3(0.76, 0.16, 0.76), "brass_gold")
+		bell_lip.position = Vector3(0.0, -0.60, 0.0); bell_piv.add_child(bell_lip)
+		var bell_clap := _make_palette_box(Vector3(0.18, 0.16, 0.18), "wood_dark")
+		bell_clap.position = Vector3(0.0, -0.70, 0.0); bell_piv.add_child(bell_clap)
+		ct_piv.add_child(bell_piv)
+
+		var belfry_lt := OmniLight3D.new()
+		belfry_lt.name = "ClockTowerBelfryLight"
+		belfry_lt.position = Vector3(0.0, 8.32, 0.0)
+		belfry_lt.light_color = Color("#FFD074")
+		belfry_lt.light_energy = 0.54
+		belfry_lt.omni_range = 4.8
+		belfry_lt.omni_attenuation = 1.55
+		belfry_lt.shadow_enabled = false
+		ct_piv.add_child(belfry_lt)
+
+		# 6. Stepped Slate Spire & Brass Weathervane Finial (top y = 9.78 m)
+		var sp1 := _make_palette_box(Vector3(2.68, 0.26, 2.68), "roof_slate_blue")
+		sp1.position = Vector3(0.0, 8.98, 0.0); ct_piv.add_child(sp1)
+		var sp2 := _make_palette_box(Vector3(1.94, 0.28, 1.94), "roof_slate_blue")
+		sp2.position = Vector3(0.0, 9.22, 0.0); ct_piv.add_child(sp2)
+		var sp3 := _make_palette_box(Vector3(1.16, 0.26, 1.16), "roof_slate_blue")
+		sp3.position = Vector3(0.0, 9.44, 0.0); ct_piv.add_child(sp3)
+		var sp4 := _make_palette_box(Vector3(0.48, 0.18, 0.48), "roof_slate_blue")
+		sp4.position = Vector3(0.0, 9.60, 0.0); ct_piv.add_child(sp4)
+		var vane_rod := _make_palette_box(Vector3(0.10, 0.34, 0.10), "brass_gold")
+		vane_rod.position = Vector3(0.0, 9.66, 0.0); ct_piv.add_child(vane_rod)
+		var vane_arm := _make_palette_box(Vector3(0.76, 0.08, 0.08), "brass_gold")
+		vane_arm.position = Vector3(0.0, 9.74, 0.0); ct_piv.add_child(vane_arm)
+
+		_add_solid_box_collider(ct_piv, "HarborClockTowerSolid", Vector3(3.40, 8.0, 3.40), Vector3(0.0, 4.0, 0.0))
+		_merge_static_landmark_meshes(ct_piv, "HarborClockTowerStatic", [bezel_mi, dial_mi, hr_piv, min_piv, pin_cap, board_holder, bell_piv])
+
+		_harbor_clock_tower_root = ct_piv
+		_harbor_clock_hour_hand = hr_piv
+		_harbor_clock_min_hand = min_piv
+		_harbor_clock_bell_pivot = bell_piv
+		_harbor_clock_board_holder = board_holder
+		_harbor_clock_led_light = b_lt
+		_harbor_clock_led_last_txt = ""
+		if not _harbor_clock_last_dt.is_empty():
+			sync_harbor_clock_tower(_harbor_clock_last_dt, _harbor_clock_nye_active, _harbor_clock_nye_text, _harbor_clock_nye_celeb)
+		return root
+
+	if kind == "harbor_photo_stage_wing":
+		# Phase 6 Split-Wing 3-Tier Open-Air Group Photo Stage ("合影台", ZERO roof/canopy, cedar + brass trim!)
+		# Centered at cx=51..54 (wx=-6.0, wz=+18.0) or cx=58..61 (wx=+8.0, wz=+18.0), local Z aligned to tier centers:
+		#   tier 0 (front south): local z=+1.25 (y=+0.14m), tier 1 (mid): z=+0.30 (y=+0.34m), tier 2 (back north): z=-0.65 (y=+0.54m)
+		var st_piv := Node3D.new()
+		st_piv.name = "HarborPhotoStageWingPivot"
+		root.add_child(st_piv)
+		var deck_w := 8.20
+		var tier_specs := [
+			{"z": 1.25, "d": 0.96, "h": 0.14, "ramp": "wood_oak"},
+			{"z": 0.30, "d": 0.96, "h": 0.34, "ramp": "wood_cedar"},
+			{"z": -0.65, "d": 0.98, "h": 0.54, "ramp": "wood_oak"},
+		]
+		for ts in tier_specs:
+			var tz := float(ts["z"])
+			var td := float(ts["d"])
+			var th := float(ts["h"])
+			var body := _make_palette_box(Vector3(deck_w, th, td), String(ts["ramp"]))
+			body.position = Vector3(0.0, th * 0.5, tz)
+			st_piv.add_child(body)
+			# Gleaming brass front step nosing strip along south lip
+			var lip := _make_palette_box(Vector3(deck_w + 0.04, 0.045, 0.06), "brass_gold")
+			lip.position = Vector3(0.0, th - 0.022, tz + td * 0.5 + 0.01)
+			st_piv.add_child(lip)
+		# Walnut side cheeks framing left & right riser edges cleanly
+		for sx_st in [-deck_w * 0.5 - 0.06, deck_w * 0.5 + 0.06]:
+			var cheek_lo := _make_palette_box(Vector3(0.14, 0.22, 2.94), "wood_dark")
+			cheek_lo.position = Vector3(sx_st, 0.11, 0.29); st_piv.add_child(cheek_lo)
+			var cheek_hi := _make_palette_box(Vector3(0.14, 0.40, 1.94), "wood_dark")
+			cheek_hi.position = Vector3(sx_st, 0.36, -0.18); st_piv.add_child(cheek_hi)
+			# Discreet warm brass front corner bollard dot (low height 0.32m, never obscures faces!)
+			var fpost := _make_palette_box(Vector3(0.18, 0.32, 0.18), "wood_dark")
+			fpost.position = Vector3(sx_st, 0.16, 1.72); st_piv.add_child(fpost)
+			var fcap := _make_box_mesh(Vector3(0.16, 0.09, 0.16), Color("#FFE288"), true)
+			fcap.position = Vector3(sx_st, 0.34, 1.72); st_piv.add_child(fcap)
+		# Low rear waist guardrail on back edge only (z=-1.12, top y=0.96m — cleanly below tier-2 shoulders)
+		var rear_rail := _make_palette_box(Vector3(deck_w + 0.12, 0.08, 0.08), "brass_gold")
+		rear_rail.position = Vector3(0.0, 0.94, -1.12); st_piv.add_child(rear_rail)
+		for rx_p in [-deck_w * 0.5, -deck_w * 0.17, deck_w * 0.17, deck_w * 0.5]:
+			var rpost := _make_palette_box(Vector3(0.10, 0.44, 0.10), "wood_dark")
+			rpost.position = Vector3(rx_p, 0.74, -1.12); st_piv.add_child(rpost)
+
+		_add_solid_box_collider(st_piv, "HarborPhotoStageSolid", Vector3(deck_w, 0.56, 2.90), Vector3(0.0, 0.28, 0.30))
+		_merge_static_landmark_meshes(st_piv, "HarborPhotoStageWingStatic")
 		return root
 
 	if kind == "gyroid_spot":
@@ -7195,10 +7518,80 @@ static func pulse_gyroid_node(node: Node3D, beat_idx: int) -> void:
 		tw.tween_property(ra, "rotation_degrees:x", 0.0, 0.11)
 
 
+func sync_harbor_clock_tower(dt_utc8: Dictionary, nye_active: bool, countdown_text: String = "", is_celebration: bool = false) -> void:
+	## Drives real-time Harbor UTC+8 physical clock hands & mounted LED countdown board below clock face.
+	_harbor_clock_last_dt = dt_utc8.duplicate(true)
+	_harbor_clock_nye_active = nye_active
+	_harbor_clock_nye_text = countdown_text
+	_harbor_clock_nye_celeb = is_celebration
+	var hr := int(dt_utc8.get("hour", 0))
+	var mn := int(dt_utc8.get("minute", 0))
+	var sc := int(dt_utc8.get("second", 0))
+	var min_frac := (float(mn) + float(sc) / 60.0) / 60.0
+	var hour_frac := fmod(float(hr % 12) + min_frac, 12.0) / 12.0
+	if _harbor_clock_min_hand != null and is_instance_valid(_harbor_clock_min_hand):
+		_harbor_clock_min_hand.rotation.z = -TAU * min_frac
+	if _harbor_clock_hour_hand != null and is_instance_valid(_harbor_clock_hour_hand):
+		_harbor_clock_hour_hand.rotation.z = -TAU * hour_frac
+	if _harbor_clock_board_holder != null and is_instance_valid(_harbor_clock_board_holder):
+		_harbor_clock_board_holder.visible = nye_active
+	if _harbor_clock_led_light != null and is_instance_valid(_harbor_clock_led_light):
+		_harbor_clock_led_light.visible = nye_active
+		_harbor_clock_led_light.light_energy = 0.78 if (nye_active and is_celebration) else (0.64 if nye_active else 0.0)
+	if nye_active and _harbor_clock_led_tex != null:
+		var clean_txt := countdown_text if not countdown_text.is_empty() else "00:00:00"
+		if clean_txt != _harbor_clock_led_last_txt or is_celebration != _harbor_clock_led_last_celeb:
+			_harbor_clock_led_last_txt = clean_txt
+			_harbor_clock_led_last_celeb = is_celebration
+			if _harbor_clock_led_img == null:
+				_harbor_clock_led_img = Image.create(96, 32, false, Image.FORMAT_RGBA8)
+			_paint_led_countdown_texture(_harbor_clock_led_tex, clean_txt, is_celebration, _harbor_clock_led_img)
+
+
+func trigger_harbor_clock_midnight_chime(play_audio: bool = true) -> void:
+	_harbor_clock_bell_chime_count += 1
+	_harbor_clock_bell_swing_t = 5.4
+	if _harbor_clock_bell_pivot != null and is_instance_valid(_harbor_clock_bell_pivot):
+		_harbor_clock_bell_pivot.rotation.z = 0.36
+	if play_audio and is_inside_tree():
+		var bell_pos := _harbor_clock_tower_root.global_position if (_harbor_clock_tower_root != null and is_instance_valid(_harbor_clock_tower_root)) else Vector3(8.0, 8.2, 4.0)
+		ToyboxSfxScript.play("harbor_midnight_bell", self, 0.01, 2.5, 1.0, bell_pos)
+
+
+func get_harbor_clock_tower_state() -> Dictionary:
+	var root_ok := _harbor_clock_tower_root != null and is_instance_valid(_harbor_clock_tower_root)
+	var board_ok := _harbor_clock_board_holder != null and is_instance_valid(_harbor_clock_board_holder)
+	var dial_pos := _harbor_clock_hour_hand.global_position if (_harbor_clock_hour_hand != null and is_instance_valid(_harbor_clock_hour_hand)) else (Vector3(8.0, 6.90, 5.34) if root_ok else Vector3.ZERO)
+	var led_pos := _harbor_clock_board_holder.global_position if board_ok else Vector3.ZERO
+	return {
+		"spawned": root_ok,
+		"hour_hand_rot_z": _harbor_clock_hour_hand.rotation.z if (_harbor_clock_hour_hand != null and is_instance_valid(_harbor_clock_hour_hand)) else 0.0,
+		"min_hand_rot_z": _harbor_clock_min_hand.rotation.z if (_harbor_clock_min_hand != null and is_instance_valid(_harbor_clock_min_hand)) else 0.0,
+		"board_visible": board_ok and _harbor_clock_board_holder.visible,
+		"board_text": _harbor_clock_led_last_txt,
+		"board_celebration": _harbor_clock_led_last_celeb,
+		"dial_world_pos": dial_pos,
+		"led_world_pos": led_pos,
+		"bell_swing_remaining": _harbor_clock_bell_swing_t,
+		"bell_chime_count": _harbor_clock_bell_chime_count,
+		"standalone_plaza_board_exists": _m8_festival_root != null and is_instance_valid(_m8_festival_root),
+		"live_firework_node_count": _m8_firework_nodes.size(),
+	}
+
+
 func sync_m8_festival_props(ev_info: Dictionary, sev: Variant, designs: Variant = null, season_id: String = "") -> void:
 	## Synchronizes M8 Plaza Festival Stage (Tourney Tent, Raffle Stall, Feast Kitchen, Pumpkin Arch,
 	## Winter Sleigh, Glowing LED Countdown Board) and Cherry Blossom pink canopy accents!
 	if _landmarks_root == null or tile_map == null:
+		return
+	if tile_map.is_harbor_bay():
+		# On Harbor, NEVER spawn the standalone main-island plaza booth (countdown LED is mounted on Harbor Clock Tower!).
+		if _m8_festival_root != null and is_instance_valid(_m8_festival_root):
+			_m8_festival_root.queue_free()
+			_m8_festival_root = null
+		_m8_festival_sig = ""
+		_m8_led_tex = null
+		_m8_led_last_txt = ""
 		return
 	var booth := String(ev_info.get("plaza_booth", "none"))
 	var courses_done := (sev.get("harvest_courses_done") as Array).size() if (sev != null and sev.get("harvest_courses_done") is Array) else 0
@@ -7528,12 +7921,12 @@ static func _paint_led_countdown_texture(tex: ImageTexture, txt: String, is_cele
 	tex.update(img)
 
 
-func tick_m8_festival_fx(_delta: float, sev: Variant, designs: Variant = null) -> void:
+func tick_m8_festival_fx(_delta: float, sev: Variant, designs: Variant = null, bursts_override: Variant = null) -> void:
 	## Synchronizes swirling 3D sakura petals & live pixel-shader fireworks in the night sky!
-	if _fx_root == null or sev == null:
+	if _fx_root == null or (sev == null and bursts_override == null):
 		return
 	# 1. Swirling net-catchable sakura petals
-	var petals: Array = sev.get("active_petals") as Array if (sev.get("active_petals") is Array) else []
+	var petals: Array = sev.get("active_petals") as Array if (sev != null and sev.get("active_petals") is Array) else []
 	var wanted_p: Dictionary = {}
 	for pv in petals:
 		var pd := pv as Dictionary
@@ -7559,7 +7952,7 @@ func tick_m8_festival_fx(_delta: float, sev: Variant, designs: Variant = null) -
 			_m8_petal_nodes.erase(old_p)
 
 	# 2. Live Sky Fireworks (fireworks_sky.gdshader — procedural starburst + custom IsleDesigns 16x16/32x32!)
-	var bursts: Array = sev.get("live_bursts") as Array if (sev.get("live_bursts") is Array) else []
+	var bursts: Array = (bursts_override as Array) if (bursts_override is Array) else (sev.get("live_bursts") as Array if (sev != null and sev.get("live_bursts") is Array) else [])
 	if _m8_fw_shader == null and ResourceLoader.exists("res://shaders/fireworks_sky.gdshader"):
 		_m8_fw_shader = load("res://shaders/fireworks_sky.gdshader") as Shader
 	var wanted_b: Dictionary = {}
@@ -7870,7 +8263,7 @@ func _register_subtree_outdoor_lights(subtree: Node, pid: String) -> void:
 		var ol := lv as OmniLight3D
 		if ol == null or not is_instance_valid(ol) or ol.has_meta("_mv_light_reg"):
 			continue
-		if ol == _campfire_light or ol.has_meta("always_on_fire") or ol.has_meta("meteor_light") or ol.has_meta("harbor_cafe_occ_light"):
+		if ol == _campfire_light or ol.has_meta("always_on_fire") or ol.has_meta("meteor_light") or ol.has_meta("harbor_cafe_occ_light") or ol.has_meta("harbor_clock_board_light"):
 			continue
 		var pname: String = ol.get_parent().name if ol.get_parent() != null else ""
 		if "Campfire" in pname or "campfire" in pname or "Meteor" in pname:

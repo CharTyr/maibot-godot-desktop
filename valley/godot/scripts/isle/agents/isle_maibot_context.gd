@@ -159,6 +159,8 @@ static func _describe_activity(k: Node, cid: String) -> String:
 		if pc != null and bool(pc.call("is_moving")):
 			return "正在漫步"
 		var pa: Variant = k.get("player_actor")
+		if k.has_method("is_on_harbor_photo_stage") and bool(k.call("is_on_harbor_photo_stage")):
+			return "正站在海港合影台上准备拍照"
 		if pa != null and bool(pa.call("is_seated_or_seating")):
 			return "正坐着发呆"
 		return "悠闲待机中"
@@ -254,6 +256,12 @@ static func build_snapshot(k: Node, resident_id: String = "clover") -> Dictionar
 
 	var recent_events: Array[String] = []
 	var today_harvest: Array[String] = []
+	if clover_on_harbor and hb_exc != null and hb_exc.has_method("get_recent_group_photo_fact_lines"):
+		var hb_photo_lines: Array = hb_exc.call("get_recent_group_photo_fact_lines", 2) as Array
+		for hpl_v in hb_photo_lines:
+			var hpl := String(hpl_v).strip_edges()
+			if not hpl.is_empty() and recent_events.size() < 4:
+				recent_events.append(hpl)
 	if vil != null and vil.get("life") != null:
 		var rec_list: Array = vil.life.recent(cid, 8)
 		var today_stamp := "%02d/%02d" % [int(home_dt.get("month", 1)), int(home_dt.get("day", 1))]

@@ -1054,10 +1054,18 @@ func _handle_observe(bound_cid: String) -> Dictionary:
 				hb_status = (hb_st_v as Dictionary).duplicate(true)
 		var in_harbor_cf := isle_kernel.has_method("is_in_harbor_cafe") and bool(isle_kernel.call("is_in_harbor_cafe"))
 		var occ_cf := int(isle_kernel.call("get_harbor_cafe_occupant_count")) if isle_kernel.has_method("get_harbor_cafe_occupant_count") else 0
+		var on_stage := isle_kernel.has_method("is_on_harbor_photo_stage") and bool(isle_kernel.call("is_on_harbor_photo_stage"))
+		var stg_uid := String(isle_kernel.get("_harbor_active_seat_uid")) if (on_stage and isle_kernel.get("_harbor_active_seat_uid") != null) else ""
+		var nye_ev: Dictionary = harbor.call("evaluate_harbor_nye_event") as Dictionary if (harbor != null and harbor.has_method("evaluate_harbor_nye_event")) else {}
+		var gp_list: Array = (harbor.get("session_group_photos") as Array).duplicate(true) if (harbor != null and harbor.get("session_group_photos") is Array) else []
 		var harbor_obs := {
 			"zone": "cafe" if in_harbor_cf else "outdoors",
 			"cafe_occupant_count": occ_cf,
 			"cafe_door_cell": [56, 54],
+			"on_photo_stage": on_stage,
+			"stage_seat_uid": stg_uid,
+			"nye_event": nye_ev,
+			"group_photos": gp_list,
 			"landmarks": Navigation.landmarks(isle_kernel),
 			"speech_gen": harbor_wake_throttler.get_speech_gen(),
 			"earshot_recent": harbor_wake_throttler.get_heard_ring(16),

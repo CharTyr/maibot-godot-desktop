@@ -21,6 +21,7 @@ signal world_left_clicked(screen_pos: Vector2, hit: Dictionary)
 signal world_right_clicked(screen_pos: Vector2, hit: Dictionary)
 signal world_hovered(screen_pos: Vector2, hit: Dictionary)
 signal pending_action_arrived(action: Dictionary)
+signal stage_step_off_requested()
 signal pending_action_aborted(action: Dictionary, reason: String)
 signal rod_charge_started(screen_pos: Vector2, hit: Dictionary)
 signal rod_charge_updated(screen_pos: Vector2, hit: Dictionary, delta: float)
@@ -1231,6 +1232,14 @@ func _process(delta: float) -> void:
 	if actor.is_seated_or_seating() or actor.is_getting_up():
 		motor.reset()
 		return
+	# Standing upright on the Harbor Group Photo Stage ("stage:*"): preserve exact riser elevation & South facing
+	# while idle, and cleanly step off onto walkable ground if direct movement is commanded.
+	if actor.occupied_socket_uid.begins_with("stage:"):
+		if world_dir.length_squared() > 0.001:
+			stage_step_off_requested.emit()
+		else:
+			motor.reset()
+			return
 	if actor.has_method("set_locomotion_sneak"):
 		actor.call("set_locomotion_sneak", _nav_sneaking)
 	var step_dt := delta * (0.52 if _nav_sneaking else 1.0)

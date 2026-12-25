@@ -155,7 +155,7 @@ func _test_harbor_map_and_bay_skirt(db: IsleContentDBScript) -> void:
 	var spawn_c: Vector2i = g1.get("spawn_cell", IsleHarborGenScript.SPAWN_CELL) as Vector2i
 	var rules: Dictionary = IsleHarborGenScript.export_no_place_rules_dict()
 	var rects_arr: Array = rules.get("rects", []) as Array
-	_assert(rects_arr.size() == 15, "1.17 export_no_place_rules_dict has all 15 server-aligned rects (incl. 4 Phase 5 landmarks)", rects_arr.size())
+	_assert(rects_arr.size() == 16, "1.17 export_no_place_rules_dict has all 16 server-aligned rects (incl. Phase 5/6 landmarks)", rects_arr.size())
 	_assert(IsleHarborGenScript.is_harbor_no_place_cell(spawn_c.x, spawn_c.y), "1.18 spawn arrival cell is in no-place mask")
 	_assert(IsleHarborGenScript.is_harbor_no_place_cell(56, 76), "1.19 south twin-berth pier deck is in no-place mask")
 	_assert(IsleHarborGenScript.is_harbor_no_place_cell(56, 62), "1.20 central arrival walkway is in no-place mask")

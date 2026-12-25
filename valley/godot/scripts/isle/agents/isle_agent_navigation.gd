@@ -90,7 +90,7 @@ static func landmarks(k: Node) -> Dictionary:
 						out[bk] = [bc.x, bc.y]
 		elif hb_bld_v is Dictionary:
 			var hb_bld := hb_bld_v as Dictionary
-			for bk in ["harbor_cafe", "harbor_port_arch", "harbor_hill_pavilion", "harbor_grand_lighthouse"]:
+			for bk in ["harbor_cafe", "harbor_clock_tower", "harbor_port_arch", "harbor_hill_pavilion", "harbor_grand_lighthouse"]:
 				if not hb_bld.has(bk):
 					continue
 				var binfo := hb_bld[bk] as Dictionary
@@ -99,6 +99,8 @@ static func landmarks(k: Node) -> Dictionary:
 					var bc := Vector2i(int((cand_arr as Array)[0]), int((cand_arr as Array)[1]))
 					if anav.is_walkable(bc.x, bc.y):
 						out[bk] = [bc.x, bc.y]
+		if anav.is_walkable(56, 58):
+			out["harbor_photo_stage"] = [56, 58]
 		return out
 	var plaza: Vector2i = k.tile_map.get_plaza_origin() + Vector2i(3, 3)
 	var dock: Vector2i = k.tile_map.get_airport_tile()

@@ -171,7 +171,7 @@ func _section_1_map_and_landmarks(_cat: ValleyCatalog) -> void:
 	var nav: IsleTileNav = IsleTileNavScript.new()
 	nav.setup(hm)
 
-	_assert(IsleHarborGenScript.NO_PLACE_RECTS.size() == 15, "NO_PLACE_RECTS has 15 entries", IsleHarborGenScript.NO_PLACE_RECTS.size())
+	_assert(IsleHarborGenScript.NO_PLACE_RECTS.size() == 16, "NO_PLACE_RECTS has 16 entries (incl. Phase 6 harbor_photo_stage)", IsleHarborGenScript.NO_PLACE_RECTS.size())
 	var expected_rects := {
 		"harbor_cafe_plaza": [51, 48, 61, 55],
 		"harbor_port_arch": [51, 67, 61, 71],
@@ -190,7 +190,7 @@ func _section_1_map_and_landmarks(_cat: ValleyCatalog) -> void:
 	for bid in ["harbor_cafe", "harbor_port_arch", "harbor_hill_pavilion", "harbor_grand_lighthouse"]:
 		_assert(hm.placements.has(bid), "placement exists: %s" % bid)
 	var bmeta: Array = hm.landmarks.get("harbor_buildings", []) as Array
-	_assert(bmeta.size() == 4, "landmarks.harbor_buildings records all 4 Phase 5 landmarks", bmeta.size())
+	_assert(bmeta.size() == 5, "landmarks.harbor_buildings records all 5 Harbor landmarks (incl. Phase 6 harbor_clock_tower)", bmeta.size())
 
 	# Critical: A* path straight through South Pier arch (56,73)->(56,60) stays on cx in [55..57]!
 	var arch_path: Dictionary = nav.find_path_cells(Vector2i(56, 73), Vector2i(56, 60))

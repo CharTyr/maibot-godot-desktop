@@ -17,6 +17,15 @@ signal follow_actor_changed(following: bool)
 const TEXEL_STEP_M: float = 1.0 / 16.0
 const BASE_PITCH_DEG: float = -28.5
 const MAX_PEEK_YAW_DEG: float = 18.0
+const HARBOR_GROUP_PHOTO_MIN_W_M: float = 26.5
+const HARBOR_GROUP_PHOTO_MIN_H_M: float = 17.0
+const HARBOR_GROUP_PHOTO_TARGET: Vector3 = Vector3(
+	IsleTileMapScript.ORIGIN_X + 113.0,
+	1.15,
+	IsleTileMapScript.ORIGIN_Z + 100.80
+) # World (1.0, 1.15, 4.80): frames all 48 stage slots + Tidewater Cafe + Clock Tower + 8..10.8m fireworks!
+const HARBOR_GROUP_PHOTO_PITCH_DEG: float = -28.5
+const HARBOR_GROUP_PHOTO_YAW_DEG: float = 0.0
 const PAN_SPEED_MPS: float = 15.5
 const PAN_FAST_MPS: float = 26.0
 const AUTO_FOLLOW_IDLE_SEC: float = 12.0
@@ -526,6 +535,95 @@ func set_zoom_target(z: float, _immediate: bool = false) -> void:
 
 func get_current_yaw_deg() -> float:
 	return base_yaw_deg + current_yaw_offset_deg
+
+
+func compute_harbor_group_photo_pixel_scale(win_sz_override: Vector2 = Vector2.ZERO) -> int:
+	## Picks the tightest integer pixel_scale_step fitting >= 26.5m x 17.0m:
+	##   - 1320x828 -> 3 (covers 27.5m x 17.25m active)
+	##   - 800x500  -> 2 (covers 25.0m x 15.625m active)
+	var ws := win_sz_override if (win_sz_override.x > 64.0 and win_sz_override.y > 64.0) else _active_window_size()
+	var s_w := ws.x / (HARBOR_GROUP_PHOTO_MIN_W_M * 16.0)
+	var s_h := ws.y / (HARBOR_GROUP_PHOTO_MIN_H_M * 16.0)
+	return clampi(int(floorf(minf(s_w, s_h))), _min_pixel_scale(), _max_pixel_scale())
+
+
+func capture_camera_state_snapshot() -> Dictionary:
+	return {
+		"follow_actor": follow_actor,
+		"desired_target_pos": desired_target_pos,
+		"locked_target_pos": locked_target_pos,
+		"base_yaw_deg": base_yaw_deg,
+		"pitch_override_deg": pitch_override_deg,
+		"latched_yaw_offset_deg": latched_yaw_offset_deg,
+		"drag_yaw_offset_deg": drag_yaw_offset_deg,
+		"current_yaw_offset_deg": current_yaw_offset_deg,
+		"pixel_scale_step": pixel_scale_step,
+		"desired_zoom_ref": _desired_zoom_ref,
+		"zoom_scale": zoom_scale,
+	}
+
+
+func restore_camera_state_snapshot(snap: Dictionary, immediate: bool = false) -> void:
+	if snap.is_empty():
+		return
+	idle_free_cam_sec = 0.0
+	_auto_returning = false
+	var was_follow := bool(snap.get("follow_actor", false))
+	follow_actor = was_follow
+	_recenter_gliding = not immediate
+	if snap.has("base_yaw_deg"):
+		base_yaw_deg = float(snap["base_yaw_deg"])
+	if snap.has("pitch_override_deg"):
+		pitch_override_deg = float(snap["pitch_override_deg"])
+	latched_yaw_offset_deg = clampf(float(snap.get("latched_yaw_offset_deg", 0.0)), -max_peek_limit_deg, max_peek_limit_deg)
+	drag_yaw_offset_deg = 0.0
+	if snap.get("desired_target_pos") is Vector3:
+		desired_target_pos = _clamp_camera_target(snap["desired_target_pos"] as Vector3)
+	if snap.has("pixel_scale_step"):
+		var prev_s := pixel_scale_step
+		pixel_scale_step = clampi(int(snap["pixel_scale_step"]), _min_pixel_scale(), _max_pixel_scale())
+		_sync_zoom_scale_from_step()
+		_desired_zoom_ref = float(snap.get("desired_zoom_ref", zoom_scale))
+		if pixel_scale_step != prev_s:
+			camera_zoom_changed.emit(pixel_scale_step, zoom_scale)
+	if immediate:
+		current_yaw_offset_deg = latched_yaw_offset_deg
+		locked_target_pos = desired_target_pos
+		_recenter_gliding = false
+		_push_to_game(true, 0.016)
+		_check_camera_acre_change()
+
+
+func apply_harbor_group_photo_preset(immediate: bool = false, win_sz_override: Vector2 = Vector2.ZERO) -> Dictionary:
+	## Locks the unified Harbor Group Photo camera preset ("合影机位"):
+	## yaw = 0.0 deg, pitch = -28.5 deg, anchor = HARBOR_GROUP_PHOTO_TARGET, best integer pixel scale for 26.5m x 17.0m.
+	idle_free_cam_sec = 0.0
+	_auto_returning = false
+	follow_actor = false
+	_recenter_gliding = not immediate
+	base_yaw_deg = HARBOR_GROUP_PHOTO_YAW_DEG
+	latched_yaw_offset_deg = 0.0
+	drag_yaw_offset_deg = 0.0
+	pitch_override_deg = HARBOR_GROUP_PHOTO_PITCH_DEG
+	var prev_s := pixel_scale_step
+	pixel_scale_step = compute_harbor_group_photo_pixel_scale(win_sz_override)
+	_sync_zoom_scale_from_step()
+	_desired_zoom_ref = zoom_scale
+	desired_target_pos = _clamp_camera_target(HARBOR_GROUP_PHOTO_TARGET)
+	if immediate:
+		current_yaw_offset_deg = 0.0
+		locked_target_pos = desired_target_pos
+		_push_to_game(true, 0.016)
+		_check_camera_acre_change()
+	if pixel_scale_step != prev_s:
+		camera_zoom_changed.emit(pixel_scale_step, zoom_scale)
+	return {
+		"pixel_scale_step": pixel_scale_step,
+		"zoom_scale": zoom_scale,
+		"target_pos": desired_target_pos,
+		"yaw_deg": HARBOR_GROUP_PHOTO_YAW_DEG,
+		"pitch_deg": HARBOR_GROUP_PHOTO_PITCH_DEG,
+	}
 
 
 func snap_immediate(anchor_pos: Vector3) -> void:

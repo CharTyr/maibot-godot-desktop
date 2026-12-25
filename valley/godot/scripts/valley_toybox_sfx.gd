@@ -692,6 +692,8 @@ static func _build_toybox_wav(kind: String) -> AudioStreamWAV:
 			dur = 0.780
 		"inauguration_chord":
 			dur = 0.920
+		"harbor_midnight_bell":
+			dur = 1.380
 		"step_grass", "step_snow":
 			dur = 0.074
 		"step_sand":
@@ -896,6 +898,14 @@ static func _build_toybox_wav(kind: String) -> AudioStreamWAV:
 						var we: float = minf(1.0, wt / 0.0065) * exp(-wt * 6.4)
 						w_acc += (sin(TAU * w_freqs[wi] * wt) * 0.78 + sin(TAU * w_freqs[wi] * 2.0 * wt) * 0.14) * we
 				s = w_acc * 0.20
+			"harbor_midnight_bell":
+				# Warm resonant bronze Harbor Clock Tower strike (C4 hum + C5 prime + G5 fifth + C6 nominal)
+				var b_atk: float = minf(1.0, t / 0.011)
+				var b_hum: float = sin(TAU * 261.63 * t) * exp(-t * 1.95) * 0.44
+				var b_prime: float = sin(TAU * 523.25 * t) * exp(-t * 2.85) * 0.34
+				var b_fifth: float = sin(TAU * 783.99 * t) * exp(-t * 4.40) * 0.16
+				var b_nom: float = sin(TAU * 1046.50 * t) * exp(-t * 6.20) * 0.10
+				s = (b_hum + b_prime + b_fifth + b_nom) * b_atk * 0.34
 			"dive_splash":
 				lp = lp + 0.15 * (wn - lp)
 				lp2 = lp2 + 0.14 * (lp - lp2)

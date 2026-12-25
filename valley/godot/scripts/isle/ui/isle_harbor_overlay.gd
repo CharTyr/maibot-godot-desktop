@@ -17,6 +17,7 @@ signal passcode_switch_requested(passcode: String)
 signal auto_route_requested()
 signal channels_refresh_requested()
 signal copy_passcode_requested(passcode: String)
+signal photo_cue_requested()
 
 const COL_INK_WARM := Color("#2A211B")
 const COL_INK_WINE := Color("#422A2D")
@@ -47,6 +48,11 @@ var channels_list: Array[Dictionary] = []
 
 var target_fp: String = ""
 var target_name: String = ""
+var on_photo_stage: bool = false
+var photo_cue_cooldown_sec: float = 0.0
+var photo_cd_active: bool = false
+var photo_cd_number: int = 3
+var photo_cd_from_name: String = ""
 var _route_panel_open: bool = false
 var _earshot_expanded: bool = false
 var _earshot_messages: Array[Dictionary] = [] # [{msg_id, from_fp, from_name, text, is_self, target_fp}]
@@ -55,6 +61,8 @@ var _chat_input: LineEdit = null
 var _passcode_input: LineEdit = null
 var _route_pill_rect: Rect2 = Rect2()
 var _copy_code_rect: Rect2 = Rect2()
+var _photo_cue_btn_rect: Rect2 = Rect2()
+var _photo_cd_pill_rect: Rect2 = Rect2()
 var _route_panel_rect: Rect2 = Rect2()
 var _route_channel_rects: Array[Dictionary] = []
 var _route_btn_join_code: Rect2 = Rect2()
@@ -148,6 +156,9 @@ func set_harbor_active(active: bool) -> void:
 		_route_panel_open = false
 		_earshot_expanded = false
 		_pending_focus_chat = false
+		on_photo_stage = false
+		photo_cue_cooldown_sec = 0.0
+		photo_cd_active = false
 		_earshot_messages.clear()
 		clear_chat_target()
 		release_chat_focus()
@@ -199,6 +210,31 @@ func update_channels_list(channels: Array) -> void:
 			channels_list.append((cv as Dictionary).duplicate(true))
 	_layout_sig = ""
 	if visible and _route_panel_open:
+		_compute_layout()
+		queue_redraw()
+
+
+func update_photo_stage_state(p_on_stage: bool, p_cooldown_sec: float = 0.0) -> void:
+	var prev_cd_i := int(ceilf(photo_cue_cooldown_sec))
+	var next_cd_i := int(ceilf(maxf(0.0, p_cooldown_sec)))
+	var changed := (on_photo_stage != p_on_stage) or (prev_cd_i != next_cd_i)
+	on_photo_stage = p_on_stage
+	photo_cue_cooldown_sec = maxf(0.0, p_cooldown_sec)
+	if changed and visible:
+		_layout_sig = ""
+		_compute_layout()
+		queue_redraw()
+
+
+func update_photo_countdown(p_active: bool, p_count_num: int = 3, p_from_name: String = "") -> void:
+	var next_n := clampi(p_count_num, 1, 3)
+	var clean_fn := p_from_name.strip_edges()
+	var changed := (photo_cd_active != p_active) or (photo_cd_number != next_n) or (photo_cd_from_name != clean_fn)
+	photo_cd_active = p_active
+	photo_cd_number = next_n
+	photo_cd_from_name = clean_fn
+	if changed and visible:
+		_layout_sig = ""
 		_compute_layout()
 		queue_redraw()
 
@@ -405,6 +441,10 @@ func hit_test_point(pt: Vector2) -> bool:
 		return true
 	if _copy_code_rect.has_area() and _copy_code_rect.has_point(pt):
 		return true
+	if _photo_cue_btn_rect.has_area() and _photo_cue_btn_rect.has_point(pt):
+		return true
+	if _photo_cd_pill_rect.has_area() and _photo_cd_pill_rect.has_point(pt):
+		return true
 	if _route_panel_open and _route_panel_rect.has_point(pt):
 		return true
 	if _earshot_expanded and _earshot_panel_rect.has_point(pt):
@@ -421,6 +461,10 @@ func get_obstacle_rects() -> Array[Rect2]:
 		out.append(_route_pill_rect)
 	if _copy_code_rect.has_area():
 		out.append(_copy_code_rect)
+	if _photo_cue_btn_rect.has_area():
+		out.append(_photo_cue_btn_rect)
+	if _photo_cd_pill_rect.has_area():
+		out.append(_photo_cd_pill_rect)
 	if _route_panel_open and _route_panel_rect.has_area():
 		out.append(_route_panel_rect)
 	if _chat_bar_rect.has_area():
@@ -448,6 +492,8 @@ func _collect_hit_rects() -> Dictionary:
 	}
 	if _copy_code_rect.has_area():
 		h["copy_top"] = _copy_code_rect
+	if _photo_cue_btn_rect.has_area():
+		h["photo_cue"] = _photo_cue_btn_rect
 	if _target_chip_rect.has_area():
 		h["target_chip"] = _target_chip_rect
 	if _route_panel_open:
@@ -508,6 +554,13 @@ func _handle_left_click(mp: Vector2) -> bool:
 
 	if _copy_code_rect.has_area() and _copy_code_rect.has_point(mp):
 		_trigger_copy_passcode()
+		return true
+	if _photo_cue_btn_rect.has_area() and _photo_cue_btn_rect.has_point(mp):
+		if photo_cue_cooldown_sec <= 0.05 and not photo_cd_active:
+			ValleyPocketUiThemeScript.play_sfx("confirm", self)
+			photo_cue_requested.emit()
+		else:
+			ValleyPocketUiThemeScript.play_sfx("deny", self)
 		return true
 	if _route_pill_rect.has_point(mp):
 		ValleyPocketUiThemeScript.play_sfx("tab", self)
@@ -623,6 +676,25 @@ func _compute_layout() -> void:
 		_copy_code_rect = Rect2(_route_pill_rect.end.x + copy_gap, top_y, copy_w, pill_h)
 	else:
 		_copy_code_rect = Rect2()
+
+	# --- 1b. Harbor Group Photo "3-2-1 合影" Button & Top-Center 3-2-1 Countdown Capsule ---
+	if photo_cd_active:
+		var cd_w := minf(vs.x - m * 2.0, 174.0 if is_compact else 212.0)
+		var cd_h := 28.0 if is_compact else 32.0
+		var cd_x := roundf(clampf((vs.x - cd_w) * 0.5, m, maxf(m, vs.x - m - cd_w)))
+		var cd_y := roundf(_route_pill_rect.end.y + 6.0)
+		_photo_cd_pill_rect = Rect2(cd_x, cd_y, cd_w, cd_h)
+		_photo_cue_btn_rect = Rect2()
+	elif on_photo_stage and not _route_panel_open:
+		var pc_w := 96.0 if is_compact else 110.0
+		var pc_h := 24.0 if is_compact else 26.0
+		var pc_x := roundf(clampf(_route_pill_rect.get_center().x - pc_w * 0.5, m, maxf(m, vs.x - m - pc_w)))
+		var pc_y := roundf(_route_pill_rect.end.y + 6.0)
+		_photo_cue_btn_rect = Rect2(pc_x, pc_y, pc_w, pc_h)
+		_photo_cd_pill_rect = Rect2()
+	else:
+		_photo_cue_btn_rect = Rect2()
+		_photo_cd_pill_rect = Rect2()
 
 	# --- 2. Bottom Spatial Chat Bar (centered in safe corridor between bottom-left clock & bottom-right pockets/tools/minimap) ---
 	var bar_h := 28.0 if is_compact else 32.0
@@ -784,6 +856,10 @@ func get_layout_audit() -> Array:
 	]
 	if _copy_code_rect.has_area():
 		my_rects.append({"name": "copy_code", "rect": _copy_code_rect})
+	if _photo_cue_btn_rect.has_area():
+		my_rects.append({"name": "photo_cue_btn", "rect": _photo_cue_btn_rect})
+	if _photo_cd_pill_rect.has_area():
+		my_rects.append({"name": "photo_cd_pill", "rect": _photo_cd_pill_rect})
 	if _route_panel_open and _route_panel_rect.has_area():
 		my_rects.append({"name": "route_panel", "rect": _route_panel_rect})
 	if _earshot_expanded and _earshot_panel_rect.has_area():
@@ -837,6 +913,22 @@ func _draw() -> void:
 	if _copy_code_rect.has_area():
 		M.draw_keycap(self, _copy_code_rect, "mint", _kstate.is_pressed("copy_top"), _kstate.is_hovered("copy_top"))
 		M.draw_text(self, f, Vector2(_copy_code_rect.position.x, M.text_baseline_y(_copy_code_rect.position.y, _copy_code_rect.size.y, 12)), "复制暗号", HORIZONTAL_ALIGNMENT_CENTER, _copy_code_rect.size.x, 12, M.COL_ON_INK)
+
+	# 1b. "3-2-1 合影" Button (when standing on Harbor photo stage) OR Synced 3-2-1 Countdown Capsule
+	if _photo_cue_btn_rect.has_area():
+		var cd_sec_i := int(ceilf(photo_cue_cooldown_sec))
+		var is_cool := cd_sec_i > 0
+		M.draw_keycap(self, _photo_cue_btn_rect, "normal" if is_cool else "coral", _kstate.is_pressed("photo_cue") and not is_cool, _kstate.is_hovered("photo_cue") and not is_cool)
+		var cue_lbl := ("冷却 %ds" % cd_sec_i) if is_cool else "3-2-1 合影"
+		M.draw_text(self, f, Vector2(_photo_cue_btn_rect.position.x, M.text_baseline_y(_photo_cue_btn_rect.position.y, _photo_cue_btn_rect.size.y, 12)), cue_lbl, HORIZONTAL_ALIGNMENT_CENTER, _photo_cue_btn_rect.size.x, 12, COL_INK_MUTED if is_cool else M.COL_ON_INK)
+	if _photo_cd_pill_rect.has_area():
+		M._draw_round_box(self, Rect2(_photo_cd_pill_rect.position + Vector2(1.0, 2.0), _photo_cd_pill_rect.size), M.COL_FLOAT_SHADOW, Color(0, 0, 0, 0), 0, 10)
+		M._draw_round_box(self, _photo_cd_pill_rect, COL_PILL_HI, COL_PILL_BD, 2, 10)
+		var badge_r := Rect2(_photo_cd_pill_rect.position.x + 6.0, _photo_cd_pill_rect.position.y + 4.0, 22.0, _photo_cd_pill_rect.size.y - 8.0)
+		M._draw_round_box(self, badge_r, Color("#E5785B"), COL_INK_WINE, 1, 7)
+		M.draw_text(self, f, Vector2(badge_r.position.x, M.text_baseline_y(badge_r.position.y, badge_r.size.y, 14)), str(photo_cd_number), HORIZONTAL_ALIGNMENT_CENTER, badge_r.size.x, 14, COL_PILL_HI, true)
+		var cd_title := "%s 发起合影" % (photo_cd_from_name if not photo_cd_from_name.is_empty() else "旅人")
+		M.draw_text(self, f, Vector2(badge_r.end.x + 7.0, M.text_baseline_y(_photo_cd_pill_rect.position.y, _photo_cd_pill_rect.size.y, 12)), M.fit_text_px(cd_title, _photo_cd_pill_rect.size.x - 40.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, COL_INK_WINE, true)
 
 	# 2. Inline Route Switcher Card
 	if _route_panel_open and _route_panel_rect.has_area():

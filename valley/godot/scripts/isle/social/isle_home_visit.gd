@@ -35,6 +35,8 @@ var _pending_publish := {}
 var _publish_after := 0
 var _publish_delay := 1000
 var _dirty := false
+var _checked_revision := -1
+var _host_snapshot := {}
 var _elapsed := 0.0
 var _retry := 0.0
 var _deadline := 0
@@ -154,7 +156,8 @@ func _publish(opening: bool) -> void:
 	if _uploading or mode != HOST or ops.awaiting_storage() or not _pending_publish.is_empty() or Time.get_ticks_msec() < _publish_after:
 		return
 	_dirty = false
-	var packet := Snapshot.pack(k)
+	_checked_revision = k.session.world_revision
+	var packet := Snapshot.update_packet(k,_host_snapshot)
 	if packet.is_empty():
 		finish("家园数据无法安全打包")
 		return
@@ -680,7 +683,7 @@ func tick(delta: float) -> void:
 	if _retry >= 2.0:
 		_retry = 0
 		ops.retry_pending()
-		if _dirty and mode == HOST:
+		if mode == HOST and (_dirty or _checked_revision != k.session.world_revision):
 			_publish(false)
 
 
@@ -746,6 +749,8 @@ func finish(reason := "已结束串门") -> void:
 	_publish_after = 0
 	_publish_delay = 1000
 	_dirty = false
+	_host_snapshot.clear()
+	_checked_revision = -1
 	_closing = false
 	toast(reason)
 

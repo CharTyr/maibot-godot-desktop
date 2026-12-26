@@ -9,9 +9,14 @@ const META := "dir style bridge_id incline_id span locked protected keepsake hos
 const FIELDS := "id uid def_id item_id npc_id kind cx cz x2 z2 w h rot variant blocks blocking growth_stage growth_locked fruit_count fruit_id tree_type species stage color watered_today flower_id wall wall_side wall_u wall_v mount host_uid surface_slot"
 
 
+static var _placement_fields := FIELDS.split(" ")
+static var _meta_fields := META.split(" ")
+
+
 static func pick(d: Dictionary, fields: String) -> Dictionary:
 	var out := {}
-	for key in fields.split(" "):
+	var keys := _placement_fields if fields == FIELDS else (_meta_fields if fields == META else fields.split(" "))
+	for key in keys:
 		if d.has(key) and typeof(d[key]) in [TYPE_INT, TYPE_FLOAT, TYPE_STRING, TYPE_BOOL]:
 			out[key] = d[key]
 	return out
@@ -71,13 +76,19 @@ static func _blob(blobs: Dictionary, value: Dictionary) -> String:
 	return hash_id
 
 
-static func _section(blobs: Dictionary, bands: Array, index := {}) -> String:
+static func _section(blobs: Dictionary, bands: Array, index := {}, previous := {}) -> String:
 	index.parts = []
 	for i in bands.size():
-		var raw := JSON.stringify(bands[i]).to_utf8_buffer()
-		for start in range(0, raw.size(), 18000):
-			var part := {"band":i, "seq":start / 18000, "data":Marshalls.raw_to_base64(raw.slice(start, start + 18000))}
-			index.parts.append(_blob(blobs, part))
+		if not previous.has(i) or previous[i].value != bands[i]:
+			var parts := {}
+			var raw := JSON.stringify(bands[i]).to_utf8_buffer()
+			for start in range(0, raw.size(), 18000):
+				var part := {"band":i, "seq":start / 18000, "data":Marshalls.raw_to_base64(raw.slice(start, start + 18000))}
+				if _blob(parts,part).is_empty():
+					return ""
+			previous[i] = {"value":bands[i],"parts":parts}
+		blobs.merge(previous[i].parts)
+		index.parts.append_array(previous[i].parts.keys())
 	return _blob(blobs, index)
 
 
@@ -96,7 +107,7 @@ static func _terrain(tm) -> Dictionary:
 			land.river_mouths.append(pick(v, "cx cz side dir x z width"))
 	var t := {"island_name":tm.island_name,"layout_id":tm.layout_id,"hemisphere":tm.hemisphere,"native_fruit":tm.native_fruit,"native_flower":tm.native_flower,"landmarks":land,"bridges":{},"ramps":{}}
 	for key in ["ground","height","path","chamfer"]:
-		t[key] = rle(tm.get(key + "_arr"))
+		t[key] = tm.get(key + "_arr").duplicate()
 	for field in ["bridges","ramps"]:
 		for key in tm.get(field):
 			t[field][key] = pick(tm.get(field)[key], "id cx cz dir span style w h pid")
@@ -189,9 +200,8 @@ static func resolve_patterns(refs: Dictionary, cache: Dictionary) -> Dictionary:
 	return designs if designs.size() == refs.size() else {}
 
 
-static func pack(k) -> Dictionary:
+static func _public_fields(k) -> Dictionary:
 	var tm = k.tile_map
-	var blobs := {}
 	var root := {"v":1,"home_rooms":{},"cafe_shop":k.cafe.is_open,"doors":{}}
 	var index := {"tables":[],"bulletin":false,"notes":[]}
 	var assets := {"patterns":{},"ground":{},"blueprints":{},"boxes":{},"people":{}}
@@ -199,9 +209,9 @@ static func pack(k) -> Dictionary:
 	for i in 6:
 		bands.append({})
 	for id in tm.placements:
-		var p := placement(tm.placements[id])
-		if p.get("kind") in ["ground_item","buried_item","money_spot"]:
+		if tm.placements[id].get("kind") in ["ground_item","buried_item","money_spot"]:
 			continue
+		var p := placement(tm.placements[id])
 		bands[clampi(int(p.cz) / 16,0,5)][id] = p
 		if p.get("item_id",p.get("def_id")) == "furn_bulletin_board":
 			index.bulletin = true
@@ -263,20 +273,37 @@ static func pack(k) -> Dictionary:
 		index.notes.append(pick(n,"note_id author_fp"))
 	var hall := {"stage":k.town_hall.stage,"active_ordinance":k.town_hall.active_ordinance,"tune":Array(k.town_hall.tune),"flag_hex":k.town_hall.encode_flag_hex()}
 	var inside := {"home":home,"cabin":cabin,"town_hall":hall,"bulletin_notes":notes,"weather_seed":k.session.world_seed,"timezone_offset_sec":k.clock.timezone_offset_sec,"fixed_offset_sec":k.clock.fixed_offset_sec,"cleared":k.rocks_dig.cleared_ambient_flora.keys()}
-	inside.table_world = {"weather":k._normalize_tabletop_weather(k._resolve_live_weather_id()),"time_phase":k._resolve_tabletop_time_phase(),"tide":k._resolve_tabletop_tide_phase(),"wind":k.get_live_weather_sample().get("wind",0)}
 	for pos in k.designs.ground:
 		var did = k.designs.ground[pos]
 		if did is String:
 			assets.ground[pos] = did
 			assets.patterns[did] = {}
-	if not _pack_patterns(blobs,assets.patterns,k.designs.slots):
-		return {}
+	var art := []
+	for design in k.designs.slots:
+		if assets.patterns.has(design.id):
+			art.append(pick(design,"id name kind rev px"))
+	var looks := {}
 	for cid in ["clover","starter_uchi"]:
 		var actor = k.player_actor if cid == "clover" else k.home_visit.partner_actor()
 		var card := {"name":k.onboarding.player_name if cid == "clover" else k.villagers.manager_name}
 		if actor != null and actor.voxel_book != null:
-			card.appearance_hash = _blob(blobs,actor.voxel_book.to_voxel_dict(false))
+			looks[cid] = actor.voxel_book.to_voxel_dict(false)
 		assets.people[cid] = card
+	return {"root":root,"terrain":_terrain(tm),"bands":bands,"inside":inside,"index":index,
+		"resources":{"assets":assets,"art":art,"looks":looks,"tables":index.tables}}
+
+
+static func _pack_assets(k, resources: Dictionary) -> Dictionary:
+	var blobs := {}
+	var assets: Dictionary = resources.assets.duplicate(true)
+	var tables: Array = resources.tables.duplicate(true)
+	if not _pack_patterns(blobs,assets.patterns,resources.art):
+		return {}
+	for cid in resources.looks:
+		var appearance := _blob(blobs,resources.looks[cid])
+		if appearance.is_empty():
+			return {}
+		assets.people[cid].appearance_hash = appearance
 	for box in assets.boxes:
 		var bundle: Dictionary = k.ugc_registry.get_tabletop_box_bundle_set(box)
 		if not bundle.get("ok",false):
@@ -290,7 +317,7 @@ static func pack(k) -> Dictionary:
 			var public_hash := add_play_view(bundle,blobs)
 			if public_hash.is_empty():
 				return {}
-			for table in index.tables:
+			for table in tables:
 				if table.manifest_hash == info.manifest_hash:
 					table.manifest_hash = public_hash
 			info.manifest_hash = public_hash
@@ -304,14 +331,51 @@ static func pack(k) -> Dictionary:
 		if obj.is_empty() or JSON.stringify(obj).to_utf8_buffer().size() > 8192:
 			return {}
 		blobs[hash_id] = obj
-	root.terrain_chunk = _section(blobs,[_terrain(tm)])
-	root.outdoor_world_chunk = _section(blobs,bands)
-	root.interiors_and_shop_chunk = _section(blobs,[inside],index)
-	root.assets = _section(blobs,[assets])
+	var section := _section(blobs,[assets])
+	return {"assets":assets,"tables":tables,"blobs":blobs,"section":section}
+
+
+static func pack(k) -> Dictionary:
+	return update_packet(k,{})
+
+
+static func update_packet(k, memo: Dictionary) -> Dictionary:
+	# A private transaction cannot change the wire root just because time advanced.
+	# Retain one immutable projection and its referenced blobs for reassertion after reconnect.
+	var fields := _public_fields(k)
+	var prior: Dictionary = memo.get("fields",{})
+	if fields == prior:
+		return memo.packet
+	if fields.resources != prior.get("resources"):
+		memo.resources = _pack_assets(k,fields.resources)
+		if memo.resources.is_empty():
+			return {}
+	if fields.terrain != prior.get("terrain"):
+		var terrain: Dictionary = fields.terrain.duplicate()
+		for key in ["ground","height","path","chamfer"]:
+			terrain[key] = rle(terrain[key])
+		var parts := {}
+		memo.terrain = {"section":_section(parts,[terrain]),"parts":parts}
+	var root: Dictionary = fields.root.duplicate()
+	var blobs: Dictionary = memo.resources.blobs.duplicate()
+	blobs.merge(memo.terrain.parts)
+	var index: Dictionary = fields.index.duplicate()
+	index.tables = memo.resources.tables
+	var inside: Dictionary = fields.inside.duplicate()
+	inside.table_world = {"weather":k._normalize_tabletop_weather(k._resolve_live_weather_id()),"time_phase":k._resolve_tabletop_time_phase(),"tide":k._resolve_tabletop_tide_phase(),"wind":k.get_live_weather_sample().get("wind",0)}
+	if not memo.has("bands"):
+		memo.bands = {}
+		memo.inside = {}
+	root.terrain_chunk = memo.terrain.section
+	root.outdoor_world_chunk = _section(blobs,fields.bands,{},memo.bands)
+	root.interiors_and_shop_chunk = _section(blobs,[inside],index,memo.inside)
+	root.assets = memo.resources.section
 	if "" in root.values() or JSON.stringify(root).to_utf8_buffer().size() >= 2048:
 		return {}
 	var hash_id := _blob(blobs,root)
-	return {"hash":hash_id,"blobs":blobs,"manifest":root,"assets":assets}
+	memo.fields = fields
+	memo.packet = {"hash":hash_id,"blobs":blobs,"manifest":root,"assets":memo.resources.assets}
+	return memo.packet
 
 
 static func decode(root: Dictionary, cache: Dictionary, previous := {}) -> Dictionary:

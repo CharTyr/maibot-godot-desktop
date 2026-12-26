@@ -63,6 +63,7 @@ func check(k: IsleKernel) -> void:
 	_assert(k.is_multiplayer_active() and not k.is_away_from_main_island(),"host remains on main")
 	_assert(not k.session.commit_op("player","terraform",func(): return {"ok":true}).ok,"host construction paused")
 	var v := k.home_visit
+	_check_host_changes(k)
 	v.manifest_hash = "old"
 	v._pending_publish = {"hash":"candidate","boxes":{},"npc":{}}
 	k.harbor_net.server_error.emit({"action":"home_snapshot","code":"rate_limited","retry_after_ms":5000,"snapshot_manifest_hash":"candidate"})
@@ -73,3 +74,41 @@ func check(k: IsleKernel) -> void:
 	v._pending_publish = {"hash":"candidate","boxes":{},"npc":{"name":"new"}}
 	v._confirm_publish("candidate",true)
 	_assert(v.manifest_hash == "candidate" and v.npc_card.name == "new","welcome recovers lost echo")
+
+
+func _check_host_changes(k: IsleKernel) -> void:
+	var visit := k.home_visit
+	var memo: Dictionary = visit._host_snapshot
+	var base := Snapshot.update_packet(k,memo)
+	visit.manifest_hash = base.hash
+	visit.npc_card = base.assets.people.starter_uchi
+	var paid := k.session.commit_op("player","private_balance",func():
+		k.wallet.add_miles(1)
+		return {"ok":true})
+	_assert(paid.ok and not visit._dirty,"private transaction never requests publication")
+	visit._publish(false)
+	_assert(is_same(base,memo.packet) and not visit._uploading and visit._pending_publish.is_empty(),"private transaction reuses packet without upload")
+	var board: Dictionary = k.tile_map.placements.plaza_bulletin
+	var metadata: Dictionary = board.get("meta",{})
+	board.meta = metadata.duplicate()
+	board.meta.private_text = "hidden"
+	_assert(is_same(base,Snapshot.update_packet(k,memo)),"unpublished nested metadata ignored")
+	k.mailbox.append_note({"note_id":"only_inside","text":"公告","author_fp":GUEST})
+	var noted := Snapshot.update_packet(k,memo)
+	_assert(noted.hash != base.hash and noted.manifest.interiors_and_shop_chunk != base.manifest.interiors_and_shop_chunk,"bulletin changes its section")
+	for section in ["terrain_chunk","outdoor_world_chunk","assets"]:
+		_assert(noted.manifest[section] == base.manifest[section],"unchanged section hash " + section)
+	_assert(is_same(noted.assets,base.assets) and is_same(noted.blobs[base.manifest.terrain_chunk],base.blobs[base.manifest.terrain_chunk]),"assets and RLE chunks retained")
+	var before: Dictionary = memo.bands.duplicate()
+	board.meta.locked = not board.meta.get("locked",false)
+	var changed := Snapshot.update_packet(k,memo)
+	for i in 6:
+		_assert(is_same(before[i],memo.bands[i]) == (i != int(board.cz)/16),"only changed placement band encoded")
+	var decoded := Snapshot.decode(changed.manifest,changed.blobs)
+	_assert(decoded.outdoor_world_chunk.plaza_bulletin.meta.locked == board.meta.locked and not decoded.outdoor_world_chunk.plaza_bulletin.meta.has("private_text"),"incremental packet preserves whitelist")
+	board.meta = metadata
+	var name := k.tile_map.island_name
+	k.tile_map.island_name = "改名"
+	var renamed := Snapshot.update_packet(k,memo)
+	_assert(renamed.manifest.terrain_chunk != base.manifest.terrain_chunk and renamed.manifest.outdoor_world_chunk == base.manifest.outdoor_world_chunk,"rename refreshes terrain and placement revert is exact")
+	k.tile_map.island_name = name

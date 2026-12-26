@@ -1494,31 +1494,36 @@ func _build_boundary_horizon_framing(is_tour_island: bool) -> void:
 		root.add_child(emmi)
 
 
+func _build_arrival_planks(root: Node3D, cedar: bool) -> void:
+	var size := IsleTileMapScript.AIRPORT_PLANK_SIZE
+	for i in range(tile_map.airport_plank_count()):
+		var ramp := "wood_cedar" if cedar != (i % 3 == 1) else "wood_oak"
+		var plank := _make_palette_box(size, ramp)
+		var z := IsleTileMapScript.AIRPORT_PLANK_START_Z + i * IsleTileMapScript.AIRPORT_PLANK_SPACING
+		plank.position = Vector3(0.0, size.y * 0.5, z)
+		root.add_child(plank)
+	var deck := tile_map.airport_deck_bounds()
+	var surface := _add_solid_box_collider(root, "PierDeck", deck.size, deck.get_center())
+	surface.collision_layer = ValleyPhysicsContract.LAYER_WALKABLE_SURFACE
+
+
 func _build_tour_island_dock_and_camp(home_is_lake: bool = false) -> void:
 	## Mystery Island Tour landmarks:
 	## - Seamless Home-grade 3D timber pier transitioning naturally into tour island's beach OR mossy rock shore
 	## - Unified Home-matched travel craft ("TourCraft"): Seaplane when Home is Island, Grand Lake Ferry Boat when Home is Lake!
 	## - Cozy Traveler Campfire clearing (real interactive DIY workbench is placed on tile_map beside it).
-	var at := tile_map.get_airport_tile()
-	var wp := tile_map.cell_center_world(at.x, at.y)
+	tile_map.tour_uses_ferry = home_is_lake
+	var wp := tile_map.airport_base_world()
 	var tour_is_lake := tile_map.is_lake()
 	var root := Node3D.new()
 	root.name = "TourLakesideDock" if home_is_lake else "TourSeaplaneDock"
 	root.position = Vector3(wp.x, wp.y, wp.z)
 	_landmarks_root.add_child(root)
 
-	# 1. Full 3D Timber Pier seamlessly anchored into shore (exact Home pier footprint: 4.24m wide, z = -0.78..6.75)
-	var pier_z0 := -0.78
-	var pier_z1 := 6.65 if home_is_lake else 6.85
-	var pz := pier_z0
-	var plank_idx := 0
-	while pz <= pier_z1:
-		var p_ramp := ("wood_cedar" if (plank_idx % 3 != 1) else "wood_oak") if tour_is_lake else ("wood_oak" if (plank_idx % 3 != 1) else "wood_cedar")
-		var plank := _make_palette_box(Vector3(4.24, 0.08, 0.46), p_ramp)
-		plank.position = Vector3(0.0, 0.04, pz)
-		root.add_child(plank)
-		pz += 0.54
-		plank_idx += 1
+	# 1. Match the home pier to the arrival craft.
+	var pier_z0 := IsleTileMapScript.AIRPORT_PLANK_START_Z
+	var pier_z1 := tile_map.airport_pier_end_z()
+	_build_arrival_planks(root, tour_is_lake)
 
 	# Smooth beveled timber ramp descending gently onto the Mystery Island shore (zero gap or z-fighting!)
 	var entry_ramp := _make_palette_box(Vector3(4.06, 0.07, 0.56), "wood_oak" if tour_is_lake else "wood_cedar")
@@ -2378,24 +2383,16 @@ func _build_airport_dock_and_seaplane() -> void:
 		_build_lakeside_boathouse_and_ferry()
 		return
 	var at := tile_map.get_airport_tile()
-	var wp := tile_map.cell_center_world(at.x, at.y)
+	var wp := tile_map.airport_base_world()
 	var root := Node3D.new()
 	root.name = "AirportSeaplaneDock"
 	root.position = Vector3(wp.x, wp.y, wp.z)
 	_landmarks_root.add_child(root)
 
 	# 1. Raised 3D Timber Boardwalk Pier, Smooth Beveled Beach Approach, Side Curbs & Seaplane Step-Dock
-	var pier_z0 := -0.78
-	var pier_z1 := 6.85
-	var pz := pier_z0
-	var plank_idx := 0
-	while pz <= pier_z1:
-		var p_ramp := "wood_oak" if (plank_idx % 3 != 1) else "wood_cedar"
-		var plank := _make_palette_box(Vector3(4.24, 0.08, 0.46), p_ramp)
-		plank.position = Vector3(0.0, 0.04, pz)
-		root.add_child(plank)
-		pz += 0.54
-		plank_idx += 1
+	var pier_z0 := IsleTileMapScript.AIRPORT_PLANK_START_Z
+	var pier_z1 := tile_map.airport_pier_end_z()
+	_build_arrival_planks(root, false)
 	# Smooth beveled timber ramp lip descending gently into beach sand (eliminates harsh vertical step!)
 	var entry_ramp := _make_palette_box(Vector3(4.06, 0.07, 0.56), "wood_cedar")
 	entry_ramp.position = Vector3(0.0, 0.02, pier_z0 - 0.44)
@@ -2562,7 +2559,7 @@ func _build_lakeside_boathouse_and_ferry() -> void:
 	## Lake District Signature Waterfront: open cedar ferry boardwalk, alpine trailhead signpost,
 	## moored wooden Lake Ferry Boat, scenic lakeside fishing jetty & lush reed/boulder shoreline vista.
 	var at := tile_map.get_airport_tile()
-	var wp := tile_map.cell_center_world(at.x, at.y)
+	var wp := tile_map.airport_base_world()
 	var root := Node3D.new()
 	root.name = "LakesideFerryDock"
 	root.position = Vector3(wp.x, wp.y, wp.z)
@@ -2578,17 +2575,9 @@ func _build_lakeside_boathouse_and_ferry() -> void:
 	sign_arm_b.position = Vector3(-2.72, 1.56, 1.25); sign_arm_b.rotation.y = -0.22; root.add_child(sign_arm_b)
 
 	# 1. Cedar Timber Lakeside Ferry Pier, Flagstone Shore Transition & Moss-Trimmed Pilings
-	var pier_z0 := -0.78
-	var pier_z1 := 6.65
-	var pz := pier_z0
-	var plank_idx := 0
-	while pz <= pier_z1:
-		var p_ramp := "wood_cedar" if (plank_idx % 3 != 1) else "wood_oak"
-		var plank := _make_palette_box(Vector3(4.24, 0.08, 0.46), p_ramp)
-		plank.position = Vector3(0.0, 0.04, pz)
-		root.add_child(plank)
-		pz += 0.54
-		plank_idx += 1
+	var pier_z0 := IsleTileMapScript.AIRPORT_PLANK_START_Z
+	var pier_z1 := tile_map.airport_pier_end_z()
+	_build_arrival_planks(root, true)
 	# Smooth sloped cedar threshold & mossy stone stepping slabs joining the lakeside trail organically
 	var lk_ramp := _make_palette_box(Vector3(4.06, 0.07, 0.54), "wood_oak")
 	lk_ramp.position = Vector3(0.0, 0.02, pier_z0 - 0.42)

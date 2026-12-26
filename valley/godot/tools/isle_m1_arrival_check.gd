@@ -838,6 +838,39 @@ func _test_cabin_pointer(k: IsleKernelScript, view: PlacementView) -> void:
 	_pointer_button(k, p, false)
 
 
+func _check_arrival_deck(k: IsleKernelScript) -> void:
+	var hero := k.player_actor
+	var foot := hero.global_position
+	var dock := k.world_props.find_child("AirportSeaplaneDock", true, false) as Node3D
+	_check(dock != null and k.get_player_cell() == k.tile_map.get_airport_tile() + Vector2i.DOWN, "arrival_on_boardwalk")
+	if dock == null:
+		return
+	# The merged geometry includes lamp posts and curbs. Sample the triangles directly under the hero.
+	var top := -INF
+	for mesh: MeshInstance3D in dock.find_children("*", "MeshInstance3D", true, false):
+		if not mesh.is_visible_in_tree() or mesh.mesh == null:
+			continue
+		var faces := mesh.mesh.get_faces()
+		var xf := mesh.global_transform
+		for i in range(0, faces.size(), 3):
+			var hit: Variant = Geometry3D.segment_intersects_triangle(foot + Vector3.UP, foot - Vector3.UP,
+				xf * faces[i], xf * faces[i + 1], xf * faces[i + 2])
+			if hit != null:
+				top = maxf(top, hit.y)
+	var disc := hero.shadow_mi.global_position
+	var detail := "deck=%f feet=%f shadow=%f" % [top, foot.y, disc.y]
+	_check(is_finite(top) and is_equal_approx(foot.y, top), "arrival_feet_on_timber", detail)
+	_check(hero.shadow_mi.is_visible_in_tree() and disc.y > top and disc.y - top < 0.04, "arrival_shadow_clears_timber", detail)
+	var ground := ValleyPhysicsContract.query_walkable_height(hero.get_world_3d(), foot.x, foot.z, foot.y, 0.5, 0.5, false)
+	_check(ground.valid and is_equal_approx(ground.y, top), "arrival_collider_matches_timber", str(ground))
+	var gap_z := dock.global_position.z + IsleTileMapScript.AIRPORT_PLANK_START_Z + IsleTileMapScript.AIRPORT_PLANK_SPACING * 0.5
+	var gap := ValleyPhysicsContract.query_walkable_height(hero.get_world_3d(), foot.x, gap_z, foot.y, 0.5, 0.5, false)
+	_check(gap.valid and is_equal_approx(gap.y, top) and is_equal_approx(k.tile_map.world_surface_y(foot.x, gap_z), top), "arrival_level_across_plank_gap", str(gap))
+	var side_x := foot.x + IsleTileMapScript.AIRPORT_PLANK_SIZE.x * 0.5 + 0.2
+	var side := ValleyPhysicsContract.query_walkable_height(hero.get_world_3d(), side_x, foot.z, foot.y, 0.5, 0.5, false)
+	_check(side.valid and is_equal_approx(side.y, dock.global_position.y) and is_equal_approx(k.tile_map.world_surface_y(side_x, foot.z), side.y), "arrival_edge_returns_to_terrain", str(side))
+
+
 func _test_manager_arrival() -> void:
 	var tmp_dir := OS.get_user_data_dir().path_join("arrival_%d" % Time.get_ticks_usec())
 	var args := PackedStringArray(["--isle-slot=first_day", "--isle-seed=20260404", "--isle-sim-utc=1781488800", "--no-resident-gateway"])
@@ -847,6 +880,8 @@ func _test_manager_arrival() -> void:
 	_check(bool(boot.get("ok", false)), "manager_fresh_boot", str(boot))
 	k._on_checkin_completed("小满", "clover", "north", 1)
 	_check(k.onboarding.phase == "landed_dock" and k.ui_root.dialogue.is_open, "manager_at_dock")
+	await physics_frame
+	_check_arrival_deck(k)
 	_check(k.ui_root.dialogue._pages.size() == 2 and k.ui_root.dialogue._full_text == k.ManagerLines.ARRIVAL, "only_supply_handoff_at_dock")
 	_check(k.villagers.manager_only and k.villagers.roster.keys() == ["starter_uchi"] and not k.villagers.campsite.built, "manager_is_only_resident")
 	var actors := k.world_props._npc_actors

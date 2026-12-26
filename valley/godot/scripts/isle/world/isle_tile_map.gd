@@ -15,6 +15,9 @@ const WATER_SURFACE_Y: float = -0.22
 const ORIGIN_X: float = -112.0
 const ORIGIN_Z: float = -96.0
 const CELL_COUNT: int = WIDTH * HEIGHT
+const AIRPORT_PLANK_SIZE := Vector3(4.24, 0.08, 0.46)
+const AIRPORT_PLANK_START_Z := -0.78
+const AIRPORT_PLANK_SPACING := 0.54
 
 enum Ground {
 	SEA = 0,
@@ -71,6 +74,7 @@ var _building_footprint_cells: Dictionary = {} # cell_idx -> Array[String] of bu
 var _building_porch2_cells: Dictionary = {} # cell_idx -> Array[String] of building pids (footprint + 2-tile south porch)
 var _runtime_blocked_cells: Dictionary = {} # key (String) -> Vector2i; pure runtime obstacle cells (never serialized)
 var _runtime_blocked_by_idx: Dictionary = {} # cell_idx (int) -> true; O(1) lookup for get_walkable_land & IsleTileNav
+var tour_uses_ferry: bool = false # Transport on a tour follows the home island, independent of the destination biome.
 var terrain_revision: int = 0
 var nav_revision: int = 0 # Monotonic across clear(); bumped on terrain/blocking placement/ramp/bridge edits
 var semantic_revision: int = 0 # Monotonic across clear(); bumped on path_arr & non-blocking flora edits
@@ -130,6 +134,7 @@ func clear() -> void:
 	placements.clear()
 	_clear_placement_buckets()
 	landmarks.clear()
+	tour_uses_ferry = false
 	_occ_by_cell.clear()
 	_ground_by_cell.clear()
 	surface_children.clear()
@@ -350,7 +355,10 @@ func set_chamfer(cx: int, cz: int, mask_val: int) -> void:
 
 
 func is_water_cell(cx: int, cz: int) -> bool:
-	var g := get_ground(cx, cz)
+	return _is_water_ground(get_ground(cx, cz))
+
+
+static func _is_water_ground(g: int) -> bool:
 	return g == Ground.SEA or g == Ground.RIVER or g == Ground.POND or g == Ground.WATERFALL
 
 
@@ -513,12 +521,42 @@ func walk_height(cx: int, cz: int) -> int:
 	return get_height(int(b.cx) - step.x, int(b.cz) - step.y)
 
 
-func cell_surface_y(cx: int, cz: int) -> float:
+func airport_base_world() -> Vector3:
+	var cell := get_airport_tile()
+	var xz := cell_center_xz(cell.x, cell.y)
+	return Vector3(xz.x, tier_y(get_height(cell.x, cell.y)), xz.y)
+
+
+func airport_pier_end_z() -> float:
+	var ferry := tour_uses_ferry if landmarks.has("tour_archetype") else is_lake()
+	return 6.65 if ferry else 6.85
+
+
+func airport_plank_count() -> int:
+	return floori((airport_pier_end_z() - AIRPORT_PLANK_START_Z) / AIRPORT_PLANK_SPACING) + 1
+
+
+func airport_deck_bounds() -> AABB:
+	# Follow the first and last board edges, bridging the narrow gaps between boards.
+	var size := AIRPORT_PLANK_SIZE
+	var start := Vector3(-size.x * 0.5, 0.0, AIRPORT_PLANK_START_Z - size.z * 0.5)
+	size.z += (airport_plank_count() - 1) * AIRPORT_PLANK_SPACING
+	return AABB(start, size)
+
+
+func cell_surface_y(cx: int, cz: int, xz: Vector2 = Vector2.INF) -> float:
 	if is_bridge_cell(cx, cz):
 		return tier_y(walk_height(cx, cz)) + 0.14
 	var lv := get_height(cx, cz)
-	if is_water_cell(cx, cz):
+	var g := get_ground(cx, cz)
+	if _is_water_ground(g):
 		return tier_y(lv) - 0.20
+	if g == Ground.AIRPORT_DOCK and landmarks.has("airport_tile") and not is_harbor_bay():
+		var p := cell_center_xz(cx, cz) if xz == Vector2.INF else xz
+		var base := airport_base_world()
+		var deck := airport_deck_bounds()
+		if deck.has_point(Vector3(p.x - base.x, 0.0, p.y - base.z)):
+			return base.y + deck.end.y
 	return tier_y(lv)
 
 
@@ -539,7 +577,7 @@ func world_surface_y(wx: float, wz: float) -> float:
 			"east": t = u
 			"west": t = 1.0 - u
 		return base_y + t * LAYER_HEIGHT_M
-	return cell_surface_y(c.x, c.y)
+	return cell_surface_y(c.x, c.y, Vector2(wx, wz))
 
 
 func cell_center_world(cx: int, cz: int) -> Vector3:

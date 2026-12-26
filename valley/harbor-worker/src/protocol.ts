@@ -314,6 +314,7 @@ export interface TabletopBoxRef {
   box_id: string;
   box_version_hash: string;
   manifest_hash: string;
+  source_manifest_hash?: string;
   sketch_bundle_hashes: string[];
   layout_bundle_hashes: string[];
   title: string;

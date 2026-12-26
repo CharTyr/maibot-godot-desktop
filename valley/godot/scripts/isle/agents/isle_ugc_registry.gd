@@ -1178,6 +1178,45 @@ func _prepare_packed_tabletop_box(box_in: Dictionary, extra_blobs: Dictionary = 
 	}
 
 
+static func _extract_source_manifest_hash(manifest: Dictionary, fallback_hash: String = "") -> String:
+	var lin_v: Variant = manifest.get("lineage", null)
+	if lin_v is Dictionary:
+		var ff := String((lin_v as Dictionary).get("forked_from_hash", "")).strip_edges().to_lower()
+		if IsleSaveScript._is_sha256_hex(ff):
+			return ff
+	var fb := fallback_hash.strip_edges().to_lower()
+	if IsleSaveScript._is_sha256_hex(fb):
+		return fb
+	return ""
+
+
+static func _strip_manifest_inline_board(manifest: Dictionary) -> Dictionary:
+	var clean := IsleTabletopSchemaScript.strip_runtime_fields(manifest)
+	if clean.get("board") is Dictionary:
+		var b := (clean["board"] as Dictionary).duplicate(true)
+		b.erase("inline_sketches")
+		b.erase("inline_instances")
+		clean["board"] = b
+	return clean
+
+
+func _resolve_tabletop_parent_blob(parent_hash: String, extra_blobs: Dictionary = {}) -> Dictionary:
+	var clean_h := parent_hash.strip_edges().to_lower()
+	if not IsleSaveScript._is_sha256_hex(clean_h):
+		return {"ok": false, "reason": "bad_hash"}
+	if extra_blobs.has(clean_h) and extra_blobs[clean_h] is Dictionary:
+		var d_ex := (extra_blobs[clean_h] as Dictionary).duplicate(true)
+		if IsleTabletopSchemaScript.compute_hash(d_ex) == clean_h:
+			return {"ok": true, "data": d_ex}
+	var loc := _read_blob_local(clean_h)
+	if bool(loc.get("ok", false)) and loc.get("data") is Dictionary:
+		return {"ok": true, "data": (loc["data"] as Dictionary).duplicate(true)}
+	var st_pk := IsleTabletopStarterScript.load_tidebridge_packed()
+	if bool(st_pk.get("ok", false)) and String(st_pk.get("manifest_hash", "")).strip_edges().to_lower() == clean_h:
+		return {"ok": true, "data": (st_pk["manifest"] as Dictionary).duplicate(true)}
+	return {"ok": false, "reason": "missing_parent_blob"}
+
+
 static func _make_tabletop_box_meta(
 	manifest: Dictionary,
 	manifest_hash: String,
@@ -1196,6 +1235,7 @@ static func _make_tabletop_box_meta(
 	var ly_arr: Array[String] = []
 	for lh in (board.get("layout_bundle_hashes", []) as Array):
 		ly_arr.append(String(lh).strip_edges().to_lower())
+	var resolved_src_h := _extract_source_manifest_hash(manifest, source_manifest_hash)
 	return {
 		"box_id": String(manifest["box_id"]),
 		"title": String(manifest.get("title", "")),
@@ -1207,7 +1247,7 @@ static func _make_tabletop_box_meta(
 		"appearance_blob_stored": appearance_blob_stored,
 		"sketch_bundle_hashes": sk_arr,
 		"layout_bundle_hashes": ly_arr,
-		"source_manifest_hash": source_manifest_hash.strip_edges().to_lower(),
+		"source_manifest_hash": resolved_src_h,
 		"license": String(manifest.get("license", "play_only")),
 		"lineage": (manifest.get("lineage", {}) as Dictionary).duplicate(true),
 		"ownership": ownership,
@@ -1262,13 +1302,18 @@ func register_tabletop_box(
 	var manifest := prep["manifest"] as Dictionary
 	var m_hash := String(prep["manifest_hash"])
 	var blobs := prep["blobs"] as Dictionary
+	var src_h := _extract_source_manifest_hash(manifest)
+	if not src_h.is_empty() and not blobs.has(src_h):
+		var p_res := _resolve_tabletop_parent_blob(src_h, extra_blobs)
+		if bool(p_res.get("ok", false)):
+			blobs[src_h] = p_res["data"]
 	var app_h := String(manifest.get("appearance_bp_hash", "")).strip_edges().to_lower()
 	var app_stored := IsleSaveScript._is_sha256_hex(app_h) and blobs.has(app_h)
 	var wr := _write_tabletop_blobs(blobs)
 	if not bool(wr.get("ok", false)):
 		return wr
 
-	tabletop_boxes[bid] = _make_tabletop_box_meta(manifest, m_hash, "authored", true, day_key, "", "", "", app_stored)
+	tabletop_boxes[bid] = _make_tabletop_box_meta(manifest, m_hash, "authored", true, day_key, src_h, "", "", app_stored)
 	return {"ok": true, "box_id": bid, "manifest_hash": m_hash, "blob_count": blobs.size()}
 
 
@@ -1311,6 +1356,11 @@ func update_tabletop_box(
 	var manifest := prep["manifest"] as Dictionary
 	var m_hash := String(prep["manifest_hash"])
 	var blobs := prep["blobs"] as Dictionary
+	var preserved_src_h := _extract_source_manifest_hash(manifest, String(existing.get("source_manifest_hash", "")))
+	if not preserved_src_h.is_empty() and not blobs.has(preserved_src_h):
+		var p_res := _resolve_tabletop_parent_blob(preserved_src_h, extra_blobs)
+		if bool(p_res.get("ok", false)):
+			blobs[preserved_src_h] = p_res["data"]
 	var app_h := String(manifest.get("appearance_bp_hash", "")).strip_edges().to_lower()
 	var app_stored := bool(existing.get("appearance_blob_stored", false)) or (IsleSaveScript._is_sha256_hex(app_h) and blobs.has(app_h))
 	var wr := _write_tabletop_blobs(blobs)
@@ -1323,9 +1373,9 @@ func update_tabletop_box(
 		String(existing.get("ownership", "authored")),
 		true,
 		day_key,
-		"",
-		"",
-		"",
+		preserved_src_h,
+		String(existing.get("gifted_by_fp", "")),
+		String(existing.get("gifted_by_name", "")),
 		app_stored
 	)
 	return {"ok": true, "box_id": clean_id, "box_version": next_ver, "manifest_hash": m_hash}
@@ -1348,12 +1398,14 @@ func copy_tabletop_box(
 		return {"ok": false, "reason": "invalid_or_existing_box_id"}
 
 	var src_manifest: Dictionary = {}
+	var src_meta: Dictionary = {}
 	var pool_blobs: Dictionary = src_blobs.duplicate(true)
 	if src_box_id_or_manifest is String:
 		var loaded := get_tabletop_box_bundle_set(String(src_box_id_or_manifest))
 		if not bool(loaded.get("ok", false)):
 			return {"ok": false, "reason": "source_box_not_found", "detail": loaded}
 		src_manifest = (loaded["manifest"] as Dictionary).duplicate(true)
+		src_meta = (loaded.get("meta", {}) as Dictionary).duplicate(true)
 		for bk in (loaded["blobs"] as Dictionary).keys():
 			pool_blobs[String(bk)] = (loaded["blobs"] as Dictionary)[bk]
 	elif src_box_id_or_manifest is Dictionary:
@@ -1373,6 +1425,11 @@ func copy_tabletop_box(
 	var sealed := prep["manifest"] as Dictionary
 	var m_hash := String(prep["manifest_hash"])
 	var blobs := prep["blobs"] as Dictionary
+	var preserved_src_h := _extract_source_manifest_hash(sealed, String(src_meta.get("source_manifest_hash", "")))
+	if not preserved_src_h.is_empty() and not blobs.has(preserved_src_h):
+		var p_res := _resolve_tabletop_parent_blob(preserved_src_h, pool_blobs)
+		if bool(p_res.get("ok", false)):
+			blobs[preserved_src_h] = p_res["data"]
 	var app_h := String(sealed.get("appearance_bp_hash", "")).strip_edges().to_lower()
 	var app_stored := IsleSaveScript._is_sha256_hex(app_h) and pool_blobs.has(app_h)
 	if app_stored:
@@ -1383,7 +1440,7 @@ func copy_tabletop_box(
 
 	var lin := sealed["lineage"] as Dictionary
 	var is_same_author := (not actor_fp.strip_edges().is_empty()) and (String(lin.get("current_author_fp", "")) == actor_fp.strip_edges())
-	var meta := _make_tabletop_box_meta(sealed, m_hash, "copied", is_same_author, day_key, "", "", "", app_stored)
+	var meta := _make_tabletop_box_meta(sealed, m_hash, "copied", is_same_author, day_key, preserved_src_h, "", "", app_stored)
 	meta["box_id"] = clean_new_id
 	tabletop_boxes[clean_new_id] = meta
 	return {"ok": true, "box_id": clean_new_id, "manifest_hash": m_hash, "license": String(sealed["license"]), "can_edit": is_same_author}
@@ -1434,7 +1491,16 @@ func remix_tabletop_box(
 		return {"ok": false, "reason": "box_id_already_exists"}
 
 	var m_hash := String(prep["manifest_hash"])
+	var parent_hash := String(lin_chk["parent_hash"]).strip_edges().to_lower()
 	var blobs := prep["blobs"] as Dictionary
+	var clean_parent_manifest := _strip_manifest_inline_board(parent_manifest)
+	if IsleSaveScript._is_sha256_hex(parent_hash):
+		if IsleTabletopSchemaScript.compute_hash(clean_parent_manifest) == parent_hash:
+			blobs[parent_hash] = clean_parent_manifest
+		else:
+			var p_res := _resolve_tabletop_parent_blob(parent_hash, merged_blobs)
+			if bool(p_res.get("ok", false)):
+				blobs[parent_hash] = p_res["data"]
 	var app_h := String(child_manifest.get("appearance_bp_hash", "")).strip_edges().to_lower()
 	var app_stored := IsleSaveScript._is_sha256_hex(app_h) and merged_blobs.has(app_h)
 	if app_stored:
@@ -1443,12 +1509,13 @@ func remix_tabletop_box(
 	if not bool(wr.get("ok", false)):
 		return wr
 
-	tabletop_boxes[child_id] = _make_tabletop_box_meta(child_manifest, m_hash, "remixed", true, day_key, "", "", "", app_stored)
+	tabletop_boxes[child_id] = _make_tabletop_box_meta(child_manifest, m_hash, "remixed", true, day_key, parent_hash, "", "", app_stored)
 	return {
 		"ok": true,
 		"box_id": child_id,
 		"manifest_hash": m_hash,
-		"parent_hash": String(lin_chk["parent_hash"]),
+		"parent_hash": parent_hash,
+		"source_manifest_hash": parent_hash,
 		"ancestor_depth": int(lin_chk["ancestor_depth"]),
 	}
 
@@ -1464,7 +1531,7 @@ func receive_gifted_tabletop_box(
 	## Receives a gifted tabletop box across saves/peers:
 	## - Strictly preserves original lineage, box_version, and license.
 	## - NEVER writes giver as author and NEVER grants edit permission (`can_edit: false`).
-	## - Verifies & persists manifest + all sketch/layout bundles atomically into this slot's ugc/ store.
+	## - Verifies & persists manifest + all sketch/layout bundles + remix parent blob atomically into this slot's ugc/ store.
 	if _read_only_guard:
 		return {"ok": false, "reason": "read_only_session"}
 	if tabletop_boxes.size() >= MAX_TABLETOP_BOXES_PER_ISLAND:
@@ -1478,6 +1545,11 @@ func receive_gifted_tabletop_box(
 	var sealed := prep["manifest"] as Dictionary
 	var m_hash := String(prep["manifest_hash"])
 	var blobs := prep["blobs"] as Dictionary
+	var preserved_src_h := _extract_source_manifest_hash(sealed)
+	if not preserved_src_h.is_empty() and not blobs.has(preserved_src_h):
+		var p_res := _resolve_tabletop_parent_blob(preserved_src_h, blobs_in)
+		if bool(p_res.get("ok", false)):
+			blobs[preserved_src_h] = p_res["data"]
 	var app_h := String(sealed.get("appearance_bp_hash", "")).strip_edges().to_lower()
 	var app_stored := IsleSaveScript._is_sha256_hex(app_h) and blobs_in.has(app_h) and (blobs_in[app_h] is Dictionary) and IsleTabletopSchemaScript.compute_hash(blobs_in[app_h]) == app_h
 	if app_stored:
@@ -1497,7 +1569,7 @@ func receive_gifted_tabletop_box(
 		local_id = String(sealed["box_id"])
 		if tabletop_boxes.has(local_id):
 			local_id = "%s_gift_%s" % [local_id, m_hash.substr(0, 6)]
-	var meta := _make_tabletop_box_meta(sealed, m_hash, "gifted", false, day_key, "", giver_fp, giver_name, app_stored)
+	var meta := _make_tabletop_box_meta(sealed, m_hash, "gifted", false, day_key, preserved_src_h, giver_fp, giver_name, app_stored)
 	meta["box_id"] = local_id
 	meta["physical_transferred"] = false
 	tabletop_boxes[local_id] = meta
@@ -1505,6 +1577,7 @@ func receive_gifted_tabletop_box(
 		"ok": true,
 		"box_id": local_id,
 		"manifest_hash": m_hash,
+		"source_manifest_hash": preserved_src_h,
 		"blob_count": blobs.size(),
 		"license": String(sealed["license"]),
 		"can_edit": false,
@@ -1579,6 +1652,12 @@ func get_tabletop_box_bundle_set(box_id: String) -> Dictionary:
 			var ar := _read_blob_local(app_h)
 			if bool(ar.get("ok", false)):
 				blobs[app_h] = ar["data"]
+	var src_h := _extract_source_manifest_hash(manifest, String(meta.get("source_manifest_hash", "")))
+	if not src_h.is_empty():
+		meta["source_manifest_hash"] = src_h
+		var p_res := _resolve_tabletop_parent_blob(src_h)
+		if bool(p_res.get("ok", false)):
+			blobs[src_h] = p_res["data"]
 
 	var asm := IsleTabletopSchemaScript.assemble_box_from_bundles(manifest, blobs)
 	if not bool(asm.get("ok", false)):
@@ -1590,6 +1669,7 @@ func get_tabletop_box_bundle_set(box_id: String) -> Dictionary:
 		"meta": meta,
 		"manifest": manifest,
 		"manifest_hash": m_hash,
+		"source_manifest_hash": src_h,
 		"blobs": blobs,
 		"assembled_box": asm["box"],
 		"sketches": asm["sketches"],

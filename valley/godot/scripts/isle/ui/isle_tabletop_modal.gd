@@ -592,13 +592,16 @@ func update_live_view(view: Dictionary) -> void:
 	if mode_s != "free" and _play_dock_tab == "free":
 		_play_dock_tab = "hand"
 
-	# Auto-transition from Lobby -> Play when an active live match table_view arrives!
+	# Auto-transition from Lobby -> Play ONLY when view is in active play (`playing`/`ended`),
+	# falling back to `v_rev > 0 and v_in_table` ONLY when `status` is empty (local playtest views).
+	# Keep `status == "lobby"` in Lobby so host can invite peers & click "开始对局"!
 	if is_open and screen_mode == "lobby":
 		var v_status := Schema._safe_str(_active_view.get("status", "")).strip_edges().to_lower()
 		var v_rev := int(_active_view.get("state_rev", 0))
 		var v_role := Schema._safe_str(_active_view.get("viewer_role", "")).strip_edges().to_lower()
 		var v_in_table := (not _get_my_seat_id().is_empty()) or (v_role == "spectator")
-		if v_status == "playing" or (v_rev > 0 and v_in_table):
+		var is_active_play := (v_status in ["playing", "ended"]) if not v_status.is_empty() else (v_rev > 0 and v_in_table)
+		if is_active_play:
 			screen_mode = "play"
 			_show_manual_sheet = false
 			_selected_piece_uid = ""
@@ -1251,34 +1254,38 @@ func _layout_lobby_screen(is_tiny: bool) -> void:
 	var row2_y := _lobby_detail_rect.end.y - M.SP_8 - btn_h
 	var row1_y := row2_y - M.SP_4 - btn_h
 	var perms := _compute_effective_permissions(_selected_box_assembled, _selected_box_meta)
-	var has_active: bool = (tabletop_bridge != null and tabletop_bridge.has_method("has_active_table") and bool(tabletop_bridge.call("has_active_table"))) or (not _active_table_id.is_empty() and _is_remote_harbor_table)
 
 	# Row 1: Primary Open/Resume + Start (if lobby) + Pocket (strictly gated for play_only conservation!)
 	var take_info := _resolve_take_pocket_availability()
 	var can_take_pocket := bool(take_info.get("can_take", false))
 	var take_label := String(take_info.get("label", "收入口袋"))
 	var active_lobby_tid := ""
-	if not _active_table_id.is_empty() and Schema._safe_str(_active_view.get("status", "")) == "lobby":
+	var active_status := Schema._safe_str(_active_view.get("status", "")).strip_edges().to_lower()
+	if not _active_table_id.is_empty() and active_status == "lobby":
 		active_lobby_tid = _active_table_id
 	elif tabletop_bridge != null and tabletop_bridge.has_method("get_table_summary"):
 		var s_cur: Dictionary = tabletop_bridge.call("get_table_summary", "") as Dictionary
-		if String(s_cur.get("status", "")) == "lobby":
+		if String(s_cur.get("status", "")).strip_edges().to_lower() == "lobby":
 			active_lobby_tid = String(s_cur.get("table_id", ""))
+	var remote_active_play: bool = (not _active_table_id.is_empty()) and _is_remote_harbor_table and (active_status in ["playing", "ended"])
+	var local_active_play: bool = (tabletop_bridge != null and tabletop_bridge.has_method("has_active_table") and bool(tabletop_bridge.call("has_active_table")) and active_lobby_tid.is_empty())
+	var has_active: bool = active_lobby_tid.is_empty() and (local_active_play or remote_active_play)
+	var open_payload := {"has_active": has_active, "cancel_lobby_tid": active_lobby_tid}
 	if not active_lobby_tid.is_empty() and can_take_pocket:
 		var w3 := floorf((dw - M.SP_4 * 2.0) / 3.0)
-		_register_hit("open_or_resume", Rect2(dx, row1_y, w3, btn_h), {"has_active": has_active})
+		_register_hit("open_or_resume", Rect2(dx, row1_y, w3, btn_h), open_payload)
 		_register_hit("start_lobby_match", Rect2(dx + w3 + M.SP_4, row1_y, w3, btn_h), {"table_id": active_lobby_tid})
 		_register_hit("take_pocket", Rect2(dx + (w3 + M.SP_4) * 2.0, row1_y, dw - (w3 + M.SP_4) * 2.0, btn_h), {"label": take_label})
 	elif not active_lobby_tid.is_empty():
 		var w2 := floorf((dw - M.SP_4) * 0.5)
-		_register_hit("open_or_resume", Rect2(dx, row1_y, w2, btn_h), {"has_active": has_active})
+		_register_hit("open_or_resume", Rect2(dx, row1_y, w2, btn_h), open_payload)
 		_register_hit("start_lobby_match", Rect2(dx + w2 + M.SP_4, row1_y, dw - w2 - M.SP_4, btn_h), {"table_id": active_lobby_tid})
 	elif can_take_pocket:
 		var primary_w := floorf((dw - M.SP_4) * 0.58)
-		_register_hit("open_or_resume", Rect2(dx, row1_y, primary_w, btn_h), {"has_active": has_active})
+		_register_hit("open_or_resume", Rect2(dx, row1_y, primary_w, btn_h), open_payload)
 		_register_hit("take_pocket", Rect2(dx + primary_w + M.SP_4, row1_y, dw - primary_w - M.SP_4, btn_h), {"label": take_label})
 	else:
-		_register_hit("open_or_resume", Rect2(dx, row1_y, dw, btn_h), {"has_active": has_active})
+		_register_hit("open_or_resume", Rect2(dx, row1_y, dw, btn_h), open_payload)
 
 	# Row 2: Permission-gated Copy / Edit / Remix / Spectate
 	var sec_btns: Array[Dictionary] = []
@@ -1371,6 +1378,23 @@ func _layout_play_screen(is_tiny: bool) -> void:
 		var mh_s := minf(_panel_rect.size.y - 24.0, 260.0)
 		_manual_rect = Rect2(roundf(_panel_rect.get_center().x - mw_s * 0.5), roundf(_panel_rect.get_center().y - mh_s * 0.5), mw_s, mh_s)
 		_register_hit("close_manual", Rect2(_manual_rect.end.x - 58.0, _manual_rect.position.y + 8.0, 50.0, 22.0))
+		var m_body := _get_manual_body_rect()
+		var manual_s := String(_active_view.get("manual", "在棋盘上点选棋子与高亮格位即可游玩。"))
+		var m_lines := M.wrap_text_px(manual_s, maxf(40.0, m_body.size.x - 22.0), 12)
+		var m_vis_h := maxf(24.0, m_body.size.y - 12.0)
+		var m_content_h := float(m_lines.size()) * 18.0 + 6.0
+		_manual_max = maxf(0.0, m_content_h - m_vis_h)
+		_manual_scroll = clampf(_manual_scroll, 0.0, _manual_max)
+		var m_sb_r := Rect2(m_body.end.x - 7.0, m_body.position.y + 4.0, 4.0, maxf(16.0, m_body.size.y - 8.0))
+		_manual_sb.configure(m_sb_r, m_content_h, m_vis_h, _manual_scroll, _manual_max)
+	else:
+		_manual_max = 0.0
+		_manual_scroll = 0.0
+		_manual_sb.clear_geometry()
+
+
+func _get_manual_body_rect() -> Rect2:
+	return Rect2(_manual_rect.position.x + 12.0, _manual_rect.position.y + 36.0, _manual_rect.size.x - 24.0, _manual_rect.size.y - 48.0)
 
 
 func _get_play_dock_tabs() -> Array[Dictionary]:
@@ -2218,7 +2242,17 @@ func _gui_input(event: InputEvent) -> void:
 	if not is_open:
 		return
 
-	# Scrollbar drag handling first
+	# Scrollbar drag handling first (manual overlay takes priority when visible!)
+	if _show_manual_sheet:
+		var sb_m := _manual_sb.handle_event(event, Vector2.ZERO, _manual_scroll, _manual_max)
+		if bool(sb_m.get("consumed", false)):
+			_manual_scroll = float(sb_m["scroll"])
+			_compute_layout()
+			queue_redraw()
+			accept_event()
+			return
+		if bool(sb_m.get("redraw", false)):
+			queue_redraw()
 	if screen_mode == "lobby":
 		var sb_r := _lobby_list_sb.handle_event(event, Vector2.ZERO, _lobby_list_scroll, _lobby_list_max)
 		if bool(sb_r.get("consumed", false)):
@@ -2227,7 +2261,7 @@ func _gui_input(event: InputEvent) -> void:
 			queue_redraw()
 			accept_event()
 			return
-	elif screen_mode == "play":
+	elif screen_mode == "play" and not _show_manual_sheet:
 		var sb_d := _dock_sb.handle_event(event, Vector2.ZERO, _dock_scroll, _dock_max)
 		if bool(sb_d.get("consumed", false)):
 			_dock_scroll = float(sb_d["scroll"])
@@ -2248,7 +2282,7 @@ func _gui_input(event: InputEvent) -> void:
 		var mm := event as InputEventMouseMotion
 		if _kstate.update(self, mm, _hit_rects):
 			queue_redraw()
-		IsleScrollbarDragScript.apply_cursor(self, [_lobby_list_sb, _dock_sb, _studio_sb])
+		IsleScrollbarDragScript.apply_cursor(self, [_manual_sb, _lobby_list_sb, _dock_sb, _studio_sb])
 		return
 
 	if event is InputEventMouseButton:
@@ -2258,6 +2292,12 @@ func _gui_input(event: InputEvent) -> void:
 			queue_redraw()
 		if mb.pressed and (mb.button_index == MOUSE_BUTTON_WHEEL_UP or mb.button_index == MOUSE_BUTTON_WHEEL_DOWN):
 			var delta_s := -24.0 if mb.button_index == MOUSE_BUTTON_WHEEL_UP else 24.0
+			if _show_manual_sheet and _manual_rect.has_point(mp):
+				_manual_scroll = clampf(_manual_scroll + delta_s, 0.0, _manual_max)
+				_compute_layout()
+				queue_redraw()
+				accept_event()
+				return
 			if screen_mode == "lobby" and _lobby_list_rect.has_point(mp):
 				_lobby_list_scroll = clampf(_lobby_list_scroll + delta_s, 0.0, _lobby_list_max)
 				_compute_layout()
@@ -2311,6 +2351,8 @@ func _handle_click(mp: Vector2) -> void:
 			close_modal()
 		"toggle_manual":
 			_show_manual_sheet = not _show_manual_sheet
+			if _show_manual_sheet:
+				_manual_scroll = 0.0
 			_compute_layout()
 			queue_redraw()
 		"leave_or_end_playtest":
@@ -2332,7 +2374,15 @@ func _handle_click(mp: Vector2) -> void:
 			_selected_play_mode = "free"
 			queue_redraw()
 		"open_or_resume":
-			if bool(payload.get("has_active", false)) and not _active_table_id.is_empty() and not _active_view.is_empty():
+			var cancel_lob_tid := String(payload.get("cancel_lobby_tid", "")).strip_edges()
+			if not cancel_lob_tid.is_empty():
+				leave_table_requested.emit(cancel_lob_tid)
+				_active_table_id = ""
+				_active_view.clear()
+				_is_remote_harbor_table = false
+				_compute_layout()
+				queue_redraw()
+			elif bool(payload.get("has_active", false)) and not _active_table_id.is_empty() and not _active_view.is_empty():
 				open_play_table(_active_table_id, _active_view, _selected_box_assembled, _is_remote_harbor_table)
 			else:
 				open_table_requested.emit({
@@ -2997,8 +3047,11 @@ func _draw_lobby_screen(f: Font) -> void:
 		var st_y := _lobby_detail_rect.end.y - M.H_KEY_SM * 2.0 - M.SP_20
 		M.draw_text(self, f, Vector2(dx, st_y), M.fit_text_px(_status_banner, dw, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_DANGER)
 
-	var has_active := bool((_hit_payloads.get("open_or_resume", {}) as Dictionary).get("has_active", false))
-	_draw_btn("open_or_resume", "回到对局" if has_active else "开桌游玩", "coral")
+	var open_pl := _hit_payloads.get("open_or_resume", {}) as Dictionary
+	var has_active := bool(open_pl.get("has_active", false))
+	var cancel_lob_tid := String(open_pl.get("cancel_lobby_tid", "")).strip_edges()
+	var open_lbl := "退出等待" if not cancel_lob_tid.is_empty() else ("回到对局" if has_active else "开桌游玩")
+	_draw_btn("open_or_resume", open_lbl, "normal" if not cancel_lob_tid.is_empty() else "coral")
 	if _hit_rects.has("start_lobby_match"):
 		_draw_btn("start_lobby_match", "开始对局", "mint")
 	if _hit_rects.has("take_pocket"):
@@ -3188,16 +3241,19 @@ func _draw_manual_overlay(f: Font) -> void:
 	M.draw_chassis(self, _manual_rect, true, M.COL_PANEL)
 	M.draw_text(self, f, Vector2(_manual_rect.position.x + 12.0, _manual_rect.position.y + 22.0), "玩法说明书", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
 	_draw_btn("close_manual", "关闭", "normal")
-	var body_r := Rect2(_manual_rect.position.x + 12.0, _manual_rect.position.y + 36.0, _manual_rect.size.x - 24.0, _manual_rect.size.y - 48.0)
+	var body_r := _get_manual_body_rect()
 	M.draw_lcd_screen(self, body_r, false, false)
 	var manual_s := String(_active_view.get("manual", "在棋盘上点选棋子与高亮格位即可游玩。"))
-	var lines := M.wrap_text_px(manual_s, body_r.size.x - 16.0, 12)
-	var y_m := body_r.position.y + 18.0
+	var lines := M.wrap_text_px(manual_s, maxf(40.0, body_r.size.x - 22.0), 12)
+	var line_h := 18.0
+	var top_y := body_r.position.y + 6.0
+	var bot_y := body_r.end.y - 6.0
+	var y_m := top_y + 12.0 - _manual_scroll
 	for ln in lines:
-		if y_m > body_r.end.y - 6.0:
-			break
-		M.draw_text(self, f, Vector2(body_r.position.x + 8.0, y_m), ln, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_INK)
-		y_m += 18.0
+		if y_m - 12.0 >= top_y - 2.0 and y_m <= bot_y + 2.0:
+			M.draw_text(self, f, Vector2(body_r.position.x + 8.0, y_m), ln, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_INK)
+		y_m += line_h
+	_manual_sb.draw(self, M.COL_RULE, M.COL_LO, M.COL_LINE, M.COL_INK_DEEP)
 
 
 func _draw_studio_screen(f: Font) -> void:

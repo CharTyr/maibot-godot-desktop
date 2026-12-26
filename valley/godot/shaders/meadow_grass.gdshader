@@ -71,7 +71,7 @@ uniform int actor_contact_count = 0;
 uniform vec4 actor_contacts[16];
 
 uniform int tree_base_count = 0;
-uniform vec4 tree_bases[48]; // xy = world xz, z = ground y (tier isolation), w = floor(style) + clamp(scale * 0.5, 0.05, 0.95)
+uniform highp sampler2D tree_bases : filter_nearest, repeat_disable; // xy = world xz, z = ground y (tier isolation), w = floor(style) + clamp(scale * 0.5, 0.05, 0.95)
 
 varying vec3 v_world_pos;
 varying vec4 v_vert_col;
@@ -209,26 +209,27 @@ float sampleRainShelter(vec2 world_xz, vec2 wp, float fallback_chem) {
 // Evaluates organic pixel-snapped tree root-soil bed, tight bark contact crevice AO,
 // dappled under-canopy shade, winter conifer tree-well shelter, and root-rim lushness.
 // Returns vec4(root_soil, contact_ao, canopy_shade, snow_shelter).
-vec4 sampleTreeChemistry(vec2 world_xz, float world_y, vec2 wp, out int dom_style, out float rim_lush) {
+vec4 sampleTreeChemistry(ivec2 cell, vec2 world_xz, float world_y, vec2 wp, out int dom_style, out float rim_lush) {
 	dom_style = 0;
 	rim_lush = 0.0;
-	int t_cnt = min(tree_base_count, 48);
-	if (t_cnt <= 0) {
+	if (tree_base_count <= 0) {
 		return vec4(0.0);
 	}
+	// 与 IsleWorldProps._tree_base_image 对齐，每 4×4 格共享一行树根数据。
+	ivec2 blocks = ivec2(grid_dims) / 4;
+	ivec2 block = clamp(cell / 4, ivec2(0), blocks - ivec2(1));
+	int row = block.y * blocks.x + block.x;
+	int t_cnt = int(texelFetch(tree_bases, ivec2(0, row), 0).r);
 	float root_soil = 0.0;
 	float contact_ao = 0.0;
 	float canopy_shade = 0.0;
 	float snow_shelter = 0.0;
 	float best_soil = 0.0;
-	// Hoist loop-invariant canopy dapple vnoise() out of 48-tree loop (evaluated lazily at most once per pixel!)
+	// Hoist loop-invariant canopy dapple vnoise() out of tree loop (evaluated lazily at most once per pixel!)
 	float dapple = -1.0;
 
-	for (int i = 0; i < 48; i++) {
-		if (i >= t_cnt) {
-			break;
-		}
-		vec4 tb = tree_bases[i];
+	for (int i = 0; i < t_cnt; i++) {
+		vec4 tb = texelFetch(tree_bases, ivec2(i + 1, row), 0);
 		vec2 dt = world_xz - tb.xy;
 		float d2 = dot(dt, dt);
 		if (d2 > 10.24) {
@@ -709,7 +710,7 @@ void fragment() {
 	vec2 wp = floor(v_world_pos.xz * vec2(16.0, 8.0)) + 0.5;
 	v_mtn_sh = valley_mountain_shadow(v_world_pos);
 
-	// Evaluate grid bounds & far_apron FIRST so outer apron fragments skip all 76 building/tree/shelter loop iterations!
+	// Evaluate grid bounds & far_apron first to skip building, tree and shelter checks beyond the map.
 	int gw = int(round(grid_dims.x));
 	int gh = int(round(grid_dims.y));
 	float inv_cell = 1.0 / max(grid_cell_size, 0.5);
@@ -730,7 +731,7 @@ void fragment() {
 		vec2 bldg_chem = sampleBuildingChemistry(v_world_pos.xz);
 		chemNear = bldg_chem.x;
 		insideBldg = (bldg_chem.y > 0.5);
-		vec4 treeChem = sampleTreeChemistry(v_world_pos.xz, v_world_pos.y, wp, treeStyle, treeRimLush);
+		vec4 treeChem = sampleTreeChemistry(tc, v_world_pos.xz, v_world_pos.y, wp, treeStyle, treeRimLush);
 		treeRootSoil = treeChem.x;
 		treeContactAO = treeChem.y;
 		treeCanopyShade = treeChem.z;

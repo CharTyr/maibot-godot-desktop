@@ -288,7 +288,12 @@ var raining := false
 var _tour_crate_node: Node3D = null
 var _tour_crate_world_pos: Vector3 = Vector3.INF
 var _tour_crate_last_sig: String = ""
-var _tree_spots_by_acre: Dictionary = {} # Vector2i -> Array[Vector4]
+const TREE_BLOCK_TILES := 4
+const TREE_BLOCK_COLS := IsleTileMapScript.WIDTH / TREE_BLOCK_TILES
+const TREE_BLOCK_ROWS := IsleTileMapScript.HEIGHT / TREE_BLOCK_TILES
+const TREE_BLOCK_M := TREE_BLOCK_TILES * IsleTileMapScript.TILE_SIZE_M
+const TREE_GROUND_RADIUS_M := 3.2
+var _tree_base_texture: ImageTexture
 var _tree_spots_cache_sig: String = ""
 var _last_chemistry_sig: String = ""
 var _cached_rod_tip_actor: WeakRef = null
@@ -404,7 +409,8 @@ func _exit_tree() -> void:
 	_ugc_registry_ref = null
 	_designs_ref = null
 	_island_flag_rigs.clear()
-	_tree_spots_by_acre.clear()
+	_tree_base_texture = null
+	_tree_spots_cache_sig = ""
 	reset_predictive_tree_prewarm()
 	_tree_prewarm_specs_by_acre.clear()
 	_tree_prewarm_index_sig = ""
@@ -709,9 +715,7 @@ func spawn_craft_puffs(world_pos: Vector3) -> void:
 
 
 func sync_ground_building_rects(mat_ground: ShaderMaterial, player_pos: Vector3) -> void:
-	## Uploads up to 8 nearby buildings into meadow_grass.gdshader's bldg_rects & shelter_rects
-	## AND up to 48 nearby trees/stumps into tree_bases so root humus, dappled canopy shade,
-	## winter tree-wells, and wall-root moss/snow shelter all render naturally!
+	## 建筑按距离筛选。树根、树荫和树下积雪按地表位置查询，移镜时保持不变。
 	if mat_ground == null:
 		return
 	_mat_ground_ref = mat_ground
@@ -745,12 +749,11 @@ func sync_ground_building_rects(mat_ground: ShaderMaterial, player_pos: Vector3)
 	mat_ground.set_shader_parameter("shelter_count", lim)
 	mat_ground.set_shader_parameter("shelter_rects", s_arr)
 	mat_ground.set_shader_parameter("shelter_axes", s_axes)
-	_sync_ground_tree_bases(mat_ground, player_pos)
+	_sync_ground_tree_bases(mat_ground)
 
 
 func maybe_resync_ground_chemistry(mat_ground: ShaderMaterial, focus_pos: Vector3) -> void:
-	## Lightweight per-frame guard: re-uploads nearby buildings & 48 closest trees whenever the
-	## camera glides >= 4.0m so smooth panning within an acre keeps every tree grounded!
+	## 镜头移动 4 米后重新筛选附近建筑。
 	if mat_ground == null:
 		return
 	var dx: float = focus_pos.x - _last_ground_sync_pos.x
@@ -811,8 +814,8 @@ func _apply_tree_ground_bounce(node: Node3D, bounce_col: Color, recede: float = 
 			_apply_tree_ground_bounce_mi(mi, bounce_col, recede)
 
 
-func _ensure_tree_spots_cache() -> void:
-	if tile_map == null:
+func _sync_ground_tree_bases(mat_ground: ShaderMaterial) -> void:
+	if tile_map == null or mat_ground == null:
 		return
 	var sig := "%d|%d|%d|%d|%d|%s" % [
 		tile_map.get_instance_id(),
@@ -822,10 +825,9 @@ func _ensure_tree_spots_cache() -> void:
 		tile_map.placement_revision,
 		_current_season_id,
 	]
-	if sig == _tree_spots_cache_sig:
+	if sig == _tree_spots_cache_sig and mat_ground.get_shader_parameter("tree_bases") == _tree_base_texture:
 		return
-	_tree_spots_cache_sig = sig
-	_tree_spots_by_acre.clear()
+	var spots: Array[Vector4] = []
 	var is_lake_m: bool = tile_map.is_lake()
 	for pv in tile_map.placements.values():
 		if not (pv is Dictionary):
@@ -846,69 +848,44 @@ func _ensure_tree_spots_cache() -> void:
 			var t_sc: float = 0.94 + float((seed_h >> 5) % 15) * 0.01
 			sc_eq = t_sc * WORLD_TREE_SCALE_BASE
 		var enc_w: float = float(style_i) + clampf(sc_eq * 0.5, 0.05, 0.95)
-		var acre_k := IsleTileMapScript.cell_to_acre(cx, cz)
-		if not _tree_spots_by_acre.has(acre_k):
-			_tree_spots_by_acre[acre_k] = [] as Array[Vector4]
-		(_tree_spots_by_acre[acre_k] as Array[Vector4]).append(Vector4(wp.x, wp.z, wp.y, enc_w))
+		spots.append(Vector4(wp.x, wp.z, wp.y, enc_w))
+	spots.append_array(_boundary_tree_spots)
+	var image := _tree_base_image(spots)
+	if _tree_base_texture != null and _tree_base_texture.get_width() == image.get_width():
+		_tree_base_texture.update(image)
+	else:
+		_tree_base_texture = ImageTexture.create_from_image(image)
+	mat_ground.set_shader_parameter("tree_bases", _tree_base_texture)
+	mat_ground.set_shader_parameter("tree_base_count", spots.size())
+	_tree_spots_cache_sig = sig
 
 
-func _sync_ground_tree_bases(mat_ground: ShaderMaterial, focus_pos: Vector3) -> void:
-	if mat_ground == null or tile_map == null:
-		return
-	_ensure_tree_spots_cache()
-	var max_d2: float = 36.0 * 36.0
-	var top_d2 := PackedFloat32Array()
-	var top_v: Array[Vector4] = []
-	top_d2.resize(48)
-	top_v.resize(48)
-	var top_cnt: int = 0
-
-	var f_cell := IsleTileMapScript.world_to_cell(focus_pos.x, focus_pos.z)
-	var min_ax := clampi((f_cell.x - 19) / IsleTileMapScript.ACRE_SIZE, 0, IsleTileMapScript.ACRES_X - 1)
-	var max_ax := clampi((f_cell.x + 19) / IsleTileMapScript.ACRE_SIZE, 0, IsleTileMapScript.ACRES_X - 1)
-	var min_az := clampi((f_cell.y - 19) / IsleTileMapScript.ACRE_SIZE, 0, IsleTileMapScript.ACRES_Z - 1)
-	var max_az := clampi((f_cell.y + 19) / IsleTileMapScript.ACRE_SIZE, 0, IsleTileMapScript.ACRES_Z - 1)
-	for az in range(min_az, max_az + 1):
-		for ax in range(min_ax, max_ax + 1):
-			var bucket: Variant = _tree_spots_by_acre.get(Vector2i(ax, az), null)
-			if bucket == null:
-				continue
-			for sp: Vector4 in (bucket as Array[Vector4]):
-				var dx: float = sp.x - focus_pos.x
-				var dz: float = sp.y - focus_pos.z
-				var d2: float = dx * dx + dz * dz
-				if d2 > max_d2 or (top_cnt == 48 and d2 >= top_d2[47]):
-					continue
-				var pos_i: int = top_cnt if top_cnt < 48 else 47
-				if top_cnt < 48:
-					top_cnt += 1
-				while pos_i > 0 and d2 < top_d2[pos_i - 1]:
-					top_d2[pos_i] = top_d2[pos_i - 1]
-					top_v[pos_i] = top_v[pos_i - 1]
-					pos_i -= 1
-				top_d2[pos_i] = d2
-				top_v[pos_i] = sp
-
-	for bspot: Vector4 in _boundary_tree_spots:
-		var dx_b: float = bspot.x - focus_pos.x
-		var dz_b: float = bspot.y - focus_pos.z
-		var d2_b: float = dx_b * dx_b + dz_b * dz_b
-		if d2_b > max_d2 or (top_cnt == 48 and d2_b >= top_d2[47]):
-			continue
-		var pos_b: int = top_cnt if top_cnt < 48 else 47
-		if top_cnt < 48:
-			top_cnt += 1
-		while pos_b > 0 and d2_b < top_d2[pos_b - 1]:
-			top_d2[pos_b] = top_d2[pos_b - 1]
-			top_v[pos_b] = top_v[pos_b - 1]
-			pos_b -= 1
-		top_d2[pos_b] = d2_b
-		top_v[pos_b] = bspot
-
-	for i in range(top_cnt, 48):
-		top_v[i] = Vector4(9999.0, 9999.0, -99.0, 0.5)
-	mat_ground.set_shader_parameter("tree_base_count", top_cnt)
-	mat_ground.set_shader_parameter("tree_bases", top_v)
+static func _tree_base_image(spots: Array[Vector4]) -> Image:
+	# 每个 4×4 格地块占一行。把树根写入其 3.2 米影响范围触及的所有地块，消除块边接缝。
+	var buckets := {}
+	var max_count := 0
+	for spot in spots:
+		var x := spot.x - IsleTileMapScript.ORIGIN_X
+		var z := spot.y - IsleTileMapScript.ORIGIN_Z
+		var left := maxi(0, floori((x - TREE_GROUND_RADIUS_M) / TREE_BLOCK_M))
+		var right := mini(TREE_BLOCK_COLS - 1, floori((x + TREE_GROUND_RADIUS_M) / TREE_BLOCK_M))
+		var top := maxi(0, floori((z - TREE_GROUND_RADIUS_M) / TREE_BLOCK_M))
+		var bottom := mini(TREE_BLOCK_ROWS - 1, floori((z + TREE_GROUND_RADIUS_M) / TREE_BLOCK_M))
+		for bz in range(top, bottom + 1):
+			for bx in range(left, right + 1):
+				var bucket: Array = buckets.get_or_add(bz * TREE_BLOCK_COLS + bx, [])
+				bucket.append(spot)
+				max_count = maxi(max_count, bucket.size())
+	# 首列存数量，后续列保留世界坐标、高度、树型和缩放的原始浮点值。
+	var image := Image.create(max_count + 1, TREE_BLOCK_COLS * TREE_BLOCK_ROWS, false, Image.FORMAT_RGBAF)
+	image.fill(Color(0, 0, 0, 0))
+	for row: int in buckets:
+		var bucket: Array = buckets[row]
+		image.set_pixel(0, row, Color(bucket.size(), 0, 0, 0))
+		for i in bucket.size():
+			var tree: Vector4 = bucket[i]
+			image.set_pixel(i + 1, row, Color(tree.x, tree.y, tree.z, tree.w))
+	return image
 
 
 func rebuild_landmarks(onboarding: IsleOnboardingScript, town_hall: Variant = null, villagers: Variant = null, is_tour_island: bool = false, home_is_lake_override: int = -1) -> void:
@@ -1058,6 +1035,7 @@ func _build_boundary_horizon_framing(is_tour_island: bool) -> void:
 	if existing_bh != null:
 		existing_bh.free()
 	_boundary_tree_spots.clear()
+	_tree_spots_cache_sig = ""
 	var root := Node3D.new()
 	root.name = "BoundaryHorizonFraming"
 	_landmarks_root.add_child(root)
@@ -3980,7 +3958,7 @@ func _drain_camera_stream(deadline: int) -> void:
 			if _stream_refresh:
 				_rebuild_building_footprint_cache()
 				if _mat_ground_ref != null:
-					_sync_ground_tree_bases(_mat_ground_ref, _last_ground_sync_pos)
+					_sync_ground_tree_bases(_mat_ground_ref)
 			_sync_outdoor_chemistry(_last_center_acre, _last_center_radius)
 			_stream_refresh = false
 			_stream_pending = false
@@ -8258,7 +8236,7 @@ func _refresh_seasonal_hardwood_trees() -> void:
 	if had_horizon:
 		_build_boundary_horizon_framing(_last_is_tour_island)
 	if _mat_ground_ref != null:
-		_sync_ground_tree_bases(_mat_ground_ref, _last_ground_sync_pos)
+		_sync_ground_tree_bases(_mat_ground_ref)
 
 
 func _tree_mesh_cache_key(archetype: String, season_id: String, sakura_tinted: bool, variant_idx: int, cat: ValleyCatalog) -> String:

@@ -22,6 +22,26 @@ func _check(ok: bool, label: String, detail: Variant = "") -> void:
 		push_error("[FAIL] %s %s" % [label, str(detail)])
 
 
+func _check_tree_blocks() -> void:
+	# 地块 (1,1) 的 3.2 米邻域内有 64 棵树，覆盖原本会被截断的稠密林地。
+	var map := IsleTileMapScript.new()
+	var spots: Array[Vector4] = []
+	for z in range(2, 10):
+		for x in range(2, 10):
+			var pos := map.cell_center_world(x, z)
+			spots.append(Vector4(pos.x, pos.z, 1.32, 3.75))
+	var image := IsleWorldPropsScript._tree_base_image(spots)
+	var row := IsleWorldPropsScript.TREE_BLOCK_COLS + 1
+	_check(int(image.get_pixel(0, row).r) == 64, "dense_block_preserves_all_64_tree_bases")
+	_check(int(image.get_pixel(0, 0).r) == 16, "neighbor_block_includes_crossing_root_shade")
+	_check(int(image.get_pixel(0, row * 3).r) == 0, "distant_block_skips_unrelated_trees")
+	var exact := true
+	for i in spots.size():
+		var s := spots[i]
+		exact = exact and image.get_pixel(i + 1, row).is_equal_approx(Color(s.x, s.y, s.z, s.w))
+	_check(exact, "root_coordinates_height_style_and_scale_retained")
+
+
 func _init() -> void:
 	print("=== MaiValley Tree Grounding & Biome Silhouette Verification ===")
 	var cat := ValleyCatalog.new()
@@ -111,10 +131,29 @@ func _init() -> void:
 	wp.rebuild_landmarks(onb, null, null, false)
 	var mat_g := ShaderMaterial.new()
 	mat_g.shader = load("res://shaders/meadow_grass.gdshader")
+	var has_tree_sampler := false
+	for shader_param in mat_g.shader.get_shader_uniform_list():
+		if shader_param.name == "tree_bases" and shader_param.type == TYPE_OBJECT:
+			has_tree_sampler = true
+	_check(has_tree_sampler, "meadow_shader_compiles_with_tree_sampler")
 	var north_w := tm_lake.cell_center_world(55, 5)
 	wp.sync_ground_building_rects(mat_g, north_w)
 	var tb_cnt: int = int(mat_g.get_shader_parameter("tree_base_count"))
 	_check(tb_cnt >= 16, "boundary_ridge_trees_uploaded_to_ground_shader", tb_cnt)
+	_check_tree_blocks()
+	var tree_tex := mat_g.get_shader_parameter("tree_bases") as ImageTexture
+	_check(tree_tex != null and tb_cnt >= wp._boundary_tree_spots.size(), "all_ridge_zones_share_one_tree_texture")
+	wp.sync_ground_building_rects(mat_g, tm_lake.cell_center_world(105, 65))
+	_check(mat_g.get_shader_parameter("tree_bases") == tree_tex and mat_g.get_shader_parameter("tree_base_count") == tb_cnt,
+		"camera_pan_keeps_tree_grounding_data")
+	var removed := false
+	for pid in tm_lake.placements:
+		if IsleTreesScript.is_tree_kind(tm_lake.placements[pid].kind):
+			tm_lake.remove_placement(pid)
+			removed = true
+			break
+	wp.sync_ground_building_rects(mat_g, north_w)
+	_check(removed and mat_g.get_shader_parameter("tree_base_count") == tb_cnt - 1, "tree_removal_updates_grounding")
 	var bh := wp._landmarks_root.get_node_or_null("BoundaryHorizonFraming")
 	var shadow_on_cnt: int = 0
 	if bh != null:

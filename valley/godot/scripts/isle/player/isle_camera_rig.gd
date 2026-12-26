@@ -271,7 +271,7 @@ func focus_world_pos(world_pos: Vector3, immediate: bool = false) -> void:
 	desired_target_pos = _clamp_camera_target(t)
 	if immediate:
 		locked_target_pos = desired_target_pos
-		_push_to_game(true, 0.016)
+		_push_to_game(true, 0.016, true)
 		_check_camera_acre_change()
 
 
@@ -600,7 +600,7 @@ func restore_camera_state_snapshot(snap: Dictionary, immediate: bool = false) ->
 		current_yaw_offset_deg = latched_yaw_offset_deg
 		locked_target_pos = desired_target_pos
 		_recenter_gliding = false
-		_push_to_game(true, 0.016)
+		_push_to_game(true, 0.016, true)
 		_check_camera_acre_change()
 
 
@@ -627,7 +627,7 @@ func apply_harbor_group_photo_preset(immediate: bool = false, win_sz_override: V
 	if immediate:
 		current_yaw_offset_deg = 0.0
 		locked_target_pos = desired_target_pos
-		_push_to_game(true, 0.016)
+		_push_to_game(true, 0.016, true)
 		_check_camera_acre_change()
 	if pixel_scale_step != prev_s:
 		camera_zoom_changed.emit(pixel_scale_step, zoom_scale)
@@ -649,7 +649,7 @@ func snap_immediate(anchor_pos: Vector3) -> void:
 	else:
 		desired_target_pos = _clamp_camera_target(anchor_pos + follow_offset)
 	locked_target_pos = desired_target_pos
-	_push_to_game(true, 0.016)
+	_push_to_game(true, 0.016, true)
 	_check_camera_acre_change()
 
 
@@ -856,7 +856,7 @@ func ground_view_half_span() -> Vector2:
 	return x_axis * half_size.x + Vector2(x_axis.y, x_axis.x) * depth
 
 
-func _push_to_game(_immediate: bool, _delta: float = 0.016) -> void:
+func _push_to_game(_immediate: bool, _delta: float = 0.016, snap: bool = false) -> void:
 	if game == null:
 		return
 	var eff_yaw := base_yaw_deg + current_yaw_offset_deg
@@ -870,7 +870,7 @@ func _push_to_game(_immediate: bool, _delta: float = 0.016) -> void:
 		and pixel_scale_step == _last_pushed_step
 	):
 		return
-	if not indoor_mode and stream_ground_ready.is_valid() and not stream_ground_ready.call(pixel_scale_step != _last_pushed_step):
+	if not indoor_mode and stream_ground_ready.is_valid() and not stream_ground_ready.call(pixel_scale_step != _last_pushed_step, snap):
 		return
 	_last_pushed_pos = locked_target_pos
 	_last_pushed_yaw = eff_yaw

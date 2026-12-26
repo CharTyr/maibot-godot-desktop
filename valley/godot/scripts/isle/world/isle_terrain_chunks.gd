@@ -1512,16 +1512,26 @@ func has_pending_window() -> bool:
 	return not _window_missing.is_empty()
 
 
-func camera_ground_ready(focus: Vector3, half_span: Vector2) -> bool:
+func camera_ground_ready(focus: Vector3, half_span: Vector2, snap: bool = false) -> bool:
 	# Hold the last complete camera transform if a newly exposed acre is still being prepared.
 	var lo := IsleTileMapScript.world_to_cell(focus.x - half_span.x, focus.z - half_span.y)
 	var hi := IsleTileMapScript.world_to_cell(focus.x + half_span.x, focus.z + half_span.y)
 	var low := IsleTileMapScript.cell_to_acre(lo.x, lo.y)
 	var high := IsleTileMapScript.cell_to_acre(hi.x, hi.y)
 	_window_required = Rect2i(low, high - low + Vector2i.ONE)
-	for key in _window_missing:
-		if _window_required.has_point(key):
+	for i in range(_window_missing.size() - 1, -1, -1):
+		var key := _window_missing[i]
+		if not _window_required.has_point(key):
+			continue
+		if not snap:
 			return false
+		# Explicit snaps must update projection and hit testing before the caller returns.
+		if not is_chunk_ready(key):
+			rebuild_acre(key.x, key.y)
+		_show_window_chunk(key)
+		_window_missing.remove_at(i)
+	if _window_missing.is_empty():
+		_hide_outside_window()
 	return true
 
 

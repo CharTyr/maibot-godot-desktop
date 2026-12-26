@@ -403,6 +403,17 @@ func _run_all() -> void:
 	chunks.set_active_window(start_acre, 2, false, true)
 	_assert(not chunks.has_pending_window() and chunks.get_active_acre_count() == 25, "Warm zoom consumes no build slices")
 
+	cam.set_zoom_target(1.0, true)
+	chunks.clear_all_chunks()
+	chunks.set_active_window(start_acre, 1, true)
+	cam.set_zoom_target(IsleCameraRigScript.DEFAULT_OUTDOOR_ZOOM_REF, true)
+	_assert(chunks.has_pending_window() and chunks.get_active_acre_count() == 9,
+		"Live zoom callback leaves the outer ring queued")
+	cam.focus_world_pos(_acre_center_world(5, 4), true)
+	_assert(game.get("cam_target_pos") == cam.locked_target_pos and chunks.is_chunk_ready(Vector2i(5, 4))
+		and chunks.camera_ground_ready(cam.locked_target_pos, cam.ground_view_half_span()),
+		"Explicit snap publishes the new projection together with its visible terrain")
+
 	# 6. Teleport / > 24m Jump Reset + Sync Fallback Zero Holes
 	# ------------------------------------------------------------------
 	print("-- 6. Teleport Reset & Sync Fallback --")

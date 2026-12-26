@@ -2461,7 +2461,7 @@ func _get_visual_view_acre(fallback_acre: Vector2i) -> Vector2i:
 	return fallback_acre
 
 
-func _camera_ground_ready(step_changed: bool) -> bool:
+func _camera_ground_ready(step_changed: bool, snap: bool) -> bool:
 	if terrain_chunks == null:
 		return true
 	var focus := camera_rig.locked_target_pos
@@ -2473,7 +2473,7 @@ func _camera_ground_ready(step_changed: bool) -> bool:
 		terrain_chunks.set_active_window(acre, _get_stream_radius(), false, true)
 	if not terrain_chunks.has_pending_window():
 		return true
-	return terrain_chunks.camera_ground_ready(focus, camera_rig.ground_view_half_span())
+	return terrain_chunks.camera_ground_ready(focus, camera_rig.ground_view_half_span(), snap)
 
 
 func _on_camera_zoom_changed(_pixel_scale_step: int, _zoom_scale: float) -> void:

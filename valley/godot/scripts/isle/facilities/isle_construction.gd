@@ -1,23 +1,12 @@
 extends RefCounted
 class_name IsleConstruction
-## Public Works Engine: 5 Walkable 3D Bridges & 4 Walkable 3D Inclines (module "construction").
-## Opus M4 Invariants:
-##   - Max 10 bridges + max 10 inclines, 1 active donation project at a time
-##   - Original "木工募捐桩" donation post (ZERO Nintendo names!)
-##   - Bridge direction canonicalized ("east"/"south"), span clamped 2..5, all span cells freshwater,
-##     both anchor pairs same-height walkable unblocked land!
-##   - Incline validates exact 2-wide x 2-deep cliff transition connecting lv <-> lv+1 along dir!
-##   - Completion inside 05:00 rollover re-validates, removes construction_site, writes bridge/ramps,
-##     and returns every touched acre so chunks & IsleTileNav patch atomically!
-
+## v8 compatibility shell. The map owns all finished infrastructure.
+const Infra = preload("res://scripts/isle/facilities/isle_infrastructure.gd")
 const IsleTileMapScript = preload("res://scripts/isle/world/isle_tile_map.gd")
-const IsleContentDBScript = preload("res://scripts/isle/core/isle_content_db.gd")
 const IsleWalletScript = preload("res://scripts/isle/player/isle_wallet.gd")
-const IsleNookMilesScript = preload("res://scripts/isle/meta/isle_nook_miles.gd")
 
-const MAX_BRIDGES: int = 10
-const MAX_INCLINES: int = 10
-const DEMOLISH_FEE: int = 10000
+const MAX_BRIDGES := Infra.MAX_BRIDGES
+const MAX_INCLINES := Infra.MAX_INCLINES
 
 # active_project: {} or {id, kind:"bridge"|"incline", style, cx, cz, dir, span, cost, donated, site_pid}
 var active_project: Dictionary = {}
@@ -127,275 +116,33 @@ static func validate_incline_site(tile_map: IsleTileMapScript, cx: int, cz: int,
 	return {"ok": true, "dir": dir, "low_lv": low_lv, "cells": ramp_cells, "landing_cells": landing_cells}
 
 
-func get_total_bridge_count(tile_map: IsleTileMapScript) -> int:
-	if tile_map != null:
-		return maxi(built_bridges.size(), tile_map.bridges.size())
-	return built_bridges.size()
-
-
-func start_bridge_project(style_id: String, cx: int, cz: int, dir: String, span: int, tile_map: IsleTileMapScript, db: IsleContentDBScript) -> Dictionary:
-	if not active_project.is_empty():
-		return {"ok": false, "reason": "project_already_active"}
-	if get_total_bridge_count(tile_map) >= MAX_BRIDGES:
-		return {"ok": false, "reason": "max_bridges_reached"}
-	var def := db.get_bridge_def(style_id) if db != null else {}
-	if def.is_empty():
-		return {"ok": false, "reason": "unknown_bridge_style"}
-	var chk := validate_bridge_site(tile_map, cx, cz, dir, span)
-	if not bool(chk.get("ok", false)):
-		return chk
-	_proj_seq += 1
-	var pid := "bridge_%03d" % _proj_seq
-	var site_pid := "site_%s" % pid
-	var c_dir := String(chk["dir"])
-	var c_span := int(chk["span"])
-	# Reserve FULL bridge construction zone (both bank anchors + span!) with our original 木工募捐桩!
-	var anchors: Array = chk["anchors"] as Array
-	var post_c: Vector2i = anchors[0] as Vector2i
-	var site_pids: Array[String] = []
-	var placed_ok := tile_map.add_placement({
-		"id": site_pid,
-		"kind": "construction_site",
-		"project_id": pid,
-		"project_kind": "bridge",
-		"style": style_id,
-		"cx": post_c.x,
-		"cz": post_c.y,
-		"w": 1,
-		"h": 1,
-		"blocking": true,
-	})
-	if not placed_ok:
-		return {"ok": false, "reason": "site_reserve_failed"}
-	site_pids.append(site_pid)
-	var extra_cells: Array = []
-	for ai in range(1, anchors.size()):
-		extra_cells.append(anchors[ai])
-	for sc in (chk["span_cells"] as Array):
-		extra_cells.append(sc)
-	for ei in range(extra_cells.size()):
-		var ec: Vector2i = extra_cells[ei] as Vector2i
-		var rpid := "%s_r%d" % [site_pid, ei]
-		if not tile_map.add_placement({
-			"id": rpid,
-			"kind": "construction_site",
-			"project_id": pid,
-			"project_kind": "bridge",
-			"reserve_marker": true,
-			"cx": ec.x,
-			"cz": ec.y,
-			"w": 1,
-			"h": 1,
-			"blocking": true,
-		}):
-			for cleanup_id in site_pids:
-				tile_map.remove_placement(cleanup_id)
-			return {"ok": false, "reason": "site_reserve_failed"}
-		site_pids.append(rpid)
-	active_project = {
-		"id": pid,
-		"kind": "bridge",
-		"style": style_id,
-		"cx": cx,
-		"cz": cz,
-		"dir": c_dir,
-		"span": c_span,
-		"cost": int(def.get("cost", 98000)),
-		"donated": 0,
-		"site_pid": site_pid,
-		"site_pids": site_pids,
-		"post_cell": [post_c.x, post_c.y],
-	}
-	return {"ok": true, "project": active_project.duplicate(true)}
-
-
-func start_incline_project(style_id: String, cx: int, cz: int, dir: String, tile_map: IsleTileMapScript, db: IsleContentDBScript) -> Dictionary:
-	if not active_project.is_empty():
-		return {"ok": false, "reason": "project_already_active"}
-	if built_inclines.size() >= MAX_INCLINES:
-		return {"ok": false, "reason": "max_inclines_reached"}
-	var def := db.get_incline_def(style_id) if db != null else {}
-	if def.is_empty():
-		return {"ok": false, "reason": "unknown_incline_style"}
-	var chk := validate_incline_site(tile_map, cx, cz, dir)
-	if not bool(chk.get("ok", false)):
-		return chk
-	_proj_seq += 1
-	var pid := "incline_%03d" % _proj_seq
-	var site_pid := "site_%s" % pid
-	var cells_r: Array = chk["cells"] as Array
-	var landing_r: Array = chk.get("landing_cells", []) as Array
-	var all_reserve: Array = []
-	for c0 in cells_r:
-		all_reserve.append(c0)
-	for c1 in landing_r:
-		all_reserve.append(c1)
-	var site_pids: Array[String] = []
-	for ci in range(all_reserve.size()):
-		var rc: Vector2i = all_reserve[ci] as Vector2i
-		var rpid := site_pid if ci == 0 else ("%s_r%d" % [site_pid, ci])
-		if not tile_map.add_placement({
-			"id": rpid,
-			"kind": "construction_site",
-			"project_id": pid,
-			"project_kind": "incline",
-			"style": style_id,
-			"reserve_marker": ci > 0,
-			"cx": rc.x,
-			"cz": rc.y,
-			"w": 1,
-			"h": 1,
-			"blocking": true,
-		}):
-			for cleanup_id in site_pids:
-				tile_map.remove_placement(cleanup_id)
-			return {"ok": false, "reason": "site_reserve_failed"}
-		site_pids.append(rpid)
-	active_project = {
-		"id": pid,
-		"kind": "incline",
-		"style": style_id,
-		"cx": cx,
-		"cz": cz,
-		"dir": dir,
-		"span": 2,
-		"cost": int(def.get("cost", 98000)),
-		"donated": 0,
-		"site_pid": site_pid,
-		"site_pids": site_pids,
-		"post_cell": [cx, cz],
-	}
-	return {"ok": true, "project": active_project.duplicate(true)}
-
-
-func donate_to_project(amount: int, wallet: IsleWalletScript, nook_miles: IsleNookMilesScript = null) -> Dictionary:
-	if active_project.is_empty() or wallet == null:
-		return {"ok": false, "reason": "no_active_project"}
-	if amount <= 0:
-		return {"ok": false, "reason": "invalid_amount"}
-	var cost := int(active_project.get("cost", 98000))
-	var don := int(active_project.get("donated", 0))
-	var remain := maxi(0, cost - don)
-	if remain <= 0:
-		return {"ok": false, "reason": "already_funded"}
-	var pay := mini(amount, remain)
-	if not wallet.spend_any(pay):
-		return {"ok": false, "reason": "insufficient_bells"}
-	active_project["donated"] = don + pay
-	var funded := int(active_project["donated"]) >= cost
-	if funded and nook_miles != null:
-		nook_miles.record_stat("public_works_funded", 1)
-	return {"ok": true, "paid": pay, "donated": int(active_project["donated"]), "cost": cost, "remaining": maxi(0, cost - int(active_project["donated"])), "funded": funded}
-
-
-func _remove_project_site_markers(tile_map: IsleTileMapScript, proj: Dictionary) -> Array[Dictionary]:
-	var removed: Array[Dictionary] = []
-	if tile_map == null:
-		return removed
-	var pids_v: Variant = proj.get("site_pids", [])
-	var pids: Array = (pids_v as Array) if (pids_v is Array) else []
-	if pids.is_empty():
-		var spid := String(proj.get("site_pid", ""))
-		if not spid.is_empty():
-			pids = [spid]
-	for p_v in pids:
-		var sp := String(p_v)
-		if not sp.is_empty():
-			var old := tile_map.remove_placement(sp)
-			if not old.is_empty():
-				removed.append(old)
-	return removed
-
-
-func cancel_active_project(tile_map: IsleTileMapScript) -> Dictionary:
-	if active_project.is_empty():
-		return {"ok": false, "reason": "no_active_project"}
-	if int(active_project.get("donated", 0)) >= int(active_project.get("cost", 1)):
-		return {"ok": false, "reason": "already_funded"}
-	if tile_map == null:
-		return {"ok": false, "reason": "missing_tile_map"}
-	if tile_map.write_fence:
+func migrate_legacy(k) -> Dictionary:
+	var m: IsleTileMapScript = k.tile_map
+	if m.write_fence:
 		return {"ok": false, "reason": "map_write_fenced"}
-	var expected_v: Variant = active_project.get("site_pids", [])
-	var expected_pids: Array = (expected_v as Array) if (expected_v is Array) else []
-	if expected_pids.is_empty():
-		var sp0 := String(active_project.get("site_pid", ""))
-		if not sp0.is_empty():
-			expected_pids = [sp0]
-	var removed := _remove_project_site_markers(tile_map, active_project)
-	for ep in expected_pids:
-		if tile_map.placements.has(String(ep)):
-			for r in removed:
-				tile_map.add_placement(r)
-			return {"ok": false, "reason": "site_marker_remove_failed"}
-	active_project = {}
-	return {"ok": true}
-
-
-func complete_funded_project(tile_map: IsleTileMapScript) -> Dictionary:
-	## Runs at 05:00 rollover (or immediate build test) once donated >= cost!
-	## Restores all site markers if validation fails so funded projects NEVER silently lose their sign!
-	if active_project.is_empty() or tile_map == null:
-		return {"ok": false, "reason": "none"}
-	if tile_map.write_fence:
-		return {"ok": false, "reason": "map_write_fenced"}
-	if int(active_project.get("donated", 0)) < int(active_project.get("cost", 1)):
-		return {"ok": false, "reason": "not_funded"}
-	var proj := active_project.duplicate(true)
-	var removed_markers := _remove_project_site_markers(tile_map, proj)
-
-	var kind := String(proj.get("kind", "bridge"))
-	var cx := int(proj.get("cx", 0))
-	var cz := int(proj.get("cz", 0))
-	var dir := String(proj.get("dir", "east"))
-	var style := String(proj.get("style", "log_bridge"))
-	var touched: Dictionary = {}
-	for rm in removed_markers:
-		touched[IsleTileMapScript.cell_to_acre(int(rm.get("cx", cx)), int(rm.get("cz", cz)))] = true
-
-	if kind == "bridge":
-		var span := int(proj.get("span", 3))
-		var chk := validate_bridge_site(tile_map, cx, cz, dir, span)
-		if not bool(chk.get("ok", false)):
-			for rm in removed_markers:
-				tile_map.add_placement(rm)
-			return chk
-		var bid := String(proj["id"])
-		if not tile_map.add_bridge(bid, cx, cz, String(chk["dir"]), int(chk["span"]), style):
-			for rm in removed_markers:
-				tile_map.add_placement(rm)
-			return {"ok": false, "reason": "add_bridge_failed"}
-		built_bridges.append({"id": bid, "style": style, "cx": cx, "cz": cz, "dir": String(chk["dir"]), "span": int(chk["span"])})
-		for c_v in (chk["span_cells"] as Array) + (chk["anchors"] as Array):
-			var c: Vector2i = c_v as Vector2i
-			touched[IsleTileMapScript.cell_to_acre(c.x, c.y)] = true
-	else:
-		var chk := validate_incline_site(tile_map, cx, cz, dir)
-		if not bool(chk.get("ok", false)):
-			for rm in removed_markers:
-				tile_map.add_placement(rm)
-			return chk
-		var cells_arr: Array = []
-		var placed_ramps: Array[Vector2i] = []
-		for c_v in (chk["cells"] as Array):
-			var c: Vector2i = c_v as Vector2i
-			tile_map.set_ramp(c.x, c.y, dir, style)
-			if tile_map.get_ramp_at(c.x, c.y).is_empty():
-				for pr in placed_ramps:
-					tile_map.clear_ramp(pr.x, pr.y)
-				for rm in removed_markers:
-					tile_map.add_placement(rm)
-				return {"ok": false, "reason": "set_ramp_failed"}
-			placed_ramps.append(c)
-			cells_arr.append([c.x, c.y])
-			touched[IsleTileMapScript.cell_to_acre(c.x, c.y)] = true
-		for lc_v in (chk.get("landing_cells", []) as Array):
-			var lc: Vector2i = lc_v as Vector2i
-			touched[IsleTileMapScript.cell_to_acre(lc.x, lc.y)] = true
-		built_inclines.append({"id": String(proj["id"]), "style": style, "cx": cx, "cz": cz, "dir": dir, "cells": cells_arr})
-
-	active_project = {}
-	return {"ok": true, "completed_kind": kind, "completed_id": String(proj["id"]), "touched_acres": touched.keys()}
+	var refund := int(active_project.get("donated", 0))
+	var wallet: IsleWalletScript = k.wallet
+	for pid in m.placements.keys():
+		if m.placements[pid].get("kind") == "construction_site":
+			m.remove_placement(pid)
+	var result := Infra.backfill(m, k.db)
+	if not result.ok:
+		return result
+	if refund > 0:
+		var bank := mini(refund, IsleWalletScript.ABD_CAP - wallet.abd_bells)
+		var cash := mini(refund - bank, IsleWalletScript.POCKET_BELLS_CAP - wallet.pocket_bells)
+		var pending := refund - bank - cash
+		wallet.abd_bells += bank
+		wallet.pocket_bells += cash
+		var note := "旧桥坡工程已退还 %d G（存款 %d，口袋 %d）" % [refund, bank, cash]
+		if pending > 0:
+			note += "，余额 %d G 请到信箱领取" % pending
+			k.mailbox.deliver_letter("家园管理", "桥坡工程退款", note, k.clock.get_current_day_key(), {"bells": pending})
+		k.villagers.life.record(k, "construction", note, {"refund": refund}, ["clover"])
+	active_project.clear()
+	built_bridges.clear()
+	built_inclines.clear()
+	return {"ok": true, "refund": refund}
 
 
 static func auto_find_bridge_site(tile_map: IsleTileMapScript) -> Dictionary:

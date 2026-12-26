@@ -8,12 +8,14 @@ const IsleWalletScript = preload("res://scripts/isle/player/isle_wallet.gd")
 
 const MAX_LETTERS: int = 80
 
+var bulletin_notes: Array[Dictionary] = []
 var letters: Array[Dictionary] = [] # [{id, sender, title, body, day_key, read, attachment: {item_id, qty, variant, meta, bells}, claimed}]
 var _mail_seq: int = 0
 var _import_corrupt_reasons: Array[String] = []
 
 
 func reset_fresh(_seed: int = 0) -> void:
+	bulletin_notes.clear()
 	letters.clear()
 	_mail_seq = 0
 	_import_corrupt_reasons.clear()
@@ -341,10 +343,37 @@ func _read_strict_int(d: Dictionary, key: String, default_val: int, err_label: S
 	return default_val
 
 
+static func clean_note(raw: String) -> String:
+	var clean := ""
+	for i in raw.length():
+		var c := raw.unicode_at(i)
+		if c >= 32 and (c < 127 or c >= 160):
+			clean += char(c)
+		if clean.length() == 120:
+			break
+	return clean.strip_edges()
+
+
+func append_note(note: Dictionary) -> bool:
+	var clean := clean_note(String(note.get("text", "")))
+	if clean.is_empty() or String(note.get("note_id", "")).is_empty():
+		return false
+	for old in bulletin_notes:
+		if old.note_id == note.note_id:
+			return false
+	bulletin_notes.append({"note_id":String(note.note_id), "text":clean, "author_fp":String(note.get("author_fp","")),
+		"author_home":String(note.get("author_home","")), "author_name":String(note.get("author_name","")),
+		"utc_ms":int(note.get("utc_ms",0)), "game_date_label":String(note.get("game_date_label",""))})
+	while bulletin_notes.size() > 32:
+		bulletin_notes.pop_front()
+	return true
+
+
 func to_dict() -> Dictionary:
 	return {
 		"_v": 1,
 		"mail_seq": _mail_seq,
+		"bulletin_notes": bulletin_notes.duplicate(true),
 		"letters": letters.duplicate(true),
 	}
 
@@ -353,6 +382,10 @@ func from_dict(d: Dictionary) -> void:
 	reset_fresh(0)
 	if d.is_empty():
 		return
+	if d.get("bulletin_notes") is Array:
+		for note in d.bulletin_notes.slice(-32):
+			if note is Dictionary and note.get("text") is String:
+				append_note(note)
 	var raw_seq := _read_strict_int(d, "mail_seq", 0, "mail_seq")
 	if raw_seq < 0:
 		_import_corrupt_reasons.append("negative_mail_seq")

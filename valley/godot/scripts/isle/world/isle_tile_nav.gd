@@ -354,7 +354,9 @@ func _fill_cost_rect(x0: int, z0: int, x1: int, z1: int) -> void:
 					var gci: int = row_off + cx
 					if gnd_cells.has(gci):
 						var pid := String(gnd_cells[gci])
-						if pl_dict.has(pid) and _is_delicate_flora_entry(pl_dict[pid] as Dictionary):
+						if String(pl_dict.get(pid, {}).get("item_id", "")).begins_with("fence_gate_"):
+							c_buf[gci] += 0.12
+						elif pl_dict.has(pid) and _is_delicate_flora_entry(pl_dict[pid] as Dictionary):
 							fl_bits[gci] = 1
 							c_buf[gci] = COST_FLOWER_BED
 		else:
@@ -364,7 +366,9 @@ func _fill_cost_rect(x0: int, z0: int, x1: int, z1: int) -> void:
 				var gcx: int = gci - gcz * w
 				if gcx >= x0 and gcx < x1 and gcz >= z0 and gcz < z1:
 					var pid := String(gnd_cells[ci_v])
-					if pl_dict.has(pid) and _is_delicate_flora_entry(pl_dict[pid] as Dictionary):
+					if String(pl_dict.get(pid, {}).get("item_id", "")).begins_with("fence_gate_"):
+						c_buf[gci] += 0.12
+					elif pl_dict.has(pid) and _is_delicate_flora_entry(pl_dict[pid] as Dictionary):
 						fl_bits[gci] = 1
 						c_buf[gci] = COST_FLOWER_BED
 
@@ -634,8 +638,8 @@ static func can_step_between_cells(tm: IsleTileMapScript, from_c: Vector2i, to_c
 	var step := to_c - from_c
 	if absi(step.x) + absi(step.y) != 1:
 		return ""
-	var h0 := tm.get_height(from_c.x, from_c.y)
-	var h1 := tm.get_height(to_c.x, to_c.y)
+	var h0 := tm.walk_height(from_c.x, from_c.y)
+	var h1 := tm.walk_height(to_c.x, to_c.y)
 	if not tm.ramps.is_empty():
 		var r0_d := tm.get_ramp_at(from_c.x, from_c.y)
 		var r1_d := tm.get_ramp_at(to_c.x, to_c.y)
@@ -655,6 +659,10 @@ func _can_step_fast_idx(from_idx: int, to_idx: int, dx: int, dz: int, h_arr: Pac
 	## Returns -1 (blocked), EDGE_WALK (0), or EDGE_LADDER (1). Exact integer mirror of can_step_between_cells.
 	var h0 := h_arr[from_idx]
 	var h1 := h_arr[to_idx]
+	if _bridge_bits[from_idx]:
+		h0 = tile_map.walk_height(from_idx % IsleTileMapScript.WIDTH, from_idx / IsleTileMapScript.WIDTH)
+	if _bridge_bits[to_idx]:
+		h1 = tile_map.walk_height(to_idx % IsleTileMapScript.WIDTH, to_idx / IsleTileMapScript.WIDTH)
 	if _has_any_ramps:
 		var r0 := _ramp_bits[from_idx]
 		var r1 := _ramp_bits[to_idx]
@@ -749,7 +757,6 @@ func _ensure_comp_table(allow_vault: bool, allow_ladder: bool) -> PackedInt32Arr
 		_bfs_queue.resize(n)
 	var w_bits := _walkable_bits
 	var h_arr := tile_map.height_arr
-	var g_arr := tile_map.ground_arr
 	var cid: int = 0
 	for s_idx in n:
 		if w_bits[s_idx] != 1 or comp[s_idx] != 0:
@@ -779,8 +786,8 @@ func _ensure_comp_table(allow_vault: bool, allow_ladder: bool) -> PackedInt32Arr
 						q_tail += 1
 				elif allow_vault:
 					if _bridge_bits[cur_idx] == 0 and _ramp_bits[cur_idx] == RAMP_NONE:
-						var ng: int = g_arr[n_idx]
-						if ng == IsleTileMapScript.Ground.RIVER or ng == IsleTileMapScript.Ground.POND:
+
+						if tile_map.is_vault_water(cx + dx, cz + dz):
 							var cur_h: int = h_arr[cur_idx]
 							for span: int in [2, 3, 4, 5]:
 								var lx: int = cx + dx * span
@@ -789,12 +796,12 @@ func _ensure_comp_table(allow_vault: bool, allow_ladder: bool) -> PackedInt32Arr
 									break
 								var l_idx: int = lz * w + lx
 								if w_bits[l_idx] == 0:
-									var lg: int = g_arr[l_idx]
-									if lg == IsleTileMapScript.Ground.RIVER or lg == IsleTileMapScript.Ground.POND:
+
+									if tile_map.is_vault_water(lx, lz):
 										continue
 									break
 								var lh: int = h_arr[l_idx]
-								if _bridge_bits[l_idx] == 0 and _ramp_bits[l_idx] == RAMP_NONE and (lh == cur_h or (cur_h <= 1 and lh <= 1)):
+								if _bridge_bits[l_idx] == 0 and _ramp_bits[l_idx] == RAMP_NONE and cur_h <= 1 and lh <= 1:
 									if comp[l_idx] == 0:
 										comp[l_idx] = cid
 										_bfs_queue[q_tail] = l_idx
@@ -862,7 +869,6 @@ func find_path_cells(start_c: Vector2i, goal_c: Vector2i, allow_vault: bool = fa
 		_search_id = 1
 	var sid := _search_id
 	var h_arr := tile_map.height_arr
-	var g_arr := tile_map.ground_arr
 	var c_buf := _cost_buf
 	var now_ms := Time.get_ticks_msec() if not _temp_cell_penalties.is_empty() else 0
 	var has_temp := _prune_expired_temp_penalties(now_ms)
@@ -926,8 +932,7 @@ func find_path_cells(start_c: Vector2i, goal_c: Vector2i, allow_vault: bool = fa
 						push_seq += 1
 			elif allow_vault:
 				if _bridge_bits[cur_idx] == 0 and _ramp_bits[cur_idx] == RAMP_NONE:
-					var ng := g_arr[n_idx]
-					if ng == IsleTileMapScript.Ground.RIVER or ng == IsleTileMapScript.Ground.POND:
+					if tile_map.is_vault_water(cx + dx, cz + dz):
 						var cur_h := h_arr[cur_idx]
 						for span: int in [2, 3, 4, 5]:
 							var lx: int = cx + dx * span
@@ -936,12 +941,11 @@ func find_path_cells(start_c: Vector2i, goal_c: Vector2i, allow_vault: bool = fa
 								break
 							var l_idx: int = lz * w + lx
 							if _walkable_bits[l_idx] == 0:
-								var lg := g_arr[l_idx]
-								if lg == IsleTileMapScript.Ground.RIVER or lg == IsleTileMapScript.Ground.POND:
+								if tile_map.is_vault_water(lx, lz):
 									continue
 								break
 							var lh := h_arr[l_idx]
-							if _bridge_bits[l_idx] == 0 and _ramp_bits[l_idx] == RAMP_NONE and (lh == cur_h or (cur_h <= 1 and lh <= 1)):
+							if _bridge_bits[l_idx] == 0 and _ramp_bits[l_idx] == RAMP_NONE and cur_h <= 1 and lh <= 1:
 								if _closed_stamp[l_idx] != sid:
 									var cand_g := cur_g + float(span) + 1.8
 									if _seen_stamp[l_idx] != sid or cand_g < _g_buf[l_idx]:
@@ -1065,7 +1069,6 @@ func find_path_to_any_cell(start_c: Vector2i, candidates: Array, allow_vault: bo
 	var goal_biases := _goal_biases_buf
 
 	var h_arr := tile_map.height_arr
-	var g_arr := tile_map.ground_arr
 	var c_buf := _cost_buf
 	var now_ms := Time.get_ticks_msec() if not _temp_cell_penalties.is_empty() else 0
 	var has_temp := _prune_expired_temp_penalties(now_ms)
@@ -1141,8 +1144,7 @@ func find_path_to_any_cell(start_c: Vector2i, candidates: Array, allow_vault: bo
 						push_seq += 1
 			elif allow_vault:
 				if _bridge_bits[cur_idx] == 0 and _ramp_bits[cur_idx] == RAMP_NONE:
-					var ng := g_arr[n_idx]
-					if ng == IsleTileMapScript.Ground.RIVER or ng == IsleTileMapScript.Ground.POND:
+					if tile_map.is_vault_water(cx + dx, cz + dz):
 						var cur_h := h_arr[cur_idx]
 						for span: int in [2, 3, 4, 5]:
 							var lx: int = cx + dx * span
@@ -1151,12 +1153,11 @@ func find_path_to_any_cell(start_c: Vector2i, candidates: Array, allow_vault: bo
 								break
 							var l_idx: int = lz * w + lx
 							if _walkable_bits[l_idx] == 0:
-								var lg := g_arr[l_idx]
-								if lg == IsleTileMapScript.Ground.RIVER or lg == IsleTileMapScript.Ground.POND:
+								if tile_map.is_vault_water(lx, lz):
 									continue
 								break
 							var lh := h_arr[l_idx]
-							if _bridge_bits[l_idx] == 0 and _ramp_bits[l_idx] == RAMP_NONE and (lh == cur_h or (cur_h <= 1 and lh <= 1)):
+							if _bridge_bits[l_idx] == 0 and _ramp_bits[l_idx] == RAMP_NONE and cur_h <= 1 and lh <= 1:
 								if _closed_stamp[l_idx] != sid:
 									var cand_g := cur_g + float(span) + 1.8
 									if _seen_stamp[l_idx] != sid or cand_g < _g_buf[l_idx]:

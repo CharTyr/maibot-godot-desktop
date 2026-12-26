@@ -553,7 +553,7 @@ func _check_watering() -> void:
 func _check_shop_days() -> void:
 	var shop := CabinUi.Cabin.new()
 	shop.open_for_business(100)
-	check(shop.supply.size() == 222 and shop.supply.keys().all(func(id): return k.db.has_item(id) and k.db.get_item(id).buy_price > 0), "all 222 suppliers (incl. 31 new unique 3D silhouettes) have purchase prices", shop.supply.size())
+	check(shop.supply.size() == 236 and shop.supply.keys().all(func(id): return k.db.has_item(id) and k.db.get_item(id).buy_price > 0), "all 236 suppliers (including 10 landscape pieces and 4 shrubs) have purchase prices", shop.supply.size())
 	shop.manage(100, 42)
 	var first := shop.to_dict()
 	shop.manage(100, 777)

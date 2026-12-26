@@ -57,6 +57,7 @@ var placements: Dictionary = {} # placement_id -> {id, def_id, kind, cx, cz, w, 
 var landmarks: Dictionary = {} # plaza_origin, airport_tile, pier_tile, secret_beach_tile, river_mouths, spawn_tile
 
 var _occ_by_cell: Dictionary = {} # cell_idx -> blocking placement_id
+var surface_children := {} # host pid -> child IDs, rebuilt on load
 var _ground_by_cell: Dictionary = {} # cell_idx -> non-blocking placement_id (ground item / weed / flower)
 var _bridge_cells: Dictionary = {} # cell_idx -> bridge_id
 var _bridge_abutment_cells: Dictionary = {} # cell_idx -> bridge_id (bridge deck + 1-tile bank abutments)
@@ -126,6 +127,7 @@ func clear() -> void:
 	landmarks.clear()
 	_occ_by_cell.clear()
 	_ground_by_cell.clear()
+	surface_children.clear()
 	_bridge_cells.clear()
 	_bridge_abutment_cells.clear()
 	_ramp_by_idx.clear()
@@ -491,9 +493,20 @@ func _rebuild_bridge_index() -> void:
 					_bridge_abutment_cells[idx(cx + side, cz + span)] = bid_s
 
 
+func walk_height(cx: int, cz: int) -> int:
+	if not is_bridge_cell(cx, cz):
+		return get_height(cx, cz)
+	var b: Dictionary = bridges.get(_bridge_cells[idx(cx, cz)], {})
+	if b.is_empty():
+		# A navigation-only crossing has no bank record; use its authored deck level.
+		return get_height(cx, cz)
+	var step := Vector2i.RIGHT if b.dir == "east" else Vector2i.DOWN
+	return get_height(int(b.cx) - step.x, int(b.cz) - step.y)
+
+
 func cell_surface_y(cx: int, cz: int) -> float:
 	if is_bridge_cell(cx, cz):
-		return tier_y(maxi(1, get_height(cx, cz))) + 0.14
+		return tier_y(walk_height(cx, cz)) + 0.14
 	var lv := get_height(cx, cz)
 	if is_water_cell(cx, cz):
 		return tier_y(lv) - 0.20
@@ -734,10 +747,25 @@ func add_placement(entry: Dictionary) -> bool:
 	var w := clampi(int(entry.get("w", 1)), 1, 16)
 	var h := clampi(int(entry.get("h", 1)), 1, 16)
 	var blocking: bool = bool(entry.get("blocking", true))
-	var allow_infra := String(entry.get("kind", "")) == "construction_site"
+	var host_id := String(entry.get("meta", {}).get("host_pid", ""))
+	if not host_id.is_empty():
+		var host: Dictionary = placements.get(host_id, {})
+		if blocking or host.get("meta", {}).has("host_pid") or host.get("kind") != "furniture" or entry.get("kind") != "furniture" or not Rect2i(host.cx, host.cz, host.w, host.h).has_point(Vector2i(cx, cz)):
+			return false
+		if not surface_children.has(host_id):
+			surface_children[host_id] = []
+		for sibling in surface_children[host_id]:
+			if placements[sibling].meta.surface_slot == entry.meta.surface_slot:
+				return false
+		surface_children[host_id].append(pid)
+		placements[pid] = entry.duplicate(true)
+		return true
+	var allow_infra := String(entry.get("kind", "")) in ["construction_site", "bridge_furniture", "incline_furniture"]
 	for dz in range(h):
 		for dx in range(w):
 			if not in_bounds(cx + dx, cz + dz):
+				return false
+			if blocking and not allow_infra and (is_bridge_or_abutment_cell(cx + dx, cz + dz) or is_ramp_or_approach_cell(cx + dx, cz + dz)):
 				return false
 			# Opus G3: refuse placing regular items/buildings onto bridge or ramp cells!
 			if not allow_infra and (is_bridge_cell(cx + dx, cz + dz) or not get_ramp_at(cx + dx, cz + dz).is_empty()):
@@ -763,7 +791,12 @@ func add_placement(entry: Dictionary) -> bool:
 	else:
 		for dz in range(h):
 			for dx in range(w):
-				_ground_by_cell[idx(cx + dx, cz + dz)] = pid
+				if stored.get("item_id") == "furn_south_wood_gazebo" and dz == 0:
+					_occ_by_cell[idx(cx + dx, cz + dz)] = pid
+				elif stored.get("item_id") != "furn_wisteria_pergola" or dx == 0:
+					_ground_by_cell[idx(cx + dx, cz + dz)] = pid
+		if stored.get("item_id") == "furn_south_wood_gazebo":
+			_mark_nav_dirty_rect(cx, cz, cx + w - 1, cz)
 		if _bulk_edit_depth > 0:
 			_bulk_sem_dirty = true
 		else:
@@ -794,7 +827,7 @@ func update_placement(pid: String, updated: Dictionary) -> bool:
 	)
 	if geometry_changed:
 		# Validate copy footprint BEFORE mutating indices so failed updates can never delete `old`!
-		var allow_infra := String(copy.get("kind", "")) == "construction_site"
+		var allow_infra := String(copy.get("kind", "")) in ["construction_site", "bridge_furniture", "incline_furniture"]
 		for dz in range(h):
 			for dx in range(w):
 				if not in_bounds(cx + dx, cz + dz):
@@ -826,6 +859,11 @@ func remove_placement(pid: String) -> Dictionary:
 		return {}
 	var old: Dictionary = placements[pid] as Dictionary
 	placements.erase(pid)
+	var host_id := String(old.get("meta", {}).get("host_pid", ""))
+	if surface_children.has(host_id):
+		surface_children[host_id].erase(pid)
+		if surface_children[host_id].is_empty():
+			surface_children.erase(host_id)
 	_update_building_apron_index(pid, old, false)
 	var cx := int(old.get("cx", 0))
 	var cz := int(old.get("cz", 0))
@@ -839,7 +877,7 @@ func remove_placement(pid: String) -> Dictionary:
 					_occ_by_cell.erase(ci)
 				if String(_ground_by_cell.get(ci, "")) == pid:
 					_ground_by_cell.erase(ci)
-	if bool(old.get("blocking", true)):
+	if bool(old.get("blocking", true)) or old.get("item_id") == "furn_south_wood_gazebo":
 		_mark_nav_dirty_rect(cx, cz, cx + w - 1, cz + h - 1)
 	else:
 		_mark_sem_dirty_rect(cx, cz, cx + w - 1, cz + h - 1)
@@ -874,6 +912,7 @@ func get_any_placement_at(cx: int, cz: int) -> Dictionary:
 func rebuild_placement_indices() -> void:
 	_occ_by_cell.clear()
 	_ground_by_cell.clear()
+	surface_children.clear()
 	_building_apron_cells.clear()
 	_building_footprint_cells.clear()
 	_building_porch2_cells.clear()
@@ -886,6 +925,12 @@ func rebuild_placement_indices() -> void:
 		p["w"] = w
 		p["h"] = h
 		placements[pid_k] = p
+		if p.get("meta", {}).has("host_pid"):
+			var host_id := String(p.meta.host_pid)
+			if not surface_children.has(host_id):
+				surface_children[host_id] = []
+			surface_children[host_id].append(pid_k)
+			continue
 		_update_building_apron_index(String(pid_k), p, true)
 		if bool(p.get("blocking", true)):
 			for dz in range(h):
@@ -896,14 +941,17 @@ func rebuild_placement_indices() -> void:
 			for dz in range(h):
 				for dx in range(w):
 					if in_bounds(cx + dx, cz + dz):
-						_ground_by_cell[idx(cx + dx, cz + dz)] = String(pid_k)
+						if p.get("item_id") == "furn_south_wood_gazebo" and dz == 0:
+							_occ_by_cell[idx(cx + dx, cz + dz)] = String(pid_k)
+						elif p.get("item_id") != "furn_wisteria_pergola" or dx == 0:
+							_ground_by_cell[idx(cx + dx, cz + dz)] = String(pid_k)
 
 
 func is_cell_blocked_by_placement(cx: int, cz: int) -> bool:
 	var p := get_placement_at(cx, cz)
 	if p.is_empty():
 		return false
-	return bool(p.get("blocking", true))
+	return bool(p.get("blocking", true)) or p.get("item_id") == "furn_south_wood_gazebo"
 
 
 func is_lake() -> bool:
@@ -925,6 +973,18 @@ func is_boundary_ridge(cx: int, cz: int) -> bool:
 		if cx < 6 and cz < wz_lim and not is_water_cell(cx, cz):
 			return true
 	return false
+
+
+func in_airport_channel(cx: int, cz: int) -> bool:
+	if not landmarks.has("airport_tile"):
+		return false
+	var dock := get_airport_tile()
+	return absi(cx - dock.x) <= 3 and cz >= dock.y - 1
+
+
+func is_vault_water(cx: int, cz: int) -> bool:
+	return in_bounds(cx, cz) and get_ground(cx, cz) in [Ground.RIVER, Ground.POND, Ground.SEA] \
+		and not is_bridge_cell(cx, cz) and not in_airport_channel(cx, cz)
 
 
 func is_gatehouse_cell(cx: int, cz: int) -> bool:

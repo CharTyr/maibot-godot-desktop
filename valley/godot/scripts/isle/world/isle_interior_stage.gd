@@ -41,6 +41,7 @@ const CABIN_EXHIBIT_ANCHORS: Dictionary = {
 	"exhibit_plinth_1": {"pos": Vector3(6.20, 0.0, -2.05), "rot_y": 0.0, "owner": "starter_uchi"},
 }
 
+var visit_guard: Callable
 var cabin_items: Callable
 var game: Node = null
 var catalog: ValleyCatalog = null
@@ -176,6 +177,8 @@ func _resolve_interior_decor_ui() -> Variant:
 
 
 func enter(p_site_id: String, p_room_id: String = "main", entry: String = "front") -> Dictionary:
+	if visit_guard.is_valid() and not visit_guard.call(p_site_id, p_room_id):
+		return {"ok":false,"reason":"private_room"}
 	if home == null and p_site_id == "home:player":
 		return {"ok": false, "reason": "missing_home"}
 	var target_room := p_room_id
@@ -222,6 +225,8 @@ func enter(p_site_id: String, p_room_id: String = "main", entry: String = "front
 
 
 func switch_room(new_room_id: String, entry: String = "front") -> Dictionary:
+	if visit_guard.is_valid() and not visit_guard.call(site_id, new_room_id):
+		return {"ok":false,"reason":"private_room"}
 	if not is_active:
 		return {"ok": false, "reason": "not_in_interior"}
 	if site_id == "home:player" and (home == null or not home.get_unlocked_rooms().has(new_room_id)):
@@ -2174,7 +2179,10 @@ func _build_item_or_autowrap_habitat(iid: String, var_s: String, item_meta: Dict
 		var hspec := IsleHabitatsScript.get_habitat_spec(iid, db)
 		if bool(hspec.get("is_auto_wrap", false)):
 			return _build_single_critter_autowrap_node(iid, hspec, item_meta)
-	return IsleItemModelForgeScript.build_item_model(iid, db, catalog, var_s, item_meta)
+	var item := IsleItemModelForgeScript.build_item_model(iid, db, catalog, var_s, item_meta)
+	if db.item_has_tag(iid, "sign"):
+		IsleItemModelForgeScript.Landscape.sign_face(item, iid, item_meta, designs_ref, db.get_item(iid))
+	return item
 
 
 static func _build_habitat_scape_props(holder: Node3D, bounds: AABB, scape: Dictionary) -> void:

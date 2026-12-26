@@ -8,6 +8,10 @@
 
 > **MaiBot 伴随模式说明**：若通过 MaiBot 同步聊天并按权限短时执行岛上行动，推荐使用仓库配套的 [MaiBot 1.x 扩展插件](../maibot_plugin/maivalley_companion/README.md)，或在接入本 MCP 服务时设置 `MAIVALLEY_COMPANION_MODE=1`（`observe`/`shop`/`wait_action` 走 `acquire_lease=false, client_kind="maibot_companion"` 绝不占租约，`act` 短时申请 `<=15s` 伴随租约并在单次调用后立即释放，且需在游戏「掌机 → 系统设置 → 麦麦接入」显式开启行动授权）。
 
+## 实时串门
+
+出行、开门与授权仅由玩家手动操作。做客时只有本机 clover 可以接受行动指令；不能操控房主或其他旅人。observe.isle.home_visit 提供 mode、zone、tier、speech_gen 与听觉范围内的近期发言。observe.isle.bulletin_notes 仅含本地屏蔽过滤后的公告便签，不含收件箱。发言继续遵守玩家抢占；桌游沿用 tabletop，不新增出行指令。
+
 ## 连接与鉴权
 
 1. 进入双人居住地存档，在游戏「设置 → 伙伴接入」选主角（`clover`）或搭档（`starter_uchi`），点「签发令牌」。令牌 SHA-256 哈希立即随当前存档原子落盘（重启游戏无需重签）；明文复制到剪贴板，无剪贴板或 headless 时写入 `user://issued_token_<角色>.txt`（Web 端禁用）。
@@ -75,7 +79,7 @@ Get-Clipboard | Set-Content -NoNewline "$HOME\.config\maivalley\clover.token"
 | `post_letter` | `{body, title?}` | 投递信件（Isle 覆盖实现忽略 `item_id`，`body` ≤240 字，`title` ≤32 字）。 |
 | `social_cue` | `{op: "show"|"invite"|"respond"|"frame_photo", ref_uid?, accept?, note?, wall_mount?}` | 展示物品、发起/回应邀约或装裱照片（`frame_photo` 仅限主角）。 |
 | `sketch_studio` | `{op: "inspect"|"comment"|"revise"|"craft", sketch_id, expected_rev?, note?, delta?}` | 协同审阅/批注/修订与制作木工草图（`craft` 仅限主角）。 |
-| `curate_space` | `{op: "curate_exhibit"|"admire_exhibit"|"propose_room_layout"|"advise_renovation"|"set_cabin_theme", payload}` | 策展互动、住宅布局/改建建议与小屋主题设置（按 `op` 区分主角/搭档权限）。 |
+| `curate_space` | `{op: "curate_exhibit"|"admire_exhibit"|"propose_room_layout"|"propose_yard_layout"|"advise_renovation"|"set_cabin_theme", payload}` | 策展互动、住宅布局/改建建议与小屋主题设置（按 `op` 区分主角/搭档权限）。 |
 | `tabletop` | `{op, ...}`（16 项 `op`） | UGC 棋牌桌游全链路（家园与海港通用，绝不自动出海）：**创作与试玩** `list_boxes` / `inspect_box`（按许可剥离 `play_only` 编辑源）/ `create_box`（含 `<=24 KB` 分包与可选 S0–S7 可携带木盒）/ `update_box`（仅原作者）/ `copy_box` / `remix_box`（继承 `allow_remix`、不可篡改署名链与直系父版 Blob）/ `simulate_playtest`（沙箱零改写原作）；**组局与围观** `list_tables` / `open_table`（自动适配家园或海港咖啡馆口袋，独立选 `game_id` 与 `play_mode: "free"|"rules"`）/ `invite` / `respond_invite` / `join_table`（`role: "seat"|"spectator"`）/ `start_match` / `leave_table`；**同源游玩** `observe_table`（单次返回说明书、阶段/回合、己方私有手牌、实时骰面概率与 `legal_actions`）/ `act`（强校验 `table_id`、`req_id` 幂等、`expected_rev` 与 `control_gen` 玩家接管防抢占）。 |
 
 ### 2. 主角动词（`HERO`，24 个，仅 `clover`）
@@ -103,7 +107,7 @@ Get-Clipboard | Set-Content -NoNewline "$HOME\.config\maivalley\clover.token"
 - **室内布置与活动编排**：
   - `start_activity`: `{kind: "read"|"sit"|"rest"|"sleep"|"view"|"stroll"|"shop"|"decorate"|"cafe", room?, uid?, order?, brew_id?, cool_choice?, action_id?}`。**默认房间**：内核与 Python SDK `start_activity()` 对 `shop` 均缺省 `"left"`（若需其他展厅请显式传 `room`；居家活动默认当前所在房间）。**海港咖啡馆**：在海港时传 `kind: "cafe"` 可推门进入「潮音咖啡馆」并可选同时点单与落座——`order: "dine_in"|"takeout"`（堂食 `200 G` / 首日直开外带 `300 G` 共 3 口）、`brew_id: "cafe_blend_tide"|"cafe_oat_latte"|"cafe_citrus_brew"|"cafe_cane_mocha"`、`cool_choice: "hot"|"cool"`、`uid: "any"|<座位uid>`（如 `cf_stool1..6`/`cf_comm_chair1..8`/`cf_west_chair1..6`/`cf_west_booth1`/`cf_east_sofa`/`cf_east_arm1..2`/`cf_east_booth1`）；传 `kind: "stroll"` 可走出咖啡馆回到广场。替换活动、逛店跨厅或买完直接回家布置时，均需带上当前 `action_id`。
   - `finish_activity` / `cancel_activity`: `{action_id}`（读书收尾请在 `read` 阶段调 `finish_activity` 让角色还书）。活动结果仅在本次运行内保留最近 12 条。
-  - `decorate`: 需先进入 `decorate` 阶段并传当前 `room`：
+  - 主角室内 `decorate`：需先进入 `decorate` 阶段并传当前 `room`：
     - `place`: `{room, kind: "place", source: "pocket"|"storage", slot, item, x2, z2, rot}`
     - `move`: `{room, kind: "move", uid, x2, z2, rot}`（桌子会联动桌上摆件）
     - `stow`: `{room, kind: "stow", uid}`
@@ -122,7 +126,7 @@ Get-Clipboard | Set-Content -NoNewline "$HOME\.config\maivalley\clover.token"
 - `fish`: `{}` — 垂钓。
 - `water_flower` / `water_crop`: `{cx?, cz?}` — 浇花或浇菜。
 - `shake_tree`: `{cx?, cz?}` — 摇树（每棵每日上限 3 次）。
-- `place_item`: `{item_id, cx, cz}` — 户外空地摆放家具（禁止阻挡门廊 `blocks_doorway`）。
+- `place_item`: `{item_id, cx, cz, rot?}` — 旧接口，仅从本人背包向本人庭院摆放。
 - `gift_player`: `{item_id, note?}` — 赠送物品给主角。
 - `celebrate_event`: `{style?}` — 参与当前节庆欢呼互动。
 
@@ -148,3 +152,14 @@ Get-Clipboard | Set-Content -NoNewline "$HOME\.config\maivalley\clover.token"
 
 - 遇到 `activity_changed`、`item_changed` 或 `sold` 时先重新调用 `observe`。
 - 写入断线并返回 `outcome_unknown` 时先确认游戏实际状态；如需重试，复用同一个 `request_id` 与完全相同的参数，避免重复消费。
+
+
+### 双人庭院与草案
+
+自制家具可用 `create_ugc_item` 标签 `sign`（画板面）或 `arch`（可穿行门洞）。拱门须为落地件，半格占地为 `[4, 2]` 或 `[6, 2]`，进深不超过 1.5 m；中央左右各 0.55 m、高 2.15 m 内必须留空。标签不能绕过几何校验。
+
+`observe().isle.yards.hero/partner` 返回 `bounds: [x,z,w,h]`、`cells_count`、`items` 和可选 `draft`。外框内仍可能有水面、建筑或他人领地；广场小屋没有庭院。主角只能布置 `yard:hero`，搭档只可布置 `yard:partner` 或二楼 `upstairs`（室内用 x2/z2，固定陈设不可取）。公共路网、桥坡、地形及迁屋由玩家决定。
+
+- `decorate`：`place` 传 `room, kind, source, slot, item, cx, cz, rot`；`move` 传 `room, kind, uid, cx, cz, rot`；`stow` 传 `room, kind, uid`；`plant` 传 `room, kind, slot, item, cx, cz`。角度 0..315，步长 45。桌面另传 `host_pid, surface_slot`（从 0 开始，坐标为宿主原点）。
+- `source=pocket` 取本人背包；`storage` 取主角家仓或搭档未陈列库存 `isle.yard_storage`。slot 从 0 起，item 用观察原值或物品 ID。锁定、越界、挡门和玩家营造分别返回 `item_locked`、`outside_personal_yard`、`blocks_doorway`、`player_decorating_busy`。
+- `curate_space("propose_yard_layout", {"ops": [op], "note": "南门留出通道"}, request_id=...)`：op 为上述本人庭院 place/move 参数，合计 1..24 件。草案不扣货；玩家在户外工作台预览、采纳或收起，采纳时整批重新核验。

@@ -171,6 +171,9 @@ func _run() -> void:
 
 	var k: Node = game.isle_kernel
 	await process_frame
+	if _role == "home_reboot":
+		await _serve_commands(k)
+		return
 
 	k.ui_root.onboarding_ui.chosen_lake = _is_lake
 	k._on_checkin_completed(_player_name, "clover", "north", 1)
@@ -216,6 +219,10 @@ func _run() -> void:
 		k.player_actor.voxel_rig.apply_book(book)
 	k.player_actor.appearance_revision += 1
 
+	await _serve_commands(k)
+
+
+func _serve_commands(k: Node) -> void:
 	var gw_token := ""
 	if _gateway_port > 0 and k.resident_gateway != null:
 		var tok_r: Dictionary = k.resident_gateway.issue_credential("clover")

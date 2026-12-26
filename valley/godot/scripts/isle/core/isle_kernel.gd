@@ -52,6 +52,7 @@ const IsleVillagerAutonomyScript = preload("res://scripts/isle/agents/isle_villa
 const IsleVillagersScript = preload("res://scripts/isle/social/isle_villagers.gd")
 const IsleVillagerHousesScript = preload("res://scripts/isle/social/isle_villager_houses.gd")
 const IsleTownHallScript = preload("res://scripts/isle/facilities/isle_town_hall.gd")
+const Infra = preload("res://scripts/isle/facilities/isle_infrastructure.gd")
 const IsleConstructionScript = preload("res://scripts/isle/facilities/isle_construction.gd")
 const IsleMysteryTourScript = preload("res://scripts/isle/facilities/isle_mystery_tour.gd")
 const IsleHarborGenScript = preload("res://scripts/isle/world/isle_harbor_gen.gd")
@@ -76,6 +77,8 @@ const IsleStarlightScript = preload("res://scripts/isle/meta/isle_starlight.gd")
 const IsleIslandEvalScript = preload("res://scripts/isle/meta/isle_island_eval.gd")
 const IsleConcertScript = preload("res://scripts/isle/facilities/isle_concert.gd")
 const IsleHomeEvalScript = preload("res://scripts/isle/meta/isle_home_eval.gd")
+const Strokes = preload("res://scripts/isle/activities/isle_terraform_strokes.gd")
+const BuildMaterials = preload("res://scripts/isle/activities/isle_build_materials.gd")
 const IsleTerraformingScript = preload("res://scripts/isle/activities/isle_terraforming.gd")
 const IsleFlowerGeneticsScript = preload("res://scripts/isle/activities/isle_flower_genetics.gd")
 const IsleFarmingScript = preload("res://scripts/isle/activities/isle_farming.gd")
@@ -129,6 +132,8 @@ var construction: IsleConstructionScript
 var mystery_tour: IsleMysteryTourScript
 var harbor_excursion: IsleHarborExcursionScript
 var harbor_identity: IsleHarborIdentityScript = null # Alias to nook_miles.harbor_identity (zero new save module!)
+const HomeVisit = preload("res://scripts/isle/social/isle_home_visit.gd")
+var home_visit := HomeVisit.new()
 var harbor_net: IsleHarborNetClientScript = null
 var harbor_peers: IsleHarborPeersScript = null
 var harbor_shared_items: IsleHarborSharedItemsScript = null
@@ -235,6 +240,7 @@ const HANDHELD_ACTIONS := {
 }
 var _last_context_target: Dictionary = {}
 var _nearby_entries: Array[Dictionary] = []
+var terraform_strokes := Strokes.new()
 var _terraform_hover_cell: Vector2i = Vector2i(-1, -1)
 var _temporary_tool_visible := false
 var _test_force_photo_fail: bool = false
@@ -495,6 +501,7 @@ func boot(p_game: Node, args: PackedStringArray = PackedStringArray(), p_custom_
 	mailbox = IsleMailboxScript.new()
 	onboarding = IsleOnboardingScript.new()
 	home = IsleHomeScript.new()
+	diy.workbench_home = home
 	shop = IsleShopScript.new()
 	nook_stop = IsleNookStopScript.new()
 	fishing = IsleFishingScript.new()
@@ -525,6 +532,7 @@ func boot(p_game: Node, args: PackedStringArray = PackedStringArray(), p_custom_
 	tabletop_bridge = IsleTabletopWorldBridgeScript.new()
 	tabletop_bridge.setup(ugc_registry, harbor_identity, _get_local_tabletop_player_id(), "旅人")
 	_connect_harbor_net_signals()
+	home_visit.setup(self)
 	closet = IsleClosetScript.new()
 	tailor = IsleTailorScript.new()
 	designs = IsleDesignsScript.new()
@@ -654,6 +662,7 @@ func boot(p_game: Node, args: PackedStringArray = PackedStringArray(), p_custom_
 			_startup_preview_hemi = init_hemi
 			clock.initialize_fresh(init_hemi, sim_utc_arg)
 			IsleIslandGenScript.generate_island(tile_map, session.world_seed, layout_idx, init_hemi, "MaiValley", init_lake)
+			Infra.backfill(tile_map, db)
 			trees.native_fruit = nat_fruit
 			_tag_fruit_trees(nat_fruit)
 			# Only settle Day-1 rollover immediately when skipping checkin; normal fresh saves settle ONCE at complete_checkin!
@@ -702,6 +711,12 @@ func boot(p_game: Node, args: PackedStringArray = PackedStringArray(), p_custom_
 			)
 			if not bool(lake_upg_res.get("ok", false)):
 				push_warning("Lake v2 legacy terrain upgrade rolled back: %s" % str(lake_upg_res))
+		if not session.read_only and not session.commit_unknown_locked and _needs_infra_migration():
+			var migrated := session.commit_op("system", "bridge_furniture_migration", func() -> Dictionary:
+				return construction.migrate_legacy(self)
+			)
+			if not migrated.ok:
+				return migrated
 		var was_ro := session.read_only
 		var roll_res := check_and_apply_day_rollover(true)
 		if not was_ro and not bool(roll_res.get("ok", false)):
@@ -813,6 +828,9 @@ func boot(p_game: Node, args: PackedStringArray = PackedStringArray(), p_custom_
 	if ui_root != null:
 		ui_root.set_free_wardrobe_enabled(_dev_free_wardrobe, false)
 	event_bus.transaction_committed.connect(_on_transaction_committed)
+	event_bus.transaction_applied.connect(func(_op: String, _rev: int, _persisted: bool):
+		if home_visit.mode == HomeVisit.HOST:
+			home_visit._dirty = true)
 	if _startup_select_mode:
 		_is_booted = true
 		frame_checkin_harbor_vista(true)
@@ -1156,6 +1174,8 @@ func check_and_apply_day_rollover(is_offline_boot: bool = false) -> Dictionary:
 		return {"ok": true, "rolled": false}
 	if mystery_tour != null and mystery_tour.is_active:
 		return {"ok": true, "rolled": false, "deferred_on_tour": true}
+	if is_visiting_home():
+		return {"ok":true,"rolled":false,"deferred_on_visit":true}
 	if is_on_harbor():
 		if clock != null:
 			var ev_hb := clock.evaluate_rollover()
@@ -1327,11 +1347,14 @@ func _mount_scene_objects() -> void:
 	world_props.name = "IsleWorldProps"
 	_outdoor_root.add_child(world_props)
 	world_props.setup(tile_map, cat, db, init_season, init_sakura)
+	world_props.hero = player_actor
 	_apply_season_visuals()
 	_sync_world_props_ambient_flora_state()
 	world_props.rebuild_landmarks(onboarding, town_hall, villagers)
 	_sync_main_island_npcs()
 	world_props.sync_m5_world_effects(diving, designs, ugc_registry)
+	# The plaza easel is a runtime obstacle installed after the initial nav build.
+	tile_nav._ensure_synced()
 
 	var spawn_c := _get_initial_spawn_cell()
 	var spawn_acre := IsleTileMapScript.cell_to_acre(spawn_c.x, spawn_c.y)
@@ -1359,6 +1382,7 @@ func _mount_scene_objects() -> void:
 		player_controller.motor.call("bind_food_ecology", food_ecology)
 	player_controller.actor_obstacles_getter = _collect_collidable_npc_actors
 	player_controller.world_left_clicked.connect(_on_world_left_clicked)
+	player_controller.world_brush_released.connect(_finish_brush)
 	player_controller.world_right_clicked.connect(_on_world_right_clicked)
 	player_controller.world_hovered.connect(_on_world_hovered)
 	player_controller.pending_action_arrived.connect(_on_pending_action_arrived)
@@ -1515,8 +1539,32 @@ func is_on_harbor() -> bool:
 	return harbor_excursion != null and harbor_excursion.is_active
 
 
+func is_home_multiplayer() -> bool:
+	return home_visit.mode != ""
+
+
+func is_visiting_home() -> bool:
+	return home_visit.mode == HomeVisit.VISIT
+
+
+func is_multiplayer_active() -> bool:
+	return is_on_harbor() or is_home_multiplayer()
+
+
+func multiplayer_zone() -> String:
+	if not is_home_multiplayer():
+		return "cafe" if is_in_harbor_cafe() else "outdoors"
+	if interior_stage == null or not interior_stage.is_active:
+		return "outdoors"
+	if interior_stage.site_id == Cabin.SITE:
+		return "cabin:" + interior_stage.room_id
+	if interior_stage.site_id == "home:player":
+		return "home:" + interior_stage.room_id
+	return "cafe_shop" if interior_stage.site_id == "cafe_shop" else "outdoors"
+
+
 func is_away_from_main_island() -> bool:
-	return (mystery_tour != null and mystery_tour.is_active) or is_on_harbor()
+	return (mystery_tour != null and mystery_tour.is_active) or is_on_harbor() or is_visiting_home()
 
 
 func get_display_clock_snapshot() -> Dictionary:
@@ -1716,6 +1764,22 @@ func _spawn_player_avatar(spawn_pos: Vector3, cat: ValleyCatalog, loader: Valley
 	return act
 
 
+func _water_partner_garden(cell: Vector2i) -> bool:
+	if tile_map.write_fence or session.read_only or is_away_from_main_island() or autonomy.get_owner("starter_uchi") in ["player", "agent"]:
+		return false
+	var p := tile_map.get_ground_placement_at(cell.x, cell.y)
+	if not autonomy.can_water(p, autonomy.garden_cells(tile_map)):
+		return false
+	var result := session.commit_op("starter_uchi", "water_garden", func() -> Dictionary:
+		if p.kind == "crop":
+			return farming.water_crop_area(cell, tile_map, false, "starter_uchi")
+		return flora_genetics.water_flower_area(cell, tile_map, false, "starter_uchi")
+	, "", {}, true)
+	if result.ok and world_props != null:
+		world_props.sync_active_props(IsleTileMapScript.cell_to_acre(cell.x, cell.y), 1, true)
+	return result.ok
+
+
 func _mount_ui() -> void:
 	var cat: ValleyCatalog = game.get("catalog") as ValleyCatalog if game != null else null
 	thumb_baker = IsleItemThumbBakerScript.new()
@@ -1743,6 +1807,10 @@ func _mount_ui() -> void:
 	ui_root.setup_camera_mode(camera_rig, onboarding, clock)
 	ui_root.set_camera_capture_context(_build_camera_capture_context)
 	ui_root.setup_renovation(self, cat)
+	var yard_overlay := preload("res://scripts/isle/ui/isle_yard_overlay.gd").new()
+	ui_root.ui_sub_viewport.add_child(yard_overlay)
+	yard_overlay.setup(self)
+	autonomy.water_target = _water_partner_garden
 	_sync_tabletop_identity_to_bridge()
 	ui_root.setup_tabletop(tabletop_bridge, _get_local_tabletop_player_id(), _get_local_tabletop_display_name())
 	if companion_moment != null and companion_moment.has_signal("moment_action_requested"):
@@ -1959,10 +2027,6 @@ func _mount_ui() -> void:
 	ui_root.town_hall_save_tune_requested.connect(_on_town_hall_save_tune)
 	ui_root.town_hall_save_flag_requested.connect(_on_town_hall_save_flag)
 	ui_root.town_hall_ordinance_requested.connect(_on_town_hall_ordinance)
-	ui_root.town_hall_start_bridge_requested.connect(_on_town_hall_start_bridge)
-	ui_root.town_hall_start_incline_requested.connect(_on_town_hall_start_incline)
-	ui_root.town_hall_donate_project_requested.connect(_on_town_hall_donate_project)
-	ui_root.town_hall_cancel_project_requested.connect(_on_town_hall_cancel_project)
 	ui_root.town_hall_buy_plot_requested.connect(_on_town_hall_buy_plot)
 	ui_root.reaction_triggered.connect(_on_reaction_triggered)
 	ui_root.villager_gift_requested.connect(_on_villager_gift)
@@ -2004,7 +2068,8 @@ func _mount_ui() -> void:
 	ui_root.design_flag_requested.connect(_on_design_flag)
 	ui_root.terraform_mode_selected.connect(_on_terraform_mode_selected)
 	ui_root.terraform_path_selected.connect(_on_terraform_path_selected)
-	ui_root.terraform_apply_requested.connect(func() -> void: terraform_apply_op())
+	ui_root.terraform_apply_requested.connect(func() -> void: terraform_apply_op(_terraform_hover_cell, terraforming.cliff_raise, terraform_strokes.corner))
+	ui_root.build_command.connect(_build_command)
 	ui_root.terraform_exit_requested.connect(func() -> void: toggle_terraforming_helmet_op(0))
 	ui_root.terraform_permit_locked.connect(func(lbl: String) -> void:
 		ui_root.show_toast("「%s」需先在掌机「生活印记」兑换对应施工许可" % lbl)
@@ -2829,6 +2894,21 @@ func _find_indoor_talk_stand_pos(npc_pos: Vector3, npc_act: ValleyResidentActor,
 	return from_pos
 
 
+func _prop_mesh_hit(pid: String, ro: Vector3, rd: Vector3) -> float:
+	var node: Node3D = world_props._prop_nodes.get(pid)
+	if not is_instance_valid(node) or not node.is_visible_in_tree():
+		return INF
+	var best := INF
+	for mi in node.find_children("*", "MeshInstance3D", true, false):
+		if mi.mesh == null or not mi.is_visible_in_tree():
+			continue
+		var inv: Transform3D = mi.global_transform.affine_inverse()
+		var t := _ray_aabb_t(inv * ro, inv.basis * rd, mi.mesh.get_aabb())
+		if t >= 0:
+			best = minf(best, t)
+	return best
+
+
 func _pick_outdoor_volume_target(ro: Vector3, rd: Vector3, amap: IsleTileMapScript, on_tour: bool, ground_cell: Vector2i) -> Dictionary:
 	## Exact 3D ray-vs-AABB closest-hit volume picker across ALL elevated outdoor interactables
 	## (NPCs, bugs, buildings, trees, rocks, furniture & ground props),
@@ -3022,12 +3102,12 @@ func _pick_outdoor_volume_target(ro: Vector3, rd: Vector3, amap: IsleTileMapScri
 					var tw := amap.cell_center_world(px, pz)
 					p_aabb = AABB(Vector3(tw.x - 1.35, tw.y, tw.z - 1.35), Vector3(2.70, 4.45, 2.70))
 					is_opaque_occluder = true
-				elif pk == "rock":
+				elif pk in ["rock", "shrub"]:
 					var rw := amap.cell_center_world(px, pz)
 					p_aabb = AABB(Vector3(rw.x - 0.95, rw.y, rw.z - 0.95), Vector3(1.90, 1.35, 1.90))
 				elif pk == "harbor_photo_stage_wing":
 					p_aabb = _building_world_aabb(amap, px, pz, pw, ph, 1.48, 0.22)
-				elif pk in ["furniture", "fence", "construction_site"]:
+				elif pk in ["furniture", "fence"]:
 					var p_iid := String(p.get("item_id", ""))
 					is_seat_furn = (pk == "furniture" and db != null and db.item_has_tag(p_iid, "seat"))
 					var fh_m := 5.10 if p_iid == "furn_island_flagpole" else (2.45 if p_iid in ["furn_wood_streetlamp", "furn_nook_terminal"] else (1.24 if is_seat_furn else 1.85))
@@ -3038,13 +3118,20 @@ func _pick_outdoor_volume_target(ro: Vector3, rd: Vector3, amap: IsleTileMapScri
 				else:
 					continue
 				var tp := _ray_aabb_t(ro, rd, p_aabb)
+				if world_props != null and pk == "furniture" and (amap.surface_children.has(pid) or db.item_has_tag(p.get("item_id", ""), "landscape")):
+					tp = _prop_mesh_hit(pid, ro, rd)
+					for sub_id in amap.surface_children.get(pid, []):
+						var sub_t := _prop_mesh_hit(sub_id, ro, rd)
+						if sub_t < best_t:
+							best_t = sub_t
+							best = {"type": "placement", "cell": Vector2i(px, pz), "pid": sub_id, "pos": ro + rd * sub_t}
 				if tp >= 0.0:
 					if is_seat_furn and tp < overlap_seat_t:
 						overlap_seat_t = tp
 						overlap_seat = {"type": "placement", "cell": Vector2i(px, pz), "pid": pid, "pos": ro + rd * tp}
 					if tp < best_t:
 						best_t = tp
-						best = {"type": "placement", "cell": Vector2i(px, pz), "is_ground": layer_i == 1, "pos": ro + rd * tp, "occluder": is_opaque_occluder}
+						best = {"type": "placement", "cell": Vector2i(px, pz), "pid": pid, "is_ground": layer_i == 1, "pos": ro + rd * tp, "occluder": is_opaque_occluder}
 
 	if not best_npc.is_empty():
 		var best_type_s := String(best.get("type", ""))
@@ -3147,6 +3234,8 @@ func _build_indoor_furniture_actions(fent: Dictionary, seat_hint: Vector3, fast_
 			actions.append({"kind": "talk_weaver", "label": "和织锦聊织布", "icon": "scissors", "stand_pos": stand_tl, "face_pos": fpos})
 		_tag_actions_interact_rect(actions, frect)
 		return actions
+	if interior_stage.site_id == "home:player" and db.item_has_tag(fiid, "sign"):
+		actions.append({"kind": "indoor_furniture", "sub": "sign", "uid": f_uid, "label": "贴上图案", "icon": "leaf", "immediate": true})
 	var is_seat_or_bed: bool = db.item_has_tag(fiid, "seat") or db.item_has_tag(fiid, "bed")
 	var stand_i: Vector3
 	if fast_nearby:
@@ -3187,7 +3276,7 @@ func _build_indoor_furniture_actions(fent: Dictionary, seat_hint: Vector3, fast_
 		actions.append({"kind": "indoor_furniture", "sub": "read", "uid": f_uid, "item_id": fiid, "label": "读书", "icon": "book", "stand_pos": stand_i, "face_pos": fpos})
 	var in_tt_bid := _resolve_tabletop_box_id_from_placement(fiid, f_meta)
 	if not in_tt_bid.is_empty():
-		_append_tabletop_box_context_actions(actions, in_tt_bid, "", stand_i, fpos)
+		_append_tabletop_box_context_actions(actions, in_tt_bid, f_uid if is_home_multiplayer() else "", stand_i, fpos)
 	if db.item_has_tag(fiid, "seat"):
 		actions.append({"kind": "indoor_furniture", "sub": "sit", "uid": f_uid, "seat_hint": seat_hint, "item_id": fiid, "label": "坐下", "icon": "chair", "stand_pos": stand_i, "face_pos": fpos})
 	if db.gyroids_by_id.has(fiid):
@@ -3377,6 +3466,11 @@ func _build_outdoor_ground_actions(amap: IsleTileMapScript, gp: Dictionary, cell
 		return actions
 	var gpos := amap.cell_center_world(cell.x, cell.y)
 	var grect := _outdoor_placement_rect(amap, {"cx": cell.x, "cz": cell.y, "w": 1, "h": 1})
+	if gk in Infra.KINDS and amap == tile_map and not is_away_from_main_island():
+		return [
+			{"kind": "outdoor_decor_edit", "pid": gp.id, "label": "挪动", "icon": "house_edit", "immediate": true},
+			{"kind": "outdoor_pickup_furniture", "pid": gp.id, "label": "收回", "icon": "package", "immediate": true},
+		]
 	if gk == "message_bottle":
 		actions.append({"kind": "pickup_bottle", "pid": String(gp["id"]), "label": "漂流瓶", "icon": "gift", "stand_pos": gpos, "face_pos": gpos})
 	elif gk == "weed":
@@ -3392,7 +3486,9 @@ func _build_outdoor_ground_actions(amap: IsleTileMapScript, gp: Dictionary, cell
 		if has_wc_fl:
 			var w_lbl := "浇水舒叶" if bool(fl_md.get("wilted", false)) else "浇水育花"
 			actions.append({"kind": "water_cell", "cell": cell, "require_tool": "watering_can", "label": w_lbl, "icon": "sparkle", "stand_pos": sp_fl, "face_pos": gpos})
-		if has_sh_fl:
+		if is_visiting_home() and home_visit.tier == "full":
+			actions.append({"kind":"home_move_flower","pid":gp.id,"cell":cell,"label":"移到脚边","icon":"leaf","stand_pos":sp_fl,"face_pos":gpos})
+		elif has_sh_fl:
 			actions.append({"kind": "shovel_cell", "cell": cell, "require_tool": "shovel", "label": "挖·%s" % fl_nm, "icon": "flower_bell" if fl_iid == "flower_lily_of_valley" else "leaf", "stand_pos": sp_fl, "face_pos": gpos})
 	elif gk == "crop":
 		var c_md: Dictionary = gp.get("meta", {}) as Dictionary if (gp.get("meta") is Dictionary) else {}
@@ -3488,7 +3584,7 @@ func _build_outdoor_placement_actions(amap: IsleTileMapScript, bp: Dictionary, c
 		})
 		return actions
 	var brect := _outdoor_placement_rect(amap, bp)
-	if bk in ["furniture", "fence", "construction_site"]:
+	if bk in ["furniture", "fence"]:
 		bpos = _placement_center_world(amap, bp)
 	var seat_rot_f := NAN
 	if not fast_nearby and bk in ["furniture", "fence"]:
@@ -3498,18 +3594,14 @@ func _build_outdoor_placement_actions(amap: IsleTileMapScript, bp: Dictionary, c
 			var seat_out := Seating.outdoor(db, world_props.catalog if world_props != null else null, amap, bp, seat_hint)
 			if seat_out.has("facing_deg"):
 				seat_rot_f = float(seat_out.get("facing_deg", seat_rot_f))
-	var sp_b := player_actor.current_anchor_pos if fast_nearby else (_find_best_outdoor_placement_stand(amap, bp, player_actor.current_anchor_pos, seat_rot_f) if bk in ["furniture", "fence", "construction_site"] else Vector3.INF)
+	var sp_b := player_actor.current_anchor_pos if fast_nearby else (_find_best_outdoor_placement_stand(amap, bp, player_actor.current_anchor_pos, seat_rot_f) if bk in ["furniture", "fence"] else Vector3.INF)
 	if not sp_b.is_finite():
 		var adj_b2 := _find_adjacent_walkable_cell(cell, player_actor.current_anchor_pos)
 		if adj_b2.x >= 0:
 			sp_b = amap.cell_center_world(adj_b2.x, adj_b2.y)
 	if not sp_b.is_finite():
 		return actions
-	if not on_tour and bk == "construction_site":
-		actions.append({"kind": "donate_construction", "amount": 10000, "label": "捐助1万", "icon": "coin", "stand_pos": sp_b, "face_pos": bpos})
-		actions.append({"kind": "donate_construction", "amount": 999999, "label": "一次捐满", "icon": "bell_bag", "stand_pos": sp_b, "face_pos": bpos})
-		actions.append({"kind": "cancel_construction", "label": "撤回工程", "icon": "close", "stand_pos": sp_b, "face_pos": bpos})
-	elif bk in ["furniture", "fence"]:
+	if bk in ["furniture", "fence"]:
 		var biid := String(bp.get("item_id", ""))
 		var bpid := String(bp.get("id", ""))
 		var b_meta: Dictionary = bp.get("meta", {}) as Dictionary if (bp.get("meta") is Dictionary) else {}
@@ -3556,7 +3648,7 @@ func _build_outdoor_placement_actions(amap: IsleTileMapScript, bp: Dictionary, c
 		elif db != null and db.item_has_tag(biid, "terminal"):
 			actions.append({"kind": "nook_stop", "label": "终端机", "icon": "terminal", "stand_pos": sp_b, "face_pos": bpos})
 		elif db != null and db.item_has_tag(biid, "bulletin"):
-			actions.append({"kind": "open_almanac", "label": "查看公告", "icon": "newspaper", "stand_pos": sp_b, "face_pos": bpos})
+			actions.append({"kind": "home_bulletin", "label": "查看公告", "icon": "newspaper", "stand_pos": sp_b, "face_pos": bpos})
 		elif db != null and db.item_has_tag(biid, "flagpole"):
 			actions.append({"kind": "open_flag_editor", "label": "更换旗帜", "icon": "flag", "stand_pos": sp_b, "face_pos": bpos})
 		elif db != null and db.item_has_tag(biid, "cooking"):
@@ -3631,9 +3723,20 @@ func _build_outdoor_placement_actions(amap: IsleTileMapScript, bp: Dictionary, c
 				actions.append({"kind": "harbor_inspect_furn", "furn_uid": sh_uid, "owner_name": sh_owner_nm, "label": "%s 摆放的家具" % sh_owner_nm, "icon": "sparkle", "immediate": true})
 		var out_tt_bid := _resolve_tabletop_box_id_from_placement(biid, b_meta)
 		if not out_tt_bid.is_empty():
-			var sh_fuid_tt := String(b_meta.get("harbor_furn_uid", ""))
+			var sh_fuid_tt := bpid if is_home_multiplayer() else String(b_meta.get("harbor_furn_uid", ""))
 			_append_tabletop_box_context_actions(actions, out_tt_bid, sh_fuid_tt, sp_b, bpos)
 		if not on_tour:
+			if biid.begins_with("fence_gate_") and is_visiting_home():
+				actions.append({"kind":"home_gate","pid":bpid,"label":"开关栅栏门","icon":"home","stand_pos":sp_b,"face_pos":bpos})
+			elif biid.begins_with("fence_gate_"):
+				for mode in ["auto", "open", "bolted"]:
+					if mode != b_meta.get("gate_mode", "auto"):
+						actions.append({"kind": "gate_mode", "mode": mode, "pid": bpid, "label": {"auto": "自动感应", "open": "常开", "bolted": "插销合拢"}[mode], "icon": "house_edit", "immediate": true})
+			if db.item_has_tag(biid, "sign"):
+				actions.append({"kind": "sign_design", "pid": bpid, "label": "换图案", "icon": "leaf", "immediate": true})
+			if biid == "furn_moss_stone_well":
+				actions.append({"kind": "draw_well", "pid": bpid, "label": "摇辘轳提水", "icon": "leaf", "stand_pos": sp_b, "face_pos": bpos})
+			actions.append({"kind": "outdoor_workbench", "label": "装修工作台", "icon": "hammer", "immediate": true})
 			actions.append({"kind": "outdoor_decor_edit", "pid": bpid, "label": "挪动", "icon": "house_edit", "immediate": true})
 			actions.append({"kind": "outdoor_pickup_furniture", "pid": bpid, "cell": cell, "label": "收回口袋", "icon": "package", "stand_pos": sp_b, "face_pos": bpos})
 	elif bk == "rock":
@@ -3665,15 +3768,17 @@ func _build_outdoor_placement_actions(amap: IsleTileMapScript, bp: Dictionary, c
 						"face_pos": bpos,
 					})
 				actions.append({
-					"kind": "break_rock",
+					"kind": "break_rock", "confirm_menu": true, "no_double_click": true,
 					"pid": rpid_b,
 					"cell": cell,
 					"require_tool": "shovel",
-					"label": "挖走石头",
+					"label": "凿碎移位",
 					"icon": "shovel_build",
 					"stand_pos": sp_b,
 					"face_pos": bpos,
 				})
+	elif bk == "shrub" and _is_tool_equipped("shovel"):
+		actions.append({"kind": "shovel_cell", "cell": cell, "require_tool": "shovel", "label": "移栽灌木", "icon": "leaf", "stand_pos": sp_b, "face_pos": bpos})
 	elif bk == "stump":
 		if amap.is_harbor_bay() or _is_harbor_builtin_placement(bp):
 			return actions
@@ -3689,9 +3794,10 @@ func _build_outdoor_placement_actions(amap: IsleTileMapScript, bp: Dictionary, c
 		if amap.is_harbor_bay() or _is_harbor_builtin_placement(bp):
 			return actions
 		var tpid_a := String(bp["id"])
-		var has_ax := _is_tool_equipped("axe")
+		var adult := int(bp.get("growth_stage", 4)) == 4
+		var has_ax := adult and _is_tool_equipped("axe")
 		var has_sh_t := _is_tool_equipped("shovel")
-		var can_shake := (trees == null or trees.can_shake_tree(tpid_a))
+		var can_shake := adult and (trees == null or trees.can_shake_tree(tpid_a))
 		var chops_done := int(rocks_dig.tree_chops_today.get(tpid_a, 0)) if rocks_dig != null else 0
 		var can_harvest_wood := has_ax and chops_done < 3
 		var shake_act := {
@@ -3724,6 +3830,8 @@ func _build_outdoor_placement_actions(amap: IsleTileMapScript, bp: Dictionary, c
 		else:
 			if can_shake:
 				actions.append(shake_act)
+		if not on_tour:
+			actions.append({"kind": "growth_lock", "pid": tpid_a, "label": "恢复生长" if bp.get("meta", {}).get("growth_locked", false) else "定格树形", "icon": "leaf", "immediate": true})
 		if stamina.current > 0 and has_sh_t:
 			actions.append({"kind": "shovel_cell", "cell": cell, "require_tool": "shovel", "label": "移栽挖树", "icon": "leaf", "stand_pos": sp_b, "face_pos": bpos})
 	_tag_actions_interact_rect(actions, brect)
@@ -3735,6 +3843,9 @@ func resolve_world_actions(hit: Dictionary, for_hover: bool = false) -> Array[Di
 	## falling back cleanly to ground-cell resolution, and returning prioritized actionable commands.
 	var actions: Array[Dictionary] = []
 	if not bool(hit.get("ok", false)) or player_actor == null:
+		return actions
+	if terraforming != null and terraforming.helmet_on and not hit.get("indoor", false) and hit.has("cell") and not is_away_from_main_island():
+		actions.append({"kind": "terraform_cell", "cell": hit.cell, "cliff_raise": terraforming.cliff_raise, "label": "施工", "icon": "hardhat", "immediate": true})
 		return actions
 	var wp: Vector3 = hit["pos"] as Vector3
 	var has_ray: bool = hit.has("ray_origin") and hit.has("ray_dir")
@@ -3752,7 +3863,7 @@ func resolve_world_actions(hit: Dictionary, for_hover: bool = false) -> Array[Di
 			var exit_lbl := "离开咖啡馆" if interior_stage.site_id == "cafe_shop" else ("离开小屋" if interior_stage.site_id == Cabin.SITE else "走出家门")
 			actions.append({"kind": "exit_interior", "label": exit_lbl, "icon": "logout", "stand_pos": Vector3(ec.x, 0.0, ec.y - 0.15), "face_pos": Vector3(ec.x, 0.0, ec.y + 0.4)})
 			return actions
-		if is_in_harbor_cafe() and harbor_peers != null:
+		if is_multiplayer_active() and harbor_peers != null:
 			var in_peer_hit: Dictionary = harbor_peers.pick_peer_by_ray(ro, rd, wp, has_ray)
 			if not in_peer_hit.is_empty():
 				var ip_fp := String(in_peer_hit.get("fp_id", ""))
@@ -3889,14 +4000,14 @@ func resolve_world_actions(hit: Dictionary, for_hover: bool = false) -> Array[Di
 		wp = amap.cell_center_world(cell.x, cell.y)
 
 	# 2. NPC hit check (exact 3D standing/seated volume FIRST, fallback to 1.45m world radius!)
-	if on_harbor and harbor_peers != null:
+	if is_multiplayer_active() and harbor_peers != null:
 		var peer_hit: Dictionary = harbor_peers.pick_peer_by_ray(ro, rd, wp, has_ray)
 		if not peer_hit.is_empty():
 			var p_fp := String(peer_hit.get("fp_id", ""))
 			var p_nm := String(peer_hit.get("name", "旅人"))
 			actions.append({"kind": "harbor_peer_card", "fp_id": p_fp, "name": p_nm, "label": "查看 %s 的护照" % p_nm, "icon": "passport", "immediate": true})
 			return actions
-	if on_harbor and harbor_shared_items != null:
+	if is_multiplayer_active() and harbor_shared_items != null:
 		var drop_hit: Dictionary = harbor_shared_items.pick_ground_drop_near(wp, 1.55)
 		if not drop_hit.is_empty():
 			var d_uid := String(drop_hit.get("drop_uid", ""))
@@ -4139,20 +4250,9 @@ func resolve_world_actions(hit: Dictionary, for_hover: bool = false) -> Array[Di
 
 	# 7. Water / Fish Shadow / Ocean Swimming (River, Sea, Pond) — Waterscaping helmet takes priority on freshwater!
 	var g := amap.get_ground(cell.x, cell.y)
-	if not away_from_home and terraforming != null and terraforming.helmet_on and terraforming.active_mode == "water" and amap.is_freshwater_cell(cell.x, cell.y):
-		var pc_wf := get_player_cell()
-		var dist_wf := Vector2(float(cell.x - pc_wf.x), float(cell.y - pc_wf.y)).length()
-		var adj_wf := _find_adjacent_walkable_cell(cell, player_actor.current_anchor_pos)
-		var sp_wf := amap.cell_center_world(adj_wf.x, adj_wf.y) if adj_wf.x >= 0 else amap.cell_center_world(cell.x, cell.y)
-		if dist_wf <= 1.65:
-			actions.append({"kind": "terraform_cell", "cell": cell, "cliff_raise": true, "label": "填平水域", "icon": "waterfall", "immediate": true})
-		elif adj_wf.x >= 0:
-			actions.append({"kind": "terraform_cell", "cell": cell, "cliff_raise": true, "label": "前往填水", "icon": "waterfall", "stand_pos": sp_wf, "face_pos": amap.cell_center_world(cell.x, cell.y)})
-		if not actions.is_empty():
-			return actions
 	if g in [IsleTileMapScript.Ground.RIVER, IsleTileMapScript.Ground.SEA, IsleTileMapScript.Ground.POND, IsleTileMapScript.Ground.WATERFALL]:
 		var eq_water_kind := String(IsleToolRingScript.get_equipped_tool_info(pockets, db).get("tool_kind", ""))
-		if eq_water_kind == "vault_pole" and g in [IsleTileMapScript.Ground.RIVER, IsleTileMapScript.Ground.POND, IsleTileMapScript.Ground.WATERFALL]:
+		if eq_water_kind == "vault_pole" and amap.is_vault_water(cell.x, cell.y):
 			var vc := IsleRocksAndDigScript.find_vault_for_water_click(cell, player_actor.current_anchor_pos, amap)
 			if bool(vc.get("ok", false)):
 				var sc_v: Vector2i = vc["stand_cell"] as Vector2i
@@ -4185,6 +4285,9 @@ func resolve_world_actions(hit: Dictionary, for_hover: bool = false) -> Array[Di
 
 	# 8. Ground placements (items, weeds, shells, message bottle, glow spots)
 	var gp := amap.get_ground_placement_at(cell.x, cell.y)
+	var picked: Dictionary = amap.placements.get(vol_hit.get("pid", ""), gp)
+	if picked.get("kind") in ["fence", "furniture"]:
+		return _build_outdoor_placement_actions(amap, picked, cell, away_from_home, vol_hit.get("pos", wp), for_hover)
 	if not gp.is_empty():
 		var g_acts := _build_outdoor_ground_actions(amap, gp, cell)
 		if not g_acts.is_empty():
@@ -4197,39 +4300,6 @@ func resolve_world_actions(hit: Dictionary, for_hover: bool = false) -> Array[Di
 		if not p_acts.is_empty():
 			return p_acts
 
-	# 10. Active Island Designer Terraforming Mode (mouse-driven 1-click painting/sculpting on ANY reachable tile!)
-	if not away_from_home and terraforming != null and terraforming.helmet_on:
-		var pc_tf := get_player_cell()
-		var dist_tf := Vector2(float(cell.x - pc_tf.x), float(cell.y - pc_tf.y)).length()
-		var adj_tf := _find_adjacent_walkable_cell(cell, player_actor.current_anchor_pos)
-		var is_adj := dist_tf <= 1.65
-		var can_reach := is_adj or adj_tf.x >= 0
-		if can_reach:
-			var sp_tf := player_actor.current_anchor_pos if is_adj else amap.cell_center_world(adj_tf.x, adj_tf.y)
-			var face_tf := amap.cell_center_world(cell.x, cell.y)
-			var tf_ic := "waterfall" if terraforming.active_mode == "water" else ("chamfer_corner" if terraforming.active_mode == "chamfer" else "shovel_build")
-			if terraforming.active_mode == "cliff":
-				var cur_lv := amap.get_height(cell.x, cell.y)
-				if cur_lv <= 1:
-					actions.append({"kind": "terraform_cell", "cell": cell, "cliff_raise": true, "label": "筑起悬崖", "icon": "hardhat", "immediate": is_adj, "stand_pos": sp_tf, "face_pos": face_tf})
-				elif cur_lv >= 3:
-					actions.append({"kind": "terraform_cell", "cell": cell, "cliff_raise": false, "label": "削平悬崖", "icon": "hardhat", "immediate": is_adj, "stand_pos": sp_tf, "face_pos": face_tf})
-				else:
-					actions.append({"kind": "terraform_cell", "cell": cell, "cliff_raise": true, "label": "加高悬崖", "icon": "hardhat", "immediate": is_adj, "stand_pos": sp_tf, "face_pos": face_tf})
-					actions.append({"kind": "terraform_cell", "cell": cell, "cliff_raise": false, "label": "削平悬崖", "icon": "hardhat", "immediate": is_adj, "stand_pos": sp_tf, "face_pos": face_tf})
-			else:
-				var tf_lbl := "修剪圆角"
-				if terraforming.active_mode == "path":
-					if terraforming.selected_path_kind == 0:
-						tf_lbl = "恢复草地"
-					else:
-						var path_shorts := ["草地", "土路", "深土路", "沙路", "石板路", "窑砖路", "木栈道", "红陶路", "图案砖"]
-						var pki := clampi(terraforming.selected_path_kind, 0, path_shorts.size() - 1)
-						tf_lbl = "铺设%s" % path_shorts[pki]
-				elif terraforming.active_mode == "water":
-					tf_lbl = "填平水域" if amap.is_freshwater_cell(cell.x, cell.y) else "挖开水域"
-				actions.append({"kind": "terraform_cell", "cell": cell, "cliff_raise": true, "label": tf_lbl, "icon": tf_ic, "immediate": is_adj, "stand_pos": sp_tf, "face_pos": face_tf})
-			return actions
 	var active_nav: IsleTileNavScript = _active_outdoor_nav()
 	if amap.get_walkable_land(cell.x, cell.y):
 		var cpos := amap.cell_center_world(cell.x, cell.y)
@@ -4274,6 +4344,11 @@ func _on_world_hovered(screen_pos: Vector2, hit: Dictionary) -> void:
 		_terraform_hover_cell = Vector2i(-1, -1)
 	if ui_root == null:
 		return
+	if terraforming != null and terraforming.helmet_on:
+		ui_root.set_world_hover(screen_pos, "", "")
+		if _terraform_hover_cell.x >= 0:
+			_update_brush(hit, false)
+		return
 	if over_tf_bar or ui_root.is_harbor_overlay_hit(screen_pos):
 		ui_root.set_world_hover(screen_pos, "", "")
 		return
@@ -4299,7 +4374,34 @@ var _last_single_click_pos: Vector2 = Vector2(-9999.0, -9999.0)
 var _last_single_click_cell: Vector2i = Vector2i(-999, -999)
 
 
+func _finish_brush() -> void:
+	terraform_strokes.finish()
+
+
+func _update_brush(hit: Dictionary, pressed: bool) -> void:
+	if not hit.get("ok", false) or hit.get("indoor", false) or not hit.has("cell"):
+		return
+	var c: Vector2i = hit.cell
+	if not tile_map.in_bounds(c.x, c.y):
+		return
+	_terraform_hover_cell = c
+	var center := tile_map.cell_center_world(c.x, c.y)
+	var delta: Vector3 = hit.get("pos", center) - center
+	terraform_strokes.corner = (1 if delta.x < 0 else 2) if delta.z < 0 else (8 if delta.x < 0 else 4)
+	if pressed:
+		terraform_strokes.begin(c, tile_map.get_height(c.x, c.y))
+	if terraform_strokes.drawing:
+		for point in terraform_strokes.line_to(c):
+			terraform_apply_op(point, terraforming.cliff_raise, terraform_strokes.corner)
+		if not Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT):
+			_finish_brush()
+
+
 func _on_world_left_clicked(screen_pos: Vector2, hit: Dictionary) -> void:
+	if terraforming != null and terraforming.helmet_on:
+		if ui_root == null or not (ui_root.handle_terraforming_bar_click(screen_pos) or ui_root.is_harbor_overlay_hit(screen_pos) or ui_root.is_pentatonic_bar_hit(screen_pos)):
+			_update_brush(hit, true)
+		return
 	_cancel_fell_tree_sequence()
 	if is_building_place_mode():
 		if bool(hit.get("ok", false)) and not bool(hit.get("indoor", false)) and hit.has("cell"):
@@ -4371,19 +4473,9 @@ func _on_world_right_clicked(screen_pos: Vector2, hit: Dictionary) -> void:
 	if _is_player_resting():
 		ui_root.close_context_menu()
 		return
+	if terraforming != null and terraforming.helmet_on:
+		return
 	var acts := resolve_world_actions(hit)
-	if terraforming != null and terraforming.helmet_on and bool(hit.get("ok", false)) and not bool(hit.get("indoor", false)) and hit.has("cell"):
-		var rcell: Vector2i = hit["cell"] as Vector2i
-		var amap_r := _active_outdoor_map()
-		if amap_r != null and amap_r.in_bounds(rcell.x, rcell.y) and amap_r.get_walkable_land(rcell.x, rcell.y):
-			var has_walk := false
-			for a in acts:
-				if String(a.get("kind", "")) == "walk":
-					has_walk = true
-					break
-			if not has_walk:
-				var rwp := amap_r.cell_center_world(rcell.x, rcell.y)
-				acts.append({"kind": "walk", "label": "走到这里", "icon": "pin", "stand_pos": rwp, "face_pos": rwp})
 	if acts.is_empty():
 		return
 	_show_world_menu(screen_pos, acts)
@@ -4472,7 +4564,7 @@ func _dispatch_rimworld_action(act: Dictionary) -> void:
 		act["stand_pos"] = stand_p
 	var reach_m := 1.85 if k == "harbor_stage_stand" else (1.65 if k in ["cabin_sell", "cabin_catalog", "cabin_ledger", "partner_shop_menu", "plaza_bench_sit"] else ((0.65 if already_in_range else 0.30) if is_talk_act else (1.15 if k in ["diy_workbench", "nook_stop", "shop", "cabin_enter", "home_hub", "mailbox", "open_almanac", "place_partner_cabin_plaza", "visit_villager_house", "airport_counter"] else 0.78)))
 	var ok := player_controller.walk_and_interact(stand_p, face_p, act, face_p, reach_m, true)
-	if ok and is_on_harbor():
+	if ok and is_multiplayer_active():
 		_sync_harbor_local_move(stand_p, true)
 	if not ok:
 		var dist_now := Vector2(player_actor.current_anchor_pos.x - stand_p.x, player_actor.current_anchor_pos.z - stand_p.z).length()
@@ -4690,7 +4782,7 @@ func _on_rod_charge_released(_screen_pos: Vector2, hit: Dictionary) -> void:
 	var cr := fishing.cast_rod(pc, fdir, amap, pockets, db, hemi_cast, int(dt.get("month", 6)), int(dt.get("hour", 10)), is_currently_raining(), session.world_seed, wc, target_w, tip_w, true)
 	if bool(cr.get("ok", false)):
 		player_actor.set_fishing_motion_phase("casting", target_w)
-		if on_harbor_cast and harbor_net != null:
+		if is_multiplayer_active() and harbor_net != null:
 			var wg_c := IsleHarborPeersScript.world_to_grid(target_w)
 			harbor_net.send_fish("cast", wg_c.x, wg_c.y)
 	else:
@@ -4725,6 +4817,14 @@ func _execute_world_action(act: Dictionary) -> void:
 			return
 		if _temporary_tool_visible:
 			_sync_player_handheld_prop()
+	if k == "home_gate":
+		home_visit.ops.request("toggle",{"pid":act.pid})
+		return
+	if k == "home_bulletin":
+		ui_root.open_bulletin()
+		return
+	if is_visiting_home() and home_visit.ops.intercept(k,act):
+		return
 	if k == "enter_tailor_shop":
 		enter_tailor_shop()
 		return
@@ -4933,8 +5033,16 @@ func _execute_world_action(act: Dictionary) -> void:
 		if ui_root != null:
 			ui_root.show_toast("%s 摆放的共享家具，可以一起坐下歇脚哦" % String(act.get("owner_name", "旅人")))
 		return
+	if k == "home_table_open":
+		var remote: Dictionary = home_visit.public_boxes.get(act.box_id,{})
+		if is_home_multiplayer() and remote.get("manifest_hash") == act.manifest_hash and multiplayer_zone() == act.zone:
+			_harbor_table_ui_requested = true
+			harbor_net.send_table_open(remote.manifest_hash,remote.manifest_hash,act.game_id,"rules","furniture",act.furn_uid,remote.get("sketch_bundle_hashes",[]),remote.get("layout_bundle_hashes",[]))
+		return
 	if k == "tabletop_box_open":
 		open_tabletop_hub(String(act.get("box_id", "")))
+		if is_home_multiplayer():
+			_home_box_source = {"box":act.box_id,"uid":act.get("furn_uid",""),"zone":multiplayer_zone()}
 		return
 	if k == "tabletop_box_join":
 		_on_tabletop_join_requested(String(act.get("table_id", "")), "player")
@@ -4963,12 +5071,6 @@ func _execute_world_action(act: Dictionary) -> void:
 		return
 	if k == "recruit_villager":
 		_on_recruit_villager(String(act.get("npc_id", "")))
-		return
-	if k == "donate_construction":
-		_on_town_hall_donate_project(int(act.get("amount", 10000)))
-		return
-	if k == "cancel_construction":
-		_on_town_hall_cancel_project()
 		return
 	if k == "scatter_bait":
 		var pc_b := get_player_cell()
@@ -5047,6 +5149,22 @@ func _execute_world_action(act: Dictionary) -> void:
 	if k == "open_character_studio":
 		_on_studio_open_requested("vanity")
 		return
+	if k == "outdoor_workbench":
+		ui_root.open_outdoor_workbench()
+		return
+	if k in ["growth_lock", "gate_mode", "sign_design"]:
+		change_outdoor_setting(act.pid, "growth_locked" if k == "growth_lock" else k, act.get("mode", ""))
+		return
+	if k == "draw_well":
+		var well: Node = world_props._prop_nodes.get(act.pid)
+		if is_instance_valid(well):
+			var bucket := well.find_child("WellBucket", true, false)
+			if bucket != null:
+				var tw := bucket.create_tween()
+				tw.tween_property(bucket, "position:y", 1.65, 0.7)
+				tw.tween_property(bucket, "position:y", 0.72, 0.9)
+				_play_world_foley("furniture_pop")
+		return
 	if k == "outdoor_decor_edit":
 		if ui_root != null and not is_away_from_main_island():
 			ui_root.open_outdoor_decor_edit(String(act.get("pid", "")))
@@ -5074,6 +5192,8 @@ func _execute_world_action(act: Dictionary) -> void:
 
 
 func _manage_cabin() -> void:
+	if is_visiting_home() or (is_home_multiplayer() and home_visit.ops.cabin_occupied()):
+		return
 	if not villagers.manager_only or onboarding.phase != "active" or session.read_only or session.commit_unknown_locked:
 		return
 	var cabin := villagers.cabin
@@ -5106,13 +5226,15 @@ func _manage_cabin() -> void:
 func _process(delta: float) -> void:
 	if not _is_booted:
 		return
+	home_visit.tick(delta)
 	_live_time_s += delta
 	_tick_running_food_freshness(delta)
 	_tick_active_habitats(delta)
 	_tick_pomodoro_focus(delta)
 	ui_root.hud.book_enabled = villagers.manager_only and onboarding.phase == "active"
 	_manage_cabin()
-	hero_life.tick(self, delta)
+	if not is_visiting_home():
+		hero_life.tick(self, delta)
 	if not _startup_select_mode and onboarding != null and onboarding.phase == IsleOnboardingScript.PHASE_ACTIVE:
 		if companion_moment != null:
 			companion_moment.tick(self, delta)
@@ -5144,7 +5266,7 @@ func _process(delta: float) -> void:
 			_sync_room_draft_preview_to_stage()
 			if interior_stage.has_method("tick_lighting"):
 				interior_stage.call("tick_lighting", _get_effective_isle_render_hour())
-			if is_in_harbor_cafe():
+			if is_multiplayer_active():
 				if harbor_peers != null and game != null:
 					harbor_peers.sync_camera_angles(float(game.get("cam_pitch_deg")) if game.get("cam_pitch_deg") != null else -28.5, float(game.get("cam_yaw_deg")))
 				_tick_harbor_local_move_sync(delta)
@@ -5165,7 +5287,7 @@ func _process(delta: float) -> void:
 			var eq_frame: Dictionary = IsleToolRingScript.get_equipped_tool_info(pockets, db) if (pockets != null and db != null) else {}
 			var eq_frame_kind: String = String(eq_frame.get("tool_kind", ""))
 			if player_controller != null:
-				player_controller.rod_hold_enabled = (not pet_active) and _can_hold_charge_fishing_rod()
+				player_controller.rod_hold_enabled = not terraforming.helmet_on and (not pet_active) and _can_hold_charge_fishing_rod()
 				player_controller.allow_vault_nav = (
 					not _startup_select_mode
 					and not _is_player_resting()
@@ -5203,7 +5325,7 @@ func _process(delta: float) -> void:
 					if terrain_chunks != null:
 						terrain_chunks.push_water_ripple(Vector2(fishing.cast_bobber_pos.x, fishing.cast_bobber_pos.z), 1.55)
 					player_actor.show_pixel_bubble("alert", "", 1.2)
-					if is_on_harbor() and harbor_net != null:
+					if is_multiplayer_active() and harbor_net != null:
 						var wg_b := IsleHarborPeersScript.world_to_grid(fishing.cast_bobber_pos)
 						harbor_net.send_fish("hook", wg_b.x, wg_b.y)
 				elif evk == "escaped":
@@ -5212,7 +5334,7 @@ func _process(delta: float) -> void:
 						critterpedia.daily_fish_spawn_count = fishing.daily_spawn_count
 					player_actor.set_fishing_motion_phase("escaped", fishing.cast_bobber_pos)
 					_play_world_foley("fish_escape")
-					if is_on_harbor() and harbor_net != null:
+					if is_multiplayer_active() and harbor_net != null:
 						var wg_e := IsleHarborPeersScript.world_to_grid(fishing.cast_bobber_pos)
 						harbor_net.send_fish("cancel", wg_e.x, wg_e.y)
 			if bugs != null and not blocked and not is_on_harbor():
@@ -5274,7 +5396,7 @@ func _process(delta: float) -> void:
 				autonomy.tick(delta, villagers, world_props, tile_map, int(dt_live.get("hour", 10)), clock.get_current_day_key(), session.world_seed, tile_nav, player_actor, db, cat_aut)
 				_tick_partner_fourth_wall_camera(delta, false)
 			_sync_ground_actor_contacts(delta)
-			if is_on_harbor():
+			if is_multiplayer_active():
 				if harbor_peers != null and game != null:
 					harbor_peers.sync_camera_angles(float(game.get("cam_pitch_deg")) if game.get("cam_pitch_deg") != null else -28.5, float(game.get("cam_yaw_deg")))
 				_tick_harbor_local_move_sync(delta)
@@ -5753,7 +5875,7 @@ func _update_context_prompt(pc: Vector2i, delta_s: float = 0.016, eq_cached: Dic
 					continue
 				var brect := _outdoor_placement_rect(amap, bp)
 				var edge_d := _dist_to_rect2(p2, brect)
-				var is_furn := bk in ["furniture", "fence", "construction_site"]
+				var is_furn := bk in ["furniture", "fence"]
 				if edge_d > (1.85 if is_furn else 1.65):
 					continue
 				if not is_furn and (absi(dx) > 1 or absi(dz) > 1):
@@ -5767,9 +5889,6 @@ func _update_context_prompt(pc: Vector2i, delta_s: float = 0.016, eq_cached: Dic
 				if bk == "villager_house":
 					obj_nm = "%s家" % db.get_npc_name(String(bp.get("npc_id", "")))
 					prio = 20
-				elif bk == "construction_site":
-					obj_nm = "施工牌"
-					prio = 26
 				elif bk in ["furniture", "fence"]:
 					obj_nm = db.get_item_name(String(bp.get("item_id", "")))
 					prio = 28
@@ -5929,6 +6048,8 @@ func _execute_context_target_action(ctx_target: Dictionary) -> void:
 	if _temporary_tool_visible:
 		_sync_player_handheld_prop()
 	var k := String(ctx_target.get("kind", ""))
+	if is_visiting_home() and home_visit.ops.intercept(k,ctx_target):
+		return
 	var pc := get_player_cell()
 	var fdir := _get_facing_cell_dir()
 	if k == "use_handheld":
@@ -6080,7 +6201,7 @@ func _execute_context_target_action(ctx_target: Dictionary) -> void:
 			_play_world_foley("water_plop")
 			if terrain_chunks != null:
 				terrain_chunks.push_water_ripple(Vector2(fishing.cast_bobber_pos.x, fishing.cast_bobber_pos.z), 1.35)
-			if on_harbor_c and harbor_net != null:
+			if is_multiplayer_active() and harbor_net != null:
 				var wg_c2 := IsleHarborPeersScript.world_to_grid(fishing.cast_bobber_pos)
 				harbor_net.send_fish("cast", wg_c2.x, wg_c2.y)
 	elif k == "reel_fish":
@@ -6117,6 +6238,8 @@ func _execute_context_target_action(ctx_target: Dictionary) -> void:
 			return f_out
 		)
 		if bool(r_res.get("ok", false)):
+			if is_home_multiplayer():
+				home_visit.facts["钓鱼"] = true
 			_play_world_foley("reel_splash")
 			ValleyPocketUiTheme.play_sfx("success", self)
 			var cpos_r: Vector3 = r_res.get("catch_pos", player_actor.current_anchor_pos) as Vector3
@@ -6151,7 +6274,7 @@ func _execute_context_target_action(ctx_target: Dictionary) -> void:
 					companion_moment.trigger_show_and_tell(self, "first_catch", {"item_id": f_iid_m, "slot_idx": _find_first_pocket_slot_of(f_iid_m)})
 				if duo_micro_events != null:
 					duo_micro_events.notify_discovery(self, "fish", cpos_r, f_iid_m)
-			if on_harbor_rf and harbor_net != null:
+			if is_multiplayer_active() and harbor_net != null:
 				var wg_r := IsleHarborPeersScript.world_to_grid(cpos_r)
 				harbor_net.send_fish("catch", wg_r.x, wg_r.y, String(r_res.get("fish_id", "")), float(r_res.get("cm", 0.0)))
 			push_tabletop_world_event("world_actor_action", {"action": "fish_catch"})
@@ -6162,7 +6285,7 @@ func _execute_context_target_action(ctx_target: Dictionary) -> void:
 				critterpedia.daily_fish_spawn_count = fishing.daily_spawn_count
 			_play_world_foley("fish_escape" if r_res.get("escaped", false) else "water_plop")
 			player_actor.set_fishing_motion_phase("escaped" if r_res.get("escaped", false) else "ended")
-			if on_harbor_rf and harbor_net != null:
+			if is_multiplayer_active() and harbor_net != null:
 				var wg_rc := IsleHarborPeersScript.world_to_grid(fishing.cast_bobber_pos)
 				harbor_net.send_fish("cancel", wg_rc.x, wg_rc.y)
 		if world_props != null:
@@ -6205,6 +6328,9 @@ func _execute_context_target_action(ctx_target: Dictionary) -> void:
 			player_actor.trigger_greet_hop()
 			ui_root.refresh_all_views()
 		elif bool(b_res.get("ok", false)):
+			if is_home_multiplayer():
+				home_visit.facts["捕虫"] = true
+				harbor_net.send_state({"reaction":"sparkle"})
 			ValleyPocketUiTheme.play_sfx("success", self)
 			player_actor.show_pixel_bubble("sparkle", "", 2.0)
 			player_actor.trigger_greet_hop()
@@ -6592,7 +6718,7 @@ func _on_checkin_completed(p_name: String, preset_id: String, hemi: String, layo
 	if onboarding.phase != IsleOnboardingScript.PHASE_CHECKIN:
 		ui_root.show_toast("当前阶段无法重复登记")
 		return
-	layout_idx = clampi(layout_idx, 0, 3)
+	layout_idx = clampi(layout_idx, 0, 5)
 	var fruit_pool := db.get_native_fruit_candidates()
 	var rng := IsleRngScript.for_stream(session.world_seed, "native_fruit", layout_idx)
 	var nat_fruit := fruit_pool[rng.randi_range(0, fruit_pool.size() - 1)] if not fruit_pool.is_empty() else "fruit_apple"
@@ -6602,7 +6728,8 @@ func _on_checkin_completed(p_name: String, preset_id: String, hemi: String, layo
 		clock.initialize_fresh(hemi, clock.sim_now_utc_override)
 		var lake: bool = ui_root != null and ui_root.has_modal_built("onboarding_ui") and bool(ui_root.onboarding_ui.chosen_lake)
 		var custom_isl_name: String = String(ui_root.onboarding_ui.get_chosen_island_name(lake, layout_idx)) if (ui_root != null and ui_root.has_modal_built("onboarding_ui")) else (IsleIslandGenScript.LAKE_NAMES[layout_idx] if lake else "MaiValley")
-		IsleIslandGenScript.generate_island(tile_map, session.world_seed, layout_idx, hemi, custom_isl_name, lake)
+		IsleIslandGenScript.generate_island(tile_map, session.world_seed, layout_idx, hemi, custom_isl_name, lake, ui_root.onboarding_ui.gen_params if ui_root != null and ui_root.has_modal_built("onboarding_ui") else {})
+		Infra.backfill(tile_map, db)
 		tile_map.landmarks["open_plaza_center"] = true
 		_seed_movable_plaza_props(tile_map)
 		trees.native_fruit = nat_fruit
@@ -7117,9 +7244,14 @@ func _open_partner_dialogue() -> void:
 	)
 
 
+func _manager_settled() -> bool:
+	return villagers.manager_only and (onboarding.player_tent_cell.x >= 0 or not villagers.cabin_pending)
+
+
 func _open_manager_services() -> void:
 	var choices := [
-		{"id": "infra", "label": "公共建设"},
+		{"id": "infra", "label": "岛歌 / 岛旗 / 条例"},
+		{"id": "move_home", "label": "住宅迁移"},
 		{"id": "home", "label": "住宅改建"},
 		{"id": "cabin_site", "label": "搭档小屋选址" if villagers.cabin_pending else "迁移搭档小屋"},
 		{"id": "terminal", "label": "终端机"},
@@ -7133,7 +7265,12 @@ func _open_manager_services() -> void:
 		"choices": choices,
 	}], func(cid: String) -> void:
 		match cid:
-			"infra": ui_root.open_town_hall("infra")
+			"infra":
+				if _manager_settled():
+					ui_root.open_town_hall("ordinance")
+				else:
+					ui_root.show_toast("先搭好帐篷或安放搭档小屋")
+			"move_home": begin_home_relocation()
 			"home":
 				if onboarding.tent_pending:
 					ui_root.show_toast(ManagerLines.PITCH)
@@ -7540,6 +7677,8 @@ func is_building_place_mode() -> bool:
 
 
 func is_camera_auto_follow_suppressed() -> bool:
+	if terraforming != null and terraforming.helmet_on:
+		return true
 	if _startup_select_mode or is_desktop_pet_active():
 		return true
 	if interior_stage != null and interior_stage.is_active:
@@ -7639,6 +7778,15 @@ func _explain_partner_cabin_invalid_reason(amap: IsleTileMapScript, site: Vector
 			return _explain_building_footprint_reason(amap, site, 3, 3, ignore_pid, false, false, false, false)
 
 
+func begin_home_relocation() -> void:
+	if onboarding.player_tent_cell.x < 0 or home.renovation.is_under_construction():
+		ui_root.show_toast("请在搭帐篷或扩建完工后迁移")
+		return
+	if interior_stage != null and interior_stage.is_active:
+		exit_interior()
+	_begin_building_place_mode("move_home", true)
+
+
 func _update_building_place_hover(cell: Vector2i) -> void:
 	if _building_place_mode.is_empty() or tile_map == null or world_props == null:
 		return
@@ -7667,6 +7815,16 @@ func _update_building_place_hover(cell: Vector2i) -> void:
 			var verb := "迁移搭档小屋" if is_reloc else "安放搭档小屋"
 			var banner_txt := "%s · %s  [左键]放置 [WASD]移镜头 [右键]取消" % [verb, spot_lbl] if ok else "%s · %s" % [verb, reason]
 			ui_root.hud.set_building_place_banner({"valid": ok, "text": banner_txt})
+	elif bkind == "move_home":
+		var fp := _get_player_house_footprint()
+		var site := cell - Vector2i(int(fp.w) / 2, int(fp.h) / 2)
+		var chk := home.renovation.relocation_site(home, tile_map, onboarding, site)
+		var reason := String(chk.get("reason", ""))
+		_building_place_mode.merge({"site": site, "valid": chk.ok, "reason": reason}, true)
+		var bp := home.renovation.get_effective_blueprint_readonly(home.stage, home.roof_color)
+		world_props.show_home_ghost(site, bp, chk.ok)
+		if ui_root != null and ui_root.hud != null:
+			ui_root.hud.set_building_place_banner({"valid": chk.ok, "text": "住宅迁移 · 免费  [左键]放置 [右键]取消" if chk.ok else reason})
 	elif bkind == "player_tent":
 		var site := cell - Vector2i(1, 1)
 		var ok := IsleOnboardingScript.can_pitch_tent_at(tile_map, site.x, site.y)
@@ -7711,6 +7869,7 @@ func _begin_building_place_mode(kind: String, is_relocate: bool = false, prefer_
 	_building_place_mode = {
 		"kind": kind,
 		"is_relocate": is_relocate,
+		"move_yard": true,
 		"slot_idx": slot_idx,
 		"site": Vector2i(-1, -1),
 		"on_plaza": false,
@@ -7734,6 +7893,9 @@ func _begin_building_place_mode(kind: String, is_relocate: bool = false, prefer_
 				init_hover_cell = g_site + Vector2i(1, 1)
 			elif plaza_ok:
 				init_hover_cell = pslot + Vector2i(1, 1)
+	elif kind == "move_home":
+		var fp := _get_player_house_footprint()
+		init_hover_cell = onboarding.player_tent_cell + Vector2i(int(fp.w) / 2, int(fp.h) / 2)
 	else:
 		var t_site := _find_pitch_tent_site_near_player()
 		if t_site.x >= 0:
@@ -7764,6 +7926,19 @@ func _commit_building_place_at_cursor() -> Dictionary:
 		if bool(res.get("ok", false)):
 			cancel_building_place_mode(true)
 		return res
+	if bkind == "move_home":
+		var res := session.commit_op("player", "relocate_home", func() -> Dictionary:
+			return home.renovation.relocate_home(home, tile_map, onboarding, site, _building_place_mode.get("move_yard", true))
+		)
+		if res.ok:
+			cancel_building_place_mode(true)
+			if Rect2i(site.x, site.y, res.entry.w, res.entry.h).has_point(get_player_cell()):
+				teleport_player_to_cell(site + Vector2i(int(res.entry.w) / 2, res.entry.h))
+			_refresh_after_house_visual_change(true)
+			ui_root.show_toast(res.yard.get("message", "住宅迁移完成"))
+		else:
+			ui_root.show_toast(String(res.get("reason", "迁移失败")))
+		return res
 	if bkind == "player_tent":
 		var origin_pc := get_player_cell()
 		if Rect2i(site.x, site.y, 3, 3).has_point(origin_pc):
@@ -7780,6 +7955,7 @@ func cancel_building_place_mode(silent: bool = false) -> void:
 		return
 	_building_place_mode.clear()
 	if world_props != null:
+		world_props.hide_home_ghost()
 		world_props.hide_tent_ghost()
 		world_props.hide_partner_cabin_ghost()
 	if ui_root != null and ui_root.hud != null:
@@ -7792,7 +7968,12 @@ func _open_partner_cabin_placement(prefer_plaza: bool = false, is_relocate: bool
 
 func _do_place_partner_cabin(site: Vector2i, is_relocate: bool = false) -> Dictionary:
 	var res := session.commit_op("player", "relocate_partner_cabin" if is_relocate else "place_partner_cabin", func() -> Dictionary:
-		return villagers.place_partner_cabin(tile_map, pockets, site.x, site.y, is_relocate)
+		const Yard = preload("res://scripts/isle/world/isle_personal_yard.gd")
+		var before := Yard.capture(tile_map, "partner", is_relocate and _building_place_mode.get("move_yard", true))
+		var result := villagers.place_partner_cabin(tile_map, pockets, site.x, site.y, is_relocate)
+		if result.ok:
+			result.yard = Yard.finish(tile_map, home, before, villagers)
+		return result
 	)
 	if not bool(res.get("ok", false)):
 		var ignore_pid := ("vhouse_%s" % IsleVillagersScript.MANAGER_ID) if is_relocate else ""
@@ -7823,6 +8004,8 @@ func _do_place_partner_cabin(site: Vector2i, is_relocate: bool = false) -> Dicti
 	_sync_world_visual_hooks()
 	ValleyPocketUiTheme.play_sfx("success", self)
 	ui_root.refresh_all_views()
+	if res.get("yard", {}).has("message"):
+		ui_root.show_toast(res.yard.message)
 	return res
 
 
@@ -8036,7 +8219,7 @@ func _on_pocket_action(action: String, slot_idx: int, extra: Dictionary) -> void
 				if ui_root != null:
 					ui_root.show_toast(String(hp_r.get("toast", "此处无法摆放家具")))
 		return
-	if is_on_harbor() and action == "harbor_drop":
+	if is_multiplayer_active() and (action == "harbor_drop" or (is_home_multiplayer() and action == "drop")):
 		if harbor_shared_items != null:
 			var hd_r: Dictionary = harbor_shared_items.drop_gift_from_pocket(slot_idx, get_player_cell(), _get_facing_cell_dir())
 			if bool(hd_r.get("ok", false)):
@@ -8046,7 +8229,7 @@ func _on_pocket_action(action: String, slot_idx: int, extra: Dictionary) -> void
 					if not bool(extra.get("keep_open", false)) and ui_root.has_modal_built("pocket_modal") and ui_root.pocket_modal.is_open:
 						ui_root.pocket_modal.close_modal()
 					ui_root.refresh_all_views()
-					ui_root.show_toast("已将礼物放在海港地面")
+					ui_root.show_toast("已将礼物放在地面")
 			else:
 				ValleyPocketUiTheme.play_sfx("deny", self)
 				if ui_root != null:
@@ -8074,6 +8257,13 @@ func _on_pocket_action(action: String, slot_idx: int, extra: Dictionary) -> void
 		if String(pockets.get_slot(slot_idx).get("id", "")) != "camp_tent_kit":
 			return
 		_begin_building_place_mode("player_tent", false, false, slot_idx)
+		return
+	if is_visiting_home() and action in ["place","place_3d"]:
+		if home_visit.tier == "full":
+			var selected := pockets.get_slot(slot_idx)
+			ui_root.open_outdoor_decor_place(slot_idx,String(selected.get("id","")),String(selected.get("variant","")))
+		else:
+			ui_root.show_toast("需要主人开放共同布置")
 		return
 	if action == "place_3d":
 		if is_away_from_main_island():
@@ -8754,7 +8944,7 @@ func _on_diy_craft(recipe_id: String, batch_qty: int) -> void:
 		"is_lake": tile_map != null and tile_map.is_lake(),
 	} if st_kind == "cooking" else {}
 	var res := session.commit_op("player", "craft_diy", func() -> Dictionary:
-		var cr := diy.craft_on(recipe_id, pockets, st_kind, nook_miles, batch_qty, {}, cook_ctx)
+		var cr := diy.craft_on(recipe_id, pockets, st_kind, nook_miles, batch_qty, {}, cook_ctx, home)
 		if bool(cr.get("ok", false)):
 			if villagers.manager_only:
 				var verb := "做了" if st_kind == "cooking" else "制作"
@@ -9008,6 +9198,8 @@ func _do_donate_shop_t1() -> void:
 
 
 func enter_player_home(room_id: String = "main") -> Dictionary:
+	if not home_visit.can_enter("home:player",room_id):
+		return {"ok":false,"reason":"private_room"}
 	var lm := _require_land_mode(true, false)
 	if not bool(lm.get("ok", false)):
 		return lm
@@ -9033,6 +9225,8 @@ func enter_player_home(room_id: String = "main") -> Dictionary:
 
 
 func _sync_cabin_indoor_partner() -> void:
+	if is_visiting_home():
+		return
 	if interior_stage == null or not interior_stage.is_active or interior_stage.site_id != Cabin.SITE:
 		return
 	if not villagers.manager_only:
@@ -9146,6 +9340,8 @@ func _tick_cabin_indoor_partner_micro_life(delta: float) -> void:
 
 
 func _sync_home_visiting_partner(force: bool = false) -> ValleyResidentActor:
+	if is_visiting_home():
+		return null
 	if interior_stage == null or not interior_stage.is_active or interior_stage.site_id != "home:player":
 		return null
 	if villagers == null or not villagers.manager_only or villagers.cabin_pending or onboarding == null or onboarding.phase != IsleOnboardingScript.PHASE_ACTIVE:
@@ -9498,7 +9694,7 @@ func exit_interior() -> Dictionary:
 	if ui_root != null and ui_root.is_modal_open("decor_ui"):
 		ui_root.decor_ui.close_mode()
 	# P0 SAFETY: Evacuate all remote peer actors out of interior_stage BEFORE _teardown_interior_nodes() frees children!
-	if was_harbor_cafe and harbor_peers != null:
+	if (was_harbor_cafe or is_home_multiplayer()) and harbor_peers != null:
 		harbor_peers.detach_indoor_peers_before_interior_exit()
 	var res := interior_stage.exit()
 	if bool(res.get("ok", false)):
@@ -9527,6 +9723,13 @@ func exit_interior() -> Dictionary:
 
 
 func _on_interior_changed(active: bool, _site_id: String, _room_id: String) -> void:
+	if is_home_multiplayer():
+		if active:
+			harbor_peers.ensure_indoor_peers_root(interior_stage)
+		else:
+			harbor_peers.detach_indoor_peers_before_interior_exit()
+		harbor_peers.refresh_for_local_zone()
+		home_visit.sync_zone()
 	_ctx_prompt_sig = ""
 	_indoor_ctx_prompt_sig = ""
 	if terrain_chunks != null:
@@ -9541,7 +9744,7 @@ func _on_interior_changed(active: bool, _site_id: String, _room_id: String) -> v
 	if ui_root == null:
 		return
 	if ui_root.has_method("set_harbor_interior_active"):
-		ui_root.call("set_harbor_interior_active", active and is_on_harbor())
+		ui_root.call("set_harbor_interior_active", active and is_multiplayer_active())
 	ui_root.hud.in_interior = active
 	ui_root.hud.interior_editable = active and bool(interior_stage.current_spec.get("editable", false))
 	ui_root.hud.room_light_on = interior_stage.is_ceiling_light_on() if (active and interior_stage != null) else true
@@ -9689,6 +9892,10 @@ func _on_enter_interior_decor() -> void:
 
 
 func _on_interior_op(op: Dictionary) -> void:
+	if is_visiting_home():
+		if op.get("source","pocket") == "pocket":
+			home_visit.ops.request(op.get("kind",""),{"pid":op.get("uid",""),"cx":float(op.get("x2",0))/2,"cz":float(op.get("z2",0))/2,"rot":posmod(int(op.get("rot",0))/90,4),"slot":op.get("source_idx",-1)})
+		return
 	if _indoor_seated or _is_player_resting():
 		ui_root.show_toast("先起身再布置")
 		return
@@ -10120,7 +10327,7 @@ func _on_house_renovation_delivered_visual(deliv: Dictionary) -> void:
 	if ui_root != null:
 		var disp_n := int(deliv.get("displaced_count", 0))
 		var msg := "住宅改建已完工交付！" if disp_n <= 0 else ("住宅改建已完工！%d 件家具已转入免费临时收纳" % disp_n)
-		ui_root.show_toast(msg)
+		ui_root.show_toast(deliv.get("yard", {}).get("message", msg))
 
 
 func check_and_deliver_house_renovation() -> Dictionary:
@@ -10207,10 +10414,13 @@ func renovation_apply_cosmetic_op(bp: Dictionary) -> Dictionary:
 	return res
 
 
-func renovation_approve_draft_op(draft_id: String) -> Dictionary:
+func renovation_approve_draft_op(draft_id: String, move_yard: Variant = null) -> Dictionary:
 	_guard_clock_before_economic_op()
 	var res := session.commit_op("player", "renovation_approve_draft", func() -> Dictionary:
-		return home.renovation.approve_draft_to_project("player", draft_id, home, tile_map, onboarding, db, clock)
+		var result := home.renovation.approve_draft_to_project("player", draft_id, home, tile_map, onboarding, db, clock)
+		if result.ok and move_yard is bool:
+			home.renovation.active_project.move_yard = move_yard
+		return result
 	)
 	if bool(res.get("ok", false)) and ui_root != null:
 		ValleyPocketUiTheme.play_sfx("success", self)
@@ -10218,10 +10428,13 @@ func renovation_approve_draft_op(draft_id: String) -> Dictionary:
 	return res
 
 
-func renovation_create_project_op(title: String, bp: Dictionary, preferred_origin: Vector2i = Vector2i(-999, -999)) -> Dictionary:
+func renovation_create_project_op(title: String, bp: Dictionary, preferred_origin: Vector2i = Vector2i(-999, -999), move_yard: Variant = null) -> Dictionary:
 	_guard_clock_before_economic_op()
 	var res := session.commit_op("player", "renovation_create_project", func() -> Dictionary:
-		return home.renovation.create_project_from_blueprint("player", title, bp, home, tile_map, onboarding, db, clock, preferred_origin)
+		var result := home.renovation.create_project_from_blueprint("player", title, bp, home, tile_map, onboarding, db, clock, preferred_origin)
+		if result.ok and move_yard is bool:
+			home.renovation.active_project.move_yard = move_yard
+		return result
 	)
 	if bool(res.get("ok", false)) and ui_root != null:
 		ValleyPocketUiTheme.play_sfx("success", self)
@@ -10262,10 +10475,13 @@ func renovation_commission_procurement_op(item_id: String, qty: int) -> Dictiona
 	return res
 
 
-func renovation_revise_project_op(new_bp: Dictionary, preferred_origin: Vector2i = Vector2i(-999, -999)) -> Dictionary:
+func renovation_revise_project_op(new_bp: Dictionary, preferred_origin: Vector2i = Vector2i(-999, -999), move_yard: Variant = null) -> Dictionary:
 	_guard_clock_before_economic_op()
 	var res := session.commit_op("player", "renovation_revise_project", func() -> Dictionary:
-		return home.renovation.revise_active_project("player", new_bp, home, wallet, tile_map, onboarding, db, preferred_origin)
+		var result := home.renovation.revise_active_project("player", new_bp, home, wallet, tile_map, onboarding, db, preferred_origin)
+		if result.ok and move_yard is bool:
+			home.renovation.active_project.move_yard = move_yard
+		return result
 	)
 	if bool(res.get("ok", false)) and ui_root != null:
 		ValleyPocketUiTheme.play_sfx("confirm", self)
@@ -11458,7 +11674,7 @@ func _stand_up_if_seated(instant := true) -> void:
 	_outdoor_seated = false
 	_harbor_active_seat_uid = ""
 	_harbor_seat_pending_ack = false
-	if was_harbor_seat and is_on_harbor() and harbor_net != null:
+	if was_harbor_seat and is_multiplayer_active() and harbor_net != null:
 		_sync_harbor_local_move(floor_pos, false)
 		harbor_net.send_state({"seat_uid": ""})
 	if home != null and not prev_seat_room.is_empty() and not prev_seat_uid.is_empty() and home.has_method("set_runtime_occupied_uid"):
@@ -11484,6 +11700,9 @@ func _take_seat(seat: Dictionary, indoor: bool, instant := false) -> void:
 		_indoor_seated = true
 		_indoor_seat_room = interior_stage.room_id if interior_stage != null else ""
 		_indoor_seat_uid = String(seat.get("uid", ""))
+		if is_home_multiplayer():
+			_harbor_active_seat_uid = "%s:%s:%d" % [multiplayer_zone(),_indoor_seat_uid,int(seat.get("slot",0))]
+			harbor_net.send_state({"zone":multiplayer_zone(),"seat_uid":_harbor_active_seat_uid})
 		if home != null and not _indoor_seat_room.is_empty() and not _indoor_seat_uid.is_empty() and home.has_method("set_runtime_occupied_uid"):
 			home.call("set_runtime_occupied_uid", _indoor_seat_room, _indoor_seat_uid, true)
 	else:
@@ -11513,9 +11732,9 @@ func _is_indoor_socket_occupied_by_npc(socket_uid: String) -> bool:
 
 
 func _is_indoor_socket_occupied_by_harbor_peer(f_uid: String, slot_idx: int) -> bool:
-	if not is_in_harbor_cafe() or harbor_peers == null or f_uid.is_empty():
+	if not is_multiplayer_active() or harbor_peers == null or f_uid.is_empty():
 		return false
-	return harbor_peers.is_seat_occupied_by_peer("cafe:%s:%d" % [f_uid, slot_idx])
+	return harbor_peers.is_seat_occupied_by_peer("%s:%s:%d" % [multiplayer_zone(), f_uid, slot_idx])
 
 
 func _resolve_free_indoor_seat(entry: Dictionary, hint: Vector3, preferred_slot: int = -1) -> Dictionary:
@@ -11611,6 +11830,16 @@ func _handle_indoor_furniture_interact(act: Dictionary) -> void:
 	var fiid := String(fent.get("id", String(act.get("item_id", ""))))
 	var fname := db.get_item_name(fiid)
 
+	if sub == "sign" and db.item_has_tag(fiid, "sign") and interior_stage.site_id == "home:player" and not designs.slots.is_empty():
+		var room := interior_stage.room_id
+		var md: Dictionary = home.find_room_item(room, fuid).get("meta", {}).duplicate(true)
+		md.design_id = _next_sign_design(md.get("design_id", ""))
+		var result := session.commit_op("player", "indoor_sign", func() -> Dictionary:
+			return {"ok": home.update_room_item_meta(room, fuid, md)}
+		)
+		if result.ok:
+			IsleWorldPropsScript.Landscape.sign_face(interior_stage.get_furniture_node(fuid), fiid, md, designs, db.get_item(fiid))
+		return
 	if sub == "read" and fiid == "furn_bookshelf" and interior_stage.site_id == "home:player" and villagers.manager_only:
 		hero_life.player_hold = 0.0
 		hero_life.leave_home = false
@@ -11873,6 +12102,8 @@ func toggle_desktop_pet_mode() -> Dictionary:
 func shutdown_kernel() -> void:
 	if _shutdown_done:
 		return
+	if is_home_multiplayer():
+		home_visit.finish()
 	_shutdown_done = true
 	if desktop_pet_mode != null and is_instance_valid(desktop_pet_mode) and desktop_pet_mode.is_active:
 		desktop_pet_mode.exit_mode(true)
@@ -12168,7 +12399,7 @@ func _on_town_hall_save_flag(pixels: PackedInt32Array) -> void:
 func _on_town_hall_ordinance(ord_id: String) -> void:
 	_guard_clock_before_economic_op()
 	var res := session.commit_op("player", "enact_ordinance", func() -> Dictionary:
-		return town_hall.enact_ordinance(ord_id, clock.get_current_day_key(), wallet, nook_miles)
+		return town_hall.enact_ordinance(ord_id, clock.get_current_day_key(), wallet, nook_miles, false, _manager_settled())
 	)
 	if bool(res.get("ok", false)):
 		ValleyPocketUiTheme.play_sfx("success", self)
@@ -12182,88 +12413,6 @@ func _on_town_hall_ordinance(ord_id: String) -> void:
 		if ui_root != null:
 			ui_root.town_hall_modal.set_status(msg)
 			ui_root.show_toast(msg)
-
-
-func _on_town_hall_start_bridge(style_id: String) -> void:
-	var site := IsleConstructionScript.auto_find_bridge_site(tile_map)
-	if not bool(site.get("ok", false)):
-		if ui_root != null: ui_root.town_hall_modal.set_status("暂未找到合适的河岸桥址")
-		return
-	var res := session.commit_op("player", "start_bridge", func() -> Dictionary:
-		return construction.start_bridge_project(style_id, int(site["cx"]), int(site["cz"]), String(site["dir"]), int(site["span"]), tile_map, db)
-	)
-	if bool(res.get("ok", false)):
-		ValleyPocketUiTheme.play_sfx("success", self)
-		var pc := get_player_cell()
-		tile_nav.setup(tile_map)
-		if world_props != null:
-			world_props.sync_active_props(IsleTileMapScript.cell_to_acre(pc.x, pc.y), 1, true)
-		if ui_root != null:
-			ui_root.town_hall_modal.set_status("桥梁募捐桩已立在河岸！捐满次日通车")
-			ui_root.show_toast("桥梁施工立项成功！前往河岸募捐桩捐助 G 吧")
-			ui_root.refresh_all_views()
-	else:
-		var msg := "已有进行中的公共工程" if String(res.get("reason", "")) == "project_already_active" else "暂时无法启动新桥梁工程"
-		if ui_root != null: ui_root.town_hall_modal.set_status(msg)
-
-
-func _on_town_hall_start_incline(style_id: String) -> void:
-	var site := IsleConstructionScript.auto_find_incline_site(tile_map)
-	if not bool(site.get("ok", false)):
-		if ui_root != null: ui_root.town_hall_modal.set_status("暂未找到合适的山崖坡址")
-		return
-	var res := session.commit_op("player", "start_incline", func() -> Dictionary:
-		return construction.start_incline_project(style_id, int(site["cx"]), int(site["cz"]), String(site["dir"]), tile_map, db)
-	)
-	if bool(res.get("ok", false)):
-		ValleyPocketUiTheme.play_sfx("success", self)
-		var pc := get_player_cell()
-		tile_nav.setup(tile_map)
-		if world_props != null:
-			world_props.sync_active_props(IsleTileMapScript.cell_to_acre(pc.x, pc.y), 1, true)
-		if ui_root != null:
-			ui_root.town_hall_modal.set_status("坡道募捐桩已立在崖脚！捐满次日完工")
-			ui_root.show_toast("坡道施工立项成功！前往崖边募捐桩捐助 G 吧")
-			ui_root.refresh_all_views()
-	else:
-		var msg := "已有进行中的公共工程" if String(res.get("reason", "")) == "project_already_active" else "暂时无法启动新坡道工程"
-		if ui_root != null: ui_root.town_hall_modal.set_status(msg)
-
-
-func _on_town_hall_donate_project(amount: int) -> void:
-	_guard_clock_before_economic_op()
-	var res := session.commit_op("player", "donate_construction", func() -> Dictionary:
-		return construction.donate_to_project(amount, wallet, nook_miles)
-	)
-	if bool(res.get("ok", false)):
-		var rem := int(res.get("remaining", 0))
-		if rem <= 0:
-			_play_world_foley("inauguration_chord")
-		ValleyPocketUiTheme.play_sfx("success", self)
-		var msg := "募捐全额达成！明日 05:00 正式通车落成！" if rem <= 0 else "已捐助 %s G（还差 %s G）" % [IsleWalletScript.format_number(int(res.get("paid", 0))), IsleWalletScript.format_number(rem)]
-		if ui_root != null:
-			ui_root.town_hall_modal.set_status(msg)
-			ui_root.show_toast(msg)
-			ui_root.refresh_all_views()
-	else:
-		if ui_root != null:
-			ui_root.show_toast("G 不足或当前无在建工程")
-
-
-func _on_town_hall_cancel_project() -> void:
-	var res := session.commit_op("player", "cancel_construction", func() -> Dictionary:
-		return construction.cancel_active_project(tile_map)
-	)
-	if bool(res.get("ok", false)):
-		ValleyPocketUiTheme.play_sfx("close", self)
-		var pc := get_player_cell()
-		tile_nav.setup(tile_map)
-		if world_props != null:
-			world_props.sync_active_props(IsleTileMapScript.cell_to_acre(pc.x, pc.y), 1, true)
-		if ui_root != null:
-			ui_root.town_hall_modal.set_status("已撤回当前公共建设工程")
-			ui_root.show_toast("已撤回施工计划")
-			ui_root.refresh_all_views()
 
 
 func _on_town_hall_buy_plot() -> void:
@@ -12296,7 +12445,7 @@ func _on_reaction_triggered(reaction_id: String) -> void:
 	if player_actor != null:
 		player_actor.show_pixel_bubble(b_icon, "", 2.4)
 		player_actor.trigger_greet_hop()
-		if is_on_harbor() and harbor_net != null:
+		if is_multiplayer_active() and harbor_net != null:
 			harbor_net.send_state({"reaction": b_icon})
 		push_tabletop_world_event("world_actor_emote", {"emote": reaction_id})
 		# Nearby island residents within 5.5m warmly echo the reaction!
@@ -12471,6 +12620,8 @@ func depart_mystery_tour_route(route: Dictionary) -> Dictionary:
 
 
 func depart_mystery_tour(force_archetype: String = "", force_biome: String = "", charted_route: Dictionary = {}) -> Dictionary:
+	if is_home_multiplayer():
+		return {"ok":false,"reason":"home_session_active"}
 	## Opus Invariant #1 & M5 §2: Reject while swimming or on Harbor; persist ticket consumption FIRST!
 	if swim_state != null and swim_state.is_in_water():
 		return {"ok": false, "reason": "player_swimming"}
@@ -12691,6 +12842,8 @@ func _sync_fishing_quota_to_critterpedia() -> void:
 
 
 func depart_to_harbor(manual_player_ui: bool = false) -> Dictionary:
+	if is_home_multiplayer():
+		return {"ok":false,"reason":"home_session_active"}
 	## Public Harbor ("海港") Solo Excursion Departure (Phase 1).
 	## Strict Agency Guard: ONLY manual player UI interaction can depart (`manual_player_ui == true`)!
 	if not manual_player_ui:
@@ -12980,6 +13133,8 @@ func _connect_harbor_net_signals() -> void:
 	harbor_net.drop_spawned.connect(func(drop: Dictionary) -> void:
 		if harbor_shared_items != null:
 			harbor_shared_items.on_drop_spawned(drop)
+			if is_home_multiplayer() and drop.get("owner_fp") == harbor_identity.fp_id:
+				home_visit.facts["送礼"] = true
 	)
 	harbor_net.drop_claimed.connect(func(msg: Dictionary) -> void:
 		if harbor_shared_items != null:
@@ -13025,8 +13180,8 @@ func _connect_harbor_net_signals() -> void:
 
 
 func _build_harbor_live_pose_ctx() -> Dictionary:
-	var in_cf := is_in_harbor_cafe()
-	var z_id := "cafe" if in_cf else "outdoors"
+	var z_id := multiplayer_zone()
+	var in_cf := z_id != "outdoors"
 	var cx_v := 0.0
 	var cz_v := 4.35
 	if in_cf:
@@ -13052,8 +13207,8 @@ func _build_harbor_self_profile() -> Dictionary:
 	var pb_dict: Dictionary = {}
 	if player_actor != null and is_instance_valid(player_actor) and player_actor.voxel_book != null and player_actor.voxel_book.has_method("to_voxel_dict"):
 		pb_dict = player_actor.voxel_book.call("to_voxel_dict", false) as Dictionary
-	var in_cf := is_in_harbor_cafe()
-	var z_id := "cafe" if in_cf else "outdoors"
+	var z_id := multiplayer_zone()
+	var in_cf := z_id != "outdoors"
 	var cx_v := 0.0
 	var cz_v := 4.35
 	if in_cf:
@@ -13078,7 +13233,7 @@ func _build_harbor_self_profile() -> Dictionary:
 
 
 func _sync_harbor_self_appearance() -> void:
-	if not is_on_harbor() or harbor_net == null or player_actor == null or not is_instance_valid(player_actor):
+	if not is_multiplayer_active() or harbor_net == null or player_actor == null or not is_instance_valid(player_actor):
 		return
 	if player_actor.voxel_book != null and player_actor.voxel_book.has_method("to_voxel_dict"):
 		var pb_dict: Dictionary = player_actor.voxel_book.call("to_voxel_dict", false) as Dictionary
@@ -13093,17 +13248,17 @@ func _reset_gateway_harbor_session() -> void:
 
 
 func _sync_harbor_local_move(dst_override: Vector3 = Vector3.INF, include_waypoints: bool = true) -> void:
-	if not is_on_harbor() or harbor_net == null or player_actor == null or not is_instance_valid(player_actor):
+	if not is_multiplayer_active() or harbor_net == null or player_actor == null or not is_instance_valid(player_actor):
 		return
 	var cur_p := player_actor.current_anchor_pos
 	var tgt_p := dst_override if dst_override.is_finite() else cur_p
-	if is_in_harbor_cafe():
+	if multiplayer_zone() != "outdoors":
 		var wire_in: Array = []
 		if include_waypoints and player_controller != null and player_controller.has_method("get_nav_waypoints"):
 			var raw_in: Array[Vector3] = player_controller.get_nav_waypoints()
 			for wp_in in raw_in:
 				wire_in.append([wp_in.x, wp_in.z])
-		harbor_net.send_move(cur_p.x, cur_p.z, tgt_p.x, tgt_p.z, wire_in, "cafe")
+		harbor_net.send_move(cur_p.x, cur_p.z, tgt_p.x, tgt_p.z, wire_in, multiplayer_zone())
 		_harbor_move_sync_acc = 0.0
 		return
 	var cur_g := IsleHarborPeersScript.world_to_grid(cur_p)
@@ -13130,7 +13285,7 @@ func _tick_harbor_local_move_sync(delta: float) -> void:
 	_harbor_move_sync_acc += delta
 	var just_stopped := _harbor_was_moving and not moving_now
 	_harbor_was_moving = moving_now
-	if is_in_harbor_cafe():
+	if multiplayer_zone() != "outdoors":
 		var cur_in := player_actor.current_anchor_pos
 		var drift_in := Vector2(cur_in.x - harbor_net.last_sent_cx, cur_in.z - harbor_net.last_sent_cz).length()
 		if (just_stopped and drift_in >= 0.35) or (drift_in >= 1.2 and _harbor_move_sync_acc >= 0.25):
@@ -13167,7 +13322,8 @@ func _start_harbor_multiplayer_session() -> void:
 		ui_root.harbor_overlay.set_harbor_active(true)
 	if harbor_net != null:
 		harbor_net.harbor_identity = harbor_identity
-		harbor_net.connect_harbor(_build_harbor_self_profile(), "auto")
+		if not is_home_multiplayer():
+			harbor_net.connect_harbor(_build_harbor_self_profile(), "auto")
 	_sync_harbor_overlay_route()
 	_sync_harbor_cafe_outdoor_presence()
 
@@ -13216,6 +13372,11 @@ func switch_harbor_route(mode: String, channel_id: int = 0, passcode: String = "
 
 
 func _on_harbor_bye_acked(msg: Dictionary) -> void:
+	if harbor_net.current_room_id.begins_with("home-"):
+		harbor_shared_items.reconcile_against_bye_ack(msg)
+		for receipt in msg.get("gift_receipts",[]):
+			harbor_shared_items.on_drop_claimed(receipt)
+		return
 	if not is_on_harbor():
 		if harbor_shared_items != null and msg.has("returned_drop_ids"):
 			harbor_shared_items.reconcile_against_bye_ack(msg)
@@ -13257,11 +13418,14 @@ func _sync_harbor_overlay_route() -> void:
 	var ch := harbor_net.current_channel_id if harbor_net != null else 0
 	var code := harbor_net.current_passcode if harbor_net != null else ""
 	var cap_v := harbor_net.room_cap if harbor_net != null else 24
+	ui_root.harbor_overlay.home_visit = home_visit if is_home_multiplayer() else null
+	if is_home_multiplayer() and harbor_peers.has_peer("starter_uchi"):
+		peer_n -= 1
 	ui_root.harbor_overlay.update_route_status(st, lbl, priv, ch, code, 1 + peer_n, cap_v)
 
 
 func _on_harbor_welcome(msg: Dictionary) -> void:
-	if not is_on_harbor():
+	if not is_multiplayer_active():
 		return
 	if harbor_peers != null and harbor_net != null:
 		harbor_peers.set_room_capacity(harbor_net.room_cap)
@@ -13270,7 +13434,7 @@ func _on_harbor_welcome(msg: Dictionary) -> void:
 	var self_st_v: Variant = msg.get("self_state", null)
 	var ssd: Dictionary = (self_st_v as Dictionary) if (self_st_v is Dictionary) else {}
 	var srv_zone := IsleHarborNetClientScript.normalize_zone(String(ssd.get("zone", "outdoors")))
-	var local_zone := "cafe" if is_in_harbor_cafe() else "outdoors"
+	var local_zone := multiplayer_zone()
 	var zone_mismatch := (srv_zone != local_zone)
 	var locally_seated := _outdoor_seated or _indoor_seated or _harbor_on_photo_stage or (player_actor != null and player_actor.is_seated_or_seating())
 
@@ -13324,7 +13488,7 @@ func _on_harbor_welcome(msg: Dictionary) -> void:
 		harbor_shared_items.sync_initial_placed_furniture(furn_arr)
 		harbor_shared_items.sync_initial_ground_drops(drops_arr)
 	if harbor_peers != null:
-		if is_in_harbor_cafe() and interior_stage != null:
+		if multiplayer_zone() != "outdoors" and interior_stage != null:
 			harbor_peers.ensure_indoor_peers_root(interior_stage)
 		harbor_peers.sync_initial_peers(peers_arr)
 		harbor_peers.refresh_for_local_zone()
@@ -13351,7 +13515,12 @@ func _on_harbor_welcome(msg: Dictionary) -> void:
 
 
 func _on_harbor_state_ack(msg: Dictionary) -> void:
-	if not is_on_harbor():
+	if is_visiting_home() and msg.get("forced_exit",false):
+		home_visit._eject_private()
+		teleport_player_to_cell(_find_nearest_walkable_dry_cell(tile_map,Vector2i(roundi(msg.cx),roundi(msg.cz))))
+		_sync_harbor_local_move()
+		return
+	if not is_multiplayer_active():
 		return
 	var locally_seated := _outdoor_seated or _indoor_seated or _harbor_on_photo_stage or (player_actor != null and player_actor.is_seated_or_seating())
 	if locally_seated and not _harbor_active_seat_uid.is_empty() and msg.has("seat_uid"):
@@ -13406,7 +13575,7 @@ const HARBOR_PHOTO_CUE_COOLDOWN_SEC: float = 8.0
 
 
 func _on_harbor_server_error(msg: Dictionary) -> void:
-	if not is_on_harbor():
+	if not is_multiplayer_active():
 		return
 	var code := String(msg.get("code", "")).strip_edges()
 	var action := String(msg.get("action", "")).strip_edges()
@@ -13770,7 +13939,7 @@ func _tick_harbor_nye_and_photo_runtime(delta: float) -> void:
 
 
 func _sync_harbor_held_state() -> void:
-	if _harbor_suppress_held_sync or not is_on_harbor() or harbor_net == null or player_actor == null:
+	if _harbor_suppress_held_sync or not is_multiplayer_active() or harbor_net == null or player_actor == null:
 		return
 	var prop_now := String(player_actor.equipped_prop_id)
 	var umb := "umbrella" if prop_now == "umbrella" else ""
@@ -13798,6 +13967,8 @@ func _on_harbor_peer_block_toggled(fp_id: String, blocked: bool) -> void:
 		session.commit_op("player", "harbor_toggle_block", do_blk)
 	else:
 		do_blk.call()
+	if home_visit.mode == HomeVisit.HOST and harbor_peers.has_peer(key):
+		harbor_net.send_home({"t":"home_block","target_fp":key,"blocked":blocked})
 	if harbor_peers != null:
 		harbor_peers.apply_block_state(key, blocked)
 	if blocked and ui_root != null and ui_root.harbor_overlay != null:
@@ -13829,7 +14000,7 @@ func _sanitize_harbor_chat_text(raw: String) -> String:
 
 func harbor_player_say(text: String, target_fp: String = "") -> Dictionary:
 	## W2-A/W2-B duck-typed contract: manual player speech in Harbor.
-	if not is_on_harbor():
+	if not is_multiplayer_active():
 		return {"ok": false, "reason": "not_at_harbor"}
 	var clean := _sanitize_harbor_chat_text(text)
 	if clean.is_empty():
@@ -13868,7 +14039,7 @@ func harbor_player_say(text: String, target_fp: String = "") -> Dictionary:
 
 func harbor_agent_say(text: String, target_fp: String = "", expected_speech_gen: int = -1) -> Dictionary:
 	## W2-A/W2-B duck-typed contract: external Resident Gateway AI speech in Harbor (strictly preemptible by player!).
-	if not is_on_harbor():
+	if not is_multiplayer_active():
 		return {"ok": false, "reason": "not_at_harbor"}
 	var clean := _sanitize_harbor_chat_text(text)
 	if clean.is_empty():
@@ -13903,7 +14074,7 @@ func harbor_agent_say(text: String, target_fp: String = "", expected_speech_gen:
 func get_harbor_status_snapshot() -> Dictionary:
 	var my_fp := harbor_identity.fp_id if (harbor_identity != null and harbor_identity.has_identity()) else ""
 	return {
-		"active": is_on_harbor(),
+		"active": is_multiplayer_active(),
 		"connected": harbor_net != null and harbor_net.is_connected_online(),
 		"mode": harbor_net.current_mode if harbor_net != null else "auto",
 		"room_id": harbor_net.current_room_id if harbor_net != null else "",
@@ -14030,6 +14201,8 @@ func _get_visitors_today_ids() -> Array[String]:
 
 
 func _sync_main_island_npcs() -> void:
+	if is_visiting_home():
+		return
 	## Single authoritative main-island NPC sync so Town Hall upgrades, villager recruits & rollovers NEVER wipe today's visitors or Musician Xian!
 	if world_props == null:
 		return
@@ -14184,7 +14357,7 @@ func enter_water(sea_cell: Vector2i = Vector2i(-1, -1)) -> Dictionary:
 	var on_entry := sea_field.is_entry_cell(pc) and anav.is_walkable(pc.x, pc.y)
 	var in_int := interior_stage != null and interior_stage.is_active
 	var on_t := is_away_from_main_island()
-	var allow_tour_swim := (mystery_tour != null and mystery_tour.is_active and mystery_tour.allow_current_tour_swim())
+	var allow_tour_swim := (is_visiting_home() and not tile_map.is_lake()) or (mystery_tour != null and mystery_tour.is_active and mystery_tour.allow_current_tour_swim())
 	var ui_blk := ui_root != null and ui_root.is_any_modal_open()
 	var chk := swim_state.can_enter(closet != null and closet.is_wearing_wetsuit(), on_entry, in_int, on_t, ui_blk, allow_tour_swim)
 	if not bool(chk.get("ok", false)):
@@ -14255,6 +14428,9 @@ func resolve_dive_catch_op() -> Dictionary:
 		return d_out
 	, "dive:%s" % canon_sid, {"spawn_id": canon_sid})
 	if bool(res.get("ok", false)):
+		if is_home_multiplayer():
+			home_visit.facts["潜海"] = true
+			harbor_net.send_state({"reaction":"sparkle"})
 		swim_state.consume_dive_window()
 	return res
 
@@ -14604,7 +14780,17 @@ func _on_design_ground(design_id: String) -> void:
 		var lm := _require_land_mode(false, false)
 		if not bool(lm.get("ok", false)):
 			return lm
-		return designs.apply_to_ground(tile_map, pc.x, pc.y, design_id)
+		if not terraforming.has_permit("permit_path_custom"):
+			return {"ok": false, "reason": "permit_required"}
+		var guard := terraforming.can_terraform_cell("path", pc.x, pc.y, tile_map, Vector2i(-1, -1), _collect_active_npc_cells())
+		if not guard.ok:
+			return guard
+		var old_path := tile_map.get_path(pc.x, pc.y)
+		tile_map.set_path(pc.x, pc.y, 0)
+		var applied := designs.apply_to_ground(tile_map, pc.x, pc.y, design_id)
+		if applied.ok and Strokes.ROAD.has(old_path):
+			return BuildMaterials.new(pockets, home).consume_build_materials({Strokes.ROAD[old_path]: -1})
+		return applied
 	)
 	if bool(res.get("ok", false)):
 		ValleyPocketUiTheme.play_sfx("confirm", self)
@@ -14612,8 +14798,9 @@ func _on_design_ground(design_id: String) -> void:
 			world_props.sync_m5_world_effects(diving, designs)
 		if ui_root != null:
 			ui_root.design_modal.set_status("已铺设地砖图案")
+		_sync_terraform({"cells": [pc], "dirty_acres": terraforming.compute_dirty_acres_with_halo(pc.x, pc.y)})
 	elif ui_root != null:
-		ui_root.design_modal.set_status("此处无法铺设图案")
+		ui_root.design_modal.set_status("请先兑换匠造与花砖铺装许可" if res.get("reason") == "permit_required" else "此处无法铺设图案")
 
 
 func _on_design_flag(design_id: String) -> void:
@@ -15225,6 +15412,8 @@ func _collect_active_npc_cells() -> Array[Vector2i]:
 
 
 func _deactivate_terraforming_helmet() -> void:
+	terraform_strokes = Strokes.new()
+	_set_build_grid(false, Vector2i(-1, -1))
 	_terraform_hover_cell = Vector2i(-1, -1)
 	if terraforming != null and terraforming.helmet_on:
 		terraforming.force_helmet_off()
@@ -15234,10 +15423,28 @@ func _deactivate_terraforming_helmet() -> void:
 		ui_root.sync_terraforming_bar(false, false)
 
 
+func _set_build_grid(active: bool, c: Vector2i) -> void:
+	if terrain_chunks == null or terrain_chunks.mat_ground == null:
+		return
+	var mat := terrain_chunks.mat_ground
+	if mat.get_shader_parameter("show_build_grid") != active:
+		mat.set_shader_parameter("show_build_grid", active)
+	if active:
+		var wp := tile_map.cell_center_world(c.x, c.y) if tile_map.in_bounds(c.x, c.y) else Vector3(9999, 0, 9999)
+		mat.set_shader_parameter("hovered_cell_center", Vector2(wp.x, wp.z))
+
+
 func _tick_m7_outdoor_runtime(pc: Vector2i, on_tour_live: bool) -> void:
 	if terraforming == null or world_props == null:
 		return
-	var show_tf := terraforming.helmet_on and (not on_tour_live) and (swim_state == null or not swim_state.is_in_water())
+	world_props.hero = player_actor
+	var wet := is_currently_raining()
+	if wet != world_props.raining:
+		world_props.raining = wet
+		world_props.sync_active_props(IsleTileMapScript.cell_to_acre(pc.x, pc.y), 1, true)
+	var show_tf := terraforming.helmet_on and (ui_root == null or not ui_root.is_modal_open("outdoor_decor_ui")) and (not on_tour_live) and (swim_state == null or not swim_state.is_in_water())
+	var decor := ui_root != null and ui_root.is_modal_open("outdoor_decor_ui")
+	_set_build_grid(show_tf or decor, ui_root.outdoor_decor_ui._cand_cell if decor else _terraform_hover_cell)
 	if not show_tf:
 		world_props.update_terraform_cursor(false, Vector2i(-1, -1), "build", 0)
 		if ui_root != null:
@@ -15246,20 +15453,29 @@ func _tick_m7_outdoor_runtime(pc: Vector2i, on_tour_live: bool) -> void:
 	var tc := _terraform_hover_cell if (_terraform_hover_cell.x >= 0 and tile_map.in_bounds(_terraform_hover_cell.x, _terraform_hover_cell.y)) else (pc + _get_facing_cell_dir())
 	var op_chk := "path"
 	if terraforming.active_mode == "water":
-		op_chk = "water"
+		op_chk = terraforming.water_op
 	elif terraforming.active_mode == "chamfer":
 		op_chk = "chamfer"
 	elif terraforming.active_mode == "cliff":
-		op_chk = "cliff_down" if (tile_map.in_bounds(tc.x, tc.y) and tile_map.get_height(tc.x, tc.y) >= 3) else "cliff_up"
+		op_chk = "cliff_up" if terraforming.cliff_raise else "cliff_down"
 	var chk := terraforming.can_terraform_cell(op_chk, tc.x, tc.y, tile_map, pc, _collect_active_npc_cells())
 	var ok_c := bool(chk.get("ok", false))
 	var sk := "blocked"
 	if ok_c:
 		sk = "carve" if (terraforming.active_mode == "water" and not tile_map.is_freshwater_cell(tc.x, tc.y)) else "build"
-	var cmask := tile_map.get_effective_chamfer_mask(tc.x, tc.y) if tile_map.in_bounds(tc.x, tc.y) else 0
+	var cmask := terraform_strokes.corner if op_chk == "chamfer" else 0
 	world_props.update_terraform_cursor(true, tc, sk, cmask)
 	if ui_root != null:
 		ui_root.sync_terraforming_bar(true, ok_c)
+		var g := tile_map.get_ground(tc.x, tc.y)
+		if op_chk == "water":
+			op_chk = "carve_freshwater" if g == IsleTileMapScript.Ground.GRASS else "reclaim_grass"
+		var costs := Strokes.cost(op_chk, g, terraforming.selected_path_kind)
+		var labels := PackedStringArray()
+		var ledger := BuildMaterials.new(pockets, home)
+		for id: String in costs:
+			labels.append("%s ×%d / %d" % [db.get_item_name(id), costs[id], ledger.available(id)])
+		ui_root.terraforming_bar.set_stock("口袋+仓  " + "   ".join(labels) if not labels.is_empty() else "")
 
 
 func _on_terraform_mode_selected(mode: String) -> void:
@@ -15300,6 +15516,8 @@ func toggle_terraforming_helmet_op(force_state: int = -1) -> Dictionary:
 			if ui_root != null:
 				ui_root.close_all_modals()
 				ui_root.sync_terraforming_bar(true, true)
+			if camera_rig != null:
+				camera_rig.set_follow_actor(false)
 	elif ui_root != null:
 		var rr := String(res.get("reason", ""))
 		if rr == "designer_locked" or rr == "designer_app_locked":
@@ -15307,6 +15525,43 @@ func toggle_terraforming_helmet_op(force_state: int = -1) -> Dictionary:
 		else:
 			ui_root.show_toast("仅限户外陆地")
 	return res
+
+
+func _build_command(command: String) -> void:
+	match command:
+		"toggle":
+			if not is_building_place_mode():
+				toggle_terraforming_helmet_op()
+		"decor":
+			if terraforming.helmet_on and toggle_terraforming_helmet_op(0).ok:
+				ui_root.open_outdoor_workbench()
+		"undo", "redo":
+			if terraforming.helmet_on and _require_land_mode(false, false).ok:
+				var res := terraform_strokes.replay(self, command == "redo")
+				if res.ok:
+					_sync_terraform(res)
+				var error: Dictionary = res.skipped if res.ok else res
+				if not error.is_empty():
+					_terraform_error(error)
+
+
+func _sync_terraform(res: Dictionary) -> void:
+	var dirty: Array = res.dirty_acres
+	if terrain_chunks != null:
+		for c: Vector2i in res.cells:
+			terrain_chunks.patch_grid_data_halo(c.x, c.y, 2)
+		for ac: Vector2i in dirty:
+			terrain_chunks.rebuild_acre(ac.x, ac.y)
+	if tile_nav != null:
+		tile_nav.patch_acres(dirty)
+	if sea_field != null and not tile_map.is_lake() and res.get("sea_changed", false):
+		sea_field.rebuild(tile_map, tile_nav)
+	if world_props != null:
+		var c: Vector2i = res.cells.back()
+		world_props.sync_active_props(IsleTileMapScript.cell_to_acre(c.x, c.y), 1, true)
+		world_props.sync_m5_world_effects(diving, designs)
+	if ui_root != null and ui_root.hud != null:
+		ui_root.hud.rebuild_minimap_texture()
 
 
 func terraform_apply_op(target_cell: Vector2i = Vector2i(-1, -1), cliff_raise: bool = true, chamfer_bit: int = 0) -> Dictionary:
@@ -15319,58 +15574,39 @@ func terraform_apply_op(target_cell: Vector2i = Vector2i(-1, -1), cliff_raise: b
 		return {"ok": false, "reason": "helmet_off"}
 	var pc := get_player_cell()
 	var tc := target_cell if target_cell.x >= 0 else (_terraform_hover_cell if (_terraform_hover_cell.x >= 0 and tile_map.in_bounds(_terraform_hover_cell.x, _terraform_hover_cell.y)) else (pc + _get_facing_cell_dir()))
-	var npc_cells := _collect_active_npc_cells()
-	var res := session.commit_op("player", "terraform", func() -> Dictionary:
-		match terraforming.active_mode:
-			"path":
-				return terraforming.apply_path_at(tc.x, tc.y, terraforming.selected_path_kind, tile_map, pc, npc_cells, designs, terraforming.selected_design_slot)
-			"water":
-				return terraforming.apply_water_at(tc.x, tc.y, tile_map, pc, npc_cells, designs)
-			"cliff":
-				return terraforming.apply_cliff_at(tc.x, tc.y, cliff_raise, tile_map, pc, npc_cells, designs)
-			"chamfer":
-				return terraforming.apply_chamfer_toggle_at(tc.x, tc.y, chamfer_bit, tile_map, pc, npc_cells)
-		return {"ok": false, "reason": "invalid_mode"}
-	)
-	if bool(res.get("ok", false)):
-		var op_k := String(res.get("op", "path"))
-		var dirty_acres: Array = res.get("dirty_acres", []) as Array
-		# Atomic 5-step real-time 3D terrain + nav + sea + prop sync pipeline!
+	var res := terraform_strokes.apply(self, tc, cliff_raise, chamfer_bit if chamfer_bit != 0 else terraform_strokes.corner)
+	if res.ok:
+		var op_k := String(res.op)
 		var rb_t0 := Time.get_ticks_usec()
-		if terrain_chunks != null:
-			terrain_chunks.patch_grid_data_halo(tc.x, tc.y, 2)
-			for ac_v in dirty_acres:
-				var ac := ac_v as Vector2i
-				terrain_chunks.rebuild_acre(ac.x, ac.y)
-		if tile_nav != null and not dirty_acres.is_empty():
-			tile_nav.patch_acres(dirty_acres)
-		if sea_field != null and op_k in ["carve_water", "fill_water", "carve_waterfall", "cliff_up", "cliff_down"] and _is_near_coastal_beach(tc, 2):
-			sea_field.rebuild(tile_map, tile_nav)
-		res["rebuild_ms"] = float(Time.get_ticks_usec() - rb_t0) / 1000.0
+		_sync_terraform(res)
+		res.rebuild_ms = float(Time.get_ticks_usec() - rb_t0) / 1000.0
 		if world_props != null:
-			world_props.sync_active_props(IsleTileMapScript.cell_to_acre(tc.x, tc.y), 1, true)
-			world_props.sync_m5_world_effects(diving, designs)
-			world_props.spawn_terraform_puff(tile_map.cell_center_world(tc.x, tc.y), op_k in ["carve_water", "carve_waterfall"])
-		if ui_root != null and ui_root.hud != null:
-			ui_root.hud.rebuild_minimap_texture()
+			world_props.spawn_terraform_puff(tile_map.cell_center_world(tc.x, tc.y), op_k in ["carve_water", "carve_waterfall", "carve_sea"])
 		_play_world_foley("water_plop" if op_k in ["carve_water", "carve_waterfall"] else "wood_tap")
 		ValleyPocketUiTheme.play_sfx("confirm", self)
-	else:
-		if world_props != null:
-			world_props.trigger_terraform_blocked_shake()
-		ValleyPocketUiTheme.play_sfx("deny", self)
-		if ui_root != null:
-			var rr := String(res.get("reason", ""))
-			if rr == "permit_required": ui_root.show_toast("需先兑换施工许可")
-			elif rr == "max_cliff_tier_reached": ui_root.show_toast("已达最高层")
-			elif rr == "water_retaining_wall": ui_root.show_toast("需先填平上方水域")
-			elif rr == "building_footprint_locked": ui_root.show_toast("建筑范围不可施工")
-			elif rr == "bridge_abutment_locked" or rr == "incline_access_locked": ui_root.show_toast("桥坡范围不可施工")
-			elif rr == "river_mouth_protected" or rr == "plaza_protected" or rr == "landmark_protected": ui_root.show_toast("地标范围不可改造")
-			elif rr == "occupied_by_placement": ui_root.show_toast("请先清理地上物品")
-			elif rr == "not_convex_corner": ui_root.show_toast("仅限凸角倒角")
-			else: ui_root.show_toast("此处无法施工")
+	elif res.get("reason") not in ["stroke_layer", "unchanged"]:
+		_terraform_error(res)
 	return res
+
+
+func _terraform_error(res: Dictionary) -> void:
+	if world_props != null:
+		world_props.trigger_terraform_blocked_shake()
+	ValleyPocketUiTheme.play_sfx("deny", self)
+	if ui_root != null:
+		var rr := String(res.get("reason", ""))
+		if rr == "missing_material": ui_root.show_toast("缺少 %s ×%d" % [db.get_item_name(res.item), res.missing])
+		elif rr == "storage_full": ui_root.show_toast("请先腾出口袋或仓库空间")
+		elif rr == "no_history": ui_root.show_toast("暂无可回放的施工")
+		elif rr == "permit_required": ui_root.show_toast("需先兑换施工许可")
+		elif rr == "max_cliff_tier_reached": ui_root.show_toast("已达最高层")
+		elif rr == "water_retaining_wall": ui_root.show_toast("需先填平上方水域")
+		elif rr == "building_footprint_locked": ui_root.show_toast("建筑范围不可施工")
+		elif rr == "bridge_abutment_locked" or rr == "incline_access_locked": ui_root.show_toast("桥坡范围不可施工")
+		elif rr == "plaza_protected" or rr == "landmark_protected": ui_root.show_toast("地标范围不可改造")
+		elif rr == "occupied_by_placement": ui_root.show_toast("请先清理地上物品")
+		elif rr == "not_convex_corner": ui_root.show_toast("仅限凸角倒角")
+		else: ui_root.show_toast("此处无法施工")
 
 
 func water_cell_op(target_cell: Vector2i = Vector2i(-1, -1)) -> Dictionary:
@@ -16510,12 +16746,12 @@ func _apply_checkin_region_preview(is_lake: bool, layout_idx: int) -> void:
 	if not _is_checkin_vista_open() or tile_map == null:
 		return
 	var hm: String = String(ui_root.onboarding_ui.chosen_hemisphere) if (ui_root != null and ui_root.has_modal_built("onboarding_ui")) else tile_map.hemisphere
-	var nm := String(IsleIslandGenScript.LAKE_NAMES[posmod(layout_idx, 4)]) if is_lake else String(tile_map.island_name)
+	var nm := String(IsleIslandGenScript.LAKE_NAMES[posmod(layout_idx, 6)]) if is_lake else String(tile_map.island_name)
 	var vis := _resolve_visual_season_state()
 	var s_id := String(vis["season_id"])
 	var snow := float(vis["snow_cover"])
 	var sakura := bool(vis["sakura_tinted"])
-	IsleIslandGenScript.generate_island(tile_map, session.world_seed, layout_idx, hm, nm, is_lake)
+	IsleIslandGenScript.generate_island(tile_map, session.world_seed, layout_idx, hm, nm, is_lake, ui_root.onboarding_ui.gen_params)
 	if terrain_chunks != null:
 		# Clear before applying season state & rebuilding texture so stale chunks aren't rebuilt then discarded.
 		terrain_chunks.clear_all_chunks()
@@ -16703,6 +16939,8 @@ func _sync_isle_atmosphere(force: bool = false) -> void:
 	if terrain_chunks != null:
 		terrain_chunks.apply_time_of_day(shade_bias, night_tint, rain_amt_f, night_w * 0.72, rainbow_amt_f, tide_lvl_f, moon_glow_f)
 		terrain_chunks.apply_weather_environment(w_sample)
+		if world_props != null:
+			world_props.sync_design_weather(rain_amt_f, terrain_chunks.current_snow_cover)
 		var rp_seed := IsleHarborExcursionScript.HARBOR_WEATHER_SEED if is_on_harbor() else session.world_seed
 		var rp_dk := harbor_excursion.get_harbor_day_key() if is_on_harbor() else clock.get_current_day_key()
 		_low_tide_rock_pool_cells = terrain_chunks.get_low_tide_rock_pool_cells(tide_lvl_f, rp_seed, rp_dk)
@@ -17102,7 +17340,73 @@ func _on_toggle_room_ceiling_light() -> void:
 	_sync_isle_atmosphere(true)
 
 
+func _needs_infra_migration() -> bool:
+	if not construction.active_project.is_empty() or not construction.built_bridges.is_empty() or not construction.built_inclines.is_empty():
+		return true
+	for pid in tile_map.bridges:
+		if not tile_map.placements.has(pid):
+			return true
+	for r in tile_map.ramps.values():
+		if tile_map.get_ground_placement_at(r.cx, r.cz).get("kind") != "incline_furniture":
+			return true
+	return false
+
+
+func _sync_infra(res: Dictionary) -> void:
+	if not res.get("ok", false) or not res.has("dirty_acres"):
+		return
+	if terrain_chunks != null:
+		terrain_chunks.sync_grid_data_texture()
+		for ac in res.dirty_acres:
+			terrain_chunks.rebuild_acre(ac.x, ac.y)
+	if world_props != null:
+		world_props.sync_bridges()
+
+
+func change_outdoor_setting(pid: String, key: String, value := "") -> void:
+	if is_away_from_main_island() or not tile_map.placements.has(pid):
+		return
+	var p: Dictionary = tile_map.placements[pid].duplicate(true)
+	var md: Dictionary = p.get("meta", {})
+	match key:
+		"locked", "growth_locked":
+			md[key] = not bool(md.get(key, false))
+		"gate_mode":
+			if not String(p.item_id).begins_with("fence_gate_") or value not in ["auto", "open", "bolted"]:
+				return
+			var cell := Vector2i(p.cx, p.cz)
+			if value == "bolted" and (cell == get_player_cell() or cell in _collect_active_npc_cells()):
+				ui_root.show_toast("有人正在通行")
+				return
+			md.gate_mode = value
+			p.blocking = value == "bolted"
+		"sign_design":
+			if designs.slots.is_empty() or not db.item_has_tag(p.item_id, "sign"):
+				return
+			md.design_id = _next_sign_design(md.get("design_id", ""))
+		_:
+			return
+	p.meta = md
+	var result := session.commit_op("player", "outdoor_decor_setting", func() -> Dictionary:
+		return {"ok": tile_map.update_placement(pid, p)}
+	, "", {}, true)
+	if result.ok:
+		var ac := IsleTileMapScript.cell_to_acre(p.cx, p.cz)
+		tile_nav.patch_acres([ac])
+		world_props.sync_active_props(ac, 1, true)
+
+
+func _next_sign_design(current: String) -> String:
+	for i in range(designs.slots.size()):
+		if designs.slots[i].id == current:
+			return designs.slots[(i + 1) % designs.slots.size()].id
+	return designs.slots[0].id
+
+
 func _on_outdoor_place_committed(slot_idx: int, cell: Vector2i, rot_deg: int) -> void:
+	if is_visiting_home():
+		home_visit.ops.request("place",{"cx":cell.x,"cz":cell.y,"rot":posmod(rot_deg / 90,4),"slot":slot_idx})
+		return
 	if _is_player_resting():
 		if ui_root != null:
 			ui_root.show_toast("需先起身")
@@ -17110,12 +17414,14 @@ func _on_outdoor_place_committed(slot_idx: int, cell: Vector2i, rot_deg: int) ->
 	if is_away_from_main_island():
 		return
 	var pc := get_player_cell()
-	var pre_op_sd := pockets.get_slot(slot_idx)
+	var pre_op_sd := IsleTreesScript.Layout.source(pockets, home, slot_idx)
 	var npc_cells: Array[Vector2i] = world_props.get_occupied_npc_cells() if world_props != null else []
 	var res := session.commit_op("player", "outdoor_decor_place", func() -> Dictionary:
 		var lm := _require_land_mode(false, false)
 		if not bool(lm.get("ok", false)):
 			return lm
+		if db.get_item(pre_op_sd.get("id", "")).has("infra_kind"):
+			return {"ok":false,"reason":"home_construction_paused"} if is_home_multiplayer() else Infra.apply(tile_map, db, pockets, home, npc_cells + [pc], "", cell, rot_deg, slot_idx)
 		if String(pre_op_sd.get("id", "")) == IsleFishingScript.LAKE_CREEL_ITEM_ID:
 			var cr_pl := IsleFishingScript.place_lake_creel(cell, tile_map, clock.get_current_day_key())
 			if bool(cr_pl.get("ok", false)):
@@ -17125,14 +17431,29 @@ func _on_outdoor_place_committed(slot_idx: int, cell: Vector2i, rot_deg: int) ->
 					var cr_pl_m: Dictionary = cr_pl_e.get("meta", {}) as Dictionary if (cr_pl_e.get("meta") is Dictionary) else {}
 					cr_pl_e["meta"] = IsleTreesScript.preserve_harbor_gift_meta(pre_op_sd.get("meta", {}) as Dictionary if (pre_op_sd.get("meta") is Dictionary) else {}, cr_pl_m)
 					tile_map.update_placement(cr_pl_pid, cr_pl_e)
-				pockets.remove_slot(slot_idx, 1)
+				IsleTreesScript.Layout.consume(pockets, home, slot_idx)
 				cr_pl["touched_acres"] = [IsleTileMapScript.cell_to_acre(cell.x, cell.y)]
 			return cr_pl
-		var pl_r := trees.place_furniture_from_pocket(slot_idx, pc, Vector2i.ZERO, rot_deg, cell, npc_cells)
+		var iid := String(pre_op_sd.get("id", ""))
+		if IslePocketsScript.is_slot_dict_locked(pre_op_sd):
+			return {"ok": false, "reason": "locked"}
+		if db.get_item_category(iid) in ["seed", "flower", "fruit"] or iid == "potted_tree" or iid.begins_with("start_"):
+			if cell in npc_cells:
+				return {"ok": false, "reason": "overlaps_npc"}
+			var packet := IslePocketsScript.new()
+			packet.setup(db)
+			packet.slots[0] = pre_op_sd.duplicate(true)
+			var planted := rocks_dig.plant_from_pocket(0, cell, tile_map, packet, db, nook_miles, pc, flora_genetics, farming, gyroids, session.world_seed, clock.get_current_day_key(), is_currently_raining())
+			if planted.ok:
+				IsleTreesScript.Layout.consume(pockets, home, slot_idx)
+				planted.entry = tile_map.get_any_placement_at(cell.x, cell.y)
+			return planted
+		var pl_r := trees.place_furniture_from_pocket(slot_idx, pc, Vector2i.ZERO, rot_deg, cell, npc_cells, home, world_props.catalog if world_props != null else null)
 		if bool(pl_r.get("ok", false)):
 			sync_decor_placed_peak()
 		return pl_r
 	, "", {}, true)
+	_sync_infra(res)
 	if bool(res.get("ok", false)):
 		var op_wp := tile_map.cell_center_world(cell.x, cell.y) + Vector3(0.0, 0.16, 0.0)
 		play_actor_interaction(player_actor, "place_item", op_wp, String(pre_op_sd.get("id", "")), String(pre_op_sd.get("variant", "")), "place")
@@ -17143,7 +17464,7 @@ func _on_outdoor_place_committed(slot_idx: int, cell: Vector2i, rot_deg: int) ->
 		var p_acres: Array = res.get("touched_acres", [IsleTileMapScript.cell_to_acre(cell.x, cell.y)]) as Array
 		if tile_nav != null:
 			tile_nav.patch_acres(p_acres)
-		if sea_field != null and _is_near_coastal_beach(cell, 2):
+		if sea_field != null and (res.has("dirty_acres") or _is_near_coastal_beach(cell, 2)):
 			sea_field.rebuild(tile_map, tile_nav)
 		if terrain_chunks != null and terrain_chunks.has_method("patch_grid_data_halo"):
 			terrain_chunks.patch_grid_data_halo(cell.x, cell.y, 2)
@@ -17166,6 +17487,9 @@ func _on_outdoor_place_committed(slot_idx: int, cell: Vector2i, rot_deg: int) ->
 
 
 func _on_outdoor_move_committed(pid: String, cell: Vector2i, rot_deg: int) -> void:
+	if is_visiting_home():
+		home_visit.ops.request("move",{"pid":pid,"cx":cell.x,"cz":cell.y,"rot":posmod(rot_deg / 90,4)})
+		return
 	if _is_player_resting() or (_outdoor_seated and player_actor.occupied_socket_uid.begins_with(pid + ":")):
 		if world_props != null:
 			world_props.set_hidden_edit_prop("")
@@ -17191,8 +17515,11 @@ func _on_outdoor_move_committed(pid: String, cell: Vector2i, rot_deg: int) -> vo
 		var lm := _require_land_mode(false, false)
 		if not bool(lm.get("ok", false)):
 			return lm
-		return trees.move_placed_furniture(pid, cell, rot_deg, tile_map, db, pc, npc_cells)
+		if tile_map.placements.get(pid, {}).get("kind") in Infra.KINDS:
+			return {"ok":false,"reason":"home_construction_paused"} if is_home_multiplayer() else Infra.apply(tile_map, db, pockets, home, npc_cells + [pc], pid, cell, rot_deg)
+		return trees.move_placed_furniture(pid, cell, rot_deg, tile_map, db, pc, npc_cells, world_props.catalog if world_props != null else null)
 	, "", {}, true)
+	_sync_infra(res)
 	if bool(res.get("ok", false)):
 		if was_occupied:
 			autonomy.evict_seat(pid, world_props, tile_map)
@@ -17205,7 +17532,7 @@ func _on_outdoor_move_committed(pid: String, cell: Vector2i, rot_deg: int) -> vo
 		var m_acres: Array = res.get("touched_acres", [IsleTileMapScript.cell_to_acre(cell.x, cell.y)]) as Array
 		if tile_nav != null:
 			tile_nav.patch_acres(m_acres)
-		if sea_field != null and (_is_near_coastal_beach(cell, 2) or (old_cell.x >= 0 and _is_near_coastal_beach(old_cell, 2))):
+		if sea_field != null and (res.has("dirty_acres") or (_is_near_coastal_beach(cell, 2) or (old_cell.x >= 0 and _is_near_coastal_beach(old_cell, 2)))):
 			sea_field.rebuild(tile_map, tile_nav)
 		if terrain_chunks != null and terrain_chunks.has_method("patch_grid_data_halo"):
 			terrain_chunks.patch_grid_data_halo(cell.x, cell.y, 2)
@@ -17234,6 +17561,9 @@ func _on_outdoor_move_committed(pid: String, cell: Vector2i, rot_deg: int) -> vo
 
 
 func _on_outdoor_stow_committed(pid: String) -> void:
+	if is_visiting_home():
+		home_visit.ops.request("stow",{"pid":pid})
+		return
 	if _is_player_resting() or (_outdoor_seated and player_actor.occupied_socket_uid.begins_with(pid + ":")):
 		if world_props != null:
 			world_props.set_hidden_edit_prop("")
@@ -17250,12 +17580,16 @@ func _on_outdoor_stow_committed(pid: String) -> void:
 			return lm
 		if tile_map != null and tile_map.placements.has(pid):
 			var st_pd: Dictionary = tile_map.placements[pid] as Dictionary
+			if st_pd.get("kind") in Infra.KINDS:
+				var occupied := world_props.get_occupied_npc_cells() if world_props != null else []
+				return {"ok":false,"reason":"home_construction_paused"} if is_home_multiplayer() else Infra.apply(tile_map, db, pockets, home, occupied + [get_player_cell()], pid, Vector2i.ZERO, 0, -1, true)
 			var st_iid_chk := String(st_pd.get("item_id", ""))
 			var st_md_chk: Dictionary = st_pd.get("meta", {}) as Dictionary if (st_pd.get("meta") is Dictionary) else {}
 			if IsleHabitatsScript.is_enclosure_item(st_iid_chk, db) and IsleHabitatsScript.is_habitat_non_empty(st_md_chk):
 				return {"ok": false, "reason": "habitat_not_empty"}
-		return trees.pickup_placed_furniture(pid, tile_map, pockets, db)
+		return trees.pickup_placed_furniture(pid, tile_map, pockets, db, home)
 	, "", {}, true)
+	_sync_infra(res)
 	if bool(res.get("ok", false)):
 		_outdoor_light_off_pids.erase(pid)
 		if was_occupied:
@@ -17274,7 +17608,7 @@ func _on_outdoor_stow_committed(pid: String) -> void:
 		var s_acres: Array = res.get("touched_acres", [IsleTileMapScript.cell_to_acre(st_cell.x, st_cell.y)]) as Array
 		if tile_nav != null:
 			tile_nav.patch_acres(s_acres)
-		if sea_field != null and _is_near_coastal_beach(st_cell, 2):
+		if sea_field != null and (res.has("dirty_acres") or _is_near_coastal_beach(st_cell, 2)):
 			sea_field.rebuild(tile_map, tile_nav)
 		if terrain_chunks != null and terrain_chunks.has_method("patch_grid_data_halo"):
 			terrain_chunks.patch_grid_data_halo(st_cell.x, st_cell.y, 2)
@@ -17300,7 +17634,7 @@ func _on_outdoor_stow_committed(pid: String) -> void:
 			if rsn == "habitat_not_empty":
 				ui_root.show_toast("请先取出生态缸里的生物")
 			else:
-				ui_root.show_toast("口袋已满" if rsn in ["pocket_full", "pockets_full"] else "无法收起")
+				ui_root.show_toast("口袋已满" if rsn in ["pocket_full", "pockets_full"] else String(res.get("label", "无法收起")))
 
 
 func _handle_outdoor_furniture_interact(act: Dictionary) -> void:
@@ -17345,7 +17679,7 @@ func _handle_outdoor_furniture_interact(act: Dictionary) -> void:
 		var hint: Vector3 = act.get("seat_hint", player_actor.current_anchor_pos)
 		var free_seat: Dictionary = {}
 		var harbor_wire_seat_uid := ""
-		if is_on_harbor():
+		if is_multiplayer_active():
 			var pl_meta: Dictionary = placement.get("meta", {}) as Dictionary if (placement.get("meta") is Dictionary) else {}
 			var is_shared_f := bool(pl_meta.get("harbor_shared_furn", false))
 			var f_uid_h := String(pl_meta.get("harbor_furn_uid", pid))
@@ -17377,7 +17711,7 @@ func _handle_outdoor_furniture_interact(act: Dictionary) -> void:
 			if ui_root != null:
 				ui_root.show_toast("已有伙伴坐着")
 			return
-		var harbor_sit_sync := is_on_harbor() and not harbor_wire_seat_uid.is_empty()
+		var harbor_sit_sync := is_multiplayer_active() and not harbor_wire_seat_uid.is_empty()
 		if harbor_sit_sync:
 			_harbor_suppress_held_sync = true
 		_take_seat(free_seat, false)
@@ -18120,7 +18454,7 @@ func _build_camera_capture_context() -> Dictionary:
 		"room": room_s,
 		"weather": w_s,
 	}
-	if on_hb:
+	if is_multiplayer_active():
 		var cam: Camera3D = game.get("pixel_cam") as Camera3D if game != null else null
 		var vp_sz := Vector2.ZERO
 		if cam != null and cam.get_viewport() != null:
@@ -18156,8 +18490,8 @@ func _build_camera_capture_context() -> Dictionary:
 			ctx["viewport_size"] = vp_sz
 		ctx["focus_pos"] = focus_p
 		ctx["residents"] = residents
-		ctx["is_harbor"] = true
-		ctx["is_harbor_nye"] = bool(nye_ev.get("is_nye", false))
+		ctx["is_harbor"] = on_hb
+		ctx["is_harbor_nye"] = on_hb and bool(nye_ev.get("is_nye", false))
 		ctx["max_dist_m"] = 34.0
 		ctx["min_norm"] = 0.03
 		ctx["max_norm"] = 0.97
@@ -18165,6 +18499,9 @@ func _build_camera_capture_context() -> Dictionary:
 
 
 func _on_camera_polaroid_captured(photo_info: Dictionary) -> void:
+	if is_home_multiplayer():
+		home_visit.facts["合影"] = true
+		return
 	if is_on_harbor() or String(photo_info.get("site", "")) == "harbor":
 		_harbor_last_auto_photo_info = photo_info.duplicate(true)
 		if harbor_excursion != null:
@@ -18887,10 +19224,26 @@ func _resolve_tabletop_box_id_from_placement(item_id: String, meta: Dictionary) 
 	return ""
 
 
+var _home_box_source := {}
+
+
 func _append_tabletop_box_context_actions(actions: Array[Dictionary], box_id: String, furn_uid: String, stand_pos: Vector3, face_pos: Vector3) -> void:
 	var active_tid := _find_harbor_table_for_furn(furn_uid)
+	if is_home_multiplayer() and home_visit.public_boxes.has(box_id) and not furn_uid.is_empty():
+		var summary: Dictionary = home_visit.public_boxes[box_id]
+		if active_tid != "":
+			actions.append({"kind":"tabletop_box_join","table_id":active_tid,"label":"加入对局","icon":"users","immediate":true})
+			actions.append({"kind":"tabletop_box_spectate","table_id":active_tid,"label":"围观对局","icon":"search","immediate":true})
+			return
+		var owned := ugc_registry.get_tabletop_box_meta(box_id)
+		if owned.get("manifest_hash") != summary.manifest_hash:
+			for game_info in summary.get("games",[]):
+				actions.append({"kind":"home_table_open","box_id":box_id,"furn_uid":furn_uid,"manifest_hash":summary.manifest_hash,
+					"game_id":game_info.get("game_id",""),"zone":multiplayer_zone(),"label":"开桌 · "+String(game_info.get("title",summary.title)),"icon":"book","immediate":true})
+			return
 	actions.append({
 		"kind": "tabletop_box_open",
+		"furn_uid":furn_uid,
 		"box_id": box_id,
 		"label": "回桌 / 开桌" if (not active_tid.is_empty() or (tabletop_bridge != null and tabletop_bridge.has_active_table())) else "开桌游玩",
 		"icon": "book",
@@ -18922,7 +19275,7 @@ func _find_harbor_table_for_furn(furn_uid: String) -> String:
 
 func _collect_invitable_tabletop_peers() -> Array[Dictionary]:
 	var out: Array[Dictionary] = []
-	if is_on_harbor() and harbor_peers != null:
+	if is_multiplayer_active() and harbor_peers != null:
 		var local_z := String(harbor_peers.call("get_local_zone")) if harbor_peers.has_method("get_local_zone") else ("cafe" if is_in_harbor_cafe() else "outdoors")
 		var peers_v: Variant = null
 		if harbor_peers.has_method("list_visible_peers"):
@@ -18935,7 +19288,7 @@ func _collect_invitable_tabletop_peers() -> Array[Dictionary]:
 				if pv is Dictionary:
 					var pd := pv as Dictionary
 					var fp := String(pd.get("fp_id", pd.get("id", ""))).strip_edges().to_lower()
-					if not fp.is_empty() and not seen.has(fp) and (tabletop_bridge == null or not tabletop_bridge.is_blocked(fp)):
+					if fp != "starter_uchi" and not fp.is_empty() and not seen.has(fp) and (tabletop_bridge == null or not tabletop_bridge.is_blocked(fp)):
 						seen[fp] = true
 						out.append({"id": fp, "name": String(pd.get("name", "旅人")), "kind": "harbor_peer"})
 		var raw_peers: Variant = harbor_peers.get("_peers")
@@ -18948,7 +19301,7 @@ func _collect_invitable_tabletop_peers() -> Array[Dictionary]:
 					continue
 				var pd := pd_v as Dictionary
 				var fp := String(pd.get("fp_id", fp_k)).strip_edges().to_lower()
-				if fp.is_empty() or seen.has(fp):
+				if fp.is_empty() or fp == "starter_uchi" or seen.has(fp):
 					continue
 				if tabletop_bridge != null and tabletop_bridge.is_blocked(fp):
 					continue
@@ -18959,13 +19312,14 @@ func _collect_invitable_tabletop_peers() -> Array[Dictionary]:
 					continue
 				seen[fp] = true
 				out.append({"id": fp, "name": String(pd.get("name", "旅人")), "kind": "harbor_peer"})
-	elif not is_on_harbor():
+	elif not is_multiplayer_active():
 		var partner_nm := db.get_npc_name("starter_uchi") if db != null else "搭档"
 		out.append({"id": "starter_uchi", "name": partner_nm, "kind": "home_partner"})
 	return out
 
 
 func open_tabletop_hub(focus_box_id: String = "") -> void:
+	_home_box_source.clear()
 	if ui_root == null:
 		return
 	_sync_tabletop_identity_to_bridge()
@@ -18975,7 +19329,7 @@ func open_tabletop_hub(focus_box_id: String = "") -> void:
 	var tm := ui_root.tabletop_modal
 	if tm != null:
 		if tm.has_method("set_world_context"):
-			tm.call("set_world_context", _current_tabletop_venue(), is_on_harbor(), _harbor_tables_by_id.values(), _collect_invitable_tabletop_peers())
+			tm.call("set_world_context", _current_tabletop_venue(), is_multiplayer_active(), _harbor_tables_by_id.values(), _collect_invitable_tabletop_peers())
 		tm.set("pocket_availability_provider", Callable(self, "check_tabletop_box_take_pocket"))
 	# If an active table is already running and caller didn't explicitly ask to pick another box:
 	# - Jump straight into play ONLY when status is playing/ended (or local view without status).
@@ -19142,6 +19496,15 @@ func open_harbor_tabletop_from_pocket(box_id: String, game_id: String, play_mode
 	var sk_hashes: Array = board.get("sketch_bundle_hashes", []) as Array
 	var ly_hashes: Array = board.get("layout_bundle_hashes", []) as Array
 	var blobs := (bset["blobs"] as Dictionary).duplicate(true)
+	var private_rules := {}
+	var room: String = harbor_net.current_room_id
+	if is_home_multiplayer() and manifest.get("license","play_only") == "play_only":
+		blobs.clear()
+		m_hash = HomeVisit.Snapshot.add_play_view(bset,blobs)
+		if m_hash.is_empty():
+			return {"ok":false,"reason":"invalid_play_view"}
+		if source_kind == "pocket":
+			private_rules = manifest
 	_harbor_active_table_box = (bset["assembled_box"] as Dictionary).duplicate(true)
 
 	var out_status := {"ok": true, "pending_upload": true, "sent_table_open": false}
@@ -19153,7 +19516,7 @@ func open_harbor_tabletop_from_pocket(box_id: String, game_id: String, play_mode
 			if ui_root != null:
 				ui_root.show_toast("桌游盒素材上传失败，无法开桌，请稍后重试")
 			return
-		var sent := harbor_net.send_table_open(m_hash, m_hash, game_id, play_mode, source_kind, furn_uid, sk_hashes, ly_hashes)
+		var sent := room == harbor_net.current_room_id and harbor_net.send_table_open(m_hash, m_hash, game_id, play_mode, source_kind, furn_uid, sk_hashes, ly_hashes, 0, private_rules)
 		out_status["pending_upload"] = false
 		out_status["sent_table_open"] = sent
 	)
@@ -19166,7 +19529,11 @@ func _on_tabletop_open_requested(params: Dictionary) -> void:
 	var play_mode := String(params.get("play_mode", "rules"))
 	var source_kind := String(params.get("source_kind", "pocket"))
 	var furn_uid := String(params.get("furn_uid", ""))
-	if is_on_harbor() and harbor_net != null and (harbor_net.is_connected_online() or harbor_net.record_sent_for_test):
+	if is_home_multiplayer() and _home_box_source.get("box") == box_id and _home_box_source.get("zone") == multiplayer_zone() and _home_box_source.get("uid","") != "":
+		source_kind = "furniture"
+		furn_uid = _home_box_source.uid
+	_home_box_source.clear()
+	if is_multiplayer_active() and harbor_net != null and (harbor_net.is_connected_online() or harbor_net.record_sent_for_test):
 		_harbor_table_ui_requested = true
 		open_harbor_tabletop_from_pocket(box_id, game_id, play_mode, source_kind, furn_uid)
 		return
@@ -19174,7 +19541,7 @@ func _on_tabletop_open_requested(params: Dictionary) -> void:
 
 
 func _on_tabletop_join_requested(table_id: String, role: String) -> void:
-	if is_on_harbor() and harbor_net != null and (harbor_net.is_connected_online() or harbor_net.record_sent_for_test):
+	if is_multiplayer_active() and harbor_net != null and (harbor_net.is_connected_online() or harbor_net.record_sent_for_test):
 		_harbor_table_ui_requested = true
 		_begin_harbor_table_box_hydration(table_id)
 		harbor_net.send_table_join(table_id, role)
@@ -19190,7 +19557,7 @@ func _on_tabletop_join_requested(table_id: String, role: String) -> void:
 
 
 func _on_tabletop_start_requested(table_id: String) -> void:
-	if is_on_harbor() and harbor_net != null and (harbor_net.is_connected_online() or harbor_net.record_sent_for_test):
+	if is_multiplayer_active() and harbor_net != null and (harbor_net.is_connected_online() or harbor_net.record_sent_for_test):
 		harbor_net.send_table_start(table_id)
 		return
 	if tabletop_bridge != null:
@@ -19238,7 +19605,7 @@ func _on_tabletop_leave_requested(table_id: String) -> void:
 
 
 func _on_tabletop_invite_requested(table_id: String, target_id: String, target_name: String) -> void:
-	if is_on_harbor() and harbor_net != null and (harbor_net.is_connected_online() or harbor_net.record_sent_for_test):
+	if is_multiplayer_active() and harbor_net != null and (harbor_net.is_connected_online() or harbor_net.record_sent_for_test):
 		var tid := table_id if not table_id.is_empty() else _harbor_active_table_id
 		if not tid.is_empty():
 			harbor_net.send_table_invite(tid, target_id)
@@ -19346,7 +19713,7 @@ func push_tabletop_world_event(evt_type: String, payload: Dictionary = {}) -> Di
 		res = tabletop_bridge.push_world_event(evt_type, full_p)
 		if ui_root != null and ui_root.is_tabletop_modal_open() and tabletop_bridge.has_active_table():
 			ui_root.tabletop_modal.call("update_live_view", tabletop_bridge.get_view(tabletop_bridge.get_active_table_id(), _get_local_tabletop_player_id()))
-	if is_on_harbor() and not _harbor_active_table_id.is_empty() and harbor_net != null and (harbor_net.is_connected_online() or harbor_net.record_sent_for_test):
+	if is_multiplayer_active() and not _harbor_active_table_id.is_empty() and harbor_net != null and (harbor_net.is_connected_online() or harbor_net.record_sent_for_test):
 		harbor_net.send_table_world_evt(evt_type, payload, _harbor_active_table_id)
 	return res
 
@@ -19367,7 +19734,7 @@ func _on_harbor_table_opened_or_updated(table: Dictionary) -> void:
 	if not tid.is_empty():
 		_harbor_tables_by_id[tid] = table.duplicate(true)
 	if ui_root != null and ui_root.is_tabletop_modal_open() and ui_root.tabletop_modal != null and ui_root.tabletop_modal.has_method("set_world_context"):
-		ui_root.tabletop_modal.call("set_world_context", _current_tabletop_venue(), is_on_harbor(), _harbor_tables_by_id.values(), _collect_invitable_tabletop_peers())
+		ui_root.tabletop_modal.call("set_world_context", _current_tabletop_venue(), is_multiplayer_active(), _harbor_tables_by_id.values(), _collect_invitable_tabletop_peers())
 	_sync_harbor_tabletop_overlay_pill()
 
 
@@ -19412,6 +19779,8 @@ static func _is_tabletop_view_active_play(view: Dictionary, my_seat_key: String 
 
 
 func _on_harbor_table_view_received(view: Dictionary) -> void:
+	if is_home_multiplayer():
+		home_visit.facts["桌游"] = true
 	var norm_view := IsleTabletopSchemaScript.normalize_wire_view(view)
 	var tid := String(norm_view.get("table_id", ""))
 	if tid.is_empty():
@@ -19440,7 +19809,7 @@ func _on_harbor_table_view_received(view: Dictionary) -> void:
 		if ui_root.is_tabletop_modal_open():
 			var tm_open := ui_root.tabletop_modal
 			if tm_open != null and tm_open.has_method("set_world_context"):
-				tm_open.call("set_world_context", _current_tabletop_venue(), is_on_harbor(), _harbor_tables_by_id.values(), _collect_invitable_tabletop_peers())
+				tm_open.call("set_world_context", _current_tabletop_venue(), is_multiplayer_active(), _harbor_tables_by_id.values(), _collect_invitable_tabletop_peers())
 			var cur_mode := String(tm_open.get("screen_mode")) if tm_open != null else ""
 			if cur_mode == "lobby" and is_active_play:
 				ui_root.open_tabletop_play(tid, _harbor_active_table_view, _harbor_active_table_box, true)
@@ -19455,7 +19824,7 @@ func _on_harbor_table_view_received(view: Dictionary) -> void:
 				var tm_lob := ui_root.tabletop_modal
 				if tm_lob != null:
 					if tm_lob.has_method("set_world_context"):
-						tm_lob.call("set_world_context", _current_tabletop_venue(), is_on_harbor(), _harbor_tables_by_id.values(), _collect_invitable_tabletop_peers())
+						tm_lob.call("set_world_context", _current_tabletop_venue(), is_multiplayer_active(), _harbor_tables_by_id.values(), _collect_invitable_tabletop_peers())
 					tm_lob.set("_is_remote_harbor_table", true)
 					tm_lob.set("_active_table_id", tid)
 					tm_lob.call("update_live_view", _harbor_active_table_view)
@@ -19624,7 +19993,7 @@ func _try_assemble_hydrated_harbor_table_box() -> void:
 		return
 	var asm := IsleTabletopSchemaScript.assemble_box_from_bundles(man, lookup)
 	if bool(asm.get("ok", false)):
-		_harbor_active_table_box = (asm["box"] as Dictionary).duplicate(true)
+		_harbor_active_table_box = IsleTabletopSchemaScript.strip_edit_source_for_play(asm["box"],_get_local_tabletop_player_id()) if is_home_multiplayer() else (asm["box"] as Dictionary).duplicate(true)
 		_harbor_table_hydrate_needed.clear()
 		if ui_root != null and ui_root.is_tabletop_modal_open() and _harbor_active_table_id == _harbor_table_hydrate_tid:
 			if _is_tabletop_view_active_play(_harbor_active_table_view):
@@ -19635,7 +20004,7 @@ func _try_assemble_hydrated_harbor_table_box() -> void:
 
 
 func is_harbor_tabletop_online() -> bool:
-	return is_on_harbor() and harbor_net != null and (harbor_net.is_connected_online() or harbor_net.record_sent_for_test)
+	return is_multiplayer_active() and harbor_net != null and (harbor_net.is_connected_online() or harbor_net.record_sent_for_test)
 
 
 func get_harbor_tabletop_state() -> Dictionary:

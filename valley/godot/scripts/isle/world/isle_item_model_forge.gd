@@ -471,7 +471,18 @@ static func _capture_static_procedural_to_cache(cache_key: String, root: Node3D)
 	}
 
 
+const Landscape = preload("res://scripts/isle/world/isle_landscape.gd")
+
 static func build_item_model(item_id: String, db: IsleContentDBScript, catalog: ValleyCatalog = null, variant_override: String = "", item_meta: Dictionary = {}, spawn_lights: bool = true) -> Node3D:
+	if db != null and (db.item_has_tag(item_id, "landscape") or db.get_item_category(item_id) == "fence" or item_id.begins_with("shrub_")):
+		var landscape := Landscape.new()
+		if item_id.begins_with("fence_"):
+			landscape.fence(item_id, 10, "summer", "auto", false)
+		elif item_id.begins_with("shrub_"):
+			landscape.shrub(item_id, "spring", true)
+		else:
+			landscape.build(item_id)
+		return landscape
 	var root := Node3D.new()
 	root.name = "Model_%s" % item_id
 	if catalog != null:

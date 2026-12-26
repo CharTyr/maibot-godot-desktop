@@ -806,6 +806,16 @@ static func _draw_round_box(
 		_draw_stepped_ring(ci, x, y, w, h, insets, bw, border_col)
 
 
+static func style_compact_input(edit: LineEdit) -> void:
+	edit.add_theme_font_override("font", get_body_font())
+	edit.add_theme_font_size_override("font_size", 12)
+	edit.add_theme_color_override("font_color", COL_INK_DEEP)
+	edit.add_theme_color_override("font_placeholder_color", COL_SCREEN_DIM)
+	edit.add_theme_color_override("caret_color", COL_HOT)
+	edit.add_theme_stylebox_override("normal", make_pixel_input_style(false, COL_SCREEN, 6, 2))
+	edit.add_theme_stylebox_override("focus", make_pixel_input_style(true, COL_SCREEN, 6, 2))
+
+
 static func make_pixel_input_style(focused: bool = false, bg_col: Color = COL_SCREEN, pad_h: int = 8, pad_v: int = 4) -> StyleBoxTexture:
 	## Crisp 9-slice NEAREST pixel-stepped rounded frame for LineEdit / TextEdit (zero smooth StyleBoxFlat AA!).
 	var bd_col := COL_HOT if focused else Color("#8E8371")

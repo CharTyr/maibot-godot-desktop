@@ -17,6 +17,7 @@ const IsleSwimMotorScript = preload("res://scripts/isle/player/isle_swim_motor.g
 const IsleSwimStateScript = preload("res://scripts/isle/player/isle_swim_state.gd")
 
 signal interact_requested(target_cell: Vector2i, facing_xz: Vector2)
+signal world_brush_released()
 signal world_left_clicked(screen_pos: Vector2, hit: Dictionary)
 signal world_right_clicked(screen_pos: Vector2, hit: Dictionary)
 signal world_hovered(screen_pos: Vector2, hit: Dictionary)
@@ -636,6 +637,8 @@ func raycast_terrain_from_screen(screen_pos: Vector2) -> Dictionary:
 
 
 func _input(event: InputEvent) -> void:
+	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and not event.pressed:
+		world_brush_released.emit()
 	## Capture KEY_SPACE rod hold-charging BEFORE ui_root._unhandled_input() consumes Space for interact!
 	if input_blocked or camera_framing_only or actor == null or not is_instance_valid(actor):
 		return

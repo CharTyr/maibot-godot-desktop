@@ -960,7 +960,11 @@ static func can_place_partner_cabin_at(tile_map: IsleTileMapScript, cx: int, cz:
 		if not tile_map.get_walkable_land(cx, cz + 2) and not tile_map.get_walkable_land(cx + 1, cz + 2):
 			return {"ok": false, "reason": "plaza_door_blocked"}
 		return {"ok": true, "on_plaza": true, "w": 2, "h": 2, "cell": Vector2i(cx, cz)}
-	if not _can_place_house_at(tile_map, cx, cz, ignore_pid):
+	for x in range(cx - 1, cx + 4):
+		for z in range(cz - 1, cz + 4):
+			if tile_map.is_building_terraform_locked_cell(x, z, false, ignore_pid):
+				return {"ok": false, "reason": "building_too_close"}
+	if not _can_place_house_at(tile_map, cx, cz, ignore_pid, true):
 		return {"ok": false, "reason": "invalid_grass_site"}
 	return {"ok": true, "on_plaza": false, "w": 3, "h": 3, "cell": Vector2i(cx, cz)}
 
@@ -986,7 +990,16 @@ func place_partner_cabin(tile_map: IsleTileMapScript, pockets: Variant, cx: int,
 	var bw := int(chk.get("w", 3))
 	var bh := int(chk.get("h", 3))
 	var on_plaza := bool(chk.get("on_plaza", false))
+	var cleared := []
+	if not on_plaza:
+		for x in range(cx, cx + bw):
+			for z in range(cz, cz + bh):
+				var weed := tile_map.get_any_placement_at(x, z)
+				if weed.get("kind") == "weed":
+					cleared.append(tile_map.remove_placement(weed.id))
 	if not _place_villager_building(tile_map, MANAGER_ID, Vector2i(cx, cz), style_idx, bw, bh, on_plaza):
+		for weed in cleared:
+			tile_map.add_placement(weed)
 		return {"ok": false, "reason": "cabin_placement_failed"}
 	if not is_relocate:
 		var cr: Dictionary = pockets.call("consume_items", {"partner_cabin_kit": 1}) as Dictionary
@@ -1001,8 +1014,16 @@ func place_partner_cabin(tile_map: IsleTileMapScript, pockets: Variant, cx: int,
 	return {"ok": true, "cell": Vector2i(cx, cz), "on_plaza": on_plaza, "w": bw, "h": bh}
 
 
-static func _can_place_house_at(tile_map: IsleTileMapScript, cx: int, cz: int, ignore_pid: String = "") -> bool:
-	if not tile_map.can_place_footprint(cx, cz, 3, 3, false, false, ignore_pid):
+static func _can_place_house_at(tile_map: IsleTileMapScript, cx: int, cz: int, ignore_pid: String = "", clear_weeds := false) -> bool:
+	if clear_weeds:
+		for x in range(cx, cx + 3):
+			for z in range(cz, cz + 3):
+				var occ := tile_map.get_any_placement_at(x, z)
+				if tile_map.get_ground(x, z) != IsleTileMapScript.Ground.GRASS or tile_map.is_runtime_blocked_cell(x, z) or tile_map.is_building_doorway_or_apron_cell(x, z, ignore_pid) or tile_map.is_bridge_or_abutment_cell(x, z) or tile_map.is_ramp_or_approach_cell(x, z):
+					return false
+				if not occ.is_empty() and occ.id != ignore_pid and (occ.kind != "weed" or occ.get("meta", {}).get("locked", false)):
+					return false
+	if not tile_map.can_place_footprint(cx, cz, 3, 3, false, clear_weeds, ignore_pid):
 		return false
 	# Ensure walkable 1-tile front entrance porch at (cx+1, cz+3) and clear apron free of furniture/fences!
 	if not tile_map.in_bounds(cx + 1, cz + 3) or not tile_map.get_walkable_land(cx + 1, cz + 3):

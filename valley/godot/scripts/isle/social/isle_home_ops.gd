@@ -1,0 +1,584 @@
+extends RefCounted
+const Snapshot = preload("res://scripts/isle/social/isle_home_snapshot.gd")
+const Pockets = preload("res://scripts/isle/player/isle_pockets.gd")
+const Trees = preload("res://scripts/isle/activities/isle_trees.gd")
+const Shop = preload("res://scripts/isle/facilities/isle_shop.gd")
+const CabinUi = preload("res://scripts/isle/ui/isle_cabin_ui.gd")
+const Save = preload("res://scripts/isle/core/isle_save.gd")
+const DEFAULT := ["water","toggle","bulletin_post","bulletin_delete"]
+const ASSIST := ["shake_tree","harvest","chop_wood","hit_rock"]
+const DECOR := ["place","move","rotate","stow"]
+const TOOLS := {"water":"watering_can","hit_rock":"shovel","chop_wood":"axe"}
+var visit: WeakRef
+var _web_outbox := {}
+var _retry_save_at := 0
+var v:
+	get: return visit.get_ref()
+var k:
+	get: return v.k
+
+
+static func allowed(op: String, zone: String, tier: String) -> bool:
+	if op in DECOR:
+		return tier == "full" and (zone == "outdoors" or zone.begins_with("home:"))
+	return zone == "outdoors" and (op in DEFAULT or (op in ASSIST and tier in ["assist","full"]) or (op == "move_flower" and tier == "full"))
+
+
+func cabin_occupied() -> bool:
+	for zone in ["main","clothes","left","right","upstairs"]:
+		if k.harbor_peers.get_zone_peer_count("cabin:"+zone) > 0:
+			return true
+	return false
+
+
+func store_open() -> bool:
+	return Shop.is_store_open(int(k.clock.get_datetime().hour),k.town_hall)
+
+
+func intercept(kind: String, act: Dictionary) -> bool:
+	var op := String({"tree":"shake_tree","chop_tree":"chop_wood","hit_rock":"hit_rock","water_cell":"water","harvest_crop":"harvest","outdoor_toggle_light":"toggle","outdoor_pickup_furniture":"stow","home_move_flower":"move_flower"}.get(kind,""))
+	if op != "":
+		var cell: Vector2i = act.get("cell",k.get_player_cell())
+		var pid: String = act.get("pid","")
+		if pid == "":
+			pid = k.tile_map.get_ground_placement_at(cell.x,cell.y).get("id","")
+		if op == "move_flower":
+			cell = k.get_player_cell()
+		request(op,{"pid":pid,"cx":cell.x,"cz":cell.y})
+		return true
+	if kind == "home_hub":
+		k.enter_player_home()
+		return true
+	if kind == "shop":
+		CabinUi.enter(k)
+		return true
+	if kind in ["fell_tree","break_rock","chop_stump","shop_catalog","cabin_catalog","cabin_ledger","mailbox","open_fridge","open_home_storage","storage","open_storage","open_flag_editor","nook_stop","dig","pluck_flower","pickup","diy_workbench","open_cooking_station","enter_tailor_shop","enter_shop_t2","visit_villager_house","sleep_tent","toggle_window_curtain","open_wardrobe"]:
+		v.toast("做客期间不能进行这项操作")
+		return true
+	return false
+
+
+func _local():
+	return v.scene.original.get("session",k.session)
+
+
+func _room() -> String:
+	return (k.harbor_net.active_base_url + "|" + k.harbor_net.current_room_id + "|" + k.harbor_identity.fp_id).sha256_text()
+
+
+func _send_durable(frame: Dictionary) -> void:
+	var local = _local()
+	if local == null or local.commit_unknown_locked:
+		return
+	if not OS.has_feature("web"):
+		k.harbor_net.send_home(frame)
+		return
+	# MEMFS rename is not a durable commit. Keep the first ticket on retransmit.
+	var key := [_room(),frame.t,frame.get("guest_fp",""),frame.get("tx_id",""),frame.get("req_id","")]
+	if not _web_outbox.has(key):
+		var ticket = JavaScriptBridge.eval("window._mvSaveSerial",true)
+		if ticket == null or local.volatile_mode:
+			return
+		_web_outbox[key] = {"session":local.get_instance_id(),"gen":local.save_generation,"serial":int(ticket),"frame":frame.duplicate(true)}
+	flush_durable()
+
+
+func flush_durable() -> void:
+	if _web_outbox.is_empty():
+		return
+	var local = _local()
+	var scope := _room()
+	var win := JavaScriptBridge.get_interface("window")
+	if win == null or win._mvDurableSerial == null:
+		return
+	if win._mvSaveFailed and Time.get_ticks_msec() >= _retry_save_at:
+		_retry_save_at = Time.get_ticks_msec() + 3000
+		Save.sync_web_idbfs("home_retry")
+	for key in _web_outbox.keys():
+		var rec: Dictionary = _web_outbox[key]
+		var frame: Dictionary = rec.frame
+		if scope != key[0] or local == null or local.get_instance_id() != rec.session or local.save_generation < rec.gen:
+			_web_outbox.erase(key)
+			continue
+		if frame.t in ["shop_buy_req","home_op_req"] and not k.nook_miles.home_pending.has(frame.get("tx_id",frame.get("req_id"))):
+			_web_outbox.erase(key)
+			continue
+		if not local.commit_unknown_locked and int(win._mvDurableSerial) >= rec.serial and k.harbor_net.send_home(frame):
+			_web_outbox.erase(key)
+
+
+func awaiting_storage() -> bool:
+	return not _web_outbox.is_empty()
+
+
+static func _receipt_key(scope: String, fp: String, key: String, id: String) -> String:
+	return (scope+"|"+fp+"|"+key+"|"+id).sha256_text()
+
+
+func release_room(scope: String) -> void:
+	var ledger: Dictionary = k.nook_miles.home_receipts
+	for key in ledger.keys():
+		var row: Dictionary = ledger[key]
+		# Old v8 entries lack a scope field. Only remove a provable hash match.
+		var field := "tx_id" if row.has("tx_id") else "req_id"
+		if row.get("scope") == scope or (not row.has("scope") and row.has(field) and key == _receipt_key(scope,row.get("guest_fp",""),field,row[field])):
+			ledger.erase(key)
+
+
+func request(op: String, args: Dictionary) -> Dictionary:
+	var zone: String = k.multiplayer_zone()
+	if not allowed(op,zone,"full" if v.mode == v.HOST else v.tier):
+		v.toast("主人尚未授予这项权限")
+		return {"ok":false,"reason":"forbidden"}
+	if TOOLS.has(op) and not k._is_tool_equipped(TOOLS[op]):
+		v.toast("请先手持对应工具")
+		return {"ok":false,"reason":"need_tool"}
+	var id := Crypto.new().generate_random_bytes(16).hex_encode()
+	var slot := int(args.get("slot",-1))
+	args.erase("slot")
+	if op == "place":
+		var item: Dictionary = k.pockets.get_slot(slot)
+		if item.is_empty() or k.pockets.is_slot_protected(slot) or not item.get("meta",{}).is_empty() or not String(item.get("variant","")).is_empty() or not _soft(item.id):
+			return {"ok":false,"reason":"protected_item"}
+		args.item_id = item.id
+	return _queue(id,{"t":"home_op_req","req_id":id,"op":op,"zone":zone,"args":args},slot if op == "place" else -1)
+
+
+func buy(iid: String, uid: String) -> Dictionary:
+	var zone: String = k.multiplayer_zone()
+	var c = k.villagers.cabin
+	if not store_open() or zone not in ["cabin:left","cabin:right"] or zone != "cabin:"+c.sales_room(iid) or c.stock.get(iid) != uid:
+		return {"ok":false,"reason":"stock_changed_or_closed"}
+	var price := int(k.db.get_item(iid).get("buy_price",0))
+	if price <= 0 or not k.pockets.can_add(iid,1,"",{"stock_id":uid}):
+		return {"ok":false,"reason":"pocket_full"}
+	var tx := Crypto.new().generate_random_bytes(16).hex_encode()
+	return _queue(tx,{"t":"shop_buy_req","tx_id":tx,"unit_id":uid,"price_g":price,"zone":zone},-1,iid)
+
+
+func _queue(id: String, wire: Dictionary, slot := -1, expected := "") -> Dictionary:
+	if not v.ready or not v.host_online or not k.harbor_net.is_connected_online():
+		v.toast("等待主人恢复连接")
+		return {"ok":false,"reason":"host_offline"}
+	var pending: Dictionary = k.nook_miles.home_pending
+	if pending.size() >= 24:
+		return {"ok":false,"reason":"pending_limit"}
+	var res: Dictionary = _local().commit_op("player","home_reserve",func():
+		var entry := {"room":_room(),"room_id":k.harbor_net.current_room_id,"wire":wire,"expected":expected}
+		if wire.has("price_g") and not k.wallet.spend_any(wire.price_g):
+			return {"ok":false,"reason":"insufficient_funds"}
+		if slot >= 0:
+			entry.item = k.pockets.get_slot(slot).duplicate(true)
+			entry.item.qty = 1
+			var removed: Dictionary = k.pockets.remove_slot(slot,1)
+			if not removed.ok:
+				return removed
+		pending[id] = entry
+		return {"ok":true,"pending":true,"id":id})
+	if res.ok:
+		_send_durable(wire)
+	return res
+
+
+func retry_pending() -> void:
+	if not v.host_online:
+		return
+	for entry in k.nook_miles.home_pending.values():
+		if entry.get("room") == _room():
+			_send_durable(entry.wire)
+
+
+func receive(ack: Dictionary) -> void:
+	if ack.get("guest_fp") != k.harbor_identity.fp_id:
+		return
+	var key := "tx_id" if ack.t == "shop_buy_ack" else "req_id"
+	var id := String(ack.get(key,""))
+	var entry: Dictionary = k.nook_miles.home_pending.get(id,{})
+	if not entry.is_empty():
+		if entry.room != _room() or not entry.wire.has(key):
+			return
+		var result: Dictionary = _local().commit_op("player","home_settle",func():
+			if ack.ok:
+				var goods: Array = ack.get("items",[])
+				if key == "tx_id":
+					if ack.get("item",{}).get("id") != entry.expected or ack.get("unit_id") != entry.wire.unit_id or int(ack.get("price_g",0)) != int(entry.wire.price_g):
+						return {"ok":false,"reason":"receipt_mismatch"}
+					goods = [{"id":entry.expected,"qty":1}]
+				if goods.size() > 6:
+					return {"ok":false,"reason":"invalid_items"}
+				for item in goods:
+					if not item is Dictionary or not k.db.has_item(item.get("id","")) or int(item.get("qty",0)) not in range(1,5):
+						return {"ok":false,"reason":"invalid_item"}
+					var md := {}
+					if key == "tx_id":
+						md.stock_id = entry.wire.unit_id
+					elif not _valid_yield(entry.wire.op,item.id):
+						return {"ok":false,"reason":"unexpected_item"}
+					var delivered: Dictionary = k.harbor_shared_items._deliver_snapshot_to_pockets_or_storage({"id":item.id,"qty":int(item.qty),"meta":md})
+					if not delivered.ok:
+						return delivered
+			elif key == "tx_id":
+				var refund: Dictionary = k.wallet.credit_bells(int(entry.wire.price_g),false)
+				if not refund.ok:
+					return refund
+			elif entry.has("item"):
+				var restored: Dictionary = k.harbor_shared_items._deliver_snapshot_to_pockets_or_storage(entry.item)
+				if not restored.ok:
+					return restored
+			k.nook_miles.home_pending.erase(id)
+			return {"ok":true})
+		if not result.ok:
+			push_warning("Home receipt remains pending: %s" % result.get("reason","commit_failed"))
+			return
+		if ack.ok:
+			v.facts["购物" if key == "tx_id" else ("留言" if entry.wire.op.begins_with("bulletin") else "互动")] = true
+		v.toast("已完成" if ack.ok else "未成交，已退还预扣物品或款项" if key == "tx_id" or entry.has("item") else "主人未批准该操作")
+		if k.ui_root != null:
+			k.ui_root.refresh_all_views()
+	var confirm := {"t":"home_receipt_ack"}
+	confirm[key] = id
+	_send_durable(confirm)
+
+
+static func _valid_yield(op: String, id: String) -> bool:
+	match op:
+		"harvest": return id.begins_with("crop_")
+		"shake_tree": return id.begins_with("fruit_")
+		"chop_wood": return id in ["wood_soft","wood_hard","wood_normal"]
+		"hit_rock": return id in ["stone","gold_nugget","iron_nugget","clay"]
+	return false
+
+
+func authorize(req: Dictionary) -> Dictionary:
+	if k.session.commit_unknown_locked:
+		return {"ok":false,"reason":"commit_unknown"}
+	var shop: bool = req.t == "shop_buy_req"
+	var key := "tx_id" if shop else "req_id"
+	var fp := String(req.guest_fp)
+	var id := String(req[key])
+	var ledger_key := _receipt_key(_room(),fp,key,id)
+	var ledger: Dictionary = k.nook_miles.home_receipts
+	var ack := {"t":"shop_buy_ack" if shop else "home_op_ack","guest_fp":fp,"ok":false}
+	ack[key] = id
+	if ledger.has(ledger_key):
+		ack = ledger[ledger_key].get("ack",ledger[ledger_key])
+	elif req.get("recovery",false):
+		ack.code = "not_committed"
+	else:
+		var peer: Dictionary = k.harbor_peers.get_peer_state(fp) if fp != v.host_fp else k._build_harbor_live_pose_ctx()
+		var level: String = "full" if fp == v.host_fp else v.tiers.get(fp,"default")
+		var tool := _held_item(req, peer, fp == v.host_fp)
+		if peer.is_empty() or peer.get("in_grace",false) or peer.zone != req.zone or k.harbor_identity.is_blocked(fp) or (not shop and not allowed(req.op,req.zone,level)):
+			ack.code = "forbidden"
+		elif not shop and TOOLS.has(req.op) and tool.is_empty():
+			ack.code = "need_tool"
+		else:
+			var result: Dictionary = k.session.commit_op(fp,"home_authorize",func():
+				var change := _sell_unit(req) if shop else _apply(req, tool)
+				if not change.ok:
+					return change
+				ack.merge(change,true)
+				var terminal := ack.duplicate(true)
+				terminal.erase("patch")
+				ledger[ledger_key] = {"scope":_room(),"ack":terminal}
+				return {"ok":true})
+			if result.get("status") == "commit_unknown":
+				return result
+			if not result.ok:
+				ack = {"t":ack.t,"guest_fp":fp,"ok":false,"code":result.get("reason","rejected")}
+				ack[key] = id
+			else:
+				v._dirty = true
+				if ack.has("patch") and ack.patch.has("light"):
+					_apply_light(ack.patch.light)
+				if req.get("op") == "bulletin_post":
+					v.facts["收到留言"] = true
+				_refresh()
+	_send_durable(ack)
+	return ack
+
+
+func _sell_unit(req: Dictionary) -> Dictionary:
+	if not k.villagers.manager_only:
+		return {"ok":false,"reason":"shop_unavailable"}
+	var c = k.villagers.cabin
+	var id := String(req.get("item_id",""))
+	if not store_open() or req.zone not in ["cabin:left","cabin:right"] or req.zone != "cabin:"+c.sales_room(id) or c.stock.get(id) != req.unit_id or int(k.db.get_item(id).get("buy_price",0)) != int(req.price_g) or int(req.price_g) <= 0:
+		return {"ok":false,"reason":"stock_changed"}
+	c.stock.erase(id)
+	if not c.known.has(id):
+		c.known.append(id)
+	if not c.pending_sales.has(id):
+		c.pending_sales.append(id)
+	return {"ok":true,"item":{"id":id,"qty":1},"patch":{"unit_id":req.unit_id,"sold_out":true}}
+
+
+func _near(req: Dictionary, x: float, z: float) -> bool:
+	return Vector2(req.cx,req.cz).distance_to(Vector2(x,z)) <= 3.5
+
+
+func _blocked(pid: String, p: Dictionary) -> bool:
+	var md: Dictionary = p.get("meta",{})
+	if md.get("locked",false) or md.get("protected",false) or md.get("keepsake",false):
+		return true
+	if k._find_harbor_table_for_furn(pid) != "":
+		return true
+	var parent: Dictionary = k.tile_map.placements.get(md.get("host_pid",""),{})
+	if not parent.is_empty() and parent.get("meta",{}).get("locked",false):
+		return true
+	if k.autonomy != null and k.autonomy.is_furniture_occupied(pid):
+		return true
+	if k._indoor_seat_uid == pid or (k.player_actor != null and (":"+pid+":") in (":"+k.player_actor.occupied_socket_uid+":")):
+		return true
+	for peer in k.harbor_peers._peers.values():
+		if (":"+pid+":") in (":"+String(peer.seat_uid)+":"):
+			return true
+	return false
+
+
+func _held_item(req: Dictionary, peer: Dictionary, local: bool) -> String:
+	var kind: String = TOOLS.get(req.get("op",""),"")
+	if kind.is_empty():
+		return ""
+	var prop: String = k.player_actor.equipped_prop_id if local else peer.get("held_tool","")
+	if prop.is_empty() or prop != req.get("held_tool",""):
+		return ""
+	for id in k.db.items:
+		var item: Dictionary = k.db.items[id]
+		if item.get("tool_kind") == kind and item.get("prop_id") == prop:
+			return id
+	return ""
+
+
+func _apply(req: Dictionary, tool: String) -> Dictionary:
+	var a: Dictionary = req.args
+	var op := String(req.op)
+	var tm = k.tile_map
+	var pid := String(a.get("pid",""))
+	var p: Dictionary = tm.placements.get(pid,{})
+	if op.begins_with("bulletin_"):
+		return _note(req)
+	if req.zone != "outdoors":
+		return _indoor(req)
+	var target := Vector2i(int(a.get("cx",-1)),int(a.get("cz",-1)))
+	var pk := Pockets.new()
+	pk.setup(k.db)
+	var changes := {"ok":true,"items":[],"patch":{}}
+	if op != "place" and (p.is_empty() or _blocked(pid,p) or not _near(req,p.cx,p.cz)):
+		return {"ok":false,"reason":"invalid_target"}
+	if op in ["place","move","move_flower"] and (not _near(req,target.x,target.y) or not tm.in_bounds(target.x,target.y)):
+		return {"ok":false,"reason":"too_far"}
+	var cell := Vector2i(int(p.get("cx",0)),int(p.get("cz",0)))
+	var day: int = k.clock.get_current_day_key()
+	var result := {"ok":false}
+	match op:
+		"water":
+			if p.kind == "flower":
+				result = k.flora_genetics.water_flower_area(cell,tm,false,req.guest_fp)
+			elif p.kind == "crop":
+				result = k.farming.water_crop_area(cell,tm,false,req.guest_fp)
+		"harvest":
+			result = k.farming.harvest_crop_at(cell,tm,pk,null,false,k.is_currently_raining())
+			if result.ok:
+				changes.items = [{"id":result.produce_id,"qty":result.qty}]
+		"shake_tree":
+			if Trees.is_fruit_tree(p) and int(p.get("fruit_count",3)) > 0:
+				result = k.trees.shake_tree_at(cell.x,cell.y,day,k.session.world_seed)
+				if result.get("outcome") != "fruit":
+					return {"ok":false,"reason":"no_fruit"}
+				for drop in result.spawned:
+					tm.remove_placement(drop.id)
+				changes.items = [{"id":result.fruit_id,"qty":result.spawned.size()}]
+		"chop_wood","hit_rock":
+			var rock := op == "hit_rock"
+			if rock and (pid == k.rocks_dig.money_rock_id or p.get("money_rock",false)):
+				return {"ok":false,"reason":"protected"}
+			pk.add_item(tool,1)
+			pk.equip_slot(0)
+			if rock:
+				result = k.rocks_dig.hit_rock(pid,tm,pk,null,k.trees,null,k.db,null,Time.get_ticks_msec(),k.session.world_seed)
+			elif int(k.rocks_dig.tree_chops_today.get(pid,0)) < 3:
+				result = k.rocks_dig.chop_tree(pid,tm,pk,k.trees,k.db,null,k.session.world_seed,day)
+			if result.ok and not result.get("expired",false):
+				var dc: Vector2i = result.drop_cell
+				var drop: Dictionary = tm.get_ground_placement_at(dc.x,dc.y)
+				if not tm.placements.has(pid) or drop.get("kind") != "ground_item":
+					return {"ok":false,"reason":"invalid_drop"}
+				tm.remove_placement(drop.id)
+				changes.items = [{"id":drop.item_id,"qty":1}]
+		"toggle":
+			if p.kind == "fence" and String(p.get("item_id","")).begins_with("fence_gate_") and p.get("meta",{}).get("gate_mode","auto") != "bolted":
+				p = p.duplicate(true)
+				p.meta.gate_mode = "open" if p.meta.get("gate_mode","auto") == "auto" else "auto"
+				result.ok = tm.update_placement(pid,p)
+			elif p.kind == "furniture" and k.db.item_has_tag(p.item_id,"light"):
+				p = p.duplicate(true)
+				p.meta = p.get("meta",{})
+				p.meta.light_on = not p.meta.get("light_on",true)
+				result.ok = tm.update_placement(pid,p)
+				changes.patch.light = {"pid":pid,"on":p.meta.light_on}
+		"move_flower":
+			if p.kind == "flower" and tm.get_walkable_land(target.x,target.y) and tm.get_any_placement_at(target.x,target.y).is_empty():
+				var flower := p.duplicate(true)
+				flower.cx = target.x
+				flower.cz = target.y
+				result.ok = tm.update_placement(pid,flower)
+		"place","move","rotate","stow":
+			var actor := Vector2i(roundi(req.cx),roundi(req.cz))
+			var occupied: Array = [k.get_player_cell()]
+			for other in k.harbor_peers._peers.values():
+				if other.zone == "outdoors":
+					occupied.append(Vector2i(roundi(other.cx),roundi(other.cz)))
+			var surface: Dictionary = tm.get_placement_at(target.x,target.y) if tm.in_bounds(target.x,target.y) else {}
+			if not surface.is_empty() and _blocked(surface.id,surface):
+				return {"ok":false,"reason":"surface_locked"}
+			if k.world_props != null:
+				occupied.append_array(k.world_props.get_occupied_npc_cells())
+			var catalog = k.world_props.catalog if k.world_props != null else null
+			if op == "place":
+				if not _soft(a.get("item_id","")):
+					return {"ok":false,"reason":"invalid_item"}
+				pk.add_item(a.item_id,1)
+				var builder := Trees.new()
+				builder.setup(k.db,tm,pk,null,null,null)
+				builder.ground_seq = k.trees.ground_seq
+				result = builder.place_furniture_from_pocket(0,actor,Vector2i.DOWN,int(a.get("rot",0))*90,target,occupied,null,catalog)
+				pid = String(result.get("entry",{}).get("id",""))
+				k.trees.ground_seq = builder.ground_seq
+			elif p.kind == "furniture" and _soft(p.item_id) and tm.surface_children.get(pid,[]).is_empty():
+				if op == "stow":
+					result = k.trees.pickup_placed_furniture(pid,tm,k.pockets,k.db,k.home)
+				else:
+					var rot := int(p.get("rot",0))+90 if op == "rotate" else int(a.get("rot",0))*90
+					result = k.trees.move_placed_furniture(pid,cell if op == "rotate" else target,rot,tm,k.db,actor,occupied,catalog)
+	if not result.get("ok",false):
+		return {"ok":false,"reason":result.get("reason","invalid_target")}
+	changes.patch.pid = pid
+	changes.patch.placement = Snapshot.placement(tm.placements[pid]) if tm.placements.has(pid) else {}
+	return changes
+
+
+func _soft(iid: String) -> bool:
+	return k.db.get_item_category(iid) == "furniture" and not k.db.get_item(iid).has("infra_kind") and iid not in ["furn_bulletin_board","furn_nook_terminal","furn_island_flagpole"] and not iid.begins_with("ugc_")
+
+
+func _indoor(req: Dictionary) -> Dictionary:
+	var a: Dictionary = req.args
+	var rid := String(req.zone).trim_prefix("home:")
+	var pid := String(a.get("pid",""))
+	var p: Dictionary = k.home.find_room_item(rid,pid)
+	var pk := Pockets.new()
+	pk.setup(k.db)
+	if req.op == "place":
+		if not _soft(a.get("item_id","")):
+			return {"ok":false}
+		pk.add_item(a.item_id,1)
+	elif p.is_empty() or not _soft(p.id) or _blocked(pid,p) or not _near(req,p.x2*0.5,p.z2*0.5):
+		return {"ok":false}
+	var x := float(a.get("cx",0))
+	var z := float(a.get("cz",0))
+	if req.op in ["move","place"] and not _near(req,x,z):
+		return {"ok":false}
+	var op := {"kind":req.op,"room_id":rid,"source":"pocket","source_idx":0,"uid":pid,"x2":roundi(x*2),"z2":roundi(z*2),"rot":int(a.get("rot",0))*90,"occupied_uids":k._sync_runtime_occupied_uids_for_room(rid)}
+	if req.op != "place":
+		var items: Array = k.home.rooms[rid].items
+		var idx: int = k.home._find_room_item_index(items,pid)
+		var group: Array[int] = k.home.surface_indices(items,idx,k.db)
+		group.append(idx)
+		for i in group:
+			var member: Dictionary = items[i]
+			if _blocked(member.uid,member) or k.home.is_room_item_occupied(rid,member,op):
+				return {"ok":false,"reason":"protected"}
+	var res: Dictionary = k.home.rotate_room_furniture(rid,pid,k.db) if req.op == "rotate" else k.home.apply_interior_op(op,pk if req.op == "place" else k.pockets,k.db)
+	if not res.ok:
+		return res
+	var patch_data := {"room":rid,"items":k.home.rooms[rid].items.map(Snapshot.placement)}
+	if JSON.stringify(patch_data).to_utf8_buffer().size() > 6000:
+		patch_data = {"refresh_room":rid}
+	return {"ok":true,"patch":patch_data}
+
+
+func _note(req: Dictionary) -> Dictionary:
+	var a: Dictionary = req.args
+	var board := false
+	for p in k.tile_map.placements.values():
+		if p.get("item_id") == "furn_bulletin_board" and _near(req,p.cx,p.cz):
+			board = true
+			break
+	if not board:
+		return {"ok":false,"reason":"missing_bulletin"}
+	if req.op == "bulletin_post":
+		var n: Dictionary = a.get("note",{}).duplicate()
+		if n.get("author_fp") != req.guest_fp:
+			return {"ok":false}
+		n.game_date_label = Time.get_date_string_from_unix_time(k.clock.get_local_unix_sec())
+		if k.mailbox.append_note(n):
+			return {"ok":true,"patch":{"note":k.mailbox.bulletin_notes.back()}}
+	else:
+		for note in k.mailbox.bulletin_notes:
+			if note.note_id == a.get("note_id") and (v.mode == "" or req.guest_fp == v.host_fp or note.author_fp == req.guest_fp):
+				k.mailbox.bulletin_notes.erase(note)
+				return {"ok":true,"patch":{"note_id":note.note_id}}
+	return {"ok":false,"reason":"invalid_note"}
+
+
+func patch(delta: Dictionary) -> void:
+	if delta.has("unit_id"):
+		var stock: Dictionary = k.villagers.cabin.stock
+		var id = stock.find_key(delta.unit_id)
+		if id != null:
+			stock.erase(id)
+	if delta.has("note"):
+		k.mailbox.append_note(delta.note)
+	if delta.has("note_id"):
+		for note in k.mailbox.bulletin_notes:
+			if note.note_id == delta.note_id:
+				k.mailbox.bulletin_notes.erase(note)
+				break
+	if delta.has("room") and k.home.rooms.has(delta.room) and delta.get("items") is Array:
+		k.home.rooms[delta.room].items = delta.items
+	if delta.has("pid") and delta.get("placement") is Dictionary:
+		var tm = k.tile_map
+		if delta.placement.is_empty():
+			tm.placements.erase(delta.pid)
+		elif delta.placement.get("id") == delta.pid and tm.in_bounds(int(delta.placement.cx),int(delta.placement.cz)):
+			tm.placements[delta.pid] = Snapshot.placement(delta.placement)
+		tm.rebuild_placement_indices()
+		k.tile_nav.rebuild_all()
+	if delta.has("light"):
+		_apply_light(delta.light)
+	_refresh()
+
+
+func _apply_light(light: Dictionary) -> void:
+	if light.on:
+		k._outdoor_light_off_pids.erase(light.pid)
+	else:
+		k._outdoor_light_off_pids[light.pid] = true
+
+
+func _refresh() -> void:
+	if k.interior_stage != null and k.interior_stage.is_active:
+		k.interior_stage.reconcile()
+		if k.interior_stage.site_id == k.Cabin.SITE:
+			CabinUi.refresh(k)
+	elif k.world_props != null:
+		var cell: Vector2i = k.get_player_cell()
+		k.world_props.sync_active_props(k.tile_map.cell_to_acre(cell.x,cell.y),k._get_stream_radius(),true)
+	if k.ui_root != null and k.ui_root.is_modal_open("mailbox_modal"):
+		k.ui_root.mailbox_modal.refresh_notes()
+
+
+func edit_note(op: String, args: Dictionary) -> Dictionary:
+	if v.mode != "":
+		return request(op,args)
+	return k.session.commit_op("player","bulletin",func():
+		var auth: Dictionary = k.harbor_identity.ensure_identity()
+		if not auth.ok:
+			return auth
+		var fp: String = k.harbor_identity.fp_id
+		if op == "bulletin_post":
+			args.note = {"author_fp":fp,"author_home":k.onboarding.island_name,"author_name":k.onboarding.player_name,
+				"note_id":Crypto.new().generate_random_bytes(16).hex_encode(),"text":args.text,"utc_ms":int(Time.get_unix_time_from_system()*1000)}
+		var cell: Vector2i = k.get_player_cell()
+		return _note({"op":op,"args":args,"guest_fp":fp,"cx":cell.x,"cz":cell.y}))

@@ -2742,6 +2742,8 @@ func _emit_cliff_face(st: SurfaceTool, mid_xz: Vector3, span: float, y_top: floa
 
 
 func _emit_ramp(st: SurfaceTool, x0: float, x1: float, z0: float, z1: float, y_base: float, rise: float, dir: String, style: String, is_winter: bool, uv_lip: Vector2, uv_earth: Vector2, uv_stone_a: Vector2, uv_stone_b: Vector2, emit_side_a: bool = true, emit_side_b: bool = true) -> void:
+	if style == "natural_dirt_ramp":
+		style = "natural_ramp"
 	## Carbon's 4 Palette-Material 3D Inclines w/ -0.14m cheek walls preventing oblique-camera side gaps!
 	var uv_oak := _ramp_uv("wood_oak")
 	var uv_cedar := _ramp_uv("wood_cedar")

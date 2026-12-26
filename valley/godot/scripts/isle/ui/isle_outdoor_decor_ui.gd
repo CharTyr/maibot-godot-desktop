@@ -13,6 +13,7 @@ class_name IsleOutdoorDecorUi
 ## - Middle-drag camera pan, Right-drag oblique peek, Q/E camera peek, WASD fine nudge (or camera pan when idle)
 ## - Zero pure black, crisp pixel-stepped Millennium chrome, 1320x828 (660x414 @2x) & 540x360 zero-overflow!
 
+const Infra = preload("res://scripts/isle/facilities/isle_infrastructure.gd")
 const M = preload("res://scripts/isle/ui/isle_millennium_theme.gd")
 const IsleMotionScript = preload("res://scripts/isle/ui/isle_motion.gd")
 const IsleContentDBScript = preload("res://scripts/isle/core/isle_content_db.gd")
@@ -26,13 +27,17 @@ signal commit_place_requested(slot_idx: int, cell: Vector2i, rot_deg: int)
 signal commit_move_requested(pid: String, cell: Vector2i, rot_deg: int)
 signal stow_existing_requested(pid: String)
 signal lighting_preview_requested(preset_idx: int)
+signal terrain_requested()
 signal mode_closed()
+
+var _terrain_btn := Rect2()
 
 const SHELF_TABS: Array[Dictionary] = [
 	{"id": "all", "label": "全部", "icon": "folder"},
 	{"id": "furniture", "label": "家具", "icon": "sofa"},
 	{"id": "decor", "label": "摆件", "icon": "lamp"},
-	{"id": "fence", "label": "篱笆", "icon": "leaf"},
+	{"id": "fence", "label": "营造", "icon": "hammer"},
+	{"id": "plants", "label": "植物·生态", "icon": "leaf"},
 ]
 const LIGHT_ICONS: Array[String] = ["dawn", "sun", "dusk", "moon"]
 const COMPASS_8_ZH: Array[String] = ["朝南", "朝东南", "朝东", "朝东北", "朝北", "朝西北", "朝西", "朝西南"]
@@ -59,6 +64,8 @@ var _slot_idx: int = -1
 var _edit_pid: String = ""
 var _item_id: String = ""
 var _variant: String = ""
+var _infra_entry := {}
+var _manual_axis := false
 var _cand_cell: Vector2i = Vector2i.ZERO
 var _cand_world_pos: Variant = null
 var _rot_deg: int = 0
@@ -79,9 +86,14 @@ var _shelf_page: int = 0
 var _shelf_entries: Array[Dictionary] = []
 var _light_preview_idx: int = -1
 var _undo_stack: Array[Dictionary] = []
-var _is_undoing: bool = false
-var _undo_remap_old_pid: String = ""
-var _pending_undo_meta: Dictionary = {}
+const Layout = preload("res://scripts/isle/activities/isle_outdoor_layout.gd")
+const History = preload("res://scripts/isle/activities/isle_outdoor_history.gd")
+var kernel: Variant
+var home: Variant
+var _redo_stack: Array[Dictionary] = []
+var _redo_btn_r := Rect2()
+var _lock_btn_r := Rect2()
+var _stroke: Array[Vector2i] = []
 
 # Direct 3D hover / press-hold-drag state for placed outdoor furniture
 var _hover_pid: String = ""
@@ -140,7 +152,7 @@ func _exit_tree() -> void:
 	_end_camera_mouse_ops()
 	_clear_selection(true)
 	_undo_stack.clear()
-	_pending_undo_meta.clear()
+	_redo_stack.clear()
 	_cached_ui_root = null
 
 
@@ -178,7 +190,9 @@ func setup(
 
 
 func _peek_pocket_slot(idx: int) -> Dictionary:
-	if pockets == null or idx < 0 or idx >= pockets.slots.size():
+	if pockets != null and idx >= pockets.slots.size():
+		return Layout.source(pockets, home, idx)
+	if pockets == null or idx < 0:
 		return {}
 	if _has_peek_slot == -1:
 		_has_peek_slot = 1 if pockets.has_method("peek_slot") else 0
@@ -199,14 +213,6 @@ func _push_undo(rec: Dictionary) -> void:
 		_undo_stack.remove_at(0)
 
 
-func _remap_undo_pid(old_pid: String, new_pid: String) -> void:
-	if old_pid.is_empty() or new_pid.is_empty() or old_pid == new_pid:
-		return
-	for rec in _undo_stack:
-		if String(rec.get("pid", "")) == old_pid:
-			rec["pid"] = new_pid
-
-
 func open_workbench() -> void:
 	if tile_map == null:
 		return
@@ -216,7 +222,7 @@ func open_workbench() -> void:
 	set_process(true)
 	_shelf_page = 0
 	_undo_stack.clear()
-	_pending_undo_meta.clear()
+	_redo_stack.clear()
 	_hover_pid = ""
 	_kstate.reset(self)
 	_rebuild_shelf_entries()
@@ -235,6 +241,7 @@ func begin_place_from_pocket(slot_idx: int, item_id: String, variant: String = "
 	set_process(true)
 	if not was_open:
 		_undo_stack.clear()
+		_redo_stack.clear()
 	_mode = "place"
 	_slot_idx = slot_idx
 	_edit_pid = ""
@@ -259,7 +266,7 @@ func begin_edit_existing(pid: String) -> void:
 		return
 	var entry := tile_map.placements[pid] as Dictionary
 	var kind := String(entry.get("kind", ""))
-	if not (kind in ["furniture", "fence"]):
+	if not (kind in ["furniture", "fence"] or kind in Infra.KINDS):
 		return
 	var was_open := is_open
 	_clear_selection(true)
@@ -268,6 +275,7 @@ func begin_edit_existing(pid: String) -> void:
 	set_process(true)
 	if not was_open:
 		_undo_stack.clear()
+		_redo_stack.clear()
 	_mode = "edit"
 	_slot_idx = -1
 	_edit_pid = pid
@@ -291,13 +299,13 @@ func begin_edit_existing(pid: String) -> void:
 
 
 func close_mode() -> void:
+	_stroke.clear()
 	if not is_open:
 		return
 	_end_camera_mouse_ops()
 	_clear_selection(true)
-	_pending_undo_meta.clear()
 	_undo_stack.clear()
-	_undo_remap_old_pid = ""
+	_redo_stack.clear()
 	if _light_preview_idx >= 0:
 		_light_preview_idx = -1
 		lighting_preview_requested.emit(-1)
@@ -340,55 +348,18 @@ func notify_operation_committed(kind: String, res: Dictionary) -> void:
 	notify_outdoor_op_result(kind, res)
 
 
-func notify_outdoor_op_result(kind: String, res: Dictionary) -> void:
-	## Called by IsleKernel after outdoor place/move/stow succeeds or fails so undo history,
-	## pid remapping (even during undo!), and hidden prop visibility stay 100% consistent.
-	var meta := _pending_undo_meta.duplicate(true)
-	_pending_undo_meta.clear()
-	if not is_open:
-		_set_hidden_edit_node("")
-		_undo_remap_old_pid = ""
-		return
-	var ok := bool(res.get("ok", false))
-	if ok:
-		if kind == "place":
-			var entry: Dictionary = res.get("entry", {}) as Dictionary
-			var new_pid := String(entry.get("id", res.get("pid", "")))
-			if _is_undoing and not _undo_remap_old_pid.is_empty() and not new_pid.is_empty():
-				_remap_undo_pid(_undo_remap_old_pid, new_pid)
-				_undo_remap_old_pid = ""
-			elif not _is_undoing and not new_pid.is_empty():
-				_push_undo({"undo_kind": "place", "pid": new_pid})
-		elif not _is_undoing:
-			match kind:
-				"move":
-					var mpid := String(res.get("pid", meta.get("pid", "")))
-					if not mpid.is_empty() and meta.has("old_cell"):
-						_push_undo({
-							"undo_kind": "move",
-							"pid": mpid,
-							"cell": meta["old_cell"],
-							"rot": int(meta.get("old_rot", 0)),
-						})
-				"stow":
-					var siid := String(res.get("item_id", meta.get("item_id", "")))
-					if not siid.is_empty() and meta.has("old_cell"):
-						_push_undo({
-							"undo_kind": "stow",
-							"pid": String(meta.get("pid", "")),
-							"item_id": siid,
-							"variant": String(res.get("variant", meta.get("variant", ""))),
-							"cell": meta["old_cell"],
-							"rot": int(meta.get("old_rot", 0)),
-						})
-	else:
-		_undo_remap_old_pid = ""
+func notify_outdoor_op_result(_kind: String, res: Dictionary) -> void:
+	if not res.get("ok", false):
 		_shake_t = 0.24
-		ValleyPocketUiTheme.play_sfx("deny", self)
 	_clear_selection(true)
-	_rebuild_shelf_entries()
-	_compute_layout()
-	queue_redraw()
+	refresh()
+
+
+func _record(before: Dictionary) -> void:
+	var rec := History.delta(before, History.capture(tile_map, pockets, home))
+	if not rec.map.is_empty():
+		_redo_stack.clear()
+		_push_undo(rec)
 
 
 func _clear_selection(restore_hidden: bool = true) -> void:
@@ -400,6 +371,8 @@ func _clear_selection(restore_hidden: bool = true) -> void:
 	_slot_idx = -1
 	_edit_pid = ""
 	_item_id = ""
+	_infra_entry.clear()
+	_manual_axis = false
 	_variant = ""
 	_cand_world_pos = null
 	_has_rot_pivot = false
@@ -508,7 +481,11 @@ func _classify_shelf_item(iid: String) -> String:
 	if db == null or not db.has_item(iid):
 		return ""
 	var cat := db.get_item_category(iid)
-	if cat == "fence":
+	if cat in ["seed", "flower", "fruit"] or iid == "potted_tree" or iid.begins_with("start_") or db.item_has_tag(iid, "plant") or db.item_has_tag(iid, "habitat"):
+		return "plants"
+	if db.get_item(iid).get("place") == "surface":
+		return "decor"
+	if cat == "fence" or db.item_has_tag(iid, "landscape") or db.get_item(iid).has("infra_kind"):
 		return "fence"
 	if cat != "furniture":
 		return ""
@@ -525,8 +502,10 @@ func _rebuild_shelf_entries() -> void:
 		return
 	var grouped: Dictionary = {}
 	var order: Array[String] = []
-	for pi in range(pockets.slots.size()):
+	for pi in range(pockets.slots.size() + (home.storage_items.size() if home != null else 0)):
 		var sd: Dictionary = _peek_pocket_slot(pi)
+		if IslePockets.is_slot_dict_locked(sd):
+			continue
 		if sd.is_empty():
 			continue
 		var iid := String(sd.get("id", ""))
@@ -549,8 +528,10 @@ func _rebuild_shelf_entries() -> void:
 func _find_pocket_slot(iid: String, var_s: String) -> int:
 	if pockets == null or iid.is_empty():
 		return -1
-	for pi in range(pockets.slots.size() - 1, -1, -1):
+	for pi in range(pockets.slots.size() + (home.storage_items.size() if home != null else 0)):
 		var sd: Dictionary = _peek_pocket_slot(pi)
+		if IslePockets.is_slot_dict_locked(sd):
+			continue
 		if not sd.is_empty() and String(sd.get("id", "")) == iid and String(sd.get("variant", "")) == var_s:
 			return pi
 	return -1
@@ -593,6 +574,8 @@ func _pick_initial_cell_near_player() -> Vector2i:
 
 
 func _get_tile_footprint(rot_deg: int) -> Vector2i:
+	if not _infra_entry.is_empty():
+		return Vector2i(_infra_entry.w, _infra_entry.h)
 	return IsleTreesScript.compute_outdoor_tile_footprint(_item_id, db, rot_deg)
 
 
@@ -640,6 +623,13 @@ func _validate_cell(cell: Vector2i, rot_deg: int, npc_cells_override: Variant = 
 		return {"ok": false, "reason": "not_ready", "label": "不可摆放"}
 	if tile_map.write_fence:
 		return {"ok": false, "reason": "write_fenced", "label": "此地不可摆放"}
+	if Layout.locked(tile_map.placements.get(_edit_pid, {})):
+		return {"ok": false, "label": "请先解锁物件"}
+	if db.get_item(_item_id).has("infra_kind"):
+		var npcs: Array = npc_cells_override if npc_cells_override != null else _get_occupied_npc_cells()
+		return Infra.preview(tile_map, db, _item_id, cell, rot_deg, _edit_pid, not _manual_axis, npcs + [_player_cell()])
+	if not Layout.snap(tile_map, db, catalog, _item_id, cell, _edit_pid).is_empty():
+		return {"ok": true}
 	var fp := _get_tile_footprint(rot_deg)
 	var blocking := _is_item_blocking()
 	var pc := _player_cell()
@@ -692,6 +682,16 @@ func _validate_cell(cell: Vector2i, rot_deg: int, npc_cells_override: Variant = 
 
 func _revalidate() -> void:
 	var res := _validate_cell(_cand_cell, _rot_deg)
+	var item := db.get_item(_item_id)
+	if item.has("infra_kind"):
+		if res.has("entry"):
+			_infra_entry = res.entry
+			_rot_deg = int(_infra_entry.rot)
+		else:
+			var bridge: bool = item.infra_kind == "bridge"
+			var axis := posmod(_rot_deg / 90, 4)
+			var dir := ("east" if axis % 2 == 0 else "south") if bridge else String(Infra.DIRS[axis])
+			_infra_entry = Infra._entry("", _item_id, item.style, _cand_cell, dir, 3 if bridge else 0)
 	_cand_ok = bool(res.get("ok", false))
 	_cand_reason = String(res.get("reason", ""))
 	_cand_label = String(res.get("label", ""))
@@ -699,7 +699,18 @@ func _revalidate() -> void:
 
 
 func _footprint_world_center() -> Vector3:
+	var snap := Layout.snap(tile_map, db, catalog, _item_id, _cand_cell, _edit_pid)
+	if not snap.is_empty():
+		return Layout.position(tile_map, tile_map.placements[snap.host_pid], snap)
 	var fp := _get_tile_footprint(_rot_deg)
+	if not _infra_entry.is_empty():
+		var a := Vector2i(_infra_entry.cx, _infra_entry.cz)
+		var bank := a
+		if _infra_entry.kind == "bridge_furniture":
+			bank -= Vector2i.RIGHT if _infra_entry.meta.dir == "east" else Vector2i.DOWN
+		var center := tile_map.cell_center_world(a.x, a.y) + Vector3(fp.x - 1, 0, fp.y - 1)
+		center.y = IsleTileMapScript.tier_y(tile_map.get_height(bank.x, bank.y))
+		return center
 	var wx := IsleTileMapScript.ORIGIN_X + (float(_cand_cell.x) + float(fp.x) * 0.5) * IsleTileMapScript.TILE_SIZE_M
 	var wz := IsleTileMapScript.ORIGIN_Z + (float(_cand_cell.y) + float(fp.y) * 0.5) * IsleTileMapScript.TILE_SIZE_M
 	var wy := tile_map.world_surface_y(wx, wz) if (tile_map != null and tile_map.in_bounds(_cand_cell.x, _cand_cell.y)) else 0.0
@@ -715,10 +726,18 @@ func _sync_ghost_transform() -> void:
 		host_parent = game as Node3D
 	if host_parent == null or not is_instance_valid(host_parent):
 		return
-	var sig := "%s|%s" % [_item_id, _variant]
+	var sig := "%s|%s|%d" % [_item_id, _variant, int(_infra_entry.get("meta", {}).get("span", 0))]
 	if _ghost_node == null or not is_instance_valid(_ghost_node) or _ghost_sig != sig:
 		_clear_ghost()
-		_ghost_node = IsleItemModelForgeScript.build_item_model(_item_id, db, catalog, _variant)
+		_ghost_node = world_props.build_infra_ghost(_infra_entry) if not _infra_entry.is_empty() else IsleItemModelForgeScript.build_item_model(_item_id, db, catalog, _variant)
+		for p in Layout.children(tile_map, _edit_pid):
+			var off: Array = p.meta.local_offset
+			var child := IsleItemModelForgeScript.build_item_model(p.item_id, db, catalog, p.get("variant", ""), p.meta)
+			var sc := 1.0 if db.item_has_tag(_item_id, "landscape") else IsleWorldPropsScript.WORLD_OUTDOOR_FURN_SCALE
+			child.position = Vector3(off[0], off[1], off[2]) / sc
+			child.rotation_degrees.y = float(p.rot) - float(tile_map.placements[_edit_pid].rot)
+			child.scale *= IsleWorldPropsScript.WORLD_OUTDOOR_FURN_SCALE / sc
+			_ghost_node.add_child(child)
 		_ghost_node.name = "OutdoorDecorGhost"
 		_apply_preview_alpha_088(_ghost_node)
 		host_parent.add_child(_ghost_node)
@@ -728,8 +747,11 @@ func _sync_ghost_transform() -> void:
 	var wc := _footprint_world_center()
 	_cand_world_pos = wc
 	_ghost_node.position = Vector3(wc.x, wc.y + 0.02, wc.z)
+	if not _infra_entry.is_empty():
+		_ghost_node.rotation_degrees.y = -float(_rot_deg)
+		return
 	_ghost_node.rotation_degrees.y = float(_rot_deg)
-	if not _ghost_node.has_meta("critter_2d_billboard"):
+	if not _ghost_node.has_meta("critter_2d_billboard") and not db.item_has_tag(_item_id, "landscape") and not db.item_has_tag(_item_id, "arch") and db.get_item_category(_item_id) != "fence":
 		_ghost_node.scale = Vector3.ONE * IsleWorldPropsScript.WORLD_OUTDOOR_FURN_SCALE
 	else:
 		_ghost_node.scale = Vector3.ONE
@@ -842,7 +864,16 @@ func _clear_ghost() -> void:
 
 
 func _rotate_candidate(delta_deg: int) -> void:
+	if _item_id == "furn_south_wood_gazebo":
+		return
 	if _mode == "none" or _item_id.is_empty():
+		return
+	if not _infra_entry.is_empty():
+		_manual_axis = true
+		_rot_deg = posmod(_rot_deg + (90 if delta_deg > 0 else -90), 360)
+		_revalidate()
+		_sync_ghost_transform()
+		queue_redraw()
 		return
 	if not _has_rot_pivot:
 		_sync_rot_pivot()
@@ -869,100 +900,89 @@ func _try_commit() -> void:
 	var cur_mode := _mode
 	var s_idx := _slot_idx
 	var pid := _edit_pid
-	var cell := _cand_cell
+	var cell := _cand_cell if _infra_entry.is_empty() else Vector2i(_infra_entry.cx, _infra_entry.cz)
 	var rdeg := _rot_deg
-	_pending_undo_meta.clear()
-	if cur_mode == "edit" and tile_map != null and tile_map.placements.has(pid):
-		var prev_e := tile_map.placements[pid] as Dictionary
-		_pending_undo_meta = {
-			"pid": pid,
-			"old_cell": Vector2i(int(prev_e.get("cx", cell.x)), int(prev_e.get("cz", cell.y))),
-			"old_rot": posmod(int(prev_e.get("rot", 0)), 360),
-		}
+	var before := History.capture(tile_map, pockets, home)
 	_clear_selection(cur_mode != "edit")
 	if cur_mode == "place":
 		commit_place_requested.emit(s_idx, cell, rdeg)
-	elif cur_mode == "edit":
+	else:
 		commit_move_requested.emit(pid, cell, rdeg)
-	# If listener rejected commit without invoking notify_operation_committed, clear stale meta & restore hidden prop!
-	if not _pending_undo_meta.is_empty():
-		_pending_undo_meta.clear()
-		_set_hidden_edit_node("")
-	_rebuild_shelf_entries()
-	queue_redraw()
+	_record(before)
+	_set_hidden_edit_node("")
+	refresh()
 
 
 func _try_stow_or_cancel() -> void:
-	if _mode == "edit" and not _edit_pid.is_empty():
+	if _mode == "edit":
 		var pid := _edit_pid
-		_pending_undo_meta.clear()
-		if tile_map != null and tile_map.placements.has(pid):
-			var prev_e := tile_map.placements[pid] as Dictionary
-			_pending_undo_meta = {
-				"pid": pid,
-				"item_id": String(prev_e.get("item_id", "")),
-				"variant": String(prev_e.get("variant", "")),
-				"old_cell": Vector2i(int(prev_e.get("cx", 0)), int(prev_e.get("cz", 0))),
-				"old_rot": posmod(int(prev_e.get("rot", 0)), 360),
-			}
-		ValleyPocketUiTheme.play_sfx("tab", self)
-		_clear_selection(false)
-		stow_existing_requested.emit(pid)
-		if not _pending_undo_meta.is_empty():
-			_pending_undo_meta.clear()
-			_set_hidden_edit_node("")
-		_rebuild_shelf_entries()
-		queue_redraw()
-	elif _mode == "place":
-		ValleyPocketUiTheme.play_sfx("tab", self)
+		var before := History.capture(tile_map, pockets, home)
 		_clear_selection(true)
-		queue_redraw()
+		stow_existing_requested.emit(pid)
+		_record(before)
 	else:
-		close_mode()
+		_clear_selection(true)
+	refresh()
 
 
-func _trigger_undo() -> void:
-	if _undo_stack.is_empty():
+func _trigger_undo(redo := false) -> void:
+	var src := _redo_stack if redo else _undo_stack
+	var dst := _undo_stack if redo else _redo_stack
+	if src.is_empty() or kernel == null or kernel.is_away_from_main_island():
 		return
 	_clear_selection(true)
-	var rec: Dictionary = _undo_stack.pop_back() as Dictionary
-	var ukind := String(rec.get("undo_kind", ""))
-	_is_undoing = true
-	_undo_remap_old_pid = ""
-	match ukind:
-		"place":
-			var pid := String(rec.get("pid", ""))
-			if not pid.is_empty() and tile_map != null and tile_map.placements.has(pid):
-				stow_existing_requested.emit(pid)
-		"move":
-			var mpid := String(rec.get("pid", ""))
-			if not mpid.is_empty() and tile_map != null and tile_map.placements.has(mpid):
-				commit_move_requested.emit(mpid, rec.get("cell", Vector2i.ZERO) as Vector2i, int(rec.get("rot", 0)))
-		"stow":
-			var siid := String(rec.get("item_id", ""))
-			var svar := String(rec.get("variant", ""))
-			var old_pid := String(rec.get("pid", ""))
-			var s_idx := _find_pocket_slot(siid, svar)
-			if s_idx >= 0:
-				_undo_remap_old_pid = old_pid
-				var before_pids: Dictionary = {}
-				if tile_map != null:
-					for pk in tile_map.placements.keys():
-						before_pids[String(pk)] = true
-				commit_place_requested.emit(s_idx, rec.get("cell", Vector2i.ZERO) as Vector2i, int(rec.get("rot", 0)))
-				# Fallback remap if listener didn't invoke notify_outdoor_op_result synchronously
-				if not _undo_remap_old_pid.is_empty() and tile_map != null:
-					for pk2 in tile_map.placements.keys():
-						var pk_s := String(pk2)
-						if not before_pids.has(pk_s):
-							_remap_undo_pid(_undo_remap_old_pid, pk_s)
-							break
-					_undo_remap_old_pid = ""
-	_is_undoing = false
-	_undo_remap_old_pid = ""
-	_rebuild_shelf_entries()
-	ValleyPocketUiTheme.play_sfx("tab", self)
-	queue_redraw()
+	var cells := _get_occupied_npc_cells()
+	cells.append(_player_cell())
+	var result: Dictionary = kernel.session.commit_op("player", "outdoor_decor_history", func() -> Dictionary:
+		return History.replay(src.back(), redo, tile_map, pockets, home, cells, autonomy)
+	, "", {}, true)
+	if result.ok:
+		dst.append(src.pop_back())
+		kernel.tile_nav.patch_acres(result.touched_acres)
+		if result.has("dirty_acres"):
+			kernel._sync_infra(result)
+			if kernel.sea_field != null:
+				kernel.sea_field.rebuild(tile_map, kernel.tile_nav)
+		world_props.sync_active_props(IsleTileMapScript.cell_to_acre(cells.back().x, cells.back().y), 1, true)
+	else:
+		kernel.ui_root.show_toast(result.get("label", "无法还原"))
+	refresh()
+
+
+func _toggle_lock() -> void:
+	var pid := _edit_pid if _mode == "edit" else _hover_pid
+	if kernel == null or not tile_map.placements.has(pid):
+		return
+	var before := History.capture(tile_map, pockets, home)
+	kernel.change_outdoor_setting(pid, "locked")
+	_record(before)
+	_clear_selection(true)
+	refresh()
+
+
+func _paint_to(cell: Vector2i) -> void:
+	var start: Vector2i = cell if _stroke.is_empty() else _stroke.back()
+	var count := maxi(absi(cell.x - start.x), absi(cell.y - start.y))
+	for i in range(count + 1):
+		var c := Vector2i(Vector2(start).lerp(Vector2(cell), float(i) / maxi(1, count)).round())
+		if not _stroke.has(c):
+			_stroke.append(c)
+
+
+func _finish_stroke() -> void:
+	var before := History.capture(tile_map, pockets, home)
+	var iid := _item_id
+	var variant := _variant
+	var angle := _rot_deg
+	for c in _stroke:
+		var index := _find_pocket_slot(iid, variant)
+		if index < 0:
+			break
+		if tile_map.can_place_footprint(c.x, c.y, 1, 1, true, false, "", true):
+			commit_place_requested.emit(index, c, angle)
+	_stroke.clear()
+	_record(before)
+	refresh()
 
 
 func _pick_outdoor_furniture_at_world(wx: float, wz: float) -> String:
@@ -972,7 +992,7 @@ func _pick_outdoor_furniture_at_world(wx: float, wz: float) -> String:
 	var occ := tile_map.get_any_placement_at(c.x, c.y)
 	if not occ.is_empty():
 		var k := String(occ.get("kind", ""))
-		if k in ["furniture", "fence"]:
+		if k in ["furniture", "fence", "flower"] or k in Infra.KINDS:
 			return String(occ.get("id", ""))
 	return ""
 
@@ -1064,7 +1084,7 @@ func _compute_layout() -> void:
 	var l_sz := 22.0 if not is_large else 28.0
 	var undo_w := 24.0 if not is_large else 32.0
 	var done_w := 62.0 if not is_large else 68.0
-	var tr_w := 12.0 + l_sz * 4.0 + 3.0 * 3.0 + 11.0 + undo_w + 6.0 + done_w
+	var tr_w := 12.0 + l_sz * 4.0 + 3.0 * 3.0 + 11.0 + undo_w * 2 + 12.0 + done_w * 2 + 84.0
 	_tr_rect = Rect2(roundf(vs.x - m - tr_w), roundf(m), tr_w, top_h)
 	_light_rects.clear()
 	var lx := _tr_rect.position.x + 6.0
@@ -1073,7 +1093,10 @@ func _compute_layout() -> void:
 		lx += l_sz + 3.0
 	lx += 8.0
 	_undo_btn_r = Rect2(lx, ky, undo_w, k_h)
-	_top_close_r = Rect2(_undo_btn_r.end.x + 6.0, ky, done_w, k_h)
+	_redo_btn_r = Rect2(_undo_btn_r.end.x + 3, ky, undo_w, k_h)
+	_lock_btn_r = Rect2(_redo_btn_r.end.x + 3, ky, done_w, k_h)
+	_terrain_btn = Rect2(_lock_btn_r.end.x + 5.0, ky, 78, k_h)
+	_top_close_r = Rect2(_terrain_btn.end.x + 7.0, ky, done_w, k_h)
 
 	# 2. Bottom Centered Owned Pocket Furniture Shelf (labeled tabs unlocked on 640 & 660!)
 	var cell_sz := 42.0 if _is_compact else (46.0 if not is_large else 56.0)
@@ -1150,7 +1173,11 @@ func _update_hover_from_screen(mp: Vector2) -> void:
 	var cx := int(roundf((hp.x - IsleTileMapScript.ORIGIN_X) / IsleTileMapScript.TILE_SIZE_M - float(fp.x) * 0.5))
 	var cz := int(roundf((hp.z - IsleTileMapScript.ORIGIN_Z) / IsleTileMapScript.TILE_SIZE_M - float(fp.y) * 0.5))
 	var nc := Vector2i(clampi(cx, 0, IsleTileMapScript.WIDTH - fp.x), clampi(cz, 0, IsleTileMapScript.HEIGHT - fp.y))
+	if not _infra_entry.is_empty():
+		nc = IsleTileMapScript.world_to_cell(hp.x, hp.z)
 	if nc != _cand_cell:
+		if not _stroke.is_empty():
+			_paint_to(nc)
 		_cand_cell = nc
 		_sync_rot_pivot()
 		_revalidate()
@@ -1160,6 +1187,7 @@ func _update_hover_from_screen(mp: Vector2) -> void:
 
 func _collect_hit_rects() -> Dictionary:
 	var hits: Dictionary = {
+		"terrain": _terrain_btn,
 		"undo": _undo_btn_r,
 		"close": _top_close_r,
 	}
@@ -1231,6 +1259,8 @@ func _gui_input(event: InputEvent) -> void:
 			accept_event()
 			return
 		if mb_up.button_index == MOUSE_BUTTON_LEFT and _ghost_dragging:
+			if not _stroke.is_empty():
+				_finish_stroke()
 			_ghost_dragging = false
 			accept_event()
 			return
@@ -1301,6 +1331,15 @@ func _gui_input(event: InputEvent) -> void:
 		# 1. Top-Right Lighting + Undo + Done Strip
 		if _top_close_r.has_point(mp):
 			close_mode(); accept_event(); return
+		if _terrain_btn.has_point(mp):
+			close_mode()
+			terrain_requested.emit()
+			accept_event()
+			return
+		if _redo_btn_r.has_point(mp):
+			_trigger_undo(true); accept_event(); return
+		if _lock_btn_r.has_point(mp):
+			_toggle_lock(); accept_event(); return
 		if _undo_btn_r.has_point(mp):
 			_trigger_undo(); accept_event(); return
 		for li in range(_light_rects.size()):
@@ -1348,7 +1387,11 @@ func _gui_input(event: InputEvent) -> void:
 		if _mode != "none":
 			var prev_c := _cand_cell
 			_update_hover_from_screen(mp)
-			if mb.double_click and _cand_cell == prev_c:
+			if _mode == "place" and _get_tile_footprint(_rot_deg) == Vector2i.ONE and (db.get_item_category(_item_id) == "fence" or db.get_item(_item_id).get("place") == "rug" or db.item_has_tag(_item_id, "mat")):
+				_stroke.clear()
+				_paint_to(_cand_cell)
+				_ghost_dragging = true
+			elif mb.double_click and _cand_cell == prev_c:
 				_ghost_dragging = false
 				_try_commit()
 			else:
@@ -1361,6 +1404,10 @@ func _gui_input(event: InputEvent) -> void:
 				var hp := hit["pos"] as Vector3
 				var pid := _pick_outdoor_furniture_at_world(hp.x, hp.z)
 				if not pid.is_empty() and tile_map != null and tile_map.placements.has(pid):
+					if tile_map.placements[pid].kind == "flower":
+						_hover_pid = pid
+						_toggle_lock()
+						accept_event(); return
 					var pe := tile_map.placements[pid] as Dictionary
 					_drag_pending = true
 					_drag_active = false
@@ -1396,9 +1443,15 @@ func _unhandled_input(event: InputEvent) -> void:
 				else:
 					close_mode()
 				get_viewport().set_input_as_handled()
-			KEY_Z:
+			KEY_L:
+				_toggle_lock()
+				get_viewport().set_input_as_handled()
+			KEY_TAB:
+				close_mode()
+				get_viewport().set_input_as_handled()
+			KEY_Z, KEY_Y:
 				if ke.ctrl_pressed or ke.meta_pressed:
-					_trigger_undo()
+					_trigger_undo(ke.shift_pressed or kc == KEY_Y)
 					get_viewport().set_input_as_handled()
 			KEY_R:
 				if _mode != "none":
@@ -1486,10 +1539,11 @@ func _draw() -> void:
 		var shake_px := 0.0 if IsleMotionScript.is_reduced_motion() else (sin(_shake_t * 52.0) * (_shake_t / 0.24) * 4.0 if _shake_t > 0.0 else 0.0)
 		var shake_v := Vector2(roundf(shake_px), 0.0)
 
-		var x_min := maxi(0, _cand_cell.x - 2)
-		var x_max := mini(IsleTileMapScript.WIDTH, _cand_cell.x + fp.x + 2)
-		var z_min := maxi(0, _cand_cell.y - 2)
-		var z_max := mini(IsleTileMapScript.HEIGHT, _cand_cell.y + fp.y + 2)
+		var anchor := _cand_cell if _infra_entry.is_empty() else Vector2i(_infra_entry.cx, _infra_entry.cz)
+		var x_min := maxi(0, anchor.x - 2)
+		var x_max := mini(IsleTileMapScript.WIDTH, anchor.x + fp.x + 2)
+		var z_min := maxi(0, anchor.y - 2)
+		var z_max := mini(IsleTileMapScript.HEIGHT, anchor.y + fp.y + 2)
 		var gy := wy + 0.04
 		for gx in range(x_min, x_max + 1):
 			var wx_g := ox + float(gx) * ts
@@ -1502,10 +1556,10 @@ func _draw() -> void:
 			var p1 := _project_world(Vector3(ox + float(x_max) * ts, gy, wz_g)).round()
 			draw_line(p0, p1, Color(0.84, 0.78, 0.66, 0.36), 1.0)
 
-		var x0 := ox + float(_cand_cell.x) * ts
-		var z0 := oz + float(_cand_cell.y) * ts
-		var x1 := ox + float(_cand_cell.x + fp.x) * ts
-		var z1 := oz + float(_cand_cell.y + fp.y) * ts
+		var x0 := ox + float(anchor.x) * ts
+		var z0 := oz + float(anchor.y) * ts
+		var x1 := ox + float(anchor.x + fp.x) * ts
+		var z1 := oz + float(anchor.y + fp.y) * ts
 		var y_fp := wy + 0.06
 		var r_rad := deg_to_rad(float(_rot_deg))
 		var fp_base := _get_tile_footprint(0)
@@ -1550,6 +1604,8 @@ func _draw() -> void:
 		var item_nm := db.get_item_name(_item_id) if db != null else _item_id
 		var dir_lbl := COMPASS_8_ZH[posmod(int(roundf(float(_rot_deg) / 45.0)), 8)]
 		var ok_pill_txt := ("%s · %s" % [item_nm, dir_lbl]) if _rot_deg != 0 else item_nm
+		if not _infra_entry.is_empty():
+			ok_pill_txt = item_nm + " · " + _cand_label
 		var pill_txt := ok_pill_txt if _cand_ok else (_cand_label if not _cand_label.is_empty() else "此处不可摆放")
 		var pill_h := 24.0
 		var pw := clampf(roundf(M.measure_text_px(pill_txt, 12) + 28.0), 48.0, size.x - 20.0)
@@ -1573,8 +1629,18 @@ func _draw() -> void:
 		var lk := "light_%d" % li
 		M.draw_icon_keycap(self, _light_rects[li], LIGHT_ICONS[li], "", "mint" if act_l else "normal", _kstate.is_pressed(lk), _kstate.is_hovered(lk))
 	M.draw_hairline(self, _undo_btn_r.position.x - 4.0, _undo_btn_r.position.y + 2.0, _undo_btn_r.size.y - 4.0, true, M.COL_LO)
+	M.draw_icon_keycap(self, _terrain_btn, "hardhat", "地形施工", "mint", _kstate.is_pressed("terrain"), _kstate.is_hovered("terrain"))
 	var can_undo := not _undo_stack.is_empty()
 	M.draw_icon_keycap(self, _undo_btn_r, "undo", "", "normal" if can_undo else "locked", can_undo and _kstate.is_pressed("undo"), can_undo and _kstate.is_hovered("undo"))
+	M.draw_icon_keycap(self, _redo_btn_r, "redo", "", "locked" if _redo_stack.is_empty() else "normal", false, false)
+	var locked := Layout.locked(tile_map.placements.get(_edit_pid, {}))
+	M.draw_icon_keycap(self, _lock_btn_r, "lock", "解锁" if locked else "锁定", "mint" if locked else "normal", false, false)
+	for p in tile_map.placements.values():
+		if not Layout.locked(p):
+			continue
+		var pos := _project_world(tile_map.cell_center_world(p.cx, p.cz) + Vector3.UP * 1.2)
+		draw_arc(pos, 4, PI, TAU, 10, Color("#AE743D"), 2)
+		draw_rect(Rect2(pos - Vector2(6, 0), Vector2(12, 8)), Color("#DDA14D"))
 	M.draw_icon_keycap(self, _top_close_r, "check", "完成", "mint", _kstate.is_pressed("close"), _kstate.is_hovered("close"))
 
 	# 5. Floating 3-pill action tray: [放这] / [旋转] / [收回|取消]
@@ -1597,7 +1663,7 @@ func _draw() -> void:
 	M.draw_pagination_bar(self, pag_r, _shelf_page, total_pages, not is_large_p, _kstate)
 
 	if _shelf_card_rects.is_empty():
-		M.draw_text(self, f, Vector2(_shelf_rect.position.x + 12.0, _shelf_rect.position.y + _shelf_rect.size.y * 0.68), "口袋暂无家具", HORIZONTAL_ALIGNMENT_CENTER, _shelf_rect.size.x - 24.0, 12, M.COL_SCREEN_DIM)
+		M.draw_text(self, f, Vector2(_shelf_rect.position.x + 12.0, _shelf_rect.position.y + _shelf_rect.size.y * 0.68), "口袋与仓库暂无物件", HORIZONTAL_ALIGNMENT_CENTER, _shelf_rect.size.x - 24.0, 12, M.COL_SCREEN_DIM)
 	else:
 		for ci in range(_shelf_card_rects.size()):
 			var cd := _shelf_card_rects[ci]

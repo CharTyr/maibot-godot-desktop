@@ -36,7 +36,7 @@ export default {
       });
     }
 
-    if (request.method === "POST" && path === "/match") {
+    if (request.method === "POST" && (path === "/match" || path === "/host_open")) {
       const readRes = await readBodyWithLimit(request, MAX_MATCH_BODY_BYTES);
       if (!readRes.ok) {
         return jsonResponse(
@@ -45,7 +45,7 @@ export default {
         );
       }
       const lobby = env.LOBBY.get(env.LOBBY.idFromName(LOBBY_SINGLETON_NAME));
-      return lobby.fetch("https://lobby.internal/match", {
+      return lobby.fetch(`https://lobby.internal${path}`, {
         method: "POST",
         headers: { "Content-Type": request.headers.get("Content-Type") ?? "application/json" },
         body: readRes.bytes.byteLength > 0 ? readRes.bytes : null,

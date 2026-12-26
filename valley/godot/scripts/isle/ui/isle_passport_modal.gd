@@ -129,6 +129,8 @@ var _tier: int = M.TIER_DESKTOP
 var _close_btn: MBtn
 var _profile_btn: MBtn
 var _say_to_btn: MBtn
+var home_visit: Variant
+var _tiers := HBoxContainer.new()
 var _block_btn: MBtn
 
 var _remote_peer_mode: bool = false
@@ -198,6 +200,13 @@ func _ready() -> void:
 	_block_btn.visible = false
 	_block_btn.pressed.connect(_on_block_toggle_pressed)
 	add_child(_block_btn)
+	_tiers.hide()
+	add_child(_tiers)
+	for value in ["default","assist","full","kick"]:
+		var label: String = {"default":"默认","assist":"协助","full":"完全","kick":"请离"}[value]
+		var btn := MBtn.new("", "", "coral" if value == "kick" else "normal", Vector2(48, 24), false, label)
+		btn.pressed.connect(_change_tier.bind(value))
+		_tiers.add_child(btn)
 
 	resized.connect(_on_resized)
 	set_process(false)
@@ -547,7 +556,19 @@ func _normalize_remote_peer_info(peer_info: Dictionary, base: Dictionary = {}) -
 	}
 
 
+func _change_tier(value: String) -> void:
+	if _remote_peer_mode and home_visit != null and home_visit.set_tier(get_remote_peer_fp(),value):
+		close_modal()
+
+
 func _sync_remote_buttons() -> void:
+	_tiers.visible = _remote_peer_mode and home_visit != null and home_visit.mode == "HOST_HOME"
+	if _tiers.visible:
+		var current: String = home_visit.tiers.get(get_remote_peer_fp(), "default")
+		for i in 3:
+			var key := _tiers.get_child(i) as MBtn
+			key.tone = "mint" if current == ["default", "assist", "full"][i] else "normal"
+			key.queue_redraw()
 	if _profile_btn != null:
 		_profile_btn.visible = not _remote_peer_mode
 	if _say_to_btn == null or _block_btn == null:
@@ -930,6 +951,7 @@ func _compute_layout() -> void:
 	_close_btn.set_key_size(Vector2(close_w, close_h))
 	_close_btn.position = Vector2(roundf(px + pw - cover_pad - close_w), roundf(py + (header_h - close_h) * 0.5))
 
+	_tiers.position = Vector2(_close_btn.position.x - _tiers.get_combined_minimum_size().x - 8,_close_btn.position.y)
 	var prof_w := 68.0 if _is_compact else (88.0 if not is_large else 96.0)
 	_profile_btn.display_label = "档案" if _is_compact else "个人档案"
 	_profile_btn.set_key_size(Vector2(prof_w, close_h))
@@ -1496,6 +1518,8 @@ func _draw_leather_passport_cover(f: Font, is_large: bool, ct: Dictionary) -> vo
 	var days_n := _get_days_settled()
 	var sub_s := ("%s旅人" if _is_compact else "%s旅人·公开名片") % biome_word if _remote_peer_mode else ("%s卷·定居第 %d 天" % [biome_word, days_n])
 	var right_lim := (_close_btn.position.x - 10.0) if _remote_peer_mode else (_profile_btn.position.x - 10.0)
+	if _tiers.visible:
+		right_lim = _tiers.position.x - 8.0
 	var filigree_start_x := tx
 	if right_lim - tx >= 72.0:
 		var pill_txt := M.fit_text_px(sub_s, right_lim - tx - 16.0, 12)
@@ -1610,7 +1634,7 @@ func _draw_left_identity_page(f: Font, is_large: bool, ct: Dictionary) -> void:
 	)
 	if _remote_peer_mode:
 		var r_blk := bool(_remote_peer_info.get("blocked", false))
-		var r_tag := "已屏蔽" if r_blk else "海港偶遇"
+		var r_tag := "已屏蔽" if r_blk else ("家园相聚" if home_visit != null and home_visit.mode != "" else "海港偶遇")
 		var r_col := Color("#A84E3A") if r_blk else (ct["biome_ink"] as Color)
 		var r_tw := M.measure_text_px(r_tag, 12)
 		var rx_tag := roundf(_left_hdr_rect.end.x - r_tw)
@@ -1852,7 +1876,7 @@ func _draw_remote_peer_right_page(f: Font, is_large: bool, ct: Dictionary) -> vo
 	var top_y := _hero_card_rect.position.y + (4.0 if not is_large else 6.0)
 	var top_h := maxf(16.0, _title_plaque_rect.position.y - top_y - 3.0)
 
-	var status_s := "已屏蔽" if r_blocked else "海港旅人"
+	var status_s := "已屏蔽" if r_blocked else ("家园旅人" if home_visit != null and home_visit.mode != "" else "海港旅人")
 	var status_w := M.measure_text_px(status_s, 12) + 16.0
 	var status_x := roundf(_hero_card_rect.end.x - h_pad - status_w)
 	var st_ic := M.get_duotone_icon("lock" if r_blocked else "users", 12, false)

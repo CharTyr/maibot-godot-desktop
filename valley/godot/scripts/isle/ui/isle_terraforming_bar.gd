@@ -14,6 +14,7 @@ const IsleTileMapScript = preload("res://scripts/isle/world/isle_tile_map.gd")
 const IsleDesignsScript = preload("res://scripts/isle/activities/isle_designs.gd")
 const IsleTownHallScript = preload("res://scripts/isle/facilities/isle_town_hall.gd")
 
+signal build_command(command: String)
 signal mode_selected(mode_id: String)
 signal path_kind_selected(path_kind: int, design_slot: int)
 signal apply_requested()
@@ -43,6 +44,14 @@ var _swatch_proxy: Control = null
 var _ui_tier: int = M.TIER_DESKTOP
 var _is_compact: bool = false
 var _show_labels: bool = true
+const EXTRA := {"decor": ["sofa", "摆设"], "undo": ["undo", "撤销"], "redo": ["redo", "重做"]}
+const HINTS := {"road": "道路", "mat": "路面色板", "water": "水陆", "cliff": "悬崖", "chamfer": "圆角", "apply": "动工", "exit": "收工"}
+const WATER_TOOLS := ["挖河", "造陆", "沙岸", "石岸", "挖海湖"]
+const WATER_OPS := ["carve_freshwater", "reclaim_grass", "reclaim_shore", "reclaim_shore", "carve_sea"]
+var _extra := {}
+var _tools := {}
+var _stock := ""
+var _hover_chip_layer: Control
 var _bar_rect: Rect2 = Rect2()
 var _btn_road: Rect2 = Rect2()
 var _btn_mat: Rect2 = Rect2()
@@ -79,7 +88,29 @@ func _ready() -> void:
 	_swatch_proxy.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	_swatch_proxy.draw.connect(_draw_swatch_proxy)
 	add_child(_swatch_proxy)
+	_hover_chip_layer = Control.new()
+	_hover_chip_layer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_hover_chip_layer.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_hover_chip_layer.z_index = 2
+	_hover_chip_layer.draw.connect(_draw_chip)
+	add_child(_hover_chip_layer)
 	resized.connect(_on_resized)
+
+
+func set_stock(label: String) -> void:
+	if label != _stock:
+		_stock = label
+		queue_redraw()
+
+
+func _draw_chip() -> void:
+	var key := _kstate.hover_id
+	var tip := String(EXTRA[key][1]) if EXTRA.has(key) else String(HINTS.get(key, ""))
+	if tip.is_empty():
+		return
+	var btn: Rect2 = _collect_hit_rects()[key]
+	var y := _bar_rect.position.y - 26 if _tools.is_empty() else _bar_rect.position.y - 56
+	M.draw_badge_pill(_hover_chip_layer, Rect2(clampf(btn.get_center().x - 38, 2, size.x - 78), y, 76, 21), "", tip, M.COL_PANEL, M.COL_LINE, M.COL_INK_DEEP)
 
 
 static func _toybox_pop(t: float, c1: float = 2.05) -> float:
@@ -189,6 +220,8 @@ func _collect_hit_rects() -> Dictionary:
 		"apply": _btn_apply,
 		"exit": _btn_exit,
 	}
+	hits.merge(_extra)
+	hits.merge(_tools)
 	if _swatch_open:
 		if _btn_design_prev.has_area():
 			hits["d_prev"] = _btn_design_prev
@@ -208,6 +241,8 @@ func _input(event: InputEvent) -> void:
 		var mm := event as InputEventMouseMotion
 		var mp := mm.position
 		var k_changed := _kstate.update(self, mm, _collect_hit_rects())
+		if k_changed:
+			_hover_chip_layer.queue_redraw()
 		var next_tip := ""
 		if _swatch_open:
 			for sw in _swatch_rects:
@@ -284,6 +319,8 @@ func get_obstacle_rects() -> Array[Rect2]:
 	_compute_layout()
 	if _bar_rect.has_area():
 		out.append(_bar_rect)
+	for rect: Rect2 in _tools.values():
+		out.append(rect)
 	if _swatch_open and _swatch_pop_rect.has_area():
 		out.append(_swatch_pop_rect)
 		if not _hover_swatch_name.is_empty():
@@ -294,6 +331,10 @@ func get_obstacle_rects() -> Array[Rect2]:
 
 func get_button_rect(btn_id: String) -> Rect2:
 	_compute_layout()
+	if _extra.has(btn_id):
+		return _extra[btn_id]
+	if _tools.has(btn_id):
+		return _tools[btn_id]
 	match btn_id:
 		"road": return _btn_road
 		"mat": return _btn_mat
@@ -349,6 +390,9 @@ func hit_test_point(pt: Vector2) -> bool:
 	if not is_active or not visible:
 		return false
 	_compute_layout()
+	for rect: Rect2 in _tools.values():
+		if rect.has_point(pt):
+			return true
 	if _bar_rect.has_point(pt):
 		return true
 	if _swatch_open and _swatch_pop_rect.has_point(pt):
@@ -356,10 +400,33 @@ func hit_test_point(pt: Vector2) -> bool:
 	return false
 
 
+func _tool_index() -> int:
+	if _active_mode() == "cliff":
+		return 0 if terraforming.cliff_raise else 1
+	if terraforming.water_op == "reclaim_shore":
+		return 3 if terraforming.shore_kind == IsleTileMapScript.Ground.ROCK_SHORE else 2
+	return WATER_OPS.find(terraforming.water_op)
+
+
 func handle_click(mp: Vector2) -> bool:
 	if not is_active or not visible:
 		return false
 	_compute_layout()
+	for key: String in _extra:
+		if _extra[key].has_point(mp):
+			_set_swatch_open(false)
+			build_command.emit(key)
+			return true
+	for key: String in _tools:
+		if _tools[key].has_point(mp):
+			var index := _tools.keys().find(key)
+			if _active_mode() == "cliff":
+				terraforming.cliff_raise = index == 0
+			else:
+				terraforming.water_op = WATER_OPS[index]
+				terraforming.shore_kind = IsleTileMapScript.Ground.ROCK_SHORE if index == 3 else IsleTileMapScript.Ground.BEACH
+			queue_redraw()
+			return true
 	if _swatch_open:
 		if _btn_design_prev.size.x > 0.0 and _btn_design_prev.has_point(mp):
 			if _design_page > 0:
@@ -423,6 +490,8 @@ func handle_click(mp: Vector2) -> bool:
 	if _btn_water.has_point(mp):
 		if _has_permit("permit_waterscaping"):
 			_set_swatch_open(false)
+			if terraforming.water_op == "water":
+				terraforming.water_op = "carve_freshwater"
 			mode_selected.emit("water")
 			ValleyPocketUiTheme.play_sfx("tab", self)
 		else:
@@ -520,110 +589,61 @@ func _compute_layout() -> void:
 	var slots_arr := _get_design_slots()
 	var show_custom_row := _has_permit("permit_path_custom") and (_selected_path_kind() == IsleTileMapScript.PathKind.CUSTOM) and not slots_arr.is_empty()
 	var next_sig := "%d|%d|%d|%d|%d" % [int(vs.x), int(vs.y), 1 if show_custom_row else 0, _design_page, slots_arr.size()]
+	next_sig += _active_mode()
 	if next_sig == _layout_sig and _bar_rect.has_area():
 		return
 	_layout_sig = next_sig
 	_ui_tier = M.ui_tier(vs)
-	var is_hi_raw := (vs.x >= 960.0 and vs.y >= 600.0)
-	var is_tiny := (_ui_tier == M.TIER_TINY)
-	_is_compact = is_tiny
-	_show_labels = not is_tiny
-
+	_is_compact = vs.x < 940
+	_show_labels = not _is_compact
 	_custom_slot_rects.clear()
 	_btn_design_prev = Rect2()
 	_btn_design_next = Rect2()
 	_design_total_pages = 1
-
-	if is_tiny:
-		# Centered cleanly inside the open gap between 540x360 clock (ends ~158) and pockets (starts ~466)!
-		var bw := 236.0
-		var bx := roundf(158.0 + ((vs.x - 74.0) - 158.0 - bw) * 0.5)
-		bx = clampf(bx, 160.0, maxf(160.0, vs.x - bw - 8.0))
-		var by := roundf(vs.y - 40.0)
-		_bar_rect = Rect2(bx, by, bw, 32.0)
-		_btn_road = Rect2(bx + 5.0, by + 3.0, 28.0, 26.0)
-		_btn_mat = Rect2(bx + 36.0, by + 3.0, 28.0, 26.0)
-		_btn_water = Rect2(bx + 67.0, by + 3.0, 28.0, 26.0)
-		_btn_cliff = Rect2(bx + 98.0, by + 3.0, 28.0, 26.0)
-		_btn_chamfer = Rect2(bx + 129.0, by + 3.0, 28.0, 26.0)
-		_btn_apply = Rect2(bx + 164.0, by + 3.0, 36.0, 26.0)
-		_btn_exit = Rect2(bx + 203.0, by + 3.0, 28.0, 26.0)
-
-		var pop_w := 280.0
-		var row_h := 28.0 if show_custom_row else 0.0
-		var pop_h := 34.0 + row_h
-		var px := clampf(roundf(bx + (_bar_rect.size.x - pop_w) * 0.5), 8.0, vs.x - pop_w - 8.0)
-		var py := by - pop_h - 6.0
-		_swatch_pop_rect = Rect2(px, py, pop_w, pop_h)
-		_swatch_rects.clear()
-		var sw_y := py + pop_h - 29.0
-		for i in range(PATH_SWATCHES.size()):
-			var sw := PATH_SWATCHES[i]
-			_swatch_rects.append({"kind": sw["kind"], "name": sw["name"], "permit": sw["permit"], "c1": sw["c1"], "c2": sw["c2"], "rect": Rect2(px + 6.0 + float(i) * 30.0, sw_y, 26.0, 24.0)})
-		if show_custom_row:
-			_layout_custom_design_row(slots_arr, px, py + 4.0, pop_w, 22.0, 5)
-	elif not is_hi_raw:
-		# TIER_DESKTOP (660x414) & TIER_WIDE_SHORT (640x360): full labeled keycaps strictly between clock (x<=138) & pockets (x>=vs.x-124)!
-		var w_btn := 48.0
-		var w_mat := 54.0
-		var w_app := 50.0
-		var w_ex := 26.0
-		var g := 3.0
-		var bw := 6.0 * 2.0 + w_btn * 4.0 + w_mat + w_app + w_ex + g * 5.0 + 9.0
-		var safe_l := 140.0
-		var safe_r := vs.x - 126.0
-		var bx := roundf(safe_l + maxf(0.0, (safe_r - safe_l - bw) * 0.5))
-		bx = clampf(bx, 8.0, vs.x - bw - 8.0)
-		var by := roundf(vs.y - 42.0)
-		_bar_rect = Rect2(bx, by, bw, 34.0)
-		var x := bx + 6.0
-		var ky := by + 4.0
-		_btn_road = Rect2(x, ky, w_btn, 26.0); x += w_btn + g
-		_btn_mat = Rect2(x, ky, w_mat, 26.0); x += w_mat + g
-		_btn_water = Rect2(x, ky, w_btn, 26.0); x += w_btn + g
-		_btn_cliff = Rect2(x, ky, w_btn, 26.0); x += w_btn + g
-		_btn_chamfer = Rect2(x, ky, w_btn, 26.0); x += w_btn + 9.0
-		_btn_apply = Rect2(x, ky, w_app, 26.0); x += w_app + g
-		_btn_exit = Rect2(x, ky, w_ex, 26.0)
-
-		var pop_w := 316.0
-		var row_h := 32.0 if show_custom_row else 0.0
-		var pop_h := 38.0 + row_h
-		var px := clampf(roundf(bx + (bw - pop_w) * 0.5), 10.0, vs.x - pop_w - 10.0)
-		var py := by - pop_h - 6.0
-		_swatch_pop_rect = Rect2(px, py, pop_w, pop_h)
-		_swatch_rects.clear()
-		var sw_y := py + pop_h - 32.0
-		for i in range(PATH_SWATCHES.size()):
-			var sw := PATH_SWATCHES[i]
-			_swatch_rects.append({"kind": sw["kind"], "name": sw["name"], "permit": sw["permit"], "c1": sw["c1"], "c2": sw["c2"], "rect": Rect2(px + 6.0 + float(i) * 34.0, sw_y, 30.0, 26.0)})
-		if show_custom_row:
-			_layout_custom_design_row(slots_arr, px, py + 5.0, pop_w, 26.0, 5)
-	else:
-		var bx := roundf((vs.x - 552.0) * 0.5)
-		var by := vs.y - 62.0
-		_bar_rect = Rect2(bx, by, 552.0, 46.0)
-		_btn_road = Rect2(bx + 8.0, by + 6.0, 74.0, 34.0)
-		_btn_mat = Rect2(bx + 88.0, by + 6.0, 88.0, 34.0)
-		_btn_water = Rect2(bx + 182.0, by + 6.0, 74.0, 34.0)
-		_btn_cliff = Rect2(bx + 262.0, by + 6.0, 74.0, 34.0)
-		_btn_chamfer = Rect2(bx + 342.0, by + 6.0, 74.0, 34.0)
-		_btn_apply = Rect2(bx + 430.0, by + 6.0, 74.0, 34.0)
-		_btn_exit = Rect2(bx + 510.0, by + 6.0, 34.0, 34.0)
-
-		var pop_w := 388.0
-		var row_h := 36.0 if show_custom_row else 0.0
-		var pop_h := 42.0 + row_h
-		var px := clampf(bx + 8.0, 12.0, vs.x - pop_w - 12.0)
-		var py := by - pop_h - 8.0
-		_swatch_pop_rect = Rect2(px, py, pop_w, pop_h)
-		_swatch_rects.clear()
-		var sw_y := py + pop_h - 36.0
-		for i in range(PATH_SWATCHES.size()):
-			var sw := PATH_SWATCHES[i]
-			_swatch_rects.append({"kind": sw["kind"], "name": sw["name"], "permit": sw["permit"], "c1": sw["c1"], "c2": sw["c2"], "rect": Rect2(px + 8.0 + float(i) * 42.0, sw_y, 36.0, 30.0)})
-		if show_custom_row:
-			_layout_custom_design_row(slots_arr, px, py + 6.0, pop_w, 28.0, 5)
+	var stride := 29.0 if _is_compact else 68.0
+	var bh := 32.0 if _is_compact else 42.0
+	var bw := 10 * stride + 8
+	var bx := roundf((vs.x - bw) * 0.5)
+	var by := vs.y - bh - 8
+	if _is_compact:
+		bx = maxf(158, bx)
+		if bx + bw > vs.x - 74:
+			by -= 42
+			bx = roundf((vs.x - bw) * 0.5)
+	_bar_rect = Rect2(bx, by, bw, bh)
+	var key := Rect2(bx + 5, by + 3, stride - 3, bh - 6)
+	_btn_road = key
+	key.position.x += stride
+	_btn_mat = key
+	key.position.x += stride
+	_btn_water = key
+	key.position.x += stride
+	_btn_cliff = key
+	key.position.x += stride
+	_btn_chamfer = key
+	for cmd in EXTRA:
+		key.position.x += stride
+		_extra[cmd] = key
+	key.position.x += stride
+	_btn_apply = key
+	key.position.x += stride
+	_btn_exit = key
+	_tools.clear()
+	var labels := WATER_TOOLS if _active_mode() == "water" else (["筑高 +1", "削平 -1"] if _active_mode() == "cliff" else [])
+	for i in range(labels.size()):
+		_tools[labels[i]] = Rect2(_bar_rect.get_center().x + (i - labels.size() * 0.5) * 60, by - 29, 57, 25)
+	var pop_w := 316.0
+	var pop_h := 38.0 + (32.0 if show_custom_row else 0.0)
+	var px := clampf(roundf(bx + (bw - pop_w) * 0.5), 8, vs.x - pop_w - 8)
+	var py := by - pop_h - 5
+	_swatch_pop_rect = Rect2(px, py, pop_w, pop_h)
+	_swatch_rects.clear()
+	for i in range(PATH_SWATCHES.size()):
+		var sw := PATH_SWATCHES[i].duplicate()
+		sw.rect = Rect2(px + 6 + i * 34, py + pop_h - 32, 30, 26)
+		_swatch_rects.append(sw)
+	if show_custom_row:
+		_layout_custom_design_row(slots_arr, px, py + 4, pop_w, 24, 5)
 
 
 func _layout_custom_design_row(slots_arr: Array, px: float, py: float, pop_w: float, row_h: float, max_per: int) -> void:
@@ -684,15 +704,22 @@ func _draw() -> void:
 
 	var has_w := _has_permit("permit_waterscaping")
 	var has_c := _has_permit("permit_cliff")
-	M.draw_icon_keycap(self, _btn_water, "waterfall", "水域" if _show_labels else "", "mint" if mode == "water" else ("normal" if has_w else "locked"), mode == "water" or (has_w and _kstate.is_pressed("water")), has_w and _kstate.is_hovered("water"))
+	M.draw_icon_keycap(self, _btn_water, "waterfall", "水陆" if _show_labels else "", "mint" if mode == "water" else ("normal" if has_w else "locked"), mode == "water" or (has_w and _kstate.is_pressed("water")), has_w and _kstate.is_hovered("water"))
 	M.draw_icon_keycap(self, _btn_cliff, "hardhat", "悬崖" if _show_labels else "", "mint" if mode == "cliff" else ("normal" if has_c else "locked"), mode == "cliff" or (has_c and _kstate.is_pressed("cliff")), has_c and _kstate.is_hovered("cliff"))
 	M.draw_icon_keycap(self, _btn_chamfer, "chamfer_corner", "圆角" if _show_labels else "", "mint" if mode == "chamfer" else ("normal" if (has_w or has_c) else "locked"), mode == "chamfer" or ((has_w or has_c) and _kstate.is_pressed("chamfer")), (has_w or has_c) and _kstate.is_hovered("chamfer"))
 
-	var hl_x := roundf((_btn_chamfer.end.x + _btn_apply.position.x) * 0.5)
-	M.draw_hairline(self, hl_x, _bar_rect.position.y + 6.0, _bar_rect.size.y - 12.0, true)
+	for cmd: String in EXTRA:
+		M.draw_icon_keycap(self, _extra[cmd], EXTRA[cmd][0], EXTRA[cmd][1] if _show_labels else "", "normal", _kstate.is_pressed(cmd), _kstate.is_hovered(cmd))
+	for label: String in _tools:
+		var selected := _tools.keys().find(label) == _tool_index()
+		M.draw_icon_keycap(self, _tools[label], "", label, "mint" if selected else "normal", selected, _kstate.is_hovered(label))
+	if not _stock.is_empty():
+		var sy := _swatch_pop_rect.position.y if _swatch_open else _bar_rect.position.y - (30 if not _tools.is_empty() else 0)
+		var width := M.measure_text_px(_stock, 12) + 28
+		M.draw_badge_pill(self, Rect2(_bar_rect.get_center().x - width * 0.5, sy - 24, width, 21), "", _stock, M.COL_PANEL, M.COL_LINE, M.COL_INK_DEEP)
 
 	M.draw_icon_keycap(self, _btn_apply, "hammer", "动工" if _show_labels else "", "coral" if target_valid else "locked", target_valid and _kstate.is_pressed("apply"), target_valid and _kstate.is_hovered("apply"))
-	M.draw_icon_keycap(self, _btn_exit, "close", "", "normal", _kstate.is_pressed("exit"), _kstate.is_hovered("exit"))
+	M.draw_icon_keycap(self, _btn_exit, "close", "收工" if _show_labels else "", "normal", _kstate.is_pressed("exit"), _kstate.is_hovered("exit"))
 
 
 func _draw_swatch_proxy() -> void:

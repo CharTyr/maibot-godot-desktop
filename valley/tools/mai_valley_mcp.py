@@ -19,10 +19,10 @@ MAX_RETAINED_NOTIFICATIONS = 24
 RETAINED_NOTIFICATION_PREFIXES = ("tabletop_", "table_", "harbor_")
 SHARED_VERBS = (
     "edit_document", "talk", "create_ugc_item", "react", "post_letter",
-    "social_cue", "sketch_studio", "curate_space", "tabletop",
+    "social_cue", "sketch_studio", "curate_space", "tabletop", "decorate",
 )
 HERO = (
-    "wear", "wear_design", "clear_design", "decorate", "set_light",
+    "wear", "wear_design", "clear_design", "set_light",
     "start_activity", "finish_activity", "cancel_activity", "walk", "eat_meal",
     "set_rest", "buy_display", "sell_pocket", "tend", "share_meal", "cast_line",
     "place_partner_cabin", "craft_diy", "store_item", "manage_pocket", "claim_mail",
@@ -63,13 +63,14 @@ VERB_SCHEMAS = {
     },
     "curate_space": {
         "role": "shared",
-        "ops": ["curate_exhibit", "admire_exhibit", "propose_room_layout", "advise_renovation", "set_cabin_theme"],
+        "ops": ["curate_exhibit", "admire_exhibit", "propose_room_layout", "propose_yard_layout", "advise_renovation", "set_cabin_theme"],
         "required": ["op", "payload"],
         "fields": ["op", "payload"],
         "role_by_op": {
             "set_cabin_theme": "manager",
             "advise_renovation": "manager",
             "propose_room_layout": "hero",
+            "propose_yard_layout": "shared",
             "curate_exhibit": "shared",
             "admire_exhibit": "shared",
         },
@@ -169,9 +170,11 @@ def tools_for(cid: str):
     mgr_desc = (
         "order_display {item_id,quantity} 预订次日晨船补货，arrange_display {department,slot,expected_uid,stock_id} 调整店内陈列；"
         "户外生活：walk {cx,cz} 可达格步行，fish {} 垂钓，water_flower / water_crop {cx?,cz?} 浇花浇菜，shake_tree {cx?,cz?} 摇树（每棵每日上限3次），"
-        "place_item {item_id,cx,cz} 在户外空地摆放家具，gift_player {item_id,note?} 送礼给主角，celebrate_event {style?} 节庆欢呼。"
+        "place_item {item_id,cx,cz,rot?} 仅限本人庭院，gift_player {item_id,note?} 送礼给主角，celebrate_event {style?} 节庆欢呼。"
     )
     shared_desc = (
+        "本人庭院 decorate {room:yard:hero/yard:partner,kind:place/move/stow/plant,source?:pocket/storage,slot?,item?,uid?,cx?,cz?,rot?,host_pid?,surface_slot?}，搭档室内限 upstairs (x2,z2)。"
+        "observe.isle.yards 查看范围与锁；propose_yard_layout 的 payload={ops:[1..24 条 place/move],note?}，待玩家采纳。"
         "create_ugc_item {name,place,fp,tags,blueprint,dry_run?} 程序化创造 3D 家具（每日配额3件）；"
         "tabletop {op:list_boxes/inspect_box/create_box/update_box/copy_box/remix_box/simulate_playtest/list_tables/open_table/invite/respond_invite/join_table/start_match/leave_table/observe_table/act, ...} "
         "UGC 桌游全链路自治（主角与搭档共享）：创作/试玩/授权（list_boxes/inspect_box/create_box/update_box 仅原作者/copy_box/remix_box 强制继承 allow_remix 与署名链/simulate_playtest 沙箱试玩不改原作）、"
@@ -179,7 +182,7 @@ def tools_for(cid: str):
         "同源视角游玩（observe_table 返回说明书、私有手牌、实时骰子概率与 legal_actions；act 强制传 table_id、req_id、expected_rev、control_gen 与 action）；"
         "social_cue {op:show/invite/respond/frame_photo, ref_uid?, accept?, note?, wall_mount?}（show/invite/respond 纯运行时零存档；frame_photo 仅主角装裱 0G 纪念相框）；"
         "sketch_studio {op:inspect/comment/revise/craft, sketch_id, expected_rev?, note?, delta?}（inspect 只读物理遥测；comment/revise 带 rev 乐观锁；craft 仅主角且需在工作台旁并消耗真实材料）；"
-        "curate_space {op:curate_exhibit/admire_exhibit/propose_room_layout/advise_renovation/set_cabin_theme, payload}（set_cabin_theme/advise_renovation 仅搭档；propose_room_layout 仅主角；展台仅写入 ugc_registry.exhibition）；"
+        "curate_space {op:curate_exhibit/admire_exhibit/propose_room_layout/propose_yard_layout/advise_renovation/set_cabin_theme, payload}（set_cabin_theme/advise_renovation 仅搭档；propose_room_layout 仅主角；展台仅写入 ugc_registry.exhibition）；"
         "react {reaction} 气泡表情，post_letter {body,title?} 投递信件；"
         "当 can_talk 为真，talk {text} 和身边的另一位常住角色当面说话（最多100字）；edit_document {text,revision} 更新自己的角色文档。重试同一请求沿用 request_id。"
     )
@@ -190,7 +193,7 @@ def tools_for(cid: str):
     else:
         description = "【主角 clover】" + hero_desc + "【搭档 starter_uchi】" + mgr_desc + shared_desc
     result = [
-        tool("observe", "连接角色并观察当前生活。首次观察含离开期间的经历。已有活动可直接接续。", dict(opt_res)),
+        tool("observe", "连接角色并观察当前生活。isle.bulletin_notes 是过滤后的公告，isle.home_visit 提供串门区域和发言代次；出行只限玩家手动操作。首次观察含离开期间的经历。已有活动可直接接续。", dict(opt_res)),
         tool("look", "按需看一眼角色周围的游戏画面。返回 PNG 和人物、家具编号的像素位置，原点在左上。", dict(opt_res)),
         tool("shop", "查看真实库存、价格、在途商品和管理者可用的陈列位置。", dict(opt_res)),
         tool("act", description,

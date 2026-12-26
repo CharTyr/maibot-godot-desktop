@@ -94,7 +94,7 @@ func plant_crop_at(
 		return {"ok": false, "reason": "not_crop_start"}
 	if not tile_map.in_bounds(cell.x, cell.y) or tile_map.get_ground(cell.x, cell.y) != IsleTileMapScript.Ground.GRASS:
 		return {"ok": false, "reason": "must_be_grass"}
-	if tile_map.get_path(cell.x, cell.y) != IsleTileMapScript.PathKind.NONE:
+	if tile_map.get_path(cell.x, cell.y) not in [IsleTileMapScript.PathKind.NONE, IsleTileMapScript.PathKind.DARK_DIRT]:
 		return {"ok": false, "reason": "path_blocks_planting"}
 	if tile_map.is_boundary_ridge(cell.x, cell.y) or tile_map.is_gatehouse_cell(cell.x, cell.y) \
 		or tile_map.is_plaza_curb_clearance_cell(cell.x, cell.y) or tile_map.is_building_doorway_or_apron_cell(cell.x, cell.y) \

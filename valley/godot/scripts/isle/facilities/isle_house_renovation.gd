@@ -151,6 +151,44 @@ static func _house_placement_bounds(tile_map: IsleTileMapScript, onboarding: Isl
 	return {"origin": origin, "w": pw, "h": ph, "placement_id": pk_found}
 
 
+func relocation_site(home, tile_map: IsleTileMapScript, onboarding: IsleOnboardingScript, site: Vector2i) -> Dictionary:
+	var bounds := _house_placement_bounds(tile_map, onboarding)
+	if bounds.placement_id.is_empty() or is_under_construction() or tile_map.is_harbor_bay():
+		return {"ok": false, "reason": "请在搭帐篷或扩建完工后迁移"}
+	var bp := get_effective_blueprint_readonly(home.stage, home.roof_color)
+	var chk := BlueprintScript.check_outdoor_footprint_site(tile_map, site.x, site.y, bounds.origin.x, bounds.origin.y,
+		bounds.w, bounds.h, bounds.w, bounds.h, true, bp)
+	if not chk.ok:
+		chk.reason = chk.conflicts[0].label
+	chk.bounds = bounds
+	return chk
+
+
+func relocate_home(home, tile_map: IsleTileMapScript, onboarding: IsleOnboardingScript, site: Vector2i, move_yard := true) -> Dictionary:
+	if tile_map.write_fence:
+		return {"ok": false, "reason": "map_write_fenced"}
+	var chk := relocation_site(home, tile_map, onboarding, site)
+	if not chk.ok:
+		return chk
+	var pid := String(chk.bounds.placement_id)
+	const Yard = preload("res://scripts/isle/world/isle_personal_yard.gd")
+	var before := Yard.capture(tile_map, "hero", move_yard)
+	var entry: Dictionary = tile_map.placements[pid].duplicate(true)
+	entry.cx = site.x
+	entry.cz = site.y
+	var cleared := []
+	for c in chk.wild_clear_cells:
+		cleared.append(tile_map.remove_placement(tile_map.get_any_placement_at(c.x, c.y).id))
+	if not tile_map.update_placement(pid, entry):
+		for old in cleared:
+			tile_map.add_placement(old)
+		return {"ok": false, "reason": "住宅位置已被占用"}
+	onboarding.player_tent_cell = site
+	if is_preparing():
+		active_project.target_origin = [site.x, site.y]
+	return {"ok": true, "entry": entry, "site": site, "yard": Yard.finish(tile_map, home, before)}
+
+
 static func _room_items_snapshot(home: Variant) -> Dictionary:
 	var out: Dictionary = {}
 	if home == null:
@@ -1569,7 +1607,7 @@ func can_deliver_construction_now(
 	var fh := int(tgt_bp["footprint_h"])
 
 	if tile_map != null and ox >= 0:
-		var chk_fin := BlueprintScript.check_outdoor_footprint_site(tile_map, ox, oz, cur_origin.x, cur_origin.y, int(bounds["w"]), int(bounds["h"]), fw, fh, true)
+		var chk_fin := BlueprintScript.check_outdoor_footprint_site(tile_map, ox, oz, cur_origin.x, cur_origin.y, int(bounds["w"]), int(bounds["h"]), fw, fh, true, tgt_bp)
 		if not bool(chk_fin["ok"]):
 			return {
 				"can_deliver": false,
@@ -1623,6 +1661,11 @@ func check_and_deliver_construction(
 	var fw := int(tgt_bp["footprint_w"])
 	var fh := int(tgt_bp["footprint_h"])
 
+	const Yard = preload("res://scripts/isle/world/isle_personal_yard.gd")
+	# Legacy footprint expansion may shift one tile specifically to spare a
+	# planted flower. Only an explicit choice turns that into a yard move.
+	var same_size := fw == int(bounds.w) and fh == int(bounds.h)
+	var yard_before := Yard.capture(tile_map, "hero", active_project.get("move_yard", same_size)) if tile_map != null and cur_origin != Vector2i(ox, oz) else {}
 	# Update tile_map player_house placement FIRST so if anything blocks placement, ZERO state changes!
 	var new_roof := String((tgt_bp["exterior"] as Dictionary).get("roof_color", "terracotta"))
 	var next_stage := int(home.get("stage"))
@@ -1669,6 +1712,7 @@ func check_and_deliver_construction(
 				tile_map.add_placement(cw)
 			return {"delivered": false, "reason": "delivery_site_blocked", "conflicts": [{"kind": "placement_blocked", "cell": [ox, oz], "label": "目标占地存在障碍"}]}
 
+	var yard_result := Yard.finish(tile_map, home, yard_before)
 	# Placement verified & written — commit settlement ID, blueprint, stage & rooms atomically!
 	settled_project_ids.append(proj_id)
 	while settled_project_ids.size() > MAX_SETTLED_HISTORY:
@@ -1710,6 +1754,7 @@ func check_and_deliver_construction(
 		"title": proj_title,
 		"blueprint_rev": blueprint_rev,
 		"displaced_count": escrowed_now,
+		"yard": yard_result,
 		"origin": [ox, oz],
 		"footprint": [fw, fh],
 	}

@@ -160,7 +160,7 @@ func complete_checkin(p_name: String, _p_preset: String, p_hemisphere: String, p
 	player_preset = "clover"
 	partner_preset = normalize_partner_preset_id(p_partner_preset if not p_partner_preset.strip_edges().is_empty() else partner_preset)
 	hemisphere = "south" if p_hemisphere == "south" else "north"
-	layout_index = clampi(p_layout, 0, 3)
+	layout_index = clampi(p_layout, 0, 5)
 	arrival_date = p_date
 	native_fruit = p_native_fruit if not p_native_fruit.is_empty() else "fruit_apple"
 	if p_birth_month >= 1 and p_birth_month <= 12:
@@ -547,9 +547,9 @@ func from_dict(d: Dictionary) -> void:
 	else:
 		hemisphere = "north"
 	var raw_layout := _read_strict_int(d, "layout_index", 0, "invalid_onboarding_layout_index")
-	if raw_layout < 0 or raw_layout > 3:
+	if raw_layout < 0 or raw_layout > 5:
 		_import_errors.append("invalid_onboarding_layout_index")
-	layout_index = clampi(raw_layout, 0, 3)
+	layout_index = clampi(raw_layout, 0, 5)
 	arrival_date = String(d.get("arrival_date", "2026-12-17"))
 	native_fruit = String(d.get("native_fruit", "fruit_apple"))
 	phone_unlocked = bool(d.get("phone_unlocked", false))

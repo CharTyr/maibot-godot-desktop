@@ -94,7 +94,6 @@ var songs_m6: Array = []
 var songs_by_id: Dictionary = {}
 var hha_overrides: Dictionary = {}
 var m7_data: Dictionary = {}
-var permits_by_id: Dictionary = {}
 var flower_species: Dictionary = {}
 var crops_by_id: Dictionary = {}
 var gyroids_by_id: Dictionary = {}
@@ -419,13 +418,6 @@ static func _build_static_cache(out_errors: Array[String]) -> Dictionary:
 				c_items[mid_k] = mid_d
 
 	# M7: Terraforming Permits, 8-Species Mendelian Flowers, 6 Crops & 16 Cooking Recipes, 9 Musical Gyroids & Seaside Cafe!
-	var c_permits_by_id: Dictionary = {}
-	for pm_v in (m7_doc.get("terraforming_permits", []) as Array if (m7_doc.get("terraforming_permits") is Array) else []):
-		if pm_v is Dictionary:
-			var pmd := pm_v as Dictionary
-			var pid_m7 := String(pmd.get("id", ""))
-			if not pid_m7.is_empty():
-				c_permits_by_id[pid_m7] = pmd
 	var c_flower_species: Dictionary = m7_doc.get("flower_species", {}) as Dictionary if (m7_doc.get("flower_species") is Dictionary) else {}
 	var c_crops_by_id: Dictionary = m7_doc.get("crops", {}) as Dictionary if (m7_doc.get("crops") is Dictionary) else {}
 	var c_gyroids_by_id: Dictionary = {}
@@ -562,7 +554,6 @@ static func _build_static_cache(out_errors: Array[String]) -> Dictionary:
 		"songs_by_id": c_songs_by_id,
 		"hha_overrides": c_hha_overrides,
 		"m7_data": m7_doc,
-		"permits_by_id": c_permits_by_id,
 		"flower_species": c_flower_species,
 		"crops_by_id": c_crops_by_id,
 		"gyroids_by_id": c_gyroids_by_id,
@@ -630,7 +621,6 @@ func load_all() -> bool:
 	songs_by_id = _static_cache["songs_by_id"] as Dictionary
 	hha_overrides = _static_cache["hha_overrides"] as Dictionary
 	m7_data = _static_cache["m7_data"] as Dictionary
-	permits_by_id = _static_cache["permits_by_id"] as Dictionary
 	flower_species = _static_cache["flower_species"] as Dictionary
 	crops_by_id = _static_cache["crops_by_id"] as Dictionary
 	gyroids_by_id = _static_cache["gyroids_by_id"] as Dictionary

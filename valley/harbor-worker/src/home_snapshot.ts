@@ -1,0 +1,232 @@
+import type { TabletopWorldSnapshot } from "./tabletop_engine";
+import { isValidGridPos } from "./harbor_map_bounds";
+import { FP_ID_RE, MAX_BLOB_BYTES, SHA256_HEX_RE, normalizeHarborZone, type HarborZone } from "./protocol";
+
+export type Tier = "default" | "assist" | "full";
+export type Point = { cx: number; cz: number };
+type Size = { w: number; d: number };
+export type Frame = Record<string, unknown>;
+
+export interface HomeView {
+  rooms: Record<string, Size>;
+  blockedTiles: string;
+  weatherSeed: number;
+  offset: number;
+  world: TabletopWorldSnapshot;
+  units: Record<string, { zone: string; id: string; price_g: number }>;
+  protectedIds: string[];
+  surfaces: { zone: string; uid: string; parent: string; locked: boolean }[];
+  doors: Record<string, Point>;
+  tables: { zone: string; furn_uid: string; manifest_hash: string }[];
+  bulletin: boolean;
+  notes: { note_id: string; author_fp: string }[];
+}
+
+export function record(v: unknown): v is Frame {
+  return v !== null && typeof v === "object" && !Array.isArray(v);
+}
+
+export function token(v: unknown): v is string {
+  return typeof v === "string" && /^[A-Za-z0-9_.:-]{1,96}$/.test(v);
+}
+
+function requireValid(test: unknown): asserts test {
+  if (!test) throw new Error("invalid_snapshot");
+}
+
+function readBands(index: Frame, count: number, read: (hash: unknown) => Frame): Frame[] {
+  requireValid(Array.isArray(index.parts) && index.parts.length >= count && index.parts.length <= 360);
+  const bands = Array.from({ length: count }, (): string[] => []);
+  for (const hash of index.parts) {
+    const part = read(hash);
+    requireValid(typeof part.band === "number" && Number.isInteger(part.band));
+    const band = bands[part.band];
+    requireValid(band && part.seq === band.length && typeof part.data === "string" && part.data.length > 0);
+    band.push(atob(part.data));
+  }
+  return bands.map(parts => {
+    const bytes = Uint8Array.from(parts.join(""), c => c.charCodeAt(0));
+    const data: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+    requireValid(record(data));
+    return data;
+  });
+}
+
+function terrainMask(data: Frame): string[] {
+  const mask: string[] = [];
+  for (const field of ["ground", "height", "path", "chamfer"]) {
+    const runs = data[field];
+    requireValid(Array.isArray(runs) && runs.length <= 21504);
+    let n = 0;
+    for (let i = 0; i < runs.length; i += 2) {
+      const value = runs[i], len = runs[i + 1];
+      requireValid(Number.isInteger(value) && value >= 0 && value < 256 && Number.isInteger(len)
+        && len > 0 && n + len <= 10752);
+      n += len;
+      if (field === "ground") {
+        const blocked = [0, 4, 5, 6].includes(value) ? "1" : "0";
+        while (mask.length < n) mask.push(blocked);
+      }
+    }
+    requireValid(n === 10752);
+  }
+  return mask;
+}
+
+function readShop(view: HomeView, cabin: unknown): void {
+  requireValid(record(cabin) && record(cabin.rooms) && record(cabin.prices) && record(cabin.stock));
+  for (const key of ["furniture", "tools", "garden", "crops"]) {
+    const items: unknown = cabin.rooms[key];
+    if (!Array.isArray(items)) continue;
+    for (const id of items) {
+      requireValid(token(id));
+      const unit = cabin.stock[id], price = cabin.prices[id];
+      if (unit === undefined) continue;
+      requireValid(token(unit) && !(unit in view.units) && typeof price === "number" && Number.isSafeInteger(price));
+      view.units[unit] = { zone: key === "furniture" ? "cabin:left" : "cabin:right", id, price_g: price };
+    }
+  }
+}
+
+export function inspectSnapshot(hash: string, load: (hash: string) => string | null): HomeView {
+  // The public PUT handler verifies SHA-256 before inserting immutable bytes.
+  const encoder = new TextEncoder();
+  function read(key: unknown, max = MAX_BLOB_BYTES): Frame {
+    requireValid(typeof key === "string" && SHA256_HEX_RE.test(key));
+    const body = load(key);
+    requireValid(body && encoder.encode(body).length <= max);
+    const parsed: unknown = JSON.parse(body);
+    requireValid(record(parsed));
+    return parsed;
+  }
+  const root = read(hash, 2047);
+  requireValid(root.v === 1 && record(root.home_rooms) && record(root.home_rooms.main)
+    && typeof root.cafe_shop === "boolean");
+  const rooms: Record<string, Size> = {
+    "cabin:main": { w: 16, d: 18 }, "cabin:upstairs": { w: 14, d: 10 },
+    "cabin:left": { w: 26, d: 20 }, "cabin:clothes": { w: 26, d: 20 }, "cabin:right": { w: 26, d: 20 },
+  };
+  if (root.cafe_shop) rooms.cafe_shop = { w: 26, d: 20 };
+  for (const [key, size] of Object.entries(root.home_rooms)) {
+    const zone = normalizeHarborZone("home:" + key);
+    requireValid(zone && record(size) && typeof size.w === "number" && size.w >= 8 && size.w <= 24
+      && typeof size.d === "number" && size.d >= 6.5 && size.d <= 17);
+    rooms[zone] = { w: size.w, d: size.d };
+  }
+  const doors: Record<string, Point> = {};
+  if (record(root.doors)) {
+    for (const key of ["home", "cabin", "cafe_shop"]) {
+      const door = root.doors[key];
+      if (door === undefined) continue;
+      requireValid(record(door) && typeof door.cx === "number" && typeof door.cz === "number"
+        && isValidGridPos(door.cx, door.cz));
+      doors[key] = { cx: door.cx, cz: door.cz };
+    }
+  }
+  const view: HomeView = {
+    rooms, doors, tables: [], surfaces: [], bulletin: false, notes: [], units: {}, blockedTiles: "", protectedIds: [],
+    offset: 0, weatherSeed: 0, world: { weather: "clear", time_phase: "day", wind: 0, tide: "mid" },
+  };
+  let mask: string[] = [];
+  let remaining = 1024;
+  for (const role of ["terrain_chunk", "outdoor_world_chunk", "interiors_and_shop_chunk", "assets"]) {
+    const index = read(root[role]);
+    requireValid(Array.isArray(index.parts));
+    remaining -= index.parts.length;
+    requireValid(remaining >= 0);
+    const bands = readBands(index, role === "outdoor_world_chunk" ? 6 : 1, read);
+    const data = bands[0]!;
+    if (role === "terrain_chunk") mask = terrainMask(data);
+    if (role === "outdoor_world_chunk") {
+      for (const band of bands) for (const [id, p] of Object.entries(band)) {
+        requireValid(record(p) && id === p.id && typeof p.cx === "number" && typeof p.cz === "number"
+          && Number.isInteger(p.cx) && Number.isInteger(p.cz) && isValidGridPos(p.cx, p.cz));
+        const w = p.w ?? 1, h = p.h ?? 1;
+        requireValid(typeof w === "number" && typeof h === "number" && Number.isInteger(w) && Number.isInteger(h)
+          && w > 0 && w <= 24 && h > 0 && h <= 24);
+        for (let z = p.cz; z < Math.min(96, p.cz + h); z++) {
+          for (let x = p.cx; x < Math.min(112, p.cx + w); x++) mask[z * 112 + x] = "1";
+        }
+        if (record(p.meta) && (p.meta.locked || p.meta.protected || p.meta.keepsake)) view.protectedIds.push(id);
+        if (p.item_id === "furn_bulletin_board" || p.def_id === "furn_bulletin_board") view.bulletin = true;
+      }
+      view.blockedTiles = mask.join("");
+    }
+    if (role === "assets") {
+      if (record(data.boxes)) for (const box of Object.values(data.boxes)) {
+        requireValid(record(box));
+        if (box.license === "play_only") {
+          requireValid(!["source_manifest_hash", "sketch_bundle_hashes", "layout_bundle_hashes", "source", "lineage"]
+            .some(field => Object.hasOwn(box, field)));
+        }
+      }
+      if (record(data.blueprints)) {
+        const hashes = Object.values(data.blueprints);
+        requireValid(hashes.length <= 256);
+        for (const value of hashes) read(value, 8192);
+      }
+      if (record(data.people)) for (const card of Object.values(data.people)) {
+        if (record(card) && card.appearance_hash) read(card.appearance_hash);
+      }
+    }
+    if (role !== "interiors_and_shop_chunk") continue;
+    if (record(data.home) && record(data.home.rooms)) {
+      for (const [id, room] of Object.entries(data.home.rooms)) {
+        if (!record(room) || !Array.isArray(room.items)) continue;
+        for (const item of room.items) {
+          if (!record(item) || !token(item.uid)) continue;
+          const locked = record(item.meta) && !!(item.meta.locked || item.meta.protected || item.meta.keepsake);
+          const parent = token(item.host_uid) ? item.host_uid : "";
+          if (locked || parent) view.surfaces.push({zone: "home:" + id, uid: item.uid, parent, locked});
+        }
+      }
+    }
+    readShop(view, data.cabin);
+    if (typeof data.weather_seed === "number" && Number.isInteger(data.weather_seed)) view.weatherSeed = data.weather_seed;
+    if (typeof data.timezone_offset_sec === "number" && Math.abs(data.timezone_offset_sec) <= 86400) {
+      view.offset = data.timezone_offset_sec;
+    }
+    if (record(data.table_world)) {
+      const w = data.table_world;
+      if (token(w.weather)) view.world.weather = w.weather;
+      if (token(w.time_phase)) view.world.time_phase = w.time_phase;
+      if (token(w.tide)) view.world.tide = w.tide;
+      if (typeof w.wind === "number" && Number.isFinite(w.wind)) view.world.wind = w.wind;
+    }
+    if (index.tables !== undefined) {
+      requireValid(Array.isArray(index.tables));
+      for (const t of index.tables) {
+        requireValid(record(t) && typeof t.zone === "string" && (t.zone === "outdoors" || Object.hasOwn(rooms, t.zone))
+          && token(t.furn_uid) && typeof t.manifest_hash === "string" && SHA256_HEX_RE.test(t.manifest_hash));
+        view.tables.push({ zone: t.zone, furn_uid: t.furn_uid, manifest_hash: t.manifest_hash });
+      }
+    }
+    if (index.notes !== undefined) {
+      requireValid(Array.isArray(index.notes) && index.notes.length <= 32);
+      for (const n of index.notes) {
+        requireValid(record(n) && token(n.note_id) && typeof n.author_fp === "string" && FP_ID_RE.test(n.author_fp));
+        view.notes.push({ note_id: n.note_id, author_fp: n.author_fp });
+      }
+    }
+  }
+  requireValid(encoder.encode(JSON.stringify(view)).length <= 1024 * 1024);
+  return view;
+}
+
+export function canEnter(view: HomeView, tier: Tier, zone: HarborZone): boolean {
+  if (zone === "outdoors") return true;
+  return !!view.rooms[zone] && (tier !== "default" || !(zone.startsWith("home:") || zone === "cabin:upstairs"));
+}
+
+export function homePosition(view: HomeView, zone: HarborZone, x: number, z: number): boolean {
+  if (zone === "outdoors") return isValidGridPos(x, z);
+  const size = view.rooms[zone];
+  return !!size && Math.abs(x) <= size.w / 2 && Math.abs(z) <= size.d / 2;
+}
+
+export function homeSeat(zone: HarborZone, seat: string): boolean {
+  if (!seat) return true;
+  if (seat.length > 48 || seat.startsWith("stage:")) return false;
+  return zone === "outdoors" ? !/^(?:cafe|cafe_shop|home|cabin):/.test(seat)
+    : seat.startsWith(zone + ":") && seat.length > zone.length + 1;
+}

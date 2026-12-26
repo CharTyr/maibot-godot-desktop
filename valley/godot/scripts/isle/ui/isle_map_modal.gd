@@ -14,6 +14,14 @@ const IsleOnboardingScript = preload("res://scripts/isle/facilities/isle_onboard
 signal minimap_mode_changed(mode: int)
 signal closed()
 
+const Yard = preload("res://scripts/isle/world/isle_personal_yard.gd")
+const LANDMARKS := {"furn_plaza_stone_fountain": "石砌涌泉", "furn_south_wood_gazebo": "木敞亭", "furn_wisteria_pergola": "紫藤花廊", "furn_moss_stone_well": "古井", "furn_bamboo_water_spout": "竹筒石钵"}
+var kernel_ref: Node
+var show_yards := false
+var show_acres := false
+var selection := Vector2i(-1, -1)
+var _yard_btn: MBtn
+var _acre_btn: MBtn
 var tile_map: IsleTileMapScript
 var onboarding: IsleOnboardingScript
 var is_tour_map: bool = false
@@ -60,6 +68,22 @@ func _ready() -> void:
 		minimap_mode_changed.emit(minimap_mode)
 	)
 	add_child(_mode_btn)
+	_yard_btn = MBtn.new("", "显示庭院", "normal", Vector2(76, 24), false, "庭院:关")
+	_acre_btn = MBtn.new("", "区块线", "normal", Vector2(76, 24), false, "区块线:关")
+	add_child(_yard_btn)
+	add_child(_acre_btn)
+	_yard_btn.pressed.connect(func():
+		show_yards = not show_yards
+		_yard_btn.display_label = "庭院:开" if show_yards else "庭院:关"
+		_yard_btn.queue_redraw()
+		queue_redraw()
+	)
+	_acre_btn.pressed.connect(func():
+		show_acres = not show_acres
+		_acre_btn.display_label = "区块线:开" if show_acres else "区块线:关"
+		_acre_btn.queue_redraw()
+		queue_redraw()
+	)
 	resized.connect(func() -> void:
 		_layout_dirty = true
 		if is_open:
@@ -94,6 +118,7 @@ func _sync_mode_label() -> void:
 
 
 func open_modal(p_cell: Vector2i) -> void:
+	selection = Vector2i(-1, -1)
 	player_cell = p_cell
 	is_open = true
 	visible = true
@@ -176,6 +201,10 @@ static func _pack_tile_map_rgba(tm: IsleTileMapScript, buf: PackedByteArray) -> 
 				buf[toff + 1] = col_tree.g8
 				buf[toff + 2] = col_tree.b8
 				buf[toff + 3] = 255
+		if LANDMARKS.has(p.get("item_id", "")):
+			for dx in int(p.w):
+				for dz in int(p.h):
+					_pixel(buf, int(p.cx) + dx, int(p.cz) + dz, Color("#78D2DB") if p.item_id in ["furn_plaza_stone_fountain", "furn_bamboo_water_spout"] else Color("#AB7197"))
 		if k in ["player_tent", "player_house", "villager_tent", "villager_house", "shop_t1", "shop_t2", "cabin", "tailor_shop", "cafe_cabin", "campsite"]:
 			var px := int(p.get("cx", 0))
 			var pz := int(p.get("cz", 0))
@@ -203,7 +232,24 @@ static func _pack_tile_map_rgba(tm: IsleTileMapScript, buf: PackedByteArray) -> 
 						buf[boff + 1] = tc.g8
 						buf[boff + 2] = tc.b8
 						buf[boff + 3] = 255
+	for b in tm.bridges.values():
+		var east: bool = b.dir in ["east", "west"]
+		var deck := Color("#9EA4A8") if b.get("style", "") == "stone_bridge" else Color("#C89862")
+		for i in clampi(int(b.span), 2, 5):
+			for side in 2:
+				var c := Yard.cell(b) + (Vector2i(i, side) if east else Vector2i(side, i))
+				_pixel(buf, c.x, c.y, deck if side == 0 else deck.darkened(0.32))
+	for r in tm.ramps.values():
+		_pixel(buf, r.cx, r.cz, Color("#FFE3A3") if (int(r.cx) + int(r.cz)) % 2 == 0 else Color("#C59765"))
 	return buf
+
+
+static func _pixel(buf: PackedByteArray, x: int, z: int, color: Color) -> void:
+	if IsleTileMapScript.in_bounds(x, z):
+		var i := IsleTileMapScript.idx(x, z) * 4
+		buf[i] = color.r8
+		buf[i + 1] = color.g8
+		buf[i + 2] = color.b8
 
 
 func rebuild_texture() -> void:
@@ -285,7 +331,12 @@ func _compute_layout() -> void:
 	var btn_h := 28.0 if not is_desk else 30.0
 	_mode_btn.set_key_size(Vector2(lw, btn_h))
 	_mode_btn.position = Vector2(lx, roundf(py + ph - pad - btn_h))
-	_legend_rect = Rect2(lx, body_y, lw, roundf(_mode_btn.position.y - body_y - 8.0))
+	var split := floorf((lw - 4.0) / 2)
+	_yard_btn.set_key_size(Vector2(split, 24))
+	_acre_btn.set_key_size(Vector2(split, 24))
+	_yard_btn.position = _mode_btn.position - Vector2(0, 28)
+	_acre_btn.position = _yard_btn.position + Vector2(split + 4, 0)
+	_legend_rect = Rect2(lx, body_y, lw, roundf(_yard_btn.position.y - body_y - 5.0))
 	_layout_dirty = false
 	_layout_vp_size = vs
 
@@ -302,11 +353,77 @@ func _process(delta: float) -> void:
 		queue_redraw()
 
 
+func radar_rect() -> Rect2:
+	return Rect2(_map_rect.position + Vector2(5, 5), _map_rect.size - Vector2(10, 28))
+
+
+func select_cell(at: Vector2, double_click: bool) -> void:
+	var r := radar_rect()
+	if tile_map == null or not r.has_point(at):
+		return
+	selection = Vector2i((at - r.position) / r.size * Vector2(IsleTileMapScript.WIDTH, IsleTileMapScript.HEIGHT))
+	queue_redraw()
+	var k := kernel_ref
+	if k == null or k.interior_stage.is_active or k.ui_root.dialogue.is_open or k.ui_root._room_wipe_active or k._startup_select_mode or k._checkin_vista_active:
+		return
+	if not double_click and not (k.terraforming.helmet_on or k.is_building_place_mode() or k.ui_root.is_modal_open("outdoor_decor_ui")):
+		return
+	k.camera_rig.set_follow_actor(false)
+	k.camera_rig.focus_world_pos(tile_map.cell_center_world(selection.x, selection.y), false)
+	close_modal()
+
+
+func feature(c: Vector2i) -> String:
+	if tile_map.is_bridge_cell(c.x, c.y):
+		return "桥梁"
+	if not tile_map.get_ramp_at(c.x, c.y).is_empty():
+		return "坡道"
+	var p := tile_map.get_any_placement_at(c.x, c.y)
+	if not p.is_empty():
+		var iid: String = p.get("item_id", "")
+		if LANDMARKS.has(iid):
+			return LANDMARKS[iid]
+		if kernel_ref != null and kernel_ref.db.has_item(iid):
+			return kernel_ref.db.get_item_name(iid)
+		return {"player_tent":"帐篷", "player_house":"住宅", "villager_house":"搭档小屋", "rock":"矿石"}.get(p.kind, "林木" if p.kind.ends_with("_tree") else "地物")
+	var g := tile_map.get_ground(c.x, c.y)
+	return {IsleTileMapScript.Ground.SEA:"湖面" if tile_map.is_lake() else "海面", IsleTileMapScript.Ground.GRASS:"草地", IsleTileMapScript.Ground.BEACH:"沙滩", IsleTileMapScript.Ground.ROCK_SHORE:"礁岸", IsleTileMapScript.Ground.PLAZA:"广场", IsleTileMapScript.Ground.AIRPORT_DOCK:"码头", IsleTileMapScript.Ground.POND:"池塘", IsleTileMapScript.Ground.WATERFALL:"瀑布"}.get(g, "河流")
+
+
+func _draw_grid(r: Rect2) -> void:
+	var step := r.size / Vector2(IsleTileMapScript.WIDTH, IsleTileMapScript.HEIGHT)
+	if show_acres:
+		var ink := Color("#FFF5D6", 0.65)
+		for x in range(1, 7):
+			var a := r.position + Vector2(step.x * 16 * x, 0)
+			draw_dashed_line(a, a + Vector2(0, r.size.y), ink, 1, 2)
+		for z in range(1, 6):
+			var a := r.position + Vector2(0, step.y * 16 * z)
+			draw_dashed_line(a, a + Vector2(r.size.x, 0), ink, 1, 2)
+	if show_yards:
+		var yards := Yard.derive(tile_map)
+		for who in yards:
+			var cells: Dictionary = yards[who].cells
+			for c in cells:
+				for dir in [Vector2i.LEFT, Vector2i.RIGHT, Vector2i.UP, Vector2i.DOWN]:
+					if cells.has(c + dir):
+						continue
+					var mid := r.position + (Vector2(c) + Vector2(0.5, 0.5) + Vector2(dir) * 0.5) * step
+					var d := Vector2(-dir.y, dir.x) * step * 0.32
+					draw_line(mid - d, mid + d, Yard.COLORS[who], 1.5)
+	if selection.x >= 0:
+		draw_rect(Rect2(r.position + Vector2(selection) * step, step).grow(1), Color("#FFF9D8"), false, 1)
+
+
 func _gui_input(event: InputEvent) -> void:
 	if not is_open:
 		return
 	if event is InputEventMouseButton and (event as InputEventMouseButton).pressed:
 		var mb := event as InputEventMouseButton
+		if mb.button_index == MOUSE_BUTTON_LEFT and radar_rect().has_point(mb.position):
+			select_cell(mb.position, mb.double_click)
+			accept_event()
+			return
 		if mb.button_index == MOUSE_BUTTON_RIGHT or (mb.button_index == MOUSE_BUTTON_LEFT and not _panel_rect.has_point(mb.position)):
 			close_modal()
 			accept_event()
@@ -358,11 +475,11 @@ func _draw() -> void:
 
 	# Dark Oscilloscope Radar Bezel around Live Terrain Map
 	M.draw_lcd_screen(self, _map_rect, true, false)
-	var scope_footer := 18.0
-	var inner := Rect2(_map_rect.position + Vector2(5.0, 5.0), Vector2(_map_rect.size.x - 10.0, _map_rect.size.y - 10.0 - scope_footer))
+	var inner := radar_rect()
 	var clamped_pc := Vector2i(clampi(player_cell.x, 0, IsleTileMapScript.WIDTH - 1), clampi(player_cell.y, 0, IsleTileMapScript.HEIGHT - 1))
 	if _map_tex != null:
 		draw_texture_rect(_map_tex, inner, false)
+		_draw_grid(inner)
 		var px := roundf(inner.position.x + (float(clamped_pc.x) / float(IsleTileMapScript.WIDTH)) * inner.size.x)
 		var py := roundf(inner.position.y + (float(clamped_pc.y) / float(IsleTileMapScript.HEIGHT)) * inner.size.y)
 		var pulse_on := (int(floor(_pulse_t * 2.4)) % 2) == 0
@@ -375,6 +492,8 @@ func _draw() -> void:
 	var foot_y := inner.end.y + 2.0
 	M.draw_led(self, Vector2(inner.position.x + 2.0, roundf(foot_y + 5.0)), true)
 	var coord_s := "坐标 %02d, %02d" % [clamped_pc.x, clamped_pc.y]
+	if selection.x >= 0:
+		coord_s = M.fit_text_px("%d, %d · %s" % [selection.x, selection.y, feature(selection)], inner.size.x - 44, 12)
 	M.draw_text(self, f, Vector2(inner.position.x + 12.0, M.text_baseline_y(foot_y, 16.0, 12)), coord_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color("#9AE0AE"))
 	M.draw_text(self, f, Vector2(inner.position.x, M.text_baseline_y(foot_y, 16.0, 12)), "N ↑", HORIZONTAL_ALIGNMENT_RIGHT, inner.size.x - 2.0, 12, M.COL_SCOPE_INK)
 
@@ -423,7 +542,7 @@ func _draw() -> void:
 
 	var rows_top := ly + 32.0
 	var avail_rows_h := maxf(40.0, lh - 38.0)
-	var row_h := clampf(floorf(avail_rows_h / float(entries.size())), 20.0, 30.0)
+	var row_h := clampf(floorf(avail_rows_h / float(entries.size())), 15.0, 30.0)
 	for i in range(entries.size()):
 		var ey := roundf(rows_top + float(i) * row_h)
 		if ey + 14.0 > ly + lh - 4.0:

@@ -86,11 +86,13 @@ func ensure_peers_root(parent_node: Node3D) -> Node3D:
 
 
 static func normalize_zone(raw_zone: String) -> String:
-	return "cafe" if raw_zone.strip_edges().to_lower() == "cafe" else "outdoors"
+	return preload("res://scripts/isle/social/isle_harbor_net_client.gd").normalize_zone(raw_zone)
 
 
 func get_local_zone() -> String:
 	if kernel != null and is_instance_valid(kernel):
+		if kernel.has_method("multiplayer_zone"):
+			return kernel.multiplayer_zone()
 		if kernel.has_method("is_in_harbor_cafe") and bool(kernel.call("is_in_harbor_cafe")):
 			return "cafe"
 		var ist: Variant = kernel.get("interior_stage")
@@ -144,7 +146,7 @@ func detach_indoor_peers_before_interior_exit() -> void:
 				if p != null:
 					p.remove_child(act)
 				fallback_parent.add_child(act)
-			if normalize_zone(String(pd.get("zone", "outdoors"))) == "cafe":
+			if normalize_zone(String(pd.get("zone", "outdoors"))) != "outdoors":
 				pd["sleeping"] = true
 				act.visible = false
 				act.set_process(false)
@@ -161,15 +163,15 @@ func detach_indoor_peers_before_interior_exit() -> void:
 
 
 func _parent_root_for_zone(zone_id: String) -> Node:
-	if zone_id == "cafe" and get_local_zone() == "cafe" and indoor_peers_root != null and is_instance_valid(indoor_peers_root):
+	if zone_id != "outdoors" and get_local_zone() == zone_id and indoor_peers_root != null and is_instance_valid(indoor_peers_root):
 		return indoor_peers_root
 	return peers_root if (peers_root != null and is_instance_valid(peers_root)) else self
 
 
 func _zone_coords_to_world(zone_id: String, cx: float, cz: float) -> Vector3:
-	if zone_id == "cafe":
+	if zone_id != "outdoors":
 		var wp := Vector3(clampf(cx, -14.5, 14.5), 0.0, clampf(cz, -11.5, 11.5))
-		if get_local_zone() == "cafe" and kernel != null and is_instance_valid(kernel):
+		if get_local_zone() == zone_id and kernel != null and is_instance_valid(kernel):
 			var ist: Variant = kernel.get("interior_stage")
 			if ist != null and is_instance_valid(ist) and bool(ist.get("is_active")):
 				var walk_v: Variant = ist.get("walk")
@@ -183,7 +185,7 @@ func _sync_peer_zone_parent_and_visibility(pd: Dictionary) -> void:
 	var pz := normalize_zone(String(pd.get("zone", "outdoors")))
 	var lz := get_local_zone()
 	var same_zone := (pz == lz)
-	if pz == "cafe":
+	if pz != "outdoors":
 		_clear_peer_fishing_visuals(pd)
 		pd["fish_phase"] = "idle"
 	var act := _safe_actor(pd.get("actor", null))
@@ -405,12 +407,16 @@ func _is_blocked(fp_id: String) -> bool:
 
 
 func _get_harbor_map() -> IsleTileMapScript:
+	if kernel != null and kernel.has_method("is_home_multiplayer") and kernel.is_home_multiplayer():
+		return kernel.tile_map
 	if harbor_excursion != null:
 		return harbor_excursion.get("harbor_map") as IsleTileMapScript
 	return null
 
 
 func _get_harbor_nav() -> RefCounted:
+	if kernel != null and kernel.has_method("is_home_multiplayer") and kernel.is_home_multiplayer():
+		return kernel.tile_nav
 	if harbor_excursion != null:
 		return harbor_excursion.get("harbor_nav") as RefCounted
 	return null
@@ -472,8 +478,8 @@ func add_or_update_peer(p_dict: Dictionary) -> Dictionary:
 		return {}
 
 	var zone_id := normalize_zone(String(p_dict.get("zone", "outdoors")))
-	var cx := float(p_dict.get("cx", 0.0 if zone_id == "cafe" else 56.0))
-	var cz := float(p_dict.get("cz", 8.6 if zone_id == "cafe" else 73.0))
+	var cx := float(p_dict.get("cx", 0.0 if zone_id != "outdoors" else 56.0))
+	var cz := float(p_dict.get("cz", 8.6 if zone_id != "outdoors" else 73.0))
 	var tx := float(p_dict.get("tx", cx))
 	var tz := float(p_dict.get("tz", cz))
 	var wp := _zone_coords_to_world(zone_id, cx, cz)
@@ -669,7 +675,7 @@ func apply_peer_move(msg: Dictionary) -> void:
 		_clear_peer_fishing_visuals(pd)
 		pd["fish_phase"] = "idle"
 	var explicit_clear_seat := msg.has("seat_uid") and String(msg.get("seat_uid", "")).strip_edges().is_empty()
-	var stand_thresh_m := 0.35 if next_zone == "cafe" else 0.65
+	var stand_thresh_m := 0.35 if next_zone != "outdoors" else 0.65
 	if not String(pd.get("seat_uid", "")).is_empty() or explicit_clear_seat:
 		if explicit_clear_seat or move_dist_m > stand_thresh_m:
 			pd["seat_uid"] = ""
@@ -687,7 +693,7 @@ func apply_peer_move(msg: Dictionary) -> void:
 	var wire_wps_v: Variant = msg.get("waypoints", [])
 	var has_wire_wps := (wire_wps_v is Array) and not (wire_wps_v as Array).is_empty()
 	var jump_dist_m := move_dist_m
-	var snap_thresh := 12.0 if next_zone == "cafe" else 24.0
+	var snap_thresh := 12.0 if next_zone != "outdoors" else 24.0
 	if (not has_wire_wps and jump_dist_m > snap_thresh) or (zone_changed and move_dist_m <= 0.12):
 		pd["cx"] = tx
 		pd["cz"] = tz
@@ -702,12 +708,12 @@ func apply_peer_move(msg: Dictionary) -> void:
 				act_snap.apply_driven_motion(target_wp, pd["facing_xz"] as Vector2, 0.0, 0.0)
 		return
 	var path_wps: Array[Vector3] = []
-	if next_zone == "cafe":
+	if next_zone != "outdoors":
 		if has_wire_wps:
 			for item in (wire_wps_v as Array):
 				if item is Array and (item as Array).size() >= 2:
-					path_wps.append(_zone_coords_to_world("cafe", float((item as Array)[0]), float((item as Array)[1])))
-		if path_wps.is_empty() and get_local_zone() == "cafe" and kernel != null:
+					path_wps.append(_zone_coords_to_world(next_zone, float((item as Array)[0]), float((item as Array)[1])))
+		if path_wps.is_empty() and get_local_zone() == next_zone and kernel != null:
 			var ist: Variant = kernel.get("interior_stage")
 			if ist != null and bool(ist.get("is_active")):
 				var walk_v: Variant = ist.get("walk")
@@ -862,12 +868,14 @@ func _apply_peer_equipment_and_seat(pd: Dictionary) -> void:
 func _resolve_harbor_seat_uid(seat_uid: String, zone_id: String = "outdoors") -> Dictionary:
 	var parts := seat_uid.split(":")
 	# Indoor Harbor cafe seats: "cafe:<furn_uid>:<slot_idx>"
-	if (parts.size() >= 2 and parts[0] == "cafe") or zone_id == "cafe":
-		if get_local_zone() != "cafe" or kernel == null or not is_instance_valid(kernel):
+	if (parts.size() >= 2 and parts[0] == "cafe") or zone_id != "outdoors":
+		if get_local_zone() != zone_id or kernel == null or not is_instance_valid(kernel):
 			return {}
 		var ist: Variant = kernel.get("interior_stage")
 		if ist == null or not is_instance_valid(ist) or not bool(ist.get("is_active")):
 			return {}
+		if zone_id != "cafe":
+			parts = seat_uid.trim_prefix(zone_id + ":").split(":")
 		var f_uid := parts[1] if (parts.size() >= 2 and parts[0] == "cafe") else parts[0]
 		var f_slot := int(parts[2]) if (parts.size() >= 3 and parts[2].is_valid_int()) else (int(parts[1]) if (parts.size() >= 2 and parts[0] != "cafe" and parts[1].is_valid_int()) else 0)
 		var entry: Dictionary = ist.call("get_furniture_entry", f_uid) as Dictionary
@@ -877,7 +885,7 @@ func _resolve_harbor_seat_uid(seat_uid: String, zone_id: String = "outdoors") ->
 		var rot_deg := float(entry.get("rot", 0))
 		var iid := String(entry.get("id", ""))
 		var seat := Seating.resolve(db, catalog, iid, f_uid, origin, rot_deg, origin, f_slot, 1.14)
-		seat["socket_uid"] = "cafe:%s:%d" % [f_uid, int(seat.get("slot", f_slot))]
+		seat["socket_uid"] = "%s:%s:%d" % [zone_id, f_uid, int(seat.get("slot", f_slot))]
 		return seat
 
 	var amap := _get_harbor_map()
@@ -1373,7 +1381,7 @@ func tick_peers(delta: float, cam_override: Camera3D = null) -> void:
 					var dir_xz := to_xz / rem_d
 					cur_p.x += dir_xz.x * step_m
 					cur_p.z += dir_xz.y * step_m
-					if pz == "cafe":
+					if pz != "outdoors":
 						cur_p.y = 0.0
 					elif amap != null and amap.has_method("world_surface_y"):
 						cur_p.y = float(amap.call("world_surface_y", cur_p.x, cur_p.z))
@@ -1382,7 +1390,7 @@ func tick_peers(delta: float, cam_override: Camera3D = null) -> void:
 				run_ratio = 1.0 if spd > WALK_SPEED_MPS + 0.5 else 0.45
 				pd["world_pos"] = cur_p
 				pd["wp_idx"] = wp_idx
-				if pz == "cafe":
+				if pz != "outdoors":
 					pd["cx"] = cur_p.x
 					pd["cz"] = cur_p.z
 				else:
@@ -1408,7 +1416,7 @@ func tick_peers(delta: float, cam_override: Camera3D = null) -> void:
 
 
 func _process(delta: float) -> void:
-	if harbor_excursion == null or not bool(harbor_excursion.get("is_active")):
+	if (harbor_excursion == null or not bool(harbor_excursion.get("is_active"))) and not (kernel != null and kernel.has_method("is_home_multiplayer") and kernel.is_home_multiplayer()):
 		return
 	tick_peers(delta)
 

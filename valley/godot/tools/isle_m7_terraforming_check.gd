@@ -4,7 +4,7 @@ extends SceneTree
 ##   - 10 permits gated on `island_designer_unlocked` (rejected before 3★ debut concert, redeemable via Nook Stop after!)
 ##   - 3-tier inland height ceiling (`height in {1,2,3}`, strict Tier-4 hard ban + `validate_state` Tier-4 corruption trap!)
 ##   - All 10 safety guards: Mystery Island `write_fence`, coastal/beach/border, plaza+1, airport/pier/secret beach,
-##     3x3 river mouths, bridges+abutments, ramps+approaches, buildings (incl. `cafe_cabin`) + 2-tile porch,
+##     dynamic river mouths, bridges+abutments, ramps+approaches, buildings (incl. `cafe_cabin`) + 2-tile porch,
 ##     occupied placements, and player/NPC cells
 ##   - Explicit 45-degree cliff/water chamfer toggle (`chamfer == 0` manual square-corner preservation vs `255` auto!)
 ##   - 4-direction cliff waterfall creation + `water_retaining_wall` demolish guard + bounded BFS RIVER vs POND reclass
@@ -119,6 +119,8 @@ func _run() -> void:
 	_assert(blk.x >= 0, "Found clean 5x5 inland Level-1 grass patch (%s)" % str(blk))
 	kernel.teleport_player_to_cell(Vector2i(blk.x - 1, blk.y + 2))
 
+	for material in ["stone", "clay", "wood_soft"]:
+		_assert(kernel.pockets.add_item(material, 20).ok, "Stock construction material " + material)
 	# 5. Path painting across all 8 kinds (1..7 standard + 8 custom design) + restore grass (0)
 	kernel.terraforming.set_active_mode("path")
 	for pk in [1, 2, 3, 4, 5, 6, 7, 8, 0]:
@@ -248,13 +250,16 @@ func _run() -> void:
 	var at := kernel.tile_map.get_airport_tile()
 	var g_ap := kernel.terraforming.can_terraform_cell("water", at.x, at.y - 1, kernel.tile_map)
 	_assert(not bool(g_ap.get("ok", false)), "Guard 4: airport / dock apron protected")
-	# (e) River mouth 3x3
+	# (e) River mouths follow topology rather than frozen landmark locks
 	var rms: Array = kernel.tile_map.landmarks.get("river_mouths", []) as Array
 	_assert(not rms.is_empty(), "Guard 5 setup: island has river_mouths landmarks")
 	if not rms.is_empty():
 		var rm0: Array = rms[0] as Array
 		var g_rm := kernel.terraforming.can_terraform_cell("water", int(rm0[0]), int(rm0[1]), kernel.tile_map)
-		_assert(not bool(g_rm.get("ok", false)), "Guard 5: river mouth 3x3 protected")
+		_assert(bool(g_rm.get("ok", false)), "Guard 5: river mouths are editable")
+		var mouth_cell := Vector2i(rm0[0], rm0[1])
+		var occupied := kernel.terraforming.can_terraform_cell("water", mouth_cell.x, mouth_cell.y, kernel.tile_map, mouth_cell)
+		_assert(occupied.get("reason") == "actor_standing_on_cell", "Guard 5: occupied mouth still protected")
 	# (f) Bridge + abutment
 	kernel.tile_map.bridges["b_test"] = {"cx": blk.x + 3, "cz": blk.y + 3, "dir": "east", "span": 2, "style": "log_bridge"}
 	var g_br := kernel.terraforming.can_terraform_cell("water", blk.x + 2, blk.y + 3, kernel.tile_map)

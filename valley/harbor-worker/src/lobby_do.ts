@@ -1,4 +1,7 @@
+import { AUTH_CLOCK_SKEW_MS, verifyAuthHandshake } from "./crypto";
+import { inspectSnapshot } from "./home_snapshot";
 import {
+  HOME_ROOM_RE,
   type ChannelInfo,
   type Env,
   FP_ID_RE,
@@ -108,6 +111,9 @@ export class LobbyDO implements DurableObject {
   private initSchema(): void {
     const sql = this.ctx.storage.sql;
     sql.exec(`
+      CREATE TABLE IF NOT EXISTS home_open_nonces (
+        nonce TEXT PRIMARY KEY, expires_ms INTEGER NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS shards (
         room_id TEXT PRIMARY KEY,
         channel_id INTEGER,
@@ -218,6 +224,12 @@ export class LobbyDO implements DurableObject {
     const url = new URL(request.url);
     const path = url.pathname;
 
+    if (request.method === "POST" && path === "/host_open") {
+      return this.openHome(request);
+    }
+    if (request.method === "GET" && path.startsWith("/internal/snapshot/")) {
+      return this.snapshot(path.slice("/internal/snapshot/".length));
+    }
     if (request.method === "POST" && path === "/match") {
       return this.handleMatch(request);
     }
@@ -241,6 +253,62 @@ export class LobbyDO implements DurableObject {
     }
 
     return jsonResponse({ ok: false, error: "not_found" }, 404);
+  }
+
+  // Resolve the whole immutable graph locally, not one DO subrequest per chunk.
+  private snapshot(hash: string): Response {
+    try {
+      const view = inspectSnapshot(hash, (key) => {
+        const row = this.ctx.storage.sql.exec("SELECT body FROM blobs WHERE hash = ?", key).toArray()[0];
+        return row ? String(row.body) : null;
+      });
+      return jsonResponse(view);
+    } catch {
+      return jsonResponse({ ok: false, error: "invalid_snapshot" }, 400);
+    }
+  }
+
+  private async openHome(request: Request): Promise<Response> {
+    const raw = await readBodyWithLimit(request, MAX_MATCH_BODY_BYTES);
+    if (!raw.ok) return jsonResponse({ ok: false, error: "payload_too_large" }, 413);
+    let body: Record<string, unknown>;
+    try {
+      body = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(raw.bytes));
+    } catch {
+      return jsonResponse({ ok: false, error: "invalid_json" }, 400);
+    }
+    const hash = body?.snapshot_manifest_hash;
+    if (typeof hash !== "string" || !SHA256_HEX_RE.test(hash) || body.host_fp !== body.fp_id) {
+      return jsonResponse({ ok: false, error: "invalid_home" }, 400);
+    }
+    const now = this.nowFn();
+    const auth = await verifyAuthHandshake({
+      fp_id: body.host_fp, pub_spki_b64: body.pub_spki_b64, room_code: `host_open:${hash}`,
+      ts_ms: body.ts_ms, nonce: body.nonce, sig_b64: body.sig_b64,
+    }, now);
+    if (!auth.ok) return jsonResponse({ ok: false, error: auth.code }, 403);
+    const sql = this.ctx.storage.sql;
+    sql.exec("DELETE FROM home_open_nonces WHERE expires_ms < ?", now);
+    const nonce = `${auth.fp_id}:${body.nonce}`;
+    if (sql.exec("SELECT 1 FROM home_open_nonces WHERE nonce = ?", nonce).toArray().length) {
+      return jsonResponse({ ok: false, error: "nonce_replayed" }, 409);
+    }
+    const snapshot = this.snapshot(hash);
+    if (!snapshot.ok) return snapshot;
+    sql.exec("INSERT INTO home_open_nonces VALUES (?, ?)", nonce,
+      Math.max(Number(body.ts_ms), now) + AUTH_CLOCK_SKEW_MS + 10000);
+    const view = await snapshot.json();
+    for (let i = 0; i < 3; i++) {
+      const code = Array.from(crypto.getRandomValues(new Uint8Array(8)),
+        (n) => "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"[n % 32]).join("");
+      const id = `home-${code}`;
+      const room = this.env.ROOM.get(this.env.ROOM.idFromName(id));
+      const result = await room.fetch("https://room.internal/internal/open", {
+        method: "POST", body: JSON.stringify({ room_id: id, host_fp: auth.fp_id, snapshot_manifest_hash: hash, view }),
+      });
+      if (result.status !== 409) return result;
+    }
+    return jsonResponse({ ok: false, error: "room_busy" }, 503);
   }
 
   private async handleMatch(request: Request): Promise<Response> {
@@ -280,6 +348,12 @@ export class LobbyDO implements DurableObject {
     const mode = body.mode ?? "auto";
     const fpId = typeof body.fp_id === "string" && FP_ID_RE.test(body.fp_id) ? body.fp_id : null;
 
+    if (mode === "home") {
+      const id = "home-" + (typeof body.passcode === "string" ? body.passcode.trim().toUpperCase() : "");
+      if (!HOME_ROOM_RE.test(id)) return jsonResponse({ ok: false, error: "invalid_passcode" }, 400);
+      const room = this.env.ROOM.get(this.env.ROOM.idFromName(id));
+      return room.fetch(`https://room.internal/internal/home?fp=${fpId ?? ""}`);
+    }
     if (mode === "channel") {
       const ch = body.channel_id;
       if (
@@ -547,7 +621,7 @@ export class LobbyDO implements DurableObject {
     }
 
     const parsed = parseRoomId(body.room_id);
-    if (!parsed) {
+    if (!parsed || parsed.room_kind) {
       return jsonResponse({ ok: false, error: "invalid_room_id" }, 400);
     }
 

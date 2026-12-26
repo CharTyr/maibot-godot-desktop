@@ -243,7 +243,7 @@ func save_woodcraft_sketch(entry: Dictionary) -> Dictionary:
 	var rle_s := String(entry.get("rle", "")).strip_edges()
 	if rle_s.is_empty() or rle_s.length() > 3600:
 		return {"ok": false, "reason": "invalid_sketch_rle"}
-	var dim_v := 12 if int(entry.get("dim", 8)) == 12 else 8
+	var dim_v := IsleCustomWoodcraft.canvas_dim(int(entry.get("dim", 8)))
 	var mount_s := "wall" if String(entry.get("mount_mode", "ground")) == "wall" else "ground"
 	var nm_s := _sanitize_single_line(String(entry.get("name", "木工图纸")), 16)
 	if nm_s.is_empty():
@@ -964,6 +964,8 @@ func register_validated_creation(val_res: Dictionary, creator_id: String, day_ke
 			"bp_hash": bp_hash,
 			"status": "ok",
 		}
+		if "arch" in meta_rec.tags or "sign" in meta_rec.tags:
+			meta_rec.aabb = val_res.get("aabb", {}).duplicate(true)
 		defs[iid] = meta_rec
 	if not bypass_daily_quota:
 		var dc := (daily_counts.get(creator_id, {}) as Dictionary).duplicate(true)
@@ -1046,6 +1048,8 @@ func _sync_single_def_into_db_and_catalog(rec: Dictionary, force_rebuild: bool =
 		"ugc_author_name": String(rec.get("author_name", "")),
 		"ugc_co_authors": _sanitize_co_authors(rec.get("co_authors", [])),
 	}
+	if rec.has("aabb"):
+		item_def.aabb = rec.aabb
 	if float(rec.get("surface_y", 0.0)) > 0.15:
 		item_def["surface_y"] = float(rec.get("surface_y", 0.0))
 	if db != null:
@@ -1897,7 +1901,7 @@ func from_dict(d: Dictionary) -> void:
 				sketches.append({
 					"id": sid,
 					"name": _sanitize_single_line(String(sd.get("name", "木工图纸")), 16),
-					"dim": 12 if int(sd.get("dim", 8)) == 12 else 8,
+					"dim": IsleCustomWoodcraft.canvas_dim(int(sd.get("dim", 8))),
 					"mount_mode": "wall" if String(sd.get("mount_mode", "ground")) == "wall" else "ground",
 					"rle": rle_s,
 					"flower_id": _sanitize_single_line(String(sd.get("flower_id", "")), 40),
@@ -1974,10 +1978,11 @@ func from_dict(d: Dictionary) -> void:
 		for hk in _mem_blobs.keys():
 			if not keep_hashes.has(hk):
 				_mem_blobs.erase(hk)
-	_revoke_stale_runtime_items(defs)
+	# Register validated boxes before pockets sanitize unknown item IDs on load or rollback.
 	if validate_state().is_empty():
-		for k in defs.keys():
-			_sync_single_def_into_db_and_catalog(defs[k] as Dictionary, false)
+		sync_all_to_runtime(false)
+	else:
+		_revoke_stale_runtime_items(defs)
 
 
 func validate_state() -> Array[String]:

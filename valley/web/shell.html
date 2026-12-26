@@ -1464,6 +1464,9 @@
 	const engine = new Engine(GODOT_CONFIG);
 	window._mvEngine = engine;
 	let saveSerial = 0;
+	window._mvSaveSerial = 0;
+	window._mvDurableSerial = 0;
+	window._mvSaveFailed = false;
 	let pendingManualOwner = null;
 	window._mvSavePending = false;
 	window.addEventListener('beforeunload', function (event) {
@@ -1562,10 +1565,14 @@
 	// The latest completed pass covers every earlier write to this filesystem.
 	window._mvPersistSave = function (reason) {
 		const serial = ++saveSerial;
+		window._mvSaveSerial = serial;
+		window._mvSaveFailed = false;
 		window._mvSavePending = true;
 		if (reason === 'manual_save') pendingManualOwner = window._mvKernelLifecycleOwner;
 		window._mvSyncIdbfsAsync(reason).then(function (result) {
+			if (result.ok) window._mvDurableSerial = Math.max(window._mvDurableSerial, serial);
 			if (serial !== saveSerial) return;
+			window._mvSaveFailed = !result.ok;
 			window._mvSavePending = !result.ok;
 			const manual = pendingManualOwner != null && pendingManualOwner === window._mvKernelLifecycleOwner;
 			if (result.ok) pendingManualOwner = null;

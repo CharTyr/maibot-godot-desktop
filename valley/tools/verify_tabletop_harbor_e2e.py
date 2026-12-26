@@ -302,6 +302,8 @@ class GodotTabletopClient:
         self.ready: Dict[str, Any] = {}
         self.fp_id: str = ""
 
+    driver = "res://tools/tabletop_harbor_e2e_driver.gd"
+
     def start(self, timeout_s: float = 40.0) -> Dict[str, Any]:
         env = _isolated_godot_env(self.root_dir)
         cmd = [
@@ -312,7 +314,7 @@ class GodotTabletopClient:
             "--path",
             str(GODOT_PROJECT),
             "-s",
-            "res://tools/tabletop_harbor_e2e_driver.gd",
+            self.driver,
             "--",
             f"--role={self.role}",
             f"--player-name={self.player_name}",

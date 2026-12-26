@@ -162,10 +162,6 @@ signal capture_bubbles_suppressed(suppressed: bool)
 signal town_hall_save_tune_requested(notes: Array)
 signal town_hall_save_flag_requested(pixels: PackedInt32Array)
 signal town_hall_ordinance_requested(ord_id: String)
-signal town_hall_start_bridge_requested(style_id: String)
-signal town_hall_start_incline_requested(style_id: String)
-signal town_hall_donate_project_requested(amount: int)
-signal town_hall_cancel_project_requested()
 signal town_hall_buy_plot_requested()
 signal reaction_triggered(reaction_id: String)
 signal villager_gift_requested(vid: String, pocket_slot: int, auto_wrap: bool)
@@ -200,6 +196,7 @@ signal design_wear_requested(design_id: String)
 signal design_clear_wear_requested(slot_id: String)
 signal design_ground_requested(design_id: String)
 signal design_flag_requested(design_id: String)
+signal build_command(command: String)
 signal terraform_mode_selected(mode_id: String)
 signal terraform_path_selected(path_kind: int, design_slot: int)
 signal terraform_apply_requested()
@@ -462,6 +459,7 @@ func open_remote_peer_passport(peer_info: Dictionary) -> bool:
 	close_all_modals(true)
 	_apply_modal_setup("passport_modal", passport_modal)
 	if passport_modal != null and passport_modal.has_method("open_remote_peer_card"):
+		passport_modal.home_visit = _ctx.kernel.home_visit if _ctx.get("kernel") != null else null
 		passport_modal.call("open_remote_peer_card", peer_info)
 		_animate_modal_open_if_idle(passport_modal)
 		_sync_hud_modal_flags()
@@ -1052,6 +1050,7 @@ func _ensure_modal(key: String) -> Variant:
 func _wire_modal_signals(key: String, m: Variant) -> void:
 	match key:
 		"outdoor_decor_ui":
+			m.terrain_requested.connect(func() -> void: build_command.emit("toggle"))
 			m.commit_place_requested.connect(func(sl: int, c: Vector2i, r: int) -> void: outdoor_place_requested.emit(sl, c, r))
 			m.commit_move_requested.connect(func(pid: String, c: Vector2i, r: int) -> void: outdoor_move_requested.emit(pid, c, r))
 			m.stow_existing_requested.connect(func(pid: String) -> void: outdoor_stow_requested.emit(pid))
@@ -1188,10 +1187,6 @@ func _wire_modal_signals(key: String, m: Variant) -> void:
 			m.save_tune_requested.connect(func(n: Array) -> void: town_hall_save_tune_requested.emit(n))
 			m.save_flag_requested.connect(func(p: PackedInt32Array) -> void: town_hall_save_flag_requested.emit(p))
 			m.enact_ordinance_requested.connect(func(o: String) -> void: town_hall_ordinance_requested.emit(o))
-			m.start_bridge_requested.connect(func(s: String) -> void: town_hall_start_bridge_requested.emit(s))
-			m.start_incline_requested.connect(func(s: String) -> void: town_hall_start_incline_requested.emit(s))
-			m.donate_project_requested.connect(func(a: int) -> void: town_hall_donate_project_requested.emit(a))
-			m.cancel_project_requested.connect(func() -> void: town_hall_cancel_project_requested.emit())
 			m.buy_plot_requested.connect(func() -> void: town_hall_buy_plot_requested.emit())
 			m.closed.connect(_sync_hud_modal_flags)
 		"reactions_ui":
@@ -1232,6 +1227,7 @@ func _wire_modal_signals(key: String, m: Variant) -> void:
 			m.design_flag_requested.connect(func(did: String) -> void: design_flag_requested.emit(did))
 			m.closed.connect(_sync_hud_modal_flags)
 		"terraforming_bar":
+			m.build_command.connect(func(cmd: String) -> void: build_command.emit(cmd))
 			m.mode_selected.connect(func(md: String) -> void: terraform_mode_selected.emit(md))
 			m.path_kind_selected.connect(func(pk: int, ds: int) -> void: terraform_path_selected.emit(pk, ds))
 			m.apply_requested.connect(func() -> void: terraform_apply_requested.emit())
@@ -1465,7 +1461,14 @@ func _apply_modal_setup(key: String, m: Variant) -> void:
 			if _ctx.has("stage"):
 				m.setup(_ctx.get("game"), _ctx.get("catalog"), _ctx.get("db"), _ctx.get("pockets"), _ctx.get("home"), _ctx.get("stage"), _ctx.get("ctrl"), _ctx.get("actor"), _ctx.get("thumb_baker"))
 		"outdoor_decor_ui":
+			if _ctx.has("kernel") and not m.has_node("YardDraftBar"):
+				var bar := preload("res://scripts/isle/ui/isle_yard_draft_bar.gd").new()
+				bar.name = "YardDraftBar"
+				m.add_child(bar)
+				bar.setup(_ctx.kernel)
 			if _ctx.has("outdoor_root"):
+				m.kernel = _ctx.get("kernel")
+				m.home = _ctx.get("home")
 				m.setup(_ctx.get("game"), _ctx.get("catalog"), _ctx.get("db"), _ctx.get("tile_map"), _ctx.get("outdoor_root"), _ctx.get("ctrl"), _ctx.get("actor"), _ctx.get("autonomy"), _ctx.get("pockets"), _ctx.get("thumb_baker"), _ctx.get("world_props"))
 		"camera_mode":
 			if _ctx.has("cam_rig"):
@@ -1852,6 +1855,8 @@ func open_photo_album() -> void:
 
 
 func open_almanac() -> void:
+	if _ctx.get("kernel") != null and _ctx.kernel.is_visiting_home():
+		return
 	close_all_modals(true)
 	mailbox_modal.open_almanac()
 	_animate_modal_open_if_idle(mailbox_modal)
@@ -1893,6 +1898,17 @@ func open_save_manager_ingame(store: Variant, active_slot: String, read_only: bo
 
 func _is_player_resting() -> bool:
 	return hud != null and hud.villagers != null and bool(hud.villagers.get("manager_only")) and hud.villagers.life != null and String(hud.villagers.life.mode) != "awake"
+
+
+func open_outdoor_workbench() -> void:
+	var kernel = _ctx.get("kernel")
+	if kernel == null or kernel.is_away_from_main_island() or _is_player_resting() or (kernel.interior_stage != null and kernel.interior_stage.is_active):
+		return
+	close_all_modals(true)
+	outdoor_decor_ui.kernel = kernel
+	outdoor_decor_ui.home = kernel.home
+	outdoor_decor_ui.open_workbench()
+	_sync_hud_modal_flags()
 
 
 func open_outdoor_decor_place(slot_idx: int, item_id: String, variant: String = "") -> void:
@@ -2038,6 +2054,7 @@ func open_airport() -> void:
 		airport_modal.call("set_expedition_context", _ctx.get("tile_map"), _ctx.get("clock"), int(_ctx.get("world_seed", 0)))
 	if airport_modal.has_method("set_harbor_context"):
 		airport_modal.call("set_harbor_context", _ctx.get("nook_stop"), _ctx.get("harbor_excursion"), _ctx.get("home"))
+	airport_modal.home_visit = _ctx.kernel.home_visit if _ctx.get("kernel") != null else null
 	airport_modal.open_modal()
 	_animate_modal_open_if_idle(airport_modal, IsleMotionScript.MODAL_OPEN_DUR_S)
 	_sync_hud_modal_flags()
@@ -2110,7 +2127,16 @@ func open_renovation(tab: String = "structure") -> void:
 	_sync_hud_modal_flags()
 
 
+func open_bulletin() -> void:
+	close_all_modals(true)
+	mailbox_modal.open_bulletin(_ctx.kernel.home_visit)
+	_animate_modal_open_if_idle(mailbox_modal)
+	_sync_hud_modal_flags()
+
+
 func open_mailbox() -> void:
+	if _ctx.get("kernel") != null and _ctx.kernel.is_visiting_home():
+		return
 	close_all_modals(true)
 	mailbox_modal.open_modal()
 	_animate_modal_open_if_idle(mailbox_modal)
@@ -2189,7 +2215,10 @@ func open_miles(initial_tab: String = "") -> void:
 
 
 func open_map() -> void:
-	close_all_modals(true)
+	if not is_modal_open("outdoor_decor_ui"):
+		close_all_modals(true)
+	map_modal.kernel_ref = _ctx.get("kernel")
+	map_modal.move_to_front()
 	var active_tm: Variant = _ctx.get("active_tile_map", _ctx.get("tile_map"))
 	if active_tm != null and map_modal.has_method("set_active_map"):
 		map_modal.call("set_active_map", active_tm, bool(_ctx.get("is_tour_map", false)), String(_ctx.get("tour_island_name", "")))
@@ -2474,12 +2503,23 @@ func _unhandled_input(event: InputEvent) -> void:
 			close_character_studio()
 			get_viewport().set_input_as_handled()
 		return
+	if is_modal_open("outdoor_decor_ui") and ke.keycode in [KEY_M, KEY_ESCAPE] and (ke.keycode == KEY_M or is_modal_open("map_modal")):
+		if is_modal_open("map_modal"):
+			map_modal.close_modal()
+		else:
+			open_map()
+		get_viewport().set_input_as_handled()
+		return
 	var decor_blocking := is_modal_open("decor_ui") or is_modal_open("outdoor_decor_ui") or is_modal_open("camera_mode")
 	if decor_blocking:
 		return
 	if context_menu != null and context_menu.is_open:
 		return
 	var any_modal := is_any_modal_open()
+	if not any_modal and is_modal_open("terraforming_bar") and ke.is_command_or_control_pressed() and ke.keycode in [KEY_Y, KEY_Z]:
+		build_command.emit("redo" if ke.keycode == KEY_Y or ke.shift_pressed else "undo")
+		get_viewport().set_input_as_handled()
+		return
 	match ke.keycode:
 		KEY_ESCAPE:
 			if any_modal:
@@ -2500,7 +2540,15 @@ func _unhandled_input(event: InputEvent) -> void:
 				close_pentatonic_bar()
 				_play_close_sfx()
 				get_viewport().set_input_as_handled()
-		KEY_TAB, KEY_I, KEY_B:
+		KEY_B:
+			if not any_modal and not hud.in_interior and not ke.is_command_or_control_pressed():
+				build_command.emit("toggle")
+				get_viewport().set_input_as_handled()
+		KEY_TAB, KEY_I:
+			if ke.keycode == KEY_TAB and is_modal_open("terraforming_bar") and not any_modal:
+				build_command.emit("decor")
+				get_viewport().set_input_as_handled()
+				return
 			if not any_modal or is_modal_open("pocket_modal"):
 				toggle_pockets()
 				get_viewport().set_input_as_handled()

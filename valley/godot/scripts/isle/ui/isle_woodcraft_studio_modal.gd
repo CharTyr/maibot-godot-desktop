@@ -532,7 +532,7 @@ func _load_saved_sketch(sk: Dictionary) -> void:
 	# The picker already points at the incoming sketch, not the canvas being saved.
 	_selected_saved_sketch_id = _active_sketch_id
 	_push_undo()
-	var d_new := 12 if int(sk.get("dim", 8)) == 12 else 8
+	var d_new := IsleCustomWoodcraftScript.canvas_dim(int(sk.get("dim", 8)))
 	var m_new := "wall" if String(sk.get("mount_mode", "ground")) == "wall" else "ground"
 	var rle_s := String(sk.get("rle", ""))
 	_dim = d_new
@@ -1635,10 +1635,10 @@ func _compute_layout() -> void:
 	for md in IsleCustomWoodcraftScript.VOXEL_MATERIALS:
 		if String(md["role"]) != "func":
 			continue
-		var fc := f_idx % 2
-		var fr := f_idx / 2
-		var fx := rx + float(fc) * (half_rw + g_sm)
-		var fw := half_rw if fc == 0 else (rx + rw - fx)
+		var fc := f_idx % 3
+		var fr := f_idx / 3
+		var fw := floorf((rw - g_sm * 2) / 3)
+		var fx := rx + float(fc) * (fw + g_sm)
 		var fy := ry + float(fr) * (func_h + 3.0)
 		_func_mat_rects.append({"id": int(md["id"]), "rect": Rect2(fx, fy, fw, func_h), "spec": md})
 		f_idx += 1
@@ -1989,7 +1989,7 @@ func _handle_button_click(hk: String) -> void:
 			return
 		"dim":
 			_push_undo()
-			var next_d := IsleCustomWoodcraftScript.DIM_LARGE if _dim == IsleCustomWoodcraftScript.DIM_SMALL else IsleCustomWoodcraftScript.DIM_SMALL
+			var next_d := 12 if _dim == 8 else (16 if _dim == 12 else 8)
 			_grid = IsleCustomWoodcraftScript.resize_grid_preserving_center(_grid, _dim, next_d, _mount_mode)
 			_dim = next_d
 			_last_board_sig = ""

@@ -1,3 +1,5 @@
+import { HomeRoom } from "./home_room";
+import { canEnter, homePosition, homeSeat, record, type Frame, type HomeView } from "./home_snapshot";
 import { AUTH_CLOCK_SKEW_MS, verifyAuthHandshake } from "./crypto";
 import {
   CAFE_DOOR_OUTDOOR_POS,
@@ -31,6 +33,7 @@ import {
   type Env,
   FP_ID_RE,
   type GroundDrop,
+  HOME_CAP,
   HARBOR_UTC_OFFSET_SEC,
   HARBOR_WEATHER_SEED,
   type HarborZone,
@@ -365,6 +368,10 @@ function buildWhitelistedDropItem(parsed: Partial<DropItemPayload>, meta?: Recor
   return base;
 }
 
+function arraysEqual(a: string[], b: unknown): boolean {
+  return Array.isArray(b) && a.length === b.length && a.every((v, i) => v === b[i]);
+}
+
 function rowToDrop(row: DropRow): GroundDrop {
   let parsed: Partial<DropItemPayload>;
   try {
@@ -386,7 +393,7 @@ function rowToDrop(row: DropRow): GroundDrop {
   };
 }
 
-function graceRowToPeer(row: GraceSessionRow): PeerWireState {
+function graceRowToPeer(row: GraceSessionRow, home: HomeRoom | null): PeerWireState {
   let profile: CompactProfileMap = {};
   try {
     const parsed = JSON.parse(row.profile_json);
@@ -400,11 +407,11 @@ function graceRowToPeer(row: GraceSessionRow): PeerWireState {
   const fallback = zone === "cafe" ? DEFAULT_CAFE_SPAWN : DEFAULT_HARBOR_SPAWN;
   const rawCx = Number(row.cx);
   const rawCz = Number(row.cz);
-  const posOk = isValidZonePos(zone, rawCx, rawCz);
+  const posOk = home ? homePosition(home.data.view, zone, rawCx, rawCz) : isValidZonePos(zone, rawCx, rawCz);
   const cx = posOk ? roundCoord(rawCx) : fallback.cx;
   const cz = posOk ? roundCoord(rawCz) : fallback.cz;
   const rawSeat = sanitizeIdToken(row.seat_uid, 48);
-  const seatUid = isValidSeatForZone(zone, rawSeat) ? rawSeat : "";
+  const seatUid = (home ? homeSeat(zone, rawSeat) : isValidSeatForZone(zone, rawSeat)) ? rawSeat : "";
   return {
     fp_id: row.fp_id,
     name: row.name,
@@ -456,6 +463,9 @@ export class RoomDO implements DurableObject {
   private readonly photoCueCooldownMs: number;
 
   // Pure in-memory state (zero SQLite write cost, rebuilt cleanly after hibernation)
+  private home: HomeRoom | null = null;
+  private snapshotRevision = 0;
+  private readonly npcBucket = new Map<string, TokenBucket>();
   private cachedRoomMeta: ParsedRoomMeta | null = null;
   private lastPhotoCueMs = 0;
   private activeTableCount = 0;
@@ -525,6 +535,7 @@ export class RoomDO implements DurableObject {
         : DEFAULT_PHOTO_CUE_COOLDOWN_MS;
 
     this.initSchema();
+    this.home = HomeRoom.load(this.ctx.storage);
 
     // Zero-wakeup heartbeat auto-response
     if (typeof WebSocketRequestResponsePair !== "undefined") {
@@ -593,6 +604,12 @@ export class RoomDO implements DurableObject {
         fp TEXT NOT NULL, drop_uid TEXT NOT NULL, payload TEXT NOT NULL,
         PRIMARY KEY (fp, drop_uid)
       );
+      CREATE TABLE IF NOT EXISTS home_gift_rules (
+        drop_uid TEXT PRIMARY KEY, manifest TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS home_table_rules (
+        view_hash TEXT PRIMARY KEY, manifest TEXT NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS harbor_tables (
         table_id TEXT PRIMARY KEY,
         host_fp TEXT NOT NULL,
@@ -660,7 +677,8 @@ export class RoomDO implements DurableObject {
   }
 
   private getRawSocketFloodLimit(): number {
-    return this.hardCap + Math.max(8, Math.ceil(this.hardCap * 0.25));
+    const cap = this.home ? HOME_CAP : this.hardCap;
+    return cap + Math.max(8, Math.ceil(cap * 0.25));
   }
 
   private isLocalMultiClientEnabled(): boolean {
@@ -738,7 +756,7 @@ export class RoomDO implements DurableObject {
         continue;
       }
       const att = this.readAttachment(sock);
-      if (!att || !att.fp) {
+      if (!att || !att.fp || att.recovery) {
         continue;
       }
       try {
@@ -756,7 +774,7 @@ export class RoomDO implements DurableObject {
         continue;
       }
       const att = this.readAttachment(sock);
-      if (!att || !att.fp) {
+      if (!att || !att.fp || att.recovery) {
         continue;
       }
       if ((normalizeHarborZone(att.zn) ?? "outdoors") !== zone) {
@@ -774,7 +792,7 @@ export class RoomDO implements DurableObject {
     const out: Array<{ ws: WebSocket; att: WsAttachment }> = [];
     for (const sock of this.getOpenWebSockets()) {
       const att = this.readAttachment(sock);
-      if (att && att.fp) {
+      if (att && att.fp && !att.recovery) {
         out.push({ ws: sock, att });
       }
     }
@@ -860,7 +878,7 @@ export class RoomDO implements DurableObject {
     let closedCount = 0;
     for (const sock of this.getOpenWebSockets()) {
       const att = this.readAttachment(sock);
-      if (att && !att.fp && now - att.act_ms >= AUTH_HANDSHAKE_TIMEOUT_MS) {
+      if (att && (!att.fp || att.recovery) && now - att.act_ms >= AUTH_HANDSHAKE_TIMEOUT_MS) {
         this.closedSockets.add(sock);
         try {
           sock.close(4002, "auth_timeout");
@@ -881,7 +899,7 @@ export class RoomDO implements DurableObject {
   private scheduleReportToLobby(
     graceUpdates?: LobbyReportBody["grace_updates"],
   ): Promise<void> {
-    if (!this.env.LOBBY) {
+    if (this.home || !this.env.LOBBY) {
       return Promise.resolve();
     }
 
@@ -1006,13 +1024,14 @@ export class RoomDO implements DurableObject {
 
     for (const sock of this.getOpenWebSockets()) {
       const att = this.readAttachment(sock);
-      if (att && !att.fp) {
+      if (att && (!att.fp || att.recovery)) {
         consider(att.act_ms + AUTH_HANDSHAKE_TIMEOUT_MS);
       }
     }
 
     const { count } = this.computeRoomCounts(now);
-    if (count > 0) {
+    if (this.home?.data.expires && !this.home.data.closed) consider(this.home.data.expires);
+    if (!this.home && count > 0) {
       const base = this.lastLobbyReportMs > 0 ? this.lastLobbyReportMs : now;
       consider(Math.max(now + 1000, base + this.lobbyHeartbeatIntervalMs));
     }
@@ -1093,6 +1112,7 @@ export class RoomDO implements DurableObject {
       this.clearSeatsOnFurniture(removedFurnUids);
     }
 
+    if (this.home) this.markReturned(fpId);
     const dropRows = sql
       .exec(
         "DELETE FROM ground_drops WHERE owner_fp = ? RETURNING drop_uid, client_drop_id",
@@ -1100,6 +1120,7 @@ export class RoomDO implements DurableObject {
       )
       .toArray() as unknown as Array<{ drop_uid: string; client_drop_id: string }>;
     const removedDropUids = dropRows.map((r) => r.drop_uid);
+    if (this.home) for (const uid of removedDropUids) sql.exec("DELETE FROM home_gift_rules WHERE drop_uid=?", uid);
     const returnedDropIds = dropRows.map((r) =>
       r.client_drop_id && r.client_drop_id.length > 0 ? r.client_drop_id : r.drop_uid,
     );
@@ -1108,6 +1129,30 @@ export class RoomDO implements DurableObject {
   }
 
   async fetch(request: Request): Promise<Response> {
+    const internal = new URL(request.url);
+    if (internal.pathname === "/internal/open" && request.method === "POST") {
+      const data = await request.json<{room_id: string; host_fp: string; snapshot_manifest_hash: string; view: HomeView}>();
+      if (this.home || !parseRoomId(data.room_id)?.room_kind) return jsonResponse({ ok: false }, 409);
+      const meta = this.ensureRoomMeta(data.room_id);
+      if (meta.room_id !== data.room_id) return jsonResponse({ ok: false }, 409);
+      this.home = HomeRoom.create(this.ctx.storage, data.host_fp, data.snapshot_manifest_hash, data.view, this.nowFn());
+      await this.syncNextAlarm();
+      return this.home.match(meta, 0, 0);
+    }
+    if (internal.pathname === "/internal/home") {
+      const fp = internal.searchParams.get("fp") ?? "";
+      const home = this.home;
+      const now = this.nowFn();
+      if (!home || home.data.closed || home.denied(fp) || this.homeExpired(now)) {
+        return jsonResponse({ ok: false, error: "home_closed" }, 404);
+      }
+      const present = this.getAuthenticatedSockets().some(p => p.att.fp === fp)
+        || this.getValidGraceRows(now).some(r => r.fp_id === fp);
+      if (!this.hostSocket() && !present) return jsonResponse({ ok: false, error: "host_offline" }, 409);
+      const { count, activeCount } = this.computeRoomCounts(now);
+      if (!present && count >= HOME_CAP) return jsonResponse({ ok: false, error: "room_full", cap: HOME_CAP }, 409);
+      return home.match(this.ensureRoomMeta(), count, activeCount);
+    }
     const upgradeHeader = request.headers.get("Upgrade");
     if (!upgradeHeader || upgradeHeader.toLowerCase() !== "websocket") {
       return jsonResponse({ ok: false, error: "expected_websocket" }, 426);
@@ -1127,7 +1172,12 @@ export class RoomDO implements DurableObject {
       return jsonResponse({ ok: false, error: "invalid_room_id" }, 400);
     }
 
-    this.ensureRoomMeta(roomIdHint);
+    if (roomIdHint && parseRoomId(roomIdHint)?.room_kind && !this.home) {
+      return jsonResponse({ ok: false, error: "home_closed" }, 404);
+    }
+    if (this.ensureRoomMeta(roomIdHint).room_id !== roomIdHint && roomIdHint) {
+      return jsonResponse({ ok: false, error: "room_mismatch" }, 400);
+    }
 
     const now = this.nowFn();
     // Sweep expired zombie unauthenticated sockets BEFORE enforcing per-IP & raw socket caps
@@ -1188,6 +1238,7 @@ export class RoomDO implements DurableObject {
   }
 
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
+    if (this.closedSockets.has(ws) || (this.home && !this.ctx.getWebSockets().includes(ws))) return;
     if (typeof message !== "string") {
       this.sendJson(ws, { t: "error", code: "binary_unsupported" });
       return;
@@ -1263,6 +1314,27 @@ export class RoomDO implements DurableObject {
       return;
     }
 
+    if (this.home) {
+      if (this.homeExpired(this.nowFn())) await this.closeHome("host_timeout");
+      if (this.closedSockets.has(ws)) return;
+      if (att.recovery && this.nowFn() - att.act_ms >= AUTH_HANDSHAKE_TIMEOUT_MS) {
+        return this.rejectAndCloseUnauth(ws, 4002, "auth_timeout");
+      }
+      if (att.recovery && !["home_receipt_ack", "gift_ack", "home_op_ack", "shop_buy_ack", "bye"].includes(msgType)) {
+        this.sendJson(ws, { t: "error", code: "recovery_only" });
+        return;
+      }
+      if (att.recovery && msgType === "bye") {
+        await this.rejectAndCloseUnauth(ws, 1000, "bye");
+        return;
+      }
+      const handled = this.dispatchHome(ws, att, msg, msgType);
+      if (handled !== false) {
+        if (handled !== true) await handled;
+        return;
+      }
+    }
+
     switch (msgType) {
       case "hello":
         this.sendJson(ws, { t: "error", code: "already_authenticated" });
@@ -1329,6 +1401,330 @@ export class RoomDO implements DurableObject {
       default:
         this.sendJson(ws, { t: "error", code: "unknown_message_type", type: msgType });
     }
+  }
+
+  private hostSocket(): WebSocket | undefined {
+    return this.getAuthenticatedSockets().find(p => p.att.fp === this.home?.data.host_fp)?.ws;
+  }
+
+  private homeExpired(now: number): boolean {
+    const data = this.home?.data;
+    return !!data && !data.closed && data.expires > 0 && data.expires <= now;
+  }
+
+  private parseZone(raw: unknown, fp: string): HarborZone | null {
+    const zone = normalizeHarborZone(raw);
+    if (!zone) return null;
+    if (!this.home) return zone === "outdoors" || zone === "cafe" ? zone : null;
+    return canEnter(this.home.data.view, this.home.tier(fp), zone) ? zone : null;
+  }
+
+  private validPos(zone: HarborZone, x: number, z: number): boolean {
+    return this.home ? homePosition(this.home.data.view, zone, x, z) : isValidZonePos(zone, x, z);
+  }
+
+  private validSeat(zone: HarborZone, seat: string): boolean {
+    return this.home ? homeSeat(zone, seat) : isValidSeatForZone(zone, seat);
+  }
+
+  private exitPoint(zone: HarborZone) {
+    return this.home?.data.view.doors[zone.split(":")[0]!] ?? DEFAULT_HARBOR_SPAWN;
+  }
+
+  private enforceZones(): void {
+    const home = this.home!;
+    const npc = home.data.npc;
+    if (npc && !homePosition(home.data.view, npc.zone as HarborZone, Number(npc.cx), Number(npc.cz))) {
+      this.broadcastToZone(npc.zone as HarborZone, { t: "peer_npc_left", fp_id: "starter_uchi" });
+      home.data.npc = null;
+      home.save("npc");
+    }
+    for (const { ws, att } of this.getAuthenticatedSockets()) {
+      if (this.parseZone(att.zn, att.fp) && this.validPos(att.zn, att.cx, att.cz)
+        && this.validPos(att.zn, att.tx, att.tz)) continue;
+      this.purgePlayerTables(att.fp, att.zn, "zone_left");
+      const { cx, cz } = this.exitPoint(att.zn);
+      Object.assign(att, { zn: "outdoors", cx, cz, tx: cx, tz: cz, st: "" });
+      serializeAttachmentChecked(ws, att);
+      const state = { zone: "outdoors", cx, cz, seat_uid: "", held_tool: att.tl_id, umbrella_id: att.um };
+      this.sendJson(ws, { t: "state_ack", ...state, forced_exit: true });
+      this.broadcastAuthenticated({ t: "peer_state", fp_id: att.fp, ...state }, ws);
+    }
+    for (const row of this.getValidGraceRows(this.nowFn())) {
+      const zone = normalizeHarborZone(row.zone) ?? "outdoors";
+      if (this.parseZone(zone, row.fp_id) && this.validPos(zone, row.cx, row.cz)) continue;
+      const { cx, cz } = this.exitPoint(zone);
+      this.ctx.storage.sql.exec(
+        "UPDATE grace_sessions SET zone='outdoors',cx=?,cz=?,seat_uid='' WHERE fp_id=?", cx, cz, row.fp_id);
+      this.purgePlayerTables(row.fp_id, zone, "zone_left");
+      this.broadcastAuthenticated({ t: "peer_state", fp_id: row.fp_id, zone: "outdoors", cx, cz, seat_uid: "" });
+    }
+  }
+
+  private markReturned(fp?: string): void {
+    this.ctx.storage.sql.exec(`UPDATE home_drops SET returned=1 WHERE (fp,id) IN
+      (SELECT owner_fp,client_drop_id FROM ground_drops WHERE (? IS NULL OR owner_fp=?))`, fp ?? null, fp ?? null);
+  }
+
+  private recoverDrops(fp: string, probes: unknown, active: boolean) {
+    // A missing ID is refundable only once the tombstone also fences late item_drop.
+    const sql = this.ctx.storage.sql;
+    const results: Record<string, string> = {};
+    if (!Array.isArray(probes)) return results;
+    for (const probe of probes.slice(0, 48)) {
+      const id = sanitizeIdToken(probe?.client_drop_id, 64);
+      if (!id || id !== probe.client_drop_id || !id.startsWith("hd_")) continue;
+      const row = sql.exec("SELECT returned FROM home_drops WHERE fp=? AND id=?", fp, id).toArray()[0];
+      if (!row && !active) {
+        sql.exec("INSERT INTO home_drops(fp,id,returned) VALUES (?,?,1)", fp, id);
+        results[id] = "never_received";
+      } else if (row?.returned) results[id] = "returned";
+      else if (!row) results[id] = "unknown";
+      else if (sql.exec("SELECT 1 FROM ground_drops WHERE owner_fp=? AND client_drop_id=?", fp, id).toArray().length)
+        results[id] = "ground";
+      else results[id] = "claimed";
+    }
+    return results;
+  }
+
+  private settlement(fp: string) {
+    const sql = this.ctx.storage.sql;
+    return {
+      home_receipts: this.home!.receipts(fp),
+      home_pending_ids: this.home!.pendingIds(fp),
+      gift_receipts: sql.exec("SELECT payload FROM gift_receipts WHERE fp=? ORDER BY rowid", fp)
+        .toArray().map(row => JSON.parse(String(row.payload))),
+      returned_drop_ids: sql.exec("SELECT id FROM home_drops WHERE fp=? AND returned=1", fp)
+        .toArray().map(row => row.id),
+    };
+  }
+
+  private evict(fp: string, reason: string): void {
+    this.markReturned(fp);
+    const guest = this.getAuthenticatedSockets().find(p => p.att.fp === fp);
+    if (guest) {
+      this.sendJson(guest.ws, { t: "home_closed", reason, ...this.settlement(fp) });
+      this.closedSockets.add(guest.ws);
+      try { guest.ws.close(4003, reason); } catch { /* already closing */ }
+    }
+    this.ctx.storage.sql.exec("DELETE FROM grace_sessions WHERE fp_id=?", fp);
+    const purged = this.purgeOwnerAssets(fp);
+    this.purgePlayerTables(fp, undefined, reason);
+    this.broadcastAuthenticated({ t: "peer_left", fp_id: fp, removed_drop_uids: purged.removedDropUids,
+      removed_furn_uids: purged.removedFurnUids });
+  }
+
+  private async closeHome(reason: string): Promise<void> {
+    const home = this.home!;
+    if (home.data.closed) return;
+    home.data.closed = true;
+    home.save("closed");
+    this.ctx.storage.sql.exec("DELETE FROM home_table_rules");
+    this.markReturned();
+    for (const ws of this.getOpenWebSockets()) {
+      const att = this.readAttachment(ws);
+      if (att?.fp) this.sendJson(ws, { t: "home_closed", reason, ...this.settlement(att.fp) });
+      this.closedSockets.add(ws);
+      try { ws.close(1000, "home_closed"); } catch { /* already closing */ }
+    }
+    this.ctx.storage.sql.exec(`
+      DELETE FROM grace_sessions; DELETE FROM ground_drops;
+      DELETE FROM home_gift_rules;
+      DELETE FROM harbor_tables; DELETE FROM harbor_table_invites;
+    `);
+    this.activeTableCount = 0;
+    await this.syncNextAlarm();
+  }
+
+  private async publishSnapshot(ws: WebSocket, hash: unknown): Promise<void> {
+    const home = this.home!;
+    const revision = ++this.snapshotRevision;
+    if (typeof hash === "string" && SHA256_HEX_RE.test(hash)) {
+      const lobby = this.env.LOBBY.get(this.env.LOBBY.idFromName(LOBBY_SINGLETON_NAME));
+      const res = await lobby.fetch("https://lobby.internal/internal/snapshot/" + hash);
+      if (res.status === 200) {
+        const view = await res.json<HomeView>();
+        if (this.closedSockets.has(ws) || this.hostSocket() !== ws || home.data.closed
+          || revision !== this.snapshotRevision) return;
+        home.data.snapshot_manifest_hash = hash;
+        this.ctx.storage.sql.exec("DELETE FROM home_table_rules");
+        home.data.view = view;
+        home.save("snapshot_manifest_hash", "view");
+        this.enforceZones();
+        this.broadcastAuthenticated({ t: "home_snapshot", snapshot_manifest_hash: hash, sold_units: home.soldUnits() });
+        return;
+      }
+    }
+    this.sendJson(ws, { t: "error", action: "home_snapshot", snapshot_manifest_hash: hash, code: "invalid_snapshot" });
+  }
+
+  private npc(ws: WebSocket, msg: Frame): void {
+    const home = this.home!;
+    const now = this.nowFn();
+    const fail = (code: string) => { this.sendJson(ws, { t: "error", code }); };
+    if (!consumeBucket(this.npcBucket, String(msg.t), 4, 4, now).allowed) return fail("rate_limited");
+    const prev = home.data.npc;
+    const zone = this.parseZone(msg.zone ?? prev?.zone ?? "outdoors", home.data.host_fp);
+    if (!zone) return fail("invalid_zone");
+    const cx = msg.cx ?? prev?.cx, cz = msg.cz ?? prev?.cz;
+    const tx = msg.tx ?? cx, tz = msg.tz ?? cz;
+    if (typeof cx !== "number" || typeof cz !== "number" || typeof tx !== "number" || typeof tz !== "number"
+      || !this.validPos(zone, cx, cz) || !this.validPos(zone, tx, tz)) return fail("invalid_coords");
+    const waypoints = msg.waypoints ?? [];
+    if (!Array.isArray(waypoints) || waypoints.length > MAX_WAYPOINTS || !waypoints.every(w =>
+      Array.isArray(w) && w.length === 2 && typeof w[0] === "number" && typeof w[1] === "number"
+      && this.validPos(zone, w[0], w[1]))) return fail("invalid_waypoints");
+    const moved = prev?.zone !== zone || prev.cx !== cx || prev.cz !== cz;
+    const seat = sanitizeIdToken(msg.seat_uid ?? (moved ? "" : prev?.seat_uid), 48);
+    if (!homeSeat(zone, seat)) return fail("invalid_seat_zone");
+    if (seat && this.isSeatOccupiedByOther(seat, "starter_uchi", now)) return fail("seat_occupied");
+    const hash = msg.appearance_hash ?? prev?.appearance_hash;
+    const state = { t: msg.t, fp_id: "starter_uchi", npc_id: "starter_uchi", zone, cx, cz, tx, tz, waypoints,
+      seat_uid: seat, held_tool: sanitizeIdToken(msg.held_tool ?? prev?.held_tool, 32),
+      name: sanitizeLabel(msg.name ?? prev?.name, 24, "搭档"),
+      appearance_hash: typeof hash === "string" && SHA256_HEX_RE.test(hash) ? hash : "" };
+    home.data.npc = state;
+    home.save("npc");
+    if (prev && prev.zone !== zone) this.broadcastToZone(prev.zone as HarborZone, { t: "peer_npc_left", fp_id: "starter_uchi" }, ws);
+    const bubble = sanitizeLabel(msg.bubble, MAX_SAY_LENGTH, "");
+    for (const peer of this.getAuthenticatedSockets()) {
+      if (peer.ws === ws || peer.att.zn !== zone) continue;
+      const near = (peer.att.cx - cx) ** 2 + (peer.att.cz - cz) ** 2 <=
+        (zone === "outdoors" ? EARSHOT_RADIUS_SQ : CAFE_EARSHOT_RADIUS_SQ);
+      this.sendJson(peer.ws, { ...state, bubble: near ? bubble : "" });
+    }
+  }
+
+  private homeTargetOccupied(zone: HarborZone, pid: string, now: number): boolean {
+    const seated = (seat: string) => seatMatchesFurniture(seat.startsWith(zone + ":") ? seat.slice(zone.length + 1) : seat, pid);
+    const npc = this.home?.data.npc;
+    return (npc?.zone === zone && seated(String(npc.seat_uid ?? "")))
+      || this.getAuthenticatedSockets().some(p => p.att.zn === zone && seated(p.att.st))
+      || this.getValidGraceRows(now).some(p => p.zone === zone && seated(p.seat_uid))
+      || (this.activeTableCount > 0 && this.loadZoneTableSessions(zone).some(s => s.furn_uid === pid));
+  }
+
+  private dispatchHome(ws: WebSocket, att: WsAttachment, msg: Frame, type: string): boolean | Promise<void> {
+    const home = this.home!;
+    const data = home.data;
+    const host = data.host_fp === att.fp;
+    const now = this.nowFn();
+    const reject = (code: string) => {
+      this.sendJson(ws, { t: "error", action: type, code, req_id: msg.req_id, tx_id: msg.tx_id,
+        snapshot_manifest_hash: type === "home_snapshot" ? msg.snapshot_manifest_hash : undefined });
+      return true;
+    };
+    if (msg.fp_id !== undefined && msg.fp_id !== att.fp &&
+      !(host && type.startsWith("peer_npc_") && msg.fp_id === "starter_uchi")) return reject("identity_mismatch");
+    if (host && (type === "bye" || type === "close_home")) return this.closeHome("host_closed");
+    if (type === "furn_place" || type === "furn_stow") return reject("use_home_op");
+    if (type === "home_table_rules") {
+      if (!host || data.closed || this.hostSocket() !== ws) return reject("host_only");
+      const hash = msg.manifest_hash;
+      if (typeof hash !== "string" || !data.view.tables.some(t => t.manifest_hash === hash)) {
+        return reject("furn_not_found");
+      }
+      const checked = validateTabletopBoxManifest(msg.manifest);
+      if (!checked.ok || checked.manifest.license !== "play_only") return reject("invalid_manifest");
+      this.ctx.storage.sql.exec("INSERT OR REPLACE INTO home_table_rules VALUES (?, ?)", hash, JSON.stringify(msg.manifest));
+      return true;
+    }
+    if (type === "home_receipt_ack") {
+      home.delivered(att.fp, msg);
+      return true;
+    }
+    if (type === "home_op_req" || type === "shop_buy_req") {
+      if (msg.guest_fp !== undefined && msg.guest_fp !== att.fp) return reject("identity_mismatch");
+      const bulletin = msg.op === "bulletin_post" || msg.op === "bulletin_delete";
+      if (!consumeBucket(this.worldBuckets, att.fp, WORLD_BUCKET_CAPACITY, WORLD_BUCKET_REFILL_PER_SEC, now).allowed
+        || (bulletin && !consumeBucket(this.sayBuckets, att.fp, SAY_BUCKET_CAPACITY, SAY_BUCKET_REFILL_PER_SEC, now).allowed)) {
+        return reject("rate_limited");
+      }
+      const owner = this.hostSocket();
+      const pid = record(msg.args) && typeof msg.args.pid === "string" ? msg.args.pid : "";
+      const group = pid && att.zn.startsWith("home:") ? (data.view.surfaces ?? []).filter(
+        item => item.zone === att.zn && (item.parent === pid || item.uid === pid)) : [];
+      const occupied = !!pid && (this.homeTargetOccupied(att.zn, pid, now)
+        || group.some(item => item.locked || this.homeTargetOccupied(att.zn, item.uid, now)));
+      const decision = home.request(att, msg, now, !!owner, occupied);
+      if ("reply" in decision) this.sendJson(ws, decision.reply);
+      else if (!owner || !this.sendJson(owner, decision.forward)) {
+        const req = decision.forward;
+        if (req.recovery) return reject("home_pending");
+        const failed = home.settle({ t: type === "shop_buy_req" ? "shop_buy_ack" : "home_op_ack",
+          guest_fp: att.fp, tx_id: req.tx_id, req_id: req.req_id, ok: false, code: "host_offline" });
+        if (failed) this.sendJson(ws, failed.reply);
+      }
+      return true;
+    }
+    if (type === "home_op_ack" || type === "shop_buy_ack") {
+      if (!host || (att.recovery && this.hostSocket())) return reject("host_only");
+      const result = home.settle(msg);
+      if (!result) return reject("invalid_receipt");
+      const guest = this.getAuthenticatedSockets().find(p => p.att.fp === msg.guest_fp);
+      if (guest) this.sendJson(guest.ws, result.reply);
+      if (result.patch && !data.closed) this.broadcastAuthenticated({ t: "home_world_patch", patch: result.patch });
+      return true;
+    }
+    if (["home_snapshot", "home_world_patch", "close_home", "set_guest_tier", "kick_peer", "home_block",
+      "peer_npc_move", "peer_npc_state"].includes(type)) {
+      if (!host) return reject("host_only");
+      if (type === "peer_npc_move" || type === "peer_npc_state") {
+        this.npc(ws, msg);
+        return true;
+      }
+      if (!consumeBucket(this.worldBuckets, att.fp, HOME_CAP + 2, WORLD_BUCKET_REFILL_PER_SEC, now).allowed) {
+        return reject("rate_limited");
+      }
+      if (type === "home_snapshot") return this.publishSnapshot(ws, msg.snapshot_manifest_hash);
+      if (type === "home_world_patch") {
+        if (!record(msg.patch)) return reject("invalid_patch");
+        this.broadcastAuthenticated({ t: type, patch: msg.patch }, ws);
+        return true;
+      }
+      const fp = msg.target_fp;
+      if (typeof fp !== "string" || !FP_ID_RE.test(fp) || fp === att.fp) return reject("invalid_guest");
+      if (type === "home_block") {
+        if (typeof msg.blocked !== "boolean" || (msg.blocked && data.blocked.length >= 512
+          && !data.blocked.includes(fp))) return reject("invalid_block");
+        data.blocked = data.blocked.filter(v => v !== fp);
+        if (msg.blocked) {
+          data.blocked.push(fp);
+          this.evict(fp, "blocked");
+        }
+        home.save("blocked");
+        return this.syncNextAlarm();
+      }
+      if (!this.getAuthenticatedSockets().some(p => p.att.fp === fp)
+        && !this.getValidGraceRows(now).some(r => r.fp_id === fp)) return reject("guest_not_present");
+      if (type === "kick_peer") {
+        data.kicked.push(fp);
+        delete data.guest_tiers[fp];
+        home.save("kicked", "guest_tiers");
+        this.evict(fp, "kicked");
+        return this.syncNextAlarm();
+      }
+      if (msg.tier === "default") delete data.guest_tiers[fp];
+      else if (msg.tier === "assist" || msg.tier === "full") data.guest_tiers[fp] = msg.tier;
+      else return reject("invalid_tier");
+      home.save("guest_tiers");
+      this.enforceZones();
+      this.broadcastAuthenticated({ t: "guest_tier", target_fp: fp, tier: msg.tier });
+      return true;
+    }
+    if (type !== "move" && type !== "state" && msg.zone !== undefined && msg.zone !== att.zn) {
+      return reject("wrong_zone");
+    }
+    if (type === "table_world_evt" && !host && !["world_actor_action", "world_actor_emote"].includes(String(msg.evt_type))) {
+      return reject("host_only");
+    }
+    if (type === "item_drop" && record(msg.item)) {
+      const meta = msg.item.meta;
+      if (record(meta) && (meta.locked || meta.protected || meta.keepsake || meta.harbor_gift || meta.sell_price_override === 0)) {
+        return reject("protected_item");
+      }
+    }
+    return false;
   }
 
   private async handleHello(
@@ -1404,6 +1800,22 @@ export class RoomDO implements DurableObject {
 
       const now = this.nowFn();
       const fpId = auth.fp_id;
+      const home = this.home;
+      const cap = home ? HOME_CAP : this.hardCap;
+      if (now - postAuthAtt.act_ms >= AUTH_HANDSHAKE_TIMEOUT_MS) {
+        return this.rejectAndCloseUnauth(ws, 4002, "auth_timeout");
+      }
+      if (home && this.homeExpired(now)) return this.closeHome("host_timeout");
+      if (home && msg.recover_only !== true) {
+        const denied = home.denied(fpId) || home.data.closed;
+        const absent = fpId !== home.data.host_fp && !this.hostSocket()
+          && !this.getValidGraceRows(now).some(r => r.fp_id === fpId)
+          && !this.getAuthenticatedSockets().some(p => p.att.fp === fpId);
+        if (denied || absent) {
+          const code = denied ? "home_closed" : "host_offline";
+          return this.rejectAndCloseUnauth(ws, 4003, code, { t: "error", code });
+        }
+      }
       const nonceKey = `${fpId}:${String(msg.nonce)}`;
 
       // P2-2 + P3-1: Hibernation-safe SQLite nonce replay check aligned to startNow
@@ -1441,6 +1853,7 @@ export class RoomDO implements DurableObject {
         return;
       }
 
+      const recovering = home && msg.recover_only === true;
       const rawProfileObj =
         msg.profile && typeof msg.profile === "object" && !Array.isArray(msg.profile)
           ? (msg.profile as Record<string, unknown>)
@@ -1477,7 +1890,7 @@ export class RoomDO implements DurableObject {
 
       // P1-3: If grace already expired before alarm() ran, purge FIRST so player falls through
       // to fresh-join branch and strictly obeys the room's runtime hardCap!
-      if (graceRow && Number(graceRow.grace_until_ms) <= now) {
+      if (!recovering && graceRow && Number(graceRow.grace_until_ms) <= now) {
         this.ctx.storage.sql.exec("DELETE FROM grace_sessions WHERE fp_id = ?", fpId);
         const purged = this.purgeOwnerAssets(fpId);
         this.purgePlayerTables(fpId, undefined, "grace_expired");
@@ -1499,7 +1912,7 @@ export class RoomDO implements DurableObject {
           continue;
         }
         const otherAtt = this.readAttachment(sock);
-        if (otherAtt && otherAtt.fp === fpId) {
+        if (otherAtt && !otherAtt.recovery && otherAtt.fp === fpId) {
           takeoverSockets.push({ sock, att: otherAtt });
         }
       }
@@ -1514,13 +1927,15 @@ export class RoomDO implements DurableObject {
       let um = "";
       let tlId = "";
 
-      if (graceRow) {
+      if (recovering) {
+        // Settlement sockets never consume a seat or replace the live session.
+      } else if (graceRow) {
         resumed = true;
         zn = normalizeHarborZone(graceRow.zone) ?? "outdoors";
         const fallback = zn === "cafe" ? DEFAULT_CAFE_SPAWN : DEFAULT_HARBOR_SPAWN;
         const rawCx = Number(graceRow.cx);
         const rawCz = Number(graceRow.cz);
-        if (isValidZonePos(zn, rawCx, rawCz)) {
+        if (this.validPos(zn, rawCx, rawCz)) {
           cx = roundCoord(rawCx);
           cz = roundCoord(rawCz);
         } else {
@@ -1530,7 +1945,7 @@ export class RoomDO implements DurableObject {
         const candidateSeat = sanitizeIdToken(graceRow.seat_uid, 48);
         if (
           candidateSeat.length > 0 &&
-          isValidSeatForZone(zn, candidateSeat) &&
+          this.validSeat(zn, candidateSeat) &&
           !this.isSeatOccupiedByOther(candidateSeat, fpId, now)
         ) {
           st = candidateSeat;
@@ -1545,7 +1960,7 @@ export class RoomDO implements DurableObject {
         const fallback = zn === "cafe" ? DEFAULT_CAFE_SPAWN : DEFAULT_HARBOR_SPAWN;
         const rawCx = Number(replacedAtt.cx);
         const rawCz = Number(replacedAtt.cz);
-        if (isValidZonePos(zn, rawCx, rawCz)) {
+        if (this.validPos(zn, rawCx, rawCz)) {
           cx = roundCoord(rawCx);
           cz = roundCoord(rawCz);
         } else {
@@ -1554,7 +1969,7 @@ export class RoomDO implements DurableObject {
         }
         const candidateSeat = sanitizeIdToken(replacedAtt.st, 48);
         st =
-          candidateSeat.length > 0 && isValidSeatForZone(zn, candidateSeat)
+          candidateSeat.length > 0 && this.validSeat(zn, candidateSeat)
             ? candidateSeat
             : "";
         um = replacedAtt.um;
@@ -1562,7 +1977,7 @@ export class RoomDO implements DurableObject {
       } else {
         // Fresh join: strictly enforce runtime hardCap (connected + valid grace sessions)
         const { count } = this.computeRoomCounts(now);
-        if (count >= this.hardCap) {
+        if (count >= cap) {
           // Refresh LobbyDO so a previously expired full shard never becomes a match black hole
           this.maybeScheduleThrottledLobbyReport(
             now,
@@ -1571,14 +1986,14 @@ export class RoomDO implements DurableObject {
           await this.rejectAndCloseUnauth(ws, 4008, "room_full", {
             t: "error",
             code: "room_full",
-            cap: this.hardCap,
-            message: `Room is at maximum capacity (${this.hardCap})`,
+            cap,
+            message: `Room is at maximum capacity (${cap})`,
           });
           return;
         }
 
         if (msg.zone !== undefined) {
-          const parsedZone = normalizeHarborZone(msg.zone);
+          const parsedZone = this.parseZone(msg.zone, fpId);
           if (!parsedZone) {
             await this.rejectAndCloseUnauth(ws, 4003, "invalid_zone", {
               t: "error",
@@ -1589,7 +2004,9 @@ export class RoomDO implements DurableObject {
           zn = parsedZone;
         }
 
-        if (zn === "cafe") {
+        if (home && zn !== "outdoors") {
+          cx = cz = 0;
+        } else if (zn === "cafe") {
           cx = DEFAULT_CAFE_SPAWN.cx;
           cz = DEFAULT_CAFE_SPAWN.cz;
         } else {
@@ -1600,11 +2017,18 @@ export class RoomDO implements DurableObject {
         if (
           typeof msg.cx === "number" &&
           typeof msg.cz === "number" &&
-          isValidZonePos(zn, msg.cx, msg.cz)
+          this.validPos(zn, msg.cx, msg.cz)
         ) {
           cx = roundCoord(msg.cx);
           cz = roundCoord(msg.cz);
+        } else if (home && (msg.cx !== undefined || msg.cz !== undefined)) {
+          return this.rejectAndCloseUnauth(ws, 4003, "invalid_coords", { t: "error", code: "invalid_coords" });
         }
+      }
+      if (home && (!this.parseZone(zn, fpId) || !this.validPos(zn, cx, cz))) {
+        ({ cx, cz } = this.exitPoint(zn));
+        zn = "outdoors";
+        st = "";
       }
 
       // P2-1 + P3-1: Prune expired nonces aligned to startNow, enforce hard MAX_USED_NONCES cap
@@ -1660,6 +2084,22 @@ export class RoomDO implements DurableObject {
         act_ms: now,
       };
 
+      if (home && recovering) {
+        nextAtt.recovery = true;
+        serializeAttachmentChecked(ws, nextAtt);
+        this.sendJson(ws, { t: "welcome", recover_only: true, room_id: meta.room_id, room_kind: "homestead",
+          gift_status: this.recoverDrops(fpId, msg.home_probes, takeoverSockets.length > 0),
+          gift_inbox_complete: home.data.closed || takeoverSockets.length === 0,
+          host_fp: home.data.host_fp, ...this.settlement(fpId),
+          home_receipts: home.recoveryReceipts(fpId, msg.home_probes),
+          host_finalized: fpId === home.data.host_fp && home.finalized() });
+        if (fpId === home.data.host_fp && !this.hostSocket()) {
+          for (const req of home.pending()) this.sendJson(ws, req);
+        }
+        await this.syncNextAlarm();
+        return;
+      }
+
       const selfState = attachmentToPeerWire(nextAtt);
       const peers: PeerWireState[] = [];
       const seenFps = new Set<string>([fpId]);
@@ -1675,7 +2115,7 @@ export class RoomDO implements DurableObject {
       for (const gRow of this.getValidGraceRows(now)) {
         if (!seenFps.has(gRow.fp_id)) {
           seenFps.add(gRow.fp_id);
-          peers.push(graceRowToPeer(gRow));
+          peers.push(graceRowToPeer(gRow, this.home));
         }
       }
 
@@ -1710,11 +2150,18 @@ export class RoomDO implements DurableObject {
         room_id: meta.room_id,
         display_label: meta.display_label,
         is_private: meta.is_private,
-        cap: this.hardCap,
-        soft_cap: this.softCap,
+        cap,
+        soft_cap: home ? HOME_CAP : this.softCap,
+        ...(home ? {
+          room_kind: "homestead", host_fp: home.data.host_fp, snapshot_manifest_hash: home.data.snapshot_manifest_hash,
+          sold_units: home.soldUnits(),
+          host_online: fpId === home.data.host_fp || !!this.hostSocket(), tier: home.tier(fpId),
+          npc: home.data.npc?.zone === zn ? home.data.npc : null,
+          home_receipts: home.receipts(fpId), home_pending_ids: home.pendingIds(fpId),
+        } : {}),
         server_utc_ms: now,
-        utc_offset_sec: HARBOR_UTC_OFFSET_SEC,
-        weather_seed: HARBOR_WEATHER_SEED,
+        utc_offset_sec: home?.data.view.offset ?? HARBOR_UTC_OFFSET_SEC,
+        weather_seed: home?.data.view.weatherSeed ?? HARBOR_WEATHER_SEED,
         resumed,
         self_state: selfState,
         peers,
@@ -1777,6 +2224,19 @@ export class RoomDO implements DurableObject {
         }
       }
 
+      if (home && fpId === home.data.host_fp) {
+        home.data.expires = 0;
+        home.save("expires");
+        if (Array.isArray(msg.blocked_fps)) {
+          home.data.blocked = msg.blocked_fps.filter((v): v is string =>
+            typeof v === "string" && FP_ID_RE.test(v) && v !== fpId).slice(0, 512);
+          home.save("blocked");
+          for (const guest of this.getAuthenticatedSockets()) {
+            if (home.denied(guest.att.fp)) this.evict(guest.att.fp, "blocked");
+          }
+        }
+        for (const req of home.pending()) this.sendJson(ws, req);
+      }
       if (resumed) {
         this.broadcastAuthenticated({ t: "peer_resumed", peer: selfState }, ws);
       } else {
@@ -1841,7 +2301,7 @@ export class RoomDO implements DurableObject {
     const curZone: HarborZone = normalizeHarborZone(att.zn) ?? "outdoors";
     let nextZone: HarborZone = curZone;
     if (msg.zone !== undefined) {
-      const parsedZone = normalizeHarborZone(msg.zone);
+      const parsedZone = this.parseZone(msg.zone, att.fp);
       if (!parsedZone) {
         this.sendJson(ws, { t: "error", code: "invalid_zone" });
         return;
@@ -1861,7 +2321,8 @@ export class RoomDO implements DurableObject {
         cx = msg.cx;
         cz = msg.cz;
       } else {
-        const fallback = nextZone === "cafe" ? DEFAULT_CAFE_SPAWN : CAFE_DOOR_OUTDOOR_POS;
+        const fallback = this.home ? (nextZone === "outdoors" ? this.exitPoint(curZone) : { cx: 0, cz: 0 })
+          : nextZone === "cafe" ? DEFAULT_CAFE_SPAWN : CAFE_DOOR_OUTDOOR_POS;
         cx = fallback.cx;
         cz = fallback.cz;
       }
@@ -1873,7 +2334,7 @@ export class RoomDO implements DurableObject {
     const tx = typeof msg.tx === "number" ? msg.tx : cx;
     const tz = typeof msg.tz === "number" ? msg.tz : cz;
 
-    if (!isValidZonePos(nextZone, cx, cz) || !isValidZonePos(nextZone, tx, tz)) {
+    if (!this.validPos(nextZone, cx, cz) || !this.validPos(nextZone, tx, tz)) {
       this.sendJson(ws, { t: "error", code: "invalid_coords" });
       return;
     }
@@ -1900,7 +2361,7 @@ export class RoomDO implements DurableObject {
             wz = rec.z;
           }
         }
-        if (wx === null || wz === null || !isValidZonePos(nextZone, wx, wz)) {
+        if (wx === null || wz === null || !this.validPos(nextZone, wx, wz)) {
           this.sendJson(ws, { t: "error", code: "invalid_waypoints" });
           return;
         }
@@ -1927,7 +2388,7 @@ export class RoomDO implements DurableObject {
         seatCleared = true;
       }
     } else if (hadSeat) {
-      const standUpDist = nextZone === "cafe" ? 0.35 : 0.5;
+      const standUpDist = nextZone !== "outdoors" ? 0.35 : 0.5;
       if (
         Math.hypot(att.cx - prevCx, att.cz - prevCz) > standUpDist ||
         Math.hypot(att.tx - prevCx, att.tz - prevCz) > standUpDist
@@ -1939,6 +2400,7 @@ export class RoomDO implements DurableObject {
 
     serializeAttachmentChecked(ws, att);
 
+    if (zoneChanged && this.home?.data.npc?.zone === att.zn) this.sendJson(ws, this.home.data.npc);
     if (zoneChanged && this.activeTableCount > 0) {
       this.purgePlayerTables(att.fp, curZone, "zone_left");
     }
@@ -1961,6 +2423,7 @@ export class RoomDO implements DurableObject {
   }
 
   private isSeatOccupiedByOther(seatUid: string, selfFp: string, now: number): boolean {
+    if (this.home?.data.npc?.seat_uid === seatUid && selfFp !== "starter_uchi") return true;
     for (const { att: otherAtt } of this.getAuthenticatedSockets()) {
       if (otherAtt.fp !== selfFp && otherAtt.st === seatUid) {
         return true;
@@ -1997,7 +2460,7 @@ export class RoomDO implements DurableObject {
     const curZone: HarborZone = normalizeHarborZone(att.zn) ?? "outdoors";
     let nextZone: HarborZone = curZone;
     if (msg.zone !== undefined) {
-      const parsedZone = normalizeHarborZone(msg.zone);
+      const parsedZone = this.parseZone(msg.zone, att.fp);
       if (!parsedZone) {
         this.sendJson(ws, { t: "error", code: "invalid_zone" });
         return;
@@ -2015,7 +2478,7 @@ export class RoomDO implements DurableObject {
       if (
         typeof msg.cx !== "number" ||
         typeof msg.cz !== "number" ||
-        !isValidZonePos(nextZone, msg.cx, msg.cz)
+        !this.validPos(nextZone, msg.cx, msg.cz)
       ) {
         this.sendJson(ws, { t: "error", code: "invalid_coords" });
         return;
@@ -2025,7 +2488,8 @@ export class RoomDO implements DurableObject {
       nextTx = nextCx;
       nextTz = nextCz;
     } else if (zoneChanged) {
-      const fallback = nextZone === "cafe" ? DEFAULT_CAFE_SPAWN : CAFE_DOOR_OUTDOOR_POS;
+      const fallback = this.home ? (nextZone === "outdoors" ? this.exitPoint(curZone) : { cx: 0, cz: 0 })
+          : nextZone === "cafe" ? DEFAULT_CAFE_SPAWN : CAFE_DOOR_OUTDOOR_POS;
       nextCx = fallback.cx;
       nextCz = fallback.cz;
       nextTx = nextCx;
@@ -2037,7 +2501,7 @@ export class RoomDO implements DurableObject {
       nextSeat = msg.seat_uid === null ? "" : sanitizeIdToken(msg.seat_uid, 48);
     }
 
-    if (!isValidSeatForZone(nextZone, nextSeat)) {
+    if (!this.validSeat(nextZone, nextSeat)) {
       this.sendJson(ws, {
         t: "error",
         code: "invalid_seat_zone",
@@ -2120,6 +2584,7 @@ export class RoomDO implements DurableObject {
     });
     this.broadcastAuthenticated(statePayload, ws);
 
+    if (zoneChanged && this.home?.data.npc?.zone === att.zn) this.sendJson(ws, this.home.data.npc);
     if (zoneChanged && this.activeTableCount > 0) {
       this.purgePlayerTables(att.fp, curZone, "zone_left");
     }
@@ -2275,7 +2740,7 @@ export class RoomDO implements DurableObject {
 
     const speakerZone: HarborZone = normalizeHarborZone(att.zn) ?? "outdoors";
     const radiusSq =
-      speakerZone === "cafe" ? CAFE_EARSHOT_RADIUS_SQ : EARSHOT_RADIUS_SQ;
+      speakerZone !== "outdoors" ? CAFE_EARSHOT_RADIUS_SQ : EARSHOT_RADIUS_SQ;
 
     const chatFrame = JSON.stringify({
       t: "chat",
@@ -2558,7 +3023,11 @@ export class RoomDO implements DurableObject {
     }
     const rGx = roundCoord(rawGx);
     const rGz = roundCoord(rawGz);
-    const tileCheck = checkDropTileAllowed(rGx, rGz);
+    const tileCheck = this.home
+      ? { ok: this.validPos("outdoors", rGx, rGz) &&
+          this.home.data.view.blockedTiles[Math.floor(rGz) * 112 + Math.floor(rGx)] === "0",
+          code: "no_place_zone", zone: undefined }
+      : checkDropTileAllowed(rGx, rGz);
     if (!tileCheck.ok) {
       this.sendJson(ws, {
         t: "error",
@@ -2578,6 +3047,23 @@ export class RoomDO implements DurableObject {
     }
 
     const itemJson = JSON.stringify(sanitized.item);
+    const box = sanitized.item.meta?.tabletop_box_ref;
+    let privateManifest: string | undefined;
+    if (this.home && record(box) && box.license === "play_only") {
+      const rules = msg.private_rules;
+      const validated = validateTabletopBoxManifest(rules);
+      if (!validated.ok || !record(rules) || validated.manifest.license !== "play_only"
+        || validated.manifest.box_id !== box.box_id || box.source_manifest_hash !== undefined
+        || box.manifest_hash !== box.box_version_hash
+        || !arraysEqual(validated.manifest.sketch_bundle_hashes, box.sketch_bundle_hashes)
+        || !arraysEqual(validated.manifest.layout_bundle_hashes, box.layout_bundle_hashes)) {
+        this.sendJson(ws, { t: "error", action: "item_drop", code: "invalid_tabletop_box_ref", client_drop_id: msg.client_drop_id });
+        return;
+      }
+      delete rules.editor_notes;
+      delete rules.author_draft;
+      privateManifest = JSON.stringify(rules);
+    }
     if (new TextEncoder().encode(itemJson).byteLength > MAX_ITEM_JSON_BYTES) {
       this.sendJson(ws, { t: "error", code: "item_too_large", max_bytes: MAX_ITEM_JSON_BYTES });
       return;
@@ -2609,7 +3095,16 @@ export class RoomDO implements DurableObject {
     }
 
     const clientDropId = sanitizeIdToken(msg.client_drop_id, 64);
+    if (this.home) {
+      if (!clientDropId || this.ctx.storage.sql.exec("SELECT 1 FROM home_drops WHERE fp=? AND id=?",
+        att.fp, clientDropId).toArray().length) {
+        this.sendJson(ws, { t: "error", code: "invalid_drop_id", client_drop_id: clientDropId });
+        return;
+      }
+      this.ctx.storage.sql.exec("INSERT INTO home_drops(fp,id) VALUES (?,?)", att.fp, clientDropId);
+    }
     const dropUid = `d_${crypto.randomUUID().replace(/-/g, "").slice(0, 12)}`;
+    if (privateManifest) this.ctx.storage.sql.exec("INSERT INTO home_gift_rules VALUES (?,?)", dropUid, privateManifest);
 
     this.ctx.storage.sql.exec(
       `INSERT INTO ground_drops
@@ -2624,7 +3119,7 @@ export class RoomDO implements DurableObject {
       rGx,
       rGz,
       now,
-      msg.gift_receipts === true ? 1 : 0,
+      this.home || msg.gift_receipts === true ? 1 : 0,
     );
 
     att.act_ms = now;
@@ -2728,8 +3223,12 @@ export class RoomDO implements DurableObject {
       granted_item: grantedItem,
     };
     const recipients = new Set<string>();
+    const privateRow = this.home ? this.ctx.storage.sql.exec<{manifest:string}>(
+      "SELECT manifest FROM home_gift_rules WHERE drop_uid=?", dropUid).toArray()[0] : null;
+    const winnerReceipt = privateRow && !reclaimed
+      ? {...receipt, private_rules: JSON.parse(privateRow.manifest)} : receipt;
     if (row.tracked) recipients.add(row.owner_fp);
-    if (msg.gift_receipts === true) recipients.add(att.fp);
+    if (this.home || msg.gift_receipts === true) recipients.add(att.fp);
     const sql = this.ctx.storage.sql;
     // Bound welcome payloads. Never evict unacknowledged transfers to make space.
     for (const fp of recipients) {
@@ -2742,14 +3241,16 @@ export class RoomDO implements DurableObject {
     // No awaits between the proximity check and commit. Persist both sides before broadcasting.
     this.ctx.storage.transactionSync(() => {
       sql.exec("DELETE FROM ground_drops WHERE drop_uid = ?", dropUid);
+      if (privateRow) sql.exec("DELETE FROM home_gift_rules WHERE drop_uid=?", dropUid);
       for (const fp of recipients) {
         sql.exec("INSERT INTO gift_receipts (fp, drop_uid, payload) VALUES (?, ?, ?)",
-          fp, dropUid, JSON.stringify(receipt));
+          fp, dropUid, JSON.stringify(fp === att.fp ? winnerReceipt : receipt));
       }
     });
     att.act_ms = now;
     serializeAttachmentChecked(ws, att);
-    this.broadcastAuthenticated(receipt);
+    this.broadcastAuthenticated(receipt, ws);
+    this.sendJson(ws, winnerReceipt);
     this.maybeScheduleThrottledLobbyReport(now);
   }
 
@@ -3188,7 +3689,7 @@ export class RoomDO implements DurableObject {
     const zone: HarborZone = normalizeHarborZone(att.zn) ?? "outdoors";
     let furnUid = "";
     if (sourceKind === "furniture") {
-      if (zone !== "outdoors") {
+      if (!this.home && zone !== "outdoors") {
         this.sendJson(ws, { t: "error", code: "indoor_no_furniture_table" });
         return;
       }
@@ -3197,7 +3698,8 @@ export class RoomDO implements DurableObject {
         this.sendJson(ws, { t: "error", code: "invalid_furn_uid" });
         return;
       }
-      const furnRows = this.ctx.storage.sql
+      const furnRows = this.home ? this.home.data.view.tables.filter(t => t.zone === zone
+        && t.furn_uid === furnUid && t.manifest_hash === manifestHash) : this.ctx.storage.sql
         .exec("SELECT uid FROM placed_furniture WHERE uid = ?", furnUid)
         .toArray();
       if (furnRows.length === 0) {
@@ -3260,6 +3762,23 @@ export class RoomDO implements DurableObject {
         return;
       }
 
+      if (this.home && record(rawManifest) && rawManifest.license === "play_only") {
+        // The public hash names only a renderable, redacted view. Never serve the rules via /blob.
+        const rules = sourceKind === "furniture" ? this.ctx.storage.sql.exec<{manifest: string}>(
+          "SELECT manifest FROM home_table_rules WHERE view_hash = ?", manifestHash).toArray()[0] : null;
+        const executable: unknown = rules ? JSON.parse(rules.manifest) :
+          sourceKind === "pocket" ? msg.private_rules : null;
+        if (!record(executable) || rawManifest.edit_source_stripped !== true) {
+          this.sendJson(ws, { t: "error", code: "rules_unavailable" });
+          return;
+        }
+        if (executable.box_id !== rawManifest.box_id || executable.license !== "play_only"
+          || JSON.stringify(executable.board) !== JSON.stringify(rawManifest.board)) {
+          this.sendJson(ws, { t: "error", code: "invalid_manifest" });
+          return;
+        }
+        rawManifest = executable;
+      }
       const validated = validateTabletopBoxManifest(rawManifest);
       if (!validated.ok) {
         this.sendJson(ws, {
@@ -3329,9 +3848,6 @@ export class RoomDO implements DurableObject {
       }
 
       // 2. Reconcile & verify every sketch & layout bundle exists in /blob/:hash
-      const arraysEqual = (a: string[], b: string[]): boolean =>
-        a.length === b.length && a.every((v, idx) => v === b[idx]);
-
       if (
         reqSketch.provided &&
         manifest.sketch_bundle_hashes.length > 0 &&
@@ -3417,6 +3933,11 @@ export class RoomDO implements DurableObject {
         this.sendJson(ws, { t: "error", code: "wrong_zone" });
         return;
       }
+      if (this.home && sourceKind === "furniture" && !this.home.data.view.tables.some(t =>
+        t.zone === zone && t.furn_uid === furnUid && t.manifest_hash === manifestHash)) {
+        this.sendJson(ws, { t: "error", code: "furn_not_found" });
+        return;
+      }
       const postCapErr = checkCaps(liveAtt.fp);
       if (postCapErr) {
         this.sendJson(ws, { t: "error", code: postCapErr });
@@ -3441,7 +3962,7 @@ export class RoomDO implements DurableObject {
         play_mode: playMode,
         max_players: maxPlayersReq,
         now_ms: now,
-        world: computeHarborWorldSnapshot(now),
+        world: this.home?.data.view.world ?? computeHarborWorldSnapshot(now),
       });
 
       this.ctx.storage.sql.exec(
@@ -3733,6 +4254,10 @@ export class RoomDO implements DurableObject {
       return;
     }
 
+    if (session.zone !== att.zn) {
+      this.sendJson(ws, { t: "error", code: "wrong_zone", table_id: tableId });
+      return;
+    }
     const inTable =
       session.seats.some((s) => s.fp_id === att.fp) ||
       session.spectators.some((sp) => sp.fp_id === att.fp);
@@ -4207,7 +4732,7 @@ export class RoomDO implements DurableObject {
     this.closedSockets.add(ws);
 
     const att = this.readAttachment(ws);
-    if (!att || !att.fp) {
+    if (!att || !att.fp || att.recovery || this.home?.data.closed) {
       await this.syncNextAlarm();
       return;
     }
@@ -4228,6 +4753,10 @@ export class RoomDO implements DurableObject {
 
     const now = this.nowFn();
     const graceUntil = now + this.getGraceTtlMs();
+    if (this.home && fpId === this.home.data.host_fp) {
+      this.home.data.expires = graceUntil;
+      this.home.save("expires");
+    }
 
     const graceZone: HarborZone = normalizeHarborZone(att.zn) ?? "outdoors";
 
@@ -4307,6 +4836,8 @@ export class RoomDO implements DurableObject {
 
     // 2. Clean expired SQLite used_nonces
     this.ctx.storage.sql.exec("DELETE FROM used_nonces WHERE expires_ms < ?", now);
+
+    if (this.homeExpired(now)) return this.closeHome("host_timeout");
 
     // 3. Expire overdue grace sessions
     const expiredRows = this.ctx.storage.sql

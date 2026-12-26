@@ -27,7 +27,7 @@ const MAX_TRIANGLES: int = MAX_TRIANGLES_MULTIPLAYER
 const MIN_SOLID_PX: int = 24
 
 const VALID_PLACES: PackedStringArray = ["floor", "surface", "wall", "rug"]
-const VALID_TAGS: PackedStringArray = ["light", "seat", "music", "table", "bed", "plant", "storage_decor"]
+const VALID_TAGS: PackedStringArray = ["light", "seat", "music", "table", "bed", "plant", "storage_decor", "arch", "sign"]
 const CONTAINER_KINDS: PackedStringArray = ["group", "repeat_linear", "repeat_radial"]
 
 # Exact parity with UgcDeclarativeV2._emit_single_leaf_primitive
@@ -243,6 +243,9 @@ static func validate(catalog: ValleyCatalog, args: Dictionary) -> Dictionary:
 
 	# S6: Tag contracts strictly asserted against expanded build_ugc_package output!
 	var pkg: Dictionary = _ugc_builder().build_ugc_package(catalog, clean_bp, int(clean_bp["default_seed"]))
+	if tags_clean.has("arch"):
+		if w2 not in [4, 6] or d2 != 2 or place != "floor" or sz_v.z > 1.5 or max_v.y < 2.15 or prim_exp > 72 or not arch_clear(pkg.get("mesh")):
+			return {"ok": false, "reason": "ugc_tag_contract", "detail": "arch_requires_clear_passage"}
 	if tags_clean.has("seat"):
 		var has_seat := false
 		var sk_pkg: Variant = pkg.get("sockets", [])
@@ -539,3 +542,24 @@ static func _dominant_color_hex(catalog: ValleyCatalog, ramp_name: String) -> St
 		var c: Color = catalog.ramp_base_colors[ramp_name] as Color
 		return "#" + c.to_html(false).to_upper()
 	return "#C99862"
+
+
+static func arch_clear(mesh: Mesh) -> bool:
+	if mesh == null:
+		return false
+	var faces := mesh.get_faces()
+	var supports := 0
+	var lintel := false
+	for i in range(0, faces.size(), 3):
+		var a := faces[i]
+		var b := faces[i + 1]
+		var c := faces[i + 2]
+		var lo := a.min(b).min(c)
+		var hi := a.max(b).max(c)
+		if hi.x > -0.55 and lo.x < 0.55:
+			if lo.y < 2.15:
+				return false
+			lintel = true
+		elif lo.y < 0.1:
+			supports |= 1 if hi.x < 0 else 2
+	return supports == 3 and lintel

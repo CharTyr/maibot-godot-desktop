@@ -11,7 +11,8 @@
 - [待讨论的玩法](maivalley-open-questions.md) — 两人相处、异地出行、公共海港（Phase 1–6 及首批 UGC 桌游玩法已落地验收）与新手指南取舍。
 - [实现进度与规格账本](acnh_phase_progress.md) — 现行系统数值、新开局、双人日常、主角自主生活、公共海港 Phase 1–6、UGC 棋牌桌游全栈规格、8 项性能/内存/Web 指纹缓存优化实测、WebGL2 网页版、音频拟音与动效定稿、r34 改造以及 M0–M9 摘要。
 - [待办](TODO.md) — 审计发现的缺陷、接口差异与清理项。
-- [网页版与 Cloudflare Pages 构建说明](../web/README.md) — Godot 4.7.2 WebGL2 单线程内容指纹分片构建（`< 25 MiB`、`/chunks/*` 1 年 `immutable` 缓存、两代平滑保留）、`IndexedDB` 存档流转与运行时 URL 参数覆盖。
+- [网页版与 Cloudflare Pages 构建说明](../web/README.md) — Godot 4.7.2 WebGL2 单线程 v3 预压缩 gzip-9 `.gzp` + `DecompressionStream('gzip')` 构建（`< 25 MiB`、首次下载 `~59 → ~25 MiB`、`/chunks/*` 1 年 `immutable`、两代保留）、定制精简模板自动优先回退、`IndexedDB` 存档流转与运行时 URL 参数覆盖。
+- [定制精简 Godot 模板与 GitHub Releases 桌面分发](../tools/godot_templates/README.md) — `custom.py` 裁剪审计表、按需模板构建与 GitHub Releases 桌面多架构（macOS `arm64`/`x86_64`、Windows `x86_64`、独立 `.pck` 更新包）说明。
 - [海港房间服说明](../harbor-worker/README.md) — Cloudflare Workers + SQLite Durable Objects（`LobbyDO`/`RoomDO`/休眠 WS/`/blob/:hash`/弹性容量/`zone: "cafe"`/`photo_cue`/权威 UGC 桌游引擎与 `harbor_tables`）多人房间后端。
 - [角色接入说明](../tools/resident_agent/README.md) · [MCP 配置示例](../tools/resident_agent/mcp.example.json) — 网关、SDK、MCP `1.4.0`（含 `MAIVALLEY_COMPANION_MODE=1`）与 WebSocket 中继（被 `build_resident_agent.py` 直接打包）。
 - [MaiBot 1.x 伴随插件说明](../tools/maibot_plugin/maivalley_companion/README.md) — 通过只读观察与受控短租约将 MaiBot 接入岛上实况与行动。
@@ -27,7 +28,7 @@
 
 ## 三、自动化验证矩阵
 
-> 备注：`character_validator.gd` 与旧 `M3` 契约门禁已于 `c65c4e6` 移除，Legacy V2 引擎/旧场景/旧导演守护进程已于 PR #3（`874c616`）物理清理；`lint_valley_contracts.py` 当前共 **7 项**门禁（`M1`、`M2`、`M4` 含 `M4b`、`M5`、`M6`、`M7`、`M8`）。`valley/tools/build_all.sh` 为现行一键验收与打包流水线。`isle_nintendo_pathfinding_check.gd` 与 `isle_m0_foundation_check.gd` 已改为 `dt` 驱动，无需再强制加 `--fixed-fps 60`。全仓现行共 **64 套** `isle_*_check.gd`（另含独立专项与联机驱动脚本，合计 `godot/tools/` 下 **79** 个 `.gd` 脚本）。
+> 备注：`character_validator.gd` 与旧 `M3` 契约门禁已于 `c65c4e6` 移除，Legacy V2 引擎/旧场景/旧导演守护进程已于 PR #3（`874c616`）物理清理；`lint_valley_contracts.py` 当前共 **7 项**门禁（`M1`、`M2`、`M4` 含 `M4b`、`M5`、`M6`、`M7`、`M8`）。`valley/tools/build_all.sh` 为现行一键验收与打包流水线。`isle_nintendo_pathfinding_check.gd` 与 `isle_m0_foundation_check.gd` 已改为 `dt` 驱动，无需再强制加 `--fixed-fps 60`。全仓现行共 **67 套** `isle_*_check.gd`（另含独立专项与联机驱动脚本，合计 `godot/tools/` 下 **82** 个 `.gd` 脚本）。
 
 ```sh
 # 0. 一键跑契约门禁 + 核心回归 + 重新打包角色接入包（可加 --full 跑全量检查）
@@ -36,16 +37,18 @@ GODOT_BIN=/Applications/Godot.app/Contents/MacOS/Godot ./valley/tools/build_all.
 # 1. 全仓库机械契约门禁（7/7：M1 纯黑底线、M2 像素视口/字体与 WebGL2 着色器、M4/M4b 资产与 RPC/SDK/MCP 动词对齐、M5 UID/编译/模块/禁词、M6 UI 规范、M7 拓扑预算、M8 配表与弹窗/应用上限）
 GODOT_BIN=/Applications/Godot.app/Contents/MacOS/Godot python3 valley/tools/lint_valley_contracts.py --with-godot
 
-# 2. Python 单元测试（WS 中继/SDK + Web 分片指纹缓存 + MaiBot 伴随插件）与海港 Worker 测试（7 文件 / 55 用例含桌游双端一致性）
-python3 -m unittest valley/tools/test_ws_relay_and_sdk.py valley/tools/test_web_pages_chunk_cache.py -v
+# 2. Python 单元测试（WS 中继/SDK + Web 预压缩/分片缓存 + macOS/桌面发版 + MaiBot 伴随插件）与脚步声无损校验
+python3 -m unittest valley/tools/test_ws_relay_and_sdk.py valley/tools/test_web_pages_chunk_cache.py valley/tools/test_build_macos_app.py valley/tools/test_build_desktop_release.py -v
+python3 valley/tools/pack_footsteps_zstd.py --verify
 python3 -m unittest discover -s valley/tools/maibot_plugin/maivalley_companion/tests -v
 # 海港 Workers 后端（建议在临时副本执行以保持仓库无 node_modules / .wrangler）：
 # npm run typecheck && npm test
 
-# 3. 核心专项回归示例（涵盖桌游全链路、性能优化 8 项、桌宠/MaiBot 伴随、MV-03、公共海港 Phase 1–6、开发全服饰、WebGL2 运行时、音景拟音、r34 与 P0；全仓共 64 套 isle_*_check.gd）
+# 3. 核心专项回归示例（涵盖桌游全链路、性能与分发优化、开档 3D 舞台、桌宠/MaiBot、MV-03、海港 Phase 1–6、WebGL2、音景拟音与 r34；全仓共 67 套 isle_*_check.gd）
 for t in \
   isle_tabletop_core_check isle_tabletop_ui_and_harbor_check isle_tabletop_agent_check \
   isle_save_system_check isle_terrain_pregen_check isle_flora_and_save_cache_check isle_season_init_and_tree_prewarm_check \
+  isle_lake_horizon_culling_check isle_boot_warmup_check isle_onboarding_3d_preview_check isle_perf_smoke_check \
   desktop_pet_check isle_desktop_pet_mode_check isle_maibot_companion_check \
   isle_mv03_camera_follow_check isle_m9_heritage_polish_check \
   isle_harbor_phase1_check isle_harbor_wave2a_social_econ_check isle_harbor_wave2b_multiplayer_check \

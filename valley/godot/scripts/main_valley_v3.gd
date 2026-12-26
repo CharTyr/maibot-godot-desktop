@@ -995,6 +995,7 @@ func _get_root_int_scale() -> int:
 
 
 func _sync_root_content_scale() -> void:
+	_refresh_window_metrics()
 	if _window_physical_size.x <= 64 or _window_physical_size.y <= 64:
 		return
 	var root_win := get_tree().root

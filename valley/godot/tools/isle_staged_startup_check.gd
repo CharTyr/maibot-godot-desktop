@@ -4,6 +4,9 @@ extends SceneTree
 class StagedHost extends "res://scripts/main_valley_v3.gd":
 	var boot_count := 0
 
+	func _read_device_pixel_ratio() -> float:
+		return 2.0
+
 	func _use_staged_selector(_args: PackedStringArray) -> bool:
 		return true
 
@@ -54,7 +57,9 @@ func _run() -> void:
 	var host := StagedHost.new()
 	host._isle_custom_save_root = save_root
 	var start := Time.get_ticks_usec()
+	root.size = Vector2i(2640, 1656)
 	root.add_child(host)
+	_check(host._window_physical_size == root.size and root.content_scale_factor == 2.0, "High-DPI input and rendering agree before the first selector frame")
 	var picker = host._startup_ui.save_manager_modal
 	_check(picker.is_open and picker.is_visible_in_tree() and picker.slots.size() == 3, "Selectable slots on first turn")
 	_check(host.isle_kernel == null and host.catalog == null and host.sub_viewport == null, "No 3D construction on first turn")

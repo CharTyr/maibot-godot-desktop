@@ -49,9 +49,10 @@ python3 -m unittest discover -s valley/tools/maibot_plugin/maivalley_companion/t
 # 海港 Workers 后端（建议在临时副本执行以保持仓库无 node_modules / .wrangler）：
 # npm run typecheck && npm test
 
-# 3. 核心专项回归示例（含岛建、桌游、性能、开档、桌宠、海港与 WebGL2；共 71 套 isle_*_check.gd）
+# 3. 核心专项回归示例（含岛建、桌游、性能、开档、桌宠、海港与 WebGL2）
 for t in \
   isle_archipelago_reclamation_check isle_craftable_bridge_incline_check isle_outdoor_landscaping_craft_check isle_personal_yard_co_build_check \
+  isle_terraform_stock_check isle_habitat_ecology_check isle_gateway_backpressure_check \
   isle_tabletop_core_check isle_tabletop_ui_and_harbor_check isle_tabletop_agent_check \
   isle_save_system_check isle_terrain_pregen_check isle_flora_and_save_cache_check isle_season_init_and_tree_prewarm_check \
   isle_lake_horizon_culling_check isle_boot_warmup_check isle_onboarding_3d_preview_check isle_perf_smoke_check \

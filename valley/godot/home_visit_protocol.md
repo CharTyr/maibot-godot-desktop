@@ -1,5 +1,10 @@
 # Homestead wire v1
 
+Install the Worker with /blobs/missing before upgrading hosts. HTTP 404 or 405
+on this endpoint stops publication and prompts the host to update the service.
+New guests can read legacy design blobs. Guests running older clients must
+upgrade to visit homes with grouped designs.
+
 Before opening or publishing, POST /blobs/missing {hashes:[...]} with 1–60
 distinct SHA-256 hashes per request (4096 UTF-8 bytes maximum). The lobby checks
 its SQLite store directly and returns {ok:true,missing:[...]} in request order.

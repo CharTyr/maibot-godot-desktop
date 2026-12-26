@@ -700,8 +700,8 @@ func _check_snapshot_page() -> void:
 	var page: Array = batch.keys.slice(batch.next, batch.next + MISSING_PAGE_SIZE)
 	batch.next += page.size()
 	_request_missing_blobs(batch.base, page, func(response: Dictionary):
-		if not response.get("ok",false) or not response.get("missing") is Array:
-			_finish_snapshot_upload({"ok":false,"reason":response.get("reason","invalid_missing_response")})
+		if not response.ok:
+			_finish_snapshot_upload(response)
 			return
 		for h in response.missing:
 			if not h is String or not page.has(h) or batch.missing.has(h):
@@ -718,6 +718,17 @@ func _check_snapshot_page() -> void:
 		_check_snapshot_page())
 
 
+static func _missing_blob_response(result: int, code: int, body: PackedByteArray) -> Dictionary:
+	if result == HTTPRequest.RESULT_SUCCESS and code in [404,405]:
+		return {"ok":false,"reason":"missing_snapshot_api","status":code}
+	if result != HTTPRequest.RESULT_SUCCESS or code != 200:
+		return {"ok":false,"reason":"probe_http_%d_net_%d" % [code,result]}
+	var response = JSON.parse_string(body.get_string_from_utf8())
+	if not response is Dictionary or response.get("ok") != true or not response.get("missing") is Array:
+		return {"ok":false,"reason":"invalid_missing_response"}
+	return response
+
+
 func _request_missing_blobs(base: String, page: Array, done: Callable) -> void:
 	var epoch := _session_epoch
 	var req := _spawn_http_request()
@@ -725,11 +736,7 @@ func _request_missing_blobs(base: String, page: Array, done: Callable) -> void:
 		_release_http_request(req)
 		if epoch != _session_epoch:
 			return
-		if result != HTTPRequest.RESULT_SUCCESS or code != 200:
-			done.call({"ok":false,"reason":"probe_http_%d_net_%d" % [code,result]})
-			return
-		var response = JSON.parse_string(body.get_string_from_utf8())
-		done.call(response if response is Dictionary else {"ok":false,"reason":"invalid_missing_response"}))
+		done.call(_missing_blob_response(result,code,body)))
 	var headers := PackedStringArray(["Content-Type: application/json; charset=utf-8"])
 	var err := req.request(base + "/blobs/missing",headers,HTTPClient.METHOD_POST,JSON.stringify({"hashes":page}))
 	if err != OK:
@@ -741,8 +748,8 @@ func _finish_snapshot_upload(result: Dictionary) -> void:
 	var batch := _snapshot_upload
 	_snapshot_upload = {}
 	if not result.ok:
-		push_warning("home_snapshot upload failed reason=%s checked=%s confirmed=%s total=%s" % [
-			result.reason,batch.next,batch.confirmed,batch.keys.size()])
+		push_warning("home_snapshot upload failed reason=%s status=%s checked=%s confirmed=%s total=%s" % [
+			result.reason,result.get("status","-"),batch.next,batch.confirmed,batch.keys.size()])
 	batch.callback.call(result)
 
 

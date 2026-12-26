@@ -98,6 +98,11 @@ class SnapshotClient extends IsleHarborNetClient:
 
 func _check_snapshot_upload(k: IsleKernel) -> void:
 	var net := SnapshotClient.new()
+	for code in [404,405]:
+		var failure := SnapshotClient._missing_blob_response(HTTPRequest.RESULT_SUCCESS,code,PackedByteArray())
+		_assert(not failure.ok and failure.reason == "missing_snapshot_api" and failure.status == code,"unsupported Worker reported")
+	var bad := SnapshotClient._missing_blob_response(HTTPRequest.RESULT_SUCCESS,200,'{"ok":true}'.to_utf8_buffer())
+	_assert(not bad.ok and bad.reason == "invalid_missing_response","invalid probe cannot confirm upload")
 	net.cli_args_override = PackedStringArray(["--harbor-url=http://127.0.0.1:1"])
 	k.add_child(net)
 	var held := []

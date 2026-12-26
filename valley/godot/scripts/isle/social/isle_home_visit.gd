@@ -177,7 +177,9 @@ func _publish(opening: bool) -> void:
 		_uploading = false
 		_update_upload_label("")
 		if not res.ok:
-			if opening:
+			if res.reason == "missing_snapshot_api":
+				finish("海港缺少分片查询接口，请更新服务后再开门")
+			elif opening:
 				if res.reason == "quota_deadline":
 					finish("上传配额需等待更久，请稍后开门")
 				else:

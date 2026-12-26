@@ -152,6 +152,10 @@
 			transition: opacity 200ms var(--mv-ease-out), visibility 200ms var(--mv-ease-out);
 		}
 
+		#mv-loader.is-error {
+			transition: none;
+		}
+
 		#mv-loader.is-hidden {
 			opacity: 0;
 			visibility: hidden;
@@ -825,8 +829,8 @@
 	// and always prevent browser file-navigation jumps when files are dropped during gameplay.
 	let dragDepth = 0;
 	window._mvSetSaveDropEnabled = function (on) {
-		window._mvSaveDropEnabled = !!on;
-		if (!on) {
+		window._mvSaveDropEnabled = !!on && !window._mvBootError;
+		if (!window._mvSaveDropEnabled) {
 			dragDepth = 0;
 			if (dropBannerEl) dropBannerEl.classList.remove('is-active');
 		}
@@ -938,9 +942,12 @@
 		}
 	}
 
-	function showError(err) {
-		if (bootEnded) return;
+	function showError(err, fromMain = false) {
+		// Main can still fail while building the island behind the interactive selector.
+		if (window._mvBootError || (bootEnded && !fromMain)) return;
 		bootEnded = true;
+		window._mvReady = false;
+		window._mvInputReady = false;
 		console.error('[MaiValley Web]', err);
 		let msg = '启动失败，请刷新重试。';
 		if (err instanceof Error && err.message) {
@@ -949,6 +956,10 @@
 			msg = err;
 		}
 		window._mvBootError = msg;
+		window._mvSetSaveDropEnabled(false);
+		canvas.inert = true;
+		loaderEl.classList.add('is-error');
+		loaderEl.classList.remove('is-hidden');
 		ledEl.classList.add('is-error');
 		statusTextEl.textContent = '未能启动麦麦谷';
 		if (progressEl) {
@@ -959,25 +970,20 @@
 		}
 		noticeEl.textContent = msg;
 		noticeEl.classList.add('is-visible');
-		if (retrySlotEl) retrySlotEl.classList.add('is-visible');
+		retrySlotEl.classList.add('is-visible');
+		retryBtn.focus();
 	}
 
 	function finishBootIfReady() {
 		if (bootEnded || !window._mvEngineStarted || !window._mvFirstFrameReady || !window._mvInputReady) return;
 		bootEnded = true;
 		window._mvReady = true;
-		if (!loaderEl) return;
 		loaderEl.classList.add('is-hidden');
-		window.setTimeout(function () {
-			if (loaderEl && loaderEl.parentNode) {
-				loaderEl.parentNode.removeChild(loaderEl);
-			}
-		}, 240);
 	}
 
 	// Main can signal from inside startGame before its Promise has resolved.
 	window._mvBootFailed = function (reason) {
-		showError('家园初始化失败（' + reason + '）');
+		showError('家园初始化失败（' + reason + '）', true);
 	};
 	window._mvNotifyFirstFrame = function () {
 		if (bootEnded) return;

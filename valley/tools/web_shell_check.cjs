@@ -15,8 +15,10 @@ const manifest = {version: 3, files: {'index.pck': entry}};
 async function boot({config = {requiredChunkFiles: ['index.pck']}, files = manifest,
     response, part = new Response('pck'), start} = {}) {
     const calls = [], elements = {}, timers = [];
+    class Classes extends Set { remove(name) { this.delete(name); } }
     const document = {getElementById(id) {
-        return elements[id] ??= {classList: new Set(), hasAttribute: () => true,
+        return elements[id] ??= {classList: new Classes(), hasAttribute: () => true,
+            focus() { document.activeElement = this; },
             removeAttribute() {}, addEventListener(name, cb) { this[name] = cb; }};
     }};
     const window = {
@@ -39,7 +41,7 @@ async function boot({config = {requiredChunkFiles: ['index.pck']}, files = manif
     }
     launch(window, document, {}, Engine, {}, false, {warn() {}, error() {}});
     await tick();
-    return {window, calls, elements, timers};
+    return {window, document, calls, elements, timers};
 }
 
 function failed(page, reason) {
@@ -83,6 +85,19 @@ async function check() {
     slow._mvNotifyInputReady();
     assert.equal(slow._mvReady, true);
     assert.ok(valid.elements['mv-loader'].classList.has('is-hidden'));
+
+    // The selector is usable before the background island finishes booting.
+    slow._mvSetSaveDropEnabled(true);
+    slow._mvBootFailed('preview_failed');
+    valid.timers.forEach(cb => cb());
+    slow._mvNotifyInputReady();
+    slow._mvBootFailed('stale_error');
+    failed(valid, /preview_failed/);
+    assert.ok(!valid.elements['mv-loader'].classList.has('is-hidden'));
+    assert.equal(slow._mvSaveDropEnabled, false);
+    assert.equal(slow._mvInputReady, false);
+    assert.equal(valid.elements.canvas.inert, true);
+    assert.equal(valid.document.activeElement, valid.elements['mv-retry-btn']);
 
     const broken = await boot({start(w, opts) {
         w._mvBootFailed('missing_module');

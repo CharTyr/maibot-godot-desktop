@@ -326,6 +326,10 @@ func set_path(cx: int, cz: int, p: int) -> void:
 		_mark_sem_dirty_rect(cx, cz, cx, cz)
 
 
+func get_terrain_revisions() -> Vector3i:
+	return Vector3i(terrain_revision, nav_revision, semantic_revision)
+
+
 func get_chamfer(cx: int, cz: int) -> int:
 	if not in_bounds(cx, cz):
 		return 0

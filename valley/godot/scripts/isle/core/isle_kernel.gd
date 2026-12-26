@@ -15023,6 +15023,7 @@ func _on_design_clear_wear(slot_id: String) -> void:
 
 func _on_design_ground(design_id: String) -> void:
 	var pc := get_player_cell()
+	var before := tile_map.get_terrain_revisions()
 	var res := session.commit_op("player", "design_ground", func() -> Dictionary:
 		var lm := _require_land_mode(false, false)
 		if not bool(lm.get("ok", false)):
@@ -15045,7 +15046,7 @@ func _on_design_ground(design_id: String) -> void:
 			world_props.sync_m5_world_effects(diving, designs)
 		if ui_root != null:
 			ui_root.design_modal.set_status("已铺设地砖图案")
-		_sync_terraform({"cells": [pc], "dirty_acres": terraforming.compute_dirty_acres_with_halo(pc.x, pc.y)})
+		_sync_terraform({"cells": [pc], "dirty_acres": terraforming.compute_dirty_acres_with_halo(pc.x, pc.y)}, before)
 	elif ui_root != null:
 		ui_root.design_modal.set_status("请先兑换匠造与花砖铺装许可" if res.get("reason") == "permit_required" else "此处无法铺设图案")
 
@@ -15784,15 +15785,16 @@ func _build_command(command: String) -> void:
 				ui_root.open_outdoor_workbench()
 		"undo", "redo":
 			if terraforming.helmet_on and _require_land_mode(false, false).ok:
+				var before := tile_map.get_terrain_revisions()
 				var res := terraform_strokes.replay(self, command == "redo")
 				if res.ok:
-					_sync_terraform(res)
+					_sync_terraform(res, before)
 				var error: Dictionary = res.skipped if res.ok else res
 				if not error.is_empty():
 					_terraform_error(error)
 
 
-func _sync_terraform(res: Dictionary) -> void:
+func _sync_terraform(res: Dictionary, before: Vector3i) -> void:
 	var dirty: Array = res.dirty_acres
 	if terrain_chunks != null:
 		for c: Vector2i in res.cells:
@@ -15809,7 +15811,7 @@ func _sync_terraform(res: Dictionary) -> void:
 		world_props.sync_active_props(IsleTileMapScript.cell_to_acre(c.x, c.y), 1, true)
 		world_props.sync_m5_world_effects(diving, designs)
 	if ui_root != null and ui_root.hud != null:
-		ui_root.hud.rebuild_minimap_texture()
+		ui_root.hud.rebuild_minimap_texture(false, res.cells, before)
 
 
 func terraform_apply_op(target_cell: Vector2i = Vector2i(-1, -1), cliff_raise: bool = true, chamfer_bit: int = 0) -> Dictionary:
@@ -15822,11 +15824,12 @@ func terraform_apply_op(target_cell: Vector2i = Vector2i(-1, -1), cliff_raise: b
 		return {"ok": false, "reason": "helmet_off"}
 	var pc := get_player_cell()
 	var tc := target_cell if target_cell.x >= 0 else (_terraform_hover_cell if (_terraform_hover_cell.x >= 0 and tile_map.in_bounds(_terraform_hover_cell.x, _terraform_hover_cell.y)) else (pc + _get_facing_cell_dir()))
+	var before := tile_map.get_terrain_revisions()
 	var res := terraform_strokes.apply(self, tc, cliff_raise, chamfer_bit if chamfer_bit != 0 else terraform_strokes.corner)
 	if res.ok:
 		var op_k := String(res.op)
 		var rb_t0 := Time.get_ticks_usec()
-		_sync_terraform(res)
+		_sync_terraform(res, before)
 		res.rebuild_ms = float(Time.get_ticks_usec() - rb_t0) / 1000.0
 		if world_props != null:
 			world_props.spawn_terraform_puff(tile_map.cell_center_world(tc.x, tc.y), op_k in ["carve_water", "carve_waterfall", "carve_sea"])

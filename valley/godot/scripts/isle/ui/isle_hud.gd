@@ -99,7 +99,10 @@ var _hover_chip_layer: Control = null
 var _minimap_tex: ImageTexture = null
 var _minimap_img: Image = null
 var _minimap_bytes: PackedByteArray = PackedByteArray()
-var _minimap_ver_sig: String = ""
+var _minimap_style: String = ""
+var _minimap_revisions := Vector3i(-1, -1, -1)
+var _minimap_markers := {} # 建筑标记可能超出实际占地，局部着色需保留覆盖的像素。
+var last_minimap_pixels := 0
 var _minimap_rect: Rect2 = Rect2()
 var _toast_text: String = ""
 var _toast_tokens: Array = []
@@ -648,23 +651,23 @@ func setup(p_db: IsleContentDBScript, p_map: IsleTileMapScript, p_clock: IsleClo
 	_layout_controls()
 
 
-func rebuild_minimap_texture(force: bool = false) -> void:
+func rebuild_minimap_texture(force: bool = false, cells: Array = [], before := Vector3i(-1, -1, -1)) -> void:
 	if tile_map == null:
 		return
 	var is_lk := tile_map.is_lake()
 	var season_id := String(_get_hud_clock_snapshot().get("season_id", clock.get_season_id() if clock != null else "summer"))
-	var ver_sig := "%d|%d|%d|%d|%d|%d|%s" % [
-		tile_map.get_instance_id(),
-		tile_map.terrain_revision,
-		tile_map.nav_revision,
-		tile_map.semantic_revision,
-		tile_map.placements.size(),
-		1 if is_lk else 0,
-		season_id,
+	var style := "%d|%d|%d|%d|%s" % [
+		tile_map.get_instance_id(), tile_map.reset_epoch, tile_map.placements.size(), int(is_lk), season_id,
 	]
-	if not force and _minimap_tex != null and ver_sig == _minimap_ver_sig:
+	var revisions := tile_map.get_terrain_revisions()
+	var same_base := not force and _minimap_tex != null and style == _minimap_style
+	if same_base and revisions == _minimap_revisions:
+		last_minimap_pixels = 0
 		return
-	_minimap_ver_sig = ver_sig
+	# 仅当缓存对应本次施工前的版本时才可局部更新。跨地图、季节或漏过其他修改均需重绘。
+	var partial := same_base and not cells.is_empty() and before == _minimap_revisions
+	_minimap_style = style
+	_minimap_revisions = revisions
 
 	var w := IsleTileMapScript.WIDTH
 	var h := IsleTileMapScript.HEIGHT
@@ -704,37 +707,43 @@ func rebuild_minimap_texture(force: bool = false) -> void:
 		col_l2 = Color("#6FA36B") if is_lk else Color("#AACA84")
 		col_l3 = Color("#598A5B") if is_lk else Color("#8FB46A")
 
-	var buf := _minimap_bytes
-	for z in range(h):
-		var row_off := z * w * 4
-		for x in range(w):
-			var g := tile_map.get_ground(x, z)
-			var lv := tile_map.get_height(x, z)
-			var c := col_sea
-			if g == IsleTileMapScript.Ground.SEA:
-				c = col_sea
-			elif g == IsleTileMapScript.Ground.RIVER or g == IsleTileMapScript.Ground.POND or g == IsleTileMapScript.Ground.WATERFALL:
-				c = col_river
-			elif g == IsleTileMapScript.Ground.BEACH:
-				c = col_beach
-			elif g == IsleTileMapScript.Ground.ROCK_SHORE:
-				c = col_rock
-			elif g == IsleTileMapScript.Ground.PLAZA:
-				c = col_plaza
-			elif g == IsleTileMapScript.Ground.AIRPORT_DOCK:
-				c = col_dock
-			else:
-				c = col_l3 if lv >= 3 else (col_l2 if lv == 2 else col_l1)
-				if tile_map.get_path(x, z) != IsleTileMapScript.PathKind.NONE:
-					c = col_path
-			if tile_map.is_boundary_ridge(x, z):
-				c = col_ridge_hi if lv >= 3 else col_ridge_lo
-			var o := row_off + x * 4
-			buf[o] = c.r8
-			buf[o + 1] = c.g8
-			buf[o + 2] = c.b8
-			buf[o + 3] = 255
+	last_minimap_pixels = cells.size() if partial else w * h
+	for i in last_minimap_pixels:
+		var x := (cells[i] as Vector2i).x if partial else i % w
+		var z := (cells[i] as Vector2i).y if partial else i / w
+		var o := (z * w + x) * 4
+		if partial and _minimap_markers.has(o):
+			continue
+		var g := tile_map.get_ground(x, z)
+		var lv := tile_map.get_height(x, z)
+		var c := col_sea
+		if g == IsleTileMapScript.Ground.SEA:
+			c = col_sea
+		elif g == IsleTileMapScript.Ground.RIVER or g == IsleTileMapScript.Ground.POND or g == IsleTileMapScript.Ground.WATERFALL:
+			c = col_river
+		elif g == IsleTileMapScript.Ground.BEACH:
+			c = col_beach
+		elif g == IsleTileMapScript.Ground.ROCK_SHORE:
+			c = col_rock
+		elif g == IsleTileMapScript.Ground.PLAZA:
+			c = col_plaza
+		elif g == IsleTileMapScript.Ground.AIRPORT_DOCK:
+			c = col_dock
+		else:
+			c = col_l3 if lv >= 3 else (col_l2 if lv == 2 else col_l1)
+			if tile_map.get_path(x, z) != IsleTileMapScript.PathKind.NONE:
+				c = col_path
+		if tile_map.is_boundary_ridge(x, z):
+			c = col_ridge_hi if lv >= 3 else col_ridge_lo
+		_minimap_bytes[o] = c.r8
+		_minimap_bytes[o + 1] = c.g8
+		_minimap_bytes[o + 2] = c.b8
+		_minimap_bytes[o + 3] = 255
 
+	if partial:
+		_upload_minimap()
+		return
+	_minimap_markers.clear()
 	for p_v in tile_map.placements.values():
 		var p := p_v as Dictionary
 		var k := String(p.get("kind", ""))
@@ -743,10 +752,11 @@ func rebuild_minimap_texture(force: bool = false) -> void:
 			var tz_i := int(p.get("cz", 0))
 			if tile_map.in_bounds(tx_i, tz_i):
 				var ot := (tz_i * w + tx_i) * 4
-				buf[ot] = col_tree.r8
-				buf[ot + 1] = col_tree.g8
-				buf[ot + 2] = col_tree.b8
-				buf[ot + 3] = 255
+				_minimap_markers[ot] = true
+				_minimap_bytes[ot] = col_tree.r8
+				_minimap_bytes[ot + 1] = col_tree.g8
+				_minimap_bytes[ot + 2] = col_tree.b8
+				_minimap_bytes[ot + 3] = 255
 		if k in ["player_tent", "player_house", "villager_tent", "villager_house", "shop_t1", "cabin"]:
 			var px := int(p.get("cx", 0))
 			var pz := int(p.get("cz", 0))
@@ -761,12 +771,18 @@ func rebuild_minimap_texture(force: bool = false) -> void:
 					var bz := pz + dz
 					if tile_map.in_bounds(bx, bz):
 						var ob := (bz * w + bx) * 4
-						buf[ob] = mr
-						buf[ob + 1] = mg
-						buf[ob + 2] = mb
-						buf[ob + 3] = 255
+						_minimap_markers[ob] = true
+						_minimap_bytes[ob] = mr
+						_minimap_bytes[ob + 1] = mg
+						_minimap_bytes[ob + 2] = mb
+						_minimap_bytes[ob + 3] = 255
 
-	_minimap_bytes = buf
+	_upload_minimap()
+
+
+func _upload_minimap() -> void:
+	var w := IsleTileMapScript.WIDTH
+	var h := IsleTileMapScript.HEIGHT
 	if _minimap_img == null:
 		_minimap_img = Image.create_from_data(w, h, false, Image.FORMAT_RGBA8, _minimap_bytes)
 	else:

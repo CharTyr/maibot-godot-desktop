@@ -18951,12 +18951,40 @@ func _on_harbor_table_closed(msg: Dictionary) -> void:
 	_sync_harbor_tabletop_overlay_pill()
 
 
+static func _extract_harbor_view_seat_key(view: Dictionary) -> String:
+	var sk_v: Variant = view.get("my_seat_key", "")
+	if sk_v is String and not (sk_v as String).strip_edges().is_empty():
+		return (sk_v as String).strip_edges()
+	var sid_v: Variant = view.get("my_seat_id", null)
+	if sid_v == null:
+		return ""
+	if sid_v is String:
+		return (sid_v as String).strip_edges()
+	if sid_v is int or sid_v is float:
+		return "seat_%d" % int(sid_v)
+	return str(sid_v).strip_edges()
+
+
 func _on_harbor_table_view_received(view: Dictionary) -> void:
 	var tid := String(view.get("table_id", ""))
 	if tid.is_empty():
 		return
 	_harbor_active_table_id = tid
 	_harbor_active_table_view = view.duplicate(true)
+	var my_seat_key := _extract_harbor_view_seat_key(view)
+	var my_fp_l := String(harbor_identity.fp_id).strip_edges().to_lower() if harbor_identity != null else ""
+	if view.get("seats") is Array:
+		for sv in (view["seats"] as Array):
+			if not (sv is Dictionary):
+				continue
+			var sd := sv as Dictionary
+			var s_fp := String(sd.get("fp_id", "")).strip_edges().to_lower()
+			var s_key := String(sd.get("seat_key", "")).strip_edges()
+			if (not my_fp_l.is_empty() and s_fp == my_fp_l) or (not my_seat_key.is_empty() and s_key == my_seat_key):
+				var srv_cg := int(sd.get("control_gen", 0))
+				if srv_cg > _harbor_table_control_gen:
+					_harbor_table_control_gen = srv_cg
+				break
 	_begin_harbor_table_box_hydration(tid)
 	if ui_root != null:
 		var pet_collapsed := tabletop_bridge != null and tabletop_bridge.is_desktop_pet_collapsed()
@@ -18965,7 +18993,7 @@ func _on_harbor_table_view_received(view: Dictionary) -> void:
 		elif _harbor_table_ui_requested and not pet_collapsed:
 			ui_root.open_tabletop_play(tid, _harbor_active_table_view, _harbor_active_table_box, true)
 	if resident_gateway != null and bool(view.get("is_my_turn", false)) and not bool(view.get("ended", false)):
-		var rev_i := int(view.get("state_rev", 0))
+		var rev_i := int(view.get("state_rev", view.get("rev", 0)))
 		var t_key := "%s:%d" % [tid, rev_i]
 		if t_key != _harbor_last_notified_turn_key:
 			_harbor_last_notified_turn_key = t_key
@@ -18973,7 +19001,7 @@ func _on_harbor_table_view_received(view: Dictionary) -> void:
 				"table_id": tid,
 				"state_rev": rev_i,
 				"control_gen": _harbor_table_control_gen,
-				"seat_id": String(view.get("my_seat_id", "")),
+				"seat_id": my_seat_key,
 				"game_id": String(view.get("game_id", "")),
 				"play_mode": String(view.get("play_mode", "")),
 				"phase": String(view.get("phase", "")),

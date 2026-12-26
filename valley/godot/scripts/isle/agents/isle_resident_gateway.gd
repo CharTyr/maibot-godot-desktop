@@ -4456,6 +4456,22 @@ func _find_actor_active_table_id(br: Variant, aliases: Array[String]) -> String:
 	return ""
 
 
+static func _resolve_harbor_tabletop_view_role(hview: Dictionary) -> Dictionary:
+	var seat_key := ""
+	var sk_v: Variant = hview.get("my_seat_key", "")
+	if sk_v is String and not (sk_v as String).strip_edges().is_empty():
+		seat_key = (sk_v as String).strip_edges()
+	else:
+		var sid_v: Variant = hview.get("my_seat_id", null)
+		if sid_v is String:
+			seat_key = (sid_v as String).strip_edges()
+		elif sid_v is int or sid_v is float:
+			seat_key = "seat_%d" % int(sid_v)
+	var v_role := String(hview.get("viewer_role", "")).strip_edges().to_lower() if hview.get("viewer_role") is String else ""
+	var role := "seat" if (not seat_key.is_empty() and v_role != "spectator") else "spectator"
+	return {"role": role, "seat_key": seat_key}
+
+
 func _is_clover_harbor_tabletop_online(cid: String) -> bool:
 	return cid == "clover" and _is_clover_on_harbor() and isle_kernel != null and isle_kernel.has_method("is_harbor_tabletop_online") and bool(isle_kernel.call("is_harbor_tabletop_online"))
 
@@ -4496,8 +4512,8 @@ func _build_tabletop_observe_summary(cid: String) -> Dictionary:
 		var htid := String(hs.get("active_table_id", ""))
 		var hview: Dictionary = hs.get("active_view", {}) as Dictionary if hs.get("active_view") is Dictionary else {}
 		if not htid.is_empty() and not hview.is_empty():
-			var h_seat := String(hview.get("my_seat_id", ""))
-			var h_role := "seat" if not h_seat.is_empty() else "spectator"
+			var h_ri := _resolve_harbor_tabletop_view_role(hview)
+			var h_role := String(h_ri["role"])
 			var h_status := String(hview.get("status", "playing"))
 			var h_phase := String(hview.get("phase", h_status))
 			var h_legal := (hview.get("legal_actions", []) as Array).size() if (h_role == "seat" and hview.get("legal_actions") is Array) else 0
@@ -4880,8 +4896,8 @@ func _exec_tabletop(cid: String, args: Dictionary) -> Dictionary:
 			var h_view: Dictionary = hs_o.get("active_view", {}) as Dictionary if hs_o.get("active_view") is Dictionary else {}
 			if not h_tid.is_empty() and not h_view.is_empty() and (req_tid.is_empty() or req_tid == h_tid):
 				var hv_out := h_view.duplicate(true)
-				var h_seat_o := String(hv_out.get("my_seat_id", ""))
-				var h_role_o := "seat" if not h_seat_o.is_empty() else "spectator"
+				var h_ri_o := _resolve_harbor_tabletop_view_role(hv_out)
+				var h_role_o := String(h_ri_o["role"])
 				var h_cg_o := int(hs_o.get("control_gen", 0))
 				hv_out["role"] = h_role_o
 				hv_out["my_control_gen"] = h_cg_o

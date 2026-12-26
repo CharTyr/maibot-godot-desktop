@@ -746,10 +746,17 @@ func _hide_all_line_edits() -> void:
 # Play Interaction & Target Selection
 # ==============================================================================
 func _get_my_seat_id() -> String:
-	var v: Variant = _active_view.get("my_seat_id", "")
+	var sk: Variant = _active_view.get("my_seat_key", "")
+	if sk is String and not (sk as String).strip_edges().is_empty():
+		return (sk as String).strip_edges()
+	var v: Variant = _active_view.get("my_seat_id", null)
 	if v == null:
 		return ""
-	return String(v).strip_edges()
+	if v is String:
+		return (v as String).strip_edges()
+	if v is int or v is float:
+		return "seat_%d" % int(v)
+	return str(v).strip_edges()
 
 
 func _is_spectator() -> bool:

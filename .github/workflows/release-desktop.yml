@@ -1,0 +1,282 @@
+name: Release MaiValley Desktop
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Release tag / version (e.g. v0.9.0; defaults to project.godot version)"
+        required: false
+        default: ""
+        type: string
+      harbor_url:
+        description: "Optional default Harbor Worker URL documented in release manifest & notes"
+        required: false
+        default: ""
+        type: string
+      use_custom_templates:
+        description: "Prefer trimmed custom Godot templates from godot-templates-4.7.2-stable (auto-falls back to official)"
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-desktop-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  GODOT_VERSION: "4.7.2-stable"
+
+jobs:
+  build-macos:
+    name: Build macOS (arm64 & x86_64)
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - name: Checkout MaiValley
+        uses: actions/checkout@v4
+
+      - name: Download Godot ${{ env.GODOT_VERSION }} macOS binary
+        run: |
+          mkdir -p .ci-godot
+          GODOT_ZIP=".ci-godot/Godot_v${GODOT_VERSION}_macos.universal.zip"
+          curl -fSL -o "$GODOT_ZIP" \
+            "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}/Godot_v${GODOT_VERSION}_macos.universal.zip"
+          unzip -q -o "$GODOT_ZIP" -d .ci-godot
+          GODOT_BIN="$(pwd)/.ci-godot/Godot.app/Contents/MacOS/Godot"
+          chmod +x "$GODOT_BIN"
+          "$GODOT_BIN" --version
+          echo "GODOT_BIN=${GODOT_BIN}" >> "$GITHUB_ENV"
+
+      - name: Prepare macOS export templates (custom first, official fallback)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          USE_CUSTOM: ${{ github.event_name != 'workflow_dispatch' || inputs.use_custom_templates }}
+        run: |
+          EXTRA_ARGS=""
+          if [ "${USE_CUSTOM}" = "false" ]; then
+            EXTRA_ARGS="--official-only"
+          fi
+          python3 valley/tools/build_desktop_release.py prepare-macos-template \
+            --cache-dir .macos-build-cache \
+            --godot-version "${GODOT_VERSION}" \
+            --repo "${GITHUB_REPOSITORY}" \
+            ${EXTRA_ARGS} \
+            --json
+
+      - name: Export MaiValley macOS arm64 & x86_64
+        run: |
+          mkdir -p upload-macos
+          python3 valley/tools/build_macos_app.py \
+            --arch arm64 \
+            --godot-bin "${GODOT_BIN}" \
+            --godot-version "${GODOT_VERSION}" \
+            --cache-dir .macos-build-cache \
+            --out-dir dist-macos-arm64
+          cp dist-macos-arm64/MaiValley-macos-arm64.zip upload-macos/MaiValley-macOS-arm64.zip
+
+          python3 valley/tools/build_macos_app.py \
+            --arch x86_64 \
+            --godot-bin "${GODOT_BIN}" \
+            --godot-version "${GODOT_VERSION}" \
+            --cache-dir .macos-build-cache \
+            --out-dir dist-macos-x86_64
+          cp dist-macos-x86_64/MaiValley-macos-x86_64.zip upload-macos/MaiValley-macOS-x86_64.zip
+
+          ls -lh upload-macos/
+
+      - name: Upload macOS release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-macos
+          path: upload-macos/
+          if-no-files-found: error
+
+  build-windows-and-pck:
+    name: Build Windows x86_64, Standalone PCK & Agent
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout MaiValley
+        uses: actions/checkout@v4
+
+      - name: Resolve release version
+        id: meta
+        env:
+          INPUT_TAG: ${{ inputs.release_tag }}
+        run: |
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          import sys
+          sys.path.insert(0, "valley/tools")
+          import build_desktop_release as bdr
+
+          tag = os.environ.get("INPUT_TAG", "").strip()
+          if not tag and os.environ.get("GITHUB_REF_TYPE") == "tag":
+              tag = os.environ.get("GITHUB_REF_NAME", "").strip()
+          if not tag:
+              _, proj_ver = bdr.read_project_version(Path("valley/godot"))
+              tag = proj_ver if proj_ver.startswith("v") else f"v{proj_ver}"
+          version = bdr.sanitize_version_token(tag)
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write(f"release_tag={version}\n")
+              fh.write(f"release_version={version}\n")
+          print(f"Resolved release_tag={version}")
+          PY
+
+      - name: Export MaiValley-Windows-x86_64.zip (non-embedded .pck)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          USE_CUSTOM: ${{ github.event_name != 'workflow_dispatch' || inputs.use_custom_templates }}
+        run: |
+          EXTRA_ARGS=""
+          if [ "${USE_CUSTOM}" = "false" ]; then
+            EXTRA_ARGS="--no-custom-template"
+          fi
+          python3 valley/tools/build_desktop_release.py export-windows \
+            --install-godot-if-missing \
+            --godot-version "${GODOT_VERSION}" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --version "${{ steps.meta.outputs.release_version }}" \
+            --cache-dir .desktop-build-cache \
+            --out-dir upload-win-pck \
+            ${EXTRA_ARGS}
+
+      - name: Export standalone cross-platform MaiValley-data-${{ steps.meta.outputs.release_version }}.pck
+        run: |
+          python3 valley/tools/build_desktop_release.py export-pck \
+            --install-godot-if-missing \
+            --godot-version "${GODOT_VERSION}" \
+            --version "${{ steps.meta.outputs.release_version }}" \
+            --cache-dir .desktop-build-cache \
+            --out-dir upload-win-pck
+
+      - name: Build MaiValley-Agent.zip
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import sys
+          sys.path.insert(0, "valley/tools")
+          import build_resident_agent
+
+          out = build_resident_agent.build(Path("upload-win-pck/MaiValley-Agent.zip"))
+          print(f"Built resident agent archive: {out} ({out.stat().st_size} B)")
+          PY
+          ls -lh upload-win-pck/
+
+      - name: Upload Windows, PCK & Agent artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-windows-and-pck
+          path: upload-win-pck/
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub Release
+    needs:
+      - build-macos
+      - build-windows-and-pck
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout MaiValley
+        uses: actions/checkout@v4
+
+      - name: Download all desktop artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: desktop-*
+          path: release-dist
+          merge-multiple: true
+
+      - name: Resolve release tag & build release-manifest.json + SHA256SUMS.txt
+        id: manifest
+        env:
+          INPUT_TAG: ${{ inputs.release_tag }}
+          INPUT_HARBOR_URL: ${{ inputs.harbor_url }}
+        run: |
+          RELEASE_TAG="$(python3 - <<'PY'
+          import os, sys
+          from pathlib import Path
+          sys.path.insert(0, "valley/tools")
+          import build_desktop_release as bdr
+
+          tag = os.environ.get("INPUT_TAG", "").strip()
+          if not tag and os.environ.get("GITHUB_REF_TYPE") == "tag":
+              tag = os.environ.get("GITHUB_REF_NAME", "").strip()
+          if not tag:
+              _, proj_ver = bdr.read_project_version(Path("valley/godot"))
+              tag = proj_ver if proj_ver.startswith("v") else f"v{proj_ver}"
+          print(bdr.sanitize_version_token(tag))
+          PY
+          )"
+
+          python3 valley/tools/build_desktop_release.py build-manifest \
+            --dist-dir release-dist \
+            --version "${RELEASE_TAG}" \
+            --release-tag "${RELEASE_TAG}" \
+            --engine-version "${GODOT_VERSION}" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --harbor-url "${INPUT_HARBOR_URL}"
+
+          python3 - "${RELEASE_TAG}" <<'PY'
+          import json, os, sys
+          from pathlib import Path
+
+          version = sys.argv[1]
+          manifest = json.loads(Path("release-dist/release-manifest.json").read_text(encoding="utf-8"))
+          pck_info = manifest.get("pck_only_update", {})
+          pck_file = pck_info.get("file", f"MaiValley-data-{version}.pck")
+          pck_mib = (pck_info.get("size", 0) / 1048576.0) if pck_info.get("available") else 0.0
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write(f"release_tag={version}\n")
+              fh.write(f"pck_file={pck_file}\n")
+              fh.write(f"pck_mib={pck_mib:.2f}\n")
+          PY
+          ls -lh release-dist/
+
+      - name: Compose release notes & publish to GitHub Releases
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ steps.manifest.outputs.release_tag }}
+          PCK_FILE: ${{ steps.manifest.outputs.pck_file }}
+          PCK_MIB: ${{ steps.manifest.outputs.pck_mib }}
+          HARBOR_URL: ${{ inputs.harbor_url }}
+        run: |
+          cat > release-notes.md <<EOF
+          ## MaiValley ${RELEASE_TAG} 桌面端下载指引（Godot ${GODOT_VERSION}）
+
+          ### 完整客户端下载
+          - **macOS（Apple Silicon · M1/M2/M3/M4）**：下载 \`MaiValley-macOS-arm64.zip\`，解压后运行 \`MaiValley.app\`
+          - **macOS（Intel 芯片）**：下载 \`MaiValley-macOS-x86_64.zip\`，解压后运行 \`MaiValley.app\`
+          - **Windows（64 位 x86_64）**：下载 \`MaiValley-Windows-x86_64.zip\`，解压后保持 \`MaiValley.exe\` 与同目录 \`MaiValley.pck\` 在一起并运行 \`MaiValley.exe\`
+
+          ### 轻量增量更新（仅替换 \`.pck\`）
+          已安装 **Godot ${GODOT_VERSION}** 同引擎版本客户端的玩家，无需重新下载完整安装包，只需下载约 **${PCK_MIB} MiB** 的独立资源包 \`${PCK_FILE}\` 并重命名覆盖本地 \`MaiValley.pck\`：
+          - **Windows**：覆盖 \`MaiValley/MaiValley.pck\`
+          - **macOS**：覆盖 \`MaiValley.app/Contents/Resources/MaiValley.pck\`
+
+          ### 外部 AI Agent 接入与完整性校验
+          - **外部 AI Agent 接入包**：\`MaiValley-Agent.zip\`（含 MCP Server、Resident SDK 与 WS 中继）
+          - **校验文件**：\`release-manifest.json\`（含 \`pck_only_update\` 元数据）与 \`SHA256SUMS.txt\`
+          EOF
+
+          if [ -n "${HARBOR_URL}" ]; then
+            printf '\n### 公共海港服务\n启动时可通过 `--harbor-url %s` 指定默认海港房间服。\n' "${HARBOR_URL}" >> release-notes.md
+          fi
+
+          if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
+            gh release upload "${RELEASE_TAG}" release-dist/* --clobber
+            gh release edit "${RELEASE_TAG}" \
+              --title "MaiValley ${RELEASE_TAG}" \
+              --notes-file release-notes.md
+          else
+            gh release create "${RELEASE_TAG}" release-dist/* \
+              --title "MaiValley ${RELEASE_TAG}" \
+              --notes-file release-notes.md
+          fi

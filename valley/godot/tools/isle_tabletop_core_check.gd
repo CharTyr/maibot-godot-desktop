@@ -6,7 +6,7 @@ extends SceneTree
 ##   1. Schema & Bundle Budgets: real 《潮桥湾》 (17 sketches, 198 instances, 16 stops) <= 24576 B/blob,
 ##      4-layer identity separation, static DoS / pure-black / forbidden-word / zero-weight dice checks.
 ##   2. Licensing (play_only / allow_copy / allow_remix) & Immutable Remix Lineage + Gift Attribution.
-##   3. Full Cross-Engine Golden Replay Fixtures (`valley/tools/tabletop_parity_fixtures.json`, 6 cases).
+##   3. Full Cross-Engine Golden Replay Fixtures (`valley/tools/tabletop_parity_fixtures.json`, 7 cases).
 ##   4. Built-in 《潮桥湾》 2 Games x 2 Modes (4 combos) + Headless `simulate_match` (zero box mutation).
 ##   5. `IsleTabletopWorldBridge` Independent Lifecycle (cafe pocket open, close UI / collapse pet
 ##      keeps match live, blocklist filtering, world-event earshot/whitelist, human takeover preemption).
@@ -554,7 +554,7 @@ func _test_licensing_remix_lineage_and_gifts() -> void:
 
 
 # ==============================================================================
-# 3. Cross-Engine Golden Replay Fixtures (6 Cases)
+# 3. Cross-Engine Golden Replay Fixtures (7 Cases)
 # ==============================================================================
 func _test_parity_fixtures() -> void:
 	print("-- 3. Golden parity fixtures (valley/tools/tabletop_parity_fixtures.json) --")
@@ -569,7 +569,7 @@ func _test_parity_fixtures() -> void:
 	var doc := parsed as Dictionary
 	var boxes := doc["boxes"] as Dictionary
 	var cases := doc["cases"] as Array
-	_assert(cases.size() >= 6, "3.2 Fixture suite has >= 6 replay cases", cases.size())
+	_assert(cases.size() >= 7, "3.2 Fixture suite has >= 7 replay cases", cases.size())
 
 	for ci in range(cases.size()):
 		var c := cases[ci] as Dictionary
@@ -606,6 +606,8 @@ func _test_parity_fixtures() -> void:
 					if not bool(br.get("ok", false)) or int(br.get("control_gen", -1)) != exp_g:
 						case_ok = false
 						_assert(false, step_tag + " bump_control_gen mismatch", br)
+				"recycle_cards":
+					_test_recycle_cards(eng, int(step["count"]), String(step["target_id"]), step["final_hand"])
 				"check_views":
 					if not _verify_fixture_view_step(eng, step, step_tag):
 						case_ok = false
@@ -690,6 +692,35 @@ func _test_parity_fixtures() -> void:
 
 		var post_box_hash := Schema.compute_manifest_hash(box)
 		_assert(case_ok and orig_box_hash == post_box_hash, "3.%d [%s] all steps pass & original box untouched" % [ci + 3, cid])
+
+
+func _test_recycle_cards(eng: EngineScript, count: int, target_id: String, final_hand: Array) -> void:
+	var baseline := 0
+	for i in range(1, count + 1):
+		var uid := String(eng.build_view_for("seat_0").my_hand[0].card_uid)
+		var play := eng.apply_action({"op": "play_card", "seat_id": "seat_0", "card_uid": uid, "target_id": target_id})
+		var draw := eng.apply_action({"op": "draw_card", "seat_id": "seat_0"})
+		if not play.ok or not draw.ok:
+			_assert(false, "Recycling card at play %d" % i, [play, draw])
+			return
+		if i != 32 and i != count:
+			continue
+		var state := eng.get_state_snapshot()
+		var view := eng.build_view_for("spectator")
+		var size := JSON.stringify(view).to_utf8_buffer().size()
+		print("LONG_GAME plays=%d cards_on_table=%d bytes=%d" % [i, view.table_cards.size(), size])
+		var ids: Array = state.hands.seat_0 + state.hands.seat_1 + state.decks.d_cycle + state.discard
+		for card in state.table_cards:
+			ids.append(card.card_uid)
+		ids.sort()
+		_assert(ids == ["c_1", "c_2", "c_3", "c_4", "c_5", "c_6"], "Each physical card occupies exactly one zone")
+		_assert(view.table_cards.size() == 1 and view.table_cards[0].card_uid == target_id, "The revealed target remains on the table")
+		_assert(view.public_log.size() == EngineScript.MAX_PUBLIC_LOG and view.public_log[-2].text.contains("循环卡"), "Recent plays remain in the bounded log")
+		if i == 32:
+			baseline = size
+		else:
+			_assert(size <= baseline + 256, "Spectator view stays bounded after repeated shuffles", [baseline, size])
+			_assert(state.hands.seat_0 == final_hand, "Final hand matches the seeded replay")
 
 
 func _view_stop_has_tag(view: Dictionary, stop_id: String, tag: String) -> bool:

@@ -1438,6 +1438,12 @@
                 "delta": 1
               }
             ]
+          },
+          {
+            "id": "card_recycle",
+            "name": "循环卡",
+            "target_kind": "card",
+            "effects": []
           }
         ],
         "dice_templates": []
@@ -1507,6 +1513,32 @@
               ]
             }
           ]
+        },
+        {
+          "game_id": "recycle_cards",
+          "name": "洗牌长局",
+          "min_players": 2,
+          "max_players": 2,
+          "initial_setup": {
+            "decks": [
+              {
+                "deck_id": "d_cycle",
+                "shuffle": false,
+                "cards": [{"template_id": "card_recycle", "qty": 6}]
+              }
+            ],
+            "initial_hand_size": 2,
+            "deal_from_deck": "d_cycle"
+          },
+          "rules": [
+            {
+              "id": "reveal_target",
+              "event": "game_start",
+              "cond": [],
+              "actions": [{"op": "reveal_card", "seat": "$next"}]
+            }
+          ],
+          "win_rules": []
         }
       ]
     }
@@ -2138,6 +2170,34 @@
               "loop_n": 0
             }
           }
+        }
+      ]
+    },
+    {
+      "id": "long_reshuffle",
+      "description": "Keep a revealed target through repeated discard recycling while both hands stay private.",
+      "box_ref": "loop_box",
+      "game_id": "recycle_cards",
+      "play_mode": "rules",
+      "rng_seed": 2028,
+      "seats": [
+        {"seat_id": "seat_0", "player_id": "hb_aaaa000000000001", "display_name": "小满"},
+        {"seat_id": "seat_1", "player_id": "hb_bbbb000000000002", "display_name": "阿麦"}
+      ],
+      "spectators": [{"viewer_id": "hb_cccc000000000003"}],
+      "steps": [
+        {
+          "kind": "action",
+          "action": {"op": "play_card", "seat_id": "seat_0", "card_uid": "c_1", "target_id": "c_4"},
+          "expect": {"ok": false, "error": "invalid_target_card", "assert_state_unchanged": true}
+        },
+        {"kind": "recycle_cards", "count": 320, "target_id": "c_3", "final_hand": ["c_2", "c_6"]},
+        {
+          "kind": "check_views",
+          "assert_isolation": true,
+          "expect_hand_counts": {"seat_0": 2, "seat_1": 1},
+          "expect_deck_counts": {"d_cycle": 0},
+          "spectator_id": "hb_cccc000000000003"
         }
       ]
     },

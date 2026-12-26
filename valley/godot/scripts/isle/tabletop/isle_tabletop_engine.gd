@@ -940,15 +940,7 @@ func _execute_rules_op(op: String, seat_id: String, action: Dictionary) -> Dicti
 			hand.remove_at(h_idx)
 			card_rec["owner_seat"] = ""
 			(_state["discard"] as Array).append(cuid)
-			(_state["table_cards"] as Array).append({
-				"card_uid": cuid,
-				"template_id": String(card_rec["template_id"]),
-				"name": String(tpl.get("name", cuid)),
-				"played_by": seat_id,
-				"face_up": true,
-				"target_kind": tk,
-				"target_id": resolved_target,
-			})
+			# 已打出的牌随弃牌堆洗回，历史只写入有界公开日志。
 			_append_public_log("%s 打出了《%s》" % [
 				String(((_state["seats"] as Dictionary)[seat_id] as Dictionary).get("display_name", seat_id)),
 				String(tpl.get("name", cuid)),
@@ -1871,7 +1863,16 @@ func _pay_cost(cost_v: Variant, seat_id: String, piece_uid: String) -> Dictionar
 	return {"ok": true}
 
 
-func _validate_target(target_kind: String, target_id: String, _seat_id: String) -> Dictionary:
+func _visible_card_targets(seat_id: String) -> Array[String]:
+	var targets: Array[String] = []
+	targets.append_array(_state["hands"][seat_id])
+	targets.append_array(_state["discard"])
+	for card in _state["table_cards"]:
+		targets.append(card["card_uid"])
+	return targets
+
+
+func _validate_target(target_kind: String, target_id: String, seat_id: String) -> Dictionary:
 	match target_kind:
 		"none", "":
 			return {"ok": true, "resolved_target": ""}
@@ -1889,7 +1890,7 @@ func _validate_target(target_kind: String, target_id: String, _seat_id: String) 
 				return {"ok": false, "error": "invalid_target_player", "target_id": target_id}
 			return {"ok": true, "resolved_target": sid}
 		"card":
-			if not (_state["cards"] as Dictionary).has(target_id):
+			if not _visible_card_targets(seat_id).has(target_id):
 				return {"ok": false, "error": "invalid_target_card", "target_id": target_id}
 			return {"ok": true, "resolved_target": target_id}
 		_:
@@ -2190,8 +2191,7 @@ func get_legal_actions(seat_id: String) -> Array[Dictionary]:
 				for s_v in (_state["seat_order"] as Array):
 					c_targets.append(String(s_v))
 			"card":
-				for ck_v in (_state["cards"] as Dictionary).keys():
-					c_targets.append(String(ck_v))
+				c_targets = _visible_card_targets(sid)
 		out.append({
 			"op": "play_card",
 			"label": "打出《%s》" % String(tpl.get("name", cuid)),

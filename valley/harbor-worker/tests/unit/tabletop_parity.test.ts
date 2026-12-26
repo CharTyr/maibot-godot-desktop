@@ -24,6 +24,7 @@ import {
   getCanonicalStateHash,
   injectTabletopRngFloats,
   packTabletopBoxToBundles,
+  restoreTabletopCardZones,
   startTabletopSession,
   validateTabletopBoxManifest,
 } from "../../src/tabletop_engine";
@@ -63,7 +64,10 @@ function resolveFixturePath(relFromValley: string): string {
 }
 
 interface ParityFixtureStep {
-  kind: "inject_rng" | "bump_control_gen" | "check_views" | "action" | "world_event";
+  count?: number;
+  target_id?: string;
+  final_hand?: string[];
+  kind: "recycle_cards" | "inject_rng" | "bump_control_gen" | "check_views" | "action" | "world_event";
   floats?: number[];
   seat_id?: string;
   action?: Record<string, unknown>;
@@ -233,8 +237,8 @@ describe("Cross-Engine Parity Alignment (Godot IsleTabletopEngine <-> Harbor Wor
     });
   });
 
-  it("validates all 3 fixture boxes and replays all 6 golden parity cases with 100% Godot step-by-step alignment", async () => {
-    expect(fixtureDoc.cases.length).toBeGreaterThanOrEqual(6);
+  it("validates all 3 fixture boxes and replays all 7 golden parity cases with 100% Godot step-by-step alignment", async () => {
+    expect(fixtureDoc.cases.length).toBeGreaterThanOrEqual(7);
 
     for (const [boxKey, rawBox] of Object.entries(fixtureDoc.boxes)) {
       const val = validateTabletopBoxManifest(rawBox);
@@ -303,6 +307,46 @@ describe("Cross-Engine Parity Alignment (Godot IsleTabletopEngine <-> Harbor Wor
           if (br.ok && step.expect?.control_gen !== undefined) {
             expect(br.control_gen, `${stepTag} control_gen`).toBe(step.expect.control_gen);
           }
+          continue;
+        }
+
+        if (step.kind === "recycle_cards") {
+          let baseline = 0;
+          for (let i = 1; i <= step.count!; i++) {
+            const uid = session.seats[0]!.hand[0]!.card_uid;
+            const play = applyTabletopAction(session, "seat_0", {
+              op: "play_card", card_uid: uid, target_id: step.target_id,
+            });
+            expect(play, `Play ${i}`).toMatchObject({ ok: true });
+            const draw = applyTabletopAction(session, "seat_0", { op: "draw_card" });
+            expect(draw, `Draw ${i}`).toMatchObject({ ok: true });
+            if (i !== 32 && i !== step.count) continue;
+            const view = buildViewFor(session, null);
+            const size = Buffer.byteLength(JSON.stringify(view));
+            console.log(`LONG_GAME plays=${i} cards_on_table=${view.table_cards.length} bytes=${size}`);
+            const cards = [
+              ...session.seats.flatMap((s) => s.hand),
+              ...Object.values(session.decks).flatMap((d) => [...d.draw_pile, ...d.discard_pile]),
+              ...session.table_cards,
+            ];
+            expect(cards.map((c) => c.card_uid).sort()).toEqual(["c_1", "c_2", "c_3", "c_4", "c_5", "c_6"]);
+            expect(view.table_cards.map((c) => c.card_uid)).toEqual([step.target_id]);
+            expect(view.public_log).toHaveLength(64);
+            expect(view.public_log.at(-2)?.data?.label).toBe("循环卡");
+            if (i === 32) baseline = size;
+            else expect(size).toBeLessThanOrEqual(baseline + 256);
+          }
+          expect(session.seats[0]!.hand.map((c) => c.card_uid)).toEqual(step.final_hand);
+          const legacy = structuredClone(session);
+          delete legacy.card_zones_version;
+          legacy.public_log.at(-2)!.data!.card_uid = legacy.seats[0]!.hand[0]!.card_uid;
+          legacy.table_cards.unshift(
+            { ...legacy.seats[0]!.hand[0]!, revealed: true },
+            { ...legacy.table_cards[0]!, revealed: false },
+            { ...legacy.decks.d_cycle!.discard_pile[0]! },
+          );
+          restoreTabletopCardZones(legacy);
+          expect(legacy).toEqual(session);
           continue;
         }
 

@@ -84,6 +84,7 @@ import {
   computeHarborWorldSnapshot,
   createTabletopSession,
   isWhitelistedWorldEvent,
+  restoreTabletopCardZones,
   startTabletopSession,
   validateRemixAgainstParent,
   validateTabletopBoxManifest,
@@ -3346,15 +3347,19 @@ export class RoomDO implements DurableObject {
   // ==========================================================================
 
   private parseHarborTableRow(row: HarborTableRow): TabletopSessionState | null {
+    let parsed: TabletopSessionState;
     try {
-      const parsed = JSON.parse(row.state_json) as TabletopSessionState;
-      if (parsed && typeof parsed === "object" && parsed.table_id === row.table_id) {
-        return parsed;
-      }
-      return null;
+      parsed = JSON.parse(row.state_json) as TabletopSessionState;
     } catch {
+      console.error("tabletop_invalid_session_json", row.table_id);
       return null;
     }
+    if (!parsed || parsed.table_id !== row.table_id) {
+      console.error("tabletop_invalid_session_id", row.table_id);
+      return null;
+    }
+    restoreTabletopCardZones(parsed);
+    return parsed;
   }
 
   private loadTableSession(tableId: string): TabletopSessionState | null {

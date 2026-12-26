@@ -738,6 +738,7 @@ export interface TabletopSessionState {
   pieces: TabletopPieceInstance[];
   decks: Record<string, TabletopDeckState>;
   table_cards: TabletopCardInstance[];
+  card_zones_version?: 2;
   dice_mods: TabletopDiceMod[];
   last_dice: TabletopLastDiceRoll | null;
   last_answer?: { seat_id: string; text: string } | null;
@@ -3209,6 +3210,7 @@ export function createTabletopSession(input: CreateSessionInput): TabletopSessio
     pieces: [],
     decks: {},
     table_cards: [],
+    card_zones_version: 2,
     dice_mods: [],
     last_dice: null,
     last_answer: null,
@@ -3219,6 +3221,35 @@ export function createTabletopSession(input: CreateSessionInput): TabletopSessio
     action_cache: [],
     updated_ms: input.now_ms,
   };
+}
+
+// Older persisted rules sessions also put every discarded play in table_cards.
+// A card in a hand or pile cannot be live on the table. For repeated reveals keep
+// the latest instance, including its current face and visibility.
+export function restoreTabletopCardZones(session: TabletopSessionState): void {
+  if (session.card_zones_version === 2) return;
+  session.card_zones_version = 2;
+  for (const entry of session.public_log) {
+    if (entry.data) delete entry.data.card_uid;
+  }
+  if (session.play_mode !== "rules" || !session.game.is_godot_format || !session.table_cards.length) return;
+  const occupied = new Set<string>();
+  for (const seat of session.seats) {
+    for (const card of seat.hand) occupied.add(card.card_uid);
+  }
+  for (const deck of Object.values(session.decks)) {
+    for (const card of deck.draw_pile) occupied.add(card.card_uid);
+    for (const card of deck.discard_pile) occupied.add(card.card_uid);
+  }
+  const live: TabletopCardInstance[] = [];
+  for (let i = session.table_cards.length - 1; i >= 0; i--) {
+    const card = session.table_cards[i]!;
+    if (!occupied.has(card.card_uid)) {
+      occupied.add(card.card_uid);
+      live.push(card);
+    }
+  }
+  session.table_cards = live.reverse();
 }
 
 export function buildPublicSummary(session: TabletopSessionState): TabletopPublicSummary {
@@ -4128,6 +4159,7 @@ function payCost(
 
 function validateCardTarget(
   session: TabletopSessionState,
+  actor: TabletopSeatState,
   targetKind: string | undefined,
   rawTargetId: string,
 ): { resolvedTarget: string; targetSeatId?: number; targetPieceId?: string; targetStopId?: string } {
@@ -4157,13 +4189,9 @@ function validateCardTarget(
     }
     case "card": {
       const exists =
-        session.seats.some((s) => s.hand.some((c) => c.card_uid === rawTargetId)) ||
+        actor.hand.some((c) => c.card_uid === rawTargetId) ||
         session.table_cards.some((c) => c.card_uid === rawTargetId) ||
-        Object.values(session.decks).some(
-          (d) =>
-            d.draw_pile.some((c) => c.card_uid === rawTargetId) ||
-            d.discard_pile.some((c) => c.card_uid === rawTargetId),
-        );
+        Object.values(session.decks).some((d) => d.discard_pile.some((c) => c.card_uid === rawTargetId));
       if (!exists) {
         throw new TabletopEngineError("invalid_target_card");
       }
@@ -4448,7 +4476,7 @@ function executeRuleAction(
         appendPublicLog(session, {
           type: "card_reveal",
           seat_id: card.owner_seat_id,
-          data: { card_uid: card.card_uid, template_id: card.template_id, label: tpl?.label ?? card.template_id },
+          data: { template_id: card.template_id, label: tpl?.label ?? card.template_id },
         });
       }
       return;
@@ -5328,7 +5356,7 @@ export function applyTabletopAction(
                     ? String(input.target_seat_id)
                     : "";
 
-          const validatedTarget = validateCardTarget(session, tpl?.target_kind, rawTarget);
+          const validatedTarget = validateCardTarget(session, liveActor, tpl?.target_kind, rawTarget);
           const actorPiece = findFirstPieceForSeat(session, liveActor.seat_id);
 
           const cardCtx: RuleEventContext = {
@@ -5362,13 +5390,12 @@ export function applyTabletopAction(
           card.target_id = validatedTarget.resolvedTarget;
 
           if (session.game.is_godot_format && revealed) {
-            // Godot records card in BOTH discard (for reshuffle) AND table_cards (public history)
+            // The bounded log owns play history. Only live cards belong on the table.
             const dkId = input.deck_id ?? defaultDeckId(session);
             const deck = session.decks[dkId] ?? Object.values(session.decks)[0];
-            if (deck) {
-              deck.discard_pile.push({ ...card, owner_seat_id: null });
-            }
-            session.table_cards.push(card);
+            if (!deck) throw new TabletopEngineError("unknown_deck");
+            card.owner_seat_id = null;
+            deck.discard_pile.push(card);
           } else if (session.game.play_to_discard && revealed) {
             const dkId = input.deck_id ?? session.game.initial_hand_deck_id;
             const deck = session.decks[dkId] ?? Object.values(session.decks)[0];
@@ -5386,9 +5413,12 @@ export function applyTabletopAction(
           appendPublicLog(session, {
             type: "card_play",
             seat_id: liveActor.seat_id,
+            text: revealed
+              ? `${liveActor.name} 打出了《${tpl?.label ?? card.template_id}》`
+              : `${liveActor.name} 暗扣了一张牌到桌面`,
             data: revealed
-              ? { card_uid: card.card_uid, template_id: card.template_id, label: tpl?.label ?? card.template_id }
-              : { card_uid: card.card_uid, face_down: true },
+              ? { template_id: card.template_id, label: tpl?.label ?? card.template_id }
+              : { face_down: true },
           });
 
           if (tpl?.effects && tpl.effects.length > 0) {
@@ -5628,8 +5658,8 @@ export function applyTabletopAction(
             type: "card_play",
             seat_id: liveActor.seat_id,
             data: revealed
-              ? { card_uid: card!.card_uid, template_id: card!.template_id, label: tpl?.label ?? card!.template_id }
-              : { card_uid: card!.card_uid, face_down: true },
+              ? { template_id: card!.template_id, label: tpl?.label ?? card!.template_id }
+              : { face_down: true },
           });
           break;
         }
@@ -5681,7 +5711,7 @@ export function applyTabletopAction(
           appendPublicLog(session, {
             type: "card_reveal",
             seat_id: liveActor.seat_id,
-            data: { card_uid: card.card_uid, template_id: card.template_id, label: tpl?.label ?? card.template_id },
+            data: { template_id: card.template_id, label: tpl?.label ?? card.template_id },
           });
           resultSummary.card_uid = card.card_uid;
           break;

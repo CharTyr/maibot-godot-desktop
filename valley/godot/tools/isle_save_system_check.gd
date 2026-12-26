@@ -99,6 +99,30 @@ func _run_all() -> void:
 	_assert(k.ui_root.save_manager_modal.slots.size() == 3 and empty_cnt_0 == 3, "1.3 Empty save root lists 3 fixed empty slots", k.ui_root.save_manager_modal.slots.size())
 	_assert(not k.resident_gateway.is_listening, "1.4 Resident Gateway TCP does not bind during startup save select screen")
 
+	# Reject a structurally incomplete save and keep the selector usable.
+	var broken := k.session.export_world_dict()
+	broken.modules.erase("onboarding")
+	_assert(k.save_store.save_slot_atomic("slot_2", broken, 1, 0).ok, "Seed missing-module slot")
+	var prompt: IsleSaveManagerModal = k.ui_root.save_manager_modal
+	prompt.refresh_slots("slot_2")
+	var enter := InputEventKey.new()
+	enter.keycode = KEY_ENTER
+	enter.pressed = true
+	k.ui_root.ui_sub_viewport.push_input(enter, true)
+	_assert(k.is_inside_tree() and prompt._slot_transition_pending, "Enter captures the slot without tearing down the dispatching viewport")
+	prompt._activate_hit("card_0")
+	await process_frame
+	k = game.isle_kernel as IsleKernelScript
+	prompt = k.ui_root.save_manager_modal
+	_assert(k._startup_select_mode and prompt.is_open and prompt._feedback_is_error and "corrupt_missing_module" in prompt._feedback_text and "onboarding" in prompt._feedback_text, "Failed switch returns to a working selector with module diagnostics", prompt._feedback_text)
+	_assert(not k.save_store.slot_exists("slot_1") and k.save_store.slot_exists("slot_2"), "Second click is ignored and the broken slot remains intact")
+	_assert(k.save_store.delete_slot("slot_2").ok, "Remove fixture")
+	prompt.refresh_slots("slot_1")
+	prompt._activate_hit("card_2")
+	prompt.open_startup("slot_1")
+	await process_frame
+	_assert(game.isle_kernel == k and not k.save_store.slot_exists("slot_3"), "Reopening cancels a queued slot request")
+
 	# 1.5 Create new slot -> Boarding Pass Step 0 -> Cancel back to save select cleans up draft slot!
 	var create_draft: Dictionary = k.request_create_new_slot()
 	await process_frame
@@ -143,7 +167,13 @@ func _run_all() -> void:
 	# 3. Create Slot B (Lake homestead: 阿麦 · 松影湖 + custom AI 3D UGC item!)
 	k.open_save_manager()
 	_assert(k.ui_root.save_manager_modal.is_open and k.ui_root.save_manager_modal.mode == "ingame", "3.1 In-game Save Manager opens cleanly")
+	k.save_store._test_fail_before_rename = true
 	k.ui_root.save_manager_modal._activate_hit("card_2")
+	await process_frame
+	_assert(game.isle_kernel == k and not k.save_store.slot_exists("slot_3") and "tmp_verify_failed" in k.ui_root.save_manager_modal._feedback_text, "A failed manual save blocks switching even when no deferred writes are pending")
+	k.save_store._test_fail_before_rename = false
+	k.ui_root.save_manager_modal._activate_hit("card_2")
+	k.ui_root.save_manager_modal._activate_hit("card_1")
 	await process_frame
 	k = game.isle_kernel as IsleKernelScript
 	var slot_b := String(k.session.slot_name)

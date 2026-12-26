@@ -59,6 +59,7 @@ var selected_index: int = 0
 var page: int = 0
 
 var _open_generation: int = 0
+var _slot_transition_pending: bool = false
 var _cached_fixed_slots: Array[Dictionary] = []
 var _cached_fixed_slots_gen: int = -1
 var _cached_fixed_slots_store_id: int = 0
@@ -386,6 +387,7 @@ func open_startup(focus_slot_id: String = "", preloaded_slots: Array = []) -> vo
 	else:
 		seeded = _consume_staged_fixed_slots()
 	_open_generation += 1
+	_slot_transition_pending = false
 	invalidate_slot_cache()
 	if not seeded.is_empty():
 		_store_slot_cache(seeded)
@@ -421,6 +423,7 @@ func open_ingame(p_active_slot: String, p_read_only: bool = false, p_recovered_b
 	if not preloaded_slots.is_empty():
 		seeded = _clone_slot_summaries(preloaded_slots)
 	_open_generation += 1
+	_slot_transition_pending = false
 	invalidate_slot_cache()
 	if not seeded.is_empty():
 		_store_slot_cache(seeded)
@@ -1196,8 +1199,47 @@ func _hit_id_at(pt: Vector2) -> String:
 	return ""
 
 
+func creation_target() -> String:
+	var selected := get_selected_slot()
+	if not selected.get("exists", true):
+		return get_selected_slot_id()
+	for slot in slots:
+		if not slot.get("exists", true):
+			return String(slot.slot_id)
+	return ""
+
+
+func queue_slot_transition(request: Callable) -> void:
+	if _slot_transition_pending or not is_open:
+		return
+	_slot_transition_pending = true
+	_kstate.reset(self)
+	set_feedback("正在切换家园…")
+	_dispatch_slot_transition.call_deferred(request, _open_generation)
+
+
+func _dispatch_slot_transition(request: Callable, generation: int) -> void:
+	# Let the SubViewport finish dispatching input before removing the active scene.
+	if OS.has_feature("web"):
+		await RenderingServer.frame_post_draw
+		if not is_inside_tree():
+			return
+		await get_tree().process_frame
+	if not is_inside_tree() or not is_open or generation != _open_generation:
+		return
+	var result: Dictionary = request.call()
+	if not is_inside_tree():
+		return
+	_slot_transition_pending = false
+	if not result.get("ok", false):
+		var reason := String(result.get("reason", "slot_transition_failed"))
+		push_warning("Slot transition stopped reason=%s" % reason)
+		refresh_slots(get_selected_slot_id())
+		set_feedback("切换家园失败，%s" % reason, true)
+
+
 func _activate_hit(hit_id: String) -> void:
-	if hit_id.is_empty():
+	if _slot_transition_pending or hit_id.is_empty():
 		return
 	if hit_id.begins_with("card_"):
 		var idx := int(hit_id.substr(5))
@@ -1389,6 +1431,9 @@ func _collect_hit_rects() -> Dictionary:
 func _gui_input(event: InputEvent) -> void:
 	if not is_open:
 		return
+	if _slot_transition_pending:
+		accept_event()
+		return
 	var hit_map := _collect_hit_rects()
 	if event is InputEventMouseMotion:
 		_kstate.update(self, event, hit_map)
@@ -1432,6 +1477,9 @@ func _unhandled_input(event: InputEvent) -> void:
 	if not is_open or not visible or not (event is InputEventKey):
 		return
 	var vp := get_viewport()
+	if _slot_transition_pending:
+		vp.set_input_as_handled()
+		return
 	if vp != null:
 		var fo := vp.gui_get_focus_owner()
 		if fo is LineEdit or fo is TextEdit:

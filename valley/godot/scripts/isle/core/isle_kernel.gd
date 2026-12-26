@@ -2208,18 +2208,23 @@ func _mount_ui() -> void:
 		enter_desktop_pet_mode()
 	)
 	ui_root.save_open_requested.connect(func() -> void: open_save_manager())
-	ui_root.save_enter_slot_requested.connect(func(sid: String) -> void: request_switch_to_slot(sid))
-	ui_root.save_create_new_slot_requested.connect(func() -> void: request_create_new_slot())
+	ui_root.save_enter_slot_requested.connect(func(sid: String) -> void:
+		ui_root.save_manager_modal.queue_slot_transition(request_switch_to_slot.bind(sid))
+	)
+	ui_root.save_create_new_slot_requested.connect(func() -> void:
+		var modal: IsleSaveManagerModal = ui_root.save_manager_modal
+		modal.queue_slot_transition(request_create_new_slot.bind(modal.creation_target()))
+	)
 	ui_root.save_manual_save_requested.connect(func() -> void: manual_save_now())
-	ui_root.save_return_to_startup_requested.connect(func() -> void: request_return_to_startup())
+	ui_root.save_return_to_startup_requested.connect(func() -> void:
+		ui_root.save_manager_modal.queue_slot_transition(request_return_to_startup)
+	)
 	ui_root.save_slot_recovered.connect(func(src: String, dst: String) -> void:
 		if not _startup_select_mode and session != null and src == session.slot_name and session.read_only and not dst.is_empty():
-			var sw_r := request_switch_to_slot(dst)
-			if bool(sw_r.get("ok", false)) and game != null and game.get("isle_kernel") != null and game.isle_kernel.ui_root != null:
-				game.isle_kernel.ui_root.show_toast("已从备份恢复并切入可写新档！")
+			ui_root.save_manager_modal.queue_slot_transition(request_switch_to_slot.bind(dst, true))
 	)
 	ui_root.save_preview_biome_changed.connect(func(lk: bool, hm: String) -> void: _apply_startup_save_preview(lk, hm))
-	ui_root.onboarding_return_to_saves_requested.connect(func() -> void: _on_onboarding_return_to_saves())
+	ui_root.onboarding_return_to_saves_requested.connect(_on_onboarding_return_to_saves, CONNECT_DEFERRED)
 
 	ui_root.camera_photo_saved.connect(_on_camera_photo_saved)
 	ui_root.camera_polaroid_captured.connect(_on_camera_polaroid_captured)
@@ -12523,9 +12528,7 @@ func _save_before_leaving() -> Dictionary:
 	if _startup_select_mode or session == null or session.volatile_mode:
 		return {"ok": true}
 	if not session.read_only and not session.commit_unknown_locked and not session.is_ephemeral_scene:
-		var result := manual_save_now()
-		if bool(result.get("ok", false)):
-			return result
+		return manual_save_now()
 	if not session.dirty_unflushed and not session.commit_unknown_locked:
 		return {"ok": true}
 	if ui_root != null:
@@ -12536,7 +12539,7 @@ func _save_before_leaving() -> Dictionary:
 	return {"ok": false, "reason": "dirty_state_blocked"}
 
 
-func request_switch_to_slot(slot_id: String) -> Dictionary:
+func request_switch_to_slot(slot_id: String, recovered: bool = false) -> Dictionary:
 	var clean := slot_id.strip_edges().to_lower()
 	if clean.is_empty():
 		return {"ok": false, "reason": "empty_slot"}
@@ -12548,14 +12551,18 @@ func request_switch_to_slot(slot_id: String) -> Dictionary:
 	if not bool(guard.get("ok", false)):
 		return guard
 	if game != null and game.has_method("switch_isle_slot"):
-		return game.call("switch_isle_slot", clean, PackedStringArray(), _custom_save_root) as Dictionary
+		if not save_store.slot_exists(clean):
+			return {"ok": false, "reason": "slot_no_longer_exists"}
+		var result := game.call("switch_isle_slot", clean, PackedStringArray(), _custom_save_root) as Dictionary
+		if recovered and result.get("ok", false):
+			game.isle_kernel.ui_root.show_toast("已从备份恢复并切入可写新档！")
+		return result
 	return {"ok": false, "reason": "host_switch_unavailable"}
 
 
-func request_create_new_slot() -> Dictionary:
-	var requested := ""
-	if ui_root != null and ui_root.save_manager_modal != null:
-		requested = String(ui_root.save_manager_modal.get_selected_slot().get("slot_id", ""))
+func request_create_new_slot(requested: String = "") -> Dictionary:
+	if requested.is_empty() and ui_root != null and ui_root.save_manager_modal != null:
+		requested = ui_root.save_manager_modal.creation_target()
 	var guard := _save_before_leaving()
 	if not bool(guard.get("ok", false)):
 		return guard
@@ -12575,6 +12582,8 @@ func request_return_to_startup() -> Dictionary:
 
 
 func _on_onboarding_return_to_saves() -> void:
+	if _shutdown_done or not is_inside_tree():
+		return
 	if session != null and (session.dirty_unflushed or session.commit_unknown_locked) and not _save_before_leaving().ok:
 		return
 	var draft_generation := session.save_generation if session != null else 0
@@ -12591,11 +12600,16 @@ func _on_onboarding_return_to_saves() -> void:
 	)
 	if game != null and game.has_method("open_isle_startup_save_select"):
 		var store_ref := save_store
-		game.call("open_isle_startup_save_select", "", _custom_save_root)
+		var result := game.call("open_isle_startup_save_select", "", _custom_save_root) as Dictionary
+		if not result.get("ok", false):
+			game.call("_report_boot_failure", result)
+			return
 		if should_discard and store_ref != null:
-			store_ref.delete_unstarted_slot(cur_slot, draft_generation)
-			if game.get("isle_kernel") != null and game.isle_kernel.ui_root != null and game.isle_kernel.ui_root.has_modal_built("save_manager_modal"):
-				game.isle_kernel.ui_root.save_manager_modal.refresh_slots()
+			var discarded := store_ref.delete_unstarted_slot(cur_slot, draft_generation)
+			var modal: IsleSaveManagerModal = game.isle_kernel.ui_root.save_manager_modal
+			modal.refresh_slots()
+			if not discarded.get("ok", false):
+				modal.set_feedback("未能删除登记草稿，%s" % discarded.get("reason"), true)
 
 
 func _do_upgrade_town_hall(immediate: bool = true) -> void:

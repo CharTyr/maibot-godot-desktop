@@ -153,10 +153,22 @@ func _ready() -> void:
 		launch_args.append("--isle-save-select")
 	var boot_res := boot_isle_kernel(launch_args, _isle_custom_save_root)
 	if not bool(boot_res.get("ok", false)):
-		push_error("IsleKernel boot failed: %s" % str(boot_res))
+		_report_boot_failure(boot_res)
+		return
 	_apply_saved_audio_settings()
 	sync_viewport_aspect()
 	_schedule_web_first_frame_notify()
+
+
+func _report_boot_failure(result: Dictionary) -> void:
+	if RenderingServer.frame_post_draw.is_connected(_on_web_boot_frame_post_draw):
+		RenderingServer.frame_post_draw.disconnect(_on_web_boot_frame_post_draw)
+	var reason := String(result.get("reason", "invalid_boot_result"))
+	push_error("IsleKernel boot failed: %s" % reason)
+	if OS.has_feature("web"):
+		JavaScriptBridge.eval("window._mvBootFailed(%s)" % JSON.stringify(reason), true)
+	elif DisplayServer.get_name() != "headless":
+		_show_parchment_dialog("家园启动失败，%s" % reason, "重试", "", get_tree().reload_current_scene)
 
 
 func _schedule_web_first_frame_notify() -> void:
@@ -174,7 +186,8 @@ func _on_web_boot_frame_post_draw() -> void:
 	if RenderingServer.frame_post_draw.is_connected(_on_web_boot_frame_post_draw):
 		RenderingServer.frame_post_draw.disconnect(_on_web_boot_frame_post_draw)
 	if OS.has_feature("web"):
-		JavaScriptBridge.eval("if (typeof window._mvNotifyFirstFrame === 'function') window._mvNotifyFirstFrame();", true)
+		JavaScriptBridge.eval("window._mvNotifyFirstFrame()", true)
+		JavaScriptBridge.eval("window._mvNotifyInputReady()", true)
 
 
 func _should_open_startup_save_select(u_args: PackedStringArray) -> bool:
@@ -249,6 +262,8 @@ func boot_isle_kernel(p_args: PackedStringArray, p_custom_save_root: String = ""
 	var _leaf_pins: Array = (load("res://scripts/isle/core/isle_boot_warmup.gd")).prewarm_leaf_first()
 	var kernel_sc := load("res://scripts/isle/core/isle_kernel.gd")
 	_leaf_pins.clear()
+	if kernel_sc == null or not kernel_sc.can_instantiate():
+		return {"ok": false, "reason": "kernel_load_failed"}
 	isle_kernel = kernel_sc.new()
 	isle_kernel.name = "IsleKernel"
 	add_child(isle_kernel)
@@ -271,7 +286,18 @@ func switch_isle_slot(slot_id: String, extra_args: PackedStringArray = PackedStr
 	for ea in extra_args:
 		if not (ea in args):
 			args.append(ea)
-	return boot_isle_kernel(args, p_custom_save_root if not p_custom_save_root.is_empty() else _isle_custom_save_root)
+	var result := boot_isle_kernel(args, p_custom_save_root if not p_custom_save_root.is_empty() else _isle_custom_save_root)
+	if not result.get("ok", false):
+		var reason := String(result.get("reason", "invalid_boot_result"))
+		if result.has("module"):
+			reason += " (%s)" % result.module
+		push_warning("Slot boot failed slot=%s reason=%s" % [slot_id, reason])
+		var recovery := open_isle_startup_save_select(slot_id)
+		if recovery.get("ok", false):
+			isle_kernel.ui_root.save_manager_modal.set_feedback("打开家园失败，%s" % reason, true)
+		else:
+			_report_boot_failure(recovery)
+	return result
 
 
 func create_and_boot_new_isle_slot(p_custom_save_root: String = "", requested_slot: String = "") -> Dictionary:
@@ -279,8 +305,10 @@ func create_and_boot_new_isle_slot(p_custom_save_root: String = "", requested_sl
 	var save_sc := load("res://scripts/isle/core/isle_save.gd")
 	var store = save_sc.new(eff_root) if not eff_root.is_empty() else save_sc.new()
 	var new_slot: String = requested_slot.strip_edges().to_lower()
-	if new_slot not in ["slot_1", "slot_2", "slot_3"] or bool(store.call("slot_exists", new_slot)):
+	if new_slot.is_empty():
 		new_slot = String(store.call("alloc_new_slot_id", "homestead"))
+	elif new_slot not in save_sc.FIXED_SLOT_IDS or bool(store.call("slot_exists", new_slot)):
+		return {"ok": false, "reason": "slot_unavailable"}
 	if new_slot.is_empty():
 		return {"ok": false, "reason": "all_save_slots_full"}
 	var fresh_seed := maxi(100000, (int(Time.get_unix_time_from_system()) % 2000000000) + int(Time.get_ticks_usec() % 9973))

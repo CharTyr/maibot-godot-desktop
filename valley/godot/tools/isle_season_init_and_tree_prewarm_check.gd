@@ -563,17 +563,23 @@ func _test_item3_island_tree_prewarm_and_budget_sharing() -> void:
 		"crossed=%s ready_before_cross=%s sync_new_tree=%d" % [str(crossed_23), str(palm_hits_before_cross), sync_new_tree_meshes_on_cross]
 	)
 
-	# Verify terrain heavy-chunk cooldown strictly blocks tree prewarm in kernel._process!
+	# Snapping back queues the radius-two window. Finish that work before creating the
+	# radius-one cold fixture, otherwise visible streaming blocks predictive pregen.
+	cam.snap_immediate(start_pos)
+	for _i in 256:
+		if not chunks.has_pending_window() and not wp.get_camera_stream_stats().pending:
+			break
+		if not chunks.step_camera_stream():
+			wp.step_camera_stream()
+	_assert(
+		not chunks.has_pending_window() and not wp.get_camera_stream_stats().pending,
+		"3A.5b Visible terrain and prop jobs finish before measuring terrain cooldown",
+		"missing=%d props_pending=%s" % [chunks.get_pregen_stats().window_missing, wp.get_camera_stream_stats().pending]
+	)
 	IsleTree3D.clear_cache()
 	IslePlant3D.clear_cache()
 	chunks.clear_all_chunks()
 	chunks.set_active_window(Vector2i(3, 3), 1, true)
-	cam.snap_immediate(start_pos)
-	# Drain the return trip before measuring the independent terrain cooldown.
-	for _i in 256:
-		if not wp.step_camera_stream():
-			break
-	_assert(not wp.get_camera_stream_stats().pending, "3A.5b Visible prop jobs finish before measuring terrain cooldown")
 	chunks.reset_predictive_pregen(true)
 	wp.reset_predictive_tree_prewarm(true)
 	# Force terrain into cooldown on its first build, verify cooldown frame builds 0 terrain AND 0 tree meshes!
@@ -583,16 +589,18 @@ func _test_item3_island_tree_prewarm_and_budget_sharing() -> void:
 	for _ci in range(10):
 		var sk_b := chunks.pregen_guard_skips
 		var pw_b := wp.prewarm_total_builds
+		var tree_ms := wp.prewarm_total_build_ms
+		var tg_b := chunks.pregen_total_builds
 		cam.pan_by_input(Vector2(-1.0, 0.0), true, 1.0 / 60.0)
 		await process_frame
 		if chunks.pregen_guard_skips > sk_b:
 			saw_cooldown = true
-			if wp.prewarm_total_builds > pw_b:
+			if wp.prewarm_total_builds != pw_b or wp.prewarm_total_build_ms != tree_ms or chunks.pregen_total_builds != tg_b:
 				cd_overlap += 1
 	chunks.pregen_heavy_chunk_guard_ms = IsleTerrainChunksScript.PREGEN_HEAVY_CHUNK_GUARD_MS
 	_assert(
 		saw_cooldown and cd_overlap == 0,
-		"3A.6 Terrain heavy-chunk cooldown strictly yields tree prewarm (0 builds during cooldown)",
+		"3A.6 Terrain cooldown blocks terrain builds and tree prewarm including partial meshes",
 		"saw_cooldown=%s cd_overlap=%d" % [str(saw_cooldown), cd_overlap]
 	)
 

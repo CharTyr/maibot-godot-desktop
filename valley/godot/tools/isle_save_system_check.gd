@@ -487,6 +487,7 @@ func _run_all() -> void:
 		game.isle_kernel.call("shutdown_kernel")
 	root.remove_child(game)
 	game.free()
+	_assert(_check_same_day_bootstrap(_tmp_root.path_join("same_day")), "Same-day migration checks completed")
 	_rm_tree(_tmp_root)
 	_rm_tree(_tmp_import_root)
 
@@ -498,3 +499,63 @@ func _run_all() -> void:
 		for f_msg in _failures:
 			printerr("  SUMMARY_FAIL: %s" % f_msg)
 		quit(1)
+
+
+func _check_same_day_bootstrap(path: String) -> bool:
+	const UTC := 1781524800
+	var store := IsleSaveScript.new(path)
+	var prev_gen := 0
+	var prev_revision := 0
+	for step in 6:
+		var k := IsleKernelScript.new()
+		root.add_child(k)
+		var day := UTC + (86400 if step >= 4 else 0)
+		var args := PackedStringArray(["--isle-slot=slot_1", "--isle-seed=20260808", "--isle-sim-utc=%d" % day, "--no-resident-gateway"])
+		var before := _save_digests(store) if step > 0 else []
+		var boot := k.boot(null, args, path)
+		if not boot.ok:
+			_assert(false, "Open same-day test world", boot)
+			k.free()
+			return false
+		k.set_process(false)
+		if step == 0:
+			k._on_checkin_completed("小满", "clover", "north", 1)
+			k.ui_root.dialogue.close_dialogue()
+			_assert(k.villagers.manager_only and k.onboarding.phase == "active", "Finish two-resident check-in")
+			var init := k.session.commit_op("system", "cleared_mailbox", func() -> Dictionary:
+				k.mailbox.deliver_letter("服务处", "来信", "同日清空信箱", k.clock.get_current_day_key())
+				k.mailbox.letters.clear()
+				k.shop.stock_day_key = -1
+				k.tailor.stock_day_key = -1
+				k.visitors.plan_week_id = -1
+				return {"ok": true}
+			)
+			_assert(init.ok, "Persist cleared mailbox and inactive shops")
+		elif step == 3 or step == 4:
+			_assert(k.session.save_generation == prev_gen + 1 and k.session.world_revision == prev_revision + 1, "Legacy migration or day change saves once at step %d" % step)
+			_assert(k.nook_stop.daily_specials_day == k.clock.get_current_day_key() and k.home.migration_overflow.is_empty(), "Stock and migrated packages settled")
+			_assert(k.mailbox.letters.filter(func(letter): return letter.sender == "服务处搬家队").size() == 1, "Migration package delivered exactly once")
+		else:
+			_assert(k.session.save_generation == prev_gen and k.session.world_revision == prev_revision and _save_digests(store) == before, "Stable open keeps both save digests and versions at step %d" % step)
+		if step == 1:
+			_assert(k.mailbox.letters.is_empty() and k.tailor.stock_day_key < 0 and k.visitors.plan_week_id < 0, "Empty mailbox and disabled shops require no bootstrap")
+			_assert(k.session.commit_op("system", "never_mailed", func() -> Dictionary:
+				k.mailbox.reset_fresh()
+				return {"ok": true}
+			).ok, "Persist a mailbox with no prior deliveries")
+		if step == 2:
+			_assert(k.mailbox.letters.is_empty() and k.mailbox._mail_seq == 0, "An unissued first letter stays unissued")
+			_assert(k.session.commit_op("system", "legacy_stock", func() -> Dictionary:
+				k.nook_stop.daily_specials_day = -1
+				k.home.migration_overflow.append({"id": "furn_desk_lamp", "qty": 1})
+				return {"ok": true}
+			).ok, "Persist a pending legacy migration")
+		prev_gen = k.session.save_generation
+		prev_revision = k.session.world_revision
+		k.shutdown_kernel()
+		k.free()
+	return true
+
+
+static func _save_digests(store: IsleSaveScript) -> Array:
+	return [FileAccess.get_sha256(store.primary_path("slot_1")), FileAccess.get_sha256(store.backup_path("slot_1"))]

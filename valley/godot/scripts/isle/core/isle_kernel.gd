@@ -961,24 +961,27 @@ func boot(p_game: Node, args: PackedStringArray = PackedStringArray(), p_custom_
 		if not was_ro and not bool(roll_res.get("ok", false)):
 			return roll_res
 		if not session.read_only:
-			# Same-day v2 -> v3 save bootstrap (populates store/nook_stop/mailbox cleanly without waiting for next 05:00!)
-			if shop.daily_limited.is_empty() or nook_stop.daily_specials.is_empty() or mailbox.letters.is_empty() or not home.migration_overflow.is_empty():
-				session.commit_op("system", "m3_bootstrap", func() -> Dictionary:
-					var booted := IsleDayRolloverScript.ensure_m3_bootstrap(clock, db, session.world_seed, _m3_bundle(), tile_map)
-					return {"ok": true, "bootstrapped": booted}
+			var bundle := _m3_bundle()
+			if not IsleDayRolloverScript.pending_m3_bootstrap(bundle).is_empty():
+				var m3_result := session.commit_op("system", "m3_bootstrap", func() -> Dictionary:
+					var changed := IsleDayRolloverScript.ensure_m3_bootstrap(clock, db, session.world_seed, bundle, tile_map)
+					return {"ok": true} if changed else {"ok": false, "reason": "m3_bootstrap_not_applied"}
 				)
+				if not m3_result.ok:
+					return m3_result
 			# Same-day v3 -> v4 save bootstrap (seeds starter villagers & Campsite deck cleanly without polluting migration!)
 			if not villagers.manager_only and (villagers.roster.is_empty() or not bool(villagers.campsite.get("built", false))):
 				session.commit_op("system", "m4_bootstrap", func() -> Dictionary:
 					var booted4 := villagers.ensure_m4_bootstrap(db, tile_map)
 					return {"ok": true, "bootstrapped": booted4}
 				)
-			# Same-day v4 -> v5 save bootstrap (imports wardrobe defaults, preset designs, tailor daily stock, weekly visitor plan & unlocks designs app!)
-			if not closet.bootstrapped or designs.slots.is_empty() or tailor.stock_day_key < 0 or visitors.plan_week_id < 0 or (onboarding.phone_unlocked and not onboarding.is_app_unlocked("designs")):
-				session.commit_op("system", "m5_bootstrap", func() -> Dictionary:
-					var booted5 := IsleDayRolloverScript.ensure_m5_bootstrap(clock, db, session.world_seed, _m3_bundle(), tile_map, _get_player_base_recipe(onboarding.player_preset))
-					return {"ok": true, "bootstrapped": booted5}
+			if not IsleDayRolloverScript.pending_m5_bootstrap(bundle).is_empty():
+				var m5_result := session.commit_op("system", "m5_bootstrap", func() -> Dictionary:
+					var changed := IsleDayRolloverScript.ensure_m5_bootstrap(clock, db, session.world_seed, bundle, tile_map, _get_player_base_recipe(onboarding.player_preset))
+					return {"ok": true} if changed else {"ok": false, "reason": "m5_bootstrap_not_applied"}
 				)
+				if not m5_result.ok:
+					return m5_result
 			# Same-day v5 -> v6 save bootstrap (evaluates island stars & syncs 3-star concert/designer unlock!)
 			if not island_eval.bootstrapped:
 				session.commit_op("system", "m6_bootstrap", func() -> Dictionary:

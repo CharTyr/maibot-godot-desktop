@@ -20,6 +20,18 @@ const MAX_LAKE_FORAGE: int = 10
 const MAX_LAKE_FORAGE_RAIN: int = 13
 
 
+static func pending_m3_bootstrap(m3: Dictionary) -> Array[String]:
+	var tasks: Array[String] = []
+	var manager_only := m3.get("villagers") != null and bool(m3.villagers.manager_only)
+	if not manager_only and m3.get("shop") != null and m3.shop.stock_day_key < 0:
+		tasks.append("shop")
+	if m3.get("nook_stop") != null and m3.nook_stop.daily_specials_day < 0:
+		tasks.append("nook_stop")
+	if m3.get("home") != null and m3.get("mailbox") != null and not m3.home.migration_overflow.is_empty():
+		tasks.append("migration_overflow")
+	return tasks
+
+
 static func ensure_m3_bootstrap(
 	clock: IsleClockScript,
 	db: IsleContentDBScript,
@@ -31,7 +43,6 @@ static func ensure_m3_bootstrap(
 	## Populates empty Shop stock and Nook Shopping specials WITHOUT re-granting daily rewards!
 	if clock == null or db == null or m3.is_empty():
 		return false
-	var changed := false
 	var cur_dk := clock.get_current_day_key()
 	var ym_s := IsleClockScript.get_game_day_ym(cur_dk)
 
@@ -40,31 +51,38 @@ static func ensure_m3_bootstrap(
 	var m3_wallet: Variant = m3.get("wallet", null)
 	var m3_mailbox: Variant = m3.get("mailbox", null)
 	var m3_home: Variant = m3.get("home", null)
-	var m3_vill: Variant = m3.get("villagers", null)
-	var is_mgr_only := m3_vill != null and bool(m3_vill.get("manager_only"))
+	var tasks := pending_m3_bootstrap(m3)
 
-	if not is_mgr_only and m3_shop != null and int(m3_shop.get("stock_day_key")) < 0:
+	if "shop" in tasks:
 		m3_shop.call("on_day_rollover", db, m3_wallet, m3_mailbox, world_seed, cur_dk)
-		changed = true
-	if m3_stop != null and int(m3_stop.get("daily_specials_day")) < 0:
+	if "nook_stop" in tasks:
 		var hw_stop := maxi(cur_dk, clock.high_water_day_key)
 		m3_stop.call("on_day_rollover", db, m3_wallet, m3_mailbox, world_seed, hw_stop, ym_s)
 		if int(m3_stop.get("orders_high_water_day_key")) < hw_stop:
 			m3_stop.set("orders_high_water_day_key", hw_stop)
-		changed = true
-	if m3_home != null and m3_mailbox != null:
-		var ov_arr: Variant = m3_home.get("migration_overflow")
-		if ov_arr is Array and not (ov_arr as Array).is_empty():
-			for ev_v in (ov_arr as Array):
-				if ev_v is Dictionary:
-					var evd := ev_v as Dictionary
-					var ev_iid := String(evd.get("id", ""))
-					if not ev_iid.is_empty():
-						var ev_nm := db.get_item_name(ev_iid)
-						m3_mailbox.call("deliver_letter", "服务处搬家队", "暂存家具「%s」已寄达" % ev_nm, "旧室迁居时有家具暂无法摆下，已为您稳妥装盒寄回信箱。", cur_dk, {"item_id": ev_iid, "qty": maxi(1, int(evd.get("qty", 1))), "variant": String(evd.get("variant", "")), "meta": evd.get("meta", {})})
-			(ov_arr as Array).clear()
-			changed = true
-	return changed
+	if "migration_overflow" in tasks:
+		for item in m3_home.migration_overflow:
+			var name := db.get_item_name(item.id)
+			var attachment := {"item_id": item.id, "qty": int(item.qty), "variant": item.get("variant", ""), "meta": item.get("meta", {})}
+			m3_mailbox.deliver_letter("服务处搬家队", "暂存家具「%s」已寄达" % name, "旧室迁居时有家具暂无法摆下，已为您稳妥装盒寄回信箱。", cur_dk, attachment)
+		m3_home.migration_overflow.clear()
+	return not tasks.is_empty()
+
+
+static func pending_m5_bootstrap(m5: Dictionary) -> Array[String]:
+	var tasks: Array[String] = []
+	var manager_only := m5.get("villagers") != null and bool(m5.villagers.manager_only)
+	if m5.get("onboarding") != null and m5.onboarding.phone_unlocked and not m5.onboarding.is_app_unlocked("designs"):
+		tasks.append("designs_app")
+	if m5.get("closet") != null and not m5.closet.bootstrapped:
+		tasks.append("closet")
+	if m5.get("designs") != null and m5.designs.slots.is_empty():
+		tasks.append("designs")
+	if not manager_only and m5.get("tailor") != null and m5.tailor.stock_day_key < 0:
+		tasks.append("tailor")
+	if not manager_only and m5.get("visitors") != null and m5.visitors.plan_week_id < 0:
+		tasks.append("visitors")
+	return tasks
 
 
 static func ensure_m5_bootstrap(
@@ -78,7 +96,6 @@ static func ensure_m5_bootstrap(
 	## Idempotent same-day M5 bootstrap (e.g. after v4->v5 migration when needs_commit==false).
 	if clock == null or db == null or m5.is_empty():
 		return false
-	var changed := false
 	var cur_dk := clock.get_current_day_key()
 	var hw_dk := maxi(cur_dk, clock.high_water_day_key)
 	var cur_wid := IsleClockScript.get_week_id_for_day_key(cur_dk)
@@ -89,29 +106,23 @@ static func ensure_m5_bootstrap(
 	var visitors: Variant = m5.get("visitors", null)
 	var shop: Variant = m5.get("shop", null)
 	var onboarding: Variant = m5.get("onboarding", null)
-	var m5_vill: Variant = m5.get("villagers", null)
-	var is_mgr_only := m5_vill != null and bool(m5_vill.get("manager_only"))
+	var tasks := pending_m5_bootstrap(m5)
 
-	if onboarding != null and bool(onboarding.get("phone_unlocked")) and not bool(onboarding.call("is_app_unlocked", "designs")):
+	if "designs_app" in tasks:
 		onboarding.call("unlock_app", "designs")
-		changed = true
-	if closet != null and not bool(closet.get("bootstrapped")):
+	if "closet" in tasks:
 		closet.call("bootstrap_from_recipe", base_recipe)
-		changed = true
-	if designs != null and (designs.get("slots") as Array).is_empty():
+	if "designs" in tasks:
 		designs.call("ensure_presets")
-		changed = true
-	if not is_mgr_only and tailor != null and int(tailor.get("stock_day_key")) < 0:
+	if "tailor" in tasks:
 		tailor.call("ensure_daily_stock", db, world_seed, cur_dk)
-		changed = true
-	if not is_mgr_only and visitors != null and int(visitors.get("plan_week_id")) < 0:
+	if "visitors" in tasks:
 		var s_stg := int(shop.get("stage")) if shop != null else 0
 		var t_stg := int(tailor.get("stage")) if tailor != null else 0
 		visitors.call("ensure_week_plan", cur_wid, world_seed, s_stg >= 1 and t_stg < 2, clock.hemisphere)
 		if cur_dk == hw_dk:
 			visitors.call("open_visit", cur_dk, hw_dk, tile_map, world_seed)
-		changed = true
-	return changed
+	return not tasks.is_empty()
 
 
 static func ensure_m6_bootstrap(

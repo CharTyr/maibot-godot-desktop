@@ -313,8 +313,8 @@ func _consume_linked(req: Dictionary, pockets: IslePocketsScript, excluded: Dict
 	var gift := _collect_harbor_gift_taint(req, view, skip)
 	var result := view.consume_items(req, skip, true)
 	if result.ok:
-		home.storage_items.assign(view.slots.slice(0, n).filter(func(st): return not st.is_empty()))
-		pockets.slots.assign(view.slots.slice(n))
+		home.edit_storage().assign(view.slots.slice(0, n).filter(func(st): return not st.is_empty()))
+		pockets.edit_slots().assign(view.slots.slice(n))
 		result["gift"] = gift
 	return result
 

@@ -8544,7 +8544,7 @@ func _on_pocket_action(action: String, slot_idx: int, extra: Dictionary) -> void
 				else:
 					meta["locked"] = true
 				item["meta"] = meta
-				pockets.slots[slot_idx] = item
+				pockets.edit_slots()[slot_idx] = item
 				return {"ok": true}
 			"sort":
 				pockets.sort_pockets()
@@ -15730,12 +15730,7 @@ func _tick_m7_outdoor_runtime(pc: Vector2i, on_tour_live: bool) -> void:
 		var g := tile_map.get_ground(tc.x, tc.y)
 		if op_chk == "water":
 			op_chk = "carve_freshwater" if g == IsleTileMapScript.Ground.GRASS else "reclaim_grass"
-		var costs := Strokes.cost(op_chk, g, terraforming.selected_path_kind)
-		var labels := PackedStringArray()
-		var ledger := BuildMaterials.new(pockets, home)
-		for id: String in costs:
-			labels.append("%s ×%d / %d" % [db.get_item_name(id), costs[id], ledger.available(id)])
-		ui_root.terraforming_bar.set_stock("口袋+仓  " + "   ".join(labels) if not labels.is_empty() else "")
+		ui_root.terraforming_bar.sync_stock(pockets, home, op_chk, g, terraforming.selected_path_kind)
 
 
 func _on_terraform_mode_selected(mode: String) -> void:

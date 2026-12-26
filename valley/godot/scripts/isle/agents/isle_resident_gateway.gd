@@ -2182,7 +2182,7 @@ func _exec_create_ugc_item(cid: String, args: Dictionary) -> Dictionary:
 					return add_hr
 				delivered_to = "pockets"
 			elif home_u != null:
-				(home_u.get("storage_items") as Array).append({"id": iid, "qty": 1})
+				home_u.edit_storage().append({"id": iid, "qty": 1})
 				delivered_to = "home_storage"
 			else:
 				return {"ok": false, "reason": "pocket_full"}
@@ -2586,7 +2586,7 @@ func _exec_manage_pocket(cid: String, args: Dictionary) -> Dictionary:
 			var meta_d: Dictionary = (cur_it.get("meta", {}) as Dictionary).duplicate(true) if cur_it.get("meta") is Dictionary else {}
 			meta_d["locked"] = true
 			cur_it["meta"] = meta_d
-			k.pockets.slots[slot_i] = cur_it
+			k.pockets.edit_slots()[slot_i] = cur_it
 			return {"ok": true, "op": op_m, "slot": slot_i, "locked": Living.Life.protected(cur_it)}
 		if op_m == "split":
 			var raw_qs: Variant = args.get("qty", 1)
@@ -5051,7 +5051,7 @@ func _exec_tabletop(cid: String, args: Dictionary) -> Dictionary:
 								k.pockets.add_item(ciid, 1, -1, "", box_meta)
 								deliv = "pockets"
 							elif cid == "clover" and k.get("home") != null:
-								(k.home.get("storage_items") as Array).append({"id": ciid, "qty": 1, "meta": box_meta})
+								k.home.edit_storage().append({"id": ciid, "qty": 1, "meta": box_meta})
 								deliv = "home_storage"
 							elif k.villagers.get("roster") is Dictionary and (k.villagers.get("roster") as Dictionary).has(cid):
 								var vr_i: Dictionary = k.villagers.call("add_item_to_villager_inventory", cid, ciid, true) as Dictionary

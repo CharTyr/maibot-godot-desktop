@@ -1073,7 +1073,8 @@ func deposit_materials(
 				si += 1
 			pulled += take_s
 			from_storage += take_s
-		home.set("storage_items", st_items)
+		if from_storage > 0:
+			home.set("storage_items", st_items)
 
 	if pulled <= 0:
 		return {"ok": false, "reason": "insufficient_unprotected_materials"}

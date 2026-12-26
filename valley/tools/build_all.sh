@@ -201,6 +201,7 @@ CORE_ISLE_CHECKS=(
   isle_m6_rating_check
   isle_m6_hha_concert_check
   isle_m7_terraforming_check
+  isle_terraform_stock_check
   isle_archipelago_reclamation_check
   isle_craftable_bridge_incline_check
   isle_outdoor_landscaping_craft_check

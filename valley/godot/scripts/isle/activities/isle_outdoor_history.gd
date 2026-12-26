@@ -32,10 +32,12 @@ static func delta(before: Dictionary, after: Dictionary) -> Dictionary:
 		rec.slices[key] = [a.slice(start, a.size() - end), b.slice(start, b.size() - end), start, a.size(), b.size()]
 	return rec
 
-static func _inventory(key: String, pk, home) -> Array:
+static func _inventory(key: String, pk, home, edit := false) -> Array:
 	if key == "bag":
-		return pk.slots
-	return home.storage_items if key == "store" else home.migration_overflow
+		return pk.edit_slots() if edit else pk.slots
+	if key == "store":
+		return home.edit_storage() if edit else home.storage_items
+	return home.migration_overflow
 
 static func _remove(tm, pid: String) -> void:
 	var p: Dictionary = tm.placements.get(pid, {})
@@ -98,7 +100,7 @@ static func replay(rec: Dictionary, redo: bool, tm, pk, home, occupied: Array, a
 				return denied
 			added.append(pid)
 	for key in rec.slices:
-		var arr := _inventory(key, pk, home)
+		var arr := _inventory(key, pk, home, true)
 		var s: Array = rec.slices[key]
 		arr.assign(arr.slice(0, s[2]) + s[dst].duplicate(true) + arr.slice(s[2] + s[src].size()))
 	var result := {"ok": true, "touched_acres": acres}

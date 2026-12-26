@@ -11,9 +11,25 @@ const VALID_CAPACITIES := [20, 30, 40]
 
 var db: IsleContentDBScript
 var capacity: int = 20
-var slots: Array = [] # Array of Dictionaries: {} or {id, qty, durability, variant, meta}
-var equipped_slot: int = -1
+# Non-persistent. Replacing the array, reloading or rolling back also invalidates views.
+var stock_revision := 0
+var slots: Array = []:
+	set(value):
+		slots = value
+		stock_revision += 1
+var equipped_slot: int = -1:
+	set(value):
+		if value != equipped_slot:
+			equipped_slot = value
+			stock_revision += 1
 var _import_errors: Array[String] = []
+
+
+# Array and nested Dictionary writes bypass the setter. Use this at the point
+# of mutation, without retaining the returned array across operations.
+func edit_slots() -> Array:
+	stock_revision += 1
+	return slots
 
 
 func reset_fresh(_seed: int = 0) -> void:
@@ -23,7 +39,7 @@ func reset_fresh(_seed: int = 0) -> void:
 func setup(p_db: IsleContentDBScript, p_capacity: int = 20) -> void:
 	db = p_db
 	capacity = p_capacity if VALID_CAPACITIES.has(p_capacity) else 20
-	slots.clear()
+	edit_slots().clear()
 	for _i in range(capacity):
 		slots.append({})
 	equipped_slot = -1
@@ -360,7 +376,7 @@ func add_item(item_id: String, qty: int = 1, durability: int = -1, variant: Stri
 	for w_v in (plan["writes"] as Array):
 		var wd := w_v as Dictionary
 		var si := int(wd["slot"])
-		slots[si] = wd["entry"] as Dictionary
+		edit_slots()[si] = wd["entry"] as Dictionary
 		touched.append(si)
 
 	return {"ok": true, "added": qty, "overflow": 0, "touched_slots": touched}
@@ -375,6 +391,7 @@ func remove_slot(idx: int, qty: int = 1) -> Dictionary:
 	var cur := int(sd.get("qty", 0))
 	if cur < qty:
 		return {"ok": false, "reason": "insufficient_qty"}
+	stock_revision += 1
 	var removed := sd.duplicate(true)
 	removed["qty"] = qty
 	var rm_iid := String(sd.get("id", ""))
@@ -535,6 +552,7 @@ func consume_items(req_map: Dictionary, excluded := {}, protect_locked: bool = t
 			if String(sd.get("id", "")) == item_id:
 				var cur := int(sd.get("qty", 0))
 				var take := mini(cur, rem)
+				stock_revision += 1
 				if cur == take:
 					slots[i] = {}
 					if equipped_slot == i:
@@ -579,6 +597,7 @@ func move_or_merge_slot(from_idx: int, to_idx: int) -> Dictionary:
 	var sb := slots[to_idx] as Dictionary
 	if sa.is_empty():
 		return {"ok": false, "reason": "empty_slot"}
+	stock_revision += 1
 	if sb.is_empty():
 		slots[to_idx] = sa
 		slots[from_idx] = {}
@@ -627,7 +646,7 @@ func swap_or_merge_slots(a: int, b: int) -> bool:
 	if sa.is_empty() and sb.is_empty():
 		return true
 	if sa.is_empty():
-		slots[a] = sb
+		edit_slots()[a] = sb
 		slots[b] = {}
 		if equipped_slot == b:
 			equipped_slot = a
@@ -669,6 +688,7 @@ func split_slot(idx: int, split_qty: int = 1, target_slot: int = -1) -> Dictiona
 				break
 		if dest_idx < 0:
 			return {"ok": false, "reason": "pocket_full"}
+	stock_revision += 1
 	var sp_res := IsleFoodEcologyScript.pop_fifo_fresh_meta(sp_iid, sp_meta, sp_cur, take_q, db)
 	sd["qty"] = sp_cur - take_q
 	sd["meta"] = (sp_res["remain_meta"] as Dictionary).duplicate(true)
@@ -737,7 +757,7 @@ func sort_pockets() -> void:
 		return String(a.get("id", "")) < String(b.get("id", ""))
 	)
 
-	slots.clear()
+	edit_slots().clear()
 	equipped_slot = -1
 	for i in range(capacity):
 		if i < merged.size():
@@ -848,7 +868,7 @@ func from_dict(d: Dictionary) -> void:
 	if d.has("capacity") and not VALID_CAPACITIES.has(cap):
 		_import_errors.append("invalid_pocket_capacity")
 	capacity = cap if VALID_CAPACITIES.has(cap) else 20
-	slots.clear()
+	edit_slots().clear()
 	var src_v: Variant = d.get("slots", [])
 	var src: Array = []
 	if src_v is Array:

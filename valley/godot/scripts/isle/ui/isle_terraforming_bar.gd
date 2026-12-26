@@ -8,6 +8,7 @@ class_name IsleTerraformingBar
 ## - Strict integer 30px swatch stride (zero 29.5 half-pixel), live hover tooltip capsule, real pixel
 ##   miniatures for custom ground designs, pixel chevron pagination, and full `M.KeycapState` hover/press!
 
+const Strokes = preload("res://scripts/isle/activities/isle_terraform_strokes.gd")
 const M = preload("res://scripts/isle/ui/isle_millennium_theme.gd")
 const IsleMotionScript = preload("res://scripts/isle/ui/isle_motion.gd")
 const IsleTileMapScript = preload("res://scripts/isle/world/isle_tile_map.gd")
@@ -51,6 +52,16 @@ const WATER_OPS := ["carve_freshwater", "reclaim_grass", "reclaim_shore", "recla
 var _extra := {}
 var _tools := {}
 var _stock := ""
+var _stock_op := ""
+var _stock_ground_path := Vector2i.ZERO
+var _pocket_id := 0
+var _home_id := 0
+var _pocket_revision := -1
+var _storage_revision := -1
+var _pocket_counts := {}
+var _storage_counts := {}
+var pocket_scans := 0
+var storage_scans := 0
 var _hover_chip_layer: Control
 var _bar_rect: Rect2 = Rect2()
 var _btn_road: Rect2 = Rect2()
@@ -95,6 +106,34 @@ func _ready() -> void:
 	_hover_chip_layer.draw.connect(_draw_chip)
 	add_child(_hover_chip_layer)
 	resized.connect(_on_resized)
+
+
+func sync_stock(pockets: IslePockets, home: IsleHome, op: String, ground: int, path: int) -> void:
+	if not is_active:
+		return
+	var selection := Vector2i(ground, path)
+	var changed := op != _stock_op or selection != _stock_ground_path
+	var read_bag := changed or _pocket_id != pockets.get_instance_id() or _pocket_revision != pockets.stock_revision
+	var read_store := changed or _home_id != home.get_instance_id() or _storage_revision != home.storage_revision
+	if not read_bag and not read_store:
+		return
+	_stock_op = op
+	_stock_ground_path = selection
+	var costs := Strokes.cost(op, ground, path)
+	if read_bag:
+		_pocket_id = pockets.get_instance_id()
+		_pocket_revision = pockets.stock_revision
+		_pocket_counts = Strokes.Ledger.count_available(pockets.slots, costs, pockets.equipped_slot)
+		pocket_scans += int(not costs.is_empty())
+	if read_store:
+		_home_id = home.get_instance_id()
+		_storage_revision = home.storage_revision
+		_storage_counts = Strokes.Ledger.count_available(home.storage_items, costs)
+		storage_scans += int(not costs.is_empty())
+	var labels := PackedStringArray()
+	for id: String in costs:
+		labels.append("%s ×%d / %d" % [pockets.db.get_item_name(id), costs[id], _pocket_counts[id] + _storage_counts[id]])
+	set_stock("口袋+仓  " + "   ".join(labels) if not labels.is_empty() else "")
 
 
 func set_stock(label: String) -> void:
@@ -290,6 +329,8 @@ func set_bar_active(active: bool) -> void:
 	if active == is_active:
 		return
 	is_active = active
+	_pocket_revision = -1
+	_storage_revision = -1
 	_swatch_open = false
 	_swatch_vis_t = 0.0
 	_hover_swatch_name = ""

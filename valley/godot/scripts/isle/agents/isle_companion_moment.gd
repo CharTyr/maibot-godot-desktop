@@ -389,7 +389,7 @@ func _apply_keepsake_mark(k: Node, moment: Dictionary) -> Dictionary:
 				var sm: Dictionary = (sd.get("meta", {}) as Dictionary).duplicate(true) if (sd.get("meta") is Dictionary) else {}
 				sm["keepsake"] = true
 				sd["meta"] = sm
-				k.pockets.slots[s_idx] = sd
+				k.pockets.edit_slots()[s_idx] = sd
 				marked_id = String(sd.get("id", iid))
 				marked = true
 		if not marked and not uid.is_empty() and k.get("home") != null and k.home.rooms.has(room_id):

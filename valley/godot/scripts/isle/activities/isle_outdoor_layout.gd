@@ -29,9 +29,9 @@ static func consume(pk, home, index: int) -> Dictionary:
 	var i: int = index - pk.slots.size()
 	var sd: Dictionary = home.storage_items[i]
 	if int(sd.get("qty", 1)) <= 1:
-		home.storage_items.remove_at(i)
+		home.edit_storage().remove_at(i)
 	else:
-		sd.qty -= 1
+		home.edit_storage()[i].qty -= 1
 	return {"ok": true}
 
 static func clear_surface(md: Dictionary) -> void:
@@ -104,9 +104,9 @@ static func stow(tm, pk, home, db, entry: Dictionary) -> Dictionary:
 		else:
 			reason = "口袋或仓库已满"
 		if not reason.is_empty():
-			pk.slots.assign(bag)
+			pk.edit_slots().assign(bag)
 			if home != null:
-				home.storage_items.assign(store)
+				home.edit_storage().assign(store)
 			return {"ok": false, "reason": "stow_denied", "label": reason}
 	for p in group:
 		tm.remove_placement(p.id)

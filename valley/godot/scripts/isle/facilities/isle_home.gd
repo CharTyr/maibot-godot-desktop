@@ -67,7 +67,12 @@ var siding_style: String = "cream_wood"
 var door_style: String = "arched_oak"
 var renovation: IsleHouseRenovationScript = IsleHouseRenovationScript.new()
 
-var storage_items: Array[Dictionary] = [] # [{id, qty, durability, variant, meta}]
+# Runtime only. This also covers whole-array replacements by dynamic callers.
+var storage_revision := 0
+var storage_items: Array[Dictionary] = []:
+	set(value):
+		storage_items = value
+		storage_revision += 1
 var fridge_items: Array[Dictionary] = [] # [{id, qty, durability, variant, meta}] chilled food & fresh ingredients
 var migration_overflow: Array[Dictionary] = [] # Evacuated v1 room items when tent or storage is full (zero loss!)
 var rooms: Dictionary = {} # room_id -> {theme, floor_pattern, wallpaper, flooring, items: Array[{uid, id, x2, z2, rot, variant, meta}]}
@@ -95,7 +100,7 @@ func reset_fresh(_seed: int = 0) -> void:
 	roof_color = "terracotta"
 	siding_style = "cream_wood"
 	door_style = "arched_oak"
-	storage_items.clear()
+	edit_storage().clear()
 	fridge_items.clear()
 	migration_overflow.clear()
 	_furn_seq = 0
@@ -205,6 +210,13 @@ func get_storage_capacity() -> int:
 	if storage_upgrade_tier > 0 and storage_upgrade_tier <= STORAGE_UPGRADES.size():
 		base = int(STORAGE_UPGRADES[storage_upgrade_tier - 1]["capacity"])
 	return maxi(base, independent_storage_capacity)
+
+
+# Request the writable array only when mutating it or one of its entries.
+# Array and nested Dictionary writes bypass the property setter.
+func edit_storage() -> Array[Dictionary]:
+	storage_revision += 1
+	return storage_items
 
 
 func get_storage_used_count() -> int:
@@ -409,7 +421,7 @@ func _reanchor_room_wall_items(rid: String, out_items: Array, db_ref: IsleConten
 					"meta": evac_meta,
 				}
 				if stage >= 1 and get_storage_used_count() < get_storage_capacity():
-					storage_items.append(evac)
+					edit_storage().append(evac)
 				else:
 					migration_overflow.append(evac)
 				continue
@@ -546,6 +558,7 @@ func deliver_workbench_item(pockets: IslePocketsScript, db: IsleContentDBScript,
 
 
 func _append_or_merge_storage(iid: String, qty: int, durability: int, variant: String, meta: Dictionary, db: IsleContentDBScript) -> void:
+	storage_revision += 1
 	var norm_meta := IslePocketsScript.normalize_item_meta(iid, meta)
 	var lim := db.get_stack_limit(iid) if db != null else 1
 	if lim > 1:
@@ -780,6 +793,7 @@ func withdraw_to_pocket(storage_idx: int, qty: int, pockets: IslePocketsScript, 
 	if not pockets.can_add(iid, take, variant, taken_m):
 		return {"ok": false, "reason": "pocket_full"}
 	pockets.add_item(iid, take, int(st.get("durability", -1)), variant, taken_m)
+	storage_revision += 1
 	if have == take:
 		storage_items.remove_at(storage_idx)
 	else:
@@ -1050,6 +1064,7 @@ func apply_interior_op(
 		var dur := int(entry.get("durability", 0))
 		# Deduct 1 from source AFTER full validation, splitting FIFO freshness for stacked items/dishes!
 		if src == "storage":
+			storage_revision += 1
 			var have := maxi(1, int(entry.get("qty", 1)))
 			var sp_s := IsleFoodEcologyScript.pop_fifo_fresh_meta(iid, raw_meta, have, 1, db)
 			meta_d = (sp_s["taken_meta"] as Dictionary).duplicate(true)
@@ -1562,7 +1577,7 @@ func from_dict(d: Dictionary, db_ref: IsleContentDBScript = null) -> void:
 									"meta": _packed_meta(rd_out, it),
 								}
 								if stage >= 1 and get_storage_used_count() < get_storage_capacity():
-									storage_items.append(evac)
+									edit_storage().append(evac)
 								else:
 									migration_overflow.append(evac)
 								continue

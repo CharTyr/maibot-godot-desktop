@@ -87,7 +87,7 @@ static func debit(k, cid: String, debits: Dictionary) -> bool:
 			if not k.villagers.cabin.warehouse.erase(d.item.uid):
 				return false
 		else:
-			var slots := inventory(k, cid, d.source)
+			var slots: Array = k.home.edit_storage() if cid == "clover" else inventory(k, cid, d.source)
 			var left := int(d.item.get("qty", 1)) - int(d.qty)
 			if left == 0:
 				slots.remove_at(d.slot)
@@ -103,7 +103,7 @@ static func give_back(k, cid: String, it: Dictionary) -> bool:
 		return k.pockets.add_item(it.id, 1, -1, it.variant, it.meta).ok
 	if k.home.get_storage_used_count() >= k.home.get_storage_capacity():
 		return false
-	k.home.storage_items.append(it)
+	k.home.edit_storage().append(it)
 	return true
 
 

@@ -146,7 +146,7 @@ static func finish(tm: Map, home, snapshot: Dictionary, villagers = null) -> Dic
 			elif villagers != null and it.meta.get("yard_owner", p.get("owner", "")) == "starter_uchi" and villagers.add_item_to_villager_inventory("starter_uchi", it.id, false, it.variant, it.meta).ok:
 				continue
 			elif home.get_storage_used_count() < home.get_storage_capacity():
-				home.storage_items.append(it)
+				home.edit_storage().append(it)
 			else:
 				home.migration_overflow.append(it)
 	return {"moved": moved, "stored": stored, "message": "已随屋迁入 %d 件庭院陈设（%d 件因地形限制已收入暂存箱）" % [moved, stored]}

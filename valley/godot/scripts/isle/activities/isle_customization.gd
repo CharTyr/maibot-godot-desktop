@@ -239,7 +239,7 @@ static func customize_pocket_slot(
 	var meta_d := (live.get("meta", {}) as Dictionary).duplicate(true)
 	meta_d["customized"] = true
 	live["meta"] = meta_d
-	pockets.slots[slot_idx] = live
+	pockets.edit_slots()[slot_idx] = live
 	if nook_miles != null:
 		nook_miles.record_stat("items_customized", 1)
 	return {

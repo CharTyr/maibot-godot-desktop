@@ -1164,6 +1164,7 @@ func advance_running_freshness(
 	var st_cap_resolved := max_slots
 	var overflow_arr_ref: Variant = null
 	var st_arr_ref: Variant = null
+	var storage_spoilage := false
 	if home != null:
 		overflow_arr_ref = home.get("migration_overflow")
 		st_arr_ref = home.get("storage_items")
@@ -1174,6 +1175,7 @@ func advance_running_freshness(
 		if st_arr_ref is Array and amb_step > 0 and has_any_perishable(st_arr_ref as Array, db):
 			var r_s := _decay_item_list(st_arr_ref as Array, amb_step, false, db, st_cap_resolved, overflow_arr_ref)
 			total_spoiled += int(r_s["spoiled_count"])
+			storage_spoilage = storage_spoilage or int(r_s["spoiled_count"]) > 0
 			total_overflow += int(r_s.get("overflow_count", 0))
 			for nm_s: String in (r_s["spoiled_names"] as Array[String]):
 				if not spoiled_names.has(nm_s):
@@ -1200,6 +1202,7 @@ func advance_running_freshness(
 	if pockets != null and amb_step > 0 and has_any_perishable(pockets.slots as Array, db):
 		var r_p := _decay_pocket_slots(pockets, amb_step, db, st_arr_ref, st_cap_resolved, overflow_arr_ref)
 		total_spoiled += int(r_p["spoiled_count"])
+		storage_spoilage = storage_spoilage or int(r_p["spoiled_count"]) > 0
 		total_overflow += int(r_p.get("overflow_count", 0))
 		for nm_p: String in (r_p["spoiled_names"] as Array[String]):
 			if not spoiled_names.has(nm_p):
@@ -1210,6 +1213,7 @@ func advance_running_freshness(
 	if amb_step > 0 and has_any_perishable_tabletop(home, tile_map, db):
 		var r_tb := _decay_tabletop_and_picnic_dishes(home, tile_map, amb_step, db, st_arr_ref, st_cap_resolved, overflow_arr_ref)
 		total_spoiled += int(r_tb["spoiled_count"])
+		storage_spoilage = storage_spoilage or int(r_tb["spoiled_count"]) > 0
 		total_overflow += int(r_tb.get("overflow_count", 0))
 		for nm_tb: String in (r_tb["spoiled_names"] as Array[String]):
 			if not spoiled_names.has(nm_tb):
@@ -1217,6 +1221,10 @@ func advance_running_freshness(
 		any_changed = any_changed or bool(r_tb["changed"])
 		any_state_changed = any_state_changed or bool(r_tb["state_changed"])
 
+	# Expired stacks may also enter storage from pockets and served dishes.
+	# Advancing the freshness timer alone leaves available quantities intact.
+	if storage_spoilage and st_arr_ref is Array:
+		home.set("storage_items", st_arr_ref)
 	return {
 		"changed": any_changed,
 		"spoiled_count": total_spoiled,
@@ -1470,7 +1478,7 @@ static func _decay_pocket_slots(pockets: Variant, step_sec: int, db: IsleContent
 				spoiled_names.append(nm)
 			state_changed = true
 		if alive.is_empty():
-			pockets.slots[i] = {}
+			pockets.edit_slots()[i] = {}
 			if pockets.equipped_slot == i:
 				pockets.equipped_slot = -1
 		else:
@@ -1483,7 +1491,7 @@ static func _decay_pocket_slots(pockets: Variant, step_sec: int, db: IsleContent
 			md["fresh_u"] = alive
 			md["fresh_state"] = new_state
 			upd["meta"] = md
-			pockets.slots[i] = upd
+			pockets.edit_slots()[i] = upd
 	var overflow := 0
 	if spoiled_normal > 0:
 		overflow += _deposit_spoiled_safely(storage, _add_spoiled_to_pockets(pockets, spoiled_normal), capacity, overflow_arr)
@@ -1507,14 +1515,14 @@ static func _add_spoiled_to_pockets(pockets: Variant, qty: int, spoiled_meta: Di
 			var add_n := mini(rem, room)
 			if add_n > 0:
 				sd["qty"] = cur + add_n
-				pockets.slots[i] = sd
+				pockets.edit_slots()[i] = sd
 				rem -= add_n
 	for i in range(pockets.slots.size()):
 		if rem <= 0:
 			break
 		if (pockets.slots[i] as Dictionary).is_empty():
 			var add_n := mini(rem, 10)
-			pockets.slots[i] = {"id": "spoiled_food", "qty": add_n, "durability": 0, "variant": "", "meta": spoiled_meta.duplicate(true)}
+			pockets.edit_slots()[i] = {"id": "spoiled_food", "qty": add_n, "durability": 0, "variant": "", "meta": spoiled_meta.duplicate(true)}
 			rem -= add_n
 	return rem
 

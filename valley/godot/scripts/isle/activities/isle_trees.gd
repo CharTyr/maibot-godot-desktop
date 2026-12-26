@@ -385,7 +385,7 @@ func eat_from_pocket(slot_idx: int, hungry := false) -> Dictionary:
 		if left > 1:
 			md["sips_left"] = left - 1
 			sd["meta"] = md
-			pockets.slots[slot_idx] = sd
+			pockets.edit_slots()[slot_idx] = sd
 			if nook_miles != null:
 				nook_miles.record_stat("coffee_sipped", 1)
 			return {"ok": true, "item_id": iid, "gained": gained_sip, "stamina": stamina.current, "sips_left": left - 1}

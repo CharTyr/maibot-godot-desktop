@@ -332,6 +332,14 @@ var _last_context_target: Dictionary = {}
 var _nearby_entries: Array[Dictionary] = []
 var terraform_strokes := Strokes.new()
 var _terraform_hover_cell: Vector2i = Vector2i(-1, -1)
+var _terraform_map_id := 0
+var _terraform_cells := {}
+var _terraform_acres := {}
+var _terraform_last_cell: Vector2i
+var _terraform_before: Vector3i
+var _terraform_after: Vector3i
+var terraform_refresh_count := 0
+var last_terraform_refresh := {}
 var _temporary_tool_visible := false
 var _test_force_photo_fail: bool = false
 var _wake_trail: Array[Dictionary] = [] # [{pos: Vector3, age: float, life: float}] for snow footprints & grass parting!
@@ -1240,6 +1248,8 @@ var _fishing_quota_world_id: String = ""
 
 
 func _on_session_world_imported() -> void:
+	_terraform_cells.clear()
+	_terraform_acres.clear()
 	_cancel_fell_tree_sequence()
 	if nook_miles != null:
 		harbor_identity = nook_miles.harbor_identity
@@ -15054,8 +15064,6 @@ func _on_design_ground(design_id: String) -> void:
 	)
 	if bool(res.get("ok", false)):
 		ValleyPocketUiTheme.play_sfx("confirm", self)
-		if world_props != null:
-			world_props.sync_m5_world_effects(diving, designs)
 		if ui_root != null:
 			ui_root.design_modal.set_status("已铺设地砖图案")
 		_sync_terraform({"cells": [pc], "dirty_acres": terraforming.compute_dirty_acres_with_halo(pc.x, pc.y)}, before)
@@ -15672,6 +15680,7 @@ func _collect_active_npc_cells() -> Array[Vector2i]:
 
 
 func _deactivate_terraforming_helmet() -> void:
+	_flush_terraform_visuals()
 	terraform_strokes = Strokes.new()
 	_set_build_grid(false, Vector2i(-1, -1))
 	_terraform_hover_cell = Vector2i(-1, -1)
@@ -15802,22 +15811,64 @@ func _build_command(command: String) -> void:
 
 
 func _sync_terraform(res: Dictionary, before: Vector3i) -> void:
-	var dirty: Array = res.dirty_acres
-	if terrain_chunks != null:
-		terrain_chunks.patch_grid_data_cells(res.cells)
-		for ac: Vector2i in dirty:
-			terrain_chunks.rebuild_acre(ac.x, ac.y)
 	if tile_nav != null:
 		# 路面只影响通行成本。按地图的分区版本刷新，保留已有连通表。
 		tile_nav._ensure_synced()
 	if sea_field != null and not tile_map.is_lake() and res.get("sea_changed", false):
 		sea_field.rebuild(tile_map, tile_nav)
+	var drawing := terraform_strokes.drawing
+	# 同帧可再次拾取地形。道路和倒角不会改变碰撞行。
+	if drawing and terrain_chunks != null and before.y != tile_map.nav_revision:
+		for cell: Vector2i in res.cells:
+			terrain_chunks.patch_terraform_colliders(cell)
+
+	if _terraform_map_id != tile_map.get_instance_id():
+		_terraform_map_id = tile_map.get_instance_id()
+		_terraform_cells.clear()
+		_terraform_acres.clear()
+	if _terraform_cells.is_empty():
+		_terraform_before = before
+		if drawing:
+			# 等本帧输入和悬停拾取全部完成，再提交去重后的区块和纹理。
+			get_tree().create_timer(0.0).timeout.connect(_flush_terraform_visuals)
+	elif before != _terraform_after:
+		_terraform_before = Vector3i(-1, -1, -1)
+	_terraform_after = tile_map.get_terrain_revisions()
+	for cell: Vector2i in res.cells:
+		_terraform_cells[cell] = true
+		_terraform_last_cell = cell
+	for acre: Vector2i in res.dirty_acres:
+		_terraform_acres[acre] = true
+	if not drawing:
+		_flush_terraform_visuals()
+
+
+func _flush_terraform_visuals() -> void:
+	if _terraform_cells.is_empty() or _shutdown_done:
+		return
+	var start := Time.get_ticks_usec()
+	var cells := _terraform_cells.keys()
+	var acres := _terraform_acres.keys()
+	_terraform_cells.clear()
+	_terraform_acres.clear()
+	if _terraform_map_id != tile_map.get_instance_id() or (terrain_chunks != null and terrain_chunks.tile_map != tile_map):
+		last_terraform_refresh = {"frame": Engine.get_process_frames(), "skipped_reason": "map_changed"}
+		return
+	var rebuilt := 0
+	if terrain_chunks != null:
+		terrain_chunks.patch_grid_data_cells(cells)
+		for ac: Vector2i in acres:
+			terrain_chunks.rebuild_acre(ac.x, ac.y)
+			rebuilt += 1
 	if world_props != null:
-		var c: Vector2i = res.cells.back()
-		world_props.sync_active_props(IsleTileMapScript.cell_to_acre(c.x, c.y), 1, true)
+		world_props.sync_active_props(IsleTileMapScript.cell_to_acre(_terraform_last_cell.x, _terraform_last_cell.y), 1, true)
 		world_props.sync_m5_world_effects(diving, designs)
 	if ui_root != null and ui_root.hud != null:
-		ui_root.hud.rebuild_minimap_texture(false, res.cells, before)
+		var stale := _terraform_after != tile_map.get_terrain_revisions()
+		ui_root.hud.rebuild_minimap_texture(stale, cells, _terraform_before)
+	terraform_refresh_count += 1
+	last_terraform_refresh = {"frame": Engine.get_process_frames(), "cells": cells.size(), "rebuilt_acres": rebuilt,
+		"elapsed_us": Time.get_ticks_usec() - start}
 
 
 func terraform_apply_op(target_cell: Vector2i = Vector2i(-1, -1), cliff_raise: bool = true, chamfer_bit: int = 0) -> Dictionary:
@@ -15836,7 +15887,10 @@ func terraform_apply_op(target_cell: Vector2i = Vector2i(-1, -1), cliff_raise: b
 		var op_k := String(res.op)
 		var rb_t0 := Time.get_ticks_usec()
 		_sync_terraform(res, before)
-		res.rebuild_ms = float(Time.get_ticks_usec() - rb_t0) / 1000.0
+		if terraform_strokes.drawing:
+			res.visuals_queued = true
+		else:
+			res.rebuild_ms = float(Time.get_ticks_usec() - rb_t0) / 1000.0
 		if world_props != null:
 			world_props.spawn_terraform_puff(tile_map.cell_center_world(tc.x, tc.y), op_k in ["carve_water", "carve_waterfall", "carve_sea"])
 		_play_world_foley("water_plop" if op_k in ["carve_water", "carve_waterfall"] else "wood_tap")

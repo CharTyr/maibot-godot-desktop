@@ -422,6 +422,22 @@ func patch_grid_data_cells(cells: Array, radius: int = 2) -> void:
 		_sync_water_depth_texture()
 
 
+func patch_terraform_colliders(cell: Vector2i) -> void:
+	# 地形拾取和移动发生在同一帧，当前行的物理形状需先于整区网格生效。
+	var acre := IsleTileMapScript.cell_to_acre(cell.x, cell.y)
+	if not _chunks.has(acre):
+		ensure_route_ground([tile_map.cell_center_world(cell.x, cell.y)])
+		return
+	var chunk: Dictionary = _chunks[acre]
+	var zc := IsleTileMapScript.cell_center_xz(cell.x, cell.y).y
+	for body: StaticBody3D in [chunk.land_body, chunk.water_body, chunk.cliff_body]:
+		for shape: CollisionShape3D in body.get_children():
+			if shape.position.z == zc:
+				shape.free()
+	var x0 := acre.x * IsleTileMapScript.ACRE_SIZE
+	_build_row_colliders(chunk.land_body, chunk.water_body, chunk.cliff_body, x0, x0 + IsleTileMapScript.ACRE_SIZE, cell.y)
+
+
 func apply_time_of_day(
 	time_shade_bias: float,
 	night_tint: Color,

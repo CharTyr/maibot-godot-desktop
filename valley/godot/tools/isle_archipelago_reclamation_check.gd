@@ -102,7 +102,7 @@ func _run() -> void:
 						check(nav.are_cells_connected(start, c, true, true), "pole access %s %s" % [c, label])
 				check(counts.get("rock", 0) == 6 and counts.get("fruit_tree", 0) >= 14 and counts.get("cedar_tree", 0) + counts.get("hardwood_tree", 0) >= 24, "resources " + label)
 	_check_vault()
-	_check_construction()
+	await _check_construction()
 	print("ISLE_ARCHIPELAGO_RECLAMATION failures: ", failures)
 	quit(1 if failures else 0)
 
@@ -278,7 +278,135 @@ func _check_construction() -> void:
 	tf.set_active_mode("water")
 	tf.water_op = "carve_freshwater"
 	check(k.terraform_apply_op(c).ok and nav._walkable_bits[idx] == 0 and not nav._comp_valid[0], "water invalidates reachability immediately")
+	await _check_frame_strokes(k)
 	k.toggle_terraforming_helmet_op(0)
 	check(k.terraform_strokes.undo.is_empty() and k.terraform_strokes.redo.is_empty(), "closing clears history")
 	k.shutdown_kernel()
 	k.free()
+
+
+func _check_frame_strokes(k: Kernel) -> void:
+	k.process_mode = Node.PROCESS_MODE_DISABLED
+	await process_frame
+	var tm := k.tile_map
+	var chunks := k.terrain_chunks
+	var hud := k.ui_root.hud
+	var journal := k.terraform_strokes
+	var tf := k.terraforming
+	var bag := k.pockets
+	var ledger := Ledger.new(bag, k.home)
+	for z in range(8, 16):
+		for x in range(6, 22):
+			tm.set_ground(x, z, G.GRASS)
+			tm.set_height(x, z, 1)
+			tm.set_path(x, z, 0)
+	k.tile_nav.rebuild_all()
+	chunks.sync_grid_data_texture()
+	chunks.rebuild_acre(0, 0)
+	chunks.rebuild_acre(1, 0)
+	hud.rebuild_minimap_texture(true)
+	bag.slots.fill({})
+	bag.add_item("stone", 3)
+	k.home.storage_items.assign([{"id":"stone", "qty":5, "variant":"", "meta":{}, "durability":0}])
+	tf.set_active_mode("path")
+	tf.set_selected_path(Map.PathKind.STONE)
+	var uploads := chunks.grid_texture_uploads
+	var depths := chunks.water_depth_rebuilds
+	var refreshes := k.terraform_refresh_count
+	journal.begin(Vector2i(7, 11), 1)
+	for point in journal.line_to(Vector2i(14, 11)):
+		var res := k.terraform_apply_op(point)
+		var left := 14 - point.x
+		check(res.ok and res.visuals_queued and tm.get_path(point.x, 11) == Map.PathKind.STONE, "path committed %s" % point)
+		check(ledger.available("stone") == left and bag.count_item("stone") == maxi(0, left - 5), "path pocket first %s" % point)
+		check(k.tile_nav._cost_buf[Map.idx(point.x, 11)] == Nav.COST_PAVED_ROAD, "path navigation immediate %s" % point)
+	journal.finish()
+	check(k.terraform_refresh_count == refreshes and chunks.grid_texture_uploads == uploads, "multi-cell brush queues visuals")
+	await process_frame
+	check(k.terraform_refresh_count == refreshes + 1 and k.last_terraform_refresh.rebuilt_acres == 1, "eight roads rebuild one acre")
+	check(chunks.grid_texture_uploads == uploads + 1 and chunks.last_grid_patch_pixels == 60 and chunks.water_depth_rebuilds == depths, "eight roads upload one grid, zero depth")
+	check(hud.last_minimap_pixels == 8 and journal.undo.back().size() == 8, "eight roads shade eight pixels and make one stroke")
+	var road := hud._minimap_img.get_data()
+	hud.rebuild_minimap_texture(true)
+	check(road == hud._minimap_img.get_data(), "eight roads match full minimap")
+	print("ROAD_STROKE ", k.last_terraform_refresh)
+	k._build_command("undo")
+	check(ledger.available("stone") == 8 and bag.count_item("stone") == 3 and hud._minimap_img.get_data() != road, "road undo restores original stock sources")
+	k._build_command("redo")
+	check(ledger.available("stone") == 0 and hud._minimap_img.get_data() == road, "road redo returns exact pixels")
+
+	bag.add_item("stone", 3)
+	refreshes = k.terraform_refresh_count
+	journal.begin(Vector2i(8, 12), 1)
+	for point in journal.line_to(Vector2i(12, 12)):
+		var res := k.terraform_apply_op(point)
+		var paid := point.x <= 10
+		check(res.ok == paid and (paid or res.reason == "missing_material"), "shortage result %s" % point)
+		check(ledger.available("stone") == maxi(0, 10 - point.x) and tm.get_path(point.x, 12) == (Map.PathKind.STONE if paid else 0), "shortage stock and map %s" % point)
+	journal.finish()
+	await process_frame
+	check(k.terraform_refresh_count == refreshes + 1 and k.last_terraform_refresh.cells == 3 and journal.undo.back().size() == 3, "only three successful cells count after shortage")
+	var partial := hud._minimap_img.get_data()
+	hud.rebuild_minimap_texture(true)
+	check(partial == hud._minimap_img.get_data(), "shortage keeps earlier successful pixels")
+	k._build_command("undo")
+	check(ledger.available("stone") == 3 and tm.get_path(10, 12) == 0, "short stroke undo")
+	k._build_command("redo")
+	check(ledger.available("stone") == 0 and hud._minimap_img.get_data() == partial, "short stroke redo")
+
+	tf.set_active_mode("water")
+	tf.water_op = "carve_freshwater"
+	refreshes = k.terraform_refresh_count
+	uploads = chunks.grid_texture_uploads
+	depths = chunks.water_depth_rebuilds
+	journal.begin(Vector2i(12, 13), 1)
+	for point in journal.line_to(Vector2i(19, 13)):
+		var res := k.terraform_apply_op(point)
+		check(res.ok and tm.is_freshwater_cell(point.x, 13) and k.tile_nav._walkable_bits[Map.idx(point.x, 13)] == 0, "cross-acre water immediate %s" % point)
+		var chunk: Dictionary = chunks._chunks[Map.cell_to_acre(point.x, 13)]
+		var at := Map.cell_center_xz(point.x, 13)
+		check(_covers(chunk.water_body, at) and not _covers(chunk.land_body, at), "row collision before drawing %s" % point)
+	journal.finish()
+	await process_frame
+	check(k.terraform_refresh_count == refreshes + 1 and k.last_terraform_refresh.rebuilt_acres == 2, "cross-acre stroke rebuilds two acres")
+	check(chunks.grid_texture_uploads == uploads + 1 and chunks.water_depth_rebuilds == depths + 1, "cross-acre water uploads grid and depth once")
+	check(hud.last_minimap_pixels == 8, "cross-acre minimap shades eight cells")
+	var grid := chunks._grid_data_img.get_data()
+	var depth := chunks._water_depth_img.get_data()
+	var water := hud._minimap_img.get_data()
+	chunks.sync_grid_data_texture()
+	chunks._sync_water_depth_texture()
+	hud.rebuild_minimap_texture(true)
+	check(grid == chunks._grid_data_img.get_data() and depth == chunks._water_depth_img.get_data() and water == hud._minimap_img.get_data(), "cross-acre grid, depth, minimap match full redraw")
+	print("WATER_STROKE ", k.last_terraform_refresh)
+	k._build_command("undo")
+	check(k.tile_nav.is_walkable(16, 13) and hud._minimap_img.get_data() == partial, "cross-acre undo restores both banks")
+	k._build_command("redo")
+	check(not k.tile_nav.is_walkable(16, 13) and hud._minimap_img.get_data() == water and chunks._water_depth_img.get_data() == depth, "cross-acre redo restores depth")
+
+	# 当帧出现第二笔输入时，合并绘制但保留两次独立撤销。
+	tf.set_active_mode("path")
+	tf.set_selected_path(Map.PathKind.DIRT)
+	refreshes = k.terraform_refresh_count
+	for x in [8, 9]:
+		k._update_brush({"ok": true, "cell": Vector2i(x, 14)}, true)
+		k._finish_brush()
+	await process_frame
+	check(k.terraform_refresh_count == refreshes + 1 and k.last_terraform_refresh.cells == 2, "two input events share one visual refresh")
+	k._build_command("undo")
+	check(tm.get_path(8, 14) == Map.PathKind.DIRT and tm.get_path(9, 14) == 0, "separate brush history in one frame")
+	k._update_brush({"ok": true, "cell": Vector2i(10, 14)}, true)
+	k._finish_brush()
+	uploads = chunks.grid_texture_uploads
+	chunks.tile_map = Map.new()
+	await process_frame
+	check(chunks.grid_texture_uploads == uploads and k.last_terraform_refresh.get("skipped_reason") == "map_changed", "old stroke cannot paint another map")
+	chunks.tile_map = tm
+
+
+func _covers(body: StaticBody3D, at: Vector2) -> bool:
+	for collider: CollisionShape3D in body.get_children():
+		var box := collider.shape as BoxShape3D
+		if collider.position.z == at.y and absf(collider.position.x - at.x) < box.size.x * 0.5:
+			return true
+	return false

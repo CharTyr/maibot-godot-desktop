@@ -22,6 +22,7 @@ func _assert(cond: bool, msg: String) -> void:
 
 
 func _nav_hash(nav: Variant) -> String:
+	nav._ensure_synced()
 	return PackedByteArray(nav._walkable_bits).hex_encode().sha256_text()
 
 

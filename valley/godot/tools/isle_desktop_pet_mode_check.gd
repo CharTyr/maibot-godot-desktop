@@ -223,6 +223,10 @@ func _run() -> void:
 		"3.12 Suspended island 3D and UI SubViewports shrink to 2x2 during Desktop Pet Mode"
 	)
 	var chem_node: Node = (k.interior_stage.get("_context_chemistry") as Node) if k.interior_stage != null else null
+	var streaks: int = k.world_props._meteor_streaks.size()
+	k.world_props.spawn_sky_meteor_streak(Vector3.ZERO)
+	_assert(k.world_props._meteor_streaks.size() == streaks, "Paused visuals do not accumulate meteors")
+	_assert(k.trigger_harbor_group_photo_capture("test").get("reason") == "desktop_pet_active", "Desktop pet cannot capture a disabled viewport")
 	var out_chem_node: Node = (k.world_props.get("_context_chemistry") as Node) if k.world_props != null else null
 	_assert(
 		not game.is_processing()

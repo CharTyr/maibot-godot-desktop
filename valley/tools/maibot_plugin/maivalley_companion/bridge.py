@@ -552,12 +552,22 @@ class MaiValleyCompanionBridge:
 
         return self._run_readonly(_do)
 
-    def poll_proactive_moments(self, cursor: int = 0) -> Dict[str, Any]:
+    def poll_proactive_moments(self, cursor: int = 0, *, cursors: Optional[Dict[str, int]] = None) -> Dict[str, Any]:
         def _do(sess: _GatewaySession) -> Dict[str, Any]:
-            res = sess.call("events.read", {"cursor": int(cursor), "limit": 25})
+            start = int(cursor)
+            res = sess.call("events.read", {"cursor": start, "limit": 25})
+            stream = str(res.get("stream_id", ""))
+            key = json.dumps([sess.host, sess.port, sess.char_id, stream])
+            wanted = cursors.get(key, 0) if cursors is not None else start
+            if int(res.get("latest_cursor", wanted)) < wanted:
+                wanted = 0
+            if wanted != start:
+                res = sess.call("events.read", {"cursor": wanted, "limit": 25})
+                if str(res.get("stream_id", "")) != stream:
+                    return {"ok": False, "reason": "stream_changed"}
             events = res.get("events", []) if isinstance(res, dict) else []
             moments: List[Dict[str, Any]] = []
-            next_cursor = int(res.get("cursor", cursor)) if isinstance(res, dict) else int(cursor)
+            next_cursor = int(res.get("cursor", wanted))
             for ev in events:
                 if not isinstance(ev, dict):
                     continue
@@ -566,7 +576,7 @@ class MaiValleyCompanionBridge:
                         "event_id": int(ev.get("cursor", 0)),
                         "payload": ev.get("payload", {}),
                     })
-            return {"ok": True, "moments": moments, "next_cursor": next_cursor}
+            return {"ok": True, "moments": moments, "next_cursor": next_cursor, "stream_key": key}
 
         return self._run_readonly(_do)
 

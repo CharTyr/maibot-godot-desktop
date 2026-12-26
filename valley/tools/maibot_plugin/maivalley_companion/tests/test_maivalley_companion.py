@@ -190,7 +190,9 @@ class _MockGatewayServer:
             cursor = int(params.get("cursor", 0))
             evs = [e for e in self.proactive_events if int(e["cursor"]) > cursor]
             nxt = max([cursor] + [int(e["cursor"]) for e in evs])
-            return self._ok(rid, {"ok": True, "events": evs, "cursor": nxt})
+            return self._ok(rid, {"ok": True, "events": evs, "cursor": nxt,
+                                  "stream_id": getattr(self, "stream_id", "first"),
+                                  "latest_cursor": max((e["cursor"] for e in self.proactive_events), default=0)})
 
         if method == "action.submit":
             if not st.get("lease_id"):
@@ -214,7 +216,7 @@ class _FakeCtx:
         if name == "chat.open_session":
             return {"stream_id": "md5stream001"}
         if name == "maisaka.proactive.trigger":
-            return {"success": True}
+            return {"success": not getattr(self, "fail_trigger", False)}
         return None
 
 
@@ -387,7 +389,16 @@ class MaiValleyCompanionPluginTests(unittest.TestCase):
                     "kind": "companion_moment",
                     "payload": {"text": "麦麦刚才在海边钓到一条大鲈鱼！"},
                 })
+                ctx.fail_trigger = True
+                self.assertEqual(await plugin.poll_and_trigger_proactive_once(), 0)
+                ctx.fail_trigger = False
+                self.srv.proactive_events.append({"cursor": 43, "kind": "companion_moment", "payload": {"text": "又钓到一条！"}})
                 triggered = await plugin.poll_and_trigger_proactive_once()
+                self.assertEqual(ctx.cap_calls[-1]["kwargs"]["metadata"]["event_id"], 42)
+                self.assertEqual(await plugin.poll_and_trigger_proactive_once(), 1)
+                self.assertEqual(ctx.cap_calls[-1]["kwargs"]["metadata"]["event_id"], 43)
+                self.srv.proactive_events.pop()
+                self.srv.proactive_events[0]["cursor"] = 43
                 self.assertEqual(triggered, 1)
                 cap_names = [c["name"] for c in ctx.cap_calls]
                 self.assertIn("chat.open_session", cap_names)
@@ -397,6 +408,13 @@ class MaiValleyCompanionPluginTests(unittest.TestCase):
                 self.assertFalse((PLUGIN_ROOT / "moment_cursor.json").exists())
 
                 # Second poll with same cursor emits 0 duplicates
+                self.assertEqual(await plugin.poll_and_trigger_proactive_once(), 0)
+                self.srv.stream_id = "second"
+                self.assertEqual(await plugin.poll_and_trigger_proactive_once(), 1)
+                self.srv.stream_id = "first"
+                self.assertEqual(await plugin.poll_and_trigger_proactive_once(), 0)
+                self.srv.proactive_events[0]["cursor"] = 1
+                self.assertEqual(await plugin.poll_and_trigger_proactive_once(), 1)
                 self.assertEqual(await plugin.poll_and_trigger_proactive_once(), 0)
                 await plugin.on_unload()
 

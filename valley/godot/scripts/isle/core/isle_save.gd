@@ -638,7 +638,58 @@ func open_slot(slot_name: String) -> Dictionary:
 	}
 
 
+static func _slot_owner_alive(pid: int) -> bool:
+	if pid == OS.get_process_id():
+		return true
+	if OS.get_name() in ["macOS", "Linux"]:
+		# On Unix OS.is_process_running can only inspect children of this game.
+		# ps returns 1 for an absent PID. Fail closed if the query cannot run.
+		return OS.execute("/bin/ps", ["-p", str(pid), "-o", "pid="]) != 1
+	if OS.get_name() == "Windows":
+		return OS.is_process_running(pid)
+	return true
+
+
+# Hold one native slot lock across validation, backup, replacement and readback.
+# Keep it outside the slot so deleting an unstarted draft cannot release it early.
+func _with_slot_lock(slot_name: String, operation: Callable) -> Dictionary:
+	if OS.has_feature("web"):
+		return operation.call()
+	var root := ProjectSettings.globalize_path(root_dir)
+	if DirAccess.make_dir_recursive_absolute(root) != OK:
+		return {"ok": false, "reason": "mkdir_failed"}
+	var lock := root.path_join(".write-" + _sanitize_slot(slot_name))
+	var busy := {"ok": false, "status": "rolled_back", "reason": "slot_busy"}
+	if DirAccess.make_dir_absolute(lock) != OK:
+		# Only reclaim a marker whose owning process has exited. A concurrent
+		# contender must remove that exact marker before it can replace the lock.
+		var parent := DirAccess.open(root)
+		if parent == null or parent.is_link(lock.get_file()) or not DirAccess.dir_exists_absolute(lock):
+			return busy
+		var owners := DirAccess.get_files_at(lock)
+		if owners.size() != 1 or not owners[0].is_valid_int() or int(owners[0]) <= 0:
+			return busy
+		if _slot_owner_alive(int(owners[0])) or DirAccess.remove_absolute(lock.path_join(owners[0])) != OK:
+			return busy
+		if DirAccess.remove_absolute(lock) != OK or DirAccess.make_dir_absolute(lock) != OK:
+			return busy
+	var owner := lock.path_join(str(OS.get_process_id()))
+	var marker := FileAccess.open(owner, FileAccess.WRITE)
+	if marker == null:
+		DirAccess.remove_absolute(lock)
+		return busy
+	marker.close()
+	var result: Dictionary = operation.call()
+	DirAccess.remove_absolute(owner)
+	DirAccess.remove_absolute(lock)
+	return result
+
+
 func save_slot_atomic(slot_name: String, world_dict: Dictionary, next_generation: int, expected_prev_generation: int = -1) -> Dictionary:
+	return _with_slot_lock(slot_name, _save_slot_locked.bind(slot_name, world_dict, next_generation, expected_prev_generation))
+
+
+func _save_slot_locked(slot_name: String, world_dict: Dictionary, next_generation: int, expected_prev_generation: int) -> Dictionary:
 	var dir_p := slot_dir(slot_name)
 	var mk_err := DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(dir_p))
 	if mk_err != OK:
@@ -678,9 +729,11 @@ func save_slot_atomic(slot_name: String, world_dict: Dictionary, next_generation
 				_slot_primary_cache.erase(slot_key)
 				return {"ok": false, "status": "rolled_back", "reason": "primary_corrupted_on_disk_refuse_overwrite", "primary_error": String(old_chk.get("reason", "corrupt"))}
 			var actual_gen := int(old_chk.get("generation", -1))
-			_slot_primary_cache[slot_key] = {"gen": actual_gen, "size": old_bytes.size(), "raw_sha256": old_sha}
 			if expected_prev_generation > 0 and actual_gen != expected_prev_generation:
 				return {"ok": false, "status": "rolled_back", "reason": "primary_generation_mismatch_on_disk"}
+			if expected_prev_generation > 0 and cached_v is Dictionary and cached_v.get("gen") == expected_prev_generation:
+				return {"ok": false, "status": "rolled_back", "reason": "primary_changed_on_disk"}
+			_slot_primary_cache[slot_key] = {"gen": actual_gen, "size": old_bytes.size(), "raw_sha256": old_sha}
 			if old_bytes.is_empty():
 				return {"ok": false, "status": "rolled_back", "reason": "backup_read_failed"}
 
@@ -766,6 +819,10 @@ static func sync_web_idbfs(reason: String = "") -> void:
 	JavaScriptBridge.eval("""
 		(function(rsn){
 			try {
+				if (typeof window._mvPersistSave === 'function') {
+					window._mvPersistSave(rsn);
+					return;
+				}
 				if (typeof window._mvSyncIdbfs === 'function') {
 					window._mvSyncIdbfs(rsn);
 					return;
@@ -1235,7 +1292,25 @@ static func _remove_dir_recursive_within(target_abs: String, root_abs: String) -
 	return DirAccess.remove_absolute(clean_target)
 
 
+func delete_unstarted_slot(slot_name: String, generation: int) -> Dictionary:
+	return _with_slot_lock(slot_name, _delete_unstarted_locked.bind(slot_name, generation))
+
+
+func _delete_unstarted_locked(slot_name: String, generation: int) -> Dictionary:
+	var cached: Dictionary = _slot_primary_cache.get(_sanitize_slot(slot_name), {})
+	if cached.get("gen") != generation or generation < 1 or generation > 2:
+		return {"ok": false, "reason": "draft_changed"}
+	var bytes := FileAccess.get_file_as_bytes(primary_path(slot_name))
+	if bytes.is_empty() or _sha256_bytes(bytes) != cached.get("raw_sha256"):
+		return {"ok": false, "reason": "draft_changed"}
+	return _delete_slot_locked(slot_name)
+
+
 func delete_slot(slot_name: String) -> Dictionary:
+	return _with_slot_lock(slot_name, _delete_slot_locked.bind(slot_name))
+
+
+func _delete_slot_locked(slot_name: String) -> Dictionary:
 	var raw_clean := slot_name.strip_edges().to_lower()
 	if raw_clean.is_empty() or _sanitize_slot(raw_clean) != raw_clean:
 		return {"ok": false, "reason": "invalid_slot_name"}

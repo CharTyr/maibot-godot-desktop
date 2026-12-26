@@ -814,6 +814,7 @@ export interface PrivateCardView {
 
 export interface TabletopLegalActionHint {
   op: TabletopActionOp;
+  label?: string;
   piece_ids?: string[];
   piece_uid?: string;
   stop_ids?: string[];
@@ -6126,8 +6127,6 @@ function buildLegalActionsForSeat(
       });
     }
 
-    const skillIds: string[] = [];
-    const skillPieceIds: string[] = [];
     for (const p of ownedPieces) {
       const tpl = getPieceTemplate(session, p.template_id);
       if (!tpl) continue;
@@ -6159,16 +6158,13 @@ function buildLegalActionsForSeat(
           stop_id: p.stop_id,
         };
         if (!evaluateConditionList(session, sk.cond, sCtx)) continue;
-        if (!skillIds.includes(sk.id)) skillIds.push(sk.id);
-        if (!skillPieceIds.includes(p.id)) skillPieceIds.push(p.id);
+        hints.push({
+          op: "use_skill",
+          piece_uid: p.id,
+          skill_id: sk.id,
+          label: `技能：${sk.name || sk.id}`,
+        });
       }
-    }
-    if (skillIds.length > 0) {
-      hints.push({
-        op: "use_skill",
-        piece_ids: skillPieceIds,
-        skill_ids: skillIds,
-      });
     }
     if (myCardUids.length > 0) {
       hints.push({ op: "play_card", card_uids: myCardUids });

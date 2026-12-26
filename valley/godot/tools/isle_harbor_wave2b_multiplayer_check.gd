@@ -502,6 +502,9 @@ func _test_phase4_escrow_shared_items_and_gifts(cat: ValleyCatalog) -> void:
 	_assert(found_in_storage, "3.19 overflowed furn_bookshelf present in home.storage")
 
 	# Free 2 pocket slots for drop_claimed gift receipt + anti-laundering roundtrip!
+	k2.harbor_net.gift_receipts_enabled = true
+	k2.harbor_net.current_room_id = "gift_test"
+	k2.harbor_net.record_sent_for_test = true
 	k2.session.commit_op("test", "clear_two_weed_slots", func() -> Dictionary:
 		var cleared := 0
 		for si in range(k2.pockets.capacity):
@@ -512,6 +515,7 @@ func _test_phase4_escrow_shared_items_and_gifts(cat: ValleyCatalog) -> void:
 					break
 		k2.nook_miles.add_harbor_escrow({
 			"escrow_id": "given_drop_1",
+			"gift_room": k2.harbor_net.gift_room_key(),
 			"kind": "drop",
 			"furn_uid": "",
 			"drop_uid": "d_given_1",
@@ -521,18 +525,37 @@ func _test_phase4_escrow_shared_items_and_gifts(cat: ValleyCatalog) -> void:
 		return {"ok": true}
 	)
 	var my_fp2 := String(k2.harbor_identity.ensure_identity().get("fp_id", ""))
-	k2.harbor_shared_items.on_drop_claimed({
+	k2.harbor_shared_items.reconcile_harbor_escrow(false)
+	_assert(k2.nook_miles.harbor_escrow.size() == 1, "Disconnect timeout cannot refund an unresolved gift")
+	var given := {
 		"drop_uid": "d_given_1",
 		"client_drop_id": "given_drop_1",
 		"owner_fp": my_fp2,
 		"claimer_fp": "hb_8888888888888888",
 		"reclaimed": false,
 		"granted_item": {},
-	})
+	}
+	k2.harbor_shared_items.reconcile_against_welcome(false, [], [], [given])
+	_assert(k2.nook_miles.harbor_escrow.size() == 1, "Owner receipt prevents speculative refund on reconnect")
+	k2.harbor_shared_items.on_drop_claimed(given)
 	_assert(k2.nook_miles.harbor_escrow.is_empty(), "3.20 owner harbor_escrow cleared permanently when peer claims drop")
 
 	# Receive peer's gift via drop_claimed -> harbor_gift: true + sell_price_override: 0!
 	k2.harbor_shared_items.on_drop_claimed({
+		"drop_uid": "missing_hash", "owner_fp": "hb_7777777777777777", "claimer_fp": my_fp2,
+		"granted_item": {"id": "ugc_old", "qty": 1},
+	})
+	_assert(not k2.nook_miles.has_delivered_tabletop_drop_uid("missing_hash"), "Missing UGC hash cannot acknowledge a substitute")
+	var dummy := {"name": "bad", "blueprint": {}}
+	var bad_hash := String(k2.harbor_net.compute_blob_hash_and_bytes(dummy).hash)
+	k2.harbor_net.inject_blob_for_test(bad_hash, dummy)
+	var stools := k2.pockets.count_item("furn_camp_stool")
+	k2.harbor_shared_items.on_drop_claimed({
+		"drop_uid": "invalid_gift", "owner_fp": "hb_7777777777777777", "claimer_fp": my_fp2,
+		"granted_item": {"id": "ugc_test", "bp_hash": bad_hash, "qty": 1},
+	})
+	_assert(not k2.nook_miles.has_delivered_tabletop_drop_uid("invalid_gift") and k2.pockets.count_item("furn_camp_stool") == stools, "Failed tracked blueprint registration cannot acknowledge a substitute")
+	var won := {
 		"drop_uid": "d_won_1",
 		"client_drop_id": "peer_drop_1",
 		"owner_fp": "hb_7777777777777777",
@@ -550,7 +573,12 @@ func _test_phase4_escrow_shared_items_and_gifts(cat: ValleyCatalog) -> void:
 				"sell_price_override": 0,
 			},
 		},
-	})
+	}
+	k2.harbor_shared_items.on_drop_claimed(won)
+	for n in range(130):
+		k2.nook_miles.mark_tabletop_drop_uid_delivered("other_%d" % n)
+	k2.harbor_shared_items.on_drop_claimed(won)
+	_assert(k2.pockets.count_item("furn_wooden_chair") == 1 and k2.harbor_net.sent_frames_log.any(func(fr: Dictionary) -> bool: return fr.t == "gift_ack" and fr.drop_uid == "d_won_1"), "Receipt replay grants once and acknowledges persisted delivery")
 	var gift_slot := _find_pocket_slot(k2, "furn_wooden_chair")
 	_assert(gift_slot >= 0, "3.21 won Harbor gift delivered to pockets", gift_slot)
 	var g_meta: Dictionary = k2.pockets.get_slot(gift_slot).get("meta", {}) as Dictionary

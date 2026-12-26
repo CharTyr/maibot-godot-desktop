@@ -314,6 +314,25 @@ func _test_ui_resolutions_and_workbench_flow(
 	_assert(IsleCustomWoodcraftScript.count_filled_cells(studio._grid) == 0, "Studio Redo re-applies clear")
 	studio._handle_button_click("undo")
 
+	var encoded := IsleCustomWoodcraftScript.encode_grid_rle(studio._grid)
+	var a := reg.save_woodcraft_sketch({"name": "甲", "dim": studio._dim, "rle": encoded})
+	var b := reg.save_woodcraft_sketch({"name": "乙", "dim": studio._dim, "rle": encoded})
+	studio._load_saved_sketch(reg.get_woodcraft_sketch(a.id))
+	studio._selected_saved_sketch_id = b.id
+	studio._load_saved_sketch(reg.get_woodcraft_sketch(b.id))
+	studio._do_undo()
+	_assert(studio._active_sketch_id == a.id and studio._selected_saved_sketch_id == a.id and studio._custom_name_text == "甲", "Undo restores sketch identity and overwrite target")
+	reg.delete_woodcraft_sketch(b.id)
+	studio._do_redo()
+	_assert(studio._active_sketch_id.is_empty() and studio._selected_saved_sketch_id.is_empty(), "Redo cannot overwrite a deleted sketch")
+	studio._load_saved_sketch(reg.get_woodcraft_sketch(a.id))
+	studio._push_undo()
+	var copied := reg.save_woodcraft_sketch({"name": "副本", "dim": studio._dim, "rle": encoded})
+	studio.notify_sketch_save_result(copied)
+	studio._do_undo()
+	_assert(studio._selected_saved_sketch_id == copied.id, "Save as isolates prior overwrite targets")
+	studio._do_undo()
+	_assert(studio._selected_saved_sketch_id.is_empty(), "Previous canvas survives Save As without an unsafe overwrite target")
 	studio.free()
 
 	# Test IsleUiRoot seamless transition: open_diy -> click [自由木雕] -> woodcraft_studio_modal opens -> back_to_recipes -> diy_modal opens!

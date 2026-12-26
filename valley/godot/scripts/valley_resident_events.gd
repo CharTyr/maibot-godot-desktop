@@ -77,6 +77,7 @@ static func _extract_coalesce_key(kind: String, payload: Dictionary) -> String:
 func _ensure_stream(cid_l: String) -> Dictionary:
 	if not _streams.has(cid_l):
 		_streams[cid_l] = {
+			"stream_id": Crypto.new().generate_random_bytes(16).hex_encode(),
 			"latest_cursor": 0,
 			"acked_cursor": 0,
 			"last_polled_cursor": 0,
@@ -96,6 +97,7 @@ func export_state() -> Dictionary:
 		var cid_l := String(cid_k)
 		var st: Dictionary = _streams[cid_l]
 		cursors_out[cid_l] = {
+			"stream_id": st["stream_id"],
 			"latest_cursor": int(st.get("latest_cursor", 0)),
 			"acked_cursor": int(st.get("acked_cursor", 0)),
 		}
@@ -147,7 +149,9 @@ func import_state(data: Dictionary) -> void:
 			if restored_evs.size() > cap:
 				restored_evs = restored_evs.slice(restored_evs.size() - cap)
 			var clamped_ack := clampi(acked, 0, latest)
+			var stream_id := String(c_val.get("stream_id", "")) if c_val is Dictionary else ""
 			_streams[cid_l] = {
+				"stream_id": stream_id if not stream_id.is_empty() else Crypto.new().generate_random_bytes(16).hex_encode(),
 				"latest_cursor": latest,
 				"acked_cursor": clamped_ack,
 				"last_polled_cursor": clamped_ack,
@@ -291,6 +295,7 @@ func read_since(cid: String, cursor: int = 0, limit: int = 64) -> Dictionary:
 		"ok": true,
 		"char_id": cid_l,
 		"cursor": next_cursor,
+		"stream_id": stream["stream_id"],
 		"latest_cursor": latest,
 		"acked_cursor": int(stream.get("acked_cursor", 0)),
 		"cursor_gap": cursor_gap,

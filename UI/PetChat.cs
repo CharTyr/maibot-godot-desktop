@@ -36,6 +36,8 @@ public partial class PetChat : PanelContainer
 	private DesktopPetConnection? _connection;
 	private CancellationTokenSource? _session;
 	private ChatMessage? _pendingDraft;
+	private HashSet<ChatMessage>? _historyBaseline;
+	private readonly Dictionary<string, string> _drafts = new();
 	private StyleBoxFlat _mineBubbleStyle = null!;
 	private StyleBoxFlat _otherBubbleStyle = null!;
 	private string _clientId = "";
@@ -396,7 +398,11 @@ public partial class PetChat : PanelContainer
 		var screenReadAllowed = _screenCapture.IsSupported && _screenReadTarget == key;
 		if (_conversation != key)
 		{
+			if (_conversation.Length > 0 && _composer.Text.Length > 0)
+				_drafts[_conversation] = _composer.Text;
+			_composer.Text = _drafts.Remove(key, out var saved) ? saved : "";
 			_conversation = key;
+			_historyBaseline = null;
 			ClearMessages();
 			PreviewChanged?.Invoke("");
 		}
@@ -550,6 +556,7 @@ public partial class PetChat : PanelContainer
 			return;
 		try
 		{
+			_historyBaseline = new HashSet<ChatMessage>(_messages, ReferenceEqualityComparer.Instance);
 			await _connection.RequestHistoryAsync(_session.Token);
 		}
 		catch (Exception exception) when (IsConnectionFailure(exception))
@@ -578,15 +585,20 @@ public partial class PetChat : PanelContainer
 		_sending = true;
 		_pendingDraft = draft;
 		_error.Hide();
-		_composer.Clear();
 		AppendMessage(draft);
 		UpdateControls();
 
 		try
 		{
 			var receipt = await connection.SendChatAsync(text, session.Token);
-			if (_conversation != conversation || IsShuttingDown)
+			if (IsShuttingDown)
 				return;
+			if (_conversation != conversation)
+			{
+				_drafts.Remove(conversation);
+				return;
+			}
+			_composer.Clear();
 			var index = _messages.IndexOf(draft);
 			if (index >= 0)
 			{
@@ -603,8 +615,6 @@ public partial class PetChat : PanelContainer
 				var index = _messages.IndexOf(draft);
 				if (index >= 0)
 					RemoveMessageAt(index);
-				if (_composer.Text.Length == 0)
-					_composer.Text = text;
 				ShowError($"发送未确认：{DisplayError(exception)}");
 			}
 		}
@@ -614,7 +624,11 @@ public partial class PetChat : PanelContainer
 				_pendingDraft = null;
 			_sending = false;
 			if (!IsShuttingDown)
+			{
+				while (_messages.Count > HistoryLimit)
+					RemoveMessageAt(0);
 				UpdateControls();
+			}
 		}
 	}
 
@@ -795,50 +809,26 @@ public partial class PetChat : PanelContainer
 				serverHistory.Add(new ChatMessage(id, text, ReadText(item, "who") == "me"));
 		}
 
-		// Preserve chronological order: older pre-window local messages go BEFORE the server window,
-		// any live messages received after the last overlapping server item go AFTER, and an in-flight
-		// draft stays at the end.
-		var firstOverlap = -1;
-		var lastOverlap = -1;
-		for (var i = 0; i < _messages.Count; i++)
+		// Insert local gaps before their next known neighbour; live arrivals follow a disjoint snapshot.
+		var merged = serverHistory;
+		var firstShared = _messages.FindIndex(row => seen.Contains(row.Id));
+		var insertAt = merged.Count;
+		for (var i = _messages.Count - 1; i >= 0; i--)
 		{
 			var row = _messages[i];
-			if (ReferenceEquals(row, _pendingDraft))
+			if (seen.Contains(row.Id))
+			{
+				insertAt = merged.FindIndex(item => item.Id == row.Id);
 				continue;
-			if (row.Id.Length > 0 && seen.Contains(row.Id))
-			{
-				if (firstOverlap < 0)
-					firstOverlap = i;
-				lastOverlap = i;
 			}
+			var older = (firstShared < 0 || i < firstShared) &&
+				(_historyBaseline?.Contains(row) ?? true) && !ReferenceEquals(row, _pendingDraft);
+			merged.Insert(older ? 0 : insertAt, row);
 		}
+		_historyBaseline = null;
 
-		var merged = new List<ChatMessage>(_messages.Count + serverHistory.Count);
-		var beforeLimit = firstOverlap >= 0 ? firstOverlap : _messages.Count;
-		for (var i = 0; i < beforeLimit; i++)
-		{
-			var row = _messages[i];
-			if (!ReferenceEquals(row, _pendingDraft) && (row.Id.Length == 0 || !seen.Contains(row.Id)))
-				merged.Add(row);
-		}
-
-		merged.AddRange(serverHistory);
-
-		if (lastOverlap >= 0)
-		{
-			for (var i = lastOverlap + 1; i < _messages.Count; i++)
-			{
-				var row = _messages[i];
-				if (!ReferenceEquals(row, _pendingDraft) && (row.Id.Length == 0 || !seen.Contains(row.Id)))
-					merged.Add(row);
-			}
-		}
-
-		if (_pendingDraft is { } pending && _messages.Contains(pending))
-			merged.Add(pending);
-
-		if (merged.Count > MaxMessages)
-			merged.RemoveRange(0, merged.Count - MaxMessages);
+		if (merged.Count > HistoryLimit)
+			merged.RemoveRange(0, merged.Count - HistoryLimit);
 
 		if (merged.Count == _messages.Count)
 		{
@@ -873,13 +863,16 @@ public partial class PetChat : PanelContainer
 		UpdateEmptyVisibility();
 	}
 
+	// An unacknowledged draft must not evict a confirmed message on failure.
+	private int HistoryLimit => MaxMessages + (_pendingDraft is null ? 0 : 1);
+
 	private void AppendMessage(ChatMessage message)
 	{
 		_messages.Add(message);
 		var rendered = CreateMessageRow(message, CurrentMaxBubbleWidth());
 		_renderedMessages.Add(rendered);
 		_log.AddChild(rendered.Row);
-		while (_messages.Count > MaxMessages)
+		while (_messages.Count > HistoryLimit)
 			RemoveMessageAt(0);
 		UpdateEmptyVisibility();
 		_scroll.SetDeferred(ScrollContainer.PropertyName.ScrollVertical, int.MaxValue);
@@ -906,8 +899,8 @@ public partial class PetChat : PanelContainer
 			_log.RemoveChild(child);
 			child.QueueFree();
 		}
-		if (_messages.Count > MaxMessages)
-			_messages.RemoveRange(0, _messages.Count - MaxMessages);
+		if (_messages.Count > HistoryLimit)
+			_messages.RemoveRange(0, _messages.Count - HistoryLimit);
 		var maxWidth = CurrentMaxBubbleWidth();
 		foreach (var message in _messages)
 		{
@@ -997,7 +990,7 @@ public partial class PetChat : PanelContainer
 		_readScreen.TooltipText = _ready && _screenRead.ButtonPressed && !_remoteScreenEnabled
 			? "请在 MaiBot WebUI 的桌宠设置中开启「允许读取桌面」。"
 			: "截取一次主屏并发给麦麦。";
-		_composer.Editable = _ready;
+		_composer.Editable = _ready && !_sending;
 		_send.Disabled = !_ready || _sending || string.IsNullOrWhiteSpace(_composer.Text);
 		_send.Text = _sending ? "发送中" : "发送";
 		_empty.Text = _ready ? "发一条消息，和麦麦聊聊。" : "连接 MaiBot 后即可聊天。";
@@ -1075,7 +1068,7 @@ public partial class PetChat : PanelContainer
 
 	private static bool IsConnectionFailure(Exception exception) => exception is HttpRequestException or
 		System.Net.WebSockets.WebSocketException or UnauthorizedAccessException or OperationCanceledException or
-		IOException or JsonException or InvalidOperationException;
+		IOException or InvalidDataException or JsonException or InvalidOperationException;
 
 	private static string DisplayError(Exception exception) => exception is OperationCanceledException
 		? "请求超时或连接已断开"

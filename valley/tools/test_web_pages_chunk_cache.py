@@ -127,6 +127,58 @@ def _write_mock_export(out_dir: Path, wasm_bytes: bytes, pck_bytes: bytes) -> No
 
 
 class TestWebPagesChunkCache(unittest.TestCase):
+    def test_browser_save_waits_for_latest_pass_and_reports_failure(self) -> None:
+        shell = SHELL_HTML_PATH.read_text(encoding="utf-8")
+        bridge = shell[shell.index("let saveSerial"):shell.index("const missing = Engine.getMissingFeatures")]
+        script = """
+const assert = require('node:assert/strict');
+const calls = [], replies = [];
+const engine = {rtenv: {syncFS: () => new Promise(resolve => calls.push(resolve))}};
+const listeners = {};
+const window = {addEventListener(name, cb) { listeners[name] = cb; }, _mvKernelLifecycleOwner: 1, _mvKernelLifecycleCb: tag => replies.push(tag)};
+""" + bridge + """
+const tick = () => new Promise(resolve => setImmediate(resolve));
+(async () => {
+    window._mvPersistSave('manual_save');
+    window._mvPersistSave('autosave');
+    calls.shift()(null);
+    await tick();
+    assert.equal(window._mvSavePending, true);
+    assert.deepEqual(replies, []);
+    calls.shift()('QuotaExceededError');
+    await tick();
+    assert.deepEqual(replies, ['save_sync_failed']);
+    assert.equal(window._mvSavePending, true);
+    window._mvPersistSave('manual_save');
+    calls.shift()(null);
+    await tick();
+    assert.equal(window._mvSavePending, false);
+    assert.deepEqual(replies, ['save_sync_failed', 'save_synced']);
+    window._mvDeferredDirty = true;
+    let warned = false;
+    listeners.beforeunload({preventDefault() { warned = true; }});
+    assert.equal(warned, true);
+    engine.rtenv.isPersistent = () => false;
+    window._mvPersistSave('manual_save');
+    await tick();
+    assert.equal(replies.at(-1), 'save_sync_failed');
+})().catch(err => { console.error(err); process.exitCode = 1; });
+"""
+        subprocess.run(["node", "-e", script], check=True, timeout=15)
+
+    def test_output_never_claims_source_or_unmarked_directory(self) -> None:
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root)
+            cache = path / "cache"
+            out = path / "dist"
+            out.mkdir()
+            self.assertEqual(bwp._validate_output(out, cache), out.resolve())
+            (out / "work.txt").write_text("keep", encoding="utf-8")
+            for unsafe in (path, REPO_ROOT, bwp.GODOT_PROJECT, out, cache):
+                with self.assertRaises(ValueError):
+                    bwp._validate_output(unsafe, cache)
+            self.assertTrue((out / "work.txt").is_file())
+
     def test_01_v3_precompress_deterministic_single_part_and_headers(self) -> None:
         """Default v3 build deterministically gzip-9 precompresses >20 MiB wasm/pck into single .gzp files."""
         with tempfile.TemporaryDirectory(prefix="mv_web_chunk_t1_") as td:

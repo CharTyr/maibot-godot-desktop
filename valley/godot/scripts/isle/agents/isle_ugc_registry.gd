@@ -57,6 +57,7 @@ var daily_counts: Dictionary = {} # creator_id -> {by_day: {str(day_key): count}
 var sketch_cap: int = MAX_SKETCHES_PER_ISLAND
 var sketches: Array[Dictionary] = [] # [{id, name, dim, mount_mode, rle, flower_id, updated_day, rev, author, co_authors, parent_sketch_id, status, critique_notes}]
 var exhibition: Dictionary = _default_exhibition_dict()
+var reserved_gift_slots: Callable
 var tabletop_boxes: Dictionary = {} # box_id -> {box_id, title, summary, box_version, manifest_hash, box_version_hash, appearance_bp_hash, appearance_blob_stored, sketch_bundle_hashes, layout_bundle_hashes, source_manifest_hash, license, lineage, ownership, can_edit, gifted_by_fp, gifted_by_name, updated_day}
 var _mem_blobs: Dictionary = {} # bp_hash -> Dictionary (used in volatile mode & RAM cache)
 var _registered_in_catalog: Dictionary = {} # item_id -> true
@@ -1258,6 +1259,11 @@ static func _make_tabletop_box_meta(
 	}
 
 
+func has_free_tabletop_slot() -> bool:
+	var reserved := int(reserved_gift_slots.call()) if reserved_gift_slots.is_valid() else 0
+	return tabletop_boxes.size() + reserved < MAX_TABLETOP_BOXES_PER_ISLAND
+
+
 func register_tabletop_box(
 	box_in: Dictionary,
 	actor_fp: String,
@@ -1267,7 +1273,7 @@ func register_tabletop_box(
 ) -> Dictionary:
 	if _read_only_guard:
 		return {"ok": false, "reason": "read_only_session"}
-	if tabletop_boxes.size() >= MAX_TABLETOP_BOXES_PER_ISLAND:
+	if not has_free_tabletop_slot():
 		return {"ok": false, "reason": "tabletop_box_cap_reached"}
 	var clean_fp := actor_fp.strip_edges()
 	if clean_fp.is_empty():
@@ -1391,7 +1397,7 @@ func copy_tabletop_box(
 	## Copies an `allow_copy` or `allow_remix` box while strictly preserving original lineage & license (never upgrades license!).
 	if _read_only_guard:
 		return {"ok": false, "reason": "read_only_session"}
-	if tabletop_boxes.size() >= MAX_TABLETOP_BOXES_PER_ISLAND:
+	if not has_free_tabletop_slot():
 		return {"ok": false, "reason": "tabletop_box_cap_reached"}
 	var clean_new_id := new_box_id.strip_edges()
 	if clean_new_id.is_empty() or tabletop_boxes.has(clean_new_id):
@@ -1458,7 +1464,7 @@ func remix_tabletop_box(
 	## Creates a derivative remix strictly enforcing `allow_remix` inheritance and immutable ancestor attribution!
 	if _read_only_guard:
 		return {"ok": false, "reason": "read_only_session"}
-	if tabletop_boxes.size() >= MAX_TABLETOP_BOXES_PER_ISLAND:
+	if not has_free_tabletop_slot():
 		return {"ok": false, "reason": "tabletop_box_cap_reached"}
 
 	var parent_manifest: Dictionary = {}

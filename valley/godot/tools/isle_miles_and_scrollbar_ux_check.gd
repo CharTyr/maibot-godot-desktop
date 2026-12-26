@@ -155,7 +155,7 @@ func _run() -> void:
 	await process_frame
 	await process_frame
 
-	_test_multi_res_layouts(kernel)
+	await _test_multi_res_layouts(kernel)
 	_test_nook_miles_scrollbar_drag(kernel)
 	_test_passport_scrollbars_drag(kernel)
 	_test_companion_chat_scrollbar_drag(kernel)
@@ -326,7 +326,9 @@ func _test_multi_res_layouts(kernel: Node) -> void:
 			_assert(ok_m, "miles_modal_bounds_%s_%s" % [tab, rtag], mr)
 		if res.x >= 800:
 			mm.open_modal("today")
-			mm._draw()
+			mm.queue_redraw()
+			await process_frame
+			await process_frame
 			var has_ov_redeem := false
 			var has_ov_stamps := false
 			var has_dead_pin := false

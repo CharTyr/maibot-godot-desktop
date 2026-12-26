@@ -33,6 +33,7 @@ var rock_combo_start_unix: Dictionary = {} # rock_pid -> int unix sec (persisted
 var tree_chops_today: Dictionary = {} # tree_pid -> int (0..3)
 var glow_spot_day: int = -1
 var _mrock_seq: int = 0
+var _sapling_seq: int = 0
 var cleared_ambient_flora: Dictionary = {} # int(cx + cz * WIDTH) -> true
 var ambient_flora_revision: int = 0
 
@@ -46,6 +47,7 @@ func reset_fresh(_seed: int = 0) -> void:
 	tree_chops_today.clear()
 	glow_spot_day = -1
 	_mrock_seq = 0
+	_sapling_seq = 0
 	cleared_ambient_flora.clear()
 	ambient_flora_revision = 0
 
@@ -631,6 +633,7 @@ func shovel_interact(
 				return {"ok": false, "reason": "need_stamina_for_tree"}
 			var t_meta := {
 				"tree_kind": kind,
+				"tree_pid": pid,
 				"subtype": String(existing.get("subtype", "")),
 				"fruit_id": String(existing.get("fruit_id", "")),
 				"fruit_count": int(existing.get("fruit_count", 0)),
@@ -759,7 +762,7 @@ func plant_from_pocket(
 		var meta: Dictionary = (raw_pt_m as Dictionary) if raw_pt_m is Dictionary else {}
 		var tk := String(meta.get("tree_kind", "hardwood_tree"))
 		var rec := {
-			"id": "tree_replant_%d_%d_%d" % [dk_use, cell.x, cell.y],
+			"id": String(meta.get("tree_pid", "tree_replant_%d_%d_%d" % [dk_use, cell.x, cell.y])),
 			"kind": tk,
 			"cx": cell.x,
 			"cz": cell.y,
@@ -784,7 +787,9 @@ func plant_from_pocket(
 
 	if iid == "sapling_hardwood" or iid == "sapling_cedar":
 		var tk := "cedar_tree" if iid == "sapling_cedar" else "hardwood_tree"
-		var rec := {"id": "sap_%d_%d_%d" % [dk_use, cell.x, cell.y], "kind": tk, "cx": cell.x, "cz": cell.y, "w": 1, "h": 1, "blocking": true, "player_planted": true}
+		_sapling_seq += 1
+		var pid := "sapling_%d_%d" % [dk_use, _sapling_seq]
+		var rec := {"id": pid, "kind": tk, "cx": cell.x, "cz": cell.y, "w": 1, "h": 1, "blocking": true, "player_planted": true}
 		if not tile_map.add_placement(rec):
 			if not removed_hole.is_empty():
 				tile_map.add_placement(removed_hole)
@@ -934,22 +939,42 @@ static func _apply_felled_stump_fields(tp: Dictionary, day_key: int) -> void:
 	tp["blocking"] = true
 
 
-func _drop_tree_fruits_on_fell(tp: Dictionary, tx: int, tz: int, trees: IsleTreesScript) -> Array[Dictionary]:
-	var dropped: Array[Dictionary] = []
-	if trees == null or not IsleTreesScript.is_fruit_tree(tp):
-		return dropped
-	var fcount := int(tp.get("fruit_count", 0))
-	if fcount <= 0:
-		return dropped
+func _harvest_tree(tp: Dictionary, trees: IsleTreesScript, tile_map: IsleTileMapScript, world_seed: int, day: int, chops: int, wood_count: int, fell: bool) -> Dictionary:
+	var fruits := maxi(0, int(tp.get("fruit_count", 0))) if fell and IsleTreesScript.is_fruit_tree(tp) else 0
+	var count := wood_count + fruits
+	if trees == null and count > 0:
+		return {"ok": false, "reason": "surrounding_blocked"}
+	var cells: Array = trees.find_free_drop_cells(int(tp.cx), int(tp.cz), count) if count > 0 else []
+	if cells.size() < count:
+		return {"ok": false, "reason": "surrounding_blocked"}
 	var fid := String(tp.get("fruit_id", ""))
-	if fid.is_empty():
+	if fruits > 0 and fid.is_empty():
 		fid = trees.native_fruit if not trees.native_fruit.is_empty() else "fruit_apple"
-	var free_cells := trees.find_free_drop_cells(tx, tz, fcount)
-	for fc in free_cells:
-		if not trees.spawn_ground_item(fc.x, fc.y, fid, 1).is_empty():
-			dropped.append({"item_id": fid, "cell": fc, "is_fruit": true})
-	tp["fruit_count"] = 0
-	return dropped
+	var woods: Array[Dictionary] = []
+	var fruit_drops: Array[Dictionary] = []
+	var spawned: Array[String] = []
+	for i in range(count):
+		var cell: Vector2i = cells[i]
+		var iid := fid
+		if i < wood_count:
+			var rng := IsleRngScript.for_stream(world_seed, "chop_%s" % tp.id, day * 8 + chops + i)
+			iid = ["wood_soft", "wood_normal", "wood_hard"][rng.randi_range(0, 2)]
+		var entry := trees.spawn_ground_item(cell.x, cell.y, iid, 1)
+		if entry.is_empty():
+			for pid in spawned:
+				tile_map.remove_placement(pid)
+			return {"ok": false, "reason": "surrounding_blocked"}
+		spawned.append(String(entry.id))
+		var drops := woods if i < wood_count else fruit_drops
+		drops.append({"item_id": iid, "cell": cell, "is_fruit": i >= wood_count})
+	if fell:
+		_apply_felled_stump_fields(tp, day)
+		tp["fruit_count"] = 0
+		if not tile_map.update_placement(String(tp.id), tp):
+			for pid in spawned:
+				tile_map.remove_placement(pid)
+			return {"ok": false, "reason": "map_write_fenced"}
+	return {"ok": true, "woods": woods, "fruits": fruit_drops}
 
 
 func chop_tree(
@@ -981,42 +1006,18 @@ func chop_tree(
 	if chops >= 3 and not bool(eq.get("felling", false)):
 		return {"ok": false, "reason": "tree_wood_exhausted"}
 
-	var tx := int(tp.get("cx", 0))
-	var tz := int(tp.get("cz", 0))
-	var will_fell := (chops + 1 >= 3 and bool(eq.get("felling", false)))
-	var felled := false
-	var wood_id := ""
-	var drop_cell := Vector2i(-1, -1)
-	var dropped_fruits: Array[Dictionary] = []
+	var felled := chops + 1 >= 3 and bool(eq.get("felling", false))
 	var eff_dk := cur_day_key if cur_day_key >= 0 else maxi(0, daily_day_key)
-	var spawned_wood_pid := ""
-
-	if chops < 3:
-		var free_c := trees.find_free_drop_cells(tx, tz, 1) if trees != null else []
-		if not free_c.is_empty():
-			var rng := IsleRngScript.for_stream(world_seed, "chop_%s" % tree_pid, eff_dk * 8 + chops)
-			var woods := ["wood_soft", "wood_normal", "wood_hard"]
-			var cand_wood: String = woods[rng.randi_range(0, 2)]
-			var w_entry := trees.spawn_ground_item(free_c[0].x, free_c[0].y, cand_wood, 1)
-			if not w_entry.is_empty():
-				wood_id = cand_wood
-				drop_cell = free_c[0]
-				spawned_wood_pid = String(w_entry.get("id", ""))
-
-	if will_fell:
-		var tp_for_fruit := tp.duplicate(true)
-		_apply_felled_stump_fields(tp, eff_dk)
-		tp["fruit_count"] = 0
-		if not tile_map.update_placement(tree_pid, tp):
-			if not spawned_wood_pid.is_empty():
-				tile_map.remove_placement(spawned_wood_pid)
-			return {"ok": false, "reason": "map_write_fenced"}
-		felled = true
-		dropped_fruits = _drop_tree_fruits_on_fell(tp_for_fruit, tx, tz, trees)
-
-	chops += 1
+	var harvest := _harvest_tree(tp, trees, tile_map, world_seed, eff_dk, chops, int(chops < 3), felled)
+	if not harvest.ok:
+		return harvest
+	var wood: Dictionary = harvest.woods[0] if not harvest.woods.is_empty() else {}
+	var wood_id := String(wood.get("item_id", ""))
+	var drop_cell: Vector2i = wood.get("cell", Vector2i(-1, -1))
+	var dropped_fruits: Array = harvest.fruits
+	chops = mini(3, chops + 1)
 	tree_chops_today[tree_pid] = chops
-	if not spawned_wood_pid.is_empty() and nook_miles != null:
+	if not wood.is_empty() and nook_miles != null:
 		nook_miles.record_stat("wood_chopped", 1)
 	var dur := IsleToolRingScript.consume_equipped_durability(pockets, db, nook_miles)
 	if felled and nook_miles != null:
@@ -1062,40 +1063,19 @@ func fell_tree(
 	if String(eq.get("tool_kind", "")) != "axe":
 		return {"ok": false, "reason": "need_axe"}
 
-	var tx := int(tp.get("cx", 0))
-	var tz := int(tp.get("cz", 0))
 	var eff_dk := cur_day_key if cur_day_key >= 0 else maxi(0, daily_day_key)
 	var chops := int(tree_chops_today.get(tree_pid, 0))
-	var tp_for_fruit := tp.duplicate(true)
-	_apply_felled_stump_fields(tp, eff_dk)
-	tp["fruit_count"] = 0
-	if not tile_map.update_placement(tree_pid, tp):
-		return {"ok": false, "reason": "map_write_fenced"}
-
-	var wood_id := ""
-	var drop_cell := Vector2i(-1, -1)
-	var dropped_woods: Array[Dictionary] = []
-
 	var rem_wood := maxi(0, 3 - chops)
 	var want_wood := mini(1, rem_wood) if single_step_wood else rem_wood
-	if want_wood > 0 and trees != null:
-		var woods := ["wood_soft", "wood_normal", "wood_hard"]
-		for wi in range(want_wood):
-			var free_c := trees.find_free_drop_cells(tx, tz, 1)
-			if free_c.is_empty():
-				break
-			var rng := IsleRngScript.for_stream(world_seed, "chop_%s" % tree_pid, eff_dk * 8 + chops + wi)
-			var w_item: String = woods[rng.randi_range(0, 2)]
-			var w_cell: Vector2i = free_c[0]
-			if not trees.spawn_ground_item(w_cell.x, w_cell.y, w_item, 1).is_empty():
-				dropped_woods.append({"item_id": w_item, "cell": w_cell, "is_fruit": false})
-				if wood_id.is_empty():
-					wood_id = w_item
-					drop_cell = w_cell
-				if nook_miles != null:
-					nook_miles.record_stat("wood_chopped", 1)
-
-	var dropped_fruits := _drop_tree_fruits_on_fell(tp_for_fruit, tx, tz, trees)
+	var harvest := _harvest_tree(tp, trees, tile_map, world_seed, eff_dk, chops, want_wood, true)
+	if not harvest.ok:
+		return harvest
+	var dropped_woods: Array = harvest.woods
+	var dropped_fruits: Array = harvest.fruits
+	var wood_id := String(dropped_woods[0].item_id) if want_wood > 0 else ""
+	var drop_cell: Vector2i = dropped_woods[0].cell if want_wood > 0 else Vector2i(-1, -1)
+	if want_wood > 0 and nook_miles != null:
+		nook_miles.record_stat("wood_chopped", want_wood)
 	tree_chops_today[tree_pid] = 3
 	var dur := IsleToolRingScript.consume_equipped_durability(pockets, db, nook_miles)
 	if nook_miles != null:
@@ -1389,6 +1369,7 @@ func to_dict() -> Dictionary:
 		"tree_chops_today": tree_chops_today.duplicate(true),
 		"glow_spot_day": glow_spot_day,
 		"mrock_seq": _mrock_seq,
+		"sapling_seq": _sapling_seq,
 		"cleared_ambient_flora": cleared_arr,
 	}
 
@@ -1399,6 +1380,7 @@ func from_dict(d: Dictionary) -> void:
 	money_rock_id = String(d.get("money_rock_id", ""))
 	glow_spot_day = int(d.get("glow_spot_day", -1))
 	_mrock_seq = maxi(0, int(d.get("mrock_seq", 0)))
+	_sapling_seq = maxi(0, int(d.get("sapling_seq", 0)))
 	var rh := d.get("rock_hits_today", {}) as Dictionary
 	for k in rh.keys():
 		rock_hits_today[String(k)] = clampi(int(rh[k]), 0, 8)

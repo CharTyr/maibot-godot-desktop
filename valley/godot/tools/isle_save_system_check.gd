@@ -143,11 +143,11 @@ func _run_all() -> void:
 	# 3. Create Slot B (Lake homestead: 阿麦 · 松影湖 + custom AI 3D UGC item!)
 	k.open_save_manager()
 	_assert(k.ui_root.save_manager_modal.is_open and k.ui_root.save_manager_modal.mode == "ingame", "3.1 In-game Save Manager opens cleanly")
-	k.ui_root.save_manager_modal._activate_hit("new_slot")
+	k.ui_root.save_manager_modal._activate_hit("card_2")
 	await process_frame
 	k = game.isle_kernel as IsleKernelScript
 	var slot_b := String(k.session.slot_name)
-	_assert(slot_b != slot_a and _count_world_roots(game.sub_viewport) == 1, "3.2 Creating Slot B tears down old IsleWorldRoot with zero sub_viewport leak")
+	_assert(slot_b == "slot_3" and _count_world_roots(game.sub_viewport) == 1, "3.2 Creating Slot B tears down old IsleWorldRoot with zero sub_viewport leak")
 	_assert(k.resident_gateway.is_listening and k.resident_gateway.active_port == test_port, "3.3 New kernel re-binds same Resident Gateway TCP port cleanly after hot switch")
 
 	k.ui_root.onboarding_ui.chosen_lake = true
@@ -400,7 +400,7 @@ func _run_all() -> void:
 	_assert(sm._kstate.is_hovered("new_slot"), "8.5 SaveManager pointer hover updates KeycapState without errors")
 
 	# 9. Three-Slot Cap, Full-Slot Import/Recovery Guard (Zero Hidden 'default' Write!), Legacy homestead_N Migration, Coalesced Deferred Write & Read-Only Ceiling Light Safety
-	# At this point _tmp_root has all 3 slots filled (slot_1 = Slot A, slot_2 = corrupt Slot B, slot_3 = recovered Slot B)!
+	# At this point _tmp_root has all 3 slots filled (slot_1 = Slot A, slot_2 = recovered Slot B, slot_3 = corrupt Slot B)!
 	_assert(k.save_store.alloc_new_slot_id().is_empty(), "9.1 alloc_new_slot_id returns empty string when all 3 fixed slots are occupied")
 	var imp_full := k.save_store.import_slot_bundle(bundle_path)
 	_assert(not bool(imp_full.get("ok", true)) and String(imp_full.get("reason", "")) == "slots_full" and not k.save_store.slot_exists("default"), "9.2 Full 3-slot store refuses bundle import cleanly without writing hidden default slot", imp_full)

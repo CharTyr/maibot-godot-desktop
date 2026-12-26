@@ -597,7 +597,7 @@ vec3 shadeSandPath(vec2 wp, float insideDist, float localWet, float worldY, vec2
 	vec2 p = floor(wp);
 	float bayer = bayer2x2_norm(ivec2(p));
 	// Crisp 3-tone hand-pixeled sunlit golden beach sand (warm & balanced, never blown-out near-white!)
-	float wave = sin(p.x * 0.22 + p.y * 0.44 + vnoise(p * 0.065) * 1.8) * 0.5 + 0.5;
+	float wave = vnoise(vec2(p.x + p.y * 0.45, p.y - p.x * 0.3) * vec2(0.045, 0.12));
 	float sandBand = wave * 0.74 + vnoise(p * 0.085 + vec2(4.2, 11.7)) * 0.26 + bayer * 0.055;
 	vec3 s0 = mv_srgb_lit(vec3(0.842, 0.752, 0.585)); // warm shaded dune trough
 	vec3 s1 = mv_srgb_lit(vec3(0.885, 0.805, 0.638)); // classic golden beach sand
@@ -1120,7 +1120,8 @@ void fragment() {
 	// 2b. Winter sculpted 4-tone pixel-art snowdrifts w/ crisp wind ridges, tree-wells & footprints (matches crisp winter cliffs/trees!)
 	float snowMask = 0.0;
 	if (snow_cover > 0.01 && !(onConstructed && isLegacyStream)) {
-		float driftWave = sin(wp.x * 0.14 + wp.y * 0.28 + vnoise(wp * 0.055) * 3.2) * 0.5 + 0.5;
+		// World-locked, irregular wind ridges instead of a periodic diagonal screen-wide stripe.
+		float driftWave = vnoise(vec2(wp.x + wp.y * 0.45, wp.y - wp.x * 0.3) * vec2(0.026, 0.068));
 		float moundVal = vnoise(wp * 0.085 + vec2(11.3, 4.7)) * 0.62 + vnoise(wp * 0.18 + vec2(3.1, 17.9)) * 0.38;
 		float driftVal = macroPatch * 0.38 + midPatch * 0.22 + moundVal * 0.26 + driftWave * 0.14;
 		float shelterCut = eaveShelter * 0.58 + treeSnowShelter * 0.50 + (insideBldg ? 0.90 : 0.0);
@@ -1147,7 +1148,7 @@ void fragment() {
 			if (frostGrain > 0.980 && sBand > 0.58) {
 				snowCol = mv_srgb_lit(vec3(0.96, 0.96, 0.95));
 			} else if (frostGrain < 0.024 && !onConstructed) {
-				snowCol = sShade;
+				snowCol = mix(sShade, snowHollow, snow_cover);
 			}
 			if (hasNearbyActor && !onConstructed) {
 				float fpDepth = 0.0;

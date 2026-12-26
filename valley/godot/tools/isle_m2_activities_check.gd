@@ -390,12 +390,18 @@ func _run_all() -> void:
 	var up_p := IslePocketsScript.new(); up_p.setup(db, 20)
 	up_p.add_item("tool_shovel", 1); up_p.equip_slot(0)
 	stam.current = 2
+	var original_pid := String(tm.get_placement_at(up_tree_cell.x, up_tree_cell.y).id)
+	rd.tree_chops_today[original_pid] = 2
+	trees.tree_shake_counts[original_pid] = 3
 	var up_res := rd.shovel_interact(up_tree_cell, tm, up_p, stam, wallet, db, miles)
 	var pt_slot := -1
 	for si in range(up_p.slots.size()):
 		if String(up_p.get_slot(si).get("id", "")) == "potted_tree": pt_slot = si; break
 	var replant_res := rd.plant_from_pocket(pt_slot, up_tree_cell, tm, up_p, db, miles) if pt_slot >= 0 else {"ok": false}
 	_check(bool(up_res.get("ok", false)) and String(up_res.get("action", "")) == "uprooted_tree" and pt_slot >= 0 and bool(replant_res.get("ok", false)) and up_p.count_item("potted_tree") == 0, "m2_tree_uproot_stores_potted_tree_and_replants")
+
+	var planted_id := String(tm.get_placement_at(up_tree_cell.x, up_tree_cell.y).id)
+	_check(rd.tree_chops_today.get(planted_id) == 2 and trees.remaining_tree_shakes(planted_id) == 0, "actual shovel and replant preserve harvest limits")
 
 	# === 6. Beach Gifts (Daily Message Bottle) ===
 	var btl := sky.spawn_daily_bottle(tm, diy, db, 20260501, 105)
@@ -413,7 +419,9 @@ func _run_all() -> void:
 	# === 9. Live Kernel Boot + Dual-Res M2 UI Zero-Overflow Checks + Astra P1/P2 Deep Regressions ===
 	# P1-C: Replanting a blocking tree on player's own tile is rejected; fruit_regrow_day preserved across uproot/replant!
 	var rp_tree := IslePocketsScript.new(); rp_tree.setup(db, 20)
-	rp_tree.add_item("potted_tree", 1, -1, "", {"tree_kind": "fruit_tree", "fruit_id": "fruit_apple", "fruit_count": 0, "fruit_regrow_day": 150})
+	rd.tree_chops_today["moved_tree"] = 3
+	trees.tree_shake_counts["moved_tree"] = 3
+	rp_tree.add_item("potted_tree", 1, -1, "", {"tree_pid": "moved_tree", "tree_kind": "fruit_tree", "fruit_id": "fruit_apple", "fruit_count": 0, "fruit_regrow_day": 150})
 	var grass_c := Vector2i(50, 50)
 	for gz in range(36, 66):
 		for gx in range(36, 76):
@@ -423,6 +431,7 @@ func _run_all() -> void:
 	var plant_self := rd.plant_from_pocket(0, grass_c, tm, rp_tree, db, miles, grass_c)
 	var plant_ahead := rd.plant_from_pocket(0, grass_c, tm, rp_tree, db, miles, grass_c + Vector2i(0, 1))
 	var repl_p: Dictionary = tm.get_placement_at(grass_c.x, grass_c.y)
+	_check(rd.tree_chops_today.get(repl_p.get("id")) == 3 and trees.remaining_tree_shakes(repl_p.id) == 0, "replant retains both harvest limits")
 	_check(not bool(plant_self.get("ok", true)) and String(plant_self.get("reason", "")) == "cannot_plant_on_player" and bool(plant_ahead.get("ok", false)) and int(repl_p.get("fruit_regrow_day", 0)) == 150, "m2_tree_replant_never_traps_player_and_preserves_regrow_day")
 
 	# P2: Scatter bait replaces nearby shadow instead of stacking!

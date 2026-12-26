@@ -1012,7 +1012,7 @@ func _sync_continuous_weather_visuals(night_w: float) -> void:
 		var dusk_amb_c := Color("#65587E") if is_arid else Color("#5F5980")
 		game.world_env.environment.ambient_light_color = day_amb_c.lerp(Color("#7D7896"), dawn_w).lerp(dusk_amb_c, eve_w).lerp(Color("#373B60"), night_w)
 		var day_amb_e := lerpf(0.54 if is_arid else 0.50, 0.60, overcast_w)
-		game.world_env.environment.ambient_light_energy = lerpf(lerpf(day_amb_e, 0.52, dusk_w), 0.55, night_w)
+		game.set_world_ambient_energy(lerpf(lerpf(day_amb_e, 0.52, dusk_w), 0.55, night_w))
 
 	var g_bias := lerpf(lerpf(0.30 * overcast_w, 0.40, dusk_w), 1.02, night_w)
 	var g_day_tint := Color(1.0, 1.0, 1.0).lerp(Color(0.85, 0.92, 0.99), overcast_w)

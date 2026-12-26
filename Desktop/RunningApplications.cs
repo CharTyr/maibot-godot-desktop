@@ -97,7 +97,7 @@ internal static class RunningApplications
 				if (NativeMethods.GetWindow(hWnd, NativeMethods.GwOwner) != 0)
 					return true;
 
-				_ = NativeMethods.GetWindowThreadProcessId(hWnd, out var rawPid);
+				NativeMethods.GetWindowThreadProcessId(hWnd, out var rawPid);
 				var pid = unchecked((int)rawPid);
 				if (pid <= 0 || titles.ContainsKey(pid))
 					return true;

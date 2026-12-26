@@ -231,6 +231,7 @@ func _check_day() -> void:
 		var crop: Dictionary = k.tile_map.placements[planted.placement_id].duplicate(true)
 		crop.meta.stage = 3
 		crop.meta.yield_count = 3
+		crop.meta.auto_plot = true
 		k.tile_map.update_placement(crop.id, crop)
 	await physics_frame
 	await physics_frame

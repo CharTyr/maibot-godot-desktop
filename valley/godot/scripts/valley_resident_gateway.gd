@@ -1805,7 +1805,11 @@ func _execute_method(cd: Dictionary, method: String, params: Dictionary, now_ms:
 				return _param_error("limit", "int")
 			var req_cur := int(params.get("cursor", 0))
 			var req_lim := int(params.get("limit", 64))
-			return resident_events.read_since(bound_cid, req_cur, req_lim)
+			var page: Dictionary = resident_events.read_since(bound_cid, req_cur, req_lim)
+			var ws = _get_ws()
+			if ws != null and ws.get("world_id") is String:
+				page["stream_id"] = (String(ws.world_id) + "|" + String(page.get("stream_id", ""))).sha256_text()
+			return page
 		"events.ack":
 			if not params.has("cursor") or not _is_int_like(params["cursor"]):
 				return _param_error("cursor", "int")
@@ -2375,29 +2379,35 @@ func _tick_agent_queues(now_ms: int = -1) -> void:
 			continue
 		if _is_resident_busy_for_queue(cid_l):
 			continue
-		while not q_arr.is_empty():
-			var next_step: Dictionary = q_arr.pop_front()
-			var step_epoch := int(next_step.get("epoch", cur_epoch))
-			if step_epoch != cur_epoch:
-				continue
-			var step_verb := String(next_step.get("verb", ""))
-			var step_args: Dictionary = next_step.get("args", {}) if next_step.get("args", null) is Dictionary else {}
-			var step_req_id := String(next_step.get("request_id", ""))
-			var exec_res := _dispatch_verb_with_ctx(cid_l, step_verb, step_args, step_req_id, step_epoch)
-			exec_res["char_id"] = cid_l
-			exec_res["request_id"] = step_req_id
-			exec_res["epoch"] = step_epoch
-			exec_res["verb"] = step_verb
-			resident_action_dispatched.emit(cid_l, step_verb, step_args, exec_res.duplicate(true))
-			if not bool(exec_res.get("ok", false)):
-				_agent_queue_paused[cid_l] = true
-				notify_resident_event(cid_l, "action_failed", {
-					"request_id": step_req_id,
-					"verb": step_verb,
-					"reason": String(exec_res.get("reason", "action_failed")),
-				}, "high", t_ms)
-			break
-		_agent_queues[cid_l] = q_arr
+		_dispatch_queued_step(cid_l, q_arr, cur_epoch, t_ms)
+
+
+func _dispatch_queued_step(cid_l: String, q_arr: Array, cur_epoch: int, t_ms: int) -> Dictionary:
+	var dropped_stale := 0
+	while not q_arr.is_empty():
+		var next_step: Dictionary = q_arr.pop_front()
+		var step_epoch := int(next_step.get("epoch", cur_epoch))
+		if step_epoch != cur_epoch:
+			dropped_stale += 1
+			continue
+		var step_verb := String(next_step.get("verb", ""))
+		var step_args: Dictionary = next_step.get("args", {}) if next_step.get("args", null) is Dictionary else {}
+		var step_req_id := String(next_step.get("request_id", ""))
+		var exec_res := _dispatch_verb_with_ctx(cid_l, step_verb, step_args, step_req_id, step_epoch)
+		exec_res["char_id"] = cid_l
+		exec_res["request_id"] = step_req_id
+		exec_res["epoch"] = step_epoch
+		exec_res["verb"] = step_verb
+		resident_action_dispatched.emit(cid_l, step_verb, step_args, exec_res.duplicate(true))
+		if not bool(exec_res.get("ok", false)):
+			_agent_queue_paused[cid_l] = true
+			notify_resident_event(cid_l, "action_failed", {
+				"request_id": step_req_id,
+				"verb": step_verb,
+				"reason": String(exec_res.get("reason", "action_failed")),
+			}, "high", t_ms)
+		return {"dispatched": exec_res, "dropped": dropped_stale}
+	return {"dispatched": {}, "dropped": dropped_stale}
 
 
 func _handle_action_submit(cd: Dictionary, bound_cid: String, params: Dictionary, now_ms: int) -> Dictionary:
@@ -2693,6 +2703,15 @@ func _execute_resident_verb(bound_cid: String, verb: String, args: Dictionary) -
 	return {"ok": false, "reason": "forbidden_verb"}
 
 
+func _cancel_resident_activity(cid: String, reason: String) -> Dictionary:
+	var active := _is_resident_busy_for_queue(cid)
+	if autonomy_director != null and autonomy_director.has_method("interrupt_resident_activity"):
+		autonomy_director.interrupt_resident_activity(cid, reason)
+	if active and _is_resident_busy_for_queue(cid):
+		return {"ok": false, "reason": "activity_in_progress"}
+	return {"ok": true, "cancelled": active}
+
+
 func _handle_action_cancel(cd: Dictionary, bound_cid: String, params: Dictionary, now_ms: int) -> Dictionary:
 	if params.has("clear_queue") and params["clear_queue"] != null and not (params["clear_queue"] is bool):
 		return _param_error("clear_queue", "bool")
@@ -2708,17 +2727,18 @@ func _handle_action_cancel(cd: Dictionary, bound_cid: String, params: Dictionary
 		return idem["response"]
 	if _has_player_priority(bound_cid):
 		return {"ok": false, "reason": "preempted_by_player", "char_id": bound_cid}
+	var cancel := _cancel_resident_activity(bound_cid, reason_s)
+	if not cancel.get("ok", false):
+		return cancel
 	var cleared := 0
 	if clear_q:
 		cleared = (_agent_queues.get(bound_cid, []) as Array).size()
 		_agent_queues[bound_cid] = []
 		_agent_queue_paused[bound_cid] = false
-	if autonomy_director != null and autonomy_director.has_method("interrupt_resident_activity"):
-		autonomy_director.interrupt_resident_activity(bound_cid, reason_s)
 	var out := {
 		"ok": true,
 		"char_id": bound_cid,
-		"cancelled": true,
+		"cancelled": bool(cancel.get("cancelled", false)) or cleared > 0,
 		"cleared_queue_count": cleared,
 		"replayed": false,
 	}
@@ -2741,30 +2761,16 @@ func _handle_action_resume(cd: Dictionary, bound_cid: String, params: Dictionary
 	_agent_queue_paused[bound_cid] = false
 	var cur_epoch := get_world_epoch()
 	var q_arr: Array = _agent_queues.get(bound_cid, [])
-	var dropped_stale := 0
-	var dispatched: Dictionary = {}
-	while not q_arr.is_empty():
-		var next_step: Dictionary = q_arr.pop_front()
-		var step_epoch := int(next_step.get("epoch", cur_epoch))
-		if step_epoch != cur_epoch:
-			dropped_stale += 1
-			continue
-		dispatched = _dispatch_verb_with_ctx(
-			bound_cid,
-			String(next_step.get("verb", "")),
-			next_step.get("args", {}) if next_step.get("args", null) is Dictionary else {},
-			String(next_step.get("request_id", "")),
-			step_epoch
-		)
-		break
-	_agent_queues[bound_cid] = q_arr
+	var step := {"dispatched": {}, "dropped": 0}
+	if not _is_resident_busy_for_queue(bound_cid):
+		step = _dispatch_queued_step(bound_cid, q_arr, cur_epoch, now_ms)
 	var out := {
 		"ok": true,
 		"char_id": bound_cid,
 		"resumed": true,
 		"queue_len": q_arr.size(),
-		"dropped_stale_steps": dropped_stale,
-		"dispatched": dispatched,
+		"dropped_stale_steps": step.dropped,
+		"dispatched": step.dispatched,
 		"replayed": false,
 	}
 	if bool(idem.get("has_id", false)):

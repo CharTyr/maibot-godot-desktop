@@ -799,6 +799,7 @@ def _patch_exported_index_js(index_js_path: Path) -> bool:
         'return queuedPass;'
         '};'
         'Module["syncFS"]=GodotFS.sync;'
+        'Module["isPersistent"]=function(){return GodotFS.is_persistent();};'
         '})();'
     )
     index_js_path.write_text(src.replace(anchor, hook, 1), encoding="utf-8")
@@ -1412,6 +1413,23 @@ def finalize_web_dist(
     return manifest, budget
 
 
+OUTPUT_MARKER = ".maivalley-web-output"
+
+
+def _validate_output(path: Path, cache: Path) -> Path:
+    out = path.resolve()
+    for protected in (REPO_ROOT, GODOT_PROJECT, DEFAULT_SHELL_HTML, cache, Path.home(), Path.cwd()):
+        if protected.resolve().is_relative_to(out):
+            raise ValueError(f"Unsafe Web output directory: {out}")
+    if path.is_symlink() or out.is_relative_to(GODOT_PROJECT) or out.is_relative_to(cache):
+        raise ValueError(f"Unsafe Web output directory: {out}")
+    if out.exists() and any(out.iterdir()):
+        marker = out / OUTPUT_MARKER
+        if not marker.is_file() or marker.is_symlink() or marker.read_text(encoding="utf-8") != "MaiValley Web v1\n":
+            raise ValueError(f"Refusing to replace an unmarked directory: {out}. Choose an empty --out-dir.")
+    return out
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="Build MaiValley WebGL2 bundle for Cloudflare Pages (< 25 MiB chunks).")
     parser.add_argument("--out-dir", type=Path, default=DEFAULT_OUT_DIR, help="Output directory (default: valley/web-dist)")
@@ -1464,8 +1482,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    out_dir = args.out_dir.resolve()
     cache_dir = args.cache_dir.resolve()
+    out_dir = _validate_output(args.out_dir, cache_dir)
     shell_html = args.shell_html.resolve()
     if not shell_html.is_file():
         raise FileNotFoundError(f"Custom HTML shell not found: {shell_html}")
@@ -1501,12 +1519,12 @@ def main(argv: Optional[List[str]] = None) -> int:
             prev_stage_root = Path(tempfile.mkdtemp(prefix="maivalley_prev_chunks_"))
             staged_prev_dir = _stage_previous_chunks(prev_source, prev_stage_root)
 
+    staging: Optional[Path] = None
     try:
-        # Clean output dir
-        if out_dir.exists():
-            shutil.rmtree(out_dir)
-        out_dir.mkdir(parents=True, exist_ok=True)
-        export_html_path = out_dir / "index.html"
+        # Keep the last good build available until export and validation succeed.
+        out_dir.parent.mkdir(parents=True, exist_ok=True)
+        staging = Path(tempfile.mkdtemp(prefix=".mv-export-", dir=out_dir.parent))
+        export_html_path = staging / "index.html"
 
         # Preserve existing local export_presets.cfg if any; restore cleanly in finally
         presets_path = GODOT_PROJECT / "export_presets.cfg"
@@ -1572,7 +1590,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         free_wardrobe = args.free_wardrobe or _parse_bool_env(os.environ.get("MAIVALLEY_FREE_WARDROBE", ""))
 
         manifest, (max_file, max_bytes, total_bytes) = finalize_web_dist(
-            out_dir,
+            staging,
             harbor_url=harbor_url,
             free_wardrobe=free_wardrobe,
             prev_chunks_dir=staged_prev_dir,
@@ -1580,7 +1598,23 @@ def main(argv: Optional[List[str]] = None) -> int:
             precompress=not args.no_precompress,
             max_retained_chunks=max(0, int(args.max_retained_chunks)),
         )
+        (staging / OUTPUT_MARKER).write_text("MaiValley Web v1\n", encoding="utf-8")
+        if _validate_output(args.out_dir, cache_dir) != out_dir:
+            raise ValueError("Output path changed during export")
+        backup = Path(tempfile.mkdtemp(prefix=".mv-previous-", dir=out_dir.parent))
+        previous = backup / "dist"
+        if out_dir.exists():
+            out_dir.rename(previous)
+        try:
+            staging.rename(out_dir)
+        except OSError:
+            if previous.exists():
+                previous.rename(out_dir)
+            raise
+        shutil.rmtree(backup, ignore_errors=True)
     finally:
+        if staging is not None and staging.exists():
+            shutil.rmtree(staging, ignore_errors=True)
         if prev_stage_root is not None:
             shutil.rmtree(prev_stage_root, ignore_errors=True)
 

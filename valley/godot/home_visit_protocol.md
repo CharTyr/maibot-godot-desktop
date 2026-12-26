@@ -12,6 +12,11 @@ This read consumes no write tokens. PUT /blob/<hash> only for absent entries.
 Each new blob costs one token. A duplicate costs none. HTTP 429 includes
 retry_after_ms, the minimum delay before the next write attempt.
 
+The host shares one 45 s deadline across the snapshot upload, including
+preflight and rate-limit waits. At most four blob PUTs run concurrently.
+During eviction the lobby counts successful probes as recent accesses for
+45 s in memory. Probe the store again even for locally confirmed hashes.
+
 POST /host_open {host_fp,snapshot_manifest_hash,...sign_harbor_auth("host_open:"+snapshot_manifest_hash,ts_ms,nonce)}; POST /match {mode:"home",passcode,fp_id}.
 Standard match + host_fp, snapshot_manifest_hash, passcode. Standard hello; welcome adds
 room_kind:"homestead", host_fp, snapshot_manifest_hash, tier, host_online, npc.

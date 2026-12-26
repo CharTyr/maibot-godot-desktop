@@ -6,6 +6,8 @@
 
 客户端以 IsleHomeVisit 协调家园会话，IsleHomeSnapshot 发布白名单分片，IsleGuestScene 隔离临时地图，IsleHomeOps 负责主客事务。权限记忆、未决和回执复用 nook_miles；公告留言在 mailbox 内。协议和专项入口分别见 [wire](../godot/home_visit_protocol.md) 与 [验收矩阵](../AGENTS.md#targeted-verification-matrix)。本地联调通过，独立审查另行记录，未部署生产。
 
+房主只比较可公开字段，复用未变的户外分区和资源。图案按 UTF-8 字节打包，每包最多 24,576 字节。发布前通过 `POST /blobs/missing` 每批核验最多 60 个哈希，只补传缺失内容，并发上限 4。上传与限流等待共用 45 秒期限。访客校验后按变化分区更新，单独刷新留言时保留场景。
+
 2026-12-26 · Godot 4.7.2 / 本地 Wrangler，基于包含未跟踪文件的岛建工作区：
 
 - 房间服 `npm run typecheck`、`npm test`（8 文件、70 项）通过。家园专项按会话、隐私、权限、交易与留言顺序分别通过 16、40、55、97 项。
@@ -122,6 +124,8 @@
   - 海港服务端 `valley/harbor-worker/src/tabletop_engine.ts` + `room_do.ts`（SQLite `harbor_tables` 与 `harbor_table_invites`，纯事件驱动零 tick、WebSocket Hibernation 安全）与 Godot 引擎共用 [tabletop_parity_fixtures.json](../tools/tabletop_parity_fixtures.json)（6 组黄金回放样例逐帧 100% 一致），支持潮音咖啡馆口袋开桌、严格同区隔离、逐席位单播裁剪底牌、`welcome.tables` + 50s 断线重连恢复及 `LobbyDO` `/internal/blobs/:hash` 单跳可信父版校验（`validateRemixAgainstParent`）。
 - **3D 游玩/创作 UI、存档与赠礼恢复闭环**：
   - [isle_tabletop_modal.gd](../godot/scripts/isle/ui/isle_tabletop_modal.gd) 独立懒加载挂载于 `IsleUiRoot`（桌宠回收仅卸载 UI 不退局），覆盖开桌大厅（玩法与自由/规则双独立选择、等待桌同区同伴邀请与开始对局）、对局视图（实时骰面概率、私有手牌/目标点选、自由模式工具栏、中途接管、`540×360` 可滚轮/滑条长说明书与海港 `server_error` 中文反馈）及 4 页签紧凑创作者/二创编辑器（地形标签、木工草图实例摆放、技能、自动入牌堆的联动卡与真实 `事件→条件→效果` 编辑，非破坏性沙箱试玩）；已通过真实 Metal `Forward+` `1320×828` 与 `540×360` 6 幕像素审计（`0` 纯黑、`0` 溢出）。
+  - 事务提交、回滚或导入后，注册表释放失去引用的旧版内存数据。独立操作完成时立即检查引用。当前版本、直系父版和待领取赠礼仍引用的附件继续保留。
+  - Godot 和 Worker 分开维护在桌卡牌和最近 64 条公开日志，循环出牌时同一张牌只占一个位置。客户端保留待处理邀请和最近 64 个已结束邀请 ID。
   - 实体守恒与防复制：受赠 `play_only` 盒物理取回不复制，赠出后标记 `mark_tabletop_box_gifted_out`；二创作品在 `IsleUgcRegistry` 持久化直系父版 `source_manifest_hash` 与父版 Blob 并在开桌/赠礼时自动打包上传；`IsleSave` 统一把 `tabletop_boxes` 全分包、二创父版及 `nook_miles.pending_tabletop_gifts` 纳入孤儿清扫、`.bak` 轮换恢复与 `.mvsave.json` 导出导入；`IsleHarborNetClient` 实装确认 HTTP 200 上传门控（`ensure_blobs_uploaded`），`IsleHarborSharedItems` 在 `nook_miles.pending_tabletop_gifts` / `delivered_tabletop_drop_uids` 落盘待交付赠礼并在启动/重连自动恢复（永不退化为 `furn_camp_stool`）。
 - **Agent 统一 `tabletop` 动词与验证结果**：
   - 共享动词 `tabletop`（16 项 `op`）三端对齐 `IsleResidentGateway` / `mai_valley_resident_sdk.py` / `mai_valley_mcp.py`，MCP 修复 `heartbeat_once()` 清理通知缺陷（保留最多 24 条 `tabletop_*`/`table_*`/`harbor_*` 通知）并在 `observe` 白名单透出 `tabletop`；`IsleHarborWakeThrottler` 为 `table_turn_mine` / `table_invite` 提供 `1.2s` 优先唤醒并遵守拉黑与玩家接手 `control_gen` 抢占；家园局自动识别在线搭档租约（`is_resident_ai_online`）避免离线逻辑抢回合。

@@ -1493,115 +1493,89 @@
 	window._mvSavePending = false;
 	window.addEventListener('beforeunload', function (event) {
 		if (!window._mvSavePending && !window._mvDeferredDirty) return;
+		startSyncPass();
 		event.preventDefault();
 		event.returnValue = '';
 	});
 
-	// Coalesced IDBFS sync bridge used by IsleSave.sync_web_idbfs() & browser lifecycle flush hooks.
+	// Collect writes until the current call stack returns. A running pass only
+	// covers serials captured at its start, including when another write arrives.
 	let syncInFlight = false;
-	let syncQueued = false;
-	let activeWaiters = [];
-	let queuedWaiters = [];
+	let nextSync = null;
 
-	function settleWaiters(list, ok, errMsg) {
-		for (let i = 0; i < list.length; i++) {
-			try { list[i](ok, errMsg); } catch (_e) {}
+	async function syncStorage() {
+		const rtenv = engine && engine.rtenv;
+		if (rtenv && typeof rtenv.isPersistent === 'function' && !rtenv.isPersistent()) {
+			throw new Error('IDBFS persistence unavailable');
+		}
+		if (rtenv && typeof rtenv.syncFS === 'function') return rtenv.syncFS();
+		const fs = (rtenv && rtenv.FS) || window.FS || (window.Module && window.Module.FS);
+		if (!fs || typeof fs.syncfs !== 'function') throw new Error('IDBFS sync unavailable');
+		return new Promise(resolve => fs.syncfs(false, resolve));
+	}
+
+	async function startSyncPass() {
+		if (syncInFlight || !nextSync) return;
+		syncInFlight = true;
+		const batch = nextSync;
+		nextSync = null;
+		const serial = saveSerial;
+		let error = '';
+		try {
+			const err = await syncStorage();
+			if (err) error = String(err) || 'IDBFS sync failed';
+		} catch (err) {
+			error = String(err) || 'IDBFS sync rejected';
+		}
+		if (error) console.error('[MaiValley Web] IDBFS sync failed', batch.reason, serial, error);
+		syncInFlight = false;
+		if (nextSync) startSyncPass();
+		if (batch.save && !error) window._mvDurableSerial = serial;
+		for (const cb of batch.waiters) {
+			try { cb(!error, error); } catch (err) {
+				console.error('[MaiValley Web] IDBFS callback failed', batch.reason, serial, err);
+			}
+		}
+		if (!batch.save || serial !== saveSerial) return;
+		window._mvSaveFailed = !!error;
+		window._mvSavePending = !!error;
+		const manual = pendingManualOwner != null && pendingManualOwner === window._mvKernelLifecycleOwner;
+		if (!error) pendingManualOwner = null;
+		if (window._mvKernelLifecycleCb) {
+			window._mvKernelLifecycleCb(error ? 'save_sync_failed' : (manual ? 'save_synced' : 'storage_synced'));
 		}
 	}
 
-	function startSyncPass(reason, batchWaiters) {
-		const rtenv = engine && engine.rtenv;
-		const finish = function (ok, errMsg) {
-			const completed = activeWaiters;
-			activeWaiters = [];
-			if (syncQueued) {
-				syncQueued = false;
-				const nextBatch = queuedWaiters;
-				queuedWaiters = [];
-				syncInFlight = false;
-				startSyncPass('coalesced', nextBatch);
-			} else {
-				syncInFlight = false;
-			}
-			settleWaiters(completed, ok, errMsg);
-		};
-		try {
-			if (rtenv && typeof rtenv.isPersistent === 'function' && !rtenv.isPersistent()) {
-				settleWaiters(batchWaiters, false, 'unavailable');
-				return false;
-			}
-			if (rtenv && typeof rtenv.syncFS === 'function') {
-				syncInFlight = true;
-				activeWaiters = batchWaiters;
-				Promise.resolve(rtenv.syncFS()).then(function (err) {
-					if (err) console.warn('[MaiValley Web] IDBFS sync error (' + (reason || '') + '):', err);
-					finish(!err, err ? String(err) : '');
-				}).catch(function (e) {
-					console.warn('[MaiValley Web] IDBFS sync rejected:', e);
-					finish(false, String(e));
-				});
-				return true;
-			}
-			const fs = (rtenv && rtenv.FS) || window.FS || (window.Module && window.Module.FS);
-			if (fs && typeof fs.syncfs === 'function') {
-				syncInFlight = true;
-				activeWaiters = batchWaiters;
-				fs.syncfs(false, function (err) {
-					if (err) console.warn('[MaiValley Web] FS.syncfs error (' + (reason || '') + '):', err);
-					finish(!err, err ? String(err) : '');
-				});
-				return true;
-			}
-		} catch (e) {
-			console.warn('[MaiValley Web] IDBFS sync skipped:', e);
+	function queueSync(reason, cb, save) {
+		const first = !nextSync;
+		if (first) nextSync = { waiters: [], save: false };
+		if (save || first) nextSync.reason = reason;
+		if (save) nextSync.save = true;
+		if (typeof cb === 'function') nextSync.waiters.push(cb);
+		if (['visibility_hidden', 'pagehide', 'flush_quit', 'shutdown'].includes(reason)) {
+			startSyncPass();
+		} else if (first && !syncInFlight) {
+			queueMicrotask(startSyncPass);
 		}
-		syncInFlight = false;
-		activeWaiters = [];
-		settleWaiters(batchWaiters, false, 'unavailable');
-		return false;
 	}
 
 	window._mvSyncIdbfs = function (reason, cb) {
-		if (syncInFlight) {
-			syncQueued = true;
-			if (typeof cb === 'function') {
-				queuedWaiters.push(cb);
-			}
-			return true;
-		}
-		const batch = (typeof cb === 'function') ? [cb] : [];
-		return startSyncPass(reason || '', batch);
+		queueSync(reason, cb, false);
+		return true;
 	};
 
 	window._mvSyncIdbfsAsync = function (reason) {
-		return new Promise(function (resolve) {
-			const started = window._mvSyncIdbfs(reason || 'async', function (ok, errMsg) {
-				resolve({ ok: ok, error: errMsg });
-			});
-			if (!started) {
-				resolve({ ok: false, error: 'unavailable' });
-			}
+		return new Promise(resolve => {
+			queueSync(reason, (ok, error) => resolve({ ok, error }), false);
 		});
 	};
 
-	// The latest completed pass covers every earlier write to this filesystem.
 	window._mvPersistSave = function (reason) {
-		const serial = ++saveSerial;
-		window._mvSaveSerial = serial;
+		window._mvSaveSerial = ++saveSerial;
 		window._mvSaveFailed = false;
 		window._mvSavePending = true;
 		if (reason === 'manual_save') pendingManualOwner = window._mvKernelLifecycleOwner;
-		window._mvSyncIdbfsAsync(reason).then(function (result) {
-			if (result.ok) window._mvDurableSerial = Math.max(window._mvDurableSerial, serial);
-			if (serial !== saveSerial) return;
-			window._mvSaveFailed = !result.ok;
-			window._mvSavePending = !result.ok;
-			const manual = pendingManualOwner != null && pendingManualOwner === window._mvKernelLifecycleOwner;
-			if (result.ok) pendingManualOwner = null;
-			if (window._mvKernelLifecycleCb) {
-				window._mvKernelLifecycleCb(result.ok ? (manual ? 'save_synced' : 'storage_synced') : 'save_sync_failed');
-			}
-		});
+		queueSync(reason, null, true);
 	};
 
 	async function startGame() {

@@ -139,6 +139,40 @@ class TestWebPagesChunkCache(unittest.TestCase):
                 config = (out / "maivalley-config.js").read_text(encoding="utf-8")
                 self.assertEqual(json.loads(config[config.rindex("{"):config.rindex("}") + 1])["requiredChunkFiles"], required)
 
+    def test_exported_sync_shares_unstarted_pass_with_engine(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td)
+            _write_mock_export(out, MINIMAL_ADD_WASM, b"pck")
+            self.assertTrue(bwp._patch_exported_index_js(out / "index.js"))
+            patched = (out / "index.js").read_text(encoding="utf-8")
+        script = """
+const assert = require('node:assert/strict');
+const calls = [], GodotOS = {};
+const GodotFS = {sync: () => new Promise(resolve => calls.push(resolve))};
+""" + patched + """
+const tick = () => new Promise(resolve => setImmediate(resolve));
+(async () => {
+    const first = GodotFS.sync();
+    assert.equal(first, Module.syncFS());
+    await tick();
+    assert.equal(calls.length, 1);
+    const next = Module.syncFS();
+    assert.notEqual(first, next);
+    assert.equal(GodotFS.sync(), next);
+    assert.equal(GodotOS._fs_sync_promise, next);
+    assert.equal(calls.length, 1);
+    calls.shift()('injected error');
+    assert.equal(await first, 'injected error');
+    await tick();
+    assert.equal(calls.length, 1);
+    calls.shift()(null);
+    assert.equal(await next, null);
+    await tick();
+    assert.equal(calls.length, 0);
+})().catch(err => { console.error(err); process.exitCode = 1; });
+"""
+        subprocess.run(["node", "-e", script], check=True, timeout=15)
+
     def test_browser_save_waits_for_latest_pass_and_reports_failure(self) -> None:
         shell = SHELL_HTML_PATH.read_text(encoding="utf-8")
         bridge = shell[shell.index("let saveSerial"):shell.index("async function startGame()")]
@@ -151,21 +185,61 @@ const window = {addEventListener(name, cb) { listeners[name] = cb; }, _mvKernelL
 """ + bridge + """
 const tick = () => new Promise(resolve => setImmediate(resolve));
 (async () => {
+    window._mvPersistSave('save_slot');
     window._mvPersistSave('manual_save');
-    window._mvPersistSave('autosave');
+    assert.equal(window._mvSaveSerial, 2);
+    assert.equal(calls.length, 0);
+    await tick();
+    assert.equal(calls.length, 1);
+    assert.equal(window._mvDurableSerial, 0);
+    assert.deepEqual(replies, []);
     calls.shift()(null);
     await tick();
+    assert.equal(window._mvDurableSerial, 2);
+    assert.equal(window._mvSavePending, false);
+    assert.deepEqual(replies, ['save_synced']);
+
+    window._mvPersistSave('save_slot');
+    window._mvPersistSave('complete_checkin');
+    await tick();
+    assert.equal(calls.length, 1);
+    window._mvPersistSave('save_slot');
+    window._mvPersistSave('gift_escrow');
+    window._mvPersistSave('gift_claim');
+    const waiter = window._mvSyncIdbfsAsync('probe');
+    await tick();
+    assert.equal(calls.length, 1);
+    calls.shift()(null);
+    await tick();
+    assert.equal(window._mvDurableSerial, 4);
+    assert.equal(window._mvSaveSerial, 7);
+    assert.equal(calls.length, 1);
     assert.equal(window._mvSavePending, true);
-    assert.deepEqual(replies, []);
+    assert.deepEqual(replies, ['save_synced']);
     calls.shift()('QuotaExceededError');
     await tick();
-    assert.deepEqual(replies, ['save_sync_failed']);
+    assert.deepEqual(await waiter, {ok:false, error:'QuotaExceededError'});
+    assert.deepEqual(replies, ['save_synced', 'save_sync_failed']);
+    assert.equal(window._mvDurableSerial, 4);
     assert.equal(window._mvSavePending, true);
     window._mvPersistSave('manual_save');
+    await tick();
     calls.shift()(null);
     await tick();
     assert.equal(window._mvSavePending, false);
-    assert.deepEqual(replies, ['save_sync_failed', 'save_synced']);
+    assert.equal(window._mvDurableSerial, 8);
+    assert.deepEqual(replies, ['save_synced', 'save_sync_failed', 'save_synced']);
+
+    for (const reason of ['visibility_hidden', 'pagehide', 'flush_quit', 'shutdown']) {
+        window._mvPersistSave('save_slot');
+        window._mvPersistSave(reason);
+        assert.equal(calls.length, 1, reason);
+        calls.shift()(null);
+        await tick();
+        assert.equal(window._mvDurableSerial, window._mvSaveSerial);
+        assert.equal(calls.length, 0);
+        assert.equal(replies.at(-1), 'storage_synced');
+    }
     window._mvDeferredDirty = true;
     let warned = false;
     listeners.beforeunload({preventDefault() { warned = true; }});

@@ -476,58 +476,40 @@ static func is_light_on(habitat_meta: Dictionary) -> bool:
 	return String(sc["lighting"]) != "off"
 
 
+static func _advance_meter(meta: Dictionary, key: String, timer: String, floor_pct: int, period: int, seconds: int) -> int:
+	var current := clampi(int(meta.get(key, 100)), floor_pct, 100)
+	var elapsed := maxi(0, int(meta.get(timer, 0))) + seconds
+	var next := maxi(floor_pct, current - elapsed / period)
+	if next != current:
+		meta[key] = next
+	var remainder := elapsed % period
+	if next == floor_pct or remainder == 0:
+		meta.erase(timer)
+	else:
+		meta[timer] = remainder
+	return next
+
+
 static func tick_active_runtime(habitat_meta: Dictionary, dt_sec: float) -> Dictionary:
-	## Gentle active-runtime-only drift floored at activity_pct >= 25, cleanliness_pct >= 20.
-	## NEVER call with offline wall-clock elapsed time; creatures NEVER die.
+	## Only elapsed play time counts. Timer progress persists even between visible changes.
 	if not VALID_HABITAT_KINDS.has(String(habitat_meta.get("habitat_kind", ""))):
-		return {"ok": false, "changed": false, "activity_pct": 100, "cleanliness_pct": 100}
+		return {"ok": false, "reason": "not_a_habitat", "changed": false}
+	if not is_finite(dt_sec) or dt_sec < 0.0:
+		return {"ok": false, "reason": "invalid_elapsed_time", "changed": false}
 	var act := clampi(int(habitat_meta.get("activity_pct", 100)), ACTIVITY_FLOOR, 100)
 	var cln := clampi(int(habitat_meta.get("cleanliness_pct", 100)), CLEANLINESS_FLOOR, 100)
-	if dt_sec <= 0.0 or not is_finite(dt_sec):
-		return {"ok": true, "changed": false, "activity_pct": act, "cleanliness_pct": cln}
-
-	var dt_i := int(floor(dt_sec))
-	if dt_i <= 0:
-		return {"ok": true, "changed": false, "activity_pct": act, "cleanliness_pct": cln}
-
-	var changed := false
-	if act > ACTIVITY_FLOOR:
-		var acc_a := maxi(0, int(habitat_meta.get("_act_tick_s", 0))) + dt_i
-		var drop_a := acc_a / ACTIVITY_STEP_SEC
-		var rem_a := acc_a % ACTIVITY_STEP_SEC
-		if drop_a > 0:
-			var next_a := maxi(ACTIVITY_FLOOR, act - drop_a)
-			if next_a != act:
-				act = next_a
-				habitat_meta["activity_pct"] = act
-				changed = true
-		if act <= ACTIVITY_FLOOR:
-			habitat_meta.erase("_act_tick_s")
-		elif rem_a > 0:
-			habitat_meta["_act_tick_s"] = rem_a
-	else:
-		habitat_meta.erase("_act_tick_s")
-
-	if cln > CLEANLINESS_FLOOR:
-		var acc_c := maxi(0, int(habitat_meta.get("_cln_tick_s", 0))) + dt_i
-		var drop_c := acc_c / CLEANLINESS_STEP_SEC
-		var rem_c := acc_c % CLEANLINESS_STEP_SEC
-		if drop_c > 0:
-			var next_c := maxi(CLEANLINESS_FLOOR, cln - drop_c)
-			if next_c != cln:
-				cln = next_c
-				habitat_meta["cleanliness_pct"] = cln
-				changed = true
-		if cln <= CLEANLINESS_FLOOR:
-			habitat_meta.erase("_cln_tick_s")
-		elif rem_c > 0:
-			habitat_meta["_cln_tick_s"] = rem_c
-	else:
-		habitat_meta.erase("_cln_tick_s")
-
+	var seconds := int(dt_sec)
+	if seconds == 0:
+		return {"ok": true, "changed": false, "visible_changed": false, "activity_pct": act, "cleanliness_pct": cln}
+	var old_a: Variant = habitat_meta.get("_act_tick_s")
+	var old_c: Variant = habitat_meta.get("_cln_tick_s")
+	var next_a := _advance_meter(habitat_meta, "activity_pct", "_act_tick_s", ACTIVITY_FLOOR, ACTIVITY_STEP_SEC, seconds)
+	var next_c := _advance_meter(habitat_meta, "cleanliness_pct", "_cln_tick_s", CLEANLINESS_FLOOR, CLEANLINESS_STEP_SEC, seconds)
+	var visible_changed := next_a != act or next_c != cln
 	return {
 		"ok": true,
-		"changed": changed,
-		"activity_pct": act,
-		"cleanliness_pct": cln,
+		"changed": visible_changed or old_a != habitat_meta.get("_act_tick_s") or old_c != habitat_meta.get("_cln_tick_s"),
+		"visible_changed": visible_changed,
+		"activity_pct": next_a,
+		"cleanliness_pct": next_c,
 	}

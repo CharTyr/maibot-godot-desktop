@@ -18,6 +18,7 @@ const ValleyMidiSequencerScript = preload("res://scripts/valley_midi_sequencer.g
 const IsleConcertScript = preload("res://scripts/isle/facilities/isle_concert.gd")
 const IslePentatonicBarScript = preload("res://scripts/isle/ui/isle_pentatonic_bar.gd")
 const IsleUiRootScript = preload("res://scripts/isle/ui/isle_ui_root.gd")
+const IsleFishingScript = preload("res://scripts/isle/activities/isle_fishing.gd")
 const IsleHabitatsScript = preload("res://scripts/isle/activities/isle_habitats.gd")
 const IsleInteriorDecorUiScript = preload("res://scripts/isle/ui/isle_interior_decor_ui.gd")
 const IsleTileMapScript = preload("res://scripts/isle/world/isle_tile_map.gd")
@@ -152,7 +153,7 @@ func _run_all() -> void:
 
 	_test_g3_gyroids_midi_concert_pentatonic(k)
 	_test_g5_habitats_decor_and_v8_roundtrip(k, save_root, FIXED_UTC)
-	_assert(_sections_done == 2, "9.1 All 2 G3/G5 test sections completed without runtime abort", _sections_done)
+	_assert(_sections_done == 3, "9.1 All 3 G3/G5 test sections completed without runtime abort", _sections_done)
 
 	_dispose_kernel(k)
 	_cleanup_all()
@@ -372,7 +373,10 @@ func _test_g5_habitats_decor_and_v8_roundtrip(k: IsleKernelScript, save_root: St
 	# 2.4 Active-runtime decay floors at activity_pct >= 25, cleanliness_pct >= 20 (non-lethal)
 	var decay_meta := IsleHabitatsScript.init_habitat_meta("furn_terrarium_dome", {}, k.db)
 	IsleHabitatsScript.add_occupant(decay_meta, "bug_common_butterfly", "", {}, k.db)
+	var partial := IsleHabitatsScript.tick_active_runtime(decay_meta, 30.0)
+	_assert(partial.changed and not partial.visible_changed, "Timer-only progress needs no visual update")
 	var tick_r := IsleHabitatsScript.tick_active_runtime(decay_meta, 500000.0)
+	_assert(tick_r.visible_changed and not IsleHabitatsScript.tick_active_runtime(decay_meta, 30.0).changed, "Decay visibly reaches the floor then stops")
 	_assert(bool(tick_r.get("ok", false)) and int(decay_meta["activity_pct"]) == 25 and int(decay_meta["cleanliness_pct"]) == 20, "2.11 Active-runtime decay floors cleanly at activity>=25, cleanliness>=20", decay_meta)
 	_assert((decay_meta["occupants"] as Array).size() == 1, "2.12 Non-lethal habitat decay NEVER kills or removes occupants")
 	IsleHabitatsScript.feed(decay_meta, 25)
@@ -402,6 +406,7 @@ func _test_g5_habitats_decor_and_v8_roundtrip(k: IsleKernelScript, save_root: St
 	hmeta["activity_pct"] = 62
 	hmeta["cleanliness_pct"] = 55
 	k.home.update_room_item_meta("main", hab_uid, hmeta)
+	k._tick_active_habitats(30.0)
 
 	var stow_blocked: Dictionary = k.home.apply_interior_op({"kind": "stow", "room_id": "main", "uid": hab_uid}, k.pockets, k.db)
 	_assert(not bool(stow_blocked.get("ok", true)) and String(stow_blocked.get("reason", "")) == "habitat_not_empty", "2.17 Stowing populated habitat rejected with reason='habitat_not_empty'", stow_blocked)
@@ -430,7 +435,7 @@ func _test_g5_habitats_decor_and_v8_roundtrip(k: IsleKernelScript, save_root: St
 		null,
 		PackedStringArray([
 			"--isle-slot=hab_g35",
-			"--isle-sim-utc=%d" % fixed_utc,
+			"--isle-sim-utc=%d" % (fixed_utc + 86400),
 			"--no-resident-gateway",
 		]),
 		save_root
@@ -442,5 +447,56 @@ func _test_g5_habitats_decor_and_v8_roundtrip(k: IsleKernelScript, save_root: St
 	var rscape: Dictionary = rmeta.get("scape", {}) as Dictionary
 	_assert(roccs.size() == 2 and String((roccs[0] as Dictionary).get("id", "")) == "fish_golden_trout" and String((roccs[1] as Dictionary).get("id", "")) == "sea_scallop", "2.22 v8 roundtrip preserves habitat occupants intact", roccs)
 	_assert(String(rscape.get("flora", "")) == "sea_wakame_kelp" and String(rscape.get("hardscape", "")) == "coral_arch" and int(rmeta.get("activity_pct", 0)) == 62 and int(rmeta.get("cleanliness_pct", 0)) == 55, "2.23 v8 roundtrip preserves habitat scape & activity/cleanliness meters", rmeta)
+	_assert(rmeta.get("_act_tick_s") == 30 and rmeta.get("_cln_tick_s") == 30, "Offline day preserves both runtime counters")
+	_test_habitat_ticks(k2, hab_uid, rmeta)
 	_dispose_kernel(k2)
+	_sections_done += 1
+
+
+func _test_habitat_ticks(k: IsleKernelScript, uid: String, initial: Dictionary) -> void:
+	k.set_process(false)
+	var full := initial.duplicate(true)
+	full.activity_pct = 100
+	full.cleanliness_pct = 100
+	full.erase("_act_tick_s")
+	full.erase("_cln_tick_s")
+	_assert(k.home.update_room_item_meta("main", uid, full), "Reset indoor meters")
+	var bank := Vector2i(-1, -1)
+	for z in IsleTileMapScript.HEIGHT:
+		for x in IsleTileMapScript.WIDTH:
+			if IsleFishingScript.is_valid_creel_bank_cell(k.tile_map, Vector2i(x, z)):
+				bank = Vector2i(x, z)
+				break
+		if bank.x >= 0:
+			break
+	_assert(bank.x >= 0 and k.tile_map.add_placement({"id": "tank", "kind": "furniture", "item_id": "furn_aquarium_panorama", "cx": bank.x, "cz": bank.y, "meta": full}), "Place second habitat outdoors")
+	var events := {"rollbacks": 0}
+	k.session.world_rolled_back.connect(func(): events.rollbacks += 1)
+	var start := k.session.world_revision
+	paused = true
+	k._tick_active_habitats(30.0)
+	paused = false
+	_assert(k.session.world_revision == start and k.home.find_room_item("main", uid).meta == full, "Paused simulation does not age habitats")
+	var durations := []
+	for i in 40:
+		var before := Time.get_ticks_usec()
+		k._tick_active_habitats(30.0)
+		durations.append(Time.get_ticks_usec() - before)
+		if i == 29:
+			_assert(not k.home.find_room_item("main", uid).meta.has("_act_tick_s"), "Exact 900s clears activity remainder")
+	durations.sort()
+	print("Habitat 40 steps p50_us=%s p95_us=%s rollbacks=%d" % [durations[19], durations[37], events.rollbacks])
+	for md in [k.home.find_room_item("main", uid).meta, k.tile_map.placements.tank.meta]:
+		_assert(md.activity_pct == 99 and md.cleanliness_pct == 99 and md.get("_act_tick_s") == 300 and not md.has("_cln_tick_s"), "40 active steps accumulate to 99/99 and 300/0", md)
+	_assert(k.session.world_revision == start + 40 and events.rollbacks == 0, "Timers commit once per active step")
+	k._tick_active_habitats(500000.0)
+	var at_floor := k.session.world_revision
+	k._tick_active_habitats(30.0)
+	_assert(k.session.world_revision == at_floor and events.rollbacks == 0, "Floored meters skip the transaction")
+	k.tile_map.remove_placement("tank")
+	_assert(IsleFishingScript.place_lake_creel(bank, k.tile_map, k.clock.get_current_day_key(), "creel").ok, "Arm test creel")
+	k._tick_lake_creels(1200.0, false)
+	var ready := k.session.world_revision
+	k._tick_lake_creels(15.0, false)
+	_assert(k.tile_map.placements.creel.meta.creel_state == "ready" and k.session.world_revision == ready and events.rollbacks == 0, "Ready creels skip the transaction")
 	_sections_done += 1

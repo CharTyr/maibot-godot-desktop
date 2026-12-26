@@ -1482,12 +1482,16 @@ static func is_creel_placement(p: Dictionary) -> bool:
 	return String(p.get("item_id", "")) == LAKE_CREEL_ITEM_ID or String(p.get("def_id", "")) == LAKE_CREEL_ITEM_ID
 
 
-static func count_placed_creels(tile_map: IsleTileMapScript) -> int:
+static func _is_armed_creel(p: Dictionary) -> bool:
+	return is_creel_placement(p) and String(p.get("meta", {}).get("creel_state", "armed")) == "armed"
+
+
+static func count_placed_creels(tile_map: IsleTileMapScript, armed_only: bool = false) -> int:
 	if tile_map == null:
 		return 0
 	var cnt := 0
 	for pv in tile_map.placements.values():
-		if pv is Dictionary and is_creel_placement(pv as Dictionary):
+		if pv is Dictionary and (_is_armed_creel(pv) if armed_only else is_creel_placement(pv)):
 			cnt += 1
 	return cnt
 
@@ -1681,12 +1685,9 @@ static func tick_lake_creels(
 	for pid_v in pids:
 		var pid := String(pid_v)
 		var p_ro := tile_map.placements[pid] as Dictionary
-		if not is_creel_placement(p_ro):
+		if not _is_armed_creel(p_ro):
 			continue
-		var md_ro: Dictionary = (p_ro.get("meta", {}) as Dictionary) if (p_ro.get("meta") is Dictionary) else {}
-		var st := String(md_ro.get("creel_state", "armed"))
-		if st != "armed":
-			continue
+		var md_ro: Dictionary = p_ro.get("meta", {})
 		var p_u := p_ro.duplicate(true)
 		var md: Dictionary = md_ro.duplicate(true)
 		var elapsed := float(md.get("creel_elapsed_s", 0.0)) + delta_sec

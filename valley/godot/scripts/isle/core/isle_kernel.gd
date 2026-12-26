@@ -10917,90 +10917,78 @@ func _tick_running_food_freshness(delta: float) -> void:
 		ui_root.refresh_all_views()
 
 
-func _has_any_active_habitat() -> bool:
-	if db == null:
+func _stage_habitat_tick(item: Dictionary, room: String, seconds: int, changes: Array[Dictionary]) -> bool:
+	var id := String(item.get("item_id" if room.is_empty() else "id", ""))
+	var meta: Dictionary = item.get("meta", {})
+	if not IsleHabitatsScript.is_habitat(id, meta, db):
+		return true
+	# Only the top-level meters and timers change. Stage them before opening a transaction.
+	var next := meta.duplicate() if meta.has("habitat_kind") else IsleHabitatsScript.init_habitat_meta(id, meta, db)
+	var tick := IsleHabitatsScript.tick_active_runtime(next, seconds)
+	if not tick.ok:
+		push_error("tick_habitats slot=%s item=%s reason=%s" % [session.slot_name, id, tick.reason])
 		return false
-	if home != null:
-		for rid in home.get_unlocked_rooms():
-			var rd: Dictionary = home.rooms.get(rid, {}) as Dictionary
-			for it_v in (rd.get("items", []) as Array):
-				if it_v is Dictionary:
-					var it := it_v as Dictionary
-					var im: Dictionary = it.get("meta", {}) as Dictionary if (it.get("meta") is Dictionary) else {}
-					if IsleHabitatsScript.is_habitat(String(it.get("id", "")), im, db):
-						return true
-	if tile_map != null and not tile_map.write_fence:
-		for pv in tile_map.placements.values():
-			if pv is Dictionary:
-				var pd := pv as Dictionary
-				var pm: Dictionary = pd.get("meta", {}) as Dictionary if (pd.get("meta") is Dictionary) else {}
-				if IsleHabitatsScript.is_habitat(String(pd.get("item_id", "")), pm, db):
-					return true
-	return false
+	if tick.changed:
+		changes.append({"item": item, "room": room, "meta": next, "visible": tick.visible_changed})
+	return true
 
 
 func _tick_active_habitats(delta: float) -> void:
-	## G5 Active-runtime-only gentle habitat ticker (NEVER offline, capacity-safe committed_deferred commit_op).
 	if db == null or onboarding == null or _startup_select_mode or onboarding.phase == IsleOnboardingScript.PHASE_CHECKIN:
 		return
 	if session == null or session.read_only or session.commit_unknown_locked or session.is_ephemeral_scene:
 		return
+	if get_tree().paused or delta <= 0.0:
+		return
 	_habitat_tick_acc += delta
 	if _habitat_tick_acc < 30.0:
 		return
-	var step_s := _habitat_tick_acc
-	_habitat_tick_acc = 0.0
-	if not _has_any_active_habitat():
+	var seconds := int(_habitat_tick_acc)
+	_habitat_tick_acc -= seconds
+	var changes: Array[Dictionary] = []
+	var touched := PackedStringArray()
+	if home != null:
+		for rid in home.get_unlocked_rooms():
+			for item in home.rooms.get(rid, {}).get("items", []):
+				if not _stage_habitat_tick(item, rid, seconds, changes):
+					return
+		if not changes.is_empty():
+			touched.append("home")
+	if tile_map != null and not tile_map.write_fence:
+		var indoor_count := changes.size()
+		for item in tile_map.placements.values():
+			if not _stage_habitat_tick(item, "", seconds, changes):
+				return
+		if changes.size() > indoor_count:
+			touched.append("tile_map")
+	if changes.is_empty():
 		return
-	session.commit_op("system", "tick_habitats", func() -> Dictionary:
-		var any_changed := false
-		if home != null:
-			for rid in home.get_unlocked_rooms():
-				var rd: Dictionary = (home.rooms.get(rid, {}) as Dictionary)
-				var r_items: Array = rd.get("items", []) as Array
-				var room_dirty := false
-				for i in range(r_items.size()):
-					if not (r_items[i] is Dictionary):
-						continue
-					var it: Dictionary = (r_items[i] as Dictionary).duplicate(true)
-					var iid := String(it.get("id", ""))
-					var md: Dictionary = (it.get("meta", {}) as Dictionary).duplicate(true) if (it.get("meta") is Dictionary) else {}
-					if not IsleHabitatsScript.is_habitat(iid, md, db):
-						continue
-					if not md.has("habitat_kind"):
-						md = IsleHabitatsScript.init_habitat_meta(iid, md, db)
-					var tr := IsleHabitatsScript.tick_active_runtime(md, step_s)
-					if bool(tr.get("changed", false)) or md.has("_act_tick_s") or md.has("_cln_tick_s"):
-						it["meta"] = md
-						r_items[i] = it
-						room_dirty = true
-						if bool(tr.get("changed", false)):
-							any_changed = true
-				if room_dirty:
-					rd["items"] = r_items
-					home.rooms[rid] = rd
-		if tile_map != null and not tile_map.write_fence:
-			for pid_k in tile_map.placements.keys():
-				var pv: Variant = tile_map.placements[pid_k]
-				if not (pv is Dictionary):
-					continue
-				var pd: Dictionary = (pv as Dictionary).duplicate(true)
-				var piid := String(pd.get("item_id", ""))
-				var pmd: Dictionary = (pd.get("meta", {}) as Dictionary).duplicate(true) if (pd.get("meta") is Dictionary) else {}
-				if not IsleHabitatsScript.is_habitat(piid, pmd, db):
-					continue
-				if not pmd.has("habitat_kind"):
-					pmd = IsleHabitatsScript.init_habitat_meta(piid, pmd, db)
-				var ptr := IsleHabitatsScript.tick_active_runtime(pmd, step_s)
-				if bool(ptr.get("changed", false)) or pmd.has("_act_tick_s") or pmd.has("_cln_tick_s"):
-					pd["meta"] = pmd
-					tile_map.placements[pid_k] = pd
-					if bool(ptr.get("changed", false)):
-						any_changed = true
-		if not any_changed:
-			return {"ok": false, "reason": "no_habitat_change"}
+	var tx := session.commit_op("system", "tick_habitats", func() -> Dictionary:
+		for change in changes:
+			var item: Dictionary = change.item
+			if change.room.is_empty():
+				var updated := item.duplicate()
+				updated.meta = change.meta
+				if not tile_map.update_placement(item.id, updated):
+					return {"ok": false, "reason": "habitat_placement_update_failed", "id": item.id}
+			elif not home.update_room_item_meta(change.room, item.uid, change.meta):
+				return {"ok": false, "reason": "habitat_room_update_failed", "id": item.uid}
 		return {"ok": true}
-	, "", {}, true)
+	, "", {}, true, touched)
+	if not tx.ok:
+		push_error("tick_habitats slot=%s result=%s" % [session.slot_name, tx])
+		return
+	for change in changes:
+		if not change.visible:
+			continue
+		if is_interior_active():
+			if interior_stage.site_id == "home:player" and interior_stage.room_id == change.room and not interior_stage.decor_mode:
+				interior_stage.reconcile(false)
+				break
+		elif change.room.is_empty() and world_props != null and player_actor != null:
+			var pc := get_player_cell()
+			world_props.sync_active_props(IsleTileMapScript.cell_to_acre(pc.x, pc.y), 1, true)
+			break
 
 
 func _tick_lake_creels(delta: float, on_tour_live: bool) -> void:
@@ -11009,12 +10997,15 @@ func _tick_lake_creels(delta: float, on_tour_live: bool) -> void:
 		return
 	if _startup_select_mode or session == null or session.read_only or session.commit_unknown_locked or session.is_ephemeral_scene:
 		return
+	if get_tree().paused or delta <= 0.0:
+		return
 	_creel_tick_acc += delta
 	if _creel_tick_acc < 15.0:
 		return
 	var step_s := _creel_tick_acc
 	_creel_tick_acc = 0.0
-	if IsleFishingScript.count_placed_creels(tile_map) <= 0:
+	var armed := IsleFishingScript.count_placed_creels(tile_map, true)
+	if armed == 0:
 		return
 	var dt_c := clock.get_datetime()
 	var w_c := get_live_weather_sample()
@@ -11034,11 +11025,14 @@ func _tick_lake_creels(delta: float, on_tour_live: bool) -> void:
 		)
 		var upd := int(tr.get("updated", 0))
 		res_box["newly_ready"] = tr.get("newly_ready", [])
-		if upd <= 0:
-			return {"ok": false, "reason": "no_creel_update"}
+		if upd != armed:
+			return {"ok": false, "reason": "creel_update_failed", "expected": armed, "updated": upd}
 		return {"ok": true, "updated": upd, "newly_ready": res_box["newly_ready"]}
-	, "", {}, true)
-	if bool(tx.get("ok", false)) and not (res_box["newly_ready"] as Array).is_empty():
+	, "", {}, true, PackedStringArray(["tile_map"]))
+	if not tx.ok:
+		push_error("tick_lake_creels slot=%s result=%s" % [session.slot_name, tx])
+		return
+	if not (res_box["newly_ready"] as Array).is_empty():
 		if world_props != null and player_actor != null:
 			var pc_cr := get_player_cell()
 			world_props.sync_active_props(IsleTileMapScript.cell_to_acre(pc_cr.x, pc_cr.y), 1, true)

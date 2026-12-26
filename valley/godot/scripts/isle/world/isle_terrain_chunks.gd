@@ -1139,6 +1139,21 @@ func invalidate_hidden_chunks() -> void:
 			_invalidate_chunk_visuals(a)
 
 
+func is_predictive_pregen_in_cooldown() -> bool:
+	return _pregen_cooldown_frames > 0
+
+
+func get_predictive_lookahead_state() -> Dictionary:
+	return {
+		"has_last_pos": _pregen_has_last_pos,
+		"last_dir_xz": _pregen_last_dir_xz,
+		"last_look_acre": _pregen_last_look_acre,
+		"lookahead_m": PREGEN_DEFAULT_LOOKAHEAD_M,
+		"in_cooldown": _pregen_cooldown_frames > 0,
+		"cooldown_frames": _pregen_cooldown_frames,
+	}
+
+
 func get_pregen_stats() -> Dictionary:
 	return {
 		"total_builds": pregen_total_builds,

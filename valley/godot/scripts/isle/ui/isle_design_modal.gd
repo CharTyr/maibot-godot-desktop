@@ -771,7 +771,7 @@ func _compute_layout() -> void:
 	_body_rect = Rect2(px + pad, body_y, pw - pad * 2.0, body_h)
 
 	# Left pane: exact-integer canvas (320 / 224 / 192 — all divisible by BOTH 16 & 32!)
-	var left_w := 198.0 if is_tiny else (202.0 if _tier == M.TIER_WIDE_SHORT else (340.0 if is_large else 240.0))
+	var left_w := 198.0 if is_tiny else (202.0 if _tier == M.TIER_WIDE_SHORT else (340.0 if is_large else 232.0))
 	var c_sz := 192.0 if _tier != M.TIER_DESKTOP else (320.0 if is_large else 224.0)
 	var hint_reserve := 20.0 if is_large else 0.0
 	_canvas_rect = Rect2(
@@ -787,7 +787,7 @@ func _compute_layout() -> void:
 	var right_w := right_end - right_x
 
 	var man_gap := 5.0 if is_tiny else (10.0 if is_large else 6.0)
-	var man_w := 112.0 if is_tiny else (136.0 if _tier == M.TIER_WIDE_SHORT else (208.0 if is_large else 148.0))
+	var man_w := 112.0 if is_tiny else (136.0 if _tier == M.TIER_WIDE_SHORT else (208.0 if is_large else 136.0))
 	var ctrl_w := right_w - man_w - man_gap
 	if ctrl_w < 176.0:
 		man_w = maxf(92.0, right_w - 176.0 - man_gap)
@@ -829,7 +829,7 @@ func _compute_layout() -> void:
 	# 4x2 Pattern Slot Deck + Page Strip
 	_slot_rects.clear()
 	var sy := t2_y + th + (4.0 if is_tiny else (10.0 if is_large else 6.0))
-	var sg := 3.0 if is_tiny else (6.0 if is_large else 4.0)
+	var sg := 3.0 if not is_large else 6.0
 	var sw := floorf((ctrl_w - 3.0 * sg) / 4.0)
 	var pag_h := 18.0 if is_tiny else (24.0 if is_large else 20.0)
 	var pag_gap := 4.0 if is_tiny else (6.0 if is_large else 5.0)
@@ -1472,7 +1472,7 @@ func _draw() -> void:
 		if designs != null and global_si < designs.slots.size():
 			var sl := designs.slots[global_si]
 			var stex := _get_slot_thumb_tex(sl)
-			var show_nm := (sf.size.y >= 54.0)
+			var show_nm := (sf.size.y >= 54.0 and sf.size.x >= 52.0)
 			var avail_h := sf.size.y - (18.0 if show_nm else 6.0)
 			var p_sz := minf(sf.size.x - 8.0, avail_h)
 			p_sz = 32.0 if p_sz >= 32.0 else 16.0
@@ -1481,7 +1481,7 @@ func _draw() -> void:
 			draw_texture_rect(stex, Rect2(ox, oy, p_sz, p_sz), false)
 			draw_rect(Rect2(ox, oy, p_sz, p_sz), M.COL_LINE, false, 1.0)
 			if show_nm:
-				M.draw_text(self, f, Vector2(sf.position.x + 2.0, sf.end.y - 3.0), M.fit_text_px(String(sl.get("name", "")), sf.size.x - 4.0, 12), HORIZONTAL_ALIGNMENT_CENTER, sf.size.x - 4.0, 12, M.COL_ON_INK if active_s else M.COL_INK_DEEP)
+				M.draw_text(self, f, Vector2(sf.position.x + 1.0, sf.end.y - 3.0), M.fit_text_px(String(sl.get("name", "")), sf.size.x - 2.0, 12), HORIZONTAL_ALIGNMENT_CENTER, sf.size.x - 2.0, 12, M.COL_ON_INK if active_s else M.COL_INK_DEEP)
 		else:
 			M.draw_text(self, f, Vector2(sf.position.x, M.text_baseline_y(sf.position.y, sf.size.y, 12)), "+", HORIZONTAL_ALIGNMENT_CENTER, sf.size.x, 12, M.COL_VENT)
 

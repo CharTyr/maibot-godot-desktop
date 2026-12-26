@@ -652,15 +652,18 @@ class _StudioStyleCanvas extends Control:
 			var cr := Rect2(gx + float(c_i) * (cw + gap_x), gy + float(r_i) * (ch + gap_y), cw, ch)
 			_add_item("card_%s_%d" % [slot, opt_idx], cr, "style_card", [slot, opt_idx], {"slot": slot, "idx": opt_idx, "is_hair": is_hair})
 		var pag_r := Rect2(gx, gy + gh + 4.0, gw, pag_h)
+		var show_w_hint := (not is_hair) and bool(owner_studio.get("_starter_only"))
 		if total_pages > 1:
-			var btn_w := 22.0 if gw < 360.0 else 28.0
-			var mid_w := 48.0 if gw < 360.0 else 58.0
+			var compact_pag := gw < 360.0
+			var btn_w := 22.0 if compact_pag else 28.0
+			var mid_w := 48.0 if compact_pag else 58.0
 			var tot_w := btn_w * 2.0 + mid_w + 8.0
-			var px0 := roundf(pag_r.position.x + (pag_r.size.x - tot_w) * 0.5)
-			_add_item("pag_prev", Rect2(px0, pag_r.position.y, btn_w, pag_h), "grid_page", -1, {"is_hair": is_hair, "pag_rect": pag_r, "page": pg, "total": total_pages})
-			_add_item("pag_next", Rect2(px0 + btn_w + 4.0 + mid_w + 4.0, pag_r.position.y, btn_w, pag_h), "grid_page", 1, {"is_hair": is_hair, "pag_rect": pag_r, "page": pg, "total": total_pages})
+			var px0 := roundf(pag_r.end.x - tot_w) if show_w_hint else roundf(pag_r.position.x + (pag_r.size.x - tot_w) * 0.5)
+			var draw_pag_r := Rect2(px0, pag_r.position.y, tot_w, pag_h)
+			_add_item("pag_prev", Rect2(px0, pag_r.position.y, btn_w, pag_h), "grid_page", -1, {"is_hair": is_hair, "pag_rect": pag_r, "draw_pag_rect": draw_pag_r, "compact_pag": compact_pag, "page": pg, "total": total_pages})
+			_add_item("pag_next", Rect2(px0 + btn_w + 4.0 + mid_w + 4.0, pag_r.position.y, btn_w, pag_h), "grid_page", 1, {"is_hair": is_hair, "pag_rect": pag_r, "draw_pag_rect": draw_pag_r, "compact_pag": compact_pag, "page": pg, "total": total_pages})
 		else:
-			items.append({"id": "_pag_meta", "rect": Rect2(), "kind": "pag_meta", "pag_rect": pag_r, "page": 0, "total": 1, "is_hair": is_hair})
+			items.append({"id": "_pag_meta", "rect": Rect2(), "kind": "pag_meta", "pag_rect": pag_r, "draw_pag_rect": pag_r, "compact_pag": gw < 360.0, "page": 0, "total": 1, "is_hair": is_hair})
 
 	func _draw_swatch_tile(r: Rect2, col: Color, selected: bool, hovered: bool, empty_slash: bool = false) -> void:
 		var x := roundf(r.position.x)
@@ -911,18 +914,26 @@ class _StudioStyleCanvas extends Control:
 						M.draw_focus_brackets(self, r, phase_s, M.COL_HOT)
 					var opts: Array = P.OPTIONS.get(sl, []) as Array
 					var opt_name := String(opts[idx]) if idx >= 0 and idx < opts.size() else ""
-					M.draw_text(self, f, Vector2(face.position.x + 2.0, name_y), M.fit_text_px(opt_name, face.size.x - 4.0, 12), HORIZONTAL_ALIGNMENT_CENTER, face.size.x - 4.0, 12, M.COL_ON_INK if is_sel else M.COL_INK_DEEP)
+					var lbl_w := face.size.x - 2.0
+					if lbl_w < 77.0:
+						if opt_name == "荷叶袜玛丽珍":
+							opt_name = "荷叶玛丽珍"
+						elif opt_name == "条纹袜白短靴":
+							opt_name = "条纹白短靴"
+					M.draw_text(self, f, Vector2(face.position.x + 1.0, name_y), M.fit_text_px(opt_name, lbl_w, 12), HORIZONTAL_ALIGNMENT_CENTER, lbl_w, 12, M.COL_ON_INK if is_sel else M.COL_INK_DEEP)
 				"grid_page", "pag_meta":
 					if not pag_drawn:
 						pag_drawn = true
 						var pr := it["pag_rect"] as Rect2
+						var dpr := it.get("draw_pag_rect", pr) as Rect2
+						var compact_pag := bool(it.get("compact_pag", pr.size.x < 360.0))
 						var pg_i := int(it["page"])
 						var tot_i := int(it["total"])
 						if tot_i > 1:
-							M.draw_pagination_bar(self, pr, pg_i, tot_i, size.x < 360.0, kstate)
+							M.draw_pagination_bar(self, dpr, pg_i, tot_i, compact_pag, kstate)
 						if tab_i == 2 and bool(owner_studio.get("_starter_only")):
-							var hint_w := (pr.size.x - 116.0) * 0.5 if tot_i > 1 else pr.size.x
-							if hint_w >= 96.0:
+							var hint_w := (dpr.position.x - pr.position.x - 8.0) if tot_i > 1 else pr.size.x
+							if hint_w >= 88.0:
 								var w_hint := "全服饰选搭 · 全部款式可用" if bool(owner_studio.get("_allow_full_wardrobe")) else "仅显示已拥有款式"
 								M.draw_text(self, f, Vector2(pr.position.x, M.text_baseline_y(pr.position.y, pr.size.y, 12)), M.fit_text_px(w_hint, hint_w, 12), HORIZONTAL_ALIGNMENT_LEFT, hint_w, 12, M.COL_ACCENT_TEXT if bool(owner_studio.get("_allow_full_wardrobe")) else M.COL_SCREEN_DIM)
 
@@ -1427,7 +1438,7 @@ func _context_hint() -> String:
 	match _source_tag:
 		"onboarding": return "开发全服饰 · 可选用全部款式与配色" if _allow_full_wardrobe else "入住后可随时在梳妆台修改"
 		"vanity": return "调整头身比、五官与发型妆容"
-		"hero": return "开发全服饰 · 可自由搭配全部外形与穿搭" if _allow_full_wardrobe else "调整头身比、五官与发型妆容"
+		"hero": return "开发全服饰 · 自由搭配全部外形与穿搭" if _allow_full_wardrobe else "调整头身比、五官与发型妆容"
 		"manager": return "可自由搭配全套造型"
 		_: return ""
 

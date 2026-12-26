@@ -344,6 +344,7 @@ static func _build_static_cache(out_errors: Array[String]) -> Dictionary:
 					var g_price := int(gd.get("price", 0))
 					c_items[gid] = {
 						"name": String(gd.get("name", gid)),
+						"short": String(gd.get("short", "")),
 						"category": "clothing",
 						"stack_limit": 1,
 						"buy_price": g_price,

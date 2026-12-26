@@ -1525,7 +1525,9 @@ func _draw_garment_grid(f: Font, div_x: float) -> void:
 			var sb_r := Rect2(cf.position.x + 3.0, cf.position.y + 3.0, 28.0, 13.0)
 			M._draw_round_box(self, sb_r, Color("#EFE9DA"), Color("#C9BFA9"), 1, 3)
 			M.draw_text(self, f, Vector2(sb_r.position.x, M.text_baseline_y(sb_r.position.y, sb_r.size.y, 12)), stag, HORIZONTAL_ALIGNMENT_CENTER, sb_r.size.x, 12, M.COL_SCREEN_DIM)
-		var raw_nm := String(it.get("short", it.get("name", gid))) if (_is_compact or has_price_row) else String(it.get("name", gid))
+		var full_nm := String(it.get("name", gid))
+		var short_nm := String(it.get("short", full_nm))
+		var raw_nm := short_nm if (_is_compact or has_price_row or M.measure_text_px(full_nm, 12) > txt_w) else full_nm
 		M.draw_text(self, f, Vector2(txt_x, name_y), M.fit_text_px(raw_nm, txt_w, 12), HORIZONTAL_ALIGNMENT_CENTER, txt_w, 12, M.COL_ON_INK if is_worn else M.COL_INK)
 		if has_price_row:
 			var p_box := Rect2(cf.position.x + 4.0, cf.end.y - 15.0, cf.size.x - 8.0, 13.0)

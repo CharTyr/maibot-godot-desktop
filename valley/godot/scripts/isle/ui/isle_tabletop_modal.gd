@@ -1214,7 +1214,11 @@ func _layout_lobby_screen(is_tiny: bool) -> void:
 	# Right column detail controls
 	var dx := _lobby_detail_rect.position.x + M.SP_8
 	var dw := _lobby_detail_rect.size.x - M.SP_16
-	var cur_y := _lobby_detail_rect.position.y + (64.0 if is_tiny else 72.0)
+	var sum_s_lay := String(_selected_box_assembled.get("summary", ""))
+	var max_sum_lines := 3 if (not is_tiny and _lobby_detail_rect.size.y >= 260.0) else (2 if _lobby_detail_rect.size.y >= 220.0 else 1)
+	var sum_lines_lay := M.wrap_text_px(sum_s_lay, dw, 12) if not sum_s_lay.is_empty() else PackedStringArray()
+	var sum_vis_n := mini(max_sum_lines, sum_lines_lay.size())
+	var cur_y := _lobby_detail_rect.position.y + (64.0 if is_tiny else 70.0) + float(maxi(0, sum_vis_n - 1)) * 14.0
 
 	# Game selector pills (independent from mode!)
 	var games: Array = _selected_box_assembled.get("games", []) as Array if _selected_box_assembled.get("games") is Array else []
@@ -3041,7 +3045,17 @@ func _draw_lobby_screen(f: Font) -> void:
 	M.draw_text(self, f, Vector2(dx, dy + 32.0), M.fit_text_px(credit_s, dw, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
 	var sum_s := String(_selected_box_assembled.get("summary", ""))
 	if not sum_s.is_empty():
-		M.draw_text(self, f, Vector2(dx, dy + 47.0), M.fit_text_px(sum_s, dw, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_INK)
+		var max_sum_lines := 3 if (not is_tiny and _lobby_detail_rect.size.y >= 260.0) else (2 if _lobby_detail_rect.size.y >= 220.0 else 1)
+		var sum_lines := M.wrap_text_px(sum_s, dw, 12)
+		var show_n := mini(max_sum_lines, sum_lines.size())
+		for li in range(show_n):
+			var line_txt := String(sum_lines[li])
+			if li == show_n - 1 and sum_lines.size() > show_n:
+				var rem := line_txt
+				for ri in range(li + 1, sum_lines.size()):
+					rem += String(sum_lines[ri])
+				line_txt = M.fit_text_px(rem, dw, 12)
+			M.draw_text(self, f, Vector2(dx, dy + 47.0 + float(li) * 14.0), line_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_INK)
 
 	var games: Array = _selected_box_assembled.get("games", []) as Array if _selected_box_assembled.get("games") is Array else []
 	for gi in range(mini(games.size(), 4)):

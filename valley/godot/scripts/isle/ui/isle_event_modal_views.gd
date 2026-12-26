@@ -102,11 +102,28 @@ static func draw_derby_view(host: Control, f: Font, is_fish: bool, compact: bool
 			var cy_d := idx_s / cols_d
 			var cr_d := Rect2(start_gx + float(cx_d) * (cell_w + g_x), start_gy + float(cy_d) * (cell_h + g_y), cell_w, cell_h)
 			if cr_d.end.y <= box_card.end.y - 3.0:
-				var th_r := Rect2(roundf(cr_d.position.x + (cell_w - th_sz) * 0.5), cr_d.position.y + 1.0, th_sz, th_sz)
+				var nm_d := String(db.call("get_item_name", show_ids[idx_s])) if (show_lbl and db != null) else (show_ids[idx_s] if show_lbl else "")
+				var wrap_two := show_lbl and cell_h >= 66.0 and M.measure_text_px(nm_d, 12) > cell_w
+				var cur_th_sz := clampf(minf(cell_w - 6.0, cell_h - 30.0), 24.0, th_sz) if wrap_two else th_sz
+				var th_r := Rect2(roundf(cr_d.position.x + (cell_w - cur_th_sz) * 0.5), cr_d.position.y + 1.0, cur_th_sz, cur_th_sz)
 				host.call("_draw_thumb_box", th_r, show_ids[idx_s], Color("#FAF6EB"))
 				if show_lbl:
-					var nm_d := String(db.call("get_item_name", show_ids[idx_s])) if db != null else show_ids[idx_s]
-					M.draw_text(host, f, Vector2(cr_d.position.x, th_r.end.y + 14.0), M.fit_text_px(nm_d, cell_w, 12), HORIZONTAL_ALIGNMENT_CENTER, cell_w, 12, M.COL_INK_DEEP)
+					if wrap_two:
+						var n_ch := nm_d.length()
+						var split_i := clampi((n_ch + 1) / 2, 1, maxi(1, n_ch - 1))
+						var l1 := nm_d.substr(0, split_i)
+						var l2 := nm_d.substr(split_i)
+						if M.measure_text_px(l1, 12) > cell_w or M.measure_text_px(l2, 12) > cell_w:
+							var wlines := M.wrap_text_px(nm_d, cell_w, 12)
+							l1 = String(wlines[0]) if wlines.size() > 0 else nm_d
+							l2 = String(wlines[1]) if wlines.size() > 1 else ""
+							if wlines.size() > 2:
+								l2 = M.fit_text_px(l2 + String(wlines[2]), cell_w, 12)
+						M.draw_text(host, f, Vector2(cr_d.position.x, th_r.end.y + 13.0), l1, HORIZONTAL_ALIGNMENT_CENTER, cell_w, 12, M.COL_INK_DEEP)
+						if not l2.is_empty():
+							M.draw_text(host, f, Vector2(cr_d.position.x, th_r.end.y + 26.0), l2, HORIZONTAL_ALIGNMENT_CENTER, cell_w, 12, M.COL_INK_DEEP)
+					else:
+						M.draw_text(host, f, Vector2(cr_d.position.x, th_r.end.y + 14.0), M.fit_text_px(nm_d, cell_w, 12), HORIZONTAL_ALIGNMENT_CENTER, cell_w, 12, M.COL_INK_DEEP)
 
 	var en1: bool = bool(host.call("_is_btn_enabled", "sec1"))
 	var en2: bool = bool(host.call("_is_btn_enabled", "sec2"))
@@ -191,12 +208,29 @@ static func draw_fireworks_view(host: Control, f: Font, compact: bool) -> void:
 			var r := Rect2(lx + float(i % cols) * (cw + cg), content_y + float(i / cols) * (ch + cg), cw, ch)
 			if r.end.y <= left_r.end.y - r_pad + 0.5:
 				M.draw_cozy_card(host, r, Color("#F4EFE3"), Color("#DCD2BD"), Color(0, 0, 0, 0), 4.0)
-				var th_sz := minf(cw - 12.0, ch - (22.0 if show_lbl else 8.0))
-				var th_y := roundf(r.position.y + (ch - (16.0 if show_lbl else 0.0) - th_sz) * 0.5)
+				var nm := String(db.call("get_item_name", iid)) if (show_lbl and db != null) else (iid if show_lbl else "")
+				var wrap_two := show_lbl and ch >= 66.0 and M.measure_text_px(nm, 12) > cw - 4.0
+				var lbl_res := 32.0 if wrap_two else (22.0 if show_lbl else 8.0)
+				var th_sz := minf(cw - 12.0, ch - lbl_res)
+				var th_y := roundf(r.position.y + (ch - (26.0 if wrap_two else (16.0 if show_lbl else 0.0)) - th_sz) * 0.5)
 				host.call("_draw_thumb_box", Rect2(roundf(r.position.x + (cw - th_sz) * 0.5), maxf(r.position.y + 4.0, th_y), th_sz, th_sz), iid, Color("#FAF6EB"))
 				if show_lbl:
-					var nm := String(db.call("get_item_name", iid)) if db != null else iid
-					M.draw_text(host, f, Vector2(r.position.x + 2.0, r.end.y - 5.0), M.fit_text_px(nm, cw - 4.0, 12), HORIZONTAL_ALIGNMENT_CENTER, cw - 4.0, 12, M.COL_INK_DEEP)
+					if wrap_two:
+						var n_ch := nm.length()
+						var split_i := clampi((n_ch + 1) / 2, 1, maxi(1, n_ch - 1))
+						var l1 := nm.substr(0, split_i)
+						var l2 := nm.substr(split_i)
+						if M.measure_text_px(l1, 12) > cw - 4.0 or M.measure_text_px(l2, 12) > cw - 4.0:
+							var wlines := M.wrap_text_px(nm, cw - 4.0, 12)
+							l1 = String(wlines[0]) if wlines.size() > 0 else nm
+							l2 = String(wlines[1]) if wlines.size() > 1 else ""
+							if wlines.size() > 2:
+								l2 = M.fit_text_px(l2 + String(wlines[2]), cw - 4.0, 12)
+						M.draw_text(host, f, Vector2(r.position.x + 2.0, r.end.y - 17.0), l1, HORIZONTAL_ALIGNMENT_CENTER, cw - 4.0, 12, M.COL_INK_DEEP)
+						if not l2.is_empty():
+							M.draw_text(host, f, Vector2(r.position.x + 2.0, r.end.y - 4.0), l2, HORIZONTAL_ALIGNMENT_CENTER, cw - 4.0, 12, M.COL_INK_DEEP)
+					else:
+						M.draw_text(host, f, Vector2(r.position.x + 2.0, r.end.y - 5.0), M.fit_text_px(nm, cw - 4.0, 12), HORIZONTAL_ALIGNMENT_CENTER, cw - 4.0, 12, M.COL_INK_DEEP)
 	else:
 		M.draw_text(host, f, Vector2(lx, content_y + 12.0), "队列 %d/10" % draft_q.size(), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT)
 		host.call("_draw_pager_for", f, "fw_design")

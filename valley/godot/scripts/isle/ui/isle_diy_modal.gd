@@ -58,6 +58,8 @@ var _tab_rects: Array[Rect2] = []
 var _card_rects: Array[Dictionary] = []
 var _batch_rects: Array[Rect2] = []
 var _craft_btn_rect: Rect2 = Rect2()
+var _left_lcd_r: Rect2 = Rect2()
+var _right_lcd_r: Rect2 = Rect2()
 var _pag_rects: Dictionary = {}
 
 var _is_compact: bool = false
@@ -480,21 +482,23 @@ func _compute_layout() -> void:
 
 	var body_y := ty + th + M.SP_8
 	var body_h := py + ph - pad - body_y
-	var split_gap := M.SP_12 if _tier != M.TIER_DESKTOP else M.SP_16
+	var split_gap := M.SP_12 if (_tier != M.TIER_DESKTOP or vs.x < 740.0) else M.SP_16
 
 	_card_rects.clear()
 	_batch_rects.clear()
 
-	var left_w := minf(260.0, floorf((inner_w - split_gap) * 0.56)) if is_tiny else (324.0 if _tier == M.TIER_WIDE_SHORT else floorf((inner_w - split_gap) * 0.54))
+	var left_w := minf(276.0, floorf((inner_w - split_gap) * 0.56)) if is_tiny else (334.0 if _tier == M.TIER_WIDE_SHORT else floorf((inner_w - split_gap) * 0.58))
 	var right_x := px + pad + left_w + split_gap
 	var right_w := px + pw - pad - right_x
+	_left_lcd_r = Rect2(px + pad, body_y, left_w, body_h)
+	_right_lcd_r = Rect2(right_x, body_y, right_w, body_h)
 
-	var cols := 3 if is_tiny else 4
+	var cols := 3 if (is_tiny or left_w < 380.0) else 4
 	var rows_vis := 3
 	var per_page := cols * rows_vis
-	var gap := M.SP_4 if _tier != M.TIER_DESKTOP else M.SP_8
+	var gap := M.SP_4 if (_tier != M.TIER_DESKTOP or vs.x < 740.0) else M.SP_8
 	var pag_h := 20.0 if _tier != M.TIER_DESKTOP else M.H_KEY_SM
-	var inner_pad := M.SP_8
+	var inner_pad := 6.0 if vs.x < 740.0 else M.SP_8
 	var inner_x := px + pad + inner_pad
 	var inner_y := body_y + inner_pad
 	var grid_w := left_w - inner_pad * 2.0
@@ -747,16 +751,9 @@ func _draw() -> void:
 		var tk := "tab_%d" % ti
 		M.draw_icon_keycap(self, _tab_rects[ti], String(CAT_TABS[ti]["icon"]), tlbl, tone, _kstate.is_pressed(tk), _kstate.is_hovered(tk))
 
-	var body_y := _tab_rects[0].end.y + M.SP_8
-	var body_h := py + ph - pad - body_y
-	var split_gap := M.SP_12 if _tier != M.TIER_DESKTOP else M.SP_16
-	var inner_w := pw - pad * 2.0
-
-	var left_w := minf(260.0, floorf((inner_w - split_gap) * 0.56)) if is_tiny else (324.0 if _tier == M.TIER_WIDE_SHORT else floorf((inner_w - split_gap) * 0.54))
-	var left_r := Rect2(px + pad, body_y, left_w, body_h)
+	var left_r := _left_lcd_r
 	M.draw_lcd_screen(self, left_r, false, true)
-	var right_x := left_r.end.x + split_gap
-	var right_r := Rect2(right_x, body_y, px + pw - pad - right_x, body_h)
+	var right_r := _right_lcd_r
 	M.draw_lcd_screen(self, right_r, false, true)
 
 	var pag_h := 20.0 if _tier != M.TIER_DESKTOP else M.H_KEY_SM
@@ -775,15 +772,34 @@ func _draw() -> void:
 		if is_sel:
 			M.draw_focus_brackets(self, cr, 0.0, M.COL_HOT)
 		var thumb: Texture2D = thumb_baker.get_thumb(out_id) if (thumb_baker != null and thumb_baker.has_method("get_thumb")) else null
-		var avail_h := maxf(24.0, cf.size.y - 16.0)
+		var full_nm := db.get_item_name(out_id)
+		var lbl_w := cf.size.x - 2.0
+		var wrap_two := cf.size.y >= 54.0 and M.measure_text_px(full_nm, 12) > lbl_w
+		var avail_h := maxf(20.0, cf.size.y - (28.0 if wrap_two else 16.0))
 		var th_rect := Rect2(cf.position.x + 2.0, cf.position.y + 1.0, cf.size.x - 4.0, avail_h)
 		if thumb != null:
 			M.draw_pixel_thumb(self, thumb, th_rect)
 		else:
 			_draw_thumb_placeholder(th_rect)
 		M.draw_led(self, Vector2(cf.end.x - 9.0, cf.position.y + 3.0), can_mk)
-		var short_nm := M.fit_text_px(db.get_item_name(out_id), cf.size.x - 6.0, 12)
-		M.draw_text(self, f, Vector2(cf.position.x + 2.0, cf.end.y - 3.0), short_nm, HORIZONTAL_ALIGNMENT_CENTER, cf.size.x - 4.0, 12, M.COL_ON_INK if is_sel else (M.COL_INK_DEEP if can_mk else M.COL_SCREEN_DIM))
+		var nm_col := M.COL_ON_INK if is_sel else (M.COL_INK_DEEP if can_mk else M.COL_SCREEN_DIM)
+		if wrap_two:
+			var n_ch := full_nm.length()
+			var split_i := clampi((n_ch + 1) / 2, 1, maxi(1, n_ch - 1))
+			var l1 := full_nm.substr(0, split_i)
+			var l2 := full_nm.substr(split_i)
+			if M.measure_text_px(l1, 12) > lbl_w or M.measure_text_px(l2, 12) > lbl_w:
+				var wlines := M.wrap_text_px(full_nm, lbl_w, 12)
+				l1 = String(wlines[0]) if wlines.size() > 0 else full_nm
+				l2 = String(wlines[1]) if wlines.size() > 1 else ""
+				if wlines.size() > 2:
+					l2 = M.fit_text_px(l2 + String(wlines[2]), lbl_w, 12)
+			M.draw_text(self, f, Vector2(cf.position.x + 1.0, cf.end.y - 15.0), l1, HORIZONTAL_ALIGNMENT_CENTER, lbl_w, 12, nm_col)
+			if not l2.is_empty():
+				M.draw_text(self, f, Vector2(cf.position.x + 1.0, cf.end.y - 3.0), l2, HORIZONTAL_ALIGNMENT_CENTER, lbl_w, 12, nm_col)
+		else:
+			var short_nm := M.fit_text_px(full_nm, lbl_w, 12)
+			M.draw_text(self, f, Vector2(cf.position.x + 1.0, cf.end.y - 3.0), short_nm, HORIZONTAL_ALIGNMENT_CENTER, lbl_w, 12, nm_col)
 
 	M.draw_pagination_bar(self, pag_r, _page, _total_pages, is_tiny, _kstate)
 

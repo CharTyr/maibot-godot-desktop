@@ -1280,7 +1280,7 @@ func _compute_layout() -> void:
 	var bh := kh + pad * 2.0
 
 	var w_ang := 22.0 if is_ultra_compact else (26.0 if not is_large else 34.0)
-	var w_zm := 46.0 if is_ultra_compact else (42.0 if _is_compact else (50.0 if not is_large else 64.0))
+	var w_zm := 46.0 if is_ultra_compact else (48.0 if _is_compact else (50.0 if not is_large else 64.0))
 	var w_lt := 52.0 if is_ultra_compact else (58.0 if _is_compact else (62.0 if not is_large else 72.0))
 	var w_fl := 52.0 if is_ultra_compact else (58.0 if _is_compact else (62.0 if not is_large else 72.0))
 	var w_pose := 54.0 if is_ultra_compact else (60.0 if _is_compact else (80.0 if not is_large else 88.0))

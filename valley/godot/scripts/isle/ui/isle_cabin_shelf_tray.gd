@@ -321,7 +321,8 @@ func _compute_layout() -> void:
 	_cubby_rects.clear()
 	var s0 := _page * per_p
 	var cnt := mini(per_p, maxi(0, entries.size() - s0))
-	var actual_cw := floorf((_shelf_rect.size.x - 12.0 - cubby_gap * float(maxi(0, per_p - 1))) / float(per_p))
+	var div_cnt := maxi(1, cnt)
+	var actual_cw := floorf((_shelf_rect.size.x - 12.0 - cubby_gap * float(maxi(0, div_cnt - 1))) / float(div_cnt))
 	actual_cw = minf(cubby_w, actual_cw)
 	var row_w := float(cnt) * actual_cw + float(maxi(0, cnt - 1)) * cubby_gap
 	var cx0 := roundf(_shelf_rect.position.x + (_shelf_rect.size.x - row_w) * 0.5)
@@ -663,10 +664,15 @@ func _draw() -> void:
 			M.draw_text(self, f, Vector2(cf.position.x + 2.0, cf.position.y + 12.0), "新", HORIZONTAL_ALIGNMENT_CENTER, 14.0, 12, Color("#FFFDF5"))
 
 		var nm := db.get_item_name(iid) if db != null else iid
-		M.draw_text(self, f, Vector2(cf.position.x + 2.0, cf.end.y - 19.0), M.fit_text_px(nm, cf.size.x - 4.0, 12), HORIZONTAL_ALIGNMENT_CENTER, cf.size.x - 4.0, 12, M.COL_SCREEN_DIM if sold else (M.COL_ON_INK if is_sel else M.COL_INK_DEEP))
+		var nm_budget := cf.size.x - 2.0
+		if M.measure_text_px(nm, 12) > nm_budget and db != null and db.items is Dictionary and db.items.has(iid):
+			var short_v := String((db.items[iid] as Dictionary).get("short", ""))
+			if not short_v.is_empty():
+				nm = short_v
+		M.draw_text(self, f, Vector2(cf.position.x + 1.0, cf.end.y - 19.0), M.fit_text_px(nm, nm_budget, 12), HORIZONTAL_ALIGNMENT_CENTER, nm_budget, 12, M.COL_SCREEN_DIM if sold else (M.COL_ON_INK if is_sel else M.COL_INK_DEEP))
 
 		# High-Contrast Mini Price Strip right inside each cubby
-		var p_box := Rect2(cf.position.x + 3.0, cf.end.y - 16.0, cf.size.x - 6.0, 14.0)
+		var p_box := Rect2(cf.position.x + 2.0, cf.end.y - 16.0, cf.size.x - 4.0, 14.0)
 		if sold:
 			M._draw_round_box(self, p_box, Color("#D6CFC0"), M.COL_RULE, 1, 3)
 			M.draw_text(self, f, Vector2(p_box.position.x, M.text_baseline_y(p_box.position.y, p_box.size.y, 12)), "已售", HORIZONTAL_ALIGNMENT_CENTER, p_box.size.x, 12, M.COL_SCREEN_DIM)
@@ -711,6 +717,10 @@ func _draw() -> void:
 			M.draw_price_tag(self, price_r, price_s, s_aff and not s_sold, true, true)
 			var sub_tag := "已售罄" if s_sold else ("已拥有" if s_owned else ("余额不足" if not s_aff else ""))
 			var full_lbl := ("%s · %s" % [s_name, sub_tag]) if not sub_tag.is_empty() else s_name
+			if M.measure_text_px(full_lbl, 12) > nm_w and db != null and db.items is Dictionary and db.items.has(s_id):
+				var s_short := String((db.items[s_id] as Dictionary).get("short", ""))
+				if not s_short.is_empty():
+					full_lbl = ("%s · %s" % [s_short, sub_tag]) if not sub_tag.is_empty() else s_short
 			var lbl_col := M.COL_SCREEN_DIM if (s_sold or s_owned) else (M.COL_DANGER if not s_aff else M.COL_INK_DEEP)
 			M.draw_text(self, f, Vector2(px + pad, M.text_baseline_y(foot_y, foot_h, 12)), M.fit_text_px(full_lbl, nm_w, 12), HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, lbl_col)
 

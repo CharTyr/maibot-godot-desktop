@@ -1537,7 +1537,7 @@ func _compute_layout() -> void:
 	var col_gap := 6.0 if is_tiny else (8.0 if _is_compact else 12.0)
 	var inner_w := pw - pad * 2.0
 
-	var left_w := 108.0 if is_tiny else (126.0 if vs.x < 740.0 else (150.0 if not is_large else 214.0))
+	var left_w := 112.0 if is_tiny else (134.0 if vs.x < 740.0 else (150.0 if not is_large else 214.0))
 	var right_w := 136.0 if is_tiny else (156.0 if vs.x < 740.0 else (182.0 if not is_large else 278.0))
 	var stage_w := maxf(180.0, inner_w - left_w - right_w - col_gap * 2.0)
 
@@ -1551,11 +1551,11 @@ func _compute_layout() -> void:
 	_sym_btn_rects.clear()
 	_nudge_btn_rects.clear()
 
-	var lpad := 6.0 if _is_compact else 10.0
+	var lpad := 5.0 if is_tiny else (6.0 if (_is_compact or vs.x < 740.0) else 10.0)
 	var lx := _left_pane_rect.position.x + lpad
 	var lw := _left_pane_rect.size.x - lpad * 2.0
 	var ly := _left_pane_rect.position.y + (16.0 if _is_compact else 22.0)
-	var g_sm := 3.0 if _is_compact else 5.0
+	var g_sm := 3.0 if (_is_compact or vs.x < 740.0) else 5.0
 	var row_h := 23.0 if vs.y < 380.0 else (26.0 if _is_compact else 34.0)
 	var half_lw := floorf((lw - g_sm) * 0.5)
 
@@ -1621,29 +1621,33 @@ func _compute_layout() -> void:
 	var st_bot := _stage_pane_rect.end.y - spad - status_h - 4.0
 	_stage_rect = Rect2(sx0, st_top, sw0, maxf(96.0, st_bot - st_top))
 
-	# === Right Pane: 4 Functional Soul Voxels (2x2) + 10 Materials (2x5) + Flower/Author + Name + Cost + Craft CTA ===
+	# === Right Pane: 5 Functional Soul Voxels (3+2) + 10 Materials (2x5) + Flower/Author + Name + Cost + Craft CTA ===
 	_func_mat_rects.clear()
 	_struct_mat_rects.clear()
-	var rpad := 6.0 if _is_compact else 10.0
+	var rpad := 5.0 if is_tiny else (6.0 if (_is_compact or vs.x < 740.0) else 10.0)
 	var rx := _right_pane_rect.position.x + rpad
 	var rw := _right_pane_rect.size.x - rpad * 2.0
 	var ry := _right_pane_rect.position.y + (16.0 if _is_compact else 22.0)
 	var half_rw := floorf((rw - g_sm) * 0.5)
 
 	var func_h := 21.0 if vs.y < 380.0 else (23.0 if _is_compact else 30.0)
-	var f_idx := 0
+	var func_mats: Array[Dictionary] = []
 	for md in IsleCustomWoodcraftScript.VOXEL_MATERIALS:
-		if String(md["role"]) != "func":
-			continue
-		var fc := f_idx % 3
-		var fr := f_idx / 3
-		var fw := floorf((rw - g_sm * 2) / 3)
-		var fx := rx + float(fc) * (fw + g_sm)
+		if String(md["role"]) == "func":
+			func_mats.append(md)
+	var func_rows := 2
+	for f_idx in range(func_mats.size()):
+		var md := func_mats[f_idx]
+		var fr := 0 if f_idx < 3 else 1
+		var row_cols := 3 if fr == 0 else maxi(1, func_mats.size() - 3)
+		var fc := f_idx if fr == 0 else (f_idx - 3)
+		var base_fw := floorf((rw - g_sm * float(row_cols - 1)) / float(row_cols))
+		var fx := rx + float(fc) * (base_fw + g_sm)
+		var fw := base_fw if fc < row_cols - 1 else (rx + rw - fx)
 		var fy := ry + float(fr) * (func_h + 3.0)
 		_func_mat_rects.append({"id": int(md["id"]), "rect": Rect2(fx, fy, fw, func_h), "spec": md})
-		f_idx += 1
 
-	ry += 2.0 * (func_h + 3.0) + (3.0 if _is_compact else 8.0)
+	ry += float(func_rows) * (func_h + 3.0) + (3.0 if _is_compact else 8.0)
 	var mat_h := 19.0 if vs.y < 380.0 else (21.0 if _is_compact else 27.0)
 	var mat_vgap := 2.0 if vs.y < 380.0 else (3.0 if _is_compact else 4.0)
 	var s_idx := 0
@@ -1702,16 +1706,17 @@ func _compute_layout() -> void:
 
 		if _sketch_tab == "starter":
 			var n_st := IsleCustomWoodcraftScript.STARTER_BLUEPRINTS.size()
-			var cols_d := 2
+			var cols_d := 2 if dw >= 460.0 else 1
 			var rows_d := int(ceil(float(n_st) / float(cols_d)))
-			var card_w := floorf((dw - 6.0) * 0.5)
-			var card_h := floorf((avail_lh - float(rows_d - 1) * 4.0) / float(rows_d))
+			var card_gap_y := 3.0 if cols_d == 1 else 4.0
+			var card_w := floorf((dw - 6.0) * 0.5) if cols_d == 2 else dw
+			var card_h := floorf((avail_lh - float(maxi(0, rows_d - 1)) * card_gap_y) / float(maxi(1, rows_d)))
 			for bi in range(n_st):
-				var bc := bi % 2
-				var br := bi / 2
+				var bc := bi % cols_d
+				var br := bi / cols_d
 				var bx_d := dx + float(bc) * (card_w + 6.0)
-				var bw_d := card_w if bc == 0 else (dx + dw - bx_d)
-				var by_d := list_top + float(br) * (card_h + 4.0)
+				var bw_d := card_w if (cols_d == 1 or bc == 0) else (dx + dw - bx_d)
+				var by_d := list_top + float(br) * (card_h + card_gap_y)
 				_drawer_item_rects.append({
 					"kind": "starter",
 					"id": String(IsleCustomWoodcraftScript.STARTER_BLUEPRINTS[bi]["id"]),
@@ -2253,7 +2258,7 @@ func _draw() -> void:
 
 
 func _draw_left_sculpt_deck(f: Font, is_tiny: bool) -> void:
-	var lpad := 6.0 if _is_compact else 10.0
+	var lpad := 5.0 if is_tiny else (6.0 if (_is_compact or size.x < 740.0) else 10.0)
 	var lx := _left_pane_rect.position.x + lpad
 	M.draw_text(self, f, Vector2(lx, _left_pane_rect.position.y + (13.0 if _is_compact else 16.0)), "雕刻工具", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
 
@@ -2373,13 +2378,13 @@ func _draw_center_3d_stage(f: Font, is_tiny: bool) -> void:
 
 
 func _draw_right_material_and_craft_deck(f: Font, is_tiny: bool) -> void:
-	var rpad := 6.0 if _is_compact else 10.0
+	var rpad := 5.0 if is_tiny else (6.0 if (_is_compact or size.x < 740.0) else 10.0)
 	var rx := _right_pane_rect.position.x + rpad
 	var rw := _right_pane_rect.size.x - rpad * 2.0
 
 	M.draw_text(self, f, Vector2(rx, _right_pane_rect.position.y + (13.0 if _is_compact else 16.0)), "功能与材质", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
 
-	# 4 Functional Soul Voxels (highlighted badges!)
+	# 5 Functional Soul Voxels (highlighted badges!)
 	for fmd in _func_mat_rects:
 		var mid := int(fmd["id"])
 		var fr: Rect2 = fmd["rect"] as Rect2
@@ -2387,12 +2392,16 @@ func _draw_right_material_and_craft_deck(f: Font, is_tiny: bool) -> void:
 		var fk := "mat_%d" % mid
 		var is_sel := (_mat_id == mid)
 		var face := M.draw_keycap(self, fr, "mint" if is_sel else "gold", _kstate.is_pressed(fk), _kstate.is_hovered(fk))
-		var sw_s := minf(12.0, face.size.y - 4.0)
-		var sw_r := Rect2(face.position.x + 3.0, roundf(face.position.y + (face.size.y - sw_s) * 0.5), sw_s, sw_s)
+		var tight_chip := face.size.x < 48.0
+		var sw_s := minf(8.0 if tight_chip else 12.0, face.size.y - 4.0)
+		var sw_pad := 2.0 if tight_chip else 3.0
+		var sw_r := Rect2(face.position.x + sw_pad, roundf(face.position.y + (face.size.y - sw_s) * 0.5), sw_s, sw_s)
 		draw_rect(sw_r.grow(1.0), M.COL_LINE, true)
 		draw_rect(sw_r, Color.html(String(fspec["hex"])), true)
 		var flbl := String(fspec["label"]) if (is_tiny or face.size.x < 74.0) else ("%s·%s" % [String(fspec["label"]), String(fspec["badge"])])
-		M.draw_text(self, f, Vector2(sw_r.end.x + 3.0, M.text_baseline_y(face.position.y, face.size.y, 12)), M.fit_text_px(flbl, face.end.x - sw_r.end.x - 4.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ON_INK if is_sel else M.COL_INK_DEEP)
+		var tx_x := sw_r.end.x + (2.0 if tight_chip else 3.0)
+		var tx_w := face.end.x - tx_x - (1.0 if tight_chip else 4.0)
+		M.draw_text(self, f, Vector2(tx_x, M.text_baseline_y(face.position.y, face.size.y, 12)), M.fit_text_px(flbl, tx_w, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ON_INK if is_sel else M.COL_INK_DEEP)
 
 	# 10 Structural Materials (color chip + 2-char Chinese name!)
 	for smd in _struct_mat_rects:
@@ -2501,11 +2510,16 @@ func _draw_sketchbook_drawer(f: Font, _is_tiny: bool) -> void:
 			var nm := String(spec.get("name", "图纸"))
 			var dim_v := int(spec.get("dim", 8))
 			var m_zh := "壁挂" if String(spec.get("mount_mode", "ground")) == "wall" else "地面"
-			if String(item_d["kind"]) == "starter" and cf.size.y >= 42.0:
+			if String(item_d["kind"]) == "starter" and cf.size.y >= 30.0:
 				var title_s := "%s · %d格" % [nm, dim_v]
-				M.draw_text(self, f, Vector2(cf.position.x + 6.0, cf.position.y + 15.0), M.fit_text_px(title_s, cf.size.x - 12.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
+				var max_tw := cf.size.x - 12.0
 				var sum_s := String(spec.get("summary", m_zh))
-				M.draw_text(self, f, Vector2(cf.position.x + 6.0, cf.position.y + 31.0), M.fit_text_px(sum_s, cf.size.x - 12.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+				if M.measure_text_px(sum_s, 12) > max_tw:
+					sum_s = sum_s.replace(" · ", "·")
+				var t_y := cf.position.y + (15.0 if cf.size.y >= 40.0 else 13.0)
+				var s_y := cf.position.y + (31.0 if cf.size.y >= 40.0 else 27.0)
+				M.draw_text(self, f, Vector2(cf.position.x + 6.0, t_y), M.fit_text_px(title_s, max_tw, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
+				M.draw_text(self, f, Vector2(cf.position.x + 6.0, s_y), M.fit_text_px(sum_s, max_tw, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
 			else:
 				var line_s := "%s · %d格%s" % [nm, dim_v, m_zh]
 				M.draw_text(self, f, Vector2(cf.position.x + 6.0, M.text_baseline_y(cf.position.y, cf.size.y, 12)), M.fit_text_px(line_s, cf.size.x - 12.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ON_INK if is_sel_sk else M.COL_INK_DEEP)

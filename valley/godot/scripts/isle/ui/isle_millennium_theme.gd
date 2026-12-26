@@ -569,6 +569,9 @@ static var _nineslice_ring_masks: Dictionary = {}
 static var _ring_mask_cache: Dictionary = {}
 static var _ring_mask_order: Array[int] = []
 static var _glyph_w_cache: Dictionary = {}
+static var truncation_audit_enabled: bool = false
+static var truncation_audit_tag: String = ""
+static var truncation_audit_hits: Array[Dictionary] = []
 
 static var _INSETS_0: PackedInt32Array = PackedInt32Array()
 static var _INSETS_1: PackedInt32Array = PackedInt32Array([1])
@@ -890,6 +893,17 @@ static func draw_text(ci: CanvasItem, _font: Font, pos: Vector2, text: String, a
 	if f == null:
 		return
 	var p := Vector2(roundf(pos.x), roundf(pos.y))
+	if truncation_audit_enabled and width > 0.0:
+		var tw_clip := measure_text_px(text, sz)
+		if tw_clip > width + 0.5:
+			truncation_audit_hits.append({
+				"tag": truncation_audit_tag + ":clip",
+				"orig": text,
+				"fitted": "<clipped>",
+				"text_w": tw_clip,
+				"max_px": width,
+				"font_size": sz,
+			})
 	if bevel:
 		ci.draw_string(f, p + Vector2(0.0, 1.0), text, align, width, sz, Color(0.96, 0.94, 0.89, 0.65))
 	ci.draw_string(f, p, text, align, width, sz, color)
@@ -1407,19 +1421,25 @@ static func fit_text_px(text: String, max_px: float, font_size: int = 12) -> Str
 	if measure_text_px(text, font_size) <= max_px:
 		return text
 	var ell := ".."
-	var ell_w := measure_text_px(ell, font_size)
-	var budget := maxf(4.0, max_px - ell_w)
 	var lo := 0
 	var hi := text.length()
 	while lo < hi:
 		var mid := (lo + hi + 1) / 2
-		if measure_text_px(text.substr(0, mid), font_size) <= budget:
+		if measure_text_px(text.substr(0, mid) + ell, font_size) <= max_px:
 			lo = mid
 		else:
 			hi = mid - 1
-	if lo <= 0:
-		return text.substr(0, 1)
-	return text.substr(0, lo) + ell
+	var out_s := text.substr(0, 1) if lo <= 0 else (text.substr(0, lo) + ell)
+	if truncation_audit_enabled:
+		truncation_audit_hits.append({
+			"tag": truncation_audit_tag,
+			"orig": text,
+			"fitted": out_s,
+			"text_w": measure_text_px(text, font_size),
+			"max_px": max_px,
+			"font_size": font_size,
+		})
+	return out_s
 
 
 static func wrap_text_px(text: String, max_px: float, font_size: int = 12) -> PackedStringArray:
@@ -1736,6 +1756,11 @@ static func draw_icon_keycap(
 	var gap_px := SP_4
 	var ic_gap := (12.0 + gap_px) if tex_l != null else 0.0
 	var side_pad := SP_4
+	if not label.is_empty() and measure_text_px(label, 12) > face.size.x - ic_gap - side_pad * 2.0:
+		side_pad = 2.0
+		if tex_l != null:
+			gap_px = 2.0
+			ic_gap = 12.0 + gap_px
 	var clean_lbl := fit_text_px(label, maxf(12.0, face.size.x - ic_gap - side_pad * 2.0), 12)
 	var tw := measure_text_px(clean_lbl, 12)
 	var sx := roundf(face.position.x + maxf(side_pad, (face.size.x - (ic_gap + tw)) * 0.5))
@@ -1960,6 +1985,8 @@ static func draw_price_tag(
 	var ic: ImageTexture = get_duotone_icon("coin", 12, false, Color("#D18D26"), Color("#FFF09A")) if (show_coin and h >= 16.0) else null
 	var ic_span := 14.0 if ic != null else 0.0
 	var pad_x := 4.0 if w < 64.0 else 6.0
+	if measure_text_px(price_text, 12) > w - ic_span - pad_x * 2.0:
+		pad_x = 2.0
 	var clean_p := fit_text_px(price_text, maxf(12.0, w - ic_span - pad_x * 2.0), 12)
 	var tw := measure_text_px(clean_p, 12)
 	var sx := roundf(x + maxf(pad_x, (w - (ic_span + tw)) * 0.5))

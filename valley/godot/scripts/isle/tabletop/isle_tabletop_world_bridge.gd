@@ -479,7 +479,7 @@ func player_takeover_seat(table_id: String, seat_id_or_player_id: String) -> Dic
 		return {"ok": false, "error": "unknown_seat"}
 	var eng: EngineScript = tbl.get("engine") as EngineScript
 	if eng != null and eng.is_active():
-		var br := eng.set_seat_control_gen(target_sid, new_gen)
+		var br := eng.set_seat_control_gen(target_sid, new_gen, true)
 		if not bool(br.get("ok", false)):
 			return br
 	return {"ok": true, "table_id": table_id, "seat_id": target_sid, "control_gen": new_gen}

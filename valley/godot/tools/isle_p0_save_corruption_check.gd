@@ -130,6 +130,7 @@ func _run_all() -> void:
 	_test_save_atomic_bak_and_bundles()
 	_test_session_flush_dirty_preservation()
 	_test_receipt_rollback_and_repair()
+	_test_scoped_rollback()
 	_test_food_ecology_full_capacity_guard(db)
 	_test_pockets_mixed_freshness_atomicity(db)
 	_test_home_withdraw_fifo_freshness(db)
@@ -392,6 +393,54 @@ func _test_receipt_rollback_and_repair() -> void:
 	_assert(store.save_slot_atomic("slot_3", overflow, 1, 0).ok and other.open_or_create("slot_3").ok and other._receipt_order == reopened._receipt_order and other._receipts == reopened._receipts, "Orphaned old receipt above capacity evicted by revision")
 	overflow.receipts["a"] = overflow.receipts.new0.duplicate(true)
 	_assert(store.save_slot_atomic("slot_3", overflow, 2, 1).ok and other.open_or_create("slot_3").get("reason") == "ambiguous_receipt_eviction" and other.read_only, "Ambiguous eviction across a nested commit blocks writes")
+
+
+func _test_scoped_rollback() -> void:
+	var store := IsleSaveScript.new(_make_tmp_dir("scope"))
+	var sess := IsleSessionScript.new(store)
+	var room := _CounterModule.new()
+	var ledger := _CounterModule.new()
+	var runtime := _CounterModule.new()
+	sess.register_module("home", room)
+	sess.register_module("wallet", ledger)
+	sess.register_ephemeral_module("runtime", runtime.export_state, runtime.import_state)
+	_assert(sess.open_or_create("slot_1").ok and sess.commit_op("p", "init", func(): return {"ok": true}).ok, "Scoped session initialized")
+	var scope := PackedStringArray(["home"])
+	var baseline := sess.export_world_dict()
+	var outer := func() -> Dictionary:
+		_assert(sess._tx_root_snapshot.modules.keys() == ["home"] and sess._tx_ephemeral_snapshot.is_empty(), "Room snapshot excludes unrelated persistent and runtime modules")
+		room.counter += 1
+		sess.alloc_id()
+		return sess.commit_op("p", "inner", func() -> Dictionary:
+			ledger.counter += 1
+			runtime.counter += 1
+			return {"ok": true}
+		, "", {}, true, PackedStringArray(["wallet", "runtime"]))
+	store._test_fail_before_rename = true
+	var failed := sess.commit_op("p", "outer", outer, "outer", {}, true, scope)
+	store._test_fail_before_rename = false
+	_assert(failed.get("reason") == "tmp_verify_failed" and sess.export_world_dict() == baseline and runtime.counter == 0, "Nested scope expands before writes and restores the complete world on disk failure")
+	var rolled := sess.commit_op("p", "outer", func() -> Dictionary:
+		room.counter = 1
+		return sess.commit_op("p", "all", func() -> Dictionary:
+			runtime.counter = 4
+			room.counter = 2
+			ledger.counter = 3
+			return {"ok": false, "reason": "inner_failure"}
+		)
+	, "", {}, true, scope)
+	_assert(not rolled.ok and sess.export_world_dict() == baseline and runtime.counter == 0, "Nested full snapshot retains original outer values")
+	var invalid := sess.commit_op("p", "invalid", func() -> Dictionary:
+		room.counter += 1
+		return {"ok": true}
+	, "", {}, true, PackedStringArray(["unknown"]))
+	_assert(invalid.get("reason") == "unknown_transaction_module" and sess.export_world_dict() == baseline, "Unknown scope rejects before mutation")
+	ledger.counter = -1
+	var checked := sess.commit_op("p", "validate", func() -> Dictionary:
+		room.counter += 1
+		return {"ok": true}
+	, "", {}, true, scope)
+	_assert(checked.get("reason") == "validation_failed" and room.counter == 0, "Validation includes modules outside the write set")
 
 
 func _test_food_ecology_full_capacity_guard(db: IsleContentDBScript) -> void:

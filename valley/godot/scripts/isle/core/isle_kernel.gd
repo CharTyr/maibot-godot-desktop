@@ -17659,17 +17659,11 @@ func _on_camera_pose_requested() -> void:
 func _on_toggle_window_curtain(win_idx: int) -> void:
 	if not is_interior_active():
 		return
-	var cr: Dictionary = interior_stage.toggle_window_curtain(win_idx)
-	if not bool(cr.get("ok", false)):
+	var cr: Dictionary = interior_stage.toggle_window_curtain(win_idx, session)
+	if not cr.ok:
+		push_warning("toggle_window_curtain room=%s window=%d result=%s" % [interior_stage.room_id, win_idx, cr])
 		return
 	play_actor_interaction(player_actor, "interact_touch", cr.get("world_pos", Vector3.ZERO) as Vector3)
-	var closed_now := bool(cr.get("closed", false))
-	if interior_stage.site_id == "home:player" and home != null and session != null and not session.read_only:
-		var rid = interior_stage.room_id
-		session.commit_op("player", "toggle_window_curtain", func() -> Dictionary:
-			home.set_window_curtain(rid, win_idx, closed_now)
-			return {"ok": true}
-		, "", {}, true)
 	_sync_isle_atmosphere(true)
 
 
@@ -17681,17 +17675,12 @@ func _on_toggle_room_ceiling_light() -> void:
 		if ui_root != null:
 			ui_root.show_toast("只读存档不可更改房间照明")
 		return
-	var rid = interior_stage.room_id
-	var next_on := not home.is_ceiling_light_on(rid)
-	var res := session.commit_op("player", "toggle_ceiling_light", func() -> Dictionary:
-		home.set_ceiling_light_on(rid, next_on)
-		return {"ok": true, "room_id": rid, "ceiling_light_on": next_on}
-	, "", {}, true)
-	if not bool(res.get("ok", false)):
+	var res: Dictionary = interior_stage.toggle_ceiling_light(session)
+	if not res.ok:
+		push_warning("toggle_ceiling_light slot=%s room=%s result=%s" % [session.slot_name, interior_stage.room_id, res])
 		return
-	interior_stage.apply_ceiling_light_visual(true)
 	if ui_root != null and ui_root.hud != null:
-		ui_root.hud.room_light_on = next_on
+		ui_root.hud.room_light_on = res.ceiling_light_on
 		ui_root.hud._layout_controls()
 		ui_root.hud.queue_redraw()
 	_sync_isle_atmosphere(true)

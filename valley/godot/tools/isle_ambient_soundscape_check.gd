@@ -453,7 +453,9 @@ func _run() -> void:
 	var init_ratio = kernel.interior_stage.get_open_window_ratio()
 	for wi in range(kernel.interior_stage._window_records.size()):
 		if not kernel.interior_stage._is_window_closed(wi):
+			var before := kernel.session.world_revision
 			kernel._on_toggle_window_curtain(wi)
+			_assert(kernel.session.world_revision == before + 1 and kernel.home.is_window_curtain_closed("main", wi), "Each curtain closes in exactly one transaction")
 	nat.timer = 0.0
 	nat._mix(3.5)
 	_assert(

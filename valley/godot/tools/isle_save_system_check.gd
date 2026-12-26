@@ -476,6 +476,13 @@ func _run_all() -> void:
 		k._on_toggle_room_ceiling_light()
 		_assert(k.home.is_ceiling_light_on("main") == pre_light, "9.7 Read-only save blocks ceiling light mutation before touching room visuals")
 		k.session.read_only = false
+		var snapshot := k.session.export_world_dict()
+		k.session.mark_dirty(int(Time.get_unix_time_from_system()) - 15)
+		k.save_store._test_fail_before_rename = true
+		k._on_toggle_room_ceiling_light()
+		k.save_store._test_fail_before_rename = false
+		_assert(k.session.export_world_dict() == snapshot and k.session.dirty_unflushed, "Failed ceiling-light save restores the complete world and keeps pending edits")
+		_assert(k.session.flush_pending_save().ok, "Flush after injected failure")
 		k._on_toggle_room_ceiling_light()
 		_assert(k.home.is_ceiling_light_on("main") != pre_light, "9.8 Writable save commits ceiling light toggle cleanly")
 		k.exit_interior()

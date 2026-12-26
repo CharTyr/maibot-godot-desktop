@@ -47,8 +47,6 @@ var _tx_depth: int = 0
 var _tx_rollback_only: bool = false
 var _tx_root_snapshot: Dictionary = {}
 var _tx_ephemeral_snapshot: Dictionary = {}
-var _tx_scoped_all: bool = true
-var _tx_scoped_modules: Dictionary = {}
 var _tx_pending_receipts: Array[Dictionary] = []
 var _tx_receipts_backup: Dictionary = {}
 var _tx_receipt_order_backup: Array[String] = []
@@ -214,43 +212,18 @@ func export_world_dict() -> Dictionary:
 	}
 
 
-func _snapshot_tx_state(module_keys: Array[String]) -> Dictionary:
-	## Lightweight pre-transaction snapshot: exports only the requested module slice and skips cloning _receipts
-	## (receipts are buffered in _tx_pending_receipts and never mutated during fn execution).
-	var mods_d: Dictionary = {}
-	for k in module_keys:
-		var m: Object = _modules.get(k, null) as Object
-		if m != null and m.has_method("export_state"):
-			mods_d[k] = m.call("export_state") as Dictionary
-	return {
-		"world_id": world_id,
-		"world_seed": world_seed,
-		"world_revision": world_revision,
-		"next_seq": next_seq,
-		"modules": mods_d,
-	}
-
-
 func _expand_tx_snapshot(touched_modules: PackedStringArray) -> void:
-	if _tx_scoped_all:
-		return
-	var mods_d: Dictionary = _tx_root_snapshot.get("modules", {}) as Dictionary
-	if touched_modules.is_empty():
-		for k in _module_order:
-			if not _tx_scoped_modules.has(k):
-				var m: Object = _modules[k]
-				if m != null and m.has_method("export_state"):
-					mods_d[k] = m.call("export_state") as Dictionary
-				_tx_scoped_modules[k] = true
-		_tx_scoped_all = true
-	else:
-		for k in touched_modules:
-			if _modules.has(k) and not _tx_scoped_modules.has(k):
-				var m: Object = _modules[k]
-				if m != null and m.has_method("export_state"):
-					mods_d[k] = m.call("export_state") as Dictionary
-				_tx_scoped_modules[k] = true
-	_tx_root_snapshot["modules"] = mods_d
+	## An empty scope requests every participant. Nested calls only add missing snapshots.
+	var all_modules := touched_modules.is_empty()
+	var saved: Dictionary = _tx_root_snapshot.modules
+	for key in _module_order:
+		if saved.has(key) or (not all_modules and not touched_modules.has(key)):
+			continue
+		saved[key] = _modules[key].export_state()
+	for key in _ephemeral_modules:
+		if _tx_ephemeral_snapshot.has(key) or (not all_modules and not touched_modules.has(key)):
+			continue
+		_tx_ephemeral_snapshot[key] = _ephemeral_modules[key]["export"].call()
 
 
 func _load_receipts(world_d: Dictionary) -> String:
@@ -312,20 +285,21 @@ func _load_receipts(world_d: Dictionary) -> String:
 	return ""
 
 
-func _import_world_dict_internal(world_d: Dictionary, emit_imported: bool = true, skip_dup: bool = false, scoped_keys: Array[String] = []) -> void:
+func _import_world_dict_internal(world_d: Dictionary, emit_imported: bool = true, rollback: bool = false) -> void:
 	world_id = String(world_d.get("world_id", "isle_%s" % slot_name))
 	world_seed = int(world_d.get("world_seed", 20260501))
 	world_revision = int(world_d.get("world_revision", 0))
 	next_seq = maxi(1, int(world_d.get("next_seq", 1)))
 	var mods_v: Variant = world_d.get("modules", {})
 	var mods_d: Dictionary = mods_v as Dictionary if (mods_v is Dictionary) else {}
-	var target_keys: Array[String] = _module_order if scoped_keys.is_empty() else scoped_keys
-	for k in target_keys:
+	for k in _module_order:
+		if rollback and not mods_d.has(k):
+			continue
 		var m: Object = _modules.get(k, null) as Object
 		if m != null and m.has_method("import_state"):
 			var sub_v: Variant = mods_d.get(k, {})
 			var sub: Dictionary = sub_v as Dictionary if (sub_v is Dictionary) else {}
-			m.call("import_state", sub if skip_dup else sub.duplicate(true))
+			m.call("import_state", sub if rollback else sub.duplicate(true))
 	if emit_imported:
 		world_imported.emit()
 
@@ -399,16 +373,6 @@ func register_ephemeral_module(key: String, export_fn: Callable, import_fn: Call
 	## Registers an in-memory transactional participant (e.g. Mystery Island tour_map).
 	## Snapshotted & restored atomically on commit_op rollback, NEVER persisted to isle.json!
 	_ephemeral_modules[key] = {"export": export_fn, "import": import_fn}
-
-
-func _snapshot_ephemeral_modules() -> Dictionary:
-	var out: Dictionary = {}
-	for k in _ephemeral_modules.keys():
-		var pair := _ephemeral_modules[k] as Dictionary
-		var fn: Callable = pair["export"] as Callable
-		if fn.is_valid():
-			out[k] = fn.call()
-	return out
 
 
 func _restore_ephemeral_modules(snap: Dictionary) -> void:
@@ -515,8 +479,6 @@ func flush_pending_save(force: bool = false, reason: String = "autosave_flush") 
 func _clear_tx_state() -> void:
 	_tx_root_snapshot = {}
 	_tx_ephemeral_snapshot = {}
-	_tx_scoped_all = true
-	_tx_scoped_modules.clear()
 	_tx_pending_receipts.clear()
 	_tx_receipts_backup = {}
 	_tx_receipt_order_backup = []
@@ -529,15 +491,11 @@ func _rollback_root_tx() -> void:
 	## AND clear all _tx_* state BEFORE emitting world_rolled_back!
 	var snap := _tx_root_snapshot
 	var eph := _tx_ephemeral_snapshot
-	var restore_keys: Array[String] = []
-	if not _tx_scoped_all:
-		for sk in _tx_scoped_modules.keys():
-			restore_keys.append(String(sk))
 	if _tx_receipts_mutated:
 		_receipts = _tx_receipts_backup
 		_receipt_order = _tx_receipt_order_backup
 	_clear_tx_state()
-	_import_world_dict_internal(snap, false, true, restore_keys)
+	_import_world_dict_internal(snap, false, true)
 	_restore_ephemeral_modules(eph)
 	world_rolled_back.emit()
 
@@ -564,27 +522,21 @@ func commit_op(actor_id: String, op_name: String, fn: Callable, request_id: Stri
 			return replay
 
 	var is_root := (_tx_depth == 0)
+	for key in touched_modules:
+		if not _modules.has(key) and not _ephemeral_modules.has(key):
+			if not is_root:
+				_tx_rollback_only = true
+			return {"ok": false, "status": "rejected", "reason": "unknown_transaction_module", "module": key}
 	if is_root:
-		_tx_pending_receipts.clear()
-		_tx_receipts_backup = {}
-		_tx_receipt_order_backup = []
-		_tx_receipts_mutated = false
-		_tx_rollback_only = false
-		_tx_scoped_modules.clear()
-		if touched_modules.is_empty():
-			_tx_scoped_all = true
-			_tx_root_snapshot = _snapshot_tx_state(_module_order)
-		else:
-			_tx_scoped_all = false
-			var slice_keys: Array[String] = []
-			for tk in touched_modules:
-				if _modules.has(tk) and not _tx_scoped_modules.has(tk):
-					_tx_scoped_modules[tk] = true
-					slice_keys.append(tk)
-			_tx_root_snapshot = _snapshot_tx_state(slice_keys)
-		_tx_ephemeral_snapshot = _snapshot_ephemeral_modules()
-	else:
-		_expand_tx_snapshot(touched_modules)
+		_clear_tx_state()
+		_tx_root_snapshot = {
+			"world_id": world_id,
+			"world_seed": world_seed,
+			"world_revision": world_revision,
+			"next_seq": next_seq,
+			"modules": {},
+		}
+	_expand_tx_snapshot(touched_modules)
 
 	_tx_depth += 1
 	var raw_res: Variant = fn.call()

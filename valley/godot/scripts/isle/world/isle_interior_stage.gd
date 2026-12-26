@@ -858,7 +858,7 @@ func apply_window_curtain_visual(win_idx: int, next_closed: bool, play_sfx: bool
 	return {"ok": true, "win_idx": win_idx, "closed": next_closed, "world_pos": wpos}
 
 
-func toggle_window_curtain(win_idx: int) -> Dictionary:
+func toggle_window_curtain(win_idx: int, session: Variant = null) -> Dictionary:
 	## Opens or closes the pleated ValleyCurtains on window `win_idx`, persists commit-first into IsleHome,
 	## toggles window daylight bounce OmniLight3D, and rebuilds volumetric sunbeams & floor patches live!
 	var wins: Array = current_spec.get("windows", []) as Array
@@ -866,19 +866,16 @@ func toggle_window_curtain(win_idx: int) -> Dictionary:
 		return {"ok": false, "reason": "invalid_window_index"}
 	var next_closed := not _is_window_closed(win_idx)
 	if site_id == "home:player" and home != null:
-		var sess: Variant = _resolve_session()
-		if sess != null and sess.has_method("commit_op"):
-			if bool(sess.get("read_only")) or bool(sess.get("commit_unknown_locked")) or bool(sess.get("is_ephemeral_scene")):
-				return {"ok": false, "reason": "read_only_session"}
-			var rid := room_id
-			var c_res: Dictionary = sess.call("commit_op", "player", "toggle_window_curtain", func() -> Dictionary:
-				home.set_window_curtain(rid, win_idx, next_closed)
-				return {"ok": true}
-			, "", {}, true) as Dictionary
-			if not bool(c_res.get("ok", false)):
-				return c_res
-		else:
-			home.set_window_curtain(room_id, win_idx, next_closed)
+		var sess: Variant = session if session != null else _resolve_session()
+		if sess == null:
+			return {"ok": false, "reason": "missing_session"}
+		var rid := room_id
+		var saved: Dictionary = sess.commit_op("player", "toggle_window_curtain", func() -> Dictionary:
+			home.set_window_curtain(rid, win_idx, next_closed)
+			return {"ok": true}
+		, "", {}, true, PackedStringArray(["home"]))
+		if not saved.ok:
+			return saved
 	return apply_window_curtain_visual(win_idx, next_closed, true)
 
 
@@ -991,25 +988,22 @@ func apply_ceiling_light_visual(play_sfx: bool = true) -> void:
 	_apply_indoor_light_budget()
 
 
-func toggle_ceiling_light() -> Dictionary:
+func toggle_ceiling_light(session: Variant = null) -> Dictionary:
 	if not is_active or site_id != "home:player" or home == null:
 		return {"ok": false, "reason": "not_own_home"}
 	var next_on := not is_ceiling_light_on()
-	var sess: Variant = _resolve_session()
-	if sess != null and sess.has_method("commit_op"):
-		if bool(sess.get("read_only")) or bool(sess.get("commit_unknown_locked")) or bool(sess.get("is_ephemeral_scene")):
-			return {"ok": false, "reason": "read_only_session"}
-		var rid := room_id
-		var c_res: Dictionary = sess.call("commit_op", "player", "toggle_ceiling_light", func() -> Dictionary:
-			home.set_ceiling_light_on(rid, next_on)
-			return {"ok": true, "room_id": rid, "ceiling_light_on": next_on}
-		, "", {}, true) as Dictionary
-		if not bool(c_res.get("ok", false)):
-			return c_res
-	else:
-		home.set_ceiling_light_on(room_id, next_on)
+	var sess: Variant = session if session != null else _resolve_session()
+	if sess == null:
+		return {"ok": false, "reason": "missing_session"}
+	var rid := room_id
+	var saved: Dictionary = sess.commit_op("player", "toggle_ceiling_light", func() -> Dictionary:
+		home.set_ceiling_light_on(rid, next_on)
+		return {"ok": true, "room_id": rid, "ceiling_light_on": next_on}
+	, "", {}, true, PackedStringArray(["home"]))
+	if not saved.ok:
+		return saved
 	apply_ceiling_light_visual(true)
-	return {"ok": true, "room_id": room_id, "ceiling_light_on": next_on}
+	return saved
 
 
 func _sync_room_lighting_override(entering: bool) -> void:

@@ -1709,20 +1709,26 @@ func _mount_scene_objects(init_vis: Dictionary) -> void:
 	var init_sakura := bool(init_vis["sakura_tinted"])
 	var is_vista_boot := _startup_select_mode or (onboarding != null and onboarding.phase == IsleOnboardingScript.PHASE_CHECKIN)
 	var spawn_c := _get_initial_spawn_cell()
-	var init_acre := IsleTileMapScript.cell_to_acre(spawn_c.x, spawn_c.y)
-	var init_rad := 1
-	if is_vista_boot:
-		var vista_anchor0 := _get_checkin_harbor_vista_anchor(_live_time_s)
-		var vista_cell0 := IsleTileMapScript.world_to_cell(vista_anchor0.x, vista_anchor0.z)
-		init_acre = IsleTileMapScript.cell_to_acre(vista_cell0.x, vista_cell0.y)
-		init_rad = 2 if IsleCameraRigScript.DEFAULT_OUTDOOR_ZOOM_REF >= 1.45 else 1
-	terrain_chunks.set_active_window(init_acre, init_rad)
-	world_props.set_camera_view_acre(init_acre, init_rad, true)
-
 	var spawn_w := tile_map.cell_center_world(spawn_c.x, spawn_c.y)
 	player_actor = _spawn_player_avatar(spawn_w, cat, loader, onboarding.player_preset)
 	if autonomy != null:
 		autonomy.bind_world_context(tile_nav, player_actor, db, cat)
+
+	camera_rig = IsleCameraRigScript.new()
+	camera_rig.name = "IsleCameraRig"
+	add_child(camera_rig)
+	camera_rig.setup(game, player_actor, world_props)
+
+	# Keep a compact first frame only when the entire projected view fits.
+	var init_acre := camera_rig.current_cam_acre
+	var init_rad := _get_stream_radius(true)
+	if is_vista_boot:
+		var vista_anchor0 := _get_checkin_harbor_vista_anchor(_live_time_s)
+		var vista_cell0 := IsleTileMapScript.world_to_cell(vista_anchor0.x, vista_anchor0.z)
+		init_acre = IsleTileMapScript.cell_to_acre(vista_cell0.x, vista_cell0.y)
+		init_rad = _get_stream_radius()
+	terrain_chunks.set_active_window(init_acre, init_rad)
+	world_props.set_camera_view_acre(init_acre, init_rad, true)
 	_refresh_fauna_and_water_anchors(init_acre)
 	if is_vista_boot:
 		_last_vista_frame_sig = "%d|%d|%s|%.3f|%d|%d,%d|%d" % [
@@ -1733,10 +1739,6 @@ func _mount_scene_objects(init_vis: Dictionary) -> void:
 	else:
 		_last_vista_frame_sig = ""
 
-	camera_rig = IsleCameraRigScript.new()
-	camera_rig.name = "IsleCameraRig"
-	add_child(camera_rig)
-	camera_rig.setup(game, player_actor, world_props)
 	camera_rig.stream_ground_ready = _camera_ground_ready
 	camera_rig.camera_moved_acre.connect(_on_camera_moved_acre)
 	camera_rig.camera_zoom_changed.connect(_on_camera_zoom_changed)
@@ -2524,10 +2526,20 @@ func _sync_ground_actor_contacts(delta: float) -> void:
 		world_props.maybe_resync_ground_chemistry(terrain_chunks.mat_ground, focus_g)
 
 
-func _get_stream_radius() -> int:
-	if camera_rig != null and not camera_rig.indoor_mode and camera_rig.zoom_scale >= 1.45:
-		return 2
-	return 1
+func _get_stream_radius(visible_only: bool = false) -> int:
+	if camera_rig == null or camera_rig.indoor_mode:
+		return 1
+	const ACRE_M := IsleTileMapScript.ACRE_SIZE * IsleTileMapScript.TILE_SIZE_M
+	var span := camera_rig.ground_view_half_span()
+	if visible_only:
+		var focus := camera_rig.locked_target_pos
+		var origin := Vector2(IsleTileMapScript.ORIGIN_X, IsleTileMapScript.ORIGIN_Z)
+		var center := origin + (Vector2(camera_rig.current_cam_acre) + Vector2.ONE * 0.5) * ACRE_M
+		var offset := (Vector2(focus.x, focus.z) - center).abs()
+		span -= Vector2.ONE * (ACRE_M * 0.5) - offset
+		return maxi(1, ceili(maxf(span.x, span.y) / ACRE_M))
+	# While panning, cover the view all the way to the next acre boundary.
+	return maxi(2 if camera_rig.zoom_scale >= 1.45 else 1, ceili(maxf(span.x, span.y) / ACRE_M))
 
 
 func _should_run_predictive_terrain_pregen() -> bool:
@@ -2585,6 +2597,9 @@ func _camera_ground_ready(step_changed: bool, snap: bool) -> bool:
 		if not _should_run_predictive_terrain_pregen():
 			return true
 		terrain_chunks.set_active_window(acre, _get_stream_radius(), false, true)
+	elif _get_stream_radius(true) > terrain_chunks._active_radius and _should_run_predictive_terrain_pregen():
+		# The viewport can cross a boundary before its center does, including during yaw.
+		_on_camera_zoom_changed(camera_rig.pixel_scale_step, camera_rig.zoom_scale)
 	if not terrain_chunks.has_pending_window():
 		return true
 	return terrain_chunks.camera_ground_ready(focus, camera_rig.ground_view_half_span(), snap)

@@ -1,7 +1,7 @@
 extends SceneTree
 ## MaiValley Predictive Terrain Chunk Pregeneration Regression Suite (`isle_terrain_pregen_check.gd`).
 ## Verifies all formal engineering invariants and edge cases:
-##   1. Boot 3x3 + stationary O(1) zero-work idle path (exact zero builds under < 0.15m deadzone).
+##   1. Default 3x3 boot, large viewport coverage, and stationary O(1) zero-work idle path (exact zero builds under < 0.15m deadzone).
 ##   2. Smooth panning prebuilds <= 1 chunk/frame (hard-capped) along 15m lookahead so acre cross
 ##      triggers 0 synchronous builds in `set_active_window` with zero missing chunks.
 ##   3. Complex-acre frame-time guard cooldown + telemetry accounting.
@@ -138,6 +138,8 @@ func _cleanup_temp_dir(path: String) -> void:
 
 
 func _run_all() -> void:
+	# The cold 3x3 fixture requires the default landscape viewport.
+	root.size = Vector2i(1320, 828)
 	print("=== MaiValley Predictive Terrain Chunk Pregen Verification ===")
 	const FIXED_SIM_UTC: int = 1798257600 # 2026-12-26 12:00 +08:00 (winter north, deterministic!)
 	var tmp_root := OS.get_temp_dir().path_join("maivalley_pregen_test_%d_%d" % [int(Time.get_unix_time_from_system()), OS.get_process_id()])
@@ -146,18 +148,16 @@ func _run_all() -> void:
 	game.name = "MainValleyV3"
 	root.add_child(game)
 	await process_frame
-	var bres: Dictionary = game.boot_isle_kernel(
-		PackedStringArray([
-			"--isle",
-			"--isle-slot=pregen_main",
-			"--isle-seed=20261223",
-			"--isle-sim-utc=%d" % FIXED_SIM_UTC,
-			"--isle-skip-onboarding",
-			"--no-startup-save-select",
-			"--no-resident-gateway",
-		]),
-		tmp_root
-	)
+	var boot_args := PackedStringArray([
+		"--isle",
+		"--isle-slot=pregen_main",
+		"--isle-seed=20261223",
+		"--isle-sim-utc=%d" % FIXED_SIM_UTC,
+		"--isle-skip-onboarding",
+		"--no-startup-save-select",
+		"--no-resident-gateway",
+	])
+	var bres: Dictionary = game.boot_isle_kernel(boot_args, tmp_root)
 	_assert(bool(bres.get("ok", false)), "Kernel boots cleanly with predictive terrain pregen")
 	var kernel: IsleKernelScript = game.isle_kernel as IsleKernelScript
 	if not bool(bres.get("ok", false)) or kernel == null:
@@ -729,6 +729,7 @@ func _run_all() -> void:
 	await _frames(2)
 	kernel.shutdown_kernel()
 	game.free()
+	await _check_large_viewports(boot_args, tmp_root.path_join("wide"))
 	_cleanup_temp_dir(tmp_root)
 	if _fail > 0:
 		printerr("ISLE_TERRAIN_PREGEN_CHECK_FAIL pass=%d fail=%d" % [_pass, _fail])
@@ -738,3 +739,39 @@ func _run_all() -> void:
 		return
 	print("ISLE_TERRAIN_PREGEN_CHECK_PASS pass=%d fail=0" % _pass)
 	quit(0)
+
+
+func _check_large_viewports(boot_args: PackedStringArray, save_root: String) -> void:
+	root.size = Vector2i(1920, 1080)
+	var game := MainScript.new()
+	root.add_child(game)
+	await process_frame
+	var result := game.boot_isle_kernel(boot_args, save_root)
+	_assert(result.ok, "1080p direct boot", str(result))
+	if not result.ok:
+		game.free()
+		return
+	var kernel: IsleKernelScript = game.isle_kernel
+	var chunks := kernel.terrain_chunks
+	var cam := kernel.camera_rig
+	var north := Vector2i(3, 1)
+	_assert(chunks.is_chunk_ready(north) and chunks._chunks[north].root.visible
+		and kernel.world_props._camera_view_radius == 2, "1080p starts with terrain and props covering the first pan",
+		"focus=%s terrain=%d props=%d" % [cam.locked_target_pos, chunks._active_radius, kernel.world_props._camera_view_radius])
+
+	# The northern row enters the viewport before the camera leaves the dock acre.
+	root.size = Vector2i(2560, 1440)
+	await _frames(2)
+	cam.focus_world_pos(Vector3(-1, 0, 71.75), true)
+	var scale_before := cam.pixel_scale_step
+	var zoom_before := cam.zoom_scale
+	root.size = Vector2i(3840, 2160)
+	await _frames(2)
+	var edge := Vector2i(3, 2)
+	_assert(cam.pixel_scale_step == scale_before and cam.zoom_scale == zoom_before
+		and cam.current_cam_acre == Vector2i(3, 5) and chunks.is_chunk_ready(edge)
+		and chunks._chunks[edge].root.visible and _chunk_has_visual_mesh(chunks, edge)
+		and kernel.world_props._camera_view_radius == 3, "4K resize reveals the third row with unchanged zoom and camera acre",
+		"focus=%s span=%s terrain=%d props=%d" % [cam.locked_target_pos, cam.ground_view_half_span(), chunks._active_radius, kernel.world_props._camera_view_radius])
+	kernel.shutdown_kernel()
+	game.free()

@@ -6,7 +6,7 @@ class_name IsleCameraRig
 ##     * Q / E / , / . / Right-Mouse drag (>6px) preserve MaiValley's iconic ±18° horizontal oblique peek
 ##     * Mouse wheel zooms in strict integer pixel scales (1x..6x) locking 16.0 px/m with zero mixels
 ##     * Home / HUD recenter smoothly flies back to the player avatar (optional follow toggle; any manual pan detaches!)
-## - Emits camera_moved_acre(acre) so 3x3 chunk streaming follows wherever you freely explore!
+## - Emits camera_moved_acre(acre) to stream terrain around the camera.
 
 const IsleTileMapScript = preload("res://scripts/isle/world/isle_tile_map.gd")
 
@@ -89,8 +89,7 @@ var zoom_scale: float = 2.0
 var target_zoom_scale: float = 2.0
 var _desired_zoom_ref: float = DEFAULT_OUTDOOR_ZOOM_REF
 var _last_base_pixel_scale: int = -1
-var _last_shop_win_w: int = -1
-var _last_indoor_win_sz: Vector2i = Vector2i(-1, -1)
+var _last_window_size: Vector2i = Vector2i(-1, -1)
 
 var last_screen_drift_px: float = 0.0
 var _last_synced_yaw_deg: float = -999.0
@@ -365,8 +364,7 @@ func set_indoor_constraints(bounds_rect: Rect2, peek_limit: float = 14.0, zoom_t
 	_sync_zoom_scale_from_step()
 	_last_base_pixel_scale = _get_base_scale()
 	var win_now := _active_window_size()
-	_last_shop_win_w = int(roundf(win_now.x))
-	_last_indoor_win_sz = Vector2i(int(roundf(win_now.x)), int(roundf(win_now.y)))
+	_last_window_size = Vector2i(int(roundf(win_now.x)), int(roundf(win_now.y)))
 
 
 func clear_indoor_constraints(restore_zoom: float = DEFAULT_OUTDOOR_ZOOM_REF, restore_peek: float = 0.0) -> void:
@@ -386,8 +384,7 @@ func clear_indoor_constraints(restore_zoom: float = DEFAULT_OUTDOOR_ZOOM_REF, re
 	pixel_scale_step = _resolve_step_for_zoom(_desired_zoom_ref)
 	_sync_zoom_scale_from_step()
 	_last_base_pixel_scale = _get_base_scale()
-	_last_shop_win_w = -1
-	_last_indoor_win_sz = Vector2i(-1, -1)
+	_last_window_size = Vector2i(-1, -1)
 
 
 func step_peek_yaw(dir_step: int, fine: bool = true) -> void:
@@ -622,7 +619,7 @@ func apply_harbor_group_photo_preset(immediate: bool = false, win_sz_override: V
 	_desired_zoom_ref = zoom_scale
 	_last_base_pixel_scale = _get_base_scale()
 	var win_eff := win_sz_override if (win_sz_override.x > 64.0 and win_sz_override.y > 64.0) else _active_window_size()
-	_last_indoor_win_sz = Vector2i(int(roundf(win_eff.x)), int(roundf(win_eff.y)))
+	_last_window_size = Vector2i(int(roundf(win_eff.x)), int(roundf(win_eff.y)))
 	desired_target_pos = _clamp_camera_target(HARBOR_GROUP_PHOTO_TARGET)
 	if immediate:
 		current_yaw_offset_deg = 0.0
@@ -734,8 +731,7 @@ func _clamp_camera_target(p: Vector3) -> Vector3:
 func resume_from_desktop_pet() -> void:
 	desktop_pet_paused = false
 	_last_base_pixel_scale = -1
-	_last_shop_win_w = -1
-	_last_indoor_win_sz = Vector2i(-1, -1)
+	_last_window_size = Vector2i(-1, -1)
 	_last_synced_yaw_deg = -999.0
 	pixel_scale_step = _resolve_step_for_zoom(_desired_zoom_ref)
 	_sync_zoom_scale_from_step()
@@ -788,17 +784,16 @@ func _process(delta: float) -> void:
 	var win_now := _active_window_size()
 	var cur_base_s := _get_base_scale(win_now)
 	var cur_win_sz := Vector2i(int(roundf(win_now.x)), int(roundf(win_now.y)))
-	var cur_win_w := cur_win_sz.x
+	var resized := _last_window_size.x > 0 and cur_win_sz != _last_window_size
 	var resize_zoom_changed := false
-	if cur_base_s != _last_base_pixel_scale or (shop_framing and cur_win_w != _last_shop_win_w) or ((indoor_mode or harbor_group_photo_framing) and cur_win_sz != _last_indoor_win_sz):
+	if cur_base_s != _last_base_pixel_scale or cur_win_sz != _last_window_size:
 		var prev_step := pixel_scale_step
 		var prev_zoom := zoom_scale
 		_last_base_pixel_scale = cur_base_s
-		_last_shop_win_w = cur_win_w
-		_last_indoor_win_sz = cur_win_sz
+		_last_window_size = cur_win_sz
 		pixel_scale_step = compute_harbor_group_photo_pixel_scale() if (harbor_group_photo_framing and not indoor_mode) else _resolve_step_for_zoom(_desired_zoom_ref)
 		_sync_zoom_scale_from_step()
-		resize_zoom_changed = (pixel_scale_step != prev_step) or not is_equal_approx(zoom_scale, prev_zoom)
+		resize_zoom_changed = resized or (pixel_scale_step != prev_step) or not is_equal_approx(zoom_scale, prev_zoom)
 
 	var ext_suppressed := _is_external_auto_follow_suppressed()
 	if _auto_returning and ext_suppressed:
@@ -830,7 +825,7 @@ func _process(delta: float) -> void:
 		_recenter_gliding = false
 	if locked_target_pos.distance_squared_to(desired_target_pos) <= 0.000016:
 		locked_target_pos = desired_target_pos
-	_push_to_game(resize_zoom_changed, delta)
+	_push_to_game(resize_zoom_changed, delta, resized)
 	if resize_zoom_changed:
 		camera_zoom_changed.emit(pixel_scale_step, zoom_scale)
 	_check_camera_acre_change()

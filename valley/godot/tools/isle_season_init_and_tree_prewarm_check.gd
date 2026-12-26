@@ -449,6 +449,8 @@ func _test_item2_harbor_tour_and_rollover() -> void:
 
 
 func _test_item3_island_tree_prewarm_and_budget_sharing() -> void:
+	# The cold 3x3 fixture requires the default landscape viewport.
+	root.size = Vector2i(1320, 828)
 	print("-- Item 3A: Ocean Island Palm/Root Prewarm & Shared Terrain Frame Budget --")
 	IsleTree3D.clear_cache()
 	IslePlant3D.clear_cache()

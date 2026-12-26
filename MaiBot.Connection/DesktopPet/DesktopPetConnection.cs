@@ -71,11 +71,15 @@ public sealed class DesktopPetConnection
 	private readonly TimeSpan _writeEnqueueTimeout;
 	private Session? _session;
 
+	internal int PendingCommandCount => Volatile.Read(ref _session)?.Inbound.Reader.Count ?? 0;
+
 	private sealed class Session
 	{
 		private readonly TimeSpan _enqueueTimeout;
 
 		public string Id { get; }
+		public Channel<JsonDocument> Inbound { get; } = Channel.CreateBounded<JsonDocument>(
+			new BoundedChannelOptions(InboundChannelCapacity) { SingleReader = true, SingleWriter = true });
 		public Channel<byte[]> Outbound { get; }
 		public CancellationToken ClosedToken { get; }
 
@@ -390,11 +394,7 @@ public sealed class DesktopPetConnection
 		int interval, int timeout, Func<JsonElement, CancellationToken, Task<DesktopPetCommandResult>> dispatch)
 	{
 		var token = sessionLifetime.Token;
-		var queue = Channel.CreateBounded<JsonDocument>(new BoundedChannelOptions(InboundChannelCapacity)
-		{
-			SingleReader = true,
-			SingleWriter = true
-		});
+		var queue = session.Inbound;
 		var lastPong = Stopwatch.GetTimestamp();
 
 		async Task ReceiveAsync()
@@ -540,7 +540,9 @@ public sealed class DesktopPetConnection
 			message.Write(buffer, 0, part.Count);
 		} while (!part.EndOfMessage);
 
-		var document = JsonDocument.Parse(message.GetBuffer().AsMemory(0, (int)message.Length));
+		// Parse the stream so each queued document owns its bytes while the next frame reuses message.
+		message.Position = 0;
+		var document = JsonDocument.Parse(message);
 		try
 		{
 			var root = document.RootElement;

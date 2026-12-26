@@ -192,6 +192,62 @@ public sealed class DesktopPetConnectionTests
 	}
 
 	[Fact]
+	public async Task RunAsync_PreservesEachQueuedCommandAndAckWhileDispatchIsBlocked()
+	{
+		var ready = new TaskCompletionSource<WebSocket>(TaskCreationOptions.RunContinuationsAsynchronously);
+		var firstDispatched = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+		await using var server = new LoopbackWebSocketServer(async (ws, _, token) =>
+		{
+			await CompleteHandshakeAsync(ws, token);
+			ready.SetResult(ws);
+			await Task.Delay(Timeout.InfiniteTimeSpan, token);
+		});
+		using var host = new MaiBotHostClient(server.BaseAddress);
+		var connection = new DesktopPetConnection(host, TestBot, ClientId);
+		using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+		var runTask = connection.RunAsync((_, _) => { }, async (command, token) =>
+		{
+			// Wait for both later frames to be in the client queue before reading the first command.
+			if (firstDispatched.TrySetResult(true))
+			{
+				while (connection.PendingCommandCount < 2)
+					await Task.Delay(10, token);
+			}
+			return new DesktopPetCommandResult(new
+			{
+				id = command.GetProperty("id").GetString(),
+				text = command.GetProperty("text").GetString()
+			});
+		}, cts.Token);
+
+		try
+		{
+			var ws = await ready.Task.WaitAsync(cts.Token);
+			for (var i = 0; i < 3; i++)
+			{
+				await SendJsonAsync(ws, new { type = "show", id = $"cmd-{i}", text = $"text-{i}" }, cts.Token);
+				if (i == 0)
+					await firstDispatched.Task.WaitAsync(cts.Token);
+			}
+			for (var i = 0; i < 3; i++)
+			{
+				using var ack = await ReceiveJsonAsync(ws, cts.Token);
+				Assert.NotNull(ack);
+				Assert.Equal("ack", ack.RootElement.GetProperty("type").GetString());
+				Assert.Equal($"cmd-{i}", ack.RootElement.GetProperty("id").GetString());
+				var result = ack.RootElement.GetProperty("result");
+				Assert.Equal($"cmd-{i}", result.GetProperty("id").GetString());
+				Assert.Equal($"text-{i}", result.GetProperty("text").GetString());
+			}
+		}
+		finally
+		{
+			cts.Cancel();
+			await runTask.WaitAsync(TimeSpan.FromSeconds(5));
+		}
+	}
+
+	[Fact]
 	public async Task RunAsync_EnforcesInboundBoundedChannel8Backpressure()
 	{
 		var firstDispatched = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);

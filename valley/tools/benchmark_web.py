@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
-"""Measure local Web release startup and outdoor camera motion (macOS/Linux).
+"""Measure local Web release startup and outdoor motion on macOS/Linux.
 
 Build with build_web_pages.py first. Requires Playwright, Chromium and Pillow.
-Each run uses a fresh browser; no personal save or external service is needed.
+Cold and warm loads use the same empty selector. By default, check in on the
+warm page. For repeatable routes, --seed 20261223 starts a third page directly
+at check-in with fixed Godot user arguments. All pages use a disposable profile.
+Frame series measure rAF callbacks and WebGL2 canvas submissions, not presentation.
 """
 import argparse
 from functools import partial
@@ -11,19 +14,20 @@ from io import BytesIO
 import json
 from math import ceil
 from pathlib import Path
+import platform
 from statistics import median
 import subprocess
+import sys
 from threading import Thread
-
-from PIL import Image
-from playwright.sync_api import sync_playwright
+from time import monotonic
 
 DIST = Path(__file__).resolve().parents[1] / "web-dist"
+PROBE = Path(__file__).with_suffix(".js")
+VIEWPORT = {"width": 1320, "height": 828}
 
 
 class ReleaseHandler(SimpleHTTPRequestHandler):
     def end_headers(self):
-        # Mirror the release's long-lived fingerprinted chunks, not http.server defaults.
         cache = "public, max-age=31536000, immutable" if self.path.startswith("/chunks/") else "no-cache"
         self.send_header("Cache-Control", cache)
         super().end_headers()
@@ -32,132 +36,267 @@ class ReleaseHandler(SimpleHTTPRequestHandler):
         pass
 
 
-def renderer_rss(browser_cdp):
-    processes = browser_cdp.send("SystemInfo.getProcessInfo")["processInfo"]
-    pids = [str(p["id"]) for p in processes if p["type"] == "renderer"]
-    rss = subprocess.check_output(["ps", "-o", "rss=", "-p", ",".join(pids)], text=True)
-    return round(max(map(int, rss.split())) / 1024, 1)
+def renderer_rss(page):
+    # Trace one page-local mark outside the timed samples. Chromium can keep
+    # spare renderers and a previous tab alive in the same browser process.
+    cdp = page.context.new_cdp_session(page)
+    pids = set()
+    complete = []
+    cdp.on("Tracing.dataCollected", lambda event: pids.update(
+        item["pid"] for item in event["value"] if item.get("name") == "mv-renderer"))
+    cdp.on("Tracing.tracingComplete", lambda event: complete.append(event))
+    cdp.send("Tracing.start", {"traceConfig": {
+        "includedCategories": ["blink.user_timing"], "excludedCategories": ["*"]}})
+    page.evaluate("() => { performance.mark('mv-renderer'); }")
+    cdp.send("Tracing.end")
+    deadline = monotonic() + 5
+    while not complete and monotonic() < deadline:
+        page.wait_for_timeout(10)
+    cdp.detach()
+    if not complete or complete[0].get("dataLossOccurred") or len(pids) != 1:
+        raise RuntimeError(f"Cannot identify this page's renderer: {pids}, trace={complete}")
+    pid, = pids
+    rss = subprocess.check_output(["ps", "-o", "rss=", "-p", str(pid)], text=True)
+    return round(int(rss) / 1024, 1)
 
 
 def load(page, url, warm):
     page.goto(url, wait_until="domcontentloaded")
-    page.wait_for_function("window.benchFrame > 0", timeout=90000)
-    page.wait_for_selector("#mv-loader", state="detached")
-    first, chunks = page.evaluate("""() => [window.benchFrame,
-        performance.getEntriesByType('resource').filter(e => e.name.includes('/chunks/'))
-            .map(e => [e.responseEnd, e.transferSize])]""")
-    if not chunks or any((size == 0) != warm for _, size in chunks):
-        raise RuntimeError(f"Unexpected chunk cache state: {chunks}")
-    return round(first), round(max(end for end, _ in chunks)), sum(size for _, size in chunks)
+    page.wait_for_function("""() => {
+        const error = document.querySelector('#mv-notice.is-visible');
+        if (error) throw Error(error.textContent);
+        return mvBench.startup.ms > 0 && !document.querySelector('#mv-loader');
+    }""", timeout=90000)
+    startup, chunks, expected, display = page.evaluate("""() => {
+        const gl = document.querySelector('#canvas').getContext('webgl2');
+        const ext = gl.getExtension('WEBGL_debug_renderer_info');
+        const chunks = performance.getEntriesByType('resource').filter(e => e.name.includes('/chunks/'))
+            .map(e => [new URL(e.name).pathname.slice(1), e.responseEnd, e.transferSize]);
+        const expected = Object.values(_mvChunksManifest.files).flatMap(f => f.parts.map(p => p.path));
+        return [{...mvBench.startup, max_task_ms: Math.max(0, ...mvBench.stalls)}, chunks, expected, {
+            gpu: ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER),
+            css: [innerWidth, innerHeight], canvas: [gl.drawingBufferWidth, gl.drawingBufferHeight],
+            dpr: devicePixelRatio, build: MAIVALLEY_CONFIG.buildTimeUtc,
+            pck: _mvChunksManifest.files['index.pck'].sha256,
+            wasm: _mvChunksManifest.files['index.wasm'].sha256
+        }];
+    }""")
+    if (not expected or sorted(name for name, _, _ in chunks) != sorted(expected)
+            or any((size == 0) != warm for _, _, size in chunks)):
+        raise RuntimeError(f"Unexpected chunk cache state: warm={warm}, chunks={chunks}")
+    timing = {key: round(value) for key, value in startup.items()}
+    timing["chunk_end_ms"] = round(max(end for _, end, _ in chunks))
+    timing["chunk_bytes"] = sum(size for _, _, size in chunks)
+    timing["tail_ms"] = timing["ms"] - timing["chunk_end_ms"]
+    return timing, display
 
 
-def check_hud(page, following):
-    # The heart proves the dialogue is gone; the green follow key clears on manual pan.
-    hud = Image.open(BytesIO(page.screenshot(clip={"x": 0, "y": 0, "width": 250, "height": 70})))
+def clip(page, x, y, width, height):
+    from PIL import Image
+    return Image.open(BytesIO(page.screenshot(
+        scale="css", clip={"x": x, "y": y, "width": width, "height": height})))
+
+
+def check_selector(page):
+    # All three empty slots show the amber "new homestead" star.
+    strip = clip(page, 970, 224, 16, 370)
+    stars = [strip.getpixel((8, y))[:3] for y in (10, 184, 358)]
+    if not all(r - b > 100 and g - b > 55 for r, g, b in stars):
+        raise RuntimeError(f"Expected three empty slots: {stars}")
+
+
+def hud_visible(page, following):
+    hud = clip(page, 0, 0, 250, 70)
     r, g, b = hud.getpixel((152, 40))[:3]
     fr, fg, fb = hud.getpixel((210, 28))[:3]
-    if r - g < 60 or (fg - fr > 40) != following:
-        raise RuntimeError(f"Unexpected HUD or camera state: heart={r,g,b}, follow={fr,fg,fb}")
+    if r - g < 60 or r - b < 60:
+        return False
+    if (fg - fr > 40) != following:
+        raise RuntimeError(f"Unexpected camera follow state: expected={following}, pixel={fr,fg,fb}")
+    return True
 
 
-def outdoors(page):
-    page.evaluate("""() => {
-        window.stalls = [];
-        new PerformanceObserver(list => {
-            for (const task of list.getEntries()) stalls.push(task.duration);
-        }).observe({entryTypes: ['longtask']});
-    }""")
-    page.mouse.click(200, 726)  # New homestead, then all five default check-in pages.
-    page.wait_for_timeout(1000)
+def summarize(stamps, minimum_ms):
+    gaps = [round(b - a, 3) for a, b in zip(stamps, stamps[1:])]
+    if not gaps or stamps[-1] - stamps[0] < minimum_ms or min(gaps) < 0:
+        raise RuntimeError(f"Incomplete frame series: n={len(gaps)}, first={stamps[:1]}, last={stamps[-1:]}")
+    ordered = sorted(gaps)
+    n = len(gaps)
+    peak = gaps.index(ordered[-1])
+    span = stamps[-1] - stamps[0]
+    return {
+        "intervals": n, "duration_ms": round(span, 2), "fps": round(1000 * n / span, 2),
+        **{f"p{p}_ms": round(ordered[ceil(n * p / 100) - 1], 2) for p in (50, 95, 99)},
+        "max_ms": round(ordered[-1], 2),
+        "over_25ms": sum(g > 25 for g in gaps), "over_50ms": sum(g > 50 for g in gaps),
+        "slowest": {"frame": peak + 1, "at_ms": round(stamps[peak + 1], 2),
+                    "nearby_ms": [round(g, 2) for g in gaps[max(0, peak - 2):peak + 3]]},
+    }
+
+
+def measure(page, scene):
+    page.evaluate("mvBench.start()")
+    if scene == "idle":
+        duration = 3000
+        page.wait_for_timeout(duration)
+    elif scene in ("pan", "replay"):
+        duration = 7200
+        for key in "wdsa":
+            page.keyboard.down(key)
+            page.wait_for_timeout(1800)
+            page.keyboard.up(key)
+    elif scene == "zoom":
+        duration = 2300
+        for delta in (-120, -120, 120, 120):
+            page.mouse.wheel(0, delta)
+            page.wait_for_timeout(200)
+        page.wait_for_timeout(1500)
+    else:
+        raise ValueError(scene)
+    data = page.evaluate("mvBench.stop()")
+    if not data["focused"] or not hud_visible(page, scene == "idle"):
+        raise RuntimeError(f"{scene}: lost focus or HUD")
+    return {source: summarize(data[source], duration - 200) for source in ("raf", "webgl")}
+
+
+def outdoors(page, direct):
+    page.evaluate("mvBench.stalls = []")
+    result = {}
+    if not direct:
+        page.evaluate("() => { performance.mark('bench:click'); }")
+        page.mouse.click(200, 726)
+        page.wait_for_function("performance.getEntriesByName('mv:slot_ready').length > 0", timeout=60000)
+        result["slot_marks_ms"] = page.evaluate("""() => {
+            const start = performance.getEntriesByName('bench:click')[0].startTime;
+            return Object.fromEntries(performance.getEntriesByType('mark')
+                .filter(m => m.name.startsWith('mv:'))
+                .map(m => [m.name.slice(3), Math.round(m.startTime - start)]));
+        }""")
     for _ in range(5):
         page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r())))")
         page.mouse.click(1090, 728)
         page.wait_for_timeout(600)
-    page.wait_for_timeout(1600)
-    for _ in range(2):
+    # A click during text reveal only finishes that page's text. Each of the
+    # two pages can need two clicks. Stop as soon as the HUD appears.
+    for attempt in range(5):
+        page.wait_for_timeout(1600 if attempt == 0 else 500)
+        if hud_visible(page, True):
+            break
+        if attempt == 4:
+            raise RuntimeError("No outdoor HUD after check-in dialogue")
         page.mouse.click(800, 700)
-        page.wait_for_timeout(1800)
-    check_hud(page, True)
-    checkin_stall = page.evaluate("Math.max(0, ...stalls)")
-    page.evaluate("""() => {
-        window.framesMs = [];
-        function frame(t) {
-            framesMs.push(t);
-            window.frameId = requestAnimationFrame(frame);
-        }
-        window.frameId = requestAnimationFrame(frame);
-    }""")
-    for key in "wdsa":
-        page.keyboard.down(key)
-        page.wait_for_timeout(1800)
-        page.keyboard.up(key)
-    stamps = page.evaluate("() => { cancelAnimationFrame(frameId); return framesMs; }")
-    check_hud(page, False)
-    gaps = sorted(b - a for a, b in zip(stamps, stamps[1:]))
-    if not gaps or stamps[-1] - stamps[0] < 7000:
-        raise RuntimeError("Incomplete camera sample")
-    return {"checkin_max_task_ms": checkin_stall,
-            "pan_p95_ms": round(gaps[ceil(len(gaps) * .95) - 1], 1),
-            "pan_max_ms": round(gaps[-1], 1), "pan_over_25ms": sum(g > 25 for g in gaps),
-            "pan_intervals": len(gaps)}
+    result["checkin_max_task_ms"] = page.evaluate("Math.max(0, ...mvBench.stalls)")
+    page.mouse.move(780, 360)
+    page.evaluate("mvBench.observeCanvas()")
+    for scene in ("idle", "pan", "replay", "zoom"):
+        result[scene] = measure(page, scene)
+    return result
 
 
-def sample(context, url):
-    context.add_init_script("""requestAnimationFrame(function ready() {
-        if (window._mvFirstFrameReady) window.benchFrame = performance.now();
-        else requestAnimationFrame(ready);
-    })""")
-    browser_cdp = context.browser.new_browser_cdp_session()
+def sample(context, url, args):
+    context.add_init_script(path=PROBE)
     errors = []
     row = {}
-    for warm in (False, True):
+
+    def report_error(message):
+        print(message, file=sys.stderr)
+        errors.append(message)
+
+    def open_page():
         page = context.new_page()
-        page.on("pageerror", lambda error: errors.append(str(error)))
+        page.on("pageerror", lambda error: report_error(str(error)))
+        page.on("console", lambda msg: report_error(msg.text[:300]) if msg.type == "error" else None)
         session = context.new_cdp_session(page)
         session.send("Network.enable")
         session.send("Network.emulateNetworkConditions", {
             "offline": False, "latency": 40, "downloadThroughput": 6250000, "uploadThroughput": 1250000,
         })
-        first, end, wire = load(page, url, warm)
-        if warm:
-            row.update(warm_ms=first, warm_chunk_bytes=wire)
-        else:
-            row.update(cold_ms=first, cold_chunk_end_ms=end, cold_chunk_bytes=wire,
-                       cold_tail_ms=first - end, selector_rss_mib=renderer_rss(browser_cdp))
-            row.update(outdoors(page))
-            row["outdoor_rss_mib"] = renderer_rss(browser_cdp)
+        return page
+
+    for phase in ("cold", "warm"):
+        page = open_page()
+        timing, display = load(page, url, phase == "warm")
+        if errors:
+            raise RuntimeError(f"{phase}: {errors}")
+        check_selector(page)
+        if display["dpr"] != args.dpr or (phase == "warm" and display != row["display"]):
+            raise RuntimeError(f"{phase}: unexpected display or build: {display}")
+        row["display"] = display
+        row.update({f"{phase}_{key}": value for key, value in timing.items()})
+        if phase == "cold":
+            page.close()
+
+    row["selector_rss_mib"] = renderer_rss(page)
+    direct = args.seed is not None
+    if direct:
+        # New-slot clicks generate a fresh seed inside Main. Go directly to
+        # slot_1 in a separate page to keep the startup pair unchanged.
         page.close()
+        page = open_page()
+        user_args = ["--", "--isle-slot=slot_1", f"--isle-seed={args.seed}",
+                     f"--isle-sim-utc={args.sim_utc}", "--isle-hemi=north"]
+        page.add_init_script("""Object.defineProperty(window, '_mvEngine', {
+            configurable: true, set(engine) {
+                engine.config.args = %s;
+                Object.defineProperty(window, '_mvEngine', {value: engine, writable: true});
+            }
+        });""" % json.dumps(user_args))
+        _, direct_display = load(page, url, True)
+        if direct_display != row["display"] or not page.evaluate(
+                "args => args.every(arg => _mvEngine.config.args.includes(arg))", user_args):
+            raise RuntimeError("Unexpected display, build or Godot arguments on the check-in page")
+        row.update(seed=args.seed, sim_utc=args.sim_utc)
+    row.update(outdoors(page, direct))
+    row["outdoor_rss_mib"] = renderer_rss(page)
+    page.close()
     if errors:
         raise RuntimeError(errors)
     return row
 
 
 def main():
+    from playwright.sync_api import sync_playwright
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--runs", type=int, default=5)
+    parser.add_argument("--dpr", type=int, choices=(1, 2), default=1)
+    parser.add_argument("--dist", type=Path, default=DIST)
+    parser.add_argument("--seed", type=int, help="Open a fixed-seed check-in page after the startup pair")
+    parser.add_argument("--sim-utc", type=int, help="Fixed UTC seconds with --seed (default 1798257600)")
     parser.add_argument("--chromium", help="Path to a full Chromium executable")
     args = parser.parse_args()
-    if args.runs < 1 or not (DIST / "chunks-manifest.json").is_file():
-        parser.error("Require --runs >= 1 and a built valley/web-dist")
+    if args.runs < 1 or not (args.dist / "chunks-manifest.json").is_file():
+        parser.error("Require --runs >= 1 and a built Web release")
+    if args.sim_utc is not None and (args.seed is None or args.sim_utc < 1):
+        parser.error("--sim-utc requires --seed and positive UTC seconds")
+    if args.sim_utc is None:
+        args.sim_utc = 1798257600
     rows = []
-    handler = partial(ReleaseHandler, directory=str(DIST))
+    handler = partial(ReleaseHandler, directory=str(args.dist))
     with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server, sync_playwright() as pw:
         Thread(target=server.serve_forever, daemon=True).start()
         try:
             for i in range(args.runs):
-                # Use a temporary disk profile: incognito may not retain large .gzp entries.
+                # Incognito may not retain large .gzp entries.
                 with pw.chromium.launch_persistent_context(
                     "", channel="chromium", executable_path=args.chromium, args=["--enable-gpu"],
-                    viewport={"width": 1320, "height": 828}, device_scale_factor=1,
+                    viewport=VIEWPORT, device_scale_factor=args.dpr,
                 ) as context:
-                    row = sample(context, f"http://127.0.0.1:{server.server_port}/")
+                    row = sample(context, f"http://127.0.0.1:{server.server_port}/", args)
                     rows.append(row)
-                    print(json.dumps({"run": i + 1, "chrome": context.browser.version, **row}), flush=True)
+                    print(json.dumps({"run": i + 1, "chrome": context.browser.version,
+                                      "system": platform.platform(), **row}), flush=True)
         finally:
             server.shutdown()
-    for key in rows[0]:
-        values = [row[key] for row in rows]
-        print(f"{key}: {median(values)} [{min(values)}, {max(values)}]")
+    for key, value in rows[0].items():
+        if isinstance(value, (int, float)) and key not in ("seed", "sim_utc"):
+            values = [row[key] for row in rows]
+            print(f"{key}: {median(values)} [{min(values)}, {max(values)}]")
+    if len(rows) > 1:
+        for scene in ("idle", "pan", "replay", "zoom"):
+            for source in ("raf", "webgl"):
+                for key in ("fps", "p50_ms", "p95_ms", "p99_ms", "max_ms", "over_25ms", "over_50ms"):
+                    values = [row[scene][source][key] for row in rows]
+                    print(f"{scene}.{source}.{key}: {median(values)} [{min(values)}, {max(values)}]")
 
 
 if __name__ == "__main__":

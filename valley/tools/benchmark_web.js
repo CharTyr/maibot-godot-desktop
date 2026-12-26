@@ -1,0 +1,67 @@
+// Installed by benchmark_web.py in the temporary browser profile only.
+(() => {
+    const bench = window.mvBench = {startup: {}, stalls: []};
+    new PerformanceObserver(list => {
+        for (const task of list.getEntries()) bench.stalls.push(task.duration);
+    }).observe({entryTypes: ['longtask']});
+
+    // Keep browser callback timestamps and main-canvas submissions on separate timelines.
+    // A draw timestamp is the return of the last draw/blit to the default framebuffer
+    // in this refresh, before GPU completion and browser compositing.
+    let sample = null;
+    let lastDraw = null;
+    function tick(t) {
+        if (window._mvEngineStarted) bench.startup.engine_ms ??= performance.now();
+        if (window._mvFirstFrameReady) bench.startup.ms ??= performance.now();
+        if (window._mvInputReady) bench.startup.input_ms ??= performance.now();
+        if (sample) {
+            sample.raf.push(t);
+            if (lastDraw !== null) sample.webgl.push(lastDraw);
+            lastDraw = null;
+        }
+        requestAnimationFrame(tick);
+    }
+    requestAnimationFrame(tick);
+
+    function lostFocus() {
+        if (sample) sample.focused = false;
+    }
+    window.addEventListener('blur', lostFocus);
+    document.addEventListener('visibilitychange', lostFocus);
+
+    bench.observeCanvas = () => {
+        const gl = document.querySelector('#canvas').getContext('webgl2');
+        let target = gl.getParameter(gl.DRAW_FRAMEBUFFER_BINDING);
+        const bind = gl.bindFramebuffer;
+        gl.bindFramebuffer = function(kind, buffer) {
+            bind.call(this, kind, buffer);
+            if (kind !== gl.READ_FRAMEBUFFER) target = buffer;
+        };
+        const remove = gl.deleteFramebuffer;
+        gl.deleteFramebuffer = function(buffer) {
+            remove.call(this, buffer);
+            if (buffer === target) target = null;
+        };
+        for (const method of ['drawArrays', 'drawElements', 'drawRangeElements',
+                              'drawArraysInstanced', 'drawElementsInstanced', 'blitFramebuffer']) {
+            const draw = gl[method];
+            gl[method] = function() {
+                draw.apply(this, arguments);
+                if (sample && target === null &&
+                    (method !== 'blitFramebuffer' || (arguments[8] & gl.COLOR_BUFFER_BIT))) {
+                    lastDraw = performance.now();
+                }
+            };
+        }
+    };
+    bench.start = () => {
+        sample = {raf: [], webgl: [], focused: document.hasFocus() && !document.hidden};
+        lastDraw = null;
+    };
+    bench.stop = () => {
+        const result = sample;
+        sample = null;
+        if (lastDraw !== null) result.webgl.push(lastDraw);
+        return result;
+    };
+})();

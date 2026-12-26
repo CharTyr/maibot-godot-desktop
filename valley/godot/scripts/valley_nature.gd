@@ -10,10 +10,8 @@ const SNOW = "soft_snow"
 const PERIOD = 360.0
 const WATER_TRIM_DB := -8.0
 const LOOPS = ["canopy", "brook", "rain", "roof"]
-const CALL_COUNTS = {"songbirds": 8, "crickets": 4, "frogs": 3, "leaves": 3, "ripples": 3}
-const CALL_GAINS = {"songbirds": 0.038, "crickets": 0.034, "frogs": 0.038, "leaves": 0.036, "ripples": 0.036}
-const OWL_CALL_COUNT := 3
-const OWL_CALL_GAIN := 0.033
+const CALL_COUNTS = {"songbirds": 8, "crickets": 4, "frogs": 3, "leaves": 3, "ripples": 3, "owl": 3}
+const CALL_GAINS = {"songbirds": 0.038, "crickets": 0.034, "frogs": 0.038, "leaves": 0.036, "ripples": 0.036, "owl": 0.033}
 const UITheme = preload("res://scripts/valley_pocket_ui_theme.gd")
 const SKY_CLEAR_FLOOR := Color(0.05, 0.04, 0.04, 1.0)
 
@@ -45,12 +43,9 @@ var _lazy_stream_specs: Dictionary = {} # AudioStreamPlayer -> [stem, pitch_lo, 
 
 var _call_fading_out := false
 var outdoor_rain_held := false
-var call_bank := {}
+var call_bank := {} # kind -> {clip index -> AudioStreamOggVorbis}
 var call_bags := {}
 var last_calls := {}
-var owl_bank: Array[AudioStreamOggVorbis] = []
-var owl_bag: Array = []
-var last_owl_call: AudioStreamOggVorbis = null
 var call_kind := ""
 var call_wait := 0.0
 var muted := false
@@ -158,8 +153,7 @@ func _ensure_player_stream_loaded(pl: AudioStreamPlayer) -> void:
 
 
 func ensure_extra_streams_loaded() -> void:
-	## Lazily mounts the 7 prime-cycle biome/sanctuary Vorbis beds + nocturnal owl call bank.
-	## Called automatically when owl calls fire, or explicitly in headless acoustic tests.
+	## 显式加载额外的环境音和猫头鹰鸣叫，供声学检查使用。
 	if _extra_streams_loaded:
 		return
 	_extra_streams_loaded = true
@@ -184,15 +178,7 @@ func ensure_extra_streams_loaded() -> void:
 				pl.play(audio_rng.randf_range(0.0, maxf(0.1, pl.stream.get_length() - 0.2)))
 				if pl.volume_db <= -99.0:
 					pl.stream_paused = true
-	if owl_bank.is_empty():
-		for i in range(OWL_CALL_COUNT):
-			var suffix := "" if i == 0 else ("_" + str(i + 1))
-			var owl_path := "res://assets/ambience/owl%s.ogg" % suffix
-			if ResourceLoader.exists(owl_path):
-				var ost := load(owl_path) as AudioStreamOggVorbis
-				if ost != null:
-					ost.loop = false
-					owl_bank.append(ost)
+	_ensure_call_bank("owl")
 
 
 func setup(owner_game) -> void:
@@ -230,6 +216,7 @@ func setup(owner_game) -> void:
 				player.play(audio_rng.randf_range(0.0, stream.get_length()))
 				player.stream_paused = true
 
+	call_player.playback_type = AudioServer.PLAYBACK_TYPE_STREAM
 	call_player.name = "Ambient_Call"
 	call_player.bus = "AmbienceCall"
 	add_child(call_player)
@@ -253,9 +240,6 @@ func setup(owner_game) -> void:
 		ep.volume_db = -100.0
 		add_child(ep)
 		_lazy_stream_specs[ep] = [String(es[3]), float(es[4]), float(es[5])]
-
-	# Lazy-load wildlife call clips on first playback via _ensure_call_bank() to avoid blocking startup.
-	call_bank.clear()
 
 	notice = Label.new()
 	notice.position = Vector2(20, 68)
@@ -1355,21 +1339,6 @@ func _reset_call() -> void:
 	call_wait = audio_rng.randf_range(6.5, 13.0)
 
 
-func _next_owl_phrase() -> AudioStreamOggVorbis:
-	if owl_bank.is_empty():
-		ensure_extra_streams_loaded()
-	if owl_bank.is_empty():
-		return _next_phrase("crickets")
-	if owl_bag.is_empty():
-		owl_bag = owl_bank.duplicate()
-	var index := audio_rng.randi_range(0, owl_bag.size() - 1)
-	if owl_bag[index] == last_owl_call and owl_bag.size() > 1:
-		index = (index + 1) % owl_bag.size()
-	var clip: AudioStreamOggVorbis = owl_bag.pop_at(index)
-	last_owl_call = clip
-	return clip
-
-
 func _mix_calls(dt: float) -> void:
 	# One foreground voice leaves generous peaceful gaps between phrases.
 	var w_now := _weather_now()
@@ -1421,7 +1390,7 @@ func _mix_calls(dt: float) -> void:
 		if night or post_rain_fresh:
 			choices.append("frogs")
 	var deep_night := _isle_climate_active and night and (cur_h >= 21.0 or cur_h < 4.5) and rain < 0.15 and not perches_anchors.is_empty()
-	if deep_night and call_kind != "owl" and (not owl_bank.is_empty() or playback):
+	if deep_night and call_kind != "owl" and (playback or call_bank.has("owl")):
 		choices.append("owl")
 
 	var kind: String = choices[audio_rng.randi_range(0, choices.size() - 1)]
@@ -1429,16 +1398,15 @@ func _mix_calls(dt: float) -> void:
 		kind = primary
 	call_kind = kind
 
+	call_player.stream = _next_phrase(kind)
 	if kind == "owl":
-		call_player.stream = _next_owl_phrase()
 		call_player.pitch_scale = audio_rng.randf_range(0.94, 1.04)
 	else:
-		call_player.stream = _next_phrase(kind)
 		var lo_p := 0.88 if (kind == "leaves" and current_season == "autumn") else 0.93
 		var hi_p := 0.99 if (kind == "leaves" and current_season == "autumn") else 1.05
 		call_player.pitch_scale = audio_rng.randf_range(lo_p, hi_p)
 
-	var base_g: float = OWL_CALL_GAIN if kind == "owl" else float(CALL_GAINS[kind])
+	var base_g: float = float(CALL_GAINS[kind])
 	var gain: float = base_g * audio_rng.randf_range(0.64, 0.94) * (1.0 - rain)
 	if kind in ["frogs", "ripples"]:
 		gain *= bank
@@ -1533,38 +1501,40 @@ func _gain_player(track: AudioStreamPlayer, gain: float, dt: float, fast_fade: b
 	track.volume_db = linear_to_db(maxf(0.00001, value))
 
 
+func _load_call_clip(kind: String, index: int) -> AudioStreamOggVorbis:
+	var bank: Dictionary = call_bank.get_or_add(kind, {})
+	if bank.has(index):
+		return bank[index]
+	var suffix := "" if index == 0 else "_" + str(index + 1)
+	var path := "res://assets/ambience/%s%s.ogg" % [kind, suffix]
+	var clip := load(path) as AudioStreamOggVorbis
+	if clip == null:
+		push_error("无法加载环境鸣声 %s" % path)
+		return null
+	clip.loop = false
+	bank[index] = clip
+	return clip
+
+
 func _ensure_call_bank(kind: String) -> Array:
-	if call_bank.has(kind):
-		return call_bank[kind] as Array
 	var clips: Array[AudioStreamOggVorbis] = []
-	var count: int = int(CALL_COUNTS.get(kind, 0))
-	for i in range(count):
-		var suffix := "" if i == 0 else "_" + str(i + 1)
-		var path := "res://assets/ambience/%s%s.ogg" % [kind, suffix]
-		if ResourceLoader.exists(path):
-			var c_st := load(path) as AudioStreamOggVorbis
-			if c_st != null:
-				c_st.loop = false
-				clips.append(c_st)
-	call_bank[kind] = clips
+	for index in range(CALL_COUNTS[kind]):
+		clips.append(_load_call_clip(kind, index))
 	return clips
 
 
 func _next_phrase(kind: String) -> AudioStreamOggVorbis:
-	# Exhaust each bank before reusing clips. Preserve history across scene changes.
+	# 按编号抽取，只加载本次鸣叫。每轮用完所有片段，并避免跨轮连播同一段。
 	var bag: Array = call_bags.get(kind, [])
 	if bag.is_empty():
-		var src_clips: Array = _ensure_call_bank(kind)
-		if src_clips.is_empty():
-			return null
-		bag = src_clips.duplicate()
+		bag = range(CALL_COUNTS[kind])
 		call_bags[kind] = bag
 	var index := audio_rng.randi_range(0, bag.size() - 1)
 	if bag[index] == last_calls.get(kind) and bag.size() > 1:
 		index = (index + 1) % bag.size()
-	var clip: AudioStreamOggVorbis = bag.pop_at(index)
-	last_calls[kind] = clip
-	return clip
+	var clip_index: int = bag.pop_at(index)
+	last_calls[kind] = clip_index
+	return _load_call_clip(kind, clip_index)
 
 
 func _collect_building_obstacle_boxes() -> Array[Dictionary]:

@@ -112,11 +112,11 @@ func check_calls(game: NatureTestHost) -> void:
 	n.audio_rng.seed = 425
 	n._reset_call()
 	n.call_bags.clear()
-	for kind in n.call_bank:
+	for kind in ValleyNatureScript.CALL_COUNTS:
 		var previous: AudioStream = null
 		for cycle in 2:
 			var seen := {}
-			for i in n.call_bank[kind].size():
+			for i in ValleyNatureScript.CALL_COUNTS[kind]:
 				var clip: AudioStreamOggVorbis = n._next_phrase(kind)
 				check(not clip.loop and clip != previous and not seen.has(clip), "distinct one-shot " + kind)
 				seen[clip] = true

@@ -333,6 +333,16 @@ func _run() -> void:
 	root.add_child(host)
 	host.setup_host()
 	var nat = host.nature
+	var owl: AudioStreamOggVorbis = nat._next_phrase("owl")
+	_assert(owl != null and not owl.loop and nat.call_bank["owl"].size() == 1,
+		"First nocturnal call loads just the chosen owl phrase")
+	var silent_beds := 0
+	for bed: AudioStreamPlayer in nat._lazy_stream_specs:
+		if bed.stream == null:
+			silent_beds += 1
+	_assert(silent_beds == 7, "Owl calls leave all 7 unrelated ambience beds unloaded")
+	_assert(nat.call_player.bus == "AmbienceCall" and nat.call_player.playback_type == AudioServer.PLAYBACK_TYPE_STREAM,
+		"Wildlife calls stream through the spatial ambience bus")
 	nat.ensure_extra_streams_loaded()
 
 	# 1. Mastering Bus Graph & Fletcher-Munson Comfort Curve
@@ -408,7 +418,7 @@ func _run() -> void:
 		c2_st != null and not c2_st.loop and float(c2_m.get("brightness", 99.0)) < 0.42,
 		"2.3 Bell-cricket 'crickets_2' re-voiced out of 3.6kHz alarm zone (bright=%.3f < 0.42)" % float(c2_m.get("brightness", 99.0))
 	)
-	_assert(nat.owl_bank.size() == 3, "2.4 Distant nocturnal owl bank loaded with 3 non-looping phrases")
+	_assert(nat.call_bank["owl"].size() == 3 and nat.call_bank["owl"].values().has(owl), "2.4 Distant nocturnal owl bank loaded with 3 non-looping phrases")
 
 	_check_interactions()
 	for kind in ValleyNatureScript.CALL_COUNTS:

@@ -431,9 +431,9 @@ func _test_kernel_home_duo_and_pet_eviction() -> void:
 		if pact != null and pact.get("_bubble_text") != null:
 			partner_bubble_before = String(pact.get("_bubble_text"))
 
-	var v_before := k.tabletop_bridge.get_view(tid, k._get_local_tabletop_player_id())
+	var v_before = k.tabletop_bridge.get_view(tid, k._get_local_tabletop_player_id())
 	k._on_tabletop_action_requested(tid, {"op": "end_turn", "seat_id": "seat_0", "req_id": "home_1", "expected_rev": int(v_before["state_rev"])})
-	var v_after := k.tabletop_bridge.get_view(tid, k._get_local_tabletop_player_id())
+	var v_after = k.tabletop_bridge.get_view(tid, k._get_local_tabletop_player_id())
 	var partner_bubble_after := ""
 	if k.world_props != null and k.world_props._npc_actors.has("starter_uchi"):
 		var pact2: Variant = k.world_props._npc_actors["starter_uchi"]
@@ -450,7 +450,7 @@ func _test_kernel_home_duo_and_pet_eviction() -> void:
 	# World event funnel pushes tide change to live table without touching wallet
 	var bells_before := k.wallet.pocket_bells
 	var we_r := k.push_tabletop_world_event("world_tide_changed", {"tide": "high"})
-	var v_tide := k.tabletop_bridge.get_view(tid, k._get_local_tabletop_player_id())
+	var v_tide = k.tabletop_bridge.get_view(tid, k._get_local_tabletop_player_id())
 	var stop14_blocked := false
 	for sv in (v_tide["board_stops"] as Array):
 		if String((sv as Dictionary)["id"]) == "stop_14":
@@ -504,7 +504,7 @@ func _test_harbor_confirmed_upload_cafe_and_recoverable_gifts() -> void:
 
 	# 4.3 Cafe pocket open MUST NOT send table_open until EVERY blob PUT receives HTTP 200 ACK!
 	var open_cafe_r := k.open_harbor_tabletop_from_pocket(Starter.TIDEBRIDGE_BOX_ID, Starter.GAME_HARBOR_SECRET_CARDS, "rules", "pocket", "")
-	var sent_before_ack := net.sent_frames_log.filter(func(fr: Dictionary) -> bool: return String(fr.get("t", "")) == "table_open")
+	var sent_before_ack = net.sent_frames_log.filter(func(fr: Dictionary) -> bool: return String(fr.get("t", "")) == "table_open")
 	_assert(
 		bool(open_cafe_r.get("ok", false))
 		and held_puts.size() >= 3
@@ -516,10 +516,10 @@ func _test_harbor_confirmed_upload_cafe_and_recoverable_gifts() -> void:
 	# Complete all PUT ACKs except last -> still NOT sent; complete last -> sent with source_kind="pocket"!
 	for pi in range(held_puts.size() - 1):
 		(held_puts[pi]["done"] as Callable).call(true, "")
-	var sent_partial := net.sent_frames_log.filter(func(fr: Dictionary) -> bool: return String(fr.get("t", "")) == "table_open")
+	var sent_partial = net.sent_frames_log.filter(func(fr: Dictionary) -> bool: return String(fr.get("t", "")) == "table_open")
 	_assert(sent_partial.is_empty(), "4.4 Partial blob upload ACKs still hold table_open back")
 	(held_puts[-1]["done"] as Callable).call(true, "")
-	var sent_after_ack := net.sent_frames_log.filter(func(fr: Dictionary) -> bool: return String(fr.get("t", "")) == "table_open")
+	var sent_after_ack = net.sent_frames_log.filter(func(fr: Dictionary) -> bool: return String(fr.get("t", "")) == "table_open")
 	_assert(
 		sent_after_ack.size() == 1
 		and String((sent_after_ack[0] as Dictionary).get("source_kind", "")) == "pocket"
@@ -560,8 +560,8 @@ func _test_harbor_confirmed_upload_cafe_and_recoverable_gifts() -> void:
 		fail_put_attempts[0] = int(fail_put_attempts[0]) + 1
 		done_cb.call(false, "http_500")
 	var tt_item_id := IsleUgcRegistryScript.tabletop_box_item_id(Starter.TIDEBRIDGE_BOX_ID)
-	var drop_fail_r := k.harbor_shared_items.drop_gift_from_pocket(tt_slot, drop_cell, Vector2i(0, 1), drop_cell)
-	var sent_drop_on_fail := net.sent_frames_log.filter(func(fr: Dictionary) -> bool: return String(fr.get("t", "")) == "item_drop")
+	var drop_fail_r = k.harbor_shared_items.drop_gift_from_pocket(tt_slot, drop_cell, Vector2i(0, 1), drop_cell)
+	var sent_drop_on_fail = net.sent_frames_log.filter(func(fr: Dictionary) -> bool: return String(fr.get("t", "")) == "item_drop")
 	_assert(
 		not bool(drop_fail_r.get("ok", true))
 		and int(fail_put_attempts[0]) >= 1
@@ -584,7 +584,7 @@ func _test_harbor_confirmed_upload_cafe_and_recoverable_gifts() -> void:
 	held_puts.clear()
 	net.mock_blob_put_handler = func(h_hex: String, raw_b: PackedByteArray, done_cb: Callable) -> void:
 		held_puts.append({"hash": h_hex, "bytes": raw_b, "done": done_cb})
-	var delayed := k.harbor_shared_items.drop_gift_from_pocket(tt_slot2, drop_cell, Vector2i(0, 1), drop_cell)
+	var delayed = k.harbor_shared_items.drop_gift_from_pocket(tt_slot2, drop_cell, Vector2i(0, 1), drop_cell)
 	k._on_harbor_welcome({"resumed": true, "placed_furniture": [], "peers": [], "ground_drops": []})
 	for pending in held_puts:
 		(pending.done as Callable).call(true, "")
@@ -595,11 +595,11 @@ func _test_harbor_confirmed_upload_cafe_and_recoverable_gifts() -> void:
 		if k.pockets.get_slot(idx).get("id") == tt_item_id:
 			tt_slot2 = idx
 			break
-	var drop_ok_r := k.harbor_shared_items.drop_gift_from_pocket(tt_slot2, drop_cell, Vector2i(0, 1), drop_cell)
-	var sent_drop_before_ack := net.sent_frames_log.filter(func(fr: Dictionary) -> bool: return String(fr.get("t", "")) == "item_drop")
+	var drop_ok_r = k.harbor_shared_items.drop_gift_from_pocket(tt_slot2, drop_cell, Vector2i(0, 1), drop_cell)
+	var sent_drop_before_ack = net.sent_frames_log.filter(func(fr: Dictionary) -> bool: return String(fr.get("t", "")) == "item_drop")
 	for hi in range(held_puts.size()):
 		(held_puts[hi]["done"] as Callable).call(true, "")
-	var sent_drop_after_ack := net.sent_frames_log.filter(func(fr: Dictionary) -> bool: return String(fr.get("t", "")) == "item_drop")
+	var sent_drop_after_ack = net.sent_frames_log.filter(func(fr: Dictionary) -> bool: return String(fr.get("t", "")) == "item_drop")
 	var sent_drop_meta: Dictionary = ((sent_drop_after_ack[0] as Dictionary).get("item", {}) as Dictionary).get("meta", {}) as Dictionary if sent_drop_after_ack.size() == 1 else {}
 	var sent_ref: Dictionary = sent_drop_meta.get("tabletop_box_ref", {}) as Dictionary if sent_drop_meta.get("tabletop_box_ref") is Dictionary else {}
 	_assert(
@@ -621,7 +621,7 @@ func _test_harbor_confirmed_upload_cafe_and_recoverable_gifts() -> void:
 	_assert(sh.claim_ground_drop("full", drop_cell).get("reason") == "tabletop_box_cap_reached", "Full collection rejects peer box before claim")
 	k.ugc_registry.tabletop_boxes.erase(str(IsleUgcRegistryScript.MAX_TABLETOP_BOXES_PER_ISLAND - 1))
 	sh._ground_drops["last_slot"] = sh._ground_drops["full"].duplicate(true)
-	var last_claim := sh.claim_ground_drop("last_slot", drop_cell)
+	var last_claim = sh.claim_ground_drop("last_slot", drop_cell)
 	_assert(last_claim.ok and not k.ugc_registry.has_free_tabletop_slot() and sh.claim_ground_drop("full", drop_cell).get("reason") == "tabletop_box_cap_reached", "In-flight claim reserves the last collection slot")
 	sh.on_server_error({"action": "item_claim", "code": "too_far", "drop_uid": "last_slot"})
 	_assert(sh._reserved_claims.is_empty(), "Rejected claim releases reservation")
@@ -631,7 +631,7 @@ func _test_harbor_confirmed_upload_cafe_and_recoverable_gifts() -> void:
 	net.gift_receipts_enabled = true
 	net.current_room_id = "gift_room"
 	sh._ground_drops["disconnect"] = {"owner_fp": "peer", "gx": drop_cell.x, "gz": drop_cell.y, "item": {"meta": sent_drop_meta}}
-	var lost_claim := sh.claim_ground_drop("disconnect", drop_cell)
+	var lost_claim = sh.claim_ground_drop("disconnect", drop_cell)
 	sh.clear_runtime_scene(false)
 	_assert(lost_claim.ok and sh._reserved_gift_slots() == 1 and k.nook_miles.to_dict().get("gift_reservations", {}).has("disconnect"), "Disconnected claim retains its saved reservation", lost_claim)
 	sh.reconcile_against_welcome(false, [], [], [])
@@ -666,7 +666,7 @@ func _test_harbor_confirmed_upload_cafe_and_recoverable_gifts() -> void:
 	k_recv.harbor_shared_items.on_blob_failed(String(box_ref["manifest_hash"]), "http_503")
 	k_recv.harbor_shared_items.flush_pending_gift_bp_claims()
 	var has_camp_stool := k_recv.pockets.count_item("furn_camp_stool") > 0
-	var pend_list := k_recv.harbor_shared_items.get_pending_tabletop_gift_downloads()
+	var pend_list = k_recv.harbor_shared_items.get_pending_tabletop_gift_downloads()
 	_assert(
 		not has_camp_stool and pend_list.size() == 1 and String((pend_list[0] as Dictionary).get("status", "")) == "retry_needed",
 		"4.8 Missing tabletop gift blobs stay in recoverable retry queue & NEVER degrade to furn_camp_stool",
@@ -677,7 +677,7 @@ func _test_harbor_confirmed_upload_cafe_and_recoverable_gifts() -> void:
 	var blobs_map: Dictionary = bset["blobs"] as Dictionary
 	for bh_k in blobs_map.keys():
 		k_recv.harbor_net.inject_blob_for_test(String(bh_k), blobs_map[bh_k] as Dictionary)
-	var retry_r := k_recv.harbor_shared_items.retry_pending_tabletop_gift_downloads()
+	var retry_r = k_recv.harbor_shared_items.retry_pending_tabletop_gift_downloads()
 	var recv_meta := k_recv.ugc_registry.get_tabletop_box_meta(Starter.TIDEBRIDGE_BOX_ID)
 	var recv_lin: Dictionary = recv_meta.get("lineage", {}) as Dictionary
 	var recv_slot_found := {}
@@ -773,7 +773,7 @@ func _test_p0_reboot_gift_recovery_and_idempotency() -> void:
 	k1.harbor_shared_items.net_client = null
 	k1.harbor_shared_items._accept_won_harbor_gift(granted_gift, drop_uid)
 	k1.harbor_shared_items.net_client = saved_net
-	var pend_before := k1.harbor_shared_items.get_pending_tabletop_gift_downloads()
+	var pend_before = k1.harbor_shared_items.get_pending_tabletop_gift_downloads()
 	var flush_r := k1.session.flush_pending_save(false, "p0_interrupt")
 	_assert(
 		pend_before.size() == 1
@@ -796,7 +796,7 @@ func _test_p0_reboot_gift_recovery_and_idempotency() -> void:
 	k2.set_process(false)
 	if k2.player_controller != null:
 		k2.player_controller.set_process(false)
-	var pend_after_boot := k2.harbor_shared_items.get_pending_tabletop_gift_downloads()
+	var pend_after_boot = k2.harbor_shared_items.get_pending_tabletop_gift_downloads()
 	_assert(
 		bool(b2.get("ok", false))
 		and pend_after_boot.size() == 1
@@ -809,7 +809,7 @@ func _test_p0_reboot_gift_recovery_and_idempotency() -> void:
 	# Restore network blobs (including appearance_bp_hash!) and retry -> delivers full box with 0G & original author!
 	for bh_k in blobs_map.keys():
 		k2.harbor_net.inject_blob_for_test(String(bh_k), blobs_map[bh_k] as Dictionary)
-	var retry_r := k2.harbor_shared_items.retry_pending_tabletop_gift_downloads()
+	var retry_r = k2.harbor_shared_items.retry_pending_tabletop_gift_downloads()
 	var iid := IsleUgcRegistryScript.tabletop_box_item_id(Starter.TIDEBRIDGE_BOX_ID)
 	var box_meta := k2.ugc_registry.get_tabletop_box_meta(Starter.TIDEBRIDGE_BOX_ID)
 	var lin: Dictionary = box_meta.get("lineage", {}) as Dictionary
@@ -937,7 +937,7 @@ func _test_p1_play_only_conservation_and_no_launder() -> void:
 		"client_drop_id": "hd_po_1",
 		"slot_snapshot": snap_d,
 	})
-	var my_fp := k.harbor_shared_items._my_fp_id()
+	var my_fp = k.harbor_shared_items._my_fp_id()
 	k.harbor_shared_items.on_drop_claimed({
 		"drop_uid": "d_po_given_1",
 		"client_drop_id": "hd_po_1",
@@ -986,9 +986,9 @@ func _test_p1_online_partner_and_random_dealing() -> void:
 	)
 	var opened := k.open_home_tabletop_with_partner(Starter.TIDEBRIDGE_BOX_ID, Starter.GAME_HARBOR_SECRET_CARDS, "rules", true)
 	var tid := String(opened.get("table_id", ""))
-	var hero_v0 := k.tabletop_bridge.get_view(tid, fp)
+	var hero_v0 = k.tabletop_bridge.get_view(tid, fp)
 	k._on_tabletop_action_requested(tid, {"op": "end_turn", "seat_id": "seat_0", "expected_rev": int(hero_v0["state_rev"]), "req_id": "p1_online_end"})
-	var hero_v1 := k.tabletop_bridge.get_view(tid, fp)
+	var hero_v1 = k.tabletop_bridge.get_view(tid, fp)
 	var defer_r := k.step_offline_partner_tabletop_turn(tid)
 	_assert(
 		String(hero_v1.get("turn_seat", "")) == "seat_1"
@@ -1000,8 +1000,8 @@ func _test_p1_online_partner_and_random_dealing() -> void:
 		[hero_v0.get("state_rev"), hero_v1.get("state_rev"), hero_v1.get("turn_seat"), defer_r]
 	)
 	# Only advances back when partner Agent explicitly submits end_turn!
-	var agent_act := k.tabletop_bridge.submit_action(tid, {"op": "end_turn", "seat_id": "seat_1", "expected_rev": int(hero_v1["state_rev"]), "req_id": "agent_end"})
-	var hero_v2 := k.tabletop_bridge.get_view(tid, fp)
+	var agent_act = k.tabletop_bridge.submit_action(tid, {"op": "end_turn", "seat_id": "seat_1", "expected_rev": int(hero_v1["state_rev"]), "req_id": "agent_end"})
+	var hero_v2 = k.tabletop_bridge.get_view(tid, fp)
 	_assert(
 		bool(agent_act.get("ok", false)) and String(hero_v2.get("turn_seat", "")) == "seat_0",
 		"7.3 Turn returns to seat_0 only after online partner Agent submits its own action",
@@ -1015,8 +1015,8 @@ func _test_p1_online_partner_and_random_dealing() -> void:
 	for _i in range(5):
 		var om := k.open_home_tabletop_with_partner(Starter.TIDEBRIDGE_BOX_ID, Starter.GAME_HARBOR_SECRET_CARDS, "rules", true)
 		var mtid := String(om.get("table_id", ""))
-		var hv := k.tabletop_bridge.get_view(mtid, fp)
-		var pv := k.tabletop_bridge.get_view(mtid, "starter_uchi")
+		var hv = k.tabletop_bridge.get_view(mtid, fp)
+		var pv = k.tabletop_bridge.get_view(mtid, "starter_uchi")
 		var sig_parts: PackedStringArray = PackedStringArray()
 		for c1 in (hv.get("my_hand", []) as Array):
 			sig_parts.append(String((c1 as Dictionary).get("template_id", "")))
@@ -1036,7 +1036,7 @@ func _test_p1_online_partner_and_random_dealing() -> void:
 	for _j in range(2):
 		var od := k.open_home_tabletop_with_partner(Starter.TIDEBRIDGE_BOX_ID, Starter.GAME_HARBOR_SECRET_CARDS, "rules", true, 12345)
 		var dtid := String(od.get("table_id", ""))
-		var hv_d := k.tabletop_bridge.get_view(dtid, fp)
+		var hv_d = k.tabletop_bridge.get_view(dtid, fp)
 		var parts_d: PackedStringArray = PackedStringArray()
 		for cd in (hv_d.get("my_hand", []) as Array):
 			parts_d.append(String((cd as Dictionary).get("template_id", "")))
@@ -1424,7 +1424,7 @@ func _test_carbon_final_lobby_remix_manual_and_errors() -> void:
 		uploaded_hashes.append(h_hex)
 		done_cb.call(true, "")
 	var rmx_open := k.open_harbor_tabletop_from_pocket("box_tidebridge_remix_p1", Starter.GAME_HARBOR_SECRET_CARDS, "rules", "pocket", "")
-	var sent_open := k.harbor_net.sent_frames_log.filter(func(fr: Dictionary) -> bool: return String(fr.get("t", "")) == "table_open")
+	var sent_open = k.harbor_net.sent_frames_log.filter(func(fr: Dictionary) -> bool: return String(fr.get("t", "")) == "table_open")
 	_assert(
 		bool(rmx_open.get("ok", false))
 		and uploaded_hashes.has(parent_h)

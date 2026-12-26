@@ -360,7 +360,7 @@ func _section_3_cafe_interior_and_sync(k: IsleKernel) -> void:
 
 	var ent := k.enter_cafe_shop()
 	_assert(bool(ent.get("ok", false)) and k.is_in_harbor_cafe(), "enter_cafe_shop succeeds on Harbor even with home cafe closed", ent)
-	var spec := k.interior_stage.current_spec
+	var spec = k.interior_stage.current_spec
 	_assert(absf(float(spec.get("width_m", 0.0)) - 26.0) < 0.05 and absf(float(spec.get("depth_m", 0.0)) - 20.0) < 0.05, "Harbor cafe interior is 26.0m x 20.0m", spec)
 	_assert(String(spec.get("title_zh", "")) == "潮音咖啡馆" and not bool(spec.get("editable", true)), "title is 潮音咖啡馆 and editable == false")
 	_assert(k.camera_rig != null and bool(k.camera_rig.shop_framing), "26x20m Harbor cafe enables single-screen shop_framing")
@@ -370,7 +370,7 @@ func _section_3_cafe_interior_and_sync(k: IsleKernel) -> void:
 	for wv in wins:
 		wall_set[String((wv as Dictionary).get("wall", ""))] = true
 	_assert(wall_set.has("back") and wall_set.has("left") and wall_set.has("right") and wins.size() == 10, "3-wall interactive windows present (10 total: 4 back + 3 left + 3 right)", [wall_set, wins.size()])
-	var cur_tog := k.interior_stage.toggle_window_curtain(0)
+	var cur_tog = k.interior_stage.toggle_window_curtain(0)
 	_assert(bool(cur_tog.get("ok", false)) and bool(cur_tog.get("closed", false)), "curtain toggle works inside Harbor cafe")
 	k.interior_stage.toggle_window_curtain(0)
 
@@ -399,7 +399,7 @@ func _section_3_cafe_interior_and_sync(k: IsleKernel) -> void:
 		var iid := String(it.get("id", ""))
 		if not k.db.item_has_tag(iid, "seat"):
 			continue
-		var fent := k.interior_stage.get_furniture_entry(uid)
+		var fent = k.interior_stage.get_furniture_entry(uid)
 		var seen_sl := {}
 		for sl_i in range(4):
 			var sd := k._indoor_seat(fent, fent.get("world_pos", Vector3.ZERO), sl_i)
@@ -416,7 +416,7 @@ func _section_3_cafe_interior_and_sync(k: IsleKernel) -> void:
 			elif uid.begins_with("cf_east_"):
 				east_xs.append(ap.x)
 			var approach := k._seat_approach(fent, ap)
-			var pr := k.interior_stage.walk.find_path_world(spawn_p, approach)
+			var pr = k.interior_stage.walk.find_path_world(spawn_p, approach)
 			if bool(pr.get("ok", false)):
 				reachable_slots += 1
 			else:
@@ -446,7 +446,7 @@ func _section_3_cafe_interior_and_sync(k: IsleKernel) -> void:
 
 	# Verify co-sitting on 2-seat cf_east_sofa (peer holds slot 0 -> local hero claims slot 1!)
 	k.harbor_net.sent_frames_log.clear()
-	var sofa_ent := k.interior_stage.get_furniture_entry("cf_east_sofa")
+	var sofa_ent = k.interior_stage.get_furniture_entry("cf_east_sofa")
 	k._handle_indoor_furniture_interact({"uid": "cf_east_sofa", "sub": "sit", "item_id": "furn_plush_sofa", "seat_hint": sofa_ent["world_pos"]})
 	_assert(k._indoor_seated and k._harbor_active_seat_uid == "cafe:cf_east_sofa:1", "local hero co-sits on free slot 1 of cf_east_sofa", k._harbor_active_seat_uid)
 	var sent_seat_frame := false
@@ -512,8 +512,8 @@ func _section_4_indoor_no_place_redline(k: IsleKernel) -> void:
 	var pre_stools := k.pockets.count_item("furn_camp_stool")
 	var pre_apples := k.pockets.count_item("fruit_apple")
 	var pre_escrow := k.nook_miles.harbor_escrow.size()
-	var rp := k.harbor_shared_items.request_place_from_pocket(stool_slot, Vector2i(56, 54), Vector2i(0, 1))
-	var rd := k.harbor_shared_items.request_drop_from_pocket(apple_slot, Vector2i(56, 54), Vector2i(0, 1))
+	var rp = k.harbor_shared_items.request_place_from_pocket(stool_slot, Vector2i(56, 54), Vector2i(0, 1))
+	var rd = k.harbor_shared_items.request_drop_from_pocket(apple_slot, Vector2i(56, 54), Vector2i(0, 1))
 	_assert(not bool(rp.get("ok", true)) and String(rp.get("reason", "")) == "indoor_no_place", "request_place_from_pocket rejected indoors with indoor_no_place", rp)
 	_assert(not bool(rd.get("ok", true)) and String(rd.get("reason", "")) == "indoor_no_place", "request_drop_from_pocket rejected indoors with indoor_no_place", rd)
 	_assert(k.pockets.count_item("furn_camp_stool") == pre_stools and k.pockets.count_item("fruit_apple") == pre_apples, "0 pocket items lost on indoor rejection")
@@ -692,7 +692,7 @@ func _section_7_review_fix_regressions(k: IsleKernel) -> void:
 		"cz": -1.5,
 		"seat_uid": "cafe:cf_stool1:0",
 	})
-	var st_seated := k.harbor_peers.get_peer_state(p_reconcile_fp)
+	var st_seated = k.harbor_peers.get_peer_state(p_reconcile_fp)
 	_assert(String(st_seated.get("seat_uid", "")) == "cafe:cf_stool1:0", "[P1-5] cafe peer seated on cf_stool1:0", st_seated)
 	var seat_wp: Vector3 = (k.harbor_peers._peers[p_reconcile_fp] as Dictionary)["world_pos"] as Vector3
 	# 0.45m step indoors (> 0.35m, < 0.65m) MUST stand peer up and clear seat_uid!
@@ -759,7 +759,7 @@ func _section_7_review_fix_regressions(k: IsleKernel) -> void:
 	_assert(absf(float(hello_fr.get("cx", 99.0))) <= 14.5 and absf(float(hello_fr.get("cz", 99.0))) <= 11.5, "[P1-2] _send_hello_handshake sends live cafe coordinates", hello_fr)
 
 	# Sub-case 2a: Resumed welcome preserving SAME cafe seat MUST NOT emit spurious seat_uid=""!
-	var stool2_ent := k.interior_stage.get_furniture_entry("cf_stool2")
+	var stool2_ent = k.interior_stage.get_furniture_entry("cf_stool2")
 	k._handle_indoor_furniture_interact({"uid": "cf_stool2", "sub": "sit", "item_id": "furn_cafe_barstool", "seat_hint": stool2_ent["world_pos"]})
 	_assert(k._indoor_seated and k._harbor_active_seat_uid == "cafe:cf_stool2:0", "[P1-2] Hero seated on cf_stool2:0 before welcome", k._harbor_active_seat_uid)
 	k.harbor_net.sent_frames_log.clear()
@@ -897,7 +897,7 @@ func _section_7_review_fix_regressions(k: IsleKernel) -> void:
 	k.harbor_net.last_sent_cx = 0.0
 	k.harbor_net.last_sent_cz = 0.0
 	k.harbor_net.sent_frames_log.clear()
-	var pre_mv_ok := k.harbor_net.send_move(50.0, 54.0, 50.0, 54.0, [], "outdoors")
+	var pre_mv_ok = k.harbor_net.send_move(50.0, 54.0, 50.0, 54.0, [], "outdoors")
 	_assert(pre_mv_ok and k.harbor_net.last_sent_zone == "outdoors" and String(k.harbor_net._self_profile_ctx.get("zone", "")) == "outdoors", "[P3-10] explicit outdoors send_move updates both last_sent_zone and _self_profile_ctx")
 
 
@@ -1022,7 +1022,7 @@ func _section_8_rework_review_regressions(k: IsleKernel, cat: ValleyCatalog) -> 
 	k.harbor_net._blob_cache[tall_hash] = tall_dict.duplicate(true)
 	k.harbor_peers.apply_peer_state({"fp_id": p2_fp, "appearance_hash": tall_hash})
 	k.harbor_peers.on_blob_ready(tall_hash, tall_dict)
-	var hyd_n := k.harbor_peers.step_hydration_budget(k.player_actor.current_anchor_pos)
+	var hyd_n = k.harbor_peers.step_hydration_budget(k.player_actor.current_anchor_pos)
 	_assert(hyd_n == 1, "[P2-1] step_hydration_budget hydrated tall-hat peer immediately", hyd_n)
 	var occ_max_after: Vector3 = p2_act.voxel_rig.solid_occ.get_shader_parameter("actor_aabb_max") as Vector3
 	var leg_rot_after: float = absf((p2_act.voxel_rig.joints["右腿"] as Node3D).rotation_degrees.x)
@@ -1061,7 +1061,7 @@ func _section_8_rework_review_regressions(k: IsleKernel, cat: ValleyCatalog) -> 
 		var iid := String(it.get("id", ""))
 		if not k.db.item_has_tag(iid, "seat"):
 			continue
-		var fent := k.interior_stage.get_furniture_entry(uid)
+		var fent = k.interior_stage.get_furniture_entry(uid)
 		var seen_sl := {}
 		for sl_i in range(4):
 			var sd := k._indoor_seat(fent, fent.get("world_pos", Vector3.ZERO), sl_i)
@@ -1109,7 +1109,7 @@ func _section_8_rework_review_regressions(k: IsleKernel, cat: ValleyCatalog) -> 
 		var b_acts := k.resolve_world_actions({"ok": true, "indoor": true, "pos": b_wp, "ray_origin": b_ro, "ray_dir": cam_rd}, false)
 		var b_ok := not b_acts.is_empty() and String(b_acts[0].get("kind", "")) == "cafe_barista_order"
 		_assert(b_ok, "[P1-2] -28.5 deg camera ray on barista_beidou resolves cafe_barista_order", b_acts)
-	var cnt_ent := k.interior_stage.get_furniture_entry("cf_counter")
+	var cnt_ent = k.interior_stage.get_furniture_entry("cf_counter")
 	var cnt_pos: Vector3 = cnt_ent.get("world_pos", Vector3.ZERO) as Vector3
 	var c_aim := cnt_pos + Vector3(0.0, 0.90, 0.0)
 	var c_ro := c_aim - cam_rd * 32.0

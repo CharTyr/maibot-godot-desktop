@@ -340,8 +340,9 @@ func _unhandled_input(event: InputEvent) -> void:
 
 
 func _partner_ai_online() -> bool:
-	if kernel != null and kernel.get("resident_gateway") != null and kernel.resident_gateway.has_method("is_resident_ai_online"):
-		return bool(kernel.resident_gateway.call("is_resident_ai_online", "starter_uchi"))
+	var gw: Variant = kernel.get("_resident_gateway") if kernel != null else null
+	if gw != null and is_instance_valid(gw) and gw.has_method("is_resident_ai_online"):
+		return bool(gw.call("is_resident_ai_online", "starter_uchi"))
 	return false
 
 

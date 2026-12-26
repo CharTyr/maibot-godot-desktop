@@ -1707,7 +1707,7 @@ func _teardown_interior_nodes() -> void:
 	# P0-1 SAFETY: Evacuate Harbor indoor remote peer actors BEFORE tearing down children on ANY shell rebuild/exit!
 	var k_td: Variant = _resolve_kernel()
 	if k_td != null and is_instance_valid(k_td):
-		var hp_td: Variant = k_td.get("harbor_peers")
+		var hp_td: Variant = k_td.get("_harbor_peers")
 		if hp_td != null and is_instance_valid(hp_td) and hp_td.has_method("detach_indoor_peers_before_interior_exit"):
 			hp_td.call("detach_indoor_peers_before_interior_exit")
 	# Opus's strict ordering rule: remove_child BEFORE queue_free so colliders detach same frame!

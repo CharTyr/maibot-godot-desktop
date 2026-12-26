@@ -1085,6 +1085,21 @@ func _sync_pregen_map_binding(cur_map_id: int, cur_map_epoch: int) -> void:
 			_dirty_chunk_count += 1
 
 
+func rebind_unchanged_map_epoch() -> void:
+	## Rebinds clean cached chunks to tile_map.reset_epoch when the caller verified
+	## terrain arrays, ramps, bridges, and biome are byte-identical across re-generation.
+	if tile_map == null:
+		return
+	var cur_map_id := tile_map.get_instance_id()
+	var cur_map_epoch := tile_map.reset_epoch
+	for ak in _chunks.keys():
+		var cd: Dictionary = _chunks[ak] as Dictionary
+		if int(cd.get("map_id", 0)) == cur_map_id and not bool(cd.get("dirty", false)):
+			cd["map_epoch"] = cur_map_epoch
+			cd["terrain_rev"] = tile_map.terrain_revision
+	_sync_pregen_map_binding(cur_map_id, cur_map_epoch)
+
+
 func reset_predictive_pregen(reset_telemetry: bool = false) -> void:
 	_pregen_has_last_pos = false
 	_pregen_last_cur_pos = Vector3.ZERO

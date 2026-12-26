@@ -565,7 +565,7 @@ func _test_live_kernel_harbor_lifecycle(db: IsleContentDBScript) -> void:
 	_assert(k.bugs.active_bugs.is_empty(), "4.30 catchable bug spawns disabled on Harbor", k.bugs.active_bugs.size())
 
 	# Check BOTH ocean bay AND mountain freshwater pond/creek resolve valid fish habitats & pools on Harbor
-	var hmap := k.harbor_excursion.harbor_map
+	var hmap = k.harbor_excursion.harbor_map
 	var sea_cell := Vector2i(62, 81)
 	var pond_cell := Vector2i(36, 36)
 	for cz in range(28, 46):
@@ -585,7 +585,7 @@ func _test_live_kernel_harbor_lifecycle(db: IsleContentDBScript) -> void:
 	var rod_slot := k._find_tool_slot_by_kind("rod")
 	k.pockets.equip_slot(rod_slot)
 	var sh_uid := "harbor_test_sea_fish"
-	var sea_wp := hmap.cell_center_world(sea_cell.x, sea_cell.y)
+	var sea_wp = hmap.cell_center_world(sea_cell.x, sea_cell.y)
 	k.fishing.sync_daily_quota(dk_today, k.critterpedia.daily_fish_spawn_day_key, k.critterpedia.daily_fish_spawn_count)
 	k.fishing.active_shadows[sh_uid] = {
 		"uid": sh_uid,

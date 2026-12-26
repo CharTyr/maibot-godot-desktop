@@ -15,8 +15,8 @@ class_name IsleUgcRegistry
 const IsleContentDBScript = preload("res://scripts/isle/core/isle_content_db.gd")
 const IsleSaveScript = preload("res://scripts/isle/core/isle_save.gd")
 const IsleUgcValidatorScript = preload("res://scripts/isle/agents/isle_ugc_validator.gd")
-const IsleTabletopSchemaScript = preload("res://scripts/isle/tabletop/isle_tabletop_schema.gd")
-const IsleTabletopStarterScript = preload("res://scripts/isle/tabletop/isle_tabletop_starter.gd")
+static func _tabletop_schema(): return load("res://scripts/isle/tabletop/isle_tabletop_schema.gd")
+static func _tabletop_starter(): return load("res://scripts/isle/tabletop/isle_tabletop_starter.gd")
 static func _home_pkg(): return load("res://scripts/valley_home_package.gd")
 
 const MAX_DEFS_PER_ISLAND: int = 256
@@ -1138,11 +1138,11 @@ func _write_tabletop_blobs(blobs: Dictionary) -> Dictionary:
 
 
 func _prepare_packed_tabletop_box(box_in: Dictionary, extra_blobs: Dictionary = {}) -> Dictionary:
-	var clean := IsleTabletopSchemaScript.strip_runtime_fields(box_in)
+	var clean = _tabletop_schema().strip_runtime_fields(box_in)
 	var board_v: Variant = clean.get("board", null)
-	var has_inline := (board_v is Dictionary and ((board_v as Dictionary).has("inline_sketches") or (board_v as Dictionary).has("inline_instances"))) or clean.has("sketches") or clean.has("instances")
+	var has_inline = (board_v is Dictionary and ((board_v as Dictionary).has("inline_sketches") or (board_v as Dictionary).has("inline_instances"))) or clean.has("sketches") or clean.has("instances")
 	if has_inline:
-		var packed := IsleTabletopSchemaScript.pack_box_to_bundles(clean)
+		var packed = _tabletop_schema().pack_box_to_bundles(clean)
 		if not bool(packed.get("ok", false)):
 			return packed
 		var merged_blobs := (packed["blobs"] as Dictionary).duplicate(true)
@@ -1150,7 +1150,7 @@ func _prepare_packed_tabletop_box(box_in: Dictionary, extra_blobs: Dictionary = 
 			merged_blobs[String(ek)] = extra_blobs[ek]
 		packed["blobs"] = merged_blobs
 		return packed
-	var val_res := IsleTabletopSchemaScript.validate_box_manifest(clean, true)
+	var val_res = _tabletop_schema().validate_box_manifest(clean, true)
 	if not bool(val_res.get("ok", false)):
 		return val_res
 	var m_hash := String(val_res["manifest_hash"])
@@ -1161,9 +1161,9 @@ func _prepare_packed_tabletop_box(box_in: Dictionary, extra_blobs: Dictionary = 
 		for hv in (board.get(list_k, []) as Array):
 			var h := String(hv).strip_edges().to_lower()
 			if extra_blobs.has(h) and extra_blobs[h] is Dictionary:
-				if IsleTabletopSchemaScript.byte_size(extra_blobs[h]) > IsleTabletopSchemaScript.MAX_BLOB_BYTES:
+				if _tabletop_schema().byte_size(extra_blobs[h]) > _tabletop_schema().MAX_BLOB_BYTES:
 					return {"ok": false, "error": "bundle_exceeds_budget", "hash": h}
-				if IsleTabletopSchemaScript.compute_hash(extra_blobs[h]) != h:
+				if _tabletop_schema().compute_hash(extra_blobs[h]) != h:
 					return {"ok": false, "error": "bundle_hash_mismatch", "hash": h}
 				req_blobs[h] = (extra_blobs[h] as Dictionary).duplicate(true)
 			else:
@@ -1192,7 +1192,7 @@ static func _extract_source_manifest_hash(manifest: Dictionary, fallback_hash: S
 
 
 static func _strip_manifest_inline_board(manifest: Dictionary) -> Dictionary:
-	var clean := IsleTabletopSchemaScript.strip_runtime_fields(manifest)
+	var clean = _tabletop_schema().strip_runtime_fields(manifest)
 	if clean.get("board") is Dictionary:
 		var b := (clean["board"] as Dictionary).duplicate(true)
 		b.erase("inline_sketches")
@@ -1207,12 +1207,12 @@ func _resolve_tabletop_parent_blob(parent_hash: String, extra_blobs: Dictionary 
 		return {"ok": false, "reason": "bad_hash"}
 	if extra_blobs.has(clean_h) and extra_blobs[clean_h] is Dictionary:
 		var d_ex := (extra_blobs[clean_h] as Dictionary).duplicate(true)
-		if IsleTabletopSchemaScript.compute_hash(d_ex) == clean_h:
+		if _tabletop_schema().compute_hash(d_ex) == clean_h:
 			return {"ok": true, "data": d_ex}
 	var loc := _read_blob_local(clean_h)
 	if bool(loc.get("ok", false)) and loc.get("data") is Dictionary:
 		return {"ok": true, "data": (loc["data"] as Dictionary).duplicate(true)}
-	var st_pk := IsleTabletopStarterScript.load_tidebridge_packed()
+	var st_pk = _tabletop_starter().load_tidebridge_packed()
 	if bool(st_pk.get("ok", false)) and String(st_pk.get("manifest_hash", "")).strip_edges().to_lower() == clean_h:
 		return {"ok": true, "data": (st_pk["manifest"] as Dictionary).duplicate(true)}
 	return {"ok": false, "reason": "missing_parent_blob"}
@@ -1279,7 +1279,7 @@ func register_tabletop_box(
 	if clean_fp.is_empty():
 		return {"ok": false, "reason": "invalid_author_fp"}
 
-	var work := IsleTabletopSchemaScript.strip_runtime_fields(box_in)
+	var work = _tabletop_schema().strip_runtime_fields(box_in)
 	if not (work.get("lineage") is Dictionary):
 		var resolved_name := actor_name.strip_edges() if not actor_name.strip_edges().is_empty() else clean_fp
 		work["lineage"] = {
@@ -1342,7 +1342,7 @@ func update_tabletop_box(
 	if not bool(existing.get("can_edit", false)) or String(ex_lin.get("current_author_fp", "")) != clean_fp:
 		return {"ok": false, "reason": "not_box_author"}
 
-	var work := IsleTabletopSchemaScript.strip_runtime_fields(updated_box)
+	var work = _tabletop_schema().strip_runtime_fields(updated_box)
 	work["box_id"] = clean_id
 	var next_ver := maxi(int(existing.get("box_version", 1)) + 1, int(work.get("box_version", 1)))
 	work["box_version"] = next_ver
@@ -1419,7 +1419,7 @@ func copy_tabletop_box(
 	else:
 		return {"ok": false, "reason": "invalid_source"}
 
-	var copy_r := IsleTabletopSchemaScript.make_copy_manifest(src_manifest)
+	var copy_r = _tabletop_schema().make_copy_manifest(src_manifest)
 	if not bool(copy_r.get("ok", false)):
 		return {"ok": false, "reason": String(copy_r.get("error", "copy_forbidden"))}
 
@@ -1488,7 +1488,7 @@ func remix_tabletop_box(
 		return {"ok": false, "reason": String(prep.get("error", "invalid_remix_box")), "detail": prep}
 
 	var child_manifest := prep["manifest"] as Dictionary
-	var lin_chk := IsleTabletopSchemaScript.validate_remix_lineage(parent_manifest, child_manifest, remixer_fp, remixer_name)
+	var lin_chk = _tabletop_schema().validate_remix_lineage(parent_manifest, child_manifest, remixer_fp, remixer_name)
 	if not bool(lin_chk.get("ok", false)):
 		return {"ok": false, "reason": String(lin_chk.get("error", "invalid_remix_lineage")), "detail": lin_chk}
 
@@ -1501,7 +1501,7 @@ func remix_tabletop_box(
 	var blobs := prep["blobs"] as Dictionary
 	var clean_parent_manifest := _strip_manifest_inline_board(parent_manifest)
 	if IsleSaveScript._is_sha256_hex(parent_hash):
-		if IsleTabletopSchemaScript.compute_hash(clean_parent_manifest) == parent_hash:
+		if _tabletop_schema().compute_hash(clean_parent_manifest) == parent_hash:
 			blobs[parent_hash] = clean_parent_manifest
 		else:
 			var p_res := _resolve_tabletop_parent_blob(parent_hash, merged_blobs)
@@ -1543,7 +1543,7 @@ func receive_gifted_tabletop_box(
 	if tabletop_boxes.size() >= MAX_TABLETOP_BOXES_PER_ISLAND:
 		return {"ok": false, "reason": "tabletop_box_cap_reached"}
 
-	var clean_manifest := IsleTabletopSchemaScript.strip_runtime_fields(manifest_in)
+	var clean_manifest = _tabletop_schema().strip_runtime_fields(manifest_in)
 	var prep := _prepare_packed_tabletop_box(clean_manifest, blobs_in)
 	if not bool(prep.get("ok", false)):
 		return {"ok": false, "reason": String(prep.get("error", "invalid_gifted_box")), "detail": prep}
@@ -1557,12 +1557,12 @@ func receive_gifted_tabletop_box(
 		if bool(p_res.get("ok", false)):
 			blobs[preserved_src_h] = p_res["data"]
 	var app_h := String(sealed.get("appearance_bp_hash", "")).strip_edges().to_lower()
-	var app_stored := IsleSaveScript._is_sha256_hex(app_h) and blobs_in.has(app_h) and (blobs_in[app_h] is Dictionary) and IsleTabletopSchemaScript.compute_hash(blobs_in[app_h]) == app_h
+	var app_stored = IsleSaveScript._is_sha256_hex(app_h) and blobs_in.has(app_h) and (blobs_in[app_h] is Dictionary) and _tabletop_schema().compute_hash(blobs_in[app_h]) == app_h
 	if app_stored:
 		blobs[app_h] = (blobs_in[app_h] as Dictionary).duplicate(true)
 
 	# Verify full re-assembly succeeds before committing!
-	var asm_chk := IsleTabletopSchemaScript.assemble_box_from_bundles(sealed, blobs)
+	var asm_chk = _tabletop_schema().assemble_box_from_bundles(sealed, blobs)
 	if not bool(asm_chk.get("ok", false)):
 		return {"ok": false, "reason": String(asm_chk.get("error", "gift_assembly_failed")), "detail": asm_chk}
 
@@ -1605,15 +1605,15 @@ func ensure_starter_tidebridge_box(day_key: int = 0) -> Dictionary:
 	## Idempotently installs the built-in 《潮桥湾》 starter tabletop box + all woodcraft bundles into this slot.
 	if _read_only_guard:
 		return {"ok": false, "reason": "read_only_session"}
-	var packed := IsleTabletopStarterScript.load_tidebridge_packed()
+	var packed = _tabletop_starter().load_tidebridge_packed()
 	if not bool(packed.get("ok", false)):
 		return {"ok": false, "reason": String(packed.get("error", "starter_load_failed"))}
 	var manifest := packed["manifest"] as Dictionary
 	var m_hash := String(packed["manifest_hash"])
 	var bid := String(manifest["box_id"])
 	var blobs := (packed["blobs"] as Dictionary).duplicate(true)
-	var app_bp := IsleTabletopStarterScript.build_tidebridge_appearance_blueprint()
-	var app_h := IsleTabletopSchemaScript.compute_hash(app_bp)
+	var app_bp = _tabletop_starter().build_tidebridge_appearance_blueprint()
+	var app_h = _tabletop_schema().compute_hash(app_bp)
 	blobs[app_h] = app_bp
 
 	var already := tabletop_boxes.has(bid) and String((tabletop_boxes[bid] as Dictionary).get("manifest_hash", "")) == m_hash
@@ -1665,7 +1665,7 @@ func get_tabletop_box_bundle_set(box_id: String) -> Dictionary:
 		if bool(p_res.get("ok", false)):
 			blobs[src_h] = p_res["data"]
 
-	var asm := IsleTabletopSchemaScript.assemble_box_from_bundles(manifest, blobs)
+	var asm = _tabletop_schema().assemble_box_from_bundles(manifest, blobs)
 	if not bool(asm.get("ok", false)):
 		return {"ok": false, "reason": String(asm.get("error", "assembly_failed")), "detail": asm}
 
@@ -1703,7 +1703,7 @@ func get_tabletop_box_play_view(box_id: String, viewer_fp: String = "") -> Dicti
 	var loaded := get_tabletop_box_bundle_set(box_id)
 	if not bool(loaded.get("ok", false)):
 		return loaded
-	var play_box := IsleTabletopSchemaScript.strip_edit_source_for_play(loaded["assembled_box"] as Dictionary, viewer_fp)
+	var play_box = _tabletop_schema().strip_edit_source_for_play(loaded["assembled_box"] as Dictionary, viewer_fp)
 	var meta := loaded["meta"] as Dictionary
 	if not bool(meta.get("can_edit", false)):
 		play_box["can_edit"] = false
@@ -1775,7 +1775,7 @@ func ensure_tabletop_box_runtime_item(box_id: String) -> String:
 			if bool(br.get("ok", false)) and br["data"] is Dictionary:
 				bp_dict = (br["data"] as Dictionary).duplicate(true)
 		if bp_dict.is_empty() or not bp_dict.has("primitives"):
-			bp_dict = IsleTabletopStarterScript.build_tidebridge_appearance_blueprint()
+			bp_dict = _tabletop_starter().build_tidebridge_appearance_blueprint()
 		bp_dict["id"] = iid
 		bp_dict["name"] = title
 		if not app_h.is_empty():
@@ -2059,7 +2059,7 @@ func validate_state() -> Array[String]:
 			errs.append("invalid_tabletop_manifest_hash")
 			break
 		var lic := String(tbd.get("license", ""))
-		if not (lic in IsleTabletopSchemaScript.LICENSES):
+		if not (lic in _tabletop_schema().LICENSES):
 			errs.append("invalid_tabletop_license")
 			break
 	return errs

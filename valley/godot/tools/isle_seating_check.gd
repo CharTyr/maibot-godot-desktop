@@ -91,8 +91,8 @@ func _run() -> void:
 	await physics_frame
 	var actor := k.player_actor
 	for item in k.interior_stage.get_room_items():
-		var entry := k.interior_stage.get_furniture_entry(item.uid)
-		var model_scale := k.interior_stage.get_furniture_node(item.uid).scale
+		var entry = k.interior_stage.get_furniture_entry(item.uid)
+		var model_scale = k.interior_stage.get_furniture_node(item.uid).scale
 		if item.id == "furn_plush_sofa":
 			for side in [-1, 1]:
 				_click(entry.world_pos + Vector3(side, 0, 0), "sit")

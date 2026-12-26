@@ -1,12 +1,13 @@
 extends SceneTree
-## Focused regression gate for IsleBootWarmup (10-module convergence):
-##   1. LEAF_POST_ORDER has exact length 10 and matches the 10 core architecture hubs in exact order.
+## Focused regression gate for IsleBootWarmup (7-module startup-core convergence):
+##   1. LEAF_POST_ORDER has exact length 7 and matches the 7 startup-core hubs in exact order.
 ##   2. Every listed path exists on disk and loads cleanly as a GDScript.
 ##   3. _init() skips eager prewarm under -s/--script headless tool invocations.
 ##   4. prewarm_leaf_first() populates script cache when isle_kernel.gd is uncached, and early-returns []
 ##      idempotently once isle_kernel.gd is cached.
 ##   5. _release_pins() and _ready() deferred pin release cleanly drop all temporary script pins.
-##   6. Full MainValleyV3 normal boot (including startup save-select switch) succeeds with zero errors.
+##   6. Full MainValleyV3 normal boot (including startup save-select switch) succeeds with zero errors
+##      while keeping deferred subsystems (resident_gateway, interior_stage, desktop_pet_mode) uncached.
 
 const WARMUP_PATH := "res://scripts/isle/core/isle_boot_warmup.gd"
 const KERNEL_PATH := "res://scripts/isle/core/isle_kernel.gd"
@@ -15,12 +16,16 @@ const EXPECTED_CORE_ORDER: Array[String] = [
 	"res://scripts/isle/world/isle_world_props.gd",
 	"res://scripts/isle/social/isle_villagers.gd",
 	"res://scripts/isle/world/isle_item_model_forge.gd",
-	"res://scripts/isle/world/isle_interior_stage.gd",
 	"res://scripts/isle/player/isle_player_controller.gd",
 	"res://scripts/isle/agents/isle_hero_life.gd",
-	"res://scripts/isle/agents/isle_resident_gateway.gd",
 	"res://scripts/isle/ui/isle_ui_root.gd",
+]
+const DEFERRED_SUBSYSTEMS: Array[String] = [
+	"res://scripts/isle/world/isle_interior_stage.gd",
+	"res://scripts/isle/agents/isle_resident_gateway.gd",
 	"res://scripts/isle/ui/isle_desktop_pet_mode.gd",
+	"res://scripts/room_shell_builder.gd",
+	"res://scripts/isle/world/isle_voxel_tool_motion.gd",
 ]
 
 var _passed: int = 0
@@ -59,11 +64,11 @@ func _run_all() -> void:
 		quit(1)
 		return
 
-	# 2. Verify LEAF_POST_ORDER exact count (10), exact order, and unique entries.
+	# 2. Verify LEAF_POST_ORDER exact count (7), exact order, and unique entries.
 	var leaf_list: Array = warmup_sc.get("LEAF_POST_ORDER") as Array
 	_check(
-		leaf_list.size() == 10,
-		"leaf_post_order_size_is_10",
+		leaf_list.size() == EXPECTED_CORE_ORDER.size(),
+		"leaf_post_order_size_is_7",
 		"got=%d" % leaf_list.size()
 	)
 	var order_exact := (leaf_list.size() == EXPECTED_CORE_ORDER.size())
@@ -74,7 +79,7 @@ func _run_all() -> void:
 				order_exact = false
 				mismatch_detail = "idx=%d got=%s want=%s" % [i, String(leaf_list[i]), EXPECTED_CORE_ORDER[i]]
 				break
-	_check(order_exact, "leaf_post_order_matches_10_core_modules_in_exact_order", mismatch_detail)
+	_check(order_exact, "leaf_post_order_matches_7_startup_core_modules_in_exact_order", mismatch_detail)
 
 	var seen_paths := {}
 	var all_exist := true
@@ -85,8 +90,8 @@ func _run_all() -> void:
 		if not ResourceLoader.exists(sp):
 			all_exist = false
 			missing_paths.append(sp)
-	_check(seen_paths.size() == 10, "leaf_post_order_paths_unique", "unique=%d" % seen_paths.size())
-	_check(all_exist, "all_10_core_module_paths_exist", ", ".join(missing_paths))
+	_check(seen_paths.size() == EXPECTED_CORE_ORDER.size(), "leaf_post_order_paths_unique", "unique=%d" % seen_paths.size())
+	_check(all_exist, "all_7_startup_core_module_paths_exist", ", ".join(missing_paths))
 
 	# 3. Verify _init() respects -s/--script skip guard (does not prewarm on node construction under -s).
 	var node_init: Node = warmup_sc.new() as Node
@@ -120,7 +125,7 @@ func _run_all() -> void:
 		if not (load(String(sp_v)) is GDScript):
 			all_scripts_valid = false
 			break
-	_check(all_scripts_valid, "prewarm_and_all_10_core_modules_are_valid_gdscripts")
+	_check(all_scripts_valid, "prewarm_and_all_7_core_modules_are_valid_gdscripts")
 
 	var all_cached_after := true
 	var uncached_after: Array[String] = []
@@ -129,7 +134,7 @@ func _run_all() -> void:
 		if not ResourceLoader.has_cached(sp):
 			all_cached_after = false
 			uncached_after.append(sp)
-	_check(all_cached_after, "all_10_core_modules_cached_after_prewarm", ", ".join(uncached_after))
+	_check(all_cached_after, "all_7_core_modules_cached_after_prewarm", ", ".join(uncached_after))
 
 	var repeat_before_kernel: Array = warmup_sc.call("prewarm_leaf_first") as Array
 	_check(
@@ -187,6 +192,15 @@ func _run_all() -> void:
 			bool(sel_res.get("ok", false)) and bool(sel_res.get("startup_save_select", false)),
 			"main_valley_v3_startup_save_select_boot_ok",
 			str(sel_res)
+		)
+		var leaked_def: Array[String] = []
+		for dp in DEFERRED_SUBSYSTEMS:
+			if ResourceLoader.has_cached(dp):
+				leaked_def.append(dp)
+		_check(
+			leaked_def.is_empty(),
+			"deferred_subsystems_stay_uncached_through_save_select",
+			", ".join(leaked_def)
 		)
 
 		var active_res: Dictionary = main_node.call(

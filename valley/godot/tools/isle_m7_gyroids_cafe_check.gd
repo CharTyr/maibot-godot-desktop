@@ -341,7 +341,7 @@ func _run() -> void:
 	# 8. AI Resident Gateway `observe` 8 M7 Public Keys + `water_crop` + P1-07 `target_changed` guard!
 	var v_keys := kernel.villagers.roster.keys()
 	var res_cid := String(v_keys[0]) if not v_keys.is_empty() else "starter_uchi"
-	var obs := kernel.resident_gateway._handle_observe(res_cid)
+	var obs = kernel.resident_gateway._handle_observe(res_cid)
 	var isle_obs := obs.get("isle", {}) as Dictionary
 	for obs_k in ["terraforming_unlocked", "terraforming_active", "cafe_open", "cafe_cell", "cafe_cameo_resident_id", "unwatered_flowers_count", "unwatered_crops_count", "nearest_unwatered_flora"]:
 		_assert(isle_obs.has(obs_k), "AI Gateway observe exposes M7 key '%s'" % obs_k)
@@ -349,12 +349,12 @@ func _run() -> void:
 	kernel.farming.plant_crop_at("start_carrot", crop_c, kernel.tile_map, kernel.db, 777, cur_dk)
 	var crop_c2 := _find_open_grass_cell(kernel.tile_map)
 	kernel.farming.plant_crop_at("start_tomato", crop_c2, kernel.tile_map, kernel.db, 777, cur_dk)
-	var wc_gw := kernel.resident_gateway._execute_resident_verb(res_cid, "water_crop", {"cx": crop_c.x, "cz": crop_c.y})
+	var wc_gw = kernel.resident_gateway._execute_resident_verb(res_cid, "water_crop", {"cx": crop_c.x, "cz": crop_c.y})
 	var crop_after := kernel.tile_map.get_ground_placement_at(crop_c.x, crop_c.y)
 	_assert(bool(wc_gw.get("ok", false)) and String(wc_gw.get("activity", "")) == "water_crop" and bool((crop_after.get("meta", {}) as Dictionary).get("watered_today", false)), "AI Gateway `water_crop` waters explicit crop atomically for resident")
 	# P1-07: Remove crop_c and call water_crop on stale (crop_c) -> MUST return target_changed and NOT water crop_c2!
 	kernel.tile_map.remove_placement(String(crop_after.get("id", "")))
-	var wc_stale := kernel.resident_gateway._execute_resident_verb(res_cid, "water_crop", {"cx": crop_c.x, "cz": crop_c.y})
+	var wc_stale = kernel.resident_gateway._execute_resident_verb(res_cid, "water_crop", {"cx": crop_c.x, "cz": crop_c.y})
 	var crop2_after := kernel.tile_map.get_ground_placement_at(crop_c2.x, crop_c2.y)
 	_assert(not bool(wc_stale.get("ok", false)) and String(wc_stale.get("reason", "")) == "target_changed" and not bool((crop2_after.get("meta", {}) as Dictionary).get("watered_today", false)), "P1-07: Stale explicit coordinate returns `target_changed` without silently watering another crop")
 	# Sterile Lily-of-the-Valley skipped by BOTH auto-target Gateway `water_flower` AND `flora_genetics.water_flower_area()`!
@@ -369,8 +369,8 @@ func _run() -> void:
 	_assert(not bool(direct_lw.get("ok", false)) and not (lily_after_w.get("meta", {}) as Dictionary).has("watered_today"), "water_flower_area strictly skips sterile Lily-of-the-Valley")
 	var saved_tm_l := kernel.tile_map
 	kernel.tile_map = lily_only_map
-	var gw_auto_lily := kernel.resident_gateway._execute_resident_verb(res_cid, "water_flower", {})
-	var gw_exp_lily := kernel.resident_gateway._execute_resident_verb(res_cid, "water_flower", {"cx": 22, "cz": 22})
+	var gw_auto_lily = kernel.resident_gateway._execute_resident_verb(res_cid, "water_flower", {})
+	var gw_exp_lily = kernel.resident_gateway._execute_resident_verb(res_cid, "water_flower", {"cx": 22, "cz": 22})
 	kernel.tile_map = saved_tm_l
 	_assert(not bool(gw_auto_lily.get("ok", false)) and String(gw_auto_lily.get("reason", "")) == "no_unwatered_flower", "Auto-target Gateway `water_flower` skips sterile Lily-of-the-Valley (`no_unwatered_flower`)")
 	_assert(not bool(gw_exp_lily.get("ok", false)) and String(gw_exp_lily.get("reason", "")) == "target_changed", "Explicit-coord Gateway `water_flower` rejects sterile Lily-of-the-Valley (`target_changed`)")

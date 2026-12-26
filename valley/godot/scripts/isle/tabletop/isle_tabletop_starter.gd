@@ -30,9 +30,9 @@ static func load_tidebridge_full_box() -> Dictionary:
 	return _cached_full_box.duplicate(true)
 
 
-static func load_tidebridge_packed() -> Dictionary:
+static func _ensure_tidebridge_packed_cached() -> Dictionary:
 	if not _cached_packed.is_empty():
-		return _cached_packed.duplicate(true)
+		return _cached_packed
 	var full_box := load_tidebridge_full_box()
 	if full_box.is_empty():
 		return {"ok": false, "error": "starter_missing"}
@@ -40,7 +40,23 @@ static func load_tidebridge_packed() -> Dictionary:
 	if not bool(packed.get("ok", false)):
 		push_error("IsleTabletopStarter: pack_box_to_bundles failed: %s" % str(packed))
 		return packed
-	_cached_packed = packed.duplicate(true)
+	_cached_packed = packed
+	return _cached_packed
+
+
+static func is_tidebridge_starter_ready() -> bool:
+	## Read-only readiness check: runs real starter load + bundle pack/validation once to warm cache,
+	## then returns cached readiness without deep-copying the 198-instance bundle dictionary.
+	if not _cached_packed.is_empty():
+		return bool(_cached_packed.get("ok", false))
+	var packed := _ensure_tidebridge_packed_cached()
+	return bool(packed.get("ok", false))
+
+
+static func load_tidebridge_packed() -> Dictionary:
+	var packed := _ensure_tidebridge_packed_cached()
+	if not bool(packed.get("ok", false)):
+		return packed
 	return _cached_packed.duplicate(true)
 
 

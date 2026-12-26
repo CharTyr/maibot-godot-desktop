@@ -860,17 +860,16 @@ static func pack_box_to_bundles(full_box: Dictionary) -> Dictionary:
 
 	if not sketch_keys.is_empty():
 		var cur_sk_map: Dictionary = {}
+		# Canonical JSON is compact. Count the empty envelope once, plus `"key":val` and one comma per additional entry.
+		var sk_base := byte_size({"schema_version": SCHEMA_VERSION, "bundle_kind": "sketches", "sketches": {}})
+		var sk_bytes := sk_base
 		for sk_id in sketch_keys:
-			var candidate := cur_sk_map.duplicate(true)
-			candidate[sk_id] = inline_sketches[sk_id]
-			var cand_bundle := {
-				"schema_version": SCHEMA_VERSION,
-				"bundle_kind": "sketches",
-				"sketches": candidate,
-			}
-			var sz := byte_size(cand_bundle)
+			var sk_val: Variant = inline_sketches[sk_id]
+			var entry_bytes := byte_size(sk_id) + 1 + byte_size(sk_val)
+			var sz := sk_bytes + entry_bytes + (0 if cur_sk_map.is_empty() else 1)
 			if sz <= MAX_BLOB_BYTES:
-				cur_sk_map = candidate
+				cur_sk_map[sk_id] = sk_val
+				sk_bytes = sz
 			else:
 				if cur_sk_map.is_empty():
 					return {"ok": false, "error": "single_sketch_exceeds_blob_budget", "sketch_id": sk_id, "bytes": sz}
@@ -886,14 +885,10 @@ static func pack_box_to_bundles(full_box: Dictionary) -> Dictionary:
 				bundle_bytes[fh] = fsz
 				if sketch_bundle_hashes.size() >= MAX_SKETCH_BUNDLES:
 					return {"ok": false, "error": "sketch_bundles_exceed_cap"}
-				cur_sk_map = {sk_id: inline_sketches[sk_id]}
-				var single_sz := byte_size({
-					"schema_version": SCHEMA_VERSION,
-					"bundle_kind": "sketches",
-					"sketches": cur_sk_map,
-				})
-				if single_sz > MAX_BLOB_BYTES:
-					return {"ok": false, "error": "single_sketch_exceeds_blob_budget", "sketch_id": sk_id, "bytes": single_sz}
+				cur_sk_map = {sk_id: sk_val}
+				sk_bytes = sk_base + entry_bytes
+				if sk_bytes > MAX_BLOB_BYTES:
+					return {"ok": false, "error": "single_sketch_exceeds_blob_budget", "sketch_id": sk_id, "bytes": sk_bytes}
 		if not cur_sk_map.is_empty():
 			if sketch_bundle_hashes.size() >= MAX_SKETCH_BUNDLES:
 				return {"ok": false, "error": "sketch_bundles_exceed_cap"}
@@ -921,17 +916,15 @@ static func pack_box_to_bundles(full_box: Dictionary) -> Dictionary:
 
 	if not inline_instances.is_empty():
 		var cur_insts: Array = []
+		# Canonical JSON is compact. Count the empty envelope once and one comma per additional entry.
+		var layout_base := byte_size({"schema_version": SCHEMA_VERSION, "bundle_kind": "layout", "instances": []})
+		var layout_bytes := layout_base
 		for inst_v in inline_instances:
-			var cand_arr := cur_insts.duplicate(true)
-			cand_arr.append(inst_v)
-			var cand_lb := {
-				"schema_version": SCHEMA_VERSION,
-				"bundle_kind": "layout",
-				"instances": cand_arr,
-			}
-			var sz_l := byte_size(cand_lb)
+			var inst_bytes := byte_size(inst_v)
+			var sz_l := layout_bytes + inst_bytes + (0 if cur_insts.is_empty() else 1)
 			if sz_l <= MAX_BLOB_BYTES:
-				cur_insts = cand_arr
+				cur_insts.append(inst_v)
+				layout_bytes = sz_l
 			else:
 				if cur_insts.is_empty():
 					return {"ok": false, "error": "single_instance_exceeds_blob_budget", "bytes": sz_l}
@@ -948,13 +941,9 @@ static func pack_box_to_bundles(full_box: Dictionary) -> Dictionary:
 				if layout_bundle_hashes.size() >= MAX_LAYOUT_BUNDLES:
 					return {"ok": false, "error": "layout_bundles_exceed_cap"}
 				cur_insts = [inst_v]
-				var single_lsz := byte_size({
-					"schema_version": SCHEMA_VERSION,
-					"bundle_kind": "layout",
-					"instances": cur_insts,
-				})
-				if single_lsz > MAX_BLOB_BYTES:
-					return {"ok": false, "error": "single_instance_exceeds_blob_budget", "bytes": single_lsz}
+				layout_bytes = layout_base + inst_bytes
+				if layout_bytes > MAX_BLOB_BYTES:
+					return {"ok": false, "error": "single_instance_exceeds_blob_budget", "bytes": layout_bytes}
 		if not cur_insts.is_empty():
 			if layout_bundle_hashes.size() >= MAX_LAYOUT_BUNDLES:
 				return {"ok": false, "error": "layout_bundles_exceed_cap"}

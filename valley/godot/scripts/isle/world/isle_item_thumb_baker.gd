@@ -4,7 +4,7 @@ class_name IsleItemThumbBaker
 ## into crisp 32x32 pixel-art thumbnails with 1px #422A2D hand-drawn pixel outline (zero pure black!).
 ## Memory-optimized architecture:
 ##   - On-demand lazy baking + persistent disk tile cache (zero 2048x4480 FBO, zero boot-time 560-model load)
-##   - Dynamic 1x1..4x2 micro-batches (128x128..512x256) with immediate SubViewport teardown after drain
+##   - Timed micro-batches with a 2-tile Web readback limit and idle SubViewport teardown
 ##   - 100% bit-identical 4x SSAA (128x128 -> 32x32) medoid downsampling & 1px #422A2D outline
 
 const IsleContentDBScript = preload("res://scripts/isle/core/isle_content_db.gd")
@@ -19,8 +19,8 @@ const RENDER_PX: int = 128
 const TILE_PX: int = 32
 const TILE_BYTES: int = TILE_PX * TILE_PX * 4
 const MICRO_MAX_BATCH: int = 8
-const FULL_BATCH_COLS: int = 4
-const FULL_BATCH_ROWS: int = 4
+const WEB_MAX_BATCH := 2
+const BAKE_BUDGET_US := 2500
 const CELL_SPAN: float = 5.2
 const FIT_HALF: float = 1.44
 const OUTLINE_INK: Color = Color("#422A2D")
@@ -42,6 +42,14 @@ var _stage: Node3D = null
 var _cam: Camera3D = null
 var _cam_basis: Basis
 var _baking: bool = false
+var _generation := 0
+var _batch_limit := 1
+var _last_batch: Dictionary = {}
+var _peak_build_us := 0
+var _peak_draw_wait_us := 0
+var _peak_readback_us := 0
+var _peak_outline_us := 0
+var _baked_count := 0
 var _bake_queue: Array[Dictionary] = [] # FIFO queue [{id, variant}]
 var _queued_keys: Dictionary = {}
 var _tex_lru: Array[String] = []
@@ -75,10 +83,10 @@ func trim_for_low_memory() -> int:
 	_tex_lru.clear()
 	_volatile_tiles.clear()
 	_starter_atlas = null
-	if not _baking:
-		_bake_queue.clear()
-		_queued_keys.clear()
-		_teardown_studio()
+	_generation += 1
+	_bake_queue.clear()
+	_queued_keys.clear()
+	_teardown_studio()
 	return evicted
 
 
@@ -180,7 +188,10 @@ func _prune_external() -> void:
 func cache_stats() -> Dictionary:
 	_prune_external()
 	return {"textures": textures.size(), "external_only": _external.size(),
-		"volatile_tiles": _volatile_tiles.size(), "disk_tiles": _disk_tiles.size()}
+		"volatile_tiles": _volatile_tiles.size(), "disk_tiles": _disk_tiles.size(),
+		"baked": _baked_count, "queued": _bake_queue.size(), "batch_limit": _batch_limit,
+		"peak_build_us": _peak_build_us, "peak_draw_wait_us": _peak_draw_wait_us,
+		"last_batch": _last_batch.duplicate(), "peak_readback_us": _peak_readback_us, "peak_outline_us": _peak_outline_us}
 
 
 func _put_mem_texture(key: String, tex: Texture2D) -> void:
@@ -333,9 +344,9 @@ func _schedule_ready_notification() -> void:
 
 
 func _notify_ready() -> void:
-	_notify_scheduled = false
-	if is_inside_tree():
+	if is_inside_tree() and not textures.is_empty():
 		thumbnails_ready.emit()
+	_notify_scheduled = false
 
 
 func _enqueue_bake(item_id: String, variant: String, front: bool) -> void:
@@ -394,15 +405,15 @@ func _begin_drain_deferred() -> void:
 func _pop_micro_batch() -> Array[Dictionary]:
 	var batch: Array[Dictionary] = []
 	var restored_any := false
-	while batch.size() < MICRO_MAX_BATCH and not _bake_queue.is_empty():
+	while batch.size() < _batch_limit and not _bake_queue.is_empty():
 		var req := _bake_queue.pop_front() as Dictionary
 		var rk := String(req.get("key", ""))
-		_queued_keys.erase(rk)
 		if not rk.is_empty() and not textures.has(rk):
 			if _restore_tile(rk) == null:
 				batch.append(req)
-			else:
-				restored_any = true
+				continue
+			restored_any = true
+		_queued_keys.erase(rk)
 	if restored_any:
 		thumbnails_ready.emit()
 	return batch
@@ -416,10 +427,11 @@ func _drain_priority_batch_once() -> void:
 	var batch := _pop_micro_batch()
 	if batch.is_empty():
 		return
+	var generation := _generation
 	var cols := 4 if batch.size() >= 5 else (2 if batch.size() >= 2 else 1)
 	await _bake_grid_internal(batch, cols)
 	_schedule_disk_flush()
-	if is_inside_tree():
+	if generation == _generation and is_inside_tree():
 		thumbnails_ready.emit()
 
 
@@ -432,18 +444,20 @@ func _drain_bake_queue_async() -> void:
 		return
 	_baking = true
 	_studio_teardown_token += 1
-	while not _bake_queue.is_empty() and is_inside_tree():
+	var generation := _generation
+	while generation == _generation and not _bake_queue.is_empty() and is_inside_tree():
 		var batch := _pop_micro_batch()
 		if not batch.is_empty():
 			var cols := 4 if batch.size() >= 5 else (2 if batch.size() >= 2 else 1)
 			await _bake_grid_internal(batch, cols)
-			if is_inside_tree() and not _bake_queue.is_empty():
+			if generation == _generation and is_inside_tree() and not _bake_queue.is_empty():
 				thumbnails_ready.emit()
 	_baking = false
 	_schedule_disk_flush()
 	_schedule_studio_idle_teardown()
 	if is_inside_tree():
-		thumbnails_ready.emit()
+		if generation == _generation:
+			thumbnails_ready.emit()
 		bake_idle.emit()
 	if not _bake_queue.is_empty():
 		_schedule_drain()
@@ -463,21 +477,43 @@ func bake_variant_async(item_id: String, variant: String) -> void:
 		return
 	_baking = true
 	_studio_teardown_token += 1
+	var generation := _generation
 	await _bake_grid_internal([{"id": item_id, "variant": clean_v, "key": vk}], 1)
 	_baking = false
 	_schedule_disk_flush()
 	if _bake_queue.is_empty():
 		_schedule_studio_idle_teardown()
 	if is_inside_tree():
-		thumbnails_ready.emit()
+		if generation == _generation:
+			thumbnails_ready.emit()
 		bake_idle.emit()
 	if not _bake_queue.is_empty():
 		_drain_bake_queue_async()
 
 
+func _record_batch_cost(count: int, build_us: int, draw_wait_us: int, readback_us: int, outline_us: int) -> void:
+	_baked_count += count
+	_last_batch = {"count": count, "build_us": build_us, "draw_wait_us": draw_wait_us, "readback_us": readback_us, "outline_us": outline_us}
+	_peak_build_us = maxi(_peak_build_us, build_us)
+	_peak_draw_wait_us = maxi(_peak_draw_wait_us, draw_wait_us)
+	_peak_readback_us = maxi(_peak_readback_us, readback_us)
+	_peak_outline_us = maxi(_peak_outline_us, outline_us)
+	var cost := build_us + readback_us + outline_us
+	var cap := WEB_MAX_BATCH if OS.has_feature("web") else MICRO_MAX_BATCH
+	if cost > BAKE_BUDGET_US:
+		_batch_limit = maxi(1, count / 2)
+	elif cost * (count + 1) <= BAKE_BUDGET_US * count:
+		_batch_limit = mini(cap, _batch_limit + 1)
+
+
 func _bake_grid_internal(batch: Array[Dictionary], cols: int) -> void:
 	if batch.is_empty() or not is_inside_tree():
 		return
+	var generation := _generation
+	var slice_start := Time.get_ticks_usec()
+	var build_us := 0
+	for req in batch:
+		_queued_keys[req.key] = true
 	var cnt := batch.size()
 	var rows := maxi(1, int(ceil(float(cnt) / float(cols))))
 
@@ -490,6 +526,12 @@ func _bake_grid_internal(batch: Array[Dictionary], cols: int) -> void:
 		ch.free()
 
 	for idx in range(cnt):
+		if idx > 0 and Time.get_ticks_usec() - slice_start >= BAKE_BUDGET_US:
+			build_us += Time.get_ticks_usec() - slice_start
+			await get_tree().process_frame
+			if generation != _generation or not is_inside_tree():
+				return
+			slice_start = Time.get_ticks_usec()
 		var req := batch[idx]
 		var iid := String(req.get("id", ""))
 		var var_s := String(req.get("variant", ""))
@@ -514,22 +556,43 @@ func _bake_grid_internal(batch: Array[Dictionary], cols: int) -> void:
 		_stage.add_child(holder)
 
 	_vp.render_target_update_mode = SubViewport.UPDATE_ONCE
+	build_us += Time.get_ticks_usec() - slice_start
+	var submitted := Time.get_ticks_usec()
 	await RenderingServer.frame_post_draw
-	if _vp == null or not is_inside_tree():
+	var draw_wait_us := Time.get_ticks_usec() - submitted
+	if generation != _generation or not is_inside_tree():
 		return
-	var atlas: Image = _vp.get_texture().get_image() if _vp.get_texture() != null else null
-	if atlas != null and not atlas.is_empty():
-		for idx in range(cnt):
-			var req := batch[idx]
-			var rk := String(req.get("key", ""))
-			var col := idx % cols
-			var row := idx / cols
-			var tile := atlas.get_region(Rect2i(col * RENDER_PX, row * RENDER_PX, RENDER_PX, RENDER_PX))
-			var outlined := _finalize_pixel_outline(tile)
-			_store_baked_tile(rk, outlined)
 	_vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
+	if OS.has_feature("web"):
+		# Let the browser submit the draw before the synchronous WebGL readback.
+		await get_tree().process_frame
+		if generation != _generation or not is_inside_tree():
+			return
+	slice_start = Time.get_ticks_usec()
+	var atlas := _vp.get_texture().get_image()
+	var readback_us := Time.get_ticks_usec() - slice_start
+	var outline_us := 0
+	if atlas == null or atlas.is_empty():
+		push_error("Thumbnail viewport readback failed for %s" % [batch])
+	else:
+		for idx in range(cnt):
+			if Time.get_ticks_usec() - slice_start >= BAKE_BUDGET_US:
+				await get_tree().process_frame
+				if generation != _generation or not is_inside_tree():
+					return
+				slice_start = Time.get_ticks_usec()
+			var start := Time.get_ticks_usec()
+			var region := Rect2i((idx % cols) * RENDER_PX, (idx / cols) * RENDER_PX, RENDER_PX, RENDER_PX)
+			var outlined := _finalize_pixel_outline(atlas.get_region(region))
+			_store_baked_tile(batch[idx].key, outlined)
+			outline_us += Time.get_ticks_usec() - start
+		_record_batch_cost(cnt, build_us, draw_wait_us, readback_us, outline_us)
+	for req in batch:
+		_queued_keys.erase(req.key)
 	for ch in _stage.get_children():
 		ch.free()
+	if _baking and Time.get_ticks_usec() - slice_start >= BAKE_BUDGET_US:
+		await get_tree().process_frame
 
 
 func bake_all_async() -> void:
@@ -565,24 +628,29 @@ func bake_all_async() -> void:
 	_baking = true
 	_studio_teardown_token += 1
 	ids.sort()
-	var chunk_sz := FULL_BATCH_COLS * FULL_BATCH_ROWS
+	var generation := _generation
 	var offset := 0
-	while offset < ids.size() and is_inside_tree():
+	while generation == _generation and offset < ids.size() and is_inside_tree():
 		var batch: Array[Dictionary] = []
-		var end_i := mini(offset + chunk_sz, ids.size())
+		var end_i := mini(offset + _batch_limit, ids.size())
 		for i in range(offset, end_i):
 			var iid := ids[i]
-			batch.append({"id": iid, "variant": "", "key": iid})
+			if not textures.has(iid):
+				batch.append({"id": iid, "variant": "", "key": iid})
 		offset = end_i
-		await _bake_grid_internal(batch, FULL_BATCH_COLS)
+		if not batch.is_empty():
+			var cols := 4 if batch.size() >= 5 else (2 if batch.size() >= 2 else 1)
+			await _bake_grid_internal(batch, cols)
 		# Visible modal slots (prewarm_thumb) jump the queue between full-catalog chunks!
-		await _drain_priority_batch_once()
+		if generation == _generation:
+			await _drain_priority_batch_once()
 	_baking = false
 	is_ready = true
 	_schedule_disk_flush()
 	_schedule_studio_idle_teardown()
 	if is_inside_tree():
-		thumbnails_ready.emit()
+		if generation == _generation:
+			thumbnails_ready.emit()
 		bake_idle.emit()
 	if not _bake_queue.is_empty():
 		_drain_bake_queue_async()

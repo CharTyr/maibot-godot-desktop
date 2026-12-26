@@ -1163,18 +1163,11 @@ func _prime_outdoor_materials() -> void:
 	camera.projection = Camera3D.PROJECTION_ORTHOGONAL
 	camera.size = 2.0
 	preview.add_child(camera)
-	var quad := QuadMesh.new()
-	for i in _outdoor_materials.size():
-		var part := MeshInstance3D.new()
-		part.mesh = quad
-		part.position = Vector3((i % 2) - 0.5, (i / 2) - 0.5, 0)
-		part.material_override = _outdoor_materials[i]
-		preview.add_child(part)
-	_prime_cutaway_variants(preview)
+	_draw_outdoor_variants(preview)
 	RenderingServer.frame_post_draw.connect(preview.queue_free, CONNECT_ONE_SHOT)
 
 
-func _prime_cutaway_variants(preview: SubViewport) -> void:
+func _draw_outdoor_variants(preview: SubViewport) -> void:
 	# The first walk behind a tree switches the whole palette to a discard
 	# shader. Prime regular and instanced meshes, with and without a local light.
 	var cutaway := ShaderMaterial.new()
@@ -1189,27 +1182,32 @@ func _prime_cutaway_variants(preview: SubViewport) -> void:
 	sun.directional_shadow_max_distance = 4.0
 	preview.add_child(sun)
 	var lamp := OmniLight3D.new()
-	lamp.position = Vector3(0.55, 0, 0.7)
-	lamp.omni_range = 0.8
+	lamp.position = Vector3(0.75, 0, 0.4)
+	lamp.omni_range = 0.9
 	preview.add_child(lamp)
+	var samples := _outdoor_materials + world_props.outdoor_material_samples()
+	samples.append(cutaway)
 	var quad := QuadMesh.new()
-	quad.size = Vector2(0.4, 0.4)
+	quad.size = Vector2(0.2, 0.2)
 	var batch := MultiMesh.new()
 	batch.transform_format = MultiMesh.TRANSFORM_3D
 	batch.mesh = quad
 	batch.instance_count = 1
 	batch.set_instance_transform(0, Transform3D.IDENTITY)
-	for x in [-0.55, 0.55]:
-		var prop := MeshInstance3D.new()
-		prop.mesh = quad
-		prop.material_override = cutaway
-		prop.position = Vector3(x, 0.55, 0.3)
-		preview.add_child(prop)
+	# Only the right column intersects the lamp, even for unshaded materials
+	# whose WebGL programs also depend on the renderer's local-light flags.
+	for x in [-0.65, 0.65]:
+		for i in samples.size():
+			var part := MeshInstance3D.new()
+			part.mesh = quad
+			part.material_override = samples[i]
+			part.position = Vector3(x, (i + 0.5) * 2.0 / samples.size() - 1.0, 0.3)
+			preview.add_child(part)
 		for mat in [cutaway, actor]:
 			var group := MultiMeshInstance3D.new()
 			group.multimesh = batch
 			group.material_override = mat
-			group.position = Vector3(x, 0.0 if mat == cutaway else -0.55, 0.3)
+			group.position = Vector3(x * 0.58, 0.25 if mat == cutaway else -0.25, 0.3)
 			preview.add_child(group)
 
 

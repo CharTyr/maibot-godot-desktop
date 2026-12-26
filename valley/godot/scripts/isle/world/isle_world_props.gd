@@ -1670,6 +1670,12 @@ func _build_tour_island_dock_and_camp(home_is_lake: bool = false) -> void:
 var _island_flag_shader: Shader = null
 
 
+func outdoor_material_samples() -> Array[Material]:
+	var flag := ShaderMaterial.new()
+	flag.shader = _get_island_flag_shader()
+	return [flag, _mat_line, _mat_splash]
+
+
 func _get_island_flag_shader() -> Shader:
 	if _island_flag_shader != null:
 		return _island_flag_shader

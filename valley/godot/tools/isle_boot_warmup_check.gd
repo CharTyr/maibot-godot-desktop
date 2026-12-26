@@ -246,11 +246,21 @@ func _run_all() -> void:
 			"web_priming_uses_one_isolated_draw")
 		_check(live._outdoor_materials.size() == 4 and live._outdoor_materials[3] == live.terrain_chunks.mat_mist,
 			"web_slot_retains_material_variants")
+		var lamp := warm.find_children("*", "OmniLight3D", false, false)[0] as OmniLight3D
+		var light_box := AABB(lamp.position, Vector3.ZERO).grow(lamp.omni_range)
+		var variants := {}
+		for part in warm.find_children("*", "MeshInstance3D", false, false):
+			var mat = part.material_override
+			var lit := light_box.intersects(part.transform * part.mesh.get_aabb())
+			variants[mat] = int(variants.get(mat, 0)) | (2 if lit else 1)
+		_check(variants.size() == 8 and variants.values().all(func(mask): return mask == 3),
+			"each_outdoor_material_draws_with_and_without_lamp")
 		var shaders := {}
 		for group in warm.find_children("*", "MultiMeshInstance3D", false, false):
-			shaders[group.material_override.shader] = group.multimesh.instance_count
-		_check(shaders.get(live.world_props.catalog.toon_shader) == 1 and shaders.get(VoxelActorRig.PaintShader) == 1
-			and warm.find_children("*", "OmniLight3D", false, false).size() == 1,
+			var shader = group.material_override.shader
+			var lit := light_box.intersects(group.transform * group.multimesh.mesh.get_aabb())
+			shaders[shader] = int(shaders.get(shader, 0)) | (2 if lit else 1)
+		_check(shaders.get(live.world_props.catalog.toon_shader) == 3 and shaders.get(VoxelActorRig.PaintShader) == 3,
 			"cutaway_and_held_props_use_instanced_light_variants")
 		RenderingServer.force_draw(false)
 		await _frames(2)

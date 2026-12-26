@@ -11790,6 +11790,9 @@ func shutdown_kernel() -> void:
 		if session.dirty_unflushed:
 			session.flush_pending_save(false, "shutdown_flush")
 		IsleSaveScript.sync_web_idbfs("shutdown")
+	# Release the session retained through its own nook_miles module after the final flush.
+	if nook_miles != null:
+		nook_miles.bind_session(null)
 	_cleanup_web_lifecycle_hooks()
 	_is_booted = false
 	set_process(false)
@@ -11816,6 +11819,7 @@ func shutdown_kernel() -> void:
 	if autonomy != null:
 		autonomy.on_greet_player = Callable()
 		autonomy.on_duo_game_player = Callable()
+		autonomy.on_life_event = Callable()
 	if maibot_companion != null and is_instance_valid(maibot_companion):
 		maibot_companion.shutdown()
 	if harbor_net != null and is_instance_valid(harbor_net):

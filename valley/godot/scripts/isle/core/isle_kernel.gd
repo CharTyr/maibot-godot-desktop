@@ -13432,7 +13432,7 @@ func _on_harbor_server_error(msg: Dictionary) -> void:
 				tt_err_msg = "这张桌局已结束或不存在"
 			"table_full":
 				tt_err_msg = "这张桌局已满座，可以试试围观"
-			"not_host":
+			"not_host", "not_table_host":
 				tt_err_msg = "仅房主可以开始对局"
 			"not_enough_players":
 				tt_err_msg = "入座旅人还不够，先邀请同伴再开始对局吧"

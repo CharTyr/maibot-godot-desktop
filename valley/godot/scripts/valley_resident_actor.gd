@@ -8,7 +8,6 @@ const VoxelRigScript = preload("res://scripts/voxel_character/voxel_actor_rig.gd
 const VoxelBridge = preload("res://scripts/voxel_character/voxel_recipe_bridge.gd")
 const VoxelPaintBook = preload("res://scripts/voxel_character/voxel_paint_book.gd")
 const IsleVoxelToolForgeScript = preload("res://scripts/isle/world/isle_voxel_tool_forge.gd")
-static func _tool_motion() -> Script: return load("res://scripts/isle/world/isle_voxel_tool_motion.gd") as Script
 const PetStateScript = preload("res://scripts/valley_pet_state.gd")
 
 ## Mai Valley v3 (r32 Phase 1) · 二头身角色 1:1 像素微生命状态机、多航点 3D 寻路避让、单轨 UGC 角色规范驱动与手持挂点原语
@@ -949,6 +948,24 @@ func _face_fishing_water_stance(water_pos: Vector3, hold_sec: float = 14.0) -> v
 
 func get_fishing_motion_phase() -> String:
 	return _fishing_phase
+
+
+static var _motion_script: Script
+
+
+static func _tool_motion() -> Script:
+	if _motion_script == null:
+		_motion_script = load("res://scripts/isle/world/isle_voxel_tool_motion.gd") as Script
+	return _motion_script
+
+
+static func prepare_tool_motion() -> bool:
+	# Keep the selector lightweight and compile choreography before the first idle pose.
+	var motion := _tool_motion()
+	if motion == null or not motion.can_instantiate():
+		push_error("Failed to prepare isle_voxel_tool_motion.gd")
+		return false
+	return true
 
 
 func play_tool_action(action_kind: String, target_world_pos: Vector3 = Vector3.ZERO, extra: Dictionary = {}) -> bool:

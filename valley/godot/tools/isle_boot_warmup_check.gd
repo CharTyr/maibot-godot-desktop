@@ -10,6 +10,7 @@ extends SceneTree
 ##      while keeping deferred subsystems (resident_gateway, interior_stage, desktop_pet_mode) uncached.
 
 const WARMUP_PATH := "res://scripts/isle/core/isle_boot_warmup.gd"
+const MOTION_PATH := "res://scripts/isle/world/isle_voxel_tool_motion.gd"
 const KERNEL_PATH := "res://scripts/isle/core/isle_kernel.gd"
 const EXPECTED_CORE_ORDER: Array[String] = [
 	"res://scripts/isle/facilities/isle_onboarding.gd",
@@ -25,7 +26,7 @@ const DEFERRED_SUBSYSTEMS: Array[String] = [
 	"res://scripts/isle/agents/isle_resident_gateway.gd",
 	"res://scripts/isle/ui/isle_desktop_pet_mode.gd",
 	"res://scripts/room_shell_builder.gd",
-	"res://scripts/isle/world/isle_voxel_tool_motion.gd",
+	MOTION_PATH,
 ]
 
 var _passed: int = 0
@@ -215,6 +216,18 @@ func _run_all() -> void:
 			"main_valley_v3_switch_slot_active_ok",
 			str(active_res)
 		)
+
+		var live: Node = main_node.get("isle_kernel")
+		if live.onboarding.phase == "checkin":
+			live._on_checkin_completed("麦麦", "clover", "north", 0)
+		live.ui_root.dialogue.close_dialogue()
+		_check(ResourceLoader.has_cached(MOTION_PATH), "resident_motion_ready_before_first_idle_action")
+		live.hero_life._idle_act_cd = 0.001
+		var start := Time.get_ticks_usec()
+		live.hero_life._tick_idle_micro_life(live, 0.016, false)
+		var elapsed := Time.get_ticks_usec() - start
+		print("[PERF] first idle action ", live.player_actor.get_tool_action_kind(), " us=", elapsed)
+		_check(live.player_actor.is_tool_action_active(), "first_idle_action_keeps_choreography")
 
 		root.remove_child(main_node)
 		main_node.free()

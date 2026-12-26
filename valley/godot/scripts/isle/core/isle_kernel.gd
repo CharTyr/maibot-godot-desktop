@@ -1071,6 +1071,9 @@ func boot(p_game: Node, args: PackedStringArray = PackedStringArray(), p_custom_
 		db.npcs[IsleVillagersScript.MANAGER_ID]["name"] = villagers.manager_name
 	if startup_ui != null:
 		return {"preview_pending": true}
+	if not _startup_select_mode and onboarding.phase != IsleOnboardingScript.PHASE_CHECKIN:
+		if not ValleyResidentActor.prepare_tool_motion():
+			return {"ok": false, "reason": "resident_motion_load_failed"}
 	_mount_world_and_ui(focus_slot_arg, mount_scene_landmarks())
 	if _startup_select_mode:
 		return _startup_result()
@@ -7001,6 +7004,9 @@ func _seed_movable_plaza_props(tm: IsleTileMapScript) -> void:
 func _on_checkin_completed(p_name: String, preset_id: String, hemi: String, layout_idx: int) -> void:
 	if onboarding.phase != IsleOnboardingScript.PHASE_CHECKIN:
 		ui_root.show_toast("当前阶段无法重复登记")
+		return
+	if not ValleyResidentActor.prepare_tool_motion():
+		ui_root.show_toast("居民动作加载失败，无法完成登记")
 		return
 	layout_idx = clampi(layout_idx, 0, 5)
 	var _prev_terrain_ok := (terrain_chunks != null and not terrain_chunks._chunks.is_empty() and tile_map != null and world_props != null)

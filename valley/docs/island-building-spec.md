@@ -157,6 +157,8 @@
 | 堆崖 (`L1 → L2` 或 `L2 → L3`) | `stone × 1` + `clay × 1` | 不返材（64 步 Undo 全额退回） | 同上 |
 | 开凿内河/池塘 / 开凿海湾 / 拆崖 / 圆角修边 | **无（`0`）** | 无 | 开挖与修整零门槛不卡资源 |
 
+- 施工栏按操作、地表、道路和库存版本复用材料数量。口袋与仓库分别计数，一次扫描统计全部所需材料。原地修改槽位及其元数据时调用 `edit_slots()` 或 `edit_storage()`，使对应计数失效。实际扣料重新核对两处库存，排除手持、锁定、海港赠礼和转售价标记为零的物品。回归见 `isle_terraform_stock_check.gd`。
+
 - **64 步事务级 Undo / Redo 栈（`Ctrl/Cmd+Z` 与 `Ctrl/Cmd+Y` / `Ctrl/Cmd+Shift+Z`）**：
   - **按笔（Stroke）分组**：单次点击或一次按住拖拽（`mouse_down` 至 `mouse_up` 期间修改的 `1..K` 个格子）合并为 **1 条 `TerraformStroke`** 入栈（上限 `MAX_TERRAFORM_UNDO = 64` 笔，关闭营造栏清空会话栈）。
   - 每格快照精确记录：`{cx, cz, before: {ground, height, path, chamfer, design_id}, after: {...}, net_materials_spent: Dictionary}`。

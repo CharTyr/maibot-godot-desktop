@@ -15,6 +15,7 @@ const IsleTileMapScript = preload("res://scripts/isle/world/isle_tile_map.gd")
 const IsleIslandGenScript = preload("res://scripts/isle/world/isle_island_gen.gd")
 const IsleMapModalScript = preload("res://scripts/isle/ui/isle_map_modal.gd")
 const IsleOnboardingScript = preload("res://scripts/isle/facilities/isle_onboarding.gd")
+const FittingStage = preload("res://scripts/isle/ui/isle_voxel_fitting_stage.gd")
 const Maker = preload("res://scripts/valley_character_maker.gd")
 const WeatherModel = preload("res://scripts/valley_weather_model.gd")
 
@@ -95,6 +96,10 @@ var _partner_name_edit: LineEdit
 var _island_name_edit: LineEdit
 var _back_btn: MBtn
 var _next_btn: MBtn
+var _fitting_stage: FittingStage = null
+var _stage_sync_sig: String = ""
+var _stage_last_step: int = -1
+var _pending_stage_reaction: String = ""
 
 
 func _ready() -> void:
@@ -110,6 +115,11 @@ func _ensure_controls() -> void:
 	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	theme = ValleyPocketUiTheme.get_root_theme()
 	set_process(false)
+
+	_fitting_stage = FittingStage.new(Color("#EDE5D5"))
+	_fitting_stage.show_bezel = false
+	_fitting_stage.visible = false
+	add_child(_fitting_stage)
 
 	_name_edit = LineEdit.new()
 	_name_edit.max_length = 10
@@ -184,6 +194,12 @@ func _ensure_controls() -> void:
 		if visible:
 			_sync_controls()
 			queue_redraw()
+	)
+	visibility_changed.connect(func() -> void:
+		if not visible:
+			_hide_fitting_stage()
+		elif mode == "checkin":
+			_sync_controls()
 	)
 
 
@@ -320,6 +336,14 @@ func _get_active_partner_tex() -> Texture2D:
 	return _get_partner_preset_tex(chosen_partner_preset)
 
 
+func get_chosen_player_recipe() -> Dictionary:
+	if not custom_player_recipe.is_empty():
+		var clean_r := Maker.read_recipe(custom_player_recipe)
+		if not clean_r.is_empty():
+			return clean_r
+	return IsleOnboardingScript.get_preset_base_recipe(chosen_preset)
+
+
 func get_chosen_partner_recipe() -> Dictionary:
 	if not custom_partner_recipe.is_empty():
 		var clean_r := Maker.read_recipe(custom_partner_recipe)
@@ -332,6 +356,7 @@ func select_partner_preset(preset_id: String) -> void:
 	chosen_partner_preset = IsleOnboardingScript.normalize_partner_preset_id(preset_id)
 	custom_partner_preview_tex = null
 	custom_partner_recipe = {}
+	_pending_stage_reaction = "outfit"
 	if visible:
 		_sync_controls()
 		queue_redraw()
@@ -341,7 +366,9 @@ func set_custom_player_preview(tex: Texture2D, recipe: Dictionary = {}) -> void:
 	custom_player_preview_tex = tex
 	if not recipe.is_empty():
 		custom_player_recipe = recipe.duplicate(true)
+	_pending_stage_reaction = "outfit"
 	if visible:
+		_sync_controls()
 		queue_redraw()
 
 
@@ -354,9 +381,79 @@ func set_custom_partner_preview(tex: Texture2D, recipe: Dictionary = {}, partner
 		chosen_partner_name = clean_nm.left(12)
 		if _partner_name_edit != null:
 			_partner_name_edit.text = chosen_partner_name
+	_pending_stage_reaction = "outfit"
 	if visible:
 		_sync_controls()
 		queue_redraw()
+
+
+func _hide_fitting_stage() -> void:
+	if _fitting_stage != null:
+		_fitting_stage.visible = false
+	_stage_sync_sig = ""
+	_stage_last_step = -1
+	_pending_stage_reaction = ""
+
+
+func _use_live_fitting_stage() -> bool:
+	return DisplayServer.get_name() != "headless" and _fitting_stage != null and _fitting_stage.visible
+
+
+func _sync_fitting_stage() -> void:
+	if _fitting_stage == null:
+		return
+	var target_rect := Rect2()
+	if visible and mode == "checkin":
+		if step == 0 or step == 4:
+			target_rect = _step0_port_rect
+		elif step == 1:
+			target_rect = _partner_port_rect
+	if not target_rect.has_area():
+		_hide_fitting_stage()
+		return
+	var stage_rect := target_rect.grow(-2.0)
+	var stage_pos := Vector2(roundf(stage_rect.position.x), roundf(stage_rect.position.y))
+	var stage_sz := Vector2(maxf(24.0, roundf(stage_rect.size.x)), maxf(24.0, roundf(stage_rect.size.y)))
+	if _fitting_stage.position != stage_pos:
+		_fitting_stage.position = stage_pos
+	if _fitting_stage.size != stage_sz:
+		_fitting_stage.size = stage_sz
+	var was_visible := _fitting_stage.visible
+	var step_changed := (_stage_last_step != step) or (not was_visible)
+	if not was_visible:
+		_fitting_stage.visible = true
+	if step_changed:
+		_fitting_stage.zoom_in = false
+		_fitting_stage.set_focus_slot("outfit", false)
+		_fitting_stage.set_yaw_immediate(6.0 if step == 4 else 14.0)
+		_stage_last_step = step
+	var react := _pending_stage_reaction
+	_pending_stage_reaction = ""
+	if step == 0:
+		var hero_rec := get_chosen_player_recipe()
+		var sig := "s0:%d" % JSON.stringify(hero_rec).hash()
+		if sig != _stage_sync_sig or _fitting_stage.is_duo_mode() or not was_visible:
+			_stage_sync_sig = sig
+			_fitting_stage.apply_preview_recipe(hero_rec, react)
+		elif not react.is_empty():
+			_fitting_stage.trigger_reaction(react)
+	elif step == 1:
+		var partner_rec := get_chosen_partner_recipe()
+		var sig1 := "s1:%d" % JSON.stringify(partner_rec).hash()
+		if sig1 != _stage_sync_sig or _fitting_stage.is_duo_mode() or not was_visible:
+			_stage_sync_sig = sig1
+			_fitting_stage.apply_preview_recipe(partner_rec, react)
+		elif not react.is_empty():
+			_fitting_stage.trigger_reaction(react)
+	elif step == 4:
+		var hero_rec4 := get_chosen_player_recipe()
+		var partner_rec4 := get_chosen_partner_recipe()
+		var sig4 := "s4:%d:%d" % [JSON.stringify(hero_rec4).hash(), JSON.stringify(partner_rec4).hash()]
+		if sig4 != _stage_sync_sig or not _fitting_stage.is_duo_mode() or not was_visible:
+			_stage_sync_sig = sig4
+			_fitting_stage.apply_duo_recipes(hero_rec4, partner_rec4, react)
+		elif not react.is_empty():
+			_fitting_stage.trigger_reaction(react)
 
 
 func open_checkin() -> void:
@@ -387,6 +484,9 @@ func open_checkin() -> void:
 		_partner_name_edit.placeholder_text = IsleOnboardingScript.DEFAULT_PARTNER_NAME
 		_partner_name_edit.text = chosen_partner_name
 	_sync_island_name_edit()
+	_stage_sync_sig = ""
+	_stage_last_step = -1
+	_pending_stage_reaction = ""
 	visible = true
 	_layout_dirty = true
 	_sync_controls()
@@ -416,6 +516,7 @@ func close_ui() -> void:
 	var was_checkin := (mode == "checkin")
 	mode = "none"
 	visible = false
+	_hide_fitting_stage()
 	set_process(false)
 	_kstate.reset(self)
 	if was_checkin:
@@ -532,6 +633,10 @@ func get_layout_audit() -> Dictionary:
 		var inr := Rect2(_island_name_edit.position, _island_name_edit.size)
 		rects.append(inr)
 		interactive.append(inr)
+	if _fitting_stage != null and _fitting_stage.visible:
+		var fsr := Rect2(_fitting_stage.position, _fitting_stage.size)
+		rects.append(fsr)
+		interactive.append(fsr)
 	if _studio_rect.size.x > 0.0:
 		rects.append(_studio_rect)
 		interactive.append(_studio_rect)
@@ -792,6 +897,7 @@ func _sync_controls() -> void:
 	_next_btn.set_key_size(Vector2(next_w, btn_h))
 	_next_btn.position = Vector2(roundf(cx + cw - pad - next_w), btn_y)
 	_next_btn.queue_redraw()
+	_sync_fitting_stage()
 	_layout_dirty = false
 	_layout_vp_size = vs
 
@@ -842,6 +948,7 @@ func _gui_input(event: InputEvent) -> void:
 				custom_player_preview_tex = null
 				custom_player_recipe = {}
 				chosen_preset = "clover"
+				_pending_stage_reaction = "outfit"
 				_sync_controls()
 				queue_redraw()
 				accept_event()
@@ -1024,11 +1131,12 @@ func _draw() -> void:
 		# Left Column: Recessed Portrait Frame showing real 3D voxel starter avatar (exact 2x integer pixel scaling!)
 		M.draw_lcd_screen(self, _step0_port_rect, false, true)
 		var has_custom := (custom_player_preview_tex != null) or (not custom_player_recipe.is_empty())
-		var port_tex0 := _get_starter_avatar_tex(chosen_preset)
-		if port_tex0 != null:
-			var ped_w := roundf(_step0_port_rect.size.x * 0.56)
-			M._draw_round_box(self, Rect2(roundf(_step0_port_rect.position.x + (_step0_port_rect.size.x - ped_w) * 0.5), _step0_port_rect.end.y - 16.0, ped_w, 8.0), Color("#E6DFCE"), Color(0, 0, 0, 0), 0, 4)
-			M.draw_pixel_thumb(self, port_tex0, Rect2(_step0_port_rect.position + Vector2(6.0, 6.0), _step0_port_rect.size - Vector2(12.0, 12.0)))
+		if not _use_live_fitting_stage():
+			var port_tex0 := _get_starter_avatar_tex(chosen_preset)
+			if port_tex0 != null:
+				var ped_w := roundf(_step0_port_rect.size.x * 0.56)
+				M._draw_round_box(self, Rect2(roundf(_step0_port_rect.position.x + (_step0_port_rect.size.x - ped_w) * 0.5), _step0_port_rect.end.y - 16.0, ped_w, 8.0), Color("#E6DFCE"), Color(0, 0, 0, 0), 0, 4)
+				M.draw_pixel_thumb(self, port_tex0, Rect2(_step0_port_rect.position + Vector2(6.0, 6.0), _step0_port_rect.size - Vector2(12.0, 12.0)))
 		M.draw_icon_keycap(
 			self,
 			_studio_rect,
@@ -1064,11 +1172,12 @@ func _draw() -> void:
 		# Left Column: Recessed 3D Voxel Partner Portrait + Editable Name + Studio Shortcut
 		M.draw_lcd_screen(self, _partner_port_rect, false, true)
 		var has_custom_p := (custom_partner_preview_tex != null) or (not custom_partner_recipe.is_empty())
-		var partner_tex := _get_active_partner_tex()
-		if partner_tex != null:
-			var ped_wp := roundf(_partner_port_rect.size.x * 0.56)
-			M._draw_round_box(self, Rect2(roundf(_partner_port_rect.position.x + (_partner_port_rect.size.x - ped_wp) * 0.5), _partner_port_rect.end.y - 12.0, ped_wp, 7.0), Color("#E6DFCE"), Color(0, 0, 0, 0), 0, 4)
-			M.draw_pixel_thumb(self, partner_tex, Rect2(_partner_port_rect.position + Vector2(4.0, 4.0), _partner_port_rect.size - Vector2(8.0, 8.0)))
+		if not _use_live_fitting_stage():
+			var partner_tex := _get_active_partner_tex()
+			if partner_tex != null:
+				var ped_wp := roundf(_partner_port_rect.size.x * 0.56)
+				M._draw_round_box(self, Rect2(roundf(_partner_port_rect.position.x + (_partner_port_rect.size.x - ped_wp) * 0.5), _partner_port_rect.end.y - 12.0, ped_wp, 7.0), Color("#E6DFCE"), Color(0, 0, 0, 0), 0, 4)
+				M.draw_pixel_thumb(self, partner_tex, Rect2(_partner_port_rect.position + Vector2(4.0, 4.0), _partner_port_rect.size - Vector2(8.0, 8.0)))
 		if _partner_name_edit != null:
 			M.draw_text(self, f, Vector2(_partner_name_edit.position.x, roundf(_partner_name_edit.position.y - 5.0)), "搭档称呼", HORIZONTAL_ALIGNMENT_LEFT, _partner_name_edit.size.x, 12, M.COL_SCREEN_DIM)
 		M.draw_icon_keycap(
@@ -1176,15 +1285,16 @@ func _draw() -> void:
 		var port_r := _step0_port_rect
 		var py0 := port_r.position.y
 		M.draw_lcd_screen(self, port_r, false, true)
-		var port_tex := _get_starter_avatar_tex(chosen_preset)
-		var partner_tex4 := _get_active_partner_tex()
-		var ped_w := roundf(port_r.size.x * 0.78)
-		M._draw_round_box(self, Rect2(roundf(port_r.position.x + (port_r.size.x - ped_w) * 0.5), port_r.end.y - 18.0, ped_w, 9.0), Color("#E6DFCE"), Color(0, 0, 0, 0), 0, 4)
-		var half_w := floorf((port_r.size.x - 10.0) * 0.5)
-		if port_tex != null:
-			M.draw_pixel_thumb(self, port_tex, Rect2(port_r.position.x + 5.0, port_r.position.y + 8.0, half_w, port_r.size.y - 20.0))
-		if partner_tex4 != null:
-			M.draw_pixel_thumb(self, partner_tex4, Rect2(port_r.position.x + 5.0 + half_w, port_r.position.y + 8.0, half_w, port_r.size.y - 20.0))
+		if not _use_live_fitting_stage():
+			var port_tex := _get_starter_avatar_tex(chosen_preset)
+			var partner_tex4 := _get_active_partner_tex()
+			var ped_w := roundf(port_r.size.x * 0.78)
+			M._draw_round_box(self, Rect2(roundf(port_r.position.x + (port_r.size.x - ped_w) * 0.5), port_r.end.y - 18.0, ped_w, 9.0), Color("#E6DFCE"), Color(0, 0, 0, 0), 0, 4)
+			var half_w := floorf((port_r.size.x - 10.0) * 0.5)
+			if port_tex != null:
+				M.draw_pixel_thumb(self, port_tex, Rect2(port_r.position.x + 5.0, port_r.position.y + 8.0, half_w, port_r.size.y - 20.0))
+			if partner_tex4 != null:
+				M.draw_pixel_thumb(self, partner_tex4, Rect2(port_r.position.x + 5.0 + half_w, port_r.position.y + 8.0, half_w, port_r.size.y - 20.0))
 		M.draw_icon_keycap(
 			self,
 			_studio_rect,

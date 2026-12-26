@@ -1,0 +1,337 @@
+name: Build Custom Godot Export Templates
+
+on:
+  workflow_dispatch:
+    inputs:
+      godot_version:
+        description: "Godot release tag to compile (e.g. 4.7.2-stable)"
+        required: false
+        default: "4.7.2-stable"
+        type: string
+      platforms:
+        description: "Target template platforms to build"
+        required: false
+        default: "all"
+        type: choice
+        options:
+          - "all"
+          - "web"
+          - "desktop"
+      emsdk_version:
+        description: "Emscripten SDK version for Godot 4.7 Web builds (requires 4.0.0+)"
+        required: false
+        default: "4.0.9"
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: custom-godot-templates-${{ inputs.godot_version }}
+  cancel-in-progress: false
+
+env:
+  OFFICIAL_WEB_WASM_MIB: "37.68"
+  OFFICIAL_WEB_WASM_BYTES: "39510343"
+
+jobs:
+  build-web:
+    name: Build Web (nothreads)
+    if: inputs.platforms == 'all' || inputs.platforms == 'web'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Checkout MaiValley
+        uses: actions/checkout@v4
+
+      - name: Validate custom.py syntax
+        run: |
+          python3 -c "import ast; ast.parse(open('valley/tools/godot_templates/custom.py').read()); print('CUSTOM_PY_OK')"
+
+      - name: Set up Python & SCons
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install SCons
+        run: |
+          python3 -m pip install --upgrade pip scons
+
+      - name: Set up Emscripten SDK
+        uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: ${{ inputs.emsdk_version }}
+          actions-cache-folder: "emsdk-cache"
+
+      - name: Checkout Godot source (${{ inputs.godot_version }})
+        run: |
+          git clone --depth 1 --branch "${{ inputs.godot_version }}" https://github.com/godotengine/godot.git godot-src
+
+      - name: Compile trimmed Web export template
+        working-directory: godot-src
+        run: |
+          emcc --version
+          scons platform=web target=template_release threads=no lto=full \
+            custom_py="${GITHUB_WORKSPACE}/valley/tools/godot_templates/custom.py" \
+            -j"$(nproc)"
+
+      - name: Package web_nothreads_release.zip & compare WASM size
+        run: |
+          mkdir -p artifacts
+          BUILT_ZIP="$(ls godot-src/bin/godot.web.template_release*.zip | head -n 1)"
+          test -f "$BUILT_ZIP"
+          cp "$BUILT_ZIP" artifacts/web_nothreads_release.zip
+          python3 - <<'PY'
+          import os, zipfile
+          zpath = "artifacts/web_nothreads_release.zip"
+          official_bytes = int(os.environ["OFFICIAL_WEB_WASM_BYTES"])
+          official_mib = float(os.environ["OFFICIAL_WEB_WASM_MIB"])
+          with zipfile.ZipFile(zpath) as zf:
+              names = zf.namelist()
+              wasm_members = [n for n in names if n.endswith(".wasm")]
+              if not wasm_members:
+                  raise SystemExit(f"Missing .wasm inside {zpath}: {names}")
+              info = zf.getinfo(wasm_members[0])
+              wasm_bytes = info.file_size
+          wasm_mib = wasm_bytes / 1048576.0
+          zip_mib = os.path.getsize(zpath) / 1048576.0
+          saved_mib = official_mib - wasm_mib
+          saved_pct = (1.0 - (wasm_bytes / official_bytes)) * 100.0
+          summary = (
+              f"### Web Export Template ({os.environ.get('GITHUB_REF_NAME', '')})\n"
+              f"- Output: `web_nothreads_release.zip` ({zip_mib:.2f} MiB)\n"
+              f"- Uncompressed WASM: **{wasm_mib:.2f} MiB** ({wasm_bytes:,} B) "
+              f"vs official **{official_mib:.2f} MiB** -> **{saved_mib:+.2f} MiB ({saved_pct:.1f}% reduction)**\n"
+          )
+          print(summary)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as fh:
+              fh.write(summary)
+          PY
+
+      - name: Upload Web template artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: template-web
+          path: artifacts/web_nothreads_release.zip
+          if-no-files-found: error
+
+  build-macos:
+    name: Build macOS (${{ matrix.arch }})
+    if: inputs.platforms == 'all' || inputs.platforms == 'desktop'
+    runs-on: macos-15
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        arch:
+          - arm64
+          - x86_64
+    steps:
+      - name: Checkout MaiValley
+        uses: actions/checkout@v4
+
+      - name: Install SCons
+        run: |
+          python3 -m pip install --user --upgrade scons
+          echo "$(python3 -m site --user-base)/bin" >> "$GITHUB_PATH"
+
+      - name: Checkout Godot source (${{ inputs.godot_version }})
+        run: |
+          git clone --depth 1 --branch "${{ inputs.godot_version }}" https://github.com/godotengine/godot.git godot-src
+
+      - name: Compile trimmed macOS ${{ matrix.arch }} template
+        working-directory: godot-src
+        run: |
+          scons platform=macos target=template_release arch="${{ matrix.arch }}" lto=full \
+            custom_py="${GITHUB_WORKSPACE}/valley/tools/godot_templates/custom.py" \
+            -j"$(sysctl -n hw.ncpu)"
+
+      - name: Package macos_${{ matrix.arch }}_release.zip (standard Godot .app skeleton)
+        run: |
+          mkdir -p artifacts staging
+          cp -R godot-src/misc/dist/macos_template.app staging/macos_template.app
+          mkdir -p staging/macos_template.app/Contents/MacOS
+          BIN_SRC="godot-src/bin/godot.macos.template_release.${{ matrix.arch }}"
+          test -f "$BIN_SRC"
+          cp "$BIN_SRC" staging/macos_template.app/Contents/MacOS/godot_macos_release.universal
+          chmod +x staging/macos_template.app/Contents/MacOS/godot_macos_release.universal
+          (cd staging && zip -9 -r "${GITHUB_WORKSPACE}/artifacts/macos_${{ matrix.arch }}_release.zip" macos_template.app)
+          ls -lh "artifacts/macos_${{ matrix.arch }}_release.zip"
+          lipo -info staging/macos_template.app/Contents/MacOS/godot_macos_release.universal
+
+      - name: Upload macOS ${{ matrix.arch }} template artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: template-macos-${{ matrix.arch }}
+          path: artifacts/macos_${{ matrix.arch }}_release.zip
+          if-no-files-found: error
+
+  build-windows:
+    name: Build Windows (x86_64)
+    if: inputs.platforms == 'all' || inputs.platforms == 'desktop'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Checkout MaiValley
+        uses: actions/checkout@v4
+
+      - name: Install MinGW-w64 (POSIX threads) & SCons
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends mingw-w64 pkg-config
+          sudo update-alternatives --set x86_64-w64-mingw32-gcc /usr/bin/x86_64-w64-mingw32-gcc-posix
+          sudo update-alternatives --set x86_64-w64-mingw32-g++ /usr/bin/x86_64-w64-mingw32-g++-posix
+          python3 -m pip install --upgrade pip scons
+
+      - name: Checkout Godot source (${{ inputs.godot_version }})
+        run: |
+          git clone --depth 1 --branch "${{ inputs.godot_version }}" https://github.com/godotengine/godot.git godot-src
+
+      - name: Compile trimmed Windows x86_64 template
+        working-directory: godot-src
+        run: |
+          # Note: lto=none avoids MinGW-w64 cross-compile LTO linker pitfalls while
+          # custom.py (`optimize=size`, `debug_symbols=no`) + strip keep size minimal.
+          scons platform=windows target=template_release arch=x86_64 use_mingw=yes lto=none \
+            custom_py="${GITHUB_WORKSPACE}/valley/tools/godot_templates/custom.py" \
+            -j"$(nproc)"
+
+      - name: Strip & stage windows_release_x86_64.exe
+        run: |
+          mkdir -p artifacts
+          BIN_SRC="godot-src/bin/godot.windows.template_release.x86_64.exe"
+          test -f "$BIN_SRC"
+          cp "$BIN_SRC" artifacts/windows_release_x86_64.exe
+          x86_64-w64-mingw32-strip --strip-unneeded artifacts/windows_release_x86_64.exe || true
+          ls -lh artifacts/windows_release_x86_64.exe
+
+      - name: Upload Windows template artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: template-windows-x86_64
+          path: artifacts/windows_release_x86_64.exe
+          if-no-files-found: error
+
+  publish-templates:
+    name: Publish GitHub Release (godot-templates-${{ inputs.godot_version }})
+    needs:
+      - build-web
+      - build-macos
+      - build-windows
+    if: always() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout MaiValley
+        uses: actions/checkout@v4
+
+      - name: Download built template artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: template-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate templates-manifest.json
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: godot-templates-${{ inputs.godot_version }}
+          GODOT_VERSION: ${{ inputs.godot_version }}
+          PLATFORMS_BUILT: ${{ inputs.platforms }}
+        run: |
+          mkdir -p prev-manifest
+          gh release download "${RELEASE_TAG}" -p "templates-manifest.json" -D prev-manifest 2>/dev/null || true
+          python3 - <<'PY'
+          import hashlib, json, os, zipfile
+          from datetime import datetime, timezone
+          from pathlib import Path
+
+          assets_dir = Path("release-assets")
+          custom_py = Path("valley/tools/godot_templates/custom.py")
+          godot_ver = os.environ["GODOT_VERSION"]
+          official_wasm_bytes = int(os.environ["OFFICIAL_WEB_WASM_BYTES"])
+
+          def sha256_file(path: Path) -> str:
+              h = hashlib.sha256()
+              with path.open("rb") as fh:
+                  for blk in iter(lambda: fh.read(1048576), b""):
+                      h.update(blk)
+              return h.hexdigest()
+
+          entries = {}
+          prev_file = Path("prev-manifest/templates-manifest.json")
+          if prev_file.is_file():
+              try:
+                  prev_doc = json.loads(prev_file.read_text(encoding="utf-8"))
+                  if isinstance(prev_doc.get("templates"), dict):
+                      entries.update(prev_doc["templates"])
+              except Exception:
+                  pass
+
+          built_now = []
+          for fp in sorted(p for p in assets_dir.iterdir() if p.is_file()):
+              if fp.name == "templates-manifest.json":
+                  continue
+              meta = {
+                  "size": fp.stat().st_size,
+                  "size_mib": round(fp.stat().st_size / 1048576.0, 2),
+                  "sha256": sha256_file(fp),
+              }
+              if fp.name == "web_nothreads_release.zip":
+                  with zipfile.ZipFile(fp) as zf:
+                      wasm_names = [n for n in zf.namelist() if n.endswith(".wasm")]
+                      if wasm_names:
+                          wb = zf.getinfo(wasm_names[0]).file_size
+                          meta["wasm_size"] = wb
+                          meta["wasm_size_mib"] = round(wb / 1048576.0, 2)
+                          meta["official_wasm_size"] = official_wasm_bytes
+                          meta["wasm_reduction_pct"] = round((1.0 - wb / official_wasm_bytes) * 100.0, 2)
+              entries[fp.name] = meta
+              built_now.append(fp.name)
+
+          if not built_now:
+              raise SystemExit("No built template artifacts found in release-assets/")
+
+          manifest = {
+              "schema_version": 1,
+              "godot_version": godot_ver,
+              "release_tag": f"godot-templates-{godot_ver}",
+              "platforms_built": os.environ["PLATFORMS_BUILT"],
+              "custom_py_sha256": sha256_file(custom_py),
+              "generated_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "templates": entries,
+          }
+          out_path = assets_dir / "templates-manifest.json"
+          out_path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+          print(out_path.read_text(encoding="utf-8"))
+          PY
+
+      - name: Publish or overwrite GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: godot-templates-${{ inputs.godot_version }}
+          GODOT_VERSION: ${{ inputs.godot_version }}
+        run: |
+          cat > release-notes.md <<EOF
+          ## MaiValley Trimmed Godot ${GODOT_VERSION} Export Templates
+
+          Built from \`valley/tools/godot_templates/custom.py\` (fallback TextServer, 0-ref modules stripped, \`optimize=size\`).
+
+          - \`web_nothreads_release.zip\`: Single-threaded WebGL2 release template
+          - \`macos_arm64_release.zip\`: macOS Apple Silicon release template
+          - \`macos_x86_64_release.zip\`: macOS Intel release template
+          - \`windows_release_x86_64.exe\`: Windows x86_64 release template
+          - \`templates-manifest.json\`: SHA-256 checksums, byte sizes, and build metadata
+          EOF
+
+          if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
+            gh release upload "${RELEASE_TAG}" release-assets/* --clobber
+            gh release edit "${RELEASE_TAG}" \
+              --title "Custom Godot Templates (${GODOT_VERSION})" \
+              --notes-file release-notes.md \
+              --prerelease=false
+          else
+            gh release create "${RELEASE_TAG}" release-assets/* \
+              --title "Custom Godot Templates (${GODOT_VERSION})" \
+              --notes-file release-notes.md \
+              --prerelease=false
+          fi

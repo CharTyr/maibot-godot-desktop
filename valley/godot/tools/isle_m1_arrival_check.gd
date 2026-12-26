@@ -731,6 +731,113 @@ func _test_astra_security_and_forge_regressions() -> void:
 	_check(built_ok == db.items.size() and built_ok >= 30, "item_model_forge_builds_all_items", "built=%d/%d" % [built_ok, db.items.size()])
 
 
+class PlacementView extends "res://scripts/main_valley_v3.gd":
+	func _ready() -> void:
+		_build_viewport_pipeline()
+		pixel_scale_override = 2
+		sync_viewport_aspect()
+
+	func _read_device_pixel_ratio() -> float:
+		return 2.0
+
+	func look_at_site(target: Vector3) -> Vector2:
+		cam_target_pos = target
+		_snap_camera_to_texel_grid()
+		return _world_to_screen(target)
+
+
+func _pointer_button(k: IsleKernelScript, pos: Vector2, pressed: bool, button := MOUSE_BUTTON_LEFT) -> void:
+	var event := InputEventMouseButton.new()
+	event.button_index = button
+	event.position = pos
+	event.pressed = pressed
+	k.player_controller._unhandled_input(event)
+
+
+func _pointer_hover(k: IsleKernelScript, pos: Vector2) -> void:
+	var motion := InputEventMouseMotion.new()
+	motion.position = pos
+	k.player_controller._unhandled_input(motion)
+	k.player_controller._tick_hover_picking()
+
+
+func _test_cabin_pointer(k: IsleKernelScript, view: PlacementView) -> void:
+	var pc := k.player_controller
+	var slot := k.tile_map.get_plaza_cabin_cell()
+	var target := k.tile_map.cell_center_world(slot.x + 1, slot.y + 1)
+	var p := view.look_at_site(target)
+	var size := view._get_active_window_size()
+	_check(size == Vector2(800.5, 500.5), "placement_odd_hidpi_logical_size", str(size))
+	k._open_partner_cabin_placement(true)
+	_pointer_hover(k, p)
+	_check(k._building_place_mode.valid and k._building_place_mode.site == slot and k.world_props._cabin_ghost_node.visible, "placement_plaza_hover")
+	view.upscaler_rect.position.x = 10.0
+	_check(not pc.building_pointer_inside(Vector2(5, p.y)) and pc.building_pointer_inside(Vector2(10, p.y)), "placement_cropped_game_rect")
+	view.upscaler_rect.position.x = 0.0
+	for outside in [Vector2(-0.5, p.y), Vector2(size.x, p.y), Vector2(p.x, -0.5), Vector2(p.x, size.y)]:
+		_pointer_hover(k, outside)
+		_pointer_button(k, outside, true)
+		_pointer_button(k, outside, false)
+		_check(not pc.raycast_terrain_from_screen(outside).ok and not pc._has_hover_mouse_pos and not k._building_place_mode.valid and not k.world_props._cabin_ghost_node.visible, "placement_rejects_border_%s" % outside)
+	_pointer_button(k, p, true)
+	_check(k.villagers.cabin_pending and k._building_place_mode.valid, "placement_down_does_not_build")
+	_pointer_button(k, Vector2(-1, p.y), false)
+	_check(k.villagers.cabin_pending and not k._building_place_mode.valid, "placement_drag_release_outside")
+	_pointer_button(k, p, true)
+	pc.notification(Node.NOTIFICATION_WM_MOUSE_EXIT)
+	_pointer_hover(k, p)
+	k.camera_rig.locked_target_pos.x += 0.5
+	pc._tick_hover_picking()
+	_check(not k._building_place_mode.valid and not pc._has_hover_mouse_pos and k.ui_root.hud.is_building_place_active(), "placement_exit_clears_cached_pick_keeps_cancel")
+	pc.notification(Node.NOTIFICATION_WM_MOUSE_ENTER)
+	_pointer_button(k, p, false)
+	_pointer_hover(k, p)
+	_check(k.villagers.cabin_pending and k._building_place_mode.valid, "placement_reentry_requires_new_press")
+	_pointer_button(k, p, true)
+	pc.notification(Node.NOTIFICATION_WM_WINDOW_FOCUS_OUT)
+	_pointer_hover(k, p)
+	_check(not k._building_place_mode.valid and not k.world_props._cabin_ghost_node.visible, "placement_blur_hides_preview")
+	pc.notification(Node.NOTIFICATION_WM_WINDOW_FOCUS_IN)
+	_pointer_button(k, p, false)
+	_check(k.pockets.count_item("partner_cabin_kit") == 1, "placement_blur_disarms_release")
+	_pointer_button(k, p, true)
+	root.size = Vector2i(1320, 828)
+	_check(not k._building_place_mode.valid and not pc._has_hover_mouse_pos, "placement_resize_forgets_old_coordinates")
+	root.size = Vector2i(1601, 1001)
+	_pointer_button(k, p, false)
+	_check(k.villagers.cabin_pending, "placement_resize_disarms_release")
+	var tap := InputEventScreenTouch.new()
+	tap.position = p
+	tap.pressed = true
+	pc._unhandled_input(tap)
+	tap.pressed = false
+	tap.canceled = true
+	pc._unhandled_input(tap)
+	_check(k.villagers.cabin_pending and not k._building_place_mode.valid, "placement_cancelled_touch_keeps_kit")
+	_pointer_button(k, p, true, MOUSE_BUTTON_RIGHT)
+	pc.notification(Node.NOTIFICATION_WM_MOUSE_EXIT)
+	pc.notification(Node.NOTIFICATION_WM_MOUSE_ENTER)
+	_pointer_button(k, p, false, MOUSE_BUTTON_RIGHT)
+	_check(k.is_building_place_mode(), "placement_rmb_drag_out_does_not_cancel")
+	# A visible center does not make an edge-clipped 2x2 plot a visible target.
+	view.cam_yaw_deg = 13.0
+	view.look_at_site(target + Vector3(11, 0, 0))
+	var edge := view._world_to_screen(target)
+	_check(pc.building_pointer_inside(edge) and pc.raycast_terrain_from_screen(edge).get("cell") == slot + Vector2i.ONE, "placement_edge_cell_visible", str(edge))
+	_pointer_button(k, edge, true)
+	_pointer_button(k, edge, false)
+	_check(k.villagers.cabin_pending and not k._building_place_mode.valid and not k.world_props._cabin_ghost_node.visible, "placement_clipped_footprint_rejected")
+	view.cam_yaw_deg = 0.0
+	p = view.look_at_site(target)
+	_pointer_button(k, p, true)
+	view.look_at_site(target + Vector3(6, 0, 0))
+	_pointer_button(k, p, false)
+	_check(k.villagers.cabin_pending, "placement_camera_move_does_not_change_press_target")
+	view.look_at_site(target)
+	_pointer_button(k, p, true)
+	_pointer_button(k, p, false)
+
+
 func _test_manager_arrival() -> void:
 	var tmp_dir := OS.get_user_data_dir().path_join("arrival_%d" % Time.get_ticks_usec())
 	var args := PackedStringArray(["--isle-slot=first_day", "--isle-seed=20260404", "--isle-sim-utc=1781488800", "--no-resident-gateway"])
@@ -778,7 +885,12 @@ func _test_manager_arrival() -> void:
 	var rolled := k.check_and_apply_day_rollover()
 	_check(bool(rolled.get("ok", false)) and k.onboarding.tent_pending and k.villagers.roster.size() == 1 and k.clock.get_current_day_key() > day, "manager_explore_overnight", str(rolled))
 	_check(k.villagers.cabin_pending and k.pockets.count_item("partner_cabin_kit") == 1, "manager_partner_cabin_pending_with_kit")
-	k._do_place_partner_cabin(k.tile_map.get_plaza_cabin_cell(), false)
+	var old_size := root.size
+	root.size = Vector2i(1601, 1001)
+	var view := PlacementView.new()
+	root.add_child(view)
+	k.player_controller.game = view
+	_test_cabin_pointer(k, view)
 	_check(not k.villagers.cabin_pending and k.pockets.count_item("partner_cabin_kit") == 0, "manager_partner_cabin_placed_on_plaza")
 	k.autonomy.emerge_partner_from_cabin("starter_uchi", k.world_props)
 	var manager := k.world_props.get_npc_actor("starter_uchi")
@@ -840,15 +952,40 @@ func _test_manager_arrival() -> void:
 	_check(not k.is_building_place_mode() and k.onboarding.tent_pending and k.pockets.count_item("camp_tent_kit") == 1, "manager_cancel_keeps_kit")
 	k._on_pocket_action("pitch_tent", kit, {})
 	var click_site_cell := site + Vector2i(1, 1)
-	var click_site_hit := {"ok": true, "cell": click_site_cell, "pos": k.tile_map.cell_center_world(click_site_cell.x, click_site_cell.y)}
+	var click_pos := view.look_at_site(k.tile_map.cell_center_world(click_site_cell.x, click_site_cell.y))
+	_pointer_hover(k, click_pos)
+	_check(k._building_place_mode.valid and k.world_props._ghost_node.visible, "manager_tent_visible")
+	k._on_world_hovered(click_pos, {"ok": false})
+	_check(not k._building_place_mode.valid and not k.world_props._ghost_node.visible, "manager_tent_miss_hides_ghost")
 	k.save_store._test_fail_before_rename = true
-	k._on_world_left_clicked(Vector2.ZERO, click_site_hit)
+	_pointer_button(k, click_pos, true)
+	_pointer_button(k, click_pos, false)
 	k.save_store._test_fail_before_rename = false
 	_check(k.onboarding.tent_pending and k.pockets.count_item("camp_tent_kit") == 1 and k._validate_cross_module_consistency().is_empty(), "manager_pitch_failure_rolls_back")
 	k._on_pocket_action("pitch_tent", kit, {})
-	k._on_world_left_clicked(Vector2.ZERO, click_site_hit)
+	var touch := InputEventScreenTouch.new()
+	touch.position = click_pos
+	touch.pressed = true
+	k.player_controller._unhandled_input(touch)
+	touch.pressed = false
+	k.player_controller._unhandled_input(touch)
 	_check(k.onboarding.phase == "active" and not k.onboarding.tent_pending and k.onboarding.player_tent_cell == site and not k.is_building_place_mode() and not k.ui_root.dialogue.is_open, "manager_pitch_without_ceremony")
 	_check(k.pockets.count_item("camp_tent_kit") == 0 and k.pockets.count_item("camp_cot") == 1 and k.pockets.count_item("camp_lantern") == 1, "manager_no_duplicate_gifts")
+	k._begin_building_place_mode("move_home", true)
+	_pointer_hover(k, click_pos)
+	_pointer_button(k, click_pos, true)
+	k.player_controller.notification(Node.NOTIFICATION_WM_MOUSE_EXIT)
+	_check(not k._building_place_mode.valid and not k.world_props._ghost_node.visible, "relocation_exit_clears_preview")
+	k.player_controller._unhandled_input(InputEventJoypadMotion.new())
+	var escape := InputEventKey.new()
+	escape.keycode = KEY_ESCAPE
+	escape.pressed = true
+	k.ui_root._unhandled_input(escape)
+	_check(not k.is_building_place_mode() and k.onboarding.player_tent_cell == site, "placement_keyboard_cancel_while_outside")
+	k.player_controller.game = null
+	view.free()
+	root.size = old_size
+	root.content_scale_factor = 1.0
 	k.queue_free()
 	await process_frame
 	k = IsleKernelScript.new()

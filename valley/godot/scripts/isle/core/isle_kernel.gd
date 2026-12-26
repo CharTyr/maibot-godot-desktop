@@ -4701,8 +4701,7 @@ func _on_world_hovered(screen_pos: Vector2, hit: Dictionary) -> void:
 			game.call("set_meadow_mouse_world_pos", Vector2(9999.0, 9999.0))
 	var over_tf_bar: bool = ui_root != null and ui_root.is_terraforming_bar_hit(screen_pos)
 	if is_building_place_mode():
-		if bool(hit.get("ok", false)) and not bool(hit.get("indoor", false)) and hit.has("cell"):
-			_update_building_place_hover(hit["cell"] as Vector2i)
+		_pick_building_site(screen_pos, hit)
 		if ui_root != null:
 			ui_root.set_world_hover(screen_pos, "", "")
 		return
@@ -4772,8 +4771,8 @@ func _on_world_left_clicked(screen_pos: Vector2, hit: Dictionary) -> void:
 		return
 	_cancel_fell_tree_sequence()
 	if is_building_place_mode():
-		if bool(hit.get("ok", false)) and not bool(hit.get("indoor", false)) and hit.has("cell"):
-			_update_building_place_hover(hit["cell"] as Vector2i)
+		_pick_building_site(screen_pos, hit)
+		if _building_place_mode.has("footprint"):
 			_commit_building_place_at_cursor()
 		return
 	if _is_player_resting():
@@ -5596,6 +5595,8 @@ func _process(delta: float) -> void:
 		return
 	home_visit.tick(delta)
 	_live_time_s += delta
+	if _building_place_mode.has("footprint") and not player_controller.building_site_visible(_building_place_mode.footprint):
+		_clear_building_preview()
 	if _checkin_stage != null:
 		_step_checkin_preview()
 	elif _checkin_vista_active and not _startup_select_mode and world_props != null:
@@ -8206,17 +8207,52 @@ func begin_home_relocation() -> void:
 	_begin_building_place_mode("move_home", true)
 
 
+func _clear_building_preview() -> void:
+	player_controller.disarm_building_press()
+	if _building_place_mode.get("reason") == "outside_view":
+		return
+	print_verbose("[placement] hide %s site=%s, waiting for a visible plot" % [_building_place_mode.kind, _building_place_mode.site])
+	_building_place_mode.erase("footprint")
+	_building_place_mode.merge({"site": Vector2i(-1, -1), "on_plaza": false, "valid": false, "reason": "outside_view"}, true)
+	world_props.hide_home_ghost()
+	world_props.hide_tent_ghost()
+	world_props.hide_partner_cabin_ghost()
+	ui_root.hud.set_building_place_banner({"valid": false, "text": "请选择画面内完整可见的地块  [WASD]移镜头 [右键]取消"})
+
+
+func _building_footprint(cell: Vector2i) -> Rect2i:
+	if _building_place_mode.kind == "partner_cabin":
+		var pslot := tile_map.get_plaza_cabin_cell()
+		if Rect2i(pslot.x - 1, pslot.y - 1, 4, 4).has_point(cell):
+			return Rect2i(pslot, Vector2i(2, 2))
+	elif _building_place_mode.kind == "move_home":
+		var fp := _get_player_house_footprint()
+		var span := Vector2i(fp.w, fp.h)
+		return Rect2i(cell - span / 2, span)
+	return Rect2i(cell - Vector2i.ONE, Vector2i(3, 3))
+
+
+func _pick_building_site(screen_pos: Vector2, hit: Dictionary) -> void:
+	if not hit.get("ok", false) or hit.get("indoor", false) or not hit.has("cell") or not player_controller.building_pointer_inside(screen_pos, hit.get("touch", false)):
+		_clear_building_preview()
+		return
+	_update_building_place_hover(hit.cell)
+
+
 func _update_building_place_hover(cell: Vector2i) -> void:
 	if _building_place_mode.is_empty() or tile_map == null or world_props == null:
 		return
+	var footprint := _building_footprint(cell)
+	if not player_controller.building_site_visible(footprint):
+		_clear_building_preview()
+		return
+	_building_place_mode.footprint = footprint
+	var site := footprint.position
 	var bkind := String(_building_place_mode.get("kind", ""))
 	if bkind == "partner_cabin":
 		var is_reloc := bool(_building_place_mode.get("is_relocate", false))
 		var ignore_pid := ("vhouse_%s" % IsleVillagersScript.MANAGER_ID) if is_reloc else ""
-		var pslot := tile_map.get_plaza_cabin_cell()
-		var plaza_snap_r := Rect2i(pslot.x - 1, pslot.y - 1, 4, 4)
-		var on_plaza := plaza_snap_r.has_point(cell)
-		var site := pslot if on_plaza else (cell - Vector2i(1, 1))
+		var on_plaza := footprint.size.x == 2
 		var chk := IsleVillagersScript.can_place_partner_cabin_at(tile_map, site.x, site.y, ignore_pid)
 		var ok := bool(chk.get("ok", false))
 		var reason := "" if ok else _explain_partner_cabin_invalid_reason(tile_map, site, String(chk.get("reason", "")), ignore_pid)
@@ -8235,8 +8271,6 @@ func _update_building_place_hover(cell: Vector2i) -> void:
 			var banner_txt := "%s · %s  [左键]放置 [WASD]移镜头 [右键]取消" % [verb, spot_lbl] if ok else "%s · %s" % [verb, reason]
 			ui_root.hud.set_building_place_banner({"valid": ok, "text": banner_txt})
 	elif bkind == "move_home":
-		var fp := _get_player_house_footprint()
-		var site := cell - Vector2i(int(fp.w) / 2, int(fp.h) / 2)
 		var chk := home.renovation.relocation_site(home, tile_map, onboarding, site)
 		var reason := String(chk.get("reason", ""))
 		_building_place_mode.merge({"site": site, "valid": chk.ok, "reason": reason}, true)
@@ -8245,7 +8279,6 @@ func _update_building_place_hover(cell: Vector2i) -> void:
 		if ui_root != null and ui_root.hud != null:
 			ui_root.hud.set_building_place_banner({"valid": chk.ok, "text": "住宅迁移 · 免费  [左键]放置 [右键]取消" if chk.ok else reason})
 	elif bkind == "player_tent":
-		var site := cell - Vector2i(1, 1)
 		var ok := IsleOnboardingScript.can_pitch_tent_at(tile_map, site.x, site.y)
 		var reason := "" if ok else _explain_tent_invalid_reason(tile_map, site)
 		_building_place_mode["site"] = site
@@ -8319,17 +8352,22 @@ func _begin_building_place_mode(kind: String, is_relocate: bool = false, prefer_
 		var t_site := _find_pitch_tent_site_near_player()
 		if t_site.x >= 0:
 			init_hover_cell = t_site + Vector2i(1, 1)
-	_update_building_place_hover(init_hover_cell)
-	var placed_site: Vector2i = _building_place_mode.get("site", Vector2i(-1, -1)) as Vector2i
-	if placed_site.x >= 0:
-		var on_p := bool(_building_place_mode.get("on_plaza", false))
-		_frame_building_preview_camera(placed_site, 2 if on_p else 3, 2 if on_p else 3)
+	player_controller.set_building_placement(true)
+	var initial := _building_footprint(init_hover_cell)
+	_frame_building_preview_camera(initial.position, initial.size.x, initial.size.y)
+	if player_controller.building_pointer_inside(get_viewport().get_mouse_position()):
+		_update_building_place_hover(init_hover_cell)
+	else:
+		_clear_building_preview()
 	ValleyPocketUiTheme.play_sfx("open", self)
 
 
 func _commit_building_place_at_cursor() -> Dictionary:
 	if _building_place_mode.is_empty():
 		return {"ok": false, "reason": "not_placing"}
+	if not _building_place_mode.has("footprint") or not player_controller.building_site_visible(_building_place_mode.footprint):
+		_clear_building_preview()
+		return {"ok": false, "reason": "outside_view"}
 	if not bool(_building_place_mode.get("valid", false)):
 		ValleyPocketUiTheme.play_sfx("deny", self)
 		if ui_root != null:
@@ -8373,6 +8411,7 @@ func cancel_building_place_mode(silent: bool = false) -> void:
 	if _building_place_mode.is_empty():
 		return
 	_building_place_mode.clear()
+	player_controller.set_building_placement(false)
 	if world_props != null:
 		world_props.hide_home_ghost()
 		world_props.hide_tent_ghost()

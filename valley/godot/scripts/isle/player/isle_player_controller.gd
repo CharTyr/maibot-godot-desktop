@@ -100,6 +100,10 @@ var _rmb_is_dragging: bool = false
 var _hover_mouse_pos: Vector2 = Vector2.ZERO
 var _has_hover_mouse_pos: bool = false
 var _hover_dirty: bool = false
+var _mouse_inside_window := true
+var _window_focused := true
+var _placing_building := false
+var _building_press_cell := Vector2i(-1, -1)
 
 # Hold-to-charge fishing rod state (water press starts immediately; land hold >=175ms charges; short tap still walks/interacts!)
 var rod_hold_enabled: bool = false
@@ -166,6 +170,22 @@ func _is_any_ui_modal_open() -> bool:
 
 func _ready() -> void:
 	process_priority = -10
+	get_viewport().size_changed.connect(_cancel_building_pointer)
+	get_window().dpi_changed.connect(_cancel_building_pointer)
+
+
+func _notification(what: int) -> void:
+	match what:
+		NOTIFICATION_WM_MOUSE_EXIT:
+			_mouse_inside_window = false
+			_cancel_building_pointer()
+		NOTIFICATION_WM_MOUSE_ENTER:
+			_mouse_inside_window = true
+		NOTIFICATION_WM_WINDOW_FOCUS_OUT, NOTIFICATION_APPLICATION_FOCUS_OUT, NOTIFICATION_APPLICATION_PAUSED:
+			_window_focused = false
+			_cancel_building_pointer()
+		NOTIFICATION_WM_WINDOW_FOCUS_IN, NOTIFICATION_APPLICATION_FOCUS_IN, NOTIFICATION_APPLICATION_RESUMED:
+			_window_focused = true
 
 
 func _exit_tree() -> void:
@@ -577,6 +597,91 @@ func walk_and_interact(stand_pos: Vector3, face_pos: Vector3, action: Dictionary
 	return true
 
 
+func set_building_placement(active: bool) -> void:
+	_placing_building = active
+	clear_hover_tracking()
+	_reset_pointer_gestures()
+	if active:
+		cancel_rod_charge(true)
+
+
+func disarm_building_press() -> void:
+	_building_press_cell = Vector2i(-1, -1)
+
+
+func _reset_pointer_gestures() -> void:
+	disarm_building_press()
+	_rmb_pressed = false
+	_rmb_is_dragging = false
+	_touch_points.clear()
+	_touch_pan_active = false
+	_touch_multi_gesture = false
+	if camera_rig != null:
+		if camera_rig.is_mouse_panning:
+			camera_rig.end_mouse_pan()
+		if camera_rig.is_mouse_peeking:
+			camera_rig.end_mouse_peek(false)
+
+
+func _cancel_building_pointer() -> void:
+	if _placing_building:
+		_reset_pointer_gestures()
+		clear_hover_tracking()
+		world_hovered.emit(Vector2.ZERO, {"ok": false})
+
+
+func _building_view_rect() -> Rect2:
+	if game == null or not _window_focused:
+		return Rect2()
+	# Events and the world display use logical window pixels. The pixel camera
+	# sees extra texels for subpixel scrolling that never appear on screen.
+	var display := game.get("upscaler_rect") as Control
+	if display == null or not display.is_visible_in_tree():
+		return Rect2()
+	var logical: Vector2 = game.call("_get_active_window_size")
+	return Rect2(Vector2.ZERO, logical).intersection(display.get_global_rect())
+
+
+func building_pointer_inside(pos: Vector2, touch: bool = false) -> bool:
+	return (touch or _mouse_inside_window) and _building_view_rect().has_point(pos)
+
+
+func building_site_visible(footprint: Rect2i) -> bool:
+	var view := _building_view_rect()
+	if not view.has_area() or not footprint.has_area():
+		return false
+	var cam := game.get("pixel_cam") as Camera3D
+	var start := footprint.position
+	var first := tile_map.cell_center_world(start.x, start.y)
+	var origin := first - Vector3(0.5, 0, 0.5) * IsleTileMapScript.TILE_SIZE_M
+	for dx in [0, footprint.size.x]:
+		for dz in [0, footprint.size.y]:
+			var corner := origin + Vector3(dx, 0, dz) * IsleTileMapScript.TILE_SIZE_M
+			if not cam.is_position_in_frustum(corner) or not view.has_point(game.call("sub_vp_to_screen", cam.unproject_position(corner))):
+				return false
+	return true
+
+
+func _building_pick(pos: Vector2, pressed: bool, touch: bool = false) -> void:
+	# A click belongs to one plot. Recast on release because the camera can move
+	# between events, even if the cursor hasn't moved.
+	var down := _building_press_cell
+	disarm_building_press()
+	var hit := raycast_terrain_from_screen(pos)
+	hit["touch"] = touch
+	if not touch:
+		_hover_mouse_pos = pos
+		_has_hover_mouse_pos = true
+		_hover_dirty = false
+	if hit.ok:
+		if pressed:
+			_building_press_cell = hit.cell
+		elif down.x >= 0 and down == hit.cell:
+			world_left_clicked.emit(pos, hit)
+			return
+	world_hovered.emit(pos, hit)
+
+
 func _screen_to_subvp_exact(screen_pos: Vector2) -> Vector2:
 	## CRITICAL FIX: Uses main_valley_v3.screen_to_sub_vp() so 1320x828 / 540x360 clicks map 1:1 into pixel_cam!
 	if game != null:
@@ -610,6 +715,8 @@ func raycast_indoor_floor_from_screen(screen_pos: Vector2, plane_y: float = 0.0)
 func raycast_terrain_from_screen(screen_pos: Vector2) -> Dictionary:
 	## Pixel-exact terrain + water raycast via screen_to_sub_vp()!
 	if game == null or actor == null or not actor.is_inside_tree():
+		return {"ok": false}
+	if _placing_building and not _building_view_rect().has_point(screen_pos):
 		return {"ok": false}
 	var cam: Camera3D = game.get("pixel_cam") as Camera3D
 	if cam == null:
@@ -666,18 +773,18 @@ func _input(event: InputEvent) -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
+	if _placing_building and (event is InputEventMouse or event is InputEventScreenTouch or event is InputEventScreenDrag or event is InputEventGesture):
+		var touch := event is InputEventScreenTouch or event is InputEventScreenDrag
+		if event is InputEventMouse and event.device == InputEvent.DEVICE_ID_EMULATION:
+			return
+		if not building_pointer_inside(event.position, touch) or event.is_canceled():
+			_cancel_building_pointer()
+			return
+		if event is InputEventScreenDrag and not _touch_points.has(event.index):
+			return
 	if (input_blocked and not camera_framing_only) or actor == null:
-		if camera_rig != null:
-			if camera_rig.is_mouse_peeking:
-				camera_rig.end_mouse_peek(false)
-			if camera_rig.is_mouse_panning:
-				camera_rig.end_mouse_pan()
-		_rmb_pressed = false
-		_rmb_is_dragging = false
+		_reset_pointer_gestures()
 		cancel_rod_charge(true)
-		_touch_points.clear()
-		_touch_pan_active = false
-		_touch_multi_gesture = false
 		return
 
 	if event is InputEventScreenTouch:
@@ -688,6 +795,8 @@ func _unhandled_input(event: InputEvent) -> void:
 			_touch_points[st.index] = st.position
 			if _touch_points.size() == 1:
 				_touch_down_pos = st.position
+				if _placing_building:
+					_building_pick(st.position, true, true)
 				_touch_pan_active = false
 				_touch_multi_gesture = false
 			elif _touch_points.size() >= 2:
@@ -707,6 +816,11 @@ func _unhandled_input(event: InputEvent) -> void:
 				if camera_rig != null and camera_rig.is_mouse_panning:
 					camera_rig.end_mouse_pan()
 				_touch_pan_active = false
+			elif _placing_building:
+				if was_tap and _touch_points.is_empty() and not camera_framing_only:
+					_building_pick(st.position, false, true)
+				else:
+					disarm_building_press()
 			elif was_tap and not camera_framing_only:
 				var thit := raycast_indoor_floor_from_screen(st.position, 0.0) if interior_walk != null else raycast_terrain_from_screen(st.position)
 				if bool(thit.get("ok", false)):
@@ -833,6 +947,8 @@ func _unhandled_input(event: InputEvent) -> void:
 				_rmb_down_pos = mb.position
 				_rmb_down_ms = Time.get_ticks_msec()
 			else:
+				if _placing_building and not _rmb_pressed:
+					return
 				var was_drag := _rmb_is_dragging
 				var elapsed_ms := Time.get_ticks_msec() - _rmb_down_ms
 				_rmb_pressed = false
@@ -844,6 +960,10 @@ func _unhandled_input(event: InputEvent) -> void:
 					if bool(rhit.get("ok", false)):
 						world_right_clicked.emit(mb.position, rhit)
 		elif not camera_framing_only and mb.button_index == MOUSE_BUTTON_LEFT:
+			if _placing_building:
+				if _touch_points.is_empty() and not camera_rig.is_mouse_panning and not _rmb_pressed:
+					_building_pick(mb.position, mb.pressed)
+				return
 			if mb.device == InputEvent.DEVICE_ID_EMULATION and not _touch_points.is_empty():
 				return
 			if mb.pressed:

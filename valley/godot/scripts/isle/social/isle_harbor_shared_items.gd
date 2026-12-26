@@ -23,6 +23,7 @@ const IsleSaveScript = preload("res://scripts/isle/core/isle_save.gd")
 const IsleTabletopSchemaScript = preload("res://scripts/isle/tabletop/isle_tabletop_schema.gd")
 const HomeSnapshot = preload("res://scripts/isle/social/isle_home_snapshot.gd")
 
+const DROP_MODELS_PER_FRAME := 8
 const MAX_FURN_PER_PLAYER: int = 2
 const MAX_DROPS_PER_PLAYER: int = 5
 const MAX_REMOTE_HARBOR_BLUEPRINTS: int = 256
@@ -77,6 +78,8 @@ var _ground_drops: Dictionary = {} # drop_uid -> Dictionary (wire drop + visual_
 var _pending_mutations: Array[Dictionary] = [] # Unified FIFO: [{op: "furn_place"|"item_drop", escrow_id, item_id, gx, gz, client_drop_id}]
 var _seq: int = 0
 var _scene_epoch := 0
+var _furniture_acres := {}
+var _pending_drop_visuals: Array[String] = []
 var _reserved_claims: Dictionary = {}
 var _uploading_drops: Dictionary = {}
 var _web_gift_acks: Dictionary = {}
@@ -103,6 +106,7 @@ func setup(
 	p_nook_miles: Variant,
 	p_session: Variant
 ) -> void:
+	set_process(false)
 	kernel = p_kernel
 	net_client = p_net
 	harbor_identity = p_identity
@@ -185,7 +189,7 @@ func flush_pending_gift_bp_claims() -> int:
 	return count
 
 
-func clear_runtime_scene(purge_ephemeral_bps: bool = true) -> void:
+func clear_runtime_scene(purge_ephemeral_bps: bool = true, replacing := false) -> void:
 	_scene_epoch += 1
 	for uid in _uploading_drops:
 		_refund_single_escrow_id(uid)
@@ -202,8 +206,12 @@ func clear_runtime_scene(purge_ephemeral_bps: bool = true) -> void:
 		var rec := _placed_furniture[uid_k] as Dictionary
 		var pid := String(rec.get("pid", ""))
 		if hmap != null and not pid.is_empty() and hmap.placements.has(pid):
-			hmap.remove_placement(pid)
+			_track_footprint(hmap.remove_placement(pid))
 	_placed_furniture.clear()
+	if not replacing:
+		_flush_furniture()
+	_pending_drop_visuals.clear()
+	set_process(false)
 
 	for d_k in _ground_drops.keys():
 		var drec := _ground_drops[d_k] as Dictionary
@@ -296,17 +304,27 @@ func _get_harbor_nav() -> RefCounted:
 	return null
 
 
-func _refresh_harbor_world_visuals(cell: Vector2i) -> void:
-	if kernel == null:
+func _track_footprint(entry: Dictionary) -> void:
+	if entry.is_empty():
 		return
+	var first := IsleTileMapScript.cell_to_acre(entry.cx, entry.cz)
+	var last := IsleTileMapScript.cell_to_acre(entry.cx + entry.w - 1, entry.cz + entry.h - 1)
+	for az in range(first.y, last.y + 1):
+		for ax in range(first.x, last.x + 1):
+			_furniture_acres[Vector2i(ax,az)] = true
+
+
+func _flush_furniture() -> void:
+	if _furniture_acres.is_empty():
+		return
+	var acres := _furniture_acres.keys()
+	_furniture_acres.clear()
 	var hnav := _get_harbor_nav()
-	var acre := IsleTileMapScript.cell_to_acre(cell.x, cell.y)
-	if hnav != null and hnav.has_method("patch_acres"):
-		hnav.call("patch_acres", [acre])
-	var wp: Variant = kernel.get("world_props")
-	if wp != null and wp.has_method("sync_active_props"):
-		var pc: Vector2i = kernel.call("get_player_cell") as Vector2i if kernel.has_method("get_player_cell") else cell
-		wp.call("sync_active_props", IsleTileMapScript.cell_to_acre(pc.x, pc.y), 1, true)
+	if hnav != null:
+		hnav.patch_acres(acres)
+	if kernel != null and kernel.world_props != null and kernel.world_props.tile_map == _get_harbor_map():
+		var center: Vector2i = kernel._get_visual_view_acre(acres.front())
+		kernel.world_props.request_camera_stream(center, kernel._get_stream_radius(), true)
 
 
 # =============================================================================
@@ -882,10 +900,16 @@ func place_furniture_from_pocket(slot_idx: int, player_cell: Vector2i, facing_di
 func sync_initial_placed_furniture(list: Array) -> void:
 	for fv in list:
 		if fv is Dictionary:
-			on_furn_placed(fv as Dictionary)
+			_register_furniture(fv)
+	_flush_furniture()
 
 
 func on_furn_placed(furn: Dictionary) -> void:
+	_register_furniture(furn)
+	_flush_furniture()
+
+
+func _register_furniture(furn: Dictionary) -> void:
 	var uid := String(furn.get("uid", "")).strip_edges()
 	var hmap := _get_harbor_map()
 	if uid.is_empty() or hmap == null:
@@ -918,7 +942,7 @@ func on_furn_placed(furn: Dictionary) -> void:
 	var render_iid := _resolve_render_item_id(orig_iid, bp_hash, uid)
 	var pid := "hb_sh_%s" % uid
 	if hmap.placements.has(pid):
-		hmap.remove_placement(pid)
+		_track_footprint(hmap.remove_placement(pid))
 
 	var entry := {
 		"id": pid,
@@ -941,7 +965,11 @@ func on_furn_placed(furn: Dictionary) -> void:
 			"bp_hash": bp_hash,
 		},
 	}
-	hmap.add_placement(entry)
+	if not hmap.add_placement(entry):
+		push_error("Harbor furniture placement rejected uid=%s cell=(%d,%d) size=(%d,%d)" % [uid,gx,gz,eff_w,eff_d])
+		_placed_furniture.erase(uid)
+		return
+	_track_footprint(entry)
 	var rec := furn.duplicate(true)
 	rec["pid"] = pid
 	rec["render_item_id"] = render_iid
@@ -949,7 +977,6 @@ func on_furn_placed(furn: Dictionary) -> void:
 	rec["eff_w"] = eff_w
 	rec["eff_d"] = eff_d
 	_placed_furniture[uid] = rec
-	_refresh_harbor_world_visuals(Vector2i(gx, gz))
 
 
 func _resolve_render_item_id(orig_iid: String, bp_hash: String, furn_uid: String) -> String:
@@ -1050,15 +1077,13 @@ func stow_furniture(furn_uid: String) -> Dictionary:
 func on_furn_stowed(furn_uid: String, owner_fp: String) -> void:
 	var uid := furn_uid.strip_edges()
 	var hmap := _get_harbor_map()
-	var cell := Vector2i(56, 60)
 	if _placed_furniture.has(uid):
 		var rec := _placed_furniture[uid] as Dictionary
 		var pid := String(rec.get("pid", ""))
-		cell = Vector2i(int(rec.get("gx", 56)), int(rec.get("gz", 60)))
 		if hmap != null and not pid.is_empty() and hmap.placements.has(pid):
-			hmap.remove_placement(pid)
+			_track_footprint(hmap.remove_placement(pid))
 		_placed_furniture.erase(uid)
-		_refresh_harbor_world_visuals(cell)
+		_flush_furniture()
 
 	# Stand up local player if seated on this furniture
 	if kernel != null and kernel.has_method("_on_harbor_furniture_removed"):
@@ -1369,10 +1394,26 @@ func settle_web_drops(saved: bool) -> void:
 func sync_initial_ground_drops(list: Array) -> void:
 	for dv in list:
 		if dv is Dictionary:
-			on_drop_spawned(dv as Dictionary)
+			_register_drop(dv,true)
+	set_process(not _pending_drop_visuals.is_empty())
+
+
+func _process(_delta: float) -> void:
+	var deadline := Time.get_ticks_usec() + 1000
+	for i in mini(DROP_MODELS_PER_FRAME, _pending_drop_visuals.size()):
+		var uid: String = _pending_drop_visuals.pop_back()
+		var rec: Dictionary = _ground_drops[uid]
+		rec.visual_node = _spawn_ground_drop_visual(uid, rec)
+		if Time.get_ticks_usec() >= deadline:
+			break
+	set_process(not _pending_drop_visuals.is_empty())
 
 
 func on_drop_spawned(drop: Dictionary) -> void:
+	_register_drop(drop,false)
+
+
+func _register_drop(drop: Dictionary, batch: bool) -> void:
 	var drop_uid := String(drop.get("drop_uid", "")).strip_edges()
 	if drop_uid.is_empty():
 		return
@@ -1389,7 +1430,11 @@ func on_drop_spawned(drop: Dictionary) -> void:
 
 	_remove_ground_drop_visual(drop_uid)
 	var rec := drop.duplicate(true)
-	rec["visual_node"] = _spawn_ground_drop_visual(drop_uid, rec)
+	if batch:
+		rec.visual_node = null
+		_pending_drop_visuals.append(drop_uid)
+	else:
+		rec.visual_node = _spawn_ground_drop_visual(drop_uid, rec)
 	_ground_drops[drop_uid] = rec
 
 
@@ -1437,6 +1482,7 @@ func _spawn_ground_drop_visual(drop_uid: String, drop_rec: Dictionary) -> Node3D
 func _remove_ground_drop_visual(drop_uid: String) -> void:
 	if not _ground_drops.has(drop_uid):
 		return
+	_pending_drop_visuals.erase(drop_uid)
 	var rec := _ground_drops[drop_uid] as Dictionary
 	var vn := _safe_node3d(rec.get("visual_node", null))
 	if vn != null:
@@ -1771,8 +1817,11 @@ func on_blob_ready(blob_hash: String, data: Dictionary) -> void:
 					var upd := (hmap.placements[pid] as Dictionary).duplicate(true)
 					upd["item_id"] = resolved_iid
 					upd["def_id"] = resolved_iid
-					hmap.update_placement(pid, upd)
-					_refresh_harbor_world_visuals(Vector2i(int(upd.get("cx", 56)), int(upd.get("cz", 60))))
+					if not hmap.update_placement(pid, upd):
+						push_error("Harbor blueprint placement update rejected uid=%s" % fuid)
+						continue
+					_track_footprint(upd)
+			_flush_furniture()
 	if _pending_gift_bp_claims.has(h):
 		var claims: Array = _pending_gift_bp_claims[h] as Array
 		_pending_gift_bp_claims.erase(h)

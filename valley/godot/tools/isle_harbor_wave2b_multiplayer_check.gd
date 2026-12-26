@@ -445,6 +445,29 @@ func _test_phase4_escrow_shared_items_and_gifts(cat: ValleyCatalog) -> void:
 
 	# Reject pier & ocean no-place zones
 	var sh := k.harbor_shared_items
+	var drops := []
+	for i in 19:
+		drops.append({"drop_uid":"batch%d" % i,"gx":55,"gz":58,"owner_fp":"hb_0000000000000001"})
+	sh.sync_initial_ground_drops(drops)
+	_assert(sh.get_ground_drops_copy().size() == 19 and sh._pending_drop_visuals.size() == 19, "register all drops before rendering")
+	sh.on_peer_left_cleanup([], ["batch18"])
+	sh._process(0.016)
+	_assert(sh._pending_drop_visuals.size() >= 10 and sh._pending_drop_visuals.size() < 18 and not sh._ground_drops.has("batch18"), "drop visuals bounded, cancelled claims stay removed")
+	var batch := []
+	for x in range(16,88):
+		if batch.size() >= 12:
+			break
+		if sh._can_place_harbor_footprint(k.harbor_excursion.harbor_map,x,58,1,1,0,k.get_player_cell()).ok:
+			batch.append({"uid":"batch%d" % x,"item_id":"furn_camp_stool","gx":x,"gz":58,"owner_fp":"hb_0000000000000001"})
+	sh.sync_initial_placed_furniture(batch)
+	_assert(batch.size() == 12 and sh.get_placed_furniture_count() == 12 and k.world_props._stream_pending, "furniture collision registered before streamed rendering")
+	for entry in batch:
+		_assert(not k.harbor_excursion.harbor_nav.is_walkable(entry.gx,entry.gz), "batch blocks walk immediately")
+	sh.clear_runtime_scene(false,true)
+	sh.sync_initial_placed_furniture([])
+	_assert(sh._pending_drop_visuals.is_empty() and not sh.is_processing() and sh._furniture_acres.is_empty(), "empty reconnect cancels pending meshes and flushes removals")
+	for entry in batch:
+		_assert(k.harbor_excursion.harbor_nav.is_walkable(entry.gx,entry.gz), "removed batch releases walk immediately")
 	var bad_pier = sh.place_furniture_from_pocket(stool_slot, Vector2i(56, 75), Vector2i(0, 1), Vector2i(56, 76), 0)
 	_assert(not bool(bad_pier.get("ok", false)) and String(bad_pier.get("reason", "")) == "no_place_zone", "3.3 pier no-place zone rejected", bad_pier)
 	var bad_sea = sh.place_furniture_from_pocket(stool_slot, Vector2i(90, 60), Vector2i(1, 0), Vector2i(92, 60), 0)
@@ -1006,9 +1029,10 @@ func _test_review_p0_p3_fixes(cat: ValleyCatalog) -> void:
 	k._on_harbor_welcome({
 		"resumed": true,
 		"peers": [],
-		"placed_furniture": [{"uid": "f_live_1", "owner_fp": my_fp, "owner_name": "青芽", "item_id": "furn_camp_stool", "gx": 51, "gz": 56, "fp_w": 1, "fp_d": 1, "rot": 0}],
+		"placed_furniture": [{"uid": "f_live_1", "owner_fp": my_fp, "owner_name": "青芽", "item_id": "furn_camp_stool", "gx": 35, "gz": 58, "fp_w": 1, "fp_d": 1, "rot": 0}],
 		"ground_drops": [{"drop_uid": "d_still_live", "client_drop_id": "cd_still_live", "owner_fp": my_fp, "gx": 52.0, "gz": 56.0, "item": {"id": "fruit_peach", "qty": 1}}],
 	})
+	_assert(sh.get_placed_furniture_count() == 1, "resumed furniture restored on valid harbor land")
 	_assert(k.pockets.count_item("fruit_apple") == apples_before_w1, "5.5 P0-2 resumed=true consumes grace-claimed drop (ZERO 1->2 dupe!)")
 	_assert(k.nook_miles.count_harbor_escrow() == 2, "5.6 P0-2 resumed=true keeps live furniture + live unclaimed drop in escrow", k.nook_miles.count_harbor_escrow())
 

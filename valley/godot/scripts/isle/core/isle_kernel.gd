@@ -13743,7 +13743,7 @@ func _on_harbor_welcome(msg: Dictionary) -> void:
 	var drops_arr: Array = msg.get("ground_drops", []) as Array if (msg.get("ground_drops") is Array) else []
 	# P0-2: Clear stale runtime scene BEFORE syncing fresh welcome snapshot, sync placed furniture BEFORE peers so seated peers resolve frame-1 seats, then reconcile escrow!
 	if _harbor_shared_items != null:
-		harbor_shared_items.clear_runtime_scene(false)
+		harbor_shared_items.clear_runtime_scene(false,true)
 		harbor_shared_items.sync_initial_placed_furniture(furn_arr)
 		harbor_shared_items.sync_initial_ground_drops(drops_arr)
 	if _harbor_peers != null:

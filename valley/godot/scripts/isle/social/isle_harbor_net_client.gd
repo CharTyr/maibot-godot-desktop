@@ -13,6 +13,7 @@ class_name IsleHarborNetClient
 
 const IsleHarborIdentityScript = preload("res://scripts/isle/social/isle_harbor_identity.gd")
 const IsleSaveScript = preload("res://scripts/isle/core/isle_save.gd")
+const IsleTabletopSchemaScript = preload("res://scripts/isle/tabletop/isle_tabletop_schema.gd")
 
 signal state_changed(new_state: String, display_label: String)
 signal room_capacity_changed(cap: int, soft_cap: int)
@@ -1480,7 +1481,7 @@ func handle_incoming_message(msg: Dictionary) -> void:
 		"table_view":
 			var t_vw: Variant = msg.get("view", null)
 			if t_vw is Dictionary:
-				table_view_received.emit((t_vw as Dictionary).duplicate(true))
+				table_view_received.emit(IsleTabletopSchemaScript.normalize_wire_view(t_vw as Dictionary))
 		"table_action_ack":
 			table_action_ack_received.emit(msg.duplicate(true))
 		"table_left":

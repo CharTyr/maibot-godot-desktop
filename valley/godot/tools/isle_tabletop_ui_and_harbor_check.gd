@@ -81,6 +81,10 @@ func _run_all() -> void:
 	await _test_tabletop_modal_responsive_and_flows()
 	await _test_kernel_home_duo_and_pet_eviction()
 	await _test_harbor_confirmed_upload_cafe_and_recoverable_gifts()
+	await _test_p0_reboot_gift_recovery_and_idempotency()
+	await _test_p1_play_only_conservation_and_no_launder()
+	await _test_p1_online_partner_and_random_dealing()
+	await _test_p1_blank_box_general_studio_e2e()
 
 	_cleanup_tmp()
 	if _fail > 0:
@@ -683,4 +687,525 @@ func _test_harbor_confirmed_upload_cafe_and_recoverable_gifts() -> void:
 	k.shutdown_kernel()
 	root.remove_child(k)
 	k.free()
+	await process_frame
+
+
+# ==============================================================================
+# 5. [P0] Crash/Reboot Persistent Tabletop Gift Recovery + Idempotency
+# ==============================================================================
+func _test_p0_reboot_gift_recovery_and_idempotency() -> void:
+	print("-- 5. [P0] Persistent Tabletop Gift Recovery Across Reboot + Idempotency --")
+	var tmp_src := _make_tmp_dir("p0_src")
+	var k_src := IsleKernelScript.new()
+	root.add_child(k_src)
+	k_src.boot(null, PackedStringArray(["--isle-slot=slot_1", "--isle-seed=20260801", "--no-resident-gateway"]), tmp_src)
+	k_src.set_process(false)
+	if k_src.player_controller != null:
+		k_src.player_controller.set_process(false)
+	k_src.ensure_starter_tabletop_box_available()
+	var bset := k_src.ugc_registry.get_tabletop_box_bundle_set(Starter.TIDEBRIDGE_BOX_ID)
+	var box_ref := IsleHarborSharedItemsScript._build_tabletop_box_ref_from_bundle_set(bset)
+	var blobs_map: Dictionary = (bset["blobs"] as Dictionary).duplicate(true)
+	k_src.shutdown_kernel()
+	root.remove_child(k_src)
+	k_src.free()
+	await process_frame
+
+	# Boot recipient on persistent slot_1 with offline net_client so download interrupts!
+	var tmp_recv := _make_tmp_dir("p0_reboot_slot")
+	var k1 := IsleKernelScript.new()
+	root.add_child(k1)
+	var b1 := k1.boot(null, PackedStringArray(["--isle-slot=slot_1", "--isle-seed=20260802", "--no-resident-gateway"]), tmp_recv)
+	_assert(bool(b1.get("ok", false)), "5.1 Recipient boots cleanly for P0 reboot test")
+	k1.set_process(false)
+	if k1.player_controller != null:
+		k1.player_controller.set_process(false)
+
+	var drop_uid := "d_p0_interrupt_9901"
+	var granted_gift := {
+		"id": IsleUgcRegistryScript.tabletop_box_item_id(Starter.TIDEBRIDGE_BOX_ID),
+		"qty": 1,
+		"name": "潮桥湾",
+		"category": "furniture",
+		"meta": {
+			"tabletop_box_ref": box_ref,
+			"gift_from_fp": "hb_dddd000000000004",
+			"gift_from_name": "海风旅人",
+			"gift_from_home": "星沙岛",
+		},
+	}
+	var saved_net: Variant = k1.harbor_shared_items.net_client
+	k1.harbor_shared_items.net_client = null
+	k1.harbor_shared_items._accept_won_harbor_gift(granted_gift, drop_uid)
+	k1.harbor_shared_items.net_client = saved_net
+	var pend_before := k1.harbor_shared_items.get_pending_tabletop_gift_downloads()
+	var flush_r := k1.session.flush_pending_save(false, "p0_interrupt")
+	_assert(
+		pend_before.size() == 1
+		and k1.nook_miles.pending_tabletop_gifts.has(drop_uid)
+		and k1.pockets.count_item("furn_camp_stool") == 0
+		and bool(flush_r.get("ok", false)),
+		"5.2 Interrupted tabletop gift persists to v8 nook_miles.pending_tabletop_gifts before reboot",
+		[pend_before.size(), k1.nook_miles.pending_tabletop_gifts.keys(), flush_r]
+	)
+
+	# Destroy & reboot SAME save slot from scratch!
+	k1.shutdown_kernel()
+	root.remove_child(k1)
+	k1.free()
+	await process_frame
+
+	var k2 := IsleKernelScript.new()
+	root.add_child(k2)
+	var b2 := k2.boot(null, PackedStringArray(["--isle-slot=slot_1", "--isle-seed=20260802", "--no-resident-gateway"]), tmp_recv)
+	k2.set_process(false)
+	if k2.player_controller != null:
+		k2.player_controller.set_process(false)
+	var pend_after_boot := k2.harbor_shared_items.get_pending_tabletop_gift_downloads()
+	_assert(
+		bool(b2.get("ok", false))
+		and pend_after_boot.size() == 1
+		and String((pend_after_boot[0] as Dictionary).get("drop_uid", "")) == drop_uid
+		and k2.pockets.count_item("furn_camp_stool") == 0,
+		"5.3 After full shutdown & reboot, pending tabletop gift record survives intact (count == 1)",
+		[pend_after_boot, k2.nook_miles.pending_tabletop_gifts.keys()]
+	)
+
+	# Restore network blobs (including appearance_bp_hash!) and retry -> delivers full box with 0G & original author!
+	for bh_k in blobs_map.keys():
+		k2.harbor_net.inject_blob_for_test(String(bh_k), blobs_map[bh_k] as Dictionary)
+	var retry_r := k2.harbor_shared_items.retry_pending_tabletop_gift_downloads()
+	var iid := IsleUgcRegistryScript.tabletop_box_item_id(Starter.TIDEBRIDGE_BOX_ID)
+	var box_meta := k2.ugc_registry.get_tabletop_box_meta(Starter.TIDEBRIDGE_BOX_ID)
+	var lin: Dictionary = box_meta.get("lineage", {}) as Dictionary
+	var item_meta: Dictionary = {}
+	for si in range(k2.pockets.capacity):
+		var sd := k2.pockets.get_slot(si)
+		if String(sd.get("id", "")) == iid:
+			item_meta = sd.get("meta", {}) as Dictionary
+			break
+	_assert(
+		bool(retry_r.get("ok", false))
+		and int(retry_r.get("completed", 0)) == 1
+		and k2.harbor_shared_items.get_pending_tabletop_gift_downloads().is_empty()
+		and k2.nook_miles.pending_tabletop_gifts.is_empty()
+		and k2.nook_miles.has_delivered_tabletop_drop_uid(drop_uid)
+		and k2.pockets.count_item(iid) == 1
+		and bool(item_meta.get("harbor_gift", false))
+		and int(item_meta.get("sell_price_override", -1)) == 0
+		and String(lin.get("original_author_fp", "")) == "hb_7469646562726964"
+		and not bool(box_meta.get("can_edit", true)),
+		"5.4 Post-reboot retry delivers full tabletop box with harbor_gift=true, 0G & original author, clearing pending queue",
+		[retry_r, k2.pockets.count_item(iid), item_meta, box_meta]
+	)
+
+	# Idempotency: re-delivering same drop_uid MUST NOT duplicate item!
+	k2.harbor_shared_items._accept_won_harbor_gift(granted_gift, drop_uid)
+	k2.harbor_shared_items.retry_pending_tabletop_gift_downloads()
+	_assert(
+		k2.pockets.count_item(iid) == 1 and k2.nook_miles.pending_tabletop_gifts.is_empty(),
+		"5.5 Replaying same drop_uid is strictly idempotent (zero duplicate box items)",
+		k2.pockets.count_item(iid)
+	)
+
+	k2.shutdown_kernel()
+	root.remove_child(k2)
+	k2.free()
+	await process_frame
+
+
+# ==============================================================================
+# 6. [P1 #3] play_only Physical Conservation, Storage Withdraw & Post-Gift Lock
+# ==============================================================================
+func _test_p1_play_only_conservation_and_no_launder() -> void:
+	print("-- 6. [P1 #3] play_only Gift Conservation, Storage Move & Post-Gift Lockout --")
+	var tmp_root := _make_tmp_dir("p1_play_only")
+	var k := IsleKernelScript.new()
+	root.add_child(k)
+	k.boot(null, PackedStringArray(["--isle-slot=slot_1", "--isle-seed=20260803", "--no-resident-gateway"]), tmp_root)
+	k.set_process(false)
+	if k.player_controller != null:
+		k.player_controller.set_process(false)
+
+	# Register a gifted play_only box (no physical item yet!) -> Lobby hides take_pocket AND grant refuses!
+	var po_box := Starter.load_tidebridge_full_box()
+	po_box["box_id"] = "box_po_conserve"
+	po_box["license"] = "play_only"
+	var po_pk := Schema.pack_box_to_bundles(po_box)
+	k.ugc_registry.receive_gifted_tabletop_box(po_pk["manifest"] as Dictionary, po_pk["blobs"] as Dictionary, "hb_eeee000000000005", "赠礼者", "box_po_conserve", 1)
+	var po_iid := k.ugc_registry.ensure_tabletop_box_runtime_item("box_po_conserve")
+
+	k.open_tabletop_hub("box_po_conserve")
+	var modal := k.ui_root.tabletop_modal
+	modal.adapt_to_viewport(Vector2(660.0, 414.0))
+	var blocked_r := k.grant_tabletop_box_to_pocket("box_po_conserve")
+	_assert(
+		not modal._hit_rects.has("take_pocket")
+		and not bool(blocked_r.get("ok", true))
+		and k.pockets.count_item(po_iid) == 0,
+		"6.1 Gifted play_only box with 0 physical entities hides take_pocket & refuses minting",
+		[modal._hit_rects.has("take_pocket"), blocked_r, k.pockets.count_item(po_iid)]
+	)
+
+	# Place the 1 physical gifted original in Home Storage (with harbor_gift: true, sell_price_override: 0)
+	k.home.storage_items.append({
+		"id": po_iid,
+		"qty": 1,
+		"durability": 0,
+		"variant": "",
+		"meta": {
+			"tabletop_box_id": "box_po_conserve",
+			"tabletop_box_title": "潮桥湾",
+			"harbor_gift": true,
+			"sell_price_override": 0,
+			"gift_from_fp": "hb_eeee000000000005",
+		},
+	})
+	k.open_tabletop_hub("box_po_conserve")
+	modal.adapt_to_viewport(Vector2(660.0, 414.0))
+	_assert(modal._hit_rects.has("take_pocket"), "6.2 When original play_only box is in Home Storage, take_pocket offers withdraw")
+	var wd_r := k.grant_tabletop_box_to_pocket("box_po_conserve")
+	var pocket_meta: Dictionary = {}
+	for si in range(k.pockets.capacity):
+		var sd := k.pockets.get_slot(si)
+		if String(sd.get("id", "")) == po_iid:
+			pocket_meta = sd.get("meta", {}) as Dictionary
+			break
+	# Second take MUST fail (`already_in_pocket`) -> never duplicates!
+	var dup_r := k.grant_tabletop_box_to_pocket("box_po_conserve")
+	_assert(
+		bool(wd_r.get("ok", false))
+		and bool(wd_r.get("moved_original", false))
+		and k.home.storage_items.is_empty()
+		and k.pockets.count_item(po_iid) == 1
+		and bool(pocket_meta.get("harbor_gift", false))
+		and int(pocket_meta.get("sell_price_override", -1)) == 0
+		and not bool(dup_r.get("ok", true))
+		and k.pockets.count_item(po_iid) == 1,
+		"6.3 Taking from storage MOVES original preserving harbor_gift & 0G, and repeat click never duplicates",
+		[wd_r, pocket_meta, dup_r, k.pockets.count_item(po_iid)]
+	)
+
+	# Simulate gifting original away via Harbor drop claimed by another peer -> permanently transfers ownership!
+	var slot_i := -1
+	for si2 in range(k.pockets.capacity):
+		if String(k.pockets.get_slot(si2).get("id", "")) == po_iid:
+			slot_i = si2
+			break
+	var snap_d := k.pockets.get_slot(slot_i).duplicate(true)
+	k.pockets.remove_slot(slot_i, 1)
+	k.nook_miles.add_harbor_escrow({
+		"escrow_id": "hd_po_1",
+		"kind": "drop",
+		"furn_uid": "",
+		"drop_uid": "d_po_given_1",
+		"client_drop_id": "hd_po_1",
+		"slot_snapshot": snap_d,
+	})
+	var my_fp := k.harbor_shared_items._my_fp_id()
+	k.harbor_shared_items.on_drop_claimed({
+		"drop_uid": "d_po_given_1",
+		"client_drop_id": "hd_po_1",
+		"owner_fp": my_fp,
+		"claimer_fp": "hb_ffff000000000006",
+		"reclaimed": false,
+		"granted_item": {},
+	})
+	k.open_tabletop_hub("box_po_conserve")
+	modal.adapt_to_viewport(Vector2(660.0, 414.0))
+	var after_give_r := k.grant_tabletop_box_to_pocket("box_po_conserve")
+	_assert(
+		not modal._hit_rects.has("take_pocket")
+		and not bool(after_give_r.get("ok", true))
+		and k.pockets.count_item(po_iid) == 0,
+		"6.4 Once play_only box is gifted away and claimed, take_pocket is locked & cannot re-mint",
+		[modal._hit_rects.has("take_pocket"), after_give_r, k.pockets.count_item(po_iid)]
+	)
+
+	k.shutdown_kernel()
+	root.remove_child(k)
+	k.free()
+	await process_frame
+
+
+# ==============================================================================
+# 7. [P1 #4 & #5] Online Partner Anti-Steal + Real Randomized Dealing
+# ==============================================================================
+func _test_p1_online_partner_and_random_dealing() -> void:
+	print("-- 7. [P1 #4 & #5] Online Partner Lease Anti-Steal & Randomized Dealing --")
+	var tmp_root := _make_tmp_dir("p1_partner_rng")
+	var k := IsleKernelScript.new()
+	root.add_child(k)
+	k.boot(null, PackedStringArray(["--isle-slot=slot_1", "--isle-seed=20260804", "--no-resident-gateway"]), tmp_root)
+	k.set_process(false)
+	if k.player_controller != null:
+		k.player_controller.set_process(false)
+	k.ensure_starter_tabletop_box_available()
+	var fp := k._get_local_tabletop_player_id()
+
+	# 7.1 Give starter_uchi a live online lease -> kernel detects online Agent & NEVER steals turn!
+	k.resident_gateway._leases["starter_uchi"] = {"lease_id": "lease_partner_online", "expires_ms": Time.get_ticks_msec() + 60000}
+	_assert(
+		k.resident_gateway.is_resident_ai_online("starter_uchi") and k._is_partner_controlled_by_external_agent(),
+		"7.1 Kernel accurately detects starter_uchi active online Agent lease"
+	)
+	var opened := k.open_home_tabletop_with_partner(Starter.TIDEBRIDGE_BOX_ID, Starter.GAME_HARBOR_SECRET_CARDS, "rules", true)
+	var tid := String(opened.get("table_id", ""))
+	var hero_v0 := k.tabletop_bridge.get_view(tid, fp)
+	k._on_tabletop_action_requested(tid, {"op": "end_turn", "seat_id": "seat_0", "expected_rev": int(hero_v0["state_rev"]), "req_id": "p1_online_end"})
+	var hero_v1 := k.tabletop_bridge.get_view(tid, fp)
+	var defer_r := k.step_offline_partner_tabletop_turn(tid)
+	_assert(
+		String(hero_v1.get("turn_seat", "")) == "seat_1"
+		and not bool(hero_v1.get("is_my_turn", true))
+		and int(hero_v1.get("state_rev", 0)) == int(hero_v0.get("state_rev", 0)) + 1
+		and bool(defer_r.get("ok", false))
+		and bool(defer_r.get("deferred_to_agent", false)),
+		"7.2 With online partner lease, turn stays cleanly on seat_1 and offline logic defers to Agent",
+		[hero_v0.get("state_rev"), hero_v1.get("state_rev"), hero_v1.get("turn_seat"), defer_r]
+	)
+	# Only advances back when partner Agent explicitly submits end_turn!
+	var agent_act := k.tabletop_bridge.submit_action(tid, {"op": "end_turn", "seat_id": "seat_1", "expected_rev": int(hero_v1["state_rev"]), "req_id": "agent_end"})
+	var hero_v2 := k.tabletop_bridge.get_view(tid, fp)
+	_assert(
+		bool(agent_act.get("ok", false)) and String(hero_v2.get("turn_seat", "")) == "seat_0",
+		"7.3 Turn returns to seat_0 only after online partner Agent submits its own action",
+		[agent_act, hero_v2.get("turn_seat")]
+	)
+	k.tabletop_bridge.close_table(tid, fp)
+	k.resident_gateway._leases.erase("starter_uchi")
+
+	# 7.2 Real randomized dealing: 5 unseeded official home matches MUST NOT all deal identical opening hands!
+	var hand_sigs: Dictionary = {}
+	for _i in range(5):
+		var om := k.open_home_tabletop_with_partner(Starter.TIDEBRIDGE_BOX_ID, Starter.GAME_HARBOR_SECRET_CARDS, "rules", true)
+		var mtid := String(om.get("table_id", ""))
+		var hv := k.tabletop_bridge.get_view(mtid, fp)
+		var pv := k.tabletop_bridge.get_view(mtid, "starter_uchi")
+		var sig_parts: PackedStringArray = PackedStringArray()
+		for c1 in (hv.get("my_hand", []) as Array):
+			sig_parts.append(String((c1 as Dictionary).get("template_id", "")))
+		sig_parts.append("|")
+		for c2 in (pv.get("my_hand", []) as Array):
+			sig_parts.append(String((c2 as Dictionary).get("template_id", "")))
+		hand_sigs[",".join(sig_parts)] = true
+		k.tabletop_bridge.close_table(mtid, fp)
+	_assert(
+		hand_sigs.size() >= 2,
+		"7.4 Five unseeded official home matches produce varied randomized opening hands",
+		hand_sigs.keys()
+	)
+
+	# 7.3 Explicit rng_seed=12345 MUST stay 100% deterministic!
+	var det_hands: Array[String] = []
+	for _j in range(2):
+		var od := k.open_home_tabletop_with_partner(Starter.TIDEBRIDGE_BOX_ID, Starter.GAME_HARBOR_SECRET_CARDS, "rules", true, 12345)
+		var dtid := String(od.get("table_id", ""))
+		var hv_d := k.tabletop_bridge.get_view(dtid, fp)
+		var parts_d: PackedStringArray = PackedStringArray()
+		for cd in (hv_d.get("my_hand", []) as Array):
+			parts_d.append(String((cd as Dictionary).get("template_id", "")))
+		det_hands.append(",".join(parts_d))
+		k.tabletop_bridge.close_table(dtid, fp)
+	_assert(
+		det_hands.size() == 2 and det_hands[0] == det_hands[1] and not det_hands[0].is_empty(),
+		"7.5 Explicit rng_seed=12345 reproduces 100% identical deterministic opening hands",
+		det_hands
+	)
+
+	k.shutdown_kernel()
+	root.remove_child(k)
+	k.free()
+	await process_frame
+
+
+# ==============================================================================
+# 8. [P1 #6] Blank-Box General Studio Editor Full End-to-End Authoring Flow
+# ==============================================================================
+func _test_p1_blank_box_general_studio_e2e() -> void:
+	print("-- 8. [P1 #6] Blank-Box General Studio Editor -> Save -> Rules Match E2E --")
+	var cat := ValleyCatalog.new()
+	cat.load_all()
+	var db := IsleContentDBScript.new()
+	db.load_all()
+	var reg := IsleUgcRegistryScript.new()
+	reg.setup(db, cat, null, "slot_1", true)
+	# Seed 2 woodcraft sketches to verify multi-sketch selection & multi-instance placement!
+	reg.sketches.append({"id": "sk_lantern", "name": "木灯柱", "dim": 8, "mount_mode": "ground", "rle": "1:1,511:0", "rev": 1, "author": "player", "status": "wip"})
+	reg.sketches.append({"id": "sk_arch", "name": "木拱桥", "dim": 8, "mount_mode": "ground", "rle": "2:2,510:0", "rev": 1, "author": "player", "status": "wip"})
+
+	var bridge := BridgeScript.new()
+	bridge.setup(reg, null, "hb_aaaa000000000001", "麦麦")
+	var modal := ModalScript.new()
+	root.add_child(modal)
+	modal.setup(reg, bridge, cat, db, "hb_aaaa000000000001", "麦麦")
+	var saved_box_id_holder := [""]
+	modal.box_save_requested.connect(func(_mode: String, _parent: String, dbox: Dictionary) -> void:
+		var sr := reg.register_tabletop_box(dbox, "hb_aaaa000000000001", "麦麦", 1)
+		if bool(sr.get("ok", false)):
+			saved_box_id_holder[0] = String(sr["box_id"])
+	)
+
+	var click_btn := func(btn_key: String) -> bool:
+		modal._compute_layout()
+		if not modal._hit_rects.has(btn_key):
+			return false
+		modal._handle_click((modal._hit_rects[btn_key] as Rect2).get_center())
+		return true
+
+	# Start from a brand-new blank box!
+	var new_r := modal.open_studio("new", "")
+	modal.adapt_to_viewport(Vector2(980.0, 620.0))
+	await process_frame
+	_assert(bool(new_r.get("ok", false)), "8.1 Blank tabletop box opens in Studio")
+
+	# Tab 2 (board): select terrain "beacon", set on_enter score +2, tag stop_02 as beacon, cycle & place 2nd sketch instance!
+	modal._studio_tab = "board"
+	modal._compute_layout()
+	# Ensure _studio_selected_terrain_tag is "beacon" (default), raise on_enter score 0 -> +2
+	_assert(click_btn.call("studio_terrain_enter_plus") and click_btn.call("studio_terrain_enter_plus"), "8.2a Studio Tab 2 sets beacon on_enter score to +2")
+	_assert(click_btn.call("studio_stop_tag_1"), "8.2b Studio Tab 2 tags stop_02 with beacon terrain tag")
+	# Cycle to 2nd woodcraft sketch ("木拱桥") and place 2 instances, then remove 1
+	_assert(
+		click_btn.call("studio_sketch_cycle")
+		and click_btn.call("studio_place_sketch")
+		and click_btn.call("studio_place_sketch")
+		and click_btn.call("studio_remove_sketch"),
+		"8.2c Studio Tab 2 cycles non-first woodcraft sketch and places/removes miniature instances"
+	)
+	var bd_d := modal._draft_box["board"] as Dictionary
+	_assert(
+		String(bd_d.get("kind", "")) == "voxel_3d"
+		and (bd_d.get("inline_sketches", {}) as Dictionary).has("wc_sk_arch")
+		and (bd_d.get("inline_instances", []) as Array).size() == 1,
+		"8.2d Board draft holds selected 2nd woodcraft sketch & placed miniature instance",
+		[bd_d.get("kind"), (bd_d.get("inline_sketches", {}) as Dictionary).keys(), (bd_d.get("inline_instances", []) as Array).size()]
+	)
+
+	# Tab 3 (kit): Piece subtab -> boost stamina & configure active skill to add_stop_tag("beacon")!
+	modal._studio_tab = "kit"
+	modal._studio_kit_subtab = "piece"
+	modal._compute_layout()
+	click_btn.call("kit_piece_stam_plus") # stamina 2 -> 3
+	# Cycle skill effect: add_score -> add_piece_attr -> add_stop_tag ("beacon")
+	click_btn.call("kit_skill_eff_op")
+	click_btn.call("kit_skill_eff_op")
+	var p0_sk: Dictionary = (((modal._draft_box["shared_kit"] as Dictionary)["piece_templates"] as Array)[0] as Dictionary)["skills"][0] as Dictionary
+	var p0_eff: Dictionary = (p0_sk["effects"] as Array)[0] as Dictionary
+	_assert(
+		String(p0_eff.get("op", "")) == "add_stop_tag" and String(p0_eff.get("tag", "")) == "beacon",
+		"8.3 Piece active skill configured to real linkage effect add_stop_tag(beacon)",
+		p0_eff
+	)
+
+	# Tab 3 (kit): Card subtab -> create new card (auto-added to initial_setup.decks!), raise deck qty, set effect = set_dice_mod!
+	modal._studio_kit_subtab = "card"
+	modal._compute_layout()
+	_assert(click_btn.call("kit_add_card"), "8.4a Added custom card in Studio")
+	var cards_a: Array = (modal._draft_box["shared_kit"] as Dictionary)["card_templates"] as Array
+	var new_card_d := cards_a[-1] as Dictionary
+	var new_card_id := String(new_card_d["id"])
+	var qty_after_add := modal._get_card_deck_qty(new_card_id)
+	click_btn.call("kit_card_deck_plus") # 2 -> 3
+	# Cycle card effect: add_score -> add_piece_attr -> add_stop_tag -> remove_stop_tag -> set_dice_mod!
+	for _k in range(4):
+		click_btn.call("kit_card_eff_op")
+	click_btn.call("kit_card_eff_plus") # delta 2 -> 3
+	var new_card_eff: Dictionary = (new_card_d["effects"] as Array)[0] as Dictionary
+	_assert(
+		qty_after_add == 2
+		and modal._get_card_deck_qty(new_card_id) == 3
+		and String(new_card_eff.get("op", "")) == "set_dice_mod"
+		and float(new_card_eff.get("delta", 0.0)) >= 3.0,
+		"8.4b New custom card auto-inserts into deck (qty 2->3) & configures real set_dice_mod linkage effect",
+		[qty_after_add, modal._get_card_deck_qty(new_card_id), new_card_eff]
+	)
+	# Make deck contain ONLY our new custom card so our playtest draw guarantees drawing it!
+	modal._set_card_deck_qty("card_step_boost", 0)
+
+	# Tab 4 (rules): Compose a custom Event -> Condition -> Action rule (piece_skill -> none -> add_score +3)!
+	modal._studio_tab = "rules"
+	modal._compute_layout()
+	# Cycle event from stop_enter -> ... -> piece_skill
+	while modal._rule_draft_event != "piece_skill":
+		click_btn.call("rule_ev_cycle")
+	# Cycle condition to "none"
+	while modal._rule_draft_cond_op != "none":
+		click_btn.call("rule_cond_cycle")
+	# Action is add_score (val=2); bump +1 -> +3 and commit rule!
+	click_btn.call("rule_act_plus")
+	_assert(click_btn.call("studio_add_rule"), "8.5a Added general declarative Event->Condition->Action rule")
+
+	# Audit Studio Tabs 1-4 + Kit Subtabs at BOTH 540x360 AND 1320x828 -> ZERO overflow violations!
+	for tab_chk in ["box", "board", "kit", "rules"]:
+		modal._studio_tab = tab_chk
+		for vp_chk in [Vector2(540.0, 360.0), Vector2(1320.0, 828.0)]:
+			modal.adapt_to_viewport(vp_chk)
+			await process_frame
+			var aud_c := modal.get_layout_audit()
+			_assert(aud_c.is_empty(), "8.5b General Studio tab '%s' zero-overflow at %dx%d" % [tab_chk, int(vp_chk.x), int(vp_chk.y)], aud_c)
+
+	# Save finished custom box & play a REAL rules match executing every custom piece/card/terrain/rule!
+	var save_r := modal._commit_studio_save()
+	var saved_id: String = String(saved_box_id_holder[0])
+	_assert(bool(save_r.get("ok", false)) and not saved_id.is_empty(), "8.6 Custom authored blank box passes validation & saves to ugc_registry", [save_r, saved_id])
+
+	var custom_open := bridge.open_table({
+		"box_id": saved_id,
+		"game_id": "main_game",
+		"play_mode": "rules",
+		"venue": "home_indoor",
+		"seats": [{"seat_id": "seat_0", "player_id": "hb_aaaa000000000001", "display_name": "麦麦"}],
+		"auto_start": true,
+		"rng_seed": 777,
+	})
+	var ctid := String(custom_open.get("table_id", ""))
+	var cv0 := bridge.get_view(ctid, "hb_aaaa000000000001")
+	var hand0: Array = cv0.get("my_hand", []) as Array
+	var my_custom_card_uid := ""
+	for hc in hand0:
+		if String((hc as Dictionary).get("template_id", "")) == new_card_id:
+			my_custom_card_uid = String((hc as Dictionary).get("card_uid", ""))
+			break
+	_assert(bool(custom_open.get("ok", false)) and not my_custom_card_uid.is_empty(), "8.7 Saved custom box opens in rules mode & deals custom card from deck", [custom_open, hand0])
+
+	# Play custom linkage card (set_dice_mod +3 on f_calm) -> verify effective die probability rises!
+	var die_before: Array = ((cv0["dice"] as Dictionary)["custom_die"] as Dictionary)["faces"] as Array
+	var p_before := float((die_before[0] as Dictionary).get("probability", 0.0))
+	var play_c := bridge.submit_action(ctid, {"op": "play_card", "seat_id": "seat_0", "card_uid": my_custom_card_uid, "expected_rev": int(cv0["state_rev"])})
+	var cv1 := bridge.get_view(ctid, "hb_aaaa000000000001")
+	var die_after: Array = ((cv1["dice"] as Dictionary)["custom_die"] as Dictionary)["faces"] as Array
+	var p_after := float((die_after[0] as Dictionary).get("probability", 0.0))
+	_assert(
+		bool(play_c.get("ok", false)) and p_after > p_before + 0.1,
+		"8.8 Playing authored linkage card boosts live effective die face probability",
+		[p_before, p_after]
+	)
+
+	# Cast custom piece active skill (add_stop_tag("beacon") on stop_01 + custom piece_skill rule -> +3 score!)
+	var puid0 := String(((cv1["pieces"] as Array)[0] as Dictionary)["uid"])
+	var sk_act := bridge.submit_action(ctid, {"op": "use_skill", "seat_id": "seat_0", "piece_uid": puid0, "skill_id": "cheer_boost", "expected_rev": int(cv1["state_rev"])})
+	var cv2 := bridge.get_view(ctid, "hb_aaaa000000000001")
+	var stop01_has_beacon := false
+	for stv in (cv2["board_stops"] as Array):
+		if String((stv as Dictionary)["id"]) == "stop_01":
+			stop01_has_beacon = ((stv as Dictionary)["terrain_tags"] as Array).has("beacon")
+	var sc_after_skill := int((cv2["scores"] as Dictionary).get("seat_0", 0))
+	_assert(
+		bool(sk_act.get("ok", false)) and stop01_has_beacon and sc_after_skill == 3,
+		"8.9 Casting authored skill tags stop_01 as beacon AND fires custom declarative piece_skill rule (+3 score)",
+		[sk_act, stop01_has_beacon, sc_after_skill]
+	)
+
+	# Move piece to stop_02 (tagged "beacon" with custom on_enter +2 score -> reaches 5 -> wins!)
+	var mv_act := bridge.submit_action(ctid, {"op": "move_piece", "seat_id": "seat_0", "piece_uid": puid0, "to_stop": "stop_02", "expected_rev": int(cv2["state_rev"])})
+	var cv3 := bridge.get_view(ctid, "hb_aaaa000000000001")
+	var sc_after_move := int((cv3["scores"] as Dictionary).get("seat_0", 0))
+	_assert(
+		bool(mv_act.get("ok", false)) and sc_after_move >= 5 and bool(cv3.get("ended", false)),
+		"8.10 Moving onto custom beacon terrain executes on_enter_effects (+2 score) & triggers victory cleanly",
+		[mv_act, sc_after_move, cv3.get("ended"), cv3.get("win_reason")]
+	)
+
+	modal.queue_free()
 	await process_frame

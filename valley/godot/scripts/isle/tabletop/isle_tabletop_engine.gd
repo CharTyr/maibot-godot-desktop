@@ -34,6 +34,19 @@ var _action_steps: int = 0
 var _emitted_events: Array[Dictionary] = []
 var _session_active: bool = false
 
+static var _runtime_seed_seq: int = 0
+
+
+static func _generate_runtime_seed_u32() -> int:
+	_runtime_seed_seq += 1
+	var rng := RandomNumberGenerator.new()
+	rng.randomize()
+	var r1 := rng.randi() & 0xFFFFFFFF
+	var r2 := rng.randi() & 0xFFFFFFFF
+	var ticks := int(Time.get_ticks_usec()) & 0xFFFFFFFF
+	var mixed := (r1 ^ ((ticks * 2654435761) & 0xFFFFFFFF) ^ ((r2 << 7) & 0xFFFFFFFF) ^ ((_runtime_seed_seq * 0x9E3779B9) & 0xFFFFFFFF)) & 0xFFFFFFFF
+	return mixed if mixed != 0 else 0x9E3779B9
+
 
 func is_active() -> bool:
 	return _session_active
@@ -231,7 +244,7 @@ func start_session(
 			elif ss_d.has("default"):
 				scores_map[sid2] = int(ss_d["default"])
 
-	var seed_u32: int = (rng_seed if rng_seed != 0 else 20260501) & 0xFFFFFFFF
+	var seed_u32: int = (rng_seed & 0xFFFFFFFF) if rng_seed != 0 else _generate_runtime_seed_u32()
 	if seed_u32 == 0:
 		seed_u32 = 0x9E3779B9
 	var resolved_tid := table_id.strip_edges()

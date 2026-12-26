@@ -817,6 +817,130 @@ func _execute_op(k: Node, op: String, cmd: Dictionary) -> Dictionary:
 			"pockets": _summarize_pockets(k),
 		}
 
+	if op == "open_tabletop_hub_lobby":
+		var box_id := String(cmd.get("box_id", IsleTabletopStarterScript.TIDEBRIDGE_BOX_ID))
+		k.open_tabletop_hub(box_id)
+		k._harbor_table_ui_requested = true
+		var tm: Control = k.ui_root.tabletop_modal
+		tm.adapt_to_viewport(Vector2(1280.0, 720.0))
+		await process_frame
+		return {
+			"ok": bool(tm.is_open) and String(tm.screen_mode) == "lobby",
+			"is_open": bool(tm.is_open),
+			"screen_mode": String(tm.screen_mode),
+			"hit_keys": tm._hit_rects.keys(),
+		}
+
+	if op == "inspect_tabletop_modal":
+		var is_mounted := k.ui_root != null and k.ui_root._tabletop_modal != null and is_instance_valid(k.ui_root._tabletop_modal)
+		if not is_mounted:
+			return {"ok": true, "mounted": false, "is_open": false, "screen_mode": ""}
+		var tm: Control = k.ui_root.tabletop_modal
+		tm._compute_layout()
+		return {
+			"ok": true,
+			"mounted": true,
+			"is_open": bool(tm.is_open),
+			"screen_mode": String(tm.screen_mode),
+			"active_table_id": String(tm._active_table_id),
+			"hit_keys": tm._hit_rects.keys(),
+			"pending_action_kind": String(tm._pending_action_kind),
+			"my_hand_count": (tm._active_view.get("my_hand", []) as Array).size() if tm._active_view.get("my_hand") is Array else 0,
+		}
+
+	if op == "ui_play_targeted_player_card":
+		var tid := String(cmd.get("table_id", ""))
+		var tm: Control = k.ui_root.tabletop_modal
+		if tm == null or not bool(tm.is_open) or String(tm.screen_mode) != "play":
+			return {"ok": false, "reason": "modal_not_in_play", "screen_mode": String(tm.screen_mode) if tm != null else ""}
+		tm.adapt_to_viewport(Vector2(1280.0, 720.0))
+		await process_frame
+
+		# Ensure Host has a player-targeted card in hand (draw via real UI quick_draw if needed, up to 4 times)
+		var find_player_card_idx := func() -> int:
+			var hand_a: Array = tm._active_view.get("my_hand", []) as Array if tm._active_view.get("my_hand") is Array else []
+			for i in range(hand_a.size()):
+				if hand_a[i] is Dictionary and String((hand_a[i] as Dictionary).get("target_kind", "none")) == "player":
+					return i
+			return -1
+
+		var card_idx: int = int(find_player_card_idx.call())
+		var draws_done := 0
+		while card_idx < 0 and draws_done < 4:
+			var before_v_d := _table_view_log.size()
+			var before_ack_d := _table_action_ack_log.size()
+			tm._compute_layout()
+			if not tm._hit_rects.has("quick_draw"):
+				break
+			tm._handle_click((tm._hit_rects["quick_draw"] as Rect2).get_center())
+			await _wait_until(func() -> bool:
+				return _table_view_log.size() > before_v_d and _table_action_ack_log.size() > before_ack_d
+			, 6.0)
+			await process_frame
+			draws_done += 1
+			card_idx = int(find_player_card_idx.call())
+
+		if card_idx < 0:
+			return {"ok": false, "reason": "no_player_targeted_card_in_hand", "draws_done": draws_done, "my_hand": tm._active_view.get("my_hand", [])}
+
+		# Step 1: Click the real targeted card button in IsleTabletopModal!
+		tm._dock_scroll = 0.0
+		tm._compute_layout()
+		var card_key := "hand_card_%d" % card_idx
+		if not tm._hit_rects.has(card_key):
+			return {"ok": false, "reason": "card_hitbox_missing", "card_key": card_key, "hit_keys": tm._hit_rects.keys()}
+		var card_payload: Dictionary = (tm._hit_payloads.get(card_key, {}) as Dictionary).duplicate(true)
+		tm._handle_click((tm._hit_rects[card_key] as Rect2).get_center())
+		await process_frame
+
+		# Step 2: Verify seat target buttons (`target_player_*`) were generated cleanly with ZERO SCRIPT ERROR!
+		var target_keys: Array[String] = []
+		var opp_target_key := ""
+		var my_seat := String(tm._get_my_seat_id())
+		for hk in tm._hit_rects.keys():
+			var hks := String(hk)
+			if hks.begins_with("target_player_"):
+				target_keys.append(hks)
+				var tp: Dictionary = tm._hit_payloads.get(hks, {}) as Dictionary
+				var t_sid := String(tp.get("seat_id", ""))
+				if not t_sid.is_empty() and t_sid != my_seat and opp_target_key.is_empty():
+					opp_target_key = hks
+		if opp_target_key.is_empty() and not target_keys.is_empty():
+			opp_target_key = target_keys[0]
+		if target_keys.size() < 2 or opp_target_key.is_empty():
+			return {
+				"ok": false,
+				"reason": "seat_target_buttons_missing",
+				"target_keys": target_keys,
+				"hit_keys": tm._hit_rects.keys(),
+			}
+
+		# Step 3: Click the opponent seat target button through real modal UI & wait for server ACK + view!
+		var chosen_target_seat := String((tm._hit_payloads.get(opp_target_key, {}) as Dictionary).get("seat_id", ""))
+		var before_ack := _table_action_ack_log.size()
+		var before_view := _table_view_log.size()
+		var rev_before := int(tm._active_view.get("state_rev", 0))
+		tm._handle_click((tm._hit_rects[opp_target_key] as Rect2).get_center())
+		var ok_play := await _wait_until(func() -> bool:
+			return _table_action_ack_log.size() > before_ack and _table_view_log.size() > before_view
+		, float(cmd.get("timeout_s", 8.0)))
+		await process_frame
+		var ack_d: Dictionary = _table_action_ack_log.back() if _table_action_ack_log.size() > before_ack else {}
+		var view_d: Dictionary = _table_view_log.back() if _table_view_log.size() > before_view else {}
+		return {
+			"ok": ok_play and bool(ack_d.get("ok", false)) and int(view_d.get("state_rev", 0)) > rev_before,
+			"card_name": String(card_payload.get("name", "")),
+			"card_uid": String(card_payload.get("card_uid", "")),
+			"target_keys": target_keys,
+			"chosen_target_seat": chosen_target_seat,
+			"draws_done": draws_done,
+			"rev_before": rev_before,
+			"rev_after": int(view_d.get("state_rev", 0)),
+			"control_gen": int(k._harbor_table_control_gen),
+			"ack": ack_d,
+			"view": view_d,
+		}
+
 	if op == "inspect_state":
 		return {
 			"ok": true,

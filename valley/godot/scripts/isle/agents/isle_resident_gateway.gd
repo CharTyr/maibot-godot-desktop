@@ -4254,10 +4254,10 @@ func _on_bridge_table_updated(table_id: String, state_rev: int) -> void:
 		var sd2 := sv2 as Dictionary
 		if String(sd2.get("seat_id", "")) != turn_seat:
 			continue
-		if not bool(sd2.get("is_agent", false)):
-			return
 		var target_cid := _tabletop_id_to_resident_cid(String(sd2.get("player_id", "")))
 		if target_cid.is_empty():
+			return
+		if not bool(sd2.get("is_agent", false)) and not is_resident_ai_online(target_cid):
 			return
 		var turn_key := "%s:%d:%s" % [table_id, state_rev, target_cid]
 		if _tabletop_notified_turns.has(turn_key):

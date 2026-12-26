@@ -33,6 +33,7 @@ import {
   fisherYatesShuffle,
   sampleEffectiveDie,
   startTabletopSession,
+  validateRemixAgainstParent,
   validateTabletopBoxManifest,
 } from "../../src/tabletop_engine";
 import {
@@ -1719,5 +1720,292 @@ describe("RoomDO Tabletop Integration: Blobs, Cafe Pocket Isolation, 3-Peer Wire
       t: "error",
       code: "table_limit_reached",
     });
+  });
+
+  it("verifies remix lineage and license inheritance against trusted parent blob in RoomDO handleTableOpen", async () => {
+    const h = createRoomHarness();
+    const idHost = await generateTestIdentity();
+    const host = await h.connectPeer(idHost, { name: "二创旅人", zone: "cafe", cx: 0, cz: 5 });
+
+    const makeLineageBox = (opts: {
+      boxId: string;
+      title: string;
+      license: "play_only" | "allow_copy" | "allow_remix";
+      boxVersion?: number;
+      lineage: Record<string, unknown>;
+    }): Record<string, unknown> => {
+      const base = makeCliffAndCardsManifest({ license: opts.license });
+      delete base.original_author_fp;
+      delete base.original_author_name;
+      return {
+        ...base,
+        box_id: opts.boxId,
+        title: opts.title,
+        box_version: opts.boxVersion ?? 1,
+        license: opts.license,
+        lineage: opts.lineage,
+      };
+    };
+
+    const parentAllowRemix = makeLineageBox({
+      boxId: "box_parent_rmx",
+      title: "原作潮桥",
+      license: "allow_remix",
+      boxVersion: 2,
+      lineage: {
+        original_author_fp: AUTHOR_FP,
+        original_author_name: "麦麦工坊",
+        original_box_hash: "",
+        current_author_fp: AUTHOR_FP,
+        current_author_name: "麦麦工坊",
+        forked_from_hash: "",
+        ancestors: [],
+      },
+    });
+    const parentRemixHash = await h.uploadBlobJson(parentAllowRemix);
+
+    const parentPlayOnly = makeLineageBox({
+      boxId: "box_parent_po",
+      title: "只读原作",
+      license: "play_only",
+      lineage: {
+        original_author_fp: AUTHOR_FP,
+        original_author_name: "麦麦工坊",
+        original_box_hash: "",
+        current_author_fp: AUTHOR_FP,
+        current_author_name: "麦麦工坊",
+        forked_from_hash: "",
+        ancestors: [],
+      },
+    });
+    const parentPlayOnlyHash = await h.uploadBlobJson(parentPlayOnly);
+
+    const parentAllowCopy = makeLineageBox({
+      boxId: "box_parent_cp",
+      title: "仅复制原作",
+      license: "allow_copy",
+      lineage: {
+        original_author_fp: AUTHOR_FP,
+        original_author_name: "麦麦工坊",
+        original_box_hash: "",
+        current_author_fp: AUTHOR_FP,
+        current_author_name: "麦麦工坊",
+        forked_from_hash: "",
+        ancestors: [],
+      },
+    });
+    const parentAllowCopyHash = await h.uploadBlobJson(parentAllowCopy);
+
+    const validChild = makeLineageBox({
+      boxId: "box_child_valid",
+      title: "原作潮桥·改",
+      license: "allow_remix",
+      lineage: {
+        original_author_fp: AUTHOR_FP,
+        original_author_name: "麦麦工坊",
+        original_box_hash: parentRemixHash,
+        current_author_fp: idHost.fp_id,
+        current_author_name: "二创旅人",
+        forked_from_hash: parentRemixHash,
+        ancestors: [
+          {
+            author_fp: AUTHOR_FP,
+            author_name: "麦麦工坊",
+            box_hash: parentRemixHash,
+            title: "原作潮桥",
+            box_version: 2,
+          },
+        ],
+      },
+    });
+    const validChildHash = await h.uploadBlobJson(validChild);
+
+    // Direct unit check for validateRemixAgainstParent
+    const pv = validateTabletopBoxManifest(parentAllowRemix);
+    const cv = validateTabletopBoxManifest(validChild);
+    expect(pv.ok && cv.ok).toBe(true);
+    if (pv.ok && cv.ok) {
+      expect(validateRemixAgainstParent(pv.manifest, cv.manifest, parentRemixHash)).toMatchObject({
+        ok: true,
+        parent_hash: parentRemixHash,
+        ancestor_depth: 1,
+      });
+    }
+
+    // 1) Missing parent blob -> remix_parent_not_found
+    const missingParentHash = "d".repeat(64);
+    const orphanChild = makeLineageBox({
+      boxId: "box_child_missing_parent",
+      title: "断链二创",
+      license: "allow_remix",
+      lineage: {
+        original_author_fp: AUTHOR_FP,
+        original_author_name: "麦麦工坊",
+        original_box_hash: missingParentHash,
+        current_author_fp: idHost.fp_id,
+        current_author_name: "二创旅人",
+        forked_from_hash: missingParentHash,
+        ancestors: [
+          { author_fp: AUTHOR_FP, author_name: "麦麦工坊", box_hash: missingParentHash },
+        ],
+      },
+    });
+    const orphanChildHash = await h.uploadBlobJson(orphanChild);
+    host.client.drainJson();
+    await h.sendFrom(host.server, {
+      t: "table_open",
+      box_version_hash: orphanChildHash,
+      manifest_hash: orphanChildHash,
+      game_id: "cliff_race",
+      play_mode: "free",
+      source_kind: "pocket",
+    });
+    expect(host.client.drainJson()[0]).toMatchObject({
+      t: "error",
+      code: "remix_parent_not_found",
+    });
+
+    // 2) Parent is play_only -> invalid_remix_lineage
+    const badFromPlayOnly = makeLineageBox({
+      boxId: "box_child_from_po",
+      title: "违规二创1",
+      license: "allow_remix",
+      lineage: {
+        original_author_fp: AUTHOR_FP,
+        original_author_name: "麦麦工坊",
+        original_box_hash: parentPlayOnlyHash,
+        current_author_fp: idHost.fp_id,
+        current_author_name: "二创旅人",
+        forked_from_hash: parentPlayOnlyHash,
+        ancestors: [
+          { author_fp: AUTHOR_FP, author_name: "麦麦工坊", box_hash: parentPlayOnlyHash, title: "只读原作", box_version: 1 },
+        ],
+      },
+    });
+    const badPoHash = await h.uploadBlobJson(badFromPlayOnly);
+    host.client.drainJson();
+    await h.sendFrom(host.server, {
+      t: "table_open",
+      box_version_hash: badPoHash,
+      manifest_hash: badPoHash,
+      game_id: "cliff_race",
+      play_mode: "free",
+      source_kind: "pocket",
+    });
+    expect(host.client.drainJson()[0]).toMatchObject({
+      t: "error",
+      code: "invalid_remix_lineage",
+      detail: "parent_license_forbids_remix",
+    });
+
+    // 3) Parent is allow_copy -> invalid_remix_lineage
+    const badFromAllowCopy = makeLineageBox({
+      boxId: "box_child_from_cp",
+      title: "违规二创2",
+      license: "allow_remix",
+      lineage: {
+        original_author_fp: AUTHOR_FP,
+        original_author_name: "麦麦工坊",
+        original_box_hash: parentAllowCopyHash,
+        current_author_fp: idHost.fp_id,
+        current_author_name: "二创旅人",
+        forked_from_hash: parentAllowCopyHash,
+        ancestors: [
+          { author_fp: AUTHOR_FP, author_name: "麦麦工坊", box_hash: parentAllowCopyHash, title: "仅复制原作", box_version: 1 },
+        ],
+      },
+    });
+    const badCpHash = await h.uploadBlobJson(badFromAllowCopy);
+    host.client.drainJson();
+    await h.sendFrom(host.server, {
+      t: "table_open",
+      box_version_hash: badCpHash,
+      manifest_hash: badCpHash,
+      game_id: "cliff_race",
+      play_mode: "free",
+      source_kind: "pocket",
+    });
+    expect(host.client.drainJson()[0]).toMatchObject({
+      t: "error",
+      code: "invalid_remix_lineage",
+      detail: "parent_license_forbids_remix",
+    });
+
+    // 4) Tampered original_author_fp -> invalid_remix_lineage
+    const tamperedAuthor = makeLineageBox({
+      boxId: "box_child_tamper_author",
+      title: "篡改署名",
+      license: "allow_remix",
+      lineage: {
+        original_author_fp: idHost.fp_id,
+        original_author_name: "二创旅人",
+        original_box_hash: parentRemixHash,
+        current_author_fp: idHost.fp_id,
+        current_author_name: "二创旅人",
+        forked_from_hash: parentRemixHash,
+        ancestors: [
+          { author_fp: AUTHOR_FP, author_name: "麦麦工坊", box_hash: parentRemixHash, title: "原作潮桥", box_version: 2 },
+        ],
+      },
+    });
+    const tamperAuthorHash = await h.uploadBlobJson(tamperedAuthor);
+    host.client.drainJson();
+    await h.sendFrom(host.server, {
+      t: "table_open",
+      box_version_hash: tamperAuthorHash,
+      manifest_hash: tamperAuthorHash,
+      game_id: "cliff_race",
+      play_mode: "free",
+      source_kind: "pocket",
+    });
+    expect(host.client.drainJson()[0]).toMatchObject({
+      t: "error",
+      code: "invalid_remix_lineage",
+      detail: "lineage_original_author_fp_tampered",
+    });
+
+    // 5) Broken/empty ancestors -> invalid_remix_lineage
+    const brokenAncestors = makeLineageBox({
+      boxId: "box_child_broken_anc",
+      title: "断链祖先",
+      license: "allow_remix",
+      lineage: {
+        original_author_fp: AUTHOR_FP,
+        original_author_name: "麦麦工坊",
+        original_box_hash: parentRemixHash,
+        current_author_fp: idHost.fp_id,
+        current_author_name: "二创旅人",
+        forked_from_hash: parentRemixHash,
+        ancestors: [],
+      },
+    });
+    const brokenAncHash = await h.uploadBlobJson(brokenAncestors);
+    host.client.drainJson();
+    await h.sendFrom(host.server, {
+      t: "table_open",
+      box_version_hash: brokenAncHash,
+      manifest_hash: brokenAncHash,
+      game_id: "cliff_race",
+      play_mode: "free",
+      source_kind: "pocket",
+    });
+    expect(host.client.drainJson()[0]).toMatchObject({
+      t: "error",
+      code: "invalid_remix_lineage",
+      detail: "lineage_ancestors_tampered",
+    });
+
+    // 6) Valid allow_remix child against uploaded allow_remix parent -> table_open SUCCEEDS!
+    host.client.drainJson();
+    await h.sendFrom(host.server, {
+      t: "table_open",
+      box_version_hash: validChildHash,
+      manifest_hash: validChildHash,
+      game_id: "cliff_race",
+      play_mode: "free",
+      source_kind: "pocket",
+    });
+    const okMsgs = host.client.drainJson();
+    expect(okMsgs.some((m) => m.t === "table_opened")).toBe(true);
   });
 });

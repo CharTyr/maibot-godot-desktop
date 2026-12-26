@@ -659,6 +659,15 @@ def main() -> int:
             prep_h,
         )
 
+        # Mount & open Host's REAL IsleTabletopModal in `lobby` mode before opening/starting match!
+        hub_lobby = host.call("open_tabletop_hub_lobby", box_id="box_tidebridge_v1")
+        _check(
+            bool(hub_lobby.get("ok")) and hub_lobby.get("screen_mode") == "lobby",
+            "2.1b Host mounted & opened real IsleTabletopModal in `lobby` mode",
+            counters,
+            hub_lobby,
+        )
+
         open_h = host.call(
             "open_harbor_table_pocket",
             box_id="box_tidebridge_v1",
@@ -745,6 +754,17 @@ def main() -> int:
             {"host_status": host_v0.get("status"), "host_hand_n": len(host_v0.get("my_hand") or [])},
         )
 
+        # Verify Host's already-open IsleTabletopModal AUTOMATICALLY transitioned from `lobby` -> `play`!
+        modal_after_start = host.call("inspect_tabletop_modal")
+        _check(
+            bool(modal_after_start.get("ok"))
+            and bool(modal_after_start.get("is_open"))
+            and modal_after_start.get("screen_mode") == "play",
+            "2.7b Host's open IsleTabletopModal automatically transitioned `lobby` -> `play` on active `table_view`",
+            counters,
+            modal_after_start,
+        )
+
         # Stranger Agent calls ONE-SHOT TCP tabletop(op="observe_table")!
         ot_s = stranger_tcp.tabletop("observe_table", table_id=tid)
         sv0 = ot_s.get("view") or {}
@@ -806,29 +826,12 @@ def main() -> int:
             {"spectator_ws": spec_leak_info, "spectator_tcp": spec_tcp_leak_info, "spec_summary": spec_tcp_tt_summary, "cross_seat_clean": cross_seat_clean},
         )
 
-        # Alternate real turns: Host (WS) draws + plays card (prefer targeted!) + ends turn ->
-        # Stranger Agent (TCP tabletop(op="act")) draws + plays card (prefer targeted!) + ends turn!
-        cur_host_v = host_v0
+        # Alternate real turns: Host plays a player-targeted card THROUGH REAL IsleTabletopModal UI
+        # (click card -> verify `target_player_*` seat buttons generated -> click opponent seat button!) -> end_turn!
+        ui_play = host.call("ui_play_targeted_player_card", table_id=tid, timeout_s=10.0)
+        cur_host_v = ui_play.get("view") or host_v0
         cur_rev = int(cur_host_v.get("state_rev", cur_host_v.get("rev", 1)))
-        host_draw = host.call(
-            "send_table_action_ws",
-            table_id=tid,
-            action={
-                "op": "draw_card",
-                "deck_id": "secret_deck",
-                "req_id": "e2e_h_draw_1",
-                "expected_rev": cur_rev,
-                "control_gen": 0,
-            },
-        )
-        cur_host_v = host_draw.get("view") or cur_host_v
-        cur_rev = int(cur_host_v.get("state_rev", cur_host_v.get("rev", cur_rev)))
-        host_play_act = _build_play_card_action(cur_host_v, prefer_targeted=True)
-        assert host_play_act is not None, "Host must have a playable card in hand"
-        host_play_act.update({"req_id": "e2e_h_play_1", "expected_rev": cur_rev, "control_gen": 0})
-        host_play = host.call("send_table_action_ws", table_id=tid, action=host_play_act)
-        cur_host_v = host_play.get("view") or cur_host_v
-        cur_rev = int(cur_host_v.get("state_rev", cur_host_v.get("rev", cur_rev)))
+        host_cg_cur = int(ui_play.get("control_gen", 0))
         host_end = host.call(
             "send_table_action_ws",
             table_id=tid,
@@ -836,16 +839,17 @@ def main() -> int:
                 "op": "end_turn",
                 "req_id": "e2e_h_end_1",
                 "expected_rev": cur_rev,
-                "control_gen": 0,
+                "control_gen": host_cg_cur,
             },
         )
         _check(
-            bool((host_draw.get("ack") or {}).get("ok"))
-            and bool((host_play.get("ack") or {}).get("ok"))
+            bool(ui_play.get("ok"))
+            and len(ui_play.get("target_keys") or []) >= 2
+            and bool(str(ui_play.get("chosen_target_seat", "")).startswith("seat_"))
             and bool((host_end.get("ack") or {}).get("ok")),
-            f"2.10 Host executed real WS draw_card -> play_card ({host_play_act.get('target_id', 'none')}) -> end_turn",
+            f"2.10 Host played player-targeted card ({ui_play.get('card_name', '')} -> {ui_play.get('chosen_target_seat', '')}) via real IsleTabletopModal UI & ended turn",
             counters,
-            (host_draw.get("ack"), host_play.get("ack"), host_end.get("ack")),
+            {"ui_play": {k: ui_play.get(k) for k in ("ok", "reason", "card_name", "target_keys", "chosen_target_seat", "rev_before", "rev_after", "control_gen")}, "end_ack": host_end.get("ack")},
         )
 
         # Wait for Stranger Agent's turn via WS, then observe_table via TCP and act via TCP!
@@ -929,7 +933,8 @@ def main() -> int:
         h_turn2 = host.call("wait_table_view", table_id=tid, min_rev=rev_back_to_host, want_is_my_turn=True, timeout_s=8.0)
         _check(bool(h_turn2.get("ok")), "3.1 Turn cleanly returned to Host after Stranger Agent `end_turn`", counters)
 
-        # 3.2 Host human takes over & acts (bumps local _harbor_table_control_gen 0 -> 1 AND updates server seat.last_control_gen = 1!)
+        # 3.2 Host human takes over & acts (bumps local _harbor_table_control_gen AND updates server seat.last_control_gen!)
+        cg_before_takeover = host_cg_cur
         host_take_act = host.call(
             "human_takeover_and_act",
             table_id=tid,
@@ -943,25 +948,26 @@ def main() -> int:
             },
         )
         rev_after_takeover = int((host_take_act.get("ack") or {}).get("state_rev", rev_back_to_host + 1))
+        cg_after_takeover = int(host_take_act.get("control_gen", 0))
         _check(
             bool(host_take_act.get("ok"))
-            and int(host_take_act.get("control_gen", 0)) == 1
+            and cg_after_takeover == cg_before_takeover + 1
             and rev_after_takeover == rev_back_to_host + 1,
-            f"3.2 Host human takeover bumped `control_gen=1` & advanced `state_rev` to {rev_after_takeover}",
+            f"3.2 Host human takeover bumped `control_gen={cg_after_takeover}` & advanced `state_rev` to {rev_after_takeover}",
             counters,
             host_take_act,
         )
 
-        # 3.3 Stale Agent action (`control_gen=0`) via Host TCP gateway MUST be rejected with `preempted_by_player` (no duplicate move!)
+        # 3.3 Stale Agent action (`control_gen=cg_before_takeover`) via Host TCP gateway MUST be rejected with `preempted_by_player`!
         stale_tcp = host_tcp.tabletop(
             "act",
             table_id=tid,
             req_id="e2e_h_stale_agent_tcp",
             expected_rev=rev_after_takeover,
-            control_gen=0,
+            control_gen=cg_before_takeover,
             action={"op": "draw_card", "deck_id": "secret_deck"},
         )
-        # ALSO verify RoomDO server-side rejects an in-flight stale WS frame (`control_gen=0`) with `preempted_by_player`!
+        # ALSO verify RoomDO server-side rejects an in-flight stale WS frame (`control_gen=cg_before_takeover`) with `preempted_by_player`!
         stale_ws = host.call(
             "send_table_action_ws",
             table_id=tid,
@@ -970,7 +976,7 @@ def main() -> int:
                 "deck_id": "secret_deck",
                 "req_id": "e2e_h_stale_agent_ws",
                 "expected_rev": rev_after_takeover,
-                "control_gen": 0,
+                "control_gen": cg_before_takeover,
             },
         )
         stale_ws_ack = stale_ws.get("ack") or {}
@@ -980,7 +986,7 @@ def main() -> int:
             and (not bool(stale_ws_ack.get("ok", True)))
             and str(stale_ws_ack.get("error", "")) == "preempted_by_player"
             and int(stale_ws_ack.get("state_rev", -1)) == rev_after_takeover,
-            "3.3 Stale `control_gen=0` action blocked with `preempted_by_player` at BOTH local gateway AND live Wrangler RoomDO (rev unchanged)",
+            f"3.3 Stale `control_gen={cg_before_takeover}` action blocked with `preempted_by_player` at BOTH local gateway AND live Wrangler RoomDO (rev unchanged)",
             counters,
             {"stale_tcp": stale_tcp, "stale_ws_ack": stale_ws_ack},
         )
@@ -994,7 +1000,7 @@ def main() -> int:
                 "deck_id": "secret_deck",
                 "req_id": "e2e_h_takeover_draw",
                 "expected_rev": rev_back_to_host,
-                "control_gen": 1,
+                "control_gen": cg_after_takeover,
             },
         )
         idem_ack = idem_ws.get("ack") or {}

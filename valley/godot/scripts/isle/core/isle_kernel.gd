@@ -15799,8 +15799,7 @@ func _build_command(command: String) -> void:
 func _sync_terraform(res: Dictionary, before: Vector3i) -> void:
 	var dirty: Array = res.dirty_acres
 	if terrain_chunks != null:
-		for c: Vector2i in res.cells:
-			terrain_chunks.patch_grid_data_halo(c.x, c.y, 2)
+		terrain_chunks.patch_grid_data_cells(res.cells)
 		for ac: Vector2i in dirty:
 			terrain_chunks.rebuild_acre(ac.x, ac.y)
 	if tile_nav != null:

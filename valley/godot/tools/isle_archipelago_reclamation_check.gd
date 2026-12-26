@@ -161,6 +161,19 @@ func _check_construction() -> void:
 	k.terrain_chunks.sync_grid_data_texture()
 	var idx := Map.idx(c.x, c.y)
 	check(k.terrain_chunks._water_depth_bytes[idx] > 0 and k.sea_field.is_swimmable(c.x, c.y), "swim/depth fixture")
+	var chunks := k.terrain_chunks
+	var depths := chunks.water_depth_rebuilds
+	var uploads := chunks.grid_texture_uploads
+	var shallow := Vector2i(7, 7)
+	tm.set_ground(7, 7, G.POND)
+	tm.set_height(7, 7, 1)
+	chunks.patch_grid_data_cells([shallow, shallow, Vector2i(8, 7)])
+	check(chunks.last_grid_patch_pixels == 30 and chunks.water_depth_rebuilds == depths + 1, "overlapping halos merge and height zero to one refreshes depth")
+	check(chunks.grid_texture_uploads == uploads, "raw water height change preserves identical shader bytes")
+	tm.set_ground(7, 7, G.SEA)
+	tm.set_height(7, 7, 0)
+	chunks.sync_grid_data_texture()
+	check(chunks.water_depth_rebuilds == depths + 2, "sea restoration refreshes depth")
 	tf.set_active_mode("water")
 	tm.landmarks.region = "lake"
 	tf.water_op = "reclaim_grass"
@@ -217,7 +230,9 @@ func _check_construction() -> void:
 	for mode in 4:
 		nav.are_cells_connected(c, c + Vector2i.RIGHT, bool(mode & 1), bool(mode & 2))
 	var initial_cost := nav.get_cell_semantic_cost(c.x, c.y)
+	depths = chunks.water_depth_rebuilds
 	check(k.terraform_apply_op(c).ok and nav._cost_buf[idx] == Nav.COST_PAVED_ROAD, "road cost updated on commit")
+	check(chunks.water_depth_rebuilds == depths, "road does not recompute water depth")
 	check(not nav._comp_valid.has(false), "road construction keeps all four connectivity tables")
 	check(hud.last_minimap_pixels == 1, "road shades one minimap pixel")
 	pixels = hud._minimap_img.get_data()

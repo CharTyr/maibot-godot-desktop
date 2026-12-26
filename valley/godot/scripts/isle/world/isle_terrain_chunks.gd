@@ -41,6 +41,11 @@ var _active_radius: int = 1
 var last_acre_rebuild_ms: float = 0.0
 var _grid_data_img: Image = null
 var _grid_data_bytes: PackedByteArray = PackedByteArray()
+var grid_texture_uploads := 0
+var water_depth_rebuilds := 0
+var last_grid_patch_pixels := 0
+# 0 表示陆地，水面保存真实层高 + 1。着色器会把海面和一层河道压到同一高度。
+var _water_depth_levels := PackedByteArray()
 var _water_depth_img: Image = null
 var _water_depth_dist: PackedFloat32Array = PackedFloat32Array()
 var _water_depth_bytes: PackedByteArray = PackedByteArray()
@@ -216,11 +221,15 @@ func sync_grid_data_texture() -> void:
 	var br_cells := tile_map._bridge_cells
 	var ramp_by_idx := tile_map._ramp_by_idx
 	var out_b := _grid_data_bytes
+	var water_changed := water_depth_tex == null or _water_depth_levels.size() != w * h
 	for cz in range(h):
 		var row_off := cz * w
 		for cx in range(w):
 			var rgba := _compute_grid_cell_bytes(cx, cz, g_arr, h_arr, p_arr, br_cells, ramp_by_idx)
-			var bi := (row_off + cx) * 4
+			var ci := row_off + cx
+			var bi := ci * 4
+			if not water_changed and _water_depth_levels[ci] != (h_arr[ci] + 1 if rgba.y > 0 else 0):
+				water_changed = true
 			out_b[bi] = rgba.x
 			out_b[bi + 1] = rgba.y
 			out_b[bi + 2] = rgba.z
@@ -232,7 +241,9 @@ func sync_grid_data_texture() -> void:
 		grid_data_tex = ImageTexture.create_from_image(img)
 	else:
 		grid_data_tex.update(img)
-	_sync_water_depth_texture()
+	grid_texture_uploads += 1
+	if water_changed:
+		_sync_water_depth_texture()
 	var is_lake_map := tile_map.is_lake()
 	var is_bay_map := tile_map.is_harbor_bay()
 	if mat_water != null:
@@ -270,9 +281,13 @@ func _sync_water_depth_texture() -> void:
 	var g_arr := tile_map.ground_arr
 	var h_arr := tile_map.height_arr
 	var dist := _water_depth_dist
+	water_depth_rebuilds += 1
+	_water_depth_levels.resize(n)
 	for ci in range(n):
 		var g := g_arr[ci]
-		dist[ci] = 16.0 if (g == 0 or g == 4 or g == 5 or g == 6) else 0.0
+		var wet := g == 0 or g == 4 or g == 5 or g == 6
+		_water_depth_levels[ci] = h_arr[ci] + 1 if wet else 0
+		dist[ci] = 16.0 if wet else 0.0
 	# Pass 1: top-left -> bottom-right Chamfer (1.0, 1.414)
 	for cz in range(h):
 		var row := cz * w
@@ -358,7 +373,11 @@ func _sync_water_depth_texture() -> void:
 
 
 func patch_grid_data_halo(cx: int, cz: int, radius: int = 2) -> void:
-	if tile_map == null:
+	patch_grid_data_cells([Vector2i(cx, cz)], radius)
+
+
+func patch_grid_data_cells(cells: Array, radius: int = 2) -> void:
+	if tile_map == null or cells.is_empty():
 		return
 	var w := IsleTileMapScript.WIDTH
 	var h := IsleTileMapScript.HEIGHT
@@ -372,29 +391,34 @@ func patch_grid_data_halo(cx: int, cz: int, radius: int = 2) -> void:
 	var p_arr := tile_map.path_arr
 	var br_cells := tile_map._bridge_cells
 	var ramp_by_idx := tile_map._ramp_by_idx
-	var x0 := maxi(0, cx - radius)
-	var x1 := mini(w - 1, cx + radius)
-	var z0 := maxi(0, cz - radius)
-	var z1 := mini(h - 1, cz + radius)
-	var water_topology_changed := false
-	for zz in range(z0, z1 + 1):
-		var row_off := zz * w
-		for xx in range(x0, x1 + 1):
-			var bi := (row_off + xx) * 4
-			var prev_w := _grid_data_bytes[bi + 1] > 127
-			var prev_lv := _grid_data_bytes[bi + 2]
-			var rgba := _compute_grid_cell_bytes(xx, zz, g_arr, h_arr, p_arr, br_cells, ramp_by_idx)
-			var next_w := rgba.y > 127
-			if next_w != prev_w or ((prev_w or next_w) and rgba.z != prev_lv):
-				water_topology_changed = true
-			_grid_data_bytes[bi] = rgba.x
-			_grid_data_bytes[bi + 1] = rgba.y
-			_grid_data_bytes[bi + 2] = rgba.z
-			_grid_data_bytes[bi + 3] = rgba.w
-	_grid_data_img = Image.create_from_data(w, h, false, Image.FORMAT_RGBA8, _grid_data_bytes)
-	grid_data_tex.update(_grid_data_img)
+	var indices := {}
+	for cell: Vector2i in cells:
+		var x0 := maxi(0, cell.x - radius)
+		var x1 := mini(w, cell.x + radius + 1)
+		for z in range(maxi(0, cell.y - radius), mini(h, cell.y + radius + 1)):
+			for x in range(x0, x1):
+				indices[z * w + x] = true
+	last_grid_patch_pixels = indices.size()
+	var grid_changed := false
+	var water_changed := false
+	for ci: int in indices:
+		var bi := ci * 4
+		var rgba := _compute_grid_cell_bytes(ci % w, ci / w, g_arr, h_arr, p_arr, br_cells, ramp_by_idx)
+		if _water_depth_levels[ci] != (h_arr[ci] + 1 if rgba.y > 0 else 0):
+			water_changed = true
+		if _grid_data_bytes[bi] == rgba.x and _grid_data_bytes[bi + 1] == rgba.y and _grid_data_bytes[bi + 2] == rgba.z and _grid_data_bytes[bi + 3] == rgba.w:
+			continue
+		grid_changed = true
+		_grid_data_bytes[bi] = rgba.x
+		_grid_data_bytes[bi + 1] = rgba.y
+		_grid_data_bytes[bi + 2] = rgba.z
+		_grid_data_bytes[bi + 3] = rgba.w
+	if grid_changed:
+		_grid_data_img.set_data(w, h, false, Image.FORMAT_RGBA8, _grid_data_bytes)
+		grid_data_tex.update(_grid_data_img)
+		grid_texture_uploads += 1
 	_pregen_complete_valid = false
-	if water_topology_changed:
+	if water_changed:
 		_sync_water_depth_texture()
 
 

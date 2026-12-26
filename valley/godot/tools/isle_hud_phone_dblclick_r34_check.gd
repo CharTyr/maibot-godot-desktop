@@ -151,7 +151,7 @@ func _test_1_stationary_fps_and_focus_pet_hygiene(game: Control, k: Node) -> voi
 	for _j in range(12):
 		game._process(0.016)
 	var ground_turbo: bool = bool(game.mat_ground_shared.get_shader_parameter("turbo_mode")) if game.mat_ground_shared != null else true
-	var hd2d_off: bool = (not bool(game.upscaler_mat.get_shader_parameter("hd2d_enabled"))) if game.upscaler_mat != null else true
+	var hd2d_off: bool = game.catalog.outline_post_mat != null and not bool(game.catalog.outline_post_mat.get_shader_parameter("hd2d_enabled"))
 	_assert(
 		game.sub_viewport.render_target_update_mode == SubViewport.UPDATE_ALWAYS
 		and not game.sun_light.shadow_enabled

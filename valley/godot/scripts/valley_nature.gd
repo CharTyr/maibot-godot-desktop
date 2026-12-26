@@ -1055,11 +1055,9 @@ func _sync_continuous_weather_visuals(night_w: float) -> void:
 		game.flora_scatter.set_precipitation(rain)
 		game.flora_scatter.apply_time_of_day(g_bias, g_tint, w_mult)
 
-	if game.upscaler_mat != null:
-		game.upscaler_mat.set_shader_parameter("rain_mix", rain)
-		var beam_s := lerpf(0.25, 0.38, dusk_w) * (1.0 - night_w) * (1.0 - clampf(maxf(cover, rain), 0.0, 1.0))
-		game.upscaler_mat.set_shader_parameter("sunbeam_strength", beam_s)
 	if game.catalog != null and game.catalog.outline_post_mat != null:
+		var beam_s := lerpf(0.25, 0.38, dusk_w) * (1.0 - night_w) * (1.0 - clampf(maxf(cover, rain), 0.0, 1.0))
+		game.catalog.outline_post_mat.set_shader_parameter("sunbeam_strength", beam_s)
 		game.catalog.outline_post_mat.set_shader_parameter("rain_mix", rain)
 		game.catalog.outline_post_mat.set_shader_parameter("dusk_mix", dusk_w)
 		game.catalog.outline_post_mat.set_shader_parameter("night_mix", night_w)

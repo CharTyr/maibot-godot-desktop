@@ -924,8 +924,7 @@ func set_performance_tier(tier: String) -> void:
 		mat_ground_shared.set_shader_parameter("turbo_mode", is_turbo)
 	if catalog != null and catalog.outline_post_mat != null:
 		catalog.outline_post_mat.set_shader_parameter("turbo_mode", is_turbo)
-	if upscaler_mat != null:
-		upscaler_mat.set_shader_parameter("hd2d_enabled", not is_turbo)
+		catalog.outline_post_mat.set_shader_parameter("hd2d_enabled", not is_turbo)
 	if world_env != null and world_env.environment != null:
 		world_env.environment.glow_enabled = (not is_turbo) and uses_forward_plus()
 		set_world_ambient_energy(_ambient_energy)
@@ -1046,13 +1045,13 @@ func _snap_camera_to_texel_grid() -> void:
 
 	var inv_b: Basis = basis.inverse()
 	var vp_sz: Vector2 = Vector2(sub_viewport.size) if sub_viewport != null else Vector2(VP_W, VP_H)
-	if upscaler_mat != null:
+	if catalog != null and catalog.outline_post_mat != null:
 		var view_tgt: Vector3 = inv_b * cam_target_pos
 		var zoom_scale_u: float = float(maxi(1, pixel_scale)) / float(maxi(1, get_base_pixel_scale())) if pixelation_enabled else (base_ortho_size / maxf(0.1, pixel_cam.size))
 		var px_per_m: float = vp_sz.y / maxf(0.1, pixel_cam.size)
 		var pan_px: Vector2 = Vector2(view_tgt.x, -view_tgt.y) * px_per_m
-		upscaler_mat.set_shader_parameter("cam_pan_px", pan_px)
-		upscaler_mat.set_shader_parameter("cam_zoom_scale", zoom_scale_u)
+		catalog.outline_post_mat.set_shader_parameter("cam_pan_px", pan_px)
+		catalog.outline_post_mat.set_shader_parameter("cam_zoom_scale", zoom_scale_u)
 
 	if not pixelation_enabled:
 		pixel_cam.position = Vector3.ZERO
@@ -1420,13 +1419,8 @@ func sync_atmosphere_uniforms(override_hour: float = -1.0) -> void:
 		else:
 			eff_post_night = (night_w * 0.35) if indoor_ceiling_light_on else clampf(night_w + 0.28, 0.0, 1.0)
 			out_beam_s = 0.0
-	if upscaler_mat != null:
-		upscaler_mat.set_shader_parameter("indoor_mix", 1.0 if is_in else 0.0)
-		upscaler_mat.set_shader_parameter("rain_mix", 0.0 if is_in else live_rain)
-		upscaler_mat.set_shader_parameter("dusk_mix", eff_post_dusk)
-		upscaler_mat.set_shader_parameter("night_mix", eff_post_night)
-		upscaler_mat.set_shader_parameter("sunbeam_strength", 0.0 if is_in else out_beam_s)
 	if catalog != null and catalog.outline_post_mat != null:
+		catalog.outline_post_mat.set_shader_parameter("sunbeam_strength", 0.0 if is_in else out_beam_s)
 		catalog.outline_post_mat.set_shader_parameter("indoor_mix", 1.0 if is_in else 0.0)
 		catalog.outline_post_mat.set_shader_parameter("rain_mix", 0.0 if is_in else live_rain)
 		catalog.outline_post_mat.set_shader_parameter("dusk_mix", eff_post_dusk)

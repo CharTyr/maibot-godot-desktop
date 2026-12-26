@@ -453,14 +453,6 @@ void fragment() {
 				vec3 airCol = mix(mix(airDay, vec3(0.98, 0.80, 0.58), dusk_mix), vec3(0.18, 0.27, 0.48), night_mix);
 				col = mix(col, airCol, horizonDepth * mix(0.022, 0.048, max(dusk_mix, rain_mix * 0.5)));
 			}
-			if (sunbeam_strength > 0.005 && night_mix <= 0.92) {
-				float att_sb = sunbeam_strength * (1.0 - night_mix) * (1.0 - rain_mix * 0.85);
-				if (att_sb > 0.004) {
-					float sb_luma = dot(col, vec3(0.299, 0.587, 0.114));
-					float sb_guard = 1.0 - smoothstep(0.76, 0.96, sb_luma) * 0.82;
-					col = min(col + evalLowResSunbeams(SCREEN_UV, VIEWPORT_SIZE, att_sb) * sb_guard, vec3(1.0));
-				}
-			}
 		}
 
 		float dayWeight = clamp((1.0 - dusk_mix) * (1.0 - night_mix) * (1.0 - indoor_mix), 0.0, 1.0);
@@ -507,6 +499,24 @@ void fragment() {
 	}
 
 	vec3 out_lin = max(final_col, vec3(0.0086, 0.0060, 0.0052));
+	// Shafts are constant within a snapped texel. Apply the highlight shoulder once, after the underwater tint.
+	if (!turbo_mode && hd2d_enabled && indoor_mix < 0.5 && sunbeam_strength > 0.005 && night_mix <= 0.92) {
+		float att = sunbeam_strength * (1.0 - night_mix) * (1.0 - rain_mix * 0.85);
+		if (att > 0.004) {
+			vec3 beam_base = mv_lin_to_srgb(out_lin);
+			float luma = dot(beam_base, vec3(0.299, 0.587, 0.114));
+			float shoulder_guard = 1.0 - smoothstep(0.76, 0.94, luma) * 0.84;
+			vec3 beams = evalLowResSunbeams(SCREEN_UV, VIEWPORT_SIZE, att) * shoulder_guard;
+			vec3 lit = beam_base + beams;
+			float post_luma = dot(lit, vec3(0.299, 0.587, 0.114));
+			if (post_luma > 0.80) {
+				float excess = post_luma - 0.80;
+				float comp = 0.80 + (excess * 0.20) / (excess + 0.20);
+				lit *= mix(1.0, comp / max(post_luma, 1e-4), smoothstep(0.80, 0.96, post_luma));
+			}
+			out_lin = mv_srgb_to_lin(min(lit, vec3(1.0)));
+		}
+	}
 #if CURRENT_RENDERER == RENDERER_COMPATIBILITY
 	ALBEDO = mv_lin_to_srgb(out_lin);
 #else

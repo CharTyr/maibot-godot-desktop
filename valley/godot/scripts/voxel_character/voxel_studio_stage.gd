@@ -62,7 +62,6 @@ func prepare(v: SubViewport, c: Camera3D, rect: TextureRect) -> void:
 	var up_sh := load("res://shaders/subpixel_upscale.gdshader") as Shader
 	if up_sh != null:
 		upscale.shader = up_sh
-		upscale.set_shader_parameter("sunbeam_strength", 0.0)
 		display.material = upscale
 
 

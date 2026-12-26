@@ -19847,7 +19847,6 @@ func open_harbor_tabletop_from_pocket(box_id: String, game_id: String, play_mode
 			return {"ok":false,"reason":"invalid_play_view"}
 		if source_kind == "pocket":
 			private_rules = manifest
-	_harbor_active_table_box = (bset["assembled_box"] as Dictionary).duplicate(true)
 
 	var out_status := {"ok": true, "pending_upload": true, "sent_table_open": false}
 	harbor_net.ensure_blobs_uploaded(blobs, func(up_res: Dictionary) -> void:
@@ -19936,6 +19935,7 @@ func _on_tabletop_leave_requested(table_id: String) -> void:
 		harbor_net.send_table_leave(table_id)
 		_harbor_active_table_id = ""
 		_harbor_active_table_view.clear()
+		_clear_harbor_table_box()
 		_harbor_table_ui_requested = false
 		_harbor_table_control_gen = 0
 		_harbor_last_notified_turn_key = ""
@@ -20084,6 +20084,8 @@ func _on_harbor_table_closed(msg: Dictionary) -> void:
 	var tid := String(msg.get("table_id", ""))
 	_harbor_tables_by_id.erase(tid)
 	_remove_harbor_pending_invites_for_table(tid)
+	if _harbor_table_hydrate_tid == tid:
+		_clear_harbor_table_box()
 	if _harbor_active_table_id == tid:
 		_harbor_active_table_id = ""
 		_harbor_active_table_view.clear()
@@ -20127,6 +20129,8 @@ func _on_harbor_table_view_received(view: Dictionary) -> void:
 	var tid := String(norm_view.get("table_id", ""))
 	if tid.is_empty():
 		return
+	var previous_box := _harbor_active_table_box
+	var previous_tid := _harbor_active_table_id
 	_harbor_active_table_id = tid
 	_harbor_active_table_view = norm_view
 	var my_seat_key := _extract_harbor_view_seat_key(norm_view)
@@ -20153,7 +20157,8 @@ func _on_harbor_table_view_received(view: Dictionary) -> void:
 			if tm_open != null and tm_open.has_method("set_world_context"):
 				tm_open.call("set_world_context", _current_tabletop_venue(), is_multiplayer_active(), _harbor_tables_by_id.values(), _collect_invitable_tabletop_peers())
 			var cur_mode := String(tm_open.get("screen_mode")) if tm_open != null else ""
-			if cur_mode == "lobby" and is_active_play:
+			var changed_box := previous_tid != tid or not is_same(previous_box, _harbor_active_table_box)
+			if is_active_play and (cur_mode == "lobby" or (cur_mode == "play" and changed_box)):
 				ui_root.open_tabletop_play(tid, _harbor_active_table_view, _harbor_active_table_box, true)
 			elif tm_open != null:
 				tm_open.set("_is_remote_harbor_table", true)
@@ -20198,6 +20203,8 @@ func _on_harbor_table_action_ack(msg: Dictionary) -> void:
 
 
 func _on_harbor_table_left(table_id: String) -> void:
+	if _harbor_table_hydrate_tid == table_id:
+		_clear_harbor_table_box()
 	if _harbor_active_table_id == table_id:
 		_harbor_active_table_id = ""
 		_harbor_active_table_view.clear()
@@ -20258,17 +20265,31 @@ func _remove_harbor_pending_invites_for_table(table_id: String) -> void:
 	_harbor_pending_table_invites = kept
 
 
+func _clear_harbor_table_box() -> void:
+	_harbor_active_table_box = {}
+	_harbor_table_hydrate_tid = ""
+	_harbor_table_hydrate_manifest_hash = ""
+	_harbor_table_hydrate_needed.clear()
+
+
 func _begin_harbor_table_box_hydration(table_id: String) -> void:
 	if harbor_net == null or table_id.is_empty():
 		return
-	var meta: Dictionary = _harbor_tables_by_id.get(table_id, {}) as Dictionary
-	var m_hash := String(meta.get("manifest_hash", _harbor_active_table_view.get("box_version_hash", ""))).strip_edges()
+	if not _harbor_active_table_id.is_empty() and _harbor_active_table_id != table_id:
+		return
+	var meta := _harbor_tables_by_id.get(table_id, {}) as Dictionary
+	var view := _harbor_active_table_view if _harbor_active_table_id == table_id else {}
+	# 公开清单的哈希包含权限字段，本地组装时会去掉这些字段。
+	var m_hash := String(view.get("manifest_hash", meta.get("manifest_hash", view.get("box_version_hash", "")))).strip_edges()
+	if _harbor_table_hydrate_tid == table_id and _harbor_table_hydrate_manifest_hash == m_hash:
+		if not _harbor_table_hydrate_needed.is_empty():
+			_try_assemble_hydrated_harbor_table_box()
+		return
+	_clear_harbor_table_box()
+	_harbor_table_hydrate_tid = table_id
+	_harbor_table_hydrate_manifest_hash = m_hash
 	if m_hash.is_empty():
 		return
-	if not _harbor_active_table_box.is_empty():
-		var cur_h = _tabletop_schema_script().compute_manifest_hash(_harbor_active_table_box)
-		if cur_h == m_hash:
-			return
 	# Fast local match against starter or ugc_registry
 	var st_pk = _tabletop_starter_script().load_tidebridge_packed()
 	if bool(st_pk.get("ok", false)) and String(st_pk.get("manifest_hash", "")) == m_hash:
@@ -20281,68 +20302,64 @@ func _begin_harbor_table_box_hydration(table_id: String) -> void:
 				if bool(bs.get("ok", false)):
 					_harbor_active_table_box = (bs["assembled_box"] as Dictionary).duplicate(true)
 					return
-	_harbor_table_hydrate_tid = table_id
-	_harbor_table_hydrate_manifest_hash = m_hash
-	_harbor_table_hydrate_needed.clear()
 	_harbor_table_hydrate_needed[m_hash] = true
+	_add_harbor_table_bundle_hashes(view if view.has("manifest_hash") else meta)
+	_try_assemble_hydrated_harbor_table_box()
+
+
+func _add_harbor_table_bundle_hashes(source: Dictionary) -> void:
 	for arr_k in ["sketch_bundle_hashes", "layout_bundle_hashes"]:
-		var arr_v: Variant = meta.get(arr_k, [])
+		var arr_v: Variant = source.get(arr_k, [])
 		if arr_v is Array:
 			for h_v in (arr_v as Array):
 				var hs := String(h_v).strip_edges()
 				if not hs.is_empty():
 					_harbor_table_hydrate_needed[hs] = true
-	_try_assemble_hydrated_harbor_table_box()
 
 
 func _on_harbor_table_blob_ready(bhash: String, _data: Dictionary) -> void:
 	if _harbor_table_hydrate_needed.is_empty() or not _harbor_table_hydrate_needed.has(bhash):
 		return
 	_try_assemble_hydrated_harbor_table_box()
+	if not _harbor_active_table_box.is_empty() and ui_root != null and ui_root.is_tabletop_modal_open() and _harbor_active_table_id == _harbor_table_hydrate_tid:
+		if _is_tabletop_view_active_play(_harbor_active_table_view):
+			ui_root.open_tabletop_play(_harbor_active_table_id, _harbor_active_table_view, _harbor_active_table_box, true)
+		elif ui_root.tabletop_modal != null:
+			ui_root.tabletop_modal.set("_selected_box_assembled", _harbor_active_table_box.duplicate(true))
+			ui_root.tabletop_modal.call("update_live_view", _harbor_active_table_view)
 
 
 func _try_assemble_hydrated_harbor_table_box() -> void:
 	if harbor_net == null or _harbor_table_hydrate_manifest_hash.is_empty():
 		return
+	var man: Dictionary = {}
+	if harbor_net.has_cached_blob(_harbor_table_hydrate_manifest_hash):
+		man = harbor_net.get_cached_blob(_harbor_table_hydrate_manifest_hash)
+		if man.get("board") is Dictionary:
+			_add_harbor_table_bundle_hashes(man.board)
 	var missing: Array[String] = []
-	var lookup: Dictionary = {}
-	for hk in _harbor_table_hydrate_needed.keys():
-		var hs := String(hk)
-		if harbor_net.has_cached_blob(hs):
-			lookup[hs] = harbor_net.get_cached_blob(hs)
-		else:
-			missing.append(hs)
+	for h in _harbor_table_hydrate_needed:
+		if not harbor_net.has_cached_blob(h):
+			missing.append(h)
 	if not missing.is_empty():
 		for mh in missing:
 			harbor_net.fetch_blob(mh)
 		return
-	var man_v: Variant = lookup.get(_harbor_table_hydrate_manifest_hash, null)
-	if not (man_v is Dictionary):
-		return
-	var man := man_v as Dictionary
-	var bd: Dictionary = man.get("board", {}) as Dictionary if man.get("board") is Dictionary else {}
-	var added_more := false
-	for arr_k in ["sketch_bundle_hashes", "layout_bundle_hashes"]:
-		var av: Variant = bd.get(arr_k, [])
-		if av is Array:
-			for hv in (av as Array):
-				var h2 := String(hv).strip_edges()
-				if not h2.is_empty() and not _harbor_table_hydrate_needed.has(h2):
-					_harbor_table_hydrate_needed[h2] = true
-					added_more = true
-	if added_more:
-		_try_assemble_hydrated_harbor_table_box()
-		return
+	var lookup := {}
+	for h in _harbor_table_hydrate_needed:
+		if h != _harbor_table_hydrate_manifest_hash:
+			lookup[h] = harbor_net.get_cached_blob(h)
 	var asm = _tabletop_schema_script().assemble_box_from_bundles(man, lookup)
-	if bool(asm.get("ok", false)):
-		_harbor_active_table_box = _tabletop_schema_script().strip_edit_source_for_play(asm["box"],_get_local_tabletop_player_id()) if is_home_multiplayer() else (asm["box"] as Dictionary).duplicate(true)
-		_harbor_table_hydrate_needed.clear()
-		if ui_root != null and ui_root.is_tabletop_modal_open() and _harbor_active_table_id == _harbor_table_hydrate_tid:
-			if _is_tabletop_view_active_play(_harbor_active_table_view):
-				ui_root.open_tabletop_play(_harbor_active_table_id, _harbor_active_table_view, _harbor_active_table_box, true)
-			elif ui_root.tabletop_modal != null:
-				ui_root.tabletop_modal.set("_selected_box_assembled", _harbor_active_table_box.duplicate(true))
-				ui_root.tabletop_modal.call("update_live_view", _harbor_active_table_view)
+	if not bool(asm.get("ok", false)):
+		push_error("tabletop_assembly_failed table=%s manifest=%s reason=%s" % [
+			_harbor_table_hydrate_tid, _harbor_table_hydrate_manifest_hash, asm.get("error", "invalid_box")])
+		_clear_harbor_table_box()
+		return
+	_harbor_active_table_box = asm["box"]
+	if is_home_multiplayer():
+		var viewer := "" if man.get("license") == "play_only" else _get_local_tabletop_player_id()
+		_harbor_active_table_box = _tabletop_schema_script().strip_edit_source_for_play(_harbor_active_table_box, viewer)
+	_harbor_table_hydrate_needed.clear()
 
 
 func is_harbor_tabletop_online() -> bool:
@@ -20409,6 +20426,7 @@ func harbor_agent_leave_table(table_id: String) -> Dictionary:
 	if _harbor_active_table_id == table_id:
 		_harbor_active_table_id = ""
 		_harbor_active_table_view.clear()
+		_clear_harbor_table_box()
 		_harbor_table_control_gen = 0
 		_harbor_last_notified_turn_key = ""
 	_sync_harbor_tabletop_overlay_pill()

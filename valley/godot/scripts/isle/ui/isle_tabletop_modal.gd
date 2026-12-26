@@ -446,9 +446,8 @@ func open_play_table(table_id: String, view: Dictionary, assembled_box: Dictiona
 	_dock_scroll = 0.0
 	if tabletop_bridge != null and tabletop_bridge.has_method("set_ui_open"):
 		tabletop_bridge.call("set_ui_open", true)
-	if not assembled_box.is_empty():
-		_selected_box_assembled = assembled_box.duplicate(true)
-	elif not String(view.get("box_id", "")).is_empty() and ugc_registry != null and ugc_registry.has_method("get_tabletop_box_bundle_set"):
+	_selected_box_assembled = assembled_box.duplicate(true)
+	if not remote_harbor and assembled_box.is_empty() and not String(view.get("box_id", "")).is_empty() and ugc_registry != null and ugc_registry.has_method("get_tabletop_box_bundle_set"):
 		var loaded: Dictionary = ugc_registry.call("get_tabletop_box_bundle_set", String(view["box_id"])) as Dictionary
 		if bool(loaded.get("ok", false)):
 			_selected_box_assembled = (loaded["assembled_box"] as Dictionary).duplicate(true)
@@ -598,7 +597,7 @@ func update_live_view(view: Dictionary) -> void:
 			_pending_card_uid = ""
 			_pending_card_target_kind = "none"
 			_dock_scroll = 0.0
-			if _selected_box_assembled.is_empty():
+			if _selected_box_assembled.is_empty() and not _is_remote_harbor_table:
 				var v_bid := Schema._safe_str(_active_view.get("box_id", "")).strip_edges()
 				if not v_bid.is_empty() and ugc_registry != null and ugc_registry.has_method("get_tabletop_box_bundle_set"):
 					var loaded_b: Dictionary = ugc_registry.call("get_tabletop_box_bundle_set", v_bid) as Dictionary
@@ -1332,7 +1331,7 @@ func _layout_play_screen(is_tiny: bool) -> void:
 	_dock_rect = Rect2(_board_rect.end.x + split_g, body_y, maxf(120.0, px + pw - pad - (_board_rect.end.x + split_g)), body_h)
 
 	if board_stage != null:
-		board_stage.visible = is_open and not _show_manual_sheet
+		board_stage.visible = is_open and not _show_manual_sheet and (not _is_remote_harbor_table or not _selected_box_assembled.is_empty())
 		board_stage.position = _board_rect.position
 		board_stage.size = _board_rect.size
 

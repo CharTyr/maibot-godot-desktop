@@ -190,6 +190,10 @@ func _test_board_3d_voxel_and_flat() -> void:
 	var res_flat := stage.set_box_manifest(flat_box, cat, db)
 	_assert(bool(res_flat.get("ok", false)) and String(res_flat.get("board_kind", "")) == "flat" and int(res_flat.get("stops", 0)) == 2, "1.5 Flat wooden board builds & frames cleanly", res_flat)
 
+	_assert(stage.set_box_manifest(flat_box, cat, db).get("cached", false), "Unchanged board reuses the stage")
+	flat_box.board.stops[1].pos[0] = 2.5
+	var revised := stage.set_box_manifest(flat_box, cat, db)
+	_assert(not revised.get("cached", false) and is_equal_approx(stage._stops_by_id.s2.pos.x, 2.5), "Same-size board revision updates stop geometry")
 	stage.queue_free()
 	await process_frame
 
@@ -293,6 +297,8 @@ func _test_tabletop_modal_responsive_and_flows() -> void:
 	})
 	var tid := String(open_r["table_id"])
 	var v0 := bridge.get_view(tid, "hb_aaaa000000000001")
+	modal.open_play_table(tid, v0, {}, true)
+	_assert(modal._selected_box_assembled.is_empty() and not modal.board_stage.visible, "A pending remote board cannot load a different local version by id")
 	modal.open_play_table(tid, v0, tide_set["assembled_box"] as Dictionary, false)
 	for sz2 in [Vector2(540.0, 360.0), Vector2(1320.0, 828.0)]:
 		modal.adapt_to_viewport(sz2)
@@ -478,6 +484,40 @@ func _test_kernel_home_duo_and_pet_eviction() -> void:
 # ==============================================================================
 # 4. Harbor Confirmed-Upload ACK Gate, Cafe Pocket Open & Recoverable Gift Delivery
 # ==============================================================================
+func _test_public_table_box_cache(k: IsleKernelScript) -> void:
+	var net := k.harbor_net
+	k.home_visit.mode = IsleKernelScript.HomeVisit.VISIT
+	var bundle := Starter.load_tidebridge_packed()
+	bundle.manifest.license = "play_only"
+	var blobs := {}
+	var public_hash := IsleKernelScript.HomeVisit.Snapshot.add_play_view(bundle, blobs)
+	for h in blobs:
+		net.inject_blob_for_test(h, blobs[h])
+	var view := {
+		"table_id": "public_table", "box_id": bundle.manifest.box_id, "status": "playing",
+		"viewer_role": "spectator", "manifest_hash": public_hash, "box_version_hash": public_hash,
+	}
+	k._on_harbor_table_view_received(view)
+	var first := k._harbor_active_table_box
+	_assert(not first.is_empty() and not first.games[0].has("rules") and first.board.inline_instances.size() == 198, "Home play_only uses the public render assets even with a local box of the same id")
+	var start := Time.get_ticks_usec()
+	for i in range(24):
+		view.state_rev = i + 2
+		k._on_harbor_table_view_received(view)
+	print("BOX_CACHE 24 views in %d us" % (Time.get_ticks_usec() - start))
+	_assert(is_same(first, k._harbor_active_table_box), "Repeated public views reuse the assembled box")
+	bundle.manifest.title = "新版棋盘"
+	var revised_hash := IsleKernelScript.HomeVisit.Snapshot.add_play_view(bundle, blobs)
+	net.inject_blob_for_test(revised_hash, blobs[revised_hash])
+	view.manifest_hash = revised_hash
+	k._on_harbor_table_view_received(view)
+	_assert(k._harbor_active_table_box.get("title") == "新版棋盘" and not is_same(first, k._harbor_active_table_box), "New public manifest takes precedence over a stale version hint")
+	k._on_harbor_table_left(view.table_id)
+	k._on_harbor_table_blob_ready(revised_hash, blobs[revised_hash])
+	_assert(k._harbor_active_table_box.is_empty() and k._harbor_table_hydrate_needed.is_empty(), "Leaving a table releases the box and ignores late blobs")
+	k.home_visit.mode = ""
+
+
 func _test_harbor_confirmed_upload_cafe_and_recoverable_gifts() -> void:
 	print("-- 4. Harbor (Confirmed-Upload ACK gate, Cafe pocket open, Recoverable tabletop gifts & Overlay audit) --")
 	var tmp_root := _make_tmp_dir("harbor_gift")
@@ -493,6 +533,8 @@ func _test_harbor_confirmed_upload_cafe_and_recoverable_gifts() -> void:
 	k.ensure_starter_tabletop_box_available()
 	var grant_r := k.grant_tabletop_box_to_pocket(Starter.TIDEBRIDGE_BOX_ID)
 	_assert(bool(grant_r.get("ok", false)), "4.2 Tidebridge tabletop box item granted to pockets", grant_r)
+
+	_test_public_table_box_cache(k)
 
 	# Prepare Harbor net client in test-recording mode with manual async blob upload ACKs!
 	var net := k.harbor_net

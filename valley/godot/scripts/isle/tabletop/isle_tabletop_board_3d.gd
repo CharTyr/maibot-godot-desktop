@@ -363,7 +363,7 @@ func set_box_manifest(box: Dictionary, p_catalog: ValleyCatalog = null, p_db: Va
 	var inst_arr: Array = board_d.get("inline_instances", []) as Array if board_d.get("inline_instances") is Array else []
 	var stops_arr: Array = board_d.get("stops", []) as Array if board_d.get("stops") is Array else []
 
-	var sig := "%s|%s|%d|%d|%d" % [bid, b_kind, sk_map.size(), inst_arr.size(), stops_arr.size()]
+	var sig := "%s|%s" % [bid, Schema.compute_hash(board_d)]
 	if sig == last_board_signature and not _stops_by_id.is_empty():
 		return {
 			"ok": true,

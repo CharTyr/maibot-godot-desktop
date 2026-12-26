@@ -242,10 +242,16 @@ func _run_all() -> void:
 		live._prime_outdoor_materials()
 		var warm: SubViewport = live.get_node("OutdoorWarmup")
 		_check(warm.own_world_3d and warm.render_target_update_mode == SubViewport.UPDATE_ONCE
-			and warm.size == Vector2i(8, 8) and warm.get_child_count() == 5,
+			and warm.size == Vector2i(8, 8) and warm.get_camera_3d() != null,
 			"web_priming_uses_one_isolated_draw")
 		_check(live._outdoor_materials.size() == 4 and live._outdoor_materials[3] == live.terrain_chunks.mat_mist,
 			"web_slot_retains_material_variants")
+		var shaders := {}
+		for group in warm.find_children("*", "MultiMeshInstance3D", false, false):
+			shaders[group.material_override.shader] = group.multimesh.instance_count
+		_check(shaders.get(live.world_props.catalog.toon_shader) == 1 and shaders.get(VoxelActorRig.PaintShader) == 1
+			and warm.find_children("*", "OmniLight3D", false, false).size() == 1,
+			"cutaway_and_held_props_use_instanced_light_variants")
 		RenderingServer.force_draw(false)
 		await _frames(2)
 		_check(not is_instance_valid(warm), "web_temporary_viewport_released_after_draw")

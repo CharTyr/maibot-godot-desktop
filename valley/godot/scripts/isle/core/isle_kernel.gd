@@ -1138,9 +1138,9 @@ func _startup_result() -> Dictionary:
 	return {"ok": true, "slot": "", "startup_save_select": true, "slot_count": ui_root.save_manager_modal.slots.size()}
 
 
-# WebGL2 links shader variants on first draw. Draw the four outdoor material
-# types once on entering a slot. Keep the materials alive after the viewport
-# is freed so camera movement can reuse the linked programs.
+# WebGL2 links programs on first draw. Keep the StandardMaterial variants
+# alive after the one-shot viewport goes away. The catalog and actor rig
+# already own the two custom shaders.
 func _prime_outdoor_materials() -> void:
 	var fish := StandardMaterial3D.new()
 	fish.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
@@ -1170,7 +1170,47 @@ func _prime_outdoor_materials() -> void:
 		part.position = Vector3((i % 2) - 0.5, (i / 2) - 0.5, 0)
 		part.material_override = _outdoor_materials[i]
 		preview.add_child(part)
+	_prime_cutaway_variants(preview)
 	RenderingServer.frame_post_draw.connect(preview.queue_free, CONNECT_ONE_SHOT)
+
+
+func _prime_cutaway_variants(preview: SubViewport) -> void:
+	# The first walk behind a tree switches the whole palette to a discard
+	# shader. Prime regular and instanced meshes, with and without a local light.
+	var cutaway := ShaderMaterial.new()
+	cutaway.shader = world_props.catalog.toon_shader
+	cutaway.set_shader_parameter("palette_tex", world_props.catalog.palette_tex)
+	var actor := ShaderMaterial.new()
+	actor.shader = VoxelActorRig.PaintShader
+	actor.set_shader_parameter("solid", true)
+	var sun := DirectionalLight3D.new()
+	sun.shadow_enabled = true
+	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL
+	sun.directional_shadow_max_distance = 4.0
+	preview.add_child(sun)
+	var lamp := OmniLight3D.new()
+	lamp.position = Vector3(0.55, 0, 0.7)
+	lamp.omni_range = 0.8
+	preview.add_child(lamp)
+	var quad := QuadMesh.new()
+	quad.size = Vector2(0.4, 0.4)
+	var batch := MultiMesh.new()
+	batch.transform_format = MultiMesh.TRANSFORM_3D
+	batch.mesh = quad
+	batch.instance_count = 1
+	batch.set_instance_transform(0, Transform3D.IDENTITY)
+	for x in [-0.55, 0.55]:
+		var prop := MeshInstance3D.new()
+		prop.mesh = quad
+		prop.material_override = cutaway
+		prop.position = Vector3(x, 0.55, 0.3)
+		preview.add_child(prop)
+		for mat in [cutaway, actor]:
+			var group := MultiMeshInstance3D.new()
+			group.multimesh = batch
+			group.material_override = mat
+			group.position = Vector3(x, 0.0 if mat == cutaway else -0.55, 0.3)
+			preview.add_child(group)
 
 
 func _mount_world_and_ui(focus_slot_arg: String, visuals: Dictionary, startup_ui: IsleUiRootScript = null) -> void:

@@ -650,6 +650,7 @@ func boot(p_game: Node, args: PackedStringArray = PackedStringArray(), p_custom_
 					init_lake = bool(preview_slot.get("is_lake", false))
 					init_hemi = String(preview_slot.get("hemisphere", hemi))
 			_startup_preview_hemi = init_hemi
+			clock.initialize_fresh(init_hemi, sim_utc_arg)
 			IsleIslandGenScript.generate_island(tile_map, session.world_seed, layout_idx, init_hemi, "MaiValley", init_lake)
 			trees.native_fruit = nat_fruit
 			_tag_fruit_trees(nat_fruit)
@@ -1032,6 +1033,8 @@ func _on_session_world_imported() -> void:
 	_indoor_ctx_prompt_sig = ""
 	if terrain_chunks != null:
 		terrain_chunks.reset_predictive_pregen()
+	if world_props != null:
+		world_props.reset_predictive_tree_prewarm()
 
 
 func _on_session_world_rolled_back() -> void:
@@ -1058,6 +1061,8 @@ func _on_session_world_rolled_back() -> void:
 	_indoor_ctx_prompt_sig = ""
 	if terrain_chunks != null:
 		terrain_chunks.reset_predictive_pregen()
+	if world_props != null:
+		world_props.reset_predictive_tree_prewarm()
 
 
 func _tag_fruit_trees(fruit_id: String) -> void:
@@ -1307,16 +1312,20 @@ func _mount_scene_objects() -> void:
 	_outdoor_root.name = "IsleOutdoorRoot"
 	_world_root.add_child(_outdoor_root)
 
+	var init_vis := _resolve_visual_season_state()
+	var init_season := String(init_vis["season_id"])
+	var init_sakura := bool(init_vis["sakura_tinted"])
+
 	terrain_chunks = IsleTerrainChunksScript.new()
 	terrain_chunks.name = "IsleTerrainChunks"
 	_outdoor_root.add_child(terrain_chunks)
 	terrain_chunks.setup(tile_map, cat, mat_g)
-	_apply_season_visuals()
 
 	world_props = IsleWorldPropsScript.new()
 	world_props.name = "IsleWorldProps"
 	_outdoor_root.add_child(world_props)
-	world_props.setup(tile_map, cat, db)
+	world_props.setup(tile_map, cat, db, init_season, init_sakura)
+	_apply_season_visuals()
 	_sync_world_props_ambient_flora_state()
 	world_props.rebuild_landmarks(onboarding, town_hall, villagers)
 	_sync_main_island_npcs()
@@ -1580,11 +1589,13 @@ func _resolve_live_weather_id(s_id: String = "") -> String:
 func _apply_season_visuals() -> void:
 	if terrain_chunks == null:
 		return
-	var s_id := harbor_excursion.get_harbor_season_id() if is_on_harbor() else (clock.get_season_id() if clock != null else "summer")
-	var snow := 0.85 if s_id == "winter" else 0.0
+	var vis := _resolve_visual_season_state()
+	var s_id := String(vis["season_id"])
+	var snow := float(vis["snow_cover"])
+	var sakura := bool(vis["sakura_tinted"])
 	terrain_chunks.apply_season_state(s_id, snow)
 	if world_props != null:
-		world_props.set_season_id(s_id)
+		world_props.set_season_state(s_id, sakura, true)
 	if terrain_chunks.mat_ground != null:
 		var sid_int := 0 if s_id == "spring" else (1 if s_id == "summer" else (2 if s_id == "autumn" else 3))
 		terrain_chunks.mat_ground.set_shader_parameter("season_id", sid_int)
@@ -1931,10 +1942,14 @@ func _mount_ui() -> void:
 	desktop_pet_mode.mode_entered.connect(func() -> void:
 		if terrain_chunks != null:
 			terrain_chunks.reset_predictive_pregen()
+		if world_props != null:
+			world_props.reset_predictive_tree_prewarm()
 	)
 	desktop_pet_mode.mode_exited.connect(func() -> void:
 		if terrain_chunks != null:
 			terrain_chunks.reset_predictive_pregen()
+		if world_props != null:
+			world_props.reset_predictive_tree_prewarm()
 	)
 	ui_root.camera_photo_saved.connect(_on_camera_photo_saved)
 	ui_root.camera_polaroid_captured.connect(_on_camera_polaroid_captured)
@@ -2126,6 +2141,16 @@ func _should_run_predictive_terrain_pregen() -> bool:
 	if camera_rig.indoor_mode or camera_rig.desktop_pet_paused:
 		return false
 	if terrain_chunks.tile_map != _active_outdoor_map():
+		return false
+	return true
+
+
+func _should_run_predictive_tree_prewarm() -> bool:
+	if not _should_run_predictive_terrain_pregen():
+		return false
+	if world_props == null or world_props.tile_map != _active_outdoor_map():
+		return false
+	if onboarding != null and onboarding.phase in [IsleOnboardingScript.PHASE_CHECKIN, IsleOnboardingScript.PHASE_LANDED_DOCK]:
 		return false
 	return true
 
@@ -5255,11 +5280,32 @@ func _process(delta: float) -> void:
 		if is_on_harbor():
 			_tick_harbor_nye_and_photo_runtime(delta)
 	if _should_run_predictive_terrain_pregen():
-		terrain_chunks.step_predictive_pregen(
+		var stream_rad := _get_stream_radius()
+		var tg_res := terrain_chunks.step_predictive_pregen(
 			camera_rig.locked_target_pos,
 			camera_rig.desired_target_pos,
-			_get_stream_radius()
+			stream_rad
 		)
+		var tg_reason := String(tg_res.get("skipped_reason", ""))
+		var tg_built := int(tg_res.get("built", 0))
+		if tg_reason == "teleport_reset":
+			if world_props != null:
+				world_props.reset_predictive_tree_prewarm()
+		elif tg_built > 0 or tg_reason == "frame_guard_cooldown":
+			if world_props != null:
+				world_props.sync_predictive_prewarm_camera_pos(camera_rig.locked_target_pos)
+		elif (
+			tg_built == 0
+			and tg_reason != "idle"
+			and tg_reason != "no_map"
+			and not terrain_chunks.is_predictive_pregen_in_cooldown()
+			and _should_run_predictive_tree_prewarm()
+		):
+			world_props.step_predictive_tree_mesh_prewarm(
+				camera_rig.locked_target_pos,
+				camera_rig.desired_target_pos,
+				stream_rad
+			)
 	if _is_booted and not _startup_select_mode and session != null and session.dirty_unflushed:
 		var flush_wait: float = AUTOSAVE_FLUSH_INTERVAL_S
 		if _autosave_fail_streak > 0:
@@ -6610,14 +6656,16 @@ func _on_checkin_completed(p_name: String, preset_id: String, hemi: String, layo
 	ui_root.set_pocket_allow_lock(true)
 	tile_nav.setup(tile_map)
 	sea_field.rebuild(tile_map, tile_nav)
-	terrain_chunks.sync_grid_data_texture()
+	terrain_chunks.clear_all_chunks()
+	world_props.clear_dynamic_props()
+	var fin_vis := _resolve_visual_season_state()
+	world_props.set_season_state(String(fin_vis["season_id"]), bool(fin_vis["sakura_tinted"]), false)
 	_apply_season_visuals()
+	terrain_chunks.sync_grid_data_texture()
 	var spawn_c := _get_initial_spawn_cell()
 	var acre := IsleTileMapScript.cell_to_acre(spawn_c.x, spawn_c.y)
-	terrain_chunks.clear_all_chunks()
 	var rad_r := _get_stream_radius()
 	terrain_chunks.set_active_window(acre, rad_r, true)
-	world_props.clear_dynamic_props()
 	_sync_world_props_ambient_flora_state()
 	world_props.rebuild_landmarks(onboarding, town_hall, villagers)
 	_sync_main_island_npcs()
@@ -9508,6 +9556,8 @@ func _on_interior_changed(active: bool, _site_id: String, _room_id: String) -> v
 	_indoor_ctx_prompt_sig = ""
 	if terrain_chunks != null:
 		terrain_chunks.reset_predictive_pregen()
+	if world_props != null:
+		world_props.reset_predictive_tree_prewarm()
 	if not active and interior_stage != null and interior_stage.has_method("clear_room_draft_preview"):
 		interior_stage.call("clear_room_draft_preview")
 		_last_previewed_room_draft_id = ""
@@ -11069,6 +11119,7 @@ func teleport_player_to_cell(cell: Vector2i) -> void:
 		terrain_chunks.reset_predictive_pregen()
 		terrain_chunks.set_active_window(acre, rad_t)
 	if world_props != null:
+		world_props.reset_predictive_tree_prewarm()
 		world_props.set_camera_view_acre(acre, rad_t, true)
 	if camera_rig != null:
 		camera_rig.snap_immediate(wp)
@@ -12465,14 +12516,20 @@ func depart_mystery_tour(force_archetype: String = "", force_biome: String = "",
 	var spawn_c := _find_nearest_walkable_dry_cell(tmap, raw_spawn)
 	var acre := IsleTileMapScript.cell_to_acre(spawn_c.x, spawn_c.y)
 	var rad_tr := _get_stream_radius()
+	var tour_vis := _resolve_visual_season_state()
+	var tour_season := String(tour_vis["season_id"])
+	var tour_snow := float(tour_vis["snow_cover"])
+	var tour_sakura := bool(tour_vis["sakura_tinted"])
 	if terrain_chunks != null:
 		terrain_chunks.tile_map = tmap
-		terrain_chunks.sync_grid_data_texture()
 		terrain_chunks.clear_all_chunks()
+		terrain_chunks.apply_season_state(tour_season, tour_snow)
+		terrain_chunks.sync_grid_data_texture()
 		terrain_chunks.set_active_window(acre, rad_tr, true)
 	if world_props != null:
 		world_props.tile_map = tmap
 		world_props.clear_dynamic_props()
+		world_props.set_season_state(tour_season, tour_sakura, false)
 		_sync_world_props_ambient_flora_state()
 		world_props.sync_m6_concert_stage(false, false, null)
 		world_props.rebuild_landmarks(onboarding, null, villagers, true, 1 if home_is_lake else 0)
@@ -12499,6 +12556,8 @@ func depart_mystery_tour(force_archetype: String = "", force_biome: String = "",
 			camera_rig.snap_immediate(wp)
 	if terrain_chunks != null:
 		terrain_chunks.reset_predictive_pregen()
+	if world_props != null:
+		world_props.reset_predictive_tree_prewarm()
 	_apply_season_visuals()
 	_sync_world_visual_hooks()
 	_critter_refresh_acc = 16.5
@@ -12561,19 +12620,20 @@ func return_from_mystery_tour() -> Dictionary:
 	var spawn_c := _find_nearest_walkable_dry_cell(tile_map, Vector2i(at.x, at.y - 3))
 	var acre := IsleTileMapScript.cell_to_acre(spawn_c.x, spawn_c.y)
 	var rad_rt := _get_stream_radius()
-	var home_season := clock.get_season_id() if clock != null else "summer"
-	var home_snow := 0.85 if home_season == "winter" else 0.0
+	var home_vis := _resolve_visual_season_state()
+	var home_season := String(home_vis["season_id"])
+	var home_snow := float(home_vis["snow_cover"])
+	var home_sakura := bool(home_vis["sakura_tinted"])
 	if terrain_chunks != null:
 		terrain_chunks.tile_map = tile_map
+		terrain_chunks.clear_all_chunks()
 		terrain_chunks.apply_season_state(home_season, home_snow)
 		terrain_chunks.sync_grid_data_texture()
-		terrain_chunks.clear_all_chunks()
 		terrain_chunks.set_active_window(acre, rad_rt, true)
 	if world_props != null:
 		world_props.tile_map = tile_map
-		world_props._m8_sakura_tinted = false
-		world_props.set_season_id(home_season)
 		world_props.clear_dynamic_props()
+		world_props.set_season_state(home_season, home_sakura, false)
 		_sync_world_props_ambient_flora_state()
 		world_props.rebuild_landmarks(onboarding, town_hall, villagers, false, 1 if tile_map.is_lake() else 0)
 		_last_concert_stage_sig = ""
@@ -12693,15 +12753,14 @@ func depart_to_harbor(manual_player_ui: bool = false) -> Dictionary:
 	var hb_snow := 0.85 if hb_season == "winter" else 0.0
 	if terrain_chunks != null:
 		terrain_chunks.tile_map = hmap
+		terrain_chunks.clear_all_chunks()
 		terrain_chunks.apply_season_state(hb_season, hb_snow)
 		terrain_chunks.sync_grid_data_texture()
-		terrain_chunks.clear_all_chunks()
 		terrain_chunks.set_active_window(acre, rad_hb, true)
 	if world_props != null:
 		world_props.tile_map = hmap
-		world_props._m8_sakura_tinted = false
-		world_props.set_season_id(hb_season)
 		world_props.clear_dynamic_props()
+		world_props.set_season_state(hb_season, false, false)
 		_sync_world_props_ambient_flora_state()
 		world_props.sync_m6_concert_stage(false, false, null)
 		# Harbor spawns ONLY pilot_haiyan on the twin-berth pier (starter_uchi stays home!)
@@ -12728,6 +12787,8 @@ func depart_to_harbor(manual_player_ui: bool = false) -> Dictionary:
 			camera_rig.snap_immediate(wp)
 	if terrain_chunks != null:
 		terrain_chunks.reset_predictive_pregen()
+	if world_props != null:
+		world_props.reset_predictive_tree_prewarm()
 	_apply_season_visuals()
 	_sync_world_visual_hooks()
 	_trigger_critter_refresh(true)
@@ -12790,19 +12851,20 @@ func return_from_harbor() -> Dictionary:
 	var spawn_c := _find_nearest_walkable_dry_cell(tile_map, Vector2i(at.x, at.y - 3))
 	var acre := IsleTileMapScript.cell_to_acre(spawn_c.x, spawn_c.y)
 	var rad_rt := _get_stream_radius()
-	var home_season := clock.get_season_id() if clock != null else "summer"
-	var home_snow := 0.85 if home_season == "winter" else 0.0
+	var home_vis := _resolve_visual_season_state()
+	var home_season := String(home_vis["season_id"])
+	var home_snow := float(home_vis["snow_cover"])
+	var home_sakura := bool(home_vis["sakura_tinted"])
 	if terrain_chunks != null:
 		terrain_chunks.tile_map = tile_map
+		terrain_chunks.clear_all_chunks()
 		terrain_chunks.apply_season_state(home_season, home_snow)
 		terrain_chunks.sync_grid_data_texture()
-		terrain_chunks.clear_all_chunks()
 		terrain_chunks.set_active_window(acre, rad_rt, true)
 	if world_props != null:
 		world_props.tile_map = tile_map
-		world_props._m8_sakura_tinted = false
-		world_props.set_season_id(home_season)
 		world_props.clear_dynamic_props()
+		world_props.set_season_state(home_season, home_sakura, false)
 		_sync_world_props_ambient_flora_state()
 		world_props.rebuild_landmarks(onboarding, town_hall, villagers, false, 1 if tile_map.is_lake() else 0)
 		_last_concert_stage_sig = ""
@@ -15781,7 +15843,7 @@ func _clear_transient_derby_state() -> void:
 
 
 func _tick_m8_seasonal_runtime(delta: float, on_tour_live: bool) -> void:
-	if seasonal_events == null or clock == null or on_tour_live:
+	if seasonal_events == null or clock == null or on_tour_live or _startup_select_mode or _is_checkin_vista_open():
 		return
 	var ev := seasonal_events.evaluate_active_event(clock, db)
 	var po := tile_map.get_plaza_origin() if tile_map != null else Vector2i(52, 42)
@@ -16274,25 +16336,40 @@ func _is_checkin_vista_open() -> bool:
 	return ui_root != null and ui_root.is_onboarding_checkin_open()
 
 
-func get_visual_season_id() -> String:
+func _resolve_visual_season_state() -> Dictionary:
 	if _startup_select_mode:
-		var m_st := clampi(int(Time.get_datetime_dict_from_system().get("month", 6)), 1, 12)
-		if clock != null and clock.sim_now_utc_override > 0:
-			m_st = clampi(int(clock.get_datetime().get("month", 6)), 1, 12)
-		return ValleyWeatherModelScript.season_for_month(m_st, _startup_preview_hemi)
-	if _is_checkin_vista_open() and ui_root != null and ui_root.has_modal_built("onboarding_ui"):
-		var ob = ui_root.onboarding_ui
-		if ob.step == 0 and (clock == null or clock.sim_now_utc_override <= 0):
-			return "summer"
-		var m := 6
-		if clock != null and clock.sim_now_utc_override > 0:
-			m = clampi(int(clock.get_datetime().get("month", 6)), 1, 12)
-		else:
-			m = clampi(int(Time.get_datetime_dict_from_system().get("month", 6)), 1, 12)
-		return ValleyWeatherModelScript.season_for_month(m, ob.chosen_hemisphere)
+		var dt_st := clock.get_datetime() if (clock != null and clock.sim_now_utc_override > 0) else Time.get_datetime_dict_from_system()
+		var m_st := clampi(int(dt_st.get("month", 6)), 1, 12)
+		var d_st := clampi(int(dt_st.get("day", 1)), 1, 31)
+		var s_st := ValleyWeatherModelScript.season_for_month(m_st, _startup_preview_hemi)
+		var sak_st := (s_st == "spring") and IsleSeasonalEventsScript.is_cherry_blossom_date(m_st, d_st, _startup_preview_hemi)
+		return {"season_id": s_st, "snow_cover": 0.85 if s_st == "winter" else 0.0, "sakura_tinted": sak_st}
+	var in_checkin_preview := _is_checkin_vista_open() or (onboarding != null and onboarding.phase == IsleOnboardingScript.PHASE_CHECKIN)
+	if in_checkin_preview:
+		var ob_built := ui_root != null and ui_root.has_modal_built("onboarding_ui")
+		var ob_step := int(ui_root.onboarding_ui.step) if ob_built else 0
+		var ob_hemi := String(ui_root.onboarding_ui.chosen_hemisphere) if ob_built else "north"
+		if ob_step == 0 and (clock == null or clock.sim_now_utc_override <= 0):
+			return {"season_id": "summer", "snow_cover": 0.0, "sakura_tinted": false}
+		var dt_ck := clock.get_datetime() if (clock != null and clock.sim_now_utc_override > 0) else Time.get_datetime_dict_from_system()
+		var m_ck := clampi(int(dt_ck.get("month", 6)), 1, 12)
+		var d_ck := clampi(int(dt_ck.get("day", 1)), 1, 31)
+		var s_ck := ValleyWeatherModelScript.season_for_month(m_ck, ob_hemi)
+		var sak_ck := (s_ck == "spring") and IsleSeasonalEventsScript.is_cherry_blossom_date(m_ck, d_ck, ob_hemi)
+		return {"season_id": s_ck, "snow_cover": 0.85 if s_ck == "winter" else 0.0, "sakura_tinted": sak_ck}
 	if is_on_harbor():
-		return harbor_excursion.get_harbor_season_id()
-	return clock.get_season_id() if clock != null else "summer"
+		var s_hb := harbor_excursion.get_harbor_season_id()
+		return {"season_id": s_hb, "snow_cover": 0.85 if s_hb == "winter" else 0.0, "sakura_tinted": false}
+	var s_live := clock.get_season_id() if clock != null else "summer"
+	var sak_live := false
+	if seasonal_events != null and clock != null:
+		var ev_live := seasonal_events.evaluate_active_event(clock, db)
+		sak_live = bool(ev_live.get("cherry_blossom_visual", ev_live.get("cherry_blossom_active", false)))
+	return {"season_id": s_live, "snow_cover": 0.85 if s_live == "winter" else 0.0, "sakura_tinted": sak_live}
+
+
+func get_visual_season_id() -> String:
+	return String(_resolve_visual_season_state()["season_id"])
 
 
 func _get_checkin_harbor_vista_anchor(time_s: float) -> Vector3:
@@ -16319,8 +16396,14 @@ func frame_checkin_harbor_vista(immediate: bool = true) -> void:
 			"player_vis": player_actor.visible if player_actor != null else true,
 		}
 		_checkin_vista_active = true
+	if terrain_chunks != null:
+		terrain_chunks.reset_predictive_pregen()
+	if world_props != null:
+		world_props.reset_predictive_tree_prewarm()
 	if player_actor != null:
 		player_actor.visible = false
+	var hm: String = String(ui_root.onboarding_ui.chosen_hemisphere) if (ui_root != null and ui_root.has_modal_built("onboarding_ui")) else _startup_preview_hemi
+	_apply_checkin_hemisphere_preview(hm)
 	var vista_anchor := _get_checkin_harbor_vista_anchor(_live_time_s)
 	var vista_cell := IsleTileMapScript.world_to_cell(vista_anchor.x, vista_anchor.z)
 	var vista_acre := IsleTileMapScript.cell_to_acre(vista_cell.x, vista_cell.y)
@@ -16346,18 +16429,18 @@ func frame_checkin_harbor_vista(immediate: bool = true) -> void:
 		var wp := tile_map.cell_center_world(at.x, at.y)
 		terrain_chunks.push_water_ripple(Vector2(wp.x - 1.65, wp.z + 8.95), 1.05)
 		terrain_chunks.push_water_ripple(Vector2(wp.x + 0.05, wp.z + 9.05), 0.90)
-	var hm: String = String(ui_root.onboarding_ui.chosen_hemisphere) if (ui_root != null and ui_root.has_modal_built("onboarding_ui")) else _startup_preview_hemi
-	_apply_checkin_hemisphere_preview(hm)
 
 
 func _apply_checkin_hemisphere_preview(_hemi: String) -> void:
 	if not _is_checkin_vista_open() or terrain_chunks == null:
 		return
-	var s_id := get_visual_season_id()
-	var snow := 0.85 if s_id == "winter" else 0.0
+	var vis := _resolve_visual_season_state()
+	var s_id := String(vis["season_id"])
+	var snow := float(vis["snow_cover"])
+	var sakura := bool(vis["sakura_tinted"])
 	terrain_chunks.apply_season_state(s_id, snow)
 	if world_props != null:
-		world_props.set_season_id(s_id)
+		world_props.set_season_state(s_id, sakura, true)
 	if terrain_chunks.mat_ground != null:
 		var sid_int := 0 if s_id == "spring" else (1 if s_id == "summer" else (2 if s_id == "autumn" else 3))
 		terrain_chunks.mat_ground.set_shader_parameter("season_id", sid_int)
@@ -16383,13 +16466,19 @@ func _apply_checkin_region_preview(is_lake: bool, layout_idx: int) -> void:
 		return
 	var hm: String = String(ui_root.onboarding_ui.chosen_hemisphere) if (ui_root != null and ui_root.has_modal_built("onboarding_ui")) else tile_map.hemisphere
 	var nm := String(IsleIslandGenScript.LAKE_NAMES[posmod(layout_idx, 4)]) if is_lake else String(tile_map.island_name)
+	var vis := _resolve_visual_season_state()
+	var s_id := String(vis["season_id"])
+	var snow := float(vis["snow_cover"])
+	var sakura := bool(vis["sakura_tinted"])
 	IsleIslandGenScript.generate_island(tile_map, session.world_seed, layout_idx, hm, nm, is_lake)
 	if terrain_chunks != null:
-		terrain_chunks.sync_grid_data_texture()
-		# The same acre can have different terrain after a region or layout change.
+		# Clear before applying season state & rebuilding texture so stale chunks aren't rebuilt then discarded.
 		terrain_chunks.clear_all_chunks()
+		terrain_chunks.apply_season_state(s_id, snow)
+		terrain_chunks.sync_grid_data_texture()
 	if world_props != null:
 		world_props.clear_dynamic_props()
+		world_props.set_season_state(s_id, sakura, false)
 		world_props.rebuild_landmarks(onboarding, town_hall, villagers)
 	frame_checkin_harbor_vista(true)
 
@@ -16399,17 +16488,22 @@ func _apply_startup_save_preview(is_lake: bool, hemi: String) -> void:
 		return
 	var clean_hm := "south" if hemi == "south" else "north"
 	_startup_preview_hemi = clean_hm
+	var vis := _resolve_visual_season_state()
+	var s_id := String(vis["season_id"])
+	var snow := float(vis["snow_cover"])
+	var sakura := bool(vis["sakura_tinted"])
 	if tile_map.is_lake() != is_lake or tile_map.hemisphere != clean_hm:
 		var nm := String(IsleIslandGenScript.LAKE_NAMES[0]) if is_lake else "MaiValley"
 		IsleIslandGenScript.generate_island(tile_map, session.world_seed, 0, clean_hm, nm, is_lake)
 		if terrain_chunks != null:
-			terrain_chunks.sync_grid_data_texture()
 			terrain_chunks.clear_all_chunks()
+			terrain_chunks.apply_season_state(s_id, snow)
+			terrain_chunks.sync_grid_data_texture()
 		if world_props != null:
 			world_props.clear_dynamic_props()
+			world_props.set_season_state(s_id, sakura, false)
 			world_props.rebuild_landmarks(onboarding, town_hall, villagers)
 	frame_checkin_harbor_vista(true)
-	_apply_checkin_hemisphere_preview(clean_hm)
 
 
 func _restore_from_checkin_vista() -> void:
@@ -16678,8 +16772,10 @@ func _tick_live_atmosphere_and_shaders(delta: float) -> void:
 	var is_in := interior_stage != null and interior_stage.is_active
 	var checkin_open := _is_checkin_vista_open() and not is_in
 	if checkin_open and camera_rig != null and tile_map != null:
-		var want_s := get_visual_season_id()
-		if terrain_chunks != null and terrain_chunks.current_season_id != want_s:
+		var want_vis := _resolve_visual_season_state()
+		var want_s := String(want_vis["season_id"])
+		var want_sak := bool(want_vis["sakura_tinted"])
+		if (terrain_chunks != null and terrain_chunks.current_season_id != want_s) or (world_props != null and (world_props._current_season_id != want_s or world_props._m8_sakura_tinted != want_sak)):
 			var hm_prev := String(ui_root.onboarding_ui.chosen_hemisphere) if (ui_root != null and ui_root.has_modal_built("onboarding_ui")) else _startup_preview_hemi
 			_apply_checkin_hemisphere_preview(hm_prev)
 		var vista_a := _get_checkin_harbor_vista_anchor(_live_time_s)

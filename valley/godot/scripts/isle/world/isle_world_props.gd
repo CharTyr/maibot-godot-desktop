@@ -174,7 +174,54 @@ var _m8_petal_nodes: Dictionary = {}
 var _m8_firework_nodes: Dictionary = {}
 var _m8_sakura_tinted: bool = false
 var _current_season_id: String = "summer"
+var seasonal_tree_rebuild_count: int = 0
+var first_tree_spawn_season: String = ""
+var first_tree_spawn_sakura: bool = false
+var first_horizon_season: String = ""
+var first_horizon_sakura: bool = false
 var _m8_fw_shader: Shader = null
+
+const PREWARM_IDLE_DEADZONE_M: float = 0.15
+const PREWARM_TELEPORT_JUMP_M: float = 24.0
+const PREWARM_MAX_BUILDS_HARD_CAP: int = 1
+const PREWARM_DEFAULT_BUDGET_MS: float = 8.0
+
+const _PREWARM_NOOP_NO_MAP: Dictionary = {"built": 0, "skipped_reason": "no_map", "kind": "", "key": "", "acre": Vector2i(-1, -1), "ms": 0.0}
+const _PREWARM_NOOP_IDLE: Dictionary = {"built": 0, "skipped_reason": "idle", "kind": "", "key": "", "acre": Vector2i(-1, -1), "ms": 0.0}
+const _PREWARM_NOOP_BUDGET: Dictionary = {"built": 0, "skipped_reason": "budget_zero", "kind": "", "key": "", "acre": Vector2i(-1, -1), "ms": 0.0}
+const _PREWARM_NOOP_TELEPORT: Dictionary = {"built": 0, "skipped_reason": "teleport_reset", "kind": "", "key": "", "acre": Vector2i(-1, -1), "ms": 0.0}
+const _PREWARM_NOOP_GUARD: Dictionary = {"built": 0, "skipped_reason": "frame_budget_cooldown", "kind": "", "key": "", "acre": Vector2i(-1, -1), "ms": 0.0}
+const _PREWARM_NOOP_COMPLETE: Dictionary = {"built": 0, "skipped_reason": "complete", "kind": "", "key": "", "acre": Vector2i(-1, -1), "ms": 0.0}
+
+var _tree_prewarm_specs_by_acre: Dictionary = {} # Vector2i -> Array[Dictionary]
+var _tree_prewarm_index_sig: String = ""
+var _prewarm_map_id: int = 0
+var _prewarm_map_epoch: int = -1
+var _prewarm_season_sig: String = ""
+var _prewarm_has_last_pos: bool = false
+var _prewarm_last_cur_pos: Vector3 = Vector3.ZERO
+var _prewarm_last_dir_xz: Vector2 = Vector2.ZERO
+var _prewarm_last_look_acre: Vector2i = Vector2i(-99, -99)
+var _prewarm_cooldown_frames: int = 0
+var _prewarm_complete_valid: bool = false
+var _prewarm_complete_cur_acre: Vector2i = Vector2i(-99, -99)
+var _prewarm_complete_look_acre: Vector2i = Vector2i(-99, -99)
+var _prewarm_complete_radius: int = -1
+var _prewarm_complete_sig: String = ""
+var _prewarm_complete_tree_cache_n: int = 0
+var _prewarm_complete_root_cache_n: int = 0
+var prewarm_total_builds: int = 0
+var prewarm_tree_builds: int = 0
+var prewarm_root_builds: int = 0
+var prewarm_palm_builds: int = 0
+var prewarm_total_build_ms: float = 0.0
+var prewarm_last_build_ms: float = 0.0
+var prewarm_max_build_ms: float = 0.0
+var prewarm_last_key: String = ""
+var prewarm_last_kind: String = ""
+var prewarm_last_acre: Vector2i = Vector2i(-1, -1)
+var prewarm_teleport_resets: int = 0
+var prewarm_budget_guard_skips: int = 0
 var _last_player_cast_state: String = ""
 var _ember_shared_mesh: BoxMesh = null
 var _ember_mat_hi: StandardMaterial3D = null
@@ -236,10 +283,26 @@ const _M8_FW_PAL_PAIRS := [
 ]
 
 
-func setup(p_tile_map: IsleTileMapScript, p_catalog: ValleyCatalog, p_db: IsleContentDBScript) -> void:
+func setup(
+	p_tile_map: IsleTileMapScript,
+	p_catalog: ValleyCatalog,
+	p_db: IsleContentDBScript,
+	p_initial_season_id: String = "",
+	p_initial_sakura: bool = false
+) -> void:
 	tile_map = p_tile_map
 	catalog = p_catalog
 	db = p_db
+	var init_s := p_initial_season_id.strip_edges().to_lower()
+	if not init_s.is_empty():
+		_current_season_id = init_s
+	_m8_sakura_tinted = p_initial_sakura and (_current_season_id != "autumn" and _current_season_id != "winter")
+	seasonal_tree_rebuild_count = 0
+	first_tree_spawn_season = ""
+	first_tree_spawn_sakura = false
+	first_horizon_season = ""
+	first_horizon_sakura = false
+	reset_predictive_tree_prewarm(true)
 	if catalog != null:
 		IsleCritter3DSculpt.register_catalog(catalog)
 		_mat_palette = catalog.get_surface_material("palette", "warm", {}, false)
@@ -301,6 +364,9 @@ func _exit_tree() -> void:
 	_designs_ref = null
 	_island_flag_rigs.clear()
 	_tree_spots_by_acre.clear()
+	reset_predictive_tree_prewarm()
+	_tree_prewarm_specs_by_acre.clear()
+	_tree_prewarm_index_sig = ""
 	_fish_shadow_mesh_cache.clear()
 	_shared_box_meshes.clear()
 	_shared_box_mats.clear()
@@ -1309,6 +1375,9 @@ func _build_boundary_horizon_framing(is_tour_island: bool) -> void:
 		var arch_k := String(bkt["arch"])
 		var var_k := int(bkt["var_i"])
 		var grounded_k := bool(bkt["grounded"])
+		if first_horizon_season.is_empty():
+			first_horizon_season = _current_season_id
+			first_horizon_sakura = _m8_sakura_tinted
 		var base_tmesh := IsleTree3D.get_tree_mesh(arch_k, _current_season_id, _m8_sakura_tinted, var_k, catalog)
 		if base_tmesh == null:
 			continue
@@ -3362,6 +3431,7 @@ func clear_dynamic_props() -> void:
 		_context_chemistry = null
 	_last_chemistry_sig = ""
 	_tree_spots_cache_sig = ""
+	reset_predictive_tree_prewarm()
 	_clear_m8_festival_stage_nodes()
 	_clear_m8_firework_nodes()
 	_prune_managed_outdoor_lights()
@@ -6014,6 +6084,9 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 		trunk_mt.rotation_degrees.y = float(((seed_mt >> 4) % 32) - 16)
 		trunk_mt.scale = Vector3.ONE * 1.04
 		var var_mt: int = (seed_mt >> 2) % 2
+		if first_tree_spawn_season.is_empty():
+			first_tree_spawn_season = _current_season_id
+			first_tree_spawn_sakura = _m8_sakura_tinted
 		var t_mi_mt := IsleTree3D.build_tree(trunk_mt, arch_mt, _current_season_id, _m8_sakura_tinted, var_mt, catalog, true)
 		_apply_tree_ground_bounce(t_mi_mt if t_mi_mt != null else trunk_mt, _tree_ground_bounce_color(false))
 		root.add_child(trunk_mt)
@@ -6084,6 +6157,9 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 		trunk_w.rotation_degrees.y = float(((seed_h >> 4) % 36) - 18)
 		trunk_w.scale = Vector3.ONE * t_sc
 		var var_t: int = (seed_h >> 2) % 2
+		if first_tree_spawn_season.is_empty():
+			first_tree_spawn_season = _current_season_id
+			first_tree_spawn_sakura = _m8_sakura_tinted
 		var t_mi := IsleTree3D.build_tree(trunk_w, arch, _current_season_id, _m8_sakura_tinted, var_t, catalog, true)
 		_apply_tree_ground_bounce(t_mi if t_mi != null else trunk_w, _tree_ground_bounce_color(is_palm))
 		root.add_child(trunk_w)
@@ -7790,9 +7866,20 @@ func sync_m8_festival_props(ev_info: Dictionary, sev: Variant, designs: Variant 
 	if want_s.is_empty():
 		var ev_m := int(ev_info.get("month", 0))
 		want_s = "autumn" if ev_m in [9, 10, 11] else ("spring" if ev_m in [3, 4, 5] else ("summer" if ev_m in [6, 7, 8] else "winter"))
-	if want_sakura != _m8_sakura_tinted or want_s != _current_season_id:
-		_m8_sakura_tinted = want_sakura
-		_current_season_id = want_s
+	set_season_state(want_s, want_sakura, true)
+
+
+func set_season_state(season_id: String, sakura_tinted: bool = false, rebuild_if_mounted: bool = true) -> void:
+	var want_s := season_id.strip_edges().to_lower()
+	if want_s.is_empty():
+		want_s = "summer"
+	var want_sakura := sakura_tinted and (want_s != "autumn" and want_s != "winter")
+	if want_s == _current_season_id and want_sakura == _m8_sakura_tinted:
+		return
+	_current_season_id = want_s
+	_m8_sakura_tinted = want_sakura
+	reset_predictive_tree_prewarm()
+	if rebuild_if_mounted and (not _prop_nodes.is_empty() or _last_center_acre.x >= 0 or (_landmarks_root != null and _landmarks_root.get_node_or_null("BoundaryHorizonFraming") != null)):
 		_refresh_seasonal_hardwood_trees()
 
 
@@ -7800,9 +7887,8 @@ func set_season_id(season_id: String) -> void:
 	var want_s := season_id.strip_edges().to_lower()
 	if want_s.is_empty():
 		want_s = "summer"
-	if want_s != _current_season_id:
-		_current_season_id = want_s
-		_refresh_seasonal_hardwood_trees()
+	var keep_sakura := _m8_sakura_tinted and (want_s != "autumn" and want_s != "winter")
+	set_season_state(want_s, keep_sakura, true)
 
 
 func _refresh_seasonal_hardwood_trees() -> void:
@@ -7810,6 +7896,9 @@ func _refresh_seasonal_hardwood_trees() -> void:
 	## via sync_active_props so prop metadata signatures stay 100% consistent (zero double-rebuild!).
 	if tile_map == null:
 		return
+	var had_horizon := (_landmarks_root != null and _landmarks_root.get_node_or_null("BoundaryHorizonFraming") != null)
+	if _last_center_acre.x >= 0 or had_horizon or not _prop_nodes.is_empty():
+		seasonal_tree_rebuild_count += 1
 	var to_respawn: Array[String] = []
 	for pid_k in _prop_nodes.keys():
 		var pd: Dictionary = tile_map.placements.get(pid_k, {}) as Dictionary
@@ -7825,10 +7914,392 @@ func _refresh_seasonal_hardwood_trees() -> void:
 	_tree_spots_cache_sig = ""
 	if _last_center_acre.x >= 0:
 		sync_active_props(_last_center_acre, maxi(1, _last_center_radius), true)
-	if _landmarks_root != null and _landmarks_root.get_node_or_null("BoundaryHorizonFraming") != null:
+	if had_horizon:
 		_build_boundary_horizon_framing(_last_is_tour_island)
 	if _mat_ground_ref != null:
 		_sync_ground_tree_bases(_mat_ground_ref, _last_ground_sync_pos)
+
+
+func _tree_mesh_cache_key(archetype: String, season_id: String, sakura_tinted: bool, variant_idx: int, cat: ValleyCatalog) -> String:
+	var s_clean := season_id.strip_edges().to_lower()
+	if s_clean.is_empty():
+		s_clean = "summer"
+	var v_i := absi(variant_idx) % 2
+	var allow_sak := (s_clean != "autumn" and s_clean != "winter")
+	var sak_flag := allow_sak and sakura_tinted and (archetype in ["lake_birch", "lake_maple", "lake_willow", "island_oak", "island_banyan", "island_linden"])
+	var pal := IsleTree3D._resolve_foliage_ramps(archetype, s_clean, sak_flag)
+	return "tree3d|%s|%s|%s|%s|%d|%d|%s" % [
+		archetype,
+		String(pal["top"]),
+		String(pal["mid"]),
+		String(pal["deep"]),
+		1 if bool(pal["snow"]) else 0,
+		v_i,
+		"cat" if cat != null else "fb",
+	]
+
+
+func _root_embrace_cache_key(species: String, season_id: String, is_lake: bool, variant_idx: int, compact: bool, cat: ValleyCatalog) -> String:
+	var s_clean := season_id.strip_edges().to_lower()
+	if s_clean.is_empty():
+		s_clean = "summer"
+	var v_i := absi(variant_idx) % 3
+	return "tree_embrace|%s|%s|%d|%d|%d|%s" % [
+		species,
+		s_clean,
+		1 if is_lake else 0,
+		v_i,
+		1 if compact else 0,
+		"cat" if cat != null else "fb",
+	]
+
+
+func is_tree_mesh_cached(archetype: String, variant_idx: int = 0) -> bool:
+	var cat := IsleCritter3DSculpt.resolve_catalog(catalog)
+	var key := _tree_mesh_cache_key(archetype, _current_season_id, _m8_sakura_tinted, variant_idx, cat)
+	return IsleTree3D._mesh_cache.has(key)
+
+
+func is_root_mesh_cached(species: String, variant_idx: int = 0, compact: bool = false) -> bool:
+	var cat := IsleCritter3DSculpt.resolve_catalog(catalog)
+	var is_lk := tile_map != null and tile_map.is_lake()
+	var key := _root_embrace_cache_key(species, _current_season_id, is_lk, variant_idx, compact, cat)
+	return IslePlant3D._mesh_cache.has(key)
+
+
+func _compute_prewarm_index_sig() -> String:
+	if tile_map == null:
+		return ""
+	return "%d|%d|%d|%d|%d|%s|%d|%d" % [
+		tile_map.get_instance_id(),
+		tile_map.reset_epoch,
+		tile_map.terrain_revision,
+		tile_map.nav_revision,
+		tile_map.placements.size(),
+		_current_season_id,
+		1 if _m8_sakura_tinted else 0,
+		1 if IsleCritter3DSculpt.resolve_catalog(catalog) != null else 0,
+	]
+
+
+func _ensure_tree_prewarm_index(sig: String) -> void:
+	if tile_map == null or sig == _tree_prewarm_index_sig:
+		return
+	_tree_prewarm_index_sig = sig
+	_tree_prewarm_specs_by_acre.clear()
+	var is_lk_m := tile_map.is_lake()
+	var cat := IsleCritter3DSculpt.resolve_catalog(catalog)
+	var seen_by_acre: Dictionary = {}
+	for pv in tile_map.placements.values():
+		if not (pv is Dictionary):
+			continue
+		var p: Dictionary = pv as Dictionary
+		var pk := String(p.get("kind", ""))
+		if not (pk in ["tree", "fruit_tree", "hardwood_tree", "cedar_tree", "palm_tree", "money_tree", "stump"]):
+			continue
+		var cx := int(p.get("cx", 0))
+		var cz := int(p.get("cz", 0))
+		var acre_k := IsleTileMapScript.cell_to_acre(cx, cz)
+		if not _tree_prewarm_specs_by_acre.has(acre_k):
+			_tree_prewarm_specs_by_acre[acre_k] = [] as Array[Dictionary]
+			seen_by_acre[acre_k] = {}
+		var specs: Array[Dictionary] = _tree_prewarm_specs_by_acre[acre_k] as Array[Dictionary]
+		var seen: Dictionary = seen_by_acre[acre_k] as Dictionary
+		if pk == "stump":
+			var var_rs := absi(cx * 31 + cz * 17) % 3
+			var skey := _root_embrace_cache_key("stump", _current_season_id, is_lk_m, var_rs, true, cat)
+			if not seen.has(skey):
+				seen[skey] = true
+				specs.append({
+					"kind": "root",
+					"species": "stump",
+					"arch": "",
+					"var_i": var_rs,
+					"compact": true,
+					"key": skey,
+					"prio": 3,
+				})
+			continue
+		var seed_h := absi(cx * 73856093 ^ cz * 19349663)
+		var near_w := false if pk == "money_tree" else _is_cell_near_water(cx, cz)
+		var sub := "" if pk == "money_tree" else String(p.get("subtype", ""))
+		var arch := IsleTree3D.resolve_archetype(pk, sub, is_lk_m, near_w, seed_h)
+		var var_t := (seed_h >> 2) % 2
+		var tkey := _tree_mesh_cache_key(arch, _current_season_id, _m8_sakura_tinted, var_t, cat)
+		if not seen.has(tkey):
+			seen[tkey] = true
+			specs.append({
+				"kind": "tree",
+				"arch": arch,
+				"species": IsleTree3D.get_embrace_species(arch),
+				"var_i": var_t,
+				"compact": false,
+				"key": tkey,
+				"prio": 0 if arch == "island_palm" else 2,
+			})
+		var esp := IsleTree3D.get_embrace_species(arch)
+		var var_r := (seed_h >> 7) % 3
+		var rkey := _root_embrace_cache_key(esp, _current_season_id, is_lk_m, var_r, false, cat)
+		if not seen.has(rkey):
+			seen[rkey] = true
+			specs.append({
+				"kind": "root",
+				"arch": arch,
+				"species": esp,
+				"var_i": var_r,
+				"compact": false,
+				"key": rkey,
+				"prio": 1 if esp == "palm" else 3,
+			})
+
+
+func reset_predictive_tree_prewarm(reset_telemetry: bool = false) -> void:
+	_prewarm_has_last_pos = false
+	_prewarm_last_cur_pos = Vector3.ZERO
+	_prewarm_last_dir_xz = Vector2.ZERO
+	_prewarm_last_look_acre = Vector2i(-99, -99)
+	_prewarm_cooldown_frames = 0
+	_prewarm_complete_valid = false
+	_prewarm_complete_cur_acre = Vector2i(-99, -99)
+	_prewarm_complete_look_acre = Vector2i(-99, -99)
+	_prewarm_complete_radius = -1
+	_prewarm_complete_sig = ""
+	_prewarm_complete_tree_cache_n = 0
+	_prewarm_complete_root_cache_n = 0
+	_prewarm_map_id = tile_map.get_instance_id() if tile_map != null else 0
+	_prewarm_map_epoch = tile_map.reset_epoch if tile_map != null else -1
+	_prewarm_season_sig = "%s|%d" % [_current_season_id, 1 if _m8_sakura_tinted else 0]
+	if reset_telemetry:
+		prewarm_total_builds = 0
+		prewarm_tree_builds = 0
+		prewarm_root_builds = 0
+		prewarm_palm_builds = 0
+		prewarm_total_build_ms = 0.0
+		prewarm_last_build_ms = 0.0
+		prewarm_max_build_ms = 0.0
+		prewarm_last_key = ""
+		prewarm_last_kind = ""
+		prewarm_last_acre = Vector2i(-1, -1)
+		prewarm_teleport_resets = 0
+		prewarm_budget_guard_skips = 0
+
+
+func sync_predictive_prewarm_camera_pos(cur_world_pos: Vector3) -> void:
+	## Keeps last camera position fresh while terrain pregen claims the frame so smooth pans
+	## spanning > 24m during a terrain burst do not falsely trigger teleport_reset.
+	_prewarm_last_cur_pos = cur_world_pos
+	_prewarm_has_last_pos = true
+
+
+func get_tree_prewarm_stats() -> Dictionary:
+	return {
+		"total_builds": prewarm_total_builds,
+		"tree_builds": prewarm_tree_builds,
+		"root_builds": prewarm_root_builds,
+		"palm_builds": prewarm_palm_builds,
+		"total_build_ms": prewarm_total_build_ms,
+		"last_build_ms": prewarm_last_build_ms,
+		"max_build_ms": prewarm_max_build_ms,
+		"last_key": prewarm_last_key,
+		"last_kind": prewarm_last_kind,
+		"last_acre": prewarm_last_acre,
+		"last_look_acre": _prewarm_last_look_acre,
+		"last_dir_xz": _prewarm_last_dir_xz,
+		"teleport_resets": prewarm_teleport_resets,
+		"budget_guard_skips": prewarm_budget_guard_skips,
+		"cooldown_frames": _prewarm_cooldown_frames,
+		"tree_cache_size": IsleTree3D._mesh_cache.size(),
+		"root_cache_size": IslePlant3D._mesh_cache.size(),
+		"seasonal_tree_rebuilds": seasonal_tree_rebuild_count,
+		"first_tree_spawn_season": first_tree_spawn_season,
+		"first_tree_spawn_sakura": first_tree_spawn_sakura,
+	}
+
+
+func step_predictive_tree_mesh_prewarm(
+	cur_world_pos: Vector3,
+	desired_world_pos: Vector3,
+	window_radius: int,
+	lookahead_m: float = IsleTerrainChunksScript.PREGEN_DEFAULT_LOOKAHEAD_M,
+	max_builds_per_frame: int = 1,
+	max_frame_budget_ms: float = PREWARM_DEFAULT_BUDGET_MS
+) -> Dictionary:
+	## On-demand time-sliced prewarming of missing tree & root meshes strictly reusing
+	## IsleTree3D._mesh_cache and IslePlant3D._mesh_cache (<= 1 mesh/frame, O(1) stationary/complete).
+	if tile_map == null:
+		return _PREWARM_NOOP_NO_MAP
+	var cur_map_id := tile_map.get_instance_id()
+	var cur_map_epoch := tile_map.reset_epoch
+	var cur_s_sig := "%s|%d" % [_current_season_id, 1 if _m8_sakura_tinted else 0]
+	if _prewarm_map_id != cur_map_id or _prewarm_map_epoch != cur_map_epoch or _prewarm_season_sig != cur_s_sig:
+		reset_predictive_tree_prewarm(false)
+
+	# 1. Teleport / snap jump guard (> 24m jump hands off cleanly to sync fallback in _spawn_prop_node)
+	if _prewarm_has_last_pos:
+		var jdx := cur_world_pos.x - _prewarm_last_cur_pos.x
+		var jdz := cur_world_pos.z - _prewarm_last_cur_pos.z
+		if jdx * jdx + jdz * jdz > PREWARM_TELEPORT_JUMP_M * PREWARM_TELEPORT_JUMP_M:
+			_prewarm_complete_valid = false
+			_prewarm_cooldown_frames = 0
+			_prewarm_last_dir_xz = Vector2.ZERO
+			_prewarm_last_look_acre = Vector2i(-99, -99)
+			_prewarm_last_cur_pos = cur_world_pos
+			prewarm_teleport_resets += 1
+			return _PREWARM_NOOP_TELEPORT
+	_prewarm_last_cur_pos = cur_world_pos
+	_prewarm_has_last_pos = true
+
+	# 2. Stationary O(1) zero-allocation fast path
+	var dx := desired_world_pos.x - cur_world_pos.x
+	var dz := desired_world_pos.z - cur_world_pos.z
+	var dist_sq := dx * dx + dz * dz
+	if dist_sq < PREWARM_IDLE_DEADZONE_M * PREWARM_IDLE_DEADZONE_M:
+		return _PREWARM_NOOP_IDLE
+
+	# 3. Strict per-frame budget (<= 1 build/frame & <= max_frame_budget_ms guard)
+	var budget := clampi(max_builds_per_frame, 0, PREWARM_MAX_BUILDS_HARD_CAP)
+	if budget <= 0 or max_frame_budget_ms <= 0.0:
+		return _PREWARM_NOOP_BUDGET
+	if _prewarm_cooldown_frames > 0:
+		_prewarm_cooldown_frames -= 1
+		prewarm_budget_guard_skips += 1
+		return _PREWARM_NOOP_GUARD
+
+	# 4. Live heading & lookahead matching IsleTerrainChunks (stateless: zero stale queue on sharp reversals!)
+	var inv_len := 1.0 / sqrt(dist_sq)
+	var dir_x := dx * inv_len
+	var dir_z := dz * inv_len
+	_prewarm_last_dir_xz = Vector2(dir_x, dir_z)
+	var eff_look := maxf(0.0, lookahead_m)
+	var look_x := cur_world_pos.x + dir_x * eff_look
+	var look_z := cur_world_pos.z + dir_z * eff_look
+	var eff_rad := maxi(1, window_radius)
+
+	var cur_cell := IsleTileMapScript.world_to_cell(cur_world_pos.x, cur_world_pos.z)
+	var cur_acre := IsleTileMapScript.cell_to_acre(cur_cell.x, cur_cell.y)
+	var look_cell := IsleTileMapScript.world_to_cell(look_x, look_z)
+	var look_acre := IsleTileMapScript.cell_to_acre(look_cell.x, look_cell.y)
+	_prewarm_last_look_acre = look_acre
+
+	# 5. O(1) window-complete fast path (invalidates automatically if cache shrinks or map/season changes!)
+	var idx_sig := _compute_prewarm_index_sig()
+	if (
+		_prewarm_complete_valid
+		and _prewarm_complete_cur_acre == cur_acre
+		and _prewarm_complete_look_acre == look_acre
+		and _prewarm_complete_radius == eff_rad
+		and _prewarm_complete_sig == idx_sig
+		and IsleTree3D._mesh_cache.size() >= _prewarm_complete_tree_cache_n
+		and IslePlant3D._mesh_cache.size() >= _prewarm_complete_root_cache_n
+	):
+		return _PREWARM_NOOP_COMPLETE
+
+	_ensure_tree_prewarm_index(idx_sig)
+
+	# 6. Pick at most 1 missing mesh key in lookahead + current window:
+	#    Tier 0 (lookahead window) > Tier 1 (current window only),
+	#    Category 0 (island_palm tree) > 1 (other tree) > 2 (palm root) > 3 (other root),
+	#    tie-broken by squared distance to lookahead point.
+	var min_ax := maxi(0, mini(cur_acre.x, look_acre.x) - eff_rad)
+	var max_ax := mini(IsleTileMapScript.ACRES_X - 1, maxi(cur_acre.x, look_acre.x) + eff_rad)
+	var min_az := maxi(0, mini(cur_acre.y, look_acre.y) - eff_rad)
+	var max_az := mini(IsleTileMapScript.ACRES_Z - 1, maxi(cur_acre.y, look_acre.y) + eff_rad)
+	var acre_m := float(IsleTileMapScript.ACRE_SIZE) * IsleTileMapScript.TILE_SIZE_M
+
+	var best_spec: Dictionary = {}
+	var best_acre := Vector2i(-1, -1)
+	var best_tier := 2
+	var best_prio := 99
+	var best_dist_sq := INF
+
+	for az in range(min_az, max_az + 1):
+		var in_look_z := absi(az - look_acre.y) <= eff_rad
+		var in_cur_z := absi(az - cur_acre.y) <= eff_rad
+		if not in_look_z and not in_cur_z:
+			continue
+		var acre_cz := IsleTileMapScript.ORIGIN_Z + (float(az) + 0.5) * acre_m
+		var dcz := acre_cz - look_z
+		var dcz_sq := dcz * dcz
+		for ax in range(min_ax, max_ax + 1):
+			var in_look := in_look_z and (absi(ax - look_acre.x) <= eff_rad)
+			var in_cur := in_cur_z and (absi(ax - cur_acre.x) <= eff_rad)
+			if not in_look and not in_cur:
+				continue
+			var tier := 0 if in_look else 1
+			if tier > best_tier:
+				continue
+			var key_acre := Vector2i(ax, az)
+			var bucket_v: Variant = _tree_prewarm_specs_by_acre.get(key_acre, null)
+			if bucket_v == null:
+				continue
+			var acre_cx := IsleTileMapScript.ORIGIN_X + (float(ax) + 0.5) * acre_m
+			var dcx := acre_cx - look_x
+			var cand_d_sq := dcx * dcx + dcz_sq
+			var bucket := bucket_v as Array[Dictionary]
+			for spec in bucket:
+				var prio := int(spec["prio"])
+				if tier == best_tier and (prio > best_prio or (prio == best_prio and cand_d_sq >= best_dist_sq)):
+					continue
+				var mk := String(spec["key"])
+				var kind_s := String(spec["kind"])
+				if kind_s == "tree":
+					if IsleTree3D._mesh_cache.has(mk):
+						continue
+				else:
+					if IslePlant3D._mesh_cache.has(mk):
+						continue
+				best_tier = tier
+				best_prio = prio
+				best_dist_sq = cand_d_sq
+				best_spec = spec
+				best_acre = key_acre
+
+	if best_spec.is_empty():
+		_prewarm_complete_valid = true
+		_prewarm_complete_cur_acre = cur_acre
+		_prewarm_complete_look_acre = look_acre
+		_prewarm_complete_radius = eff_rad
+		_prewarm_complete_sig = idx_sig
+		_prewarm_complete_tree_cache_n = IsleTree3D._mesh_cache.size()
+		_prewarm_complete_root_cache_n = IslePlant3D._mesh_cache.size()
+		return _PREWARM_NOOP_COMPLETE
+
+	var t0 := Time.get_ticks_usec()
+	var b_kind := String(best_spec["kind"])
+	var b_arch := String(best_spec["arch"])
+	var b_species := String(best_spec["species"])
+	var b_var := int(best_spec["var_i"])
+	var b_key := String(best_spec["key"])
+	if b_kind == "tree":
+		IsleTree3D.get_tree_mesh(b_arch, _current_season_id, _m8_sakura_tinted, b_var, catalog)
+		prewarm_tree_builds += 1
+	else:
+		IslePlant3D.get_tree_grounding_embrace_mesh(b_species, _current_season_id, tile_map.is_lake(), b_var, catalog, bool(best_spec["compact"]))
+		prewarm_root_builds += 1
+	var ms := float(Time.get_ticks_usec() - t0) / 1000.0
+	prewarm_total_builds += 1
+	if b_arch == "island_palm" or b_species == "palm":
+		prewarm_palm_builds += 1
+	prewarm_total_build_ms += ms
+	prewarm_last_build_ms = ms
+	prewarm_max_build_ms = maxf(prewarm_max_build_ms, ms)
+	prewarm_last_key = b_key
+	prewarm_last_kind = b_kind
+	prewarm_last_acre = best_acre
+	if ms > max_frame_budget_ms:
+		_prewarm_cooldown_frames = 1
+	return {
+		"built": 1,
+		"skipped_reason": "",
+		"kind": b_kind,
+		"key": b_key,
+		"archetype": b_arch,
+		"species": b_species,
+		"acre": best_acre,
+		"look_acre": look_acre,
+		"ms": ms,
+		"tier": best_tier,
+	}
 
 
 func _build_m8_plaza_booth(root: Node3D, booth: String, courses_done: int) -> void:

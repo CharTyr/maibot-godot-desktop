@@ -9,9 +9,11 @@ Works identically on local macOS dev machines and Cloudflare Pages Linux build c
   3. Temporarily writes deterministic `valley/godot/export_presets.cfg` (threads=false, custom shell,
      exclude_filter="tools/*") and restores/removes it in `finally` so git working tree stays spotless.
   4. Exports to `valley/web-dist/` (or `--out-dir`), wires safe `Module["syncFS"]` into `index.js`,
-     splits any file > 20 MiB into 18 MiB `.partNN` chunks + `chunks-manifest.json`, hard-asserts
-     every output file is strictly < 24 MiB (Cloudflare Pages 25 MiB cap), and writes
-     `maivalley-config.js` + Cloudflare Pages `_headers` (no COOP/COEP).
+     splits any file > 20 MiB into 18 MiB content-fingerprinted `chunks/<file>.<idx2>.<sha12>.part`
+     chunks + `chunks-manifest.json` (v2, with optional 1-generation previous-chunk retention for
+     zero-downtime rollout), hard-asserts every output file is strictly < 24 MiB (Cloudflare Pages
+     25 MiB cap), and writes `maivalley-config.js` + differentiated Cloudflare Pages `_headers`
+     (1-year immutable for `/chunks/*`, `no-cache, must-revalidate` for entry files, no COOP/COEP).
 """
 
 from __future__ import annotations
@@ -22,6 +24,7 @@ import ipaddress
 import json
 import os
 import platform
+import re
 import shutil
 import stat
 import struct
@@ -35,7 +38,7 @@ import zipfile
 import zlib
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 VALLEY_ROOT = REPO_ROOT / "valley"
@@ -48,6 +51,10 @@ DEFAULT_GODOT_VERSION = os.environ.get("GODOT_VERSION", "4.7.2-stable").strip() 
 SPLIT_THRESHOLD_BYTES = 20 * 1024 * 1024  # 20 MiB
 CHUNK_SIZE_BYTES = 18 * 1024 * 1024  # 18 MiB
 HARD_MAX_FILE_BYTES = 24 * 1024 * 1024  # 24 MiB (< 25 MiB Cloudflare Pages limit)
+CHUNKS_DIR_NAME = "chunks"
+CHUNK_HASH_PREFIX_LEN = 12
+DEFAULT_MAX_RETAINED_CHUNKS = 64
+_PART_FILENAME_RE = re.compile(r"\.part\d*$")
 
 USER_AGENT = "MaiValleyPagesBuilder/1.0"
 
@@ -660,51 +667,352 @@ def _mime_for_file(filename: str) -> str:
     return "application/octet-stream"
 
 
-def _chunk_oversized_files(out_dir: Path) -> Dict[str, Any]:
-    """Splits any file > SPLIT_THRESHOLD_BYTES into CHUNK_SIZE_BYTES `.partNN` files and removes originals."""
+def _safe_relative_posix(raw_path: str) -> Optional[str]:
+    """Validates a relative POSIX path inside an output directory, rejecting traversal or control chars."""
+    if not isinstance(raw_path, str):
+        return None
+    s = raw_path.strip()
+    if not s or s.startswith("/") or "\\" in s or ":" in s:
+        return None
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in s):
+        return None
+    segs = s.split("/")
+    if any(seg in ("", ".", "..") for seg in segs):
+        return None
+    return "/".join(segs)
+
+
+def _fingerprinted_chunk_rel_path(logical_rel: str, part_idx: int, part_sha256: str) -> str:
+    """Deterministic content-addressed chunk path under `chunks/`."""
+    safe_stem = logical_rel.replace("/", "__")
+    return f"{CHUNKS_DIR_NAME}/{safe_stem}.{part_idx:02d}.{part_sha256[:CHUNK_HASH_PREFIX_LEN]}.part"
+
+
+def _file_sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        while True:
+            blk = f.read(1024 * 1024)
+            if not blk:
+                break
+            h.update(blk)
+    return h.hexdigest()
+
+
+def _extract_manifest_active_parts_by_file(manifest: Any) -> Dict[str, List[Dict[str, Any]]]:
+    """Extracts ONLY current-generation active parts from `manifest['files']` (supports v1 & v2)."""
+    if not isinstance(manifest, dict):
+        return {}
+    files = manifest.get("files")
+    if not isinstance(files, dict):
+        return {}
+    grouped: Dict[str, List[Dict[str, Any]]] = {}
+    for logical_key in sorted(files.keys()):
+        entry = files.get(logical_key)
+        if not isinstance(entry, dict):
+            continue
+        raw_parts = entry.get("parts")
+        if not isinstance(raw_parts, list):
+            continue
+        parsed_parts: List[Dict[str, Any]] = []
+        valid_entry = True
+        for raw_part in raw_parts:
+            if isinstance(raw_part, str):
+                rel_p = _safe_relative_posix(raw_part)
+                if not rel_p:
+                    valid_entry = False
+                    break
+                parsed_parts.append({"path": rel_p, "size": None, "sha256": ""})
+            elif isinstance(raw_part, dict):
+                raw_p = raw_part.get("path") or raw_part.get("file") or ""
+                rel_p = _safe_relative_posix(raw_p)
+                if not rel_p:
+                    valid_entry = False
+                    break
+                raw_sz = raw_part.get("size")
+                sz_val = int(raw_sz) if isinstance(raw_sz, int) and not isinstance(raw_sz, bool) and raw_sz >= 0 else None
+                sha_val = str(raw_part.get("sha256", "")).strip().lower()
+                parsed_parts.append({"path": rel_p, "size": sz_val, "sha256": sha_val})
+            else:
+                valid_entry = False
+                break
+        if valid_entry and parsed_parts:
+            grouped[str(logical_key)] = parsed_parts
+    return grouped
+
+
+def _load_manifest_json(manifest_path: Path) -> Optional[Dict[str, Any]]:
+    if not manifest_path.is_file():
+        return None
+    try:
+        data = json.loads(manifest_path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else None
+    except Exception as exc:
+        print(f"  [Chunk] WARNING: Ignoring unreadable previous manifest {manifest_path}: {exc}")
+        return None
+
+
+def _stage_previous_chunks(
+    prev_dir: Path,
+    stage_dir: Path,
+    *,
+    max_file_bytes: int = HARD_MAX_FILE_BYTES,
+) -> Optional[Path]:
+    """Snapshots ONLY active parts from `prev_dir/chunks-manifest.json` before `out_dir` is cleaned."""
+    prev_manifest = _load_manifest_json(prev_dir / "chunks-manifest.json")
+    if prev_manifest is None:
+        return None
+    grouped = _extract_manifest_active_parts_by_file(prev_manifest)
+    if not grouped:
+        return None
+
+    prev_root = prev_dir.resolve()
+    staged_files: Dict[str, Any] = {}
+    stage_dir.mkdir(parents=True, exist_ok=True)
+    staged_count = 0
+
+    for logical_key, parts in grouped.items():
+        staged_parts: List[Dict[str, Any]] = []
+        ok_all = True
+        for part in parts:
+            rel_p = part["path"]
+            src = prev_root / rel_p
+            try:
+                src_resolved = src.resolve(strict=True)
+                src_resolved.relative_to(prev_root)
+            except Exception:
+                ok_all = False
+                break
+            if not src_resolved.is_file():
+                ok_all = False
+                break
+            sz = src_resolved.stat().st_size
+            if sz <= 0 or sz >= max_file_bytes:
+                ok_all = False
+                break
+            expected_sha = part.get("sha256", "")
+            actual_sha = _file_sha256(src_resolved)
+            if expected_sha and actual_sha != expected_sha:
+                print(f"  [Chunk] WARNING: Skipping corrupted previous chunk {rel_p} (SHA-256 mismatch)")
+                ok_all = False
+                break
+            if part.get("size") is not None and sz != part["size"]:
+                print(f"  [Chunk] WARNING: Skipping truncated previous chunk {rel_p} (size mismatch)")
+                ok_all = False
+                break
+            dst = stage_dir / rel_p
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src_resolved, dst)
+            staged_parts.append({"path": rel_p, "size": sz, "sha256": actual_sha})
+        if ok_all and staged_parts:
+            staged_files[logical_key] = {"parts": staged_parts}
+            staged_count += len(staged_parts)
+
+    if staged_count == 0:
+        return None
+
+    (stage_dir / "chunks-manifest.json").write_text(
+        json.dumps({"version": 2, "files": staged_files}, indent=2, ensure_ascii=False) + "\n",
+        encoding="utf-8",
+    )
+    print(f"  [Chunk] Staged {staged_count} active previous-generation chunk(s) from {prev_dir}")
+    return stage_dir
+
+
+def _is_chunk_artifact_path(rel_posix: str, filename: str) -> bool:
+    if rel_posix == CHUNKS_DIR_NAME or rel_posix.startswith(CHUNKS_DIR_NAME + "/"):
+        return True
+    if _PART_FILENAME_RE.search(filename):
+        return True
+    return False
+
+
+def _chunk_oversized_files(
+    out_dir: Path,
+    *,
+    prev_chunks_dir: Optional[Path] = None,
+    retain_prev_chunks: bool = True,
+    split_threshold_bytes: int = SPLIT_THRESHOLD_BYTES,
+    chunk_size_bytes: int = CHUNK_SIZE_BYTES,
+    max_file_bytes: int = HARD_MAX_FILE_BYTES,
+    max_retained_chunks: int = DEFAULT_MAX_RETAINED_CHUNKS,
+) -> Dict[str, Any]:
+    """Splits files > `split_threshold_bytes` into content-fingerprinted chunks, optionally retaining 1 previous generation."""
+    if chunk_size_bytes <= 0 or chunk_size_bytes >= max_file_bytes:
+        raise ValueError(f"chunk_size_bytes ({chunk_size_bytes}) must be in (0, {max_file_bytes})")
+
+    out_root = out_dir.resolve()
+
+    # Load previous active manifest BEFORE rewriting chunks-manifest.json (for in-place or explicit retention).
+    prev_source_dir: Optional[Path] = None
+    prev_active_by_file: Dict[str, List[Dict[str, Any]]] = {}
+    if retain_prev_chunks:
+        candidate_prev = prev_chunks_dir.resolve() if prev_chunks_dir is not None else out_root
+        prev_manifest = _load_manifest_json(candidate_prev / "chunks-manifest.json")
+        if prev_manifest is not None:
+            prev_active_by_file = _extract_manifest_active_parts_by_file(prev_manifest)
+            if prev_active_by_file:
+                prev_source_dir = candidate_prev
+
     manifest_files: Dict[str, Any] = {}
-    all_files = sorted(p for p in out_dir.rglob("*") if p.is_file())
+    current_active_paths: Set[str] = set()
+    all_files = sorted(p for p in out_root.rglob("*") if p.is_file())
     for fp in all_files:
-        rel = fp.relative_to(out_dir).as_posix()
-        if rel in ("chunks-manifest.json", "maivalley-config.js", "_headers") or ".part" in fp.name:
+        rel = fp.relative_to(out_root).as_posix()
+        if rel in ("chunks-manifest.json", "maivalley-config.js", "_headers") or _is_chunk_artifact_path(rel, fp.name):
             continue
         size = fp.stat().st_size
-        if size <= SPLIT_THRESHOLD_BYTES:
+        if size <= split_threshold_bytes:
             continue
 
-        h = hashlib.sha256()
-        parts: List[str] = []
+        full_hasher = hashlib.sha256()
+        parts: List[Dict[str, Any]] = []
         part_idx = 0
         with fp.open("rb") as in_f:
             while True:
-                buf = in_f.read(CHUNK_SIZE_BYTES)
+                buf = in_f.read(chunk_size_bytes)
                 if not buf:
                     break
-                h.update(buf)
-                part_name = f"{fp.name}.part{part_idx:02d}"
-                part_path = fp.with_name(part_name)
+                full_hasher.update(buf)
+                part_sha = hashlib.sha256(buf).hexdigest()
+                part_rel = _fingerprinted_chunk_rel_path(rel, part_idx, part_sha)
+                part_path = out_root / part_rel
+                part_path.parent.mkdir(parents=True, exist_ok=True)
                 part_path.write_bytes(buf)
-                parts.append(part_path.relative_to(out_dir).as_posix())
+                parts.append(
+                    {
+                        "path": part_rel,
+                        "size": len(buf),
+                        "sha256": part_sha,
+                    }
+                )
+                current_active_paths.add(part_rel)
                 part_idx += 1
 
         fp.unlink()
         manifest_files[rel] = {
             "mime": _mime_for_file(fp.name),
+            "size": size,
             "totalBytes": size,
-            "sha256": h.hexdigest(),
+            "sha256": full_hasher.hexdigest(),
             "parts": parts,
         }
         print(
-            f"  [Chunk] Split {rel} ({size / 1048576:.2f} MiB) -> {len(parts)} parts "
-            f"(max {CHUNK_SIZE_BYTES / 1048576:.0f} MiB each)"
+            f"  [Chunk] Split {rel} ({size / 1048576:.2f} MiB) -> {len(parts)} fingerprinted parts "
+            f"(max {chunk_size_bytes / 1048576:.2f} MiB each)"
         )
 
+    # Retain ONLY the immediate previous generation's active chunks (never older generations).
+    retained_parts: List[Dict[str, Any]] = []
+    retained_paths: Set[str] = set()
+    if retain_prev_chunks and prev_source_dir is not None and max_retained_chunks > 0:
+        same_dir = prev_source_dir == out_root
+        for logical_key in sorted(prev_active_by_file.keys()):
+            prev_parts = prev_active_by_file[logical_key]
+            pending: List[Tuple[Path, str, int, str]] = []
+            valid_group = True
+            for part in prev_parts:
+                rel_p = part["path"]
+                if rel_p in current_active_paths or rel_p in retained_paths:
+                    continue
+                src = prev_source_dir / rel_p
+                try:
+                    src_resolved = src.resolve(strict=True)
+                    src_resolved.relative_to(prev_source_dir)
+                except Exception:
+                    valid_group = False
+                    break
+                if not src_resolved.is_file():
+                    valid_group = False
+                    break
+                sz = src_resolved.stat().st_size
+                if sz <= 0 or sz >= max_file_bytes:
+                    valid_group = False
+                    break
+                if part.get("size") is not None and sz != part["size"]:
+                    valid_group = False
+                    break
+                actual_sha = _file_sha256(src_resolved)
+                expected_sha = part.get("sha256", "")
+                if expected_sha and actual_sha != expected_sha:
+                    valid_group = False
+                    break
+                dst = out_root / rel_p
+                if not same_dir and dst.exists():
+                    # Never overwrite any file produced by the current build.
+                    valid_group = False
+                    break
+                pending.append((src_resolved, rel_p, sz, actual_sha))
+
+            if not valid_group or not pending:
+                continue
+            if len(retained_parts) + len(pending) > max_retained_chunks:
+                print(
+                    f"  [Chunk] Skipping retained chunks for {logical_key}: "
+                    f"would exceed max_retained_chunks={max_retained_chunks}"
+                )
+                continue
+
+            for src_resolved, rel_p, sz, actual_sha in pending:
+                dst = out_root / rel_p
+                if not same_dir:
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(src_resolved, dst)
+                retained_paths.add(rel_p)
+                retained_parts.append(
+                    {
+                        "path": rel_p,
+                        "size": sz,
+                        "sha256": actual_sha,
+                        "logicalFile": logical_key,
+                    }
+                )
+
+        if retained_parts:
+            print(
+                f"  [Chunk] Retained {len(retained_parts)} previous-generation chunk(s) "
+                f"for zero-downtime rollout"
+            )
+
+    # Prune stale chunk files from generations older than current + previous (in-place safety).
+    keep_chunk_paths = current_active_paths | retained_paths
+    pruned_count = 0
+    chunks_dir = out_root / CHUNKS_DIR_NAME
+    if chunks_dir.is_dir():
+        for fp in sorted(p for p in chunks_dir.rglob("*") if p.is_file()):
+            rel = fp.relative_to(out_root).as_posix()
+            if rel not in keep_chunk_paths:
+                fp.unlink()
+                pruned_count += 1
+        # Clean empty subdirectories inside chunks/
+        for dp in sorted((p for p in chunks_dir.rglob("*") if p.is_dir()), reverse=True):
+            try:
+                dp.rmdir()
+            except OSError:
+                pass
+        if not any(chunks_dir.iterdir()):
+            try:
+                chunks_dir.rmdir()
+            except OSError:
+                pass
+    for fp in sorted(p for p in out_root.rglob("*") if p.is_file()):
+        rel = fp.relative_to(out_root).as_posix()
+        if rel.startswith(CHUNKS_DIR_NAME + "/"):
+            continue
+        if _PART_FILENAME_RE.search(fp.name) and rel not in keep_chunk_paths:
+            fp.unlink()
+            pruned_count += 1
+    if pruned_count:
+        print(f"  [Chunk] Pruned {pruned_count} expired chunk(s) older than previous generation")
+
     manifest = {
-        "version": 1,
-        "chunkSizeBytes": CHUNK_SIZE_BYTES,
+        "version": 2,
+        "chunkSizeBytes": chunk_size_bytes,
+        "chunksDir": CHUNKS_DIR_NAME,
         "files": manifest_files,
+        "retainedParts": retained_parts,
     }
-    (out_dir / "chunks-manifest.json").write_text(
+    (out_root / "chunks-manifest.json").write_text(
         json.dumps(manifest, indent=2, ensure_ascii=False) + "\n",
         encoding="utf-8",
     )
@@ -730,6 +1038,8 @@ def _write_runtime_config(out_dir: Path, harbor_url: str, free_wardrobe: bool) -
 def _write_cloudflare_headers(out_dir: Path) -> None:
     # Intentionally omit COOP/COEP so single-threaded WASM works cleanly across mobile Safari
     # and cross-origin Cloudflare Workers Harbor requests.
+    # Content-fingerprinted chunks under `/chunks/*` get 1-year immutable caching, while
+    # non-fingerprinted entry files & `chunks-manifest.json` always revalidate immediately.
     headers_txt = """/
   Cache-Control: no-cache, must-revalidate
   X-Content-Type-Options: nosniff
@@ -746,29 +1056,33 @@ def _write_cloudflare_headers(out_dir: Path) -> None:
   Cache-Control: no-cache, must-revalidate
   X-Content-Type-Options: nosniff
 
-/*.part*
+/chunks/*
   Content-Type: application/octet-stream
-  Cache-Control: public, max-age=3600, must-revalidate
+  Cache-Control: public, max-age=31536000, immutable
   X-Content-Type-Options: nosniff
 
 /*.wasm
   Content-Type: application/wasm
-  Cache-Control: public, max-age=3600, must-revalidate
+  Cache-Control: no-cache, must-revalidate
   X-Content-Type-Options: nosniff
 
 /*.pck
   Content-Type: application/octet-stream
-  Cache-Control: public, max-age=3600, must-revalidate
+  Cache-Control: no-cache, must-revalidate
   X-Content-Type-Options: nosniff
 
 /*.js
-  Cache-Control: public, max-age=3600, must-revalidate
+  Cache-Control: no-cache, must-revalidate
   X-Content-Type-Options: nosniff
 """
     (out_dir / "_headers").write_text(headers_txt, encoding="utf-8")
 
 
-def _assert_pages_size_budget(out_dir: Path) -> Tuple[str, int, int]:
+def _assert_pages_size_budget(
+    out_dir: Path,
+    *,
+    max_file_bytes: int = HARD_MAX_FILE_BYTES,
+) -> Tuple[str, int, int]:
     max_file = ""
     max_bytes = 0
     total_bytes = 0
@@ -780,14 +1094,45 @@ def _assert_pages_size_budget(out_dir: Path) -> Tuple[str, int, int]:
         if sz > max_bytes:
             max_bytes = sz
             max_file = rel
-        if sz >= HARD_MAX_FILE_BYTES:
+        if sz >= max_file_bytes:
             oversized.append((rel, sz))
     if oversized:
         details = ", ".join(f"{name} ({sz / 1048576:.2f} MiB)" for name, sz in oversized)
         raise AssertionError(
-            f"Cloudflare Pages 25 MiB limit violation (>= 24 MiB hard cap): {details}"
+            f"Cloudflare Pages 25 MiB limit violation (>= {max_file_bytes / 1048576:.0f} MiB hard cap): {details}"
         )
     return max_file, max_bytes, total_bytes
+
+
+def finalize_web_dist(
+    out_dir: Path,
+    *,
+    harbor_url: str = "",
+    free_wardrobe: bool = False,
+    prev_chunks_dir: Optional[Path] = None,
+    retain_prev_chunks: bool = True,
+    split_threshold_bytes: int = SPLIT_THRESHOLD_BYTES,
+    chunk_size_bytes: int = CHUNK_SIZE_BYTES,
+    max_file_bytes: int = HARD_MAX_FILE_BYTES,
+    max_retained_chunks: int = DEFAULT_MAX_RETAINED_CHUNKS,
+) -> Tuple[Dict[str, Any], Tuple[str, int, int]]:
+    """Runs post-export patching, fingerprinted chunking, config/headers generation, and <24 MiB assertions."""
+    if _patch_exported_index_js(out_dir / "index.js"):
+        print("  [Post] Wired safe Module['syncFS'] bridge into index.js")
+
+    manifest = _chunk_oversized_files(
+        out_dir,
+        prev_chunks_dir=prev_chunks_dir,
+        retain_prev_chunks=retain_prev_chunks,
+        split_threshold_bytes=split_threshold_bytes,
+        chunk_size_bytes=chunk_size_bytes,
+        max_file_bytes=max_file_bytes,
+        max_retained_chunks=max_retained_chunks,
+    )
+    _write_runtime_config(out_dir, harbor_url, free_wardrobe)
+    _write_cloudflare_headers(out_dir)
+    budget = _assert_pages_size_budget(out_dir, max_file_bytes=max_file_bytes)
+    return manifest, budget
 
 
 def main(argv: Optional[List[str]] = None) -> int:
@@ -801,6 +1146,23 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--free-wardrobe", action="store_true", help="Enable freeWardrobe=true in maivalley-config.js")
     parser.add_argument("--debug", action="store_true", help="Use --export-debug instead of --export-release")
     parser.add_argument("--install-godot-if-missing", action="store_true", help="Auto-download Godot Linux binary if missing")
+    parser.add_argument(
+        "--retain-prev-chunks",
+        type=Path,
+        default=None,
+        help="Previous web-dist directory whose active chunks are retained for zero-downtime rollout (defaults to existing --out-dir)",
+    )
+    parser.add_argument(
+        "--no-retain-prev-chunks",
+        action="store_true",
+        help="Do not retain previous-generation chunks even if --out-dir already has a chunks-manifest.json",
+    )
+    parser.add_argument(
+        "--max-retained-chunks",
+        type=int,
+        default=DEFAULT_MAX_RETAINED_CHUNKS,
+        help=f"Maximum previous-generation chunks to retain (default: {DEFAULT_MAX_RETAINED_CHUNKS})",
+    )
     args = parser.parse_args(argv)
 
     out_dir = args.out_dir.resolve()
@@ -816,89 +1178,112 @@ def main(argv: Optional[List[str]] = None) -> int:
     tpl_ver = _template_version_dir(args.godot_version)
     tpl_dir = ensure_web_templates(args.godot_version, cache_dir)
 
-    # Clean output dir
-    if out_dir.exists():
-        shutil.rmtree(out_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
-    export_html_path = out_dir / "index.html"
-
-    # Preserve existing local export_presets.cfg if any; restore cleanly in finally
-    presets_path = GODOT_PROJECT / "export_presets.cfg"
-    prior_presets_bytes: Optional[bytes] = presets_path.read_bytes() if presets_path.is_file() else None
-    iso_root = Path(tempfile.mkdtemp(prefix="maivalley_web_export_"))
+    # Stage active chunks from the immediate previous generation before cleaning out_dir.
+    prev_stage_root: Optional[Path] = None
+    staged_prev_dir: Optional[Path] = None
+    retain_prev = not args.no_retain_prev_chunks
+    if retain_prev:
+        prev_source: Optional[Path] = None
+        if args.retain_prev_chunks is not None:
+            prev_source = args.retain_prev_chunks.resolve()
+            if not prev_source.is_dir():
+                print(f"  [Chunk] Note: --retain-prev-chunks directory not found ({prev_source}); starting fresh.")
+                prev_source = None
+        elif (out_dir / "chunks-manifest.json").is_file():
+            prev_source = out_dir
+        if prev_source is not None:
+            prev_stage_root = Path(tempfile.mkdtemp(prefix="maivalley_prev_chunks_"))
+            staged_prev_dir = _stage_previous_chunks(prev_source, prev_stage_root)
 
     try:
-        iso_env = _prepare_isolated_export_env(tpl_dir, tpl_ver, iso_root)
+        # Clean output dir
+        if out_dir.exists():
+            shutil.rmtree(out_dir)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        export_html_path = out_dir / "index.html"
 
-        # Ensure Godot import cache exists (crucial on fresh Cloudflare Pages containers)
-        class_cache = GODOT_PROJECT / ".godot" / "global_script_class_cache.cfg"
-        if not class_cache.is_file():
-            print("  [Import] Warming up Godot .godot/ resource import cache...")
-            imp_r = subprocess.run(
-                [godot_bin, "--headless", "--audio-driver", "Dummy", "--path", str(GODOT_PROJECT), "--import", "--quit"],
-                env=iso_env,
-                capture_output=True,
-                text=True,
-                timeout=300,
+        # Preserve existing local export_presets.cfg if any; restore cleanly in finally
+        presets_path = GODOT_PROJECT / "export_presets.cfg"
+        prior_presets_bytes: Optional[bytes] = presets_path.read_bytes() if presets_path.is_file() else None
+        iso_root = Path(tempfile.mkdtemp(prefix="maivalley_web_export_"))
+
+        try:
+            iso_env = _prepare_isolated_export_env(tpl_dir, tpl_ver, iso_root)
+
+            # Ensure Godot import cache exists (crucial on fresh Cloudflare Pages containers)
+            class_cache = GODOT_PROJECT / ".godot" / "global_script_class_cache.cfg"
+            if not class_cache.is_file():
+                print("  [Import] Warming up Godot .godot/ resource import cache...")
+                imp_r = subprocess.run(
+                    [godot_bin, "--headless", "--audio-driver", "Dummy", "--path", str(GODOT_PROJECT), "--import", "--quit"],
+                    env=iso_env,
+                    capture_output=True,
+                    text=True,
+                    timeout=300,
+                )
+                if imp_r.returncode != 0 and not class_cache.is_file():
+                    raise RuntimeError(f"Godot --import failed ({imp_r.returncode}):\n{imp_r.stdout}\n{imp_r.stderr}")
+
+            presets_cfg = _build_export_presets_cfg(
+                export_html_path,
+                shell_html,
+                tpl_dir / "web_nothreads_release.zip",
+                tpl_dir / "web_nothreads_debug.zip",
             )
-            if imp_r.returncode != 0 and not class_cache.is_file():
-                raise RuntimeError(f"Godot --import failed ({imp_r.returncode}):\n{imp_r.stdout}\n{imp_r.stderr}")
+            presets_path.write_text(presets_cfg, encoding="utf-8")
 
-        presets_cfg = _build_export_presets_cfg(
-            export_html_path,
-            shell_html,
-            tpl_dir / "web_nothreads_release.zip",
-            tpl_dir / "web_nothreads_debug.zip",
+            export_flag = "--export-debug" if args.debug else "--export-release"
+            print(f"  [Export] Running Godot {export_flag} 'Web' -> {export_html_path} ...")
+            exp_cmd = [
+                godot_bin,
+                "--headless",
+                "--audio-driver",
+                "Dummy",
+                "--path",
+                str(GODOT_PROJECT),
+                export_flag,
+                "Web",
+                str(export_html_path),
+            ]
+            exp_r = subprocess.run(exp_cmd, env=iso_env, capture_output=True, text=True, timeout=600)
+            if exp_r.returncode != 0 or not export_html_path.is_file():
+                raise RuntimeError(
+                    f"Godot Web export failed (rc={exp_r.returncode}):\nSTDOUT:\n{exp_r.stdout}\nSTDERR:\n{exp_r.stderr}"
+                )
+        finally:
+            if prior_presets_bytes is not None:
+                presets_path.write_bytes(prior_presets_bytes)
+            elif presets_path.exists():
+                presets_path.unlink(missing_ok=True)
+            shutil.rmtree(iso_root, ignore_errors=True)
+
+        raw_harbor = (
+            args.harbor_url.strip()
+            or os.environ.get("MAIVALLEY_HARBOR_URL", "").strip()
+            or os.environ.get("HARBOR_WORKER_URL", "").strip()
         )
-        presets_path.write_text(presets_cfg, encoding="utf-8")
+        harbor_url = _normalize_http_url(raw_harbor)
+        free_wardrobe = args.free_wardrobe or _parse_bool_env(os.environ.get("MAIVALLEY_FREE_WARDROBE", ""))
 
-        export_flag = "--export-debug" if args.debug else "--export-release"
-        print(f"  [Export] Running Godot {export_flag} 'Web' -> {export_html_path} ...")
-        exp_cmd = [
-            godot_bin,
-            "--headless",
-            "--audio-driver",
-            "Dummy",
-            "--path",
-            str(GODOT_PROJECT),
-            export_flag,
-            "Web",
-            str(export_html_path),
-        ]
-        exp_r = subprocess.run(exp_cmd, env=iso_env, capture_output=True, text=True, timeout=600)
-        if exp_r.returncode != 0 or not export_html_path.is_file():
-            raise RuntimeError(
-                f"Godot Web export failed (rc={exp_r.returncode}):\nSTDOUT:\n{exp_r.stdout}\nSTDERR:\n{exp_r.stderr}"
-            )
+        manifest, (max_file, max_bytes, total_bytes) = finalize_web_dist(
+            out_dir,
+            harbor_url=harbor_url,
+            free_wardrobe=free_wardrobe,
+            prev_chunks_dir=staged_prev_dir,
+            retain_prev_chunks=retain_prev,
+            max_retained_chunks=max(0, int(args.max_retained_chunks)),
+        )
     finally:
-        if prior_presets_bytes is not None:
-            presets_path.write_bytes(prior_presets_bytes)
-        elif presets_path.exists():
-            presets_path.unlink(missing_ok=True)
-        shutil.rmtree(iso_root, ignore_errors=True)
+        if prev_stage_root is not None:
+            shutil.rmtree(prev_stage_root, ignore_errors=True)
 
-    # Post-processing
-    if _patch_exported_index_js(out_dir / "index.js"):
-        print("  [Post] Wired safe Module['syncFS'] bridge into index.js")
-
-    manifest = _chunk_oversized_files(out_dir)
-
-    raw_harbor = (
-        args.harbor_url.strip()
-        or os.environ.get("MAIVALLEY_HARBOR_URL", "").strip()
-        or os.environ.get("HARBOR_WORKER_URL", "").strip()
-    )
-    harbor_url = _normalize_http_url(raw_harbor)
-    free_wardrobe = args.free_wardrobe or _parse_bool_env(os.environ.get("MAIVALLEY_FREE_WARDROBE", ""))
-    _write_runtime_config(out_dir, harbor_url, free_wardrobe)
-    _write_cloudflare_headers(out_dir)
-
-    max_file, max_bytes, total_bytes = _assert_pages_size_budget(out_dir)
+    retained_count = len(manifest.get("retainedParts", []))
     print("\n[MaiValley Web Build] SUCCESS")
     print(f"  Output dir    : {out_dir}")
     print(f"  Total size    : {total_bytes / 1048576:.2f} MiB")
     print(f"  Largest file  : {max_file} ({max_bytes / 1048576:.2f} MiB < 24.00 MiB hard cap)")
     print(f"  Chunked files : {len(manifest.get('files', {}))} ({', '.join(sorted(manifest.get('files', {}).keys())) or 'none'})")
+    print(f"  Retained prev : {retained_count} chunk(s)")
     print(f"  Harbor URL    : {harbor_url or '(offline solo stroll unless ?harbor_url= passed)'}")
     print(f"  Free Wardrobe : {free_wardrobe}")
     return 0

@@ -489,6 +489,8 @@
 		}
 	}
 
+	let lastChunkError = null;
+
 	function showError(err) {
 		console.error('[MaiValley Web]', err);
 		let msg = '启动失败，请刷新重试。';
@@ -496,6 +498,9 @@
 			msg = err.message;
 		} else if (typeof err === 'string' && err.trim()) {
 			msg = err;
+		}
+		if (lastChunkError && lastChunkError.message && msg.indexOf(lastChunkError.message) === -1) {
+			msg = lastChunkError.message;
 		}
 		ledEl.classList.add('is-error');
 		statusTextEl.textContent = '未能启动麦麦谷';
@@ -506,6 +511,7 @@
 	}
 
 	function hideLoader() {
+		lastChunkError = null;
 		window._mvReady = true;
 		loaderEl.classList.add('is-hidden');
 		window.setTimeout(function () {
@@ -519,35 +525,115 @@
 	const nativeFetch = window.fetch.bind(window);
 	const pageBaseUrl = new URL('./', window.location.href);
 
-	function resolveRelativeAssetKey(input) {
-		try {
-			let rawUrl = '';
-			if (typeof input === 'string') {
-				rawUrl = input;
-			} else if (typeof URL !== 'undefined' && input instanceof URL) {
-				rawUrl = input.href;
-			} else if (input && typeof input.url === 'string') {
-				rawUrl = input.url;
-			} else if (input && typeof input.href === 'string') {
-				rawUrl = input.href;
-			}
-			if (!rawUrl) return null;
-			const resolved = new URL(rawUrl, window.location.href);
-			if (resolved.origin !== pageBaseUrl.origin) return null;
-			if (!resolved.pathname.startsWith(pageBaseUrl.pathname)) return null;
-			return resolved.pathname.slice(pageBaseUrl.pathname.length);
-		} catch (_e) {
-			return null;
-		}
+	// <mv-chunk-runtime:start>
+	function inferAssetMime(logicalKey) {
+		const low = String(logicalKey || '').toLowerCase();
+		if (low.endsWith('.wasm')) return 'application/wasm';
+		if (low.endsWith('.pck')) return 'application/octet-stream';
+		if (low.endsWith('.js')) return 'application/javascript; charset=utf-8';
+		return 'application/octet-stream';
 	}
 
-	function createChunkedResponse(entry, init, reqInput) {
-		const parts = Array.isArray(entry.parts) ? entry.parts : [];
-		const mime = entry.mime || 'application/octet-stream';
-		const totalBytes = Number(entry.totalBytes || 0);
+	function normalizeManifestPart(rawPart) {
+		if (typeof rawPart === 'string') {
+			const trimmed = rawPart.trim();
+			if (!trimmed) return null;
+			return { path: trimmed, size: null, sha256: '' };
+		}
+		if (rawPart && typeof rawPart === 'object') {
+			const rawPath = (typeof rawPart.path === 'string' && rawPart.path.trim())
+				? rawPart.path.trim()
+				: ((typeof rawPart.file === 'string' && rawPart.file.trim()) ? rawPart.file.trim() : '');
+			if (!rawPath) return null;
+			const sizeVal = (typeof rawPart.size === 'number' && Number.isFinite(rawPart.size) && rawPart.size >= 0)
+				? rawPart.size
+				: null;
+			const shaVal = (typeof rawPart.sha256 === 'string') ? rawPart.sha256.trim() : '';
+			return { path: rawPath, size: sizeVal, sha256: shaVal };
+		}
+		return null;
+	}
+
+	function normalizeManifestEntry(logicalKey, rawEntry) {
+		if (!rawEntry || typeof rawEntry !== 'object' || !Array.isArray(rawEntry.parts)) {
+			return null;
+		}
+		const parts = [];
+		let allPartsSized = true;
+		let sumPartBytes = 0;
+		for (let i = 0; i < rawEntry.parts.length; i++) {
+			const norm = normalizeManifestPart(rawEntry.parts[i]);
+			if (!norm) {
+				return null;
+			}
+			parts.push(norm);
+			if (norm.size === null) {
+				allPartsSized = false;
+			} else {
+				sumPartBytes += norm.size;
+			}
+		}
+		if (parts.length === 0) {
+			return null;
+		}
+		let expectedBytes = 0;
+		if (typeof rawEntry.size === 'number' && Number.isFinite(rawEntry.size) && rawEntry.size > 0) {
+			expectedBytes = rawEntry.size;
+		} else if (typeof rawEntry.totalBytes === 'number' && Number.isFinite(rawEntry.totalBytes) && rawEntry.totalBytes > 0) {
+			expectedBytes = rawEntry.totalBytes;
+		} else if (allPartsSized && sumPartBytes > 0) {
+			expectedBytes = sumPartBytes;
+		}
+		return {
+			logicalKey: String(logicalKey || ''),
+			mime: (typeof rawEntry.mime === 'string' && rawEntry.mime.trim())
+				? rawEntry.mime.trim()
+				: inferAssetMime(logicalKey),
+			expectedBytes: expectedBytes,
+			sha256: (typeof rawEntry.sha256 === 'string') ? rawEntry.sha256.trim() : '',
+			parts: parts,
+		};
+	}
+
+	function parseChunksManifest(manifest) {
+		const normalizedFiles = Object.create(null);
+		let totalBytes = 0;
+		const rawFiles = (manifest && manifest.files && typeof manifest.files === 'object') ? manifest.files : {};
+		const keys = Object.keys(rawFiles);
+		for (let i = 0; i < keys.length; i++) {
+			const k = keys[i];
+			const norm = normalizeManifestEntry(k, rawFiles[k]);
+			if (!norm) continue;
+			normalizedFiles[k] = norm;
+			totalBytes += norm.expectedBytes;
+		}
+		return {
+			version: Number((manifest && manifest.version) || 1),
+			files: normalizedFiles,
+			totalBytes: totalBytes,
+		};
+	}
+
+	function createChunkedResponse(logicalKey, rawEntry, init, reqInput, options) {
+		const entry = (rawEntry && Array.isArray(rawEntry.parts) && rawEntry.expectedBytes !== undefined && rawEntry.parts.every(function (p) { return p && typeof p === 'object' && typeof p.path === 'string'; }))
+			? rawEntry
+			: normalizeManifestEntry(logicalKey, rawEntry);
+		if (!entry) {
+			throw new Error('资源清单格式无效（' + logicalKey + '），请点击「重新加载」刷新最新版本。');
+		}
+		const opts = options || {};
+		const fetchFn = opts.fetchFn || nativeFetch;
+		const baseUrl = opts.baseUrl || pageBaseUrl;
+		const onChunkError = typeof opts.onChunkError === 'function' ? opts.onChunkError : null;
+		const parts = entry.parts;
+		const mime = entry.mime || inferAssetMime(logicalKey);
+		const expectedBytes = Number(entry.expectedBytes || 0);
 		const isRequest = (typeof Request !== 'undefined') && (reqInput instanceof Request);
 		let partIdx = 0;
+		let activePart = null;
 		let activeReader = null;
+		let partReceivedBytes = 0;
+		let receivedTotalBytes = 0;
 		let cancelled = false;
 
 		function buildPartInit() {
@@ -581,25 +667,63 @@
 			return partInit;
 		}
 
+		function failChunk(err) {
+			if (onChunkError) {
+				try { onChunkError(err); } catch (_e) {}
+			}
+			return err;
+		}
+
+		function verifyPartSize(partSpec, actualBytes) {
+			if (partSpec && partSpec.size !== null && actualBytes !== partSpec.size) {
+				throw new Error(
+					'资源分片大小校验失败（' + partSpec.path + '：实际 ' + actualBytes + ' 字节，清单声明 ' + partSpec.size + ' 字节），可能是版本切换或传输中断，请点击「重新加载」刷新重试。'
+				);
+			}
+		}
+
 		const stream = new ReadableStream({
 			async pull(controller) {
 				try {
 					while (!cancelled) {
 						if (!activeReader) {
 							if (partIdx >= parts.length) {
+								if (expectedBytes > 0 && receivedTotalBytes !== expectedBytes) {
+									throw new Error(
+										'资源总字节数校验失败（' + entry.logicalKey + '：实际 ' + receivedTotalBytes + ' 字节，清单声明 ' + expectedBytes + ' 字节），可能是站点正在更新或缓存不一致，请点击「重新加载」获取最新版本。'
+									);
+								}
 								controller.close();
 								return;
 							}
-							const partUrl = new URL(parts[partIdx], pageBaseUrl).toString();
+							activePart = parts[partIdx];
+							partReceivedBytes = 0;
 							partIdx += 1;
-							const resp = await nativeFetch(partUrl, buildPartInit());
+							const partUrl = new URL(activePart.path, baseUrl).toString();
+							const resp = await fetchFn(partUrl, buildPartInit());
 							if (!resp.ok) {
-								throw new Error('资源分片加载失败：' + parts[partIdx - 1] + ' (HTTP ' + resp.status + ')');
+								if (resp.status === 404 || resp.status === 410) {
+									throw new Error(
+										'资源版本已更新或分片已过期（' + activePart.path + '，HTTP ' + resp.status + '），请点击「重新加载」刷新页面以获取最新版本。'
+									);
+								}
+								throw new Error(
+									'资源分片加载失败（' + activePart.path + '，HTTP ' + resp.status + '），请检查网络后点击「重新加载」重试。'
+								);
 							}
 							if (resp.body && typeof resp.body.getReader === 'function') {
 								activeReader = resp.body.getReader();
 							} else {
 								const buf = new Uint8Array(await resp.arrayBuffer());
+								partReceivedBytes = buf.byteLength;
+								verifyPartSize(activePart, partReceivedBytes);
+								receivedTotalBytes += buf.byteLength;
+								if (expectedBytes > 0 && receivedTotalBytes > expectedBytes) {
+									throw new Error(
+										'资源总字节数超出清单声明（' + entry.logicalKey + '：已接收 ' + receivedTotalBytes + ' 字节，清单声明 ' + expectedBytes + ' 字节），请点击「重新加载」获取最新版本。'
+									);
+								}
+								activePart = null;
 								if (buf.byteLength === 0) {
 									continue;
 								}
@@ -609,16 +733,30 @@
 						}
 						const res = await activeReader.read();
 						if (res.done) {
+							verifyPartSize(activePart, partReceivedBytes);
 							activeReader = null;
+							activePart = null;
 							continue;
 						}
 						if (res.value && res.value.byteLength > 0) {
+							partReceivedBytes += res.value.byteLength;
+							receivedTotalBytes += res.value.byteLength;
+							if (activePart && activePart.size !== null && partReceivedBytes > activePart.size) {
+								throw new Error(
+									'资源分片大小超出清单声明（' + activePart.path + '：已接收 ' + partReceivedBytes + ' 字节，清单声明 ' + activePart.size + ' 字节），请点击「重新加载」刷新重试。'
+								);
+							}
+							if (expectedBytes > 0 && receivedTotalBytes > expectedBytes) {
+								throw new Error(
+									'资源总字节数超出清单声明（' + entry.logicalKey + '：已接收 ' + receivedTotalBytes + ' 字节，清单声明 ' + expectedBytes + ' 字节），请点击「重新加载」获取最新版本。'
+								);
+							}
 							controller.enqueue(res.value);
 							return;
 						}
 					}
 				} catch (err) {
-					controller.error(err);
+					controller.error(failChunk(err));
 				}
 			},
 			cancel() {
@@ -631,10 +769,41 @@
 
 		const headers = new Headers();
 		headers.set('Content-Type', mime);
-		if (totalBytes > 0) {
-			headers.set('Content-Length', String(totalBytes));
+		if (expectedBytes > 0) {
+			headers.set('Content-Length', String(expectedBytes));
 		}
 		return new Response(stream, { status: 200, statusText: 'OK', headers: headers });
+	}
+	// <mv-chunk-runtime:end>
+
+	window._mvChunkRuntime = {
+		inferAssetMime: inferAssetMime,
+		normalizeManifestPart: normalizeManifestPart,
+		normalizeManifestEntry: normalizeManifestEntry,
+		parseChunksManifest: parseChunksManifest,
+		createChunkedResponse: createChunkedResponse,
+	};
+
+	function resolveRelativeAssetKey(input) {
+		try {
+			let rawUrl = '';
+			if (typeof input === 'string') {
+				rawUrl = input;
+			} else if (typeof URL !== 'undefined' && input instanceof URL) {
+				rawUrl = input.href;
+			} else if (input && typeof input.url === 'string') {
+				rawUrl = input.url;
+			} else if (input && typeof input.href === 'string') {
+				rawUrl = input.href;
+			}
+			if (!rawUrl) return null;
+			const resolved = new URL(rawUrl, window.location.href);
+			if (resolved.origin !== pageBaseUrl.origin) return null;
+			if (!resolved.pathname.startsWith(pageBaseUrl.pathname)) return null;
+			return resolved.pathname.slice(pageBaseUrl.pathname.length);
+		} catch (_e) {
+			return null;
+		}
 	}
 
 	async function installChunkInterceptor() {
@@ -645,17 +814,14 @@
 				return null;
 			}
 			const manifest = await resp.json();
-			const files = (manifest && manifest.files && typeof manifest.files === 'object') ? manifest.files : {};
+			const parsed = parseChunksManifest(manifest);
+			const files = parsed.files;
 			const keys = Object.keys(files);
 			if (keys.length === 0) {
 				return manifest;
 			}
-			let manifestTotal = 0;
-			for (let i = 0; i < keys.length; i++) {
-				manifestTotal += Number(files[keys[i]].totalBytes || 0);
-			}
-			if (manifestTotal > 0) {
-				updateProgress(0, manifestTotal, '正在下载海湾与家园资源…');
+			if (parsed.totalBytes > 0) {
+				updateProgress(0, parsed.totalBytes, '正在下载海湾与家园资源…');
 			}
 			window._mvChunksManifest = manifest;
 			window.fetch = function (input, init) {
@@ -665,7 +831,13 @@
 				if (method === 'GET') {
 					const relKey = resolveRelativeAssetKey(input);
 					if (relKey && Object.prototype.hasOwnProperty.call(files, relKey)) {
-						return Promise.resolve(createChunkedResponse(files[relKey], init, input));
+						return Promise.resolve(createChunkedResponse(relKey, files[relKey], init, input, {
+							fetchFn: nativeFetch,
+							baseUrl: pageBaseUrl,
+							onChunkError: function (err) {
+								lastChunkError = err;
+							},
+						}));
 					}
 				}
 				return nativeFetch(input, init);

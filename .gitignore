@@ -11,8 +11,11 @@ obj/
 /dist/
 valley/dist/
 valley/web-dist/
+valley/macos-dist/
 .web-build-cache/
 valley/.web-build-cache/
+.macos-build-cache/
+valley/.macos-build-cache/
 valley/harbor-worker/node_modules/
 valley/harbor-worker/.wrangler/
 valley/harbor-worker/dist/

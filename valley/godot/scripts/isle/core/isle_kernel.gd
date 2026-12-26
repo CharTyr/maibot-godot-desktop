@@ -7085,7 +7085,6 @@ func _open_partner_dialogue() -> void:
 		choices.append({"id": "home_management", "label": "家园管理"})
 		if not villagers.cabin_pending:
 			choices.append({"id": "shop_management", "label": "店务管理"})
-	choices.append({"id": "starter_guide", "label": "操作指南"})
 	choices.append({"id": "profiles", "label": "角色与档案"})
 	ui_root.open_dialogue([{
 		"speaker_id": vid,
@@ -7107,39 +7106,11 @@ func _open_partner_dialogue() -> void:
 			_open_manager_services()
 		elif cid == "shop_management":
 			_open_partner_shop_menu()
-		elif cid == "starter_guide":
-			_open_starter_guide()
 		elif cid == "profiles":
 			_open_profiles()
 		elif cid.begins_with("seasonal:"):
 			_handle_seasonal_choice(vid, cid.substr("seasonal:".length()))
 	)
-
-
-func _open_starter_guide() -> void:
-	if ui_root == null:
-		return
-	var twigs := pockets.count_item("tree_branch") if pockets != null else 0
-	var tool_cnt := 0
-	if pockets != null and db != null:
-		for si in range(pockets.capacity):
-			var sd := pockets.get_slot(si)
-			if not sd.is_empty() and String(db.get_item(String(sd.get("id", ""))).get("category", "")) == "tool":
-				tool_cnt += 1
-	var vid := IsleVillagersScript.MANAGER_ID if (villagers != null and villagers.manager_only) else ""
-	var spk := db.get_npc_name(vid) if not vid.is_empty() else "搭档"
-	ui_root.open_dialogue([
-		{
-			"speaker_id": vid,
-			"speaker_name": spk,
-			"text": "点 [左键] 走动和互动，[WASD] 挪镜头、[滚轮] 拉远拉近；按 [B] 翻口袋，按 [T] 切工具，一格高的坡直接跳就行。",
-		},
-		{
-			"speaker_id": vid,
-			"speaker_name": spk,
-			"text": "摇树捡些树枝就能在工作台做工具。拿着鱼竿长按 [左键] 蓄力抛到水里，等鱼影游近把浮标拽沉再点一下收竿。",
-		},
-	])
 
 
 func _open_manager_services() -> void:

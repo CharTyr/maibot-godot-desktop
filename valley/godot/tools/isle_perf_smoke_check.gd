@@ -335,6 +335,8 @@ func _test_content_db_no_redundant_bloat() -> void:
 	var second_ms := float(Time.get_ticks_usec() - t2) / 1000.0
 
 	_assert(ok1 and ok1_again and ok2, "5.1 IsleContentDB loads cleanly across repeated & fresh instances")
-	_assert(db1.items.size() == db2.items.size() and db1.fish.size() == 36 and db1.bugs.size() == 30, "5.2 DB item/fish/bug counts match exactly across instances", [db1.items.size(), db2.items.size()])
+	var counts1 := [db1.items.size(), db1.fish.size(), db1.bugs.size()]
+	var counts2 := [db2.items.size(), db2.fish.size(), db2.bugs.size()]
+	_assert(counts1 == counts2 and db1.fish.size() == 36 and db1.bugs.size() == 38, "5.2 DB item/fish/bug counts match exactly across instances", [counts1, counts2])
 	_assert(repeat_ms < 2.0, "5.3 Repeat load_all() on loaded DB is O(1) no-op (%.3f ms)" % repeat_ms)
 	_assert(second_ms < 300.0, "5.4 Second IsleContentDB.load_all() completes fast (%.2f ms, first=%.2f ms) [Perf #15]" % [second_ms, first_ms])

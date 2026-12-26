@@ -306,10 +306,18 @@ func _test_2_button_truncation_audit(k: Node) -> void:
 				is_equal_approx(hud._minimap_rect.position.x, hud._pockets_btn.position.x)
 				and is_equal_approx(hud._minimap_rect.end.x, hud._tools_btn.position.x + hud._tools_btn.size.x)
 			)
+			var mm_inner: Rect2 = hud._minimap_inner_rect(hud._minimap_rect, 4.0)
+			var mm_ratio := mm_inner.size.x / maxf(1.0, mm_inner.size.y)
+			var map_ratio := 112.0 / 96.0
 			_assert(
 				pk_fit == "口袋" and tl_fit == "工具" and hud._pockets_btn.size.x == 64.0 and flush_ok,
 				"2.1 1320x828 (2x) HUD [口袋] & [工具] render untruncated at 64px flush with minimap (132px)",
 				{"pk": pk_fit, "tl": tl_fit, "pk_w": hud._pockets_btn.size.x, "mm_r": hud._minimap_rect}
+			)
+			_assert(
+				absf(mm_ratio - map_ratio) < 0.02 and hud._minimap_rect.size.y >= 110.0,
+				"2.1b Bottom-right minimap preserves 112:96 aspect ratio without squishing (inner=%s ratio=%.4f vs %.4f)" % [str(mm_inner.size), mm_ratio, map_ratio],
+				{"mm_r": hud._minimap_rect, "inner": mm_inner}
 			)
 
 		hud.in_interior = true

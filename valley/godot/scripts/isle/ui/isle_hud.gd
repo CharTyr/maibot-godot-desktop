@@ -1027,12 +1027,14 @@ func _layout_controls() -> void:
 		var bw_d := 64.0
 		var bh_d := M.H_KEY_SM
 		var pair_w_d := bw_d * 2.0 + M.SP_4 # 132px unified column width flush with minimap!
-		var mm_h_d := 64.0
+		var mm_bot_d := vs.y - m - bh_d - M.SP_8
+		var mm_max_h_d := maxf(76.0, floorf(mm_bot_d - (vs.y * 0.5 + 52.0)))
+		var mm_h_d := minf(_minimap_frame_height_for_width(pair_w_d, 4.0), mm_max_h_d)
 		_tools_btn.set_key_size(Vector2(bw_d, bh_d))
 		_pockets_btn.set_key_size(Vector2(bw_d, bh_d))
 		_tools_btn.position = Vector2(vs.x - m - bw_d, vs.y - m - bh_d)
 		_pockets_btn.position = Vector2(vs.x - m - pair_w_d, vs.y - m - bh_d)
-		_minimap_rect = Rect2(vs.x - m - pair_w_d, vs.y - m - bh_d - M.SP_8 - mm_h_d, pair_w_d, mm_h_d)
+		_minimap_rect = Rect2(vs.x - m - pair_w_d, mm_bot_d - mm_h_d, pair_w_d, mm_h_d)
 	elif _is_compact:
 		_pockets_btn.icon_only = true
 		_tools_btn.icon_only = true
@@ -1047,7 +1049,7 @@ func _layout_controls() -> void:
 		var bw := 76.0
 		var bh := M.H_KEY_LG
 		var pair_w := bw * 2.0 + M.SP_8 # 160px unified column width
-		var mm_h := 104.0
+		var mm_h := _minimap_frame_height_for_width(pair_w, 6.0)
 		_tools_btn.set_key_size(Vector2(bw, bh))
 		_pockets_btn.set_key_size(Vector2(bw, bh))
 		_tools_btn.position = Vector2(vs.x - m - bw, vs.y - m - bh)
@@ -1981,6 +1983,32 @@ func _input(event: InputEvent) -> void:
 					vp_in.set_input_as_handled()
 
 
+static func _minimap_frame_height_for_width(frame_w: float, inset_m: float) -> float:
+	var pad := (inset_m + 2.0) * 2.0
+	var inner_w := maxf(16.0, frame_w - pad)
+	var inner_h := roundf(inner_w * float(IsleTileMapScript.HEIGHT) / float(IsleTileMapScript.WIDTH))
+	return inner_h + pad
+
+
+static func _minimap_inner_rect(mm_rect: Rect2, inset_m: float) -> Rect2:
+	var screen_r := Rect2(mm_rect.position + Vector2(inset_m, inset_m), mm_rect.size - Vector2(inset_m * 2.0, inset_m * 2.0))
+	var avail := Rect2(
+		screen_r.position + Vector2(2.0, 2.0),
+		Vector2(maxf(1.0, screen_r.size.x - 4.0), maxf(1.0, screen_r.size.y - 4.0))
+	)
+	var map_w := float(IsleTileMapScript.WIDTH)
+	var map_h := float(IsleTileMapScript.HEIGHT)
+	var sc := minf(avail.size.x / map_w, avail.size.y / map_h)
+	var draw_w := roundf(map_w * sc)
+	var draw_h := roundf(map_h * sc)
+	return Rect2(
+		roundf(avail.position.x + (avail.size.x - draw_w) * 0.5),
+		roundf(avail.position.y + (avail.size.y - draw_h) * 0.5),
+		draw_w,
+		draw_h
+	)
+
+
 func _should_draw_minimap() -> bool:
 	if in_interior or (_is_compact and not _is_pixel_desktop()) or modal_blocking or dialogue_open or _minimap_tex == null:
 		return false
@@ -2093,7 +2121,7 @@ func _draw() -> void:
 		var inset_m := 4.0 if _is_pixel_desktop() else 6.0
 		var screen_r := Rect2(_minimap_rect.position + Vector2(inset_m, inset_m), _minimap_rect.size - Vector2(inset_m * 2.0, inset_m * 2.0))
 		M._draw_round_box(self, screen_r, Color("#607E8E"), Color("#686054"), 1, 5)
-		var inner := Rect2(screen_r.position + Vector2(2.0, 2.0), screen_r.size - Vector2(4.0, 4.0))
+		var inner := _minimap_inner_rect(_minimap_rect, inset_m)
 		draw_texture_rect(_minimap_tex, inner, false)
 		var px := roundf(inner.position.x + (float(player_cell.x) / float(IsleTileMapScript.WIDTH)) * inner.size.x)
 		var py := roundf(inner.position.y + (float(player_cell.y) / float(IsleTileMapScript.HEIGHT)) * inner.size.y)

@@ -111,7 +111,7 @@ Get-Clipboard | Set-Content -NoNewline "$HOME\.config\maivalley\clover.token"
 
 ### 3. 搭档动词（`MANAGER`，10 个，仅 `starter_uchi`）
 
-- `order_display`: `{item_id, quantity}` — 预订次日晨船补货（共用船位 `24`，仓库上限 `32`）。
+- `order_display`: `{item_id, quantity}` — 预订次日晨船补货（共用船位 `24`，仓库上限 `200`）。
 - `arrange_display`: `{department, slot, expected_uid, stock_id}` — 调整展位（`slot` 从 0 开始；空位 `expected_uid` 传 `""`，下架 `stock_id` 传 `""`；店内有人时返回 `shop_occupied` 拒绝调整）。
 - `walk`: `{cx, cz}` — 户外可达格步行。
 - `fish`: `{}` — 垂钓。

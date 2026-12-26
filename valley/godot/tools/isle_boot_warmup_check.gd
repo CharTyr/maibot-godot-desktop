@@ -229,6 +229,17 @@ func _run_all() -> void:
 		print("[PERF] first idle action ", live.player_actor.get_tool_action_kind(), " us=", elapsed)
 		_check(live.player_actor.is_tool_action_active(), "first_idle_action_keeps_choreography")
 
+		_check(live._outdoor_materials.is_empty(), "desktop_skips_web_shader_priming")
+		live._prime_outdoor_materials()
+		var warm: SubViewport = live.get_node("OutdoorWarmup")
+		_check(warm.own_world_3d and warm.render_target_update_mode == SubViewport.UPDATE_ONCE
+			and warm.size == Vector2i(8, 8) and warm.get_child_count() == 5,
+			"web_priming_uses_one_isolated_draw")
+		_check(live._outdoor_materials.size() == 4 and live._outdoor_materials[3] == live.terrain_chunks.mat_mist,
+			"web_slot_retains_material_variants")
+		RenderingServer.force_draw(false)
+		await _frames(2)
+		_check(not is_instance_valid(warm), "web_temporary_viewport_released_after_draw")
 		root.remove_child(main_node)
 		main_node.free()
 		await _frames(2)

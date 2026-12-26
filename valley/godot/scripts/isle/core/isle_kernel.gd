@@ -395,6 +395,7 @@ var _outdoor_stand_pos: Vector3 = Vector3.ZERO
 var _outdoor_light_off_pids: Dictionary = {}
 var _checkin_vista_active: bool = false
 var _checkin_stage: IsleTerrainChunksScript
+var _outdoor_materials: Array[Material] = []
 var _checkin_saved_cam: Dictionary = {}
 var _checkin_ripple_acc: float = 0.0
 var _checkin_ripple_idx: int = 0
@@ -1075,6 +1076,8 @@ func boot(p_game: Node, args: PackedStringArray = PackedStringArray(), p_custom_
 		if not ValleyResidentActor.prepare_tool_motion():
 			return {"ok": false, "reason": "resident_motion_load_failed"}
 	_mount_world_and_ui(focus_slot_arg, mount_scene_landmarks())
+	if OS.has_feature("web") and not _startup_select_mode:
+		_prime_outdoor_materials()
 	if _startup_select_mode:
 		return _startup_result()
 	if not disable_gateway_tcp and (resident_port > 0 or (DisplayServer.get_name() != "headless" and not OS.has_feature("web"))):
@@ -1133,6 +1136,41 @@ func finish_startup_preview(startup_ui: IsleUiRootScript, visuals: Dictionary) -
 
 func _startup_result() -> Dictionary:
 	return {"ok": true, "slot": "", "startup_save_select": true, "slot_count": ui_root.save_manager_modal.slots.size()}
+
+
+# WebGL2 links shader variants on first draw. Draw the four outdoor material
+# types once on entering a slot. Keep the materials alive after the viewport
+# is freed so camera movement can reuse the linked programs.
+func _prime_outdoor_materials() -> void:
+	var fish := StandardMaterial3D.new()
+	fish.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	fish.cull_mode = BaseMaterial3D.CULL_DISABLED
+	fish.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	var snow := StandardMaterial3D.new()
+	snow.vertex_color_use_as_albedo = true
+	snow.emission_enabled = true
+	var pixel := StandardMaterial3D.new()
+	pixel.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST
+	_outdoor_materials.assign([fish, pixel, snow, terrain_chunks.mat_mist])
+	var preview := SubViewport.new()
+	preview.name = "OutdoorWarmup"
+	preview.size = Vector2i(8, 8)
+	preview.own_world_3d = true
+	preview.render_target_update_mode = SubViewport.UPDATE_ONCE
+	add_child(preview)
+	var camera := Camera3D.new()
+	camera.position.z = 2.0
+	camera.projection = Camera3D.PROJECTION_ORTHOGONAL
+	camera.size = 2.0
+	preview.add_child(camera)
+	var quad := QuadMesh.new()
+	for i in _outdoor_materials.size():
+		var part := MeshInstance3D.new()
+		part.mesh = quad
+		part.position = Vector3((i % 2) - 0.5, (i / 2) - 0.5, 0)
+		part.material_override = _outdoor_materials[i]
+		preview.add_child(part)
+	RenderingServer.frame_post_draw.connect(preview.queue_free, CONNECT_ONE_SHOT)
 
 
 func _mount_world_and_ui(focus_slot_arg: String, visuals: Dictionary, startup_ui: IsleUiRootScript = null) -> void:

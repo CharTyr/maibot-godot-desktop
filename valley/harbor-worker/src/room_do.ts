@@ -3825,38 +3825,57 @@ export class RoomDO implements DurableObject {
       expected_rev: typeof msg.expected_rev === "number" ? msg.expected_rev : -1,
       ...(typeof msg.control_gen === "number" ? { control_gen: msg.control_gen } : {}),
       ...(typeof msg.piece_id === "string" ? { piece_id: msg.piece_id } : {}),
+      ...(typeof msg.piece_uid === "string" ? { piece_uid: msg.piece_uid } : {}),
       ...(typeof msg.template_id === "string" ? { template_id: msg.template_id } : {}),
       ...(typeof msg.to_stop_id === "string" ? { to_stop_id: msg.to_stop_id } : {}),
+      ...(typeof msg.to_stop === "string" ? { to_stop: msg.to_stop } : {}),
       ...(typeof msg.stop_id === "string" ? { stop_id: msg.stop_id } : {}),
       ...(typeof msg.skill_id === "string" ? { skill_id: msg.skill_id } : {}),
+      ...(typeof msg.target_id === "string" ? { target_id: msg.target_id } : {}),
       ...(typeof msg.target_piece_id === "string" ? { target_piece_id: msg.target_piece_id } : {}),
       ...(typeof msg.target_stop_id === "string" ? { target_stop_id: msg.target_stop_id } : {}),
       ...(typeof msg.target_seat_id === "number" ? { target_seat_id: msg.target_seat_id } : {}),
+      ...(typeof msg.target_seat === "string" || typeof msg.target_seat === "number"
+        ? { target_seat: msg.target_seat }
+        : {}),
       ...(typeof msg.card_uid === "string" ? { card_uid: msg.card_uid } : {}),
       ...(typeof msg.deck_id === "string" ? { deck_id: msg.deck_id } : {}),
       ...(typeof msg.count === "number" ? { count: msg.count } : {}),
       ...(typeof msg.die_id === "string" ? { die_id: msg.die_id } : {}),
       ...(typeof msg.answer === "string" ? { answer: msg.answer } : {}),
+      ...(typeof msg.text === "string" ? { text: msg.text } : {}),
       ...(typeof msg.reveal === "boolean" ? { reveal: msg.reveal } : {}),
+      ...(typeof msg.face_up === "boolean" ? { face_up: msg.face_up } : {}),
       ...(typeof msg.include_discard === "boolean" ? { include_discard: msg.include_discard } : {}),
       ...(typeof msg.tag === "string" ? { tag: msg.tag } : {}),
       ...(typeof msg.attr === "string" ? { attr: msg.attr } : {}),
       ...(typeof msg.var === "string" ? { var: msg.var } : {}),
+      ...(typeof msg.key === "string" ? { key: msg.key } : {}),
       ...(typeof msg.value === "number" ||
       typeof msg.value === "string" ||
       typeof msg.value === "boolean"
         ? { value: msg.value }
         : {}),
       ...(typeof msg.delta === "number" ? { delta: msg.delta } : {}),
-      ...(typeof msg.seat_id === "number" ? { seat_id: msg.seat_id } : {}),
+      ...(typeof msg.seat_id === "number" || typeof msg.seat_id === "string"
+        ? { seat_id: msg.seat_id }
+        : {}),
       ...(msg.owner_seat_id === null || typeof msg.owner_seat_id === "number"
         ? { owner_seat_id: msg.owner_seat_id }
+        : {}),
+      ...(typeof msg.owner_seat === "string" || typeof msg.owner_seat === "number"
+        ? { owner_seat: msg.owner_seat }
         : {}),
       ...(typeof msg.x === "number" ? { x: msg.x } : {}),
       ...(typeof msg.y === "number" ? { y: msg.y } : {}),
       ...(typeof msg.z === "number" ? { z: msg.z } : {}),
       ...(msg.attrs && typeof msg.attrs === "object" && !Array.isArray(msg.attrs)
         ? { attrs: msg.attrs as Record<string, number | string | boolean> }
+        : {}),
+      ...(msg.attrs_override &&
+      typeof msg.attrs_override === "object" &&
+      !Array.isArray(msg.attrs_override)
+        ? { attrs_override: msg.attrs_override as Record<string, number | string | boolean> }
         : {}),
     };
 
@@ -3869,6 +3888,7 @@ export class RoomDO implements DurableObject {
         ok: false,
         error: res.error,
         rev: res.rev,
+        state_rev: res.state_rev,
         ...(res.message ? { message: res.message } : {}),
       });
       return;
@@ -3887,6 +3907,8 @@ export class RoomDO implements DurableObject {
       req_id: reqId,
       ok: true,
       rev: res.rev,
+      state_rev: res.state_rev,
+      replayed: Boolean(res.replayed),
       idempotent_replay: Boolean(res.idempotent_replay),
       ...(res.result_summary ? { result_summary: res.result_summary } : {}),
     });
@@ -3947,6 +3969,9 @@ export class RoomDO implements DurableObject {
     if (typeof rawPayload.wind === "number") cleanPayload.wind = rawPayload.wind;
     if (typeof rawPayload.emote === "string") cleanPayload.emote = rawPayload.emote;
     if (typeof rawPayload.action === "string") cleanPayload.action = rawPayload.action;
+    if (typeof rawPayload.value === "string" || typeof rawPayload.value === "number") {
+      cleanPayload.value = rawPayload.value;
+    }
 
     const playerZone: HarborZone = normalizeHarborZone(att.zn) ?? "outdoors";
     const reqTableId = typeof msg.table_id === "string" ? sanitizeIdToken(msg.table_id, 64) : "";

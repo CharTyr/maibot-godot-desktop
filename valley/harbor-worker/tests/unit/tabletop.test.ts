@@ -565,7 +565,7 @@ describe("Tabletop Box Schema v1, Dice Weights, Dual-Mode Engine & Privacy Proje
       req_id: "bad_rev_req",
       expected_rev: session.rev + 99,
     });
-    expect(badRev).toMatchObject({ ok: false, error: "rev_mismatch" });
+    expect(badRev).toMatchObject({ ok: false, error: "rev_conflict" });
 
     // A rolls d_tide with u = 0.05 -> weight 2/10 = 0.2 -> face f1 (value=1) -> rule moves p_s0 s0 -> s1 (boost!) -> score +2 & private notice!
     const revBeforeRoll = session.rev;
@@ -610,7 +610,7 @@ describe("Tabletop Box Schema v1, Dice Weights, Dual-Mode Engine & Privacy Proje
       expected_rev: session.rev,
       control_gen: 4,
     });
-    expect(staleGen).toMatchObject({ ok: false, error: "stale_control_gen" });
+    expect(staleGen).toMatchObject({ ok: false, error: "preempted_by_player" });
 
     // Weather world event boosts f3 weight by +5 -> effective [2, 3, 10], total 15
     const weatherRes = applyTabletopWorldEvent(

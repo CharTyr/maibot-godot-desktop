@@ -20,6 +20,10 @@ var manifest_hash := ""
 var npc_card := {}
 var public_boxes := {}
 var _cache := {}
+# Only the last verified root is retained. Scene patches must never mutate these sections.
+var _decoded := {}
+var _patterns := {}
+var _blueprints := {}
 var _waiting := {}
 var _download := ""
 var _patches: Array[Dictionary] = []
@@ -329,7 +333,8 @@ func _blob(h: String, obj: Dictionary) -> void:
 	var root: Dictionary = _cache[_download]
 	var sections := []
 	for field in Snapshot.SECTIONS:
-		sections.append(root.get(field,""))
+		if _decoded.is_empty() or _decoded.manifest[field] != root.get(field):
+			sections.append(root.get(field,""))
 	if not _need(sections):
 		return
 	var parts := []
@@ -341,38 +346,50 @@ func _blob(h: String, obj: Dictionary) -> void:
 		parts.append_array(list)
 	if not _need(parts):
 		return
-	var data := Snapshot.decode(root,_cache)
-	if data.is_empty() or not data.assets.get("blueprints") is Dictionary or data.assets.blueprints.size() > 256 or data.assets.patterns.size() > 256:
+	var decoded := Snapshot.decode(root,_cache,_decoded)
+	if decoded.is_empty() or decoded.assets.blueprints.size() > 256 or decoded.assets.patterns.size() > 256:
 		finish("快照校验失败")
 		return
-	if not _need(data.assets.blueprints.values() + data.assets.patterns.values()):
-		return
-	var patterns := Snapshot.resolve_patterns(data.assets.patterns,_cache)
-	if patterns.size() != data.assets.patterns.size():
-		finish("图案校验失败")
-		return
-	data.assets.patterns = patterns
-	for iid in data.assets.blueprints:
-		var hash_id: String = data.assets.blueprints[iid]
-		var validated: Dictionary = k.harbor_shared_items.validate_and_register_remote_blueprint(hash_id,_cache[hash_id])
-		if not validated.ok:
-			finish("木雕校验失败")
+	if _decoded.is_empty() or _decoded.manifest.assets != root.assets:
+		if not _need(decoded.assets.blueprints.values() + decoded.assets.patterns.values()):
 			return
+		_patterns = Snapshot.resolve_patterns(decoded.assets.patterns,_cache)
+		if _patterns.size() != decoded.assets.patterns.size():
+			finish("图案校验失败")
+			return
+		_blueprints.clear()
+		for iid in decoded.assets.blueprints:
+			var hash_id: String = decoded.assets.blueprints[iid]
+			var validated: Dictionary = k.harbor_shared_items.validate_and_register_remote_blueprint(hash_id,_cache[hash_id])
+			if not validated.ok:
+				finish("木雕校验失败")
+				return
+			_blueprints[iid] = validated.item_id
+	var data := decoded.duplicate()
+	data.assets = decoded.assets.duplicate()
+	data.assets.patterns = _patterns
+	data.interiors_and_shop_chunk = decoded.interiors_and_shop_chunk.duplicate(true)
+	if not _blueprints.is_empty():
+		data.terrain_chunk = decoded.terrain_chunk.duplicate()
+		data.outdoor_world_chunk = decoded.outdoor_world_chunk.duplicate(true)
+		data.terrain_chunk.placements = data.outdoor_world_chunk
 		for room in data.interiors_and_shop_chunk.home.rooms.values():
 			for entry in room.items:
-				if entry.id == iid:
-					entry.id = validated.item_id
+				if _blueprints.has(entry.id):
+					entry.id = _blueprints[entry.id]
 		for p in data.outdoor_world_chunk.values():
-			if p.get("item_id") == iid:
-				p.item_id = validated.item_id
+			if _blueprints.has(p.get("item_id")):
+				p.item_id = _blueprints[p.item_id]
 	_filter_sold(data.interiors_and_shop_chunk.cabin.stock)
 	if not scene.install(k,data):
 		finish("无法载入家园")
 		return
+	_decoded = decoded
 	manifest_hash = _download
 	_download = ""
 	_cache.clear()
-	Scene.bind_scene(k,true,not ready)
+	if scene.needs_bind:
+		Scene.bind_scene(k,true,not ready)
 	npc_card = data.assets.people.starter_uchi
 	public_boxes = data.assets.boxes
 	if not ready:
@@ -702,6 +719,9 @@ func finish(reason := "已结束串门") -> void:
 	public_boxes = {}
 	_sold_units.clear()
 	_patches.clear()
+	_decoded = {}
+	_patterns = {}
+	_blueprints.clear()
 	_cache.clear()
 	_waiting.clear()
 	_npc_state.clear()

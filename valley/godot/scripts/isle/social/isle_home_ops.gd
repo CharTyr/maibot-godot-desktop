@@ -293,7 +293,7 @@ func authorize(req: Dictionary) -> Dictionary:
 					_apply_light(ack.patch.light)
 				if req.get("op") == "bulletin_post":
 					v.facts["收到留言"] = true
-				_refresh()
+				_refresh(ack.get("patch",{}))
 	_send_durable(ack)
 	return ack
 
@@ -539,6 +539,7 @@ func patch(delta: Dictionary) -> void:
 		k.home.rooms[delta.room].items = delta.items
 	if delta.has("pid") and delta.get("placement") is Dictionary:
 		var tm = k.tile_map
+		v.scene.placement_patched = true
 		if delta.placement.is_empty():
 			tm.placements.erase(delta.pid)
 		elif delta.placement.get("id") == delta.pid and tm.in_bounds(int(delta.placement.cx),int(delta.placement.cz)):
@@ -547,7 +548,7 @@ func patch(delta: Dictionary) -> void:
 		k.tile_nav.rebuild_all()
 	if delta.has("light"):
 		_apply_light(delta.light)
-	_refresh()
+	_refresh(delta)
 
 
 func _apply_light(light: Dictionary) -> void:
@@ -557,7 +558,11 @@ func _apply_light(light: Dictionary) -> void:
 		k._outdoor_light_off_pids[light.pid] = true
 
 
-func _refresh() -> void:
+func _refresh(delta: Dictionary) -> void:
+	if delta.has("note") or delta.has("note_id"):
+		if k.ui_root != null and k.ui_root.is_modal_open("mailbox_modal"):
+			k.ui_root.mailbox_modal.refresh_notes()
+		return
 	if k.interior_stage != null and k.interior_stage.is_active:
 		k.interior_stage.reconcile()
 		if k.interior_stage.site_id == k.Cabin.SITE:
@@ -565,8 +570,6 @@ func _refresh() -> void:
 	elif k.world_props != null:
 		var cell: Vector2i = k.get_player_cell()
 		k.world_props.sync_active_props(k.tile_map.cell_to_acre(cell.x,cell.y),k._get_stream_radius(),true)
-	if k.ui_root != null and k.ui_root.is_modal_open("mailbox_modal"):
-		k.ui_root.mailbox_modal.refresh_notes()
 
 
 func edit_note(op: String, args: Dictionary) -> Dictionary:

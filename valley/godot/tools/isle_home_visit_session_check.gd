@@ -7,6 +7,17 @@ func check(k: IsleKernel) -> void:
 	var session := k.session
 	var packet := Snapshot.pack(k)
 	var view := Snapshot.decode(packet.manifest,packet.blobs)
+	k.mailbox.append_note({"note_id":"published","text":"新留言","author_fp":GUEST})
+	var noted := Snapshot.pack(k)
+	var changed := {noted.manifest.interiors_and_shop_chunk:noted.blobs[noted.manifest.interiors_and_shop_chunk]}
+	for key in changed[noted.manifest.interiors_and_shop_chunk].parts:
+		changed[key] = noted.blobs[key]
+	_assert(not Snapshot.decode(noted.manifest,changed,view).is_empty(),"only changed sections required")
+	var moved := k.tile_map.placements.plaza_bulletin as Dictionary
+	var saved := moved.duplicate(true)
+	moved.meta = {"locked":true}
+	var locked := Snapshot.pack(k)
+	k.tile_map.placements.plaza_bulletin = saved
 	k.home_visit.mode = "VISIT_HOME"
 	k.harbor_net.current_room_id = "home-ABCDEF"
 	k.harbor_net.record_sent_for_test = true
@@ -25,6 +36,23 @@ func check(k: IsleKernel) -> void:
 	stock.test_late = "sold_before_join"
 	k.home_visit.message({"t":"home_snapshot","snapshot_manifest_hash":packet.hash,"sold_units":["sold_before_join"]})
 	_assert(not stock.has("test_unit") and not stock.has("test_late"),"old snapshot cannot resurrect a sold unit")
+	var guest_map := k.tile_map
+	var epoch := guest_map.reset_epoch
+	var nav := k.tile_nav
+	var visit := k.home_visit
+	visit._decoded = view
+	visit._download = noted.hash
+	visit._waiting[noted.hash] = true
+	visit._cache = changed
+	visit.message({"t":"home_world_patch","patch":{"note":{"note_id":"during","text":"随后","author_fp":GUEST}}})
+	visit._blob(noted.hash,noted.manifest)
+	_assert(visit.manifest_hash == noted.hash and not visit.scene.needs_bind and guest_map == k.tile_map and k.tile_nav == nav and guest_map.reset_epoch == epoch,"note avoids terrain and navigation reset")
+	_assert(k.mailbox.bulletin_notes.map(func(note): return note.note_id) == ["published","during"],"newer note follows root")
+	visit._download = locked.hash
+	visit._waiting[locked.hash] = true
+	visit._cache = locked.blobs.duplicate()
+	visit._blob(locked.hash,locked.manifest)
+	_assert(visit.manifest_hash == locked.hash and guest_map == k.tile_map and guest_map.reset_epoch == epoch and guest_map.placements.plaza_bulletin.meta.locked,"outdoor changes preserve terrain")
 	k.home_visit.ready = false
 	_assert(not k.session.commit_op("clover","terraform",func(): return {"ok":true}).ok,"reject guest writes")
 	_assert(k.check_and_apply_day_rollover().get("deferred_on_visit",false),"defer day")

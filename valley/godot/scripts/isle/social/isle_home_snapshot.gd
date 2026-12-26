@@ -314,11 +314,15 @@ static func pack(k) -> Dictionary:
 	return {"hash":hash_id,"blobs":blobs,"manifest":root,"assets":assets}
 
 
-static func decode(root: Dictionary, cache: Dictionary) -> Dictionary:
+static func decode(root: Dictionary, cache: Dictionary, previous := {}) -> Dictionary:
 	if root.get("v") != 1 or JSON.stringify(root).to_utf8_buffer().size() >= 2048:
 		return {}
 	var out := {}
+	var prior: Dictionary = previous.get("manifest", {})
 	for section in SECTIONS:
+		if prior.has(section) and prior[section] == root.get(section):
+			out[section] = previous[section]
+			continue
 		var idx: Dictionary = cache.get(root.get(section,""),{})
 		var parts = idx.get("parts",[])
 		if not parts is Array or parts.is_empty() or parts.size() > 360:
@@ -342,19 +346,22 @@ static func decode(root: Dictionary, cache: Dictionary) -> Dictionary:
 			if not data is Dictionary:
 				return {}
 			out[section].merge(data)
-	var t: Dictionary = out.terrain_chunk
-	for key in ["ground","height","path","chamfer"]:
-		if not t.get(key) is Array:
-			return {}
-		var bytes := expand(t[key])
-		if bytes.is_empty():
-			return {}
-		t[key+"_b64"] = Marshalls.raw_to_base64(bytes)
+	var t: Dictionary = out.terrain_chunk.duplicate()
+	out.terrain_chunk = t
+	if prior.get("terrain_chunk") != root.terrain_chunk:
+		for key in ["ground","height","path","chamfer"]:
+			if not t.get(key) is Array:
+				return {}
+			var bytes := expand(t[key])
+			if bytes.is_empty():
+				return {}
+			t[key+"_b64"] = Marshalls.raw_to_base64(bytes)
 	t.placements = out.outdoor_world_chunk
-	for pid in t.placements:
-		var p = t.placements[pid]
-		if not p is Dictionary or not p.get("kind") is String or not p.get("meta") is Dictionary or p.get("id") != pid or not Map.in_bounds(int(p.get("cx",-1)),int(p.get("cz",-1))) or int(p.get("w",1)) not in range(1,25) or int(p.get("h",1)) not in range(1,25):
-			return {}
+	if prior.get("outdoor_world_chunk") != root.outdoor_world_chunk:
+		for pid in t.placements:
+			var p = t.placements[pid]
+			if not p is Dictionary or not p.get("kind") is String or not p.get("meta") is Dictionary or p.get("id") != pid or not Map.in_bounds(int(p.get("cx",-1)),int(p.get("cz",-1))) or int(p.get("w",1)) not in range(1,25) or int(p.get("h",1)) not in range(1,25):
+				return {}
 	if not t.get("landmarks") is Dictionary or not t.get("bridges") is Dictionary or not t.get("ramps") is Dictionary:
 		return {}
 	var inside: Dictionary = out.interiors_and_shop_chunk

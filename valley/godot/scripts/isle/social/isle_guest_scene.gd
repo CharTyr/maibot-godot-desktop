@@ -6,6 +6,11 @@ const Nav = preload("res://scripts/isle/world/isle_tile_nav.gd")
 const PERSONAL := ["agent_sell_pocket","agent_buy_display","pocket_equip","pocket_unequip","pocket_wear_wetsuit","pocket_wear_garment","pocket_sort","pocket_move_slot","catch_bug","reel_fish","dive_catch","equip_tool_ring","unequip_tool","cabin_trade","cabin_sell_batch","cabin_fitting_checkout","harbor_toggle_block","visit_cabin","enter_water","exit_water","equip_item","equip_tool"]
 const SWAP := ["session","tile_map","tile_nav","home","villagers","clock","town_hall","cafe","trees","rocks_dig","farming","flora_genetics","gyroids","designs","mailbox"]
 var original := {}
+var needs_bind := true
+var placement_patched := false
+var _manifest := {}
+var _hall := {}
+var _blueprints := {}
 
 
 func commit_op(actor_id: String, op_name: String, fn: Callable, request_id: String = "", request_args: Dictionary = {}, defer_disk_write: bool = false, touched_modules: PackedStringArray = PackedStringArray()) -> Dictionary:
@@ -16,13 +21,21 @@ func commit_op(actor_id: String, op_name: String, fn: Callable, request_id: Stri
 
 
 func install(k, data: Dictionary) -> bool:
-	var tm := Map.new()
-	tm.import_state(data.terrain_chunk)
-	if not tm.validate_state().is_empty():
-		return false
 	var interior: Dictionary = data.interiors_and_shop_chunk
 	if not interior.get("home") is Dictionary or not interior.get("cabin") is Dictionary or not interior.get("town_hall") is Dictionary:
 		return false
+	needs_bind = original.is_empty() or _manifest.terrain_chunk != data.manifest.terrain_chunk
+	var outdoor: bool = needs_bind or placement_patched or _manifest.outdoor_world_chunk != data.manifest.outdoor_world_chunk or _blueprints != data.assets.blueprints
+	var assets: bool = needs_bind or _manifest.assets != data.manifest.assets
+	var tm: Map = Map.new() if needs_bind else k.tile_map
+	if outdoor:
+		if needs_bind:
+			tm.import_state(data.terrain_chunk)
+		else:
+			tm.placements = data.outdoor_world_chunk.duplicate(true)
+			tm.rebuild_placement_indices()
+		if not tm.validate_state().is_empty():
+			return false
 	if original.is_empty():
 		for key in SWAP:
 			original[key] = k.get(key)
@@ -39,38 +52,80 @@ func install(k, data: Dictionary) -> bool:
 		k._stand_up_if_seated(true)
 		if k.player_controller != null:
 			k.player_controller.cancel_click_walk(true)
-	world_seed = int(interior.weather_seed)
-	k.tile_map = tm
-	k.tile_nav.setup(tm)
-	k.trees.setup(k.db,tm,k.pockets,k.wallet,k.stamina,k.nook_miles)
-	k.trees.native_fruit = "fruit_" + tm.native_fruit.trim_prefix("fruit_")
-	k.clock.initialize_fresh(tm.hemisphere)
-	k.clock.timezone_offset_sec = int(interior.timezone_offset_sec)
-	k.clock.fixed_offset_sec = int(interior.fixed_offset_sec)
-	k.clock.high_water_day_key = k.clock.get_current_day_key()
-	k.town_hall.from_dict(interior.town_hall)
-	k.cafe.is_open = bool(data.manifest.cafe_shop)
+	if needs_bind:
+		k.tile_map = tm
+		k.tile_nav.setup(tm)
+		k.trees.setup(k.db,tm,k.pockets,k.wallet,k.stamina,k.nook_miles)
+		k.trees.native_fruit = "fruit_" + tm.native_fruit.trim_prefix("fruit_")
+	elif outdoor:
+		k.tile_nav.rebuild_all()
+	var clock_changed: bool = needs_bind or world_seed != int(interior.weather_seed) or k.clock.timezone_offset_sec != int(interior.timezone_offset_sec) or k.clock.fixed_offset_sec != int(interior.fixed_offset_sec)
+	if clock_changed:
+		world_seed = int(interior.weather_seed)
+		k.clock.initialize_fresh(tm.hemisphere)
+		k.clock.timezone_offset_sec = int(interior.timezone_offset_sec)
+		k.clock.fixed_offset_sec = int(interior.fixed_offset_sec)
+		k.clock.high_water_day_key = k.clock.get_current_day_key()
+	var landmarks: bool = needs_bind or _hall != interior.town_hall or k.cafe.is_open != bool(data.manifest.cafe_shop)
+	if landmarks:
+		_hall = interior.town_hall
+		k.town_hall.from_dict(_hall)
+		k.cafe.is_open = bool(data.manifest.cafe_shop)
+	var house: bool = needs_bind or k.home.renovation.current_blueprint != interior.home.blueprint
 	for key in ["stage","roof_color","siding_style","door_style","rooms"]:
-		k.home.set(key,interior.home[key])
-	k.home.renovation.current_blueprint = interior.home.blueprint
-	k.home.renovation.invalidate_cache()
-	k.villagers.manager_only = true
-	k.villagers.manager_name = data.assets.people.starter_uchi.name
-	k.villagers.cabin.rooms = interior.cabin.rooms
-	k.villagers.cabin.stock = interior.cabin.stock
-	k.villagers.cabin.upstairs_decor = interior.cabin.upstairs_decor
-	k.villagers.cabin.is_lake = tm.is_lake()
-	for p in tm.placements.values():
-		if p.kind in ["villager_house","villager_tent"]:
-			k.villagers.roster.starter_uchi = {"house_cell":[p.cx,p.cz],"name":k.villagers.manager_name}
-	k.mailbox.from_dict({"letters":[],"bulletin_notes":interior.bulletin_notes})
-	k.rocks_dig.cleared_ambient_flora.clear()
-	for idx in interior.cleared:
-		k.rocks_dig.cleared_ambient_flora[int(idx)] = true
-	k.designs.from_dict({"slots":data.assets.patterns.values(),"ground":data.assets.ground})
-	if not k.designs.validate_state().is_empty():
-		return false
+		if needs_bind or k.home.get(key) != interior.home[key]:
+			house = true
+			k.home.set(key,interior.home[key])
+	if house:
+		k.home.renovation.current_blueprint = interior.home.blueprint
+		k.home.renovation.invalidate_cache()
+	var cabin = k.villagers.cabin
+	var shop: bool = needs_bind or cabin.rooms != interior.cabin.rooms or cabin.stock != interior.cabin.stock or cabin.upstairs_decor != interior.cabin.upstairs_decor
+	if shop:
+		cabin.rooms = interior.cabin.rooms
+		cabin.stock = interior.cabin.stock
+		cabin.upstairs_decor = interior.cabin.upstairs_decor
+		cabin.is_lake = tm.is_lake()
+	if outdoor or assets:
+		k.villagers.manager_only = true
+		k.villagers.manager_name = data.assets.people.starter_uchi.name
+		for p in tm.placements.values():
+			if p.kind in ["villager_house","villager_tent"]:
+				k.villagers.roster.starter_uchi = {"house_cell":[p.cx,p.cz],"name":k.villagers.manager_name}
+	if needs_bind or k.mailbox.bulletin_notes != interior.bulletin_notes:
+		k.mailbox.from_dict({"letters":[],"bulletin_notes":interior.bulletin_notes})
+		if not needs_bind and k.ui_root != null and k.ui_root.is_modal_open("mailbox_modal"):
+			k.ui_root.mailbox_modal.refresh_notes()
+	var flora: bool = needs_bind or k.rocks_dig.cleared_ambient_flora.keys() != interior.cleared
+	if flora:
+		k.rocks_dig.cleared_ambient_flora.clear()
+		for idx in interior.cleared:
+			k.rocks_dig.cleared_ambient_flora[int(idx)] = true
+	if assets:
+		k.designs.from_dict({"slots":data.assets.patterns.values(),"ground":data.assets.ground})
+		if not k.designs.validate_state().is_empty():
+			return false
 	tm.write_fence = true
+	_manifest = data.manifest
+	_blueprints = data.assets.blueprints
+	placement_patched = false
+	if not needs_bind:
+		if (house or shop or assets) and k.interior_stage != null and k.interior_stage.is_active:
+			k.interior_stage.reconcile(true)
+			if shop and k.interior_stage.site_id == k.Cabin.SITE:
+				preload("res://scripts/isle/ui/isle_cabin_ui.gd").refresh(k)
+		if k.world_props != null:
+			if landmarks:
+				k.world_props.rebuild_landmarks(k.onboarding,k.town_hall,k.villagers,false,1 if tm.is_lake() else 0)
+			if assets:
+				k.world_props.sync_m5_world_effects(k.diving,k.designs)
+			if outdoor or assets or flora or landmarks:
+				var cell: Vector2i = k.get_player_cell()
+				k.world_props.sync_active_props(Map.cell_to_acre(cell.x,cell.y),k._get_stream_radius(),true)
+		if clock_changed:
+			k._apply_season_visuals()
+		if outdoor or flora or landmarks or clock_changed:
+			k._sync_world_visual_hooks()
 	return true
 
 
@@ -81,6 +136,10 @@ func restore(k) -> void:
 		k.set(key,original[key])
 	k.tile_map.write_fence = false
 	original.clear()
+	_manifest = {}
+	_blueprints = {}
+	_hall = {}
+	placement_patched = false
 
 
 static func bind_scene(k, visiting: bool, arrive: bool) -> void:

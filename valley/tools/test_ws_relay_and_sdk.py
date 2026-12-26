@@ -29,6 +29,7 @@ import build_resident_agent  # noqa: E402
 import lint_valley_contracts as linter  # noqa: E402
 from mai_valley_acp_sdk import MaiValleyClient, MaiValleyRpcError  # noqa: E402
 import mai_valley_mcp as mcp  # noqa: E402
+from maibot_plugin.maivalley_companion.bridge import GatewayRpcError, _GatewaySession  # noqa: E402
 from mai_valley_resident_sdk import (  # noqa: E402
     MaiValleyResidentClient,
     MaiValleyResidentError,
@@ -422,6 +423,69 @@ class _FakeTcpServer:
         except OSError:
             pass
         self._thread.join(timeout=1.0)
+
+
+class TestResidentFrames(unittest.TestCase):
+    def _clients(self):
+        return (
+            MaiValleyResidentClient(timeout=0.08),
+            _GatewaySession("127.0.0.1", 19780, timeout_s=0.08),
+        )
+
+    def test_split_utf8_interleaved_notifications_and_buffered_reply(self) -> None:
+        class ScanBuffer(bytearray):
+            scanned = 0
+
+            def find(self, sub, start=0):
+                pos = super().find(sub, start)
+                self.scanned += (pos + 1 if pos >= 0 else len(self)) - start
+                return pos
+
+        wake = b'{"method":"wake"}\n'
+        response = '{"id":1,"result":"麦麦"}\n'.encode()
+        tail = wake + b'{"id":2,"result":42}\n'
+        for cli in self._clients():
+            with self.subTest(client=type(cli)):
+                cli._buf = ScanBuffer()
+                sock = cli._sock = mock.Mock()
+                sock.recv.side_effect = [wake, *[bytes([b]) for b in response[:-1]], response[-1:] + tail]
+                self.assertEqual(cli.call("first"), "麦麦")
+                self.assertEqual(cli.call("second"), 42)
+                self.assertEqual(cli._buf.scanned, len(wake + response + tail))
+
+    def test_deadline_survives_notifications_and_dripping_fragments(self) -> None:
+        for chunk in (b'{"method":"wake"}\n', b"x"):
+            for cli in self._clients():
+                with self.subTest(client=type(cli), chunk=chunk):
+                    now = 0.0
+
+                    def recv(size):
+                        nonlocal now
+                        now += 0.03
+                        self.assertLessEqual(now, 0.09)
+                        return chunk
+
+                    sock = cli._sock = mock.Mock()
+                    sock.recv.side_effect = recv
+                    with mock.patch.object(time, "monotonic", lambda: now):
+                        with self.assertRaises((TimeoutError, GatewayRpcError)) as cm:
+                            cli.call("self.observe")
+                    if isinstance(cm.exception, GatewayRpcError):
+                        self.assertEqual(cm.exception.reason, "timeout")
+                    self.assertEqual(sock.recv.call_count, 3)
+                    read_timeouts = [c.args[0] for c in sock.settimeout.call_args_list if isinstance(c.args[0], float)]
+                    self.assertAlmostEqual(read_timeouts[-1], 0.02)
+                    self.assertIsNone(cli._sock)
+
+    def test_frame_limit_even_when_terminator_arrives_with_excess_byte(self) -> None:
+        for cli in self._clients():
+            with self.subTest(client=type(cli)), mock.patch(cli.__module__ + ".MAX_LINE_BYTES", 32):
+                sock = cli._sock = mock.Mock()
+                sock.recv.side_effect = [b"x" * 32, b"x\n"]
+                with self.assertRaises((MaiValleyResidentError, GatewayRpcError)) as cm:
+                    cli.call("self.observe")
+                self.assertEqual(cm.exception.code, -32700)
+                self.assertIsNone(cli._sock)
 
 
 class TestPythonSdks(unittest.TestCase):

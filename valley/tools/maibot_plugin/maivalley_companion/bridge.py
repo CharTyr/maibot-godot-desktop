@@ -27,6 +27,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 19780
+MAX_LINE_BYTES = 8 * 1024 * 1024
 COMPANION_CLIENT_KIND = "maibot_companion"
 COMPANION_LEASE_TTL_MS = 15000
 
@@ -250,30 +251,38 @@ class _GatewaySession:
             except OSError:
                 pass
             self._sock = None
+        self._buf.clear()
 
-    def _read_line(self, timeout_s: float) -> Optional[str]:
+    def _read_line(self, deadline: float) -> Optional[str]:
         assert self._sock is not None
-        prev = self._sock.gettimeout()
-        self._sock.settimeout(timeout_s)
+        prev_timeout = self._sock.gettimeout()
+        scan_from = 0
         try:
-            while True:
-                nl = self._buf.find(b"\n")
-                if nl != -1:
+            while time.monotonic() < deadline:
+                nl = self._buf.find(b"\n", scan_from)
+                if (nl if nl >= 0 else len(self._buf)) > MAX_LINE_BYTES:
+                    self.close()
+                    raise GatewayRpcError(-32700, "frame_too_large", {"reason": "frame_too_large"})
+                if nl >= 0:
                     raw = bytes(self._buf[:nl])
                     del self._buf[: nl + 1]
                     return raw.decode("utf-8", errors="replace").strip()
-                chunk = self._sock.recv(65536)
+                scan_from = len(self._buf)
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return None
+                self._sock.settimeout(remaining)
+                chunk = self._sock.recv(min(65536, MAX_LINE_BYTES + 1 - len(self._buf)))
                 if not chunk:
+                    self.close()
                     raise GatewayRpcError(-32098, "connection_closed", {"reason": "connection_refused"})
                 self._buf.extend(chunk)
-                if len(self._buf) > 8 * 1024 * 1024 and self._buf.find(b"\n") == -1:
-                    self._buf.clear()
-                    raise GatewayRpcError(-32700, "frame_too_large", {"reason": "frame_too_large"})
+            return None
         except socket.timeout:
             return None
         finally:
             if self._sock is not None:
-                self._sock.settimeout(prev)
+                self._sock.settimeout(prev_timeout)
 
     def call(self, method: str, params: Optional[Dict[str, Any]] = None) -> Any:
         if self._sock is None:
@@ -289,9 +298,9 @@ class _GatewaySession:
             raise GatewayRpcError(-32098, "connection_lost", {"reason": "connection_refused", "detail": str(exc)}) from exc
         deadline = time.monotonic() + self.timeout_s
         while True:
-            rem = max(0.05, deadline - time.monotonic())
-            line = self._read_line(rem)
+            line = self._read_line(deadline)
             if line is None:
+                self.close()
                 raise GatewayRpcError(-32097, "timeout", {"reason": "timeout"})
             if not line:
                 continue

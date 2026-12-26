@@ -299,6 +299,7 @@ class MaiValleyResidentClient:
         self.timeout = float(timeout)
         self._sock: Optional[socket.socket] = None
         self._buf = bytearray()
+        self._scan_from = 0
         self._req_id = 0
         self.pending_notifications: Deque[Dict[str, Any]] = deque(
             maxlen=max(1, int(max_pending_notifications))
@@ -334,6 +335,7 @@ class MaiValleyResidentClient:
                 pass
             self._sock = None
         self._buf.clear()
+        self._scan_from = 0
         self.lease_id = ""
         self.char_id = ""
 
@@ -345,37 +347,35 @@ class MaiValleyResidentClient:
     def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
         self.close()
 
-    def _read_line(self, timeout: Optional[float] = None) -> Optional[str]:
-        assert self._sock is not None, "Client is not connected"
+    def _read_line(self, deadline: float) -> Optional[str]:
+        assert self._sock is not None
         prev_timeout = self._sock.gettimeout()
-        if timeout is not None:
-            self._sock.settimeout(timeout)
         try:
-            scan_from = 0
-            while True:
-                nl = self._buf.find(b"\n", scan_from)
-                if nl != -1:
-                    if nl > MAX_LINE_BYTES:
-                        self._buf.clear()
-                        self.close()
-                        raise MaiValleyResidentError(-32700, "Resident RPC frame exceeded 8 MiB limit")
-                    raw = bytes(self._buf[:nl])
-                    del self._buf[: nl + 1]
-                    return raw.decode("utf-8", errors="replace").strip()
-                if len(self._buf) > MAX_LINE_BYTES:
-                    self._buf.clear()
+            while time.monotonic() < deadline:
+                nl = self._buf.find(b"\n", self._scan_from)
+                if (nl if nl >= 0 else len(self._buf)) > MAX_LINE_BYTES:
                     self.close()
                     raise MaiValleyResidentError(-32700, "Resident RPC frame exceeded 8 MiB limit")
-                scan_from = len(self._buf)
-                chunk = self._sock.recv(65536)
+                if nl >= 0:
+                    raw = bytes(self._buf[:nl])
+                    del self._buf[: nl + 1]
+                    self._scan_from = 0
+                    return raw.decode("utf-8", errors="replace").strip()
+                self._scan_from = len(self._buf)
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return None
+                self._sock.settimeout(remaining)
+                chunk = self._sock.recv(min(65536, MAX_LINE_BYTES + 1 - len(self._buf)))
                 if not chunk:
                     self.close()
                     raise ConnectionError("Resident Gateway closed the connection")
                 self._buf.extend(chunk)
+            return None
         except socket.timeout:
             return None
         finally:
-            if timeout is not None and self._sock is not None:
+            if self._sock is not None:
                 self._sock.settimeout(prev_timeout)
 
     def call(self, method: str, params: Optional[Dict[str, Any]] = None) -> Any:
@@ -399,12 +399,8 @@ class MaiValleyResidentClient:
 
         deadline = time.monotonic() + self.timeout
         while True:
-            rem = deadline - time.monotonic()
-            if rem <= 0.0:
-                self.close()
-                raise TimeoutError(f"Timed out waiting for Resident RPC response to {method} (id={req_id})")
             try:
-                line = self._read_line(timeout=rem)
+                line = self._read_line(deadline)
             except OSError:
                 self.close()
                 raise
@@ -449,10 +445,7 @@ class MaiValleyResidentClient:
         if self._sock is not None and wait_s > 0.0:
             deadline = time.monotonic() + wait_s
             while True:
-                rem = deadline - time.monotonic()
-                if rem <= 0.0:
-                    break
-                line = self._read_line(timeout=rem)
+                line = self._read_line(deadline)
                 if line is None:
                     break
                 if not line:

@@ -542,17 +542,17 @@ func _test_item3_island_tree_prewarm_and_budget_sharing() -> void:
 		"crossed=%s ready_before_cross=%s sync_new_tree=%d" % [str(crossed_23), str(palm_hits_before_cross), sync_new_tree_meshes_on_cross]
 	)
 
-	# Finish streaming the new camera window before resetting caches for the cooldown test.
-	for _i in 256:
-		if not wp.step_camera_stream():
-			break
-	_assert(not wp.get_camera_stream_stats().pending, "3A.5b Visible prop jobs finish before resetting warmup caches")
 	# Verify terrain heavy-chunk cooldown strictly blocks tree prewarm in kernel._process!
 	IsleTree3D.clear_cache()
 	IslePlant3D.clear_cache()
 	chunks.clear_all_chunks()
 	chunks.set_active_window(Vector2i(3, 3), 1, true)
 	cam.snap_immediate(start_pos)
+	# Drain the return trip before measuring the independent terrain cooldown.
+	for _i in 256:
+		if not wp.step_camera_stream():
+			break
+	_assert(not wp.get_camera_stream_stats().pending, "3A.5b Visible prop jobs finish before measuring terrain cooldown")
 	chunks.reset_predictive_pregen(true)
 	wp.reset_predictive_tree_prewarm(true)
 	# Force terrain into cooldown on its first build, verify cooldown frame builds 0 terrain AND 0 tree meshes!
@@ -578,7 +578,7 @@ func _test_item3_island_tree_prewarm_and_budget_sharing() -> void:
 	# Verify once window is complete, subsequent calls hit O(1) complete fast path
 	var cmp_res := wp.step_predictive_tree_mesh_prewarm(cam.locked_target_pos, cam.locked_target_pos + Vector3(-2.0, 0.0, 0.0), 2)
 	var guard_iters := 0
-	while int(cmp_res.get("built", 0)) > 0 and guard_iters < 32:
+	while (int(cmp_res.get("built", 0)) > 0 or cmp_res.get("skipped_reason") == "frame_budget_cooldown") and guard_iters < 128:
 		cmp_res = wp.step_predictive_tree_mesh_prewarm(cam.locked_target_pos, cam.locked_target_pos + Vector3(-2.0, 0.0, 0.0), 2)
 		guard_iters += 1
 	var cmp_res2 := wp.step_predictive_tree_mesh_prewarm(cam.locked_target_pos, cam.locked_target_pos + Vector3(-2.0, 0.0, 0.0), 2)

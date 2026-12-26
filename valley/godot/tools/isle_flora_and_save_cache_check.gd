@@ -307,6 +307,50 @@ func _test_item4_flora_prefilter() -> void:
 		_assert(opt_us < base_us, "4.4 Optimized %s 42-acre scan is faster than baseline" % label, {"base_ms": base_ms, "opt_ms": opt_ms})
 
 
+func _test_slot_portraits(modal: IsleSaveManagerModalScript, live_world: Dictionary) -> void:
+	var snapshots: Array[ImageTexture] = []
+	for slot in modal.slots:
+		snapshots.append(modal._get_slot_portrait(slot))
+	var start := Time.get_ticks_usec()
+	for _i in 1000:
+		for slot in modal.slots:
+			modal._get_slot_portrait(slot)
+	print("  [BENCH Item 5] 3 warm slot portraits x 1000: %d us" % (Time.get_ticks_usec() - start))
+	_assert(not snapshots.has(null) and modal.get_slot_cache_stats().portrait_renders == 3, "Three full slots render once across repeated redraws")
+
+	var live := {"world": live_world, "generation": 1, "saved_at_unix": 1781488800}
+	modal.open_ingame("slot_2", false, false, func() -> Dictionary: return live)
+	_assert(modal._get_slot_portrait(modal.slots[1]) == snapshots[1], "Same appearance survives a live timestamp change")
+	var recipe := IsleSaveManagerModalScript.Maker.get_builtin_preset_recipe("clover")
+	recipe["hair_color"] = 4
+	live_world.modules.onboarding.player_recipe = recipe
+	modal.refresh_slots("", false)
+	var styled := modal._get_slot_portrait(modal.slots[1])
+	_assert(styled != snapshots[1], "Live recipe change invalidates the active portrait before saving")
+	var closet := IsleCloset.new()
+	closet.bootstrap_from_recipe(recipe)
+	var designs := IsleDesigns.new()
+	designs.ensure_presets()
+	_assert(closet.set_worn_design("des_preset_0").ok, "Use a wearable design in the live portrait")
+	live_world.modules.closet = closet.to_dict()
+	live_world.modules.designs = designs.to_dict()
+	modal.refresh_slots("", false)
+	var dressed := modal._get_slot_portrait(modal.slots[1])
+	_assert(dressed != styled, "An outfit change invalidates the live portrait")
+	var px := PackedInt32Array()
+	px.resize(256)
+	px.fill(4)
+	_assert(designs.save_slot("des_preset_0", "s16", "新图案", px).ok, "Repaint the worn design in place")
+	live_world.modules.designs = designs.to_dict()
+	modal.refresh_slots("", false)
+	var repainted := modal._get_slot_portrait(modal.slots[1])
+	_assert(repainted != dressed and modal._get_slot_portrait(modal.slots[0]) == snapshots[0]
+		and modal._get_slot_portrait(modal.slots[2]) == snapshots[2] and modal.get_slot_cache_stats().portrait_renders == 6,
+		"Live repaint replaces only the affected texture at the same generation and timestamp")
+	modal.close_modal()
+	_assert(modal.get_slot_cache_stats().portrait_slots == 0, "Closing the modal releases all portrait slots")
+
+
 func _test_item5_save_summary_cache() -> void:
 	var stamp := "%d_%d" % [int(Time.get_unix_time_from_system()), int(Time.get_ticks_usec() % 100000)]
 	var tmp_unit := OS.get_user_data_dir().path_join("mv_cache_unit_%s" % stamp)
@@ -345,6 +389,9 @@ func _test_item5_save_summary_cache() -> void:
 	_assert(not store.has_meta("_mv_staged_fixed_slots"), "5.8 Staged summaries consumed one-shot and cleared from save_store")
 	_assert(modal.get_selected_slot_id() == "slot_2", "5.9 Startup modal defaults selection to last_active slot_2", modal.get_selected_slot_id())
 
+	_test_slot_portraits(modal, w2.duplicate(true))
+	modal.open_startup("", preloaded)
+
 	# 5B: Strict invalidation guards (corruption on disk + refresh, delete, backup recover, export, import, close/reopen)
 	var fa := FileAccess.open(store.primary_path("slot_3"), FileAccess.WRITE)
 	fa.store_string("{corrupt_json_payload!!!")
@@ -362,6 +409,8 @@ func _test_item5_save_summary_cache() -> void:
 	var del_res := modal.confirm_delete_selected()
 	_assert(bool(del_res.get("ok", false)) and not bool(modal.slots[0].get("exists", true)), "5.13 Deleting slot_1 updates modal from live disk", del_res)
 	_assert(store.list_fixed_slots_calls == 1 and store.inspect_calls == 3, "5.14 Delete immediately re-validates disk summaries", {"list_fixed": store.list_fixed_slots_calls, "inspect": store.inspect_calls})
+
+	_assert(modal.get_slot_cache_stats().portrait_slots == 2, "Deleting a slot drops its portrait entry")
 
 	# Recover slot_3 from .bak -> promotes into slot_1 and re-validates disk
 	store.reset_counts()

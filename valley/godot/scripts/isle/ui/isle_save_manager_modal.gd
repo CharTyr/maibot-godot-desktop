@@ -85,7 +85,8 @@ var _tier: int = M.TIER_DESKTOP
 var _is_compact: bool = false
 var _kstate: M.KeycapState = M.KeycapState.new()
 var _maker: Maker = null
-var _portrait_cache: Dictionary = {} # cache_key -> ImageTexture
+var _portrait_cache: Dictionary = {} # slot_id -> {look, texture}
+var _portrait_renders: int = 0
 var _layout_dirty: bool = true
 var _layout_vp_size: Vector2 = Vector2(-1.0, -1.0)
 
@@ -357,6 +358,8 @@ func get_slot_cache_stats() -> Dictionary:
 		"cache_hits": _summary_cache_hits,
 		"disk_reads": _summary_disk_reads,
 		"invalidations": _summary_invalidations,
+		"portrait_slots": _portrait_cache.size(),
+		"portrait_renders": _portrait_renders,
 	}
 
 
@@ -526,6 +529,7 @@ func refresh_slots(prefer_slot_id: String = "", force_disk: bool = true) -> void
 				if not replaced:
 					slots.push_front(sum_live)
 
+	_refresh_portrait_cache()
 	selected_index = _preferred_slot_index()
 	if not prev_id.is_empty():
 		for i in range(slots.size()):
@@ -610,19 +614,27 @@ func _process(delta: float) -> void:
 		queue_redraw()
 
 
+func _refresh_portrait_cache() -> void:
+	# Live summaries can change clothes before the save generation advances.
+	# Compare the isolated snapshots once here, then draw by slot ID.
+	var next := {}
+	for slot in slots:
+		if not bool(slot.get("exists", false)) or slot.get("status") == "corrupt":
+			continue
+		var sid := String(slot["slot_id"])
+		var look := [slot.get("player_preset"), slot.get("player_recipe"), slot.get("closet"), slot.get("designs")]
+		var prev: Dictionary = _portrait_cache.get(sid, {})
+		next[sid] = {"look": look, "texture": prev["texture"] if prev.get("look") == look else null}
+	_portrait_cache = next
+
+
 func _get_slot_portrait(slot_info: Dictionary) -> ImageTexture:
-	var sid := String(slot_info.get("slot_id", "default"))
-	var gen := int(slot_info.get("generation", 0))
-	var ts_u := int(slot_info.get("saved_at_unix", 0))
-	var st := String(slot_info.get("status", "ok"))
-	var p_name := String(slot_info.get("player_name", "麦麦"))
+	var entry: Dictionary = _portrait_cache[slot_info["slot_id"]]
+	if entry["texture"] != null:
+		return entry["texture"] as ImageTexture
 	var raw_rec_v: Variant = slot_info.get("player_recipe", {})
 	var cl_v: Variant = slot_info.get("closet", {})
 	var ds_v: Variant = slot_info.get("designs", {})
-	var look_sig := (JSON.stringify(raw_rec_v) + "|" + JSON.stringify(cl_v) + "|" + JSON.stringify(ds_v)).hash()
-	var c_key := "%s::%d::%d::%s::%s::%d" % [sid, gen, ts_u, st, p_name, look_sig]
-	if _portrait_cache.has(c_key):
-		return _portrait_cache[c_key] as ImageTexture
 	if _maker == null:
 		_maker = Maker.new()
 	var base_rec: Dictionary = {}
@@ -639,13 +651,12 @@ func _get_slot_portrait(slot_info: Dictionary) -> ImageTexture:
 			if ds_v is Dictionary and not (ds_v as Dictionary).is_empty():
 				ds_inst.from_dict(ds_v as Dictionary)
 			look = cl_inst.apply_to_recipe(base_rec, ds_inst)
+	_portrait_renders += 1
 	var img: Image = _maker.render(look, 0, false)
 	if img == null or img.is_empty():
 		return null
 	var tex := ImageTexture.create_from_image(img)
-	if _portrait_cache.size() > 32:
-		_portrait_cache.clear()
-	_portrait_cache[c_key] = tex
+	entry["texture"] = tex
 	return tex
 
 
@@ -1000,7 +1011,6 @@ func _finish_import_result(res: Dictionary, src_label: String) -> Dictionary:
 	invalidate_slot_cache()
 	if bool(res.get("ok", false)):
 		var new_id := String(res.get("slot_id", ""))
-		_portrait_cache.clear()
 		ValleyPocketUiTheme.play_sfx("success", self)
 		_sub_mode = "slots"
 		_tab_anim_s = 0.0
@@ -1035,7 +1045,6 @@ func trigger_recover_selected() -> Dictionary:
 	var res := save_store.recover_slot_from_backup(sid)
 	if bool(res.get("ok", false)):
 		var new_id := String(res.get("restored_slot", ""))
-		_portrait_cache.clear()
 		ValleyPocketUiTheme.play_sfx("success", self)
 		refresh_slots(new_id, true)
 		set_feedback("已从备份恢复为可写新档（原异常档已保留未覆盖）", false)
@@ -1083,7 +1092,6 @@ func confirm_delete_selected() -> Dictionary:
 	var res := save_store.delete_slot(sid)
 	_confirm_delete_slot = ""
 	if bool(res.get("ok", false)):
-		_portrait_cache.clear()
 		ValleyPocketUiTheme.play_sfx("close", self)
 		refresh_slots("", true)
 		set_feedback("已删除存档「%s」" % isl_nm, false)

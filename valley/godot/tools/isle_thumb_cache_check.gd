@@ -49,6 +49,15 @@ func _initialize() -> void:
 	_check(b.textures.size() == 320 and Forge._tex_cache.size() == before, "2D queue has one bounded owner")
 	_check(b.get_thumb("fish_koi") != null and b.get_thumb("tool_rod") != null and b.textures.size() == 320, "2D and headless tool hits")
 	_check(b.trim_for_low_memory() == 320 and b.textures.is_empty() and b.get_thumb("tile999") == null, "trim releases CPU and GPU cache")
+	b._use_starter_atlas = true
+	var ids := preload("res://tools/bake_item_thumbs.gd").starter_ids(db)
+	for id in ids:
+		b.queue_bake_item(id)
+		var tex := b.get_thumb(id)
+		_check(tex is AtlasTexture and tex.get_size() == Vector2(32, 32), "starter tile " + id)
+	_check(b._starter_index.keys() == ids and b._bake_queue.is_empty(), "starter items bypass 3D queue")
+	_check(b._starter_tile("tool_rod|red") == null and b._starter_tile("ugc_foo") == null, "dynamic variants stay dynamic")
+	_check(b.trim_for_low_memory() == ids.size() and b._starter_atlas == null, "release atlas after trim")
 	b.free()
 	print("ISLE_THUMB_CACHE_CHECK failures=", failures, " misses=", misses)
 	quit(1 if failures else 0)

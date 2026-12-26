@@ -34,7 +34,7 @@ const MAX_VOLATILE_TILES: int = 512
 
 var db: IsleContentDBScript
 var catalog: ValleyCatalog
-var textures: Dictionary = {} # key -> ImageTexture (32x32 nearest crisp 3D model)
+var textures: Dictionary = {} # key -> Texture2D, either an ImageTexture or a region of the starter atlas
 var is_ready: bool = false
 
 var _vp: SubViewport = null
@@ -47,6 +47,10 @@ var _queued_keys: Dictionary = {}
 var _tex_lru: Array[String] = []
 var _volatile_tiles: Dictionary = {} # key -> PackedByteArray, never read back a GPU texture
 var _external: Dictionary = {} # weak references to evicted textures still in use by controls
+var _use_starter_atlas := OS.has_feature("web")
+var _starter_index: Dictionary = {}
+var _starter_atlas: Texture2D
+var _notify_scheduled := false
 var _disk_loaded: bool = false
 var _disk_tiles: Dictionary = {} # key -> PackedByteArray (PNG bytes)
 var _disk_dirty: bool = false
@@ -70,6 +74,7 @@ func trim_for_low_memory() -> int:
 	textures.clear()
 	_tex_lru.clear()
 	_volatile_tiles.clear()
+	_starter_atlas = null
 	if not _baking:
 		_bake_queue.clear()
 		_queued_keys.clear()
@@ -153,12 +158,12 @@ func _touch_texture(key: String) -> void:
 		_tex_lru.append(key)
 
 
-func _get_mem_texture(key: String) -> ImageTexture:
+func _get_mem_texture(key: String) -> Texture2D:
 	if textures.has(key):
 		_touch_texture(key)
 		return textures[key]
 	if _external.has(key):
-		var held := (_external[key] as WeakRef).get_ref() as ImageTexture
+		var held := (_external[key] as WeakRef).get_ref() as Texture2D
 		_external.erase(key)
 		if held != null:
 			_put_mem_texture(key, held)
@@ -178,7 +183,7 @@ func cache_stats() -> Dictionary:
 		"volatile_tiles": _volatile_tiles.size(), "disk_tiles": _disk_tiles.size()}
 
 
-func _put_mem_texture(key: String, tex: ImageTexture) -> void:
+func _put_mem_texture(key: String, tex: Texture2D) -> void:
 	textures[key] = tex
 	_external.erase(key)
 	_touch_texture(key)
@@ -199,7 +204,31 @@ func _build_sprite(item_id: String, variant: String, key: String) -> ImageTextur
 	return tex
 
 
-func _restore_tile(key: String) -> ImageTexture:
+func _starter_tile(key: String) -> AtlasTexture:
+	if not _use_starter_atlas or "|" in key:
+		return null
+	if _starter_index.is_empty():
+		var ids: Array = JSON.parse_string(FileAccess.get_file_as_string("res://assets/ui/item_thumbs.json"))
+		for i in ids.size():
+			_starter_index[ids[i]] = i
+	if not _starter_index.has(key):
+		return null
+	if _starter_atlas == null:
+		_starter_atlas = load("res://assets/ui/item_thumbs.png") as Texture2D
+	var i: int = _starter_index[key]
+	var cols := _starter_atlas.get_width() / TILE_PX
+	var tile := AtlasTexture.new()
+	tile.atlas = _starter_atlas
+	tile.region = Rect2((i % cols) * TILE_PX, (i / cols) * TILE_PX, TILE_PX, TILE_PX)
+	tile.filter_clip = true
+	_put_mem_texture(key, tile)
+	return tile
+
+
+func _restore_tile(key: String) -> Texture2D:
+	var starter := _starter_tile(key)
+	if starter != null:
+		return starter
 	if _volatile_tiles.has(key):
 		var raw: PackedByteArray = _volatile_tiles[key]
 		_volatile_tiles.erase(key)
@@ -296,6 +325,19 @@ func prewarm_thumb(item_id: String, variant: String = "") -> void:
 	_enqueue_bake(item_id, variant, true)
 
 
+func _schedule_ready_notification() -> void:
+	# One visible page can restore dozens of tiles synchronously.
+	if not _notify_scheduled and is_inside_tree():
+		_notify_scheduled = true
+		_notify_ready.call_deferred()
+
+
+func _notify_ready() -> void:
+	_notify_scheduled = false
+	if is_inside_tree():
+		thumbnails_ready.emit()
+
+
 func _enqueue_bake(item_id: String, variant: String, front: bool) -> void:
 	if db == null or item_id.is_empty():
 		return
@@ -305,10 +347,10 @@ func _enqueue_bake(item_id: String, variant: String, front: bool) -> void:
 		return
 	if IsleCritterSpriteForgeScript.is_2d_character_asset(item_id, db):
 		_build_sprite(item_id, clean_v, key)
-		thumbnails_ready.emit()
+		_schedule_ready_notification()
 		return
 	if _restore_tile(key) != null:
-		thumbnails_ready.emit()
+		_schedule_ready_notification()
 		return
 	if _queued_keys.has(key):
 		if front:

@@ -7,6 +7,9 @@ const VP_H: int = 278
 
 const OutdoorBuildingBuilderScript = preload("res://scripts/outdoor_building_builder.gd")
 const ValleyWeatherModelScript = preload("res://scripts/valley_weather_model.gd")
+const IsleMillenniumThemeScript = preload("res://scripts/isle/ui/isle_millennium_theme.gd")
+const IsleMillenniumButtonScript = preload("res://scripts/isle/ui/isle_millennium_button.gd")
+const IsleMotionScript = preload("res://scripts/isle/ui/isle_motion.gd")
 
 static func _finite_f(val: Variant, def_v: float, lo: float, hi: float) -> float:
 	if not (val is float or val is int):
@@ -32,6 +35,7 @@ var flat_ground_root: Node3D = null
 var _dev_solar_pinned: bool = false
 var _dev_mode_explicit: bool = false
 var _error_overlay: Control = null
+var _web_first_frame_ticks: int = 0
 
 var sub_viewport: SubViewport
 var upscaler_rect: TextureRect
@@ -107,6 +111,8 @@ var _turbo_force_frames: int = 2
 
 
 func _exit_tree() -> void:
+	if RenderingServer.frame_post_draw.is_connected(_on_web_boot_frame_post_draw):
+		RenderingServer.frame_post_draw.disconnect(_on_web_boot_frame_post_draw)
 	if ResourceLoader.has_cached("res://scripts/ugc_procedural_asset_builder.gd"):
 		(load("res://scripts/ugc_procedural_asset_builder.gd")).clear_package_cache()
 	if ResourceLoader.has_cached("res://scripts/ugc_context_chemistry.gd"):
@@ -153,6 +159,26 @@ func _ready() -> void:
 		push_error("IsleKernel boot failed: %s" % str(boot_res))
 	_apply_saved_audio_settings()
 	sync_viewport_aspect()
+	_schedule_web_first_frame_notify()
+
+
+func _schedule_web_first_frame_notify() -> void:
+	if not OS.has_feature("web") or DisplayServer.get_name() == "headless":
+		return
+	_web_first_frame_ticks = 0
+	if not RenderingServer.frame_post_draw.is_connected(_on_web_boot_frame_post_draw):
+		RenderingServer.frame_post_draw.connect(_on_web_boot_frame_post_draw)
+
+
+func _on_web_boot_frame_post_draw() -> void:
+	_web_first_frame_ticks += 1
+	if _web_first_frame_ticks < 2:
+		request_3d_frame(2)
+		return
+	if RenderingServer.frame_post_draw.is_connected(_on_web_boot_frame_post_draw):
+		RenderingServer.frame_post_draw.disconnect(_on_web_boot_frame_post_draw)
+	if OS.has_feature("web"):
+		JavaScriptBridge.eval("if (typeof window._mvNotifyFirstFrame === 'function') window._mvNotifyFirstFrame();", true)
 
 
 func _should_open_startup_save_select(u_args: PackedStringArray) -> bool:
@@ -541,62 +567,135 @@ func _apply_saved_audio_settings() -> void:
 		set_performance_tier(saved_tier)
 
 
+class _MillenniumNoticeOverlay extends Control:
+	const M = IsleMillenniumThemeScript
+	const Key = IsleMillenniumButtonScript
+
+	var _message: String = ""
+	var _panel_r: Rect2 = Rect2()
+	var _lcd_r: Rect2 = Rect2()
+	var _is_compact: bool = false
+	var _btn_cancel: Button = null
+	var _btn_ok: Button = null
+	var _close_btn: Button = null
+
+	func setup_dialog(
+		p_message: String,
+		p_ok_label: String,
+		p_cancel_label: String,
+		p_on_ok: Callable,
+		p_on_dismiss: Callable
+	) -> void:
+		_message = p_message
+		if size.x < 32.0 or size.y < 32.0:
+			set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		mouse_filter = Control.MOUSE_FILTER_STOP
+		texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+		z_index = 95
+
+		_close_btn = Key.new("close", "关闭", "normal", Vector2(28.0, 24.0), true)
+		_close_btn.pressed.connect(func() -> void:
+			if p_on_dismiss.is_valid():
+				p_on_dismiss.call()
+		)
+		add_child(_close_btn)
+
+		if not p_cancel_label.is_empty():
+			_btn_cancel = Key.new("chevron_left", p_cancel_label, "normal", Vector2(104.0, 28.0), false, p_cancel_label)
+			_btn_cancel.pressed.connect(func() -> void:
+				if p_on_dismiss.is_valid():
+					p_on_dismiss.call()
+			)
+			add_child(_btn_cancel)
+
+		_btn_ok = Key.new("check", p_ok_label, "coral", Vector2(108.0, 28.0), false, p_ok_label)
+		_btn_ok.pressed.connect(func() -> void:
+			if p_on_dismiss.is_valid():
+				p_on_dismiss.call()
+			if p_on_ok.is_valid():
+				p_on_ok.call()
+		)
+		add_child(_btn_ok)
+		resized.connect(_layout)
+		_layout()
+
+	func _layout() -> void:
+		var vp := size
+		if vp.x < 32.0 or vp.y < 32.0:
+			if get_viewport() != null:
+				vp = get_viewport_rect().size
+		if vp.x < 32.0 or vp.y < 32.0:
+			return
+		_is_compact = M.is_short_ui(vp)
+		var pw := minf(vp.x - 24.0, 356.0 if not _is_compact else 320.0)
+		var ph := minf(vp.y - 24.0, 176.0 if not _is_compact else 156.0)
+		_panel_r = Rect2(((vp - Vector2(pw, ph)) * 0.5).round(), Vector2(roundf(pw), roundf(ph)))
+		var pad := M.SP_12 if _is_compact else M.SP_16
+		var hdr_h := 36.0 if _is_compact else M.SP_48
+		if _close_btn != null:
+			var csz := Vector2(26.0, 24.0) if _is_compact else Vector2(28.0, 26.0)
+			_close_btn.set_key_size(csz)
+			_close_btn.position = Vector2(roundf(_panel_r.end.x - pad - csz.x), roundf(_panel_r.position.y + (hdr_h - csz.y) * 0.5))
+
+		var btn_h := M.H_KEY_SM if _is_compact else M.H_KEY_MD
+		var foot_y := roundf(_panel_r.end.y - pad - btn_h)
+		var lcd_y := roundf(_panel_r.position.y + hdr_h + M.SP_8)
+		var lcd_h := maxf(44.0, foot_y - M.SP_8 - lcd_y)
+		_lcd_r = Rect2(roundf(_panel_r.position.x + pad), lcd_y, roundf(_panel_r.size.x - pad * 2.0), lcd_h)
+
+		if _btn_cancel != null and _btn_ok != null:
+			var bw := minf(112.0, floorf((_lcd_r.size.x - M.SP_8) * 0.5))
+			_btn_cancel.set_key_size(Vector2(bw, btn_h))
+			_btn_ok.set_key_size(Vector2(bw, btn_h))
+			var total_bw := bw * 2.0 + M.SP_8
+			var start_x := roundf(_panel_r.position.x + (_panel_r.size.x - total_bw) * 0.5)
+			_btn_cancel.position = Vector2(start_x, foot_y)
+			_btn_ok.position = Vector2(start_x + bw + M.SP_8, foot_y)
+		elif _btn_ok != null:
+			var ok_w := minf(116.0, _lcd_r.size.x)
+			_btn_ok.set_key_size(Vector2(ok_w, btn_h))
+			_btn_ok.position = Vector2(roundf(_panel_r.position.x + (_panel_r.size.x - ok_w) * 0.5), foot_y)
+		queue_redraw()
+
+	func _draw() -> void:
+		draw_rect(Rect2(Vector2.ZERO, size if size.x >= 32.0 else Vector2(660.0, 414.0)), M.COL_BACKDROP, true)
+		M.draw_chassis(self, _panel_r, true, M.COL_PANEL)
+		var f := M.get_body_font()
+		var right_lim := _close_btn.position.x - M.SP_8 if _close_btn != null else (_panel_r.end.x - M.SP_16)
+		M.draw_module_header(self, _panel_r, "家园提示", f, _is_compact, right_lim, true, true)
+		M.draw_lcd_screen(self, _lcd_r, false, true)
+		if f != null and not _message.is_empty() and _lcd_r.has_area():
+			var lines := M.wrap_text_px(_message, maxf(60.0, _lcd_r.size.x - 24.0), 12)
+			var line_h := 18.0
+			var block_h := float(lines.size()) * line_h
+			var start_y := roundf(_lcd_r.position.y + (_lcd_r.size.y - block_h) * 0.5)
+			for i in range(lines.size()):
+				var ly := start_y + float(i) * line_h
+				M.draw_text(self, f, Vector2(_lcd_r.position.x + 12.0, M.text_baseline_y(ly, line_h, 12)), lines[i], HORIZONTAL_ALIGNMENT_CENTER, _lcd_r.size.x - 24.0, 12, M.COL_SCREEN_INK)
+
+
 func _show_parchment_dialog(message: String, ok_label: String, cancel_label: String = "", on_ok: Callable = Callable()) -> void:
 	if _error_overlay != null and is_instance_valid(_error_overlay):
 		_error_overlay.queue_free()
 		_error_overlay = null
-	var backdrop := ColorRect.new()
-	backdrop.name = "ParchmentNoticeOverlay"
-	backdrop.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	backdrop.color = ValleyPocketUiTheme.COL_BACKDROP
-	backdrop.mouse_filter = Control.MOUSE_FILTER_STOP
-	add_child(backdrop)
-	_error_overlay = backdrop
-
-	var card := ValleyPocketUiTheme.PocketShellPanel.new(false, 12, 16, 14)
-	card.anchor_left = 0.5
-	card.anchor_right = 0.5
-	card.anchor_top = 0.5
-	card.anchor_bottom = 0.5
-	card.offset_left = -168.0
-	card.offset_right = 168.0
-	card.offset_top = -72.0
-	card.offset_bottom = 72.0
-	backdrop.add_child(card)
-
-	var vbox := VBoxContainer.new()
-	vbox.add_theme_constant_override("separation", 12)
-	vbox.alignment = BoxContainer.ALIGNMENT_CENTER
-	card.add_child(vbox)
-
-	var lbl := ValleyPocketUiTheme.make_label(message, ValleyPocketUiTheme.COL_LIGHT_TEXT, 12)
-	lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	vbox.add_child(lbl)
-
-	var row := HBoxContainer.new()
-	row.alignment = BoxContainer.ALIGNMENT_CENTER
-	row.add_theme_constant_override("separation", 10)
-	vbox.add_child(row)
-
-	if not cancel_label.is_empty():
-		var btn_cancel := ValleyPocketUiTheme.PocketKeyButton.new("", cancel_label, false, "normal", Vector2(96, 32), false, cancel_label)
-		btn_cancel.pressed.connect(func() -> void:
-			if is_instance_valid(backdrop):
-				backdrop.queue_free()
+	var overlay := _MillenniumNoticeOverlay.new()
+	overlay.name = "ParchmentNoticeOverlay"
+	var host_parent: Node = self
+	if isle_kernel != null and is_instance_valid(isle_kernel):
+		var ui_r: Variant = isle_kernel.get("ui_root")
+		if ui_r is Node and is_instance_valid(ui_r):
+			var ui_vp: Variant = (ui_r as Node).get("ui_sub_viewport")
+			if ui_vp is Viewport and is_instance_valid(ui_vp):
+				host_parent = ui_vp as Node
+	host_parent.add_child(overlay)
+	_error_overlay = overlay
+	var dismiss_cb := func() -> void:
+		if is_instance_valid(overlay):
+			overlay.queue_free()
+		if _error_overlay == overlay:
 			_error_overlay = null
-		)
-		row.add_child(btn_cancel)
-
-	var btn_ok := ValleyPocketUiTheme.PocketKeyButton.new("", ok_label, false, "coral", Vector2(96, 32), false, ok_label)
-	btn_ok.pressed.connect(func() -> void:
-		if is_instance_valid(backdrop):
-			backdrop.queue_free()
-		_error_overlay = null
-		if on_ok.is_valid():
-			on_ok.call()
-	)
-	row.add_child(btn_ok)
+	overlay.setup_dialog(message, ok_label, cancel_label, on_ok, dismiss_cb)
+	IsleMotionScript.animate_modal_open(overlay, IsleMotionScript.MODAL_COMPACT_OPEN_DUR_S)
 
 
 func _notice(message: String, reason: String) -> void:

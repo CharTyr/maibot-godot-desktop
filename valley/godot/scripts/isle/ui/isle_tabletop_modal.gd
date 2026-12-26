@@ -348,23 +348,12 @@ func _make_line_edit(ph: String, max_len: int) -> LineEdit:
 	le.placeholder_text = ph
 	le.max_length = max_len
 	le.visible = false
-	var sb_n := StyleBoxFlat.new()
-	sb_n.bg_color = M.COL_SCREEN
-	sb_n.border_color = M.COL_LINE
-	sb_n.set_border_width_all(1)
-	sb_n.set_corner_radius_all(4)
-	sb_n.content_margin_left = 6
-	sb_n.content_margin_right = 6
-	sb_n.content_margin_top = 2
-	sb_n.content_margin_bottom = 2
-	var sb_f := sb_n.duplicate() as StyleBoxFlat
-	sb_f.border_color = M.COL_ACCENT_TEXT
-	sb_f.set_border_width_all(2)
-	le.add_theme_stylebox_override("normal", sb_n)
-	le.add_theme_stylebox_override("focus", sb_f)
+	le.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	le.add_theme_stylebox_override("normal", M.make_pixel_input_style(false, M.COL_SCREEN, 6, 2))
+	le.add_theme_stylebox_override("focus", M.make_pixel_input_style(true, M.COL_SCREEN, 6, 2))
 	le.add_theme_color_override("font_color", M.COL_INK_DEEP)
 	le.add_theme_color_override("font_placeholder_color", M.COL_SCREEN_DIM)
-	le.add_theme_color_override("caret_color", M.COL_INK_DEEP)
+	le.add_theme_color_override("caret_color", M.COL_HOT)
 	var f := M.get_body_font()
 	if f != null:
 		le.add_theme_font_override("font", f)
@@ -1287,16 +1276,16 @@ func _layout_lobby_screen(is_tiny: bool) -> void:
 	else:
 		_register_hit("open_or_resume", Rect2(dx, row1_y, dw, btn_h), open_payload)
 
-	# Row 2: Permission-gated Copy / Edit / Remix / Spectate
+	# Row 2: Permission-gated Copy / Edit / Remix / Spectate (neutral secondary keycaps + duotone icons)
 	var sec_btns: Array[Dictionary] = []
 	if not _room_tables.is_empty():
-		sec_btns.append({"key": "spectate_first", "label": "围观", "tone": "normal"})
+		sec_btns.append({"key": "spectate_first", "label": "围观", "tone": "normal", "icon": "users"})
 	if bool(perms.get("can_copy", false)):
-		sec_btns.append({"key": "copy_box", "label": "复制", "tone": "normal"})
+		sec_btns.append({"key": "copy_box", "label": "复制", "tone": "normal", "icon": "copy"})
 	if bool(perms.get("can_edit", false)):
-		sec_btns.append({"key": "edit_box", "label": "编辑", "tone": "gold"})
+		sec_btns.append({"key": "edit_box", "label": "编辑", "tone": "normal", "icon": "hammer"})
 	if bool(perms.get("can_remix", false)):
-		sec_btns.append({"key": "remix_box", "label": "二创", "tone": "mint"})
+		sec_btns.append({"key": "remix_box", "label": "二创", "tone": "normal", "icon": "shirt_pen"})
 	if not sec_btns.is_empty():
 		var sw := floorf((dw - M.SP_4 * float(sec_btns.size() - 1)) / float(sec_btns.size()))
 		for si in range(sec_btns.size()):
@@ -2957,23 +2946,48 @@ func _draw_btn(key: String, label: String, tone: String = "normal", icon_name: S
 	if not _hit_rects.has(key):
 		return
 	var r: Rect2 = _hit_rects[key] as Rect2
-	if icon_name.is_empty():
+	var use_icon := not icon_name.is_empty() and (label.is_empty() or (16.0 + M.measure_text_px(label, 12) <= r.size.x - 10.0))
+	if not use_icon:
 		var face := M.draw_keycap(self, r, tone, _kstate.is_pressed(key), _kstate.is_hovered(key))
 		var f := M.get_body_font()
 		if f != null:
-			var col := M.COL_ON_INK if tone in ["mint", "coral"] else M.COL_INK_DEEP
+			var col := M.COL_INK_DEEP
+			if tone in ["mint", "on"]:
+				col = M.COL_ON_INK
+			elif tone in ["coral", "hot"]:
+				col = M.COL_HOT_INK
+			elif tone == "danger":
+				col = Color("#FFF9F2")
+			elif tone == "locked":
+				col = M.COL_SCREEN_DIM
 			M.draw_text(self, f, Vector2(face.position.x + 2.0, M.text_baseline_y(face.position.y, face.size.y, 12)), M.fit_text_px(label, face.size.x - 4.0, 12), HORIZONTAL_ALIGNMENT_CENTER, face.size.x - 4.0, 12, col)
 	else:
 		M.draw_icon_keycap(self, r, icon_name, label, tone, _kstate.is_pressed(key), _kstate.is_hovered(key))
 
 
-func _draw_lobby_screen(f: Font) -> void:
-	var pad := M.SP_8 if _is_compact else M.SP_12
+func _draw_screen_header_chrome(hdr_h: float, right_limit_x: float, title_end_x: float) -> void:
+	var is_tiny := (_tier == M.TIER_TINY)
+	var pad := M.SP_8 if is_tiny else M.SP_12
 	var px := _panel_rect.position.x
 	var py := _panel_rect.position.y
-	M.draw_rainbow_emblem(self, Vector2(px + pad, py + pad + 5.0), 10.0)
-	M.draw_text(self, f, Vector2(px + pad + 24.0, M.text_baseline_y(py + pad, M.H_KEY_SM, 12)), "棋牌桌游室", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
-	_draw_btn("close_modal", "收起", "normal")
+	var pw := _panel_rect.size.x
+	if not is_tiny and right_limit_x - title_end_x >= 56.0:
+		M.draw_vent_louvers(self, right_limit_x - 16.0, roundf(py + pad + (hdr_h - 10.0) * 0.5), 6, 10.0)
+		M.draw_led(self, Vector2(roundf(right_limit_x - 10.0), roundf(py + pad + (hdr_h - 6.0) * 0.5)), true)
+	M.draw_engraved_groove(self, px + pad, roundf(py + pad + hdr_h + 4.0), pw - pad * 2.0)
+
+
+func _draw_lobby_screen(f: Font) -> void:
+	var is_tiny := (_tier == M.TIER_TINY)
+	var pad := M.SP_8 if is_tiny else M.SP_12
+	var hdr_h := M.H_KEY_SM if is_tiny else M.H_KEY_MD
+	var px := _panel_rect.position.x
+	var py := _panel_rect.position.y
+	M.draw_rainbow_emblem(self, Vector2(px + pad, roundf(py + pad + (hdr_h - 12.0) * 0.5)), 10.0)
+	M.draw_text(self, f, Vector2(px + pad + 22.0, M.text_baseline_y(py + pad, hdr_h, 12)), "棋牌桌游室", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
+	var close_x := (_hit_rects["close_modal"] as Rect2).position.x - M.SP_8 if _hit_rects.has("close_modal") else (_panel_rect.end.x - 80.0)
+	_draw_screen_header_chrome(hdr_h, close_x, px + pad + 22.0 + M.measure_text_px("棋牌桌游室", 12) + M.SP_12)
+	_draw_btn("close_modal", "收起", "normal", "close")
 
 	# Left column: Box library
 	M.draw_lcd_screen(self, _lobby_list_rect, false, true)
@@ -3001,9 +3015,9 @@ func _draw_lobby_screen(f: Font) -> void:
 		var t_lbl := "热桌：%s (%d人)" % [String(rt.get("title", "桌游")), int(rt.get("player_count", 1))]
 		M.draw_text(self, f, Vector2(face_t.position.x + 6.0, M.text_baseline_y(face_t.position.y, face_t.size.y, 12)), M.fit_text_px(t_lbl, face_t.size.x - 12.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
 	_lobby_list_sb.draw(self, M.COL_RULE, M.COL_LO, M.COL_LINE, M.COL_INK_DEEP)
-	_draw_btn("new_box", "新建桌游盒", "coral")
+	_draw_btn("new_box", "新建桌游盒", "normal", "cube_plus")
 	if _hit_rects.has("install_starter"):
-		_draw_btn("install_starter", "领潮桥湾", "mint")
+		_draw_btn("install_starter", "领潮桥湾", "mint", "gift")
 
 	# Right column: Inspector
 	M.draw_lcd_screen(self, _lobby_detail_rect, false, true)
@@ -3051,16 +3065,17 @@ func _draw_lobby_screen(f: Font) -> void:
 	var has_active := bool(open_pl.get("has_active", false))
 	var cancel_lob_tid := String(open_pl.get("cancel_lobby_tid", "")).strip_edges()
 	var open_lbl := "退出等待" if not cancel_lob_tid.is_empty() else ("回到对局" if has_active else "开桌游玩")
-	_draw_btn("open_or_resume", open_lbl, "normal" if not cancel_lob_tid.is_empty() else "coral")
+	var open_ico := "logout" if not cancel_lob_tid.is_empty() else "sparkle"
+	_draw_btn("open_or_resume", open_lbl, "normal" if not cancel_lob_tid.is_empty() else "coral", open_ico)
 	if _hit_rects.has("start_lobby_match"):
-		_draw_btn("start_lobby_match", "开始对局", "mint")
+		_draw_btn("start_lobby_match", "开始对局", "coral", "check")
 	if _hit_rects.has("take_pocket"):
 		var tp_lbl := String((_hit_payloads.get("take_pocket", {}) as Dictionary).get("label", "收入口袋"))
-		_draw_btn("take_pocket", tp_lbl, "normal")
+		_draw_btn("take_pocket", tp_lbl, "normal", "bag")
 	for sk in ["spectate_first", "copy_box", "edit_box", "remix_box"]:
 		if _hit_rects.has(sk):
 			var sp := _hit_payloads.get(sk, {}) as Dictionary
-			_draw_btn(sk, String(sp.get("label", "")), String(sp.get("tone", "normal")))
+			_draw_btn(sk, String(sp.get("label", "")), String(sp.get("tone", "normal")), String(sp.get("icon", "")))
 
 
 func _draw_play_screen(f: Font) -> void:
@@ -3079,11 +3094,14 @@ func _draw_play_screen(f: Font) -> void:
 		hdr_txt = "已完赛 · " + String(_active_view.get("win_reason", "胜负已分"))
 
 	var left_lim := (_hit_rects["toggle_manual"] as Rect2).position.x - M.SP_8 if _hit_rects.has("toggle_manual") else (_panel_rect.end.x - 160.0)
-	M.draw_text(self, f, Vector2(px + pad, M.text_baseline_y(py + pad, M.H_KEY_SM, 12)), M.fit_text_px(hdr_txt, maxf(80.0, left_lim - (px + pad)), 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
+	M.draw_rainbow_emblem(self, Vector2(px + pad, roundf(py + pad + (M.H_KEY_SM - 12.0) * 0.5)), 10.0)
+	var fit_hdr := M.fit_text_px(hdr_txt, maxf(68.0, left_lim - (px + pad + 22.0)), 12)
+	M.draw_text(self, f, Vector2(px + pad + 22.0, M.text_baseline_y(py + pad, M.H_KEY_SM, 12)), fit_hdr, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
+	_draw_screen_header_chrome(M.H_KEY_SM, left_lim, px + pad + 22.0 + M.measure_text_px(fit_hdr, 12) + M.SP_12)
 
-	_draw_btn("toggle_manual", "说明书", "gold" if _show_manual_sheet else "normal")
-	_draw_btn("hide_window", "收起", "normal")
-	_draw_btn("leave_or_end_playtest", "回工坊" if _is_playtest_session else "退桌", "coral")
+	_draw_btn("toggle_manual", "说明书", "gold" if _show_manual_sheet else "normal", "book")
+	_draw_btn("hide_window", "收起", "normal", "close")
+	_draw_btn("leave_or_end_playtest", "回工坊" if _is_playtest_session else "退桌", "normal", "chevron_left" if _is_playtest_session else "logout")
 
 	# Camera preset strip buttons drawn on panel (top-left of board)
 	var cam_labels := ["斜视", "正面", "俯视"]
@@ -3120,9 +3138,9 @@ func _draw_play_screen(f: Font) -> void:
 	_draw_play_dock_content(f)
 
 	if not _is_spectator():
-		_draw_btn("quick_draw", "摸牌", "normal")
-		_draw_btn("quick_roll", "掷骰", "gold")
-		_draw_btn("quick_end_turn", "结束回合", "coral")
+		_draw_btn("quick_draw", "摸牌", "normal", "diy_card")
+		_draw_btn("quick_roll", "掷骰", "normal", "sparkle")
+		_draw_btn("quick_end_turn", "结束回合", "coral", "check")
 
 	if _show_manual_sheet:
 		_draw_manual_overlay(f)
@@ -3261,10 +3279,12 @@ func _draw_studio_screen(f: Font) -> void:
 	var px := _panel_rect.position.x
 	var py := _panel_rect.position.y
 	var title_s := "二创工坊（署名不可改）" if _studio_mode == "remix" else ("编辑桌游盒" if _studio_mode == "edit" else "新建桌游盒")
-	M.draw_rainbow_emblem(self, Vector2(px + pad, py + pad + 5.0), 10.0)
-	M.draw_text(self, f, Vector2(px + pad + 24.0, M.text_baseline_y(py + pad, M.H_KEY_SM, 12)), title_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
-	_draw_btn("studio_back", "回大厅", "normal")
-	_draw_btn("close_modal", "收起", "normal")
+	M.draw_rainbow_emblem(self, Vector2(px + pad, roundf(py + pad + (M.H_KEY_SM - 12.0) * 0.5)), 10.0)
+	M.draw_text(self, f, Vector2(px + pad + 22.0, M.text_baseline_y(py + pad, M.H_KEY_SM, 12)), title_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
+	var back_x := (_hit_rects["studio_back"] as Rect2).position.x - M.SP_8 if _hit_rects.has("studio_back") else (_panel_rect.end.x - 140.0)
+	_draw_screen_header_chrome(M.H_KEY_SM, back_x, px + pad + 22.0 + M.measure_text_px(title_s, 12) + M.SP_12)
+	_draw_btn("studio_back", "回大厅", "normal", "chevron_left")
+	_draw_btn("close_modal", "收起", "normal", "close")
 
 	for td in STUDIO_TABS:
 		var tid := String(td["id"])
@@ -3493,6 +3513,6 @@ func _draw_studio_screen(f: Font) -> void:
 
 	_studio_sb.draw(self, M.COL_RULE, M.COL_LO, M.COL_LINE, M.COL_INK_DEEP)
 
-	_draw_btn("studio_playtest_free", "自由试玩", "normal")
-	_draw_btn("studio_playtest_rules", "规则试玩", "gold")
-	_draw_btn("studio_save", "保存成品", "coral")
+	_draw_btn("studio_playtest_free", "自由试玩", "normal", "hand")
+	_draw_btn("studio_playtest_rules", "规则试玩", "normal", "sparkle")
+	_draw_btn("studio_save", "保存成品", "coral", "check")

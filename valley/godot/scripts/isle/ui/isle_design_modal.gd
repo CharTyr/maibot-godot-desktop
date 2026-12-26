@@ -235,21 +235,9 @@ func _style_name_edit() -> void:
 	_name_edit.add_theme_color_override("font_color", M.COL_INK_DEEP)
 	_name_edit.add_theme_color_override("font_placeholder_color", M.COL_SCREEN_DIM)
 	_name_edit.add_theme_color_override("caret_color", M.COL_HOT)
-	var sb_norm := StyleBoxFlat.new()
-	sb_norm.bg_color = Color("#FAF6EB")
-	sb_norm.border_color = M.COL_RULE
-	sb_norm.set_border_width_all(1)
-	sb_norm.set_corner_radius_all(5)
-	sb_norm.content_margin_left = 7.0
-	sb_norm.content_margin_right = 7.0
-	sb_norm.content_margin_top = 1.0
-	sb_norm.content_margin_bottom = 1.0
-	var sb_foc := sb_norm.duplicate() as StyleBoxFlat
-	sb_foc.bg_color = Color("#FFFDF7")
-	sb_foc.border_color = M.COL_ON_SIDE
-	sb_foc.set_border_width_all(2)
-	_name_edit.add_theme_stylebox_override("normal", sb_norm)
-	_name_edit.add_theme_stylebox_override("focus", sb_foc)
+	_name_edit.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	_name_edit.add_theme_stylebox_override("normal", M.make_pixel_input_style(false, Color("#FAF6EB"), 7, 2))
+	_name_edit.add_theme_stylebox_override("focus", M.make_pixel_input_style(true, Color("#FFFDF7"), 7, 2))
 
 
 func _on_resized() -> void:

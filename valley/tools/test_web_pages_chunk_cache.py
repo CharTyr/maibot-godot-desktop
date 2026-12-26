@@ -1166,6 +1166,36 @@ run().catch((err) => {{
                 )
             self.assertEqual(official_only_dir, official_dir)
 
+    def test_08_millennium_web_shell_brand_assets_and_ui_style_parity(self) -> None:
+        """Verifies Millennium pixel Web loader, WOFF1 subset, boot splash/icon config, and 0 StyleBoxFlat UI drift."""
+        shell_src = SHELL_HTML_PATH.read_text(encoding="utf-8")
+        self.assertIn("<title>麦麦谷 · MaiValley</title>", shell_src)
+        self.assertIn('font-family: "MaiValleyPixel"', shell_src)
+        self.assertIn("data:font/woff;base64,", shell_src)
+        self.assertIn('<progress id="mv-progress"', shell_src)
+        self.assertIn("window._mvNotifyFirstFrame", shell_src)
+        self.assertNotIn("__MV_PIXEL_FONT_WOFF_B64__", shell_src)
+
+        proj_txt = (REPO_ROOT / "valley" / "godot" / "project.godot").read_text(encoding="utf-8")
+        self.assertIn('config/icon="res://assets/ui/maivalley_icon.png"', proj_txt)
+        self.assertIn('boot_splash/image="res://assets/ui/maivalley_boot_splash.png"', proj_txt)
+        self.assertIn("boot_splash/use_filter=false", proj_txt)
+        self.assertIn("environment/defaults/default_clear_color=Color(0.929412, 0.894118, 0.827451, 1)", proj_txt)
+
+        root_svg = (REPO_ROOT / "icon.svg").read_text(encoding="utf-8")
+        self.assertNotIn("#478cbf", root_svg, "Default blue Godot robot icon must not remain in root icon.svg")
+
+        # Zero active StyleBoxFlat instantiations across scripts/isle/ui/*.gd
+        ui_dir = REPO_ROOT / "valley" / "godot" / "scripts" / "isle" / "ui"
+        for gd_path in sorted(ui_dir.glob("*.gd")):
+            for lineno, line in enumerate(gd_path.read_text(encoding="utf-8").splitlines(), 1):
+                code = line.split("#", 1)[0]
+                self.assertNotIn(
+                    "StyleBoxFlat.new()",
+                    code,
+                    f"{gd_path.name}:{lineno} must use M.make_pixel_input_style / stepped pixel boxes instead of StyleBoxFlat",
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

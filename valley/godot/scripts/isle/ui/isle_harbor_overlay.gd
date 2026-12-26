@@ -136,25 +136,15 @@ func _build_panel_proxies() -> void:
 
 func _build_line_edits() -> void:
 	var font := M.get_body_font()
-	var sb_norm := StyleBoxFlat.new()
-	sb_norm.bg_color = COL_LCD_FILL
-	sb_norm.border_color = COL_PILL_BD
-	sb_norm.set_border_width_all(1)
-	sb_norm.set_corner_radius_all(4)
-	sb_norm.content_margin_left = 6
-	sb_norm.content_margin_right = 6
-	sb_norm.content_margin_top = 2
-	sb_norm.content_margin_bottom = 2
-
-	var sb_focus := sb_norm.duplicate() as StyleBoxFlat
-	sb_focus.border_color = Color("#5A8564")
-	sb_focus.set_border_width_all(2)
+	var sb_norm := M.make_pixel_input_style(false, COL_LCD_FILL, 6, 2)
+	var sb_focus := M.make_pixel_input_style(true, COL_LCD_FILL, 6, 2)
 
 	_chat_input = LineEdit.new()
 	_chat_input.name = "HarborChatLineEdit"
 	_chat_input.placeholder_text = "向身边旅人说点什么…"
 	_chat_input.max_length = 100
 	_chat_input.visible = false
+	_chat_input.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	_chat_input.add_theme_stylebox_override("normal", sb_norm)
 	_chat_input.add_theme_stylebox_override("focus", sb_focus)
 	_chat_input.add_theme_color_override("font_color", COL_INK_WARM)
@@ -172,6 +162,7 @@ func _build_line_edits() -> void:
 	_passcode_input.placeholder_text = "输入航线暗号"
 	_passcode_input.max_length = 12
 	_passcode_input.visible = false
+	_passcode_input.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	_passcode_input.add_theme_stylebox_override("normal", sb_norm)
 	_passcode_input.add_theme_stylebox_override("focus", sb_focus)
 	_passcode_input.add_theme_color_override("font_color", COL_INK_WARM)
@@ -1297,8 +1288,8 @@ func _draw() -> void:
 	M._draw_round_box(self, Rect2(_route_pill_rect.position + Vector2(1.0, 2.0), _route_pill_rect.size), M.COL_FLOAT_SHADOW, Color(0, 0, 0, 0), 0, 9)
 	M._draw_round_box(self, _route_pill_rect, COL_PILL_HI if pill_hov else COL_PILL_BG, COL_PILL_BD, 1, 9)
 	var dot_col := COL_ONLINE_DOT if status_mode == "connected" else (COL_RECONN_DOT if status_mode in ["reconnecting", "matching", "connecting", "handshaking"] else COL_OFFLINE_DOT)
-	var dot_pos := Vector2(roundf(_route_pill_rect.position.x + 10.0), roundf(_route_pill_rect.get_center().y))
-	draw_circle(dot_pos, 3.5, dot_col)
+	var led_pos := Vector2(roundf(_route_pill_rect.position.x + 7.0), roundf(_route_pill_rect.get_center().y - 3.0))
+	M.draw_colored_led(self, led_pos, status_mode != "offline", dot_col, Color("#FFFDF6"))
 	var p_txt := M.fit_text_px(get_route_pill_text(), _route_pill_rect.size.x - 28.0, 12)
 	M.draw_text(self, f, Vector2(roundf(_route_pill_rect.position.x + 18.0), M.text_baseline_y(_route_pill_rect.position.y, _route_pill_rect.size.y, 12)), p_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, COL_INK_WARM, pill_prs)
 

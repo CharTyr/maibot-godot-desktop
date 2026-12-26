@@ -331,7 +331,12 @@ func _test_item2_startup_and_checkin_previews() -> void:
 	var reb_before_reg := k_ck.world_props.seasonal_tree_rebuild_count
 	k_ck.ui_root.onboarding_ui.step = 3
 	k_ck.ui_root.onboarding_ui.chosen_lake = true
-	k_ck._apply_checkin_region_preview(true, 1)
+	k_ck.ui_root.onboarding_ui.chosen_layout = 1
+	k_ck.ui_root.onboarding_ui._request_region_preview()
+	for tick in 1024:
+		if not k_ck.ui_root.onboarding_ui._region_preview_pending:
+			break
+		await process_frame
 	await _frames(4)
 	_assert(
 		k_ck.tile_map.is_lake()

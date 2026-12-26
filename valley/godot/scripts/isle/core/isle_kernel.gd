@@ -6966,7 +6966,12 @@ func _on_checkin_completed(p_name: String, preset_id: String, hemi: String, layo
 		clock.initialize_fresh(hemi, clock.sim_now_utc_override)
 		var lake: bool = ui_root != null and ui_root.has_modal_built("onboarding_ui") and bool(ui_root.onboarding_ui.chosen_lake)
 		var custom_isl_name: String = String(ui_root.onboarding_ui.get_chosen_island_name(lake, layout_idx)) if (ui_root != null and ui_root.has_modal_built("onboarding_ui")) else (IsleIslandGenScript.LAKE_NAMES[layout_idx] if lake else "MaiValley")
-		IsleIslandGenScript.generate_island(tile_map, session.world_seed, layout_idx, hemi, custom_isl_name, lake, ui_root.onboarding_ui.gen_params if ui_root != null and ui_root.has_modal_built("onboarding_ui") else {})
+		var ob = ui_root.onboarding_ui if ui_root != null and ui_root.has_modal_built("onboarding_ui") else null
+		if ob == null or not ob.apply_candidate(tile_map, session.world_seed, lake, layout_idx, hemi, custom_isl_name):
+			if ob != null and ob.step == ob.LAST_CHECKIN_STEP:
+				return {"ok": false, "reason": "checkin_candidate_not_ready"}
+			# Scripted check-ins can choose a layout without visiting the map page.
+			IsleIslandGenScript.generate_island(tile_map, session.world_seed, layout_idx, hemi, custom_isl_name, lake, ob.gen_params if ob != null else {})
 		Infra.backfill(tile_map, db)
 		tile_map.landmarks["open_plaza_center"] = true
 		_seed_movable_plaza_props(tile_map)
@@ -17082,7 +17087,9 @@ func _apply_checkin_region_preview(is_lake: bool, layout_idx: int) -> void:
 	var s_id := String(vis["season_id"])
 	var snow := float(vis["snow_cover"])
 	var sakura := bool(vis["sakura_tinted"])
-	IsleIslandGenScript.generate_island(tile_map, session.world_seed, layout_idx, hm, nm, is_lake, ui_root.onboarding_ui.gen_params)
+	if not ui_root.onboarding_ui.apply_candidate(tile_map, session.world_seed, is_lake, layout_idx, hm, nm):
+		push_error("Check-in preview missing for seed=%d lake=%s layout=%d" % [session.world_seed, is_lake, layout_idx])
+		return
 	if terrain_chunks != null:
 		# Clear before applying season state & rebuilding texture so stale chunks aren't rebuilt then discarded.
 		terrain_chunks.clear_all_chunks()

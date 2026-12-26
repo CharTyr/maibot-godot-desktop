@@ -12,6 +12,9 @@ const IsleClosetScript = preload("res://scripts/isle/player/isle_closet.gd")
 const IsleTailorScript = preload("res://scripts/isle/facilities/isle_tailor.gd")
 const IsleWalletScript = preload("res://scripts/isle/player/isle_wallet.gd")
 const FittingStage = preload("res://scripts/isle/ui/isle_voxel_fitting_stage.gd")
+const Generator = preload("res://scripts/isle/world/isle_island_gen.gd")
+const Map = preload("res://scripts/isle/world/isle_tile_map.gd")
+const Radar = preload("res://scripts/isle/ui/isle_map_modal.gd")
 const Bridge = preload("res://scripts/voxel_character/voxel_recipe_bridge.gd")
 
 const AUDIT_RES: Array[Vector2i] = [
@@ -289,6 +292,8 @@ func _run() -> void:
 		ob.open_checkin()
 	ob.close_ui()
 
+	_check_candidates(ob)
+
 	# 7. IsleTailorModal zero-regression verification
 	var closet := IsleClosetScript.new()
 	closet.bootstrap_from_recipe(IsleOnboardingScript.get_preset_base_recipe("clover"))
@@ -326,6 +331,72 @@ func _run() -> void:
 	tm.queue_free()
 	await process_frame
 	_finish()
+
+
+func _check_candidates(ob: IsleOnboardingUiScript) -> void:
+	ob.use_live_3d_backdrop = true
+	ob.open_checkin()
+	ob._on_next()
+	ob._on_next()
+	ob._on_next()
+	_check(ob.step == 3 and ob._candidate_states.is_empty() and ob.is_processing(), "Map input queues work without building any world")
+	var events := []
+	ob.region_preview_changed.connect(func(lake: bool, layout: int): events.append([lake, layout]))
+	ob._process(0.016)
+	_check(ob._candidate_jobs.has(0) and ob._candidate_states.is_empty(), "First card yields within generation")
+	var click := InputEventMouseButton.new()
+	click.button_index = MOUSE_BUTTON_LEFT
+	click.pressed = true
+	click.position = ob._item_rects[5].get_center()
+	ob._gui_input(click)
+	for lake: bool in [false, true]:
+		if lake:
+			ob._region_btn.pressed.emit()
+		var slices := 0
+		var longest := 0
+		while ob.is_processing() and slices < 1024:
+			var start := Time.get_ticks_usec()
+			ob._process(0.016)
+			longest = maxi(longest, Time.get_ticks_usec() - start)
+			slices += 1
+		print("[candidates] lake=%s slices=%d max_usec=%d" % [lake, slices, longest])
+		_check(ob._candidate_states.size() == 6 and not ob.is_processing(), "All cards finish then stop")
+		_check(ob._candidate_states.keys().front() == 5 and events.pop_front() == [lake, 5] and events.is_empty(), "Selected layout finishes first and updates vista once")
+		for layout in 6:
+			var canonical := Map.new()
+			var live := Map.new()
+			Generator.generate_island(canonical, ob.world_seed, layout, "south", "家园", lake)
+			_check(ob.apply_candidate(live, ob.world_seed, lake, layout, "south", "家园") and live.export_state() == canonical.export_state(), "Check-in map matches full generation %s %d" % [lake, layout])
+			var img := ob._candidate_texs[layout].get_image()
+			_check(img != null and img.get_data() == Radar._pack_tile_map_rgba(canonical, PackedByteArray()), "Minimap RGBA includes exact lake tree pixels %s %d" % [lake, layout])
+			live.placements.clear()
+			_check(not ob._candidate_states[layout].placements.is_empty(), "Cached state isolated from live mutations")
+	var cached := ob._candidate_texs[5]
+	ob._region_btn.pressed.emit()
+	ob._region_btn.pressed.emit()
+	ob._process(0.016)
+	_check(ob._candidate_texs[5] == cached and events == [[true, 5]], "Cached return avoids regeneration and skips stale selection")
+	events.clear()
+	ob._cycle_param(0)
+	ob._process(0.016)
+	var obsolete := ob._candidate_jobs[5]
+	ob._cycle_param(2)
+	_check(obsolete.cancelled and not obsolete.resumed.has_connections() and ob._candidate_states.is_empty() and ob._candidate_cache.size() == 2, "Parameter change cancels obsolete work and bounds memory")
+	ob._on_next()
+	_check(ob._next_btn.disabled, "Confirmation waits for selected card")
+	for tick in 1024:
+		if not ob.is_processing():
+			break
+		ob._process(0.016)
+	var expected := Map.new()
+	Generator.generate_island(expected, ob.world_seed, 5, "north", "MaiValley", true, ob.gen_params)
+	_check(not ob._next_btn.disabled and events == [[true, 5]] and ob._candidate_states == {5: expected.export_state()}, "Only latest selected custom candidate can be confirmed")
+	_check(not ob.apply_candidate(Map.new(), ob.world_seed + 1, true, 5, "north", "Test"), "Reject stale seed")
+	ob._on_back()
+	ob._process(0.016)
+	var interrupted := ob._candidate_jobs[0]
+	ob.close_ui()
+	_check(interrupted.cancelled and not interrupted.resumed.has_connections() and ob._candidate_cache.is_empty() and not ob.is_processing(), "Close releases paused work and snapshots")
 
 
 func _finish() -> void:

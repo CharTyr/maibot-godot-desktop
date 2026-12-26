@@ -161,17 +161,30 @@ func _run() -> void:
 	migrated.from_dict(old)
 	check(migrated.valid() and migrated.serial == 58 and migrated.stock.size() == 57 and migrated.inbound.furn_wooden_chair == 44 and not migrated.stock.has("furn_wooden_chair") and migrated.stock.furn_bookshelf == "cabin_1", "existing stock, empty slots and orders preserved")
 	var ui: IsleOnboardingUi = k.ui_root.onboarding_ui
+	ui._name_edit.text = "小满"
 	ui._on_next()
 	ui._on_next()
 	ui._on_next()
 	var previous_ground := k.terrain_chunks.get_child(0)
 	ui._region_btn.pressed.emit()
+	check(not k.tile_map.is_lake() and not previous_ground.is_queued_for_deletion(), "preview input preserves the previous vista until ready")
+	ui.chosen_layout = 1
+	ui._request_region_preview()
+	for tick in 1024:
+		if not ui._region_preview_pending:
+			break
+		ui._process(0.016)
 	check(k.tile_map.is_lake() and previous_ground.is_queued_for_deletion() and k.terrain_chunks.get_active_acre_count() > 0, "lake preview replaces visible terrain before check-in")
 	for size in [Vector2(540, 360), Vector2(800, 500), Vector2(1320, 828)]:
 		ui.size = size
 		var audit := ui.get_layout_audit()
 		check(ui._region_btn.visible and audit.overflow == 0 and audit.internal_overlaps == 0, "map controls " + str(size), audit)
-	k._on_checkin_completed("小满", "clover", "north", 1)
+	var expected_lake := Map.new()
+	Generator.generate_island(expected_lake, k.session.world_seed, 1, "north", "双溪湖", true)
+	check(k.tile_map.ground_arr == expected_lake.ground_arr and k.tile_map.placements == expected_lake.placements, "live vista uses selected lake")
+	ui._on_next()
+	ui._on_next()
+	check(k.tile_map.ground_arr == expected_lake.ground_arr and k.tile_map.height_arr == expected_lake.height_arr and k.tile_map.landmarks.gen_params == expected_lake.landmarks.gen_params, "formal check-in preserves selected terrain")
 	k.ui_root.dialogue.close_dialogue()
 	if k.villagers.cabin_pending:
 		k._do_place_partner_cabin(k.tile_map.get_plaza_cabin_cell(), false)

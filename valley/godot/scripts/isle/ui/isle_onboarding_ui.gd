@@ -4,7 +4,7 @@ class_name IsleOnboardingUi
 ##   Step 0: Player Name, Birthday Steppers (月/日), Live 3D Voxel Starter Portrait & "角色自定义" Studio shortcut
 ##   Step 1: Partner Preset Picker (7 3D Voxel Presets in centered 4+3 grid + editable Partner Name + "搭档自定义")
 ##   Step 2: Hemisphere & Real-Calendar Dynamic Season Preview (`ValleyWeatherModel.season_for_month` + live 3D season shift)
-##   Step 3: Choose Biome (海岛 / 湖区) & 1 of 4 live-generated 112x96 Home Maps (recessed LCD minimap cards)
+##   Step 3: Choose Biome (海岛 / 湖区) & 1 of 6 live-generated 112x96 Home Maps (recessed LCD minimap cards)
 ##   Step 4: Boarding Pass Confirmation Stub (live 3D duo portrait + route manifest) -> Depart!
 ## Verified across 1320x828 (660x414), 1280x720 (640x360), 800x500, and 540x360.
 
@@ -13,7 +13,8 @@ const MBtn = preload("res://scripts/isle/ui/isle_millennium_button.gd")
 const IsleContentDBScript = preload("res://scripts/isle/core/isle_content_db.gd")
 const IsleTileMapScript = preload("res://scripts/isle/world/isle_tile_map.gd")
 const IsleIslandGenScript = preload("res://scripts/isle/world/isle_island_gen.gd")
-static func _map_modal_script() -> Script: return load("res://scripts/isle/ui/isle_map_modal.gd") as Script
+const Raster = preload("res://scripts/isle/ui/isle_map_raster.gd")
+const Budget = preload("res://scripts/isle/world/isle_generation_budget.gd")
 const IsleOnboardingScript = preload("res://scripts/isle/facilities/isle_onboarding.gd")
 const FittingStage = preload("res://scripts/isle/ui/isle_voxel_fitting_stage.gd")
 const Maker = preload("res://scripts/valley_character_maker.gd")
@@ -72,9 +73,14 @@ var use_live_3d_backdrop: bool = false
 var can_return_to_saves: bool = false
 var dev_free_wardrobe: bool = false
 
+const CANDIDATE_SLICE_USEC := 3200
+const CANDIDATE_CACHE_SETS := 2
 var _candidate_texs: Array[ImageTexture] = []
-var _minimap_cache_key: String = ""
-var _minimap_tex_cache: Dictionary = {} # "seed|biome" -> Array[ImageTexture]
+var _candidate_states: Dictionary = {}
+var _candidate_jobs: Dictionary[int, Budget] = {}
+var _minimap_cache_key := ""
+var _candidate_cache: Dictionary = {}
+var _region_preview_pending := false
 var _maker: Maker = null
 var _layout_dirty: bool = true
 var _layout_vp_size: Vector2 = Vector2(-1.0, -1.0)
@@ -179,8 +185,7 @@ func _ensure_controls() -> void:
 		chosen_lake = not chosen_lake
 		_sync_region_button_label()
 		_sync_island_name_edit()
-		_ensure_candidate_minimaps()
-		region_preview_changed.emit(chosen_lake, chosen_layout)
+		_request_region_preview()
 		ValleyPocketUiTheme.play_sfx("tab", self)
 		queue_redraw()
 	)
@@ -210,11 +215,13 @@ func _ensure_controls() -> void:
 			_hide_fitting_stage()
 		elif mode == "checkin":
 			_sync_controls()
+		_sync_process_state()
 	)
 
 
 func _sync_process_state() -> void:
-	set_process(visible and mode == "checkin" and not use_live_3d_backdrop and DisplayServer.get_name() != "headless")
+	var animate := not use_live_3d_backdrop and DisplayServer.get_name() != "headless"
+	set_process(visible and mode == "checkin" and (animate or _has_candidate_work()))
 
 
 func _get_maker() -> Maker:
@@ -228,8 +235,7 @@ func _cycle_param(i: int) -> void:
 	var key: String = PARAM_KEYS[i]
 	gen_params[key] = options[(options.find(gen_params[key]) + 1) % options.size()]
 	_sync_region_button_label()
-	_ensure_candidate_minimaps()
-	region_preview_changed.emit(chosen_lake, chosen_layout)
+	_request_region_preview()
 	queue_redraw()
 
 
@@ -255,8 +261,11 @@ func set_free_wardrobe_enabled(enabled: bool) -> void:
 
 func setup(p_db: IsleContentDBScript, p_seed: int) -> void:
 	db = p_db
-	world_seed = p_seed
-	_minimap_cache_key = ""
+	if world_seed != p_seed:
+		_release_candidates()
+		world_seed = p_seed
+		if mode == "checkin" and step >= 1:
+			_ensure_candidate_minimaps()
 	_sync_island_name_edit()
 
 
@@ -297,29 +306,115 @@ func _sync_island_name_edit() -> void:
 	_updating_island_name_edit = false
 
 
-func _ensure_candidate_minimaps() -> void:
-	var key := "%d|%s|%s" % [world_seed, chosen_lake, gen_params]
-	if key == _minimap_cache_key and _candidate_texs.size() == 6:
-		return
-	if _minimap_tex_cache.has(key):
-		_candidate_texs = (_minimap_tex_cache[key] as Array[ImageTexture]).duplicate()
-		_minimap_cache_key = key
-		return
-	var fresh: Array[ImageTexture] = []
-	for i in range(6):
-		var tm := IsleTileMapScript.new()
-		IsleIslandGenScript.generate_island(tm, world_seed, i, chosen_hemisphere, "MaiValley", chosen_lake, gen_params)
-		fresh.append(_map_modal_script().render_tile_map_texture(tm))
-	if _minimap_tex_cache.size() >= 6:
-		_minimap_tex_cache.clear()
-	_minimap_tex_cache[key] = fresh
-	_candidate_texs = fresh.duplicate()
-	_minimap_cache_key = key
+func _candidate_key() -> String:
+	# Hemisphere and name only affect metadata. Layout indexes the six records in a set.
+	return "%d|%s|%s|%s|%s" % [world_seed, chosen_lake, gen_params.land_scale, gen_params.relief, gen_params.water_density]
 
 
-func _build_candidate_minimaps() -> void:
+func _cancel_candidate_jobs() -> void:
+	for budget: Budget in _candidate_jobs.values():
+		budget.cancel()
+	_candidate_jobs.clear()
+
+
+func _release_candidates() -> void:
+	_cancel_candidate_jobs()
+	_candidate_cache.clear()
+	_candidate_states = {}
+	_candidate_texs = []
 	_minimap_cache_key = ""
+	_region_preview_pending = false
+
+
+func _exit_tree() -> void:
+	_release_candidates()
+
+
+func _ensure_candidate_minimaps() -> void:
+	var key := _candidate_key()
+	if key != _minimap_cache_key:
+		_cancel_candidate_jobs()
+		if not _candidate_cache.has(key):
+			if _candidate_cache.size() >= CANDIDATE_CACHE_SETS:
+				_candidate_cache.erase(_candidate_cache.keys()[0])
+			var textures: Array[ImageTexture] = []
+			textures.resize(6)
+			_candidate_cache[key] = {"textures": textures, "states": {}}
+		_candidate_texs = _candidate_cache[key].textures
+		_candidate_states = _candidate_cache[key].states
+		_minimap_cache_key = key
+	_sync_process_state()
+
+
+func _request_region_preview() -> void:
+	_region_preview_pending = true
 	_ensure_candidate_minimaps()
+
+
+func _has_candidate_work() -> bool:
+	if step < 1 or _minimap_cache_key.is_empty():
+		return false
+	if _region_preview_pending and step >= 3:
+		return true
+	return not _candidate_states.has(chosen_layout) if step == LAST_CHECKIN_STEP else _candidate_states.size() < 6
+
+
+func _step_candidates() -> void:
+	# Keep a partially generated card suspended while a newly selected one takes priority.
+	# Apply the live vista on a separate frame, outside both input and the generation slice.
+	var idx := chosen_layout
+	if _candidate_states.has(idx):
+		if _region_preview_pending and step >= 3:
+			_region_preview_pending = false
+			region_preview_changed.emit(chosen_lake, idx)
+			return
+		idx = _candidate_texs.find(null)
+	if _candidate_jobs.has(idx):
+		_candidate_jobs[idx].advance(CANDIDATE_SLICE_USEC)
+	else:
+		var budget := Budget.new()
+		_candidate_jobs[idx] = budget
+		budget.advance(CANDIDATE_SLICE_USEC)
+		_generate_candidate(idx, budget)
+
+
+func _generate_candidate(idx: int, budget: Budget) -> void:
+	var tm := IsleTileMapScript.new()
+	await IsleIslandGenScript.generate_into(tm, world_seed, idx, chosen_hemisphere, "MaiValley", chosen_lake, gen_params, budget)
+	if not await budget.checkpoint():
+		return
+	var texture := await Raster.render_candidate(tm, budget)
+	if not await budget.checkpoint():
+		return
+	_candidate_states[idx] = tm.export_state()
+	_candidate_texs[idx] = texture
+	_candidate_jobs.erase(idx)
+	if step == 3:
+		queue_redraw()
+	elif step == LAST_CHECKIN_STEP and idx == chosen_layout:
+		_sync_departure_button()
+
+
+func apply_candidate(tm: IsleTileMapScript, seed_value: int, lake: bool, layout: int, hemisphere: String, island_name: String) -> bool:
+	if seed_value != world_seed or lake != chosen_lake or _minimap_cache_key != _candidate_key() or not _candidate_states.has(layout):
+		return false
+	# import_state deep-copies the mutable data and rebuilds spatial indices on the live map.
+	tm.import_state(_candidate_states[layout])
+	tm.hemisphere = hemisphere
+	tm.island_name = island_name
+	return true
+
+
+func _sync_departure_button() -> void:
+	var waiting := mode == "checkin" and step == LAST_CHECKIN_STEP and not _candidate_states.has(chosen_layout)
+	_next_btn.disabled = waiting
+	if mode == "naming":
+		_next_btn.display_label = "定下名称"
+	elif step == LAST_CHECKIN_STEP:
+		_next_btn.display_label = "准备中" if waiting else "启程出发"
+	else:
+		_next_btn.display_label = "下一步"
+	_next_btn.queue_redraw()
 
 
 func _get_starter_avatar_tex(preset_id: String) -> Texture2D:
@@ -489,6 +584,7 @@ func _sync_fitting_stage() -> void:
 
 
 func open_checkin() -> void:
+	_release_candidates()
 	_ensure_controls()
 	mode = "checkin"
 	step = 0
@@ -530,6 +626,7 @@ func open_checkin() -> void:
 
 
 func open_naming(default_island: String = "MaiValley") -> void:
+	_release_candidates()
 	_ensure_controls()
 	mode = "naming"
 	chosen_name = default_island
@@ -546,6 +643,7 @@ func open_naming(default_island: String = "MaiValley") -> void:
 
 
 func close_ui() -> void:
+	_release_candidates()
 	var was_checkin := (mode == "checkin")
 	mode = "none"
 	visible = false
@@ -583,6 +681,7 @@ func _on_back() -> void:
 	if mode == "checkin":
 		if step > 0:
 			step -= 1
+			_sync_process_state()
 			_kstate.reset(self)
 			ValleyPocketUiTheme.play_sfx("tab", self)
 			_sync_controls()
@@ -625,12 +724,12 @@ func _on_next() -> void:
 			_kstate.reset(self)
 			if step == 3:
 				_sync_island_name_edit()
-				_ensure_candidate_minimaps()
+			_ensure_candidate_minimaps()
 			ValleyPocketUiTheme.play_sfx("confirm", self)
 			_layout_dirty = true
 			_sync_controls()
 			queue_redraw()
-		else:
+		elif not _next_btn.disabled:
 			ValleyPocketUiTheme.play_sfx("success", self)
 			checkin_completed.emit(chosen_name, chosen_preset, chosen_hemisphere, chosen_layout)
 
@@ -926,22 +1025,25 @@ func _sync_controls() -> void:
 	_back_btn.position = Vector2(roundf(cx + pad), btn_y)
 	_back_btn.queue_redraw()
 
-	_next_btn.display_label = "定下名称" if mode == "naming" else ("启程出发" if step == LAST_CHECKIN_STEP else "下一步")
+	_sync_departure_button()
 	_next_btn.icon_name = "check" if (mode == "naming" or step == LAST_CHECKIN_STEP) else "chevron_right"
 	_next_btn.set_key_size(Vector2(next_w, btn_h))
 	_next_btn.position = Vector2(roundf(cx + cw - pad - next_w), btn_y)
-	_next_btn.queue_redraw()
 	_sync_fitting_stage()
 	_layout_dirty = false
 	_layout_vp_size = vs
 
 
 func _process(delta: float) -> void:
-	if not visible or mode != "checkin" or use_live_3d_backdrop:
+	if not visible or mode != "checkin":
 		set_process(false)
 		return
-	_anim_t = fmod(_anim_t + minf(delta, 0.1), 1024.0)
-	queue_redraw()
+	if _has_candidate_work():
+		_step_candidates()
+		_sync_process_state()
+	if not use_live_3d_backdrop and DisplayServer.get_name() != "headless":
+		_anim_t = fmod(_anim_t + minf(delta, 0.1), 1024.0)
+		queue_redraw()
 
 
 func _collect_hit_rects() -> Dictionary:
@@ -1043,7 +1145,7 @@ func _gui_input(event: InputEvent) -> void:
 						if chosen_layout != i:
 							chosen_layout = i
 							_sync_island_name_edit()
-							region_preview_changed.emit(chosen_lake, chosen_layout)
+							_request_region_preview()
 					queue_redraw()
 					accept_event()
 					return
@@ -1066,8 +1168,6 @@ func _draw() -> void:
 		return
 	if _layout_dirty or _layout_vp_size != size:
 		_sync_controls()
-	if mode == "checkin" and step == 3 and _candidate_texs.size() < 6:
-		_ensure_candidate_minimaps()
 	var f := M.get_body_font()
 	if f == null:
 		return
@@ -1297,26 +1397,28 @@ func _draw() -> void:
 			if sel:
 				M.draw_focus_brackets(self, r, 0.0, M.COL_HOT)
 				M.draw_led(self, Vector2(face.end.x - 14.0, face.position.y + 8.0), true)
+			var msz_h := maxf(10, face.size.y - 8.0)
+			var msz_w := minf(roundf(msz_h * 112.0 / 96.0), minf(face.size.x - 68, floorf(face.size.x * 0.52)))
+			msz_h = roundf(msz_w * 96.0 / 112.0)
+			var map_frame := Rect2(roundf(face.position.x + 7.0), roundf(face.position.y + (face.size.y - msz_h) * 0.5), msz_w, msz_h)
+			M.draw_lcd_screen(self, map_frame, true, false)
 			if i < _candidate_texs.size() and _candidate_texs[i] != null:
-				var msz_h := maxf(10, face.size.y - 8.0)
-				var msz_w := minf(roundf(msz_h * 112.0 / 96.0), minf(face.size.x - 68, floorf(face.size.x * 0.52)))
-				msz_h = roundf(msz_w * 96.0 / 112.0)
-				var map_frame := Rect2(roundf(face.position.x + 7.0), roundf(face.position.y + (face.size.y - msz_h) * 0.5), msz_w, msz_h)
-				M.draw_lcd_screen(self, map_frame, true, false)
 				draw_texture_rect(_candidate_texs[i], Rect2(map_frame.position + Vector2(3.0, 3.0), map_frame.size - Vector2(6.0, 6.0)), false)
-				var tx := roundf(map_frame.end.x + 10.0)
-				var tw_avail := maxf(32.0, face.end.x - tx - 8.0)
-				var lnm: String = String((layouts[i] as Dictionary).get("name", "地形 %d" % (i + 1))) if i < layouts.size() else IsleIslandGenScript.LAYOUT_NAMES[i].left(4)
-				if chosen_lake:
-					lnm = IsleIslandGenScript.LAKE_NAMES[i]
-				if face.size.y < 62 or tw_avail < 64:
-					M.draw_text(self, f, Vector2(tx - 4, M.text_baseline_y(face.position.y, face.size.y, 12)), lnm.left(4), HORIZONTAL_ALIGNMENT_LEFT, tw_avail + 8, 12, M.COL_INK_DEEP)
-					continue
-				var bio_tag := "林间湖区" if chosen_lake else "海岸群岛"
-				var sy0 := roundf(face.position.y + (face.size.y - 52.0) * 0.5)
-				M.draw_text(self, f, Vector2(tx, M.text_baseline_y(sy0, 14.0, 12)), "方案 %d" % (i + 1), HORIZONTAL_ALIGNMENT_LEFT, tw_avail, 12, Color("#245234") if sel else M.COL_SCREEN_DIM)
-				M.draw_text(self, f, Vector2(tx, M.text_baseline_y(sy0 + 18.0, 16.0, 12)), M.fit_text_px(lnm, tw_avail, 12), HORIZONTAL_ALIGNMENT_LEFT, tw_avail, 12, M.COL_ON_INK if sel else M.COL_INK_DEEP)
-				M.draw_text(self, f, Vector2(tx, M.text_baseline_y(sy0 + 38.0, 14.0, 12)), M.fit_text_px(bio_tag, tw_avail, 12), HORIZONTAL_ALIGNMENT_LEFT, tw_avail, 12, Color("#245234") if sel else M.COL_ACCENT_TEXT)
+			else:
+				M.draw_text(self, f, Vector2(map_frame.position.x, M.text_baseline_y(map_frame.position.y, map_frame.size.y, 12)), "···", HORIZONTAL_ALIGNMENT_CENTER, map_frame.size.x, 12, M.COL_SCREEN_DIM)
+			var tx := roundf(map_frame.end.x + 10.0)
+			var tw_avail := maxf(32.0, face.end.x - tx - 8.0)
+			var lnm: String = String((layouts[i] as Dictionary).get("name", "地形 %d" % (i + 1))) if i < layouts.size() else IsleIslandGenScript.LAYOUT_NAMES[i].left(4)
+			if chosen_lake:
+				lnm = IsleIslandGenScript.LAKE_NAMES[i]
+			if face.size.y < 62 or tw_avail < 64:
+				M.draw_text(self, f, Vector2(tx - 4, M.text_baseline_y(face.position.y, face.size.y, 12)), lnm.left(4), HORIZONTAL_ALIGNMENT_LEFT, tw_avail + 8, 12, M.COL_INK_DEEP)
+				continue
+			var bio_tag := "林间湖区" if chosen_lake else "海岸群岛"
+			var sy0 := roundf(face.position.y + (face.size.y - 52.0) * 0.5)
+			M.draw_text(self, f, Vector2(tx, M.text_baseline_y(sy0, 14.0, 12)), "方案 %d" % (i + 1), HORIZONTAL_ALIGNMENT_LEFT, tw_avail, 12, Color("#245234") if sel else M.COL_SCREEN_DIM)
+			M.draw_text(self, f, Vector2(tx, M.text_baseline_y(sy0 + 18.0, 16.0, 12)), M.fit_text_px(lnm, tw_avail, 12), HORIZONTAL_ALIGNMENT_LEFT, tw_avail, 12, M.COL_ON_INK if sel else M.COL_INK_DEEP)
+			M.draw_text(self, f, Vector2(tx, M.text_baseline_y(sy0 + 38.0, 14.0, 12)), M.fit_text_px(bio_tag, tw_avail, 12), HORIZONTAL_ALIGNMENT_LEFT, tw_avail, 12, Color("#245234") if sel else M.COL_ACCENT_TEXT)
 
 	elif step == 4:
 		var port_r := _step0_port_rect

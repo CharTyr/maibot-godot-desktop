@@ -121,6 +121,27 @@ class MaiValleyResidentClient:
         "advise_renovation",
         "set_cabin_theme",
     )
+    TABLETOP_OPS: tuple[str, ...] = (
+        "list_boxes",
+        "inspect_box",
+        "create_box",
+        "update_box",
+        "copy_box",
+        "remix_box",
+        "simulate_playtest",
+        "list_tables",
+        "open_table",
+        "invite",
+        "respond_invite",
+        "join_table",
+        "start_match",
+        "leave_table",
+        "observe_table",
+        "act",
+    )
+    TABLETOP_LICENSES: tuple[str, ...] = ("play_only", "allow_copy", "allow_remix")
+    TABLETOP_PLAY_MODES: tuple[str, ...] = ("free", "rules")
+    TABLETOP_JOIN_ROLES: tuple[str, ...] = ("seat", "spectator")
 
     ISLE_VERB_SCHEMAS: Dict[str, Dict[str, Any]] = {
         "tend": {
@@ -163,6 +184,60 @@ class MaiValleyResidentClient:
                 "curate_exhibit": "shared",
                 "admire_exhibit": "shared",
             },
+        },
+        "tabletop": {
+            "role": "shared",
+            "ops": [
+                "list_boxes",
+                "inspect_box",
+                "create_box",
+                "update_box",
+                "copy_box",
+                "remix_box",
+                "simulate_playtest",
+                "list_tables",
+                "open_table",
+                "invite",
+                "respond_invite",
+                "join_table",
+                "start_match",
+                "leave_table",
+                "observe_table",
+                "act",
+            ],
+            "required": ["op"],
+            "fields": [
+                "op",
+                "box_id",
+                "new_box_id",
+                "parent_box_id",
+                "box",
+                "patch",
+                "blobs",
+                "license",
+                "give_carryable_item",
+                "game_id",
+                "play_mode",
+                "venue",
+                "table_id",
+                "target_id",
+                "target_name",
+                "invite_id",
+                "accept",
+                "role",
+                "seats",
+                "auto_start",
+                "rng_seed",
+                "max_seats",
+                "num_players",
+                "max_turns",
+                "runs",
+                "req_id",
+                "expected_rev",
+                "control_gen",
+                "action",
+                "include_sketches",
+            ],
         },
     }
 
@@ -1325,6 +1400,201 @@ class MaiValleyResidentClient:
         return self.action_submit(
             "curate_space", {"op": op, "payload": dict(payload)},
             request_id=request_id, epoch=epoch, lease_id=lease_id,
+        )
+
+    def tabletop(
+        self,
+        op: str,
+        *,
+        request_id: Optional[str] = None,
+        epoch: Optional[int] = None,
+        lease_id: Optional[str] = None,
+        box_id: Optional[str] = None,
+        new_box_id: Optional[str] = None,
+        parent_box_id: Optional[str] = None,
+        box: Optional[Dict[str, Any]] = None,
+        patch: Optional[Dict[str, Any]] = None,
+        blobs: Optional[Dict[str, Any]] = None,
+        license: Optional[str] = None,
+        give_carryable_item: Optional[bool] = None,
+        game_id: Optional[str] = None,
+        play_mode: Optional[str] = None,
+        venue: Optional[str] = None,
+        table_id: Optional[str] = None,
+        target_id: Optional[str] = None,
+        target_name: Optional[str] = None,
+        invite_id: Optional[str] = None,
+        accept: Optional[bool] = None,
+        role: Optional[str] = None,
+        seats: Optional[List[Dict[str, Any]]] = None,
+        auto_start: Optional[bool] = None,
+        rng_seed: Optional[int] = None,
+        max_seats: Optional[int] = None,
+        num_players: Optional[int] = None,
+        max_turns: Optional[int] = None,
+        runs: Optional[int] = None,
+        req_id: Optional[str] = None,
+        expected_rev: Optional[int] = None,
+        control_gen: Optional[int] = None,
+        action: Optional[Dict[str, Any]] = None,
+        include_sketches: Optional[bool] = None,
+        **kwargs: Any,
+    ) -> Dict[str, Any]:
+        """SHARED UGC tabletop lifecycle verb for both Hero (`clover`) and Partner (`starter_uchi`).
+
+        Supported ops (16 total):
+          1. Creation, iteration & licensing:
+             - `list_boxes`: list built-in 《潮桥湾》, authored, copied, remixed & gifted boxes with permissions.
+             - `inspect_box(box_id, include_sketches?)`: inspect games, manual, components & true dice probabilities
+               (strictly strips editable source for non-author `play_only` works).
+             - `create_box(box, license?, blobs?, give_carryable_item?)`: validate & register a new UGC box
+               (enforces <=24 KB bundles, static DoS caps & whitelisted rule AST).
+             - `update_box(box_id, box? | patch?, blobs?)`: author-only update (rejects non-authors).
+             - `copy_box(box_id, new_box_id?)`: copy `allow_copy` / `allow_remix` box preserving attribution.
+             - `remix_box(parent_box_id, patch? | box?, new_box_id?, blobs?)`: derivative remix requiring
+               `allow_remix` parent, forcing `allow_remix` inheritance & immutable ancestor lineage.
+             - `simulate_playtest(box_id? | box?, game_id?, play_mode?, num_players?, max_turns?, runs?, rng_seed?)`:
+               isolated sandbox self-playtest returning completion rate, avg turns, win stats & warnings
+               without mutating the original box.
+          2. Social table management & spectating:
+             - `list_tables`: list same-zone tables and re-readable pending invites.
+             - `open_table(box_id, game_id?, play_mode?, venue?, seats?, auto_start?, rng_seed?, max_seats?)`:
+               open a table at home or Harbor (never auto-travels to Harbor).
+             - `invite(table_id?, target_id, target_name?)`: invite a resident or unblocked Harbor peer.
+             - `respond_invite(invite_id, accept, role?)`: accept as `seat` or `spectator`, or decline.
+             - `join_table(table_id, role?)`: join as `seat` or `spectator`.
+             - `start_match(table_id?, rng_seed?)`: host starts the match.
+             - `leave_table(table_id?)`: leave seat/spectator or close as host.
+          3. Same-source observation & move submission:
+             - `observe_table(table_id?)`: return viewer-projected view (manual, phase, `is_my_turn`,
+               private `my_hand` empty for spectators, live dice weights/probabilities & `legal_actions`).
+             - `act(table_id, req_id, expected_rev, control_gen, action)`: submit a tabletop move with
+               mandatory idempotent `req_id`, optimistic-lock `expected_rev` & `control_gen` preemption guard.
+        """
+        if not isinstance(op, str) or op not in self.TABLETOP_OPS:
+            raise ValueError(f"op must be one of {self.TABLETOP_OPS}")
+        if play_mode is not None and (not isinstance(play_mode, str) or play_mode not in self.TABLETOP_PLAY_MODES):
+            raise ValueError(f"play_mode must be one of {self.TABLETOP_PLAY_MODES}")
+        if license is not None and (not isinstance(license, str) or license not in self.TABLETOP_LICENSES):
+            raise ValueError(f"license must be one of {self.TABLETOP_LICENSES}")
+        if role is not None and (not isinstance(role, str) or role not in self.TABLETOP_JOIN_ROLES):
+            raise ValueError(f"role must be one of {self.TABLETOP_JOIN_ROLES}")
+        for bool_k, bool_v in (
+            ("accept", accept),
+            ("auto_start", auto_start),
+            ("give_carryable_item", give_carryable_item),
+            ("include_sketches", include_sketches),
+        ):
+            if bool_v is not None and not isinstance(bool_v, bool):
+                raise ValueError(f"{bool_k} must be a bool")
+        for int_k, int_v in (
+            ("rng_seed", rng_seed),
+            ("max_seats", max_seats),
+            ("num_players", num_players),
+            ("max_turns", max_turns),
+            ("runs", runs),
+            ("expected_rev", expected_rev),
+            ("control_gen", control_gen),
+        ):
+            if int_v is not None and (isinstance(int_v, bool) or not isinstance(int_v, int)):
+                raise ValueError(f"{int_k} must be a strict integer")
+        for dict_k, dict_v in (("box", box), ("patch", patch), ("blobs", blobs), ("action", action)):
+            if dict_v is not None and not isinstance(dict_v, dict):
+                raise ValueError(f"{dict_k} must be a dict")
+        if seats is not None and not isinstance(seats, list):
+            raise ValueError("seats must be a list")
+
+        payload: Dict[str, Any] = {"op": op}
+        for key, val in (
+            ("box_id", box_id),
+            ("new_box_id", new_box_id),
+            ("parent_box_id", parent_box_id),
+            ("license", license),
+            ("give_carryable_item", give_carryable_item),
+            ("game_id", game_id),
+            ("play_mode", play_mode),
+            ("venue", venue),
+            ("table_id", table_id),
+            ("target_id", target_id),
+            ("target_name", target_name),
+            ("invite_id", invite_id),
+            ("accept", accept),
+            ("role", role),
+            ("auto_start", auto_start),
+            ("rng_seed", rng_seed),
+            ("max_seats", max_seats),
+            ("num_players", num_players),
+            ("max_turns", max_turns),
+            ("runs", runs),
+            ("req_id", req_id),
+            ("expected_rev", expected_rev),
+            ("control_gen", control_gen),
+            ("include_sketches", include_sketches),
+        ):
+            if val is not None:
+                payload[key] = val
+        if box is not None:
+            payload["box"] = dict(box)
+        if patch is not None:
+            payload["patch"] = dict(patch)
+        if blobs is not None:
+            payload["blobs"] = dict(blobs)
+        if seats is not None:
+            payload["seats"] = [dict(s) for s in seats]
+        if action is not None:
+            payload["action"] = dict(action)
+        for extra_k, extra_v in kwargs.items():
+            if extra_v is not None:
+                payload[extra_k] = extra_v
+
+        if op in ("inspect_box", "copy_box", "update_box"):
+            bid = payload.get("box_id")
+            if not isinstance(bid, str) or not bid.strip():
+                raise ValueError(f"box_id is required for tabletop op={op!r}")
+        elif op == "create_box":
+            if not isinstance(payload.get("box"), dict):
+                raise ValueError("box dict is required for tabletop op='create_box'")
+        elif op == "remix_box":
+            pid = payload.get("parent_box_id") or payload.get("box_id")
+            if not isinstance(pid, str) or not pid.strip():
+                raise ValueError("parent_box_id is required for tabletop op='remix_box'")
+        elif op == "respond_invite":
+            if not isinstance(payload.get("invite_id"), str) or not str(payload["invite_id"]).strip():
+                raise ValueError("invite_id is required for tabletop op='respond_invite'")
+            if not isinstance(payload.get("accept"), bool):
+                raise ValueError("accept (bool) is required for tabletop op='respond_invite'")
+        elif op == "join_table":
+            if not isinstance(payload.get("table_id"), str) or not str(payload["table_id"]).strip():
+                raise ValueError("table_id is required for tabletop op='join_table'")
+        elif op == "act":
+            if not isinstance(payload.get("table_id"), str) or not str(payload["table_id"]).strip():
+                raise ValueError("table_id is required for tabletop op='act'")
+            if not isinstance(payload.get("req_id"), str) or not str(payload["req_id"]).strip():
+                raise ValueError("req_id is required for tabletop op='act'")
+            er = payload.get("expected_rev")
+            if isinstance(er, bool) or not isinstance(er, int) or er < 0:
+                raise ValueError("expected_rev (non-negative int) is required for tabletop op='act'")
+            cg = payload.get("control_gen")
+            if isinstance(cg, bool) or not isinstance(cg, int) or cg < 0:
+                raise ValueError("control_gen (non-negative int) is required for tabletop op='act'")
+            act_d = payload.get("action")
+            act_op = payload.get("action_op")
+            if not (isinstance(act_d, dict) and isinstance(act_d.get("op"), str) and act_d["op"].strip()) and not (
+                isinstance(act_op, str) and act_op.strip()
+            ):
+                raise ValueError("action dict with non-empty 'op' is required for tabletop op='act'")
+
+        resolved_rid = (
+            str(request_id)
+            if (request_id is not None and str(request_id).strip())
+            else f"tabletop_{op}_{int(time.time() * 1000)}_{self._req_id + 1}"
+        )
+        return self.action_submit(
+            "tabletop",
+            payload,
+            request_id=resolved_rid,
+            epoch=epoch,
+            lease_id=lease_id,
         )
 
     def shake_tree(

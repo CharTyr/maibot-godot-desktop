@@ -22,6 +22,8 @@ const FOCUS_PRESETS: Dictionary = {
 	25: 300,
 	45: 550,
 }
+const MAX_PENDING_TABLETOP_GIFTS: int = 32
+const MAX_DELIVERED_TABLETOP_DROP_UIDS: int = 128
 
 var db: IsleContentDBScript
 var stats: Dictionary = {} # stat_key -> int lifetime count
@@ -62,6 +64,8 @@ var _bound_session = null
 var runtime_context: Dictionary = {} # Non-persisted live world context (is_lake, is_raining, manager_only, tools, cooking, crops)
 var harbor_identity: IsleHarborIdentityScript = IsleHarborIdentityScript.new()
 var harbor_escrow: Array[Dictionary] = [] # Crash-safe Harbor placed furniture & unclaimed ground drops (omitted from save when empty!)
+var pending_tabletop_gifts: Dictionary = {} # drop_uid -> Dictionary persisted recipient tabletop gift recovery queue (omitted when empty!)
+var delivered_tabletop_drop_uids: Array[String] = [] # Bounded delivered drop_uid log preventing duplicate delivery on reconnect/reboot (omitted when empty!)
 var _miles_plus_by_id: Dictionary = {} # Cached template lookup by id
 var _import_errors: Array[String] = []
 
@@ -117,6 +121,8 @@ func reset_fresh(_seed: int = 0) -> void:
 		harbor_identity = IsleHarborIdentityScript.new()
 	harbor_identity.reset_fresh()
 	harbor_escrow.clear()
+	pending_tabletop_gifts.clear()
+	delivered_tabletop_drop_uids.clear()
 	_import_errors.clear()
 	setup(db)
 
@@ -1162,6 +1168,10 @@ func to_dict() -> Dictionary:
 		out["harbor_identity"] = harbor_identity.export_state()
 	if not harbor_escrow.is_empty():
 		out["harbor_escrow"] = harbor_escrow.duplicate(true)
+	if not pending_tabletop_gifts.is_empty():
+		out["pending_tabletop_gifts"] = pending_tabletop_gifts.duplicate(true)
+	if not delivered_tabletop_drop_uids.is_empty():
+		out["delivered_tabletop_drop_uids"] = delivered_tabletop_drop_uids.duplicate()
 	return out
 
 
@@ -1250,6 +1260,60 @@ func count_harbor_escrow(kind_filter: String = "") -> int:
 		if String(e.get("kind", "")) == kind_filter:
 			n += 1
 	return n
+
+
+func upsert_pending_tabletop_gift(drop_uid: String, record: Dictionary) -> void:
+	var uid := drop_uid.strip_edges()
+	if uid.is_empty() or record.is_empty():
+		return
+	if not pending_tabletop_gifts.has(uid) and pending_tabletop_gifts.size() >= MAX_PENDING_TABLETOP_GIFTS:
+		return
+	var copy := record.duplicate(true)
+	copy["drop_uid"] = uid
+	pending_tabletop_gifts[uid] = copy
+
+
+func get_pending_tabletop_gift(drop_uid: String) -> Dictionary:
+	var uid := drop_uid.strip_edges()
+	if uid.is_empty() or not pending_tabletop_gifts.has(uid):
+		return {}
+	return (pending_tabletop_gifts[uid] as Dictionary).duplicate(true)
+
+
+func remove_pending_tabletop_gift(drop_uid: String) -> Dictionary:
+	var uid := drop_uid.strip_edges()
+	if uid.is_empty() or not pending_tabletop_gifts.has(uid):
+		return {}
+	var out := (pending_tabletop_gifts[uid] as Dictionary).duplicate(true)
+	pending_tabletop_gifts.erase(uid)
+	return out
+
+
+func list_pending_tabletop_gifts() -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	var ks := pending_tabletop_gifts.keys()
+	ks.sort()
+	for k in ks:
+		if pending_tabletop_gifts[k] is Dictionary:
+			out.append((pending_tabletop_gifts[k] as Dictionary).duplicate(true))
+	return out
+
+
+func has_delivered_tabletop_drop_uid(drop_uid: String) -> bool:
+	var uid := drop_uid.strip_edges()
+	if uid.is_empty():
+		return false
+	return delivered_tabletop_drop_uids.has(uid)
+
+
+func mark_tabletop_drop_uid_delivered(drop_uid: String) -> void:
+	var uid := drop_uid.strip_edges()
+	if uid.is_empty():
+		return
+	if not delivered_tabletop_drop_uids.has(uid):
+		delivered_tabletop_drop_uids.append(uid)
+	while delivered_tabletop_drop_uids.size() > MAX_DELIVERED_TABLETOP_DROP_UIDS:
+		delivered_tabletop_drop_uids.remove_at(0)
 
 
 func _read_strict_int(d: Dictionary, key: String, default_val: int, err_tag: String) -> int:
@@ -1557,6 +1621,52 @@ func from_dict(d: Dictionary) -> void:
 				})
 		else:
 			_import_errors.append("invalid_harbor_escrow_type")
+
+	pending_tabletop_gifts.clear()
+	if d.has("pending_tabletop_gifts"):
+		var raw_ptg: Variant = d.get("pending_tabletop_gifts")
+		if raw_ptg is Dictionary:
+			for du_k in (raw_ptg as Dictionary).keys():
+				if pending_tabletop_gifts.size() >= MAX_PENDING_TABLETOP_GIFTS:
+					break
+				var duid := String(du_k).strip_edges()
+				var rec_v: Variant = (raw_ptg as Dictionary)[du_k]
+				if duid.is_empty() or not (rec_v is Dictionary):
+					_import_errors.append("invalid_pending_tabletop_gift_entry")
+					continue
+				var rd := (rec_v as Dictionary).duplicate(true)
+				var bref_v: Variant = rd.get("box_ref", null)
+				if not (bref_v is Dictionary) or String((bref_v as Dictionary).get("manifest_hash", "")).strip_edges().length() != 64:
+					_import_errors.append("invalid_pending_tabletop_gift_ref")
+					continue
+				rd["drop_uid"] = duid
+				rd["qty"] = clampi(int(rd.get("qty", 1)), 1, 99)
+				rd["variant"] = String(rd.get("variant", "")).strip_edges()
+				rd["claimed_ms"] = maxi(0, int(rd.get("claimed_ms", 0)))
+				rd["status"] = String(rd.get("status", "retry_needed")).strip_edges()
+				rd["last_error"] = String(rd.get("last_error", "")).strip_edges()
+				if not (rd.get("meta") is Dictionary):
+					rd["meta"] = {}
+				if not (rd.get("granted_item") is Dictionary):
+					rd["granted_item"] = {}
+				pending_tabletop_gifts[duid] = rd
+		else:
+			_import_errors.append("invalid_pending_tabletop_gifts_type")
+
+	delivered_tabletop_drop_uids.clear()
+	if d.has("delivered_tabletop_drop_uids"):
+		var raw_dtd: Variant = d.get("delivered_tabletop_drop_uids")
+		if raw_dtd is Array:
+			var seen_dtd: Dictionary = {}
+			for dv in (raw_dtd as Array):
+				var ds := String(dv).strip_edges()
+				if not ds.is_empty() and not seen_dtd.has(ds):
+					seen_dtd[ds] = true
+					delivered_tabletop_drop_uids.append(ds)
+			while delivered_tabletop_drop_uids.size() > MAX_DELIVERED_TABLETOP_DROP_UIDS:
+				delivered_tabletop_drop_uids.remove_at(0)
+		else:
+			_import_errors.append("invalid_delivered_tabletop_drop_uids_type")
 	_refresh_active_plus_card_labels()
 
 
@@ -1591,4 +1701,8 @@ func validate_state() -> Array[String]:
 		errs.append("invalid_focus_elapsed")
 	if not unlocked_prefixes.has(equipped_prefix) or not unlocked_suffixes.has(equipped_suffix):
 		errs.append("unowned_equipped_title")
+	if pending_tabletop_gifts.size() > MAX_PENDING_TABLETOP_GIFTS:
+		errs.append("pending_tabletop_gifts_exceed_cap")
+	if delivered_tabletop_drop_uids.size() > MAX_DELIVERED_TABLETOP_DROP_UIDS:
+		errs.append("delivered_tabletop_drop_uids_exceed_cap")
 	return errs

@@ -838,8 +838,8 @@ class TestMcpAndPackagerAndLinter(unittest.TestCase):
         m4_errs = linter.check_m4_catalog_capability_rpc_sdk_parity(vroot)
         self.assertEqual(m4_errs, [], f"M4b parity errors: {m4_errs}")
 
-        # 2. All 5 singleplayer consolidated capabilities must exist with exact schema parity
-        expected_verbs = {"tend", "share_meal", "social_cue", "sketch_studio", "curate_space"}
+        # 2. All 6 consolidated capabilities (5 singleplayer + tabletop) must exist with exact schema parity
+        expected_verbs = {"tend", "share_meal", "social_cue", "sketch_studio", "curate_space", "tabletop"}
         self.assertEqual(set(MaiValleyResidentClient.ISLE_VERB_SCHEMAS.keys()), expected_verbs)
         self.assertEqual(set(mcp.VERB_SCHEMAS.keys()), expected_verbs)
         self.assertEqual(MaiValleyResidentClient.ISLE_VERB_SCHEMAS, mcp.VERB_SCHEMAS)
@@ -987,6 +987,215 @@ class TestMcpAndPackagerAndLinter(unittest.TestCase):
         self.assertEqual(len(view["room_drafts"]), 1)
         self.assertEqual(view["exhibition"]["season_key"], "2026_spring")
         self.assertEqual(len(view["sketches"]), 1)
+
+    def test_sdk_tabletop_payloads_and_validation(self) -> None:
+        recorded: list[dict] = []
+
+        def _capture(conn: socket.socket, _stop: threading.Event) -> None:
+            buf = b""
+            while True:
+                chunk = conn.recv(4096)
+                if not chunk:
+                    return
+                buf += chunk
+                while b"\n" in buf:
+                    line, buf = buf.split(b"\n", 1)
+                    req = json.loads(line.decode("utf-8"))
+                    recorded.append(req)
+                    reply = json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": {"ok": True}}) + "\n"
+                    conn.sendall(reply.encode("utf-8"))
+
+        srv = _FakeTcpServer(_capture)
+        try:
+            with MaiValleyResidentClient(port=srv.port, timeout=2.0) as cli:
+                cli.lease_id = "lease_clover_tt"
+                self.assertTrue(cli.tabletop("list_boxes", request_id="tt_1")["ok"])
+                self.assertTrue(cli.tabletop("inspect_box", box_id="box_tidebridge_v1", request_id="tt_2")["ok"])
+                self.assertTrue(
+                    cli.tabletop(
+                        "open_table",
+                        box_id="box_tidebridge_v1",
+                        game_id="tide_beacon_race",
+                        play_mode="rules",
+                        request_id="tt_3",
+                    )["ok"]
+                )
+                self.assertTrue(
+                    cli.tabletop("join_table", table_id="tbl_0001", role="spectator", request_id="tt_4")["ok"]
+                )
+                self.assertTrue(
+                    cli.tabletop("respond_invite", invite_id="inv_0001", accept=True, role="seat", request_id="tt_5")[
+                        "ok"
+                    ]
+                )
+                self.assertTrue(
+                    cli.tabletop(
+                        "act",
+                        table_id="tbl_0001",
+                        req_id="move_1",
+                        expected_rev=1,
+                        control_gen=0,
+                        action={"op": "roll_dice", "die_id": "tide_weather_die"},
+                        request_id="tt_6",
+                    )["ok"]
+                )
+                # Auto-generated request_id works when omitted
+                self.assertTrue(cli.tabletop("list_tables")["ok"])
+
+                # Local validation catches invalid ops and missing mandatory act bindings
+                for bad_args in (
+                    ("unknown_op", {}),
+                    ("inspect_box", {}),
+                    ("create_box", {"box": "not_a_dict"}),
+                    ("respond_invite", {"invite_id": "inv_1", "accept": "yes"}),
+                    ("join_table", {"table_id": "tbl_1", "role": "judge"}),
+                    ("open_table", {"box_id": "box_1", "play_mode": "chaos"}),
+                    ("act", {"table_id": "tbl_1", "expected_rev": 1, "control_gen": 0, "action": {"op": "end_turn"}}),
+                    ("act", {"table_id": "tbl_1", "req_id": "r1", "control_gen": 0, "action": {"op": "end_turn"}}),
+                    ("act", {"table_id": "tbl_1", "req_id": "r1", "expected_rev": 1, "action": {"op": "end_turn"}}),
+                    ("act", {"table_id": "tbl_1", "req_id": "r1", "expected_rev": True, "control_gen": 0, "action": {"op": "end_turn"}}),
+                ):
+                    with self.assertRaises(ValueError, msg=f"expected ValueError for {bad_args}"):
+                        cli.tabletop(bad_args[0], request_id="tt_bad", **bad_args[1])
+
+            self.assertEqual(len(recorded), 7)
+            self.assertTrue(all(r["params"]["verb"] == "tabletop" for r in recorded))
+            self.assertEqual(
+                recorded[5]["params"]["args"],
+                {
+                    "op": "act",
+                    "table_id": "tbl_0001",
+                    "req_id": "move_1",
+                    "expected_rev": 1,
+                    "control_gen": 0,
+                    "action": {"op": "roll_dice", "die_id": "tide_weather_die"},
+                },
+            )
+        finally:
+            srv.close()
+
+    def test_mcp_tabletop_verb_heartbeat_retains_notifications_and_observe_whitelist(self) -> None:
+        # 1. Both clover & starter_uchi expose tabletop verb in MCP
+        self.assertIn("tabletop", mcp._verbs_for("clover"))
+        self.assertIn("tabletop", mcp._verbs_for("starter_uchi"))
+        self.assertIn("tabletop", mcp._verbs_for("both"))
+        tools_clover = mcp.tools_for("clover")
+        self.assertIn("tabletop", tools_clover["act"]["inputSchema"]["properties"]["verb"]["enum"])
+        self.assertIn("tabletop", tools_clover["act"]["description"])
+
+        # 2. MCP validate_verb_args enforces mandatory act fields
+        self.assertEqual(
+            mcp.validate_verb_args("clover", "tabletop", {"op": "act", "req_id": "r1", "expected_rev": 1, "control_gen": 0, "action": {"op": "end_turn"}}),
+            {"ok": False, "reason": "missing_table_id"},
+        )
+        self.assertEqual(
+            mcp.validate_verb_args("clover", "tabletop", {"op": "act", "table_id": "t1", "expected_rev": 1, "control_gen": 0, "action": {"op": "end_turn"}}),
+            {"ok": False, "reason": "missing_req_id"},
+        )
+        self.assertEqual(
+            mcp.validate_verb_args("clover", "tabletop", {"op": "act", "table_id": "t1", "req_id": "r1", "control_gen": 0, "action": {"op": "end_turn"}}),
+            {"ok": False, "reason": "missing_expected_rev"},
+        )
+        self.assertEqual(
+            mcp.validate_verb_args("clover", "tabletop", {"op": "act", "table_id": "t1", "req_id": "r1", "expected_rev": 1, "action": {"op": "end_turn"}}),
+            {"ok": False, "reason": "missing_control_gen"},
+        )
+        self.assertIsNone(
+            mcp.validate_verb_args(
+                "starter_uchi",
+                "tabletop",
+                {"op": "act", "table_id": "t1", "req_id": "r1", "expected_rev": 1, "control_gen": 0, "action": {"op": "end_turn"}},
+            )
+        )
+
+        # 3. Heartbeat MUST retain tabletop_* and harbor_* notifications (bounded to 24) and return them in read("observe")!
+        slot = mcp._SingleSlot("clover", single_mode=True)
+        fake_cli = mock.Mock()
+        fake_cli.lease_id = "lease_tt_1"
+        fake_cli.pending_notifications = mcp.deque(maxlen=64)
+        fake_cli.heartbeat.return_value = {"ok": True}
+        fake_cli.observe.return_value = {
+            "isle": {
+                "scene": {"site": "outdoors"},
+                "tabletop": {
+                    "active_table_id": "tbl_0001",
+                    "role": "seat",
+                    "game_id": "tide_beacon_race",
+                    "play_mode": "rules",
+                    "phase": "action",
+                    "state_rev": 4,
+                    "is_my_turn": True,
+                    "control_gen": 0,
+                    "legal_action_count": 3,
+                    "pending_invites": [{"invite_id": "inv_0009", "table_id": "tbl_0002"}],
+                    "known_box_count": 2,
+                    "starter_box_ready": True,
+                },
+            }
+        }
+        slot.client = fake_cli
+
+        # Push 1 irrelevant passive notification + 26 high-value tabletop/harbor notifications across two heartbeats
+        fake_cli.pending_notifications.append(
+            {"jsonrpc": "2.0", "method": "resident.wake", "params": {"kind": "ambient_change", "cursor": 1}}
+        )
+        for i in range(20):
+            fake_cli.pending_notifications.append(
+                {
+                    "jsonrpc": "2.0",
+                    "method": "resident.wake",
+                    "params": {"kind": "harbor_earshot_batch", "seq": i},
+                }
+            )
+        slot.heartbeat_once()
+        # pending_notifications drained, irrelevant dropped, 20 harbor_* retained
+        self.assertEqual(len(fake_cli.pending_notifications), 0)
+        self.assertEqual(len(slot._retained_notifications), 20)
+
+        # Second heartbeat arrives with 6 more tabletop_* notifications -> bounded to latest 24!
+        for j in range(4):
+            fake_cli.pending_notifications.append(
+                {
+                    "jsonrpc": "2.0",
+                    "method": "resident.wake",
+                    "params": {"kind": "tabletop_turn", "table_id": "tbl_0001", "state_rev": j + 1},
+                }
+            )
+        fake_cli.pending_notifications.append(
+            {
+                "jsonrpc": "2.0",
+                "method": "resident.wake",
+                "params": {"kind": "tabletop_invite", "table_id": "tbl_0002", "invite_id": "inv_0009"},
+            }
+        )
+        fake_cli.pending_notifications.append(
+            {
+                "jsonrpc": "2.0",
+                "method": "resident.wake",
+                "params": {"kind": "tabletop_ended", "table_id": "tbl_0000", "winner": "seat_0"},
+            }
+        )
+        slot.heartbeat_once()
+        self.assertEqual(len(fake_cli.pending_notifications), 0)
+        self.assertEqual(len(slot._retained_notifications), mcp.MAX_RETAINED_NOTIFICATIONS)
+
+        # read("observe") surfaces BOTH retained notifications AND the tabletop summary whitelist!
+        obs = slot.read("observe")
+        self.assertTrue(obs["ok"])
+        self.assertIn("tabletop", obs)
+        self.assertEqual(obs["tabletop"]["active_table_id"], "tbl_0001")
+        self.assertTrue(obs["tabletop"]["is_my_turn"])
+        self.assertEqual(obs["tabletop"]["pending_invites"][0]["invite_id"], "inv_0009")
+        self.assertEqual(len(obs["notifications"]), mcp.MAX_RETAINED_NOTIFICATIONS)
+        kinds = [n["params"]["kind"] for n in obs["notifications"]]
+        self.assertNotIn("ambient_change", kinds)
+        self.assertIn("tabletop_turn", kinds)
+        self.assertIn("tabletop_invite", kinds)
+        self.assertIn("tabletop_ended", kinds)
+        # Subsequent read("observe") drains retained queue cleanly while tabletop summary stays re-readable!
+        obs2 = slot.read("observe")
+        self.assertEqual(obs2["notifications"], [])
+        self.assertEqual(obs2["tabletop"]["pending_invites"][0]["invite_id"], "inv_0009")
 
     def test_mcp_stdio_null_params_null_args_and_bool_id(self) -> None:
         requests = "\n".join(

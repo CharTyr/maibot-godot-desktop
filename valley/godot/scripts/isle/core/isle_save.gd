@@ -267,8 +267,73 @@ func read_blob_verified(slot_name: String, bp_hash: String) -> Dictionary:
 	return {"ok": true, "data": d}
 
 
+static func _collect_ugc_registry_hashes(ugc_m: Dictionary, out: Dictionary) -> void:
+	## Unified blob hash collector for both UGC furniture defs AND tabletop box manifests/bundles.
+	var defs_v: Variant = ugc_m.get("defs", {})
+	if defs_v is Dictionary:
+		for dk in (defs_v as Dictionary).keys():
+			var dv: Variant = (defs_v as Dictionary)[dk]
+			if dv is Dictionary:
+				var h := String((dv as Dictionary).get("bp_hash", "")).strip_edges().to_lower()
+				if _is_sha256_hex(h):
+					out[h] = true
+	var boxes_v: Variant = ugc_m.get("tabletop_boxes", {})
+	if boxes_v is Dictionary:
+		for bk in (boxes_v as Dictionary).keys():
+			var bv: Variant = (boxes_v as Dictionary)[bk]
+			if not (bv is Dictionary):
+				continue
+			var bd := bv as Dictionary
+			for single_k in ["manifest_hash", "box_version_hash", "source_manifest_hash"]:
+				var sh := String(bd.get(single_k, "")).strip_edges().to_lower()
+				if _is_sha256_hex(sh):
+					out[sh] = true
+			var lin_v: Variant = bd.get("lineage", null)
+			if lin_v is Dictionary:
+				var ffh := String((lin_v as Dictionary).get("forked_from_hash", "")).strip_edges().to_lower()
+				if _is_sha256_hex(ffh):
+					out[ffh] = true
+			if bool(bd.get("appearance_blob_stored", false)):
+				var ah := String(bd.get("appearance_bp_hash", "")).strip_edges().to_lower()
+				if _is_sha256_hex(ah):
+					out[ah] = true
+			for list_k in ["sketch_bundle_hashes", "layout_bundle_hashes"]:
+				var lv: Variant = bd.get(list_k, [])
+				if lv is Array:
+					for hv in (lv as Array):
+						var lh := String(hv).strip_edges().to_lower()
+						if _is_sha256_hex(lh):
+							out[lh] = true
+
+
+static func _collect_nook_miles_pending_tabletop_hashes(nm_m: Dictionary, out: Dictionary) -> void:
+	## Protects partially downloaded or pending recipient tabletop gift blobs from orphan sweep across restarts.
+	var ptg_v: Variant = nm_m.get("pending_tabletop_gifts", {})
+	if not (ptg_v is Dictionary):
+		return
+	for dk in (ptg_v as Dictionary).keys():
+		var rec_v: Variant = (ptg_v as Dictionary)[dk]
+		if not (rec_v is Dictionary):
+			continue
+		var bref_v: Variant = (rec_v as Dictionary).get("box_ref", null)
+		if not (bref_v is Dictionary):
+			continue
+		var bref := bref_v as Dictionary
+		for single_k in ["manifest_hash", "box_version_hash", "source_manifest_hash", "appearance_bp_hash"]:
+			var sh := String(bref.get(single_k, "")).strip_edges().to_lower()
+			if _is_sha256_hex(sh):
+				out[sh] = true
+		for list_k in ["sketch_bundle_hashes", "layout_bundle_hashes"]:
+			var lv: Variant = bref.get(list_k, [])
+			if lv is Array:
+				for hv in (lv as Array):
+					var lh := String(hv).strip_edges().to_lower()
+					if _is_sha256_hex(lh):
+						out[lh] = true
+
+
 func collect_slot_ugc_hashes(slot_name: String) -> Dictionary:
-	## Collects the UNION of bp_hashes referenced by BOTH valid primary AND valid backup saves so orphan sweep NEVER deletes backup/primary blueprints!
+	## Collects the UNION of bp_hashes & tabletop box bundle hashes referenced by BOTH valid primary AND valid backup saves so orphan sweep NEVER deletes backup/primary blueprints or tabletop bundles!
 	var keep: Dictionary = {}
 	for path_s in [primary_path(slot_name), backup_path(slot_name)]:
 		if not FileAccess.file_exists(path_s):
@@ -279,12 +344,9 @@ func collect_slot_ugc_hashes(slot_name: String) -> Dictionary:
 		var w := chk.get("world", {}) as Dictionary
 		var mods := w.get("modules", {}) as Dictionary
 		var ugc_m := mods.get("ugc_registry", {}) as Dictionary
-		var defs_d := ugc_m.get("defs", {}) as Dictionary
-		for dk in defs_d.keys():
-			if defs_d[dk] is Dictionary:
-				var h := String((defs_d[dk] as Dictionary).get("bp_hash", "")).strip_edges().to_lower()
-				if _is_sha256_hex(h):
-					keep[h] = true
+		_collect_ugc_registry_hashes(ugc_m, keep)
+		var nm_m := mods.get("nook_miles", {}) as Dictionary if (mods.get("nook_miles") is Dictionary) else {}
+		_collect_nook_miles_pending_tabletop_hashes(nm_m, keep)
 	return keep
 
 
@@ -1206,15 +1268,15 @@ func delete_slot(slot_name: String) -> Dictionary:
 
 
 static func _extract_world_ugc_hashes(world_d: Dictionary) -> Array[String]:
-	var out: Array[String] = []
+	var keep: Dictionary = {}
 	var mods: Dictionary = world_d.get("modules", {}) as Dictionary if (world_d.get("modules") is Dictionary) else {}
 	var ugc_m: Dictionary = mods.get("ugc_registry", {}) as Dictionary if (mods.get("ugc_registry") is Dictionary) else {}
-	var defs_d: Dictionary = ugc_m.get("defs", {}) as Dictionary if (ugc_m.get("defs") is Dictionary) else {}
-	for dk in defs_d.keys():
-		if defs_d[dk] is Dictionary:
-			var h := String((defs_d[dk] as Dictionary).get("bp_hash", "")).strip_edges().to_lower()
-			if _is_sha256_hex(h) and not out.has(h):
-				out.append(h)
+	_collect_ugc_registry_hashes(ugc_m, keep)
+	var nm_m: Dictionary = mods.get("nook_miles", {}) as Dictionary if (mods.get("nook_miles") is Dictionary) else {}
+	_collect_nook_miles_pending_tabletop_hashes(nm_m, keep)
+	var out: Array[String] = []
+	for hk in keep.keys():
+		out.append(String(hk))
 	out.sort()
 	return out
 

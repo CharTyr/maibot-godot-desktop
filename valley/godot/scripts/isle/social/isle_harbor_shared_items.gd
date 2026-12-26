@@ -20,6 +20,7 @@ const IsleTreesScript = preload("res://scripts/isle/activities/isle_trees.gd")
 const IsleHabitatsScript = preload("res://scripts/isle/activities/isle_habitats.gd")
 const IsleUgcValidatorScript = preload("res://scripts/isle/agents/isle_ugc_validator.gd")
 const IsleSaveScript = preload("res://scripts/isle/core/isle_save.gd")
+const IsleTabletopSchemaScript = preload("res://scripts/isle/tabletop/isle_tabletop_schema.gd")
 
 const MAX_FURN_PER_PLAYER: int = 2
 const MAX_DROPS_PER_PLAYER: int = 5
@@ -80,6 +81,7 @@ var _remote_bp_item_ids: Dictionary = {} # bp_hash -> ephemeral item_id
 var _remote_bp_rejected: Dictionary = {} # bp_hash -> reject_reason
 var _pending_furn_bp_uids: Dictionary = {} # bp_hash -> Array[String furn_uid]
 var _pending_gift_bp_claims: Dictionary = {} # bp_hash -> Array[Dictionary claim_ctx]
+var _pending_tabletop_gift_downloads: Dictionary = {} # recovery_id -> Dictionary {recovery_id, box_ref, required_hashes, collected_blobs, missing_hashes, granted_item, meta, status}
 
 
 func setup(
@@ -106,6 +108,25 @@ func setup(
 	home = p_home
 	nook_miles = p_nook_miles
 	session = p_session
+	if net_client != null and net_client is Object and net_client.has_signal("welcome_received"):
+		var cb := Callable(self, "_on_net_welcome_retry_tabletop_gifts")
+		if not net_client.is_connected("welcome_received", cb):
+			net_client.connect("welcome_received", cb)
+	call_deferred("_auto_retry_pending_tabletop_gifts_after_boot")
+
+
+func _on_net_welcome_retry_tabletop_gifts(_msg: Dictionary) -> void:
+	_hydrate_pending_tabletop_gifts_from_save()
+	if not _pending_tabletop_gift_downloads.is_empty():
+		retry_pending_tabletop_gift_downloads()
+
+
+func _auto_retry_pending_tabletop_gifts_after_boot() -> void:
+	if session != null and (bool(session.get("read_only")) or bool(session.get("commit_unknown_locked"))):
+		return
+	_hydrate_pending_tabletop_gifts_from_save()
+	if not _pending_tabletop_gift_downloads.is_empty():
+		retry_pending_tabletop_gift_downloads()
 
 
 func ensure_drops_root(parent_node: Node3D) -> Node3D:
@@ -427,6 +448,9 @@ func reconcile_against_welcome(resumed: bool, server_furn: Array, server_drops: 
 	var res: Dictionary = session.commit_op("system", "reconcile_harbor_welcome", do_op) as Dictionary if session != null else do_op.call()
 	if (int(res.get("refunded", 0)) > 0 or int(res.get("consumed", 0)) > 0) and kernel != null and kernel.get("ui_root") != null:
 		kernel.get("ui_root").call("refresh_all_views")
+	_hydrate_pending_tabletop_gifts_from_save()
+	if not _pending_tabletop_gift_downloads.is_empty():
+		retry_pending_tabletop_gift_downloads()
 	return res
 
 
@@ -1026,12 +1050,84 @@ static func _sanitize_drop_meta_for_wire(raw_meta: Dictionary) -> Dictionary:
 		var kl := k.to_lower()
 		if kl in ["sell_price", "bells_value", "sell_price_override", "harbor_gift", "locked", "__proto__", "constructor", "prototype"] or kl.begins_with("gift_from_"):
 			continue
+		if k == "tabletop_box_ref" and raw_meta[k_v] is Dictionary:
+			out[k] = (raw_meta[k_v] as Dictionary).duplicate(true)
+			continue
 		var v: Variant = raw_meta[k_v]
 		if v is bool or v is int or v is String:
 			out[k] = v
 		elif v is float and is_finite(float(v)):
 			out[k] = float(v)
 	return out
+
+
+func _resolve_tabletop_box_id_for_slot(slot_dict: Dictionary) -> String:
+	var raw_m: Variant = slot_dict.get("meta", {})
+	if raw_m is Dictionary:
+		var bid := String((raw_m as Dictionary).get("tabletop_box_id", "")).strip_edges()
+		if not bid.is_empty():
+			return bid
+		var ref_v: Variant = (raw_m as Dictionary).get("tabletop_box_ref", null)
+		if ref_v is Dictionary:
+			var bid2 := String((ref_v as Dictionary).get("box_id", "")).strip_edges()
+			if not bid2.is_empty():
+				return bid2
+	var iid := String(slot_dict.get("id", "")).strip_edges()
+	if ugc_registry != null and ugc_registry.has_method("find_tabletop_box_id_by_item_id"):
+		return String(ugc_registry.call("find_tabletop_box_id_by_item_id", iid))
+	return ""
+
+
+static func _build_tabletop_box_ref_from_bundle_set(bundle_set: Dictionary) -> Dictionary:
+	var manifest: Dictionary = bundle_set.get("manifest", {}) as Dictionary
+	var meta: Dictionary = bundle_set.get("meta", {}) as Dictionary
+	var board: Dictionary = manifest.get("board", {}) as Dictionary
+	var lin: Dictionary = manifest.get("lineage", {}) as Dictionary
+	var m_hash := String(bundle_set.get("manifest_hash", meta.get("manifest_hash", ""))).strip_edges().to_lower()
+	var sk_out: Array[String] = []
+	for sh in (board.get("sketch_bundle_hashes", []) as Array):
+		var s := String(sh).strip_edges().to_lower()
+		if IsleSaveScript._is_sha256_hex(s):
+			sk_out.append(s)
+	var ly_out: Array[String] = []
+	for lh in (board.get("layout_bundle_hashes", []) as Array):
+		var l := String(lh).strip_edges().to_lower()
+		if IsleSaveScript._is_sha256_hex(l):
+			ly_out.append(l)
+	var app_h := String(manifest.get("appearance_bp_hash", meta.get("appearance_bp_hash", ""))).strip_edges().to_lower()
+	var blobs_d: Dictionary = bundle_set.get("blobs", {}) as Dictionary if bundle_set.get("blobs") is Dictionary else {}
+	if not IsleSaveScript._is_sha256_hex(app_h) or (not blobs_d.is_empty() and not blobs_d.has(app_h)):
+		app_h = ""
+	var orig_fp := String(lin.get("original_author_fp", "")).strip_edges().to_lower()
+	if not IsleHarborIdentityScript.is_valid_fp_id(orig_fp):
+		orig_fp = "hb_7469646562726964"
+	var orig_name := String(lin.get("original_author_name", "工坊")).strip_edges().substr(0, 32)
+	if orig_name.is_empty():
+		orig_name = "工坊"
+	var src_h := String(bundle_set.get("source_manifest_hash", meta.get("source_manifest_hash", lin.get("forked_from_hash", "")))).strip_edges().to_lower()
+	var out_ref := {
+		"box_id": String(manifest.get("box_id", meta.get("box_id", ""))).strip_edges().substr(0, 64),
+		"box_version_hash": m_hash,
+		"manifest_hash": m_hash,
+		"sketch_bundle_hashes": sk_out,
+		"layout_bundle_hashes": ly_out,
+		"title": String(manifest.get("title", "桌游盒")).strip_edges().substr(0, 48),
+		"license": String(manifest.get("license", "play_only")).strip_edges(),
+		"original_author_fp": orig_fp,
+		"original_author_name": orig_name,
+		"appearance_bp_hash": app_h,
+	}
+	if IsleSaveScript._is_sha256_hex(src_h):
+		out_ref["source_manifest_hash"] = src_h
+	return out_ref
+
+
+func _is_net_online_for_drop() -> bool:
+	if net_client == null:
+		return false
+	if bool(net_client.call("is_connected_online")):
+		return true
+	return bool(net_client.get("record_sent_for_test")) and String(net_client.get("net_state")) == "connected"
 
 
 func request_drop_from_pocket(slot_idx: int, player_cell: Vector2i, facing_dir: Vector2i, explicit_cell: Vector2i = Vector2i(-99999, -99999)) -> Dictionary:
@@ -1043,7 +1139,7 @@ func drop_gift_from_pocket(slot_idx: int, player_cell: Vector2i, facing_dir: Vec
 		return {"ok": false, "reason": "not_at_harbor"}
 	if is_in_harbor_interior():
 		return {"ok": false, "reason": "indoor_no_place", "toast": "咖啡馆室内不能摆放或丢放私人物品，请到户外空地操作"}
-	if net_client == null or not bool(net_client.call("is_connected_online")):
+	if not _is_net_online_for_drop():
 		return {"ok": false, "reason": "offline_no_drop", "toast": "连入海港在线航线后，才可将礼物放在地上赠予其他旅人"}
 	if pockets == null or nook_miles == null or db == null:
 		return {"ok": false, "reason": "not_ready"}
@@ -1073,7 +1169,20 @@ func drop_gift_from_pocket(slot_idx: int, player_cell: Vector2i, facing_dir: Vec
 	var var_s := String(sd.get("variant", ""))
 	var raw_meta: Variant = sd.get("meta", {})
 	var wire_meta := _sanitize_drop_meta_for_wire(raw_meta as Dictionary if (raw_meta is Dictionary) else {})
-	var bp_hash := _prepare_ugc_blueprint_blob_hash(iid)
+	var tabletop_box_id := _resolve_tabletop_box_id_for_slot(sd)
+	var tabletop_blobs: Dictionary = {}
+	var tabletop_ref: Dictionary = {}
+	if not tabletop_box_id.is_empty():
+		if ugc_registry == null or not ugc_registry.has_method("get_tabletop_box_bundle_set"):
+			return {"ok": false, "reason": "tabletop_box_unavailable", "toast": "桌游盒素材尚未就绪，暂无法赠出"}
+		var bset: Dictionary = ugc_registry.call("get_tabletop_box_bundle_set", tabletop_box_id) as Dictionary
+		if not bool(bset.get("ok", false)):
+			return {"ok": false, "reason": "tabletop_bundle_missing", "toast": "桌游盒数据包不完整，暂无法赠出"}
+		tabletop_ref = _build_tabletop_box_ref_from_bundle_set(bset)
+		tabletop_blobs = (bset.get("blobs", {}) as Dictionary).duplicate(true)
+		wire_meta["tabletop_box_ref"] = tabletop_ref
+		wire_meta.erase("tabletop_box_id")
+	var bp_hash := "" if not tabletop_box_id.is_empty() else _prepare_ugc_blueprint_blob_hash(iid)
 
 	_seq += 1
 	var client_drop_id := "hd_%d_%d" % [Time.get_ticks_usec(), _seq]
@@ -1116,6 +1225,34 @@ func drop_gift_from_pocket(slot_idx: int, player_cell: Vector2i, facing_dir: Vec
 		wire_item["variant"] = var_s
 	if not wire_meta.is_empty():
 		wire_item["meta"] = wire_meta
+
+	if not tabletop_box_id.is_empty():
+		# Advisor Blocker #6: MUST wait for confirmed HTTP 200 on ALL manifest + bundle blobs BEFORE sending item_drop!
+		# On upload failure, atomically refund escrow so ZERO items are ever lost!
+		var gx_f := float(target_cell.x)
+		var gz_f := float(target_cell.y)
+		var upload_res_box := {"ok": true, "pending": true, "client_drop_id": client_drop_id, "cell": target_cell, "awaiting_blob_upload": true}
+		net_client.call("ensure_blobs_uploaded", tabletop_blobs, func(up_res: Dictionary) -> void:
+			if not bool(up_res.get("ok", false)) or not _is_net_online_for_drop():
+				_refund_single_escrow_id(client_drop_id)
+				upload_res_box["ok"] = false
+				upload_res_box["reason"] = String(up_res.get("reason", "blob_upload_failed"))
+				if kernel != null and kernel.get("ui_root") != null:
+					kernel.get("ui_root").call("show_toast", "桌游盒素材上传失败，已退回口袋，请稍后重试")
+					kernel.get("ui_root").call("refresh_all_views")
+				return
+			_pending_mutations.append({
+				"op": "item_drop",
+				"escrow_id": client_drop_id,
+				"item_id": iid,
+				"gx": target_cell.x,
+				"gz": target_cell.y,
+				"client_drop_id": client_drop_id,
+			})
+			net_client.call("send_item_drop", client_drop_id, wire_item, gx_f, gz_f)
+			upload_res_box["awaiting_blob_upload"] = false
+		)
+		return upload_res_box
 
 	_pending_mutations.append({
 		"op": "item_drop",
@@ -1279,7 +1416,13 @@ func on_drop_claimed(msg: Dictionary) -> void:
 	if owner_fp == my_fp and claimer_fp != my_fp:
 		if nook_miles != null:
 			var clear_op := func() -> Dictionary:
-				nook_miles.remove_harbor_escrow_by_drop(client_drop_id, drop_uid)
+				var removed_e: Dictionary = nook_miles.remove_harbor_escrow_by_drop(client_drop_id, drop_uid)
+				if not removed_e.is_empty() and ugc_registry != null and ugc_registry.has_method("mark_tabletop_box_gifted_out"):
+					var snap_v: Variant = removed_e.get("slot_snapshot", {})
+					if snap_v is Dictionary:
+						var gifted_bid := _resolve_tabletop_box_id_for_slot(snap_v as Dictionary)
+						if not gifted_bid.is_empty():
+							ugc_registry.call("mark_tabletop_box_gifted_out", gifted_bid)
 				return {"ok": true}
 			if session != null:
 				session.commit_op("player", "harbor_gift_given_settled", clear_op)
@@ -1313,10 +1456,10 @@ func on_drop_claimed(msg: Dictionary) -> void:
 
 	# Case 3: I won the atomic claim for SOMEONE ELSE's gift!
 	if claimer_fp == my_fp and owner_fp != my_fp:
-		_accept_won_harbor_gift(granted_item)
+		_accept_won_harbor_gift(granted_item, drop_uid)
 
 
-func _accept_won_harbor_gift(granted_item: Dictionary) -> void:
+func _accept_won_harbor_gift(granted_item: Dictionary, drop_uid: String = "") -> void:
 	if granted_item.is_empty():
 		return
 	var iid := String(granted_item.get("id", "")).strip_edges()
@@ -1328,6 +1471,14 @@ func _accept_won_harbor_gift(granted_item: Dictionary) -> void:
 	# Enforce anti-laundering gift signature unconditionally
 	meta_d["harbor_gift"] = true
 	meta_d["sell_price_override"] = 0
+
+	# Dedicated recoverable tabletop box gift path (NEVER degrades to furn_camp_stool or loses gift!)
+	if meta_d.get("tabletop_box_ref") is Dictionary:
+		var box_ref := (meta_d["tabletop_box_ref"] as Dictionary).duplicate(true)
+		var mh := String(box_ref.get("manifest_hash", "")).strip_edges().to_lower()
+		if IsleSaveScript._is_sha256_hex(mh):
+			_begin_tabletop_gift_recovery(granted_item, box_ref, meta_d, qty, var_s, drop_uid)
+			return
 
 	# If gift is a custom UGC item with bp_hash not yet registered permanently in local ugc_registry:
 	if iid.begins_with("ugc_") and bp_hash.length() == 64 and (ugc_registry == null or not ugc_registry.defs.has(iid)):
@@ -1434,6 +1585,7 @@ func on_blob_ready(blob_hash: String, data: Dictionary) -> void:
 			var cl := cl_v as Dictionary
 			var perm_iid := _register_permanent_gifted_ugc(h, data, cl.get("meta", {}) as Dictionary)
 			_commit_received_harbor_gift(perm_iid, int(cl.get("qty", 1)), String(cl.get("variant", "")), cl.get("meta", {}) as Dictionary)
+	_on_tabletop_gift_blob_ready(h, data)
 
 
 func on_blob_failed(blob_hash: String, reason: String) -> void:
@@ -1446,6 +1598,352 @@ func on_blob_failed(blob_hash: String, reason: String) -> void:
 		for cl_v in claims:
 			var cl := cl_v as Dictionary
 			_commit_received_harbor_gift(FALLBACK_FURN_ITEM_ID, int(cl.get("qty", 1)), String(cl.get("variant", "")), cl.get("meta", {}) as Dictionary)
+	_on_tabletop_gift_blob_failed(h, reason)
+
+
+# ==============================================================================
+# Recoverable Tabletop Box Gift Restoration (P0 Crash-Safe Persistent Queue)
+# Persists pending recipient deliveries by drop_uid inside v8 nook_miles
+# (`pending_tabletop_gifts` + bounded `delivered_tabletop_drop_uids`) BEFORE
+# downloading blobs, and ONLY clears once all required blobs verify & commit!
+# Preserves real original_author + lineage + license, can_edit=false, 0G unsellable,
+# and retries across reboots/reconnects WITHOUT ever degrading to furn_camp_stool!
+# ==============================================================================
+static func _build_tabletop_gift_required_hashes(box_ref: Dictionary) -> Array[String]:
+	var req_hashes: Array[String] = []
+	var mh := String(box_ref.get("manifest_hash", "")).strip_edges().to_lower()
+	if IsleSaveScript._is_sha256_hex(mh):
+		req_hashes.append(mh)
+	var src_h := String(box_ref.get("source_manifest_hash", "")).strip_edges().to_lower()
+	if IsleSaveScript._is_sha256_hex(src_h) and not req_hashes.has(src_h):
+		req_hashes.append(src_h)
+	for list_k in ["sketch_bundle_hashes", "layout_bundle_hashes"]:
+		var arr_v: Variant = box_ref.get(list_k, [])
+		if arr_v is Array:
+			for hv in (arr_v as Array):
+				var hs := String(hv).strip_edges().to_lower()
+				if IsleSaveScript._is_sha256_hex(hs) and not req_hashes.has(hs):
+					req_hashes.append(hs)
+	var app_h := String(box_ref.get("appearance_bp_hash", "")).strip_edges().to_lower()
+	if IsleSaveScript._is_sha256_hex(app_h) and not req_hashes.has(app_h):
+		req_hashes.append(app_h)
+	return req_hashes
+
+
+func _build_runtime_tabletop_gift_rec(drop_uid: String, persisted: Dictionary) -> Dictionary:
+	var box_ref: Dictionary = (persisted.get("box_ref", {}) as Dictionary).duplicate(true) if persisted.get("box_ref") is Dictionary else {}
+	var mh := String(box_ref.get("manifest_hash", "")).strip_edges().to_lower()
+	var req_hashes := _build_tabletop_gift_required_hashes(box_ref)
+	var app_h := String(box_ref.get("appearance_bp_hash", "")).strip_edges().to_lower()
+	if not IsleSaveScript._is_sha256_hex(app_h):
+		app_h = ""
+	var meta_d: Dictionary = (persisted.get("meta", {}) as Dictionary).duplicate(true) if persisted.get("meta") is Dictionary else {}
+	meta_d["harbor_gift"] = true
+	meta_d["sell_price_override"] = 0
+	return {
+		"recovery_id": drop_uid,
+		"drop_uid": drop_uid,
+		"box_ref": box_ref,
+		"manifest_hash": mh,
+		"required_hashes": req_hashes,
+		"optional_app_hash": app_h,
+		"collected_blobs": {},
+		"missing_hashes": req_hashes.duplicate(),
+		"granted_item": (persisted.get("granted_item", {}) as Dictionary).duplicate(true) if persisted.get("granted_item") is Dictionary else {},
+		"meta": meta_d,
+		"qty": clampi(int(persisted.get("qty", 1)), 1, 99),
+		"variant": String(persisted.get("variant", "")).strip_edges(),
+		"claimed_ms": maxi(0, int(persisted.get("claimed_ms", 0))),
+		"status": String(persisted.get("status", "downloading")).strip_edges(),
+		"last_error": String(persisted.get("last_error", "")).strip_edges(),
+	}
+
+
+func _hydrate_pending_tabletop_gifts_from_save() -> void:
+	if nook_miles == null or not (nook_miles.get("pending_tabletop_gifts") is Dictionary):
+		return
+	var saved_map: Dictionary = nook_miles.pending_tabletop_gifts
+	for du_k in saved_map.keys():
+		var duid := String(du_k).strip_edges()
+		if duid.is_empty():
+			continue
+		if nook_miles.has_delivered_tabletop_drop_uid(duid):
+			_pending_tabletop_gift_downloads.erase(duid)
+			continue
+		var persisted_v: Variant = saved_map[du_k]
+		if not (persisted_v is Dictionary):
+			continue
+		if not _pending_tabletop_gift_downloads.has(duid):
+			_pending_tabletop_gift_downloads[duid] = _build_runtime_tabletop_gift_rec(duid, persisted_v as Dictionary)
+
+
+func _persist_pending_tabletop_gift_status(drop_uid: String, status_s: String, err_s: String) -> void:
+	if nook_miles == null or not nook_miles.pending_tabletop_gifts.has(drop_uid):
+		return
+	var cur: Dictionary = nook_miles.get_pending_tabletop_gift(drop_uid)
+	if String(cur.get("status", "")) == status_s and String(cur.get("last_error", "")) == err_s:
+		return
+	cur["status"] = status_s
+	cur["last_error"] = err_s
+	nook_miles.upsert_pending_tabletop_gift(drop_uid, cur)
+
+
+func _begin_tabletop_gift_recovery(granted_item: Dictionary, box_ref: Dictionary, meta_d: Dictionary, qty: int, var_s: String, drop_uid: String = "") -> void:
+	var mh := String(box_ref.get("manifest_hash", "")).strip_edges().to_lower()
+	var clean_uid := drop_uid.strip_edges()
+	if clean_uid.is_empty():
+		clean_uid = String(meta_d.get("drop_uid", "")).strip_edges()
+	if clean_uid.is_empty():
+		var g_fp := String(meta_d.get("gift_from_fp", "peer")).strip_edges().to_lower()
+		clean_uid = "ttg_%s_%s" % [mh.substr(0, 12), g_fp.substr(0, 12)]
+
+	# Idempotency guard: never deliver the same drop_uid twice across reconnects/restarts!
+	if nook_miles != null and nook_miles.has_delivered_tabletop_drop_uid(clean_uid):
+		_pending_tabletop_gift_downloads.erase(clean_uid)
+		return
+
+	var persist_rec := {
+		"drop_uid": clean_uid,
+		"box_ref": box_ref.duplicate(true),
+		"granted_item": granted_item.duplicate(true),
+		"meta": meta_d.duplicate(true),
+		"qty": clampi(qty, 1, 99),
+		"variant": var_s.strip_edges(),
+		"claimed_ms": int(Time.get_unix_time_from_system() * 1000.0),
+		"status": "downloading",
+		"last_error": "",
+	}
+	# Crash-safe persistence FIRST: commit pending recovery entry to v8 save BEFORE downloading blobs!
+	if nook_miles != null:
+		var persist_op := func() -> Dictionary:
+			if nook_miles.has_delivered_tabletop_drop_uid(clean_uid):
+				return {"ok": true, "already_delivered": true}
+			nook_miles.upsert_pending_tabletop_gift(clean_uid, persist_rec)
+			return {"ok": true, "drop_uid": clean_uid}
+		if session != null and not bool(session.get("read_only")) and not bool(session.get("commit_unknown_locked")):
+			session.commit_op("player", "harbor_gift_tabletop_pending", persist_op)
+		else:
+			persist_op.call()
+
+	if not _pending_tabletop_gift_downloads.has(clean_uid):
+		_pending_tabletop_gift_downloads[clean_uid] = _build_runtime_tabletop_gift_rec(clean_uid, persist_rec)
+	_pump_tabletop_gift_recovery(clean_uid)
+
+
+func _try_collect_cached_blob_for_hash(h: String) -> Dictionary:
+	if net_client != null and bool(net_client.call("has_cached_blob", h)):
+		var d_net: Dictionary = net_client.call("get_cached_blob", h) as Dictionary
+		if IsleTabletopSchemaScript.compute_hash(d_net) == h:
+			return d_net
+	if ugc_registry != null and ugc_registry.has_method("_read_blob_local"):
+		var loc: Dictionary = ugc_registry.call("_read_blob_local", h) as Dictionary
+		if bool(loc.get("ok", false)) and loc.get("data") is Dictionary:
+			var d_loc := loc["data"] as Dictionary
+			if IsleTabletopSchemaScript.compute_hash(d_loc) == h:
+				return d_loc
+	return {}
+
+
+func _pump_tabletop_gift_recovery(rec_id: String) -> Dictionary:
+	_hydrate_pending_tabletop_gifts_from_save()
+	if not _pending_tabletop_gift_downloads.has(rec_id):
+		return {"ok": false, "reason": "unknown_recovery"}
+	if nook_miles != null and nook_miles.has_delivered_tabletop_drop_uid(rec_id):
+		_pending_tabletop_gift_downloads.erase(rec_id)
+		if nook_miles.pending_tabletop_gifts.has(rec_id):
+			var clean_dup := func() -> Dictionary:
+				nook_miles.remove_pending_tabletop_gift(rec_id)
+				return {"ok": true}
+			if session != null and not bool(session.get("read_only")) and not bool(session.get("commit_unknown_locked")):
+				session.commit_op("system", "harbor_gift_tabletop_dedupe_clean", clean_dup)
+			else:
+				clean_dup.call()
+		return {"ok": true, "already_delivered": true}
+
+	var rec := _pending_tabletop_gift_downloads[rec_id] as Dictionary
+	var collected: Dictionary = rec["collected_blobs"] as Dictionary
+	var req_hashes: Array = rec["required_hashes"] as Array
+	var missing: Array[String] = []
+	for hv in req_hashes:
+		var h := String(hv)
+		if collected.has(h):
+			continue
+		var cached := _try_collect_cached_blob_for_hash(h)
+		if not cached.is_empty():
+			collected[h] = cached
+		else:
+			missing.append(h)
+
+	rec["missing_hashes"] = missing
+	if missing.is_empty():
+		return _finalize_tabletop_gift_recovery(rec_id)
+
+	rec["status"] = "downloading"
+	if net_client != null and net_client.has_method("fetch_blob"):
+		for mh_fetch in missing:
+			net_client.call("fetch_blob", mh_fetch)
+	else:
+		rec["status"] = "retry_needed"
+		rec["last_error"] = "offline"
+		_persist_pending_tabletop_gift_status(rec_id, "retry_needed", "offline")
+	return {"ok": true, "pending": true, "missing": missing.duplicate()}
+
+
+func _finalize_tabletop_gift_recovery(rec_id: String) -> Dictionary:
+	if not _pending_tabletop_gift_downloads.has(rec_id):
+		return {"ok": false, "reason": "unknown_recovery"}
+	var rec := _pending_tabletop_gift_downloads[rec_id] as Dictionary
+	var mh := String(rec["manifest_hash"])
+	var collected: Dictionary = rec["collected_blobs"] as Dictionary
+	for req_hv in (rec.get("required_hashes", []) as Array):
+		var rh := String(req_hv)
+		if not collected.has(rh) or not (collected[rh] is Dictionary) or IsleTabletopSchemaScript.compute_hash(collected[rh]) != rh:
+			rec["status"] = "retry_needed"
+			rec["last_error"] = "missing_or_corrupt_blob"
+			_persist_pending_tabletop_gift_status(rec_id, "retry_needed", "missing_or_corrupt_blob")
+			return {"ok": false, "reason": "missing_or_corrupt_blob", "hash": rh}
+	if ugc_registry == null:
+		rec["status"] = "retry_needed"
+		rec["last_error"] = "ugc_registry_missing"
+		_persist_pending_tabletop_gift_status(rec_id, "retry_needed", "ugc_registry_missing")
+		return {"ok": false, "reason": "ugc_registry_missing"}
+
+	var manifest_in := (collected[mh] as Dictionary).duplicate(true)
+	var meta_d := (rec["meta"] as Dictionary).duplicate(true)
+	var giver_fp := String(meta_d.get("gift_from_fp", "")).strip_edges().to_lower()
+	var giver_nm := String(meta_d.get("gift_from_name", "旅人")).strip_edges()
+	var dk := int(kernel.clock.get_current_day_key()) if (kernel != null and kernel.get("clock") != null) else 0
+	var qty_i := clampi(int(rec.get("qty", 1)), 1, 99)
+	var var_s := String(rec.get("variant", ""))
+
+	# Atomic delivery commit: register gifted box + deliver item + remove pending + record delivered drop_uid!
+	var deliver_op := func() -> Dictionary:
+		if nook_miles != null and nook_miles.has_delivered_tabletop_drop_uid(rec_id):
+			nook_miles.remove_pending_tabletop_gift(rec_id)
+			return {"ok": true, "already_delivered": true}
+		var rr: Dictionary = ugc_registry.receive_gifted_tabletop_box(manifest_in, collected, giver_fp, giver_nm, "", dk)
+		if not bool(rr.get("ok", false)):
+			return rr
+		var local_box_id := String(rr.get("box_id", ""))
+		var item_id: String = ugc_registry.call("ensure_tabletop_box_runtime_item", local_box_id)
+		if item_id.is_empty():
+			return {"ok": false, "reason": "runtime_item_failed"}
+		var final_meta := meta_d.duplicate(true)
+		final_meta["harbor_gift"] = true
+		final_meta["sell_price_override"] = 0
+		final_meta["tabletop_box_id"] = local_box_id
+		var snap := {
+			"id": item_id,
+			"qty": qty_i,
+			"durability": -1,
+			"variant": var_s,
+			"meta": final_meta,
+		}
+		var dr := _deliver_snapshot_to_pockets_or_storage(snap)
+		if not bool(dr.get("ok", false)):
+			return dr
+		if nook_miles != null:
+			nook_miles.remove_pending_tabletop_gift(rec_id)
+			nook_miles.mark_tabletop_drop_uid_delivered(rec_id)
+		return {
+			"ok": true,
+			"box_id": local_box_id,
+			"item_id": item_id,
+			"can_edit": false,
+			"dest": String(dr.get("dest", "pockets")),
+			"meta": final_meta,
+		}
+
+	var res: Dictionary = session.commit_op("player", "harbor_gift_deliver_tabletop", deliver_op) as Dictionary if session != null else deliver_op.call()
+	if not bool(res.get("ok", false)):
+		var rsn := String(res.get("reason", "deliver_failed"))
+		rec["status"] = "retry_needed"
+		rec["last_error"] = rsn
+		_persist_pending_tabletop_gift_status(rec_id, "retry_needed", rsn)
+		return res
+
+	_pending_tabletop_gift_downloads.erase(rec_id)
+	if not bool(res.get("already_delivered", false)) and kernel != null and kernel.get("ui_root") != null:
+		var uir: Variant = kernel.get("ui_root")
+		var from_hm := String(meta_d.get("gift_from_home", "")).strip_edges()
+		var from_nm := String(meta_d.get("gift_from_name", "旅人")).strip_edges()
+		var from_lbl := ("%s · %s" % [from_hm, from_nm]) if not from_hm.is_empty() else from_nm
+		if String(res.get("dest", "")) in ["storage", "migration_overflow"]:
+			uir.call("show_toast", "收下来自 %s 的海港桌游盒赠礼（口袋已满，已妥善存入家中储物）" % from_lbl)
+		else:
+			uir.call("show_toast", "收下来自 %s 的海港桌游盒赠礼" % from_lbl)
+		uir.call("refresh_all_views")
+	return res
+
+
+func _on_tabletop_gift_blob_ready(blob_hash: String, data: Dictionary) -> void:
+	_hydrate_pending_tabletop_gifts_from_save()
+	if _pending_tabletop_gift_downloads.is_empty():
+		return
+	var h := blob_hash.strip_edges().to_lower()
+	var ids := _pending_tabletop_gift_downloads.keys()
+	for id_v in ids:
+		var rec_id := String(id_v)
+		if not _pending_tabletop_gift_downloads.has(rec_id):
+			continue
+		var rec := _pending_tabletop_gift_downloads[rec_id] as Dictionary
+		var req_h: Array = rec["required_hashes"] as Array
+		if req_h.has(h):
+			if IsleTabletopSchemaScript.compute_hash(data) == h:
+				(rec["collected_blobs"] as Dictionary)[h] = data.duplicate(true)
+				_pump_tabletop_gift_recovery(rec_id)
+
+
+func _on_tabletop_gift_blob_failed(blob_hash: String, reason: String) -> void:
+	_hydrate_pending_tabletop_gifts_from_save()
+	if _pending_tabletop_gift_downloads.is_empty():
+		return
+	var h := blob_hash.strip_edges().to_lower()
+	var affected := false
+	for rec_id in _pending_tabletop_gift_downloads.keys():
+		var rec := _pending_tabletop_gift_downloads[rec_id] as Dictionary
+		var req_h: Array = rec["required_hashes"] as Array
+		if req_h.has(h):
+			rec["status"] = "retry_needed"
+			rec["last_error"] = reason
+			_persist_pending_tabletop_gift_status(String(rec_id), "retry_needed", reason)
+			affected = true
+	if affected and kernel != null and kernel.get("ui_root") != null:
+		kernel.get("ui_root").call("show_toast", "桌游盒赠礼素材待补齐，已持久化保存，重连后自动恢复")
+
+
+func get_pending_tabletop_gift_downloads() -> Array[Dictionary]:
+	_hydrate_pending_tabletop_gifts_from_save()
+	var out: Array[Dictionary] = []
+	var ks := _pending_tabletop_gift_downloads.keys()
+	ks.sort()
+	for k in ks:
+		var rec := (_pending_tabletop_gift_downloads[k] as Dictionary).duplicate(true)
+		rec.erase("collected_blobs")
+		out.append(rec)
+	return out
+
+
+func retry_pending_tabletop_gift_downloads() -> Dictionary:
+	_hydrate_pending_tabletop_gifts_from_save()
+	var retried := 0
+	var completed := 0
+	var still_pending := 0
+	var ids := _pending_tabletop_gift_downloads.keys()
+	for id_v in ids:
+		var rec_id := String(id_v)
+		retried += 1
+		var r := _pump_tabletop_gift_recovery(rec_id)
+		if bool(r.get("ok", false)) and not bool(r.get("pending", false)):
+			completed += 1
+		else:
+			still_pending += 1
+	return {
+		"ok": true,
+		"retried": retried,
+		"completed": completed,
+		"still_pending": still_pending,
+	}
 
 
 func _pop_pending_mutation(preferred_op: String = "") -> Dictionary:

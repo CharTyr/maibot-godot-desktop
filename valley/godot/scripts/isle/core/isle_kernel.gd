@@ -60,6 +60,9 @@ const IsleHarborExcursionScript = preload("res://scripts/isle/facilities/isle_ha
 const IsleHarborNetClientScript = preload("res://scripts/isle/social/isle_harbor_net_client.gd")
 const IsleHarborPeersScript = preload("res://scripts/isle/social/isle_harbor_peers.gd")
 const IsleHarborSharedItemsScript = preload("res://scripts/isle/social/isle_harbor_shared_items.gd")
+const IsleTabletopSchemaScript = preload("res://scripts/isle/tabletop/isle_tabletop_schema.gd")
+const IsleTabletopStarterScript = preload("res://scripts/isle/tabletop/isle_tabletop_starter.gd")
+const IsleTabletopWorldBridgeScript = preload("res://scripts/isle/tabletop/isle_tabletop_world_bridge.gd")
 const IsleWeatherScript = preload("res://scripts/isle/world/isle_weather.gd")
 const IsleSeaFieldScript = preload("res://scripts/isle/world/isle_sea_field.gd")
 const IsleSwimStateScript = preload("res://scripts/isle/player/isle_swim_state.gd")
@@ -129,6 +132,21 @@ var harbor_identity: IsleHarborIdentityScript = null # Alias to nook_miles.harbo
 var harbor_net: IsleHarborNetClientScript = null
 var harbor_peers: IsleHarborPeersScript = null
 var harbor_shared_items: IsleHarborSharedItemsScript = null
+var tabletop_bridge: IsleTabletopWorldBridgeScript = null
+var _harbor_tables_by_id: Dictionary = {}
+var _harbor_active_table_id: String = ""
+var _harbor_active_table_view: Dictionary = {}
+var _harbor_active_table_box: Dictionary = {}
+var _harbor_pending_table_invites: Array[Dictionary] = []
+var _harbor_table_control_gen: int = 0
+var _harbor_table_ui_requested: bool = false
+var _harbor_last_notified_turn_key: String = ""
+var _harbor_table_hydrate_tid: String = ""
+var _harbor_table_hydrate_manifest_hash: String = ""
+var _harbor_table_hydrate_needed: Dictionary = {}
+var _tabletop_last_weather: String = ""
+var _tabletop_last_time_phase: String = ""
+var _tabletop_last_tide: String = ""
 var _harbor_boot_args: PackedStringArray = PackedStringArray()
 var web_config_override: Dictionary = {} # Test-injectable Web bridge ({search, config, free_wardrobe, freeWardrobe})
 var _web_lifecycle_cb: Variant = null
@@ -502,6 +520,8 @@ func boot(p_game: Node, args: PackedStringArray = PackedStringArray(), p_custom_
 	harbor_shared_items.name = "IsleHarborSharedItems"
 	add_child(harbor_shared_items)
 	harbor_shared_items.setup(self, harbor_net, harbor_identity, harbor_excursion, db, cat_boot, ugc_registry, pockets, home, nook_miles, session)
+	tabletop_bridge = IsleTabletopWorldBridgeScript.new()
+	tabletop_bridge.setup(ugc_registry, harbor_identity, _get_local_tabletop_player_id(), "旅人")
 	_connect_harbor_net_signals()
 	closet = IsleClosetScript.new()
 	tailor = IsleTailorScript.new()
@@ -623,11 +643,14 @@ func boot(p_game: Node, args: PackedStringArray = PackedStringArray(), p_custom_
 			var init_lake := false
 			var init_hemi := hemi
 			if _startup_select_mode:
-				var existing_slots := save_store.list_slots()
-				if not existing_slots.is_empty():
-					init_lake = bool(existing_slots[0].get("is_lake", false))
-					init_hemi = String(existing_slots[0].get("hemisphere", hemi))
+				var fixed_slots := save_store.list_fixed_slots()
+				IsleSaveManagerModal.stage_preloaded_fixed_slots(save_store, fixed_slots)
+				var preview_slot := IsleSaveManagerModal.pick_preview_slot(fixed_slots)
+				if not preview_slot.is_empty():
+					init_lake = bool(preview_slot.get("is_lake", false))
+					init_hemi = String(preview_slot.get("hemisphere", hemi))
 			_startup_preview_hemi = init_hemi
+			clock.initialize_fresh(init_hemi, sim_utc_arg)
 			IsleIslandGenScript.generate_island(tile_map, session.world_seed, layout_idx, init_hemi, "MaiValley", init_lake)
 			trees.native_fruit = nat_fruit
 			_tag_fruit_trees(nat_fruit)
@@ -1008,6 +1031,10 @@ func _on_session_world_imported() -> void:
 	_sync_almanac_context()
 	_ctx_prompt_sig = ""
 	_indoor_ctx_prompt_sig = ""
+	if terrain_chunks != null:
+		terrain_chunks.reset_predictive_pregen()
+	if world_props != null:
+		world_props.reset_predictive_tree_prewarm()
 
 
 func _on_session_world_rolled_back() -> void:
@@ -1032,6 +1059,10 @@ func _on_session_world_rolled_back() -> void:
 	_sync_almanac_context()
 	_ctx_prompt_sig = ""
 	_indoor_ctx_prompt_sig = ""
+	if terrain_chunks != null:
+		terrain_chunks.reset_predictive_pregen()
+	if world_props != null:
+		world_props.reset_predictive_tree_prewarm()
 
 
 func _tag_fruit_trees(fruit_id: String) -> void:
@@ -1281,16 +1312,20 @@ func _mount_scene_objects() -> void:
 	_outdoor_root.name = "IsleOutdoorRoot"
 	_world_root.add_child(_outdoor_root)
 
+	var init_vis := _resolve_visual_season_state()
+	var init_season := String(init_vis["season_id"])
+	var init_sakura := bool(init_vis["sakura_tinted"])
+
 	terrain_chunks = IsleTerrainChunksScript.new()
 	terrain_chunks.name = "IsleTerrainChunks"
 	_outdoor_root.add_child(terrain_chunks)
 	terrain_chunks.setup(tile_map, cat, mat_g)
-	_apply_season_visuals()
 
 	world_props = IsleWorldPropsScript.new()
 	world_props.name = "IsleWorldProps"
 	_outdoor_root.add_child(world_props)
-	world_props.setup(tile_map, cat, db)
+	world_props.setup(tile_map, cat, db, init_season, init_sakura)
+	_apply_season_visuals()
 	_sync_world_props_ambient_flora_state()
 	world_props.rebuild_landmarks(onboarding, town_hall, villagers)
 	_sync_main_island_npcs()
@@ -1554,17 +1589,32 @@ func _resolve_live_weather_id(s_id: String = "") -> String:
 func _apply_season_visuals() -> void:
 	if terrain_chunks == null:
 		return
-	var s_id := harbor_excursion.get_harbor_season_id() if is_on_harbor() else (clock.get_season_id() if clock != null else "summer")
-	var snow := 0.85 if s_id == "winter" else 0.0
+	var vis := _resolve_visual_season_state()
+	var s_id := String(vis["season_id"])
+	var snow := float(vis["snow_cover"])
+	var sakura := bool(vis["sakura_tinted"])
 	terrain_chunks.apply_season_state(s_id, snow)
 	if world_props != null:
-		world_props.set_season_id(s_id)
+		world_props.set_season_state(s_id, sakura, true)
 	if terrain_chunks.mat_ground != null:
 		var sid_int := 0 if s_id == "spring" else (1 if s_id == "summer" else (2 if s_id == "autumn" else 3))
 		terrain_chunks.mat_ground.set_shader_parameter("season_id", sid_int)
 		terrain_chunks.mat_ground.set_shader_parameter("snow_cover", snow)
 	var is_in := interior_stage != null and interior_stage.is_active
 	var w_id := _resolve_live_weather_id(s_id)
+	if tabletop_bridge != null:
+		var tt_w := _normalize_tabletop_weather(w_id)
+		if tt_w != _tabletop_last_weather:
+			_tabletop_last_weather = tt_w
+			push_tabletop_world_event("world_weather_changed", {"weather": tt_w})
+		var tt_tp := _resolve_tabletop_time_phase()
+		if tt_tp != _tabletop_last_time_phase:
+			_tabletop_last_time_phase = tt_tp
+			push_tabletop_world_event("world_time_phase", {"time_phase": tt_tp})
+		var tt_tide := _resolve_tabletop_tide_phase()
+		if tt_tide != _tabletop_last_tide:
+			_tabletop_last_tide = tt_tide
+			push_tabletop_world_event("world_tide_changed", {"tide": tt_tide})
 	var b_id := "autumn_ochre" if s_id == "autumn" else "meadow_summer"
 	if game != null:
 		var loader: ValleySceneLoader = game.get("scene_loader") as ValleySceneLoader
@@ -1691,6 +1741,8 @@ func _mount_ui() -> void:
 	ui_root.setup_camera_mode(camera_rig, onboarding, clock)
 	ui_root.set_camera_capture_context(_build_camera_capture_context)
 	ui_root.setup_renovation(self, cat)
+	_sync_tabletop_identity_to_bridge()
+	ui_root.setup_tabletop(tabletop_bridge, _get_local_tabletop_player_id(), _get_local_tabletop_display_name())
 	if companion_moment != null and companion_moment.has_signal("moment_action_requested"):
 		companion_moment.moment_action_requested.connect(_on_companion_moment_action_requested)
 	ui_root.set_maibot_companion(maibot_companion)
@@ -1787,6 +1839,33 @@ func _mount_ui() -> void:
 		if ui_root != null:
 			ui_root.open_design_studio(_get_player_base_recipe())
 	)
+	ui_root.diy_open_tabletop_requested.connect(func() -> void: open_tabletop_hub())
+	ui_root.tabletop_open_requested.connect(_on_tabletop_open_requested)
+	ui_root.tabletop_join_requested.connect(_on_tabletop_join_requested)
+	ui_root.tabletop_start_requested.connect(_on_tabletop_start_requested)
+	ui_root.tabletop_action_requested.connect(_on_tabletop_action_requested)
+	ui_root.tabletop_leave_requested.connect(_on_tabletop_leave_requested)
+	ui_root.tabletop_invite_requested.connect(_on_tabletop_invite_requested)
+	ui_root.tabletop_takeover_requested.connect(_on_tabletop_takeover_requested)
+	ui_root.tabletop_box_save_requested.connect(_on_tabletop_box_save_requested)
+	ui_root.tabletop_box_copy_requested.connect(_on_tabletop_box_copy_requested)
+	ui_root.tabletop_box_take_to_pocket_requested.connect(func(bid: String) -> void:
+		var gr := grant_tabletop_box_to_pocket(bid)
+		if ui_root != null:
+			ui_root.show_toast("已将桌游盒放入随身口袋" if bool(gr.get("ok", false)) else String(gr.get("toast", "口袋已满，无法放入桌游盒")))
+			ui_root.refresh_all_views()
+	)
+	ui_root.tabletop_ensure_starter_requested.connect(func() -> void:
+		ensure_starter_tabletop_box_available()
+		if ui_root != null:
+			ui_root.refresh_all_views()
+	)
+	ui_root.tabletop_modal_closed.connect(func() -> void:
+		_harbor_table_ui_requested = false
+		_sync_harbor_tabletop_overlay_pill()
+	)
+	ui_root.harbor_tabletop_reopen_requested.connect(_on_harbor_tabletop_reopen_requested)
+	ui_root.harbor_tabletop_invite_response_requested.connect(_on_harbor_tabletop_invite_response)
 	ui_root.stop_checkin_requested.connect(_on_stop_checkin)
 	ui_root.stop_deposit_requested.connect(_on_stop_deposit)
 	ui_root.stop_withdraw_requested.connect(_on_stop_withdraw)
@@ -1860,6 +1939,18 @@ func _mount_ui() -> void:
 	desktop_pet_mode.name = "IsleDesktopPetMode"
 	add_child(desktop_pet_mode)
 	desktop_pet_mode.setup(self, game)
+	desktop_pet_mode.mode_entered.connect(func() -> void:
+		if terrain_chunks != null:
+			terrain_chunks.reset_predictive_pregen()
+		if world_props != null:
+			world_props.reset_predictive_tree_prewarm()
+	)
+	desktop_pet_mode.mode_exited.connect(func() -> void:
+		if terrain_chunks != null:
+			terrain_chunks.reset_predictive_pregen()
+		if world_props != null:
+			world_props.reset_predictive_tree_prewarm()
+	)
 	ui_root.camera_photo_saved.connect(_on_camera_photo_saved)
 	ui_root.camera_polaroid_captured.connect(_on_camera_polaroid_captured)
 	ui_root.photo_frame_requested.connect(_on_photo_frame_requested)
@@ -2032,6 +2123,36 @@ func _get_stream_radius() -> int:
 	if camera_rig != null and not camera_rig.indoor_mode and camera_rig.zoom_scale >= 1.45:
 		return 2
 	return 1
+
+
+func _should_run_predictive_terrain_pregen() -> bool:
+	if not _is_booted or _startup_select_mode or _checkin_vista_active:
+		return false
+	if _is_checkin_vista_open():
+		return false
+	if is_desktop_pet_active():
+		return false
+	if interior_stage != null and interior_stage.is_active:
+		return false
+	if ui_root != null and ui_root._room_wipe_active:
+		return false
+	if terrain_chunks == null or camera_rig == null:
+		return false
+	if camera_rig.indoor_mode or camera_rig.desktop_pet_paused:
+		return false
+	if terrain_chunks.tile_map != _active_outdoor_map():
+		return false
+	return true
+
+
+func _should_run_predictive_tree_prewarm() -> bool:
+	if not _should_run_predictive_terrain_pregen():
+		return false
+	if world_props == null or world_props.tile_map != _active_outdoor_map():
+		return false
+	if onboarding != null and onboarding.phase in [IsleOnboardingScript.PHASE_CHECKIN, IsleOnboardingScript.PHASE_LANDED_DOCK]:
+		return false
+	return true
 
 
 func _get_visual_view_cell(fallback_cell: Vector2i) -> Vector2i:
@@ -3062,6 +3183,9 @@ func _build_indoor_furniture_actions(fent: Dictionary, seat_hint: Vector3, fast_
 			actions.append(hp)
 	if fiid == "furn_bookshelf" and villagers.manager_only and interior_stage.site_id == "home:player":
 		actions.append({"kind": "indoor_furniture", "sub": "read", "uid": f_uid, "item_id": fiid, "label": "读书", "icon": "book", "stand_pos": stand_i, "face_pos": fpos})
+	var in_tt_bid := _resolve_tabletop_box_id_from_placement(fiid, f_meta)
+	if not in_tt_bid.is_empty():
+		_append_tabletop_box_context_actions(actions, in_tt_bid, "", stand_i, fpos)
 	if db.item_has_tag(fiid, "seat"):
 		actions.append({"kind": "indoor_furniture", "sub": "sit", "uid": f_uid, "seat_hint": seat_hint, "item_id": fiid, "label": "坐下", "icon": "chair", "stand_pos": stand_i, "face_pos": fpos})
 	if db.gyroids_by_id.has(fiid):
@@ -3503,6 +3627,10 @@ func _build_outdoor_placement_actions(amap: IsleTileMapScript, bp: Dictionary, c
 				actions.append({"kind": "harbor_stow_furn", "furn_uid": sh_uid, "pid": bpid, "label": "收回口袋", "icon": "package", "stand_pos": sp_b, "face_pos": bpos})
 			else:
 				actions.append({"kind": "harbor_inspect_furn", "furn_uid": sh_uid, "owner_name": sh_owner_nm, "label": "%s 摆放的家具" % sh_owner_nm, "icon": "sparkle", "immediate": true})
+		var out_tt_bid := _resolve_tabletop_box_id_from_placement(biid, b_meta)
+		if not out_tt_bid.is_empty():
+			var sh_fuid_tt := String(b_meta.get("harbor_furn_uid", ""))
+			_append_tabletop_box_context_actions(actions, out_tt_bid, sh_fuid_tt, sp_b, bpos)
 		if not on_tour:
 			actions.append({"kind": "outdoor_decor_edit", "pid": bpid, "label": "挪动", "icon": "house_edit", "immediate": true})
 			actions.append({"kind": "outdoor_pickup_furniture", "pid": bpid, "cell": cell, "label": "收回口袋", "icon": "package", "stand_pos": sp_b, "face_pos": bpos})
@@ -4803,6 +4931,21 @@ func _execute_world_action(act: Dictionary) -> void:
 		if ui_root != null:
 			ui_root.show_toast("%s 摆放的共享家具，可以一起坐下歇脚哦" % String(act.get("owner_name", "旅人")))
 		return
+	if k == "tabletop_box_open":
+		open_tabletop_hub(String(act.get("box_id", "")))
+		return
+	if k == "tabletop_box_join":
+		_on_tabletop_join_requested(String(act.get("table_id", "")), "player")
+		return
+	if k == "tabletop_box_spectate":
+		_on_tabletop_join_requested(String(act.get("table_id", "")), "spectator")
+		return
+	if k == "tabletop_box_edit":
+		if ui_root != null:
+			var bid_e := String(act.get("box_id", ""))
+			var mode_e := String(act.get("studio_mode", "remix"))
+			ui_root.open_tabletop_studio(mode_e, bid_e)
+		return
 	if k == "villager_roster":
 		ui_root.open_villagers(String(act.get("npc_id", "")))
 		return
@@ -5136,6 +5279,33 @@ func _process(delta: float) -> void:
 			_update_context_prompt(pc, delta, eq_frame)
 		if is_on_harbor():
 			_tick_harbor_nye_and_photo_runtime(delta)
+	if _should_run_predictive_terrain_pregen():
+		var stream_rad := _get_stream_radius()
+		var tg_res := terrain_chunks.step_predictive_pregen(
+			camera_rig.locked_target_pos,
+			camera_rig.desired_target_pos,
+			stream_rad
+		)
+		var tg_reason := String(tg_res.get("skipped_reason", ""))
+		var tg_built := int(tg_res.get("built", 0))
+		if tg_reason == "teleport_reset":
+			if world_props != null:
+				world_props.reset_predictive_tree_prewarm()
+		elif tg_built > 0 or tg_reason == "frame_guard_cooldown":
+			if world_props != null:
+				world_props.sync_predictive_prewarm_camera_pos(camera_rig.locked_target_pos)
+		elif (
+			tg_built == 0
+			and tg_reason != "idle"
+			and tg_reason != "no_map"
+			and not terrain_chunks.is_predictive_pregen_in_cooldown()
+			and _should_run_predictive_tree_prewarm()
+		):
+			world_props.step_predictive_tree_mesh_prewarm(
+				camera_rig.locked_target_pos,
+				camera_rig.desired_target_pos,
+				stream_rad
+			)
 	if _is_booted and not _startup_select_mode and session != null and session.dirty_unflushed:
 		var flush_wait: float = AUTOSAVE_FLUSH_INTERVAL_S
 		if _autosave_fail_streak > 0:
@@ -5982,6 +6152,7 @@ func _execute_context_target_action(ctx_target: Dictionary) -> void:
 			if on_harbor_rf and harbor_net != null:
 				var wg_r := IsleHarborPeersScript.world_to_grid(cpos_r)
 				harbor_net.send_fish("catch", wg_r.x, wg_r.y, String(r_res.get("fish_id", "")), float(r_res.get("cm", 0.0)))
+			push_tabletop_world_event("world_actor_action", {"action": "fish_catch"})
 			ui_root.refresh_all_views()
 		else:
 			if bool(r_res.get("escaped", false)) and not (mystery_tour != null and mystery_tour.is_active) and critterpedia != null and fishing.daily_spawn_day_key >= 0:
@@ -6485,14 +6656,16 @@ func _on_checkin_completed(p_name: String, preset_id: String, hemi: String, layo
 	ui_root.set_pocket_allow_lock(true)
 	tile_nav.setup(tile_map)
 	sea_field.rebuild(tile_map, tile_nav)
-	terrain_chunks.sync_grid_data_texture()
+	terrain_chunks.clear_all_chunks()
+	world_props.clear_dynamic_props()
+	var fin_vis := _resolve_visual_season_state()
+	world_props.set_season_state(String(fin_vis["season_id"]), bool(fin_vis["sakura_tinted"]), false)
 	_apply_season_visuals()
+	terrain_chunks.sync_grid_data_texture()
 	var spawn_c := _get_initial_spawn_cell()
 	var acre := IsleTileMapScript.cell_to_acre(spawn_c.x, spawn_c.y)
-	terrain_chunks.clear_all_chunks()
 	var rad_r := _get_stream_radius()
 	terrain_chunks.set_active_window(acre, rad_r, true)
-	world_props.clear_dynamic_props()
 	_sync_world_props_ambient_flora_state()
 	world_props.rebuild_landmarks(onboarding, town_hall, villagers)
 	_sync_main_island_npcs()
@@ -7842,6 +8015,25 @@ func _on_pocket_action(action: String, slot_idx: int, extra: Dictionary) -> void
 			if ui_root.has_modal_built("pocket_modal") and ui_root.pocket_modal.is_open:
 				ui_root.pocket_modal.close_modal()
 			_try_open_airport()
+		return
+	if action in ["tabletop_play", "tabletop_inspect"]:
+		var tt_sd := pockets.get_slot(slot_idx)
+		var tt_meta: Dictionary = tt_sd.get("meta", {}) as Dictionary if (tt_sd.get("meta") is Dictionary) else {}
+		var tt_bid := _resolve_tabletop_box_id_from_placement(String(tt_sd.get("id", "")), tt_meta)
+		if ui_root != null and ui_root.has_modal_built("pocket_modal") and ui_root.pocket_modal.is_open:
+			ui_root.pocket_modal.close_modal()
+		if action == "tabletop_inspect" and not tt_bid.is_empty():
+			var bmeta: Dictionary = ugc_registry.get_tabletop_box_meta(tt_bid) if ugc_registry != null else {}
+			var can_ed := bool(bmeta.get("can_edit", false))
+			var lic_t := String(bmeta.get("license", "play_only"))
+			if can_ed:
+				ui_root.open_tabletop_studio("edit", tt_bid)
+			elif lic_t == "allow_remix":
+				ui_root.open_tabletop_studio("remix", tt_bid)
+			else:
+				open_tabletop_hub(tt_bid)
+		else:
+			open_tabletop_hub(tt_bid)
 		return
 	if is_indoor and action in ["place", "place_3d"]:
 		if interior_stage != null and bool(interior_stage.current_spec.get("editable", false)) and ui_root != null:
@@ -9362,6 +9554,10 @@ func exit_interior() -> Dictionary:
 func _on_interior_changed(active: bool, _site_id: String, _room_id: String) -> void:
 	_ctx_prompt_sig = ""
 	_indoor_ctx_prompt_sig = ""
+	if terrain_chunks != null:
+		terrain_chunks.reset_predictive_pregen()
+	if world_props != null:
+		world_props.reset_predictive_tree_prewarm()
 	if not active and interior_stage != null and interior_stage.has_method("clear_room_draft_preview"):
 		interior_stage.call("clear_room_draft_preview")
 		_last_previewed_room_draft_id = ""
@@ -10920,8 +11116,10 @@ func teleport_player_to_cell(cell: Vector2i) -> void:
 	var acre := IsleTileMapScript.cell_to_acre(safe_cell.x, safe_cell.y)
 	var rad_t := _get_stream_radius()
 	if terrain_chunks != null:
+		terrain_chunks.reset_predictive_pregen()
 		terrain_chunks.set_active_window(acre, rad_t)
 	if world_props != null:
+		world_props.reset_predictive_tree_prewarm()
 		world_props.set_camera_view_acre(acre, rad_t, true)
 	if camera_rig != null:
 		camera_rig.snap_immediate(wp)
@@ -11312,6 +11510,7 @@ func _take_seat(seat: Dictionary, indoor: bool, instant := false) -> void:
 	_sync_player_handheld_prop()
 	player_actor.sit_at_socket(seat, instant)
 	player_actor.set_activity_posture("sitting")
+	push_tabletop_world_event("world_actor_action", {"action": "sit"})
 
 
 func _indoor_seat(entry: Dictionary, hint: Vector3, slot := -1) -> Dictionary:
@@ -11685,6 +11884,9 @@ func shutdown_kernel() -> void:
 		if session.dirty_unflushed:
 			session.flush_pending_save(false, "shutdown_flush")
 		IsleSaveScript.sync_web_idbfs("shutdown")
+	# Release the session retained through its own nook_miles module after the final flush.
+	if nook_miles != null:
+		nook_miles.bind_session(null)
 	_cleanup_web_lifecycle_hooks()
 	_is_booted = false
 	set_process(false)
@@ -11711,6 +11913,7 @@ func shutdown_kernel() -> void:
 	if autonomy != null:
 		autonomy.on_greet_player = Callable()
 		autonomy.on_duo_game_player = Callable()
+		autonomy.on_life_event = Callable()
 	if maibot_companion != null and is_instance_valid(maibot_companion):
 		maibot_companion.shutdown()
 	if harbor_net != null and is_instance_valid(harbor_net):
@@ -12085,6 +12288,7 @@ func _on_reaction_triggered(reaction_id: String) -> void:
 		player_actor.trigger_greet_hop()
 		if is_on_harbor() and harbor_net != null:
 			harbor_net.send_state({"reaction": b_icon})
+		push_tabletop_world_event("world_actor_emote", {"emote": reaction_id})
 		# Nearby island residents within 5.5m warmly echo the reaction!
 		if world_props != null:
 			for nid in world_props._npc_actors.keys():
@@ -12312,14 +12516,20 @@ func depart_mystery_tour(force_archetype: String = "", force_biome: String = "",
 	var spawn_c := _find_nearest_walkable_dry_cell(tmap, raw_spawn)
 	var acre := IsleTileMapScript.cell_to_acre(spawn_c.x, spawn_c.y)
 	var rad_tr := _get_stream_radius()
+	var tour_vis := _resolve_visual_season_state()
+	var tour_season := String(tour_vis["season_id"])
+	var tour_snow := float(tour_vis["snow_cover"])
+	var tour_sakura := bool(tour_vis["sakura_tinted"])
 	if terrain_chunks != null:
 		terrain_chunks.tile_map = tmap
-		terrain_chunks.sync_grid_data_texture()
 		terrain_chunks.clear_all_chunks()
+		terrain_chunks.apply_season_state(tour_season, tour_snow)
+		terrain_chunks.sync_grid_data_texture()
 		terrain_chunks.set_active_window(acre, rad_tr, true)
 	if world_props != null:
 		world_props.tile_map = tmap
 		world_props.clear_dynamic_props()
+		world_props.set_season_state(tour_season, tour_sakura, false)
 		_sync_world_props_ambient_flora_state()
 		world_props.sync_m6_concert_stage(false, false, null)
 		world_props.rebuild_landmarks(onboarding, null, villagers, true, 1 if home_is_lake else 0)
@@ -12344,6 +12554,10 @@ func depart_mystery_tour(force_archetype: String = "", force_biome: String = "",
 		if camera_rig != null:
 			camera_rig.set_outdoor_bounds(Rect2(-64.0, -54.0, 128.0, 114.0))
 			camera_rig.snap_immediate(wp)
+	if terrain_chunks != null:
+		terrain_chunks.reset_predictive_pregen()
+	if world_props != null:
+		world_props.reset_predictive_tree_prewarm()
 	_apply_season_visuals()
 	_sync_world_visual_hooks()
 	_critter_refresh_acc = 16.5
@@ -12406,19 +12620,20 @@ func return_from_mystery_tour() -> Dictionary:
 	var spawn_c := _find_nearest_walkable_dry_cell(tile_map, Vector2i(at.x, at.y - 3))
 	var acre := IsleTileMapScript.cell_to_acre(spawn_c.x, spawn_c.y)
 	var rad_rt := _get_stream_radius()
-	var home_season := clock.get_season_id() if clock != null else "summer"
-	var home_snow := 0.85 if home_season == "winter" else 0.0
+	var home_vis := _resolve_visual_season_state()
+	var home_season := String(home_vis["season_id"])
+	var home_snow := float(home_vis["snow_cover"])
+	var home_sakura := bool(home_vis["sakura_tinted"])
 	if terrain_chunks != null:
 		terrain_chunks.tile_map = tile_map
+		terrain_chunks.clear_all_chunks()
 		terrain_chunks.apply_season_state(home_season, home_snow)
 		terrain_chunks.sync_grid_data_texture()
-		terrain_chunks.clear_all_chunks()
 		terrain_chunks.set_active_window(acre, rad_rt, true)
 	if world_props != null:
 		world_props.tile_map = tile_map
-		world_props._m8_sakura_tinted = false
-		world_props.set_season_id(home_season)
 		world_props.clear_dynamic_props()
+		world_props.set_season_state(home_season, home_sakura, false)
 		_sync_world_props_ambient_flora_state()
 		world_props.rebuild_landmarks(onboarding, town_hall, villagers, false, 1 if tile_map.is_lake() else 0)
 		_last_concert_stage_sig = ""
@@ -12538,15 +12753,14 @@ func depart_to_harbor(manual_player_ui: bool = false) -> Dictionary:
 	var hb_snow := 0.85 if hb_season == "winter" else 0.0
 	if terrain_chunks != null:
 		terrain_chunks.tile_map = hmap
+		terrain_chunks.clear_all_chunks()
 		terrain_chunks.apply_season_state(hb_season, hb_snow)
 		terrain_chunks.sync_grid_data_texture()
-		terrain_chunks.clear_all_chunks()
 		terrain_chunks.set_active_window(acre, rad_hb, true)
 	if world_props != null:
 		world_props.tile_map = hmap
-		world_props._m8_sakura_tinted = false
-		world_props.set_season_id(hb_season)
 		world_props.clear_dynamic_props()
+		world_props.set_season_state(hb_season, false, false)
 		_sync_world_props_ambient_flora_state()
 		world_props.sync_m6_concert_stage(false, false, null)
 		# Harbor spawns ONLY pilot_haiyan on the twin-berth pier (starter_uchi stays home!)
@@ -12571,6 +12785,10 @@ func depart_to_harbor(manual_player_ui: bool = false) -> Dictionary:
 		if camera_rig != null:
 			camera_rig.set_outdoor_bounds(Rect2(-64.0, -54.0, 128.0, 114.0))
 			camera_rig.snap_immediate(wp)
+	if terrain_chunks != null:
+		terrain_chunks.reset_predictive_pregen()
+	if world_props != null:
+		world_props.reset_predictive_tree_prewarm()
 	_apply_season_visuals()
 	_sync_world_visual_hooks()
 	_trigger_critter_refresh(true)
@@ -12633,19 +12851,20 @@ func return_from_harbor() -> Dictionary:
 	var spawn_c := _find_nearest_walkable_dry_cell(tile_map, Vector2i(at.x, at.y - 3))
 	var acre := IsleTileMapScript.cell_to_acre(spawn_c.x, spawn_c.y)
 	var rad_rt := _get_stream_radius()
-	var home_season := clock.get_season_id() if clock != null else "summer"
-	var home_snow := 0.85 if home_season == "winter" else 0.0
+	var home_vis := _resolve_visual_season_state()
+	var home_season := String(home_vis["season_id"])
+	var home_snow := float(home_vis["snow_cover"])
+	var home_sakura := bool(home_vis["sakura_tinted"])
 	if terrain_chunks != null:
 		terrain_chunks.tile_map = tile_map
+		terrain_chunks.clear_all_chunks()
 		terrain_chunks.apply_season_state(home_season, home_snow)
 		terrain_chunks.sync_grid_data_texture()
-		terrain_chunks.clear_all_chunks()
 		terrain_chunks.set_active_window(acre, rad_rt, true)
 	if world_props != null:
 		world_props.tile_map = tile_map
-		world_props._m8_sakura_tinted = false
-		world_props.set_season_id(home_season)
 		world_props.clear_dynamic_props()
+		world_props.set_season_state(home_season, home_sakura, false)
 		_sync_world_props_ambient_flora_state()
 		world_props.rebuild_landmarks(onboarding, town_hall, villagers, false, 1 if tile_map.is_lake() else 0)
 		_last_concert_stage_sig = ""
@@ -12767,10 +12986,23 @@ func _connect_harbor_net_signals() -> void:
 			harbor_peers.on_blob_ready(bhash, data)
 		if harbor_shared_items != null:
 			harbor_shared_items.on_blob_ready(bhash, data)
+		_on_harbor_table_blob_ready(bhash, data)
 	)
 	harbor_net.blob_failed.connect(func(bhash: String, reason: String) -> void:
 		if harbor_shared_items != null:
 			harbor_shared_items.on_blob_failed(bhash, reason)
+	)
+	harbor_net.tables_snapshot_received.connect(_on_harbor_tables_snapshot)
+	harbor_net.table_opened_received.connect(_on_harbor_table_opened_or_updated)
+	harbor_net.table_updated_received.connect(_on_harbor_table_opened_or_updated)
+	harbor_net.table_closed_received.connect(_on_harbor_table_closed)
+	harbor_net.table_view_received.connect(_on_harbor_table_view_received)
+	harbor_net.table_action_ack_received.connect(_on_harbor_table_action_ack)
+	harbor_net.table_left_received.connect(_on_harbor_table_left)
+	harbor_net.table_invited_received.connect(_on_harbor_table_invited)
+	harbor_net.table_list_received.connect(func(msg: Dictionary) -> void:
+		if msg.get("tables") is Array:
+			_on_harbor_tables_snapshot(msg["tables"] as Array)
 	)
 	if harbor_peers != null:
 		harbor_peers.peer_hydrated.connect(func(fp_id: String) -> void:
@@ -13181,6 +13413,33 @@ func _on_harbor_server_error(msg: Dictionary) -> void:
 		sync_photo_ui = true
 		if ui_root != null:
 			ui_root.show_toast("操作太快啦，请稍后再发起合影")
+	else:
+		var tt_err_msg := ""
+		match code:
+			"remix_parent_not_found":
+				tt_err_msg = "二创作品缺少原作档案，暂无法在海港开桌，请重新保存或检查原作后再试"
+			"invalid_remix_lineage":
+				tt_err_msg = "二创署名或共享许可核验未通过，暂无法在海港开桌"
+			"table_limit_reached", "host_table_limit_reached":
+				tt_err_msg = "当前海港桌游席位已满，请稍后再开新桌"
+			"already_in_table":
+				tt_err_msg = "你当前已在另一张桌局中，请先离席后再开新桌或入座"
+			"invalid_box", "invalid_manifest", "invalid_box_id", "invalid_box_version", "game_not_found":
+				tt_err_msg = "这份桌游盒内容有误，暂无法在海港开桌"
+			"missing_blob", "manifest_not_found", "bundle_not_found", "blob_read_failed", "bundle_hash_mismatch", "invalid_bundle", "invalid_bundle_hashes":
+				tt_err_msg = "桌游盒素材尚未同步完成，请稍后重试开桌"
+			"table_not_found":
+				tt_err_msg = "这张桌局已结束或不存在"
+			"table_full":
+				tt_err_msg = "这张桌局已满座，可以试试围观"
+			"not_host", "not_table_host":
+				tt_err_msg = "仅房主可以开始对局"
+			"not_enough_players":
+				tt_err_msg = "入座旅人还不够，先邀请同伴再开始对局吧"
+		if not tt_err_msg.is_empty() and ui_root != null:
+			ui_root.show_toast(tt_err_msg)
+			if ui_root.is_tabletop_modal_open() and ui_root.tabletop_modal != null and ui_root.tabletop_modal.has_method("set_status_message"):
+				ui_root.tabletop_modal.call("set_status_message", tt_err_msg)
 	if sync_photo_ui and ui_root != null:
 		var outdoors_now := is_on_harbor() and not is_in_harbor_cafe()
 		if ui_root.harbor_overlay != null:
@@ -13350,6 +13609,7 @@ func _start_harbor_photo_countdown(cue_id: String, from_name: String, delay_s: f
 	_harbor_photo_cd_remaining_s = maxf(0.1, delay_s)
 	_harbor_photo_cd_last_tick_num = -1
 	_harbor_photo_cd_pose_fired = false
+	push_tabletop_world_event("world_actor_action", {"action": "photo_countdown"})
 	var show_n := clampi(int(ceilf(_harbor_photo_cd_remaining_s)), 1, 3)
 	if ui_root != null:
 		if ui_root.harbor_overlay != null:
@@ -15610,7 +15870,7 @@ func _clear_transient_derby_state() -> void:
 
 
 func _tick_m8_seasonal_runtime(delta: float, on_tour_live: bool) -> void:
-	if seasonal_events == null or clock == null or on_tour_live:
+	if seasonal_events == null or clock == null or on_tour_live or _startup_select_mode or _is_checkin_vista_open():
 		return
 	var ev := seasonal_events.evaluate_active_event(clock, db)
 	var po := tile_map.get_plaza_origin() if tile_map != null else Vector2i(52, 42)
@@ -16080,6 +16340,7 @@ func delete_design_slot_op(design_id: String) -> Dictionary:
 	if bool(res.get("ok", false)):
 		if terrain_chunks != null:
 			terrain_chunks.sync_grid_data_texture()
+			terrain_chunks.invalidate_hidden_chunks()
 			var view_ac := _get_visual_view_acre(IsleTileMapScript.cell_to_acre(get_player_cell().x, get_player_cell().y))
 			terrain_chunks.set_active_window(view_ac, _get_stream_radius(), true)
 		if world_props != null:
@@ -16102,25 +16363,40 @@ func _is_checkin_vista_open() -> bool:
 	return ui_root != null and ui_root.is_onboarding_checkin_open()
 
 
-func get_visual_season_id() -> String:
+func _resolve_visual_season_state() -> Dictionary:
 	if _startup_select_mode:
-		var m_st := clampi(int(Time.get_datetime_dict_from_system().get("month", 6)), 1, 12)
-		if clock != null and clock.sim_now_utc_override > 0:
-			m_st = clampi(int(clock.get_datetime().get("month", 6)), 1, 12)
-		return ValleyWeatherModelScript.season_for_month(m_st, _startup_preview_hemi)
-	if _is_checkin_vista_open() and ui_root != null and ui_root.has_modal_built("onboarding_ui"):
-		var ob = ui_root.onboarding_ui
-		if ob.step == 0 and (clock == null or clock.sim_now_utc_override <= 0):
-			return "summer"
-		var m := 6
-		if clock != null and clock.sim_now_utc_override > 0:
-			m = clampi(int(clock.get_datetime().get("month", 6)), 1, 12)
-		else:
-			m = clampi(int(Time.get_datetime_dict_from_system().get("month", 6)), 1, 12)
-		return ValleyWeatherModelScript.season_for_month(m, ob.chosen_hemisphere)
+		var dt_st := clock.get_datetime() if (clock != null and clock.sim_now_utc_override > 0) else Time.get_datetime_dict_from_system()
+		var m_st := clampi(int(dt_st.get("month", 6)), 1, 12)
+		var d_st := clampi(int(dt_st.get("day", 1)), 1, 31)
+		var s_st := ValleyWeatherModelScript.season_for_month(m_st, _startup_preview_hemi)
+		var sak_st := (s_st == "spring") and IsleSeasonalEventsScript.is_cherry_blossom_date(m_st, d_st, _startup_preview_hemi)
+		return {"season_id": s_st, "snow_cover": 0.85 if s_st == "winter" else 0.0, "sakura_tinted": sak_st}
+	var in_checkin_preview := _is_checkin_vista_open() or (onboarding != null and onboarding.phase == IsleOnboardingScript.PHASE_CHECKIN)
+	if in_checkin_preview:
+		var ob_built := ui_root != null and ui_root.has_modal_built("onboarding_ui")
+		var ob_step := int(ui_root.onboarding_ui.step) if ob_built else 0
+		var ob_hemi := String(ui_root.onboarding_ui.chosen_hemisphere) if ob_built else "north"
+		if ob_step == 0 and (clock == null or clock.sim_now_utc_override <= 0):
+			return {"season_id": "summer", "snow_cover": 0.0, "sakura_tinted": false}
+		var dt_ck := clock.get_datetime() if (clock != null and clock.sim_now_utc_override > 0) else Time.get_datetime_dict_from_system()
+		var m_ck := clampi(int(dt_ck.get("month", 6)), 1, 12)
+		var d_ck := clampi(int(dt_ck.get("day", 1)), 1, 31)
+		var s_ck := ValleyWeatherModelScript.season_for_month(m_ck, ob_hemi)
+		var sak_ck := (s_ck == "spring") and IsleSeasonalEventsScript.is_cherry_blossom_date(m_ck, d_ck, ob_hemi)
+		return {"season_id": s_ck, "snow_cover": 0.85 if s_ck == "winter" else 0.0, "sakura_tinted": sak_ck}
 	if is_on_harbor():
-		return harbor_excursion.get_harbor_season_id()
-	return clock.get_season_id() if clock != null else "summer"
+		var s_hb := harbor_excursion.get_harbor_season_id()
+		return {"season_id": s_hb, "snow_cover": 0.85 if s_hb == "winter" else 0.0, "sakura_tinted": false}
+	var s_live := clock.get_season_id() if clock != null else "summer"
+	var sak_live := false
+	if seasonal_events != null and clock != null:
+		var ev_live := seasonal_events.evaluate_active_event(clock, db)
+		sak_live = bool(ev_live.get("cherry_blossom_visual", ev_live.get("cherry_blossom_active", false)))
+	return {"season_id": s_live, "snow_cover": 0.85 if s_live == "winter" else 0.0, "sakura_tinted": sak_live}
+
+
+func get_visual_season_id() -> String:
+	return String(_resolve_visual_season_state()["season_id"])
 
 
 func _get_checkin_harbor_vista_anchor(time_s: float) -> Vector3:
@@ -16147,8 +16423,14 @@ func frame_checkin_harbor_vista(immediate: bool = true) -> void:
 			"player_vis": player_actor.visible if player_actor != null else true,
 		}
 		_checkin_vista_active = true
+	if terrain_chunks != null:
+		terrain_chunks.reset_predictive_pregen()
+	if world_props != null:
+		world_props.reset_predictive_tree_prewarm()
 	if player_actor != null:
 		player_actor.visible = false
+	var hm: String = String(ui_root.onboarding_ui.chosen_hemisphere) if (ui_root != null and ui_root.has_modal_built("onboarding_ui")) else _startup_preview_hemi
+	_apply_checkin_hemisphere_preview(hm)
 	var vista_anchor := _get_checkin_harbor_vista_anchor(_live_time_s)
 	var vista_cell := IsleTileMapScript.world_to_cell(vista_anchor.x, vista_anchor.z)
 	var vista_acre := IsleTileMapScript.cell_to_acre(vista_cell.x, vista_cell.y)
@@ -16174,18 +16456,18 @@ func frame_checkin_harbor_vista(immediate: bool = true) -> void:
 		var wp := tile_map.cell_center_world(at.x, at.y)
 		terrain_chunks.push_water_ripple(Vector2(wp.x - 1.65, wp.z + 8.95), 1.05)
 		terrain_chunks.push_water_ripple(Vector2(wp.x + 0.05, wp.z + 9.05), 0.90)
-	var hm: String = String(ui_root.onboarding_ui.chosen_hemisphere) if (ui_root != null and ui_root.has_modal_built("onboarding_ui")) else _startup_preview_hemi
-	_apply_checkin_hemisphere_preview(hm)
 
 
 func _apply_checkin_hemisphere_preview(_hemi: String) -> void:
 	if not _is_checkin_vista_open() or terrain_chunks == null:
 		return
-	var s_id := get_visual_season_id()
-	var snow := 0.85 if s_id == "winter" else 0.0
+	var vis := _resolve_visual_season_state()
+	var s_id := String(vis["season_id"])
+	var snow := float(vis["snow_cover"])
+	var sakura := bool(vis["sakura_tinted"])
 	terrain_chunks.apply_season_state(s_id, snow)
 	if world_props != null:
-		world_props.set_season_id(s_id)
+		world_props.set_season_state(s_id, sakura, true)
 	if terrain_chunks.mat_ground != null:
 		var sid_int := 0 if s_id == "spring" else (1 if s_id == "summer" else (2 if s_id == "autumn" else 3))
 		terrain_chunks.mat_ground.set_shader_parameter("season_id", sid_int)
@@ -16211,13 +16493,19 @@ func _apply_checkin_region_preview(is_lake: bool, layout_idx: int) -> void:
 		return
 	var hm: String = String(ui_root.onboarding_ui.chosen_hemisphere) if (ui_root != null and ui_root.has_modal_built("onboarding_ui")) else tile_map.hemisphere
 	var nm := String(IsleIslandGenScript.LAKE_NAMES[posmod(layout_idx, 4)]) if is_lake else String(tile_map.island_name)
+	var vis := _resolve_visual_season_state()
+	var s_id := String(vis["season_id"])
+	var snow := float(vis["snow_cover"])
+	var sakura := bool(vis["sakura_tinted"])
 	IsleIslandGenScript.generate_island(tile_map, session.world_seed, layout_idx, hm, nm, is_lake)
 	if terrain_chunks != null:
-		terrain_chunks.sync_grid_data_texture()
-		# The same acre can have different terrain after a region or layout change.
+		# Clear before applying season state & rebuilding texture so stale chunks aren't rebuilt then discarded.
 		terrain_chunks.clear_all_chunks()
+		terrain_chunks.apply_season_state(s_id, snow)
+		terrain_chunks.sync_grid_data_texture()
 	if world_props != null:
 		world_props.clear_dynamic_props()
+		world_props.set_season_state(s_id, sakura, false)
 		world_props.rebuild_landmarks(onboarding, town_hall, villagers)
 	frame_checkin_harbor_vista(true)
 
@@ -16227,17 +16515,22 @@ func _apply_startup_save_preview(is_lake: bool, hemi: String) -> void:
 		return
 	var clean_hm := "south" if hemi == "south" else "north"
 	_startup_preview_hemi = clean_hm
+	var vis := _resolve_visual_season_state()
+	var s_id := String(vis["season_id"])
+	var snow := float(vis["snow_cover"])
+	var sakura := bool(vis["sakura_tinted"])
 	if tile_map.is_lake() != is_lake or tile_map.hemisphere != clean_hm:
 		var nm := String(IsleIslandGenScript.LAKE_NAMES[0]) if is_lake else "MaiValley"
 		IsleIslandGenScript.generate_island(tile_map, session.world_seed, 0, clean_hm, nm, is_lake)
 		if terrain_chunks != null:
-			terrain_chunks.sync_grid_data_texture()
 			terrain_chunks.clear_all_chunks()
+			terrain_chunks.apply_season_state(s_id, snow)
+			terrain_chunks.sync_grid_data_texture()
 		if world_props != null:
 			world_props.clear_dynamic_props()
+			world_props.set_season_state(s_id, sakura, false)
 			world_props.rebuild_landmarks(onboarding, town_hall, villagers)
 	frame_checkin_harbor_vista(true)
-	_apply_checkin_hemisphere_preview(clean_hm)
 
 
 func _restore_from_checkin_vista() -> void:
@@ -16506,8 +16799,10 @@ func _tick_live_atmosphere_and_shaders(delta: float) -> void:
 	var is_in := interior_stage != null and interior_stage.is_active
 	var checkin_open := _is_checkin_vista_open() and not is_in
 	if checkin_open and camera_rig != null and tile_map != null:
-		var want_s := get_visual_season_id()
-		if terrain_chunks != null and terrain_chunks.current_season_id != want_s:
+		var want_vis := _resolve_visual_season_state()
+		var want_s := String(want_vis["season_id"])
+		var want_sak := bool(want_vis["sakura_tinted"])
+		if (terrain_chunks != null and terrain_chunks.current_season_id != want_s) or (world_props != null and (world_props._current_season_id != want_s or world_props._m8_sakura_tinted != want_sak)):
 			var hm_prev := String(ui_root.onboarding_ui.chosen_hemisphere) if (ui_root != null and ui_root.has_modal_built("onboarding_ui")) else _startup_preview_hemi
 			_apply_checkin_hemisphere_preview(hm_prev)
 		var vista_a := _get_checkin_harbor_vista_anchor(_live_time_s)
@@ -18311,6 +18606,1127 @@ func _on_room_draft_apply_requested(draft_id: String, _draft: Dictionary) -> voi
 			ui_root.refresh_all_views()
 	elif ui_root != null:
 		ui_root.show_toast("该布置草案已过期或部分家具被锁定")
+
+
+# ==============================================================================
+# UGC Tabletop World Integration (Home Duo, World Events & Harbor Multiplayer)
+# ==============================================================================
+func _get_local_tabletop_player_id() -> String:
+	if harbor_identity != null and harbor_identity.has_method("get_fp_id"):
+		var fp := String(harbor_identity.call("get_fp_id", false)).strip_edges()
+		if not fp.is_empty():
+			return fp
+	return "local_player"
+
+
+func _get_local_tabletop_display_name() -> String:
+	if onboarding != null and not onboarding.player_name.strip_edges().is_empty():
+		return onboarding.player_name.strip_edges()
+	return "麦麦"
+
+
+func _sync_tabletop_identity_to_bridge() -> void:
+	if tabletop_bridge == null:
+		return
+	tabletop_bridge.setup(ugc_registry, harbor_identity, _get_local_tabletop_player_id(), _get_local_tabletop_display_name())
+
+
+func _current_tabletop_venue() -> String:
+	if is_on_harbor():
+		return "harbor_cafe_pocket" if is_in_harbor_cafe() else "harbor_outdoor"
+	if interior_stage != null and interior_stage.is_active:
+		return "home_indoor"
+	return "home_outdoor"
+
+
+func ensure_starter_tabletop_box_available() -> Dictionary:
+	## Idempotently ensures the built-in 《潮桥湾》 starter box is registered in ugc_registry
+	## (NEVER mutates starting pocket items during M1 arrival!).
+	if ugc_registry == null:
+		return {"ok": false, "reason": "ugc_registry_missing"}
+	var dk := clock.get_current_day_key() if clock != null else 0
+	var already_meta := ugc_registry.get_tabletop_box_meta(IsleTabletopStarterScript.TIDEBRIDGE_BOX_ID)
+	if not already_meta.is_empty():
+		ugc_registry.ensure_tabletop_box_runtime_item(IsleTabletopStarterScript.TIDEBRIDGE_BOX_ID)
+		return {"ok": true, "box_id": IsleTabletopStarterScript.TIDEBRIDGE_BOX_ID, "already_present": true}
+	if session != null and (session.read_only or session.commit_unknown_locked):
+		return {"ok": false, "reason": "read_only_session"}
+	var install_op := func() -> Dictionary:
+		var r := ugc_registry.ensure_starter_tidebridge_box(dk)
+		if bool(r.get("ok", false)):
+			ugc_registry.ensure_tabletop_box_runtime_item(IsleTabletopStarterScript.TIDEBRIDGE_BOX_ID)
+		return r
+	return session.commit_op("system", "ensure_starter_tabletop_box", install_op) as Dictionary if session != null else install_op.call()
+
+
+func _locate_tabletop_box_entities(box_id: String) -> Dictionary:
+	var clean_id := box_id.strip_edges()
+	var out := {
+		"pocket_slots": [] as Array[int],
+		"storage_indices": [] as Array[int],
+		"overflow_indices": [] as Array[int],
+		"placed_outdoor_count": 0,
+		"placed_indoor_count": 0,
+		"escrow_count": 0,
+		"total_count": 0,
+	}
+	if clean_id.is_empty():
+		return out
+	var expected_iid := IsleUgcRegistryScript.tabletop_box_item_id(clean_id)
+	if pockets != null:
+		for si in range(pockets.capacity):
+			var sd := pockets.get_slot(si)
+			if sd.is_empty():
+				continue
+			var iid_s := String(sd.get("id", ""))
+			var m_d: Dictionary = sd.get("meta", {}) as Dictionary if sd.get("meta") is Dictionary else {}
+			if iid_s == expected_iid or _resolve_tabletop_box_id_from_placement(iid_s, m_d) == clean_id:
+				(out["pocket_slots"] as Array[int]).append(si)
+	if home != null:
+		if home.get("storage_items") is Array:
+			var st_arr: Array = home.get("storage_items") as Array
+			for idx in range(st_arr.size()):
+				if not (st_arr[idx] is Dictionary):
+					continue
+				var std := st_arr[idx] as Dictionary
+				var iid_st := String(std.get("id", ""))
+				var m_st: Dictionary = std.get("meta", {}) as Dictionary if std.get("meta") is Dictionary else {}
+				if iid_st == expected_iid or _resolve_tabletop_box_id_from_placement(iid_st, m_st) == clean_id:
+					(out["storage_indices"] as Array[int]).append(idx)
+		if home.get("migration_overflow") is Array:
+			var mo_arr: Array = home.get("migration_overflow") as Array
+			for idx2 in range(mo_arr.size()):
+				if not (mo_arr[idx2] is Dictionary):
+					continue
+				var mod := mo_arr[idx2] as Dictionary
+				var iid_mo := String(mod.get("id", ""))
+				var m_mo: Dictionary = mod.get("meta", {}) as Dictionary if mod.get("meta") is Dictionary else {}
+				if iid_mo == expected_iid or _resolve_tabletop_box_id_from_placement(iid_mo, m_mo) == clean_id:
+					(out["overflow_indices"] as Array[int]).append(idx2)
+		if home.get("rooms") is Dictionary:
+			var rooms_d := home.get("rooms") as Dictionary
+			for rk in rooms_d.keys():
+				var rv: Variant = rooms_d[rk]
+				if rv is Dictionary and (rv as Dictionary).get("items") is Array:
+					for r_it in ((rv as Dictionary)["items"] as Array):
+						if not (r_it is Dictionary):
+							continue
+						var rid := String((r_it as Dictionary).get("id", ""))
+						var rm: Dictionary = (r_it as Dictionary).get("meta", {}) as Dictionary if (r_it as Dictionary).get("meta") is Dictionary else {}
+						if rid == expected_iid or _resolve_tabletop_box_id_from_placement(rid, rm) == clean_id:
+							out["placed_indoor_count"] = int(out["placed_indoor_count"]) + 1
+	if tile_map != null and tile_map.get("placements") is Dictionary:
+		for pk in (tile_map.placements as Dictionary).keys():
+			var pv: Variant = tile_map.placements[pk]
+			if not (pv is Dictionary):
+				continue
+			var pd := pv as Dictionary
+			var pid_i := String(pd.get("item_id", pd.get("def_id", "")))
+			var pm: Dictionary = pd.get("meta", {}) as Dictionary if pd.get("meta") is Dictionary else {}
+			if pid_i == expected_iid or _resolve_tabletop_box_id_from_placement(pid_i, pm) == clean_id:
+				out["placed_outdoor_count"] = int(out["placed_outdoor_count"]) + 1
+	if nook_miles != null and nook_miles.get("harbor_escrow") is Array:
+		for ev in (nook_miles.harbor_escrow as Array):
+			if not (ev is Dictionary):
+				continue
+			var snap_v: Variant = (ev as Dictionary).get("slot_snapshot", {})
+			if snap_v is Dictionary:
+				var sn := snap_v as Dictionary
+				var eid_i := String(sn.get("id", ""))
+				var em: Dictionary = sn.get("meta", {}) as Dictionary if sn.get("meta") is Dictionary else {}
+				if eid_i == expected_iid or _resolve_tabletop_box_id_from_placement(eid_i, em) == clean_id:
+					out["escrow_count"] = int(out["escrow_count"]) + 1
+	out["total_count"] = (out["pocket_slots"] as Array[int]).size() \
+		+ (out["storage_indices"] as Array[int]).size() \
+		+ (out["overflow_indices"] as Array[int]).size() \
+		+ int(out["placed_outdoor_count"]) \
+		+ int(out["placed_indoor_count"]) \
+		+ int(out["escrow_count"])
+	return out
+
+
+func check_tabletop_box_take_pocket(box_id: String) -> Dictionary:
+	## Determines whether "收入口袋" is allowed for `box_id` and whether it retrieves an existing
+	## physical entity (storage/overflow move) or materializes a copy (strictly forbidden for play_only gifts!).
+	if ugc_registry == null or pockets == null:
+		return {"can_take": false, "mode": "blocked", "reason": "not_ready", "label": "收入口袋", "toast": "口袋尚未就绪"}
+	var meta := ugc_registry.get_tabletop_box_meta(box_id)
+	if meta.is_empty():
+		if box_id == IsleTabletopStarterScript.TIDEBRIDGE_BOX_ID:
+			return {"can_take": true, "mode": "mint", "reason": "", "label": "收入口袋", "toast": ""}
+		return {"can_take": false, "mode": "blocked", "reason": "box_not_found", "label": "收入口袋", "toast": "未找到该桌游盒"}
+	var loc := _locate_tabletop_box_entities(box_id)
+	if not (loc["pocket_slots"] as Array[int]).is_empty():
+		return {"can_take": false, "mode": "already_in_pocket", "reason": "already_in_pocket", "label": "已在口袋", "toast": "该桌游盒已在口袋中"}
+	if not (loc["storage_indices"] as Array[int]).is_empty():
+		return {"can_take": true, "mode": "withdraw_storage", "storage_idx": (loc["storage_indices"] as Array[int])[0], "reason": "", "label": "从仓取出", "toast": ""}
+	if not (loc["overflow_indices"] as Array[int]).is_empty():
+		return {"can_take": true, "mode": "withdraw_overflow", "overflow_idx": (loc["overflow_indices"] as Array[int])[0], "reason": "", "label": "取回原件", "toast": ""}
+
+	var lic := String(meta.get("license", "play_only"))
+	var ownership := String(meta.get("ownership", ""))
+	var lin: Dictionary = meta.get("lineage", {}) as Dictionary if meta.get("lineage") is Dictionary else {}
+	var local_fp := _get_local_tabletop_player_id()
+	var is_author := bool(meta.get("can_edit", false)) or (ownership in ["authored", "remixed"] and String(lin.get("current_author_fp", "")) == local_fp)
+	var is_builtin := (ownership == "builtin")
+	var can_copy_lic := (lic == "allow_copy" or lic == "allow_remix")
+	var placed_or_escrow := int(loc["placed_outdoor_count"]) + int(loc["placed_indoor_count"]) + int(loc["escrow_count"])
+
+	if not is_author and not is_builtin and not can_copy_lic:
+		if placed_or_escrow > 0:
+			return {"can_take": false, "mode": "placed", "reason": "entity_placed_or_escrowed", "label": "已摆放", "toast": "该受赠原件已摆放在场景或海港中，请先收回原件"}
+		if bool(meta.get("physical_transferred", false)):
+			return {"can_take": false, "mode": "transferred", "reason": "play_only_transferred", "label": "已赠出", "toast": "该仅供游玩的原件已赠出，无法再次领取"}
+		return {"can_take": false, "mode": "blocked", "reason": "play_only_no_copy", "label": "不可复制", "toast": "该受赠桌游盒仅供游玩，不可重新铸造实体"}
+
+	return {"can_take": true, "mode": "mint", "reason": "", "label": "收入口袋", "toast": "", "preserve_gift": (ownership == "gifted")}
+
+
+func grant_tabletop_box_to_pocket(box_id: String) -> Dictionary:
+	if ugc_registry == null or pockets == null:
+		return {"ok": false, "reason": "not_ready", "toast": "口袋尚未就绪"}
+	if box_id == IsleTabletopStarterScript.TIDEBRIDGE_BOX_ID:
+		ensure_starter_tabletop_box_available()
+	var meta := ugc_registry.get_tabletop_box_meta(box_id)
+	if meta.is_empty():
+		return {"ok": false, "reason": "box_not_found", "toast": "未找到该桌游盒"}
+	var chk := check_tabletop_box_take_pocket(box_id)
+	if not bool(chk.get("can_take", false)):
+		return {"ok": false, "reason": String(chk.get("reason", "forbidden")), "toast": String(chk.get("toast", "当前无法收入口袋"))}
+
+	var mode := String(chk.get("mode", "mint"))
+	var iid := ugc_registry.ensure_tabletop_box_runtime_item(box_id)
+	if iid.is_empty():
+		return {"ok": false, "reason": "runtime_item_failed", "toast": "无法准备桌游盒物品"}
+
+	# Mode 1: Move physical original from Home Storage -> Pockets (100% preserves harbor_gift & 0G!)
+	if mode == "withdraw_storage" and home != null:
+		var st_idx := int(chk.get("storage_idx", -1))
+		var wd_op := func() -> Dictionary:
+			return home.withdraw_to_pocket(st_idx, 1, pockets, db)
+		var wd_r: Dictionary = session.commit_op("player", "withdraw_tabletop_box_pocket", wd_op) as Dictionary if session != null else wd_op.call()
+		if bool(wd_r.get("ok", false)):
+			wd_r["toast"] = "已从家中储物取出桌游盒原件"
+			wd_r["moved_original"] = true
+		elif String(wd_r.get("reason", "")) == "pocket_full":
+			wd_r["toast"] = "口袋已满，请先腾出空位"
+		return wd_r
+
+	# Mode 2: Move physical original from migration_overflow -> Pockets (100% preserves harbor_gift & 0G!)
+	if mode == "withdraw_overflow" and home != null and home.get("migration_overflow") is Array:
+		var ov_idx := int(chk.get("overflow_idx", -1))
+		var ov_op := func() -> Dictionary:
+			var mo: Array = home.get("migration_overflow") as Array
+			if ov_idx < 0 or ov_idx >= mo.size() or not (mo[ov_idx] is Dictionary):
+				return {"ok": false, "reason": "overflow_missing"}
+			var entry := (mo[ov_idx] as Dictionary).duplicate(true)
+			var e_iid := String(entry.get("id", iid))
+			var e_var := String(entry.get("variant", ""))
+			var e_meta: Dictionary = (entry.get("meta", {}) as Dictionary).duplicate(true) if entry.get("meta") is Dictionary else {}
+			if not pockets.can_add(e_iid, 1, e_var, e_meta):
+				return {"ok": false, "reason": "pocket_full"}
+			var add_r := pockets.add_item(e_iid, 1, int(entry.get("durability", -1)), e_var, e_meta)
+			if bool(add_r.get("ok", false)):
+				mo.remove_at(ov_idx)
+			return add_r
+		var ov_r: Dictionary = session.commit_op("player", "withdraw_tabletop_box_overflow", ov_op) as Dictionary if session != null else ov_op.call()
+		if bool(ov_r.get("ok", false)):
+			ov_r["toast"] = "已取回桌游盒原件"
+			ov_r["moved_original"] = true
+		elif String(ov_r.get("reason", "")) == "pocket_full":
+			ov_r["toast"] = "口袋已满，请先腾出空位"
+		return ov_r
+
+	# Mode 3: Permitted materialization (author / builtin / allow_copy / allow_remix); NEVER launders gift provenance!
+	var item_meta := {
+		"tabletop_box_id": box_id,
+		"tabletop_box_title": String(meta.get("title", "桌游盒")),
+		"sell_price_override": 0,
+	}
+	if bool(chk.get("preserve_gift", false)) or String(meta.get("ownership", "")) == "gifted":
+		item_meta["harbor_gift"] = true
+		if not String(meta.get("gifted_by_fp", "")).is_empty():
+			item_meta["gift_from_fp"] = String(meta.get("gifted_by_fp", ""))
+		if not String(meta.get("gifted_by_name", "")).is_empty():
+			item_meta["gift_from_name"] = String(meta.get("gifted_by_name", ""))
+	if not pockets.can_add(iid, 1, "", item_meta):
+		return {"ok": false, "reason": "pocket_full", "toast": "口袋已满，请先腾出空位"}
+	var add_op := func() -> Dictionary:
+		return pockets.add_item(iid, 1, -1, "", item_meta)
+	return session.commit_op("player", "grant_tabletop_box_pocket", add_op) as Dictionary if session != null else add_op.call()
+
+
+func _resolve_tabletop_box_id_from_placement(item_id: String, meta: Dictionary) -> String:
+	var bid := String(meta.get("tabletop_box_id", "")).strip_edges()
+	if not bid.is_empty():
+		return bid
+	if meta.get("tabletop_box_ref") is Dictionary:
+		var bid2 := String((meta["tabletop_box_ref"] as Dictionary).get("box_id", "")).strip_edges()
+		if not bid2.is_empty():
+			return bid2
+	if ugc_registry != null and ugc_registry.has_method("find_tabletop_box_id_by_item_id"):
+		return String(ugc_registry.call("find_tabletop_box_id_by_item_id", item_id))
+	return ""
+
+
+func _append_tabletop_box_context_actions(actions: Array[Dictionary], box_id: String, furn_uid: String, stand_pos: Vector3, face_pos: Vector3) -> void:
+	var active_tid := _find_harbor_table_for_furn(furn_uid)
+	actions.append({
+		"kind": "tabletop_box_open",
+		"box_id": box_id,
+		"label": "回桌 / 开桌" if (not active_tid.is_empty() or (tabletop_bridge != null and tabletop_bridge.has_active_table())) else "开桌游玩",
+		"icon": "book",
+		"stand_pos": stand_pos,
+		"face_pos": face_pos,
+		"immediate": true,
+	})
+	if not active_tid.is_empty():
+		actions.append({"kind": "tabletop_box_join", "table_id": active_tid, "label": "加入对局", "icon": "users", "immediate": true})
+		actions.append({"kind": "tabletop_box_spectate", "table_id": active_tid, "label": "围观对局", "icon": "search", "immediate": true})
+	var bmeta: Dictionary = ugc_registry.get_tabletop_box_meta(box_id) if ugc_registry != null else {}
+	var can_ed := bool(bmeta.get("can_edit", false))
+	var lic_s := String(bmeta.get("license", "play_only"))
+	if can_ed:
+		actions.append({"kind": "tabletop_box_edit", "box_id": box_id, "studio_mode": "edit", "label": "编辑桌游盒", "icon": "diy_card", "immediate": true})
+	elif lic_s == "allow_remix":
+		actions.append({"kind": "tabletop_box_edit", "box_id": box_id, "studio_mode": "remix", "label": "二创编辑", "icon": "diy_card", "immediate": true})
+
+
+func _find_harbor_table_for_furn(furn_uid: String) -> String:
+	if furn_uid.is_empty():
+		return ""
+	for tid_k in _harbor_tables_by_id.keys():
+		var td := _harbor_tables_by_id[tid_k] as Dictionary
+		if String(td.get("furn_uid", "")) == furn_uid:
+			return String(tid_k)
+	return ""
+
+
+func _collect_invitable_tabletop_peers() -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	if is_on_harbor() and harbor_peers != null:
+		var local_z := String(harbor_peers.call("get_local_zone")) if harbor_peers.has_method("get_local_zone") else ("cafe" if is_in_harbor_cafe() else "outdoors")
+		var peers_v: Variant = null
+		if harbor_peers.has_method("list_visible_peers"):
+			peers_v = harbor_peers.call("list_visible_peers")
+		elif harbor_peers.has_method("get_visible_same_zone_peer_records"):
+			peers_v = harbor_peers.call("get_visible_same_zone_peer_records")
+		var seen: Dictionary = {}
+		if peers_v is Array:
+			for pv in (peers_v as Array):
+				if pv is Dictionary:
+					var pd := pv as Dictionary
+					var fp := String(pd.get("fp_id", pd.get("id", ""))).strip_edges().to_lower()
+					if not fp.is_empty() and not seen.has(fp) and (tabletop_bridge == null or not tabletop_bridge.is_blocked(fp)):
+						seen[fp] = true
+						out.append({"id": fp, "name": String(pd.get("name", "旅人")), "kind": "harbor_peer"})
+		var raw_peers: Variant = harbor_peers.get("_peers")
+		if raw_peers is Dictionary:
+			var fp_keys := (raw_peers as Dictionary).keys()
+			fp_keys.sort()
+			for fp_k in fp_keys:
+				var pd_v: Variant = (raw_peers as Dictionary)[fp_k]
+				if not (pd_v is Dictionary):
+					continue
+				var pd := pd_v as Dictionary
+				var fp := String(pd.get("fp_id", fp_k)).strip_edges().to_lower()
+				if fp.is_empty() or seen.has(fp):
+					continue
+				if tabletop_bridge != null and tabletop_bridge.is_blocked(fp):
+					continue
+				if harbor_peers.has_method("_is_blocked") and bool(harbor_peers.call("_is_blocked", fp)):
+					continue
+				var pz := String(pd.get("zone", "outdoors")).strip_edges().to_lower()
+				if pz != local_z:
+					continue
+				seen[fp] = true
+				out.append({"id": fp, "name": String(pd.get("name", "旅人")), "kind": "harbor_peer"})
+	elif not is_on_harbor():
+		var partner_nm := db.get_npc_name("starter_uchi") if db != null else "搭档"
+		out.append({"id": "starter_uchi", "name": partner_nm, "kind": "home_partner"})
+	return out
+
+
+func open_tabletop_hub(focus_box_id: String = "") -> void:
+	if ui_root == null:
+		return
+	_sync_tabletop_identity_to_bridge()
+	if ugc_registry != null and ugc_registry.list_tabletop_boxes().is_empty():
+		ensure_starter_tabletop_box_available()
+	ui_root.setup_tabletop(tabletop_bridge, _get_local_tabletop_player_id(), _get_local_tabletop_display_name())
+	var tm := ui_root.tabletop_modal
+	if tm != null:
+		if tm.has_method("set_world_context"):
+			tm.call("set_world_context", _current_tabletop_venue(), is_on_harbor(), _harbor_tables_by_id.values(), _collect_invitable_tabletop_peers())
+		tm.set("pocket_availability_provider", Callable(self, "check_tabletop_box_take_pocket"))
+	# If an active table is already running and caller didn't explicitly ask to pick another box:
+	# - Jump straight into play ONLY when status is playing/ended (or local view without status).
+	# - Keep status == "lobby" in Lobby with active table_id & view injected so host can invite peers & click Start!
+	if focus_box_id.is_empty():
+		if not _harbor_active_table_id.is_empty() and not _harbor_active_table_view.is_empty():
+			if _is_tabletop_view_active_play(_harbor_active_table_view):
+				ui_root.open_tabletop_play(_harbor_active_table_id, _harbor_active_table_view, _harbor_active_table_box, true)
+				return
+			var h_bid := String(_harbor_active_table_view.get("box_id", ""))
+			ui_root.open_tabletop_lobby(h_bid)
+			var tm_h := ui_root.tabletop_modal
+			if tm_h != null:
+				tm_h.set("_is_remote_harbor_table", true)
+				tm_h.set("_active_table_id", _harbor_active_table_id)
+				tm_h.call("update_live_view", _harbor_active_table_view)
+			return
+		if tabletop_bridge != null and tabletop_bridge.has_active_table():
+			var tid := tabletop_bridge.get_active_table_id()
+			var v := tabletop_bridge.get_view(tid, _get_local_tabletop_player_id())
+			var b_id := String(v.get("box_id", ""))
+			var b_set: Dictionary = ugc_registry.get_tabletop_box_bundle_set(b_id) if (ugc_registry != null and not b_id.is_empty()) else {}
+			var local_sum: Dictionary = tabletop_bridge.get_table_summary(tid)
+			var local_st := String(local_sum.get("status", v.get("status", ""))).strip_edges().to_lower()
+			if local_st == "lobby":
+				ui_root.open_tabletop_lobby(b_id)
+				var tm_l := ui_root.tabletop_modal
+				if tm_l != null:
+					tm_l.set("_is_remote_harbor_table", false)
+					tm_l.set("_active_table_id", tid)
+					var v_lob := v.duplicate(true)
+					v_lob["table_id"] = tid
+					v_lob["status"] = "lobby"
+					tm_l.call("update_live_view", v_lob)
+				return
+			ui_root.open_tabletop_play(tid, v, b_set.get("assembled_box", {}) as Dictionary, false)
+			return
+	ui_root.open_tabletop_lobby(focus_box_id)
+
+
+func open_home_tabletop_with_partner(box_id: String, game_id: String, play_mode: String = "rules", auto_start: bool = true, rng_seed: int = 0) -> Dictionary:
+	## Opens a local home 2-player match with local Hero + partner `starter_uchi`.
+	## When `starter_uchi` has no active external Agent lease, offline turns step silently with ZERO fake speech bubbles!
+	_sync_tabletop_identity_to_bridge()
+	if box_id == IsleTabletopStarterScript.TIDEBRIDGE_BOX_ID:
+		ensure_starter_tabletop_box_available()
+	var partner_nm := db.get_npc_name("starter_uchi") if db != null else "搭档"
+	var partner_is_agent := _is_partner_controlled_by_external_agent()
+	var seats: Array = [
+		{"seat_id": "seat_0", "player_id": _get_local_tabletop_player_id(), "display_name": _get_local_tabletop_display_name(), "is_agent": false},
+		{"seat_id": "seat_1", "player_id": "starter_uchi", "display_name": partner_nm, "is_agent": partner_is_agent},
+	]
+	var res := tabletop_bridge.open_table({
+		"box_id": box_id,
+		"game_id": game_id,
+		"play_mode": play_mode,
+		"venue": _current_tabletop_venue(),
+		"seats": seats,
+		"auto_start": auto_start,
+		"rng_seed": rng_seed,
+	})
+	if bool(res.get("ok", false)):
+		var tid := String(res["table_id"])
+		var b_set := ugc_registry.get_tabletop_box_bundle_set(box_id) if ugc_registry != null else {}
+		var view := tabletop_bridge.get_view(tid, _get_local_tabletop_player_id())
+		if ui_root != null:
+			ui_root.open_tabletop_play(tid, view, b_set.get("assembled_box", {}) as Dictionary, false)
+		_sync_harbor_tabletop_overlay_pill()
+	return res
+
+
+func _is_partner_controlled_by_external_agent() -> bool:
+	if resident_gateway == null:
+		return false
+	if resident_gateway.has_method("is_resident_ai_online"):
+		return bool(resident_gateway.call("is_resident_ai_online", "starter_uchi"))
+	if resident_gateway.has_method("is_agent_online"):
+		return bool(resident_gateway.call("is_agent_online", "starter_uchi"))
+	return false
+
+
+func step_offline_partner_tabletop_turn(table_id: String = "") -> Dictionary:
+	## Gentle deterministic local heuristic for `starter_uchi` when no external Agent lease is active.
+	## When `starter_uchi` holds an active online AI lease, yields immediately and notifies `tabletop_turn`.
+	## STRICT RED LINE: NEVER emits fake dialogue or speech bubbles!
+	if tabletop_bridge == null:
+		return {"ok": false, "reason": "no_bridge"}
+	var tid := table_id if not table_id.is_empty() else tabletop_bridge.get_active_table_id()
+	if _is_partner_controlled_by_external_agent():
+		if not tid.is_empty() and resident_gateway != null and resident_gateway.has_method("notify_resident_event"):
+			var pv_ag := tabletop_bridge.get_view(tid, "starter_uchi")
+			if bool(pv_ag.get("ok", false)) and not bool(pv_ag.get("ended", false)) and bool(pv_ag.get("is_my_turn", false)):
+				resident_gateway.call("notify_resident_event", "starter_uchi", "tabletop_turn", {
+					"table_id": tid,
+					"state_rev": int(pv_ag.get("state_rev", 1)),
+					"control_gen": int(pv_ag.get("control_gen", 0)),
+					"invite_id": "",
+					"seat_id": String(pv_ag.get("my_seat_id", "seat_1")),
+					"game_id": String(pv_ag.get("game_id", "")),
+					"play_mode": String(pv_ag.get("play_mode", "rules")),
+					"phase": String(pv_ag.get("phase", "")),
+					"turn_number": int(pv_ag.get("turn_number", 1)),
+				}, "high")
+		return {"ok": true, "deferred_to_agent": true, "table_id": tid}
+	if tid.is_empty():
+		return {"ok": false, "reason": "no_active_table"}
+	var p_view := tabletop_bridge.get_view(tid, "starter_uchi")
+	if not bool(p_view.get("ok", false)) or bool(p_view.get("ended", false)):
+		return {"ok": false, "reason": "not_playing"}
+	if not bool(p_view.get("is_my_turn", false)):
+		return {"ok": false, "reason": "not_partner_turn"}
+	var p_seat := String(p_view.get("my_seat_id", "seat_1"))
+	var legals: Array = p_view.get("legal_actions", []) as Array if p_view.get("legal_actions") is Array else []
+	var rev := int(p_view.get("state_rev", 1))
+	var actions_taken: Array[Dictionary] = []
+
+	# Perform up to 1 substantive legal move/roll/card, then cleanly end turn (silent, 0 bubbles!)
+	var chosen_act: Dictionary = {}
+	for la_v in legals:
+		if not (la_v is Dictionary):
+			continue
+		var la := la_v as Dictionary
+		var op := String(la.get("op", ""))
+		if op == "move_piece":
+			var targs: Array = la.get("targets", []) as Array
+			if not targs.is_empty():
+				chosen_act = {"op": "move_piece", "seat_id": p_seat, "piece_uid": String(la["piece_uid"]), "to_stop": String(targs[0]), "expected_rev": rev}
+				break
+		elif op == "roll_dice":
+			chosen_act = {"op": "roll_dice", "seat_id": p_seat, "die_id": String(la.get("die_id", "")), "expected_rev": rev}
+			break
+		elif op == "play_card" and String(la.get("target_kind", "none")) == "none":
+			chosen_act = {"op": "play_card", "seat_id": p_seat, "card_uid": String(la.get("card_uid", "")), "expected_rev": rev}
+			break
+	if not chosen_act.is_empty():
+		var r1 := tabletop_bridge.submit_action(tid, chosen_act)
+		if bool(r1.get("ok", false)):
+			actions_taken.append(r1)
+			rev = int(r1.get("state_rev", rev + 1))
+
+	var p_view2 := tabletop_bridge.get_view(tid, "starter_uchi")
+	if bool(p_view2.get("ok", false)) and not bool(p_view2.get("ended", false)) and bool(p_view2.get("is_my_turn", false)):
+		var end_op := "free_next_turn" if String(p_view2.get("play_mode", "rules")) == "free" else "end_turn"
+		var r2 := tabletop_bridge.submit_action(tid, {"op": end_op, "seat_id": p_seat, "expected_rev": int(p_view2.get("state_rev", rev))})
+		if bool(r2.get("ok", false)):
+			actions_taken.append(r2)
+
+	if ui_root != null and ui_root.is_tabletop_modal_open():
+		var h_view := tabletop_bridge.get_view(tid, _get_local_tabletop_player_id())
+		ui_root.tabletop_modal.call("update_live_view", h_view)
+	return {"ok": true, "table_id": tid, "actions_taken": actions_taken.size(), "silent": true}
+
+
+func open_harbor_tabletop_from_pocket(box_id: String, game_id: String, play_mode: String = "rules", source_kind: String = "pocket", furn_uid: String = "") -> Dictionary:
+	## Confirmed-upload gated Harbor table_open (works in BOTH Harbor outdoors AND Harbor cafe pocket!).
+	if harbor_net == null or ugc_registry == null:
+		return {"ok": false, "reason": "harbor_not_ready"}
+	var bset := ugc_registry.get_tabletop_box_bundle_set(box_id)
+	if not bool(bset.get("ok", false)):
+		return {"ok": false, "reason": String(bset.get("reason", "box_not_found"))}
+	var manifest := bset["manifest"] as Dictionary
+	var m_hash := String(bset["manifest_hash"])
+	var board := manifest.get("board", {}) as Dictionary
+	var sk_hashes: Array = board.get("sketch_bundle_hashes", []) as Array
+	var ly_hashes: Array = board.get("layout_bundle_hashes", []) as Array
+	var blobs := (bset["blobs"] as Dictionary).duplicate(true)
+	_harbor_active_table_box = (bset["assembled_box"] as Dictionary).duplicate(true)
+
+	var out_status := {"ok": true, "pending_upload": true, "sent_table_open": false}
+	harbor_net.ensure_blobs_uploaded(blobs, func(up_res: Dictionary) -> void:
+		if not bool(up_res.get("ok", false)):
+			out_status["ok"] = false
+			out_status["pending_upload"] = false
+			out_status["reason"] = String(up_res.get("reason", "blob_upload_failed"))
+			if ui_root != null:
+				ui_root.show_toast("桌游盒素材上传失败，无法开桌，请稍后重试")
+			return
+		var sent := harbor_net.send_table_open(m_hash, m_hash, game_id, play_mode, source_kind, furn_uid, sk_hashes, ly_hashes)
+		out_status["pending_upload"] = false
+		out_status["sent_table_open"] = sent
+	)
+	return out_status
+
+
+func _on_tabletop_open_requested(params: Dictionary) -> void:
+	var box_id := String(params.get("box_id", IsleTabletopStarterScript.TIDEBRIDGE_BOX_ID))
+	var game_id := String(params.get("game_id", ""))
+	var play_mode := String(params.get("play_mode", "rules"))
+	var source_kind := String(params.get("source_kind", "pocket"))
+	var furn_uid := String(params.get("furn_uid", ""))
+	if is_on_harbor() and harbor_net != null and (harbor_net.is_connected_online() or harbor_net.record_sent_for_test):
+		_harbor_table_ui_requested = true
+		open_harbor_tabletop_from_pocket(box_id, game_id, play_mode, source_kind, furn_uid)
+		return
+	open_home_tabletop_with_partner(box_id, game_id, play_mode, true)
+
+
+func _on_tabletop_join_requested(table_id: String, role: String) -> void:
+	if is_on_harbor() and harbor_net != null and (harbor_net.is_connected_online() or harbor_net.record_sent_for_test):
+		_harbor_table_ui_requested = true
+		_begin_harbor_table_box_hydration(table_id)
+		harbor_net.send_table_join(table_id, role)
+		return
+	if tabletop_bridge != null:
+		if role == "spectator":
+			tabletop_bridge.join_spectator(table_id, _get_local_tabletop_player_id(), _get_local_tabletop_display_name())
+		else:
+			tabletop_bridge.join_seat(table_id, _get_local_tabletop_player_id(), _get_local_tabletop_display_name(), false)
+		var v := tabletop_bridge.get_view(table_id, _get_local_tabletop_player_id())
+		if bool(v.get("ok", false)) and ui_root != null:
+			ui_root.open_tabletop_play(table_id, v, {}, false)
+
+
+func _on_tabletop_start_requested(table_id: String) -> void:
+	if is_on_harbor() and harbor_net != null and (harbor_net.is_connected_online() or harbor_net.record_sent_for_test):
+		harbor_net.send_table_start(table_id)
+		return
+	if tabletop_bridge != null:
+		var sr := tabletop_bridge.start_match(table_id, _get_local_tabletop_player_id())
+		if bool(sr.get("ok", false)) and ui_root != null:
+			var v := tabletop_bridge.get_view(table_id, _get_local_tabletop_player_id())
+			ui_root.open_tabletop_play(table_id, v, {}, false)
+
+
+func _on_tabletop_action_requested(table_id: String, action: Dictionary) -> void:
+	if not _harbor_active_table_id.is_empty() and table_id == _harbor_active_table_id and harbor_net != null:
+		_harbor_table_control_gen += 1
+		if resident_gateway != null and resident_gateway.has_method("notify_harbor_tabletop_takeover"):
+			resident_gateway.call("notify_harbor_tabletop_takeover", table_id, _harbor_table_control_gen, true)
+		var act_wire := action.duplicate(true)
+		act_wire["control_gen"] = _harbor_table_control_gen
+		harbor_net.send_table_action(table_id, act_wire)
+		return
+	if tabletop_bridge == null:
+		return
+	var res := tabletop_bridge.submit_action(table_id, action)
+	var h_view := tabletop_bridge.get_view(table_id, _get_local_tabletop_player_id())
+	if ui_root != null and ui_root.is_tabletop_modal_open():
+		if not bool(res.get("ok", false)):
+			ui_root.tabletop_modal.call("set_status_message", "操作未生效：%s" % String(res.get("error", "")))
+		ui_root.tabletop_modal.call("update_live_view", h_view)
+	# If it's now offline partner's turn in a local home match, step silently (ZERO fake speech bubbles!)
+	if bool(res.get("ok", false)) and not bool(h_view.get("ended", false)) and not bool(h_view.get("is_my_turn", false)):
+		step_offline_partner_tabletop_turn(table_id)
+
+
+func _on_tabletop_leave_requested(table_id: String) -> void:
+	if not _harbor_active_table_id.is_empty() and table_id == _harbor_active_table_id and harbor_net != null:
+		harbor_net.send_table_leave(table_id)
+		_harbor_active_table_id = ""
+		_harbor_active_table_view.clear()
+		_harbor_table_ui_requested = false
+		_harbor_table_control_gen = 0
+		_harbor_last_notified_turn_key = ""
+		_sync_harbor_tabletop_overlay_pill()
+		return
+	if tabletop_bridge != null and not table_id.is_empty():
+		tabletop_bridge.leave_table(table_id, _get_local_tabletop_player_id())
+	_sync_harbor_tabletop_overlay_pill()
+
+
+func _on_tabletop_invite_requested(table_id: String, target_id: String, target_name: String) -> void:
+	if is_on_harbor() and harbor_net != null and (harbor_net.is_connected_online() or harbor_net.record_sent_for_test):
+		var tid := table_id if not table_id.is_empty() else _harbor_active_table_id
+		if not tid.is_empty():
+			harbor_net.send_table_invite(tid, target_id)
+		return
+	if tabletop_bridge != null:
+		var tid_l := table_id if not table_id.is_empty() else tabletop_bridge.get_active_table_id()
+		if not tid_l.is_empty():
+			tabletop_bridge.send_invite(tid_l, _get_local_tabletop_player_id(), target_id, target_name)
+			if target_id == "starter_uchi":
+				tabletop_bridge.join_seat(tid_l, "starter_uchi", target_name, false)
+				if ui_root != null:
+					ui_root.show_toast("已邀请 %s 入座" % target_name)
+
+
+func _on_tabletop_takeover_requested(table_id: String, seat_id: String) -> void:
+	if not _harbor_active_table_id.is_empty() and table_id == _harbor_active_table_id:
+		_harbor_table_control_gen += 1
+		if resident_gateway != null and resident_gateway.has_method("notify_harbor_tabletop_takeover"):
+			resident_gateway.call("notify_harbor_tabletop_takeover", table_id, _harbor_table_control_gen, true)
+	if tabletop_bridge != null and not table_id.is_empty():
+		tabletop_bridge.player_takeover_seat(table_id, seat_id)
+
+
+func _on_tabletop_box_save_requested(save_mode: String, parent_box_id: String, draft_box: Dictionary) -> void:
+	if ugc_registry == null:
+		return
+	var fp := _get_local_tabletop_player_id()
+	var nm := _get_local_tabletop_display_name()
+	var dk := clock.get_current_day_key() if clock != null else 0
+	var save_op := func() -> Dictionary:
+		if save_mode == "edit":
+			return ugc_registry.update_tabletop_box(parent_box_id, draft_box, fp, dk)
+		if save_mode == "remix":
+			return ugc_registry.remix_tabletop_box(parent_box_id, draft_box, fp, nm, dk)
+		return ugc_registry.register_tabletop_box(draft_box, fp, nm, dk)
+	var r: Dictionary = session.commit_op("player", "save_tabletop_box", save_op) as Dictionary if session != null else save_op.call()
+	if bool(r.get("ok", false)):
+		var saved_id := String(r.get("box_id", draft_box.get("box_id", "")))
+		ugc_registry.ensure_tabletop_box_runtime_item(saved_id)
+		if ui_root != null:
+			ui_root.show_toast("桌游盒已保存")
+			ui_root.open_tabletop_lobby(saved_id)
+	elif ui_root != null:
+		ui_root.show_toast("保存失败：%s" % String(r.get("reason", "格式有误")))
+
+
+func _on_tabletop_box_copy_requested(src_box_id: String) -> void:
+	if ugc_registry == null:
+		return
+	var new_id := "%s_cp_%d" % [src_box_id.substr(0, 24), Time.get_ticks_msec() % 100000]
+	var fp := _get_local_tabletop_player_id()
+	var dk := clock.get_current_day_key() if clock != null else 0
+	var copy_op := func() -> Dictionary:
+		return ugc_registry.copy_tabletop_box(src_box_id, new_id, fp, dk)
+	var r: Dictionary = session.commit_op("player", "copy_tabletop_box", copy_op) as Dictionary if session != null else copy_op.call()
+	if bool(r.get("ok", false)):
+		ugc_registry.ensure_tabletop_box_runtime_item(new_id)
+		if ui_root != null:
+			ui_root.show_toast("已复制一份桌游盒")
+			ui_root.open_tabletop_lobby(new_id)
+	elif ui_root != null:
+		ui_root.show_toast("该作品许可不支持复制")
+
+
+func _normalize_tabletop_weather(raw_w: String) -> String:
+	var w := raw_w.strip_edges().to_lower()
+	if "rain" in w or "storm" in w or "shower" in w:
+		return "rain"
+	if "snow" in w or "blizzard" in w:
+		return "snow"
+	if "wind" in w or "leaf" in w or "leaves" in w or "sakura" in w:
+		return "breeze"
+	return "clear"
+
+
+func _resolve_tabletop_time_phase() -> String:
+	var dt: Dictionary = harbor_excursion.get_harbor_datetime() if (is_on_harbor() and harbor_excursion != null) else (clock.get_datetime() if clock != null else {})
+	var hr := int(dt.get("hour", 12))
+	if hr >= 5 and hr < 9:
+		return "dawn"
+	if hr >= 9 and hr < 17:
+		return "day"
+	if hr >= 17 and hr < 20:
+		return "dusk"
+	return "night"
+
+
+func _resolve_tabletop_tide_phase() -> String:
+	var dt: Dictionary = harbor_excursion.get_harbor_datetime() if (is_on_harbor() and harbor_excursion != null) else (clock.get_datetime() if clock != null else {})
+	var hr := int(dt.get("hour", 12))
+	var mod6 := hr % 6
+	if mod6 == 0 or mod6 == 1:
+		return "high"
+	if mod6 == 3 or mod6 == 4:
+		return "low"
+	return "mid"
+
+
+func push_tabletop_world_event(evt_type: String, payload: Dictionary = {}) -> Dictionary:
+	var res := {"ok": true, "delivered_count": 0}
+	if tabletop_bridge != null and tabletop_bridge.has_active_table():
+		var full_p := payload.duplicate(true)
+		full_p["actor_fp"] = _get_local_tabletop_player_id()
+		full_p["zone"] = _current_tabletop_venue()
+		res = tabletop_bridge.push_world_event(evt_type, full_p)
+		if ui_root != null and ui_root.is_tabletop_modal_open() and tabletop_bridge.has_active_table():
+			ui_root.tabletop_modal.call("update_live_view", tabletop_bridge.get_view(tabletop_bridge.get_active_table_id(), _get_local_tabletop_player_id()))
+	if is_on_harbor() and not _harbor_active_table_id.is_empty() and harbor_net != null and (harbor_net.is_connected_online() or harbor_net.record_sent_for_test):
+		harbor_net.send_table_world_evt(evt_type, payload, _harbor_active_table_id)
+	return res
+
+
+func _on_harbor_tables_snapshot(tables: Array) -> void:
+	_harbor_tables_by_id.clear()
+	for tv in tables:
+		if tv is Dictionary:
+			var td := (tv as Dictionary).duplicate(true)
+			var tid := String(td.get("table_id", ""))
+			if not tid.is_empty():
+				_harbor_tables_by_id[tid] = td
+	_sync_harbor_tabletop_overlay_pill()
+
+
+func _on_harbor_table_opened_or_updated(table: Dictionary) -> void:
+	var tid := String(table.get("table_id", ""))
+	if not tid.is_empty():
+		_harbor_tables_by_id[tid] = table.duplicate(true)
+	if ui_root != null and ui_root.is_tabletop_modal_open() and ui_root.tabletop_modal != null and ui_root.tabletop_modal.has_method("set_world_context"):
+		ui_root.tabletop_modal.call("set_world_context", _current_tabletop_venue(), is_on_harbor(), _harbor_tables_by_id.values(), _collect_invitable_tabletop_peers())
+	_sync_harbor_tabletop_overlay_pill()
+
+
+func _on_harbor_table_closed(msg: Dictionary) -> void:
+	var tid := String(msg.get("table_id", ""))
+	_harbor_tables_by_id.erase(tid)
+	_remove_harbor_pending_invites_for_table(tid)
+	if _harbor_active_table_id == tid:
+		_harbor_active_table_id = ""
+		_harbor_active_table_view.clear()
+		_harbor_table_ui_requested = false
+		_harbor_table_control_gen = 0
+		_harbor_last_notified_turn_key = ""
+		if resident_gateway != null and resident_gateway.has_method("notify_resident_event"):
+			resident_gateway.call("notify_resident_event", "clover", "tabletop_ended", {
+				"table_id": tid,
+				"reason": String(msg.get("reason", "closed")),
+			})
+		if ui_root != null and ui_root.is_tabletop_modal_open():
+			if ui_root.tabletop_modal != null:
+				ui_root.tabletop_modal.set("_active_table_id", "")
+				ui_root.tabletop_modal.set("_active_view", {})
+				ui_root.tabletop_modal.set("_is_remote_harbor_table", false)
+			ui_root.open_tabletop_lobby()
+			ui_root.show_toast("海港桌局已结束")
+	_sync_harbor_tabletop_overlay_pill()
+
+
+static func _extract_harbor_view_seat_key(view: Dictionary) -> String:
+	return IsleTabletopSchemaScript.normalize_seat_key(view.get("my_seat_key", view.get("my_seat_id", null)))
+
+
+static func _is_tabletop_view_active_play(view: Dictionary, my_seat_key: String = "") -> bool:
+	var v_status := String(view.get("status", "")).strip_edges().to_lower()
+	if not v_status.is_empty():
+		return v_status in ["playing", "ended"]
+	var v_rev := int(view.get("state_rev", 0))
+	var v_role := String(view.get("viewer_role", "")).strip_edges().to_lower()
+	var s_key := my_seat_key if not my_seat_key.is_empty() else _extract_harbor_view_seat_key(view)
+	var v_in_table := (not s_key.is_empty()) or (v_role == "spectator")
+	return v_rev > 0 and v_in_table
+
+
+func _on_harbor_table_view_received(view: Dictionary) -> void:
+	var norm_view := IsleTabletopSchemaScript.normalize_wire_view(view)
+	var tid := String(norm_view.get("table_id", ""))
+	if tid.is_empty():
+		return
+	_harbor_active_table_id = tid
+	_harbor_active_table_view = norm_view
+	var my_seat_key := _extract_harbor_view_seat_key(norm_view)
+	var my_fp_l := String(harbor_identity.fp_id).strip_edges().to_lower() if harbor_identity != null else ""
+	if norm_view.get("seats") is Array:
+		for sv in (norm_view["seats"] as Array):
+			if not (sv is Dictionary):
+				continue
+			var sd := sv as Dictionary
+			var s_fp := String(sd.get("fp_id", "")).strip_edges().to_lower()
+			var s_key := IsleTabletopSchemaScript.normalize_seat_key(sd.get("seat_key", sd.get("seat_id", null)))
+			if (not my_fp_l.is_empty() and s_fp == my_fp_l) or (not my_seat_key.is_empty() and s_key == my_seat_key):
+				var srv_cg := int(sd.get("control_gen", 0))
+				if srv_cg > _harbor_table_control_gen:
+					_harbor_table_control_gen = srv_cg
+				break
+	_begin_harbor_table_box_hydration(tid)
+	if ui_root != null:
+		var pet_collapsed := tabletop_bridge != null and tabletop_bridge.is_desktop_pet_collapsed()
+		var v_status := String(_harbor_active_table_view.get("status", "")).strip_edges().to_lower()
+		var is_active_play := _is_tabletop_view_active_play(_harbor_active_table_view, my_seat_key)
+		if ui_root.is_tabletop_modal_open():
+			var tm_open := ui_root.tabletop_modal
+			if tm_open != null and tm_open.has_method("set_world_context"):
+				tm_open.call("set_world_context", _current_tabletop_venue(), is_on_harbor(), _harbor_tables_by_id.values(), _collect_invitable_tabletop_peers())
+			var cur_mode := String(tm_open.get("screen_mode")) if tm_open != null else ""
+			if cur_mode == "lobby" and is_active_play:
+				ui_root.open_tabletop_play(tid, _harbor_active_table_view, _harbor_active_table_box, true)
+			elif tm_open != null:
+				tm_open.set("_is_remote_harbor_table", true)
+				tm_open.call("update_live_view", _harbor_active_table_view)
+		elif _harbor_table_ui_requested and not pet_collapsed:
+			if is_active_play:
+				ui_root.open_tabletop_play(tid, _harbor_active_table_view, _harbor_active_table_box, true)
+			elif v_status == "lobby":
+				ui_root.open_tabletop_lobby(String(_harbor_active_table_view.get("box_id", "")))
+				var tm_lob := ui_root.tabletop_modal
+				if tm_lob != null:
+					if tm_lob.has_method("set_world_context"):
+						tm_lob.call("set_world_context", _current_tabletop_venue(), is_on_harbor(), _harbor_tables_by_id.values(), _collect_invitable_tabletop_peers())
+					tm_lob.set("_is_remote_harbor_table", true)
+					tm_lob.set("_active_table_id", tid)
+					tm_lob.call("update_live_view", _harbor_active_table_view)
+	if resident_gateway != null and bool(_harbor_active_table_view.get("is_my_turn", false)) and not bool(_harbor_active_table_view.get("ended", false)):
+		var rev_i := int(_harbor_active_table_view.get("state_rev", 0))
+		var t_key := "%s:%d" % [tid, rev_i]
+		if t_key != _harbor_last_notified_turn_key:
+			_harbor_last_notified_turn_key = t_key
+			var turn_payload := {
+				"table_id": tid,
+				"state_rev": rev_i,
+				"control_gen": _harbor_table_control_gen,
+				"seat_id": my_seat_key,
+				"game_id": String(_harbor_active_table_view.get("game_id", "")),
+				"play_mode": String(_harbor_active_table_view.get("play_mode", "")),
+				"phase": String(_harbor_active_table_view.get("phase", "")),
+				"legal_action_count": (_harbor_active_table_view.get("legal_actions", []) as Array).size() if _harbor_active_table_view.get("legal_actions") is Array else 0,
+			}
+			if resident_gateway.has_method("ingest_harbor_tabletop_event"):
+				resident_gateway.call("ingest_harbor_tabletop_event", "table_turn_mine", turn_payload)
+			if resident_gateway.has_method("notify_resident_event"):
+				resident_gateway.call("notify_resident_event", "clover", "tabletop_turn", turn_payload)
+	_sync_harbor_tabletop_overlay_pill()
+
+
+func _on_harbor_table_action_ack(msg: Dictionary) -> void:
+	if not bool(msg.get("ok", true)) and ui_root != null and ui_root.is_tabletop_modal_open():
+		ui_root.tabletop_modal.call("set_status_message", "操作未生效：%s" % String(msg.get("error", "")))
+
+
+func _on_harbor_table_left(table_id: String) -> void:
+	if _harbor_active_table_id == table_id:
+		_harbor_active_table_id = ""
+		_harbor_active_table_view.clear()
+		_harbor_table_ui_requested = false
+		_harbor_table_control_gen = 0
+		_harbor_last_notified_turn_key = ""
+	_sync_harbor_tabletop_overlay_pill()
+
+
+func _on_harbor_table_invited(msg: Dictionary) -> void:
+	var from_fp := String(msg.get("from_fp", "")).strip_edges().to_lower()
+	if tabletop_bridge != null and tabletop_bridge.is_blocked(from_fp):
+		return
+	var tbl: Dictionary = msg.get("table", {}) as Dictionary if msg.get("table") is Dictionary else {}
+	var tid := String(msg.get("table_id", tbl.get("table_id", ""))).strip_edges()
+	var inv_id := "hinv_%s_%s" % [tid, from_fp]
+	var inv := {
+		"invite_id": inv_id,
+		"table_id": tid,
+		"from_fp": from_fp,
+		"from_id": from_fp,
+		"from_name": String(msg.get("from_name", "旅人")),
+		"title": String(tbl.get("title", "桌游")),
+		"box_title": String(tbl.get("title", "桌游")),
+		"game_id": String(tbl.get("game_id", "")),
+		"play_mode": String(tbl.get("play_mode", "rules")),
+		"zone": String(tbl.get("zone", "outdoors")),
+		"venue": "harbor_cafe_pocket" if String(tbl.get("zone", "outdoors")) == "cafe" else "harbor_outdoor",
+		"status": "pending",
+		"harbor_online": true,
+	}
+	var updated_existing := false
+	for idx in range(_harbor_pending_table_invites.size()):
+		if String(_harbor_pending_table_invites[idx].get("invite_id", "")) == inv_id:
+			_harbor_pending_table_invites[idx] = inv
+			updated_existing = true
+			break
+	if not updated_existing:
+		_harbor_pending_table_invites.append(inv)
+		while _harbor_pending_table_invites.size() > 16:
+			_harbor_pending_table_invites.remove_at(0)
+	if resident_gateway != null:
+		if resident_gateway.has_method("ingest_harbor_tabletop_event"):
+			resident_gateway.call("ingest_harbor_tabletop_event", "table_invite", inv)
+		if resident_gateway.has_method("notify_resident_event"):
+			resident_gateway.call("notify_resident_event", "clover", "tabletop_invite", inv)
+	if ui_root != null and ui_root.harbor_overlay != null:
+		ui_root.harbor_overlay.set_pending_tabletop_invite(inv)
+
+
+func _remove_harbor_pending_invites_for_table(table_id: String) -> void:
+	if table_id.is_empty():
+		return
+	var kept: Array[Dictionary] = []
+	for iv in _harbor_pending_table_invites:
+		if String(iv.get("table_id", "")) != table_id:
+			kept.append(iv)
+	_harbor_pending_table_invites = kept
+
+
+func _begin_harbor_table_box_hydration(table_id: String) -> void:
+	if harbor_net == null or table_id.is_empty():
+		return
+	var meta: Dictionary = _harbor_tables_by_id.get(table_id, {}) as Dictionary
+	var m_hash := String(meta.get("manifest_hash", _harbor_active_table_view.get("box_version_hash", ""))).strip_edges()
+	if m_hash.is_empty():
+		return
+	if not _harbor_active_table_box.is_empty():
+		var cur_h := IsleTabletopSchemaScript.compute_manifest_hash(_harbor_active_table_box)
+		if cur_h == m_hash:
+			return
+	# Fast local match against starter or ugc_registry
+	var st_pk := IsleTabletopStarterScript.load_tidebridge_packed()
+	if bool(st_pk.get("ok", false)) and String(st_pk.get("manifest_hash", "")) == m_hash:
+		_harbor_active_table_box = IsleTabletopStarterScript.load_tidebridge_full_box()
+		return
+	if ugc_registry != null:
+		for bv in ugc_registry.list_tabletop_boxes():
+			if bv is Dictionary and String((bv as Dictionary).get("manifest_hash", "")) == m_hash:
+				var bs := ugc_registry.get_tabletop_box_bundle_set(String((bv as Dictionary).get("box_id", "")))
+				if bool(bs.get("ok", false)):
+					_harbor_active_table_box = (bs["assembled_box"] as Dictionary).duplicate(true)
+					return
+	_harbor_table_hydrate_tid = table_id
+	_harbor_table_hydrate_manifest_hash = m_hash
+	_harbor_table_hydrate_needed.clear()
+	_harbor_table_hydrate_needed[m_hash] = true
+	for arr_k in ["sketch_bundle_hashes", "layout_bundle_hashes"]:
+		var arr_v: Variant = meta.get(arr_k, [])
+		if arr_v is Array:
+			for h_v in (arr_v as Array):
+				var hs := String(h_v).strip_edges()
+				if not hs.is_empty():
+					_harbor_table_hydrate_needed[hs] = true
+	_try_assemble_hydrated_harbor_table_box()
+
+
+func _on_harbor_table_blob_ready(bhash: String, _data: Dictionary) -> void:
+	if _harbor_table_hydrate_needed.is_empty() or not _harbor_table_hydrate_needed.has(bhash):
+		return
+	_try_assemble_hydrated_harbor_table_box()
+
+
+func _try_assemble_hydrated_harbor_table_box() -> void:
+	if harbor_net == null or _harbor_table_hydrate_manifest_hash.is_empty():
+		return
+	var missing: Array[String] = []
+	var lookup: Dictionary = {}
+	for hk in _harbor_table_hydrate_needed.keys():
+		var hs := String(hk)
+		if harbor_net.has_cached_blob(hs):
+			lookup[hs] = harbor_net.get_cached_blob(hs)
+		else:
+			missing.append(hs)
+	if not missing.is_empty():
+		for mh in missing:
+			harbor_net.fetch_blob(mh)
+		return
+	var man_v: Variant = lookup.get(_harbor_table_hydrate_manifest_hash, null)
+	if not (man_v is Dictionary):
+		return
+	var man := man_v as Dictionary
+	var bd: Dictionary = man.get("board", {}) as Dictionary if man.get("board") is Dictionary else {}
+	var added_more := false
+	for arr_k in ["sketch_bundle_hashes", "layout_bundle_hashes"]:
+		var av: Variant = bd.get(arr_k, [])
+		if av is Array:
+			for hv in (av as Array):
+				var h2 := String(hv).strip_edges()
+				if not h2.is_empty() and not _harbor_table_hydrate_needed.has(h2):
+					_harbor_table_hydrate_needed[h2] = true
+					added_more = true
+	if added_more:
+		_try_assemble_hydrated_harbor_table_box()
+		return
+	var asm := IsleTabletopSchemaScript.assemble_box_from_bundles(man, lookup)
+	if bool(asm.get("ok", false)):
+		_harbor_active_table_box = (asm["box"] as Dictionary).duplicate(true)
+		_harbor_table_hydrate_needed.clear()
+		if ui_root != null and ui_root.is_tabletop_modal_open() and _harbor_active_table_id == _harbor_table_hydrate_tid:
+			if _is_tabletop_view_active_play(_harbor_active_table_view):
+				ui_root.open_tabletop_play(_harbor_active_table_id, _harbor_active_table_view, _harbor_active_table_box, true)
+			elif ui_root.tabletop_modal != null:
+				ui_root.tabletop_modal.set("_selected_box_assembled", _harbor_active_table_box.duplicate(true))
+				ui_root.tabletop_modal.call("update_live_view", _harbor_active_table_view)
+
+
+func is_harbor_tabletop_online() -> bool:
+	return is_on_harbor() and harbor_net != null and (harbor_net.is_connected_online() or harbor_net.record_sent_for_test)
+
+
+func get_harbor_tabletop_state() -> Dictionary:
+	var tbls: Array[Dictionary] = []
+	for tk in _harbor_tables_by_id.keys():
+		var td := _harbor_tables_by_id[tk] as Dictionary
+		var host_fp := String(td.get("host_fp", "")).strip_edges().to_lower()
+		if tabletop_bridge != null and tabletop_bridge.is_blocked(host_fp):
+			continue
+		tbls.append(td.duplicate(true))
+	return {
+		"connected": is_harbor_tabletop_online(),
+		"tables": tbls,
+		"active_table_id": _harbor_active_table_id,
+		"active_view": _harbor_active_table_view.duplicate(true),
+		"pending_invites": _harbor_pending_table_invites.duplicate(true),
+		"control_gen": _harbor_table_control_gen,
+	}
+
+
+func harbor_agent_join_table(table_id: String, role: String = "seat") -> Dictionary:
+	if not is_harbor_tabletop_online():
+		return {"ok": false, "error": "harbor_offline"}
+	var wire_role := "spectator" if role == "spectator" else "player"
+	_begin_harbor_table_box_hydration(table_id)
+	var sent := harbor_net.send_table_join(table_id, wire_role)
+	return {"ok": sent, "table_id": table_id, "role": role, "harbor_online": true, "sent": sent}
+
+
+func harbor_agent_respond_invite(invite_id: String, accept: bool, role: String = "seat") -> Dictionary:
+	var found_idx := -1
+	for i in range(_harbor_pending_table_invites.size()):
+		if String(_harbor_pending_table_invites[i].get("invite_id", "")) == invite_id:
+			found_idx = i
+			break
+	if found_idx < 0:
+		return {"ok": false, "error": "invite_not_found"}
+	var inv := _harbor_pending_table_invites[found_idx].duplicate(true)
+	_harbor_pending_table_invites.remove_at(found_idx)
+	var tid := String(inv.get("table_id", ""))
+	if not accept:
+		return {"ok": true, "invite_id": invite_id, "table_id": tid, "accepted": false, "harbor_online": true}
+	var jr := harbor_agent_join_table(tid, role)
+	jr["invite_id"] = invite_id
+	jr["accepted"] = true
+	return jr
+
+
+func harbor_agent_start_table(table_id: String) -> Dictionary:
+	if not is_harbor_tabletop_online():
+		return {"ok": false, "error": "harbor_offline"}
+	var sent := harbor_net.send_table_start(table_id)
+	return {"ok": sent, "table_id": table_id, "harbor_online": true, "sent": sent}
+
+
+func harbor_agent_leave_table(table_id: String) -> Dictionary:
+	if not is_harbor_tabletop_online():
+		return {"ok": false, "error": "harbor_offline"}
+	var sent := harbor_net.send_table_leave(table_id)
+	if _harbor_active_table_id == table_id:
+		_harbor_active_table_id = ""
+		_harbor_active_table_view.clear()
+		_harbor_table_control_gen = 0
+		_harbor_last_notified_turn_key = ""
+	_sync_harbor_tabletop_overlay_pill()
+	return {"ok": sent, "table_id": table_id, "harbor_online": true, "sent": sent}
+
+
+func harbor_agent_invite_table(table_id: String, target_fp: String) -> Dictionary:
+	if not is_harbor_tabletop_online():
+		return {"ok": false, "error": "harbor_offline"}
+	if tabletop_bridge != null and tabletop_bridge.is_blocked(target_fp):
+		return {"ok": false, "error": "peer_blocked"}
+	var sent := harbor_net.send_table_invite(table_id, target_fp)
+	return {"ok": sent, "table_id": table_id, "target_fp": target_fp, "harbor_online": true, "sent": sent}
+
+
+func harbor_agent_act_table(table_id: String, action: Dictionary) -> Dictionary:
+	if not is_harbor_tabletop_online():
+		return {"ok": false, "error": "harbor_offline"}
+	var req_gen := int(action.get("control_gen", -1))
+	if req_gen < _harbor_table_control_gen:
+		return {"ok": false, "error": "preempted_by_player", "current_control_gen": _harbor_table_control_gen}
+	var sent := harbor_net.send_table_action(table_id, action)
+	return {"ok": sent, "table_id": table_id, "harbor_online": true, "sent": sent, "control_gen": _harbor_table_control_gen}
+
+
+func _on_harbor_tabletop_reopen_requested() -> void:
+	_harbor_table_ui_requested = true
+	open_tabletop_hub()
+
+
+func _on_harbor_tabletop_invite_response(table_id: String, accept: bool, role: String) -> void:
+	_remove_harbor_pending_invites_for_table(table_id)
+	if accept and not table_id.is_empty():
+		_harbor_table_ui_requested = true
+		_on_tabletop_join_requested(table_id, role)
+
+
+func _sync_harbor_tabletop_overlay_pill() -> void:
+	if ui_root == null or ui_root.harbor_overlay == null:
+		return
+	var lbl := ""
+	if not _harbor_active_table_id.is_empty() and not _harbor_active_table_view.is_empty():
+		lbl = String(_harbor_active_table_view.get("title", _harbor_active_table_view.get("game_title", "海港桌游")))
+	elif tabletop_bridge != null and tabletop_bridge.has_active_table():
+		var sm := tabletop_bridge.get_table_summary()
+		lbl = String(sm.get("box_title", "桌游"))
+	ui_root.harbor_overlay.set_active_tabletop_label(lbl)
 
 
 func _on_room_draft_discard_requested(draft_id: String) -> void:

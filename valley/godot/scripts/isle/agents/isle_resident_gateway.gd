@@ -22,6 +22,10 @@ const IsleRoomLayoutScript = preload("res://scripts/isle/world/isle_room_layout.
 const IsleCompanionMomentScript = preload("res://scripts/isle/agents/isle_companion_moment.gd")
 const IsleHarborWakeThrottlerScript = preload("res://scripts/isle/agents/isle_harbor_wake_throttler.gd")
 const IslePhotoAlbumModalScript = preload("res://scripts/isle/ui/isle_photo_album_modal.gd")
+const IsleTabletopSchemaScript = preload("res://scripts/isle/tabletop/isle_tabletop_schema.gd")
+const IsleTabletopEngineScript = preload("res://scripts/isle/tabletop/isle_tabletop_engine.gd")
+const IsleTabletopStarterScript = preload("res://scripts/isle/tabletop/isle_tabletop_starter.gd")
+const IsleTabletopWorldBridgeScript = preload("res://scripts/isle/tabletop/isle_tabletop_world_bridge.gd")
 const Living = preload("res://scripts/isle/agents/isle_agent_living.gd")
 const Navigation = preload("res://scripts/isle/agents/isle_agent_navigation.gd")
 const AgentScene = preload("res://scripts/isle/agents/isle_agent_scene.gd")
@@ -48,6 +52,7 @@ const ISLE_VERBS: PackedStringArray = [
 	"social_cue",
 	"sketch_studio",
 	"curate_space",
+	"tabletop",
 	"eat_meal",
 	"set_rest",
 	"cast_line",
@@ -74,6 +79,24 @@ const CURATE_SPACE_OPS: PackedStringArray = [
 	"propose_room_layout",
 	"advise_renovation",
 	"set_cabin_theme",
+]
+const TABLETOP_OPS: PackedStringArray = [
+	"list_boxes",
+	"inspect_box",
+	"create_box",
+	"update_box",
+	"copy_box",
+	"remix_box",
+	"simulate_playtest",
+	"list_tables",
+	"open_table",
+	"invite",
+	"respond_invite",
+	"join_table",
+	"start_match",
+	"leave_table",
+	"observe_table",
+	"act",
 ]
 
 const ISLE_VERB_SCHEMAS: Dictionary = {
@@ -118,6 +141,60 @@ const ISLE_VERB_SCHEMAS: Dictionary = {
 			"admire_exhibit": "shared",
 		},
 	},
+	"tabletop": {
+		"role": "shared",
+		"ops": [
+			"list_boxes",
+			"inspect_box",
+			"create_box",
+			"update_box",
+			"copy_box",
+			"remix_box",
+			"simulate_playtest",
+			"list_tables",
+			"open_table",
+			"invite",
+			"respond_invite",
+			"join_table",
+			"start_match",
+			"leave_table",
+			"observe_table",
+			"act",
+		],
+		"required": ["op"],
+		"fields": [
+			"op",
+			"box_id",
+			"new_box_id",
+			"parent_box_id",
+			"box",
+			"patch",
+			"blobs",
+			"license",
+			"give_carryable_item",
+			"game_id",
+			"play_mode",
+			"venue",
+			"table_id",
+			"target_id",
+			"target_name",
+			"invite_id",
+			"accept",
+			"role",
+			"seats",
+			"auto_start",
+			"rng_seed",
+			"max_seats",
+			"num_players",
+			"max_turns",
+			"runs",
+			"req_id",
+			"expected_rev",
+			"control_gen",
+			"action",
+			"include_sketches",
+		],
+	},
 }
 
 var vision := preload("res://scripts/isle/agents/isle_agent_vision.gd").new()
@@ -126,6 +203,13 @@ var isle_kernel: Node = null
 var _allow_kernel_listen: bool = false
 var _place_seq: int = 0
 var _fallback_companion_moment: IsleCompanionMomentScript = null
+var _fallback_tabletop_bridge: IsleTabletopWorldBridgeScript = null
+var _injected_tabletop_bridge: Variant = null
+var _bound_tabletop_bridge: Variant = null
+var _tabletop_notified_invites: Dictionary = {}
+var _tabletop_notified_turns: Dictionary = {}
+var _tabletop_notified_ended: Dictionary = {}
+var _tabletop_box_seq: int = 0
 
 
 func _process(delta: float) -> void:
@@ -184,11 +268,42 @@ func tick_harbor_wake_throttler(now_sec: float = -1.0) -> Array[Dictionary]:
 	if not bool(consumers["has_generic"]):
 		if harbor_wake_throttler.has_pending_batch():
 			harbor_wake_throttler.clear_pending_batch()
+		if harbor_wake_throttler.has_pending_tabletop_events():
+			harbor_wake_throttler.clear_pending_tabletop_events()
 		return []
 	var due := harbor_wake_throttler.tick(now_sec)
 	for ev in due:
 		_push_harbor_wake_event(ev, "high")
 	return due
+
+
+func ingest_harbor_tabletop_event(kind: String, payload: Dictionary, now_sec: float = -1.0) -> Dictionary:
+	var enriched := payload.duplicate(true)
+	var hid: Variant = _get_harbor_identity()
+	if hid != null and hid.has_method("is_blocked"):
+		for fp_k in ["from_fp", "from_id", "inviter_fp", "host_fp"]:
+			var fp_v := String(enriched.get(fp_k, "")).strip_edges()
+			if not fp_v.is_empty() and bool(hid.call("is_blocked", fp_v)):
+				enriched["blocked"] = true
+				break
+	var consumers := _detect_harbor_clover_consumers()
+	if not bool(consumers["has_generic"]):
+		if harbor_wake_throttler.has_pending_tabletop_events():
+			harbor_wake_throttler.clear_pending_tabletop_events()
+		if bool(consumers["has_maibot"]):
+			if bool(enriched.get("blocked", false)):
+				return {"accepted": false, "reason": "blocked", "queued": false}
+			if bool(enriched.get("player_taken_over", false)) or bool(enriched.get("human_controlled", false)):
+				return {"accepted": false, "reason": "preempted_by_player", "queued": false}
+			var direct_kind := "tabletop_invite" if kind.strip_edges().to_lower() == "table_invite" else "tabletop_turn"
+			notify_resident_event("clover", direct_kind, enriched, "high")
+			return {"accepted": true, "kind": kind, "maibot_direct": true, "queued": false}
+		return {"accepted": false, "reason": "no_online_consumer", "queued": false}
+	return harbor_wake_throttler.record_tabletop_event(kind, enriched, now_sec)
+
+
+func notify_harbor_tabletop_takeover(table_id: String, control_gen: int = -1, human_controlled: bool = true) -> void:
+	harbor_wake_throttler.notify_tabletop_player_takeover(table_id, control_gen, human_controlled)
 
 
 func reset_harbor_session() -> void:
@@ -705,7 +820,14 @@ func stop_listening() -> void:
 
 func _exit_tree() -> void:
 	super._exit_tree()
+	_disconnect_tabletop_bridge_signals()
 	_fallback_companion_moment = null
+	_fallback_tabletop_bridge = null
+	_injected_tabletop_bridge = null
+	_bound_tabletop_bridge = null
+	_tabletop_notified_invites.clear()
+	_tabletop_notified_turns.clear()
+	_tabletop_notified_ended.clear()
 	isle_kernel = null
 
 
@@ -714,6 +836,12 @@ func reset_for_slot_change(new_slot: String = "") -> void:
 	harbor_wake_throttler.reset()
 	if _fallback_companion_moment != null:
 		_fallback_companion_moment.reset_runtime()
+	_disconnect_tabletop_bridge_signals()
+	_fallback_tabletop_bridge = null
+	_bound_tabletop_bridge = null
+	_tabletop_notified_invites.clear()
+	_tabletop_notified_turns.clear()
+	_tabletop_notified_ended.clear()
 	super.reset_for_slot_change(new_slot)
 
 
@@ -721,6 +849,7 @@ func _drop_lease(cid_l: String, reason: String) -> Dictionary:
 	vision.clear(cid_l)
 	if cid_l == "clover":
 		harbor_wake_throttler.clear_pending_batch()
+		harbor_wake_throttler.clear_pending_tabletop_events()
 	var kept := super._drop_lease(cid_l, reason)
 	if isle_kernel != null and isle_kernel.villagers != null and isle_kernel.villagers.manager_only and isle_kernel.villagers.get("life") != null:
 		_offline_state[cid_l]["journal_cursor"] = isle_kernel.villagers.life.serial
@@ -1083,6 +1212,7 @@ func _handle_observe(bound_cid: String) -> Dictionary:
 		for slot in isle_obs.get("inventory", []):
 			if slot is Dictionary and slot.has("id"):
 				isle_obs.names[slot.id] = isle_kernel.db.get_item_name(slot.id)
+	isle_obs["tabletop"] = _build_tabletop_observe_summary(cid)
 	isle_obs["companion_permissions"] = get_companion_permissions(cid)
 	base["isle"] = isle_obs
 	return base
@@ -1335,7 +1465,7 @@ func _guard_state_for_verb(cid: String, verb: String) -> Dictionary:
 	if cid == "clover" and isle_kernel.villagers.manager_only and not route_command:
 		var browsing: bool = (isle_kernel.hero_life.activity == "shop" and verb in ["buy_display", "sell_pocket", "wear", "wear_design", "clear_design", "manage_pocket"]) \
 			or (isle_kernel.hero_life.activity == "decorate" and verb in ["decorate", "wear", "wear_design", "clear_design", "set_light", "store_item", "manage_pocket", "craft_diy", "tend", "share_meal"])
-		if not isle_kernel.hero_life.plan.is_empty() and not browsing and verb not in ["edit_document", "preview_renovation", "propose_renovation", "create_ugc_item", "social_cue", "sketch_studio", "curate_space"]:
+		if not isle_kernel.hero_life.plan.is_empty() and not browsing and verb not in ["edit_document", "preview_renovation", "propose_renovation", "create_ugc_item", "social_cue", "sketch_studio", "curate_space", "tabletop"]:
 			return {"ok": false, "reason": "activity_in_progress"}
 	return {"ok": true}
 
@@ -1355,7 +1485,7 @@ func _execute_resident_verb(bound_cid: String, verb: String, args: Dictionary) -
 		"place_partner_cabin", "wear_design", "clear_design", "craft_diy",
 		"store_item", "manage_pocket", "claim_mail", "create_ugc_item", "post_letter",
 		"buy_display", "sell_pocket", "order_display", "arrange_display",
-		"tend", "share_meal", "social_cue", "sketch_studio", "curate_space",
+		"tend", "share_meal", "social_cue", "sketch_studio", "curate_space", "tabletop",
 		"eat_meal", "set_rest", "cast_line",
 	]
 	# Transactional verbs check persisted receipts inside their handlers BEFORE mutable state guards.
@@ -1364,7 +1494,7 @@ func _execute_resident_verb(bound_cid: String, verb: String, args: Dictionary) -
 		"talk", "wear", "decorate", "set_light", "edit_document", "preview_renovation",
 		"propose_renovation", "contribute_renovation", "buy_display", "sell_pocket",
 		"order_display", "arrange_display", "tend", "share_meal", "social_cue",
-		"sketch_studio", "curate_space", "eat_meal", "set_rest", "cast_line",
+		"sketch_studio", "curate_space", "tabletop", "eat_meal", "set_rest", "cast_line",
 		"place_partner_cabin", "wear_design", "clear_design", "craft_diy", "store_item",
 		"manage_pocket", "claim_mail", "create_ugc_item", "gift_player", "offer_item",
 		"fish", "water_flower", "water_crop", "shake_tree", "donate_project",
@@ -1412,6 +1542,8 @@ func _execute_resident_verb(bound_cid: String, verb: String, args: Dictionary) -
 			return _exec_sketch_studio(cid, args)
 		"curate_space":
 			return _exec_curate_space(cid, args)
+		"tabletop":
+			return _exec_tabletop(cid, args)
 		"place_partner_cabin":
 			return _exec_place_partner_cabin(cid, args)
 		"wear_design", "clear_design":
@@ -3913,6 +4045,1409 @@ func _exec_curate_space(cid: String, args: Dictionary) -> Dictionary:
 			return th_res
 
 	return {"ok": false, "reason": "invalid_params"}
+
+
+func set_tabletop_bridge(bridge: Variant) -> void:
+	_disconnect_tabletop_bridge_signals()
+	_injected_tabletop_bridge = bridge
+	if bridge != null:
+		_ensure_tabletop_bridge_signals(bridge)
+
+
+func _get_harbor_identity() -> Variant:
+	if isle_kernel == null:
+		return null
+	var hid: Variant = isle_kernel.get("harbor_identity")
+	if hid == null and isle_kernel.get("nook_miles") != null:
+		hid = isle_kernel.get("nook_miles").get("harbor_identity")
+	return hid
+
+
+func _resolve_tabletop_actor_info(cid: String) -> Dictionary:
+	var clean_cid := cid.strip_edges().to_lower()
+	var display_nm := clean_cid
+	var harbor_fp := ""
+	if isle_kernel != null:
+		if clean_cid == "clover":
+			var ob: Variant = isle_kernel.get("onboarding")
+			if ob != null and not String(ob.get("player_name")).strip_edges().is_empty():
+				display_nm = String(ob.get("player_name")).strip_edges()
+			else:
+				display_nm = "小满"
+			var hid: Variant = _get_harbor_identity()
+			if hid != null:
+				var fp_s := String(hid.get("fp_id")).strip_edges()
+				if not fp_s.is_empty():
+					harbor_fp = fp_s
+		else:
+			var db_r: Variant = isle_kernel.get("db")
+			if db_r != null and db_r.has_method("get_npc_name"):
+				var npc_nm := String(db_r.call("get_npc_name", clean_cid)).strip_edges()
+				if not npc_nm.is_empty():
+					display_nm = npc_nm
+	var primary_id := harbor_fp if (clean_cid == "clover" and not harbor_fp.is_empty()) else clean_cid
+	var aliases: Array[String] = [primary_id]
+	if not aliases.has(clean_cid):
+		aliases.append(clean_cid)
+	return {
+		"cid": clean_cid,
+		"primary_id": primary_id,
+		"harbor_fp": harbor_fp,
+		"aliases": aliases,
+		"display_name": display_nm,
+	}
+
+
+func _canonical_tabletop_peer_id(raw_peer_id: String) -> String:
+	var clean := raw_peer_id.strip_edges()
+	if clean.to_lower() == "clover":
+		return String(_resolve_tabletop_actor_info("clover")["primary_id"])
+	return clean
+
+
+func _tabletop_id_to_resident_cid(peer_id: String) -> String:
+	var clean := peer_id.strip_edges()
+	if clean.is_empty():
+		return ""
+	var low := clean.to_lower()
+	if low == "clover":
+		return "clover"
+	var hid: Variant = _get_harbor_identity()
+	if hid != null:
+		var fp_s := String(hid.get("fp_id")).strip_edges()
+		if not fp_s.is_empty() and clean == fp_s:
+			return "clover"
+	if low == "starter_uchi":
+		return "starter_uchi"
+	if isle_kernel != null and isle_kernel.get("villagers") != null:
+		var ros: Variant = isle_kernel.villagers.get("roster")
+		if ros is Dictionary and (ros as Dictionary).has(low):
+			return low
+	return ""
+
+
+func _disconnect_tabletop_bridge_signals() -> void:
+	if _bound_tabletop_bridge != null and _bound_tabletop_bridge is Object and is_instance_valid(_bound_tabletop_bridge):
+		var obj := _bound_tabletop_bridge as Object
+		if obj.has_signal("invite_received") and obj.is_connected("invite_received", Callable(self, "_on_bridge_invite_received")):
+			obj.disconnect("invite_received", Callable(self, "_on_bridge_invite_received"))
+		if obj.has_signal("table_updated") and obj.is_connected("table_updated", Callable(self, "_on_bridge_table_updated")):
+			obj.disconnect("table_updated", Callable(self, "_on_bridge_table_updated"))
+		if obj.has_signal("table_closed") and obj.is_connected("table_closed", Callable(self, "_on_bridge_table_closed")):
+			obj.disconnect("table_closed", Callable(self, "_on_bridge_table_closed"))
+	_bound_tabletop_bridge = null
+
+
+func _ensure_tabletop_bridge_signals(bridge: Variant) -> void:
+	if bridge == null or not (bridge is Object) or not is_instance_valid(bridge):
+		return
+	if _bound_tabletop_bridge == bridge:
+		return
+	_disconnect_tabletop_bridge_signals()
+	var obj := bridge as Object
+	if obj.has_signal("invite_received") and not obj.is_connected("invite_received", Callable(self, "_on_bridge_invite_received")):
+		obj.connect("invite_received", Callable(self, "_on_bridge_invite_received"))
+	if obj.has_signal("table_updated") and not obj.is_connected("table_updated", Callable(self, "_on_bridge_table_updated")):
+		obj.connect("table_updated", Callable(self, "_on_bridge_table_updated"))
+	if obj.has_signal("table_closed") and not obj.is_connected("table_closed", Callable(self, "_on_bridge_table_closed")):
+		obj.connect("table_closed", Callable(self, "_on_bridge_table_closed"))
+	_bound_tabletop_bridge = bridge
+
+
+func _get_tabletop_bridge(create_if_missing: bool = true) -> Variant:
+	var br: Variant = null
+	if _injected_tabletop_bridge != null:
+		br = _injected_tabletop_bridge
+	elif isle_kernel != null and isle_kernel.get("tabletop_bridge") != null:
+		br = isle_kernel.get("tabletop_bridge")
+	elif _fallback_tabletop_bridge != null:
+		br = _fallback_tabletop_bridge
+	elif create_if_missing:
+		_fallback_tabletop_bridge = IsleTabletopWorldBridgeScript.new()
+		var clover_info := _resolve_tabletop_actor_info("clover")
+		var ugc_ref: Variant = isle_kernel.get("ugc_registry") if isle_kernel != null else null
+		var hid_ref: Variant = _get_harbor_identity()
+		_fallback_tabletop_bridge.setup(
+			ugc_ref,
+			hid_ref,
+			String(clover_info["primary_id"]),
+			String(clover_info["display_name"])
+		)
+		br = _fallback_tabletop_bridge
+	if br != null:
+		if isle_kernel != null:
+			if br.get("ugc_registry") == null and isle_kernel.get("ugc_registry") != null:
+				br.set("ugc_registry", isle_kernel.get("ugc_registry"))
+			var hid_now: Variant = _get_harbor_identity()
+			if br.get("harbor_identity") == null and hid_now != null:
+				br.set("harbor_identity", hid_now)
+		_ensure_tabletop_bridge_signals(br)
+	return br
+
+
+func _on_bridge_invite_received(inv: Dictionary) -> void:
+	var inv_id := String(inv.get("invite_id", "")).strip_edges()
+	if inv_id.is_empty() or _tabletop_notified_invites.has(inv_id):
+		return
+	var br: Variant = _get_tabletop_bridge(false)
+	var from_id := String(inv.get("from_id", "")).strip_edges()
+	if br != null and br.has_method("is_blocked") and bool(br.call("is_blocked", from_id)):
+		return
+	var target_cid := _tabletop_id_to_resident_cid(String(inv.get("to_id", "")))
+	if target_cid.is_empty():
+		return
+	_tabletop_notified_invites[inv_id] = true
+	if _tabletop_notified_invites.size() > 256:
+		_tabletop_notified_invites.clear()
+		_tabletop_notified_invites[inv_id] = true
+	var tid := String(inv.get("table_id", ""))
+	var rev_i := 0
+	if br != null and br.has_method("get_engine"):
+		var eng: Variant = br.call("get_engine", tid)
+		if eng != null and bool(eng.call("is_active")):
+			rev_i = int(eng.call("get_state_rev"))
+	notify_resident_event(target_cid, "tabletop_invite", {
+		"table_id": tid,
+		"state_rev": rev_i,
+		"control_gen": 0,
+		"invite_id": inv_id,
+		"from_id": from_id,
+		"box_id": String(inv.get("box_id", "")),
+		"box_title": String(inv.get("box_title", "")),
+		"game_id": String(inv.get("game_id", "")),
+		"game_name": String(inv.get("game_name", "")),
+		"play_mode": String(inv.get("play_mode", "")),
+		"venue": String(inv.get("venue", "")),
+	}, "high")
+
+
+func _on_bridge_table_updated(table_id: String, state_rev: int) -> void:
+	var br: Variant = _get_tabletop_bridge(false)
+	if br == null or not br.has_method("get_view"):
+		return
+	var pub_v: Dictionary = br.call("get_view", table_id, "") as Dictionary
+	if not bool(pub_v.get("ok", false)) or String(pub_v.get("status", "")) != "playing":
+		return
+	var seats_arr: Array = pub_v.get("seats", []) as Array if pub_v.get("seats") is Array else []
+	if bool(pub_v.get("ended", false)):
+		if not _tabletop_notified_ended.has(table_id):
+			_tabletop_notified_ended[table_id] = true
+			for sv in seats_arr:
+				if not (sv is Dictionary):
+					continue
+				var sd := sv as Dictionary
+				var r_cid := _tabletop_id_to_resident_cid(String(sd.get("player_id", "")))
+				if not r_cid.is_empty():
+					notify_resident_event(r_cid, "tabletop_ended", {
+						"table_id": table_id,
+						"state_rev": state_rev,
+						"control_gen": int(sd.get("control_gen", 0)),
+						"invite_id": "",
+						"winner": String(pub_v.get("winner", "")),
+						"win_reason": String(pub_v.get("win_reason", "")),
+					}, "high")
+		return
+	var turn_seat := String(pub_v.get("turn_seat", ""))
+	for sv2 in seats_arr:
+		if not (sv2 is Dictionary):
+			continue
+		var sd2 := sv2 as Dictionary
+		if String(sd2.get("seat_id", "")) != turn_seat:
+			continue
+		var target_cid := _tabletop_id_to_resident_cid(String(sd2.get("player_id", "")))
+		if target_cid.is_empty():
+			return
+		if not bool(sd2.get("is_agent", false)) and not is_resident_ai_online(target_cid):
+			return
+		var turn_key := "%s:%d:%s" % [table_id, state_rev, target_cid]
+		if _tabletop_notified_turns.has(turn_key):
+			return
+		_tabletop_notified_turns[turn_key] = true
+		if _tabletop_notified_turns.size() > 256:
+			_tabletop_notified_turns.clear()
+			_tabletop_notified_turns[turn_key] = true
+		notify_resident_event(target_cid, "tabletop_turn", {
+			"table_id": table_id,
+			"state_rev": state_rev,
+			"control_gen": int(sd2.get("control_gen", 0)),
+			"invite_id": "",
+			"seat_id": turn_seat,
+			"game_id": String(pub_v.get("game_id", "")),
+			"play_mode": String(pub_v.get("play_mode", "")),
+			"phase": String(pub_v.get("phase", "")),
+			"turn_number": int(pub_v.get("turn_number", 1)),
+		}, "high")
+		return
+
+
+func _on_bridge_table_closed(table_id: String, _reason: String) -> void:
+	_tabletop_notified_ended.erase(table_id)
+	var drop_ks: Array[String] = []
+	var prefix := table_id + ":"
+	for k in _tabletop_notified_turns.keys():
+		if String(k).begins_with(prefix):
+			drop_ks.append(String(k))
+	for dk in drop_ks:
+		_tabletop_notified_turns.erase(dk)
+
+
+func _detect_tabletop_venue(cid: String) -> String:
+	if isle_kernel == null:
+		return "home_outdoor"
+	if cid == "clover" and _is_clover_on_harbor():
+		if isle_kernel.has_method("is_in_harbor_cafe") and bool(isle_kernel.call("is_in_harbor_cafe")):
+			return "harbor_cafe_pocket"
+		return "harbor_outdoor"
+	var stage: Variant = isle_kernel.get("interior_stage")
+	if cid == "clover" and stage != null and bool(stage.get("is_active")):
+		return "home_indoor"
+	return "home_outdoor"
+
+
+static func _build_default_tabletop_shell_blueprint() -> Dictionary:
+	return {
+		"default_seed": 101,
+		"primitives": [
+			{"kind": "chamfer_box", "pos": [0.0, 0.09, 0.0], "ramp": "wood_dark", "size": [0.46, 0.16, 0.38]},
+			{"kind": "chamfer_box", "pos": [0.0, 0.21, 0.0], "ramp": "brass_gold", "size": [0.48, 0.08, 0.40]},
+			{"kind": "chamfer_box", "pos": [0.0, 0.29, 0.0], "ramp": "fabric_teal", "size": [0.36, 0.08, 0.28]},
+		],
+	}
+
+
+static func _tabletop_err(code: String, extra: Dictionary = {}) -> Dictionary:
+	var out := extra.duplicate(true)
+	out["ok"] = false
+	out["reason"] = code
+	out["error"] = code
+	return out
+
+
+func _normalize_tabletop_result(raw: Dictionary, op_name: String) -> Dictionary:
+	var out := raw.duplicate(true)
+	out["op"] = op_name
+	if not bool(out.get("ok", false)):
+		var code := String(out.get("reason", out.get("error", "tabletop_error"))).strip_edges()
+		if code.is_empty():
+			code = "tabletop_error"
+		out["reason"] = code
+		out["error"] = code
+	return out
+
+
+func _load_tabletop_box_set_readonly(box_id: String) -> Dictionary:
+	var clean_id := box_id.strip_edges()
+	var ugc: Variant = isle_kernel.get("ugc_registry") if isle_kernel != null else null
+	if ugc != null and ugc.has_method("get_tabletop_box_bundle_set"):
+		var reg_r: Dictionary = ugc.call("get_tabletop_box_bundle_set", clean_id) as Dictionary
+		if bool(reg_r.get("ok", false)):
+			return reg_r
+	if clean_id == IsleTabletopStarterScript.TIDEBRIDGE_BOX_ID:
+		var packed := IsleTabletopStarterScript.load_tidebridge_packed()
+		if not bool(packed.get("ok", false)):
+			return _tabletop_err(String(packed.get("error", "starter_load_failed")))
+		var manifest := (packed["manifest"] as Dictionary).duplicate(true)
+		var blobs := (packed["blobs"] as Dictionary).duplicate(true)
+		var m_hash := String(packed["manifest_hash"])
+		var asm := IsleTabletopSchemaScript.assemble_box_from_bundles(manifest, blobs)
+		if not bool(asm.get("ok", false)):
+			return _tabletop_err(String(asm.get("error", "starter_assembly_failed")))
+		return {
+			"ok": true,
+			"box_id": clean_id,
+			"meta": {
+				"box_id": clean_id,
+				"title": String(manifest.get("title", "")),
+				"summary": String(manifest.get("summary", "")),
+				"box_version": int(manifest.get("box_version", 1)),
+				"manifest_hash": m_hash,
+				"box_version_hash": m_hash,
+				"license": String(manifest.get("license", "allow_remix")),
+				"lineage": (manifest.get("lineage", {}) as Dictionary).duplicate(true),
+				"ownership": "builtin",
+				"can_edit": false,
+				"gifted_by_fp": "",
+				"gifted_by_name": "",
+			},
+			"manifest": manifest,
+			"manifest_hash": m_hash,
+			"blobs": blobs,
+			"assembled_box": asm["box"],
+			"sketches": asm["sketches"],
+			"instances": asm["instances"],
+		}
+	return _tabletop_err("box_not_found")
+
+
+func _find_actor_role_on_table(br: Variant, table_id: String, aliases: Array[String]) -> Dictionary:
+	if br == null or not br.has_method("get_view"):
+		return {"role": "none", "matched_id": "", "seat_id": "", "control_gen": -1, "view": {}}
+	var best_view: Dictionary = {}
+	for aid in aliases:
+		var v: Dictionary = br.call("get_view", table_id, aid) as Dictionary
+		if not bool(v.get("ok", false)):
+			return {"role": "none", "matched_id": "", "seat_id": "", "control_gen": -1, "view": v}
+		best_view = v
+		var seats_a: Array = v.get("seats", []) as Array if v.get("seats") is Array else []
+		for sv in seats_a:
+			if sv is Dictionary and String((sv as Dictionary).get("player_id", "")) == aid:
+				var sd := sv as Dictionary
+				return {
+					"role": "seat",
+					"matched_id": aid,
+					"seat_id": String(sd.get("seat_id", "")),
+					"control_gen": int(sd.get("control_gen", 0)),
+					"view": v,
+				}
+		var specs_a: Array = v.get("spectators", []) as Array if v.get("spectators") is Array else []
+		for spv in specs_a:
+			if spv is Dictionary and String((spv as Dictionary).get("viewer_id", "")) == aid:
+				return {
+					"role": "spectator",
+					"matched_id": aid,
+					"seat_id": "",
+					"control_gen": -1,
+					"view": v,
+				}
+	return {
+		"role": "none",
+		"matched_id": aliases[0] if not aliases.is_empty() else "",
+		"seat_id": "",
+		"control_gen": -1,
+		"view": best_view,
+	}
+
+
+func _collect_pending_invites_for_actor(br: Variant, aliases: Array[String]) -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	if br == null or not br.has_method("list_pending_invites"):
+		return out
+	var seen: Dictionary = {}
+	for aid in aliases:
+		var invs: Array = br.call("list_pending_invites", aid) as Array
+		for iv in invs:
+			if not (iv is Dictionary):
+				continue
+			var id_d := iv as Dictionary
+			var inv_id := String(id_d.get("invite_id", ""))
+			if inv_id.is_empty() or seen.has(inv_id):
+				continue
+			seen[inv_id] = true
+			out.append(id_d.duplicate(true))
+	return out
+
+
+func _find_actor_active_table_id(br: Variant, aliases: Array[String]) -> String:
+	if br == null or not br.has_method("list_tables"):
+		return ""
+	var active_tid := String(br.call("get_active_table_id")) if br.has_method("get_active_table_id") else ""
+	if not active_tid.is_empty():
+		var ar := _find_actor_role_on_table(br, active_tid, aliases)
+		if String(ar["role"]) != "none":
+			return active_tid
+	for tv in (br.call("list_tables") as Array):
+		if tv is Dictionary:
+			var tid := String((tv as Dictionary).get("table_id", ""))
+			if tid.is_empty():
+				continue
+			var r_chk := _find_actor_role_on_table(br, tid, aliases)
+			if String(r_chk["role"]) != "none":
+				return tid
+	return ""
+
+
+static func _resolve_harbor_tabletop_view_role(hview: Dictionary) -> Dictionary:
+	var seat_key := ""
+	var sk_v: Variant = hview.get("my_seat_key", "")
+	if sk_v is String and not (sk_v as String).strip_edges().is_empty():
+		seat_key = (sk_v as String).strip_edges()
+	else:
+		var sid_v: Variant = hview.get("my_seat_id", null)
+		if sid_v is String:
+			seat_key = (sid_v as String).strip_edges()
+		elif sid_v is int or sid_v is float:
+			seat_key = "seat_%d" % int(sid_v)
+	var v_role := String(hview.get("viewer_role", "")).strip_edges().to_lower() if hview.get("viewer_role") is String else ""
+	var role := "seat" if (not seat_key.is_empty() and v_role != "spectator") else "spectator"
+	return {"role": role, "seat_key": seat_key}
+
+
+func _is_clover_harbor_tabletop_online(cid: String) -> bool:
+	return cid == "clover" and _is_clover_on_harbor() and isle_kernel != null and isle_kernel.has_method("is_harbor_tabletop_online") and bool(isle_kernel.call("is_harbor_tabletop_online"))
+
+
+func _build_tabletop_observe_summary(cid: String) -> Dictionary:
+	var actor := _resolve_tabletop_actor_info(cid)
+	var aliases: Array[String] = actor["aliases"] as Array[String]
+	var starter_ready := IsleTabletopStarterScript.is_tidebridge_starter_ready()
+	var known_ids: Dictionary = {}
+	if starter_ready:
+		known_ids[IsleTabletopStarterScript.TIDEBRIDGE_BOX_ID] = true
+	var ugc: Variant = isle_kernel.get("ugc_registry") if isle_kernel != null else null
+	if ugc != null and ugc.has_method("list_tabletop_boxes"):
+		for bv in (ugc.call("list_tabletop_boxes") as Array):
+			if bv is Dictionary:
+				var bid := String((bv as Dictionary).get("box_id", "")).strip_edges()
+				if not bid.is_empty():
+					known_ids[bid] = true
+
+	var out := {
+		"active_table_id": "",
+		"role": "none",
+		"game_id": "",
+		"play_mode": "",
+		"phase": "",
+		"state_rev": 0,
+		"is_my_turn": false,
+		"control_gen": -1,
+		"legal_action_count": 0,
+		"pending_invites": [],
+		"known_box_count": known_ids.size(),
+		"starter_box_ready": starter_ready,
+	}
+	if _is_clover_harbor_tabletop_online(cid):
+		var hs: Dictionary = isle_kernel.call("get_harbor_tabletop_state") as Dictionary
+		out["pending_invites"] = (hs.get("pending_invites", []) as Array).duplicate(true)
+		var htid := String(hs.get("active_table_id", ""))
+		var hview: Dictionary = hs.get("active_view", {}) as Dictionary if hs.get("active_view") is Dictionary else {}
+		if not htid.is_empty() and not hview.is_empty():
+			var h_ri := _resolve_harbor_tabletop_view_role(hview)
+			var h_role := String(h_ri["role"])
+			var h_status := String(hview.get("status", "playing"))
+			var h_phase := String(hview.get("phase", h_status))
+			var h_legal := (hview.get("legal_actions", []) as Array).size() if (h_role == "seat" and hview.get("legal_actions") is Array) else 0
+			out["active_table_id"] = htid
+			out["role"] = h_role
+			out["game_id"] = String(hview.get("game_id", ""))
+			out["play_mode"] = String(hview.get("play_mode", ""))
+			out["phase"] = h_phase
+			out["state_rev"] = int(hview.get("state_rev", 0))
+			out["is_my_turn"] = bool(hview.get("is_my_turn", false)) if h_role == "seat" else false
+			out["control_gen"] = int(hs.get("control_gen", 0))
+			out["legal_action_count"] = h_legal
+			out["harbor_online"] = true
+			return out
+	var br: Variant = _get_tabletop_bridge(false)
+	if br == null:
+		return out
+	var local_invs := _collect_pending_invites_for_actor(br, aliases)
+	if (out["pending_invites"] as Array).is_empty():
+		out["pending_invites"] = local_invs
+	var my_tid := _find_actor_active_table_id(br, aliases)
+	if my_tid.is_empty():
+		return out
+	var role_info := _find_actor_role_on_table(br, my_tid, aliases)
+	var view := role_info["view"] as Dictionary
+	if not bool(view.get("ok", false)):
+		return out
+	var my_role := String(role_info["role"])
+	var status_s := String(view.get("status", "lobby"))
+	var phase_s := String(view.get("phase", status_s)) if status_s == "playing" else status_s
+	var legal_cnt := (view.get("legal_actions", []) as Array).size() if (my_role == "seat" and status_s == "playing" and view.get("legal_actions") is Array) else 0
+	out["active_table_id"] = my_tid
+	out["role"] = my_role
+	out["game_id"] = String(view.get("game_id", ""))
+	out["play_mode"] = String(view.get("play_mode", ""))
+	out["phase"] = phase_s
+	out["state_rev"] = int(view.get("state_rev", 0)) if status_s == "playing" else 0
+	out["is_my_turn"] = bool(view.get("is_my_turn", false)) if (my_role == "seat" and status_s == "playing") else false
+	out["control_gen"] = int(role_info["control_gen"])
+	out["legal_action_count"] = legal_cnt
+	return out
+
+
+func _summarize_tabletop_box_entry(loaded: Dictionary, aliases: Array[String]) -> Dictionary:
+	var meta := loaded["meta"] as Dictionary
+	var manifest := loaded["manifest"] as Dictionary
+	var best_perms := IsleTabletopSchemaScript.compute_box_permissions(manifest, aliases[0])
+	for aid in aliases:
+		var p_try := IsleTabletopSchemaScript.compute_box_permissions(manifest, aid)
+		if bool(p_try.get("is_author", false)):
+			best_perms = p_try
+			break
+	if not bool(meta.get("can_edit", false)):
+		best_perms["can_edit"] = false
+	var games_out: Array[Dictionary] = []
+	for gv in (manifest.get("games", []) as Array):
+		if gv is Dictionary:
+			var gd := gv as Dictionary
+			games_out.append({
+				"game_id": String(gd.get("game_id", "")),
+				"name": String(gd.get("name", "")),
+				"min_players": int(gd.get("min_players", 1)),
+				"max_players": int(gd.get("max_players", 4)),
+				"manual_excerpt": String(gd.get("manual", "")).left(120),
+			})
+	var lin: Dictionary = manifest.get("lineage", {}) as Dictionary if manifest.get("lineage") is Dictionary else {}
+	return {
+		"box_id": String(loaded.get("box_id", meta.get("box_id", ""))),
+		"title": String(manifest.get("title", meta.get("title", ""))),
+		"summary": String(manifest.get("summary", meta.get("summary", ""))),
+		"box_version": int(manifest.get("box_version", meta.get("box_version", 1))),
+		"box_version_hash": String(loaded.get("manifest_hash", meta.get("manifest_hash", ""))),
+		"license": String(manifest.get("license", meta.get("license", "play_only"))),
+		"ownership": String(meta.get("ownership", "authored")),
+		"permissions": best_perms,
+		"games": games_out,
+		"attribution": {
+			"original_author_fp": String(lin.get("original_author_fp", "")),
+			"original_author_name": String(lin.get("original_author_name", "")),
+			"current_author_fp": String(lin.get("current_author_fp", "")),
+			"current_author_name": String(lin.get("current_author_name", "")),
+			"ancestor_depth": (lin.get("ancestors", []) as Array).size() if lin.get("ancestors") is Array else 0,
+			"gifted_by_fp": String(meta.get("gifted_by_fp", "")),
+			"gifted_by_name": String(meta.get("gifted_by_name", "")),
+		},
+	}
+
+
+func _exec_tabletop(cid: String, args: Dictionary) -> Dictionary:
+	var k := isle_kernel
+	if k == null or k.get("villagers") == null:
+		return _tabletop_err("session_not_ready")
+	var valid_resident: bool = (cid in ["clover", "starter_uchi"]) or (k.villagers.get("roster") is Dictionary and (k.villagers.get("roster") as Dictionary).has(cid))
+	if not valid_resident:
+		return _tabletop_err("not_resident")
+	if typeof(args.get("op")) != TYPE_STRING:
+		return _tabletop_err("invalid_params")
+	var op_t := String(args["op"]).strip_edges().to_lower()
+	if not TABLETOP_OPS.has(op_t):
+		return _tabletop_err("invalid_op", {"op": op_t})
+
+	var actor := _resolve_tabletop_actor_info(cid)
+	var actor_fp := String(actor["primary_id"])
+	var actor_name := String(actor["display_name"])
+	var aliases: Array[String] = actor["aliases"] as Array[String]
+	var ugc: Variant = k.get("ugc_registry")
+	var dk := int(k.clock.get_current_day_key()) if k.get("clock") != null else 0
+
+	# ---- Pure Read-Only Ops (dry_run=true, zero save writes, allowed even in read_only!) ----
+	if op_t == "list_boxes":
+		var boxes_out: Array[Dictionary] = []
+		var seen_bids: Dictionary = {}
+		if ugc != null and ugc.has_method("list_tabletop_boxes"):
+			for mv in (ugc.call("list_tabletop_boxes") as Array):
+				if not (mv is Dictionary):
+					continue
+				var bid := String((mv as Dictionary).get("box_id", "")).strip_edges()
+				if bid.is_empty() or seen_bids.has(bid):
+					continue
+				var loaded := _load_tabletop_box_set_readonly(bid)
+				if bool(loaded.get("ok", false)):
+					seen_bids[bid] = true
+					boxes_out.append(_summarize_tabletop_box_entry(loaded, aliases))
+		if not seen_bids.has(IsleTabletopStarterScript.TIDEBRIDGE_BOX_ID):
+			var st_loaded := _load_tabletop_box_set_readonly(IsleTabletopStarterScript.TIDEBRIDGE_BOX_ID)
+			if bool(st_loaded.get("ok", false)):
+				seen_bids[IsleTabletopStarterScript.TIDEBRIDGE_BOX_ID] = true
+				boxes_out.push_front(_summarize_tabletop_box_entry(st_loaded, aliases))
+		return {
+			"ok": true,
+			"op": "list_boxes",
+			"dry_run": true,
+			"count": boxes_out.size(),
+			"starter_box_ready": seen_bids.has(IsleTabletopStarterScript.TIDEBRIDGE_BOX_ID),
+			"boxes": boxes_out,
+		}
+
+	if op_t == "inspect_box":
+		var bid := String(args.get("box_id", "")).strip_edges()
+		if bid.is_empty():
+			return _tabletop_err("invalid_params")
+		var viewer_for_perm := actor_fp
+		var loaded_i := _load_tabletop_box_set_readonly(bid)
+		if not bool(loaded_i.get("ok", false)):
+			return _normalize_tabletop_result(loaded_i, "inspect_box")
+		var manifest_i := loaded_i["manifest"] as Dictionary
+		for aid in aliases:
+			if bool(IsleTabletopSchemaScript.compute_box_permissions(manifest_i, aid).get("is_author", false)):
+				viewer_for_perm = aid
+				break
+		var play_box: Dictionary = {}
+		var meta_i: Dictionary = loaded_i["meta"] as Dictionary
+		if ugc != null and ugc.has_method("get_tabletop_box_play_view") and not (ugc.call("get_tabletop_box_meta", bid) as Dictionary).is_empty():
+			var pv_r: Dictionary = ugc.call("get_tabletop_box_play_view", bid, viewer_for_perm) as Dictionary
+			if not bool(pv_r.get("ok", false)):
+				return _normalize_tabletop_result(pv_r, "inspect_box")
+			play_box = (pv_r["box"] as Dictionary).duplicate(true)
+			meta_i = pv_r["meta"] as Dictionary
+		else:
+			play_box = IsleTabletopSchemaScript.strip_edit_source_for_play(loaded_i["assembled_box"] as Dictionary, viewer_for_perm)
+			if not bool(meta_i.get("can_edit", false)):
+				play_box["can_edit"] = false
+				if play_box.get("permissions") is Dictionary:
+					(play_box["permissions"] as Dictionary)["can_edit"] = false
+		var include_sk := bool(args.get("include_sketches", false))
+		var sk_cnt := (loaded_i.get("sketches", {}) as Dictionary).size() if loaded_i.get("sketches") is Dictionary else 0
+		var inst_cnt := (loaded_i.get("instances", []) as Array).size() if loaded_i.get("instances") is Array else 0
+		if not include_sk and play_box.get("board") is Dictionary:
+			var pb_board := (play_box["board"] as Dictionary).duplicate(true)
+			pb_board.erase("inline_sketches")
+			pb_board.erase("inline_instances")
+			pb_board["sketch_count"] = sk_cnt
+			pb_board["instance_count"] = inst_cnt
+			play_box["board"] = pb_board
+		var dice_probs: Dictionary = {}
+		var raw_kit: Dictionary = manifest_i.get("shared_kit", {}) as Dictionary if manifest_i.get("shared_kit") is Dictionary else {}
+		for dv in (raw_kit.get("dice_templates", []) as Array):
+			if not (dv is Dictionary):
+				continue
+			var dd := dv as Dictionary
+			var did := String(dd.get("id", ""))
+			var eff := IsleTabletopSchemaScript.compute_effective_dice(dd, [])
+			if bool(eff.get("ok", false)):
+				var clean_f: Array[Dictionary] = []
+				for fv in (eff["faces"] as Array):
+					var fd := (fv as Dictionary).duplicate(true)
+					fd.erase("effects")
+					clean_f.append(fd)
+				eff["faces"] = clean_f
+			dice_probs[did] = eff
+		var games_detail: Array[Dictionary] = []
+		for gv in (play_box.get("games", []) as Array):
+			if not (gv is Dictionary):
+				continue
+			var gd := gv as Dictionary
+			var g_rules_cnt := int(gd.get("rule_count", (gd.get("rules", []) as Array).size() if gd.get("rules") is Array else 0))
+			var g_win_cnt := int(gd.get("win_rule_count", (gd.get("win_rules", []) as Array).size() if gd.get("win_rules") is Array else 0))
+			games_detail.append({
+				"game_id": String(gd.get("game_id", "")),
+				"name": String(gd.get("name", "")),
+				"manual": String(gd.get("manual", "")),
+				"min_players": int(gd.get("min_players", 1)),
+				"max_players": int(gd.get("max_players", 4)),
+				"play_modes": ["free", "rules"],
+				"rule_count": g_rules_cnt,
+				"win_rule_count": g_win_cnt,
+				"rules_redacted": bool(gd.get("rules_redacted", false)),
+			})
+		return {
+			"ok": true,
+			"op": "inspect_box",
+			"dry_run": true,
+			"box_id": bid,
+			"title": String(play_box.get("title", "")),
+			"summary": String(play_box.get("summary", "")),
+			"license": String(play_box.get("license", "play_only")),
+			"box_version": int(play_box.get("box_version", 1)),
+			"box_version_hash": String(play_box.get("box_version_hash", loaded_i.get("manifest_hash", ""))),
+			"permissions": (play_box.get("permissions", {}) as Dictionary).duplicate(true),
+			"edit_source_stripped": bool(play_box.get("edit_source_stripped", false)),
+			"lineage": (play_box.get("lineage", {}) as Dictionary).duplicate(true),
+			"games": games_detail,
+			"dice_probabilities": dice_probs,
+			"sketch_count": sk_cnt,
+			"instance_count": inst_cnt,
+			"box": play_box,
+		}
+
+	if op_t == "simulate_playtest":
+		var sim_box: Dictionary = {}
+		if args.get("box") is Dictionary:
+			var draft_raw := (args["box"] as Dictionary).duplicate(true)
+			var draft_clean := IsleTabletopSchemaScript.strip_runtime_fields(draft_raw)
+			if not (draft_clean.get("lineage") is Dictionary):
+				draft_clean["lineage"] = {
+					"original_author_fp": actor_fp,
+					"original_author_name": actor_name,
+					"original_box_hash": "",
+					"current_author_fp": actor_fp,
+					"current_author_name": actor_name,
+					"forked_from_hash": "",
+					"ancestors": [],
+				}
+			if String(draft_clean.get("box_id", "")).strip_edges().is_empty():
+				draft_clean["box_id"] = "draft_playtest"
+			var draft_board: Variant = draft_clean.get("board", null)
+			var has_inl := (draft_board is Dictionary and ((draft_board as Dictionary).has("inline_sketches") or (draft_board as Dictionary).has("inline_instances"))) or draft_clean.has("sketches") or draft_clean.has("instances")
+			if has_inl:
+				var pk_sim := IsleTabletopSchemaScript.pack_box_to_bundles(draft_clean)
+				if not bool(pk_sim.get("ok", false)):
+					return _tabletop_err(String(pk_sim.get("error", "invalid_box")), {"detail": pk_sim})
+				sim_box = (pk_sim["manifest"] as Dictionary).duplicate(true)
+			else:
+				var val_sim := IsleTabletopSchemaScript.validate_box_manifest(draft_clean, true)
+				if not bool(val_sim.get("ok", false)):
+					return _tabletop_err(String(val_sim.get("error", "invalid_box")), {"detail": val_sim})
+				sim_box = draft_clean
+		else:
+			var bid_s := String(args.get("box_id", "")).strip_edges()
+			if bid_s.is_empty():
+				return _tabletop_err("invalid_params")
+			var loaded_s := _load_tabletop_box_set_readonly(bid_s)
+			if not bool(loaded_s.get("ok", false)):
+				return _normalize_tabletop_result(loaded_s, "simulate_playtest")
+			sim_box = (loaded_s["manifest"] as Dictionary).duplicate(true)
+
+		var game_id_s := String(args.get("game_id", "")).strip_edges()
+		var games_s: Array = sim_box.get("games", []) as Array if sim_box.get("games") is Array else []
+		if game_id_s.is_empty() and not games_s.is_empty():
+			game_id_s = String((games_s[0] as Dictionary).get("game_id", ""))
+		var play_mode_s := String(args.get("play_mode", "rules")).strip_edges().to_lower()
+		if not (play_mode_s in IsleTabletopSchemaScript.PLAY_MODES):
+			return _tabletop_err("invalid_play_mode")
+		var num_p := clampi(int(args.get("num_players", 2)), 1, IsleTabletopSchemaScript.MAX_PLAYERS)
+		var max_t := clampi(int(args.get("max_turns", 24)), 1, 60)
+		var runs_n := clampi(int(args.get("runs", 3)), 1, 10)
+		var base_seed := int(args.get("rng_seed", 42))
+
+		var before_hash := IsleTabletopSchemaScript.compute_manifest_hash(sim_box)
+		var completed_n := 0
+		var deadlock_n := 0
+		var total_turns := 0
+		var total_actions := 0
+		var max_steps_seen := 0
+		var win_dist: Dictionary = {}
+		var warnings: Array[String] = []
+		var run_results: Array[Dictionary] = []
+		for ri in range(runs_n):
+			var r_seed := base_seed + ri * 31
+			var sim_r := IsleTabletopEngineScript.simulate_match(sim_box, game_id_s, play_mode_s, num_p, max_t, r_seed)
+			if not bool(sim_r.get("ok", false)):
+				return _normalize_tabletop_result(sim_r, "simulate_playtest")
+			run_results.append(sim_r)
+			total_turns += int(sim_r.get("turns_played", 0))
+			total_actions += int(sim_r.get("actions_executed", 0))
+			max_steps_seen = maxi(max_steps_seen, int(sim_r.get("max_steps_in_action", 0)))
+			if bool(sim_r.get("deadlocked", false)):
+				deadlock_n += 1
+			if bool(sim_r.get("ended", false)):
+				completed_n += 1
+				var w_key := String(sim_r.get("winner", "draw"))
+				if w_key.is_empty():
+					w_key = "draw"
+				win_dist[w_key] = int(win_dist.get(w_key, 0)) + 1
+		if deadlock_n > 0:
+			warnings.append("deadlock_detected:%d/%d" % [deadlock_n, runs_n])
+		if max_steps_seen >= int(IsleTabletopSchemaScript.MAX_STEPS_PER_ACTION * 0.75):
+			warnings.append("high_rule_cascade_steps:%d/%d" % [max_steps_seen, IsleTabletopSchemaScript.MAX_STEPS_PER_ACTION])
+		if play_mode_s == "rules" and completed_n == 0:
+			warnings.append("no_natural_win_within_%d_turns" % max_t)
+		var after_hash := IsleTabletopSchemaScript.compute_manifest_hash(sim_box)
+		return {
+			"ok": true,
+			"op": "simulate_playtest",
+			"dry_run": true,
+			"game_id": game_id_s,
+			"play_mode": play_mode_s,
+			"runs": runs_n,
+			"completion_rate": snappedf(float(completed_n) / float(runs_n), 0.0001),
+			"avg_turns": snappedf(float(total_turns) / float(runs_n), 0.01),
+			"avg_actions": snappedf(float(total_actions) / float(runs_n), 0.01),
+			"win_distribution": win_dist,
+			"deadlock_count": deadlock_n,
+			"max_steps_in_action": max_steps_seen,
+			"budget_warnings": warnings,
+			"original_box_mutated": before_hash != after_hash,
+			"run_results": run_results,
+		}
+
+	if op_t == "list_tables":
+		var br_l: Variant = _get_tabletop_bridge(false)
+		var cur_venue := _detect_tabletop_venue(cid)
+		var tables_out: Array[Dictionary] = []
+		var pending_invs: Array[Dictionary] = []
+		var my_active_tid := ""
+		if _is_clover_harbor_tabletop_online(cid):
+			var hs_l: Dictionary = k.call("get_harbor_tabletop_state") as Dictionary
+			my_active_tid = String(hs_l.get("active_table_id", ""))
+			for hinv in (hs_l.get("pending_invites", []) as Array):
+				if hinv is Dictionary:
+					pending_invs.append((hinv as Dictionary).duplicate(true))
+			for htv in (hs_l.get("tables", []) as Array):
+				if htv is Dictionary:
+					var htd := (htv as Dictionary).duplicate(true)
+					htd["harbor_online"] = true
+					tables_out.append(htd)
+		if br_l != null:
+			for linv in _collect_pending_invites_for_actor(br_l, aliases):
+				pending_invs.append(linv)
+			if my_active_tid.is_empty():
+				my_active_tid = _find_actor_active_table_id(br_l, aliases)
+			for tv in (br_l.call("list_tables") as Array):
+				if not (tv is Dictionary):
+					continue
+				var td := (tv as Dictionary).duplicate(true)
+				var host_id_t := String(td.get("host_id", ""))
+				if br_l.has_method("is_blocked") and bool(br_l.call("is_blocked", host_id_t)):
+					continue
+				var tid_t := String(td.get("table_id", ""))
+				var role_t := _find_actor_role_on_table(br_l, tid_t, aliases)
+				td["my_role"] = String(role_t["role"])
+				td["can_join_seat"] = (String(td.get("status", "")) == "lobby" and String(role_t["role"]) == "none")
+				td["can_spectate"] = (String(role_t["role"]) == "none")
+				tables_out.append(td)
+		return {
+			"ok": true,
+			"op": "list_tables",
+			"dry_run": true,
+			"current_venue": cur_venue,
+			"active_table_id": my_active_tid,
+			"tables": tables_out,
+			"pending_invites": pending_invs,
+		}
+
+	if op_t == "observe_table":
+		var req_tid := String(args.get("table_id", "")).strip_edges()
+		if _is_clover_harbor_tabletop_online(cid):
+			var hs_o: Dictionary = k.call("get_harbor_tabletop_state") as Dictionary
+			var h_tid := String(hs_o.get("active_table_id", ""))
+			var h_view: Dictionary = hs_o.get("active_view", {}) as Dictionary if hs_o.get("active_view") is Dictionary else {}
+			if not h_tid.is_empty() and not h_view.is_empty() and (req_tid.is_empty() or req_tid == h_tid):
+				var hv_out := h_view.duplicate(true)
+				var h_ri_o := _resolve_harbor_tabletop_view_role(hv_out)
+				var h_role_o := String(h_ri_o["role"])
+				var h_cg_o := int(hs_o.get("control_gen", 0))
+				hv_out["role"] = h_role_o
+				hv_out["my_control_gen"] = h_cg_o
+				return {
+					"ok": true,
+					"op": "observe_table",
+					"dry_run": true,
+					"harbor_online": true,
+					"table_id": h_tid,
+					"role": h_role_o,
+					"control_gen": h_cg_o,
+					"view": hv_out,
+				}
+		var br_o: Variant = _get_tabletop_bridge(false)
+		if br_o == null:
+			return _tabletop_err("no_active_table")
+		if req_tid.is_empty():
+			req_tid = _find_actor_active_table_id(br_o, aliases)
+		if req_tid.is_empty() and br_o.has_method("get_active_table_id"):
+			req_tid = String(br_o.call("get_active_table_id"))
+		if req_tid.is_empty():
+			return _tabletop_err("no_active_table")
+		var role_o := _find_actor_role_on_table(br_o, req_tid, aliases)
+		var view_o := (role_o["view"] as Dictionary).duplicate(true)
+		if not bool(view_o.get("ok", false)):
+			return _normalize_tabletop_result(view_o, "observe_table")
+		view_o["role"] = String(role_o["role"])
+		view_o["my_control_gen"] = int(role_o["control_gen"])
+		return {
+			"ok": true,
+			"op": "observe_table",
+			"dry_run": true,
+			"table_id": req_tid,
+			"role": String(role_o["role"]),
+			"control_gen": int(role_o["control_gen"]),
+			"view": view_o,
+		}
+
+	# ---- Persistent Box CRUD Ops (create_box / update_box / copy_box / remix_box) ----
+	if op_t in ["create_box", "update_box", "copy_box", "remix_box"]:
+		var ctx_b := _extract_req_ctx(args)
+		var payload_b := args.duplicate(true)
+		payload_b.erase("__req_ctx")
+		var op_tx_b := "agent_tabletop_" + op_t
+		var prior_b := _precheck_persisted_receipt(k.session, cid, op_tx_b, ctx_b, payload_b)
+		if bool(prior_b.get("found", false)):
+			if bool(prior_b.get("conflict", false)):
+				return _tabletop_err("request_id_conflict")
+			return prior_b["result"] as Dictionary
+		var g_b := _guard_state_for_verb(cid, "tabletop")
+		if not bool(g_b.get("ok", false)):
+			return _normalize_tabletop_result(g_b, op_t)
+		if _is_session_read_only(k):
+			return _tabletop_err("read_only_session")
+		if ugc == null:
+			return _tabletop_err("ugc_registry_unavailable")
+
+		var extra_blobs_b: Dictionary = (args.get("blobs", {}) as Dictionary).duplicate(true) if args.get("blobs") is Dictionary else {}
+		if op_t == "create_box":
+			if not (args.get("box") is Dictionary):
+				return _tabletop_err("invalid_params")
+			var work_c := IsleTabletopSchemaScript.strip_runtime_fields(args["box"] as Dictionary)
+			work_c["schema_version"] = IsleTabletopSchemaScript.SCHEMA_VERSION
+			work_c["box_version"] = maxi(1, int(work_c.get("box_version", 1)))
+			if args.has("license") and args["license"] != null:
+				work_c["license"] = String(args["license"]).strip_edges()
+			elif String(work_c.get("license", "")).strip_edges().is_empty():
+				work_c["license"] = "allow_remix"
+			if String(work_c.get("box_id", "")).strip_edges().is_empty():
+				_tabletop_box_seq += 1
+				work_c["box_id"] = "box_%s_%d_%d" % [cid, dk, _tabletop_box_seq]
+			# Bind lineage author strictly to authenticated resident identity (never allow spoofing!)
+			work_c["lineage"] = {
+				"original_author_fp": actor_fp,
+				"original_author_name": actor_name,
+				"original_box_hash": "",
+				"current_author_fp": actor_fp,
+				"current_author_name": actor_name,
+				"forked_from_hash": "",
+				"ancestors": [],
+			}
+			var give_item := bool(args.get("give_carryable_item", args.get("create_item", false)))
+			var item_val: Dictionary = {}
+			if give_item:
+				var cat_c := _resolve_valley_catalog(k)
+				var app_bp: Dictionary = (args.get("appearance_blueprint", {}) as Dictionary).duplicate(true) if args.get("appearance_blueprint") is Dictionary else _build_default_tabletop_shell_blueprint()
+				var item_spec := {
+					"name": String(work_c.get("title", "自制桌游盒")).left(16),
+					"place": "surface",
+					"fp": [2, 2],
+					"tags": ["storage_decor"],
+					"blueprint": app_bp,
+				}
+				item_val = IsleUgcValidatorScript.validate(cat_c, item_spec)
+				if not bool(item_val.get("ok", false)):
+					return _tabletop_err(String(item_val.get("reason", "invalid_appearance_blueprint")), {"detail": item_val})
+				if String(work_c.get("appearance_bp_hash", "")).strip_edges().is_empty():
+					work_c["appearance_bp_hash"] = String(item_val["bp_hash"])
+			# Pre-validate packing & <=24KB budget before commit_op
+			var pre_pack := IsleTabletopSchemaScript.pack_box_to_bundles(work_c)
+			if not bool(pre_pack.get("ok", false)):
+				return _tabletop_err(String(pre_pack.get("error", "invalid_box")), {"detail": pre_pack})
+			var pre_manifest := pre_pack["manifest"] as Dictionary
+			var pre_blobs := (pre_pack["blobs"] as Dictionary).duplicate(true)
+			for ebk in extra_blobs_b.keys():
+				pre_blobs[String(ebk)] = extra_blobs_b[ebk]
+
+			var cb_res: Dictionary = k.session.commit_op(cid, op_tx_b, func() -> Dictionary:
+				var rr: Dictionary = ugc.call("register_tabletop_box", pre_manifest, actor_fp, actor_name, dk, pre_blobs) as Dictionary
+				if not bool(rr.get("ok", false)):
+					return rr
+				var out_cb := rr.duplicate(true)
+				out_cb["op"] = "create_box"
+				out_cb["license"] = String(pre_manifest.get("license", "allow_remix"))
+				out_cb["box_version_hash"] = String(rr.get("manifest_hash", ""))
+				out_cb["permissions"] = IsleTabletopSchemaScript.compute_box_permissions(pre_manifest, actor_fp)
+				if give_item and bool(item_val.get("ok", false)):
+					var bp_h_c := String(item_val["bp_hash"])
+					var sf_r: Dictionary = ugc.call("write_blueprint_side_file", bp_h_c, item_val["bp"] as Dictionary) as Dictionary
+					if bool(sf_r.get("ok", false)):
+						var reg_i: Dictionary = ugc.call("register_validated_creation", item_val, cid, dk) as Dictionary
+						if bool(reg_i.get("ok", false)):
+							var ciid := String(reg_i["item_id"])
+							ugc.call("publish_runtime_item", ciid)
+							var box_meta := {"tabletop_box_id": String(rr["box_id"]), "box_version_hash": String(rr["manifest_hash"])}
+							var deliv := ""
+							if cid == "clover" and k.get("pockets") != null and bool(k.pockets.can_add(ciid, 1, "", box_meta)):
+								k.pockets.add_item(ciid, 1, -1, "", box_meta)
+								deliv = "pockets"
+							elif cid == "clover" and k.get("home") != null:
+								(k.home.get("storage_items") as Array).append({"id": ciid, "qty": 1, "meta": box_meta})
+								deliv = "home_storage"
+							elif k.villagers.get("roster") is Dictionary and (k.villagers.get("roster") as Dictionary).has(cid):
+								var vr_i: Dictionary = k.villagers.call("add_item_to_villager_inventory", cid, ciid, true) as Dictionary
+								if bool(vr_i.get("ok", false)):
+									deliv = "villager_inventory"
+							out_cb["carryable_item_id"] = ciid
+							out_cb["delivered_to"] = deliv
+				if bool(k.villagers.get("manager_only")) and k.villagers.get("life") != null:
+					k.villagers.life.record(k, "tabletop_create", "创作了桌游盒「%s」" % String(pre_manifest.get("title", "")), {"box_id": String(rr["box_id"])}, [cid])
+				return out_cb
+			, _commit_req_id_for(cid, ctx_b), payload_b) as Dictionary
+			return _normalize_tabletop_result(cb_res, "create_box")
+
+		if op_t == "update_box":
+			var bid_u := String(args.get("box_id", "")).strip_edges()
+			if bid_u.is_empty():
+				return _tabletop_err("invalid_params")
+			var ex_meta: Dictionary = ugc.call("get_tabletop_box_meta", bid_u) as Dictionary
+			if ex_meta.is_empty():
+				if bid_u == IsleTabletopStarterScript.TIDEBRIDGE_BOX_ID:
+					return _tabletop_err("not_box_author")
+				return _tabletop_err("box_not_found")
+			var ex_lin: Dictionary = ex_meta.get("lineage", {}) as Dictionary
+			var ex_author_fp := String(ex_lin.get("current_author_fp", "")).strip_edges()
+			var matched_author_fp := ""
+			for aid in aliases:
+				if aid == ex_author_fp:
+					matched_author_fp = aid
+					break
+			if not bool(ex_meta.get("can_edit", false)) or matched_author_fp.is_empty():
+				return _tabletop_err("not_box_author")
+			var updated_payload: Dictionary = {}
+			if args.get("box") is Dictionary:
+				updated_payload = (args["box"] as Dictionary).duplicate(true)
+			elif args.get("patch") is Dictionary:
+				var cur_loaded := _load_tabletop_box_set_readonly(bid_u)
+				if not bool(cur_loaded.get("ok", false)):
+					return _normalize_tabletop_result(cur_loaded, "update_box")
+				updated_payload = (cur_loaded["assembled_box"] as Dictionary).duplicate(true)
+				var patch_u := args["patch"] as Dictionary
+				for pk_u in ["title", "summary", "license", "appearance_bp_hash", "board", "shared_kit", "games", "box_version"]:
+					if patch_u.has(pk_u):
+						var pv_u: Variant = patch_u[pk_u]
+						updated_payload[pk_u] = pv_u.duplicate(true) if (pv_u is Dictionary or pv_u is Array) else pv_u
+			else:
+				return _tabletop_err("invalid_params")
+			var ub_res: Dictionary = k.session.commit_op(cid, op_tx_b, func() -> Dictionary:
+				var ur: Dictionary = ugc.call("update_tabletop_box", bid_u, updated_payload, matched_author_fp, dk, extra_blobs_b) as Dictionary
+				if bool(ur.get("ok", false)):
+					ur["op"] = "update_box"
+					ur["box_version_hash"] = String(ur.get("manifest_hash", ""))
+					if bool(k.villagers.get("manager_only")) and k.villagers.get("life") != null:
+						k.villagers.life.record(k, "tabletop_update", "更新了桌游盒「%s」" % String(updated_payload.get("title", bid_u)), {"box_id": bid_u, "box_version": int(ur.get("box_version", 1))}, [cid])
+				return ur
+			, _commit_req_id_for(cid, ctx_b), payload_b) as Dictionary
+			return _normalize_tabletop_result(ub_res, "update_box")
+
+		if op_t == "copy_box":
+			var src_bid := String(args.get("box_id", "")).strip_edges()
+			if src_bid.is_empty():
+				return _tabletop_err("invalid_params")
+			var new_bid := String(args.get("new_box_id", "")).strip_edges()
+			if new_bid.is_empty():
+				_tabletop_box_seq += 1
+				new_bid = "%s_copy_%d_%d" % [src_bid, dk, _tabletop_box_seq]
+			var reg_has_src := not (ugc.call("get_tabletop_box_meta", src_bid) as Dictionary).is_empty()
+			var src_arg: Variant = src_bid
+			var src_blobs_cp: Dictionary = extra_blobs_b
+			if not reg_has_src:
+				var st_cp := _load_tabletop_box_set_readonly(src_bid)
+				if not bool(st_cp.get("ok", false)):
+					return _tabletop_err("source_box_not_found")
+				src_arg = st_cp["manifest"] as Dictionary
+				src_blobs_cp = (st_cp["blobs"] as Dictionary).duplicate(true)
+			var cp_res: Dictionary = k.session.commit_op(cid, op_tx_b, func() -> Dictionary:
+				var cpr: Dictionary = ugc.call("copy_tabletop_box", src_arg, new_bid, actor_fp, dk, src_blobs_cp) as Dictionary
+				if bool(cpr.get("ok", false)):
+					cpr["op"] = "copy_box"
+					cpr["box_version_hash"] = String(cpr.get("manifest_hash", ""))
+				return cpr
+			, _commit_req_id_for(cid, ctx_b), payload_b) as Dictionary
+			return _normalize_tabletop_result(cp_res, "copy_box")
+
+		# op_t == "remix_box"
+		var parent_bid := String(args.get("parent_box_id", args.get("box_id", ""))).strip_edges()
+		if parent_bid.is_empty():
+			return _tabletop_err("invalid_params")
+		var parent_loaded := _load_tabletop_box_set_readonly(parent_bid)
+		if not bool(parent_loaded.get("ok", false)):
+			return _tabletop_err("parent_box_not_found")
+		var parent_manifest := parent_loaded["manifest"] as Dictionary
+		if String(parent_manifest.get("license", "play_only")) != "allow_remix":
+			return _tabletop_err("parent_license_forbids_remix")
+		var parent_blobs_rm := (parent_loaded["blobs"] as Dictionary).duplicate(true)
+
+		var remix_candidate: Dictionary = {}
+		if args.get("box") is Dictionary and (args["box"] as Dictionary).get("lineage") is Dictionary:
+			# Caller supplied explicit manifest + lineage: validate strictly without silently rewriting tampered fields!
+			remix_candidate = (args["box"] as Dictionary).duplicate(true)
+			if String(remix_candidate.get("box_id", "")).strip_edges().is_empty():
+				var nbid_r := String(args.get("new_box_id", "")).strip_edges()
+				if nbid_r.is_empty():
+					_tabletop_box_seq += 1
+					nbid_r = "%s_remix_%d_%d" % [parent_bid, dk, _tabletop_box_seq]
+				remix_candidate["box_id"] = nbid_r
+		else:
+			var patch_rm: Dictionary = {}
+			if args.get("patch") is Dictionary:
+				patch_rm = (args["patch"] as Dictionary).duplicate(true)
+			elif args.get("box") is Dictionary:
+				patch_rm = (args["box"] as Dictionary).duplicate(true)
+			if patch_rm.has("license") and String(patch_rm["license"]).strip_edges() != "allow_remix":
+				return _tabletop_err("remix_must_inherit_allow_remix")
+			if args.has("license") and args["license"] != null and String(args["license"]).strip_edges() != "allow_remix":
+				return _tabletop_err("remix_must_inherit_allow_remix")
+			var nbid_r2 := String(args.get("new_box_id", patch_rm.get("box_id", ""))).strip_edges()
+			if nbid_r2.is_empty():
+				_tabletop_box_seq += 1
+				nbid_r2 = "%s_remix_%d_%d" % [parent_bid, dk, _tabletop_box_seq]
+			patch_rm["box_id"] = nbid_r2
+			var built_rm := IsleTabletopSchemaScript.build_remix_manifest(parent_manifest, patch_rm, actor_fp, actor_name)
+			if not bool(built_rm.get("ok", false)):
+				return _tabletop_err(String(built_rm.get("error", "invalid_remix_lineage")), {"detail": built_rm})
+			remix_candidate = built_rm["manifest"] as Dictionary
+
+		var parent_arg: Variant = parent_bid if not (ugc.call("get_tabletop_box_meta", parent_bid) as Dictionary).is_empty() else parent_manifest
+		var rm_res: Dictionary = k.session.commit_op(cid, op_tx_b, func() -> Dictionary:
+			var rmr: Dictionary = ugc.call("remix_tabletop_box", parent_arg, remix_candidate, actor_fp, actor_name, dk, parent_blobs_rm, extra_blobs_b) as Dictionary
+			if bool(rmr.get("ok", false)):
+				rmr["op"] = "remix_box"
+				rmr["license"] = "allow_remix"
+				rmr["box_version_hash"] = String(rmr.get("manifest_hash", ""))
+				rmr["lineage"] = (remix_candidate.get("lineage", {}) as Dictionary).duplicate(true)
+				if bool(k.villagers.get("manager_only")) and k.villagers.get("life") != null:
+					k.villagers.life.record(k, "tabletop_remix", "二创了桌游盒「%s」" % String(remix_candidate.get("title", "")), {"box_id": String(rmr["box_id"]), "parent_box_id": parent_bid}, [cid])
+			return rmr
+		, _commit_req_id_for(cid, ctx_b), payload_b) as Dictionary
+		return _normalize_tabletop_result(rm_res, "remix_box")
+
+	# ---- Runtime Tabletop Session Ops (open_table / invite / respond_invite / join_table / start_match / leave_table / act) ----
+	var g_rt := _guard_state_for_verb(cid, "tabletop")
+	if not bool(g_rt.get("ok", false)):
+		return _normalize_tabletop_result(g_rt, op_t)
+	var br: Variant = _get_tabletop_bridge(true)
+	if br == null:
+		return _tabletop_err("tabletop_bridge_unavailable")
+
+	if op_t == "open_table":
+		var req_venue_raw := String(args.get("venue", "")).strip_edges()
+		var resolved_venue := _detect_tabletop_venue(cid)
+		if not req_venue_raw.is_empty():
+			var norm_v := IsleTabletopWorldBridgeScript._normalize_venue(req_venue_raw)
+			if norm_v.is_empty():
+				return _tabletop_err("invalid_venue", {"venue": req_venue_raw})
+			# NEVER auto-travel to Harbor; Harbor travel is strictly manual player UI!
+			if norm_v in ["harbor_outdoor", "harbor_cafe_pocket"] and not (cid == "clover" and _is_clover_on_harbor()):
+				return _tabletop_err("not_on_harbor", {"venue": norm_v})
+			resolved_venue = norm_v
+
+		var open_params: Dictionary = {
+			"venue": resolved_venue,
+			"zone": resolved_venue,
+			"play_mode": String(args.get("play_mode", "rules")).strip_edges().to_lower(),
+			"host_id": actor_fp,
+			"host_name": actor_name,
+			"host_is_agent": true,
+			"auto_start": bool(args.get("auto_start", false)),
+			"rng_seed": int(args.get("rng_seed", 0)),
+		}
+		if args.has("game_id") and args["game_id"] != null:
+			open_params["game_id"] = String(args["game_id"]).strip_edges()
+		if args.has("max_seats") and _is_int_like(args["max_seats"]):
+			open_params["max_seats"] = int(args["max_seats"])
+		if args.has("source_item_uid") and args["source_item_uid"] != null:
+			open_params["source_item_uid"] = String(args["source_item_uid"]).strip_edges()
+		if args.get("seats") is Array and not (args["seats"] as Array).is_empty():
+			var norm_seats: Array[Dictionary] = []
+			for si in range((args["seats"] as Array).size()):
+				var sv: Variant = (args["seats"] as Array)[si]
+				if not (sv is Dictionary):
+					return _tabletop_err("invalid_params")
+				var sd := (sv as Dictionary).duplicate(true)
+				var spid := _canonical_tabletop_peer_id(String(sd.get("player_id", "seat_%d" % si)))
+				sd["player_id"] = spid
+				if not sd.has("seat_id"):
+					sd["seat_id"] = "seat_%d" % si
+				if not sd.has("is_agent"):
+					sd["is_agent"] = true
+				norm_seats.append(sd)
+			open_params["seats"] = norm_seats
+
+		var bid_o := String(args.get("box_id", "")).strip_edges()
+		if args.get("manifest") is Dictionary:
+			open_params["manifest"] = (args["manifest"] as Dictionary).duplicate(true)
+			if not bid_o.is_empty():
+				open_params["box_id"] = bid_o
+		else:
+			if bid_o.is_empty():
+				return _tabletop_err("missing_box_id")
+			var loaded_o := _load_tabletop_box_set_readonly(bid_o)
+			if not bool(loaded_o.get("ok", false)):
+				return _normalize_tabletop_result(loaded_o, "open_table")
+			open_params["box_id"] = bid_o
+			open_params["manifest"] = (loaded_o["manifest"] as Dictionary).duplicate(true)
+
+		if _is_clover_harbor_tabletop_online(cid) and not bid_o.is_empty() and k.has_method("open_harbor_tabletop_from_pocket"):
+			var src_kind_h := "furniture" if not String(args.get("source_item_uid", "")).strip_edges().is_empty() else "pocket"
+			var furn_uid_h := String(args.get("source_item_uid", "")).strip_edges()
+			var h_open: Dictionary = k.call(
+				"open_harbor_tabletop_from_pocket",
+				bid_o,
+				String(open_params.get("game_id", "")),
+				String(open_params.get("play_mode", "rules")),
+				src_kind_h,
+				furn_uid_h
+			) as Dictionary
+			if not bool(h_open.get("ok", false)):
+				return _normalize_tabletop_result(h_open, "open_table")
+			h_open["op"] = "open_table"
+			h_open["harbor_online"] = true
+			return h_open
+
+		var open_r: Dictionary = br.call("open_table", open_params) as Dictionary
+		if not bool(open_r.get("ok", false)):
+			return _normalize_tabletop_result(open_r, "open_table")
+		var tid_o := String(open_r.get("table_id", ""))
+		var view_open: Dictionary = br.call("get_view", tid_o, actor_fp) as Dictionary
+		open_r["op"] = "open_table"
+		open_r["view"] = view_open
+		return open_r
+
+	if op_t == "invite":
+		var tid_i := String(args.get("table_id", "")).strip_edges()
+		var raw_target := String(args.get("target_id", args.get("to_id", args.get("peer_id", "")))).strip_edges()
+		if raw_target.is_empty():
+			return _tabletop_err("invalid_params")
+		var canon_target := _canonical_tabletop_peer_id(raw_target)
+		if _is_clover_harbor_tabletop_online(cid):
+			var hs_i: Dictionary = k.call("get_harbor_tabletop_state") as Dictionary
+			var h_tid_i := tid_i if not tid_i.is_empty() else String(hs_i.get("active_table_id", ""))
+			if not h_tid_i.is_empty() and (br.call("get_table_summary", h_tid_i) as Dictionary).is_empty():
+				var hi_r: Dictionary = k.call("harbor_agent_invite_table", h_tid_i, canon_target) as Dictionary
+				if not bool(hi_r.get("ok", false)):
+					return _normalize_tabletop_result(hi_r, "invite")
+				hi_r["op"] = "invite"
+				return hi_r
+		if tid_i.is_empty():
+			tid_i = _find_actor_active_table_id(br, aliases)
+		if tid_i.is_empty():
+			return _tabletop_err("invalid_params")
+		var target_nm := String(args.get("target_name", raw_target)).strip_edges()
+		var inv_r: Dictionary = br.call("send_invite", tid_i, actor_fp, canon_target, target_nm) as Dictionary
+		if not bool(inv_r.get("ok", false)):
+			return _normalize_tabletop_result(inv_r, "invite")
+		inv_r["op"] = "invite"
+		return inv_r
+
+	if op_t == "respond_invite":
+		var inv_id := String(args.get("invite_id", "")).strip_edges()
+		if inv_id.is_empty() or typeof(args.get("accept")) != TYPE_BOOL:
+			return _tabletop_err("invalid_params")
+		var accept_b := bool(args["accept"])
+		var role_r := String(args.get("role", "seat")).strip_edges().to_lower()
+		if not (role_r in ["seat", "spectator"]):
+			return _tabletop_err("invalid_role")
+		if _is_clover_harbor_tabletop_online(cid) and inv_id.begins_with("hinv_"):
+			var hr_r: Dictionary = k.call("harbor_agent_respond_invite", inv_id, accept_b, role_r) as Dictionary
+			if not bool(hr_r.get("ok", false)):
+				return _normalize_tabletop_result(hr_r, "respond_invite")
+			hr_r["op"] = "respond_invite"
+			return hr_r
+		var matched_resp_id := actor_fp
+		for aid in aliases:
+			var pinvs: Array = br.call("list_pending_invites", aid) as Array
+			for piv in pinvs:
+				if piv is Dictionary and String((piv as Dictionary).get("invite_id", "")) == inv_id:
+					matched_resp_id = aid
+					break
+		var resp_r: Dictionary = br.call("respond_invite", inv_id, matched_resp_id, accept_b, role_r, actor_name, true) as Dictionary
+		if not bool(resp_r.get("ok", false)):
+			return _normalize_tabletop_result(resp_r, "respond_invite")
+		resp_r["op"] = "respond_invite"
+		if accept_b:
+			var joined_tid := String(resp_r.get("table_id", ""))
+			if not joined_tid.is_empty():
+				resp_r["view"] = br.call("get_view", joined_tid, matched_resp_id)
+		return resp_r
+
+	if op_t == "join_table":
+		var tid_j := String(args.get("table_id", "")).strip_edges()
+		if tid_j.is_empty():
+			return _tabletop_err("invalid_params")
+		var role_j := String(args.get("role", "seat")).strip_edges().to_lower()
+		if not (role_j in ["seat", "spectator"]):
+			return _tabletop_err("invalid_role")
+		if _is_clover_harbor_tabletop_online(cid) and (br.call("get_table_summary", tid_j) as Dictionary).is_empty():
+			var hj_r: Dictionary = k.call("harbor_agent_join_table", tid_j, role_j) as Dictionary
+			if not bool(hj_r.get("ok", false)):
+				return _normalize_tabletop_result(hj_r, "join_table")
+			hj_r["op"] = "join_table"
+			return hj_r
+		var join_r: Dictionary = (
+			br.call("join_spectator", tid_j, actor_fp, actor_name) as Dictionary
+			if role_j == "spectator"
+			else br.call("join_seat", tid_j, actor_fp, actor_name, true) as Dictionary
+		)
+		if not bool(join_r.get("ok", false)):
+			return _normalize_tabletop_result(join_r, "join_table")
+		join_r["op"] = "join_table"
+		join_r["role"] = role_j
+		join_r["view"] = br.call("get_view", tid_j, actor_fp)
+		return join_r
+
+	if op_t == "start_match":
+		var tid_s := String(args.get("table_id", "")).strip_edges()
+		if _is_clover_harbor_tabletop_online(cid):
+			var hs_s: Dictionary = k.call("get_harbor_tabletop_state") as Dictionary
+			var h_tid_s := tid_s if not tid_s.is_empty() else String(hs_s.get("active_table_id", ""))
+			if not h_tid_s.is_empty() and (br.call("get_table_summary", h_tid_s) as Dictionary).is_empty():
+				var hst_r: Dictionary = k.call("harbor_agent_start_table", h_tid_s) as Dictionary
+				if not bool(hst_r.get("ok", false)):
+					return _normalize_tabletop_result(hst_r, "start_match")
+				hst_r["op"] = "start_match"
+				return hst_r
+		if tid_s.is_empty():
+			tid_s = _find_actor_active_table_id(br, aliases)
+		if tid_s.is_empty():
+			return _tabletop_err("no_active_table")
+		var matched_host := actor_fp
+		var sum_s: Dictionary = br.call("get_table_summary", tid_s) as Dictionary
+		var h_id := String(sum_s.get("host_id", ""))
+		for aid in aliases:
+			if aid == h_id:
+				matched_host = aid
+				break
+		var rng_s := int(args.get("rng_seed", 0))
+		var st_r: Dictionary = br.call("start_match", tid_s, matched_host, rng_s) as Dictionary
+		if not bool(st_r.get("ok", false)):
+			return _normalize_tabletop_result(st_r, "start_match")
+		st_r["op"] = "start_match"
+		st_r["view"] = br.call("get_view", tid_s, matched_host)
+		return st_r
+
+	if op_t == "leave_table":
+		var tid_lv := String(args.get("table_id", "")).strip_edges()
+		if _is_clover_harbor_tabletop_online(cid):
+			var hs_lv: Dictionary = k.call("get_harbor_tabletop_state") as Dictionary
+			var h_tid_lv := tid_lv if not tid_lv.is_empty() else String(hs_lv.get("active_table_id", ""))
+			if not h_tid_lv.is_empty() and (br.call("get_table_summary", h_tid_lv) as Dictionary).is_empty():
+				var hlv_r: Dictionary = k.call("harbor_agent_leave_table", h_tid_lv) as Dictionary
+				if not bool(hlv_r.get("ok", false)):
+					return _normalize_tabletop_result(hlv_r, "leave_table")
+				hlv_r["op"] = "leave_table"
+				return hlv_r
+		if tid_lv.is_empty():
+			tid_lv = _find_actor_active_table_id(br, aliases)
+		if tid_lv.is_empty():
+			return _tabletop_err("no_active_table")
+		var role_lv := _find_actor_role_on_table(br, tid_lv, aliases)
+		var leave_id := String(role_lv["matched_id"]) if not String(role_lv["matched_id"]).is_empty() else actor_fp
+		var lv_r: Dictionary = br.call("leave_table", tid_lv, leave_id) as Dictionary
+		if not bool(lv_r.get("ok", false)):
+			return _normalize_tabletop_result(lv_r, "leave_table")
+		lv_r["op"] = "leave_table"
+		return lv_r
+
+	# op_t == "act": MANDATORY table_id, req_id, expected_rev, control_gen!
+	var tid_a := String(args.get("table_id", "")).strip_edges()
+	if tid_a.is_empty():
+		return _tabletop_err("missing_table_id")
+	var req_id_a := String(args.get("req_id", "")).strip_edges()
+	if req_id_a.is_empty():
+		return _tabletop_err("missing_req_id")
+	if not args.has("expected_rev") or not _is_int_like(args["expected_rev"]) or int(args["expected_rev"]) < 0:
+		return _tabletop_err("missing_expected_rev")
+	if not args.has("control_gen") or not _is_int_like(args["control_gen"]) or int(args["control_gen"]) < 0:
+		return _tabletop_err("missing_control_gen")
+	var exp_rev_a := int(args["expected_rev"])
+	var ctrl_gen_a := int(args["control_gen"])
+
+	var act_body: Dictionary = {}
+	if args.get("action") is Dictionary:
+		act_body = (args["action"] as Dictionary).duplicate(true)
+	elif typeof(args.get("action_op")) == TYPE_STRING and not String(args["action_op"]).strip_edges().is_empty():
+		for ak in args.keys():
+			var aks := String(ak)
+			if aks in ["op", "action_op", "table_id", "req_id", "expected_rev", "control_gen", "__req_ctx"]:
+				continue
+			act_body[aks] = args[ak]
+		act_body["op"] = String(args["action_op"]).strip_edges()
+	if not (act_body.get("op") is String) or String(act_body["op"]).strip_edges().is_empty():
+		return _tabletop_err("missing_action_op")
+
+	if _is_clover_harbor_tabletop_online(cid) and (br.call("get_table_summary", tid_a) as Dictionary).is_empty():
+		act_body["req_id"] = req_id_a
+		act_body["expected_rev"] = exp_rev_a
+		act_body["control_gen"] = ctrl_gen_a
+		var ha_r: Dictionary = k.call("harbor_agent_act_table", tid_a, act_body) as Dictionary
+		if not bool(ha_r.get("ok", false)):
+			return _normalize_tabletop_result(ha_r, "act")
+		ha_r["op"] = "act"
+		ha_r["action_op"] = String(act_body["op"])
+		return ha_r
+
+	var role_a := _find_actor_role_on_table(br, tid_a, aliases)
+	if String(role_a["role"]) != "seat" or String(role_a["seat_id"]).is_empty():
+		return _tabletop_err("not_seated")
+	act_body["seat_id"] = String(role_a["seat_id"])
+	act_body["req_id"] = req_id_a
+	act_body["expected_rev"] = exp_rev_a
+	act_body["control_gen"] = ctrl_gen_a
+
+	var act_r: Dictionary = br.call("submit_action", tid_a, act_body) as Dictionary
+	if not bool(act_r.get("ok", false)):
+		return _normalize_tabletop_result(act_r, "act")
+	act_r["op"] = "act"
+	act_r["action_op"] = String(act_body["op"])
+	act_r["table_id"] = tid_a
+	act_r["view"] = br.call("get_view", tid_a, String(role_a["matched_id"]))
+	return act_r
 
 
 func is_resident_ai_online(vid: String) -> bool:

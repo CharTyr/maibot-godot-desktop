@@ -2,6 +2,7 @@
 """MaiValley resident MCP server. stdio only, supports single bound resident or `both`."""
 from __future__ import annotations
 
+from collections import deque
 import json
 import os
 import sys
@@ -14,9 +15,11 @@ from mai_valley_resident_sdk import MaiValleyResidentClient, MaiValleyResidentEr
 
 LEASE_TTL_MS = 60000
 COMPANION_LEASE_TTL_MS = 15000
+MAX_RETAINED_NOTIFICATIONS = 24
+RETAINED_NOTIFICATION_PREFIXES = ("tabletop_", "table_", "harbor_")
 SHARED_VERBS = (
     "edit_document", "talk", "create_ugc_item", "react", "post_letter",
-    "social_cue", "sketch_studio", "curate_space",
+    "social_cue", "sketch_studio", "curate_space", "tabletop",
 )
 HERO = (
     "wear", "wear_design", "clear_design", "decorate", "set_light",
@@ -71,6 +74,60 @@ VERB_SCHEMAS = {
             "admire_exhibit": "shared",
         },
     },
+    "tabletop": {
+        "role": "shared",
+        "ops": [
+            "list_boxes",
+            "inspect_box",
+            "create_box",
+            "update_box",
+            "copy_box",
+            "remix_box",
+            "simulate_playtest",
+            "list_tables",
+            "open_table",
+            "invite",
+            "respond_invite",
+            "join_table",
+            "start_match",
+            "leave_table",
+            "observe_table",
+            "act",
+        ],
+        "required": ["op"],
+        "fields": [
+            "op",
+            "box_id",
+            "new_box_id",
+            "parent_box_id",
+            "box",
+            "patch",
+            "blobs",
+            "license",
+            "give_carryable_item",
+            "game_id",
+            "play_mode",
+            "venue",
+            "table_id",
+            "target_id",
+            "target_name",
+            "invite_id",
+            "accept",
+            "role",
+            "seats",
+            "auto_start",
+            "rng_seed",
+            "max_seats",
+            "num_players",
+            "max_turns",
+            "runs",
+            "req_id",
+            "expected_rev",
+            "control_gen",
+            "action",
+            "include_sketches",
+        ],
+    },
 }
 STRING = {"type": "string", "minLength": 1}
 RESIDENT_ENUM = {"type": "string", "enum": ["clover", "starter_uchi"]}
@@ -116,6 +173,10 @@ def tools_for(cid: str):
     )
     shared_desc = (
         "create_ugc_item {name,place,fp,tags,blueprint,dry_run?} 程序化创造 3D 家具（每日配额3件）；"
+        "tabletop {op:list_boxes/inspect_box/create_box/update_box/copy_box/remix_box/simulate_playtest/list_tables/open_table/invite/respond_invite/join_table/start_match/leave_table/observe_table/act, ...} "
+        "UGC 桌游全链路自治（主角与搭档共享）：创作/试玩/授权（list_boxes/inspect_box/create_box/update_box 仅原作者/copy_box/remix_box 强制继承 allow_remix 与署名链/simulate_playtest 沙箱试玩不改原作）、"
+        "社交开桌与围观（list_tables/open_table 自动适配家园或海港咖啡馆口袋，绝不自动出海/invite/respond_invite/join_table 支持 role:seat|spectator/start_match/leave_table）、"
+        "同源视角游玩（observe_table 返回说明书、私有手牌、实时骰子概率与 legal_actions；act 强制传 table_id、req_id、expected_rev、control_gen 与 action）；"
         "social_cue {op:show/invite/respond/frame_photo, ref_uid?, accept?, note?, wall_mount?}（show/invite/respond 纯运行时零存档；frame_photo 仅主角装裱 0G 纪念相框）；"
         "sketch_studio {op:inspect/comment/revise/craft, sketch_id, expected_rev?, note?, delta?}（inspect 只读物理遥测；comment/revise 带 rev 乐观锁；craft 仅主角且需在工作台旁并消耗真实材料）；"
         "curate_space {op:curate_exhibit/admire_exhibit/propose_room_layout/advise_renovation/set_cabin_theme, payload}（set_cabin_theme/advise_renovation 仅搭档；propose_room_layout 仅主角；展台仅写入 ugc_registry.exhibition）；"
@@ -241,6 +302,53 @@ def validate_verb_args(cid: str, verb: str, args: dict):
             return error("invalid_params")
         return None
 
+    if verb == "tabletop":
+        if "play_mode" in args and args["play_mode"] is not None:
+            if not isinstance(args["play_mode"], str) or args["play_mode"] not in ("free", "rules"):
+                return error("invalid_params")
+        if "license" in args and args["license"] is not None:
+            if not isinstance(args["license"], str) or args["license"] not in ("play_only", "allow_copy", "allow_remix"):
+                return error("invalid_params")
+        if "role" in args and args["role"] is not None:
+            if not isinstance(args["role"], str) or args["role"] not in ("seat", "spectator"):
+                return error("invalid_params")
+        if op in ("inspect_box", "copy_box", "update_box"):
+            if not isinstance(args.get("box_id"), str) or not args["box_id"].strip():
+                return error("invalid_params")
+        elif op == "create_box":
+            if not isinstance(args.get("box"), dict):
+                return error("invalid_params")
+        elif op == "remix_box":
+            pid = args.get("parent_box_id") or args.get("box_id")
+            if not isinstance(pid, str) or not pid.strip():
+                return error("invalid_params")
+        elif op == "respond_invite":
+            if not isinstance(args.get("invite_id"), str) or not args["invite_id"].strip():
+                return error("invalid_params")
+            if type(args.get("accept")) is not bool:
+                return error("invalid_params")
+        elif op == "join_table":
+            if not isinstance(args.get("table_id"), str) or not args["table_id"].strip():
+                return error("invalid_params")
+        elif op == "act":
+            if not isinstance(args.get("table_id"), str) or not args["table_id"].strip():
+                return error("missing_table_id")
+            if not isinstance(args.get("req_id"), str) or not args["req_id"].strip():
+                return error("missing_req_id")
+            er = args.get("expected_rev")
+            if type(er) is not int or er < 0:
+                return error("missing_expected_rev")
+            cg = args.get("control_gen")
+            if type(cg) is not int or cg < 0:
+                return error("missing_control_gen")
+            act_d = args.get("action")
+            act_op = args.get("action_op")
+            if not (isinstance(act_d, dict) and isinstance(act_d.get("op"), str) and act_d["op"].strip()) and not (
+                isinstance(act_op, str) and act_op.strip()
+            ):
+                return error("invalid_params")
+        return None
+
     return None
 
 
@@ -332,6 +440,31 @@ def _resolve_token_for(cid: str, single_mode: bool, companion_mode: bool = False
     return ""
 
 
+def _extract_notification_kind(notif: dict) -> str:
+    params = notif.get("params")
+    if isinstance(params, dict):
+        k = params.get("kind")
+        if isinstance(k, str) and k.strip():
+            return k.strip().lower()
+        ev = params.get("event")
+        if isinstance(ev, dict):
+            ek = ev.get("kind")
+            if isinstance(ek, str) and ek.strip():
+                return ek.strip().lower()
+    top_k = notif.get("kind")
+    if isinstance(top_k, str) and top_k.strip():
+        return top_k.strip().lower()
+    meth = notif.get("method")
+    if isinstance(meth, str) and meth.strip() and meth.strip().lower() != "resident.wake":
+        return meth.strip().lower()
+    return ""
+
+
+def _is_retained_notification(notif: dict) -> bool:
+    kind = _extract_notification_kind(notif)
+    return bool(kind) and kind.startswith(RETAINED_NOTIFICATION_PREFIXES)
+
+
 class _SingleSlot:
     def __init__(self, cid: str, single_mode: bool, companion_mode: bool = False):
         self.cid = cid
@@ -340,11 +473,25 @@ class _SingleSlot:
         self.lock = threading.RLock()
         self.client: MaiValleyResidentClient | None = None
         self.recap = None
+        self._retained_notifications: deque[dict] = deque(maxlen=MAX_RETAINED_NOTIFICATIONS)
 
     def disconnect(self):
         if self.client:
+            self._drain_and_retain_notifications()
             self.client.close()
             self.client = None
+
+    def _drain_and_retain_notifications(self):
+        with self.lock:
+            if not self.client:
+                return
+            pending = getattr(self.client, "pending_notifications", None)
+            if not isinstance(pending, (list, deque)):
+                return
+            for notif in list(pending):
+                if isinstance(notif, dict) and _is_retained_notification(notif):
+                    self._retained_notifications.append(dict(notif))
+            pending.clear()
 
     def heartbeat_once(self):
         with self.lock:
@@ -353,7 +500,7 @@ class _SingleSlot:
                     if not self.client.heartbeat(lease_ttl_ms=LEASE_TTL_MS).get("ok"):
                         self.disconnect()
                     else:
-                        self.client.pending_notifications.clear()
+                        self._drain_and_retain_notifications()
                 except (OSError, MaiValleyResidentError, ValueError):
                     self.disconnect()
 
@@ -458,9 +605,15 @@ class _SingleSlot:
             "nearest_unwatered_flora", "document", "wallet", "targets", "fishing_spots",
             "fishing_state", "renovation", "environment", "exhibition", "sketches",
             "life_marks", "active_event", "day_key", "visitors_today", "starry_night", "player_away",
+            "tabletop",
         ):
             if key in world and key not in view:
                 view[key] = world[key]
+        with self.lock:
+            self._drain_and_retain_notifications()
+            retained = list(self._retained_notifications)
+            self._retained_notifications.clear()
+        view["notifications"] = retained
         if self.recap is not None:
             view["recap"] = self.recap
             self.recap = None

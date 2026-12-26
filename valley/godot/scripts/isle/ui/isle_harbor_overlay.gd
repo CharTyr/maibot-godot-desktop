@@ -19,6 +19,8 @@ signal auto_route_requested()
 signal channels_refresh_requested()
 signal copy_passcode_requested(passcode: String)
 signal photo_cue_requested()
+signal tabletop_reopen_requested()
+signal tabletop_invite_response_requested(table_id: String, accept: bool, role: String)
 
 const COL_INK_WARM := Color("#2A211B")
 const COL_INK_WINE := Color("#422A2D")
@@ -58,6 +60,8 @@ var photo_cue_cooldown_sec: float = 0.0
 var photo_cd_active: bool = false
 var photo_cd_number: int = 3
 var photo_cd_from_name: String = ""
+var active_tabletop_label: String = ""
+var pending_tabletop_invite: Dictionary = {}
 var _route_panel_open: bool = false
 var _earshot_expanded: bool = false
 var _earshot_messages: Array[Dictionary] = [] # [{msg_id, from_fp, from_name, text, is_self, target_fp}]
@@ -68,6 +72,11 @@ var _route_pill_rect: Rect2 = Rect2()
 var _copy_code_rect: Rect2 = Rect2()
 var _photo_cue_btn_rect: Rect2 = Rect2()
 var _photo_cd_pill_rect: Rect2 = Rect2()
+var _tabletop_reopen_rect: Rect2 = Rect2()
+var _tabletop_invite_rect: Rect2 = Rect2()
+var _tabletop_inv_join_rect: Rect2 = Rect2()
+var _tabletop_inv_spec_rect: Rect2 = Rect2()
+var _tabletop_inv_dismiss_rect: Rect2 = Rect2()
 var _route_panel_rect: Rect2 = Rect2()
 var _route_channel_rects: Array[Dictionary] = []
 var _route_btn_join_code: Rect2 = Rect2()
@@ -320,6 +329,8 @@ func set_harbor_active(active: bool) -> void:
 		polaroid_reveal_active = false
 		photo_cue_cooldown_sec = 0.0
 		photo_cd_active = false
+		active_tabletop_label = ""
+		pending_tabletop_invite.clear()
 		_earshot_messages.clear()
 		clear_chat_target()
 		release_chat_focus()
@@ -395,6 +406,27 @@ func update_photo_stage_state(p_on_stage: bool, p_cooldown_sec: float = 0.0) -> 
 	photo_cue_cooldown_sec = maxf(0.0, p_cooldown_sec)
 	if changed and visible:
 		_layout_sig = ""
+		_compute_layout()
+		_sync_panel_proxies()
+		_queue_all_redraw()
+
+
+func set_active_tabletop_label(label: String) -> void:
+	var clean := label.strip_edges()
+	if active_tabletop_label == clean:
+		return
+	active_tabletop_label = clean
+	_layout_sig = ""
+	if visible:
+		_compute_layout()
+		_sync_panel_proxies()
+		_queue_all_redraw()
+
+
+func set_pending_tabletop_invite(invite: Dictionary) -> void:
+	pending_tabletop_invite = invite.duplicate(true)
+	_layout_sig = ""
+	if visible:
 		_compute_layout()
 		_sync_panel_proxies()
 		_queue_all_redraw()
@@ -651,6 +683,10 @@ func hit_test_point(pt: Vector2) -> bool:
 		return true
 	if _photo_cd_pill_rect.has_area() and _photo_cd_pill_rect.has_point(pt):
 		return true
+	if _tabletop_reopen_rect.has_area() and _tabletop_reopen_rect.has_point(pt):
+		return true
+	if _tabletop_invite_rect.has_area() and _tabletop_invite_rect.has_point(pt):
+		return true
 	if _route_panel_open and _route_panel_rect.has_point(pt):
 		return true
 	if _earshot_expanded and _earshot_panel_rect.has_point(pt):
@@ -671,6 +707,10 @@ func get_obstacle_rects() -> Array[Rect2]:
 		out.append(_photo_cue_btn_rect)
 	if _photo_cd_pill_rect.has_area():
 		out.append(_photo_cd_pill_rect)
+	if _tabletop_reopen_rect.has_area():
+		out.append(_tabletop_reopen_rect)
+	if _tabletop_invite_rect.has_area():
+		out.append(_tabletop_invite_rect)
 	if _route_panel_open and _route_panel_rect.has_area():
 		out.append(_route_panel_rect)
 	if _chat_bar_rect.has_area():
@@ -700,6 +740,14 @@ func _collect_hit_rects() -> Dictionary:
 		h["copy_top"] = _copy_code_rect
 	if _photo_cue_btn_rect.has_area():
 		h["photo_cue"] = _photo_cue_btn_rect
+	if _tabletop_reopen_rect.has_area():
+		h["tabletop_reopen"] = _tabletop_reopen_rect
+	if _tabletop_inv_join_rect.has_area():
+		h["tt_inv_join"] = _tabletop_inv_join_rect
+	if _tabletop_inv_spec_rect.has_area():
+		h["tt_inv_spec"] = _tabletop_inv_spec_rect
+	if _tabletop_inv_dismiss_rect.has_area():
+		h["tt_inv_dismiss"] = _tabletop_inv_dismiss_rect
 	if _target_chip_rect.has_area():
 		h["target_chip"] = _target_chip_rect
 	if _route_panel_open:
@@ -769,6 +817,31 @@ func _handle_left_click(mp: Vector2) -> bool:
 			photo_cue_requested.emit()
 		else:
 			ValleyPocketUiThemeScript.play_sfx("deny", self)
+		return true
+	if _tabletop_reopen_rect.has_area() and _tabletop_reopen_rect.has_point(mp):
+		ValleyPocketUiThemeScript.play_sfx("confirm", self)
+		tabletop_reopen_requested.emit()
+		return true
+	if _tabletop_invite_rect.has_area() and _tabletop_invite_rect.has_point(mp):
+		var inv_tid := String(pending_tabletop_invite.get("table_id", ""))
+		if _tabletop_inv_join_rect.has_point(mp):
+			pending_tabletop_invite.clear()
+			_layout_sig = ""
+			_compute_layout()
+			_queue_all_redraw()
+			tabletop_invite_response_requested.emit(inv_tid, true, "player")
+		elif _tabletop_inv_spec_rect.has_point(mp):
+			pending_tabletop_invite.clear()
+			_layout_sig = ""
+			_compute_layout()
+			_queue_all_redraw()
+			tabletop_invite_response_requested.emit(inv_tid, true, "spectator")
+		elif _tabletop_inv_dismiss_rect.has_point(mp):
+			pending_tabletop_invite.clear()
+			_layout_sig = ""
+			_compute_layout()
+			_queue_all_redraw()
+			tabletop_invite_response_requested.emit(inv_tid, false, "")
 		return true
 	if _route_pill_rect.has_point(mp):
 		ValleyPocketUiThemeScript.play_sfx("tab", self)
@@ -930,6 +1003,56 @@ func _compute_layout() -> void:
 	else:
 		_photo_cue_btn_rect = Rect2()
 		_photo_cd_pill_rect = Rect2()
+
+	# --- 1c. Active Tabletop Return Capsule & Incoming Tabletop Invite Quick Bar ---
+	if _photo_cue_btn_rect.has_area():
+		top_blockers.append(_photo_cue_btn_rect)
+	if _photo_cd_pill_rect.has_area():
+		top_blockers.append(_photo_cd_pill_rect)
+	if not active_tabletop_label.is_empty() and not _route_panel_open and not polaroid_reveal_active:
+		var t_lbl := "回桌 · " + active_tabletop_label
+		var tw_r := clampf(M.measure_text_px(t_lbl, 12) + 22.0, 96.0, minf(200.0, vs.x - m * 2.0))
+		var th_r := 24.0
+		var tx_r := roundf(clampf((vs.x - tw_r) * 0.5, m, maxf(m, vs.x - m - tw_r)))
+		var ty_r := roundf(m)
+		for _tp_i in range(4):
+			var cand_t := Rect2(tx_r, ty_r, tw_r, th_r)
+			var pushed_t := false
+			for blk_t in top_blockers:
+				if blk_t.has_area() and cand_t.intersects(blk_t.grow(2.0)):
+					ty_r = maxf(ty_r, roundf(blk_t.end.y + 6.0))
+					pushed_t = true
+			if not pushed_t:
+				break
+		_tabletop_reopen_rect = Rect2(tx_r, ty_r, tw_r, th_r)
+		top_blockers.append(_tabletop_reopen_rect)
+	else:
+		_tabletop_reopen_rect = Rect2()
+
+	if not pending_tabletop_invite.is_empty() and not _route_panel_open and not polaroid_reveal_active:
+		var iw := minf(vs.x - m * 2.0, 290.0 if is_compact else 348.0)
+		var ih := 26.0
+		var ix := roundf(clampf((vs.x - iw) * 0.5, m, maxf(m, vs.x - m - iw)))
+		var iy := roundf(m)
+		for _ip_i in range(4):
+			var cand_i := Rect2(ix, iy, iw, ih)
+			var pushed_i := false
+			for blk_i in top_blockers:
+				if blk_i.has_area() and cand_i.intersects(blk_i.grow(2.0)):
+					iy = maxf(iy, roundf(blk_i.end.y + 6.0))
+					pushed_i = true
+			if not pushed_i:
+				break
+		_tabletop_invite_rect = Rect2(ix, iy, iw, ih)
+		var bx_end := _tabletop_invite_rect.end.x - 4.0
+		_tabletop_inv_dismiss_rect = Rect2(bx_end - 36.0, iy + 3.0, 36.0, ih - 6.0)
+		_tabletop_inv_spec_rect = Rect2(_tabletop_inv_dismiss_rect.position.x - 40.0, iy + 3.0, 36.0, ih - 6.0)
+		_tabletop_inv_join_rect = Rect2(_tabletop_inv_spec_rect.position.x - 40.0, iy + 3.0, 36.0, ih - 6.0)
+	else:
+		_tabletop_invite_rect = Rect2()
+		_tabletop_inv_join_rect = Rect2()
+		_tabletop_inv_spec_rect = Rect2()
+		_tabletop_inv_dismiss_rect = Rect2()
 
 	# --- 2. Bottom Spatial Chat Bar (centered in safe corridor between bottom-left clock & bottom-right pockets/tools/minimap) ---
 	var bar_h := 28.0 if is_compact else 32.0
@@ -1125,6 +1248,10 @@ func get_layout_audit() -> Array:
 		my_rects.append({"name": "photo_cue_btn", "rect": _photo_cue_btn_rect})
 	if _photo_cd_pill_rect.has_area():
 		my_rects.append({"name": "photo_cd_pill", "rect": _photo_cd_pill_rect})
+	if _tabletop_reopen_rect.has_area():
+		my_rects.append({"name": "tabletop_reopen", "rect": _tabletop_reopen_rect})
+	if _tabletop_invite_rect.has_area():
+		my_rects.append({"name": "tabletop_invite", "rect": _tabletop_invite_rect})
 	if _route_panel_open and _route_panel_rect.has_area():
 		my_rects.append({"name": "route_panel", "rect": _route_panel_rect})
 	if _earshot_expanded and _earshot_panel_rect.has_area():
@@ -1194,6 +1321,25 @@ func _draw() -> void:
 		M.draw_text(self, f, Vector2(badge_r.position.x, M.text_baseline_y(badge_r.position.y, badge_r.size.y, 14)), str(photo_cd_number), HORIZONTAL_ALIGNMENT_CENTER, badge_r.size.x, 14, COL_PILL_HI, true)
 		var cd_title := "%s 发起合影" % (photo_cd_from_name if not photo_cd_from_name.is_empty() else "旅人")
 		M.draw_text(self, f, Vector2(badge_r.end.x + 7.0, M.text_baseline_y(_photo_cd_pill_rect.position.y, _photo_cd_pill_rect.size.y, 12)), M.fit_text_px(cd_title, _photo_cd_pill_rect.size.x - 40.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, COL_INK_WINE, true)
+
+	if _tabletop_reopen_rect.has_area():
+		M.draw_keycap(self, _tabletop_reopen_rect, "mint", _kstate.is_pressed("tabletop_reopen"), _kstate.is_hovered("tabletop_reopen"))
+		M.draw_text(self, f, Vector2(_tabletop_reopen_rect.position.x + 6.0, M.text_baseline_y(_tabletop_reopen_rect.position.y, _tabletop_reopen_rect.size.y, 12)), M.fit_text_px("回桌 · " + active_tabletop_label, _tabletop_reopen_rect.size.x - 12.0, 12), HORIZONTAL_ALIGNMENT_CENTER, _tabletop_reopen_rect.size.x - 12.0, 12, M.COL_ON_INK)
+
+	if _tabletop_invite_rect.has_area():
+		M._draw_round_box(self, Rect2(_tabletop_invite_rect.position + Vector2(1.0, 2.0), _tabletop_invite_rect.size), M.COL_FLOAT_SHADOW, Color(0, 0, 0, 0), 0, 8)
+		M._draw_round_box(self, _tabletop_invite_rect, COL_PILL_HI, COL_PILL_BD, 1, 8)
+		var inv_from := String(pending_tabletop_invite.get("from_name", "旅人"))
+		var inv_title := String(pending_tabletop_invite.get("title", "桌游"))
+		var inv_txt := "%s 邀玩《%s》" % [inv_from, inv_title]
+		var txt_max_w := maxf(48.0, _tabletop_inv_join_rect.position.x - _tabletop_invite_rect.position.x - 12.0)
+		M.draw_text(self, f, Vector2(_tabletop_invite_rect.position.x + 8.0, M.text_baseline_y(_tabletop_invite_rect.position.y, _tabletop_invite_rect.size.y, 12)), M.fit_text_px(inv_txt, txt_max_w, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, COL_INK_WINE)
+		M.draw_keycap(self, _tabletop_inv_join_rect, "mint", _kstate.is_pressed("tt_inv_join"), _kstate.is_hovered("tt_inv_join"))
+		M.draw_text(self, f, Vector2(_tabletop_inv_join_rect.position.x, M.text_baseline_y(_tabletop_inv_join_rect.position.y, _tabletop_inv_join_rect.size.y, 12)), "入座", HORIZONTAL_ALIGNMENT_CENTER, _tabletop_inv_join_rect.size.x, 12, M.COL_ON_INK)
+		M.draw_keycap(self, _tabletop_inv_spec_rect, "normal", _kstate.is_pressed("tt_inv_spec"), _kstate.is_hovered("tt_inv_spec"))
+		M.draw_text(self, f, Vector2(_tabletop_inv_spec_rect.position.x, M.text_baseline_y(_tabletop_inv_spec_rect.position.y, _tabletop_inv_spec_rect.size.y, 12)), "围观", HORIZONTAL_ALIGNMENT_CENTER, _tabletop_inv_spec_rect.size.x, 12, COL_INK_WARM)
+		M.draw_keycap(self, _tabletop_inv_dismiss_rect, "normal", _kstate.is_pressed("tt_inv_dismiss"), _kstate.is_hovered("tt_inv_dismiss"))
+		M.draw_text(self, f, Vector2(_tabletop_inv_dismiss_rect.position.x, M.text_baseline_y(_tabletop_inv_dismiss_rect.position.y, _tabletop_inv_dismiss_rect.size.y, 12)), "忽略", HORIZONTAL_ALIGNMENT_CENTER, _tabletop_inv_dismiss_rect.size.x, 12, COL_INK_MUTED)
 
 	# 2 & 3 are rendered via _route_panel_proxy and _earshot_panel_proxy for clean group opacity & origin-anchored transitions.
 

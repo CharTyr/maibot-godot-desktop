@@ -36,12 +36,17 @@ import {
   type HarborZone,
   type LobbyReportBody,
   MAX_ATTACHMENT_BYTES,
+  MAX_BLOB_BYTES,
   MAX_DROPS_PER_PLAYER,
   MAX_FURN_PER_PLAYER,
   MAX_HARBOR_HARD_CAP,
   MAX_ITEM_JSON_BYTES,
   MAX_ROOM_GROUND_DROPS,
   MAX_SAY_LENGTH,
+  MAX_TABLES_PER_HOST,
+  MAX_TABLES_PER_ROOM,
+  MAX_TABLE_BUNDLE_HASHES,
+  MAX_TABLE_SPECTATORS,
   MIN_HARBOR_HARD_CAP,
   PHOTO_COUNTDOWN_LEAD_MS,
   PING_REQUEST_FRAME,
@@ -50,16 +55,36 @@ import {
   type PeerWireState,
   type PlacedFurniture,
   SHA256_HEX_RE,
+  type TabletopPublicSummary,
+  type TabletopSourceKind,
   type WsAttachment,
   attachmentToPeerWire,
   defaultSoftCapForHardCap,
   extractClientIp,
   jsonResponse,
   normalizeHarborZone,
+  normalizeTabletopPlayMode,
+  normalizeTabletopSourceKind,
   parseRoomId,
   resolveHarborCaps,
   safeDecodeURIComponent,
 } from "./protocol";
+import {
+  MAX_INSTANCES,
+  type TabletopActionInput,
+  type TabletopSessionState,
+  type TabletopWorldEvent,
+  applyTabletopAction,
+  applyTabletopWorldEvent,
+  buildPublicSummary,
+  buildViewFor,
+  computeHarborWorldSnapshot,
+  createTabletopSession,
+  isWhitelistedWorldEvent,
+  startTabletopSession,
+  validateRemixAgainstParent,
+  validateTabletopBoxManifest,
+} from "./tabletop_engine";
 
 const LOBBY_SINGLETON_NAME = "global-lobby";
 const MAX_WS_FRAME_BYTES = 32_768;
@@ -137,6 +162,26 @@ interface DropRow {
   gz: number;
   dropped_ms: number;
 }
+
+interface HarborTableRow {
+  table_id: string;
+  host_fp: string;
+  zone: string;
+  source_kind: string;
+  furn_uid: string;
+  box_version_hash: string;
+  manifest_hash: string;
+  bundle_hashes_json: string;
+  game_id: string;
+  play_mode: string;
+  license: string;
+  status: string;
+  state_json: string;
+  updated_ms: number;
+}
+
+const TABLE_INVITE_TTL_MS = 120_000;
+const TABLE_SAFE_ID_RE = /^[A-Za-z0-9_.:-]{1,64}$/;
 
 export interface RoomDOOptions {
   nowFn?: () => number;
@@ -412,6 +457,8 @@ export class RoomDO implements DurableObject {
   // Pure in-memory state (zero SQLite write cost, rebuilt cleanly after hibernation)
   private cachedRoomMeta: ParsedRoomMeta | null = null;
   private lastPhotoCueMs = 0;
+  private activeTableCount = 0;
+  private readonly pendingTableOpens = new Set<string>();
   private readonly sayBuckets = new Map<string, TokenBucket>();
   private readonly actionBuckets = new Map<string, TokenBucket>();
   private readonly worldBuckets = new Map<string, TokenBucket>();
@@ -541,6 +588,33 @@ export class RoomDO implements DurableObject {
         dropped_ms INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS idx_drop_owner ON ground_drops(owner_fp);
+      CREATE TABLE IF NOT EXISTS harbor_tables (
+        table_id TEXT PRIMARY KEY,
+        host_fp TEXT NOT NULL,
+        zone TEXT NOT NULL DEFAULT 'outdoors',
+        source_kind TEXT NOT NULL DEFAULT 'pocket',
+        furn_uid TEXT NOT NULL DEFAULT '',
+        box_version_hash TEXT NOT NULL,
+        manifest_hash TEXT NOT NULL,
+        bundle_hashes_json TEXT NOT NULL DEFAULT '{}',
+        game_id TEXT NOT NULL,
+        play_mode TEXT NOT NULL DEFAULT 'rules',
+        license TEXT NOT NULL DEFAULT 'play_only',
+        status TEXT NOT NULL DEFAULT 'lobby',
+        state_json TEXT NOT NULL,
+        updated_ms INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_harbor_tables_zone ON harbor_tables(zone);
+      CREATE INDEX IF NOT EXISTS idx_harbor_tables_host ON harbor_tables(host_fp);
+      CREATE TABLE IF NOT EXISTS harbor_table_invites (
+        table_id TEXT NOT NULL,
+        target_fp TEXT NOT NULL,
+        from_fp TEXT NOT NULL,
+        created_ms INTEGER NOT NULL,
+        expires_ms INTEGER NOT NULL,
+        PRIMARY KEY (table_id, target_fp)
+      );
+      CREATE INDEX IF NOT EXISTS idx_harbor_table_invites_exp ON harbor_table_invites(expires_ms);
     `);
 
     // Safe idempotent schema migration for pre-Phase-5 local DO SQLite databases
@@ -552,6 +626,11 @@ export class RoomDO implements DurableObject {
         "ALTER TABLE grace_sessions ADD COLUMN zone TEXT NOT NULL DEFAULT 'outdoors'",
       );
     }
+
+    const tableCntRows = this.ctx.storage.sql
+      .exec("SELECT COUNT(*) AS cnt FROM harbor_tables")
+      .toArray() as unknown as Array<{ cnt: number }>;
+    this.activeTableCount = Number(tableCntRows[0]?.cnt ?? 0);
   }
 
   private getGraceTtlMs(): number {
@@ -651,6 +730,27 @@ export class RoomDO implements DurableObject {
       }
       const att = this.readAttachment(sock);
       if (!att || !att.fp) {
+        continue;
+      }
+      try {
+        sock.send(encoded);
+      } catch {
+        // Ignore broken sockets; close handler cleans up
+      }
+    }
+  }
+
+  private broadcastToZone(zone: HarborZone, payload: unknown, excludeWs?: WebSocket): void {
+    const encoded = JSON.stringify(payload);
+    for (const sock of this.getOpenWebSockets()) {
+      if (sock === excludeWs) {
+        continue;
+      }
+      const att = this.readAttachment(sock);
+      if (!att || !att.fp) {
+        continue;
+      }
+      if ((normalizeHarborZone(att.zn) ?? "outdoors") !== zone) {
         continue;
       }
       try {
@@ -1185,6 +1285,30 @@ export class RoomDO implements DurableObject {
       case "photo_cue":
         this.handlePhotoCue(ws, att, msg);
         return;
+      case "table_open":
+        await this.handleTableOpen(ws, att, msg);
+        return;
+      case "table_join":
+        this.handleTableJoin(ws, att, msg);
+        return;
+      case "table_start":
+        this.handleTableStart(ws, att, msg);
+        return;
+      case "table_leave":
+        this.handleTableLeave(ws, att, msg);
+        return;
+      case "table_invite":
+        this.handleTableInvite(ws, att, msg);
+        return;
+      case "table_action":
+        this.handleTableAction(ws, att, msg);
+        return;
+      case "table_world_evt":
+        this.handleTableWorldEvt(ws, att, msg);
+        return;
+      case "table_sync":
+        this.handleTableSync(ws, att, msg);
+        return;
       case "bye":
         await this.handleBye(ws, att);
         return;
@@ -1342,6 +1466,7 @@ export class RoomDO implements DurableObject {
       if (graceRow && Number(graceRow.grace_until_ms) <= now) {
         this.ctx.storage.sql.exec("DELETE FROM grace_sessions WHERE fp_id = ?", fpId);
         const purged = this.purgeOwnerAssets(fpId);
+        this.purgePlayerTables(fpId, undefined, "grace_expired");
         this.clearRateBucketsForFp(fpId);
         this.broadcastAuthenticated({
           t: "peer_left",
@@ -1552,6 +1677,20 @@ export class RoomDO implements DurableObject {
           .toArray() as unknown as DropRow[]
       ).map(rowToDrop);
 
+      const zoneSessions =
+        this.activeTableCount > 0 ? this.loadZoneTableSessions(zn) : [];
+      const zoneTables: TabletopPublicSummary[] = zoneSessions.map((s) => {
+        const summary = buildPublicSummary(s);
+        return {
+          ...summary,
+          seats: summary.seats.map((seat) =>
+            seat.fp_id === fpId
+              ? { ...seat, connected: true, in_grace: false, name: nm }
+              : seat,
+          ),
+        };
+      });
+
       const welcomeMsg = {
         t: "welcome",
         room_id: meta.room_id,
@@ -1567,6 +1706,7 @@ export class RoomDO implements DurableObject {
         peers,
         placed_furniture: placedFurniture,
         ground_drops: groundDrops,
+        tables: zoneTables,
       };
 
       try {
@@ -1622,6 +1762,35 @@ export class RoomDO implements DurableObject {
         this.broadcastAuthenticated({ t: "peer_resumed", peer: selfState }, ws);
       } else {
         this.broadcastAuthenticated({ t: "peer_joined", peer: selfState }, ws);
+      }
+
+      // Restore any tabletop seat/spectator view in the player's zone (preserving seat & private hand!)
+      if (zoneSessions.length > 0) {
+        for (const session of zoneSessions) {
+          const seat = session.seats.find((s) => s.fp_id === fpId);
+          const isSpec = !seat && session.spectators.some((s) => s.fp_id === fpId);
+          if (seat) {
+            const presenceChanged = !seat.connected || seat.in_grace;
+            seat.connected = true;
+            seat.in_grace = false;
+            seat.name = nm;
+            if (session.host_fp === fpId) {
+              session.host_name = nm;
+            }
+            if (presenceChanged) {
+              session.updated_ms = now;
+              this.saveTableSession(session);
+              this.broadcastToZone(session.zone, {
+                t: "table_updated",
+                table: buildPublicSummary(session),
+              });
+              this.pushTableViewsToMembers(session, fpId);
+            }
+            this.sendJson(ws, { t: "table_view", view: buildViewFor(session, fpId) });
+          } else if (isSpec) {
+            this.sendJson(ws, { t: "table_view", view: buildViewFor(session, fpId) });
+          }
+        }
       }
 
       this.scheduleReportToLobby(resumed ? { remove: [fpId] } : undefined);
@@ -1750,6 +1919,10 @@ export class RoomDO implements DurableObject {
     }
 
     serializeAttachmentChecked(ws, att);
+
+    if (zoneChanged && this.activeTableCount > 0) {
+      this.purgePlayerTables(att.fp, curZone, "zone_left");
+    }
 
     this.broadcastAuthenticated(
       {
@@ -1927,6 +2100,19 @@ export class RoomDO implements DurableObject {
       appearance_hash: att.ah,
     });
     this.broadcastAuthenticated(statePayload, ws);
+
+    if (zoneChanged && this.activeTableCount > 0) {
+      this.purgePlayerTables(att.fp, curZone, "zone_left");
+    }
+    if (reaction.length > 0 && this.activeTableCount > 0) {
+      this.dispatchAutoWorldEvent(
+        att.zn,
+        "world_actor_emote",
+        { actor_fp: att.fp, emote: reaction },
+        now,
+      );
+    }
+
     this.maybeScheduleThrottledLobbyReport(now);
   }
 
@@ -2002,6 +2188,14 @@ export class RoomDO implements DurableObject {
       } catch {
         // Ignore broken sockets
       }
+    }
+    if (this.activeTableCount > 0) {
+      this.dispatchAutoWorldEvent(
+        "outdoors",
+        "world_actor_action",
+        { actor_fp: att.fp, action: `fish_${phase}`, fish_id: fishId, size_cm: sizeCm },
+        now,
+      );
     }
     this.maybeScheduleThrottledLobbyReport(now);
   }
@@ -2604,6 +2798,1330 @@ export class RoomDO implements DurableObject {
         // Ignore broken sockets
       }
     }
+    if (this.activeTableCount > 0) {
+      this.dispatchAutoWorldEvent(
+        "outdoors",
+        "world_actor_action",
+        { actor_fp: att.fp, action: "photo_countdown", cue_id: cueId },
+        now,
+      );
+    }
+  }
+
+  // ==========================================================================
+  // UGC Tabletop Sessions (Pure Event-Driven SQLite, Hibernation-Safe)
+  // ==========================================================================
+
+  private parseHarborTableRow(row: HarborTableRow): TabletopSessionState | null {
+    try {
+      const parsed = JSON.parse(row.state_json) as TabletopSessionState;
+      if (parsed && typeof parsed === "object" && parsed.table_id === row.table_id) {
+        return parsed;
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
+  private loadTableSession(tableId: string): TabletopSessionState | null {
+    const rows = this.ctx.storage.sql
+      .exec("SELECT * FROM harbor_tables WHERE table_id = ?", tableId)
+      .toArray() as unknown as HarborTableRow[];
+    const row = rows[0];
+    return row ? this.parseHarborTableRow(row) : null;
+  }
+
+  private loadZoneTableSessions(zone: HarborZone): TabletopSessionState[] {
+    const rows = this.ctx.storage.sql
+      .exec("SELECT * FROM harbor_tables WHERE zone = ? ORDER BY updated_ms ASC", zone)
+      .toArray() as unknown as HarborTableRow[];
+    const out: TabletopSessionState[] = [];
+    for (const row of rows) {
+      const parsed = this.parseHarborTableRow(row);
+      if (parsed) {
+        out.push(parsed);
+      }
+    }
+    return out;
+  }
+
+  private loadAllTableSessions(): TabletopSessionState[] {
+    const rows = this.ctx.storage.sql
+      .exec("SELECT * FROM harbor_tables ORDER BY updated_ms ASC")
+      .toArray() as unknown as HarborTableRow[];
+    const out: TabletopSessionState[] = [];
+    for (const row of rows) {
+      const parsed = this.parseHarborTableRow(row);
+      if (parsed) {
+        out.push(parsed);
+      }
+    }
+    return out;
+  }
+
+  private saveTableSession(session: TabletopSessionState): void {
+    this.ctx.storage.sql.exec(
+      `UPDATE harbor_tables
+       SET host_fp = ?, status = ?, state_json = ?, updated_ms = ?
+       WHERE table_id = ?`,
+      session.host_fp,
+      session.status,
+      JSON.stringify(session),
+      session.updated_ms,
+      session.table_id,
+    );
+  }
+
+  private deleteTableSession(tableId: string): void {
+    this.ctx.storage.sql.exec("DELETE FROM harbor_table_invites WHERE table_id = ?", tableId);
+    const deleted = this.ctx.storage.sql
+      .exec("DELETE FROM harbor_tables WHERE table_id = ? RETURNING table_id", tableId)
+      .toArray();
+    if (deleted.length > 0) {
+      this.activeTableCount = Math.max(0, this.activeTableCount - deleted.length);
+    }
+  }
+
+  private pushTableViewsToMembers(session: TabletopSessionState, excludeFp?: string): void {
+    const memberFps = new Set<string>();
+    for (const s of session.seats) {
+      memberFps.add(s.fp_id);
+    }
+    for (const sp of session.spectators) {
+      memberFps.add(sp.fp_id);
+    }
+    if (memberFps.size === 0) {
+      return;
+    }
+
+    for (const { ws: peerWs, att: peerAtt } of this.getAuthenticatedSockets()) {
+      if ((normalizeHarborZone(peerAtt.zn) ?? "outdoors") !== session.zone) {
+        continue;
+      }
+      if (!memberFps.has(peerAtt.fp) || peerAtt.fp === excludeFp) {
+        continue;
+      }
+      // Strictly per-viewer pruned projection (never share serialized payload across viewers!)
+      this.sendJson(peerWs, {
+        t: "table_view",
+        view: buildViewFor(session, peerAtt.fp),
+      });
+    }
+  }
+
+  private removePlayerFromTable(
+    session: TabletopSessionState,
+    fpId: string,
+    now: number,
+    closeReason: string,
+  ): { closed: boolean; changed: boolean } {
+    const seatIdx = session.seats.findIndex((s) => s.fp_id === fpId);
+    if (seatIdx >= 0) {
+      const wasTurn = session.turn_seat_idx === seatIdx;
+      session.seats.splice(seatIdx, 1);
+
+      if (session.seats.length === 0) {
+        this.deleteTableSession(session.table_id);
+        this.broadcastToZone(session.zone, {
+          t: "table_closed",
+          table_id: session.table_id,
+          reason: closeReason,
+        });
+        return { closed: true, changed: true };
+      }
+
+      if (seatIdx < session.turn_seat_idx) {
+        session.turn_seat_idx = Math.max(0, session.turn_seat_idx - 1);
+      } else if (wasTurn || session.turn_seat_idx >= session.seats.length) {
+        session.turn_seat_idx = session.turn_seat_idx % session.seats.length;
+      }
+
+      if (session.host_fp === fpId) {
+        const nextHost = session.seats.find((s) => s.connected) ?? session.seats[0]!;
+        session.host_fp = nextHost.fp_id;
+        session.host_name = nextHost.name;
+      }
+
+      session.rev += 1;
+      session.updated_ms = now;
+      this.saveTableSession(session);
+      this.broadcastToZone(session.zone, {
+        t: "table_updated",
+        table: buildPublicSummary(session),
+      });
+      this.pushTableViewsToMembers(session);
+      return { closed: false, changed: true };
+    }
+
+    const specIdx = session.spectators.findIndex((s) => s.fp_id === fpId);
+    if (specIdx >= 0) {
+      session.spectators.splice(specIdx, 1);
+      session.updated_ms = now;
+      this.saveTableSession(session);
+      this.broadcastToZone(session.zone, {
+        t: "table_updated",
+        table: buildPublicSummary(session),
+      });
+      this.pushTableViewsToMembers(session);
+      return { closed: false, changed: true };
+    }
+
+    return { closed: false, changed: false };
+  }
+
+  private purgePlayerTables(
+    fpId: string,
+    zoneFilter?: HarborZone,
+    closeReason = "player_left",
+  ): void {
+    if (this.activeTableCount === 0) {
+      return;
+    }
+    const now = this.nowFn();
+    if (!zoneFilter) {
+      this.ctx.storage.sql.exec(
+        "DELETE FROM harbor_table_invites WHERE from_fp = ? OR target_fp = ?",
+        fpId,
+        fpId,
+      );
+    }
+    const sessions = zoneFilter
+      ? this.loadZoneTableSessions(zoneFilter)
+      : this.loadAllTableSessions();
+    for (const session of sessions) {
+      const inTable =
+        session.seats.some((s) => s.fp_id === fpId) ||
+        session.spectators.some((s) => s.fp_id === fpId);
+      if (inTable) {
+        this.removePlayerFromTable(session, fpId, now, closeReason);
+      }
+    }
+  }
+
+  private markPlayerTablesGrace(fpId: string, inGrace: boolean, now: number): void {
+    if (this.activeTableCount === 0) {
+      return;
+    }
+    const sessions = this.loadAllTableSessions();
+    for (const session of sessions) {
+      const seat = session.seats.find((s) => s.fp_id === fpId);
+      if (!seat) {
+        continue;
+      }
+      if (seat.in_grace === inGrace && seat.connected === !inGrace) {
+        continue;
+      }
+      seat.connected = !inGrace;
+      seat.in_grace = inGrace;
+      session.updated_ms = now;
+      this.saveTableSession(session);
+      this.broadcastToZone(session.zone, {
+        t: "table_updated",
+        table: buildPublicSummary(session),
+      });
+      this.pushTableViewsToMembers(session, fpId);
+    }
+  }
+
+  private dispatchAutoWorldEvent(
+    zone: HarborZone,
+    evtType: TabletopWorldEvent,
+    payload: Record<string, unknown>,
+    now: number,
+  ): void {
+    if (this.activeTableCount === 0) {
+      return;
+    }
+    const sessions = this.loadZoneTableSessions(zone);
+    for (const session of sessions) {
+      if (session.status !== "playing" || session.play_mode !== "rules") {
+        continue;
+      }
+      if (!session.game.rules.some((r) => r.on === evtType)) {
+        continue;
+      }
+      const res = applyTabletopWorldEvent(session, evtType, payload, { nowMs: now });
+      if (res.ok && res.changed) {
+        this.saveTableSession(session);
+        this.broadcastToZone(session.zone, {
+          t: "table_updated",
+          table: buildPublicSummary(session),
+        });
+        this.pushTableViewsToMembers(session);
+      }
+    }
+  }
+
+  private async fetchLobbyBlobText(
+    hash: string,
+  ): Promise<{ ok: true; text: string } | { ok: false; code: "not_found" | "read_failed" }> {
+    if (!this.env.LOBBY) {
+      return { ok: false, code: "read_failed" };
+    }
+    try {
+      const lobby = this.env.LOBBY.get(this.env.LOBBY.idFromName(LOBBY_SINGLETON_NAME));
+      const resp = await lobby.fetch(`https://lobby.internal/internal/blobs/${hash}`, {
+        method: "GET",
+      });
+      if (resp.status === 404) {
+        return { ok: false, code: "not_found" };
+      }
+      if (!resp.ok) {
+        return { ok: false, code: "read_failed" };
+      }
+      const text = await resp.text();
+      if (new TextEncoder().encode(text).byteLength > MAX_BLOB_BYTES) {
+        return { ok: false, code: "read_failed" };
+      }
+      return { ok: true, text };
+    } catch {
+      return { ok: false, code: "read_failed" };
+    }
+  }
+
+  private parseBundleHashListInput(
+    raw: unknown,
+  ): { ok: true; provided: boolean; hashes: string[] } | { ok: false } {
+    if (raw === undefined) {
+      return { ok: true, provided: false, hashes: [] };
+    }
+    if (!Array.isArray(raw) || raw.length > MAX_TABLE_BUNDLE_HASHES) {
+      return { ok: false };
+    }
+    const hashes: string[] = [];
+    for (const item of raw) {
+      if (typeof item !== "string" || !SHA256_HEX_RE.test(item)) {
+        return { ok: false };
+      }
+      hashes.push(item);
+    }
+    return { ok: true, provided: true, hashes };
+  }
+
+  private async handleTableOpen(
+    ws: WebSocket,
+    att: WsAttachment,
+    msg: Record<string, unknown>,
+  ): Promise<void> {
+    const startNow = this.nowFn();
+    const limit = consumeBucket(
+      this.worldBuckets,
+      att.fp,
+      WORLD_BUCKET_CAPACITY,
+      WORLD_BUCKET_REFILL_PER_SEC,
+      startNow,
+    );
+    if (!limit.allowed) {
+      this.sendJson(ws, {
+        t: "error",
+        code: "rate_limited",
+        action: "table_open",
+        retry_after_ms: limit.retryAfterMs,
+      });
+      return;
+    }
+
+    if (this.pendingTableOpens.has(att.fp)) {
+      this.sendJson(ws, { t: "error", code: "table_open_in_progress" });
+      return;
+    }
+
+    const boxVersionHash = typeof msg.box_version_hash === "string" ? msg.box_version_hash : "";
+    const manifestHash = typeof msg.manifest_hash === "string" ? msg.manifest_hash : "";
+    if (!SHA256_HEX_RE.test(boxVersionHash) || !SHA256_HEX_RE.test(manifestHash)) {
+      this.sendJson(ws, { t: "error", code: "invalid_table_hashes" });
+      return;
+    }
+
+    const gameId = typeof msg.game_id === "string" ? msg.game_id.trim() : "";
+    if (!TABLE_SAFE_ID_RE.test(gameId)) {
+      this.sendJson(ws, { t: "error", code: "invalid_game_id" });
+      return;
+    }
+
+    const playMode = normalizeTabletopPlayMode(msg.play_mode);
+    if (!playMode) {
+      this.sendJson(ws, { t: "error", code: "invalid_play_mode" });
+      return;
+    }
+
+    const sourceKind: TabletopSourceKind | null =
+      msg.source_kind === undefined ? "pocket" : normalizeTabletopSourceKind(msg.source_kind);
+    if (!sourceKind) {
+      this.sendJson(ws, { t: "error", code: "invalid_source_kind" });
+      return;
+    }
+
+    const zone: HarborZone = normalizeHarborZone(att.zn) ?? "outdoors";
+    let furnUid = "";
+    if (sourceKind === "furniture") {
+      if (zone !== "outdoors") {
+        this.sendJson(ws, { t: "error", code: "indoor_no_furniture_table" });
+        return;
+      }
+      furnUid = sanitizeIdToken(msg.furn_uid, 64);
+      if (!furnUid) {
+        this.sendJson(ws, { t: "error", code: "invalid_furn_uid" });
+        return;
+      }
+      const furnRows = this.ctx.storage.sql
+        .exec("SELECT uid FROM placed_furniture WHERE uid = ?", furnUid)
+        .toArray();
+      if (furnRows.length === 0) {
+        this.sendJson(ws, { t: "error", code: "furn_not_found", uid: furnUid });
+        return;
+      }
+    }
+
+    const reqSketch = this.parseBundleHashListInput(msg.sketch_bundle_hashes);
+    const reqLayout = this.parseBundleHashListInput(msg.layout_bundle_hashes);
+    if (!reqSketch.ok || !reqLayout.ok) {
+      this.sendJson(ws, { t: "error", code: "invalid_bundle_hashes" });
+      return;
+    }
+
+    const maxPlayersReq =
+      msg.max_players !== undefined && typeof msg.max_players === "number" && Number.isInteger(msg.max_players)
+        ? msg.max_players
+        : undefined;
+
+    const checkCaps = (fpId: string): string | null => {
+      const all = this.loadAllTableSessions();
+      if (all.length >= MAX_TABLES_PER_ROOM) {
+        return "table_limit_reached";
+      }
+      const hosted = all.filter((s) => s.host_fp === fpId).length;
+      if (hosted >= MAX_TABLES_PER_HOST) {
+        return "host_table_limit_reached";
+      }
+      if (all.some((s) => s.seats.some((seat) => seat.fp_id === fpId))) {
+        return "already_in_table";
+      }
+      return null;
+    };
+
+    const preCapErr = checkCaps(att.fp);
+    if (preCapErr) {
+      this.sendJson(ws, { t: "error", code: preCapErr });
+      return;
+    }
+
+    this.pendingTableOpens.add(att.fp);
+    try {
+      // 1. Fetch & validate manifest blob via LobbyDO internal store
+      const manifestBlob = await this.fetchLobbyBlobText(manifestHash);
+      if (!manifestBlob.ok) {
+        this.sendJson(ws, {
+          t: "error",
+          code: manifestBlob.code === "not_found" ? "manifest_not_found" : "blob_read_failed",
+          hash: manifestHash,
+        });
+        return;
+      }
+
+      let rawManifest: unknown;
+      try {
+        rawManifest = JSON.parse(manifestBlob.text);
+      } catch {
+        this.sendJson(ws, { t: "error", code: "invalid_manifest" });
+        return;
+      }
+
+      const validated = validateTabletopBoxManifest(rawManifest);
+      if (!validated.ok) {
+        this.sendJson(ws, {
+          t: "error",
+          code: validated.error,
+          ...(validated.detail ? { message: validated.detail } : {}),
+        });
+        return;
+      }
+
+      const manifest = validated.manifest;
+      if (!manifest.games.some((g) => g.id === gameId)) {
+        this.sendJson(ws, { t: "error", code: "game_not_found", game_id: gameId });
+        return;
+      }
+
+      // 1b. Trusted server-side parent remix lineage & license inheritance verification
+      const forkedFromHash = manifest.lineage?.forked_from_hash?.trim().toLowerCase() ?? "";
+      if (forkedFromHash.length > 0) {
+        const parentBlob = await this.fetchLobbyBlobText(forkedFromHash);
+        if (!parentBlob.ok) {
+          this.sendJson(ws, {
+            t: "error",
+            code: "remix_parent_not_found",
+            hash: forkedFromHash,
+          });
+          return;
+        }
+        let rawParent: unknown;
+        try {
+          rawParent = JSON.parse(parentBlob.text);
+        } catch {
+          this.sendJson(ws, {
+            t: "error",
+            code: "remix_parent_not_found",
+            hash: forkedFromHash,
+          });
+          return;
+        }
+        const parentValidated = validateTabletopBoxManifest(rawParent);
+        if (!parentValidated.ok) {
+          this.sendJson(ws, {
+            t: "error",
+            code: "invalid_remix_lineage",
+            detail: parentValidated.error,
+            message: parentValidated.detail ?? parentValidated.error,
+          });
+          return;
+        }
+        const remixCheck = validateRemixAgainstParent(parentValidated.manifest, manifest, forkedFromHash);
+        if (!remixCheck.ok) {
+          this.sendJson(ws, {
+            t: "error",
+            code: "invalid_remix_lineage",
+            detail: remixCheck.error,
+            message: remixCheck.detail ?? remixCheck.error,
+          });
+          return;
+        }
+      } else if (manifest.lineage && manifest.lineage.ancestors.length > 0) {
+        this.sendJson(ws, {
+          t: "error",
+          code: "invalid_remix_lineage",
+          detail: "ancestors_without_forked_from_hash",
+        });
+        return;
+      }
+
+      // 2. Reconcile & verify every sketch & layout bundle exists in /blob/:hash
+      const arraysEqual = (a: string[], b: string[]): boolean =>
+        a.length === b.length && a.every((v, idx) => v === b[idx]);
+
+      if (
+        reqSketch.provided &&
+        manifest.sketch_bundle_hashes.length > 0 &&
+        !arraysEqual(reqSketch.hashes, manifest.sketch_bundle_hashes)
+      ) {
+        this.sendJson(ws, { t: "error", code: "bundle_hash_mismatch" });
+        return;
+      }
+      if (
+        reqLayout.provided &&
+        manifest.layout_bundle_hashes.length > 0 &&
+        !arraysEqual(reqLayout.hashes, manifest.layout_bundle_hashes)
+      ) {
+        this.sendJson(ws, { t: "error", code: "bundle_hash_mismatch" });
+        return;
+      }
+
+      const sketchHashes = reqSketch.provided ? reqSketch.hashes : manifest.sketch_bundle_hashes;
+      const layoutHashes = reqLayout.provided ? reqLayout.hashes : manifest.layout_bundle_hashes;
+
+      if (
+        sketchHashes.length > MAX_TABLE_BUNDLE_HASHES ||
+        layoutHashes.length > MAX_TABLE_BUNDLE_HASHES
+      ) {
+        this.sendJson(ws, { t: "error", code: "invalid_bundle_hashes" });
+        return;
+      }
+
+      for (const h of sketchHashes) {
+        const res = await this.fetchLobbyBlobText(h);
+        if (!res.ok) {
+          this.sendJson(ws, {
+            t: "error",
+            code: res.code === "not_found" ? "bundle_not_found" : "blob_read_failed",
+            hash: h,
+          });
+          return;
+        }
+        try {
+          JSON.parse(res.text);
+        } catch {
+          this.sendJson(ws, { t: "error", code: "invalid_bundle", hash: h });
+          return;
+        }
+      }
+
+      let totalInstances = 0;
+      for (const h of layoutHashes) {
+        const res = await this.fetchLobbyBlobText(h);
+        if (!res.ok) {
+          this.sendJson(ws, {
+            t: "error",
+            code: res.code === "not_found" ? "bundle_not_found" : "blob_read_failed",
+            hash: h,
+          });
+          return;
+        }
+        try {
+          const parsedLayout = JSON.parse(res.text) as Record<string, unknown>;
+          if (parsedLayout && Array.isArray(parsedLayout.instances)) {
+            totalInstances += parsedLayout.instances.length;
+            if (totalInstances > MAX_INSTANCES) {
+              this.sendJson(ws, { t: "error", code: "instance_limit_reached", max: MAX_INSTANCES });
+              return;
+            }
+          }
+        } catch {
+          this.sendJson(ws, { t: "error", code: "invalid_bundle", hash: h });
+          return;
+        }
+      }
+
+      // 3. Re-check socket liveness, zone consistency & caps after async blob verification
+      if (this.closedSockets.has(ws)) {
+        return;
+      }
+      const liveAtt = this.readAttachment(ws);
+      if (!liveAtt || liveAtt.fp !== att.fp) {
+        return;
+      }
+      const liveZone: HarborZone = normalizeHarborZone(liveAtt.zn) ?? "outdoors";
+      if (liveZone !== zone) {
+        this.sendJson(ws, { t: "error", code: "wrong_zone" });
+        return;
+      }
+      const postCapErr = checkCaps(liveAtt.fp);
+      if (postCapErr) {
+        this.sendJson(ws, { t: "error", code: postCapErr });
+        return;
+      }
+
+      const now = this.nowFn();
+      const tableId = `tbl_${crypto.randomUUID().replace(/-/g, "").slice(0, 12)}`;
+      const session = createTabletopSession({
+        table_id: tableId,
+        host_fp: liveAtt.fp,
+        host_name: liveAtt.nm,
+        zone: liveZone,
+        source_kind: sourceKind,
+        furn_uid: furnUid,
+        box_version_hash: boxVersionHash,
+        manifest_hash: manifestHash,
+        sketch_bundle_hashes: sketchHashes,
+        layout_bundle_hashes: layoutHashes,
+        manifest,
+        game_id: gameId,
+        play_mode: playMode,
+        max_players: maxPlayersReq,
+        now_ms: now,
+        world: computeHarborWorldSnapshot(now),
+      });
+
+      this.ctx.storage.sql.exec(
+        `INSERT INTO harbor_tables
+          (table_id, host_fp, zone, source_kind, furn_uid, box_version_hash, manifest_hash, bundle_hashes_json, game_id, play_mode, license, status, state_json, updated_ms)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        session.table_id,
+        session.host_fp,
+        session.zone,
+        session.source_kind,
+        session.furn_uid,
+        session.box_version_hash,
+        session.manifest_hash,
+        JSON.stringify({
+          sketch_bundle_hashes: sketchHashes,
+          layout_bundle_hashes: layoutHashes,
+        }),
+        session.game.id,
+        session.play_mode,
+        session.license,
+        session.status,
+        JSON.stringify(session),
+        now,
+      );
+      this.activeTableCount += 1;
+
+      liveAtt.act_ms = now;
+      serializeAttachmentChecked(ws, liveAtt);
+
+      const summary = buildPublicSummary(session);
+      this.broadcastToZone(session.zone, { t: "table_opened", table: summary });
+      this.sendJson(ws, { t: "table_view", view: buildViewFor(session, liveAtt.fp) });
+      this.maybeScheduleThrottledLobbyReport(now);
+    } finally {
+      this.pendingTableOpens.delete(att.fp);
+    }
+  }
+
+  private handleTableJoin(
+    ws: WebSocket,
+    att: WsAttachment,
+    msg: Record<string, unknown>,
+  ): void {
+    const now = this.nowFn();
+    const limit = consumeBucket(
+      this.worldBuckets,
+      att.fp,
+      WORLD_BUCKET_CAPACITY,
+      WORLD_BUCKET_REFILL_PER_SEC,
+      now,
+    );
+    if (!limit.allowed) {
+      this.sendJson(ws, {
+        t: "error",
+        code: "rate_limited",
+        action: "table_join",
+        retry_after_ms: limit.retryAfterMs,
+      });
+      return;
+    }
+
+    const tableId = sanitizeIdToken(msg.table_id, 64);
+    if (!tableId) {
+      this.sendJson(ws, { t: "error", code: "invalid_table_id" });
+      return;
+    }
+    const role = msg.role === undefined ? "player" : msg.role;
+    if (role !== "player" && role !== "spectator") {
+      this.sendJson(ws, { t: "error", code: "invalid_role" });
+      return;
+    }
+
+    const session = this.loadTableSession(tableId);
+    if (!session) {
+      this.sendJson(ws, { t: "error", code: "table_not_found", table_id: tableId });
+      return;
+    }
+
+    const playerZone: HarborZone = normalizeHarborZone(att.zn) ?? "outdoors";
+    if (session.zone !== playerZone) {
+      this.sendJson(ws, { t: "error", code: "wrong_zone", table_id: tableId });
+      return;
+    }
+
+    if (role === "player") {
+      const existingSeat = session.seats.find((s) => s.fp_id === att.fp);
+      if (existingSeat) {
+        existingSeat.connected = true;
+        existingSeat.in_grace = false;
+        existingSeat.name = att.nm;
+        session.updated_ms = now;
+        this.saveTableSession(session);
+        this.sendJson(ws, { t: "table_view", view: buildViewFor(session, att.fp) });
+        return;
+      }
+
+      const otherSeated = this.loadAllTableSessions().some(
+        (t) => t.table_id !== tableId && t.seats.some((s) => s.fp_id === att.fp),
+      );
+      if (otherSeated) {
+        this.sendJson(ws, { t: "error", code: "already_in_table", table_id: tableId });
+        return;
+      }
+
+      if (session.status === "ended") {
+        this.sendJson(ws, { t: "error", code: "game_ended", table_id: tableId });
+        return;
+      }
+      if (session.status !== "lobby" && session.play_mode === "rules") {
+        this.sendJson(ws, { t: "error", code: "table_already_started", table_id: tableId });
+        return;
+      }
+      if (session.seats.length >= session.max_players) {
+        this.sendJson(ws, { t: "error", code: "table_full", table_id: tableId });
+        return;
+      }
+
+      const specIdx = session.spectators.findIndex((sp) => sp.fp_id === att.fp);
+      if (specIdx >= 0) {
+        session.spectators.splice(specIdx, 1);
+      }
+
+      const usedIds = new Set(session.seats.map((s) => s.seat_id));
+      let nextSeatId = 0;
+      while (usedIds.has(nextSeatId)) {
+        nextSeatId += 1;
+      }
+
+      session.seats.push({
+        seat_id: nextSeatId,
+        fp_id: att.fp,
+        name: att.nm,
+        connected: true,
+        in_grace: false,
+        score: 0,
+        hand: [],
+        private_notices: [],
+        skip_next_turn: false,
+        last_control_gen: 0,
+      });
+      session.rev += 1;
+      session.updated_ms = now;
+      this.saveTableSession(session);
+
+      att.act_ms = now;
+      serializeAttachmentChecked(ws, att);
+
+      this.broadcastToZone(session.zone, {
+        t: "table_updated",
+        table: buildPublicSummary(session),
+      });
+      this.pushTableViewsToMembers(session);
+      this.maybeScheduleThrottledLobbyReport(now);
+      return;
+    }
+
+    // Spectator join
+    if (session.seats.some((s) => s.fp_id === att.fp)) {
+      this.sendJson(ws, { t: "error", code: "already_seated", table_id: tableId });
+      return;
+    }
+    const existingSpec = session.spectators.find((sp) => sp.fp_id === att.fp);
+    if (existingSpec) {
+      this.sendJson(ws, { t: "table_view", view: buildViewFor(session, att.fp) });
+      return;
+    }
+    if (session.spectators.length >= MAX_TABLE_SPECTATORS) {
+      this.sendJson(ws, {
+        t: "error",
+        code: "spectator_limit_reached",
+        max: MAX_TABLE_SPECTATORS,
+      });
+      return;
+    }
+
+    session.spectators.push({ fp_id: att.fp, name: att.nm });
+    session.updated_ms = now;
+    this.saveTableSession(session);
+
+    att.act_ms = now;
+    serializeAttachmentChecked(ws, att);
+
+    this.broadcastToZone(session.zone, {
+      t: "table_updated",
+      table: buildPublicSummary(session),
+    });
+    this.pushTableViewsToMembers(session);
+    this.maybeScheduleThrottledLobbyReport(now);
+  }
+
+  private handleTableStart(
+    ws: WebSocket,
+    att: WsAttachment,
+    msg: Record<string, unknown>,
+  ): void {
+    const now = this.nowFn();
+    const limit = consumeBucket(
+      this.actionBuckets,
+      att.fp,
+      ACTION_BUCKET_CAPACITY,
+      ACTION_BUCKET_REFILL_PER_SEC,
+      now,
+    );
+    if (!limit.allowed) {
+      this.sendJson(ws, {
+        t: "error",
+        code: "rate_limited",
+        action: "table_start",
+        retry_after_ms: limit.retryAfterMs,
+      });
+      return;
+    }
+
+    const tableId = sanitizeIdToken(msg.table_id, 64);
+    if (!tableId) {
+      this.sendJson(ws, { t: "error", code: "invalid_table_id" });
+      return;
+    }
+    const session = this.loadTableSession(tableId);
+    if (!session) {
+      this.sendJson(ws, { t: "error", code: "table_not_found", table_id: tableId });
+      return;
+    }
+
+    const playerZone: HarborZone = normalizeHarborZone(att.zn) ?? "outdoors";
+    if (session.zone !== playerZone) {
+      this.sendJson(ws, { t: "error", code: "wrong_zone", table_id: tableId });
+      return;
+    }
+    if (session.host_fp !== att.fp) {
+      this.sendJson(ws, { t: "error", code: "not_table_host", table_id: tableId });
+      return;
+    }
+
+    const res = startTabletopSession(session, { nowMs: now });
+    if (!res.ok) {
+      this.sendJson(ws, {
+        t: "error",
+        code: res.error,
+        table_id: tableId,
+        ...(res.detail ? { message: res.detail } : {}),
+      });
+      return;
+    }
+
+    this.saveTableSession(session);
+    att.act_ms = now;
+    serializeAttachmentChecked(ws, att);
+
+    this.broadcastToZone(session.zone, {
+      t: "table_updated",
+      table: buildPublicSummary(session),
+    });
+    this.pushTableViewsToMembers(session);
+    this.maybeScheduleThrottledLobbyReport(now);
+  }
+
+  private handleTableLeave(
+    ws: WebSocket,
+    att: WsAttachment,
+    msg: Record<string, unknown>,
+  ): void {
+    const now = this.nowFn();
+    const limit = consumeBucket(
+      this.worldBuckets,
+      att.fp,
+      WORLD_BUCKET_CAPACITY,
+      WORLD_BUCKET_REFILL_PER_SEC,
+      now,
+    );
+    if (!limit.allowed) {
+      this.sendJson(ws, {
+        t: "error",
+        code: "rate_limited",
+        action: "table_leave",
+        retry_after_ms: limit.retryAfterMs,
+      });
+      return;
+    }
+
+    const tableId = sanitizeIdToken(msg.table_id, 64);
+    if (!tableId) {
+      this.sendJson(ws, { t: "error", code: "invalid_table_id" });
+      return;
+    }
+    const session = this.loadTableSession(tableId);
+    if (!session) {
+      this.sendJson(ws, { t: "error", code: "table_not_found", table_id: tableId });
+      return;
+    }
+
+    const inTable =
+      session.seats.some((s) => s.fp_id === att.fp) ||
+      session.spectators.some((sp) => sp.fp_id === att.fp);
+    if (!inTable) {
+      this.sendJson(ws, { t: "error", code: "not_in_table", table_id: tableId });
+      return;
+    }
+
+    this.removePlayerFromTable(session, att.fp, now, "empty");
+    att.act_ms = now;
+    serializeAttachmentChecked(ws, att);
+
+    this.sendJson(ws, { t: "table_left", table_id: tableId });
+    this.maybeScheduleThrottledLobbyReport(now);
+  }
+
+  private handleTableInvite(
+    ws: WebSocket,
+    att: WsAttachment,
+    msg: Record<string, unknown>,
+  ): void {
+    const now = this.nowFn();
+    const limit = consumeBucket(
+      this.worldBuckets,
+      att.fp,
+      WORLD_BUCKET_CAPACITY,
+      WORLD_BUCKET_REFILL_PER_SEC,
+      now,
+    );
+    if (!limit.allowed) {
+      this.sendJson(ws, {
+        t: "error",
+        code: "rate_limited",
+        action: "table_invite",
+        retry_after_ms: limit.retryAfterMs,
+      });
+      return;
+    }
+
+    const tableId = sanitizeIdToken(msg.table_id, 64);
+    const targetFp = typeof msg.target_fp === "string" ? msg.target_fp : "";
+    if (!tableId || !FP_ID_RE.test(targetFp)) {
+      this.sendJson(ws, { t: "error", code: "invalid_invite_params" });
+      return;
+    }
+    if (targetFp === att.fp) {
+      this.sendJson(ws, { t: "error", code: "cannot_invite_self" });
+      return;
+    }
+
+    const session = this.loadTableSession(tableId);
+    if (!session) {
+      this.sendJson(ws, { t: "error", code: "table_not_found", table_id: tableId });
+      return;
+    }
+
+    const senderZone: HarborZone = normalizeHarborZone(att.zn) ?? "outdoors";
+    if (session.zone !== senderZone) {
+      this.sendJson(ws, { t: "error", code: "wrong_zone", table_id: tableId });
+      return;
+    }
+    if (!session.seats.some((s) => s.fp_id === att.fp)) {
+      this.sendJson(ws, { t: "error", code: "not_seated", table_id: tableId });
+      return;
+    }
+
+    const targetPeer = this.getAuthenticatedSockets().find(
+      (p) =>
+        p.att.fp === targetFp &&
+        (normalizeHarborZone(p.att.zn) ?? "outdoors") === session.zone,
+    );
+    if (!targetPeer) {
+      this.sendJson(ws, { t: "error", code: "target_not_in_zone", target_fp: targetFp });
+      return;
+    }
+
+    this.ctx.storage.sql.exec("DELETE FROM harbor_table_invites WHERE expires_ms <= ?", now);
+    this.ctx.storage.sql.exec(
+      `INSERT INTO harbor_table_invites (table_id, target_fp, from_fp, created_ms, expires_ms)
+       VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(table_id, target_fp) DO UPDATE SET
+         from_fp = excluded.from_fp,
+         created_ms = excluded.created_ms,
+         expires_ms = excluded.expires_ms`,
+      session.table_id,
+      targetFp,
+      att.fp,
+      now,
+      now + TABLE_INVITE_TTL_MS,
+    );
+
+    att.act_ms = now;
+    serializeAttachmentChecked(ws, att);
+
+    this.sendJson(ws, {
+      t: "table_invite_ack",
+      table_id: session.table_id,
+      target_fp: targetFp,
+    });
+    this.sendJson(targetPeer.ws, {
+      t: "table_invited",
+      table_id: session.table_id,
+      from_fp: att.fp,
+      from_name: att.nm,
+      table: buildPublicSummary(session),
+    });
+    this.maybeScheduleThrottledLobbyReport(now);
+  }
+
+  private handleTableAction(
+    ws: WebSocket,
+    att: WsAttachment,
+    msg: Record<string, unknown>,
+  ): void {
+    const now = this.nowFn();
+    const limit = consumeBucket(
+      this.actionBuckets,
+      att.fp,
+      ACTION_BUCKET_CAPACITY,
+      ACTION_BUCKET_REFILL_PER_SEC,
+      now,
+    );
+    if (!limit.allowed) {
+      this.sendJson(ws, {
+        t: "error",
+        code: "rate_limited",
+        action: "table_action",
+        retry_after_ms: limit.retryAfterMs,
+      });
+      return;
+    }
+
+    const tableId = sanitizeIdToken(msg.table_id, 64);
+    const reqId = typeof msg.req_id === "string" ? msg.req_id : "";
+    if (!tableId) {
+      this.sendJson(ws, { t: "error", code: "invalid_table_id" });
+      return;
+    }
+
+    const session = this.loadTableSession(tableId);
+    if (!session) {
+      this.sendJson(ws, { t: "error", code: "table_not_found", table_id: tableId });
+      return;
+    }
+
+    const playerZone: HarborZone = normalizeHarborZone(att.zn) ?? "outdoors";
+    if (session.zone !== playerZone) {
+      this.sendJson(ws, {
+        t: "table_action_ack",
+        table_id: tableId,
+        req_id: reqId,
+        ok: false,
+        error: "wrong_zone",
+        rev: session.rev,
+      });
+      return;
+    }
+
+    if (!session.seats.some((s) => s.fp_id === att.fp)) {
+      const isSpec = session.spectators.some((sp) => sp.fp_id === att.fp);
+      this.sendJson(ws, {
+        t: "table_action_ack",
+        table_id: tableId,
+        req_id: reqId,
+        ok: false,
+        error: isSpec ? "spectator_cannot_act" : "not_seated",
+        rev: session.rev,
+      });
+      return;
+    }
+
+    const actionInput: TabletopActionInput = {
+      op: typeof msg.op === "string" ? msg.op : "",
+      req_id: reqId,
+      expected_rev: typeof msg.expected_rev === "number" ? msg.expected_rev : -1,
+      ...(typeof msg.control_gen === "number" ? { control_gen: msg.control_gen } : {}),
+      ...(typeof msg.piece_id === "string" ? { piece_id: msg.piece_id } : {}),
+      ...(typeof msg.piece_uid === "string" ? { piece_uid: msg.piece_uid } : {}),
+      ...(typeof msg.template_id === "string" ? { template_id: msg.template_id } : {}),
+      ...(typeof msg.to_stop_id === "string" ? { to_stop_id: msg.to_stop_id } : {}),
+      ...(typeof msg.to_stop === "string" ? { to_stop: msg.to_stop } : {}),
+      ...(typeof msg.stop_id === "string" ? { stop_id: msg.stop_id } : {}),
+      ...(typeof msg.skill_id === "string" ? { skill_id: msg.skill_id } : {}),
+      ...(typeof msg.target_id === "string" ? { target_id: msg.target_id } : {}),
+      ...(typeof msg.target_piece_id === "string" ? { target_piece_id: msg.target_piece_id } : {}),
+      ...(typeof msg.target_stop_id === "string" ? { target_stop_id: msg.target_stop_id } : {}),
+      ...(typeof msg.target_seat_id === "number" ? { target_seat_id: msg.target_seat_id } : {}),
+      ...(typeof msg.target_seat === "string" || typeof msg.target_seat === "number"
+        ? { target_seat: msg.target_seat }
+        : {}),
+      ...(typeof msg.card_uid === "string" ? { card_uid: msg.card_uid } : {}),
+      ...(typeof msg.deck_id === "string" ? { deck_id: msg.deck_id } : {}),
+      ...(typeof msg.count === "number" ? { count: msg.count } : {}),
+      ...(typeof msg.die_id === "string" ? { die_id: msg.die_id } : {}),
+      ...(typeof msg.answer === "string" ? { answer: msg.answer } : {}),
+      ...(typeof msg.text === "string" ? { text: msg.text } : {}),
+      ...(typeof msg.reveal === "boolean" ? { reveal: msg.reveal } : {}),
+      ...(typeof msg.face_up === "boolean" ? { face_up: msg.face_up } : {}),
+      ...(typeof msg.include_discard === "boolean" ? { include_discard: msg.include_discard } : {}),
+      ...(typeof msg.tag === "string" ? { tag: msg.tag } : {}),
+      ...(typeof msg.attr === "string" ? { attr: msg.attr } : {}),
+      ...(typeof msg.var === "string" ? { var: msg.var } : {}),
+      ...(typeof msg.key === "string" ? { key: msg.key } : {}),
+      ...(typeof msg.value === "number" ||
+      typeof msg.value === "string" ||
+      typeof msg.value === "boolean"
+        ? { value: msg.value }
+        : {}),
+      ...(typeof msg.delta === "number" ? { delta: msg.delta } : {}),
+      ...(typeof msg.seat_id === "number" || typeof msg.seat_id === "string"
+        ? { seat_id: msg.seat_id }
+        : {}),
+      ...(msg.owner_seat_id === null || typeof msg.owner_seat_id === "number"
+        ? { owner_seat_id: msg.owner_seat_id }
+        : {}),
+      ...(typeof msg.owner_seat === "string" || typeof msg.owner_seat === "number"
+        ? { owner_seat: msg.owner_seat }
+        : {}),
+      ...(typeof msg.x === "number" ? { x: msg.x } : {}),
+      ...(typeof msg.y === "number" ? { y: msg.y } : {}),
+      ...(typeof msg.z === "number" ? { z: msg.z } : {}),
+      ...(msg.attrs && typeof msg.attrs === "object" && !Array.isArray(msg.attrs)
+        ? { attrs: msg.attrs as Record<string, number | string | boolean> }
+        : {}),
+      ...(msg.attrs_override &&
+      typeof msg.attrs_override === "object" &&
+      !Array.isArray(msg.attrs_override)
+        ? { attrs_override: msg.attrs_override as Record<string, number | string | boolean> }
+        : {}),
+    };
+
+    const res = applyTabletopAction(session, att.fp, actionInput, { nowMs: now });
+    if (!res.ok) {
+      this.sendJson(ws, {
+        t: "table_action_ack",
+        table_id: tableId,
+        req_id: reqId,
+        ok: false,
+        error: res.error,
+        rev: res.rev,
+        state_rev: res.state_rev,
+        ...(res.message ? { message: res.message } : {}),
+      });
+      return;
+    }
+
+    if (!res.idempotent_replay) {
+      this.saveTableSession(session);
+    }
+
+    att.act_ms = now;
+    serializeAttachmentChecked(ws, att);
+
+    this.sendJson(ws, {
+      t: "table_action_ack",
+      table_id: tableId,
+      req_id: reqId,
+      ok: true,
+      rev: res.rev,
+      state_rev: res.state_rev,
+      replayed: Boolean(res.replayed),
+      idempotent_replay: Boolean(res.idempotent_replay),
+      ...(res.result_summary ? { result_summary: res.result_summary } : {}),
+    });
+
+    if (res.idempotent_replay) {
+      this.sendJson(ws, { t: "table_view", view: buildViewFor(session, att.fp) });
+    } else {
+      this.broadcastToZone(session.zone, {
+        t: "table_updated",
+        table: buildPublicSummary(session),
+      });
+      this.pushTableViewsToMembers(session);
+    }
+    this.maybeScheduleThrottledLobbyReport(now);
+  }
+
+  private handleTableWorldEvt(
+    ws: WebSocket,
+    att: WsAttachment,
+    msg: Record<string, unknown>,
+  ): void {
+    const now = this.nowFn();
+    const limit = consumeBucket(
+      this.actionBuckets,
+      att.fp,
+      ACTION_BUCKET_CAPACITY,
+      ACTION_BUCKET_REFILL_PER_SEC,
+      now,
+    );
+    if (!limit.allowed) {
+      this.sendJson(ws, {
+        t: "error",
+        code: "rate_limited",
+        action: "table_world_evt",
+        retry_after_ms: limit.retryAfterMs,
+      });
+      return;
+    }
+
+    if (!isWhitelistedWorldEvent(msg.evt_type)) {
+      this.sendJson(ws, { t: "error", code: "invalid_world_event" });
+      return;
+    }
+    const evtType = msg.evt_type;
+
+    // Strictly whitelist world payload keys; NEVER accept or forward earshot chat text!
+    const rawPayload =
+      msg.payload && typeof msg.payload === "object" && !Array.isArray(msg.payload)
+        ? (msg.payload as Record<string, unknown>)
+        : {};
+    const cleanPayload: Record<string, unknown> = {
+      actor_fp: att.fp,
+    };
+    if (typeof rawPayload.weather === "string") cleanPayload.weather = rawPayload.weather;
+    if (typeof rawPayload.time_phase === "string") cleanPayload.time_phase = rawPayload.time_phase;
+    if (typeof rawPayload.phase === "string") cleanPayload.phase = rawPayload.phase;
+    if (typeof rawPayload.tide === "string") cleanPayload.tide = rawPayload.tide;
+    if (typeof rawPayload.wind === "number") cleanPayload.wind = rawPayload.wind;
+    if (typeof rawPayload.emote === "string") cleanPayload.emote = rawPayload.emote;
+    if (typeof rawPayload.action === "string") cleanPayload.action = rawPayload.action;
+    if (typeof rawPayload.value === "string" || typeof rawPayload.value === "number") {
+      cleanPayload.value = rawPayload.value;
+    }
+
+    const playerZone: HarborZone = normalizeHarborZone(att.zn) ?? "outdoors";
+    const reqTableId = typeof msg.table_id === "string" ? sanitizeIdToken(msg.table_id, 64) : "";
+
+    let targets: TabletopSessionState[];
+    if (reqTableId) {
+      const s = this.loadTableSession(reqTableId);
+      if (!s) {
+        this.sendJson(ws, { t: "error", code: "table_not_found", table_id: reqTableId });
+        return;
+      }
+      if (s.zone !== playerZone) {
+        this.sendJson(ws, { t: "error", code: "wrong_zone", table_id: reqTableId });
+        return;
+      }
+      if (!s.seats.some((seat) => seat.fp_id === att.fp)) {
+        this.sendJson(ws, { t: "error", code: "not_seated", table_id: reqTableId });
+        return;
+      }
+      targets = [s];
+    } else {
+      targets = this.loadZoneTableSessions(playerZone).filter(
+        (s) => s.status === "playing" && s.seats.some((seat) => seat.fp_id === att.fp),
+      );
+    }
+
+    for (const session of targets) {
+      const res = applyTabletopWorldEvent(session, evtType, cleanPayload, { nowMs: now });
+      if (!res.ok) {
+        this.sendJson(ws, { t: "error", code: res.error, table_id: session.table_id });
+        continue;
+      }
+      if (res.changed) {
+        this.saveTableSession(session);
+        this.broadcastToZone(session.zone, {
+          t: "table_updated",
+          table: buildPublicSummary(session),
+        });
+        this.pushTableViewsToMembers(session);
+      }
+    }
+
+    att.act_ms = now;
+    serializeAttachmentChecked(ws, att);
+    this.maybeScheduleThrottledLobbyReport(now);
+  }
+
+  private handleTableSync(
+    ws: WebSocket,
+    att: WsAttachment,
+    msg: Record<string, unknown>,
+  ): void {
+    const now = this.nowFn();
+    const limit = consumeBucket(
+      this.actionBuckets,
+      att.fp,
+      ACTION_BUCKET_CAPACITY,
+      ACTION_BUCKET_REFILL_PER_SEC,
+      now,
+    );
+    if (!limit.allowed) {
+      this.sendJson(ws, {
+        t: "error",
+        code: "rate_limited",
+        action: "table_sync",
+        retry_after_ms: limit.retryAfterMs,
+      });
+      return;
+    }
+
+    const playerZone: HarborZone = normalizeHarborZone(att.zn) ?? "outdoors";
+    const zoneSessions = this.loadZoneTableSessions(playerZone);
+    this.sendJson(ws, {
+      t: "table_list",
+      zone: playerZone,
+      tables: zoneSessions.map((s) => buildPublicSummary(s)),
+    });
+
+    const reqTableId = typeof msg.table_id === "string" ? sanitizeIdToken(msg.table_id, 64) : "";
+    if (reqTableId) {
+      const target = zoneSessions.find((s) => s.table_id === reqTableId);
+      if (!target) {
+        this.sendJson(ws, { t: "error", code: "table_not_found", table_id: reqTableId });
+        return;
+      }
+      this.sendJson(ws, { t: "table_view", view: buildViewFor(target, att.fp) });
+      return;
+    }
+
+    for (const session of zoneSessions) {
+      const inTable =
+        session.seats.some((s) => s.fp_id === att.fp) ||
+        session.spectators.some((sp) => sp.fp_id === att.fp);
+      if (inTable) {
+        this.sendJson(ws, { t: "table_view", view: buildViewFor(session, att.fp) });
+      }
+    }
   }
 
   private async handleBye(ws: WebSocket, att: WsAttachment): Promise<void> {
@@ -2620,6 +4138,7 @@ export class RoomDO implements DurableObject {
 
     this.ctx.storage.sql.exec("DELETE FROM grace_sessions WHERE fp_id = ?", fpId);
     const purged = this.purgeOwnerAssets(fpId);
+    this.purgePlayerTables(fpId, undefined, "player_left");
     this.clearRateBucketsForFp(fpId);
 
     this.sendJson(ws, {
@@ -2716,6 +4235,9 @@ export class RoomDO implements DurableObject {
 
     // P3-3: Broadcast peer_grace & enqueue LobbyDO report synchronously BEFORE awaiting syncNextAlarm()
     // so there is zero await race window between DB write, broadcast, and coalesced lobby state.
+    if (this.activeTableCount > 0) {
+      this.markPlayerTablesGrace(fpId, true, now);
+    }
     this.broadcastAuthenticated(
       {
         t: "peer_grace",
@@ -2773,6 +4295,7 @@ export class RoomDO implements DurableObject {
 
       expiredFpIds.push(fpId);
       const purged = this.purgeOwnerAssets(fpId);
+      this.purgePlayerTables(fpId, undefined, "grace_expired");
       this.clearRateBucketsForFp(fpId);
       this.broadcastAuthenticated({
         t: "peer_left",
@@ -2780,6 +4303,10 @@ export class RoomDO implements DurableObject {
         removed_furn_uids: purged.removedFurnUids,
         removed_drop_uids: purged.removedDropUids,
       });
+    }
+
+    if (this.activeTableCount > 0) {
+      this.ctx.storage.sql.exec("DELETE FROM harbor_table_invites WHERE expires_ms <= ?", now);
     }
 
     // 4. Refresh LobbyDO on grace expiry OR periodic 5-min occupied room keepalive heartbeat

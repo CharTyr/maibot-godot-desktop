@@ -117,6 +117,21 @@ signal diy_craft_requested(recipe_id: String, batch_qty: int)
 signal diy_customize_requested(pocket_slot: int, variant_id: String)
 signal diy_custom_craft_requested(payload: Dictionary)
 signal diy_open_design_requested()
+signal diy_open_tabletop_requested()
+signal tabletop_open_requested(params: Dictionary)
+signal tabletop_join_requested(table_id: String, role: String)
+signal tabletop_start_requested(table_id: String)
+signal tabletop_action_requested(table_id: String, action: Dictionary)
+signal tabletop_leave_requested(table_id: String)
+signal tabletop_invite_requested(table_id: String, target_id: String, target_name: String)
+signal tabletop_takeover_requested(table_id: String, seat_id: String)
+signal tabletop_box_save_requested(save_mode: String, parent_box_id: String, draft_box: Dictionary)
+signal tabletop_box_copy_requested(src_box_id: String)
+signal tabletop_box_take_to_pocket_requested(box_id: String)
+signal tabletop_ensure_starter_requested()
+signal tabletop_modal_closed()
+signal harbor_tabletop_reopen_requested()
+signal harbor_tabletop_invite_response_requested(table_id: String, accept: bool, role: String)
 signal woodcraft_sketch_save_requested(entry: Dictionary)
 signal woodcraft_sketch_delete_requested(sketch_id: String)
 signal stop_checkin_requested()
@@ -308,6 +323,10 @@ var _character_studio: Control = null
 var character_studio: Control:
 	get:
 		return _ensure_character_studio()
+var _tabletop_modal: Control = null
+var tabletop_modal: Control:
+	get:
+		return _ensure_tabletop_modal()
 
 var ui_sub_viewport: SubViewport = null
 var ui_blit_rect: TextureRect = null
@@ -623,8 +642,27 @@ func trim_closed_modals_for_pet_mode() -> int:
 		_character_studio.queue_free()
 		_character_studio = null
 		evicted += 1
+	# Tabletop modal UI node is purely presentational: evicting it NEVER leaves or closes the active match!
+	if _tabletop_modal != null and is_instance_valid(_tabletop_modal):
+		var tb_ref: Variant = _ctx.get("tabletop_bridge", null)
+		if tb_ref != null and tb_ref.has_method("set_ui_open"):
+			tb_ref.call("set_ui_open", false)
+		if _tabletop_modal.get_parent() != null:
+			_tabletop_modal.get_parent().remove_child(_tabletop_modal)
+		_tabletop_modal.queue_free()
+		_tabletop_modal = null
+		evicted += 1
 	last_pet_trimmed_modal_count = evicted
 	return evicted
+
+
+func evict_non_resident_modals_for_desktop_pet() -> int:
+	## Desktop pet eviction entry point: detaches non-resident UI nodes (including `_tabletop_modal`)
+	## and notifies `tabletop_bridge.set_desktop_pet_collapsed(true)` WITHOUT leaving any active match.
+	var tb_ref: Variant = _ctx.get("tabletop_bridge", null)
+	if tb_ref != null and tb_ref.has_method("set_desktop_pet_collapsed"):
+		tb_ref.call("set_desktop_pet_collapsed", true)
+	return trim_closed_modals_for_pet_mode()
 
 
 func set_desktop_pet_suspended(suspended: bool) -> void:
@@ -633,6 +671,9 @@ func set_desktop_pet_suspended(suspended: bool) -> void:
 	_desktop_pet_suspended = suspended
 	visible = not suspended
 	set_process(not suspended)
+	var tb_ref: Variant = _ctx.get("tabletop_bridge", null)
+	if tb_ref != null and tb_ref.has_method("set_desktop_pet_collapsed"):
+		tb_ref.call("set_desktop_pet_collapsed", suspended)
 	if hud != null and is_instance_valid(hud):
 		hud.set_process((not suspended) and hud.visible)
 	if world_bubble_overlay != null and is_instance_valid(world_bubble_overlay):
@@ -652,7 +693,7 @@ func set_desktop_pet_suspended(suspended: bool) -> void:
 			context_menu.clear_hover_hint()
 		if harbor_overlay != null:
 			harbor_overlay.set_suppressed_by_ui(true)
-		trim_closed_modals_for_pet_mode()
+		evict_non_resident_modals_for_desktop_pet()
 	else:
 		_last_vp_size = Vector2.ZERO
 		_sync_viewport_sizes()
@@ -696,6 +737,11 @@ func _sync_viewport_sizes() -> void:
 		_apply_ctrl_rect(_modals[k], vis_sz)
 	if _character_studio != null and _character_studio.has_method("adapt_to_viewport"):
 		_character_studio.call("adapt_to_viewport", vis_sz)
+	if _tabletop_modal != null and is_instance_valid(_tabletop_modal):
+		if _tabletop_modal.has_method("adapt_to_viewport"):
+			_tabletop_modal.call("adapt_to_viewport", vis_sz)
+		else:
+			_apply_ctrl_rect(_tabletop_modal, vis_sz)
 	if hud != null:
 		if hud.has_method("set_host_window_size"):
 			hud.call("set_host_window_size", root_sz, ui_pixel_scale)
@@ -863,6 +909,10 @@ func _ensure_built() -> void:
 	harbor_overlay.channels_refresh_requested.connect(func() -> void: harbor_channels_refresh_requested.emit())
 	harbor_overlay.copy_passcode_requested.connect(func(code: String) -> void: harbor_copy_passcode_requested.emit(code))
 	harbor_overlay.photo_cue_requested.connect(func() -> void: harbor_photo_cue_requested.emit())
+	if harbor_overlay.has_signal("tabletop_reopen_requested"):
+		harbor_overlay.connect("tabletop_reopen_requested", func() -> void: harbor_tabletop_reopen_requested.emit())
+	if harbor_overlay.has_signal("tabletop_invite_response_requested"):
+		harbor_overlay.connect("tabletop_invite_response_requested", func(tid: String, acc: bool, role_s: String) -> void: harbor_tabletop_invite_response_requested.emit(tid, acc, role_s))
 	ui_sub_viewport.add_child(harbor_overlay)
 
 	context_menu = IsleContextMenuScript.new()
@@ -958,6 +1008,8 @@ func _reorder_ui_layers() -> void:
 			ordered.append(m)
 	if _character_studio != null and is_instance_valid(_character_studio) and _character_studio.get_parent() == ui_sub_viewport:
 		ordered.append(_character_studio)
+	if _tabletop_modal != null and is_instance_valid(_tabletop_modal) and _tabletop_modal.get_parent() == ui_sub_viewport:
+		ordered.append(_tabletop_modal)
 	if dialogue != null and dialogue.get_parent() == ui_sub_viewport:
 		ordered.append(dialogue)
 	if context_menu != null and context_menu.get_parent() == ui_sub_viewport:
@@ -1028,6 +1080,8 @@ func _wire_modal_signals(key: String, m: Variant) -> void:
 			m.customize_requested.connect(func(s: int, v: String) -> void: diy_customize_requested.emit(s, v))
 			m.custom_craft_requested.connect(func(pl: Dictionary) -> void: diy_custom_craft_requested.emit(pl))
 			m.open_design_requested.connect(func() -> void: diy_open_design_requested.emit())
+			if m.has_signal("open_tabletop_requested"):
+				m.connect("open_tabletop_requested", func() -> void: diy_open_tabletop_requested.emit())
 			m.closed.connect(_sync_hud_modal_flags)
 			m.open_woodcraft_studio_requested.connect(func(aw: bool, sm: String) -> void:
 				var ret_st: Dictionary = m.export_view_state() if (m.is_open and m.has_method("export_view_state")) else {}
@@ -1605,8 +1659,14 @@ func setup_renovation(p_kernel: Node, p_catalog: ValleyCatalog = null) -> void:
 	_refresh_built_modal_setup(["renovation_modal", "nook_phone", "camera_mode"])
 
 
+func is_tabletop_modal_open() -> bool:
+	return _tabletop_modal != null and is_instance_valid(_tabletop_modal) and bool(_tabletop_modal.get("is_open"))
+
+
 func is_any_modal_open() -> bool:
 	if _character_studio != null and _character_studio.visible:
+		return true
+	if is_tabletop_modal_open():
 		return true
 	for k in _modals.keys():
 		if k == "terraforming_bar":
@@ -1630,6 +1690,8 @@ func is_autonomy_blocked() -> bool:
 	if (dialogue != null and dialogue.is_open) or (context_menu != null and context_menu.is_open):
 		return true
 	if _character_studio != null and _character_studio.visible:
+		return true
+	if is_tabletop_modal_open():
 		return true
 	for k in _modals.keys():
 		if k in ["terraforming_bar", "companion_chat_modal"]:
@@ -1757,6 +1819,8 @@ func close_all_modals(immediate: bool = false) -> void:
 				m.close_modal()
 	if _character_studio != null and _character_studio.visible:
 		close_character_studio(immediate)
+	if is_tabletop_modal_open():
+		close_tabletop_modal(immediate)
 	IsleMotionScript.force_immediate_close = prev_imm
 	_sync_hud_modal_flags()
 
@@ -2193,6 +2257,8 @@ func refresh_all_views() -> void:
 		else:
 			if m.is_open:
 				m.queue_redraw()
+	if is_tabletop_modal_open() and _tabletop_modal.has_method("refresh"):
+		_tabletop_modal.call("refresh")
 
 
 static func _is_reduced_motion() -> bool:
@@ -2492,3 +2558,87 @@ func _ensure_character_studio() -> Control:
 	if ui_viewport_size.x >= 10.0 and ui_viewport_size.y >= 10.0 and _character_studio.has_method("adapt_to_viewport"):
 		_character_studio.call("adapt_to_viewport", ui_viewport_size)
 	return _character_studio
+
+
+func setup_tabletop(p_bridge: Variant, p_player_id: String = "local_player", p_display_name: String = "旅人") -> void:
+	_ctx["tabletop_bridge"] = p_bridge
+	_ctx["tabletop_player_id"] = p_player_id
+	_ctx["tabletop_display_name"] = p_display_name
+	if _tabletop_modal != null and is_instance_valid(_tabletop_modal) and _tabletop_modal.has_method("setup"):
+		_tabletop_modal.call("setup", _ctx.get("ugc_registry"), p_bridge, _ctx.get("catalog"), _ctx.get("db"), p_player_id, p_display_name)
+
+
+func _ensure_tabletop_modal() -> Control:
+	_ensure_built()
+	if _tabletop_modal != null and is_instance_valid(_tabletop_modal):
+		return _tabletop_modal
+	var sc: Script = load("res://scripts/isle/ui/isle_tabletop_modal.gd") as Script
+	if sc == null:
+		return null
+	_tabletop_modal = sc.new() as Control
+	_tabletop_modal.name = "IsleTabletopModal"
+	if ui_sub_viewport != null:
+		ui_sub_viewport.add_child(_tabletop_modal)
+		_reorder_ui_layers()
+	_bind_idle_process_gate(_tabletop_modal)
+	_tabletop_modal.open_table_requested.connect(func(params: Dictionary) -> void: tabletop_open_requested.emit(params))
+	_tabletop_modal.join_table_requested.connect(func(tid: String, role_s: String) -> void: tabletop_join_requested.emit(tid, role_s))
+	_tabletop_modal.start_match_requested.connect(func(tid: String) -> void: tabletop_start_requested.emit(tid))
+	_tabletop_modal.action_submitted.connect(func(tid: String, act: Dictionary) -> void: tabletop_action_requested.emit(tid, act))
+	_tabletop_modal.leave_table_requested.connect(func(tid: String) -> void: tabletop_leave_requested.emit(tid))
+	_tabletop_modal.invite_peer_requested.connect(func(tid: String, t_id: String, t_nm: String) -> void: tabletop_invite_requested.emit(tid, t_id, t_nm))
+	_tabletop_modal.takeover_requested.connect(func(tid: String, sid: String) -> void: tabletop_takeover_requested.emit(tid, sid))
+	_tabletop_modal.box_save_requested.connect(func(sm: String, pbid: String, dbox: Dictionary) -> void: tabletop_box_save_requested.emit(sm, pbid, dbox))
+	_tabletop_modal.box_copy_requested.connect(func(sbid: String) -> void: tabletop_box_copy_requested.emit(sbid))
+	_tabletop_modal.box_take_to_pocket_requested.connect(func(bid: String) -> void: tabletop_box_take_to_pocket_requested.emit(bid))
+	_tabletop_modal.ensure_starter_requested.connect(func() -> void: tabletop_ensure_starter_requested.emit())
+	_tabletop_modal.closed.connect(func() -> void:
+		_sync_hud_modal_flags()
+		tabletop_modal_closed.emit()
+	)
+	if _tabletop_modal.has_method("setup"):
+		_tabletop_modal.call(
+			"setup",
+			_ctx.get("ugc_registry"),
+			_ctx.get("tabletop_bridge"),
+			_ctx.get("catalog"),
+			_ctx.get("db"),
+			String(_ctx.get("tabletop_player_id", "local_player")),
+			String(_ctx.get("tabletop_display_name", "旅人"))
+		)
+	var vs := ui_viewport_size if (ui_viewport_size.x >= 10.0 and ui_viewport_size.y >= 10.0) else Vector2(660.0, 414.0)
+	if _tabletop_modal.has_method("adapt_to_viewport"):
+		_tabletop_modal.call("adapt_to_viewport", vs)
+	return _tabletop_modal
+
+
+func open_tabletop_lobby(focus_box_id: String = "") -> void:
+	close_all_modals(true)
+	var tm := tabletop_modal
+	if tm != null and tm.has_method("open_lobby"):
+		tm.call("open_lobby", focus_box_id)
+	_sync_hud_modal_flags()
+
+
+func open_tabletop_play(table_id: String, view: Dictionary, assembled_box: Dictionary = {}, remote_harbor: bool = false) -> void:
+	close_all_modals(true)
+	var tm := tabletop_modal
+	if tm != null and tm.has_method("open_play_table"):
+		tm.call("open_play_table", table_id, view, assembled_box, remote_harbor)
+	_sync_hud_modal_flags()
+
+
+func open_tabletop_studio(mode: String = "new", source_box_id: String = "") -> Dictionary:
+	close_all_modals(true)
+	var tm := tabletop_modal
+	if tm != null and tm.has_method("open_studio"):
+		var res: Dictionary = tm.call("open_studio", mode, source_box_id) as Dictionary
+		_sync_hud_modal_flags()
+		return res
+	return {"ok": false, "error": "tabletop_modal_missing"}
+
+
+func close_tabletop_modal(immediate: bool = false) -> void:
+	if _tabletop_modal != null and is_instance_valid(_tabletop_modal) and _tabletop_modal.has_method("close_modal"):
+		_tabletop_modal.call("close_modal", immediate)
+	_sync_hud_modal_flags()

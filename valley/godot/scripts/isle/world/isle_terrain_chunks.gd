@@ -55,11 +55,49 @@ var _water_ripples: Array[Dictionary] = []
 var _water_ripple_write_idx: int = 0
 var _water_ripples_active_last: int = 0
 
+const PREGEN_DEFAULT_LOOKAHEAD_M: float = 15.0
+const PREGEN_IDLE_DEADZONE_M: float = 0.15
+const PREGEN_TELEPORT_JUMP_M: float = 24.0
+const PREGEN_MAX_BUILDS_HARD_CAP: int = 1
+const PREGEN_HEAVY_CHUNK_GUARD_MS: float = 22.0
+
+const _PREGEN_NOOP_NO_MAP: Dictionary = {"built": 0, "skipped_reason": "no_map", "acre": Vector2i(-1, -1), "ms": 0.0}
+const _PREGEN_NOOP_IDLE: Dictionary = {"built": 0, "skipped_reason": "idle", "acre": Vector2i(-1, -1), "ms": 0.0}
+const _PREGEN_NOOP_BUDGET: Dictionary = {"built": 0, "skipped_reason": "budget_zero", "acre": Vector2i(-1, -1), "ms": 0.0}
+const _PREGEN_NOOP_TELEPORT: Dictionary = {"built": 0, "skipped_reason": "teleport_reset", "acre": Vector2i(-1, -1), "ms": 0.0}
+const _PREGEN_NOOP_COMPLETE: Dictionary = {"built": 0, "skipped_reason": "complete", "acre": Vector2i(-1, -1), "ms": 0.0}
+const _PREGEN_NOOP_GUARD: Dictionary = {"built": 0, "skipped_reason": "frame_guard_cooldown", "acre": Vector2i(-1, -1), "ms": 0.0}
+
+var _clean_chunk_count: int = 0
+var _dirty_chunk_count: int = 0
+var _pregen_has_last_pos: bool = false
+var _pregen_last_cur_pos: Vector3 = Vector3.ZERO
+var _pregen_last_dir_xz: Vector2 = Vector2.ZERO
+var _pregen_last_look_acre: Vector2i = Vector2i(-99, -99)
+var _pregen_map_id: int = 0
+var _pregen_map_epoch: int = -1
+var _pregen_cooldown_frames: int = 0
+var _pregen_complete_valid: bool = false
+var _pregen_complete_cur_acre: Vector2i = Vector2i(-99, -99)
+var _pregen_complete_look_acre: Vector2i = Vector2i(-99, -99)
+var _pregen_complete_radius: int = -1
+var _pregen_complete_season_code: int = -1
+var _pregen_complete_terrain_rev: int = -1
+var pregen_total_builds: int = 0
+var pregen_total_build_ms: float = 0.0
+var pregen_last_build_ms: float = 0.0
+var pregen_max_build_ms: float = 0.0
+var pregen_last_built_acre: Vector2i = Vector2i(-1, -1)
+var pregen_teleport_resets: int = 0
+var pregen_guard_skips: int = 0
+var pregen_heavy_chunk_guard_ms: float = PREGEN_HEAVY_CHUNK_GUARD_MS
+
 
 func setup(p_tile_map: IsleTileMapScript, p_catalog: ValleyCatalog, p_mat_ground: ShaderMaterial) -> void:
 	tile_map = p_tile_map
 	catalog = p_catalog
 	mat_ground = p_mat_ground
+	reset_predictive_pregen(true)
 	mat_cliff = catalog.get_surface_material("palette", "warm", {}, false) if catalog != null else null
 	mat_water = ShaderMaterial.new()
 	mat_water.shader = load("res://shaders/acnh_water.gdshader")
@@ -178,6 +216,7 @@ func sync_grid_data_texture() -> void:
 		mat_ground.set_shader_parameter("grid_dims", Vector2(float(w), float(h)))
 		mat_ground.set_shader_parameter("grid_cell_size", IsleTileMapScript.TILE_SIZE_M)
 		mat_ground.set_shader_parameter("lake_forest_tint", 1.0 if is_lake_map else (0.42 if is_bay_map else 0.0))
+	_pregen_complete_valid = false
 	rebuild_horizon_skirt()
 
 
@@ -318,6 +357,7 @@ func patch_grid_data_halo(cx: int, cz: int, radius: int = 2) -> void:
 			_grid_data_bytes[bi + 3] = rgba.w
 	_grid_data_img = Image.create_from_data(w, h, false, Image.FORMAT_RGBA8, _grid_data_bytes)
 	grid_data_tex.update(_grid_data_img)
+	_pregen_complete_valid = false
 	if water_topology_changed:
 		_sync_water_depth_texture()
 
@@ -537,10 +577,19 @@ func sync_water_anchors(crowns: Array, fish_lanes: Array) -> void:
 	mat_water.set_shader_parameter("fish_lanes", l_arr)
 
 
-func _mesh_season_bucket() -> String:
+func _mesh_season_code() -> int:
 	if current_snow_cover >= 0.45 or current_season_id == "winter":
-		return "winter"
+		return 2
 	if current_season_id == "autumn":
+		return 1
+	return 0
+
+
+func _mesh_season_bucket() -> String:
+	var sc := _mesh_season_code()
+	if sc == 2:
+		return "winter"
+	if sc == 1:
 		return "autumn"
 	return "green"
 
@@ -550,19 +599,22 @@ func apply_season_state(season_id: String, snow_cover: float) -> void:
 	if clean_s.is_empty():
 		clean_s = "summer"
 	var clamped_snow := clampf(snow_cover, 0.0, 1.0)
-	var prev_bucket := _mesh_season_bucket()
+	var prev_code := _mesh_season_code()
 	current_season_id = clean_s
 	current_snow_cover = clamped_snow
-	var next_bucket := _mesh_season_bucket()
+	var next_code := _mesh_season_code()
 	var is_lake_now := tile_map != null and tile_map.is_lake()
 	if mat_water != null:
 		mat_water.set_shader_parameter("autumn_pond", current_season_id == "autumn")
 		mat_water.set_shader_parameter("lake_lily_enabled", is_lake_now and current_season_id != "winter")
-	if next_bucket != prev_bucket:
+	if next_code != prev_code:
+		_pregen_complete_valid = false
 		for ak in _chunks.keys():
 			var a := ak as Vector2i
 			if bool((_chunks[a] as Dictionary).get("visible", false)):
 				rebuild_acre(a.x, a.y)
+			else:
+				_invalidate_chunk_visuals(a)
 		rebuild_horizon_skirt()
 
 
@@ -925,18 +977,350 @@ func rebuild_horizon_skirt() -> void:
 	_horizon_cliff_mi.mesh = st_cliff.commit()
 
 
+var _capture_restore_chunks: Array[Dictionary] = []
+
+
+func _on_capture_frame_post_draw() -> void:
+	for chunk in _capture_restore_chunks:
+		var rn: Node3D = chunk.get("root", null) as Node3D
+		if rn != null and is_instance_valid(rn) and not bool(chunk.get("visible", false)):
+			rn.visible = false
+	_capture_restore_chunks.clear()
+
+
+func _exit_tree() -> void:
+	if RenderingServer.frame_post_draw.is_connected(_on_capture_frame_post_draw):
+		RenderingServer.frame_post_draw.disconnect(_on_capture_frame_post_draw)
+	_capture_restore_chunks.clear()
+
+
 func clear_all_chunks() -> void:
+	_capture_restore_chunks.clear()
 	for ak in _chunks.keys():
 		var cd: Dictionary = _chunks[ak] as Dictionary
 		var r: Node3D = cd.get("root", null) as Node3D
 		if r != null and is_instance_valid(r):
 			r.queue_free()
 	_chunks.clear()
+	_clean_chunk_count = 0
+	_dirty_chunk_count = 0
 	_active_center_acre = Vector2i(-99, -99)
+	reset_predictive_pregen()
 
 
 func _current_season_sig() -> String:
 	return _mesh_season_bucket()
+
+
+func _invalidate_chunk_visuals(key: Vector2i) -> void:
+	## Clears stale visual meshes on a cached chunk while preserving physics colliders for off-screen walking.
+	if not _chunks.has(key):
+		return
+	var cd: Dictionary = _chunks[key] as Dictionary
+	var g_mi: MeshInstance3D = cd.get("grass_mi", null) as MeshInstance3D
+	if g_mi != null and is_instance_valid(g_mi):
+		g_mi.mesh = null
+	var c_mi: MeshInstance3D = cd.get("cliff_mi", null) as MeshInstance3D
+	if c_mi != null and is_instance_valid(c_mi):
+		c_mi.mesh = null
+	var w_mi: MeshInstance3D = cd.get("water_mi", null) as MeshInstance3D
+	if w_mi != null and is_instance_valid(w_mi):
+		w_mi.mesh = null
+	var m_mi: MeshInstance3D = cd.get("mist_mi", null) as MeshInstance3D
+	if m_mi != null and is_instance_valid(m_mi):
+		m_mi.mesh = null
+	cd["season_sig"] = ""
+	cd["season_code"] = -1
+	cd["terrain_rev"] = -1
+	if bool(cd.get("clean", false)):
+		cd["clean"] = false
+		_clean_chunk_count = maxi(0, _clean_chunk_count - 1)
+	if not bool(cd.get("dirty", false)):
+		cd["dirty"] = true
+		_dirty_chunk_count += 1
+	_pregen_complete_valid = false
+
+
+func _is_chunk_ready(key: Vector2i, cur_s_code: int, cur_map_id: int, cur_map_epoch: int) -> bool:
+	if not _chunks.has(key):
+		return false
+	var cd: Dictionary = _chunks[key] as Dictionary
+	if bool(cd.get("dirty", false)):
+		return false
+	if int(cd.get("season_code", -1)) != cur_s_code:
+		return false
+	if int(cd.get("map_id", 0)) != cur_map_id or int(cd.get("map_epoch", -1)) != cur_map_epoch:
+		return false
+	return true
+
+
+func is_chunk_ready(acre: Vector2i) -> bool:
+	if tile_map == null:
+		return false
+	return _is_chunk_ready(acre, _mesh_season_code(), tile_map.get_instance_id(), tile_map.reset_epoch)
+
+
+func _sync_pregen_map_binding(cur_map_id: int, cur_map_epoch: int) -> void:
+	_pregen_map_id = cur_map_id
+	_pregen_map_epoch = cur_map_epoch
+	_pregen_has_last_pos = false
+	_pregen_last_cur_pos = Vector3.ZERO
+	_pregen_last_dir_xz = Vector2.ZERO
+	_pregen_last_look_acre = Vector2i(-99, -99)
+	_pregen_cooldown_frames = 0
+	_pregen_complete_valid = false
+	_clean_chunk_count = 0
+	_dirty_chunk_count = 0
+	var cur_s_code := _mesh_season_code()
+	for ak in _chunks.keys():
+		var key := ak as Vector2i
+		var cd: Dictionary = _chunks[key] as Dictionary
+		if _is_chunk_ready(key, cur_s_code, cur_map_id, cur_map_epoch):
+			cd["clean"] = true
+			cd["dirty"] = false
+			_clean_chunk_count += 1
+		else:
+			cd["clean"] = false
+			cd["dirty"] = true
+			_dirty_chunk_count += 1
+
+
+func reset_predictive_pregen(reset_telemetry: bool = false) -> void:
+	_pregen_has_last_pos = false
+	_pregen_last_cur_pos = Vector3.ZERO
+	_pregen_last_dir_xz = Vector2.ZERO
+	_pregen_last_look_acre = Vector2i(-99, -99)
+	_pregen_cooldown_frames = 0
+	_pregen_complete_valid = false
+	_pregen_complete_cur_acre = Vector2i(-99, -99)
+	_pregen_complete_look_acre = Vector2i(-99, -99)
+	_pregen_complete_radius = -1
+	_pregen_complete_season_code = -1
+	_pregen_complete_terrain_rev = -1
+	_pregen_map_id = tile_map.get_instance_id() if tile_map != null else 0
+	_pregen_map_epoch = tile_map.reset_epoch if tile_map != null else -1
+	if reset_telemetry:
+		pregen_total_builds = 0
+		pregen_total_build_ms = 0.0
+		pregen_last_build_ms = 0.0
+		pregen_max_build_ms = 0.0
+		pregen_last_built_acre = Vector2i(-1, -1)
+		pregen_teleport_resets = 0
+		pregen_guard_skips = 0
+
+
+func invalidate_acre(ax: int, az: int, rebuild_if_visible: bool = true) -> void:
+	if ax < 0 or ax >= IsleTileMapScript.ACRES_X or az < 0 or az >= IsleTileMapScript.ACRES_Z:
+		return
+	_pregen_complete_valid = false
+	var key := Vector2i(ax, az)
+	if not _chunks.has(key):
+		return
+	var cd: Dictionary = _chunks[key] as Dictionary
+	if rebuild_if_visible and bool(cd.get("visible", false)):
+		rebuild_acre(ax, az)
+	else:
+		_invalidate_chunk_visuals(key)
+
+
+func invalidate_acres(acres: Array, rebuild_if_visible: bool = true) -> void:
+	_pregen_complete_valid = false
+	for ac_v in acres:
+		if ac_v is Vector2i:
+			var ac := ac_v as Vector2i
+			invalidate_acre(ac.x, ac.y, rebuild_if_visible)
+
+
+func invalidate_hidden_chunks() -> void:
+	_pregen_complete_valid = false
+	for ak in _chunks.keys():
+		var a := ak as Vector2i
+		if not bool((_chunks[a] as Dictionary).get("visible", false)):
+			_invalidate_chunk_visuals(a)
+
+
+func is_predictive_pregen_in_cooldown() -> bool:
+	return _pregen_cooldown_frames > 0
+
+
+func get_predictive_lookahead_state() -> Dictionary:
+	return {
+		"has_last_pos": _pregen_has_last_pos,
+		"last_dir_xz": _pregen_last_dir_xz,
+		"last_look_acre": _pregen_last_look_acre,
+		"lookahead_m": PREGEN_DEFAULT_LOOKAHEAD_M,
+		"in_cooldown": _pregen_cooldown_frames > 0,
+		"cooldown_frames": _pregen_cooldown_frames,
+	}
+
+
+func get_pregen_stats() -> Dictionary:
+	return {
+		"total_builds": pregen_total_builds,
+		"total_build_ms": pregen_total_build_ms,
+		"last_build_ms": pregen_last_build_ms,
+		"max_build_ms": pregen_max_build_ms,
+		"last_built_acre": pregen_last_built_acre,
+		"last_look_acre": _pregen_last_look_acre,
+		"last_dir_xz": _pregen_last_dir_xz,
+		"teleport_resets": pregen_teleport_resets,
+		"guard_skips": pregen_guard_skips,
+		"cooldown_frames": _pregen_cooldown_frames,
+		"clean_chunks": _clean_chunk_count,
+		"dirty_chunks": _dirty_chunk_count,
+		"cached_chunks": _chunks.size(),
+		"active_chunks": get_active_acre_count(),
+	}
+
+
+func step_predictive_pregen(
+	cur_world_pos: Vector3,
+	desired_world_pos: Vector3,
+	window_radius: int,
+	lookahead_m: float = PREGEN_DEFAULT_LOOKAHEAD_M,
+	max_builds_per_frame: int = 1
+) -> Dictionary:
+	## Progressively prebuilds at most 1 missing/stale terrain chunk per frame along the live camera heading.
+	## Preserves O(1) zero-allocation fast returns when stationary (< 0.15m) or when the predicted window is ready.
+	if tile_map == null:
+		return _PREGEN_NOOP_NO_MAP
+	var cur_map_id := tile_map.get_instance_id()
+	var cur_map_epoch := tile_map.reset_epoch
+	if _pregen_map_id != cur_map_id or _pregen_map_epoch != cur_map_epoch:
+		_sync_pregen_map_binding(cur_map_id, cur_map_epoch)
+
+	# 1. Teleport / snap jump guard (> 24m single-frame jump hands off to set_active_window sync fallback)
+	if _pregen_has_last_pos:
+		var jdx := cur_world_pos.x - _pregen_last_cur_pos.x
+		var jdz := cur_world_pos.z - _pregen_last_cur_pos.z
+		if jdx * jdx + jdz * jdz > PREGEN_TELEPORT_JUMP_M * PREGEN_TELEPORT_JUMP_M:
+			_pregen_complete_valid = false
+			_pregen_cooldown_frames = 0
+			_pregen_last_dir_xz = Vector2.ZERO
+			_pregen_last_look_acre = Vector2i(-99, -99)
+			_pregen_last_cur_pos = cur_world_pos
+			pregen_teleport_resets += 1
+			return _PREGEN_NOOP_TELEPORT
+	_pregen_last_cur_pos = cur_world_pos
+	_pregen_has_last_pos = true
+
+	# 2. Stationary O(1) zero-allocation fast path
+	var dx := desired_world_pos.x - cur_world_pos.x
+	var dz := desired_world_pos.z - cur_world_pos.z
+	var dist_sq := dx * dx + dz * dz
+	if dist_sq < PREGEN_IDLE_DEADZONE_M * PREGEN_IDLE_DEADZONE_M:
+		return _PREGEN_NOOP_IDLE
+
+	# 3. Strict per-frame build budget (<= 1) & complex-acre frame-time guard
+	var budget := clampi(max_builds_per_frame, 0, PREGEN_MAX_BUILDS_HARD_CAP)
+	if budget <= 0:
+		return _PREGEN_NOOP_BUDGET
+	if _pregen_cooldown_frames > 0:
+		_pregen_cooldown_frames -= 1
+		pregen_guard_skips += 1
+		return _PREGEN_NOOP_GUARD
+
+	# 4. O(1) full-map readiness fast path (all 42 acres built & clean for current map/season)
+	var cur_s_code := _mesh_season_code()
+	var cur_t_rev := tile_map.terrain_revision
+	if _dirty_chunk_count == 0 and _clean_chunk_count >= IsleTileMapScript.ACRES_X * IsleTileMapScript.ACRES_Z:
+		return _PREGEN_NOOP_COMPLETE
+
+	# 5. Live heading & 15m lookahead (stateless: zero stale queue on sharp turns or reversals!)
+	var inv_len := 1.0 / sqrt(dist_sq)
+	var dir_x := dx * inv_len
+	var dir_z := dz * inv_len
+	_pregen_last_dir_xz = Vector2(dir_x, dir_z)
+	var eff_look := maxf(0.0, lookahead_m)
+	var look_x := cur_world_pos.x + dir_x * eff_look
+	var look_z := cur_world_pos.z + dir_z * eff_look
+	var eff_rad := maxi(1, window_radius)
+
+	var cur_cell := IsleTileMapScript.world_to_cell(cur_world_pos.x, cur_world_pos.z)
+	var cur_acre := IsleTileMapScript.cell_to_acre(cur_cell.x, cur_cell.y)
+	var look_cell := IsleTileMapScript.world_to_cell(look_x, look_z)
+	var look_acre := IsleTileMapScript.cell_to_acre(look_cell.x, look_cell.y)
+	_pregen_last_look_acre = look_acre
+
+	# 6. O(1) window-complete fast path (zero allocations when nothing is missing in current+lookahead window)
+	if (
+		_pregen_complete_valid
+		and _pregen_complete_cur_acre == cur_acre
+		and _pregen_complete_look_acre == look_acre
+		and _pregen_complete_radius == eff_rad
+		and _pregen_complete_season_code == cur_s_code
+		and _pregen_complete_terrain_rev == cur_t_rev
+	):
+		return _PREGEN_NOOP_COMPLETE
+
+	# 7. Allocation-free scalar candidate pick:
+	#    Tier 0: missing/stale acres in lookahead window (closest to lookahead point first)
+	#    Tier 1: missing/stale acres only in current zoom-radius window (closest to lookahead point first)
+	var min_ax := maxi(0, mini(cur_acre.x, look_acre.x) - eff_rad)
+	var max_ax := mini(IsleTileMapScript.ACRES_X - 1, maxi(cur_acre.x, look_acre.x) + eff_rad)
+	var min_az := maxi(0, mini(cur_acre.y, look_acre.y) - eff_rad)
+	var max_az := mini(IsleTileMapScript.ACRES_Z - 1, maxi(cur_acre.y, look_acre.y) + eff_rad)
+
+	var best_ax := -1
+	var best_az := -1
+	var best_tier := 2
+	var best_dist_sq := INF
+	var acre_m := float(IsleTileMapScript.ACRE_SIZE) * IsleTileMapScript.TILE_SIZE_M
+
+	for az in range(min_az, max_az + 1):
+		var in_look_z := absi(az - look_acre.y) <= eff_rad
+		var in_cur_z := absi(az - cur_acre.y) <= eff_rad
+		if not in_look_z and not in_cur_z:
+			continue
+		var acre_cz := IsleTileMapScript.ORIGIN_Z + (float(az) + 0.5) * acre_m
+		var dcz := acre_cz - look_z
+		var dcz_sq := dcz * dcz
+		for ax in range(min_ax, max_ax + 1):
+			var in_look := in_look_z and (absi(ax - look_acre.x) <= eff_rad)
+			var in_cur := in_cur_z and (absi(ax - cur_acre.x) <= eff_rad)
+			if not in_look and not in_cur:
+				continue
+			var tier := 0 if in_look else 1
+			if tier > best_tier:
+				continue
+			var key := Vector2i(ax, az)
+			if _is_chunk_ready(key, cur_s_code, cur_map_id, cur_map_epoch):
+				continue
+			var acre_cx := IsleTileMapScript.ORIGIN_X + (float(ax) + 0.5) * acre_m
+			var dcx := acre_cx - look_x
+			var cand_d_sq := dcx * dcx + dcz_sq
+			if tier < best_tier or cand_d_sq < best_dist_sq:
+				best_tier = tier
+				best_dist_sq = cand_d_sq
+				best_ax = ax
+				best_az = az
+
+	if best_ax < 0:
+		_pregen_complete_valid = true
+		_pregen_complete_cur_acre = cur_acre
+		_pregen_complete_look_acre = look_acre
+		_pregen_complete_radius = eff_rad
+		_pregen_complete_season_code = cur_s_code
+		_pregen_complete_terrain_rev = cur_t_rev
+		return _PREGEN_NOOP_COMPLETE
+
+	var ms := rebuild_acre(best_ax, best_az)
+	var built_acre := Vector2i(best_ax, best_az)
+	pregen_total_builds += 1
+	pregen_total_build_ms += ms
+	pregen_last_build_ms = ms
+	pregen_max_build_ms = maxf(pregen_max_build_ms, ms)
+	pregen_last_built_acre = built_acre
+	if pregen_heavy_chunk_guard_ms > 0.0 and ms > pregen_heavy_chunk_guard_ms:
+		_pregen_cooldown_frames = 1
+	return {
+		"built": 1,
+		"skipped_reason": "",
+		"acre": built_acre,
+		"look_acre": look_acre,
+		"ms": ms,
+		"tier": best_tier,
+	}
 
 
 func set_active_window(center_acre: Vector2i, radius: int = 1, force: bool = false) -> int:
@@ -944,8 +1328,12 @@ func set_active_window(center_acre: Vector2i, radius: int = 1, force: bool = fal
 		clampi(center_acre.x, 0, IsleTileMapScript.ACRES_X - 1),
 		clampi(center_acre.y, 0, IsleTileMapScript.ACRES_Z - 1)
 	)
-	var cur_sig := _current_season_sig()
-	if not force and clamped_c == _active_center_acre and radius == _active_radius and not _chunks.is_empty():
+	var cur_s_code := _mesh_season_code()
+	var cur_map_id := tile_map.get_instance_id() if tile_map != null else 0
+	var cur_map_epoch := tile_map.reset_epoch if tile_map != null else -1
+	if tile_map != null and (_pregen_map_id != cur_map_id or _pregen_map_epoch != cur_map_epoch):
+		_sync_pregen_map_binding(cur_map_id, cur_map_epoch)
+	if not force and clamped_c == _active_center_acre and radius == _active_radius and not _chunks.is_empty() and _dirty_chunk_count == 0:
 		return 0
 	_active_center_acre = clamped_c
 	_active_radius = maxi(1, radius)
@@ -964,7 +1352,7 @@ func set_active_window(center_acre: Vector2i, radius: int = 1, force: bool = fal
 				var rn: Node3D = cd["root"] as Node3D
 				rn.visible = true
 				cd["visible"] = true
-				if String(cd.get("season_sig", "")) != cur_sig:
+				if not _is_chunk_ready(key, cur_s_code, cur_map_id, cur_map_epoch):
 					rebuild_acre(ax, az)
 					built_count += 1
 
@@ -997,7 +1385,11 @@ func show_capture_ground(focus: Vector3) -> void:
 	# Borrow only the tiles visible around the second camera, without moving the main window.
 	if tile_map == null:
 		return
-	var cur_sig := _current_season_sig()
+	var cur_s_code := _mesh_season_code()
+	var cur_map_id := tile_map.get_instance_id()
+	var cur_map_epoch := tile_map.reset_epoch
+	if _pregen_map_id != cur_map_id or _pregen_map_epoch != cur_map_epoch:
+		_sync_pregen_map_binding(cur_map_id, cur_map_epoch)
 	var first := IsleTileMapScript.world_to_cell(focus.x - 18, focus.z - 18)
 	var last := IsleTileMapScript.world_to_cell(focus.x + 18, focus.z + 18)
 	var restored := []
@@ -1006,7 +1398,7 @@ func show_capture_ground(focus: Vector3) -> void:
 	for z in range(low.y, high.y + 1):
 		for x in range(low.x, high.x + 1):
 			var acre := Vector2i(x, z)
-			if not _chunks.has(acre) or String((_chunks[acre] as Dictionary).get("season_sig", "")) != cur_sig:
+			if not _is_chunk_ready(acre, cur_s_code, cur_map_id, cur_map_epoch):
 				rebuild_acre(x, z)
 			if not _chunks.has(acre):
 				continue
@@ -1015,11 +1407,10 @@ func show_capture_ground(focus: Vector3) -> void:
 				chunk.root.visible = true
 				restored.append(chunk)
 	if not restored.is_empty():
-		RenderingServer.frame_post_draw.connect(func():
-			for chunk in restored:
-				if is_instance_valid(chunk.root) and not chunk.visible:
-					chunk.root.visible = false
-		, CONNECT_ONE_SHOT)
+		for chunk_d in restored:
+			_capture_restore_chunks.append(chunk_d as Dictionary)
+		if not RenderingServer.frame_post_draw.is_connected(_on_capture_frame_post_draw):
+			RenderingServer.frame_post_draw.connect(_on_capture_frame_post_draw, CONNECT_ONE_SHOT)
 
 
 func get_active_acre_count() -> int:
@@ -1033,6 +1424,10 @@ func get_active_acre_count() -> int:
 func rebuild_acre(ax: int, az: int) -> float:
 	if tile_map == null or ax < 0 or ax >= IsleTileMapScript.ACRES_X or az < 0 or az >= IsleTileMapScript.ACRES_Z:
 		return 0.0
+	var cur_map_id := tile_map.get_instance_id()
+	var cur_map_epoch := tile_map.reset_epoch
+	if _pregen_map_id != cur_map_id or _pregen_map_epoch != cur_map_epoch:
+		_sync_pregen_map_binding(cur_map_id, cur_map_epoch)
 	var t0_us := Time.get_ticks_usec()
 	var key := Vector2i(ax, az)
 	var cd: Dictionary = _chunks.get(key, {}) as Dictionary
@@ -1096,6 +1491,8 @@ func rebuild_acre(ax: int, az: int) -> float:
 		cd = {
 			"root": r, "grass_mi": g_mi, "cliff_mi": c_mi, "water_mi": w_mi, "mist_mi": m_mi,
 			"land_body": lb, "water_body": wb, "cliff_body": cb, "visible": init_vis,
+			"dirty": false, "clean": false, "season_sig": "", "season_code": -1,
+			"map_id": 0, "map_epoch": -1, "terrain_rev": -1,
 		}
 		_chunks[key] = cd
 
@@ -1382,6 +1779,17 @@ func rebuild_acre(ax: int, az: int) -> float:
 		else:
 			m_mi_c.mesh = null
 	cd["season_sig"] = _current_season_sig()
+	cd["season_code"] = _mesh_season_code()
+	cd["map_id"] = cur_map_id
+	cd["map_epoch"] = cur_map_epoch
+	cd["terrain_rev"] = tile_map.terrain_revision
+	if bool(cd.get("dirty", false)):
+		cd["dirty"] = false
+		_dirty_chunk_count = maxi(0, _dirty_chunk_count - 1)
+	if not bool(cd.get("clean", false)):
+		cd["clean"] = true
+		_clean_chunk_count += 1
+	_pregen_complete_valid = false
 
 	last_acre_rebuild_ms = float(Time.get_ticks_usec() - t0_us) / 1000.0
 	return last_acre_rebuild_ms

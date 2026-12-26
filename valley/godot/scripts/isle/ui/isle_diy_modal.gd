@@ -16,6 +16,7 @@ signal customize_requested(pocket_slot: int, variant_id: String)
 signal custom_craft_requested(payload: Dictionary)
 signal open_design_requested()
 signal open_woodcraft_studio_requested(at_workbench: bool, station_mode: String)
+signal open_tabletop_requested()
 signal closed()
 
 const CAT_TABS: Array[Dictionary] = [
@@ -52,6 +53,7 @@ var _panel_rect: Rect2 = Rect2()
 var _close_rect: Rect2 = Rect2()
 var _filter_rect: Rect2 = Rect2()
 var _studio_btn_rect: Rect2 = Rect2()
+var _tabletop_btn_rect: Rect2 = Rect2()
 var _tab_rects: Array[Rect2] = []
 var _card_rects: Array[Dictionary] = []
 var _batch_rects: Array[Rect2] = []
@@ -453,10 +455,13 @@ func _compute_layout() -> void:
 	_filter_rect = Rect2(_close_rect.position.x - filt_w - M.SP_8, py + pad, filt_w, hdr_h)
 
 	if station_mode != "stove":
-		var st_w := 74.0 if is_tiny else 98.0
+		var st_w := 68.0 if is_tiny else 92.0
 		_studio_btn_rect = Rect2(_filter_rect.position.x - st_w - M.SP_8, py + pad, st_w, hdr_h)
+		var tt_w := 56.0 if is_tiny else 66.0
+		_tabletop_btn_rect = Rect2(_studio_btn_rect.position.x - tt_w - M.SP_4, py + pad, tt_w, hdr_h)
 	else:
 		_studio_btn_rect = Rect2()
+		_tabletop_btn_rect = Rect2()
 
 	_tab_rects.clear()
 	var ty := py + pad + hdr_h + M.SP_8
@@ -526,6 +531,7 @@ func _hit_keycap_key(mp: Vector2) -> String:
 	if _close_rect.has_point(mp): return "close"
 	if _filter_rect.has_point(mp): return "filter"
 	if _studio_btn_rect.has_area() and _studio_btn_rect.has_point(mp): return "open_woodcraft"
+	if _tabletop_btn_rect.has_area() and _tabletop_btn_rect.has_point(mp): return "open_tabletop"
 	for ti in range(_tab_rects.size()):
 		if _tab_rects[ti].has_point(mp): return "tab_%d" % ti
 	for ci in range(_card_rects.size()):
@@ -608,6 +614,10 @@ func _gui_input(event: InputEvent) -> void:
 		_kstate.set_pressed(_hit_keycap_key(mp))
 		if _studio_btn_rect.has_area() and _studio_btn_rect.has_point(mp):
 			open_woodcraft_studio_requested.emit(at_workbench, station_mode)
+			accept_event()
+			return
+		if _tabletop_btn_rect.has_area() and _tabletop_btn_rect.has_point(mp):
+			open_tabletop_requested.emit()
 			accept_event()
 			return
 
@@ -716,10 +726,12 @@ func _draw() -> void:
 
 	if _studio_btn_rect.has_area():
 		M.draw_icon_keycap(self, _studio_btn_rect, "cube_plus", "木雕" if is_tiny else "自由木雕", "coral" if at_workbench else "gold", _kstate.is_pressed("open_woodcraft"), _kstate.is_hovered("open_woodcraft"))
+	if _tabletop_btn_rect.has_area():
+		M.draw_icon_keycap(self, _tabletop_btn_rect, "book", "桌游", "mint", _kstate.is_pressed("open_tabletop"), _kstate.is_hovered("open_tabletop"))
 
 	var cnt_s := "%d/%d" % [diy.learned_recipes.size(), db.recipes.size()]
 	var cnt_w := clampf(M.measure_text_px(cnt_s, 12) + 44.0, 70.0, 112.0)
-	var cnt_right := (_studio_btn_rect.position.x if _studio_btn_rect.has_area() else _filter_rect.position.x) - M.SP_8
+	var cnt_right := (_tabletop_btn_rect.position.x if _tabletop_btn_rect.has_area() else (_studio_btn_rect.position.x if _studio_btn_rect.has_area() else _filter_rect.position.x)) - M.SP_8
 	if cnt_right - cnt_w >= px + pad + 108.0:
 		M.draw_badge_pill(self, Rect2(cnt_right - cnt_w, py + pad + 1.0, cnt_w, _close_rect.size.y - 2.0), "diy_card", cnt_s)
 	M.draw_icon_keycap(self, _filter_rect, "check", "" if is_tiny else "可制", "mint" if _only_craftable else "normal", _kstate.is_pressed("filter"), _kstate.is_hovered("filter"))

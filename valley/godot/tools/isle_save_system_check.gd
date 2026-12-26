@@ -300,10 +300,13 @@ func _run_all() -> void:
 	if k.tile_map.in_bounds(moved_c.x, moved_c.y):
 		k.teleport_player_to_cell(moved_c)
 	k.manual_save_now()
+	var previous_session: WeakRef = weakref(k.session)
+	var previous_map: WeakRef = weakref(k.tile_map)
 	game.switch_isle_slot(slot_b, PackedStringArray(), _tmp_root)
 	await process_frame
 	game.switch_isle_slot(slot_a, PackedStringArray(), _tmp_root)
 	await process_frame
+	_assert(previous_session.get_ref() == null and previous_map.get_ref() == null, "6.2d Switching slots releases the previous session and map")
 	k = game.isle_kernel as IsleKernelScript
 	var reloaded_spawn: Vector2i = k._get_initial_spawn_cell()
 	var reloaded_cell: Vector2i = k.get_player_cell()

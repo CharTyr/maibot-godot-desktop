@@ -75,6 +75,11 @@ export const MAX_ROOM_GROUND_DROPS = 96;
 export const MAX_ITEM_JSON_BYTES = 4096;
 export const MAX_BLOB_BYTES = 24_576; // 24 KB
 export const MAX_MATCH_BODY_BYTES = 4096;
+export const MAX_TABLES_PER_ROOM = 8;
+export const MAX_TABLES_PER_HOST = 1;
+export const MAX_TABLE_SPECTATORS = 16;
+export const MAX_TABLE_BUNDLE_HASHES = 4;
+export const MAX_TABLE_PLAYERS = 8;
 export const AUTH_HANDSHAKE_TIMEOUT_MS = 10_000;
 export const DEFAULT_LOBBY_HEARTBEAT_MS = 5 * 60 * 1000; // 5 minutes
 export const DEFAULT_LOBBY_ACTIVE_THROTTLE_MS = 3 * 60 * 1000; // 3 minutes
@@ -264,6 +269,94 @@ export async function readBodyWithLimit(
     offset += chunk.byteLength;
   }
   return { ok: true, bytes: out };
+}
+
+export type TabletopLicense = "play_only" | "allow_copy" | "allow_remix";
+export type TabletopPlayMode = "free" | "rules";
+export type TabletopSourceKind = "pocket" | "furniture";
+export type TabletopTableStatus = "lobby" | "playing" | "ended";
+
+export const TABLETOP_LICENSES: readonly TabletopLicense[] = [
+  "play_only",
+  "allow_copy",
+  "allow_remix",
+] as const;
+
+export const TABLETOP_PLAY_MODES: readonly TabletopPlayMode[] = ["free", "rules"] as const;
+
+export const TABLETOP_SOURCE_KINDS: readonly TabletopSourceKind[] = [
+  "pocket",
+  "furniture",
+] as const;
+
+export function normalizeTabletopLicense(raw: unknown): TabletopLicense | null {
+  if (raw === "play_only" || raw === "allow_copy" || raw === "allow_remix") {
+    return raw;
+  }
+  return null;
+}
+
+export function normalizeTabletopPlayMode(raw: unknown): TabletopPlayMode | null {
+  if (raw === "free" || raw === "rules") {
+    return raw;
+  }
+  return null;
+}
+
+export function normalizeTabletopSourceKind(raw: unknown): TabletopSourceKind | null {
+  if (raw === "pocket" || raw === "furniture") {
+    return raw;
+  }
+  return null;
+}
+
+export interface TabletopBoxRef {
+  box_id: string;
+  box_version_hash: string;
+  manifest_hash: string;
+  source_manifest_hash?: string;
+  sketch_bundle_hashes: string[];
+  layout_bundle_hashes: string[];
+  title: string;
+  license: TabletopLicense;
+  original_author_fp: string;
+  original_author_name: string;
+  appearance_bp_hash: string;
+}
+
+export interface TabletopSeatSummary {
+  seat_id: number;
+  fp_id: string;
+  name: string;
+  connected: boolean;
+  in_grace: boolean;
+}
+
+export interface TabletopPublicSummary {
+  table_id: string;
+  host_fp: string;
+  host_name: string;
+  zone: HarborZone;
+  source_kind: TabletopSourceKind;
+  furn_uid: string;
+  box_id: string;
+  box_version_hash: string;
+  manifest_hash: string;
+  sketch_bundle_hashes: string[];
+  layout_bundle_hashes: string[];
+  title: string;
+  game_id: string;
+  game_title: string;
+  play_mode: TabletopPlayMode;
+  license: TabletopLicense;
+  status: TabletopTableStatus;
+  rev: number;
+  player_count: number;
+  max_players: number;
+  min_players: number;
+  spectator_count: number;
+  seats: TabletopSeatSummary[];
+  updated_ms: number;
 }
 
 export interface DropItemPayload {

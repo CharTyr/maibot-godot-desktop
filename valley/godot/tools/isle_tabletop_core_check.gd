@@ -847,6 +847,19 @@ func _test_world_bridge_lifecycle() -> void:
 	var st_ok := bridge.start_match(tid, host_fp, 777)
 	_assert(bool(inv_ok.get("ok", false)) and bool(acc_ok.get("ok", false)) and bool(st_ok.get("ok", false)), "5.5 Friend invite -> accept -> start_match succeeds")
 
+	_assert(bridge._invites.is_empty() and bridge.respond_invite(inv_ok.invite_id, friend_fp, true).error == "invite_not_pending", "Accepted invites release their payload and reject replays")
+	var outstanding := bridge.send_invite(tid, host_fp, "visitor")
+	var last_id := ""
+	for i in range(512):
+		last_id = bridge.send_invite(tid, host_fp, friend_fp).invite_id
+		if not bridge.respond_invite(last_id, friend_fp, false).ok:
+			_assert(false, "Decline invite %d" % i)
+			break
+	_assert(bridge._invites.keys() == [outstanding.invite_id] and bridge._finished_invite_ids.size() == BridgeScript.MAX_FINISHED_INVITE_IDS, "512 declines preserve only pending invites and bounded recent ids")
+	_assert(bridge.receive_invite({"invite_id": last_id, "from_id": host_fp}).error == "invite_not_pending", "Recent replay cannot reopen a finished invite")
+	_assert(bridge.respond_invite(outstanding.invite_id, "visitor", true).error == "match_already_started" and bridge.list_pending_invites("visitor").size() == 1, "A failed join leaves the invite pending")
+	var remote := bridge.receive_invite({"table_id": "elsewhere", "from_id": friend_fp, "to_id": host_fp})
+
 	# 5.6 Close modal UI & collapse desktop pet -> match stays alive and playable!
 	bridge.set_ui_open(true)
 	bridge.set_ui_open(false)
@@ -877,6 +890,7 @@ func _test_world_bridge_lifecycle() -> void:
 	var close_signals: Array[String] = []
 	bridge.table_closed.connect(func(_id: String, rsn: String) -> void: close_signals.append(rsn))
 	var leave_r := bridge.leave_table(tid, host_fp)
+	_assert(bridge._invites.keys() == [remote.invite_id] and bridge.respond_invite(remote.invite_id, host_fp, true).error == "unknown_table" and bridge._invites.is_empty(), "Closing a table retires its own invites and a missing table expires on acceptance")
 	_assert(bool(leave_r.get("ok", false)) and bool(leave_r.get("table_closed", false)) and not bridge.has_active_table() and close_signals == ["host_left"], "5.14 Host leaving gracefully closes active table", [leave_r, close_signals])
 
 

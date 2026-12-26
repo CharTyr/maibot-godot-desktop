@@ -23,6 +23,7 @@ const VALID_VENUES: PackedStringArray = [
 ]
 const MAX_WORLD_EVENT_RADIUS_M: float = 12.0
 const MAX_ACTIVE_TABLES: int = 8
+const MAX_FINISHED_INVITE_IDS: int = 64
 
 signal table_opened(table_id: String, summary: Dictionary)
 signal table_updated(table_id: String, state_rev: int)
@@ -41,7 +42,8 @@ var desktop_pet_collapsed: bool = false
 var _blocked_fps: Dictionary = {} # fp -> true (merged with harbor_identity.is_blocked)
 var _tables: Dictionary = {}      # table_id -> Dictionary session record
 var _active_table_id: String = ""
-var _invites: Dictionary = {}     # invite_id -> Dictionary invite record
+var _invites: Dictionary = {}     # invite_id -> pending invite
+var _finished_invite_ids: Array[String] = []
 var _seq: int = 1
 
 
@@ -295,6 +297,8 @@ func receive_invite(invite: Dictionary) -> Dictionary:
 	var inv_id := String(invite.get("invite_id", "")).strip_edges()
 	if inv_id.is_empty():
 		inv_id = _alloc_id("inv")
+	if inv_id in _finished_invite_ids:
+		return {"ok": false, "error": "invite_not_pending"}
 	var clean_inv := invite.duplicate(true)
 	clean_inv["invite_id"] = inv_id
 	clean_inv["status"] = "pending"
@@ -308,14 +312,20 @@ func list_pending_invites(viewer_id: String = "") -> Array[Dictionary]:
 	var clean_v := viewer_id.strip_edges()
 	for ik in _invites.keys():
 		var inv := _invites[ik] as Dictionary
-		if String(inv.get("status", "")) != "pending":
-			continue
 		if is_blocked(String(inv.get("from_id", ""))):
 			continue
 		if not clean_v.is_empty() and String(inv.get("to_id", "")) != clean_v:
 			continue
 		out.append(inv.duplicate(true))
 	return out
+
+
+func _finish_invite(invite_id: String) -> void:
+	_invites.erase(invite_id)
+	# 仅保留近期编号，重复响应仍能区分已结束和未知邀请。
+	_finished_invite_ids.append(invite_id)
+	if _finished_invite_ids.size() > MAX_FINISHED_INVITE_IDS:
+		_finished_invite_ids.pop_front()
 
 
 func respond_invite(
@@ -327,29 +337,27 @@ func respond_invite(
 	is_agent: bool = false
 ) -> Dictionary:
 	if not _invites.has(invite_id):
-		return {"ok": false, "error": "unknown_invite"}
+		return {"ok": false, "error": "invite_not_pending" if invite_id in _finished_invite_ids else "unknown_invite"}
 	var inv := _invites[invite_id] as Dictionary
-	if String(inv.get("status", "")) != "pending":
-		return {"ok": false, "error": "invite_not_pending"}
 	var clean_r := responder_id.strip_edges()
 	if clean_r != String(inv.get("to_id", "")):
 		return {"ok": false, "error": "wrong_invite_recipient"}
 	if is_blocked(clean_r) or is_blocked(String(inv.get("from_id", ""))):
-		inv["status"] = "blocked"
+		_finish_invite(invite_id)
 		return {"ok": false, "error": "blocked_peer"}
 	if not accept:
-		inv["status"] = "declined"
+		_finish_invite(invite_id)
 		return {"ok": true, "invite_id": invite_id, "status": "declined"}
 
 	var tid := String(inv.get("table_id", ""))
 	if not _tables.has(tid):
-		inv["status"] = "expired"
+		_finish_invite(invite_id)
 		return {"ok": false, "error": "unknown_table"}
 
 	var join_r: Dictionary = join_spectator(tid, clean_r, display_name) if role == "spectator" else join_seat(tid, clean_r, display_name, is_agent)
 	if not bool(join_r.get("ok", false)):
 		return join_r
-	inv["status"] = "accepted"
+	_finish_invite(invite_id)
 	return {"ok": true, "invite_id": invite_id, "status": "accepted", "table_id": tid, "join": join_r}
 
 
@@ -530,8 +538,8 @@ func close_table(table_id: String, actor_id: String = "", reason: String = "clos
 	# Expire pending invites pointing to this table
 	for ik in _invites.keys():
 		var inv := _invites[ik] as Dictionary
-		if String(inv.get("table_id", "")) == table_id and String(inv.get("status", "")) == "pending":
-			inv["status"] = "expired"
+		if String(inv.get("table_id", "")) == table_id:
+			_finish_invite(String(ik))
 	table_closed.emit(table_id, reason)
 	return {"ok": true, "table_id": table_id, "table_closed": true, "reason": reason}
 

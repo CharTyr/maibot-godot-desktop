@@ -16,8 +16,9 @@ async function boot({config = {requiredChunkFiles: ['index.pck']}, files = manif
     response, part = new Response('pck'), start} = {}) {
     const calls = [], elements = {}, timers = [];
     class Classes extends Set { remove(name) { this.delete(name); } }
-    const document = {getElementById(id) {
+    const document = {body: {appendChild(el) { el.isConnected = true; }}, getElementById(id) {
         return elements[id] ??= {classList: new Classes(), hasAttribute: () => true,
+            isConnected: true, remove() { this.isConnected = false; },
             focus() { document.activeElement = this; },
             removeAttribute() {}, addEventListener(name, cb) { this[name] = cb; }};
     }};
@@ -85,6 +86,8 @@ async function check() {
     slow._mvNotifyInputReady();
     assert.equal(slow._mvReady, true);
     assert.ok(valid.elements['mv-loader'].classList.has('is-hidden'));
+    valid.timers.splice(0).forEach(cb => cb());
+    assert.equal(valid.elements['mv-loader'].isConnected, false);
 
     // The selector is usable before the background island finishes booting.
     slow._mvSetSaveDropEnabled(true);
@@ -94,6 +97,7 @@ async function check() {
     slow._mvBootFailed('stale_error');
     failed(valid, /preview_failed/);
     assert.ok(!valid.elements['mv-loader'].classList.has('is-hidden'));
+    assert.equal(valid.elements['mv-loader'].isConnected, true);
     assert.equal(slow._mvSaveDropEnabled, false);
     assert.equal(slow._mvInputReady, false);
     assert.equal(valid.elements.canvas.inert, true);
@@ -123,6 +127,10 @@ async function check() {
     finish();
     await tick();
     assert.equal(retry.window._mvReady, true);
+    retry.window._mvBootFailed('during_fade');
+    retry.timers.splice(0).forEach(cb => cb());
+    failed(retry, /during_fade/);
+    assert.equal(retry.elements['mv-loader'].isConnected, true);
     failed(broken, /missing_module/);
     const rejected = await boot({start() { throw new Error('bad wasm'); }});
     failed(rejected, /bad wasm/);

@@ -958,6 +958,7 @@
 		window._mvBootError = msg;
 		window._mvSetSaveDropEnabled(false);
 		canvas.inert = true;
+		if (!loaderEl.isConnected) document.body.appendChild(loaderEl);
 		loaderEl.classList.add('is-error');
 		loaderEl.classList.remove('is-hidden');
 		ledEl.classList.add('is-error');
@@ -979,6 +980,9 @@
 		bootEnded = true;
 		window._mvReady = true;
 		loaderEl.classList.add('is-hidden');
+		window.setTimeout(function () {
+			if (window._mvReady) loaderEl.remove();
+		}, 240);
 	}
 
 	// Main can signal from inside startGame before its Promise has resolved.

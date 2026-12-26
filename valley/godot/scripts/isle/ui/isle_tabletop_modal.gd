@@ -1103,7 +1103,7 @@ func _layout_lobby_screen(is_tiny: bool) -> void:
 	# Right column detail controls
 	var dx := _lobby_detail_rect.position.x + M.SP_8
 	var dw := _lobby_detail_rect.size.x - M.SP_16
-	var cur_y := _lobby_detail_rect.position.y + (56.0 if is_tiny else 66.0)
+	var cur_y := _lobby_detail_rect.position.y + (64.0 if is_tiny else 72.0)
 
 	# Game selector pills (independent from mode!)
 	var games: Array = _selected_box_assembled.get("games", []) as Array if _selected_box_assembled.get("games") is Array else []
@@ -1218,9 +1218,10 @@ func _layout_play_screen(is_tiny: bool) -> void:
 		var td := dock_tabs[ti]
 		_register_hit("dock_tab_%s" % String(td["id"]), Rect2(_dock_rect.position.x + d_pad + float(ti) * (dt_w + M.SP_4), tab_y, dt_w, tab_h), td)
 
-	# Dock scrollable content region + fixed footer action bar
+	# Dock scrollable content region + fixed footer action bar (with 16px seat score/hand-count strip)
 	var footer_h := M.H_KEY_SM if not _is_spectator() else 0.0
-	var content_top := tab_y + tab_h + M.SP_4
+	var seat_strip_h := 16.0
+	var content_top := tab_y + tab_h + M.SP_4 + seat_strip_h
 	var content_bot := _dock_rect.end.y - d_pad - (footer_h + M.SP_4 if footer_h > 0.0 else 0.0)
 	_dock_content_rect = Rect2(_dock_rect.position.x + d_pad, content_top, _dock_rect.size.x - d_pad * 2.0, maxf(40.0, content_bot - content_top))
 
@@ -2140,8 +2141,9 @@ func _draw_lobby_screen(f: Font) -> void:
 
 	var b_title := String(_selected_box_assembled.get("title", "桌游盒"))
 	var lic_str := _license_label(String(_selected_box_assembled.get("license", "play_only")))
-	M.draw_text(self, f, Vector2(dx, dy + 13.0), M.fit_text_px(b_title, dw - 86.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
-	M.draw_badge_pill(self, Rect2(dx + dw - 82.0, dy, 82.0, 18.0), "stamp", lic_str)
+	var badge_w := 98.0
+	M.draw_text(self, f, Vector2(dx, dy + 13.0), M.fit_text_px(b_title, dw - badge_w - 6.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
+	M.draw_badge_pill(self, Rect2(dx + dw - badge_w, dy, badge_w, 18.0), "stamp", lic_str)
 
 	var lin: Dictionary = _selected_box_assembled.get("lineage", {}) as Dictionary if _selected_box_assembled.get("lineage") is Dictionary else {}
 	var orig_nm := String(lin.get("original_author_name", "工坊"))
@@ -2216,6 +2218,24 @@ func _draw_play_screen(f: Font) -> void:
 		var tid := String(td["id"])
 		_draw_btn("dock_tab_%s" % tid, String(td["label"]), "mint" if tid == _play_dock_tab else "normal")
 
+	# Compact always-visible seat score & opponent hand-count strip (never reveals opponent card faces!)
+	var strip_seats: Array = _active_view.get("seats", []) as Array if _active_view.get("seats") is Array else []
+	var strip_scores: Dictionary = _active_view.get("scores", {}) as Dictionary if _active_view.get("scores") is Dictionary else {}
+	var strip_turn := String(_active_view.get("turn_seat", ""))
+	if not strip_seats.is_empty():
+		var parts: PackedStringArray = PackedStringArray()
+		for sv in strip_seats:
+			if sv is Dictionary:
+				var sd := sv as Dictionary
+				var s_sid := String(sd.get("seat_id", ""))
+				var s_nm := String(sd.get("display_name", sd.get("name", s_sid)))
+				var s_sc := int(strip_scores.get(s_sid, 0))
+				var s_hc := int(sd.get("hand_count", 0))
+				var mark := "▶" if s_sid == strip_turn else ""
+				parts.append("%s%s %d分·%d牌" % [mark, s_nm, s_sc, s_hc])
+		var strip_y := _dock_content_rect.position.y - 4.0
+		M.draw_text(self, f, Vector2(_dock_content_rect.position.x + 2.0, strip_y), M.fit_text_px("  ".join(parts), _dock_content_rect.size.x - 4.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_INK)
+
 	_draw_play_dock_content(f)
 
 	if not _is_spectator():
@@ -2264,7 +2284,7 @@ func _draw_play_dock_content(f: Font) -> void:
 					var face := M.draw_tinted_keycap(self, hr, Color("#F4ECD8") if not is_sel_c else M.COL_ON, _kstate.is_pressed(hk), _kstate.is_hovered(hk))
 					M.draw_text(self, f, Vector2(face.position.x + 6.0, face.position.y + 14.0), M.fit_text_px(String(hd.get("name", "卡牌")), face.size.x - 12.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
 					if face.size.y >= 28.0:
-						M.draw_text(self, f, Vector2(face.position.x + 6.0, face.end.y - 3.0), M.fit_text_px(String(hd.get("front_text", "")), face.size.x - 12.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+						M.draw_text(self, f, Vector2(face.position.x + 6.0, face.end.y - 3.0), M.fit_text_px(String(hd.get("front_text", "")), face.size.x - 12.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP if is_sel_c else M.COL_SCREEN_DIM)
 				cy += card_h + M.SP_4
 			if _hit_rects.has("submit_answer"):
 				_draw_btn("submit_answer", "提交", "mint")
@@ -2439,7 +2459,9 @@ func _draw_studio_screen(f: Font) -> void:
 				for fi in range(faces.size()):
 					var fd := faces[fi] as Dictionary
 					var pct := float((eff_faces[fi] as Dictionary).get("probability_pct", 0.0)) if fi < eff_faces.size() else 0.0
-					var line_f := "%s · 权%.0f → %.1f%%" % [String(fd.get("label", "")), float(fd.get("weight", 0.0)), pct]
+					var w_val := float(fd.get("weight", 0.0))
+					var w_str := ("%d" % int(roundf(w_val))) if absf(w_val - roundf(w_val)) < 0.001 else ("%.1f" % w_val)
+					var line_f := "%s · 权%s → %.1f%%" % [String(fd.get("label", "")), w_str, pct]
 					if cy + row_h >= _studio_body_rect.position.y and cy <= _studio_body_rect.end.y:
 						M.draw_text(self, f, Vector2(bx, M.text_baseline_y(cy, row_h, 12)), M.fit_text_px(line_f, bw - 62.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_INK)
 						_draw_btn("die_w_minus_%d" % fi, "-", "normal")

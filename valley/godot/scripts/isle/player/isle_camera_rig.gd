@@ -55,6 +55,7 @@ var idle_free_cam_sec: float = 0.0
 var _auto_returning: bool = false
 var _recenter_gliding: bool = false
 var auto_follow_suppressed_checker: Callable = Callable()
+var stream_ground_ready: Callable
 var desired_target_pos: Vector3 = Vector3.ZERO
 var locked_target_pos: Vector3 = Vector3.ZERO
 var current_cam_acre: Vector2i = Vector2i(-1, -1)
@@ -845,6 +846,16 @@ func _check_camera_acre_change() -> void:
 		camera_moved_acre.emit(a)
 
 
+func ground_view_half_span() -> Vector2:
+	# Orthographic ground projection including cliff relief and the subpixel viewport border.
+	var half_size := _active_window_size() * (TEXEL_STEP_M * 0.5 / pixel_scale_step) + Vector2.ONE * TEXEL_STEP_M
+	var pitch := absf(deg_to_rad(BASE_PITCH_DEG))
+	var depth := half_size.y / sin(pitch) + (IsleTileMapScript.LAYER_HEIGHT_M * 2.0 / tan(pitch))
+	var yaw := deg_to_rad(get_current_yaw_deg())
+	var x_axis := Vector2(cos(yaw), sin(yaw)).abs()
+	return x_axis * half_size.x + Vector2(x_axis.y, x_axis.x) * depth
+
+
 func _push_to_game(_immediate: bool, _delta: float = 0.016) -> void:
 	if game == null:
 		return
@@ -858,6 +869,8 @@ func _push_to_game(_immediate: bool, _delta: float = 0.016) -> void:
 		and absf(zoom_scale - _last_pushed_zoom) <= 0.0001
 		and pixel_scale_step == _last_pushed_step
 	):
+		return
+	if not indoor_mode and stream_ground_ready.is_valid() and not stream_ground_ready.call(pixel_scale_step != _last_pushed_step):
 		return
 	_last_pushed_pos = locked_target_pos
 	_last_pushed_yaw = eff_yaw

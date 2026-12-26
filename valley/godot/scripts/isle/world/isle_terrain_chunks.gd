@@ -96,6 +96,10 @@ class AcreBuild:
 
 
 var _stream_build: AcreBuild
+var _window_missing: Array[Vector2i] = []
+var _window_requested_us := 0
+var _window_required := Rect2i()
+var _yield_outer := false
 var _max_slice_us := 0
 var _last_slice_us := 0
 var _cancelled_builds := 0
@@ -1073,6 +1077,7 @@ func _exit_tree() -> void:
 
 
 func clear_all_chunks() -> void:
+	_window_missing.clear()
 	_capture_restore_chunks.clear()
 	for ak in _chunks.keys():
 		var cd: Dictionary = _chunks[ak] as Dictionary
@@ -1139,6 +1144,7 @@ func is_chunk_ready(acre: Vector2i) -> bool:
 
 
 func _sync_pregen_map_binding(cur_map_id: int, cur_map_epoch: int) -> void:
+	_window_missing.clear()
 	_cancel_stream_build()
 	_pregen_map_id = cur_map_id
 	_pregen_map_epoch = cur_map_epoch
@@ -1258,6 +1264,8 @@ func get_predictive_lookahead_state() -> Dictionary:
 
 func get_pregen_stats() -> Dictionary:
 	return {
+		"window_missing": _window_missing.size(),
+		"window_age_us": Time.get_ticks_usec() - _window_requested_us if not _window_missing.is_empty() else 0,
 		"pending_acre": _stream_build.key if _stream_build != null else Vector2i(-1, -1),
 		"pending_age_us": Time.get_ticks_usec() - _stream_build.started_us if _stream_build != null else 0,
 		"max_slice_us": _max_slice_us,
@@ -1299,6 +1307,8 @@ func step_predictive_pregen(
 	if _pregen_map_id != cur_map_id or _pregen_map_epoch != cur_map_epoch:
 		_sync_pregen_map_binding(cur_map_id, cur_map_epoch)
 
+	if not _window_missing.is_empty():
+		return _PREGEN_NOOP_BUDGET
 	# 1. Teleport / snap jump guard (> 24m single-frame jump hands off to set_active_window sync fallback)
 	if _pregen_has_last_pos:
 		var jdx := cur_world_pos.x - _pregen_last_cur_pos.x
@@ -1440,7 +1450,7 @@ func step_predictive_pregen(
 	}
 
 
-func set_active_window(center_acre: Vector2i, radius: int = 1, force: bool = false) -> int:
+func set_active_window(center_acre: Vector2i, radius: int = 1, force: bool = false, stream: bool = false) -> int:
 	var clamped_c := Vector2i(
 		clampi(center_acre.x, 0, IsleTileMapScript.ACRES_X - 1),
 		clampi(center_acre.y, 0, IsleTileMapScript.ACRES_Z - 1)
@@ -1450,37 +1460,93 @@ func set_active_window(center_acre: Vector2i, radius: int = 1, force: bool = fal
 	var cur_map_epoch := tile_map.reset_epoch if tile_map != null else -1
 	if tile_map != null and (_pregen_map_id != cur_map_id or _pregen_map_epoch != cur_map_epoch):
 		_sync_pregen_map_binding(cur_map_id, cur_map_epoch)
-	if not force and clamped_c == _active_center_acre and radius == _active_radius and not _chunks.is_empty() and _dirty_chunk_count == 0:
-		return 0
+	if not force and clamped_c == _active_center_acre and radius == _active_radius and not _chunks.is_empty():
+		if (_dirty_chunk_count == 0 and _window_missing.is_empty()) or (stream and not _window_missing.is_empty()):
+			return 0
 	_active_center_acre = clamped_c
 	_active_radius = maxi(1, radius)
-
-	var wanted: Dictionary = {}
+	_window_missing.clear()
+	_window_requested_us = Time.get_ticks_usec()
+	_window_required = Rect2i()
 	var built_count := 0
 	for az in range(maxi(0, clamped_c.y - _active_radius), mini(IsleTileMapScript.ACRES_Z, clamped_c.y + _active_radius + 1)):
 		for ax in range(maxi(0, clamped_c.x - _active_radius), mini(IsleTileMapScript.ACRES_X, clamped_c.x + _active_radius + 1)):
 			var key := Vector2i(ax, az)
-			wanted[key] = true
-			if not _chunks.has(key):
+			if not _is_chunk_ready(key, cur_s_code, cur_map_id, cur_map_epoch):
+				if stream:
+					_window_missing.append(key)
+					continue
 				rebuild_acre(ax, az)
 				built_count += 1
-			else:
-				var cd: Dictionary = _chunks[key] as Dictionary
-				var rn: Node3D = cd["root"] as Node3D
-				rn.visible = true
-				cd["visible"] = true
-				if not _is_chunk_ready(key, cur_s_code, cur_map_id, cur_map_epoch):
-					rebuild_acre(ax, az)
-					built_count += 1
-
-	for ak in _chunks.keys():
-		if not wanted.has(ak):
-			var cd: Dictionary = _chunks[ak] as Dictionary
-			var rn: Node3D = cd["root"] as Node3D
-			if rn != null and is_instance_valid(rn):
-				rn.visible = false
-			cd["visible"] = false
+			if _chunks.has(key):
+				_show_window_chunk(key)
+	if _stream_build != null and not _window_missing.has(_stream_build.key):
+		_cancel_stream_build()
+	if _window_missing.is_empty():
+		_hide_outside_window()
 	return built_count
+
+
+func _show_window_chunk(key: Vector2i) -> void:
+	var cd: Dictionary = _chunks[key]
+	cd.root.visible = true
+	cd.visible = true
+
+
+func _hide_outside_window() -> void:
+	for key: Vector2i in _chunks:
+		var delta := (key - _active_center_acre).abs()
+		if maxi(delta.x, delta.y) > _active_radius:
+			var cd: Dictionary = _chunks[key]
+			cd.visible = false
+			if not _capture_restore_chunks.has(cd):
+				cd.root.visible = false
+
+
+func has_pending_window() -> bool:
+	return not _window_missing.is_empty()
+
+
+func camera_ground_ready(focus: Vector3, half_span: Vector2) -> bool:
+	# Hold the last complete camera transform if a newly exposed acre is still being prepared.
+	var lo := IsleTileMapScript.world_to_cell(focus.x - half_span.x, focus.z - half_span.y)
+	var hi := IsleTileMapScript.world_to_cell(focus.x + half_span.x, focus.z + half_span.y)
+	var low := IsleTileMapScript.cell_to_acre(lo.x, lo.y)
+	var high := IsleTileMapScript.cell_to_acre(hi.x, hi.y)
+	_window_required = Rect2i(low, high - low + Vector2i.ONE)
+	for key in _window_missing:
+		if _window_required.has_point(key):
+			return false
+	return true
+
+
+func step_camera_stream(budget_us: int = STREAM_BUDGET_US) -> bool:
+	if _window_missing.is_empty() or budget_us <= 0:
+		return false
+	if tile_map == null or _pregen_map_id != tile_map.get_instance_id() or _pregen_map_epoch != tile_map.reset_epoch:
+		_cancel_stream_build()
+		_window_missing.clear()
+		return false
+	var next := _window_missing[0]
+	var best := INF
+	for key in _window_missing:
+		var score := key.distance_squared_to(_active_center_acre)
+		if _window_required.has_point(key):
+			score -= IsleTileMapScript.ACRES_X * IsleTileMapScript.ACRES_Z
+		if score < best:
+			best = score
+			next = key
+	# Give props time on alternate frames while only the outer buffer is missing.
+	if best >= 0:
+		_yield_outer = not _yield_outer
+		if _yield_outer:
+			return false
+	if is_chunk_ready(next) or _step_stream_build(next, budget_us):
+		_show_window_chunk(next)
+		_window_missing.erase(next)
+		if _window_missing.is_empty():
+			_hide_outside_window()
+	return true
 
 
 func ensure_route_ground(waypoints: Array[Vector3]) -> void:
@@ -1491,10 +1557,11 @@ func ensure_route_ground(waypoints: Array[Vector3]) -> void:
 		var cell := IsleTileMapScript.world_to_cell(point.x, point.z)
 		var acre := IsleTileMapScript.cell_to_acre(cell.x, cell.y)
 		if not _chunks.has(acre) and tile_map.in_bounds(cell.x, cell.y):
-			rebuild_acre(acre.x, acre.y)
-			if _chunks.has(acre):
-				_chunks[acre].root.visible = false
-				_chunks[acre].visible = false
+			var cd := _get_or_create_chunk(acre)
+			_replace_colliders(acre, cd)
+			cd.root.visible = false
+			cd.visible = false
+			_invalidate_chunk_visuals(acre)
 
 
 func show_capture_ground(focus: Vector3) -> void:

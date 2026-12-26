@@ -363,6 +363,46 @@ func _run_all() -> void:
 	)
 
 	# ------------------------------------------------------------------
+	# A cold zoom should keep the original nine acres visible while filling the outer sixteen.
+	chunks.clear_all_chunks()
+	chunks.set_active_window(start_acre, 1, true)
+	var immediate_count := chunks.set_active_window(start_acre, 2, false, true)
+	_assert(immediate_count == 0 and chunks.get_active_acre_count() == 9 and chunks.get_pregen_stats().window_missing == 16,
+		"Cold zoom enqueues its outer ring without synchronous geometry")
+	var near_edge := start_pos + Vector3(-15.0, 0.0, 0.0)
+	_assert(not chunks.camera_ground_ready(near_edge, Vector2(40, 20)) and chunks.camera_ground_ready(start_pos, Vector2(20, 20)),
+		"Only a camera revealing unbuilt terrain waits for the next slice")
+	chunks.step_camera_stream(100)
+	chunks.step_camera_stream(100)
+	var pending_count := chunks.get_pregen_stats().cancelled_builds as int
+	chunks.set_active_window(start_acre, 1, false, true)
+	_assert(not chunks.has_pending_window() and not chunks.has_stream_build() and chunks.get_pregen_stats().cancelled_builds > pending_count,
+		"Reversing a cold zoom cancels unneeded work")
+	chunks.set_active_window(start_acre, 2, false, true)
+	chunks.camera_ground_ready(near_edge, Vector2(40, 20))
+	chunks.step_camera_stream(100)
+	var old_path := kernel.tile_map.get_path(16, 48)
+	kernel.tile_map.set_path(16, 48, (old_path + 1) % 8)
+	chunks.step_camera_stream(100)
+	kernel.tile_map.set_path(16, 48, old_path)
+	var switched := chunks.get_pregen_stats().cancelled_builds as int
+	_assert(switched >= pending_count + 2 and not chunks.is_chunk_ready(Vector2i(1, 3)),
+		"A terrain edit discards partially emitted geometry before publication")
+	var stayed_visible := true
+	var max_delta := 0
+	for frame in 1200:
+		var active_before := chunks.get_active_acre_count()
+		chunks.step_camera_stream()
+		max_delta = maxi(max_delta, chunks.get_active_acre_count() - active_before)
+		stayed_visible = stayed_visible and _chunk_has_visual_mesh(chunks, start_acre) and _chunk_has_colliders(chunks, start_acre)
+		if not chunks.has_pending_window():
+			break
+	_assert(stayed_visible and max_delta == 1 and chunks.get_active_acre_count() == 25 and not chunks.has_pending_window(),
+		"Stationary cold zoom converges without dropping the previous terrain or collider", str(chunks.get_pregen_stats()))
+	chunks.set_active_window(start_acre, 1, false, true)
+	chunks.set_active_window(start_acre, 2, false, true)
+	_assert(not chunks.has_pending_window() and chunks.get_active_acre_count() == 25, "Warm zoom consumes no build slices")
+
 	# 6. Teleport / > 24m Jump Reset + Sync Fallback Zero Holes
 	# ------------------------------------------------------------------
 	print("-- 6. Teleport Reset & Sync Fallback --")
@@ -610,6 +650,7 @@ func _run_all() -> void:
 	_assert(
 		chunks._chunks.has(far_route_acre)
 		and _chunk_has_colliders(chunks, far_route_acre)
+		and not _chunk_has_visual_mesh(chunks, far_route_acre)
 		and not bool((chunks._chunks[far_route_acre] as Dictionary).get("visible", true)),
 		"ensure_route_ground populates hidden off-screen physics colliders"
 	)

@@ -1625,6 +1625,7 @@ func _mount_scene_objects() -> void:
 	camera_rig.name = "IsleCameraRig"
 	add_child(camera_rig)
 	camera_rig.setup(game, player_actor, world_props)
+	camera_rig.stream_ground_ready = _camera_ground_ready
 	camera_rig.camera_moved_acre.connect(_on_camera_moved_acre)
 	camera_rig.camera_zoom_changed.connect(_on_camera_zoom_changed)
 
@@ -2459,13 +2460,28 @@ func _get_visual_view_acre(fallback_acre: Vector2i) -> Vector2i:
 	return fallback_acre
 
 
+func _camera_ground_ready(step_changed: bool) -> bool:
+	if terrain_chunks == null:
+		return true
+	var focus := camera_rig.locked_target_pos
+	var cell := IsleTileMapScript.world_to_cell(focus.x, focus.z)
+	var acre := IsleTileMapScript.cell_to_acre(cell.x, cell.y)
+	if step_changed or acre != camera_rig.current_cam_acre:
+		if not _should_run_predictive_terrain_pregen():
+			return true
+		terrain_chunks.set_active_window(acre, _get_stream_radius(), false, true)
+	if not terrain_chunks.has_pending_window():
+		return true
+	return terrain_chunks.camera_ground_ready(focus, camera_rig.ground_view_half_span())
+
+
 func _on_camera_zoom_changed(_pixel_scale_step: int, _zoom_scale: float) -> void:
 	if is_interior_active():
 		return
 	var cam_acre := _get_visual_view_acre(IsleTileMapScript.cell_to_acre(56, 48))
 	var rad := _get_stream_radius()
 	if terrain_chunks != null:
-		terrain_chunks.set_active_window(cam_acre, rad)
+		terrain_chunks.set_active_window(cam_acre, rad, false, _should_run_predictive_terrain_pregen())
 	if world_props != null:
 		world_props.request_camera_stream(cam_acre, rad)
 
@@ -2475,7 +2491,7 @@ func _on_camera_moved_acre(acre: Vector2i) -> void:
 		return
 	var rad := _get_stream_radius()
 	if terrain_chunks != null:
-		terrain_chunks.set_active_window(acre, rad)
+		terrain_chunks.set_active_window(acre, rad, false, _should_run_predictive_terrain_pregen())
 	if world_props != null:
 		world_props.request_camera_stream(acre, rad)
 		if terrain_chunks != null and terrain_chunks.mat_ground != null and camera_rig != null:
@@ -5625,7 +5641,7 @@ func _process(delta: float) -> void:
 			_update_context_prompt(pc, delta, eq_frame)
 		if is_on_harbor():
 			_tick_harbor_nye_and_photo_runtime(delta)
-	if _should_run_predictive_terrain_pregen() and (world_props == null or not world_props.step_camera_stream()):
+	if _should_run_predictive_terrain_pregen() and not terrain_chunks.step_camera_stream() and (world_props == null or not world_props.step_camera_stream()):
 		var stream_rad := _get_stream_radius()
 		var tg_res := terrain_chunks.step_predictive_pregen(
 			camera_rig.locked_target_pos,

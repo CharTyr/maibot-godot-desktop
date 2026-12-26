@@ -139,11 +139,12 @@ def measure(page, scene):
     if scene == "idle":
         duration = 3000
         page.wait_for_timeout(duration)
-    elif scene in ("pan", "replay"):
-        duration = 7200
-        for key in "wdsa":
+    elif scene in ("pan", "replay", "sustained"):
+        duration = 60000 if scene == "sustained" else 7200
+        for elapsed in range(0, duration, 1800):
+            key = "wdsa"[(elapsed // 1800) % 4]
             page.keyboard.down(key)
-            page.wait_for_timeout(1800)
+            page.wait_for_timeout(min(1800, duration - elapsed))
             page.keyboard.up(key)
     elif scene == "zoom":
         duration = 2300
@@ -159,7 +160,7 @@ def measure(page, scene):
     return {source: summarize(data[source], duration - 200) for source in ("raf", "webgl")}
 
 
-def outdoors(page, direct):
+def outdoors(page, direct, minute=False):
     page.evaluate("mvBench.stalls = []")
     result = {}
     if not direct:
@@ -190,6 +191,8 @@ def outdoors(page, direct):
     page.evaluate("mvBench.observeCanvas()")
     for scene in ("idle", "pan", "replay", "zoom"):
         result[scene] = measure(page, scene)
+    if minute:
+        result["sustained"] = measure(page, "sustained")
     return result
 
 
@@ -246,7 +249,7 @@ def sample(context, url, args):
                 "args => args.every(arg => _mvEngine.config.args.includes(arg))", user_args):
             raise RuntimeError("Unexpected display, build or Godot arguments on the check-in page")
         row.update(seed=args.seed, sim_utc=args.sim_utc)
-    row.update(outdoors(page, direct))
+    row.update(outdoors(page, direct, args.minute))
     row["outdoor_rss_mib"] = renderer_rss(page)
     page.close()
     if errors:
@@ -263,6 +266,8 @@ def main():
     parser.add_argument("--seed", type=int, help="Open a fixed-seed check-in page after the startup pair")
     parser.add_argument("--sim-utc", type=int, help="Fixed UTC seconds with --seed (default 1798257600)")
     parser.add_argument("--chromium", help="Path to a full Chromium executable")
+    parser.add_argument("--headed", action="store_true", help="Use a visible browser on the target display")
+    parser.add_argument("--minute", action="store_true", help="Continue the outdoor camera route for 60 seconds")
     args = parser.parse_args()
     if args.runs < 1 or not (args.dist / "chunks-manifest.json").is_file():
         parser.error("Require --runs >= 1 and a built Web release")
@@ -279,11 +284,11 @@ def main():
                 # Incognito may not retain large .gzp entries.
                 with pw.chromium.launch_persistent_context(
                     "", channel="chromium", executable_path=args.chromium, args=["--enable-gpu"],
-                    viewport=VIEWPORT, device_scale_factor=args.dpr,
+                    viewport=VIEWPORT, device_scale_factor=args.dpr, headless=not args.headed,
                 ) as context:
                     row = sample(context, f"http://127.0.0.1:{server.server_port}/", args)
                     rows.append(row)
-                    print(json.dumps({"run": i + 1, "chrome": context.browser.version,
+                    print(json.dumps({"run": i + 1, "headed": args.headed, "chrome": context.browser.version,
                                       "system": platform.platform(), **row}), flush=True)
         finally:
             server.shutdown()
@@ -292,7 +297,10 @@ def main():
             values = [row[key] for row in rows]
             print(f"{key}: {median(values)} [{min(values)}, {max(values)}]")
     if len(rows) > 1:
-        for scene in ("idle", "pan", "replay", "zoom"):
+        scenes = ["idle", "pan", "replay", "zoom"]
+        if args.minute:
+            scenes.append("sustained")
+        for scene in scenes:
             for source in ("raf", "webgl"):
                 for key in ("fps", "p50_ms", "p95_ms", "p99_ms", "max_ms", "over_25ms", "over_50ms"):
                     values = [row[scene][source][key] for row in rows]

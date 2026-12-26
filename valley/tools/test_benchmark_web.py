@@ -43,7 +43,7 @@ class BenchmarkTests(unittest.TestCase):
                 patch.object(bench, "check_selector", side_effect=lambda page: events.append("empty")), \
                 patch.object(bench, "renderer_rss", return_value=12), \
                 patch.object(bench, "outdoors", side_effect=lambda *args: events.append("checkin") or {}):
-            bench.sample(context, "local", SimpleNamespace(dpr=2, seed=None))
+            bench.sample(context, "local", SimpleNamespace(dpr=2, seed=None, minute=False))
         self.assertEqual(events, ["cold", "empty", "close", "warm", "empty", "checkin", "close"])
 
     def test_cache_partial_hit_or_missing_chunk_is_invalid(self):
@@ -88,6 +88,15 @@ class BenchmarkTests(unittest.TestCase):
         self.assertEqual(events[0], 200)
         self.assertIn("mv:slot_ready", events[1])
         self.assertEqual(events[2:], [1090] * 5)
+
+    def test_minute_repeats_same_route_and_releases_final_key(self):
+        page = Mock()
+        page.evaluate.return_value = {"focused": True, "webgl": [0, 60000], "raf": [0, 60000]}
+        with patch.object(bench, "hud_visible", return_value=True):
+            bench.measure(page, "sustained")
+        self.assertEqual(sum(call.args[0] for call in page.wait_for_timeout.call_args_list), 60000)
+        self.assertEqual(page.keyboard.down.call_args_list, page.keyboard.up.call_args_list)
+        self.assertEqual("".join(call.args[0] for call in page.keyboard.down.call_args_list), "wdsa" * 8 + "wd")
 
     def test_distinguish_browser_ticks_and_canvas_draws(self):
         script = """

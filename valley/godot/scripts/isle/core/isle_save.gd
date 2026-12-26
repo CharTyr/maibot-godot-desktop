@@ -301,6 +301,32 @@ static func _collect_ugc_registry_hashes(ugc_m: Dictionary, out: Dictionary) -> 
 							out[lh] = true
 
 
+static func _collect_nook_miles_pending_tabletop_hashes(nm_m: Dictionary, out: Dictionary) -> void:
+	## Protects partially downloaded or pending recipient tabletop gift blobs from orphan sweep across restarts.
+	var ptg_v: Variant = nm_m.get("pending_tabletop_gifts", {})
+	if not (ptg_v is Dictionary):
+		return
+	for dk in (ptg_v as Dictionary).keys():
+		var rec_v: Variant = (ptg_v as Dictionary)[dk]
+		if not (rec_v is Dictionary):
+			continue
+		var bref_v: Variant = (rec_v as Dictionary).get("box_ref", null)
+		if not (bref_v is Dictionary):
+			continue
+		var bref := bref_v as Dictionary
+		for single_k in ["manifest_hash", "box_version_hash", "appearance_bp_hash"]:
+			var sh := String(bref.get(single_k, "")).strip_edges().to_lower()
+			if _is_sha256_hex(sh):
+				out[sh] = true
+		for list_k in ["sketch_bundle_hashes", "layout_bundle_hashes"]:
+			var lv: Variant = bref.get(list_k, [])
+			if lv is Array:
+				for hv in (lv as Array):
+					var lh := String(hv).strip_edges().to_lower()
+					if _is_sha256_hex(lh):
+						out[lh] = true
+
+
 func collect_slot_ugc_hashes(slot_name: String) -> Dictionary:
 	## Collects the UNION of bp_hashes & tabletop box bundle hashes referenced by BOTH valid primary AND valid backup saves so orphan sweep NEVER deletes backup/primary blueprints or tabletop bundles!
 	var keep: Dictionary = {}
@@ -314,6 +340,8 @@ func collect_slot_ugc_hashes(slot_name: String) -> Dictionary:
 		var mods := w.get("modules", {}) as Dictionary
 		var ugc_m := mods.get("ugc_registry", {}) as Dictionary
 		_collect_ugc_registry_hashes(ugc_m, keep)
+		var nm_m := mods.get("nook_miles", {}) as Dictionary if (mods.get("nook_miles") is Dictionary) else {}
+		_collect_nook_miles_pending_tabletop_hashes(nm_m, keep)
 	return keep
 
 

@@ -1345,3 +1345,219 @@ static func get_game_def(box: Dictionary, game_id: String) -> Dictionary:
 		if gv is Dictionary and String((gv as Dictionary).get("game_id", "")) == game_id:
 			return (gv as Dictionary).duplicate(true)
 	return {}
+
+
+# ==============================================================================
+# Type-Safe Seat Key & Wire View Normalization (Godot <-> Harbor Worker TS)
+# Never calls `String(num)` on int/float/null!
+# ==============================================================================
+static func _safe_str(v: Variant, fallback: String = "") -> String:
+	if v == null:
+		return fallback
+	if v is String:
+		return (v as String)
+	return str(v)
+
+
+static func normalize_seat_key(raw_v: Variant, fallback_idx: int = -1) -> String:
+	if raw_v == null:
+		return ("seat_%d" % fallback_idx) if fallback_idx >= 0 else ""
+	if raw_v is String:
+		var s := (raw_v as String).strip_edges()
+		if s.is_empty():
+			return ("seat_%d" % fallback_idx) if fallback_idx >= 0 else ""
+		if s == "draw":
+			return "draw"
+		if s.is_valid_int():
+			var iv := int(s)
+			return ("seat_%d" % iv) if iv >= 0 else (("seat_%d" % fallback_idx) if fallback_idx >= 0 else "")
+		if s.is_valid_float():
+			var fv := float(s)
+			if is_finite(fv) and not is_nan(fv) and absf(fv - roundf(fv)) < 0.000001 and fv >= 0.0:
+				return "seat_%d" % int(roundf(fv))
+		return s
+	if raw_v is int:
+		var iv2 := int(raw_v)
+		return ("seat_%d" % iv2) if iv2 >= 0 else (("seat_%d" % fallback_idx) if fallback_idx >= 0 else "")
+	if raw_v is float:
+		var fv2 := float(raw_v)
+		if is_finite(fv2) and not is_nan(fv2) and fv2 >= 0.0:
+			return "seat_%d" % int(roundf(fv2))
+		return ("seat_%d" % fallback_idx) if fallback_idx >= 0 else ""
+	var s_any := str(raw_v).strip_edges()
+	if s_any.is_empty() and fallback_idx >= 0:
+		return "seat_%d" % fallback_idx
+	return s_any
+
+
+static func normalize_wire_view(raw_view: Dictionary) -> Dictionary:
+	## Normalizes both Godot IsleTabletopEngine.build_view_for(...) and Harbor Worker TS
+	## `table_view` payloads into one strictly type-safe Dictionary where every seat reference
+	## (`seats[*].seat_id`, `turn_seat`, `winner`, `pieces[*].owner_seat`, `legal_actions[*].targets`)
+	## is a clean `"seat_N"` String (preserving `my_seat_id = null` for spectators!).
+	if raw_view.is_empty():
+		return {}
+	var v := raw_view.duplicate(true)
+
+	# 1. Normalize board_stops / stops
+	if not v.has("board_stops") and v.get("stops") is Array:
+		var bs: Array = []
+		for sv in (v["stops"] as Array):
+			if sv is Dictionary:
+				var sd := sv as Dictionary
+				var st_id := _safe_str(sd.get("id", "")).strip_edges()
+				var nbs_out: Array[String] = []
+				var raw_nbs: Variant = sd.get("next", sd.get("neighbours", []))
+				if raw_nbs is Array:
+					for nv in (raw_nbs as Array):
+						nbs_out.append(_safe_str(nv).strip_edges())
+				var tags_out: Array[String] = []
+				var raw_tags: Variant = sd.get("tags", sd.get("terrain_tags", []))
+				if raw_tags is Array:
+					for tv in (raw_tags as Array):
+						tags_out.append(_safe_str(tv).strip_edges())
+				bs.append({
+					"id": st_id,
+					"name": _safe_str(sd.get("label", sd.get("name", st_id))),
+					"pos": [float(sd.get("x", 0.0)), float(sd.get("y", 0.3)), float(sd.get("z", 0.0))],
+					"neighbours": nbs_out,
+					"terrain_tags": tags_out,
+				})
+		v["board_stops"] = bs
+
+	# 2. Basic scalar fields
+	if not v.has("state_rev") and v.has("rev"):
+		v["state_rev"] = int(v["rev"])
+	if not v.has("turn_number") and v.has("round"):
+		v["turn_number"] = int(v["round"])
+	if not v.has("game_name") and v.has("game_title"):
+		v["game_name"] = _safe_str(v["game_title"])
+	if not v.has("dice") and v.get("dice_odds") is Dictionary:
+		v["dice"] = (v["dice_odds"] as Dictionary).duplicate(true)
+	if not v.has("last_roll") and v.get("last_dice") is Dictionary:
+		v["last_roll"] = (v["last_dice"] as Dictionary).duplicate(true)
+
+	# 3. Normalize seats[*] and build canonical scores map
+	var norm_scores: Dictionary = {}
+	if v.get("scores") is Dictionary:
+		var raw_sc := v["scores"] as Dictionary
+		for sc_k in raw_sc.keys():
+			var sc_sk := normalize_seat_key(sc_k)
+			if not sc_sk.is_empty():
+				norm_scores[sc_sk] = int(raw_sc[sc_k])
+	if v.get("seats") is Array:
+		var raw_seats := v["seats"] as Array
+		var out_seats: Array = []
+		for si in range(raw_seats.size()):
+			var sv2: Variant = raw_seats[si]
+			if not (sv2 is Dictionary):
+				continue
+			var sd2 := (sv2 as Dictionary).duplicate(true)
+			var raw_sid: Variant = sd2.get("seat_id", null)
+			var slot_i := int(sd2.get("slot_index", int(raw_sid) if (raw_sid is int or raw_sid is float) else si))
+			var sk := normalize_seat_key(sd2.get("seat_key", raw_sid), slot_i)
+			sd2["seat_key"] = sk
+			sd2["seat_id"] = sk
+			sd2["slot_index"] = slot_i
+			if sd2.has("player_id"):
+				sd2["player_id"] = _safe_str(sd2["player_id"]).strip_edges()
+			if sd2.has("fp_id"):
+				sd2["fp_id"] = _safe_str(sd2["fp_id"]).strip_edges()
+			var dnm := _safe_str(sd2.get("display_name", sd2.get("name", sk))).strip_edges()
+			sd2["display_name"] = dnm
+			sd2["name"] = _safe_str(sd2.get("name", dnm)).strip_edges()
+			if not norm_scores.has(sk):
+				norm_scores[sk] = int(sd2.get("score", 0))
+			out_seats.append(sd2)
+		v["seats"] = out_seats
+	v["scores"] = norm_scores
+
+	# 4. Normalize viewer seat (`my_seat_id` remains null for spectators!)
+	var viewer_role := _safe_str(v.get("viewer_role", "")).strip_edges().to_lower()
+	var my_sk := normalize_seat_key(v.get("my_seat_key", v.get("my_seat_id", null)))
+	if viewer_role == "spectator" or my_sk.is_empty():
+		v["my_seat_id"] = null
+		v["my_seat_key"] = ""
+	else:
+		v["my_seat_id"] = my_sk
+		v["my_seat_key"] = my_sk
+
+	# 5. Normalize turn_seat & winner
+	var turn_raw: Variant = v.get("turn_seat_key", v.get("turn_seat", v.get("turn_seat_id", null)))
+	var turn_sk := normalize_seat_key(turn_raw)
+	v["turn_seat"] = turn_sk
+	v["turn_seat_key"] = turn_sk
+	if v.has("turn_seat_id") and v["turn_seat_id"] != null:
+		v["turn_seat_id"] = turn_sk
+
+	if v.has("winner"):
+		var win_v: Variant = v["winner"]
+		if win_v == null:
+			v["winner"] = ""
+		else:
+			v["winner"] = normalize_seat_key(win_v)
+
+	if not v.has("is_my_turn"):
+		v["is_my_turn"] = (not my_sk.is_empty()) and (viewer_role != "spectator") and (my_sk == turn_sk)
+	elif viewer_role == "spectator":
+		v["is_my_turn"] = false
+
+	# 6. Normalize pieces[*].owner_seat
+	if v.get("pieces") is Array:
+		var out_pieces: Array = []
+		for pv in (v["pieces"] as Array):
+			if not (pv is Dictionary):
+				continue
+			var pd := (pv as Dictionary).duplicate(true)
+			var owner_raw: Variant = pd.get("owner_seat", pd.get("owner_seat_key", pd.get("owner_seat_id", null)))
+			var owner_sk := normalize_seat_key(owner_raw)
+			pd["owner_seat"] = owner_sk
+			pd["owner_seat_id"] = owner_sk
+			var puid := _safe_str(pd.get("uid", pd.get("id", ""))).strip_edges()
+			if not puid.is_empty():
+				pd["uid"] = puid
+			out_pieces.append(pd)
+		v["pieces"] = out_pieces
+
+	# 7. Normalize legal_actions[*].targets & seat_id
+	if v.get("legal_actions") is Array:
+		var out_la: Array = []
+		for lav in (v["legal_actions"] as Array):
+			if not (lav is Dictionary):
+				continue
+			var lad := (lav as Dictionary).duplicate(true)
+			if lad.has("seat_id") and lad["seat_id"] != null:
+				lad["seat_id"] = normalize_seat_key(lad["seat_id"])
+			if lad.get("targets") is Array:
+				var tk_s := _safe_str(lad.get("target_kind", "")).strip_edges().to_lower()
+				var out_t: Array[String] = []
+				for tv2 in (lad["targets"] as Array):
+					if tk_s == "player" or tv2 is int or tv2 is float:
+						var t_sk := normalize_seat_key(tv2)
+						if not t_sk.is_empty():
+							out_t.append(t_sk)
+					else:
+						var t_s := _safe_str(tv2).strip_edges()
+						if not t_s.is_empty():
+							out_t.append(t_s)
+				lad["targets"] = out_t
+			out_la.append(lad)
+		v["legal_actions"] = out_la
+
+	# 8. Normalize table_cards[*].played_by & last_roll.seat_id
+	if v.get("table_cards") is Array:
+		var out_tc: Array = []
+		for tcv in (v["table_cards"] as Array):
+			if tcv is Dictionary:
+				var tcd := (tcv as Dictionary).duplicate(true)
+				if tcd.has("played_by") and tcd["played_by"] != null:
+					tcd["played_by"] = normalize_seat_key(tcd["played_by"])
+				out_tc.append(tcd)
+		v["table_cards"] = out_tc
+	if v.get("last_roll") is Dictionary and (v["last_roll"] as Dictionary).has("seat_id"):
+		var lr := (v["last_roll"] as Dictionary).duplicate(true)
+		if lr["seat_id"] != null:
+			lr["seat_id"] = normalize_seat_key(lr["seat_id"])
+		v["last_roll"] = lr
+
+	return v

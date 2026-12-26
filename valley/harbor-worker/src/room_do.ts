@@ -82,6 +82,7 @@ import {
   createTabletopSession,
   isWhitelistedWorldEvent,
   startTabletopSession,
+  validateRemixAgainstParent,
   validateTabletopBoxManifest,
 } from "./tabletop_engine";
 
@@ -3240,6 +3241,58 @@ export class RoomDO implements DurableObject {
       const manifest = validated.manifest;
       if (!manifest.games.some((g) => g.id === gameId)) {
         this.sendJson(ws, { t: "error", code: "game_not_found", game_id: gameId });
+        return;
+      }
+
+      // 1b. Trusted server-side parent remix lineage & license inheritance verification
+      const forkedFromHash = manifest.lineage?.forked_from_hash?.trim().toLowerCase() ?? "";
+      if (forkedFromHash.length > 0) {
+        const parentBlob = await this.fetchLobbyBlobText(forkedFromHash);
+        if (!parentBlob.ok) {
+          this.sendJson(ws, {
+            t: "error",
+            code: "remix_parent_not_found",
+            hash: forkedFromHash,
+          });
+          return;
+        }
+        let rawParent: unknown;
+        try {
+          rawParent = JSON.parse(parentBlob.text);
+        } catch {
+          this.sendJson(ws, {
+            t: "error",
+            code: "remix_parent_not_found",
+            hash: forkedFromHash,
+          });
+          return;
+        }
+        const parentValidated = validateTabletopBoxManifest(rawParent);
+        if (!parentValidated.ok) {
+          this.sendJson(ws, {
+            t: "error",
+            code: "invalid_remix_lineage",
+            detail: parentValidated.error,
+            message: parentValidated.detail ?? parentValidated.error,
+          });
+          return;
+        }
+        const remixCheck = validateRemixAgainstParent(parentValidated.manifest, manifest, forkedFromHash);
+        if (!remixCheck.ok) {
+          this.sendJson(ws, {
+            t: "error",
+            code: "invalid_remix_lineage",
+            detail: remixCheck.error,
+            message: remixCheck.detail ?? remixCheck.error,
+          });
+          return;
+        }
+      } else if (manifest.lineage && manifest.lineage.ancestors.length > 0) {
+        this.sendJson(ws, {
+          t: "error",
+          code: "invalid_remix_lineage",
+          detail: "ancestors_without_forked_from_hash",
+        });
         return;
       }
 

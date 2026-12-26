@@ -1499,6 +1499,7 @@ func receive_gifted_tabletop_box(
 			local_id = "%s_gift_%s" % [local_id, m_hash.substr(0, 6)]
 	var meta := _make_tabletop_box_meta(sealed, m_hash, "gifted", false, day_key, "", giver_fp, giver_name, app_stored)
 	meta["box_id"] = local_id
+	meta["physical_transferred"] = false
 	tabletop_boxes[local_id] = meta
 	return {
 		"ok": true,
@@ -1509,6 +1510,16 @@ func receive_gifted_tabletop_box(
 		"can_edit": false,
 		"original_author_fp": String((sealed["lineage"] as Dictionary).get("original_author_fp", "")),
 	}
+
+
+func mark_tabletop_box_gifted_out(box_id: String) -> bool:
+	var clean_id := box_id.strip_edges()
+	if clean_id.is_empty() or not tabletop_boxes.has(clean_id):
+		return false
+	var meta := (tabletop_boxes[clean_id] as Dictionary).duplicate(true)
+	meta["physical_transferred"] = true
+	tabletop_boxes[clean_id] = meta
+	return true
 
 
 func ensure_starter_tidebridge_box(day_key: int = 0) -> Dictionary:

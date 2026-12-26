@@ -77,13 +77,115 @@ const PLAY_DOCK_TABS_BASE: Array[Dictionary] = [
 	{"id": "log", "label": "记录"},
 ]
 
-const RULE_EVENT_PRESETS: Array[Dictionary] = [
-	{"event": "world_tide_changed", "label": "潮汐变化时", "cond": [{"op": "world_tide_is", "value": "high"}], "actions": [{"op": "add_stop_tag", "stop_id": "stop_14", "tag": "high_tide_closed"}]},
-	{"event": "world_weather_changed", "label": "天气变化时", "cond": [{"op": "world_weather_is", "value": "rain"}], "actions": [{"op": "emit_public_notice", "text": "细雨落上棋盘"}]},
-	{"event": "stop_enter", "label": "进入格位时", "cond": [{"op": "stop_has_tag", "tag": "lighthouse"}], "actions": [{"op": "add_score", "delta": 2}]},
-	{"event": "dice_roll", "label": "掷出骰子时", "cond": [{"op": "dice_tag_has", "tag": "wind"}], "actions": [{"op": "add_score", "delta": 1}]},
-	{"event": "card_play", "label": "打出卡牌时", "cond": [], "actions": [{"op": "emit_public_notice", "text": "卡牌效果生效"}]},
+const STUDIO_TERRAIN_TAGS: PackedStringArray = [
+	"plain",
+	"pier",
+	"bridge",
+	"beacon",
+	"lighthouse",
+	"high_tide_closed",
 ]
+
+const TERRAIN_TAG_LABELS := {
+	"plain": "平地",
+	"pier": "码头",
+	"bridge": "木桥",
+	"beacon": "航标",
+	"lighthouse": "灯塔",
+	"high_tide_closed": "涨潮封路",
+}
+
+const SKILL_EFFECT_OPS: PackedStringArray = [
+	"add_score",
+	"add_piece_attr",
+	"add_stop_tag",
+	"remove_stop_tag",
+	"draw_card",
+	"set_dice_mod",
+]
+
+const CARD_EFFECT_OPS: PackedStringArray = [
+	"add_score",
+	"add_piece_attr",
+	"add_stop_tag",
+	"remove_stop_tag",
+	"set_dice_mod",
+	"draw_card",
+	"discard_card",
+]
+
+const STUDIO_RULE_EVENTS: PackedStringArray = [
+	"game_start",
+	"turn_start",
+	"piece_move",
+	"piece_skill",
+	"card_play",
+	"dice_roll",
+	"stop_enter",
+	"table_answer_submitted",
+	"world_weather_changed",
+	"world_tide_changed",
+	"world_time_phase",
+	"world_actor_emote",
+	"world_actor_action",
+]
+
+const STUDIO_RULE_COND_OPS: PackedStringArray = [
+	"none",
+	"stop_has_tag",
+	"piece_attr_cmp",
+	"score_cmp",
+	"var_cmp",
+	"dice_face_is",
+	"world_weather_is",
+	"world_tide_is",
+	"hand_count_cmp",
+]
+
+const RULE_COND_LABELS := {
+	"none": "无条件",
+	"stop_has_tag": "格位含标",
+	"piece_attr_cmp": "棋子体力",
+	"score_cmp": "本席分数",
+	"var_cmp": "局势计数",
+	"dice_face_is": "掷出骰面",
+	"world_weather_is": "海湾天气",
+	"world_tide_is": "潮汐状态",
+	"hand_count_cmp": "手牌数量",
+}
+
+const STUDIO_RULE_ACTION_OPS: PackedStringArray = [
+	"add_score",
+	"add_piece_attr",
+	"draw_card",
+	"add_stop_tag",
+	"remove_stop_tag",
+	"set_dice_mod",
+	"add_var",
+	"skip_next_turn",
+	"emit_public_notice",
+	"declare_winner",
+]
+
+const RULE_ACTION_LABELS := {
+	"add_score": "加分",
+	"add_piece_attr": "改体力",
+	"draw_card": "摸牌",
+	"add_stop_tag": "添地形标",
+	"remove_stop_tag": "去地形标",
+	"set_dice_mod": "改骰率",
+	"add_var": "改局势",
+	"skip_next_turn": "跳下回合",
+	"emit_public_notice": "发提示",
+	"declare_winner": "判胜",
+	"discard_card": "弃对手牌",
+}
+
+const WEATHER_VALUES: PackedStringArray = ["clear", "rain", "breeze", "snow"]
+const WEATHER_LABELS := {"clear": "晴", "rain": "雨", "breeze": "微风", "snow": "雪"}
+const TIDE_VALUES: PackedStringArray = ["low", "mid", "high"]
+const TIDE_LABELS := {"low": "退潮", "mid": "平潮", "high": "涨潮"}
+const STUDIO_CMP_OPS: PackedStringArray = [">=", "==", "<=", ">", "<", "!="]
 
 var ugc_registry: Variant = null
 var tabletop_bridge: Variant = null
@@ -93,6 +195,7 @@ var local_player_id: String = "local_player"
 var local_display_name: String = "旅人"
 var current_venue: String = "home_outdoor"
 var on_harbor_mode: bool = false
+var pocket_availability_provider: Callable = Callable()
 
 var is_open: bool = false
 var screen_mode: String = "lobby" # "lobby" | "play" | "studio"
@@ -134,6 +237,20 @@ var _studio_kit_subtab: String = "dice" # "piece" | "card" | "dice"
 var _studio_game_idx: int = 0
 var _draft_box: Dictionary = {}
 var _studio_error: String = ""
+var _studio_selected_stop_idx: int = 0
+var _studio_selected_terrain_tag: String = "beacon"
+var _studio_selected_sketch_idx: int = 0
+var _studio_selected_piece_idx: int = 0
+var _studio_selected_card_idx: int = 0
+var _studio_editing_rule_idx: int = -1
+var _rule_draft_event: String = "stop_enter"
+var _rule_draft_cond_op: String = "stop_has_tag"
+var _rule_draft_cond_cmp: String = ">="
+var _rule_draft_cond_param: String = "beacon"
+var _rule_draft_cond_val: int = 1
+var _rule_draft_act_op: String = "add_score"
+var _rule_draft_act_param: String = "beacon"
+var _rule_draft_act_val: int = 2
 
 # Embedded Controls
 var board_stage: Board3DScript = null
@@ -365,6 +482,20 @@ func open_studio(mode: String = "new", source_box_id: String = "") -> Dictionary
 	_studio_game_idx = 0
 	_studio_scroll = 0.0
 	_is_playtest_session = false
+	_studio_selected_stop_idx = 0
+	_studio_selected_terrain_tag = "beacon"
+	_studio_selected_sketch_idx = 0
+	_studio_selected_piece_idx = 0
+	_studio_selected_card_idx = 0
+	_studio_editing_rule_idx = -1
+	_rule_draft_event = "stop_enter"
+	_rule_draft_cond_op = "stop_has_tag"
+	_rule_draft_cond_cmp = ">="
+	_rule_draft_cond_param = "beacon"
+	_rule_draft_cond_val = 1
+	_rule_draft_act_op = "add_score"
+	_rule_draft_act_param = "beacon"
+	_rule_draft_act_val = 2
 
 	if mode == "edit":
 		var loaded := _load_box_for_studio(source_box_id)
@@ -454,11 +585,37 @@ func update_live_view(view: Dictionary) -> void:
 	if view.is_empty():
 		return
 	_active_view = _normalize_view(view)
-	if not String(_active_view.get("table_id", "")).is_empty():
-		_active_table_id = String(_active_view["table_id"])
-	var mode_s := String(_active_view.get("play_mode", "rules"))
+	var view_tid := Schema._safe_str(_active_view.get("table_id", "")).strip_edges()
+	if not view_tid.is_empty():
+		_active_table_id = view_tid
+	var mode_s := Schema._safe_str(_active_view.get("play_mode", "rules"))
 	if mode_s != "free" and _play_dock_tab == "free":
 		_play_dock_tab = "hand"
+
+	# Auto-transition from Lobby -> Play when an active live match table_view arrives!
+	if is_open and screen_mode == "lobby":
+		var v_status := Schema._safe_str(_active_view.get("status", "")).strip_edges().to_lower()
+		var v_rev := int(_active_view.get("state_rev", 0))
+		var v_role := Schema._safe_str(_active_view.get("viewer_role", "")).strip_edges().to_lower()
+		var v_in_table := (not _get_my_seat_id().is_empty()) or (v_role == "spectator")
+		if v_status == "playing" or (v_rev > 0 and v_in_table):
+			screen_mode = "play"
+			_show_manual_sheet = false
+			_selected_piece_uid = ""
+			_pending_action_kind = ""
+			_pending_card_uid = ""
+			_pending_card_target_kind = "none"
+			_dock_scroll = 0.0
+			if _selected_box_assembled.is_empty():
+				var v_bid := Schema._safe_str(_active_view.get("box_id", "")).strip_edges()
+				if not v_bid.is_empty() and ugc_registry != null and ugc_registry.has_method("get_tabletop_box_bundle_set"):
+					var loaded_b: Dictionary = ugc_registry.call("get_tabletop_box_bundle_set", v_bid) as Dictionary
+					if bool(loaded_b.get("ok", false)):
+						_selected_box_assembled = (loaded_b["assembled_box"] as Dictionary).duplicate(true)
+			if board_stage != null and not _selected_box_assembled.is_empty():
+				board_stage.bind_assets(catalog, db)
+				board_stage.set_box_manifest(_selected_box_assembled, catalog, db)
+
 	_sync_board_highlights()
 	if is_open:
 		_compute_layout()
@@ -472,46 +629,7 @@ func set_status_message(msg: String) -> void:
 
 
 func _normalize_view(raw_v: Dictionary) -> Dictionary:
-	## Normalizes both Godot IsleTabletopEngine.build_view_for(...) and Harbor TS buildViewFor(...)
-	## into one consistent shape for UI rendering.
-	var v := raw_v.duplicate(true)
-	if not v.has("board_stops") and v.get("stops") is Array:
-		var bs: Array = []
-		for sv in (v["stops"] as Array):
-			if sv is Dictionary:
-				var sd := sv as Dictionary
-				bs.append({
-					"id": String(sd.get("id", "")),
-					"name": String(sd.get("label", sd.get("name", sd.get("id", "")))),
-					"pos": [float(sd.get("x", 0.0)), float(sd.get("y", 0.3)), float(sd.get("z", 0.0))],
-					"neighbours": (sd.get("next", sd.get("neighbours", [])) as Array).duplicate(),
-					"terrain_tags": (sd.get("tags", sd.get("terrain_tags", [])) as Array).duplicate(),
-				})
-		v["board_stops"] = bs
-	if not v.has("state_rev") and v.has("rev"):
-		v["state_rev"] = int(v["rev"])
-	if not v.has("turn_number") and v.has("round"):
-		v["turn_number"] = int(v["round"])
-	if not v.has("game_name") and v.has("game_title"):
-		v["game_name"] = String(v["game_title"])
-	if not v.has("dice") and v.get("dice_odds") is Dictionary:
-		v["dice"] = (v["dice_odds"] as Dictionary).duplicate(true)
-	if not v.has("last_roll") and v.get("last_dice") is Dictionary:
-		v["last_roll"] = (v["last_dice"] as Dictionary).duplicate(true)
-	if not v.has("scores") and v.get("seats") is Array:
-		var sc: Dictionary = {}
-		for sv2 in (v["seats"] as Array):
-			if sv2 is Dictionary:
-				var s2 := sv2 as Dictionary
-				var sid_s := str(s2.get("seat_id", ""))
-				sc[sid_s] = int(s2.get("score", 0))
-		v["scores"] = sc
-	if not v.has("turn_seat") and v.has("turn_seat_id") and v["turn_seat_id"] != null:
-		v["turn_seat"] = str(v["turn_seat_id"])
-	if not v.has("is_my_turn"):
-		var ms := str(v.get("my_seat_id", "")) if v.get("my_seat_id") != null else ""
-		v["is_my_turn"] = (not ms.is_empty()) and (ms == str(v.get("turn_seat", "")))
-	return v
+	return Schema.normalize_wire_view(raw_v)
 
 
 func _reload_box_library(focus_box_id: String = "") -> void:
@@ -746,21 +864,11 @@ func _hide_all_line_edits() -> void:
 # Play Interaction & Target Selection
 # ==============================================================================
 func _get_my_seat_id() -> String:
-	var sk: Variant = _active_view.get("my_seat_key", "")
-	if sk is String and not (sk as String).strip_edges().is_empty():
-		return (sk as String).strip_edges()
-	var v: Variant = _active_view.get("my_seat_id", null)
-	if v == null:
-		return ""
-	if v is String:
-		return (v as String).strip_edges()
-	if v is int or v is float:
-		return "seat_%d" % int(v)
-	return str(v).strip_edges()
+	return Schema.normalize_seat_key(_active_view.get("my_seat_key", _active_view.get("my_seat_id", null)))
 
 
 func _is_spectator() -> bool:
-	if String(_active_view.get("viewer_role", "")) == "spectator":
+	if Schema._safe_str(_active_view.get("viewer_role", "")) == "spectator":
 		return true
 	return _get_my_seat_id().is_empty()
 
@@ -821,7 +929,9 @@ func _maybe_takeover_before_human_action() -> int:
 	for sv in (_active_view.get("seats", []) as Array):
 		if sv is Dictionary:
 			var sd := sv as Dictionary
-			if String(sd.get("seat_id", "")) == my_seat or String(sd.get("player_id", "")) == local_player_id:
+			var sd_seat := Schema.normalize_seat_key(sd.get("seat_key", sd.get("seat_id", null)))
+			var sd_pid := Schema._safe_str(sd.get("player_id", sd.get("fp_id", ""))).strip_edges()
+			if sd_seat == my_seat or (not local_player_id.is_empty() and sd_pid == local_player_id):
 				was_agent = bool(sd.get("is_agent", false))
 				cur_gen = int(sd.get("control_gen", 0))
 				break
@@ -912,8 +1022,10 @@ func _on_board_stop_clicked(stop_id: String) -> void:
 	var my_seat := _get_my_seat_id()
 	var my_pieces: Array[String] = []
 	for pv in (_active_view.get("pieces", []) as Array):
-		if pv is Dictionary and String((pv as Dictionary).get("owner_seat", (pv as Dictionary).get("owner_seat_id", ""))) == my_seat:
-			my_pieces.append(String((pv as Dictionary).get("uid", (pv as Dictionary).get("id", ""))))
+		if pv is Dictionary:
+			var p_owner := Schema.normalize_seat_key((pv as Dictionary).get("owner_seat", (pv as Dictionary).get("owner_seat_key", (pv as Dictionary).get("owner_seat_id", null))))
+			if p_owner == my_seat:
+				my_pieces.append(Schema._safe_str((pv as Dictionary).get("uid", (pv as Dictionary).get("id", ""))))
 	if my_pieces.size() == 1:
 		var op_d := "free_move_piece" if mode == "free" else "move_piece"
 		_dispatch_game_action({"op": op_d, "piece_uid": my_pieces[0], "to_stop": stop_id})
@@ -932,7 +1044,7 @@ func _submit_answer_from_input() -> void:
 # ==============================================================================
 # Isolated Studio Playtest (ZERO mutation of original or draft box!)
 # ==============================================================================
-func _launch_studio_playtest(mode: String) -> Dictionary:
+func _launch_studio_playtest(mode: String, rng_seed: int = 0) -> Dictionary:
 	var val_r := _validate_studio_draft()
 	if not bool(val_r.get("ok", false)):
 		_studio_error = String(val_r.get("msg", "桌游草稿校验未通过"))
@@ -950,7 +1062,7 @@ func _launch_studio_playtest(mode: String) -> Dictionary:
 	if mode == "rules" and min_p >= 2:
 		seats.append({"seat_id": "seat_1", "player_id": "playtest_partner", "display_name": "试玩对手", "is_agent": true})
 	_playtest_engine = EngineScript.new()
-	var sr := _playtest_engine.start_session(_playtest_box_clone, gid, mode, seats, 20261226, "tbl_playtest")
+	var sr := _playtest_engine.start_session(_playtest_box_clone, gid, mode, seats, rng_seed, "tbl_playtest")
 	if not bool(sr.get("ok", false)):
 		_studio_error = "试玩启动失败：%s" % String(sr.get("error", ""))
 		queue_redraw()
@@ -1141,23 +1253,32 @@ func _layout_lobby_screen(is_tiny: bool) -> void:
 	var perms := _compute_effective_permissions(_selected_box_assembled, _selected_box_meta)
 	var has_active: bool = (tabletop_bridge != null and tabletop_bridge.has_method("has_active_table") and bool(tabletop_bridge.call("has_active_table"))) or (not _active_table_id.is_empty() and _is_remote_harbor_table)
 
-	# Row 1: Primary Open/Resume + Start (if lobby) + Pocket
+	# Row 1: Primary Open/Resume + Start (if lobby) + Pocket (strictly gated for play_only conservation!)
+	var take_info := _resolve_take_pocket_availability()
+	var can_take_pocket := bool(take_info.get("can_take", false))
+	var take_label := String(take_info.get("label", "收入口袋"))
 	var active_lobby_tid := ""
-	if not _active_table_id.is_empty() and String(_active_view.get("status", "")) == "lobby":
+	if not _active_table_id.is_empty() and Schema._safe_str(_active_view.get("status", "")) == "lobby":
 		active_lobby_tid = _active_table_id
 	elif tabletop_bridge != null and tabletop_bridge.has_method("get_table_summary"):
 		var s_cur: Dictionary = tabletop_bridge.call("get_table_summary", "") as Dictionary
 		if String(s_cur.get("status", "")) == "lobby":
 			active_lobby_tid = String(s_cur.get("table_id", ""))
-	if not active_lobby_tid.is_empty():
+	if not active_lobby_tid.is_empty() and can_take_pocket:
 		var w3 := floorf((dw - M.SP_4 * 2.0) / 3.0)
 		_register_hit("open_or_resume", Rect2(dx, row1_y, w3, btn_h), {"has_active": has_active})
 		_register_hit("start_lobby_match", Rect2(dx + w3 + M.SP_4, row1_y, w3, btn_h), {"table_id": active_lobby_tid})
-		_register_hit("take_pocket", Rect2(dx + (w3 + M.SP_4) * 2.0, row1_y, dw - (w3 + M.SP_4) * 2.0, btn_h))
-	else:
+		_register_hit("take_pocket", Rect2(dx + (w3 + M.SP_4) * 2.0, row1_y, dw - (w3 + M.SP_4) * 2.0, btn_h), {"label": take_label})
+	elif not active_lobby_tid.is_empty():
+		var w2 := floorf((dw - M.SP_4) * 0.5)
+		_register_hit("open_or_resume", Rect2(dx, row1_y, w2, btn_h), {"has_active": has_active})
+		_register_hit("start_lobby_match", Rect2(dx + w2 + M.SP_4, row1_y, dw - w2 - M.SP_4, btn_h), {"table_id": active_lobby_tid})
+	elif can_take_pocket:
 		var primary_w := floorf((dw - M.SP_4) * 0.58)
 		_register_hit("open_or_resume", Rect2(dx, row1_y, primary_w, btn_h), {"has_active": has_active})
-		_register_hit("take_pocket", Rect2(dx + primary_w + M.SP_4, row1_y, dw - primary_w - M.SP_4, btn_h))
+		_register_hit("take_pocket", Rect2(dx + primary_w + M.SP_4, row1_y, dw - primary_w - M.SP_4, btn_h), {"label": take_label})
+	else:
+		_register_hit("open_or_resume", Rect2(dx, row1_y, dw, btn_h), {"has_active": has_active})
 
 	# Row 2: Permission-gated Copy / Edit / Remix / Spectate
 	var sec_btns: Array[Dictionary] = []
@@ -1280,10 +1401,13 @@ func _layout_play_dock_items(is_tiny: bool) -> void:
 				if _pending_action_kind == "play_card" and _pending_card_target_kind == "player":
 					var seats: Array = _active_view.get("seats", []) as Array if _active_view.get("seats") is Array else []
 					for si in range(seats.size()):
+						if not (seats[si] is Dictionary):
+							continue
 						var sd := seats[si] as Dictionary
+						var seat_k := Schema.normalize_seat_key(sd.get("seat_key", sd.get("seat_id", null)), si)
 						var pr := Rect2(cr.position.x, cy, item_w, bh)
 						if pr.end.y >= cr.position.y and pr.position.y <= cr.end.y:
-							_register_hit("target_player_%d" % si, pr.intersection(cr), {"seat_id": String(sd.get("seat_id", ""))})
+							_register_hit("target_player_%d" % si, pr.intersection(cr), {"seat_id": seat_k})
 						cy += bh + M.SP_4
 						total_h += bh + M.SP_4
 
@@ -1458,32 +1582,50 @@ func _layout_studio_screen(is_tiny: bool) -> void:
 
 	elif _studio_tab == "board":
 		var bw2 := floorf((bw - M.SP_4 * 2.0) / 3.0)
-		_register_hit("studio_board_flat", Rect2(bx, cy, bw2, row_h).intersection(_studio_body_rect))
-		_register_hit("studio_board_3d", Rect2(bx + bw2 + M.SP_4, cy, bw2, row_h).intersection(_studio_body_rect))
-		_register_hit("studio_add_stop", Rect2(bx + (bw2 + M.SP_4) * 2.0, cy, bw - (bw2 + M.SP_4) * 2.0, row_h).intersection(_studio_body_rect))
+		_register_studio_hit("studio_board_flat", Rect2(bx, cy, bw2, row_h))
+		_register_studio_hit("studio_board_3d", Rect2(bx + bw2 + M.SP_4, cy, bw2, row_h))
+		_register_studio_hit("studio_add_stop", Rect2(bx + (bw2 + M.SP_4) * 2.0, cy, bw - (bw2 + M.SP_4) * 2.0, row_h))
 		cy += row_h + M.SP_4
 		total_h += row_h + M.SP_4
 
-		var hw_b := floorf((bw - M.SP_4) * 0.5)
-		_register_hit("studio_import_sketch", Rect2(bx, cy, hw_b, row_h).intersection(_studio_body_rect))
-		_register_hit("studio_toggle_tide_block", Rect2(bx + hw_b + M.SP_4, cy, bw - hw_b - M.SP_4, row_h).intersection(_studio_body_rect))
+		# Terrain tag selector + blocked toggle
+		var t_w1 := floorf((bw - M.SP_4) * 0.54)
+		_register_studio_hit("studio_terrain_cycle", Rect2(bx, cy, t_w1, row_h))
+		_register_studio_hit("studio_terrain_block", Rect2(bx + t_w1 + M.SP_4, cy, bw - t_w1 - M.SP_4, row_h))
+		cy += row_h + M.SP_4
+		total_h += row_h + M.SP_4
+
+		# Terrain gameplay stats: move_cost +/- and on_enter score +/-
+		var half_w := floorf((bw - M.SP_8) * 0.5)
+		_register_studio_hit("studio_terrain_cost_minus", Rect2(bx + half_w - 56.0, cy, 26.0, row_h))
+		_register_studio_hit("studio_terrain_cost_plus", Rect2(bx + half_w - 26.0, cy, 26.0, row_h))
+		_register_studio_hit("studio_terrain_enter_minus", Rect2(bx + bw - 56.0, cy, 26.0, row_h))
+		_register_studio_hit("studio_terrain_enter_plus", Rect2(bx + bw - 26.0, cy, 26.0, row_h))
+		cy += row_h + M.SP_4
+		total_h += row_h + M.SP_4
+
+		# 3D Woodcraft sketch selector + place / remove miniature instance
+		var sk_w1 := floorf(bw * 0.44)
+		var sk_w2 := floorf(bw * 0.30)
+		_register_studio_hit("studio_sketch_cycle", Rect2(bx, cy, sk_w1, row_h))
+		_register_studio_hit("studio_place_sketch", Rect2(bx + sk_w1 + M.SP_4, cy, sk_w2, row_h))
+		_register_studio_hit("studio_remove_sketch", Rect2(bx + sk_w1 + sk_w2 + M.SP_8, cy, bw - sk_w1 - sk_w2 - M.SP_8, row_h))
 		cy += row_h + M.SP_8
 		total_h += row_h + M.SP_8
 
 		var board_d: Dictionary = _draft_box.get("board", {}) as Dictionary if _draft_box.get("board") is Dictionary else {}
 		var stops: Array = board_d.get("stops", []) as Array if board_d.get("stops") is Array else []
 		for si in range(stops.size()):
-			var sr := Rect2(bx, cy, bw, row_h)
-			if sr.end.y >= _studio_body_rect.position.y and sr.position.y <= _studio_body_rect.end.y:
-				_register_hit("studio_stop_tag_%d" % si, Rect2(bx + bw - 92.0, cy, 92.0, row_h).intersection(_studio_body_rect), {"idx": si})
+			_register_studio_hit("studio_select_stop_%d" % si, Rect2(bx, cy, bw - 96.0, row_h), {"idx": si})
+			_register_studio_hit("studio_stop_tag_%d" % si, Rect2(bx + bw - 92.0, cy, 92.0, row_h), {"idx": si})
 			cy += row_h + M.SP_4
 			total_h += row_h + M.SP_4
 
 	elif _studio_tab == "kit":
 		var sw3 := floorf((bw - M.SP_4 * 2.0) / 3.0)
-		_register_hit("kit_sub_piece", Rect2(bx, cy, sw3, row_h).intersection(_studio_body_rect))
-		_register_hit("kit_sub_card", Rect2(bx + sw3 + M.SP_4, cy, sw3, row_h).intersection(_studio_body_rect))
-		_register_hit("kit_sub_dice", Rect2(bx + (sw3 + M.SP_4) * 2.0, cy, bw - (sw3 + M.SP_4) * 2.0, row_h).intersection(_studio_body_rect))
+		_register_studio_hit("kit_sub_piece", Rect2(bx, cy, sw3, row_h))
+		_register_studio_hit("kit_sub_card", Rect2(bx + sw3 + M.SP_4, cy, sw3, row_h))
+		_register_studio_hit("kit_sub_dice", Rect2(bx + (sw3 + M.SP_4) * 2.0, cy, bw - (sw3 + M.SP_4) * 2.0, row_h))
 		cy += row_h + M.SP_8
 		total_h += row_h + M.SP_8
 
@@ -1496,52 +1638,547 @@ func _layout_studio_screen(is_tiny: bool) -> void:
 				cy += 20.0
 				total_h += 20.0
 				for fi in range(faces.size()):
-					var minus_r := Rect2(bx + bw - 56.0, cy, 24.0, row_h)
-					var plus_r := Rect2(bx + bw - 28.0, cy, 24.0, row_h)
-					if minus_r.end.y >= _studio_body_rect.position.y and minus_r.position.y <= _studio_body_rect.end.y:
-						_register_hit("die_w_minus_%d" % fi, minus_r.intersection(_studio_body_rect), {"face_idx": fi})
-						_register_hit("die_w_plus_%d" % fi, plus_r.intersection(_studio_body_rect), {"face_idx": fi})
+					_register_studio_hit("die_w_minus_%d" % fi, Rect2(bx + bw - 56.0, cy, 24.0, row_h), {"face_idx": fi})
+					_register_studio_hit("die_w_plus_%d" % fi, Rect2(bx + bw - 28.0, cy, 24.0, row_h), {"face_idx": fi})
 					cy += row_h + M.SP_4
 					total_h += row_h + M.SP_4
 		elif _studio_kit_subtab == "card":
-			_register_hit("kit_add_card", Rect2(bx, cy, 96.0, row_h).intersection(_studio_body_rect))
+			var cards_a: Array = kit.get("card_templates", []) as Array if kit.get("card_templates") is Array else []
+			_register_studio_hit("kit_add_card", Rect2(bx, cy, 88.0, row_h))
 			cy += row_h + M.SP_4
 			total_h += row_h + M.SP_4
-			var cards_a: Array = kit.get("card_templates", []) as Array if kit.get("card_templates") is Array else []
+			if not cards_a.is_empty():
+				_studio_selected_card_idx = clampi(_studio_selected_card_idx, 0, cards_a.size() - 1)
+				# Selected card editor: target kind + deck qty +/-
+				var half_c := floorf((bw - M.SP_8) * 0.5)
+				_register_studio_hit("kit_card_sel_target", Rect2(bx, cy, half_c, row_h))
+				_register_studio_hit("kit_card_deck_minus", Rect2(bx + bw - 56.0, cy, 26.0, row_h))
+				_register_studio_hit("kit_card_deck_plus", Rect2(bx + bw - 26.0, cy, 26.0, row_h))
+				cy += row_h + M.SP_4
+				total_h += row_h + M.SP_4
+				# Selected card effect: op cycle + param cycle + val +/-
+				var ew1 := floorf((bw - 64.0) * 0.52)
+				var ew2 := bw - 64.0 - ew1 - M.SP_4
+				_register_studio_hit("kit_card_eff_op", Rect2(bx, cy, ew1, row_h))
+				_register_studio_hit("kit_card_eff_param", Rect2(bx + ew1 + M.SP_4, cy, ew2, row_h))
+				_register_studio_hit("kit_card_eff_minus", Rect2(bx + bw - 56.0, cy, 26.0, row_h))
+				_register_studio_hit("kit_card_eff_plus", Rect2(bx + bw - 26.0, cy, 26.0, row_h))
+				cy += row_h + M.SP_8
+				total_h += row_h + M.SP_8
 			for ci in range(cards_a.size()):
-				var cr_k := Rect2(bx + bw - 82.0, cy, 82.0, row_h)
-				if cr_k.end.y >= _studio_body_rect.position.y and cr_k.position.y <= _studio_body_rect.end.y:
-					_register_hit("kit_card_target_%d" % ci, cr_k.intersection(_studio_body_rect), {"idx": ci})
+				_register_studio_hit("kit_select_card_%d" % ci, Rect2(bx, cy, bw - 86.0, row_h), {"idx": ci})
+				_register_studio_hit("kit_card_target_%d" % ci, Rect2(bx + bw - 82.0, cy, 82.0, row_h), {"idx": ci})
 				cy += row_h + M.SP_4
 				total_h += row_h + M.SP_4
 		else:
-			_register_hit("kit_add_piece", Rect2(bx, cy, 96.0, row_h).intersection(_studio_body_rect))
+			var pieces_a: Array = kit.get("piece_templates", []) as Array if kit.get("piece_templates") is Array else []
+			_register_studio_hit("kit_add_piece", Rect2(bx, cy, 88.0, row_h))
 			cy += row_h + M.SP_4
 			total_h += row_h + M.SP_4
-			var pieces_a: Array = kit.get("piece_templates", []) as Array if kit.get("piece_templates") is Array else []
+			if not pieces_a.is_empty():
+				_studio_selected_piece_idx = clampi(_studio_selected_piece_idx, 0, pieces_a.size() - 1)
+				var sel_p := pieces_a[_studio_selected_piece_idx] as Dictionary
+				var has_sk := sel_p.get("skills") is Array and not (sel_p["skills"] as Array).is_empty()
+				var half_p := floorf((bw - M.SP_8) * 0.5)
+				_register_studio_hit("kit_piece_stam_minus", Rect2(bx + half_p - 56.0, cy, 26.0, row_h))
+				_register_studio_hit("kit_piece_stam_plus", Rect2(bx + half_p - 26.0, cy, 26.0, row_h))
+				_register_studio_hit("kit_piece_skill_%d" % _studio_selected_piece_idx, Rect2(bx + half_p + M.SP_8, cy, bw - half_p - M.SP_8, row_h), {"idx": _studio_selected_piece_idx})
+				cy += row_h + M.SP_4
+				total_h += row_h + M.SP_4
+				if has_sk:
+					# Skill cost & cooldown
+					_register_studio_hit("kit_skill_cost_minus", Rect2(bx + half_p - 56.0, cy, 26.0, row_h))
+					_register_studio_hit("kit_skill_cost_plus", Rect2(bx + half_p - 26.0, cy, 26.0, row_h))
+					_register_studio_hit("kit_skill_cd_minus", Rect2(bx + bw - 56.0, cy, 26.0, row_h))
+					_register_studio_hit("kit_skill_cd_plus", Rect2(bx + bw - 26.0, cy, 26.0, row_h))
+					cy += row_h + M.SP_4
+					total_h += row_h + M.SP_4
+					# Skill effect op + param + val +/-
+					var sw1 := floorf((bw - 64.0) * 0.52)
+					var sw2 := bw - 64.0 - sw1 - M.SP_4
+					_register_studio_hit("kit_skill_eff_op", Rect2(bx, cy, sw1, row_h))
+					_register_studio_hit("kit_skill_eff_param", Rect2(bx + sw1 + M.SP_4, cy, sw2, row_h))
+					_register_studio_hit("kit_skill_eff_minus", Rect2(bx + bw - 56.0, cy, 26.0, row_h))
+					_register_studio_hit("kit_skill_eff_plus", Rect2(bx + bw - 26.0, cy, 26.0, row_h))
+					cy += row_h + M.SP_8
+					total_h += row_h + M.SP_8
 			for pi in range(pieces_a.size()):
-				var pr_k := Rect2(bx + bw - 88.0, cy, 88.0, row_h)
-				if pr_k.end.y >= _studio_body_rect.position.y and pr_k.position.y <= _studio_body_rect.end.y:
-					_register_hit("kit_piece_skill_%d" % pi, pr_k.intersection(_studio_body_rect), {"idx": pi})
+				_register_studio_hit("kit_select_piece_%d" % pi, Rect2(bx, cy, bw, row_h), {"idx": pi})
 				cy += row_h + M.SP_4
 				total_h += row_h + M.SP_4
 
 	elif _studio_tab == "rules":
-		_register_hit("studio_add_rule", Rect2(bx, cy, 118.0, row_h).intersection(_studio_body_rect))
+		# Declarative Rule Composer: Trigger Event + Condition + Action + Commit
+		var r1_w := floorf((bw - M.SP_4) * 0.62)
+		_register_studio_hit("rule_ev_cycle", Rect2(bx, cy, r1_w, row_h))
+		_register_studio_hit("studio_add_rule", Rect2(bx + r1_w + M.SP_4, cy, bw - r1_w - M.SP_4, row_h))
+		cy += row_h + M.SP_4
+		total_h += row_h + M.SP_4
+
+		var rc_w1 := floorf((bw - 64.0) * 0.50)
+		var rc_w2 := bw - 64.0 - rc_w1 - M.SP_4
+		_register_studio_hit("rule_cond_cycle", Rect2(bx, cy, rc_w1, row_h))
+		_register_studio_hit("rule_cond_param", Rect2(bx + rc_w1 + M.SP_4, cy, rc_w2, row_h))
+		_register_studio_hit("rule_cond_minus", Rect2(bx + bw - 56.0, cy, 26.0, row_h))
+		_register_studio_hit("rule_cond_plus", Rect2(bx + bw - 26.0, cy, 26.0, row_h))
+		cy += row_h + M.SP_4
+		total_h += row_h + M.SP_4
+
+		var ra_w1 := floorf((bw - 64.0) * 0.50)
+		var ra_w2 := bw - 64.0 - ra_w1 - M.SP_4
+		_register_studio_hit("rule_act_cycle", Rect2(bx, cy, ra_w1, row_h))
+		_register_studio_hit("rule_act_param", Rect2(bx + ra_w1 + M.SP_4, cy, ra_w2, row_h))
+		_register_studio_hit("rule_act_minus", Rect2(bx + bw - 56.0, cy, 26.0, row_h))
+		_register_studio_hit("rule_act_plus", Rect2(bx + bw - 26.0, cy, 26.0, row_h))
 		cy += row_h + M.SP_8
 		total_h += row_h + M.SP_8
+
 		var gd := _get_studio_active_game()
 		var rules: Array = gd.get("rules", []) as Array if gd.get("rules") is Array else []
 		for ri in range(rules.size()):
-			var del_r := Rect2(bx + bw - 48.0, cy, 48.0, row_h)
-			if del_r.end.y >= _studio_body_rect.position.y and del_r.position.y <= _studio_body_rect.end.y:
-				_register_hit("studio_del_rule_%d" % ri, del_r.intersection(_studio_body_rect), {"idx": ri})
+			_register_studio_hit("studio_edit_rule_%d" % ri, Rect2(bx + bw - 100.0, cy, 48.0, row_h), {"idx": ri})
+			_register_studio_hit("studio_del_rule_%d" % ri, Rect2(bx + bw - 48.0, cy, 48.0, row_h), {"idx": ri})
 			cy += row_h + M.SP_4
 			total_h += row_h + M.SP_4
 
 	_studio_max = maxf(0.0, total_h - _studio_body_rect.size.y)
 	_studio_scroll = clampf(_studio_scroll, 0.0, _studio_max)
 	_studio_sb.configure(Rect2(_studio_body_rect.end.x - 6.0, _studio_body_rect.position.y + 4.0, 4.0, _studio_body_rect.size.y - 8.0), maxf(_studio_body_rect.size.y, total_h), _studio_body_rect.size.y, _studio_scroll, _studio_max)
+
+
+func _resolve_take_pocket_availability() -> Dictionary:
+	if _selected_box_id.is_empty():
+		return {"can_take": false, "label": "收入口袋"}
+	if pocket_availability_provider.is_valid():
+		var res_v: Variant = pocket_availability_provider.call(_selected_box_id)
+		if res_v is Dictionary:
+			return res_v as Dictionary
+	var perms := _compute_effective_permissions(_selected_box_assembled, _selected_box_meta)
+	var ownership := String(_selected_box_meta.get("ownership", ""))
+	var is_allowed := bool(perms.get("can_edit", false)) or bool(perms.get("can_copy", false)) or ownership == "builtin"
+	return {"can_take": is_allowed, "label": "收入口袋"}
+
+
+func _register_studio_hit(key: String, r: Rect2, payload: Dictionary = {}) -> void:
+	if r.end.y >= _studio_body_rect.position.y and r.position.y <= _studio_body_rect.end.y:
+		var clipped := r.intersection(_studio_body_rect)
+		if clipped.size.x >= 4.0 and clipped.size.y >= 4.0:
+			_register_hit(key, clipped, payload)
+
+
+func _ensure_studio_terrain_def(tag: String) -> Dictionary:
+	var gd := _get_studio_active_game()
+	if gd.is_empty():
+		return {}
+	var tdefs: Dictionary = gd.get("terrain_defs", {}) as Dictionary if gd.get("terrain_defs") is Dictionary else {}
+	if not tdefs.has(tag) or not (tdefs[tag] is Dictionary):
+		tdefs[tag] = {
+			"label": String(TERRAIN_TAG_LABELS.get(tag, tag)),
+			"move_cost": 1,
+			"blocked": (tag == "high_tide_closed"),
+		}
+	gd["terrain_defs"] = tdefs
+	return tdefs[tag] as Dictionary
+
+
+func _get_studio_terrain_enter_score(tag: String) -> int:
+	var td := _ensure_studio_terrain_def(tag)
+	var effs: Array = td.get("on_enter_effects", []) as Array if td.get("on_enter_effects") is Array else []
+	for ev in effs:
+		if ev is Dictionary and String((ev as Dictionary).get("op", "")) == "add_score":
+			return int((ev as Dictionary).get("delta", 0))
+	return 0
+
+
+func _set_studio_terrain_enter_score(tag: String, delta: int) -> void:
+	var td := _ensure_studio_terrain_def(tag)
+	var clamped := clampi(delta, -3, 5)
+	if clamped == 0:
+		td.erase("on_enter_effects")
+	else:
+		td["on_enter_effects"] = [{"op": "add_score", "delta": clamped}]
+
+
+func _get_studio_woodcraft_sketches() -> Array:
+	if ugc_registry != null and ugc_registry.has_method("list_woodcraft_sketches"):
+		var raw_v: Variant = ugc_registry.call("list_woodcraft_sketches")
+		if raw_v is Array:
+			return raw_v as Array
+	return []
+
+
+func _place_studio_sketch_instance() -> bool:
+	var sks := _get_studio_woodcraft_sketches()
+	if sks.is_empty() or not (_draft_box.get("board") is Dictionary):
+		_studio_error = "木作草图册暂无已存草图"
+		return false
+	_studio_selected_sketch_idx = posmod(_studio_selected_sketch_idx, sks.size())
+	var src_sk := sks[_studio_selected_sketch_idx] as Dictionary
+	var bd := _draft_box["board"] as Dictionary
+	var in_sk: Dictionary = bd.get("inline_sketches", {}) as Dictionary if bd.get("inline_sketches") is Dictionary else {}
+	var src_id := String(src_sk.get("id", "sk_%d" % _studio_selected_sketch_idx)).strip_edges()
+	var sk_key := "wc_%s" % src_id
+	if not in_sk.has(sk_key):
+		in_sk[sk_key] = {
+			"name": String(src_sk.get("name", "木作微缩")),
+			"dim": 12 if int(src_sk.get("dim", 12)) == 12 else 8,
+			"mount_mode": String(src_sk.get("mount_mode", "ground")),
+			"rle": String(src_sk.get("rle", "")),
+		}
+	bd["inline_sketches"] = in_sk
+	var in_insts: Array = bd.get("inline_instances", []) as Array if bd.get("inline_instances") is Array else []
+	if in_insts.size() >= Schema.MAX_LAYOUT_INSTANCES:
+		_studio_error = "棋盘立体组件实例数已达上限"
+		return false
+	var stops: Array = bd.get("stops", []) as Array if bd.get("stops") is Array else []
+	var at_pos: Array = [4.0, 0.3, 4.0]
+	if not stops.is_empty():
+		var sidx := clampi(_studio_selected_stop_idx, 0, stops.size() - 1)
+		var sp_v: Variant = (stops[sidx] as Dictionary).get("pos", [4.0, 0.3, 4.0])
+		if sp_v is Array and (sp_v as Array).size() >= 3:
+			at_pos = [float((sp_v as Array)[0]), float((sp_v as Array)[1]), float((sp_v as Array)[2])]
+	in_insts.append({
+		"id": sk_key,
+		"at": at_pos,
+		"cell_size": 1.0,
+		"yaw": 0.0,
+	})
+	bd["inline_instances"] = in_insts
+	bd["kind"] = "voxel_3d"
+	_studio_error = ""
+	return true
+
+
+func _remove_last_studio_sketch_instance() -> bool:
+	if not (_draft_box.get("board") is Dictionary):
+		return false
+	var bd := _draft_box["board"] as Dictionary
+	var in_insts: Array = bd.get("inline_instances", []) as Array if bd.get("inline_instances") is Array else []
+	if in_insts.is_empty():
+		return false
+	in_insts.pop_back()
+	bd["inline_instances"] = in_insts
+	return true
+
+
+func _ensure_primary_deck_cards_array() -> Array:
+	var gd := _get_studio_active_game()
+	if gd.is_empty():
+		return []
+	var setup: Dictionary = gd.get("initial_setup", {}) as Dictionary if gd.get("initial_setup") is Dictionary else {}
+	var decks: Array = setup.get("decks", []) as Array if setup.get("decks") is Array else []
+	if decks.is_empty():
+		decks.append({"deck_id": "main", "shuffle": true, "cards": []})
+		setup["deal_from_deck"] = "main"
+	var d0 := decks[0] as Dictionary
+	if not (d0.get("cards") is Array):
+		d0["cards"] = []
+	decks[0] = d0
+	setup["decks"] = decks
+	gd["initial_setup"] = setup
+	return d0["cards"] as Array
+
+
+func _get_card_deck_qty(card_id: String) -> int:
+	var deck_cards := _ensure_primary_deck_cards_array()
+	for cv in deck_cards:
+		if cv is Dictionary and String((cv as Dictionary).get("template_id", "")) == card_id:
+			return int((cv as Dictionary).get("qty", 0))
+	return 0
+
+
+func _set_card_deck_qty(card_id: String, qty: int) -> void:
+	var deck_cards := _ensure_primary_deck_cards_array()
+	var clean_q := clampi(qty, 0, 20)
+	for i in range(deck_cards.size()):
+		if deck_cards[i] is Dictionary and String((deck_cards[i] as Dictionary).get("template_id", "")) == card_id:
+			if clean_q <= 0:
+				deck_cards.remove_at(i)
+			else:
+				(deck_cards[i] as Dictionary)["qty"] = clean_q
+			return
+	if clean_q > 0:
+		deck_cards.append({"template_id": card_id, "qty": clean_q})
+
+
+func _studio_die_id_and_faces() -> Dictionary:
+	var kit: Dictionary = _draft_box.get("shared_kit", {}) as Dictionary if _draft_box.get("shared_kit") is Dictionary else {}
+	var dice_a: Array = kit.get("dice_templates", []) as Array if kit.get("dice_templates") is Array else []
+	if dice_a.is_empty() or not (dice_a[0] is Dictionary):
+		return {"die_id": "custom_die", "face_ids": PackedStringArray(["f_calm"]), "face_labels": {"f_calm": "首面"}}
+	var d0 := dice_a[0] as Dictionary
+	var fids := PackedStringArray()
+	var flabels: Dictionary = {}
+	for fv in (d0.get("faces", []) as Array):
+		if fv is Dictionary:
+			var fid := String((fv as Dictionary).get("id", ""))
+			if not fid.is_empty():
+				fids.append(fid)
+				flabels[fid] = String((fv as Dictionary).get("label", fid))
+	if fids.is_empty():
+		fids.append("f_calm")
+		flabels["f_calm"] = "首面"
+	return {"die_id": String(d0.get("id", "custom_die")), "face_ids": fids, "face_labels": flabels}
+
+
+func _build_effect_dict(op: String, param: String, val: int, target_kind: String = "none", is_skill: bool = false) -> Dictionary:
+	var die_info := _studio_die_id_and_faces()
+	var fids: PackedStringArray = die_info["face_ids"] as PackedStringArray
+	var first_face := String(fids[0]) if not fids.is_empty() else "f_calm"
+	match op:
+		"add_score":
+			return {"op": "add_score", "seat": "$target" if target_kind == "player" else "$actor", "delta": val if val != 0 else 1}
+		"add_piece_attr":
+			return {"op": "add_piece_attr", "piece": "$target" if target_kind == "piece" else "$piece", "attr": "stamina", "delta": val if val != 0 else 1, "min": 0}
+		"add_stop_tag":
+			var tag_a := param if STUDIO_TERRAIN_TAGS.has(param) else "beacon"
+			var st_ref := "$target" if target_kind == "stop" else "$stop"
+			return {"op": "add_stop_tag", "stop_id": st_ref, "tag": tag_a}
+		"remove_stop_tag":
+			var tag_r := param if STUDIO_TERRAIN_TAGS.has(param) else "high_tide_closed"
+			var st_ref2 := "$target" if target_kind == "stop" else "$stop"
+			return {"op": "remove_stop_tag", "stop_id": st_ref2, "tag": tag_r}
+		"set_dice_mod":
+			var fid := param if fids.has(param) else first_face
+			return {"op": "set_dice_mod", "die_id": String(die_info["die_id"]), "face_id": fid, "delta": float(val if val != 0 else 2), "expires": "roll", "source": "skill" if is_skill else "card"}
+		"draw_card":
+			return {"op": "draw_card", "seat": "$actor", "count": clampi(maxi(1, val), 1, 3)}
+		"discard_card":
+			return {"op": "discard_card", "seat": "$target" if target_kind == "player" else "$next", "count": clampi(maxi(1, val), 1, 2)}
+		"add_var":
+			var vk := param if not param.strip_edges().is_empty() else "progress"
+			return {"op": "add_var", "key": vk, "delta": val if val != 0 else 1}
+		"skip_next_turn":
+			return {"op": "skip_next_turn", "seat": "$next"}
+		"emit_public_notice":
+			return {"op": "emit_public_notice", "text": "自制规则触发生效！"}
+		"declare_winner":
+			return {"op": "declare_winner", "seat": "$actor", "reason": "达成自制胜利条件"}
+		_:
+			return {"op": "add_score", "seat": "$actor", "delta": 1}
+
+
+func _effect_param_label(eff: Dictionary) -> String:
+	var op := String(eff.get("op", "add_score"))
+	match op:
+		"add_stop_tag", "remove_stop_tag":
+			var t := String(eff.get("tag", "beacon"))
+			return String(TERRAIN_TAG_LABELS.get(t, t))
+		"set_dice_mod":
+			var die_info := _studio_die_id_and_faces()
+			var flabels: Dictionary = die_info["face_labels"] as Dictionary
+			var fid := String(eff.get("face_id", ""))
+			return String(flabels.get(fid, fid))
+		"add_piece_attr":
+			return "体力"
+		"add_var":
+			return String(eff.get("key", "progress"))
+		"draw_card", "discard_card":
+			return "%d张" % maxi(1, int(eff.get("count", 1)))
+		"add_score":
+			return "%+d分" % int(eff.get("delta", 1))
+		_:
+			return String(RULE_ACTION_LABELS.get(op, op))
+
+
+func _effect_numeric_value(eff: Dictionary) -> int:
+	var op := String(eff.get("op", "add_score"))
+	if op in ["draw_card", "discard_card"]:
+		return int(eff.get("count", 1))
+	return int(roundf(float(eff.get("delta", 1))))
+
+
+func _describe_effect_zh(eff: Dictionary) -> String:
+	var op := String(eff.get("op", "add_score"))
+	match op:
+		"add_score": return "分数 %+d" % int(eff.get("delta", 1))
+		"add_piece_attr": return "棋子体力 %+d" % int(eff.get("delta", 1))
+		"add_stop_tag": return "添地形标「%s」" % String(TERRAIN_TAG_LABELS.get(String(eff.get("tag", "")), String(eff.get("tag", ""))))
+		"remove_stop_tag": return "去地形标「%s」" % String(TERRAIN_TAG_LABELS.get(String(eff.get("tag", "")), String(eff.get("tag", ""))))
+		"set_dice_mod": return "骰面「%s」权重 %+d" % [_effect_param_label(eff), int(roundf(float(eff.get("delta", 2))))]
+		"draw_card": return "摸 %d 张牌" % maxi(1, int(eff.get("count", 1)))
+		"discard_card": return "令对手弃 %d 张牌" % maxi(1, int(eff.get("count", 1)))
+		"add_var": return "局势 %+d" % int(eff.get("delta", 1))
+		"skip_next_turn": return "跳过下回合"
+		"emit_public_notice": return "发局面提示"
+		"declare_winner": return "宣布获胜"
+		_: return String(RULE_ACTION_LABELS.get(op, op))
+
+
+func _cycle_effect_param(eff: Dictionary, target_kind: String, is_skill: bool) -> Dictionary:
+	var op := String(eff.get("op", "add_score"))
+	var val := _effect_numeric_value(eff)
+	if op in ["add_stop_tag", "remove_stop_tag"]:
+		var cur_t := String(eff.get("tag", "beacon"))
+		var idx := STUDIO_TERRAIN_TAGS.find(cur_t)
+		var next_t := String(STUDIO_TERRAIN_TAGS[(idx + 1) % STUDIO_TERRAIN_TAGS.size()])
+		return _build_effect_dict(op, next_t, val, target_kind, is_skill)
+	if op == "set_dice_mod":
+		var die_info := _studio_die_id_and_faces()
+		var fids: PackedStringArray = die_info["face_ids"] as PackedStringArray
+		var idx2 := fids.find(String(eff.get("face_id", "")))
+		var next_f := String(fids[(idx2 + 1) % maxi(1, fids.size())])
+		return _build_effect_dict(op, next_f, val, target_kind, is_skill)
+	return eff
+
+
+func _adjust_effect_value(eff: Dictionary, step: int, target_kind: String, is_skill: bool) -> Dictionary:
+	var op := String(eff.get("op", "add_score"))
+	var cur_v := _effect_numeric_value(eff)
+	var nv := clampi(cur_v + step, -5, 10)
+	if op in ["draw_card", "discard_card"]:
+		nv = clampi(cur_v + step, 1, 3)
+	elif nv == 0:
+		nv = 1 if step >= 0 else -1
+	var param := String(eff.get("tag", eff.get("face_id", eff.get("key", ""))))
+	return _build_effect_dict(op, param, nv, target_kind, is_skill)
+
+
+func _update_card_front_text(cd: Dictionary) -> void:
+	var effs: Array = cd.get("effects", []) as Array if cd.get("effects") is Array else []
+	if effs.is_empty() or not (effs[0] is Dictionary):
+		cd["front_text"] = "无额外效果"
+		return
+	cd["front_text"] = _describe_effect_zh(effs[0] as Dictionary)
+
+
+func _build_rule_cond_from_composer() -> Array:
+	match _rule_draft_cond_op:
+		"none":
+			return []
+		"stop_has_tag":
+			var t := _rule_draft_cond_param if STUDIO_TERRAIN_TAGS.has(_rule_draft_cond_param) else "beacon"
+			return [{"op": "stop_has_tag", "stop_id": "$stop", "tag": t}]
+		"piece_attr_cmp":
+			return [{"op": "piece_attr_cmp", "piece": "$piece", "attr": "stamina", "cmp": _rule_draft_cond_cmp, "value": _rule_draft_cond_val}]
+		"score_cmp":
+			return [{"op": "score_cmp", "seat": "$actor", "cmp": _rule_draft_cond_cmp, "value": _rule_draft_cond_val}]
+		"var_cmp":
+			return [{"op": "var_cmp", "key": "goal", "cmp": _rule_draft_cond_cmp, "value": _rule_draft_cond_val}]
+		"dice_face_is":
+			var die_info := _studio_die_id_and_faces()
+			var fids: PackedStringArray = die_info["face_ids"] as PackedStringArray
+			var fid := _rule_draft_cond_param if fids.has(_rule_draft_cond_param) else String(fids[0])
+			return [{"op": "dice_face_is", "die_id": String(die_info["die_id"]), "face_id": fid}]
+		"world_weather_is":
+			var w := _rule_draft_cond_param if WEATHER_VALUES.has(_rule_draft_cond_param) else "rain"
+			return [{"op": "world_weather_is", "value": w}]
+		"world_tide_is":
+			var ti := _rule_draft_cond_param if TIDE_VALUES.has(_rule_draft_cond_param) else "high"
+			return [{"op": "world_tide_is", "value": ti}]
+		"hand_count_cmp":
+			return [{"op": "hand_count_cmp", "seat": "$actor", "cmp": _rule_draft_cond_cmp, "value": maxi(0, _rule_draft_cond_val)}]
+		_:
+			return []
+
+
+func _build_rule_action_from_composer() -> Array:
+	var eff := _build_effect_dict(_rule_draft_act_op, _rule_draft_act_param, _rule_draft_act_val, "none", false)
+	if _rule_draft_act_op in ["add_stop_tag", "remove_stop_tag"]:
+		var stops: Array = (_draft_box.get("board", {}) as Dictionary).get("stops", []) as Array if _draft_box.get("board") is Dictionary else []
+		if not stops.is_empty():
+			var sidx := clampi(_studio_selected_stop_idx, 0, stops.size() - 1)
+			var is_world_ev := _rule_draft_event.begins_with("world_") or _rule_draft_event in ["game_start", "turn_start"]
+			eff["stop_id"] = String((stops[sidx] as Dictionary).get("id", "stop_01")) if is_world_ev else "$stop"
+	return [eff]
+
+
+func _load_rule_into_composer(rule_idx: int) -> void:
+	var gd := _get_studio_active_game()
+	var ra: Array = gd.get("rules", []) as Array if gd.get("rules") is Array else []
+	if rule_idx < 0 or rule_idx >= ra.size():
+		return
+	var rd := ra[rule_idx] as Dictionary
+	_studio_editing_rule_idx = rule_idx
+	_rule_draft_event = String(rd.get("event", "stop_enter"))
+	var conds: Array = rd.get("cond", []) as Array if rd.get("cond") is Array else []
+	if conds.is_empty() or not (conds[0] is Dictionary):
+		_rule_draft_cond_op = "none"
+	else:
+		var c0 := conds[0] as Dictionary
+		_rule_draft_cond_op = String(c0.get("op", "none"))
+		_rule_draft_cond_cmp = String(c0.get("cmp", ">="))
+		if c0.has("tag"):
+			_rule_draft_cond_param = String(c0["tag"])
+		elif c0.has("face_id"):
+			_rule_draft_cond_param = String(c0["face_id"])
+		elif c0.has("value") and c0["value"] is String:
+			_rule_draft_cond_param = String(c0["value"])
+		if c0.has("value") and (c0["value"] is int or c0["value"] is float):
+			_rule_draft_cond_val = int(c0["value"])
+	var acts: Array = rd.get("actions", []) as Array if rd.get("actions") is Array else []
+	if not acts.is_empty() and acts[0] is Dictionary:
+		var a0 := acts[0] as Dictionary
+		_rule_draft_act_op = String(a0.get("op", "add_score"))
+		_rule_draft_act_param = String(a0.get("tag", a0.get("face_id", a0.get("key", "beacon"))))
+		_rule_draft_act_val = _effect_numeric_value(a0)
+
+
+func _commit_rule_from_composer() -> Dictionary:
+	var gd := _get_studio_active_game()
+	if gd.is_empty():
+		return {"ok": false}
+	var ra: Array = gd.get("rules", []) as Array if gd.get("rules") is Array else []
+	var rule_rec := {
+		"id": "r_custom_%d" % (Time.get_ticks_usec() % 100000),
+		"event": _rule_draft_event,
+		"priority": 10,
+		"cond": _build_rule_cond_from_composer(),
+		"actions": _build_rule_action_from_composer(),
+	}
+	if _studio_editing_rule_idx >= 0 and _studio_editing_rule_idx < ra.size():
+		rule_rec["id"] = String((ra[_studio_editing_rule_idx] as Dictionary).get("id", rule_rec["id"]))
+		ra[_studio_editing_rule_idx] = rule_rec
+		_studio_editing_rule_idx = -1
+	else:
+		if ra.size() >= Schema.MAX_RULES_PER_GAME:
+			_studio_error = "当前玩法规则数量已达上限"
+			return {"ok": false}
+		ra.append(rule_rec)
+	gd["rules"] = ra
+	_studio_error = ""
+	return {"ok": true, "rule": rule_rec}
+
+
+func _summarize_rule_zh(rd: Dictionary) -> String:
+	var ev_s := String(RULE_EVENT_LABELS.get(String(rd.get("event", "")), "事件"))
+	var conds: Array = rd.get("cond", []) as Array if rd.get("cond") is Array else []
+	var cond_s := "任意"
+	if not conds.is_empty() and conds[0] is Dictionary:
+		var c0 := conds[0] as Dictionary
+		var cop := String(c0.get("op", ""))
+		if cop == "stop_has_tag":
+			cond_s = "含%s" % String(TERRAIN_TAG_LABELS.get(String(c0.get("tag", "")), String(c0.get("tag", ""))))
+		elif cop == "world_weather_is":
+			cond_s = "天气%s" % String(WEATHER_LABELS.get(String(c0.get("value", "")), String(c0.get("value", ""))))
+		elif cop == "world_tide_is":
+			cond_s = "%s" % String(TIDE_LABELS.get(String(c0.get("value", "")), String(c0.get("value", ""))))
+		elif cop == "dice_face_is":
+			cond_s = "骰=%s" % String(c0.get("face_id", ""))
+		else:
+			cond_s = "%s%s%s" % [String(RULE_COND_LABELS.get(cop, cop)), String(c0.get("cmp", "")), str(c0.get("value", ""))]
+	var acts: Array = rd.get("actions", []) as Array if rd.get("actions") is Array else []
+	var act_s := _describe_effect_zh(acts[0] as Dictionary) if (not acts.is_empty() and acts[0] is Dictionary) else "无动作"
+	return "当%s·%s→%s" % [ev_s, cond_s, act_s]
+
+
+func _composer_cond_param_label() -> String:
+	match _rule_draft_cond_op:
+		"stop_has_tag": return String(TERRAIN_TAG_LABELS.get(_rule_draft_cond_param, _rule_draft_cond_param))
+		"world_weather_is": return String(WEATHER_LABELS.get(_rule_draft_cond_param, _rule_draft_cond_param))
+		"world_tide_is": return String(TIDE_LABELS.get(_rule_draft_cond_param, _rule_draft_cond_param))
+		"dice_face_is":
+			var di := _studio_die_id_and_faces()
+			var fl: Dictionary = di["face_labels"] as Dictionary
+			return String(fl.get(_rule_draft_cond_param, _rule_draft_cond_param))
+		"piece_attr_cmp", "score_cmp", "var_cmp", "hand_count_cmp":
+			return "%s%d" % [_rule_draft_cond_cmp, _rule_draft_cond_val]
+		_: return "—"
+
+
+func _composer_act_param_label() -> String:
+	var eff := _build_effect_dict(_rule_draft_act_op, _rule_draft_act_param, _rule_draft_act_val, "none", false)
+	return _effect_param_label(eff)
 
 
 func _place_studio_input(le: LineEdit, r: Rect2) -> void:
@@ -1711,6 +2348,8 @@ func _handle_click(mp: Vector2) -> void:
 		"take_pocket":
 			if not _selected_box_id.is_empty():
 				box_take_to_pocket_requested.emit(_selected_box_id)
+				_compute_layout()
+				queue_redraw()
 		"spectate_first":
 			if not _room_tables.is_empty():
 				join_table_requested.emit(String(_room_tables[0].get("table_id", "")), "spectator")
@@ -1777,35 +2416,43 @@ func _handle_click(mp: Vector2) -> void:
 			if _draft_box.get("board") is Dictionary:
 				(_draft_box["board"] as Dictionary)["kind"] = "voxel_3d"
 				queue_redraw()
-		"studio_import_sketch":
-			if ugc_registry != null and ugc_registry.has_method("list_woodcraft_sketches"):
-				var sks: Array = ugc_registry.call("list_woodcraft_sketches") as Array
-				if not sks.is_empty() and _draft_box.get("board") is Dictionary:
-					var first_sk := sks[0] as Dictionary
-					var bd_s := _draft_box["board"] as Dictionary
-					var in_sk: Dictionary = bd_s.get("inline_sketches", {}) as Dictionary if bd_s.get("inline_sketches") is Dictionary else {}
-					var sk_key := "sketch_%d" % (in_sk.size() + 1)
-					in_sk[sk_key] = {
-						"name": String(first_sk.get("name", "木作模型")),
-						"dim": int(first_sk.get("dim", 12)),
-						"mount_mode": String(first_sk.get("mount_mode", "ground")),
-						"rle": String(first_sk.get("rle", "")),
-					}
-					bd_s["inline_sketches"] = in_sk
-					bd_s["kind"] = "voxel_3d"
-					_studio_error = ""
-				else:
-					_studio_error = "木作草图册暂无已存草图"
-				queue_redraw()
-		"studio_toggle_tide_block":
-			var gd_t := _get_studio_active_game()
-			if not gd_t.is_empty():
-				var tdefs: Dictionary = gd_t.get("terrain_defs", {}) as Dictionary if gd_t.get("terrain_defs") is Dictionary else {}
-				var ht: Dictionary = tdefs.get("high_tide_closed", {"label": "涨潮封路", "move_cost": 1, "blocked": true}) as Dictionary
-				ht["blocked"] = not bool(ht.get("blocked", true))
-				tdefs["high_tide_closed"] = ht
-				gd_t["terrain_defs"] = tdefs
-				queue_redraw()
+		"studio_terrain_cycle":
+			var ti_c := STUDIO_TERRAIN_TAGS.find(_studio_selected_terrain_tag)
+			_studio_selected_terrain_tag = String(STUDIO_TERRAIN_TAGS[(ti_c + 1) % STUDIO_TERRAIN_TAGS.size()])
+			_ensure_studio_terrain_def(_studio_selected_terrain_tag)
+			queue_redraw()
+		"studio_terrain_block":
+			var td_b := _ensure_studio_terrain_def(_studio_selected_terrain_tag)
+			td_b["blocked"] = not bool(td_b.get("blocked", false))
+			queue_redraw()
+		"studio_terrain_cost_minus":
+			var td_cm := _ensure_studio_terrain_def(_studio_selected_terrain_tag)
+			td_cm["move_cost"] = clampi(int(td_cm.get("move_cost", 1)) - 1, 0, 5)
+			queue_redraw()
+		"studio_terrain_cost_plus":
+			var td_cp := _ensure_studio_terrain_def(_studio_selected_terrain_tag)
+			td_cp["move_cost"] = clampi(int(td_cp.get("move_cost", 1)) + 1, 0, 5)
+			queue_redraw()
+		"studio_terrain_enter_minus":
+			_set_studio_terrain_enter_score(_studio_selected_terrain_tag, _get_studio_terrain_enter_score(_studio_selected_terrain_tag) - 1)
+			queue_redraw()
+		"studio_terrain_enter_plus":
+			_set_studio_terrain_enter_score(_studio_selected_terrain_tag, _get_studio_terrain_enter_score(_studio_selected_terrain_tag) + 1)
+			queue_redraw()
+		"studio_sketch_cycle":
+			var sks_c := _get_studio_woodcraft_sketches()
+			if not sks_c.is_empty():
+				_studio_selected_sketch_idx = (_studio_selected_sketch_idx + 1) % sks_c.size()
+				_studio_error = ""
+			else:
+				_studio_error = "木作草图册暂无已存草图"
+			queue_redraw()
+		"studio_place_sketch":
+			_place_studio_sketch_instance()
+			queue_redraw()
+		"studio_remove_sketch":
+			_remove_last_studio_sketch_instance()
+			queue_redraw()
 		"studio_add_stop":
 			if _draft_box.get("board") is Dictionary:
 				var bd := _draft_box["board"] as Dictionary
@@ -1820,11 +2467,12 @@ func _handle_click(mp: Vector2) -> void:
 						"pos": [2.0 + float(ni % 5) * 1.4, 0.3, 2.0 + float(ni / 5) * 1.4],
 						"level": 1,
 						"neighbours": [prev_id] if not prev_id.is_empty() else [],
-						"default_terrain_tags": ["shore"],
+						"default_terrain_tags": [_studio_selected_terrain_tag],
 					})
 					if not prev_id.is_empty():
 						((st_a[-2] as Dictionary)["neighbours"] as Array).append(sid_new)
 					bd["stops"] = st_a
+					_studio_selected_stop_idx = st_a.size() - 1
 					_compute_layout()
 					queue_redraw()
 		"kit_sub_piece":
@@ -1847,20 +2495,68 @@ func _handle_click(mp: Vector2) -> void:
 			var ca: Array = kit_c.get("card_templates", []) as Array
 			if ca.size() < Schema.MAX_CARD_TEMPLATES:
 				var ci_n := ca.size() + 1
-				ca.append({
-					"id": "card_new_%d" % ci_n,
-					"name": "新卡牌 %d" % ci_n,
-					"front_text": "获得 1 分",
+				var new_cid := "card_new_%d" % ci_n
+				var new_card := {
+					"id": new_cid,
+					"name": "自制牌 %d" % ci_n,
+					"front_text": "分数 +1",
 					"back_label": "自制牌",
 					"color_hex": "#EFE7D6",
 					"tags": ["action"],
 					"target_kind": "none",
 					"cost": {},
 					"cond": [],
-					"effects": [{"op": "add_score", "delta": 1}],
-				})
+					"effects": [{"op": "add_score", "seat": "$actor", "delta": 1}],
+				}
+				ca.append(new_card)
 				kit_c["card_templates"] = ca
+				_studio_selected_card_idx = ca.size() - 1
+				# Automatically insert new card into active game's primary deck (qty=2) so it can be drawn & played!
+				_set_card_deck_qty(new_cid, 2)
 				_compute_layout()
+				queue_redraw()
+		"kit_card_sel_target":
+			var cards_t: Array = (_draft_box.get("shared_kit", {}) as Dictionary).get("card_templates", []) as Array
+			if not cards_t.is_empty():
+				var cd_t := cards_t[clampi(_studio_selected_card_idx, 0, cards_t.size() - 1)] as Dictionary
+				var cycle_t: PackedStringArray = PackedStringArray(["none", "stop", "piece", "player"])
+				var next_tk: String = String(cycle_t[(cycle_t.find(String(cd_t.get("target_kind", "none"))) + 1) % cycle_t.size()])
+				cd_t["target_kind"] = next_tk
+				var effs_t: Array = cd_t.get("effects", []) as Array if cd_t.get("effects") is Array else []
+				if not effs_t.is_empty() and effs_t[0] is Dictionary:
+					var e0 := effs_t[0] as Dictionary
+					var cur_op := String(e0.get("op", "add_score"))
+					var cur_p := String(e0.get("tag", e0.get("face_id", "beacon")))
+					effs_t[0] = _build_effect_dict(cur_op, cur_p, _effect_numeric_value(e0), next_tk, false)
+					cd_t["effects"] = effs_t
+				_update_card_front_text(cd_t)
+				queue_redraw()
+		"kit_card_deck_minus", "kit_card_deck_plus":
+			var cards_q: Array = (_draft_box.get("shared_kit", {}) as Dictionary).get("card_templates", []) as Array
+			if not cards_q.is_empty():
+				var cd_q := cards_q[clampi(_studio_selected_card_idx, 0, cards_q.size() - 1)] as Dictionary
+				var cid_q := String(cd_q.get("id", ""))
+				var step_q := -1 if hit_key == "kit_card_deck_minus" else 1
+				_set_card_deck_qty(cid_q, _get_card_deck_qty(cid_q) + step_q)
+				queue_redraw()
+		"kit_card_eff_op", "kit_card_eff_param", "kit_card_eff_minus", "kit_card_eff_plus":
+			var cards_e: Array = (_draft_box.get("shared_kit", {}) as Dictionary).get("card_templates", []) as Array
+			if not cards_e.is_empty():
+				var cd_e := cards_e[clampi(_studio_selected_card_idx, 0, cards_e.size() - 1)] as Dictionary
+				var tk_e := String(cd_e.get("target_kind", "none"))
+				var effs_e: Array = cd_e.get("effects", []) as Array if cd_e.get("effects") is Array else []
+				var cur_eff: Dictionary = (effs_e[0] as Dictionary) if (not effs_e.is_empty() and effs_e[0] is Dictionary) else {"op": "add_score", "seat": "$actor", "delta": 1}
+				if hit_key == "kit_card_eff_op":
+					var oi := CARD_EFFECT_OPS.find(String(cur_eff.get("op", "add_score")))
+					var next_op := String(CARD_EFFECT_OPS[(oi + 1) % CARD_EFFECT_OPS.size()])
+					cur_eff = _build_effect_dict(next_op, _studio_selected_terrain_tag, 2 if next_op == "set_dice_mod" else 1, tk_e, false)
+				elif hit_key == "kit_card_eff_param":
+					cur_eff = _cycle_effect_param(cur_eff, tk_e, false)
+				else:
+					var st_e := -1 if hit_key == "kit_card_eff_minus" else 1
+					cur_eff = _adjust_effect_value(cur_eff, st_e, tk_e, false)
+				cd_e["effects"] = [cur_eff]
+				_update_card_front_text(cd_e)
 				queue_redraw()
 		"kit_add_piece":
 			var kit_p := _draft_box.get("shared_kit", {}) as Dictionary
@@ -1873,27 +2569,123 @@ func _handle_click(mp: Vector2) -> void:
 					"color_hex": "#4E8EC2",
 					"icon": "piece",
 					"base_attrs": {"stamina": 2},
-					"skills": [],
+					"skills": [
+						{"id": "sk_custom_%d" % pi_n, "name": "自制技能", "trigger": "active", "cooldown": 1, "cost": {"stamina": 1}, "cond": [], "effects": [{"op": "add_score", "seat": "$actor", "delta": 1}]},
+					],
 				})
 				kit_p["piece_templates"] = pa
+				_studio_selected_piece_idx = pa.size() - 1
 				_compute_layout()
 				queue_redraw()
-		"studio_add_rule":
-			var gd_r := _get_studio_active_game()
-			if not gd_r.is_empty():
-				var ra: Array = gd_r.get("rules", []) as Array if gd_r.get("rules") is Array else []
-				if ra.size() < Schema.MAX_RULES_PER_GAME:
-					var preset := RULE_EVENT_PRESETS[ra.size() % RULE_EVENT_PRESETS.size()]
-					ra.append({
-						"id": "r_custom_%d" % (ra.size() + 1),
-						"event": String(preset["event"]),
-						"priority": 10,
-						"cond": (preset["cond"] as Array).duplicate(true),
-						"actions": (preset["actions"] as Array).duplicate(true),
-					})
-					gd_r["rules"] = ra
-					_compute_layout()
+		"kit_piece_stam_minus", "kit_piece_stam_plus":
+			var pieces_st: Array = (_draft_box.get("shared_kit", {}) as Dictionary).get("piece_templates", []) as Array
+			if not pieces_st.is_empty():
+				var pd_s := pieces_st[clampi(_studio_selected_piece_idx, 0, pieces_st.size() - 1)] as Dictionary
+				var ba: Dictionary = pd_s.get("base_attrs", {}) as Dictionary if pd_s.get("base_attrs") is Dictionary else {}
+				var step_s := -1 if hit_key == "kit_piece_stam_minus" else 1
+				ba["stamina"] = clampi(int(ba.get("stamina", 2)) + step_s, 0, 9)
+				pd_s["base_attrs"] = ba
+				queue_redraw()
+		"kit_skill_cost_minus", "kit_skill_cost_plus", "kit_skill_cd_minus", "kit_skill_cd_plus", "kit_skill_eff_op", "kit_skill_eff_param", "kit_skill_eff_minus", "kit_skill_eff_plus":
+			var pieces_sk: Array = (_draft_box.get("shared_kit", {}) as Dictionary).get("piece_templates", []) as Array
+			if not pieces_sk.is_empty():
+				var pd_k := pieces_sk[clampi(_studio_selected_piece_idx, 0, pieces_sk.size() - 1)] as Dictionary
+				var sks_k: Array = pd_k.get("skills", []) as Array if pd_k.get("skills") is Array else []
+				if not sks_k.is_empty() and sks_k[0] is Dictionary:
+					var sk0 := sks_k[0] as Dictionary
+					if hit_key == "kit_skill_cost_minus" or hit_key == "kit_skill_cost_plus":
+						var c_d: Dictionary = sk0.get("cost", {}) as Dictionary if sk0.get("cost") is Dictionary else {}
+						var nv_c := clampi(int(c_d.get("stamina", 0)) + (-1 if hit_key == "kit_skill_cost_minus" else 1), 0, 5)
+						if nv_c <= 0:
+							c_d.erase("stamina")
+						else:
+							c_d["stamina"] = nv_c
+						sk0["cost"] = c_d
+					elif hit_key == "kit_skill_cd_minus" or hit_key == "kit_skill_cd_plus":
+						sk0["cooldown"] = clampi(int(sk0.get("cooldown", 1)) + (-1 if hit_key == "kit_skill_cd_minus" else 1), 0, 5)
+					else:
+						var s_effs: Array = sk0.get("effects", []) as Array if sk0.get("effects") is Array else []
+						var cur_se: Dictionary = (s_effs[0] as Dictionary) if (not s_effs.is_empty() and s_effs[0] is Dictionary) else {"op": "add_score", "seat": "$actor", "delta": 1}
+						if hit_key == "kit_skill_eff_op":
+							var soi := SKILL_EFFECT_OPS.find(String(cur_se.get("op", "add_score")))
+							var next_sop := String(SKILL_EFFECT_OPS[(soi + 1) % SKILL_EFFECT_OPS.size()])
+							cur_se = _build_effect_dict(next_sop, _studio_selected_terrain_tag, 2 if next_sop == "set_dice_mod" else 1, "none", true)
+						elif hit_key == "kit_skill_eff_param":
+							cur_se = _cycle_effect_param(cur_se, "none", true)
+						else:
+							cur_se = _adjust_effect_value(cur_se, -1 if hit_key == "kit_skill_eff_minus" else 1, "none", true)
+						sk0["effects"] = [cur_se]
 					queue_redraw()
+		"rule_ev_cycle":
+			var ev_i := STUDIO_RULE_EVENTS.find(_rule_draft_event)
+			_rule_draft_event = String(STUDIO_RULE_EVENTS[(ev_i + 1) % STUDIO_RULE_EVENTS.size()])
+			queue_redraw()
+		"rule_cond_cycle":
+			var co_i := STUDIO_RULE_COND_OPS.find(_rule_draft_cond_op)
+			_rule_draft_cond_op = String(STUDIO_RULE_COND_OPS[(co_i + 1) % STUDIO_RULE_COND_OPS.size()])
+			if _rule_draft_cond_op == "stop_has_tag" and not STUDIO_TERRAIN_TAGS.has(_rule_draft_cond_param):
+				_rule_draft_cond_param = _studio_selected_terrain_tag
+			elif _rule_draft_cond_op == "world_weather_is":
+				_rule_draft_cond_param = "rain"
+			elif _rule_draft_cond_op == "world_tide_is":
+				_rule_draft_cond_param = "high"
+			elif _rule_draft_cond_op == "dice_face_is":
+				var di_r := _studio_die_id_and_faces()
+				_rule_draft_cond_param = String((di_r["face_ids"] as PackedStringArray)[0])
+			queue_redraw()
+		"rule_cond_param":
+			if _rule_draft_cond_op == "stop_has_tag":
+				var ti_r := STUDIO_TERRAIN_TAGS.find(_rule_draft_cond_param)
+				_rule_draft_cond_param = String(STUDIO_TERRAIN_TAGS[(ti_r + 1) % STUDIO_TERRAIN_TAGS.size()])
+			elif _rule_draft_cond_op == "world_weather_is":
+				var wi_r := WEATHER_VALUES.find(_rule_draft_cond_param)
+				_rule_draft_cond_param = String(WEATHER_VALUES[(wi_r + 1) % WEATHER_VALUES.size()])
+			elif _rule_draft_cond_op == "world_tide_is":
+				var tdi_r := TIDE_VALUES.find(_rule_draft_cond_param)
+				_rule_draft_cond_param = String(TIDE_VALUES[(tdi_r + 1) % TIDE_VALUES.size()])
+			elif _rule_draft_cond_op == "dice_face_is":
+				var di_p := _studio_die_id_and_faces()
+				var fids_p: PackedStringArray = di_p["face_ids"] as PackedStringArray
+				var fi_p := fids_p.find(_rule_draft_cond_param)
+				_rule_draft_cond_param = String(fids_p[(fi_p + 1) % maxi(1, fids_p.size())])
+			else:
+				var cmp_i := STUDIO_CMP_OPS.find(_rule_draft_cond_cmp)
+				_rule_draft_cond_cmp = String(STUDIO_CMP_OPS[(cmp_i + 1) % STUDIO_CMP_OPS.size()])
+			queue_redraw()
+		"rule_cond_minus", "rule_cond_plus":
+			_rule_draft_cond_val = clampi(_rule_draft_cond_val + (-1 if hit_key == "rule_cond_minus" else 1), 0, 20)
+			queue_redraw()
+		"rule_act_cycle":
+			var ao_i := STUDIO_RULE_ACTION_OPS.find(_rule_draft_act_op)
+			_rule_draft_act_op = String(STUDIO_RULE_ACTION_OPS[(ao_i + 1) % STUDIO_RULE_ACTION_OPS.size()])
+			if _rule_draft_act_op in ["add_stop_tag", "remove_stop_tag"]:
+				_rule_draft_act_param = _studio_selected_terrain_tag
+			elif _rule_draft_act_op == "set_dice_mod":
+				var di_a := _studio_die_id_and_faces()
+				_rule_draft_act_param = String((di_a["face_ids"] as PackedStringArray)[0])
+			elif _rule_draft_act_op == "add_var":
+				_rule_draft_act_param = "goal"
+			queue_redraw()
+		"rule_act_param":
+			if _rule_draft_act_op in ["add_stop_tag", "remove_stop_tag"]:
+				var ti_a := STUDIO_TERRAIN_TAGS.find(_rule_draft_act_param)
+				_rule_draft_act_param = String(STUDIO_TERRAIN_TAGS[(ti_a + 1) % STUDIO_TERRAIN_TAGS.size()])
+			elif _rule_draft_act_op == "set_dice_mod":
+				var di_a2 := _studio_die_id_and_faces()
+				var fids_a2: PackedStringArray = di_a2["face_ids"] as PackedStringArray
+				var fi_a2 := fids_a2.find(_rule_draft_act_param)
+				_rule_draft_act_param = String(fids_a2[(fi_a2 + 1) % maxi(1, fids_a2.size())])
+			queue_redraw()
+		"rule_act_minus", "rule_act_plus":
+			var nv_a := clampi(_rule_draft_act_val + (-1 if hit_key == "rule_act_minus" else 1), -5, 10)
+			if nv_a == 0:
+				nv_a = 1 if hit_key == "rule_act_plus" else -1
+			_rule_draft_act_val = nv_a
+			queue_redraw()
+		"studio_add_rule":
+			_commit_rule_from_composer()
+			_compute_layout()
+			queue_redraw()
 		_:
 			_handle_dynamic_hit(hit_key, payload)
 
@@ -2005,21 +2797,22 @@ func _handle_dynamic_hit(hit_key: String, payload: Dictionary) -> void:
 		_sync_studio_inputs_from_draft()
 		_compute_layout()
 		queue_redraw()
+	elif hit_key.begins_with("studio_select_stop_"):
+		_studio_selected_stop_idx = int(payload.get("idx", 0))
+		queue_redraw()
 	elif hit_key.begins_with("studio_stop_tag_"):
 		var si := int(payload.get("idx", 0))
 		var stops: Array = (_draft_box.get("board", {}) as Dictionary).get("stops", []) as Array
 		if si >= 0 and si < stops.size():
+			_studio_selected_stop_idx = si
 			var sd := stops[si] as Dictionary
 			var tags: Array = sd.get("default_terrain_tags", []) as Array if sd.get("default_terrain_tags") is Array else []
-			if tags.has("high_tide_closed"):
-				tags.erase("high_tide_closed")
-				if not tags.has("lighthouse"):
-					tags.append("lighthouse")
-			elif tags.has("lighthouse"):
-				tags.erase("lighthouse")
+			if tags.has(_studio_selected_terrain_tag):
+				tags.erase(_studio_selected_terrain_tag)
 			else:
-				tags.append("high_tide_closed")
+				tags.append(_studio_selected_terrain_tag)
 			sd["default_terrain_tags"] = tags
+			_ensure_studio_terrain_def(_studio_selected_terrain_tag)
 			queue_redraw()
 	elif hit_key.begins_with("die_w_minus_") or hit_key.begins_with("die_w_plus_"):
 		var fi := int(payload.get("face_idx", 0))
@@ -2033,27 +2826,48 @@ func _handle_dynamic_hit(hit_key: String, payload: Dictionary) -> void:
 				var eff := Schema.compute_effective_dice(dice_a[0] as Dictionary, [])
 				_studio_error = "" if bool(eff.get("ok", false)) else "骰面总权重不能为 0，保存已拦截"
 				queue_redraw()
+	elif hit_key.begins_with("kit_select_card_"):
+		_studio_selected_card_idx = int(payload.get("idx", 0))
+		_compute_layout()
+		queue_redraw()
 	elif hit_key.begins_with("kit_card_target_"):
 		var ci := int(payload.get("idx", 0))
 		var cards_a: Array = (_draft_box.get("shared_kit", {}) as Dictionary).get("card_templates", []) as Array
 		if ci >= 0 and ci < cards_a.size():
+			_studio_selected_card_idx = ci
 			var cd := cards_a[ci] as Dictionary
-			var cycle := ["none", "stop", "piece", "player"]
+			var cycle: PackedStringArray = PackedStringArray(["none", "stop", "piece", "player"])
 			var cur_i := cycle.find(String(cd.get("target_kind", "none")))
-			cd["target_kind"] = cycle[(cur_i + 1) % cycle.size()]
+			var next_tk: String = String(cycle[(cur_i + 1) % cycle.size()])
+			cd["target_kind"] = next_tk
+			var effs_c: Array = cd.get("effects", []) as Array if cd.get("effects") is Array else []
+			if not effs_c.is_empty() and effs_c[0] is Dictionary:
+				var e0 := effs_c[0] as Dictionary
+				effs_c[0] = _build_effect_dict(String(e0.get("op", "add_score")), String(e0.get("tag", e0.get("face_id", "beacon"))), _effect_numeric_value(e0), next_tk, false)
+				cd["effects"] = effs_c
+			_update_card_front_text(cd)
 			queue_redraw()
+	elif hit_key.begins_with("kit_select_piece_"):
+		_studio_selected_piece_idx = int(payload.get("idx", 0))
+		_compute_layout()
+		queue_redraw()
 	elif hit_key.begins_with("kit_piece_skill_"):
 		var pi := int(payload.get("idx", 0))
 		var pieces_a: Array = (_draft_box.get("shared_kit", {}) as Dictionary).get("piece_templates", []) as Array
 		if pi >= 0 and pi < pieces_a.size():
+			_studio_selected_piece_idx = pi
 			var pd := pieces_a[pi] as Dictionary
 			var sks: Array = pd.get("skills", []) as Array if pd.get("skills") is Array else []
 			if sks.is_empty():
-				sks.append({"id": "sk_boost", "name": "顺风借帆", "trigger": "active", "cooldown": 1, "cost": {}, "cond": [], "effects": [{"op": "add_score", "delta": 1}]})
+				sks.append({"id": "sk_boost", "name": "顺风借帆", "trigger": "active", "cooldown": 1, "cost": {"stamina": 1}, "cond": [], "effects": [{"op": "add_score", "seat": "$actor", "delta": 1}]})
 			else:
 				sks.clear()
 			pd["skills"] = sks
+			_compute_layout()
 			queue_redraw()
+	elif hit_key.begins_with("studio_edit_rule_"):
+		_load_rule_into_composer(int(payload.get("idx", 0)))
+		queue_redraw()
 	elif hit_key.begins_with("studio_del_rule_"):
 		var ri := int(payload.get("idx", 0))
 		var gd_d := _get_studio_active_game()
@@ -2061,6 +2875,10 @@ func _handle_dynamic_hit(hit_key: String, payload: Dictionary) -> void:
 		if ri >= 0 and ri < ra_d.size():
 			ra_d.remove_at(ri)
 			gd_d["rules"] = ra_d
+			if _studio_editing_rule_idx == ri:
+				_studio_editing_rule_idx = -1
+			elif _studio_editing_rule_idx > ri:
+				_studio_editing_rule_idx -= 1
 			_compute_layout()
 			queue_redraw()
 
@@ -2183,7 +3001,9 @@ func _draw_lobby_screen(f: Font) -> void:
 	_draw_btn("open_or_resume", "回到对局" if has_active else "开桌游玩", "coral")
 	if _hit_rects.has("start_lobby_match"):
 		_draw_btn("start_lobby_match", "开始对局", "mint")
-	_draw_btn("take_pocket", "收入口袋", "normal")
+	if _hit_rects.has("take_pocket"):
+		var tp_lbl := String((_hit_payloads.get("take_pocket", {}) as Dictionary).get("label", "收入口袋"))
+		_draw_btn("take_pocket", tp_lbl, "normal")
 	for sk in ["spectate_first", "copy_box", "edit_box", "remix_box"]:
 		if _hit_rects.has(sk):
 			var sp := _hit_payloads.get(sk, {}) as Dictionary
@@ -2228,15 +3048,16 @@ func _draw_play_screen(f: Font) -> void:
 	# Compact always-visible seat score & opponent hand-count strip (never reveals opponent card faces!)
 	var strip_seats: Array = _active_view.get("seats", []) as Array if _active_view.get("seats") is Array else []
 	var strip_scores: Dictionary = _active_view.get("scores", {}) as Dictionary if _active_view.get("scores") is Dictionary else {}
-	var strip_turn := String(_active_view.get("turn_seat", ""))
+	var strip_turn := Schema.normalize_seat_key(_active_view.get("turn_seat_key", _active_view.get("turn_seat", null)))
 	if not strip_seats.is_empty():
 		var parts: PackedStringArray = PackedStringArray()
-		for sv in strip_seats:
+		for si_st in range(strip_seats.size()):
+			var sv: Variant = strip_seats[si_st]
 			if sv is Dictionary:
 				var sd := sv as Dictionary
-				var s_sid := String(sd.get("seat_id", ""))
-				var s_nm := String(sd.get("display_name", sd.get("name", s_sid)))
-				var s_sc := int(strip_scores.get(s_sid, 0))
+				var s_sid := Schema.normalize_seat_key(sd.get("seat_key", sd.get("seat_id", null)), si_st)
+				var s_nm := Schema._safe_str(sd.get("display_name", sd.get("name", s_sid)))
+				var s_sc := int(strip_scores.get(s_sid, sd.get("score", 0)))
 				var s_hc := int(sd.get("hand_count", 0))
 				var mark := "▶" if s_sid == strip_turn else ""
 				parts.append("%s%s %d分·%d牌" % [mark, s_nm, s_sc, s_hc])
@@ -2332,14 +3153,17 @@ func _draw_play_dock_content(f: Font) -> void:
 
 	else:
 		var scores: Dictionary = _active_view.get("scores", {}) as Dictionary if _active_view.get("scores") is Dictionary else {}
-		for sv in (_active_view.get("seats", []) as Array):
+		var turn_sk_log := Schema.normalize_seat_key(_active_view.get("turn_seat_key", _active_view.get("turn_seat", null)))
+		var seats_log: Array = _active_view.get("seats", []) as Array if _active_view.get("seats") is Array else []
+		for si_lg in range(seats_log.size()):
+			var sv: Variant = seats_log[si_lg]
 			if sv is Dictionary:
 				var sd := sv as Dictionary
-				var sid := String(sd.get("seat_id", ""))
-				var nm := String(sd.get("display_name", sd.get("name", sid)))
+				var sid := Schema.normalize_seat_key(sd.get("seat_key", sd.get("seat_id", null)), si_lg)
+				var nm := Schema._safe_str(sd.get("display_name", sd.get("name", sid)))
 				var sc_v := int(scores.get(sid, sd.get("score", 0)))
 				var hc := int(sd.get("hand_count", 0))
-				var cur_mk := "▶ " if sid == String(_active_view.get("turn_seat", "")) else ""
+				var cur_mk := "▶ " if sid == turn_sk_log else ""
 				var line_s := "%s%s：%d分 · 手牌%d" % [cur_mk, nm, sc_v, hc]
 				if cy + 14.0 >= cr.position.y and cy <= cr.end.y:
 					M.draw_text(self, f, Vector2(cr.position.x + 2.0, cy + 14.0), M.fit_text_px(line_s, item_w, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
@@ -2430,20 +3254,49 @@ func _draw_studio_screen(f: Font) -> void:
 		_draw_btn("studio_board_3d", "立体木作", "mint" if b_kind == "voxel_3d" else "normal")
 		_draw_btn("studio_add_stop", "+ 落子位", "gold")
 		cy += row_h + M.SP_4
-		var gd_tb := _get_studio_active_game()
-		var tdefs_b: Dictionary = gd_tb.get("terrain_defs", {}) as Dictionary if gd_tb.get("terrain_defs") is Dictionary else {}
-		var ht_blk := bool((tdefs_b.get("high_tide_closed", {}) as Dictionary).get("blocked", true))
-		_draw_btn("studio_import_sketch", "导入木作草图", "normal")
-		_draw_btn("studio_toggle_tide_block", "涨潮封路：阻挡" if ht_blk else "涨潮封路：可通", "mint" if ht_blk else "normal")
+
+		var t_lbl_cur := String(TERRAIN_TAG_LABELS.get(_studio_selected_terrain_tag, _studio_selected_terrain_tag))
+		var td_cur := _ensure_studio_terrain_def(_studio_selected_terrain_tag)
+		var is_blk_cur := bool(td_cur.get("blocked", false))
+		_draw_btn("studio_terrain_cycle", "地形：%s" % t_lbl_cur, "gold")
+		_draw_btn("studio_terrain_block", "阻挡：是" if is_blk_cur else "阻挡：否", "coral" if is_blk_cur else "normal")
+		cy += row_h + M.SP_4
+
+		var half_w := floorf((bw - M.SP_8) * 0.5)
+		if cy + row_h >= _studio_body_rect.position.y and cy <= _studio_body_rect.end.y:
+			var m_cost := int(td_cur.get("move_cost", 1))
+			var e_sc := _get_studio_terrain_enter_score(_studio_selected_terrain_tag)
+			M.draw_text(self, f, Vector2(bx, M.text_baseline_y(cy, row_h, 12)), M.fit_text_px("移动耗体力 %d" % m_cost, half_w - 60.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_INK)
+			_draw_btn("studio_terrain_cost_minus", "-", "normal")
+			_draw_btn("studio_terrain_cost_plus", "+", "normal")
+			M.draw_text(self, f, Vector2(bx + half_w + M.SP_8, M.text_baseline_y(cy, row_h, 12)), M.fit_text_px("踩入分 %+d" % e_sc, half_w - 60.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_INK)
+			_draw_btn("studio_terrain_enter_minus", "-", "normal")
+			_draw_btn("studio_terrain_enter_plus", "+", "normal")
+		cy += row_h + M.SP_4
+
+		var sks_l := _get_studio_woodcraft_sketches()
+		var sk_lbl := "草图：暂无"
+		if not sks_l.is_empty():
+			var cur_sk := sks_l[posmod(_studio_selected_sketch_idx, sks_l.size())] as Dictionary
+			sk_lbl = "草图：%s" % String(cur_sk.get("name", "木作"))
+		var inst_cnt := ((_draft_box.get("board", {}) as Dictionary).get("inline_instances", []) as Array).size() if (_draft_box.get("board", {}) as Dictionary).get("inline_instances") is Array else 0
+		_draw_btn("studio_sketch_cycle", sk_lbl, "normal")
+		_draw_btn("studio_place_sketch", "放微缩(%d)" % inst_cnt, "mint")
+		_draw_btn("studio_remove_sketch", "删实例", "normal")
 		cy += row_h + M.SP_8
+
 		var stops: Array = (_draft_box.get("board", {}) as Dictionary).get("stops", []) as Array
 		for si in range(stops.size()):
 			var sd := stops[si] as Dictionary
 			if cy + row_h >= _studio_body_rect.position.y and cy <= _studio_body_rect.end.y:
-				var tgs := "·".join(PackedStringArray(sd.get("default_terrain_tags", []) as Array))
-				var st_lbl := "%s（%s）" % [String(sd.get("name", "")), tgs if not tgs.is_empty() else "常规"]
-				M.draw_text(self, f, Vector2(bx, M.text_baseline_y(cy, row_h, 12)), M.fit_text_px(st_lbl, bw - 96.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_INK)
-				_draw_btn("studio_stop_tag_%d" % si, "切地形标", "normal")
+				var tgs_arr: Array = sd.get("default_terrain_tags", []) as Array if sd.get("default_terrain_tags") is Array else []
+				var zh_tags: PackedStringArray = PackedStringArray()
+				for tv_s in tgs_arr:
+					zh_tags.append(String(TERRAIN_TAG_LABELS.get(String(tv_s), String(tv_s))))
+				var st_lbl := "%s（%s）" % [String(sd.get("name", "")), "·".join(zh_tags) if not zh_tags.is_empty() else "常规"]
+				_draw_btn("studio_select_stop_%d" % si, st_lbl, "mint" if si == _studio_selected_stop_idx else "normal")
+				var has_cur := tgs_arr.has(_studio_selected_terrain_tag)
+				_draw_btn("studio_stop_tag_%d" % si, ("去%s" if has_cur else "添%s") % t_lbl_cur, "gold" if has_cur else "normal")
 			cy += row_h + M.SP_4
 
 	elif _studio_tab == "kit":
@@ -2478,10 +3331,30 @@ func _draw_studio_screen(f: Font) -> void:
 			_draw_btn("kit_add_card", "+ 新增卡牌", "gold")
 			cy += row_h + M.SP_4
 			var cards_a: Array = kit.get("card_templates", []) as Array if kit.get("card_templates") is Array else []
+			if not cards_a.is_empty():
+				var sel_c := cards_a[clampi(_studio_selected_card_idx, 0, cards_a.size() - 1)] as Dictionary
+				var tk_sel := String(TARGET_KIND_LABELS.get(String(sel_c.get("target_kind", "none")), "无目标"))
+				var deck_q := _get_card_deck_qty(String(sel_c.get("id", "")))
+				var half_c := floorf((bw - M.SP_8) * 0.5)
+				_draw_btn("kit_card_sel_target", "目标：%s" % tk_sel, "normal")
+				if cy + row_h >= _studio_body_rect.position.y and cy <= _studio_body_rect.end.y:
+					M.draw_text(self, f, Vector2(bx + half_c + M.SP_8, M.text_baseline_y(cy, row_h, 12)), M.fit_text_px("牌堆 %d张" % deck_q, half_c - 60.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_INK)
+				_draw_btn("kit_card_deck_minus", "-", "normal")
+				_draw_btn("kit_card_deck_plus", "+", "normal")
+				cy += row_h + M.SP_4
+				var c_effs: Array = sel_c.get("effects", []) as Array if sel_c.get("effects") is Array else []
+				var c_e0: Dictionary = (c_effs[0] as Dictionary) if (not c_effs.is_empty() and c_effs[0] is Dictionary) else {"op": "add_score", "delta": 1}
+				_draw_btn("kit_card_eff_op", "效果：%s" % String(RULE_ACTION_LABELS.get(String(c_e0.get("op", "add_score")), "加分")), "gold")
+				_draw_btn("kit_card_eff_param", _effect_param_label(c_e0), "normal")
+				_draw_btn("kit_card_eff_minus", "-", "normal")
+				_draw_btn("kit_card_eff_plus", "+", "normal")
+				cy += row_h + M.SP_8
 			for ci in range(cards_a.size()):
 				var cd := cards_a[ci] as Dictionary
 				if cy + row_h >= _studio_body_rect.position.y and cy <= _studio_body_rect.end.y:
-					M.draw_text(self, f, Vector2(bx, M.text_baseline_y(cy, row_h, 12)), M.fit_text_px(String(cd.get("name", "")), bw - 88.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_INK)
+					var q_i := _get_card_deck_qty(String(cd.get("id", "")))
+					var c_lbl := "%s · %d张 · %s" % [String(cd.get("name", "")), q_i, String(cd.get("front_text", ""))]
+					_draw_btn("kit_select_card_%d" % ci, c_lbl, "mint" if ci == _studio_selected_card_idx else "normal")
 					var tk_zh := String(TARGET_KIND_LABELS.get(String(cd.get("target_kind", "none")), "无目标"))
 					_draw_btn("kit_card_target_%d" % ci, "目标：%s" % tk_zh, "normal")
 				cy += row_h + M.SP_4
@@ -2489,25 +3362,71 @@ func _draw_studio_screen(f: Font) -> void:
 			_draw_btn("kit_add_piece", "+ 新增棋子", "gold")
 			cy += row_h + M.SP_4
 			var pieces_a: Array = kit.get("piece_templates", []) as Array if kit.get("piece_templates") is Array else []
+			if not pieces_a.is_empty():
+				var sel_p := pieces_a[clampi(_studio_selected_piece_idx, 0, pieces_a.size() - 1)] as Dictionary
+				var stam_v := int((sel_p.get("base_attrs", {}) as Dictionary).get("stamina", 2))
+				var has_sk := sel_p.get("skills") is Array and not (sel_p["skills"] as Array).is_empty()
+				var half_p := floorf((bw - M.SP_8) * 0.5)
+				if cy + row_h >= _studio_body_rect.position.y and cy <= _studio_body_rect.end.y:
+					M.draw_text(self, f, Vector2(bx, M.text_baseline_y(cy, row_h, 12)), M.fit_text_px("基础体力 %d" % stam_v, half_p - 60.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_INK)
+				_draw_btn("kit_piece_stam_minus", "-", "normal")
+				_draw_btn("kit_piece_stam_plus", "+", "normal")
+				_draw_btn("kit_piece_skill_%d" % _studio_selected_piece_idx, "主动技能：开" if has_sk else "主动技能：关", "mint" if has_sk else "normal")
+				cy += row_h + M.SP_4
+				if has_sk:
+					var sk0 := (sel_p["skills"] as Array)[0] as Dictionary
+					var sk_cost := int((sk0.get("cost", {}) as Dictionary).get("stamina", 0))
+					var sk_cd := int(sk0.get("cooldown", 1))
+					if cy + row_h >= _studio_body_rect.position.y and cy <= _studio_body_rect.end.y:
+						M.draw_text(self, f, Vector2(bx, M.text_baseline_y(cy, row_h, 12)), M.fit_text_px("耗体力 %d" % sk_cost, half_p - 60.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_INK)
+						M.draw_text(self, f, Vector2(bx + half_p + M.SP_8, M.text_baseline_y(cy, row_h, 12)), M.fit_text_px("冷却 %d回合" % sk_cd, half_p - 60.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_INK)
+					_draw_btn("kit_skill_cost_minus", "-", "normal")
+					_draw_btn("kit_skill_cost_plus", "+", "normal")
+					_draw_btn("kit_skill_cd_minus", "-", "normal")
+					_draw_btn("kit_skill_cd_plus", "+", "normal")
+					cy += row_h + M.SP_4
+					var s_effs: Array = sk0.get("effects", []) as Array if sk0.get("effects") is Array else []
+					var s_e0: Dictionary = (s_effs[0] as Dictionary) if (not s_effs.is_empty() and s_effs[0] is Dictionary) else {"op": "add_score", "delta": 1}
+					_draw_btn("kit_skill_eff_op", "技效：%s" % String(RULE_ACTION_LABELS.get(String(s_e0.get("op", "add_score")), "加分")), "gold")
+					_draw_btn("kit_skill_eff_param", _effect_param_label(s_e0), "normal")
+					_draw_btn("kit_skill_eff_minus", "-", "normal")
+					_draw_btn("kit_skill_eff_plus", "+", "normal")
+					cy += row_h + M.SP_8
 			for pi in range(pieces_a.size()):
 				var pd := pieces_a[pi] as Dictionary
-				var has_sk := pd.get("skills") is Array and not (pd["skills"] as Array).is_empty()
+				var has_sk2 := pd.get("skills") is Array and not (pd["skills"] as Array).is_empty()
 				if cy + row_h >= _studio_body_rect.position.y and cy <= _studio_body_rect.end.y:
-					M.draw_text(self, f, Vector2(bx, M.text_baseline_y(cy, row_h, 12)), M.fit_text_px(String(pd.get("name", "")), bw - 92.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_INK)
-					_draw_btn("kit_piece_skill_%d" % pi, "有技能" if has_sk else "加技能", "mint" if has_sk else "normal")
+					var p_lbl := "%s · 体力%d · %s" % [String(pd.get("name", "")), int((pd.get("base_attrs", {}) as Dictionary).get("stamina", 2)), "有技能" if has_sk2 else "无技能"]
+					_draw_btn("kit_select_piece_%d" % pi, p_lbl, "mint" if pi == _studio_selected_piece_idx else "normal")
 				cy += row_h + M.SP_4
 
 	elif _studio_tab == "rules":
-		_draw_btn("studio_add_rule", "+ 新增规则卡", "gold")
+		var ev_lbl := String(RULE_EVENT_LABELS.get(_rule_draft_event, _rule_draft_event))
+		_draw_btn("rule_ev_cycle", "触发：%s" % ev_lbl, "gold")
+		_draw_btn("studio_add_rule", "保存编辑" if _studio_editing_rule_idx >= 0 else "+ 添加此规则", "mint")
+		cy += row_h + M.SP_4
+
+		var co_lbl := String(RULE_COND_LABELS.get(_rule_draft_cond_op, _rule_draft_cond_op))
+		_draw_btn("rule_cond_cycle", "条件：%s" % co_lbl, "normal")
+		_draw_btn("rule_cond_param", _composer_cond_param_label(), "normal")
+		_draw_btn("rule_cond_minus", "-", "normal")
+		_draw_btn("rule_cond_plus", "+", "normal")
+		cy += row_h + M.SP_4
+
+		var ao_lbl := String(RULE_ACTION_LABELS.get(_rule_draft_act_op, _rule_draft_act_op))
+		_draw_btn("rule_act_cycle", "动作：%s" % ao_lbl, "normal")
+		_draw_btn("rule_act_param", _composer_act_param_label(), "normal")
+		_draw_btn("rule_act_minus", "-", "normal")
+		_draw_btn("rule_act_plus", "+", "normal")
 		cy += row_h + M.SP_8
+
 		var gd_r := _get_studio_active_game()
 		var rules: Array = gd_r.get("rules", []) as Array if gd_r.get("rules") is Array else []
 		for ri in range(rules.size()):
 			var rd := rules[ri] as Dictionary
-			var ev_s := String(RULE_EVENT_LABELS.get(String(rd.get("event", "")), "对局事件"))
-			var ac_n := (rd.get("actions", []) as Array).size() if rd.get("actions") is Array else 0
 			if cy + row_h >= _studio_body_rect.position.y and cy <= _studio_body_rect.end.y:
-				M.draw_text(self, f, Vector2(bx, M.text_baseline_y(cy, row_h, 12)), M.fit_text_px("当%s → 执行 %d 项动作" % [ev_s, ac_n], bw - 54.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_INK)
+				M.draw_text(self, f, Vector2(bx, M.text_baseline_y(cy, row_h, 12)), M.fit_text_px(_summarize_rule_zh(rd), bw - 104.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT if ri == _studio_editing_rule_idx else M.COL_SCREEN_INK)
+				_draw_btn("studio_edit_rule_%d" % ri, "编辑", "gold" if ri == _studio_editing_rule_idx else "normal")
 				_draw_btn("studio_del_rule_%d" % ri, "删除", "normal")
 			cy += row_h + M.SP_4
 

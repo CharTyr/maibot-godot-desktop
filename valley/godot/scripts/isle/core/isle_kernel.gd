@@ -18534,6 +18534,129 @@ func ensure_starter_tabletop_box_available() -> Dictionary:
 	return session.commit_op("system", "ensure_starter_tabletop_box", install_op) as Dictionary if session != null else install_op.call()
 
 
+func _locate_tabletop_box_entities(box_id: String) -> Dictionary:
+	var clean_id := box_id.strip_edges()
+	var out := {
+		"pocket_slots": [] as Array[int],
+		"storage_indices": [] as Array[int],
+		"overflow_indices": [] as Array[int],
+		"placed_outdoor_count": 0,
+		"placed_indoor_count": 0,
+		"escrow_count": 0,
+		"total_count": 0,
+	}
+	if clean_id.is_empty():
+		return out
+	var expected_iid := IsleUgcRegistryScript.tabletop_box_item_id(clean_id)
+	if pockets != null:
+		for si in range(pockets.capacity):
+			var sd := pockets.get_slot(si)
+			if sd.is_empty():
+				continue
+			var iid_s := String(sd.get("id", ""))
+			var m_d: Dictionary = sd.get("meta", {}) as Dictionary if sd.get("meta") is Dictionary else {}
+			if iid_s == expected_iid or _resolve_tabletop_box_id_from_placement(iid_s, m_d) == clean_id:
+				(out["pocket_slots"] as Array[int]).append(si)
+	if home != null:
+		if home.get("storage_items") is Array:
+			var st_arr: Array = home.get("storage_items") as Array
+			for idx in range(st_arr.size()):
+				if not (st_arr[idx] is Dictionary):
+					continue
+				var std := st_arr[idx] as Dictionary
+				var iid_st := String(std.get("id", ""))
+				var m_st: Dictionary = std.get("meta", {}) as Dictionary if std.get("meta") is Dictionary else {}
+				if iid_st == expected_iid or _resolve_tabletop_box_id_from_placement(iid_st, m_st) == clean_id:
+					(out["storage_indices"] as Array[int]).append(idx)
+		if home.get("migration_overflow") is Array:
+			var mo_arr: Array = home.get("migration_overflow") as Array
+			for idx2 in range(mo_arr.size()):
+				if not (mo_arr[idx2] is Dictionary):
+					continue
+				var mod := mo_arr[idx2] as Dictionary
+				var iid_mo := String(mod.get("id", ""))
+				var m_mo: Dictionary = mod.get("meta", {}) as Dictionary if mod.get("meta") is Dictionary else {}
+				if iid_mo == expected_iid or _resolve_tabletop_box_id_from_placement(iid_mo, m_mo) == clean_id:
+					(out["overflow_indices"] as Array[int]).append(idx2)
+		if home.get("rooms") is Dictionary:
+			var rooms_d := home.get("rooms") as Dictionary
+			for rk in rooms_d.keys():
+				var rv: Variant = rooms_d[rk]
+				if rv is Dictionary and (rv as Dictionary).get("items") is Array:
+					for r_it in ((rv as Dictionary)["items"] as Array):
+						if not (r_it is Dictionary):
+							continue
+						var rid := String((r_it as Dictionary).get("id", ""))
+						var rm: Dictionary = (r_it as Dictionary).get("meta", {}) as Dictionary if (r_it as Dictionary).get("meta") is Dictionary else {}
+						if rid == expected_iid or _resolve_tabletop_box_id_from_placement(rid, rm) == clean_id:
+							out["placed_indoor_count"] = int(out["placed_indoor_count"]) + 1
+	if tile_map != null and tile_map.get("placements") is Dictionary:
+		for pk in (tile_map.placements as Dictionary).keys():
+			var pv: Variant = tile_map.placements[pk]
+			if not (pv is Dictionary):
+				continue
+			var pd := pv as Dictionary
+			var pid_i := String(pd.get("item_id", pd.get("def_id", "")))
+			var pm: Dictionary = pd.get("meta", {}) as Dictionary if pd.get("meta") is Dictionary else {}
+			if pid_i == expected_iid or _resolve_tabletop_box_id_from_placement(pid_i, pm) == clean_id:
+				out["placed_outdoor_count"] = int(out["placed_outdoor_count"]) + 1
+	if nook_miles != null and nook_miles.get("harbor_escrow") is Array:
+		for ev in (nook_miles.harbor_escrow as Array):
+			if not (ev is Dictionary):
+				continue
+			var snap_v: Variant = (ev as Dictionary).get("slot_snapshot", {})
+			if snap_v is Dictionary:
+				var sn := snap_v as Dictionary
+				var eid_i := String(sn.get("id", ""))
+				var em: Dictionary = sn.get("meta", {}) as Dictionary if sn.get("meta") is Dictionary else {}
+				if eid_i == expected_iid or _resolve_tabletop_box_id_from_placement(eid_i, em) == clean_id:
+					out["escrow_count"] = int(out["escrow_count"]) + 1
+	out["total_count"] = (out["pocket_slots"] as Array[int]).size() \
+		+ (out["storage_indices"] as Array[int]).size() \
+		+ (out["overflow_indices"] as Array[int]).size() \
+		+ int(out["placed_outdoor_count"]) \
+		+ int(out["placed_indoor_count"]) \
+		+ int(out["escrow_count"])
+	return out
+
+
+func check_tabletop_box_take_pocket(box_id: String) -> Dictionary:
+	## Determines whether "收入口袋" is allowed for `box_id` and whether it retrieves an existing
+	## physical entity (storage/overflow move) or materializes a copy (strictly forbidden for play_only gifts!).
+	if ugc_registry == null or pockets == null:
+		return {"can_take": false, "mode": "blocked", "reason": "not_ready", "label": "收入口袋", "toast": "口袋尚未就绪"}
+	var meta := ugc_registry.get_tabletop_box_meta(box_id)
+	if meta.is_empty():
+		if box_id == IsleTabletopStarterScript.TIDEBRIDGE_BOX_ID:
+			return {"can_take": true, "mode": "mint", "reason": "", "label": "收入口袋", "toast": ""}
+		return {"can_take": false, "mode": "blocked", "reason": "box_not_found", "label": "收入口袋", "toast": "未找到该桌游盒"}
+	var loc := _locate_tabletop_box_entities(box_id)
+	if not (loc["pocket_slots"] as Array[int]).is_empty():
+		return {"can_take": false, "mode": "already_in_pocket", "reason": "already_in_pocket", "label": "已在口袋", "toast": "该桌游盒已在口袋中"}
+	if not (loc["storage_indices"] as Array[int]).is_empty():
+		return {"can_take": true, "mode": "withdraw_storage", "storage_idx": (loc["storage_indices"] as Array[int])[0], "reason": "", "label": "从仓取出", "toast": ""}
+	if not (loc["overflow_indices"] as Array[int]).is_empty():
+		return {"can_take": true, "mode": "withdraw_overflow", "overflow_idx": (loc["overflow_indices"] as Array[int])[0], "reason": "", "label": "取回原件", "toast": ""}
+
+	var lic := String(meta.get("license", "play_only"))
+	var ownership := String(meta.get("ownership", ""))
+	var lin: Dictionary = meta.get("lineage", {}) as Dictionary if meta.get("lineage") is Dictionary else {}
+	var local_fp := _get_local_tabletop_player_id()
+	var is_author := bool(meta.get("can_edit", false)) or (ownership in ["authored", "remixed"] and String(lin.get("current_author_fp", "")) == local_fp)
+	var is_builtin := (ownership == "builtin")
+	var can_copy_lic := (lic == "allow_copy" or lic == "allow_remix")
+	var placed_or_escrow := int(loc["placed_outdoor_count"]) + int(loc["placed_indoor_count"]) + int(loc["escrow_count"])
+
+	if not is_author and not is_builtin and not can_copy_lic:
+		if placed_or_escrow > 0:
+			return {"can_take": false, "mode": "placed", "reason": "entity_placed_or_escrowed", "label": "已摆放", "toast": "该受赠原件已摆放在场景或海港中，请先收回原件"}
+		if bool(meta.get("physical_transferred", false)):
+			return {"can_take": false, "mode": "transferred", "reason": "play_only_transferred", "label": "已赠出", "toast": "该仅供游玩的原件已赠出，无法再次领取"}
+		return {"can_take": false, "mode": "blocked", "reason": "play_only_no_copy", "label": "不可复制", "toast": "该受赠桌游盒仅供游玩，不可重新铸造实体"}
+
+	return {"can_take": true, "mode": "mint", "reason": "", "label": "收入口袋", "toast": "", "preserve_gift": (ownership == "gifted")}
+
+
 func grant_tabletop_box_to_pocket(box_id: String) -> Dictionary:
 	if ugc_registry == null or pockets == null:
 		return {"ok": false, "reason": "not_ready", "toast": "口袋尚未就绪"}
@@ -18542,14 +18665,65 @@ func grant_tabletop_box_to_pocket(box_id: String) -> Dictionary:
 	var meta := ugc_registry.get_tabletop_box_meta(box_id)
 	if meta.is_empty():
 		return {"ok": false, "reason": "box_not_found", "toast": "未找到该桌游盒"}
+	var chk := check_tabletop_box_take_pocket(box_id)
+	if not bool(chk.get("can_take", false)):
+		return {"ok": false, "reason": String(chk.get("reason", "forbidden")), "toast": String(chk.get("toast", "当前无法收入口袋"))}
+
+	var mode := String(chk.get("mode", "mint"))
 	var iid := ugc_registry.ensure_tabletop_box_runtime_item(box_id)
 	if iid.is_empty():
 		return {"ok": false, "reason": "runtime_item_failed", "toast": "无法准备桌游盒物品"}
+
+	# Mode 1: Move physical original from Home Storage -> Pockets (100% preserves harbor_gift & 0G!)
+	if mode == "withdraw_storage" and home != null:
+		var st_idx := int(chk.get("storage_idx", -1))
+		var wd_op := func() -> Dictionary:
+			return home.withdraw_to_pocket(st_idx, 1, pockets, db)
+		var wd_r: Dictionary = session.commit_op("player", "withdraw_tabletop_box_pocket", wd_op) as Dictionary if session != null else wd_op.call()
+		if bool(wd_r.get("ok", false)):
+			wd_r["toast"] = "已从家中储物取出桌游盒原件"
+			wd_r["moved_original"] = true
+		elif String(wd_r.get("reason", "")) == "pocket_full":
+			wd_r["toast"] = "口袋已满，请先腾出空位"
+		return wd_r
+
+	# Mode 2: Move physical original from migration_overflow -> Pockets (100% preserves harbor_gift & 0G!)
+	if mode == "withdraw_overflow" and home != null and home.get("migration_overflow") is Array:
+		var ov_idx := int(chk.get("overflow_idx", -1))
+		var ov_op := func() -> Dictionary:
+			var mo: Array = home.get("migration_overflow") as Array
+			if ov_idx < 0 or ov_idx >= mo.size() or not (mo[ov_idx] is Dictionary):
+				return {"ok": false, "reason": "overflow_missing"}
+			var entry := (mo[ov_idx] as Dictionary).duplicate(true)
+			var e_iid := String(entry.get("id", iid))
+			var e_var := String(entry.get("variant", ""))
+			var e_meta: Dictionary = (entry.get("meta", {}) as Dictionary).duplicate(true) if entry.get("meta") is Dictionary else {}
+			if not pockets.can_add(e_iid, 1, e_var, e_meta):
+				return {"ok": false, "reason": "pocket_full"}
+			var add_r := pockets.add_item(e_iid, 1, int(entry.get("durability", -1)), e_var, e_meta)
+			if bool(add_r.get("ok", false)):
+				mo.remove_at(ov_idx)
+			return add_r
+		var ov_r: Dictionary = session.commit_op("player", "withdraw_tabletop_box_overflow", ov_op) as Dictionary if session != null else ov_op.call()
+		if bool(ov_r.get("ok", false)):
+			ov_r["toast"] = "已取回桌游盒原件"
+			ov_r["moved_original"] = true
+		elif String(ov_r.get("reason", "")) == "pocket_full":
+			ov_r["toast"] = "口袋已满，请先腾出空位"
+		return ov_r
+
+	# Mode 3: Permitted materialization (author / builtin / allow_copy / allow_remix); NEVER launders gift provenance!
 	var item_meta := {
 		"tabletop_box_id": box_id,
 		"tabletop_box_title": String(meta.get("title", "桌游盒")),
 		"sell_price_override": 0,
 	}
+	if bool(chk.get("preserve_gift", false)) or String(meta.get("ownership", "")) == "gifted":
+		item_meta["harbor_gift"] = true
+		if not String(meta.get("gifted_by_fp", "")).is_empty():
+			item_meta["gift_from_fp"] = String(meta.get("gifted_by_fp", ""))
+		if not String(meta.get("gifted_by_name", "")).is_empty():
+			item_meta["gift_from_name"] = String(meta.get("gifted_by_name", ""))
 	if not pockets.can_add(iid, 1, "", item_meta):
 		return {"ok": false, "reason": "pocket_full", "toast": "口袋已满，请先腾出空位"}
 	var add_op := func() -> Dictionary:
@@ -18628,8 +18802,10 @@ func open_tabletop_hub(focus_box_id: String = "") -> void:
 		ensure_starter_tabletop_box_available()
 	ui_root.setup_tabletop(tabletop_bridge, _get_local_tabletop_player_id(), _get_local_tabletop_display_name())
 	var tm := ui_root.tabletop_modal
-	if tm != null and tm.has_method("set_world_context"):
-		tm.call("set_world_context", _current_tabletop_venue(), is_on_harbor(), _harbor_tables_by_id.values(), _collect_invitable_tabletop_peers())
+	if tm != null:
+		if tm.has_method("set_world_context"):
+			tm.call("set_world_context", _current_tabletop_venue(), is_on_harbor(), _harbor_tables_by_id.values(), _collect_invitable_tabletop_peers())
+		tm.set("pocket_availability_provider", Callable(self, "check_tabletop_box_take_pocket"))
 	# If an active table is already running and caller didn't explicitly ask to pick another box, jump back into play!
 	if focus_box_id.is_empty():
 		if not _harbor_active_table_id.is_empty() and not _harbor_active_table_view.is_empty():
@@ -18645,16 +18821,17 @@ func open_tabletop_hub(focus_box_id: String = "") -> void:
 	ui_root.open_tabletop_lobby(focus_box_id)
 
 
-func open_home_tabletop_with_partner(box_id: String, game_id: String, play_mode: String = "rules", auto_start: bool = true) -> Dictionary:
+func open_home_tabletop_with_partner(box_id: String, game_id: String, play_mode: String = "rules", auto_start: bool = true, rng_seed: int = 0) -> Dictionary:
 	## Opens a local home 2-player match with local Hero + partner `starter_uchi`.
 	## When `starter_uchi` has no active external Agent lease, offline turns step silently with ZERO fake speech bubbles!
 	_sync_tabletop_identity_to_bridge()
 	if box_id == IsleTabletopStarterScript.TIDEBRIDGE_BOX_ID:
 		ensure_starter_tabletop_box_available()
 	var partner_nm := db.get_npc_name("starter_uchi") if db != null else "搭档"
+	var partner_is_agent := _is_partner_controlled_by_external_agent()
 	var seats: Array = [
 		{"seat_id": "seat_0", "player_id": _get_local_tabletop_player_id(), "display_name": _get_local_tabletop_display_name(), "is_agent": false},
-		{"seat_id": "seat_1", "player_id": "starter_uchi", "display_name": partner_nm, "is_agent": false},
+		{"seat_id": "seat_1", "player_id": "starter_uchi", "display_name": partner_nm, "is_agent": partner_is_agent},
 	]
 	var res := tabletop_bridge.open_table({
 		"box_id": box_id,
@@ -18663,7 +18840,7 @@ func open_home_tabletop_with_partner(box_id: String, game_id: String, play_mode:
 		"venue": _current_tabletop_venue(),
 		"seats": seats,
 		"auto_start": auto_start,
-		"rng_seed": 20261226,
+		"rng_seed": rng_seed,
 	})
 	if bool(res.get("ok", false)):
 		var tid := String(res["table_id"])
@@ -18678,19 +18855,36 @@ func open_home_tabletop_with_partner(box_id: String, game_id: String, play_mode:
 func _is_partner_controlled_by_external_agent() -> bool:
 	if resident_gateway == null:
 		return false
-	if resident_gateway.has_method("has_active_lease"):
-		return bool(resident_gateway.call("has_active_lease", "starter_uchi"))
-	if resident_gateway.has_method("is_resident_leased"):
-		return bool(resident_gateway.call("is_resident_leased", "starter_uchi"))
+	if resident_gateway.has_method("is_resident_ai_online"):
+		return bool(resident_gateway.call("is_resident_ai_online", "starter_uchi"))
+	if resident_gateway.has_method("is_agent_online"):
+		return bool(resident_gateway.call("is_agent_online", "starter_uchi"))
 	return false
 
 
 func step_offline_partner_tabletop_turn(table_id: String = "") -> Dictionary:
 	## Gentle deterministic local heuristic for `starter_uchi` when no external Agent lease is active.
+	## When `starter_uchi` holds an active online AI lease, yields immediately and notifies `tabletop_turn`.
 	## STRICT RED LINE: NEVER emits fake dialogue or speech bubbles!
-	if tabletop_bridge == null or _is_partner_controlled_by_external_agent():
-		return {"ok": false, "reason": "agent_leased_or_no_bridge"}
+	if tabletop_bridge == null:
+		return {"ok": false, "reason": "no_bridge"}
 	var tid := table_id if not table_id.is_empty() else tabletop_bridge.get_active_table_id()
+	if _is_partner_controlled_by_external_agent():
+		if not tid.is_empty() and resident_gateway != null and resident_gateway.has_method("notify_resident_event"):
+			var pv_ag := tabletop_bridge.get_view(tid, "starter_uchi")
+			if bool(pv_ag.get("ok", false)) and not bool(pv_ag.get("ended", false)) and bool(pv_ag.get("is_my_turn", false)):
+				resident_gateway.call("notify_resident_event", "starter_uchi", "tabletop_turn", {
+					"table_id": tid,
+					"state_rev": int(pv_ag.get("state_rev", 1)),
+					"control_gen": int(pv_ag.get("control_gen", 0)),
+					"invite_id": "",
+					"seat_id": String(pv_ag.get("my_seat_id", "seat_1")),
+					"game_id": String(pv_ag.get("game_id", "")),
+					"play_mode": String(pv_ag.get("play_mode", "rules")),
+					"phase": String(pv_ag.get("phase", "")),
+					"turn_number": int(pv_ag.get("turn_number", 1)),
+				}, "high")
+		return {"ok": true, "deferred_to_agent": true, "table_id": tid}
 	if tid.is_empty():
 		return {"ok": false, "reason": "no_active_table"}
 	var p_view := tabletop_bridge.get_view(tid, "starter_uchi")
@@ -19002,34 +19196,25 @@ func _on_harbor_table_closed(msg: Dictionary) -> void:
 
 
 static func _extract_harbor_view_seat_key(view: Dictionary) -> String:
-	var sk_v: Variant = view.get("my_seat_key", "")
-	if sk_v is String and not (sk_v as String).strip_edges().is_empty():
-		return (sk_v as String).strip_edges()
-	var sid_v: Variant = view.get("my_seat_id", null)
-	if sid_v == null:
-		return ""
-	if sid_v is String:
-		return (sid_v as String).strip_edges()
-	if sid_v is int or sid_v is float:
-		return "seat_%d" % int(sid_v)
-	return str(sid_v).strip_edges()
+	return IsleTabletopSchemaScript.normalize_seat_key(view.get("my_seat_key", view.get("my_seat_id", null)))
 
 
 func _on_harbor_table_view_received(view: Dictionary) -> void:
-	var tid := String(view.get("table_id", ""))
+	var norm_view := IsleTabletopSchemaScript.normalize_wire_view(view)
+	var tid := String(norm_view.get("table_id", ""))
 	if tid.is_empty():
 		return
 	_harbor_active_table_id = tid
-	_harbor_active_table_view = view.duplicate(true)
-	var my_seat_key := _extract_harbor_view_seat_key(view)
+	_harbor_active_table_view = norm_view
+	var my_seat_key := _extract_harbor_view_seat_key(norm_view)
 	var my_fp_l := String(harbor_identity.fp_id).strip_edges().to_lower() if harbor_identity != null else ""
-	if view.get("seats") is Array:
-		for sv in (view["seats"] as Array):
+	if norm_view.get("seats") is Array:
+		for sv in (norm_view["seats"] as Array):
 			if not (sv is Dictionary):
 				continue
 			var sd := sv as Dictionary
 			var s_fp := String(sd.get("fp_id", "")).strip_edges().to_lower()
-			var s_key := String(sd.get("seat_key", "")).strip_edges()
+			var s_key := IsleTabletopSchemaScript.normalize_seat_key(sd.get("seat_key", sd.get("seat_id", null)))
 			if (not my_fp_l.is_empty() and s_fp == my_fp_l) or (not my_seat_key.is_empty() and s_key == my_seat_key):
 				var srv_cg := int(sd.get("control_gen", 0))
 				if srv_cg > _harbor_table_control_gen:
@@ -19038,12 +19223,21 @@ func _on_harbor_table_view_received(view: Dictionary) -> void:
 	_begin_harbor_table_box_hydration(tid)
 	if ui_root != null:
 		var pet_collapsed := tabletop_bridge != null and tabletop_bridge.is_desktop_pet_collapsed()
+		var v_status := String(_harbor_active_table_view.get("status", "")).strip_edges().to_lower()
+		var v_rev := int(_harbor_active_table_view.get("state_rev", 0))
+		var v_role := String(_harbor_active_table_view.get("viewer_role", "")).strip_edges().to_lower()
+		var v_in_table := (not my_seat_key.is_empty()) or (v_role == "spectator")
+		var is_active_play := (v_status == "playing") or (v_rev > 0 and v_in_table)
 		if ui_root.is_tabletop_modal_open():
-			ui_root.tabletop_modal.call("update_live_view", _harbor_active_table_view)
+			var cur_mode := String(ui_root.tabletop_modal.get("screen_mode"))
+			if cur_mode == "lobby" and is_active_play:
+				ui_root.open_tabletop_play(tid, _harbor_active_table_view, _harbor_active_table_box, true)
+			else:
+				ui_root.tabletop_modal.call("update_live_view", _harbor_active_table_view)
 		elif _harbor_table_ui_requested and not pet_collapsed:
 			ui_root.open_tabletop_play(tid, _harbor_active_table_view, _harbor_active_table_box, true)
-	if resident_gateway != null and bool(view.get("is_my_turn", false)) and not bool(view.get("ended", false)):
-		var rev_i := int(view.get("state_rev", view.get("rev", 0)))
+	if resident_gateway != null and bool(_harbor_active_table_view.get("is_my_turn", false)) and not bool(_harbor_active_table_view.get("ended", false)):
+		var rev_i := int(_harbor_active_table_view.get("state_rev", 0))
 		var t_key := "%s:%d" % [tid, rev_i]
 		if t_key != _harbor_last_notified_turn_key:
 			_harbor_last_notified_turn_key = t_key
@@ -19052,10 +19246,10 @@ func _on_harbor_table_view_received(view: Dictionary) -> void:
 				"state_rev": rev_i,
 				"control_gen": _harbor_table_control_gen,
 				"seat_id": my_seat_key,
-				"game_id": String(view.get("game_id", "")),
-				"play_mode": String(view.get("play_mode", "")),
-				"phase": String(view.get("phase", "")),
-				"legal_action_count": (view.get("legal_actions", []) as Array).size() if view.get("legal_actions") is Array else 0,
+				"game_id": String(_harbor_active_table_view.get("game_id", "")),
+				"play_mode": String(_harbor_active_table_view.get("play_mode", "")),
+				"phase": String(_harbor_active_table_view.get("phase", "")),
+				"legal_action_count": (_harbor_active_table_view.get("legal_actions", []) as Array).size() if _harbor_active_table_view.get("legal_actions") is Array else 0,
 			}
 			if resident_gateway.has_method("ingest_harbor_tabletop_event"):
 				resident_gateway.call("ingest_harbor_tabletop_event", "table_turn_mine", turn_payload)

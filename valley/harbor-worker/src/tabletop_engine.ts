@@ -2962,6 +2962,127 @@ export async function packTabletopBoxToBundles(fullBox: Record<string, unknown>)
 }
 
 // ============================================================================
+// Server-Side Trusted Parent Remix Lineage Verification
+// ============================================================================
+
+export type RemixParentValidationResult =
+  | { ok: true; parent_hash: string; ancestor_depth: number }
+  | { ok: false; error: string; detail?: string };
+
+export function validateRemixAgainstParent(
+  parentManifest: TabletopBoxManifest,
+  childManifest: TabletopBoxManifest,
+  parentHashOverride?: string,
+): RemixParentValidationResult {
+  if (!parentManifest || !childManifest) {
+    return { ok: false, error: "invalid_remix_manifest", detail: "parent and child manifests are required" };
+  }
+
+  if (parentManifest.license !== "allow_remix") {
+    return {
+      ok: false,
+      error: "parent_license_forbids_remix",
+      detail: `parent license '${parentManifest.license}' does not allow remix`,
+    };
+  }
+  if (childManifest.license !== "allow_remix") {
+    return {
+      ok: false,
+      error: "remix_must_inherit_allow_remix",
+      detail: `remix child must inherit license 'allow_remix', got '${childManifest.license}'`,
+    };
+  }
+
+  const cLin = childManifest.lineage;
+  if (!cLin) {
+    return { ok: false, error: "missing_child_lineage", detail: "remix child must include lineage" };
+  }
+
+  const expectedParentHash = (
+    parentHashOverride ??
+    parentManifest.box_version_hash ??
+    cLin.forked_from_hash ??
+    ""
+  )
+    .trim()
+    .toLowerCase();
+  if (!SHA256_HEX_RE.test(expectedParentHash)) {
+    return { ok: false, error: "invalid_parent_hash", detail: "parent hash must be 64-char sha256 hex" };
+  }
+
+  const childForkedFrom = (cLin.forked_from_hash ?? "").trim().toLowerCase();
+  if (childForkedFrom !== expectedParentHash) {
+    return {
+      ok: false,
+      error: "lineage_forked_from_hash_mismatch",
+      detail: `forked_from_hash '${childForkedFrom}' does not match parent '${expectedParentHash}'`,
+    };
+  }
+
+  const pLin = parentManifest.lineage;
+  const expectedOrigFp = (pLin?.original_author_fp ?? parentManifest.original_author_fp ?? "").trim();
+  const expectedOrigName = (pLin?.original_author_name ?? parentManifest.original_author_name ?? "").trim();
+  const rawParentOrigHash = (pLin?.original_box_hash ?? "").trim().toLowerCase();
+  const expectedOrigHash = rawParentOrigHash !== "" ? rawParentOrigHash : expectedParentHash;
+
+  if ((cLin.original_author_fp ?? "").trim() !== expectedOrigFp) {
+    return { ok: false, error: "lineage_original_author_fp_tampered" };
+  }
+  if ((cLin.original_author_name ?? "").trim() !== expectedOrigName) {
+    return { ok: false, error: "lineage_original_author_name_tampered" };
+  }
+  if ((cLin.original_box_hash ?? "").trim().toLowerCase() !== expectedOrigHash) {
+    return { ok: false, error: "lineage_original_box_hash_tampered" };
+  }
+
+  const pAnc = pLin?.ancestors ?? [];
+  const cAnc = cLin.ancestors ?? [];
+  if (pAnc.length >= MAX_ANCESTORS) {
+    return { ok: false, error: "lineage_too_deep" };
+  }
+  if (cAnc.length !== pAnc.length + 1) {
+    return {
+      ok: false,
+      error: "lineage_ancestors_tampered",
+      detail: `expected ${pAnc.length + 1} ancestors, got ${cAnc.length}`,
+    };
+  }
+
+  for (let i = 0; i < pAnc.length; i++) {
+    const pa = pAnc[i]!;
+    const ca = cAnc[i]!;
+    if (
+      ca.author_fp.trim() !== pa.author_fp.trim() ||
+      ca.author_name.trim() !== pa.author_name.trim() ||
+      ca.box_hash.trim().toLowerCase() !== pa.box_hash.trim().toLowerCase() ||
+      (pa.title !== undefined && ca.title !== pa.title) ||
+      (pa.box_version !== undefined && ca.box_version !== pa.box_version)
+    ) {
+      return { ok: false, error: "lineage_ancestors_tampered", detail: `ancestor mismatch at index ${i}` };
+    }
+  }
+
+  const parentCurFp = (pLin?.current_author_fp ?? parentManifest.original_author_fp ?? "").trim();
+  const parentCurName = (pLin?.current_author_name ?? parentManifest.original_author_name ?? "").trim();
+  const lastAnc = cAnc[cAnc.length - 1]!;
+  if (
+    lastAnc.author_fp.trim() !== parentCurFp ||
+    lastAnc.author_name.trim() !== parentCurName ||
+    lastAnc.box_hash.trim().toLowerCase() !== expectedParentHash ||
+    (lastAnc.title !== undefined && lastAnc.title !== parentManifest.title) ||
+    (lastAnc.box_version !== undefined && lastAnc.box_version !== parentManifest.box_version)
+  ) {
+    return { ok: false, error: "lineage_ancestors_tampered", detail: "missing or mismatched immediate parent ancestor" };
+  }
+
+  return {
+    ok: true,
+    parent_hash: expectedParentHash,
+    ancestor_depth: cAnc.length,
+  };
+}
+
+// ============================================================================
 // Session Creation, Lifecycle & Control Generation
 // ============================================================================
 

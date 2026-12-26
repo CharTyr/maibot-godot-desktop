@@ -11,6 +11,7 @@ class_name IsleTabletopBoard3D
 const W = preload("res://scripts/isle/activities/isle_custom_woodcraft.gd")
 const UgcBuilder = preload("res://scripts/ugc_procedural_asset_builder.gd")
 const M = preload("res://scripts/isle/ui/isle_millennium_theme.gd")
+const Schema = preload("res://scripts/isle/tabletop/isle_tabletop_schema.gd")
 
 signal stop_clicked(stop_id: String)
 signal piece_clicked(piece_uid: String)
@@ -727,14 +728,17 @@ func apply_tabletop_view(
 			}
 			_stop_order.append(sid)
 
-	# Build seat index map for owner color coding
+	# Build seat index map for owner color coding (type-safe against numeric/null wire seat_id!)
 	var seat_slot_by_id: Dictionary = {}
 	if view.get("seats") is Array:
 		var seats_a := view["seats"] as Array
 		for si in range(seats_a.size()):
 			if seats_a[si] is Dictionary:
 				var srec := seats_a[si] as Dictionary
-				seat_slot_by_id[String(srec.get("seat_id", "seat_%d" % si))] = int(srec.get("slot_index", si))
+				var raw_sid: Variant = srec.get("seat_id", null)
+				var slot_i := int(srec.get("slot_index", int(raw_sid) if (raw_sid is int or raw_sid is float) else si))
+				var seat_k := Schema.normalize_seat_key(srec.get("seat_key", raw_sid), slot_i)
+				seat_slot_by_id[seat_k] = slot_i
 
 	# Parse live pieces
 	_pieces_by_uid.clear()
@@ -772,7 +776,7 @@ func apply_tabletop_view(
 		if cluster.size() > 1 and c_idx >= 0:
 			var ang := TAU * float(c_idx) / float(cluster.size())
 			offset = Vector3(cos(ang) * 0.28, 0.0, sin(ang) * 0.28)
-		var owner_s := String(pd2.get("owner_seat", pd2.get("owner_seat_id", "")))
+		var owner_s := Schema.normalize_seat_key(pd2.get("owner_seat", pd2.get("owner_seat_key", pd2.get("owner_seat_id", null))))
 		var slot_i := int(seat_slot_by_id.get(owner_s, 0))
 		_pieces_by_uid[puid2] = {
 			"uid": puid2,

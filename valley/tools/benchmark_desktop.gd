@@ -37,6 +37,11 @@ func _trace(stage: String, seconds: float) -> void:
 	recording = true
 	while previous < seconds:
 		await process_frame
+		if not focused or not DisplayServer.window_is_focused():
+			recording = false
+			valid = false
+			push_error("Window lost focus during " + stage)
+			return
 		var elapsed := (Time.get_ticks_usec() - start) * 0.000001
 		if stage in ["pan", "replay", "sustained"]:
 			cam.pan_by_input(ROUTE[int(elapsed / 1.8) % 4], false, elapsed - previous)
@@ -64,8 +69,10 @@ func _trace(stage: String, seconds: float) -> void:
 	gaps.sort()
 	var n := gaps.size()
 	var ms: float = (stamps.back() - stamps.front()) * 0.001
-	if not focused or (stage in ["pan", "replay", "sustained"] and distance < 1.0):
+	if ms < seconds * 1000.0 - 200.0 or (stage in ["pan", "replay", "sustained"] and distance < 1.0):
+		push_error("Incomplete %s sample, duration_ms=%.2f distance=%.2f" % [stage, ms, distance])
 		valid = false
+		return
 	print("DRAW ", JSON.stringify({
 		"tier":game.performance_tier, "stage":stage, "focused":focused, "cap":Engine.max_fps,
 		"distance":distance, "zoom_before":scale_before, "zoom_after":cam.zoom_scale,
@@ -107,12 +114,13 @@ func _run() -> void:
 	DisplayServer.window_move_to_foreground()
 	for i in 60:
 		await process_frame
-	await _trace("idle", 3.0)
-	await _trace("pan", 7.2)
-	await _trace("replay", 7.2)
-	await _trace("zoom", 2.3)
+	var stages := {"idle": 3.0, "pan": 7.2, "replay": 7.2, "zoom": 2.3}
 	if "--bench-minute" in args:
-		await _trace("sustained", 60.0)
+		stages["sustained"] = 60.0
+	for stage in stages:
+		await _trace(stage, stages[stage])
+		if not valid:
+			break
 	RenderingServer.frame_post_draw.disconnect(_drawn)
 	game.free()
 	if not valid:

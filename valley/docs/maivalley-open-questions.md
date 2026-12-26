@@ -1,6 +1,6 @@
 # MaiValley 还要决定的玩法
 
-2026-12-18 · [已确认的玩法](maivalley-gameplay.md)单独维护。以下按影响范围排序，各节的建议供讨论。2026-12-26 按 `13f5d10d` 复核现状。
+2026-12-18 · [已确认的玩法](maivalley-gameplay.md)单独维护。以下按影响范围排序，各节的建议供讨论。2026-12-26 按最新 `valley` 主线（含公共海港 Phase 1–6 与家园/海港通用 UGC 棋牌桌游系统）复核现状。
 
 ## 1. 两个人平时怎样相处，玩家怎样加入
 
@@ -24,7 +24,7 @@
 
 ## 3. 海港（公共多人场景）
 
-2026-12-25 · **已全量落地验收（Phase 1–6 完结）** · 公共多人场景**「海港」**六阶段（含 Phase 5 唯一可进屋「潮音咖啡馆」与 3 处户外地标，以及 Phase 6 `12-31` 海港跨年合影活动、弹性房间上限、港务钟楼、48 席合影台与照片认人）服务端与客户端闭环均已实现并通过真实多 Godot 进程 × 本地 Cloudflare Wrangler 端到端及 Metal `Forward+` 实机视频核验，正式玩法已同步写入 [maivalley-gameplay.md](maivalley-gameplay.md#公共海港多人联机场景) 与 [acnh_phase_progress.md](acnh_phase_progress.md#世界操作与表现)。好友家园参观、持久留言板和实时串门仍按原计划留待后续版本。
+2026-12-26 · **已全量落地验收（Phase 1–6 + 首批 UGC 棋牌桌游完结）** · 公共多人场景**「海港」**六阶段（含 Phase 5 唯一可进屋「潮音咖啡馆」与 3 处户外地标，以及 Phase 6 `12-31` 海港跨年合影活动、弹性房间上限、港务钟楼、48 席合影台与照片认人）以及**家园与海港（含潮音咖啡馆口袋开桌）通用的 UGC 棋牌桌游系统**（内置《潮桥湾》示范盒、服务端权威裁定与底牌裁剪、Agent 自主创作与游玩、二创父版闭环与赠礼恢复）服务端与客户端闭环均已实现并通过真实多 Godot 进程 × 本地 Cloudflare Wrangler 端到端及 Metal `Forward+` 实机核验，正式玩法已同步写入 [maivalley-gameplay.md](maivalley-gameplay.md#公共海港多人联机场景)、[UGC 棋牌桌游盒](maivalley-gameplay.md#ugc-棋牌桌游盒家园与海港) 与 [acnh_phase_progress.md](acnh_phase_progress.md#ugc-棋牌桌游系统家园与海港全栈闭环)。好友家园参观、持久留言板和实时串门仍按原计划留待后续版本。
 
 - **已落地核心模块**：
   - 服务端：`valley/harbor-worker/`（`LobbyDO`、`RoomDO`、`blobs.ts`、`crypto.ts`、`harbor_map_bounds.ts` **16 块禁摆区**与 `zone: "cafe"` 隔离、`wrangler.jsonc` `HARBOR_HARD_CAP` / `HARBOR_AUTO_SOFT_CAP="auto"` 弹性容量、`photo_cue` → `photo_countdown` 户外同步快门、`protocol.ts`）。

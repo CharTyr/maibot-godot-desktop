@@ -21,7 +21,11 @@ Cloudflare Workers + SQLite Durable Objects (`LobbyDO`, `RoomDO`) multiplayer ba
     - 16 no-place zones (11 terrain/road/pier zones + 4 Phase 5 architectural footprints + 16th `harbor_photo_stage` rectangle `[50..62, 55..58]`, `reason: "photo_stage"`), 1:1 aligned with Godot `IsleHarborGen.NO_PLACE_RECTS`, plus deterministic east/south tidal ocean bay filter.
     - 48 synchronized outdoor stage spots validated by `STAGE_SEAT_UID_RE = /^stage:[we]:[0-2]:[0-7]$/` (west/east wings × 3 tiers × 8 seats) with mutual exclusion, movement/zone auto-clear, and 50s grace-seat reservation.
     - Synchronized "3-2-1" shutter broadcast: authenticated `"outdoors"` players standing on a valid `stage:*` spot may send `{"t":"photo_cue","cue_id?":"..."}` (rejected off-stage/indoors with `not_on_photo_stage`). Subject to a pure in-memory room-wide `8000ms` cooldown (`photo_cue_cooldown` with `retry_after_ms`) and **0 SQLite reads/writes**, `RoomDO` broadcasts `{"t":"photo_countdown","cue_id","from_fp","from_name","server_utc_ms","capture_utc_ms":server_utc_ms+3200}` to all authenticated `"outdoors"` sockets (including sender, excluding `"cafe"`).
-  - Shared placed furniture (`<= 2`/player, up to `6×6` footprints incl. `5×2` `camp_cot`, co-sitting, owner-only stow) and atomic single-statement SQLite `item_claim` (`<= 5.0`-tile interaction radius, `<= 5`/player & `<= 96`/room ground drops, strict whitelisted payload, `0 G` signed keepsake gift metadata, banned currency/voucher/pass/ticket/kit enforcement incl. `tailor_kit`).
+  - Shared placed furniture (`<= 2`/player, up to `6×6` footprints incl. `5×2` `camp_cot`, co-sitting, owner-only stow) and atomic single-statement SQLite `item_claim` (`<= 5.0`-tile interaction radius, `<= 5`/player & `<= 96`/room ground drops, strict whitelisted payload incl. `tabletop_box_ref` with optional `source_manifest_hash`, `0 G` signed keepsake gift metadata, banned currency/voucher/pass/ticket/kit enforcement incl. `tailor_kit`).
+  - **Authoritative UGC Tabletop Board & Card Game Sessions (`src/tabletop_engine.ts`, `src/room_do.ts`, `src/harbor_map_bounds.ts`)**:
+    - Pure event-driven SQLite tables `harbor_tables` and `harbor_table_invites` (zero tick loop, WebSocket Hibernation safe, zero SQLite overhead on normal Harbor frames when no tables are active; `MAX_TABLES_PER_ROOM = 8`, `MAX_TABLES_PER_HOST = 1`, `MAX_TABLE_PLAYERS = 8`, `MAX_TABLE_SPECTATORS = 16`, `MAX_TABLE_BUNDLE_HASHES = 4`).
+    - Supports both `free` and `rules` play modes independently per game, Cafe pocket table opening (`zone: "cafe"` with strict indoor/outdoor isolation), LobbyDO `/internal/blobs/:hash` completeness check & single-hop trusted remix parent verification (`validateRemixAgainstParent`), per-seat private view clipping (`buildViewFor` strips opponent private hands and deck order from seats, spectators, logs, errors, and reconnect snapshots), exact effective dice weights (rejecting zero total weight `invalid_dice_zero_weight`), `64`-step per-action atomic rollback, `req_id` idempotency + `expected_rev` + `control_gen` human takeover preemption, `welcome.tables` + `50s` grace reconnect restore, and whitelisted world events (fishing/emotes/photo countdown—zero earshot chat leakage).
+    - Cross-engine 1:1 parity with Godot `IsleTabletopSchema` / `IsleTabletopEngine` verified by `tests/unit/tabletop.test.ts` and `tests/unit/tabletop_parity.test.ts` against `valley/tools/tabletop_parity_fixtures.json` & `starter_tidebridge.json` (total 7 test files / 55 tests).
 
 ## Environment Variables (`wrangler.jsonc`)
 
@@ -37,7 +41,7 @@ Cloudflare Workers + SQLite Durable Objects (`LobbyDO`, `RoomDO`) multiplayer ba
 ```bash
 npm install
 npm run typecheck      # tsc --noEmit (src + tests)
-npm test               # unit/DO tests + live wrangler dev --local E2E
+npm test               # unit/DO/tabletop parity tests + live wrangler dev --local E2E (7 files / 55 tests)
 npm run dev            # local single-IP mode (strict 4 conns/IP)
 npm run dev:multi      # local multi-client mode (loopback bypass enabled)
 ```

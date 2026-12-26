@@ -1,5 +1,5 @@
 # MaiValley 待办
 
-2026-12-26 · 基于 `upstream/valley`（`13f5d10d`）：在 PR #3（`874c616`）、官方桌宠/MaiBot 伴随/r33 17 项实测修复、公共海港 Phase 1–6、WebGL2 Cloudflare Pages 自动分片构建、`eafbc62e` 音频拟音与定稿版动效体系以及 r34 15 项体验/性能/生态改造与视觉收口全部合流后，原 12 项审计待办均已清零，已完成项均已同步至[实现进度与规格账本](acnh_phase_progress.md)。
+2026-12-26 · 基于本地 `valley` 合流主线（在 PR #3 `874c616`、官方桌宠/MaiBot 伴随/r33、公共海港 Phase 1–6、WebGL2 自动分片构建、`eafbc62e` 音频拟音与定稿动效、r34 15 项改造之上，已完成 **UGC 棋牌桌游系统全栈实现与独立顾问终审放行** 及 **两轮共 8 项性能/内存/Web 指纹分片缓存优化**）：原 12 项审计待办与桌游终审全部 P0/P1/P2/P3 项均已清零，已完成项均已同步至[实现进度与规格账本](acnh_phase_progress.md)。
 
 当前无阻塞代码待办；未拍板玩法议题请见 [待讨论的玩法](maivalley-open-questions.md)。

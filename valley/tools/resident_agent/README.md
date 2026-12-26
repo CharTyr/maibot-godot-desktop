@@ -52,7 +52,7 @@ Get-Clipboard | Set-Content -NoNewline "$HOME\.config\maivalley\clover.token"
 
 | 工具 | 适用角色 | 说明 |
 | --- | --- | --- |
-| `observe` | 全部 | 连接角色并观察当前生活（MCP 将网关 `obs["isle"]` 常用字段拍平到顶层；含 `life_marks` 印记摘要，已于 `0d65dda` 移除 `island_stars` / `hha_last_rank`；`recap` 首连最多 8 条，`journal` 最多 32 条，`recent` 最多 5 条）。 |
+| `observe` | 全部 | 连接角色并观察当前生活（MCP 将网关 `obs["isle"]` 常用字段拍平到顶层；含 `life_marks`、`tabletop` 桌游摘要与心跳期间保留的 `notifications` 队列（最多 24 条 `tabletop_*`/`table_*`/`harbor_*` 事件）；已于 `0d65dda` 移除 `island_stars` / `hha_last_rank`；`recap` 首连最多 8 条，`journal` 最多 32 条，`recent` 最多 5 条）。 |
 | `look` | 全部 | 按需渲染 `576×360` PNG 与左上原点 `markers`（含人物、家具、鱼影或户外 `targets` 像素坐标；仅看游戏世界，不扰动玩家镜头）。冷却 `700ms`，ticket `4s` 过期；无图形设备返回 `render_unavailable`，搭档不在当前场景返回 `resident_not_in_scene`。 |
 | `shop` | 全部 | 聚合 `observe["isle"]` 返回真实库存、价格、在途商品与搭档可用展位（注：Python SDK 无 `shop()` 方法，直接读 `observe()["isle"]`）。 |
 | `act` | 全部 | 提交动词 `{"verb", "args", "request_id?"}`；`both` 模式支持可选 `resident` 参数。 |
@@ -64,7 +64,7 @@ Get-Clipboard | Set-Content -NoNewline "$HOME\.config\maivalley\clover.token"
 
 ## 动词速查
 
-### 1. 共享动词（`SHARED_VERBS`，5 个）
+### 1. 共享动词（`SHARED_VERBS`，9 个）
 
 | 动词 | 参数 | 说明 |
 | --- | --- | --- |
@@ -73,8 +73,12 @@ Get-Clipboard | Set-Content -NoNewline "$HOME\.config\maivalley\clover.token"
 | `create_ugc_item` | `{name, place, fp, tags, blueprint, dry_run?}` | 声明式程序化创造 3D 家具（经 S0–S7 校验；与玩家 3D 体素木雕工坊共享 `IsleUgcRegistry`，每岛上限 256 件，Agent 每人每日 3 件；`dry_run` 不占配额；`preview` 不写入幂等回执）。主角成品入袋或家庭仓库，搭档入个人背包（上限 8）。 |
 | `react` | `{reaction}` | 触发气泡表情动作。 |
 | `post_letter` | `{body, title?}` | 投递信件（Isle 覆盖实现忽略 `item_id`，`body` ≤240 字，`title` ≤32 字）。 |
+| `social_cue` | `{op: "show"|"invite"|"respond"|"frame_photo", ref_uid?, accept?, note?, wall_mount?}` | 展示物品、发起/回应邀约或装裱照片（`frame_photo` 仅限主角）。 |
+| `sketch_studio` | `{op: "inspect"|"comment"|"revise"|"craft", sketch_id, expected_rev?, note?, delta?}` | 协同审阅/批注/修订与制作木工草图（`craft` 仅限主角）。 |
+| `curate_space` | `{op: "curate_exhibit"|"admire_exhibit"|"propose_room_layout"|"advise_renovation"|"set_cabin_theme", payload}` | 策展互动、住宅布局/改建建议与小屋主题设置（按 `op` 区分主角/搭档权限）。 |
+| `tabletop` | `{op, ...}`（16 项 `op`） | UGC 棋牌桌游全链路（家园与海港通用，绝不自动出海）：**创作与试玩** `list_boxes` / `inspect_box`（按许可剥离 `play_only` 编辑源）/ `create_box`（含 `<=24 KB` 分包与可选 S0–S7 可携带木盒）/ `update_box`（仅原作者）/ `copy_box` / `remix_box`（继承 `allow_remix`、不可篡改署名链与直系父版 Blob）/ `simulate_playtest`（沙箱零改写原作）；**组局与围观** `list_tables` / `open_table`（自动适配家园或海港咖啡馆口袋，独立选 `game_id` 与 `play_mode: "free"|"rules"`）/ `invite` / `respond_invite` / `join_table`（`role: "seat"|"spectator"`）/ `start_match` / `leave_table`；**同源游玩** `observe_table`（单次返回说明书、阶段/回合、己方私有手牌、实时骰面概率与 `legal_actions`）/ `act`（强校验 `table_id`、`req_id` 幂等、`expected_rev` 与 `control_gen` 玩家接管防抢占）。 |
 
-### 2. 主角动词（`HERO`，23 个，仅 `clover`）
+### 2. 主角动词（`HERO`，24 个，仅 `clover`）
 
 - **搭档小屋与外出**：
   - `place_partner_cabin`: `{prefer_plaza?: true, cx?, cz?}` — 首日 `cabin_pending` 为真时安放小屋。
@@ -87,6 +91,7 @@ Get-Clipboard | Set-Content -NoNewline "$HOME\.config\maivalley\clover.token"
   - `sell_pocket`: `{slot, item}` — **仅限前厅 `main`**，整格卖出非锁定物品。
 - **生活、背包、仓储与邮箱**：
   - `eat_meal`: `{slot, item}` — 跳过 `locked`、`spoiled_food`、过期 `fresh_u`、已满饱腹（`>=100`）或不适用的物品。
+  - `share_meal`: `{op: "serve"|"eat"|"invite", room, slot_or_uid, x2?, z2?, rot?, picnic_pid?, dish_index?}` — 端菜上桌、共餐或邀约用餐。
   - `set_rest`: `{mode: "rest"|"sleep"|"awake"}` — 发起或结束休息。
   - `manage_pocket`: `{op: "sort"|"lock"|"unlock"|"split"|"move"|"swap", slot?, to_slot?, qty?: 1}`。
   - `store_item`: `{mode: "deposit"|"withdraw"|"fridge_deposit"|"fridge_withdraw", slot, qty?: 1}` — 须在家中 `home:player`。
@@ -136,7 +141,8 @@ Get-Clipboard | Set-Content -NoNewline "$HOME\.config\maivalley\clover.token"
   - 通用外部 Agent 持有 `clover` 租约时，身边普通闲聊经自适应 `2.5–6.0s` 防抖合批（整批硬上限 `10.0s`），到期后执行查看频率抽签（基础概率 `0.38 × 0.45^talk_debt`，未抽中静默留存缓存、零唤醒零 Token，命中则推送单条合并 `harbor_earshot_batch` 事件），发言后进入 `8.0s` 冷却且 `talk_debt` 每 `45s` 自然衰减 1 档。
   - 他人指向本人的 `target_fp` 或含 `@主角名` 的定向搭话缩短至 `1.2s` 并绕过抽签优先唤醒（15s 内连续 3 次回复触发 `6.0s` 防刷冷却）。
   - 原生 `maibot_companion` 会话走直通事件（`harbor_earshot_chat`），不做二次重复防抖。
-- **玩家打字/发言 `speech_gen` 代际抢占**：玩家在海港输入栏打字或亲口发言时，网关立即递增 `speech_gen`、清空待唤醒批次并推送 `harbor_player_spoke` 事件。Agent 调用 `action.submit("say", {text, target_fp?, speech_gen})` 或海港通道 `chat.send` 时，若处于玩家打字保护期或所传 `speech_gen` 落后于当前代次，将直接返回 `preempted_by_player` 丢弃过时回复（负值 `speech_gen` 返回 `invalid_params`）。
+  - **桌游优先唤醒与 MCP 通知保留**：`table_turn_mine`（轮到己方操作）与 `table_invite`（收到桌游邀请）走 **`1.2s` 优先唤醒通道**，绕过普通耳距聊天抽签与聊天冷却，同时仍遵守拉黑名单、`speech_gen` 玩家抢占与玩家接管 `control_gen` 保护。MCP 服务端心跳 `heartbeat_once()` 会将 `tabletop_*` / `table_*` / `harbor_*` 通知保留至有界队列（最多最新 24 条），并在下一次 `observe` 的 `notifications` 字段一并返回。
+- **玩家打字/发言 `speech_gen` 代际抢占**：玩家在海港输入栏打字或亲口发言时，网关立即递增 `speech_gen`、清空待唤醒批次并推送 `harbor_player_spoke` 事件。Agent 调用 `action.submit("say", {text, target_fp?, speech_gen})` 或海港通道 `chat.send` 时，若处于玩家打字保护期或所传 `speech_gen` 落后于当前代次，将直接返回 `preempted_by_player` 丢弃过时回复（负值 `speech_gen` 返回 `invalid_params`）。桌游席位同样绑定 `control_gen`：玩家在 UI 接管后立即递增代次，过时 `control_gen` 的 Agent `tabletop(op="act")` 动作将在本地网关与海港服务端双端被 `preempted_by_player` 拒绝。
 
 ## 状态与重试规范
 

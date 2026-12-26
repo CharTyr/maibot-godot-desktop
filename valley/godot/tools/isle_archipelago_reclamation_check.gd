@@ -1,6 +1,7 @@
 extends SceneTree
 
 const Gen = preload("res://scripts/isle/world/isle_island_gen.gd")
+const Budget = preload("res://scripts/isle/world/isle_generation_budget.gd")
 const Map = preload("res://scripts/isle/world/isle_tile_map.gd")
 const Nav = preload("res://scripts/isle/world/isle_tile_nav.gd")
 const TF = preload("res://scripts/isle/activities/isle_terraforming.gd")
@@ -21,7 +22,31 @@ func _init() -> void:
 	_run.call_deferred()
 
 
+func _check_generation_slices() -> void:
+	for lake: bool in [false, true]:
+		for i in 6:
+			var expected := Map.new()
+			var candidate := Map.new()
+			var budget := Budget.new()
+			Gen.generate_island(expected, 20261217, i, "south", "Test", lake)
+			Gen.generate_into(candidate, 20261217, i, "south", "Test", lake, {}, budget)
+			check(budget.resumed.has_connections() and candidate.placements.is_empty(), "first terrain checkpoint")
+			var steps := 0
+			while budget.resumed.has_connections() and steps < 4096:
+				budget.advance(0)
+				steps += 1
+			check(steps > Map.HEIGHT and not budget.resumed.has_connections(), "bounded generation " + str(steps))
+			check(candidate.export_state() == expected.export_state(), "full state after row-by-row generation " + str(expected.landmarks.gen_params))
+			var abandoned := Budget.new()
+			Gen.generate_into(candidate, 973, i, "north", "Test", lake, {}, abandoned)
+			for tick in 32:
+				abandoned.advance(0)
+			abandoned.cancel()
+			check(candidate._bulk_edit_depth == 0 and not abandoned.resumed.has_connections() and candidate.placements.is_empty(), "cancelled generation released")
+
+
 func _run() -> void:
+	_check_generation_slices()
 	for lake in [false, true]:
 		for scale_name in ["mini", "small", "medium", "large"]:
 			for sample in range(54 if "--matrix" in OS.get_cmdline_user_args() else 6):

@@ -1,5 +1,6 @@
 extends RefCounted
 ## Quantile coastlines keep the playable area stable even when channels widen.
+const Budget = preload("res://scripts/isle/world/isle_generation_budget.gd")
 const Map = preload("res://scripts/isle/world/isle_tile_map.gd")
 const G = Map.Ground
 const AREA := {"mini": 0.27, "small": 0.415, "medium": 0.60, "large": 0.75}
@@ -18,7 +19,7 @@ static func normalize(params: Dictionary, lake: bool, layout: int) -> Dictionary
 	}
 
 
-static func shape(tm: Map, p: Dictionary) -> void:
+static func shape(tm: Map, p: Dictionary, budget: Budget) -> void:
 	var lake := tm.is_lake()
 	var layout := tm.layout_id
 	var density := WATER.find(p.water_density)
@@ -30,6 +31,8 @@ static func shape(tm: Map, p: Dictionary) -> void:
 	var west := 38 - layout % 3
 	var east := 70 + layout % 3
 	for z in range(6, 90):
+		if budget != null and not await budget.checkpoint():
+			return
 		for x in range(6, 106):
 			var dx := (x - 55.0) / 49.0
 			var dz := (z - 49.0) / 41.0
@@ -51,6 +54,8 @@ static func shape(tm: Map, p: Dictionary) -> void:
 	sorted.sort()
 	var cutoff := sorted[int(float(AREA[p.land_scale]) * scores.size()) + 62 + density * 23]
 	for z in range(Map.HEIGHT):
+		if budget != null and not await budget.checkpoint():
+			return
 		for x in range(Map.WIDTH):
 			var c := Vector2i(x, z)
 			var ridge := tm.is_boundary_ridge(x, z)
@@ -66,6 +71,8 @@ static func shape(tm: Map, p: Dictionary) -> void:
 			tm.set_path(x, z, Map.PathKind.NONE)
 	# Dry, low banks on both sides of every crossing.
 	for z in range(6, 90):
+		if budget != null and not await budget.checkpoint():
+			return
 		for x in range(6, 106):
 			if tm.get_ground(x, z) != G.GRASS:
 				continue
@@ -164,7 +171,7 @@ static func _stamp_pier(tm: Map) -> void:
 				tm.set_height(x, y, 0)
 
 
-static func ensure_starters(tm: Map) -> void:
+static func ensure_starters(tm: Map, budget: Budget) -> void:
 	# The two lawns and the approach are kept empty even after the random scatter.
 	var po := tm.get_plaza_origin()
 	var plots := [Rect2i(50, po.y + 7, 3, 3), Rect2i(58, po.y + 7, 3, 3)]
@@ -172,9 +179,11 @@ static func ensure_starters(tm: Map) -> void:
 	var crossings := [Rect2i(33, 52, 12, 1), Rect2i(67, 52, 11, 1), Rect2i(54, 36, 1, 12)]
 	var approach := Rect2i(54, po.y + 5, 3, 81 - po.y)
 	var minimum := {"rock": 2, "fruit_tree": 5}
-	var nav := IsleTileNav.new()
-	nav.setup(tm)
+	var components := await IsleTileNav.walking_components(tm, budget)
+	if budget != null and not await budget.checkpoint():
+		return
 	var dock := tm.get_airport_tile()
+	var mainland := components[Map.idx(dock.x, dock.y)]
 	var totals := {"rock": 0, "fruit_tree": 0, "timber": 0}
 	var relocate: Array[Dictionary] = []
 	var remote: Array[Dictionary] = []
@@ -190,7 +199,7 @@ static func ensure_starters(tm: Map) -> void:
 			relocate.append(entry)
 		elif minimum.has(k):
 			# Count gatherable resources, not arbitrary proximity to the plaza.
-			if DIRS.any(func(d): return nav.are_cells_connected(dock, c + d)):
+			if mainland != 0 and DIRS.any(func(d): return Map.in_bounds(c.x + d.x, c.y + d.y) and components[Map.idx(c.x + d.x, c.y + d.y)] == mainland):
 				minimum[k] -= 1
 			else:
 				remote.append(entry)
@@ -210,6 +219,8 @@ static func ensure_starters(tm: Map) -> void:
 	var spots: Array[Vector2i] = []
 	var lawn := Rect2i(po.x - 6, po.y - 5, 18, 16)
 	for z in range(po.y - 10, po.y + 16):
+		if budget != null and not await budget.checkpoint():
+			return
 		for x in range(po.x - 11, po.x + 17):
 			var c := Vector2i(x, z)
 			if lawn.has_point(c) or plots[0].grow(1).has_point(c) or plots[1].grow(1).has_point(c) or approach.has_point(c):
@@ -218,7 +229,7 @@ static func ensure_starters(tm: Map) -> void:
 				continue
 			if tm.is_bridge_or_abutment_cell(x, z) or tm.is_ramp_or_approach_cell(x, z):
 				continue
-			if tm.get_ground(x, z) == G.GRASS and tm.get_height(x, z) == 1 and tm.get_any_placement_at(x, z).is_empty() and nav.are_cells_connected(dock, c):
+			if tm.get_ground(x, z) == G.GRASS and tm.get_height(x, z) == 1 and tm.get_any_placement_at(x, z).is_empty() and mainland != 0 and components[Map.idx(x, z)] == mainland:
 				spots.append(c)
 	for entry in relocate:
 		var moved := entry.duplicate(true)

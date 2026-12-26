@@ -8,6 +8,7 @@ class_name IsleTileNav
 ## and elevation-/road-/action-preserving any-angle string-pulling!
 ## Strict exact-cell reachability in find_path_cells() is 100% preserved (never auto-snaps blocked doorways).
 
+const Budget = preload("res://scripts/isle/world/isle_generation_budget.gd")
 const IsleTileMapScript = preload("res://scripts/isle/world/isle_tile_map.gd")
 
 const DIRS_4 := [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]
@@ -742,10 +743,26 @@ static func _octile_h(dx_abs: int, dz_abs: int) -> float:
 	return (float(hi) + 0.414 * float(lo)) * HEURISTIC_MIN_STEP
 
 
+static func walking_components(tm: IsleTileMapScript, budget: Budget) -> PackedInt32Array:
+	# Generation needs connectivity only. Skip path costs, heap and A* search buffers.
+	var nav := IsleTileNav.new()
+	nav.tile_map = tm
+	nav._walkable_bits.resize(IsleTileMapScript.CELL_COUNT)
+	nav._bridge_bits.resize(IsleTileMapScript.CELL_COUNT)
+	nav._fill_walkable_rect(0, 0, IsleTileMapScript.WIDTH, IsleTileMapScript.HEIGHT)
+	nav._rebuild_ramp_bits()
+	await nav._build_comp_table(false, false, 0, budget)
+	return nav._comp_tables[0]
+
+
 func _ensure_comp_table(allow_vault: bool, allow_ladder: bool) -> PackedInt32Array:
 	var mode_idx: int = (1 if allow_vault else 0) | (2 if allow_ladder else 0)
-	if _comp_valid[mode_idx]:
-		return _comp_tables[mode_idx] as PackedInt32Array
+	if not _comp_valid[mode_idx]:
+		_build_comp_table(allow_vault, allow_ladder, mode_idx, null)
+	return _comp_tables[mode_idx] as PackedInt32Array
+
+
+func _build_comp_table(allow_vault: bool, allow_ladder: bool, mode_idx: int, budget: Budget) -> void:
 	var n: int = 10752
 	var w: int = 112
 	var h: int = 96
@@ -767,6 +784,8 @@ func _ensure_comp_table(allow_vault: bool, allow_ladder: bool) -> PackedInt32Arr
 		var q_tail: int = 1
 		_bfs_queue[0] = s_idx
 		while q_head < q_tail:
+			if budget != null and q_head % 128 == 0 and not await budget.checkpoint():
+				return
 			var cur_idx: int = _bfs_queue[q_head]
 			q_head += 1
 			var cz: int = cur_idx / w
@@ -809,7 +828,6 @@ func _ensure_comp_table(allow_vault: bool, allow_ladder: bool) -> PackedInt32Arr
 								break
 	_comp_tables[mode_idx] = comp
 	_comp_valid[mode_idx] = true
-	return comp
 
 
 func are_cells_connected(a: Vector2i, b: Vector2i, allow_vault: bool = false, allow_ladder: bool = false) -> bool:

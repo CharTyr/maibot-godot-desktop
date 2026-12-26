@@ -8,6 +8,7 @@ class_name IsleIslandGen
 const IsleTileMapScript = preload("res://scripts/isle/world/isle_tile_map.gd")
 const IsleRngScript = preload("res://scripts/isle/core/isle_rng.gd")
 
+const Budget = preload("res://scripts/isle/world/isle_generation_budget.gd")
 const Landform = preload("res://scripts/isle/world/isle_landform.gd")
 const LAYOUT_NAMES := [
 	"双南河口 · 经典地形",
@@ -26,6 +27,12 @@ const LAKE_NAMES := ["松岚湖", "双溪湖", "枫林湖", "月湾湖", "千岛
 
 
 static func generate_island(tile_map: IsleTileMapScript, world_seed: int, layout_idx: int = 0, hemisphere: String = "north", island_name: String = "MaiValley", lake: bool = false, gen_params: Dictionary = {}) -> Dictionary:
+	# With no budget every phase finishes inline, including migrations and scripted check-in.
+	generate_into(tile_map, world_seed, layout_idx, hemisphere, island_name, lake, gen_params, null)
+	return tile_map.landmarks
+
+
+static func generate_into(tile_map: IsleTileMapScript, world_seed: int, layout_idx: int, hemisphere: String, island_name: String, lake: bool, gen_params: Dictionary, budget: Budget) -> void:
 	tile_map.clear()
 	var clean_layout := layout_idx if layout_idx in range(6) else 0
 	var params := Landform.normalize(gen_params, lake, clean_layout)
@@ -37,15 +44,53 @@ static func generate_island(tile_map: IsleTileMapScript, world_seed: int, layout
 	tile_map.native_fruit = FRUITS[rng.randi_range(0, FRUITS.size() - 1)]
 	tile_map.native_flower = FLOWERS[rng.randi_range(0, FLOWERS.size() - 1)]
 
-	var W: int = IsleTileMapScript.WIDTH  # 112
-	var H: int = IsleTileMapScript.HEIGHT # 96
-
-	if lake:
-		return _generate_lake_district(tile_map, rng, clean_layout, params, custom)
-
 	tile_map.begin_bulk_edit()
+	await _populate_map(tile_map, clean_layout, params, custom, lake, rng, budget)
+	tile_map.end_bulk_edit()
+
+
+static func _populate_map(tile_map: IsleTileMapScript, clean_layout: int, params: Dictionary, custom: bool, lake: bool, rng: RandomNumberGenerator, budget: Budget) -> void:
+	var plaza_cx := 53 if clean_layout % 2 == 0 else 50
+	var plaza_cz := (56 if lake else 58) - (4 if clean_layout == 3 else 0)
+	# Custom landforms overwrite every ground, height and path cell, including both piers.
+	# Only the plaza and region metadata feed shape(). No random draws precede nature.
+	if custom:
+		if lake:
+			_lake_landmarks(tile_map, clean_layout, plaza_cx, plaza_cz, 0, 0, [])
+		else:
+			_island_landmarks(tile_map, clean_layout, plaza_cx, plaza_cz, [])
+		await Landform.shape(tile_map, params, budget)
+		if budget != null and not await budget.checkpoint():
+			return
+		await _smooth_cliff_tiers(tile_map, lake, budget)
+		if budget != null and not await budget.checkpoint():
+			return
+		Landform.streams(tile_map, params)
+		tile_map.landmarks["river_mouths"] = _detect_river_mouths(tile_map, [])
+	elif lake:
+		await _generate_lake_district(tile_map, clean_layout, plaza_cx, plaza_cz, budget)
+	else:
+		await _generate_island_terrain(tile_map, clean_layout, plaza_cx, plaza_cz, budget)
+	if budget != null and not await budget.checkpoint():
+		return
+	tile_map.landmarks["gen_params"] = params
+	if lake:
+		await _place_lake_infrastructure(tile_map, plaza_cx, plaza_cz, budget)
+		if budget != null and not await budget.checkpoint():
+			return
+	await _populate_starter_nature(tile_map, rng, plaza_cx, plaza_cz, lake, budget)
+	if budget != null and not await budget.checkpoint():
+		return
+	await Landform.ensure_starters(tile_map, budget)
+
+
+static func _generate_island_terrain(tile_map: IsleTileMapScript, clean_layout: int, plaza_cx: int, plaza_cz: int, budget: Budget) -> void:
+	var W := IsleTileMapScript.WIDTH
+	var H := IsleTileMapScript.HEIGHT
 	# 1. Base ocean -> spacious organic sandy beaches -> main L1 grass body
 	for cz in range(H):
+		if budget != null and not await budget.checkpoint():
+			return
 		for cx in range(W):
 			# Gentle organic coastline modulation (keeps airport dock waterline at z~87 so seaplane floats cleanly!)
 			var coast_jitter_w := int(round(sin(float(cz) * 0.14 + float(clean_layout) * 1.3) * 1.8))
@@ -95,14 +140,14 @@ static func generate_island(tile_map: IsleTileMapScript, world_seed: int, layout
 
 	# 2. Carve L2 & L3 northern cliffs depending on candidate layout, then pre-smooth sheer drops BEFORE rivers!
 	_carve_cliffs(tile_map, clean_layout)
-	_smooth_cliff_tiers(tile_map, false)
+	await _smooth_cliff_tiers(tile_map, false, budget)
+	if budget != null and not await budget.checkpoint():
+		return
 
 	# 3. Carve winding rivers with 2 river mouths + waterfalls + freshwater pond
 	var mouths: Array = _carve_rivers_and_pond(tile_map, clean_layout)
 
 	# 4. Stamp central Resident Services Plaza (6x5 brick tiles on flat L1)
-	var plaza_cx: int = 53 if (clean_layout % 2 == 0) else 50
-	var plaza_cz: int = 58 if (clean_layout != 3) else 54
 	for dz in range(5):
 		for dx in range(6):
 			var tx := plaza_cx + dx
@@ -134,39 +179,30 @@ static func generate_island(tile_map: IsleTileMapScript, world_seed: int, layout
 	var pier_east: bool = (clean_layout % 2 == 0)
 	var pier_cz: int = 66
 	var pier_cx: int = (W - 10) if pier_east else 8
-	for dx in range(0 if lake else 5):
+	for dx in range(5):
 		var tx := (pier_cx + dx) if pier_east else (pier_cx - dx)
 		if IsleTileMapScript.in_bounds(tx, pier_cz):
 			tile_map.set_ground(tx, pier_cz, IsleTileMapScript.Ground.AIRPORT_DOCK)
 			tile_map.set_height(tx, pier_cz, 0)
 			tile_map.set_path(tx, pier_cz, IsleTileMapScript.PathKind.WOOD)
 
-	# Assign landmarks BEFORE populating starter nature so gatehouse/plaza/airport guards are active!
+	_island_landmarks(tile_map, clean_layout, plaza_cx, plaza_cz, mouths)
+
+
+static func _island_landmarks(tile_map: IsleTileMapScript, clean_layout: int, plaza_cx: int, plaza_cz: int, mouths: Array) -> void:
+	var pier_east := clean_layout % 2 == 0
 	var spawn_tile := Vector2i(plaza_cx + 2, plaza_cz + 5)
 	tile_map.landmarks = {
 		"layout_name": LAYOUT_NAMES[clean_layout],
 		"plaza_origin": [plaza_cx, plaza_cz],
 		"plaza_size": [6, 5],
-		"airport_tile": [airport_cx, airport_cz],
-		"pier_tile": [pier_cx, pier_cz],
+		"airport_tile": [55, IsleTileMapScript.HEIGHT - 10],
+		"pier_tile": [IsleTileMapScript.WIDTH - 10 if pier_east else 8, 66],
 		"pier_side": "east" if pier_east else "west",
 		"secret_beach_tile": [53, 10],
 		"river_mouths": mouths,
 		"spawn_tile": [spawn_tile.x, spawn_tile.y],
 	}
-
-	tile_map.landmarks["gen_params"] = params
-	if custom:
-		Landform.shape(tile_map, params)
-		_smooth_cliff_tiers(tile_map, tile_map.is_lake())
-		Landform.streams(tile_map, params)
-		tile_map.landmarks["river_mouths"] = _detect_river_mouths(tile_map, [])
-
-	# 8. Populate 6 natural mineral rocks + starter trees (native fruit, hardwood, cedar) + wildflowers + weeds
-	_populate_starter_nature(tile_map, rng, plaza_cx, plaza_cz, lake)
-	Landform.ensure_starters(tile_map)
-	tile_map.end_bulk_edit()
-	return tile_map.landmarks
 
 
 static func _lake_shore_z(cx: int, clean_layout: int) -> int:
@@ -198,7 +234,7 @@ static func _lake_shore_z(cx: int, clean_layout: int) -> int:
 	return clampi(int(round(z_out)), 73, 87)
 
 
-static func _generate_lake_district(tile_map: IsleTileMapScript, rng: RandomNumberGenerator, clean_layout: int, params: Dictionary, custom: bool) -> Dictionary:
+static func _generate_lake_district(tile_map: IsleTileMapScript, clean_layout: int, plaza_cx: int, plaza_cz: int, budget: Budget) -> void:
 	## Dedicated Lake District generator (v2):
 	## - Three organic stepped pine-mountain ridges (W/N/E, strictly L3 on borders)
 	## - Four unmistakable southern lake bays (mossy ROCK_SHORE + grassy waterfronts, zero tropical sand strip)
@@ -206,11 +242,15 @@ static func _generate_lake_district(tile_map: IsleTileMapScript, rng: RandomNumb
 	var W: int = IsleTileMapScript.WIDTH  # 112
 	var H: int = IsleTileMapScript.HEIGHT # 96
 
-	tile_map.begin_bulk_edit()
 	# 1. Base lake expanse + organic shoreline + stepped W/N/E mountain valley ridges
+	var shoreline := PackedInt32Array()
+	for cx in W:
+		shoreline.append(_lake_shore_z(cx, clean_layout))
 	for cz in range(H):
+		if budget != null and not await budget.checkpoint():
+			return
 		for cx in range(W):
-			var sz := _lake_shore_z(cx, clean_layout)
+			var sz := shoreline[cx]
 			# Ensure southern lake open water (and contract cells (50,93)/(50,94)) always stay calm Ground.SEA
 			if cz > sz or cz >= 89:
 				tile_map.set_ground(cx, cz, IsleTileMapScript.Ground.SEA)
@@ -254,14 +294,14 @@ static func _generate_lake_district(tile_map: IsleTileMapScript, rng: RandomNumb
 
 	# 2. Layout-specific inner alpine plateaus & terraces, smoothed before water carving
 	_carve_lake_terraces(tile_map, clean_layout)
-	_smooth_cliff_tiers(tile_map, true)
+	await _smooth_cliff_tiers(tile_map, true, budget)
+	if budget != null and not await budget.checkpoint():
+		return
 
 	# 3. Layout-specific mountain creeks, waterfalls & woodland tarns
 	var mouths: Array = _carve_lake_waters(tile_map, clean_layout)
 
 	# 4. Stamp central Lakeside Town Plaza (6x5 tiles on flat L1)
-	var plaza_cx: int = 53 if (clean_layout % 2 == 0) else 50
-	var plaza_cz: int = 56 if (clean_layout != 3) else 52
 	for dz in range(5):
 		for dx in range(6):
 			var tx := plaza_cx + dx
@@ -333,7 +373,10 @@ static func _generate_lake_district(tile_map: IsleTileMapScript, rng: RandomNumb
 			tile_map.set_height(jetty_cx, tz, 0)
 			tile_map.set_path(jetty_cx, tz, IsleTileMapScript.PathKind.WOOD)
 
-	# Assign landmarks BEFORE starter bridge/nature so is_lake/is_boundary_ridge/is_gatehouse/is_plaza guards work!
+	_lake_landmarks(tile_map, clean_layout, plaza_cx, plaza_cz, jetty_cx, jetty_cz, mouths)
+
+
+static func _lake_landmarks(tile_map: IsleTileMapScript, clean_layout: int, plaza_cx: int, plaza_cz: int, jetty_cx: int, jetty_cz: int, mouths: Array) -> void:
 	var spawn_tile := Vector2i(plaza_cx + 2, plaza_cz + 5)
 	tile_map.landmarks = {
 		"region": "lake",
@@ -341,19 +384,14 @@ static func _generate_lake_district(tile_map: IsleTileMapScript, rng: RandomNumb
 		"layout_name": LAKE_NAMES[clean_layout],
 		"plaza_origin": [plaza_cx, plaza_cz],
 		"plaza_size": [6, 5],
-		"airport_tile": [airport_cx, airport_cz],
+		"airport_tile": [55, IsleTileMapScript.HEIGHT - 10],
 		"lake_jetty_tile": [jetty_cx, jetty_cz],
 		"river_mouths": mouths,
 		"spawn_tile": [spawn_tile.x, spawn_tile.y],
 	}
 
-	tile_map.landmarks["gen_params"] = params
-	if custom:
-		Landform.shape(tile_map, params)
-		_smooth_cliff_tiers(tile_map, tile_map.is_lake())
-		Landform.streams(tile_map, params)
-		tile_map.landmarks["river_mouths"] = _detect_river_mouths(tile_map, [])
 
+static func _place_lake_infrastructure(tile_map: IsleTileMapScript, plaza_cx: int, plaza_cz: int, budget: Budget) -> void:
 	# 6. Place 1 natural mountain trail ramp connecting L1 -> L2
 	var ramp_placed := false
 	for scan_x in range(42, 74):
@@ -368,13 +406,7 @@ static func _generate_lake_district(tile_map: IsleTileMapScript, rng: RandomNumb
 			break
 
 	# 7. Place starter log bridge over a lake inflow creek near plaza
-	_place_starter_bridge(tile_map, plaza_cx, plaza_cz)
-
-	# 8. Populate dense layered pine/birch/oak/fruit forest + mossy stumps + rocks + wildflowers
-	_populate_starter_nature(tile_map, rng, plaza_cx, plaza_cz, true)
-	Landform.ensure_starters(tile_map)
-	tile_map.end_bulk_edit()
-	return tile_map.landmarks
+	await _place_starter_bridge(tile_map, plaza_cx, plaza_cz, budget)
 
 
 static func _carve_lake_terraces(tile_map: IsleTileMapScript, layout_idx: int) -> void:
@@ -461,45 +493,22 @@ static func _carve_lake_waters(tile_map: IsleTileMapScript, layout_idx: int) -> 
 	return _detect_river_mouths(tile_map, mouths)
 
 
-static func _smooth_cliff_tiers(tile_map: IsleTileMapScript, preserve_lake_border: bool) -> void:
-	## Enforces |dh| <= 1 across all playable cliffs (no sheer L3->L1 or L2->L0 drops) BEFORE river carving!
-	var W: int = IsleTileMapScript.WIDTH
-	var H: int = IsleTileMapScript.HEIGHT
-	for _p1 in range(2):
-		var demote3: Array[Vector2i] = []
-		for cz in range(1, H - 1):
-			for cx in range(1, W - 1):
-				if preserve_lake_border and mini(cz, mini(cx, W - 1 - cx)) < 6:
+static func _smooth_cliff_tiers(tile_map: IsleTileMapScript, preserve_lake_border: bool, budget: Budget) -> void:
+	# Demoting h to h-1 never creates a new neighbor below h-1 within that pass.
+	# Revisit tier 3 once after tier 2 has changed.
+	var w := IsleTileMapScript.WIDTH
+	var margin := 6 if preserve_lake_border else 1
+	var heights := tile_map.height_arr
+	for tier: int in [3, 2, 3]:
+		for z in range(margin, IsleTileMapScript.HEIGHT - 1):
+			if budget != null and not await budget.checkpoint():
+				return
+			for x in range(margin, w - margin):
+				var i := z * w + x
+				if heights[i] != tier:
 					continue
-				if tile_map.get_height(cx, cz) < 3:
-					continue
-				if tile_map.get_height(cx + 1, cz) <= 1 or tile_map.get_height(cx - 1, cz) <= 1 or tile_map.get_height(cx, cz + 1) <= 1 or tile_map.get_height(cx, cz - 1) <= 1:
-					demote3.append(Vector2i(cx, cz))
-		for c3 in demote3:
-			tile_map.set_height(c3.x, c3.y, 2)
-	for _p2 in range(2):
-		var demote2: Array[Vector2i] = []
-		for cz in range(1, H - 1):
-			for cx in range(1, W - 1):
-				if preserve_lake_border and mini(cz, mini(cx, W - 1 - cx)) < 6:
-					continue
-				if tile_map.get_height(cx, cz) != 2:
-					continue
-				if tile_map.get_height(cx + 1, cz) == 0 or tile_map.get_height(cx - 1, cz) == 0 or tile_map.get_height(cx, cz + 1) == 0 or tile_map.get_height(cx, cz - 1) == 0:
-					demote2.append(Vector2i(cx, cz))
-		for c2 in demote2:
-			tile_map.set_height(c2.x, c2.y, 1)
-	var demote3b: Array[Vector2i] = []
-	for cz in range(1, H - 1):
-		for cx in range(1, W - 1):
-			if preserve_lake_border and mini(cz, mini(cx, W - 1 - cx)) < 6:
-				continue
-			if tile_map.get_height(cx, cz) < 3:
-				continue
-			if tile_map.get_height(cx + 1, cz) <= 1 or tile_map.get_height(cx - 1, cz) <= 1 or tile_map.get_height(cx, cz + 1) <= 1 or tile_map.get_height(cx, cz - 1) <= 1:
-				demote3b.append(Vector2i(cx, cz))
-	for c3b in demote3b:
-		tile_map.set_height(c3b.x, c3b.y, 2)
+				if heights[i + 1] < tier - 1 or heights[i - 1] < tier - 1 or heights[i + w] < tier - 1 or heights[i - w] < tier - 1:
+					tile_map.set_height(x, z, tier - 1)
 
 
 static func _detect_river_mouths(tile_map: IsleTileMapScript, fallback_mouths: Array) -> Array:
@@ -507,14 +516,14 @@ static func _detect_river_mouths(tile_map: IsleTileMapScript, fallback_mouths: A
 	var W: int = IsleTileMapScript.WIDTH
 	var H: int = IsleTileMapScript.HEIGHT
 	var mouth_cells: Dictionary = {}
+	var ground := tile_map.ground_arr
 	for cz in range(1, H - 1):
 		for cx in range(1, W - 1):
-			if tile_map.get_ground(cx, cz) not in [IsleTileMapScript.Ground.RIVER, IsleTileMapScript.Ground.WATERFALL]:
+			var i := cz * W + cx
+			if ground[i] != IsleTileMapScript.Ground.RIVER and ground[i] != IsleTileMapScript.Ground.WATERFALL:
 				continue
-			if tile_map.get_ground(cx + 1, cz) == IsleTileMapScript.Ground.SEA \
-				or tile_map.get_ground(cx - 1, cz) == IsleTileMapScript.Ground.SEA \
-				or tile_map.get_ground(cx, cz + 1) == IsleTileMapScript.Ground.SEA \
-				or tile_map.get_ground(cx, cz - 1) == IsleTileMapScript.Ground.SEA:
+			if ground[i + 1] == IsleTileMapScript.Ground.SEA or ground[i - 1] == IsleTileMapScript.Ground.SEA \
+				or ground[i + W] == IsleTileMapScript.Ground.SEA or ground[i - W] == IsleTileMapScript.Ground.SEA:
 				mouth_cells[Vector2i(cx, cz)] = true
 	if mouth_cells.is_empty():
 		return fallback_mouths
@@ -599,27 +608,33 @@ static func _carve_river_segment(tile_map: IsleTileMapScript, p0: Vector2, p1: V
 	var seg_dir := (p1 - p0).normalized()
 	var perp := Vector2(-seg_dir.y, seg_dir.x)
 	var meander_amp := minf(2.6, p0.distance_to(p1) * 0.10)
+	var brush: Array[Vector2i] = []
+	var radius := ceili(half_w)
+	for dz in range(-radius, radius + 1):
+		for dx in range(-radius, radius + 1):
+			if Vector2(dx, dz).length() <= half_w:
+				brush.append(Vector2i(dx, dz))
+	var prev := Vector2i(-1, -1)
 	for i in range(steps + 1):
 		var t := float(i) / float(steps)
 		# Gentle organic S-bend meander so rivers curve like real ACNH islands instead of rigid straight lines
 		var bend := sin(t * PI * 2.0) * meander_amp * sin(t * PI)
 		var pt := p0.lerp(p1, t) + perp * bend
-		var cx0 := int(round(pt.x))
-		var cz0 := int(round(pt.y))
-		var r_i := int(ceil(half_w))
-		for dz in range(-r_i, r_i + 1):
-			for dx in range(-r_i, r_i + 1):
-				if Vector2(dx, dz).length() <= half_w:
-					var tx := cx0 + dx
-					var tz := cz0 + dz
-					if IsleTileMapScript.in_bounds(tx, tz) and tile_map.get_ground(tx, tz) != IsleTileMapScript.Ground.SEA:
-						var lv := tile_map.get_height(tx, tz)
-						var is_edge_drop := lv >= 2 and (
-							tile_map.get_height(tx, tz + 1) < lv
-							or tile_map.get_height(tx + 1, tz) < lv
-							or tile_map.get_height(tx - 1, tz) < lv
-						)
-						tile_map.set_ground(tx, tz, IsleTileMapScript.Ground.WATERFALL if is_edge_drop else IsleTileMapScript.Ground.RIVER)
+		var center := Vector2i(roundi(pt.x), roundi(pt.y))
+		if center == prev:
+			continue
+		prev = center
+		for d in brush:
+			var tx := center.x + d.x
+			var tz := center.y + d.y
+			if IsleTileMapScript.in_bounds(tx, tz) and tile_map.get_ground(tx, tz) != IsleTileMapScript.Ground.SEA:
+				var lv := tile_map.get_height(tx, tz)
+				var is_edge_drop := lv >= 2 and (
+					tile_map.get_height(tx, tz + 1) < lv
+					or tile_map.get_height(tx + 1, tz) < lv
+					or tile_map.get_height(tx - 1, tz) < lv
+				)
+				tile_map.set_ground(tx, tz, IsleTileMapScript.Ground.WATERFALL if is_edge_drop else IsleTileMapScript.Ground.RIVER)
 
 
 static func _carve_rivers_and_pond(tile_map: IsleTileMapScript, layout_idx: int) -> Array:
@@ -681,7 +696,7 @@ static func _is_starter_bridge_water(tile_map: IsleTileMapScript, cx: int, cz: i
 	return (g == IsleTileMapScript.Ground.RIVER or g == IsleTileMapScript.Ground.POND) and tile_map.get_height(cx, cz) == 1
 
 
-static func _place_starter_bridge(tile_map: IsleTileMapScript, plaza_cx: int, plaza_cz: int) -> void:
+static func _place_starter_bridge(tile_map: IsleTileMapScript, plaza_cx: int, plaza_cz: int, budget: Budget) -> void:
 	## Finds the closest clean 2- or 3-tile freshwater crossing (span 4 or 5) near the plaza,
 	## validating both bank rows and supporting vertical "south" crossings as fallback!
 	var target := Vector2(float(plaza_cx + 3), float(plaza_cz + 2))
@@ -695,7 +710,11 @@ static func _place_starter_bridge(tile_map: IsleTileMapScript, plaza_cx: int, pl
 	# 1. Horizontal ("east") crossings for span in [4, 5] (2 or 3 water tiles between L1 grass banks)
 	for span: int in [4, 5]:
 		for cz in range(maxi(18, plaza_cz - 14), mini(IsleTileMapScript.HEIGHT - 14, plaza_cz + 22)):
+			if budget != null and not await budget.checkpoint():
+				return
 			for cx in range(16, IsleTileMapScript.WIDTH - 16 - span):
+				if not _is_starter_bridge_water(tile_map, cx + 1, cz):
+					continue
 				if not (_is_starter_bridge_bank(tile_map, cx, cz) and _is_starter_bridge_bank(tile_map, cx, cz + 1)):
 					continue
 				var ex := cx + span - 1
@@ -723,7 +742,11 @@ static func _place_starter_bridge(tile_map: IsleTileMapScript, plaza_cx: int, pl
 	# 2. Vertical ("south") crossings as fallback for E-W flowing creeks
 	for span: int in [4, 5]:
 		for cz in range(maxi(18, plaza_cz - 18), mini(IsleTileMapScript.HEIGHT - 14 - span, plaza_cz + 20)):
+			if budget != null and not await budget.checkpoint():
+				return
 			for cx in range(16, IsleTileMapScript.WIDTH - 18):
+				if not _is_starter_bridge_water(tile_map, cx, cz + 1):
+					continue
 				if not (_is_starter_bridge_bank(tile_map, cx, cz) and _is_starter_bridge_bank(tile_map, cx + 1, cz)):
 					continue
 				var ez := cz + span - 1
@@ -748,11 +771,13 @@ static func _place_starter_bridge(tile_map: IsleTileMapScript, plaza_cx: int, pl
 		tile_map.add_bridge("bridge_starter_01", best_cx, best_cz, best_dir, best_span, "log_bridge")
 
 
-static func _populate_starter_nature(tile_map: IsleTileMapScript, rng: RandomNumberGenerator, plaza_cx: int, plaza_cz: int, lake: bool) -> void:
+static func _populate_starter_nature(tile_map: IsleTileMapScript, rng: RandomNumberGenerator, plaza_cx: int, plaza_cz: int, lake: bool, budget: Budget) -> void:
 	# 1. Place 6 natural mineral rocks spread cleanly across L1/L2 grass
 	var rocks_placed := 0
 	var attempts := 0
 	while rocks_placed < 6 and attempts < 400:
+		if budget != null and attempts % 16 == 0 and not await budget.checkpoint():
+			return
 		attempts += 1
 		var cx := rng.randi_range(18, 92)
 		var cz := rng.randi_range(22, 76)
@@ -787,6 +812,8 @@ static func _populate_starter_nature(tile_map: IsleTileMapScript, rng: RandomNum
 		var tries := 0
 		var want_cnt := int(spec["count"])
 		while placed < want_cnt and tries < (1200 if lake else 900):
+			if budget != null and tries % 16 == 0 and not await budget.checkpoint():
+				return
 			tries += 1
 			var cx := rng.randi_range(10 if lake else 14, 100 if lake else 96)
 			var cz := rng.randi_range(int(spec["z_min"]), int(spec["z_max"]))
@@ -824,6 +851,8 @@ static func _populate_starter_nature(tile_map: IsleTileMapScript, rng: RandomNum
 		var stumps_placed := 0
 		var st_tries := 0
 		while stumps_placed < 7 and st_tries < 360:
+			if budget != null and st_tries % 16 == 0 and not await budget.checkpoint():
+				return
 			st_tries += 1
 			var sx := rng.randi_range(16, 94)
 			var sz := rng.randi_range(24, 78)
@@ -855,6 +884,8 @@ static func _populate_starter_nature(tile_map: IsleTileMapScript, rng: RandomNum
 		var palm_tries := 0
 		var palm_spots: Array[Vector2i] = []
 		while palms_placed < 18 and palm_tries < 720:
+			if budget != null and palm_tries % 16 == 0 and not await budget.checkpoint():
+				return
 			palm_tries += 1
 			var px := rng.randi_range(8, 103)
 			var pz := rng.randi_range(11, 87)
@@ -910,6 +941,8 @@ static func _populate_starter_nature(tile_map: IsleTileMapScript, rng: RandomNum
 		var forage_placed := 0
 		var f_tries := 0
 		while forage_placed < starter_forage_ids.size() and f_tries < 360:
+			if budget != null and f_tries % 16 == 0 and not await budget.checkpoint():
+				return
 			f_tries += 1
 			var iid_f: String = starter_forage_ids[forage_placed]
 			var is_shore_f := iid_f in ["forage_river_pebble", "forage_driftwood"]

@@ -229,6 +229,15 @@ func _run_all() -> void:
 		print("[PERF] first idle action ", live.player_actor.get_tool_action_kind(), " us=", elapsed)
 		_check(live.player_actor.is_tool_action_active(), "first_idle_action_keeps_choreography")
 
+		var hero = live.hero_life
+		hero.walking = true
+		hero.arrive(live, {"generation": hero.generation, "micro_excursion": {"context": "stroll"}})
+		_check(hero.activity == "micro_stroll" and live._interior_stage == null,
+			"outdoor_arrival_does_not_build_interior")
+		hero._finish_activity(live)
+		_check(hero.activity.is_empty() and not hero.leave_home and live._interior_stage == null,
+			"outdoor_finish_does_not_build_interior")
+
 		_check(live._outdoor_materials.is_empty(), "desktop_skips_web_shader_priming")
 		live._prime_outdoor_materials()
 		var warm: SubViewport = live.get_node("OutdoorWarmup")

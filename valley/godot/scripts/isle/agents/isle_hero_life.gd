@@ -228,8 +228,7 @@ func blocked(k: Node, waking := false) -> bool:
 
 
 func busy(k: Node, allow_indoor_needs := false) -> bool:
-	var in_act: bool = bool(k.call("is_interior_active")) if k.has_method("is_interior_active") else (k.interior_stage != null and k.interior_stage.is_active)
-	return blocked(k) or (in_act and not allow_indoor_needs) or k.fishing.cast_state != "idle" or k.villagers.life.mode != "awake"
+	return blocked(k) or (not allow_indoor_needs and k.is_interior_active()) or k.fishing.cast_state != "idle" or k.villagers.life.mode != "awake"
 
 
 func resume(k: Node) -> void:
@@ -636,7 +635,7 @@ func _enter(k: Node, option: Dictionary) -> void:
 	_shop_resume_rem = 0.0
 	if option.kind == "shop":
 		CabinUi.enter(k)
-		if not k.interior_stage.is_active or k.interior_stage.site_id != Cabin.SITE:
+		if not k.is_interior_active() or k.interior_stage.site_id != Cabin.SITE:
 			_end_plan("failed", "entry_failed")
 			return
 		_browse(k, option)
@@ -901,7 +900,7 @@ func _finish_activity(k: Node, interrupted := false) -> void:
 		if _walk_furniture(k, {"kind": "return_book", "uid": book_source}):
 			return
 		interrupted = true
-	if not interrupted and finished_kind == "sit" and local(k) and k.interior_stage.is_active and k.interior_stage.site_id == "home:player" and not _vignette_done_this_visit:
+	if not interrupted and finished_kind == "sit" and local(k) and k.is_interior_active() and k.interior_stage.site_id == "home:player" and not _vignette_done_this_visit:
 		var life: Life = k.villagers.life
 		if life.fullness > Life.HUNGRY and life.energy > Life.TIRED:
 			if _try_start_room_vignette(k, true):
@@ -912,7 +911,7 @@ func _finish_activity(k: Node, interrupted := false) -> void:
 		_end_plan("done")
 	book_source = ""
 	k._sync_player_handheld_prop()
-	leave_home = k.interior_stage.is_active and (was_auto_visit or finished_kind != "vignette")
+	leave_home = k.is_interior_active() and (was_auto_visit or finished_kind != "vignette")
 
 
 func _go_home(k: Node, mode: String) -> void:
@@ -1144,28 +1143,28 @@ func arrive(k: Node, action: Dictionary) -> void:
 			leave_home = true
 		return
 	if action.has("micro_excursion"):
-		if local(k) and not blocked(k) and not k.interior_stage.is_active:
+		if local(k) and not blocked(k) and not k.is_interior_active():
 			_begin_outdoor_micro_excursion_at(k, action.micro_excursion as Dictionary)
 		else:
 			_finish_activity(k, true)
 		return
 	if action.has("spot_vignette"):
 		indoors = false
-		if _continuing(k) and not blocked(k) and k.interior_stage.is_active and k.interior_stage.site_id == "home:player":
+		if _continuing(k) and not blocked(k) and k.is_interior_active() and k.interior_stage.site_id == "home:player":
 			_begin_spot_vignette_at(k, action.spot_vignette as Dictionary)
 		else:
 			_finish_activity(k, true)
 		return
 	if action.has("inside"):
 		indoors = false
-		if _continuing(k) and not blocked(k) and k.interior_stage.is_active:
+		if _continuing(k) and not blocked(k) and k.is_interior_active():
 			_at_furniture(k, action.inside)
 		else:
 			_finish_activity(k, true)
 		return
 	if action.has("bedroom") or action.has("bed"):
 		walking_to_bed = false
-		if not blocked(k) and local(k) and k.interior_stage.is_active and k.interior_stage.site_id == "home:player":
+		if not blocked(k) and local(k) and k.is_interior_active() and k.interior_stage.site_id == "home:player":
 			if action.has("bedroom"):
 				if k.switch_interior_room(action.bedroom, action.entry).ok:
 					_find_bed(k, action.rest)
@@ -1670,7 +1669,7 @@ func _tick_active_micro_theatre(k: Node, delta: float) -> void:
 	if k.player_actor == null or k.player_actor.is_tool_action_active():
 		return
 	var r := _rng_micro(k)
-	if activity == "shop" and delta < 0.5 and k.interior_stage.is_active and k.interior_stage.site_id == Cabin.SITE:
+	if activity == "shop" and delta < 0.5 and k.is_interior_active() and k.interior_stage.site_id == Cabin.SITE:
 		_shop_hop_cd -= delta
 		if _shop_hop_cd <= 0.0 and remaining > 16.0:
 			_shop_hop_cd = r.randf_range(18.0, 26.0)
@@ -2070,7 +2069,7 @@ static func classify_vignette_item(k: Node, iid: String, uid: String = "") -> St
 
 
 func _try_start_room_vignette(k: Node, current_room_only: bool) -> bool:
-	if k == null or k.interior_stage == null or not k.interior_stage.is_active or k.interior_stage.site_id != "home:player":
+	if k == null or not k.is_interior_active() or k.interior_stage.site_id != "home:player":
 		return false
 	var cur_room: String = k.interior_stage.room_id
 	var cands: Array[Dictionary] = []
@@ -2266,7 +2265,7 @@ func _try_start_co_focus_vignette(k: Node, inside: bool) -> bool:
 	_co_focus_active_style = style
 	var r := _rng_micro(k)
 	var pref_vigs: Array = style.get("preferred_vignettes", ["window_peek", "sit"]) as Array
-	if inside and k.interior_stage != null and k.interior_stage.is_active and k.interior_stage.site_id == "home:player":
+	if inside and k.is_interior_active() and k.interior_stage.site_id == "home:player":
 		var cur_room: String = k.interior_stage.room_id
 		var room_items: Array = k.interior_stage.get_room_items()
 		var spots := _collect_tomodachi_room_spots(k, r)
@@ -2411,8 +2410,7 @@ func try_start_outdoor_micro_excursion(k: Node) -> bool:
 func _try_start_outdoor_micro_excursion(k: Node) -> bool:
 	if k == null or k.tile_map == null or k.tile_nav == null or k.player_actor == null:
 		return false
-	var in_act_oe: bool = bool(k.call("is_interior_active")) if k.has_method("is_interior_active") else (k.interior_stage != null and k.interior_stage.is_active)
-	if not local(k) or blocked(k) or walking or angling or not activity.is_empty() or in_act_oe:
+	if not local(k) or blocked(k) or walking or angling or not activity.is_empty() or k.is_interior_active():
 		return false
 	var r := _rng_micro(k)
 	var origin: Vector3 = k.player_actor.current_anchor_pos

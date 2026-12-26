@@ -1,4 +1,12 @@
-import type { DropItemPayload, HarborZone } from "./protocol";
+import {
+  type DropItemPayload,
+  FP_ID_RE,
+  type HarborZone,
+  MAX_TABLE_BUNDLE_HASHES,
+  SHA256_HEX_RE,
+  type TabletopBoxRef,
+  normalizeTabletopLicense,
+} from "./protocol";
 
 export const GRID_MIN_X = 0;
 export const GRID_MAX_X = 111;
@@ -448,15 +456,135 @@ function sanitizeMetaValue(value: unknown, depth: number): unknown {
   return undefined;
 }
 
+export const TABLETOP_BOX_ID_RE = /^[A-Za-z0-9_.:-]{1,64}$/;
+
+export type SanitizeTabletopBoxRefResult =
+  | { ok: true; value: TabletopBoxRef }
+  | { ok: false; code: "invalid_tabletop_box_ref" };
+
+function parseHashArrayStrict(raw: unknown): string[] | null {
+  if (raw === undefined) {
+    return [];
+  }
+  if (!Array.isArray(raw) || raw.length > MAX_TABLE_BUNDLE_HASHES) {
+    return null;
+  }
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== "string" || !SHA256_HEX_RE.test(item)) {
+      return null;
+    }
+    out.push(item);
+  }
+  return out;
+}
+
+/**
+ * Strictly validates and reconstructs a whitelisted tabletop_box_ref payload
+ * for Harbor gift drops, blocking oversized/invalid hashes, forged prices, and bad licenses.
+ */
+export function sanitizeTabletopBoxRef(raw: unknown): SanitizeTabletopBoxRefResult {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return { ok: false, code: "invalid_tabletop_box_ref" };
+  }
+  const rec = raw as Record<string, unknown>;
+
+  if (typeof rec.box_id !== "string" || !TABLETOP_BOX_ID_RE.test(rec.box_id)) {
+    return { ok: false, code: "invalid_tabletop_box_ref" };
+  }
+  if (typeof rec.box_version_hash !== "string" || !SHA256_HEX_RE.test(rec.box_version_hash)) {
+    return { ok: false, code: "invalid_tabletop_box_ref" };
+  }
+  if (typeof rec.manifest_hash !== "string" || !SHA256_HEX_RE.test(rec.manifest_hash)) {
+    return { ok: false, code: "invalid_tabletop_box_ref" };
+  }
+
+  const sketchHashes = parseHashArrayStrict(rec.sketch_bundle_hashes);
+  const layoutHashes = parseHashArrayStrict(rec.layout_bundle_hashes);
+  if (!sketchHashes || !layoutHashes) {
+    return { ok: false, code: "invalid_tabletop_box_ref" };
+  }
+
+  if (typeof rec.title !== "string") {
+    return { ok: false, code: "invalid_tabletop_box_ref" };
+  }
+  const title = rec.title.replace(/[\x00-\x1f\x7f]/g, " ").trim().slice(0, 48);
+  if (title.length === 0) {
+    return { ok: false, code: "invalid_tabletop_box_ref" };
+  }
+
+  const license = normalizeTabletopLicense(rec.license);
+  if (!license) {
+    return { ok: false, code: "invalid_tabletop_box_ref" };
+  }
+
+  if (typeof rec.original_author_fp !== "string" || !FP_ID_RE.test(rec.original_author_fp)) {
+    return { ok: false, code: "invalid_tabletop_box_ref" };
+  }
+
+  if (typeof rec.original_author_name !== "string") {
+    return { ok: false, code: "invalid_tabletop_box_ref" };
+  }
+  const authorName = rec.original_author_name.replace(/[\x00-\x1f\x7f]/g, " ").trim().slice(0, 32);
+  if (authorName.length === 0) {
+    return { ok: false, code: "invalid_tabletop_box_ref" };
+  }
+
+  let appearanceBpHash = "";
+  if (rec.appearance_bp_hash !== undefined && rec.appearance_bp_hash !== "") {
+    if (typeof rec.appearance_bp_hash !== "string" || !SHA256_HEX_RE.test(rec.appearance_bp_hash)) {
+      return { ok: false, code: "invalid_tabletop_box_ref" };
+    }
+    appearanceBpHash = rec.appearance_bp_hash;
+  }
+
+  return {
+    ok: true,
+    value: {
+      box_id: rec.box_id,
+      box_version_hash: rec.box_version_hash,
+      manifest_hash: rec.manifest_hash,
+      sketch_bundle_hashes: sketchHashes,
+      layout_bundle_hashes: layoutHashes,
+      title,
+      license,
+      original_author_fp: rec.original_author_fp,
+      original_author_name: authorName,
+      appearance_bp_hash: appearanceBpHash,
+    },
+  };
+}
+
 export function sanitizeDropMeta(rawMeta: unknown): Record<string, unknown> {
   if (!rawMeta || typeof rawMeta !== "object" || Array.isArray(rawMeta)) {
     return {};
   }
-  const cleaned = sanitizeMetaValue(rawMeta, 0);
-  if (cleaned && typeof cleaned === "object" && !Array.isArray(cleaned)) {
-    return cleaned as Record<string, unknown>;
+  const src = rawMeta as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  let count = 0;
+
+  for (const [k, v] of Object.entries(src)) {
+    if (count >= 24) {
+      break;
+    }
+    if (k.length === 0 || k.length > 48 || /[\x00-\x1f\x7f]/.test(k) || isForbiddenMetaKey(k)) {
+      continue;
+    }
+    if (k === "tabletop_box_ref") {
+      const boxRef = sanitizeTabletopBoxRef(v);
+      if (boxRef.ok) {
+        out.tabletop_box_ref = boxRef.value;
+        count++;
+      }
+      continue;
+    }
+    const cleaned = sanitizeMetaValue(v, 1);
+    if (cleaned !== undefined) {
+      out[k] = cleaned;
+      count++;
+    }
   }
-  return {};
+  return out;
 }
 
 /**
@@ -597,6 +725,16 @@ export function sanitizeDropItemPayload(raw: unknown): SanitizeDropItemResult {
   if (rec.meta !== undefined) {
     if (!rec.meta || typeof rec.meta !== "object" || Array.isArray(rec.meta)) {
       return { ok: false, code: "invalid_item_meta" };
+    }
+    const rawMetaObj = rec.meta as Record<string, unknown>;
+    if (
+      Object.prototype.hasOwnProperty.call(rawMetaObj, "tabletop_box_ref") &&
+      rawMetaObj.tabletop_box_ref !== undefined
+    ) {
+      const boxRef = sanitizeTabletopBoxRef(rawMetaObj.tabletop_box_ref);
+      if (!boxRef.ok) {
+        return { ok: false, code: "invalid_item_meta" };
+      }
     }
     const cleanedMeta = sanitizeDropMeta(rec.meta);
     if (Object.keys(cleanedMeta).length > 0) {

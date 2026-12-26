@@ -13,7 +13,8 @@ const entry = {encoding: 'identity', size: 3, compressedBytes: 3,
 const manifest = {version: 3, files: {'index.pck': entry}};
 
 async function boot({config = {requiredChunkFiles: ['index.pck']}, files = manifest,
-    response, part = new Response('pck'), start} = {}) {
+    response, part = new Response('pck'), start,
+    locks = {request: async (name, opts, run) => run({name})}} = {}) {
     const calls = [], elements = {}, timers = [];
     class Classes extends Set { remove(name) { this.delete(name); } }
     const document = {body: {appendChild(el) { el.isConnected = true; }}, getElementById(id) {
@@ -40,7 +41,7 @@ async function boot({config = {requiredChunkFiles: ['index.pck']}, files = manif
             assert.equal(await (await window.fetch('index.pck')).text(), 'pck');
         }
     }
-    launch(window, document, {}, Engine, {}, false, {warn() {}, error() {}});
+    launch(window, document, {locks}, Engine, {}, false, {warn() {}, error() {}});
     await tick();
     return {window, document, calls, elements, timers};
 }
@@ -53,6 +54,23 @@ function failed(page, reason) {
 }
 
 async function check() {
+    const busy = await boot({locks: {request: async (name, opts, run) => {
+        assert.equal(name, 'mai-valley-idbfs');
+        assert.equal(opts.ifAvailable, true);
+        return run(null);
+    }}});
+    failed(busy, /另一个标签页/);
+    assert.deepEqual(busy.calls, []);
+    const unsupported = await boot({locks: null});
+    failed(unsupported, /Web Locks/);
+    assert.deepEqual(unsupported.calls, []);
+    let released = false;
+    const held = await boot({locks: {request: async (name, opts, run) => {
+        await run({name});
+        released = true;
+    }}});
+    assert.equal(held.window._mvEngineStarted, true);
+    assert.equal(released, false);
     for (const [params, reason] of [
         [{config: {}}, /配置/],
         [{response: new Response('', {status: 500})}, /清单.*HTTP 500/],

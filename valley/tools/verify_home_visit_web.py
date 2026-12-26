@@ -40,7 +40,13 @@ def export(root, godot, templates):
     js.write_text(source.replace(anchor, """
       if(window.testSync==='fail') return 'injected failure';
       if(window.testSync==='delay') return new Promise(resolve=>{
-        window.releaseSync=()=>{window.testSync='';resolve(origSync.call(GodotFS));};
+        window.releaseSync=async ()=>{
+          window.testSync='';
+          const start=performance.now();
+          const error=await origSync.call(GodotFS);
+          window.syncElapsed=performance.now()-start;
+          resolve(error);
+        };
       });
       return origSync.call(GodotFS);
     """))
@@ -77,9 +83,17 @@ def check(browser, url):
         page.wait_for_function("!!window.releaseSync")
         page.evaluate("window.releaseSync()")
         page.wait_for_function("!window._mvSavePending")
+        print("IDBFS sync ms", round(page.evaluate("window.syncElapsed"), 2))
 
     page = None
     initial = boot()
+    second = ctx.new_page()
+    second.goto(url)
+    second.wait_for_function("window._mvBootError || window.probeState")
+    assert second.evaluate("""() => window._mvBootError.includes('另一个标签页') &&
+        !window._mvEngine && !window._mvReady && !window._mvSaveDropEnabled""")
+    second.close()
+    print("PASS second tab blocked before IDBFS initialization")
     hold("delay")
     assert cmd("reserve")["pending"] == ["order"]
     assert not cmd("retry")["frames"]

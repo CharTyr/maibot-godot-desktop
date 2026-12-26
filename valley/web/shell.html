@@ -1619,7 +1619,20 @@
 			if (!bootEnded) retrySlotEl.classList.add('is-visible');
 		}, 15000);
 	}
-	startGame().catch(showError);
+	// IDBFS mirrors the entire filesystem, including all three slots and the index.
+	// Keep one writer from before the initial read until the document is destroyed.
+	async function openSaveStore() {
+		if (!navigator.locks) {
+			throw new Error('无法锁定本地存档。请通过 HTTPS 或 localhost 使用支持 Web Locks 的浏览器。');
+		}
+		await navigator.locks.request('mai-valley-idbfs', {ifAvailable: true}, async lock => {
+			if (!lock) throw new Error('另一个标签页正在使用麦麦谷存档。请在那里保存并关闭后重试。');
+			await startGame();
+			// startGame resolves at boot. A hidden tab still runs save callbacks.
+			return new Promise(() => {});
+		});
+	}
+	openSaveStore().catch(showError);
 }());
 	</script>
 </body>

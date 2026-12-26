@@ -104,11 +104,7 @@ const UNFOCUSED_BG_MAX_FPS: int = 30
 var _unfocused_fps_throttled: bool = false
 var desktop_pet_mode_active: bool = false
 var _desktop_pet_saved_win_size: Vector2 = Vector2(1320.0, 828.0)
-var _desktop_pet_saved_subvp_mode: int = SubViewport.UPDATE_ALWAYS
 var _desktop_pet_saved_subvp_size: Vector2i = Vector2i(VP_W, VP_H)
-var _turbo_last_sig: int = -1
-var _turbo_ambient_accum: float = 0.0
-var _turbo_force_frames: int = 2
 
 
 func _exit_tree() -> void:
@@ -174,7 +170,6 @@ func _schedule_web_first_frame_notify() -> void:
 func _on_web_boot_frame_post_draw() -> void:
 	_web_first_frame_ticks += 1
 	if _web_first_frame_ticks < 2:
-		request_3d_frame(2)
 		return
 	if RenderingServer.frame_post_draw.is_connected(_on_web_boot_frame_post_draw):
 		RenderingServer.frame_post_draw.disconnect(_on_web_boot_frame_post_draw)
@@ -718,7 +713,6 @@ func _notification(what: int) -> void:
 			return
 		if was_throttled:
 			Engine.max_fps = 0
-			request_3d_frame(3)
 		return
 	if what == NOTIFICATION_WM_WINDOW_FOCUS_OUT or what == NOTIFICATION_APPLICATION_FOCUS_OUT:
 		if DisplayServer.get_name() != "headless":
@@ -809,7 +803,6 @@ func set_desktop_pet_mode(active: bool) -> void:
 	if active:
 		_desktop_pet_saved_win_size = _get_active_window_size()
 		if sub_viewport != null:
-			_desktop_pet_saved_subvp_mode = sub_viewport.render_target_update_mode
 			if sub_viewport.size.x >= 16 and sub_viewport.size.y >= 16:
 				_desktop_pet_saved_subvp_size = sub_viewport.size
 			sub_viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED
@@ -830,7 +823,6 @@ func set_desktop_pet_mode(active: bool) -> void:
 				sub_viewport.size = _desktop_pet_saved_subvp_size
 			sub_viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
 		sync_viewport_aspect()
-		request_3d_frame(3)
 
 
 func get_base_pixel_scale(win_sz: Vector2 = Vector2.ZERO) -> int:
@@ -868,14 +860,6 @@ func set_pixel_scale(next_scale: int, clear_override: bool = false) -> void:
 		sync_viewport_aspect()
 
 
-func request_3d_frame(count: int = 2) -> void:
-	if desktop_pet_mode_active:
-		return
-	_turbo_force_frames = maxi(_turbo_force_frames, count)
-	if sub_viewport != null and sub_viewport.render_target_update_mode != SubViewport.UPDATE_ALWAYS:
-		sub_viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
-
-
 func set_world_ambient_energy(energy: float) -> void:
 	_ambient_energy = energy
 	# WebGL adds shadowed sunlight and ambient after separate sRGB encodes.
@@ -899,42 +883,6 @@ func set_performance_tier(tier: String) -> void:
 		set_world_ambient_energy(_ambient_energy)
 	if sun_light != null:
 		sun_light.shadow_enabled = not is_turbo
-	if sub_viewport != null and not desktop_pet_mode_active:
-		sub_viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
-	_turbo_force_frames = 3
-	_turbo_last_sig = -1
-
-
-func _compute_turbo_scene_sig() -> int:
-	var h: int = int(roundf(cam_target_pos.x * 32.0)) ^ (int(roundf(cam_target_pos.z * 32.0)) * 31)
-	h = h ^ (int(roundf(cam_target_pos.y * 32.0)) * 73) ^ (int(roundf(cam_pitch_deg * 20.0)) * 107)
-	h = h ^ (int(roundf(cam_yaw_deg * 20.0)) * 131) ^ (int(roundf(cam_zoom_scale * 200.0)) * 997)
-	h = h ^ (int(roundf(get_effective_render_hour() * 60.0)) * 8191)
-	if isle_mode_active and isle_kernel != null and is_instance_valid(isle_kernel):
-		if isle_kernel.has_method("get_turbo_frame_sig"):
-			h = (h * 33) ^ int(isle_kernel.call("get_turbo_frame_sig"))
-			return h
-		var p_act: Variant = isle_kernel.get("player_actor")
-		if is_instance_valid(p_act):
-			var pap: Vector3 = p_act.global_position
-			h = (h * 33) ^ int(roundf(pap.x * 16.0)) ^ (int(roundf(pap.y * 16.0)) * 7) ^ (int(roundf(pap.z * 16.0)) * 19)
-		var wp_i: Variant = isle_kernel.get("world_props")
-		if wp_i != null and wp_i.get("_npc_actors") is Dictionary:
-			var npcs_d: Dictionary = wp_i.get("_npc_actors") as Dictionary
-			for nid_k in npcs_d:
-				var n_act: Variant = npcs_d[nid_k]
-				if is_instance_valid(n_act):
-					var nap: Vector3 = n_act.global_position
-					h = (h * 33) ^ int(roundf(nap.x * 16.0)) ^ (int(roundf(nap.z * 16.0)) * 19)
-		var is_in_i: Variant = isle_kernel.get("_interior_stage")
-		if is_in_i != null and bool(is_in_i.get("is_active")) and is_in_i.get("_indoor_npc_actors") is Dictionary:
-			var in_npcs: Dictionary = is_in_i.get("_indoor_npc_actors") as Dictionary
-			for in_k in in_npcs:
-				var in_act: Variant = in_npcs[in_k]
-				if is_instance_valid(in_act):
-					var iap: Vector3 = in_act.global_position
-					h = (h * 33) ^ int(roundf(iap.x * 16.0)) ^ (int(roundf(iap.z * 16.0)) * 19)
-	return h
 
 
 func reset_free_cam_zoom() -> void:
@@ -1524,9 +1472,6 @@ func set_meadow_mouse_world_pos(world_xz: Vector2) -> void:
 func _process(delta: float) -> void:
 	if desktop_pet_mode_active:
 		return
-	if sub_viewport != null and sub_viewport.render_target_update_mode != SubViewport.UPDATE_ALWAYS:
-		sub_viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
-
 	var cam_dirty: bool = false
 	if not is_mouse_peeking and absf(cam_drag_yaw_offset_deg) > 0.001:
 		cam_drag_yaw_offset_deg = lerpf(cam_drag_yaw_offset_deg, 0.0, 1.0 - exp(-11.0 * delta))

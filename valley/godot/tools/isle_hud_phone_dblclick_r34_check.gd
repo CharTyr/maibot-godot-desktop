@@ -161,6 +161,17 @@ func _test_1_stationary_fps_and_focus_pet_hygiene(game: Control, k: Node) -> voi
 		"1.2 Turbo mode keeps GPU shader/shadow/glow savings while keeping SubViewport.UPDATE_ALWAYS when stationary"
 	)
 
+	var start_yaw: float = game.cam_yaw_deg
+	game.cam_latched_yaw_offset_deg = 12.0
+	game._process(0.016)
+	var first_yaw: float = game.cam_yaw_deg
+	game._process(0.016)
+	_assert(first_yaw > start_yaw and game.cam_yaw_deg > first_yaw
+		and game.sub_viewport.render_target_update_mode == SubViewport.UPDATE_ALWAYS,
+		"1.2b Turbo continues animating successive camera frames after idling")
+	game.cam_latched_yaw_offset_deg = 0.0
+	game._process(1.0)
+
 	# 1.3 Unfocused window -> Desktop Pet -> Focus returns during Pet -> Exit Pet restores Engine.max_fps == 0 & UPDATE_ALWAYS!
 	game._unfocused_fps_throttled = true
 	Engine.max_fps = game.UNFOCUSED_BG_MAX_FPS
@@ -178,7 +189,10 @@ func _test_1_stationary_fps_and_focus_pet_hygiene(game: Control, k: Node) -> voi
 
 	# Focus returns while in Desktop Pet Mode -> clears _unfocused_fps_throttled immediately without overwriting pet FPS
 	game._notification(Node.NOTIFICATION_WM_WINDOW_FOCUS_IN)
-	_assert(not game._unfocused_fps_throttled, "1.3c FOCUS_IN during Desktop Pet clears _unfocused_fps_throttled")
+	game.set_performance_tier("quality")
+	game.set_performance_tier("turbo")
+	_assert(not game._unfocused_fps_throttled and game.sub_viewport.render_target_update_mode == SubViewport.UPDATE_DISABLED,
+		"1.3c Focus and tier changes leave the island paused during Desktop Pet")
 
 	# 1.3d Desktop Pet chat drawer scrollbar drag moves scroll offset without triggering window drag
 	var comp: Variant = k.maibot_companion

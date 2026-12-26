@@ -673,46 +673,6 @@ func _import_harbor_ephemeral_deferred(d: Dictionary) -> void:
 	_ensure_harbor_excursion().call("import_harbor_ephemeral", d)
 
 
-func get_turbo_frame_sig() -> int:
-	var h: int = 0
-	if player_actor != null and is_instance_valid(player_actor):
-		var pap: Vector3 = player_actor.global_position
-		h = (h * 33) ^ int(roundf(pap.x * 16.0)) ^ (int(roundf(pap.y * 16.0)) * 7) ^ (int(roundf(pap.z * 16.0)) * 19)
-		if not player_actor._tool_action_kind.is_empty():
-			h = (h * 33) ^ int(roundf(player_actor._tool_action_t * 60.0))
-	if world_props != null:
-		for nid_k in world_props._npc_actors:
-			var n_act: Variant = world_props._npc_actors[nid_k]
-			if is_instance_valid(n_act):
-				var nap: Vector3 = (n_act as Node3D).global_position
-				h = (h * 33) ^ int(roundf(nap.x * 16.0)) ^ (int(roundf(nap.z * 16.0)) * 19)
-	if _interior_stage != null and _interior_stage.is_active:
-		for in_k in _interior_stage._indoor_npc_actors:
-			var in_act: Variant = _interior_stage._indoor_npc_actors[in_k]
-			if is_instance_valid(in_act):
-				var iap: Vector3 = (in_act as Node3D).global_position
-				h = (h * 33) ^ int(roundf(iap.x * 16.0)) ^ (int(roundf(iap.z * 16.0)) * 19)
-	return h
-
-
-func has_live_turbo_fx() -> bool:
-	if _fell_seq_active or _fish_charge_active:
-		return true
-	if player_actor != null and is_instance_valid(player_actor) and not player_actor._tool_action_kind.is_empty():
-		return true
-	if player_controller != null and player_controller.is_moving():
-		return true
-	if ui_root != null:
-		if ui_root.is_modal_open("decor_ui") or ui_root.is_modal_open("outdoor_decor_ui"):
-			return true
-	if world_props != null:
-		if not world_props._drop_arcs.is_empty() or not world_props._action_puffs.is_empty():
-			return true
-		if world_props._m8_fireworks_root != null:
-			return true
-	return false
-
-
 func boot(p_game: Node, args: PackedStringArray = PackedStringArray(), p_custom_save_root: String = "") -> Dictionary:
 	game = p_game
 	_harbor_boot_args = args.duplicate()

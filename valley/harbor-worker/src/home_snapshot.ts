@@ -88,6 +88,26 @@ function readShop(view: HomeView, cabin: unknown): void {
   }
 }
 
+function checkPatterns(refs: unknown, read: (hash: unknown) => Frame): void {
+  requireValid(record(refs));
+  const hashes = Object.values(refs);
+  requireValid(hashes.length <= 256);
+  const seen = new Set<string>();
+  for (const hash of new Set(hashes)) {
+    const blob = read(hash);
+    const group = Object.hasOwn(blob, "patterns") ? blob.patterns : [blob];
+    requireValid(Array.isArray(group) && group.length > 0 && group.length <= hashes.length);
+    for (const art of group) {
+      requireValid(record(art) && typeof art.id === "string" && Object.hasOwn(refs, art.id)
+        && refs[art.id] === hash && !seen.has(art.id));
+      requireValid((art.kind === "s16" || art.kind === "p32") && typeof art.px === "string"
+        && art.px.length === (art.kind === "s16" ? 256 : 1024) && !/[^0-9a-f]/i.test(art.px));
+      seen.add(art.id);
+    }
+  }
+  requireValid(seen.size === hashes.length);
+}
+
 export function inspectSnapshot(hash: string, load: (hash: string) => string | null): HomeView {
   // The public PUT handler verifies SHA-256 before inserting immutable bytes.
   const encoder = new TextEncoder();
@@ -153,6 +173,7 @@ export function inspectSnapshot(hash: string, load: (hash: string) => string | n
       view.blockedTiles = mask.join("");
     }
     if (role === "assets") {
+      checkPatterns(data.patterns, read);
       if (record(data.boxes)) for (const box of Object.values(data.boxes)) {
         requireValid(record(box));
         if (box.license === "play_only") {

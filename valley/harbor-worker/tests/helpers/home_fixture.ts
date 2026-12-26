@@ -2,7 +2,7 @@ import { sha256Hex } from "../../src/crypto";
 import type { Frame } from "../../src/home_snapshot";
 
 export async function homeFixture(put: (hash: string, body: string) => Promise<void>,
-  opts: { cafe?: boolean; missing?: boolean; gridLength?: number; tableHash?: string } = {}) {
+  opts: { cafe?: boolean; missing?: boolean; gridLength?: number; tableHash?: string; patterns?: Record<string, string> } = {}) {
   async function blob(value: Frame, skip = false) {
     const body = JSON.stringify(value);
     const hash = await sha256Hex(new TextEncoder().encode(body));
@@ -34,7 +34,7 @@ export async function homeFixture(put: (hash: string, body: string) => Promise<v
         stock: { furn_stool: "cabin_1", tool_net: "cabin_2" }, prices: { furn_stool: 500, tool_net: 300 } },
     }], { bulletin: true, notes: [], tables: opts.tableHash
       ? [{ zone: "home:main", furn_uid: "chess", manifest_hash: opts.tableHash }] : [] }),
-    assets: await section([{ patterns: {}, people: {}, blueprints: {} }]),
+    assets: await section([{ patterns: opts.patterns ?? {}, people: {}, blueprints: {} }]),
   };
   return { root, hash: await blob(root) };
 }

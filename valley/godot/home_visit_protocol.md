@@ -12,6 +12,11 @@ Each section hash addresses a JSON index {parts:[hash,...]} of ordered payloads.
 Each part is {band,seq,data}; concatenate base64-decoded bytes by seq in each band, parse UTF-8 JSON.
 assets uses band 0; includes references, not editor sources. Interior index adds
 tables:[{zone,furn_uid,manifest_hash}], bulletin:boolean, notes:[{note_id,author_fp}].
+The assets.patterns map associates each visible design ID with a blob hash.
+A blob holds one legacy {id,kind,name,px,rev} design or {patterns:[design,...]}
+packed to at most 24,576 UTF-8 bytes. Resolve each unique hash once. Every ID
+must occur exactly once in its referenced blob. Both the lobby and the guest
+validate the ID and 256 (s16) or 1024 (p32) hexadecimal palette indices.
 For a placed play_only box, manifest_hash identifies only the renderable view with
 edit_source_stripped=true. The owner sends home_table_rules {manifest_hash,manifest}
 privately to RoomDO on welcome and after a confirmed snapshot change. Never PUT

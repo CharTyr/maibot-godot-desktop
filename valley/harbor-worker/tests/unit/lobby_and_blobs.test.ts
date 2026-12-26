@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { handleBlobGet, handleBlobPut } from "../../src/blobs";
 import { sha256Hex } from "../../src/crypto";
+import { homeFixture } from "../helpers/home_fixture";
 import { LobbyDO } from "../../src/lobby_do";
 import type { Env } from "../../src/protocol";
 import { FakeDurableObjectState, createFakeNamespace } from "../helpers/fake_do";
@@ -634,5 +635,41 @@ describe("Content-addressed /blob/:hash cache & SQLite backing store", () => {
         )
       ).status,
     ).toBe(429);
+  });
+});
+
+describe("Home pattern dependencies", () => {
+  it("accepts grouped and legacy patterns at the default quota and rejects missing or mismatched artwork", async () => {
+    const h = makeLobbyHarness({ envOverrides: { HARBOR_HARD_CAP: "24" } });
+    const put = async (hash: string, body: string) => {
+      const req = new Request("https://worker.test/blob/" + hash, {
+        method: "PUT", body, headers: { "CF-Connecting-IP": "127.0.0.1" },
+      });
+      expect((await handleBlobPut(hash, req, h.env)).status).toBe(200);
+    };
+    async function upload(value: unknown) {
+      const body = JSON.stringify(value);
+      const hash = await sha256Hex(new TextEncoder().encode(body));
+      await put(hash, body);
+      return hash;
+    }
+    async function inspect(patterns: Record<string, string>) {
+      const { hash } = await homeFixture(put, { patterns });
+      return (await h.lobby.fetch(new Request("https://lobby.internal/internal/snapshot/" + hash))).status;
+    }
+    const patterns = Array.from({ length: 50 }, (_, i) => ({
+      id: "des_s16_" + i, kind: "s16", name: "图案" + i, px: i.toString(16).padStart(256, "0"), rev: 1,
+    }));
+    const hash = await upload({ patterns });
+    const refs = Object.fromEntries(patterns.map(art => [art.id, hash]));
+    expect(await inspect(refs)).toBe(200);
+    expect(await inspect(refs)).toBe(200);
+    const art = patterns[0]!;
+    expect(await inspect({ [art.id]: await upload(art) })).toBe(200);
+    expect(await inspect({ [art.id]: hash })).toBe(400);
+    expect(await inspect({ [art.id]: await upload({ patterns: [art, art] }) })).toBe(400);
+    expect(await inspect({ [art.id]: await upload({ ...art, px: "x".repeat(256) }) })).toBe(400);
+    h.state.sql.exec("DELETE FROM blobs WHERE hash = ?", hash);
+    expect(await inspect(refs)).toBe(400);
   });
 });

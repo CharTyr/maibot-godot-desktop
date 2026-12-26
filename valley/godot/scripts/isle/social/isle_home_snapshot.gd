@@ -2,6 +2,7 @@ extends RefCounted
 ## Public wire model. Never serialize a save module or copy arbitrary metadata.
 const Map = preload("res://scripts/isle/world/isle_tile_map.gd")
 const Schema = preload("res://scripts/isle/tabletop/isle_tabletop_schema.gd")
+const MAX_BLOB_BYTES := 24576
 const ROOMS := ["main","left","right","back","upstairs","basement"]
 const SECTIONS := ["terrain_chunk", "outdoor_world_chunk", "interiors_and_shop_chunk", "assets"]
 const META := "dir style bridge_id incline_id span locked protected keepsake host_pid host_uid slot surface_slot surface_x surface_z surface_y slot_idx open gate_open gate_mode is_open light_on lit on variant design_id pattern_id box_id tabletop_box_id bp_hash crop_type produce_id stage watered_today watered_days wet wilted dry_days yield_count flower_id color species genes gold_rose sterile sterile_gold growth_locked gyroid_id family_id buried playing volume"
@@ -63,7 +64,7 @@ static func expand(runs: Array) -> PackedByteArray:
 
 static func _blob(blobs: Dictionary, value: Dictionary) -> String:
 	var encoded := JSON.stringify(value)
-	if encoded.to_utf8_buffer().size() > 24576:
+	if encoded.to_utf8_buffer().size() > MAX_BLOB_BYTES:
 		return ""
 	var hash_id := encoded.sha256_text()
 	blobs[hash_id] = value
@@ -128,6 +129,64 @@ static func add_play_view(bundle: Dictionary, blobs: Dictionary) -> String:
 		for h in bundle.manifest.board.get(field,[]):
 			blobs[h] = bundle.blobs[h]
 	return _blob(blobs,view)
+
+
+static func _store_patterns(blobs: Dictionary, refs: Dictionary, group: Array) -> bool:
+	if group.is_empty():
+		return true
+	var key := _blob(blobs, group[0] if group.size() == 1 else {"patterns":group})
+	if key.is_empty():
+		return false
+	for art in group:
+		refs[art.id] = key
+	return true
+
+
+static func _pack_patterns(blobs: Dictionary, refs: Dictionary, slots: Array) -> bool:
+	# Count the exact UTF-8 envelope, separators and escaped names once per design.
+	var overhead := JSON.stringify({"patterns":[]}).to_utf8_buffer().size()
+	var used := overhead
+	var group := []
+	for design in slots:
+		if not refs.has(design.id):
+			continue
+		var art := pick(design,"id name kind rev px")
+		var bytes := JSON.stringify(art).to_utf8_buffer().size()
+		if not group.is_empty() and used + 1 + bytes > MAX_BLOB_BYTES:
+			if not _store_patterns(blobs,refs,group):
+				return false
+			group = []
+			used = overhead
+		used += bytes + (0 if group.is_empty() else 1)
+		group.append(art)
+	if not _store_patterns(blobs,refs,group):
+		return false
+	for key in refs.keys():
+		if not refs[key] is String:
+			refs.erase(key)
+	return true
+
+
+static func resolve_patterns(refs: Dictionary, cache: Dictionary) -> Dictionary:
+	var seen := {}
+	var designs := {}
+	for key in refs.values():
+		if seen.has(key):
+			continue
+		seen[key] = true
+		var blob = cache.get(key)
+		if not blob is Dictionary:
+			return {}
+		var group = blob.get("patterns",[blob])
+		if not group is Array or group.is_empty() or group.size() > refs.size():
+			return {}
+		for art in group:
+			if not art is Dictionary or not art.get("id") is String or refs.get(art.id) != key or designs.has(art.id):
+				return {}
+			if art.get("kind") not in ["s16","p32"] or not art.get("px") is String or not IsleDesigns.is_valid_hex_px(art.px,art.kind):
+				return {}
+			designs[art.id] = art
+	return designs if designs.size() == refs.size() else {}
 
 
 static func pack(k) -> Dictionary:
@@ -210,14 +269,8 @@ static func pack(k) -> Dictionary:
 		if did is String:
 			assets.ground[pos] = did
 			assets.patterns[did] = {}
-	for design in k.designs.slots:
-		if assets.patterns.has(design.id):
-			var art := pick(design,"id name kind rev")
-			art.px = design.px
-			assets.patterns[design.id] = _blob(blobs,art)
-	for key in assets.patterns.keys():
-		if not assets.patterns[key] is String:
-			assets.patterns.erase(key)
+	if not _pack_patterns(blobs,assets.patterns,k.designs.slots):
+		return {}
 	for cid in ["clover","starter_uchi"]:
 		var actor = k.player_actor if cid == "clover" else k.home_visit.partner_actor()
 		var card := {"name":k.onboarding.player_name if cid == "clover" else k.villagers.manager_name}

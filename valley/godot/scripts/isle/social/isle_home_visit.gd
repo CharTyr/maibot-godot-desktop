@@ -347,12 +347,11 @@ func _blob(h: String, obj: Dictionary) -> void:
 		return
 	if not _need(data.assets.blueprints.values() + data.assets.patterns.values()):
 		return
-	for id in data.assets.patterns:
-		var design: Dictionary = _cache[data.assets.patterns[id]]
-		if design.get("id") != id or design.get("kind") not in ["s16","p32"] or not design.get("px") is String or not k.designs.is_valid_hex_px(design.px,design.kind):
-			finish("图案校验失败")
-			return
-		data.assets.patterns[id] = design
+	var patterns := Snapshot.resolve_patterns(data.assets.patterns,_cache)
+	if patterns.size() != data.assets.patterns.size():
+		finish("图案校验失败")
+		return
+	data.assets.patterns = patterns
 	for iid in data.assets.blueprints:
 		var hash_id: String = data.assets.blueprints[iid]
 		var validated: Dictionary = k.harbor_shared_items.validate_and_register_remote_blueprint(hash_id,_cache[hash_id])

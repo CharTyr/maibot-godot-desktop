@@ -76,6 +76,14 @@ func check(k: IsleKernel) -> void:
 	_assert(v.manifest_hash == "candidate" and v.npc_card.name == "new","welcome recovers lost echo")
 
 
+class PublishProbe extends IsleHarborNetClient:
+	var uploads := []
+
+	func upload_snapshot(blobs: Dictionary, _deadline_ms: int, callback: Callable) -> void:
+		uploads.append(blobs)
+		callback.call({"ok":true})
+
+
 func _check_host_changes(k: IsleKernel) -> void:
 	var visit := k.home_visit
 	var memo: Dictionary = visit._host_snapshot
@@ -85,9 +93,24 @@ func _check_host_changes(k: IsleKernel) -> void:
 	var paid := k.session.commit_op("player","private_balance",func():
 		k.wallet.add_miles(1)
 		return {"ok":true})
-	_assert(paid.ok and not visit._dirty,"private transaction never requests publication")
+	_assert(paid.ok,"private balance committed",paid.get("reason",""))
+	_assert(not visit._dirty,"private transaction never requests publication")
+	var original := k.harbor_net
+	var net := PublishProbe.new()
+	net.current_room_id = original.current_room_id
+	net.record_sent_for_test = true
+	k._harbor_net = net
 	visit._publish(false)
-	_assert(is_same(base,memo.packet) and not visit._uploading and visit._pending_publish.is_empty(),"private transaction reuses packet without upload")
+	_assert(is_same(base,memo.packet) and net.uploads.is_empty() and net.sent_frames_log.is_empty() and visit._pending_publish.is_empty(),"private transaction reuses packet without upload")
+	visit._defer_publish()
+	visit._publish_after = 1
+	visit._publish(false)
+	_assert(net.uploads.size() == 1 and net.uploads[0] == base.blobs and visit._pending_publish.get("hash") == base.hash,"lost echo reasserts unchanged root and dependencies")
+	_assert(net.sent_frames_log.size() == 1 and net.sent_frames_log[0].get("snapshot_manifest_hash") == base.hash,"exactly one root announcement")
+	visit._confirm_publish(base.hash,false)
+	_assert(visit._pending_publish.is_empty() and visit._publish_after == 0 and not visit._dirty,"echo clears retry state")
+	k._harbor_net = original
+	net.free()
 	var board: Dictionary = k.tile_map.placements.plaza_bulletin
 	var metadata: Dictionary = board.get("meta",{})
 	board.meta = metadata.duplicate()

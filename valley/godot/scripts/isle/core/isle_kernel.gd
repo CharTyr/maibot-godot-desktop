@@ -1144,9 +1144,6 @@ func _mount_world_and_ui(focus_slot_arg: String, visuals: Dictionary, startup_ui
 	if ui_root != null:
 		ui_root.set_free_wardrobe_enabled(_dev_free_wardrobe, false)
 	event_bus.transaction_committed.connect(_on_transaction_committed)
-	event_bus.transaction_applied.connect(func(_op: String, _rev: int, _persisted: bool):
-		if home_visit.mode == HomeVisit.HOST:
-			home_visit._dirty = true)
 	if _startup_select_mode:
 		_is_booted = true
 		frame_checkin_harbor_vista(true)

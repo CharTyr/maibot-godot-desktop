@@ -47,6 +47,11 @@ const WAKE_WINDOW_MS: int = 5000
 const MAX_TCP_CLIENTS: int = 32
 const MAX_WS_CLIENTS: int = 32
 const MAX_LINES_PER_TICK: int = 64
+const POLL_BUDGET_USEC: int = 2000
+const ACCEPT_BUDGET_USEC: int = 500
+const MAX_ACCEPTS_PER_TICK: int = 4
+const MIN_LINES_PER_TURN: int = 8
+const MAX_TCP_READ_BYTES: int = 65536
 const MAX_WS_OUTBOUND_QUEUE: int = 256
 const MAX_PENDING_OFFERS: int = 64
 const UNAUTH_IDLE_TIMEOUT_MS: int = 15000
@@ -105,6 +110,10 @@ var _world_epoch: int = 1
 var _clients_by_id: Dictionary = {} # client_id: int -> Dictionary
 var _ws_clients_by_sid: Dictionary = {} # stream_id: String -> client_id: int
 var _next_client_id: int = 1
+var _next_poll_index: int = 0
+var last_poll_lines: int = 0
+var last_poll_usec: int = 0
+var peak_tcp_buffer_bytes: int = 0
 var _lease_seq: int = 0
 var _offer_seq: int = 0
 var _active_req_id: String = ""
@@ -319,10 +328,10 @@ func _queue_ws_text(txt: String) -> void:
 	_ws_out_queue_bytes += txt_bytes
 
 
-func _flush_ws_out_queue() -> void:
+func _flush_ws_out_queue(deadline_usec: int) -> void:
 	if ws_peer == null or ws_peer.get_ready_state() != WebSocketPeer.STATE_OPEN:
 		return
-	while not _ws_out_queue.is_empty():
+	while not _ws_out_queue.is_empty() and Time.get_ticks_usec() < deadline_usec:
 		var head: String = _ws_out_queue[0]
 		if ws_peer.send_text(head) != OK:
 			break
@@ -1272,21 +1281,21 @@ func _ensure_ws_client(stream_id: String) -> Dictionary:
 	return ws_cd
 
 
-func _poll_ws_relay() -> void:
+func _poll_ws_relay(deadline_usec: int, line_limit: int) -> int:
 	if ws_relay_url.is_empty():
-		return
+		return 0
+	var pkt_processed := 0
 	var now_ms := Time.get_ticks_msec()
 	if ws_peer == null:
 		if now_ms >= _ws_reconnect_after_ms:
 			connect_ws_relay(ws_relay_url)
-		return
+		return 0
 	ws_peer.poll()
 	var state := ws_peer.get_ready_state()
 	if state == WebSocketPeer.STATE_OPEN:
 		ws_connected = true
-		_flush_ws_out_queue()
-		var pkt_processed := 0
-		while ws_peer.get_available_packet_count() > 0 and pkt_processed < MAX_LINES_PER_TICK:
+		_flush_ws_out_queue(deadline_usec)
+		while pkt_processed < line_limit and Time.get_ticks_usec() < deadline_usec and ws_peer.get_available_packet_count() > 0:
 			pkt_processed += 1
 			var pkt := ws_peer.get_packet()
 			if pkt.size() > MAX_RPC_BUFFER_BYTES:
@@ -1340,7 +1349,7 @@ func _poll_ws_relay() -> void:
 				var direct_cd := _ensure_ws_client("__direct__")
 				if not direct_cd.is_empty():
 					_handle_client_json_line(direct_cd, txt)
-		_flush_ws_out_queue()
+		_flush_ws_out_queue(deadline_usec)
 	elif state == WebSocketPeer.STATE_CLOSED:
 		ws_connected = false
 		_ws_out_queue.clear()
@@ -1348,6 +1357,7 @@ func _poll_ws_relay() -> void:
 		_drop_ws_clients("peer_disconnected")
 		ws_peer = null
 		_ws_reconnect_after_ms = now_ms + WS_RECONNECT_BACKOFF_MS
+	return pkt_processed
 
 
 func _flush_client_out_buf(cd: Dictionary) -> bool:
@@ -1376,7 +1386,13 @@ func _flush_client_out_buf(cd: Dictionary) -> bool:
 
 
 func poll_once() -> void:
-	_poll_ws_relay()
+	last_poll_lines = 0
+	last_poll_usec = 0
+	var has_tcp := is_listening and tcp_server != null
+	if not has_tcp and ws_relay_url.is_empty() and _ws_clients_by_sid.is_empty():
+		return
+	var started_usec := Time.get_ticks_usec()
+	var deadline_usec := started_usec + POLL_BUDGET_USEC
 	var now_poll_ms := Time.get_ticks_msec()
 
 	# Evict idle unauthenticated WS clients even when TCP listening is disabled.
@@ -1393,10 +1409,35 @@ func poll_once() -> void:
 			if now_poll_ms - wc_ms > UNAUTH_IDLE_TIMEOUT_MS:
 				_close_client(ws_cd, "unauth_timeout", true, true)
 
-	if not is_listening or tcp_server == null:
-		return
+	# One ordered WebSocket and the TCP peers share the same frame budget.
+	# Resume at the next peer when a single expensive RPC exhausts the deadline.
+	var turns: Array[int] = []
+	if not ws_relay_url.is_empty():
+		turns.append(0)
+	if has_tcp:
+		_accept_tcp_clients(now_poll_ms, started_usec + ACCEPT_BUDGET_USEC)
+		for cid_k in _clients_by_id:
+			if not (_clients_by_id[cid_k] as Dictionary).has("ws_stream_id"):
+				turns.append(int(cid_k))
+	if not turns.is_empty():
+		var per_turn := maxi(MIN_LINES_PER_TURN, ceili(float(MAX_LINES_PER_TICK) / turns.size()))
+		for i in turns.size():
+			if last_poll_lines >= MAX_LINES_PER_TICK or Time.get_ticks_usec() >= deadline_usec:
+				break
+			var cid_num := turns[_next_poll_index % turns.size()]
+			_next_poll_index = (_next_poll_index + 1) % turns.size()
+			var limit := mini(per_turn, MAX_LINES_PER_TICK - last_poll_lines)
+			if cid_num == 0:
+				last_poll_lines += _poll_ws_relay(deadline_usec, limit)
+			elif _clients_by_id.has(cid_num):
+				last_poll_lines += _poll_tcp_client(_clients_by_id[cid_num], now_poll_ms, deadline_usec, limit)
+	last_poll_usec = Time.get_ticks_usec() - started_usec
 
-	while tcp_server.is_connection_available():
+
+func _accept_tcp_clients(now_poll_ms: int, deadline_usec: int) -> void:
+	for i in MAX_ACCEPTS_PER_TICK:
+		if Time.get_ticks_usec() >= deadline_usec or not tcp_server.is_connection_available():
+			break
 		var peer: StreamPeerTCP = tcp_server.take_connection()
 		if peer != null:
 			var tcp_cnt := 0
@@ -1433,84 +1474,79 @@ func poll_once() -> void:
 				"connected_ms": now_poll_ms,
 			}
 
-	for cid_k in _clients_by_id.keys():
-		if not _clients_by_id.has(cid_k):
+
+func _poll_tcp_client(cd: Dictionary, now_ms: int, deadline_usec: int, line_limit: int) -> int:
+	var peer: StreamPeerTCP = cd.get("peer", null)
+	if peer == null:
+		_close_client(cd, "peer_disconnected", false, true)
+		return 0
+	peer.poll()
+	var st := peer.get_status()
+	if st == StreamPeerTCP.STATUS_NONE or st == StreamPeerTCP.STATUS_ERROR:
+		_close_client(cd, "peer_disconnected", false, true)
+		return 0
+	if st != StreamPeerTCP.STATUS_CONNECTED:
+		return 0
+	if not _flush_client_out_buf(cd):
+		_close_client(cd, "peer_disconnected", false, true)
+		return 0
+
+	var buf: PackedByteArray = cd["buf"]
+	var scan_from := int(cd.get("scan_from", 0))
+	var offset := 0
+	var lines := 0
+	var did_read := false
+	while lines < line_limit and Time.get_ticks_usec() < deadline_usec:
+		var nl := buf.find(10, scan_from)
+		if nl >= 0:
+			var line := buf.slice(offset, nl).get_string_from_utf8().strip_edges()
+			offset = nl + 1
+			scan_from = offset
+			lines += 1
+			if not line.is_empty():
+				_handle_client_json_line(cd, line)
+				if not _clients_by_id.has(cd["id"]):
+					return lines
 			continue
-		var cid_num := int(cid_k)
-		var cd: Dictionary = _clients_by_id[cid_num]
-		if cd.has("ws_stream_id"):
-			continue
-		var peer: StreamPeerTCP = cd.get("peer", null)
-		if peer == null:
-			_close_client(cd, "peer_disconnected", false, true)
-			continue
-		peer.poll()
-		var st: int = peer.get_status()
-		if st == StreamPeerTCP.STATUS_NONE or st == StreamPeerTCP.STATUS_ERROR:
-			_close_client(cd, "peer_disconnected", false, true)
-			continue
-		if st != StreamPeerTCP.STATUS_CONNECTED:
-			continue
-		if not _flush_client_out_buf(cd):
-			_close_client(cd, "peer_disconnected", false, true)
-			continue
-		var avail: int = peer.get_available_bytes()
-		var cur_buf: PackedByteArray = cd["buf"]
-		if avail <= 0 and cur_buf.is_empty() and not bool(cd.get("authenticated", false)):
-			var c_ms := int(cd.get("connected_ms", now_poll_ms))
-			if now_poll_ms - c_ms > UNAUTH_IDLE_TIMEOUT_MS:
+
+		scan_from = buf.size()
+		if scan_from - offset > MAX_RPC_BUFFER_BYTES:
+			_send_json_to_client(cd, {
+				"jsonrpc": "2.0",
+				"id": null,
+				"error": {
+					"code": -32600,
+					"message": "Resident RPC stream buffer exceeded 1MB limit",
+					"data": {"reason": "rpc_buffer_overflow"},
+				},
+			})
+			_close_client(cd, "rpc_buffer_overflow", false, true)
+			return lines
+		# Read only after draining complete lines. Reserve one byte for a
+		# terminator so a line exactly at the limit still fits.
+		var space := MAX_RPC_BUFFER_BYTES + 1 - buf.size()
+		if did_read or space <= 0 or Time.get_ticks_usec() >= deadline_usec:
+			break
+		var avail := peer.get_available_bytes()
+		if avail <= 0:
+			if scan_from == offset and not bool(cd.get("authenticated", false)) and now_ms - int(cd["connected_ms"]) > UNAUTH_IDLE_TIMEOUT_MS:
 				_close_client(cd, "unauth_timeout", false, true)
-				continue
-		if avail > 0:
-			var read_cap: int = mini(avail, MAX_RPC_BUFFER_BYTES + 4096)
-			var chunk_res: Array = peer.get_partial_data(read_cap)
-			if int(chunk_res[0]) == OK:
-				var incoming: PackedByteArray = chunk_res[1]
-				cur_buf.append_array(incoming)
-		if not cur_buf.is_empty():
-			var offset := 0
-			var lines_processed := 0
-			var overflowed := false
-			var client_closed := false
-			while lines_processed < MAX_LINES_PER_TICK:
-				var nl_idx: int = cur_buf.find(10, offset)
-				if nl_idx < 0:
-					if cur_buf.size() - offset > MAX_RPC_BUFFER_BYTES:
-						overflowed = true
-					break
-				if nl_idx - offset > MAX_RPC_BUFFER_BYTES:
-					overflowed = true
-					break
-				var line_bytes: PackedByteArray = cur_buf.slice(offset, nl_idx)
-				offset = nl_idx + 1
-				lines_processed += 1
-				var line_str: String = line_bytes.get_string_from_utf8().strip_edges()
-				if not line_str.is_empty():
-					_handle_client_json_line(cd, line_str)
-					if not _clients_by_id.has(cid_num):
-						client_closed = true
-						break
-			if client_closed or not _clients_by_id.has(cid_num):
-				continue
-			if offset > 0:
-				cur_buf = cur_buf.slice(offset) if offset < cur_buf.size() else PackedByteArray()
-			if overflowed:
-				_send_json_to_client(cd, {
-					"jsonrpc": "2.0",
-					"id": null,
-					"error": {
-						"code": -32600,
-						"message": "Resident RPC stream buffer exceeded 1MB limit",
-						"data": {"reason": "rpc_buffer_overflow"},
-					},
-				})
-				cur_buf.clear()
-				cd["buf"] = cur_buf
-				_close_client(cd, "rpc_buffer_overflow", false, true)
-				continue
-			cd["buf"] = cur_buf
-			if not _flush_client_out_buf(cd):
-				_close_client(cd, "peer_disconnected", false, true)
+				return lines
+			break
+		var chunk := peer.get_partial_data(mini(avail, mini(space, MAX_TCP_READ_BYTES)))
+		if int(chunk[0]) != OK:
+			if int(chunk[0]) != ERR_BUSY:
+				push_warning("Resident TCP read failed client=%d error=%d" % [cd["id"], chunk[0]])
+				_close_client(cd, "read_failed", false, true)
+				return lines
+			break
+		buf.append_array(chunk[1])
+		did_read = true
+		peak_tcp_buffer_bytes = maxi(peak_tcp_buffer_bytes, buf.size())
+
+	cd["buf"] = buf.slice(offset) if offset > 0 else buf
+	cd["scan_from"] = scan_from - offset
+	return lines
 
 
 func _send_json_to_client(cd: Dictionary, payload: Variant) -> void:

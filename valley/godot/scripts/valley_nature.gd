@@ -213,6 +213,8 @@ func setup(owner_game) -> void:
 	var lazy_base_loops := OS.has_feature("web")
 	for key in LOOPS:
 		var player := AudioStreamPlayer.new()
+		# Web 的 Sample 模式会在首次播放时解码整段长循环，阻塞相机移动。
+		player.playback_type = AudioServer.PLAYBACK_TYPE_STREAM
 		player.name = "Ambient_" + key
 		player.bus = "AmbienceWater" if key == "brook" else "Ambience"
 		player.volume_db = -100.0
@@ -245,6 +247,7 @@ func setup(owner_game) -> void:
 	]
 	for es in extra_specs:
 		var ep := es[0] as AudioStreamPlayer
+		ep.playback_type = AudioServer.PLAYBACK_TYPE_STREAM
 		ep.name = String(es[1])
 		ep.bus = String(es[2])
 		ep.volume_db = -100.0

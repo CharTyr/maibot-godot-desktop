@@ -376,6 +376,11 @@ func _run() -> void:
 		"hearth_ember": [25.0, 0.12, nat.hearth_player.stream],
 		"cicadas_distant": [32.0, 0.32, nat.cicada_player.stream],
 	}
+	var streamed_beds := 0
+	for bed: AudioStreamPlayer in nat._lazy_stream_specs:
+		if bed.playback_type == AudioServer.PLAYBACK_TYPE_STREAM:
+			streamed_beds += 1
+	_assert(streamed_beds == bed_expectations.size(), "All 11 ambience beds stream without a full first-play decode on Web")
 	for b_name in bed_expectations.keys():
 		var spec: Array = bed_expectations[b_name]
 		var min_dur := float(spec[0])

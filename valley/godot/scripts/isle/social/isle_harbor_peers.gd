@@ -1,9 +1,8 @@
 extends Node
 class_name IsleHarborPeers
 ## Remote Traveler Actor Pool & Performance Manager for Public Harbor ("海港").
-## - Manages up to 23 remote peers (ValleyResidentActor + VoxelActorRig) under a dedicated HarborPeersRoot.
-## - Instant lightweight spawn with plain default preset appearance (0 frame hiccup),
-##   followed by nearest-to-camera frame-sliced VoxelPaintBook hydration (<= 2 peers/frame).
+## - Registers up to 98 remote peers immediately. Welcome actors and custom appearances
+##   share a two-model frame budget, prioritizing peers in the local camera view.
 ## - Off-screen animation sleep: suspends bone/blink/rig updates for peers outside active camera frustum
 ##   while keeping lightweight logical waypoint interpolation ticking.
 ## - Real-time local blocklist enforcement: immediately strips custom VoxelPaintBook back to plain default,
@@ -26,6 +25,7 @@ const HARD_MAX_REMOTE_PEERS: int = 98
 signal peer_hydrated(fp_id: String)
 signal zone_counts_changed(cafe_peer_count: int)
 const MAX_HYDRATIONS_PER_FRAME: int = 2
+const SPAWN_BUDGET_USEC := 2500
 const MAX_HEARD_LINES_PER_PEER: int = 16
 const WALK_SPEED_MPS: float = 3.9
 const CATCHUP_SPEED_MPS: float = 5.8
@@ -43,6 +43,7 @@ var catalog: ValleyCatalog = null
 var peers_root: Node3D = null
 var indoor_peers_root: Node3D = null
 var _peers: Dictionary = {} # fp_id -> Dictionary state
+var _spawn_queue := {} # fp_id -> pending peer state, updated by live events before first draw
 var _hydration_queue: Array[String] = [] # fp_id waiting to apply downloaded VoxelPaintBook
 var _plain_template_book: RefCounted = null
 var _plain_template_recipe: Dictionary = {}
@@ -233,16 +234,18 @@ func refresh_for_local_zone() -> void:
 				wbo.call("notify_actors_changed")
 
 
-func clear_all_peers() -> void:
+func clear_all_peers(notify := true) -> void:
 	for fp_k in _peers.keys():
 		var pd := _peers[fp_k] as Dictionary
 		_dispose_peer_visuals(pd)
 	_peers.clear()
+	_spawn_queue.clear()
 	_hydration_queue.clear()
 	last_frame_hydrated_count = 0
 	max_single_frame_hydrated = 0
 	hydration_order_log.clear()
-	_notify_zone_counts_changed()
+	if notify:
+		_notify_zone_counts_changed()
 
 
 func get_peer_count() -> int:
@@ -438,11 +441,11 @@ func _clone_plain_default_book() -> RefCounted:
 
 func _apply_plain_default_book(pd: Dictionary) -> void:
 	var act := _safe_actor(pd.get("actor", null))
-	var plain := _clone_plain_default_book()
 	pd["hydrated_hash"] = ""
 	pd["is_custom_hydrated"] = false
 	pd["paint_book_dict"] = {}
 	if act != null:
+		var plain := _clone_plain_default_book()
 		act.voxel_book = plain
 		if act.voxel_rig != null:
 			act.voxel_rig.apply_book(plain)
@@ -456,18 +459,19 @@ func _apply_plain_default_book(pd: Dictionary) -> void:
 
 
 func sync_initial_peers(peers_list: Array) -> void:
-	clear_all_peers()
-	var my_fp := harbor_identity.fp_id if harbor_identity != null else ""
-	for pv in peers_list:
-		if pv is Dictionary:
-			var p_dict := pv as Dictionary
-			var fp := String(p_dict.get("fp_id", "")).strip_edges().to_lower()
-			if fp.is_empty() or fp == my_fp:
-				continue
-			add_or_update_peer(p_dict)
+	clear_all_peers(false)
+	for peer in peers_list:
+		if peer is Dictionary:
+			_register_peer(peer, true)
+	update_visibility_sleep()
+	_notify_zone_counts_changed()
 
 
 func add_or_update_peer(p_dict: Dictionary) -> Dictionary:
+	return _register_peer(p_dict, false)
+
+
+func _register_peer(p_dict: Dictionary, batch: bool) -> Dictionary:
 	var fp := String(p_dict.get("fp_id", "")).strip_edges().to_lower()
 	if fp.is_empty():
 		return {}
@@ -486,7 +490,6 @@ func add_or_update_peer(p_dict: Dictionary) -> Dictionary:
 
 	var pd: Dictionary
 	if is_new:
-		var act := _spawn_peer_actor(fp, wp, zone_id)
 		pd = {
 			"fp_id": fp,
 			"name": String(p_dict.get("name", "旅人")),
@@ -513,7 +516,7 @@ func add_or_update_peer(p_dict: Dictionary) -> Dictionary:
 			"hydrated_hash": "",
 			"is_custom_hydrated": false,
 			"paint_book_dict": {},
-			"actor": act,
+			"actor": null,
 			"bobber_node": null,
 			"fish_line_mi": null,
 			"fish_phase": "idle",
@@ -521,6 +524,10 @@ func add_or_update_peer(p_dict: Dictionary) -> Dictionary:
 			"heard_lines": [] as Array[Dictionary],
 		}
 		_peers[fp] = pd
+		if batch:
+			_spawn_queue[fp] = pd
+		else:
+			pd.actor = _spawn_peer_actor(fp, wp, zone_id)
 	else:
 		pd = _peers[fp] as Dictionary
 		pd["name"] = String(p_dict.get("name", pd["name"]))
@@ -547,26 +554,57 @@ func add_or_update_peer(p_dict: Dictionary) -> Dictionary:
 		if p_dict.has("held_tool"):
 			pd["held_tool"] = String(p_dict.get("held_tool", ""))
 
-	# Sync dual-scene parent & visibility BEFORE seating/equipment
-	_sync_peer_zone_parent_and_visibility(pd)
-	# Apply initial seat, umbrella, and held tool
-	if normalize_zone(String(pd.get("zone", "outdoors"))) == get_local_zone():
-		_apply_peer_equipment_and_seat(pd)
-	update_visibility_sleep()
-	_notify_zone_counts_changed()
-
-	# Handle appearance hydration or blocklist stripping
-	var ahash := String(pd.get("appearance_hash", "")).strip_edges().to_lower()
-	if _is_blocked(fp):
-		_apply_plain_default_book(pd)
-	elif not ahash.is_empty() and String(pd.get("hydrated_hash", "")) != ahash:
-		_request_or_enqueue_hydration(fp, ahash)
+	if not batch:
+		_sync_peer_zone_parent_and_visibility(pd)
+		if pd.zone == get_local_zone():
+			_apply_peer_equipment_and_seat(pd)
+		update_visibility_sleep(null, [pd])
+		_notify_zone_counts_changed()
+		if _is_blocked(fp):
+			_apply_plain_default_book(pd)
+		else:
+			_request_or_enqueue_hydration(fp, String(pd.appearance_hash).strip_edges().to_lower())
 
 	# Record encounter objectively in Harbor excursion (without writing to villagers.documents)
 	if harbor_excursion != null and harbor_excursion.has_method("record_harbor_acquaintance") and not _is_blocked(fp):
 		harbor_excursion.call("record_harbor_acquaintance", fp, String(pd["name"]), String(pd["home"]), bool(pd["is_lake"]), false)
 
 	return pd
+
+
+func step_spawn_budget(focus: Vector3, cam: Camera3D = null) -> int:
+	var deadline := Time.get_ticks_usec() + SPAWN_BUDGET_USEC
+	var spawned := 0
+	var zone := get_local_zone()
+	var limit := MAX_HYDRATIONS_PER_FRAME if _hydration_queue.is_empty() else 1
+	while spawned < limit and not _spawn_queue.is_empty():
+		var best := ""
+		var best_rank := 3
+		var best_dist := INF
+		for key in _spawn_queue:
+			var candidate: Dictionary = _spawn_queue[key]
+			var rank := 2 if candidate.zone != zone else (1 if candidate.sleeping else 0)
+			var pos: Vector3 = candidate.world_pos
+			var dist := Vector2(pos.x - focus.x, pos.z - focus.z).length_squared()
+			if rank < best_rank or (rank == best_rank and dist < best_dist):
+				best = key
+				best_rank = rank
+				best_dist = dist
+		var pd: Dictionary = _spawn_queue[best]
+		_spawn_queue.erase(best)
+		pd.actor = _spawn_peer_actor(best, pd.world_pos, pd.zone)
+		_sync_peer_zone_parent_and_visibility(pd)
+		if pd.zone == zone:
+			_apply_peer_equipment_and_seat(pd)
+			if pd.has("pending_fish"):
+				apply_peer_fish(pd.pending_fish)
+		pd.erase("pending_fish")
+		update_visibility_sleep(cam, [pd])
+		_request_or_enqueue_hydration(best, String(pd.appearance_hash).strip_edges().to_lower())
+		spawned += 1
+		if Time.get_ticks_usec() >= deadline:
+			break
+	return spawned
 
 
 func _spawn_peer_actor(fp_id: String, world_pos: Vector3, zone_id: String = "outdoors") -> ValleyResidentActor:
@@ -619,6 +657,7 @@ func mark_peer_grace(fp_id: String, grace_until_ms: int) -> void:
 func remove_peer(fp_id: String) -> void:
 	var key := fp_id.strip_edges().to_lower()
 	_hydration_queue.erase(key)
+	_spawn_queue.erase(key)
 	if not _peers.has(key):
 		return
 	var pd := _peers[key] as Dictionary
@@ -663,7 +702,7 @@ func apply_peer_move(msg: Dictionary) -> void:
 		_sync_peer_zone_parent_and_visibility(pd)
 		if next_zone == get_local_zone():
 			_apply_peer_equipment_and_seat(pd)
-			update_visibility_sleep()
+			update_visibility_sleep(null, [pd])
 		_notify_zone_counts_changed()
 
 	var amap := _get_harbor_map()
@@ -791,7 +830,7 @@ func apply_peer_state(msg: Dictionary) -> void:
 	if cur_zone == get_local_zone():
 		_apply_peer_equipment_and_seat(pd)
 		if zone_changed:
-			update_visibility_sleep()
+			update_visibility_sleep(null, [pd])
 		var reaction := String(msg.get("reaction", "")).strip_edges()
 		if not reaction.is_empty() and not _is_blocked(fp):
 			var act := _safe_actor(pd.get("actor", null))
@@ -926,12 +965,16 @@ func apply_peer_fish(msg: Dictionary) -> void:
 		return
 	var pd := _peers[fp] as Dictionary
 	var act := _safe_actor(pd.get("actor", null))
-	if act == null:
-		return
 	var phase := String(msg.get("phase", "idle")).strip_edges().to_lower()
 	if phase == "cancel":
 		phase = "idle"
 	pd["fish_phase"] = phase
+	if act == null:
+		if phase == "idle":
+			pd.erase("pending_fish")
+		else:
+			pd.pending_fish = msg.duplicate()
+		return
 	var amap := _get_harbor_map()
 	var wx := float(msg.get("wx", pd["cx"]))
 	var wz := float(msg.get("wz", pd["cz"]))
@@ -1030,6 +1073,7 @@ func _ensure_peer_bobber_visual(pd: Dictionary, water_wp: Vector3) -> void:
 
 
 func _clear_peer_fishing_visuals(pd: Dictionary) -> void:
+	pd.erase("pending_fish")
 	var bob := _safe_node3d(pd.get("bobber_node", null))
 	if bob != null:
 		bob.queue_free()
@@ -1119,7 +1163,7 @@ func on_blob_ready(blob_hash: String, data: Dictionary) -> void:
 		return
 	for fp_k in _peers.keys():
 		var fp := String(fp_k)
-		if _is_blocked(fp):
+		if _spawn_queue.has(fp) or _is_blocked(fp):
 			continue
 		var pd := _peers[fp] as Dictionary
 		if String(pd.get("appearance_hash", "")).to_lower() == h and String(pd.get("hydrated_hash", "")) != h:
@@ -1128,7 +1172,7 @@ func on_blob_ready(blob_hash: String, data: Dictionary) -> void:
 
 
 func _request_or_enqueue_hydration(fp_id: String, ahash: String) -> void:
-	if _is_blocked(fp_id) or ahash.is_empty():
+	if _spawn_queue.has(fp_id) or _is_blocked(fp_id) or ahash.is_empty() or _peers[fp_id].hydrated_hash == ahash:
 		return
 	if net_client != null and net_client.has_method("has_cached_blob") and bool(net_client.call("has_cached_blob", ahash)):
 		if not _hydration_queue.has(fp_id):
@@ -1138,10 +1182,10 @@ func _request_or_enqueue_hydration(fp_id: String, ahash: String) -> void:
 		net_client.call("fetch_blob", ahash)
 
 
-func step_hydration_budget(cam_world_pos: Vector3) -> int:
+func step_hydration_budget(cam_world_pos: Vector3, budget := MAX_HYDRATIONS_PER_FRAME) -> int:
 	## Hydrates at most MAX_HYDRATIONS_PER_FRAME (2) nearest waiting peers per frame!
 	last_frame_hydrated_count = 0
-	if _hydration_queue.is_empty() or net_client == null:
+	if budget <= 0 or _hydration_queue.is_empty() or net_client == null:
 		return 0
 	# Sort waiting peers nearest-to-camera first
 	_hydration_queue.sort_custom(func(a_fp: String, b_fp: String) -> bool:
@@ -1157,7 +1201,7 @@ func step_hydration_budget(cam_world_pos: Vector3) -> int:
 	)
 	var hydrated_now := 0
 	var frame_i := Engine.get_process_frames()
-	while hydrated_now < MAX_HYDRATIONS_PER_FRAME and not _hydration_queue.is_empty():
+	while hydrated_now < mini(budget, MAX_HYDRATIONS_PER_FRAME) and not _hydration_queue.is_empty():
 		var fp: String = String(_hydration_queue.pop_front())
 		if not _peers.has(fp) or _is_blocked(fp):
 			continue
@@ -1249,10 +1293,10 @@ func _is_world_pos_on_screen(cam: Camera3D, wp: Vector3) -> bool:
 	return cam.is_position_in_frustum(wp)
 
 
-func update_visibility_sleep(cam_override: Camera3D = null) -> void:
+func update_visibility_sleep(cam_override: Camera3D = null, changed: Array = []) -> void:
 	var cam := cam_override if cam_override != null else _get_active_camera()
 	var local_z := get_local_zone()
-	for pd_v in _peers.values():
+	for pd_v in (_peers.values() if changed.is_empty() else changed):
 		var pd := pd_v as Dictionary
 		var pz := normalize_zone(String(pd.get("zone", "outdoors")))
 		var same_zone := (pz == local_z)
@@ -1411,8 +1455,10 @@ func tick_peers(delta: float, cam_override: Camera3D = null) -> void:
 	# 2. Update off-screen sleep state from live camera frustum
 	update_visibility_sleep(cam_override)
 
-	# 3. Frame-sliced nearest-first VoxelPaintBook hydration (<= 2 peers/frame!)
-	step_hydration_budget(_get_camera_focus_pos())
+	# 3. Share the budget between newly arrived actors and downloaded appearances.
+	var focus := _get_camera_focus_pos()
+	var spawned := step_spawn_budget(focus, cam_override) if not _spawn_queue.is_empty() else 0
+	step_hydration_budget(focus, MAX_HYDRATIONS_PER_FRAME - spawned)
 
 
 func _process(delta: float) -> void:

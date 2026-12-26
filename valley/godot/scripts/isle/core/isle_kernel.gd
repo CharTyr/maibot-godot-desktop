@@ -13745,7 +13745,6 @@ func _on_harbor_welcome(msg: Dictionary) -> void:
 		if multiplayer_zone() != "outdoors" and interior_stage != null:
 			harbor_peers.ensure_indoor_peers_root(interior_stage)
 		harbor_peers.sync_initial_peers(peers_arr)
-		harbor_peers.refresh_for_local_zone()
 	if _harbor_shared_items != null:
 		var receipts: Array = msg.get("gift_receipts", []) if msg.get("gift_receipts") is Array else []
 		harbor_shared_items.reconcile_against_welcome(resumed, furn_arr, drops_arr, receipts)

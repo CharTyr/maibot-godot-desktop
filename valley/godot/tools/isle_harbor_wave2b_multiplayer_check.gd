@@ -146,6 +146,7 @@ func _run_all() -> void:
 	cat.load_all()
 	var live_url := _extract_live_harbor_url()
 
+	_test_welcome_batches()
 	await _test_offline_overlay_focus_and_pet(cat)
 	await _test_peers_hydration_sleep_block_and_w2a(cat)
 	await _test_phase4_escrow_shared_items_and_gifts(cat)
@@ -246,6 +247,63 @@ func _test_offline_overlay_focus_and_pet(cat: ValleyCatalog) -> void:
 	_free_kernel(k)
 	await process_frame
 	_sections_done += 1
+
+
+class WelcomePeers extends IsleHarborPeersScript:
+	var zone := "outdoors"
+	var scans := 0
+	var counts := 0
+
+	func get_local_zone() -> String:
+		return zone
+
+	func update_visibility_sleep(cam: Camera3D = null, changed: Array = []) -> void:
+		if changed.is_empty():
+			scans += 1
+		super.update_visibility_sleep(cam, changed)
+
+	func get_zone_peer_count(id: String) -> int:
+		counts += 1
+		return super.get_zone_peer_count(id)
+
+
+func _test_welcome_batches() -> void:
+	var peers := WelcomePeers.new()
+	root.add_child(peers)
+	peers.set_room_capacity(99)
+	var list := []
+	for i in 97:
+		list.append({"fp_id":"hb_%016d" % i,"zone":"cafe" if i == 0 else "outdoors","cx":3,"cz":3})
+	var near := "hb_0000000000000097"
+	list.append({"fp_id":near,"cx":55,"cz":47})
+	for count in [1,23,98]:
+		peers.scans = 0
+		peers.counts = 0
+		peers.sync_initial_peers(list.slice(0,count))
+		_assert(peers.scans == 1 and peers.counts == 1, "welcome scans once per group", count)
+		_assert(peers.get_peer_count() == count and peers.get_all_peer_actors().is_empty(), "welcome registers before building actors", count)
+	peers.tick_peers(0.016)
+	_assert(peers._peers[near].actor != null and peers.get_all_peer_actors().size() <= 2, "on-screen traveler gets first model")
+	peers.zone = "cafe"
+	peers.refresh_for_local_zone()
+	peers.tick_peers(0.016)
+	_assert(peers._peers[list[0].fp_id].actor != null and peers._peers[near].actor.visible == false, "zone transition reprioritizes queued travelers")
+	peers.remove_peer(list[90].fp_id)
+	peers.sync_initial_peers(list.slice(1,7))
+	peers.zone = "outdoors"
+	peers.apply_peer_fish({"fp_id":list[1].fp_id,"phase":"cast","wx":4,"wz":4})
+	peers.apply_peer_state({"fp_id":list[2].fp_id,"seat_uid":"stage:w:0:0"})
+	peers.remove_peer(list[6].fp_id)
+	var prev := 0
+	var bounded := true
+	for i in 6:
+		peers.tick_peers(0.016)
+		var size := peers.get_all_peer_actors().size()
+		bounded = bounded and size - prev + peers.last_frame_hydrated_count <= 2
+		prev = size
+	_assert(bounded and prev == 5 and peers._spawn_queue.is_empty(), "reconnect and departure cancel stale actors")
+	_assert(peers._peers[list[1].fp_id].bobber_node != null and peers._peers[list[2].fp_id].actor.occupied_socket_uid == "stage:w:0:0", "queued actors inherit live fishing and stage positions")
+	peers.free()
 
 
 func _test_peers_hydration_sleep_block_and_w2a(cat: ValleyCatalog) -> void:

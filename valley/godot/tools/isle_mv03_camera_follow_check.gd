@@ -13,6 +13,20 @@ extends SceneTree
 
 const IsleCameraRigScript = preload("res://scripts/isle/player/isle_camera_rig.gd")
 const IsleHudScript = preload("res://scripts/isle/ui/isle_hud.gd")
+const MainScript = preload("res://scripts/main_valley_v3.gd")
+
+
+class DisplayProbe extends MainScript:
+	var ratio := 1.0
+	var reads := 0
+
+	func _ready() -> void:
+		_build_viewport_pipeline()
+
+	func _read_device_pixel_ratio() -> float:
+		reads += 1
+		return ratio
+
 
 var _passed: int = 0
 var _failed: int = 0
@@ -930,6 +944,7 @@ func _run_all() -> void:
 		root.remove_child(game)
 		game.free()
 
+	await _test_window_metrics()
 	if _failed == 0:
 		print("ISLE_MV03_CAMERA_FOLLOW_PASS passed=%d failed=0" % _passed)
 		quit(0)
@@ -938,3 +953,54 @@ func _run_all() -> void:
 		for fm in _failures:
 			printerr("  SUMMARY_FAIL: %s" % fm)
 		quit(1)
+
+
+func _test_window_metrics() -> void:
+	root.size = Vector2i(1320, 828)
+	var game := DisplayProbe.new()
+	root.add_child(game)
+	var rig := IsleCameraRigScript.new()
+	game.add_child(rig)
+	rig.setup(game, null)
+	rig.snap_immediate(Vector3(0.137, 0, 1.256))
+	game.sync_viewport_aspect()
+	rig._process(0.016)
+	for i in 12:
+		rig.step_zoom(-1 if i % 2 == 0 else 1)
+		game._snap_camera_to_texel_grid()
+	_check(game.reads == 1 and game._get_active_window_size() == Vector2(1320, 828),
+		"camera_zoom_and_pixel_snap_share_one_dpr_read", str(game.reads))
+
+	game.ratio = 2.0
+	root.dpi_changed.emit()
+	_check(game.reads == 2 and root.content_scale_factor == 2.0 and game._get_active_window_size() == Vector2(660, 414),
+		"same_frame_monitor_change_refreshes_scale")
+	root.size = Vector2i(1601, 1001)
+	_check(game.reads == 3 and game._get_active_window_size() == Vector2(800.5, 500.5),
+		"same_frame_resize_keeps_half_logical_pixels")
+	rig._process(0.016)
+	rig.step_zoom(-1)
+	var pick := Vector2(374.5, 327.0)
+	var vp_pick := game.screen_to_sub_vp(pick)
+	var grid := game._subpixel_px_offset * float(game.pixel_scale * 2)
+	_check(game.sub_vp_to_screen(vp_pick).distance_to(pick) < 0.001
+		and grid.is_equal_approx(grid.round()) and game.reads == 3,
+		"hidpi_zoom_preserves_pick_and_integer_pixel_grid")
+
+	game.ratio = 1.0
+	await process_frame
+	game._get_active_window_size()
+	game._process(0.016)
+	_check(game.reads == 4 and root.content_scale_factor == 1.0 and game.size == Vector2(1601, 1001),
+		"dpr_only_change_updates_viewport_on_next_frame", str([game.reads, game.size, root.content_scale_factor]))
+	game.ratio = 4.0
+	root.size = Vector2i(540, 360)
+	_check(game._get_root_int_scale() == 1 and game.size == Vector2(540, 360), "compact_window_limits_integer_scale")
+	game.set_desktop_pet_mode(true)
+	root.size = Vector2i(1320, 828)
+	_check(game._get_active_window_size() == Vector2(540, 360) and game.sub_viewport.size == Vector2i(2, 2),
+		"pet_mode_preserves_suspended_island_size")
+	game.set_desktop_pet_mode(false)
+	_check(game._get_active_window_size() == Vector2(660, 414) and game.sub_viewport.size.x > 2,
+		"pet_exit_reads_current_monitor_scale")
+	game.free()

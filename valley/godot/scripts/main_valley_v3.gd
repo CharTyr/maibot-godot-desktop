@@ -94,6 +94,11 @@ var pixel_scale: int = 4
 var pixel_scale_override: int = 0 # >0 locks explicit integer pixel_scale (1..8) for IsleCameraRig
 var pixelation_enabled: bool = true
 var _subpixel_px_offset: Vector2 = Vector2.ZERO
+var _window_metrics_frame: int = -1
+var _window_physical_size := Vector2i.ZERO
+var _window_logical_size := Vector2.ZERO
+var _window_int_scale: int = 1
+var _window_sync_pending: bool = false
 var time_preset: int = 0
 var solar_hour: float = 10.5
 
@@ -126,7 +131,6 @@ func _ready() -> void:
 	catalog.load_all()
 
 	_build_viewport_pipeline()
-	get_viewport().size_changed.connect(sync_viewport_aspect)
 	_build_environment_and_lights()
 	_build_shared_ground_material_only()
 
@@ -382,6 +386,8 @@ func _build_viewport_pipeline() -> void:
 	if catalog != null:
 		catalog.bind_outline_post_material(out_mat)
 	pixel_cam.add_child(outline_quad)
+	get_viewport().size_changed.connect(sync_viewport_aspect)
+	get_tree().root.dpi_changed.connect(_on_window_dpi_changed)
 
 
 func _build_environment_and_lights() -> void:
@@ -782,47 +788,60 @@ func _sync_weather_and_lighting() -> void:
 	apply_visual_render_hour(get_effective_render_hour())
 
 
+func _read_device_pixel_ratio() -> float:
+	if OS.has_feature("web"):
+		return float(JavaScriptBridge.eval("window.devicePixelRatio || 1", true))
+	if DisplayServer.get_name() == "headless":
+		return 1.0
+	return DisplayServer.screen_get_scale(DisplayServer.window_get_current_screen())
+
+
+func _on_window_dpi_changed() -> void:
+	_window_metrics_frame = -1
+	sync_viewport_aspect()
+
+
+func _refresh_window_metrics() -> void:
+	# A browser can change DPR without resizing the canvas or sending a DPI signal.
+	var frame := Engine.get_process_frames()
+	if _window_metrics_frame == frame:
+		return
+	_window_metrics_frame = frame
+	var rs := get_tree().root.size
+	var int_scale := 1
+	var valid_size := rs.x > 64 and rs.y > 64
+	if valid_size:
+		var dpr := clampi(roundi(_read_device_pixel_ratio()), 1, 4)
+		var max_fit := maxi(1, mini(rs.x / 540, rs.y / 360))
+		int_scale = mini(dpr, max_fit)
+	var logical := Vector2(rs) / float(int_scale) if valid_size else get_viewport_rect().size
+	if rs != _window_physical_size or int_scale != _window_int_scale or logical != _window_logical_size:
+		_window_physical_size = rs
+		_window_int_scale = int_scale
+		_window_logical_size = logical
+		_window_sync_pending = true
+
+
 func _get_root_int_scale() -> int:
-	if get_tree() != null and get_tree().root != null:
-		var rs: Vector2i = get_tree().root.size
-		if rs.x > 64 and rs.y > 64:
-			var dpr: float = 1.0
-			if OS.has_feature("web"):
-				var js_dpr: Variant = JavaScriptBridge.eval("window.devicePixelRatio || 1", true)
-				if js_dpr is float or js_dpr is int:
-					dpr = float(js_dpr)
-			elif DisplayServer.get_name() != "headless":
-				var scr: int = DisplayServer.window_get_current_screen()
-				dpr = DisplayServer.screen_get_scale(scr)
-			var dpr_int: int = maxi(1, int(roundf(clampf(dpr, 1.0, 4.0))))
-			var max_fit: int = maxi(1, mini(rs.x / 540, rs.y / 360))
-			return clampi(mini(dpr_int, max_fit), 1, 4)
-	return 1
+	_refresh_window_metrics()
+	return _window_int_scale
 
 
 func _sync_root_content_scale() -> void:
-	if get_tree() == null or get_tree().root == null:
+	if _window_physical_size.x <= 64 or _window_physical_size.y <= 64:
 		return
-	var root_win: Window = get_tree().root
-	var rs: Vector2i = root_win.size
-	if rs.x <= 64 or rs.y <= 64:
-		return
-	var int_scale: int = _get_root_int_scale()
+	var root_win := get_tree().root
 	if root_win.content_scale_mode != Window.CONTENT_SCALE_MODE_DISABLED:
 		root_win.content_scale_mode = Window.CONTENT_SCALE_MODE_DISABLED
-	if absf(root_win.content_scale_factor - float(int_scale)) > 0.001:
-		root_win.content_scale_factor = float(int_scale)
+	if absf(root_win.content_scale_factor - float(_window_int_scale)) > 0.001:
+		root_win.content_scale_factor = float(_window_int_scale)
 
 
 func _get_active_window_size() -> Vector2:
 	if desktop_pet_mode_active and _desktop_pet_saved_win_size.x > 64.0 and _desktop_pet_saved_win_size.y > 64.0:
 		return _desktop_pet_saved_win_size
-	if get_tree() != null and get_tree().root != null:
-		var rs: Vector2i = get_tree().root.size
-		if rs.x > 64 and rs.y > 64:
-			var int_scale: int = _get_root_int_scale()
-			return Vector2(float(rs.x) / float(int_scale), float(rs.y) / float(int_scale))
-	return get_viewport_rect().size
+	_refresh_window_metrics()
+	return _window_logical_size
 
 
 func set_desktop_pet_mode(active: bool) -> void:
@@ -843,6 +862,7 @@ func set_desktop_pet_mode(active: bool) -> void:
 		set_process(false)
 	else:
 		desktop_pet_mode_active = false
+		_window_metrics_frame = -1
 		set_process(true)
 		if upscaler_rect != null:
 			upscaler_rect.visible = true
@@ -931,11 +951,15 @@ func effective_ortho_size(zoom_factor: float = cam_zoom_scale) -> float:
 func sync_viewport_aspect() -> void:
 	if sub_viewport == null or desktop_pet_mode_active:
 		return
-	var root_win := get_tree().root.size if (get_tree() != null and get_tree().root != null) else Vector2i.ZERO
+	if get_tree().root.size != _window_physical_size:
+		_window_metrics_frame = -1
+	_refresh_window_metrics()
+	_window_sync_pending = false
+	var root_win := _window_physical_size
 	if DisplayServer.get_name() == "headless" and root_win.x <= 64 and root_win.y <= 64:
 		return
 	_sync_root_content_scale()
-	var win_sz: Vector2 = _get_active_window_size()
+	var win_sz := _window_logical_size
 	if win_sz.x < 16.0 or win_sz.y < 16.0:
 		return
 	if is_node_ready() and size != win_sz:
@@ -944,8 +968,7 @@ func sync_viewport_aspect() -> void:
 		var s_i: int = pixel_scale_override if pixel_scale_override > 0 else resolve_pixel_scale_for_zoom(cam_zoom_scale, win_sz, 2, 8)
 		s_i = clampi(s_i, 1, 8)
 		pixel_scale = s_i
-		var int_scale: int = _get_root_int_scale()
-		var phys_scale: int = maxi(1, s_i * int_scale)
+		var phys_scale: int = maxi(1, s_i * _window_int_scale)
 		var phys_w: int = root_win.x if (root_win.x > 64 and root_win.y > 64) else maxi(1, int(roundf(win_sz.x)))
 		var phys_h: int = root_win.y if (root_win.x > 64 and root_win.y > 64) else maxi(1, int(roundf(win_sz.y)))
 		var target_w: int = maxi(96, int(ceilf(float(phys_w) / float(phys_scale))) + 2)
@@ -1500,6 +1523,9 @@ func set_meadow_mouse_world_pos(world_xz: Vector2) -> void:
 func _process(delta: float) -> void:
 	if desktop_pet_mode_active:
 		return
+	_refresh_window_metrics()
+	if _window_sync_pending:
+		sync_viewport_aspect()
 	var cam_dirty: bool = false
 	if not is_mouse_peeking and absf(cam_drag_yaw_offset_deg) > 0.001:
 		cam_drag_yaw_offset_deg = lerpf(cam_drag_yaw_offset_deg, 0.0, 1.0 - exp(-11.0 * delta))

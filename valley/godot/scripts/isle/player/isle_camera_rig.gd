@@ -135,9 +135,9 @@ func setup(p_game: Node, p_actor: ValleyResidentActor, p_world_props: Node = nul
 		snap_immediate(target_actor.current_anchor_pos)
 
 
-func _get_base_scale() -> int:
+func _get_base_scale(win_size: Vector2 = Vector2.ZERO) -> int:
 	if game != null and game.has_method("get_base_pixel_scale"):
-		return int(game.call("get_base_pixel_scale"))
+		return int(game.call("get_base_pixel_scale", win_size))
 	return 4
 
 
@@ -784,8 +784,8 @@ func _process(delta: float) -> void:
 	current_yaw_offset_deg = lerpf(current_yaw_offset_deg, want_yaw_off, 1.0 - exp(-12.0 * delta))
 	if absf(current_yaw_offset_deg - want_yaw_off) <= 0.04:
 		current_yaw_offset_deg = want_yaw_off
-	var cur_base_s := _get_base_scale()
 	var win_now := _active_window_size()
+	var cur_base_s := _get_base_scale(win_now)
 	var cur_win_sz := Vector2i(int(roundf(win_now.x)), int(roundf(win_now.y)))
 	var cur_win_w := cur_win_sz.x
 	var resize_zoom_changed := false

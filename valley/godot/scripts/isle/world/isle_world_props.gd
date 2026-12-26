@@ -978,11 +978,38 @@ func _build_palette_composite_mesh(parts: Array[Dictionary]) -> ArrayMesh:
 	return am
 
 
+func _resolve_horizon_tree_zone(pos: Vector3, map_x0: float, map_x1: float, use_spatial_zones: bool) -> String:
+	## Spatial quadrant key for perimeter forest MultiMesh frustum culling (Lake District & Harbor Bay).
+	## Separates West/East mountain flanks from the North ridge so central/south camera views cull
+	## off-screen flanks instead of submitting one full-map AABB.
+	if not use_spatial_zones:
+		return ""
+	const SIDE_RIM_MARGIN_M: float = 19.0 # 9.5 tiles: covers inner L3 rim (edge_d < 9, 18m) + jitter cleanly
+	if pos.x <= map_x0 + SIDE_RIM_MARGIN_M:
+		return "west"
+	if pos.x >= map_x1 - SIDE_RIM_MARGIN_M:
+		return "east"
+	return "north"
+
+
+func _compute_horizon_batch_aabb(local_aabb: AABB, xfs: Array[Transform3D]) -> AABB:
+	## Computes a tight world-space union AABB across all MultiMesh instances (+0.35m foliage sway pad)
+	## so frustum/shadow culling has deterministic per-zone bounds immediately on mount.
+	if xfs.is_empty():
+		return AABB()
+	var merged: AABB = xfs[0] * local_aabb
+	for i in range(1, xfs.size()):
+		merged = merged.merge(xfs[i] * local_aabb)
+	return merged.grow(0.35)
+
+
 func _build_boundary_horizon_framing(is_tour_island: bool) -> void:
 	## Organic natural framing at and beyond map boundaries batched into MultiMeshInstance3D
 	## (~14-26 DCs instead of 2,800-4,800 DCs; WebGL2-safe INSTANCE_CUSTOM, instance uniform = 0!):
 	## - Lake District: dense layered biome-authentic alpine spruce/fir/scots-pine/birch/maple curtain
-	##   with real cast shadows, root collars & meadow_grass shader tree-wells on the visible L3 ridge!
+	##   with real cast shadows, root collars & meadow_grass shader tree-wells on the visible L3 ridge,
+	##   spatially zoned so frustum culling discards off-screen mountain flanks!
+	## - Harbor Bay: reuses the same spatial zone bucketing for North/West alpine pines & East sea-stacks.
 	## - Ocean Island: cozy ACNH swim-zone cork buoys along the outer sea line + misty coastal black-pine sea stacks.
 	if tile_map == null or _landmarks_root == null:
 		return
@@ -1002,14 +1029,16 @@ func _build_boundary_horizon_framing(is_tour_island: bool) -> void:
 	var is_lake_b: bool = tile_map.is_lake()
 	var is_harbor_b: bool = tile_map.is_harbor_bay()
 	var has_north_ridge := is_lake_b and not tile_map.is_water_cell(IsleTileMapScript.WIDTH / 2, 0)
+	var use_spatial_zones := has_north_ridge or is_harbor_b
 	var is_winter := (_current_season_id == "winter")
 	var bounce_col: Color = _tree_ground_bounce_color(false)
 
 	# Bucket horizon trees & embraces into MultiMesh batches (quantized to 3 recede tiers -> <=6 tree materials total!)
-	var tree_buckets: Dictionary = {} # key -> {arch, var_i, grounded, tier_rec, tier_bounce, xfs: Array[Transform3D], custom: Array[Color]}
-	var embrace_buckets: Dictionary = {} # "sp|v" -> {species, var_i, xfs: Array[Transform3D]}
+	var tree_buckets: Dictionary = {} # key -> {zone, arch, var_i, grounded, tier_idx, tier_rec, tier_bounce, xfs, custom}
+	var embrace_buckets: Dictionary = {} # "zone|sp|v" -> {zone, species, var_i, xfs: Array[Transform3D]}
 
 	var queue_horizon_tree := func(pos: Vector3, arch: String, sc: float, yaw_deg: float, var_i: int, grounded_near: bool, recede: float = 0.0) -> void:
+		var zone_tag := _resolve_horizon_tree_zone(pos, map_x0, map_x1, use_spatial_zones)
 		var use_var: int = (absi(var_i) % 2) if grounded_near else 0
 		var tier_idx: int = 0
 		var tier_rec: float = 0.0
@@ -1024,9 +1053,10 @@ func _build_boundary_horizon_framing(is_tour_island: bool) -> void:
 			tier_idx = 2; tier_rec = 0.80
 		else:
 			tier_idx = 3; tier_rec = 0.0
-		var bkey := "%s|%d|%d|%d" % [arch, use_var, 1 if grounded_near else 0, tier_idx]
+		var bkey := "%s|%s|%d|%d|%d" % [zone_tag, arch, use_var, 1 if grounded_near else 0, tier_idx]
 		if not tree_buckets.has(bkey):
 			tree_buckets[bkey] = {
+				"zone": zone_tag,
 				"arch": arch,
 				"var_i": use_var,
 				"grounded": grounded_near,
@@ -1044,9 +1074,9 @@ func _build_boundary_horizon_framing(is_tour_island: bool) -> void:
 		if grounded_near:
 			var esp := IsleTree3D.get_embrace_species(arch)
 			var ev := absi(var_i) % 2
-			var ekey := "%s|%d" % [esp, ev]
+			var ekey := "%s|%s|%d" % [zone_tag, esp, ev]
 			if not embrace_buckets.has(ekey):
-				embrace_buckets[ekey] = {"species": esp, "var_i": ev, "xfs": [] as Array[Transform3D]}
+				embrace_buckets[ekey] = {"zone": zone_tag, "species": esp, "var_i": ev, "xfs": [] as Array[Transform3D]}
 			(embrace_buckets[ekey]["xfs"] as Array[Transform3D]).append(Transform3D(Basis.IDENTITY, pos))
 			var st_code: int = IsleTree3D.get_ground_shader_style(arch)
 			var enc_w: float = float(st_code) + clampf((sc * WORLD_TREE_SCALE_BASE) * 0.5, 0.05, 0.95)
@@ -1366,52 +1396,80 @@ func _build_boundary_horizon_framing(is_tour_island: bool) -> void:
 			_add_catalog_piece(root, "env_mossy_boulders", Vector3(sx, sh, sz + 2.2), float((si * 41) % 360), Vector3.ONE * 1.25)
 
 	# Commit all horizon tree MultiMeshInstance3D batches (INSTANCE_CUSTOM carries bounce + recede; instance uniform = 0!)
+	# Strictly reuse bound ArrayMesh + materials across spatial zones (zero duplicate mesh/material variants).
+	var bound_tree_meshes: Dictionary = {} # "arch|var_i|tier_idx" -> ArrayMesh
 	for bkey in tree_buckets.keys():
 		var bkt: Dictionary = tree_buckets[bkey] as Dictionary
 		var xfs: Array[Transform3D] = bkt["xfs"] as Array[Transform3D]
 		var cust: Array[Color] = bkt["custom"] as Array[Color]
 		if xfs.is_empty():
 			continue
+		var zone_k := String(bkt["zone"])
 		var arch_k := String(bkt["arch"])
 		var var_k := int(bkt["var_i"])
+		var tier_idx_k := int(bkt["tier_idx"])
 		var grounded_k := bool(bkt["grounded"])
 		if first_horizon_season.is_empty():
 			first_horizon_season = _current_season_id
 			first_horizon_sakura = _m8_sakura_tinted
-		var base_tmesh := IsleTree3D.get_tree_mesh(arch_k, _current_season_id, _m8_sakura_tinted, var_k, catalog)
-		if base_tmesh == null:
-			continue
+		var mesh_key := "%s|%d|%d" % [arch_k, var_k, tier_idx_k]
+		var bound_tmesh: ArrayMesh = bound_tree_meshes.get(mesh_key, null) as ArrayMesh
+		if bound_tmesh == null:
+			var base_tmesh := IsleTree3D.get_tree_mesh(arch_k, _current_season_id, _m8_sakura_tinted, var_k, catalog)
+			if base_tmesh == null:
+				continue
+			bound_tmesh = _bind_multimesh_surfaces(base_tmesh, bkt["tier_bounce"] as Color, float(bkt["tier_rec"]))
+			bound_tree_meshes[mesh_key] = bound_tmesh
 		var mm := MultiMesh.new()
 		mm.transform_format = MultiMesh.TRANSFORM_3D
 		mm.use_custom_data = true
-		mm.mesh = _bind_multimesh_surfaces(base_tmesh, bkt["tier_bounce"] as Color, float(bkt["tier_rec"]))
+		mm.mesh = bound_tmesh
 		mm.instance_count = xfs.size()
 		for i in range(xfs.size()):
 			mm.set_instance_transform(i, xfs[i])
 			mm.set_instance_custom_data(i, cust[i])
 		var mmi := MultiMeshInstance3D.new()
-		mmi.name = "HorizonTrees_%s_v%d_t%d" % [arch_k, var_k, int(bkt["tier_idx"])]
+		if zone_k.is_empty():
+			mmi.name = "HorizonTrees_%s_v%d_t%d" % [arch_k, var_k, tier_idx_k]
+		else:
+			mmi.name = "HorizonTrees_%s_%s_v%d_t%d" % [zone_k, arch_k, var_k, tier_idx_k]
+			mmi.set_meta("horizon_zone", zone_k)
+			mmi.custom_aabb = _compute_horizon_batch_aabb(bound_tmesh.get_aabb(), xfs)
 		mmi.multimesh = mm
 		mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if grounded_k else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		root.add_child(mmi)
 
-	# Commit inner-ridge grounding embraces into MultiMeshInstance3D batches (shadow OFF)
+	# Commit inner-ridge grounding embraces into MultiMeshInstance3D batches (shadow OFF, shared ArrayMesh per species/variant)
+	var bound_embrace_meshes: Dictionary = {} # "sp|var_i" -> ArrayMesh
 	for ekey in embrace_buckets.keys():
 		var eb: Dictionary = embrace_buckets[ekey] as Dictionary
 		var exfs: Array[Transform3D] = eb["xfs"] as Array[Transform3D]
 		if exfs.is_empty():
 			continue
-		var base_emesh := IslePlant3D.get_tree_grounding_embrace_mesh(String(eb["species"]), _current_season_id, is_lake_b, int(eb["var_i"]), catalog, true)
-		if base_emesh == null:
-			continue
+		var ezone_k := String(eb["zone"])
+		var esp_k := String(eb["species"])
+		var ev_k := int(eb["var_i"])
+		var em_key := "%s|%d" % [esp_k, ev_k]
+		var bound_emesh: ArrayMesh = bound_embrace_meshes.get(em_key, null) as ArrayMesh
+		if bound_emesh == null:
+			var base_emesh := IslePlant3D.get_tree_grounding_embrace_mesh(esp_k, _current_season_id, is_lake_b, ev_k, catalog, true)
+			if base_emesh == null:
+				continue
+			bound_emesh = _bind_multimesh_surfaces(base_emesh, Color(0.0, 0.0, 0.0, 0.0), 0.0)
+			bound_embrace_meshes[em_key] = bound_emesh
 		var emm := MultiMesh.new()
 		emm.transform_format = MultiMesh.TRANSFORM_3D
-		emm.mesh = _bind_multimesh_surfaces(base_emesh, Color(0.0, 0.0, 0.0, 0.0), 0.0)
+		emm.mesh = bound_emesh
 		emm.instance_count = exfs.size()
 		for ei in range(exfs.size()):
 			emm.set_instance_transform(ei, exfs[ei])
 		var emmi := MultiMeshInstance3D.new()
-		emmi.name = "HorizonEmbrace_%s_v%d" % [String(eb["species"]), int(eb["var_i"])]
+		if ezone_k.is_empty():
+			emmi.name = "HorizonEmbrace_%s_v%d" % [esp_k, ev_k]
+		else:
+			emmi.name = "HorizonEmbrace_%s_%s_v%d" % [ezone_k, esp_k, ev_k]
+			emmi.set_meta("horizon_zone", ezone_k)
+			emmi.custom_aabb = _compute_horizon_batch_aabb(bound_emesh.get_aabb(), exfs)
 		emmi.multimesh = emm
 		emmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		root.add_child(emmi)

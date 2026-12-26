@@ -86,7 +86,11 @@ var _desktop_job_gen: int = 0
 # Unified conversation history shared between Island chat modal and Desktop Pet Mode
 var _messages: Array[Dictionary] = []
 var _pending_drafts: Dictionary = {} # request_id -> {local_idx_id, text}
-var _seen_message_ids: Dictionary = {} # id -> true
+# Index the visible messages plus one previous page for reconnect replays.
+var _seen_message_ids: Dictionary = {}
+var _evicted_message_ids: Array[String] = []
+var _profile_dirty := false
+var _profile_write_count := 0
 var _conversation_key: String = ""
 
 # Touch & proactive moment low-intrusion throttling
@@ -97,7 +101,6 @@ var _last_click_notify_sec: float = -999.0
 var _last_chat_activity_sec: float = -999.0
 var _last_proactive_sec: float = -999.0
 var _last_seen_life_serial: int = -1
-var _proactive_emitted_ids: Dictionary = {}
 var _proactive_check_acc: float = 0.0
 var _restart_for_screen_permission: bool = false
 
@@ -181,20 +184,31 @@ func _storage_read_path_for(rid: String) -> String:
 	return "%s/maibot_companion_%s.json" % [String(store.call("slot_dir", sn)), clean_r]
 
 
-func _save_resident_profile() -> void:
-	## Persists ONLY non-secret preferences, permissions (excluding desktop screen/app runtime grant unless desired—
-	## desktop screen & app permissions intentionally reset to OFF on fresh boot/switch for privacy!), and chat cache.
+func _profile_save_error(step: String, err: Error) -> Error:
+	last_error = "保存对话失败（%s）" % error_string(err)
+	push_error("[MaiBot] profile save failed slot=%s resident=%s step=%s error=%d" % [slot_name, bound_resident_id, step, err])
+	status_changed.emit(client.state if client != null else ClientScript.ConnState.DISCONNECTED, last_error)
+	return err
+
+
+func _replace_profile_file(tmp: String, path: String) -> Error:
+	return DirAccess.rename_absolute(tmp, path)
+
+
+func _save_resident_profile() -> Error:
+	# A settings change or shutdown also flushes any chat waiting for the end of this tick.
+	_profile_dirty = false
 	var p := _storage_path_for(bound_resident_id)
 	if p.is_empty():
-		return
+		return OK
 	var abs_p := ProjectSettings.globalize_path(p)
 	var mk := DirAccess.make_dir_recursive_absolute(abs_p.get_base_dir())
-	if mk != OK and not DirAccess.dir_exists_absolute(abs_p.get_base_dir()):
-		return
+	if mk != OK:
+		return _profile_save_error("mkdir", mk)
 	var persisted_msgs: Array = []
-	for mv in _messages:
-		if mv is Dictionary and not bool((mv as Dictionary).get("pending", false)):
-			persisted_msgs.append((mv as Dictionary).duplicate(true))
+	for msg in _messages:
+		if not bool(msg.get("pending", false)):
+			persisted_msgs.append(msg)
 	var payload := {
 		"schema": "mai_valley_maibot_companion_v1",
 		"slot": _resolve_slot_name(),
@@ -215,20 +229,30 @@ func _save_resident_profile() -> void:
 			"selected_screen_index": selected_screen_index,
 		},
 		"conversation_key": _conversation_key,
-		"messages": persisted_msgs.slice(maxi(0, persisted_msgs.size() - MAX_MESSAGES)),
+		"messages": persisted_msgs,
 	}
-	var tmp := abs_p + ".tmp"
+	var tmp := "%s.%d.tmp" % [abs_p, get_instance_id()]
 	var fa := FileAccess.open(tmp, FileAccess.WRITE)
 	if fa == null:
-		return
-	fa.store_string(JSON.stringify(payload, "  ", false) + "\n")
+		return _profile_save_error("open", FileAccess.get_open_error())
+	var bytes := JSON.stringify(payload, "", false).to_utf8_buffer()
+	fa.store_buffer(bytes)
 	fa.flush()
+	var err := fa.get_error()
 	fa.close()
-	var rn := DirAccess.rename_absolute(tmp, abs_p)
-	if rn != OK:
-		if FileAccess.file_exists(abs_p):
-			DirAccess.remove_absolute(abs_p)
-		DirAccess.rename_absolute(tmp, abs_p)
+	if err == OK and FileAccess.get_file_as_bytes(tmp) != bytes:
+		err = ERR_FILE_CANT_WRITE
+	var step := "write"
+	if err == OK:
+		step = "replace"
+		err = _replace_profile_file(tmp, abs_p)
+	if err != OK:
+		var cleanup := DirAccess.remove_absolute(tmp)
+		if cleanup != OK:
+			push_error("[MaiBot] temporary profile cleanup failed error=%d" % cleanup)
+		return _profile_save_error(step, err)
+	_profile_write_count += 1
+	return OK
 
 
 func _load_resident_profile(rid: String) -> void:
@@ -252,6 +276,7 @@ func _load_resident_profile(rid: String) -> void:
 	_messages.clear()
 	_pending_drafts.clear()
 	_seen_message_ids.clear()
+	_evicted_message_ids.clear()
 	_conversation_key = ""
 	unread_count = 0
 	last_preview_text = ""
@@ -288,20 +313,19 @@ func _load_resident_profile(rid: String) -> void:
 				_conversation_key = String(d.get("conversation_key", ""))
 				var mv_arr: Variant = d.get("messages", [])
 				if mv_arr is Array:
-					for item in (mv_arr as Array):
+					for index in range(maxi(0, mv_arr.size() - MAX_MESSAGES), mv_arr.size()):
+						var item: Variant = mv_arr[index]
 						if item is Dictionary:
 							var md := (item as Dictionary).duplicate(true)
 							var mid := String(md.get("id", ""))
 							var mtxt := ContextScript.strip_context_from_display_text(String(md.get("text", "")))
-							if mtxt.is_empty():
+							if mtxt.is_empty() or _seen_message_ids.has(mid):
 								continue
 							md["text"] = mtxt
 							md["pending"] = false
 							_messages.append(md)
 							if not mid.is_empty():
 								_seen_message_ids[mid] = true
-					while _messages.size() > MAX_MESSAGES:
-						_messages.pop_front()
 	if not ClientScript.is_valid_uuid_n(client_id):
 		client_id = ClientScript.generate_uuid_n()
 	_sync_gateway_permissions()
@@ -311,7 +335,6 @@ func _load_resident_profile(rid: String) -> void:
 
 func _seed_life_serial_cursor() -> void:
 	_last_seen_life_serial = -1
-	_proactive_emitted_ids.clear()
 	if kernel != null and is_instance_valid(kernel):
 		var vil: Variant = kernel.get("villagers")
 		if vil != null and vil.get("life") != null:
@@ -501,7 +524,8 @@ func set_bound_resident(rid: String) -> void:
 	var clean := rid.strip_edges().to_lower()
 	if not (clean in ["clover", "starter_uchi"]) or clean == bound_resident_id:
 		return
-	_save_resident_profile()
+	if _save_resident_profile() != OK:
+		return
 	disconnect_companion()
 	# Clear active login session on identity switch so credentials never cross identities
 	logout()
@@ -701,6 +725,7 @@ func _reset_conversation() -> void:
 	_conversation_key = _current_target_key()
 	_messages.clear()
 	_seen_message_ids.clear()
+	_evicted_message_ids.clear()
 	_pending_drafts.clear()
 	unread_count = 0
 	last_preview_text = ""
@@ -1309,6 +1334,8 @@ func tick(delta: float) -> void:
 	if _proactive_check_acc >= 0.5:
 		_proactive_check_acc = 0.0
 		_poll_real_island_moments()
+	if _profile_dirty:
+		_save_resident_profile()
 
 
 func _poll_real_island_moments() -> void:
@@ -1328,6 +1355,7 @@ func _poll_real_island_moments() -> void:
 	if cur_serial <= _last_seen_life_serial:
 		return
 	var prev_serial := _last_seen_life_serial
+	# Consume the whole interval once, including events suppressed while offline or busy.
 	_last_seen_life_serial = cur_serial
 	if not has_live_agent_connection():
 		return
@@ -1354,8 +1382,6 @@ func _poll_real_island_moments() -> void:
 			var eid := int(ev.get("id", 0))
 			if eid <= prev_serial:
 				break
-			if _proactive_emitted_ids.has(eid):
-				continue
 			var parts: Array = ev.get("participants", []) as Array
 			if not parts.is_empty() and not parts.has(bound_resident_id):
 				continue
@@ -1374,33 +1400,30 @@ func _emit_proactive_moment(moment: Dictionary) -> void:
 	if not has_live_agent_connection():
 		return
 	var eid := int(moment.get("entry_id", 0))
-	if eid > 0:
-		_proactive_emitted_ids[eid] = true
-	_last_proactive_sec = _runtime_sec
 	var mid := "moment_%s_%d" % [bound_resident_id, eid]
 	var text_s := String(moment.get("text", "")).strip_edges()
-	if text_s.is_empty():
+	if text_s.is_empty() or _seen_message_ids.has(mid):
 		return
-	if not _seen_message_ids.has(mid):
-		_seen_message_ids[mid] = true
-		_messages.append({
-			"id": mid,
-			"who": "moment",
-			"text": text_s,
-			"moment_kind": String(moment.get("kind", "")),
-			"moment_summary": String(moment.get("summary", "")),
-			"emote": String(moment.get("emote", "sparkle")),
-			"raw_event_id": eid,
-			"timestamp_unix": int(Time.get_unix_time_from_system()),
-			"pending": false,
-		})
-		_trim_messages()
-		if not chat_view_open:
-			unread_count += 1
-		last_preview_text = text_s
-		_save_resident_profile()
-		messages_changed.emit()
-		preview_changed.emit(text_s)
+	_last_proactive_sec = _runtime_sec
+	_seen_message_ids[mid] = true
+	_messages.append({
+		"id": mid,
+		"who": "moment",
+		"text": text_s,
+		"moment_kind": String(moment.get("kind", "")),
+		"moment_summary": String(moment.get("summary", "")),
+		"emote": String(moment.get("emote", "sparkle")),
+		"raw_event_id": eid,
+		"timestamp_unix": int(Time.get_unix_time_from_system()),
+		"pending": false,
+	})
+	_trim_messages()
+	if not chat_view_open:
+		unread_count += 1
+	last_preview_text = text_s
+	_profile_dirty = true
+	messages_changed.emit()
+	preview_changed.emit(text_s)
 	# Gentle overhead bubble when resident is awake and no other bubble is showing
 	var actor := get_bound_actor()
 	if actor != null and actor.active_bubble_info.is_empty():
@@ -1511,7 +1534,7 @@ func _on_client_chat_receipt(ok: bool, receipt: Dictionary, error_text: String) 
 					_messages[i]["pending"] = false
 					_seen_message_ids[msg_id] = true
 					break
-	_save_resident_profile()
+	_profile_dirty = true
 	messages_changed.emit()
 
 
@@ -1560,20 +1583,23 @@ func _on_client_command_received(cmd: Dictionary) -> void:
 				client.send_ack(cmd_id, null, "消息中没有可显示的内容")
 				return
 			var mid := String(cmd.get("message_id", "")).strip_edges()
-			if mid.is_empty() or not _seen_message_ids.has(mid):
-				if not mid.is_empty():
-					_seen_message_ids[mid] = true
-				_messages.append({
-					"id": mid if not mid.is_empty() else ("bot_%d_%d" % [Time.get_ticks_msec(), _messages.size()]),
-					"who": "bot",
-					"text": txt,
-					"timestamp_unix": int(Time.get_unix_time_from_system()),
-					"pending": false,
-				})
-				_trim_messages()
-				if not chat_view_open:
-					unread_count += 1
-				_save_resident_profile()
+			if mid.is_empty():
+				mid = "cmd_%s" % cmd_id if not cmd_id.is_empty() else "bot_%s" % ClientScript.generate_uuid_n()
+			if _seen_message_ids.has(mid):
+				client.send_ack(cmd_id, {})
+				return
+			_seen_message_ids[mid] = true
+			_messages.append({
+				"id": mid,
+				"who": "bot",
+				"text": txt,
+				"timestamp_unix": int(Time.get_unix_time_from_system()),
+				"pending": false,
+			})
+			_trim_messages()
+			if not chat_view_open:
+				unread_count += 1
+			_profile_dirty = true
 			_last_chat_activity_sec = _runtime_sec
 			is_thinking = false
 			activity_caption = ""
@@ -1682,36 +1708,64 @@ func _merge_history_command(cmd: Dictionary) -> void:
 	var items_v: Variant = cmd.get("items", [])
 	if not (items_v is Array):
 		return
-	var merged: Array[Dictionary] = []
-	var seen_now: Dictionary = {}
-	for iv in (items_v as Array):
-		if not (iv is Dictionary):
+	# Walk the newest page backwards. Even a full reconnect dump has bounded working state.
+	var remote: Array[Dictionary] = []
+	var history_ids := {}
+	for i in range(items_v.size() - 1, -1, -1):
+		if remote.size() >= MAX_MESSAGES:
+			break
+		var item: Variant = items_v[i]
+		if not (item is Dictionary):
 			continue
-		var item := iv as Dictionary
 		var id_s := String(item.get("id", "")).strip_edges()
+		if id_s.is_empty() or history_ids.has(id_s):
+			continue
 		var who_raw := String(item.get("who", ""))
 		var txt_raw := ClientScript.extract_parts_text(item)
 		var txt := ContextScript.strip_context_from_display_text(txt_raw) if who_raw == "me" else txt_raw.strip_edges()
-		if id_s.is_empty() or txt.is_empty() or seen_now.has(id_s):
+		if txt.is_empty():
 			continue
-		seen_now[id_s] = true
-		merged.append({
+		history_ids[id_s] = true
+		remote.append({
 			"id": id_s,
 			"who": "me" if who_raw == "me" else "bot",
 			"text": txt,
 			"timestamp_unix": int(item.get("timestamp", Time.get_unix_time_from_system())),
 			"pending": false,
 		})
-	for old_m in _messages:
-		var oid := String(old_m.get("id", ""))
-		if oid.is_empty() or not seen_now.has(oid):
-			merged.append(old_m)
-			if not oid.is_empty():
-				seen_now[oid] = true
+	# Shared IDs anchor new messages without moving earlier local rows or a live draft.
+	var positions := {}
+	for i in range(_messages.size()):
+		var id := String(_messages[i].get("id", ""))
+		if history_ids.has(id):
+			positions[id] = i
+	var merged: Array[Dictionary] = []
+	var cursor := 0
+	for i in range(remote.size() - 1, -1, -1):
+		var row := remote[i]
+		var mid := String(row["id"])
+		if _seen_message_ids.has(mid):
+			var anchor := int(positions.get(mid, -1))
+			while cursor <= anchor:
+				merged.append(_messages[cursor])
+				cursor += 1
+			continue
+		# After a long disconnect there may be no overlapping ID left.
+		if positions.is_empty():
+			while cursor < _messages.size():
+				var local := _messages[cursor]
+				if bool(local.get("pending", false)) or int(local.get("timestamp_unix", 0)) >= int(row["timestamp_unix"]):
+					break
+				merged.append(local)
+				cursor += 1
+		merged.append(row)
+		_seen_message_ids[mid] = true
+	merged.append_array(_messages.slice(cursor))
+	if merged.size() == _messages.size():
+		return
 	_messages = merged
-	_seen_message_ids = seen_now
 	_trim_messages()
-	_save_resident_profile()
+	_profile_dirty = true
 	messages_changed.emit()
 
 
@@ -1757,7 +1811,12 @@ func _remove_message_by_id(mid: String) -> void:
 
 func _trim_messages() -> void:
 	while _messages.size() > MAX_MESSAGES:
-		_messages.pop_front()
+		var old: Dictionary = _messages.pop_front()
+		var mid := String(old.get("id", ""))
+		if _seen_message_ids.has(mid):
+			_evicted_message_ids.append(mid)
+			if _evicted_message_ids.size() > MAX_MESSAGES:
+				_seen_message_ids.erase(_evicted_message_ids.pop_front())
 
 
 func get_debug_snapshot() -> Dictionary:
@@ -1772,6 +1831,8 @@ func get_debug_snapshot() -> Dictionary:
 		"state_label": get_status_label(),
 		"connection_id": client.connection_id if client != null else "",
 		"message_count": _messages.size(),
+		"seen_message_count": _seen_message_ids.size(),
+		"profile_write_count": _profile_write_count,
 		"unread_count": unread_count,
 		"is_thinking": is_thinking,
 		"activity_caption": activity_caption,

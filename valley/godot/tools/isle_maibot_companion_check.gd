@@ -40,6 +40,22 @@ class CountedCompanion extends IsleMaiBotCompanion:
 		return super.get_messages()
 
 
+class SessionCompanion extends IsleMaiBotCompanion:
+	var test_dir := ""
+	var fail_replace := false
+
+	func _storage_path_for(rid: String) -> String:
+		return test_dir.path_join("session_%s.json" % rid)
+
+	func _storage_read_path_for(rid: String) -> String:
+		return _storage_path_for(rid)
+
+	func _replace_profile_file(tmp: String, path: String) -> Error:
+		if fail_replace:
+			return ERR_FILE_CANT_WRITE
+		return super._replace_profile_file(tmp, path)
+
+
 class ChatKernel extends Node:
 	var maibot_companion := CountedCompanion.new()
 
@@ -179,10 +195,80 @@ func _test_chat_layout() -> void:
 	host.free()
 
 
+func _test_long_session() -> void:
+	var comp := SessionCompanion.new()
+	comp.test_dir = _temp_save_dir
+	var cli := FakeReadyClient.new()
+	comp.client = cli
+	cli.state = ClientScript.ConnState.READY
+	cli.connection_id = "session_1"
+	var notifications := [0]
+	comp.preview_changed.connect(func(_text: String) -> void: notifications[0] += 1)
+	var history: Array[Dictionary] = []
+	var parts := [{"kind": "text", "text": "合成消息"}]
+	for i in range(10000):
+		var mid := "row_%d" % i
+		comp._on_client_command_received({"id": str(i), "type": "reply", "message_id": mid, "parts": parts})
+		history.append({"id": mid, "who": "bot", "parts": parts})
+	comp.tick(0.0)
+	var file := comp._storage_read_path_for("clover")
+	var disk: Dictionary = JSON.parse_string(FileAccess.get_file_as_string(file))
+	_assert(
+		comp._messages.size() == 160 and comp._seen_message_ids.size() == 320
+		and comp._profile_write_count == 1 and disk.messages.size() == 160
+		and disk.messages.front().id == "row_9840" and disk.messages.back().id == "row_9999",
+		"C3.1 One tick with 10,000 replies writes only the latest 160 once and indexes 320 IDs"
+	)
+	cli.state = ClientScript.ConnState.RECONNECTING
+	comp._on_client_state_changed(cli.state, "test")
+	cli.connection_id = "session_2"
+	cli.state = ClientScript.ConnState.READY
+	comp._on_client_state_changed(cli.state, "")
+	comp._on_client_command_received({"id": "replay", "type": "history", "items": history})
+	for mid in ["row_9800", "row_9999"]:
+		comp._on_client_command_received({"id": "dup_" + mid, "type": "reply", "message_id": mid, "parts": parts})
+	comp.tick(0.0)
+	_assert(
+		notifications[0] == 10000 and comp.unread_count == 10000 and cli.sent_acks.size() == 10003
+		and comp._profile_write_count == 1 and comp._seen_message_ids.size() == 320,
+		"C3.2 Reconnect history and replays from either page are acknowledged without another preview or write"
+	)
+	var tail := {"id": "row_10000", "who": "bot", "parts": parts}
+	comp._merge_history_command({"items": [history.back(), tail, tail]})
+	comp.tick(0.0)
+	_assert(
+		comp._profile_write_count == 2 and comp._messages.size() == 160
+		and comp._messages[158].id == "row_9999" and comp._messages[159].id == tail.id,
+		"C3.3 Overlapping history adds a new tail once and in order"
+	)
+	var saved := FileAccess.get_file_as_bytes(file)
+	comp.fail_replace = true
+	comp._on_client_command_received({"id": "failed", "type": "notice", "message_id": "failure", "parts": parts})
+	comp.tick(0.0)
+	_assert(
+		comp._profile_write_count == 2 and comp.last_error.contains("保存对话失败")
+		and FileAccess.get_file_as_bytes(file) == saved,
+		"C3.4 A failed replacement reports the error and retains every byte of the committed profile"
+	)
+	comp.fail_replace = false
+	comp.set_bound_resident("starter_uchi")
+	_assert(comp._seen_message_ids.is_empty() and comp._evicted_message_ids.is_empty(), "C3.5 Switching residents resets the replay window")
+	comp.set_bound_resident("clover")
+	_assert(comp._messages.back().id == "failure" and comp._seen_message_ids.size() == 160, "C3.6 Resident switch retries persistence and restores the correct history")
+	var newer := int(Time.get_unix_time_from_system()) + 60
+	comp._merge_history_command({"items": [{"id": "later", "timestamp": newer, "parts": parts}]})
+	_assert(comp._messages.back().id == "later" and comp._messages.size() == 160, "C3.7 A disjoint newer page survives a full local cache")
+	comp.shutdown()
+	comp._load_resident_profile("clover")
+	_assert(comp._messages.back().id == "later", "C3.8 Shutdown persists the outstanding history before the next tick")
+	comp.free()
+
+
 func _run() -> void:
 	_test_chat_layout()
 	_temp_save_dir = OS.get_temp_dir().path_join("maivalley_maibot_check_%d" % Time.get_ticks_usec())
 	DirAccess.make_dir_recursive_absolute(_temp_save_dir)
+	_test_long_session()
 
 	var game: Control = MainScript.new()
 	game.name = "MainValleyV3"

@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import hashlib
 import os
 import re
 import shutil
@@ -27,6 +28,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import urllib.error
 import urllib.request
 import zipfile
 import zlib
@@ -40,6 +42,8 @@ DEFAULT_OUT_DIR = VALLEY_ROOT / "macos-dist"
 DEFAULT_CACHE_DIR = REPO_ROOT / ".macos-build-cache"
 
 DEFAULT_GODOT_VERSION = os.environ.get("GODOT_VERSION", "4.7.2-stable").strip() or "4.7.2-stable"
+DEFAULT_CUSTOM_TEMPLATE_REPO = "Majowaveon/MaiValley"
+CUSTOM_TEMPLATE_PROBE_TIMEOUT_S = 8.0
 VALID_ARCHES: Tuple[str, ...] = ("arm64", "universal", "x86_64")
 DEFAULT_ARCH = "arm64"
 DEFAULT_APP_NAME = "MaiValley"
@@ -334,12 +338,148 @@ def find_local_macos_template_dir(godot_version: str, cache_dir: Path) -> Option
     return None
 
 
+def _parse_bool_env(raw: str) -> bool:
+    return raw.strip().lower() in ("1", "true", "yes", "on")
+
+
+def resolve_custom_macos_template_urls(
+    godot_version: str,
+    arch: str = DEFAULT_ARCH,
+    *,
+    custom_template_url: str = "",
+    custom_template_repo: str = "",
+    official_template_only: bool = False,
+) -> List[str]:
+    """Resolves ordered candidate URLs for slim custom macOS templates, or `[]` when disabled."""
+    norm_arch = validate_arch(arch)
+    if official_template_only or _parse_bool_env(os.environ.get("MAIVALLEY_OFFICIAL_TEMPLATE_ONLY", "")):
+        return []
+    for cand in (
+        custom_template_url.strip(),
+        os.environ.get("MAIVALLEY_CUSTOM_MACOS_TEMPLATE_URL", "").strip(),
+        os.environ.get("MAIVALLEY_CUSTOM_TEMPLATE_URL", "").strip(),
+    ):
+        if cand:
+            return [cand]
+    repo = (
+        custom_template_repo.strip()
+        or os.environ.get("MAIVALLEY_CUSTOM_TEMPLATE_REPO", "").strip()
+        or DEFAULT_CUSTOM_TEMPLATE_REPO
+    ).strip("/")
+    if not repo:
+        return []
+    base = f"https://github.com/{repo}/releases/download/godot-templates-{godot_version}"
+    return [
+        f"{base}/macos_{norm_arch}_release.zip",
+        f"{base}/macos.zip",
+    ]
+
+
+def _is_valid_zip_file(path: Path) -> bool:
+    if not path.is_file() or path.stat().st_size <= 0:
+        return False
+    try:
+        with zipfile.ZipFile(path, "r") as zf:
+            if not zf.namelist():
+                return False
+            return zf.testzip() is None
+    except Exception:
+        return False
+
+
+def _download_custom_template_zip(
+    url: str,
+    dst_path: Path,
+    *,
+    probe_timeout: float = CUSTOM_TEMPLATE_PROBE_TIMEOUT_S,
+    urlopen_fn: Optional[Callable[..., Any]] = None,
+) -> Tuple[bool, str]:
+    """Probes and downloads a custom template zip with a short timeout; returns `(ok, reason)`."""
+    opener = urlopen_fn or urllib.request.urlopen
+    dst_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = dst_path.with_suffix(dst_path.suffix + ".tmp")
+    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+    try:
+        with opener(req, timeout=probe_timeout) as resp:
+            status = getattr(resp, "status", 200)
+            if status is not None and int(status) != 200:
+                return False, f"HTTP {status}"
+            with tmp_path.open("wb") as out_f:
+                shutil.copyfileobj(resp, out_f, length=1024 * 1024)
+        if not _is_valid_zip_file(tmp_path):
+            return False, "invalid or corrupt zip archive"
+        os.replace(tmp_path, dst_path)
+        return True, ""
+    except urllib.error.HTTPError as exc:
+        return False, f"HTTP {exc.code}"
+    except urllib.error.URLError as exc:
+        return False, f"{exc.reason}"
+    except TimeoutError:
+        return False, f"timeout after {probe_timeout:.0f}s"
+    except Exception as exc:
+        return False, str(exc)
+    finally:
+        tmp_path.unlink(missing_ok=True)
+
+
 def ensure_macos_templates(
     godot_version: str,
     cache_dir: Path,
+    *,
+    arch: str = DEFAULT_ARCH,
+    custom_template_url: str = "",
+    custom_template_repo: str = "",
+    official_template_only: bool = False,
+    for_debug: bool = False,
+    probe_timeout: float = CUSTOM_TEMPLATE_PROBE_TIMEOUT_S,
+    urlopen_fn: Optional[Callable[..., Any]] = None,
 ) -> Path:
-    """Ensures `version.txt` and `macos.zip` exist in cache (reusing local install or Range-fetching TPZ)."""
+    """Ensures macOS export templates exist in cache, preferring slim custom template with official fallback."""
     tpl_ver = _template_version_dir(godot_version)
+
+    if not for_debug:
+        cand_urls = resolve_custom_macos_template_urls(
+            godot_version,
+            arch=arch,
+            custom_template_url=custom_template_url,
+            custom_template_repo=custom_template_repo,
+            official_template_only=official_template_only,
+        )
+        if cand_urls:
+            last_reason = "no candidate URL succeeded"
+            for cand_url in cand_urls:
+                url_tag = hashlib.sha256(cand_url.encode("utf-8")).hexdigest()[:12]
+                custom_dir = cache_dir / "custom_templates" / tpl_ver / url_tag
+                custom_zip = custom_dir / "macos.zip"
+                if _is_valid_zip_file(custom_zip):
+                    ver_file = custom_dir / "version.txt"
+                    if not ver_file.is_file():
+                        ver_file.write_text(f"{tpl_ver}\n", encoding="utf-8")
+                    print(
+                        f"  [Template] Using cached custom macOS template "
+                        f"({custom_zip.stat().st_size / 1048576:.2f} MiB) from {cand_url}"
+                    )
+                    return custom_dir
+                ok_custom, reason = _download_custom_template_zip(
+                    cand_url,
+                    custom_zip,
+                    probe_timeout=probe_timeout,
+                    urlopen_fn=urlopen_fn,
+                )
+                if ok_custom:
+                    ver_file = custom_dir / "version.txt"
+                    ver_file.write_text(f"{tpl_ver}\n", encoding="utf-8")
+                    print(
+                        f"  [Template] Downloaded custom macOS template "
+                        f"({custom_zip.stat().st_size / 1048576:.2f} MiB) from {cand_url}"
+                    )
+                    return custom_dir
+                last_reason = f"{cand_url}: {reason}"
+            print(
+                f"[Template] Custom template unavailable ({last_reason}), "
+                f"falling back to official Godot {godot_version} template"
+            )
+
     tpl_dir = cache_dir / "templates" / tpl_ver
     tpl_dir.mkdir(parents=True, exist_ok=True)
 
@@ -541,6 +681,7 @@ def thin_app_bundle(
             "app_bytes_after": app_bytes_before,
         }
 
+    any_thinned = False
     for exe_path in execs:
         tmp_path = exe_path.with_name(f".{exe_path.name}.thin.{norm_arch}.tmp")
         cmd = build_lipo_thin_cmd(exe_path, norm_arch, tmp_path, lipo_bin=lipo_bin)
@@ -548,11 +689,18 @@ def thin_app_bundle(
         try:
             res = run_cmd(cmd, capture_output=True, text=True, timeout=120)
             if res.returncode != 0 or not tmp_path.is_file():
+                combined_err = f"{res.stdout}\n{res.stderr}".lower()
+                if "must be a fat file" in combined_err:
+                    arch_res = run_cmd([lipo_bin, "-archs", str(exe_path)], capture_output=True, text=True, timeout=30)
+                    if arch_res.returncode == 0 and arch_res.stdout.strip().split() == [norm_arch]:
+                        print(f"  [Lipo] {exe_path.name} is already single-arch {norm_arch}; skipping thinning.")
+                        continue
                 raise RuntimeError(
                     f"lipo failed for {exe_path} (rc={res.returncode}):\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
                 )
             shutil.copymode(exe_path, tmp_path)
             os.replace(tmp_path, exe_path)
+            any_thinned = True
         finally:
             if tmp_path.exists():
                 tmp_path.unlink(missing_ok=True)
@@ -561,7 +709,7 @@ def thin_app_bundle(
     app_bytes_after = _dir_size_bytes(app_path)
     return {
         "arch": norm_arch,
-        "lipo_skipped": False,
+        "lipo_skipped": not any_thinned,
         "executables": [p.name for p in execs],
         "exec_bytes_before": exec_bytes_before,
         "exec_bytes_after": exec_bytes_after,
@@ -683,6 +831,23 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help=f"Godot release tag (default: {DEFAULT_GODOT_VERSION})",
     )
     parser.add_argument(
+        "--custom-template-url",
+        type=str,
+        default="",
+        help="Direct URL to a slim custom macOS template zip (overrides MAIVALLEY_CUSTOM_MACOS_TEMPLATE_URL)",
+    )
+    parser.add_argument(
+        "--custom-template-repo",
+        type=str,
+        default="",
+        help=f"GitHub owner/repo hosting godot-templates-<version> releases (default: {DEFAULT_CUSTOM_TEMPLATE_REPO})",
+    )
+    parser.add_argument(
+        "--official-template-only",
+        action="store_true",
+        help="Skip probing custom slim Godot export templates and use official Godot templates directly",
+    )
+    parser.add_argument(
         "--app-name",
         type=str,
         default=DEFAULT_APP_NAME,
@@ -748,12 +913,22 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         )
         sample_exec = app_path / "Contents" / "MacOS" / app_name
         lipo_cmd = build_lipo_thin_cmd(sample_exec, arch, sample_exec.with_name(f".{app_name}.thin.{arch}.tmp"))
+        custom_urls = resolve_custom_macos_template_urls(
+            args.godot_version,
+            arch=arch,
+            custom_template_url=args.custom_template_url,
+            custom_template_repo=args.custom_template_repo,
+            official_template_only=args.official_template_only,
+        )
         print("[MaiValley macOS Build] DRY RUN")
         print(f"  Godot version : {args.godot_version} (templates/{tpl_ver})")
         print(f"  Project ver   : {full_ver} (short={short_ver})")
         print(f"  Target arch   : {arch}")
         print(f"  App output    : {app_path}")
         print(f"  Zip output    : {'(disabled by --no-zip)' if args.no_zip else zip_path}")
+        print(
+            f"  Custom probes : {', '.join(custom_urls) if (custom_urls and not args.debug) else '(disabled; official template only)'}"
+        )
         print(f"  Template zip  : {tpl_zip_preview} ({'cached/local' if local_tpl_dir else 'will Range-fetch from TPZ'})")
         print(f"  Export flag   : {export_flag}")
         print(f"  Include filter: {INCLUDE_FILTER}")
@@ -766,7 +941,15 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ver_res = subprocess.run([godot_bin, "--version"], capture_output=True, text=True, timeout=30)
     print(f"[MaiValley macOS Build] Godot: {godot_bin} ({ver_res.stdout.strip()})")
 
-    tpl_dir = ensure_macos_templates(args.godot_version, cache_dir)
+    tpl_dir = ensure_macos_templates(
+        args.godot_version,
+        cache_dir,
+        arch=arch,
+        custom_template_url=args.custom_template_url,
+        custom_template_repo=args.custom_template_repo,
+        official_template_only=args.official_template_only,
+        for_debug=args.debug,
+    )
     out_dir.mkdir(parents=True, exist_ok=True)
     if app_path.exists():
         shutil.rmtree(app_path)

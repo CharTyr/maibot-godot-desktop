@@ -3,7 +3,10 @@
 
 from __future__ import annotations
 
+import contextlib
+import gzip
 import hashlib
+import io
 import json
 import os
 import re
@@ -11,8 +14,11 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import urllib.error
+import zipfile
 from pathlib import Path
 from typing import Dict, List
+from unittest import mock
 
 TOOLS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = TOOLS_DIR.parents[1]
@@ -55,6 +61,63 @@ def _parse_cf_headers(headers_text: str) -> Dict[str, Dict[str, str]]:
     return rules
 
 
+def _high_entropy_bytes(seed_tag: bytes, size: int) -> bytes:
+    """Generates deterministic incompressible pseudo-random bytes (unique 32-byte SHA-256 blocks)."""
+    out = bytearray()
+    idx = 0
+    while len(out) < size:
+        out.extend(hashlib.sha256(seed_tag + idx.to_bytes(4, "little")).digest())
+        idx += 1
+    return bytes(out[:size])
+
+
+def _compressible_bytes(seed_tag: bytes, size: int) -> bytes:
+    """Generates deterministic structured bytes that compress well under gzip-9 (like real WASM/PCK)."""
+    pattern = hashlib.sha256(seed_tag).digest() * 16  # 512 B repeating base
+    out = bytearray()
+    block_idx = 0
+    while len(out) < size:
+        need = min(65536, size - len(out))
+        # Mix mostly structured repeating patterns with small per-block markers.
+        marker = hashlib.sha256(seed_tag + block_idx.to_bytes(4, "little")).digest()
+        chunk = (marker + pattern * 128)[:need]
+        out.extend(chunk)
+        block_idx += 1
+    return bytes(out)
+
+
+def _make_valid_zip_bytes(entries: Dict[str, bytes]) -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for name, data in entries.items():
+            zf.writestr(name, data)
+    return buf.getvalue()
+
+
+class _FakeHttpResponse(io.BytesIO):
+    def __init__(self, data: bytes, status: int = 200) -> None:
+        super().__init__(data)
+        self.status = status
+
+    def __enter__(self) -> "_FakeHttpResponse":
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        self.close()
+
+
+# Minimal valid WebAssembly module exporting `add(i32, i32) -> i32`.
+MINIMAL_ADD_WASM = bytes(
+    [
+        0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00,  # magic + version
+        0x01, 0x07, 0x01, 0x60, 0x02, 0x7F, 0x7F, 0x01, 0x7F,  # type section: (i32, i32) -> i32
+        0x03, 0x02, 0x01, 0x00,  # function section: func 0 has type 0
+        0x07, 0x07, 0x01, 0x03, 0x61, 0x64, 0x64, 0x00, 0x00,  # export "add" -> func 0
+        0x0A, 0x09, 0x01, 0x07, 0x00, 0x20, 0x00, 0x20, 0x01, 0x6A, 0x0B,  # code: local.get 0, local.get 1, i32.add
+    ]
+)
+
+
 def _write_mock_export(out_dir: Path, wasm_bytes: bytes, pck_bytes: bytes) -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "index.html").write_text("<!doctype html><html><body>mock</body></html>\n", encoding="utf-8")
@@ -64,67 +127,81 @@ def _write_mock_export(out_dir: Path, wasm_bytes: bytes, pck_bytes: bytes) -> No
 
 
 class TestWebPagesChunkCache(unittest.TestCase):
-    def test_01_initial_build_real_size_budget_fingerprints_and_headers(self) -> None:
-        """Initial build with >20 MiB mock wasm & pck verifies fingerprints, v2 manifest, _headers, and <24 MiB cap."""
+    def test_01_v3_precompress_deterministic_single_part_and_headers(self) -> None:
+        """Default v3 build deterministically gzip-9 precompresses >20 MiB wasm/pck into single .gzp files."""
         with tempfile.TemporaryDirectory(prefix="mv_web_chunk_t1_") as td:
-            out_dir = Path(td) / "dist_v1"
-            wasm_bytes = _deterministic_bytes(b"wasm-v1", 21 * 1024 * 1024 + 123)  # > 20 MiB -> 2 parts (18 MiB + ~3 MiB)
-            pck_bytes = _deterministic_bytes(b"pck-v1", 20 * 1024 * 1024 + 456)  # > 20 MiB -> 2 parts
-            _write_mock_export(out_dir, wasm_bytes, pck_bytes)
+            root = Path(td)
+            out_dir_a = root / "dist_v1_a"
+            out_dir_b = root / "dist_v1_b"
+            wasm_bytes = _compressible_bytes(b"wasm-v1", 21 * 1024 * 1024 + 123)
+            pck_bytes = _compressible_bytes(b"pck-v1", 20 * 1024 * 1024 + 456)
+            _write_mock_export(out_dir_a, wasm_bytes, pck_bytes)
+            _write_mock_export(out_dir_b, wasm_bytes, pck_bytes)
 
-            manifest, (max_file, max_bytes, total_bytes) = bwp.finalize_web_dist(out_dir)
+            manifest_a, (max_file, max_bytes, total_bytes) = bwp.finalize_web_dist(out_dir_a)
+            manifest_b, _ = bwp.finalize_web_dist(out_dir_b)
 
-            # Originals removed, hard cap strictly < 24 MiB for every file in out_dir.
-            self.assertFalse((out_dir / "index.wasm").exists())
-            self.assertFalse((out_dir / "index.pck").exists())
-            self.assertGreater(total_bytes, len(wasm_bytes) + len(pck_bytes))
+            # Originals removed, compressed output far smaller than raw, hard cap strictly < 24 MiB.
+            self.assertFalse((out_dir_a / "index.wasm").exists())
+            self.assertFalse((out_dir_a / "index.pck").exists())
+            self.assertLess(total_bytes, (len(wasm_bytes) + len(pck_bytes)) // 4)
             self.assertLess(max_bytes, bwp.HARD_MAX_FILE_BYTES)
             self.assertTrue(max_file.startswith("chunks/"))
-            for fp in out_dir.rglob("*"):
+            for fp in out_dir_a.rglob("*"):
                 if fp.is_file():
                     self.assertLess(fp.stat().st_size, bwp.HARD_MAX_FILE_BYTES, f"File exceeds 24 MiB: {fp}")
 
-            # Manifest schema & content integrity.
-            self.assertEqual(manifest["version"], 2)
-            self.assertEqual(manifest["chunksDir"], "chunks")
-            self.assertEqual(manifest["retainedParts"], [])
-            self.assertEqual(set(manifest["files"].keys()), {"index.wasm", "index.pck"})
+            # Manifest v3 schema & deterministic content integrity.
+            self.assertEqual(manifest_a["version"], 3)
+            self.assertEqual(manifest_a["chunksDir"], "chunks")
+            self.assertEqual(manifest_a["retainedParts"], [])
+            self.assertEqual(set(manifest_a["files"].keys()), {"index.wasm", "index.pck"})
 
             for name, raw_bytes, expected_mime in (
                 ("index.wasm", wasm_bytes, "application/wasm"),
                 ("index.pck", pck_bytes, "application/octet-stream"),
             ):
-                entry = manifest["files"][name]
-                self.assertEqual(entry["mime"], expected_mime)
-                self.assertEqual(entry["size"], len(raw_bytes))
-                self.assertEqual(entry["totalBytes"], len(raw_bytes))
-                self.assertEqual(entry["sha256"], hashlib.sha256(raw_bytes).hexdigest())
-                self.assertEqual(len(entry["parts"]), 2)
+                entry_a = manifest_a["files"][name]
+                entry_b = manifest_b["files"][name]
+                self.assertEqual(entry_a["encoding"], "gzip")
+                self.assertEqual(entry_a["mime"], expected_mime)
+                self.assertEqual(entry_a["size"], len(raw_bytes))
+                self.assertEqual(entry_a["totalBytes"], len(raw_bytes))
+                self.assertGreater(entry_a["compressedBytes"], 0)
+                self.assertLess(entry_a["compressedBytes"], bwp.CHUNK_SIZE_BYTES)
+                self.assertEqual(entry_a["sha256"], hashlib.sha256(raw_bytes).hexdigest())
+                # Compressed <= 18 MiB -> single .gzp file without splitting!
+                self.assertEqual(len(entry_a["parts"]), 1)
 
-                reassembled = bytearray()
-                for idx, part in enumerate(entry["parts"]):
-                    part_path = out_dir / part["path"]
-                    self.assertTrue(part_path.is_file(), f"Missing chunk file {part_path}")
-                    chunk_data = part_path.read_bytes()
-                    part_sha = hashlib.sha256(chunk_data).hexdigest()
-                    self.assertEqual(part["size"], len(chunk_data))
-                    self.assertEqual(part["sha256"], part_sha)
-                    expected_rel = f"chunks/{name}.{idx:02d}.{part_sha[:12]}.part"
-                    self.assertEqual(part["path"], expected_rel)
-                    self.assertLess(len(chunk_data), bwp.HARD_MAX_FILE_BYTES)
-                    reassembled.extend(chunk_data)
-                self.assertEqual(bytes(reassembled), raw_bytes)
+                part_a = entry_a["parts"][0]
+                part_b = entry_b["parts"][0]
+                self.assertTrue(part_a["path"].endswith(".gzp"))
+                self.assertFalse(part_a["path"].endswith(".gz"))
+                # Deterministic mtime=0 gzip-9 guarantees 100% identical fingerprint and bytes across builds.
+                self.assertEqual(part_a, part_b)
+
+                gzp_bytes_a = (out_dir_a / part_a["path"]).read_bytes()
+                gzp_bytes_b = (out_dir_b / part_b["path"]).read_bytes()
+                self.assertEqual(gzp_bytes_a, gzp_bytes_b)
+                self.assertEqual(gzp_bytes_a[4:8], b"\x00\x00\x00\x00", "gzip header mtime must be 0")
+                self.assertEqual(part_a["size"], len(gzp_bytes_a))
+                self.assertEqual(entry_a["compressedBytes"], len(gzp_bytes_a))
+                part_sha = hashlib.sha256(gzp_bytes_a).hexdigest()
+                self.assertEqual(part_a["sha256"], part_sha)
+                self.assertEqual(part_a["path"], f"chunks/{name}.00.{part_sha[:12]}.gzp")
+                self.assertEqual(gzip.decompress(gzp_bytes_a), raw_bytes)
 
             # Differentiated _headers assertions.
-            headers_text = (out_dir / "_headers").read_text(encoding="utf-8")
+            headers_text = (out_dir_a / "_headers").read_text(encoding="utf-8")
             self.assertNotIn("Cross-Origin-Opener-Policy", headers_text)
             self.assertNotIn("Cross-Origin-Embedder-Policy", headers_text)
             self.assertNotIn("/*.part*", headers_text)
             rules = _parse_cf_headers(headers_text)
 
-            self.assertIn("/chunks/*", rules)
-            self.assertEqual(rules["/chunks/*"]["Cache-Control"], "public, max-age=31536000, immutable")
-            self.assertEqual(rules["/chunks/*"]["Content-Type"], "application/octet-stream")
+            for chunk_pat in ("/chunks/*", "/chunks/*.gzp"):
+                self.assertIn(chunk_pat, rules)
+                self.assertEqual(rules[chunk_pat]["Cache-Control"], "public, max-age=31536000, immutable")
+                self.assertEqual(rules[chunk_pat]["Content-Type"], "application/octet-stream")
 
             for entry_pat in ("/", "/index.html", "/chunks-manifest.json", "/maivalley-config.js", "/*.js"):
                 self.assertIn(entry_pat, rules)
@@ -135,11 +212,132 @@ class TestWebPagesChunkCache(unittest.TestCase):
                 )
                 self.assertNotIn("immutable", cc)
 
-    def test_02_incremental_rollout_retains_prev_and_evicts_gen_minus_2(self) -> None:
-        """Build 1 -> Build 2 (pck-only change) -> Build 3 verifies WASM reuse, prev retention & gen-2 eviction."""
-        split_th = 64 * 1024  # 64 KiB
-        chunk_sz = 48 * 1024  # 48 KiB -> 120 KiB files split into 3 parts (48 + 48 + 24 KiB)
+    def test_01b_v3_precompress_multipart_and_no_precompress_identity_mode(self) -> None:
+        """Compressed streams > chunk_size auto-split into multi-part .gzp; --no-precompress uses identity .part + wasm Content-Type."""
+        with tempfile.TemporaryDirectory(prefix="mv_web_chunk_t1b_") as td:
+            root = Path(td)
 
+            # A) Multi-part compressed stream (> chunk_size_bytes even after gzip-9).
+            out_multi = root / "dist_multi_gzp"
+            chunk_sz = 48 * 1024
+            # High-entropy bytes won't shrink much, forcing >= 3 .gzp parts.
+            wasm_small = _compressible_bytes(b"small-wasm", 100 * 1024)
+            pck_incompressible = _high_entropy_bytes(b"incompressible-pck", 130 * 1024)
+            _write_mock_export(out_multi, wasm_small, pck_incompressible)
+            m_multi, _ = bwp.finalize_web_dist(
+                out_multi,
+                precompress=True,
+                precompress_threshold_bytes=16 * 1024,
+                split_threshold_bytes=64 * 1024,
+                chunk_size_bytes=chunk_sz,
+            )
+            self.assertEqual(m_multi["version"], 3)
+            self.assertEqual(len(m_multi["files"]["index.wasm"]["parts"]), 1)
+            pck_entry = m_multi["files"]["index.pck"]
+            self.assertEqual(pck_entry["encoding"], "gzip")
+            self.assertGreaterEqual(len(pck_entry["parts"]), 2)
+            gz_concat = bytearray()
+            for idx, part in enumerate(pck_entry["parts"]):
+                self.assertTrue(part["path"].endswith(".gzp"))
+                self.assertLessEqual(part["size"], chunk_sz)
+                p_bytes = (out_multi / part["path"]).read_bytes()
+                self.assertEqual(len(p_bytes), part["size"])
+                self.assertEqual(part["path"], f"chunks/index.pck.{idx:02d}.{part['sha256'][:12]}.gzp")
+                gz_concat.extend(p_bytes)
+            self.assertEqual(len(gz_concat), pck_entry["compressedBytes"])
+            self.assertEqual(gzip.decompress(bytes(gz_concat)), pck_incompressible)
+
+            # B) --no-precompress identity mode (> 20 MiB) sets encoding="identity" and wasm .part Content-Type rule.
+            out_raw = root / "dist_identity"
+            wasm_big = _deterministic_bytes(b"wasm-raw", 21 * 1024 * 1024 + 123)
+            pck_big = _deterministic_bytes(b"pck-raw", 20 * 1024 * 1024 + 456)
+            _write_mock_export(out_raw, wasm_big, pck_big)
+            m_raw, (_, max_bytes, _) = bwp.finalize_web_dist(out_raw, precompress=False)
+            self.assertEqual(m_raw["version"], 3)
+            self.assertLess(max_bytes, bwp.HARD_MAX_FILE_BYTES)
+            for name, raw_bytes, expected_mime in (
+                ("index.wasm", wasm_big, "application/wasm"),
+                ("index.pck", pck_big, "application/octet-stream"),
+            ):
+                entry = m_raw["files"][name]
+                self.assertEqual(entry["encoding"], "identity")
+                self.assertEqual(entry["mime"], expected_mime)
+                self.assertEqual(entry["size"], len(raw_bytes))
+                self.assertEqual(entry["compressedBytes"], len(raw_bytes))
+                self.assertEqual(len(entry["parts"]), 2)
+                reassembled = bytearray()
+                for idx, part in enumerate(entry["parts"]):
+                    self.assertTrue(part["path"].endswith(".part"))
+                    chunk_data = (out_raw / part["path"]).read_bytes()
+                    part_sha = hashlib.sha256(chunk_data).hexdigest()
+                    self.assertEqual(part["path"], f"chunks/{name}.{idx:02d}.{part_sha[:12]}.part")
+                    reassembled.extend(chunk_data)
+                self.assertEqual(bytes(reassembled), raw_bytes)
+
+            headers_raw = (out_raw / "_headers").read_text(encoding="utf-8")
+            rules_raw = _parse_cf_headers(headers_raw)
+            self.assertIn("/chunks/index.wasm.*.part", rules_raw)
+            self.assertEqual(rules_raw["/chunks/index.wasm.*.part"]["Content-Type"], "application/wasm")
+            self.assertEqual(
+                rules_raw["/chunks/index.wasm.*.part"]["Cache-Control"],
+                "public, max-age=31536000, immutable",
+            )
+            self.assertIn("! Content-Type", headers_raw)
+
+    def test_02_incremental_rollout_retains_prev_and_evicts_gen_minus_2(self) -> None:
+        """Build 1 -> Build 2 (pck-only change) -> Build 3 verifies WASM reuse, prev retention & gen-2 eviction for both gzip and identity modes."""
+        split_th = 64 * 1024  # 64 KiB
+        chunk_sz = 48 * 1024  # 48 KiB
+
+        # 1) Default v3 gzip-9 precompressed two-generation rollout
+        wasm_g = _compressible_bytes(b"wasm-gz-stable", 180 * 1024)
+        pck_g1 = _compressible_bytes(b"pck-gz-v1", 180 * 1024)
+        pck_g2 = _compressible_bytes(b"pck-gz-v2", 180 * 1024)
+        pck_g3 = _compressible_bytes(b"pck-gz-v3", 180 * 1024)
+
+        with tempfile.TemporaryDirectory(prefix="mv_web_chunk_t2_gz_") as td:
+            root = Path(td)
+            d1, d2, d3 = root / "g1", root / "g2", root / "g3"
+            _write_mock_export(d1, wasm_g, pck_g1)
+            m1, _ = bwp.finalize_web_dist(d1, precompress_threshold_bytes=16 * 1024, split_threshold_bytes=split_th, chunk_size_bytes=chunk_sz)
+            wasm_p1 = [(p["path"], p["sha256"]) for p in m1["files"]["index.wasm"]["parts"]]
+            pck_p1 = [(p["path"], p["sha256"]) for p in m1["files"]["index.pck"]["parts"]]
+            self.assertTrue(all(p[0].endswith(".gzp") for p in wasm_p1 + pck_p1))
+
+            _write_mock_export(d2, wasm_g, pck_g2)
+            m2, _ = bwp.finalize_web_dist(
+                d2,
+                prev_chunks_dir=d1,
+                retain_prev_chunks=True,
+                precompress_threshold_bytes=16 * 1024,
+                split_threshold_bytes=split_th,
+                chunk_size_bytes=chunk_sz,
+            )
+            wasm_p2 = [(p["path"], p["sha256"]) for p in m2["files"]["index.wasm"]["parts"]]
+            pck_p2 = [(p["path"], p["sha256"]) for p in m2["files"]["index.pck"]["parts"]]
+            self.assertEqual(wasm_p2, wasm_p1)
+            self.assertNotEqual(pck_p2, pck_p1)
+            self.assertEqual({p["path"] for p in m2["retainedParts"]}, {p[0] for p in pck_p1})
+            for rel_p, _ in pck_p1:
+                self.assertTrue((d2 / rel_p).is_file())
+
+            _write_mock_export(d3, wasm_g, pck_g3)
+            m3, _ = bwp.finalize_web_dist(
+                d3,
+                prev_chunks_dir=d2,
+                retain_prev_chunks=True,
+                precompress_threshold_bytes=16 * 1024,
+                split_threshold_bytes=split_th,
+                chunk_size_bytes=chunk_sz,
+            )
+            self.assertEqual([(p["path"], p["sha256"]) for p in m3["files"]["index.wasm"]["parts"]], wasm_p1)
+            self.assertEqual({p["path"] for p in m3["retainedParts"]}, {p[0] for p in pck_p2})
+            for rel_p, _ in pck_p2:
+                self.assertTrue((d3 / rel_p).is_file())
+            for rel_p, _ in pck_p1:
+                self.assertFalse((d3 / rel_p).exists(), f"Gen N-2 .gzp chunk must be evicted: {rel_p}")
+
+        # 2) Identity (--no-precompress) partial-chunk reuse & two-generation rollout
         wasm_v1 = _deterministic_bytes(b"wasm-engine-stable", 120 * 1024)
         pck_v1 = _deterministic_bytes(b"pck-content-v1", 120 * 1024)
         # In v2, keep first 48 KiB identical to v1 and mutate later parts so we verify both unchanged & changed parts.
@@ -157,6 +355,7 @@ class TestWebPagesChunkCache(unittest.TestCase):
             _write_mock_export(dist_v1, wasm_v1, pck_v1)
             m1, _ = bwp.finalize_web_dist(
                 dist_v1,
+                precompress=False,
                 split_threshold_bytes=split_th,
                 chunk_size_bytes=chunk_sz,
             )
@@ -171,6 +370,7 @@ class TestWebPagesChunkCache(unittest.TestCase):
                 dist_v2,
                 prev_chunks_dir=dist_v1,
                 retain_prev_chunks=True,
+                precompress=False,
                 split_threshold_bytes=split_th,
                 chunk_size_bytes=chunk_sz,
             )
@@ -200,6 +400,7 @@ class TestWebPagesChunkCache(unittest.TestCase):
                 dist_v3,
                 prev_chunks_dir=dist_v2,
                 retain_prev_chunks=True,
+                precompress=False,
                 split_threshold_bytes=split_th,
                 chunk_size_bytes=chunk_sz,
             )
@@ -357,13 +558,14 @@ class TestWebPagesChunkCache(unittest.TestCase):
             cap_v1 = root / "cap_v1"
             cap_v2 = root / "cap_v2"
             _write_mock_export(cap_v1, wasm, pck)
-            bwp.finalize_web_dist(cap_v1, split_threshold_bytes=split_th, chunk_size_bytes=chunk_sz)
+            bwp.finalize_web_dist(cap_v1, precompress=False, split_threshold_bytes=split_th, chunk_size_bytes=chunk_sz)
             _write_mock_export(cap_v2, wasm, _deterministic_bytes(b"guard-pck-v2", 100 * 1024))
             (cap_v2 / "index.particle.js").write_text("// keep me\n", encoding="utf-8")
             m_cap, _ = bwp.finalize_web_dist(
                 cap_v2,
                 prev_chunks_dir=cap_v1,
                 retain_prev_chunks=True,
+                precompress=False,
                 max_retained_chunks=1,  # pck needs 3 parts -> skipped atomically
                 split_threshold_bytes=split_th,
                 chunk_size_bytes=chunk_sz,
@@ -372,7 +574,7 @@ class TestWebPagesChunkCache(unittest.TestCase):
             self.assertTrue((cap_v2 / "index.particle.js").is_file())
 
     def test_05_shell_html_manifest_parser_and_streaming_reassembler_via_node(self) -> None:
-        """Executes the real chunk runtime extracted from valley/web/shell.html under Node.js."""
+        """Executes the real chunk runtime extracted from valley/web/shell.html under Node.js, including gzip-9 + WebAssembly.instantiateStreaming."""
         shell_src = SHELL_HTML_PATH.read_text(encoding="utf-8")
         # Confirm shell.html explicitly fetches chunks-manifest.json with cache: 'no-cache'.
         self.assertRegex(
@@ -389,9 +591,36 @@ class TestWebPagesChunkCache(unittest.TestCase):
         self.assertIsNotNone(m, "shell.html must contain // <mv-chunk-runtime:start>..end markers")
         runtime_js = m.group(1)
 
+        wasm_gz_bytes = bwp.gzip_compress_deterministic_bytes(MINIMAL_ADD_WASM)
+        pck_raw = _compressible_bytes(b"node-pck-multi", 128 * 1024)
+        pck_gz = bwp.gzip_compress_deterministic_bytes(pck_raw)
+        # Split pck_gz into 3 uneven parts to exercise multi-part gzip streaming concatenation.
+        cut1 = len(pck_gz) // 3
+        cut2 = (len(pck_gz) * 2) // 3
+        pck_gz_parts = [pck_gz[:cut1], pck_gz[cut1:cut2], pck_gz[cut2:]]
+        # Corrupt gzip payload of the exact same length as wasm_gz_bytes (flip payload bytes inside deflate body).
+        corrupt_gz = bytearray(wasm_gz_bytes)
+        corrupt_gz[len(corrupt_gz) // 2] ^= 0xFF
+        corrupt_gz[-1] ^= 0x55
+        corrupt_gz_bytes = bytes(corrupt_gz)
+
+        payload_json = json.dumps(
+            {
+                "wasmRaw": list(MINIMAL_ADD_WASM),
+                "wasmGz": list(wasm_gz_bytes),
+                "corruptGz": list(corrupt_gz_bytes),
+                "pckRawSha": hashlib.sha256(pck_raw).hexdigest(),
+                "pckRawLen": len(pck_raw),
+                "pckGzLen": len(pck_gz),
+                "pckGzParts": [list(p) for p in pck_gz_parts],
+            }
+        )
+
         node_script = f"""
 'use strict';
 const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
+const FIXTURE = {payload_json};
 const pageBaseUrl = new URL('https://maivalley.example/');
 let nativeFetch = async () => {{ throw new Error('unused'); }};
 
@@ -402,9 +631,13 @@ async function run() {{
   const partB = new Uint8Array([0xaa, 0xbb, 0xcc, 0xdd, 0xee]);
   const expectedAll = new Uint8Array([...partA, ...partB]);
 
+  const wasmGz = new Uint8Array(FIXTURE.wasmGz);
+  const corruptGz = new Uint8Array(FIXTURE.corruptGz);
+  const pckGzParts = FIXTURE.pckGzParts.map((arr) => new Uint8Array(arr));
+
   function makeChunkedBody(bytes) {{
     // Split into 2 tiny stream reads to exercise ReadableStream multi-pull streaming.
-    const mid = Math.floor(bytes.length / 2);
+    const mid = Math.max(1, Math.floor(bytes.length / 2));
     let step = 0;
     return new ReadableStream({{
       pull(controller) {{
@@ -413,7 +646,9 @@ async function run() {{
           controller.enqueue(bytes.slice(0, mid));
         }} else if (step === 1) {{
           step = 2;
-          controller.enqueue(bytes.slice(mid));
+          if (mid < bytes.length) {{
+            controller.enqueue(bytes.slice(mid));
+          }}
         }} else {{
           controller.close();
         }}
@@ -427,16 +662,188 @@ async function run() {{
     'https://maivalley.example/index.wasm.part00': partA,
     'https://maivalley.example/index.wasm.part01': partB,
     'https://maivalley.example/chunks/truncated.part': partB.slice(0, 2),
+    'https://maivalley.example/chunks/index.wasm.00.aaaaaaaaaaaa.gzp': wasmGz,
+    'https://maivalley.example/chunks/index.wasm.00.corrupt000000.gzp': corruptGz,
+    'https://maivalley.example/chunks/index.wasm.00.short0000000.gzp': wasmGz.slice(0, Math.max(1, wasmGz.length - 5)),
+    'https://maivalley.example/chunks/index.pck.00.p00000000000.gzp': pckGzParts[0],
+    'https://maivalley.example/chunks/index.pck.01.p11111111111.gzp': pckGzParts[1],
+    'https://maivalley.example/chunks/index.pck.02.p22222222222.gzp': pckGzParts[2],
   }};
 
   async function mockFetch(url) {{
     if (Object.prototype.hasOwnProperty.call(mockStore, url)) {{
-      return new Response(makeChunkedBody(mockStore[url]), {{ status: 200 }});
+      return new Response(makeChunkedBody(mockStore[url]), {{
+        status: 200,
+        headers: {{ 'Content-Type': 'application/octet-stream' }},
+      }});
     }}
     return new Response('Not Found', {{ status: 404 }});
   }}
 
-  // 1) New v2 manifest format (object parts with path, size, sha256)
+  // 1) v3 gzip-9 real minimal .wasm -> createChunkedResponse -> WebAssembly.instantiateStreaming()!
+  const v3Manifest = {{
+    version: 3,
+    files: {{
+      'index.wasm': {{
+        encoding: 'gzip',
+        mime: 'application/wasm',
+        size: FIXTURE.wasmRaw.length,
+        totalBytes: FIXTURE.wasmRaw.length,
+        compressedBytes: wasmGz.byteLength,
+        sha256: 'wasm-sha',
+        parts: [
+          {{ path: 'chunks/index.wasm.00.aaaaaaaaaaaa.gzp', size: wasmGz.byteLength, sha256: 'aaa' }},
+        ],
+      }},
+      'index.pck': {{
+        encoding: 'gzip',
+        mime: 'application/octet-stream',
+        size: FIXTURE.pckRawLen,
+        totalBytes: FIXTURE.pckRawLen,
+        compressedBytes: FIXTURE.pckGzLen,
+        sha256: FIXTURE.pckRawSha,
+        parts: [
+          {{ path: 'chunks/index.pck.00.p00000000000.gzp', size: pckGzParts[0].byteLength, sha256: 'p0' }},
+          {{ path: 'chunks/index.pck.01.p11111111111.gzp', size: pckGzParts[1].byteLength, sha256: 'p1' }},
+          {{ path: 'chunks/index.pck.02.p22222222222.gzp', size: pckGzParts[2].byteLength, sha256: 'p2' }},
+        ],
+      }},
+    }},
+  }};
+  const parsedV3 = parseChunksManifest(v3Manifest);
+  assert.equal(parsedV3.version, 3);
+  assert.equal(parsedV3.totalBytes, FIXTURE.wasmRaw.length + FIXTURE.pckRawLen);
+  assert.equal(parsedV3.totalCompressedBytes, wasmGz.byteLength + FIXTURE.pckGzLen);
+
+  const wasmProgress = [];
+  const respWasmGz = createChunkedResponse('index.wasm', parsedV3.files['index.wasm'], {{}}, 'index.wasm', {{
+    fetchFn: mockFetch,
+    baseUrl: pageBaseUrl,
+    onProgress: (loaded, total) => wasmProgress.push([loaded, total]),
+  }});
+  assert.equal(respWasmGz.headers.get('content-type'), 'application/wasm');
+  assert.equal(respWasmGz.headers.get('content-length'), String(FIXTURE.wasmRaw.length));
+  const wasmResult = await WebAssembly.instantiateStreaming(Promise.resolve(respWasmGz));
+  assert.equal(wasmResult.instance.exports.add(2, 3), 5);
+  assert.equal(wasmResult.instance.exports.add(19, 23), 42);
+  assert.ok(wasmProgress.length >= 1);
+  assert.equal(wasmProgress[wasmProgress.length - 1][0], wasmGz.byteLength);
+  assert.equal(wasmProgress[wasmProgress.length - 1][1], wasmGz.byteLength);
+
+  // 2) v3 multi-part gzip-9 .pck -> exact byte-for-byte decompression + wire progress tracking
+  const pckProgress = [];
+  const respPckGz = createChunkedResponse('index.pck', parsedV3.files['index.pck'], {{}}, 'index.pck', {{
+    fetchFn: mockFetch,
+    baseUrl: pageBaseUrl,
+    onProgress: (loaded, total) => pckProgress.push([loaded, total]),
+  }});
+  assert.equal(respPckGz.headers.get('content-type'), 'application/octet-stream');
+  assert.equal(respPckGz.headers.get('content-length'), String(FIXTURE.pckRawLen));
+  const gotPck = new Uint8Array(await respPckGz.arrayBuffer());
+  assert.equal(gotPck.byteLength, FIXTURE.pckRawLen);
+  const gotPckSha = crypto.createHash('sha256').update(gotPck).digest('hex');
+  assert.equal(gotPckSha, FIXTURE.pckRawSha);
+  assert.equal(pckProgress[pckProgress.length - 1][0], FIXTURE.pckGzLen);
+  assert.equal(pckProgress[pckProgress.length - 1][1], FIXTURE.pckGzLen);
+  for (let i = 1; i < pckProgress.length; i++) {{
+    assert.ok(pckProgress[i][0] >= pckProgress[i - 1][0], 'wire progress must be monotonic');
+  }}
+
+  // 3) Gzip error cases: truncated wire stream, corrupted gzip bytes, and decompressed length mismatch
+  let errCaptured = null;
+  const respGzTruncated = createChunkedResponse('index.wasm', {{
+    encoding: 'gzip',
+    mime: 'application/wasm',
+    size: FIXTURE.wasmRaw.length,
+    compressedBytes: wasmGz.byteLength,
+    parts: [{{ path: 'chunks/index.wasm.00.short0000000.gzp', size: wasmGz.byteLength }}],
+  }}, {{}}, 'index.wasm', {{
+    fetchFn: mockFetch,
+    baseUrl: pageBaseUrl,
+    onChunkError: (e) => {{ errCaptured = e; }},
+  }});
+  await assert.rejects(respGzTruncated.arrayBuffer(), (err) => {{
+    assert.match(err.message, /校验失败/);
+    assert.match(err.message, /重新加载/);
+    return true;
+  }});
+  assert.ok(errCaptured && /重新加载/.test(errCaptured.message));
+
+  errCaptured = null;
+  const respGzCorrupt = createChunkedResponse('index.wasm', {{
+    encoding: 'gzip',
+    mime: 'application/wasm',
+    size: FIXTURE.wasmRaw.length,
+    compressedBytes: corruptGz.byteLength,
+    parts: [{{ path: 'chunks/index.wasm.00.corrupt000000.gzp', size: corruptGz.byteLength }}],
+  }}, {{}}, 'index.wasm', {{
+    fetchFn: mockFetch,
+    baseUrl: pageBaseUrl,
+    onChunkError: (e) => {{ errCaptured = e; }},
+  }});
+  await assert.rejects(respGzCorrupt.arrayBuffer(), (err) => {{
+    assert.match(err.message, /流式解压失败/);
+    assert.match(err.message, /重新加载/);
+    return true;
+  }});
+  assert.ok(errCaptured && /流式解压失败/.test(errCaptured.message));
+
+  // Valid gzip stream, but manifest claims a larger uncompressed size -> flush verifier rejects.
+  errCaptured = null;
+  const respDecompShort = createChunkedResponse('index.wasm', {{
+    encoding: 'gzip',
+    mime: 'application/wasm',
+    size: FIXTURE.wasmRaw.length + 10,
+    compressedBytes: wasmGz.byteLength,
+    parts: [{{ path: 'chunks/index.wasm.00.aaaaaaaaaaaa.gzp', size: wasmGz.byteLength }}],
+  }}, {{}}, 'index.wasm', {{
+    fetchFn: mockFetch,
+    baseUrl: pageBaseUrl,
+    onChunkError: (e) => {{ errCaptured = e; }},
+  }});
+  await assert.rejects(respDecompShort.arrayBuffer(), (err) => {{
+    assert.match(err.message, /解压后字节数校验失败/);
+    assert.match(err.message, /重新加载/);
+    return true;
+  }});
+  assert.ok(errCaptured && /解压后字节数校验失败/.test(errCaptured.message));
+
+  // Valid gzip stream, but manifest claims a smaller uncompressed size -> transform overflow verifier rejects.
+  const respDecompOverflow = createChunkedResponse('index.wasm', {{
+    encoding: 'gzip',
+    mime: 'application/wasm',
+    size: Math.max(1, FIXTURE.wasmRaw.length - 5),
+    compressedBytes: wasmGz.byteLength,
+    parts: [{{ path: 'chunks/index.wasm.00.aaaaaaaaaaaa.gzp', size: wasmGz.byteLength }}],
+  }}, {{}}, 'index.wasm', {{
+    fetchFn: mockFetch,
+    baseUrl: pageBaseUrl,
+  }});
+  await assert.rejects(respDecompOverflow.arrayBuffer(), (err) => {{
+    assert.match(err.message, /解压后字节数超出清单声明/);
+    assert.match(err.message, /重新加载/);
+    return true;
+  }});
+
+  // Missing DecompressionStream -> clear Chinese browser upgrade prompt
+  const savedDS = globalThis.DecompressionStream;
+  try {{
+    globalThis.DecompressionStream = undefined;
+    assert.throws(() => {{
+      createChunkedResponse('index.wasm', parsedV3.files['index.wasm'], {{}}, 'index.wasm', {{
+        fetchFn: mockFetch,
+        baseUrl: pageBaseUrl,
+      }});
+    }}, (err) => {{
+      assert.match(err.message, /DecompressionStream/);
+      assert.match(err.message, /升级/);
+      return true;
+    }});
+  }} finally {{
+    globalThis.DecompressionStream = savedDS;
+  }}
+
+  // 4) Backward compatibility: v2 manifest format (object parts with path, size, sha256, no encoding)
   const v2Manifest = {{
     version: 2,
     files: {{
@@ -454,6 +861,8 @@ async function run() {{
   }};
   const parsedV2 = parseChunksManifest(v2Manifest);
   assert.equal(parsedV2.totalBytes, expectedAll.byteLength);
+  assert.equal(parsedV2.totalCompressedBytes, expectedAll.byteLength);
+  assert.equal(parsedV2.files['index.wasm'].encoding, 'identity');
   const respV2 = createChunkedResponse('index.wasm', parsedV2.files['index.wasm'], {{}}, 'index.wasm', {{
     fetchFn: mockFetch,
     baseUrl: pageBaseUrl,
@@ -463,7 +872,7 @@ async function run() {{
   const gotV2 = new Uint8Array(await respV2.arrayBuffer());
   assert.deepEqual(gotV2, expectedAll);
 
-  // 2) v2 alternate object format using `file` property
+  // 5) v2 alternate object format using `file` property
   const v2Alt = parseChunksManifest({{
     version: 2,
     files: {{
@@ -483,7 +892,7 @@ async function run() {{
   assert.equal(respV2Alt.headers.get('content-type'), 'application/wasm');
   assert.deepEqual(new Uint8Array(await respV2Alt.arrayBuffer()), expectedAll);
 
-  // 3) Legacy v1 manifest format (string array `.partNN` + totalBytes)
+  // 6) Legacy v1 manifest format (string array `.partNN` + totalBytes)
   const v1Parsed = parseChunksManifest({{
     version: 1,
     files: {{
@@ -494,6 +903,7 @@ async function run() {{
       }},
     }},
   }});
+  assert.equal(v1Parsed.files['index.wasm'].encoding, 'identity');
   const respV1 = createChunkedResponse('index.wasm', v1Parsed.files['index.wasm'], {{}}, 'index.wasm', {{
     fetchFn: mockFetch,
     baseUrl: pageBaseUrl,
@@ -501,7 +911,7 @@ async function run() {{
   assert.equal(respV1.headers.get('content-type'), 'application/wasm');
   assert.deepEqual(new Uint8Array(await respV1.arrayBuffer()), expectedAll);
 
-  // 4) 404 version-drift error -> clear Chinese retry prompt
+  // 7) 404 version-drift error -> clear Chinese retry prompt
   let capturedErr = null;
   const resp404 = createChunkedResponse('index.wasm', {{
     mime: 'application/wasm',
@@ -520,7 +930,7 @@ async function run() {{
   }});
   assert.ok(capturedErr && /重新加载/.test(capturedErr.message));
 
-  // 5) Per-part size mismatch error -> clear Chinese retry prompt
+  // 8) Per-part size mismatch error -> clear Chinese retry prompt
   const respPartMismatch = createChunkedResponse('index.wasm', {{
     mime: 'application/wasm',
     size: expectedAll.byteLength,
@@ -538,7 +948,7 @@ async function run() {{
     return true;
   }});
 
-  // 6) Total bytes mismatch error (legacy v1 without per-part sizes) -> clear Chinese retry prompt
+  // 9) Total bytes mismatch error (legacy v1 without per-part sizes) -> clear Chinese retry prompt
   const respTotalMismatch = createChunkedResponse('index.wasm', {{
     mime: 'application/wasm',
     totalBytes: expectedAll.byteLength + 100,
@@ -631,6 +1041,130 @@ run().catch((err) => {{
             fp = footsteps_dir / name
             self.assertTrue(fp.is_file() and fp.stat().st_size > 20, f"Missing or tiny .fstep: {fp}")
             self.assertEqual(fp.read_bytes()[:4], b"MVFS", f"Invalid MVFS magic in {fp}")
+
+    def test_07_custom_web_template_priority_and_404_fallback_offline(self) -> None:
+        """Offline verification of slim custom Web template priority, caching, and safe 404/corrupt fallback to official 4.7.2."""
+        # URL resolution precedence & --official-template-only
+        with mock.patch.dict(os.environ, {}, clear=False):
+            for k in (
+                "MAIVALLEY_CUSTOM_WEB_TEMPLATE_URL",
+                "MAIVALLEY_CUSTOM_TEMPLATE_URL",
+                "MAIVALLEY_CUSTOM_TEMPLATE_REPO",
+                "MAIVALLEY_OFFICIAL_TEMPLATE_ONLY",
+            ):
+                os.environ.pop(k, None)
+            self.assertEqual(
+                bwp.resolve_custom_web_template_url("4.7.2-stable"),
+                "https://github.com/Majowaveon/MaiValley/releases/download/godot-templates-4.7.2-stable/web_nothreads_release.zip",
+            )
+            self.assertEqual(
+                bwp.resolve_custom_web_template_url("4.7.2-stable", custom_template_repo="acme/custom-repo"),
+                "https://github.com/acme/custom-repo/releases/download/godot-templates-4.7.2-stable/web_nothreads_release.zip",
+            )
+            self.assertEqual(
+                bwp.resolve_custom_web_template_url("4.7.2-stable", official_template_only=True),
+                "",
+            )
+            os.environ["MAIVALLEY_CUSTOM_TEMPLATE_URL"] = "https://cdn.example/common.zip"
+            self.assertEqual(bwp.resolve_custom_web_template_url("4.7.2-stable"), "https://cdn.example/common.zip")
+            os.environ["MAIVALLEY_CUSTOM_WEB_TEMPLATE_URL"] = "https://cdn.example/web-specific.zip"
+            self.assertEqual(
+                bwp.resolve_custom_web_template_url("4.7.2-stable"),
+                "https://cdn.example/web-specific.zip",
+            )
+            self.assertEqual(
+                bwp.resolve_custom_web_template_url("4.7.2-stable", custom_template_url="https://cdn.example/cli.zip"),
+                "https://cdn.example/cli.zip",
+            )
+
+        custom_zip_bytes = _make_valid_zip_bytes({"godot.wasm": MINIMAL_ADD_WASM, "godot.js": b"// slim web"})
+        official_rel_bytes = _make_valid_zip_bytes({"godot.wasm": b"OFFICIAL_RELEASE"})
+        official_dbg_bytes = _make_valid_zip_bytes({"godot.wasm": b"OFFICIAL_DEBUG"})
+
+        with tempfile.TemporaryDirectory(prefix="mv_web_tpl_t7_") as td:
+            cache_dir = Path(td) / "cache"
+            # Pre-seed official cache to verify offline fallback never touches the network.
+            official_dir = cache_dir / "templates" / "4.7.2.stable"
+            official_dir.mkdir(parents=True)
+            (official_dir / "version.txt").write_text("4.7.2.stable\n", encoding="utf-8")
+            (official_dir / "web_nothreads_release.zip").write_bytes(official_rel_bytes)
+            (official_dir / "web_nothreads_debug.zip").write_bytes(official_dbg_bytes)
+
+            # 1) Custom template available -> downloaded with short timeout and preferred over official!
+            calls: List[tuple] = []
+
+            def fake_urlopen_ok(req, timeout=None):
+                calls.append((req.full_url, timeout))
+                return _FakeHttpResponse(custom_zip_bytes, status=200)
+
+            with mock.patch.object(bwp, "_native_godot_template_dirs", return_value=[]):
+                tpl_dir = bwp.ensure_web_templates(
+                    "4.7.2-stable",
+                    cache_dir,
+                    custom_template_url="https://cdn.example/slim/web_nothreads_release.zip",
+                    urlopen_fn=fake_urlopen_ok,
+                )
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(calls[0][0], "https://cdn.example/slim/web_nothreads_release.zip")
+            self.assertLessEqual(calls[0][1], bwp.CUSTOM_TEMPLATE_PROBE_TIMEOUT_S)
+            self.assertNotEqual(tpl_dir, official_dir)
+            self.assertEqual((tpl_dir / "web_nothreads_release.zip").read_bytes(), custom_zip_bytes)
+            self.assertTrue((tpl_dir / "web_nothreads_debug.zip").is_file())
+            self.assertEqual((tpl_dir / "version.txt").read_text(encoding="utf-8").strip(), "4.7.2.stable")
+
+            # Second call reuses cached custom template without re-downloading.
+            with mock.patch.object(bwp, "_native_godot_template_dirs", return_value=[]):
+                tpl_dir_2 = bwp.ensure_web_templates(
+                    "4.7.2-stable",
+                    cache_dir,
+                    custom_template_url="https://cdn.example/slim/web_nothreads_release.zip",
+                    urlopen_fn=lambda *a, **kw: (_ for _ in ()).throw(AssertionError("should reuse cache")),
+                )
+            self.assertEqual(tpl_dir_2, tpl_dir)
+
+            # 2) HTTP 404 on custom template -> prints exact fallback line & seamlessly returns official 4.7.2 dir!
+            def fake_urlopen_404(req, timeout=None):
+                raise urllib.error.HTTPError(req.full_url, 404, "Not Found", hdrs=None, fp=None)
+
+            buf = io.StringIO()
+            with mock.patch.object(bwp, "_native_godot_template_dirs", return_value=[]):
+                with contextlib.redirect_stdout(buf):
+                    fallback_dir = bwp.ensure_web_templates(
+                        "4.7.2-stable",
+                        cache_dir,
+                        custom_template_url="https://cdn.example/missing/web_nothreads_release.zip",
+                        urlopen_fn=fake_urlopen_404,
+                    )
+            self.assertEqual(fallback_dir, official_dir)
+            self.assertEqual((fallback_dir / "web_nothreads_release.zip").read_bytes(), official_rel_bytes)
+            self.assertIn(
+                "[Template] Custom template unavailable (HTTP 404), falling back to official Godot 4.7.2-stable template",
+                buf.getvalue(),
+            )
+
+            # 3) Corrupt non-zip payload -> cleanly discarded & falls back to official template!
+            buf_corrupt = io.StringIO()
+            with mock.patch.object(bwp, "_native_godot_template_dirs", return_value=[]):
+                with contextlib.redirect_stdout(buf_corrupt):
+                    fallback_corrupt = bwp.ensure_web_templates(
+                        "4.7.2-stable",
+                        cache_dir,
+                        custom_template_url="https://cdn.example/corrupt/web_nothreads_release.zip",
+                        urlopen_fn=lambda req, timeout=None: _FakeHttpResponse(b"not-a-zip", status=200),
+                    )
+            self.assertEqual(fallback_corrupt, official_dir)
+            self.assertIn("falling back to official Godot 4.7.2-stable template", buf_corrupt.getvalue())
+
+            # 4) --official-template-only skips probing custom template altogether.
+            with mock.patch.object(bwp, "_native_godot_template_dirs", return_value=[]):
+                official_only_dir = bwp.ensure_web_templates(
+                    "4.7.2-stable",
+                    cache_dir,
+                    custom_template_url="https://cdn.example/unused.zip",
+                    official_template_only=True,
+                    urlopen_fn=lambda *a, **kw: (_ for _ in ()).throw(AssertionError("must not probe custom")),
+                )
+            self.assertEqual(official_only_dir, official_dir)
 
 
 if __name__ == "__main__":

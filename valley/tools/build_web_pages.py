@@ -3,23 +3,29 @@
 
 Works identically on local macOS dev machines and Cloudflare Pages Linux build containers:
   1. Locates Godot 4.7.2 (or downloads official Linux binary when CF_PAGES=1 / --install-godot-if-missing).
-  2. Fetches ONLY `version.txt` + `web_nothreads_release.zip` + `web_nothreads_debug.zip` (~20 MiB total)
-     from Godot's 1.28 GB `.tpz` via HTTP 206 Range ZIP/ZIP64 Central Directory extraction (with automatic
-     cleanup & full-stream fallback on any Range/ZIP error).
+  2. Automatically prefers slim custom Web export templates (from `--custom-template-url`,
+     `MAIVALLEY_CUSTOM_WEB_TEMPLATE_URL`, or GitHub Releases of `--custom-template-repo`, default
+     `Majowaveon/MaiValley`, with an 8s probe timeout and automatic fallback to official Godot
+     `4.7.2-stable` templates fetched via HTTP 206 Range ZIP/ZIP64 Central Directory extraction).
   3. Temporarily writes deterministic `valley/godot/export_presets.cfg` (threads=false, custom shell,
      exclude_filter="tools/*") and restores/removes it in `finally` so git working tree stays spotless.
   4. Exports to `valley/web-dist/` (or `--out-dir`), wires safe `Module["syncFS"]` into `index.js`,
-     splits any file > 20 MiB into 18 MiB content-fingerprinted `chunks/<file>.<idx2>.<sha12>.part`
-     chunks + `chunks-manifest.json` (v2, with optional 1-generation previous-chunk retention for
-     zero-downtime rollout), hard-asserts every output file is strictly < 24 MiB (Cloudflare Pages
-     25 MiB cap), and writes `maivalley-config.js` + differentiated Cloudflare Pages `_headers`
-     (1-year immutable for `/chunks/*`, `no-cache, must-revalidate` for entry files, no COOP/COEP).
+     deterministically precompresses `.wasm` / `.pck` assets (`>= 1 MiB`) with `gzip` level 9
+     (`mtime=0`) into content-fingerprinted `chunks/<file>.<idx2>.<sha12>.gzp` (single file when
+     `<= 18 MiB`, multi-part `.gzp` if larger; opt-out via `--no-precompress` for `.part` identity
+     chunks), writes `chunks-manifest.json` (v3, backward-compatible with v1/v2 + 1-generation
+     previous-chunk retention for zero-downtime rollout), hard-asserts every output file is strictly
+     < 24 MiB (Cloudflare Pages 25 MiB cap), and writes `maivalley-config.js` + differentiated
+     Cloudflare Pages `_headers` (1-year immutable for `/chunks/*`, `no-cache, must-revalidate` for
+     entry files, no COOP/COEP).
 """
 
 from __future__ import annotations
 
 import argparse
+import gzip
 import hashlib
+import io
 import ipaddress
 import json
 import os
@@ -38,7 +44,7 @@ import zipfile
 import zlib
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 VALLEY_ROOT = REPO_ROOT / "valley"
@@ -48,13 +54,19 @@ DEFAULT_OUT_DIR = VALLEY_ROOT / "web-dist"
 DEFAULT_CACHE_DIR = REPO_ROOT / ".web-build-cache"
 
 DEFAULT_GODOT_VERSION = os.environ.get("GODOT_VERSION", "4.7.2-stable").strip() or "4.7.2-stable"
+DEFAULT_CUSTOM_TEMPLATE_REPO = "Majowaveon/MaiValley"
+CUSTOM_TEMPLATE_PROBE_TIMEOUT_S = 8.0
+PRECOMPRESS_THRESHOLD_BYTES = 1 * 1024 * 1024  # 1 MiB
+PRECOMPRESS_EXTENSIONS = (".wasm", ".pck")
+GZIP_CHUNK_EXT = "gzp"
+RAW_CHUNK_EXT = "part"
 SPLIT_THRESHOLD_BYTES = 20 * 1024 * 1024  # 20 MiB
 CHUNK_SIZE_BYTES = 18 * 1024 * 1024  # 18 MiB
 HARD_MAX_FILE_BYTES = 24 * 1024 * 1024  # 24 MiB (< 25 MiB Cloudflare Pages limit)
 CHUNKS_DIR_NAME = "chunks"
 CHUNK_HASH_PREFIX_LEN = 12
 DEFAULT_MAX_RETAINED_CHUNKS = 64
-_PART_FILENAME_RE = re.compile(r"\.part\d*$")
+_PART_FILENAME_RE = re.compile(r"\.(?:part\d*|gzp)$")
 
 USER_AGENT = "MaiValleyPagesBuilder/1.0"
 
@@ -273,12 +285,149 @@ def _native_godot_template_dirs(tpl_ver: str) -> List[Path]:
     return cands
 
 
+def resolve_custom_web_template_url(
+    godot_version: str,
+    *,
+    custom_template_url: str = "",
+    custom_template_repo: str = "",
+    official_template_only: bool = False,
+) -> str:
+    """Resolves the preferred custom slim Web template URL, or returns `""` when disabled."""
+    if official_template_only or _parse_bool_env(os.environ.get("MAIVALLEY_OFFICIAL_TEMPLATE_ONLY", "")):
+        return ""
+    for cand in (
+        custom_template_url.strip(),
+        os.environ.get("MAIVALLEY_CUSTOM_WEB_TEMPLATE_URL", "").strip(),
+        os.environ.get("MAIVALLEY_CUSTOM_TEMPLATE_URL", "").strip(),
+    ):
+        if cand:
+            return cand
+    repo = (
+        custom_template_repo.strip()
+        or os.environ.get("MAIVALLEY_CUSTOM_TEMPLATE_REPO", "").strip()
+        or DEFAULT_CUSTOM_TEMPLATE_REPO
+    ).strip("/")
+    if not repo:
+        return ""
+    return f"https://github.com/{repo}/releases/download/godot-templates-{godot_version}/web_nothreads_release.zip"
+
+
+def _is_valid_zip_file(path: Path) -> bool:
+    if not path.is_file() or path.stat().st_size <= 0:
+        return False
+    try:
+        with zipfile.ZipFile(path, "r") as zf:
+            if not zf.namelist():
+                return False
+            return zf.testzip() is None
+    except Exception:
+        return False
+
+
+def _download_custom_template_zip(
+    url: str,
+    dst_path: Path,
+    *,
+    probe_timeout: float = CUSTOM_TEMPLATE_PROBE_TIMEOUT_S,
+    urlopen_fn: Optional[Callable[..., Any]] = None,
+) -> Tuple[bool, str]:
+    """Probes and downloads a custom template zip with a short timeout; returns `(ok, reason)`."""
+    opener = urlopen_fn or urllib.request.urlopen
+    dst_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = dst_path.with_suffix(dst_path.suffix + ".tmp")
+    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+    try:
+        with opener(req, timeout=probe_timeout) as resp:
+            status = getattr(resp, "status", 200)
+            if status is not None and int(status) != 200:
+                return False, f"HTTP {status}"
+            with tmp_path.open("wb") as out_f:
+                shutil.copyfileobj(resp, out_f, length=1024 * 1024)
+        if not _is_valid_zip_file(tmp_path):
+            return False, "invalid or corrupt zip archive"
+        os.replace(tmp_path, dst_path)
+        return True, ""
+    except urllib.error.HTTPError as exc:
+        return False, f"HTTP {exc.code}"
+    except urllib.error.URLError as exc:
+        return False, f"{exc.reason}"
+    except TimeoutError:
+        return False, f"timeout after {probe_timeout:.0f}s"
+    except Exception as exc:
+        return False, str(exc)
+    finally:
+        tmp_path.unlink(missing_ok=True)
+
+
 def ensure_web_templates(
     godot_version: str,
     cache_dir: Path,
+    *,
+    custom_template_url: str = "",
+    custom_template_repo: str = "",
+    official_template_only: bool = False,
+    for_debug: bool = False,
+    probe_timeout: float = CUSTOM_TEMPLATE_PROBE_TIMEOUT_S,
+    urlopen_fn: Optional[Callable[..., Any]] = None,
 ) -> Path:
-    """Ensures `version.txt`, `web_nothreads_release.zip`, and `web_nothreads_debug.zip` (~20 MiB) exist in cache."""
+    """Ensures Web export templates exist in cache, preferring slim custom template with official fallback."""
     tpl_ver = _template_version_dir(godot_version)
+
+    # Prefer slim custom release template when building release exports (unless --official-template-only).
+    if not for_debug:
+        custom_url = resolve_custom_web_template_url(
+            godot_version,
+            custom_template_url=custom_template_url,
+            custom_template_repo=custom_template_repo,
+            official_template_only=official_template_only,
+        )
+        if custom_url:
+            url_tag = hashlib.sha256(custom_url.encode("utf-8")).hexdigest()[:12]
+            custom_dir = cache_dir / "custom_templates" / tpl_ver / url_tag
+            custom_rel_zip = custom_dir / "web_nothreads_release.zip"
+            custom_ready = _is_valid_zip_file(custom_rel_zip)
+            if custom_ready:
+                print(
+                    f"  [Template] Using cached custom Web release template "
+                    f"({custom_rel_zip.stat().st_size / 1048576:.2f} MiB) from {custom_url}"
+                )
+            else:
+                ok_custom, reason = _download_custom_template_zip(
+                    custom_url,
+                    custom_rel_zip,
+                    probe_timeout=probe_timeout,
+                    urlopen_fn=urlopen_fn,
+                )
+                if ok_custom:
+                    custom_ready = True
+                    print(
+                        f"  [Template] Downloaded custom Web release template "
+                        f"({custom_rel_zip.stat().st_size / 1048576:.2f} MiB) from {custom_url}"
+                    )
+                else:
+                    print(
+                        f"[Template] Custom template unavailable ({reason}), "
+                        f"falling back to official Godot {godot_version} template"
+                    )
+            if custom_ready:
+                custom_dir.mkdir(parents=True, exist_ok=True)
+                ver_file = custom_dir / "version.txt"
+                if not ver_file.is_file():
+                    ver_file.write_text(f"{tpl_ver}\n", encoding="utf-8")
+                dbg_zip = custom_dir / "web_nothreads_debug.zip"
+                if not dbg_zip.is_file():
+                    copied_dbg = False
+                    official_cached_dbg = cache_dir / "templates" / tpl_ver / "web_nothreads_debug.zip"
+                    for cand_dbg in [official_cached_dbg] + [d / "web_nothreads_debug.zip" for d in _native_godot_template_dirs(tpl_ver)]:
+                        if cand_dbg.is_file():
+                            shutil.copy2(cand_dbg, dbg_zip)
+                            copied_dbg = True
+                            break
+                    if not copied_dbg:
+                        # Satisfy Godot 4.7 preset validator during --export-release without fetching official TPZ.
+                        shutil.copy2(custom_rel_zip, dbg_zip)
+                return custom_dir
+
     tpl_dir = cache_dir / "templates" / tpl_ver
     tpl_dir.mkdir(parents=True, exist_ok=True)
 
@@ -682,10 +831,46 @@ def _safe_relative_posix(raw_path: str) -> Optional[str]:
     return "/".join(segs)
 
 
-def _fingerprinted_chunk_rel_path(logical_rel: str, part_idx: int, part_sha256: str) -> str:
+def _fingerprinted_chunk_rel_path(
+    logical_rel: str,
+    part_idx: int,
+    part_sha256: str,
+    *,
+    ext: str = RAW_CHUNK_EXT,
+) -> str:
     """Deterministic content-addressed chunk path under `chunks/`."""
     safe_stem = logical_rel.replace("/", "__")
-    return f"{CHUNKS_DIR_NAME}/{safe_stem}.{part_idx:02d}.{part_sha256[:CHUNK_HASH_PREFIX_LEN]}.part"
+    return f"{CHUNKS_DIR_NAME}/{safe_stem}.{part_idx:02d}.{part_sha256[:CHUNK_HASH_PREFIX_LEN]}.{ext}"
+
+
+def gzip_compress_deterministic_bytes(data: bytes, *, compresslevel: int = 9) -> bytes:
+    """Compresses bytes with deterministic gzip-9 (`mtime=0`, empty filename) for stable content fingerprints."""
+    buf = io.BytesIO()
+    with gzip.GzipFile(filename="", mode="wb", fileobj=buf, compresslevel=compresslevel, mtime=0) as gz:
+        gz.write(data)
+    return buf.getvalue()
+
+
+def _gzip_compress_file_deterministic(
+    src_path: Path,
+    dst_gz_path: Path,
+    *,
+    compresslevel: int = 9,
+) -> Tuple[int, str, int]:
+    """Streams `src_path` into deterministic gzip-9 (`mtime=0`), returning `(raw_size, raw_sha256, compressed_size)`."""
+    raw_hasher = hashlib.sha256()
+    raw_size = 0
+    with src_path.open("rb") as in_f, dst_gz_path.open("wb") as raw_out:
+        with gzip.GzipFile(filename="", mode="wb", fileobj=raw_out, compresslevel=compresslevel, mtime=0) as gz:
+            while True:
+                blk = in_f.read(1024 * 1024)
+                if not blk:
+                    break
+                raw_size += len(blk)
+                raw_hasher.update(blk)
+                gz.write(blk)
+    compressed_size = dst_gz_path.stat().st_size
+    return raw_size, raw_hasher.hexdigest(), compressed_size
 
 
 def _file_sha256(path: Path) -> str:
@@ -812,7 +997,7 @@ def _stage_previous_chunks(
         return None
 
     (stage_dir / "chunks-manifest.json").write_text(
-        json.dumps({"version": 2, "files": staged_files}, indent=2, ensure_ascii=False) + "\n",
+        json.dumps({"version": 3, "files": staged_files}, indent=2, ensure_ascii=False) + "\n",
         encoding="utf-8",
     )
     print(f"  [Chunk] Staged {staged_count} active previous-generation chunk(s) from {prev_dir}")
@@ -832,12 +1017,14 @@ def _chunk_oversized_files(
     *,
     prev_chunks_dir: Optional[Path] = None,
     retain_prev_chunks: bool = True,
+    precompress: bool = True,
+    precompress_threshold_bytes: int = PRECOMPRESS_THRESHOLD_BYTES,
     split_threshold_bytes: int = SPLIT_THRESHOLD_BYTES,
     chunk_size_bytes: int = CHUNK_SIZE_BYTES,
     max_file_bytes: int = HARD_MAX_FILE_BYTES,
     max_retained_chunks: int = DEFAULT_MAX_RETAINED_CHUNKS,
 ) -> Dict[str, Any]:
-    """Splits files > `split_threshold_bytes` into content-fingerprinted chunks, optionally retaining 1 previous generation."""
+    """Precompresses `.wasm`/`.pck` with deterministic gzip-9 (`.gzp`) and/or splits oversized files into chunks."""
     if chunk_size_bytes <= 0 or chunk_size_bytes >= max_file_bytes:
         raise ValueError(f"chunk_size_bytes ({chunk_size_bytes}) must be in (0, {max_file_bytes})")
 
@@ -862,11 +1049,64 @@ def _chunk_oversized_files(
         if rel in ("chunks-manifest.json", "maivalley-config.js", "_headers") or _is_chunk_artifact_path(rel, fp.name):
             continue
         size = fp.stat().st_size
-        if size <= split_threshold_bytes:
+        should_precompress = (
+            precompress
+            and fp.name.lower().endswith(PRECOMPRESS_EXTENSIONS)
+            and (size >= precompress_threshold_bytes or size > split_threshold_bytes)
+        )
+        if not should_precompress and size <= split_threshold_bytes:
+            continue
+
+        if should_precompress:
+            tmp_fd, tmp_gz_name = tempfile.mkstemp(prefix="mv_gzp_", suffix=".tmp", dir=str(out_root))
+            os.close(tmp_fd)
+            tmp_gz_path = Path(tmp_gz_name)
+            try:
+                raw_size, raw_sha256, compressed_size = _gzip_compress_file_deterministic(fp, tmp_gz_path)
+                parts: List[Dict[str, Any]] = []
+                part_idx = 0
+                with tmp_gz_path.open("rb") as gz_in:
+                    while True:
+                        buf = gz_in.read(chunk_size_bytes)
+                        if not buf:
+                            break
+                        part_sha = hashlib.sha256(buf).hexdigest()
+                        part_rel = _fingerprinted_chunk_rel_path(rel, part_idx, part_sha, ext=GZIP_CHUNK_EXT)
+                        part_path = out_root / part_rel
+                        part_path.parent.mkdir(parents=True, exist_ok=True)
+                        part_path.write_bytes(buf)
+                        parts.append(
+                            {
+                                "path": part_rel,
+                                "size": len(buf),
+                                "sha256": part_sha,
+                            }
+                        )
+                        current_active_paths.add(part_rel)
+                        part_idx += 1
+            finally:
+                tmp_gz_path.unlink(missing_ok=True)
+
+            fp.unlink()
+            manifest_files[rel] = {
+                "encoding": "gzip",
+                "mime": _mime_for_file(fp.name),
+                "size": raw_size,
+                "totalBytes": raw_size,
+                "compressedBytes": compressed_size,
+                "sha256": raw_sha256,
+                "parts": parts,
+            }
+            saved_pct = ((raw_size - compressed_size) / raw_size * 100.0) if raw_size > 0 else 0.0
+            print(
+                f"  [Chunk] Precompressed {rel} ({raw_size / 1048576:.2f} MiB -> "
+                f"{compressed_size / 1048576:.2f} MiB gzip-9, {saved_pct:.1f}% saved) -> "
+                f"{len(parts)} fingerprinted .{GZIP_CHUNK_EXT} part(s)"
+            )
             continue
 
         full_hasher = hashlib.sha256()
-        parts: List[Dict[str, Any]] = []
+        parts = []
         part_idx = 0
         with fp.open("rb") as in_f:
             while True:
@@ -875,7 +1115,7 @@ def _chunk_oversized_files(
                     break
                 full_hasher.update(buf)
                 part_sha = hashlib.sha256(buf).hexdigest()
-                part_rel = _fingerprinted_chunk_rel_path(rel, part_idx, part_sha)
+                part_rel = _fingerprinted_chunk_rel_path(rel, part_idx, part_sha, ext=RAW_CHUNK_EXT)
                 part_path = out_root / part_rel
                 part_path.parent.mkdir(parents=True, exist_ok=True)
                 part_path.write_bytes(buf)
@@ -891,9 +1131,11 @@ def _chunk_oversized_files(
 
         fp.unlink()
         manifest_files[rel] = {
+            "encoding": "identity",
             "mime": _mime_for_file(fp.name),
             "size": size,
             "totalBytes": size,
+            "compressedBytes": size,
             "sha256": full_hasher.hexdigest(),
             "parts": parts,
         }
@@ -1006,7 +1248,7 @@ def _chunk_oversized_files(
         print(f"  [Chunk] Pruned {pruned_count} expired chunk(s) older than previous generation")
 
     manifest = {
-        "version": 2,
+        "version": 3,
         "chunkSizeBytes": chunk_size_bytes,
         "chunksDir": CHUNKS_DIR_NAME,
         "files": manifest_files,
@@ -1035,12 +1277,27 @@ def _write_runtime_config(out_dir: Path, harbor_url: str, free_wardrobe: bool) -
     (out_dir / "maivalley-config.js").write_text(js, encoding="utf-8")
 
 
-def _write_cloudflare_headers(out_dir: Path) -> None:
+def _write_cloudflare_headers(
+    out_dir: Path,
+    *,
+    include_uncompressed_wasm_parts_rule: bool = False,
+) -> None:
     # Intentionally omit COOP/COEP so single-threaded WASM works cleanly across mobile Safari
     # and cross-origin Cloudflare Workers Harbor requests.
     # Content-fingerprinted chunks under `/chunks/*` get 1-year immutable caching, while
     # non-fingerprinted entry files & `chunks-manifest.json` always revalidate immediately.
-    headers_txt = """/
+    # Precompressed `.gzp` payloads MUST stay `application/octet-stream` so Cloudflare forwards
+    # the exact gzip-9 byte stream untouched for client-side `DecompressionStream('gzip')`.
+    extra_wasm_part_rule = ""
+    if include_uncompressed_wasm_parts_rule:
+        extra_wasm_part_rule = """
+/chunks/index.wasm.*.part
+  ! Content-Type
+  Content-Type: application/wasm
+  ! Cache-Control
+  Cache-Control: public, max-age=31536000, immutable
+"""
+    headers_txt = f"""/
   Cache-Control: no-cache, must-revalidate
   X-Content-Type-Options: nosniff
 
@@ -1061,6 +1318,12 @@ def _write_cloudflare_headers(out_dir: Path) -> None:
   Cache-Control: public, max-age=31536000, immutable
   X-Content-Type-Options: nosniff
 
+/chunks/*.gzp
+  ! Content-Type
+  Content-Type: application/octet-stream
+  ! Cache-Control
+  Cache-Control: public, max-age=31536000, immutable
+{extra_wasm_part_rule}
 /*.wasm
   Content-Type: application/wasm
   Cache-Control: no-cache, must-revalidate
@@ -1111,12 +1374,14 @@ def finalize_web_dist(
     free_wardrobe: bool = False,
     prev_chunks_dir: Optional[Path] = None,
     retain_prev_chunks: bool = True,
+    precompress: bool = True,
+    precompress_threshold_bytes: int = PRECOMPRESS_THRESHOLD_BYTES,
     split_threshold_bytes: int = SPLIT_THRESHOLD_BYTES,
     chunk_size_bytes: int = CHUNK_SIZE_BYTES,
     max_file_bytes: int = HARD_MAX_FILE_BYTES,
     max_retained_chunks: int = DEFAULT_MAX_RETAINED_CHUNKS,
 ) -> Tuple[Dict[str, Any], Tuple[str, int, int]]:
-    """Runs post-export patching, fingerprinted chunking, config/headers generation, and <24 MiB assertions."""
+    """Runs post-export patching, gzip-9 precompression/chunking, config/headers generation, and <24 MiB assertions."""
     if _patch_exported_index_js(out_dir / "index.js"):
         print("  [Post] Wired safe Module['syncFS'] bridge into index.js")
 
@@ -1124,13 +1389,25 @@ def finalize_web_dist(
         out_dir,
         prev_chunks_dir=prev_chunks_dir,
         retain_prev_chunks=retain_prev_chunks,
+        precompress=precompress,
+        precompress_threshold_bytes=precompress_threshold_bytes,
         split_threshold_bytes=split_threshold_bytes,
         chunk_size_bytes=chunk_size_bytes,
         max_file_bytes=max_file_bytes,
         max_retained_chunks=max_retained_chunks,
     )
+    has_uncompressed_wasm_parts = not precompress or any(
+        str(p.get("path", "")).startswith(f"{CHUNKS_DIR_NAME}/index.wasm.")
+        and str(p.get("path", "")).endswith(f".{RAW_CHUNK_EXT}")
+        for entry in manifest.get("files", {}).values()
+        for p in entry.get("parts", [])
+    ) or any(
+        str(p.get("path", "")).startswith(f"{CHUNKS_DIR_NAME}/index.wasm.")
+        and str(p.get("path", "")).endswith(f".{RAW_CHUNK_EXT}")
+        for p in manifest.get("retainedParts", [])
+    )
     _write_runtime_config(out_dir, harbor_url, free_wardrobe)
-    _write_cloudflare_headers(out_dir)
+    _write_cloudflare_headers(out_dir, include_uncompressed_wasm_parts_rule=has_uncompressed_wasm_parts)
     budget = _assert_pages_size_budget(out_dir, max_file_bytes=max_file_bytes)
     return manifest, budget
 
@@ -1146,6 +1423,28 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--free-wardrobe", action="store_true", help="Enable freeWardrobe=true in maivalley-config.js")
     parser.add_argument("--debug", action="store_true", help="Use --export-debug instead of --export-release")
     parser.add_argument("--install-godot-if-missing", action="store_true", help="Auto-download Godot Linux binary if missing")
+    parser.add_argument(
+        "--no-precompress",
+        action="store_true",
+        help="Disable deterministic gzip-9 precompression of .wasm/.pck assets (fall back to uncompressed .part chunks)",
+    )
+    parser.add_argument(
+        "--custom-template-url",
+        type=str,
+        default="",
+        help="Direct URL to a slim custom web_nothreads_release.zip (overrides MAIVALLEY_CUSTOM_WEB_TEMPLATE_URL)",
+    )
+    parser.add_argument(
+        "--custom-template-repo",
+        type=str,
+        default="",
+        help=f"GitHub owner/repo hosting godot-templates-<version> releases (default: {DEFAULT_CUSTOM_TEMPLATE_REPO})",
+    )
+    parser.add_argument(
+        "--official-template-only",
+        action="store_true",
+        help="Skip probing custom slim Godot export templates and use official Godot templates directly",
+    )
     parser.add_argument(
         "--retain-prev-chunks",
         type=Path,
@@ -1176,7 +1475,14 @@ def main(argv: Optional[List[str]] = None) -> int:
     print(f"[MaiValley Web Build] Godot: {godot_bin} ({ver_res.stdout.strip()})")
 
     tpl_ver = _template_version_dir(args.godot_version)
-    tpl_dir = ensure_web_templates(args.godot_version, cache_dir)
+    tpl_dir = ensure_web_templates(
+        args.godot_version,
+        cache_dir,
+        custom_template_url=args.custom_template_url,
+        custom_template_repo=args.custom_template_repo,
+        official_template_only=args.official_template_only,
+        for_debug=args.debug,
+    )
 
     # Stage active chunks from the immediate previous generation before cleaning out_dir.
     prev_stage_root: Optional[Path] = None
@@ -1271,6 +1577,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             free_wardrobe=free_wardrobe,
             prev_chunks_dir=staged_prev_dir,
             retain_prev_chunks=retain_prev,
+            precompress=not args.no_precompress,
             max_retained_chunks=max(0, int(args.max_retained_chunks)),
         )
     finally:
@@ -1278,9 +1585,17 @@ def main(argv: Optional[List[str]] = None) -> int:
             shutil.rmtree(prev_stage_root, ignore_errors=True)
 
     retained_count = len(manifest.get("retainedParts", []))
+    raw_chunked_total = sum(int(e.get("size", 0)) for e in manifest.get("files", {}).values())
+    wire_chunked_total = sum(int(e.get("compressedBytes", e.get("size", 0))) for e in manifest.get("files", {}).values())
     print("\n[MaiValley Web Build] SUCCESS")
     print(f"  Output dir    : {out_dir}")
+    print(f"  Precompress   : {'gzip-9 (.gzp)' if not args.no_precompress else 'disabled (.part identity)'}")
     print(f"  Total size    : {total_bytes / 1048576:.2f} MiB")
+    if raw_chunked_total > 0:
+        print(
+            f"  Wire payload  : {wire_chunked_total / 1048576:.2f} MiB "
+            f"(from {raw_chunked_total / 1048576:.2f} MiB raw)"
+        )
     print(f"  Largest file  : {max_file} ({max_bytes / 1048576:.2f} MiB < 24.00 MiB hard cap)")
     print(f"  Chunked files : {len(manifest.get('files', {}))} ({', '.join(sorted(manifest.get('files', {}).keys())) or 'none'})")
     print(f"  Retained prev : {retained_count} chunk(s)")

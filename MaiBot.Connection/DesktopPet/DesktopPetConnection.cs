@@ -40,6 +40,7 @@ public sealed record DesktopPetCommandResult(object? Result = null, string? Erro
 public sealed class DesktopPetConnection
 {
 	private const int ProtocolVersion = 1;
+	public const int MaxChatLength = 10000;
 	private const int MaxFrameBytes = 64 * 1024 * 1024;
 	private readonly MaiBotHostClient _host;
 	private readonly string _clientId;
@@ -68,6 +69,7 @@ public sealed class DesktopPetConnection
 		while (!cancellationToken.IsCancellationRequested)
 		{
 			Exception? failure = null;
+			long? readyAt = null;
 			try
 			{
 				update(PetConnectionState.Connecting, "正在连接 MaiBot");
@@ -82,7 +84,7 @@ public sealed class DesktopPetConnection
 					capabilities = new { screen_read = screenReadAllowed }
 				}, token).ConfigureAwait(false);
 
-				var hello = await ReadAsync(socket, token).ConfigureAwait(false);
+				var (hello, _) = await ReadAsync(socket, token).ConfigureAwait(false);
 				RequireStage(hello, "hello");
 				var id = MaiBotHostClient.StringField(hello, "connection_id");
 				var interval = Integer(hello, "heartbeat_interval");
@@ -91,9 +93,10 @@ public sealed class DesktopPetConnection
 					throw new ProtocolException("MaiBot 返回了无效的连接参数");
 
 				await SendAsync(socket, new { type = "ready" }, token).ConfigureAwait(false);
-				RequireStage(await ReadAsync(socket, token).ConfigureAwait(false), "ready");
+				var (ready, _) = await ReadAsync(socket, token).ConfigureAwait(false);
+				RequireStage(ready, "ready");
 				_session = new Session(socket, id);
-				retry = 1;
+				readyAt = Stopwatch.GetTimestamp();
 				waitForPreviousSession = false;
 				update(PetConnectionState.Ready, "已连接");
 				await RunSessionAsync(socket, interval, timeout, dispatch, cancellationToken).ConfigureAwait(false);
@@ -130,6 +133,8 @@ public sealed class DesktopPetConnection
 
 			if (cancellationToken.IsCancellationRequested)
 				return;
+			if (readyAt is { } since && Stopwatch.GetElapsedTime(since) >= TimeSpan.FromSeconds(30))
+				retry = 1;
 			var reason = failure is OperationCanceledException ? "连接超时" : failure?.Message ?? "连接已关闭";
 			update(PetConnectionState.Reconnecting, $"{reason} · {retry} 秒后重连");
 			try
@@ -162,8 +167,8 @@ public sealed class DesktopPetConnection
 	{
 		var session = _session ?? throw new InvalidOperationException("桌宠连接尚未就绪");
 		text = text.Trim();
-		if (text.Length is 0 or > 10000)
-			throw new ArgumentException("请输入 1 至 10000 字的消息");
+		if (text.Length is 0 or > MaxChatLength)
+			throw new ArgumentException($"请输入 1 至 {MaxChatLength} 个 UTF-16 代码单元的消息");
 		var requestId = Guid.NewGuid().ToString("N");
 		var result = await _host.RequestAsync(HttpMethod.Post, $"{_path}/chat/{requestId}",
 			new { text, images = Array.Empty<object>() }, session.Id, cancellationToken).ConfigureAwait(false);
@@ -185,7 +190,12 @@ public sealed class DesktopPetConnection
 	{
 		using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
 		var token = lifetime.Token;
-		var queue = Channel.CreateBounded<JsonElement>(new BoundedChannelOptions(8)
+		var queuedBytes = 0;
+		var queue = Channel.CreateBounded<(JsonElement Command, int Bytes)>(new BoundedChannelOptions(32)
+		{
+			SingleReader = true, SingleWriter = true
+		});
+		var busy = Channel.CreateBounded<string>(new BoundedChannelOptions(1024)
 		{
 			SingleReader = true, SingleWriter = true
 		});
@@ -195,18 +205,30 @@ public sealed class DesktopPetConnection
 		{
 			while (!token.IsCancellationRequested)
 			{
-				var command = await ReadAsync(socket, token).ConfigureAwait(false);
+				var (command, bytes) = await ReadAsync(socket, token).ConfigureAwait(false);
 				var type = MaiBotHostClient.StringField(command, "type");
 				if (type == "pong")
 				{
 					Interlocked.Exchange(ref lastPong, Stopwatch.GetTimestamp());
 					continue;
 				}
-				if (type.Length == 0 || MaiBotHostClient.StringField(command, "id").Length is 0 or > 128)
+				var id = MaiBotHostClient.StringField(command, "id");
+				if (type.Length == 0 || id.Length is 0 or > 128)
 					throw new ProtocolException("收到不完整的桌宠指令");
-				if (!queue.Writer.TryWrite(command))
-					throw new IOException("桌宠指令积压过多");
+				// Never wait for UI work or socket writes while pongs are waiting to be read.
+				if (Interlocked.Add(ref queuedBytes, bytes) <= MaxFrameBytes && queue.Writer.TryWrite((command, bytes)))
+					continue;
+				Interlocked.Add(ref queuedBytes, -bytes);
+				if (!busy.Writer.TryWrite(id))
+					throw new IOException("桌宠繁忙，无法及时返回指令确认");
 			}
+		}
+
+		async Task RejectOverflowAsync()
+		{
+			await foreach (var id in busy.Reader.ReadAllAsync(token).ConfigureAwait(false))
+				await SendAsync(socket, new { type = "ack", id, error = "桌宠繁忙，请稍后重试" }, token)
+					.ConfigureAwait(false);
 		}
 
 		async Task HeartbeatAsync()
@@ -222,8 +244,9 @@ public sealed class DesktopPetConnection
 
 		async Task DispatchAsync()
 		{
-			await foreach (var command in queue.Reader.ReadAllAsync(token).ConfigureAwait(false))
+			await foreach (var (command, bytes) in queue.Reader.ReadAllAsync(token).ConfigureAwait(false))
 			{
+				Interlocked.Add(ref queuedBytes, -bytes);
 				var id = MaiBotHostClient.StringField(command, "id");
 				var response = await dispatch(command, token).WaitAsync(TimeSpan.FromSeconds(25), token).ConfigureAwait(false);
 				if (response.Error is { } error)
@@ -234,10 +257,11 @@ public sealed class DesktopPetConnection
 			}
 		}
 
-		var tasks = new[] { ReceiveAsync(), HeartbeatAsync(), DispatchAsync() };
+		var tasks = new[] { ReceiveAsync(), HeartbeatAsync(), DispatchAsync(), RejectOverflowAsync() };
 		var finished = await Task.WhenAny(tasks).ConfigureAwait(false);
 		lifetime.Cancel();
 		queue.Writer.TryComplete();
+		busy.Writer.TryComplete();
 		await Task.WhenAll(tasks).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
 		await finished.ConfigureAwait(false);
 	}
@@ -260,7 +284,7 @@ public sealed class DesktopPetConnection
 		}
 	}
 
-	private static async Task<JsonElement> ReadAsync(ClientWebSocket socket, CancellationToken cancellationToken)
+	private static async Task<(JsonElement Command, int Bytes)> ReadAsync(ClientWebSocket socket, CancellationToken cancellationToken)
 	{
 		using var message = new MemoryStream();
 		var buffer = new byte[16 * 1024];
@@ -287,7 +311,7 @@ public sealed class DesktopPetConnection
 			throw new ProtocolException("MaiBot 返回了无效的桌宠消息");
 		if (MaiBotHostClient.StringField(root, "type") == "error")
 			throw new ProtocolException(MaiBotHostClient.StringField(root, "error"));
-		return root.Clone();
+		return (root.Clone(), (int)message.Length);
 	}
 
 	private static void RequireStage(JsonElement message, string expected)

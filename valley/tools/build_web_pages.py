@@ -7,6 +7,7 @@ Works identically on local macOS dev machines and Cloudflare Pages Linux build c
      `MAIVALLEY_CUSTOM_WEB_TEMPLATE_URL`, or GitHub Releases of `--custom-template-repo`, default
      `Majowaveon/MaiValley`, with an 8s probe timeout and automatic fallback to official Godot
      `4.7.2-stable` templates fetched via HTTP 206 Range ZIP/ZIP64 Central Directory extraction).
+     A server that ignores Range requires explicit `--allow-full-template-download` for the full TPZ.
   3. Temporarily writes deterministic `valley/godot/export_presets.cfg` (threads=false, custom shell,
      exclude_filter="tools/*") and restores/removes it in `finally` so git working tree stays spotless.
   4. Exports to `valley/web-dist/` (or `--out-dir`), wires safe `Module["syncFS"]` into `index.js`,
@@ -83,38 +84,50 @@ def _release_base_url(godot_version: str) -> str:
     return f"https://github.com/godotengine/godot/releases/download/{godot_version}"
 
 
-def _http_range_get(url: str, start: int, end: int, timeout: float = 120.0) -> Tuple[bytes, int, str]:
-    req = urllib.request.Request(
-        url,
-        headers={
-            "Range": f"bytes={start}-{end}",
-            "User-Agent": USER_AGENT,
-        },
-    )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        data = resp.read()
-        return data, int(resp.status), resp.geturl()
+class _RangeUnsupported(RuntimeError):
+    def __init__(self, size: int):
+        self.size = size
+        expected = f"{size} bytes ({size / 1048576:.1f} MiB)" if size else "unknown size"
+        super().__init__(f"Template server ignored Range (HTTP 200). Full TPZ: {expected}")
 
 
-def _probe_range_support(url: str) -> Tuple[bool, int, str]:
-    """Resolves redirects and checks HTTP 206 Range support + total Content-Range length."""
+def _http_range_get(
+    url: str, start: int, end: int, timeout: float = 120.0, *,
+    total_size: Optional[int] = None, urlopen_fn: Optional[Callable[..., Any]] = None,
+) -> Tuple[bytes, int, str]:
+    """Validate the requested byte interval before accepting any archive data."""
+    expected = end - start + 1
+    if start < 0 or expected <= 0 or (total_size is not None and end >= total_size):
+        raise RuntimeError(f"Invalid TPZ range {start}-{end} for archive size {total_size}")
+    req = urllib.request.Request(url, headers={"Range": f"bytes={start}-{end}", "User-Agent": USER_AGENT})
+    opener = urlopen_fn or urllib.request.urlopen
     try:
-        req = urllib.request.Request(
-            url,
-            headers={"Range": "bytes=0-0", "User-Agent": USER_AGENT},
-        )
-        with urllib.request.urlopen(req, timeout=45.0) as resp:
-            final_url = resp.geturl()
-            if int(resp.status) == 206:
-                cr = resp.headers.get("Content-Range", "")
-                if "/" in cr:
-                    total_s = cr.rsplit("/", 1)[-1].strip()
-                    if total_s.isdigit():
-                        return True, int(total_s), final_url
-            return False, int(resp.headers.get("Content-Length", "0") or 0), final_url
-    except Exception as exc:
-        print(f"  [Templates] Range probe failed ({exc}); will fallback if needed.")
-        return False, 0, url
+        with opener(req, timeout=timeout) as resp:
+            length = resp.headers.get("Content-Length", "").strip()
+            if resp.status == 200:
+                size = int(length) if length.isdecimal() else 0
+                if size and total_size is not None and size != total_size:
+                    raise RuntimeError(f"TPZ size changed from {total_size} to {size} bytes")
+                raise _RangeUnsupported(size or total_size or 0)
+            if resp.status != 206:
+                raise RuntimeError(f"TPZ range {start}-{end} returned HTTP {resp.status}")
+            interval = resp.headers.get("Content-Range", "").strip()
+            match = re.fullmatch(r"bytes (\d+)-(\d+)/(\d+)", interval, re.IGNORECASE)
+            if not match or tuple(map(int, match.groups()[:2])) != (start, end):
+                raise RuntimeError(f"Invalid Content-Range {interval!r}, expected bytes {start}-{end}")
+            size = int(match[3])
+            if end >= size or (total_size is not None and size != total_size):
+                raise RuntimeError(f"Inconsistent Content-Range {interval!r} for TPZ size {total_size}")
+            if not length.isdecimal() or int(length) != expected:
+                raise RuntimeError(f"Invalid Content-Length {length!r} for bytes {start}-{end}")
+            data = resp.read(expected)
+            if len(data) != expected:
+                raise RuntimeError(f"TPZ range {start}-{end} truncated ({len(data)}/{expected} bytes)")
+            return data, size, resp.geturl()
+    except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
+        if isinstance(exc, urllib.error.HTTPError):
+            exc.close()
+        raise RuntimeError(f"TPZ network error requesting bytes {start}-{end}: {exc}") from exc
 
 
 def _parse_central_directory(cd: bytes) -> Dict[str, Dict[str, int]]:
@@ -172,105 +185,98 @@ def _parse_central_directory(cd: bytes) -> Dict[str, Dict[str, int]]:
     return entries
 
 
-def _extract_tpz_members_via_range(
-    tpz_url: str,
-    wanted: Dict[str, Path],
-) -> bool:
-    """Extracts specific ZIP members from a remote `.tpz` via HTTP 206 Range requests."""
-    tmp_paths: List[Path] = []
+def _publish_template(path: Path, payload: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
     try:
-        ok_range, total_size, final_url = _probe_range_support(tpz_url)
-        if not ok_range or total_size <= 22:
-            return False
-
-        print(f"  [Templates] HTTP 206 Range active on TPZ ({total_size / 1048576:.1f} MiB total); reading ZIP Central Directory...")
-        tail_len = min(65558, total_size)
-        tail, status, _ = _http_range_get(final_url, total_size - tail_len, total_size - 1)
-        if status != 206:
-            return False
-
-        eocd_pos = tail.rfind(b"PK\x05\x06")
-        if eocd_pos < 0:
-            return False
-        _, _, _, _, _, cd_size, cd_offset, _ = struct.unpack_from("<IHHHHIIH", tail, eocd_pos)
-        if cd_size == 0xFFFFFFFF or cd_offset == 0xFFFFFFFF:
-            loc_pos = tail.rfind(b"PK\x06\x07", 0, eocd_pos)
-            if loc_pos < 0:
-                return False
-            _, _, z64_eocd_off, _ = struct.unpack_from("<IIQI", tail, loc_pos)
-            z64_buf, z_st, _ = _http_range_get(final_url, z64_eocd_off, z64_eocd_off + 55)
-            if z_st != 206 or z64_buf[:4] != b"PK\x06\x06":
-                return False
-            cd_size, cd_offset = struct.unpack_from("<QQ", z64_buf, 40)
-
-        cd_bytes, cd_st, _ = _http_range_get(final_url, cd_offset, cd_offset + cd_size - 1)
-        if cd_st != 206:
-            return False
-        entries = _parse_central_directory(cd_bytes)
-
-        for member_name, dst_path in wanted.items():
-            if member_name not in entries:
-                print(f"  [Templates] Member '{member_name}' not found in TPZ central directory.")
-                return False
-            meta = entries[member_name]
-            if dst_path.is_file() and dst_path.stat().st_size == meta["usize"]:
-                print(f"  [Templates] Reusing cached {dst_path.name} ({meta['usize'] / 1048576:.2f} MiB)")
-                continue
-            lhoff = meta["lhoff"]
-            lh, lh_st, _ = _http_range_get(final_url, lhoff, lhoff + 29)
-            if lh_st != 206 or lh[:4] != b"PK\x03\x04":
-                return False
-            _, _, _, _, _, _, _, _, _, lnlen, lelen = struct.unpack_from("<IHHHHHIIIHH", lh, 0)
-            data_start = lhoff + 30 + lnlen + lelen
-            data_end = data_start + meta["csize"] - 1
-            print(f"  [Templates] Range-fetching {member_name} ({meta['csize'] / 1048576:.2f} MiB)...")
-            raw, d_st, _ = _http_range_get(final_url, data_start, data_end, timeout=240.0)
-            if d_st != 206 or len(raw) != meta["csize"]:
-                return False
-            if meta["comp"] == 0:
-                payload = raw
-            elif meta["comp"] == 8:
-                payload = zlib.decompress(raw, -zlib.MAX_WBITS)
-            else:
-                raise RuntimeError(f"Unsupported ZIP compression method {meta['comp']} for {member_name}")
-            actual_crc = zlib.crc32(payload) & 0xFFFFFFFF
-            if actual_crc != meta["crc"]:
-                raise RuntimeError(f"CRC mismatch extracting {member_name}: got {actual_crc:#x}, expected {meta['crc']:#x}")
-            dst_path.parent.mkdir(parents=True, exist_ok=True)
-            tmp_path = dst_path.with_suffix(dst_path.suffix + ".tmp")
-            tmp_paths.append(tmp_path)
-            tmp_path.write_bytes(payload)
-            os.replace(tmp_path, dst_path)
-            print(f"  [Templates] Extracted {dst_path.name} ({len(payload) / 1048576:.2f} MiB, CRC OK)")
-        return True
-    except Exception as exc:
-        print(f"  [Templates] Range extraction failed ({exc}); cleaning partials and falling back to full TPZ download.")
-        for tp in tmp_paths:
-            tp.unlink(missing_ok=True)
-        for dst_path in wanted.values():
-            dst_path.with_suffix(dst_path.suffix + ".tmp").unlink(missing_ok=True)
-        return False
-
-
-def _extract_tpz_members_fallback_full(tpz_url: str, wanted: Dict[str, Path], cache_dir: Path) -> None:
-    """Fallback full TPZ streaming download if HTTP Range is unavailable."""
-    tmp_tpz = cache_dir / "export_templates_download.tpz.tmp"
-    print(f"  [Templates] Falling back to full TPZ download: {tpz_url}")
-    req = urllib.request.Request(tpz_url, headers={"User-Agent": USER_AGENT})
-    try:
-        with urllib.request.urlopen(req, timeout=600.0) as resp, tmp_tpz.open("wb") as out_f:
-            shutil.copyfileobj(resp, out_f, length=1024 * 1024)
-        with zipfile.ZipFile(tmp_tpz) as zf:
-            for member_name, dst_path in wanted.items():
-                dst_path.parent.mkdir(parents=True, exist_ok=True)
-                data = zf.read(member_name)
-                tmp_out = dst_path.with_suffix(dst_path.suffix + ".tmp")
-                tmp_out.write_bytes(data)
-                os.replace(tmp_out, dst_path)
-                print(f"  [Templates] Extracted {dst_path.name} ({len(data) / 1048576:.2f} MiB)")
+        tmp.write_bytes(payload)
+        os.replace(tmp, path)
     finally:
-        if tmp_tpz.exists():
-            tmp_tpz.unlink(missing_ok=True)
+        tmp.unlink(missing_ok=True)
+
+
+def _extract_tpz_members_via_range(
+    tpz_url: str, wanted: Dict[str, Path], *, urlopen_fn: Optional[Callable[..., Any]] = None,
+) -> None:
+    """Extract the selected ZIP members. Only HTTP 200 permits an explicit full download."""
+    _, total_size, final_url = _http_range_get(tpz_url, 0, 0, 45.0, urlopen_fn=urlopen_fn)
+
+    def fetch(offset: int, size: int, timeout: float = 120.0) -> bytes:
+        return _http_range_get(final_url, offset, offset + size - 1, timeout,
+                               total_size=total_size, urlopen_fn=urlopen_fn)[0]
+
+    print(f"  [Templates] HTTP 206 Range active on TPZ ({total_size / 1048576:.1f} MiB total)")
+    tail_len = min(65558, total_size)
+    tail = fetch(total_size - tail_len, tail_len)
+    eocd_pos = tail.rfind(b"PK\x05\x06")
+    if eocd_pos < 0 or eocd_pos + 22 > tail_len:
+        raise RuntimeError("Invalid TPZ end of central directory")
+    _, _, _, _, _, cd_size, cd_offset, _ = struct.unpack_from("<IHHHHIIH", tail, eocd_pos)
+    if cd_size == 0xFFFFFFFF or cd_offset == 0xFFFFFFFF:
+        loc_pos = tail.rfind(b"PK\x06\x07", 0, eocd_pos)
+        if loc_pos < 0 or loc_pos + 20 > eocd_pos:
+            raise RuntimeError("Invalid TPZ ZIP64 locator")
+        _, _, z64_eocd_off, _ = struct.unpack_from("<IIQI", tail, loc_pos)
+        z64_buf = fetch(z64_eocd_off, 56)
+        if z64_buf[:4] != b"PK\x06\x06":
+            raise RuntimeError("Invalid TPZ ZIP64 end of central directory")
+        cd_size, cd_offset = struct.unpack_from("<QQ", z64_buf, 40)
+
+    if cd_offset + cd_size > total_size - tail_len + eocd_pos:
+        raise RuntimeError("TPZ central directory extends beyond the archive records")
+    entries = _parse_central_directory(fetch(cd_offset, cd_size))
+    for member_name, dst_path in wanted.items():
+        if member_name not in entries:
+            raise RuntimeError(f"Member {member_name!r} not found in TPZ central directory")
+        meta = entries[member_name]
+        lhoff = meta["lhoff"]
+        lh = fetch(lhoff, 30)
+        if lh[:4] != b"PK\x03\x04":
+            raise RuntimeError(f"Invalid TPZ local header for {member_name}")
+        lnlen, lelen = struct.unpack_from("<HH", lh, 26)
+        data_start = lhoff + 30 + lnlen + lelen
+        if data_start + meta["csize"] > cd_offset:
+            raise RuntimeError(f"TPZ member {member_name} overlaps central directory")
+        print(f"  [Templates] Range-fetching {member_name} ({meta['csize'] / 1048576:.2f} MiB)...")
+        raw = fetch(data_start, meta["csize"], 240.0)
+        if meta["comp"] == 0:
+            payload = raw
+        elif meta["comp"] == 8:
+            payload = zlib.decompress(raw, -zlib.MAX_WBITS)
+        else:
+            raise RuntimeError(f"Unsupported ZIP compression method {meta['comp']} for {member_name}")
+        if len(payload) != meta["usize"]:
+            raise RuntimeError(f"TPZ member size mismatch for {member_name}")
+        actual_crc = zlib.crc32(payload) & 0xFFFFFFFF
+        if actual_crc != meta["crc"]:
+            raise RuntimeError(f"CRC mismatch extracting {member_name}: got {actual_crc:#x}, expected {meta['crc']:#x}")
+        _publish_template(dst_path, payload)
+        print(f"  [Templates] Extracted {dst_path.name} ({len(payload) / 1048576:.2f} MiB, CRC OK)")
+
+
+def _extract_tpz_members_full(
+    tpz_url: str, wanted: Dict[str, Path], cache_dir: Path, size: int, *,
+    urlopen_fn: Optional[Callable[..., Any]] = None,
+) -> None:
+    req = urllib.request.Request(tpz_url, headers={"User-Agent": USER_AGENT})
+    opener = urlopen_fn or urllib.request.urlopen
+    with tempfile.TemporaryFile(dir=cache_dir) as archive:
+        with opener(req, timeout=600.0) as resp:
+            length = resp.headers.get("Content-Length", "").strip()
+            if resp.status != 200 or not length.isdecimal() or int(length) <= 0 or (size and int(length) != size):
+                raise RuntimeError(f"Invalid full TPZ response: HTTP {resp.status}, Content-Length {length!r}, expected {size}")
+            size = int(length)
+            print(f"  [Templates] Downloading full TPZ: {size} bytes ({size / 1048576:.1f} MiB)", flush=True)
+            remaining = size
+            while remaining:
+                block = resp.read(min(remaining, 1024 * 1024))
+                if not block:
+                    raise RuntimeError(f"Full TPZ truncated ({size - remaining}/{size} bytes)")
+                archive.write(block)
+                remaining -= len(block)
+        with zipfile.ZipFile(archive) as zf:
+            for member_name, dst_path in wanted.items():
+                _publish_template(dst_path, zf.read(member_name))
 
 
 def _native_godot_template_dirs(tpl_ver: str) -> List[Path]:
@@ -348,6 +354,7 @@ def _download_custom_template_zip(
         os.replace(tmp_path, dst_path)
         return True, ""
     except urllib.error.HTTPError as exc:
+        exc.close()
         return False, f"HTTP {exc.code}"
     except urllib.error.URLError as exc:
         return False, f"{exc.reason}"
@@ -366,6 +373,7 @@ def ensure_web_templates(
     custom_template_url: str = "",
     custom_template_repo: str = "",
     official_template_only: bool = False,
+    allow_full_template_download: bool = False,
     for_debug: bool = False,
     probe_timeout: float = CUSTOM_TEMPLATE_PROBE_TIMEOUT_S,
     urlopen_fn: Optional[Callable[..., Any]] = None,
@@ -450,9 +458,12 @@ def ensure_web_templates(
         return tpl_dir
 
     tpz_url = f"{_release_base_url(godot_version)}/Godot_v{godot_version}_export_templates.tpz"
-    ok = _extract_tpz_members_via_range(tpz_url, missing)
-    if not ok:
-        _extract_tpz_members_fallback_full(tpz_url, missing, cache_dir)
+    try:
+        _extract_tpz_members_via_range(tpz_url, missing, urlopen_fn=urlopen_fn)
+    except _RangeUnsupported as exc:
+        if not allow_full_template_download:
+            raise RuntimeError(f"{exc}. To download the full archive, use --allow-full-template-download.") from exc
+        _extract_tpz_members_full(tpz_url, missing, cache_dir, exc.size, urlopen_fn=urlopen_fn)
 
     for fname in required_files:
         p = tpl_dir / fname
@@ -1442,6 +1453,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         help="Skip probing custom slim Godot export templates and use official Godot templates directly",
     )
     parser.add_argument(
+        "--allow-full-template-download",
+        action="store_true",
+        help="Allow downloading the entire official TPZ if the server ignores Range requests",
+    )
+    parser.add_argument(
         "--retain-prev-chunks",
         type=Path,
         default=None,
@@ -1477,6 +1493,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         custom_template_url=args.custom_template_url,
         custom_template_repo=args.custom_template_repo,
         official_template_only=args.official_template_only,
+        allow_full_template_download=args.allow_full_template_download,
         for_debug=args.debug,
     )
 

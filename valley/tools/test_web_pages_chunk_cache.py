@@ -98,6 +98,16 @@ class _FakeHttpResponse(io.BytesIO):
     def __init__(self, data: bytes, status: int = 200) -> None:
         super().__init__(data)
         self.status = status
+        self.headers = {"Content-Length": str(len(data))}
+        self.bytes_read = 0
+
+    def geturl(self) -> str:
+        return "https://cdn.example/templates.tpz"
+
+    def read(self, size=-1):
+        data = super().read(size)
+        self.bytes_read += len(data)
+        return data
 
     def __enter__(self) -> "_FakeHttpResponse":
         return self
@@ -1179,6 +1189,86 @@ run().catch((err) => {{
             fp = footsteps_dir / name
             self.assertTrue(fp.is_file() and fp.stat().st_size > 20, f"Missing or tiny .fstep: {fp}")
             self.assertEqual(fp.read_bytes()[:4], b"MVFS", f"Invalid MVFS magic in {fp}")
+
+    def test_range_rejects_unexpected_response_before_reading_body(self) -> None:
+        for status, interval, length, expected, consumed in [
+            (200, "", 1000000000, "HTTP 200", 0),
+            (206, "bytes 2-5/9", 4, "Content-Range", 0),
+            (206, "bytes 3-6/9", 8, "Content-Length", 0),
+            (206, "bytes 3-6/9", 4, "truncated", 2),
+        ]:
+            with self.subTest(status=status, interval=interval, length=length):
+                response = _FakeHttpResponse(b"ab", status)
+                response.headers.update({"Content-Length": str(length), "Content-Range": interval})
+                with mock.patch.object(bwp.urllib.request, "urlopen", return_value=response):
+                    with self.assertRaisesRegex(RuntimeError, expected):
+                        bwp._http_range_get(response.geturl(), 3, 6)
+                self.assertEqual(response.bytes_read, consumed)
+
+    def test_official_tpz_range_opt_in_and_integrity(self) -> None:
+        entries = {"templates/version.txt": b"4.7.2.stable",
+                   "templates/web_nothreads_release.zip": b"release",
+                   "templates/web_nothreads_debug.zip": b"debug"}
+        archive = _make_valid_zip_bytes(entries)
+        responses = []
+        requests = []
+
+        def serve(req, timeout):
+            interval = req.get_header("Range")
+            requests.append(interval)
+            if mode == "offline":
+                raise urllib.error.URLError("injected disconnect")
+            if not interval or mode in ("unsupported", "short_full") or (mode == "ignored" and len(requests) > 1):
+                response = _FakeHttpResponse(archive)
+                if mode == "short_full" and not interval:
+                    response.truncate(len(archive) - 3)
+            else:
+                start, end = map(int, interval[6:].split("-"))
+                data = bytearray(archive[start:end + 1])
+                if mode == "crc" and data.startswith(b"PK\x01\x02"):
+                    data[16] ^= 1
+                response = _FakeHttpResponse(bytes(data), 206)
+                response.headers["Content-Range"] = f"bytes {start}-{end}/{len(archive)}"
+            responses.append(response)
+            return response
+
+        for mode, allow, failure in [
+            ("unsupported", False, "--allow-full-template-download"),
+            ("ignored", False, "--allow-full-template-download"),
+            ("offline", True, "injected disconnect"),
+            ("crc", True, "CRC mismatch"),
+            ("supported", False, ""),
+            ("unsupported", True, ""),
+            ("short_full", True, "Full TPZ truncated"),
+        ]:
+            with self.subTest(mode=mode, allow=allow), tempfile.TemporaryDirectory() as td, \
+                    mock.patch.object(bwp, "_native_godot_template_dirs", return_value=[]):
+                responses.clear()
+                requests.clear()
+                output = io.StringIO()
+                with contextlib.redirect_stdout(output):
+                    kwargs = dict(official_template_only=True, urlopen_fn=serve, allow_full_template_download=allow)
+                    if failure:
+                        with self.assertRaisesRegex(RuntimeError, failure):
+                            bwp.ensure_web_templates("4.7.2-stable", Path(td), **kwargs)
+                        if mode == "short_full":
+                            self.assertEqual(requests, ["bytes=0-0", None])
+                            self.assertEqual(sum(r.bytes_read for r in responses), len(archive) - 3)
+                        else:
+                            self.assertNotIn(None, requests)
+                        self.assertFalse(any(p.is_file() for p in Path(td).rglob("*")))
+                    else:
+                        result = bwp.ensure_web_templates("4.7.2-stable", Path(td), **kwargs)
+                        for name, data in entries.items():
+                            self.assertEqual((result / Path(name).name).read_bytes(), data)
+                if mode in ("unsupported", "ignored"):
+                    self.assertEqual(sum(r.bytes_read for r in responses),
+                                     len(archive) if allow else (1 if mode == "ignored" else 0))
+                    if allow:
+                        self.assertEqual(requests, ["bytes=0-0", None])
+                        self.assertIn(f"{len(archive)} bytes", output.getvalue())
+                elif mode == "supported":
+                    self.assertNotIn(None, requests)
 
     def test_07_custom_web_template_priority_and_404_fallback_offline(self) -> None:
         """Offline verification of slim custom Web template priority, caching, and safe 404/corrupt fallback to official 4.7.2."""

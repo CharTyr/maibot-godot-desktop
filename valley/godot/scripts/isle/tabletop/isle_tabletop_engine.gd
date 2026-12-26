@@ -395,7 +395,7 @@ func remove_spectator(viewer_id: String) -> bool:
 	return false
 
 
-func set_seat_control_gen(seat_id_or_player_id: String, new_gen: int) -> Dictionary:
+func set_seat_control_gen(seat_id_or_player_id: String, new_gen: int, clear_agent: bool = false) -> Dictionary:
 	if not _session_active:
 		return {"ok": false, "error": "session_not_active"}
 	var sid := _resolve_seat_for_viewer(seat_id_or_player_id)
@@ -403,7 +403,9 @@ func set_seat_control_gen(seat_id_or_player_id: String, new_gen: int) -> Diction
 		return {"ok": false, "error": "unknown_seat"}
 	var s_rec := (_state["seats"] as Dictionary)[sid] as Dictionary
 	s_rec["control_gen"] = maxi(0, new_gen)
-	return {"ok": true, "seat_id": sid, "control_gen": int(s_rec["control_gen"])}
+	if clear_agent:
+		s_rec["is_agent"] = false
+	return {"ok": true, "seat_id": sid, "control_gen": int(s_rec["control_gen"]), "is_agent": bool(s_rec.get("is_agent", false))}
 
 
 func bump_seat_control_gen(seat_id_or_player_id: String) -> Dictionary:

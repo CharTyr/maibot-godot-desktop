@@ -252,6 +252,8 @@ static func _action_icon_for(aid: String) -> String:
 		"eat": return "apple"
 		"place", "place_3d", "harbor_place": return "sofa"
 		"harbor_drop": return "gift"
+		"tabletop_play": return "book"
+		"tabletop_inspect": return "diy_card"
 		"split_one", "split_pick": return "sort"
 		"toggle_lock": return "lock"
 		"drop": return "package"
@@ -408,18 +410,23 @@ func _open_slot_popover(slot_idx: int) -> void:
 		if not on_harbor_mode and iid in ["crop_pumpkin_orange", "crop_pumpkin_yellow", "crop_pumpkin_white", "crop_pumpkin_green"]:
 			_popover_actions.append({"id": "plant", "label": "栽种"})
 	var is_music_rec := db.item_has_tag(iid, "music_record")
+	var raw_m_tt: Dictionary = sd.get("meta", {}) as Dictionary if (sd.get("meta") is Dictionary) else {}
+	var is_tabletop_box := (not String(raw_m_tt.get("tabletop_box_id", "")).strip_edges().is_empty()) or db.item_has_tag(iid, "tabletop_box")
+	if is_tabletop_box:
+		_popover_actions.append({"id": "tabletop_play", "label": "开桌游玩", "icon": "book", "primary": true})
+		_popover_actions.append({"id": "tabletop_inspect", "label": "查看与编辑", "icon": "diy_card"})
 	if is_music_rec:
 		_popover_actions.append({"id": "register_record", "label": "收录曲目", "icon": "music", "primary": true})
 	if cat == "furniture" or cat == "fence":
 		if not on_harbor_mode:
-			_popover_actions.append({"id": "place_3d", "label": "摆放", "icon": "sofa", "primary": not is_music_rec})
+			_popover_actions.append({"id": "place_3d", "label": "摆放", "icon": "sofa", "primary": (not is_music_rec) and (not is_tabletop_box)})
 	elif bool(IsleFoodEcologyScript.can_prep_live_critter(iid, db).get("ok", false)):
 		_popover_actions.append({"id": "prep_fresh", "label": "处理成生鲜"})
 	if on_harbor_mode and not in_harbor_interior:
 		if bool(IsleHarborSharedItemsScript.can_place_in_harbor(sd, db).get("ok", false)):
-			_popover_actions.append({"id": "harbor_place", "label": "在海港摆放", "icon": "sofa", "primary": not is_music_rec})
+			_popover_actions.append({"id": "harbor_place", "label": "在海港摆放", "icon": "sofa", "primary": (not is_music_rec) and (not is_tabletop_box)})
 		if bool(IsleHarborSharedItemsScript.can_drop_in_harbor(sd, slot_idx, pockets, db).get("ok", false)):
-			_popover_actions.append({"id": "harbor_drop", "label": "放在地上", "icon": "gift"})
+			_popover_actions.append({"id": "harbor_drop", "label": "赠送桌游盒" if is_tabletop_box else "放在地上", "icon": "gift"})
 	if qty == 2:
 		_popover_actions.append({"id": "split_one", "label": "分出 1"})
 	elif qty > 2:

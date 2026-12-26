@@ -12,6 +12,7 @@ class_name IsleHarborNetClient
 ##   * Explicit `{"t":"bye"}` on intentional return home or room switch (zero ghost slots).
 
 const IsleHarborIdentityScript = preload("res://scripts/isle/social/isle_harbor_identity.gd")
+const IsleSaveScript = preload("res://scripts/isle/core/isle_save.gd")
 
 signal state_changed(new_state: String, display_label: String)
 signal room_capacity_changed(cap: int, soft_cap: int)
@@ -36,6 +37,17 @@ signal bye_acked(msg: Dictionary)
 signal server_error(msg: Dictionary)
 signal blob_ready(blob_hash: String, data: Dictionary)
 signal blob_failed(blob_hash: String, reason: String)
+signal blob_uploaded(blob_hash: String, ok: bool, reason: String)
+signal tables_snapshot_received(tables: Array)
+signal table_opened_received(table: Dictionary)
+signal table_updated_received(table: Dictionary)
+signal table_closed_received(msg: Dictionary)
+signal table_view_received(view: Dictionary)
+signal table_action_ack_received(msg: Dictionary)
+signal table_left_received(table_id: String)
+signal table_invite_ack_received(msg: Dictionary)
+signal table_invited_received(msg: Dictionary)
+signal table_list_received(msg: Dictionary)
 
 const STATE_OFFLINE: String = "offline"
 const STATE_MATCHING: String = "matching"
@@ -89,6 +101,7 @@ var last_sent_zone: String = "outdoors"
 var live_profile_provider: Callable = Callable()
 var record_sent_for_test: bool = false
 var sent_frames_log: Array[Dictionary] = []
+var mock_blob_put_handler: Callable = Callable() # Test hook: func(hash_hex: String, raw_bytes: PackedByteArray, done_cb: Callable) -> void
 
 var _ws: WebSocketPeer = null
 var _hello_sent: bool = false
@@ -112,7 +125,7 @@ var _last_uploaded_self_hash: String = ""
 var _blob_cache: Dictionary = {} # hash -> Dictionary
 var _blob_lru: Array[String] = [] # oldest .. newest
 var _uploaded_hashes: Dictionary = {} # "base_url|hash" -> true
-var _inflight_blob_put_callbacks: Dictionary = {} # "base_url|hash" -> Array[Callable]
+var _inflight_blob_put_callbacks: Dictionary = {} # "base_url|hash" -> Array[Callable] (each accepts (ok: bool, reason: String))
 var _inflight_blob_gets: Dictionary = {} # hash -> true
 var _pending_blob_get_queue: Array[String] = []
 var _active_http_nodes: Array[HTTPRequest] = []
@@ -564,6 +577,137 @@ func inject_blob_for_test(blob_hash: String, data: Dictionary) -> void:
 		_store_blob_lru(blob_hash, data)
 
 
+func _blob_upload_key(blob_hash: String) -> String:
+	var base := active_base_url if not active_base_url.is_empty() else resolve_server_base_url()
+	return "%s|%s" % [base, blob_hash.strip_edges().to_lower()]
+
+
+func is_blob_upload_confirmed(blob_hash: String) -> bool:
+	var h := blob_hash.strip_edges().to_lower()
+	if not is_valid_sha256_hex(h):
+		return false
+	return _uploaded_hashes.has(_blob_upload_key(h))
+
+
+func mark_blob_uploaded_for_test(blob_hash: String) -> void:
+	var h := blob_hash.strip_edges().to_lower()
+	if is_valid_sha256_hex(h):
+		_uploaded_hashes[_blob_upload_key(h)] = true
+
+
+func _serialize_blob_matching_hash(expected_hash: String, payload: Variant, max_bytes: int = MAX_BLOB_BYTES) -> Dictionary:
+	var h := expected_hash.strip_edges().to_lower()
+	if not is_valid_sha256_hex(h):
+		return {"ok": false, "reason": "invalid_hash"}
+	var raw_bytes := PackedByteArray()
+	if payload is PackedByteArray:
+		raw_bytes = payload as PackedByteArray
+	elif payload is Dictionary:
+		# Primary: canonical sorted-key JSON matching IsleTabletopSchema.compute_hash / blobs.ts!
+		var canon_bytes := IsleSaveScript._canonical_str(payload).to_utf8_buffer()
+		if IsleHarborIdentityScript.sha256_bytes(canon_bytes).hex_encode() == h:
+			raw_bytes = canon_bytes
+		else:
+			var std_bytes := JSON.stringify(payload).to_utf8_buffer()
+			if IsleHarborIdentityScript.sha256_bytes(std_bytes).hex_encode() == h:
+				raw_bytes = std_bytes
+			else:
+				return {"ok": false, "reason": "hash_mismatch"}
+	else:
+		return {"ok": false, "reason": "invalid_blob_payload"}
+	if raw_bytes.is_empty():
+		return {"ok": false, "reason": "empty_blob"}
+	if raw_bytes.size() > max_bytes:
+		return {"ok": false, "reason": "blob_too_large", "bytes": raw_bytes.size(), "max_bytes": max_bytes}
+	if IsleHarborIdentityScript.sha256_bytes(raw_bytes).hex_encode() != h:
+		return {"ok": false, "reason": "hash_mismatch"}
+	return {"ok": true, "hash": h, "bytes": raw_bytes}
+
+
+func ensure_blobs_uploaded(blobs: Dictionary, callback: Callable = Callable()) -> Dictionary:
+	## Confirmed-upload gate (Advisor Blocker #6):
+	## Guarantees every PUT /blob/:hash returns real HTTP 200 (or is already confirmed cached)
+	## BEFORE invoking `callback(result_dict)` to proceed with `table_open` or `item_drop`!
+	if blobs.is_empty():
+		var empty_r := {"ok": true, "uploaded": [], "failed": [], "reason": ""}
+		if callback.is_valid():
+			callback.call(empty_r)
+		return empty_r
+
+	var base := active_base_url if not active_base_url.is_empty() else resolve_server_base_url()
+	var can_network := (not base.is_empty() and is_inside_tree()) or mock_blob_put_handler.is_valid()
+	var to_upload: Array[Dictionary] = []
+	var already_ok: Array[String] = []
+
+	for hk in blobs.keys():
+		var h := String(hk).strip_edges().to_lower()
+		var payload: Variant = blobs[hk]
+		var ser := _serialize_blob_matching_hash(h, payload, MAX_BLOB_BYTES)
+		if not bool(ser.get("ok", false)):
+			var err_r := {"ok": false, "uploaded": already_ok, "failed": [h], "reason": String(ser.get("reason", "invalid_blob"))}
+			if callback.is_valid():
+				callback.call(err_r)
+			return err_r
+		if payload is Dictionary:
+			_store_blob_lru(h, payload as Dictionary)
+		var dedup_key := "%s|%s" % [base, h]
+		if _uploaded_hashes.has(dedup_key):
+			already_ok.append(h)
+		else:
+			to_upload.append({"hash": h, "bytes": ser["bytes"] as PackedByteArray, "dedup_key": dedup_key})
+
+	if to_upload.is_empty():
+		var fast_r := {"ok": true, "uploaded": already_ok, "failed": [], "reason": "", "all_cached": true}
+		if callback.is_valid():
+			callback.call(fast_r)
+		return fast_r
+
+	if not can_network:
+		var fail_hashes: Array[String] = []
+		for item in to_upload:
+			fail_hashes.append(String(item["hash"]))
+		var off_r := {"ok": false, "uploaded": already_ok, "failed": fail_hashes, "reason": "offline"}
+		if callback.is_valid():
+			callback.call(off_r)
+		return off_r
+
+	var state := {
+		"remaining": to_upload.size(),
+		"uploaded": already_ok.duplicate(),
+		"failed": [],
+		"first_reason": "",
+		"done": false,
+	}
+	var epoch := _session_epoch
+	for item2 in to_upload:
+		var h2 := String(item2["hash"])
+		var b2 := item2["bytes"] as PackedByteArray
+		var dk2 := String(item2["dedup_key"])
+		_put_blob_bytes_async(base, h2, b2, dk2, func(ok_u: bool, rsn_u: String) -> void:
+			if bool(state["done"]) or epoch != _session_epoch:
+				return
+			if ok_u:
+				(state["uploaded"] as Array).append(h2)
+			else:
+				(state["failed"] as Array).append(h2)
+				if String(state["first_reason"]).is_empty():
+					state["first_reason"] = rsn_u
+			state["remaining"] = int(state["remaining"]) - 1
+			if int(state["remaining"]) <= 0:
+				state["done"] = true
+				var failed_arr: Array = state["failed"] as Array
+				var final_r := {
+					"ok": failed_arr.is_empty(),
+					"uploaded": (state["uploaded"] as Array).duplicate(),
+					"failed": failed_arr.duplicate(),
+					"reason": String(state["first_reason"]),
+				}
+				if callback.is_valid():
+					callback.call(final_r)
+		)
+	return {"ok": true, "pending": true, "pending_count": to_upload.size()}
+
+
 func _touch_blob_lru(blob_hash: String) -> void:
 	var idx := _blob_lru.find(blob_hash)
 	if idx >= 0:
@@ -688,10 +832,30 @@ func _exit_tree() -> void:
 	_close_socket_immediately(false)
 
 
+func _finish_blob_put(dedup_key: String, hash_hex: String, ok: bool, reason: String) -> void:
+	var cbs: Array = _inflight_blob_put_callbacks.get(dedup_key, []) as Array
+	_inflight_blob_put_callbacks.erase(dedup_key)
+	if ok:
+		_uploaded_hashes[dedup_key] = true
+		if String(_self_profile_ctx.get("appearance_hash", "")) == hash_hex:
+			_last_uploaded_self_hash = hash_hex
+	blob_uploaded.emit(hash_hex, ok, reason)
+	for cb_v in cbs:
+		if cb_v is Callable and (cb_v as Callable).is_valid():
+			var cb := cb_v as Callable
+			if cb.get_argument_count() >= 2:
+				cb.call(ok, reason)
+			elif ok:
+				cb.call()
+
+
 func _put_blob_bytes_async(base: String, hash_hex: String, raw_bytes: PackedByteArray, dedup_key: String, on_uploaded: Callable = Callable()) -> void:
 	if _uploaded_hashes.has(dedup_key):
 		if on_uploaded.is_valid():
-			on_uploaded.call()
+			if on_uploaded.get_argument_count() >= 2:
+				on_uploaded.call(true, "")
+			else:
+				on_uploaded.call()
 		return
 	if _inflight_blob_put_callbacks.has(dedup_key):
 		if on_uploaded.is_valid():
@@ -702,27 +866,30 @@ func _put_blob_bytes_async(base: String, hash_hex: String, raw_bytes: PackedByte
 		cb_list.append(on_uploaded)
 	_inflight_blob_put_callbacks[dedup_key] = cb_list
 	var epoch := _session_epoch
+
+	if mock_blob_put_handler.is_valid():
+		mock_blob_put_handler.call(hash_hex, raw_bytes, func(ok_m: bool, rsn_m: String = "") -> void:
+			if epoch != _session_epoch:
+				return
+			_finish_blob_put(dedup_key, hash_hex, ok_m, rsn_m)
+		)
+		return
+
 	var req := _spawn_http_request(MAX_JSON_API_BYTES)
 	var url := "%s/blob/%s" % [base, hash_hex]
 	req.request_completed.connect(func(result: int, response_code: int, _headers: PackedStringArray, _body: PackedByteArray) -> void:
 		_release_http_request(req)
 		if epoch != _session_epoch:
 			return
-		var cbs: Array = _inflight_blob_put_callbacks.get(dedup_key, []) as Array
-		_inflight_blob_put_callbacks.erase(dedup_key)
-		if result == HTTPRequest.RESULT_SUCCESS and (response_code == 200 or response_code == 201 or response_code == 304):
-			_uploaded_hashes[dedup_key] = true
-			if String(_self_profile_ctx.get("appearance_hash", "")) == hash_hex:
-				_last_uploaded_self_hash = hash_hex
-			for cb_v in cbs:
-				if cb_v is Callable and (cb_v as Callable).is_valid():
-					(cb_v as Callable).call()
+		var ok_http := (result == HTTPRequest.RESULT_SUCCESS and (response_code == 200 or response_code == 201 or response_code == 304))
+		var rsn := "" if ok_http else ("http_%d" % response_code if result == HTTPRequest.RESULT_SUCCESS else "net_err_%d" % result)
+		_finish_blob_put(dedup_key, hash_hex, ok_http, rsn)
 	)
 	var headers := PackedStringArray(["Content-Type: application/json; charset=utf-8"])
 	var err := req.request_raw(url, headers, HTTPClient.METHOD_PUT, raw_bytes)
 	if err != OK:
-		_inflight_blob_put_callbacks.erase(dedup_key)
 		_release_http_request(req)
+		_finish_blob_put(dedup_key, hash_hex, false, "request_failed")
 
 
 func _ensure_self_appearance_uploaded(broadcast_when_ready: bool = true) -> void:
@@ -1300,6 +1467,30 @@ func handle_incoming_message(msg: Dictionary) -> void:
 				drop_spawned.emit((dr_v as Dictionary).duplicate(true))
 		"drop_claimed":
 			drop_claimed.emit(msg.duplicate(true))
+		"table_opened":
+			var t_op: Variant = msg.get("table", null)
+			if t_op is Dictionary:
+				table_opened_received.emit((t_op as Dictionary).duplicate(true))
+		"table_updated":
+			var t_up: Variant = msg.get("table", null)
+			if t_up is Dictionary:
+				table_updated_received.emit((t_up as Dictionary).duplicate(true))
+		"table_closed":
+			table_closed_received.emit(msg.duplicate(true))
+		"table_view":
+			var t_vw: Variant = msg.get("view", null)
+			if t_vw is Dictionary:
+				table_view_received.emit((t_vw as Dictionary).duplicate(true))
+		"table_action_ack":
+			table_action_ack_received.emit(msg.duplicate(true))
+		"table_left":
+			table_left_received.emit(String(msg.get("table_id", "")))
+		"table_invite_ack":
+			table_invite_ack_received.emit(msg.duplicate(true))
+		"table_invited":
+			table_invited_received.emit(msg.duplicate(true))
+		"table_list":
+			table_list_received.emit(msg.duplicate(true))
 		"photo_countdown":
 			var pc_msg := msg.duplicate(true)
 			var pc_srv_ms := int(pc_msg.get("server_utc_ms", 0))
@@ -1374,6 +1565,8 @@ func _handle_welcome(msg: Dictionary) -> void:
 	_last_announced_appearance_hash = confirmed_ahash
 	_reconcile_self_appearance_after_welcome(confirmed_ahash)
 	welcome_received.emit(msg.duplicate(true))
+	if msg.get("tables") is Array:
+		tables_snapshot_received.emit((msg["tables"] as Array).duplicate(true))
 
 
 func _reconcile_self_appearance_after_welcome(confirmed_ahash: String) -> void:
@@ -1582,6 +1775,139 @@ func send_photo_cue(cue_id: String = "") -> bool:
 		"t": "photo_cue",
 		"cue_id": clean_id,
 	})
+
+
+func send_table_open(
+	box_version_hash: String,
+	manifest_hash: String,
+	game_id: String,
+	play_mode: String,
+	source_kind: String = "pocket",
+	furn_uid: String = "",
+	sketch_bundle_hashes: Array = [],
+	layout_bundle_hashes: Array = [],
+	max_players: int = 0
+) -> bool:
+	if not is_connected_online() and not record_sent_for_test:
+		return false
+	var bvh := box_version_hash.strip_edges().to_lower()
+	var mh := manifest_hash.strip_edges().to_lower()
+	if not is_valid_sha256_hex(bvh) or not is_valid_sha256_hex(mh):
+		return false
+	var sk_out: Array[String] = []
+	for sh in sketch_bundle_hashes:
+		var s := String(sh).strip_edges().to_lower()
+		if is_valid_sha256_hex(s):
+			sk_out.append(s)
+	var ly_out: Array[String] = []
+	for lh in layout_bundle_hashes:
+		var l := String(lh).strip_edges().to_lower()
+		if is_valid_sha256_hex(l):
+			ly_out.append(l)
+	var msg: Dictionary = {
+		"t": "table_open",
+		"box_version_hash": bvh,
+		"manifest_hash": mh,
+		"game_id": game_id.strip_edges().substr(0, 64),
+		"play_mode": "free" if play_mode.strip_edges().to_lower() == "free" else "rules",
+		"source_kind": "furniture" if source_kind.strip_edges().to_lower() == "furniture" else "pocket",
+		"sketch_bundle_hashes": sk_out,
+		"layout_bundle_hashes": ly_out,
+	}
+	if not furn_uid.strip_edges().is_empty():
+		msg["furn_uid"] = furn_uid.strip_edges().substr(0, 64)
+	if max_players >= 1:
+		msg["max_players"] = clampi(max_players, 1, 8)
+	return _send_json_frame(msg)
+
+
+func send_table_join(table_id: String, role: String = "player") -> bool:
+	if not is_connected_online() and not record_sent_for_test:
+		return false
+	var tid := table_id.strip_edges().substr(0, 64)
+	if tid.is_empty():
+		return false
+	var clean_role := "spectator" if role.strip_edges().to_lower() == "spectator" else "player"
+	return _send_json_frame({
+		"t": "table_join",
+		"table_id": tid,
+		"role": clean_role,
+	})
+
+
+func send_table_start(table_id: String) -> bool:
+	if not is_connected_online() and not record_sent_for_test:
+		return false
+	var tid := table_id.strip_edges().substr(0, 64)
+	if tid.is_empty():
+		return false
+	return _send_json_frame({
+		"t": "table_start",
+		"table_id": tid,
+	})
+
+
+func send_table_leave(table_id: String) -> bool:
+	if not is_connected_online() and not record_sent_for_test:
+		return false
+	var tid := table_id.strip_edges().substr(0, 64)
+	if tid.is_empty():
+		return false
+	return _send_json_frame({
+		"t": "table_leave",
+		"table_id": tid,
+	})
+
+
+func send_table_invite(table_id: String, target_fp: String) -> bool:
+	if not is_connected_online() and not record_sent_for_test:
+		return false
+	var tid := table_id.strip_edges().substr(0, 64)
+	var tfp := target_fp.strip_edges().to_lower()
+	if tid.is_empty() or not IsleHarborIdentityScript.is_valid_fp_id(tfp):
+		return false
+	return _send_json_frame({
+		"t": "table_invite",
+		"table_id": tid,
+		"target_fp": tfp,
+	})
+
+
+func send_table_action(table_id: String, action_payload: Dictionary) -> bool:
+	if not is_connected_online() and not record_sent_for_test:
+		return false
+	var tid := table_id.strip_edges().substr(0, 64)
+	if tid.is_empty():
+		return false
+	var msg := action_payload.duplicate(true)
+	msg["t"] = "table_action"
+	msg["table_id"] = tid
+	return _send_json_frame(msg)
+
+
+func send_table_world_evt(evt_type: String, payload: Dictionary = {}, table_id: String = "") -> bool:
+	if not is_connected_online() and not record_sent_for_test:
+		return false
+	var clean_ev := evt_type.strip_edges()
+	if clean_ev.is_empty():
+		return false
+	var msg: Dictionary = {
+		"t": "table_world_evt",
+		"evt_type": clean_ev,
+		"payload": payload.duplicate(true),
+	}
+	if not table_id.strip_edges().is_empty():
+		msg["table_id"] = table_id.strip_edges().substr(0, 64)
+	return _send_json_frame(msg)
+
+
+func send_table_sync(table_id: String = "") -> bool:
+	if not is_connected_online() and not record_sent_for_test:
+		return false
+	var msg: Dictionary = {"t": "table_sync"}
+	if not table_id.strip_edges().is_empty():
+		msg["table_id"] = table_id.strip_edges().substr(0, 64)
+	return _send_json_frame(msg)
 
 
 func send_bye() -> bool:

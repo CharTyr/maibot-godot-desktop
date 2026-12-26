@@ -1615,10 +1615,90 @@ func get_tabletop_box_play_view(box_id: String, viewer_fp: String = "") -> Dicti
 	return {"ok": true, "box": play_box, "meta": meta}
 
 
+static func tabletop_box_item_id(box_id: String) -> String:
+	var raw := box_id.strip_edges().to_lower()
+	var out := ""
+	for i in range(raw.length()):
+		var c := raw.unicode_at(i)
+		var ok := (c >= 97 and c <= 122) or (c >= 48 and c <= 57) or c == 95
+		out += raw.substr(i, 1) if ok else "_"
+		if out.length() >= 44:
+			break
+	if out.is_empty():
+		out = "box"
+	return "ugc_tt_" + out
+
+
+func find_tabletop_box_id_by_item_id(item_id: String) -> String:
+	var clean_iid := item_id.strip_edges().to_lower()
+	if not clean_iid.begins_with("ugc_tt_"):
+		return ""
+	for bid_k in tabletop_boxes.keys():
+		var bid := String(bid_k)
+		if tabletop_box_item_id(bid) == clean_iid:
+			return bid
+	return ""
+
+
+func ensure_tabletop_box_runtime_item(box_id: String) -> String:
+	## Materializes a 0G placeable/giftable runtime furniture item (`ugc_tt_<box_id>`)
+	## for a registered tabletop box WITHOUT mutating `defs` or legacy save format.
+	var clean_id := box_id.strip_edges()
+	if not tabletop_boxes.has(clean_id):
+		return ""
+	var meta := tabletop_boxes[clean_id] as Dictionary
+	var iid := tabletop_box_item_id(clean_id)
+	var title := String(meta.get("title", clean_id)).strip_edges()
+	if title.is_empty():
+		title = "桌游盒"
+	var lin: Dictionary = meta.get("lineage", {}) as Dictionary if meta.get("lineage") is Dictionary else {}
+	var item_def := {
+		"name": title,
+		"category": "furniture",
+		"stack_limit": 1,
+		"sell_price": 0,
+		"buy_price": 0,
+		"block_id": iid,
+		"fp": [2, 2],
+		"place": "surface",
+		"icon": "book",
+		"color": "#C99862",
+		"tags": ["furniture", "tabletop_box"],
+		"tabletop_box_id": clean_id,
+		"ugc_author_name": String(lin.get("original_author_name", "")),
+	}
+	if db != null:
+		db.register_runtime_item(iid, item_def)
+
+	if catalog != null:
+		var app_h := String(meta.get("appearance_bp_hash", "")).strip_edges().to_lower()
+		var bp_dict: Dictionary = {}
+		if IsleSaveScript._is_sha256_hex(app_h):
+			var br := _read_blob_local(app_h)
+			if bool(br.get("ok", false)) and br["data"] is Dictionary:
+				bp_dict = (br["data"] as Dictionary).duplicate(true)
+		if bp_dict.is_empty() or not bp_dict.has("primitives"):
+			bp_dict = IsleTabletopStarterScript.build_tidebridge_appearance_blueprint()
+		bp_dict["id"] = iid
+		bp_dict["name"] = title
+		if not app_h.is_empty():
+			bp_dict["bp_hash"] = app_h
+		UgcProceduralAssetBuilder.evict_block(iid)
+		catalog.register_ugc_blueprint(bp_dict, false)
+		_registered_in_catalog[iid] = true
+		_registered_bp_hashes[iid] = app_h if not app_h.is_empty() else String(meta.get("manifest_hash", ""))
+	return iid
+
+
 func sync_all_to_runtime(allow_sweep: bool = false) -> void:
-	_revoke_stale_runtime_items(defs)
+	var valid_runtime := defs.duplicate(false)
+	for bid_k in tabletop_boxes.keys():
+		valid_runtime[tabletop_box_item_id(String(bid_k))] = true
+	_revoke_stale_runtime_items(valid_runtime)
 	for k in defs.keys():
 		_sync_single_def_into_db_and_catalog(defs[k] as Dictionary, false)
+	for bid_k2 in tabletop_boxes.keys():
+		ensure_tabletop_box_runtime_item(String(bid_k2))
 	if allow_sweep and not _read_only_guard and not is_volatile and save_store != null:
 		var keep := collect_all_referenced_blob_hashes()
 		save_store.sweep_orphan_ugc_blobs(slot_name, keep)

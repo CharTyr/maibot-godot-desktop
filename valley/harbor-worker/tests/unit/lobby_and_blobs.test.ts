@@ -716,3 +716,33 @@ describe("Backing store presence checks", () => {
     expect(await (await check([hashes[0], hashes[48]])).json()).toEqual({ ok: true, missing: [] });
   });
 });
+
+describe("Snapshot repair under storage pressure", () => {
+  it.each([{ maxBlobs: 3 }, { maxBlobTotalBytes: 24 }])(
+    "keeps the other verified dependencies when replacing a missing blob at %o", async opts => {
+      const h = makeLobbyHarness(opts);
+      const blobs = await Promise.all([1, 2, 3, 4].map(async id => {
+        const body = JSON.stringify({ id });
+        return { hash: await sha256Hex(new TextEncoder().encode(body)), body };
+      }));
+      const put = async (i: number) => {
+        const { hash, body } = blobs[i]!;
+        h.advanceMs(100);
+        const request = new Request("https://worker.test/blob/" + hash, { method: "PUT", body });
+        expect((await handleBlobPut(hash, request, h.env)).status).toBe(200);
+      };
+      const check = async () => {
+        h.advanceMs(100);
+        const hashes = blobs.slice(0, 3).map(b => b.hash);
+        const response = await h.lobby.fetch(new Request("https://lobby.internal/blobs/missing", {
+          method: "POST", body: JSON.stringify({ hashes }),
+        }));
+        return (await response.json<{ missing: string[] }>()).missing;
+      };
+      for (let i = 0; i < 4; i++) await put(i);
+      expect(await check()).toEqual([blobs[0]!.hash]);
+      await put(0);
+      expect(await check()).toEqual([]);
+      expect(h.state.sql.exec("SELECT COUNT(*) AS n FROM blobs").toArray()[0]?.n).toBe(3);
+    });
+});

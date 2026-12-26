@@ -28,6 +28,7 @@ const DEFAULT_MAX_BLOBS = 2000;
 const DEFAULT_MAX_BLOB_TOTAL_BYTES = 32 * 1024 * 1024; // 32 MB
 const DEFAULT_BLOB_WRITE_CAPACITY = 48;
 const LOCAL_MULTI_BLOB_WRITE_CAPACITY = 256;
+const SNAPSHOT_UPLOAD_WINDOW_MS = 45_000;
 const BLOB_ACCESS_TOUCH_INTERVAL_MS = 10 * 60 * 1000; // 10 min lazy LRU touch
 
 interface TokenBucket {
@@ -76,6 +77,9 @@ export class LobbyDO implements DurableObject {
 
   // Per-IP in-memory token bucket for NEW blob writes (0 SQLite write cost)
   private readonly blobWriteBuckets = new Map<string, TokenBucket>();
+  // A preflight is a read. Track its access time in memory so repairing one part
+  // of a full store does not evict a sibling the host just confirmed.
+  private readonly snapshotReads = new Map<string, number>();
 
   constructor(ctx: DurableObjectState, env: Env, options?: LobbyOptions) {
     this.ctx = ctx;
@@ -706,7 +710,12 @@ export class LobbyDO implements DurableObject {
     }
     const placeholders = hashes.map(() => "?").join(",");
     const rows = this.ctx.storage.sql.exec(`SELECT hash FROM blobs WHERE hash IN (${placeholders})`, ...hashes);
-    const found = new Set(rows.toArray().map(row => row.hash));
+    const found = new Set(rows.toArray().map(row => String(row.hash)));
+    const now = this.nowFn();
+    for (const hash of found) {
+      this.snapshotReads.delete(hash);
+      this.snapshotReads.set(hash, now);
+    }
     return jsonResponse({ ok: true, missing: hashes.filter(hash => !found.has(hash)) }, 200,
       { "Cache-Control": "no-store" });
   }
@@ -748,7 +757,7 @@ export class LobbyDO implements DurableObject {
       now,
     );
 
-    this.pruneBlobsIfNeeded();
+    this.pruneBlobsIfNeeded(now);
     return jsonResponse({ ok: true, hash, bytes: byteLen, existed: false }, 200);
   }
 
@@ -774,7 +783,7 @@ export class LobbyDO implements DurableObject {
     });
   }
 
-  private pruneBlobsIfNeeded(): void {
+  private pruneBlobsIfNeeded(now: number): void {
     const sql = this.ctx.storage.sql;
     const stats = sql
       .exec("SELECT COUNT(*) AS cnt, COALESCE(SUM(byte_len), 0) AS total FROM blobs")
@@ -790,17 +799,28 @@ export class LobbyDO implements DurableObject {
       return;
     }
 
-    const excessRows = sql
-      .exec("SELECT hash, byte_len FROM blobs ORDER BY last_access_ms ASC, created_ms ASC LIMIT 64")
-      .toArray() as unknown as Array<{ hash: string; byte_len: number }>;
+    for (const [hash, at] of this.snapshotReads) {
+      if (now - at <= SNAPSHOT_UPLOAD_WINDOW_MS) break;
+      this.snapshotReads.delete(hash);
+    }
 
-    for (const row of excessRows) {
-      if (cnt <= this.maxBlobs && total <= this.maxBlobTotalBytes) {
-        break;
+    type Candidate = { hash: string; byte_len: number; last_access_ms: number };
+    const lastUse = (row: Candidate) => Math.max(row.last_access_ms, this.snapshotReads.get(row.hash) ?? 0);
+    while (cnt > this.maxBlobs || total > this.maxBlobTotalBytes) {
+      // Recent probes can move at most snapshotReads.size rows out of the oldest 64.
+      const candidates = sql.exec(
+        "SELECT hash, byte_len, last_access_ms FROM blobs ORDER BY last_access_ms ASC, created_ms ASC LIMIT ?",
+        64 + this.snapshotReads.size,
+      ).toArray() as unknown as Candidate[];
+      if (!candidates.length) throw new Error("blob_eviction_no_candidates");
+      if (this.snapshotReads.size) candidates.sort((a, b) => lastUse(a) - lastUse(b));
+      for (const row of candidates.slice(0, 64)) {
+        sql.exec("DELETE FROM blobs WHERE hash = ?", row.hash);
+        this.snapshotReads.delete(row.hash);
+        cnt -= 1;
+        total -= Number(row.byte_len);
+        if (cnt <= this.maxBlobs && total <= this.maxBlobTotalBytes) return;
       }
-      sql.exec("DELETE FROM blobs WHERE hash = ?", row.hash);
-      cnt -= 1;
-      total -= Number(row.byte_len);
     }
   }
 }

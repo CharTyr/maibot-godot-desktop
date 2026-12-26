@@ -24,7 +24,7 @@
 
 ## 3. 海港（公共多人场景）
 
-2026-12-26 · **已全量落地验收（Phase 1–6 + 首批 UGC 棋牌桌游完结）** · 公共多人场景**「海港」**六阶段（含 Phase 5 唯一可进屋「潮音咖啡馆」与 3 处户外地标，以及 Phase 6 `12-31` 海港跨年合影活动、弹性房间上限、港务钟楼、48 席合影台与照片认人）以及**家园与海港（含潮音咖啡馆口袋开桌）通用的 UGC 棋牌桌游系统**（内置《潮桥湾》示范盒、服务端权威裁定与底牌裁剪、Agent 自主创作与游玩、二创父版闭环与赠礼恢复）服务端与客户端闭环均已实现并通过真实多 Godot 进程 × 本地 Cloudflare Wrangler 端到端及 Metal `Forward+` 实机核验，正式玩法已同步写入 [maivalley-gameplay.md](maivalley-gameplay.md#公共海港多人联机场景)、[UGC 棋牌桌游盒](maivalley-gameplay.md#ugc-棋牌桌游盒家园与海港) 与 [acnh_phase_progress.md](acnh_phase_progress.md#ugc-棋牌桌游系统家园与海港全栈闭环)。好友家园参观、持久留言板和实时串门仍按原计划留待后续版本。
+2026-12-26 · **已全量落地验收（Phase 1–6 + 首批 UGC 棋牌桌游完结）** · 公共多人场景**「海港」**六阶段（含 Phase 5 唯一可进屋「潮音咖啡馆」与 3 处户外地标，以及 Phase 6 `12-31` 海港跨年合影活动、弹性房间上限、港务钟楼、48 席合影台与照片认人）以及**家园与海港（含潮音咖啡馆口袋开桌）通用的 UGC 棋牌桌游系统**（内置《潮桥湾》示范盒、服务端权威裁定与底牌裁剪、Agent 自主创作与游玩、二创父版闭环与赠礼恢复）服务端与客户端闭环均已实现并通过真实多 Godot 进程 × 本地 Cloudflare Wrangler 端到端及 Metal `Forward+` 实机核验，正式玩法已同步写入 [maivalley-gameplay.md](maivalley-gameplay.md#公共海港多人联机场景)、[UGC 棋牌桌游盒](maivalley-gameplay.md#ugc-棋牌桌游盒家园与海港) 与 [acnh_phase_progress.md](acnh_phase_progress.md#ugc-棋牌桌游系统家园与海港全栈闭环)。**多人联机「前往他人家园（第一版：主人在家开门迎客的实时串门）」**（含共用海港通行证、`8` 位客人上限、单客 `默认/协助/完全` 三档权限、搭档小屋孤品交易与前厅收购、广场公告栏 `furn_bulletin_board` 留言）已拍板定稿并写入 [homestead-visiting-spec.md](homestead-visiting-spec.md) 与 [TODO.md](TODO.md)（排在岛建 A–D 定型后推进）；主人不在线时的**异步快照参观**仍留待后续版本。
 
 - **已落地核心模块**：
   - 服务端：`valley/harbor-worker/`（`LobbyDO`、`RoomDO`、`blobs.ts`、`crypto.ts`、`harbor_map_bounds.ts` **16 块禁摆区**与 `zone: "cafe"` 隔离、`wrangler.jsonc` `HARBOR_HARD_CAP` / `HARBOR_AUTO_SOFT_CAP="auto"` 弹性容量、`photo_cue` → `photo_countdown` 户外同步快门、`protocol.ts`）。
@@ -101,7 +101,7 @@
 
 - 沿用已定的时间结算、消费权限、物品保护、实物库存与售后流转。玩家、Agent 和本地模拟接手同一次活动时保留进度，成果只结算一次。
 - [原型的创作规则](archive/gameplay-foundation.md#十二生产与自由创作)已经区分设计图、实物、署名和复刻。先用一件共同制作的家具检验，后续再决定是否开放主角经营自己的店铺。
-- 角色档案由玩家直接查看和编辑。另写的私人日记、访客可见内容和留言权限，在设计手帐及拜访时单独处理。
+- 角色档案由玩家直接查看和编辑，联机串门中严格留在本机不外传；广场木制公告栏公开留言与单客 `默认/协助/完全` 三档访客权限已纳入[前往他人家园（实时串门）规格书](homestead-visiting-spec.md)，另写的私人日记在设计手帐及异步参观时单独处理。
 - [住宅改建](maivalley-gameplay.md#住宅改建)已按室外占地限制一楼总面积和各层侧室数量。试玩时结合日常收入与建材获取速度，复核工程报价和工期。
 - 建筑和地形施工设备的取得方式留到对应玩法设计时处理。
 - 地图格数、房间尺寸、工期、价目表、食物保鲜时间和具体鱼种表，随对应玩法试玩调整。

@@ -1,8 +1,12 @@
 # MaiValley 待办
 
-2026-12-26 · 基于本地 `valley` 合流主线（在 PR #3 `874c616`、官方桌宠/MaiBot 伴随/r33、公共海港 Phase 1–6、WebGL2 预压缩分片构建、`eafbc62e` 音频拟音与定稿动效、r34 15 项改造、UGC 棋牌桌游系统全栈落地及性能/分发优化之上），已拍板 **家园营造（岛建）系统完整升级方案**。
+2026-12-26 · 基于本地 `valley` 合流主线（在 PR #3 `874c616`、官方桌宠/MaiBot 伴随/r33、公共海港 Phase 1–6、WebGL2 预压缩分片构建、`eafbc62e` 音频拟音与定稿动效、r34 15 项改造、UGC 棋牌桌游系统全栈落地及性能/分发优化之上），已先后拍板 **家园营造（岛建）系统完整升级方案** 与 **多人联机「前往他人家园（实时串门）」方案**。
 
-完整零歧义工程规格与数据契约见：**[家园营造（岛建）系统完整实现规格书](island-building-spec.md)**（全局红线：保持 `IsleSave v8` 38 个持久化模块零新增、`MODAL_DEFS <= 34`、`APPS == 16`、`-28.5°` 面南舞台与可穿行规则、`forward_plus` / `gl_compatibility` 1:1 对齐及 `lint_valley_contracts.py` `7/7` 全绿）。
+完整工程规格与数据契约见：
+- **[家园营造（岛建）系统完整实现规格书](island-building-spec.md)**
+- **[多人联机「前往他人家园（实时串门）」实现规格书](homestead-visiting-spec.md)**（排在岛建数据结构定型后推进，避免家园公开快照二次迁移）
+
+（全局红线：保持 `IsleSave v8` 38 个持久化模块零新增、`MODAL_DEFS <= 34`、`APPS == 16`、`-28.5°` 面南舞台与可穿行规则、`forward_plus` / `gl_compatibility` 1:1 对齐及 `lint_valley_contracts.py` `7/7` 全绿。）
 
 ---
 
@@ -42,4 +46,34 @@
 
 ---
 
-其他未拍板远期议题仍见 [待讨论的玩法](maivalley-open-questions.md)。
+## 多人联机「前往他人家园（实时串门）」待实现清单（排在岛建定型后，按 4 批次推进）
+
+> 完整设计边界与协议规格见 **[多人联机「前往他人家园（实时串门）」实现规格书](homestead-visiting-spec.md)**（首版聚焦主人在家开门迎客的实时串门，零 R2 云存储依赖；共用永久 `harbor_pass`，最多接待 `8` 位客人，客人独行、主人主角 + 搭档在岛可见，单客 `默认 / 协助 / 完全` 三档权限，搭档小屋孤品买走即空架 + 前厅收购，广场公告栏 `furn_bulletin_board` 留言）。
+
+### 批次 V1 · 联机会话通用化与动态多区域房间底座（[规格书 §1](homestead-visiting-spec.md#1-房间模型动态多区域multi-zone与客户端会话解耦)）
+
+- [ ] **`harbor-worker` 迎客房与多 `zone` 扩展（§1.1–1.2）**：在 `protocol.ts` / `lobby_do.ts` / `room_do.ts` 新增 `home-<CODE>` 迎客房路由（`cap = 9` 玩家主角、绑定 `host_fp`、`50s` 房主保位重连、关岛与请离），维护单客权限表 `guest_tiers`，并将硬编码 `"outdoors" | "cafe"` 泛化为家园动态多区域（`outdoors`、`home:*`、`cabin:*`、`cafe_shop`）坐标校验与空间听觉隔离。
+- [ ] **客户端 `is_on_harbor()` 解耦（§1.3）**：将 `IsleKernel`、`IsleHarborNetClient`、`IsleHarborPeers`、`IsleHarborSharedItems` 抽象为通用联机会话（`HARBOR` / `HOST_HOME` / `VISIT_HOME`），把海港专属禁摆区与跨年合影台逻辑下沉为海港场景策略。
+- [ ] **验收**：扩充 `valley/harbor-worker` 单测，新增 `godot/tools/isle_home_visit_session_check.gd` 并确保既有海港与桌游回归全绿。
+
+### 批次 V2 · 白名单公开家园快照分块同步、航站迎客与主人搭档同步（[规格书 §2](homestead-visiting-spec.md#2-白名单公开家园快照分块传输与主人搭档同步)）
+
+- [ ] **白名单公开视图提取与 `<= 24 KB` 分块传输（§2.1–2.2）**：构建严格白名单的家园公开快照提取器（物理剥离 RSA 私钥、`villagers.documents` 主观档案、仓库/冰箱/背包/钱包、私人信件与网关令牌），将 `112×96` 地形 RLE 压缩及户外/室内/商店陈列拆分为 `<= 24 KB` 内容寻址块走现有 `/blob/:hash`。
+- [ ] **水上航站开门/串门与主人搭档同步（§2.3）**：在 `IsleAirportModal` 复用 `harbor_pass` 接入「开门迎客（生成暗号）/ 前往他人家园（输入暗号）」（仅玩家手动 UI 触发）；打通访客 `is_ephemeral_scene` 原地换图、对齐主人岛地区/半球/天时，并由房主端实时同步常驻搭档 `starter_uchi` 的区域、移动、落座与气泡。
+- [ ] **验收**：新增 `godot/tools/isle_home_visit_snapshot_privacy_check.gd`（强断言私钥/档案/仓库/私信零外泄）。
+
+### 批次 V3 · 单客三档权限（`默认 / 协助 / 完全`）与房主权威世界变更（[规格书 §3](homestead-visiting-spec.md#3-单客三档权限与主人端权威世界变更)）
+
+- [ ] **护照名片单客三档授权与熟人记忆（§3.1）**：在 `IslePassportModal`（房主视角）落地 `[默认] [协助] [完全]` 三档切换与 `[请离]`，按 `fp_id` 持久化熟人档位于既有 `nook_miles` 联机子结构（零新增存档模块与弹窗）。
+- [ ] **跨岛生态互补与房主权威世界变更（§3.2）**：开放访客钓鱼/捕虫/海岛潜海（计入访客本人捕获图鉴）；实装经房主客户端 `session.commit_op` 权威结算并广播增量的帮忙浇水、`协助` 档进入私人房间与果蔬木石采收（禁伐树碎石）、`完全` 档未锁定软装与花草共摆（死守 `meta.locked` 保护与迎客期主人大施工暂停）。
+- [ ] **验收**：新增 `godot/tools/isle_home_visit_permissions_check.gd`。
+
+### 批次 V4 · 搭档小屋孤品交易、家园桌游、广场公告栏留言与全链路验收（[规格书 §4](homestead-visiting-spec.md#4-搭档小屋孤品交易家园桌游广场公告栏留言与-agent-协同)）
+
+- [ ] **搭档小屋跨岛消费与前厅收购（§4.1）**：打通访客试衣间买衣入自家 `IsleCloset`、一楼家具/杂货实体孤品两阶段托管扣架（**买走即空架**，防断网吞钱与并发双买），以及前厅 `sell_pocket` 出售换 `G`（同享主人岛「商业繁荣条例」加成，严格拦截 `0 G` 外来赠礼防刷钱）。
+- [ ] **家园室内外桌游、广场公告栏留言与双向手帐（§4.2–4.4）**：放开 `RoomDO` 桌游引擎的家园室内外 `zone`；复用广场木制公告栏 `furn_bulletin_board` 与 `IsleMailboxModal` 新增访客隔离的 `家园留言` 页签（隐藏主人私密 `收件箱`，存入 `mailbox.bulletin_notes` 并暴露给 `observe`）；补齐送客/返航主客双向 `IsleDailyLife` 客观事实手帐。
+- [ ] **全链路验收与总账同步**：新增 `godot/tools/isle_home_visit_commerce_bulletin_check.gd` 与 `python3 valley/tools/verify_home_visit_multiplayer_e2e.py`（多 Godot × 本地 Wrangler 全链路 + Metal `Forward+` 实机视频 QA），跑通 `./valley/tools/build_all.sh` 后将已完成事实同步写入 `AGENTS.md`、`maivalley-gameplay.md`、`acnh_phase_progress.md` 与 `README.md`。
+
+---
+
+其他未拍板远期议题（如主人离线时的异步快照参观）仍见 [待讨论的玩法](maivalley-open-questions.md)。

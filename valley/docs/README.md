@@ -4,14 +4,15 @@
 >
 > **现行实现与详细规格**见 [acnh_phase_progress.md](acnh_phase_progress.md)（已同步至 `valley` 最新主线：PR #3 `874c616` + 官方桌宠/MaiBot 伴随/r33 17 项修复含 `MV-03` + 公共海港 Phase 1–6 全量落地 + WebGL2 Cloudflare Pages + `eafbc62e` 音频拟音与定稿版动效体系 + r34 15 项体验/性能/生态改造与视觉收口 + **家园/海港通用 UGC 棋牌桌游系统全栈落地 + 8 项性能/内存/Web 指纹分片缓存优化**）。**网页版部署**见 [web/README.md](../web/README.md)；**外部 Agent 接入**见 [tools/resident_agent/README.md](../tools/resident_agent/README.md)；**MaiBot 伴随插件**见 [tools/maibot_plugin/maivalley_companion/README.md](../tools/maibot_plugin/maivalley_companion/README.md)；**海港房间服**见 [harbor-worker/README.md](../harbor-worker/README.md)。
 
-## 一、现行文档（`valley/docs/` 顶层共 6 份）
+## 一、现行文档（`valley/docs/` 顶层共 7 份）
 
 - [工程准则与门禁红线](../AGENTS.md) — 跨会话必须遵守的设计、交互、渲染、音景、动效、文案、存档与验证规范。
 - [MaiValley 原创玩法决定](maivalley-gameplay.md) — 双人常驻、「屏幕外的陪伴者」、海岛/湖区、公共海港（Phase 1–6）、UGC 棋牌桌游盒（家园与海港）、住宅改建、搭档小屋、档案与成长规则。
-- [待讨论的玩法](maivalley-open-questions.md) — 两人相处、异地出行、公共海港（Phase 1–6 及首批 UGC 桌游玩法已落地验收）与新手指南取舍。
+- [待讨论的玩法](maivalley-open-questions.md) — 两人相处、异地出行、公共海港（Phase 1–6 及首批 UGC 桌游玩法已落地验收）与远期异步快照参观取舍。
 - [实现进度与规格账本](acnh_phase_progress.md) — 现行系统数值、新开局、双人日常、主角自主生活、公共海港 Phase 1–6、UGC 棋牌桌游全栈规格、8 项性能/内存/Web 指纹缓存优化实测、WebGL2 网页版、音频拟音与动效定稿、r34 改造以及 M0–M9 摘要。
 - [家园营造（岛建）系统完整实现规格书](island-building-spec.md) — 已拍板待落地的四档地图与群岛造陆、自由镜头耗材直刷、桥坡工作台家具化、室外桌面叠放、自动连墙栅栏门、日常景观件、植被岩石精控及双人个人庭院/Agent 共建零歧义工程规格。
-- [待办](TODO.md) — 当前待推进的家园营造（岛建）A–D 四批次清单、审计缺陷与清理项。
+- [多人联机「前往他人家园（实时串门）」实现规格书](homestead-visiting-spec.md) — 已拍板待落地的实时开门迎客（共用海港通行证、8 位客人上限、主人主角+搭档在场）、白名单公开家园快照分块、单客 `默认/协助/完全` 三档授权、搭档小屋孤品交易与前厅收购、家园桌游及广场公告栏留言规格。
+- [待办](TODO.md) — 当前待推进的家园营造（岛建）A–D 四批次与前往他人家园（实时串门）V1–V4 四批次清单。
 - [网页版与 Cloudflare Pages 构建说明](../web/README.md) — Godot 4.7.2 WebGL2 单线程 v3 预压缩 gzip-9 `.gzp` + `DecompressionStream('gzip')` 构建（`< 25 MiB`、首次下载 `~59 → ~25 MiB`、`/chunks/*` 1 年 `immutable`、两代保留）、定制精简模板自动优先回退、`IndexedDB` 存档流转与运行时 URL 参数覆盖。
 - [定制精简 Godot 模板与 GitHub Releases 桌面分发](../tools/godot_templates/README.md) — `custom.py` 裁剪审计表、按需模板构建与 GitHub Releases 桌面多架构（macOS `arm64`/`x86_64`、Windows `x86_64`、独立 `.pck` 更新包）说明。
 - [海港房间服说明](../harbor-worker/README.md) — Cloudflare Workers + SQLite Durable Objects（`LobbyDO`/`RoomDO`/休眠 WS/`/blob/:hash`/弹性容量/`zone: "cafe"`/`photo_cue`/权威 UGC 桌游引擎与 `harbor_tables`）多人房间后端。

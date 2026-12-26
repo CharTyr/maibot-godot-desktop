@@ -11,6 +11,26 @@ import benchmark_web as bench  # noqa: E402
 
 
 class BenchmarkTests(unittest.TestCase):
+    def test_pan_tracks_each_axis_and_flags_a_reversed_step(self):
+        from PIL import Image, ImageChops
+        source = Image.new("L", (196, 158))
+        source.putpixel((90, 66), 255)
+        for key, (x, y) in zip("wdsa", [(0, 1), (-1, 0), (0, -1), (1, 0)]):
+            frames = [(ms, ImageChops.offset(source, x * n, y * n))
+                      for ms, n in [(0, 0), (250, -3), (300, 2), (310, 1), (320, 1), (1790, 2)]]
+            with self.subTest(key=key):
+                result = bench.pan_motion(frames, key)
+                self.assertEqual((result["pairs"], result["max_step_px"], result["still"]), (3, 5, 1))
+                self.assertEqual(result["reverse_candidates"],
+                                 [{"frame": 3, "at_ms": 310, "gap_ms": 10, "px": -1, "error": 0}])
+
+    def test_pan_rejects_incomplete_static_or_reordered_samples(self):
+        from PIL import Image
+        image = Image.new("L", (196, 158))
+        for times in [[], [0, 1200], [0, 500, 1700], [0, 600, 500, 1700]]:
+            with self.subTest(times=times), self.assertRaises(RuntimeError):
+                bench.pan_motion([(t, image) for t in times], "d")
+
     def test_nearest_rank_and_strict_thresholds(self):
         stamps = [0]
         for gap in [8] * 95 + [25, 26, 50, 51, 72]:
@@ -43,7 +63,7 @@ class BenchmarkTests(unittest.TestCase):
                 patch.object(bench, "check_selector", side_effect=lambda page: events.append("empty")), \
                 patch.object(bench, "renderer_rss", return_value=12), \
                 patch.object(bench, "outdoors", side_effect=lambda *args: events.append("checkin") or {}):
-            bench.sample(context, "local", SimpleNamespace(dpr=2, seed=None, minute=False, startup_only=False))
+            bench.sample(context, "local", SimpleNamespace(dpr=2, seed=None, minute=False, startup_only=False, check_pan=False))
         self.assertEqual(events, ["cold", "empty", "close", "warm", "empty", "checkin", "close"])
 
     def test_startup_only_separates_direct_load_and_skips_interaction(self):

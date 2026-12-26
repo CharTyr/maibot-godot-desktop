@@ -6,9 +6,11 @@ Cold and warm loads use the same empty selector. By default, check in on the
 warm page. For repeatable routes, --seed 20261223 starts a third page directly
 at check-in with fixed Godot user arguments. All pages use a disposable profile.
 --startup-only ends after these loads, before any check-in clicks.
+--check-pan inspects Chrome composited images in a separate run from frame timing.
 Frame series measure rAF callbacks and WebGL2 canvas submissions, not presentation.
 """
 import argparse
+from base64 import b64decode
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from io import BytesIO
@@ -161,7 +163,81 @@ def measure(page, scene):
     return {source: summarize(data[source], duration - 200) for source in ("raf", "webgl")}
 
 
-def outdoors(page, direct, minute=False):
+def pan_motion(frames, key):
+    """Match the center patch along the expected direction of scenery movement."""
+    from PIL import ImageChops
+    dx, dy = {"w": (0, 1), "d": (-1, 0), "s": (0, -1), "a": (1, 0)}[key]
+    # Leave time for easing at the previous corner and key-up at the next.
+    if len(frames) < 2 or frames[-1][0] - frames[0][0] < 1600:
+        raise RuntimeError(f"Incomplete Chrome screencast during {key}")
+    steps, reverse = [], []
+    for i, ((before, a), (now, b)) in enumerate(zip(frames, frames[1:]), 1):
+        if now <= before:
+            raise RuntimeError(f"Out-of-order frame {i} during {key}: {before} -> {now}")
+        elapsed = now - frames[0][0]
+        if not 260 < elapsed < 1760:
+            continue
+        ref = a.crop((24, 24, 172, 134))
+
+        def cost(step):
+            x, y = 24 + dx * step, 24 + dy * step
+            diff = ImageChops.difference(ref, b.crop((x, y, x + 148, y + 110)))
+            return sum(v * count for v, count in enumerate(diff.histogram())), abs(step)
+
+        # Prefer zero for a featureless patch. Log suspect frames for visual review.
+        step = min(range(-24, 25), key=cost)
+        steps.append(step)
+        if step < 0:
+            reverse.append({"frame": i, "at_ms": round(elapsed), "gap_ms": round(now - before, 2),
+                            "px": step, "error": round(cost(step)[0] / (148 * 110), 2)})
+    if not steps or max(steps) <= 0:
+        raise RuntimeError(f"No forward motion detected during {key}")
+    return {"frames": len(frames), "pairs": len(steps), "still": steps.count(0),
+            "max_step_px": max(steps), "reverse_candidates": reverse}
+
+
+def check_pan(page):
+    from PIL import Image
+    cdp = page.context.new_cdp_session(page)
+    frames = {key: [] for key in "wdsa"}
+
+    # A synchronous CDP call inside its own listener can reorder callbacks or
+    # outlive the session. Only acknowledge frames from the driving loop.
+    pending = []
+    size = None
+    page.evaluate("mvBench.start()")
+    cdp.on("Page.screencastFrame", lambda event: pending.append(event))
+    cdp.send("Page.startScreencast", {"format": "jpeg", "quality": 88,
+                                      "maxWidth": 1320, "maxHeight": 828})
+    try:
+        for key in frames:
+            page.keyboard.down(key)
+            deadline = monotonic() + 1.8
+            while monotonic() < deadline:
+                if not pending:
+                    page.wait_for_timeout(3)
+                    continue
+                event = pending.pop(0)
+                cdp.send("Page.screencastFrameAck", {"sessionId": event["sessionId"]})
+                with Image.open(BytesIO(b64decode(event["data"]))) as image:
+                    # Chrome's surface can have different dimensions from the CSS viewport.
+                    if size is None:
+                        size = image.size
+                    if image.size != size or image.width < 196 or image.height < 158:
+                        raise RuntimeError(f"Screencast size {image.size}, expected {size}")
+                    x, y = image.width // 2, image.height // 2
+                    patch = image.crop((x - 98, y - 79, x + 98, y + 79)).convert("L")
+                    frames[key].append((event["metadata"]["timestamp"] * 1000, patch))
+            page.keyboard.up(key)
+    finally:
+        cdp.send("Page.stopScreencast")
+        cdp.detach()
+    if not page.evaluate("mvBench.stop().focused") or not hud_visible(page, False):
+        raise RuntimeError("Lost focus or HUD during pan check")
+    return {k: pan_motion(batch, k) for k, batch in frames.items()}
+
+
+def outdoors(page, direct, minute=False, inspect_pan=False):
     page.evaluate("mvBench.stalls = []")
     result = {}
     if not direct:
@@ -189,6 +265,9 @@ def outdoors(page, direct, minute=False):
         page.mouse.click(800, 700)
     result["checkin_max_task_ms"] = page.evaluate("Math.max(0, ...mvBench.stalls)")
     page.mouse.move(780, 360)
+    if inspect_pan:
+        result["motion"] = check_pan(page)
+        return result
     page.evaluate("mvBench.observeCanvas()")
     for scene in ("idle", "pan", "replay", "zoom"):
         result[scene] = measure(page, scene)
@@ -252,7 +331,7 @@ def sample(context, url, args):
         row.update(seed=args.seed, sim_utc=args.sim_utc)
         row.update({f"direct_{key}": value for key, value in timing.items()})
     if not args.startup_only:
-        row.update(outdoors(page, direct, args.minute))
+        row.update(outdoors(page, direct, args.minute, args.check_pan))
         row["outdoor_rss_mib"] = renderer_rss(page)
     page.close()
     if errors:
@@ -273,6 +352,7 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--startup-only", action="store_true", help="End before check-in and camera movement")
     mode.add_argument("--minute", action="store_true", help="Continue the outdoor camera route for 60 seconds")
+    mode.add_argument("--check-pan", action="store_true", help="Check composited scenery for reverse motion")
     args = parser.parse_args()
     if args.runs < 1 or not (args.dist / "chunks-manifest.json").is_file():
         parser.error("Require --runs >= 1 and a built Web release")
@@ -301,7 +381,7 @@ def main():
         if isinstance(value, (int, float)) and key not in ("seed", "sim_utc"):
             values = [row[key] for row in rows]
             print(f"{key}: {median(values)} [{min(values)}, {max(values)}]")
-    if len(rows) > 1 and not args.startup_only:
+    if len(rows) > 1 and not args.startup_only and not args.check_pan:
         scenes = ["idle", "pan", "replay", "zoom"]
         if args.minute:
             scenes.append("sustained")

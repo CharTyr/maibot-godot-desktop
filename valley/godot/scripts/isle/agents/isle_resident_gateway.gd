@@ -4479,8 +4479,7 @@ func _is_clover_harbor_tabletop_online(cid: String) -> bool:
 func _build_tabletop_observe_summary(cid: String) -> Dictionary:
 	var actor := _resolve_tabletop_actor_info(cid)
 	var aliases: Array[String] = actor["aliases"] as Array[String]
-	var starter_packed := IsleTabletopStarterScript.load_tidebridge_packed()
-	var starter_ready := bool(starter_packed.get("ok", false))
+	var starter_ready := IsleTabletopStarterScript.is_tidebridge_starter_ready()
 	var known_ids: Dictionary = {}
 	if starter_ready:
 		known_ids[IsleTabletopStarterScript.TIDEBRIDGE_BOX_ID] = true

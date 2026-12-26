@@ -78,7 +78,9 @@ func _initialize() -> void:
 
 func _run_all() -> void:
 	print("=== MaiValley UGC Tabletop Core Regression Suite (Wave 1) ===")
+	_test_starter_readiness_perf()
 	_test_schema_and_tidebridge_bundles()
+	_test_incremental_packing_parity_and_boundaries()
 	_test_licensing_remix_lineage_and_gifts()
 	_test_parity_fixtures()
 	_test_tidebridge_four_combos_and_sim()
@@ -95,6 +97,36 @@ func _run_all() -> void:
 		return
 	print("ISLE_TABLETOP_CORE_CHECK_PASS pass=%d fail=0" % _pass)
 	quit(0)
+
+
+# ==============================================================================
+# 0. Starter Read-Only Readiness & Cold/Warm Performance Gate
+# ==============================================================================
+func _test_starter_readiness_perf() -> void:
+	print("-- 0. IsleTabletopStarter.is_tidebridge_starter_ready() cold & warm latency --")
+	var t0 := Time.get_ticks_usec()
+	var ready_first := Starter.is_tidebridge_starter_ready()
+	var first_ms := float(Time.get_ticks_usec() - t0) / 1000.0
+	_assert(ready_first and first_ms < 40.0, "0.1 Cold is_tidebridge_starter_ready() succeeds under 40ms (%.2f ms)" % first_ms, first_ms)
+
+	var repeat_max_ms := 0.0
+	var repeat_sum_us := 0
+	var all_ready := true
+	const REPEAT_N := 16
+	for _i in range(REPEAT_N):
+		var tr0 := Time.get_ticks_usec()
+		var ok_r := Starter.is_tidebridge_starter_ready()
+		var dt_us := Time.get_ticks_usec() - tr0
+		repeat_sum_us += dt_us
+		repeat_max_ms = maxf(repeat_max_ms, float(dt_us) / 1000.0)
+		if not ok_r:
+			all_ready = false
+	var repeat_avg_ms := float(repeat_sum_us) / float(REPEAT_N) / 1000.0
+	_assert(
+		all_ready and repeat_max_ms < 1.0,
+		"0.2 Warm is_tidebridge_starter_ready() x%d stays under 1ms (avg=%.4f ms, max=%.4f ms)" % [REPEAT_N, repeat_avg_ms, repeat_max_ms],
+		{"avg_ms": repeat_avg_ms, "max_ms": repeat_max_ms}
+	)
 
 
 # ==============================================================================
@@ -170,6 +202,222 @@ func _test_schema_and_tidebridge_bundles() -> void:
 	over_inst["board"]["inline_instances"] = inst_257
 	var pk_over := Schema.pack_box_to_bundles(over_inst)
 	_assert(not bool(pk_over.get("ok", true)) and String(pk_over.get("error", "")) == "layout_instances_exceed_cap", "1.15 >256 layout instances rejected", pk_over)
+
+
+# ==============================================================================
+# 1B. Incremental Bundle Packing Parity, Escapes, Cross-Bundle & Budget Edges
+# ==============================================================================
+static func _ref_pack_bundles_full_reserialize(inline_sketches: Dictionary, inline_instances: Array) -> Dictionary:
+	## Reference O(n^2) full-bundle byte_size packing used strictly as a byte-for-byte oracle.
+	var sketch_bundles: Dictionary = {}
+	var sketch_bundle_hashes: Array[String] = []
+	var bundle_bytes: Dictionary = {}
+	var sketch_keys: Array[String] = []
+	for sk_k in inline_sketches.keys():
+		sketch_keys.append(String(sk_k))
+	sketch_keys.sort()
+
+	if not sketch_keys.is_empty():
+		var cur_sk_map: Dictionary = {}
+		for sk_id in sketch_keys:
+			var candidate := cur_sk_map.duplicate(true)
+			candidate[sk_id] = inline_sketches[sk_id]
+			var sz := Schema.byte_size({"schema_version": Schema.SCHEMA_VERSION, "bundle_kind": "sketches", "sketches": candidate})
+			if sz <= Schema.MAX_BLOB_BYTES:
+				cur_sk_map = candidate
+			else:
+				if cur_sk_map.is_empty():
+					return {"ok": false, "error": "single_sketch_exceeds_blob_budget", "sketch_id": sk_id, "bytes": sz}
+				var flush_b := {"schema_version": Schema.SCHEMA_VERSION, "bundle_kind": "sketches", "sketches": cur_sk_map}
+				var fh := Schema.compute_hash(flush_b)
+				sketch_bundles[fh] = flush_b
+				sketch_bundle_hashes.append(fh)
+				bundle_bytes[fh] = Schema.byte_size(flush_b)
+				if sketch_bundle_hashes.size() >= Schema.MAX_SKETCH_BUNDLES:
+					return {"ok": false, "error": "sketch_bundles_exceed_cap"}
+				cur_sk_map = {sk_id: inline_sketches[sk_id]}
+				var single_sz := Schema.byte_size({"schema_version": Schema.SCHEMA_VERSION, "bundle_kind": "sketches", "sketches": cur_sk_map})
+				if single_sz > Schema.MAX_BLOB_BYTES:
+					return {"ok": false, "error": "single_sketch_exceeds_blob_budget", "sketch_id": sk_id, "bytes": single_sz}
+		if not cur_sk_map.is_empty():
+			if sketch_bundle_hashes.size() >= Schema.MAX_SKETCH_BUNDLES:
+				return {"ok": false, "error": "sketch_bundles_exceed_cap"}
+			var last_b := {"schema_version": Schema.SCHEMA_VERSION, "bundle_kind": "sketches", "sketches": cur_sk_map}
+			var lh := Schema.compute_hash(last_b)
+			sketch_bundles[lh] = last_b
+			sketch_bundle_hashes.append(lh)
+			bundle_bytes[lh] = Schema.byte_size(last_b)
+
+	var layout_bundles: Dictionary = {}
+	var layout_bundle_hashes: Array[String] = []
+	if not inline_instances.is_empty():
+		var cur_insts: Array = []
+		for inst_v in inline_instances:
+			var cand_arr := cur_insts.duplicate(true)
+			cand_arr.append(inst_v)
+			var sz_l := Schema.byte_size({"schema_version": Schema.SCHEMA_VERSION, "bundle_kind": "layout", "instances": cand_arr})
+			if sz_l <= Schema.MAX_BLOB_BYTES:
+				cur_insts = cand_arr
+			else:
+				if cur_insts.is_empty():
+					return {"ok": false, "error": "single_instance_exceeds_blob_budget", "bytes": sz_l}
+				var flush_lb := {"schema_version": Schema.SCHEMA_VERSION, "bundle_kind": "layout", "instances": cur_insts}
+				var flh := Schema.compute_hash(flush_lb)
+				layout_bundles[flh] = flush_lb
+				layout_bundle_hashes.append(flh)
+				bundle_bytes[flh] = Schema.byte_size(flush_lb)
+				if layout_bundle_hashes.size() >= Schema.MAX_LAYOUT_BUNDLES:
+					return {"ok": false, "error": "layout_bundles_exceed_cap"}
+				cur_insts = [inst_v]
+				var single_lsz := Schema.byte_size({"schema_version": Schema.SCHEMA_VERSION, "bundle_kind": "layout", "instances": cur_insts})
+				if single_lsz > Schema.MAX_BLOB_BYTES:
+					return {"ok": false, "error": "single_instance_exceeds_blob_budget", "bytes": single_lsz}
+		if not cur_insts.is_empty():
+			if layout_bundle_hashes.size() >= Schema.MAX_LAYOUT_BUNDLES:
+				return {"ok": false, "error": "layout_bundles_exceed_cap"}
+			var last_lb := {"schema_version": Schema.SCHEMA_VERSION, "bundle_kind": "layout", "instances": cur_insts}
+			var llh := Schema.compute_hash(last_lb)
+			layout_bundles[llh] = last_lb
+			layout_bundle_hashes.append(llh)
+			bundle_bytes[llh] = Schema.byte_size(last_lb)
+
+	return {
+		"ok": true,
+		"sketch_bundle_hashes": sketch_bundle_hashes,
+		"layout_bundle_hashes": layout_bundle_hashes,
+		"sketch_bundles": sketch_bundles,
+		"layout_bundles": layout_bundles,
+		"bundle_bytes": bundle_bytes,
+	}
+
+
+func _test_incremental_packing_parity_and_boundaries() -> void:
+	print("-- 1B. Incremental packing byte-for-byte parity (1/32/64/128/198/256/257, escapes, caps) --")
+	var full_box := Starter.load_tidebridge_full_box()
+	var base_sketches: Dictionary = full_box["board"]["inline_sketches"] as Dictionary
+	var base_insts: Array = full_box["board"]["inline_instances"] as Array
+
+	var crossed_layout_boundary := false
+	for n_v in [1, 32, 64, 128, 198, 256, 257]:
+		var n := int(n_v)
+		var sample := full_box.duplicate(true)
+		var entries: Array = []
+		if n == 198:
+			entries = base_insts.duplicate(true)
+		else:
+			for i in range(n):
+				var ins: Dictionary = (base_insts[i % base_insts.size()] as Dictionary).duplicate(true)
+				# Multi-byte UTF-8 Chinese + emoji + JSON escapes (\", \\, \n, \t) + variable padding
+				ins["note"] = "潮桥湾🌊\"\\\n\t,3.14]" + "x".repeat(i % 41)
+				entries.append(ins)
+		sample["board"]["inline_instances"] = entries
+
+		var t_pack0 := Time.get_ticks_usec()
+		var packed := Schema.pack_box_to_bundles(sample)
+		var pack_ms := float(Time.get_ticks_usec() - t_pack0) / 1000.0
+
+		if n == 257:
+			_assert(
+				not bool(packed.get("ok", true)) and String(packed.get("error", "")) == "layout_instances_exceed_cap",
+				"1B.sample[257] exceeds 256 cap and is rejected",
+				packed
+			)
+			continue
+
+		var ref_res := _ref_pack_bundles_full_reserialize(base_sketches, entries)
+		var got_sk_hashes: Array = packed["manifest"]["board"]["sketch_bundle_hashes"] as Array
+		var got_ly_hashes: Array = packed["manifest"]["board"]["layout_bundle_hashes"] as Array
+		var hashes_match := (
+			Schema.canonical_json(got_sk_hashes) == Schema.canonical_json(ref_res["sketch_bundle_hashes"])
+			and Schema.canonical_json(got_ly_hashes) == Schema.canonical_json(ref_res["layout_bundle_hashes"])
+		)
+		var blobs_match := true
+		if hashes_match:
+			for sh in got_sk_hashes:
+				var sh_s := String(sh)
+				var got_b: Variant = (packed["sketch_bundles"] as Dictionary).get(sh_s, {})
+				var ref_b: Variant = (ref_res["sketch_bundles"] as Dictionary).get(sh_s, {})
+				if Schema.canonical_json(got_b) != Schema.canonical_json(ref_b) or int((packed["bundle_bytes"] as Dictionary).get(sh_s, -1)) != int((ref_res["bundle_bytes"] as Dictionary).get(sh_s, -2)):
+					blobs_match = false
+			for lh in got_ly_hashes:
+				var lh_s := String(lh)
+				var got_l: Variant = (packed["layout_bundles"] as Dictionary).get(lh_s, {})
+				var ref_l: Variant = (ref_res["layout_bundles"] as Dictionary).get(lh_s, {})
+				if Schema.canonical_json(got_l) != Schema.canonical_json(ref_l) or int((packed["bundle_bytes"] as Dictionary).get(lh_s, -1)) != int((ref_res["bundle_bytes"] as Dictionary).get(lh_s, -2)):
+					blobs_match = false
+		if got_ly_hashes.size() >= 2:
+			crossed_layout_boundary = true
+		_assert(
+			bool(packed.get("ok", false)) and hashes_match and blobs_match,
+			"1B.sample[%d] matches full-reserialize oracle byte-for-byte (%d layout bundles, %.2f ms)" % [n, got_ly_hashes.size(), pack_ms],
+			{"hashes_match": hashes_match, "blobs_match": blobs_match, "ly_count": got_ly_hashes.size()}
+		)
+	_assert(crossed_layout_boundary, "1B.cross_layout_bundle sample suite crossed >= 2 layout bundles")
+
+	# Sketch cross-bundle parity with UTF-8 + escaped sketch keys
+	var sk_stress := full_box.duplicate(true)
+	var sk_map_s: Dictionary = (sk_stress["board"]["inline_sketches"] as Dictionary).duplicate(true)
+	var template_sk: Dictionary = (sk_map_s[sk_map_s.keys()[0]] as Dictionary).duplicate(true)
+	var long_rle := "1A2B3C4D".repeat(380) # 3040 chars <= 3600 MAX_SKETCH_RLE_LEN
+	for si in range(10):
+		var sk_key := "草图_%02d_\"\\\t" % si
+		var sk_copy := template_sk.duplicate(true)
+		sk_copy["rle"] = long_rle
+		sk_map_s[sk_key] = sk_copy
+	sk_stress["board"]["inline_sketches"] = sk_map_s
+	sk_stress["board"]["inline_instances"] = [base_insts[0]]
+	var pk_sk := Schema.pack_box_to_bundles(sk_stress)
+	var ref_sk := _ref_pack_bundles_full_reserialize(sk_map_s, [base_insts[0]])
+	var sk_hashes_got: Array = pk_sk["manifest"]["board"]["sketch_bundle_hashes"] as Array
+	var sk_parity_ok := (
+		bool(pk_sk.get("ok", false))
+		and sk_hashes_got.size() >= 2
+		and Schema.canonical_json(sk_hashes_got) == Schema.canonical_json(ref_sk["sketch_bundle_hashes"])
+	)
+	if sk_parity_ok:
+		for sh2 in sk_hashes_got:
+			var sh2_s := String(sh2)
+			if Schema.canonical_json((pk_sk["sketch_bundles"] as Dictionary)[sh2_s]) != Schema.canonical_json((ref_sk["sketch_bundles"] as Dictionary)[sh2_s]):
+				sk_parity_ok = false
+	_assert(sk_parity_ok, "1B.sketch_cross_bundle UTF-8/escaped keys match oracle byte-for-byte (%d sketch bundles)" % sk_hashes_got.size(), pk_sk.get("error", ""))
+
+	# Single instance exceeding 24576 B (both as first item and after a normal item)
+	var huge_inst: Dictionary = (base_insts[0] as Dictionary).duplicate(true)
+	huge_inst["payload"] = "超预算🌊\"\\\n\t".repeat(2600)
+	var single_over_box := full_box.duplicate(true)
+	single_over_box["board"]["inline_instances"] = [huge_inst]
+	var pk_s_over := Schema.pack_box_to_bundles(single_over_box)
+	var expected_huge_bytes := Schema.byte_size({"schema_version": Schema.SCHEMA_VERSION, "bundle_kind": "layout", "instances": [huge_inst]})
+	_assert(
+		not bool(pk_s_over.get("ok", true))
+		and String(pk_s_over.get("error", "")) == "single_instance_exceeds_blob_budget"
+		and int(pk_s_over.get("bytes", -1)) == expected_huge_bytes,
+		"1B.single_instance_over_24kb (first item) rejected with exact byte count",
+		{"res": pk_s_over, "expected_bytes": expected_huge_bytes}
+	)
+
+	var second_over_box := full_box.duplicate(true)
+	second_over_box["board"]["inline_instances"] = [base_insts[0], huge_inst]
+	var pk_s_over2 := Schema.pack_box_to_bundles(second_over_box)
+	_assert(
+		not bool(pk_s_over2.get("ok", true))
+		and String(pk_s_over2.get("error", "")) == "single_instance_exceeds_blob_budget"
+		and int(pk_s_over2.get("bytes", -1)) == expected_huge_bytes,
+		"1B.single_instance_over_24kb (after flush) rejected with exact byte count",
+		{"res": pk_s_over2, "expected_bytes": expected_huge_bytes}
+	)
+
+	# Exceeding 4 layout bundles cap (5 medium ~13KB instances -> 1 per bundle -> 5 bundles > 4 cap)
+	var med_inst: Dictionary = (base_insts[0] as Dictionary).duplicate(true)
+	med_inst["pad"] = "中包边界\"\\\n".repeat(1200)
+	var over_4_box := full_box.duplicate(true)
+	over_4_box["board"]["inline_instances"] = [med_inst, med_inst, med_inst, med_inst, med_inst]
+	var pk_over4 := Schema.pack_box_to_bundles(over_4_box)
+	_assert(
+		not bool(pk_over4.get("ok", true)) and String(pk_over4.get("error", "")) == "layout_bundles_exceed_cap",
+		"1B.over_4_layout_bundles rejected with layout_bundles_exceed_cap",
+		pk_over4
+	)
 
 
 # ==============================================================================

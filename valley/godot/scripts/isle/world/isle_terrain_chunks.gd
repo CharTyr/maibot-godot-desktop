@@ -1059,6 +1059,7 @@ func rebuild_horizon_skirt() -> void:
 
 
 var _capture_restore_chunks: Array[Dictionary] = []
+var _capture_requests: Dictionary = {} # Ticket -> pending acres of the resident camera.
 
 
 func _on_capture_frame_post_draw() -> void:
@@ -1070,6 +1071,7 @@ func _on_capture_frame_post_draw() -> void:
 
 
 func _exit_tree() -> void:
+	_capture_requests.clear()
 	_cancel_stream_build()
 	if RenderingServer.frame_post_draw.is_connected(_on_capture_frame_post_draw):
 		RenderingServer.frame_post_draw.disconnect(_on_capture_frame_post_draw)
@@ -1077,6 +1079,7 @@ func _exit_tree() -> void:
 
 
 func clear_all_chunks() -> void:
+	_capture_requests.clear()
 	_window_missing.clear()
 	_capture_restore_chunks.clear()
 	for ak in _chunks.keys():
@@ -1144,6 +1147,7 @@ func is_chunk_ready(acre: Vector2i) -> bool:
 
 
 func _sync_pregen_map_binding(cur_map_id: int, cur_map_epoch: int) -> void:
+	_capture_requests.clear()
 	_window_missing.clear()
 	_cancel_stream_build()
 	_pregen_map_id = cur_map_id
@@ -1264,6 +1268,7 @@ func get_predictive_lookahead_state() -> Dictionary:
 
 func get_pregen_stats() -> Dictionary:
 	return {
+		"capture_requests": _capture_requests.size(),
 		"window_missing": _window_missing.size(),
 		"window_age_us": Time.get_ticks_usec() - _window_requested_us if not _window_missing.is_empty() else 0,
 		"pending_acre": _stream_build.key if _stream_build != null else Vector2i(-1, -1),
@@ -1520,13 +1525,39 @@ func camera_ground_ready(focus: Vector3, half_span: Vector2) -> bool:
 	return true
 
 
-func step_camera_stream(budget_us: int = STREAM_BUDGET_US) -> bool:
-	if _window_missing.is_empty() or budget_us <= 0:
+func has_pending_capture() -> bool:
+	return not _capture_requests.is_empty()
+
+
+func cancel_capture(ticket: String) -> void:
+	if _stream_build != null and _capture_requests.has(ticket) and _capture_requests[ticket].has(_stream_build.key):
+		_cancel_stream_build()
+	_capture_requests.erase(ticket)
+
+
+func _step_capture_stream(budget_us: int) -> bool:
+	for ticket: String in _capture_requests.keys():
+		var missing: Array[Vector2i] = _capture_requests[ticket]
+		while not missing.is_empty() and is_chunk_ready(missing.front()):
+			missing.pop_front()
+		if missing.is_empty():
+			_capture_requests.erase(ticket)
+			continue
+		_step_stream_build(missing.front(), budget_us)
+		return true
+	return false
+
+
+func step_camera_stream(budget_us: int = STREAM_BUDGET_US, capture_only: bool = false) -> bool:
+	if (_window_missing.is_empty() and _capture_requests.is_empty()) or budget_us <= 0:
 		return false
 	if tile_map == null or _pregen_map_id != tile_map.get_instance_id() or _pregen_map_epoch != tile_map.reset_epoch:
 		_cancel_stream_build()
 		_window_missing.clear()
+		_capture_requests.clear()
 		return false
+	if capture_only or _window_missing.is_empty():
+		return _step_capture_stream(budget_us)
 	var next := _window_missing[0]
 	var best := INF
 	for key in _window_missing:
@@ -1538,6 +1569,8 @@ func step_camera_stream(budget_us: int = STREAM_BUDGET_US) -> bool:
 			next = key
 	# Give props time on alternate frames while only the outer buffer is missing.
 	if best >= 0:
+		if not _capture_requests.is_empty() and _step_capture_stream(budget_us):
+			return true
 		_yield_outer = not _yield_outer
 		if _yield_outer:
 			return false
@@ -1564,11 +1597,10 @@ func ensure_route_ground(waypoints: Array[Vector3]) -> void:
 			_invalidate_chunk_visuals(acre)
 
 
-func show_capture_ground(focus: Vector3) -> void:
-	# Physics on the route can be ready while the player's camera streams a different acre.
-	# Borrow only the tiles visible around the second camera, without moving the main window.
+func show_capture_ground(focus: Vector3, ticket: String) -> bool:
+	# Recheck the resident's current footprint on each poll. Reveal the complete set for one draw.
 	if tile_map == null:
-		return
+		return false
 	var cur_s_code := _mesh_season_code()
 	var cur_map_id := tile_map.get_instance_id()
 	var cur_map_epoch := tile_map.reset_epoch
@@ -1576,25 +1608,28 @@ func show_capture_ground(focus: Vector3) -> void:
 		_sync_pregen_map_binding(cur_map_id, cur_map_epoch)
 	var first := IsleTileMapScript.world_to_cell(focus.x - 18, focus.z - 18)
 	var last := IsleTileMapScript.world_to_cell(focus.x + 18, focus.z + 18)
-	var restored := []
+	var missing: Array[Vector2i] = []
+	var ready: Array[Dictionary] = []
 	var low := IsleTileMapScript.cell_to_acre(maxi(0, first.x), maxi(0, first.y))
 	var high := IsleTileMapScript.cell_to_acre(mini(last.x, IsleTileMapScript.WIDTH - 1), mini(last.y, IsleTileMapScript.HEIGHT - 1))
 	for z in range(low.y, high.y + 1):
 		for x in range(low.x, high.x + 1):
 			var acre := Vector2i(x, z)
 			if not _is_chunk_ready(acre, cur_s_code, cur_map_id, cur_map_epoch):
-				rebuild_acre(x, z)
-			if not _chunks.has(acre):
-				continue
-			var chunk: Dictionary = _chunks[acre]
-			if not chunk.root.visible:
-				chunk.root.visible = true
-				restored.append(chunk)
-	if not restored.is_empty():
-		for chunk_d in restored:
-			_capture_restore_chunks.append(chunk_d as Dictionary)
-		if not RenderingServer.frame_post_draw.is_connected(_on_capture_frame_post_draw):
-			RenderingServer.frame_post_draw.connect(_on_capture_frame_post_draw, CONNECT_ONE_SHOT)
+				missing.append(acre)
+			else:
+				ready.append(_chunks[acre])
+	if not missing.is_empty():
+		_capture_requests[ticket] = missing
+		return false
+	_capture_requests.erase(ticket)
+	for chunk in ready:
+		chunk.root.visible = true
+		if not _capture_restore_chunks.has(chunk):
+			_capture_restore_chunks.append(chunk)
+	if not RenderingServer.frame_post_draw.is_connected(_on_capture_frame_post_draw):
+		RenderingServer.frame_post_draw.connect(_on_capture_frame_post_draw, CONNECT_ONE_SHOT)
+	return true
 
 
 func get_active_acre_count() -> int:

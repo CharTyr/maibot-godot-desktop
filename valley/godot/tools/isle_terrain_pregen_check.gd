@@ -686,7 +686,19 @@ func _run_all() -> void:
 	# Agent `look` capture ground (`show_capture_ground`) rebuilds invalidated far acre cleanly without moving main window!
 	var center_before_look := chunks._active_center_acre
 	var rad_before_look := chunks._active_radius
-	chunks.show_capture_ground(far_wp)
+	var cold_ready := chunks.show_capture_ground(far_wp, "cancelled")
+	_assert(not cold_ready and chunks.has_pending_capture() and not chunks.is_chunk_ready(far_route_acre),
+		"Cold look queues geometry without making partial chunks visible")
+	chunks.step_camera_stream(100, true)
+	chunks.cancel_capture("cancelled")
+	_assert(not chunks.has_pending_capture() and not chunks.has_stream_build(), "Revoking the ticket removes its camera request")
+	var look_ready := chunks.show_capture_ground(far_wp, "capture")
+	for frame in 600:
+		if look_ready:
+			break
+		chunks.step_camera_stream(IsleTerrainChunksScript.STREAM_BUDGET_US, true)
+		look_ready = chunks.show_capture_ground(far_wp, "capture")
+	_assert(look_ready and not chunks.has_pending_capture(), "Capture-only streaming converges with player pregen paused")
 	var look_cd: Dictionary = chunks._chunks.get(far_route_acre, {}) as Dictionary
 	var look_root: Node3D = look_cd.get("root", null) as Node3D
 	_assert(
@@ -700,6 +712,9 @@ func _run_all() -> void:
 		"sig=%s root_vis=%s center=%s" % [String(look_cd.get("season_sig", "")), str(look_root.visible if look_root != null else false), str(chunks._active_center_acre)]
 	)
 
+	chunks._on_capture_frame_post_draw()
+	_assert(not look_root.visible and _chunk_has_colliders(chunks, far_route_acre),
+		"After the draw, the borrowed ground is hidden while its colliders stay live")
 	await _frames(2)
 	kernel.shutdown_kernel()
 	game.free()

@@ -20,6 +20,8 @@ func check_and_mark_cooldown(cid: String, now_ms: int = -1) -> Dictionary:
 
 func clear(cid: String) -> void:
 	var job: Dictionary = _requests.get(cid, {})
+	if is_instance_valid(job.get("terrain")):
+		job.terrain.cancel_capture(job.ticket)
 	if is_instance_valid(job.get("viewport")):
 		(job.viewport as SubViewport).render_target_update_mode = SubViewport.UPDATE_DISABLED
 	_requests.erase(cid)
@@ -36,7 +38,8 @@ func dispose(cid: String) -> void:
 func dispose_all() -> void:
 	for k in _pool.keys():
 		dispose(String(k))
-	_requests.clear()
+	for cid in _requests.keys():
+		clear(String(cid))
 
 
 func _ensure_pooled_viewport(k: Node, cid: String, source: Camera3D) -> Dictionary:
@@ -86,21 +89,43 @@ func look(k: Node, cid: String, lease: String, params: Dictionary) -> Dictionary
 		if site != job.site or room != job.room or now - job.started > 4000:
 			clear(cid)
 			return {"ok": false, "reason": "frame_expired"}
-		if not job.ready:
-			return {"ok": false, "reason": "frame_pending", "ticket": job.ticket}
-		var vp_done: SubViewport = job.get("viewport", null) as SubViewport
-		var tex: ViewportTexture = vp_done.get_texture() if is_instance_valid(vp_done) else null
-		var frame: Image = tex.get_image() if tex != null else null
+		if job.has("terrain") and (
+			not is_instance_valid(job.terrain) or job.terrain != k.terrain_chunks
+			or job.terrain.tile_map == null or job.terrain.tile_map.get_instance_id() != job.map_id
+			or job.terrain.tile_map.reset_epoch != job.epoch
+		):
+			clear(cid)
+			return {"ok": false, "reason": "frame_expired"}
+		if job.has("viewport"):
+			if not job.ready:
+				return {"ok": false, "reason": "frame_pending", "ticket": job.ticket}
+			var vp_done: SubViewport = job.get("viewport", null) as SubViewport
+			var tex: ViewportTexture = vp_done.get_texture() if is_instance_valid(vp_done) else null
+			var frame: Image = tex.get_image() if tex != null else null
+			clear(cid)
+			if frame == null or frame.is_empty():
+				return {"ok": false, "reason": "render_unavailable"}
+			frame.convert(Image.FORMAT_RGB8)
+			return {"ok": true, "char_id": cid, "site": site, "room": room, "width": SIZE.x, "height": SIZE.y,
+				"markers": job.markers, "mimeType": "image/png", "data": Marshalls.raw_to_base64(frame.save_png_to_buffer())}
+	else:
+		var cd_chk := check_and_mark_cooldown(cid, now)
+		if not bool(cd_chk.get("ok", false)):
+			return cd_chk
 		clear(cid)
-		if frame == null or frame.is_empty():
-			return {"ok": false, "reason": "render_unavailable"}
-		frame.convert(Image.FORMAT_RGB8)
-		return {"ok": true, "char_id": cid, "site": site, "room": room, "width": SIZE.x, "height": SIZE.y,
-			"markers": job.markers, "mimeType": "image/png", "data": Marshalls.raw_to_base64(frame.save_png_to_buffer())}
-	var cd_chk := check_and_mark_cooldown(cid, now)
-	if not bool(cd_chk.get("ok", false)):
-		return cd_chk
-	clear(cid)
+		job = {"ticket": _crypto.generate_random_bytes(12).hex_encode(), "started": now,
+			"site": site, "room": room, "lease": lease, "ready": false}
+		if not stage_active and k.get("terrain_chunks") != null:
+			job.terrain = k.terrain_chunks
+			if job.terrain.tile_map == null:
+				return {"ok": false, "reason": "render_unavailable"}
+			job.map_id = job.terrain.tile_map.get_instance_id()
+			job.epoch = job.terrain.tile_map.reset_epoch
+		_requests[cid] = job
+		k.get_tree().create_timer(4.5).timeout.connect(_expire.bind(cid, job.ticket), CONNECT_ONE_SHOT)
+	var focus := actor.global_position + Vector3.UP
+	if job.has("terrain") and not job.terrain.show_capture_ground(focus, job.ticket):
+		return {"ok": false, "reason": "frame_pending", "ticket": job.ticket}
 	var pooled := _ensure_pooled_viewport(k, cid, source)
 	var viewport: SubViewport = pooled["viewport"] as SubViewport
 	var cam: Camera3D = pooled["cam"] as Camera3D
@@ -111,7 +136,6 @@ func look(k: Node, cid: String, lease: String, params: Dictionary) -> Dictionary
 		cam.size = clampf(maxf(bounds.size.x / SIZE.aspect(), bounds.size.y * 0.65 + float(stage.current_spec.get("wall_height_m", 5))), 10.0, 18.0)
 	var basis := source.global_basis.orthonormalized()
 	var base_yaw_b := Basis(Vector3.UP, basis.get_euler().y)
-	var focus := actor.global_position + Vector3.UP
 	if stage_active:
 		# Keep the resident visible but give the room more space than the void beyond the wall.
 		focus.x -= clampf(focus.x * 0.55, -cam.size * 0.4, cam.size * 0.4)
@@ -133,8 +157,6 @@ func look(k: Node, cid: String, lease: String, params: Dictionary) -> Dictionary
 			if is_instance_valid(node) and node.is_visible_in_tree():
 				_mark(cam, markers, node.global_position + Vector3.UP * 0.6, item.uid, {"name": Scene.label(k, item)})
 	else:
-		if k.get("terrain_chunks") != null:
-			k.terrain_chunks.show_capture_ground(focus)
 		if not away_main:
 			if cid == "clover":
 				for target in k.hero_life.targets(k):
@@ -152,11 +174,9 @@ func look(k: Node, cid: String, lease: String, params: Dictionary) -> Dictionary
 				if cid != other and is_instance_valid(person) and person.is_visible_in_tree():
 					_mark(cam, markers, person.global_position + Vector3.UP, other,
 						{"name": k.onboarding.player_name if other == "clover" else k.db.get_npc_name(other)})
-	job = {"ticket": _crypto.generate_random_bytes(12).hex_encode(), "started": now, "viewport": viewport,
-		"site": site, "room": room, "lease": lease, "ready": false, "markers": markers}
-	_requests[cid] = job
+	job.viewport = viewport
+	job.markers = markers
 	RenderingServer.frame_post_draw.connect(func(): job.ready = true, CONNECT_ONE_SHOT)
-	k.get_tree().create_timer(4.5).timeout.connect(_expire.bind(cid, job.ticket), CONNECT_ONE_SHOT)
 	return {"ok": false, "reason": "frame_pending", "ticket": job.ticket}
 
 

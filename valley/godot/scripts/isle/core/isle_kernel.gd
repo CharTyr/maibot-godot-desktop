@@ -5642,7 +5642,10 @@ func _process(delta: float) -> void:
 			_update_context_prompt(pc, delta, eq_frame)
 		if is_on_harbor():
 			_tick_harbor_nye_and_photo_runtime(delta)
-	if _should_run_predictive_terrain_pregen() and not terrain_chunks.step_camera_stream() and (world_props == null or not world_props.step_camera_stream()):
+	var can_stream := _should_run_predictive_terrain_pregen()
+	if not can_stream and terrain_chunks != null and terrain_chunks.has_pending_capture():
+		terrain_chunks.step_camera_stream(IsleTerrainChunksScript.STREAM_BUDGET_US, true)
+	if can_stream and not terrain_chunks.step_camera_stream() and (world_props == null or not world_props.step_camera_stream()):
 		var stream_rad := _get_stream_radius()
 		var tg_res := terrain_chunks.step_predictive_pregen(
 			camera_rig.locked_target_pos,

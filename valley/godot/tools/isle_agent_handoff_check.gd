@@ -137,12 +137,12 @@ func _handoff() -> void:
 	_frames(360)
 	check(nap.ok and k._indoor_seated and k.villagers.life.mode == "rest" and k.villagers.life.bed.get("uid") == cot_uid and life.plan.is_empty(), "walk to cot and rest", [nap, life.status()])
 	gw._agent_queues["clover"] = [{"verb": "walk"}]
-	var cancel_rest := gw._execute_method(hero, "action.cancel", {"lease_id":hero.lease_id})
+	var cancel_rest = gw._execute_method(hero, "action.cancel", {"lease_id":hero.lease_id})
 	check(cancel_rest.ok and cancel_rest.cleared_queue_count == 1 and k.villagers.life.mode == "rest", "cancel clears queue without interrupting rest", cancel_rest)
 	gw._agent_queue_paused["clover"] = true
 	var wake_step := {"verb":"set_rest", "args":{"mode":"awake"}, "request_id":"wake", "epoch":gw.get_world_epoch(), "lease_id":hero.lease_id, "queue_mode":"append"}
-	var wake_queued := gw._handle_action_submit(hero, "clover", wake_step, Time.get_ticks_msec())
-	var wake_resume := gw._execute_method(hero, "action.resume", {"lease_id":hero.lease_id})
+	var wake_queued = gw._handle_action_submit(hero, "clover", wake_step, Time.get_ticks_msec())
+	var wake_resume = gw._execute_method(hero, "action.resume", {"lease_id":hero.lease_id})
 	var awake: Dictionary = wake_resume.get("dispatched", {})
 	check(wake_queued.ok and wake_resume.ok and awake.get("ok", false), "queued wake can dispatch while resting", wake_resume)
 	_frames(30)
@@ -151,10 +151,10 @@ func _handoff() -> void:
 	_frames(1800, "shop")
 	check(shopping.ok and life.activity == "shop" and k.interior_stage.room_id == "clothes", "bedroom to clothing room", life.status())
 	var queue_args := {"request_id":"queue_test", "verb":"walk", "args":{"pid":k.tile_map.placements.keys()[0]}, "queue_mode":"append","epoch":gw.get_world_epoch(),"lease_id":hero.lease_id}
-	var queued := gw._handle_action_submit(hero, "clover", queue_args, Time.get_ticks_msec())
-	var resumed := gw._execute_method(hero, "action.resume", {"lease_id":hero.lease_id})
+	var queued = gw._handle_action_submit(hero, "clover", queue_args, Time.get_ticks_msec())
+	var resumed = gw._execute_method(hero, "action.resume", {"lease_id":hero.lease_id})
 	check(queued.ok and resumed.ok and resumed.queue_len == 1 and resumed.dispatched.is_empty(), "busy resume preserves walk", resumed)
-	var cancelled := gw._execute_method(hero, "action.cancel", {"lease_id":hero.lease_id})
+	var cancelled = gw._execute_method(hero, "action.cancel", {"lease_id":hero.lease_id})
 	check(cancelled.ok and cancelled.cancelled and cancelled.cleared_queue_count == 1 and life.plan.is_empty(), "cancel stops shopping and clears queue", cancelled)
 	_frames(30)
 	var home: Array = gw._handle_observe("clover").isle.scene.get("home", [])

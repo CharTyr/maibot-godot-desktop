@@ -1384,14 +1384,14 @@ func _run() -> void:
 	var cf_node_ok := ux_k.interior_stage.get_furniture_node("cf_counter") != null
 	var ro_cr := Vector3(2.2, 1.02, -0.47) - rd_28 * 12.0
 	var ro_cl := Vector3(-2.2, 1.02, -0.47) - rd_28 * 12.0
-	var hit_cr := ux_k.interior_stage.pick_placed_item_hit_by_ray(ro_cr, rd_28)
-	var hit_cl := ux_k.interior_stage.pick_placed_item_hit_by_ray(ro_cl, rd_28)
+	var hit_cr = ux_k.interior_stage.pick_placed_item_hit_by_ray(ro_cr, rd_28)
+	var hit_cl = ux_k.interior_stage.pick_placed_item_hit_by_ray(ro_cl, rd_28)
 	# Aim ray straight through front counter top (0.15, 0.90, -0.05) toward Beidou standing behind counter at (0.15, 0.0, -1.72)
 	var ray_to_beidou := (Vector3(0.15, 0.85, -1.72) - Vector3(0.15, 1.00, -0.05)).normalized()
 	var ro_front := Vector3(0.15, 1.00, -0.05) - ray_to_beidou * 8.0
-	var cf_f_hit := ux_k.interior_stage.pick_placed_item_hit_by_ray(ro_front, ray_to_beidou)
-	var cf_n_hit := ux_k.interior_stage.pick_indoor_npc_by_ray(ro_front, ray_to_beidou)
-	var counter_beats_beidou := (not cf_f_hit.is_empty()) and (not cf_n_hit.is_empty()) and float(cf_f_hit["t"]) < float(cf_n_hit["t"])
+	var cf_f_hit = ux_k.interior_stage.pick_placed_item_hit_by_ray(ro_front, ray_to_beidou)
+	var cf_n_hit = ux_k.interior_stage.pick_indoor_npc_by_ray(ro_front, ray_to_beidou)
+	var counter_beats_beidou = (not cf_f_hit.is_empty()) and (not cf_n_hit.is_empty()) and float(cf_f_hit["t"]) < float(cf_n_hit["t"])
 	ux_k.exit_interior()
 	ux_k.cafe.is_open = orig_cafe_open
 	_assert(bool(cf_enter.get("ok", false)) and cf_node_ok and String(hit_cr.get("uid", "")) == "cf_counter" and String(hit_cl.get("uid", "")) == "cf_counter" and counter_beats_beidou, "P2-1: Café curved counter hits at BOTH right (2.2) & left (-2.2) ends and foreground counter beats behind-counter NPC (r=%s l=%s f=%s n=%s)" % [str(hit_cr), str(hit_cl), str(cf_f_hit), str(cf_n_hit)])

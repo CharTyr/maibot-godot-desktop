@@ -41,6 +41,7 @@ var waterfall_player := AudioStreamPlayer.new()
 var hearth_player := AudioStreamPlayer.new()
 var cicada_player := AudioStreamPlayer.new()
 var _extra_streams_loaded := false
+var _lazy_stream_specs: Dictionary = {} # AudioStreamPlayer -> [stem, pitch_lo, pitch_hi]
 
 var _call_fading_out := false
 var outdoor_rain_held := false
@@ -143,9 +144,22 @@ static func _load_looping_ogg(asset_stem: String) -> AudioStreamOggVorbis:
 	return st
 
 
+func _ensure_player_stream_loaded(pl: AudioStreamPlayer) -> void:
+	if pl == null or pl.stream != null:
+		return
+	var spec: Variant = _lazy_stream_specs.get(pl, null)
+	if not (spec is Array):
+		return
+	var arr := spec as Array
+	var st := _load_looping_ogg(String(arr[0]))
+	if st != null:
+		pl.stream = st
+		pl.pitch_scale = audio_rng.randf_range(float(arr[1]), float(arr[2]))
+
+
 func ensure_extra_streams_loaded() -> void:
 	## Lazily mounts the 7 prime-cycle biome/sanctuary Vorbis beds + nocturnal owl call bank.
-	## Called automatically when audio playback is active, or explicitly in headless acoustic tests.
+	## Called automatically when owl calls fire, or explicitly in headless acoustic tests.
 	if _extra_streams_loaded:
 		return
 	_extra_streams_loaded = true
@@ -160,24 +174,25 @@ func ensure_extra_streams_loaded() -> void:
 	]
 	for bd in bed_defs:
 		var pl := bd[0] as AudioStreamPlayer
-		var stem := String(bd[1])
-		var st := _load_looping_ogg(stem)
-		if pl != null and st != null:
-			pl.stream = st
-			pl.pitch_scale = audio_rng.randf_range(float(bd[2]), float(bd[3]))
-			if playback and pl.is_inside_tree() and not pl.playing:
-				pl.play(audio_rng.randf_range(0.0, maxf(0.1, st.get_length() - 0.2)))
+		if pl != null:
+			if pl.stream == null:
+				var st := _load_looping_ogg(String(bd[1]))
+				if st != null:
+					pl.stream = st
+					pl.pitch_scale = audio_rng.randf_range(float(bd[2]), float(bd[3]))
+			if playback and pl.stream != null and pl.is_inside_tree() and not pl.playing:
+				pl.play(audio_rng.randf_range(0.0, maxf(0.1, pl.stream.get_length() - 0.2)))
 				if pl.volume_db <= -99.0:
 					pl.stream_paused = true
-	owl_bank.clear()
-	for i in range(OWL_CALL_COUNT):
-		var suffix := "" if i == 0 else ("_" + str(i + 1))
-		var owl_path := "res://assets/ambience/owl%s.ogg" % suffix
-		if ResourceLoader.exists(owl_path):
-			var ost := load(owl_path) as AudioStreamOggVorbis
-			if ost != null:
-				ost.loop = false
-				owl_bank.append(ost)
+	if owl_bank.is_empty():
+		for i in range(OWL_CALL_COUNT):
+			var suffix := "" if i == 0 else ("_" + str(i + 1))
+			var owl_path := "res://assets/ambience/owl%s.ogg" % suffix
+			if ResourceLoader.exists(owl_path):
+				var ost := load(owl_path) as AudioStreamOggVorbis
+				if ost != null:
+					ost.loop = false
+					owl_bank.append(ost)
 
 
 func setup(owner_game) -> void:
@@ -195,34 +210,38 @@ func setup(owner_game) -> void:
 		silent = true
 	playback = not silent or not Engine.get_write_movie_path().is_empty()
 	UITheme.ensure_audio_buses()
+	var lazy_base_loops := OS.has_feature("web")
 	for key in LOOPS:
 		var player := AudioStreamPlayer.new()
 		player.name = "Ambient_" + key
 		player.bus = "AmbienceWater" if key == "brook" else "Ambience"
-		var stream := load("res://assets/ambience/%s.ogg" % key) as AudioStreamOggVorbis
-		stream.loop = true
-		player.stream = stream
 		player.volume_db = -100.0
 		add_child(player)
 		players[key] = player
-		if playback:
-			player.pitch_scale = audio_rng.randf_range(0.97, 1.03)
-			player.play(audio_rng.randf_range(0.0, stream.get_length()))
-			player.stream_paused = true
+		_lazy_stream_specs[player] = [key, 0.97, 1.03]
+		if not lazy_base_loops:
+			var stream := load("res://assets/ambience/%s.ogg" % key) as AudioStreamOggVorbis
+			stream.loop = true
+			player.stream = stream
+			if playback:
+				player.pitch_scale = audio_rng.randf_range(0.97, 1.03)
+				player.play(audio_rng.randf_range(0.0, stream.get_length()))
+				player.stream_paused = true
 
 	call_player.name = "Ambient_Call"
 	call_player.bus = "AmbienceCall"
 	add_child(call_player)
 
-	# Separate prime-length Vorbis white-noise beds (outside `players` dict so nature_check invariants stay intact)
+	# Separate prime-length Vorbis white-noise beds (outside `players` dict so nature_check invariants stay intact).
+	# Loaded individually on first audible gain in _gain_player() instead of blocking boot.
 	var extra_specs: Array[Array] = [
-		[room_player, "Ambient_RoomTone", "Ambience"],
-		[pink_bed_player, "Ambient_PinkBreeze", "Ambience"],
-		[ocean_player, "Ambient_OceanSurf", "AmbienceCoast"],
-		[lake_lap_player, "Ambient_LakeLap", "AmbienceCoast"],
-		[waterfall_player, "Ambient_WaterfallMist", "AmbienceWater"],
-		[hearth_player, "Ambient_HearthEmber", "Ambience"],
-		[cicada_player, "Ambient_SummerCicadas", "Ambience"],
+		[room_player, "Ambient_RoomTone", "Ambience", "room_tone", 0.98, 1.02],
+		[pink_bed_player, "Ambient_PinkBreeze", "Ambience", "breeze_velvet", 0.96, 1.03],
+		[ocean_player, "Ambient_OceanSurf", "AmbienceCoast", "ocean_surf", 0.97, 1.03],
+		[lake_lap_player, "Ambient_LakeLap", "AmbienceCoast", "lake_lap", 0.97, 1.03],
+		[waterfall_player, "Ambient_WaterfallMist", "AmbienceWater", "waterfall_mist", 0.97, 1.03],
+		[hearth_player, "Ambient_HearthEmber", "Ambience", "hearth_ember", 0.96, 1.04],
+		[cicada_player, "Ambient_SummerCicadas", "Ambience", "cicadas_distant", 0.97, 1.02],
 	]
 	for es in extra_specs:
 		var ep := es[0] as AudioStreamPlayer
@@ -230,8 +249,7 @@ func setup(owner_game) -> void:
 		ep.bus = String(es[2])
 		ep.volume_db = -100.0
 		add_child(ep)
-	if playback:
-		ensure_extra_streams_loaded()
+		_lazy_stream_specs[ep] = [String(es[3]), float(es[4]), float(es[5])]
 
 	# Lazy-load wildlife call clips on first playback via _ensure_call_bank() to avoid blocking startup.
 	call_bank.clear()
@@ -320,7 +338,7 @@ func _poll_live_isle_acoustic_context() -> void:
 	var ik: Variant = game.get("isle_kernel")
 	if ik == null or not is_instance_valid(ik):
 		return
-	var in_st: Variant = ik.get("interior_stage")
+	var in_st: Variant = ik.get("_interior_stage")
 	if _isle_is_indoor:
 		if in_st != null and is_instance_valid(in_st) and bool(in_st.get("is_active")):
 			_indoor_open_window_ratio = float(in_st.call("get_open_window_ratio")) if in_st.has_method("get_open_window_ratio") else (1.0 if bool(in_st.call("has_open_window")) else 0.0)
@@ -1496,6 +1514,8 @@ func _gain_player(track: AudioStreamPlayer, gain: float, dt: float, fast_fade: b
 			track.stream_paused = true
 		return
 	if target > 0.0001:
+		if track.stream == null:
+			_ensure_player_stream_loaded(track)
 		if track.stream_paused:
 			track.stream_paused = false
 		elif playback and track.stream != null and not track.playing and track.is_inside_tree():

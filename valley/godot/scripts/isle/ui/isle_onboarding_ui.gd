@@ -13,7 +13,7 @@ const MBtn = preload("res://scripts/isle/ui/isle_millennium_button.gd")
 const IsleContentDBScript = preload("res://scripts/isle/core/isle_content_db.gd")
 const IsleTileMapScript = preload("res://scripts/isle/world/isle_tile_map.gd")
 const IsleIslandGenScript = preload("res://scripts/isle/world/isle_island_gen.gd")
-const IsleMapModalScript = preload("res://scripts/isle/ui/isle_map_modal.gd")
+static func _map_modal_script() -> Script: return load("res://scripts/isle/ui/isle_map_modal.gd") as Script
 const IsleOnboardingScript = preload("res://scripts/isle/facilities/isle_onboarding.gd")
 const FittingStage = preload("res://scripts/isle/ui/isle_voxel_fitting_stage.gd")
 const Maker = preload("res://scripts/valley_character_maker.gd")
@@ -309,7 +309,7 @@ func _ensure_candidate_minimaps() -> void:
 	for i in range(6):
 		var tm := IsleTileMapScript.new()
 		IsleIslandGenScript.generate_island(tm, world_seed, i, chosen_hemisphere, "MaiValley", chosen_lake, gen_params)
-		fresh.append(IsleMapModalScript.render_tile_map_texture(tm))
+		fresh.append(_map_modal_script().render_tile_map_texture(tm))
 	if _minimap_tex_cache.size() >= 6:
 		_minimap_tex_cache.clear()
 	_minimap_tex_cache[key] = fresh
@@ -446,8 +446,6 @@ func _sync_fitting_stage() -> void:
 		_fitting_stage.size = stage_sz
 	var was_visible := _fitting_stage.visible
 	var step_changed := (_stage_last_step != step) or (not was_visible)
-	if not was_visible:
-		_fitting_stage.visible = true
 	if step_changed:
 		_fitting_stage.zoom_in = false
 		_fitting_stage.set_focus_slot("outfit", false)
@@ -455,12 +453,14 @@ func _sync_fitting_stage() -> void:
 		_stage_last_step = step
 	var react := _pending_stage_reaction
 	_pending_stage_reaction = ""
+	var applied_before_show := false
 	if step == 0:
 		var hero_rec := get_chosen_player_recipe()
 		var sig := "s0:%d" % JSON.stringify(hero_rec).hash()
 		if sig != _stage_sync_sig or _fitting_stage.is_duo_mode() or not was_visible:
 			_stage_sync_sig = sig
 			_fitting_stage.apply_preview_recipe(hero_rec, react)
+			applied_before_show = not was_visible
 		elif not react.is_empty():
 			_fitting_stage.trigger_reaction(react)
 	elif step == 1:
@@ -469,6 +469,7 @@ func _sync_fitting_stage() -> void:
 		if sig1 != _stage_sync_sig or _fitting_stage.is_duo_mode() or not was_visible:
 			_stage_sync_sig = sig1
 			_fitting_stage.apply_preview_recipe(partner_rec, react)
+			applied_before_show = not was_visible
 		elif not react.is_empty():
 			_fitting_stage.trigger_reaction(react)
 	elif step == 4:
@@ -478,7 +479,12 @@ func _sync_fitting_stage() -> void:
 		if sig4 != _stage_sync_sig or not _fitting_stage.is_duo_mode() or not was_visible:
 			_stage_sync_sig = sig4
 			_fitting_stage.apply_duo_recipes(hero_rec4, partner_rec4, react)
+			applied_before_show = not was_visible
 		elif not react.is_empty():
+			_fitting_stage.trigger_reaction(react)
+	if not was_visible:
+		_fitting_stage.visible = true
+		if applied_before_show and not react.is_empty():
 			_fitting_stage.trigger_reaction(react)
 
 

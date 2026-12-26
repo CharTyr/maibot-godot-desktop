@@ -102,9 +102,9 @@ func _next_id(prefix: String) -> String:
 
 
 static func _is_agent_online(k: Node, cid: String) -> bool:
-	if k == null or k.get("resident_gateway") == null:
+	var gw: Variant = k.get("_resident_gateway") if k != null else null
+	if gw == null or not is_instance_valid(gw):
 		return false
-	var gw: Variant = k.resident_gateway
 	if gw.has_method("is_resident_ai_online"):
 		return bool(gw.call("is_resident_ai_online", cid))
 	return false
@@ -120,8 +120,9 @@ static func _get_clock_hour(k: Node) -> int:
 static func _get_partner_actor(k: Node) -> Variant:
 	if k == null:
 		return null
-	if k.get("interior_stage") != null and bool(k.interior_stage.get("is_active")):
-		var npcs: Variant = k.interior_stage.get("_indoor_npc_actors")
+	var stg_p: Variant = k.get("_interior_stage")
+	if stg_p != null and bool(stg_p.get("is_active")):
+		var npcs: Variant = stg_p.get("_indoor_npc_actors")
 		if npcs is Dictionary and (npcs as Dictionary).has(MANAGER):
 			var ia: Variant = (npcs as Dictionary)[MANAGER]
 			if is_instance_valid(ia):
@@ -134,9 +135,9 @@ static func _get_partner_actor(k: Node) -> Variant:
 
 
 static func is_partner_visiting_player_home(k: Node) -> bool:
-	if k == null or k.get("interior_stage") == null:
+	var stage: Variant = k.get("_interior_stage") if k != null else null
+	if stage == null:
 		return false
-	var stage: Variant = k.interior_stage
 	if not bool(stage.get("is_active")) or String(stage.get("site_id", "")) != "home:player":
 		return false
 	var npcs: Variant = stage.get("_indoor_npc_actors")
@@ -259,9 +260,10 @@ func trigger_show_and_tell(
 	var dur := rng.randf_range(MOMENT_DURATION_MIN_SEC, MOMENT_DURATION_MAX_SEC)
 	var site_id := "outdoors"
 	var room_id := ""
-	if k.get("interior_stage") != null and bool(k.interior_stage.get("is_active")):
-		site_id = String(k.interior_stage.get("site_id"))
-		room_id = String(k.interior_stage.get("room_id"))
+	var stg_m: Variant = k.get("_interior_stage")
+	if stg_m != null and bool(stg_m.get("is_active")):
+		site_id = String(stg_m.get("site_id"))
+		room_id = String(stg_m.get("room_id"))
 	var iid := String(payload.get("item_id", ""))
 	var slot_idx := int(payload.get("slot_idx", -1))
 	var uid := String(payload.get("uid", ""))
@@ -561,9 +563,10 @@ func request_partner_invite(k: Node, invite_kind: String, info: Dictionary = {})
 	##   politely declines during 08:00-20:00 cabin duty with shop+clock symbols.
 	var site_id := String(info.get("site_id", "outdoors"))
 	var room_id := String(info.get("room_id", ""))
-	if k != null and k.get("interior_stage") != null and bool(k.interior_stage.get("is_active")):
-		site_id = String(k.interior_stage.get("site_id"))
-		room_id = String(k.interior_stage.get("room_id"))
+	var stg_i: Variant = k.get("_interior_stage") if k != null else null
+	if stg_i != null and bool(stg_i.get("is_active")):
+		site_id = String(stg_i.get("site_id"))
+		room_id = String(stg_i.get("room_id"))
 	var partner_online := _is_agent_online(k, MANAGER)
 	_was_partner_agent_online = partner_online
 	var inv_id := _next_id("invite")

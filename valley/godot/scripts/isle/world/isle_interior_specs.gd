@@ -5,8 +5,7 @@ class_name IsleInteriorSpecs
 
 const Cabin = preload("res://scripts/isle/facilities/isle_cabin.gd")
 const IsleRoomLayoutScript = preload("res://scripts/isle/world/isle_room_layout.gd")
-const RoomShellBuilderScript = preload("res://scripts/room_shell_builder.gd")
-static func _rsb(): return RoomShellBuilderScript
+static func _rsb() -> Script: return load("res://scripts/room_shell_builder.gd") as Script
 
 const FLOOR_LAYING_KEYS: Array[String] = ["planks", "chevron", "basket", "stone", "check", "diamond"]
 

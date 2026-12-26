@@ -11,7 +11,7 @@ const TALK_DISTANCE := 2.5 * Map.TILE_SIZE_M
 
 
 static func _manager_actor(k: Node) -> Variant:
-	if k.interior_stage != null and k.interior_stage.is_active:
+	if k.is_interior_active():
 		return k.interior_stage._indoor_npc_actors.get(MANAGER, null)
 	return k.world_props.get_npc_actor(MANAGER) if k.world_props != null else null
 
@@ -114,7 +114,7 @@ static func talk(k: Node, cid: String, args: Dictionary) -> Dictionary:
 	if not result.ok:
 		return result
 	var other := MANAGER if cid == HERO else HERO
-	var online: bool = k.resident_gateway.is_resident_ai_online(other)
+	var online: bool = k.is_resident_ai_online_fast(other)
 	var turn := {"speaker": cid, "text": text, "listener": other, "listener_online": online}
 	if not online:
 		turn.reply_emote = _reaction(text)
@@ -129,7 +129,7 @@ static func show_turn(k: Node, result: Dictionary) -> void:
 	var speaker = k.player_actor if speaker_id == HERO else manager
 	if not is_instance_valid(speaker):
 		return
-	var speaker_online: bool = k.resident_gateway != null and k.resident_gateway.is_resident_ai_online(speaker_id)
+	var speaker_online: bool = k.is_resident_ai_online_fast(speaker_id)
 	if speaker_online:
 		speaker.show_dialogue_bubble(result.text, 5.5)
 	else:
@@ -139,13 +139,13 @@ static func show_turn(k: Node, result: Dictionary) -> void:
 	var listener = manager if result.listener == MANAGER else k.player_actor
 	if not is_instance_valid(listener):
 		return
-	if result.listener == MANAGER and not k.interior_stage.is_active:
+	if result.listener == MANAGER and not k.is_interior_active():
 		k.autonomy.pause_for_conversation(MANAGER, manager, k.player_actor)
 	var generation: int = k.autonomy.control.get(result.listener, {}).get("gen", -1)
 	k.get_tree().create_timer(1.5).timeout.connect(func():
 		if not is_instance_valid(k) or not is_instance_valid(listener) or not can_talk(k):
 			return
-		if not k.autonomy.is_gen_current(result.listener, generation) or k.resident_gateway.is_resident_ai_online(result.listener):
+		if not k.autonomy.is_gen_current(result.listener, generation) or k.is_resident_ai_online_fast(result.listener):
 			return
 		if k.villagers.life.serial != result.turn_id:
 			return

@@ -19,7 +19,7 @@ const IsleFoodEcologyScript = preload("res://scripts/isle/activities/isle_food_e
 const IsleHabitatsScript = preload("res://scripts/isle/activities/isle_habitats.gd")
 const IsleHouseBlueprintScript = preload("res://scripts/isle/facilities/isle_house_blueprint.gd")
 const IsleHouseRenovationScript = preload("res://scripts/isle/facilities/isle_house_renovation.gd")
-const RoomShellBuilderScript = preload("res://scripts/room_shell_builder.gd")
+static func _rsb() -> Script: return load("res://scripts/room_shell_builder.gd") as Script
 
 const FRIDGE_CAPACITY: int = 40
 const TENT_CHEST_STORAGE_CAPACITY: int = 40
@@ -984,7 +984,7 @@ func apply_interior_op(
 		if stage <= 0:
 			return {"ok": false, "reason": "tent_fixed_shell"}
 		var th_id := String(op.get("theme", ""))
-		if not RoomShellBuilderScript.has_theme_id(th_id):
+		if not _rsb().has_theme_id(th_id):
 			return {"ok": false, "reason": "invalid_theme"}
 		room_d["theme"] = th_id
 		rooms[room_id] = room_d
@@ -1485,7 +1485,7 @@ func from_dict(d: Dictionary, db_ref: IsleContentDBScript = null) -> void:
 			var rd_in := rraw[rid_k] as Dictionary
 			var rd_out := _default_room_dict(rid)
 			var th_in := String(rd_in.get("theme", rd_out["theme"]))
-			if RoomShellBuilderScript.has_theme_id(th_in):
+			if th_in != String(rd_out["theme"]) and _rsb().has_theme_id(th_in):
 				rd_out["theme"] = th_in
 			var raw_fp := _read_strict_int(rd_in, "floor_pattern", -1, "invalid_floor_pattern_type:" + rid)
 			if raw_fp < -1 or raw_fp >= IsleInteriorSpecsScript.FLOOR_LAYING_KEYS.size():

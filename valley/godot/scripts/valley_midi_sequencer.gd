@@ -345,7 +345,7 @@ func _is_diegetic_music_active(kernel: Variant) -> bool:
 	var steps_v: Variant = kernel.get("_live_song_steps_left")
 	if (steps_v is int or steps_v is float) and int(steps_v) > 0:
 		return true
-	var stage: Variant = kernel.get("interior_stage")
+	var stage: Variant = kernel.get("_interior_stage")
 	var concert: Variant = kernel.get("concert")
 	if stage != null and stage.is_active and stage.site_id == "home:player" \
 			and concert != null and not concert.active_indoor_song_id.is_empty():

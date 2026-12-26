@@ -40,7 +40,7 @@ func _run() -> void:
 	var manager := login("starter_uchi", 1)
 	var hero := login("clover", 2)
 	var gw := k.resident_gateway
-	var obs := gw._handle_observe("clover")
+	var obs = gw._handle_observe("clover")
 	check(obs.isle.journal.is_empty() and obs.isle.body.energy == 90 and not gw._handle_observe("starter_uchi").isle.journal.is_empty(), "separate journals")
 	var apple := "fruit_apple"
 	var buy := {"item_id": apple, "stock_id": k.villagers.cabin.stock[apple]}

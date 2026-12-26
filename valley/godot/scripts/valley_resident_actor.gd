@@ -8,7 +8,7 @@ const VoxelRigScript = preload("res://scripts/voxel_character/voxel_actor_rig.gd
 const VoxelBridge = preload("res://scripts/voxel_character/voxel_recipe_bridge.gd")
 const VoxelPaintBook = preload("res://scripts/voxel_character/voxel_paint_book.gd")
 const IsleVoxelToolForgeScript = preload("res://scripts/isle/world/isle_voxel_tool_forge.gd")
-const IsleVoxelToolMotionScript = preload("res://scripts/isle/world/isle_voxel_tool_motion.gd")
+static func _tool_motion() -> Script: return load("res://scripts/isle/world/isle_voxel_tool_motion.gd") as Script
 const PetStateScript = preload("res://scripts/valley_pet_state.gd")
 
 ## Mai Valley v3 (r32 Phase 1) · 二头身角色 1:1 像素微生命状态机、多航点 3D 寻路避让、单轨 UGC 角色规范驱动与手持挂点原语
@@ -956,7 +956,7 @@ func play_tool_action(action_kind: String, target_world_pos: Vector3 = Vector3.Z
 	## rock whack, watering pour + droplets, river vault arc,
 	## cliff ladder climb, star wand twirl + sparkles, pinwheel gust, uchiwa fan, lightstick wave,
 	## lantern salute, gift sack jingle).
-	var norm_k: String = IsleVoxelToolMotionScript.normalize_kind(action_kind)
+	var norm_k: String = _tool_motion().normalize_kind(action_kind)
 	if norm_k.is_empty():
 		return false
 	if target_world_pos != Vector3.ZERO:
@@ -970,7 +970,7 @@ func play_tool_action(action_kind: String, target_world_pos: Vector3 = Vector3.Z
 	_tool_action_kind = norm_k
 	last_tool_action_recorded = norm_k
 	_tool_action_t = 0.0
-	_tool_action_dur = float(extra.get("duration", IsleVoxelToolMotionScript.duration_for(norm_k)))
+	_tool_action_dur = float(extra.get("duration", _tool_motion().duration_for(norm_k)))
 	_tool_action_fx_stage = 0
 	_tool_action_delta_world = Vector3.ZERO
 	_tool_action_target_world = target_world_pos
@@ -1105,7 +1105,7 @@ func _ensure_tool_fx_root() -> Node3D:
 
 
 func _resolve_tool_fx_local_origin() -> Vector3:
-	if IsleVoxelToolMotionScript.is_bare_hand_action(_tool_action_kind):
+	if _tool_motion().is_bare_hand_action(_tool_action_kind):
 		var yaw_b: float = voxel_rig.rotation.y if voxel_rig != null else deg_to_rad(cam_yaw_deg)
 		var fwd_b := Vector3(sin(yaw_b), 0.0, cos(yaw_b))
 		if _tool_action_target_world != Vector3.ZERO:
@@ -1206,7 +1206,8 @@ func _tick_tool_action_and_fx(delta: float) -> void:
 
 	var yaw_f: float = voxel_rig.rotation.y if voxel_rig != null else deg_to_rad(cam_yaw_deg)
 	var fwd_v := Vector3(sin(yaw_f), 0.0, cos(yaw_f))
-	IsleVoxelToolMotionScript.tick_micro_fx(_tool_fx_pool, delta)
+	if not _tool_fx_pool.is_empty():
+		_tool_motion().tick_micro_fx(_tool_fx_pool, delta)
 	_tick_item_transfer_arcs(delta, fwd_v)
 	if _tool_action_kind.is_empty():
 		return
@@ -1222,28 +1223,28 @@ func _tick_tool_action_and_fx(delta: float) -> void:
 			stage_want = 1 + int(floor((u - 0.22) / 0.14))
 		if stage_want > _tool_action_fx_stage and allow_vfx:
 			_tool_action_fx_stage = stage_want
-			IsleVoxelToolMotionScript.spawn_micro_fx(_ensure_tool_fx_root(), _tool_fx_pool, "water_can", _resolve_tool_fx_local_origin(), fwd_v, nf)
+			_tool_motion().spawn_micro_fx(_ensure_tool_fx_root(), _tool_fx_pool, "water_can", _resolve_tool_fx_local_origin(), fwd_v, nf)
 	elif _tool_action_kind in ["shake_tree", "craft_work", "cook_stir", "eat_item", "sip_drink", "hum_sway", "warm_hands", "play_instrument", "sketch_paint", "floor_roll", "food_bliss_spin", "sync_happy_dance"]:
 		var stage_multi := 0
 		if u >= 0.18 and u <= 0.80:
 			stage_multi = 1 + int(floor((u - 0.18) / 0.21))
 		if stage_multi > _tool_action_fx_stage and allow_vfx:
 			_tool_action_fx_stage = stage_multi
-			IsleVoxelToolMotionScript.spawn_micro_fx(_ensure_tool_fx_root(), _tool_fx_pool, _tool_action_kind, _resolve_tool_fx_local_origin(), fwd_v, nf)
+			_tool_motion().spawn_micro_fx(_ensure_tool_fx_root(), _tool_fx_pool, _tool_action_kind, _resolve_tool_fx_local_origin(), fwd_v, nf)
 	elif _tool_action_kind == "star_wand":
 		if u >= 0.18 and _tool_action_fx_stage == 0 and allow_vfx:
 			_tool_action_fx_stage = 1
-			IsleVoxelToolMotionScript.spawn_micro_fx(_ensure_tool_fx_root(), _tool_fx_pool, "star_wand", _resolve_tool_fx_local_origin(), fwd_v, nf)
+			_tool_motion().spawn_micro_fx(_ensure_tool_fx_root(), _tool_fx_pool, "star_wand", _resolve_tool_fx_local_origin(), fwd_v, nf)
 	elif _tool_action_kind in ["swing_net", "chop_axe", "hit_rock", "dig_shovel", "uchiwa_fan", "gift_sack"]:
 		var trigger_u := 0.36 if _tool_action_kind in ["swing_net", "uchiwa_fan", "gift_sack"] else 0.44
 		if u >= trigger_u and _tool_action_fx_stage == 0 and allow_vfx:
 			_tool_action_fx_stage = 1
-			IsleVoxelToolMotionScript.spawn_micro_fx(_ensure_tool_fx_root(), _tool_fx_pool, _tool_action_kind, _resolve_tool_fx_local_origin(), fwd_v, nf)
+			_tool_motion().spawn_micro_fx(_ensure_tool_fx_root(), _tool_fx_pool, _tool_action_kind, _resolve_tool_fx_local_origin(), fwd_v, nf)
 	elif _tool_action_kind in ["pickup_ground", "pluck_harvest", "pickup_surface", "place_item", "drop_item", "interact_touch", "present_item", "stretch_yawn", "admire_mirror", "sky_gaze_wish", "fourth_wall_wave", "camera_shy_blush", "chin_think_eureka", "cute_sneeze_hiccup", "window_peek", "rps_win"]:
 		var trig_b := 0.60 if _tool_action_kind == "chin_think_eureka" else (0.50 if _tool_action_kind == "cute_sneeze_hiccup" else (0.45 if _tool_action_kind == "pluck_harvest" else (0.42 if _tool_action_kind in ["place_item", "drop_item"] else 0.28)))
 		if u >= trig_b and _tool_action_fx_stage == 0 and allow_vfx:
 			_tool_action_fx_stage = 1
-			IsleVoxelToolMotionScript.spawn_micro_fx(_ensure_tool_fx_root(), _tool_fx_pool, _tool_action_kind, _resolve_tool_fx_local_origin(), fwd_v, nf)
+			_tool_motion().spawn_micro_fx(_ensure_tool_fx_root(), _tool_fx_pool, _tool_action_kind, _resolve_tool_fx_local_origin(), fwd_v, nf)
 
 	if _tool_action_t >= _tool_action_dur:
 		_tool_action_kind = ""
@@ -2603,7 +2604,7 @@ func _resolve_isle_kernel() -> Variant:
 	if root_vp == null:
 		return null
 	for ch in root_vp.get_children():
-		if ch.get("tile_map") != null and ch.get("interior_stage") != null:
+		if ch.get("tile_map") != null and ch.get("world_props") != null:
 			_cached_isle_kernel_ref = weakref(ch)
 			return ch
 		var ik: Variant = ch.get("isle_kernel")
@@ -2641,7 +2642,7 @@ func resolve_footstep_context_at(world_pos: Vector3) -> Dictionary:
 
 	var ik: Variant = _resolve_isle_kernel()
 	if ik != null:
-		var in_st: Variant = ik.get("interior_stage")
+		var in_st: Variant = ik.get("_interior_stage")
 		if in_st != null and is_instance_valid(in_st) and bool(in_st.get("is_active")):
 			if in_st.has_method("resolve_floor_surface_at"):
 				surf = String(in_st.call("resolve_floor_surface_at", world_pos.x, world_pos.z))
@@ -3285,7 +3286,7 @@ func _sync_voxel_rig(dt: float, instant: bool = false) -> void:
 		var act_travel_off := Vector3.ZERO
 		if tool_active and _tool_action_kind in ["vault_river", "climb_cliff"]:
 			var u_tr := clampf(_tool_action_t / maxf(_tool_action_dur, 0.01), 0.0, 1.0)
-			act_travel_off = IsleVoxelToolMotionScript.eval_vault_or_climb_offset(_tool_action_kind, u_tr, _tool_action_delta_world)
+			act_travel_off = _tool_motion().eval_vault_or_climb_offset(_tool_action_kind, u_tr, _tool_action_delta_world)
 		var want_rig_pos := Vector3(sprite_mi.position.x, 0.0, sprite_mi.position.z) + act_travel_off
 		if not voxel_rig.position.is_equal_approx(want_rig_pos):
 			voxel_rig.position = want_rig_pos
@@ -3459,7 +3460,7 @@ func _sync_voxel_rig(dt: float, instant: bool = false) -> void:
 	var tool_act_rig: Dictionary = _EMPTY_TOOL_ACTION
 	if tool_active:
 		var u_act := clampf(_tool_action_t / maxf(_tool_action_dur, 0.01), 0.0, 1.0)
-		tool_act_rig = IsleVoxelToolMotionScript.eval_rig_pose(_tool_action_kind, u_act, hold_k_now, has_handheld_prop, is_holding_umb)
+		tool_act_rig = _tool_motion().eval_rig_pose(_tool_action_kind, u_act, hold_k_now, has_handheld_prop, is_holding_umb)
 	_rig_pose_buf["moving"] = moving_flag
 	_rig_pose_buf["stride_phase"] = _voxel_stride_phase
 	_rig_pose_buf["run_ratio"] = _voxel_run_ratio
@@ -3542,7 +3543,7 @@ func _sync_voxel_tool_attachment(stride_bob: float = 0.0) -> void:
 	var tuck_sc := 1.0
 	if is_tool_action_active():
 		var u_tp := clampf(_tool_action_t / maxf(_tool_action_dur, 0.01), 0.0, 1.0)
-		tool_act_pose = IsleVoxelToolMotionScript.eval_tool_pose(_tool_action_kind, u_tp, arm_x_sign)
+		tool_act_pose = _tool_motion().eval_tool_pose(_tool_action_kind, u_tp, arm_x_sign)
 		tuck_sc = clampf(float(tool_act_pose.get("tuck_scale", 1.0)), 0.0, 1.0)
 
 	prop_socket.visible = (tuck_sc > 0.02)
@@ -3962,7 +3963,7 @@ func sync_desktop_pet_mirror_from(
 	var tool_act_rig: Dictionary = {}
 	if is_tool_action_active():
 		var u_act := clampf(_tool_action_t / maxf(_tool_action_dur, 0.01), 0.0, 1.0)
-		tool_act_rig = IsleVoxelToolMotionScript.eval_rig_pose(_tool_action_kind, u_act, hold_k_now, has_handheld_prop, is_holding_umb)
+		tool_act_rig = _tool_motion().eval_rig_pose(_tool_action_kind, u_act, hold_k_now, has_handheld_prop, is_holding_umb)
 
 	if voxel_rig != null:
 		voxel_rig.visible = true

@@ -662,7 +662,8 @@ func arrange(dept: String, slot: int, expected_uid: String, uid: String, day: in
 
 
 static func locally_managed(k: Node) -> bool:
-	return k.autonomy.get_owner("starter_uchi") == "autonomy" and not k.resident_gateway.is_resident_ai_online("starter_uchi")
+	var ai_online: bool = bool(k.call("is_resident_ai_online_fast", "starter_uchi")) if k.has_method("is_resident_ai_online_fast") else (k.resident_gateway != null and bool(k.resident_gateway.is_resident_ai_online("starter_uchi")))
+	return k.autonomy.get_owner("starter_uchi") == "autonomy" and not ai_online
 
 
 func _rotate(day: int, seed_value: int) -> void:

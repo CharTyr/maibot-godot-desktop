@@ -94,10 +94,11 @@ func cancel_active_event(reason: String = "cancelled") -> void:
 
 
 static func _is_agent_online(k: Node, cid: String) -> bool:
-	if k == null or k.get("resident_gateway") == null:
+	var gw: Variant = k.get("_resident_gateway") if k != null else null
+	if gw == null or not is_instance_valid(gw):
 		return false
-	if k.resident_gateway.has_method("is_resident_ai_online"):
-		return bool(k.resident_gateway.call("is_resident_ai_online", cid))
+	if gw.has_method("is_resident_ai_online"):
+		return bool(gw.call("is_resident_ai_online", cid))
 	return false
 
 
@@ -149,10 +150,11 @@ static func _resolve_duo_actors(k: Node) -> Dictionary:
 	var hero_act: Variant = k.get("player_actor")
 	if not is_instance_valid(hero_act) or not bool(hero_act.get("visible")):
 		return {}
-	var inside := k.get("interior_stage") != null and bool(k.interior_stage.get("is_active"))
+	var stg_d: Variant = k.get("_interior_stage")
+	var inside := stg_d != null and bool(stg_d.get("is_active"))
 	var partner_act: Variant = null
 	if inside:
-		var npcs: Variant = k.interior_stage.get("_indoor_npc_actors")
+		var npcs: Variant = stg_d.get("_indoor_npc_actors")
 		if npcs is Dictionary and (npcs as Dictionary).has(MANAGER):
 			partner_act = (npcs as Dictionary)[MANAGER]
 	elif k.get("world_props") != null and k.world_props.has_method("get_npc_actor"):
@@ -272,8 +274,9 @@ static func find_prioritized_showcase_target(k: Node) -> Dictionary:
 	var db: Variant = k.get("db")
 	var best_ks := {}
 	var best_ugc := {}
-	if k.get("interior_stage") != null and bool(k.interior_stage.get("is_active")) and String(k.interior_stage.get("site_id", "")) == "home:player":
-		for it_v in (k.interior_stage.call("get_room_items") as Array):
+	var stg_f: Variant = k.get("_interior_stage")
+	if stg_f != null and bool(stg_f.get("is_active")) and String(stg_f.get("site_id", "")) == "home:player":
+		for it_v in (stg_f.call("get_room_items") as Array):
 			if not (it_v is Dictionary):
 				continue
 			var it := it_v as Dictionary
@@ -284,7 +287,7 @@ static func find_prioritized_showcase_target(k: Node) -> Dictionary:
 			var is_ugc: bool = bool(iid.begins_with("ugc_") or (db != null and db.has_method("item_has_tag") and bool(db.call("item_has_tag", iid, "ugc"))))
 			if not is_ks and not is_ugc:
 				continue
-			var ent: Dictionary = k.interior_stage.call("get_furniture_entry", uid) as Dictionary
+			var ent: Dictionary = stg_f.call("get_furniture_entry", uid) as Dictionary
 			var wp: Vector3 = ent.get("world_pos", Vector3.ZERO) as Vector3
 			var rec := {"priority_kind": "keepsake" if is_ks else "ugc", "item_id": iid, "uid": uid, "world_pos": wp, "inside": true}
 			if is_ks:
@@ -386,12 +389,13 @@ func evaluate_candidates(k: Node, env_ctx: Dictionary = {}) -> Array[Dictionary]
 		var song_playing := k.get("concert") != null and not String(k.concert.get("active_indoor_song_id")).is_empty()
 		var has_music_item := false
 		var music_pos := mid_pos
-		if k.get("interior_stage") != null and k.get("db") != null:
-			for it_v in (k.interior_stage.call("get_room_items") as Array):
+		var stg_m: Variant = k.get("_interior_stage")
+		if stg_m != null and k.get("db") != null:
+			for it_v in (stg_m.call("get_room_items") as Array):
 				var it := it_v as Dictionary
 				var iid := String(it.get("id", ""))
 				if bool(k.db.item_has_tag(iid, "music")) or iid in ["camp_radio", "furn_record_player"]:
-					var ent: Dictionary = k.interior_stage.call("get_furniture_entry", String(it.get("uid", ""))) as Dictionary
+					var ent: Dictionary = stg_m.call("get_furniture_entry", String(it.get("uid", ""))) as Dictionary
 					if ent.has("world_pos"):
 						music_pos = ent["world_pos"] as Vector3
 					has_music_item = true

@@ -2,9 +2,6 @@ extends RefCounted
 const Snapshot = preload("res://scripts/isle/social/isle_home_snapshot.gd")
 const Scene = preload("res://scripts/isle/social/isle_guest_scene.gd")
 const Ops = preload("res://scripts/isle/social/isle_home_ops.gd")
-const Net = preload("res://scripts/isle/social/isle_harbor_net_client.gd")
-const Pass = preload("res://scripts/isle/facilities/isle_harbor_excursion.gd")
-const Peers = preload("res://scripts/isle/social/isle_harbor_peers.gd")
 const Cabin = preload("res://scripts/isle/facilities/isle_cabin.gd")
 const HOST := "HOST_HOME"
 const VISIT := "VISIT_HOME"
@@ -53,7 +50,9 @@ var _sync_after := 0
 func setup(kernel: Node) -> void:
 	k = kernel
 	ops.visit = weakref(self)
-	var net = k.harbor_net
+
+
+func bind_network(net: Node) -> void:
 	net.home_message.connect(message)
 	net.server_error.connect(func(msg):
 		if mode == HOST and msg.get("action") == "home_snapshot" and not _pending_publish.is_empty() and msg.get("snapshot_manifest_hash",_pending_publish.hash) == _pending_publish.hash:
@@ -86,9 +85,9 @@ func toast(label: String) -> void:
 func start(host: bool, code := "", manual := false) -> Dictionary:
 	if not manual:
 		return {"ok":false,"reason":"manual_player_ui_only"}
-	if _recovering != "" or mode != "" or k.harbor_net.net_state != Net.STATE_OFFLINE or k.is_away_from_main_island() or k.swim_state.is_in_water() or k.onboarding.phase != "active" or k.onboarding.tent_pending or k.villagers.cabin_pending or (k.interior_stage != null and k.interior_stage.is_active):
+	if _recovering != "" or mode != "" or k.harbor_net.net_state != k._harbor_net_script().STATE_OFFLINE or k.is_away_from_main_island() or k.swim_state.is_in_water() or k.onboarding.phase != "active" or k.onboarding.tent_pending or k.villagers.cabin_pending or (k.interior_stage != null and k.interior_stage.is_active):
 		return {"ok":false,"reason":"home_unavailable"}
-	if not Pass.is_harbor_pass_unlocked(k.nook_stop,k.pockets,k.home):
+	if not k._harbor_excursion_script().is_harbor_pass_unlocked(k.nook_stop,k.pockets,k.home):
 		return {"ok":false,"reason":"harbor_pass_required"}
 	code = code.strip_edges().to_upper()
 	if not host and (code.length() < 6 or code.length() > 8):
@@ -312,7 +311,7 @@ func _filter_sold(stock: Dictionary) -> void:
 
 func _need(hashes: Array) -> bool:
 	for hash_id in hashes:
-		if not hash_id is String or not Net.is_valid_sha256_hex(hash_id):
+		if not hash_id is String or not k._harbor_net_script().is_valid_sha256_hex(hash_id):
 			finish("快照索引无效")
 			return false
 		if not _cache.has(hash_id) and not _waiting.has(hash_id):
@@ -403,7 +402,7 @@ func _sync_npc() -> void:
 	var pos := Vector2(0,1)
 	if actor != null and (indoor or zone == "outdoors"):
 		var wp: Vector3 = actor.current_anchor_pos
-		pos = Peers.world_to_grid(wp) if not indoor else Vector2(wp.x,wp.z)
+		pos = k._harbor_peers_script().world_to_grid(wp) if not indoor else Vector2(wp.x,wp.z)
 	elif zone == "outdoors":
 		return
 	var move := {"t":"peer_npc_move","zone":zone,"cx":pos.x,"cz":pos.y,"tx":pos.x,"tz":pos.y,"waypoints":[[pos.x,pos.y]]}
@@ -519,8 +518,10 @@ func _reconcile_idle() -> void:
 	var now := Time.get_ticks_msec()
 	if k.is_on_harbor() or k.session == null or k.session.read_only or k._startup_select_mode:
 		return
-	var net = k.harbor_net
 	var routes: Dictionary = k.nook_miles.home_recovery
+	if _recovering.is_empty() and routes.is_empty():
+		return
+	var net = k.harbor_net
 	if _recovering != "":
 		if now < _recover_until:
 			return
@@ -545,7 +546,7 @@ func _reconcile_idle() -> void:
 		_recovering = ""
 		_recover_after = now + 500
 		return
-	if now < _recover_after or routes.is_empty() or net.net_state != Net.STATE_OFFLINE:
+	if now < _recover_after or routes.is_empty() or net.net_state != k._harbor_net_script().STATE_OFFLINE:
 		return
 	_recover_after = now + 1000
 	var rooms := routes.keys()

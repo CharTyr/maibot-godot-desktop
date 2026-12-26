@@ -450,7 +450,7 @@ func _run() -> void:
 	_assert(bool(upg_res.get("ok", false)) and kernel.home.stage >= 1, "6.6 Upgraded player home to timber cottage stage >= 1")
 	var ent_home: Dictionary = kernel.enter_player_home("main")
 	_assert(bool(ent_home.get("ok", false)) and kernel.interior_stage.is_active and kernel.interior_stage._window_records.size() > 0, "6.7 Entered live 3D timber cottage with mounted windows")
-	var init_ratio := kernel.interior_stage.get_open_window_ratio()
+	var init_ratio = kernel.interior_stage.get_open_window_ratio()
 	for wi in range(kernel.interior_stage._window_records.size()):
 		if not kernel.interior_stage._is_window_closed(wi):
 			kernel._on_toggle_window_curtain(wi)

@@ -3186,6 +3186,10 @@ func _ensure_unique_npc_record(reg: ValleyCharacterRegistry, npc_id: String, dis
 		_:
 			recipe = CharacterMakerScript.from_seed(absi(npc_id.hash()) + 104729)
 			recipe["hat"] = 0 # Keep player's beret signature silhouette unique!
+	if reg.has_method("register_runtime_recipe"):
+		var fast_res: Dictionary = reg.register_runtime_recipe(recipe, cid, display_name)
+		if bool(fast_res.get("ok", false)):
+			return reg.get_character_record(cid, false)
 	var maker := CharacterMakerScript.new()
 	var gen := maker.generate(recipe, cid, display_name)
 	if not gen.is_empty():
@@ -3813,8 +3817,9 @@ func sync_active_props(center_acre: Vector2i, radius: int = 1, force: bool = fal
 		var cs_vis := String((_villagers_ref.get("campsite") as Dictionary).get("visitor_id", "")) if (pk_now == "campsite" and _villagers_ref != null) else ""
 		var m_d: Dictionary = p.get("meta", {}) as Dictionary if (p.get("meta") is Dictionary) else {}
 		var pl_d: Dictionary = m_d.get("planted", {}) as Dictionary if (m_d.get("planted") is Dictionary) else {}
-		var m7_sig := "%s|%d|%d|%d|%d|%d|%s|%d|%d|%d|%d|%d|%s|%d|%d|%d|%s|%s|%s|%s|%s" % [
+		var m7_sig := "%s|%s|%d|%d|%d|%d|%d|%s|%d|%d|%d|%d|%d|%s|%d|%d|%d|%s|%s|%s|%s|%s" % [
 			String(p.get("item_id", "")),
+			String(p.get("fruit_id", "")),
 			int(m_d.get("stage", 3)),
 			1 if bool(m_d.get("watered_today", false)) else 0,
 			1 if bool(m_d.get("watered", false)) else 0,

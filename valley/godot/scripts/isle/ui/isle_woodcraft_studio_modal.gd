@@ -186,6 +186,11 @@ var _struct_mat_rects: Array[Dictionary] = []
 var _flower_btn_rect: Rect2 = Rect2()
 var _name_rect: Rect2 = Rect2()
 var _craft_btn_rect: Rect2 = Rect2()
+# Short-window fit state (set by _compute_layout; desktop keeps the roomy defaults)
+var _left_hdr_visible: bool = true
+var _right_hdr_visible: bool = true
+var _flower_inline: bool = false
+var _cost_rect: Rect2 = Rect2()
 
 # Sketchbook Overlay Rects
 var _drawer_rect: Rect2 = Rect2()
@@ -1554,26 +1559,54 @@ func _compute_layout() -> void:
 	var lpad := 5.0 if is_tiny else (6.0 if (_is_compact or vs.x < 740.0) else 10.0)
 	var lx := _left_pane_rect.position.x + lpad
 	var lw := _left_pane_rect.size.x - lpad * 2.0
-	var ly := _left_pane_rect.position.y + (16.0 if _is_compact else 22.0)
 	var g_sm := 3.0 if (_is_compact or vs.x < 740.0) else 5.0
 	var row_h := 23.0 if vs.y < 380.0 else (26.0 if _is_compact else 34.0)
 	var half_lw := floorf((lw - g_sm) * 0.5)
+	var sym_h := 21.0 if vs.y < 380.0 else (24.0 if _is_compact else 30.0)
+	var nd_h := 20.0 if vs.y < 380.0 else (22.0 if _is_compact else 28.0)
+	# Fit the left deck against the real pane height: the roomy layout is kept whenever it fits;
+	# short windows first tighten vertical gaps, then drop section labels, then shrink rows (>= 18px).
+	var lv_gap := g_sm
+	var l_trail := g_sm
+	var l_hdr1 := 16.0 if _is_compact else 22.0
+	var l_hdr2 := 13.0 if _is_compact else 20.0
+	var l_gap_a := 5.0 if _is_compact else 12.0
+	var l_gap_b := 5.0 if _is_compact else 14.0
+	var l_avail := _left_pane_rect.size.y - lpad
+	_left_hdr_visible = true
+	var l_rows_h := 6.0 * row_h + sym_h + 2.0 * nd_h
+	if l_hdr1 + l_rows_h + 5.0 * lv_gap + 2.0 * l_trail + l_hdr2 + l_gap_a + l_gap_b > l_avail:
+		lv_gap = 2.0
+		l_trail = 0.0
+		l_gap_a = 4.0
+		l_gap_b = 4.0
+		if l_hdr1 + l_rows_h + 5.0 * lv_gap + l_hdr2 + l_gap_a + l_gap_b > l_avail:
+			_left_hdr_visible = false
+			l_hdr1 = lpad
+			l_hdr2 = 4.0
+			var l_fixed := l_hdr1 + 5.0 * lv_gap + l_hdr2 + l_gap_a + l_gap_b
+			if l_fixed + l_rows_h > l_avail:
+				var l_fit := _fit_row_heights([row_h, sym_h, nd_h], [6.0, 1.0, 2.0], [18.0, 18.0, 18.0], l_avail - l_fixed)
+				row_h = l_fit[0]
+				sym_h = l_fit[1]
+				nd_h = l_fit[2]
+	var ly := _left_pane_rect.position.y + l_hdr1
 
 	for ti in range(TOOL_SPECS.size()):
 		var col_i := ti % 2
 		var row_i := ti / 2
 		var bx := lx + float(col_i) * (half_lw + g_sm)
 		var bw := half_lw if col_i == 0 else (lx + lw - bx)
-		var by := ly + float(row_i) * (row_h + g_sm)
+		var by := ly + float(row_i) * (row_h + lv_gap)
 		_tool_btn_rects.append({"id": String(TOOL_SPECS[ti]["id"]), "rect": Rect2(bx, by, bw, row_h), "spec": TOOL_SPECS[ti]})
 
-	ly += 3.0 * (row_h + g_sm) + (13.0 if _is_compact else 20.0)
+	ly += 3.0 * row_h + 2.0 * lv_gap + l_hdr2 + l_trail
 	for si in range(6):
 		var col_s := si % 2
 		var row_s := si / 2
 		var sx_b := lx + float(col_s) * (half_lw + g_sm)
 		var sw_b := half_lw if col_s == 0 else (lx + lw - sx_b)
-		var sy_b := ly + float(row_s) * (row_h + g_sm)
+		var sy_b := ly + float(row_s) * (row_h + lv_gap)
 		var r_s := Rect2(sx_b, sy_b, sw_b, row_h)
 		if si < IsleCustomWoodcraftScript.VOXEL_SHAPES.size():
 			var sh_d := IsleCustomWoodcraftScript.VOXEL_SHAPES[si]
@@ -1581,22 +1614,20 @@ func _compute_layout() -> void:
 		else:
 			_rot_shape_rect = r_s
 
-	ly += 3.0 * (row_h + g_sm) + (5.0 if _is_compact else 12.0)
-	var sym_h := 21.0 if vs.y < 380.0 else (24.0 if _is_compact else 30.0)
+	ly += 3.0 * row_h + 2.0 * lv_gap + l_gap_a + l_trail
 	var third_lw := floorf((lw - g_sm * 2.0) / 3.0)
 	for mi_s in range(SYM_SPECS.size()):
 		var smx := lx + float(mi_s) * (third_lw + g_sm)
 		var smw := third_lw if mi_s < 2 else (lx + lw - smx)
 		_sym_btn_rects.append({"id": int(SYM_SPECS[mi_s]["id"]), "label": String(SYM_SPECS[mi_s]["label"]), "rect": Rect2(smx, ly, smw, sym_h)})
 
-	ly += sym_h + (5.0 if _is_compact else 14.0)
-	var nd_h := 20.0 if vs.y < 380.0 else (22.0 if _is_compact else 28.0)
+	ly += sym_h + l_gap_b
 	for ni in range(NUDGE_SPECS.size()):
 		var col_n := ni % 3
 		var row_n := ni / 3
 		var nbx := lx + float(col_n) * (third_lw + g_sm)
 		var nbw := third_lw if col_n < 2 else (lx + lw - nbx)
-		var nby := ly + float(row_n) * (nd_h + g_sm)
+		var nby := ly + float(row_n) * (nd_h + lv_gap)
 		_nudge_btn_rects.append({"id": String(NUDGE_SPECS[ni]["id"]), "rect": Rect2(nbx, nby, nbw, nd_h), "spec": NUDGE_SPECS[ni]})
 
 	# === Center Stage Pane: Camera Preset Strip + Expansive 3D Turntable + Bottom Functional Status Bar ===
@@ -1627,10 +1658,56 @@ func _compute_layout() -> void:
 	var rpad := 5.0 if is_tiny else (6.0 if (_is_compact or vs.x < 740.0) else 10.0)
 	var rx := _right_pane_rect.position.x + rpad
 	var rw := _right_pane_rect.size.x - rpad * 2.0
-	var ry := _right_pane_rect.position.y + (16.0 if _is_compact else 22.0)
 	var half_rw := floorf((rw - g_sm) * 0.5)
-
 	var func_h := 21.0 if vs.y < 380.0 else (23.0 if _is_compact else 30.0)
+	var mat_h := 19.0 if vs.y < 380.0 else (21.0 if _is_compact else 27.0)
+	var mat_vgap := 2.0 if vs.y < 380.0 else (3.0 if _is_compact else 4.0)
+	var flw_h := 19.0 if vs.y < 380.0 else (21.0 if _is_compact else 25.0)
+	var nm_h := 22.0 if _is_compact else 26.0
+	var cta_h := 25.0 if vs.y < 380.0 else (28.0 if _is_compact else 36.0)
+	# Fit the right deck against the real pane height. The roomy stack (header, flower row, name row,
+	# two cost rows, CTA) is kept whenever it fits; short windows merge flower+name into one row,
+	# tighten gaps, then drop the header, then keep a single cost row, then shrink keys (>= 18px).
+	var r_hdr := 16.0 if _is_compact else 22.0
+	var f_gap := 3.0
+	var r_gap_a := 3.0 if _is_compact else 8.0
+	var r_gap_b := 3.0 if _is_compact else 6.0
+	var r_gap_c := 3.0 if _is_compact else 6.0
+	var c_rows_r := 2.0
+	var c_rh_r := 18.0
+	var r_avail := _right_pane_rect.size.y - rpad
+	_right_hdr_visible = true
+	_flower_inline = false
+	var r_need := r_hdr + 2.0 * (func_h + f_gap) + r_gap_a + 5.0 * (mat_h + mat_vgap) + r_gap_b + flw_h + r_gap_c + nm_h \
+		+ r_gap_c + c_rows_r * c_rh_r + (c_rows_r - 1.0) * 2.0 + r_gap_c + cta_h
+	if r_need > r_avail:
+		_flower_inline = true
+		f_gap = 2.0
+		r_gap_a = 2.0
+		r_gap_b = 2.0
+		r_gap_c = 2.0
+		mat_vgap = 2.0
+		c_rh_r = 14.0
+		nm_h = maxf(flw_h, nm_h)
+		var r_keys_h := 2.0 * func_h + 5.0 * mat_h + nm_h + cta_h
+		var r_fixed := r_hdr + 2.0 * f_gap + r_gap_a + 5.0 * mat_vgap + r_gap_b + r_gap_c * 2.0 + c_rows_r * c_rh_r + (c_rows_r - 1.0) * 2.0
+		if r_fixed + r_keys_h > r_avail:
+			_right_hdr_visible = false
+			r_fixed -= r_hdr - rpad
+			r_hdr = rpad
+		if r_fixed + r_keys_h > r_avail:
+			r_fixed -= c_rh_r + 2.0
+			c_rows_r = 1.0
+		if r_fixed + r_keys_h > r_avail:
+			var r_fit := _fit_row_heights([func_h, mat_h, nm_h, cta_h], [2.0, 5.0, 1.0, 1.0], [18.0, 18.0, 20.0, 18.0], r_avail - r_fixed)
+			func_h = r_fit[0]
+			mat_h = r_fit[1]
+			nm_h = r_fit[2]
+			cta_h = r_fit[3]
+	var ry := _right_pane_rect.position.y + r_hdr
+	# Too narrow for name + labelled flower key: the flower key joins the 2nd functional row (next to 花簇).
+	var flower_in_func := _flower_inline and (rw - 56.0 - g_sm) < 84.0
+
 	var func_mats: Array[Dictionary] = []
 	for md in IsleCustomWoodcraftScript.VOXEL_MATERIALS:
 		if String(md["role"]) == "func":
@@ -1639,17 +1716,19 @@ func _compute_layout() -> void:
 	for f_idx in range(func_mats.size()):
 		var md := func_mats[f_idx]
 		var fr := 0 if f_idx < 3 else 1
-		var row_cols := 3 if fr == 0 else maxi(1, func_mats.size() - 3)
+		var row_cols := 3 if (fr == 0 or flower_in_func) else maxi(1, func_mats.size() - 3)
 		var fc := f_idx if fr == 0 else (f_idx - 3)
 		var base_fw := floorf((rw - g_sm * float(row_cols - 1)) / float(row_cols))
 		var fx := rx + float(fc) * (base_fw + g_sm)
 		var fw := base_fw if fc < row_cols - 1 else (rx + rw - fx)
-		var fy := ry + float(fr) * (func_h + 3.0)
+		var fy := ry + float(fr) * (func_h + f_gap)
 		_func_mat_rects.append({"id": int(md["id"]), "rect": Rect2(fx, fy, fw, func_h), "spec": md})
+	if flower_in_func:
+		var ff_w := floorf((rw - g_sm * 2.0) / 3.0)
+		var ff_x := rx + float(maxi(0, func_mats.size() - 3)) * (ff_w + g_sm)
+		_flower_btn_rect = Rect2(ff_x, ry + func_h + f_gap, rx + rw - ff_x, func_h)
 
-	ry += float(func_rows) * (func_h + 3.0) + (3.0 if _is_compact else 8.0)
-	var mat_h := 19.0 if vs.y < 380.0 else (21.0 if _is_compact else 27.0)
-	var mat_vgap := 2.0 if vs.y < 380.0 else (3.0 if _is_compact else 4.0)
+	ry += float(func_rows) * (func_h + f_gap) + r_gap_a
 	var s_idx := 0
 	for md2 in IsleCustomWoodcraftScript.VOXEL_MATERIALS:
 		if String(md2["role"]) != "struct":
@@ -1662,16 +1741,22 @@ func _compute_layout() -> void:
 		_struct_mat_rects.append({"id": int(md2["id"]), "rect": Rect2(mx_b, my_b, mw_b, mat_h), "spec": md2})
 		s_idx += 1
 
-	ry += 5.0 * (mat_h + mat_vgap) + (3.0 if _is_compact else 6.0)
-	var flw_h := 19.0 if vs.y < 380.0 else (21.0 if _is_compact else 25.0)
-	_flower_btn_rect = Rect2(rx, ry, rw, flw_h)
-
-	var cta_h := 25.0 if vs.y < 380.0 else (28.0 if _is_compact else 36.0)
+	ry += 5.0 * (mat_h + mat_vgap) + r_gap_b
 	_craft_btn_rect = Rect2(rx, _right_pane_rect.end.y - rpad - cta_h, rw, cta_h)
-
-	var nm_h := 22.0 if _is_compact else 26.0
-	var nm_y := ry + flw_h + (3.0 if _is_compact else 6.0)
-	_name_rect = Rect2(rx, nm_y, rw, nm_h)
+	if flower_in_func:
+		_name_rect = Rect2(rx, ry, rw, nm_h)
+	elif _flower_inline:
+		# Name field + flower key share one row; the flower key keeps its short label when the
+		# name still fits a 6-character furniture name, otherwise it collapses to the sakura icon.
+		var fl_w := 56.0 if (rw - 56.0 - g_sm) >= 84.0 else 26.0
+		_name_rect = Rect2(rx, ry, rw - fl_w - g_sm, nm_h)
+		_flower_btn_rect = Rect2(_name_rect.end.x + g_sm, ry, rx + rw - (_name_rect.end.x + g_sm), nm_h)
+	else:
+		_flower_btn_rect = Rect2(rx, ry, rw, flw_h)
+		var nm_y := ry + flw_h + r_gap_c
+		_name_rect = Rect2(rx, nm_y, rw, nm_h)
+	var cost_y := _name_rect.end.y + r_gap_c
+	_cost_rect = Rect2(rx, cost_y, rw, maxf(0.0, _craft_btn_rect.position.y - r_gap_c - cost_y))
 
 	# === Sketchbook Drawer Overlay Layout (when open) ===
 	_drawer_tab_rects.clear()
@@ -1748,6 +1833,18 @@ func _compute_layout() -> void:
 			var py_pag := _drawer_rect.end.y - 8.0 - pag_h
 			_drawer_prev_rect = Rect2(dx, py_pag, 52.0, pag_h)
 			_drawer_next_rect = Rect2(dx + dw - 52.0, py_pag, 52.0, pag_h)
+
+
+static func _fit_row_heights(bases: Array, counts: Array, mins: Array, avail: float) -> Array[float]:
+	## Proportionally shrinks row heights so sum(base * count) fits avail, never below each row's min.
+	var total := 0.0
+	for i in range(bases.size()):
+		total += float(bases[i]) * float(counts[i])
+	var k := clampf(avail / maxf(1.0, total), 0.0, 1.0)
+	var out: Array[float] = []
+	for i in range(bases.size()):
+		out.append(maxf(float(mins[i]), floorf(float(bases[i]) * k)))
+	return out
 
 
 func get_layout_audit() -> Dictionary:
@@ -2260,7 +2357,8 @@ func _draw() -> void:
 func _draw_left_sculpt_deck(f: Font, is_tiny: bool) -> void:
 	var lpad := 5.0 if is_tiny else (6.0 if (_is_compact or size.x < 740.0) else 10.0)
 	var lx := _left_pane_rect.position.x + lpad
-	M.draw_text(self, f, Vector2(lx, _left_pane_rect.position.y + (13.0 if _is_compact else 16.0)), "雕刻工具", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+	if _left_hdr_visible:
+		M.draw_text(self, f, Vector2(lx, _left_pane_rect.position.y + (13.0 if _is_compact else 16.0)), "雕刻工具", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
 
 	for td in _tool_btn_rects:
 		var tid := String(td["id"])
@@ -2270,7 +2368,7 @@ func _draw_left_sculpt_deck(f: Font, is_tiny: bool) -> void:
 		var ic := "" if is_tiny else String(spec["icon"])
 		M.draw_icon_keycap(self, tr, ic, String(spec["label"]), "mint" if _tool_id == tid else "normal", _kstate.is_pressed(tk), _kstate.is_hovered(tk))
 
-	if not _shape_btn_rects.is_empty():
+	if _left_hdr_visible and not _shape_btn_rects.is_empty():
 		var sh_top := (_shape_btn_rects[0]["rect"] as Rect2).position.y
 		var rot_hint := IsleCustomWoodcraftScript.rot_label_zh(_shape_id, _rot_q)
 		var hdr_sh := "积木" if is_tiny else ("积木 · " + rot_hint)
@@ -2382,7 +2480,8 @@ func _draw_right_material_and_craft_deck(f: Font, is_tiny: bool) -> void:
 	var rx := _right_pane_rect.position.x + rpad
 	var rw := _right_pane_rect.size.x - rpad * 2.0
 
-	M.draw_text(self, f, Vector2(rx, _right_pane_rect.position.y + (13.0 if _is_compact else 16.0)), "功能与材质", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+	if _right_hdr_visible:
+		M.draw_text(self, f, Vector2(rx, _right_pane_rect.position.y + (13.0 if _is_compact else 16.0)), "功能与材质", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
 
 	# 5 Functional Soul Voxels (highlighted badges!)
 	for fmd in _func_mat_rects:
@@ -2418,35 +2517,78 @@ func _draw_right_material_and_craft_deck(f: Font, is_tiny: bool) -> void:
 		M.draw_text(self, f, Vector2(chip_r.end.x + 3.0, M.text_baseline_y(sface.position.y, sface.size.y, 12)), String(sspec["label"]), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ON_INK if is_sel2 else M.COL_INK_DEEP)
 
 	# Pocket Flower Tint Selector Pill
-	var flw_lbl := "花色：翠叶"
+	var flw_name := "翠叶"
 	if not _flower_id.is_empty() and db != null:
-		flw_lbl = "花色：" + db.get_item_name(_flower_id)
+		flw_name = db.get_item_name(_flower_id)
+	var flw_lbl := ("" if _flower_btn_rect.size.x < 40.0 else flw_name) if _flower_inline else ("花色：" + flw_name)
 	M.draw_icon_keycap(self, _flower_btn_rect, "sakura", M.fit_text_px(flw_lbl, _flower_btn_rect.size.x - 26.0, 12), "mint" if not _flower_id.is_empty() else "normal", _kstate.is_pressed("flower"), _kstate.is_hovered("flower"))
 
-	# Material Cost Grid (between _name_rect and _craft_btn_rect)
-	var cost_top := _name_rect.end.y + (3.0 if _is_compact else 6.0)
-	var cost_bot := _craft_btn_rect.position.y - (3.0 if _is_compact else 6.0)
-	var cost_h := cost_bot - cost_top
-	if cost_h >= 16.0 and _draft_ok and db != null and pockets != null:
+	# Material Cost Grid (between _name_rect and _craft_btn_rect; laid out as _cost_rect)
+	var cost_top := _cost_rect.position.y
+	var cost_h := _cost_rect.size.y
+	if cost_h >= 12.0 and _draft_ok and db != null and pockets != null:
 		var cost_d: Dictionary = _draft_cost
 		var ckeys := cost_d.keys()
 		var n_show := mini(4, ckeys.size())
-		var c_cols := 2 if n_show >= 2 else 1
+		# Short windows may only fit one pill row: spread up to 3 pills across it instead of dropping them.
+		var c_rows_fit := clampi(int(floor((cost_h + 2.0) / 16.0)), 1, 2)
+		var c_max_cols := 3 if floorf((rw - 8.0) / 3.0) >= 44.0 else 2
+		var c_cols := 1 if n_show < 2 else clampi(int(ceil(float(n_show) / float(c_rows_fit))), 2, c_max_cols)
+		if c_rows_fit * c_cols < ckeys.size():
+			# Not every pill fits: show the materials the player is shortest on first.
+			ckeys.sort_custom(func(a, b) -> bool:
+				return int(cost_d[a]) - pockets.count_unlocked_item(String(a), true) > int(cost_d[b]) - pockets.count_unlocked_item(String(b), true)
+			)
+		n_show = mini(n_show, c_rows_fit * c_cols)
 		var c_rows := maxi(1, int(ceil(float(n_show) / float(c_cols))))
-		var c_cw := floorf((rw - 4.0) * 0.5) if c_cols == 2 else rw
+		var c_gap := 4.0 if rw >= 120.0 else 2.0
+		var c_cw := floorf((rw - c_gap * float(c_cols - 1)) / float(c_cols))
+		var c_tx := 3.0 if c_gap > 2.0 else 2.0
 		var c_rh := minf(18.0, floorf((cost_h - float(c_rows - 1) * 2.0) / float(c_rows)))
-		for ci in range(n_show):
-			var mk := String(ckeys[ci])
-			var need := int(cost_d[mk])
-			var have := pockets.count_unlocked_item(mk, true)
-			var ok_m := (have >= need)
-			var cc_x := rx + float(ci % c_cols) * (c_cw + 4.0)
-			var cc_y := cost_top + float(ci / c_cols) * (c_rh + 2.0)
-			var pill_r := Rect2(cc_x, cc_y, c_cw if (ci % c_cols == 0 and c_cols == 2) else (rx + rw - cc_x), c_rh)
-			draw_rect(pill_r, Color("#EAF4EC") if ok_m else Color("#FBECE8"), true)
-			var m_short := db.get_item_name(mk).replace("木材", "木")
-			var txt_m := "%s %d/%d" % [m_short.substr(0, 2), have, need]
-			M.draw_text(self, f, Vector2(pill_r.position.x + 3.0, M.text_baseline_y(pill_r.position.y, pill_r.size.y, 12)), M.fit_text_px(txt_m, pill_r.size.x - 5.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT if ok_m else M.COL_DANGER)
+		for row_i in range(c_rows):
+			var i0 := row_i * c_cols
+			var i1 := mini(n_show, i0 + c_cols)
+			var r_txt: Array[String] = []
+			var r_tight: Array[String] = []
+			var r_ok: Array[bool] = []
+			for ci in range(i0, i1):
+				var mk := String(ckeys[ci])
+				var need := int(cost_d[mk])
+				var have := pockets.count_unlocked_item(mk, true)
+				var m_short := db.get_item_name(mk).replace("木材", "木").substr(0, 2)
+				r_ok.append(have >= need)
+				r_txt.append("%s %d/%d" % [m_short, have, need])
+				r_tight.append("%s%d/%d" % [m_short, have, need])
+			# Equal-width pills by default; narrow panes size pills to their text so "硬木0/2" stays whole.
+			var r_w: Array[float] = []
+			for k in range(i1 - i0):
+				r_w.append(c_cw)
+			if c_gap <= 2.0:
+				for use_tight in [false, true]:
+					var nat: Array[float] = []
+					var nat_sum := c_gap * float(i1 - i0 - 1)
+					for k in range(i1 - i0):
+						var t_k: String = r_tight[k] if use_tight else r_txt[k]
+						nat.append(M.measure_text_px(t_k, 12) + c_tx + 2.0)
+						nat_sum += nat[k]
+					if nat_sum <= rw:
+						var extra := floorf((rw - nat_sum) / float(i1 - i0))
+						for k in range(i1 - i0):
+							r_w[k] = nat[k] + extra
+						if use_tight:
+							r_txt = r_tight
+						break
+			var cc_x := rx
+			var cc_y := cost_top + float(row_i) * (c_rh + 2.0)
+			for k in range(i1 - i0):
+				var last_col := (i0 + k) % c_cols == c_cols - 1 or (c_gap <= 2.0 and k == i1 - i0 - 1)
+				var pill_r := Rect2(cc_x, cc_y, (rx + rw - cc_x) if last_col else r_w[k], c_rh)
+				draw_rect(pill_r, Color("#EAF4EC") if r_ok[k] else Color("#FBECE8"), true)
+				var txt_m := r_txt[k]
+				if M.measure_text_px(txt_m, 12) > pill_r.size.x - c_tx - 2.0:
+					txt_m = r_tight[k]
+				M.draw_text(self, f, Vector2(pill_r.position.x + c_tx, M.text_baseline_y(pill_r.position.y, pill_r.size.y, 12)), M.fit_text_px(txt_m, pill_r.size.x - c_tx - 2.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT if r_ok[k] else M.COL_DANGER)
+				cc_x += pill_r.size.x + c_gap
 
 	# Primary Craft CTA Button
 	if _craft_anim_t >= 0.0:

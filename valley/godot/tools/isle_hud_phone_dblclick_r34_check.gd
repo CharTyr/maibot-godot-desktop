@@ -123,6 +123,7 @@ func _run() -> void:
 
 	await _test_1_stationary_fps_and_focus_pet_hygiene(game, k)
 	await _test_2_button_truncation_audit(k)
+	_test_handheld_layout_and_clicks(k)
 	await _test_3_hud_cleanup_hover_and_nook_phone(k)
 	await _test_4_tool_ring_clean_copy(k)
 	await _test_5_fast_double_click_and_tree_safety(k)
@@ -392,7 +393,7 @@ func _test_2_button_truncation_audit(k: Node) -> void:
 		sm._compute_layout()
 		all_modals_ok = all_modals_ok and _check_keycap_fit("Settings(mb)", tag, "open_chat", sm._mb_open_chat_rect, "chat", "岛内聊天")
 		all_modals_ok = all_modals_ok and _check_keycap_fit("Settings(mb)", tag, "open_pet", sm._mb_open_pet_rect, "desktop_pet", "进入桌宠")
-		all_modals_ok = all_modals_ok and _check_keycap_fit("Settings(mb)", tag, "read_screen", sm._mb_read_screen_rect, "camera", "看一眼屏")
+		all_modals_ok = all_modals_ok and _check_keycap_fit("Settings(mb)", tag, "read_screen", sm._mb_read_screen_rect, "camera", "查看屏幕")
 		all_modals_ok = all_modals_ok and _check_keycap_fit("Settings(mb)", tag, "token", sm._mb_token_rect, "copy", "伴侣令牌")
 		all_modals_ok = all_modals_ok and _check_keycap_fit("Settings(mb)", tag, "revoke_desk", sm._mb_revoke_desktop_rect, "close", "撤回桌面")
 		sm.close_modal()
@@ -486,6 +487,71 @@ func _test_2_button_truncation_audit(k: Node) -> void:
 	_assert(all_hud_ok, "2.2 All HUD buttons have zero '..' truncation across all 5 resolution profiles")
 	_assert(all_harbor_ok, "2.3 IsleHarborOverlay has zero overlap with widened [口袋][工具] and zero button truncation")
 	_assert(all_modals_ok, "2.4 All audited modals (DailyBook/Settings/Pocket/SaveMgr/Home/DIY/Tailor/Airport/Ticket) have zero static button truncation")
+
+
+func _left_button(at: Vector2, down: bool, canceled: bool = false) -> InputEventMouseButton:
+	var ev := InputEventMouseButton.new()
+	ev.button_index = MOUSE_BUTTON_LEFT
+	ev.position = at
+	ev.pressed = down
+	ev.canceled = canceled
+	return ev
+
+
+func _test_handheld_layout_and_clicks(k: Node) -> void:
+	var sm = k.ui_root.settings_modal
+	var phone: IsleNookPhoneScript = k.ui_root.nook_phone
+	sm.open_modal()
+	for sz in [Vector2(440, 276), Vector2(440, 320), Vector2(540, 319), Vector2(640, 320), Vector2(640, 340), Vector2(540, 360), Vector2(640, 381), Vector2(660, 396), Vector2(660, 414), Vector2(800, 500), Vector2(1320, 828)]:
+		sm.size = sz
+		for tab in [0, 1]:
+			sm.set_active_tab(tab)
+			var audit: Dictionary = sm.get_layout_audit()
+			_assert(audit.ok and sm._mb_info_rect.size.y >= 16.0 and sm._mb_bot_mid_rect.size.x >= M.measure_text_px("登录后选择 Bot", 12) + 12.0, "Settings tab %d fits %s with room for feedback" % [tab, sz], audit.issues)
+		phone.size = sz
+		phone._compute_layout()
+		var fits := Rect2(Vector2.ZERO, sz).encloses(phone._phone_rect) and phone._bot_shell.encloses(phone._pill_chat_rect)
+		fits = fits and phone._bot_lcd.end.y < phone._pill_chat_rect.position.y
+		for cell in phone._app_rects:
+			var needed := phone._card_sz + (0.0 if phone._inline_labels else 14.0)
+			fits = fits and phone._bot_lcd.encloses(cell) and cell.size.y >= needed
+			fits = fits and cell.end.y < phone._page_prev_rect.position.y
+			if phone._inline_labels:
+				fits = fits and cell.size.x >= phone._card_sz + M.SP_4 + M.measure_text_px("设置", 12)
+		_assert(fits, "Phone tiles, captions, pager and chat fit %s" % sz)
+	sm.set_active_tab(0)
+	var tab_pt: Vector2 = sm._tab_maibot_rect.get_center()
+	sm._gui_input(_left_button(tab_pt, true))
+	_assert(sm._active_tab == 0 and sm._kstate.is_pressed("tab_maibot"), "Settings press gives feedback before changing tabs")
+	sm._gui_input(_left_button(sm._close_rect.get_center(), false))
+	_assert(sm.is_open and sm._active_tab == 0, "Sliding onto Close and releasing cancels both actions")
+	sm._gui_input(_left_button(tab_pt, true))
+	sm._gui_input(_left_button(tab_pt, false, true))
+	_assert(sm._active_tab == 0 and sm._kstate.pressed_id.is_empty(), "Canceled mouse release has no effect")
+	sm._gui_input(_left_button(tab_pt, true))
+	sm._gui_input(_left_button(tab_pt, false))
+	_assert(sm._active_tab == 1, "Releasing on the pressed tab switches to MaiBot")
+	sm.close_modal()
+	phone.open_phone()
+	var target := phone._page_next_rect.get_center()
+	phone._gui_input(_left_button(target, true))
+	var drag := InputEventMouseMotion.new()
+	drag.button_mask = MOUSE_BUTTON_MASK_LEFT
+	drag.position = phone._pill_chat_rect.get_center()
+	phone._gui_input(drag)
+	_assert(phone._page == 0 and phone._kstate.pressed_id.is_empty(), "Dragging away lifts the page key")
+	drag.position = target
+	phone._gui_input(drag)
+	_assert(phone._kstate.is_pressed("page_next"), "Dragging back restores page key feedback")
+	phone._gui_input(_left_button(target, false))
+	_assert(phone._page == 1, "Releasing over the original key advances the page")
+	var app := phone._app_rects[4].get_center()
+	phone._gui_input(_left_button(app, true))
+	phone._gui_input(_left_button(phone._app_rects[5].get_center(), false))
+	_assert(phone.is_open and not sm.is_open, "Dragging from settings to rescue launches neither")
+	phone._set_page(0)
+	_assert(phone._page_slide_dir < 0.0, "Returning to the previous page reverses the animation")
+	phone.close_phone()
 
 
 func _test_3_hud_cleanup_hover_and_nook_phone(k: Node) -> void:

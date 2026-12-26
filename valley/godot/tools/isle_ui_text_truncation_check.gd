@@ -68,6 +68,50 @@ func _audit_screen(tag: String, node: Node, ui_sz: Vector2) -> Array[Dictionary]
 	return hits
 
 
+func _keys_fit(surface: Control, keys: Dictionary, board: Rect2 = Rect2()) -> bool:
+	var bounds := Rect2(Vector2.ZERO, surface.size)
+	var occupied: Array[Rect2] = []
+	if board.has_area():
+		occupied.append(board)
+	for key in keys:
+		var r: Rect2 = keys[key]
+		if not bounds.encloses(r) or not r.has_area():
+			printerr(key, " outside ", bounds, " at ", r)
+			return false
+		for other in occupied:
+			if other.intersects(r):
+				printerr(key, " overlaps ", other, " at ", r)
+				return false
+		occupied.append(r)
+	return true
+
+
+func _compact_studio(k: Node, maker: RefCounted, viewport: Vector2) -> void:
+	var ui = k.ui_root
+	await _set_res(ui, Vector2i(viewport), viewport)
+	ui.open_character_studio(maker, k._get_player_base_recipe(), "麦麦", false, null, "onboarding", true)
+	var cs = ui.character_studio
+	cs.adapt_to_viewport(viewport)
+	await _wait_frames(4)
+	var panel := Rect2(Vector2.ZERO, viewport)
+	_check(panel.encloses(cs.get_rect()) and panel.encloses(cs.confirm.get_global_rect()) and panel.encloses(cs._btn_close.get_global_rect()), "Studio header and footer %s" % viewport, str(cs.get_rect()))
+	for tab in [0, 1, 2]:
+		cs._set_tab(tab)
+		await _wait_frames(2)
+		cs._style_canvas._rebuild_items()
+		_check(_keys_fit(cs._style_canvas, cs._style_canvas.hit_map), "Studio tab %d keys fit %s" % [tab, viewport])
+	cs._set_tab(3)
+	await _wait_frames(3)
+	for color in [Color.RED, Color.BLUE, Color.GREEN, Color.YELLOW, Color.WHITE]:
+		cs._recent.push_back(color)
+	for layer in cs.book.LAYERS:
+		cs._layer = layer
+		cs._paint_page._layout_all()
+		var keys: Dictionary = cs._paint_page.hit_map
+		_check(keys.has("rec_4") and keys.has("chip_19") and _keys_fit(cs._paint_page, keys, cs._board.get_rect()), "Studio %s paint keys and palette %s" % [layer, viewport])
+	ui.close_all_modals(true)
+
+
 func _run() -> void:
 	# 1. Core fit_text_px invariant: fitted string NEVER exceeds max_px (catches spacing_glyph +1px bug)
 	var samples := [
@@ -104,6 +148,34 @@ func _run() -> void:
 	var ui = k.ui_root
 	var maker := MakerScript.new()
 	await _wait_frames(2)
+
+	for viewport in [Vector2(440, 276), Vector2(540, 360), Vector2(640, 320)]:
+		await _compact_studio(k, maker, viewport)
+
+	# Woodcraft studio short windows: every key stays inside its pane, >= 18px tall, no overlaps.
+	for wc_vp in [Vector2(440, 276), Vector2(640, 320), Vector2(660, 414)]:
+		ui.open_woodcraft_studio(true)
+		await _wait_frames(1)
+		var wcm = ui.woodcraft_studio_modal
+		if wcm != null:
+			wcm.size = wc_vp
+			var la: Dictionary = wcm.get_layout_audit()
+			var bad: Array[String] = []
+			for pane_keys in [["_left_pane_rect", ["_tool_btn_rects", "_shape_btn_rects", "_sym_btn_rects", "_nudge_btn_rects"]], ["_right_pane_rect", ["_func_mat_rects", "_struct_mat_rects"]]]:
+				var pane: Rect2 = wcm.get(pane_keys[0])
+				var rs: Array[Rect2] = []
+				for arr_name in pane_keys[1]:
+					for it in wcm.get(arr_name):
+						rs.append((it as Dictionary)["rect"] as Rect2)
+				if pane_keys[0] == "_left_pane_rect":
+					rs.append(wcm.get("_rot_shape_rect"))
+				else:
+					rs.append_array([wcm.get("_flower_btn_rect"), wcm.get("_name_rect"), wcm.get("_craft_btn_rect")])
+				for r in rs:
+					if not pane.encloses(r) or r.size.y < 18.0:
+						bad.append("%s %s" % [pane_keys[0], r])
+			_check(bad.is_empty() and int(la["overflow"]) == 0 and int(la["internal_overlaps"]) == 0, "Woodcraft %dx%d keys fit panes (>=18px, no overlap)" % [int(wc_vp.x), int(wc_vp.y)], "%s overflow=%d overlaps=%d" % [str(bad.slice(0, 3)), int(la["overflow"]), int(la["internal_overlaps"])])
+		ui.close_all_modals(true)
 
 	if k.db.recipes is Dictionary:
 		for rid in k.db.recipes.keys():

@@ -798,13 +798,26 @@ func _layout_slots_subview(footer_y: float, footer_h: float, pad: float) -> void
 
 	var new_w := 92.0 if _tier == M.TIER_TINY else 100.0
 	var imp_w := 92.0 if _tier == M.TIER_TINY else 100.0
+	var pri_w := 120.0 if _tier == M.TIER_TINY else 128.0
+	var exp_w := 64.0 if _tier == M.TIER_TINY else 72.0
+	var del_w := 64.0 if _tier == M.TIER_TINY else 72.0
+	var left_gap := M.SP_8
+	var del_detent := M.SP_12
+	var has_pri := not sel.is_empty() and bool(sel.get("exists", false))
+	var need_w := new_w + left_gap + imp_w + M.SP_8 + (del_w + del_detent + exp_w if not sel.is_empty() else 0.0) + (M.SP_8 + pri_w if has_pri else 0.0)
+	if need_w > right_x - left_x:
+		# Narrow windows: the 5-key footer overlapped (删除 covered 导入存档). Tighten keys before anything collides.
+		new_w = 78.0
+		imp_w = 78.0
+		pri_w = 100.0
+		exp_w = 54.0
+		del_w = 54.0
+		left_gap = 6.0
+		del_detent = M.SP_8
 	_btn_new_rect = Rect2(left_x, footer_y, new_w, footer_h)
-	_btn_import_rect = Rect2(roundf(_btn_new_rect.end.x + M.SP_8), footer_y, imp_w, footer_h)
+	_btn_import_rect = Rect2(roundf(_btn_new_rect.end.x + left_gap), footer_y, imp_w, footer_h)
 
 	if not sel.is_empty():
-		var pri_w := 120.0 if _tier == M.TIER_TINY else 128.0
-		var exp_w := 64.0 if _tier == M.TIER_TINY else 72.0
-		var del_w := 64.0 if _tier == M.TIER_TINY else 72.0
 		var right_cursor := right_x
 		# MV-06: the right-side Coral CTA exists ONLY for a real save. An empty selected slot keeps the
 		# single `新建家园` keycap on the left as the one primary action (never two `新建家园` buttons).
@@ -813,7 +826,7 @@ func _layout_slots_subview(footer_y: float, footer_h: float, pad: float) -> void
 			right_cursor = _btn_primary_rect.position.x - M.SP_8
 		_btn_export_rect = Rect2(roundf(right_cursor - exp_w), footer_y, exp_w, footer_h)
 		# Nintendo Destructive Action Quarantine: 12px spatial detent separating [删除] from [导出 / 继续游戏]
-		_btn_delete_rect = Rect2(roundf(_btn_export_rect.position.x - M.SP_12 - del_w), footer_y, del_w, footer_h)
+		_btn_delete_rect = Rect2(roundf(_btn_export_rect.position.x - del_detent - del_w), footer_y, del_w, footer_h)
 
 
 func _layout_import_subview(footer_y: float, footer_h: float, pad: float) -> void:
@@ -1745,6 +1758,8 @@ func _draw_slots_lcd(f: Font, y_off: float) -> void:
 		var right_end := roundf(r.end.x - 10.0)
 		var avail_w := maxf(80.0, right_end - tx0)
 		var compact_card := (r.size.y < 82.0)
+		# Below ~66px three stacked rows overlap (pills sat on the title); fold into two text rows.
+		var two_row := (r.size.y < 66.0)
 
 		# Row 1: Player · Homestead Title + Right Status Badge
 		var status_txt := ""
@@ -1782,6 +1797,8 @@ func _draw_slots_lcd(f: Font, y_off: float) -> void:
 
 		var badge_w := 0.0
 		var row1_y := roundf(r.position.y + (5.0 if compact_card else 8.0))
+		if two_row:
+			row1_y = roundf(r.position.y + r.size.y * 0.5 - 19.0)
 		if not status_txt.is_empty():
 			badge_w = roundf(M.measure_text_px(status_txt, 12) + 42.0)
 			var br := Rect2(roundf(right_end - badge_w), row1_y, badge_w, 18.0)
@@ -1803,7 +1820,21 @@ func _draw_slots_lcd(f: Font, y_off: float) -> void:
 
 		# Row 2: Biome Pill + Season Pill + Days & Home Stage
 		var row2_y := roundf(r.position.y + (r.size.y - 18.0) * 0.5)
-		if st == "corrupt":
+		if two_row:
+			row2_y = roundf(r.position.y + r.size.y * 0.5 + 1.0)
+			var ts_short := "保存于 %s" % _format_saved_time(int(s.get("saved_at_unix", 0)))
+			var ts_short_w := M.measure_text_px(ts_short, 12)
+			var line2 := ""
+			if st == "corrupt":
+				line2 = "主档已损坏"
+			else:
+				var s_meta2: Dictionary = SEASON_META.get(String(s.get("season_id", "summer")), SEASON_META["summer"]) as Dictionary
+				var days2 := int(s.get("days_played", 0))
+				line2 = "%s·%s·%s · %s" % ["湖区" if is_lk else "海岛", String(s_meta2.get("label", "夏季")), "启程前" if days2 <= 0 else ("第%d天" % days2), _format_bells(int(s.get("total_bells", 0)))]
+			var l2_w := maxf(30.0, right_end - tx0 - ts_short_w - 8.0)
+			M.draw_text(self, f, Vector2(tx0, M.text_baseline_y(row2_y, 18.0, 12)), M.fit_text_px(line2, l2_w, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_DANGER if st == "corrupt" else M.COL_SCREEN_INK)
+			M.draw_text(self, f, Vector2(roundf(right_end - ts_short_w), M.text_baseline_y(row2_y, 18.0, 12)), ts_short, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+		elif st == "corrupt":
 			var err_msg := "错误原因：%s（为保护现场未覆盖原文件）" % String(s.get("primary_error", "corrupt"))
 			M.draw_text(self, f, Vector2(tx0, M.text_baseline_y(row2_y, 18.0, 12)), M.fit_text_px(err_msg, avail_w, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_DANGER)
 		else:
@@ -1848,6 +1879,8 @@ func _draw_slots_lcd(f: Font, y_off: float) -> void:
 
 		# Row 3: Total Funds Tag + Saved Timestamp
 		var row3_y := roundf(r.end.y - (22.0 if compact_card else 25.0))
+		if two_row:
+			continue
 		if st != "corrupt":
 			var bells_str := _format_bells(int(s.get("total_bells", 0)))
 			var tag_w := clampf(roundf(M.measure_text_px(bells_str, 12) + 28.0), 74.0, 138.0)

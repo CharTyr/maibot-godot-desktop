@@ -498,11 +498,11 @@ func _draw() -> void:
 			M.draw_icon_keycap(self, lb["rect"] as Rect2, String(lb["icon"]), lbl_b, tone_b, can_l and _kstate.is_pressed(lk), can_l and _kstate.is_hovered(lk))
 	elif needs_reloc:
 		var msg_r := Rect2(ix, sec_y + 2.0, iw, 28.0)
-		M.draw_badge_pill(self, msg_r, "home", "5,000 印记 / 49,800 G")
+		M.draw_badge_pill(self, msg_r, "home", "移居费 · 任选一种方式付清")
 		var can_bells := (wallet.pocket_bells + wallet.abd_bells) >= onboarding.relocation_debt_bells
-		M.draw_icon_keycap(self, _alt_reloc_rect, "coin", "%s G" % IsleWalletScript.format_number(onboarding.relocation_debt_bells), "mint" if can_bells else "locked", can_bells and _kstate.is_pressed("alt_reloc"), can_bells and _kstate.is_hovered("alt_reloc"))
+		M.draw_icon_keycap(self, _alt_reloc_rect, "coin", "付 %s G" % IsleWalletScript.format_number(onboarding.relocation_debt_bells), "mint" if can_bells else "locked", can_bells and _kstate.is_pressed("alt_reloc"), can_bells and _kstate.is_hovered("alt_reloc"))
 		var can_mi := wallet.miles >= onboarding.relocation_debt_miles
-		M.draw_icon_keycap(self, _cta_rect, "nook_stamp", "5,000 印记", "coral" if can_mi else "locked", can_mi and _kstate.is_pressed("cta"), can_mi and _kstate.is_hovered("cta"))
+		M.draw_icon_keycap(self, _cta_rect, "nook_stamp", "付 %s 印记" % IsleWalletScript.format_number(onboarding.relocation_debt_miles), "coral" if can_mi else "locked", can_mi and _kstate.is_pressed("cta"), can_mi and _kstate.is_hovered("cta"))
 	else:
 		var ok_r := Rect2(ix, sec_y + 4.0, iw, clampf(_body_rect.end.y - sec_y - 12.0, 24.0, 32.0))
 		M.draw_badge_pill(self, ok_r, "check", "账户状态正常 · 月度利息自动寄达信箱", Color("#EDF6EE"), Color("#A9D2B2"), M.COL_ACCENT_TEXT)

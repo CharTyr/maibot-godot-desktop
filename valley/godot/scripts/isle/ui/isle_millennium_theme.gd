@@ -472,10 +472,12 @@ const EXTRA_PIXEL_ICONS_12 := {
 class KeycapState extends RefCounted:
 	var hover_id: String = ""
 	var pressed_id: String = ""
+	var _click_origin: String = ""
 
 	func reset(ctrl: Control = null) -> void:
 		hover_id = ""
 		pressed_id = ""
+		_click_origin = ""
 		if ctrl != null and is_instance_valid(ctrl):
 			ctrl.mouse_default_cursor_shape = Control.CURSOR_ARROW
 
@@ -501,6 +503,27 @@ class KeycapState extends RefCounted:
 
 	func update(ctrl: Control, event: InputEvent, hit_rects: Dictionary) -> bool:
 		return IsleMillenniumTheme.update_pointer_state(ctrl, event, hit_rects, self)
+
+	## Opt in to release-to-activate. Dragging off lifts the key, returning depresses it again.
+	func update_click(ctrl: Control, event: InputEvent, hit_rects: Dictionary) -> bool:
+		update(ctrl, event, hit_rects)
+		if event is InputEventMouseMotion and not _click_origin.is_empty():
+			if not (event.button_mask & MOUSE_BUTTON_MASK_LEFT):
+				_click_origin = ""
+			if set_pressed(_click_origin if hover_id == _click_origin else ""):
+				ctrl.queue_redraw()
+		elif event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
+			if event.canceled:
+				reset(ctrl)
+				ctrl.queue_redraw()
+			elif event.pressed:
+				_click_origin = pressed_id
+			else:
+				var target := _click_origin
+				_click_origin = ""
+				# Emulated touches deliberately clear hover_id on release.
+				return hit_rects.has(target) and (hit_rects[target] as Rect2).has_point(event.position)
+		return false
 
 
 static func get_keycap_state(ctrl: Control) -> KeycapState:

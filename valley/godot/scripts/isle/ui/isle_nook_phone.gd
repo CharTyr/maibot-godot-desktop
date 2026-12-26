@@ -33,23 +33,23 @@ const APPS_PER_PAGE: int = GRID_COLS * GRID_ROWS
 
 const APPS := [
 	# Page 1: 8 core daily apps (full 4x2 grid!)
-	{"id": "camera", "short": "拍照", "title": "拍立得相机", "desc": "定格家园的此刻风景与光影", "icon": "camera", "bg": "#E1F0F8"},
-	{"id": "nook_miles", "short": "印记", "title": "生活印记", "desc": "随手记下山谷日常，集章换点小物件", "icon": "nook_stamp", "bg": "#DEF2E4"},
-	{"id": "critterpedia", "short": "图鉴", "title": "生物图鉴", "desc": "记录身边的鱼类、昆虫与水产", "icon": "butterfly", "bg": "#FAF0D0"},
-	{"id": "diy", "short": "配方", "title": "工作台配方", "desc": "浏览已学会的家具与料理配方", "icon": "diy_card", "bg": "#F8E5D4"},
-	{"id": "map", "short": "地图", "title": "家园地图", "desc": "随时查看全区地形与当前位置", "icon": "map", "bg": "#E6F3D8"},
-	{"id": "passport", "short": "护照", "title": "住民护照", "desc": "查看住民称号、特产与档案", "icon": "passport", "bg": "#E8EED8"},
-	{"id": "neighbors", "short": "伙伴", "title": "家园伙伴", "desc": "查看伙伴的状态与日常动态", "icon": "users", "bg": "#EFE8F6"},
-	{"id": "journal", "short": "晨报", "title": "每日晨报", "desc": "查看今日天气与山谷生活速递", "icon": "newspaper", "bg": "#E6F2E8"},
+	{"id": "camera", "short": "拍照", "title": "拍立得相机", "desc": "拍下眼前的家园风景", "icon": "camera", "bg": "#E1F0F8"},
+	{"id": "nook_miles", "short": "印记", "title": "生活印记", "desc": "盖章收集印记，兑换物品", "icon": "nook_stamp", "bg": "#DEF2E4"},
+	{"id": "critterpedia", "short": "图鉴", "title": "生物图鉴", "desc": "查看鱼类、昆虫和水产", "icon": "butterfly", "bg": "#FAF0D0"},
+	{"id": "diy", "short": "配方", "title": "工作台配方", "desc": "查看家具和料理配方", "icon": "diy_card", "bg": "#F8E5D4"},
+	{"id": "map", "short": "地图", "title": "家园地图", "desc": "查看地形和当前位置", "icon": "map", "bg": "#E6F3D8"},
+	{"id": "passport", "short": "护照", "title": "住民护照", "desc": "查看住民称号和家园特产", "icon": "passport", "bg": "#E8EED8"},
+	{"id": "neighbors", "short": "伙伴", "title": "家园伙伴", "desc": "查看伙伴近况", "icon": "users", "bg": "#EFE8F6"},
+	{"id": "journal", "short": "晨报", "title": "每日晨报", "desc": "查看今日天气和晨报", "icon": "newspaper", "bg": "#E6F2E8"},
 	# Page 2: 8 creative & utility apps (Pattern Studio refactored for full wardrobe support!)
-	{"id": "designs", "short": "图案", "title": "图案工坊", "desc": "绘制专属像素图案，适配全衣橱服饰与旗帜", "icon": "shirt_pen", "bg": "#F9E2E8"},
-	{"id": "designer", "short": "施工", "title": "地形施工", "desc": "铺设小径、水岸与地形地貌", "icon": "hardhat", "bg": "#FCEAC0"},
-	{"id": "album", "short": "相册", "title": "拍立得相册", "desc": "回味收藏在相册里的生活瞬间", "icon": "camera_album", "bg": "#F7EBD8"},
-	{"id": "saves", "short": "存档", "title": "家园存档", "desc": "立即保存、切换家园或导出备份存档", "icon": "save_card", "bg": "#E2F1F5"},
-	{"id": "settings", "short": "设置", "title": "系统设置", "desc": "调节音量、画质与伙伴接入", "icon": "gear", "bg": "#EAE6DE"},
-	{"id": "rescue", "short": "救援", "title": "紧急返家", "desc": "迷路时一键安全返回家门前", "icon": "lifebuoy", "bg": "#E2EFF8"},
-	{"id": "focus", "short": "专注", "title": "番茄专注", "desc": "开启番茄专注计时，完成后获得生活印记", "icon": "clock", "bg": "#E7F4EC"},
-	{"id": "desktop_pet", "short": "桌宠", "title": "桌面陪伴", "desc": "只留主角常驻桌面，岛屿继续生活", "icon": "desktop_pet", "bg": "#E1F2EE"},
+	{"id": "designs", "short": "图案", "title": "图案工坊", "desc": "为服饰和旗帜绘制图案", "icon": "shirt_pen", "bg": "#F9E2E8"},
+	{"id": "designer", "short": "施工", "title": "地形施工", "desc": "铺设小径，改造水岸和地形", "icon": "hardhat", "bg": "#FCEAC0"},
+	{"id": "album", "short": "相册", "title": "拍立得相册", "desc": "翻看收藏的照片", "icon": "camera_album", "bg": "#F7EBD8"},
+	{"id": "saves", "short": "存档", "title": "家园存档", "desc": "保存、切换或备份家园", "icon": "save_card", "bg": "#E2F1F5"},
+	{"id": "settings", "short": "设置", "title": "系统设置", "desc": "调整音量、画质和伙伴接入", "icon": "gear", "bg": "#EAE6DE"},
+	{"id": "rescue", "short": "救援", "title": "紧急返家", "desc": "安全返回家门前", "icon": "lifebuoy", "bg": "#E2EFF8"},
+	{"id": "focus", "short": "专注", "title": "番茄专注", "desc": "完成专注计时，获得印记", "icon": "clock", "bg": "#E7F4EC"},
+	{"id": "desktop_pet", "short": "桌宠", "title": "桌面陪伴", "desc": "让主角到桌面陪伴你", "icon": "desktop_pet", "bg": "#E1F2EE"},
 ]
 
 var clock: IsleClockScript
@@ -91,6 +91,7 @@ var _tile_hop_t: float = 1.0
 var _is_compact: bool = false
 var _bezel_x: float = 26.0
 var _card_sz: float = 36.0
+var _inline_labels := false
 var _open_anim_t: float = 1.0 # 0.0 -> 1.0 over 0.38s (dramatic clamshell hinge snap + double-stripe LCD wake + tile wave!)
 var _animating_open: bool = false
 var _layout_vp_size: Vector2 = Vector2.ZERO
@@ -190,7 +191,8 @@ func _set_page(new_page: int) -> void:
 	var np := posmod(new_page, _page_count())
 	if np == _page:
 		return
-	_page_slide_dir = 1.0 if (np > _page or (_page == _page_count() - 1 and np == 0)) else -1.0
+	_top_companion_cfg_rect = Rect2()
+	_page_slide_dir = 1.0 if new_page > _page else -1.0
 	_page = np
 	_page_slide_t = 1.0 if (DisplayServer.get_name() == "headless" or IsleMotionScript.is_reduced_motion()) else 0.0
 	if _page_slide_t < 1.0:
@@ -347,6 +349,7 @@ func _move_cursor(dx: int, dy: int) -> void:
 	_focus_idx = next_focus
 	_hover_idx = -1
 	if focus_changed:
+		_top_companion_cfg_rect = Rect2()
 		_trigger_tile_hop()
 	_compute_layout()
 	queue_redraw()
@@ -358,6 +361,8 @@ func _collect_hit_rects() -> Dictionary:
 		"page_prev": _page_prev_rect,
 		"page_next": _page_next_rect,
 	}
+	for pi in range(_page_dot_rects.size()):
+		hits["page_%d" % pi] = _page_dot_rects[pi]
 	if _top_companion_cfg_rect.has_area():
 		hits["top_companion_cfg"] = _top_companion_cfg_rect
 	var p_start := _page * APPS_PER_PAGE
@@ -413,7 +418,7 @@ func _compute_layout() -> void:
 		pill_gap_bot = 8.0
 	else:
 		# Compact Short-Viewport Clamshell (640x360 @ 1080p/720p & 540x360!)
-		total_h = clampf(roundf(vs.y - 16.0), 288.0, 344.0)
+		total_h = minf(roundf(vs.y - 12.0), 344.0)
 		hinge_h = 12.0
 		pw = clampf(roundf(total_h * 1.02), 336.0, minf(356.0, vs.x - 16.0))
 		_bezel_x = 24.0
@@ -423,7 +428,7 @@ func _compute_layout() -> void:
 		bot_pad_t = 8.0
 		pill_h = 20.0
 		pill_gap_top = 4.0
-		pill_gap_bot = 8.0
+		pill_gap_bot = 4.0 if vs.y < 320.0 else 8.0
 
 	var top_h := floorf((total_h - hinge_h) * 0.5)
 	var bot_h := total_h - hinge_h - top_h
@@ -439,7 +444,7 @@ func _compute_layout() -> void:
 	var lcd_w := roundf(pw - _bezel_x * 2.0)
 	var lcd_x := roundf(px + (pw - lcd_w) * 0.5)
 	_top_lcd = Rect2(lcd_x, py + top_pad_t, lcd_w, maxf(96.0, top_h - top_pad_t - top_pad_b))
-	var bot_lcd_h := maxf(104.0, bot_h - bot_pad_t - pill_gap_top - pill_h - pill_gap_bot)
+	var bot_lcd_h := bot_h - bot_pad_t - pill_gap_top - pill_h - pill_gap_bot
 	_bot_lcd = Rect2(lcd_x, _bot_shell.position.y + bot_pad_t, lcd_w, bot_lcd_h)
 
 	# Single centered companion chat hardware button cleanly beneath lower touch LCD
@@ -452,15 +457,20 @@ func _compute_layout() -> void:
 
 	# Airy 4x2 Touch-Screen App Grid (4px micro-margins, clear separation from page indicator strip!)
 	_app_rects.clear()
-	var pager_h := 16.0
+	var pager_h := 20.0
 	var pager_bot := M.SP_4
 	var pager_gap := M.SP_4
 	var pad_x := M.SP_16 if _bot_lcd.size.x >= 300.0 else M.SP_12
 	var pad_top := M.SP_4
-	var grid_h := maxf(84.0, _bot_lcd.size.y - pad_top - pager_h - pager_bot - pager_gap)
+	var grid_h := _bot_lcd.size.y - pad_top - pager_h - pager_bot - pager_gap
 	var cell_w := floorf((_bot_lcd.size.x - pad_x * 2.0) / float(GRID_COLS))
 	var cell_h := floorf(grid_h / float(GRID_ROWS))
-	var raw_card := clampf(minf(cell_w - 22.0, cell_h - 20.0), 32.0, 46.0)
+	# Switch to side-by-side icon and label before stacked captions would
+	# collide with the next row or the page controls.
+	_inline_labels = cell_h < 46.0
+	var raw_card := clampf(cell_h - 18.0, 28.0, 46.0)
+	if _inline_labels:
+		raw_card = clampf(minf(cell_h - 4.0, cell_w - 38.0), 24.0, 32.0)
 	_card_sz = floorf(raw_card * 0.5) * 2.0
 	var gx0 := roundf(_bot_lcd.position.x + (_bot_lcd.size.x - cell_w * float(GRID_COLS)) * 0.5)
 	var gy0 := roundf(_bot_lcd.position.y + pad_top + (grid_h - cell_h * float(GRID_ROWS)) * 0.5)
@@ -474,8 +484,8 @@ func _compute_layout() -> void:
 	# Centered tactile Nintendo page indicator ([◀]  ● ○  [▶]) at bottom of lower touch LCD
 	var p_cnt_pages := _page_count()
 	var py_pg := roundf(_bot_lcd.end.y - pager_h - pager_bot + 1.0)
-	var arrow_w := 20.0
-	var dots_span := 36.0
+	var arrow_w := 28.0
+	var dots_span := 44.0
 	var tot_pg_w := arrow_w * 2.0 + dots_span + 16.0
 	var pg_x0 := roundf(_bot_lcd.position.x + (_bot_lcd.size.x - tot_pg_w) * 0.5)
 	_page_prev_rect = Rect2(pg_x0, py_pg, arrow_w, pager_h)
@@ -491,7 +501,7 @@ func _compute_layout() -> void:
 func _gui_input(event: InputEvent) -> void:
 	if not is_open:
 		return
-	_kstate.update(self, event, _collect_hit_rects())
+	var clicked := _kstate.update_click(self, event, _collect_hit_rects())
 	if event is InputEventMouseMotion:
 		var mp: Vector2 = (event as InputEventMouseMotion).position
 		var hi := -1
@@ -503,10 +513,11 @@ func _gui_input(event: InputEvent) -> void:
 		if hi != _hover_idx:
 			_hover_idx = hi
 			if hi >= 0:
+				_top_companion_cfg_rect = Rect2()
 				_focus_idx = hi
 				_trigger_tile_hop()
 			queue_redraw()
-	elif event is InputEventMouseButton and (event as InputEventMouseButton).pressed:
+	elif event is InputEventMouseButton and (event.pressed or clicked) and not event.canceled:
 		var mb := event as InputEventMouseButton
 		if mb.button_index == MOUSE_BUTTON_WHEEL_DOWN:
 			_set_page(_page + 1)
@@ -521,6 +532,15 @@ func _gui_input(event: InputEvent) -> void:
 			accept_event()
 			return
 		if mb.button_index != MOUSE_BUTTON_LEFT:
+			return
+		if not clicked:
+			if not _phone_rect.has_point(mb.position):
+				close_phone()
+			elif _kstate.pressed_id.begins_with("app_"):
+				_focus_idx = _kstate.pressed_id.trim_prefix("app_").to_int()
+				_hover_idx = -1
+				queue_redraw()
+			accept_event()
 			return
 		# 0. Page navigation controls (◀ / ● ○ / ▶)
 		if _page_prev_rect.has_point(mb.position):
@@ -559,10 +579,6 @@ func _gui_input(event: InputEvent) -> void:
 				_launch_idx(gi)
 				accept_event()
 				return
-		# 3. Click outside clamshell closes it
-		if not _phone_rect.has_point(mb.position):
-			close_phone()
-			accept_event()
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -710,7 +726,9 @@ func _draw() -> void:
 		var slide_dx := 0.0
 		if not rm and _page_slide_t < 1.0:
 			var page_k := _pop_back(_page_slide_t, 1.85)
-			slide_dx = clampf(roundf((1.0 - page_k) * 48.0), -5.0, 48.0) * _page_slide_dir
+			# Limit travel to the LCD gutter so edge tiles stay visible and selectable.
+			var travel := 8.0 if _inline_labels else 16.0
+			slide_dx = roundf((1.0 - page_k) * travel) * _page_slide_dir
 		var active_hop_y := 0.0
 		if not rm and not _animating_open and _tile_hop_t < 1.0:
 			if _tile_hop_t < 0.38:
@@ -742,16 +760,17 @@ func _draw() -> void:
 			var base_r := _app_rects[li]
 			var card_sz := _card_sz
 			var lbl_h := 13.0
-			var unit_h := card_sz + 1.0 + lbl_h
+			var unit_h := card_sz if _inline_labels else card_sz + 1.0 + lbl_h
 			var is_act := (i == active_i)
-			var hop_dy := active_hop_y if is_act else 0.0
+			var hop_dy := active_hop_y if is_act and not _kstate.is_pressed("app_%d" % i) else 0.0
 			var base_unit_y := roundf(base_r.position.y + slide_y + maxf(1.0, floorf((base_r.size.y - unit_h) * 0.5)))
 			var total_dy := tile_dy + hop_dy
 			if total_dy > 0.0:
-				var max_tile_dy := maxf(0.0, anim_bot_lcd.end.y - 4.0 - (base_unit_y + unit_h))
+				var limit_y := _page_prev_rect.position.y - 2.0 if _animating_open else base_r.end.y
+				var max_tile_dy := maxf(0.0, limit_y + slide_y - (base_unit_y + unit_h))
 				total_dy = minf(total_dy, max_tile_dy)
 			elif total_dy < 0.0:
-				var min_tile_dy := minf(0.0, (anim_bot_lcd.position.y + 3.0) - base_unit_y)
+				var min_tile_dy := minf(0.0, base_r.position.y + slide_y - 2.0 - base_unit_y)
 				total_dy = maxf(total_dy, min_tile_dy)
 			var r := Rect2(base_r.position + Vector2(slide_dx, slide_y + total_dy), base_r.size)
 			var unit_y := roundf(r.position.y + maxf(1.0, floorf((r.size.y - unit_h) * 0.5)))
@@ -759,7 +778,10 @@ func _draw() -> void:
 			var lbl := String(ad["short"])
 			var lw := M.measure_text_px(lbl, 12)
 			var lbl_x := roundf(r.position.x + (r.size.x - lw) * 0.5)
-			# Strict horizontal clip against lower LCD bezel edges during bold 48px carousel page flips
+			if _inline_labels:
+				cr.position.x = roundf(r.get_center().x - (card_sz + M.SP_4 + lw) * 0.5)
+				lbl_x = cr.end.x + M.SP_4
+			# Keep art within the lower LCD bezel during page flips
 			var tile_min_x := minf(cr.position.x - (2.0 if is_act else 0.0), lbl_x)
 			var tile_max_x := maxf(cr.end.x + (2.0 if is_act else 0.0), lbl_x + lw)
 			if tile_min_x < lcd_inner_l or tile_max_x > lcd_inner_r:
@@ -784,26 +806,19 @@ func _draw() -> void:
 				draw_rect(Rect2(face.position.x + 2.0, face.position.y + 1.0, maxf(2.0, face.size.x - 4.0), 2.0), Color(1.0, 1.0, 0.97, 0.78 * glint_u), true)
 			if aid in ["focus", "nook_miles"] and unlocked and nook_miles != null and nook_miles.focus_active:
 				M.draw_led(self, Vector2(cr.end.x - 7.0, cr.position.y - 2.0), true)
-			var lbl_band_y := cr.end.y + 1.0
+			var lbl_band_y := roundf(cr.get_center().y - lbl_h * 0.5) if _inline_labels else cr.end.y + 1.0
 			M.draw_text(self, f, Vector2(lbl_x, M.text_baseline_y(lbl_band_y, lbl_h, 12)), lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_INK if unlocked else M.COL_SCREEN_DIM)
 
 		# Tactile Nintendo Page Strip ([◀]  ● ○  [▶]) inside bottom of lower touch LCD
-		var prev_hov := _kstate.is_hovered("page_prev")
-		var next_hov := _kstate.is_hovered("page_next")
-		var prev_r := Rect2(_page_prev_rect.position + lcd_off, _page_prev_rect.size)
-		var next_r := Rect2(_page_next_rect.position + lcd_off, _page_next_rect.size)
-		M._draw_round_box(self, prev_r, Color("#FFFBF0") if prev_hov else Color("#EFE9DA"), Color("#C6BBA4"), 1, 5)
-		M._draw_round_box(self, next_r, Color("#FFFBF0") if next_hov else Color("#EFE9DA"), Color("#C6BBA4"), 1, 5)
-		var ic_l := M.get_duotone_icon("chevron_left", 12, false)
-		var ic_r := M.get_duotone_icon("chevron_right", 12, false)
-		if ic_l != null:
-			draw_texture(ic_l, Vector2(roundf(prev_r.position.x + (prev_r.size.x - 12.0) * 0.5), roundf(prev_r.position.y + (prev_r.size.y - 12.0) * 0.5)))
-		if ic_r != null:
-			draw_texture(ic_r, Vector2(roundf(next_r.position.x + (next_r.size.x - 12.0) * 0.5), roundf(next_r.position.y + (next_r.size.y - 12.0) * 0.5)))
+		M.draw_icon_keycap(self, Rect2(_page_prev_rect.position + lcd_off, _page_prev_rect.size), "chevron_left", "", "normal", _kstate.is_pressed("page_prev"), _kstate.is_hovered("page_prev"))
+		M.draw_icon_keycap(self, Rect2(_page_next_rect.position + lcd_off, _page_next_rect.size), "chevron_right", "", "normal", _kstate.is_pressed("page_next"), _kstate.is_hovered("page_next"))
 		for pi in range(_page_dot_rects.size()):
 			var dr := Rect2(_page_dot_rects[pi].position + lcd_off, _page_dot_rects[pi].size)
 			var is_cur_p := (pi == _page)
-			var dw_d := 12.0 if is_cur_p else 6.0
+			var dot_key := "page_%d" % pi
+			var dw_d := 12.0 if is_cur_p else (10.0 if _kstate.is_hovered(dot_key) else 6.0)
+			if _kstate.is_pressed(dot_key):
+				dr.position.y += 1.0
 			var dh_d := 6.0
 			var dot_r := Rect2(roundf(dr.position.x + (dr.size.x - dw_d) * 0.5), roundf(dr.position.y + (dr.size.y - dh_d) * 0.5), dw_d, dh_d)
 			M._draw_round_box(self, dot_r, M.COL_HOT if is_cur_p else Color("#C8BEA8"), M.COL_HOT_SIDE if is_cur_p else Color("#ACA28C"), 1, 3)
@@ -863,9 +878,11 @@ func _draw_top_screen_content(f: Font) -> void:
 	var dt: Dictionary = disp_snap.get("datetime", clock.get_datetime() if clock != null else {}) as Dictionary
 	if bool(disp_snap.get("is_harbor", false)):
 		iname = "海港"
-	var status_s := "%s  %s" % [iname, hm]
+	var time_txt := hm
 	if (not dt.is_empty()) and not _is_compact:
-		status_s = "%s  %d/%d %s" % [iname, int(dt.get("month", 1)), int(dt.get("day", 1)), hm]
+		time_txt = "%d/%d %s" % [int(dt.get("month", 1)), int(dt.get("day", 1)), hm]
+	var name_w := sbar.size.x - 48.0 - M.measure_text_px("  " + time_txt, 12)
+	var status_s := "%s  %s" % [M.fit_text_px(iname, name_w, 12), time_txt]
 	var sw := M.measure_text_px(status_s, 12)
 	M.draw_text(self, f, Vector2(roundf(sbar.position.x + (sbar.size.x - sw) * 0.5), M.text_baseline_y(sbar.position.y, sb_h, 12)), status_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCOPE_INK)
 	if live_portrait_tex != null:
@@ -925,16 +942,13 @@ func _draw_top_screen_content(f: Font) -> void:
 	else:
 		var card_bg := Color.html(String(ad.get("bg", "#F3EEE1"))) if unlocked else Color("#E8E2D4")
 		M.draw_cozy_card(self, preview_box, card_bg, card_bg.darkened(0.24), Color(0, 0, 0, 0), 3.0)
-		var med_sz := clampf(floorf(show_sz * 0.46), 36.0, 48.0)
-		var med_y := roundf(preview_box.position.y + maxf(8.0, (show_sz - med_sz - 18.0) * 0.5))
-		var med_r := Rect2(roundf(preview_box.position.x + (show_sz - med_sz) * 0.5), med_y, med_sz, med_sz)
-		M._draw_round_box(self, med_r, Color("#FFFDF7", 0.92), card_bg.darkened(0.18), 1, 9)
+		# Keep the artwork on an integer pixel grid, without repeating the app
+		# name under the preview and again in the title and launcher.
 		var ic := M.get_duotone_icon(String(ad["icon"]), 24, not unlocked)
 		if ic != null:
-			draw_texture(ic, Vector2(floorf(med_r.position.x + (med_sz - 24.0) * 0.5), floorf(med_r.position.y + (med_sz - 24.0) * 0.5)))
-		var cap_y := med_r.end.y + 2.0
-		var cap_h := maxf(14.0, preview_box.end.y - cap_y - 3.0)
-		M.draw_text(self, f, Vector2(preview_box.position.x + 2.0, M.text_baseline_y(cap_y, cap_h, 12)), String(ad["short"]), HORIZONTAL_ALIGNMENT_CENTER, show_sz - 4.0, 12, M.COL_INK_DEEP if unlocked else M.COL_SCREEN_DIM)
+			var art_size := 72.0 if show_sz >= 96.0 else 48.0
+			var art_pos := (preview_box.get_center() - Vector2.ONE * art_size * 0.5).round()
+			draw_texture_rect(ic, Rect2(art_pos, Vector2.ONE * art_size), false)
 
 	# Right Column: Title + Status Badge + Hairline + 2-Line Description + Framed Wallet Strip
 	var row_top := preview_box.position.y + 2.0
@@ -966,7 +980,7 @@ func _draw_top_screen_content(f: Font) -> void:
 			badge_bd = Color("#98C9A4")
 			badge_fg = Color("#246E44")
 	elif aid == "nook_miles" and claim_n > 0:
-		badge_s = "可盖章"
+		badge_s = "可盖章 ×%d" % claim_n
 		badge_bg = Color("#EAF6ED")
 		badge_bd = Color("#98C9A4")
 		badge_fg = Color("#246E44")
@@ -975,10 +989,12 @@ func _draw_top_screen_content(f: Font) -> void:
 	M.draw_text(self, f, Vector2(tx, M.text_baseline_y(row_top, title_h, 12)), M.fit_text_px(app_nm, title_avail, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP if unlocked else M.COL_SCREEN_DIM)
 	if badge_w > 0.0:
 		var br := Rect2(roundf(body.end.x - badge_w - 2.0), roundf(row_top + 1.0), badge_w, 16.0)
-		M._draw_round_box(self, br, badge_bg, badge_bd, 1, 6)
-		M.draw_text(self, f, Vector2(br.position.x, M.text_baseline_y(br.position.y, br.size.y, 12)), badge_s, HORIZONTAL_ALIGNMENT_CENTER, br.size.x, 12, badge_fg)
 		if aid == "desktop_pet" and unlocked:
-			_top_companion_cfg_rect = br
+			_top_companion_cfg_rect = br.grow_individual(0.0, 2.0, 0.0, 2.0)
+			br = M.draw_tinted_keycap(self, _top_companion_cfg_rect, badge_bg, _kstate.is_pressed("top_companion_cfg"), _kstate.is_hovered("top_companion_cfg"))
+		else:
+			M._draw_round_box(self, br, badge_bg, badge_bd, 1, 6)
+		M.draw_text(self, f, Vector2(br.position.x, M.text_baseline_y(br.position.y, br.size.y, 12)), badge_s, HORIZONTAL_ALIGNMENT_CENTER, br.size.x, 12, badge_fg)
 
 	var div_y := roundf(row_top + title_h + 5.0)
 	M.draw_hairline(self, tx, div_y, max_rw)

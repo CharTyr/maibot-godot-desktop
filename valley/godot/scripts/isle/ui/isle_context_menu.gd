@@ -1161,7 +1161,12 @@ func _draw() -> void:
 		var pw := roundf(minf(max_pw, tw + pad_extra))
 		var ph := 22.0
 		var hx := roundf(clampf(_hover_pos.x - pw * 0.5, 8.0, maxf(8.0, vs.x - pw - 8.0)))
-		var hy := roundf(clampf(_hover_pos.y - 30.0, 8.0, maxf(8.0, vs.y - ph - 8.0)))
+		# Near the top edge place the hint below the cursor, clear of the HUD keys.
+		var toolbar_bottom := M.SP_16 + M.H_KEY_LG + M.SP_4
+		var hy := _hover_pos.y - ph - M.SP_8
+		if hy < toolbar_bottom:
+			hy = maxf(toolbar_bottom, _hover_pos.y + M.SP_12)
+		hy = roundf(clampf(hy, M.SP_8, maxf(M.SP_8, vs.y - ph - M.SP_8)))
 		var hr := Rect2(hx, hy, pw, ph)
 		M._draw_round_box(self, Rect2(hx + 1.0, hy + 2.0, pw, ph), M.COL_FLOAT_SHADOW, Color(0, 0, 0, 0), 0, 5)
 		M.draw_lcd_screen(self, hr, false, false)

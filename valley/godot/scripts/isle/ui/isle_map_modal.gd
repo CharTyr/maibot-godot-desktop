@@ -2,8 +2,8 @@ extends Control
 class_name IsleMapModal
 ## MaiBot Millennium (千禧) Hardware Home Radar Map Console (Biome-Neutral: Ocean Island & Lake District):
 ## - Molded beige plastic chassis w/ 4-stripe retro emblem, cooling vents & engraved header
-## - Dark oscilloscope bezel housing live 112x96 pixel terrain radar + pulsing Coral position beacon + coordinates
-## - Recessed dot-matrix LCD legend panel + Mint mechanical minimap mode toggle keycap.
+## - Dark oscilloscope bezel housing live 112x96 pixel terrain radar + Coral position beacon + coordinates
+## - Recessed dot-matrix LCD legend panel + mechanical minimap mode toggle keycap.
 
 const M = preload("res://scripts/isle/ui/isle_millennium_theme.gd")
 const MBtn = preload("res://scripts/isle/ui/isle_millennium_button.gd")
@@ -40,13 +40,11 @@ var _map_rect: Rect2 = Rect2()
 var _legend_rect: Rect2 = Rect2()
 var _ui_tier: int = M.TIER_DESKTOP
 var _is_compact: bool = false
-var _pulse_t: float = 0.0
-var _last_pulse_on: bool = true
+var _inspecting := false
 var _layout_dirty: bool = true
 var _layout_vp_size: Vector2 = Vector2(-1.0, -1.0)
 var _close_btn: MBtn
 var _mode_btn: MBtn
-var _kstate: M.KeycapState = M.KeycapState.new()
 
 
 func _ready() -> void:
@@ -61,7 +59,7 @@ func _ready() -> void:
 	_close_btn.pressed.connect(func() -> void: close_modal())
 	add_child(_close_btn)
 
-	_mode_btn = MBtn.new("map", "小地图显示模式", "mint", Vector2(168, 30), false, "小地图：常驻")
+	_mode_btn = MBtn.new("map", "小地图显示模式", "normal", Vector2(168, 30), false, "小地图：常驻")
 	_mode_btn.pressed.connect(func() -> void:
 		minimap_mode = (minimap_mode + 1) % 3
 		ValleyPocketUiTheme.play_sfx("tab", self)
@@ -76,12 +74,14 @@ func _ready() -> void:
 	_yard_btn.pressed.connect(func():
 		show_yards = not show_yards
 		_yard_btn.display_label = "庭院:开" if show_yards else "庭院:关"
+		_yard_btn.tone = "mint" if show_yards else "normal"
 		_yard_btn.queue_redraw()
 		queue_redraw()
 	)
 	_acre_btn.pressed.connect(func():
 		show_acres = not show_acres
 		_acre_btn.display_label = "区块线:开" if show_acres else "区块线:关"
+		_acre_btn.tone = "mint" if show_acres else "normal"
 		_acre_btn.queue_redraw()
 		queue_redraw()
 	)
@@ -102,6 +102,9 @@ func setup(p_map: IsleTileMapScript, p_onb: IsleOnboardingScript, p_is_tour: boo
 
 
 func set_active_map(p_map: IsleTileMapScript, p_is_tour: bool = false, p_custom_name: String = "") -> void:
+	if tile_map != p_map:
+		selection = Vector2i(-1, -1)
+		_inspecting = false
 	tile_map = p_map
 	is_tour_map = p_is_tour
 	custom_island_name = p_custom_name
@@ -123,13 +126,10 @@ func open_modal(p_cell: Vector2i) -> void:
 	player_cell = p_cell
 	is_open = true
 	visible = true
-	_pulse_t = 0.0
-	_last_pulse_on = true
-	_kstate.reset(self)
+	_inspecting = false
 	rebuild_texture()
 	_layout_dirty = true
 	_compute_layout()
-	set_process(DisplayServer.get_name() != "headless")
 	ValleyPocketUiTheme.play_sfx("open", self)
 	queue_redraw()
 
@@ -139,7 +139,7 @@ func close_modal() -> void:
 		return
 	is_open = false
 	set_process(false)
-	_kstate.reset(self)
+	_inspecting = false
 	ValleyPocketUiTheme.play_sfx("close", self)
 	IsleMotionScript.animate_modal_close(self, func() -> void:
 		closed.emit()
@@ -236,18 +236,6 @@ func _compute_layout() -> void:
 	_layout_vp_size = vs
 
 
-func _process(delta: float) -> void:
-	if not is_open:
-		set_process(false)
-		return
-	var dt := minf(delta, 0.1)
-	_pulse_t = fmod(_pulse_t + dt, 1024.0)
-	var pulse_on := (int(floor(_pulse_t * 2.4)) % 2) == 0
-	if pulse_on != _last_pulse_on:
-		_last_pulse_on = pulse_on
-		queue_redraw()
-
-
 func radar_rect() -> Rect2:
 	return Rect2(_map_rect.position + Vector2(5, 5), _map_rect.size - Vector2(10, 28))
 
@@ -306,16 +294,50 @@ func _draw_grid(r: Rect2) -> void:
 					var mid := r.position + (Vector2(c) + Vector2(0.5, 0.5) + Vector2(dir) * 0.5) * step
 					var d := Vector2(-dir.y, dir.x) * step * 0.32
 					draw_line(mid - d, mid + d, Yard.COLORS[who], 1.5)
-	if selection.x >= 0:
-		draw_rect(Rect2(r.position + Vector2(selection) * step, step).grow(1), Color("#FFF9D8"), false, 1)
+
+
+func _cell_center(c: Vector2i) -> Vector2:
+	var r := radar_rect()
+	return r.position + (Vector2(c) + Vector2(0.5, 0.5)) * r.size / Vector2(IsleTileMapScript.WIDTH, IsleTileMapScript.HEIGHT)
+
+
+func _draw_player_marker(at: Vector2) -> void:
+	var center := at.round()
+	M._draw_round_box(self, Rect2(center - Vector2(5, 5), Vector2(10, 10)), Color("#FFFDF4"), M.COL_INK_DEEP, 1, 5)
+	draw_rect(Rect2(center - Vector2(2, 2), Vector2(4, 4)), M.COL_HOT)
+
+
+func _draw_target(at: Vector2) -> void:
+	# The hollow corners stay distinct even when the player occupies the selected cell.
+	var center := at.round()
+	var limits := radar_rect().grow(2)
+	for dir in [Vector2(-1, -1), Vector2(1, -1), Vector2(-1, 1), Vector2(1, 1)]:
+		var corner := Vector2(center + dir * 7.0).clamp(limits.position, limits.end - Vector2.ONE)
+		var h := Rect2(corner, Vector2(-dir.x * 4, 0)).abs()
+		var v := Rect2(corner, Vector2(0, -dir.y * 4)).abs()
+		h.size += Vector2.ONE
+		v.size += Vector2.ONE
+		draw_rect(h.grow(1), M.COL_INK_DEEP)
+		draw_rect(v.grow(1), M.COL_INK_DEEP)
+		draw_rect(h, Color("#FFE68C"))
+		draw_rect(v, Color("#FFE68C"))
 
 
 func _gui_input(event: InputEvent) -> void:
 	if not is_open:
 		return
-	if event is InputEventMouseButton and (event as InputEventMouseButton).pressed:
+	if event is InputEventMouseMotion and _inspecting:
+		_inspecting = (event.button_mask & MOUSE_BUTTON_MASK_LEFT) != 0
+		if _inspecting and radar_rect().has_point(event.position):
+			select_cell(event.position, false)
+			accept_event()
+	elif event is InputEventMouseButton:
 		var mb := event as InputEventMouseButton
+		_inspecting = false
+		if mb.canceled or not mb.pressed:
+			return
 		if mb.button_index == MOUSE_BUTTON_LEFT and radar_rect().has_point(mb.position):
+			_inspecting = true
 			select_cell(mb.position, mb.double_click)
 			accept_event()
 			return
@@ -375,21 +397,19 @@ func _draw() -> void:
 	if _map_tex != null:
 		draw_texture_rect(_map_tex, inner, false)
 		_draw_grid(inner)
-		var px := roundf(inner.position.x + (float(clamped_pc.x) / float(IsleTileMapScript.WIDTH)) * inner.size.x)
-		var py := roundf(inner.position.y + (float(clamped_pc.y) / float(IsleTileMapScript.HEIGHT)) * inner.size.y)
-		var pulse_on := (int(floor(_pulse_t * 2.4)) % 2) == 0
-		if pulse_on:
-			M._draw_round_box(self, Rect2(px - 7.0, py - 7.0, 14.0, 14.0), Color("#FFFDF4", 0.35), Color("#FFFDF4", 0.72), 1, 7)
-		M._draw_round_box(self, Rect2(px - 5.0, py - 5.0, 10.0, 10.0), Color("#FFFDF4"), M.COL_LINE, 1, 5)
-		draw_rect(Rect2(px - 2.0, py - 2.0, 4.0, 4.0), M.COL_HOT, true)
+		_draw_player_marker(_cell_center(clamped_pc))
+		if selection.x >= 0:
+			_draw_target(_cell_center(selection))
 
 	# Bottom oscilloscope coordinate bar
 	var foot_y := inner.end.y + 2.0
 	M.draw_led(self, Vector2(inner.position.x + 2.0, roundf(foot_y + 5.0)), true)
-	var coord_s := "坐标 %02d, %02d" % [clamped_pc.x, clamped_pc.y]
+	var coord_s := "当前 %02d, %02d" % [clamped_pc.x, clamped_pc.y]
+	var coord_ink := Color("#9AE0AE")
 	if selection.x >= 0:
-		coord_s = M.fit_text_px("%d, %d · %s" % [selection.x, selection.y, feature(selection)], inner.size.x - 44, 12)
-	M.draw_text(self, f, Vector2(inner.position.x + 12.0, M.text_baseline_y(foot_y, 16.0, 12)), coord_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color("#9AE0AE"))
+		coord_s = "选中 %02d, %02d" % [selection.x, selection.y]
+		coord_ink = Color("#FFE68C")
+	M.draw_text(self, f, Vector2(inner.position.x + 12.0, M.text_baseline_y(foot_y, 16.0, 12)), coord_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, coord_ink)
 	M.draw_text(self, f, Vector2(inner.position.x, M.text_baseline_y(foot_y, 16.0, 12)), "N ↑", HORIZONTAL_ALIGNMENT_RIGHT, inner.size.x - 2.0, 12, M.COL_SCOPE_INK)
 
 	# Right Recessed Dot-Matrix LCD Legend Panel
@@ -432,7 +452,8 @@ func _draw() -> void:
 	var ly := _legend_rect.position.y
 	var lw := _legend_rect.size.x
 	var lh := _legend_rect.size.y
-	M.draw_text(self, f, Vector2(lx + 10.0, M.text_baseline_y(ly + 6.0, 18.0, 12)), "图例说明", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+	var heading := "图例" if selection.x < 0 else "选中 · %s" % feature(selection)
+	M.draw_text(self, f, Vector2(lx + 10.0, M.text_baseline_y(ly + 6.0, 18.0, 12)), M.fit_text_px(heading, lw - 20.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
 	M.draw_hairline(self, lx + 10.0, ly + 26.0, lw - 20.0, false, Color("#E3DCC9"))
 
 	var rows_top := ly + 32.0
@@ -443,5 +464,9 @@ func _draw() -> void:
 		if ey + 14.0 > ly + lh - 4.0:
 			break
 		var ed: Dictionary = entries[i]
-		M._draw_round_box(self, Rect2(lx + 10.0, roundf(ey + (row_h - 10.0) * 0.5), 10.0, 10.0), ed["c"] as Color, M.COL_LINE, 1, 3)
+		if i == 0:
+			_draw_player_marker(Vector2(lx + 15, ey + row_h * 0.5))
+			ed["t"] = "当前位置 %02d, %02d" % [clamped_pc.x, clamped_pc.y]
+		else:
+			M._draw_round_box(self, Rect2(lx + 10.0, roundf(ey + (row_h - 10.0) * 0.5), 10.0, 10.0), ed["c"] as Color, M.COL_LINE, 1, 3)
 		M.draw_text(self, f, Vector2(lx + 26.0, M.text_baseline_y(ey, row_h, 12)), M.fit_text_px(String(ed["t"]), lw - 34.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_INK)

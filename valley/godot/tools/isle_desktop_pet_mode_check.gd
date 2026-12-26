@@ -166,7 +166,14 @@ func _run() -> void:
 	tap.pressed = true
 	tap.position = phone._page_next_rect.get_center()
 	phone._gui_input(tap)
+	_assert(phone._page == 0, "Page control waits for release")
+	tap.pressed = false
+	phone._gui_input(tap)
 	tap.position = phone._app_rects.back().get_center()
+	tap.pressed = true
+	phone._gui_input(tap)
+	_assert(phone.is_open and not k.is_desktop_pet_active(), "Pressing the app previews it before launch")
+	tap.pressed = false
 	phone._gui_input(tap)
 	await process_frame
 	_assert(k.is_desktop_pet_active() and pet.visible and not phone.is_open, "3.1 Tapping the page two icon closes the phone and enters Desktop Pet Mode")

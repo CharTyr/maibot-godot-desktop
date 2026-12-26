@@ -429,12 +429,17 @@ func _draw_legacy_roster_card(f: Font, reg: ValleyCharacterRegistry, div_x: floa
 		if is_sel:
 			M.draw_focus_brackets(self, tr, 0.0, M.COL_HOT)
 		var face := ValleyPocketUiTheme.get_character_face_icon(reg, "isle_npc_%s" % vid)
+		var disp := db.get_npc_name(vid) if db != null else vid
 		var fsz := 24.0 if not is_desk else 28.0
+		var name_px := M.measure_text_px(disp, 12)
+		# Narrow tiles: shrink the face before the two-character name collapses to one glyph.
+		if face_t.size.x - fsz - 14.0 < name_px:
+			fsz = clampf(floorf(face_t.size.x - name_px - 14.0), 16.0, fsz)
 		if face != null:
 			M.draw_pixel_thumb(self, face, Rect2(roundf(face_t.position.x + 3.0), roundf(face_t.position.y + (face_t.size.y - fsz) * 0.5), fsz, fsz))
-		var disp := db.get_npc_name(vid) if db != null else vid
-		var tx_n := face_t.position.x + fsz + 5.0
-		M.draw_text(self, f, Vector2(tx_n, M.text_baseline_y(face_t.position.y, face_t.size.y, 12)), M.fit_text_px(disp, face_t.end.x - tx_n - 10.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ON_INK if is_sel else M.COL_INK_DEEP)
+		var tx_n := face_t.position.x + fsz + (4.0 if fsz < 24.0 else 5.0)
+		var name_w := face_t.end.x - tx_n - (5.0 if fsz < 24.0 else 10.0)
+		M.draw_text(self, f, Vector2(tx_n, M.text_baseline_y(face_t.position.y, face_t.size.y, 12)), M.fit_text_px(disp, name_w, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ON_INK if is_sel else M.COL_INK_DEEP)
 		var ai_on := _is_ai_online(vid)
 		var led_pos := Vector2(face_t.end.x - 8.0, face_t.position.y + 3.0)
 		if ai_on:

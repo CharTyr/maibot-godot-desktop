@@ -79,11 +79,8 @@ var _sfx_rects: Array[Dictionary] = []
 var _qual_rects: Array[Dictionary] = []
 var _motion_rects: Array[Dictionary] = []
 var _free_ward_rects: Array[Dictionary] = []
-var _qual_lbl_x: float = 0.0
 var _motion_lbl_x: float = 0.0
 var _quick_wardrobe_rect: Rect2 = Rect2()
-var _sec1_y: float = 0.0
-var _sec1_h: float = 16.0
 var _hl1_y: float = 0.0
 var _hl2_y: float = 0.0
 var _sec3_y: float = 0.0
@@ -98,6 +95,7 @@ var _layout_vp_size: Vector2 = Vector2(-1.0, -1.0)
 # Tab 1: MaiBot Host login, Bot selector, resident binding & capability authorizations
 var _host_edit: LineEdit = null
 var _pass_edit: LineEdit = null
+var _mb_disabled: Dictionary = {}
 var _mb_host_rect: Rect2 = Rect2()
 var _mb_pass_rect: Rect2 = Rect2()
 var _mb_login_rect: Rect2 = Rect2()
@@ -117,6 +115,7 @@ var _mb_revoke_desktop_rect: Rect2 = Rect2()
 var _mb_screen_pick_rect: Rect2 = Rect2()
 var _mb_confirm_toggle_rect: Rect2 = Rect2()
 var _mb_perm_helper_rect: Rect2 = Rect2()
+var _mb_info_rect: Rect2 = Rect2()
 var _mb_open_chat_rect: Rect2 = Rect2()
 var _mb_open_pet_rect: Rect2 = Rect2()
 var _mb_read_screen_rect: Rect2 = Rect2()
@@ -347,7 +346,7 @@ func get_layout_audit() -> Dictionary:
 			_mb_perm_facts_rect, _mb_perm_actions_rect, _mb_perm_proactive_rect,
 			_mb_perm_screen_rect, _mb_perm_apps_rect, _mb_revoke_desktop_rect,
 			_mb_screen_pick_rect, _mb_confirm_toggle_rect, _mb_perm_helper_rect,
-			_mb_open_chat_rect, _mb_open_pet_rect, _mb_read_screen_rect, _mb_token_rect, _mb_token_revoke_rect,
+			_mb_info_rect, _mb_open_chat_rect, _mb_open_pet_rect, _mb_read_screen_rect, _mb_token_rect, _mb_token_revoke_rect,
 		]
 		check_rects.append_array(mb_rects)
 		overlap_rects.append_array(mb_rects)
@@ -355,6 +354,9 @@ func get_layout_audit() -> Dictionary:
 		if r.has_area():
 			if r.position.x < _panel_rect.position.x - 0.5 or r.position.y < _panel_rect.position.y - 0.5 or r.end.x > _panel_rect.end.x + 0.5 or r.end.y > _panel_rect.end.y + 0.5:
 				issues.append("child_overflow:%s" % str(r))
+	for r in overlap_rects.slice(3):
+		if r.has_area() and not _body_rect.encloses(r):
+			issues.append("body_overflow:%s" % str(r))
 	var overlaps := 0
 	for i in range(overlap_rects.size()):
 		if not overlap_rects[i].has_area():
@@ -949,7 +951,23 @@ func _collect_hit_rects() -> Dictionary:
 		hits["mb_token"] = _mb_token_rect
 		if _resident_has_companion_cred(_bound_companion_resident_id()):
 			hits["mb_token_revoke"] = _mb_token_revoke_rect
+		for key in _mb_disabled:
+			hits.erase(key)
 	return hits
+
+
+# Round shared edges once: all pixels on the track belong to exactly one option.
+func _layout_choices(dest: Array[Dictionary], options: Array[Dictionary], track: Rect2) -> void:
+	dest.clear()
+	var left := track.position.x
+	for i in range(options.size()):
+		var right := roundf(track.position.x + track.size.x * (i + 1) / options.size())
+		dest.append({
+			"id": options[i]["id"],
+			"label": options[i]["label"],
+			"rect": Rect2(left, track.position.y, right - left, track.size.y),
+		})
+		left = right
 
 
 func _compute_layout() -> void:
@@ -961,7 +979,7 @@ func _compute_layout() -> void:
 	_tier = M.ui_tier(vs)
 	_is_compact = (_tier != M.TIER_DESKTOP)
 	var is_large := (_tier == M.TIER_DESKTOP and vs.x >= 760.0 and vs.y >= 480.0)
-	var is_ultra_compact := (vs.y < 320.0)
+	var is_ultra_compact := (vs.y < 320.0 or vs.x < 480.0)
 	var pw: float = minf(vs.x - (M.SP_8 if is_ultra_compact else M.SP_16), 504.0 if _tier == M.TIER_TINY else (548.0 if not is_large else 624.0))
 	var ph: float = minf(vs.y - (M.SP_8 if is_ultra_compact else M.SP_16), 344.0 if _tier != M.TIER_DESKTOP else (448.0 if is_large else 384.0))
 	var px := roundf((vs.x - pw) * 0.5)
@@ -981,116 +999,52 @@ func _compute_layout() -> void:
 	var body_y := hdr_y + hdr_h + (M.SP_4 if is_ultra_compact else (M.SP_8 if not is_large else M.SP_12))
 	_body_rect = Rect2(px + pad, body_y, pw - pad * 2.0, py + ph - pad - body_y)
 
-	var lpad := M.SP_8 if is_ultra_compact else (M.SP_12 if not is_large else M.SP_16)
-	var ix := _body_rect.position.x + lpad
-	var iw := _body_rect.size.x - lpad * 2.0
-	var lbl_w := 56.0 if not is_large else 64.0
+	var ix := _body_rect.position.x + pad
+	var iw := _body_rect.size.x - pad * 2.0
+	var lbl_w := 72.0 if not is_large else 84.0
 	var pill_x0 := ix + lbl_w
 	var pill_area_w := iw - lbl_w
 
-	# Section 1: Audio (Ambience & SFX 4-tier pills) — strict t_gap < row_gap < sec_gap, zero overflow across 1320x828..440x276!
-	var top_pad := 4.0 if is_ultra_compact else (8.0 if _tier != M.TIER_DESKTOP else (16.0 if is_large else 10.0))
-	_sec1_y = _body_rect.position.y + top_pad
-	_sec1_h = 14.0 if is_ultra_compact else (16.0 if not is_large else 20.0)
-	var y_cur := _sec1_y + _sec1_h + (2.0 if is_ultra_compact else (4.0 if not is_large else 6.0))
-	var tier_h := 22.0 if is_ultra_compact else (M.H_KEY_SM if _tier != M.TIER_DESKTOP else M.H_KEY_MD)
-	var row_gap := 4.0 if is_ultra_compact else (6.0 if not is_large else 10.0)
-	var sec_gap := 8.0 if is_ultra_compact else (14.0 if _tier != M.TIER_DESKTOP else (22.0 if is_large else 16.0))
-	var t_gap := M.SP_4 if not is_large else M.SP_8
-	var tw := floorf((pill_area_w - t_gap * 3.0) / 4.0)
-
-	_amb_rects.clear()
-	for i in range(VOLUME_TIERS.size()):
-		_amb_rects.append({
-			"id": String(VOLUME_TIERS[i]["id"]),
-			"label": String(VOLUME_TIERS[i]["label"]),
-			"rect": Rect2(pill_x0 + float(i) * (tw + t_gap), y_cur, tw, tier_h),
-		})
+	# Budget seven rows and the gateway heading inside the actual LCD, including
+	# the heights between UI tiers. Only the shortest screens need a split row.
+	var split_row := _body_rect.size.y < 248.0
+	var tier_h := M.H_KEY_MD if _tier == M.TIER_DESKTOP else M.H_KEY_SM
+	var row_gap := 10.0 if is_large else (4.0 if _body_rect.size.y < 272.0 else 6.0)
+	var sec_gap := 22.0 if is_large else (12.0 if _body_rect.size.y < 272.0 else 16.0)
+	_sec3_h = 22.0 if is_large else 18.0
+	var rows := 6 if split_row else 7
+	var content_h := rows * tier_h + (rows - 3) * row_gap + 2.0 * sec_gap + _sec3_h + M.SP_4
+	var y_cur := _body_rect.position.y + floorf((_body_rect.size.y - content_h) * 0.5)
+	_layout_choices(_amb_rects, VOLUME_TIERS, Rect2(pill_x0, y_cur, pill_area_w, tier_h))
 	y_cur += tier_h + row_gap
-
-	_sfx_rects.clear()
-	for i in range(VOLUME_TIERS.size()):
-		_sfx_rects.append({
-			"id": String(VOLUME_TIERS[i]["id"]),
-			"label": String(VOLUME_TIERS[i]["label"]),
-			"rect": Rect2(pill_x0 + float(i) * (tw + t_gap), y_cur, tw, tier_h),
-		})
+	_layout_choices(_sfx_rects, VOLUME_TIERS, Rect2(pill_x0, y_cur, pill_area_w, tier_h))
 	_hl1_y = roundf(y_cur + tier_h + sec_gap * 0.5)
 	y_cur += tier_h + sec_gap
 
-	# Section 2: Visual quality mode (2 pills), Motion preference (2 pills) & Developer Free Wardrobe row
-	var qh := tier_h
-	_qual_rects.clear()
-	_motion_rects.clear()
-	if is_ultra_compact:
-		var mid_split_gap := 10.0
-		var half_w := floorf((iw - mid_split_gap) * 0.5)
-		var sub_lbl_w := 44.0
-		var sub_pw := floorf((half_w - sub_lbl_w - t_gap) * 0.5)
-		_qual_lbl_x = ix
-		var q_px0 := _qual_lbl_x + sub_lbl_w
-		for i in range(QUALITY_MODES.size()):
-			_qual_rects.append({
-				"id": String(QUALITY_MODES[i]["id"]),
-				"label": String(QUALITY_MODES[i]["label"]),
-				"rect": Rect2(q_px0 + float(i) * (sub_pw + t_gap), y_cur, sub_pw, qh),
-			})
-		_motion_lbl_x = ix + half_w + mid_split_gap
-		var m_px0 := _motion_lbl_x + sub_lbl_w
-		for i in range(MOTION_MODES.size()):
-			_motion_rects.append({
-				"id": String(MOTION_MODES[i]["id"]),
-				"label": String(MOTION_MODES[i]["label"]),
-				"rect": Rect2(m_px0 + float(i) * (sub_pw + t_gap), y_cur, sub_pw, qh),
-			})
-		y_cur += qh + row_gap
+	_motion_lbl_x = ix
+	var mode_label_w := 52.0 if split_row else lbl_w
+	var mode_w := (floorf((iw - M.SP_12) * 0.5) if split_row else iw) - mode_label_w
+	_layout_choices(_qual_rects, QUALITY_MODES, Rect2(ix + mode_label_w, y_cur, mode_w, tier_h))
+	if split_row:
+		_motion_lbl_x = ix + iw - mode_w - mode_label_w
 	else:
-		var qw := floorf((pill_area_w - t_gap) * 0.5)
-		_qual_lbl_x = ix
-		for i in range(QUALITY_MODES.size()):
-			_qual_rects.append({
-				"id": String(QUALITY_MODES[i]["id"]),
-				"label": String(QUALITY_MODES[i]["label"]),
-				"rect": Rect2(pill_x0 + float(i) * (qw + t_gap), y_cur, qw, qh),
-			})
-		y_cur += qh + row_gap
-		_motion_lbl_x = ix
-		for i in range(MOTION_MODES.size()):
-			_motion_rects.append({
-				"id": String(MOTION_MODES[i]["id"]),
-				"label": String(MOTION_MODES[i]["label"]),
-				"rect": Rect2(pill_x0 + float(i) * (qw + t_gap), y_cur, qw, qh),
-			})
-		y_cur += qh + row_gap
+		y_cur += tier_h + row_gap
+	_layout_choices(_motion_rects, MOTION_MODES, Rect2(_motion_lbl_x + mode_label_w, y_cur, mode_w, tier_h))
+	y_cur += tier_h + row_gap
 
-	_free_ward_rects.clear()
-	var show_quick := _can_show_quick_wardrobe()
-	if show_quick:
+	var wardrobe_w := pill_area_w
+	_quick_wardrobe_rect = Rect2()
+	if _can_show_quick_wardrobe():
 		var quick_w := 86.0 if is_ultra_compact else (92.0 if not is_large else 108.0)
-		var fw_w := floorf((pill_area_w - quick_w - t_gap * 2.0) * 0.5)
-		for i in range(FREE_WARDROBE_MODES.size()):
-			_free_ward_rects.append({
-				"id": String(FREE_WARDROBE_MODES[i]["id"]),
-				"label": String(FREE_WARDROBE_MODES[i]["label"]),
-				"rect": Rect2(pill_x0 + float(i) * (fw_w + t_gap), y_cur, fw_w, qh),
-			})
-		_quick_wardrobe_rect = Rect2(pill_x0 + (fw_w + t_gap) * 2.0, y_cur, pill_area_w - (fw_w + t_gap) * 2.0, qh)
-	else:
-		var fw_w2 := floorf((pill_area_w - t_gap) * 0.5)
-		for i in range(FREE_WARDROBE_MODES.size()):
-			_free_ward_rects.append({
-				"id": String(FREE_WARDROBE_MODES[i]["id"]),
-				"label": String(FREE_WARDROBE_MODES[i]["label"]),
-				"rect": Rect2(pill_x0 + float(i) * (fw_w2 + t_gap), y_cur, fw_w2, qh),
-			})
-		_quick_wardrobe_rect = Rect2()
-	_hl2_y = roundf(y_cur + qh + sec_gap * 0.5)
-	y_cur += qh + sec_gap
+		wardrobe_w -= quick_w + M.SP_8
+		_quick_wardrobe_rect = Rect2(ix + iw - quick_w, y_cur, quick_w, tier_h)
+	_layout_choices(_free_ward_rects, FREE_WARDROBE_MODES, Rect2(pill_x0, y_cur, wardrobe_w, tier_h))
+	_hl2_y = roundf(y_cur + tier_h + sec_gap * 0.5)
+	y_cur += tier_h + sec_gap
 
 	# Section 3: AI Resident Gateway (header + resident selector + token controls)
 	_sec3_y = y_cur
-	_sec3_h = 16.0 if is_ultra_compact else (18.0 if not is_large else 22.0)
-	y_cur = _sec3_y + _sec3_h + (2.0 if is_ultra_compact else (4.0 if not is_large else 6.0))
+	y_cur = _sec3_y + _sec3_h + M.SP_4
 	var sel_h := tier_h
 	var arr_w := 22.0 if is_ultra_compact else (24.0 if _tier != M.TIER_DESKTOP else (32.0 if is_large else 28.0))
 	_res_prev_rect = Rect2(ix, y_cur, arr_w, sel_h)
@@ -1105,7 +1059,7 @@ func _compute_layout() -> void:
 
 	# === Tab 1: MaiBot Host Login, Bot Binding, Capability Authorizations & Quick Actions ===
 	var mb_row_h := M.H_KEY_SM if _tier != M.TIER_DESKTOP else M.H_KEY_MD
-	var mb_gap := 6.0 if not is_large else 10.0
+	var mb_gap := 4.0 if _body_rect.size.y < 256.0 else (6.0 if not is_large else 10.0)
 	var mb_y := _body_rect.position.y + (8.0 if not is_large else 14.0)
 	var gap_x := 6.0
 
@@ -1133,7 +1087,7 @@ func _compute_layout() -> void:
 	_mb_bind_rect = Rect2(ix + bot_area_w + gap_x, mb_y, bind_w, mb_row_h)
 	_mb_connect_rect = Rect2(_mb_bind_rect.end.x + gap_x, mb_y, conn_w, mb_row_h)
 	_mb_logout_rect = Rect2(_mb_connect_rect.end.x + gap_x, mb_y, lo_w, mb_row_h)
-	mb_y += mb_row_h + (22.0 if not is_large else 30.0)
+	mb_y += mb_row_h + (24.0 if _body_rect.size.y < 256.0 else (32.0 if not is_large else 40.0))
 
 	# Row 3: Island capabilities [岛上实况] [行动授权] [主动分享]
 	var p3_w := floorf((iw - gap_x * 2.0) / 3.0)
@@ -1153,8 +1107,10 @@ func _compute_layout() -> void:
 	_mb_confirm_toggle_rect = Rect2(_mb_screen_pick_rect.end.x + gap_x, mb_y, p3_w, mb_row_h)
 	_mb_perm_helper_rect = Rect2(_mb_confirm_toggle_rect.end.x + gap_x, mb_y, iw - p3_w * 2.0 - gap_x * 2.0, mb_row_h)
 
-	# Row 5 (anchored neatly at bottom of body LCD): [岛内聊天] [进入桌宠] [看一眼屏] [伴侣令牌] [吊销]
-	var bot_row_y := _body_rect.end.y - (10.0 if not is_large else 14.0) - mb_row_h
+	# Row 5 (anchored neatly at bottom of body LCD): [岛内聊天] [进入桌宠] [查看屏幕] [伴侣令牌] [吊销]
+	var bot_row_y := _body_rect.end.y - (8.0 if not is_large else 14.0) - mb_row_h
+	var info_top := _mb_screen_pick_rect.end.y + mb_gap
+	_mb_info_rect = Rect2(ix, info_top, iw, bot_row_y - info_top - M.SP_4)
 	var rev_tok_w := 54.0 if not is_large else 64.0
 	var q4_w := floorf((iw - rev_tok_w - gap_x * 4.0) / 4.0)
 	_mb_open_chat_rect = Rect2(ix, bot_row_y, q4_w, mb_row_h)
@@ -1175,8 +1131,8 @@ func _compute_layout() -> void:
 func _gui_input(event: InputEvent) -> void:
 	if not is_open:
 		return
-	_kstate.update(self, event, _collect_hit_rects())
-	if event is InputEventMouseButton and (event as InputEventMouseButton).pressed:
+	var clicked := _kstate.update_click(self, event, _collect_hit_rects())
+	if event is InputEventMouseButton and (event.pressed or clicked) and not event.canceled:
 		var mb := event as InputEventMouseButton
 		if mb.button_index == MOUSE_BUTTON_RIGHT:
 			close_modal()
@@ -1185,8 +1141,11 @@ func _gui_input(event: InputEvent) -> void:
 		if mb.button_index != MOUSE_BUTTON_LEFT:
 			return
 		var mp := mb.position
-		if _close_rect.has_point(mp) or not _panel_rect.has_point(mp):
+		if (clicked and _close_rect.has_point(mp)) or not _panel_rect.has_point(mp):
 			close_modal()
+			accept_event()
+			return
+		if not clicked:
 			accept_event()
 			return
 		if _tab_general_rect.has_point(mp):
@@ -1401,14 +1360,13 @@ func _draw() -> void:
 	M.draw_chassis(self, _panel_rect, true, M.COL_PANEL)
 
 	var is_large := (_tier == M.TIER_DESKTOP and size.x >= 760.0 and size.y >= 480.0)
-	var is_ultra_compact := (size.y < 320.0)
-	var pad := M.SP_8 if is_ultra_compact else (M.SP_12 if not is_large else M.SP_16)
+	var pad := _body_rect.position.x - _panel_rect.position.x
 	var px := _panel_rect.position.x
 	var py := _panel_rect.position.y
 
 	# Clean Header: Rainbow emblem + 8px gap + title + [常规][麦麦接入] tabs + close button on ONE centerline
 	var hdr_y := py + pad
-	var hdr_h := 20.0 if is_ultra_compact else (M.H_KEY_SM if not is_large else M.SP_32)
+	var hdr_h := _close_rect.size.y
 	var emb_h := 10.0 if not is_large else 14.0
 	var ew := M.draw_rainbow_emblem(self, Vector2(px + pad, roundf(hdr_y + (hdr_h - (emb_h + 4.0)) * 0.5)), emb_h)
 	M.draw_text(self, f, Vector2(px + pad + ew + M.SP_8, M.text_baseline_y(hdr_y, hdr_h, 12)), "系统设置", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
@@ -1420,75 +1378,21 @@ func _draw() -> void:
 	M.draw_icon_keycap(self, _close_rect, "close", "", "normal", _kstate.is_pressed("close"), _kstate.is_hovered("close"))
 
 	M.draw_lcd_screen(self, _body_rect, false, true)
-	var lpad := M.SP_8 if is_ultra_compact else (M.SP_12 if not is_large else M.SP_16)
-	var ix := _body_rect.position.x + lpad
-	var iw := _body_rect.size.x - lpad * 2.0
+	var ix := _body_rect.position.x + pad
+	var iw := _body_rect.size.x - pad * 2.0
 	if _active_tab == 1:
 		_draw_maibot_tab(f, ix, iw, is_large)
 		return
 
-	# === Section 1: Audio ===
-	M.draw_icon(self, Vector2(ix, roundf(_sec1_y + (_sec1_h - 12.0) * 0.5)), "music", 12)
-	M.draw_text(self, f, Vector2(ix + 18.0, M.text_baseline_y(_sec1_y, _sec1_h, 12)), "声音", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
-
-	if not _amb_rects.is_empty():
-		var ar0 := _amb_rects[0]["rect"] as Rect2
-		M.draw_text(self, f, Vector2(ix, M.text_baseline_y(ar0.position.y, ar0.size.y - 3.0, 12)), "环境", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
-		for a in _amb_rects:
-			var aid := String(a["id"])
-			var active := (aid == ambience_level)
-			var ak := "amb_%s" % aid
-			M.draw_icon_keycap(self, a["rect"] as Rect2, "", String(a["label"]), "mint" if active else "normal", _kstate.is_pressed(ak), _kstate.is_hovered(ak))
-
-	if not _sfx_rects.is_empty():
-		var sr0 := _sfx_rects[0]["rect"] as Rect2
-		M.draw_text(self, f, Vector2(ix, M.text_baseline_y(sr0.position.y, sr0.size.y - 3.0, 12)), "音效", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
-		for s in _sfx_rects:
-			var sid := String(s["id"])
-			var active := (sid == sfx_level)
-			var sk := "sfx_%s" % sid
-			M.draw_icon_keycap(self, s["rect"] as Rect2, "", String(s["label"]), "mint" if active else "normal", _kstate.is_pressed(sk), _kstate.is_hovered(sk))
-		M.draw_hairline(self, ix, _hl1_y, iw)
-
-	# === Section 2: Visual Quality, Motion Preference & Dev Free Wardrobe ===
-	if not _qual_rects.is_empty():
-		var qr0 := _qual_rects[0]["rect"] as Rect2
-		var q_face_h := qr0.size.y - 3.0
-		var q_lbl_gap := 15.0 if is_ultra_compact else 18.0
-		M.draw_icon(self, Vector2(_qual_lbl_x, roundf(qr0.position.y + (q_face_h - 12.0) * 0.5)), "sparkle", 12)
-		M.draw_text(self, f, Vector2(_qual_lbl_x + q_lbl_gap, M.text_baseline_y(qr0.position.y, q_face_h, 12)), "画质", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
-		for q in _qual_rects:
-			var qid := String(q["id"])
-			var active := (qid == quality_mode)
-			var qk := "qual_%s" % qid
-			M.draw_icon_keycap(self, q["rect"] as Rect2, "", String(q["label"]), "mint" if active else "normal", _kstate.is_pressed(qk), _kstate.is_hovered(qk))
-
-	if not _motion_rects.is_empty():
-		var mr0 := _motion_rects[0]["rect"] as Rect2
-		var m_face_h := mr0.size.y - 3.0
-		var m_lbl_gap := 15.0 if is_ultra_compact else 18.0
-		M.draw_icon(self, Vector2(_motion_lbl_x, roundf(mr0.position.y + (m_face_h - 12.0) * 0.5)), "sliders", 12)
-		M.draw_text(self, f, Vector2(_motion_lbl_x + m_lbl_gap, M.text_baseline_y(mr0.position.y, m_face_h, 12)), "动态", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
-		for mr in _motion_rects:
-			var mid := String(mr["id"])
-			var active := (reduced_motion if mid == "reduced" else not reduced_motion)
-			var mk := "mot_%s" % mid
-			M.draw_icon_keycap(self, mr["rect"] as Rect2, "", String(mr["label"]), "mint" if active else "normal", _kstate.is_pressed(mk), _kstate.is_hovered(mk))
-
-	if not _free_ward_rects.is_empty():
-		var fr0 := _free_ward_rects[0]["rect"] as Rect2
-		var fw_face_h := fr0.size.y - 3.0
-		var fw_lbl := "开发服饰" if is_large else "全服饰"
-		M.draw_icon(self, Vector2(ix, roundf(fr0.position.y + (fw_face_h - 12.0) * 0.5)), "shirt", 12)
-		M.draw_text(self, f, Vector2(ix + 16.0, M.text_baseline_y(fr0.position.y, fw_face_h, 12)), fw_lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
-		for fw in _free_ward_rects:
-			var fid := String(fw["id"])
-			var active := (dev_free_wardrobe if fid == "on" else not dev_free_wardrobe)
-			var fk := "fw_%s" % fid
-			M.draw_icon_keycap(self, fw["rect"] as Rect2, "", String(fw["label"]), "mint" if active else "normal", _kstate.is_pressed(fk), _kstate.is_hovered(fk))
-		if _quick_wardrobe_rect.has_area():
-			M.draw_icon_keycap(self, _quick_wardrobe_rect, "shirt", "立即换装", "coral", _kstate.is_pressed("quick_wardrobe"), _kstate.is_hovered("quick_wardrobe"))
-		M.draw_hairline(self, ix, _hl2_y, iw)
+	_draw_choice_row(f, ix, "leaf", "环境音", _amb_rects, "amb_", ambience_level)
+	_draw_choice_row(f, ix, "music", "音效", _sfx_rects, "sfx_", sfx_level)
+	M.draw_hairline(self, ix, _hl1_y, iw)
+	_draw_choice_row(f, ix, "sparkle", "画质", _qual_rects, "qual_", quality_mode)
+	_draw_choice_row(f, _motion_lbl_x, "sliders", "动效", _motion_rects, "mot_", "reduced" if reduced_motion else "standard")
+	_draw_choice_row(f, ix, "shirt", "全服饰", _free_ward_rects, "fw_", "on" if dev_free_wardrobe else "off")
+	if _quick_wardrobe_rect.has_area():
+		M.draw_icon_keycap(self, _quick_wardrobe_rect, "shirt", "立即换装", "normal", _kstate.is_pressed("quick_wardrobe"), _kstate.is_hovered("quick_wardrobe"))
+	M.draw_hairline(self, ix, _hl2_y, iw)
 
 	# === Section 3: AI Resident Gateway ===
 	var sec3_y := _sec3_y
@@ -1548,7 +1452,38 @@ func _draw() -> void:
 	M.draw_icon_keycap(self, _revoke_rect, "close", "吊销", "normal" if can_rev else "locked", can_rev and _kstate.is_pressed("revoke"), can_rev and _kstate.is_hovered("revoke"))
 
 
+func _draw_choice_row(f: Font, x: float, icon: String, label: String, options: Array[Dictionary], prefix: String, selected: String) -> void:
+	var first := options[0]["rect"] as Rect2
+	var track := first.merge(options.back()["rect"] as Rect2)
+	M.draw_icon(self, Vector2(x, roundf(track.get_center().y - 6.0)), icon, 12)
+	M.draw_text(self, f, Vector2(x + M.SP_16, M.text_baseline_y(track.position.y, track.size.y, 12)), label, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
+	M._draw_round_box(self, track, Color("#F1EBDD"), M.COL_RULE, 1, 7)
+	for option in options:
+		var key := prefix + String(option["id"])
+		var active := String(option["id"]) == selected
+		var r := option["rect"] as Rect2
+		var face := r
+		if active or _kstate.is_hovered(key) or _kstate.is_pressed(key):
+			face = M.draw_tinted_keycap(self, r, Color("#D6EFDA") if active else M.COL_PANEL, _kstate.is_pressed(key), _kstate.is_hovered(key))
+		var caption := String(option["label"])
+		var text_x := roundf(face.get_center().x - M.measure_text_px(caption, 12) * 0.5)
+		if active:
+			text_x += M.SP_8
+			M.draw_icon(self, Vector2(text_x - M.SP_16, roundf(face.get_center().y - 6.0)), "check", 12)
+		M.draw_text(self, f, Vector2(text_x, M.text_baseline_y(face.position.y, face.size.y, 12)), caption, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT if active else M.COL_INK_DEEP)
+
+
+func _draw_mb_key(key: String, r: Rect2, icon: String, caption: String, tone: String) -> void:
+	# The visible state also determines which keys may receive clicks.
+	if tone == "locked":
+		_mb_disabled[key] = true
+	var pressed := tone != "locked" and _kstate.is_pressed(key)
+	var hovered := tone != "locked" and _kstate.is_hovered(key)
+	M.draw_icon_keycap(self, r, icon, caption, tone, pressed, hovered)
+
+
 func _draw_maibot_tab(f: Font, ix: float, iw: float, is_large: bool) -> void:
+	_mb_disabled.clear()
 	var mc: Variant = maibot_companion
 	var signed := mc != null and bool(mc.get("signed_in"))
 	var logging := mc != null and bool(mc.get("logging_in"))
@@ -1560,7 +1495,7 @@ func _draw_maibot_tab(f: Font, ix: float, iw: float, is_large: bool) -> void:
 
 	# Row 1: Login button + Status Pill (LineEdits sit over _mb_host_rect & _mb_pass_rect)
 	var can_login := mc != null and not logging and not active_conn
-	M.draw_icon_keycap(self, _mb_login_rect, "", "登录中" if logging else "登录", "coral" if can_login else "locked", can_login and _kstate.is_pressed("mb_login"), can_login and _kstate.is_hovered("mb_login"))
+	_draw_mb_key("mb_login", _mb_login_rect, "", "登录中" if logging else "登录", ("normal" if can_conn else "coral") if can_login else "locked")
 	M._draw_round_box(self, _mb_status_rect, Color("#EDF6EE") if ready else Color("#F3EFE2"), Color("#A9D2B2") if ready else M.COL_RULE, 1, 8)
 	M.draw_led(self, Vector2(_mb_status_rect.position.x + 7.0, roundf(_mb_status_rect.position.y + (_mb_status_rect.size.y - 6.0) * 0.5)), ready)
 	M.draw_text(self, f, Vector2(_mb_status_rect.position.x + 17.0, M.text_baseline_y(_mb_status_rect.position.y, _mb_status_rect.size.y, 12)), M.fit_text_px(st_lbl, _mb_status_rect.size.x - 22.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT if ready else M.COL_SCREEN_DIM)
@@ -1568,78 +1503,78 @@ func _draw_maibot_tab(f: Font, ix: float, iw: float, is_large: bool) -> void:
 	# Row 2: Bot Picker + Bound Resident + Connect/Disconnect + Logout
 	var blist: Array = mc.get("bots") as Array if mc != null else []
 	var sel_bot: Dictionary = mc.call("get_selected_bot") as Dictionary if (mc != null and mc.has_method("get_selected_bot")) else {}
-	var bot_lbl := "请先登录选 Bot"
+	var bot_lbl := "登录后选择 Bot" if not signed else "暂无 Bot"
 	if not sel_bot.is_empty():
 		var b_run := String(sel_bot.get("status", "")) == "running"
 		bot_lbl = String(sel_bot.get("name", "")) + ("" if b_run else "（未运行）")
 	elif not blist.is_empty():
 		bot_lbl = String((blist[0] as Dictionary).get("name", "Bot"))
 	var can_pick := blist.size() > 1 and not active_conn
-	M.draw_icon_keycap(self, _mb_bot_prev_rect, "chevron_left", "", "normal" if can_pick else "locked", can_pick and _kstate.is_pressed("mb_bot_prev"), can_pick and _kstate.is_hovered("mb_bot_prev"))
+	_draw_mb_key("mb_bot_prev", _mb_bot_prev_rect, "chevron_left", "", "normal" if can_pick else "locked")
 	M.draw_cozy_card(self, _mb_bot_mid_rect, Color("#FAF6EA"), M.COL_RULE, Color(0, 0, 0, 0), 2.0)
 	M.draw_text(self, f, Vector2(_mb_bot_mid_rect.position.x + 6.0, M.text_baseline_y(_mb_bot_mid_rect.position.y, _mb_bot_mid_rect.size.y, 12)), M.fit_text_px(bot_lbl, _mb_bot_mid_rect.size.x - 12.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP if not sel_bot.is_empty() else M.COL_SCREEN_DIM)
-	M.draw_icon_keycap(self, _mb_bot_next_rect, "chevron_right", "", "normal" if can_pick else "locked", can_pick and _kstate.is_pressed("mb_bot_next"), can_pick and _kstate.is_hovered("mb_bot_next"))
+	_draw_mb_key("mb_bot_next", _mb_bot_next_rect, "chevron_right", "", "normal" if can_pick else "locked")
 
 	var bind_rid := String(mc.get("bound_resident_id")) if mc != null else "clover"
 	var bind_nm := _resident_display_name(bind_rid)
-	M.draw_icon_keycap(self, _mb_bind_rect, "users", "绑定:%s" % bind_nm, "normal", _kstate.is_pressed("mb_bind"), _kstate.is_hovered("mb_bind"))
+	_draw_mb_key("mb_bind", _mb_bind_rect, "users", "绑定:%s" % bind_nm, "normal")
 
 	var conn_en := active_conn or can_conn
-	M.draw_icon_keycap(self, _mb_connect_rect, "", "断开" if active_conn else "连接", "coral" if (not active_conn and can_conn) else ("normal" if active_conn else "locked"), conn_en and _kstate.is_pressed("mb_connect"), conn_en and _kstate.is_hovered("mb_connect"))
+	_draw_mb_key("mb_connect", _mb_connect_rect, "", "断开" if active_conn else "连接", "coral" if (not active_conn and can_conn) else ("normal" if active_conn else "locked"))
 	var lo_en := signed or active_conn
-	M.draw_icon_keycap(self, _mb_logout_rect, "", "登出", "normal" if lo_en else "locked", lo_en and _kstate.is_pressed("mb_logout"), lo_en and _kstate.is_hovered("mb_logout"))
+	_draw_mb_key("mb_logout", _mb_logout_rect, "", "登出", "normal" if lo_en else "locked")
 
-	# Hairline + Permissions header
-	var hl_y := roundf(_mb_bot_prev_rect.end.y + (6.0 if not is_large else 9.0))
-	M.draw_hairline(self, ix, hl_y, iw)
-	var ph_y := hl_y + 2.0
-	M.draw_text(self, f, Vector2(ix, M.text_baseline_y(ph_y, 14.0, 12)), "能力与桌面感知授权（桌面项默认关闭）", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+	var ph_y := roundf((_mb_bot_prev_rect.end.y + _mb_perm_facts_rect.position.y - 16.0) * 0.5)
+	M.draw_text(self, f, Vector2(ix, M.text_baseline_y(ph_y, 16.0, 12)), "岛上与桌面权限", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
 
 	# Row 3: Island permissions
 	var p_facts := mc != null and bool(mc.get("share_game_facts"))
 	var p_acts := mc != null and bool(mc.get("allow_game_actions"))
 	var p_pro := mc != null and bool(mc.get("proactive_enabled"))
-	M.draw_icon_keycap(self, _mb_perm_facts_rect, "", "岛上实况:" + ("开" if p_facts else "关"), "mint" if p_facts else "normal", _kstate.is_pressed("mb_perm_facts"), _kstate.is_hovered("mb_perm_facts"))
-	M.draw_icon_keycap(self, _mb_perm_actions_rect, "", "行动授权:" + ("开" if p_acts else "关"), "mint" if p_acts else "normal", _kstate.is_pressed("mb_perm_actions"), _kstate.is_hovered("mb_perm_actions"))
-	M.draw_icon_keycap(self, _mb_perm_proactive_rect, "", "主动分享:" + ("开" if p_pro else "关"), "mint" if p_pro else "normal", _kstate.is_pressed("mb_perm_proactive"), _kstate.is_hovered("mb_perm_proactive"))
+	_draw_mb_key("mb_perm_facts", _mb_perm_facts_rect, "", "岛上实况:" + ("开" if p_facts else "关"), "mint" if p_facts else "normal")
+	_draw_mb_key("mb_perm_actions", _mb_perm_actions_rect, "", "行动授权:" + ("开" if p_acts else "关"), "mint" if p_acts else "normal")
+	_draw_mb_key("mb_perm_proactive", _mb_perm_proactive_rect, "", "主动分享:" + ("开" if p_pro else "关"), "mint" if p_pro else "normal")
 
 	# Row 4: Desktop perception (default OFF, explicit opt-in & instant revoke)
 	var p_scr := mc != null and bool(mc.get("desktop_screen_read"))
 	var p_app := mc != null and bool(mc.get("desktop_app_read"))
 	var scr_sup := mc != null and bool(mc.call("is_screen_capture_supported"))
 	var app_sup := mc != null and bool(mc.call("is_applications_supported"))
-	M.draw_icon_keycap(self, _mb_perm_screen_rect, "", "屏幕感知:" + ("开" if p_scr else ("关" if scr_sup else "不支持")), "mint" if p_scr else ("normal" if scr_sup else "locked"), scr_sup and _kstate.is_pressed("mb_perm_screen"), scr_sup and _kstate.is_hovered("mb_perm_screen"))
-	M.draw_icon_keycap(self, _mb_perm_apps_rect, "", "应用感知:" + ("开" if p_app else ("关" if app_sup else "不支持")), "mint" if p_app else ("normal" if app_sup else "locked"), app_sup and _kstate.is_pressed("mb_perm_apps"), app_sup and _kstate.is_hovered("mb_perm_apps"))
+	_draw_mb_key("mb_perm_screen", _mb_perm_screen_rect, "", "屏幕感知:" + ("开" if p_scr else ("关" if scr_sup else "不支持")), "mint" if p_scr else ("normal" if scr_sup else "locked"))
+	_draw_mb_key("mb_perm_apps", _mb_perm_apps_rect, "", "应用感知:" + ("开" if p_app else ("关" if app_sup else "不支持")), "mint" if p_app else ("normal" if app_sup else "locked"))
 	var has_desk := p_scr or p_app
-	M.draw_icon_keycap(self, _mb_revoke_desktop_rect, "close", "撤回桌面", "normal" if has_desk else "locked", has_desk and _kstate.is_pressed("mb_revoke_desktop"), has_desk and _kstate.is_hovered("mb_revoke_desktop"))
+	_draw_mb_key("mb_revoke_desktop", _mb_revoke_desktop_rect, "close", "撤回桌面", "normal" if has_desk else "locked")
 
 	# Row 4b: Desktop options [截屏:主屏/屏幕N] [发前确认:开/关] [录屏权限 / 分享应用]
 	var caps: Dictionary = mc.call("get_platform_capabilities") as Dictionary if (mc != null and mc.has_method("get_platform_capabilities")) else {}
 	var scr_lbl := String(mc.call("get_selected_screen_label")) if (mc != null and mc.has_method("get_selected_screen_label")) else "主屏"
 	var multi_scr := mc != null and (mc.call("get_available_screens") as Array).size() > 1
-	M.draw_icon_keycap(self, _mb_screen_pick_rect, "", "截屏:%s" % scr_lbl, "normal" if (scr_sup and multi_scr) else "locked", scr_sup and multi_scr and _kstate.is_pressed("mb_screen_pick"), scr_sup and multi_scr and _kstate.is_hovered("mb_screen_pick"))
+	_draw_mb_key("mb_screen_pick", _mb_screen_pick_rect, "", "截屏:%s" % scr_lbl, "normal" if (scr_sup and multi_scr) else "locked")
 	var cf_on := mc != null and bool(mc.get("confirm_before_desktop_send"))
-	M.draw_icon_keycap(self, _mb_confirm_toggle_rect, "", "发前确认:" + ("开" if cf_on else "关"), "mint" if cf_on else "normal", _kstate.is_pressed("mb_confirm_toggle"), _kstate.is_hovered("mb_confirm_toggle"))
+	_draw_mb_key("mb_confirm_toggle", _mb_confirm_toggle_rect, "", "发前确认:" + ("开" if cf_on else "关"), "mint" if cf_on else "normal")
 	var has_perm_jump := bool(caps.get("permission_settings_supported", false))
 	if has_perm_jump:
-		M.draw_icon_keycap(self, _mb_perm_helper_rect, "gear", "录屏权限", "normal", _kstate.is_pressed("mb_perm_helper"), _kstate.is_hovered("mb_perm_helper"))
+		_draw_mb_key("mb_perm_helper", _mb_perm_helper_rect, "gear", "录屏权限", "normal")
 	else:
 		var can_share_apps := ready and p_app and mc != null and not bool(mc.get("sending"))
-		M.draw_icon_keycap(self, _mb_perm_helper_rect, "terminal", "分享应用", "normal" if can_share_apps else "locked", can_share_apps and _kstate.is_pressed("mb_perm_helper"), can_share_apps and _kstate.is_hovered("mb_perm_helper"))
+		_draw_mb_key("mb_perm_helper", _mb_perm_helper_rect, "terminal", "分享应用", "normal" if can_share_apps else "locked")
 
 	# Platform capability note & feedback line
-	var info_y := _mb_screen_pick_rect.end.y + (6.0 if not is_large else 10.0)
-	var cap_txt := "平台：%s · %s" % [String(caps.get("screen_capture_note", "不支持截屏")), String(caps.get("applications_note", "不支持应用读取"))]
-	M.draw_text(self, f, Vector2(ix, M.text_baseline_y(info_y, 16.0, 12)), M.fit_text_px(cap_txt, iw, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+	var info_y := _mb_info_rect.position.y
+	var cap_txt := "%s · %s" % [String(caps.get("screen_capture_note", "不支持截屏")), String(caps.get("applications_note", "不支持应用读取"))]
 	var fb_txt := _feedback_text if not _feedback_text.is_empty() else (String(mc.get("last_error")) if mc != null else "")
-	if not fb_txt.is_empty() and info_y + 18.0 < _mb_open_chat_rect.position.y - 4.0:
-		M.draw_text(self, f, Vector2(ix, M.text_baseline_y(info_y + 18.0, 16.0, 12)), M.fit_text_px(fb_txt, iw, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT if ("成功" in fb_txt or "已复制" in fb_txt or "已请求复制" in fb_txt or "已存本地" in fb_txt or "已吊销" in fb_txt or "已撤回" in fb_txt or "已授权" in fb_txt or "已允许" in fb_txt or "已发送" in fb_txt or "已切换" in fb_txt or "已开启" in fb_txt or "已关闭" in fb_txt or "已打开" in fb_txt or "已分享" in fb_txt or "请预览" in fb_txt or "请确认" in fb_txt or "正在准备" in fb_txt or "正在读取" in fb_txt) else M.COL_DANGER)
+	# On a single line the result of the last action takes priority.
+	if fb_txt.is_empty() or _mb_info_rect.size.y >= 34.0:
+		M.draw_text(self, f, Vector2(ix, M.text_baseline_y(info_y, 16.0, 12)), M.fit_text_px(cap_txt, iw, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+		info_y += 18.0
+	if not fb_txt.is_empty():
+		M.draw_text(self, f, Vector2(ix, M.text_baseline_y(info_y, 16.0, 12)), M.fit_text_px(fb_txt, iw, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT if ("成功" in fb_txt or "已复制" in fb_txt or "已请求复制" in fb_txt or "已存本地" in fb_txt or "已吊销" in fb_txt or "已撤回" in fb_txt or "已授权" in fb_txt or "已允许" in fb_txt or "已发送" in fb_txt or "已切换" in fb_txt or "已开启" in fb_txt or "已关闭" in fb_txt or "已打开" in fb_txt or "已分享" in fb_txt or "请预览" in fb_txt or "请确认" in fb_txt or "正在准备" in fb_txt or "正在读取" in fb_txt) else M.COL_DANGER)
 
 	# Row 5: Quick actions
-	M.draw_icon_keycap(self, _mb_open_chat_rect, "chat", "岛内聊天", "mint", _kstate.is_pressed("mb_open_chat"), _kstate.is_hovered("mb_open_chat"))
-	M.draw_icon_keycap(self, _mb_open_pet_rect, "desktop_pet", "进入桌宠", "normal", _kstate.is_pressed("mb_open_pet"), _kstate.is_hovered("mb_open_pet"))
+	_draw_mb_key("mb_open_chat", _mb_open_chat_rect, "chat", "岛内聊天", "mint")
+	_draw_mb_key("mb_open_pet", _mb_open_pet_rect, "desktop_pet", "进入桌宠", "normal")
 	var can_rd_scr := ready and p_scr and mc != null and bool(mc.get("remote_screen_enabled")) and not bool(mc.get("reading_screen"))
-	M.draw_icon_keycap(self, _mb_read_screen_rect, "camera", "看一眼屏", "normal" if can_rd_scr else "locked", can_rd_scr and _kstate.is_pressed("mb_read_screen"), can_rd_scr and _kstate.is_hovered("mb_read_screen"))
-	M.draw_icon_keycap(self, _mb_token_rect, "copy", "伴侣令牌", "normal" if resident_gateway != null else "locked", resident_gateway != null and _kstate.is_pressed("mb_token"), resident_gateway != null and _kstate.is_hovered("mb_token"))
+	_draw_mb_key("mb_read_screen", _mb_read_screen_rect, "camera", "查看屏幕", "normal" if can_rd_scr else "locked")
+	_draw_mb_key("mb_token", _mb_token_rect, "copy", "伴侣令牌", "normal" if resident_gateway != null else "locked")
 	var can_rev_comp := resident_gateway != null and _resident_has_companion_cred(_bound_companion_resident_id())
-	M.draw_icon_keycap(self, _mb_token_revoke_rect, "close", "吊销", "normal" if can_rev_comp else "locked", can_rev_comp and _kstate.is_pressed("mb_token_revoke"), can_rev_comp and _kstate.is_hovered("mb_token_revoke"))
+	_draw_mb_key("mb_token_revoke", _mb_token_revoke_rect, "close", "吊销", "normal" if can_rev_comp else "locked")

@@ -1483,6 +1483,32 @@ func _slot_tag_for_garment(gid: String, sl: String) -> String:
 	return String(SLOT_BADGE_ZH.get(sl, "服饰"))
 
 
+static func _pixel_thumb_rect(tex: Texture2D, avail_rect: Rect2) -> Rect2:
+	## Mirrors M.draw_pixel_thumb's integer-magnification placement so callers can lay out
+	## overlays (corner tags) around the exact pixels the thumb will occupy.
+	if tex == null or avail_rect.size.x < 4.0 or avail_rect.size.y < 4.0:
+		return Rect2()
+	var tsz_v: Vector2 = tex.get_size()
+	var base_w := maxf(1.0, tsz_v.x)
+	var base_h := maxf(1.0, tsz_v.y)
+	var avail_w := floorf(avail_rect.size.x)
+	var avail_h := floorf(avail_rect.size.y)
+	var draw_w: float
+	var draw_h: float
+	if avail_w >= base_w and avail_h >= base_h:
+		var mult := maxf(1.0, floorf(minf(avail_w / base_w, avail_h / base_h)))
+		draw_w = base_w * mult
+		draw_h = base_h * mult
+	elif avail_w >= base_w - 2.0 and avail_h >= base_h - 2.0 and base_w >= 24.0:
+		draw_w = base_w
+		draw_h = base_h
+	else:
+		var sc := minf(avail_w / base_w, avail_h / base_h)
+		draw_w = maxf(8.0, floorf(base_w * sc))
+		draw_h = maxf(8.0, floorf(base_h * sc))
+	return Rect2(floorf(avail_rect.position.x + (avail_rect.size.x - draw_w) * 0.5), floorf(avail_rect.position.y + (avail_rect.size.y - draw_h) * 0.5), draw_w, draw_h)
+
+
 func _draw_garment_grid(f: Font, div_x: float) -> void:
 	var card_pad_x := 4.0
 	if _card_rects.is_empty():
@@ -1517,12 +1543,25 @@ func _draw_garment_grid(f: Font, div_x: float) -> void:
 		var slot_dye := int(_draft_var.get(sl, _active_dye)) if is_worn else _active_dye
 		var thumb_dye := slot_dye if _can_use_dye_in_current_mode(gid, slot_dye) else _valid_dyes_for_garment(gid)[0]
 		var gtex := _get_garment_thumb(sl, gid, thumb_dye)
-		if gtex != null:
-			var avail_r := Rect2(cf.position.x + 2.0, cf.position.y + 2.0, cf.size.x - 4.0, maxf(18.0, (name_y - 13.0) - (cf.position.y + 2.0)))
-			M.draw_pixel_thumb(self, gtex, avail_r)
-		if _tab_id == "all" or gid in IsleClosetScript.FULL_DRESS_IDS:
+		var avail_r := Rect2(cf.position.x + 2.0, cf.position.y + 2.0, cf.size.x - 4.0, maxf(18.0, (name_y - 13.0) - (cf.position.y + 2.0)))
+		var thumb_r := _pixel_thumb_rect(gtex, avail_r)
+		# Corner slot tag (连衣 / 潜水 / 上装…): must never cover the garment icon or the name row.
+		# Nudge the icon right when the card has slack; otherwise (tiny tier cards) drop the tag.
+		var sb_r := Rect2()
+		if (_tab_id == "all" or gid in IsleClosetScript.FULL_DRESS_IDS) and not _is_compact:
+			sb_r = Rect2(cf.position.x + 3.0, cf.position.y + 3.0, 28.0, 13.0)
+			if sb_r.end.y + 1.0 > name_y - 12.0:
+				sb_r = Rect2()
+			elif thumb_r.has_area() and sb_r.grow(1.0).intersects(thumb_r):
+				var shift := (sb_r.end.x + 2.0) - thumb_r.position.x
+				if thumb_r.end.x + shift <= cf.end.x - 2.0:
+					thumb_r.position.x += shift
+				else:
+					sb_r = Rect2()
+		if gtex != null and thumb_r.has_area():
+			draw_texture_rect(gtex, thumb_r, false)
+		if sb_r.has_area():
 			var stag := _slot_tag_for_garment(gid, sl)
-			var sb_r := Rect2(cf.position.x + 3.0, cf.position.y + 3.0, 28.0, 13.0)
 			M._draw_round_box(self, sb_r, Color("#EFE9DA"), Color("#C9BFA9"), 1, 3)
 			M.draw_text(self, f, Vector2(sb_r.position.x, M.text_baseline_y(sb_r.position.y, sb_r.size.y, 12)), stag, HORIZONTAL_ALIGNMENT_CENTER, sb_r.size.x, 12, M.COL_SCREEN_DIM)
 		var full_nm := String(it.get("name", gid))

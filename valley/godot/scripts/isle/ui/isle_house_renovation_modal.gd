@@ -433,7 +433,7 @@ func _isolate_and_light_preview_node(root_node: Node) -> void:
 		var cur: Node = stack.pop_back()
 		if cur is MeshInstance3D:
 			var mi: MeshInstance3D = cur as MeshInstance3D
-			var src_ov: Variant = mi.get_meta("_preview_src_mat_override", null)
+			var src_ov: Variant = mi.get_meta("_preview_src_mat_override") if mi.has_meta("_preview_src_mat_override") else null
 			if src_ov == null and mi.material_override is ShaderMaterial:
 				src_ov = mi.material_override
 				mi.set_meta("_preview_src_mat_override", src_ov)
@@ -1030,14 +1030,36 @@ func _primary_cta_info() -> Dictionary:
 	return {"action": "create_project", "style": "coral", "icon": "hardhat", "label": "立项筹备"}
 
 
+func _struct_metrics(br: Rect2) -> Dictionary:
+	## Shared by layout and draw. Short windows tighten every band so the quote line keeps its own row.
+	var tight := br.size.y < 216.0
+	var y := br.position.y + (6.0 if tight else 8.0)
+	var fp_h := 26.0 if tight else (32.0 if _is_compact else 36.0)
+	var card_y := y + fp_h + (4.0 if tight else (8.0 if _is_compact else 10.0))
+	var st_y := card_y + (21.0 if tight else (28.0 if _is_compact else 32.0))
+	var st_h := 20.0 if (tight or _is_compact) else 22.0
+	var tg_y := st_y + st_h + (4.0 if tight else (8.0 if _is_compact else 12.0))
+	var tg_h := 20.0 if (tight or _is_compact) else 22.0
+	var card_h := (tg_y + tg_h + 5.0 - card_y) if tight else (88.0 if _is_compact else 104.0)
+	return {
+		"tight": tight, "y": y, "fp_h": fp_h, "card_y": card_y, "card_h": card_h,
+		"title_y": card_y + (15.0 if tight else 19.0), "icon_y": card_y + (5.0 if tight else 9.0),
+		"st_y": st_y, "st_h": st_h, "tg_y": tg_y, "tg_h": tg_h,
+		"row_y": card_y + card_h + (4.0 if tight else (6.0 if _is_compact else 8.0)),
+		"qy": br.end.y - (18.0 if tight else (50.0 if _is_compact else 56.0)),
+		"sb_w": 18.0 if tight else 22.0, "lbl_w": 14.0 if tight else 20.0,
+	}
+
+
 func _layout_structure_tab(br: Rect2) -> void:
 	var ix := br.position.x + 8.0
 	var iw := br.size.x - 16.0
-	var y := br.position.y + 8.0
+	var sm := _struct_metrics(br)
+	var y := float(sm["y"])
 	var gap := 4.0
 
 	# Band 1: 4 Visual Grid-Silhouette Footprint Cards + 1F/2F Floor Selector
-	var fp_h := 32.0 if _is_compact else 36.0
+	var fp_h := float(sm["fp_h"])
 	var fl_w := 34.0 if _is_compact else 40.0
 	var fp_w := floorf((iw - fl_w * 2.0 - gap * 5.0 - 4.0) / 4.0)
 	var is_tent_w := bool(_working_bp.get("is_tent", false))
@@ -1064,8 +1086,7 @@ func _layout_structure_tab(br: Rect2) -> void:
 		)
 
 	# Band 2: Focused Single-Room Card (click rooms directly on left 2D Blueprint!)
-	var card_y := y + fp_h + (8.0 if _is_compact else 10.0)
-	var card_h := 88.0 if _is_compact else 104.0
+	var card_y := float(sm["card_y"])
 	var cx := ix + 8.0
 	var cw := iw - 16.0
 	var r_rooms: Dictionary = _working_bp.get("rooms", {}) as Dictionary
@@ -1073,22 +1094,23 @@ func _layout_structure_tab(br: Rect2) -> void:
 
 	# Remove non-main room pill in top-right of room card
 	if _selected_room != "main" and r_rooms.has(_selected_room):
-		_add_btn(Rect2(cx + cw - 42.0, card_y + 6.0, 42.0, 18.0), "remove_selected_room", _selected_room, "normal", false, "", "拆除")
+		_add_btn(Rect2(cx + cw - 42.0, card_y + (3.0 if sm["tight"] else 6.0), 42.0, 17.0 if sm["tight"] else 18.0), "remove_selected_room", _selected_room, "normal", false, "", "拆除")
 
 	# Width & Depth steppers inside room card
-	var st_y := card_y + (28.0 if _is_compact else 32.0)
-	var st_h := 20.0 if _is_compact else 22.0
-	var sb_w := 22.0
+	var st_y := float(sm["st_y"])
+	var st_h := float(sm["st_h"])
+	var sb_w := float(sm["sb_w"])
+	var lbl_w := float(sm["lbl_w"])
 	var half_c := floorf((cw - 8.0) * 0.5)
-	_add_btn(Rect2(cx + 20.0, st_y, sb_w, st_h), "resize_room", ["w", -1.0], "normal", false, "", "-")
+	_add_btn(Rect2(cx + lbl_w, st_y, sb_w, st_h), "resize_room", ["w", -1.0], "normal", false, "", "-")
 	_add_btn(Rect2(cx + half_c - sb_w, st_y, sb_w, st_h), "resize_room", ["w", 1.0], "normal", false, "", "+")
 	var rx2 := cx + half_c + 8.0
-	_add_btn(Rect2(rx2 + 20.0, st_y, sb_w, st_h), "resize_room", ["d", -1.0], "normal", false, "", "-")
+	_add_btn(Rect2(rx2 + lbl_w, st_y, sb_w, st_h), "resize_room", ["d", -1.0], "normal", false, "", "-")
 	_add_btn(Rect2(rx2 + half_c - sb_w, st_y, sb_w, st_h), "resize_room", ["d", 1.0], "normal", false, "", "+")
 
 	# Contextual room toggles row inside card (隔断 / 院门 / 楼梯方向)
-	var tg_y := st_y + st_h + (8.0 if _is_compact else 12.0)
-	var tg_h := 20.0 if _is_compact else 22.0
+	var tg_y := float(sm["tg_y"])
+	var tg_h := float(sm["tg_h"])
 	var part_on := (rd.get("partition") is Dictionary) and bool((rd["partition"] as Dictionary).get("enabled", false))
 	var gdoor_on := bool(rd.get("garden_door", false))
 	var st_side := String(_working_bp.get("stair_side", "right"))
@@ -1106,7 +1128,7 @@ func _layout_structure_tab(br: Rect2) -> void:
 	var ext_d: Dictionary = _working_bp.get("exterior", {}) as Dictionary
 	var wing_m := String(ext_d.get("wing_mode", "none"))
 	var porch_on := bool(ext_d.get("recessed_porch", false))
-	var my_row := card_y + card_h + (6.0 if _is_compact else 8.0)
+	var my_row := float(sm["row_y"])
 	var mw2 := floorf((iw - 6.0) * 0.5)
 	var wing_sty := "locked" if not can_wing else ("mint" if wing_m != "none" else "normal")
 	var porch_sty := "locked" if not can_porch else ("mint" if porch_on else "normal")
@@ -2147,6 +2169,11 @@ func _draw_button_item(f: Font, b: Dictionary) -> void:
 			var cell_s := 4.0 if not _is_compact else 3.0
 			while cell_s > 2.0 and (float(fh) * (cell_s + 1.0) - 1.0 > grid_avail_h or float(fw) * (cell_s + 1.0) - 1.0 > grid_avail_w):
 				cell_s -= 1.0
+			var ink_fp := M.COL_ON_INK if act_b else M.COL_INK_DEEP
+			if r.size.y < 30.0 or float(fh) * (cell_s + 1.0) - 1.0 > grid_avail_h:
+				# Short keys: the silhouette would sit on the label, so the size text carries it alone.
+				M.draw_text(self, f, Vector2(rf.position.x, M.text_baseline_y(rf.position.y, rf.size.y, 12)), String(b["label"]), HORIZONTAL_ALIGNMENT_CENTER, rf.size.x, 12, ink_fp)
+				return
 			var gw := float(fw) * (cell_s + 1.0) - 1.0
 			var gh := float(fh) * (cell_s + 1.0) - 1.0
 			var gx0 := roundf(rf.position.x + (rf.size.x - gw) * 0.5)
@@ -2159,6 +2186,9 @@ func _draw_button_item(f: Font, b: Dictionary) -> void:
 		"floor_card":
 			var rf := M.draw_keycap(self, r, sty, prs, hov)
 			var fl_n := int(b.get("floors", 1))
+			if rf.size.y < 26.0:
+				M.draw_text(self, f, Vector2(rf.position.x, M.text_baseline_y(rf.position.y, rf.size.y, 12)), String(b["label"]), HORIZONTAL_ALIGNMENT_CENTER, rf.size.x, 12, M.COL_ON_INK if act_b else M.COL_INK_DEEP)
+				return
 			var bar_col := Color("#2B5C3F") if act_b else Color("#8C8270")
 			var bx0 := roundf(rf.position.x + (rf.size.x - 14.0) * 0.5)
 			draw_rect(Rect2(bx0, rf.position.y + 8.0, 14.0, 3.0), bar_col, true)
@@ -2291,12 +2321,12 @@ func _draw_floorplan_schematic(f: Font, fr: Rect2, bp: Dictionary) -> void:
 func _draw_structure_info(f: Font, br: Rect2) -> void:
 	var ix := br.position.x + 8.0
 	var iw := br.size.x - 16.0
-	var y := br.position.y + 8.0
-	var fp_h := 32.0 if _is_compact else 36.0
+	var sm := _struct_metrics(br)
+	var tight := bool(sm["tight"])
 
 	# Band 2: Focused Single-Room Cozy Card
-	var card_y := y + fp_h + (8.0 if _is_compact else 10.0)
-	var card_h := 88.0 if _is_compact else 104.0
+	var card_y := float(sm["card_y"])
+	var card_h := float(sm["card_h"])
 	M.draw_cozy_card(self, Rect2(ix, card_y, iw, card_h), Color("#F6F1E4"), Color("#D8CEB9"), Color("#E2DAC8"), 4.0)
 
 	var rms: Dictionary = _working_bp.get("rooms", {}) as Dictionary
@@ -2311,28 +2341,39 @@ func _draw_structure_info(f: Font, br: Rect2) -> void:
 	var cw := iw - 16.0
 	var ic_r := M.get_duotone_icon("arch", 12, false)
 	if ic_r != null:
-		draw_texture(ic_r, Vector2(cx, card_y + 9.0))
-	M.draw_text(self, f, Vector2(cx + 16.0, card_y + 19.0), M.fit_text_px(r_title, cw - 110.0, 12), HORIZONTAL_ALIGNMENT_LEFT, cw - 110.0, 12, M.COL_INK_DEEP, true)
+		draw_texture(ic_r, Vector2(cx, float(sm["icon_y"])))
+	var cap_reserve := 94.0 if _selected_room != "main" else 50.0
+	var title_w := cw - 16.0 - cap_reserve
+	if M.measure_text_px(r_title, 12) > title_w:
+		# The floor is already visible on the blueprint; keep name and area readable instead.
+		r_title = "%s · %dm²" % [String(ROOM_SHORT_ZH.get(_selected_room, "主厅")), rm_area]
+	M.draw_text(self, f, Vector2(cx + 16.0, float(sm["title_y"])), M.fit_text_px(r_title, title_w, 12), HORIZONTAL_ALIGNMENT_LEFT, title_w, 12, M.COL_INK_DEEP, true)
 
 	# Room count chip (only when not overlapped by Remove button)
 	var tier := Blueprint.get_footprint_tier(int(_working_bp["footprint_w"]), int(_working_bp["footprint_h"]))
 	var max_rms := 1 + int(tier.get("max_ground_annexes", 0)) + (1 + int(tier.get("max_2f_annexes", 0)) if int(tier.get("max_floors", 1)) >= 2 else 0) + (1 if bool(tier.get("allow_basement", false)) else 0)
 	var cap_txt := "%d/%d室" % [rms.size(), max_rms]
 	var cap_x := cx + cw - (94.0 if _selected_room != "main" else 48.0)
-	M.draw_text(self, f, Vector2(cap_x, card_y + 19.0), cap_txt, HORIZONTAL_ALIGNMENT_RIGHT, 44.0, 12, M.COL_SCREEN_DIM)
+	M.draw_text(self, f, Vector2(cap_x, float(sm["title_y"])), cap_txt, HORIZONTAL_ALIGNMENT_RIGHT, 44.0, 12, M.COL_SCREEN_DIM)
 
 	# Width & Depth numeric readouts centered between [-] and [+] (1-decimal precision so tier upgrades are crisp!)
-	var st_y := card_y + (28.0 if _is_compact else 32.0)
-	var st_h := 20.0 if _is_compact else 22.0
+	var st_y := float(sm["st_y"])
+	var st_h := float(sm["st_h"])
+	var sb_w := float(sm["sb_w"])
+	var lbl_w := float(sm["lbl_w"])
 	var half_c := floorf((cw - 8.0) * 0.5)
-	M.draw_text(self, f, Vector2(cx, M.text_baseline_y(st_y, st_h, 12)), "宽", HORIZONTAL_ALIGNMENT_LEFT, 18.0, 12, M.COL_SCREEN_DIM)
-	M.draw_text(self, f, Vector2(cx + 42.0, M.text_baseline_y(st_y, st_h, 12)), "%.1fm" % rw_val, HORIZONTAL_ALIGNMENT_CENTER, half_c - 64.0, 12, M.COL_INK_DEEP, true)
+	var val_x := lbl_w + sb_w
+	var val_w := half_c - lbl_w - sb_w * 2.0
+	# Drop the unit before the digits get clipped ("10." looked like a typo).
+	var unit := "m" if val_w >= f.get_string_size("10.4m", HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x + 2.0 else ""
+	M.draw_text(self, f, Vector2(cx, M.text_baseline_y(st_y, st_h, 12)), "宽", HORIZONTAL_ALIGNMENT_LEFT, lbl_w, 12, M.COL_SCREEN_DIM)
+	M.draw_text(self, f, Vector2(cx + val_x, M.text_baseline_y(st_y, st_h, 12)), ("%.1f" % rw_val) + unit, HORIZONTAL_ALIGNMENT_CENTER, val_w, 12, M.COL_INK_DEEP, true)
 	var rx2 := cx + half_c + 8.0
-	M.draw_text(self, f, Vector2(rx2, M.text_baseline_y(st_y, st_h, 12)), "深", HORIZONTAL_ALIGNMENT_LEFT, 18.0, 12, M.COL_SCREEN_DIM)
-	M.draw_text(self, f, Vector2(rx2 + 42.0, M.text_baseline_y(st_y, st_h, 12)), "%.1fm" % rd_val, HORIZONTAL_ALIGNMENT_CENTER, half_c - 64.0, 12, M.COL_INK_DEEP, true)
+	M.draw_text(self, f, Vector2(rx2, M.text_baseline_y(st_y, st_h, 12)), "深", HORIZONTAL_ALIGNMENT_LEFT, lbl_w, 12, M.COL_SCREEN_DIM)
+	M.draw_text(self, f, Vector2(rx2 + val_x, M.text_baseline_y(st_y, st_h, 12)), ("%.1f" % rd_val) + unit, HORIZONTAL_ALIGNMENT_CENTER, val_w, 12, M.COL_INK_DEEP, true)
 
 	# Band 3: Visual Cost + 3D Baked Material Thumbnails Strip!
-	var qy := br.end.y - (50.0 if _is_compact else 56.0)
+	var qy := float(sm["qy"])
 	M.draw_hairline(self, ix, qy - 5.0, iw)
 	var fee := int(_quote_cache.get("fee_bells", 0))
 	var dur := int(_quote_cache.get("duration_sec", 0))
@@ -2341,11 +2382,26 @@ func _draw_structure_info(f: Font, br: Rect2) -> void:
 	var ic_c := M.get_duotone_icon("coin", 12, false)
 	if ic_c != null:
 		draw_texture(ic_c, Vector2(ix, qy + 1.0))
-	M.draw_text(self, f, Vector2(ix + 16.0, qy + 11.0), "%s · %sG" % [ch_zh, IsleWalletScript.format_number(fee)], HORIZONTAL_ALIGNMENT_LEFT, iw * 0.62, 12, M.COL_INK_DEEP, true)
-	M.draw_text(self, f, Vector2(ix + iw * 0.62, qy + 11.0), _format_dur_zh(dur), HORIZONTAL_ALIGNMENT_RIGHT, iw * 0.38, 12, M.COL_ACCENT_TEXT)
+	var mats: Dictionary = _quote_cache.get("materials", {}) as Dictionary if _quote_cache.get("materials") is Dictionary else {}
+	var dur_txt := _format_dur_zh(dur)
+	var dur_w := f.get_string_size(dur_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x + 4.0
+	var quote_txt := "%s · %sG" % [ch_zh, IsleWalletScript.format_number(fee)]
+	if tight:
+		# One line in short windows: change · fee · materials ........ duration
+		var mat_bits: PackedStringArray = []
+		var mk := mats.keys()
+		mk.sort()
+		for mid in mk:
+			mat_bits.append("%s%d" % [String(MAT_SHORT_ZH.get(String(mid), String(mid))), int(mats[mid])])
+		quote_txt += " · " + ("无需建材" if mat_bits.is_empty() else " ".join(mat_bits))
+		var qw := iw - 16.0 - dur_w
+		M.draw_text(self, f, Vector2(ix + 16.0, qy + 11.0), M.fit_text_px(quote_txt, qw, 12), HORIZONTAL_ALIGNMENT_LEFT, qw, 12, M.COL_INK_DEEP, true)
+		M.draw_text(self, f, Vector2(ix + iw - dur_w, qy + 11.0), dur_txt, HORIZONTAL_ALIGNMENT_RIGHT, dur_w, 12, M.COL_ACCENT_TEXT)
+		return
+	M.draw_text(self, f, Vector2(ix + 16.0, qy + 11.0), quote_txt, HORIZONTAL_ALIGNMENT_LEFT, iw * 0.62, 12, M.COL_INK_DEEP, true)
+	M.draw_text(self, f, Vector2(ix + iw * 0.62, qy + 11.0), dur_txt, HORIZONTAL_ALIGNMENT_RIGHT, iw * 0.38, 12, M.COL_ACCENT_TEXT)
 
 	# Material 3D thumbnail chips!
-	var mats: Dictionary = _quote_cache.get("materials", {}) as Dictionary if _quote_cache.get("materials") is Dictionary else {}
 	var chip_y := qy + (20.0 if _is_compact else 24.0)
 	if mats.is_empty():
 		M.draw_text(self, f, Vector2(ix, chip_y + 12.0), "无需建材", HORIZONTAL_ALIGNMENT_LEFT, iw, 12, M.COL_SCREEN_DIM)

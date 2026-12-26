@@ -269,25 +269,22 @@ class _MillenniumPopupMenu extends Control:
 				UI.play_sfx("close", self)
 				accept_event()
 				return
-		_kstate.update(self, event, _collect_hits())
-		if event is InputEventMouseButton and (event as InputEventMouseButton).pressed:
-			var mb := event as InputEventMouseButton
-			if mb.button_index == MOUSE_BUTTON_RIGHT:
+		var clicked := _kstate.update_click(self, event, _collect_hits())
+		if event is InputEventMouseButton:
+			if event.pressed and event.button_index == MOUSE_BUTTON_RIGHT:
 				hide()
 				UI.play_sfx("close", self)
 				accept_event()
-				return
-			if mb.button_index == MOUSE_BUTTON_LEFT:
-				var mp := mb.position
-				for it in _item_rects:
-					if (it["rect"] as Rect2).has_point(mp):
-						var picked := int(it["idx"])
-						hide()
-						UI.play_sfx("press", self)
-						item_selected.emit(picked)
-						accept_event()
-						return
-				hide()
+			elif event.button_index == MOUSE_BUTTON_LEFT:
+				if clicked:
+					for it in _item_rects:
+						if (it.rect as Rect2).has_point(event.position):
+							hide()
+							UI.play_sfx("press", self)
+							item_selected.emit(int(it.idx))
+							break
+				elif event.pressed and _kstate.pressed_id.is_empty():
+					hide()
 				accept_event()
 
 	func _draw() -> void:
@@ -402,56 +399,30 @@ class _StageOverlay extends Control:
 		if owner_studio == null:
 			return
 		_compute_hits()
-		if ev is InputEventMouseMotion:
-			var mm := ev as InputEventMouseMotion
-			var over := ""
-			for k: String in hits:
-				if (hits[k] as Rect2).has_point(mm.position):
-					over = k
-					break
-			if over != kstate.hover_id:
-				kstate.hover_id = over
-				mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND if not over.is_empty() else Control.CURSOR_ARROW
-				queue_redraw()
+		var clicked := kstate.update_click(self, ev, hits)
+		if not (ev is InputEventMouseButton and ev.button_index == MOUSE_BUTTON_LEFT):
 			return
-		if ev is InputEventMouseButton:
-			var mb := ev as InputEventMouseButton
-			if mb.button_index != MOUSE_BUTTON_LEFT:
-				return
-			var hit_k := ""
-			for k: String in hits:
-				if (hits[k] as Rect2).has_point(mb.position):
-					hit_k = k
-					break
-			if hit_k.is_empty():
-				if not mb.pressed and not kstate.pressed_id.is_empty():
-					kstate.pressed_id = ""
-					queue_redraw()
-				return
-			if mb.pressed:
-				kstate.pressed_id = hit_k
-				queue_redraw()
-				accept_event()
-				return
-			var was_k := kstate.pressed_id
-			kstate.pressed_id = ""
-			queue_redraw()
-			if was_k == hit_k:
+		for key in hits:
+			if not (hits[key] as Rect2).has_point(ev.position):
+				continue
+			accept_event()
+			if clicked:
 				ValleyPocketUiTheme.play_sfx("press", self)
-				match hit_k:
+				match key:
 					"zoom":
 						owner_studio.call("_toggle_zoom")
 					"render":
 						owner_studio.call("_toggle_render_mode")
 					"draw_toggle":
 						owner_studio.call("_set_model_draw", not bool(owner_studio.get("_model_draw")))
-			accept_event()
+			return
 
 
 # =============================================================================
 # Visual-First Millennium Styling Canvas (基础 / 发型 / 穿搭)
 # =============================================================================
 class _StudioStyleCanvas extends Control:
+	const GLASSES := {"glasses_round": "圆框镜", "glasses_sunglasses": "墨镜", "glasses_half_rim": "半框镜", "glasses_monocle": "单片镜"}
 	var owner_studio: PanelContainer = null
 	var kstate: M.KeycapState = M.KeycapState.new()
 	var items: Array[Dictionary] = [] # [{id, rect, kind, payload, ...}]
@@ -493,10 +464,11 @@ class _StudioStyleCanvas extends Control:
 	func _layout_base_tab(ix: float, iy: float, iw: float, ih: float) -> void:
 		var compact_h := ih < 252.0
 		var lbl_w := 44.0 if iw >= 350.0 else 40.0
-		var sec_gap := 8.0 if compact_h else 12.0
-		var row_gap := 8.0 if compact_h else 12.0
-		var row_h := clampf(floorf((ih - sec_gap * 2.0 - row_gap * 2.0 - 20.0) / 5.0), 24.0, 34.0)
-		var total_h := row_h * 5.0 + sec_gap * 2.0 + row_gap * 2.0 + 16.0
+		var sec_gap := 4.0 if ih < 175.0 else (8.0 if compact_h else 12.0)
+		var row_gap := sec_gap
+		var gaps := sec_gap * 4.0 + row_gap * 2.0
+		var row_h := clampf(floorf((ih - gaps) / 5.0), 20.0, 34.0)
+		var total_h := row_h * 5.0 + gaps
 		var y := iy + maxf(0.0, floorf((ih - total_h) * 0.45))
 
 		# Band 1: Head-to-Body Ratio (1:1.00 .. 1:1.25)
@@ -652,13 +624,12 @@ class _StudioStyleCanvas extends Control:
 			var cr := Rect2(gx + float(c_i) * (cw + gap_x), gy + float(r_i) * (ch + gap_y), cw, ch)
 			_add_item("card_%s_%d" % [slot, opt_idx], cr, "style_card", [slot, opt_idx], {"slot": slot, "idx": opt_idx, "is_hair": is_hair})
 		var pag_r := Rect2(gx, gy + gh + 4.0, gw, pag_h)
-		var show_w_hint := (not is_hair) and bool(owner_studio.get("_starter_only"))
 		if total_pages > 1:
 			var compact_pag := gw < 360.0
 			var btn_w := 22.0 if compact_pag else 28.0
 			var mid_w := 48.0 if compact_pag else 58.0
 			var tot_w := btn_w * 2.0 + mid_w + 8.0
-			var px0 := roundf(pag_r.end.x - tot_w) if show_w_hint else roundf(pag_r.position.x + (pag_r.size.x - tot_w) * 0.5)
+			var px0 := roundf(pag_r.end.x - tot_w)
 			var draw_pag_r := Rect2(px0, pag_r.position.y, tot_w, pag_h)
 			_add_item("pag_prev", Rect2(px0, pag_r.position.y, btn_w, pag_h), "grid_page", -1, {"is_hair": is_hair, "pag_rect": pag_r, "draw_pag_rect": draw_pag_r, "compact_pag": compact_pag, "page": pg, "total": total_pages})
 			_add_item("pag_next", Rect2(px0 + btn_w + 4.0 + mid_w + 4.0, pag_r.position.y, btn_w, pag_h), "grid_page", 1, {"is_hair": is_hair, "pag_rect": pag_r, "draw_pag_rect": draw_pag_r, "compact_pag": compact_pag, "page": pg, "total": total_pages})
@@ -822,6 +793,20 @@ class _StudioStyleCanvas extends Control:
 		# Tab 1 (发型) & Tab 2 (穿搭)
 		var active_slot := String(owner_studio.get("_hair_slot")) if tab_i == 1 else String(owner_studio.get("_wardrobe_slot"))
 		var pag_drawn := false
+		var options: Array = P.OPTIONS[active_slot]
+		var chosen := int(bk.settings.get(active_slot, 0))
+		var caption := String(options[chosen]) if chosen >= 0 and chosen < options.size() else ""
+		var hovering_style := false
+		if active_slot == "pin" and chosen >= 2:
+			caption = GLASSES.get(bk.glasses_id, caption)
+		for item in items:
+			if kstate.is_hovered(item.id):
+				hovering_style = item.kind in ["style_card", "pin_glasses"]
+				if item.kind == "style_card":
+					caption = options[item.idx]
+				elif item.kind == "pin_glasses":
+					caption = GLASSES.get(item.payload, "眼镜")
+				break
 		for it in items:
 			var id := String(it["id"])
 			var kind := String(it["kind"])
@@ -864,22 +849,18 @@ class _StudioStyleCanvas extends Control:
 					var is_gl_sel := (int(bk.settings.get("pin", 0)) >= 2 and bk.glasses_id == gl_gid)
 					var face_g := M.draw_keycap(self, r, "mint" if is_gl_sel else "normal", prs, hov)
 					var gname_y := face_g.end.y - 4.0
-					var gthumb_h := maxf(16.0, (gname_y - 11.0) - (face_g.position.y + 1.0))
+					var inline_name := r.size.y >= 44.0 and r.size.x >= 66.0
+					var gthumb_h := face_g.size.y - (16.0 if inline_name else 2.0)
 					var gthumb_r := Rect2(face_g.position.x + 2.0, face_g.position.y + 1.0, face_g.size.x - 4.0, gthumb_h)
 					var gtex := Thumbs.get_wardrobe_thumb("pin", 2, "", bk.clip_id, bk.clip_dye, gl_gid)
 					if gtex != null:
 						var gtsz := minf(gthumb_r.size.x, gthumb_r.size.y)
 						draw_texture_rect(gtex, Rect2(roundf(gthumb_r.position.x + (gthumb_r.size.x - gtsz) * 0.5), roundf(gthumb_r.position.y + (gthumb_r.size.y - gtsz) * 0.5), gtsz, gtsz), false)
 					if is_gl_sel:
-						M.draw_led(self, Vector2(face_g.end.x - 8.0, face_g.position.y + 2.0), true)
 						M.draw_focus_brackets(self, r, phase_s, M.COL_HOT)
-					var gl_lbl_map := {
-						"glasses_round": "圆框镜",
-						"glasses_sunglasses": "墨镜",
-						"glasses_half_rim": "半框镜",
-						"glasses_monocle": "单片镜",
-					}
-					var gl_lbl := String(gl_lbl_map.get(gl_gid, "眼镜"))
+					if not inline_name:
+						continue
+					var gl_lbl := String(GLASSES.get(gl_gid, "眼镜"))
 					M.draw_text(self, f, Vector2(face_g.position.x + 2.0, gname_y), M.fit_text_px(gl_lbl, face_g.size.x - 4.0, 12), HORIZONTAL_ALIGNMENT_CENTER, face_g.size.x - 4.0, 12, M.COL_ON_INK if is_gl_sel else M.COL_INK_DEEP)
 				"ward_sub":
 					var sl := String(it["payload"])
@@ -893,7 +874,8 @@ class _StudioStyleCanvas extends Control:
 					var is_sel := int(bk.settings.get(sl, -1)) == idx
 					var face := M.draw_keycap(self, r, "mint" if is_sel else "normal", prs, hov)
 					var name_y := face.end.y - 4.0
-					var thumb_avail_h := maxf(16.0, (name_y - 11.0) - (face.position.y + 1.0))
+					var inline_name := r.size.y >= 44.0 and r.size.x >= 66.0
+					var thumb_avail_h := face.size.y - (16.0 if inline_name else 2.0)
 					var thumb_rect := Rect2(face.position.x + 2.0, face.position.y + 1.0, face.size.x - 4.0, thumb_avail_h)
 					if Thumbs.is_empty_style(sl, idx):
 						var ic_e := M.get_duotone_icon("close", 12, true)
@@ -910,8 +892,9 @@ class _StudioStyleCanvas extends Control:
 							var tsz := minf(thumb_rect.size.x, thumb_rect.size.y)
 							draw_texture_rect(tex, Rect2(roundf(thumb_rect.position.x + (thumb_rect.size.x - tsz) * 0.5), roundf(thumb_rect.position.y + (thumb_rect.size.y - tsz) * 0.5), tsz, tsz), false)
 					if is_sel:
-						M.draw_led(self, Vector2(face.end.x - 8.0, face.position.y + 2.0), true)
 						M.draw_focus_brackets(self, r, phase_s, M.COL_HOT)
+					if not inline_name:
+						continue
 					var opts: Array = P.OPTIONS.get(sl, []) as Array
 					var opt_name := String(opts[idx]) if idx >= 0 and idx < opts.size() else ""
 					var lbl_w := face.size.x - 2.0
@@ -931,11 +914,9 @@ class _StudioStyleCanvas extends Control:
 						var tot_i := int(it["total"])
 						if tot_i > 1:
 							M.draw_pagination_bar(self, dpr, pg_i, tot_i, compact_pag, kstate)
-						if tab_i == 2 and bool(owner_studio.get("_starter_only")):
-							var hint_w := (dpr.position.x - pr.position.x - 8.0) if tot_i > 1 else pr.size.x
-							if hint_w >= 88.0:
-								var w_hint := "全服饰选搭 · 全部款式可用" if bool(owner_studio.get("_allow_full_wardrobe")) else "仅显示已拥有款式"
-								M.draw_text(self, f, Vector2(pr.position.x, M.text_baseline_y(pr.position.y, pr.size.y, 12)), M.fit_text_px(w_hint, hint_w, 12), HORIZONTAL_ALIGNMENT_LEFT, hint_w, 12, M.COL_ACCENT_TEXT if bool(owner_studio.get("_allow_full_wardrobe")) else M.COL_SCREEN_DIM)
+						var hint_w := (dpr.position.x - pr.position.x - 8.0) if tot_i > 1 else pr.size.x
+						var text := caption if hovering_style else "已选 · %s" % caption
+						M.draw_text(self, f, Vector2(pr.position.x, M.text_baseline_y(pr.position.y, pr.size.y, 12)), M.fit_text_px(text, hint_w, 12), HORIZONTAL_ALIGNMENT_LEFT, hint_w, 12, M.COL_SCREEN_INK)
 
 	func _gui_input(ev: InputEvent) -> void:
 		if owner_studio == null:
@@ -950,16 +931,12 @@ class _StudioStyleCanvas extends Control:
 					owner_studio.call("_step_grid_page", tab_i == 1, d)
 					accept_event()
 					return
-		var prev_pressed := kstate.pressed_id
-		kstate.update(self, ev, hit_map)
-		if ev is InputEventMouseButton:
-			var mb2 := ev as InputEventMouseButton
-			if mb2.button_index == MOUSE_BUTTON_LEFT and not mb2.pressed and not prev_pressed.is_empty():
-				for it in items:
-					if String(it["id"]) == prev_pressed and (it["rect"] as Rect2).has_point(mb2.position):
-						_activate_item(it)
-						accept_event()
-						return
+		if kstate.update_click(self, ev, hit_map):
+			for it in items:
+				if hit_map.has(it.id) and (it.rect as Rect2).has_point(ev.position):
+					_activate_item(it)
+					accept_event()
+					return
 
 	func _activate_item(it: Dictionary) -> void:
 		var kind := String(it["kind"])
@@ -1146,7 +1123,7 @@ class _StudioPaintPanel extends Control:
 		var ix := pad
 		var iw := size.x - pad * 2.0
 		var y := pad
-		var row_h := 21.0 if size.y < 260.0 else 23.0
+		var row_h := 18.0 if size.y < 180.0 else (21.0 if size.y < 260.0 else 23.0)
 		var lay: String = String(owner_studio.get("_layer"))
 		var bk: Book = owner_studio.get("book") as Book
 
@@ -1158,13 +1135,11 @@ class _StudioPaintPanel extends Control:
 		for li in range(active_layers.size()):
 			var lk: String = String(active_layers[li])
 			var lbl := String(P.TITLES[lk])
-			if l_w < 34.0:
-				lbl = lbl.left(1)
 			_add_item("lay_%s" % lk, Rect2(ix + float(li) * (l_w + l_gap), y, l_w, row_h), "layer", lk, {"label": lbl})
 		y += row_h + 4.0
 
 		# Row 2: Contextual Sub-region Controls + Right Solo/Clear (40px guarantees crisp 2 CJK chars at 540x360!)
-		var act_w := 40.0 if iw < 380.0 else 44.0
+		var act_w := 34.0 if iw < 280.0 else (40.0 if iw < 380.0 else 44.0)
 		var clr_r := Rect2(ix + iw - act_w, y, act_w, row_h)
 		var solo_r := Rect2(clr_r.position.x - act_w - 3.0, y, act_w, row_h)
 		_add_item("p_solo", solo_r, "solo", null, {"label": "单独"})
@@ -1173,7 +1148,7 @@ class _StudioPaintPanel extends Control:
 
 		if lay == "face":
 			var expr_names: Array[String] = ["睁眼", "闭眼", "眨眼", "同步"]
-			var bw := clampf(floorf((sub_max_w - 9.0) / 4.0), 39.0, 44.0)
+			var bw := clampf(floorf((sub_max_w - 9.0) / 4.0), 34.0, 44.0)
 			for ei in range(3):
 				_add_item("f_expr_%d" % ei, Rect2(ix + float(ei) * (bw + 3.0), y, bw, row_h), "f_expr", ei, {"label": expr_names[ei]})
 			_add_item("f_both", Rect2(ix + 3.0 * (bw + 3.0), y, bw, row_h), "f_both", null, {"label": expr_names[3]})
@@ -1193,19 +1168,23 @@ class _StudioPaintPanel extends Control:
 				_add_item("p_side_%d" % si, Rect2(sx0 + float(si) * (side_w + 2.0), y, side_w, row_h), "side", si, {"label": SIDE_SHORT[si]})
 		y += row_h + 5.0
 
-		# Body Split: Left 2D Board | Right Tools Sidebar
-		var body_h := (size.y - pad) - y
-		var tools_w := clampf(floorf(iw * 0.36), 112.0, 146.0)
-		var board_w := maxf(80.0, iw - tools_w - 6.0)
+		# On short screens keep the palette beside the tools, including all five recent colors.
+		var body_h := size.y - pad - y
+		var beside := body_h < 176.0
+		var tools_w := clampf(floorf(iw * 0.36), 92.0, 112.0) if beside else clampf(floorf(iw * 0.36), 112.0, 146.0)
+		var palette_w := minf(104.0, iw - tools_w - 96.0 - 2 * M.SP_4) if beside else tools_w
+		var board_w := iw - tools_w - M.SP_4
+		if beside:
+			board_w -= palette_w + M.SP_4
 		if board != null:
 			board.position = Vector2(ix, y)
-			board.size = Vector2(board_w, maxf(64.0, body_h))
+			board.size = Vector2(board_w, body_h)
 			board.recalc_bounds(owner_studio.get("_uv"))
 
-		var tx := ix + board_w + 6.0
+		var tx := ix + board_w + M.SP_4
 		var ty := y
-		var th := 20.0 if body_h < 200.0 else 22.0
-		var tgap := 3.0
+		var tgap := 2.0 if body_h < 120.0 else 3.0
+		var th := minf(20.0 if body_h < 200.0 else 22.0, floorf((body_h - 4.0 * tgap - 1.0) / 5.0))
 		var half_tw := floorf((tools_w - tgap) * 0.5)
 		# 2x2 Tools
 		for ti in range(4):
@@ -1223,25 +1202,26 @@ class _StudioPaintPanel extends Control:
 		_add_item("p_grid", Rect2(tx + half_tw + tgap, ty, half_tw, th), "grid", null, {"label": "网格"})
 		ty += th + tgap + 1.0
 		# Bespoke Millennium Custom Brush Color Button (replaces Godot default ColorPickerButton!)
-		var pick_h := 20.0 if body_h < 200.0 else 22.0
+		var pick_h := th
 		_add_item("p_color", Rect2(tx, ty, tools_w, pick_h), "custom_brush", null)
 		ty += pick_h + tgap + 1.0
-		# 5x4 Palette Swatches + Optional 1x5 Recent Swatches
+		if beside:
+			tx += tools_w + M.SP_4
+			ty = y
 		var rec_arr: Array = owner_studio.get("_recent") as Array
-		var has_rec := not rec_arr.is_empty()
-		var sw_rows := 5 if has_rec else 4
-		var rem_h := maxf(40.0, (y + body_h) - ty)
-		var sw_gap := 2.0 if rem_h < 88.0 else 3.0
-		var sw_w := floorf((tools_w - sw_gap * 4.0) / 5.0)
-		var sw_h := clampf(floorf((rem_h - sw_gap * float(sw_rows - 1)) / float(sw_rows)), 10.0, 20.0)
+		var cols := 4 if palette_w < 74.0 else 5
+		var rows := 20 / cols
+		var rem_h := y + body_h - ty
+		var sw_gap := 2.0 if rem_h < 88.0 or cols == 4 else 3.0
+		var sw_w := floorf((palette_w - sw_gap * (cols - 1)) / cols)
+		var sw_h := minf(20.0, floorf((rem_h - sw_gap * (rows - 1) - M.SP_4) / (rows + 1)))
 		for ci in range(20):
-			var r_i := ci / 5
-			var c_i := ci % 5
-			_add_item("chip_%d" % ci, Rect2(tx + float(c_i) * (sw_w + sw_gap), ty + float(r_i) * (sw_h + sw_gap), sw_w, sw_h), "chip", ci)
-		if has_rec:
-			var ry_rec := ty + 4.0 * (sw_h + sw_gap)
-			for qi in range(mini(5, rec_arr.size())):
-				_add_item("rec_%d" % qi, Rect2(tx + float(qi) * (sw_w + sw_gap), ry_rec, sw_w, sw_h), "recent", qi)
+			var r := Rect2(tx + (ci % cols) * (sw_w + sw_gap), ty + (ci / cols) * (sw_h + sw_gap), sw_w, sw_h)
+			_add_item("chip_%d" % ci, r, "chip", ci)
+		var rec_y := ty + rows * (sw_h + sw_gap) - sw_gap + M.SP_4
+		var rec_w := floorf((palette_w - sw_gap * 4) / 5.0)
+		for qi in range(mini(5, rec_arr.size())):
+			_add_item("rec_%d" % qi, Rect2(tx + qi * (rec_w + sw_gap), rec_y, rec_w, sw_h), "recent", qi)
 
 	func _draw_mini_swatch(r: Rect2, c: Color, selected: bool, hovered: bool) -> void:
 		var rim := M.COL_HOT if selected else (M.COL_INK_DEEP if hovered else M.COL_LINE)
@@ -1263,6 +1243,7 @@ class _StudioPaintPanel extends Control:
 		var is_solo := bool(owner_studio.get("_solo"))
 		var bk: Book = owner_studio.get("book") as Book
 		var act: Actor = owner_studio.get("actor") as Actor
+		var f := M.get_body_font()
 		var pal: Array = owner_studio.get("_palette_colors") as Array
 		var rec: Array = owner_studio.get("_recent") as Array
 
@@ -1274,7 +1255,9 @@ class _StudioPaintPanel extends Control:
 			var prs := kstate.is_pressed(id)
 			match kind:
 				"layer":
-					M.draw_icon_keycap(self, r, "", String(it["label"]), "mint" if String(it["payload"]) == lay else "normal", prs, hov)
+					var active := String(it["payload"]) == lay
+					var face := M.draw_keycap(self, r, "mint" if active else "normal", prs, hov)
+					M.draw_text(self, f, Vector2(face.position.x, M.text_baseline_y(face.position.y, face.size.y, 12)), String(it["label"]), HORIZONTAL_ALIGNMENT_CENTER, face.size.x, 12, M.COL_ON_INK if active else M.COL_INK_DEEP)
 				"solo":
 					M.draw_icon_keycap(self, r, "", String(it["label"]), "mint" if is_solo else "normal", prs, hov)
 				"clear":
@@ -1314,7 +1297,7 @@ class _StudioPaintPanel extends Control:
 					var hex_s := "#" + cur_brush.to_html(false).to_upper()
 					var hx := sw_r.end.x + 4.0
 					var hw := maxf(24.0, prx - hx - 3.0)
-					M.draw_text(self, M.get_body_font(), Vector2(hx, M.text_baseline_y(face_c.position.y, face_c.size.y, 12)), M.fit_text_px(hex_s, hw, 12), HORIZONTAL_ALIGNMENT_LEFT, hw, 12, M.COL_INK_DEEP)
+					M.draw_text(self, f, Vector2(hx, M.text_baseline_y(face_c.position.y, face_c.size.y, 12)), M.fit_text_px(hex_s, hw, 12), HORIZONTAL_ALIGNMENT_LEFT, hw, 12, M.COL_INK_DEEP)
 				"chip":
 					var ci := int(it["payload"])
 					if ci < pal.size():
@@ -1329,16 +1312,12 @@ class _StudioPaintPanel extends Control:
 	func _gui_input(ev: InputEvent) -> void:
 		if owner_studio == null or not visible:
 			return
-		var prev_p := kstate.pressed_id
-		kstate.update(self, ev, hit_map)
-		if ev is InputEventMouseButton:
-			var mb := ev as InputEventMouseButton
-			if mb.button_index == MOUSE_BUTTON_LEFT and not mb.pressed and not prev_p.is_empty():
-				for it in items:
-					if String(it["id"]) == prev_p and (it["rect"] as Rect2).has_point(mb.position):
-						_activate(it)
-						accept_event()
-						return
+		if kstate.update_click(self, ev, hit_map):
+			for it in items:
+				if hit_map.has(it.id) and (it.rect as Rect2).has_point(ev.position):
+					_activate(it)
+					accept_event()
+					return
 
 	func _activate(it: Dictionary) -> void:
 		var kind := String(it["kind"])
@@ -1435,12 +1414,9 @@ func _context_title() -> String:
 
 
 func _context_hint() -> String:
-	match _source_tag:
-		"onboarding": return "开发全服饰 · 可选用全部款式与配色" if _allow_full_wardrobe else "入住后可随时在梳妆台修改"
-		"vanity": return "调整头身比、五官与发型妆容"
-		"hero": return "开发全服饰 · 自由搭配全部外形与穿搭" if _allow_full_wardrobe else "调整头身比、五官与发型妆容"
-		"manager": return "可自由搭配全套造型"
-		_: return ""
+	if _source_tag == "onboarding":
+		return "全服饰选搭" if _allow_full_wardrobe else "初始衣橱"
+	return ""
 
 
 func _draw() -> void:
@@ -1465,7 +1441,7 @@ func _draw() -> void:
 	M.draw_text(self, f, Vector2(tx, M.text_baseline_y(pad, hdr_h, 12)), M.fit_text_px(title, maxf(64.0, right_lim - tx), 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
 	var hint := _context_hint()
 	var hint_x := tx + title_w + 10.0
-	if not hint.is_empty() and right_lim - hint_x >= 96.0:
+	if not hint.is_empty() and right_lim - hint_x >= M.measure_text_px(hint, 12):
 		M.draw_text(self, f, Vector2(hint_x, M.text_baseline_y(pad, hdr_h, 12)), M.fit_text_px(hint, right_lim - hint_x, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
 	var groove_y := roundf(pad + hdr_h + 3.0)
 	M.draw_engraved_groove(self, pad, groove_y, size.x - pad * 2.0)
@@ -1678,8 +1654,8 @@ func adapt_to_viewport(win_sz: Vector2) -> void:
 	_is_compact = (tier < 2)
 
 	var pad_outer := 12.0 if _is_compact else 20.0
-	var max_hw: float = maxf(240.0, floorf((win_sz.x - pad_outer) * 0.5))
-	var max_hh: float = maxf(160.0, floorf((win_sz.y - pad_outer) * 0.5))
+	var max_hw: float = maxf(212.0, floorf((win_sz.x - pad_outer) * 0.5))
+	var max_hh: float = maxf(126.0, floorf((win_sz.y - pad_outer) * 0.5))
 	var target_hw := 324.0 if _is_compact else 470.0
 	var target_hh := 201.0 if _is_compact else 315.0
 	var half_w: float = minf(target_hw, max_hw)
@@ -1726,7 +1702,9 @@ func adapt_to_viewport(win_sz: Vector2) -> void:
 
 	if _body_row != null:
 		_body_row.add_theme_constant_override("separation", 8 if tier == 0 else (12 if tier == 1 else 16))
-	var left_w := 168.0 if panel_w < 580.0 else (212.0 if panel_w < 740.0 else 304.0)
+	var left_w := 212.0 if panel_w < 740.0 else 304.0
+	if panel_w < 580.0:
+		left_w = 148.0 if panel_w < 520.0 else 168.0
 	if _left_col != null:
 		_left_col.custom_minimum_size.x = left_w
 		_left_col.add_theme_constant_override("separation", 4 if _is_compact else 8)
@@ -1987,7 +1965,7 @@ func _set_tab(ti: int) -> void:
 	if _paint_page != null:
 		_paint_page.visible = (_right_mode == 1)
 	if prev != _tab_idx:
-		_tab_anim_t = 1.0 if DisplayServer.get_name() == "headless" else 0.0
+		_tab_anim_t = 1.0 if DisplayServer.get_name() == "headless" or IsleMotionScript.is_reduced_motion() else 0.0
 		ValleyPocketUiTheme.play_sfx("tab", self)
 		_auto_frame_for_current_tab()
 	if _right_mode == 1 and _board != null:
@@ -2040,7 +2018,7 @@ func _select_hair_subtab(sl: String) -> void:
 		return
 	_hair_slot = sl
 	_hair_page = _page_for_current_selection(sl)
-	_tab_anim_t = 1.0 if DisplayServer.get_name() == "headless" else 0.0
+	_tab_anim_t = 1.0 if DisplayServer.get_name() == "headless" or IsleMotionScript.is_reduced_motion() else 0.0
 	_auto_frame_hair_slot(sl)
 	_sync_all_ui()
 
@@ -2050,7 +2028,7 @@ func _select_wardrobe_subtab(sl: String) -> void:
 		return
 	_wardrobe_slot = sl
 	_wardrobe_page = _page_for_current_selection(sl)
-	_tab_anim_t = 1.0 if DisplayServer.get_name() == "headless" else 0.0
+	_tab_anim_t = 1.0 if DisplayServer.get_name() == "headless" or IsleMotionScript.is_reduced_motion() else 0.0
 	_auto_frame_wardrobe_slot(sl)
 	_sync_all_ui()
 
@@ -2086,7 +2064,7 @@ func _process(delta: float) -> void:
 	if _tab_anim_t < IsleMotionScript.TAB_SWITCH_DUR_S:
 		_tab_anim_t += delta
 		dirty_style = true
-	if _right_mode == 0 and DisplayServer.get_name() != "headless":
+	if _right_mode == 0 and DisplayServer.get_name() != "headless" and not IsleMotionScript.is_reduced_motion():
 		var prev_p := _focus_phase
 		_focus_phase = fmod(_focus_phase + delta, 16.0)
 		if int(floorf(prev_p * 6.0)) != int(floorf(_focus_phase * 6.0)):
@@ -2135,7 +2113,7 @@ func _focus_camera_zone(zone: String, target_yaw_deg: float, animate: bool) -> v
 	var tgt := _zone_target_framing(zone)
 	if _focus_tween != null:
 		_focus_tween.kill()
-	if animate and is_inside_tree() and DisplayServer.get_name() != "headless":
+	if animate and is_inside_tree() and DisplayServer.get_name() != "headless" and not IsleMotionScript.is_reduced_motion():
 		_focus_tween = create_tween().set_parallel(true).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
 		_focus_tween.tween_method(_set_cam_focus_y, _cam_focus_y, tgt.x, 0.24)
 		_focus_tween.tween_method(_set_cam_detail_dist, _cam_detail_dist, tgt.y, 0.24)
@@ -2232,7 +2210,7 @@ func _orient(deg: float) -> void:
 func _rotate_to(deg: float, animate: bool) -> void:
 	if _turn_tween != null:
 		_turn_tween.kill()
-	if animate and is_inside_tree() and DisplayServer.get_name() != "headless":
+	if animate and is_inside_tree() and DisplayServer.get_name() != "headless" and not IsleMotionScript.is_reduced_motion():
 		_turn_tween = create_tween()
 		_turn_tween.tween_method(_orient, _yaw, _yaw + wrapf(deg - _yaw, -180.0, 180.0), 0.18).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
 	else:

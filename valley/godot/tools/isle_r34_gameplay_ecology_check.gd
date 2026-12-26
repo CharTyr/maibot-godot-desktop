@@ -322,6 +322,56 @@ func _test_item_12_pocket_outside_drop(k: IsleKernelScript) -> void:
 		emitted.append({"action": act, "slot": sidx, "extra": extra})
 	)
 
+	pm.set_anchors_preset(Control.PRESET_TOP_LEFT)
+	pm.size = Vector2(440, 276)
+	for capacity in [20, 30, 40]:
+		k.pockets.setup(k.db, capacity)
+		pm._compute_layout()
+		var panel := pm._panel_rect
+		var fits := Rect2(Vector2.ZERO, pm.size).encloses(panel) and panel.encloses(pm._close_btn.get_rect()) and panel.encloses(pm._sort_btn.get_rect())
+		for slot in pm._slot_rects:
+			fits = fits and panel.encloses(slot) and not slot.intersects(pm._bells_bar_rect) and not slot.intersects(pm._close_btn.get_rect())
+		_assert(fits and pm._slot_rects.size() == capacity, "440x276 pocket fits %d slots and controls" % capacity)
+	k.pockets.add_item("fruit_apple", 8)
+	pm._open_slot_popover(0)
+	var send := func(pt: Vector2, down: bool, canceled: bool = false) -> void:
+		var ev := InputEventMouseButton.new()
+		ev.button_index = MOUSE_BUTTON_LEFT
+		ev.position = pt
+		ev.pressed = down
+		ev.canceled = canceled
+		pm._gui_input(ev)
+	var drop_pt: Vector2 = pm._popover_btn_rects.back().get_center()
+	send.call(drop_pt, true)
+	_assert(emitted.is_empty() and pm._popover_open, "press alone does not drop an item")
+	send.call(pm._popover_btn_rects[0].get_center(), false)
+	_assert(emitted.is_empty() and pm._popover_open, "release on a different action cancels")
+	send.call(drop_pt, true)
+	send.call(drop_pt, false, true)
+	_assert(emitted.is_empty() and pm._popover_open, "canceled pointer leaves item intact")
+	send.call(drop_pt, true)
+	send.call(drop_pt, false)
+	_assert(emitted.size() == 1 and emitted[0].action == "drop", "matching release emits one drop", emitted)
+	emitted.clear()
+	pm._open_split_popover(0)
+	var plus: Vector2 = pm._split_btn_rects.plus.get_center()
+	var confirm: Vector2 = pm._split_btn_rects.confirm.get_center()
+	send.call(plus, true)
+	send.call(plus, false)
+	send.call(confirm, true)
+	send.call(plus, false)
+	_assert(pm._split_qty == 5 and emitted.is_empty(), "leaving confirm preserves the split amount")
+	send.call(confirm, true)
+	send.call(confirm, false)
+	_assert(emitted.size() == 1 and emitted[0].action == "split_slot" and emitted[0].extra.qty == 5, "split confirms once at the chosen quantity", emitted)
+	emitted.clear()
+	var purse := pm._bells_bar_rect.get_center()
+	send.call(purse, true)
+	send.call(purse, false)
+	_assert(pm._bells_pop_open, "matching purse release opens money bag menu")
+	pm._close_popovers()
+	pm.size = Vector2(1320, 828)
+
 	# Prepare test slots: normal wood, locked stone, key item harbor_pass
 	k.pockets.reset_fresh(20)
 	k.pockets.add_item("wood_normal", 2) # slot 0

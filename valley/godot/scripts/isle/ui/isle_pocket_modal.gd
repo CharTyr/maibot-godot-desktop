@@ -101,8 +101,8 @@ func _ready() -> void:
 
 func _on_resized() -> void:
 	if is_open:
-		if _popover_open or _bells_pop_open or _split_pop_open:
-			_close_popovers()
+		_reset_drag()
+		_close_popovers()
 		_layout_dirty = true
 		_compute_layout()
 		queue_redraw()
@@ -131,8 +131,8 @@ func open_modal() -> void:
 	is_open = true
 	visible = true
 	_selected_slot = -1
+	_hover_slot = -1
 	_reset_drag()
-	_kstate.reset(self)
 	_close_popovers()
 	_layout_dirty = true
 	_compute_layout()
@@ -147,7 +147,6 @@ func close_modal() -> void:
 	is_open = false
 	_reset_drag()
 	_close_popovers()
-	_kstate.reset(self)
 	IsleMotionScript.animate_modal_close(self, func() -> void:
 		closed.emit()
 	)
@@ -189,6 +188,7 @@ func _reset_drag() -> void:
 
 
 func _close_popovers() -> void:
+	_kstate.reset(self)
 	_popover_open = false
 	_popover_actions.clear()
 	_popover_btn_rects.clear()
@@ -204,7 +204,7 @@ func _close_popovers() -> void:
 
 func _start_popover_pop(anchor: Vector2) -> void:
 	_pop_anchor = anchor
-	if DisplayServer.get_name() == "headless":
+	if DisplayServer.get_name() == "headless" or IsleMotionScript.is_reduced_motion():
 		_pop_elapsed = 1.0
 		_pop_animating = false
 		set_process(false)
@@ -219,10 +219,7 @@ func _process(delta: float) -> void:
 		set_process(false)
 		return
 	_pop_elapsed += delta
-	var item_cnt := _popover_actions.size() if _popover_open else (_bells_btn_rects.size() if _bells_pop_open else 1)
-	var stagger_s := 0.018 if _popover_open else (0.020 if _bells_pop_open else 0.0)
-	var max_dur := IsleMotionScript.POPOVER_DUR_S + (0.0 if IsleMotionScript.is_reduced_motion() else float(maxi(0, item_cnt - 1)) * stagger_s + 0.02)
-	if _pop_elapsed >= max_dur:
+	if _pop_elapsed >= IsleMotionScript.POPOVER_DUR_S:
 		_pop_animating = false
 		set_process(false)
 	queue_redraw()
@@ -268,25 +265,29 @@ func _compute_layout() -> void:
 	_is_compact = (_tier == M.TIER_TINY)
 	var is_large := (_tier == M.TIER_DESKTOP and vs.x >= 840.0 and vs.y >= 500.0)
 	var rows := maxi(2, (pockets.capacity if pockets != null else 20) / 10)
-	var cell := 44.0 if _is_compact else (48.0 if _tier == M.TIER_WIDE_SHORT else (56.0 if is_large else 48.0))
+	var cell := 44.0 if _is_compact else (56.0 if is_large else 48.0)
 	var gap := M.SP_4 if not is_large else M.SP_8
 	var top_h := 36.0 if not is_large else 48.0
 	var bot_h := 32.0 if not is_large else 40.0
 	var pad := M.SP_12 if not is_large else M.SP_16
 	var tray_pad := M.SP_4 if (_is_compact and rows >= 4) else M.SP_8
 	if rows >= 4 and not is_large:
-		cell = 44.0 if not _is_compact else 44.0
+		cell = 44.0
 		gap = M.SP_4
 		top_h = 32.0 if _is_compact else 36.0
 		bot_h = 28.0 if _is_compact else 32.0
 		pad = M.SP_8 if _is_compact else M.SP_12
 	_pad = pad
 	_top_h = top_h
-	var grid_w := 10.0 * cell + 9.0 * gap
-	var grid_h := float(rows) * cell + float(rows - 1) * gap
+	# Fit whole cells first so the tray, header buttons and purse share the same rails.
 	var sec_gap := M.SP_8 if (rows >= 4 and not is_large) else M.SP_12
-	var pw := minf(vs.x - M.SP_8, grid_w + tray_pad * 2.0 + pad * 2.0)
-	var ph := minf(vs.y - M.SP_8, top_h + sec_gap + grid_h + tray_pad * 2.0 + sec_gap + bot_h + pad)
+	var frame_w := 2 * (tray_pad + pad) + 9 * gap
+	var frame_h := top_h + bot_h + pad + 2 * (sec_gap + tray_pad) + (rows - 1) * gap
+	cell = minf(cell, floorf((vs.x - M.SP_8 - frame_w) / 10.0))
+	cell = minf(cell, floorf((vs.y - M.SP_8 - frame_h) / rows))
+	var grid_w := 10.0 * cell + 9.0 * gap
+	var pw := grid_w + 2 * (pad + tray_pad)
+	var ph := rows * cell + frame_h
 	var px := roundf((vs.x - pw) * 0.5)
 	var py := roundf((vs.y - ph) * 0.5)
 	_panel_rect = Rect2(px, py, pw, ph)
@@ -296,22 +297,12 @@ func _compute_layout() -> void:
 	var gx0 := roundf(px + (pw - grid_w) * 0.5)
 	var tray_left := roundf(gx0 - tray_pad)
 	var tray_right := roundf(gx0 + grid_w + tray_pad)
-	if _is_compact:
-		_close_btn.icon_only = true
-		_sort_btn.icon_only = true
-		_close_btn.set_key_size(Vector2(24.0, btn_h))
-		_sort_btn.set_key_size(Vector2(24.0, btn_h))
-		_close_btn.position = Vector2(roundf(tray_right - 24.0), btn_y)
-		_sort_btn.position = Vector2(roundf(_close_btn.position.x - 24.0 - M.SP_8), btn_y)
-	else:
-		_close_btn.icon_only = true
-		_sort_btn.icon_only = false
-		var cw_b := 32.0 if is_large else 28.0
-		var sw_b := 64.0 if is_large else 60.0
-		_close_btn.set_key_size(Vector2(cw_b, btn_h))
-		_sort_btn.set_key_size(Vector2(sw_b, btn_h))
-		_close_btn.position = Vector2(roundf(tray_right - cw_b), btn_y)
-		_sort_btn.position = Vector2(roundf(_close_btn.position.x - sw_b - M.SP_8), btn_y)
+	var close_w := 32.0 if is_large else 28.0
+	var sort_w := 64.0 if is_large else 60.0
+	_close_btn.set_key_size(Vector2(close_w, btn_h))
+	_sort_btn.set_key_size(Vector2(sort_w, btn_h))
+	_close_btn.position = Vector2(tray_right - close_w, btn_y)
+	_sort_btn.position = Vector2(_close_btn.position.x - sort_w - M.SP_8, btn_y)
 
 	_slot_rects.clear()
 	var gy0 := roundf(py + top_h + sec_gap + tray_pad)
@@ -534,6 +525,12 @@ func _slot_at_point(mp: Vector2) -> int:
 	return -1
 
 
+func _drag_badge_rect(gr: Rect2, width: float) -> Rect2:
+	var x := clampf(gr.get_center().x - width * 0.5, M.SP_4, size.x - width - M.SP_4)
+	var y := gr.position.y - 20.0 if gr.position.y >= 24.0 else gr.end.y + 3.0
+	return Rect2(roundf(x), roundf(y), width, 17.0)
+
+
 func _drag_drop_mode(from_idx: int, to_idx: int) -> String:
 	if pockets == null or from_idx < 0 or to_idx < 0 or from_idx == to_idx:
 		return ""
@@ -682,7 +679,7 @@ func _unhandled_input(event: InputEvent) -> void:
 func _gui_input(event: InputEvent) -> void:
 	if not is_open:
 		return
-	_kstate.update(self, event, _collect_hit_rects())
+	var clicked := _kstate.update_click(self, event, _collect_hit_rects())
 	if event is InputEventMouseMotion:
 		var mm := event as InputEventMouseMotion
 		var mp: Vector2 = mm.position
@@ -719,7 +716,17 @@ func _gui_input(event: InputEvent) -> void:
 			queue_redraw()
 			accept_event()
 			return
-		if not mb.pressed:
+		if mb.canceled:
+			_reset_drag()
+			queue_redraw()
+			accept_event()
+			return
+		# Slots start a drag on press. Only matching releases activate menu and purse keys.
+		var menu_key := _split_pop_open or _popover_open or _bells_pop_open or _bells_bar_rect.has_point(mb.position)
+		if mb.pressed and mb.button_index == MOUSE_BUTTON_LEFT and menu_key and not _kstate.pressed_id.is_empty():
+			accept_event()
+			return
+		if not mb.pressed and (_drag_press_slot >= 0 or not clicked or not menu_key):
 			if mb.button_index == MOUSE_BUTTON_LEFT and _drag_press_slot >= 0:
 				var src_s := _drag_press_slot
 				var expected_sig := _drag_press_sig
@@ -748,13 +755,9 @@ func _gui_input(event: InputEvent) -> void:
 							var od_toast := String(outside_drop.get("toast", ""))
 							if not od_toast.is_empty():
 								action_requested.emit("drop_blocked_toast", src_s, {"toast": od_toast})
-				else:
+				elif sig_valid and dst_s == src_s:
 					ValleyPocketUiTheme.play_sfx("press", self)
-					var sd_rel := _peek_slot(src_s)
-					if not sd_rel.is_empty():
-						_open_slot_popover(src_s)
-					else:
-						_selected_slot = src_s
+					_open_slot_popover(src_s)
 				queue_redraw()
 				accept_event()
 			return
@@ -888,7 +891,9 @@ func _draw() -> void:
 	hx += ew + (6.0 if not is_large else 10.0)
 
 	# Clean Millennium Header Title + Conditional Compact Item Inspector Pill (NO fake empty search-box!)
-	var focus_idx := _selected_slot if (_popover_open and _selected_slot >= 0) else (_hover_slot if _hover_slot >= 0 else _selected_slot)
+	var focus_idx := _selected_slot
+	if _hover_slot >= 0 and not (_popover_open or _split_pop_open or _drag_press_slot >= 0):
+		focus_idx = _hover_slot
 	var focus_iid := ""
 	var focus_var := ""
 	var item_banner := ""
@@ -981,7 +986,7 @@ func _draw() -> void:
 		var sd := _peek_slot(i)
 		var occupied := not sd.is_empty()
 		var is_eq := pockets != null and pockets.equipped_slot == i
-		var is_sel := (i == _selected_slot and (_popover_open or _split_pop_open))
+		var is_sel := (i == _selected_slot and (_popover_open or _split_pop_open or (i == _drag_press_slot and not _drag_active)))
 		var is_drag_src := (_drag_active and i == _drag_press_slot)
 		var is_drag_dst := (_drag_active and i == _drag_target_slot and i != _drag_press_slot)
 		var is_hov := (i == _hover_slot) or is_drag_dst
@@ -1063,29 +1068,25 @@ func _draw() -> void:
 		var right_rail := _close_btn.position.x + _close_btn.size.x
 		var cap_x := roundf(right_rail - cap_w)
 		M.draw_text(self, f, Vector2(cap_x, bl_y), cap_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK)
-		if not _is_compact:
+		if cap_x - _bells_bar_rect.end.x >= 96.0 + 2 * M.SP_8:
 			var meter_r := Rect2(roundf(cap_x - 96.0 - M.SP_8), roundf(_bells_bar_rect.position.y + (_bells_bar_rect.size.y - 12.0) * 0.5), 96.0, 12.0)
 			M.draw_segmented_meter(self, meter_r, float(used) / float(cap), 10, M.COL_METER)
 
-	# Floating Rounded Bouncy Action Pills matching IsleContextMenu (130ms pop-in!)
+	# Move each menu as one surface, keeping the grid out of the gaps between keys.
+	if _popover_open or _bells_pop_open:
+		var menu := (_popover_rect if _popover_open else _bells_pop_rect).grow(M.SP_4)
+		var progress := clampf(_pop_elapsed / IsleMotionScript.POPOVER_DUR_S, 0.0, 1.0)
+		var dy := 0.0 if IsleMotionScript.is_reduced_motion() else roundf(M.SP_4 * (1.0 - IsleMotionScript.ease_out_ui(progress)))
+		draw_set_transform(Vector2(0, dy), 0.0, Vector2.ONE)
+		M._draw_round_box(self, Rect2(menu.position + Vector2(2, 3), menu.size), M.COL_FLOAT_SHADOW, Color.TRANSPARENT, 0, 6)
+		M.draw_cozy_card(self, menu, M.COL_PANEL, M.COL_LINE, M.COL_LO, 4.0)
 	if _popover_open:
-		var reduced_p := IsleMotionScript.is_reduced_motion()
 		for i in range(_popover_actions.size()):
 			var ad: Dictionary = _popover_actions[i] as Dictionary
-			var target_r := _popover_btn_rects[i]
-			var raw_u := 1.0 if (not _pop_animating or reduced_p) else clampf((_pop_elapsed - float(i) * 0.018) / IsleMotionScript.POPOVER_DUR_S, 0.0, 1.0)
-			if raw_u <= 0.001:
-				continue
-			var b_val := 1.0 if raw_u >= 1.0 else IsleMotionScript.ease_out_gentle_back(raw_u)
+			var rr := _popover_btn_rects[i]
 			var pk := "pop_%d" % i
 			var is_hov := _kstate.is_hovered(pk)
 			var is_prs := _kstate.is_pressed(pk)
-			var lift := 0.0 if reduced_p else (-2.0 if (is_hov and not is_prs and raw_u >= 1.0) else 0.0)
-			var cur_c := target_r.get_center() + Vector2(0.0, lift)
-			if not reduced_p and raw_u < 1.0:
-				cur_c = _pop_anchor.lerp(target_r.get_center(), clampf(0.70 + 0.30 * b_val, 0.0, 1.04))
-			var rr := Rect2(roundf(cur_c.x - target_r.size.x * 0.5), roundf(cur_c.y - target_r.size.y * 0.5), target_r.size.x, target_r.size.y)
-			M._draw_round_box(self, Rect2(rr.position + Vector2(1.0, 3.0), rr.size), M.COL_FLOAT_SHADOW, Color(0, 0, 0, 0), 0, 10)
 			var is_prim := bool(ad.get("primary", false))
 			var tone := "coral" if is_prim else ("mint" if is_hov else "normal")
 			var aid := String(ad.get("id", "cancel"))
@@ -1094,28 +1095,19 @@ func _draw() -> void:
 				act_ic = _action_icon_for(aid)
 			M.draw_icon_keycap(self, rr, act_ic, String(ad.get("label", "")), tone, is_prs, is_hov)
 
-	# Floating Rounded Bouncy Bells Split Pills matching IsleContextMenu (130ms pop-in!)
 	if _bells_pop_open:
-		var reduced_b := IsleMotionScript.is_reduced_motion()
 		for i in range(_bells_btn_rects.size()):
 			var b := _bells_btn_rects[i]
-			var target_r: Rect2 = b["rect"] as Rect2
-			var raw_u := 1.0 if (not _pop_animating or reduced_b) else clampf((_pop_elapsed - float(i) * 0.020) / IsleMotionScript.POPOVER_DUR_S, 0.0, 1.0)
-			if raw_u <= 0.001:
-				continue
-			var b_val := 1.0 if raw_u >= 1.0 else IsleMotionScript.ease_out_gentle_back(raw_u)
+			var rr := b["rect"] as Rect2
 			var ok := wallet != null and wallet.pocket_bells >= int(b["amount"])
 			var bk := "bell_%d" % i
 			var is_hov := ok and _kstate.is_hovered(bk)
 			var is_prs := ok and _kstate.is_pressed(bk)
-			var lift := 0.0 if reduced_b else (-2.0 if (is_hov and not is_prs and raw_u >= 1.0) else 0.0)
-			var cur_c := target_r.get_center() + Vector2(0.0, lift)
-			if not reduced_b and raw_u < 1.0:
-				cur_c = _pop_anchor.lerp(target_r.get_center(), clampf(0.70 + 0.30 * b_val, 0.0, 1.04))
-			var rr := Rect2(roundf(cur_c.x - target_r.size.x * 0.5), roundf(cur_c.y - target_r.size.y * 0.5), target_r.size.x, target_r.size.y)
-			M._draw_round_box(self, Rect2(rr.position + Vector2(1.0, 3.0), rr.size), M.COL_FLOAT_SHADOW, Color(0, 0, 0, 0), 0, 10)
 			var tone := ("mint" if is_hov else "normal") if ok else "locked"
 			M.draw_icon_keycap(self, rr, "bell_bag", String(b["label"]), tone, is_prs, is_hov)
+
+	if _popover_open or _bells_pop_open:
+		draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 
 	# Multi-quantity Split Popover Card
 	if _split_pop_open and _split_slot >= 0 and pockets != null:
@@ -1173,8 +1165,8 @@ func _draw() -> void:
 			var d_iid := String(dsd.get("id", ""))
 			var d_var := String(dsd.get("variant", ""))
 			var d_qty := int(dsd.get("qty", 1))
-			var gsz := 48.0 if _is_compact else 54.0
-			var gr := Rect2(roundf(_drag_pos.x - gsz * 0.5), roundf(_drag_pos.y - gsz * 0.5), gsz, gsz)
+			var gr := _slot_rects[_drag_press_slot]
+			gr.position = (gr.position + _drag_pos - _drag_press_pos).round()
 			var outside_drop := _resolve_outside_drop_state(_drag_press_slot, _drag_pos) if drag_mode.is_empty() else {}
 			var od_mode_draw := String(outside_drop.get("mode", ""))
 			var ghost_bd := Color("#42A868") if od_mode_draw in ["drop", "harbor_drop"] else (Color("#D9534F") if od_mode_draw == "blocked" else M.COL_ON_SIDE)
@@ -1182,7 +1174,7 @@ func _draw() -> void:
 			M._draw_round_box(self, gr, Color("#FFFDF7"), ghost_bd, 2, 9)
 			var d_thumb := _get_item_thumb(d_iid, d_var)
 			if d_thumb != null:
-				M.draw_pixel_thumb(self, d_thumb, gr.grow(-4.0))
+				M.draw_pixel_thumb(self, d_thumb, gr.grow(-2.0))
 			else:
 				var d_def := db.get_item(d_iid) if db != null else {}
 				var d_ic := M.get_duotone_icon(String(d_def.get("icon", "leaf_item")), 24, false)
@@ -1200,7 +1192,7 @@ func _draw() -> void:
 				var badge_bd := Color("#42A868") if drag_mode == "merge" else (Color("#E67A45") if drag_mode == "swap" else M.COL_LINE)
 				var badge_fg := Color("#216E3F") if drag_mode == "merge" else (Color("#A6441E") if drag_mode == "swap" else M.COL_INK_DEEP)
 				var bw := M.measure_text_px(badge_txt, 12) + 12.0
-				var br := Rect2(roundf(gr.get_center().x - bw * 0.5), roundf(gr.position.y - 20.0), bw, 17.0)
+				var br := _drag_badge_rect(gr, bw)
 				M._draw_round_box(self, br, badge_bg, badge_bd, 1, 5)
 				M.draw_text(self, f, Vector2(br.position.x, M.text_baseline_y(br.position.y, br.size.y, 12)), badge_txt, HORIZONTAL_ALIGNMENT_CENTER, br.size.x, 12, badge_fg, true)
 			elif not outside_drop.is_empty():
@@ -1210,6 +1202,6 @@ func _draw() -> void:
 				var od_bd := Color("#42A868") if od_ok else Color("#D9534F")
 				var od_fg := Color("#216E3F") if od_ok else Color("#9C2B27")
 				var obw := M.measure_text_px(od_txt, 12) + 14.0
-				var obr := Rect2(roundf(clampf(gr.get_center().x - obw * 0.5, 4.0, maxf(4.0, size.x - obw - 4.0))), roundf(maxf(4.0, gr.position.y - 20.0)), obw, 17.0)
+				var obr := _drag_badge_rect(gr, obw)
 				M._draw_round_box(self, obr, od_bg, od_bd, 1, 5)
 				M.draw_text(self, f, Vector2(obr.position.x, M.text_baseline_y(obr.position.y, obr.size.y, 12)), od_txt, HORIZONTAL_ALIGNMENT_CENTER, obr.size.x, 12, od_fg, true)

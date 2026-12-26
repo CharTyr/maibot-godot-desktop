@@ -820,10 +820,15 @@ func _draw_inbox_tab(f: Font, tab_dy: float, uncl_total: int) -> void:
 		return
 	var lr := Rect2(_left_rect.position + Vector2(0.0, tab_dy), _left_rect.size)
 	var rr := Rect2(_right_rect.position + Vector2(0.0, tab_dy), _right_rect.size)
+	var sel_letter := _find_selected_letter()
+	if _row_rects.is_empty() and sel_letter.is_empty():
+		# One empty inbox, one message: two side-by-side empty panels read as two separate problems.
+		var all_r := lr.merge(rr)
+		M.draw_lcd_screen(self, all_r, false, false)
+		M.draw_empty_state(self, all_r, "mail", "信箱空空的", "家园寄来的信件与包裹会出现在这里")
+		return
 	M.draw_lcd_screen(self, lr, false, true)
 	M.draw_lcd_screen(self, rr, false, false)
-
-	var sel_letter := _find_selected_letter()
 
 	# Left Letter List: Icon-First Status + interactive hover/press
 	for idx_r in range(_row_rects.size()):
@@ -859,8 +864,7 @@ func _draw_inbox_tab(f: Font, tab_dy: float, uncl_total: int) -> void:
 	)
 
 	if sel_letter.is_empty():
-		M.draw_empty_state(self, lr, "envelope_open", "暂无来信")
-		M.draw_empty_state(self, rr, "mail", "信箱空空的", "家园寄来的信件与包裹会出现在这里")
+		M.draw_empty_state(self, rr, "envelope_open", "选一封信查看")
 		return
 
 	# Right Warm Parchment Stationery Sheet w/ Coral Wax Seal Emblem!

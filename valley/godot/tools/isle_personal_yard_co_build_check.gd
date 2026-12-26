@@ -126,5 +126,21 @@ func _radar() -> void:
 	var at := radar.radar_rect().get_center()
 	radar.select_cell(at, false)
 	check(radar.selection == Vector2i(56,48) and radar.is_open and k.camera_rig.follow_actor, "single click inspects")
+	var press := InputEventMouseButton.new()
+	press.button_index = MOUSE_BUTTON_LEFT
+	press.pressed = true
+	press.position = radar._cell_center(Vector2i.ZERO)
+	radar._gui_input(press)
+	check(radar.selection == Vector2i.ZERO, "first cell center selects first tile")
+	var move := InputEventMouseMotion.new()
+	move.button_mask = MOUSE_BUTTON_MASK_LEFT
+	move.position = radar._cell_center(Vector2i(111, 95))
+	radar._gui_input(move)
+	check(radar.selection == Vector2i(111, 95) and radar.is_open and k.camera_rig.follow_actor, "drag inspects opposite corner without panning")
+	press.pressed = false
+	radar._gui_input(press)
+	move.position = at
+	radar._gui_input(move)
+	check(radar.selection == Vector2i(111, 95), "release ends map inspection")
 	radar.select_cell(at, true)
 	check(not radar.is_open and not k.camera_rig.follow_actor, "double click pans")

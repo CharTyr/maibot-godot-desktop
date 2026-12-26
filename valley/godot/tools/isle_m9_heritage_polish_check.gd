@@ -226,19 +226,26 @@ func _count_opaque_px(img: Image) -> int:
 	return cnt
 
 
-func _assert_all_7_poses_zero_black(actor: ValleyResidentActor, label: String) -> void:
-	var pose_map := {
-		"front": actor.tex_front,
-		"back": actor.tex_back,
-		"sit": actor.tex_sit,
-		"side_right": actor.tex_side_right,
-		"side_left": actor.tex_side_left,
-		"diag_right": actor.tex_diag_right,
-		"diag_left": actor.tex_diag_left,
-	}
+func _assert_all_7_poses_zero_black(kernel: Node, label: String) -> void:
+	# Runtime recipes initially register only the front portrait. Resolve the other
+	# directions on a copy so the audit never populates the live actor's cache.
+	var registry: ValleyCharacterRegistry = kernel.game.scene_loader.character_registry
+	var record := registry.get_character_record("isle_player_live", false)
+	var actor: ValleyResidentActor = kernel.player_actor
+	var live: Dictionary = record.get("textures", {})
+	_assert(actor.tex_front != null and actor.tex_front == live.get("front"), "%s: live portrait matches registered player" % label)
+	var resolved := registry.ensure_record_poses(record.duplicate(false))
+	var pose_map: Dictionary = resolved.get("textures", {})
+	_assert(_img_hash(actor.tex_front) == _img_hash(pose_map.get("front")), "%s: baked poses match current appearance" % label)
 	var bad_poses: Array[String] = []
-	for pk in pose_map.keys():
-		var t: Texture2D = pose_map[pk] as Texture2D
+	for pk in ["front", "back", "sit", "side_right", "side_left", "diag_right", "diag_left"]:
+		# Check the resident's bound textures too, including any eagerly loaded directions.
+		var bound := actor.get("tex_" + pk) as Texture2D
+		if bound == null and (pk in ["front", "back", "sit"] or live.has(pk) and live[pk] != null):
+			bad_poses.append("actor.%s=null" % pk)
+		elif bound != null and _count_pure_black_px(bound.get_image()) != 0:
+			bad_poses.append("actor.%s=black" % pk)
+		var t: Texture2D = pose_map.get(pk) as Texture2D
 		if t == null:
 			bad_poses.append("%s=null" % pk)
 			continue
@@ -431,7 +438,7 @@ func _test_section_1_live_outfit_hats_designs(kernel: Node) -> void:
 	_assert(kernel.player_actor != null and kernel.player_actor.tex_front != null, "1.1 Player actor booted with non-null tex_front")
 	_assert(kernel.ui_root.passport_modal.live_portrait_tex == kernel.player_actor.tex_front, "1.2 Initial passport_modal.live_portrait_tex synced to player_actor.tex_front")
 	_assert(kernel.ui_root.nook_phone.live_portrait_tex == kernel.player_actor.tex_front, "1.3 Initial nook_phone.live_portrait_tex synced to player_actor.tex_front")
-	_assert_all_7_poses_zero_black(kernel.player_actor, "1.4 Initial player avatar")
+	_assert_all_7_poses_zero_black(kernel, "1.4 Initial player avatar")
 
 	# Equip a different wardrobe outfit via _on_wardrobe_apply
 	var h_before_wardrobe := _img_hash(kernel.player_actor.tex_front)
@@ -442,7 +449,7 @@ func _test_section_1_live_outfit_hats_designs(kernel: Node) -> void:
 	_assert(not h_before_wardrobe.is_empty() and not h_after_wardrobe.is_empty() and h_before_wardrobe != h_after_wardrobe, "1.5 _on_wardrobe_apply measurably changed player_actor.tex_front pixel bytes")
 	_assert(kernel.ui_root.passport_modal.live_portrait_tex == kernel.player_actor.tex_front, "1.6 After wardrobe apply: passport_modal.live_portrait_tex == player_actor.tex_front")
 	_assert(kernel.ui_root.nook_phone.live_portrait_tex == kernel.player_actor.tex_front, "1.7 After wardrobe apply: nook_phone.live_portrait_tex == player_actor.tex_front")
-	_assert_all_7_poses_zero_black(kernel.player_actor, "1.8 After wardrobe apply")
+	_assert_all_7_poses_zero_black(kernel, "1.8 After wardrobe apply")
 
 	# M8 Festival Hats: hat_bopper_star, hat_nye_silk_top, hat_lion_dance_hood
 	var prev_hat_hash := _img_hash(kernel.player_actor.tex_front)
@@ -458,7 +465,7 @@ func _test_section_1_live_outfit_hats_designs(kernel: Node) -> void:
 		_assert(kernel.pockets.count_item(hat_id) == 0, "1.13 Festival hat '%s' consumed from pockets upon wearing" % hat_id)
 		_assert(after_hat_hash != prev_hat_hash and not after_hat_hash.is_empty(), "1.14 Festival hat '%s' measurably changed player_actor.tex_front bytes" % hat_id)
 		_assert(kernel.ui_root.passport_modal.live_portrait_tex == kernel.player_actor.tex_front, "1.15 Festival hat '%s' synced passport live portrait" % hat_id)
-		_assert_all_7_poses_zero_black(kernel.player_actor, "1.16 Festival hat '%s'" % hat_id)
+		_assert_all_7_poses_zero_black(kernel, "1.16 Festival hat '%s'" % hat_id)
 		prev_hat_hash = after_hat_hash
 
 	# Custom Pixel Design baking onto chest emblem
@@ -483,7 +490,7 @@ func _test_section_1_live_outfit_hats_designs(kernel: Node) -> void:
 	var h_design_tee := _img_hash(kernel.player_actor.tex_front)
 	_assert(String(kernel.closet.worn_design.get("outfit", "")) == "m9_chest_emblem", "1.18 _on_design_wear recorded worn_design['outfit'] == 'm9_chest_emblem'")
 	_assert(h_design_tee != h_plain_tee and not h_design_tee.is_empty(), "1.19 Wearing custom design measurably baked chest emblem pixels onto player_actor.tex_front")
-	_assert_all_7_poses_zero_black(kernel.player_actor, "1.20 Custom design chest emblem")
+	_assert_all_7_poses_zero_black(kernel, "1.20 Custom design chest emblem")
 
 	# Validate BOTH (a) default fast-path 3D voxel styles[out_id].ugc AND (b) opt-in legacy 2D styles[out_id].pixels
 	var composed_fast: Dictionary = kernel.closet.apply_to_recipe(kernel._get_player_base_recipe(), kernel.designs)
@@ -554,7 +561,7 @@ func _test_section_2_studio_and_onboarding(host: HeritageGameHost, kernel: Node)
 	_assert(not kernel.onboarding.player_recipe.is_empty() and int(kernel.onboarding.player_recipe.get("hair", -1)) == 4 and int(kernel.onboarding.player_recipe.get("hair_color", -1)) == 3, "2.4 studio_applied persisted modified onboarding.player_recipe")
 	_assert(h_post_studio != h_pre_studio and not h_post_studio.is_empty(), "2.5 studio_applied updated player_actor.tex_front pixels")
 	_assert(kernel.ui_root.passport_modal.live_portrait_tex == kernel.player_actor.tex_front, "2.6 studio_applied synced passport live portrait")
-	_assert_all_7_poses_zero_black(kernel.player_actor, "2.7 After character studio apply")
+	_assert_all_7_poses_zero_black(kernel, "2.7 After character studio apply")
 	kernel.ui_root.close_all_modals()
 
 	# Cold save/reload proof: clone persisted m9_main/isle.json to m9_main_reload so main kernel keeps exclusive generation ownership!

@@ -91,7 +91,7 @@ static func _default_shop_dye(k: Node, id: String) -> int:
 
 static func open(k: Node) -> void:
 	var away_main: bool = bool(k.call("is_away_from_main_island")) if k.has_method("is_away_from_main_island") else bool(k.mystery_tour.is_active)
-	if k.interior_stage.is_active or away_main:
+	if k.interior_stage.is_active or (away_main and not k.is_visiting_home()):
 		return
 	if bool(k.villagers.get("cabin_pending")):
 		if k.has_method("_open_partner_cabin_placement"):
@@ -111,7 +111,7 @@ static func open(k: Node) -> void:
 
 static func enter(k: Node) -> void:
 	var away_main: bool = bool(k.call("is_away_from_main_island")) if k.has_method("is_away_from_main_island") else bool(k.mystery_tour.is_active)
-	if not k.villagers.manager_only or away_main or k.interior_stage.is_active:
+	if not k.villagers.manager_only or (away_main and not k.is_visiting_home()) or k.interior_stage.is_active:
 		return
 	k._manage_cabin()
 	k.ui_root.close_all_modals(true)
@@ -331,7 +331,7 @@ static func _counter_data(k: Node) -> Dictionary:
 		if slot == k.pockets.equipped_slot:
 			continue
 		var item: Dictionary = (k.pockets.call("peek_slot", slot) as Dictionary) if has_peek else k.pockets.get_slot(slot)
-		var unit_price := Shop.quote_single_unit_sell(item, k.db, k.onboarding.native_fruit)
+		var unit_price := Cabin.sell_quote(k,item)
 		if unit_price > 0 and String(item.get("id", "")) not in ["camp_tent_kit", "partner_cabin_kit"]:
 			var q := maxi(1, int(item.get("qty", 1)))
 			sell_list.append({
@@ -493,6 +493,10 @@ static func trade(k: Node, entry: Dictionary) -> void:
 	k._guard_clock_before_economic_op()
 	var iid_t := String(entry.get("id", ""))
 	var is_wearable_buy := (not selling) and (not order) and (not Closet.slot_for_garment(iid_t).is_empty())
+	if k.is_visiting_home() and not selling and not is_wearable_buy:
+		var order_result: Dictionary = k.home_visit.ops.buy(iid_t,String(entry.get("uid","")))
+		k.ui_root.show_toast("已预扣，等待店主确认" if order_result.ok else "请检查营业时间、余额和口袋空间")
+		return
 	var buy_dye := int(entry.get("dye", _default_shop_dye(k, iid_t))) if is_wearable_buy else int(entry.get("dye", 0))
 	var wear_now := bool(entry.get("wear_now", true))
 	var result: Dictionary = k.session.commit_op("player", "cabin_trade", func() -> Dictionary:

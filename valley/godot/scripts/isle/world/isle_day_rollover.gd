@@ -222,7 +222,6 @@ static func apply_rollover_days(
 	var m3_mailbox: Variant = m3.get("mailbox", null)
 	var m3_wallet: Variant = m3.get("wallet", null)
 	var m4_town_hall: Variant = m3.get("town_hall", null)
-	var m4_construction: Variant = m3.get("construction", null)
 	var m4_villagers: Variant = m3.get("villagers", null)
 	var m4_bugs: Variant = m3.get("bugs", null)
 	var is_mgr_only_loop := m4_villagers != null and bool(m4_villagers.get("manager_only"))
@@ -336,18 +335,6 @@ static func apply_rollover_days(
 				sky_gifts.call("spawn_daily_bottle", tile_map, diy, db, world_seed, dk, m8_seasonal, clock)
 		if m3_home != null and m3_home.has_method("complete_pending_upgrade"):
 			m3_home.call("complete_pending_upgrade", tile_map, nook_miles)
-		if m4_construction != null and m4_construction.has_method("complete_funded_project"):
-			var cr_c: Dictionary = m4_construction.call("complete_funded_project", tile_map)
-			if bool(cr_c.get("ok", false)):
-				summary["construction_completed"] = String(cr_c.get("completed_id", ""))
-				if nook_miles != null:
-					nook_miles.record_stat("homestead_projects_built", 1)
-				for ac_v in (cr_c.get("touched_acres", []) as Array):
-					var ac := ac_v as Vector2i
-					if not touched_acres.has(ac):
-						touched_acres.append(ac)
-			elif String(cr_c.get("reason", "")) not in ["none", "not_funded"]:
-				summary["construction_blocked_reason"] = String(cr_c.get("reason", "blocked"))
 		if m4_villagers != null and m4_villagers.has_method("on_day_rollover"):
 			var vs_sum: Dictionary = m4_villagers.call("on_day_rollover", db, tile_map, world_seed, dk)
 			if not String(vs_sum.get("campsite_visitor", "")).is_empty():

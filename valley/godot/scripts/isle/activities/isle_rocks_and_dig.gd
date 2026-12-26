@@ -63,6 +63,7 @@ func on_day_rollover(tile_map: IsleTileMapScript, world_seed: int, day_key: int)
 	tree_chops_today.clear()
 
 	# 1. Single read-only scan collecting saplings, regrowing stumps, rocks, stale glow spots, and clam count
+	var growing: Array[Dictionary] = []
 	var to_grow_saplings: Array[String] = []
 	var to_mature: Array[String] = []
 	var to_regrow_stumps: Array[String] = []
@@ -73,7 +74,16 @@ func on_day_rollover(tile_map: IsleTileMapScript, world_seed: int, day_key: int)
 		var p_ro := tile_map.placements[pid_k] as Dictionary
 		var pk := String(p_ro.get("kind", ""))
 		var pid_s := String(pid_k)
-		if pk == "money_tree_sapling":
+		if pk == "shrub" or IsleTreesScript.is_tree_kind(pk):
+			var stage := int(p_ro.get("growth_stage", 4))
+			if stage < 4 and not p_ro.get("meta", {}).get("growth_locked", false):
+				if pk == "shrub" or stage < 3 or not near_large_tree(tile_map, Vector2i(p_ro.cx, p_ro.cz)):
+					var grown := p_ro.duplicate(true)
+					grown.growth_stage = stage + 1
+					if stage == 3 and IsleTreesScript.is_fruit_tree(grown):
+						grown.fruit_count = 3
+					growing.append(grown)
+		elif pk == "money_tree_sapling":
 			var age := int(p_ro.get("age_days", 0)) + 1
 			if age >= 3:
 				to_mature.append(pid_s)
@@ -89,6 +99,8 @@ func on_day_rollover(tile_map: IsleTileMapScript, world_seed: int, day_key: int)
 			old_glows.append(pid_s)
 		elif pk == "clam_spurt":
 			cur_clams += 1
+	for grown in growing:
+		tile_map.update_placement(grown.id, grown)
 	for gpid in to_grow_saplings:
 		if not tile_map.placements.has(gpid):
 			continue
@@ -498,6 +510,21 @@ func shovel_interact(
 		var ex_copy := existing.duplicate(true)
 		var kind := String(ex_copy.get("kind", ""))
 		var pid := String(ex_copy.get("id", ""))
+		if existing.get("meta", {}).get("locked", false):
+			return {"ok": false, "reason": "locked"}
+		if kind == "shrub":
+			var shrub_id := String(existing.item_id)
+			var data := {"growth_stage": existing.get("growth_stage", 4)}
+			if not pockets.can_add(shrub_id, 1, "", data):
+				return {"ok": false, "reason": "pocket_full"}
+			var removed := tile_map.remove_placement(pid)
+			if removed.is_empty():
+				return {"ok": false, "reason": "map_write_fenced"}
+			var added := pockets.add_item(shrub_id, 1, -1, "", data)
+			if not added.ok:
+				tile_map.add_placement(removed)
+				return added
+			return {"ok": true, "action": "uprooted_shrub", "item_id": shrub_id}
 		# 1. Dig Glowing Spot -> update placement BEFORE granting 1,000 Bells!
 		if kind == "glow_spot":
 			var can_pkt := pockets.can_add("bells_bag_1000", 1)
@@ -633,6 +660,8 @@ func shovel_interact(
 				return {"ok": false, "reason": "need_stamina_for_tree"}
 			var t_meta := {
 				"tree_kind": kind,
+				"growth_stage": existing.get("growth_stage", 4),
+				"growth_locked": existing.get("meta", {}).get("growth_locked", false),
 				"tree_pid": pid,
 				"subtype": String(existing.get("subtype", "")),
 				"fruit_id": String(existing.get("fruit_id", "")),
@@ -699,6 +728,17 @@ func shovel_interact(
 	return {"ok": true, "action": "dug_hole", "hole_id": hpid}
 
 
+static func near_large_tree(tm: IsleTileMapScript, cell: Vector2i) -> bool:
+	for dx in range(-1, 2):
+		for dz in range(-1, 2):
+			if not dx and not dz:
+				continue
+			var p := tm.get_placement_at(cell.x + dx, cell.y + dz)
+			if IsleTreesScript.is_tree_kind(p.get("kind", "")) and int(p.get("growth_stage", 4)) >= 3:
+				return true
+	return false
+
+
 func plant_from_pocket(
 	slot_idx: int,
 	cell: Vector2i,
@@ -731,7 +771,11 @@ func plant_from_pocket(
 	if iid == "gyroid_fragment" and gyroids != null and gyroids.has_method("bury_fragment_in_hole"):
 		return gyroids.call("bury_fragment_in_hole", cell, slot_idx, tile_map, pockets, raining_now) as Dictionary
 
-	var is_tree_item := iid in ["potted_tree", "sapling_hardwood", "sapling_cedar"]
+	if pockets.is_slot_locked(slot_idx):
+		return {"ok": false, "reason": "locked"}
+	var fruit := iid in ["fruit_apple", "fruit_pear", "fruit_peach", "fruit_cherry", "fruit_orange", "fruit_coconut"]
+	var shrub := iid.begins_with("shrub_") and db.has_item(iid)
+	var is_tree_item := fruit or shrub or iid in ["potted_tree", "sapling_hardwood", "sapling_cedar"]
 	var is_crop_item := farming != null and (iid.begins_with("start_") or iid.begins_with("crop_pumpkin_"))
 	var item_cat := db.get_item_category(iid) if db != null else ""
 	var is_flower_item := db != null and (item_cat == "seed" or item_cat == "flower" or iid == "flower_lily_of_valley")
@@ -740,7 +784,12 @@ func plant_from_pocket(
 
 	if is_tree_item and player_cell.x >= 0 and cell == player_cell:
 		return {"ok": false, "reason": "cannot_plant_on_player"}
-	if tile_map.get_ground(cell.x, cell.y) != IsleTileMapScript.Ground.GRASS or tile_map.get_path(cell.x, cell.y) != IsleTileMapScript.PathKind.NONE:
+	var path := tile_map.get_path(cell.x, cell.y)
+	var ground := tile_map.get_ground(cell.x, cell.y)
+	if iid == "fruit_coconut" or (iid == "potted_tree" and sd.get("meta", {}).get("tree_kind") == "palm_tree"):
+		if ground != IsleTileMapScript.Ground.BEACH and path != IsleTileMapScript.PathKind.SAND:
+			return {"ok": false, "reason": "need_sand"}
+	elif ground != IsleTileMapScript.Ground.GRASS or (path != IsleTileMapScript.PathKind.NONE and not (is_crop_item and path == IsleTileMapScript.PathKind.DARK_DIRT)):
 		return {"ok": false, "reason": "need_grass"}
 	if tile_map.is_bridge_cell(cell.x, cell.y) or not tile_map.get_ramp_at(cell.x, cell.y).is_empty() \
 		or tile_map.is_boundary_ridge(cell.x, cell.y) or tile_map.is_gatehouse_cell(cell.x, cell.y) \
@@ -764,6 +813,8 @@ func plant_from_pocket(
 		var rec := {
 			"id": String(meta.get("tree_pid", "tree_replant_%d_%d_%d" % [dk_use, cell.x, cell.y])),
 			"kind": tk,
+			"growth_stage": meta.get("growth_stage", 4),
+			"meta": {"growth_locked": meta.get("growth_locked", false)},
 			"cx": cell.x,
 			"cz": cell.y,
 			"w": 1,
@@ -785,11 +836,17 @@ func plant_from_pocket(
 		pockets.remove_slot(slot_idx, 1)
 		return {"ok": true, "planted": tk, "cell": cell}
 
-	if iid == "sapling_hardwood" or iid == "sapling_cedar":
+	if is_tree_item:
 		var tk := "cedar_tree" if iid == "sapling_cedar" else "hardwood_tree"
 		_sapling_seq += 1
 		var pid := "sapling_%d_%d" % [dk_use, _sapling_seq]
-		var rec := {"id": pid, "kind": tk, "cx": cell.x, "cz": cell.y, "w": 1, "h": 1, "blocking": true, "player_planted": true}
+		var rec := {"id": pid, "kind": tk, "cx": cell.x, "cz": cell.y, "w": 1, "h": 1, "blocking": true, "player_planted": true, "growth_stage": 1}
+		if fruit:
+			tk = "palm_tree" if iid == "fruit_coconut" else "fruit_tree"
+			rec.merge({"kind": tk, "fruit_id": iid, "fruit_count": 0}, true)
+		elif shrub:
+			tk = "shrub"
+			rec.merge({"kind": tk, "item_id": iid, "growth_stage": clampi(int(sd.get("meta", {}).get("growth_stage", 1)), 1, 4)}, true)
 		if not tile_map.add_placement(rec):
 			if not removed_hole.is_empty():
 				tile_map.add_placement(removed_hole)
@@ -996,7 +1053,7 @@ func chop_tree(
 	var tp := (tile_map.placements[tree_pid] as Dictionary).duplicate(true)
 	if _is_harbor_builtin_placement(tp):
 		return {"ok": false, "reason": "harbor_protected"}
-	if not IsleTreesScript.is_tree_kind(String(tp.get("kind", ""))):
+	if int(tp.get("growth_stage", 4)) < 4 or not IsleTreesScript.is_tree_kind(String(tp.get("kind", ""))):
 		return {"ok": false, "reason": "not_tree"}
 	var eq := IsleToolRingScript.get_equipped_tool_info(pockets, db)
 	if String(eq.get("tool_kind", "")) != "axe":
@@ -1057,7 +1114,7 @@ func fell_tree(
 	var tp := (tile_map.placements[tree_pid] as Dictionary).duplicate(true)
 	if _is_harbor_builtin_placement(tp):
 		return {"ok": false, "reason": "harbor_protected"}
-	if not IsleTreesScript.is_tree_kind(String(tp.get("kind", ""))):
+	if int(tp.get("growth_stage", 4)) < 4 or not IsleTreesScript.is_tree_kind(String(tp.get("kind", ""))):
 		return {"ok": false, "reason": "not_tree"}
 	var eq := IsleToolRingScript.get_equipped_tool_info(pockets, db)
 	if String(eq.get("tool_kind", "")) != "axe":
@@ -1151,17 +1208,16 @@ func chop_stump(
 
 
 static func _is_vaultable_water(tile_map: IsleTileMapScript, cx: int, cz: int) -> bool:
-	if tile_map == null or not tile_map.in_bounds(cx, cz):
-		return false
-	var g := tile_map.get_ground(cx, cz)
-	return g == IsleTileMapScript.Ground.RIVER or g == IsleTileMapScript.Ground.POND or g == IsleTileMapScript.Ground.WATERFALL
+	return tile_map != null and tile_map.is_vault_water(cx, cz)
 
 
 static func _vault_heights_match(h0: int, h1: int) -> bool:
-	return h0 == h1 or (h0 <= 1 and h1 <= 1)
+	return h0 <= 1 and h1 <= 1
 
 
 static func _try_vault_river_in_dir(player_cell: Vector2i, dir: Vector2i, tile_map: IsleTileMapScript) -> Dictionary:
+	if not tile_map.get_walkable_land(player_cell.x, player_cell.y) or tile_map.is_bridge_cell(player_cell.x, player_cell.y):
+		return {"ok": false, "reason": "invalid_takeoff"}
 	var step1 := player_cell + dir
 	if not _is_vaultable_water(tile_map, step1.x, step1.y):
 		return {"ok": false, "reason": "no_river_ahead"}
@@ -1172,7 +1228,7 @@ static func _try_vault_river_in_dir(player_cell: Vector2i, dir: Vector2i, tile_m
 			break
 		if _is_vaultable_water(tile_map, dst.x, dst.y):
 			continue
-		if tile_map.get_walkable_land(dst.x, dst.y) and _vault_heights_match(base_el, tile_map.get_height(dst.x, dst.y)):
+		if not tile_map.is_bridge_cell(dst.x, dst.y) and tile_map.get_walkable_land(dst.x, dst.y) and _vault_heights_match(base_el, tile_map.get_height(dst.x, dst.y)):
 			return {"ok": true, "target_cell": dst, "dir": dir}
 		break
 	return {"ok": false, "reason": "no_landing_spot"}
@@ -1234,7 +1290,7 @@ static func find_vault_for_water_click(water_cell: Vector2i, player_pos: Vector3
 				if tile_map.get_walkable_land(cb.x, cb.y):
 					bank_b = cb
 				break
-			if bank_a.x < 0 or bank_b.x < 0:
+			if bank_a.x < 0 or bank_b.x < 0 or tile_map.is_bridge_cell(bank_a.x, bank_a.y) or tile_map.is_bridge_cell(bank_b.x, bank_b.y):
 				continue
 			var span := absi(bank_b.x - bank_a.x) + absi(bank_b.y - bank_a.y)
 			if span < 2 or span > 5:
@@ -1316,9 +1372,15 @@ static func _reserved_house_construction_rect(tile_map: IsleTileMapScript) -> Re
 func _find_clear_grass_spot(tile_map: IsleTileMapScript, world_seed: int, salt: int, tag: String, need_3x3_clear: bool) -> Vector2i:
 	var rng := IsleRngScript.for_stream(world_seed, tag, salt)
 	var reserved_rect := _reserved_house_construction_rect(tile_map)
-	for _a in range(160):
-		var cx := rng.randi_range(12, IsleTileMapScript.WIDTH - 13)
-		var cz := rng.randi_range(12, IsleTileMapScript.HEIGHT - 16)
+	var fallback: Array = []
+	for attempt in range(160 + (IsleTileMapScript.WIDTH * IsleTileMapScript.HEIGHT if need_3x3_clear else 0)):
+		if attempt == 160:
+			fallback = range(IsleTileMapScript.WIDTH * IsleTileMapScript.HEIGHT)
+			rng.shuffle(fallback)
+		var cx := rng.randi_range(12, IsleTileMapScript.WIDTH - 13) if attempt < 160 else int(fallback[attempt - 160]) % IsleTileMapScript.WIDTH
+		var cz := rng.randi_range(12, IsleTileMapScript.HEIGHT - 16) if attempt < 160 else floori(float(fallback[attempt - 160]) / IsleTileMapScript.WIDTH)
+		if need_3x3_clear and (tile_map.is_boundary_ridge(cx, cz) or tile_map.is_building_doorway_or_apron_cell(cx, cz) or tile_map.is_plaza_landmark_cell(cx, cz)):
+			continue
 		if reserved_rect.has_area() and reserved_rect.has_point(Vector2i(cx, cz)):
 			continue
 		if tile_map.get_ground(cx, cz) != IsleTileMapScript.Ground.GRASS:
@@ -1335,7 +1397,7 @@ func _find_clear_grass_spot(tile_map: IsleTileMapScript, world_seed: int, salt: 
 					if tile_map.get_ground(cx + dx, cz + dz) != IsleTileMapScript.Ground.GRASS or tile_map.get_height(cx + dx, cz + dz) != el:
 						ok3 = false
 						break
-					if not tile_map.get_any_placement_at(cx + dx, cz + dz).is_empty():
+					if not tile_map.get_any_placement_at(cx + dx, cz + dz).is_empty() or not tile_map.get_ramp_at(cx + dx, cz + dz).is_empty() or tile_map.get_path(cx + dx, cz + dz) != IsleTileMapScript.PathKind.NONE:
 						ok3 = false
 						break
 				if not ok3:

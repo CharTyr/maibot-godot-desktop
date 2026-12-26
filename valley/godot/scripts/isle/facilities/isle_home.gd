@@ -535,6 +535,16 @@ func buy_independent_storage_upgrade(wallet: IsleWalletScript) -> Dictionary:
 	return {"ok": true, "capacity": get_storage_capacity(), "cost": cost, "label": String(next_tier.get("label", ""))}
 
 
+func deliver_workbench_item(pockets: IslePocketsScript, db: IsleContentDBScript, iid: String, qty: int, meta: Dictionary) -> String:
+	if pockets.can_add(iid, qty, "", meta) and pockets.add_item(iid, qty, -1, "", meta).ok:
+		return "pockets"
+	if can_store_item(iid, qty, "", meta, db):
+		_append_or_merge_storage(iid, qty, -1, "", meta, db)
+		return "storage"
+	migration_overflow.append({"id": iid, "qty": qty, "variant": "", "meta": meta.duplicate(true), "durability": -1})
+	return "overflow"
+
+
 func _append_or_merge_storage(iid: String, qty: int, durability: int, variant: String, meta: Dictionary, db: IsleContentDBScript) -> void:
 	var norm_meta := IslePocketsScript.normalize_item_meta(iid, meta)
 	var lim := db.get_stack_limit(iid) if db != null else 1
@@ -1319,7 +1329,7 @@ func _is_decoratable_item(iid: String, db: IsleContentDBScript) -> bool:
 	if _is_key_item(iid, db):
 		return false
 	var cat := db.get_item_category(iid)
-	return cat in ["furniture", "fish", "bug", "sea", "flower"]
+	return not db.get_item(iid).has("infra_kind") and cat in ["furniture", "fish", "bug", "sea", "flower"]
 
 
 func _find_room_item_index(r_items: Array, uid: String) -> int:

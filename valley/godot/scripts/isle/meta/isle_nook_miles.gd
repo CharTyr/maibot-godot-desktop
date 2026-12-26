@@ -65,6 +65,10 @@ var runtime_context: Dictionary = {} # Non-persisted live world context (is_lake
 var harbor_identity: IsleHarborIdentityScript = IsleHarborIdentityScript.new()
 var harbor_escrow: Array[Dictionary] = [] # Crash-safe Harbor placed furniture & unclaimed ground drops (omitted from save when empty!)
 # Room-scoped claims survive loss of either the claim broadcast or the acknowledgement.
+var trusted_guest_tiers: Dictionary = {}
+var home_recovery: Dictionary = {}
+var home_pending: Dictionary = {}
+var home_receipts: Dictionary = {}
 var gift_reservations: Dictionary = {}
 var unsettled_deliveries: Dictionary = {}
 var pending_tabletop_gifts: Dictionary = {} # drop_uid -> Dictionary persisted recipient tabletop gift recovery queue (omitted when empty!)
@@ -124,6 +128,10 @@ func reset_fresh(_seed: int = 0) -> void:
 		harbor_identity = IsleHarborIdentityScript.new()
 	harbor_identity.reset_fresh()
 	harbor_escrow.clear()
+	trusted_guest_tiers.clear()
+	home_pending.clear()
+	home_recovery.clear()
+	home_receipts.clear()
 	gift_reservations.clear()
 	unsettled_deliveries.clear()
 	pending_tabletop_gifts.clear()
@@ -1173,6 +1181,9 @@ func to_dict() -> Dictionary:
 		out["harbor_identity"] = harbor_identity.export_state()
 	if not harbor_escrow.is_empty():
 		out["harbor_escrow"] = harbor_escrow.duplicate(true)
+	for field in ["trusted_guest_tiers","home_pending","home_receipts","home_recovery"]:
+		if not get(field).is_empty():
+			out[field] = get(field).duplicate(true)
 	if not gift_reservations.is_empty():
 		out["gift_reservations"] = gift_reservations.duplicate()
 	if not unsettled_deliveries.is_empty():
@@ -1345,6 +1356,14 @@ func _read_strict_int(d: Dictionary, key: String, default_val: int, err_tag: Str
 
 func import_save_dict(d: Dictionary) -> void:
 	from_dict(d)
+
+
+func remember_guest(fp: String, tier: String) -> void:
+	trusted_guest_tiers.erase(fp)
+	if tier in ["assist","full"] and IsleHarborIdentityScript.is_valid_fp_id(fp):
+		trusted_guest_tiers[fp] = tier
+	while trusted_guest_tiers.size() > 128:
+		trusted_guest_tiers.erase(trusted_guest_tiers.keys()[0])
 
 
 func from_dict(d: Dictionary) -> void:
@@ -1638,6 +1657,12 @@ func from_dict(d: Dictionary) -> void:
 
 	gift_reservations.clear()
 	unsettled_deliveries.clear()
+	trusted_guest_tiers.clear()
+	if d.get("trusted_guest_tiers") is Dictionary:
+		for fp in d.trusted_guest_tiers:
+			remember_guest(String(fp), String(d.trusted_guest_tiers[fp]))
+	for key in ["home_pending","home_receipts","home_recovery"]:
+		set(key, d[key].duplicate(true) if d.get(key) is Dictionary else {})
 	for field in ["gift_reservations", "unsettled_deliveries"]:
 		var values: Variant = d.get(field, {})
 		if not values is Dictionary:

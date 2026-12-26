@@ -6,7 +6,7 @@ class_name IsleTownHallModal
 ##   1. 岛歌编曲 (16-beat dark oscilloscope sequencer + 3 presets + live playback cursor)
 ##   2. 岛旗绘制 (16x16 warm palette pixel canvas + Flood Fill / Undo / 4 Presets + live flagpole preview)
 ##   3. 岛屿条例 (2x2 symmetric cards w/ hardware LEDs + 20k Bell enact CTA)
-##   4. 公共基建 (3x2 Bridges / Inclines / Housing Plots + inline donation progress & donate/cancel)
+##   4. 宅地 / 营造指南
 
 const M = preload("res://scripts/isle/ui/isle_millennium_theme.gd")
 const IsleMotionScript = preload("res://scripts/isle/ui/isle_motion.gd")
@@ -19,10 +19,6 @@ const IsleVillagersScript = preload("res://scripts/isle/social/isle_villagers.gd
 signal save_tune_requested(notes: Array)
 signal save_flag_requested(pixels: PackedInt32Array)
 signal enact_ordinance_requested(ord_id: String)
-signal start_bridge_requested(style_id: String)
-signal start_incline_requested(style_id: String)
-signal donate_project_requested(amount: int)
-signal cancel_project_requested()
 signal buy_plot_requested()
 signal closed()
 
@@ -79,9 +75,8 @@ var _tune_player: AudioStreamPlayer = null
 var _tune_base_wav: AudioStreamWAV = null
 var _sel_tune_col: int = 0
 var _sel_ordinance: String = "beautiful"
-var _infra_sub: String = "bridge" # "bridge" | "incline" | "plot"
-var _sel_infra_id: String = "log_bridge"
-var _status_msg: String = ""
+var _infra_sub := "plot"
+var _status_msg := ""
 
 # Cached layout rects
 var _panel_rect: Rect2 = Rect2()
@@ -139,8 +134,7 @@ func open_modal(initial_tab: String = "tune") -> void:
 	_hit_boxes.clear()
 	_tune_col_rects.clear()
 	_kstate.reset(self)
-	if villagers != null and villagers.manager_only and _infra_sub == "plot":
-		_infra_sub = "bridge"
+	_infra_sub = "guide" if villagers != null and villagers.manager_only else "plot"
 	if town_hall != null:
 		_edit_tune = town_hall.tune.duplicate()
 		_edit_flag = town_hall.flag_pixels.duplicate()
@@ -219,14 +213,6 @@ func _play_preview_note(note_idx: int) -> void:
 func _stop_tune_audio() -> void:
 	if is_instance_valid(_tune_player):
 		_tune_player.stop()
-
-
-func _infra_defs(sub: String) -> Array:
-	if db == null:
-		return []
-	var key := "bridges" if sub == "bridge" else "inclines"
-	var raw: Variant = db.construction_data.get(key, [])
-	return raw as Array if raw is Array else []
 
 
 func _rebuild_flag_tex_if_needed() -> void:
@@ -420,19 +406,9 @@ func _trigger_primary_cta() -> void:
 			if _infra_sub == "plot":
 				ValleyPocketUiTheme.play_sfx("confirm", self)
 				buy_plot_requested.emit()
-			elif construction != null and not construction.active_project.is_empty():
-				var rem := maxi(0, int(construction.active_project.get("cost", 0)) - int(construction.active_project.get("donated", 0)))
-				if rem <= 0:
-					return
-				ValleyPocketUiTheme.play_sfx("confirm", self)
-				donate_project_requested.emit(10000)
-			elif _infra_sub == "bridge":
-				ValleyPocketUiTheme.play_sfx("confirm", self)
-				start_bridge_requested.emit(_sel_infra_id)
-			elif _infra_sub == "incline":
-				ValleyPocketUiTheme.play_sfx("confirm", self)
-				start_incline_requested.emit(_sel_infra_id)
-
+			else:
+				active_tab = "ordinance"
+				queue_redraw()
 
 
 func _handle_hit(kind: String, val: Variant) -> void:
@@ -474,19 +450,6 @@ func _handle_hit(kind: String, val: Variant) -> void:
 		"ord_pick":
 			_sel_ordinance = String(val)
 			queue_redraw()
-		"infra_sub":
-			_infra_sub = String(val)
-			_hit_boxes.clear()
-			if _infra_sub == "bridge" or _infra_sub == "incline":
-				var defs := _infra_defs(_infra_sub)
-				if not defs.is_empty():
-					_sel_infra_id = String((defs[0] as Dictionary).get("id", "log_bridge" if _infra_sub == "bridge" else "natural_ramp"))
-			queue_redraw()
-		"infra_pick":
-			_sel_infra_id = String(val)
-			queue_redraw()
-		"infra_cancel":
-			cancel_project_requested.emit()
 
 
 func _flag_push_undo() -> void:
@@ -626,15 +589,8 @@ func _draw() -> void:
 			if _infra_sub == "plot":
 				if foot_txt.is_empty(): foot_txt = "10,000 G"
 				cta_lbl = "购买宅地"
-			elif construction != null and not construction.active_project.is_empty():
-				var rem := maxi(0, int(construction.active_project.get("cost", 0)) - int(construction.active_project.get("donated", 0)))
-				if foot_txt.is_empty(): foot_txt = "差 %s G" % IsleWalletScript.format_number(rem)
-				cta_icon = "coin"
-				cta_lbl = "捐助 10,000 G" if rem > 0 else "已满额"
-				if rem <= 0:
-					cta_style = "locked"
 			else:
-				cta_lbl = "启动工程"
+				cta_lbl = "返回条例"
 
 	if not foot_txt.is_empty():
 		M.draw_badge_pill(self, Rect2(pill_x, foot_y, pill_w, foot_h), foot_icon, foot_txt, Color("#F3EFE2"), M.COL_RULE, M.COL_SCREEN_INK)
@@ -843,41 +799,9 @@ func _draw_infra_tab(f: Font) -> void:
 	M.draw_lcd_screen(self, _body_rect, false, true)
 	var pad := 8.0 if _is_compact else 14.0
 	var y0 := _body_rect.position.y + (6.0 if _is_compact else 10.0)
-	var sub_h := 22.0 if _is_compact else 26.0
-	var b_cnt := construction.get_total_bridge_count(tile_map) if construction != null else 0
-	var i_cnt := construction.built_inclines.size() if construction != null else 0
-	var p_cnt := villagers.plots.size() if villagers != null else 0
-	var subs := [
-		["bridge", "bridge", "桥梁 %d/10" % b_cnt],
-		["incline", "hardhat", "坡道 %d/10" % i_cnt],
-	]
-	if villagers == null or not villagers.manager_only:
-		subs.append(["plot", "home", "宅地 %d/10" % p_cnt])
-	var sx := _body_rect.position.x + pad
-	var sw := 88.0 if _is_compact else 118.0
-	for sdi in range(subs.size()):
-		var sd: Array = subs[sdi] as Array
-		var sr := Rect2(sx, y0, sw, sub_h)
-		var is_s := (String(sd[0]) == _infra_sub)
-		var ik := "infra_sub_%d" % sdi
-		M.draw_icon_keycap(self, sr, String(sd[1]), String(sd[2]), "mint" if is_s else "normal", _kstate.is_pressed(ik), _kstate.is_hovered(ik))
-		_hit_boxes.append({"rect": sr, "kind": "infra_sub", "val": String(sd[0]), "hit_key": ik})
-		sx += sw + 6.0
-
-	# Active project inline progress bar + cancel keycap
-	if construction != null and not construction.active_project.is_empty():
-		var proj := construction.active_project
-		var cost := maxi(1, int(proj.get("cost", 98000)))
-		var don := int(proj.get("donated", 0))
-		var cbtn_w := 52.0 if _is_compact else 68.0
-		var cbtn := Rect2(_body_rect.end.x - pad - cbtn_w, y0, cbtn_w, sub_h)
-		M.draw_icon_keycap(self, cbtn, "close", "撤回", "normal", _kstate.is_pressed("infra_cancel"), _kstate.is_hovered("infra_cancel"))
-		_hit_boxes.append({"rect": cbtn, "kind": "infra_cancel", "val": true, "hit_key": "infra_cancel"})
-		var pr_w := cbtn.position.x - sx - 8.0
-		if pr_w >= 80.0:
-			M.draw_badge_pill(self, Rect2(sx, y0, pr_w, sub_h), "coin", "募捐 %dk/%dk" % [don / 1000, cost / 1000], Color("#FAF3DF"), M.COL_GOLD, M.COL_INK_DEEP)
-
-	var gy0 := y0 + sub_h + (8.0 if _is_compact else 12.0)
+	var gy0 := y0
+	if _infra_sub != "plot":
+		M.draw_text(self, f, _body_rect.get_center() - Vector2(145, 0), "桥坡请到 DIY 工作台的「营造」页制作", HORIZONTAL_ALIGNMENT_CENTER, 290, 12, M.COL_INK_DEEP)
 	if _infra_sub == "plot":
 		var info_r := Rect2(_body_rect.position.x + pad, gy0, _body_rect.size.x - pad * 2.0, _body_rect.end.y - gy0 - pad)
 		var v_now := villagers.get_villager_count() if villagers != null else 0
@@ -890,37 +814,3 @@ func _draw_infra_tab(f: Font) -> void:
 		M.draw_stat_tile(self, Rect2(info_r.position.x + t_w + t_gap, ty_p, t_w, t_h), "home", "空宅地", "%d 处" % e_now, M.COL_ACCENT_TEXT, _is_compact)
 		M.draw_stat_tile(self, Rect2(info_r.position.x + (t_w + t_gap) * 2.0, ty_p, info_r.size.x - (t_w + t_gap) * 2.0, t_h), "coin", "费用", "10,000 G", M.COL_HOT_SIDE, _is_compact)
 		return
-
-	# 3 columns x 2 rows (5 Bridges or 4 Inclines fit on 1 screen, ZERO scrollbars!)
-	var list: Array = _infra_defs(_infra_sub)
-	var gap := 6.0 if _is_compact else 10.0
-	var cw := floorf((_body_rect.size.x - pad * 2.0 - gap * 2.0) / 3.0)
-	var ch := floorf((_body_rect.end.y - gy0 - pad - gap) * 0.5)
-	for i in range(mini(6, list.size())):
-		var item := list[i] as Dictionary
-		var iid := String(item.get("id", ""))
-		var col := i % 3
-		var row := i / 3
-		var r := Rect2(_body_rect.position.x + pad + float(col) * (cw + gap), gy0 + float(row) * (ch + gap), cw, ch)
-		var is_sel := (iid == _sel_infra_id)
-		var ipk := "infra_pick_%d" % i
-		var cf := M.draw_keycap(self, r, "mint" if is_sel else "normal", _kstate.is_pressed(ipk), _kstate.is_hovered(ipk))
-		if is_sel:
-			M.draw_focus_brackets(self, r, 0.0, M.COL_HOT)
-		var ic_sz := 24 if cf.size.y >= 72.0 else 12
-		var g_in := 6.0 if cf.size.y >= 72.0 else 4.0
-		var g_pr := 3.0 if cf.size.y >= 72.0 else 2.0
-		var stack_h := float(ic_sz) + g_in + 15.0 + g_pr + 15.0
-		var sy0 := roundf(cf.position.y + (cf.size.y - stack_h) * 0.5)
-		var ic := M.get_duotone_icon("bridge" if _infra_sub == "bridge" else "hardhat", ic_sz)
-		if ic != null:
-			draw_texture(ic, Vector2(roundf(cf.position.x + (cf.size.x - float(ic_sz)) * 0.5), sy0))
-		var nm := String(item.get("name", iid))
-		var nm_y := sy0 + float(ic_sz) + g_in
-		M.draw_text(self, f, Vector2(cf.position.x + 4.0, M.text_baseline_y(nm_y, 15.0, 12)), M.fit_text_px(nm, cf.size.x - 8.0, 12), HORIZONTAL_ALIGNMENT_CENTER, cf.size.x - 8.0, 12, M.COL_ON_INK if is_sel else M.COL_INK_DEEP)
-		var cost_s := "%s G" % IsleWalletScript.format_number(int(item.get("cost", 98000)))
-		var pr_y := nm_y + 15.0 + g_pr
-		M.draw_text(self, f, Vector2(cf.position.x + 4.0, M.text_baseline_y(pr_y, 15.0, 12)), cost_s, HORIZONTAL_ALIGNMENT_CENTER, cf.size.x - 8.0, 12, M.COL_ON_INK if is_sel else M.COL_ACCENT_TEXT)
-		_hit_boxes.append({"rect": r, "kind": "infra_pick", "val": iid, "hit_key": ipk})
-
-

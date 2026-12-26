@@ -94,6 +94,7 @@ var _pair_social_cds: Dictionary = {} # "cid_a|cid_b" -> remaining_sec
 var _greet_cds: Dictionary = {} # cid -> remaining_sec
 var on_greet_player: Callable = Callable()
 var on_duo_game_player: Callable = Callable()
+var water_target: Callable
 var on_life_event: Callable = Callable()
 var _cached_nav: IsleTileNavScript = null
 var _bound_nav: IsleTileNavScript = null
@@ -1954,19 +1955,23 @@ func tick(
 					var next_p := _step_actor_safely(actor, tile_map, actor.current_anchor_pos, step_target if bool(g_res.get("yielding", false)) else carrot_p, maxf(step, 0.008), true, other_actors, cid)
 					var stalled_step := is_inf(next_p.x)
 					if not stalled_step:
-						var prog_anchor: Variant = p.get("_walk_prog_pos", null)
-						if not (prog_anchor is Vector3):
-							p["_walk_prog_pos"] = actor.current_anchor_pos
+						# Sidestepping a prop can oscillate forever without approaching the waypoint.
+						var remaining := Vector2(wp_pos.x - next_p.x, wp_pos.z - next_p.z).length()
+						if p.get("_walk_goal") != wp_pos or bool(g_res.get("yielding", false)):
+							p["_walk_goal"] = wp_pos
+							p["_walk_best"] = dist
 							p["_walk_stall_s"] = 0.0
-						elif Vector2(next_p.x - (prog_anchor as Vector3).x, next_p.z - (prog_anchor as Vector3).z).length() >= 0.14:
-							p["_walk_prog_pos"] = next_p
+						if remaining <= float(p["_walk_best"]) - 0.14:
+							p["_walk_best"] = remaining
 							p["_walk_stall_s"] = 0.0
+							p["_blocked_repath"] = false
+							p["_blocked_count"] = 0
 						else:
 							var ws := float(p.get("_walk_stall_s", 0.0)) + delta
 							p["_walk_stall_s"] = ws
 							if ws >= 0.90:
 								p["_walk_stall_s"] = 0.0
-								p["_walk_prog_pos"] = next_p
+								p.erase("_walk_goal")
 								stalled_step = true
 					if stalled_step:
 						actor.end_driven_control()
@@ -2019,9 +2024,6 @@ func tick(
 					var raw_m_dir := move_v / move_len if move_len > 0.0001 else d2.normalized()
 					var smooth_f := IsleMotorScript.rotate_dir_smooth(_npc_facing.get(cid, raw_m_dir) as Vector2, raw_m_dir, delta, 13.0)
 					_npc_facing[cid] = smooth_f
-					if move_len > 0.0005:
-						p["_blocked_repath"] = false
-						p["_blocked_count"] = 0
 					var npc_rr := clampf(cur_v.length() / maxf(IsleMotorScript.WALK_SPEED_MPS, 0.1), 0.0, 1.0) * 0.44
 					actor.apply_driven_motion(next_p, smooth_f, move_len, npc_rr)
 					# Exclude walk_to_seat and walk_to_cabin so peer social never orphans seat reservations!
@@ -2076,7 +2078,7 @@ func tick(
 							actor.look_at_curiosity(g_face + Vector3(0.0, 0.25, 0.0), 3.0, true)
 						actor.play_tool_action("interact_touch", g_face)
 						actor.show_pixel_bubble("flower", "", 2.4)
-						if cid == "starter_uchi":
+						if cid == "starter_uchi" and g_face.is_finite() and water_target.is_valid() and water_target.call(IsleTileMapScript.world_to_cell(g_face.x, g_face.z)):
 							_emit_life_event(cid, "water", "去照料了院子里的花草", {"activity": act_id_a}, [cid], 240.0)
 					elif act_id_a == "diy_tinker":
 						if g_face.is_finite():
@@ -2346,6 +2348,23 @@ func _tick_idle_partner_micro_life(
 			actor.show_pixel_bubble(qem_p, "", 2.1)
 
 
+static func garden_cells(tm: IsleTileMapScript) -> Dictionary:
+	const Yard = preload("res://scripts/isle/world/isle_personal_yard.gd")
+	var yards := Yard.derive(tm)
+	var result: Dictionary = yards.partner.cells
+	var po := tm.get_plaza_origin()
+	for x in range(po.x - 3, po.x + 9):
+		for z in range(po.y - 3, po.y + 8):
+			if not yards.hero.cells.has(Vector2i(x, z)):
+				result[Vector2i(x, z)] = true
+	return result
+
+
+static func can_water(p: Dictionary, cells: Dictionary) -> bool:
+	const Life = preload("res://scripts/isle/social/isle_daily_life.gd")
+	return p.get("kind") in ["flower", "crop"] and cells.has(Vector2i(p.cx, p.cz)) and not Life.protected(p) and not p.get("meta", {}).get("watered_today", false)
+
+
 func _find_semantic_outdoor_goal(
 	cid: String,
 	actor_pos: Vector3,
@@ -2378,6 +2397,7 @@ func _find_semantic_outdoor_goal(
 					break
 
 	# 2. Real island placements: flowers/crops, DIY workbench, bulletin board, outdoor music/radio
+	var garden := garden_cells(tile_map)
 	var has_fl := false
 	var has_wb := false
 	var has_bb := false
@@ -2391,7 +2411,7 @@ func _find_semantic_outdoor_goal(
 		if absi(pcx - acell.x) > max_cells or absi(pcz - acell.y) > max_cells:
 			continue
 		var act_spec: Dictionary = {}
-		if not has_fl and not _last_is_raining and pk in ["flower", "crop"]:
+		if not has_fl and not _last_is_raining and pk in ["flower", "crop"] and can_water(pd, garden):
 			act_spec = {"id": "water_garden", "label": "正在照料庭院花草", "short": "照料花草", "bubble": "flower"}
 		elif not has_wb and not _last_is_raining and pk == "furniture" and (piid == "furn_diy_workbench" or (db_ref != null and db_ref.has_method("item_has_tag") and bool(db_ref.call("item_has_tag", piid, "workbench")))):
 			act_spec = {"id": "diy_tinker", "label": "正在工作台琢磨手作", "short": "琢磨手作", "bubble": "lamp"}

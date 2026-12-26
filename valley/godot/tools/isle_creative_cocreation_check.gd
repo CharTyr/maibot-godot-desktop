@@ -205,7 +205,8 @@ func _test_woodcraft_w02_telemetry_revise_craft_and_glazes(catalog: ValleyCatalo
 	# 1.4 4 glaze ramps (wood_drift, wall_blush, wall_lavender, fabric_teal) lock/unlock enforcement
 	var expected_ramps: PackedStringArray = PackedStringArray(["wood_drift", "wall_blush", "wall_lavender", "fabric_teal"])
 	_assert(IsleCustomWoodcraftScript.GLAZE_PACK_RAMPS == expected_ramps, "1.16 GLAZE_PACK_RAMPS defines exact 4 ramps", IsleCustomWoodcraftScript.GLAZE_PACK_RAMPS)
-	_assert(IsleCustomWoodcraftScript.get_available_materials(false).size() == 14 and IsleCustomWoodcraftScript.get_available_materials(true).size() == 18, "1.17 get_available_materials toggles 14 -> 18 with glaze pack unlock")
+	var base_materials := IsleCustomWoodcraftScript.get_available_materials(false)
+	_assert(base_materials.size() == 15 and base_materials.any(func(m): return m.get("func_kind") == "sign_canvas") and IsleCustomWoodcraftScript.get_available_materials(true).size() == 19, "1.17 sign canvas is available before the four glazes unlock")
 
 	# Adopt child rev1 into parent so we free a child slot to test glaze lock/unlock in revise_sketch
 	var adopt_r := ugc.adopt_sketch_revision(String(rev1["sketch_id"]), "玩家", 5)

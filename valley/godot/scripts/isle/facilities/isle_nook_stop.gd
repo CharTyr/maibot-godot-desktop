@@ -24,7 +24,9 @@ const MILES_CATALOG: Array[Dictionary] = [
 	{"id": "pocket_40", "name": "终极口袋收纳（扩至 40 格）", "cost": 5000, "once": true, "kind": "pocket_upgrade", "target_cap": 40, "requires": "pocket_30"},
 	{"id": "be_a_chef_recipes", "name": "料理达人配方册（解锁厨房烹饪）", "cost": 2000, "once": true, "kind": "cooking_unlock"},
 	{"id": "reaction_pack_daily", "name": "日常表情手帖（欢呼·歌唱·冷汗·灵感）", "cost": 1000, "once": true, "kind": "reaction_pack", "reactions": ["cheer", "sing", "sweat", "idea"]},
+	{"id": "bridge_incline_recipe_book", "name": "匠造桥坡图谱（6 款进阶桥坡配方）", "cost": 1800, "once": true, "kind": "recipe_pack", "recipes": ["diy_bridge_suspension", "diy_bridge_wooden_plank", "diy_bridge_stone", "diy_bridge_brick", "diy_incline_stone", "diy_incline_brick"]},
 	{"id": "diy_iron_axe", "name": "伐木铁斧 DIY 配方（可伐树取材）", "cost": 800, "once": true, "kind": "recipe", "recipe_id": "diy_iron_axe"},
+	{"id": "homestead_landscape_recipe_book", "name": "庭院造景图谱（围栏门与亭廊水景配方）", "cost": 2000, "once": true, "kind": "recipe_pack", "recipes": ["diy_fence_bamboo_lattice", "diy_fence_harbor_white", "diy_fence_wrought_iron", "diy_fence_moss_stone", "diy_fence_gate_iron", "diy_stone_garden_arch", "diy_south_wood_gazebo", "diy_wisteria_pergola", "diy_plaza_stone_fountain", "diy_moss_stone_well", "diy_bamboo_water_spout"]},
 	{"id": "diy_stone_fence", "name": "矮石围栏 DIY 配方（庭院石砌围栏）", "cost": 800, "once": true, "kind": "recipe", "recipe_id": "diy_stone_fence"},
 	{"id": "diy_brick_oven", "name": "红砖烤炉 DIY 配方（暖火烘焙炉灶）", "cost": 800, "once": true, "kind": "recipe", "recipe_id": "diy_brick_oven"},
 	{"id": "diy_bookshelf", "name": "橡木书架 DIY 配方（满墙藏书木柜）", "cost": 800, "once": true, "kind": "recipe", "recipe_id": "diy_bookshelf"},
@@ -151,6 +153,11 @@ static func is_offer_satisfied(
 		return int(pockets.get("capacity")) >= int(offer.get("target_cap", 30))
 	if kind == "cooking_unlock" and diy != null:
 		return bool(diy.get("cooking_unlocked"))
+	if kind == "recipe_pack" and diy != null:
+		for rid in offer.get("recipes", []):
+			if not diy.is_learned(String(rid)):
+				return false
+		return true
 	if kind == "recipe" and diy != null and diy.has_method("is_learned"):
 		return bool(diy.call("is_learned", String(offer.get("recipe_id", ""))))
 	if kind == "terraform_permit" and terraforming != null and terraforming.has_method("has_permit"):
@@ -338,9 +345,10 @@ func redeem_miles_offer(
 		var rlist: Array = offer.get("recipes", []) as Array
 		var any_unlearned := false
 		for rv in rlist:
+			if db == null or db.get_recipe(String(rv)).is_empty() or String(rv) in diy.RETIRED_RECIPES:
+				return {"ok": false, "reason": "unknown_recipe"}
 			if not diy.is_learned(String(rv)):
 				any_unlearned = true
-				break
 		if not any_unlearned:
 			return {"ok": false, "reason": "all_recipes_already_learned"}
 		if not wallet.spend_miles(cost):
@@ -398,8 +406,8 @@ func redeem_miles_offer(
 				to_unlock.append(p_id0)
 		if to_unlock.is_empty():
 			return {"ok": false, "reason": "already_redeemed"}
-		# Pre-validate permit IDs if terraforming exposes VALID_PERMITS before mutating anything!
-		var vp_v: Variant = terraforming.get("VALID_PERMITS")
+		# Pre-validate permit IDs if terraforming exposes VALID_PERMIT_IDS before mutating anything!
+		var vp_v: Variant = terraforming.get("VALID_PERMIT_IDS")
 		if vp_v is Array:
 			for chk_p in to_unlock:
 				if not (vp_v as Array).has(chk_p):

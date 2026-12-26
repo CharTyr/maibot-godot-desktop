@@ -11,6 +11,7 @@ const IsleFoodEcologyScript = preload("res://scripts/isle/activities/isle_food_e
 
 const PROGRESSION_LOCKED_RECIPES: Array[String] = [
 	"diy_golden_watering_can",
+	"diy_bridge_suspension", "diy_bridge_wooden_plank", "diy_bridge_stone", "diy_bridge_brick", "diy_incline_stone", "diy_incline_brick",
 ]
 
 const RETIRED_RECIPES: Array[String] = [
@@ -19,6 +20,7 @@ const RETIRED_RECIPES: Array[String] = [
 	"diy_ladder",
 ]
 
+var workbench_home: Variant
 var db: IsleContentDBScript
 var learned_recipes: Array[String] = []
 var crafted_count: int = 0
@@ -281,7 +283,43 @@ func _collect_cooking_provenance(req: Dictionary, pockets: IslePocketsScript, ex
 	return out
 
 
-func can_craft_on(recipe_id: String, pockets: IslePocketsScript, station_kind: String = "craft", batch_qty: int = 1, excluded := {}, cook_ctx: Dictionary = {}) -> Dictionary:
+static func add_storage_counts(home, counts: Dictionary, totals: Dictionary) -> void:
+	if home == null:
+		return
+	for stack in home.storage_items:
+		var iid := String(stack.id)
+		totals[iid] = int(totals.get(iid, 0)) + int(stack.qty)
+		if not IslePocketsScript.is_slot_dict_locked(stack) and not stack.get("locked", false):
+			counts[iid] = int(counts.get(iid, 0)) + int(stack.qty)
+
+
+func _consume_linked(req: Dictionary, pockets: IslePocketsScript, excluded: Dictionary, home) -> Dictionary:
+	# consume_items walks backwards: put storage first so pocket slots are used first.
+	var view := IslePocketsScript.new()
+	view.db = db
+	var n: int = home.storage_items.size()
+	view.slots = home.storage_items.duplicate()
+	for i in n:
+		if req.has(view.slots[i].id):
+			view.slots[i] = view.slots[i].duplicate(true)
+	view.slots.append_array(pockets.slots.duplicate(true))
+	view.capacity = view.slots.size()
+	var skip := {}
+	for i in n:
+		if view.is_slot_locked(i) or view.slots[i].get("locked", false):
+			skip[i] = true
+	for i in excluded:
+		skip[n + int(i)] = true
+	var gift := _collect_harbor_gift_taint(req, view, skip)
+	var result := view.consume_items(req, skip, true)
+	if result.ok:
+		home.storage_items.assign(view.slots.slice(0, n).filter(func(st): return not st.is_empty()))
+		pockets.slots.assign(view.slots.slice(n))
+		result["gift"] = gift
+	return result
+
+
+func can_craft_on(recipe_id: String, pockets: IslePocketsScript, station_kind: String = "craft", batch_qty: int = 1, excluded := {}, cook_ctx: Dictionary = {}, home: Variant = null) -> Dictionary:
 	if db == null or pockets == null:
 		return {"ok": false, "reason": "missing_dep"}
 	if batch_qty < 1 or batch_qty > 5:
@@ -322,6 +360,8 @@ func can_craft_on(recipe_id: String, pockets: IslePocketsScript, station_kind: S
 			all_counts[sid] = int(all_counts.get(sid, 0)) + q
 			if not (has_eff_excluded and eff_excl.has(i)):
 				counts[sid] = int(counts.get(sid, 0)) + q
+	if home != null and req_station == "craft":
+		add_storage_counts(home, counts, all_counts)
 	var locked_short := false
 	for k in req.keys():
 		var need := int(req[k])
@@ -338,7 +378,7 @@ func can_craft_on(recipe_id: String, pockets: IslePocketsScript, station_kind: S
 	var out_qty := maxi(1, int(recipe.get("qty", 1))) * batch_qty
 	var lim := maxi(1, db.get_stack_limit(out_id)) if db != null else 1
 	var needed_slots := out_qty if lim <= 1 else int(ceil(float(out_qty) / float(lim)))
-	if free_slots >= needed_slots:
+	if free_slots >= needed_slots or (home != null and req_station == "craft"):
 		return {"ok": true, "station_kind": req_station}
 	var sim_meta: Dictionary = {}
 	var gift_taint_sim := _collect_harbor_gift_taint(req, pockets, eff_excl)
@@ -362,8 +402,8 @@ func can_craft(recipe_id: String, pockets: IslePocketsScript, batch_qty: int = 1
 	return can_craft_on(recipe_id, pockets, "craft", batch_qty)
 
 
-func craft_on(recipe_id: String, pockets: IslePocketsScript, station_kind: String = "craft", nook_miles: IsleNookMilesScript = null, batch_qty: int = 1, excluded := {}, cook_ctx: Dictionary = {}) -> Dictionary:
-	var chk := can_craft_on(recipe_id, pockets, station_kind, batch_qty, excluded, cook_ctx)
+func craft_on(recipe_id: String, pockets: IslePocketsScript, station_kind: String = "craft", nook_miles: IsleNookMilesScript = null, batch_qty: int = 1, excluded := {}, cook_ctx: Dictionary = {}, home: Variant = null) -> Dictionary:
+	var chk := can_craft_on(recipe_id, pockets, station_kind, batch_qty, excluded, cook_ctx, home)
 	if not bool(chk.get("ok", false)):
 		return chk
 	var recipe := db.get_recipe(recipe_id)
@@ -375,7 +415,15 @@ func craft_on(recipe_id: String, pockets: IslePocketsScript, station_kind: Strin
 	var is_cook := (String(recipe.get("workbench_kind", "craft")) == "cooking")
 	var out_id := String(recipe.get("output", ""))
 	var total_out_qty := maxi(1, int(recipe.get("qty", 1))) * batch_qty
-	var gift_taint := _collect_harbor_gift_taint(req, pockets, eff_excl)
+	var linked := home != null and not is_cook
+	var gift_taint := {}
+	if linked:
+		var consumed := _consume_linked(req, pockets, eff_excl, home)
+		if not consumed.ok:
+			return consumed
+		gift_taint = consumed.gift
+	else:
+		gift_taint = _collect_harbor_gift_taint(req, pockets, eff_excl)
 	var cook_prov: Dictionary = {}
 	var base_meta: Dictionary = {}
 	var out_meta: Dictionary = {}
@@ -389,7 +437,7 @@ func craft_on(recipe_id: String, pockets: IslePocketsScript, station_kind: Strin
 	else:
 		out_meta = base_meta.duplicate(true)
 	var outs := _build_outputs(recipe, batch_qty, out_meta)
-	var c_res := pockets.consume_items(req, eff_excl, true)
+	var c_res := {"ok": true} if linked else pockets.consume_items(req, eff_excl, true)
 	if not bool(c_res.get("ok", false)):
 		return c_res
 	for o in outs:
@@ -400,6 +448,9 @@ func craft_on(recipe_id: String, pockets: IslePocketsScript, station_kind: Strin
 			add_meta = IsleFoodEcologyScript.make_fresh_meta(String(od["id"]), od_qty, db, base_meta)
 		elif not base_meta.is_empty():
 			add_meta = base_meta.duplicate(true)
+		if linked:
+			home.deliver_workbench_item(pockets, db, String(od.id), od_qty, add_meta)
+			continue
 		var a_res := pockets.add_item(String(od["id"]), od_qty, int(od.get("durability", -1)), "", add_meta)
 		if not bool(a_res.get("ok", false)):
 			return {"ok": false, "reason": "unexpected_add_failed"}

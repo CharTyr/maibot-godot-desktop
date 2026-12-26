@@ -61,7 +61,7 @@ func roll_daily_tree_secrets(day_key: int, world_seed: int, force: bool = false)
 	var non_fruit_trees: Array[String] = []
 	for pid_k in tile_map.placements.keys():
 		var p: Dictionary = tile_map.placements[pid_k] as Dictionary
-		if not is_tree_kind(String(p.get("kind", ""))):
+		if int(p.get("growth_stage", 4)) < 4 or not is_tree_kind(String(p.get("kind", ""))):
 			continue
 		if is_fruit_tree(p):
 			# Regrow fruit after 3 days!
@@ -197,7 +197,7 @@ func shake_tree_at(cx: int, cz: int, day_key: int, world_seed: int) -> Dictionar
 	if tile_map.is_harbor_bay():
 		return {"ok": false, "reason": "harbor_protected"}
 	var p := tile_map.get_placement_at(cx, cz)
-	if p.is_empty() or not is_tree_kind(String(p.get("kind", ""))):
+	if p.is_empty() or int(p.get("growth_stage", 4)) < 4 or not is_tree_kind(String(p.get("kind", ""))):
 		return {"ok": false, "reason": "no_tree"}
 	if _is_harbor_builtin_placement(p):
 		return {"ok": false, "reason": "harbor_protected"}
@@ -501,13 +501,16 @@ static func _explain_outdoor_block_reason(tm: IsleTileMapScript, cx: int, cz: in
 	return {"reason": "blocked", "label": "此处无法摆放"}
 
 
+const Layout = preload("res://scripts/isle/activities/isle_outdoor_layout.gd")
+
 func place_furniture_from_pocket(
 	slot_idx: int,
 	player_cell: Vector2i,
 	facing_dir: Vector2i,
 	rot_deg: int = 0,
 	target_cell: Vector2i = Vector2i(-99999, -99999),
-	occupied_npc_cells: Array = []
+	occupied_npc_cells: Array = [],
+	home = null, catalog = null
 ) -> Dictionary:
 	if pockets == null or tile_map == null or db == null:
 		return {"ok": false, "reason": "not_ready"}
@@ -515,13 +518,17 @@ func place_furniture_from_pocket(
 		return {"ok": false, "reason": "map_write_fenced"}
 	if tile_map.is_harbor_bay():
 		return {"ok": false, "reason": "harbor_place_disabled"}
-	var sd := pockets.get_slot(slot_idx)
+	var sd := Layout.source(pockets, home, slot_idx)
+	if IslePocketsScript.is_slot_dict_locked(sd):
+		return {"ok": false, "reason": "locked"}
 	if sd.is_empty():
 		return {"ok": false, "reason": "empty_slot"}
 	var iid := String(sd.get("id", ""))
 	var cat := db.get_item_category(iid)
+	if db.get_item(iid).has("infra_kind"):
+		return {"ok": false, "reason": "requires_outdoor_workbench"}
 	var use_explicit_target := target_cell.x > -90000
-	if cat != "furniture" and cat != "fence":
+	if cat != "furniture" and cat != "fence" and db.get_item(iid).get("place") != "surface":
 		if use_explicit_target:
 			return {"ok": false, "reason": "not_furniture"}
 		return drop_from_pocket(slot_idx, player_cell, facing_dir)
@@ -532,14 +539,14 @@ func place_furniture_from_pocket(
 	var fp_rot := compute_outdoor_tile_footprint(iid, db, norm_rot)
 	var w_t := fp_rot.x
 	var h_t := fp_rot.y
-	var tags_a: Array = idef.get("tags", []) as Array
-	var is_blocking := not (String(idef.get("place", "floor")) == "rug" or tags_a.has("rug") or tags_a.has("mat"))
 	var target := target_cell if use_explicit_target else (player_cell + facing_dir)
 	if not use_explicit_target:
 		if facing_dir.x < 0 and w_t > 1:
 			target.x -= (w_t - 1)
 		if facing_dir.y < 0 and h_t > 1:
 			target.y -= (h_t - 1)
+	var snap := Layout.snap(tile_map, db, catalog, iid, target)
+	var is_blocking := snap.is_empty() and Layout.blocks(iid, idef, sd.get("meta", {}))
 	if is_blocking and player_cell.x > -900 and Rect2i(target.x, target.y, w_t, h_t).has_point(player_cell):
 		return {"ok": false, "reason": "overlaps_player", "label": "不能压在角色位置"}
 	if is_blocking and not occupied_npc_cells.is_empty():
@@ -547,13 +554,15 @@ func place_furniture_from_pocket(
 		for nc_v in occupied_npc_cells:
 			if nc_v is Vector2i and f_rect.has_point(nc_v as Vector2i):
 				return {"ok": false, "reason": "overlaps_npc", "label": "不能压在居民位置"}
-	if not tile_map.can_place_footprint(target.x, target.y, w_t, h_t, true, false, "", true):
+	if snap.is_empty() and not tile_map.can_place_footprint(target.x, target.y, w_t, h_t, true, false, "", true):
 		var br := _explain_outdoor_block_reason(tile_map, target.x, target.y, w_t, h_t)
 		return {"ok": false, "reason": String(br["reason"]), "label": String(br["label"])}
 	ground_seq += 1
 	var pid := "pf_%d_%d_%d" % [target.x, target.y, ground_seq]
 	var raw_fm_meta: Variant = sd.get("meta", {})
 	var fm_meta: Dictionary = preserve_harbor_gift_meta(raw_fm_meta as Dictionary, (raw_fm_meta as Dictionary).duplicate(true)) if raw_fm_meta is Dictionary else {}
+	Layout.clear_surface(fm_meta)
+	fm_meta.merge(snap)
 	var entry := {
 		"id": pid,
 		"kind": "fence" if cat == "fence" else "furniture",
@@ -569,7 +578,7 @@ func place_furniture_from_pocket(
 	}
 	if not tile_map.add_placement(entry):
 		return {"ok": false, "reason": "placement_failed"}
-	var rm := pockets.remove_slot(slot_idx, 1)
+	var rm := Layout.consume(pockets, home, slot_idx)
 	if not bool(rm.get("ok", false)):
 		tile_map.remove_placement(pid)
 		return rm
@@ -596,7 +605,8 @@ func pickup_placed_furniture(
 	pid: String,
 	p_tile_map: IsleTileMapScript = null,
 	p_pockets: IslePocketsScript = null,
-	p_db: IsleContentDBScript = null
+	p_db: IsleContentDBScript = null,
+	home = null
 ) -> Dictionary:
 	var tm := p_tile_map if p_tile_map != null else tile_map
 	var pk := p_pockets if p_pockets != null else pockets
@@ -617,15 +627,9 @@ func pickup_placed_furniture(
 	var meta_d: Dictionary = preserve_harbor_gift_meta(raw_em as Dictionary, (raw_em as Dictionary).duplicate(true)) if raw_em is Dictionary else {}
 	if iid.is_empty():
 		return {"ok": false, "reason": "invalid_item"}
-	if not pk.can_add(iid, 1, var_s, meta_d):
-		return {"ok": false, "reason": "pockets_full", "label": "口袋已满"}
-	var removed := tm.remove_placement(pid)
-	if removed.is_empty():
-		return {"ok": false, "reason": "remove_failed"}
-	var add_res: Dictionary = pk.add_item(iid, 1, -1, var_s, meta_d)
-	if not bool(add_res.get("ok", true)):
-		tm.add_placement(removed)
-		return {"ok": false, "reason": "pockets_full", "label": "口袋已满"}
+	var result := Layout.stow(tm, pk, home, _cdb, entry)
+	if not result.ok:
+		return result
 	var cx := int(entry.get("cx", 0))
 	var cz := int(entry.get("cz", 0))
 	var w_t := maxi(1, int(entry.get("w", 1)))
@@ -648,7 +652,7 @@ func move_placed_furniture(
 	p_tile_map: IsleTileMapScript = null,
 	p_db: IsleContentDBScript = null,
 	player_cell: Vector2i = Vector2i(-999, -999),
-	occupied_npc_cells: Array = []
+	occupied_npc_cells: Array = [], catalog = null
 ) -> Dictionary:
 	var tm := p_tile_map if p_tile_map != null else tile_map
 	var cdb := p_db if p_db != null else db
@@ -676,7 +680,12 @@ func move_placed_furniture(
 		var fp_rot := compute_outdoor_tile_footprint(iid, cdb, norm_rot)
 		w_t = fp_rot.x
 		h_t = fp_rot.y
-	var is_blocking := bool(old_entry.get("blocking", true))
+	var children := Layout.children(tm, pid)
+	for member in children + [old_entry]:
+		if Layout.locked(member):
+			return {"ok": false, "reason": "locked", "label": "请先解锁物件"}
+	var snap := Layout.snap(tm, cdb, catalog, iid, new_cell, pid)
+	var is_blocking: bool = (bool(old_entry.get("blocking", true)) or old_entry.get("meta", {}).has("host_pid")) and snap.is_empty()
 	if is_blocking and player_cell.x > -900 and Rect2i(new_cell.x, new_cell.y, w_t, h_t).has_point(player_cell):
 		return {"ok": false, "reason": "overlaps_player", "label": "不能压在角色位置"}
 	if is_blocking and not occupied_npc_cells.is_empty():
@@ -686,7 +695,7 @@ func move_placed_furniture(
 				return {"ok": false, "reason": "overlaps_npc", "label": "不能压在岛民位置"}
 
 	# Validate destination footprint (ignoring self `pid`) BEFORE detaching so rejected moves cause zero nav_revision churn!
-	if not tm.can_place_footprint(new_cell.x, new_cell.y, w_t, h_t, true, false, pid, true):
+	if snap.is_empty() and not tm.can_place_footprint(new_cell.x, new_cell.y, w_t, h_t, true, false, pid, true):
 		var br_m := _explain_outdoor_block_reason(tm, new_cell.x, new_cell.y, w_t, h_t, pid)
 		return {"ok": false, "reason": String(br_m["reason"]), "label": String(br_m["label"])}
 	var removed := tm.remove_placement(pid)
@@ -698,10 +707,21 @@ func move_placed_furniture(
 	moved_entry["w"] = w_t
 	moved_entry["h"] = h_t
 	moved_entry["rot"] = norm_rot
+	moved_entry.blocking = is_blocking
+	var moved_meta: Dictionary = moved_entry.get("meta", {})
+	Layout.clear_surface(moved_meta)
+	moved_meta.merge(snap)
+	moved_entry.meta = moved_meta
 	if not tm.add_placement(moved_entry):
 		tm.add_placement(old_entry)
 		return {"ok": false, "reason": "placement_failed"}
 
+	for child in children:
+		var linked: Dictionary = tm.remove_placement(child.id)
+		linked.cx = new_cell.x
+		linked.cz = new_cell.y
+		linked.rot = posmod(int(linked.get("rot", 0)) + norm_rot - int(old_entry.get("rot", 0)), 360)
+		tm.add_placement(linked)
 	var touched_acres := _collect_touched_acres(old_cx, old_cz, old_w, old_h)
 	for ac in _collect_touched_acres(new_cell.x, new_cell.y, w_t, h_t):
 		if not touched_acres.has(ac):

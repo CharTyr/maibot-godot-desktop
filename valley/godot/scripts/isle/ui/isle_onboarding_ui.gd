@@ -52,6 +52,11 @@ var chosen_partner_preset: String = IsleOnboardingScript.DEFAULT_PARTNER_PRESET_
 var chosen_partner_name: String = IsleOnboardingScript.DEFAULT_PARTNER_NAME
 var chosen_hemisphere: String = "north"
 var chosen_lake := false
+const PARAM_KEYS := ["land_scale", "relief", "water_density"]
+const OPTIONS := [["mini", "small", "medium", "large"], ["flat", "balanced", "alpine"], ["sparse", "balanced", "abundant"]]
+const LABELS := [["陆地:迷你", "陆地:小", "陆地:中", "陆地:大"], ["山势:平缓", "山势:均衡", "山势:层峦"], ["水系:清浅", "水系:均衡", "水系:纵横"]]
+var gen_params := {"land_scale": "medium", "relief": "balanced", "water_density": "balanced"}
+var _params: Array[MBtn] = []
 var _region_btn: MBtn
 var chosen_layout: int = 0
 var chosen_island_name: String = ""
@@ -180,6 +185,11 @@ func _ensure_controls() -> void:
 		queue_redraw()
 	)
 	add_child(_region_btn)
+	for i in range(3):
+		var btn := MBtn.new("", "切换" + String(LABELS[i][0]).left(2), "normal", Vector2(90, 24), false, "")
+		btn.pressed.connect(_cycle_param.bind(i))
+		_params.append(btn)
+		add_child(btn)
 
 	_back_btn = MBtn.new("chevron_left", "上一步", "normal", Vector2(92, 30), false, "上一步")
 	_back_btn.pressed.connect(_on_back)
@@ -213,10 +223,24 @@ func _get_maker() -> Maker:
 	return _maker
 
 
+func _cycle_param(i: int) -> void:
+	var options: Array = OPTIONS[i]
+	var key: String = PARAM_KEYS[i]
+	gen_params[key] = options[(options.find(gen_params[key]) + 1) % options.size()]
+	_sync_region_button_label()
+	_ensure_candidate_minimaps()
+	region_preview_changed.emit(chosen_lake, chosen_layout)
+	queue_redraw()
+
+
 func _sync_region_button_label() -> void:
 	if _region_btn == null:
 		return
-	_region_btn.display_label = "切至海岛" if chosen_lake else "切至湖区"
+	for i in range(_params.size()):
+		_params[i].visible = _region_btn.visible
+		_params[i].display_label = LABELS[i][OPTIONS[i].find(gen_params[PARAM_KEYS[i]])]
+		_params[i].queue_redraw()
+	_region_btn.display_label = "地貌:湖区" if chosen_lake else "地貌:海岛"
 	_region_btn.icon_name = "sun" if chosen_lake else "water"
 	_region_btn.queue_redraw()
 
@@ -237,14 +261,16 @@ func setup(p_db: IsleContentDBScript, p_seed: int) -> void:
 
 
 func default_island_name_for(is_lake: bool, layout_idx: int) -> String:
-	var idx := clampi(layout_idx, 0, 3)
+	var idx := clampi(layout_idx, 0, 5)
 	if is_lake:
 		if idx < IsleIslandGenScript.LAKE_NAMES.size():
 			return String(IsleIslandGenScript.LAKE_NAMES[idx])
 		return "翠杉湖"
+	if idx >= 4:
+		return IsleIslandGenScript.LAYOUT_NAMES[idx].left(4)
 	var layouts := db.get_island_layouts() if db != null else []
 	if idx < layouts.size():
-		var lnm := String((layouts[idx] as Dictionary).get("name", "")).strip_edges()
+		var lnm: String = String((layouts[idx] as Dictionary).get("name", "")).strip_edges()
 		if not lnm.is_empty():
 			return lnm
 	return "MaiValley"
@@ -252,7 +278,7 @@ func default_island_name_for(is_lake: bool, layout_idx: int) -> String:
 
 func get_chosen_island_name(lake_override: Variant = null, layout_override: int = -1) -> String:
 	var use_lake: bool = bool(lake_override) if lake_override != null else chosen_lake
-	var use_layout: int = clampi(layout_override if layout_override >= 0 else chosen_layout, 0, 3)
+	var use_layout: int = clampi(layout_override if layout_override >= 0 else chosen_layout, 0, 5)
 	var raw := chosen_island_name.strip_edges()
 	if not raw.is_empty():
 		return raw.left(12)
@@ -272,17 +298,17 @@ func _sync_island_name_edit() -> void:
 
 
 func _ensure_candidate_minimaps() -> void:
-	var key := "%d|%s" % [world_seed, "lake" if chosen_lake else "island"]
-	if key == _minimap_cache_key and _candidate_texs.size() == 4:
+	var key := "%d|%s|%s" % [world_seed, chosen_lake, gen_params]
+	if key == _minimap_cache_key and _candidate_texs.size() == 6:
 		return
 	if _minimap_tex_cache.has(key):
 		_candidate_texs = (_minimap_tex_cache[key] as Array[ImageTexture]).duplicate()
 		_minimap_cache_key = key
 		return
 	var fresh: Array[ImageTexture] = []
-	for i in range(4):
+	for i in range(6):
 		var tm := IsleTileMapScript.new()
-		IsleIslandGenScript.generate_island(tm, world_seed, i, chosen_hemisphere, "MaiValley", chosen_lake)
+		IsleIslandGenScript.generate_island(tm, world_seed, i, chosen_hemisphere, "MaiValley", chosen_lake, gen_params)
 		fresh.append(IsleMapModalScript.render_tile_map_texture(tm))
 	if _minimap_tex_cache.size() >= 6:
 		_minimap_tex_cache.clear()
@@ -470,6 +496,7 @@ func open_checkin() -> void:
 	custom_partner_recipe = {}
 	chosen_hemisphere = "north"
 	chosen_lake = false
+	gen_params = {"land_scale": "medium", "relief": "balanced", "water_density": "balanced"}
 	chosen_layout = 0
 	chosen_island_name = ""
 	_island_name_custom = false
@@ -617,6 +644,10 @@ func get_layout_audit() -> Dictionary:
 		var region_rect := Rect2(_region_btn.position, _region_btn.size)
 		rects.append(region_rect)
 		interactive.append(region_rect)
+		for key in _params:
+			var rect := Rect2(key.position, key.size)
+			rects.append(rect)
+			interactive.append(rect)
 	if _back_btn.visible:
 		var br := Rect2(_back_btn.position, _back_btn.size)
 		rects.append(br)
@@ -832,14 +863,19 @@ func _sync_controls() -> void:
 			var grid_top3 := name_y3 + edit_h3 + (8.0 if is_wide_raw else (7.0 if is_desk else 6.0))
 			var v_bot := 10.0 if is_desk else 8.0
 			var gap := 10.0 if is_desk else 8.0
-			var avail_h := maxf(80.0, btn_y - grid_top3 - v_bot)
+			var kw := floorf((cw - pad * 2.0 - 12.0) / 4.0)
+			for i in range(3):
+				_params[i].position = Vector2(cx + pad + (i + 1) * (kw + 4.0), grid_top3)
+				_params[i].set_key_size(Vector2(kw, 24))
+			grid_top3 += 28.0
+			var avail_h := btn_y - grid_top3 - v_bot
 			var bh := floorf((avail_h - gap) * 0.5)
 			var total_grid_h := bh * 2.0 + gap
 			var cards_y := roundf(grid_top3 + maxf(0.0, (avail_h - total_grid_h) * 0.5))
-			var bw := floorf((cw - pad * 2.0 - gap) * 0.5)
-			for i in range(4):
-				var col_i := i % 2
-				var row_i := i / 2
+			var bw := floorf((cw - pad * 2.0 - gap * 2.0) / 3.0)
+			for i in range(6):
+				var col_i := i % 3
+				var row_i := i / 3
 				_item_rects.append(Rect2(roundf(cx + pad + float(col_i) * (bw + gap)), roundf(cards_y + float(row_i) * (bh + gap)), bw, bh))
 		elif step == 4:
 			var body_top4 := roundf(stub_y + (14.0 if is_desk else 10.0))
@@ -863,17 +899,9 @@ func _sync_controls() -> void:
 	if mode == "checkin":
 		var dev_w := 148.0 if is_desk else (112.0 if is_tight_footer else 130.0)
 		if step == 3:
-			var mid_left := cx + pad + back_w + f_gap
-			var mid_right := cx + cw - pad - next_w - f_gap
-			var mid_avail := maxf(0.0, mid_right - mid_left)
-			if reg_w + f_gap + dev_w > mid_avail:
-				var budget := maxf(0.0, mid_avail - f_gap)
-				reg_w = minf(reg_w, floorf(budget * 0.45))
-				dev_w = maxf(0.0, floorf(budget - reg_w))
-			var pair_w := reg_w + f_gap + dev_w
-			var pair_x := roundf(mid_left + maxf(0.0, (mid_avail - pair_w) * 0.5))
-			_region_btn.position = Vector2(pair_x, btn_y)
-			_dev_wardrobe_rect = Rect2(roundf(pair_x + reg_w + f_gap), btn_y, dev_w, btn_h)
+			reg_w = _params[0].size.x
+			_region_btn.position = Vector2(cx + pad, _params[0].position.y)
+			_dev_wardrobe_rect = Rect2(roundf(cx + (cw - dev_w) * 0.5), btn_y, dev_w, btn_h)
 		else:
 			var has_back := (step > 0 or can_return_to_saves)
 			var mid_left_o := cx + pad + (back_w + f_gap if has_back else 0.0)
@@ -885,7 +913,7 @@ func _sync_controls() -> void:
 	else:
 		_region_btn.position = Vector2(roundf(cx + (cw - reg_w) * 0.5), btn_y)
 		_dev_wardrobe_rect = Rect2()
-	_region_btn.set_key_size(Vector2(reg_w, btn_h))
+	_region_btn.set_key_size(Vector2(reg_w, 24))
 	_back_btn.visible = (mode == "checkin" and (step > 0 or can_return_to_saves))
 	_back_btn.display_label = "选档页" if (mode == "checkin" and step == 0 and can_return_to_saves) else "上一步"
 	_back_btn.set_key_size(Vector2(back_w, btn_h))
@@ -1032,7 +1060,7 @@ func _draw() -> void:
 		return
 	if _layout_dirty or _layout_vp_size != size:
 		_sync_controls()
-	if mode == "checkin" and step == 3 and _candidate_texs.size() < 4:
+	if mode == "checkin" and step == 3 and _candidate_texs.size() < 6:
 		_ensure_candidate_minimaps()
 	var f := M.get_body_font()
 	if f == null:
@@ -1255,7 +1283,7 @@ func _draw() -> void:
 				M.COL_SCREEN_DIM
 			)
 		var layouts := db.get_island_layouts() if db != null else []
-		for i in range(mini(4, _item_rects.size())):
+		for i in range(mini(6, _item_rects.size())):
 			var r := _item_rects[i]
 			var sel := (i == chosen_layout)
 			var tag_i := "item_%d" % i
@@ -1264,17 +1292,20 @@ func _draw() -> void:
 				M.draw_focus_brackets(self, r, 0.0, M.COL_HOT)
 				M.draw_led(self, Vector2(face.end.x - 14.0, face.position.y + 8.0), true)
 			if i < _candidate_texs.size() and _candidate_texs[i] != null:
-				var msz_h := face.size.y - 12.0
-				var msz_w := minf(roundf(msz_h * 112.0 / 96.0), floorf(face.size.x * 0.52))
+				var msz_h := maxf(10, face.size.y - 8.0)
+				var msz_w := minf(roundf(msz_h * 112.0 / 96.0), minf(face.size.x - 68, floorf(face.size.x * 0.52)))
 				msz_h = roundf(msz_w * 96.0 / 112.0)
 				var map_frame := Rect2(roundf(face.position.x + 7.0), roundf(face.position.y + (face.size.y - msz_h) * 0.5), msz_w, msz_h)
 				M.draw_lcd_screen(self, map_frame, true, false)
 				draw_texture_rect(_candidate_texs[i], Rect2(map_frame.position + Vector2(3.0, 3.0), map_frame.size - Vector2(6.0, 6.0)), false)
 				var tx := roundf(map_frame.end.x + 10.0)
 				var tw_avail := maxf(32.0, face.end.x - tx - 8.0)
-				var lnm := String((layouts[i] as Dictionary).get("name", "地形 %d" % (i + 1))) if i < layouts.size() else ("地形 %d" % (i + 1))
+				var lnm: String = String((layouts[i] as Dictionary).get("name", "地形 %d" % (i + 1))) if i < layouts.size() else IsleIslandGenScript.LAYOUT_NAMES[i].left(4)
 				if chosen_lake:
 					lnm = IsleIslandGenScript.LAKE_NAMES[i]
+				if face.size.y < 62 or tw_avail < 64:
+					M.draw_text(self, f, Vector2(tx - 4, M.text_baseline_y(face.position.y, face.size.y, 12)), lnm.left(4), HORIZONTAL_ALIGNMENT_LEFT, tw_avail + 8, 12, M.COL_INK_DEEP)
+					continue
 				var bio_tag := "林间湖区" if chosen_lake else "海岸群岛"
 				var sy0 := roundf(face.position.y + (face.size.y - 52.0) * 0.5)
 				M.draw_text(self, f, Vector2(tx, M.text_baseline_y(sy0, 14.0, 12)), "方案 %d" % (i + 1), HORIZONTAL_ALIGNMENT_LEFT, tw_avail, 12, Color("#245234") if sel else M.COL_SCREEN_DIM)

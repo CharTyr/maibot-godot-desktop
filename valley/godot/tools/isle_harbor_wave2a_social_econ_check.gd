@@ -95,6 +95,7 @@ class MockVillagers extends RefCounted:
 
 class MockHarborKernel extends Node:
 	var on_harbor: bool = true
+	var tile_map := preload("res://scripts/isle/world/isle_tile_map.gd").new()
 	var session = null
 	var villagers := MockVillagers.new()
 	var hero_life := MockHeroLife.new()
@@ -107,6 +108,9 @@ class MockHarborKernel extends Node:
 
 	func is_on_harbor() -> bool:
 		return on_harbor
+
+	func is_multiplayer_active() -> bool:
+		return is_on_harbor()
 
 	func get_harbor_status_snapshot() -> Dictionary:
 		return {

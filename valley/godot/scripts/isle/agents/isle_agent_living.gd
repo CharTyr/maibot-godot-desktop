@@ -240,7 +240,12 @@ static func set_light(k: Node, args: Dictionary) -> Dictionary:
 	return {"ok": true, "uid": args.uid, "is_on": args.on, "changed": changed}
 
 
-static func decorate(k: Node, args: Dictionary) -> Dictionary:
+static func decorate(k: Node, args: Dictionary, cid := "clover") -> Dictionary:
+	const Yards = preload("res://scripts/isle/agents/isle_yard_actions.gd")
+	if args.get("room") in ["yard:hero", "yard:partner"]:
+		return Yards.apply(k, cid, [args])
+	if cid == "starter_uchi":
+		return Yards.upstairs(k, args)
 	var stage = k.interior_stage
 	if not stage.is_active or stage.site_id != "home:player" or stage.room_id != args.get("room"):
 		return {"ok": false, "reason": "wrong_location"}

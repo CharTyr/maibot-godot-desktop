@@ -16,6 +16,7 @@ const IsleHarborIdentityScript = preload("res://scripts/isle/social/isle_harbor_
 const IsleSaveScript = preload("res://scripts/isle/core/isle_save.gd")
 const IsleTabletopSchemaScript = preload("res://scripts/isle/tabletop/isle_tabletop_schema.gd")
 
+signal home_message(msg: Dictionary)
 signal state_changed(new_state: String, display_label: String)
 signal room_capacity_changed(cap: int, soft_cap: int)
 signal photo_countdown_received(payload: Dictionary)
@@ -113,6 +114,7 @@ var _intentional_close: bool = false
 var _bye_acked_emitted: bool = false
 var _session_epoch: int = 0
 var _ping_acc: float = 0.0
+var _closing_started_ms := 0
 var _connect_started_ms: int = 0
 var _grace_deadline_ms: int = 0
 var _reconnect_attempt: int = 0
@@ -143,7 +145,10 @@ func setup(p_identity: IsleHarborIdentityScript, p_excursion: Variant = null, p_
 
 
 static func normalize_zone(raw_zone: String) -> String:
-	return "cafe" if raw_zone.strip_edges().to_lower() == "cafe" else "outdoors"
+	var zone := raw_zone.strip_edges().to_lower()
+	if zone in ["cafe", "cafe_shop", "cabin:main", "cabin:left", "cabin:right", "cabin:clothes", "cabin:upstairs", "home:main", "home:back", "home:left", "home:right", "home:upstairs", "home:basement"]:
+		return zone
+	return "outdoors"
 
 
 static func is_valid_sha256_hex(h: String) -> bool:
@@ -448,6 +453,8 @@ static func http_to_ws_base(http_base: String) -> String:
 
 static func parse_room_meta(room_id: String) -> Dictionary:
 	var rid := room_id.strip_edges()
+	if rid.begins_with("home-") and rid.length() in range(11,14):
+		return {"room_id":rid,"is_private":true,"passcode":rid.substr(5),"channel_id":0,"display_label":"家园 " + rid.substr(5)}
 	if rid.begins_with("pub-"):
 		var ch_s := rid.substr(4)
 		if ch_s.is_valid_int():
@@ -1038,6 +1045,25 @@ func _start_blob_get(base: String, hash_hex: String, epoch: int) -> void:
 			_pump_blob_get_queue()
 
 
+func recover_home(room: String, probes: Array = []) -> bool:
+	if net_state != STATE_OFFLINE or not room.begins_with("home-") or room.length() not in range(11,14):
+		return false
+	for c in room.substr(5):
+		if not c in "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789":
+			return false
+	active_base_url = resolve_server_base_url()
+	if active_base_url.is_empty() or not harbor_identity.has_identity():
+		return false
+	_session_epoch += 1
+	current_room_id = room
+	current_ws_path = "/ws/" + room
+	_self_profile_ctx = {"recover_only":true,"home_probes":probes,"zone":"outdoors","cx":56,"cz":73}
+	_self_paint_book.clear()
+	_grace_deadline_ms = 0
+	_open_websocket(_session_epoch)
+	return true
+
+
 func connect_harbor(profile_ctx: Dictionary, mode: String = "auto", channel_id: int = 0, passcode: String = "") -> Dictionary:
 	## Starts matching & connecting to Harbor multiplayer, or gracefully enters offline solo stroll if unconfigured.
 	_self_profile_ctx = profile_ctx.duplicate(true)
@@ -1047,7 +1073,7 @@ func connect_harbor(profile_ctx: Dictionary, mode: String = "auto", channel_id: 
 	_reconnect_attempt = 0
 	_reconnect_wait_s = 0.0
 	offline_reason = ""
-	current_mode = mode if mode in ["auto", "channel", "passcode"] else "auto"
+	current_mode = mode if mode in ["auto", "channel", "passcode", "home", "host_open"] else "auto"
 	current_channel_id = channel_id
 	current_passcode = passcode.strip_edges().to_upper()
 
@@ -1182,11 +1208,20 @@ func _start_match_request(epoch: int, mode: String, channel_id: int, passcode: S
 		payload["fp_id"] = harbor_identity.fp_id
 	if mode == "channel":
 		payload["channel_id"] = clampi(channel_id, 1, 99)
-	elif mode == "passcode":
+	elif mode == "host_open":
+		var hash_id := String(_self_profile_ctx.get("snapshot_manifest_hash", ""))
+		var signed := harbor_identity.sign_harbor_auth("host_open:" + hash_id, int(Time.get_unix_time_from_system() * 1000), Crypto.new().generate_random_bytes(16).hex_encode())
+		if not signed.get("ok", false) or not is_valid_sha256_hex(hash_id):
+			_enter_offline("invalid_host_auth")
+			return
+		payload = signed
+		payload.host_fp = harbor_identity.fp_id
+		payload.snapshot_manifest_hash = hash_id
+	elif mode in ["passcode", "home"]:
 		payload["passcode"] = passcode.strip_edges().to_upper()
 	var body_bytes := JSON.stringify(payload).to_utf8_buffer()
 	var req := _spawn_http_request()
-	var url := "%s/match" % active_base_url
+	var url := active_base_url + ("/host_open" if mode == "host_open" else "/match")
 	req.request_completed.connect(func(result: int, response_code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
 		_release_http_request(req)
 		if epoch != _session_epoch:
@@ -1202,12 +1237,15 @@ func _start_match_request(epoch: int, mode: String, channel_id: int, passcode: S
 			_enter_offline(err_code)
 			return
 		var md := parsed as Dictionary
+		if mode in ["host_open", "home"] and not String(md.get("room_id", "")).begins_with("home-"):
+			_enter_offline("invalid_home_room")
+			return
 		current_room_id = String(md.get("room_id", ""))
 		current_ws_path = String(md.get("ws_path", "/ws/%s" % current_room_id))
 		display_label = String(md.get("display_label", current_room_id))
 		is_private_room = bool(md.get("is_private", false))
-		current_channel_id = int(md.get("channel_id", 0))
-		current_passcode = String(md.get("passcode", ""))
+		current_channel_id = int(md.channel_id) if md.get("channel_id") != null else 0
+		current_passcode = String(md.passcode) if md.get("passcode") != null else ""
 		if md.has("cap") or md.has("soft_cap"):
 			_update_room_capacity(md.get("cap", null), md.get("soft_cap", null))
 		_open_websocket(epoch)
@@ -1231,6 +1269,7 @@ func _open_websocket(epoch: int) -> void:
 	_hello_sent = false
 	_ping_acc = 0.0
 	_connect_started_ms = Time.get_ticks_msec()
+	_closing_started_ms = 0
 
 	var peer := WebSocketPeer.new()
 	peer.outbound_buffer_size = WS_BUFFER_BYTES
@@ -1341,6 +1380,11 @@ func _process(delta: float) -> void:
 		return
 	if st == WebSocketPeer.STATE_CLOSING:
 		_drain_ws_packets()
+		if _ws != null and not _intentional_close and current_room_id.begins_with("home-"):
+			if _closing_started_ms == 0:
+				_closing_started_ms = Time.get_ticks_msec()
+			elif Time.get_ticks_msec() - _closing_started_ms > 1500:
+				_handle_unexpected_disconnect("close_timeout")
 		return
 	if st == WebSocketPeer.STATE_CLOSED:
 		var close_code := _ws.get_close_code() if _ws != null else 1000
@@ -1398,7 +1442,7 @@ func _drain_ws_packets(bye_only: bool = false) -> void:
 		if raw_s == "{\"t\":\"pong\"}":
 			continue
 		var parsed: Variant = JSON.parse_string(raw_s)
-		if parsed is Dictionary and (not bye_only or parsed.get("t") == "bye_ack"):
+		if parsed is Dictionary and (not bye_only or parsed.get("t") in ["bye_ack","home_closed","home_op_ack","shop_buy_ack"]):
 			handle_incoming_message(parsed as Dictionary)
 
 
@@ -1413,7 +1457,7 @@ func _send_hello_handshake() -> void:
 	if not bool(signed.get("ok", false)):
 		_enter_offline("sign_failed")
 		return
-	if live_profile_provider.is_valid():
+	if live_profile_provider.is_valid() and not _self_profile_ctx.get("recover_only",false):
 		var live_v: Variant = live_profile_provider.call()
 		if live_v is Dictionary:
 			var live_d := live_v as Dictionary
@@ -1462,6 +1506,9 @@ func _send_hello_handshake() -> void:
 		"cx": snappedf(cx_v, 0.01),
 		"cz": snappedf(cz_v, 0.01),
 	}
+	if _self_profile_ctx.get("recover_only", false):
+		hello_msg.recover_only = true
+		hello_msg.home_probes = _self_profile_ctx.get("home_probes",[])
 	_last_hello_appearance_hash = hello_ahash
 	_last_announced_appearance_hash = hello_ahash
 	_hello_sent = true
@@ -1471,6 +1518,9 @@ func _send_hello_handshake() -> void:
 
 func handle_incoming_message(msg: Dictionary) -> void:
 	var msg_t := String(msg.get("t", ""))
+	if current_room_id.begins_with("home-") and (msg_t.begins_with("home_") or msg_t in ["peer_npc_move", "peer_npc_state", "peer_npc_left", "guest_tier", "shop_buy_req", "shop_buy_ack", "kicked"]):
+		home_message.emit(msg)
+		return
 	match msg_t:
 		"pong":
 			return
@@ -1640,6 +1690,10 @@ func _send_raw_text(text: String) -> bool:
 	return _ws.send_text(text) == OK
 
 
+func send_home(payload: Dictionary) -> bool:
+	return current_room_id.begins_with("home-") and (is_connected_online() or record_sent_for_test) and _send_json_frame(payload)
+
+
 func _send_json_frame(payload: Dictionary) -> bool:
 	if record_sent_for_test:
 		sent_frames_log.append(payload.duplicate(true))
@@ -1649,13 +1703,13 @@ func _send_json_frame(payload: Dictionary) -> bool:
 
 
 func _clamp_zone_coord_x(v: float, zone_id: String) -> float:
-	if zone_id == "cafe":
+	if zone_id != "outdoors":
 		return snappedf(clampf(v, -14.5, 14.5), 0.01)
 	return snappedf(clampf(v, 0.0, 111.0), 0.01)
 
 
 func _clamp_zone_coord_z(v: float, zone_id: String) -> float:
-	if zone_id == "cafe":
+	if zone_id != "outdoors":
 		return snappedf(clampf(v, -11.5, 11.5), 0.01)
 	return snappedf(clampf(v, 0.0, 95.0), 0.01)
 
@@ -1789,17 +1843,22 @@ func send_furn_stow(furn_uid: String) -> bool:
 	})
 
 
-func send_item_drop(client_drop_id: String, item_payload: Dictionary, gx: float, gz: float) -> bool:
+func send_item_drop(client_drop_id: String, item_payload: Dictionary, gx: float, gz: float, private_rules: Dictionary = {}) -> bool:
 	if not is_connected_online() and not record_sent_for_test:
 		return false
-	return _send_json_frame({
+	var frame := {
 		"t": "item_drop",
 		"gift_receipts": gift_receipts_enabled,
 		"client_drop_id": client_drop_id.strip_edges().substr(0, 64),
 		"item": item_payload,
 		"gx": snappedf(gx, 0.01),
 		"gz": snappedf(gz, 0.01),
-	})
+	}
+	if not private_rules.is_empty():
+		if not current_room_id.begins_with("home-"):
+			return false
+		frame.private_rules = private_rules
+	return _send_json_frame(frame)
 
 
 func send_item_claim(drop_uid: String) -> bool:
@@ -1847,7 +1906,8 @@ func send_table_open(
 	furn_uid: String = "",
 	sketch_bundle_hashes: Array = [],
 	layout_bundle_hashes: Array = [],
-	max_players: int = 0
+	max_players: int = 0,
+	private_rules: Dictionary = {}
 ) -> bool:
 	if not is_connected_online() and not record_sent_for_test:
 		return false
@@ -1875,8 +1935,17 @@ func send_table_open(
 		"sketch_bundle_hashes": sk_out,
 		"layout_bundle_hashes": ly_out,
 	}
+	if not private_rules.is_empty():
+		if not current_room_id.begins_with("home-") or source_kind != "pocket":
+			return false
+		msg["private_rules"] = private_rules
+		msg.erase("sketch_bundle_hashes")
+		msg.erase("layout_bundle_hashes")
 	if not furn_uid.strip_edges().is_empty():
 		msg["furn_uid"] = furn_uid.strip_edges().substr(0, 64)
+		if current_room_id.begins_with("home-") and sk_out.is_empty() and ly_out.is_empty():
+			msg.erase("sketch_bundle_hashes")
+			msg.erase("layout_bundle_hashes")
 	if max_players >= 1:
 		msg["max_players"] = clampi(max_players, 1, 8)
 	return _send_json_frame(msg)

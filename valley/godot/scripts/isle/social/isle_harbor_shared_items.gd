@@ -21,6 +21,7 @@ const IsleHabitatsScript = preload("res://scripts/isle/activities/isle_habitats.
 const IsleUgcValidatorScript = preload("res://scripts/isle/agents/isle_ugc_validator.gd")
 const IsleSaveScript = preload("res://scripts/isle/core/isle_save.gd")
 const IsleTabletopSchemaScript = preload("res://scripts/isle/tabletop/isle_tabletop_schema.gd")
+const HomeSnapshot = preload("res://scripts/isle/social/isle_home_snapshot.gd")
 
 const MAX_FURN_PER_PLAYER: int = 2
 const MAX_DROPS_PER_PLAYER: int = 5
@@ -280,12 +281,16 @@ func _my_fp_id() -> String:
 
 
 func _get_harbor_map() -> IsleTileMapScript:
+	if kernel != null and kernel.has_method("is_home_multiplayer") and kernel.is_home_multiplayer():
+		return kernel.tile_map
 	if harbor_excursion != null:
 		return harbor_excursion.get("harbor_map") as IsleTileMapScript
 	return null
 
 
 func _get_harbor_nav() -> RefCounted:
+	if kernel != null and kernel.has_method("is_home_multiplayer") and kernel.is_home_multiplayer():
+		return kernel.tile_nav
 	if harbor_excursion != null:
 		return harbor_excursion.get("harbor_nav") as RefCounted
 	return null
@@ -409,7 +414,7 @@ func reconcile_against_welcome(resumed: bool, server_furn: Array, server_drops: 
 				outstanding[receipt.get("drop_uid")] = true
 		for records in [nook_miles.gift_reservations, nook_miles.unsettled_deliveries]:
 			for uid in records.keys():
-				if records[uid] == room_key and not outstanding.has(uid):
+				if records[uid] == room_key and not outstanding.has(uid) and not nook_miles.pending_tabletop_gifts.has(uid):
 					records.erase(uid)
 	if nook_miles == null or nook_miles.harbor_escrow.is_empty():
 		return {"ok": true, "kept": 0, "refunded": 0, "consumed": 0}
@@ -672,7 +677,7 @@ func _find_nearby_place_cell(hmap: Variant, player_cell: Vector2i, facing_dir: V
 func _can_drop_at_harbor_cell(hmap: Variant, gx: int, gz: int) -> bool:
 	if hmap == null or not IsleTileMapScript.in_bounds(gx, gz):
 		return false
-	if IsleHarborGenScript.is_harbor_no_place_cell(gx, gz):
+	if hmap.is_harbor_bay() and IsleHarborGenScript.is_harbor_no_place_cell(gx, gz):
 		return false
 	if not bool(hmap.call("get_walkable_land", gx, gz)):
 		return false
@@ -782,7 +787,7 @@ func place_furniture_from_pocket(slot_idx: int, player_cell: Vector2i, facing_di
 	if harbor_excursion == null or not bool(harbor_excursion.get("is_active")):
 		return {"ok": false, "reason": "not_at_harbor"}
 	if is_in_harbor_interior():
-		return {"ok": false, "reason": "indoor_no_place", "toast": "咖啡馆室内不能摆放或丢放私人物品，请到户外空地操作"}
+		return {"ok": false, "reason": "indoor_no_place", "toast": "请到户外空地赠礼"}
 	if pockets == null or nook_miles == null or db == null:
 		return {"ok": false, "reason": "not_ready"}
 	var sd: Dictionary = pockets.get_slot(slot_idx) as Dictionary
@@ -1205,7 +1210,7 @@ func request_drop_from_pocket(slot_idx: int, player_cell: Vector2i, facing_dir: 
 
 
 func drop_gift_from_pocket(slot_idx: int, player_cell: Vector2i, facing_dir: Vector2i, explicit_cell: Vector2i = Vector2i(-99999, -99999)) -> Dictionary:
-	if harbor_excursion == null or not bool(harbor_excursion.get("is_active")):
+	if (harbor_excursion == null or not bool(harbor_excursion.get("is_active"))) and not (kernel != null and kernel.has_method("is_home_multiplayer") and kernel.is_home_multiplayer()):
 		return {"ok": false, "reason": "not_at_harbor"}
 	if is_in_harbor_interior():
 		return {"ok": false, "reason": "indoor_no_place", "toast": "咖啡馆室内不能摆放或丢放私人物品，请到户外空地操作"}
@@ -1242,6 +1247,7 @@ func drop_gift_from_pocket(slot_idx: int, player_cell: Vector2i, facing_dir: Vec
 	var tabletop_box_id := _resolve_tabletop_box_id_for_slot(sd)
 	var tabletop_blobs: Dictionary = {}
 	var tabletop_ref: Dictionary = {}
+	var private_rules := {}
 	if not tabletop_box_id.is_empty():
 		if ugc_registry == null or not ugc_registry.has_method("get_tabletop_box_bundle_set"):
 			return {"ok": false, "reason": "tabletop_box_unavailable", "toast": "桌游盒素材尚未就绪，暂无法赠出"}
@@ -1249,15 +1255,28 @@ func drop_gift_from_pocket(slot_idx: int, player_cell: Vector2i, facing_dir: Vec
 		if not bool(bset.get("ok", false)):
 			return {"ok": false, "reason": "tabletop_bundle_missing", "toast": "桌游盒数据包不完整，暂无法赠出"}
 		tabletop_ref = _build_tabletop_box_ref_from_bundle_set(bset)
-		tabletop_blobs = (bset.get("blobs", {}) as Dictionary).duplicate(true)
+		if net_client.current_room_id.begins_with("home-") and tabletop_ref.license == "play_only":
+			var view_hash := HomeSnapshot.add_play_view(bset,tabletop_blobs)
+			if view_hash.is_empty():
+				return {"ok":false,"reason":"invalid_play_view"}
+			tabletop_ref.manifest_hash = view_hash
+			tabletop_ref.box_version_hash = view_hash
+			tabletop_ref.erase("source_manifest_hash")
+			var appearance: String = tabletop_ref.appearance_bp_hash
+			if not appearance.is_empty() and bset.blobs.has(appearance):
+				tabletop_blobs[appearance] = bset.blobs[appearance]
+			private_rules = bset.manifest.duplicate(true)
+			private_rules.erase("editor_notes")
+			private_rules.erase("author_draft")
+		else:
+			tabletop_blobs = (bset.get("blobs", {}) as Dictionary).duplicate(true)
 		wire_meta["tabletop_box_ref"] = tabletop_ref
 		wire_meta.erase("tabletop_box_id")
 	var bp_hash := "" if not tabletop_box_id.is_empty() else _prepare_ugc_blueprint_blob_hash(iid, tabletop_blobs)
 	if iid.begins_with("ugc_") and tabletop_box_id.is_empty() and bp_hash.is_empty():
 		return {"ok": false, "reason": "blueprint_unavailable", "toast": "暂时无法读取礼物蓝图"}
 
-	_seq += 1
-	var client_drop_id := "hd_%d_%d" % [Time.get_ticks_usec(), _seq]
+	var client_drop_id := "hd_" + Crypto.new().generate_random_bytes(16).hex_encode()
 	var snap := sd.duplicate(true)
 	snap["qty"] = drop_qty
 
@@ -1314,7 +1333,7 @@ func drop_gift_from_pocket(slot_idx: int, player_cell: Vector2i, facing_dir: Vec
 				"op": "item_drop", "escrow_id": client_drop_id, "item_id": iid,
 				"gx": target_cell.x, "gz": target_cell.y, "client_drop_id": client_drop_id,
 			})
-			if net_client.call("send_item_drop", client_drop_id, wire_item, float(target_cell.x), float(target_cell.y)):
+			if net_client.call("send_item_drop", client_drop_id, wire_item, float(target_cell.x), float(target_cell.y), private_rules):
 				return
 			_pending_mutations.pop_back()
 		_refund_single_escrow_id(client_drop_id)
@@ -1600,6 +1619,22 @@ func on_drop_claimed(msg: Dictionary) -> void:
 		if nook_miles != null and nook_miles.has_delivered_tabletop_drop_uid(drop_uid):
 			_ack_gift(drop_uid)
 			return
+		if msg.has("private_rules"):
+			# Only the authenticated winner gets the playable rules. Seal them locally
+			# before recording the pending gift, never fetch the original from public CAS.
+			var rules = msg.private_rules
+			var ref = granted_item.get("meta",{}).get("tabletop_box_ref")
+			if not rules is Dictionary or not ref is Dictionary or rules.get("box_id") != ref.get("box_id") or rules.get("license") != "play_only" or ref.get("license") != "play_only":
+				return
+			var checked := IsleTabletopSchemaScript.validate_box_manifest(rules,true)
+			if not checked.ok or ugc_registry == null:
+				return
+			var sealed := IsleTabletopSchemaScript.strip_runtime_fields(rules)
+			var hash_id := IsleTabletopSchemaScript.compute_hash(sealed)
+			if not ugc_registry._write_tabletop_blobs({hash_id:sealed}).ok:
+				return
+			ref.manifest_hash = hash_id
+			ref.box_version_hash = hash_id
 		_accept_won_harbor_gift(granted_item, drop_uid)
 
 

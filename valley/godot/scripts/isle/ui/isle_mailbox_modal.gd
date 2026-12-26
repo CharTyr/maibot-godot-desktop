@@ -10,6 +10,7 @@ class_name IsleMailboxModal
 ## - Strictly zero-overflow at 1320x828, 800x500, and 540x360.
 
 const M = preload("res://scripts/isle/ui/isle_millennium_theme.gd")
+const MBtn = preload("res://scripts/isle/ui/isle_millennium_button.gd")
 const IsleMotionScript = preload("res://scripts/isle/ui/isle_motion.gd")
 const IsleContentDBScript = preload("res://scripts/isle/core/isle_content_db.gd")
 const IsleMailboxScript = preload("res://scripts/isle/meta/isle_mailbox.gd")
@@ -43,6 +44,10 @@ var onboarding: Variant = null
 var world_seed: int = 20260501
 
 var is_open: bool = false
+var _visit: Variant
+var _board := VBoxContainer.new()
+var _notes := ItemList.new()
+var _text := LineEdit.new()
 var _active_tab: int = 0 # 0 = inbox (default for M3 compatibility), 1 = almanac
 var _selected_id: String = ""
 var _page: int = 0
@@ -75,6 +80,28 @@ var _almanac_cache: Dictionary = {}
 
 
 func _ready() -> void:
+	add_child(_board)
+	_board.hide()
+	_notes.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_notes.auto_height = false
+	_notes.max_columns = 1
+	_notes.add_theme_stylebox_override("panel", M.make_pixel_input_style())
+	_notes.add_theme_color_override("font_color", M.COL_INK_DEEP)
+	_notes.add_theme_font_override("font", M.get_body_font())
+	_notes.add_theme_font_size_override("font_size", 12)
+	_notes.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	_board.add_child(_notes)
+	var row := HBoxContainer.new()
+	_board.add_child(row)
+	_text.placeholder_text = "留一句话 · 最多 120 字"
+	M.style_compact_input(_text)
+	_text.max_length = 120
+	_text.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	row.add_child(_text)
+	for label in ["贴留言","删除所选"]:
+		var btn := MBtn.new("", "", "mint" if label == "贴留言" else "normal", Vector2(78, 28), false, label)
+		btn.pressed.connect(_change_note.bind(label == "贴留言"))
+		row.add_child(btn)
 	visible = false
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	set_anchors_preset(Control.PRESET_FULL_RECT)
@@ -119,8 +146,44 @@ func open_almanac() -> void:
 	open_modal(1)
 
 
-func open_modal(initial_tab: int = 0) -> void:
-	_active_tab = clampi(initial_tab, 0, 1)
+func open_bulletin(visit) -> void:
+	open_modal(2,visit)
+
+
+func _change_note(post: bool) -> void:
+	if _visit == null or _active_tab != 2:
+		return
+	var selected := _notes.get_selected_items()
+	if not post and selected.is_empty():
+		return
+	var args := {"text":IsleMailboxScript.clean_note(_text.text)} if post else {"note_id":_notes.get_item_metadata(selected[0])}
+	var res: Dictionary = _visit.ops.edit_note("bulletin_post" if post else "bulletin_delete",args)
+	if res.ok:
+		_text.clear()
+		refresh_notes()
+	else:
+		_visit.toast("请检查留言内容、署名和公告栏距离")
+
+
+func refresh_notes() -> void:
+	if _visit == null:
+		return
+	_notes.clear()
+	var notes: Array = _visit.visible_notes()
+	notes.reverse()
+	for n in notes:
+		var line := "%s · %s / %s　%s" % [n.game_date_label,n.author_home,n.author_name,n.text]
+		var idx := _notes.add_item(line)
+		_notes.set_item_metadata(idx,n.note_id)
+		_notes.set_item_tooltip(idx,line)
+
+
+func open_modal(initial_tab: int = 0, visit = null) -> void:
+	_visit = visit
+	_text.clear()
+	_active_tab = 2 if visit != null else clampi(initial_tab, 0, 1)
+	_board.visible = _active_tab == 2
+	refresh_notes()
 	is_open = true
 	visible = true
 	_page = 0
@@ -131,7 +194,7 @@ func open_modal(initial_tab: int = 0) -> void:
 	_wrapped_cache_key = ""
 	_almanac_cache_key = ""
 	_kstate.reset(self)
-	if mailbox != null and not mailbox.letters.is_empty():
+	if _visit == null and mailbox != null and not mailbox.letters.is_empty():
 		_selected_id = String(mailbox.letters[0]["id"])
 		if _active_tab == 0 and not bool(mailbox.letters[0].get("read", false)):
 			mark_read_requested.emit(_selected_id)
@@ -183,10 +246,12 @@ func _process(delta: float) -> void:
 
 
 func _switch_tab(tab_idx: int) -> void:
-	var next_t := clampi(tab_idx, 0, 1)
+	var next_t := (2 if tab_idx == 0 else 1) if _visit != null else clampi(tab_idx, 0, 1)
 	if next_t == _active_tab:
 		return
 	_active_tab = next_t
+	_board.visible = _active_tab == 2
+	refresh_notes()
 	_tab_anim_elapsed = 0.0
 	_body_scroll_f = float(_body_scroll_line)
 	_body_scrollbar.reset()
@@ -363,6 +428,10 @@ func _compute_layout() -> void:
 	var right_w := px + pw - pad - right_x
 	_right_rect = Rect2(right_x, body_y, right_w, body_h)
 
+	if _active_tab == 2:
+		_board.position = Vector2(px+pad,body_y)
+		_board.size = Vector2(pw-pad*2,body_h)
+		return
 	var sheet_pad := 6.0 if _tier != M.TIER_DESKTOP else 8.0
 	var rpad := 10.0 if is_tiny else 12.0
 	var footer_h := 40.0 if _tier != M.TIER_DESKTOP else 44.0
@@ -628,6 +697,8 @@ func _gui_input(event: InputEvent) -> void:
 				_switch_tab(ti)
 				accept_event()
 				return
+		if _active_tab == 2:
+			return
 		if _active_tab == 1:
 			if _goto_inbox_rect.has_area() and _goto_inbox_rect.has_point(mp):
 				_switch_tab(0)
@@ -701,13 +772,13 @@ func _draw() -> void:
 	var hdr_h := 24.0 if _tier != M.TIER_DESKTOP else 26.0
 	M.draw_rainbow_emblem(self, Vector2(px + pad, roundf(hdr_y + (hdr_h - 14.0) * 0.5)), 10.0)
 	for ti in range(TABS.size()):
-		var active := (ti == _active_tab)
+		var active := (ti == _active_tab or (ti == 0 and _active_tab == 2))
 		var tk := "tab_%d" % ti
 		M.draw_icon_keycap(
 			self,
 			_tab_rects[ti],
-			String(TABS[ti]["icon"]),
-			String(TABS[ti]["label"]),
+			"book" if ti == 0 and _visit != null else String(TABS[ti]["icon"]),
+			"家园留言" if ti == 0 and _visit != null else String(TABS[ti]["label"]),
 			"mint" if active else "normal",
 			_kstate.is_pressed(tk),
 			_kstate.is_hovered(tk)
@@ -716,7 +787,7 @@ func _draw() -> void:
 	var rx_hdr := _close_rect.position.x - 8.0
 	var pill_h := hdr_h - 2.0
 	var pill_y := roundf(hdr_y + (hdr_h - pill_h) * 0.5)
-	var uncl := mailbox.unclaimed_count() if mailbox != null else 0
+	var uncl := mailbox.unclaimed_count() if mailbox != null and _visit == null else 0
 	if uncl > 0:
 		var u_lbl := "%d" % uncl if is_tiny else "%d 待领" % uncl
 		var uw := maxf(48.0 if is_tiny else 86.0, M.measure_text_px(u_lbl, 12) + 46.0)
@@ -724,7 +795,7 @@ func _draw() -> void:
 			rx_hdr -= uw
 			M.draw_badge_pill(self, Rect2(rx_hdr, pill_y, uw, pill_h), "gift", u_lbl, Color("#FDF3E7"), Color("#E6B08E"), M.COL_HOT_SIDE)
 			rx_hdr -= 6.0
-	var unrd := mailbox.unread_count() if mailbox != null else 0
+	var unrd := mailbox.unread_count() if mailbox != null and _visit == null else 0
 	if unrd > 0:
 		var r_lbl := "%d" % unrd if is_tiny else "%d 未读" % unrd
 		var rw_u := maxf(48.0 if is_tiny else 86.0, M.measure_text_px(r_lbl, 12) + 46.0)
@@ -734,6 +805,8 @@ func _draw() -> void:
 	M.draw_icon_keycap(self, _close_rect, "close", "", "normal", _kstate.is_pressed("close"), _kstate.is_hovered("close"))
 
 	var tab_dy := IsleMotionScript.calc_tab_switch_offset_y(_tab_anim_elapsed)
+	if _active_tab == 2:
+		return
 	if _active_tab == 1:
 		var body_y := hdr_y + hdr_h + 8.0
 		var body_h := _panel_rect.end.y - pad - body_y
@@ -1146,6 +1219,8 @@ func _draw_almanac_tab(f: Font, area_r: Rect2, uncl_n: int, unrd_n: int) -> void
 	var c4_pad_x := 8.0 if _is_compact else 12.0
 	var go_w := 80.0 if _is_compact else 86.0
 	var go_h := 24.0 if _is_compact else 28.0
+	if _visit != null:
+		sum_txt = "%d 条留言" % _visit.visible_notes().size()
 	var go_draw_r := Rect2(c4_r.end.x - c4_pad_x - go_w, roundf(c4_r.position.y + (c4_r.size.y - go_h) * 0.5), go_w, go_h)
 	M.draw_text(self, f, Vector2(c4_r.position.x + c4_pad_x, M.text_baseline_y(c4_r.position.y, c4_r.size.y, 12)), M.fit_text_px(sum_txt, go_draw_r.position.x - c4_r.position.x - c4_pad_x - 6.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_INK)
-	M.draw_icon_keycap(self, go_draw_r, "mail", "收件箱", "mint" if (uncl_n > 0 or unrd_n > 0) else "normal", _kstate.is_pressed("goto_inbox"), _kstate.is_hovered("goto_inbox"))
+	M.draw_icon_keycap(self, go_draw_r, "book" if _visit != null else "mail", "家园留言" if _visit != null else "收件箱", "mint" if (uncl_n > 0 or unrd_n > 0) else "normal", _kstate.is_pressed("goto_inbox"), _kstate.is_hovered("goto_inbox"))

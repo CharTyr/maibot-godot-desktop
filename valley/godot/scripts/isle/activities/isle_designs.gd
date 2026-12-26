@@ -312,7 +312,7 @@ func delete_slot(design_id: String, closet: IsleClosetScript = null, tile_map: I
 
 
 func apply_to_ground(tile_map: IsleTileMapScript, cx: int, cz: int, design_id: String) -> Dictionary:
-	## Places a custom design mat on grass/beach overlay WITHOUT touching `tile_map.path_arr` (Opus §5 #11)!
+	## Keep beach mats off the road layer.
 	if tile_map == null:
 		return {"ok": false, "reason": "no_tile_map"}
 	if tile_map.write_fence:
@@ -326,7 +326,7 @@ func apply_to_ground(tile_map: IsleTileMapScript, cx: int, cz: int, design_id: S
 	var g := tile_map.get_ground(cx, cz)
 	if g != IsleTileMapScript.Ground.GRASS and g != IsleTileMapScript.Ground.BEACH:
 		return {"ok": false, "reason": "invalid_ground"}
-	if tile_map.get_path(cx, cz) != IsleTileMapScript.PathKind.NONE:
+	if tile_map.get_path(cx, cz) not in [IsleTileMapScript.PathKind.NONE, IsleTileMapScript.PathKind.CUSTOM]:
 		return {"ok": false, "reason": "path_occupied"}
 	if tile_map.is_bridge_cell(cx, cz) or not tile_map.get_ramp_at(cx, cz).is_empty():
 		return {"ok": false, "reason": "structure_occupied"}
@@ -334,6 +334,8 @@ func apply_to_ground(tile_map: IsleTileMapScript, cx: int, cz: int, design_id: S
 		return {"ok": false, "reason": "cell_occupied"}
 	var key := "%d,%d" % [cx, cz]
 	ground[key] = design_id
+	if g == IsleTileMapScript.Ground.GRASS:
+		tile_map.set_path(cx, cz, IsleTileMapScript.PathKind.CUSTOM)
 	_mark_dirty()
 	return {"ok": true, "cell": [cx, cz], "design_id": design_id}
 

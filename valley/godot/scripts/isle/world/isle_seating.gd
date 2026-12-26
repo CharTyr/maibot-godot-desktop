@@ -5,6 +5,9 @@ const IsleWorldPropsScript = preload("res://scripts/isle/world/isle_world_props.
 
 
 static func effective_sockets(bid: String, iid: String, raw_sockets: Array) -> Array:
+	if iid in ["furn_south_wood_gazebo", "furn_plaza_stone_fountain"]:
+		var z := 0.6 if iid == "furn_south_wood_gazebo" else 1.32
+		return [{"type": "seat", "offset": [-0.8, 0.55, z]}, {"type": "seat", "offset": [0.8, 0.55, z]}]
 	if bid == "prop_garden_bench" or iid == "furn_garden_bench":
 		return [
 			{"type": "seat", "offset": [-0.64, 0.777, 0.075], "facing_deg": 0.0},
@@ -75,7 +78,8 @@ static func resolve(db, catalog: ValleyCatalog, iid: String, uid: String, origin
 			scale = upgrade.get("scale", 1.0)
 		if not bid.is_empty() and catalog.has_block(bid):
 			block = catalog.get_block(bid)
-	scale *= maxf(0.25, extra_scale)
+	if iid not in ["furn_south_wood_gazebo", "furn_plaza_stone_fountain"]:
+		scale *= maxf(0.25, extra_scale)
 
 	var local := (hint - origin).rotated(Vector3.UP, -deg_to_rad(rot))
 	var front := float(block.get("aabb", {}).get("max", [0, 0, 0.5])[2]) * scale

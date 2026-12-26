@@ -10,9 +10,9 @@
 - [MaiValley 原创玩法决定](maivalley-gameplay.md) — 双人常驻、「屏幕外的陪伴者」、海岛/湖区、公共海港（Phase 1–6）、UGC 棋牌桌游盒（家园与海港）、住宅改建、搭档小屋、档案与成长规则。
 - [待讨论的玩法](maivalley-open-questions.md) — 两人相处、异地出行、公共海港（Phase 1–6 及首批 UGC 桌游玩法已落地验收）与远期异步快照参观取舍。
 - [实现进度与规格账本](acnh_phase_progress.md) — 现行系统数值、新开局、双人日常、主角自主生活、公共海港 Phase 1–6、UGC 棋牌桌游全栈规格、8 项性能/内存/Web 指纹缓存优化实测、WebGL2 网页版、音频拟音与动效定稿、r34 改造以及 M0–M9 摘要。
-- [家园营造（岛建）系统完整实现规格书](island-building-spec.md) — 已拍板待落地的四档地图与群岛造陆、自由镜头耗材直刷、桥坡工作台家具化、室外桌面叠放、自动连墙栅栏门、日常景观件、植被岩石精控及双人个人庭院/Agent 共建零歧义工程规格。
-- [多人联机「前往他人家园（实时串门）」实现规格书](homestead-visiting-spec.md) — 已拍板待落地的实时开门迎客（共用海港通行证、8 位客人上限、主人主角+搭档在场）、白名单公开家园快照分块、单客 `默认/协助/完全` 三档授权、搭档小屋孤品交易与前厅收购、家园桌游及广场公告栏留言规格。
-- [待办](TODO.md) — 当前待推进的家园营造（岛建）A–D 四批次与前往他人家园（实时串门）V1–V4 四批次清单。
+- [家园营造规格](island-building-spec.md) — 海岛与湖区各六种布局、造陆与施工记账、桥坡家具、户外桌面与栅栏、植物和庭院共建的数据契约。
+- [待办](TODO.md) — 岛建 A–D 与实时串门 V1–V4 本地验收状态。操作方式见[营造与个人庭院](maivalley-gameplay.md#营造与个人庭院)，回归入口见[验收账本](acnh_phase_progress.md#家园营造)。
+- [多人联机「前往他人家园（实时串门）」实现规格书](homestead-visiting-spec.md) — 已接入的实时开门迎客（共用海港通行证、8 位客人上限、主人主角+搭档在场）、白名单公开家园快照分块、单客 `默认/协助/完全` 三档授权、搭档小屋孤品交易与前厅收购、家园桌游及广场公告栏留言规格。
 - [网页版与 Cloudflare Pages 构建说明](../web/README.md) — Godot 4.7.2 WebGL2 单线程 v3 预压缩 gzip-9 `.gzp` + `DecompressionStream('gzip')` 构建（`< 25 MiB`、首次下载 `~59 → ~25 MiB`、`/chunks/*` 1 年 `immutable`、两代保留）、定制精简模板自动优先回退、`IndexedDB` 存档流转与运行时 URL 参数覆盖。
 - [定制精简 Godot 模板与 GitHub Releases 桌面分发](../tools/godot_templates/README.md) — `custom.py` 裁剪审计表、按需模板构建与 GitHub Releases 桌面多架构（macOS `arm64`/`x86_64`、Windows `x86_64`、独立 `.pck` 更新包）说明。
 - [海港房间服说明](../harbor-worker/README.md) — Cloudflare Workers + SQLite Durable Objects（`LobbyDO`/`RoomDO`/休眠 WS/`/blob/:hash`/弹性容量/`zone: "cafe"`/`photo_cue`/权威 UGC 桌游引擎与 `harbor_tables`）多人房间后端。
@@ -30,6 +30,9 @@
 
 ## 三、自动化验证矩阵
 
+- [实时串门协议](../godot/home_visit_protocol.md) — 清单确认、限玩桌游、联动物件与断线对账；运行 `python3 valley/tools/verify_home_visit_multiplayer_e2e.py` 验证本地三实例，以及隔离访客强杀后的双房对账。
+- [Web 交易持久化专项](../tools/verify_home_visit_web.py) — 隔离导出与 Chrome 关页重启，参数见[验证矩阵](../AGENTS.md#targeted-verification-matrix)。
+
 > 备注：`character_validator.gd` 与旧 `M3` 契约门禁已于 `c65c4e6` 移除，Legacy V2 引擎/旧场景/旧导演守护进程已于 PR #3（`874c616`）物理清理；`lint_valley_contracts.py` 当前共 **7 项**门禁（`M1`、`M2`、`M4` 含 `M4b`、`M5`、`M6`、`M7`、`M8`）。`valley/tools/build_all.sh` 为现行一键验收与打包流水线。`isle_nintendo_pathfinding_check.gd` 与 `isle_m0_foundation_check.gd` 已改为 `dt` 驱动，无需再强制加 `--fixed-fps 60`。全仓现行共 **67 套** `isle_*_check.gd`（另含独立专项与联机驱动脚本，合计 `godot/tools/` 下 **82** 个 `.gd` 脚本）。
 
 ```sh
@@ -46,8 +49,9 @@ python3 -m unittest discover -s valley/tools/maibot_plugin/maivalley_companion/t
 # 海港 Workers 后端（建议在临时副本执行以保持仓库无 node_modules / .wrangler）：
 # npm run typecheck && npm test
 
-# 3. 核心专项回归示例（涵盖桌游全链路、性能与分发优化、开档 3D 舞台、桌宠/MaiBot、MV-03、海港 Phase 1–6、WebGL2、音景拟音与 r34；全仓共 67 套 isle_*_check.gd）
+# 3. 核心专项回归示例（含岛建、桌游、性能、开档、桌宠、海港与 WebGL2；共 71 套 isle_*_check.gd）
 for t in \
+  isle_archipelago_reclamation_check isle_craftable_bridge_incline_check isle_outdoor_landscaping_craft_check isle_personal_yard_co_build_check \
   isle_tabletop_core_check isle_tabletop_ui_and_harbor_check isle_tabletop_agent_check \
   isle_save_system_check isle_terrain_pregen_check isle_flora_and_save_cache_check isle_season_init_and_tree_prewarm_check \
   isle_lake_horizon_culling_check isle_boot_warmup_check isle_onboarding_3d_preview_check isle_perf_smoke_check \

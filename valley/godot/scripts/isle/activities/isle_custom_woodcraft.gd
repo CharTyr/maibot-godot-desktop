@@ -52,7 +52,8 @@ const MAT_GLAZE_DRIFT: int = 15
 const MAT_GLAZE_BLUSH: int = 16
 const MAT_GLAZE_LAVENDER: int = 17
 const MAT_GLAZE_TEAL: int = 18
-const MAX_VOXEL_MAT_ID: int = 18
+const MAT_FUNC_SIGN := 19
+const MAX_VOXEL_MAT_ID: int = 19
 
 const GLAZE_PACK_RAMPS: PackedStringArray = [
 	"wood_drift",
@@ -90,6 +91,7 @@ const VOXEL_MATERIALS: Array[Dictionary] = [
 	{"id": MAT_FUNC_SEAT, "label": "坐垫", "ramp": "fabric_coral", "hex": "#DE6C5A", "slot": "palette", "mat": "wood_soft", "role": "func", "func_kind": "seat", "badge": "可坐"},
 	{"id": MAT_FUNC_TABLE, "label": "台面", "ramp": "wall_butter", "hex": "#E6CA8A", "slot": "palette", "mat": "wood_hard", "role": "func", "func_kind": "table", "badge": "承物"},
 	{"id": MAT_FUNC_LIGHT, "label": "暖灯", "ramp": "window_night", "hex": "#FFD47E", "slot": "glass", "mat": "iron_nugget", "role": "func", "func_kind": "light", "badge": "夜光"},
+	{"id": MAT_FUNC_SIGN, "label": "画板面", "ramp": "wall_cream", "hex": "#F5E6C9", "slot": "palette", "mat": "wood_soft", "role": "func", "func_kind": "sign_canvas", "badge": "贴牌"},
 	{"id": MAT_FUNC_PLANT, "label": "花簇", "ramp": "foliage_meadow", "hex": "#75A958", "slot": "foliage", "mat": "weed_clump", "role": "func", "func_kind": "plant", "badge": "花叶"},
 ]
 
@@ -197,7 +199,9 @@ static func get_available_materials(glaze_unlocked: bool = false) -> Array[Dicti
 
 
 static func get_material_def(mat_id: int) -> Dictionary:
-	if mat_id >= 1 and mat_id <= VOXEL_MATERIALS.size():
+	if mat_id in [MAT_FUNC_SIGN, MAT_FUNC_PLANT]:
+		return VOXEL_MATERIALS[13 if mat_id == MAT_FUNC_SIGN else 14]
+	if mat_id >= 1 and mat_id <= MAT_FUNC_LIGHT:
 		return VOXEL_MATERIALS[mat_id - 1]
 	if is_glaze_pack_material(mat_id):
 		return GLAZE_PACK_MATERIALS[mat_id - MAT_GLAZE_DRIFT]
@@ -210,14 +214,18 @@ static func get_shape_def(shape_id: int) -> Dictionary:
 	return VOXEL_SHAPES[0]
 
 
+static func canvas_dim(dim: int) -> int:
+	return 16 if dim == 16 else (DIM_LARGE if dim == 12 else DIM_SMALL)
+
+
 static func studio_cell_m(dim: int) -> float:
-	return 0.15 if dim >= 12 else 0.14
+	return 0.16 if dim == 16 else (0.15 if dim == 12 else 0.14)
 
 
 static func active_z_limit(dim: int, mount_mode: String) -> int:
 	if mount_mode == "wall":
 		return mini(dim, WALL_MAX_Z_CELLS)
-	return dim
+	return 8 if dim == 16 else dim
 
 
 static func vox_idx_dim(x: int, y: int, z: int, dim: int) -> int:
@@ -230,7 +238,7 @@ static func in_studio_bounds(c: Vector3i, dim: int, mount_mode: String = "ground
 
 
 static func make_empty_grid(dim: int = DIM_SMALL) -> PackedInt32Array:
-	var d := DIM_LARGE if dim >= 12 else DIM_SMALL
+	var d := canvas_dim(dim)
 	var g := PackedInt32Array()
 	g.resize(d * d * d)
 	g.fill(0)
@@ -257,7 +265,7 @@ static func resize_grid_preserving_center(src: PackedInt32Array, src_dim: int, d
 		if y >= dst_dim:
 			continue
 		for z in range(src_dim):
-			var dz := z if mount_mode == "wall" else (z + off_xz)
+			var dz := z if mount_mode == "wall" else (z + floori((z_lim - active_z_limit(src_dim, mount_mode)) * 0.5))
 			if dz < 0 or dz >= z_lim:
 				continue
 			for x in range(src_dim):
@@ -319,7 +327,7 @@ static func encode_grid_rle(grid: PackedInt32Array) -> String:
 
 
 static func decode_grid_rle(rle: String, dim: int) -> PackedInt32Array:
-	var d := DIM_LARGE if dim >= 12 else DIM_SMALL
+	var d := canvas_dim(dim)
 	var total := d * d * d
 	var out := make_empty_grid(d)
 	var clean := rle.strip_edges()
@@ -1326,6 +1334,23 @@ static func _compile_voxel_assembly_internal(
 	var ext_x := float(max_ix - min_ix + 1) * cell_x
 	var ext_y := float(max_iy - min_iy + 1) * cell_y
 	var ext_z := float(max_iz - min_iz + 1) * cell_z
+	if mat_hist.has(MAT_FUNC_SIGN):
+		tags_out.append("sign")
+	if dim == 16 and not is_wall and ext_y >= 2.3 and ext_x >= 1.75:
+		var clear := true
+		var supports := 0
+		for y in range(min_iy, max_iy + 1):
+			for z in range(min_iz, max_iz + 1):
+				for x in range(min_ix, max_ix + 1):
+					if not grid[vox_idx_dim(x, y, z, dim)]:
+						continue
+					var dx := (x + 0.5 - mid_x) * cm
+					if absf(dx) < 0.55 + cm / 2 and (y - min_iy) * cm < 2.15:
+						clear = false
+					if y == min_iy:
+						supports |= 1 if dx < 0 else 2
+		if clear and supports == 3:
+			tags_out.append("arch")
 	var is_tbl := tags_out.has("table")
 	var has_seat := tags_out.has("seat")
 	var place := "wall" if is_wall else ("surface" if (not is_tbl and not has_seat and maxf(ext_x, ext_z) <= 0.72 and ext_y <= 0.85) else "floor")
@@ -1487,7 +1512,7 @@ static func compile_voxel_studio(
 	if catalog == null:
 		return {"ok": false, "reason": "catalog_missing"}
 	var expected := dim * dim * dim
-	if (dim != DIM_SMALL and dim != DIM_LARGE) or grid.size() != expected:
+	if dim not in [DIM_SMALL, DIM_LARGE, 16] or grid.size() != expected:
 		return {"ok": false, "reason": "bad_grid_dim"}
 	var asm := _compile_voxel_assembly_internal(grid, dim, mount_mode, flower_id, db, true, true)
 	if not bool(asm.get("ok", false)):
@@ -1650,6 +1675,8 @@ static func _finalize_ugc_payload(
 
 	var aabb_d := _estimate_prims_aabb(prims, extents)
 	var fp_arr := compute_half_cell_footprint(aabb_d, place)
+	if tags_out.has("arch"):
+		fp_arr.assign([4, 2])
 
 	# Validate strictly through IsleUgcValidator S0-S7 (fail-closed: ZERO fallback bypass!).
 	var val_args := {
@@ -1746,7 +1773,7 @@ static func can_craft_custom(
 static func analyze_sketch_telemetry(sketch: Dictionary, db: IsleContentDBScript = null) -> Dictionary:
 	## Purely objective physical telemetry for woodcraft sketches (seat/table clearance, bounding extents,
 	## voxel/primitive budgets, and real material costs — STRICTLY ZERO numeric aesthetic/beauty scores!).
-	var dim_v := DIM_LARGE if int(sketch.get("dim", DIM_SMALL)) == DIM_LARGE else DIM_SMALL
+	var dim_v := canvas_dim(int(sketch.get("dim", DIM_SMALL)))
 	var mount_s := "wall" if String(sketch.get("mount_mode", "ground")) == "wall" else "ground"
 	var flower_id := String(sketch.get("flower_id", "")).strip_edges()
 	var grid: PackedInt32Array
@@ -1889,9 +1916,9 @@ static func revise_sketch(
 	if int(ugc_registry.call("count_child_revisions", pid, false)) >= max_children:
 		return {"ok": false, "reason": "parent_revision_limit_reached"}
 
-	var parent_dim := DIM_LARGE if int(parent.get("dim", DIM_SMALL)) == DIM_LARGE else DIM_SMALL
+	var parent_dim := canvas_dim(int(parent.get("dim", DIM_SMALL)))
 	var parent_mount := "wall" if String(parent.get("mount_mode", "ground")) == "wall" else "ground"
-	var new_dim := DIM_LARGE if int(delta.get("dim", parent_dim)) == DIM_LARGE else DIM_SMALL
+	var new_dim := canvas_dim(int(delta.get("dim", parent_dim)))
 	var new_mount := "wall" if String(delta.get("mount_mode", parent_mount)) == "wall" else "ground"
 	var new_flower := String(delta.get("flower_id", parent.get("flower_id", ""))).strip_edges().substr(0, 40)
 	var new_name := sanitize_custom_name(String(delta.get("name", parent.get("name", "木工图纸"))), String(parent.get("name", "木工图纸")))
@@ -2049,7 +2076,7 @@ static func craft_sketch_item(
 	if sk.is_empty():
 		return {"ok": false, "reason": "sketch_not_found"}
 
-	var dim_v := DIM_LARGE if int(sk.get("dim", DIM_SMALL)) == DIM_LARGE else DIM_SMALL
+	var dim_v := canvas_dim(int(sk.get("dim", DIM_SMALL)))
 	var mount_s := "wall" if String(sk.get("mount_mode", "ground")) == "wall" else "ground"
 	var flw_s := String(sk.get("flower_id", "")).strip_edges()
 	var grid := decode_grid_rle(String(sk.get("rle", "")), dim_v)

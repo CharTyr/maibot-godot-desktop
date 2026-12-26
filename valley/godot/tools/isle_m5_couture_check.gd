@@ -258,11 +258,12 @@ func _run() -> void:
 			break
 	_assert(grass_c.x >= 0, "Located bare unoccupied grass cell for custom design overlay")
 	var gd_r := kernel.designs.apply_to_ground(kernel.tile_map, grass_c.x, grass_c.y, "des_test_16")
-	_assert(bool(gd_r.get("ok", false)) and kernel.tile_map.get_path(grass_c.x, grass_c.y) == IsleTileMapScript.PathKind.NONE, "Design ground overlay applies cleanly WITHOUT mutating tile_map.path_arr")
+	_assert(bool(gd_r.get("ok", false)) and kernel.tile_map.get_path(grass_c.x, grass_c.y) == IsleTileMapScript.PathKind.CUSTOM and kernel.designs.ground.get("%d,%d" % [grass_c.x, grass_c.y]) == "des_test_16", "Design grass overlay and custom path are written together")
 	var fl_r := kernel.designs.copy_to_island_flag(kernel.town_hall, "des_test_16")
 	_assert(bool(fl_r.get("ok", false)) and kernel.town_hall.flag_pixels == px16, "16x16 design copied to island flag is bit-for-bit identical")
 	# Cascade delete clears BOTH ground & closet.worn_design (outfit + hat)!
-	var del_r := kernel.designs.delete_slot("des_test_16", kernel.closet)
+	var del_r := kernel.designs.delete_slot("des_test_16", kernel.closet, kernel.tile_map)
+	_assert(kernel.tile_map.get_path(grass_c.x, grass_c.y) == IsleTileMapScript.PathKind.NONE, "Cascade delete clears the road layer")
 	_assert(bool(del_r.get("ok", false)) and int(del_r.get("cleared_ground", 0)) >= 1 and String(kernel.closet.worn_design.get("outfit", "")) == "" and String(kernel.closet.worn_design.get("hat", "")) == "", "Deleting design cascades cleanly to ground AND all closet.worn_design slots")
 	_assert(kernel.designs.validate_state().is_empty(), "No dangling design references after cascade delete")
 	# Closet strong validation & cross-module dangling worn_design check + swimming guard on save_design!

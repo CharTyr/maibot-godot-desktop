@@ -407,7 +407,7 @@ func _open_slot_popover(slot_idx: int) -> void:
 			_popover_actions.append({"id": "equip", "label": "拿在手上"})
 	elif db.get_edible_stamina(iid) > 0:
 		_popover_actions.append({"id": "eat", "label": "享用", "primary": true})
-		if not on_harbor_mode and iid in ["crop_pumpkin_orange", "crop_pumpkin_yellow", "crop_pumpkin_white", "crop_pumpkin_green"]:
+		if not on_harbor_mode and (cat == "fruit" or iid.begins_with("crop_pumpkin_")):
 			_popover_actions.append({"id": "plant", "label": "栽种"})
 	var is_music_rec := db.item_has_tag(iid, "music_record")
 	var raw_m_tt: Dictionary = sd.get("meta", {}) as Dictionary if (sd.get("meta") is Dictionary) else {}

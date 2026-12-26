@@ -6,6 +6,7 @@ extends SceneTree
 const IsleKernelScript = preload("res://scripts/isle/core/isle_kernel.gd")
 const IsleSaveScript = preload("res://scripts/isle/core/isle_save.gd")
 const IsleTileMapScript = preload("res://scripts/isle/world/isle_tile_map.gd")
+const Infra = preload("res://scripts/isle/facilities/isle_infrastructure.gd")
 const IsleConstructionScript = preload("res://scripts/isle/facilities/isle_construction.gd")
 const IsleShopScript = preload("res://scripts/isle/facilities/isle_shop.gd")
 const IsleTownHallScript = preload("res://scripts/isle/facilities/isle_town_hall.gd")
@@ -234,36 +235,27 @@ func _run_all() -> void:
 	_ok("auto_find_bridge_site_found", bool(b_site.get("ok", false)), str(b_site))
 	var bcx := int(b_site["cx"]); var bcz := int(b_site["cz"]); var bdir := String(b_site["dir"]); var bspan := int(b_site["span"])
 
-	var br_start := k3.session.commit_op("player", "test_bridge_start", func() -> Dictionary:
-		return k3.construction.start_bridge_project("stone_bridge", bcx, bcz, bdir, bspan, k3.tile_map, k3.db)
+	var br_start := k3.session.commit_op("player", "test_bridge_place", func() -> Dictionary:
+		k3.pockets.add_item("furn_bridge_stone")
+		return Infra.apply(k3.tile_map, k3.db, k3.pockets, k3.home, [], "", Vector2i(bcx, bcz), 0 if bdir == "east" else 90, _find_slot(k3.pockets, "furn_bridge_stone"))
 	)
-	_ok("bridge_project_started_with_donation_post", bool(br_start.get("ok", false)) and not k3.construction.active_project.is_empty(), str(br_start))
-
-	var br_don_part := k3.session.commit_op("player", "test_bridge_donate_part", func() -> Dictionary:
-		return k3.construction.donate_to_project(1000, k3.wallet, k3.nook_miles)
-	)
-	_ok("bridge_partial_donation_reports_remaining", bool(br_don_part.get("ok", false)) and int(br_don_part.get("remaining", 0)) == int(br_don_part.get("cost", 0)) - 1000 and not bool(br_don_part.get("funded", true)), str(br_don_part))
-
-	# P1-09: Verify ALL 4 bridge bank anchor cells (including far bank!) are reserved during construction!
-	var b_chk_anchors := IsleConstructionScript.validate_bridge_site(k3.tile_map, bcx, bcz, bdir, bspan)
-	var proj_pids: Array = k3.construction.active_project.get("site_pids", []) as Array
-	var far_anchor_blocked := true
+	_ok("bridge_built_immediately_without_donation", br_start.ok and k3.construction.active_project.is_empty() and k3.tile_map.bridges.has(br_start.pid), str(br_start))
+	k3.tile_nav.patch_acres(br_start.dirty_acres)
 	var b_dx := 1 if bdir == "east" else 0
 	var b_dz := 0 if bdir == "east" else 1
 	var end_a := Vector2i(bcx - b_dx, bcz - b_dz)
 	var end_b := Vector2i(bcx + b_dx * bspan, bcz + b_dz * bspan)
-	far_anchor_blocked = not k3.tile_map.add_placement({"id": "far_bank_blocker", "kind": "furniture", "item_id": "camp_cot", "cx": end_b.x, "cz": end_b.y, "w": 1, "h": 1, "blocking": true})
-	_ok("p1_09_bridge_reserves_all_4_anchors_and_span", proj_pids.size() == 4 + bspan * 2 and far_anchor_blocked, "pids=%d far_blocked=%s" % [proj_pids.size(), str(far_anchor_blocked)])
-
-	var br_don := k3.session.commit_op("player", "test_bridge_donate", func() -> Dictionary:
-		return k3.construction.donate_to_project(200000, k3.wallet, k3.nook_miles)
-	)
-	_ok("bridge_project_fully_funded", bool(br_don.get("ok", false)) and bool(br_don.get("funded", false)) and int(br_don.get("remaining", -1)) == 0, str(br_don))
-
-	# Real 05:00 day rollover completes funded bridge AND runs production tile_nav.patch_acres()!
+	var reserved := 0
+	for i in range(-1, bspan + 1):
+		for j in 2:
+			if k3.tile_map.is_bridge_or_abutment_cell(bcx + i * b_dx + j * b_dz, bcz + i * b_dz + j * b_dx):
+				reserved += 1
+	_ok("p1_09_bridge_reserves_all_4_anchors_and_span", reserved == 4 + bspan * 2)
+	_ok("bridge_placement_identity_and_debit", k3.tile_map.placements[br_start.pid].meta.bridge_id == br_start.pid and k3.pockets.count_item("furn_bridge_stone") == 0)
+	_ok("bridge_live_before_rollover", k3.tile_nav.built_revision == k3.tile_map.terrain_revision)
 	k3.clock.sim_now_utc_override = k3.clock.get_effective_utc_sec() + 86400
 	var roll_br := k3.check_and_apply_day_rollover()
-	_ok("bridge_completed_on_real_rollover_and_nav_synced", bool(roll_br.get("ok", false)) and k3.construction.built_bridges.size() == 1 and k3.tile_nav.built_revision == k3.tile_map.terrain_revision, str(roll_br))
+	_ok("bridge_survives_real_rollover_and_nav_synced", bool(roll_br.get("ok", false)) and k3.tile_map.bridges.has(br_start.pid) and k3.tile_nav.built_revision == k3.tile_map.terrain_revision, str(roll_br))
 
 	# A* across bridge in BOTH directions — AND real negative check when bridge is temporarily demolished!
 	var path_ab := k3.tile_nav.find_path_cells(end_a, end_b)
@@ -271,7 +263,7 @@ func _run_all() -> void:
 	var cells_ab: Array = path_ab.get("cells", []) as Array
 	var cells_ba: Array = path_ba.get("cells", []) as Array
 	var bridge_c := Vector2i(bcx, bcz)
-	var b_del_id := String(k3.construction.built_bridges[0]["id"])
+	var b_del_id := String(br_start.pid)
 	k3.tile_map.remove_bridge(b_del_id)
 	k3.tile_nav.rebuild_all()
 	var path_without_bridge := k3.tile_nav.find_path_cells(end_a, end_b)
@@ -296,14 +288,12 @@ func _run_all() -> void:
 	var i_site := IsleConstructionScript.auto_find_incline_site(k3.tile_map)
 	_ok("auto_find_incline_site_found", bool(i_site.get("ok", false)), str(i_site))
 	var icx := int(i_site["cx"]); var icz := int(i_site["cz"]); var idir := String(i_site["dir"])
-	k3.session.commit_op("player", "test_incline", func() -> Dictionary:
-		var s := k3.construction.start_incline_project("brick_staircase", icx, icz, idir, k3.tile_map, k3.db)
-		if not bool(s.get("ok", false)): return s
-		k3.construction.donate_to_project(300000, k3.wallet, k3.nook_miles)
-		return k3.construction.complete_funded_project(k3.tile_map)
+	var inc := k3.session.commit_op("player", "test_incline", func() -> Dictionary:
+		k3.pockets.add_item("furn_incline_brick")
+		return Infra.apply(k3.tile_map, k3.db, k3.pockets, k3.home, [], "", Vector2i(icx, icz), Infra.DIRS.find(idir) * 90, _find_slot(k3.pockets, "furn_incline_brick"))
 	)
-	k3.tile_nav.setup(k3.tile_map)
-	_ok("incline_built_and_nav_synced", k3.construction.built_inclines.size() == 1 and k3.tile_nav.built_revision == k3.tile_map.terrain_revision)
+	k3.tile_nav.patch_acres(inc.dirty_acres)
+	_ok("incline_built_and_nav_synced", inc.ok and inc.entry.meta.cells.size() == 2 and k3.tile_nav.built_revision == k3.tile_map.terrain_revision)
 	var i_step := Vector2i(0, -1) if idir == "north" else (Vector2i(0, 1) if idir == "south" else (Vector2i(1, 0) if idir == "east" else Vector2i(-1, 0)))
 	var i_side := Vector2i(1, 0) if (idir == "north" or idir == "south") else Vector2i(0, 1)
 	var rc_v := Vector2i(icx, icz)
@@ -555,13 +545,15 @@ func _run_all() -> void:
 	# P0-02: Second bridge start + fenced project cancel rejected & preserved!
 	var b_site2 := IsleConstructionScript.auto_find_bridge_site(k3.tile_map)
 	_ok("p1_07_second_bridge_site_found", bool(b_site2.get("ok", false)), str(b_site2))
-	var start2 := k3.construction.start_bridge_project("log_bridge", int(b_site2["cx"]), int(b_site2["cz"]), String(b_site2["dir"]), int(b_site2["span"]), k3.tile_map, k3.db)
-	_ok("p1_07_second_bridge_project_started", bool(start2.get("ok", false)), str(start2))
+	k3.pockets.add_item("furn_bridge_log")
+	var start2 := Infra.apply(k3.tile_map, k3.db, k3.pockets, k3.home, [], "", Vector2i(b_site2.cx, b_site2.cz), 0 if b_site2.dir == "east" else 90, _find_slot(k3.pockets, "furn_bridge_log"))
+	_ok("p1_07_second_bridge_placed", start2.ok, str(start2))
 	k3.tile_map.write_fence = true
-	var cancel_fenced := k3.construction.cancel_active_project(k3.tile_map)
+	var fenced := Infra.apply(k3.tile_map, k3.db, k3.pockets, k3.home, [], start2.pid, Vector2i.ZERO, 0, -1, true)
 	k3.tile_map.write_fence = false
-	var cancel_ok := k3.construction.cancel_active_project(k3.tile_map)
-	_ok("p0_02_fenced_cancel_project_rejected_and_preserved", (not bool(cancel_fenced.get("ok", true))) and String(cancel_fenced.get("reason", "")) == "map_write_fenced" and bool(cancel_ok.get("ok", false)) and k3.construction.active_project.is_empty())
+	var preserved := k3.tile_map.bridges.has(start2.pid) and k3.tile_map.placements.has(start2.pid)
+	var stowed := Infra.apply(k3.tile_map, k3.db, k3.pockets, k3.home, [], start2.pid, Vector2i.ZERO, 0, -1, true)
+	_ok("p0_02_fenced_stow_rejected_and_preserved", not fenced.ok and fenced.reason == "map_write_fenced" and preserved and stowed.ok and not k3.tile_map.bridges.has(start2.pid))
 
 	# P1-07 + P1-11: water_flower uses meta.watered_today, resets next day, & Beautiful Island auto-waters!
 	var fl_cell := Vector2i(43, 43)

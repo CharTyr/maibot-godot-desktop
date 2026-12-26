@@ -1336,8 +1336,22 @@ static func build_outdoor_render_plan(bp_raw: Dictionary) -> Dictionary:
 				"add_flowerbox": false,
 			})
 
-	# Wing front window when L-wing exists
 	var wing_info := OutdoorBuildingBuilder.compute_wing_layout(b_spec)
+	for rid in ["left", "right"]:
+		if not bp.rooms.get(rid, {}).get("garden_door", false):
+			continue
+		var sign_x := -1.0 if rid == "left" else 1.0
+		var x := sign_x * b_w * 0.5
+		var z := 0.0
+		if wing_m == rid + "_l":
+			x = float(wing_info.cx) + sign_x * float(wing_info.width_m) * 0.5
+			z = float(wing_info.cz)
+		pieces.append({"role": "garden_door", "block": "door_oak_entry", "var": "default",
+			"pos": Vector3(x, plinth_h, z), "rot_y": sign_x * 90.0, "scale": Vector3.ONE * 0.82})
+		pieces.append({"role": "garden_steps", "block": "stone_steps_2m", "var": "default",
+			"pos": Vector3(x + sign_x * 0.48, 0.0, z), "rot_y": sign_x * 90.0, "scale": Vector3(0.8, 0.72, 0.46)})
+
+	# Wing front window when L-wing exists
 	if bool(wing_info.get("active", false)) and String(wing_info.get("mode", "")) in ["left_l", "right_l"]:
 		var w_cx := float(wing_info["cx"])
 		var w_cz := float(wing_info["cz"])
@@ -1687,7 +1701,8 @@ static func check_outdoor_footprint_site(
 	cur_h: int,
 	tgt_w: int,
 	tgt_h: int,
-	allow_clear_wild: bool = true
+	allow_clear_wild: bool = true,
+	blueprint := {}
 ) -> Dictionary:
 	## Validates whether a `tgt_w x tgt_h` house at `(origin_cx, origin_cz)` fits cleanly on tile_map,
 	## allowing overlap with the existing player home footprint `(cur_cx, cur_cz, cur_w, cur_h)` and
@@ -1714,11 +1729,20 @@ static func check_outdoor_footprint_site(
 		if pad_rect.intersects(br):
 			conflicts.append({"kind": "building", "cell": [br.position.x, br.position.y], "label": "与邻近建筑过近"})
 
-	var base_el := tile_map.get_height(cur_cx, cur_cz) if cur_cx >= 0 else tile_map.get_height(origin_cx, origin_cz)
+	var base_el := tile_map.get_height(origin_cx, origin_cz)
 	var wild_cells: Array[Vector2i] = []
 
-	for dz in range(tgt_h):
-		for dx in range(tgt_w):
+	var rear_depth := 0
+	var rear_left := 0
+	if blueprint.get("exterior", {}).get("wing_mode") == "rear_t":
+		var plan := build_outdoor_render_plan(blueprint)
+		var wing := OutdoorBuildingBuilder.compute_wing_layout(plan.b_spec)
+		var north := float(plan.group_offset.z) + float(wing.cz) - float(wing.depth_m) * 0.5
+		rear_depth = maxi(0, ceili((-north - tgt_h) / 2.0))
+		rear_left = maxi(0, floori((tgt_w - float(wing.width_m) * 0.5) * 0.5))
+	for dz in range(-rear_depth, tgt_h):
+		var inset := rear_left if dz < 0 else 0
+		for dx in range(inset, tgt_w - inset):
 			var tx := origin_cx + dx
 			var tz := origin_cz + dz
 			var in_cur := cur_rect.has_point(Vector2i(tx, tz))
@@ -1728,7 +1752,7 @@ static func check_outdoor_footprint_site(
 			if tile_map.get_height(tx, tz) != base_el:
 				conflicts.append({"kind": "elevation", "cell": [tx, tz], "label": "地势高低不一"})
 				continue
-			if tile_map.is_bridge_cell(tx, tz) or not tile_map.get_ramp_at(tx, tz).is_empty():
+			if tile_map.is_bridge_or_abutment_cell(tx, tz) or tile_map.is_ramp_or_approach_cell(tx, tz):
 				conflicts.append({"kind": "infra", "cell": [tx, tz], "label": "与桥梁或坡道冲突"})
 				continue
 			if in_cur:
@@ -1741,7 +1765,7 @@ static func check_outdoor_footprint_site(
 				var ek := String(ex.get("kind", ""))
 				if ek in ["player_tent", "player_house"]:
 					continue
-				if allow_clear_wild and IsleBuildingSitesScript.is_clearable_wild(ex):
+				if dz >= 0 and allow_clear_wild and IsleBuildingSitesScript.is_clearable_wild(ex) and not ex.get("meta", {}).get("locked", false) and not ex.get("meta", {}).get("player_planted", false):
 					wild_cells.append(Vector2i(tx, tz))
 				else:
 					conflicts.append({"kind": "obstacle", "cell": [tx, tz], "item_kind": ek, "label": "新占地有受保护物件/植物"})
@@ -1844,11 +1868,11 @@ static func validate_and_quote(
 	var use_origin := preferred_origin if preferred_origin.x >= 0 else cur_origin
 	var site_chk := {"ok": true, "origin": [use_origin.x, use_origin.y], "conflicts": [], "wild_clear_cells": []}
 	var suggested_origin: Array = []
-	var needs_site_check := cur_origin.x >= 0 and not bool(tgt["is_tent"]) and (
-		change_kind == "structural" or fw != cur_w or fh != cur_h or use_origin != cur_origin
+	var needs_site_check: bool = cur_origin.x >= 0 and not bool(tgt["is_tent"]) and (
+		tgt.exterior.wing_mode == "rear_t" or change_kind == "structural" or fw != cur_w or fh != cur_h or use_origin != cur_origin
 	)
 	if needs_site_check:
-		site_chk = check_outdoor_footprint_site(tile_map, use_origin.x, use_origin.y, cur_origin.x, cur_origin.y, cur_w, cur_h, fw, fh, true)
+		site_chk = check_outdoor_footprint_site(tile_map, use_origin.x, use_origin.y, cur_origin.x, cur_origin.y, cur_w, cur_h, fw, fh, true, tgt)
 		if not bool(site_chk["ok"]):
 			# Search nearby 1-tile shifts to offer an actionable alternative
 			var shift_cands: Array[Vector2i] = [
@@ -1857,7 +1881,7 @@ static func validate_and_quote(
 			]
 			for sh in shift_cands:
 				var sc := cur_origin + sh
-				var alt := check_outdoor_footprint_site(tile_map, sc.x, sc.y, cur_origin.x, cur_origin.y, cur_w, cur_h, fw, fh, true)
+				var alt := check_outdoor_footprint_site(tile_map, sc.x, sc.y, cur_origin.x, cur_origin.y, cur_w, cur_h, fw, fh, true, tgt)
 				if bool(alt["ok"]):
 					suggested_origin = [sc.x, sc.y]
 					suggestions.append({"kind": "shift_origin", "origin": suggested_origin, "label": "可将宅基微调至 (%d, %d) 避开障碍" % [sc.x, sc.y]})

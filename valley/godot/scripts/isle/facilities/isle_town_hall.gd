@@ -150,10 +150,10 @@ func request_hall_upgrade(villager_count: int, shop_stage: int, cur_day_key: int
 	return {"ok": true, "scheduled_day": upgrade_pending_day}
 
 
-func enact_ordinance(ord_id: String, cur_day_key: int, wallet: IsleWalletScript, nook_miles: IsleNookMilesScript = null, immediate_for_test: bool = false) -> Dictionary:
+func enact_ordinance(ord_id: String, cur_day_key: int, wallet: IsleWalletScript, nook_miles: IsleNookMilesScript = null, immediate_for_test: bool = false, manager_settled := false) -> Dictionary:
 	if not (ord_id in VALID_ORDINANCES):
 		return {"ok": false, "reason": "invalid_ordinance"}
-	if stage < 1 and not immediate_for_test:
+	if stage < 1 and not manager_settled and not immediate_for_test:
 		return {"ok": false, "reason": "need_town_hall"}
 	if ord_id == active_ordinance and pending_ordinance == "__none__":
 		return {"ok": false, "reason": "already_active"}

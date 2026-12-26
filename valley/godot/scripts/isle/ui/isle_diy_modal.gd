@@ -24,7 +24,7 @@ const CAT_TABS: Array[Dictionary] = [
 	{"id": "tools", "label": "工具", "icon": "hammer"},
 	{"id": "housewares", "label": "家具", "icon": "sofa"},
 	{"id": "misc", "label": "小物", "icon": "cup"},
-	{"id": "fences", "label": "栅栏", "icon": "fence_yard"},
+	{"id": "fences", "label": "营造", "icon": "fence_yard"},
 	{"id": "cooking", "label": "料理", "icon": "cooking_pot"},
 ]
 
@@ -217,6 +217,8 @@ func _rebuild_recipe_cache() -> void:
 					_cached_unlocked_counts[iid] = int(_cached_unlocked_counts.get(iid, 0)) + q
 	if db == null or diy == null:
 		return
+	if station_mode != "stove":
+		diy.add_storage_counts(diy.workbench_home, _cached_unlocked_counts, _cached_pocket_counts)
 	var cur_st := "cooking" if station_mode == "stove" else "craft"
 	for rid in diy.learned_recipes:
 		var r := db.get_recipe(rid)
@@ -234,7 +236,7 @@ func _rebuild_recipe_cache() -> void:
 		var check_st := cur_st if at_workbench else rec_st
 		var ok_mk := false
 		if pockets != null:
-			ok_mk = bool(diy.can_craft_on(rid, pockets, check_st, 1).get("ok", false))
+			ok_mk = bool(diy.can_craft_on(rid, pockets, check_st, 1, {}, {}, diy.workbench_home).get("ok", false))
 		_cached_can_craft[rid] = ok_mk
 		if _only_craftable and not ok_mk:
 			continue
@@ -408,7 +410,7 @@ func _empty_state_copy() -> Dictionary:
 			var rid := String(r.get("id", ""))
 			var is_cook := (String(r.get("workbench_kind", "craft")) == "cooking")
 			var check_st := cur_st if at_workbench else ("cooking" if is_cook else "craft")
-			var rsn := String(diy.can_craft_on(rid, pockets, check_st, 1).get("reason", ""))
+			var rsn := String(diy.can_craft_on(rid, pockets, check_st, 1, {}, {}, diy.workbench_home).get("reason", ""))
 			match rsn:
 				"wrong_station": n_wrong_station += 1
 				"materials_locked": n_locked += 1
@@ -691,7 +693,7 @@ func _gui_input(event: InputEvent) -> void:
 				return
 		if at_workbench and _craft_btn_rect.has_point(mp) and _craft_anim_t < 0.0 and not _selected_recipe_id.is_empty():
 			var st_k := "cooking" if station_mode == "stove" else "craft"
-			if bool(diy.can_craft_on(_selected_recipe_id, pockets, st_k, _batch_qty).get("ok", false)):
+			if bool(diy.can_craft_on(_selected_recipe_id, pockets, st_k, _batch_qty, {}, {}, diy.workbench_home).get("ok", false)):
 				_pending_craft_id = _selected_recipe_id
 				_pending_craft_qty = _batch_qty
 				_craft_anim_t = 0.0
@@ -852,7 +854,7 @@ func _draw() -> void:
 		M.draw_text(self, f, Vector2(_craft_btn_rect.position.x, _craft_btn_rect.position.y - 4.0), "烹饪中..." if is_cook_rec else "制作中...", HORIZONTAL_ALIGNMENT_CENTER, _craft_btn_rect.size.x, 12, M.COL_ACCENT_TEXT)
 	else:
 		var cur_st2 := "cooking" if station_mode == "stove" else "craft"
-		var chk := diy.can_craft_on(_selected_recipe_id, pockets, cur_st2, _batch_qty)
+		var chk := diy.can_craft_on(_selected_recipe_id, pockets, cur_st2, _batch_qty, {}, {}, diy.workbench_home)
 		var can_now := at_workbench and bool(chk.get("ok", false))
 		var blbl := "烹饪" if is_cook_rec else "制作"
 		if not at_workbench:

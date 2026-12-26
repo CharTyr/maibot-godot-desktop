@@ -114,6 +114,7 @@ var _mat_ground_ref: ShaderMaterial = null
 var _last_ground_sync_pos: Vector3 = Vector3(9999.0, 0.0, 9999.0)
 var _cabin_ghost_node: Node3D = null
 var _cabin_ghost_style_idx: int = -999
+var _home_ghost: Node3D
 var _cabin_ghost_on_plaza: bool = false
 var _last_is_tour_island: bool = false
 var _mat_palette: ShaderMaterial
@@ -244,6 +245,10 @@ var _plaza_easel_sig: String = ""
 var _plaza_easel_blocked_map: IsleTileMapScript = null
 var _ugc_registry_ref: Variant = null
 var _designs_ref: Variant = null
+const Landscape = preload("res://scripts/isle/world/isle_landscape.gd")
+const Layout = preload("res://scripts/isle/activities/isle_outdoor_layout.gd")
+var hero: Node3D
+var raining := false
 var _tour_crate_node: Node3D = null
 var _tour_crate_world_pos: Vector3 = Vector3.INF
 var _tour_crate_last_sig: String = ""
@@ -3517,6 +3522,7 @@ func sync_bridges() -> void:
 			bn.name = "Bridge_%s" % bid
 			bn.set_meta("bsig", sig)
 			_bridges_root.add_child(bn)
+			_register_subtree_outdoor_lights(bn, bid)
 			_bridge_nodes[bid] = bn
 	var stale: Array = []
 	for old_b in _bridge_nodes.keys():
@@ -3528,7 +3534,29 @@ func sync_bridges() -> void:
 		_bridge_nodes.erase(sb)
 
 
-func _build_3d_bridge_node(b: Dictionary) -> Node3D:
+func build_infra_ghost(entry: Dictionary) -> Node3D:
+	var root := Node3D.new()
+	var style := String(entry.meta.style)
+	if entry.kind == "bridge_furniture":
+		var bridge := _build_3d_bridge_node({"style": style, "span": entry.meta.span, "dir": "east", "cx": entry.cx, "cz": entry.cz}, true)
+		bridge.position = Vector3.ZERO
+		root.add_child(bridge)
+	else:
+		var ramp := "stone_slate"
+		match style:
+			"natural_ramp": ramp = "foliage_meadow"
+			"log_staircase": ramp = "wood_cedar"
+			"brick_staircase": ramp = "roof_terracotta"
+		var rise := IsleTileMapScript.LAYER_HEIGHT_M
+		for i in 8:
+			var height := rise * (i + 1) / 8.0
+			var slab := _make_palette_box(Vector3(3.96, height, 0.25), ramp)
+			slab.position = Vector3(0, height * 0.5, 0.875 - i * 0.25)
+			root.add_child(slab)
+	return root
+
+
+func _build_3d_bridge_node(b: Dictionary, ghost := false) -> Node3D:
 	var style := String(b.get("style", "log_bridge"))
 	var cx := int(b.get("cx", 0))
 	var cz := int(b.get("cz", 0))
@@ -3540,7 +3568,7 @@ func _build_3d_bridge_node(b: Dictionary) -> Node3D:
 	var width_m := 2.0 * cs # 4.0m wide!
 	var dx := 1 if is_ew else 0
 	var dz := 0 if is_ew else 1
-	var lv := maxi(1, tile_map.get_height(cx - dx, cz - dz))
+	var lv := tile_map.get_height(cx - dx, cz - dz)
 	var base_y := IsleTileMapScript.tier_y(lv)
 
 	var root := Node3D.new()
@@ -3551,71 +3579,31 @@ func _build_3d_bridge_node(b: Dictionary) -> Node3D:
 		root.rotation_degrees.y = -90.0 # Local +X = along span, Local Z = across width (±2.0m)!
 
 	# Side-rail physical colliders (LAYER_WORLD_SOLID) so walking across never slips into river while ends remain 100% open!
-	var rail_body := StaticBody3D.new()
-	rail_body.collision_layer = ValleyPhysicsContract.LAYER_WORLD_SOLID
-	rail_body.collision_mask = 0
-	for rz in [-width_m * 0.5 + 0.08, width_m * 0.5 - 0.08]:
-		var sh := CollisionShape3D.new()
-		var bx := BoxShape3D.new()
-		bx.size = Vector3(span_m, 0.70, 0.16)
-		sh.shape = bx
-		sh.position = Vector3(0.0, 0.42, rz)
-		rail_body.add_child(sh)
-	root.add_child(rail_body)
+	if not ghost:
+		var rail_body := StaticBody3D.new()
+		rail_body.collision_layer = ValleyPhysicsContract.LAYER_WORLD_SOLID
+		rail_body.collision_mask = 0
+		for rz in [-width_m * 0.5 + 0.08, width_m * 0.5 - 0.08]:
+			var sh := CollisionShape3D.new()
+			var bx := BoxShape3D.new()
+			bx.size = Vector3(span_m, 0.70, 0.16)
+			sh.shape = bx
+			sh.position = Vector3(0.0, 0.42, rz)
+			rail_body.add_child(sh)
+		root.add_child(rail_body)
 
 	# 1. Deck + Abutments + Style-Specific Arches/Cables/Lanterns
-	# Upgrade: use catalog wood_bridge_3m GLB tiled cleanly across ANY span with tailored palette remaps!
 	var half_s := span_m * 0.5
 	var hw := width_m * 0.5
-	if catalog != null and catalog.has_block("wood_bridge_3m"):
-		var b_remap: Dictionary = {}
-		match style:
-			"log_bridge":
-				b_remap = {"wood_oak": "wood_cedar", "wood_cedar": "wood_dark", "brass_gold": "wood_cedar"}
-			"suspension_bridge":
-				b_remap = {"wood_oak": "wood_drift", "wood_cedar": "wood_oak", "stone_field": "stone_warm"}
-			"stone_bridge":
-				b_remap = {"wood_oak": "stone_warm", "wood_cedar": "stone_field", "wood_dark": "stone_slate", "brass_gold": "stone_warm"}
-			"brick_bridge":
-				b_remap = {"wood_oak": "roof_terracotta", "wood_cedar": "terracotta_pot", "wood_dark": "wood_dark", "stone_field": "stone_warm"}
-		var seg_cnt := 1 if span <= 3 else 2
-		var seg_span := span_m / float(seg_cnt)
-		var seg_sc := Vector3(seg_span / 4.38, 0.94, width_m / 2.63)
-		for si in range(seg_cnt):
-			var sx_c := -half_s + (float(si) + 0.5) * seg_span
-			_add_remapped_catalog_piece(root, "wood_bridge_3m", Vector3(sx_c, 0.0, 0.0), 0.0, seg_sc, b_remap)
-		if style == "suspension_bridge":
-			for sz_r in [-hw + 0.12, hw - 0.12]:
-				for ex in [-half_s + 0.14, half_s - 0.14]:
-					var tower := _make_palette_box(Vector3(0.22, 1.30, 0.22), "wood_dark")
-					tower.position = Vector3(ex, 0.72, sz_r); root.add_child(tower)
-					var band := _make_palette_box(Vector3(0.26, 0.08, 0.26), "iron_dark")
-					band.position = Vector3(ex, 1.24, sz_r); root.add_child(band)
-				var csegs := 6
-				for csi in range(csegs):
-					var fm := (float(csi) + 0.5) / float(csegs)
-					var x_m := lerpf(-half_s + 0.14, half_s - 0.14, fm)
-					var y_c := 1.28 - sin(fm * PI) * 0.44
-					var cab := _make_palette_box(Vector3(span_m / float(csegs) + 0.06, 0.075, 0.075), "fabric_ochre")
-					cab.position = Vector3(x_m, y_c, sz_r); root.add_child(cab)
-		elif style == "stone_bridge":
-			for ex in [-half_s + 0.18, half_s - 0.18]:
-				for sz_r in [-hw + 0.16, hw - 0.16]:
-					_add_catalog_piece(root, "prop_low_lantern_wood", Vector3(ex, 0.88, sz_r), 0.0, Vector3.ONE * 0.65, "stone_garden")
-		elif style == "brick_bridge":
-			for ex in [-half_s + 0.18, half_s - 0.18]:
-				for sz_r in [-hw + 0.16, hw - 0.16]:
-					var globe := _make_palette_box(Vector3(0.24, 0.24, 0.24), "brass_gold")
-					globe.position = Vector3(ex, 0.96, sz_r); root.add_child(globe)
-		_merge_static_landmark_meshes(root, "BridgeAccStatic")
-		return root
 
 	if style == "log_bridge":
 		var n_logs := int(roundf(span_m / 0.34))
 		for i in range(n_logs):
 			var lx := -half_s + (float(i) + 0.5) * (span_m / float(n_logs))
 			var arch_y := 0.14 + sin((float(i) + 0.5) / float(n_logs) * PI) * 0.08
-			var plank := _make_palette_box(Vector3(0.30, 0.16, width_m - 0.16), "wood_cedar" if i % 2 == 0 else "wood_oak")
+			var plank := _make_palette_cyl(0.17, 0.17, width_m - 0.16, "wood_cedar" if i % 2 == 0 else "wood_oak", 10)
+			plank.rotation.x = PI * 0.5
+			plank.scale.z = 0.55
 			plank.position = Vector3(lx, arch_y - 0.06, 0.0); root.add_child(plank)
 		for sz_r in [-hw + 0.12, hw - 0.12]:
 			var beam := _make_palette_box(Vector3(span_m + 0.45, 0.22, 0.24), "wood_dark")
@@ -3626,6 +3614,10 @@ func _build_3d_bridge_node(b: Dictionary) -> Node3D:
 				var px_p := -half_s + float(p_i) * cs
 				var post := _make_palette_box(Vector3(0.18, 0.68, 0.18), "wood_dark")
 				post.position = Vector3(px_p, 0.34, sz_r); root.add_child(post)
+				for y in [0.52, 0.59]:
+					var tie := _make_palette_box(Vector3(0.22, 0.055, 0.22), "fabric_ochre")
+					tie.position = Vector3(px_p, y, sz_r)
+					root.add_child(tie)
 		for ex in [-half_s - 0.16, half_s + 0.16]:
 			var abut := _make_palette_box(Vector3(0.42, 0.54, width_m + 0.16), "stone_field")
 			abut.position = Vector3(ex, -0.14, 0.0); root.add_child(abut)
@@ -3652,6 +3644,7 @@ func _build_3d_bridge_node(b: Dictionary) -> Node3D:
 				var x_m := lerpf(-half_s + 0.10, half_s - 0.10, fm)
 				var y_c := 1.24 - sin(fm * PI) * 0.52
 				var cab := _make_palette_box(Vector3(span_m / float(segs) + 0.06, 0.08, 0.08), "fabric_ochre")
+				cab.rotation.z = atan2(0.52 * (sin(f0 * PI) - sin(f1 * PI)), (span_m - 0.2) / segs)
 				cab.position = Vector3(x_m, y_c, sz_r); root.add_child(cab)
 				var drop_h := maxf(0.20, y_c - 0.12)
 				var rope := _make_palette_box(Vector3(0.05, drop_h, 0.05), "fabric_cream")
@@ -3679,6 +3672,10 @@ func _build_3d_bridge_node(b: Dictionary) -> Node3D:
 			var fm := (float(i) + 0.5) / float(n_seg)
 			var lx := lerpf(-half_s, half_s, fm)
 			var ay := 0.14 + sin(fm * PI) * 0.14
+			var depth := 0.34 + 1.15 * pow(absf(2.0 * fm - 1.0), 2.0)
+			var arch := _make_palette_box(Vector3(span_m / n_seg + 0.02, depth, width_m - 0.26), r_arch)
+			arch.position = Vector3(lx, ay - depth * 0.5 - 0.1, 0)
+			root.add_child(arch)
 			var slab := _make_palette_box(Vector3(span_m / float(n_seg) + 0.04, 0.22, width_m - 0.10), r_deck)
 			slab.position = Vector3(lx, ay - 0.08, 0.0); root.add_child(slab)
 			for sz_r in [-hw + 0.14, hw - 0.14]:
@@ -3695,12 +3692,22 @@ func _build_3d_bridge_node(b: Dictionary) -> Node3D:
 			for sz_r in [-hw + 0.14, hw - 0.14]:
 				var col_n := _make_palette_box(Vector3(0.38, 0.78, 0.38), r_wall)
 				col_n.position = Vector3(ex, 0.42, sz_r); root.add_child(col_n)
+				var lamp := OmniLight3D.new()
+				lamp.position = Vector3(ex, 1.18, sz_r)
+				lamp.light_color = Color("#FFBE73")
+				lamp.light_energy = 0.62
+				lamp.omni_range = 4.0
+				lamp.visible = not ghost
+				root.add_child(lamp)
 				if is_brick:
+					var iron := _make_palette_box(Vector3(0.16, 0.36, 0.16), "iron_dark")
+					iron.position = Vector3(ex, 0.92, sz_r)
+					root.add_child(iron)
 					var globe := _make_palette_box(Vector3(0.24, 0.24, 0.24), "brass_gold")
-					globe.position = Vector3(ex, 0.92, sz_r); root.add_child(globe)
+					globe.position = Vector3(ex, 1.18, sz_r); root.add_child(globe)
 				else:
 					_add_catalog_piece(root, "prop_low_lantern_wood", Vector3(ex, 0.80, sz_r), 0.0, Vector3.ONE * 0.65, "stone_garden")
-	_merge_static_landmark_meshes(root, "BridgeFallbackStatic")
+	_merge_static_landmark_meshes(root, "BridgeStatic")
 	return root
 
 
@@ -3752,11 +3759,19 @@ func clear_camera_view_anchor() -> void:
 
 
 func set_hidden_edit_prop(pid: String) -> void:
+	for bid in _bridge_nodes:
+		_bridge_nodes[bid].visible = bid != pid
 	if not hidden_edit_pid.is_empty() and _prop_nodes.has(hidden_edit_pid):
 		var pn_prev := _prop_nodes[hidden_edit_pid] as Node3D
 		if pn_prev != null and is_instance_valid(pn_prev):
 			pn_prev.visible = true
+	for child in Layout.children(tile_map, hidden_edit_pid):
+		if _prop_nodes.has(child.id):
+			_prop_nodes[child.id].visible = true
 	hidden_edit_pid = pid
+	for child in Layout.children(tile_map, pid):
+		if _prop_nodes.has(child.id):
+			_prop_nodes[child.id].visible = false
 	if not hidden_edit_pid.is_empty() and _prop_nodes.has(hidden_edit_pid):
 		var pn_cur := _prop_nodes[hidden_edit_pid] as Node3D
 		if pn_cur != null and is_instance_valid(pn_cur):
@@ -3786,6 +3801,8 @@ func sync_active_props(center_acre: Vector2i, radius: int = 1, force: bool = fal
 			continue
 		var pid := String(pid_k)
 		var pk_now := String(p.get("kind", ""))
+		if pk_now in ["bridge_furniture", "incline_furniture"]:
+			continue
 		var hs_now := int(p.get("house_stage", 0))
 		var rc_now := String(p.get("roof_color", ""))
 		var bp_rev_now := int(p.get("blueprint_rev", 0))
@@ -3819,6 +3836,14 @@ func sync_active_props(center_acre: Vector2i, radius: int = 1, force: bool = fal
 			String(m_d.get("color", "")),
 			_compute_extra_prop_meta_sig(m_d),
 		]
+		if pk_now == "fence":
+			m7_sig += str(Landscape.connections(tile_map, Vector2i(cx, cz), p.item_id), m_d.get("gate_mode", ""), _current_season_id)
+		if p.has("growth_stage"):
+			m7_sig += str(p.growth_stage, _current_season_id)
+		if m_d.has("host_pid"):
+			m7_sig += str(m_d, tile_map.placements.get(m_d.host_pid, {}).get("rot", 0))
+		if m_d.has("design_id") and _designs_ref != null:
+			m7_sig += str(_designs_ref.get_slot_by_id(m_d.design_id).hash())
 		wanted[pid] = true
 		var need_spawn := (not _prop_nodes.has(pid)) or (not is_instance_valid(_prop_nodes[pid]))
 		if not need_spawn:
@@ -3834,6 +3859,8 @@ func sync_active_props(center_acre: Vector2i, radius: int = 1, force: bool = fal
 		if need_spawn:
 			var node := _spawn_prop_node(p)
 			if node != null:
+				if p.has("growth_stage"):
+					node.scale *= float([0.35, 0.58, 0.80, 1.0][clampi(int(p.growth_stage), 1, 4) - 1])
 				node.set_meta("placement_id", pid)
 				node.set_meta("prop_kind", pk_now)
 				node.set_meta("house_stage", hs_now)
@@ -3886,9 +3913,10 @@ func sync_active_props(center_acre: Vector2i, radius: int = 1, force: bool = fal
 			tile_map.nav_revision,
 			tile_map.placements.size(),
 		]
+		chem_sig += str(raining)
 		if chem_sig != _last_chemistry_sig:
 			_last_chemistry_sig = chem_sig
-			_context_chemistry.rebuild_for_isle_outdoor(tile_map, _building_footprints, catalog, db, eff_acre, eff_radius, false)
+			_context_chemistry.rebuild_for_isle_outdoor(tile_map, _building_footprints, catalog, db, eff_acre, eff_radius, raining)
 
 
 func _register_prop_hotlists(pid: String, node: Node3D) -> void:
@@ -4175,6 +4203,31 @@ func play_tree_fall(pid: String, fall_dir_xz: Vector2 = Vector2(1.0, 0.25)) -> b
 	return true
 
 
+func show_home_ghost(cell: Vector2i, bp: Dictionary, valid: bool) -> void:
+	if bp.is_tent:
+		show_tent_ghost(cell, valid)
+		return
+	if not is_instance_valid(_home_ghost):
+		_home_ghost = IsleHouseBlueprintScript.build_exterior_preview_node(bp, catalog)
+		for obj in _home_ghost.find_children("*", "CollisionObject3D", true, false):
+			obj.collision_layer = 0
+			obj.collision_mask = 0
+		var base := _make_box_mesh(Vector3(bp.footprint_w * 2, 0.1, bp.footprint_h * 2), Color("#A4D687"), true, true)
+		base.name = "Footprint"
+		base.position.y = 0.12
+		_home_ghost.add_child(base)
+		add_child(_home_ghost)
+	_home_ghost.position = tile_map.cell_center_world(cell.x, cell.y) + Vector3(bp.footprint_w - 1, 0, bp.footprint_h - 1)
+	var mat := _home_ghost.get_node("Footprint").material_override as StandardMaterial3D
+	mat.albedo_color = Color("#A4D687") if valid else Color("#E86D59")
+
+
+func hide_home_ghost() -> void:
+	if is_instance_valid(_home_ghost):
+		_home_ghost.queue_free()
+		_home_ghost = null
+
+
 func show_tent_ghost(cell: Vector2i, is_valid: bool) -> void:
 	if tile_map == null:
 		return
@@ -4224,8 +4277,8 @@ func _populate_villager_house_visual(vh_piv: Node3D, st: Dictionary, bldg_id: St
 	var v_spec := {
 		"id": bldg_id,
 		"pos": [0.0, 0.0, 0.0],
-		"width_m": 5.24,
-		"depth_m": 3.80,
+		"width_m": 3.76 if on_plaza_vh else 5.24,
+		"depth_m": 3.60 if on_plaza_vh else 3.80,
 		"floors": 1,
 		"floor_height_m": 4.00,
 		"plinth_height_m": 0.68,
@@ -4258,11 +4311,11 @@ func _populate_villager_house_visual(vh_piv: Node3D, st: Dictionary, bldg_id: St
 	var win_v := String(st.get("window_var", "default"))
 	var raw_hw := 1.157 if win == "window_bay_oriel" else (0.92 if win == "window_shutters_flowerbox" else (0.815 if win == "window_round_rose" else 0.60))
 	var in_x := door_hw + 0.06
-	var out_x := 2.62 - 0.12
+	var out_x := float(v_spec.width_m) * 0.5 - 0.12
 	var wx_abs := (in_x + out_x) * 0.5
 	var avail_hw := maxf(0.32, (out_x - in_x) * 0.5)
 	var win_sc_y := 0.76 if win == "window_round_rose" else (0.84 if win == "window_bay_oriel" else 0.94)
-	var win_sc_x := clampf(avail_hw / maxf(raw_hw, 0.35), 0.50, win_sc_y)
+	var win_sc_x := clampf(avail_hw / maxf(raw_hw, 0.35), 0.20 if on_plaza_vh else 0.50, win_sc_y)
 	var win_y := 2.38 if win == "window_bay_oriel" else 2.52
 	_add_catalog_piece(vh_piv, win, Vector3(-wx_abs, win_y, fz), 0.0, Vector3(win_sc_x, win_sc_y, win_sc_y), win_v, is_ghost_preview)
 	_add_catalog_piece(vh_piv, win, Vector3(wx_abs, win_y, fz), 0.0, Vector3(win_sc_x, win_sc_y, win_sc_y), win_v, is_ghost_preview)
@@ -6194,12 +6247,16 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 		scr.position = Vector3(0.0, 0.14, 0.0); scr.rotation.y = 0.5; root.add_child(scr)
 		return root
 
-	if kind == "fence":
-		var model_f := IsleItemModelForgeScript.build_item_model(String(p.get("item_id", "fence_simple_wood")), db, catalog)
-		root.rotation_degrees.y = float(p.get("rot", 0))
-		root.add_child(model_f)
-		if bool(p.get("blocking", true)):
-			_attach_model_solid_collider(root, model_f, "FenceSolidBody", 0.04, 1.85, 0.32)
+	if kind in ["fence", "shrub"]:
+		var sculpt := Landscape.new()
+		sculpt.observer = self
+		var id := String(p.item_id)
+		if kind == "fence":
+			sculpt.fence(id, Landscape.connections(tile_map, Vector2i(cx, cz), id), _current_season_id, p.get("meta", {}).get("gate_mode", "auto"), true)
+		else:
+			sculpt.shrub(id, _current_season_id, int(p.get("growth_stage", 4)) == 4)
+			Landscape.solid(sculpt, Vector3.UP * 0.36, Vector3(1.2, 0.72, 1.2))
+		root.add_child(sculpt)
 		return root
 
 	if kind == "tree" or kind == "fruit_tree" or kind == "hardwood_tree" or kind == "cedar_tree" or kind == "palm_tree":
@@ -6334,6 +6391,15 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 		var var_s := String(p.get("variant", ""))
 		var p_meta: Dictionary = (p.get("meta", {}) as Dictionary) if (p.get("meta") is Dictionary) else {}
 		root.rotation_degrees.y = float(p.get("rot", 0))
+		if p_meta.has("host_pid") and tile_map.placements.has(p_meta.host_pid):
+			root.position = Layout.position(tile_map, tile_map.placements[p_meta.host_pid], p_meta)
+		if db != null and db.item_has_tag(iid, "landscape"):
+			var sculpt := Landscape.new()
+			sculpt.observer = self
+			sculpt.build(iid, true)
+			root.add_child(sculpt)
+			Landscape.sign_face(sculpt, iid, p_meta, _designs_ref, db.get_item(iid))
+			return root
 		if iid == "furn_island_flagpole":
 			_build_island_flag_rig(root, Vector3.ZERO, _town_hall_ref)
 			return root
@@ -6344,8 +6410,14 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 			model = _build_outdoor_single_critter_autowrap(iid, hspec, p_meta)
 		else:
 			model = IsleItemModelForgeScript.build_item_model(iid, db, catalog, var_s, p_meta)
-		if not model.has_meta("critter_2d_billboard"):
+		if db != null and db.item_has_tag(iid, "arch"):
+			var bounds: Dictionary = db.get_item(iid).get("aabb", {})
+			var mx: Array = bounds.get("max", [1.28, 2.56, 0.64])
+			Landscape.arch_collision(root, mx[0], minf(1.5, mx[2] * 2), 2.15)
+		elif not model.has_meta("critter_2d_billboard"):
 			model.scale = Vector3.ONE * WORLD_OUTDOOR_FURN_SCALE
+		if db != null and db.item_has_tag(iid, "sign"):
+			Landscape.sign_face(model, iid, p_meta, _designs_ref, db.get_item(iid))
 		root.add_child(model)
 		if iid == "furn_keepsake_photo_frame" or iid == "furn_keepsake_wall_frame" or bool(model.get_meta("is_keepsake_frame", false)):
 			var pcache := IslePhotoFrameTextureCacheScript.get_shared()
@@ -7315,8 +7387,17 @@ func _make_dew_orb(radius: float, ramp_name: String = "sky_water") -> MeshInstan
 	, "DewOrbMesh", "warm", false)
 
 
+func sync_design_weather(rain: float, snow: float) -> void:
+	for mat: StandardMaterial3D in _design_mat_cache.values():
+		mat.roughness = lerpf(0.94, 0.42, rain)
+		mat.albedo_color = Color.WHITE.lerp(Color("#CFDCEE"), rain)
+		mat.emission_enabled = snow > 0.01
+		if mat.emission_enabled:
+			mat.emission = Color("#ECF4F9") * (snow * 0.24)
+
+
 func sync_m5_world_effects(diving: Variant, designs: Variant, ugc_registry: Variant = null) -> void:
-	## Syncs floating 3D sea otter `otter_langzhe`, custom design 1.92x1.92m ground mats, and optional G10 plaza easel!
+	## Syncs floating 3D sea otter `otter_langzhe`, custom design 2x2m ground mats, and optional G10 plaza easel!
 	if _critters_root == null or tile_map == null:
 		return
 	if designs != null:
@@ -7359,7 +7440,7 @@ func sync_m5_world_effects(diving: Variant, designs: Variant, ugc_registry: Vari
 		_design_ground_sig = new_sig
 		if _design_plane_mesh == null:
 			_design_plane_mesh = PlaneMesh.new()
-			_design_plane_mesh.size = Vector2(1.92, 1.92)
+			_design_plane_mesh.size = Vector2(2.0, 2.0)
 		for dkey_k in grouped.keys():
 			var grp: Dictionary = grouped[dkey_k] as Dictionary
 			var xfs: Array[Transform3D] = grp["xfs"] as Array[Transform3D]
@@ -7369,6 +7450,13 @@ func sync_m5_world_effects(diving: Variant, designs: Variant, ugc_registry: Vari
 				if img == null:
 					continue
 				mat = StandardMaterial3D.new()
+				img.convert(Image.FORMAT_RGBA8)
+				for x in [0, img.get_width() - 1]:
+					for y in [0, img.get_height() - 1]:
+						var pixel := img.get_pixel(x, y)
+						pixel.a *= 0.65
+						img.set_pixel(x, y, pixel)
+				mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 				mat.albedo_texture = ImageTexture.create_from_image(img)
 				mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST
 				mat.roughness = 0.94
@@ -7716,6 +7804,10 @@ func update_terraform_cursor(vis: bool, cell: Vector2i, state_kind: String, _cma
 	var tgt_w := tile_map.cell_center_world(cell.x, cell.y)
 	var ty := (IsleTileMapScript.tier_y(tile_map.get_height(cell.x, cell.y)) - 0.19) if tile_map.is_water_cell(cell.x, cell.y) else (IsleTileMapScript.tier_y(tile_map.get_height(cell.x, cell.y)) + 0.036)
 	_terraform_cursor_target = Vector3(tgt_w.x, ty, tgt_w.z)
+	_terraform_cursor.scale = Vector3.ONE
+	if _cmask in [1, 2, 4, 8]:
+		_terraform_cursor.scale = Vector3(0.5, 1, 0.5)
+		_terraform_cursor_target += Vector3(-0.5 if _cmask in [1, 8] else 0.5, 0, -0.5 if _cmask in [1, 2] else 0.5)
 	if not was_visible:
 		_terraform_cursor.position = _terraform_cursor_target
 	_terraform_cursor.visible = true

@@ -264,7 +264,7 @@ func _run() -> void:
 			nd.free()
 	_check(bad_bldgs.is_empty(), "all_outdoor_buildings_within_tile_footprint: %s" % str(bad_bldgs))
 
-	# 6. ALL blocking outdoor furniture & specimen models in DB fit inside their outdoor tile footprint at 1.18x!
+	# 6. Check the actual world scale: landscape pieces are authored in metres.
 	var bad_furn: Array[String] = []
 	var items_dict: Dictionary = db.get("items") as Dictionary
 	for iid_k in items_dict.keys():
@@ -275,17 +275,24 @@ func _run() -> void:
 		var pl := String(idef.get("place", "floor"))
 		if pl in ["rug", "wall"]:
 			continue
-		var m := IsleItemModelForgeScript.build_item_model(iid, db, cat)
+		var tfp := IsleTreesScript.compute_outdoor_tile_footprint(iid, db, 0)
+		var landscape: bool = db.item_has_tag(iid, "landscape")
+		var m: Node3D
+		if landscape:
+			m = wp.call("_spawn_prop_node", {"id": "probe_" + iid, "kind": "furniture", "item_id": iid, "cx": 50, "cz": 50, "w": tfp.x, "h": tfp.y})
+			_check(m != null and m.get_child_count() > 0, "spawn landscape " + iid)
+		else:
+			m = IsleItemModelForgeScript.build_item_model(iid, db, cat)
 		if m == null or m.has_meta("critter_2d_billboard"):
 			if m != null: m.free()
 			continue
-		m.scale = Vector3.ONE * IsleWorldPropsScript.WORLD_OUTDOOR_FURN_SCALE
+		if not landscape:
+			m.scale = Vector3.ONE * IsleWorldPropsScript.WORLD_OUTDOOR_FURN_SCALE
 		var st := {"found": false, "min_x": INF, "max_x": -INF, "min_z": INF, "max_z": -INF}
-		_collect_ground_xz_aabb(m, m, m.transform, st)
+		_collect_ground_xz_aabb(m, m, Transform3D(m.basis, Vector3.ZERO), st)
 		if bool(st["found"]):
 			var sx := float(st["max_x"]) - float(st["min_x"])
 			var sz := float(st["max_z"]) - float(st["min_z"])
-			var tfp := IsleTreesScript.compute_outdoor_tile_footprint(iid, db, 0)
 			var alloc_x := float(tfp.x) * 2.0
 			var alloc_z := float(tfp.y) * 2.0
 			if sx - alloc_x > 0.12 or sz - alloc_z > 0.12:

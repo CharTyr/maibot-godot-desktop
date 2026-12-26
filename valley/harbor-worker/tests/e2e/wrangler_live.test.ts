@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { sha256Hex } from "../../src/crypto";
 import { HARBOR_UTC_OFFSET_SEC, HARBOR_WEATHER_SEED } from "../../src/protocol";
+import { homeFixture } from "../helpers/home_fixture";
 import { buildHelloMessage, generateTestIdentity } from "../helpers/crypto_client";
 
 const WORKER_ROOT = fileURLToPath(new URL("../..", import.meta.url).href);
@@ -901,6 +902,52 @@ describe("Live wrangler dev --local HTTP + multi-client WebSocket E2E", () => {
       alice.close();
       bob.close();
       carol.close();
+    }
+  });
+
+  it("runs signed home allocation, permission gating and recovery with three live sockets", async () => {
+    const { hash } = await homeFixture(async (key, body) => {
+      expect((await fetch(baseUrl + "/blob/" + key, { method: "PUT", body })).status).toBe(200);
+    });
+    const [owner, guest, other] = await Promise.all([generateTestIdentity(), generateTestIdentity(), generateTestIdentity()]);
+    const post = (path: string, obj: Record<string, unknown>) =>
+      fetch(baseUrl + path, { method: "POST", body: JSON.stringify(obj) });
+    const opened = await post("/host_open", { ...await buildHelloMessage(owner, "host_open:" + hash),
+      host_fp: owner.fp_id, snapshot_manifest_hash: hash });
+    expect(opened.status).toBe(200);
+    const info = await opened.json() as { room_id: string; ws_path: string; passcode: string };
+    const clients: LiveWsClient[] = [];
+    async function join(id: typeof owner) {
+      const client = await LiveWsClient.connect(wsBaseUrl + info.ws_path);
+      clients.push(client);
+      client.send(await buildHelloMessage(id, info.room_id, { cx: 31, cz: 45 }));
+      const welcome = await client.waitFor(m => m.t === "welcome");
+      expect(welcome.json).toMatchObject({ room_kind: "homestead", cap: 9, snapshot_manifest_hash: hash });
+      return client;
+    }
+    try {
+      const host = await join(owner);
+      expect((await post("/match", { mode: "home", passcode: info.passcode, fp_id: guest.fp_id })).status).toBe(200);
+      const a = await join(guest), b = await join(other);
+      a.send({ t: "state", zone: "home:main" });
+      await a.waitFor(m => m.code === "invalid_zone");
+      host.send({ t: "set_guest_tier", target_fp: guest.fp_id, tier: "assist" });
+      await a.waitFor(m => m.t === "guest_tier");
+      a.send({ t: "home_op_req", zone: "outdoors", op: "harvest", req_id: "fruit", args: { pid: "plot" } });
+      const request = await host.waitFor(m => m.t === "home_op_req");
+      expect(request.json.guest_fp).toBe(guest.fp_id);
+      host.send({ t: "home_op_ack", req_id: "fruit", guest_fp: guest.fp_id, ok: true,
+        items: [{ id: "fruit_apple", qty: 1 }], patch: { harvested: true } });
+      await a.waitFor(m => m.t === "home_op_ack");
+      await b.waitFor(m => m.t === "home_world_patch");
+      host.close();
+      await a.waitFor(m => m.t === "peer_grace");
+      const back = await join(owner);
+      back.send({ t: "close_home" });
+      expect((await a.waitFor(m => m.t === "home_closed")).json.home_receipts).toMatchObject([{ req_id: "fruit" }]);
+      expect((await b.waitFor(m => m.t === "home_closed")).json.home_receipts).toEqual([]);
+    } finally {
+      clients.forEach(client => client.close());
     }
   });
 });

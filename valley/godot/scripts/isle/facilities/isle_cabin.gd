@@ -122,7 +122,8 @@ const CABIN_THEME_PRESETS: Array[Dictionary] = [
 # Each group fits every anchor in that group. Other fixtures keep their original range.
 const FURNITURE_GROUPS := [
 	["furn_writing_desk", "furn_piano_upright", "furn_hutch_china_cabinet", "furn_plush_sofa", "furn_clawfoot_bathtub", "furn_folding_screen_3panel",
-		"furn_garden_bench", "furn_rug_woven", "rug_harbor_mosaic", "rug_garden_botanical"],
+		"furn_garden_bench", "furn_rug_woven", "rug_harbor_mosaic", "rug_garden_botanical",
+		"furn_vine_wood_arch", "furn_stone_garden_arch", "furn_south_wood_gazebo", "furn_wisteria_pergola", "furn_plaza_stone_fountain", "furn_moss_stone_well", "furn_bamboo_water_spout", "furn_open_market_stall", "furn_wood_signpost", "furn_cafe_chalkboard_stand"],
 	["furn_wooden_trunk", "furn_coffee_table_set", "furn_vanity_mirror_desk", "furn_potting_bench", "camp_cot",
 		"furn_garden_planter_box", "rug_woven_kilim", "rug_amber_check"],
 	["furn_window_daybed_bench", "furn_kitchen_counter", "furn_kitchen_island_bar", "furn_bakery_display_case",
@@ -163,7 +164,7 @@ const EXTRA_ACCESSORIES := [
 	"back_satchel", "back_windup_key", "back_guitar", "back_bunny_tail",
 ]
 const FLOWER_SEED_GROUPS := [
-	["seed_rose_red", "seed_rose_yellow", "seed_rose_white"],
+	["seed_rose_red", "seed_rose_yellow", "seed_rose_white", "shrub_camellia", "shrub_azalea", "shrub_hydrangea", "shrub_osmanthus"],
 	["seed_tulip_yellow", "seed_tulip_red", "seed_tulip_white"],
 	["seed_cosmos_white", "seed_cosmos_red", "seed_cosmos_yellow"],
 	["seed_lily_red", "seed_lily_yellow", "seed_lily_white"],
@@ -179,6 +180,7 @@ const FRUITS := [
 const ROTATE := {"furniture": 6, "clothes": 5, "accessories": 5, "garden": 3, "crops": 2}
 var initial: Dictionary
 var supply := {}
+var upstairs_decor := []
 var warehouse := {} # stock UID -> item id
 var quantities := {} # one shipment per SKU, each unit occupies one boat and storage slot
 var last_shown := {}
@@ -554,6 +556,7 @@ func room_items(room: String) -> Array:
 			items.append({"id": "furn_potted_plant", "uid": "sup_plant_fl", "decor": true, "x2": -24, "z2": 13})
 			items.append({"id": "furn_potted_plant", "uid": "sup_plant_fr", "decor": true, "x2": 21, "z2": 13})
 		"upstairs":
+			items.append_array(upstairs_decor.duplicate(true))
 			# Partner's private 2F living quarters above the front lobby counter (tall bookcase behind desk so nothing occludes!).
 			items.append({"id": "furn_bed_wide", "uid": "partner_bed", "decor": true, "x2": -13, "z2": -9})
 			items.append({"id": "furn_nightstand_wood", "uid": "partner_nightstand", "decor": true, "x2": -13, "z2": 0})
@@ -772,6 +775,8 @@ func manage(day: int, seed_value: int, shop_occupied: bool = false) -> Dictionar
 
 
 func buy(k: Node, id: String, uid: String, customer_order: bool = false, from_catalog: bool = false) -> Dictionary:
+	if k.has_method("is_visiting_home") and k.is_visiting_home():
+		return {"ok":false,"reason":"requires_host_receipt"}
 	var day := maxi(k.clock.high_water_day_key, k.clock.get_current_day_key())
 	var price := int(k.db.get_item(id).get("buy_price", 0))
 	if price <= 0:
@@ -840,6 +845,9 @@ func buy_wearable_to_closet(
 	customer_order: bool = false,
 	from_catalog: bool = false
 ) -> Dictionary:
+	var visiting := k.has_method("is_visiting_home") and bool(k.is_visiting_home())
+	if visiting and (k.multiplayer_zone() != "cabin:clothes" or not k.home_visit.ops.store_open()):
+		return {"ok":false,"reason":"shop_closed"}
 	var slot := Closet.slot_for_garment(id)
 	if slot.is_empty():
 		return buy(k, id, uid, customer_order, from_catalog)
@@ -880,16 +888,17 @@ func buy_wearable_to_closet(
 		return {"ok": false, "reason": "sold"}
 	if not k.wallet.spend_any(price):
 		return {"ok": false, "reason": "insufficient_funds"}
-	if stored:
-		warehouse.erase(uid)
-	else:
-		stock.erase(id)
-	if not known.has(id):
-		known.append(id)
-	if locally_managed(k) and catalog_uid(id).is_empty():
-		request_stock(id, day)
-	elif not stored and not pending_sales.has(id):
-		pending_sales.append(id)
+	if not visiting:
+		if stored:
+			warehouse.erase(uid)
+		else:
+			stock.erase(id)
+		if not known.has(id):
+			known.append(id)
+		if locally_managed(k) and catalog_uid(id).is_empty():
+			request_stock(id, day)
+		elif not stored and not pending_sales.has(id):
+			pending_sales.append(id)
 	k.closet.grant_garment(id, dv)
 	var did_wear := false
 	if wear_now and (k.swim_state == null or not k.swim_state.is_in_water()):
@@ -909,6 +918,9 @@ func buy_fitting_room_cart(
 	draft_var: Dictionary,
 	wear_now: bool = true
 ) -> Dictionary:
+	var visiting := k.has_method("is_visiting_home") and bool(k.is_visiting_home())
+	if visiting and (k.multiplayer_zone() != "cabin:clothes" or not k.home_visit.ops.store_open()):
+		return {"ok":false,"reason":"shop_closed"}
 	if k.swim_state != null and k.swim_state.is_in_water():
 		return {"ok": false, "reason": "swimming_forbidden"}
 	if k.closet.is_wearing_wetsuit():
@@ -954,13 +966,14 @@ func buy_fitting_room_cart(
 		var uid := String(it["uid"])
 		var dv := int(it["dye"])
 		var pr := int(it["price"])
-		stock.erase(gid)
-		if not known.has(gid):
-			known.append(gid)
-		if locally_managed(k) and catalog_uid(gid).is_empty():
-			request_stock(gid, day)
-		elif not pending_sales.has(gid):
-			pending_sales.append(gid)
+		if not visiting:
+			stock.erase(gid)
+			if not known.has(gid):
+				known.append(gid)
+			if locally_managed(k) and catalog_uid(gid).is_empty():
+				request_stock(gid, day)
+			elif not pending_sales.has(gid):
+				pending_sales.append(gid)
 		k.closet.grant_garment(gid, dv)
 		k.villagers.life.record(k, "buy", "试衣间买下" + k.db.get_item_name(gid) + "  -%d G" % pr,
 			{"item_id": gid, "stock_id": uid, "dye": dv, "cost": pr, "to_closet": true})
@@ -1039,6 +1052,18 @@ static func _normalize_sell_snapshot(d: Dictionary) -> Dictionary:
 	return out
 
 
+static func sell_quote(k: Node, item: Dictionary) -> int:
+	if not k.has_method("is_visiting_home") or not k.is_visiting_home():
+		return Shop.quote_single_unit_sell(item,k.db,k.onboarding.native_fruit)
+	var md: Dictionary = item.get("meta",{})
+	var iid := String(item.get("id",""))
+	if k.multiplayer_zone() != "cabin:main" or not k.home_visit.ops.store_open() or md.get("locked",false) or md.get("keepsake",false) or md.get("protected",false) or md.get("harbor_gift",false) or md.get("sell_price_override",-1) == 0:
+		return 0
+	if iid.ends_with("_kit") or iid.ends_with("_pass") or "ticket" in iid or "voucher" in iid:
+		return 0
+	return k.town_hall.apply_sell_unit_price(Shop.quote_single_unit_sell(item,k.db,k.tile_map.native_fruit))
+
+
 static func sell(k: Node, slot: int, expected: Dictionary, automatic: bool, harvest := false, qty: int = 1) -> Dictionary:
 	var item: Dictionary = k.pockets.get_slot(slot)
 	# JSON-RPC turns integer quantities into floats; also tolerate volatile fresh_u timer ticks on the exact same slot item.
@@ -1048,7 +1073,7 @@ static func sell(k: Node, slot: int, expected: Dictionary, automatic: bool, harv
 	var is_locked_meta := bool(meta.get("protected", false)) or bool(meta.get("locked", false)) or bool(meta.get("keepsake", false))
 	if slot == k.pockets.equipped_slot or is_locked_meta or (automatic and meta.has("gift_from")):
 		return {"ok": false, "reason": "protected"}
-	var unit_price := Shop.quote_single_unit_sell(item, k.db, k.onboarding.native_fruit)
+	var unit_price := sell_quote(k,item)
 	var sell_qty := clampi(qty, 1, maxi(1, int(item.get("qty", 1))))
 	var price := unit_price * sell_qty
 	if unit_price <= 0 or price <= 0 or not k.wallet.can_credit_bells(price):
@@ -1070,7 +1095,7 @@ static func sell(k: Node, slot: int, expected: Dictionary, automatic: bool, harv
 
 
 func to_dict() -> Dictionary:
-	return {"layout_version": LAYOUT_VERSION, "stock": stock, "inbound": inbound, "quantities": quantities,
+	return {"upstairs_decor": upstairs_decor, "layout_version": LAYOUT_VERSION, "stock": stock, "inbound": inbound, "quantities": quantities,
 		"orders": orders, "known": known, "serial": serial, "rooms": rooms, "warehouse": warehouse,
 		"last_rotation": last_rotation, "last_procurement": last_procurement, "last_shown": last_shown,
 		"pending_sales": pending_sales, "is_lake": is_lake,
@@ -1080,6 +1105,7 @@ func to_dict() -> Dictionary:
 
 
 func from_dict(d: Dictionary) -> void:
+	upstairs_decor = d.get("upstairs_decor", []).duplicate(true) if d.get("upstairs_decor") is Array else []
 	serial = -1
 	is_lake = false
 	active_theme = {}

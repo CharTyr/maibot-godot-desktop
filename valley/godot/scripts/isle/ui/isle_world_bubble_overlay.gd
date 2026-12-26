@@ -198,8 +198,15 @@ func _get_harbor_cafe_plaque_info() -> Dictionary:
 	}
 
 
+func _occupancy_plaques() -> Array:
+	if kernel != null and kernel.has_method("is_home_multiplayer") and kernel.is_home_multiplayer():
+		return kernel.home_visit.plaques.values() if kernel.multiplayer_zone() == "outdoors" else []
+	var cafe := _get_harbor_cafe_plaque_info()
+	return [] if cafe.is_empty() else [cafe]
+
+
 func _has_any_active_bubble_quick() -> bool:
-	if not _get_harbor_cafe_plaque_info().is_empty():
+	if not _occupancy_plaques().is_empty():
 		return true
 	for act in _collect_live_actors():
 		if not act.active_bubble_info.is_empty() and act.bubble_mi != null and act.bubble_mi.visible:
@@ -541,8 +548,7 @@ func _process(delta: float) -> void:
 			if not _scratch_live_cids.has(k_cid):
 				_anim_states.erase(k_cid)
 
-	var plaque_info := _get_harbor_cafe_plaque_info()
-	if not plaque_info.is_empty():
+	for plaque_info in _occupancy_plaques():
 		has_active = true
 		if bool(plaque_info.get("has_anchor", false)):
 			var pa_w: Vector3 = plaque_info["anchor_world"] as Vector3
@@ -795,8 +801,9 @@ func _draw() -> void:
 	var side_margin := 10.0 if is_compact else 14.0
 
 	# Harbor Phase 5: Crisp native-resolution outdoor entrance occupancy plaque ("屋内 N 人") anchored to CafeOccupancyPlaque
-	var plaque_info := _get_harbor_cafe_plaque_info()
-	if not plaque_info.is_empty() and bool(plaque_info.get("has_anchor", false)):
+	for plaque_info in _occupancy_plaques():
+		if not plaque_info.get("has_anchor",false):
+			continue
 		var p_anc: Vector3 = plaque_info["anchor_world"] as Vector3
 		var p_sp := _world_to_hud(game_c, cam, p_anc, win_sz)
 		if p_sp.x > -60.0 and p_sp.x < win_sz.x + 60.0 and p_sp.y > -24.0 and p_sp.y < win_sz.y + 24.0:

@@ -1,6 +1,6 @@
 # MaiValley Harbor Worker
 
-Cloudflare Workers + SQLite Durable Objects (`LobbyDO`, `RoomDO`) multiplayer backend for **MaiValley Harbor (海港)**, tuned for `Workers Free` budgets with zero runtime dependencies.
+Cloudflare Workers + SQLite Durable Objects (`LobbyDO`, `RoomDO`) multiplayer backend for **MaiValley Harbor (海港) and real-time homestead visits (家园串门)**, tuned for `Workers Free` budgets with zero runtime dependencies.
 
 ## Features
 
@@ -26,7 +26,117 @@ Cloudflare Workers + SQLite Durable Objects (`LobbyDO`, `RoomDO`) multiplayer ba
   - **Authoritative UGC Tabletop Board & Card Game Sessions (`src/tabletop_engine.ts`, `src/room_do.ts`, `src/harbor_map_bounds.ts`)**:
     - Pure event-driven SQLite tables `harbor_tables` and `harbor_table_invites` (zero tick loop, WebSocket Hibernation safe, zero SQLite overhead on normal Harbor frames when no tables are active; `MAX_TABLES_PER_ROOM = 8`, `MAX_TABLES_PER_HOST = 1`, `MAX_TABLE_PLAYERS = 8`, `MAX_TABLE_SPECTATORS = 16`, `MAX_TABLE_BUNDLE_HASHES = 4`).
     - Supports both `free` and `rules` play modes independently per game, Cafe pocket table opening (`zone: "cafe"` with strict indoor/outdoor isolation), LobbyDO `/internal/blobs/:hash` completeness check & single-hop trusted remix parent verification (`validateRemixAgainstParent`), per-seat private view clipping (`buildViewFor` strips opponent private hands and deck order from seats, spectators, logs, errors, and reconnect snapshots), exact effective dice weights (rejecting zero total weight `invalid_dice_zero_weight`), `64`-step per-action atomic rollback, `req_id` idempotency + `expected_rev` + `control_gen` human takeover preemption, `welcome.tables` + `50s` grace reconnect restore, and whitelisted world events (fishing/emotes/photo countdown—zero earshot chat leakage).
-    - Cross-engine 1:1 parity with Godot `IsleTabletopSchema` / `IsleTabletopEngine` verified by `tests/unit/tabletop.test.ts` and `tests/unit/tabletop_parity.test.ts` against `valley/tools/tabletop_parity_fixtures.json` & `starter_tidebridge.json` (total 7 test files / 55 tests).
+    - Cross-engine 1:1 parity with Godot `IsleTabletopSchema` / `IsleTabletopEngine` verified by `tests/unit/tabletop.test.ts` and `tests/unit/tabletop_parity.test.ts` against `valley/tools/tabletop_parity_fixtures.json` & `starter_tidebridge.json`.
+
+## Homestead wire v1
+
+**Admission.** Use the same base URL and identity as Harbor. Upload all dependencies with
+`PUT /blob/:sha256` and wait for HTTP 200. Sign `host_open:<snapshot_manifest_hash>` in place
+of the room code using the existing Harbor signature format. POST `/host_open` with
+`host_fp`, `snapshot_manifest_hash`, `fp_id` (= host_fp), `pub_spki_b64`, `sig_b64`, `nonce`,
+`ts_ms` at the top level. Use a fresh nonce for the normal signed WebSocket hello
+against the resulting `home-<CODE>`. Share the passcode only after welcome.
+Guests POST `/match` with `{"mode":"home","passcode":"…","fp_id":"hb_…"}`; match is
+a routing hint, never identity proof. No public shard or auto-match grace index is written.
+Welcome adds `room_kind:"homestead"`, `host_fp`, `host_online`, `snapshot_manifest_hash`,
+`tier`, same-zone `npc`, and the caller's settlement data. The nine seats include
+the host and all grace seats, not the NPC. A host disconnect pauses host writes;
+host bye, `close_home` or expiry of the 50 s grace closes the island.
+
+**Manifest.** Root UTF-8 JSON is strictly under 2,048 bytes:
+`{v:1,home_rooms:{main:{w:10.4,d:8}},cafe_shop:false,doors:{home:{cx,cz},cabin:{cx,cz}},terrain_chunk,outdoor_world_chunk,interiors_and_shop_chunk,assets}`.
+The last four values are SHA-256 references to indices with ordered `parts` hashes.
+Each part is `{band,seq,data}` with base64-encoded UTF-8 fragments: concatenate **bytes**
+before decoding JSON, six Acre row bands outdoors, band 0 elsewhere. Terrain uses
+[value,count] pairs flattened into each of four 10,752-cell arrays. The interiors
+index carries `tables:[{zone,furn_uid,manifest_hash}]` and `notes:[{note_id,author_fp}]`.
+The cabin stock, prices, physical bulletin, tile mask, private room dimensions,
+weather and optional `table_world` are derived from the uploaded public projection.
+Do not upload private save data or play-only editor sources; the generic blob cache
+is public, not a privacy filter. Only the owner publishes `home_snapshot {snapshot_manifest_hash}`.
+The lobby checks the graph before the room changes its late-join pointer.
+
+For placed `play_only` boxes the public hash names a redacted render view. Only
+the authenticated host may send `home_table_rules {manifest_hash,manifest}`
+for a listed table. RoomDO validates the executable manifest, keeps it in
+room-local SQLite across hibernation, and clears it on snapshot replacement or
+closure. Do not put these rules in public blobs or broadcast them. The owner
+resends them on welcome and snapshot confirmation. Before that, opening the
+table returns `rules_unavailable` instead of executing the redacted view.
+
+For a home pocket `play_only` box, the authenticated opener instead supplies
+`private_rules` on `table_open`. This field stays inside RoomDO; the public hash
+addresses only the stripped view. Both peers and spectators hydrate that view.
+The public board and the executable board must agree. Never attach this field to
+furniture requests or to Harbor messages.
+
+For home gifts the same split applies to `item_drop`: the public box reference
+addresses the stripped view and never includes the source hash. Validate the
+private rules against the license, box and bundle references; retain them in
+`home_gift_rules` only while the drop is outstanding. On a successful claim,
+only the winner's durable receipt includes the playable rules. The sender,
+bystanders and late joiners see no private payload. Reclaim/expiry removes the
+private record; a winning receipt remains replayable until `gift_ack`.
+
+Only a confirmed `home_snapshot` echo or a new `welcome` advances the owner's
+published hash. Both include `sold_units` to mask displays whose sales committed
+after the root was prepared. Snapshot errors identify the attempted hash. Pending
+receipts use independent room retry timers; a missing host is not a refund.
+For resource operations the room forwards the authenticated `held_tool` prop,
+not a client-supplied tool claim. Indoor `host_uid` binds each surface item to its
+table for group occupancy checks; the owner rederives the group at commit.
+
+**Presence.** Use the normal move/state/chat/table frames. Home zones are `outdoors`,
+`cabin:main|left|right|clothes|upstairs`, a declared `home:main|back|left|right|upstairs|basement`,
+or built `cafe_shop`. Indoor seats are `<zone>:<local_uid>`. Harbor-only `cafe`, stage
+seats, photo cues and temporary shared furniture are not home editing shortcuts.
+Only the owner sends `peer_npc_move` / `peer_npc_state` for starter_uchi (4 Hz per stream);
+the previous zone receives `peer_npc_left`. Use `set_guest_tier {target_fp,tier}` →
+`guest_tier`, `kick_peer {target_fp}`, and `home_block {target_fp,blocked}`; optional
+`hello.blocked_fps` is host-only. Losing access clears seats and tabletop membership
+and returns the guest to the door, even during grace.
+
+**Authority and settlement.** Requests:
+- `home_op_req {req_id,zone,op,args}`: outdoors water, toggle, bulletin_post (text),
+  bulletin_delete (note_id); assist adds shake_tree, harvest, chop_wood, hit_rock;
+  full adds move_flower and place/move/rotate/stow, the last four also in home rooms.
+  The room supplies `args.note` with authenticated author, server time and sanitized
+  text (1–120 Unicode code points); the host supplies game_date_label, applies the
+  32-note window and checks proximity. Guest deletion is author-only.
+- `shop_buy_req {tx_id,zone,unit_id,price_g}`: persist the buyer's debit first.
+  Only left/right stock matching the published room, price and UID can reserve the
+  unique unit. The worker adds `item_id`; the host rechecks shop hours and live stock.
+  Clothes and front-hall resale are local, not generic inventory RPCs.
+
+The room adds `guest_fp,guest_name,guest_home,tier,cx,cz`. The owner must validate live
+state, locks, distance, tool and occupancy, then atomically persist both the change
+and decision keyed by room, fingerprint, request kind and ID. Reply with
+`home_op_ack {guest_fp,req_id,ok,code?,items?,patch?}` or
+`shop_buy_ack {guest_fp,tx_id,ok,code?,item?,patch?}`. Only the caller receives
+the receipt; approved patches use `home_world_patch {patch}`. Refresh dirty blobs
+and publish the new root. Repeating an ID replays the terminal decision, never
+another sale. After durable local settlement send `home_receipt_ack {req_id}` or
+`{tx_id}`. Max 32 unacknowledged requests per caller; throttle errors are not refunds.
+
+On reconnect or delayed retry the owner can receive `recovery:true`: **look up the
+persisted decision, do not execute**. Reject as not_committed only if absent from the
+authoritative journal. An unanswered forwarded request is ambiguous, not a refund.
+Recovery hello accepts up to 24 transaction probes (`{tx_id}` or `{req_id}`),
+followed by `{client_drop_id}` in `home_probes` (48 total). `gift_status` is
+scoped by verified owner. Missing gifts are sealed in `home_drops` before
+refund, never while the owner still has a live socket. `gift_inbox_complete`
+means there is no live claim stream for this identity. A claimant retains the
+route until a complete inbox confirms ACK and all pending downloads settle.
+Query only the authenticated fingerprint's ledger. Even delivered decisions
+are replayed on an explicit probe. A truly missing ID is sealed with a negative
+receipt before refund. An empty inbox alone is never proof of a failed order.
+Return `host_finalized: true` only to the owner of a closed room whose requests
+all have terminal decisions. The owner can then retire that room's private
+replay records without affecting outstanding guest delivery.
+`home_closed` includes personal `returned_drop_ids`, `gift_receipts`, `home_receipts`
+and `home_pending_ids`. After closure, connect directly to the known WS path with
+a fresh signed `hello` and `recover_only:true` to reconcile; this 10 s connection
+cannot join, mutate, or replace a live player. Use `gift_ack` for durable gift delivery.
 
 ## Environment Variables (`wrangler.jsonc`)
 
@@ -40,9 +150,9 @@ Cloudflare Workers + SQLite Durable Objects (`LobbyDO`, `RoomDO`) multiplayer ba
 ## Commands
 
 ```bash
-npm install
+npm ci
 npm run typecheck      # tsc --noEmit (src + tests)
-npm test               # unit/DO/tabletop parity tests + live wrangler dev --local E2E (7 files / 55 tests)
+npm test               # unit/DO/tabletop parity tests + live wrangler dev --local E2E
 npm run dev            # local single-IP mode (strict 4 conns/IP)
 npm run dev:multi      # local multi-client mode (loopback bypass enabled)
 ```

@@ -1,6 +1,6 @@
 extends RefCounted
 class_name IsleIslandGen
-## Procedural 112x96 ACNH island generator producing 4 distinct candidate islands
+## Procedural 112x96 ACNH island generator producing 6 distinct candidate islands
 ## with ocean border, sandy beaches, rocky northern shores, secret beach, airport dock,
 ## central plaza, 2 river mouths, freshwater pond, 2F/3F cliffs with waterfalls,
 ## initial natural incline, 6 mineral rocks, and starter fruit/hardwood/cedar trees.
@@ -8,23 +8,28 @@ class_name IsleIslandGen
 const IsleTileMapScript = preload("res://scripts/isle/world/isle_tile_map.gd")
 const IsleRngScript = preload("res://scripts/isle/core/isle_rng.gd")
 
+const Landform = preload("res://scripts/isle/world/isle_landform.gd")
 const LAYOUT_NAMES := [
 	"双南河口 · 经典地形",
 	"南东曲水 · 暖湾半岛",
 	"南西双崖 · 叠瀑林岛",
 	"月牙环心 · 星洲海岛",
+	"珊瑚群礁 · 散落星屿",
+	"双湾长堤 · 潟湖沙洲",
 ]
 
 const FRUITS := ["apple", "orange", "peach", "pear", "cherry"]
 const FLOWERS := ["cosmos", "tulip", "rose", "lily", "hyacinth", "pansy", "mum", "windflower"]
 
 
-const LAKE_NAMES := ["松岚湖", "双溪湖", "枫林湖", "月湾湖"]
+const LAKE_NAMES := ["松岚湖", "双溪湖", "枫林湖", "月湾湖", "千岛松汀", "叠翠半岛"]
 
 
-static func generate_island(tile_map: IsleTileMapScript, world_seed: int, layout_idx: int = 0, hemisphere: String = "north", island_name: String = "MaiValley", lake: bool = false) -> Dictionary:
+static func generate_island(tile_map: IsleTileMapScript, world_seed: int, layout_idx: int = 0, hemisphere: String = "north", island_name: String = "MaiValley", lake: bool = false, gen_params: Dictionary = {}) -> Dictionary:
 	tile_map.clear()
-	var clean_layout: int = posmod(layout_idx, 4)
+	var clean_layout := layout_idx if layout_idx in range(6) else 0
+	var params := Landform.normalize(gen_params, lake, clean_layout)
+	var custom: bool = clean_layout >= 4 or params.land_scale != "medium" or params.relief != "balanced" or params.water_density != "balanced"
 	var rng: RandomNumberGenerator = IsleRngScript.stream(world_seed, "island_gen", clean_layout)
 	tile_map.layout_id = clean_layout
 	tile_map.island_name = island_name
@@ -36,7 +41,7 @@ static func generate_island(tile_map: IsleTileMapScript, world_seed: int, layout
 	var H: int = IsleTileMapScript.HEIGHT # 96
 
 	if lake:
-		return _generate_lake_district(tile_map, rng, clean_layout)
+		return _generate_lake_district(tile_map, rng, clean_layout, params, custom)
 
 	tile_map.begin_bulk_edit()
 	# 1. Base ocean -> spacious organic sandy beaches -> main L1 grass body
@@ -150,8 +155,16 @@ static func generate_island(tile_map: IsleTileMapScript, world_seed: int, layout
 		"spawn_tile": [spawn_tile.x, spawn_tile.y],
 	}
 
+	tile_map.landmarks["gen_params"] = params
+	if custom:
+		Landform.shape(tile_map, params)
+		_smooth_cliff_tiers(tile_map, tile_map.is_lake())
+		Landform.streams(tile_map, params)
+		tile_map.landmarks["river_mouths"] = _detect_river_mouths(tile_map, [])
+
 	# 8. Populate 6 natural mineral rocks + starter trees (native fruit, hardwood, cedar) + wildflowers + weeds
 	_populate_starter_nature(tile_map, rng, plaza_cx, plaza_cz, lake)
+	Landform.ensure_starters(tile_map)
 	tile_map.end_bulk_edit()
 	return tile_map.landmarks
 
@@ -185,7 +198,7 @@ static func _lake_shore_z(cx: int, clean_layout: int) -> int:
 	return clampi(int(round(z_out)), 73, 87)
 
 
-static func _generate_lake_district(tile_map: IsleTileMapScript, rng: RandomNumberGenerator, clean_layout: int) -> Dictionary:
+static func _generate_lake_district(tile_map: IsleTileMapScript, rng: RandomNumberGenerator, clean_layout: int, params: Dictionary, custom: bool) -> Dictionary:
 	## Dedicated Lake District generator (v2):
 	## - Three organic stepped pine-mountain ridges (W/N/E, strictly L3 on borders)
 	## - Four unmistakable southern lake bays (mossy ROCK_SHORE + grassy waterfronts, zero tropical sand strip)
@@ -334,6 +347,13 @@ static func _generate_lake_district(tile_map: IsleTileMapScript, rng: RandomNumb
 		"spawn_tile": [spawn_tile.x, spawn_tile.y],
 	}
 
+	tile_map.landmarks["gen_params"] = params
+	if custom:
+		Landform.shape(tile_map, params)
+		_smooth_cliff_tiers(tile_map, tile_map.is_lake())
+		Landform.streams(tile_map, params)
+		tile_map.landmarks["river_mouths"] = _detect_river_mouths(tile_map, [])
+
 	# 6. Place 1 natural mountain trail ramp connecting L1 -> L2
 	var ramp_placed := false
 	for scan_x in range(42, 74):
@@ -341,7 +361,7 @@ static func _generate_lake_district(tile_map: IsleTileMapScript, rng: RandomNumb
 			if tile_map.get_height(scan_x, scan_z) == 1 and tile_map.get_height(scan_x, scan_z - 1) == 2:
 				if not tile_map.is_water_cell(scan_x, scan_z) and not tile_map.is_water_cell(scan_x, scan_z - 1):
 					if not tile_map.is_water_cell(scan_x, scan_z + 1) and tile_map.get_height(scan_x, scan_z + 1) == 1:
-						tile_map.set_ramp(scan_x, scan_z, "north", "natural_dirt_ramp")
+						tile_map.set_ramp(scan_x, scan_z, "north", "natural_ramp")
 						ramp_placed = true
 						break
 		if ramp_placed:
@@ -352,6 +372,7 @@ static func _generate_lake_district(tile_map: IsleTileMapScript, rng: RandomNumb
 
 	# 8. Populate dense layered pine/birch/oak/fruit forest + mossy stumps + rocks + wildflowers
 	_populate_starter_nature(tile_map, rng, plaza_cx, plaza_cz, true)
+	Landform.ensure_starters(tile_map)
 	tile_map.end_bulk_edit()
 	return tile_map.landmarks
 
@@ -488,7 +509,7 @@ static func _detect_river_mouths(tile_map: IsleTileMapScript, fallback_mouths: A
 	var mouth_cells: Dictionary = {}
 	for cz in range(1, H - 1):
 		for cx in range(1, W - 1):
-			if tile_map.get_ground(cx, cz) != IsleTileMapScript.Ground.RIVER:
+			if tile_map.get_ground(cx, cz) not in [IsleTileMapScript.Ground.RIVER, IsleTileMapScript.Ground.WATERFALL]:
 				continue
 			if tile_map.get_ground(cx + 1, cz) == IsleTileMapScript.Ground.SEA \
 				or tile_map.get_ground(cx - 1, cz) == IsleTileMapScript.Ground.SEA \
@@ -692,8 +713,8 @@ static func _place_starter_bridge(tile_map: IsleTileMapScript, plaza_cx: int, pl
 					best_dist = d
 					best_found = true
 					best_dir = "east"
-					best_span = span
-					best_cx = cx
+					best_span = span - 2
+					best_cx = cx + 1
 					best_cz = cz
 	if best_found:
 		tile_map.add_bridge("bridge_starter_01", best_cx, best_cz, best_dir, best_span, "log_bridge")
@@ -720,9 +741,9 @@ static func _place_starter_bridge(tile_map: IsleTileMapScript, plaza_cx: int, pl
 					best_dist = d
 					best_found = true
 					best_dir = "south"
-					best_span = span
+					best_span = span - 2
 					best_cx = cx
-					best_cz = cz
+					best_cz = cz + 1
 	if best_found:
 		tile_map.add_bridge("bridge_starter_01", best_cx, best_cz, best_dir, best_span, "log_bridge")
 
@@ -1010,7 +1031,7 @@ static func _populate_starter_nature(tile_map: IsleTileMapScript, rng: RandomNum
 				if absi(u.x - cand.x) + absi(u.y - cand.y) < 2:
 					too_close = true
 					break
-			if too_close or not tile_map.get_any_placement_at(cand.x, cand.y).is_empty():
+			if too_close or tile_map.is_bridge_cell(cand.x, cand.y) or not tile_map.get_ramp_at(cand.x, cand.y).is_empty() or not tile_map.get_any_placement_at(cand.x, cand.y).is_empty():
 				continue
 			used_starter.append(cand)
 			starter_seq += 1

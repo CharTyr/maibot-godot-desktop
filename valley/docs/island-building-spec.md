@@ -1,6 +1,6 @@
 # MaiValley 家园营造（岛建）系统完整实现规格书
 
-> 状态：**已拍板待实现规格（Zero-Ambiguity Engineering Spec）** · 2026-12-26  
+> 状态：**家园营造工程规格** · 2026-12-26 · [实现与验收记录](acnh_phase_progress.md#家园营造)
 > 适用基线：`valley` 主线（`IsleSave v8` 38 模块、`MODAL_DEFS == 34`、`APPS == 16`、`lint_valley_contracts.py` `M1..M8` 7 项机械门禁）  
 > 关联文档：[工程准则](../AGENTS.md) · [原创玩法决定](maivalley-gameplay.md) · [实现进度账本](acnh_phase_progress.md) · [角色接入说明](../tools/resident_agent/README.md)
 

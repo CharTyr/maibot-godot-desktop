@@ -122,6 +122,7 @@ var _project_subtab: String = "build" # "build" | "assets"
 var _is_compact: bool = false
 
 var _working_bp: Dictionary = {}
+var _move_yard := true
 var _preferred_origin: Vector2i = Vector2i(-999, -999)
 var _selected_room: String = "main"
 var _selected_draft_id: String = ""
@@ -148,6 +149,7 @@ var _cached_preview_bp: Dictionary = {}
 var _cached_deliver_pre: Dictionary = {}
 
 var _panel_rect: Rect2 = Rect2()
+var _move_home_rect := Rect2()
 var _close_rect: Rect2 = Rect2()
 var _preview_rect: Rect2 = Rect2()
 var _floorplan_rect: Rect2 = Rect2()
@@ -460,8 +462,10 @@ func open_modal(initial_tab: String = "structure") -> void:
 	if home == null:
 		return
 	var ren: Variant = home.get("renovation")
+	_move_yard = true
 	if ren != null and bool(ren.call("is_preparing")):
 		var ap: Dictionary = ren.get("active_project") as Dictionary
+		_move_yard = ap.get("move_yard", true)
 		_working_bp = Blueprint.normalize_blueprint(ap.get("blueprint", {}) as Dictionary)
 		var to_arr: Array = ap.get("target_origin", []) as Array if ap.get("target_origin") is Array else []
 		_preferred_origin = Vector2i(int(to_arr[0]), int(to_arr[1])) if to_arr.size() >= 2 else Vector2i(-999, -999)
@@ -925,6 +929,7 @@ func _compute_layout_and_buttons() -> void:
 
 	var pad := 8.0 if _is_compact else 10.0
 	var hdr_h := 24.0 if _is_compact else 26.0
+	_move_home_rect = Rect2(px + pad + 120.0, py + pad, 94.0, hdr_h)
 	_close_rect = Rect2(px + pw - pad - 24.0, py + pad, 24.0, hdr_h)
 
 	var content_y := py + pad + hdr_h + 9.0
@@ -958,6 +963,10 @@ func _compute_layout_and_buttons() -> void:
 	_add_btn(Rect2(_preview_rect.position.x + 5.0, _preview_rect.end.y - 24.0, 22.0, 19.0), "orbit", -30.0, "normal", false, "chevron_left", "")
 	_add_btn(Rect2(_preview_rect.end.x - 27.0, _preview_rect.end.y - 24.0, 22.0, 19.0), "orbit", 30.0, "normal", false, "chevron_right", "")
 	_add_btn(Rect2(_preview_rect.end.x - 27.0, _preview_rect.position.y + 5.0, 22.0, 19.0), "toggle_dusk", null, "gold" if _preview_dusk else "normal", _preview_dusk, "moon" if _preview_dusk else "sun", "")
+
+	var origin := _get_preview_origin()
+	if _tab != "project" and origin.x >= 0 and kernel != null and origin != kernel.onboarding.player_tent_cell:
+		_add_btn(Rect2(_preview_rect.get_center().x - 62, _preview_rect.end.y - 24, 124, 19), "move_yard", null, "mint" if _move_yard else "normal", _move_yard, "", "✓ 连同庭院移走" if _move_yard else "□ 连同庭院移走")
 
 	# Interactive 2D Blueprint Room Tiles (directly clickable when editing Structure/Exterior!)
 	var fp_rects := _compute_floorplan_room_rects(_floorplan_rect)
@@ -1380,6 +1389,7 @@ func _layout_project_assets(br: Rect2, ix: float, iw: float, top_y: float) -> vo
 
 func _collect_hit_rects() -> Dictionary:
 	var h := {}
+	h["move_home"] = _move_home_rect
 	h["close"] = _close_rect
 	for ti in range(_tab_rects.size()):
 		h["tab_%d" % ti] = _tab_rects[ti]
@@ -1439,6 +1449,10 @@ func _gui_input(event: InputEvent) -> void:
 			if _layout_dirty:
 				_compute_layout_and_buttons()
 			_kstate.update(self, event, _collect_hit_rects())
+			if _move_home_rect.has_point(mp):
+				kernel.begin_home_relocation()
+				accept_event()
+				return
 			if _close_rect.has_point(mp) or not _panel_rect.has_point(mp):
 				close_modal()
 				accept_event()
@@ -1499,6 +1513,10 @@ func _handle_button(action: String, payload: Variant) -> void:
 			_tab = "structure"
 			_refresh_quote_and_preview(false)
 			ValleyPocketUiTheme.play_sfx("tab", self)
+		"move_yard":
+			_move_yard = not _move_yard
+			_layout_dirty = true
+			queue_redraw()
 		"apply_suggested_origin":
 			if not (payload is Array) or (payload as Array).size() < 2:
 				return
@@ -1722,7 +1740,7 @@ func _handle_button(action: String, payload: Variant) -> void:
 				ValleyPocketUiTheme.play_sfx("confirm", self)
 			_refresh_quote_and_preview(false)
 		"create_project":
-			var res: Dictionary = kernel.call("renovation_create_project_op", "住宅改建工程", _working_bp, _preferred_origin)
+			var res: Dictionary = kernel.call("renovation_create_project_op", "住宅改建工程", _working_bp, _preferred_origin, _move_yard)
 			if bool(res.get("ok", false)):
 				_use_loan = false
 				_reconfirm_hash = ""
@@ -1736,7 +1754,7 @@ func _handle_button(action: String, payload: Variant) -> void:
 				_set_banner(_reason_zh(String(res.get("reason", ""))))
 			_refresh_quote_and_preview(false)
 		"revise_project":
-			var res: Dictionary = kernel.call("renovation_revise_project_op", _working_bp, _preferred_origin)
+			var res: Dictionary = kernel.call("renovation_revise_project_op", _working_bp, _preferred_origin, _move_yard)
 			if bool(res.get("ok", false)):
 				_reconfirm_hash = ""
 				_reconfirm_quote = {}
@@ -1771,7 +1789,7 @@ func _handle_button(action: String, payload: Variant) -> void:
 					ValleyPocketUiTheme.play_sfx("tab", self)
 					break
 		"draft_approve":
-			var res: Dictionary = kernel.call("renovation_approve_draft_op", String(payload))
+			var res: Dictionary = kernel.call("renovation_approve_draft_op", String(payload), _move_yard)
 			if bool(res.get("ok", false)):
 				_use_loan = false
 				_reconfirm_hash = ""
@@ -2035,6 +2053,7 @@ func _draw() -> void:
 	if not _is_compact:
 		M.draw_vent_louvers(self, wallet_r.position.x - 10.0, roundf(py + pad + (hdr_h - 10.0) * 0.5), 5, 10.0)
 	M.draw_badge_pill(self, wallet_r, "coin", g_str)
+	M.draw_icon_keycap(self, _move_home_rect, "home", "住宅迁移", "normal", _kstate.is_pressed("move_home"), _kstate.is_hovered("move_home"))
 	M.draw_icon_keycap(self, _close_rect, "close", "", "normal", _kstate.is_pressed("close"), _kstate.is_hovered("close"))
 	M.draw_engraved_groove(self, px + pad, py + pad + hdr_h + 4.0, _panel_rect.size.x - pad * 2.0)
 

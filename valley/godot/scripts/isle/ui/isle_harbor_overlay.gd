@@ -62,6 +62,7 @@ var photo_cd_number: int = 3
 var photo_cd_from_name: String = ""
 var active_tabletop_label: String = ""
 var pending_tabletop_invite: Dictionary = {}
+var home_visit: Variant
 var _route_panel_open: bool = false
 var _earshot_expanded: bool = false
 var _earshot_messages: Array[Dictionary] = [] # [{msg_id, from_fp, from_name, text, is_self, target_fp}]
@@ -653,6 +654,9 @@ func _trigger_copy_passcode() -> void:
 
 
 func get_route_pill_text() -> String:
+	if home_visit != null and home_visit.mode != "":
+		var verb := "关岛" if home_visit.mode == "HOST_HOME" else "返航"
+		return "%s · %d人 · %s" % [current_passcode if status_mode == "connected" else "连接中",room_peer_count,verb]
 	if status_mode == "connected":
 		return "海港 · %s · %d人" % [display_label, room_peer_count]
 	if status_mode == "reconnecting":
@@ -793,6 +797,9 @@ func _input(event: InputEvent) -> void:
 
 func _handle_left_click(mp: Vector2) -> bool:
 	_compute_layout()
+	if home_visit != null and home_visit.mode != "" and _route_pill_rect.has_point(mp):
+		home_visit.finish()
+		return true
 	# Clicking outside inputs releases focus cleanly
 	var in_chat_le := _chat_input != null and _chat_input.visible and Rect2(_chat_input.position, _chat_input.size).has_point(mp)
 	var in_code_le := _passcode_input != null and _passcode_input.visible and Rect2(_passcode_input.position, _passcode_input.size).has_point(mp)

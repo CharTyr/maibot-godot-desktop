@@ -118,6 +118,7 @@ class MaiValleyResidentClient:
         "curate_exhibit",
         "admire_exhibit",
         "propose_room_layout",
+        "propose_yard_layout",
         "advise_renovation",
         "set_cabin_theme",
     )
@@ -174,13 +175,14 @@ class MaiValleyResidentClient:
         },
         "curate_space": {
             "role": "shared",
-            "ops": ["curate_exhibit", "admire_exhibit", "propose_room_layout", "advise_renovation", "set_cabin_theme"],
+            "ops": ["curate_exhibit", "admire_exhibit", "propose_room_layout", "propose_yard_layout", "advise_renovation", "set_cabin_theme"],
             "required": ["op", "payload"],
             "fields": ["op", "payload"],
             "role_by_op": {
                 "set_cabin_theme": "manager",
                 "advise_renovation": "manager",
                 "propose_room_layout": "hero",
+                "propose_yard_layout": "shared",
                 "curate_exhibit": "shared",
                 "admire_exhibit": "shared",
             },
@@ -528,6 +530,7 @@ class MaiValleyResidentClient:
         """Returns first-person observation snapshot for the bound resident.
 
         In two-resident `manager_only` mode (`clover` + `starter_uchi`), `obs["isle"]` includes:
+          - bulletin_notes: public board notes after local blocking; home_visit: current mode, zone and speech generation. Travel is manual only.
           - `environment`: G8 `forecast_3d`, `moon_phase`, `is_full_moon`, `tide_level`, `lake_mist_mix`
           - `scene`: spatial 13x13 `map`, `conversation`, `can_talk`, `furniture`, `pending_invite` (ttl 45s),
             `cabin.active_theme`, `room_drafts`, and hero `inventory`/`wardrobe`/`body`
@@ -1072,7 +1075,11 @@ class MaiValleyResidentClient:
         lease_id: Optional[str] = None,
         **fields: Any,
     ) -> Dict[str, Any]:
-        """Place a verified pocket/storage item, move or stow a specific furniture UID."""
+        """Decorate your room or personal yard (yard:hero / yard:partner).
+
+        Yard place/plant: slot, item, cx, cz; move: uid, cx, cz; stow: uid.
+        Optional source, rot (45-degree steps), host_pid and surface_slot.
+        """
         return self.action_submit(
             "decorate",
             {"room": room, "kind": kind, **fields},
@@ -1628,14 +1635,17 @@ class MaiValleyResidentClient:
         cz: int,
         *,
         request_id: str,
+        rot: int = 0,
         epoch: Optional[int] = None,
         lease_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         if isinstance(cx, bool) or isinstance(cz, bool) or not isinstance(cx, int) or not isinstance(cz, int):
             raise ValueError("cx and cz must be strict integers")
+        if type(rot) is not int or rot not in range(0, 360, 45):
+            raise ValueError("invalid_rot")
         return self.action_submit(
             "place_item",
-            {"item_id": str(item_id), "cx": cx, "cz": cz},
+            {"item_id": str(item_id), "cx": cx, "cz": cz, "rot": rot},
             request_id=request_id,
             epoch=epoch,
             lease_id=lease_id,

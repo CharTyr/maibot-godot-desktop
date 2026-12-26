@@ -6,6 +6,7 @@ class_name IsleAirportModal
 ## Displays the 3 daily charted expedition routes inside the existing modal (0 new modals!).
 
 const M = preload("res://scripts/isle/ui/isle_millennium_theme.gd")
+const MBtn = preload("res://scripts/isle/ui/isle_millennium_button.gd")
 const IsleMotionScript = preload("res://scripts/isle/ui/isle_motion.gd")
 const IslePocketsScript = preload("res://scripts/isle/player/isle_pockets.gd")
 const IsleMysteryTourScript = preload("res://scripts/isle/facilities/isle_mystery_tour.gd")
@@ -47,10 +48,26 @@ var _cta_rect: Rect2 = Rect2()
 var _harbor_rect: Rect2 = Rect2()
 var _harbor_btn_rect: Rect2 = Rect2()
 var _route_rects: Array[Rect2] = []
+var home_visit: Variant
+var _visits := HBoxContainer.new()
+var _invite := LineEdit.new()
 var _desc_rect: Rect2 = Rect2()
 
 
 func _ready() -> void:
+	_visits.visible = false
+	add_child(_visits)
+	var open := MBtn.new("home", "", "normal", Vector2(90, 24), false, "开门迎客")
+	open.pressed.connect(_travel.bind(true))
+	_visits.add_child(open)
+	_invite.placeholder_text = "输入家园暗号"
+	M.style_compact_input(_invite)
+	_invite.max_length = 8
+	_invite.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_visits.add_child(_invite)
+	var visit := MBtn.new("plane", "", "mint", Vector2(112, 24), false, "前往他人家园")
+	visit.pressed.connect(_travel.bind(false))
+	_visits.add_child(visit)
 	visible = false
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	set_anchors_preset(Control.PRESET_FULL_RECT)
@@ -58,6 +75,14 @@ func _ready() -> void:
 	set_process(false)
 	if not resized.is_connected(_on_resized):
 		resized.connect(_on_resized)
+
+
+func _travel(host: bool) -> void:
+	if not is_open or home_visit == null or not is_harbor_unlocked():
+		return
+	var result: Dictionary = home_visit.start(host,_invite.text,true)
+	if not result.ok:
+		home_visit.toast("请检查家园暗号、通行证和网络连接")
 
 
 func _on_resized() -> void:
@@ -200,6 +225,7 @@ func select_route(index: int) -> Dictionary:
 
 
 func open_modal() -> void:
+	_invite.clear()
 	is_open = true
 	visible = true
 	harbor_selected = false
@@ -284,7 +310,7 @@ func _compute_layout() -> void:
 
 	var cards_y := _harbor_rect.end.y + gap_y
 	var desc_y := _lcd_rect.end.y - top_in - desc_h
-	var card_h := maxf(80.0, desc_y - gap_y - cards_y)
+	var card_h := desc_y - gap_y - cards_y
 	var card_gap := 7.0 if _is_compact else 10.0
 	var card_w := floorf((rw - card_gap * 2.0) / 3.0)
 	_route_rects.clear()
@@ -293,6 +319,9 @@ func _compute_layout() -> void:
 		var w_i := (px0 + rw - cx) if i == 2 else card_w
 		_route_rects.append(Rect2(roundf(cx), roundf(cards_y), roundf(w_i), roundf(card_h)))
 	_desc_rect = Rect2(roundf(px0), roundf(desc_y), roundf(rw), roundf(desc_h))
+	_visits.visible = home_visit != null and is_harbor_unlocked() and not _is_away_excursion() and home_visit.mode == ""
+	_visits.position = _desc_rect.position
+	_visits.size = _desc_rect.size
 
 	_layout_dirty = false
 	_layout_vp_size = vs
@@ -323,6 +352,8 @@ func _launch_selected_route() -> void:
 
 
 func _gui_input(event: InputEvent) -> void:
+	if _invite.has_focus() and event is InputEventKey:
+		return
 	if not is_open:
 		return
 	_kstate.update(self, event, _collect_hit_rects())
@@ -474,6 +505,9 @@ func _draw_route_card(r: Rect2, route: Dictionary, _idx: int, selected: bool, ho
 	var title_s: String = String(route.get("title_zh", "未知秘境"))
 	M.draw_text(self, bf, Vector2(x0, M.text_baseline_y(y_cur, 18.0, 12)), M.fit_text_px(title_s, inner_w, 12), HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, M.COL_INK_DEEP, true)
 
+	# Keep the destination and route selectable above the invite row on short screens.
+	if r.size.y < 72.0:
+		return
 	# Row 3 & 4: Biome & Phenomenon Preview Chips
 	var chip_h := 18.0 if _is_compact else 20.0
 	var chip_gap := 4.0 if _is_compact else 6.0
@@ -486,6 +520,8 @@ func _draw_route_card(r: Rect2, route: Dictionary, _idx: int, selected: bool, ho
 	M.draw_badge_pill(self, Rect2(x0, y_cur, inner_w, chip_h), biome_ic, biome_lbl, biome_bg, biome_bd, M.COL_INK_DEEP, false)
 
 	y_cur += chip_h + chip_gap
+	if y_cur + chip_h > r.end.y - 4.0:
+		return
 	var phen_lbl: String = String(route.get("phenomenon_label_zh", "晴朗常规"))
 	var phen_id: String = String(route.get("phenomenon", "none"))
 	var phen_bg := Color("#FFF3D8") if phen_id != "none" else (Color("#EDF6EE") if bool(route.get("has_snorkel_rack", false)) else Color("#F3EFE2"))
@@ -644,7 +680,8 @@ func _draw() -> void:
 		# Selected Route Description Strip
 		var sel_route: Dictionary = get_selected_route()
 		var sel_desc: String = ("两面松林溪潭与两面潮汐海岸，永久通行证免券往返。" if harbor_ok else "需在印记目录兑换海港航线通行证（1,500 印记）。") if harbor_selected else String(sel_route.get("desc_zh", "选择航线并消耗 1 张远行券启程。"))
-		M.draw_badge_pill(self, _desc_rect, "passport" if harbor_selected else "package", sel_desc, Color("#F4EFE0"), M.COL_RULE, M.COL_SCREEN_INK, false)
+		if not _visits.visible:
+			M.draw_badge_pill(self, _desc_rect, "passport" if harbor_selected else "package", sel_desc, Color("#F4EFE0"), M.COL_RULE, M.COL_SCREEN_INK, false)
 
 		# Footer: Ticket / Pass Info + Single Accent Launch CTA
 		var foot_pill := Rect2(lcd_r.position.x, cta_r.position.y, cta_r.position.x - lcd_r.position.x - 10.0, cta_r.size.y)

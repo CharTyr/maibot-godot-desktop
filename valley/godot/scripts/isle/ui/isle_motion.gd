@@ -188,9 +188,10 @@ static func animate_modal_open(ctrl: Control, duration_s: float = MODAL_OPEN_DUR
 			if is_instance_valid(ctrl):
 				ctrl.position.y = roundf(v)
 		, base_y - 2.0, base_y, t_settle).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
+	var motion_id := tw.get_instance_id()
 	tw.finished.connect(func() -> void:
 		if is_instance_valid(ctrl):
-			if ctrl.has_meta("_isle_motion_tw") and ctrl.get_meta("_isle_motion_tw") == tw:
+			if ctrl.has_meta("_isle_motion_tw") and ctrl.get_meta("_isle_motion_tw").get_instance_id() == motion_id:
 				ctrl.remove_meta("_isle_motion_tw")
 				if ctrl.has_meta("_isle_motion_dir"):
 					ctrl.remove_meta("_isle_motion_dir")
@@ -244,9 +245,10 @@ static func animate_modal_close(ctrl: Control, on_done: Callable = Callable(), d
 				ctrl.position.y = roundf(v)
 		, ctrl.position.y, base_y + 10.0, duration_s)
 		tw.tween_property(ctrl, "modulate:a", 0.0, duration_s)
+	var motion_id := tw.get_instance_id()
 	tw.finished.connect(func() -> void:
 		if is_instance_valid(ctrl):
-			if ctrl.has_meta("_isle_motion_tw") and ctrl.get_meta("_isle_motion_tw") == tw:
+			if ctrl.has_meta("_isle_motion_tw") and ctrl.get_meta("_isle_motion_tw").get_instance_id() == motion_id:
 				ctrl.remove_meta("_isle_motion_tw")
 				if ctrl.has_meta("_isle_motion_dir"):
 					ctrl.remove_meta("_isle_motion_dir")

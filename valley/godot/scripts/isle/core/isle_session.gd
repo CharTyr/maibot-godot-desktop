@@ -31,6 +31,7 @@ var primary_error_reason: String = ""
 var next_seq: int = 1
 var read_only: bool = false
 var commit_unknown_locked: bool = false
+var hosting_home := false
 var is_ephemeral_scene: bool = false # true on guest:// or mystery island tours
 var volatile_mode: bool = false
 var dirty_unflushed: bool = false
@@ -483,6 +484,8 @@ func commit_op(actor_id: String, op_name: String, fn: Callable, request_id: Stri
 		return {"ok": false, "status": "commit_unknown", "reason": "commit_unknown_write_locked"}
 	if read_only:
 		return {"ok": false, "status": "rejected", "reason": "read_only_session"}
+	if hosting_home and (op_name.begins_with("terraform") or op_name.begins_with("relocate_") or op_name in ["toggle_terraform_helmet","renovation_start","house_renovation_deliver","pay_relocation","outdoor_decor_history"]):
+		return {"ok":false,"reason":"home_construction_paused"}
 	if is_ephemeral_scene:
 		return {"ok": false, "status": "rejected", "reason": "ephemeral_scene_read_only"}
 

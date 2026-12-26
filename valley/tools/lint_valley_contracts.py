@@ -2616,6 +2616,14 @@ def check_m8_isle_data_and_modal_registry_contract(valley_root: Path) -> List[st
                         errors.append(
                             f"isle_nook_stop.gd: MILES_CATALOG placeable furniture '{mc_iid}' must NOT carry 'unsellable' tag"
                         )
+            for pack in re.findall(r'\{[^{}]*"kind"\s*:\s*"recipe_pack"[^{}]*\}', mc_body):
+                ids = re.search(r'"recipes"\s*:\s*\[([^\]]*)\]', pack)
+                recipes = re.findall(r'"([^"]+)"', ids[1]) if ids else []
+                if not recipes or len(set(recipes)) != len(recipes):
+                    errors.append("MILES_CATALOG recipe_pack requires a nonempty unique recipes array")
+                for rid in recipes:
+                    if rid not in seen_recipe_ids:
+                        errors.append(f"MILES_CATALOG recipe_pack '{rid}' missing from recipes_diy.json")
             for m_rec in re.finditer(r'"recipe_id"\s*:\s*"([^"]+)"', mc_body):
                 mc_rid = m_rec.group(1)
                 if mc_rid not in seen_recipe_ids:

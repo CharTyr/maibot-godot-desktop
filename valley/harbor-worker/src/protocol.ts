@@ -93,7 +93,11 @@ export const PRIVATE_ROOM_ID_RE = /^code-([A-Z0-9_-]{3,20})$/;
 export const PING_REQUEST_FRAME = '{"t":"ping"}';
 export const PONG_RESPONSE_FRAME = '{"t":"pong"}';
 
+export const HOME_CAP = 9;
+export const HOME_ROOM_RE = /^home-([A-Z0-9]{6,8})$/;
+
 export interface ParsedRoomMeta {
+  room_kind?: "homestead";
   room_id: string;
   display_label: string;
   is_private: boolean;
@@ -117,6 +121,12 @@ export function parseRoomId(rawRoomId: string): ParsedRoomMeta | null {
     return null;
   }
 
+  const code = HOME_ROOM_RE.exec(rawRoomId)?.[1];
+  if (code) {
+    return { room_kind: "homestead", room_id: rawRoomId, display_label: `家园 ${code}`,
+      is_private: true, channel_id: null, passcode: code };
+  }
+
   const privMatch = PRIVATE_ROOM_ID_RE.exec(rawRoomId);
   if (privMatch && privMatch[1]) {
     const code = privMatch[1];
@@ -134,9 +144,14 @@ export function parseRoomId(rawRoomId: string): ParsedRoomMeta | null {
 
 export type CompactProfileMap = Record<string, string | number | boolean>;
 
-export type HarborZone = "outdoors" | "cafe";
+export type HarborZone = "outdoors" | "cafe" | "cafe_shop"
+  | `home:${"main" | "left" | "right" | "back" | "upstairs" | "basement"}`
+  | `cabin:${"main" | "left" | "clothes" | "right" | "upstairs"}`;
 
 export function normalizeHarborZone(raw: unknown): HarborZone | null {
+  if (typeof raw === "string" && /^(?:cafe_shop|home:(?:main|left|right|back|upstairs|basement)|cabin:(?:main|left|right|clothes|upstairs))$/.test(raw)) {
+    return raw as HarborZone;
+  }
   if (raw === "outdoors" || raw === "cafe") {
     return raw;
   }
@@ -147,6 +162,7 @@ export function normalizeHarborZone(raw: unknown): HarborZone | null {
  * Compact WebSocket hibernation attachment (strictly < 1800 UTF-8 bytes).
  */
 export interface WsAttachment {
+  recovery?: boolean;
   fp: string;
   nm: string;
   hm: string;
@@ -392,7 +408,7 @@ export interface ChannelInfo {
 }
 
 export interface MatchRequestBody {
-  mode?: "auto" | "channel" | "passcode";
+  mode?: "auto" | "channel" | "passcode" | "home";
   channel_id?: number;
   passcode?: string;
   fp_id?: string;

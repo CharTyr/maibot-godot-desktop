@@ -36,7 +36,7 @@ static func is_flower_in_season(species: String, season_id: String) -> bool:
 
 
 static func is_contained_flower(md: Dictionary) -> bool:
-	return bool(md.get("contained", false))
+	return bool(md.get("contained", false)) or bool(md.get("locked", false))
 
 var bootstrapped: bool = false
 var hybrids_bred_count: int = 0
@@ -255,7 +255,7 @@ func plant_flower_from_item(
 		return {"ok": false, "reason": "flower_cap_reached"}
 	if not tile_map.in_bounds(cell.x, cell.y) or tile_map.get_ground(cell.x, cell.y) != IsleTileMapScript.Ground.GRASS:
 		return {"ok": false, "reason": "must_be_grass"}
-	if tile_map.get_path(cell.x, cell.y) != IsleTileMapScript.PathKind.NONE:
+	if tile_map.get_path(cell.x, cell.y) not in [IsleTileMapScript.PathKind.NONE, IsleTileMapScript.PathKind.DARK_DIRT]:
 		return {"ok": false, "reason": "path_blocks_planting"}
 	if _is_flower_cell_protected(tile_map, cell.x, cell.y):
 		return {"ok": false, "reason": "protected_cell"}
@@ -265,7 +265,7 @@ func plant_flower_from_item(
 	if item_id == "flower_lily_of_valley":
 		var pid_l := "lily_p_%d_%d_%d" % [day_key, cell.x, cell.y]
 		var ok_l := tile_map.add_placement({
-			"id": pid_l, "kind": "flower", "item_id": "flower_lily_of_valley",
+			"id": pid_l, "player_planted": true, "kind": "flower", "item_id": "flower_lily_of_valley",
 			"cx": cell.x, "cz": cell.y, "w": 1, "h": 1, "blocking": false,
 			"meta": {"stage": 3, "sterile": true, "trample_immune": true},
 		})
@@ -319,6 +319,7 @@ func plant_flower_from_item(
 		md["sterile_gold"] = true
 	var added := tile_map.add_placement({
 		"id": pid,
+		"player_planted": true,
 		"kind": "flower",
 		"item_id": final_iid,
 		"cx": cell.x,

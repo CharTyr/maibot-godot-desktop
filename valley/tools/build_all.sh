@@ -201,6 +201,14 @@ CORE_ISLE_CHECKS=(
   isle_m6_rating_check
   isle_m6_hha_concert_check
   isle_m7_terraforming_check
+  isle_archipelago_reclamation_check
+  isle_craftable_bridge_incline_check
+  isle_outdoor_landscaping_craft_check
+  isle_personal_yard_co_build_check
+  isle_home_visit_session_check
+  isle_home_visit_snapshot_privacy_check
+  isle_home_visit_permissions_check
+  isle_home_visit_commerce_bulletin_check
   isle_m7_genetics_farm_check
   isle_m7_gyroids_cafe_check
   isle_m8_soak_events_check

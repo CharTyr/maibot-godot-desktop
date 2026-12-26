@@ -36,6 +36,7 @@ const CARDS_PER_PAGE: int = 3
 const BUNDLES_PER_PAGE: int = 3
 const WEB_MAX_IMPORT_BYTES: int = 16 * 1024 * 1024
 const WEB_EXPORT_CACHE_KEEP: int = 3
+const _STAGED_SLOTS_META: StringName = &"_mv_staged_fixed_slots"
 
 const SEASON_META: Dictionary = {
 	"spring": {"label": "春季", "icon": "sakura", "bg": "#FBF0F4", "bd": "#E5BAC9", "fg": "#8E3D58"},
@@ -56,6 +57,14 @@ var _live_world_getter: Callable = Callable()
 var slots: Array[Dictionary] = []
 var selected_index: int = 0
 var page: int = 0
+
+var _open_generation: int = 0
+var _cached_fixed_slots: Array[Dictionary] = []
+var _cached_fixed_slots_gen: int = -1
+var _cached_fixed_slots_store_id: int = 0
+var _summary_disk_reads: int = 0
+var _summary_cache_hits: int = 0
+var _summary_invalidations: int = 0
 
 var _sub_mode: String = "slots" # "slots" | "import"
 var _bundles: Array[Dictionary] = []
@@ -111,6 +120,7 @@ func _ready() -> void:
 
 
 func _exit_tree() -> void:
+	invalidate_slot_cache()
 	_cleanup_web_import()
 	_portrait_cache.clear()
 
@@ -246,8 +256,116 @@ func _on_resized() -> void:
 		queue_redraw()
 
 
+static func _clone_slot_summaries(src: Array) -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	for item_v in src:
+		if item_v is Dictionary:
+			out.append((item_v as Dictionary).duplicate(true))
+	return out
+
+
+static func stage_preloaded_fixed_slots(store: IsleSaveScript, fixed_slots: Array) -> void:
+	## One-shot handoff of already-validated `list_fixed_slots()` summaries for the upcoming startup open.
+	if store == null:
+		return
+	var cloned := _clone_slot_summaries(fixed_slots)
+	if cloned.is_empty():
+		if store.has_meta(_STAGED_SLOTS_META):
+			store.remove_meta(_STAGED_SLOTS_META)
+		return
+	store.set_meta(_STAGED_SLOTS_META, cloned)
+
+
+static func clear_staged_fixed_slots(store: IsleSaveScript) -> void:
+	if store != null and store.has_meta(_STAGED_SLOTS_META):
+		store.remove_meta(_STAGED_SLOTS_META)
+
+
+static func pick_preview_slot(slot_list: Array) -> Dictionary:
+	## Mirrors `IsleSave.list_slots()` priority (last_active -> newest saved_at_unix -> slot_id asc).
+	var best: Dictionary = {}
+	for item_v in slot_list:
+		if not (item_v is Dictionary):
+			continue
+		var item := item_v as Dictionary
+		if not bool(item.get("exists", false)):
+			continue
+		if best.is_empty():
+			best = item
+			continue
+		var a_last := bool(item.get("is_last_active", false))
+		var b_last := bool(best.get("is_last_active", false))
+		if a_last != b_last:
+			if a_last:
+				best = item
+			continue
+		var ta := int(item.get("saved_at_unix", 0))
+		var tb := int(best.get("saved_at_unix", 0))
+		if ta != tb:
+			if ta > tb:
+				best = item
+			continue
+		if String(item.get("slot_id", "")) < String(best.get("slot_id", "")):
+			best = item
+	return best
+
+
+func _consume_staged_fixed_slots() -> Array[Dictionary]:
+	if save_store == null or not save_store.has_meta(_STAGED_SLOTS_META):
+		return []
+	var raw_v: Variant = save_store.get_meta(_STAGED_SLOTS_META)
+	save_store.remove_meta(_STAGED_SLOTS_META)
+	if raw_v is Array:
+		return _clone_slot_summaries(raw_v as Array)
+	return []
+
+
+func _store_slot_cache(summaries: Array[Dictionary]) -> void:
+	_cached_fixed_slots = _clone_slot_summaries(summaries)
+	_cached_fixed_slots_gen = _open_generation
+	_cached_fixed_slots_store_id = save_store.get_instance_id() if save_store != null else 0
+
+
+func _has_valid_slot_cache() -> bool:
+	return (
+		not _cached_fixed_slots.is_empty()
+		and _cached_fixed_slots_gen == _open_generation
+		and save_store != null
+		and _cached_fixed_slots_store_id == save_store.get_instance_id()
+	)
+
+
+func invalidate_slot_cache() -> void:
+	var had_any := (
+		not _cached_fixed_slots.is_empty()
+		or _cached_fixed_slots_gen >= 0
+		or (save_store != null and save_store.has_meta(_STAGED_SLOTS_META))
+	)
+	_cached_fixed_slots.clear()
+	_cached_fixed_slots_gen = -1
+	_cached_fixed_slots_store_id = 0
+	clear_staged_fixed_slots(save_store)
+	if had_any:
+		_summary_invalidations += 1
+
+
+func get_slot_cache_stats() -> Dictionary:
+	return {
+		"open_generation": _open_generation,
+		"has_cache": _has_valid_slot_cache(),
+		"cache_hits": _summary_cache_hits,
+		"disk_reads": _summary_disk_reads,
+		"invalidations": _summary_invalidations,
+	}
+
+
 func setup(p_store: IsleSaveScript) -> void:
-	save_store = p_store if p_store != null else IsleSaveScript.new()
+	var next_store := p_store if p_store != null else IsleSaveScript.new()
+	if save_store != next_store:
+		_cached_fixed_slots.clear()
+		_cached_fixed_slots_gen = -1
+		_cached_fixed_slots_store_id = 0
+	save_store = next_store
 
 
 func _has_free_slot() -> bool:
@@ -259,9 +377,18 @@ func _has_free_slot() -> bool:
 	return false
 
 
-func open_startup(focus_slot_id: String = "") -> void:
+func open_startup(focus_slot_id: String = "", preloaded_slots: Array = []) -> void:
 	if save_store == null:
 		save_store = IsleSaveScript.new()
+	var seeded: Array[Dictionary] = []
+	if not preloaded_slots.is_empty():
+		seeded = _clone_slot_summaries(preloaded_slots)
+	else:
+		seeded = _consume_staged_fixed_slots()
+	_open_generation += 1
+	invalidate_slot_cache()
+	if not seeded.is_empty():
+		_store_slot_cache(seeded)
 	mode = "startup"
 	active_slot_id = ""
 	active_read_only = false
@@ -276,7 +403,7 @@ func open_startup(focus_slot_id: String = "") -> void:
 	is_open = true
 	visible = true
 	_kstate.reset(self)
-	refresh_slots(focus_slot_id)
+	refresh_slots(focus_slot_id, false)
 	_layout_dirty = true
 	_compute_layout()
 	_enable_web_drop_zone()
@@ -287,9 +414,16 @@ func open_startup(focus_slot_id: String = "") -> void:
 	queue_redraw()
 
 
-func open_ingame(p_active_slot: String, p_read_only: bool = false, p_recovered_backup: bool = false, p_live_world_getter: Callable = Callable(), p_volatile: bool = false) -> void:
+func open_ingame(p_active_slot: String, p_read_only: bool = false, p_recovered_backup: bool = false, p_live_world_getter: Callable = Callable(), p_volatile: bool = false, preloaded_slots: Array = []) -> void:
 	if save_store == null:
 		save_store = IsleSaveScript.new()
+	var seeded: Array[Dictionary] = []
+	if not preloaded_slots.is_empty():
+		seeded = _clone_slot_summaries(preloaded_slots)
+	_open_generation += 1
+	invalidate_slot_cache()
+	if not seeded.is_empty():
+		_store_slot_cache(seeded)
 	mode = "ingame"
 	active_slot_id = p_active_slot
 	active_read_only = p_read_only
@@ -308,7 +442,7 @@ func open_ingame(p_active_slot: String, p_read_only: bool = false, p_recovered_b
 	is_open = true
 	visible = true
 	_kstate.reset(self)
-	refresh_slots(p_active_slot)
+	refresh_slots(p_active_slot, false)
 	_layout_dirty = true
 	_compute_layout()
 	_enable_web_drop_zone()
@@ -326,6 +460,7 @@ func close_modal() -> void:
 	is_open = false
 	set_process(false)
 	_confirm_delete_slot = ""
+	invalidate_slot_cache()
 	_cleanup_web_import()
 	_portrait_cache.clear()
 	_kstate.reset(self)
@@ -343,13 +478,23 @@ func set_feedback(msg: String, is_err: bool = false) -> void:
 		queue_redraw()
 
 
-func refresh_slots(prefer_slot_id: String = "") -> void:
+func refresh_slots(prefer_slot_id: String = "", force_disk: bool = true) -> void:
 	if save_store == null:
 		save_store = IsleSaveScript.new()
 	var prev_id := prefer_slot_id
 	if prev_id.is_empty() and selected_index >= 0 and selected_index < slots.size():
 		prev_id = String(slots[selected_index].get("slot_id", ""))
-	slots = save_store.list_fixed_slots()
+	if force_disk:
+		invalidate_slot_cache()
+	if not force_disk and _has_valid_slot_cache():
+		_summary_cache_hits += 1
+		slots = _clone_slot_summaries(_cached_fixed_slots)
+	else:
+		_summary_disk_reads += 1
+		var fresh := save_store.list_fixed_slots()
+		if is_open:
+			_store_slot_cache(fresh)
+		slots = _clone_slot_summaries(fresh)
 
 	# Overlay live in-memory session state onto active_slot_id card if currently playing it
 	if mode == "ingame" and not active_slot_id.is_empty() and not active_volatile and _live_world_getter.is_valid():
@@ -812,6 +957,7 @@ func _can_export_slot(sel: Dictionary) -> bool:
 func trigger_export_selected(dest_path: String = "") -> Dictionary:
 	if save_store == null:
 		save_store = IsleSaveScript.new()
+	invalidate_slot_cache()
 	var sel := get_selected_slot()
 	if not _can_export_slot(sel):
 		set_feedback("损坏且无可用备份的存档无法导出", true)
@@ -848,13 +994,14 @@ func trigger_export_selected(dest_path: String = "") -> Dictionary:
 
 
 func _finish_import_result(res: Dictionary, src_label: String) -> Dictionary:
+	invalidate_slot_cache()
 	if bool(res.get("ok", false)):
 		var new_id := String(res.get("slot_id", ""))
 		_portrait_cache.clear()
 		ValleyPocketUiTheme.play_sfx("success", self)
 		_sub_mode = "slots"
 		_tab_anim_s = 0.0
-		refresh_slots(new_id)
+		refresh_slots(new_id, true)
 		var sum_d: Dictionary = res.get("summary", {}) as Dictionary
 		set_feedback("已导入「%s · %s」为独立新档" % [String(sum_d.get("player_name", "麦麦")), String(sum_d.get("island_name", new_id))], false)
 		_emit_selected_biome_preview()
@@ -869,6 +1016,7 @@ func _finish_import_result(res: Dictionary, src_label: String) -> Dictionary:
 func trigger_import_path(src_path: String) -> Dictionary:
 	if save_store == null:
 		save_store = IsleSaveScript.new()
+	invalidate_slot_cache()
 	var res := save_store.import_slot_bundle(src_path)
 	return _finish_import_result(res, src_path)
 
@@ -879,13 +1027,14 @@ func trigger_recover_selected() -> Dictionary:
 	var sel := get_selected_slot()
 	if sel.is_empty():
 		return {"ok": false, "reason": "no_selection"}
+	invalidate_slot_cache()
 	var sid := String(sel.get("slot_id", ""))
 	var res := save_store.recover_slot_from_backup(sid)
 	if bool(res.get("ok", false)):
 		var new_id := String(res.get("restored_slot", ""))
 		_portrait_cache.clear()
 		ValleyPocketUiTheme.play_sfx("success", self)
-		refresh_slots(new_id)
+		refresh_slots(new_id, true)
 		set_feedback("已从备份恢复为可写新档（原异常档已保留未覆盖）", false)
 		_emit_selected_biome_preview()
 		slot_recovered.emit(sid, new_id)
@@ -927,12 +1076,13 @@ func confirm_delete_selected() -> Dictionary:
 		queue_redraw()
 		return {"ok": false, "reason": "delete_not_armed"}
 	var isl_nm := String(sel.get("island_name", sid))
+	invalidate_slot_cache()
 	var res := save_store.delete_slot(sid)
 	_confirm_delete_slot = ""
 	if bool(res.get("ok", false)):
 		_portrait_cache.clear()
 		ValleyPocketUiTheme.play_sfx("close", self)
-		refresh_slots()
+		refresh_slots("", true)
 		set_feedback("已删除存档「%s」" % isl_nm, false)
 		_emit_selected_biome_preview()
 		slot_deleted.emit(sid)
@@ -961,6 +1111,7 @@ func import_web_bundle_json(raw_json: String) -> Dictionary:
 		return {"ok": false, "reason": "file_too_large"}
 	if save_store == null:
 		save_store = IsleSaveScript.new()
+	invalidate_slot_cache()
 	var res := save_store.import_slot_bundle_json(raw_json)
 	return _finish_import_result(res, "memory://web_upload.mvsave.json")
 
@@ -1056,6 +1207,7 @@ func _activate_hit(hit_id: String) -> void:
 				selected_index = idx
 				_confirm_delete_slot = ""
 				if not bool(slots[idx].get("exists", false)):
+					invalidate_slot_cache()
 					_compute_layout()
 					queue_redraw()
 					ValleyPocketUiTheme.play_sfx("confirm", self)
@@ -1078,11 +1230,13 @@ func _activate_hit(hit_id: String) -> void:
 			close_modal()
 		"hdr_save":
 			if not active_read_only and not active_volatile:
+				invalidate_slot_cache()
 				ValleyPocketUiTheme.play_sfx("confirm", self)
 				manual_save_requested.emit()
 			else:
 				set_feedback("当前会话为只读模式，无法直接覆盖原档", true)
 		"hdr_return":
+			invalidate_slot_cache()
 			ValleyPocketUiTheme.play_sfx("confirm", self)
 			return_to_startup_requested.emit()
 		"pag_prev":
@@ -1124,6 +1278,7 @@ func _activate_hit(hit_id: String) -> void:
 				ValleyPocketUiTheme.play_sfx("deny", self)
 				set_feedback("3 个存档槽已满，请先删除一个空位再新建", true)
 				return
+			invalidate_slot_cache()
 			ValleyPocketUiTheme.play_sfx("confirm", self)
 			create_new_slot_requested.emit()
 		"open_import":
@@ -1152,14 +1307,17 @@ func _activate_hit(hit_id: String) -> void:
 			if act == "recover":
 				trigger_recover_selected()
 			elif act == "save":
+				invalidate_slot_cache()
 				ValleyPocketUiTheme.play_sfx("confirm", self)
 				manual_save_requested.emit()
 			elif act in ["enter", "switch"]:
 				var sid := String(sel.get("slot_id", ""))
 				if not sid.is_empty():
+					invalidate_slot_cache()
 					ValleyPocketUiTheme.play_sfx("confirm", self)
 					enter_slot_requested.emit(sid)
 			elif act == "create_slot":
+				invalidate_slot_cache()
 				ValleyPocketUiTheme.play_sfx("confirm", self)
 				create_new_slot_requested.emit()
 		"imp_back":

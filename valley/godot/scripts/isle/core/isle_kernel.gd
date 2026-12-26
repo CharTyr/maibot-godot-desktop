@@ -643,10 +643,12 @@ func boot(p_game: Node, args: PackedStringArray = PackedStringArray(), p_custom_
 			var init_lake := false
 			var init_hemi := hemi
 			if _startup_select_mode:
-				var existing_slots := save_store.list_slots()
-				if not existing_slots.is_empty():
-					init_lake = bool(existing_slots[0].get("is_lake", false))
-					init_hemi = String(existing_slots[0].get("hemisphere", hemi))
+				var fixed_slots := save_store.list_fixed_slots()
+				IsleSaveManagerModal.stage_preloaded_fixed_slots(save_store, fixed_slots)
+				var preview_slot := IsleSaveManagerModal.pick_preview_slot(fixed_slots)
+				if not preview_slot.is_empty():
+					init_lake = bool(preview_slot.get("is_lake", false))
+					init_hemi = String(preview_slot.get("hemisphere", hemi))
 			_startup_preview_hemi = init_hemi
 			IsleIslandGenScript.generate_island(tile_map, session.world_seed, layout_idx, init_hemi, "MaiValley", init_lake)
 			trees.native_fruit = nat_fruit

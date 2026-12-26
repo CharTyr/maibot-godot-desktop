@@ -576,20 +576,33 @@
 		if (parts.length === 0) {
 			return null;
 		}
+		const rawEncoding = (typeof rawEntry.encoding === 'string') ? rawEntry.encoding.trim().toLowerCase() : '';
+		const encoding = rawEncoding || 'identity';
 		let expectedBytes = 0;
 		if (typeof rawEntry.size === 'number' && Number.isFinite(rawEntry.size) && rawEntry.size > 0) {
 			expectedBytes = rawEntry.size;
 		} else if (typeof rawEntry.totalBytes === 'number' && Number.isFinite(rawEntry.totalBytes) && rawEntry.totalBytes > 0) {
 			expectedBytes = rawEntry.totalBytes;
-		} else if (allPartsSized && sumPartBytes > 0) {
+		} else if (encoding === 'identity' && allPartsSized && sumPartBytes > 0) {
 			expectedBytes = sumPartBytes;
+		}
+		let compressedBytes = 0;
+		if (typeof rawEntry.compressedBytes === 'number' && Number.isFinite(rawEntry.compressedBytes) && rawEntry.compressedBytes > 0) {
+			compressedBytes = rawEntry.compressedBytes;
+		} else if (allPartsSized && sumPartBytes > 0) {
+			compressedBytes = sumPartBytes;
+		} else if (encoding === 'identity') {
+			compressedBytes = expectedBytes;
 		}
 		return {
 			logicalKey: String(logicalKey || ''),
+			encoding: encoding,
 			mime: (typeof rawEntry.mime === 'string' && rawEntry.mime.trim())
 				? rawEntry.mime.trim()
 				: inferAssetMime(logicalKey),
+			size: expectedBytes,
 			expectedBytes: expectedBytes,
+			compressedBytes: compressedBytes,
 			sha256: (typeof rawEntry.sha256 === 'string') ? rawEntry.sha256.trim() : '',
 			parts: parts,
 		};
@@ -598,6 +611,7 @@
 	function parseChunksManifest(manifest) {
 		const normalizedFiles = Object.create(null);
 		let totalBytes = 0;
+		let totalCompressedBytes = 0;
 		const rawFiles = (manifest && manifest.files && typeof manifest.files === 'object') ? manifest.files : {};
 		const keys = Object.keys(rawFiles);
 		for (let i = 0; i < keys.length; i++) {
@@ -606,34 +620,65 @@
 			if (!norm) continue;
 			normalizedFiles[k] = norm;
 			totalBytes += norm.expectedBytes;
+			totalCompressedBytes += (norm.compressedBytes > 0 ? norm.compressedBytes : norm.expectedBytes);
 		}
 		return {
 			version: Number((manifest && manifest.version) || 1),
 			files: normalizedFiles,
 			totalBytes: totalBytes,
+			totalCompressedBytes: totalCompressedBytes,
 		};
 	}
 
 	function createChunkedResponse(logicalKey, rawEntry, init, reqInput, options) {
-		const entry = (rawEntry && Array.isArray(rawEntry.parts) && rawEntry.expectedBytes !== undefined && rawEntry.parts.every(function (p) { return p && typeof p === 'object' && typeof p.path === 'string'; }))
-			? rawEntry
-			: normalizeManifestEntry(logicalKey, rawEntry);
-		if (!entry) {
-			throw new Error('资源清单格式无效（' + logicalKey + '），请点击「重新加载」刷新最新版本。');
-		}
+		const isNormalized = rawEntry
+			&& Array.isArray(rawEntry.parts)
+			&& rawEntry.expectedBytes !== undefined
+			&& typeof rawEntry.encoding === 'string'
+			&& rawEntry.compressedBytes !== undefined
+			&& rawEntry.parts.every(function (p) { return p && typeof p === 'object' && typeof p.path === 'string'; });
+		const entry = isNormalized ? rawEntry : normalizeManifestEntry(logicalKey, rawEntry);
 		const opts = options || {};
+		const onChunkError = typeof opts.onChunkError === 'function' ? opts.onChunkError : null;
+		const onProgress = typeof opts.onProgress === 'function' ? opts.onProgress : null;
+
+		function failChunk(err) {
+			if (onChunkError) {
+				try { onChunkError(err); } catch (_e) {}
+			}
+			return err;
+		}
+
+		if (!entry) {
+			throw failChunk(new Error('资源清单格式无效（' + logicalKey + '），请点击「重新加载」刷新最新版本。'));
+		}
+		const encoding = entry.encoding || 'identity';
+		if (encoding !== 'identity' && encoding !== 'gzip') {
+			throw failChunk(new Error('不支持的资源压缩格式（' + entry.logicalKey + '：' + encoding + '），请点击「重新加载」刷新最新版本。'));
+		}
+		if (encoding === 'gzip') {
+			if (typeof DecompressionStream !== 'function' || typeof TransformStream !== 'function') {
+				throw failChunk(new Error(
+					'当前浏览器版本过旧，不支持原生流式解压（DecompressionStream），请升级至最新版 Chrome、Safari、Edge 或 Firefox 后再试。'
+				));
+			}
+		}
+
 		const fetchFn = opts.fetchFn || nativeFetch;
 		const baseUrl = opts.baseUrl || pageBaseUrl;
-		const onChunkError = typeof opts.onChunkError === 'function' ? opts.onChunkError : null;
 		const parts = entry.parts;
 		const mime = entry.mime || inferAssetMime(logicalKey);
-		const expectedBytes = Number(entry.expectedBytes || 0);
+		const expectedBytes = Number(entry.expectedBytes || entry.size || 0);
+		const expectedWireBytes = (encoding === 'gzip')
+			? Number(entry.compressedBytes || 0)
+			: expectedBytes;
 		const isRequest = (typeof Request !== 'undefined') && (reqInput instanceof Request);
 		let partIdx = 0;
 		let activePart = null;
 		let activeReader = null;
 		let partReceivedBytes = 0;
-		let receivedTotalBytes = 0;
+		let receivedWireBytes = 0;
+		let wireError = null;
 		let cancelled = false;
 
 		function buildPartInit() {
@@ -667,11 +712,10 @@
 			return partInit;
 		}
 
-		function failChunk(err) {
-			if (onChunkError) {
-				try { onChunkError(err); } catch (_e) {}
+		function emitWireProgress() {
+			if (onProgress) {
+				try { onProgress(receivedWireBytes, expectedWireBytes); } catch (_e) {}
 			}
-			return err;
 		}
 
 		function verifyPartSize(partSpec, actualBytes) {
@@ -682,15 +726,16 @@
 			}
 		}
 
-		const stream = new ReadableStream({
+		const wireStream = new ReadableStream({
 			async pull(controller) {
 				try {
 					while (!cancelled) {
 						if (!activeReader) {
 							if (partIdx >= parts.length) {
-								if (expectedBytes > 0 && receivedTotalBytes !== expectedBytes) {
+								if (expectedWireBytes > 0 && receivedWireBytes !== expectedWireBytes) {
+									const label = (encoding === 'gzip') ? '压缩资源总字节数校验失败' : '资源总字节数校验失败';
 									throw new Error(
-										'资源总字节数校验失败（' + entry.logicalKey + '：实际 ' + receivedTotalBytes + ' 字节，清单声明 ' + expectedBytes + ' 字节），可能是站点正在更新或缓存不一致，请点击「重新加载」获取最新版本。'
+										label + '（' + entry.logicalKey + '：实际 ' + receivedWireBytes + ' 字节，清单声明 ' + expectedWireBytes + ' 字节），可能是站点正在更新或缓存不一致，请点击「重新加载」获取最新版本。'
 									);
 								}
 								controller.close();
@@ -717,10 +762,12 @@
 								const buf = new Uint8Array(await resp.arrayBuffer());
 								partReceivedBytes = buf.byteLength;
 								verifyPartSize(activePart, partReceivedBytes);
-								receivedTotalBytes += buf.byteLength;
-								if (expectedBytes > 0 && receivedTotalBytes > expectedBytes) {
+								receivedWireBytes += buf.byteLength;
+								emitWireProgress();
+								if (expectedWireBytes > 0 && receivedWireBytes > expectedWireBytes) {
+									const label = (encoding === 'gzip') ? '压缩资源总字节数超出清单声明' : '资源总字节数超出清单声明';
 									throw new Error(
-										'资源总字节数超出清单声明（' + entry.logicalKey + '：已接收 ' + receivedTotalBytes + ' 字节，清单声明 ' + expectedBytes + ' 字节），请点击「重新加载」获取最新版本。'
+										label + '（' + entry.logicalKey + '：已接收 ' + receivedWireBytes + ' 字节，清单声明 ' + expectedWireBytes + ' 字节），请点击「重新加载」获取最新版本。'
 									);
 								}
 								activePart = null;
@@ -740,15 +787,17 @@
 						}
 						if (res.value && res.value.byteLength > 0) {
 							partReceivedBytes += res.value.byteLength;
-							receivedTotalBytes += res.value.byteLength;
+							receivedWireBytes += res.value.byteLength;
+							emitWireProgress();
 							if (activePart && activePart.size !== null && partReceivedBytes > activePart.size) {
 								throw new Error(
 									'资源分片大小超出清单声明（' + activePart.path + '：已接收 ' + partReceivedBytes + ' 字节，清单声明 ' + activePart.size + ' 字节），请点击「重新加载」刷新重试。'
 								);
 							}
-							if (expectedBytes > 0 && receivedTotalBytes > expectedBytes) {
+							if (expectedWireBytes > 0 && receivedWireBytes > expectedWireBytes) {
+								const label = (encoding === 'gzip') ? '压缩资源总字节数超出清单声明' : '资源总字节数超出清单声明';
 								throw new Error(
-									'资源总字节数超出清单声明（' + entry.logicalKey + '：已接收 ' + receivedTotalBytes + ' 字节，清单声明 ' + expectedBytes + ' 字节），请点击「重新加载」获取最新版本。'
+									label + '（' + entry.logicalKey + '：已接收 ' + receivedWireBytes + ' 字节，清单声明 ' + expectedWireBytes + ' 字节），请点击「重新加载」获取最新版本。'
 								);
 							}
 							controller.enqueue(res.value);
@@ -756,7 +805,8 @@
 						}
 					}
 				} catch (err) {
-					controller.error(failChunk(err));
+					wireError = failChunk(err);
+					controller.error(wireError);
 				}
 			},
 			cancel() {
@@ -767,12 +817,79 @@
 			},
 		});
 
+		let outStream = wireStream;
+		if (encoding === 'gzip') {
+			let decompressedBytes = 0;
+			let verifyError = null;
+			const countVerifier = new TransformStream({
+				transform(chunk, controller) {
+					if (chunk && chunk.byteLength > 0) {
+						decompressedBytes += chunk.byteLength;
+						if (expectedBytes > 0 && decompressedBytes > expectedBytes) {
+							verifyError = failChunk(new Error(
+								'资源解压后字节数超出清单声明（' + entry.logicalKey + '：已解压 ' + decompressedBytes + ' 字节，清单声明 ' + expectedBytes + ' 字节），可能是传输损坏或缓存不一致，请点击「重新加载」刷新重试。'
+							));
+							controller.error(verifyError);
+							return;
+						}
+						controller.enqueue(chunk);
+					}
+				},
+				flush(controller) {
+					if (expectedBytes > 0 && decompressedBytes !== expectedBytes) {
+						verifyError = failChunk(new Error(
+							'资源解压后字节数校验失败（' + entry.logicalKey + '：实际解压 ' + decompressedBytes + ' 字节，清单声明 ' + expectedBytes + ' 字节），可能是传输中断或缓存损坏，请点击「重新加载」刷新重试。'
+						));
+						controller.error(verifyError);
+					}
+				},
+			});
+			const pipedStream = wireStream
+				.pipeThrough(new DecompressionStream('gzip'))
+				.pipeThrough(countVerifier);
+			let pipedReader = null;
+			outStream = new ReadableStream({
+				start() {
+					pipedReader = pipedStream.getReader();
+				},
+				async pull(controller) {
+					try {
+						const res = await pipedReader.read();
+						if (res.done) {
+							controller.close();
+							return;
+						}
+						controller.enqueue(res.value);
+					} catch (err) {
+						if (wireError) {
+							controller.error(wireError);
+							return;
+						}
+						if (verifyError) {
+							controller.error(verifyError);
+							return;
+						}
+						const detail = (err && err.message) ? err.message : String(err || 'unknown error');
+						const wrapped = failChunk(new Error(
+							'资源流式解压失败（' + entry.logicalKey + '：' + detail + '），可能是传输损坏或缓存异常，请点击「重新加载」刷新重试。'
+						));
+						controller.error(wrapped);
+					}
+				},
+				cancel(reason) {
+					if (pipedReader && typeof pipedReader.cancel === 'function') {
+						return pipedReader.cancel(reason).catch(function () {});
+					}
+				},
+			});
+		}
+
 		const headers = new Headers();
 		headers.set('Content-Type', mime);
 		if (expectedBytes > 0) {
 			headers.set('Content-Length', String(expectedBytes));
 		}
-		return new Response(stream, { status: 200, statusText: 'OK', headers: headers });
+		return new Response(outStream, { status: 200, statusText: 'OK', headers: headers });
 	}
 	// <mv-chunk-runtime:end>
 
@@ -806,6 +923,20 @@
 		}
 	}
 
+	let wireProgressActive = false;
+	let wireTotalBytes = 0;
+	const wireLoadedByKey = Object.create(null);
+
+	function reportWireProgress(logicalKey, loadedForKey) {
+		wireLoadedByKey[logicalKey] = loadedForKey;
+		let sum = 0;
+		const keys = Object.keys(wireLoadedByKey);
+		for (let i = 0; i < keys.length; i++) {
+			sum += wireLoadedByKey[keys[i]];
+		}
+		updateProgress(sum, wireTotalBytes, '正在下载海湾与家园资源…');
+	}
+
 	async function installChunkInterceptor() {
 		try {
 			const manifestUrl = new URL('./chunks-manifest.json', pageBaseUrl).toString();
@@ -820,7 +951,11 @@
 			if (keys.length === 0) {
 				return manifest;
 			}
-			if (parsed.totalBytes > 0) {
+			if (parsed.totalCompressedBytes > 0) {
+				wireProgressActive = true;
+				wireTotalBytes = parsed.totalCompressedBytes;
+				updateProgress(0, wireTotalBytes, '正在下载海湾与家园资源…');
+			} else if (parsed.totalBytes > 0) {
 				updateProgress(0, parsed.totalBytes, '正在下载海湾与家园资源…');
 			}
 			window._mvChunksManifest = manifest;
@@ -831,13 +966,20 @@
 				if (method === 'GET') {
 					const relKey = resolveRelativeAssetKey(input);
 					if (relKey && Object.prototype.hasOwnProperty.call(files, relKey)) {
-						return Promise.resolve(createChunkedResponse(relKey, files[relKey], init, input, {
-							fetchFn: nativeFetch,
-							baseUrl: pageBaseUrl,
-							onChunkError: function (err) {
-								lastChunkError = err;
-							},
-						}));
+						return Promise.resolve().then(function () {
+							return createChunkedResponse(relKey, files[relKey], init, input, {
+								fetchFn: nativeFetch,
+								baseUrl: pageBaseUrl,
+								onChunkError: function (err) {
+									lastChunkError = err;
+								},
+								onProgress: wireProgressActive
+									? function (loadedWire) {
+										reportWireProgress(relKey, loadedWire);
+									}
+									: null,
+							});
+						});
 					}
 				}
 				return nativeFetch(input, init);
@@ -948,9 +1090,15 @@
 	}
 
 	installChunkInterceptor().then(function () {
-		updateProgress(0, bestTotal, '正在加载麦麦谷引擎与岛屿资源…');
+		updateProgress(0, wireProgressActive ? wireTotalBytes : bestTotal, '正在加载麦麦谷引擎与岛屿资源…');
 		return engine.startGame({
 			onProgress: function (current, total) {
+				if (wireProgressActive) {
+					if (wireTotalBytes > 0 && bestLoaded >= wireTotalBytes && statusTextEl) {
+						statusTextEl.textContent = '正在唤醒 3D 海湾与选档台…';
+					}
+					return;
+				}
 				updateProgress(current, total, '正在下载海湾与家园资源…');
 			},
 		});

@@ -10,8 +10,11 @@ import stat
 import sys
 import tempfile
 import unittest
+import urllib.error
+import zipfile
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 TOOLS_DIR = Path(__file__).resolve().parent
 if str(TOOLS_DIR) not in sys.path:
@@ -201,6 +204,180 @@ class TestBuildMacOSApp(unittest.TestCase):
             bma.validate_out_dir(Path("/"))
 
         self.assertEqual(bma._template_version_dir("4.7.2-stable"), "4.7.2.stable")
+
+    def test_custom_macos_template_url_resolution_and_env_priority(self) -> None:
+        with mock.patch.dict(os.environ, {}, clear=False):
+            for k in (
+                "MAIVALLEY_CUSTOM_MACOS_TEMPLATE_URL",
+                "MAIVALLEY_CUSTOM_TEMPLATE_URL",
+                "MAIVALLEY_CUSTOM_TEMPLATE_REPO",
+                "MAIVALLEY_OFFICIAL_TEMPLATE_ONLY",
+            ):
+                os.environ.pop(k, None)
+
+            self.assertEqual(
+                bma.resolve_custom_macos_template_urls("4.7.2-stable", arch="arm64"),
+                [
+                    "https://github.com/Majowaveon/MaiValley/releases/download/godot-templates-4.7.2-stable/macos_arm64_release.zip",
+                    "https://github.com/Majowaveon/MaiValley/releases/download/godot-templates-4.7.2-stable/macos.zip",
+                ],
+            )
+            self.assertEqual(
+                bma.resolve_custom_macos_template_urls("4.7.2-stable", arch="x86_64", custom_template_repo="acme/repo"),
+                [
+                    "https://github.com/acme/repo/releases/download/godot-templates-4.7.2-stable/macos_x86_64_release.zip",
+                    "https://github.com/acme/repo/releases/download/godot-templates-4.7.2-stable/macos.zip",
+                ],
+            )
+            self.assertEqual(
+                bma.resolve_custom_macos_template_urls("4.7.2-stable", arch="arm64", official_template_only=True),
+                [],
+            )
+            os.environ["MAIVALLEY_CUSTOM_TEMPLATE_URL"] = "https://cdn.example/common-macos.zip"
+            self.assertEqual(
+                bma.resolve_custom_macos_template_urls("4.7.2-stable", arch="arm64"),
+                ["https://cdn.example/common-macos.zip"],
+            )
+            os.environ["MAIVALLEY_CUSTOM_MACOS_TEMPLATE_URL"] = "https://cdn.example/macos-specific.zip"
+            self.assertEqual(
+                bma.resolve_custom_macos_template_urls("4.7.2-stable", arch="arm64"),
+                ["https://cdn.example/macos-specific.zip"],
+            )
+            self.assertEqual(
+                bma.resolve_custom_macos_template_urls(
+                    "4.7.2-stable",
+                    arch="arm64",
+                    custom_template_url="https://cdn.example/cli-macos.zip",
+                ),
+                ["https://cdn.example/cli-macos.zip"],
+            )
+
+    def test_custom_macos_template_priority_and_404_fallback_offline(self) -> None:
+        def make_zip(payload: bytes) -> bytes:
+            buf = io.BytesIO()
+            with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                zf.writestr("macos_template.app/Contents/MacOS/godot_macos_release", payload)
+            return buf.getvalue()
+
+        class FakeResp(io.BytesIO):
+            def __init__(self, data: bytes, status: int = 200) -> None:
+                super().__init__(data)
+                self.status = status
+
+            def __enter__(self) -> "FakeResp":
+                return self
+
+            def __exit__(self, exc_type, exc, tb) -> None:
+                self.close()
+
+        custom_arm64_zip = make_zip(b"CUSTOM_SLIM_ARM64")
+        custom_uni_zip = make_zip(b"CUSTOM_SLIM_MACOS_ZIP")
+        official_zip = make_zip(b"OFFICIAL_UNIVERSAL_MACOS")
+
+        with tempfile.TemporaryDirectory(prefix="mv_macos_tpl_") as td:
+            cache_dir = Path(td) / "cache"
+            official_dir = cache_dir / "templates" / "4.7.2.stable"
+            official_dir.mkdir(parents=True)
+            (official_dir / "version.txt").write_text("4.7.2.stable\n", encoding="utf-8")
+            (official_dir / "macos.zip").write_bytes(official_zip)
+
+            # 1) First candidate (macos_arm64_release.zip) succeeds -> preferred over official!
+            seen_urls = []
+
+            def urlopen_arm64_ok(req, timeout=None):
+                seen_urls.append((req.full_url, timeout))
+                if req.full_url.endswith("/macos_arm64_release.zip"):
+                    return FakeResp(custom_arm64_zip, status=200)
+                raise urllib.error.HTTPError(req.full_url, 404, "Not Found", hdrs=None, fp=None)
+
+            with mock.patch.object(bma, "_native_godot_template_dirs", return_value=[]):
+                tpl_dir = bma.ensure_macos_templates(
+                    "4.7.2-stable",
+                    cache_dir,
+                    arch="arm64",
+                    custom_template_repo="Majowaveon/MaiValley",
+                    urlopen_fn=urlopen_arm64_ok,
+                )
+            self.assertEqual(len(seen_urls), 1)
+            self.assertTrue(seen_urls[0][0].endswith("/macos_arm64_release.zip"))
+            self.assertLessEqual(seen_urls[0][1], bma.CUSTOM_TEMPLATE_PROBE_TIMEOUT_S)
+            self.assertNotEqual(tpl_dir, official_dir)
+            self.assertEqual((tpl_dir / "macos.zip").read_bytes(), custom_arm64_zip)
+
+            # 2) First candidate 404 -> seamlessly tries second candidate (macos.zip) in same release!
+            seen_second = []
+
+            def urlopen_second_ok(req, timeout=None):
+                seen_second.append(req.full_url)
+                if req.full_url.endswith("/macos.zip"):
+                    return FakeResp(custom_uni_zip, status=200)
+                raise urllib.error.HTTPError(req.full_url, 404, "Not Found", hdrs=None, fp=None)
+
+            with mock.patch.object(bma, "_native_godot_template_dirs", return_value=[]):
+                tpl_dir_2 = bma.ensure_macos_templates(
+                    "4.7.2-stable",
+                    cache_dir,
+                    arch="x86_64",
+                    custom_template_repo="Majowaveon/MaiValley",
+                    urlopen_fn=urlopen_second_ok,
+                )
+            self.assertEqual(len(seen_second), 2)
+            self.assertTrue(seen_second[0].endswith("/macos_x86_64_release.zip"))
+            self.assertTrue(seen_second[1].endswith("/macos.zip"))
+            self.assertEqual((tpl_dir_2 / "macos.zip").read_bytes(), custom_uni_zip)
+
+            # 3) All custom candidates 404 -> prints exact fallback line & returns official 4.7.2 dir!
+            def urlopen_all_404(req, timeout=None):
+                raise urllib.error.HTTPError(req.full_url, 404, "Not Found", hdrs=None, fp=None)
+
+            buf = io.StringIO()
+            with mock.patch.object(bma, "_native_godot_template_dirs", return_value=[]):
+                with contextlib.redirect_stdout(buf):
+                    fallback_dir = bma.ensure_macos_templates(
+                        "4.7.2-stable",
+                        cache_dir,
+                        arch="arm64",
+                        custom_template_repo="other/nonexistent",
+                        urlopen_fn=urlopen_all_404,
+                    )
+            self.assertEqual(fallback_dir, official_dir)
+            self.assertEqual((fallback_dir / "macos.zip").read_bytes(), official_zip)
+            self.assertIn("[Template] Custom template unavailable (", buf.getvalue())
+            self.assertIn("falling back to official Godot 4.7.2-stable template", buf.getvalue())
+
+            # 4) --official-template-only skips probing custom URLs entirely.
+            with mock.patch.object(bma, "_native_godot_template_dirs", return_value=[]):
+                official_only = bma.ensure_macos_templates(
+                    "4.7.2-stable",
+                    cache_dir,
+                    arch="arm64",
+                    custom_template_url="https://cdn.example/unused.zip",
+                    official_template_only=True,
+                    urlopen_fn=lambda *a, **kw: (_ for _ in ()).throw(AssertionError("must not probe custom")),
+                )
+            self.assertEqual(official_only, official_dir)
+
+    def test_thin_app_bundle_already_single_arch_skips_gracefully(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            app = Path(td) / "MaiValley.app"
+            exe = app / "Contents" / "MacOS" / "MaiValley"
+            exe.parent.mkdir(parents=True)
+            exe.write_bytes(b"THIN_ARM64_BINARY")
+
+            def fake_run(cmd, **kwargs):
+                if "-thin" in cmd:
+                    return SimpleNamespace(
+                        returncode=1,
+                        stdout="",
+                        stderr="fatal error: lipo: input file must be a fat file when the -thin option is specified",
+                    )
+                if "-archs" in cmd:
+                    return SimpleNamespace(returncode=0, stdout="arm64\n", stderr="")
+                raise AssertionError(f"unexpected cmd: {cmd}")
+
+            summary = bma.thin_app_bundle(app, "arm64", run_cmd=fake_run)
+            self.assertTrue(summary["lipo_skipped"])
+            self.assertEqual(exe.read_bytes(), b"THIN_ARM64_BINARY")
 
 
 if __name__ == "__main__":

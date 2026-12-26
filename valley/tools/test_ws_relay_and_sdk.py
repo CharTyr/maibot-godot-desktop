@@ -36,7 +36,10 @@ from mai_valley_resident_sdk import (  # noqa: E402
     _parse_valid_port,
 )
 from mai_valley_ws_relay import (  # noqa: E402
+    MAX_TCP_PENDING_LINES,
+    TCP_WRITE_BUFFER_CAP,
     MaiValleyWsRelayHub,
+    _TcpStream,
     WS_GUID,
     _build_hub_from_args,
     _ws_encode_frame,
@@ -258,6 +261,80 @@ class TestWsRelay(unittest.IsolatedAsyncioTestCase):
                 if not w.is_closing():
                     w.close()
             await hub.close()
+
+    async def test_slow_tcp_writer_does_not_block_responses_or_game_close(self) -> None:
+        hub = MaiValleyWsRelayHub(ws_port=0, tcp_port=0, idle_ping_s=0.0)
+        await hub.start()
+        self.addAsyncCleanup(hub.close)
+        _, game_reader, game = await _open_raw_ws(hub.ws_port)
+        self.addCleanup(game.close)
+
+        async def connect():
+            reader, writer = await asyncio.open_connection("127.0.0.1", hub.tcp_port)
+            self.addCleanup(writer.close)
+            _, msg = await _read_server_ws_frame(game_reader)
+            return reader, json.loads(msg)["stream_id"]
+
+        def reply(sid, value):
+            body = {"_ws_mux": "rpc", "stream_id": sid, "payload": {"result": value}}
+            return _encode_client_ws_frame(1, json.dumps(body).encode())
+
+        _, slow_id = await connect()
+        fast, fast_id = await connect()
+        slow = hub._tcp_clients[slow_id]
+        stalled = asyncio.Event()
+
+        async def block_drain():
+            stalled.set()
+            await asyncio.Event().wait()
+
+        slow.writer.drain = block_drain
+        game.write(reply(slow_id, 1))
+        await asyncio.wait_for(stalled.wait(), timeout=1.0)
+        close = json.dumps({"_ws_mux": "close", "stream_id": fast_id}).encode()
+        game.write(reply(fast_id, 1) + reply(fast_id, 2) + _encode_client_ws_frame(1, close))
+        data = await asyncio.wait_for(fast.read(), timeout=0.5)
+        self.assertEqual([json.loads(line)["result"] for line in data.splitlines()], [1, 2])
+        self.assertFalse(slow.writer.is_closing())
+
+        with self.assertLogs(level="WARNING") as log:
+            game.write(reply(slow_id, 2) * (MAX_TCP_PENDING_LINES + 1))
+            _, msg = await _read_server_ws_frame(game_reader)
+        self.assertIn("overflow", log.output[0])
+        self.assertEqual(json.loads(msg), {"_ws_mux": "close", "stream_id": slow_id})
+        self.assertLessEqual(slow.queue.qsize(), MAX_TCP_PENDING_LINES)
+        self.assertNotIn(slow_id, hub._tcp_clients)
+
+    async def test_stalled_sender_aborts_on_drain_timeout(self) -> None:
+        writer = mock.Mock()
+        writer.is_closing.return_value = False
+        writer.transport.get_write_buffer_size.return_value = 0
+        writer.drain = mock.AsyncMock(side_effect=asyncio.TimeoutError)
+        stream = _TcpStream("s1", writer, mock.Mock())
+        self.assertTrue(stream.enqueue(1))
+        with self.assertLogs(level="WARNING"):
+            await stream.send()
+        writer.transport.abort.assert_called_once()
+        writer.close.assert_called_once()
+
+    async def test_queue_budget_counts_transport_bytes_and_keeps_large_single_replies(self) -> None:
+        writer = mock.Mock()
+        writer.is_closing.return_value = False
+        writer.transport.get_write_buffer_size.return_value = 0
+        stream = _TcpStream("s1", writer, mock.Mock())
+        self.assertTrue(stream.enqueue("x" * (TCP_WRITE_BUFFER_CAP + 1)))
+        with self.assertLogs(level="WARNING"):
+            self.assertFalse(stream.enqueue(1))
+        writer.transport.abort.assert_called_once()
+        self.assertEqual(stream.queue.qsize(), 1)
+
+        stream = _TcpStream("s2", writer, mock.Mock())
+        writer.transport.get_write_buffer_size.return_value = TCP_WRITE_BUFFER_CAP - 4
+        self.assertTrue(stream.enqueue(1))
+        self.assertTrue(stream.enqueue(2))
+        with self.assertLogs(level="WARNING"):
+            self.assertFalse(stream.enqueue(3))
+        self.assertEqual(stream.pending_bytes, 4)
 
     async def test_tcp_payload_over_64kib_and_over_1mib_guard(self) -> None:
         hub = MaiValleyWsRelayHub("127.0.0.1", 0, "127.0.0.1", 0, idle_ping_s=0.0)

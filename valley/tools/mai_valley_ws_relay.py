@@ -17,10 +17,12 @@ from __future__ import annotations
 import argparse
 import asyncio
 import base64
+from contextlib import suppress
 from dataclasses import dataclass, field
 import hashlib
 import hmac
 import json
+import logging
 import os
 import secrets
 import struct
@@ -40,6 +42,7 @@ MAX_TCP_CLIENTS = 32
 WS_DRAIN_TIMEOUT_S = 2.0
 TCP_DRAIN_TIMEOUT_S = 1.5
 TCP_WRITE_BUFFER_CAP = 2 * 1024 * 1024
+MAX_TCP_PENDING_LINES = 128
 UNMASK_BLOCK_BYTES = 65536
 
 
@@ -300,6 +303,58 @@ async def _safe_close_writer(writer: asyncio.StreamWriter, timeout: float = 0.5)
         pass
 
 
+@dataclass
+class _TcpStream:
+    sid: str
+    writer: asyncio.StreamWriter
+    game: asyncio.StreamWriter
+    queue: asyncio.Queue[Optional[bytes]] = field(default_factory=lambda: asyncio.Queue(MAX_TCP_PENDING_LINES + 1))
+    pending_bytes: int = 0
+    closing: bool = False
+    closed_by_game: bool = False
+
+    def enqueue(self, payload: Any) -> bool:
+        if self.closing or self.writer.is_closing():
+            return False
+        line = (json.dumps(payload, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
+        # Preserve a single large RPC response on an empty stream. Limit additional
+        # backlog by both line count and bytes, including the transport's write buffer.
+        buffered = self.pending_bytes + self.writer.transport.get_write_buffer_size()
+        limit = TCP_WRITE_BUFFER_CAP if buffered else MAX_WS_PAYLOAD_BYTES + 1
+        if self.queue.qsize() >= MAX_TCP_PENDING_LINES or buffered + len(line) > limit:
+            logging.warning(
+                "Relay stream %s overflow: queued=%d buffered=%d incoming=%d",
+                self.sid, self.queue.qsize(), buffered, len(line),
+            )
+            self.writer.transport.abort()
+            return False
+        self.pending_bytes += len(line)
+        self.queue.put_nowait(line)
+        return True
+
+    def finish(self, *, from_game: bool = False) -> None:
+        self.closed_by_game |= from_game
+        if not self.closing:
+            self.closing = True
+            self.queue.put_nowait(None)
+
+    async def send(self) -> None:
+        try:
+            while (line := await self.queue.get()) is not None:
+                self.pending_bytes -= len(line)
+                self.writer.write(line)
+                del line
+                await asyncio.wait_for(self.writer.drain(), timeout=TCP_DRAIN_TIMEOUT_S)
+        except (asyncio.TimeoutError, OSError) as exc:
+            logging.warning(
+                "Relay stream %s write failed: %s queued_bytes=%d",
+                self.sid, type(exc).__name__, self.pending_bytes,
+            )
+            self.writer.transport.abort()
+        finally:
+            self.writer.close()
+
+
 class MaiValleyWsRelayHub:
     """Bridges 1 outbound game WebSocketPeer <-> N local TCP NDJSON Agent clients."""
 
@@ -343,8 +398,7 @@ class MaiValleyWsRelayHub:
 
         self._game_writer: Optional[asyncio.StreamWriter] = None
         self._game_lock: Optional[asyncio.Lock] = None
-        self._tcp_clients: Dict[str, asyncio.StreamWriter] = {}
-        self._opened_streams: set[str] = set()
+        self._tcp_clients: Dict[str, _TcpStream] = {}
         self._seq = 0
         self._ws_server: Optional[asyncio.AbstractServer] = None
         self._tcp_server: Optional[asyncio.AbstractServer] = None
@@ -373,12 +427,16 @@ class MaiValleyWsRelayHub:
         self.ws_port = int(ws_sock[1])
         self.tcp_port = int(tcp_sock[1])
 
+    def _drop_tcp_streams(self) -> List[asyncio.StreamWriter]:
+        writers = [stream.writer for stream in self._tcp_clients.values()]
+        self._tcp_clients.clear()
+        for writer in writers:
+            writer.transport.abort()
+        return writers
+
     async def close(self) -> None:
-        writers_to_close: List[asyncio.StreamWriter] = []
         async with self._lock():
-            writers_to_close.extend(self._tcp_clients.values())
-            self._tcp_clients.clear()
-            self._opened_streams.clear()
+            writers_to_close = self._drop_tcp_streams()
             if self._game_writer is not None:
                 writers_to_close.append(self._game_writer)
                 self._game_writer = None
@@ -417,9 +475,9 @@ class MaiValleyWsRelayHub:
                 return False
             return True
 
-    async def _send_ws_json(self, obj: Dict[str, Any]) -> bool:
+    async def _send_ws_json(self, obj: Dict[str, Any], game: asyncio.StreamWriter) -> bool:
         raw = json.dumps(obj, ensure_ascii=False, allow_nan=False).encode("utf-8")
-        return await self._send_ws_frame(0x1, raw)
+        return await self._send_ws_frame(0x1, raw, target_writer=game)
 
     async def _on_ws_conn(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         # Authenticate & validate GET /game + Origin BEFORE evicting any existing `_game_writer`.
@@ -438,22 +496,13 @@ class MaiValleyWsRelayHub:
             await _safe_close_writer(writer)
             return
 
-        stale_writers: List[asyncio.StreamWriter] = []
         async with self._lock():
             if self._game_writer is not None and not self._game_writer.is_closing():
-                stale_writers.append(self._game_writer)
                 self._game_writer.close()
             # Drop any pre-existing TCP clients from the replaced game connection so stale
             # sessions never leak onto the newly connected game instance.
-            for sid, tw in list(self._tcp_clients.items()):
-                self._tcp_clients.pop(sid, None)
-                stale_writers.append(tw)
-            self._opened_streams.clear()
+            self._drop_tcp_streams()
             self._game_writer = writer
-
-        for sw in stale_writers:
-            if not sw.is_closing():
-                sw.close()
 
         frag_state = _WsFragState()
         awaiting_pong = False
@@ -492,107 +541,54 @@ class MaiValleyWsRelayHub:
                 if isinstance(msg, dict) and "_ws_mux" in msg:
                     op = msg.get("_ws_mux")
                     sid = str(msg.get("stream_id", ""))
-                    tw = self._tcp_clients.get(sid)
-                    if op == "close" and tw is not None:
-                        self._tcp_clients.pop(sid, None)
-                        self._opened_streams.discard(sid)
-                        tw.close()
-                    elif op == "rpc" and tw is not None and not tw.is_closing():
-                        inner = msg.get("payload")
-                        line = (json.dumps(inner, ensure_ascii=False) + "\n").encode("utf-8")
-                        transport = tw.transport
-                        if (
-                            transport is not None
-                            and hasattr(transport, "get_write_buffer_size")
-                            and transport.get_write_buffer_size() > TCP_WRITE_BUFFER_CAP
-                        ):
-                            self._tcp_clients.pop(sid, None)
-                            self._opened_streams.discard(sid)
-                            tw.close()
-                            await self._send_ws_json({"_ws_mux": "close", "stream_id": sid})
-                            continue
-                        tw.write(line)
-                        try:
-                            await asyncio.wait_for(tw.drain(), timeout=TCP_DRAIN_TIMEOUT_S)
-                        except (asyncio.TimeoutError, ConnectionError, OSError):
-                            self._tcp_clients.pop(sid, None)
-                            self._opened_streams.discard(sid)
-                            tw.close()
-                            await self._send_ws_json({"_ws_mux": "close", "stream_id": sid})
+                    stream = self._tcp_clients.get(sid)
+                    if stream is None or stream.game is not writer:
+                        continue
+                    if op == "close":
+                        stream.finish(from_game=True)
+                    elif op == "rpc":
+                        stream.enqueue(msg.get("payload"))
         except (asyncio.IncompleteReadError, ConnectionError, ValueError, OSError):
             pass
         finally:
-            to_close_tcp: List[asyncio.StreamWriter] = []
             async with self._lock():
                 # Gate ALL shared-hub cleanup strictly on ownership so an evicted connection's
                 # finally block can NEVER wipe the replacement connection's active streams/clients.
                 if self._game_writer is writer:
                     self._game_writer = None
-                    self._opened_streams.clear()
-                    for sid, tw in list(self._tcp_clients.items()):
-                        self._tcp_clients.pop(sid, None)
-                        to_close_tcp.append(tw)
-            for tw in to_close_tcp:
-                if not tw.is_closing():
-                    tw.close()
+                    self._drop_tcp_streams()
             await _safe_close_writer(writer)
 
     async def _on_tcp_conn(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         self._seq += 1
         sid = f"s{self._seq}"
-        accepted = False
+        stream = None
         async with self._lock():
-            if (
-                self._game_writer is not None
-                and not self._game_writer.is_closing()
-                and len(self._tcp_clients) < self.max_tcp_clients
-            ):
-                self._tcp_clients[sid] = writer
-                if sid not in self._opened_streams:
-                    raw_open = json.dumps({"_ws_mux": "open", "stream_id": sid}, ensure_ascii=False).encode("utf-8")
-                    self._game_writer.write(_ws_encode_frame(0x1, raw_open))
-                    try:
-                        await asyncio.wait_for(self._game_writer.drain(), timeout=WS_DRAIN_TIMEOUT_S)
-                    except (asyncio.TimeoutError, ConnectionError, OSError):
-                        self._tcp_clients.pop(sid, None)
-                        self._game_writer.close()
-                    else:
-                        self._opened_streams.add(sid)
-                        accepted = True
-                else:
-                    accepted = True
-        if not accepted:
+            game = self._game_writer
+            if game is not None and not game.is_closing() and len(self._tcp_clients) < self.max_tcp_clients:
+                stream = _TcpStream(sid, writer, game)
+                self._tcp_clients[sid] = stream
+        if stream is None:
             await _safe_close_writer(writer)
             return
+        sender = asyncio.create_task(stream.send())
         try:
-            while True:
+            if not await self._send_ws_json({"_ws_mux": "open", "stream_id": sid}, stream.game):
+                return
+            while not writer.is_closing() and not stream.closing:
                 try:
                     raw_line = await reader.readline()
                 except (ValueError, asyncio.LimitOverrunError):
-                    err = {
+                    raw_line = None
+                if raw_line is None or len(raw_line) > MAX_TCP_LINE_BYTES:
+                    stream.enqueue({
                         "jsonrpc": "2.0",
                         "id": None,
                         "error": {"code": -32600, "message": "Request line exceeded 1 MiB limit"},
-                    }
-                    writer.write((json.dumps(err) + "\n").encode("utf-8"))
-                    try:
-                        await asyncio.wait_for(writer.drain(), timeout=TCP_DRAIN_TIMEOUT_S)
-                    except (asyncio.TimeoutError, ConnectionError, OSError):
-                        pass
+                    })
+                    stream.finish()
                     break
-                if not raw_line:
-                    break
-                if len(raw_line) > MAX_TCP_LINE_BYTES:
-                    err = {
-                        "jsonrpc": "2.0",
-                        "id": None,
-                        "error": {"code": -32600, "message": "Request line exceeded 1 MiB limit"},
-                    }
-                    writer.write((json.dumps(err) + "\n").encode("utf-8"))
-                    try:
-                        await asyncio.wait_for(writer.drain(), timeout=TCP_DRAIN_TIMEOUT_S)
-                    except (asyncio.TimeoutError, ConnectionError, OSError):
-                        pass
+                if not raw_line or writer.is_closing() or stream.closing:
                     break
                 line = raw_line.decode("utf-8", errors="replace").strip()
                 if not line:
@@ -600,24 +596,20 @@ class MaiValleyWsRelayHub:
                 try:
                     parsed = json.loads(line)
                 except ValueError:
-                    err = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}}
-                    writer.write((json.dumps(err) + "\n").encode("utf-8"))
-                    await asyncio.wait_for(writer.drain(), timeout=TCP_DRAIN_TIMEOUT_S)
+                    stream.enqueue({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}})
                     continue
-                sent = await self._send_ws_json({"_ws_mux": "rpc", "stream_id": sid, "payload": parsed})
+                sent = await self._send_ws_json({"_ws_mux": "rpc", "stream_id": sid, "payload": parsed}, stream.game)
                 if not sent:
                     break
         except (asyncio.TimeoutError, ConnectionError, OSError):
             pass
         finally:
-            removed = False
-            async with self._lock():
-                if self._tcp_clients.get(sid) is writer:
-                    self._tcp_clients.pop(sid, None)
-                    self._opened_streams.discard(sid)
-                    removed = True
-            if removed:
-                await self._send_ws_json({"_ws_mux": "close", "stream_id": sid})
+            if not stream.closing:
+                sender.cancel()
+            with suppress(asyncio.CancelledError):
+                await sender
+            if self._tcp_clients.pop(sid, None) is stream and not stream.closed_by_game:
+                await self._send_ws_json({"_ws_mux": "close", "stream_id": sid}, stream.game)
             await _safe_close_writer(writer)
 
 

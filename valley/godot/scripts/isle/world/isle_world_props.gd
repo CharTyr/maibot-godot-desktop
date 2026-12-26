@@ -3850,6 +3850,13 @@ static func collect_acre_ambient_flora(
 			if placed >= 14:
 				break
 			var h := absi((cx * 92821) ^ (cz * 68917) ^ 1337)
+			# Keep placement order and quota intact. Only candidates need terrain and neighbor queries.
+			var reed := h % (3 if is_lk_flora else 5) == 0
+			var bush := h % 9 == 0
+			var flowers := h % (39 if is_lk_flora else 47) == 0
+			var grass := h % (53 if is_lk_flora else 67) == 0
+			if not (reed or bush or flowers or grass):
+				continue
 			var cg := tile_map_ref.get_ground(cx, cz)
 			if cg != IsleTileMapScript.Ground.GRASS and not (is_lk_flora and cg == IsleTileMapScript.Ground.ROCK_SHORE):
 				continue
@@ -3874,22 +3881,22 @@ static func collect_acre_ambient_flora(
 			var variant := "default"
 			var pos := Vector3.ZERO
 			var sc := Vector3.ONE
-			if near_water and (h % (3 if is_lk_flora else 5) == 0):
+			if near_water and reed:
 				flora_id = "env_waterside_reeds"
 				pos = tile_map_ref.cell_center_world(cx, cz) + Vector3(float((h % 7) - 3) * 0.14, 0.0, float(((h / 7) % 7) - 3) * 0.14)
 				sc = Vector3.ONE * (1.14 if is_lk_flora else 1.06)
-			elif cg == IsleTileMapScript.Ground.GRASS and near_cliff and (h % 9 == 0):
+			elif cg == IsleTileMapScript.Ground.GRASS and near_cliff and bush:
 				flora_id = "env_bush_hydrangea"
 				var h_vars := ["default", "pink_hydrangea", "lavender_hydrangea", "cream_hydrangea"]
 				variant = String(h_vars[h % h_vars.size()])
 				pos = tile_map_ref.cell_center_world(cx, cz) + Vector3(float((h % 5) - 2) * 0.10, 0.0, float(((h / 5) % 5) - 2) * 0.10)
 				sc = Vector3.ONE * 0.72
-			elif cg == IsleTileMapScript.Ground.GRASS and (h % (39 if is_lk_flora else 47) == 0):
+			elif cg == IsleTileMapScript.Ground.GRASS and flowers:
 				flora_id = "env_wildflower_patch"
 				variant = "default" if (h % 3 == 0) else ("lavender_field" if (h % 3 == 1) else "coral_poppies")
 				pos = tile_map_ref.cell_center_world(cx, cz) + Vector3(float((h % 5) - 2) * 0.16, 0.0, float(((h / 5) % 5) - 2) * 0.16)
 				sc = Vector3.ONE * 1.04
-			elif cg == IsleTileMapScript.Ground.GRASS and (h % (53 if is_lk_flora else 67) == 0):
+			elif cg == IsleTileMapScript.Ground.GRASS and grass:
 				flora_id = "env_tall_grass_tuft"
 				variant = "golden_wheat" if (season_id == "autumn" and (h % 3 == 0)) else "default"
 				pos = tile_map_ref.cell_center_world(cx, cz) + Vector3(float((h % 5) - 2) * 0.14, 0.0, float(((h / 5) % 5) - 2) * 0.14)

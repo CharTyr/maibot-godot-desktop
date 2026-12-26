@@ -1080,18 +1080,37 @@
 		const normalizedFiles = Object.create(null);
 		let totalBytes = 0;
 		let totalCompressedBytes = 0;
-		const rawFiles = (manifest && manifest.files && typeof manifest.files === 'object') ? manifest.files : {};
+		if (!manifest || ![1, 2, 3].includes(manifest.version)) {
+			throw new Error('资源清单版本无效');
+		}
+		const rawFiles = manifest.files;
+		if (!rawFiles || typeof rawFiles !== 'object' || Array.isArray(rawFiles)) {
+			throw new Error('资源清单缺少文件列表');
+		}
 		const keys = Object.keys(rawFiles);
 		for (let i = 0; i < keys.length; i++) {
 			const k = keys[i];
-			const norm = normalizeManifestEntry(k, rawFiles[k]);
-			if (!norm) continue;
+			const raw = rawFiles[k];
+			const norm = normalizeManifestEntry(k, raw);
+			if (!norm || !['identity', 'gzip'].includes(norm.encoding) ||
+					!Number.isSafeInteger(norm.expectedBytes) || norm.expectedBytes <= 0 ||
+					norm.parts.some(p => /[:\\?#%]|(^|\/)\.{0,2}(\/|$)/.test(p.path))) {
+				throw new Error('资源清单条目无效（' + k + '）');
+			}
+			if (manifest.version === 3 && (
+					raw.encoding !== norm.encoding || raw.size !== norm.expectedBytes ||
+					!Number.isSafeInteger(raw.compressedBytes) ||
+					norm.parts.some(p => !p.path.startsWith('chunks/') || !Number.isSafeInteger(p.size) || p.size <= 0) ||
+					norm.parts.reduce((sum, part) => sum + part.size, 0) !== raw.compressedBytes ||
+					(norm.encoding === 'identity' && raw.size !== raw.compressedBytes))) {
+				throw new Error('资源清单分片声明无效（' + k + '）');
+			}
 			normalizedFiles[k] = norm;
 			totalBytes += norm.expectedBytes;
 			totalCompressedBytes += (norm.compressedBytes > 0 ? norm.compressedBytes : norm.expectedBytes);
 		}
 		return {
-			version: Number((manifest && manifest.version) || 1),
+			version: manifest.version,
 			files: normalizedFiles,
 			totalBytes: totalBytes,
 			totalCompressedBytes: totalCompressedBytes,
@@ -1406,18 +1425,26 @@
 	}
 
 	async function installChunkInterceptor() {
+		const required = window.MAIVALLEY_CONFIG.requiredChunkFiles;
+		if (!Array.isArray(required) || required.some(k => typeof k !== 'string' || !k.trim())) {
+			throw new Error('构建配置无效，缺少必需分片列表（maivalley-config.js）');
+		}
+		// Only an explicitly unchunked build may skip the manifest.
+		if (required.length === 0) return;
 		try {
 			const manifestUrl = new URL('./chunks-manifest.json', pageBaseUrl).toString();
 			const resp = await nativeFetch(manifestUrl, { cache: 'no-cache' });
-			if (!resp.ok) {
-				return null;
-			}
-			const manifest = await resp.json();
+			if (!resp.ok) throw new Error('HTTP ' + resp.status);
+			const manifest = await resp.json().catch(function (err) {
+				throw new Error('JSON 解析失败（' + err.message + '）');
+			});
 			const parsed = parseChunksManifest(manifest);
 			const files = parsed.files;
-			const keys = Object.keys(files);
-			if (keys.length === 0) {
-				return manifest;
+			for (const key of required) {
+				if (!files[key]) throw new Error('缺少必需条目 ' + key);
+			}
+			if (Object.keys(files).length !== new Set(required).size) {
+				throw new Error('分片列表与构建配置不一致');
 			}
 			if (parsed.totalCompressedBytes > 0) {
 				wireProgressActive = true;
@@ -1454,8 +1481,7 @@
 			};
 			return manifest;
 		} catch (err) {
-			console.warn('[MaiValley Web] chunks-manifest.json skipped:', err);
-			return null;
+			throw new Error('资源清单加载失败（chunks-manifest.json）' + (err.message || err));
 		}
 	}
 

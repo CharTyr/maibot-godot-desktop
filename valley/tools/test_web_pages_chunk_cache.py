@@ -127,6 +127,18 @@ def _write_mock_export(out_dir: Path, wasm_bytes: bytes, pck_bytes: bytes) -> No
 
 
 class TestWebPagesChunkCache(unittest.TestCase):
+    def test_shell_startup(self) -> None:
+        subprocess.run(["node", str(TOOLS_DIR / "web_shell_check.cjs")], check=True, timeout=15)
+
+    def test_config_identifies_exactly_the_removed_assets(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td)
+            for threshold, required in [(1024, []), (10, ["index.wasm"]), (1, ["index.pck", "index.wasm"])]:
+                _write_mock_export(out, MINIMAL_ADD_WASM, b"pck")
+                bwp.finalize_web_dist(out, precompress_threshold_bytes=threshold)
+                config = (out / "maivalley-config.js").read_text(encoding="utf-8")
+                self.assertEqual(json.loads(config[config.rindex("{"):config.rindex("}") + 1])["requiredChunkFiles"], required)
+
     def test_browser_save_waits_for_latest_pass_and_reports_failure(self) -> None:
         shell = SHELL_HTML_PATH.read_text(encoding="utf-8")
         bridge = shell[shell.index("let saveSerial"):shell.index("const missing = Engine.getMissingFeatures")]

@@ -18,8 +18,7 @@ def export(root, godot, templates):
     project = root / "project"
     out = root / "site"
     out.mkdir()
-    (out / "maivalley-config.js").write_text("")
-    (out / "chunks-manifest.json").write_text('{"files":{}}')
+    web._write_runtime_config(out, "", False, required_chunk_files=[])
     shutil.copytree(web.GODOT_PROJECT, project, ignore=shutil.ignore_patterns(".godot", "export_presets.cfg"))
     shutil.copyfile(project / "tools/home_visit_web_probe.gd", project / "probe.gd")
     (project / "probe.tscn").write_text('[gd_scene load_steps=2 format=3]\n[ext_resource type="Script" path="res://probe.gd" id="1"]\n[node name="Probe" type="Node"]\nscript = ExtResource("1")\n')

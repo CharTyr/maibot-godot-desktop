@@ -1262,10 +1262,11 @@ def _chunk_oversized_files(
     return manifest
 
 
-def _write_runtime_config(out_dir: Path, harbor_url: str, free_wardrobe: bool) -> None:
+def _write_runtime_config(out_dir: Path, harbor_url: str, free_wardrobe: bool, required_chunk_files: List[str]) -> None:
     cfg = {
         "harborUrl": harbor_url,
         "freeWardrobe": bool(free_wardrobe),
+        "requiredChunkFiles": required_chunk_files,
         "buildTimeUtc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
     }
     cfg_json = json.dumps(cfg, indent=2, ensure_ascii=True).replace("</", r"<\/")
@@ -1407,7 +1408,7 @@ def finalize_web_dist(
         and str(p.get("path", "")).endswith(f".{RAW_CHUNK_EXT}")
         for p in manifest.get("retainedParts", [])
     )
-    _write_runtime_config(out_dir, harbor_url, free_wardrobe)
+    _write_runtime_config(out_dir, harbor_url, free_wardrobe, sorted(manifest["files"]))
     _write_cloudflare_headers(out_dir, include_uncompressed_wasm_parts_rule=has_uncompressed_wasm_parts)
     budget = _assert_pages_size_budget(out_dir, max_file_bytes=max_file_bytes)
     return manifest, budget

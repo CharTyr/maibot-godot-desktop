@@ -982,6 +982,10 @@ func _test_window_metrics() -> void:
 	rig.step_zoom(-1)
 	var pick := Vector2(374.5, 327.0)
 	var vp_pick := game.screen_to_sub_vp(pick)
+	var camera_grid := (game.cam_rig.global_basis.inverse() * game.pixel_cam.global_position) * 16.0
+	_check(is_equal_approx(game.pixel_cam.size * 16.0, float(game.sub_viewport.size.y))
+		and camera_grid.distance_to(camera_grid.round()) < 0.001,
+		"hidpi_orthographic_camera_snaps_to_16_pixels_per_meter", str(camera_grid))
 	var grid := game._subpixel_px_offset * float(game.pixel_scale * 2)
 	_check(game.sub_vp_to_screen(vp_pick).distance_to(pick) < 0.001
 		and grid.is_equal_approx(grid.round()) and game.reads == 3,

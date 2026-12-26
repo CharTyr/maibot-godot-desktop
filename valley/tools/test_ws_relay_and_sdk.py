@@ -1412,7 +1412,16 @@ class TestMcpAndPackagerAndLinter(unittest.TestCase):
                 "void fragment() { float x = pow(a - b, 2.0); }\n",
                 encoding="utf-8",
             )
+            (gdir / "scripts/main_valley_v3.gd").write_text(
+                "const VP_W = 442\nconst VP_H = 278\nvar base_ortho_size = 17.375\n"
+                "func effective_ortho_size():\n    return base_ortho_size\n"
+                "func _snap_camera_to_texel_grid():\n    var texel_world = 1.0\n"
+                "func actor_signature(x):\n    return x * 16.0\n",
+                encoding="utf-8",
+            )
             m2_errs = linter.check_m2_pixel_viewport_and_font_contract(vroot)
+            self.assertTrue(any("effective_ortho_size" in e for e in m2_errs), m2_errs)
+            self.assertTrue(any("camera snap" in e for e in m2_errs), m2_errs)
             self.assertTrue(any("instance uniform" in e for e in m2_errs), m2_errs)
             self.assertTrue(any("potentially signed pow" in e for e in m2_errs), m2_errs)
 

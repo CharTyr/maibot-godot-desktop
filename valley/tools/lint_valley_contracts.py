@@ -728,8 +728,26 @@ def check_m2_pixel_viewport_and_font_contract(valley_root: Path) -> List[str]:
             errors.append(
                 f"main_valley_v3.gd: base_ortho_size={m_ortho.group(1) if m_ortho else None} (expected 17.375 = 278 / 16.0)"
             )
-        if not re.search(r"\*\s*16\.0\b", m_txt):
-            errors.append("main_valley_v3.gd: missing 16.0 px/m camera quantization factor")
+        # Density comes from VP_H / base_ortho_size. Check how the camera uses it.
+        lines = m_txt.splitlines()
+        scopes = _map_gdscript_enclosing_funcs(lines)
+
+        def camera_line(function: str, pattern: str) -> bool:
+            return any(
+                scopes[i] == function and re.fullmatch(pattern, line.strip())
+                for i, line in enumerate(lines, 1)
+            )
+
+        if not camera_line(
+            "effective_ortho_size",
+            r"return\s+base_ortho_size\s*\*\s*\(\s*float\(sub_viewport\.size\.y\)\s*/\s*float\(VP_H\)\s*\)",
+        ):
+            errors.append("main_valley_v3.gd: effective_ortho_size must preserve 16.0 px/m at every viewport height")
+        if not camera_line(
+            "_snap_camera_to_texel_grid",
+            r"var\s+texel_world\s*(?::\s*(?:float)?)?\s*=\s*pixel_cam\.size\s*/\s*maxf\(vp_sz\.y,\s*1\.0\)",
+        ):
+            errors.append("main_valley_v3.gd: camera snap must derive texel size from ortho and viewport heights")
 
     # Verify .ttf & .ttf.import binary pixel-font contract
     ttf_files = sorted(godot_dir.rglob("*.ttf"))

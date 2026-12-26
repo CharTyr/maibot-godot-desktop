@@ -25,6 +25,10 @@ const VIEW_LOTTERY_DEBT_FACTOR: float = 0.45
 const TARGETED_BURST_WINDOW_SEC: float = 15.0
 const TARGETED_BURST_LIMIT: int = 3
 const TARGETED_BURST_COOLDOWN_SEC: float = 6.0
+const TABLETOP_PRIORITY_KINDS: PackedStringArray = ["table_turn_mine", "table_invite"]
+const TABLETOP_DEBOUNCE_SEC: float = 1.2
+const TABLETOP_DEBOUNCE_HARD_CAP_SEC: float = 3.0
+const MAX_PENDING_TABLETOP_EVENTS: int = 16
 
 var speech_gen: int = 0
 var sim_now_sec: float = -1.0 # Deterministic test/simulation clock override (< 0 uses engine ticks)
@@ -42,6 +46,15 @@ var _batch_last_sec: float = -1.0
 var _batch_due_sec: float = -1.0
 var _batch_is_targeted: bool = false
 var _batch_speech_gen: int = 0
+
+var _pending_tabletop_events: Array[Dictionary] = []
+var _tabletop_first_sec: float = -1.0
+var _tabletop_due_sec: float = -1.0
+var _tabletop_speech_gen: int = 0
+var _tabletop_blocked_fps: Dictionary = {} # fp_lower -> true
+var _tabletop_blocklist_checker: Callable = Callable()
+var _tabletop_takeover_gens: Dictionary = {} # table_id -> min_valid_control_gen (inclusive)
+var _tabletop_human_controlled: Dictionary = {} # table_id -> true while human holds seat
 
 var _talk_debt: int = 0
 var _last_debt_decay_sec: float = -1.0
@@ -71,11 +84,166 @@ func reset() -> void:
 	_peer_heard_lines.clear()
 	_acquaintances.clear()
 	_clear_pending_batch()
+	_clear_pending_tabletop_events()
+	_tabletop_takeover_gens.clear()
+	_tabletop_human_controlled.clear()
 	_talk_debt = 0
 	_last_debt_decay_sec = -1.0
 	_agent_cooldown_until_sec = -1.0
 	_agent_recent_speech_times.clear()
 	_targeted_cooldown_until_sec = -1.0
+
+
+func set_tabletop_blocklist_checker(cb: Callable) -> void:
+	_tabletop_blocklist_checker = cb
+
+
+func set_tabletop_blocked_fps(fps: Array) -> void:
+	_tabletop_blocked_fps.clear()
+	for fv in fps:
+		var clean := String(fv).strip_edges().to_lower()
+		if not clean.is_empty():
+			_tabletop_blocked_fps[clean] = true
+
+
+func _is_tabletop_peer_blocked(peer_fp: String) -> bool:
+	var clean := peer_fp.strip_edges().to_lower()
+	if clean.is_empty():
+		return false
+	if _tabletop_blocked_fps.has(clean):
+		return true
+	if _tabletop_blocklist_checker.is_valid():
+		return bool(_tabletop_blocklist_checker.call(clean))
+	return false
+
+
+func _clear_pending_tabletop_events() -> void:
+	_pending_tabletop_events.clear()
+	_tabletop_first_sec = -1.0
+	_tabletop_due_sec = -1.0
+	_tabletop_speech_gen = speech_gen
+
+
+func clear_pending_tabletop_events() -> void:
+	_clear_pending_tabletop_events()
+
+
+func has_pending_tabletop_events() -> bool:
+	return not _pending_tabletop_events.is_empty()
+
+
+func get_pending_tabletop_event_count() -> int:
+	return _pending_tabletop_events.size()
+
+
+func notify_tabletop_player_takeover(table_id: String, control_gen: int = -1, human_controlled: bool = true) -> void:
+	## Called when human player takes over a tabletop seat from the Agent:
+	## immediately drops queued turn wakes for that table and blocks stale control_gen events.
+	var tid := table_id.strip_edges()
+	if tid.is_empty():
+		return
+	if control_gen >= 0:
+		_tabletop_takeover_gens[tid] = maxi(int(_tabletop_takeover_gens.get(tid, 0)), control_gen)
+	if human_controlled:
+		_tabletop_human_controlled[tid] = true
+	else:
+		_tabletop_human_controlled.erase(tid)
+	var kept: Array[Dictionary] = []
+	for ev in _pending_tabletop_events:
+		if String(ev.get("kind", "")) == "table_turn_mine" and String(ev.get("table_id", "")) == tid:
+			continue
+		kept.append(ev)
+	_pending_tabletop_events = kept
+	if _pending_tabletop_events.is_empty():
+		_tabletop_first_sec = -1.0
+		_tabletop_due_sec = -1.0
+
+
+func clear_tabletop_player_takeover(table_id: String) -> void:
+	var tid := table_id.strip_edges()
+	if tid.is_empty():
+		return
+	_tabletop_human_controlled.erase(tid)
+
+
+func record_tabletop_event(kind: String, payload: Dictionary, now_sec: float = -1.0) -> Dictionary:
+	## Priority wake channel for Harbor tabletop turns (`table_turn_mine`) & invites (`table_invite`):
+	##   - Fast 1.2s debounce (like @mention), NEVER dropped by ordinary earshot view-lottery or chat cooldown.
+	##   - Strictly enforces blocklist filtering, player speech_gen preemption, and human seat takeover guards.
+	var clean_kind := kind.strip_edges().to_lower()
+	if not (clean_kind in TABLETOP_PRIORITY_KINDS):
+		return {"accepted": false, "reason": "unsupported_tabletop_event", "queued": false}
+
+	if bool(payload.get("blocked", false)) or bool(payload.get("is_blocked", false)):
+		return {"accepted": false, "reason": "blocked", "queued": false}
+	for fp_k in ["from_fp", "from_id", "inviter_fp", "host_fp"]:
+		var fp_v := String(payload.get(fp_k, "")).strip_edges()
+		if not fp_v.is_empty() and _is_tabletop_peer_blocked(fp_v):
+			return {"accepted": false, "reason": "blocked", "queued": false}
+
+	var tid := String(payload.get("table_id", "")).strip_edges()
+	if bool(payload.get("player_taken_over", false)) or bool(payload.get("human_controlled", false)):
+		return {"accepted": false, "reason": "preempted_by_player", "speech_gen": speech_gen, "queued": false}
+	if payload.has("expected_speech_gen"):
+		var exp_sg := int(payload["expected_speech_gen"])
+		if exp_sg >= 0 and exp_sg != speech_gen:
+			return {"accepted": false, "reason": "preempted_by_player", "speech_gen": speech_gen, "queued": false}
+	if clean_kind == "table_turn_mine" and not tid.is_empty():
+		if bool(_tabletop_human_controlled.get(tid, false)):
+			return {"accepted": false, "reason": "preempted_by_player", "speech_gen": speech_gen, "queued": false}
+		if _tabletop_takeover_gens.has(tid) and payload.has("control_gen"):
+			if int(payload["control_gen"]) < int(_tabletop_takeover_gens[tid]):
+				return {"accepted": false, "reason": "preempted_by_player", "speech_gen": speech_gen, "queued": false}
+
+	var t := _resolve_now(now_sec)
+	if _pending_tabletop_events.is_empty():
+		_tabletop_first_sec = t
+		_tabletop_speech_gen = speech_gen
+	else:
+		_tabletop_speech_gen = speech_gen
+
+	var inv_id := String(payload.get("invite_id", "")).strip_edges()
+	var ev_rec := {
+		"kind": clean_kind,
+		"table_id": tid,
+		"state_rev": int(payload.get("state_rev", 0)),
+		"control_gen": int(payload.get("control_gen", 0)),
+		"invite_id": inv_id,
+		"from_fp": String(payload.get("from_fp", payload.get("from_id", ""))).strip_edges(),
+		"payload": payload.duplicate(true),
+		"ts_sec": t,
+	}
+
+	# Coalesce duplicate turn notifications for the same table or duplicate invite_id in window
+	var replaced := false
+	for i in range(_pending_tabletop_events.size()):
+		var prev: Dictionary = _pending_tabletop_events[i]
+		if clean_kind == "table_turn_mine" and String(prev.get("kind", "")) == "table_turn_mine" and not tid.is_empty() and String(prev.get("table_id", "")) == tid:
+			_pending_tabletop_events[i] = ev_rec
+			replaced = true
+			break
+		if clean_kind == "table_invite" and String(prev.get("kind", "")) == "table_invite" and not inv_id.is_empty() and String(prev.get("invite_id", "")) == inv_id:
+			_pending_tabletop_events[i] = ev_rec
+			replaced = true
+			break
+	if not replaced:
+		_pending_tabletop_events.append(ev_rec)
+		while _pending_tabletop_events.size() > MAX_PENDING_TABLETOP_EVENTS:
+			_pending_tabletop_events.pop_front()
+
+	var hard_cap := _tabletop_first_sec + TABLETOP_DEBOUNCE_HARD_CAP_SEC
+	var desired_due := minf(t + TABLETOP_DEBOUNCE_SEC, hard_cap)
+	_tabletop_due_sec = maxf(desired_due, maxf(_player_guard_until_sec, _player_typing_until_sec))
+	return {
+		"accepted": true,
+		"kind": clean_kind,
+		"queued": true,
+		"priority": "high",
+		"bypassed_lottery": true,
+		"speech_gen": speech_gen,
+		"due_sec": _tabletop_due_sec,
+		"pending_count": _pending_tabletop_events.size(),
+	}
 
 
 func _resolve_now(now_sec: float) -> float:
@@ -166,6 +334,7 @@ func notify_player_typing(now_sec: float = -1.0) -> Dictionary:
 	var t := _resolve_now(now_sec)
 	speech_gen += 1
 	_clear_pending_batch()
+	_clear_pending_tabletop_events()
 	_player_typing_until_sec = t + PLAYER_TYPING_GUARD_SEC
 	_player_guard_until_sec = maxf(_player_guard_until_sec, _player_typing_until_sec)
 	return {
@@ -179,6 +348,7 @@ func notify_player_spoke(text: String, target_fp: String = "", now_sec: float = 
 	var t := _resolve_now(now_sec)
 	speech_gen += 1
 	_clear_pending_batch()
+	_clear_pending_tabletop_events()
 	_player_typing_until_sec = -1.0
 	_player_guard_until_sec = t + PLAYER_SPOKE_GUARD_SEC
 	return {
@@ -381,10 +551,50 @@ func tick(now_sec: float = -1.0) -> Array[Dictionary]:
 	_decay_talk_debt(t)
 	_prune_agent_burst_window(t)
 
+	var out_events: Array[Dictionary] = []
+
+	# 1. Priority tabletop events (table_turn_mine / table_invite):
+	#    1.2s fast debounce, immune to ordinary earshot view-lottery & chat cooldown,
+	#    strictly subject to speech_gen preemption, player typing/spoke guard, and blocklist.
+	if not _pending_tabletop_events.is_empty():
+		if _tabletop_speech_gen != speech_gen:
+			_clear_pending_tabletop_events()
+		elif t >= _tabletop_due_sec and t >= _player_guard_until_sec and t >= _player_typing_until_sec:
+			var tt_batch: Array[Dictionary] = []
+			for tt_v in _pending_tabletop_events:
+				tt_batch.append((tt_v as Dictionary).duplicate(true))
+			_clear_pending_tabletop_events()
+			for tt_ev in tt_batch:
+				var tid := String(tt_ev.get("table_id", ""))
+				var kind_s := String(tt_ev.get("kind", ""))
+				var from_fp := String(tt_ev.get("from_fp", ""))
+				if not from_fp.is_empty() and _is_tabletop_peer_blocked(from_fp):
+					continue
+				if kind_s == "table_turn_mine" and not tid.is_empty():
+					if bool(_tabletop_human_controlled.get(tid, false)):
+						continue
+					if _tabletop_takeover_gens.has(tid) and int(tt_ev.get("control_gen", 0)) < int(_tabletop_takeover_gens[tid]):
+						continue
+				out_events.append({
+					"kind": kind_s,
+					"priority": "high",
+					"is_targeted": true,
+					"bypassed_lottery": true,
+					"speech_gen": speech_gen,
+					"table_id": tid,
+					"state_rev": int(tt_ev.get("state_rev", 0)),
+					"control_gen": int(tt_ev.get("control_gen", 0)),
+					"invite_id": String(tt_ev.get("invite_id", "")),
+					"from_fp": from_fp,
+					"payload": (tt_ev.get("payload", {}) as Dictionary).duplicate(true),
+					"ts_sec": t,
+				})
+
+	# 2. Ordinary earshot chat batching & view-lottery
 	if _pending_batch.is_empty():
-		return []
+		return out_events
 	if t < _batch_due_sec or t < _player_guard_until_sec or t < _player_typing_until_sec:
-		return []
+		return out_events
 
 	var batch: Array[Dictionary] = []
 	for item in _pending_batch:
@@ -394,18 +604,18 @@ func tick(now_sec: float = -1.0) -> Array[Dictionary]:
 	_clear_pending_batch()
 
 	if batch_gen != speech_gen:
-		return []
+		return out_events
 
 	if is_targeted:
 		if t < _targeted_cooldown_until_sec:
-			return []
+			return out_events
 	else:
 		if t < _agent_cooldown_until_sec:
-			return []
+			return out_events
 		var prob := get_view_lottery_probability(t)
 		var roll := _rng.randf()
 		if roll >= prob:
-			return []
+			return out_events
 
 	var seen_speakers: Dictionary = {}
 	var speakers: Array[Dictionary] = []
@@ -428,7 +638,8 @@ func tick(now_sec: float = -1.0) -> Array[Dictionary]:
 		"speakers": speakers,
 		"ts_sec": t,
 	}
-	return [ev]
+	out_events.append(ev)
+	return out_events
 
 
 func get_speech_gen() -> int:

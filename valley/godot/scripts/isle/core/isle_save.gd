@@ -288,6 +288,11 @@ static func _collect_ugc_registry_hashes(ugc_m: Dictionary, out: Dictionary) -> 
 				var sh := String(bd.get(single_k, "")).strip_edges().to_lower()
 				if _is_sha256_hex(sh):
 					out[sh] = true
+			var lin_v: Variant = bd.get("lineage", null)
+			if lin_v is Dictionary:
+				var ffh := String((lin_v as Dictionary).get("forked_from_hash", "")).strip_edges().to_lower()
+				if _is_sha256_hex(ffh):
+					out[ffh] = true
 			if bool(bd.get("appearance_blob_stored", false)):
 				var ah := String(bd.get("appearance_bp_hash", "")).strip_edges().to_lower()
 				if _is_sha256_hex(ah):
@@ -314,7 +319,7 @@ static func _collect_nook_miles_pending_tabletop_hashes(nm_m: Dictionary, out: D
 		if not (bref_v is Dictionary):
 			continue
 		var bref := bref_v as Dictionary
-		for single_k in ["manifest_hash", "box_version_hash", "appearance_bp_hash"]:
+		for single_k in ["manifest_hash", "box_version_hash", "source_manifest_hash", "appearance_bp_hash"]:
 			var sh := String(bref.get(single_k, "")).strip_edges().to_lower()
 			if _is_sha256_hex(sh):
 				out[sh] = true
@@ -1267,6 +1272,8 @@ static func _extract_world_ugc_hashes(world_d: Dictionary) -> Array[String]:
 	var mods: Dictionary = world_d.get("modules", {}) as Dictionary if (world_d.get("modules") is Dictionary) else {}
 	var ugc_m: Dictionary = mods.get("ugc_registry", {}) as Dictionary if (mods.get("ugc_registry") is Dictionary) else {}
 	_collect_ugc_registry_hashes(ugc_m, keep)
+	var nm_m: Dictionary = mods.get("nook_miles", {}) as Dictionary if (mods.get("nook_miles") is Dictionary) else {}
+	_collect_nook_miles_pending_tabletop_hashes(nm_m, keep)
 	var out: Array[String] = []
 	for hk in keep.keys():
 		out.append(String(hk))

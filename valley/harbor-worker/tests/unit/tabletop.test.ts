@@ -1383,6 +1383,28 @@ describe("RoomDO Tabletop Integration: Blobs, Cafe Pocket Isolation, 3-Peer Wire
     expect(sanitizeTabletopBoxRef({ ...validBoxRef, license: "free_for_all" }).ok).toBe(false);
     expect(sanitizeTabletopBoxRef({ ...validBoxRef, original_author_fp: "bad_fp" }).ok).toBe(false);
 
+    // Optional source_manifest_hash (remix parent hash): valid SHA-256 passes, invalid rejected
+    const remixRefRes = sanitizeTabletopBoxRef({
+      ...validBoxRef,
+      license: "allow_remix",
+      source_manifest_hash: HASH_A,
+    });
+    expect(remixRefRes.ok).toBe(true);
+    if (remixRefRes.ok) {
+      expect(remixRefRes.value.source_manifest_hash).toBe(HASH_A);
+    }
+    expect(sanitizeTabletopBoxRef({ ...validBoxRef, source_manifest_hash: "bad-parent-hash" }).ok).toBe(false);
+    expect(
+      sanitizeTabletopBoxRef({ ...validBoxRef, source_manifest_hash: HASH_A.toUpperCase() }).ok,
+    ).toBe(false);
+    expect(
+      sanitizeDropItemPayload({
+        id: "tabletop_box",
+        qty: 1,
+        meta: { tabletop_box_ref: { ...validBoxRef, source_manifest_hash: "not_sha256" } },
+      }),
+    ).toEqual({ ok: false, code: "invalid_item_meta" });
+
     // sanitizeDropItemPayload preserves valid tabletop_box_ref & rejects malformed one
     const okDrop = sanitizeDropItemPayload({
       id: "tabletop_box",

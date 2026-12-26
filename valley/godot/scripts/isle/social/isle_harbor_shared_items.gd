@@ -1104,7 +1104,8 @@ static func _build_tabletop_box_ref_from_bundle_set(bundle_set: Dictionary) -> D
 	var orig_name := String(lin.get("original_author_name", "工坊")).strip_edges().substr(0, 32)
 	if orig_name.is_empty():
 		orig_name = "工坊"
-	return {
+	var src_h := String(bundle_set.get("source_manifest_hash", meta.get("source_manifest_hash", lin.get("forked_from_hash", "")))).strip_edges().to_lower()
+	var out_ref := {
 		"box_id": String(manifest.get("box_id", meta.get("box_id", ""))).strip_edges().substr(0, 64),
 		"box_version_hash": m_hash,
 		"manifest_hash": m_hash,
@@ -1116,6 +1117,9 @@ static func _build_tabletop_box_ref_from_bundle_set(bundle_set: Dictionary) -> D
 		"original_author_name": orig_name,
 		"appearance_bp_hash": app_h,
 	}
+	if IsleSaveScript._is_sha256_hex(src_h):
+		out_ref["source_manifest_hash"] = src_h
+	return out_ref
 
 
 func _is_net_online_for_drop() -> bool:
@@ -1610,6 +1614,9 @@ static func _build_tabletop_gift_required_hashes(box_ref: Dictionary) -> Array[S
 	var mh := String(box_ref.get("manifest_hash", "")).strip_edges().to_lower()
 	if IsleSaveScript._is_sha256_hex(mh):
 		req_hashes.append(mh)
+	var src_h := String(box_ref.get("source_manifest_hash", "")).strip_edges().to_lower()
+	if IsleSaveScript._is_sha256_hex(src_h) and not req_hashes.has(src_h):
+		req_hashes.append(src_h)
 	for list_k in ["sketch_bundle_hashes", "layout_bundle_hashes"]:
 		var arr_v: Variant = box_ref.get(list_k, [])
 		if arr_v is Array:

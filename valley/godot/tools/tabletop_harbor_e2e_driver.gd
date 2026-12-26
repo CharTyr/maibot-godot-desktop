@@ -6,6 +6,7 @@ extends SceneTree
 
 const MAIN_SCRIPT_PATH: String = "res://scripts/main_valley_v3.gd"
 const IsleOnboardingScript = preload("res://scripts/isle/facilities/isle_onboarding.gd")
+const IsleTabletopSchemaScript = preload("res://scripts/isle/tabletop/isle_tabletop_schema.gd")
 const IsleTabletopStarterScript = preload("res://scripts/isle/tabletop/isle_tabletop_starter.gd")
 const IsleUgcRegistryScript = preload("res://scripts/isle/agents/isle_ugc_registry.gd")
 const VoxelBridgeScript = preload("res://scripts/voxel_character/voxel_recipe_bridge.gd")
@@ -773,8 +774,10 @@ func _execute_op(k: Node, op: String, cmd: Dictionary) -> Dictionary:
 				for si in range(int(k.pockets.capacity)):
 					var sd: Dictionary = k.pockets.get_slot(si) as Dictionary
 					var m: Variant = sd.get("meta", {})
-					if m is Dictionary and not String((m as Dictionary).get("tabletop_box_id", "")).is_empty():
-						return true
+					if m is Dictionary:
+						var tbid := String((m as Dictionary).get("tabletop_box_id", ""))
+						if not tbid.is_empty() and (expect_box_id.is_empty() or tbid == expect_box_id or tbid.begins_with(expect_box_id + "_gift_")):
+							return true
 				return false
 			, float(cmd.get("download_timeout_s", 12.0)))
 			for _i in range(4):
@@ -784,10 +787,12 @@ func _execute_op(k: Node, op: String, cmd: Dictionary) -> Dictionary:
 		for si in range(int(k.pockets.capacity)):
 			var sd: Dictionary = k.pockets.get_slot(si) as Dictionary
 			var m: Variant = sd.get("meta", {})
-			if m is Dictionary and not String((m as Dictionary).get("tabletop_box_id", "")).is_empty():
-				gift_slot = sd.duplicate(true)
-				local_box_id = String((m as Dictionary).get("tabletop_box_id", ""))
-				break
+			if m is Dictionary:
+				var tbid := String((m as Dictionary).get("tabletop_box_id", ""))
+				if not tbid.is_empty() and (expect_box_id.is_empty() or tbid == expect_box_id or tbid.begins_with(expect_box_id + "_gift_")):
+					gift_slot = sd.duplicate(true)
+					local_box_id = tbid
+					break
 		var box_meta: Dictionary = k.ugc_registry.get_tabletop_box_meta(local_box_id) if not local_box_id.is_empty() else {}
 		var bset_chk: Dictionary = k.ugc_registry.get_tabletop_box_bundle_set(local_box_id) if not local_box_id.is_empty() else {}
 		var asm_box: Dictionary = bset_chk.get("assembled_box", {}) as Dictionary if bool(bset_chk.get("ok", false)) else {}
@@ -829,6 +834,179 @@ func _execute_op(k: Node, op: String, cmd: Dictionary) -> Dictionary:
 			"is_open": bool(tm.is_open),
 			"screen_mode": String(tm.screen_mode),
 			"hit_keys": tm._hit_rects.keys(),
+		}
+
+	if op == "ui_lobby_open_table":
+		var box_id := String(cmd.get("box_id", IsleTabletopStarterScript.TIDEBRIDGE_BOX_ID))
+		var game_id := String(cmd.get("game_id", IsleTabletopStarterScript.GAME_HARBOR_SECRET_CARDS))
+		var play_mode := String(cmd.get("play_mode", "rules"))
+		var tm: Control = k.ui_root.tabletop_modal
+		if tm == null or not bool(tm.is_open) or String(tm.screen_mode) != "lobby":
+			return {"ok": false, "reason": "modal_not_in_lobby", "screen_mode": String(tm.screen_mode) if tm != null else ""}
+		tm.adapt_to_viewport(Vector2(1280.0, 720.0))
+		await process_frame
+		# Select box if needed via real UI hitbox
+		for hk in tm._hit_rects.keys():
+			var hks := String(hk)
+			if hks.begins_with("box_") and String((tm._hit_payloads.get(hks, {}) as Dictionary).get("box_id", "")) == box_id:
+				tm._handle_click((tm._hit_rects[hks] as Rect2).get_center())
+				await process_frame
+				break
+		# Select game_id via real UI hitbox
+		for hk2 in tm._hit_rects.keys():
+			var hks2 := String(hk2)
+			if hks2.begins_with("pick_game_") and String((tm._hit_payloads.get(hks2, {}) as Dictionary).get("game_id", "")) == game_id:
+				tm._handle_click((tm._hit_rects[hks2] as Rect2).get_center())
+				await process_frame
+				break
+		var mode_btn := "mode_free" if play_mode == "free" else "mode_rules"
+		if tm._hit_rects.has(mode_btn):
+			tm._handle_click((tm._hit_rects[mode_btn] as Rect2).get_center())
+			await process_frame
+		var before_up := _blob_uploaded_log.size()
+		var before_open := _table_opened_log.size()
+		var before_view := _table_view_log.size()
+		var before_err := _server_errors_log.size()
+		if not tm._hit_rects.has("open_or_resume"):
+			return {"ok": false, "reason": "open_or_resume_missing", "hit_keys": tm._hit_rects.keys()}
+		tm._handle_click((tm._hit_rects["open_or_resume"] as Rect2).get_center())
+		var settled := await _wait_until(func() -> bool:
+			if _server_errors_log.size() > before_err:
+				return true
+			return _table_opened_log.size() > before_open and _table_view_log.size() > before_view
+		, float(cmd.get("timeout_s", 15.0)))
+		await process_frame
+		tm._compute_layout()
+		var opened_tbl: Dictionary = _table_opened_log.back() if _table_opened_log.size() > before_open else {}
+		var view_d: Dictionary = _table_view_log.back() if _table_view_log.size() > before_view else {}
+		return {
+			"ok": settled and not opened_tbl.is_empty() and not view_d.is_empty() and _server_errors_log.size() == before_err,
+			"table_id": String(opened_tbl.get("table_id", view_d.get("table_id", ""))),
+			"table_summary": opened_tbl,
+			"view": view_d,
+			"blob_uploads": _blob_uploaded_log.slice(before_up),
+			"errors": _server_errors_log.slice(before_err),
+			"screen_mode": String(tm.screen_mode),
+			"active_table_id": String(tm._active_table_id),
+			"hit_keys": tm._hit_rects.keys(),
+		}
+
+	if op == "ui_close_and_reopen_hub":
+		var tm: Control = k.ui_root.tabletop_modal
+		if tm != null and bool(tm.is_open):
+			tm.close_modal(true)
+			await process_frame
+		k.open_tabletop_hub()
+		tm = k.ui_root.tabletop_modal
+		tm.adapt_to_viewport(Vector2(1280.0, 720.0))
+		await process_frame
+		return {
+			"ok": bool(tm.is_open),
+			"is_open": bool(tm.is_open),
+			"screen_mode": String(tm.screen_mode),
+			"active_table_id": String(tm._active_table_id),
+			"hit_keys": tm._hit_rects.keys(),
+		}
+
+	if op == "ui_lobby_invite_peer":
+		var target_fp := String(cmd.get("target_fp", "")).strip_edges().to_lower()
+		var tm: Control = k.ui_root.tabletop_modal
+		if tm == null or not bool(tm.is_open) or String(tm.screen_mode) != "lobby":
+			return {"ok": false, "reason": "modal_not_in_lobby", "screen_mode": String(tm.screen_mode) if tm != null else ""}
+		tm._compute_layout()
+		var invite_key := ""
+		for hk in tm._hit_rects.keys():
+			var hks := String(hk)
+			if hks.begins_with("invite_peer_"):
+				var pl: Dictionary = tm._hit_payloads.get(hks, {}) as Dictionary
+				if target_fp.is_empty() or String(pl.get("id", "")).strip_edges().to_lower() == target_fp:
+					invite_key = hks
+					break
+		if invite_key.is_empty():
+			return {"ok": false, "reason": "invite_peer_button_missing", "target_fp": target_fp, "hit_keys": tm._hit_rects.keys(), "invitable_peers": tm._invitable_peers}
+		var before_ack := _table_invite_ack_log.size()
+		var before_err := _server_errors_log.size()
+		tm._handle_click((tm._hit_rects[invite_key] as Rect2).get_center())
+		var ok_inv := await _wait_until(func() -> bool:
+			return _table_invite_ack_log.size() > before_ack or _server_errors_log.size() > before_err
+		, float(cmd.get("timeout_s", 8.0)))
+		return {
+			"ok": ok_inv and _table_invite_ack_log.size() > before_ack and _server_errors_log.size() == before_err,
+			"clicked_key": invite_key,
+			"ack": _table_invite_ack_log.back() if _table_invite_ack_log.size() > before_ack else {},
+			"errors": _server_errors_log.slice(before_err),
+		}
+
+	if op == "ui_lobby_start_match":
+		var tid := String(cmd.get("table_id", ""))
+		var tm: Control = k.ui_root.tabletop_modal
+		if tm == null or not bool(tm.is_open) or String(tm.screen_mode) != "lobby":
+			return {"ok": false, "reason": "modal_not_in_lobby", "screen_mode": String(tm.screen_mode) if tm != null else ""}
+		tm._compute_layout()
+		if not tm._hit_rects.has("start_lobby_match"):
+			return {"ok": false, "reason": "start_lobby_match_missing", "hit_keys": tm._hit_rects.keys()}
+		var before_view := _table_view_log.size()
+		var before_err := _server_errors_log.size()
+		tm._handle_click((tm._hit_rects["start_lobby_match"] as Rect2).get_center())
+		var ok_st := await _wait_until(func() -> bool:
+			if _server_errors_log.size() > before_err:
+				return true
+			for i in range(before_view, _table_view_log.size()):
+				var v := _table_view_log[i]
+				if (tid.is_empty() or String(v.get("table_id", "")) == tid) and String(v.get("status", "")) == "playing":
+					return true
+			return false
+		, float(cmd.get("timeout_s", 8.0)))
+		await process_frame
+		var latest_v: Dictionary = _table_view_log.back() if _table_view_log.size() > before_view else {}
+		return {
+			"ok": ok_st and String(latest_v.get("status", "")) == "playing" and _server_errors_log.size() == before_err,
+			"view": latest_v,
+			"view_count": _table_view_log.size(),
+			"screen_mode": String(tm.screen_mode),
+			"errors": _server_errors_log.slice(before_err),
+		}
+
+	if op == "create_tidebridge_remix_in_pocket":
+		var remix_id := String(cmd.get("remix_box_id", "box_tidebridge_e2e_rmx"))
+		k.ensure_starter_tabletop_box_available()
+		var st_bset: Dictionary = k.ugc_registry.get_tabletop_box_bundle_set(IsleTabletopStarterScript.TIDEBRIDGE_BOX_ID)
+		var parent_hash := String(st_bset.get("manifest_hash", ""))
+		var my_fp := String(k._get_local_tabletop_player_id())
+		var my_nm := String(k._get_local_tabletop_display_name())
+		var rmx_build: Dictionary = IsleTabletopSchemaScript.build_remix_manifest(st_bset["manifest"] as Dictionary, {
+			"box_id": remix_id,
+			"title": "潮桥湾·清风改",
+			"summary": "海港二创实测版本",
+		}, my_fp, my_nm)
+		if not bool(rmx_build.get("ok", false)):
+			return {"ok": false, "reason": "build_remix_failed", "detail": rmx_build}
+		var save_r: Dictionary = k.session.commit_op("e2e", "save_e2e_remix", func() -> Dictionary:
+			return k.ugc_registry.remix_tabletop_box(IsleTabletopStarterScript.TIDEBRIDGE_BOX_ID, rmx_build["manifest"] as Dictionary, my_fp, my_nm, 2)
+		)
+		if not bool(save_r.get("ok", false)):
+			return {"ok": false, "reason": "save_remix_failed", "detail": save_r}
+		k.ugc_registry.ensure_tabletop_box_runtime_item(remix_id)
+		var grant_r: Dictionary = k.grant_tabletop_box_to_pocket(remix_id)
+		var rmx_meta: Dictionary = k.ugc_registry.get_tabletop_box_meta(remix_id)
+		var rmx_bset: Dictionary = k.ugc_registry.get_tabletop_box_bundle_set(remix_id)
+		var rmx_blobs: Dictionary = rmx_bset.get("blobs", {}) as Dictionary
+		var blob_hashes: Array[String] = []
+		for hk in rmx_blobs.keys():
+			blob_hashes.append(String(hk))
+		# Clear upload cache so real PUT /blob/:hash (including parent_hash!) is forced with NO manual pre-upload!
+		var base_u: String = k.harbor_net.active_base_url
+		for h_clr in blob_hashes:
+			k.harbor_net._uploaded_hashes.erase("%s|%s" % [base_u, h_clr])
+		return {
+			"ok": bool(grant_r.get("ok", false)) and bool(rmx_bset.get("ok", false)),
+			"remix_box_id": remix_id,
+			"parent_hash": parent_hash,
+			"manifest_hash": String(rmx_bset.get("manifest_hash", "")),
+			"meta_source_manifest_hash": String(rmx_meta.get("source_manifest_hash", "")),
+			"bset_source_manifest_hash": String(rmx_bset.get("source_manifest_hash", "")),
+			"bset_has_parent_blob": rmx_blobs.has(parent_hash),
+			"blob_hashes": blob_hashes,
 		}
 
 	if op == "inspect_tabletop_modal":

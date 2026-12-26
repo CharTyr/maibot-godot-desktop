@@ -13413,6 +13413,33 @@ func _on_harbor_server_error(msg: Dictionary) -> void:
 		sync_photo_ui = true
 		if ui_root != null:
 			ui_root.show_toast("操作太快啦，请稍后再发起合影")
+	else:
+		var tt_err_msg := ""
+		match code:
+			"remix_parent_not_found":
+				tt_err_msg = "二创作品缺少原作档案，暂无法在海港开桌，请重新保存或检查原作后再试"
+			"invalid_remix_lineage":
+				tt_err_msg = "二创署名或共享许可核验未通过，暂无法在海港开桌"
+			"table_limit_reached", "host_table_limit_reached":
+				tt_err_msg = "当前海港桌游席位已满，请稍后再开新桌"
+			"already_in_table":
+				tt_err_msg = "你当前已在另一张桌局中，请先离席后再开新桌或入座"
+			"invalid_box", "invalid_manifest", "invalid_box_id", "invalid_box_version", "game_not_found":
+				tt_err_msg = "这份桌游盒内容有误，暂无法在海港开桌"
+			"missing_blob", "manifest_not_found", "bundle_not_found", "blob_read_failed", "bundle_hash_mismatch", "invalid_bundle", "invalid_bundle_hashes":
+				tt_err_msg = "桌游盒素材尚未同步完成，请稍后重试开桌"
+			"table_not_found":
+				tt_err_msg = "这张桌局已结束或不存在"
+			"table_full":
+				tt_err_msg = "这张桌局已满座，可以试试围观"
+			"not_host":
+				tt_err_msg = "仅房主可以开始对局"
+			"not_enough_players":
+				tt_err_msg = "入座旅人还不够，先邀请同伴再开始对局吧"
+		if not tt_err_msg.is_empty() and ui_root != null:
+			ui_root.show_toast(tt_err_msg)
+			if ui_root.is_tabletop_modal_open() and ui_root.tabletop_modal != null and ui_root.tabletop_modal.has_method("set_status_message"):
+				ui_root.tabletop_modal.call("set_status_message", tt_err_msg)
 	if sync_photo_ui and ui_root != null:
 		var outdoors_now := is_on_harbor() and not is_in_harbor_cafe()
 		if ui_root.harbor_overlay != null:
@@ -18877,15 +18904,43 @@ func _find_harbor_table_for_furn(furn_uid: String) -> String:
 
 func _collect_invitable_tabletop_peers() -> Array[Dictionary]:
 	var out: Array[Dictionary] = []
-	if is_on_harbor() and harbor_peers != null and harbor_peers.has_method("list_visible_peers"):
-		var peers_v: Variant = harbor_peers.call("list_visible_peers")
+	if is_on_harbor() and harbor_peers != null:
+		var local_z := String(harbor_peers.call("get_local_zone")) if harbor_peers.has_method("get_local_zone") else ("cafe" if is_in_harbor_cafe() else "outdoors")
+		var peers_v: Variant = null
+		if harbor_peers.has_method("list_visible_peers"):
+			peers_v = harbor_peers.call("list_visible_peers")
+		elif harbor_peers.has_method("get_visible_same_zone_peer_records"):
+			peers_v = harbor_peers.call("get_visible_same_zone_peer_records")
+		var seen: Dictionary = {}
 		if peers_v is Array:
 			for pv in (peers_v as Array):
 				if pv is Dictionary:
 					var pd := pv as Dictionary
-					var fp := String(pd.get("fp_id", "")).strip_edges().to_lower()
-					if not fp.is_empty() and (tabletop_bridge == null or not tabletop_bridge.is_blocked(fp)):
+					var fp := String(pd.get("fp_id", pd.get("id", ""))).strip_edges().to_lower()
+					if not fp.is_empty() and not seen.has(fp) and (tabletop_bridge == null or not tabletop_bridge.is_blocked(fp)):
+						seen[fp] = true
 						out.append({"id": fp, "name": String(pd.get("name", "旅人")), "kind": "harbor_peer"})
+		var raw_peers: Variant = harbor_peers.get("_peers")
+		if raw_peers is Dictionary:
+			var fp_keys := (raw_peers as Dictionary).keys()
+			fp_keys.sort()
+			for fp_k in fp_keys:
+				var pd_v: Variant = (raw_peers as Dictionary)[fp_k]
+				if not (pd_v is Dictionary):
+					continue
+				var pd := pd_v as Dictionary
+				var fp := String(pd.get("fp_id", fp_k)).strip_edges().to_lower()
+				if fp.is_empty() or seen.has(fp):
+					continue
+				if tabletop_bridge != null and tabletop_bridge.is_blocked(fp):
+					continue
+				if harbor_peers.has_method("_is_blocked") and bool(harbor_peers.call("_is_blocked", fp)):
+					continue
+				var pz := String(pd.get("zone", "outdoors")).strip_edges().to_lower()
+				if pz != local_z:
+					continue
+				seen[fp] = true
+				out.append({"id": fp, "name": String(pd.get("name", "旅人")), "kind": "harbor_peer"})
 	elif not is_on_harbor():
 		var partner_nm := db.get_npc_name("starter_uchi") if db != null else "搭档"
 		out.append({"id": "starter_uchi", "name": partner_nm, "kind": "home_partner"})
@@ -18904,16 +18959,40 @@ func open_tabletop_hub(focus_box_id: String = "") -> void:
 		if tm.has_method("set_world_context"):
 			tm.call("set_world_context", _current_tabletop_venue(), is_on_harbor(), _harbor_tables_by_id.values(), _collect_invitable_tabletop_peers())
 		tm.set("pocket_availability_provider", Callable(self, "check_tabletop_box_take_pocket"))
-	# If an active table is already running and caller didn't explicitly ask to pick another box, jump back into play!
+	# If an active table is already running and caller didn't explicitly ask to pick another box:
+	# - Jump straight into play ONLY when status is playing/ended (or local view without status).
+	# - Keep status == "lobby" in Lobby with active table_id & view injected so host can invite peers & click Start!
 	if focus_box_id.is_empty():
 		if not _harbor_active_table_id.is_empty() and not _harbor_active_table_view.is_empty():
-			ui_root.open_tabletop_play(_harbor_active_table_id, _harbor_active_table_view, _harbor_active_table_box, true)
+			if _is_tabletop_view_active_play(_harbor_active_table_view):
+				ui_root.open_tabletop_play(_harbor_active_table_id, _harbor_active_table_view, _harbor_active_table_box, true)
+				return
+			var h_bid := String(_harbor_active_table_view.get("box_id", ""))
+			ui_root.open_tabletop_lobby(h_bid)
+			var tm_h := ui_root.tabletop_modal
+			if tm_h != null:
+				tm_h.set("_is_remote_harbor_table", true)
+				tm_h.set("_active_table_id", _harbor_active_table_id)
+				tm_h.call("update_live_view", _harbor_active_table_view)
 			return
 		if tabletop_bridge != null and tabletop_bridge.has_active_table():
 			var tid := tabletop_bridge.get_active_table_id()
 			var v := tabletop_bridge.get_view(tid, _get_local_tabletop_player_id())
 			var b_id := String(v.get("box_id", ""))
 			var b_set: Dictionary = ugc_registry.get_tabletop_box_bundle_set(b_id) if (ugc_registry != null and not b_id.is_empty()) else {}
+			var local_sum: Dictionary = tabletop_bridge.get_table_summary(tid)
+			var local_st := String(local_sum.get("status", v.get("status", ""))).strip_edges().to_lower()
+			if local_st == "lobby":
+				ui_root.open_tabletop_lobby(b_id)
+				var tm_l := ui_root.tabletop_modal
+				if tm_l != null:
+					tm_l.set("_is_remote_harbor_table", false)
+					tm_l.set("_active_table_id", tid)
+					var v_lob := v.duplicate(true)
+					v_lob["table_id"] = tid
+					v_lob["status"] = "lobby"
+					tm_l.call("update_live_view", v_lob)
+				return
 			ui_root.open_tabletop_play(tid, v, b_set.get("assembled_box", {}) as Dictionary, false)
 			return
 	ui_root.open_tabletop_lobby(focus_box_id)
@@ -19269,6 +19348,8 @@ func _on_harbor_table_opened_or_updated(table: Dictionary) -> void:
 	var tid := String(table.get("table_id", ""))
 	if not tid.is_empty():
 		_harbor_tables_by_id[tid] = table.duplicate(true)
+	if ui_root != null and ui_root.is_tabletop_modal_open() and ui_root.tabletop_modal != null and ui_root.tabletop_modal.has_method("set_world_context"):
+		ui_root.tabletop_modal.call("set_world_context", _current_tabletop_venue(), is_on_harbor(), _harbor_tables_by_id.values(), _collect_invitable_tabletop_peers())
 	_sync_harbor_tabletop_overlay_pill()
 
 
@@ -19288,6 +19369,10 @@ func _on_harbor_table_closed(msg: Dictionary) -> void:
 				"reason": String(msg.get("reason", "closed")),
 			})
 		if ui_root != null and ui_root.is_tabletop_modal_open():
+			if ui_root.tabletop_modal != null:
+				ui_root.tabletop_modal.set("_active_table_id", "")
+				ui_root.tabletop_modal.set("_active_view", {})
+				ui_root.tabletop_modal.set("_is_remote_harbor_table", false)
 			ui_root.open_tabletop_lobby()
 			ui_root.show_toast("海港桌局已结束")
 	_sync_harbor_tabletop_overlay_pill()
@@ -19295,6 +19380,17 @@ func _on_harbor_table_closed(msg: Dictionary) -> void:
 
 static func _extract_harbor_view_seat_key(view: Dictionary) -> String:
 	return IsleTabletopSchemaScript.normalize_seat_key(view.get("my_seat_key", view.get("my_seat_id", null)))
+
+
+static func _is_tabletop_view_active_play(view: Dictionary, my_seat_key: String = "") -> bool:
+	var v_status := String(view.get("status", "")).strip_edges().to_lower()
+	if not v_status.is_empty():
+		return v_status in ["playing", "ended"]
+	var v_rev := int(view.get("state_rev", 0))
+	var v_role := String(view.get("viewer_role", "")).strip_edges().to_lower()
+	var s_key := my_seat_key if not my_seat_key.is_empty() else _extract_harbor_view_seat_key(view)
+	var v_in_table := (not s_key.is_empty()) or (v_role == "spectator")
+	return v_rev > 0 and v_in_table
 
 
 func _on_harbor_table_view_received(view: Dictionary) -> void:
@@ -19322,18 +19418,29 @@ func _on_harbor_table_view_received(view: Dictionary) -> void:
 	if ui_root != null:
 		var pet_collapsed := tabletop_bridge != null and tabletop_bridge.is_desktop_pet_collapsed()
 		var v_status := String(_harbor_active_table_view.get("status", "")).strip_edges().to_lower()
-		var v_rev := int(_harbor_active_table_view.get("state_rev", 0))
-		var v_role := String(_harbor_active_table_view.get("viewer_role", "")).strip_edges().to_lower()
-		var v_in_table := (not my_seat_key.is_empty()) or (v_role == "spectator")
-		var is_active_play := (v_status == "playing") or (v_rev > 0 and v_in_table)
+		var is_active_play := _is_tabletop_view_active_play(_harbor_active_table_view, my_seat_key)
 		if ui_root.is_tabletop_modal_open():
-			var cur_mode := String(ui_root.tabletop_modal.get("screen_mode"))
+			var tm_open := ui_root.tabletop_modal
+			if tm_open != null and tm_open.has_method("set_world_context"):
+				tm_open.call("set_world_context", _current_tabletop_venue(), is_on_harbor(), _harbor_tables_by_id.values(), _collect_invitable_tabletop_peers())
+			var cur_mode := String(tm_open.get("screen_mode")) if tm_open != null else ""
 			if cur_mode == "lobby" and is_active_play:
 				ui_root.open_tabletop_play(tid, _harbor_active_table_view, _harbor_active_table_box, true)
-			else:
-				ui_root.tabletop_modal.call("update_live_view", _harbor_active_table_view)
+			elif tm_open != null:
+				tm_open.set("_is_remote_harbor_table", true)
+				tm_open.call("update_live_view", _harbor_active_table_view)
 		elif _harbor_table_ui_requested and not pet_collapsed:
-			ui_root.open_tabletop_play(tid, _harbor_active_table_view, _harbor_active_table_box, true)
+			if is_active_play:
+				ui_root.open_tabletop_play(tid, _harbor_active_table_view, _harbor_active_table_box, true)
+			elif v_status == "lobby":
+				ui_root.open_tabletop_lobby(String(_harbor_active_table_view.get("box_id", "")))
+				var tm_lob := ui_root.tabletop_modal
+				if tm_lob != null:
+					if tm_lob.has_method("set_world_context"):
+						tm_lob.call("set_world_context", _current_tabletop_venue(), is_on_harbor(), _harbor_tables_by_id.values(), _collect_invitable_tabletop_peers())
+					tm_lob.set("_is_remote_harbor_table", true)
+					tm_lob.set("_active_table_id", tid)
+					tm_lob.call("update_live_view", _harbor_active_table_view)
 	if resident_gateway != null and bool(_harbor_active_table_view.get("is_my_turn", false)) and not bool(_harbor_active_table_view.get("ended", false)):
 		var rev_i := int(_harbor_active_table_view.get("state_rev", 0))
 		var t_key := "%s:%d" % [tid, rev_i]
@@ -19502,7 +19609,11 @@ func _try_assemble_hydrated_harbor_table_box() -> void:
 		_harbor_active_table_box = (asm["box"] as Dictionary).duplicate(true)
 		_harbor_table_hydrate_needed.clear()
 		if ui_root != null and ui_root.is_tabletop_modal_open() and _harbor_active_table_id == _harbor_table_hydrate_tid:
-			ui_root.open_tabletop_play(_harbor_active_table_id, _harbor_active_table_view, _harbor_active_table_box, true)
+			if _is_tabletop_view_active_play(_harbor_active_table_view):
+				ui_root.open_tabletop_play(_harbor_active_table_id, _harbor_active_table_view, _harbor_active_table_box, true)
+			elif ui_root.tabletop_modal != null:
+				ui_root.tabletop_modal.set("_selected_box_assembled", _harbor_active_table_box.duplicate(true))
+				ui_root.tabletop_modal.call("update_live_view", _harbor_active_table_view)
 
 
 func is_harbor_tabletop_online() -> bool:

@@ -86,6 +86,7 @@ func _run_all() -> void:
 	_test_tidebridge_four_combos_and_sim()
 	_test_world_bridge_lifecycle()
 	await _test_save_gift_sweep_recovery_export_import()
+	await _test_remix_parent_v1_v2_orphan_sweep_and_export_import()
 
 	_cleanup_tmp()
 
@@ -1055,4 +1056,164 @@ func _test_save_gift_sweep_recovery_export_import() -> void:
 	k_d.shutdown_kernel()
 	root.remove_child(k_d)
 	k_d.free()
+	await process_frame
+
+
+# ==============================================================================
+# 7. Regression B: Parent Box V1 -> V2 Upgrade + .bak Rotation + Orphan Sweep
+#    Protection & .mvsave.json Export/Import for Remixed Child's Parent Blob
+# ==============================================================================
+func _test_remix_parent_v1_v2_orphan_sweep_and_export_import() -> void:
+	print("-- 7. Regression B: Parent V1->V2 upgrade + .bak rotation + orphan sweep + export/import --")
+	var root_b := _make_tmp_dir("remix_v1v2_main")
+	var root_b_imp := _make_tmp_dir("remix_v1v2_imp")
+
+	var k := IsleKernelScript.new()
+	root.add_child(k)
+	var boot_r: Dictionary = k.boot(null, PackedStringArray(["--isle-slot=slot_1", "--isle-seed=20260615", "--no-resident-gateway"]), root_b)
+	_assert(bool(boot_r.get("ok", false)), "7.1 Regression B kernel boots cleanly")
+	k.set_process(false)
+	if k.player_controller != null:
+		k.player_controller.set_process(false)
+
+	var author_a := "hb_aaaa111111111111"
+	var remixer_b := "hb_bbbb222222222222"
+	var packed_st := Starter.load_tidebridge_packed()
+	var parent_v1 := (packed_st["manifest"] as Dictionary).duplicate(true)
+	parent_v1["box_id"] = "box_parent_evo"
+	parent_v1["title"] = "潮桥原型 V1"
+	parent_v1["summary"] = "父版第一代"
+	parent_v1["license"] = "allow_remix"
+	parent_v1["box_version"] = 1
+	parent_v1["lineage"] = {
+		"original_author_fp": author_a,
+		"original_author_name": "原作者甲",
+		"original_box_hash": "",
+		"current_author_fp": author_a,
+		"current_author_name": "原作者甲",
+		"forked_from_hash": "",
+		"ancestors": [],
+	}
+	var reg_p1: Dictionary = k.session.commit_op("player", "reg_parent_v1", func() -> Dictionary:
+		return k.ugc_registry.register_tabletop_box(parent_v1, author_a, "原作者甲", 1, packed_st["blobs"] as Dictionary)
+	)
+	var h_v1 := String(reg_p1.get("manifest_hash", ""))
+	_assert(bool(reg_p1.get("ok", false)) and Schema.is_sha256_hex(h_v1), "7.2 Registered allow_remix parent box V1", reg_p1)
+
+	# Remix V1 -> child box
+	var p1_set := k.ugc_registry.get_tabletop_box_bundle_set("box_parent_evo")
+	var child_build := Schema.build_remix_manifest(p1_set["manifest"] as Dictionary, {
+		"box_id": "box_child_from_v1",
+		"title": "潮桥二创子版",
+		"summary": "基于 V1 二创",
+	}, remixer_b, "二创者乙")
+	_assert(bool(child_build.get("ok", false)), "7.3 Built remix child manifest from V1", child_build)
+	var reg_child: Dictionary = k.session.commit_op("player", "reg_child_v1", func() -> Dictionary:
+		return k.ugc_registry.remix_tabletop_box("box_parent_evo", child_build["manifest"] as Dictionary, remixer_b, "二创者乙", 2)
+	)
+	var child_meta := k.ugc_registry.get_tabletop_box_meta("box_child_from_v1")
+	var child_bset := k.ugc_registry.get_tabletop_box_bundle_set("box_child_from_v1")
+	var v1_blob_path := k.save_store.ugc_blob_path("slot_1", h_v1)
+	_assert(
+		bool(reg_child.get("ok", false))
+		and String(child_meta.get("source_manifest_hash", "")) == h_v1
+		and String(child_bset.get("source_manifest_hash", "")) == h_v1
+		and (child_bset.get("blobs", {}) as Dictionary).has(h_v1)
+		and FileAccess.file_exists(v1_blob_path),
+		"7.4 Remix persists source_manifest_hash=H_v1, writes ugc/<H_v1>.json, and includes parent blob in bundle set",
+		[reg_child, child_meta.get("source_manifest_hash", ""), FileAccess.file_exists(v1_blob_path)]
+	)
+
+	# Update remixed child box & copy it -> BOTH must preserve source_manifest_hash=H_v1!
+	var child_v2_draft := (child_bset["manifest"] as Dictionary).duplicate(true)
+	child_v2_draft["summary"] = "基于 V1 二创（迭代优化）"
+	var upd_child: Dictionary = k.session.commit_op("player", "upd_child", func() -> Dictionary:
+		return k.ugc_registry.update_tabletop_box("box_child_from_v1", child_v2_draft, remixer_b, 3)
+	)
+	var copy_child: Dictionary = k.session.commit_op("player", "copy_child", func() -> Dictionary:
+		return k.ugc_registry.copy_tabletop_box("box_child_from_v1", "box_child_copy", remixer_b, 3)
+	)
+	_assert(
+		bool(upd_child.get("ok", false))
+		and bool(copy_child.get("ok", false))
+		and String(k.ugc_registry.get_tabletop_box_meta("box_child_from_v1").get("source_manifest_hash", "")) == h_v1
+		and String(k.ugc_registry.get_tabletop_box_meta("box_child_copy").get("source_manifest_hash", "")) == h_v1,
+		"7.5 update_tabletop_box and copy_tabletop_box both preserve source_manifest_hash=H_v1",
+		[upd_child, copy_child]
+	)
+
+	# Upgrade parent box V1 -> V2, then rotate save + .bak TWICE so parent no longer references H_v1 in primary OR .bak!
+	var parent_v2 := (p1_set["manifest"] as Dictionary).duplicate(true)
+	parent_v2["title"] = "潮桥原型 V2"
+	parent_v2["summary"] = "父版第二代（已替换 V1）"
+	var upd_p2: Dictionary = k.session.commit_op("player", "upgrade_parent_v2", func() -> Dictionary:
+		return k.ugc_registry.update_tabletop_box("box_parent_evo", parent_v2, author_a, 4)
+	)
+	var h_v2 := String(upd_p2.get("manifest_hash", ""))
+	_assert(bool(upd_p2.get("ok", false)) and h_v2 != h_v1, "7.6 Parent box upgraded from V1 to V2 (new hash)", [h_v1, h_v2])
+
+	# Two full save rotations so BOTH primary AND .bak have parent at V2!
+	var sv_rot1: Dictionary = k.manual_save_now()
+	var sv_rot2: Dictionary = k.manual_save_now()
+	_assert(bool(sv_rot1.get("ok", false)) and bool(sv_rot2.get("ok", false)) and FileAccess.file_exists(k.save_store.backup_path("slot_1")), "7.7 Two save rounds rotated primary and .bak both to V2")
+
+	# Plant an unrelated orphan blob and run sync_all_to_runtime(true) orphan sweep!
+	var dummy_orph := {"dummy_v1v2_orphan": true}
+	var dummy_orph_h := IsleSaveScript.canonical_checksum(dummy_orph)
+	k.save_store.write_blob_atomic("slot_1", dummy_orph_h, dummy_orph)
+	k.ugc_registry.sync_all_to_runtime(true)
+
+	var v1_still_on_disk := FileAccess.file_exists(v1_blob_path)
+	var dummy_swept := not FileAccess.file_exists(k.save_store.ugc_blob_path("slot_1", dummy_orph_h))
+	var child_after_sweep := k.ugc_registry.get_tabletop_box_bundle_set("box_child_from_v1")
+	_assert(
+		v1_still_on_disk
+		and dummy_swept
+		and bool(child_after_sweep.get("ok", false))
+		and (child_after_sweep.get("blobs", {}) as Dictionary).has(h_v1),
+		"7.8 After parent V1->V2 + .bak rotation + orphan sweep, ugc/<H_v1>.json stays 100% intact on disk while dummy orphan is swept",
+		[v1_still_on_disk, dummy_swept, (child_after_sweep.get("blobs", {}) as Dictionary).has(h_v1)]
+	)
+
+	k.shutdown_kernel()
+	root.remove_child(k)
+	k.free()
+	await process_frame
+
+	# Export to .mvsave.json & import into fresh store -> child STILL carries V1 parent blob!
+	var store_src := IsleSaveScript.new(root_b, root_b + "/_rec")
+	var mvsave_p := root_b + "/remix_v1v2.mvsave.json"
+	var exp_r := store_src.export_slot_bundle("slot_1", mvsave_p)
+	var store_dst := IsleSaveScript.new(root_b_imp, root_b_imp + "/_rec")
+	var imp_r := store_dst.import_slot_bundle(mvsave_p, "slot_1")
+	_assert(
+		bool(exp_r.get("ok", false))
+		and (exp_r.get("missing_ugc_hashes", []) as Array).is_empty()
+		and bool(imp_r.get("ok", false))
+		and (imp_r.get("missing_ugc_hashes", []) as Array).is_empty(),
+		"7.9 .mvsave.json export/import carries remixed child and V1 parent blob with 0 missing hashes",
+		[exp_r, imp_r]
+	)
+
+	var k_imp := IsleKernelScript.new()
+	root.add_child(k_imp)
+	var boot_imp: Dictionary = k_imp.boot(null, PackedStringArray(["--isle-slot=slot_1", "--no-resident-gateway"]), root_b_imp)
+	k_imp.set_process(false)
+	if k_imp.player_controller != null:
+		k_imp.player_controller.set_process(false)
+	var imp_v1_path := k_imp.save_store.ugc_blob_path("slot_1", h_v1)
+	var imp_child_set := k_imp.ugc_registry.get_tabletop_box_bundle_set("box_child_from_v1")
+	_assert(
+		bool(boot_imp.get("ok", false))
+		and FileAccess.file_exists(imp_v1_path)
+		and bool(imp_child_set.get("ok", false))
+		and String(imp_child_set.get("source_manifest_hash", "")) == h_v1
+		and (imp_child_set.get("blobs", {}) as Dictionary).has(h_v1),
+		"7.10 Imported slot has ugc/<H_v1>.json on disk and child bundle set includes intact V1 parent manifest blob",
+		[FileAccess.file_exists(imp_v1_path), imp_child_set.get("source_manifest_hash", "")]
+	)
+
+	k_imp.shutdown_kernel()
+	root.remove_child(k_imp)
+	k_imp.free()
 	await process_frame

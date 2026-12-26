@@ -538,12 +538,24 @@ export function sanitizeTabletopBoxRef(raw: unknown): SanitizeTabletopBoxRefResu
     appearanceBpHash = rec.appearance_bp_hash;
   }
 
+  let sourceManifestHash: string | undefined;
+  if (rec.source_manifest_hash !== undefined && rec.source_manifest_hash !== "") {
+    if (
+      typeof rec.source_manifest_hash !== "string" ||
+      !SHA256_HEX_RE.test(rec.source_manifest_hash)
+    ) {
+      return { ok: false, code: "invalid_tabletop_box_ref" };
+    }
+    sourceManifestHash = rec.source_manifest_hash;
+  }
+
   return {
     ok: true,
     value: {
       box_id: rec.box_id,
       box_version_hash: rec.box_version_hash,
       manifest_hash: rec.manifest_hash,
+      ...(sourceManifestHash !== undefined ? { source_manifest_hash: sourceManifestHash } : {}),
       sketch_bundle_hashes: sketchHashes,
       layout_bundle_hashes: layoutHashes,
       title,

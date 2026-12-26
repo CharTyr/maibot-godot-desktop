@@ -659,7 +659,7 @@ def main() -> int:
             prep_h,
         )
 
-        # Mount & open Host's REAL IsleTabletopModal in `lobby` mode before opening/starting match!
+        # Mount & open Host's REAL IsleTabletopModal in `lobby` mode, then click UI "开桌游玩"!
         hub_lobby = host.call("open_tabletop_hub_lobby", box_id="box_tidebridge_v1")
         _check(
             bool(hub_lobby.get("ok")) and hub_lobby.get("screen_mode") == "lobby",
@@ -669,7 +669,7 @@ def main() -> int:
         )
 
         open_h = host.call(
-            "open_harbor_table_pocket",
+            "ui_lobby_open_table",
             box_id="box_tidebridge_v1",
             game_id="harbor_secret_cards",
             play_mode="rules",
@@ -679,6 +679,7 @@ def main() -> int:
         uploads_ok = [u for u in (open_h.get("blob_uploads") or []) if u.get("ok") is True]
         uploaded_set = {str(u.get("hash", "")) for u in uploads_ok}
         tbl_sum = open_h.get("table_summary") or {}
+        open_hit_keys = set(open_h.get("hit_keys") or [])
         _check(
             bool(open_h.get("ok"))
             and bool(tid)
@@ -686,18 +687,45 @@ def main() -> int:
             and tbl_sum.get("zone") == "cafe"
             and tbl_sum.get("source_kind") == "pocket"
             and tbl_sum.get("game_id") == "harbor_secret_cards"
-            and tbl_sum.get("play_mode") == "rules",
-            f"2.2 Host confirmed HTTP 200 PUT /blob/:hash for all {len(expected_blob_hashes)} bundles & opened pocket `harbor_secret_cards` (rules) in cafe ({tid})",
+            and tbl_sum.get("play_mode") == "rules"
+            and (open_h.get("view") or {}).get("status") == "lobby"
+            and open_h.get("screen_mode") == "lobby"
+            and "invite_peer_0" in open_hit_keys
+            and "start_lobby_match" in open_hit_keys,
+            f"2.2 Host clicked UI '开桌游玩' -> HTTP 200 PUT ({len(expected_blob_hashes)} blobs), received status='lobby' & STAYED in lobby with invite_peer_0 + start_lobby_match ({tid})",
             counters,
-            {"open_ok": open_h.get("ok"), "tid": tid, "uploaded_n": len(uploaded_set), "expected_n": len(expected_blob_hashes), "tbl_sum": tbl_sum, "errors": open_h.get("errors")},
+            {
+                "open_ok": open_h.get("ok"),
+                "tid": tid,
+                "uploaded_n": len(uploaded_set),
+                "expected_n": len(expected_blob_hashes),
+                "screen_mode": open_h.get("screen_mode"),
+                "view_status": (open_h.get("view") or {}).get("status"),
+                "hit_keys": sorted(open_hit_keys),
+                "errors": open_h.get("errors"),
+            },
         )
 
-        # Host sends WS table_invite to Stranger Agent
-        inv_h = host.call("send_table_invite", table_id=tid, target_fp=stranger.fp_id)
+        # Close modal and reopen via open_tabletop_hub() -> MUST STILL stay in lobby with invite_peer_0 & start_lobby_match!
+        reopen_h = host.call("ui_close_and_reopen_hub")
+        reopen_hits = set(reopen_h.get("hit_keys") or [])
+        _check(
+            bool(reopen_h.get("ok"))
+            and reopen_h.get("screen_mode") == "lobby"
+            and reopen_h.get("active_table_id") == tid
+            and "invite_peer_0" in reopen_hits
+            and "start_lobby_match" in reopen_hits,
+            "2.2b Closing modal & reopening via open_tabletop_hub() stays in lobby with invite_peer_0 & start_lobby_match",
+            counters,
+            reopen_h,
+        )
+
+        # Host clicks REAL UI invite button (`invite_peer_*`) to invite Stranger Agent!
+        inv_h = host.call("ui_lobby_invite_peer", target_fp=stranger.fp_id)
         inv_s = stranger.call("wait_table_invited", table_id=tid, timeout_s=8.0)
         _check(
             bool(inv_h.get("ok")) and bool(inv_s.get("ok")),
-            "2.3 Host sent real WS `table_invite` and Stranger Agent received `table_invited`",
+            f"2.3 Host clicked real UI invite button ({inv_h.get('clicked_key', '')}) -> Stranger Agent received `table_invited`",
             counters,
             (inv_h, inv_s),
         )
@@ -737,10 +765,10 @@ def main() -> int:
             (spec_join.get("ok"), host_seats.get("ok"), (spec_join.get("view") or {}).get("viewer_role")),
         )
 
-        # Host starts match -> deals 3 private cards to each seat!
+        # Host clicks REAL UI "开始对局" (`start_lobby_match`) -> deals 3 private cards & auto-transitions to `play`!
         spec_v_idx_before_start = int(spec_join.get("view_count", 0))
         s_v_idx_before_start = int(s_joined_v.get("view_count", 0))
-        start_h = host.call("send_table_start", table_id=tid, timeout_s=8.0)
+        start_h = host.call("ui_lobby_start_match", table_id=tid, timeout_s=8.0)
         s_start_wait = stranger.call("wait_table_view", table_id=tid, status="playing", after_index=s_v_idx_before_start, timeout_s=8.0)
         spec_start_wait = spectator.call("wait_table_view", table_id=tid, status="playing", after_index=spec_v_idx_before_start, timeout_s=8.0)
         host_v0 = start_h.get("view") or {}
@@ -749,9 +777,9 @@ def main() -> int:
             bool(start_h.get("ok")) and bool(s_start_wait.get("ok")) and bool(spec_start_wait.get("ok"))
             and host_v0.get("status") == "playing"
             and len(host_v0.get("my_hand") or []) == 3,
-            "2.7 Host called `send_table_start`; match transitioned to `playing` & dealt 3 private cards to Host",
+            "2.7 Host clicked real UI `start_lobby_match`; match transitioned to `playing` & dealt 3 private cards to Host",
             counters,
-            {"host_status": host_v0.get("status"), "host_hand_n": len(host_v0.get("my_hand") or [])},
+            {"host_status": host_v0.get("status"), "host_hand_n": len(host_v0.get("my_hand") or []), "errors": start_h.get("errors")},
         )
 
         # Verify Host's already-open IsleTabletopModal AUTOMATICALLY transitioned from `lobby` -> `play`!
@@ -1169,9 +1197,115 @@ def main() -> int:
             },
         )
 
+        # =====================================================================
+        # 5. Regression A: Tidebridge Remix Auto-Upload Parent Blob on Live Wrangler
+        #    (Host Opens Remix Table -> No `remix_parent_not_found` -> Gifts Remix ->
+        #     Recipient Restores Parent Blob & Opens Gifted Remix Table on Live Wrangler!)
+        # =====================================================================
+        print("-- 5. Regression A: Remix Parent Blob Auto-Upload, Live Wrangler Table Open & Gift Recovery --")
+        rmx_prep = host.call("create_tidebridge_remix_in_pocket", remix_box_id="box_tidebridge_e2e_rmx")
+        rmx_id = str(rmx_prep.get("remix_box_id", ""))
+        rmx_parent_h = str(rmx_prep.get("parent_hash", ""))
+        _check(
+            bool(rmx_prep.get("ok"))
+            and bool(rmx_parent_h)
+            and rmx_prep.get("meta_source_manifest_hash") == rmx_parent_h
+            and rmx_prep.get("bset_source_manifest_hash") == rmx_parent_h
+            and bool(rmx_prep.get("bset_has_parent_blob")),
+            "5.1 Host created Tidebridge remix with meta.source_manifest_hash == parent_hash & bset.blobs containing parent_hash",
+            counters,
+            rmx_prep,
+        )
+
+        rmx_open = host.call(
+            "open_harbor_table_pocket",
+            box_id=rmx_id,
+            game_id="harbor_secret_cards",
+            play_mode="rules",
+            timeout_s=15.0,
+        )
+        rmx_tid = str(rmx_open.get("table_id", ""))
+        rmx_up_hashes = {str(u.get("hash", "")) for u in (rmx_open.get("blob_uploads") or []) if u.get("ok") is True}
+        _check(
+            bool(rmx_open.get("ok"))
+            and bool(rmx_tid)
+            and rmx_parent_h in rmx_up_hashes
+            and not (rmx_open.get("errors") or []),
+            f"5.2 Host opened remixed box on live Wrangler WITHOUT manual parent pre-upload (auto-uploaded parent_hash, 0 remix_parent_not_found, tid={rmx_tid})",
+            counters,
+            {"ok": rmx_open.get("ok"), "tid": rmx_tid, "has_parent_up": rmx_parent_h in rmx_up_hashes, "errors": rmx_open.get("errors")},
+        )
+        if rmx_tid:
+            host.call("send_table_leave", table_id=rmx_tid)
+
+        # Gift the remixed box outdoors -> verify tabletop_box_ref carries source_manifest_hash ->
+        # Spectator (who NEVER owned Tidebridge locally!) exits cafe, claims remix, downloads parent_hash via HTTP GET & opens on live Wrangler!
+        spectator.call("exit_cafe")
+        spectator.call("move_to_cell", cx=53, cz=65)
+        rmx_drop = host.call(
+            "drop_tabletop_gift",
+            box_id=rmx_id,
+            gx=52,
+            gz=65,
+            force_fresh_upload=True,
+            timeout_s=15.0,
+        )
+        rmx_drop_uid = str(rmx_drop.get("drop_uid", ""))
+        rmx_drop_ref = (((rmx_drop.get("drop_payload") or {}).get("item") or {}).get("meta") or {}).get("tabletop_box_ref") or {}
+        _check(
+            bool(rmx_drop.get("ok"))
+            and bool(rmx_drop_uid)
+            and rmx_drop_ref.get("source_manifest_hash") == rmx_parent_h,
+            f"5.3 Host dropped remixed box gift carrying source_manifest_hash={rmx_parent_h[:12]}... ({rmx_drop_uid})",
+            counters,
+            {"ok": rmx_drop.get("ok"), "drop_ref": rmx_drop_ref, "errors": rmx_drop.get("errors")},
+        )
+
+        spectator.call("wait_drop", drop_uid=rmx_drop_uid, timeout_s=8.0)
+        rmx_claim = spectator.call(
+            "claim_tabletop_gift",
+            drop_uid=rmx_drop_uid,
+            expect_box_id=rmx_id,
+            clear_blob_cache=True,
+            timeout_s=10.0,
+            download_timeout_s=15.0,
+        )
+        rmx_dl_hashes = {str(x.get("hash", "")) for x in (rmx_claim.get("blob_ready_log") or [])}
+        rmx_recv_box_id = str(rmx_claim.get("local_box_id", ""))
+        rmx_recv_meta = rmx_claim.get("box_meta") or {}
+        _check(
+            bool(rmx_claim.get("ok"))
+            and rmx_recv_box_id == rmx_id
+            and rmx_parent_h in rmx_dl_hashes
+            and rmx_recv_meta.get("source_manifest_hash") == rmx_parent_h,
+            f"5.4 Clean Spectator (zero prior Tidebridge blobs) claimed remixed box gift, downloaded parent_hash via HTTP GET & persisted source_manifest_hash ({rmx_recv_box_id})",
+            counters,
+            {"ok": rmx_claim.get("ok"), "local_box_id": rmx_recv_box_id, "parent_dl": rmx_parent_h in rmx_dl_hashes, "recv_src_h": rmx_recv_meta.get("source_manifest_hash"), "dl_n": len(rmx_dl_hashes)},
+        )
+
+        # Clean recipient opens a live Wrangler table using the gifted remix box!
+        rmx_recv_open = spectator.call(
+            "open_harbor_table_pocket",
+            box_id=rmx_recv_box_id,
+            game_id="harbor_secret_cards",
+            play_mode="rules",
+            timeout_s=15.0,
+        )
+        rmx_recv_tid = str(rmx_recv_open.get("table_id", ""))
+        _check(
+            bool(rmx_recv_open.get("ok"))
+            and bool(rmx_recv_tid)
+            and not (rmx_recv_open.get("errors") or []),
+            f"5.5 Clean recipient opened gifted remixed box on live Wrangler with ZERO remix_parent_not_found ({rmx_recv_tid})",
+            counters,
+            {"ok": rmx_recv_open.get("ok"), "tid": rmx_recv_tid, "errors": rmx_recv_open.get("errors")},
+        )
+        if rmx_recv_tid:
+            spectator.call("send_table_leave", table_id=rmx_recv_tid)
+
         # Verify git worktree stayed 100% clean of node_modules/.wrangler!
         no_pollute = (not (WORKER_SRC / "node_modules").exists()) and (not (WORKER_SRC / ".wrangler").exists())
-        _check(no_pollute, "4.5 Repository `valley/harbor-worker/` remained 100% free of `node_modules/` and `.wrangler/`", counters)
+        _check(no_pollute, "5.6 Repository `valley/harbor-worker/` remained 100% free of `node_modules/` and `.wrangler/`", counters)
 
         # Verify ZERO Godot SCRIPT ERRORs occurred in ANY of the 3 live client processes!
         script_errs: Dict[str, List[str]] = {}
@@ -1181,7 +1315,7 @@ def main() -> int:
                 script_errs[cl.role] = errs_cl
         _check(
             len(script_errs) == 0,
-            "4.6 Zero Godot `SCRIPT ERROR` across all 3 concurrent live IsleKernel processes",
+            "5.7 Zero Godot `SCRIPT ERROR` across all 3 concurrent live IsleKernel processes",
             counters,
             script_errs if script_errs else None,
         )

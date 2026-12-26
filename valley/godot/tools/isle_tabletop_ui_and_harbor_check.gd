@@ -85,6 +85,7 @@ func _run_all() -> void:
 	await _test_p1_play_only_conservation_and_no_launder()
 	await _test_p1_online_partner_and_random_dealing()
 	await _test_p1_blank_box_general_studio_e2e()
+	await _test_carbon_final_lobby_remix_manual_and_errors()
 
 	_cleanup_tmp()
 	if _fail > 0:
@@ -1208,4 +1209,245 @@ func _test_p1_blank_box_general_studio_e2e() -> void:
 	)
 
 	modal.queue_free()
+	await process_frame
+
+
+# ==============================================================================
+# 9. Carbon Final Audit Closure:
+#    - P0-1: Harbor status="lobby" stays in lobby (no premature play jump) &
+#      reopen via open_tabletop_hub() stays in lobby with invite/start controls
+#    - P1-1: Remix parent source_manifest_hash auto-upload + gift ref/recovery
+#    - P2-1: Manual overlay 640-char scrolling (wheel + IsleScrollbarDrag)
+#    - P2-2: Harbor tabletop server_error clear Chinese toast & status feedback
+# ==============================================================================
+func _test_carbon_final_lobby_remix_manual_and_errors() -> void:
+	print("-- 9. Carbon Final Closure (Lobby status stay, Remix parent upload/gift, Manual scroll, Server errors) --")
+	var tmp_root := _make_tmp_dir("carbon_final")
+	var k := IsleKernelScript.new()
+	root.add_child(k)
+	var boot_r: Dictionary = k.boot(null, PackedStringArray(["--isle-slot=slot_1", "--isle-seed=20260901", "--no-resident-gateway"]), tmp_root)
+	_assert(bool(boot_r.get("ok", false)), "9.1 Carbon final test kernel boots cleanly")
+	k.set_process(false)
+	if k.player_controller != null:
+		k.player_controller.set_process(false)
+	k.ensure_starter_tabletop_box_available()
+
+	# Simulate Harbor active session with 1 visible peer in the same zone
+	k.harbor_excursion.is_active = true
+	if k.harbor_excursion.harbor_map == null:
+		k.harbor_excursion.harbor_map = k.tile_map
+	var peer_fp := "hb_eeee111122223333"
+	k.harbor_peers.add_or_update_peer({
+		"fp_id": peer_fp,
+		"name": "海风同伴",
+		"home": "晴湾岛",
+		"zone": "outdoors",
+		"cx": 54.0,
+		"cz": 62.0,
+	})
+
+	# 9.2 P0-1: Receive status="lobby", state_rev=1, my_seat_id=0 -> MUST stay in lobby with invite_peer_0 & start_lobby_match!
+	k.open_tabletop_hub(Starter.TIDEBRIDGE_BOX_ID)
+	var tm: Control = k.ui_root.tabletop_modal
+	tm.adapt_to_viewport(Vector2(960.0, 600.0))
+	await process_frame
+	var lobby_view := {
+		"table_id": "tbl_harbor_lobby_01",
+		"box_id": Starter.TIDEBRIDGE_BOX_ID,
+		"game_id": Starter.GAME_HARBOR_SECRET_CARDS,
+		"game_name": "暗牌风帆",
+		"play_mode": "rules",
+		"status": "lobby",
+		"state_rev": 1,
+		"viewer_role": "player",
+		"my_seat_id": 0,
+		"seats": [{"seat_id": 0, "fp_id": k._get_local_tabletop_player_id(), "name": "麦麦", "connected": true}],
+	}
+	k._on_harbor_table_view_received(lobby_view)
+	await process_frame
+	_assert(
+		tm.is_open
+		and tm.screen_mode == "lobby"
+		and tm._active_table_id == "tbl_harbor_lobby_01"
+		and tm._hit_rects.has("invite_peer_0")
+		and tm._hit_rects.has("start_lobby_match"),
+		"9.2 Harbor status='lobby' (state_rev=1) stays in lobby & exposes invite_peer_0 and start_lobby_match",
+		[tm.screen_mode, tm._active_table_id, tm._hit_rects.keys()]
+	)
+
+	# 9.3 Close modal and call open_tabletop_hub() -> MUST still reopen in lobby with invite_peer_0 & start_lobby_match!
+	tm.close_modal(true)
+	k.open_tabletop_hub()
+	tm.adapt_to_viewport(Vector2(960.0, 600.0))
+	await process_frame
+	_assert(
+		tm.is_open
+		and tm.screen_mode == "lobby"
+		and tm._active_table_id == "tbl_harbor_lobby_01"
+		and tm._hit_rects.has("invite_peer_0")
+		and tm._hit_rects.has("start_lobby_match"),
+		"9.3 Reopening via open_tabletop_hub() during status='lobby' keeps lobby & waiting controls intact",
+		[tm.screen_mode, tm._active_table_id, tm._hit_rects.keys()]
+	)
+
+	# 9.4 When status transitions to "playing", modal auto-transitions to play!
+	var playing_view := lobby_view.duplicate(true)
+	playing_view["status"] = "playing"
+	playing_view["state_rev"] = 2
+	playing_view["turn_number"] = 1
+	playing_view["manual"] = "潮桥湾长说明书测试：".repeat(68) # 680 CJK chars!
+	k._on_harbor_table_view_received(playing_view)
+	await process_frame
+	_assert(
+		tm.is_open and tm.screen_mode == "play",
+		"9.4 Receiving status='playing' auto-transitions open lobby modal into play",
+		tm.screen_mode
+	)
+
+	# 9.5 P2-1: Manual overlay scrolling at compact 540x360 (680-char manual -> wheel + IsleScrollbarDrag!)
+	tm.adapt_to_viewport(Vector2(540.0, 360.0))
+	await process_frame
+	tm._handle_click((tm._hit_rects["toggle_manual"] as Rect2).get_center())
+	await process_frame
+	var max_m: float = float(tm._manual_max)
+	var track_ok: bool = tm._manual_sb.track_rect.has_area() and tm._manual_sb.thumb_rect.has_area()
+	var wheel_ev := InputEventMouseButton.new()
+	wheel_ev.button_index = MOUSE_BUTTON_WHEEL_DOWN
+	wheel_ev.pressed = true
+	wheel_ev.position = tm._manual_rect.get_center()
+	tm._gui_input(wheel_ev)
+	var after_wheel: float = float(tm._manual_scroll)
+	# Drag scrollbar thumb down to bottom of track
+	var drag_press := InputEventMouseButton.new()
+	drag_press.button_index = MOUSE_BUTTON_LEFT
+	drag_press.pressed = true
+	drag_press.position = tm._manual_sb.thumb_rect.get_center()
+	tm._gui_input(drag_press)
+	var drag_move := InputEventMouseMotion.new()
+	drag_move.button_mask = MOUSE_BUTTON_MASK_LEFT
+	drag_move.position = Vector2(tm._manual_sb.track_rect.get_center().x, tm._manual_sb.track_rect.end.y)
+	tm._gui_input(drag_move)
+	var drag_rel := InputEventMouseButton.new()
+	drag_rel.button_index = MOUSE_BUTTON_LEFT
+	drag_rel.pressed = false
+	drag_rel.position = drag_move.position
+	tm._gui_input(drag_rel)
+	var after_drag: float = float(tm._manual_scroll)
+	_assert(
+		tm._show_manual_sheet
+		and max_m > 40.0
+		and track_ok
+		and after_wheel > 0.0
+		and after_drag > after_wheel
+		and absf(after_drag - max_m) <= 2.0,
+		"9.5 P2-1: 680-char manual overlay scrolls cleanly at 540x360 via mouse wheel & IsleScrollbarDrag",
+		{"max_m": max_m, "track_ok": track_ok, "after_wheel": after_wheel, "after_drag": after_drag}
+	)
+
+	# 9.6 P2-2: Harbor tabletop server_error codes produce clear Chinese status messages (zero engine jargon)
+	tm._show_manual_sheet = false
+	tm._compute_layout()
+	var err_codes := ["remix_parent_not_found", "invalid_remix_lineage", "table_limit_reached", "already_in_table", "invalid_box", "missing_blob"]
+	var all_err_ok := true
+	var err_msgs: Dictionary = {}
+	for ec in err_codes:
+		tm.set_status_message("")
+		k._on_harbor_server_error({"t": "error", "code": ec})
+		var banner := String(tm._status_banner)
+		err_msgs[ec] = banner
+		if banner.is_empty() or "blob" in banner.to_lower() or "manifest" in banner.to_lower() or "sha" in banner.to_lower():
+			all_err_ok = false
+	_assert(all_err_ok, "9.6 P2-2: Harbor tabletop server_error codes show clear Chinese messages without engine jargon", err_msgs)
+
+	# 9.7 P1-1: Remix Tidebridge -> source_manifest_hash persisted, auto-uploaded on Harbor open, carried in gift ref & restored on recipient!
+	var st_bset := k.ugc_registry.get_tabletop_box_bundle_set(Starter.TIDEBRIDGE_BOX_ID)
+	var parent_h := String(st_bset["manifest_hash"])
+	var my_fp := k._get_local_tabletop_player_id()
+	var rmx_build := Schema.build_remix_manifest(st_bset["manifest"] as Dictionary, {
+		"box_id": "box_tidebridge_remix_p1",
+		"title": "潮桥湾·清风改",
+		"summary": "二创验证版",
+	}, my_fp, "麦麦")
+	var rmx_save := k.ugc_registry.remix_tabletop_box(Starter.TIDEBRIDGE_BOX_ID, rmx_build["manifest"] as Dictionary, my_fp, "麦麦", 2)
+	var rmx_meta := k.ugc_registry.get_tabletop_box_meta("box_tidebridge_remix_p1")
+	var rmx_bset := k.ugc_registry.get_tabletop_box_bundle_set("box_tidebridge_remix_p1")
+	var rmx_blobs: Dictionary = rmx_bset.get("blobs", {}) as Dictionary
+	_assert(
+		bool(rmx_save.get("ok", false))
+		and String(rmx_meta.get("source_manifest_hash", "")) == parent_h
+		and String(rmx_bset.get("source_manifest_hash", "")) == parent_h
+		and rmx_blobs.has(parent_h),
+		"9.7 P1-1: Tidebridge remix persists source_manifest_hash & includes parent blob in get_tabletop_box_bundle_set",
+		[rmx_save, rmx_meta.get("source_manifest_hash", ""), rmx_blobs.has(parent_h)]
+	)
+
+	# Verify open_harbor_tabletop_from_pocket automatically uploads parent_h!
+	var uploaded_hashes: Array[String] = []
+	k.harbor_net.record_sent_for_test = true
+	k.harbor_net.sent_frames_log.clear()
+	k.harbor_net._uploaded_hashes.clear()
+	k.harbor_net.mock_blob_put_handler = func(h_hex: String, _raw: PackedByteArray, done_cb: Callable) -> void:
+		uploaded_hashes.append(h_hex)
+		done_cb.call(true, "")
+	var rmx_open := k.open_harbor_tabletop_from_pocket("box_tidebridge_remix_p1", Starter.GAME_HARBOR_SECRET_CARDS, "rules", "pocket", "")
+	var sent_open := k.harbor_net.sent_frames_log.filter(func(fr: Dictionary) -> bool: return String(fr.get("t", "")) == "table_open")
+	_assert(
+		bool(rmx_open.get("ok", false))
+		and uploaded_hashes.has(parent_h)
+		and uploaded_hashes.has(String(rmx_bset["manifest_hash"]))
+		and sent_open.size() == 1,
+		"9.8 P1-1: open_harbor_tabletop_from_pocket auto-uploads parent_hash + remix manifest before table_open",
+		[uploaded_hashes.size(), uploaded_hashes.has(parent_h), sent_open.size()]
+	)
+
+	# Verify gift box_ref carries source_manifest_hash & recipient downloads + persists parent blob!
+	var gift_ref := IsleHarborSharedItemsScript._build_tabletop_box_ref_from_bundle_set(rmx_bset)
+	var req_hashes := IsleHarborSharedItemsScript._build_tabletop_gift_required_hashes(gift_ref)
+	_assert(
+		String(gift_ref.get("source_manifest_hash", "")) == parent_h and req_hashes.has(parent_h),
+		"9.9 P1-1: Gift tabletop_box_ref carries source_manifest_hash and recipient requires parent_hash download",
+		[gift_ref.get("source_manifest_hash", ""), req_hashes]
+	)
+
+	var tmp_recv := _make_tmp_dir("carbon_remix_recv")
+	var k_r := IsleKernelScript.new()
+	root.add_child(k_r)
+	k_r.boot(null, PackedStringArray(["--isle-slot=slot_1", "--isle-seed=20260902", "--no-resident-gateway"]), tmp_recv)
+	k_r.set_process(false)
+	if k_r.player_controller != null:
+		k_r.player_controller.set_process(false)
+	for hk in rmx_blobs.keys():
+		k_r.harbor_net.inject_blob_for_test(String(hk), rmx_blobs[hk] as Dictionary)
+	var granted_rmx := {
+		"id": IsleUgcRegistryScript.tabletop_box_item_id("box_tidebridge_remix_p1"),
+		"qty": 1,
+		"name": "潮桥湾·清风改",
+		"category": "furniture",
+		"meta": {
+			"tabletop_box_ref": gift_ref,
+			"gift_from_fp": my_fp,
+			"gift_from_name": "麦麦",
+			"gift_from_home": "青草岛",
+		},
+	}
+	k_r.harbor_shared_items._accept_won_harbor_gift(granted_rmx, "d_rmx_gift_01")
+	var r_meta := k_r.ugc_registry.get_tabletop_box_meta("box_tidebridge_remix_p1")
+	var r_bset := k_r.ugc_registry.get_tabletop_box_bundle_set("box_tidebridge_remix_p1")
+	var r_parent_file := k_r.save_store.ugc_blob_path("slot_1", parent_h)
+	_assert(
+		k_r.harbor_shared_items.get_pending_tabletop_gift_downloads().is_empty()
+		and String(r_meta.get("source_manifest_hash", "")) == parent_h
+		and bool(r_bset.get("ok", false))
+		and (r_bset.get("blobs", {}) as Dictionary).has(parent_h)
+		and FileAccess.file_exists(r_parent_file),
+		"9.10 P1-1: Recipient of gifted remix persists parent blob to disk & can re-open on Harbor after offline restart",
+		[r_meta.get("source_manifest_hash", ""), FileAccess.file_exists(r_parent_file)]
+	)
+
+	k_r.shutdown_kernel()
+	root.remove_child(k_r)
+	k_r.free()
+	k.shutdown_kernel()
+	root.remove_child(k)
+	k.free()
 	await process_frame

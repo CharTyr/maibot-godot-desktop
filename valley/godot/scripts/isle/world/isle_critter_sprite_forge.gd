@@ -431,7 +431,8 @@ static func build_critter_texture(
 	db: IsleContentDBScript,
 	variant_override: String = "",
 	item_meta: Dictionary = {},
-	flap_frame: int = 0
+	flap_frame: int = 0,
+	cache_result: bool = true
 ) -> ImageTexture:
 	var v_norm := variant_override.strip_edges().to_lower()
 	if v_norm.is_empty() or v_norm == "default":
@@ -487,7 +488,8 @@ static func build_critter_texture(
 	else:
 		img = render_wearable_image(item_id, idef, variant_override)
 	var tex := ImageTexture.create_from_image(img)
-	_put_cached_tex(key, tex, is_morph)
+	if cache_result:
+		_put_cached_tex(key, tex, is_morph)
 	return tex
 
 

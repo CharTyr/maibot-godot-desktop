@@ -29,6 +29,8 @@ const DISK_CACHE_VER: int = 4
 const DISK_FLUSH_DEBOUNCE_SEC: float = 5.0
 const STUDIO_IDLE_TEARDOWN_SEC: float = 10.0
 const MAX_MEM_TEXTURES: int = 320
+# 2 MiB of 32×32 CPU tiles keeps a sequential 321-item view from rebaking on every pass.
+const MAX_VOLATILE_TILES: int = 512
 
 var db: IsleContentDBScript
 var catalog: ValleyCatalog
@@ -43,6 +45,8 @@ var _baking: bool = false
 var _bake_queue: Array[Dictionary] = [] # FIFO queue [{id, variant}]
 var _queued_keys: Dictionary = {}
 var _tex_lru: Array[String] = []
+var _volatile_tiles: Dictionary = {} # key -> PackedByteArray, never read back a GPU texture
+var _external: Dictionary = {} # weak references to evicted textures still in use by controls
 var _disk_loaded: bool = false
 var _disk_tiles: Dictionary = {} # key -> PackedByteArray (PNG bytes)
 var _disk_dirty: bool = false
@@ -65,6 +69,7 @@ func trim_for_low_memory() -> int:
 	var evicted := textures.size()
 	textures.clear()
 	_tex_lru.clear()
+	_volatile_tiles.clear()
 	if not _baking:
 		_bake_queue.clear()
 		_queued_keys.clear()
@@ -142,19 +147,66 @@ func _flush_disk_cache() -> void:
 	f.store_var({"ver": DISK_CACHE_VER, "tiles": _disk_tiles}, false)
 
 
+func _touch_texture(key: String) -> void:
+	if _tex_lru.is_empty() or _tex_lru.back() != key:
+		_tex_lru.erase(key)
+		_tex_lru.append(key)
+
+
+func _get_mem_texture(key: String) -> ImageTexture:
+	if textures.has(key):
+		_touch_texture(key)
+		return textures[key]
+	if _external.has(key):
+		var held := (_external[key] as WeakRef).get_ref() as ImageTexture
+		_external.erase(key)
+		if held != null:
+			_put_mem_texture(key, held)
+			return held
+	return null
+
+
+func _prune_external() -> void:
+	for key in _external.keys():
+		if (_external[key] as WeakRef).get_ref() == null:
+			_external.erase(key)
+
+
+func cache_stats() -> Dictionary:
+	_prune_external()
+	return {"textures": textures.size(), "external_only": _external.size(),
+		"volatile_tiles": _volatile_tiles.size(), "disk_tiles": _disk_tiles.size()}
+
+
 func _put_mem_texture(key: String, tex: ImageTexture) -> void:
 	textures[key] = tex
-	var idx := _tex_lru.find(key)
-	if idx >= 0:
-		_tex_lru.remove_at(idx)
-	_tex_lru.append(key)
+	_external.erase(key)
+	_touch_texture(key)
 	while _tex_lru.size() > MAX_MEM_TEXTURES:
 		var old_k: String = _tex_lru.pop_front()
-		if _disk_tiles.has(old_k):
-			textures.erase(old_k)
+		var ref: WeakRef = weakref(textures[old_k])
+		textures.erase(old_k)
+		if ref.get_ref() != null:
+			_external[old_k] = ref
+			if _external.size() % 32 == 0:
+				_prune_external()
 
 
-func _restore_from_disk_cache(key: String) -> Texture2D:
+func _build_sprite(item_id: String, variant: String, key: String) -> ImageTexture:
+	# The baker owns UI-only variants. The world sprite cache would keep them alive after eviction.
+	var tex := IsleCritterSpriteForgeScript.build_critter_texture(item_id, db, variant, {}, 0, false)
+	_put_mem_texture(key, tex)
+	return tex
+
+
+func _restore_tile(key: String) -> ImageTexture:
+	if _volatile_tiles.has(key):
+		var raw: PackedByteArray = _volatile_tiles[key]
+		_volatile_tiles.erase(key)
+		_volatile_tiles[key] = raw
+		var restored := ImageTexture.create_from_image(Image.create_from_data(TILE_PX, TILE_PX, false, Image.FORMAT_RGBA8, raw))
+		_put_mem_texture(key, restored)
+		return restored
 	_ensure_disk_cache_loaded()
 	if not _disk_tiles.has(key):
 		return null
@@ -185,7 +237,12 @@ func _store_baked_tile(key: String, outlined: Image) -> void:
 	if outlined == null or outlined.is_empty():
 		return
 	_put_mem_texture(key, ImageTexture.create_from_image(outlined))
-	if _persist_enabled:
+	if not _persist_enabled:
+		_volatile_tiles.erase(key)
+		_volatile_tiles[key] = outlined.get_data()
+		if _volatile_tiles.size() > MAX_VOLATILE_TILES:
+			_volatile_tiles.erase(_volatile_tiles.keys()[0])
+	else:
 		_ensure_disk_cache_loaded()
 		var png_bytes := outlined.save_png_to_buffer()
 		if not png_bytes.is_empty():
@@ -199,13 +256,12 @@ func get_thumb(item_id: String, variant: String = "") -> Texture2D:
 		return null
 	var clean_v := variant.strip_edges()
 	var key := ("%s|%s" % [item_id, clean_v]) if not clean_v.is_empty() else item_id
-	if textures.has(key):
-		return textures[key] as Texture2D
+	var hit := _get_mem_texture(key)
+	if hit != null:
+		return hit
 	if IsleCritterSpriteForgeScript.is_2d_character_asset(item_id, db):
-		var t2d: ImageTexture = IsleCritterSpriteForgeScript.build_critter_texture(item_id, db, clean_v)
-		textures[key] = t2d
-		return t2d
-	var cached_tex := _restore_from_disk_cache(key)
+		return _build_sprite(item_id, clean_v, key)
+	var cached_tex := _restore_tile(key)
 	if cached_tex != null:
 		return cached_tex
 	if DisplayServer.get_name() == "headless":
@@ -215,7 +271,7 @@ func get_thumb(item_id: String, variant: String = "") -> Texture2D:
 			var img_h := IsleCritterSpriteForgeScript.render_handheld_tool_image(hpid, paint_r)
 			if img_h != null and not img_h.is_empty():
 				var th := ImageTexture.create_from_image(img_h)
-				textures[key] = th
+				_put_mem_texture(key, th)
 				return th
 		return null
 	if db != null:
@@ -245,13 +301,13 @@ func _enqueue_bake(item_id: String, variant: String, front: bool) -> void:
 		return
 	var clean_v := variant.strip_edges()
 	var key := ("%s|%s" % [item_id, clean_v]) if not clean_v.is_empty() else item_id
-	if textures.has(key):
+	if _get_mem_texture(key) != null:
 		return
 	if IsleCritterSpriteForgeScript.is_2d_character_asset(item_id, db):
-		textures[key] = IsleCritterSpriteForgeScript.build_critter_texture(item_id, db, clean_v)
+		_build_sprite(item_id, clean_v, key)
 		thumbnails_ready.emit()
 		return
-	if _restore_from_disk_cache(key) != null:
+	if _restore_tile(key) != null:
 		thumbnails_ready.emit()
 		return
 	if _queued_keys.has(key):
@@ -301,7 +357,7 @@ func _pop_micro_batch() -> Array[Dictionary]:
 		var rk := String(req.get("key", ""))
 		_queued_keys.erase(rk)
 		if not rk.is_empty() and not textures.has(rk):
-			if _restore_from_disk_cache(rk) == null:
+			if _restore_tile(rk) == null:
 				batch.append(req)
 			else:
 				restored_any = true
@@ -356,7 +412,7 @@ func bake_variant_async(item_id: String, variant: String) -> void:
 		return
 	var clean_v := variant.strip_edges()
 	var vk := "%s|%s" % [item_id, clean_v]
-	if textures.has(vk) or _restore_from_disk_cache(vk) != null:
+	if _get_mem_texture(vk) != null or _restore_tile(vk) != null:
 		return
 	if _baking:
 		queue_bake_item(item_id, clean_v)
@@ -443,8 +499,8 @@ func bake_all_async() -> void:
 		if textures.has(ks):
 			continue
 		if IsleCritterSpriteForgeScript.is_2d_character_asset(ks, db):
-			textures[ks] = IsleCritterSpriteForgeScript.build_critter_texture(ks, db, "")
-		elif _restore_from_disk_cache(ks) == null:
+			_build_sprite(ks, "", ks)
+		elif _restore_tile(ks) == null:
 			ids.append(ks)
 	for extra_cafe_id in [
 		"cafe_blend_tide",
@@ -456,7 +512,7 @@ func bake_all_async() -> void:
 		"cafe_takeout_citrus",
 		"cafe_takeout_mocha",
 	]:
-		if not textures.has(extra_cafe_id) and _restore_from_disk_cache(extra_cafe_id) == null and not ids.has(extra_cafe_id):
+		if not textures.has(extra_cafe_id) and _restore_tile(extra_cafe_id) == null and not ids.has(extra_cafe_id):
 			ids.append(extra_cafe_id)
 	if DisplayServer.get_name() == "headless":
 		is_ready = true

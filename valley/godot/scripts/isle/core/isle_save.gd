@@ -962,7 +962,7 @@ func slot_exists(slot_name: String) -> bool:
 
 func alloc_new_slot_id(prefix: String = "homestead") -> String:
 	for fixed_id in FIXED_SLOT_IDS:
-		if not slot_exists(fixed_id):
+		if not DirAccess.dir_exists_absolute(ProjectSettings.globalize_path(slot_dir(fixed_id))):
 			return fixed_id
 	return ""
 
@@ -1356,6 +1356,58 @@ static func _extract_world_ugc_hashes(world_d: Dictionary) -> Array[String]:
 	return out
 
 
+# Import and recovery must claim the directory before writing even the first sidecar.
+# A failed claim or an ambiguous rename never gives us permission to delete a slot.
+func _publish_new_slot(dst: String, world: Dictionary, blobs: Dictionary, origin: String) -> Dictionary:
+	return _with_slot_lock(dst, _publish_new_slot_locked.bind(dst, world, blobs, origin))
+
+
+func _publish_new_slot_locked(dst: String, world: Dictionary, blobs: Dictionary, origin: String) -> Dictionary:
+	var root_abs := ProjectSettings.globalize_path(root_dir)
+	var dst_abs := ProjectSettings.globalize_path(slot_dir(dst))
+	if DirAccess.make_dir_recursive_absolute(root_abs) != OK:
+		return {"ok": false, "reason": "mkdir_failed"}
+	var claim := DirAccess.make_dir_absolute(dst_abs)
+	if claim != OK:
+		var conflict := DirAccess.dir_exists_absolute(dst_abs)
+		return {"ok": false, "status": "rolled_back", "reason": "slot_busy" if conflict else "mkdir_failed", "slot": dst, "err": claim}
+	var result: Dictionary = {}
+	for h in blobs:
+		var written := write_blob_atomic(dst, h, blobs[h])
+		if not written.ok:
+			result = {"ok": false, "reason": "ugc_copy_failed" if origin == "recover_slot" else "import_ugc_write_failed", "hash": h, "detail": written}
+			break
+	if result.is_empty():
+		world["world_id"] = "isle_%s_%d" % [dst, int(world.get("world_seed", 20260501))]
+		result = _save_slot_locked(dst, world, 1, 0)
+	if result.ok:
+		set_last_active_slot(dst)
+		sync_web_idbfs(origin)
+		return result
+	result["slot"] = dst
+	result["operation"] = origin
+	if result.get("status", "") == "commit_unknown" or slot_exists(dst):
+		push_error("IsleSave %s %s retained after publication: %s" % [origin, dst, result])
+		return result
+
+	# Only the new directory and its unpublished files belong to this operation.
+	# Never recurse into an unexpected child or touch the slot index on failure.
+	for h in blobs:
+		var path := ugc_blob_path(dst, h)
+		if not path.is_empty() and FileAccess.file_exists(path):
+			var err := DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
+			if err != OK:
+				result["cleanup_error"] = err
+	for folder in [ProjectSettings.globalize_path(ugc_dir(dst)), dst_abs]:
+		if DirAccess.dir_exists_absolute(folder):
+			var err := DirAccess.remove_absolute(folder)
+			if err != OK:
+				result["cleanup_error"] = err
+	if result.has("cleanup_error"):
+		push_error("IsleSave unpublished files retained: %s" % result)
+	return result
+
+
 func recover_slot_from_backup(slot_name: String, target_slot: String = "") -> Dictionary:
 	## Promotes a backup-recoverable slot into a brand-new writable homestead slot WITHOUT touching or overwriting
 	## the corrupted primary file on disk (preserving forensic zero-overwrite safety + copying all UGC blueprints!).
@@ -1388,27 +1440,22 @@ func recover_slot_from_backup(slot_name: String, target_slot: String = "") -> Di
 			push_warning("IsleSave.recover_slot_from_backup: missing/corrupt non-critical UGC blob %s in %s (%s); continuing recovery" % [h, src, String(blob_r.get("reason", ""))])
 			missing_ugc_hashes.append(h)
 			continue
-		var blob_data: Dictionary = blob_r["data"] as Dictionary
-		var wb_r := write_blob_atomic(dst, h, blob_data)
-		if not bool(wb_r.get("ok", false)):
-			delete_slot(dst)
-			return {"ok": false, "reason": "ugc_copy_failed", "hash": h}
-		copied_blobs[h] = blob_data
+		copied_blobs[h] = blob_r["data"]
 
-	# Also persist an immutable forensic archive copy under recovery_dir (including available UGC blobs)
-	var rec_id := "%s_%d" % [_sanitize_slot(src), int(Time.get_unix_time_from_system())]
-	var rec_store: Variant = get_script().new(recovery_dir, recovery_dir)
-	for rec_h in copied_blobs.keys():
-		rec_store.write_blob_atomic(rec_id, String(rec_h), copied_blobs[rec_h] as Dictionary)
-	rec_store.save_slot_atomic(rec_id, world_d, 1)
+	# Preserve the source world ID in the forensic copy before publishing the new ID.
+	var rec_id := "%s_%d_%d" % [src, int(Time.get_unix_time_from_system()), Time.get_ticks_usec()]
+	var rec_store := IsleSave.new(recovery_dir, recovery_dir)
+	for rec_h in copied_blobs:
+		var archived := rec_store.write_blob_atomic(rec_id, rec_h, copied_blobs[rec_h])
+		if not archived.ok:
+			return {"ok": false, "reason": "recovery_archive_blob_failed", "detail": archived}
+	var archive := rec_store.save_slot_atomic(rec_id, world_d, 1, 0)
+	if not archive.ok:
+		return {"ok": false, "reason": "recovery_archive_failed", "detail": archive}
 
-	world_d["world_id"] = "isle_%s_%d" % [dst, int(world_d.get("world_seed", 20260501))]
-	var s_res := save_slot_atomic(dst, world_d, 1, 0)
-	if not bool(s_res.get("ok", false)):
-		delete_slot(dst)
+	var s_res := _publish_new_slot(dst, world_d, copied_blobs, "recover_slot")
+	if not s_res.ok:
 		return s_res
-	set_last_active_slot(dst)
-	sync_web_idbfs("recover_slot")
 	return {
 		"ok": true,
 		"source_slot": src,
@@ -1600,21 +1647,10 @@ func _import_validated_bundle(chk: Dictionary, target_slot: String = "") -> Dict
 		return {"ok": false, "reason": "slots_full"}
 
 	var blobs: Dictionary = chk["ugc_blobs"] as Dictionary
-	for hk in blobs.keys():
-		var ch := String(hk).strip_edges().to_lower()
-		var wb_r := write_blob_atomic(dst, ch, blobs[hk] as Dictionary)
-		if not bool(wb_r.get("ok", false)):
-			delete_slot(dst)
-			return {"ok": false, "reason": "import_ugc_write_failed", "hash": ch}
-
 	var world_d: Dictionary = (chk["world"] as Dictionary).duplicate(true)
-	world_d["world_id"] = "isle_%s_%d" % [dst, int(world_d.get("world_seed", 20260501))]
-	var s_res := save_slot_atomic(dst, world_d, 1, 0)
-	if not bool(s_res.get("ok", false)):
-		delete_slot(dst)
+	var s_res := _publish_new_slot(dst, world_d, blobs, "import_slot")
+	if not s_res.ok:
 		return s_res
-	set_last_active_slot(dst)
-	sync_web_idbfs("import_slot")
 	return {
 		"ok": true,
 		"slot_id": dst,

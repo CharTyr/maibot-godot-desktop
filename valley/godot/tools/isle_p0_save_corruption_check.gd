@@ -35,6 +35,22 @@ var _failures: Array[String] = []
 var _tmp_dirs: Array[String] = []
 
 
+class _RacingStore extends IsleSaveScript:
+	var competing_world: Dictionary
+	var competing_blob: Dictionary
+	var winner_committed := false
+
+	func _with_slot_lock(slot_name: String, operation: Callable) -> Dictionary:
+		if not winner_committed:
+			var other := IsleSaveScript.new(root_dir)
+			var h := IsleSaveScript.canonical_checksum(competing_blob)
+			var blob := other.write_blob_atomic(slot_name, h, competing_blob)
+			var save := other.save_slot_atomic(slot_name, competing_world, 1, 0)
+			winner_committed = blob.ok and save.ok
+			other.set_last_active_slot(slot_name)
+		return super._with_slot_lock(slot_name, operation)
+
+
 class _CounterModule extends RefCounted:
 	var counter: int = 0
 	var note: String = ""
@@ -224,6 +240,7 @@ func _test_save_atomic_bak_and_bundles() -> void:
 	_assert(bool(imp_ok.get("ok", false)) and int(imp_ok.get("ugc_count", 0)) == 1, "1.13 Cross-store bundle import succeeds", imp_ok)
 	var blob_ver: Dictionary = store_b.read_blob_verified("slot_imp", bp_hash)
 	_assert(bool(blob_ver.get("ok", false)), "1.14 Imported UGC sidecar passes SHA-256 verification", blob_ver)
+	_test_new_slot_ownership(bundle_p, bp_hash)
 
 	# Path traversal rejection on UGC sidecar read [S1-P1-03]
 	var trav_r: Dictionary = store_b.read_blob_verified("slot_imp", "../isle")
@@ -256,6 +273,35 @@ func _test_save_atomic_bak_and_bundles() -> void:
 	tf2.close()
 	var chk_inner: Dictionary = store_b.inspect_bundle_file(tam_inner_path)
 	_assert(not bool(chk_inner.get("ok", true)) and String(chk_inner.get("reason", "")) == "ugc_blob_hash_mismatch", "1.18 Tampered inner UGC blob rejected by SHA-256 check", chk_inner)
+
+
+func _test_new_slot_ownership(bundle: String, imported_hash: String) -> void:
+	for recovery in [false, true]:
+		var label := "recovery" if recovery else "import"
+		var base := _make_tmp_dir(label)
+		var store := _RacingStore.new(base, base + "/archive")
+		var source := IsleSaveScript.new(base)
+		if recovery:
+			_assert(source.import_slot_bundle(bundle, "slot_1").ok, "Recovery source imported")
+			var src := source.open_slot("slot_1")
+			_assert(source.save_slot_atomic("slot_1", src.world, 2, 1).ok, "Recovery backup created")
+		store.competing_blob = {"name": "winner"}
+		var h := IsleSaveScript.canonical_checksum(store.competing_blob)
+		store.competing_world = _make_minimal_world("winner", 9, h)
+		var lost := store.recover_slot_from_backup("slot_1", "slot_2") if recovery else store.import_slot_bundle(bundle, "slot_2")
+		_assert(store.winner_committed and not lost.ok, label + " detects concurrent claim", lost)
+		var winner := source.open_slot("slot_2")
+		_assert(winner.ok and winner.world.get("world_id") == store.competing_world.world_id, label + " preserves committed winner")
+		_assert(source.get_last_active_slot() == "slot_2" and source.read_blob_verified("slot_2", h).ok, label + " preserves index and UGC")
+		_assert(not FileAccess.file_exists(source.ugc_blob_path("slot_2", imported_hash)), label + " never writes into competing slot")
+		store._test_fail_before_rename = true
+		var failed := store.recover_slot_from_backup("slot_1", "slot_3") if recovery else store.import_slot_bundle(bundle, "slot_3")
+		_assert(not failed.ok and not DirAccess.dir_exists_absolute(store.slot_dir("slot_3")), label + " removes own unpublished files")
+		store._test_fail_before_rename = false
+		store._test_fail_after_rename_readback = true
+		var pending := store.recover_slot_from_backup("slot_1", "slot_3") if recovery else store.import_slot_bundle(bundle, "slot_3")
+		_assert(pending.get("status") == "commit_unknown" and source.slot_exists("slot_3") and source.open_slot("slot_3").ok, label + " retains uncertain primary", pending)
+		_assert(source.read_blob_verified("slot_3", imported_hash).ok and source.get_last_active_slot() == "slot_2", label + " retains uncertain UGC without changing index")
 
 
 func _test_session_flush_dirty_preservation() -> void:

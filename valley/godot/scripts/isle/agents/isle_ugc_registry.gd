@@ -60,6 +60,9 @@ var exhibition: Dictionary = _default_exhibition_dict()
 var reserved_gift_slots: Callable
 var tabletop_boxes: Dictionary = {} # box_id -> {box_id, title, summary, box_version, manifest_hash, box_version_hash, appearance_bp_hash, appearance_blob_stored, sketch_bundle_hashes, layout_bundle_hashes, source_manifest_hash, license, lineage, ownership, can_edit, gifted_by_fp, gifted_by_name, updated_day}
 var _mem_blobs: Dictionary = {} # bp_hash -> Dictionary (used in volatile mode & RAM cache)
+var _retired_blobs: Dictionary = {} # Recheck only replaced versions and newly staged table bundles.
+var _session_ref: WeakRef
+var _miles_ref: WeakRef
 var _registered_in_catalog: Dictionary = {} # item_id -> true
 var _registered_bp_hashes: Dictionary = {} # item_id -> bp_hash (or "__quarantined__")
 var _read_only_guard: bool = false
@@ -170,6 +173,7 @@ func reset_fresh(_seed: int = 0) -> void:
 	exhibition = _default_exhibition_dict()
 	tabletop_boxes.clear()
 	_mem_blobs.clear()
+	_retired_blobs.clear()
 	_registered_in_catalog.clear()
 	_registered_bp_hashes.clear()
 	_import_errors.clear()
@@ -919,9 +923,10 @@ func get_creator_item_ids(creator_id: String) -> Array[String]:
 func write_blueprint_side_file(bp_hash: String, bp_dict: Dictionary) -> Dictionary:
 	if _read_only_guard:
 		return {"ok": false, "reason": "read_only_session"}
-	_mem_blobs[bp_hash] = bp_dict.duplicate(true)
 	if is_volatile or save_store == null:
+		_mem_blobs[bp_hash] = bp_dict.duplicate(true)
 		return {"ok": true, "volatile": true}
+	# Only verified disk content enters RAM through _read_blob_local.
 	return save_store.write_blob_atomic(slot_name, bp_hash, bp_dict)
 
 
@@ -1129,15 +1134,55 @@ func collect_all_referenced_blob_hashes() -> Dictionary:
 	})
 
 
+func bind_blob_lifetime(session: IsleSession, miles: IsleNookMiles) -> void:
+	_session_ref = weakref(session)
+	_miles_ref = weakref(miles)
+	session.event_bus.transaction_applied.connect(_release_retired_blobs.unbind(3))
+	session.world_rolled_back.connect(_release_retired_blobs)
+	session.world_imported.connect(_release_retired_blobs)
+
+
+func _release_retired_blobs() -> void:
+	if _retired_blobs.is_empty():
+		return
+	# Saved backups and exports own disk files or independent copies. Only RAM is retired here.
+	var current := collect_all_referenced_blob_hashes()
+	var pending: Dictionary = {}
+	var miles := _miles_ref.get_ref() as IsleNookMiles if _miles_ref != null else null
+	if miles != null:
+		IsleSaveScript._collect_nook_miles_pending_tabletop_hashes({"pending_tabletop_gifts": miles.pending_tabletop_gifts}, pending)
+	for h in _retired_blobs.keys():
+		if not current.has(h):
+			if pending.has(h):
+				continue
+			_mem_blobs.erase(h)
+		_retired_blobs.erase(h)
+
+
+func _publish_tabletop_meta(id: String, meta: Dictionary) -> void:
+	if tabletop_boxes.has(id):
+		IsleSaveScript._collect_ugc_registry_hashes({"tabletop_boxes": {id: tabletop_boxes[id]}}, _retired_blobs)
+	tabletop_boxes[id] = meta
+	var session := _session_ref.get_ref() as IsleSession if _session_ref != null else null
+	if session == null or not session.is_in_transaction():
+		_release_retired_blobs()
+
+
 func _write_tabletop_blobs(blobs: Dictionary) -> Dictionary:
 	for hk in blobs.keys():
 		var h := String(hk).strip_edges().to_lower()
 		var bv: Variant = blobs[hk]
 		if not (bv is Dictionary):
 			return {"ok": false, "reason": "invalid_blob_payload", "hash": h}
-		var wr := write_blueprint_side_file(h, bv as Dictionary)
+	if _read_only_guard:
+		return {"ok": false, "reason": "read_only_session"}
+	for hk in blobs.keys():
+		var h := String(hk).strip_edges().to_lower()
+		var wr := write_blueprint_side_file(h, blobs[hk] as Dictionary)
 		if not bool(wr.get("ok", false)):
 			return {"ok": false, "reason": "blob_write_failed", "hash": h, "detail": wr}
+		if is_volatile or save_store == null:
+			_retired_blobs[h] = true
 	return {"ok": true}
 
 
@@ -1323,7 +1368,7 @@ func register_tabletop_box(
 	if not bool(wr.get("ok", false)):
 		return wr
 
-	tabletop_boxes[bid] = _make_tabletop_box_meta(manifest, m_hash, "authored", true, day_key, src_h, "", "", app_stored)
+	_publish_tabletop_meta(bid, _make_tabletop_box_meta(manifest, m_hash, "authored", true, day_key, src_h, "", "", app_stored))
 	return {"ok": true, "box_id": bid, "manifest_hash": m_hash, "blob_count": blobs.size()}
 
 
@@ -1377,7 +1422,7 @@ func update_tabletop_box(
 	if not bool(wr.get("ok", false)):
 		return wr
 
-	tabletop_boxes[clean_id] = _make_tabletop_box_meta(
+	var updated := _make_tabletop_box_meta(
 		manifest,
 		m_hash,
 		String(existing.get("ownership", "authored")),
@@ -1388,6 +1433,7 @@ func update_tabletop_box(
 		String(existing.get("gifted_by_name", "")),
 		app_stored
 	)
+	_publish_tabletop_meta(clean_id, updated)
 	return {"ok": true, "box_id": clean_id, "box_version": next_ver, "manifest_hash": m_hash}
 
 
@@ -1452,7 +1498,7 @@ func copy_tabletop_box(
 	var is_same_author := (not actor_fp.strip_edges().is_empty()) and (String(lin.get("current_author_fp", "")) == actor_fp.strip_edges())
 	var meta := _make_tabletop_box_meta(sealed, m_hash, "copied", is_same_author, day_key, preserved_src_h, "", "", app_stored)
 	meta["box_id"] = clean_new_id
-	tabletop_boxes[clean_new_id] = meta
+	_publish_tabletop_meta(clean_new_id, meta)
 	return {"ok": true, "box_id": clean_new_id, "manifest_hash": m_hash, "license": String(sealed["license"]), "can_edit": is_same_author}
 
 
@@ -1519,7 +1565,7 @@ func remix_tabletop_box(
 	if not bool(wr.get("ok", false)):
 		return wr
 
-	tabletop_boxes[child_id] = _make_tabletop_box_meta(child_manifest, m_hash, "remixed", true, day_key, parent_hash, "", "", app_stored)
+	_publish_tabletop_meta(child_id, _make_tabletop_box_meta(child_manifest, m_hash, "remixed", true, day_key, parent_hash, "", "", app_stored))
 	return {
 		"ok": true,
 		"box_id": child_id,
@@ -1582,7 +1628,7 @@ func receive_gifted_tabletop_box(
 	var meta := _make_tabletop_box_meta(sealed, m_hash, "gifted", false, day_key, preserved_src_h, giver_fp, giver_name, app_stored)
 	meta["box_id"] = local_id
 	meta["physical_transferred"] = false
-	tabletop_boxes[local_id] = meta
+	_publish_tabletop_meta(local_id, meta)
 	return {
 		"ok": true,
 		"box_id": local_id,
@@ -1624,8 +1670,8 @@ func ensure_starter_tidebridge_box(day_key: int = 0) -> Dictionary:
 	var wr := _write_tabletop_blobs(blobs)
 	if not bool(wr.get("ok", false)):
 		return wr
-	if not already:
-		tabletop_boxes[bid] = _make_tabletop_box_meta(manifest, m_hash, "builtin", false, day_key, "", "", "", true)
+	var meta := tabletop_boxes[bid] as Dictionary if already else _make_tabletop_box_meta(manifest, m_hash, "builtin", false, day_key, "", "", "", true)
+	_publish_tabletop_meta(bid, meta)
 	return {
 		"ok": true,
 		"box_id": bid,
@@ -1836,6 +1882,8 @@ func to_dict() -> Dictionary:
 
 
 func from_dict(d: Dictionary) -> void:
+	if is_volatile or save_store == null:
+		_retired_blobs.merge(collect_all_referenced_blob_hashes())
 	defs.clear()
 	daily_counts.clear()
 	sketch_cap = MAX_SKETCHES_PER_ISLAND
@@ -1971,13 +2019,11 @@ func from_dict(d: Dictionary) -> void:
 					_import_errors.append("invalid_tabletop_box_entry")
 		else:
 			_import_errors.append("invalid_tabletop_boxes_type")
-	if not is_volatile:
+	if not is_volatile and save_store != null:
 		_mem_blobs.clear()
-	else:
-		var keep_hashes := collect_all_referenced_blob_hashes()
-		for hk in _mem_blobs.keys():
-			if not keep_hashes.has(hk):
-				_mem_blobs.erase(hk)
+	elif _session_ref == null:
+		_release_retired_blobs()
+	# Bound sessions restore pending gifts after the registry. Wait for the root signal.
 	# Register validated boxes before pockets sanitize unknown item IDs on load or rollback.
 	if validate_state().is_empty():
 		sync_all_to_runtime(false)

@@ -82,6 +82,7 @@ func _run_all() -> void:
 	_test_schema_and_tidebridge_bundles()
 	_test_incremental_packing_parity_and_boundaries()
 	_test_licensing_remix_lineage_and_gifts()
+	_test_blob_lifetime()
 	_test_parity_fixtures()
 	_test_tidebridge_four_combos_and_sim()
 	_test_world_bridge_lifecycle()
@@ -556,6 +557,68 @@ func _test_licensing_remix_lineage_and_gifts() -> void:
 # ==============================================================================
 # 3. Cross-Engine Golden Replay Fixtures (7 Cases)
 # ==============================================================================
+func _test_blob_lifetime() -> void:
+	var pack := Starter.load_tidebridge_packed()
+	var draft := (pack.manifest as Dictionary).duplicate(true)
+	draft.erase("lineage")
+	draft.box_id = "box_ram"
+	draft.license = "play_only"
+	var author := "hb_aaaa111111111111"
+	var reg := IsleUgcRegistryScript.new()
+	reg.setup(null, null, null, "mem_lic", true)
+	var registered := reg.register_tabletop_box(draft, author, "作者", 1, pack.blobs)
+	_assert(registered.ok, "2B Register in-memory box")
+	var exported := reg.get_tabletop_box_bundle_set("box_ram")
+	var sizes := []
+	var peak := 0
+	for i in 101:
+		if i > 0:
+			var result := reg.update_tabletop_box("box_ram", draft, author, i)
+			if not result.ok:
+				_assert(false, "2B Unexpected update rejection", result)
+				return
+		peak = maxi(peak, reg._mem_blobs.size())
+		if i in [0, 1, 10, 50, 100]:
+			sizes.append([i, reg._mem_blobs.size(), JSON.stringify(reg._mem_blobs).to_utf8_buffer().size()])
+	print("  [PERF] tabletop updates, blobs, JSON bytes ", sizes)
+	_assert(peak == reg.collect_all_referenced_blob_hashes().size(), "2B 100 updates retain only live blobs", sizes)
+	_assert(Schema.assemble_box_from_bundles(exported.manifest, exported.blobs).ok, "2B Export retains independent old version")
+	var session := IsleSession.new(null, IsleEventBus.new())
+	session.volatile_mode = true
+	var miles := IsleNookMiles.new()
+	miles.setup(IsleContentDB.new())
+	var k := IsleKernelScript.new()
+	session.register_module("ugc_registry", k._wrap_module(reg))
+	session.register_module("nook_miles", k._wrap_module(miles))
+	reg.bind_blob_lifetime(session, miles)
+	var current := reg.get_tabletop_box_bundle_set("box_ram")
+	var pending_hash := String(current.manifest_hash)
+	miles.upsert_pending_tabletop_gift("drop_a", {"box_ref": current.meta})
+	var update := func() -> Dictionary:
+		return reg.update_tabletop_box("box_ram", draft, author, 102)
+	var changed := session.commit_op("player", "update", update)
+	_assert(changed.ok and reg._mem_blobs.has(pending_hash), "2B Pending gift pins retired manifest", changed)
+	if not changed.ok:
+		k.free()
+		return
+	var snapshot := reg.to_dict()
+	var failed := session.commit_op("player", "reject_outer", func() -> Dictionary:
+		miles.remove_pending_tabletop_gift("drop_a")
+		var nested := session.commit_op("player", "inner_update", update)
+		_assert(nested.ok and reg._mem_blobs.has(changed.manifest_hash), "2B Rollback version retained until root commit")
+		return {"ok": false, "reason": "injected_failure"}
+	)
+	_assert(failed.status == "rolled_back" and reg.to_dict() == snapshot and reg._mem_blobs.size() == peak + 1
+		and reg._mem_blobs.has(pending_hash) and not miles.get_pending_tabletop_gift("drop_a").is_empty()
+		and reg.get_tabletop_box_bundle_set("box_ram").ok, "2B Rollback restores current and pending versions only")
+	var done := session.commit_op("player", "finish_gift", func() -> Dictionary:
+		miles.remove_pending_tabletop_gift("drop_a")
+		return {"ok": true}
+	)
+	_assert(done.ok and not reg._mem_blobs.has(pending_hash) and reg._mem_blobs.size() == peak, "2B Gift completion releases last reference")
+	k.free()
+
+
 func _test_parity_fixtures() -> void:
 	print("-- 3. Golden parity fixtures (valley/tools/tabletop_parity_fixtures.json) --")
 	var proj_abs := ProjectSettings.globalize_path("res://").trim_suffix("/")
@@ -1197,6 +1260,14 @@ func _test_remix_parent_v1_v2_orphan_sweep_and_export_import() -> void:
 	var h_v2 := String(upd_p2.get("manifest_hash", ""))
 	_assert(bool(upd_p2.get("ok", false)) and h_v2 != h_v1, "7.6 Parent box upgraded from V1 to V2 (new hash)", [h_v1, h_v2])
 
+	k.save_store._test_fail_before_rename = true
+	var rejected: Dictionary = k.session.commit_op("player", "fail_parent_v3", func() -> Dictionary:
+		return k.ugc_registry.update_tabletop_box("box_parent_evo", parent_v2, author_a, 5)
+	)
+	k.save_store._test_fail_before_rename = false
+	var restored := k.ugc_registry.get_tabletop_box_bundle_set("box_parent_evo")
+	_assert(rejected.status == "rolled_back" and restored.ok and restored.manifest_hash == h_v2,
+		"7.6b Failed disk write restores the prior box and its verified bundles", rejected)
 	# Two full save rotations so BOTH primary AND .bak have parent at V2!
 	var sv_rot1: Dictionary = k.manual_save_now()
 	var sv_rot2: Dictionary = k.manual_save_now()

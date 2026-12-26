@@ -73,6 +73,10 @@ func get_module(key: String) -> Object:
 	return _modules.get(key, null) as Object
 
 
+func is_in_transaction() -> bool:
+	return _tx_depth > 0
+
+
 func alloc_id(prefix: String = "id") -> String:
 	var seq := next_seq
 	next_seq += 1

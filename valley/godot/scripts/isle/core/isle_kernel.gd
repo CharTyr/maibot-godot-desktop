@@ -778,6 +778,7 @@ func boot(p_game: Node, args: PackedStringArray = PackedStringArray(), p_custom_
 	tool_ring = IsleToolRingScript.new()
 	nook_miles = IsleNookMilesScript.new()
 	nook_miles.setup(db)
+	ugc_registry.bind_blob_lifetime(session, nook_miles)
 	trees = IsleTreesScript.new()
 	trees.setup(db, tile_map, pockets, wallet, stamina, nook_miles)
 	diy = IsleDiyScript.new()

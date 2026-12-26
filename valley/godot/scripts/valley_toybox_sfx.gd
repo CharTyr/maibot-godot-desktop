@@ -34,29 +34,49 @@ const INTERACTION_SOUNDS := {
 }
 
 const SAMPLE_RATE: int = 44100
-# Mono PCM16, equal-length takes within each bank. Each pair is left then right.
+const FSTEP_MAGIC_B0: int = 0x4D # 'M'
+const FSTEP_MAGIC_B1: int = 0x56 # 'V'
+const FSTEP_MAGIC_B2: int = 0x46 # 'F'
+const FSTEP_MAGIC_B3: int = 0x53 # 'S'
+const FSTEP_VERSION: int = 1
+const FSTEP_FLAG_PLANAR_BYTES: int = 1
+const FSTEP_HEADER_BYTES: int = 20
+const FSTEP_INDEX_ENTRY_BYTES: int = 8
+const FOOTSTEP_CACHE_MAX_TAKES: int = 112 # ~2.0 MiB ceiling for decoded footstep PCM16 takes
+
+# Mono PCM16, equal-length takes within each bank, stored losslessly as per-take
+# 16-bit delta + Zstd MVFS v1 containers (.fstep) and lazily decoded per take.
 const FOOTSTEP_BANKS := {
-	"grass": preload("res://assets/footsteps/grass.wav"),
-	"dirt": preload("res://assets/footsteps/dirt.wav"),
-	"sand": preload("res://assets/footsteps/sand.wav"),
-	"wet_sand": preload("res://assets/footsteps/wet_sand.wav"),
-	"stone": preload("res://assets/footsteps/stone.wav"),
-	"brick": preload("res://assets/footsteps/brick.wav"),
-	"wood": preload("res://assets/footsteps/wood.wav"),
-	"dock_wood": preload("res://assets/footsteps/dock_wood.wav"),
-	"rug": preload("res://assets/footsteps/rug.wav"),
-	"mat": preload("res://assets/footsteps/mat.wav"),
-	"tile": preload("res://assets/footsteps/tile.wav"),
-	"snow": preload("res://assets/footsteps/snow.wav"),
-	"swim": preload("res://assets/footsteps/swim.wav"),
+	"grass": "res://assets/footsteps/grass.fstep",
+	"dirt": "res://assets/footsteps/dirt.fstep",
+	"sand": "res://assets/footsteps/sand.fstep",
+	"wet_sand": "res://assets/footsteps/wet_sand.fstep",
+	"stone": "res://assets/footsteps/stone.fstep",
+	"brick": "res://assets/footsteps/brick.fstep",
+	"wood": "res://assets/footsteps/wood.fstep",
+	"dock_wood": "res://assets/footsteps/dock_wood.fstep",
+	"rug": "res://assets/footsteps/rug.fstep",
+	"mat": "res://assets/footsteps/mat.fstep",
+	"tile": "res://assets/footsteps/tile.fstep",
+	"snow": "res://assets/footsteps/snow.fstep",
+	"swim": "res://assets/footsteps/swim.fstep",
 }
-const WATER_FILM := preload("res://assets/footsteps/water_film.wav")
-const FOLIAGE := preload("res://assets/footsteps/foliage.wav")
+const WATER_FILM: String = "res://assets/footsteps/water_film.fstep"
+const FOLIAGE: String = "res://assets/footsteps/foliage.fstep"
+const OVERLAY_BANKS := {
+	"water_film": WATER_FILM,
+	"foliage": FOLIAGE,
+}
 const SURFACE_TAKES := 16
 const OVERLAY_TAKES := 8
 const GAIT_START := {"walk": 0, "run": 8, "sneak": 12}
 const RUN_THRESHOLD := 0.65 # IsleMotor caps walking at 0.48 and island autonomy at 0.44.
 static var _next_step_pair: Dictionary = {}
+
+
+class _FootstepPrewarmMailbox extends RefCounted:
+	var mutex: Mutex = Mutex.new()
+	var ready_pcm: Dictionary = {} # cache_key -> PackedByteArray
 
 # Warm felt-kalimba C4–E5 pentatonic scale (1 octave lower than piercing C5–E6)
 const PENTATONIC_HZ: Array[float] = [
@@ -95,6 +115,11 @@ const _GYROID_ROOT_HZ := {
 }
 
 static var _wav_cache: Dictionary = {}
+static var _fstep_index_cache: Dictionary = {} # path -> Dictionary header/index table
+static var _footstep_wav_lru: Array[String] = [] # bounded LRU of footstep keys in _wav_cache
+static var _prewarm_mailbox: _FootstepPrewarmMailbox = null
+static var _prewarm_tasks: Dictionary = {} # path -> WorkerThreadPool task id (Desktop only)
+static var force_web_single_thread_for_test: bool = false
 static var _players: Array[AudioStreamPlayer] = []
 static var _footstep_players: Array[AudioStreamPlayer] = []
 static var _ring_idx: int = 0
@@ -254,22 +279,416 @@ static func play_footstep(surface: String, ctx: Node) -> void:
 	play_footstep_at(surface, Vector3.INF, ctx)
 
 
+static func _is_web_single_thread() -> bool:
+	return OS.has_feature("web") or force_web_single_thread_for_test
+
+
+static func _parse_fstep_header_from_file(fa: FileAccess, path: String) -> Dictionary:
+	if fa == null:
+		return {}
+	var file_len: int = fa.get_length()
+	if file_len < FSTEP_HEADER_BYTES:
+		push_error("ValleyToyboxSfx: truncated .fstep header in %s (%d B)" % [path, file_len])
+		return {}
+	fa.seek(0)
+	var hdr: PackedByteArray = fa.get_buffer(FSTEP_HEADER_BYTES)
+	if hdr.size() != FSTEP_HEADER_BYTES:
+		return {}
+	if hdr[0] != FSTEP_MAGIC_B0 or hdr[1] != FSTEP_MAGIC_B1 or hdr[2] != FSTEP_MAGIC_B2 or hdr[3] != FSTEP_MAGIC_B3:
+		push_error("ValleyToyboxSfx: invalid .fstep magic in %s" % path)
+		return {}
+	var version: int = hdr.decode_u16(4)
+	var flags: int = hdr.decode_u16(6)
+	var sample_rate: int = hdr.decode_u32(8)
+	var take_count: int = hdr.decode_u16(12)
+	var reserved: int = hdr.decode_u16(14)
+	var take_pcm_bytes: int = hdr.decode_u32(16)
+	if version != FSTEP_VERSION or (flags & ~FSTEP_FLAG_PLANAR_BYTES) != 0 or reserved != 0:
+		push_error("ValleyToyboxSfx: unsupported .fstep header in %s (v=%d flags=%d)" % [path, version, flags])
+		return {}
+	if sample_rate <= 0 or take_count <= 0 or take_count > 256 or take_pcm_bytes <= 0 or (take_pcm_bytes & 1) != 0:
+		push_error("ValleyToyboxSfx: invalid .fstep metadata in %s" % path)
+		return {}
+	var table_bytes: int = take_count * FSTEP_INDEX_ENTRY_BYTES
+	var table_end: int = FSTEP_HEADER_BYTES + table_bytes
+	if file_len < table_end:
+		push_error("ValleyToyboxSfx: truncated .fstep index table in %s" % path)
+		return {}
+	var tbl: PackedByteArray = fa.get_buffer(table_bytes)
+	if tbl.size() != table_bytes:
+		return {}
+	var offsets := PackedInt32Array()
+	var sizes := PackedInt32Array()
+	offsets.resize(take_count)
+	sizes.resize(take_count)
+	for t in range(take_count):
+		var off: int = tbl.decode_u32(t * FSTEP_INDEX_ENTRY_BYTES)
+		var comp_sz: int = tbl.decode_u32(t * FSTEP_INDEX_ENTRY_BYTES + 4)
+		if off < table_end or comp_sz <= 0 or off + comp_sz > file_len:
+			push_error("ValleyToyboxSfx: corrupt .fstep index entry %d in %s" % [t, path])
+			return {}
+		offsets[t] = off
+		sizes[t] = comp_sz
+	return {
+		"version": version,
+		"flags": flags,
+		"sample_rate": sample_rate,
+		"take_count": take_count,
+		"take_pcm_bytes": take_pcm_bytes,
+		"offsets": offsets,
+		"sizes": sizes,
+	}
+
+
+static func get_fstep_header(path: String) -> Dictionary:
+	if _fstep_index_cache.has(path):
+		return _fstep_index_cache[path] as Dictionary
+	var fa := FileAccess.open(path, FileAccess.READ)
+	if fa == null:
+		push_error("ValleyToyboxSfx: unable to open .fstep file %s" % path)
+		return {}
+	var info := _parse_fstep_header_from_file(fa, path)
+	fa.close()
+	if not info.is_empty():
+		_fstep_index_cache[path] = info
+	return info
+
+
+static func _decode_delta16_planar(buf: PackedByteArray) -> PackedByteArray:
+	var n_bytes: int = buf.size()
+	if n_bytes <= 0 or (n_bytes & 1) != 0:
+		return PackedByteArray()
+	var n_samples: int = n_bytes >> 1
+	var total_w: int = (n_samples + 3) >> 2
+	var pad_n: int = total_w << 2
+	var lo_b: PackedByteArray = buf.slice(0, n_samples)
+	var hi_b: PackedByteArray = buf.slice(n_samples, n_bytes)
+	if pad_n > n_samples:
+		lo_b.resize(pad_n)
+		hi_b.resize(pad_n)
+	var lo32: PackedInt32Array = lo_b.to_int32_array()
+	var hi32: PackedInt32Array = hi_b.to_int32_array()
+	var out64 := PackedInt64Array()
+	out64.resize(total_w)
+	var acc: int = 0
+	var j: int = 0
+	while j < total_w:
+		var lw: int = lo32[j]
+		var hw: int = hi32[j]
+		var s0: int = (acc + (lw & 0xFF) + ((hw & 0xFF) << 8)) & 0xFFFF
+		var s1: int = (s0 + ((lw >> 8) & 0xFF) + (hw & 0xFF00)) & 0xFFFF
+		var s2: int = (s1 + ((lw >> 16) & 0xFF) + ((hw >> 8) & 0xFF00)) & 0xFFFF
+		var s3: int = (s2 + ((lw >> 24) & 0xFF) + ((hw >> 16) & 0xFF00)) & 0xFFFF
+		out64[j] = s0 | (s1 << 16) | (s2 << 32) | (s3 << 48)
+		acc = s3
+		j += 1
+	var out: PackedByteArray = out64.to_byte_array()
+	if out.size() != n_bytes:
+		out.resize(n_bytes)
+	return out
+
+
+static func _decode_delta16_interleaved(buf: PackedByteArray) -> PackedByteArray:
+	var n_bytes: int = buf.size()
+	if n_bytes <= 0 or (n_bytes & 1) != 0:
+		return PackedByteArray()
+	var pad: int = (8 - (n_bytes & 7)) & 7
+	var work: PackedByteArray = buf
+	if pad > 0:
+		work = buf.duplicate()
+		work.resize(n_bytes + pad)
+	var i64: PackedInt64Array = work.to_int64_array()
+	var n64: int = i64.size()
+	var acc: int = 0
+	var j: int = 0
+	while j < n64:
+		var w: int = i64[j]
+		var s0: int = (acc + (w & 0xFFFF)) & 0xFFFF
+		var s1: int = (s0 + ((w >> 16) & 0xFFFF)) & 0xFFFF
+		var s2: int = (s1 + ((w >> 32) & 0xFFFF)) & 0xFFFF
+		var s3: int = (s2 + ((w >> 48) & 0xFFFF)) & 0xFFFF
+		i64[j] = s0 | (s1 << 16) | (s2 << 32) | (s3 << 48)
+		acc = s3
+		j += 1
+	var out: PackedByteArray = i64.to_byte_array()
+	if pad > 0:
+		out.resize(n_bytes)
+	return out
+
+
+static func _decode_fstep_take_from_open_file(fa: FileAccess, info: Dictionary, take: int) -> PackedByteArray:
+	var take_count: int = int(info.get("take_count", 0))
+	if take < 0 or take >= take_count:
+		return PackedByteArray()
+	var offsets: PackedInt32Array = info["offsets"]
+	var sizes: PackedInt32Array = info["sizes"]
+	var take_pcm_bytes: int = int(info["take_pcm_bytes"])
+	var flags: int = int(info["flags"])
+	fa.seek(offsets[take])
+	var comp: PackedByteArray = fa.get_buffer(sizes[take])
+	if comp.size() != sizes[take]:
+		return PackedByteArray()
+	var delta: PackedByteArray = comp.decompress(take_pcm_bytes, FileAccess.COMPRESSION_ZSTD)
+	if delta.size() != take_pcm_bytes:
+		push_error("ValleyToyboxSfx: Zstd decompress failed (got %d, expected %d)" % [delta.size(), take_pcm_bytes])
+		return PackedByteArray()
+	if (flags & FSTEP_FLAG_PLANAR_BYTES) != 0:
+		return _decode_delta16_planar(delta)
+	return _decode_delta16_interleaved(delta)
+
+
+static func decode_fstep_take_pcm(path: String, take: int) -> PackedByteArray:
+	var fa := FileAccess.open(path, FileAccess.READ)
+	if fa == null:
+		push_error("ValleyToyboxSfx: unable to open .fstep file %s" % path)
+		return PackedByteArray()
+	var info: Dictionary = _fstep_index_cache.get(path, {}) as Dictionary
+	if info.is_empty():
+		info = _parse_fstep_header_from_file(fa, path)
+		if info.is_empty():
+			fa.close()
+			return PackedByteArray()
+		_fstep_index_cache[path] = info
+	var pcm := _decode_fstep_take_from_open_file(fa, info, take)
+	fa.close()
+	return pcm
+
+
+static func decode_fstep_all_pcm(path: String) -> PackedByteArray:
+	var fa := FileAccess.open(path, FileAccess.READ)
+	if fa == null:
+		push_error("ValleyToyboxSfx: unable to open .fstep file %s" % path)
+		return PackedByteArray()
+	var info: Dictionary = _fstep_index_cache.get(path, {}) as Dictionary
+	if info.is_empty():
+		info = _parse_fstep_header_from_file(fa, path)
+		if info.is_empty():
+			fa.close()
+			return PackedByteArray()
+		_fstep_index_cache[path] = info
+	var take_count: int = int(info["take_count"])
+	var full_pcm := PackedByteArray()
+	for t in range(take_count):
+		var take_pcm := _decode_fstep_take_from_open_file(fa, info, t)
+		if take_pcm.is_empty():
+			fa.close()
+			return PackedByteArray()
+		full_pcm.append_array(take_pcm)
+	fa.close()
+	return full_pcm
+
+
+static func get_footstep_bank_path(surface: String) -> String:
+	return String(FOOTSTEP_BANKS.get(surface, ""))
+
+
+static func get_overlay_path(kind: String) -> String:
+	match kind:
+		"water_film", "wet", WATER_FILM:
+			return WATER_FILM
+		"foliage", "fol", FOLIAGE:
+			return FOLIAGE
+		_:
+			return ""
+
+
+static func get_footstep_bank_pcm(surface: String) -> PackedByteArray:
+	var path := get_footstep_bank_path(surface)
+	if path.is_empty():
+		return PackedByteArray()
+	return decode_fstep_all_pcm(path)
+
+
+static func get_footstep_bank_stream(surface: String) -> AudioStreamWAV:
+	var path := get_footstep_bank_path(surface)
+	if path.is_empty():
+		return null
+	var info := get_fstep_header(path)
+	if info.is_empty():
+		return null
+	var pcm := decode_fstep_all_pcm(path)
+	if pcm.is_empty():
+		return null
+	return _pcm_stream(pcm, int(info.get("sample_rate", SAMPLE_RATE)))
+
+
+static func get_overlay_pcm(kind: String) -> PackedByteArray:
+	var path := get_overlay_path(kind)
+	if path.is_empty():
+		return PackedByteArray()
+	return decode_fstep_all_pcm(path)
+
+
+static func get_overlay_stream(kind: String) -> AudioStreamWAV:
+	var path := get_overlay_path(kind)
+	if path.is_empty():
+		return null
+	var info := get_fstep_header(path)
+	if info.is_empty():
+		return null
+	var pcm := decode_fstep_all_pcm(path)
+	if pcm.is_empty():
+		return null
+	return _pcm_stream(pcm, int(info.get("sample_rate", SAMPLE_RATE)))
+
+
+static func _cache_footstep_wav(cache_key: String, wav: AudioStreamWAV) -> void:
+	if wav == null:
+		return
+	var existed := _wav_cache.has(cache_key)
+	_wav_cache[cache_key] = wav
+	if existed:
+		var idx := _footstep_wav_lru.find(cache_key)
+		if idx >= 0:
+			_footstep_wav_lru.remove_at(idx)
+	_footstep_wav_lru.append(cache_key)
+	while _footstep_wav_lru.size() > FOOTSTEP_CACHE_MAX_TAKES:
+		var evict_key: String = _footstep_wav_lru.pop_front()
+		_wav_cache.erase(evict_key)
+
+
+static func _drain_desktop_prewarm() -> void:
+	if _prewarm_tasks.is_empty() and _prewarm_mailbox == null:
+		return
+	if not _prewarm_tasks.is_empty():
+		var done_paths: Array[String] = []
+		for p_key in _prewarm_tasks.keys():
+			var tid: int = int(_prewarm_tasks[p_key])
+			if WorkerThreadPool.is_task_completed(tid):
+				WorkerThreadPool.wait_for_task_completion(tid)
+				done_paths.append(String(p_key))
+		for dp in done_paths:
+			_prewarm_tasks.erase(dp)
+	if _prewarm_mailbox == null:
+		return
+	var staged: Dictionary = {}
+	_prewarm_mailbox.mutex.lock()
+	if not _prewarm_mailbox.ready_pcm.is_empty():
+		staged = _prewarm_mailbox.ready_pcm
+		_prewarm_mailbox.ready_pcm = {}
+	_prewarm_mailbox.mutex.unlock()
+	for k in staged.keys():
+		var ckey := String(k)
+		if not _wav_cache.has(ckey):
+			var pcm_buf: PackedByteArray = staged[k]
+			if not pcm_buf.is_empty():
+				_cache_footstep_wav(ckey, _pcm_stream(pcm_buf))
+
+
+static func _maybe_schedule_desktop_prewarm(path: String, key_prefix: String, skip_take: int, allow_headless: bool = false) -> void:
+	# Strictly NEVER invoke WorkerThreadPool on Web (single-threaded WASM threads=false).
+	if _is_web_single_thread():
+		return
+	if not allow_headless and DisplayServer.get_name() == "headless":
+		return
+	if _prewarm_tasks.has(path) or _prewarm_tasks.size() >= 2:
+		return
+	var info := get_fstep_header(path)
+	if info.is_empty():
+		return
+	var info_copy := info.duplicate(true)
+	var missing_takes: PackedInt32Array = PackedInt32Array()
+	var take_count: int = int(info_copy["take_count"])
+	for t in range(take_count):
+		if t == skip_take:
+			continue
+		var ckey := "%s:%d" % [key_prefix, t]
+		if not _wav_cache.has(ckey):
+			missing_takes.append(t)
+	if missing_takes.is_empty():
+		return
+	if _prewarm_mailbox == null:
+		_prewarm_mailbox = _FootstepPrewarmMailbox.new()
+	var mailbox := _prewarm_mailbox
+	var tid: int = WorkerThreadPool.add_task(func() -> void:
+		var fa := FileAccess.open(path, FileAccess.READ)
+		if fa == null:
+			return
+		var decoded: Dictionary = {}
+		for t_idx in missing_takes:
+			var pcm := _decode_fstep_take_from_open_file(fa, info_copy, t_idx)
+			if not pcm.is_empty():
+				decoded["%s:%d" % [key_prefix, t_idx]] = pcm
+		fa.close()
+		if not decoded.is_empty():
+			mailbox.mutex.lock()
+			for dk in decoded.keys():
+				mailbox.ready_pcm[dk] = decoded[dk]
+			mailbox.mutex.unlock()
+	)
+	_prewarm_tasks[path] = tid
+
+
+static func prewarm_surface_async(surface: String, allow_headless: bool = false) -> bool:
+	if _is_web_single_thread():
+		return false
+	var path := get_footstep_bank_path(surface)
+	if path.is_empty():
+		return false
+	_drain_desktop_prewarm()
+	_maybe_schedule_desktop_prewarm(path, "fstep:%s" % surface, -1, allow_headless)
+	return _prewarm_tasks.has(path)
+
+
+static func flush_footstep_prewarm() -> void:
+	if not _prewarm_tasks.is_empty():
+		for p_key in _prewarm_tasks.keys():
+			var tid: int = int(_prewarm_tasks[p_key])
+			WorkerThreadPool.wait_for_task_completion(tid)
+		_prewarm_tasks.clear()
+	_drain_desktop_prewarm()
+
+
+static func clear_footstep_cache() -> void:
+	flush_footstep_prewarm()
+	if _prewarm_mailbox != null:
+		_prewarm_mailbox.mutex.lock()
+		_prewarm_mailbox.ready_pcm.clear()
+		_prewarm_mailbox.mutex.unlock()
+	for k in _footstep_wav_lru:
+		_wav_cache.erase(k)
+	_footstep_wav_lru.clear()
+	_fstep_index_cache.clear()
+
+
+static func get_footstep_cache_count() -> int:
+	return _footstep_wav_lru.size()
+
+
 static func _get_or_build_base_footstep_wav(surface: String, take: int) -> AudioStreamWAV:
+	_drain_desktop_prewarm()
 	var base_key := "fstep:%s:%d" % [surface, take]
 	var wav := _wav_cache.get(base_key, null) as AudioStreamWAV
-	if wav == null:
-		wav = _pcm_stream(_take_pcm(FOOTSTEP_BANKS[surface], SURFACE_TAKES, take))
-		_wav_cache[base_key] = wav
+	if wav != null:
+		if _footstep_wav_lru.size() >= FOOTSTEP_CACHE_MAX_TAKES - 8:
+			var idx := _footstep_wav_lru.find(base_key)
+			if idx >= 0 and idx < _footstep_wav_lru.size() - 1:
+				_footstep_wav_lru.remove_at(idx)
+				_footstep_wav_lru.append(base_key)
+		return wav
+	var path := get_footstep_bank_path(surface)
+	var pcm := decode_fstep_take_pcm(path, take)
+	if pcm.is_empty():
+		return null
+	wav = _pcm_stream(pcm)
+	_cache_footstep_wav(base_key, wav)
+	_maybe_schedule_desktop_prewarm(path, "fstep:%s" % surface, take)
 	return wav
 
 
-static func _get_or_build_overlay_wav(overlay_id: String, bank: AudioStreamWAV, take: int) -> AudioStreamWAV:
+static func _get_or_build_overlay_wav(overlay_id: String, bank_path: String, take: int) -> AudioStreamWAV:
+	_drain_desktop_prewarm()
 	var ov_take := take % OVERLAY_TAKES
 	var ov_key := "fstep_ov:%s:%d" % [overlay_id, ov_take]
 	var wav := _wav_cache.get(ov_key, null) as AudioStreamWAV
-	if wav == null:
-		wav = _pcm_stream(_take_pcm(bank, OVERLAY_TAKES, ov_take))
-		_wav_cache[ov_key] = wav
+	if wav != null:
+		return wav
+	var pcm := decode_fstep_take_pcm(bank_path, ov_take)
+	if pcm.is_empty():
+		return null
+	wav = _pcm_stream(pcm)
+	_cache_footstep_wav(ov_key, wav)
+	_maybe_schedule_desktop_prewarm(bank_path, "fstep_ov:%s" % overlay_id, ov_take)
 	return wav
 
 
@@ -373,7 +792,7 @@ static func play_footstep_at(
 	if ctx == null:
 		# Headless bank/layer inspection fallback when invoked without a live SceneTree node.
 		if not _wav_cache.has(cache_key):
-			_wav_cache[cache_key] = _build_footstep_wav(clean_surf, take, is_wet, has_foliage)
+			_cache_footstep_wav(cache_key, _build_footstep_wav(clean_surf, take, is_wet, has_foliage))
 		return
 	if not ctx.is_inside_tree() or not UI._is_audio_enabled(ctx):
 		return
@@ -580,22 +999,24 @@ static func _acquire_footstep_player(root_vp: Window) -> AudioStreamPlayer:
 	return _acquire_from_pool(_footstep_players, root_vp, _POOL_SIZE_FOOTSTEP, "ValleyFootstepSfx", -13.2, true)
 
 
-static func _take_pcm(bank: AudioStreamWAV, count: int, take: int) -> PackedByteArray:
-	var data := bank.data
-	@warning_ignore("integer_division")
-	var stride := data.size() / count
-	return data.slice(take * stride, (take + 1) * stride)
-
-
-static func _mix_step_layer(step: PackedByteArray, bank: AudioStreamWAV, take: int) -> void:
-	var layer := _take_pcm(bank, OVERLAY_TAKES, take % OVERLAY_TAKES)
+static func _mix_step_layer(step: PackedByteArray, bank_path: String, take: int) -> void:
+	var ov_id := "wet" if bank_path == WATER_FILM else "fol"
+	var ov_wav := _get_or_build_overlay_wav(ov_id, bank_path, take)
+	if ov_wav == null:
+		return
+	var layer := ov_wav.data
 	for i in range(0, mini(step.size(), layer.size()), 2):
 		var mixed := step.decode_s16(i) + layer.decode_s16(i)
 		step.encode_s16(i, clampi(mixed, -32767, 32767))
 
 
 static func _build_footstep_wav(surface: String, take: int, wet: bool, foliage: bool) -> AudioStreamWAV:
-	var step := _take_pcm(FOOTSTEP_BANKS[surface], SURFACE_TAKES, take)
+	var base_wav := _get_or_build_base_footstep_wav(surface, take)
+	if base_wav == null:
+		return null
+	if not wet and not foliage:
+		return base_wav
+	var step := base_wav.data.duplicate()
 	if wet:
 		_mix_step_layer(step, WATER_FILM, take)
 	if foliage:
@@ -628,10 +1049,10 @@ static func _pack_pcm(samples: PackedFloat32Array) -> AudioStreamWAV:
 	return _pcm_stream(pcm)
 
 
-static func _pcm_stream(pcm: PackedByteArray) -> AudioStreamWAV:
+static func _pcm_stream(pcm: PackedByteArray, mix_rate: int = SAMPLE_RATE) -> AudioStreamWAV:
 	var wav := AudioStreamWAV.new()
 	wav.format = AudioStreamWAV.FORMAT_16_BITS
-	wav.mix_rate = SAMPLE_RATE
+	wav.mix_rate = mix_rate
 	wav.stereo = false
 	wav.data = pcm
 	return wav

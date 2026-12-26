@@ -15,6 +15,24 @@ const ValleyNatureScript = preload("res://scripts/valley_nature.gd")
 const ValleyPocketUiThemeScript = preload("res://scripts/valley_pocket_ui_theme.gd")
 const ValleyToyboxSfxScript = preload("res://scripts/valley_toybox_sfx.gd")
 
+const EXPECTED_FSTEP_BANKS := {
+	"grass": {"takes": 16, "pcm_bytes": 324576, "take_bytes": 20286, "sha256": "cad527b9d59c7ca2a70fbbdb82ea405a6ebceaf1e72f73af50ba8ce020411029"},
+	"dirt": {"takes": 16, "pcm_bytes": 282240, "take_bytes": 17640, "sha256": "f58f2002241da582a58e33de6112a8430e15ffe2f354418a701f9b8ffc5b4bfb"},
+	"sand": {"takes": 16, "pcm_bytes": 366912, "take_bytes": 22932, "sha256": "f0b5553b387b2c20f04ad5243c6e1e5bf600983b07dd8e81f2983d9da8386eb1"},
+	"wet_sand": {"takes": 16, "pcm_bytes": 352800, "take_bytes": 22050, "sha256": "ec2dca318476999c1ba79cdbfe5f39dfee6b5e52388c5c28d18b22ceff9a0aae"},
+	"stone": {"takes": 16, "pcm_bytes": 268128, "take_bytes": 16758, "sha256": "c3efe926566086926e56b64860631b7c294a2ed5a74d9d0f436c9a0b6d77e4ff"},
+	"brick": {"takes": 16, "pcm_bytes": 268128, "take_bytes": 16758, "sha256": "d90897319ab0f70e16962738f566aa618c7ac005f3f09579fb12074c2ad8303f"},
+	"wood": {"takes": 16, "pcm_bytes": 239904, "take_bytes": 14994, "sha256": "53eb4a3cb31392c6fdcdb9b9e1d469fa79d8e495abd2277e8ab8ae1b483cd27a"},
+	"dock_wood": {"takes": 16, "pcm_bytes": 282240, "take_bytes": 17640, "sha256": "c35a113cad7e76b6a57cb97f99a3866f93bd846b2f63e8b4a7db9e7d017ca915"},
+	"rug": {"takes": 16, "pcm_bytes": 268128, "take_bytes": 16758, "sha256": "cb829cddd6421843a3e3e7bd8e564be58df53e59b78a812b608cdecf12c5fa65"},
+	"mat": {"takes": 16, "pcm_bytes": 282240, "take_bytes": 17640, "sha256": "730947808975dd1b67bce01ac37482c97b9f995ea52b38a7fb974cfabbe78894"},
+	"tile": {"takes": 16, "pcm_bytes": 268128, "take_bytes": 16758, "sha256": "be6a0fd9038d8833b6f1fb1557c4b5e21dfe65fef6ee4817f8b98e131d27fd9e"},
+	"snow": {"takes": 16, "pcm_bytes": 366912, "take_bytes": 22932, "sha256": "7063d4e1bacafb4f1a9f7b77b696f1d82715d070678161d15442a089daffea2b"},
+	"swim": {"takes": 16, "pcm_bytes": 578592, "take_bytes": 36162, "sha256": "a16084fab2cfa7213078d83bfe611c8c84950ae5648ca010bc4c89513187a45c"},
+	"water_film": {"takes": 8, "pcm_bytes": 112896, "take_bytes": 14112, "sha256": "d3699b963ff966d37431535f9a51cf2ad2bfd75b84d8b7ee22edd906bf5b717a"},
+	"foliage": {"takes": 8, "pcm_bytes": 119952, "take_bytes": 14994, "sha256": "2c229c1f93db9c84212b87da1046439e959a5648be8d1ef1e3544b9e2a542ac9"},
+}
+
 var _pass: int = 0
 var _fail: int = 0
 var _tmp_root: String = ""
@@ -132,9 +150,84 @@ func _check_interactions() -> void:
 		_assert(ValleyPocketUiThemeScript.UI_SOUNDS.has(kind), "UI cue present: " + kind)
 
 
+func _sha256_hex(data: PackedByteArray) -> String:
+	var hc := HashingContext.new()
+	hc.start(HashingContext.HASH_SHA256)
+	hc.update(data)
+	return hc.finish().hex_encode()
+
+
+func _check_fstep_bitexact_and_latency() -> void:
+	# 1. Bit-exact SHA-256 verification across all 15 .fstep banks (13 surfaces + 2 overlays)
+	var all_sha_ok := true
+	var verified_count := 0
+	for bank_name in EXPECTED_FSTEP_BANKS:
+		var spec: Dictionary = EXPECTED_FSTEP_BANKS[bank_name]
+		var is_overlay: bool = bank_name == "water_film" or bank_name == "foliage"
+		var path: String = ValleyToyboxSfxScript.get_overlay_path(bank_name) if is_overlay else ValleyToyboxSfxScript.get_footstep_bank_path(bank_name)
+		var hdr: Dictionary = ValleyToyboxSfxScript.get_fstep_header(path)
+		var pcm: PackedByteArray = ValleyToyboxSfxScript.get_overlay_pcm(bank_name) if is_overlay else ValleyToyboxSfxScript.get_footstep_bank_pcm(bank_name)
+		var got_sha := _sha256_hex(pcm)
+		var ok := not hdr.is_empty() \
+			and int(hdr.get("sample_rate", 0)) == ValleyToyboxSfxScript.SAMPLE_RATE \
+			and int(hdr.get("take_count", 0)) == int(spec["takes"]) \
+			and int(hdr.get("take_pcm_bytes", 0)) == int(spec["take_bytes"]) \
+			and pcm.size() == int(spec["pcm_bytes"]) \
+			and got_sha == String(spec["sha256"])
+		if not ok:
+			all_sha_ok = false
+			push_error("FSTEP bit-exact mismatch on %s (size=%d/%d sha=%s/%s)" % [
+				bank_name, pcm.size(), int(spec["pcm_bytes"]), got_sha, String(spec["sha256"])
+			])
+		else:
+			verified_count += 1
+	_assert(
+		all_sha_ok and verified_count == 15,
+		"8.2b All 15 .fstep banks decode bit-exact via Godot Zstd (SHA-256 15/15 match)"
+	)
+
+	# 2. Cold first-step vs hot cached latency gate (single-threaded Web mode, zero WorkerThreadPool)
+	ValleyToyboxSfxScript.force_web_single_thread_for_test = true
+	ValleyToyboxSfxScript.clear_footstep_cache()
+	var probe_surfaces: Array[String] = ["grass", "dirt", "wood", "brick", "snow", "swim"]
+	var max_cold_ms := 0.0
+	var max_hot_ms := 0.0
+	var cold_parts: Array[String] = []
+	var hot_parts: Array[String] = []
+	for ps in probe_surfaces:
+		var t_cold_0 := Time.get_ticks_usec()
+		var wav_cold: AudioStreamWAV = ValleyToyboxSfxScript._get_or_build_base_footstep_wav(ps, 0)
+		var cold_ms := float(Time.get_ticks_usec() - t_cold_0) / 1000.0
+		var t_hot_0 := Time.get_ticks_usec()
+		var wav_hot: AudioStreamWAV = ValleyToyboxSfxScript._get_or_build_base_footstep_wav(ps, 0)
+		var hot_ms := float(Time.get_ticks_usec() - t_hot_0) / 1000.0
+		max_cold_ms = maxf(max_cold_ms, cold_ms)
+		max_hot_ms = maxf(max_hot_ms, hot_ms)
+		cold_parts.append("%s=%.3fms" % [ps, cold_ms])
+		hot_parts.append("%s=%.4fms" % [ps, hot_ms])
+		_assert(
+			wav_cold != null and wav_hot == wav_cold and not wav_cold.data.is_empty(),
+			"8.2c Lazy take decode & cache hit valid for '%s' (cold=%.3fms hot=%.4fms)" % [ps, cold_ms, hot_ms]
+		)
+	var t_ov_0 := Time.get_ticks_usec()
+	var wav_wet: AudioStreamWAV = ValleyToyboxSfxScript._get_or_build_overlay_wav("wet", ValleyToyboxSfxScript.WATER_FILM, 0)
+	var ov_cold_ms := float(Time.get_ticks_usec() - t_ov_0) / 1000.0
+	max_cold_ms = maxf(max_cold_ms, ov_cold_ms)
+	print("[FSTEP_LATENCY] cold: %s, water_film=%.3fms | hot: %s" % [
+		", ".join(cold_parts), ov_cold_ms, ", ".join(hot_parts)
+	])
+	_assert(
+		wav_wet != null and max_cold_ms < 3.0 and max_hot_ms < 0.1 and ValleyToyboxSfxScript._prewarm_tasks.is_empty(),
+		"8.2d Cold first-step latency < 3.0ms (max=%.3fms), hot cache < 0.1ms (max=%.4fms), Web zero WorkerThreadPool" % [
+			max_cold_ms, max_hot_ms
+		]
+	)
+	ValleyToyboxSfxScript.force_web_single_thread_for_test = false
+
+
 func _check_step_bank(surface: String) -> void:
-	var bank: AudioStreamWAV = ValleyToyboxSfxScript.FOOTSTEP_BANKS[surface]
-	var valid := bank.format == AudioStreamWAV.FORMAT_16_BITS and not bank.stereo \
+	var bank: AudioStreamWAV = ValleyToyboxSfxScript.get_footstep_bank_stream(surface)
+	var valid := bank != null and bank.format == AudioStreamWAV.FORMAT_16_BITS and not bank.stereo \
 		and bank.mix_rate == ValleyToyboxSfxScript.SAMPLE_RATE and bank.data.size() % 32 == 0
 	var takes := {}
 	var min_tail := 1.0
@@ -175,8 +268,9 @@ func _check_step_bank(surface: String) -> void:
 
 func _check_step_layers() -> void:
 	var valid := true
-	for layer in [ValleyToyboxSfxScript.WATER_FILM, ValleyToyboxSfxScript.FOLIAGE]:
-		valid = valid and layer.format == AudioStreamWAV.FORMAT_16_BITS and not layer.stereo \
+	for layer_kind in ["water_film", "foliage"]:
+		var layer: AudioStreamWAV = ValleyToyboxSfxScript.get_overlay_stream(layer_kind)
+		valid = valid and layer != null and layer.format == AudioStreamWAV.FORMAT_16_BITS and not layer.stereo \
 			and layer.mix_rate == ValleyToyboxSfxScript.SAMPLE_RATE and layer.data.size() % 16 == 0
 	var mixes := {}
 	for flags in 4:
@@ -582,9 +676,18 @@ func _run() -> void:
 		]
 	)
 
+	_check_fstep_bitexact_and_latency()
+
 	for surface in ValleyToyboxSfxScript.FOOTSTEP_BANKS:
 		_check_step_bank(surface)
 	_check_step_layers()
+	_assert(
+		ValleyToyboxSfxScript.get_footstep_cache_count() <= ValleyToyboxSfxScript.FOOTSTEP_CACHE_MAX_TAKES,
+		"8.2e Bounded footstep PCM cache respects max take cap (%d <= %d)" % [
+			ValleyToyboxSfxScript.get_footstep_cache_count(),
+			ValleyToyboxSfxScript.FOOTSTEP_CACHE_MAX_TAKES,
+		]
+	)
 
 	# Restore Ocean Island topology (Section 4 switched tile_map to Lake District) & summer clear day
 	if kernel.interior_stage.is_active:

@@ -52,12 +52,18 @@ Get-Clipboard | Set-Content -NoNewline "$HOME\.config\maivalley\clover.token"
    - **Web / 远程 WebSocket 中继**：先运行 `python3 mai_valley_ws_relay.py --ws-port 19781 --tcp-port 19780`（默认均绑定 `127.0.0.1`；支持 `--ws-token` 鉴权与 `Origin` CSWSH 校验，空 `Origin` 亦会被拦截）。游戏侧按 `--resident-ws=<ws://...>` → `MAI_VALLEY_RESIDENT_WS` → `user://audio_settings.json` 的 `resident_ws_url` 连接（仅 Isle 内核读取 `audio_settings.json`；切槽位时 `main_valley_v3.gd` 会自动透传 `--resident-ws=`）。走中继时桌面端可加 `--no-resident-gateway` 避免占本地 TCP 端口（PR #3 起出站 WS 中继与禁用本地 TCP 监听完全兼容）。断线后 `2.5s` 自动重连；中继仅接受 1 条活跃游戏 WS，且 WS 断开会关闭全部本地 TCP 客户端；强制 `8 MiB` 分片帧与 SDK 单行上限、慢 TCP 隔离（`2 MiB` 缓冲 / `1.5s` 排空超时）、建流互斥锁及 MCP `waits_lock` 线程安全。
 4. 启动服务并调用 `observe`。工具发现不占角色；首次调用自动连接，每 `4s` 心跳续租，默认租约 **`60s`**（范围 `400ms..180s`）。退出、`release` 或失效后由本地生活接续（搭档离场宽限 `30s`）。
 
+### 网关负载与超时
+
+- 游戏端轮转处理 TCP 与中继请求，每次轮询共用 64 行和 2 毫秒预算，在请求间检查耗时。单次最多接入 4 条 TCP 连接。单个入站请求上限为 1 MiB。
+- 中继为每条 TCP 连接独立排队，最多积压 128 行。空队列可接受单条 8 MiB 响应，已有积压时连同传输缓冲合计上限 2 MiB。超限或写入等待超过 1.5 秒时记录日志并断开该连接。
+- SDK 与桥接客户端按调用截止时间分段读取，收到部分数据不会延长等待。响应单行超过 8 MiB 时关闭连接并报错。
+
 ## MCP 工具清单
 
 | 工具 | 适用角色 | 说明 |
 | --- | --- | --- |
 | `observe` | 全部 | 连接角色并观察当前生活（MCP 将网关 `obs["isle"]` 常用字段拍平到顶层；含 `life_marks`、`tabletop` 桌游摘要与心跳期间保留的 `notifications` 队列（最多 24 条 `tabletop_*`/`table_*`/`harbor_*` 事件）；已于 `0d65dda` 移除 `island_stars` / `hha_last_rank`；`recap` 首连最多 8 条，`journal` 最多 32 条，`recent` 最多 5 条）。 |
-| `look` | 全部 | 按需渲染 `576×360` PNG 与左上原点 `markers`（含人物、家具、鱼影或户外 `targets` 像素坐标；仅看游戏世界，不扰动玩家镜头）。冷却 `700ms`，ticket `4s` 过期；无图形设备返回 `render_unavailable`，搭档不在当前场景返回 `resident_not_in_scene`。 |
+| `look` | 全部 | 按需渲染 `576×360` PNG 与左上原点 `markers`（含人物、家具、鱼影或户外 `targets` 像素坐标；仅看游戏世界，不扰动玩家镜头）。冷却 `700ms`，按票据分帧准备场景，票据 `4s` 过期；无图形设备返回 `render_unavailable`，搭档不在当前场景返回 `resident_not_in_scene`。 |
 | `shop` | 全部 | 聚合 `observe["isle"]` 返回真实库存、价格、在途商品与搭档可用展位（注：Python SDK 无 `shop()` 方法，直接读 `observe()["isle"]`）。 |
 | `act` | 全部 | 提交动词 `{"verb", "args", "request_id?"}`；`both` 模式支持可选 `resident` 参数。 |
 | `release` | 全部 | 释放租约，交回本地自主生活。 |

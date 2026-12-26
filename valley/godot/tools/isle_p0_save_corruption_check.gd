@@ -129,6 +129,7 @@ func _run_all() -> void:
 
 	_test_save_atomic_bak_and_bundles()
 	_test_session_flush_dirty_preservation()
+	_test_receipt_rollback_and_repair()
 	_test_food_ecology_full_capacity_guard(db)
 	_test_pockets_mixed_freshness_atomicity(db)
 	_test_home_withdraw_fifo_freshness(db)
@@ -352,6 +353,45 @@ func _test_session_flush_dirty_preservation() -> void:
 	sess.dirty_unflushed = true
 	var f_vol: Dictionary = sess.flush_pending_save(false, "test_volatile")
 	_assert(bool(f_vol.get("ok", false)) and not bool(f_vol.get("flushed", true)) and not sess.dirty_unflushed, "2.9 volatile_mode clears dirty_unflushed cleanly [S1-P0-03]", f_vol)
+
+
+func _test_receipt_rollback_and_repair() -> void:
+	var store := IsleSaveScript.new(_make_tmp_dir("receipts"))
+	var sess := IsleSessionScript.new(store)
+	var ok := func() -> Dictionary: return {"ok": true}
+	_assert(sess.open_or_create("slot_1").ok and sess.commit_op("p", "op", ok, "a").ok, "Receipt baseline persisted")
+	var initial := sess.export_world_dict()
+	var nested := func() -> Dictionary:
+		var first := sess.commit_op("p", "op", ok, "nested")
+		var again := sess.commit_op("p", "op", ok, "nested")
+		return {"ok": first.ok and again.get("replayed", false)}
+	store._test_fail_before_rename = true
+	for i in 2:
+		var failed := sess.commit_op("p", "outer", nested, "fail")
+		_assert(failed.get("reason") == "tmp_verify_failed" and sess.export_world_dict() == initial, "Failed nested save %d restores all receipts and their order" % i, failed)
+	store._test_fail_before_rename = false
+	_assert(sess.commit_op("p", "op", ok, "a").get("replayed", false) and sess.commit_op("p", "op", ok, "a", {"n": 2}).get("reason") == "request_id_conflict", "Rollback preserves replay and rejects changed arguments")
+	_assert(sess.commit_op("p", "outer", nested, "outer").ok and sess._receipt_order == ["a", "nested", "outer"], "Nested requests commit once in completion order")
+	var drift := sess.export_world_dict()
+	drift.receipt_order = ["outer", "outer", "stale"]
+	drift.receipts["old"] = drift.receipts.a.duplicate(true)
+	drift.receipts.old.erase("revision")
+	drift.receipts.old.result.erase("revision")
+	_assert(store.save_slot_atomic("slot_2", drift, 1, 0).ok, "Malformed legacy order fixture written")
+	var other := IsleSessionScript.new(store)
+	_assert(other.open_or_create("slot_2").ok and other._receipt_order == ["a", "outer", "nested", "old"] and other.lookup_receipt("p", "op", "old").found, "Repair deduplicates the index and retains receipts of uncertain age", other._receipt_order)
+	for i in IsleSessionScript.MAX_RECEIPTS:
+		var added := sess.commit_op("p", "op", ok, "new%d" % i)
+		if not added.ok:
+			_assert(false, "Append receipt %d" % i, added)
+			return
+	var reopened := IsleSessionScript.new(store)
+	_assert(reopened.open_or_create("slot_1").ok and reopened._receipts.size() == 256 and reopened._receipt_order.size() == 256 and reopened._receipt_order.front() == "new0" and not reopened.lookup_receipt("p", "op", "a").found, "Reopen preserves the 256 newest receipts after rollback")
+	var overflow := reopened.export_world_dict()
+	overflow.receipts["a"] = initial.receipts.a
+	_assert(store.save_slot_atomic("slot_3", overflow, 1, 0).ok and other.open_or_create("slot_3").ok and other._receipt_order == reopened._receipt_order and other._receipts == reopened._receipts, "Orphaned old receipt above capacity evicted by revision")
+	overflow.receipts["a"] = overflow.receipts.new0.duplicate(true)
+	_assert(store.save_slot_atomic("slot_3", overflow, 2, 1).ok and other.open_or_create("slot_3").get("reason") == "ambiguous_receipt_eviction" and other.read_only, "Ambiguous eviction across a nested commit blocks writes")
 
 
 func _test_food_ecology_full_capacity_guard(db: IsleContentDBScript) -> void:

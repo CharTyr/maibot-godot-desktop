@@ -118,6 +118,11 @@ func open_or_create(p_slot: String, p_seed: int = 20260501) -> Dictionary:
 	save_generation = int(res.get("generation", 0))
 	last_saved_at_unix = int(res.get("saved_at_unix", 0))
 	# S1-P0-04: Validate loaded state BEFORE emitting world_imported or exposing corrupt modules!
+	var receipt_error := _load_receipts(world_d)
+	if not receipt_error.is_empty():
+		read_only = true
+		primary_error_reason = receipt_error
+		return {"ok": false, "read_only": true, "reason": receipt_error}
 	_import_world_dict_internal(world_d, false)
 	var val_errs := validate_all_modules()
 	if not val_errs.is_empty():
@@ -244,20 +249,70 @@ func _expand_tx_snapshot(touched_modules: PackedStringArray) -> void:
 	_tx_root_snapshot["modules"] = mods_d
 
 
+func _load_receipts(world_d: Dictionary) -> String:
+	var entries: Variant = world_d.get("receipts", {})
+	var order: Variant = world_d.get("receipt_order", [])
+	if not entries is Dictionary:
+		return "corrupt_receipts"
+	var rank := {}
+	var stale := 0
+	var duplicates := 0
+	if order is Array:
+		for id in order:
+			if not entries.has(id):
+				stale += 1
+			elif rank.has(id):
+				duplicates += 1
+			else:
+				rank[id] = rank.size()
+	var indexed := rank.size()
+	var missing: int = entries.size() - indexed
+	var revisions := {}
+	var uncertain := 0
+	var current := int(world_d.get("world_revision", 0))
+	for id in entries:
+		var rec: Variant = entries[id]
+		if not id is String or id.is_empty() or not rec is Dictionary or not rec.get("result") is Dictionary or not rec.get("args_hash") is String:
+			return "corrupt_receipt_entry"
+		if not rank.has(id):
+			rank[id] = rank.size()
+		var rev: Variant = rec.get("revision", rec.result.get("revision"))
+		if (rev is int or rev is float) and rev > 0 and rev <= current and int(rev) == rev:
+			revisions[id] = int(rev)
+		else:
+			uncertain += 1
+			revisions[id] = current + 1
+
+	var ids: Array[String] = []
+	ids.assign(rank.keys())
+	var overflow := maxi(0, ids.size() - MAX_RECEIPTS)
+	if not order is Array or missing + duplicates + stale + overflow > 0:
+		# Nested requests share a revision. Keep the recorded order within each group
+		# and retain undated entries after known commits so they still deduplicate.
+		ids.sort_custom(func(a: String, b: String) -> bool:
+			return rank[a] < rank[b] if revisions[a] == revisions[b] else revisions[a] < revisions[b]
+		)
+		push_warning("receipt_order_drift slot=%s missing=%d duplicate=%d stale=%d overflow=%d undated=%d" % [slot_name, missing, duplicates, stale, overflow, uncertain])
+		if overflow > 0:
+			var cutoff: int = revisions[ids[overflow]]
+			var tied_missing: bool = revisions[ids[overflow - 1]] == cutoff and ids.any(func(id: String) -> bool:
+				return rank[id] >= indexed and revisions[id] == cutoff
+			)
+			if uncertain > MAX_RECEIPTS or tied_missing:
+				return "ambiguous_receipt_eviction"
+			ids = ids.slice(overflow)
+	_receipts = {}
+	_receipt_order = ids
+	for id in ids:
+		_receipts[id] = entries[id].duplicate(true)
+	return ""
+
+
 func _import_world_dict_internal(world_d: Dictionary, emit_imported: bool = true, skip_dup: bool = false, scoped_keys: Array[String] = []) -> void:
 	world_id = String(world_d.get("world_id", "isle_%s" % slot_name))
 	world_seed = int(world_d.get("world_seed", 20260501))
 	world_revision = int(world_d.get("world_revision", 0))
 	next_seq = maxi(1, int(world_d.get("next_seq", 1)))
-	if world_d.has("receipts"):
-		var rc_v: Variant = world_d.get("receipts", {})
-		_receipts = (rc_v as Dictionary).duplicate(true) if (rc_v is Dictionary) else {}
-	if world_d.has("receipt_order"):
-		_receipt_order.clear()
-		var ro_v: Variant = world_d.get("receipt_order", [])
-		if ro_v is Array:
-			for r_id in (ro_v as Array):
-				_receipt_order.append(String(r_id))
 	var mods_v: Variant = world_d.get("modules", {})
 	var mods_d: Dictionary = mods_v as Dictionary if (mods_v is Dictionary) else {}
 	var target_keys: Array[String] = _module_order if scoped_keys.is_empty() else scoped_keys
@@ -272,6 +327,10 @@ func _import_world_dict_internal(world_d: Dictionary, emit_imported: bool = true
 
 
 func import_world_dict(world_d: Dictionary) -> void:
+	var receipt_error := _load_receipts(world_d)
+	if not receipt_error.is_empty():
+		push_error("Session import rejected slot=%s reason=%s" % [slot_name, receipt_error])
+		return
 	_import_world_dict_internal(world_d, true)
 
 
@@ -456,7 +515,7 @@ func _clear_tx_state() -> void:
 	_tx_scoped_modules.clear()
 	_tx_pending_receipts.clear()
 	_tx_receipts_backup = {}
-	_tx_receipt_order_backup.clear()
+	_tx_receipt_order_backup = []
 	_tx_receipts_mutated = false
 	_tx_rollback_only = false
 
@@ -504,7 +563,7 @@ func commit_op(actor_id: String, op_name: String, fn: Callable, request_id: Stri
 	if is_root:
 		_tx_pending_receipts.clear()
 		_tx_receipts_backup = {}
-		_tx_receipt_order_backup.clear()
+		_tx_receipt_order_backup = []
 		_tx_receipts_mutated = false
 		_tx_rollback_only = false
 		_tx_scoped_modules.clear()

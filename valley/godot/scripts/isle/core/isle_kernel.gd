@@ -1028,6 +1028,8 @@ func _on_session_world_imported() -> void:
 	_sync_almanac_context()
 	_ctx_prompt_sig = ""
 	_indoor_ctx_prompt_sig = ""
+	if terrain_chunks != null:
+		terrain_chunks.reset_predictive_pregen()
 
 
 func _on_session_world_rolled_back() -> void:
@@ -1052,6 +1054,8 @@ func _on_session_world_rolled_back() -> void:
 	_sync_almanac_context()
 	_ctx_prompt_sig = ""
 	_indoor_ctx_prompt_sig = ""
+	if terrain_chunks != null:
+		terrain_chunks.reset_predictive_pregen()
 
 
 func _tag_fruit_trees(fruit_id: String) -> void:
@@ -1922,6 +1926,14 @@ func _mount_ui() -> void:
 	desktop_pet_mode.name = "IsleDesktopPetMode"
 	add_child(desktop_pet_mode)
 	desktop_pet_mode.setup(self, game)
+	desktop_pet_mode.mode_entered.connect(func() -> void:
+		if terrain_chunks != null:
+			terrain_chunks.reset_predictive_pregen()
+	)
+	desktop_pet_mode.mode_exited.connect(func() -> void:
+		if terrain_chunks != null:
+			terrain_chunks.reset_predictive_pregen()
+	)
 	ui_root.camera_photo_saved.connect(_on_camera_photo_saved)
 	ui_root.camera_polaroid_captured.connect(_on_camera_polaroid_captured)
 	ui_root.photo_frame_requested.connect(_on_photo_frame_requested)
@@ -2094,6 +2106,26 @@ func _get_stream_radius() -> int:
 	if camera_rig != null and not camera_rig.indoor_mode and camera_rig.zoom_scale >= 1.45:
 		return 2
 	return 1
+
+
+func _should_run_predictive_terrain_pregen() -> bool:
+	if not _is_booted or _startup_select_mode or _checkin_vista_active:
+		return false
+	if _is_checkin_vista_open():
+		return false
+	if is_desktop_pet_active():
+		return false
+	if interior_stage != null and interior_stage.is_active:
+		return false
+	if ui_root != null and ui_root._room_wipe_active:
+		return false
+	if terrain_chunks == null or camera_rig == null:
+		return false
+	if camera_rig.indoor_mode or camera_rig.desktop_pet_paused:
+		return false
+	if terrain_chunks.tile_map != _active_outdoor_map():
+		return false
+	return true
 
 
 func _get_visual_view_cell(fallback_cell: Vector2i) -> Vector2i:
@@ -5220,6 +5252,12 @@ func _process(delta: float) -> void:
 			_update_context_prompt(pc, delta, eq_frame)
 		if is_on_harbor():
 			_tick_harbor_nye_and_photo_runtime(delta)
+	if _should_run_predictive_terrain_pregen():
+		terrain_chunks.step_predictive_pregen(
+			camera_rig.locked_target_pos,
+			camera_rig.desired_target_pos,
+			_get_stream_radius()
+		)
 	if _is_booted and not _startup_select_mode and session != null and session.dirty_unflushed:
 		var flush_wait: float = AUTOSAVE_FLUSH_INTERVAL_S
 		if _autosave_fail_streak > 0:
@@ -9466,6 +9504,8 @@ func exit_interior() -> Dictionary:
 func _on_interior_changed(active: bool, _site_id: String, _room_id: String) -> void:
 	_ctx_prompt_sig = ""
 	_indoor_ctx_prompt_sig = ""
+	if terrain_chunks != null:
+		terrain_chunks.reset_predictive_pregen()
 	if not active and interior_stage != null and interior_stage.has_method("clear_room_draft_preview"):
 		interior_stage.call("clear_room_draft_preview")
 		_last_previewed_room_draft_id = ""
@@ -11024,6 +11064,7 @@ func teleport_player_to_cell(cell: Vector2i) -> void:
 	var acre := IsleTileMapScript.cell_to_acre(safe_cell.x, safe_cell.y)
 	var rad_t := _get_stream_radius()
 	if terrain_chunks != null:
+		terrain_chunks.reset_predictive_pregen()
 		terrain_chunks.set_active_window(acre, rad_t)
 	if world_props != null:
 		world_props.set_camera_view_acre(acre, rad_t, true)
@@ -12450,6 +12491,8 @@ func depart_mystery_tour(force_archetype: String = "", force_biome: String = "",
 		if camera_rig != null:
 			camera_rig.set_outdoor_bounds(Rect2(-64.0, -54.0, 128.0, 114.0))
 			camera_rig.snap_immediate(wp)
+	if terrain_chunks != null:
+		terrain_chunks.reset_predictive_pregen()
 	_apply_season_visuals()
 	_sync_world_visual_hooks()
 	_critter_refresh_acc = 16.5
@@ -12677,6 +12720,8 @@ func depart_to_harbor(manual_player_ui: bool = false) -> Dictionary:
 		if camera_rig != null:
 			camera_rig.set_outdoor_bounds(Rect2(-64.0, -54.0, 128.0, 114.0))
 			camera_rig.snap_immediate(wp)
+	if terrain_chunks != null:
+		terrain_chunks.reset_predictive_pregen()
 	_apply_season_visuals()
 	_sync_world_visual_hooks()
 	_trigger_critter_refresh(true)
@@ -16200,6 +16245,7 @@ func delete_design_slot_op(design_id: String) -> Dictionary:
 	if bool(res.get("ok", false)):
 		if terrain_chunks != null:
 			terrain_chunks.sync_grid_data_texture()
+			terrain_chunks.invalidate_hidden_chunks()
 			var view_ac := _get_visual_view_acre(IsleTileMapScript.cell_to_acre(get_player_cell().x, get_player_cell().y))
 			terrain_chunks.set_active_window(view_ac, _get_stream_radius(), true)
 		if world_props != null:

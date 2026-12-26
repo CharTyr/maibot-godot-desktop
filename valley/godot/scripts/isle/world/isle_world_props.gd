@@ -146,6 +146,9 @@ var _camera_view_acre: Vector2i = Vector2i(-99, -99)
 var _camera_view_radius: int = 1
 # One camera target at a time. Explicit world edits and scene setup can drain synchronously.
 const CAMERA_STREAM_BUDGET_USEC := 1400
+var _palm_ctx: IsleCritter3DSculpt.SculptCtx
+var _palm_key := ""
+var _palm_part := 0
 var _stream_version: Array = []
 var _stream_pending := false
 var _anchor_scan: AnchorScan
@@ -3834,6 +3837,7 @@ func _camera_stream_version() -> Array:
 
 
 func _cancel_camera_stream() -> void:
+	_palm_ctx = null
 	_anchor_scan = null
 	_stream_props.clear()
 	_stream_flora.clear()
@@ -3931,9 +3935,35 @@ func get_camera_stream_stats() -> Dictionary:
 	}
 
 
+func _step_palm_mesh(variant_idx: int, deadline: int) -> bool:
+	var cat := IsleCritter3DSculpt.resolve_catalog(catalog)
+	var key := _tree_mesh_cache_key("island_palm", _current_season_id, false, variant_idx, cat)
+	if IsleTree3D._mesh_cache.has(key):
+		return true
+	if _palm_ctx == null or key != _palm_key:
+		_palm_ctx = IsleCritter3DSculpt.SculptCtx.new(cat)
+		_palm_key = key
+		_palm_part = 0
+	var ramps := IsleTree3D._resolve_foliage_ramps("island_palm", _current_season_id, false)
+	while _palm_part < IsleTree3D.PALM_PARTS:
+		IsleTree3D.sculpt_palm_part(_palm_ctx, ramps.top, ramps.mid, ramps.deep, -1.0 if variant_idx == 1 else 1.0, _palm_part)
+		_palm_part += 1
+		if Time.get_ticks_usec() >= deadline:
+			return false
+	IsleTree3D._commit_tree(key, _palm_ctx)
+	_palm_ctx = null
+	return true
+
+
 func _drain_camera_stream(deadline: int) -> void:
 	while _stream_pending:
 		if not _stream_props.is_empty():
+			if deadline > 0:
+				var p: Dictionary = tile_map.placements[_stream_props.back()]
+				if p.get("kind") == "palm_tree":
+					var seed_h := absi(int(p.cx) * 73856093 ^ int(p.cz) * 19349663)
+					if not _step_palm_mesh((seed_h >> 2) % 2, deadline):
+						break
 			_sync_one_prop(_stream_props.pop_back())
 		elif not _stream_flora.is_empty():
 			_sync_flora_holder(_stream_flora.pop_back())
@@ -8359,6 +8389,7 @@ func _ensure_tree_prewarm_index(sig: String) -> void:
 
 
 func reset_predictive_tree_prewarm(reset_telemetry: bool = false) -> void:
+	_palm_ctx = null
 	_prewarm_has_last_pos = false
 	_prewarm_last_cur_pos = Vector3.ZERO
 	_prewarm_last_dir_xz = Vector2.ZERO
@@ -8576,7 +8607,14 @@ func step_predictive_tree_mesh_prewarm(
 	var b_var := int(best_spec["var_i"])
 	var b_key := String(best_spec["key"])
 	if b_kind == "tree":
-		IsleTree3D.get_tree_mesh(b_arch, _current_season_id, _m8_sakura_tinted, b_var, catalog)
+		if b_arch == "island_palm":
+			if not _step_palm_mesh(b_var, t0 + int(max_frame_budget_ms * 1000)):
+				var slice_ms := float(Time.get_ticks_usec() - t0) / 1000.0
+				prewarm_total_build_ms += slice_ms
+				prewarm_max_build_ms = maxf(prewarm_max_build_ms, slice_ms)
+				return {"built": 0, "skipped_reason": "slicing", "kind": b_kind, "key": b_key, "acre": best_acre, "ms": slice_ms}
+		else:
+			IsleTree3D.get_tree_mesh(b_arch, _current_season_id, _m8_sakura_tinted, b_var, catalog)
 		prewarm_tree_builds += 1
 	else:
 		IslePlant3D.get_tree_grounding_embrace_mesh(b_species, _current_season_id, tile_map.is_lake(), b_var, catalog, bool(best_spec["compact"]))

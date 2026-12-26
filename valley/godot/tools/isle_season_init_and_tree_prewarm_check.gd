@@ -473,6 +473,22 @@ func _test_item3_island_tree_prewarm_and_budget_sharing() -> void:
 	wp.set_camera_view_acre(Vector2i(3, 3), 1, true)
 	wp.reset_predictive_tree_prewarm(true)
 
+	# An interrupted palm never enters the shared cache. Both variants retain exact geometry.
+	for variant_idx in 2:
+		var direct := IsleTree3D.get_tree_mesh("island_palm", "winter", false, variant_idx, wp.catalog)
+		var palm_key := wp._tree_mesh_cache_key("island_palm", "winter", false, variant_idx, wp.catalog)
+		IsleTree3D._mesh_cache.erase(palm_key)
+		_assert(not wp._step_palm_mesh(variant_idx, 1) and not IsleTree3D._mesh_cache.has(palm_key), "Palm %d defers incomplete geometry" % variant_idx)
+		for part in IsleTree3D.PALM_PARTS:
+			if wp._step_palm_mesh(variant_idx, 1):
+				break
+		var sliced := IsleTree3D._mesh_cache[palm_key] as ArrayMesh
+		var equal := sliced.get_surface_count() == direct.get_surface_count()
+		for surface in direct.get_surface_count():
+			equal = equal and sliced.surface_get_arrays(surface) == direct.surface_get_arrays(surface)
+		_assert(equal, "Palm %d sliced and synchronous surfaces match" % variant_idx)
+		IsleTree3D._mesh_cache.erase(palm_key)
+
 	# Verify palm trees exist in (2,3) radius 2 but are NOT yet cached in (3,3) radius 1!
 	var palm_uncached_before := (
 		not wp.is_tree_mesh_cached("island_palm", 0)
@@ -578,7 +594,7 @@ func _test_item3_island_tree_prewarm_and_budget_sharing() -> void:
 	# Verify once window is complete, subsequent calls hit O(1) complete fast path
 	var cmp_res := wp.step_predictive_tree_mesh_prewarm(cam.locked_target_pos, cam.locked_target_pos + Vector3(-2.0, 0.0, 0.0), 2)
 	var guard_iters := 0
-	while (int(cmp_res.get("built", 0)) > 0 or cmp_res.get("skipped_reason") == "frame_budget_cooldown") and guard_iters < 128:
+	while (int(cmp_res.get("built", 0)) > 0 or cmp_res.get("skipped_reason") in ["frame_budget_cooldown", "slicing"]) and guard_iters < 128:
 		cmp_res = wp.step_predictive_tree_mesh_prewarm(cam.locked_target_pos, cam.locked_target_pos + Vector3(-2.0, 0.0, 0.0), 2)
 		guard_iters += 1
 	var cmp_res2 := wp.step_predictive_tree_mesh_prewarm(cam.locked_target_pos, cam.locked_target_pos + Vector3(-2.0, 0.0, 0.0), 2)

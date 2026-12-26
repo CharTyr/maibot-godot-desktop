@@ -159,6 +159,10 @@ static func get_tree_mesh(
 		return _mesh_cache[full_key] as ArrayMesh
 	var sctx := Sculpt.SculptCtx.new(cat)
 	_sculpt_archetype(sctx, archetype, s_clean, sak_flag, v_i)
+	return _commit_tree(full_key, sctx)
+
+
+static func _commit_tree(full_key: String, sctx: Sculpt.SculptCtx) -> ArrayMesh:
 	var mesh: ArrayMesh = sctx.commit_mesh()
 	if _mesh_cache.size() >= MAX_MESH_CACHE:
 		_mesh_cache.erase(_mesh_cache.keys()[0])
@@ -919,6 +923,14 @@ static func _build_orchard_tree(sctx: Sculpt.SculptCtx, r_top: String, r_mid: St
 
 static func _build_island_palm(sctx: Sculpt.SculptCtx, r_top: String, r_mid: String, r_deep: String, flip: float) -> void:
 	## Arching Beach Coconut Palm: gracefully curved ribbed sandy-tan trunk + 10 lush sweeping evergreen fronds!
+	for part in PALM_PARTS:
+		sculpt_palm_part(sctx, r_top, r_mid, r_deep, flip, part)
+
+
+const PALM_PARTS := 11 # Trunk and rosette, six lower fronds, four upper fronds.
+
+
+static func _add_palm_trunk(sctx: Sculpt.SculptCtx, r_top: String, r_mid: String, flip: float) -> void:
 	_add_rooted_trunk_base(sctx, 0.35, "wood_oak", 3, 0.3 * flip, 0.56)
 	var tr_pts: Array[Vector3] = [
 		Vector3(0.0, 0.0, 0.0),
@@ -949,8 +961,15 @@ static func _build_island_palm(sctx: Sculpt.SculptCtx, r_top: String, r_mid: Str
 	Plant3D.add_foliage_puff(sctx, crown + Vector3(0.0, 0.16, 0.0), Vector3(0.72, 0.38, 0.70), r_top, Vector3.ZERO, 5, 9, 0.07, 0.5, 0.76, "foliage")
 	Plant3D.add_foliage_puff(sctx, crown + Vector3(0.0, -0.04, 0.0), Vector3(0.60, 0.30, 0.60), r_mid, Vector3.ZERO, 5, 8, 0.06, 1.8, 0.74, "foliage")
 
+
+static func sculpt_palm_part(sctx: Sculpt.SculptCtx, r_top: String, r_mid: String, r_deep: String, flip: float, part: int) -> void:
+	if part == 0:
+		_add_palm_trunk(sctx, r_top, r_mid, flip)
+		return
+	var crown := Vector3(0.64 * flip, 5.20, 0.14)
 	# Lower sweeping ring of 6 graceful arching palm fronds
-	for fi in range(6):
+	if part <= 6:
+		var fi := part - 1
 		var ang: float = 0.24 * flip + TAU * float(fi) / 6.0
 		var dir_xz := Vector3(cos(ang), 0.0, sin(ang))
 		var yaw_d: float = rad_to_deg(-ang)
@@ -973,7 +992,8 @@ static func _build_island_palm(sctx: Sculpt.SculptCtx, r_top: String, r_mid: Str
 			Plant3D.add_foliage_puff(sctx, lp, lrad, String(ls[6]), Vector3(0.0, yaw_d, pitch_z), 5, 8, 0.05, float(fi * 7 + li) * 1.3, 0.78, "foliage")
 
 	# Upper sunlit crown ring of 4 graceful rounded arching fronds
-	for ui in range(4):
+	else:
+		var ui := part - 7
 		var ang_u: float = 0.68 * flip + TAU * float(ui) / 4.0
 		var dir_u := Vector3(cos(ang_u), 0.0, sin(ang_u))
 		var yaw_u: float = rad_to_deg(-ang_u)

@@ -56,6 +56,10 @@ var bridges: Dictionary = {} # bridge_id -> {id, cx, cz, dir, span, style}
 var placements: Dictionary = {} # placement_id -> {id, def_id, kind, cx, cz, w, h, rot, variant, meta}
 var landmarks: Dictionary = {} # plaza_origin, airport_tile, pier_tile, secret_beach_tile, river_mouths, spawn_tile
 
+var _placement_ids_by_acre: Dictionary = {} # Anchor acre, including tabletop children.
+var _placement_order: Dictionary = {}
+var placement_revision: int = 0
+var placement_index_epoch: int = 0
 var _occ_by_cell: Dictionary = {} # cell_idx -> blocking placement_id
 var surface_children := {} # host pid -> child IDs, rebuilt on load
 var _ground_by_cell: Dictionary = {} # cell_idx -> non-blocking placement_id (ground item / weed / flower)
@@ -124,6 +128,7 @@ func clear() -> void:
 	ramps.clear()
 	bridges.clear()
 	placements.clear()
+	_clear_placement_buckets()
 	landmarks.clear()
 	_occ_by_cell.clear()
 	_ground_by_cell.clear()
@@ -736,6 +741,36 @@ func can_place_footprint(cx: int, cz: int, w: int, h: int, allow_beach: bool = f
 	return true
 
 
+func _clear_placement_buckets() -> void:
+	_placement_ids_by_acre.clear()
+	_placement_order.clear()
+	placement_revision += 1
+	placement_index_epoch += 1
+
+
+func _index_placement_anchor(pid: String, cx: int, cz: int) -> void:
+	var acre := cell_to_acre(cx, cz)
+	if not _placement_ids_by_acre.has(acre):
+		_placement_ids_by_acre[acre] = {}
+	_placement_ids_by_acre[acre][pid] = true
+	placement_revision += 1
+	_placement_order[pid] = placement_revision
+
+
+func placement_ids_in_acre(acre: Vector2i) -> Array:
+	return _placement_ids_by_acre.get(acre, {}).keys()
+
+
+func placement_ids_in_window(center: Vector2i, radius: int) -> Array:
+	# Preserve placement order for deterministic perches, decorations and other capped selections.
+	var ids := []
+	for az in range(maxi(0, center.y - radius), mini(ACRES_Z, center.y + radius + 1)):
+		for ax in range(maxi(0, center.x - radius), mini(ACRES_X, center.x + radius + 1)):
+			ids.append_array(placement_ids_in_acre(Vector2i(ax, az)))
+	ids.sort_custom(func(a: String, b: String) -> bool: return _placement_order[a] < _placement_order[b])
+	return ids
+
+
 func add_placement(entry: Dictionary) -> bool:
 	if write_fence:
 		return false
@@ -759,6 +794,7 @@ func add_placement(entry: Dictionary) -> bool:
 				return false
 		surface_children[host_id].append(pid)
 		placements[pid] = entry.duplicate(true)
+		_index_placement_anchor(pid, cx, cz)
 		return true
 	var allow_infra := String(entry.get("kind", "")) in ["construction_site", "bridge_furniture", "incline_furniture"]
 	for dz in range(h):
@@ -779,6 +815,7 @@ func add_placement(entry: Dictionary) -> bool:
 	stored["w"] = w
 	stored["h"] = h
 	placements[pid] = stored
+	_index_placement_anchor(pid, cx, cz)
 	_update_building_apron_index(pid, stored, true)
 	if blocking:
 		for dz in range(h):
@@ -847,6 +884,7 @@ func update_placement(pid: String, updated: Dictionary) -> bool:
 	var old_def := String(old.get("def_id", ""))
 	var old_item := String(old.get("item_id", ""))
 	placements[pid] = copy
+	placement_revision += 1
 	if not bool(copy.get("blocking", true)) and (old_def != String(copy.get("def_id", "")) or old_item != String(copy.get("item_id", ""))):
 		_mark_sem_dirty_rect(cx, cz, cx + w - 1, cz + h - 1)
 	return true
@@ -859,6 +897,9 @@ func remove_placement(pid: String) -> Dictionary:
 		return {}
 	var old: Dictionary = placements[pid] as Dictionary
 	placements.erase(pid)
+	_placement_ids_by_acre[cell_to_acre(int(old.get("cx", 0)), int(old.get("cz", 0)))].erase(pid)
+	_placement_order.erase(pid)
+	placement_revision += 1
 	var host_id := String(old.get("meta", {}).get("host_pid", ""))
 	if surface_children.has(host_id):
 		surface_children[host_id].erase(pid)
@@ -910,6 +951,7 @@ func get_any_placement_at(cx: int, cz: int) -> Dictionary:
 
 
 func rebuild_placement_indices() -> void:
+	_clear_placement_buckets()
 	_occ_by_cell.clear()
 	_ground_by_cell.clear()
 	surface_children.clear()
@@ -925,6 +967,7 @@ func rebuild_placement_indices() -> void:
 		p["w"] = w
 		p["h"] = h
 		placements[pid_k] = p
+		_index_placement_anchor(String(pid_k), cx, cz)
 		if p.get("meta", {}).has("host_pid"):
 			var host_id := String(p.meta.host_pid)
 			if not surface_children.has(host_id):

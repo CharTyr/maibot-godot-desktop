@@ -208,14 +208,10 @@ func rebuild_for_isle_outdoor(tile_map: Variant, building_footprints: Array[Vect
 
 	var placements: Dictionary = tile_map.get("placements") as Dictionary
 	if placements != null:
-		for pv in placements.values():
-			if not (pv is Dictionary):
-				continue
-			var p := pv as Dictionary
+		for pid in tile_map.placement_ids_in_window(center_acre, radius):
+			var p := placements[pid] as Dictionary
 			var cx := int(p.get("cx", -1))
 			var cz := int(p.get("cz", -1))
-			if cx < min_x or cx > max_x or cz < min_z or cz > max_z:
-				continue
 			var pk := String(p.get("kind", ""))
 			var iid := String(p.get("item_id", ""))
 			var rot_deg := float(int(p.get("rot", 0)))

@@ -780,10 +780,10 @@ func _ensure_tree_spots_cache() -> void:
 		return
 	var sig := "%d|%d|%d|%d|%d|%s" % [
 		tile_map.get_instance_id(),
-		tile_map.terrain_revision,
-		tile_map.nav_revision,
-		tile_map.semantic_revision,
-		tile_map.placements.size(),
+		tile_map.reset_epoch,
+		tile_map._ground_rev,
+		tile_map._height_rev,
+		tile_map.placement_revision,
 		_current_season_id,
 	]
 	if sig == _tree_spots_cache_sig:
@@ -3791,18 +3791,11 @@ func sync_active_props(center_acre: Vector2i, radius: int = 1, force: bool = fal
 		return
 	_last_center_acre = eff_acre
 	_last_center_radius = eff_radius
-	var min_x := maxi(0, (eff_acre.x - eff_radius) * IsleTileMapScript.ACRE_SIZE)
-	var max_x := mini(IsleTileMapScript.WIDTH - 1, (eff_acre.x + eff_radius + 1) * IsleTileMapScript.ACRE_SIZE - 1)
-	var min_z := maxi(0, (eff_acre.y - eff_radius) * IsleTileMapScript.ACRE_SIZE)
-	var max_z := mini(IsleTileMapScript.HEIGHT - 1, (eff_acre.y + eff_radius + 1) * IsleTileMapScript.ACRE_SIZE - 1)
-
 	var wanted: Dictionary = {}
-	for pid_k in tile_map.placements.keys():
+	for pid_k in tile_map.placement_ids_in_window(eff_acre, eff_radius):
 		var p: Dictionary = tile_map.placements[pid_k] as Dictionary
 		var cx := int(p.get("cx", 0))
 		var cz := int(p.get("cz", 0))
-		if cx < min_x or cx > max_x or cz < min_z or cz > max_z:
-			continue
 		var pid := String(pid_k)
 		var pk_now := String(p.get("kind", ""))
 		if pk_now in ["bridge_furniture", "incline_furniture"]:
@@ -4121,7 +4114,7 @@ func _sync_acre_ambient_flora(center_acre: Vector2i, radius: int) -> void:
 			# Both acre revisions include a one-cell border for cliff and water neighbors.
 			var i := az * IsleTileMapScript.ACRES_X + ax
 			var flora_rev_sig := [
-				tile_map.get_instance_id(), tile_map.reset_epoch,
+				tile_map.get_instance_id(), tile_map.reset_epoch, tile_map.placement_index_epoch,
 				tile_map._acre_nav_revs[i], tile_map._acre_sem_revs[i],
 				_current_season_id, _cleared_flora_by_acre.get(key, {}),
 			]
@@ -8134,9 +8127,9 @@ func _compute_prewarm_index_sig() -> String:
 	return "%d|%d|%d|%d|%d|%s|%d|%d" % [
 		tile_map.get_instance_id(),
 		tile_map.reset_epoch,
-		tile_map.terrain_revision,
-		tile_map.nav_revision,
-		tile_map.placements.size(),
+		tile_map._ground_rev,
+		tile_map._height_rev,
+		tile_map.placement_revision,
 		_current_season_id,
 		1 if _m8_sakura_tinted else 0,
 		1 if IsleCritter3DSculpt.resolve_catalog(catalog) != null else 0,
@@ -8895,12 +8888,10 @@ func collect_fauna_and_water_anchors(center_acre: Vector2i, radius: int = 1, inc
 	var tree_candidates: Array[Dictionary] = []
 	var w_step := maxi(1, water.size() / 64)
 	var ls_step := maxi(1, lake_shore.size() / 64)
-	for pv in tile_map.placements.values():
-		var p := pv as Dictionary
+	for pid in tile_map.placement_ids_in_window(center_acre, r):
+		var p := tile_map.placements[pid] as Dictionary
 		var cx := int(p.get("cx", 0))
 		var cz := int(p.get("cz", 0))
-		if cx < min_x or cx > max_x or cz < min_z or cz > max_z:
-			continue
 		var k := String(p.get("kind", ""))
 		if k == "flower":
 			if blossoms.size() < 48:

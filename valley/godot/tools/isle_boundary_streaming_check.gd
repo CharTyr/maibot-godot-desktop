@@ -161,6 +161,20 @@ func _run() -> void:
 	props.sync_active_props(far_acre, 2, true)
 	_assert(_changed_flora_acres(before_edit, props) == [far_acre], "Restoring cleared flora refreshes only that acre")
 
+	var indexed := IsleTileMapScript.new()
+	var host := {"id": "host", "kind": "furniture", "cx": 17, "cz": 34, "w": 1, "h": 1}
+	var child := {"id": "child", "kind": "furniture", "cx": 17, "cz": 34, "blocking": false, "meta": {"host_pid": "host", "surface_slot": 0}}
+	var tree := {"id": "tree", "kind": "tree", "cx": 35, "cz": 34}
+	_assert(indexed.add_placement(host) and indexed.add_placement(tree) and indexed.add_placement(child), "Install cross-acre placement and tabletop fixtures")
+	_assert(indexed.placement_ids_in_window(cam_acre, 1) == ["host", "tree", "child"], "Window preserves insertion order and tabletop children")
+	tree.cx = 85
+	_assert(indexed.update_placement("tree", tree) and indexed.placement_ids_in_window(cam_acre, 1) == ["host", "child"], "Moved placement leaves its original bucket")
+	indexed.remove_placement("child")
+	indexed.rebuild_placement_indices()
+	_assert(indexed.placement_ids_in_acre(cam_acre) == ["host"] and indexed.placement_ids_in_acre(Vector2i(5, 2)) == ["tree"], "Rebuilt buckets match placement anchors")
+	indexed.clear()
+	_assert(indexed.placement_ids_in_window(cam_acre, 7).is_empty(), "Map reset clears all placement buckets")
+
 	# 4. Critter Retention Near Stationary Camera While Player Is Far Away!
 	var fish_eng := IsleFishingScript.new()
 	var sea_cell := Vector2i(12, 90)

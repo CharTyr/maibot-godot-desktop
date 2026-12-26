@@ -1578,6 +1578,7 @@ func _mount_scene_objects() -> void:
 	world_props.name = "IsleWorldProps"
 	_outdoor_root.add_child(world_props)
 	world_props.setup(tile_map, cat, db, init_season, init_sakura)
+	world_props.camera_anchors_ready.connect(_apply_fauna_and_water_anchors)
 	world_props.hero = player_actor
 	_apply_season_visuals()
 	_sync_world_props_ambient_flora_state()
@@ -2472,7 +2473,7 @@ func _on_camera_moved_acre(acre: Vector2i) -> void:
 		world_props.request_camera_stream(acre, rad)
 		if terrain_chunks != null and terrain_chunks.mat_ground != null and camera_rig != null:
 			world_props.sync_ground_building_rects(terrain_chunks.mat_ground, camera_rig.locked_target_pos)
-	_refresh_fauna_and_water_anchors(acre)
+		world_props.request_camera_anchors(acre)
 	_trigger_critter_refresh(false)
 
 
@@ -17118,9 +17119,10 @@ func _sync_almanac_context() -> void:
 func _refresh_fauna_and_water_anchors(center_acre: Vector2i) -> void:
 	if world_props == null or (is_interior_active()):
 		return
-	if not world_props.has_method("collect_fauna_and_water_anchors"):
-		return
-	var anchors: Dictionary = world_props.call("collect_fauna_and_water_anchors", center_acre, 1) as Dictionary
+	_apply_fauna_and_water_anchors(world_props.collect_fauna_and_water_anchors(center_acre, 1, false))
+
+
+func _apply_fauna_and_water_anchors(anchors: Dictionary) -> void:
 	if terrain_chunks != null and terrain_chunks.has_method("sync_water_anchors"):
 		# Never feed decorative shader-only fish_lanes into the live island water: every visible fish shadow
 		# in water MUST correspond 1:1 to a real catchable IsleFishing shadow that vanishes when caught!

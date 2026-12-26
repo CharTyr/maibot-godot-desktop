@@ -5,6 +5,25 @@ class_name IsleWorldProps
 ## prop_camp_tent pavilions, unique ValleyCharacterMaker NPCs, 3D fishing line & ripples,
 ## animated mailbox red flag, and parabolic fruit drop arcs.
 
+signal camera_anchors_ready(anchors: Dictionary)
+
+
+class AnchorScan:
+	var center: Vector2i
+	var version: Array
+	var rows := 0
+	var next_prop := 0
+	var ids := []
+	var blossoms := PackedVector3Array()
+	var perches := PackedVector3Array()
+	var bank := PackedVector3Array()
+	var water := PackedVector3Array()
+	var falls := PackedVector3Array()
+	var coast := PackedVector3Array()
+	var lake_shore := PackedVector3Array()
+	var tree_candidates: Array[Dictionary] = []
+
+
 const IsleTileMapScript = preload("res://scripts/isle/world/isle_tile_map.gd")
 const IsleContentDBScript = preload("res://scripts/isle/core/isle_content_db.gd")
 const IsleOnboardingScript = preload("res://scripts/isle/facilities/isle_onboarding.gd")
@@ -129,6 +148,7 @@ var _camera_view_radius: int = 1
 const CAMERA_STREAM_BUDGET_USEC := 1400
 var _stream_version: Array = []
 var _stream_pending := false
+var _anchor_scan: AnchorScan
 var _stream_refresh := false
 var _stream_props: Array[String] = []
 var _stream_flora: Array[Vector2i] = []
@@ -3814,6 +3834,7 @@ func _camera_stream_version() -> Array:
 
 
 func _cancel_camera_stream() -> void:
+	_anchor_scan = null
 	_stream_props.clear()
 	_stream_flora.clear()
 	_stream_retire.clear()
@@ -3858,16 +3879,41 @@ func _queue_prop_window(center: Vector2i, radius: int, force: bool) -> void:
 			_stream_retire.append(pid)
 
 
-func step_camera_stream(budget_usec: int = CAMERA_STREAM_BUDGET_USEC) -> bool:
+func request_camera_anchors(center: Vector2i) -> void:
 	if not _stream_pending:
+		_stream_started_usec = Time.get_ticks_usec()
+	_anchor_scan = AnchorScan.new()
+	_anchor_scan.center = center
+	_anchor_scan.version = _camera_stream_version()
+
+
+func _step_camera_anchors(deadline: int) -> void:
+	if _anchor_scan.center != _camera_view_acre:
+		_anchor_scan = null
+		return
+	if _anchor_scan.version != _camera_stream_version():
+		request_camera_anchors(_camera_view_acre)
+	var anchors := _scan_fauna_anchors(_anchor_scan, 1, false, deadline)
+	if not anchors.is_empty():
+		_anchor_scan = null
+		camera_anchors_ready.emit(anchors)
+
+
+func step_camera_stream(budget_usec: int = CAMERA_STREAM_BUDGET_USEC) -> bool:
+	if not _stream_pending and _anchor_scan == null:
 		return false
-	if tile_map == null or tile_map.get_instance_id() != _stream_version[0] or tile_map.reset_epoch != _stream_version[1]:
+	var version := _stream_version if _stream_pending else _anchor_scan.version
+	if tile_map == null or tile_map.get_instance_id() != version[0] or tile_map.reset_epoch != version[1]:
 		_cancel_camera_stream()
 		return false
 	var start := Time.get_ticks_usec()
-	if _camera_stream_version() != _stream_version:
-		_queue_prop_window(_last_center_acre, _last_center_radius, true)
-	_drain_camera_stream(start + maxi(1, budget_usec))
+	var deadline := start + maxi(1, budget_usec)
+	if _stream_pending:
+		if _camera_stream_version() != _stream_version:
+			_queue_prop_window(_last_center_acre, _last_center_radius, true)
+		_drain_camera_stream(deadline)
+	elif _anchor_scan != null:
+		_step_camera_anchors(deadline)
 	stream_last_slice_usec = Time.get_ticks_usec() - start
 	stream_max_slice_usec = maxi(stream_max_slice_usec, stream_last_slice_usec)
 	stream_total_slices += 1
@@ -3876,9 +3922,10 @@ func step_camera_stream(budget_usec: int = CAMERA_STREAM_BUDGET_USEC) -> bool:
 
 func get_camera_stream_stats() -> Dictionary:
 	return {
-		"pending": _stream_pending, "placements": _stream_props.size(),
+		"pending": _stream_pending or _anchor_scan != null, "placements": _stream_props.size(),
+		"anchor_rows": _anchor_scan.rows if _anchor_scan != null else -1,
 		"flora": _stream_flora.size(), "retiring": _stream_retire.size(),
-		"age_usec": Time.get_ticks_usec() - _stream_started_usec if _stream_pending else 0,
+		"age_usec": Time.get_ticks_usec() - _stream_started_usec if _stream_pending or _anchor_scan != null else 0,
 		"last_usec": stream_last_slice_usec, "max_usec": stream_max_slice_usec,
 		"slices": stream_total_slices, "retargets": stream_retargets,
 	}
@@ -8901,15 +8948,21 @@ func tick_m8_festival_fx(_delta: float, sev: Variant, designs: Variant = null, b
 
 
 func collect_fauna_and_water_anchors(center_acre: Vector2i, radius: int = 1, include_fish_lanes: bool = true) -> Dictionary:
-	## Scans the active acres around center_acre to feed ValleyNature.sync_isle_spatial_anchors()
-	## and IsleTerrainChunks.sync_water_anchors() with blossoms, perches, bank, water, falls, buildings, crowns & fish_lanes!
-	var blossoms := PackedVector3Array()
-	var perches := PackedVector3Array()
-	var bank := PackedVector3Array()
-	var water := PackedVector3Array()
-	var falls := PackedVector3Array()
-	var coast := PackedVector3Array()
-	var lake_shore := PackedVector3Array()
+	var scan := AnchorScan.new()
+	scan.center = center_acre
+	return _scan_fauna_anchors(scan, radius, include_fish_lanes, 0)
+
+
+func _scan_fauna_anchors(scan: AnchorScan, radius: int, include_fish_lanes: bool, deadline: int) -> Dictionary:
+	# Resume in row and placement order so the same capped anchors win across slice boundaries.
+	var center_acre := scan.center
+	var blossoms := scan.blossoms
+	var perches := scan.perches
+	var bank := scan.bank
+	var water := scan.water
+	var falls := scan.falls
+	var coast := scan.coast
+	var lake_shore := scan.lake_shore
 	var buildings: Array[Dictionary] = []
 	var crowns: Array = []
 	var fish_lanes: Array = []
@@ -8933,7 +8986,7 @@ func collect_fauna_and_water_anchors(center_acre: Vector2i, radius: int = 1, inc
 
 	# 1. Scan active cells for true surf/lakeshore edges, inland water, waterfalls, bank reeds & fish lanes
 	var lane_candidates: Array[Vector4] = []
-	for cz in range(min_z, max_z + 1):
+	for cz in range(min_z + scan.rows, max_z + 1):
 		for cx in range(min_x, max_x + 1):
 			var g := tile_map.get_ground(cx, cz)
 			var lv := tile_map.get_height(cx, cz)
@@ -8988,12 +9041,18 @@ func collect_fauna_and_water_anchors(center_acre: Vector2i, radius: int = 1, inc
 				elif blossoms.size() < 24 and (h_cell % 47 == 0) and tile_map.get_path(cx, cz) == IsleTileMapScript.PathKind.NONE:
 					blossoms.append(tile_map.cell_center_world(cx, cz) + Vector3(0.0, 0.35, 0.0))
 
+		scan.rows += 1
+		if deadline > 0 and Time.get_ticks_usec() >= deadline:
+			return {}
+
 	# 2. Scan active placements for flowers & trees (perches + water-reflection crowns)
-	var tree_candidates: Array[Dictionary] = []
+	var tree_candidates := scan.tree_candidates
 	var w_step := maxi(1, water.size() / 64)
 	var ls_step := maxi(1, lake_shore.size() / 64)
-	for pid in tile_map.placement_ids_in_window(center_acre, r):
-		var p := tile_map.placements[pid] as Dictionary
+	if scan.ids.is_empty():
+		scan.ids = tile_map.placement_ids_in_window(center_acre, r)
+	for index in range(scan.next_prop, scan.ids.size()):
+		var p := tile_map.placements[scan.ids[index]] as Dictionary
 		var cx := int(p.get("cx", 0))
 		var cz := int(p.get("cz", 0))
 		var k := String(p.get("kind", ""))
@@ -9021,6 +9080,10 @@ func collect_fauna_and_water_anchors(center_acre: Vector2i, radius: int = 1, inc
 					"dist2": min_wd2 + Vector2(tp.x - center_wx, tp.z - center_wz).length_squared() * 0.08,
 					"crown": Vector4(tp.x, tp.z, 4.35 * 0.94, 1.55),
 				})
+
+		scan.next_prop += 1
+		if deadline > 0 and Time.get_ticks_usec() >= deadline:
+			return {}
 
 	tree_candidates.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
 		return float(a["dist2"]) < float(b["dist2"])

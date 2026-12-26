@@ -162,6 +162,21 @@ func _run() -> void:
 	props.tile_map = tm
 	props.set_camera_view_acre(far_acre, 2, true)
 
+	var published: Array[Dictionary] = []
+	props.camera_anchors_ready.connect(func(anchors: Dictionary): published.append(anchors))
+	props.request_camera_anchors(far_acre)
+	_assert(props.step_camera_stream(1) and published.is_empty(), "A partial scan never publishes mixed anchors")
+	tm.set_path(86, 69, IsleTileMapScript.PathKind.BRICK if tm.get_path(86, 69) == 0 else 0)
+	_drain_stream(props)
+	_assert(published == [props.collect_fauna_and_water_anchors(far_acre, 1, false)], "Edited terrain restarts the scan and publishes exact live anchors once")
+	props.request_camera_anchors(far_acre)
+	props.step_camera_stream(1)
+	props.request_camera_stream(cam_acre, 1)
+	props.request_camera_anchors(cam_acre)
+	_drain_stream(props)
+	_assert(published.size() == 2 and published.back() == props.collect_fauna_and_water_anchors(cam_acre, 1, false), "A second pan discards stale anchors without decorative fish lanes")
+	props.set_camera_view_acre(far_acre, 2, true)
+
 	# Edits invalidate the affected acre and, at a border, the adjacent acre.
 	var before_edit := props._acre_flora_nodes.duplicate()
 	for cx in range(81, 89):

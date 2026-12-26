@@ -139,6 +139,28 @@ func _run() -> void:
 	props.set_camera_view_acre(far_acre, 2, false)
 	_assert(props._last_center_radius == 2 and props._prop_nodes.size() >= cnt_r1, "Zoom-out radius 1->2 widens active props cleanly (%d -> %d)" % [cnt_r1, props._prop_nodes.size()])
 
+	# Edits invalidate the affected acre and, at a border, the adjacent acre.
+	var before_edit := props._acre_flora_nodes.duplicate()
+	for cx in range(81, 89):
+		tm.set_path(cx, 70, IsleTileMapScript.PathKind.STONE if tm.get_path(cx, 70) == 0 else 0)
+	props.sync_active_props(far_acre, 2, true)
+	_assert(_changed_flora_acres(before_edit, props) == [far_acre], "Eight path edits rebuild a single flora holder")
+	before_edit = props._acre_flora_nodes.duplicate()
+	tm.set_height(80, 71, (tm.get_height(80, 71) + 1) % 4)
+	props.sync_active_props(far_acre, 2, true)
+	var edges := _changed_flora_acres(before_edit, props)
+	_assert(edges.size() == 2 and edges.has(far_acre) and edges.has(Vector2i(4, 4)), "Cliff edit refreshes both sides of the acre boundary")
+	before_edit = props._acre_flora_nodes.duplicate()
+	var cleared := {IsleTileMapScript.idx(84, 73): true}
+	props.set_cleared_ambient_flora(cleared, 1)
+	props.sync_active_props(far_acre, 2, true)
+	_assert(_changed_flora_acres(before_edit, props) == [far_acre], "Harvest only invalidates its own acre")
+	before_edit = props._acre_flora_nodes.duplicate()
+	cleared.clear()
+	props.set_cleared_ambient_flora(cleared, 0)
+	props.sync_active_props(far_acre, 2, true)
+	_assert(_changed_flora_acres(before_edit, props) == [far_acre], "Restoring cleared flora refreshes only that acre")
+
 	# 4. Critter Retention Near Stationary Camera While Player Is Far Away!
 	var fish_eng := IsleFishingScript.new()
 	var sea_cell := Vector2i(12, 90)
@@ -176,3 +198,11 @@ func _run() -> void:
 	chunks.free()
 	kernel.free()
 	quit(0 if _fail == 0 else 1)
+
+
+func _changed_flora_acres(before: Dictionary, props: IsleWorldPropsScript) -> Array:
+	var changed := []
+	for acre in before:
+		if before[acre] != props._acre_flora_nodes[acre]:
+			changed.append(acre)
+	return changed

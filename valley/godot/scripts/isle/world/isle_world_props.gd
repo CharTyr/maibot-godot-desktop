@@ -100,7 +100,7 @@ var _prop_nodes: Dictionary = {} # placement_id -> Node3D
 var hidden_edit_pid: String = "" # Placement currently hidden while rotating/moving in Outdoor Decor mode
 var _acre_flora_nodes: Dictionary = {} # Vector2i acre -> Node3D
 var _cleared_ambient_flora_ref: Dictionary = {}
-var _ambient_flora_revision: int = 0
+var _cleared_flora_by_acre: Dictionary = {}
 var _npc_actors: Dictionary = {} # npc_id -> ValleyResidentActor
 var _fish_nodes: Dictionary = {} # shadow_uid -> Node3D
 var _bug_nodes: Dictionary = {} # bug_uid -> Node3D
@@ -3956,9 +3956,16 @@ func _unregister_prop_hotlists(pid: String) -> void:
 	_animated_creel_props.erase(pid)
 
 
-func set_cleared_ambient_flora(cleared_map: Dictionary, rev: int) -> void:
-	_cleared_ambient_flora_ref = cleared_map if cleared_map != null else {}
-	_ambient_flora_revision = rev
+func set_cleared_ambient_flora(cleared_map: Dictionary, _rev: int) -> void:
+	# The caller mutates the dictionary in place. Snapshot the cleared cells per acre,
+	# including removals when restoring a save or returning from a tour.
+	_cleared_ambient_flora_ref = cleared_map
+	_cleared_flora_by_acre.clear()
+	for cell_idx: int in cleared_map:
+		var acre := IsleTileMapScript.cell_to_acre(cell_idx % IsleTileMapScript.WIDTH, cell_idx / IsleTileMapScript.WIDTH)
+		if not _cleared_flora_by_acre.has(acre):
+			_cleared_flora_by_acre[acre] = {}
+		_cleared_flora_by_acre[acre][cell_idx] = true
 
 
 static func _ambient_flora_harvest_info(flora_id: String, variant: String) -> Dictionary:
@@ -4107,21 +4114,20 @@ func _sync_acre_ambient_flora(center_acre: Vector2i, radius: int) -> void:
 	if tile_map == null or _flora_root == null or catalog == null:
 		return
 	var want_acres: Dictionary = {}
-	var flora_rev_sig := "%d|%d|%d|%d|%d|%s" % [
-		tile_map.get_instance_id(),
-		tile_map.terrain_revision,
-		tile_map.nav_revision,
-		tile_map.placements.size(),
-		_ambient_flora_revision,
-		_current_season_id,
-	]
 	for az in range(maxi(0, center_acre.y - radius), mini(IsleTileMapScript.ACRES_Z, center_acre.y + radius + 1)):
 		for ax in range(maxi(0, center_acre.x - radius), mini(IsleTileMapScript.ACRES_X, center_acre.x + radius + 1)):
 			var key := Vector2i(ax, az)
 			want_acres[key] = true
+			# Both acre revisions include a one-cell border for cliff and water neighbors.
+			var i := az * IsleTileMapScript.ACRES_X + ax
+			var flora_rev_sig := [
+				tile_map.get_instance_id(), tile_map.reset_epoch,
+				tile_map._acre_nav_revs[i], tile_map._acre_sem_revs[i],
+				_current_season_id, _cleared_flora_by_acre.get(key, {}),
+			]
 			if _acre_flora_nodes.has(key) and is_instance_valid(_acre_flora_nodes[key]):
 				var ex_h := _acre_flora_nodes[key] as Node3D
-				if String(ex_h.get_meta("flora_sig", "")) == flora_rev_sig:
+				if ex_h.get_meta("flora_sig") == flora_rev_sig:
 					continue
 				ex_h.queue_free()
 				_acre_flora_nodes.erase(key)

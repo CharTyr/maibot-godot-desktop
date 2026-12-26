@@ -265,6 +265,15 @@ func _run_all() -> void:
 		after_fw_audio
 	)
 	sm_fw.close_modal()
+	k_fw._restore_pending_harbor_items()
+	for tag in ["storage_synced", "save_sync_failed", "save_synced"]:
+		k_fw._on_web_lifecycle_flush([tag])
+		_assert(k_fw._harbor_shared_items == null and k_fw._harbor_net == null and k_fw._harbor_excursion == null,
+			"2.8 Offline storage callback keeps Harbor lazy: " + tag)
+	k_fw.nook_miles.pending_tabletop_gifts["test"] = {}
+	k_fw._restore_pending_harbor_items()
+	_assert(k_fw._harbor_shared_items != null, "2.9 Pending tabletop gift activates recovery without outgoing escrow")
+	k_fw.nook_miles.pending_tabletop_gifts.clear()
 	k_fw.shutdown_kernel()
 	if k_fw.get_parent() != null:
 		k_fw.get_parent().remove_child(k_fw)

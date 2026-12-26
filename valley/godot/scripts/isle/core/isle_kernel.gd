@@ -1015,8 +1015,8 @@ func boot(p_game: Node, args: PackedStringArray = PackedStringArray(), p_custom_
 		home.renovation.sync_tile_map_house_meta(tile_map, home.stage, home.roof_color)
 	ugc_registry.set_read_only_guard(session.read_only or session.commit_unknown_locked)
 	ugc_registry.sync_all_to_runtime(allow_ugc_sweep)
-	if not _startup_select_mode and not is_new and not session.read_only and not session.commit_unknown_locked and nook_miles != null and not nook_miles.harbor_escrow.is_empty():
-		_ensure_harbor_shared_items().reconcile_harbor_escrow(false)
+	if not _startup_select_mode and not is_new and not session.read_only and not session.commit_unknown_locked:
+		_restore_pending_harbor_items()
 	if designs != null and designs.has_method("bind_ugc_registry"):
 		designs.call("bind_ugc_registry", ugc_registry)
 	if nook_stop != null and nook_stop.has_method("sync_atelier_unlocks"):
@@ -12270,12 +12270,20 @@ func _cleanup_web_lifecycle_hooks() -> void:
 				win._mvKernelLifecycleOwner = 0
 
 
+func _restore_pending_harbor_items() -> void:
+	# Setup schedules persisted gift downloads even when there is no outgoing escrow.
+	if not nook_miles.harbor_escrow.is_empty():
+		_ensure_harbor_shared_items().reconcile_harbor_escrow(false)
+	elif not nook_miles.pending_tabletop_gifts.is_empty():
+		_ensure_harbor_shared_items()
+
+
 func _on_web_lifecycle_flush(args: Array) -> void:
 	var tag := String(args[0]) if not args.is_empty() else "web_lifecycle"
-	if tag in ["save_synced", "storage_synced", "save_sync_failed"] and harbor_shared_items != null:
+	if tag in ["save_synced", "storage_synced", "save_sync_failed"] and _harbor_shared_items != null:
 		if tag != "save_sync_failed":
-			harbor_shared_items.flush_web_gift_acks()
-		harbor_shared_items.settle_web_drops(tag != "save_sync_failed")
+			_harbor_shared_items.flush_web_gift_acks()
+		_harbor_shared_items.settle_web_drops(tag != "save_sync_failed")
 	if tag == "storage_synced":
 		return
 	if tag in ["save_synced", "save_sync_failed"]:

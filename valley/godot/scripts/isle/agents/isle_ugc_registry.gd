@@ -15,9 +15,12 @@ class_name IsleUgcRegistry
 const IsleContentDBScript = preload("res://scripts/isle/core/isle_content_db.gd")
 const IsleSaveScript = preload("res://scripts/isle/core/isle_save.gd")
 const IsleUgcValidatorScript = preload("res://scripts/isle/agents/isle_ugc_validator.gd")
+const IsleTabletopSchemaScript = preload("res://scripts/isle/tabletop/isle_tabletop_schema.gd")
+const IsleTabletopStarterScript = preload("res://scripts/isle/tabletop/isle_tabletop_starter.gd")
 static func _home_pkg(): return load("res://scripts/valley_home_package.gd")
 
 const MAX_DEFS_PER_ISLAND: int = 256
+const MAX_TABLETOP_BOXES_PER_ISLAND: int = 64
 const MAX_CREATIONS_PER_DAY: int = 3
 const MAX_SKETCHES_PER_ISLAND: int = 24
 const MAX_SKETCHES_EXPANDED: int = 48
@@ -54,6 +57,7 @@ var daily_counts: Dictionary = {} # creator_id -> {by_day: {str(day_key): count}
 var sketch_cap: int = MAX_SKETCHES_PER_ISLAND
 var sketches: Array[Dictionary] = [] # [{id, name, dim, mount_mode, rle, flower_id, updated_day, rev, author, co_authors, parent_sketch_id, status, critique_notes}]
 var exhibition: Dictionary = _default_exhibition_dict()
+var tabletop_boxes: Dictionary = {} # box_id -> {box_id, title, summary, box_version, manifest_hash, box_version_hash, appearance_bp_hash, appearance_blob_stored, sketch_bundle_hashes, layout_bundle_hashes, source_manifest_hash, license, lineage, ownership, can_edit, gifted_by_fp, gifted_by_name, updated_day}
 var _mem_blobs: Dictionary = {} # bp_hash -> Dictionary (used in volatile mode & RAM cache)
 var _registered_in_catalog: Dictionary = {} # item_id -> true
 var _registered_bp_hashes: Dictionary = {} # item_id -> bp_hash (or "__quarantined__")
@@ -163,6 +167,7 @@ func reset_fresh(_seed: int = 0) -> void:
 	sketch_cap = MAX_SKETCHES_PER_ISLAND
 	sketches.clear()
 	exhibition = _default_exhibition_dict()
+	tabletop_boxes.clear()
 	_mem_blobs.clear()
 	_registered_in_catalog.clear()
 	_registered_bp_hashes.clear()
@@ -1088,16 +1093,534 @@ func _sync_single_def_into_db_and_catalog(rec: Dictionary, force_rebuild: bool =
 	return true
 
 
+func _read_blob_local(blob_hash: String) -> Dictionary:
+	var clean_h := blob_hash.strip_edges().to_lower()
+	if not IsleSaveScript._is_sha256_hex(clean_h):
+		return {"ok": false, "reason": "bad_hash"}
+	if _mem_blobs.has(clean_h):
+		return {"ok": true, "data": (_mem_blobs[clean_h] as Dictionary).duplicate(true)}
+	if not is_volatile and save_store != null:
+		var r := save_store.read_blob_verified(slot_name, clean_h)
+		if bool(r.get("ok", false)):
+			var d := (r["data"] as Dictionary).duplicate(true)
+			_mem_blobs[clean_h] = d
+			return {"ok": true, "data": d.duplicate(true)}
+		return r
+	return {"ok": false, "reason": "missing"}
+
+
+static func collect_referenced_blob_hashes_from_dict(ugc_m: Dictionary) -> Dictionary:
+	var keep: Dictionary = {}
+	IsleSaveScript._collect_ugc_registry_hashes(ugc_m, keep)
+	return keep
+
+
+func collect_all_referenced_blob_hashes() -> Dictionary:
+	## Unified blob reference collector: covers defs[*].bp_hash AND every tabletop box's
+	## manifest_hash, source_manifest_hash, sketch_bundle_hashes, layout_bundle_hashes, and stored appearance blob.
+	return collect_referenced_blob_hashes_from_dict({
+		"defs": defs,
+		"tabletop_boxes": tabletop_boxes,
+	})
+
+
+func _write_tabletop_blobs(blobs: Dictionary) -> Dictionary:
+	for hk in blobs.keys():
+		var h := String(hk).strip_edges().to_lower()
+		var bv: Variant = blobs[hk]
+		if not (bv is Dictionary):
+			return {"ok": false, "reason": "invalid_blob_payload", "hash": h}
+		var wr := write_blueprint_side_file(h, bv as Dictionary)
+		if not bool(wr.get("ok", false)):
+			return {"ok": false, "reason": "blob_write_failed", "hash": h, "detail": wr}
+	return {"ok": true}
+
+
+func _prepare_packed_tabletop_box(box_in: Dictionary, extra_blobs: Dictionary = {}) -> Dictionary:
+	var clean := IsleTabletopSchemaScript.strip_runtime_fields(box_in)
+	var board_v: Variant = clean.get("board", null)
+	var has_inline := (board_v is Dictionary and ((board_v as Dictionary).has("inline_sketches") or (board_v as Dictionary).has("inline_instances"))) or clean.has("sketches") or clean.has("instances")
+	if has_inline:
+		var packed := IsleTabletopSchemaScript.pack_box_to_bundles(clean)
+		if not bool(packed.get("ok", false)):
+			return packed
+		var merged_blobs := (packed["blobs"] as Dictionary).duplicate(true)
+		for ek in extra_blobs.keys():
+			merged_blobs[String(ek)] = extra_blobs[ek]
+		packed["blobs"] = merged_blobs
+		return packed
+	var val_res := IsleTabletopSchemaScript.validate_box_manifest(clean, true)
+	if not bool(val_res.get("ok", false)):
+		return val_res
+	var m_hash := String(val_res["manifest_hash"])
+	var board := clean["board"] as Dictionary
+	var req_blobs: Dictionary = {}
+	req_blobs[m_hash] = clean.duplicate(true)
+	for list_k in ["sketch_bundle_hashes", "layout_bundle_hashes"]:
+		for hv in (board.get(list_k, []) as Array):
+			var h := String(hv).strip_edges().to_lower()
+			if extra_blobs.has(h) and extra_blobs[h] is Dictionary:
+				if IsleTabletopSchemaScript.byte_size(extra_blobs[h]) > IsleTabletopSchemaScript.MAX_BLOB_BYTES:
+					return {"ok": false, "error": "bundle_exceeds_budget", "hash": h}
+				if IsleTabletopSchemaScript.compute_hash(extra_blobs[h]) != h:
+					return {"ok": false, "error": "bundle_hash_mismatch", "hash": h}
+				req_blobs[h] = (extra_blobs[h] as Dictionary).duplicate(true)
+			else:
+				var loc := _read_blob_local(h)
+				if not bool(loc.get("ok", false)):
+					return {"ok": false, "error": "missing_bundle_blob", "hash": h}
+				req_blobs[h] = loc["data"]
+	return {
+		"ok": true,
+		"manifest": clean,
+		"manifest_hash": m_hash,
+		"blobs": req_blobs,
+	}
+
+
+static func _make_tabletop_box_meta(
+	manifest: Dictionary,
+	manifest_hash: String,
+	ownership: String,
+	can_edit: bool,
+	day_key: int,
+	source_manifest_hash: String = "",
+	gifted_by_fp: String = "",
+	gifted_by_name: String = "",
+	appearance_blob_stored: bool = false
+) -> Dictionary:
+	var board := manifest["board"] as Dictionary
+	var sk_arr: Array[String] = []
+	for sh in (board.get("sketch_bundle_hashes", []) as Array):
+		sk_arr.append(String(sh).strip_edges().to_lower())
+	var ly_arr: Array[String] = []
+	for lh in (board.get("layout_bundle_hashes", []) as Array):
+		ly_arr.append(String(lh).strip_edges().to_lower())
+	return {
+		"box_id": String(manifest["box_id"]),
+		"title": String(manifest.get("title", "")),
+		"summary": String(manifest.get("summary", "")),
+		"box_version": maxi(1, int(manifest.get("box_version", 1))),
+		"manifest_hash": manifest_hash,
+		"box_version_hash": manifest_hash,
+		"appearance_bp_hash": String(manifest.get("appearance_bp_hash", "")).strip_edges().to_lower(),
+		"appearance_blob_stored": appearance_blob_stored,
+		"sketch_bundle_hashes": sk_arr,
+		"layout_bundle_hashes": ly_arr,
+		"source_manifest_hash": source_manifest_hash.strip_edges().to_lower(),
+		"license": String(manifest.get("license", "play_only")),
+		"lineage": (manifest.get("lineage", {}) as Dictionary).duplicate(true),
+		"ownership": ownership,
+		"can_edit": can_edit,
+		"gifted_by_fp": gifted_by_fp.strip_edges(),
+		"gifted_by_name": _sanitize_single_line(gifted_by_name, 24),
+		"updated_day": maxi(0, day_key),
+	}
+
+
+func register_tabletop_box(
+	box_in: Dictionary,
+	actor_fp: String,
+	actor_name: String = "",
+	day_key: int = 0,
+	extra_blobs: Dictionary = {}
+) -> Dictionary:
+	if _read_only_guard:
+		return {"ok": false, "reason": "read_only_session"}
+	if tabletop_boxes.size() >= MAX_TABLETOP_BOXES_PER_ISLAND:
+		return {"ok": false, "reason": "tabletop_box_cap_reached"}
+	var clean_fp := actor_fp.strip_edges()
+	if clean_fp.is_empty():
+		return {"ok": false, "reason": "invalid_author_fp"}
+
+	var work := IsleTabletopSchemaScript.strip_runtime_fields(box_in)
+	if not (work.get("lineage") is Dictionary):
+		var resolved_name := actor_name.strip_edges() if not actor_name.strip_edges().is_empty() else clean_fp
+		work["lineage"] = {
+			"original_author_fp": clean_fp,
+			"original_author_name": resolved_name,
+			"original_box_hash": "",
+			"current_author_fp": clean_fp,
+			"current_author_name": resolved_name,
+			"forked_from_hash": "",
+			"ancestors": [],
+		}
+	var lin := work["lineage"] as Dictionary
+	if String(lin.get("current_author_fp", "")) != clean_fp:
+		return {"ok": false, "reason": "author_fp_mismatch"}
+
+	var bid := String(work.get("box_id", "")).strip_edges()
+	if bid.is_empty():
+		return {"ok": false, "reason": "invalid_box_id"}
+	if tabletop_boxes.has(bid):
+		return {"ok": false, "reason": "box_id_already_exists"}
+
+	var prep := _prepare_packed_tabletop_box(work, extra_blobs)
+	if not bool(prep.get("ok", false)):
+		return {"ok": false, "reason": String(prep.get("error", "invalid_box")), "detail": prep}
+
+	var manifest := prep["manifest"] as Dictionary
+	var m_hash := String(prep["manifest_hash"])
+	var blobs := prep["blobs"] as Dictionary
+	var app_h := String(manifest.get("appearance_bp_hash", "")).strip_edges().to_lower()
+	var app_stored := IsleSaveScript._is_sha256_hex(app_h) and blobs.has(app_h)
+	var wr := _write_tabletop_blobs(blobs)
+	if not bool(wr.get("ok", false)):
+		return wr
+
+	tabletop_boxes[bid] = _make_tabletop_box_meta(manifest, m_hash, "authored", true, day_key, "", "", "", app_stored)
+	return {"ok": true, "box_id": bid, "manifest_hash": m_hash, "blob_count": blobs.size()}
+
+
+func update_tabletop_box(
+	box_id: String,
+	updated_box: Dictionary,
+	actor_fp: String,
+	day_key: int = 0,
+	extra_blobs: Dictionary = {}
+) -> Dictionary:
+	## Strictly author-only update; non-authors CANNOT bypass copy/remix permissions!
+	if _read_only_guard:
+		return {"ok": false, "reason": "read_only_session"}
+	var clean_id := box_id.strip_edges()
+	if not tabletop_boxes.has(clean_id):
+		return {"ok": false, "reason": "box_not_found"}
+	var existing := tabletop_boxes[clean_id] as Dictionary
+	var clean_fp := actor_fp.strip_edges()
+	var ex_lin := existing.get("lineage", {}) as Dictionary
+	if not bool(existing.get("can_edit", false)) or String(ex_lin.get("current_author_fp", "")) != clean_fp:
+		return {"ok": false, "reason": "not_box_author"}
+
+	var work := IsleTabletopSchemaScript.strip_runtime_fields(updated_box)
+	work["box_id"] = clean_id
+	var next_ver := maxi(int(existing.get("box_version", 1)) + 1, int(work.get("box_version", 1)))
+	work["box_version"] = next_ver
+	# Preserve immutable lineage fields (original author, forked_from, ancestors)
+	var new_lin := ex_lin.duplicate(true)
+	if String(new_lin.get("original_box_hash", "")).is_empty():
+		new_lin["original_box_hash"] = String(existing.get("manifest_hash", ""))
+	work["lineage"] = new_lin
+	if not String(new_lin.get("forked_from_hash", "")).is_empty():
+		if String(work.get("license", "")) != "allow_remix":
+			return {"ok": false, "reason": "remix_must_inherit_allow_remix"}
+
+	var prep := _prepare_packed_tabletop_box(work, extra_blobs)
+	if not bool(prep.get("ok", false)):
+		return {"ok": false, "reason": String(prep.get("error", "invalid_box")), "detail": prep}
+
+	var manifest := prep["manifest"] as Dictionary
+	var m_hash := String(prep["manifest_hash"])
+	var blobs := prep["blobs"] as Dictionary
+	var app_h := String(manifest.get("appearance_bp_hash", "")).strip_edges().to_lower()
+	var app_stored := bool(existing.get("appearance_blob_stored", false)) or (IsleSaveScript._is_sha256_hex(app_h) and blobs.has(app_h))
+	var wr := _write_tabletop_blobs(blobs)
+	if not bool(wr.get("ok", false)):
+		return wr
+
+	tabletop_boxes[clean_id] = _make_tabletop_box_meta(
+		manifest,
+		m_hash,
+		String(existing.get("ownership", "authored")),
+		true,
+		day_key,
+		"",
+		"",
+		"",
+		app_stored
+	)
+	return {"ok": true, "box_id": clean_id, "box_version": next_ver, "manifest_hash": m_hash}
+
+
+func copy_tabletop_box(
+	src_box_id_or_manifest: Variant,
+	new_box_id: String,
+	actor_fp: String,
+	day_key: int = 0,
+	src_blobs: Dictionary = {}
+) -> Dictionary:
+	## Copies an `allow_copy` or `allow_remix` box while strictly preserving original lineage & license (never upgrades license!).
+	if _read_only_guard:
+		return {"ok": false, "reason": "read_only_session"}
+	if tabletop_boxes.size() >= MAX_TABLETOP_BOXES_PER_ISLAND:
+		return {"ok": false, "reason": "tabletop_box_cap_reached"}
+	var clean_new_id := new_box_id.strip_edges()
+	if clean_new_id.is_empty() or tabletop_boxes.has(clean_new_id):
+		return {"ok": false, "reason": "invalid_or_existing_box_id"}
+
+	var src_manifest: Dictionary = {}
+	var pool_blobs: Dictionary = src_blobs.duplicate(true)
+	if src_box_id_or_manifest is String:
+		var loaded := get_tabletop_box_bundle_set(String(src_box_id_or_manifest))
+		if not bool(loaded.get("ok", false)):
+			return {"ok": false, "reason": "source_box_not_found", "detail": loaded}
+		src_manifest = (loaded["manifest"] as Dictionary).duplicate(true)
+		for bk in (loaded["blobs"] as Dictionary).keys():
+			pool_blobs[String(bk)] = (loaded["blobs"] as Dictionary)[bk]
+	elif src_box_id_or_manifest is Dictionary:
+		src_manifest = (src_box_id_or_manifest as Dictionary).duplicate(true)
+	else:
+		return {"ok": false, "reason": "invalid_source"}
+
+	var copy_r := IsleTabletopSchemaScript.make_copy_manifest(src_manifest)
+	if not bool(copy_r.get("ok", false)):
+		return {"ok": false, "reason": String(copy_r.get("error", "copy_forbidden"))}
+
+	var copy_manifest := copy_r["manifest"] as Dictionary
+	var prep := _prepare_packed_tabletop_box(copy_manifest, pool_blobs)
+	if not bool(prep.get("ok", false)):
+		return {"ok": false, "reason": String(prep.get("error", "invalid_copy_blobs")), "detail": prep}
+
+	var sealed := prep["manifest"] as Dictionary
+	var m_hash := String(prep["manifest_hash"])
+	var blobs := prep["blobs"] as Dictionary
+	var app_h := String(sealed.get("appearance_bp_hash", "")).strip_edges().to_lower()
+	var app_stored := IsleSaveScript._is_sha256_hex(app_h) and pool_blobs.has(app_h)
+	if app_stored:
+		blobs[app_h] = pool_blobs[app_h]
+	var wr := _write_tabletop_blobs(blobs)
+	if not bool(wr.get("ok", false)):
+		return wr
+
+	var lin := sealed["lineage"] as Dictionary
+	var is_same_author := (not actor_fp.strip_edges().is_empty()) and (String(lin.get("current_author_fp", "")) == actor_fp.strip_edges())
+	var meta := _make_tabletop_box_meta(sealed, m_hash, "copied", is_same_author, day_key, "", "", "", app_stored)
+	meta["box_id"] = clean_new_id
+	tabletop_boxes[clean_new_id] = meta
+	return {"ok": true, "box_id": clean_new_id, "manifest_hash": m_hash, "license": String(sealed["license"]), "can_edit": is_same_author}
+
+
+func remix_tabletop_box(
+	parent_box_id_or_manifest: Variant,
+	remixed_box: Dictionary,
+	remixer_fp: String,
+	remixer_name: String,
+	day_key: int = 0,
+	parent_blobs: Dictionary = {},
+	extra_blobs: Dictionary = {}
+) -> Dictionary:
+	## Creates a derivative remix strictly enforcing `allow_remix` inheritance and immutable ancestor attribution!
+	if _read_only_guard:
+		return {"ok": false, "reason": "read_only_session"}
+	if tabletop_boxes.size() >= MAX_TABLETOP_BOXES_PER_ISLAND:
+		return {"ok": false, "reason": "tabletop_box_cap_reached"}
+
+	var parent_manifest: Dictionary = {}
+	var merged_blobs: Dictionary = parent_blobs.duplicate(true)
+	if parent_box_id_or_manifest is String:
+		var loaded := get_tabletop_box_bundle_set(String(parent_box_id_or_manifest))
+		if not bool(loaded.get("ok", false)):
+			return {"ok": false, "reason": "parent_box_not_found", "detail": loaded}
+		parent_manifest = (loaded["manifest"] as Dictionary).duplicate(true)
+		for bk in (loaded["blobs"] as Dictionary).keys():
+			merged_blobs[String(bk)] = (loaded["blobs"] as Dictionary)[bk]
+	elif parent_box_id_or_manifest is Dictionary:
+		parent_manifest = (parent_box_id_or_manifest as Dictionary).duplicate(true)
+	else:
+		return {"ok": false, "reason": "invalid_parent"}
+	for ek in extra_blobs.keys():
+		merged_blobs[String(ek)] = extra_blobs[ek]
+
+	var prep := _prepare_packed_tabletop_box(remixed_box, merged_blobs)
+	if not bool(prep.get("ok", false)):
+		return {"ok": false, "reason": String(prep.get("error", "invalid_remix_box")), "detail": prep}
+
+	var child_manifest := prep["manifest"] as Dictionary
+	var lin_chk := IsleTabletopSchemaScript.validate_remix_lineage(parent_manifest, child_manifest, remixer_fp, remixer_name)
+	if not bool(lin_chk.get("ok", false)):
+		return {"ok": false, "reason": String(lin_chk.get("error", "invalid_remix_lineage")), "detail": lin_chk}
+
+	var child_id := String(child_manifest["box_id"]).strip_edges()
+	if tabletop_boxes.has(child_id):
+		return {"ok": false, "reason": "box_id_already_exists"}
+
+	var m_hash := String(prep["manifest_hash"])
+	var blobs := prep["blobs"] as Dictionary
+	var app_h := String(child_manifest.get("appearance_bp_hash", "")).strip_edges().to_lower()
+	var app_stored := IsleSaveScript._is_sha256_hex(app_h) and merged_blobs.has(app_h)
+	if app_stored:
+		blobs[app_h] = merged_blobs[app_h]
+	var wr := _write_tabletop_blobs(blobs)
+	if not bool(wr.get("ok", false)):
+		return wr
+
+	tabletop_boxes[child_id] = _make_tabletop_box_meta(child_manifest, m_hash, "remixed", true, day_key, "", "", "", app_stored)
+	return {
+		"ok": true,
+		"box_id": child_id,
+		"manifest_hash": m_hash,
+		"parent_hash": String(lin_chk["parent_hash"]),
+		"ancestor_depth": int(lin_chk["ancestor_depth"]),
+	}
+
+
+func receive_gifted_tabletop_box(
+	manifest_in: Dictionary,
+	blobs_in: Dictionary,
+	giver_fp: String,
+	giver_name: String = "",
+	local_box_id_override: String = "",
+	day_key: int = 0
+) -> Dictionary:
+	## Receives a gifted tabletop box across saves/peers:
+	## - Strictly preserves original lineage, box_version, and license.
+	## - NEVER writes giver as author and NEVER grants edit permission (`can_edit: false`).
+	## - Verifies & persists manifest + all sketch/layout bundles atomically into this slot's ugc/ store.
+	if _read_only_guard:
+		return {"ok": false, "reason": "read_only_session"}
+	if tabletop_boxes.size() >= MAX_TABLETOP_BOXES_PER_ISLAND:
+		return {"ok": false, "reason": "tabletop_box_cap_reached"}
+
+	var clean_manifest := IsleTabletopSchemaScript.strip_runtime_fields(manifest_in)
+	var prep := _prepare_packed_tabletop_box(clean_manifest, blobs_in)
+	if not bool(prep.get("ok", false)):
+		return {"ok": false, "reason": String(prep.get("error", "invalid_gifted_box")), "detail": prep}
+
+	var sealed := prep["manifest"] as Dictionary
+	var m_hash := String(prep["manifest_hash"])
+	var blobs := prep["blobs"] as Dictionary
+	var app_h := String(sealed.get("appearance_bp_hash", "")).strip_edges().to_lower()
+	var app_stored := IsleSaveScript._is_sha256_hex(app_h) and blobs_in.has(app_h) and (blobs_in[app_h] is Dictionary) and IsleTabletopSchemaScript.compute_hash(blobs_in[app_h]) == app_h
+	if app_stored:
+		blobs[app_h] = (blobs_in[app_h] as Dictionary).duplicate(true)
+
+	# Verify full re-assembly succeeds before committing!
+	var asm_chk := IsleTabletopSchemaScript.assemble_box_from_bundles(sealed, blobs)
+	if not bool(asm_chk.get("ok", false)):
+		return {"ok": false, "reason": String(asm_chk.get("error", "gift_assembly_failed")), "detail": asm_chk}
+
+	var wr := _write_tabletop_blobs(blobs)
+	if not bool(wr.get("ok", false)):
+		return wr
+
+	var local_id := local_box_id_override.strip_edges()
+	if local_id.is_empty():
+		local_id = String(sealed["box_id"])
+		if tabletop_boxes.has(local_id):
+			local_id = "%s_gift_%s" % [local_id, m_hash.substr(0, 6)]
+	var meta := _make_tabletop_box_meta(sealed, m_hash, "gifted", false, day_key, "", giver_fp, giver_name, app_stored)
+	meta["box_id"] = local_id
+	tabletop_boxes[local_id] = meta
+	return {
+		"ok": true,
+		"box_id": local_id,
+		"manifest_hash": m_hash,
+		"blob_count": blobs.size(),
+		"license": String(sealed["license"]),
+		"can_edit": false,
+		"original_author_fp": String((sealed["lineage"] as Dictionary).get("original_author_fp", "")),
+	}
+
+
+func ensure_starter_tidebridge_box(day_key: int = 0) -> Dictionary:
+	## Idempotently installs the built-in 《潮桥湾》 starter tabletop box + all woodcraft bundles into this slot.
+	if _read_only_guard:
+		return {"ok": false, "reason": "read_only_session"}
+	var packed := IsleTabletopStarterScript.load_tidebridge_packed()
+	if not bool(packed.get("ok", false)):
+		return {"ok": false, "reason": String(packed.get("error", "starter_load_failed"))}
+	var manifest := packed["manifest"] as Dictionary
+	var m_hash := String(packed["manifest_hash"])
+	var bid := String(manifest["box_id"])
+	var blobs := (packed["blobs"] as Dictionary).duplicate(true)
+	var app_bp := IsleTabletopStarterScript.build_tidebridge_appearance_blueprint()
+	var app_h := IsleTabletopSchemaScript.compute_hash(app_bp)
+	blobs[app_h] = app_bp
+
+	var already := tabletop_boxes.has(bid) and String((tabletop_boxes[bid] as Dictionary).get("manifest_hash", "")) == m_hash
+	var wr := _write_tabletop_blobs(blobs)
+	if not bool(wr.get("ok", false)):
+		return wr
+	if not already:
+		tabletop_boxes[bid] = _make_tabletop_box_meta(manifest, m_hash, "builtin", false, day_key, "", "", "", true)
+	return {
+		"ok": true,
+		"box_id": bid,
+		"manifest_hash": m_hash,
+		"already_present": already,
+		"blob_count": blobs.size(),
+	}
+
+
+func get_tabletop_box_bundle_set(box_id: String) -> Dictionary:
+	var clean_id := box_id.strip_edges()
+	if not tabletop_boxes.has(clean_id):
+		return {"ok": false, "reason": "box_not_found"}
+	var meta := (tabletop_boxes[clean_id] as Dictionary).duplicate(true)
+	var m_hash := String(meta.get("manifest_hash", "")).strip_edges().to_lower()
+	var m_res := _read_blob_local(m_hash)
+	if not bool(m_res.get("ok", false)):
+		return {"ok": false, "reason": "missing_manifest_blob", "hash": m_hash}
+	var manifest := m_res["data"] as Dictionary
+	var blobs: Dictionary = {}
+	blobs[m_hash] = manifest.duplicate(true)
+
+	var board := manifest.get("board", {}) as Dictionary
+	for list_k in ["sketch_bundle_hashes", "layout_bundle_hashes"]:
+		for hv in (board.get(list_k, []) as Array):
+			var h := String(hv).strip_edges().to_lower()
+			var br := _read_blob_local(h)
+			if not bool(br.get("ok", false)):
+				return {"ok": false, "reason": "missing_bundle_blob", "hash": h}
+			blobs[h] = br["data"]
+	if bool(meta.get("appearance_blob_stored", false)):
+		var app_h := String(meta.get("appearance_bp_hash", "")).strip_edges().to_lower()
+		if IsleSaveScript._is_sha256_hex(app_h):
+			var ar := _read_blob_local(app_h)
+			if bool(ar.get("ok", false)):
+				blobs[app_h] = ar["data"]
+
+	var asm := IsleTabletopSchemaScript.assemble_box_from_bundles(manifest, blobs)
+	if not bool(asm.get("ok", false)):
+		return {"ok": false, "reason": String(asm.get("error", "assembly_failed")), "detail": asm}
+
+	return {
+		"ok": true,
+		"box_id": clean_id,
+		"meta": meta,
+		"manifest": manifest,
+		"manifest_hash": m_hash,
+		"blobs": blobs,
+		"assembled_box": asm["box"],
+		"sketches": asm["sketches"],
+		"instances": asm["instances"],
+	}
+
+
+func list_tabletop_boxes() -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	var ks := tabletop_boxes.keys()
+	ks.sort()
+	for k in ks:
+		out.append((tabletop_boxes[k] as Dictionary).duplicate(true))
+	return out
+
+
+func get_tabletop_box_meta(box_id: String) -> Dictionary:
+	var clean_id := box_id.strip_edges()
+	if not tabletop_boxes.has(clean_id):
+		return {}
+	return (tabletop_boxes[clean_id] as Dictionary).duplicate(true)
+
+
+func get_tabletop_box_play_view(box_id: String, viewer_fp: String = "") -> Dictionary:
+	var loaded := get_tabletop_box_bundle_set(box_id)
+	if not bool(loaded.get("ok", false)):
+		return loaded
+	var play_box := IsleTabletopSchemaScript.strip_edit_source_for_play(loaded["assembled_box"] as Dictionary, viewer_fp)
+	var meta := loaded["meta"] as Dictionary
+	if not bool(meta.get("can_edit", false)):
+		play_box["can_edit"] = false
+		if play_box.get("permissions") is Dictionary:
+			(play_box["permissions"] as Dictionary)["can_edit"] = false
+	return {"ok": true, "box": play_box, "meta": meta}
+
+
 func sync_all_to_runtime(allow_sweep: bool = false) -> void:
 	_revoke_stale_runtime_items(defs)
 	for k in defs.keys():
 		_sync_single_def_into_db_and_catalog(defs[k] as Dictionary, false)
 	if allow_sweep and not _read_only_guard and not is_volatile and save_store != null:
-		var keep: Dictionary = {}
-		for k in defs.keys():
-			var h := String((defs[k] as Dictionary).get("bp_hash", ""))
-			if not h.is_empty():
-				keep[h] = true
+		var keep := collect_all_referenced_blob_hashes()
 		save_store.sweep_orphan_ugc_blobs(slot_name, keep)
 
 
@@ -1126,6 +1649,8 @@ func to_dict() -> Dictionary:
 		out["sketches"] = sketches.duplicate(true)
 	if _has_nondefault_exhibition():
 		out["exhibition"] = exhibition.duplicate(true)
+	if not tabletop_boxes.is_empty():
+		out["tabletop_boxes"] = tabletop_boxes.duplicate(true)
 	return out
 
 
@@ -1135,6 +1660,7 @@ func from_dict(d: Dictionary) -> void:
 	sketch_cap = MAX_SKETCHES_PER_ISLAND
 	sketches.clear()
 	exhibition = _default_exhibition_dict()
+	tabletop_boxes.clear()
 	_import_errors.clear()
 	if d.has("sketch_cap"):
 		var raw_cap: Variant = d["sketch_cap"]
@@ -1249,14 +1775,25 @@ func from_dict(d: Dictionary) -> void:
 			exhibition["slots"] = slots_clean
 		else:
 			_import_errors.append("invalid_exhibition_type")
+	if d.has("tabletop_boxes"):
+		var tb_v: Variant = d["tabletop_boxes"]
+		if tb_v is Dictionary:
+			for tb_k in (tb_v as Dictionary).keys():
+				if tabletop_boxes.size() >= MAX_TABLETOP_BOXES_PER_ISLAND:
+					break
+				var tb_entry_v: Variant = (tb_v as Dictionary)[tb_k]
+				if tb_entry_v is Dictionary:
+					var rec := (tb_entry_v as Dictionary).duplicate(true)
+					rec["box_id"] = String(tb_k)
+					tabletop_boxes[String(tb_k)] = rec
+				else:
+					_import_errors.append("invalid_tabletop_box_entry")
+		else:
+			_import_errors.append("invalid_tabletop_boxes_type")
 	if not is_volatile:
 		_mem_blobs.clear()
 	else:
-		var keep_hashes: Dictionary = {}
-		for k in defs.keys():
-			var h_keep := String((defs[k] as Dictionary).get("bp_hash", ""))
-			if not h_keep.is_empty():
-				keep_hashes[h_keep] = true
+		var keep_hashes := collect_all_referenced_blob_hashes()
 		for hk in _mem_blobs.keys():
 			if not keep_hashes.has(hk):
 				_mem_blobs.erase(hk)
@@ -1332,4 +1869,20 @@ func validate_state() -> Array[String]:
 			errs.append("exhibition_stamped_seasons_exceed_cap")
 	else:
 		errs.append("invalid_exhibition_state")
+	if tabletop_boxes.size() > MAX_TABLETOP_BOXES_PER_ISLAND:
+		errs.append("tabletop_boxes_exceed_cap")
+	for tb_k in tabletop_boxes.keys():
+		var tb_v: Variant = tabletop_boxes[tb_k]
+		if not (tb_v is Dictionary):
+			errs.append("invalid_tabletop_box_record")
+			break
+		var tbd := tb_v as Dictionary
+		var mh := String(tbd.get("manifest_hash", "")).strip_edges().to_lower()
+		if not IsleSaveScript._is_sha256_hex(mh):
+			errs.append("invalid_tabletop_manifest_hash")
+			break
+		var lic := String(tbd.get("license", ""))
+		if not (lic in IsleTabletopSchemaScript.LICENSES):
+			errs.append("invalid_tabletop_license")
+			break
 	return errs

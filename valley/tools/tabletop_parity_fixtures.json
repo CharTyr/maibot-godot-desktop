@@ -1,0 +1,2265 @@
+{
+  "schema_version": 1,
+  "description": "Cross-engine golden replay fixtures (Godot GDScript <-> Harbor Worker TypeScript) for MaiValley UGC Tabletop System.",
+  "boxes": {
+    "tidebridge_compact": {
+      "schema_version": 1,
+      "box_id": "box_tidebridge_v1",
+      "title": "潮桥湾",
+      "summary": "一盒两玩立体木作桌游示范盒：三层台地《潮汐航标赛》与私有手牌《海湾暗牌局》，含 17 份实景木作图纸与 198 枚立体组件。",
+      "box_version": 1,
+      "appearance_bp_hash": "66bd6a2d7f8248012ae19a5acffc738578a0c8315168c4c2202af07e39853fa4",
+      "license": "allow_remix",
+      "lineage": {
+        "original_author_fp": "hb_7469646562726964",
+        "original_author_name": "潮桥工坊",
+        "original_box_hash": "",
+        "current_author_fp": "hb_7469646562726964",
+        "current_author_name": "潮桥工坊",
+        "forked_from_hash": "",
+        "ancestors": []
+      },
+      "board": {
+        "kind": "flat",
+        "grid_w": 12,
+        "grid_h": 12,
+        "stops": [
+          {
+            "id": "stop_01",
+            "name": "西埠",
+            "pos": [
+              2.22,
+              3.214,
+              10.0
+            ],
+            "level": 1,
+            "neighbours": [
+              "stop_16",
+              "stop_02"
+            ],
+            "default_terrain_tags": [
+              "pier",
+              "start"
+            ]
+          },
+          {
+            "id": "stop_02",
+            "name": "沙岸",
+            "pos": [
+              1.38,
+              3.192,
+              8.5
+            ],
+            "level": 1,
+            "neighbours": [
+              "stop_01",
+              "stop_03"
+            ],
+            "default_terrain_tags": [
+              "shore"
+            ]
+          },
+          {
+            "id": "stop_03",
+            "name": "松坡",
+            "pos": [
+              1.6,
+              4.192,
+              6.5
+            ],
+            "level": 2,
+            "neighbours": [
+              "stop_02",
+              "stop_04"
+            ],
+            "default_terrain_tags": [
+              "slope",
+              "pine"
+            ]
+          },
+          {
+            "id": "stop_04",
+            "name": "屋前",
+            "pos": [
+              1.6,
+              5.214,
+              4.18
+            ],
+            "level": 3,
+            "neighbours": [
+              "stop_03",
+              "stop_05"
+            ],
+            "default_terrain_tags": [
+              "cottage",
+              "highland"
+            ]
+          },
+          {
+            "id": "stop_05",
+            "name": "西桥头",
+            "pos": [
+              3.22,
+              5.192,
+              4.0
+            ],
+            "level": 3,
+            "neighbours": [
+              "stop_04",
+              "stop_06"
+            ],
+            "default_terrain_tags": [
+              "highland"
+            ]
+          },
+          {
+            "id": "stop_06",
+            "name": "拱桥西",
+            "pos": [
+              5.02,
+              5.192,
+              4.0
+            ],
+            "level": 3,
+            "neighbours": [
+              "stop_05",
+              "stop_07"
+            ],
+            "default_terrain_tags": [
+              "bridge",
+              "highland"
+            ]
+          },
+          {
+            "id": "stop_07",
+            "name": "拱桥东",
+            "pos": [
+              6.98,
+              5.192,
+              4.0
+            ],
+            "level": 3,
+            "neighbours": [
+              "stop_06",
+              "stop_08"
+            ],
+            "default_terrain_tags": [
+              "bridge",
+              "highland"
+            ]
+          },
+          {
+            "id": "stop_08",
+            "name": "东桥头",
+            "pos": [
+              8.78,
+              5.192,
+              4.0
+            ],
+            "level": 3,
+            "neighbours": [
+              "stop_07",
+              "stop_09"
+            ],
+            "default_terrain_tags": [
+              "highland"
+            ]
+          },
+          {
+            "id": "stop_09",
+            "name": "灯塔",
+            "pos": [
+              10.4,
+              5.214,
+              4.18
+            ],
+            "level": 3,
+            "neighbours": [
+              "stop_08",
+              "stop_10"
+            ],
+            "default_terrain_tags": [
+              "lighthouse",
+              "highland"
+            ]
+          },
+          {
+            "id": "stop_10",
+            "name": "望潮坡",
+            "pos": [
+              10.4,
+              4.192,
+              6.5
+            ],
+            "level": 2,
+            "neighbours": [
+              "stop_09",
+              "stop_11"
+            ],
+            "default_terrain_tags": [
+              "slope"
+            ]
+          },
+          {
+            "id": "stop_11",
+            "name": "海草滩",
+            "pos": [
+              10.62,
+              3.192,
+              8.5
+            ],
+            "level": 1,
+            "neighbours": [
+              "stop_10",
+              "stop_12"
+            ],
+            "default_terrain_tags": [
+              "shore"
+            ]
+          },
+          {
+            "id": "stop_12",
+            "name": "东埠",
+            "pos": [
+              9.78,
+              3.214,
+              10.0
+            ],
+            "level": 1,
+            "neighbours": [
+              "stop_11",
+              "stop_13"
+            ],
+            "default_terrain_tags": [
+              "pier"
+            ]
+          },
+          {
+            "id": "stop_13",
+            "name": "栈道东口",
+            "pos": [
+              8.37,
+              3.192,
+              10.0
+            ],
+            "level": 1,
+            "neighbours": [
+              "stop_12",
+              "stop_14"
+            ],
+            "default_terrain_tags": [
+              "boardwalk"
+            ]
+          },
+          {
+            "id": "stop_14",
+            "name": "木栈东",
+            "pos": [
+              6.98,
+              3.192,
+              10.0
+            ],
+            "level": 1,
+            "neighbours": [
+              "stop_13",
+              "stop_15"
+            ],
+            "default_terrain_tags": [
+              "boardwalk"
+            ]
+          },
+          {
+            "id": "stop_15",
+            "name": "木栈西",
+            "pos": [
+              5.02,
+              3.192,
+              10.0
+            ],
+            "level": 1,
+            "neighbours": [
+              "stop_14",
+              "stop_16"
+            ],
+            "default_terrain_tags": [
+              "boardwalk"
+            ]
+          },
+          {
+            "id": "stop_16",
+            "name": "栈道西口",
+            "pos": [
+              3.63,
+              3.192,
+              10.0
+            ],
+            "level": 1,
+            "neighbours": [
+              "stop_15",
+              "stop_01"
+            ],
+            "default_terrain_tags": [
+              "boardwalk"
+            ]
+          }
+        ],
+        "sketch_bundle_hashes": [],
+        "layout_bundle_hashes": []
+      },
+      "shared_kit": {
+        "piece_templates": [
+          {
+            "id": "sailor_gull",
+            "name": "水手鸥",
+            "sketch_id": "gull",
+            "color_hex": "#EFE7D6",
+            "icon": "bird",
+            "base_attrs": {
+              "stamina": 3,
+              "beacon_pts": 0
+            },
+            "skills": [
+              {
+                "id": "glide",
+                "name": "滑翔",
+                "trigger": "active",
+                "cost": {
+                  "stamina": 1
+                },
+                "cooldown": 2,
+                "cond": [],
+                "effects": [
+                  {
+                    "op": "set_dice_mod",
+                    "die_id": "tide_weather_die",
+                    "face_id": "tailwind",
+                    "delta": 2.0,
+                    "expires": "roll",
+                    "source": "skill:glide"
+                  },
+                  {
+                    "op": "add_score",
+                    "seat": "$actor",
+                    "delta": 1
+                  },
+                  {
+                    "op": "emit_public_notice",
+                    "text": "水手鸥展翅滑翔，顺风概率提升并记 1 分！"
+                  }
+                ]
+              },
+              {
+                "id": "tailwind_boost",
+                "name": "顺风",
+                "trigger": "active",
+                "cost": {
+                  "stamina": 1
+                },
+                "cooldown": 1,
+                "cond": [],
+                "effects": [
+                  {
+                    "op": "set_dice_mod",
+                    "die_id": "tide_weather_die",
+                    "face_tag": "fair",
+                    "delta": 1.0,
+                    "expires": "roll",
+                    "source": "skill:tailwind_boost"
+                  },
+                  {
+                    "op": "add_piece_attr",
+                    "piece": "$piece",
+                    "attr": "beacon_pts",
+                    "delta": 1
+                  },
+                  {
+                    "op": "emit_public_notice",
+                    "text": "水手鸥借海风加速，晴朗与顺风概率同步提升！"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "id": "red_sail_marker",
+            "name": "红帆小艇",
+            "sketch_id": "sail",
+            "color_hex": "#DF5945",
+            "icon": "boat",
+            "base_attrs": {
+              "stamina": 3,
+              "beacon_pts": 0
+            },
+            "skills": [
+              {
+                "id": "steady_anchor",
+                "name": "稳锚",
+                "trigger": "active",
+                "cost": {
+                  "stamina": 1
+                },
+                "cooldown": 2,
+                "cond": [],
+                "effects": [
+                  {
+                    "op": "add_piece_attr",
+                    "piece": "$piece",
+                    "attr": "stamina",
+                    "delta": 2,
+                    "max": 5
+                  },
+                  {
+                    "op": "add_score",
+                    "seat": "$actor",
+                    "delta": 1
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "card_templates": [
+          {
+            "id": "card_tailwind_sail",
+            "name": "顺风帆",
+            "front_text": "下一次掷潮汐天气骰时，顺风权重 +3.0，并立即获得 1 分。",
+            "back_label": "潮桥湾牌背",
+            "color_hex": "#56B7C0",
+            "tags": [
+              "wind",
+              "race",
+              "harbor"
+            ],
+            "attrs": {
+              "power": 2
+            },
+            "cost": {},
+            "target_kind": "none",
+            "cond": [],
+            "effects": [
+              {
+                "op": "set_dice_mod",
+                "die_id": "tide_weather_die",
+                "face_id": "tailwind",
+                "delta": 3.0,
+                "expires": "roll",
+                "source": "card:tailwind_sail"
+              },
+              {
+                "op": "add_score",
+                "seat": "$actor",
+                "delta": 1
+              },
+              {
+                "op": "emit_public_notice",
+                "text": "升起顺风帆！潮汐骰的顺风概率大幅提升。"
+              }
+            ]
+          },
+          {
+            "id": "card_plank_repair",
+            "name": "修栈板",
+            "front_text": "指定一处落子位，清除其涨潮封道标记并获 1 分。",
+            "back_label": "潮桥湾牌背",
+            "color_hex": "#E3A458",
+            "tags": [
+              "craft",
+              "race",
+              "harbor"
+            ],
+            "attrs": {
+              "power": 2
+            },
+            "cost": {},
+            "target_kind": "stop",
+            "cond": [],
+            "effects": [
+              {
+                "op": "remove_stop_tag",
+                "stop_id": "$target",
+                "tag": "high_tide_closed"
+              },
+              {
+                "op": "add_score",
+                "seat": "$actor",
+                "delta": 1
+              },
+              {
+                "op": "emit_public_notice",
+                "text": "修好受损木栈板，该路段重新开放通行！"
+              }
+            ]
+          },
+          {
+            "id": "card_gull_jerky",
+            "name": "海鸥鱼干",
+            "front_text": "指定一枚棋子，为其恢复 2 点体力并获得 1 分。",
+            "back_label": "潮桥湾牌背",
+            "color_hex": "#DF5945",
+            "tags": [
+              "snack",
+              "race",
+              "harbor"
+            ],
+            "attrs": {
+              "heal": 2
+            },
+            "cost": {},
+            "target_kind": "piece",
+            "cond": [],
+            "effects": [
+              {
+                "op": "add_piece_attr",
+                "piece": "$target",
+                "attr": "stamina",
+                "delta": 2,
+                "max": 6
+              },
+              {
+                "op": "add_score",
+                "seat": "$actor",
+                "delta": 1
+              }
+            ]
+          },
+          {
+            "id": "card_lantern_signal",
+            "name": "灯塔暗号",
+            "front_text": "获得 2 分并立刻掷一次潮汐天气骰。",
+            "back_label": "潮桥湾牌背",
+            "color_hex": "#F9BC46",
+            "tags": [
+              "signal",
+              "secret",
+              "harbor"
+            ],
+            "attrs": {
+              "points": 2
+            },
+            "cost": {},
+            "target_kind": "none",
+            "cond": [],
+            "effects": [
+              {
+                "op": "add_score",
+                "seat": "$actor",
+                "delta": 2
+              },
+              {
+                "op": "roll_dice",
+                "die_id": "tide_weather_die",
+                "seat": "$actor"
+              }
+            ]
+          },
+          {
+            "id": "card_fog_swap",
+            "name": "海雾扰局",
+            "front_text": "指定一名对手弃置 1 张手牌，自己获得 1 分。",
+            "back_label": "潮桥湾牌背",
+            "color_hex": "#6E8DA6",
+            "tags": [
+              "trick",
+              "secret",
+              "harbor"
+            ],
+            "attrs": {
+              "disrupt": 1
+            },
+            "cost": {},
+            "target_kind": "player",
+            "cond": [],
+            "effects": [
+              {
+                "op": "discard_card",
+                "seat": "$target",
+                "count": 1
+              },
+              {
+                "op": "add_score",
+                "seat": "$actor",
+                "delta": 1
+              },
+              {
+                "op": "emit_public_notice",
+                "text": "一阵海雾掠过桌面，目标玩家弃置了 1 张手牌！"
+              }
+            ]
+          },
+          {
+            "id": "card_harbor_ledger",
+            "name": "潮汐手札",
+            "front_text": "指定一名玩家发送海湾暗号提示，自己获得 2 分。",
+            "back_label": "潮桥湾牌背",
+            "color_hex": "#92BD6B",
+            "tags": [
+              "ledger",
+              "secret",
+              "harbor"
+            ],
+            "attrs": {
+              "points": 2
+            },
+            "cost": {},
+            "target_kind": "player",
+            "cond": [],
+            "effects": [
+              {
+                "op": "add_score",
+                "seat": "$actor",
+                "delta": 2
+              },
+              {
+                "op": "emit_private_notice",
+                "seat": "$target",
+                "text": "你收到了对手发来的潮汐手札信号。"
+              }
+            ]
+          }
+        ],
+        "dice_templates": [
+          {
+            "id": "tide_weather_die",
+            "name": "潮汐天气骰",
+            "color_hex": "#56B7C0",
+            "faces": [
+              {
+                "id": "sun",
+                "label": "晴朗",
+                "icon": "sun",
+                "value": 2,
+                "tags": [
+                  "clear",
+                  "fair"
+                ],
+                "weight": 3.0,
+                "effects": [
+                  {
+                    "op": "add_score",
+                    "seat": "$actor",
+                    "delta": 1
+                  }
+                ]
+              },
+              {
+                "id": "rain",
+                "label": "微雨",
+                "icon": "rain",
+                "value": 1,
+                "tags": [
+                  "wet"
+                ],
+                "weight": 2.0,
+                "effects": [
+                  {
+                    "op": "add_var",
+                    "key": "rain_count",
+                    "delta": 1
+                  }
+                ]
+              },
+              {
+                "id": "high_tide",
+                "label": "涨潮",
+                "icon": "wave",
+                "value": 0,
+                "tags": [
+                  "tide",
+                  "hazard"
+                ],
+                "weight": 2.0,
+                "effects": [
+                  {
+                    "op": "add_stop_tag",
+                    "stop_id": "*",
+                    "has_tag": "boardwalk",
+                    "tag": "high_tide_closed"
+                  },
+                  {
+                    "op": "set_var",
+                    "key": "tide_state",
+                    "value": "high"
+                  }
+                ]
+              },
+              {
+                "id": "tailwind",
+                "label": "顺风",
+                "icon": "wind",
+                "value": 3,
+                "tags": [
+                  "wind",
+                  "fair"
+                ],
+                "weight": 1.5,
+                "effects": [
+                  {
+                    "op": "add_score",
+                    "seat": "$actor",
+                    "delta": 2
+                  }
+                ]
+              },
+              {
+                "id": "fog",
+                "label": "浓雾",
+                "icon": "cloud",
+                "value": 1,
+                "tags": [
+                  "mist"
+                ],
+                "weight": 1.0,
+                "effects": [
+                  {
+                    "op": "draw_card",
+                    "seat": "$actor",
+                    "count": 1
+                  }
+                ]
+              },
+              {
+                "id": "rainbow",
+                "label": "彩虹",
+                "icon": "sparkle",
+                "value": 4,
+                "tags": [
+                  "rare",
+                  "fair"
+                ],
+                "weight": 0.5,
+                "effects": [
+                  {
+                    "op": "add_score",
+                    "seat": "$actor",
+                    "delta": 3
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "games": [
+        {
+          "game_id": "tide_beacon_race",
+          "name": "潮汐航标赛",
+          "manual": "沿海湾三层木作台地操控水手鸥巡航：每回合恢复 3 点体力，过石拱桥 +1 分、登赤潮灯塔 +2 分；涨潮会封闭低木栈道，可用《修栈板》解封、《顺风帆》或滑翔技能改写潮汐骰概率、《海鸥鱼干》补充体力。率先达到 8 分获胜！",
+          "min_players": 2,
+          "max_players": 4,
+          "terrain_defs": {
+            "boardwalk": {
+              "label": "低木栈道",
+              "move_cost": 1
+            },
+            "high_tide_closed": {
+              "label": "涨潮封道",
+              "move_cost": 99,
+              "blocked": true
+            },
+            "lighthouse": {
+              "label": "赤潮灯塔",
+              "move_cost": 1,
+              "on_enter_effects": [
+                {
+                  "op": "add_score",
+                  "seat": "$actor",
+                  "delta": 2
+                },
+                {
+                  "op": "emit_public_notice",
+                  "text": "登上赤潮灯塔，点亮航标 +2 分！"
+                }
+              ]
+            },
+            "bridge": {
+              "label": "石拱高桥",
+              "move_cost": 1,
+              "on_enter_effects": [
+                {
+                  "op": "add_score",
+                  "seat": "$actor",
+                  "delta": 1
+                }
+              ]
+            },
+            "slope": {
+              "label": "海风木坡",
+              "move_cost": 2
+            },
+            "pier": {
+              "label": "潮湾木埠",
+              "move_cost": 1
+            },
+            "shore": {
+              "label": "浅滩沙岸",
+              "move_cost": 1
+            },
+            "cottage": {
+              "label": "檐下小屋",
+              "move_cost": 1,
+              "on_enter_effects": [
+                {
+                  "op": "add_piece_attr",
+                  "piece": "$piece",
+                  "attr": "stamina",
+                  "delta": 1,
+                  "max": 6
+                }
+              ]
+            }
+          },
+          "initial_setup": {
+            "pieces": [
+              {
+                "template_id": "sailor_gull",
+                "owner_slot": 0,
+                "stop_id": "stop_01"
+              },
+              {
+                "template_id": "sailor_gull",
+                "owner_slot": 1,
+                "stop_id": "stop_12"
+              },
+              {
+                "template_id": "sailor_gull",
+                "owner_slot": 2,
+                "stop_id": "stop_04"
+              },
+              {
+                "template_id": "sailor_gull",
+                "owner_slot": 3,
+                "stop_id": "stop_09"
+              }
+            ],
+            "decks": [
+              {
+                "deck_id": "race_deck",
+                "shuffle": true,
+                "cards": [
+                  {
+                    "template_id": "card_tailwind_sail",
+                    "qty": 8
+                  },
+                  {
+                    "template_id": "card_plank_repair",
+                    "qty": 8
+                  },
+                  {
+                    "template_id": "card_gull_jerky",
+                    "qty": 8
+                  }
+                ]
+              }
+            ],
+            "initial_hand_size": 2,
+            "deal_from_deck": "race_deck",
+            "starting_scores": {
+              "default": 0
+            },
+            "vars": {
+              "tide_state": "mid",
+              "rain_count": 0,
+              "target_score": 8
+            },
+            "phases": [
+              "action"
+            ],
+            "initial_phase": "action"
+          },
+          "win_rules": [
+            {
+              "id": "win_beacon_8",
+              "name": "航标满 8 分",
+              "cond": [
+                {
+                  "op": "score_cmp",
+                  "seat": "$actor",
+                  "cmp": ">=",
+                  "value": 8
+                }
+              ],
+              "winner": "$actor",
+              "reason": "航标积分率先达到 8 分"
+            }
+          ],
+          "rules": [
+            {
+              "id": "turn_start_stamina",
+              "name": "回合回体力",
+              "event": "turn_start",
+              "priority": 10,
+              "cond": [],
+              "actions": [
+                {
+                  "op": "set_piece_attr",
+                  "piece": "$actor_piece",
+                  "attr": "stamina",
+                  "value": 3
+                }
+              ]
+            },
+            {
+              "id": "world_high_tide_flood",
+              "name": "世界涨潮封栈道",
+              "event": "world_tide_changed",
+              "priority": 10,
+              "cond": [
+                {
+                  "op": "world_tide_is",
+                  "value": "high"
+                }
+              ],
+              "actions": [
+                {
+                  "op": "add_stop_tag",
+                  "stop_id": "*",
+                  "has_tag": "boardwalk",
+                  "tag": "high_tide_closed"
+                },
+                {
+                  "op": "set_var",
+                  "key": "tide_state",
+                  "value": "high"
+                },
+                {
+                  "op": "emit_public_notice",
+                  "text": "外海涨潮！潮桥湾低木栈道暂时封闭。"
+                }
+              ]
+            },
+            {
+              "id": "world_low_tide_clear",
+              "name": "世界退潮开栈道",
+              "event": "world_tide_changed",
+              "priority": 10,
+              "cond": [
+                {
+                  "op": "world_tide_is",
+                  "value": "low"
+                }
+              ],
+              "actions": [
+                {
+                  "op": "remove_stop_tag",
+                  "stop_id": "*",
+                  "has_tag": "boardwalk",
+                  "tag": "high_tide_closed"
+                },
+                {
+                  "op": "set_var",
+                  "key": "tide_state",
+                  "value": "low"
+                },
+                {
+                  "op": "emit_public_notice",
+                  "text": "潮水退去，低木栈道恢复通行。"
+                }
+              ]
+            },
+            {
+              "id": "world_rain_weather_boost",
+              "name": "世界下雨增雨面",
+              "event": "world_weather_changed",
+              "priority": 5,
+              "cond": [
+                {
+                  "op": "world_weather_is",
+                  "value": "rain"
+                }
+              ],
+              "actions": [
+                {
+                  "op": "set_dice_mod",
+                  "die_id": "tide_weather_die",
+                  "face_id": "rain",
+                  "delta": 1.5,
+                  "expires": "match",
+                  "source": "world:rain"
+                },
+                {
+                  "op": "emit_public_notice",
+                  "text": "岛上下起微雨，潮汐骰的微雨概率上升。"
+                }
+              ]
+            },
+            {
+              "id": "table_beacon_code_bonus",
+              "name": "灯塔暗号加分",
+              "event": "table_answer_submitted",
+              "priority": 5,
+              "once_per_turn": true,
+              "cond": [
+                {
+                  "op": "answer_equals",
+                  "value": "灯塔守望"
+                }
+              ],
+              "actions": [
+                {
+                  "op": "add_score",
+                  "seat": "$actor",
+                  "delta": 1
+                },
+                {
+                  "op": "emit_public_notice",
+                  "text": "暗号无误！航标守望加 1 分。"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "game_id": "harbor_secret_cards",
+          "name": "海湾暗牌局",
+          "manual": "共用《潮桥湾》牌组与潮汐天气骰的暗牌博弈：开局每人秘密分发 3 张底牌，手牌严格按席位隔离，对手与围观者仅见张数。回合内可摸牌、指定目标打出《海雾扰局》《潮汐手札》或《灯塔暗号》触发天气骰计分；率先达到 7 分或打出至少 2 张暗牌后清空手牌即获胜！",
+          "min_players": 2,
+          "max_players": 4,
+          "terrain_defs": {
+            "pier": {
+              "label": "潮湾木埠",
+              "move_cost": 1
+            }
+          },
+          "initial_setup": {
+            "pieces": [
+              {
+                "template_id": "red_sail_marker",
+                "owner_slot": 0,
+                "stop_id": "stop_01"
+              },
+              {
+                "template_id": "red_sail_marker",
+                "owner_slot": 1,
+                "stop_id": "stop_12"
+              },
+              {
+                "template_id": "red_sail_marker",
+                "owner_slot": 2,
+                "stop_id": "stop_04"
+              },
+              {
+                "template_id": "red_sail_marker",
+                "owner_slot": 3,
+                "stop_id": "stop_09"
+              }
+            ],
+            "decks": [
+              {
+                "deck_id": "secret_deck",
+                "shuffle": true,
+                "cards": [
+                  {
+                    "template_id": "card_lantern_signal",
+                    "qty": 8
+                  },
+                  {
+                    "template_id": "card_fog_swap",
+                    "qty": 6
+                  },
+                  {
+                    "template_id": "card_harbor_ledger",
+                    "qty": 8
+                  },
+                  {
+                    "template_id": "card_tailwind_sail",
+                    "qty": 4
+                  },
+                  {
+                    "template_id": "card_gull_jerky",
+                    "qty": 4
+                  }
+                ]
+              }
+            ],
+            "initial_hand_size": 3,
+            "deal_from_deck": "secret_deck",
+            "starting_scores": {
+              "default": 0
+            },
+            "vars": {
+              "secret_plays": 0,
+              "target_score": 7
+            },
+            "phases": [
+              "play"
+            ],
+            "initial_phase": "play"
+          },
+          "win_rules": [
+            {
+              "id": "win_secret_score_7",
+              "name": "暗牌积分满 7 分",
+              "cond": [
+                {
+                  "op": "score_cmp",
+                  "seat": "$actor",
+                  "cmp": ">=",
+                  "value": 7
+                }
+              ],
+              "winner": "$actor",
+              "reason": "海湾暗牌积分率先达到 7 分"
+            },
+            {
+              "id": "win_empty_hand",
+              "name": "率先出清暗牌",
+              "cond": [
+                {
+                  "op": "hand_count_cmp",
+                  "seat": "$actor",
+                  "cmp": "==",
+                  "value": 0
+                },
+                {
+                  "op": "var_cmp",
+                  "key": "secret_plays",
+                  "cmp": ">=",
+                  "value": 2
+                }
+              ],
+              "winner": "$actor",
+              "reason": "率先清空手中暗牌"
+            }
+          ],
+          "rules": [
+            {
+              "id": "count_secret_card_play",
+              "name": "记录暗牌出牌数",
+              "event": "card_play",
+              "priority": 10,
+              "cond": [
+                {
+                  "op": "card_has_tag",
+                  "tag": "secret"
+                }
+              ],
+              "actions": [
+                {
+                  "op": "add_var",
+                  "key": "secret_plays",
+                  "delta": 1
+                }
+              ]
+            },
+            {
+              "id": "rainbow_bonus_score",
+              "name": "彩虹额外加分",
+              "event": "dice_roll",
+              "priority": 5,
+              "cond": [
+                {
+                  "op": "dice_face_is",
+                  "die_id": "tide_weather_die",
+                  "face_id": "rainbow"
+                }
+              ],
+              "actions": [
+                {
+                  "op": "add_score",
+                  "seat": "$actor",
+                  "delta": 2
+                },
+                {
+                  "op": "emit_public_notice",
+                  "text": "海面映出彩虹！暗牌局额外奖励 +2 分！"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "zero_die_box": {
+      "schema_version": 1,
+      "box_id": "box_fixture_zero_die",
+      "title": "零权重骰子测试盒",
+      "summary": "用于验证骰子修正后总重归零时的原子拒绝契约。",
+      "box_version": 1,
+      "appearance_bp_hash": "",
+      "license": "allow_remix",
+      "lineage": {
+        "original_author_fp": "hb_0000000000000004",
+        "original_author_name": "规则测试工坊",
+        "original_box_hash": "",
+        "current_author_fp": "hb_0000000000000004",
+        "current_author_name": "规则测试工坊",
+        "forked_from_hash": "",
+        "ancestors": []
+      },
+      "board": {
+        "kind": "flat",
+        "grid_w": 4,
+        "grid_h": 4,
+        "stops": [
+          {
+            "id": "s1",
+            "name": "起点",
+            "pos": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "level": 1,
+            "neighbours": [
+              "s2"
+            ],
+            "default_terrain_tags": []
+          },
+          {
+            "id": "s2",
+            "name": "终点",
+            "pos": [
+              2.0,
+              0.0,
+              0.0
+            ],
+            "level": 1,
+            "neighbours": [
+              "s1"
+            ],
+            "default_terrain_tags": []
+          }
+        ],
+        "sketch_bundle_hashes": [],
+        "layout_bundle_hashes": []
+      },
+      "shared_kit": {
+        "piece_templates": [
+          {
+            "id": "pawn_a",
+            "name": "木棋",
+            "sketch_id": "",
+            "color_hex": "#E3A458",
+            "icon": "piece",
+            "base_attrs": {
+              "stamina": 2
+            },
+            "skills": []
+          }
+        ],
+        "card_templates": [
+          {
+            "id": "card_zero_all",
+            "name": "静风符",
+            "front_text": "使测试骰全部面权重减 5。",
+            "back_label": "测试牌背",
+            "color_hex": "#6E8DA6",
+            "tags": [
+              "test"
+            ],
+            "attrs": {},
+            "cost": {},
+            "target_kind": "none",
+            "cond": [],
+            "effects": [
+              {
+                "op": "set_dice_mod",
+                "die_id": "test_die",
+                "face_id": "*",
+                "delta": -5.0,
+                "expires": "match",
+                "source": "card:zero_all"
+              }
+            ]
+          }
+        ],
+        "dice_templates": [
+          {
+            "id": "test_die",
+            "name": "风向骰",
+            "color_hex": "#56B7C0",
+            "faces": [
+              {
+                "id": "east",
+                "label": "东风",
+                "icon": "wind",
+                "value": 1,
+                "tags": [
+                  "wind"
+                ],
+                "weight": 2.0,
+                "effects": []
+              },
+              {
+                "id": "west",
+                "label": "西风",
+                "icon": "wind",
+                "value": 2,
+                "tags": [
+                  "wind"
+                ],
+                "weight": 3.0,
+                "effects": []
+              }
+            ]
+          }
+        ]
+      },
+      "games": [
+        {
+          "game_id": "zero_die_game",
+          "name": "零重骰校验局",
+          "manual": "打出静风符后掷骰应当被拒绝。",
+          "min_players": 2,
+          "max_players": 2,
+          "terrain_defs": {},
+          "initial_setup": {
+            "pieces": [
+              {
+                "template_id": "pawn_a",
+                "owner_slot": 0,
+                "stop_id": "s1"
+              }
+            ],
+            "decks": [
+              {
+                "deck_id": "d1",
+                "shuffle": false,
+                "cards": [
+                  {
+                    "template_id": "card_zero_all",
+                    "qty": 2
+                  }
+                ]
+              }
+            ],
+            "initial_hand_size": 1,
+            "deal_from_deck": "d1",
+            "starting_scores": {
+              "default": 0
+            },
+            "vars": {},
+            "phases": [
+              "action"
+            ],
+            "initial_phase": "action"
+          },
+          "win_rules": [],
+          "rules": []
+        }
+      ]
+    },
+    "loop_box": {
+      "schema_version": 1,
+      "box_id": "box_fixture_rule_loop",
+      "title": "规则预算回退测试盒",
+      "summary": "用于验证规则级联超过 64 步时整次操作原子回退。",
+      "box_version": 1,
+      "appearance_bp_hash": "",
+      "license": "allow_remix",
+      "lineage": {
+        "original_author_fp": "hb_0000000000000005",
+        "original_author_name": "规则测试工坊",
+        "original_box_hash": "",
+        "current_author_fp": "hb_0000000000000005",
+        "current_author_name": "规则测试工坊",
+        "forked_from_hash": "",
+        "ancestors": []
+      },
+      "board": {
+        "kind": "flat",
+        "grid_w": 4,
+        "grid_h": 4,
+        "stops": [
+          {
+            "id": "s1",
+            "name": "起点",
+            "pos": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "level": 1,
+            "neighbours": [
+              "s2"
+            ],
+            "default_terrain_tags": []
+          },
+          {
+            "id": "s2",
+            "name": "次格",
+            "pos": [
+              2.0,
+              0.0,
+              0.0
+            ],
+            "level": 1,
+            "neighbours": [
+              "s1"
+            ],
+            "default_terrain_tags": []
+          }
+        ],
+        "sketch_bundle_hashes": [],
+        "layout_bundle_hashes": []
+      },
+      "shared_kit": {
+        "piece_templates": [
+          {
+            "id": "pawn_b",
+            "name": "木棋",
+            "sketch_id": "",
+            "color_hex": "#E3A458",
+            "icon": "piece",
+            "base_attrs": {
+              "stamina": 3
+            },
+            "skills": []
+          }
+        ],
+        "card_templates": [
+          {
+            "id": "card_trigger_loop",
+            "name": "回环卡",
+            "front_text": "先移子加分，再触发无限变量级联以验证原子回退。",
+            "back_label": "测试牌背",
+            "color_hex": "#DF5945",
+            "tags": [
+              "loop"
+            ],
+            "attrs": {},
+            "cost": {},
+            "target_kind": "none",
+            "cond": [],
+            "effects": [
+              {
+                "op": "move_piece",
+                "piece": "$actor_piece",
+                "to_stop": "s2"
+              },
+              {
+                "op": "add_score",
+                "seat": "$actor",
+                "delta": 5
+              },
+              {
+                "op": "add_var",
+                "key": "loop_n",
+                "delta": 1
+              }
+            ]
+          }
+        ],
+        "dice_templates": []
+      },
+      "games": [
+        {
+          "game_id": "loop_budget_game",
+          "name": "级联预算校验局",
+          "manual": "打出回环卡将触发无限规则级联，必须原子回退全部状态。",
+          "min_players": 2,
+          "max_players": 2,
+          "terrain_defs": {},
+          "initial_setup": {
+            "pieces": [
+              {
+                "template_id": "pawn_b",
+                "owner_slot": 0,
+                "stop_id": "s1"
+              }
+            ],
+            "decks": [
+              {
+                "deck_id": "d_loop",
+                "shuffle": false,
+                "cards": [
+                  {
+                    "template_id": "card_trigger_loop",
+                    "qty": 2
+                  }
+                ]
+              }
+            ],
+            "initial_hand_size": 1,
+            "deal_from_deck": "d_loop",
+            "starting_scores": {
+              "default": 0
+            },
+            "vars": {
+              "loop_n": 0
+            },
+            "phases": [
+              "action"
+            ],
+            "initial_phase": "action"
+          },
+          "win_rules": [],
+          "rules": [
+            {
+              "id": "infinite_var_ping",
+              "name": "自激变量循环",
+              "event": "var_change",
+              "priority": 10,
+              "cond": [
+                {
+                  "op": "var_cmp",
+                  "key": "loop_n",
+                  "cmp": "<",
+                  "value": 999
+                }
+              ],
+              "actions": [
+                {
+                  "op": "add_var",
+                  "key": "loop_n",
+                  "delta": 1
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "cases": [
+    {
+      "id": "tide_beacon_race_rules_replay",
+      "description": "Full rules-mode replay on Tidebridge: skill dice-prob mutation, injected RNG roll, world high-tide blocking boardwalk, card repairing stop, in-table answer, and victory.",
+      "box_ref": "tidebridge_compact",
+      "game_id": "tide_beacon_race",
+      "play_mode": "rules",
+      "rng_seed": 1005,
+      "seats": [
+        {
+          "seat_id": "seat_0",
+          "player_id": "hb_aaaa000000000001",
+          "display_name": "小满",
+          "is_agent": false
+        },
+        {
+          "seat_id": "seat_1",
+          "player_id": "hb_bbbb000000000002",
+          "display_name": "阿麦",
+          "is_agent": true
+        }
+      ],
+      "steps": [
+        {
+          "kind": "check_views",
+          "expect_dice_prob": {
+            "die_id": "tide_weather_die",
+            "face_id": "tailwind",
+            "total_weight": 10.0,
+            "probability": 0.15
+          }
+        },
+        {
+          "kind": "action",
+          "action": {
+            "op": "use_skill",
+            "seat_id": "seat_0",
+            "piece_uid": "p_1",
+            "skill_id": "glide",
+            "req_id": "c1_r1",
+            "expected_rev": 1
+          },
+          "expect": {
+            "ok": true,
+            "state_rev": 2,
+            "scores": {
+              "seat_0": 1,
+              "seat_1": 0
+            },
+            "dice_prob": {
+              "die_id": "tide_weather_die",
+              "face_id": "tailwind",
+              "total_weight": 12.0,
+              "probability": 0.2916666666666667
+            }
+          }
+        },
+        {
+          "kind": "inject_rng",
+          "floats": [
+            0.7
+          ]
+        },
+        {
+          "kind": "action",
+          "action": {
+            "op": "roll_dice",
+            "seat_id": "seat_0",
+            "die_id": "tide_weather_die",
+            "req_id": "c1_r2",
+            "expected_rev": 2
+          },
+          "expect": {
+            "ok": true,
+            "state_rev": 3,
+            "roll_face_id": "tailwind",
+            "scores": {
+              "seat_0": 3,
+              "seat_1": 0
+            },
+            "dice_prob": {
+              "die_id": "tide_weather_die",
+              "face_id": "tailwind",
+              "total_weight": 10.0,
+              "probability": 0.15
+            }
+          }
+        },
+        {
+          "kind": "world_event",
+          "event_type": "world_tide_changed",
+          "payload": {
+            "tide": "high"
+          },
+          "expect": {
+            "ok": true,
+            "state_rev": 4,
+            "vars": {
+              "tide_state": "high"
+            },
+            "stop_has_tag": {
+              "stop_id": "stop_16",
+              "tag": "high_tide_closed"
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "action": {
+            "op": "move_piece",
+            "seat_id": "seat_0",
+            "piece_uid": "p_1",
+            "to_stop": "stop_16",
+            "req_id": "c1_r3",
+            "expected_rev": 4
+          },
+          "expect": {
+            "ok": false,
+            "error": "terrain_blocked",
+            "state_rev": 4,
+            "assert_state_unchanged": true
+          }
+        },
+        {
+          "kind": "action",
+          "action": {
+            "op": "play_card",
+            "seat_id": "seat_0",
+            "card_uid": "c_13",
+            "target_id": "stop_16",
+            "req_id": "c1_r4",
+            "expected_rev": 4
+          },
+          "expect": {
+            "ok": true,
+            "state_rev": 5,
+            "scores": {
+              "seat_0": 4,
+              "seat_1": 0
+            },
+            "stop_missing_tag": {
+              "stop_id": "stop_16",
+              "tag": "high_tide_closed"
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "action": {
+            "op": "move_piece",
+            "seat_id": "seat_0",
+            "piece_uid": "p_1",
+            "to_stop": "stop_16",
+            "req_id": "c1_r5",
+            "expected_rev": 5
+          },
+          "expect": {
+            "ok": true,
+            "state_rev": 6,
+            "piece_stop": {
+              "piece_uid": "p_1",
+              "stop_id": "stop_16"
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "action": {
+            "op": "submit_answer",
+            "seat_id": "seat_0",
+            "text": "灯塔守望",
+            "req_id": "c1_r6",
+            "expected_rev": 6
+          },
+          "expect": {
+            "ok": true,
+            "state_rev": 7,
+            "scores": {
+              "seat_0": 5,
+              "seat_1": 0
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "action": {
+            "op": "end_turn",
+            "seat_id": "seat_0",
+            "req_id": "c1_r7",
+            "expected_rev": 7
+          },
+          "expect": {
+            "ok": true,
+            "state_rev": 8,
+            "turn_seat": "seat_1"
+          }
+        },
+        {
+          "kind": "action",
+          "action": {
+            "op": "move_piece",
+            "seat_id": "seat_1",
+            "piece_uid": "p_2",
+            "to_stop": "stop_11",
+            "req_id": "c1_r8",
+            "expected_rev": 8
+          },
+          "expect": {
+            "ok": true,
+            "state_rev": 9,
+            "piece_stop": {
+              "piece_uid": "p_2",
+              "stop_id": "stop_11"
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "action": {
+            "op": "end_turn",
+            "seat_id": "seat_1",
+            "req_id": "c1_r9",
+            "expected_rev": 9
+          },
+          "expect": {
+            "ok": true,
+            "state_rev": 10,
+            "turn_seat": "seat_0"
+          }
+        },
+        {
+          "kind": "inject_rng",
+          "floats": [
+            0.98
+          ]
+        },
+        {
+          "kind": "action",
+          "action": {
+            "op": "roll_dice",
+            "seat_id": "seat_0",
+            "die_id": "tide_weather_die",
+            "req_id": "c1_r10",
+            "expected_rev": 10
+          },
+          "expect": {
+            "ok": true,
+            "state_rev": 11,
+            "roll_face_id": "rainbow",
+            "scores": {
+              "seat_0": 8,
+              "seat_1": 0
+            },
+            "ended": true,
+            "winner": "seat_0"
+          }
+        }
+      ]
+    },
+    {
+      "id": "harbor_secret_cards_hidden_hands_replay",
+      "description": "Hidden-hand secret cards replay verifying strict per-seat/spectator view isolation, targeted card disruption, dice trigger, and victory.",
+      "box_ref": "tidebridge_compact",
+      "game_id": "harbor_secret_cards",
+      "play_mode": "rules",
+      "rng_seed": 2028,
+      "seats": [
+        {
+          "seat_id": "seat_0",
+          "player_id": "hb_aaaa000000000001",
+          "display_name": "小满",
+          "is_agent": false
+        },
+        {
+          "seat_id": "seat_1",
+          "player_id": "hb_bbbb000000000002",
+          "display_name": "阿麦",
+          "is_agent": false
+        }
+      ],
+      "spectators": [
+        {
+          "viewer_id": "hb_cccc000000000003",
+          "display_name": "路人茶客"
+        }
+      ],
+      "steps": [
+        {
+          "kind": "check_views",
+          "assert_isolation": true,
+          "expect_hand_counts": {
+            "seat_0": 3,
+            "seat_1": 3
+          },
+          "expect_deck_counts": {
+            "secret_deck": 24
+          },
+          "spectator_id": "hb_cccc000000000003"
+        },
+        {
+          "kind": "action",
+          "action": {
+            "op": "draw_card",
+            "seat_id": "seat_0",
+            "deck_id": "secret_deck",
+            "req_id": "c2_r1",
+            "expected_rev": 1
+          },
+          "expect": {
+            "ok": true,
+            "state_rev": 2
+          }
+        },
+        {
+          "kind": "check_views",
+          "assert_isolation": true,
+          "expect_hand_counts": {
+            "seat_0": 4,
+            "seat_1": 3
+          },
+          "expect_deck_counts": {
+            "secret_deck": 23
+          },
+          "spectator_id": "hb_cccc000000000003"
+        },
+        {
+          "kind": "action",
+          "action": {
+            "op": "play_card",
+            "seat_id": "seat_0",
+            "card_uid": "c_14",
+            "target_id": "seat_1",
+            "req_id": "c2_r2",
+            "expected_rev": 2
+          },
+          "expect": {
+            "ok": true,
+            "state_rev": 3,
+            "scores": {
+              "seat_0": 1,
+              "seat_1": 0
+            },
+            "vars": {
+              "secret_plays": 1
+            }
+          }
+        },
+        {
+          "kind": "check_views",
+          "assert_isolation": true,
+          "expect_hand_counts": {
+            "seat_0": 3,
+            "seat_1": 2
+          },
+          "spectator_id": "hb_cccc000000000003"
+        },
+        {
+          "kind": "inject_rng",
+          "floats": [
+            0.97
+          ]
+        },
+        {
+          "kind": "action",
+          "action": {
+            "op": "play_card",
+            "seat_id": "seat_0",
+            "card_uid": "c_7",
+            "req_id": "c2_r3",
+            "expected_rev": 3
+          },
+          "expect": {
+            "ok": true,
+            "state_rev": 4,
+            "roll_face_id": "rainbow",
+            "scores": {
+              "seat_0": 8,
+              "seat_1": 0
+            },
+            "ended": true,
+            "winner": "seat_0"
+          }
+        }
+      ]
+    },
+    {
+      "id": "free_mode_sandbox_isolation_replay",
+      "description": "Free-mode sandbox operations: arbitrary move, spawn, draw (still private!), reveal, tag toggle, score, roll, and zero mutation to original box.",
+      "box_ref": "tidebridge_compact",
+      "game_id": "tide_beacon_race",
+      "play_mode": "free",
+      "rng_seed": 3030,
+      "seats": [
+        {
+          "seat_id": "seat_0",
+          "player_id": "hb_aaaa000000000001",
+          "display_name": "小满",
+          "is_agent": false
+        },
+        {
+          "seat_id": "seat_1",
+          "player_id": "hb_bbbb000000000002",
+          "display_name": "阿麦",
+          "is_agent": false
+        }
+      ],
+      "spectators": [
+        {
+          "viewer_id": "hb_cccc000000000003",
+          "display_name": "旁观访客"
+        }
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "action": {
+            "op": "free_move_piece",
+            "seat_id": "seat_0",
+            "piece_uid": "p_1",
+            "to_stop": "stop_09",
+            "req_id": "c3_r1",
+            "expected_rev": 1
+          },
+          "expect": {
+            "ok": true,
+            "state_rev": 2,
+            "piece_stop": {
+              "piece_uid": "p_1",
+              "stop_id": "stop_09"
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "action": {
+            "op": "free_draw_card",
+            "seat_id": "seat_0",
+            "deck_id": "race_deck",
+            "req_id": "c3_r2",
+            "expected_rev": 2
+          },
+          "expect": {
+            "ok": true,
+            "state_rev": 3
+          }
+        },
+        {
+          "kind": "check_views",
+          "assert_isolation": true,
+          "expect_hand_counts": {
+            "seat_0": 3,
+            "seat_1": 2
+          },
+          "spectator_id": "hb_cccc000000000003"
+        },
+        {
+          "kind": "action",
+          "action": {
+            "op": "free_reveal_card",
+            "seat_id": "seat_0",
+            "card_uid": "c_19",
+            "req_id": "c3_r3",
+            "expected_rev": 3
+          },
+          "expect": {
+            "ok": true,
+            "state_rev": 4
+          }
+        },
+        {
+          "kind": "action",
+          "action": {
+            "op": "free_toggle_stop_tag",
+            "seat_id": "seat_1",
+            "stop_id": "stop_01",
+            "tag": "custom_glow",
+            "req_id": "c3_r4",
+            "expected_rev": 4
+          },
+          "expect": {
+            "ok": true,
+            "state_rev": 5,
+            "stop_has_tag": {
+              "stop_id": "stop_01",
+              "tag": "custom_glow"
+            }
+          }
+        },
+        {
+          "kind": "inject_rng",
+          "floats": [
+            0.05
+          ]
+        },
+        {
+          "kind": "action",
+          "action": {
+            "op": "free_roll_dice",
+            "seat_id": "seat_1",
+            "die_id": "tide_weather_die",
+            "req_id": "c3_r5",
+            "expected_rev": 5
+          },
+          "expect": {
+            "ok": true,
+            "state_rev": 6,
+            "roll_face_id": "sun"
+          }
+        },
+        {
+          "kind": "action",
+          "action": {
+            "op": "free_next_turn",
+            "seat_id": "seat_0",
+            "req_id": "c3_r6",
+            "expected_rev": 6
+          },
+          "expect": {
+            "ok": true,
+            "state_rev": 7,
+            "turn_seat": "seat_1"
+          }
+        }
+      ]
+    },
+    {
+      "id": "zero_weight_dice_rejection",
+      "description": "Negative dice modifiers pushing all face weights to 0 must reject rolling with invalid_dice_zero_weight and leave state unchanged.",
+      "box_ref": "zero_die_box",
+      "game_id": "zero_die_game",
+      "play_mode": "rules",
+      "rng_seed": 4040,
+      "seats": [
+        {
+          "seat_id": "seat_0",
+          "player_id": "hb_aaaa000000000001",
+          "display_name": "小满",
+          "is_agent": false
+        },
+        {
+          "seat_id": "seat_1",
+          "player_id": "hb_bbbb000000000002",
+          "display_name": "阿麦",
+          "is_agent": false
+        }
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "action": {
+            "op": "play_card",
+            "seat_id": "seat_0",
+            "card_uid": "c_2",
+            "req_id": "c4_r1",
+            "expected_rev": 1
+          },
+          "expect": {
+            "ok": true,
+            "state_rev": 2
+          }
+        },
+        {
+          "kind": "action",
+          "action": {
+            "op": "roll_dice",
+            "seat_id": "seat_0",
+            "die_id": "test_die",
+            "req_id": "c4_r2",
+            "expected_rev": 2
+          },
+          "expect": {
+            "ok": false,
+            "error": "invalid_dice_zero_weight",
+            "state_rev": 2,
+            "assert_state_unchanged": true
+          }
+        }
+      ]
+    },
+    {
+      "id": "rule_cascade_budget_atomic_rollback",
+      "description": "Self-triggering rule loop exceeding MAX_STEPS_PER_ACTION (64) must abort with rule_budget_exceeded and atomically restore exact pre-action state.",
+      "box_ref": "loop_box",
+      "game_id": "loop_budget_game",
+      "play_mode": "rules",
+      "rng_seed": 5050,
+      "seats": [
+        {
+          "seat_id": "seat_0",
+          "player_id": "hb_aaaa000000000001",
+          "display_name": "小满",
+          "is_agent": false
+        },
+        {
+          "seat_id": "seat_1",
+          "player_id": "hb_bbbb000000000002",
+          "display_name": "阿麦",
+          "is_agent": false
+        }
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "action": {
+            "op": "play_card",
+            "seat_id": "seat_0",
+            "card_uid": "c_2",
+            "req_id": "c5_r1",
+            "expected_rev": 1
+          },
+          "expect": {
+            "ok": false,
+            "error": "rule_budget_exceeded",
+            "state_rev": 1,
+            "assert_state_unchanged": true,
+            "piece_stop": {
+              "piece_uid": "p_1",
+              "stop_id": "s1"
+            },
+            "scores": {
+              "seat_0": 0,
+              "seat_1": 0
+            },
+            "vars": {
+              "loop_n": 0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "idempotency_rev_and_preemption",
+      "description": "Idempotent req_id replay, optimistic expected_rev conflict rejection, and control_gen preemption after human takeover.",
+      "box_ref": "tidebridge_compact",
+      "game_id": "tide_beacon_race",
+      "play_mode": "rules",
+      "rng_seed": 6060,
+      "seats": [
+        {
+          "seat_id": "seat_0",
+          "player_id": "hb_aaaa000000000001",
+          "display_name": "小满",
+          "is_agent": true,
+          "control_gen": 0
+        },
+        {
+          "seat_id": "seat_1",
+          "player_id": "hb_bbbb000000000002",
+          "display_name": "阿麦",
+          "is_agent": false,
+          "control_gen": 0
+        }
+      ],
+      "steps": [
+        {
+          "kind": "action",
+          "action": {
+            "op": "move_piece",
+            "seat_id": "seat_0",
+            "piece_uid": "p_1",
+            "to_stop": "stop_02",
+            "req_id": "req_idem_01",
+            "expected_rev": 1,
+            "control_gen": 0
+          },
+          "expect": {
+            "ok": true,
+            "state_rev": 2,
+            "replayed": false,
+            "piece_stop": {
+              "piece_uid": "p_1",
+              "stop_id": "stop_02"
+            }
+          }
+        },
+        {
+          "kind": "action",
+          "action": {
+            "op": "move_piece",
+            "seat_id": "seat_0",
+            "piece_uid": "p_1",
+            "to_stop": "stop_02",
+            "req_id": "req_idem_01",
+            "expected_rev": 1,
+            "control_gen": 0
+          },
+          "expect": {
+            "ok": true,
+            "state_rev": 2,
+            "replayed": true,
+            "assert_state_unchanged": true
+          }
+        },
+        {
+          "kind": "action",
+          "action": {
+            "op": "end_turn",
+            "seat_id": "seat_0",
+            "req_id": "req_stale_02",
+            "expected_rev": 1,
+            "control_gen": 0
+          },
+          "expect": {
+            "ok": false,
+            "error": "rev_conflict",
+            "state_rev": 2,
+            "assert_state_unchanged": true
+          }
+        },
+        {
+          "kind": "bump_control_gen",
+          "seat_id": "seat_0",
+          "expect": {
+            "control_gen": 1
+          }
+        },
+        {
+          "kind": "action",
+          "action": {
+            "op": "end_turn",
+            "seat_id": "seat_0",
+            "req_id": "req_agent_03",
+            "expected_rev": 2,
+            "control_gen": 0
+          },
+          "expect": {
+            "ok": false,
+            "error": "preempted_by_player",
+            "state_rev": 2,
+            "assert_state_unchanged": true
+          }
+        },
+        {
+          "kind": "action",
+          "action": {
+            "op": "end_turn",
+            "seat_id": "seat_0",
+            "req_id": "req_player_04",
+            "expected_rev": 2,
+            "control_gen": 1
+          },
+          "expect": {
+            "ok": true,
+            "state_rev": 3,
+            "replayed": false,
+            "turn_seat": "seat_1"
+          }
+        }
+      ]
+    }
+  ]
+}

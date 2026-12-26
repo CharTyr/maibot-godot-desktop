@@ -2,7 +2,8 @@ extends Node
 class_name IsleHarborNetClient
 ## Public Harbor ("海港") Multiplayer Transport & Content-Addressed Blob Client.
 ## - URL priority: CLI `--harbor-url=` -> env `MAIVALLEY_HARBOR_URL` -> Web URL `?harbor_url=`/`?harbor=`
-##   -> Web `window.MAIVALLEY_CONFIG.harborUrl` -> `server_base_url` -> graceful offline solo stroll.
+##   -> Web `window.MAIVALLEY_CONFIG.harborUrl` -> `server_base_url` (desktop GUI defaults to
+##   `DEFAULT_DESKTOP_HARBOR_URL`, opt out with `--harbor-offline`) -> graceful offline solo stroll.
 ## - Exact protocol parity with `valley/harbor-worker/src/room_do.ts`, `lobby_do.ts`, `blobs.ts`:
 ##   * PUT/GET `/blob/:hash` with strict SHA-256 byte verification (<= 24 KB) & 128-entry LRU cache
 ##   * POST `/match` (auto / channel / passcode) & GET `/channels`
@@ -73,6 +74,7 @@ const DEFAULT_ROOM_CAP: int = 24
 const DEFAULT_ROOM_SOFT_CAP: int = 18
 const MIN_ROOM_CAP: int = 2
 const MAX_ROOM_CAP: int = 99
+const DEFAULT_DESKTOP_HARBOR_URL: String = "https://maivalley-harbor-worker.ichar.workers.dev"
 
 var server_base_url: String = "" # Injectable default / test URL (priority #5 after CLI, env & Web bridges)
 var cli_args_override: PackedStringArray = PackedStringArray()
@@ -468,6 +470,31 @@ static func parse_room_meta(room_id: String) -> Dictionary:
 				"passcode": code,
 			}
 	return {}
+
+
+static func should_use_default_desktop_url(
+		boot_args: PackedStringArray = PackedStringArray(),
+		is_web: bool = OS.has_feature("web"),
+		display_name: String = DisplayServer.get_name(),
+		engine_args: PackedStringArray = OS.get_cmdline_args(),
+		user_args: PackedStringArray = OS.get_cmdline_user_args()
+) -> bool:
+	## Enables the built-in public Harbor URL on normal desktop GUI launches while keeping
+	## Web builds (driven by MAIVALLEY_CONFIG / query params), headless/script checks, and
+	## explicit `--harbor-offline` launches cleanly isolated.
+	if is_web or display_name == "headless":
+		return false
+	for ea in engine_args:
+		var s := String(ea).strip_edges()
+		if s == "-s" or s == "--script" or s.begins_with("--script=") or s == "--harbor-offline":
+			return false
+	for a in boot_args:
+		if String(a).strip_edges() == "--harbor-offline":
+			return false
+	for ua in user_args:
+		if String(ua).strip_edges() == "--harbor-offline":
+			return false
+	return true
 
 
 func resolve_server_base_url(extra_args: PackedStringArray = PackedStringArray()) -> String:

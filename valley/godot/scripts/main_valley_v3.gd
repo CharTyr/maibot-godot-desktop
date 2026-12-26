@@ -173,7 +173,7 @@ func _should_open_startup_save_select(u_args: PackedStringArray) -> bool:
 func _extract_reusable_isle_args(u_args: PackedStringArray) -> PackedStringArray:
 	var out := PackedStringArray()
 	for ua in u_args:
-		if ua in ["--no-resident-gateway", "--free-wardrobe", "--dev-mode"] \
+		if ua in ["--no-resident-gateway", "--free-wardrobe", "--dev-mode", "--harbor-offline"] \
 				or ua.begins_with("--resident-port=") \
 				or ua.begins_with("--resident-ws=") \
 				or ua.begins_with("--harbor-url=") \

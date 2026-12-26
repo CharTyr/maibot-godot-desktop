@@ -147,6 +147,15 @@ func _run_all() -> void:
 	var u_off := net.resolve_server_base_url()
 	_assert(u_off.is_empty(), "1.7 Unconfigured Harbor resolves to empty string (solo stroll)", u_off)
 
+	# 6b) Desktop GUI default Harbor URL guard (enabled on desktop GUI, isolated on web/headless/-s/--harbor-offline)
+	var norm_def := IsleHarborNetClientScript.normalize_base_url(IsleHarborNetClientScript.DEFAULT_DESKTOP_HARBOR_URL)
+	_assert(norm_def == "https://maivalley-harbor-worker.ichar.workers.dev", "1.7b DEFAULT_DESKTOP_HARBOR_URL is valid HTTPS Worker URL", norm_def)
+	_assert(IsleHarborNetClientScript.should_use_default_desktop_url(PackedStringArray(), false, "macOS", PackedStringArray(), PackedStringArray()), "1.7c Desktop GUI enables default Harbor URL")
+	_assert(not IsleHarborNetClientScript.should_use_default_desktop_url(PackedStringArray(), true, "web", PackedStringArray(), PackedStringArray()), "1.7d Web launch defers to MAIVALLEY_CONFIG / query")
+	_assert(not IsleHarborNetClientScript.should_use_default_desktop_url(PackedStringArray(), false, "headless", PackedStringArray(), PackedStringArray()), "1.7e Headless run stays offline by default")
+	_assert(not IsleHarborNetClientScript.should_use_default_desktop_url(PackedStringArray(), false, "macOS", PackedStringArray(["-s", "res://tools/check.gd"]), PackedStringArray()), "1.7f Script runner (-s) stays offline by default")
+	_assert(not IsleHarborNetClientScript.should_use_default_desktop_url(PackedStringArray(["--harbor-offline"]), false, "macOS", PackedStringArray(), PackedStringArray()), "1.7g Explicit --harbor-offline disables desktop default URL")
+
 	# 7) Strict URL authority / port / path sanitization rejects unsafe & malformed inputs and falls through safely
 	var bad_urls: Array[String] = [
 		"javascript:alert(1)",

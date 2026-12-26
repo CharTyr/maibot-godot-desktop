@@ -511,6 +511,8 @@ func boot(p_game: Node, args: PackedStringArray = PackedStringArray(), p_custom_
 	harbor_net = IsleHarborNetClientScript.new()
 	harbor_net.name = "IsleHarborNetClient"
 	add_child(harbor_net)
+	if IsleHarborNetClientScript.should_use_default_desktop_url(_harbor_boot_args):
+		harbor_net.server_base_url = IsleHarborNetClientScript.DEFAULT_DESKTOP_HARBOR_URL
 	harbor_net.setup(harbor_identity, harbor_excursion, _harbor_boot_args)
 	harbor_peers = IsleHarborPeersScript.new()
 	harbor_peers.name = "IsleHarborPeers"

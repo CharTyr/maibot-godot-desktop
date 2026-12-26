@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import worker from "../../src/index";
 import { handleBlobGet, handleBlobPut } from "../../src/blobs";
 import { sha256Hex } from "../../src/crypto";
 import { homeFixture } from "../helpers/home_fixture";
@@ -671,5 +672,47 @@ describe("Home pattern dependencies", () => {
     expect(await inspect({ [art.id]: await upload({ ...art, px: "x".repeat(256) }) })).toBe(400);
     h.state.sql.exec("DELETE FROM blobs WHERE hash = ?", hash);
     expect(await inspect(refs)).toBe(400);
+  });
+});
+
+describe("Backing store presence checks", () => {
+  it("reports evictions without spending write tokens and respects the same-IP refill", async () => {
+    const h = makeLobbyHarness({ maxBlobs: 2, envOverrides: { HARBOR_HARD_CAP: "24" } });
+    const check = (hashes: unknown[]) => worker.fetch(new Request("https://worker.test/blobs/missing", {
+      method: "POST", body: JSON.stringify({ hashes }),
+    }), h.env, {} as ExecutionContext);
+    const items = await Promise.all(Array.from({ length: 49 }, async (_, i) => {
+      const body = JSON.stringify({ id: i });
+      const hash = await sha256Hex(new TextEncoder().encode(body));
+      return { hash, body };
+    }));
+    const hashes = items.map(item => item.hash);
+    const put = (index: number, ip = "127.0.0.1") => {
+      const { hash, body } = items[index]!;
+      return handleBlobPut(hash, new Request("https://worker.test/blob/" + hash, {
+        method: "PUT", body, headers: { "CF-Connecting-IP": ip },
+      }), h.env);
+    };
+    expect((await check(["bad"])).status).toBe(400);
+    expect((await check([])).status).toBe(400);
+    expect((await check([...hashes, ...hashes])).status).toBe(413);
+    expect(await (await check(hashes)).json()).toEqual({ ok: true, missing: hashes });
+    for (let i = 0; i < 48; ++i) {
+      expect((await put(i)).status).toBe(200);
+      h.advanceMs(1);
+    }
+    const writes = h.state.sql.writeStatements;
+    const probe = await check([hashes[0], hashes[46], hashes[47], hashes[48]]);
+    expect(await probe.json()).toEqual({ ok: true, missing: [hashes[0], hashes[48]] });
+    expect(h.state.sql.writeStatements).toBe(writes);
+    expect((await put(47)).status).toBe(200);
+    const limited = await put(48);
+    expect(limited.status).toBe(429);
+    const delay = (await limited.json<{ retry_after_ms: number }>()).retry_after_ms;
+    expect(delay).toBeGreaterThan(2400);
+    expect((await put(0, "127.0.0.2")).status).toBe(200);
+    h.advanceMs(delay);
+    expect((await put(48)).status).toBe(200);
+    expect(await (await check([hashes[0], hashes[48]])).json()).toEqual({ ok: true, missing: [] });
   });
 });

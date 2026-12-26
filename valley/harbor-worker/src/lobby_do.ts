@@ -224,6 +224,9 @@ export class LobbyDO implements DurableObject {
     const url = new URL(request.url);
     const path = url.pathname;
 
+    if (request.method === "POST" && path === "/blobs/missing") {
+      return this.missingBlobs(request);
+    }
     if (request.method === "POST" && path === "/host_open") {
       return this.openHome(request);
     }
@@ -684,6 +687,28 @@ export class LobbyDO implements DurableObject {
 
     this.pruneStale(now);
     return jsonResponse({ ok: true }, 200);
+  }
+
+  // Edge cache hits can outlive evicted SQLite rows. Check the store used by snapshot().
+  private async missingBlobs(request: Request): Promise<Response> {
+    const raw = await readBodyWithLimit(request, MAX_MATCH_BODY_BYTES);
+    if (!raw.ok) return jsonResponse({ ok: false, error: "payload_too_large" }, 413);
+    let hashes: unknown;
+    try {
+      hashes = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(raw.bytes))?.hashes;
+    } catch {
+      return jsonResponse({ ok: false, error: "invalid_json" }, 400);
+    }
+    if (!Array.isArray(hashes) || hashes.length === 0 || hashes.length > 60
+        || !hashes.every(h => typeof h === "string" && SHA256_HEX_RE.test(h))
+        || new Set(hashes).size !== hashes.length) {
+      return jsonResponse({ ok: false, error: "invalid_hashes" }, 400);
+    }
+    const placeholders = hashes.map(() => "?").join(",");
+    const rows = this.ctx.storage.sql.exec(`SELECT hash FROM blobs WHERE hash IN (${placeholders})`, ...hashes);
+    const found = new Set(rows.toArray().map(row => row.hash));
+    return jsonResponse({ ok: true, missing: hashes.filter(hash => !found.has(hash)) }, 200,
+      { "Cache-Control": "no-store" });
   }
 
   private async handlePutBlob(hash: string, request: Request): Promise<Response> {

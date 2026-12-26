@@ -36,7 +36,7 @@ export default {
       });
     }
 
-    if (request.method === "POST" && (path === "/match" || path === "/host_open")) {
+    if (request.method === "POST" && (path === "/match" || path === "/host_open" || path === "/blobs/missing")) {
       const readRes = await readBodyWithLimit(request, MAX_MATCH_BODY_BYTES);
       if (!readRes.ok) {
         return jsonResponse(

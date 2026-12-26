@@ -1,5 +1,12 @@
 # Homestead wire v1
 
+Before opening or publishing, POST /blobs/missing {hashes:[...]} with 1–60
+distinct SHA-256 hashes per request (4096 UTF-8 bytes maximum). The lobby checks
+its SQLite store directly and returns {ok:true,missing:[...]} in request order.
+This read consumes no write tokens. PUT /blob/<hash> only for absent entries.
+Each new blob costs one token. A duplicate costs none. HTTP 429 includes
+retry_after_ms, the minimum delay before the next write attempt.
+
 POST /host_open {host_fp,snapshot_manifest_hash,...sign_harbor_auth("host_open:"+snapshot_manifest_hash,ts_ms,nonce)}; POST /match {mode:"home",passcode,fp_id}.
 Standard match + host_fp, snapshot_manifest_hash, passcode. Standard hello; welcome adds
 room_kind:"homestead", host_fp, snapshot_manifest_hash, tier, host_online, npc.

@@ -37,6 +37,7 @@ func check(k: IsleKernel) -> void:
 	k.home.fridge_items.clear()
 	k.nook_miles.home_pending.clear()
 	_check_pattern_groups(k)
+	_check_snapshot_upload(k)
 
 
 func _check_pattern_groups(k: IsleKernel) -> void:
@@ -84,3 +85,64 @@ func _check_pattern_groups(k: IsleKernel) -> void:
 		_assert(JSON.stringify(blob).to_utf8_buffer().size() <= 24576, "pattern byte cap")
 		_assert(not JSON.stringify(blob).contains("hidden"), "pattern whitelist")
 	_assert(Snapshot.resolve_patterns(ids,blobs).size() == 24, "split group round trip")
+
+
+class SnapshotClient extends IsleHarborNetClient:
+	var remote := {}
+	var pages := []
+
+	func _request_missing_blobs(_base: String, page: Array, done: Callable) -> void:
+		pages.append(page.size())
+		done.call({"ok":true,"missing":page.filter(func(h): return not remote.has(h))})
+
+
+func _check_snapshot_upload(k: IsleKernel) -> void:
+	var net := SnapshotClient.new()
+	net.cli_args_override = PackedStringArray(["--harbor-url=http://127.0.0.1:1"])
+	k.add_child(net)
+	var held := []
+	net.mock_blob_put_handler = func(h: String, _raw: PackedByteArray, done: Callable):
+		held.append({"hash":h,"done":done})
+	var blobs := {}
+	for i in 61:
+		var blob := {"value":i}
+		blobs[JSON.stringify(blob).sha256_text()] = blob
+	var results := []
+	var deadline := Time.get_ticks_msec() + 45000
+	net.upload_snapshot(blobs,deadline,results.append)
+	_assert(net.pages == [60,1] and held.size() == 4 and results.is_empty(),"probe all pages before bounded PUTs")
+	if held.is_empty():
+		net.free()
+		return
+	var first: Dictionary = held.pop_front()
+	first.done.call(false,"http_429",2500)
+	net._process(0)
+	_assert(held.size() == 3 and net.snapshot_upload_progress().contains("等待配额"),"429 pauses queue")
+	net._put_resume_ms = 0
+	net._process(0)
+	_assert(held.size() == 4 and held.back().hash == first.hash,"resume rejected hash")
+	var peak := 0
+	while not held.is_empty():
+		peak = maxi(peak,held.size())
+		var sent: Dictionary = held.pop_front()
+		net.remote[sent.hash] = true
+		sent.done.call(true,"")
+	_assert(results.size() == 1 and results[0].ok and peak == 4 and net.remote.size() == 61,"all ACKs under PUT cap")
+	net.upload_snapshot(blobs,deadline,results.append)
+	_assert(results.size() == 2 and results[1].ok and held.is_empty(),"reopen rechecks without new writes")
+	net.remote.erase(first.hash)
+	net.upload_snapshot(blobs,deadline,results.append)
+	_assert(held.size() == 1 and held[0].hash == first.hash,"eviction overrides local confirmation")
+	if held.size() == 1:
+		held.pop_front().done.call(true,"")
+	_assert(results.size() == 3 and results[2].ok,"repair evicted part before opening")
+	net.remote.clear()
+	net.upload_snapshot(blobs,deadline,results.append)
+	net.leave_room_gracefully()
+	for late in held:
+		late.done.call(true,"")
+	_assert(results.size() == 3 and held.size() == 4 and net._pending_blob_puts.is_empty() and net.snapshot_upload_progress().is_empty(),"disconnect cancels queue and ignores late ACKs")
+	for i in 300:
+		net.mark_blob_uploaded_for_test(str(i).sha256_text())
+	_assert(net._uploaded_hashes.size() == net.MAX_BLOB_LRU and not net.is_blob_upload_confirmed("0".sha256_text()),"bounded confirmations")
+	net.free()

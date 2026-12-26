@@ -655,6 +655,9 @@ func _trigger_copy_passcode() -> void:
 
 func get_route_pill_text() -> String:
 	if home_visit != null and home_visit.mode != "":
+		if home_visit.mode == "HOST_HOME" and not home_visit.upload_label.is_empty():
+			var action := "关岛" if home_visit.ready else "取消"
+			return "%s · %s" % [action,home_visit.upload_label]
 		var verb := "关岛" if home_visit.mode == "HOST_HOME" else "返航"
 		return "%s · %d人 · %s" % [current_passcode if status_mode == "connected" else "连接中",room_peer_count,verb]
 	if status_mode == "connected":
@@ -798,7 +801,10 @@ func _input(event: InputEvent) -> void:
 func _handle_left_click(mp: Vector2) -> bool:
 	_compute_layout()
 	if home_visit != null and home_visit.mode != "" and _route_pill_rect.has_point(mp):
-		home_visit.finish()
+		if home_visit.mode == "HOST_HOME" and not home_visit.ready:
+			home_visit.finish("已取消开门")
+		else:
+			home_visit.finish()
 		return true
 	# Clicking outside inputs releases focus cleanly
 	var in_chat_le := _chat_input != null and _chat_input.visible and Rect2(_chat_input.position, _chat_input.size).has_point(mp)

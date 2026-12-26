@@ -70,6 +70,9 @@ const MAX_JSON_API_BYTES: int = 65536
 const MAX_BLOB_LRU: int = 128
 const HTTP_TIMEOUT_SEC: float = 8.0
 const WS_BUFFER_BYTES: int = 1048576
+const MAX_CONCURRENT_BLOB_PUTS := 4
+const MISSING_PAGE_SIZE := 60 # POST body < 4096 bytes
+const BLOB_UPLOAD_TIMEOUT_MS := 45000
 const MAX_CONCURRENT_BLOB_GETS: int = 4
 const DEFAULT_ROOM_CAP: int = 24
 const DEFAULT_ROOM_SOFT_CAP: int = 18
@@ -132,6 +135,11 @@ var _blob_cache: Dictionary = {} # hash -> Dictionary
 var _blob_lru: Array[String] = [] # oldest .. newest
 var _uploaded_hashes: Dictionary = {} # "base_url|hash" -> true
 var _inflight_blob_put_callbacks: Dictionary = {} # "base_url|hash" -> Array[Callable] (each accepts (ok: bool, reason: String))
+var _pending_blob_puts: Array[Dictionary] = []
+var _active_blob_puts := 0
+var _pumping_blob_puts := false
+var _put_resume_ms := 0
+var _snapshot_upload := {}
 var _inflight_blob_gets: Dictionary = {} # hash -> true
 var _pending_blob_get_queue: Array[String] = []
 var _active_http_nodes: Array[HTTPRequest] = []
@@ -628,7 +636,14 @@ func is_blob_upload_confirmed(blob_hash: String) -> bool:
 func mark_blob_uploaded_for_test(blob_hash: String) -> void:
 	var h := blob_hash.strip_edges().to_lower()
 	if is_valid_sha256_hex(h):
-		_uploaded_hashes[_blob_upload_key(h)] = true
+		_remember_upload(_blob_upload_key(h))
+
+
+func _remember_upload(key: String) -> void:
+	_uploaded_hashes.erase(key)
+	_uploaded_hashes[key] = true
+	if _uploaded_hashes.size() > MAX_BLOB_LRU:
+		_uploaded_hashes.erase(_uploaded_hashes.keys()[0])
 
 
 func _serialize_blob_matching_hash(expected_hash: String, payload: Variant, max_bytes: int = MAX_BLOB_BYTES) -> Dictionary:
@@ -660,7 +675,90 @@ func _serialize_blob_matching_hash(expected_hash: String, payload: Variant, max_
 	return {"ok": true, "hash": h, "bytes": raw_bytes}
 
 
-func ensure_blobs_uploaded(blobs: Dictionary, callback: Callable = Callable()) -> Dictionary:
+func upload_snapshot(blobs: Dictionary, deadline_ms: int, callback: Callable) -> void:
+	if not _snapshot_upload.is_empty():
+		callback.call({"ok":false,"reason":"snapshot_busy"})
+		return
+	var base := resolve_server_base_url() if net_state == STATE_OFFLINE else active_base_url
+	if base.is_empty() or not is_inside_tree():
+		callback.call({"ok":false,"reason":"offline"})
+		return
+	_snapshot_upload = {"base":base,"blobs":blobs,"keys":blobs.keys(),"next":0,"checking":true,
+		"missing":{},"deadline":deadline_ms,"callback":callback,"confirmed":0}
+	_check_snapshot_page()
+
+
+func _check_snapshot_page() -> void:
+	var batch := _snapshot_upload
+	if Time.get_ticks_msec() >= batch.deadline:
+		_finish_snapshot_upload({"ok":false,"reason":"upload_timeout"})
+		return
+	if batch.next == batch.keys.size():
+		batch.checking = false
+		ensure_blobs_uploaded(batch.missing, _finish_snapshot_upload, batch.base)
+		return
+	var page: Array = batch.keys.slice(batch.next, batch.next + MISSING_PAGE_SIZE)
+	batch.next += page.size()
+	_request_missing_blobs(batch.base, page, func(response: Dictionary):
+		if not response.get("ok",false) or not response.get("missing") is Array:
+			_finish_snapshot_upload({"ok":false,"reason":response.get("reason","invalid_missing_response")})
+			return
+		for h in response.missing:
+			if not h is String or not page.has(h) or batch.missing.has(h):
+				_finish_snapshot_upload({"ok":false,"reason":"invalid_missing_set"})
+				return
+			batch.missing[h] = batch.blobs[h]
+		for h in page:
+			var key := "%s|%s" % [batch.base,h]
+			if batch.missing.has(h):
+				_uploaded_hashes.erase(key)
+			else:
+				_remember_upload(key)
+				batch.confirmed += 1
+		_check_snapshot_page())
+
+
+func _request_missing_blobs(base: String, page: Array, done: Callable) -> void:
+	var epoch := _session_epoch
+	var req := _spawn_http_request()
+	req.request_completed.connect(func(result: int, code: int, _headers: PackedStringArray, body: PackedByteArray):
+		_release_http_request(req)
+		if epoch != _session_epoch:
+			return
+		if result != HTTPRequest.RESULT_SUCCESS or code != 200:
+			done.call({"ok":false,"reason":"probe_http_%d_net_%d" % [code,result]})
+			return
+		var response = JSON.parse_string(body.get_string_from_utf8())
+		done.call(response if response is Dictionary else {"ok":false,"reason":"invalid_missing_response"}))
+	var headers := PackedStringArray(["Content-Type: application/json; charset=utf-8"])
+	var err := req.request(base + "/blobs/missing",headers,HTTPClient.METHOD_POST,JSON.stringify({"hashes":page}))
+	if err != OK:
+		_release_http_request(req)
+		done.call({"ok":false,"reason":"probe_request_failed"})
+
+
+func _finish_snapshot_upload(result: Dictionary) -> void:
+	var batch := _snapshot_upload
+	_snapshot_upload = {}
+	if not result.ok:
+		push_warning("home_snapshot upload failed reason=%s checked=%s confirmed=%s total=%s" % [
+			result.reason,batch.next,batch.confirmed,batch.keys.size()])
+	batch.callback.call(result)
+
+
+func snapshot_upload_progress() -> String:
+	if _snapshot_upload.is_empty():
+		return ""
+	var batch := _snapshot_upload
+	var now := Time.get_ticks_msec()
+	var remaining := ceili(maxi(0,batch.deadline-now)/1000.0)
+	var phase := "核对分片" if batch.checking else "上传 %d/%d" % [batch.confirmed,batch.keys.size()]
+	if not batch.checking and _put_resume_ms > now:
+		phase = "等待配额 %d秒" % ceili((_put_resume_ms-now)/1000.0)
+	return "%s · 剩%d秒" % [phase,remaining]
+
+
+func ensure_blobs_uploaded(blobs: Dictionary, callback: Callable = Callable(), base: String = "") -> Dictionary:
 	## Confirmed-upload gate (Advisor Blocker #6):
 	## Guarantees every PUT /blob/:hash returns real HTTP 200 (or is already confirmed cached)
 	## BEFORE invoking `callback(result_dict)` to proceed with `table_open` or `item_drop`!
@@ -670,7 +768,8 @@ func ensure_blobs_uploaded(blobs: Dictionary, callback: Callable = Callable()) -
 			callback.call(empty_r)
 		return empty_r
 
-	var base := active_base_url if not active_base_url.is_empty() else resolve_server_base_url()
+	if base.is_empty():
+		base = active_base_url if not active_base_url.is_empty() else resolve_server_base_url()
 	var can_network := (not base.is_empty() and is_inside_tree()) or mock_blob_put_handler.is_valid()
 	var to_upload: Array[Dictionary] = []
 	var already_ok: Array[String] = []
@@ -861,6 +960,10 @@ func _cancel_all_http_requests() -> void:
 	_inflight_blob_gets.clear()
 	_pending_blob_get_queue.clear()
 	_inflight_blob_put_callbacks.clear()
+	_pending_blob_puts.clear()
+	_active_blob_puts = 0
+	_put_resume_ms = 0
+	_snapshot_upload = {}
 
 
 func _exit_tree() -> void:
@@ -872,7 +975,9 @@ func _finish_blob_put(dedup_key: String, hash_hex: String, ok: bool, reason: Str
 	var cbs: Array = _inflight_blob_put_callbacks.get(dedup_key, []) as Array
 	_inflight_blob_put_callbacks.erase(dedup_key)
 	if ok:
-		_uploaded_hashes[dedup_key] = true
+		_remember_upload(dedup_key)
+		if not _snapshot_upload.is_empty() and _snapshot_upload.missing.has(hash_hex):
+			_snapshot_upload.confirmed += 1
 		if String(_self_profile_ctx.get("appearance_hash", "")) == hash_hex:
 			_last_uploaded_self_hash = hash_hex
 	blob_uploaded.emit(hash_hex, ok, reason)
@@ -901,31 +1006,75 @@ func _put_blob_bytes_async(base: String, hash_hex: String, raw_bytes: PackedByte
 	if on_uploaded.is_valid():
 		cb_list.append(on_uploaded)
 	_inflight_blob_put_callbacks[dedup_key] = cb_list
-	var epoch := _session_epoch
+	var deadline := Time.get_ticks_msec() + BLOB_UPLOAD_TIMEOUT_MS
+	if not _snapshot_upload.is_empty() and _snapshot_upload.missing.has(hash_hex):
+		deadline = _snapshot_upload.deadline
+	_pending_blob_puts.append({"base":base,"hash":hash_hex,"bytes":raw_bytes,"key":dedup_key,"deadline":deadline})
+	_pump_blob_puts()
 
+
+func _pump_blob_puts() -> void:
+	# A synchronous request error or test ACK may re-enter this pump.
+	if _pumping_blob_puts:
+		return
+	_pumping_blob_puts = true
+	while _active_blob_puts < MAX_CONCURRENT_BLOB_PUTS and not _pending_blob_puts.is_empty():
+		var job := _pending_blob_puts[0]
+		var now := Time.get_ticks_msec()
+		if now >= job.deadline or _put_resume_ms >= job.deadline:
+			_pending_blob_puts.pop_front()
+			_finish_blob_put(job.key,job.hash,false,"quota_deadline" if _put_resume_ms >= job.deadline else "upload_timeout")
+			continue
+		if now < _put_resume_ms:
+			break
+		_active_blob_puts += 1
+		_start_blob_put(_pending_blob_puts.pop_front())
+	_pumping_blob_puts = false
+
+
+func _on_blob_put(job: Dictionary, ok: bool, reason: String, retry_ms := 0) -> void:
+	_active_blob_puts -= 1
+	if not ok and reason == "http_429" and retry_ms > 0:
+		var resume := Time.get_ticks_msec() + retry_ms
+		if resume > _put_resume_ms:
+			print_verbose("harbor blob quota retry_ms=%d pending=%d" % [retry_ms,_pending_blob_puts.size()+1])
+			_put_resume_ms = resume
+		_pending_blob_puts.push_front(job)
+	else:
+		_finish_blob_put(job.key,job.hash,ok,reason)
+	_pump_blob_puts()
+
+
+func _start_blob_put(job: Dictionary) -> void:
+	var epoch := _session_epoch
 	if mock_blob_put_handler.is_valid():
-		mock_blob_put_handler.call(hash_hex, raw_bytes, func(ok_m: bool, rsn_m: String = "") -> void:
-			if epoch != _session_epoch:
-				return
-			_finish_blob_put(dedup_key, hash_hex, ok_m, rsn_m)
-		)
+		mock_blob_put_handler.call(job.hash, job.bytes, func(ok_m: bool, rsn_m: String = "", retry_ms := 0) -> void:
+			if epoch == _session_epoch:
+				_on_blob_put(job,ok_m,rsn_m,retry_ms))
 		return
 
 	var req := _spawn_http_request(MAX_JSON_API_BYTES)
-	var url := "%s/blob/%s" % [base, hash_hex]
-	req.request_completed.connect(func(result: int, response_code: int, _headers: PackedStringArray, _body: PackedByteArray) -> void:
+	req.timeout = minf(HTTP_TIMEOUT_SEC,maxi(1, job.deadline - Time.get_ticks_msec()) / 1000.0)
+	var url := "%s/blob/%s" % [job.base, job.hash]
+	req.request_completed.connect(func(result: int, response_code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
 		_release_http_request(req)
 		if epoch != _session_epoch:
 			return
-		var ok_http := (result == HTTPRequest.RESULT_SUCCESS and (response_code == 200 or response_code == 201 or response_code == 304))
+		var ok_http := result == HTTPRequest.RESULT_SUCCESS and response_code in [200,201]
 		var rsn := "" if ok_http else ("http_%d" % response_code if result == HTTPRequest.RESULT_SUCCESS else "net_err_%d" % result)
-		_finish_blob_put(dedup_key, hash_hex, ok_http, rsn)
-	)
+		var retry_ms := 0
+		if rsn == "http_429":
+			var rate = JSON.parse_string(body.get_string_from_utf8())
+			if rate is Dictionary and rate.get("error") == "blob_rate_limited":
+				var delay = rate.get("retry_after_ms")
+				if typeof(delay) in [TYPE_INT,TYPE_FLOAT] and delay > 0 and delay <= 2147483647:
+					retry_ms = ceili(delay)
+		_on_blob_put(job,ok_http,rsn,retry_ms))
 	var headers := PackedStringArray(["Content-Type: application/json; charset=utf-8"])
-	var err := req.request_raw(url, headers, HTTPClient.METHOD_PUT, raw_bytes)
+	var err := req.request_raw(url, headers, HTTPClient.METHOD_PUT, job.bytes)
 	if err != OK:
 		_release_http_request(req)
-		_finish_blob_put(dedup_key, hash_hex, false, "request_failed")
+		_on_blob_put(job,false,"request_failed")
 
 
 func _ensure_self_appearance_uploaded(broadcast_when_ready: bool = true) -> void:
@@ -1325,6 +1474,8 @@ func _set_state(next_st: String, next_lbl: String) -> void:
 
 
 func _process(delta: float) -> void:
+	if not _pending_blob_puts.is_empty() and Time.get_ticks_msec() >= _put_resume_ms:
+		_pump_blob_puts()
 	if _bye_flush_timer > 0.0:
 		_bye_flush_timer -= delta
 		if _pending_switch.is_empty():

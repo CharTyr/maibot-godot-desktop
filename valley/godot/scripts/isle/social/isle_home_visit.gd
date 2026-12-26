@@ -30,6 +30,7 @@ var _patches: Array[Dictionary] = []
 var _sold_units := {}
 var _epoch := 0
 var _uploading := false
+var upload_label := ""
 var _pending_publish := {}
 var _publish_after := 0
 var _publish_delay := 1000
@@ -166,13 +167,18 @@ func _publish(opening: bool) -> void:
 		return
 	_uploading = true
 	var stamp := _epoch
-	k.harbor_net.ensure_blobs_uploaded(packet.blobs,func(res):
+	var deadline := _deadline if opening else Time.get_ticks_msec() + 45000
+	k.harbor_net.upload_snapshot(packet.blobs,deadline,func(res):
 		if stamp != _epoch or mode != HOST:
 			return
 		_uploading = false
+		_update_upload_label("")
 		if not res.ok:
 			if opening:
-				finish("公开快照上传失败，未开门")
+				if res.reason == "quota_deadline":
+					finish("上传配额需等待更久，请稍后开门")
+				else:
+					finish("公开快照上传失败，未开门")
 			else:
 				_defer_publish()
 			return
@@ -641,12 +647,20 @@ func sync_zone() -> void:
 	k.harbor_net.send_state(pose)
 
 
+func _update_upload_label(label: String) -> void:
+	if upload_label != label:
+		upload_label = label
+		k._sync_harbor_overlay_route()
+
+
 func tick(delta: float) -> void:
 	ops.flush_durable()
 	if mode == "":
 		_reconcile_idle()
 		return
-	if (not ready or _download != "") and Time.get_ticks_msec() > _deadline:
+	if _uploading:
+		_update_upload_label(k.harbor_net.snapshot_upload_progress())
+	if (not ready or _download != "") and Time.get_ticks_msec() >= _deadline:
 		finish("连接超时，已结束串门")
 		return
 	if not ready or not k.harbor_net.is_connected_online():
@@ -727,6 +741,7 @@ func finish(reason := "已结束串门") -> void:
 	_npc_state.clear()
 	_download = ""
 	_uploading = false
+	upload_label = ""
 	_pending_publish.clear()
 	_publish_after = 0
 	_publish_delay = 1000

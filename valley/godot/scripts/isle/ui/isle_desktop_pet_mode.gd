@@ -17,6 +17,7 @@ const ToyboxSfx = preload("res://scripts/valley_toybox_sfx.gd")
 const ActorScript = preload("res://scripts/valley_resident_actor.gd")
 const PetStateScript = preload("res://scripts/valley_pet_state.gd")
 const PetPresenterScript = preload("res://scripts/valley_pet_presenter.gd")
+const ChatLayout = preload("res://scripts/isle/ui/isle_companion_chat_layout.gd")
 const IsleScrollbarDragScript = preload("res://scripts/isle/ui/isle_scrollbar_drag.gd")
 
 signal mode_entered()
@@ -158,6 +159,7 @@ var _chat_composer_rect_ui: Rect2 = Rect2()
 var _chat_screen_rect_ui: Rect2 = Rect2()
 var _chat_apps_rect_ui: Rect2 = Rect2()
 var _chat_send_rect_ui: Rect2 = Rect2()
+var _chat_layout := ChatLayout.new(true)
 var _chat_scroll_offset: float = 0.0
 var _chat_max_scroll: float = 0.0
 var _chat_stick_to_bottom: bool = true
@@ -862,6 +864,7 @@ func _bind_companion_signals() -> void:
 	var comp: Variant = _get_companion()
 	if comp == _companion_bound:
 		return
+	_chat_layout.invalidate()
 	_companion_bound = comp
 	if comp == null:
 		return
@@ -918,6 +921,7 @@ func _on_companion_desktop_confirm_changed(pending: Dictionary) -> void:
 
 
 func _on_companion_changed() -> void:
+	_chat_layout.invalidate()
 	if not is_active:
 		return
 	if _chat_stick_to_bottom:
@@ -2600,29 +2604,6 @@ func _draw_pet_bubble(ci: Control, font: Font, info: Dictionary) -> void:
 		M.draw_text(ci, font, Vector2(roundf(content_x), ly), lines[li], HORIZONTAL_ALIGNMENT_LEFT, -1.0, fsize, M.COL_INK_DEEP)
 
 
-func _wrap_chat_lines(font: Font, text_s: String, fsize: int, max_w: float) -> PackedStringArray:
-	var out := PackedStringArray()
-	var paragraphs := text_s.replace("\r\n", "\n").replace("\r", "\n").split("\n")
-	for p in paragraphs:
-		var clean := p.strip_edges()
-		if clean.is_empty():
-			continue
-		var cur := ""
-		for i in range(clean.length()):
-			var ch := clean.substr(i, 1)
-			var cand := cur + ch
-			if not cur.is_empty() and font.get_string_size(cand, HORIZONTAL_ALIGNMENT_LEFT, -1, fsize).x > max_w:
-				out.append(cur)
-				cur = ch
-			else:
-				cur = cand
-		if not cur.is_empty():
-			out.append(cur)
-	if out.is_empty() and not text_s.strip_edges().is_empty():
-		out.append(text_s.strip_edges())
-	return out
-
-
 func _handle_chat_scrollbar_event(ev_ui: InputEvent) -> Dictionary:
 	var sres := _chat_sb_drag.handle_event(ev_ui, Vector2.ZERO, _chat_scroll_offset, _chat_max_scroll)
 	_chat_sb_dragging = _chat_sb_drag.is_dragging
@@ -2650,46 +2631,15 @@ func _apply_chat_scrollbar_drag_y(ui_y: float) -> void:
 
 func _compute_chat_blocks_and_scroll(font: Font) -> Dictionary:
 	var comp: Variant = _get_companion()
-	var rname := String(comp.call("get_bound_resident_name")) if (comp != null and comp.has_method("get_bound_resident_name")) else "麦麦"
-	var msgs: Array = comp.call("get_messages") as Array if (comp != null and comp.has_method("get_messages")) else []
+	var inner := Rect2(_chat_log_rect_ui.position + Vector2(7, 7), _chat_log_rect_ui.size - Vector2(22, 14))
+	var feedback := _chat_feedback_text.strip_edges()
+	if feedback.is_empty() and comp != null:
+		feedback = String(comp.get("last_error")).strip_edges()
+	if not feedback.is_empty():
+		inner.size.y -= 12.0
+	_chat_layout.ensure(comp, font, inner.size.x)
 	var thinking_now := comp != null and bool(comp.get("is_thinking"))
-	var act_cap_v: Variant = comp.get("activity_caption") if comp != null else null
-	var act_cap := String(act_cap_v) if act_cap_v != null else ""
-
-	var pad := 7.0
-	var sb_gutter := 8.0
-	var inner := Rect2(_chat_log_rect_ui.position + Vector2(pad, pad), _chat_log_rect_ui.size - Vector2(pad * 2.0 + sb_gutter, pad * 2.0))
-	var fsize := 11
-	var line_h := 14.0
-	var max_bw := maxf(88.0, inner.size.x * 0.84)
-	var blocks: Array[Dictionary] = []
-	var total_h := 0.0
-
-	for mv in msgs:
-		if not (mv is Dictionary):
-			continue
-		var md := mv as Dictionary
-		var who := String(md.get("who", "bot"))
-		var txt := String(md.get("text", "")).strip_edges()
-		if txt.is_empty():
-			continue
-		var wrap_w := (inner.size.x - 28.0) if who == "moment" else (max_bw - 28.0)
-		var lines := _wrap_chat_lines(font, txt, fsize, wrap_w)
-		var max_lw := 0.0
-		for ln in lines:
-			max_lw = maxf(max_lw, M.measure_text_px(ln, fsize))
-		var bw := clampf(ceilf(max_lw) + 24.0, 52.0, inner.size.x if who == "moment" else max_bw)
-		var bh := float(maxi(1, lines.size())) * line_h + 10.0
-		if who == "moment":
-			bh += 18.0
-		blocks.append({"who": who, "lines": lines, "bw": bw, "bh": bh, "summary": String(md.get("moment_summary", txt)), "pending": bool(md.get("pending", false))})
-		total_h += bh + 6.0
-
-	if thinking_now:
-		var tcap := act_cap if not act_cap.is_empty() else ("%s正在思考…" % rname)
-		blocks.append({"who": "thinking", "lines": PackedStringArray([tcap]), "bw": minf(inner.size.x, M.measure_text_px(tcap, fsize) + 18.0), "bh": 22.0})
-		total_h += 28.0
-
+	var total_h := _chat_layout.total_height + (28.0 if thinking_now else 0.0)
 	_chat_max_scroll = maxf(0.0, total_h - inner.size.y)
 	if _chat_stick_to_bottom:
 		_chat_scroll_offset = _chat_max_scroll
@@ -2706,7 +2656,17 @@ func _compute_chat_blocks_and_scroll(font: Font) -> Dictionary:
 		_chat_sb_thumb_ui = Rect2()
 		_chat_sb_dragging = false
 		_chat_sb_drag.clear_geometry()
-	return {"inner": inner, "blocks": blocks, "fsize": fsize, "line_h": line_h}
+	var blocks := _chat_layout.visible_blocks(_chat_scroll_offset, inner.size.y)
+	if thinking_now and _chat_layout.total_height < _chat_scroll_offset + inner.size.y:
+		var caption := String(comp.get("activity_caption"))
+		if caption.is_empty():
+			caption = "%s正在思考…" % comp.call("get_bound_resident_name")
+		caption = M.fit_text_px(caption, inner.size.x - 18.0, ChatLayout.FONT_SIZE)
+		blocks.append({
+			"who": "thinking", "lines": PackedStringArray([caption]), "y": _chat_layout.total_height,
+			"w": M.measure_text_px(caption, ChatLayout.FONT_SIZE) + 18.0, "h": 22.0,
+		})
+	return {"inner": inner, "blocks": blocks, "feedback": feedback}
 
 
 func _update_chat_scrollbar_metrics() -> void:
@@ -2741,8 +2701,8 @@ func _draw_desktop_chat_drawer(ci: Control, font: Font) -> void:
 	var layout_c := _compute_chat_blocks_and_scroll(font)
 	var inner: Rect2 = layout_c["inner"] as Rect2
 	var blocks: Array[Dictionary] = layout_c["blocks"] as Array[Dictionary]
-	var fsize: int = int(layout_c["fsize"])
-	var line_h: float = float(layout_c["line_h"])
+	var fsize := ChatLayout.FONT_SIZE
+	var line_h := _chat_layout.line_height
 	if _chat_sb_track_ui.has_area() and _chat_sb_thumb_ui.has_area():
 		M._draw_round_box(ci, _chat_sb_track_ui, Color("#EAE3D3"), Color("#CFC5B1"), 1, 2)
 		var sb_col := M.COL_HOT if _chat_sb_dragging else (Color("#8C7D6A") if (_chat_sb_drag.is_hovered or _kstate.is_hovered("chat_sb_thumb")) else Color("#A89A84"))
@@ -2750,24 +2710,17 @@ func _draw_desktop_chat_drawer(ci: Control, font: Font) -> void:
 
 	if blocks.is_empty():
 		var empty_txt := "还没有对话，给%s打个招呼吧" % rname if ready_now else "尚未连接 MaiBot，点右上角「设置」接入"
-		var elines := _wrap_chat_lines(font, empty_txt, fsize, inner.size.x - 8.0)
+		var elines := M.wrap_text_px(empty_txt, inner.size.x - 8.0, fsize)
 		var ey := inner.position.y + maxf(14.0, (inner.size.y - float(elines.size()) * line_h) * 0.44)
 		for ln in elines:
 			M.draw_text(ci, font, Vector2(inner.position.x + 4.0, ey + font.get_ascent(fsize)), ln, HORIZONTAL_ALIGNMENT_LEFT, -1.0, fsize, M.COL_SCREEN_DIM)
 			ey += line_h
 	else:
-		var y_cur := inner.position.y - _chat_scroll_offset
-		var asc := font.get_ascent(fsize)
-		for bi in range(blocks.size()):
-			var b := blocks[bi]
+		for b in blocks:
+			var y_cur := inner.position.y + float(b["y"]) - _chat_scroll_offset
 			var who := String(b["who"])
-			var bw := float(b["bw"])
-			var bh := float(b["bh"])
-			if y_cur + bh < inner.position.y:
-				y_cur += bh + 6.0
-				continue
-			if y_cur > inner.end.y:
-				break
+			var bw := float(b["w"])
+			var bh := float(b["h"])
 			var bx := inner.position.x
 			var fill_c := Color("#FCF9F1")
 			var border_c := M.COL_LINE
@@ -2783,26 +2736,22 @@ func _draw_desktop_chat_drawer(ci: Control, font: Font) -> void:
 				fill_c = Color("#EEF4F8")
 				border_c = Color("#8EA8BA")
 			var br := Rect2(roundf(bx), roundf(y_cur), roundf(bw), roundf(bh))
-			if br.position.y >= inner.position.y - 2.0 and br.end.y <= inner.end.y + 2.0:
-				M._draw_round_box(ci, br, fill_c, border_c, 1, 6)
-				var lines := b["lines"] as PackedStringArray
-				var ly := br.position.y + 5.0
-				for ln in lines:
-					M.draw_text(ci, font, Vector2(br.position.x + 7.0, ly + asc - 1.0), ln, HORIZONTAL_ALIGNMENT_LEFT, -1.0, fsize, M.COL_INK_DEEP)
-					ly += line_h
-				if who == "moment":
-					var cta_w := 42.0
-					var cta_r := Rect2(br.end.x - cta_w - 6.0, br.end.y - 19.0, cta_w, 15.0)
-					var midx := _chat_moment_hits_ui.size()
-					_chat_moment_hits_ui.append({"rect": cta_r, "summary": String(b.get("summary", ""))})
-					M.draw_icon_keycap(ci, cta_r, "", "聊聊", "mint" if ready_now else "locked", _kstate.is_pressed("chat_moment_%d" % midx), _kstate.is_hovered("chat_moment_%d" % midx))
-			y_cur += bh + 6.0
+			M._draw_round_box(ci, br.intersection(inner), fill_c, border_c, 1, 6)
+			var lines := b["lines"] as PackedStringArray
+			var ly := br.position.y + 5.0
+			var visible_lines := _chat_layout.visible_lines(ly, lines.size(), inner)
+			for li in range(visible_lines.x, visible_lines.y):
+				M.draw_text(ci, font, Vector2(br.position.x + 7.0, M.text_baseline_y(ly + li * line_h, line_h, fsize)), lines[li], HORIZONTAL_ALIGNMENT_LEFT, -1.0, fsize, M.COL_INK_DEEP)
+			if who == "moment":
+				var cta_w := 42.0
+				var cta_r := Rect2(br.end.x - cta_w - 6.0, br.end.y - 19.0, cta_w, 15.0)
+				if not inner.encloses(cta_r):
+					continue
+				var midx := _chat_moment_hits_ui.size()
+				_chat_moment_hits_ui.append({"rect": cta_r, "summary": String(b.get("summary", ""))})
+				M.draw_icon_keycap(ci, cta_r, "", "聊聊", "mint" if ready_now else "locked", _kstate.is_pressed("chat_moment_%d" % midx), _kstate.is_hovered("chat_moment_%d" % midx))
 
-	# Feedback notice strip (if any)
-	var fb_s := _chat_feedback_text.strip_edges()
-	if fb_s.is_empty() and comp != null:
-		var err_v: Variant = comp.get("last_error")
-		fb_s = String(err_v).strip_edges() if err_v != null else ""
+	var fb_s := String(layout_c["feedback"])
 	if not fb_s.is_empty():
 		var fb_r := Rect2(_chat_log_rect_ui.position.x + 4.0, _chat_log_rect_ui.end.y - 17.0, _chat_log_rect_ui.size.x - 8.0, 15.0)
 		M._draw_round_box(ci, fb_r, Color("#FDF2EC"), Color("#DCA38A"), 1, 4)

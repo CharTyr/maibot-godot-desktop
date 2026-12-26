@@ -9,6 +9,7 @@ class_name IsleCompanionChatModal
 const M = preload("res://scripts/isle/ui/isle_millennium_theme.gd")
 const IsleMotionScript = preload("res://scripts/isle/ui/isle_motion.gd")
 const ClientScript = preload("res://scripts/isle/agents/isle_maibot_client.gd")
+const ChatLayout = preload("res://scripts/isle/ui/isle_companion_chat_layout.gd")
 const IsleScrollbarDragScript = preload("res://scripts/isle/ui/isle_scrollbar_drag.gd")
 
 signal open_settings_requested()
@@ -33,6 +34,7 @@ var _send_rect: Rect2 = Rect2()
 var _composer_rect: Rect2 = Rect2()
 
 var _composer: LineEdit = null
+var _log_layout := ChatLayout.new(false)
 var _scroll_offset: float = 0.0
 var _max_scroll: float = 0.0
 var _stick_to_bottom: bool = true
@@ -83,6 +85,7 @@ func _on_resized() -> void:
 func setup(p_companion: Variant) -> void:
 	if companion == p_companion:
 		return
+	_log_layout.invalidate()
 	companion = p_companion
 	if companion != null:
 		if companion.has_signal("messages_changed") and not companion.messages_changed.is_connected(_on_companion_messages_changed):
@@ -98,10 +101,8 @@ func setup(p_companion: Variant) -> void:
 
 
 func _on_companion_messages_changed() -> void:
-	if _stick_to_bottom:
-		_scroll_offset = 1e9
+	_log_layout.invalidate()
 	if is_open:
-		_compute_log_layout(companion != null and bool(companion.call("is_ready")))
 		queue_redraw()
 
 
@@ -139,6 +140,7 @@ func open_modal() -> void:
 	if companion != null and companion.has_method("set_chat_view_open"):
 		companion.call("set_chat_view_open", true)
 	_compute_layout()
+	_compute_log_layout(companion != null and bool(companion.call("is_ready")))
 	_sync_composer_state()
 	IsleMotionScript.animate_modal_open(self, IsleMotionScript.MODAL_COMPACT_OPEN_DUR_S)
 	ValleyPocketUiTheme.play_sfx("open", self)
@@ -298,77 +300,36 @@ func _compute_layout() -> void:
 		_composer.position = _composer_rect.position
 		_composer.size = _composer_rect.size
 		_composer.visible = is_open
-	_compute_log_layout(companion != null and bool(companion.call("is_ready")))
 
 
 func _compute_log_layout(ready: bool) -> Dictionary:
 	var inner := Rect2(_log_rect.position + Vector2(8.0, 6.0), _log_rect.size - Vector2(16.0, 12.0))
-	var msgs: Array = companion.call("get_messages") as Array if (companion != null and companion.has_method("get_messages")) else []
+	_log_layout.ensure(companion, M.get_body_font(), inner.size.x, ready)
 	var thinking := companion != null and bool(companion.get("is_thinking"))
 	var caption := String(companion.get("activity_caption")) if companion != null else ""
 	var err_s := _feedback_text if not _feedback_text.is_empty() else (String(companion.get("last_error")) if companion != null else "")
 	var footer_banner_h := 18.0 if (thinking or not err_s.is_empty()) else 0.0
 	var view_h := maxf(24.0, inner.size.y - footer_banner_h)
-	var blocks: Array[Dictionary] = []
-	var total_h := 0.0
-	var pad_x := 8.0
-	var pad_y := 5.0
-	var line_h := 16.0
-	if msgs.is_empty():
-		_max_scroll = 0.0
-		_scroll_offset = 0.0
-		_scrollbar.clear_geometry()
+	var total_h := _log_layout.total_height
+	_max_scroll = maxf(0.0, total_h - view_h)
+	if _stick_to_bottom and not _scrollbar.is_dragging:
+		_scroll_offset = _max_scroll
 	else:
-		var max_bub_w := minf(inner.size.x * 0.78, 360.0)
-		for mv in msgs:
-			if not (mv is Dictionary):
-				continue
-			var md := mv as Dictionary
-			var who := String(md.get("who", "bot"))
-			var txt := String(md.get("text", "")).strip_edges()
-			if txt.is_empty():
-				continue
-			var lines := M.wrap_text_px(txt, max_bub_w - pad_x * 2.0, 12)
-			var tw := 0.0
-			for ln in lines:
-				tw = maxf(tw, M.measure_text_px(ln, 12))
-			var has_cta := (who == "moment" and ready)
-			var bw := clampf(tw + pad_x * 2.0 + (58.0 if has_cta else 0.0), 48.0, max_bub_w)
-			var bh := pad_y * 2.0 + float(maxi(1, lines.size())) * line_h
-			blocks.append({
-				"who": who,
-				"lines": lines,
-				"w": bw,
-				"h": bh,
-				"y": total_h,
-				"pending": bool(md.get("pending", false)),
-				"has_cta": has_cta,
-				"summary": String(md.get("moment_summary", txt)),
-			})
-			total_h += bh + 6.0
-		_max_scroll = maxf(0.0, total_h - view_h)
-		if _stick_to_bottom and not _scrollbar.is_dragging:
-			_scroll_offset = _max_scroll
-		else:
-			_scroll_offset = clampf(_scroll_offset, 0.0, _max_scroll)
-		if _max_scroll > 0.5:
-			var track_r := Rect2(roundf(_log_rect.end.x - 6.0), inner.position.y, 3.0, view_h)
-			_scrollbar.configure(track_r, total_h, view_h, _scroll_offset, _max_scroll, 18.0, 6.0)
-		else:
-			_scrollbar.clear_geometry()
+		_scroll_offset = clampf(_scroll_offset, 0.0, _max_scroll)
+	if _max_scroll > 0.5:
+		var track_r := Rect2(roundf(_log_rect.end.x - 6.0), inner.position.y, 3.0, view_h)
+		_scrollbar.configure(track_r, total_h, view_h, _scroll_offset, _max_scroll, 18.0, 6.0)
+	else:
+		_scrollbar.clear_geometry()
 	return {
 		"inner": inner,
-		"msgs": msgs,
 		"thinking": thinking,
 		"caption": caption,
 		"err_s": err_s,
 		"footer_banner_h": footer_banner_h,
 		"view_h": view_h,
-		"blocks": blocks,
+		"blocks": _log_layout.visible_blocks(_scroll_offset, view_h),
 		"total_h": total_h,
-		"pad_x": pad_x,
-		"pad_y": pad_y,
-		"line_h": line_h,
 	}
 
 
@@ -431,14 +392,12 @@ func _gui_input(event: InputEvent) -> void:
 		if mb.button_index == MOUSE_BUTTON_WHEEL_UP:
 			_stick_to_bottom = false
 			_scroll_offset = maxf(0.0, _scroll_offset - 28.0)
-			_compute_log_layout(companion != null and bool(companion.call("is_ready")))
 			queue_redraw()
 			accept_event()
 			return
 		if mb.button_index == MOUSE_BUTTON_WHEEL_DOWN:
 			_scroll_offset = minf(_max_scroll, _scroll_offset + 28.0)
 			_stick_to_bottom = (_scroll_offset >= _max_scroll - 4.0)
-			_compute_log_layout(companion != null and bool(companion.call("is_ready")))
 			queue_redraw()
 			accept_event()
 			return
@@ -561,27 +520,23 @@ func _draw() -> void:
 func _draw_message_log(f: Font, ready: bool) -> void:
 	var lay := _compute_log_layout(ready)
 	var inner: Rect2 = lay["inner"] as Rect2
-	var msgs: Array = lay["msgs"] as Array
 	var thinking := bool(lay["thinking"])
 	var caption := String(lay["caption"])
 	var err_s := String(lay["err_s"])
 	var footer_banner_h := float(lay["footer_banner_h"])
 	var view_h := float(lay["view_h"])
 	var blocks: Array = lay["blocks"] as Array
-	var pad_x := float(lay["pad_x"])
-	var pad_y := float(lay["pad_y"])
-	var line_h := float(lay["line_h"])
+	var view := Rect2(inner.position, Vector2(inner.size.x, view_h))
+	var line_h := _log_layout.line_height
 
-	if msgs.is_empty():
+	if blocks.is_empty():
 		var empty_sub := "在下方输入一句话开始聊天" if ready else "先点右上「接入」登录并连接 Bot"
-		M.draw_empty_state(self, Rect2(inner.position, Vector2(inner.size.x, view_h)), "chat", "还没有聊天记录", empty_sub)
+		M.draw_empty_state(self, view, "chat", "还没有聊天记录", empty_sub)
 	else:
 		for blk_v in blocks:
 			var blk := blk_v as Dictionary
 			var by := inner.position.y + float(blk["y"]) - _scroll_offset
 			var bh := float(blk["h"])
-			if by + bh < inner.position.y or by > inner.position.y + view_h:
-				continue
 			var who := String(blk["who"])
 			var bw := float(blk["w"])
 			var bx := inner.position.x
@@ -596,16 +551,17 @@ func _draw_message_log(f: Font, ready: bool) -> void:
 				fill = Color("#EAF6ED")
 				edge = Color("#9ACAA6")
 			var br := Rect2(roundf(bx), roundf(by), roundf(bw), roundf(bh))
-			if br.position.y < inner.position.y or br.end.y > inner.position.y + view_h + 1.0:
-				continue
-			M._draw_round_box(self, br, fill, edge, 1, 6)
+			M._draw_round_box(self, br.intersection(view), fill, edge, 1, 6)
 			var lines_arr := blk["lines"] as PackedStringArray
-			var ty := br.position.y + pad_y
-			for li in range(lines_arr.size()):
+			var ty := br.position.y + 5.0
+			var visible_lines := _log_layout.visible_lines(ty, lines_arr.size(), view)
+			for li in range(visible_lines.x, visible_lines.y):
 				var col := M.COL_SCREEN_DIM if bool(blk["pending"]) else M.COL_INK_DEEP
-				M.draw_text(self, f, Vector2(br.position.x + pad_x, M.text_baseline_y(ty + float(li) * line_h, line_h, 12)), lines_arr[li], HORIZONTAL_ALIGNMENT_LEFT, -1, 12, col)
+				M.draw_text(self, f, Vector2(br.position.x + 8.0, M.text_baseline_y(ty + float(li) * line_h, line_h, 12)), lines_arr[li], HORIZONTAL_ALIGNMENT_LEFT, -1, 12, col)
 			if bool(blk["has_cta"]):
 				var cta_r := Rect2(br.end.x - 54.0, roundf(br.position.y + (bh - 18.0) * 0.5), 48.0, 18.0)
+				if not view.encloses(cta_r):
+					continue
 				M._draw_round_box(self, cta_r, Color("#FFFBF0"), Color("#78B388"), 1, 5)
 				M.draw_text(self, f, Vector2(cta_r.position.x, M.text_baseline_y(cta_r.position.y, cta_r.size.y, 12)), "聊聊", HORIZONTAL_ALIGNMENT_CENTER, cta_r.size.x, 12, M.COL_ACCENT_TEXT)
 				_moment_cta_hits.append({"rect": cta_r, "summary": String(blk["summary"])})

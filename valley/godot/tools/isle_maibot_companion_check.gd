@@ -32,6 +32,18 @@ class FakeReadyClient extends ClientScript:
 		return true
 
 
+class CountedCompanion extends IsleMaiBotCompanion:
+	var reads := 0
+
+	func get_messages() -> Array[Dictionary]:
+		reads += 1
+		return super.get_messages()
+
+
+class ChatKernel extends Node:
+	var maibot_companion := CountedCompanion.new()
+
+
 var _pass: int = 0
 var _fail: int = 0
 var _temp_save_dir: String = ""
@@ -95,7 +107,80 @@ func _boot_checked_in_kernel(game: Control, slot_id: String, hero_name: String) 
 	return k
 
 
+func _test_chat_layout() -> void:
+	var host := ChatKernel.new()
+	var comp := host.maibot_companion
+	var cm := IsleCompanionChatModal.new()
+	cm.setup(comp)
+	var pet := IsleDesktopPetMode.new()
+	pet.kernel = host
+	pet._bind_companion_signals()
+	var font := cm.M.get_body_font()
+	cm._log_rect = Rect2(0, 0, 480, 220)
+	pet._chat_log_rect_ui = Rect2(0, 0, 260, 220)
+	for i in range(160):
+		comp._messages.append({"id": str(i), "who": "bot", "text": "在岛上种花散步，看看天气。".repeat(8) + str(i)})
+	comp.messages_changed.emit()
+	var modal := cm._compute_log_layout(false)
+	var drawer := pet._compute_chat_blocks_and_scroll(font)
+	_assert(cm._scrollbar.thumb_rect.has_area() and pet._chat_sb_thumb_ui.has_area(), "C2.1 Both chat surfaces scroll through 160 messages")
+	var bottom_y := float(modal.blocks.back().y)
+	var pet_bottom_y := float(drawer.blocks.back().y)
+	cm._stick_to_bottom = false
+	pet._chat_stick_to_bottom = false
+	for i in range(12):
+		cm._scroll_offset = 28.0 * i
+		pet._chat_scroll_offset = 26.0 * i
+		modal = cm._compute_log_layout(false)
+		drawer = pet._compute_chat_blocks_and_scroll(font)
+	_assert(
+		comp.reads == 2 and modal.blocks.size() < 10 and drawer.blocks.size() < 10
+		and modal.blocks.back().y < bottom_y and drawer.blocks.back().y < pet_bottom_y,
+		"C2.2 Scrolling only selects visible bubbles and reuses both history snapshots"
+	)
+	cm._log_rect.size.y = 140
+	pet._chat_log_rect_ui.size.y = 100
+	cm._compute_log_layout(false)
+	pet._compute_chat_blocks_and_scroll(font)
+	_assert(comp.reads == 2, "C2.3 Height changes preserve line wrapping")
+	cm._log_rect.size.x = 320
+	pet._chat_log_rect_ui.size.x = 220
+	cm._compute_log_layout(false)
+	pet._compute_chat_blocks_and_scroll(font)
+	_assert(comp.reads == 4, "C2.4 Width changes recompute both layouts")
+	comp._messages.assign([{"id": "long", "who": "moment", "text": "长消息".repeat(500)}])
+	comp.messages_changed.emit()
+	modal = cm._compute_log_layout(true)
+	drawer = pet._compute_chat_blocks_and_scroll(font)
+	_assert(comp.reads == 6 and modal.blocks[0].has_cta, "C2.5 New content refreshes chat and moment actions")
+	for surface in [cm._log_layout, pet._chat_layout]:
+		var view := Rect2(0, 0, 200, 80)
+		var mid := float(surface.total_height) * 0.5
+		var first: Dictionary = surface.visible_blocks(mid, view.size.y)[0]
+		var count: int = first.lines.size()
+		var visible: Vector2i = surface.visible_lines(5.0 - mid, count, view)
+		_assert(
+			first.h > view.size.y and 0 < visible.x and visible.x < visible.y and visible.y < count
+			and surface.visible_lines(5.0, count, view).x == 0
+			and surface.visible_lines(5.0 - (surface.total_height - view.size.y), count, view).y == count,
+			"C2.6 Oversized bubble has readable first, middle and last lines"
+		)
+	comp.is_thinking = true
+	comp.activity_caption = "正在思考"
+	pet._chat_stick_to_bottom = true
+	drawer = pet._compute_chat_blocks_and_scroll(font)
+	_assert(drawer.blocks.back().who == "thinking" and comp.reads == 6, "C2.7 Activity updates do not rewrap messages")
+	modal = cm._compute_log_layout(false)
+	pet._compute_chat_blocks_and_scroll(font.duplicate())
+	_assert(not modal.blocks[0].has_cta and comp.reads == 8, "C2.8 Connection and font changes refresh layout")
+	cm.free()
+	pet.free()
+	comp.free()
+	host.free()
+
+
 func _run() -> void:
+	_test_chat_layout()
 	_temp_save_dir = OS.get_temp_dir().path_join("maivalley_maibot_check_%d" % Time.get_ticks_usec())
 	DirAccess.make_dir_recursive_absolute(_temp_save_dir)
 

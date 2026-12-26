@@ -21,7 +21,8 @@ varying vec3 v_world_pos;
 void vertex() {
 	// Rigidly snap the entire 3D character rig to exact orthographic SubViewport integer pixels
 	// so every 1:1 face/body/clothing texel center lands dead-center on a game pixel with zero crawl or mixels.
-	if (snap_to_pixel_grid && PROJECTION_MATRIX[3][3] > 0.5 && VIEWPORT_SIZE.x > 1.0 && VIEWPORT_SIZE.y > 1.0 && VIEWPORT_SIZE.x < 1024.0) {
+	// Shadow maps use the light projection. Snapping there moves the caster as the camera pans.
+	if (!IN_SHADOW_PASS && snap_to_pixel_grid && PROJECTION_MATRIX[3][3] > 0.5 && VIEWPORT_SIZE.x > 1.0 && VIEWPORT_SIZE.y > 1.0 && VIEWPORT_SIZE.x < 1024.0) {
 		vec3 cam_horiz = INV_VIEW_MATRIX[2].xyz;
 		cam_horiz.y = 0.0;
 		float ch_len = length(cam_horiz);

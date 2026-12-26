@@ -43,8 +43,21 @@ class BenchmarkTests(unittest.TestCase):
                 patch.object(bench, "check_selector", side_effect=lambda page: events.append("empty")), \
                 patch.object(bench, "renderer_rss", return_value=12), \
                 patch.object(bench, "outdoors", side_effect=lambda *args: events.append("checkin") or {}):
-            bench.sample(context, "local", SimpleNamespace(dpr=2, seed=None, minute=False))
+            bench.sample(context, "local", SimpleNamespace(dpr=2, seed=None, minute=False, startup_only=False))
         self.assertEqual(events, ["cold", "empty", "close", "warm", "empty", "checkin", "close"])
+
+    def test_startup_only_separates_direct_load_and_skips_interaction(self):
+        context = Mock()
+        page = context.new_page.return_value
+        page.evaluate.return_value = True
+        args = SimpleNamespace(dpr=1, seed=42, sim_utc=123, startup_only=True)
+        times = [({"ms": ms}, {"dpr": 1}) for ms in (5000, 1200, 3000)]
+        with patch.object(bench, "load", side_effect=times), patch.object(bench, "check_selector"), \
+                patch.object(bench, "renderer_rss", return_value=12), patch.object(bench, "outdoors") as play:
+            row = bench.sample(context, "local", args)
+        self.assertEqual([row[k] for k in ("cold_ms", "warm_ms", "direct_ms")], [5000, 1200, 3000])
+        self.assertEqual(page.close.call_count, 3)
+        play.assert_not_called()
 
     def test_cache_partial_hit_or_missing_chunk_is_invalid(self):
         page = Mock()

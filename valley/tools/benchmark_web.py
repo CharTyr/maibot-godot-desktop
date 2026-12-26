@@ -5,6 +5,7 @@ Build with build_web_pages.py first. Requires Playwright, Chromium and Pillow.
 Cold and warm loads use the same empty selector. By default, check in on the
 warm page. For repeatable routes, --seed 20261223 starts a third page directly
 at check-in with fixed Godot user arguments. All pages use a disposable profile.
+--startup-only ends after these loads, before any check-in clicks.
 Frame series measure rAF callbacks and WebGL2 canvas submissions, not presentation.
 """
 import argparse
@@ -244,13 +245,15 @@ def sample(context, url, args):
                 Object.defineProperty(window, '_mvEngine', {value: engine, writable: true});
             }
         });""" % json.dumps(user_args))
-        _, direct_display = load(page, url, True)
+        timing, direct_display = load(page, url, True)
         if direct_display != row["display"] or not page.evaluate(
                 "args => args.every(arg => _mvEngine.config.args.includes(arg))", user_args):
             raise RuntimeError("Unexpected display, build or Godot arguments on the check-in page")
         row.update(seed=args.seed, sim_utc=args.sim_utc)
-    row.update(outdoors(page, direct, args.minute))
-    row["outdoor_rss_mib"] = renderer_rss(page)
+        row.update({f"direct_{key}": value for key, value in timing.items()})
+    if not args.startup_only:
+        row.update(outdoors(page, direct, args.minute))
+        row["outdoor_rss_mib"] = renderer_rss(page)
     page.close()
     if errors:
         raise RuntimeError(errors)
@@ -267,7 +270,9 @@ def main():
     parser.add_argument("--sim-utc", type=int, help="Fixed UTC seconds with --seed (default 1798257600)")
     parser.add_argument("--chromium", help="Path to a full Chromium executable")
     parser.add_argument("--headed", action="store_true", help="Use a visible browser on the target display")
-    parser.add_argument("--minute", action="store_true", help="Continue the outdoor camera route for 60 seconds")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--startup-only", action="store_true", help="End before check-in and camera movement")
+    mode.add_argument("--minute", action="store_true", help="Continue the outdoor camera route for 60 seconds")
     args = parser.parse_args()
     if args.runs < 1 or not (args.dist / "chunks-manifest.json").is_file():
         parser.error("Require --runs >= 1 and a built Web release")
@@ -296,7 +301,7 @@ def main():
         if isinstance(value, (int, float)) and key not in ("seed", "sim_utc"):
             values = [row[key] for row in rows]
             print(f"{key}: {median(values)} [{min(values)}, {max(values)}]")
-    if len(rows) > 1:
+    if len(rows) > 1 and not args.startup_only:
         scenes = ["idle", "pan", "replay", "zoom"]
         if args.minute:
             scenes.append("sustained")

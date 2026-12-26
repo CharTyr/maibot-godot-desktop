@@ -4456,6 +4456,10 @@ func _find_actor_active_table_id(br: Variant, aliases: Array[String]) -> String:
 	return ""
 
 
+func _is_clover_harbor_tabletop_online(cid: String) -> bool:
+	return cid == "clover" and _is_clover_on_harbor() and isle_kernel != null and isle_kernel.has_method("is_harbor_tabletop_online") and bool(isle_kernel.call("is_harbor_tabletop_online"))
+
+
 func _build_tabletop_observe_summary(cid: String) -> Dictionary:
 	var actor := _resolve_tabletop_actor_info(cid)
 	var aliases: Array[String] = actor["aliases"] as Array[String]
@@ -4486,10 +4490,34 @@ func _build_tabletop_observe_summary(cid: String) -> Dictionary:
 		"known_box_count": known_ids.size(),
 		"starter_box_ready": starter_ready,
 	}
+	if _is_clover_harbor_tabletop_online(cid):
+		var hs: Dictionary = isle_kernel.call("get_harbor_tabletop_state") as Dictionary
+		out["pending_invites"] = (hs.get("pending_invites", []) as Array).duplicate(true)
+		var htid := String(hs.get("active_table_id", ""))
+		var hview: Dictionary = hs.get("active_view", {}) as Dictionary if hs.get("active_view") is Dictionary else {}
+		if not htid.is_empty() and not hview.is_empty():
+			var h_seat := String(hview.get("my_seat_id", ""))
+			var h_role := "seat" if not h_seat.is_empty() else "spectator"
+			var h_status := String(hview.get("status", "playing"))
+			var h_phase := String(hview.get("phase", h_status))
+			var h_legal := (hview.get("legal_actions", []) as Array).size() if (h_role == "seat" and hview.get("legal_actions") is Array) else 0
+			out["active_table_id"] = htid
+			out["role"] = h_role
+			out["game_id"] = String(hview.get("game_id", ""))
+			out["play_mode"] = String(hview.get("play_mode", ""))
+			out["phase"] = h_phase
+			out["state_rev"] = int(hview.get("state_rev", 0))
+			out["is_my_turn"] = bool(hview.get("is_my_turn", false)) if h_role == "seat" else false
+			out["control_gen"] = int(hs.get("control_gen", 0))
+			out["legal_action_count"] = h_legal
+			out["harbor_online"] = true
+			return out
 	var br: Variant = _get_tabletop_bridge(false)
 	if br == null:
 		return out
-	out["pending_invites"] = _collect_pending_invites_for_actor(br, aliases)
+	var local_invs := _collect_pending_invites_for_actor(br, aliases)
+	if (out["pending_invites"] as Array).is_empty():
+		out["pending_invites"] = local_invs
 	var my_tid := _find_actor_active_table_id(br, aliases)
 	if my_tid.is_empty():
 		return out
@@ -4805,9 +4833,22 @@ func _exec_tabletop(cid: String, args: Dictionary) -> Dictionary:
 		var tables_out: Array[Dictionary] = []
 		var pending_invs: Array[Dictionary] = []
 		var my_active_tid := ""
+		if _is_clover_harbor_tabletop_online(cid):
+			var hs_l: Dictionary = k.call("get_harbor_tabletop_state") as Dictionary
+			my_active_tid = String(hs_l.get("active_table_id", ""))
+			for hinv in (hs_l.get("pending_invites", []) as Array):
+				if hinv is Dictionary:
+					pending_invs.append((hinv as Dictionary).duplicate(true))
+			for htv in (hs_l.get("tables", []) as Array):
+				if htv is Dictionary:
+					var htd := (htv as Dictionary).duplicate(true)
+					htd["harbor_online"] = true
+					tables_out.append(htd)
 		if br_l != null:
-			pending_invs = _collect_pending_invites_for_actor(br_l, aliases)
-			my_active_tid = _find_actor_active_table_id(br_l, aliases)
+			for linv in _collect_pending_invites_for_actor(br_l, aliases):
+				pending_invs.append(linv)
+			if my_active_tid.is_empty():
+				my_active_tid = _find_actor_active_table_id(br_l, aliases)
 			for tv in (br_l.call("list_tables") as Array):
 				if not (tv is Dictionary):
 					continue
@@ -4832,10 +4873,31 @@ func _exec_tabletop(cid: String, args: Dictionary) -> Dictionary:
 		}
 
 	if op_t == "observe_table":
+		var req_tid := String(args.get("table_id", "")).strip_edges()
+		if _is_clover_harbor_tabletop_online(cid):
+			var hs_o: Dictionary = k.call("get_harbor_tabletop_state") as Dictionary
+			var h_tid := String(hs_o.get("active_table_id", ""))
+			var h_view: Dictionary = hs_o.get("active_view", {}) as Dictionary if hs_o.get("active_view") is Dictionary else {}
+			if not h_tid.is_empty() and not h_view.is_empty() and (req_tid.is_empty() or req_tid == h_tid):
+				var hv_out := h_view.duplicate(true)
+				var h_seat_o := String(hv_out.get("my_seat_id", ""))
+				var h_role_o := "seat" if not h_seat_o.is_empty() else "spectator"
+				var h_cg_o := int(hs_o.get("control_gen", 0))
+				hv_out["role"] = h_role_o
+				hv_out["my_control_gen"] = h_cg_o
+				return {
+					"ok": true,
+					"op": "observe_table",
+					"dry_run": true,
+					"harbor_online": true,
+					"table_id": h_tid,
+					"role": h_role_o,
+					"control_gen": h_cg_o,
+					"view": hv_out,
+				}
 		var br_o: Variant = _get_tabletop_bridge(false)
 		if br_o == null:
 			return _tabletop_err("no_active_table")
-		var req_tid := String(args.get("table_id", "")).strip_edges()
 		if req_tid.is_empty():
 			req_tid = _find_actor_active_table_id(br_o, aliases)
 		if req_tid.is_empty() and br_o.has_method("get_active_table_id"):
@@ -5156,22 +5218,27 @@ func _exec_tabletop(cid: String, args: Dictionary) -> Dictionary:
 			open_params["box_id"] = bid_o
 			open_params["manifest"] = (loaded_o["manifest"] as Dictionary).duplicate(true)
 
+		if _is_clover_harbor_tabletop_online(cid) and not bid_o.is_empty() and k.has_method("open_harbor_tabletop_from_pocket"):
+			var src_kind_h := "furniture" if not String(args.get("source_item_uid", "")).strip_edges().is_empty() else "pocket"
+			var furn_uid_h := String(args.get("source_item_uid", "")).strip_edges()
+			var h_open: Dictionary = k.call(
+				"open_harbor_tabletop_from_pocket",
+				bid_o,
+				String(open_params.get("game_id", "")),
+				String(open_params.get("play_mode", "rules")),
+				src_kind_h,
+				furn_uid_h
+			) as Dictionary
+			if not bool(h_open.get("ok", false)):
+				return _normalize_tabletop_result(h_open, "open_table")
+			h_open["op"] = "open_table"
+			h_open["harbor_online"] = true
+			return h_open
+
 		var open_r: Dictionary = br.call("open_table", open_params) as Dictionary
 		if not bool(open_r.get("ok", false)):
 			return _normalize_tabletop_result(open_r, "open_table")
 		var tid_o := String(open_r.get("table_id", ""))
-		# Optional Harbor network hook when Clover is already on Harbor and connected
-		if cid == "clover" and _is_clover_on_harbor():
-			var hnet: Variant = k.get("harbor_net")
-			if hnet != null and String(hnet.get("net_state")) == "connected" and hnet.has_method("send_tabletop_open"):
-				hnet.call("send_tabletop_open", {
-					"table_id": tid_o,
-					"box_id": String(open_params.get("box_id", "")),
-					"box_version_hash": String(open_r.get("box_version_hash", "")),
-					"game_id": String(open_r.get("game_id", "")),
-					"play_mode": String(open_r.get("play_mode", "")),
-					"zone": "cafe" if resolved_venue == "harbor_cafe_pocket" else "outdoors",
-				})
 		var view_open: Dictionary = br.call("get_view", tid_o, actor_fp) as Dictionary
 		open_r["op"] = "open_table"
 		open_r["view"] = view_open
@@ -5179,20 +5246,27 @@ func _exec_tabletop(cid: String, args: Dictionary) -> Dictionary:
 
 	if op_t == "invite":
 		var tid_i := String(args.get("table_id", "")).strip_edges()
-		if tid_i.is_empty():
-			tid_i = _find_actor_active_table_id(br, aliases)
 		var raw_target := String(args.get("target_id", args.get("to_id", args.get("peer_id", "")))).strip_edges()
-		if tid_i.is_empty() or raw_target.is_empty():
+		if raw_target.is_empty():
 			return _tabletop_err("invalid_params")
 		var canon_target := _canonical_tabletop_peer_id(raw_target)
+		if _is_clover_harbor_tabletop_online(cid):
+			var hs_i: Dictionary = k.call("get_harbor_tabletop_state") as Dictionary
+			var h_tid_i := tid_i if not tid_i.is_empty() else String(hs_i.get("active_table_id", ""))
+			if not h_tid_i.is_empty() and (br.call("get_table_summary", h_tid_i) as Dictionary).is_empty():
+				var hi_r: Dictionary = k.call("harbor_agent_invite_table", h_tid_i, canon_target) as Dictionary
+				if not bool(hi_r.get("ok", false)):
+					return _normalize_tabletop_result(hi_r, "invite")
+				hi_r["op"] = "invite"
+				return hi_r
+		if tid_i.is_empty():
+			tid_i = _find_actor_active_table_id(br, aliases)
+		if tid_i.is_empty():
+			return _tabletop_err("invalid_params")
 		var target_nm := String(args.get("target_name", raw_target)).strip_edges()
 		var inv_r: Dictionary = br.call("send_invite", tid_i, actor_fp, canon_target, target_nm) as Dictionary
 		if not bool(inv_r.get("ok", false)):
 			return _normalize_tabletop_result(inv_r, "invite")
-		if cid == "clover" and _is_clover_on_harbor():
-			var hnet_i: Variant = k.get("harbor_net")
-			if hnet_i != null and String(hnet_i.get("net_state")) == "connected" and hnet_i.has_method("send_tabletop_invite"):
-				hnet_i.call("send_tabletop_invite", tid_i, canon_target)
 		inv_r["op"] = "invite"
 		return inv_r
 
@@ -5204,6 +5278,12 @@ func _exec_tabletop(cid: String, args: Dictionary) -> Dictionary:
 		var role_r := String(args.get("role", "seat")).strip_edges().to_lower()
 		if not (role_r in ["seat", "spectator"]):
 			return _tabletop_err("invalid_role")
+		if _is_clover_harbor_tabletop_online(cid) and inv_id.begins_with("hinv_"):
+			var hr_r: Dictionary = k.call("harbor_agent_respond_invite", inv_id, accept_b, role_r) as Dictionary
+			if not bool(hr_r.get("ok", false)):
+				return _normalize_tabletop_result(hr_r, "respond_invite")
+			hr_r["op"] = "respond_invite"
+			return hr_r
 		var matched_resp_id := actor_fp
 		for aid in aliases:
 			var pinvs: Array = br.call("list_pending_invites", aid) as Array
@@ -5228,6 +5308,12 @@ func _exec_tabletop(cid: String, args: Dictionary) -> Dictionary:
 		var role_j := String(args.get("role", "seat")).strip_edges().to_lower()
 		if not (role_j in ["seat", "spectator"]):
 			return _tabletop_err("invalid_role")
+		if _is_clover_harbor_tabletop_online(cid) and (br.call("get_table_summary", tid_j) as Dictionary).is_empty():
+			var hj_r: Dictionary = k.call("harbor_agent_join_table", tid_j, role_j) as Dictionary
+			if not bool(hj_r.get("ok", false)):
+				return _normalize_tabletop_result(hj_r, "join_table")
+			hj_r["op"] = "join_table"
+			return hj_r
 		var join_r: Dictionary = (
 			br.call("join_spectator", tid_j, actor_fp, actor_name) as Dictionary
 			if role_j == "spectator"
@@ -5242,6 +5328,15 @@ func _exec_tabletop(cid: String, args: Dictionary) -> Dictionary:
 
 	if op_t == "start_match":
 		var tid_s := String(args.get("table_id", "")).strip_edges()
+		if _is_clover_harbor_tabletop_online(cid):
+			var hs_s: Dictionary = k.call("get_harbor_tabletop_state") as Dictionary
+			var h_tid_s := tid_s if not tid_s.is_empty() else String(hs_s.get("active_table_id", ""))
+			if not h_tid_s.is_empty() and (br.call("get_table_summary", h_tid_s) as Dictionary).is_empty():
+				var hst_r: Dictionary = k.call("harbor_agent_start_table", h_tid_s) as Dictionary
+				if not bool(hst_r.get("ok", false)):
+					return _normalize_tabletop_result(hst_r, "start_match")
+				hst_r["op"] = "start_match"
+				return hst_r
 		if tid_s.is_empty():
 			tid_s = _find_actor_active_table_id(br, aliases)
 		if tid_s.is_empty():
@@ -5263,6 +5358,15 @@ func _exec_tabletop(cid: String, args: Dictionary) -> Dictionary:
 
 	if op_t == "leave_table":
 		var tid_lv := String(args.get("table_id", "")).strip_edges()
+		if _is_clover_harbor_tabletop_online(cid):
+			var hs_lv: Dictionary = k.call("get_harbor_tabletop_state") as Dictionary
+			var h_tid_lv := tid_lv if not tid_lv.is_empty() else String(hs_lv.get("active_table_id", ""))
+			if not h_tid_lv.is_empty() and (br.call("get_table_summary", h_tid_lv) as Dictionary).is_empty():
+				var hlv_r: Dictionary = k.call("harbor_agent_leave_table", h_tid_lv) as Dictionary
+				if not bool(hlv_r.get("ok", false)):
+					return _normalize_tabletop_result(hlv_r, "leave_table")
+				hlv_r["op"] = "leave_table"
+				return hlv_r
 		if tid_lv.is_empty():
 			tid_lv = _find_actor_active_table_id(br, aliases)
 		if tid_lv.is_empty():
@@ -5301,6 +5405,17 @@ func _exec_tabletop(cid: String, args: Dictionary) -> Dictionary:
 		act_body["op"] = String(args["action_op"]).strip_edges()
 	if not (act_body.get("op") is String) or String(act_body["op"]).strip_edges().is_empty():
 		return _tabletop_err("missing_action_op")
+
+	if _is_clover_harbor_tabletop_online(cid) and (br.call("get_table_summary", tid_a) as Dictionary).is_empty():
+		act_body["req_id"] = req_id_a
+		act_body["expected_rev"] = exp_rev_a
+		act_body["control_gen"] = ctrl_gen_a
+		var ha_r: Dictionary = k.call("harbor_agent_act_table", tid_a, act_body) as Dictionary
+		if not bool(ha_r.get("ok", false)):
+			return _normalize_tabletop_result(ha_r, "act")
+		ha_r["op"] = "act"
+		ha_r["action_op"] = String(act_body["op"])
+		return ha_r
 
 	var role_a := _find_actor_role_on_table(br, tid_a, aliases)
 	if String(role_a["role"]) != "seat" or String(role_a["seat_id"]).is_empty():

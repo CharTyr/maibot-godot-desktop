@@ -137,6 +137,13 @@ var _harbor_tables_by_id: Dictionary = {}
 var _harbor_active_table_id: String = ""
 var _harbor_active_table_view: Dictionary = {}
 var _harbor_active_table_box: Dictionary = {}
+var _harbor_pending_table_invites: Array[Dictionary] = []
+var _harbor_table_control_gen: int = 0
+var _harbor_table_ui_requested: bool = false
+var _harbor_last_notified_turn_key: String = ""
+var _harbor_table_hydrate_tid: String = ""
+var _harbor_table_hydrate_manifest_hash: String = ""
+var _harbor_table_hydrate_needed: Dictionary = {}
 var _tabletop_last_weather: String = ""
 var _tabletop_last_time_phase: String = ""
 var _tabletop_last_tide: String = ""
@@ -1836,7 +1843,10 @@ func _mount_ui() -> void:
 		if ui_root != null:
 			ui_root.refresh_all_views()
 	)
-	ui_root.tabletop_modal_closed.connect(_sync_harbor_tabletop_overlay_pill)
+	ui_root.tabletop_modal_closed.connect(func() -> void:
+		_harbor_table_ui_requested = false
+		_sync_harbor_tabletop_overlay_pill()
+	)
 	ui_root.harbor_tabletop_reopen_requested.connect(_on_harbor_tabletop_reopen_requested)
 	ui_root.harbor_tabletop_invite_response_requested.connect(_on_harbor_tabletop_invite_response)
 	ui_root.stop_checkin_requested.connect(_on_stop_checkin)
@@ -12863,6 +12873,7 @@ func _connect_harbor_net_signals() -> void:
 			harbor_peers.on_blob_ready(bhash, data)
 		if harbor_shared_items != null:
 			harbor_shared_items.on_blob_ready(bhash, data)
+		_on_harbor_table_blob_ready(bhash, data)
 	)
 	harbor_net.blob_failed.connect(func(bhash: String, reason: String) -> void:
 		if harbor_shared_items != null:
@@ -18717,6 +18728,7 @@ func _on_tabletop_open_requested(params: Dictionary) -> void:
 	var source_kind := String(params.get("source_kind", "pocket"))
 	var furn_uid := String(params.get("furn_uid", ""))
 	if is_on_harbor() and harbor_net != null and (harbor_net.is_connected_online() or harbor_net.record_sent_for_test):
+		_harbor_table_ui_requested = true
 		open_harbor_tabletop_from_pocket(box_id, game_id, play_mode, source_kind, furn_uid)
 		return
 	open_home_tabletop_with_partner(box_id, game_id, play_mode, true)
@@ -18724,6 +18736,8 @@ func _on_tabletop_open_requested(params: Dictionary) -> void:
 
 func _on_tabletop_join_requested(table_id: String, role: String) -> void:
 	if is_on_harbor() and harbor_net != null and (harbor_net.is_connected_online() or harbor_net.record_sent_for_test):
+		_harbor_table_ui_requested = true
+		_begin_harbor_table_box_hydration(table_id)
 		harbor_net.send_table_join(table_id, role)
 		return
 	if tabletop_bridge != null:
@@ -18749,7 +18763,12 @@ func _on_tabletop_start_requested(table_id: String) -> void:
 
 func _on_tabletop_action_requested(table_id: String, action: Dictionary) -> void:
 	if not _harbor_active_table_id.is_empty() and table_id == _harbor_active_table_id and harbor_net != null:
-		harbor_net.send_table_action(table_id, action)
+		_harbor_table_control_gen += 1
+		if resident_gateway != null and resident_gateway.has_method("notify_harbor_tabletop_takeover"):
+			resident_gateway.call("notify_harbor_tabletop_takeover", table_id, _harbor_table_control_gen, true)
+		var act_wire := action.duplicate(true)
+		act_wire["control_gen"] = _harbor_table_control_gen
+		harbor_net.send_table_action(table_id, act_wire)
 		return
 	if tabletop_bridge == null:
 		return
@@ -18769,6 +18788,9 @@ func _on_tabletop_leave_requested(table_id: String) -> void:
 		harbor_net.send_table_leave(table_id)
 		_harbor_active_table_id = ""
 		_harbor_active_table_view.clear()
+		_harbor_table_ui_requested = false
+		_harbor_table_control_gen = 0
+		_harbor_last_notified_turn_key = ""
 		_sync_harbor_tabletop_overlay_pill()
 		return
 	if tabletop_bridge != null and not table_id.is_empty():
@@ -18793,6 +18815,10 @@ func _on_tabletop_invite_requested(table_id: String, target_id: String, target_n
 
 
 func _on_tabletop_takeover_requested(table_id: String, seat_id: String) -> void:
+	if not _harbor_active_table_id.is_empty() and table_id == _harbor_active_table_id:
+		_harbor_table_control_gen += 1
+		if resident_gateway != null and resident_gateway.has_method("notify_harbor_tabletop_takeover"):
+			resident_gateway.call("notify_harbor_tabletop_takeover", table_id, _harbor_table_control_gen, true)
 	if tabletop_bridge != null and not table_id.is_empty():
 		tabletop_bridge.player_takeover_seat(table_id, seat_id)
 
@@ -18907,9 +18933,18 @@ func _on_harbor_table_opened_or_updated(table: Dictionary) -> void:
 func _on_harbor_table_closed(msg: Dictionary) -> void:
 	var tid := String(msg.get("table_id", ""))
 	_harbor_tables_by_id.erase(tid)
+	_remove_harbor_pending_invites_for_table(tid)
 	if _harbor_active_table_id == tid:
 		_harbor_active_table_id = ""
 		_harbor_active_table_view.clear()
+		_harbor_table_ui_requested = false
+		_harbor_table_control_gen = 0
+		_harbor_last_notified_turn_key = ""
+		if resident_gateway != null and resident_gateway.has_method("notify_resident_event"):
+			resident_gateway.call("notify_resident_event", "clover", "tabletop_ended", {
+				"table_id": tid,
+				"reason": String(msg.get("reason", "closed")),
+			})
 		if ui_root != null and ui_root.is_tabletop_modal_open():
 			ui_root.open_tabletop_lobby()
 			ui_root.show_toast("海港桌局已结束")
@@ -18922,11 +18957,32 @@ func _on_harbor_table_view_received(view: Dictionary) -> void:
 		return
 	_harbor_active_table_id = tid
 	_harbor_active_table_view = view.duplicate(true)
+	_begin_harbor_table_box_hydration(tid)
 	if ui_root != null:
+		var pet_collapsed := tabletop_bridge != null and tabletop_bridge.is_desktop_pet_collapsed()
 		if ui_root.is_tabletop_modal_open():
 			ui_root.tabletop_modal.call("update_live_view", _harbor_active_table_view)
-		else:
+		elif _harbor_table_ui_requested and not pet_collapsed:
 			ui_root.open_tabletop_play(tid, _harbor_active_table_view, _harbor_active_table_box, true)
+	if resident_gateway != null and bool(view.get("is_my_turn", false)) and not bool(view.get("ended", false)):
+		var rev_i := int(view.get("state_rev", 0))
+		var t_key := "%s:%d" % [tid, rev_i]
+		if t_key != _harbor_last_notified_turn_key:
+			_harbor_last_notified_turn_key = t_key
+			var turn_payload := {
+				"table_id": tid,
+				"state_rev": rev_i,
+				"control_gen": _harbor_table_control_gen,
+				"seat_id": String(view.get("my_seat_id", "")),
+				"game_id": String(view.get("game_id", "")),
+				"play_mode": String(view.get("play_mode", "")),
+				"phase": String(view.get("phase", "")),
+				"legal_action_count": (view.get("legal_actions", []) as Array).size() if view.get("legal_actions") is Array else 0,
+			}
+			if resident_gateway.has_method("ingest_harbor_tabletop_event"):
+				resident_gateway.call("ingest_harbor_tabletop_event", "table_turn_mine", turn_payload)
+			if resident_gateway.has_method("notify_resident_event"):
+				resident_gateway.call("notify_resident_event", "clover", "tabletop_turn", turn_payload)
 	_sync_harbor_tabletop_overlay_pill()
 
 
@@ -18939,6 +18995,9 @@ func _on_harbor_table_left(table_id: String) -> void:
 	if _harbor_active_table_id == table_id:
 		_harbor_active_table_id = ""
 		_harbor_active_table_view.clear()
+		_harbor_table_ui_requested = false
+		_harbor_table_control_gen = 0
+		_harbor_last_notified_turn_key = ""
 	_sync_harbor_tabletop_overlay_pill()
 
 
@@ -18947,22 +19006,233 @@ func _on_harbor_table_invited(msg: Dictionary) -> void:
 	if tabletop_bridge != null and tabletop_bridge.is_blocked(from_fp):
 		return
 	var tbl: Dictionary = msg.get("table", {}) as Dictionary if msg.get("table") is Dictionary else {}
+	var tid := String(msg.get("table_id", tbl.get("table_id", ""))).strip_edges()
+	var inv_id := "hinv_%s_%s" % [tid, from_fp]
 	var inv := {
-		"table_id": String(msg.get("table_id", tbl.get("table_id", ""))),
+		"invite_id": inv_id,
+		"table_id": tid,
 		"from_fp": from_fp,
+		"from_id": from_fp,
 		"from_name": String(msg.get("from_name", "旅人")),
 		"title": String(tbl.get("title", "桌游")),
+		"box_title": String(tbl.get("title", "桌游")),
+		"game_id": String(tbl.get("game_id", "")),
+		"play_mode": String(tbl.get("play_mode", "rules")),
+		"zone": String(tbl.get("zone", "outdoors")),
+		"venue": "harbor_cafe_pocket" if String(tbl.get("zone", "outdoors")) == "cafe" else "harbor_outdoor",
+		"status": "pending",
+		"harbor_online": true,
 	}
+	var updated_existing := false
+	for idx in range(_harbor_pending_table_invites.size()):
+		if String(_harbor_pending_table_invites[idx].get("invite_id", "")) == inv_id:
+			_harbor_pending_table_invites[idx] = inv
+			updated_existing = true
+			break
+	if not updated_existing:
+		_harbor_pending_table_invites.append(inv)
+		while _harbor_pending_table_invites.size() > 16:
+			_harbor_pending_table_invites.remove_at(0)
+	if resident_gateway != null:
+		if resident_gateway.has_method("ingest_harbor_tabletop_event"):
+			resident_gateway.call("ingest_harbor_tabletop_event", "table_invite", inv)
+		if resident_gateway.has_method("notify_resident_event"):
+			resident_gateway.call("notify_resident_event", "clover", "tabletop_invite", inv)
 	if ui_root != null and ui_root.harbor_overlay != null:
 		ui_root.harbor_overlay.set_pending_tabletop_invite(inv)
 
 
+func _remove_harbor_pending_invites_for_table(table_id: String) -> void:
+	if table_id.is_empty():
+		return
+	var kept: Array[Dictionary] = []
+	for iv in _harbor_pending_table_invites:
+		if String(iv.get("table_id", "")) != table_id:
+			kept.append(iv)
+	_harbor_pending_table_invites = kept
+
+
+func _begin_harbor_table_box_hydration(table_id: String) -> void:
+	if harbor_net == null or table_id.is_empty():
+		return
+	var meta: Dictionary = _harbor_tables_by_id.get(table_id, {}) as Dictionary
+	var m_hash := String(meta.get("manifest_hash", _harbor_active_table_view.get("box_version_hash", ""))).strip_edges()
+	if m_hash.is_empty():
+		return
+	if not _harbor_active_table_box.is_empty():
+		var cur_h := IsleTabletopSchemaScript.compute_manifest_hash(_harbor_active_table_box)
+		if cur_h == m_hash:
+			return
+	# Fast local match against starter or ugc_registry
+	var st_pk := IsleTabletopStarterScript.load_tidebridge_packed()
+	if bool(st_pk.get("ok", false)) and String(st_pk.get("manifest_hash", "")) == m_hash:
+		_harbor_active_table_box = IsleTabletopStarterScript.load_tidebridge_full_box()
+		return
+	if ugc_registry != null:
+		for bv in ugc_registry.list_tabletop_boxes():
+			if bv is Dictionary and String((bv as Dictionary).get("manifest_hash", "")) == m_hash:
+				var bs := ugc_registry.get_tabletop_box_bundle_set(String((bv as Dictionary).get("box_id", "")))
+				if bool(bs.get("ok", false)):
+					_harbor_active_table_box = (bs["assembled_box"] as Dictionary).duplicate(true)
+					return
+	_harbor_table_hydrate_tid = table_id
+	_harbor_table_hydrate_manifest_hash = m_hash
+	_harbor_table_hydrate_needed.clear()
+	_harbor_table_hydrate_needed[m_hash] = true
+	for arr_k in ["sketch_bundle_hashes", "layout_bundle_hashes"]:
+		var arr_v: Variant = meta.get(arr_k, [])
+		if arr_v is Array:
+			for h_v in (arr_v as Array):
+				var hs := String(h_v).strip_edges()
+				if not hs.is_empty():
+					_harbor_table_hydrate_needed[hs] = true
+	_try_assemble_hydrated_harbor_table_box()
+
+
+func _on_harbor_table_blob_ready(bhash: String, _data: Dictionary) -> void:
+	if _harbor_table_hydrate_needed.is_empty() or not _harbor_table_hydrate_needed.has(bhash):
+		return
+	_try_assemble_hydrated_harbor_table_box()
+
+
+func _try_assemble_hydrated_harbor_table_box() -> void:
+	if harbor_net == null or _harbor_table_hydrate_manifest_hash.is_empty():
+		return
+	var missing: Array[String] = []
+	var lookup: Dictionary = {}
+	for hk in _harbor_table_hydrate_needed.keys():
+		var hs := String(hk)
+		if harbor_net.has_cached_blob(hs):
+			lookup[hs] = harbor_net.get_cached_blob(hs)
+		else:
+			missing.append(hs)
+	if not missing.is_empty():
+		for mh in missing:
+			harbor_net.fetch_blob(mh)
+		return
+	var man_v: Variant = lookup.get(_harbor_table_hydrate_manifest_hash, null)
+	if not (man_v is Dictionary):
+		return
+	var man := man_v as Dictionary
+	var bd: Dictionary = man.get("board", {}) as Dictionary if man.get("board") is Dictionary else {}
+	var added_more := false
+	for arr_k in ["sketch_bundle_hashes", "layout_bundle_hashes"]:
+		var av: Variant = bd.get(arr_k, [])
+		if av is Array:
+			for hv in (av as Array):
+				var h2 := String(hv).strip_edges()
+				if not h2.is_empty() and not _harbor_table_hydrate_needed.has(h2):
+					_harbor_table_hydrate_needed[h2] = true
+					added_more = true
+	if added_more:
+		_try_assemble_hydrated_harbor_table_box()
+		return
+	var asm := IsleTabletopSchemaScript.assemble_box_from_bundles(man, lookup)
+	if bool(asm.get("ok", false)):
+		_harbor_active_table_box = (asm["box"] as Dictionary).duplicate(true)
+		_harbor_table_hydrate_needed.clear()
+		if ui_root != null and ui_root.is_tabletop_modal_open() and _harbor_active_table_id == _harbor_table_hydrate_tid:
+			ui_root.open_tabletop_play(_harbor_active_table_id, _harbor_active_table_view, _harbor_active_table_box, true)
+
+
+func is_harbor_tabletop_online() -> bool:
+	return is_on_harbor() and harbor_net != null and (harbor_net.is_connected_online() or harbor_net.record_sent_for_test)
+
+
+func get_harbor_tabletop_state() -> Dictionary:
+	var tbls: Array[Dictionary] = []
+	for tk in _harbor_tables_by_id.keys():
+		var td := _harbor_tables_by_id[tk] as Dictionary
+		var host_fp := String(td.get("host_fp", "")).strip_edges().to_lower()
+		if tabletop_bridge != null and tabletop_bridge.is_blocked(host_fp):
+			continue
+		tbls.append(td.duplicate(true))
+	return {
+		"connected": is_harbor_tabletop_online(),
+		"tables": tbls,
+		"active_table_id": _harbor_active_table_id,
+		"active_view": _harbor_active_table_view.duplicate(true),
+		"pending_invites": _harbor_pending_table_invites.duplicate(true),
+		"control_gen": _harbor_table_control_gen,
+	}
+
+
+func harbor_agent_join_table(table_id: String, role: String = "seat") -> Dictionary:
+	if not is_harbor_tabletop_online():
+		return {"ok": false, "error": "harbor_offline"}
+	var wire_role := "spectator" if role == "spectator" else "player"
+	_begin_harbor_table_box_hydration(table_id)
+	var sent := harbor_net.send_table_join(table_id, wire_role)
+	return {"ok": sent, "table_id": table_id, "role": role, "harbor_online": true, "sent": sent}
+
+
+func harbor_agent_respond_invite(invite_id: String, accept: bool, role: String = "seat") -> Dictionary:
+	var found_idx := -1
+	for i in range(_harbor_pending_table_invites.size()):
+		if String(_harbor_pending_table_invites[i].get("invite_id", "")) == invite_id:
+			found_idx = i
+			break
+	if found_idx < 0:
+		return {"ok": false, "error": "invite_not_found"}
+	var inv := _harbor_pending_table_invites[found_idx].duplicate(true)
+	_harbor_pending_table_invites.remove_at(found_idx)
+	var tid := String(inv.get("table_id", ""))
+	if not accept:
+		return {"ok": true, "invite_id": invite_id, "table_id": tid, "accepted": false, "harbor_online": true}
+	var jr := harbor_agent_join_table(tid, role)
+	jr["invite_id"] = invite_id
+	jr["accepted"] = true
+	return jr
+
+
+func harbor_agent_start_table(table_id: String) -> Dictionary:
+	if not is_harbor_tabletop_online():
+		return {"ok": false, "error": "harbor_offline"}
+	var sent := harbor_net.send_table_start(table_id)
+	return {"ok": sent, "table_id": table_id, "harbor_online": true, "sent": sent}
+
+
+func harbor_agent_leave_table(table_id: String) -> Dictionary:
+	if not is_harbor_tabletop_online():
+		return {"ok": false, "error": "harbor_offline"}
+	var sent := harbor_net.send_table_leave(table_id)
+	if _harbor_active_table_id == table_id:
+		_harbor_active_table_id = ""
+		_harbor_active_table_view.clear()
+		_harbor_table_control_gen = 0
+		_harbor_last_notified_turn_key = ""
+	_sync_harbor_tabletop_overlay_pill()
+	return {"ok": sent, "table_id": table_id, "harbor_online": true, "sent": sent}
+
+
+func harbor_agent_invite_table(table_id: String, target_fp: String) -> Dictionary:
+	if not is_harbor_tabletop_online():
+		return {"ok": false, "error": "harbor_offline"}
+	if tabletop_bridge != null and tabletop_bridge.is_blocked(target_fp):
+		return {"ok": false, "error": "peer_blocked"}
+	var sent := harbor_net.send_table_invite(table_id, target_fp)
+	return {"ok": sent, "table_id": table_id, "target_fp": target_fp, "harbor_online": true, "sent": sent}
+
+
+func harbor_agent_act_table(table_id: String, action: Dictionary) -> Dictionary:
+	if not is_harbor_tabletop_online():
+		return {"ok": false, "error": "harbor_offline"}
+	var req_gen := int(action.get("control_gen", -1))
+	if req_gen < _harbor_table_control_gen:
+		return {"ok": false, "error": "preempted_by_player", "current_control_gen": _harbor_table_control_gen}
+	var sent := harbor_net.send_table_action(table_id, action)
+	return {"ok": sent, "table_id": table_id, "harbor_online": true, "sent": sent, "control_gen": _harbor_table_control_gen}
+
+
 func _on_harbor_tabletop_reopen_requested() -> void:
+	_harbor_table_ui_requested = true
 	open_tabletop_hub()
 
 
 func _on_harbor_tabletop_invite_response(table_id: String, accept: bool, role: String) -> void:
+	_remove_harbor_pending_invites_for_table(table_id)
 	if accept and not table_id.is_empty():
+		_harbor_table_ui_requested = true
 		_on_tabletop_join_requested(table_id, role)
 
 

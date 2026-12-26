@@ -334,7 +334,7 @@ func _test_item2_startup_and_checkin_previews() -> void:
 	k_ck.ui_root.onboarding_ui.chosen_layout = 1
 	k_ck.ui_root.onboarding_ui._request_region_preview()
 	for tick in 1024:
-		if not k_ck.ui_root.onboarding_ui._region_preview_pending:
+		if not k_ck.ui_root.onboarding_ui._region_preview_pending and k_ck._checkin_stage == null and not k_ck.world_props.get_camera_stream_stats().pending:
 			break
 		await process_frame
 	await _frames(4)

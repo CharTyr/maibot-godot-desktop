@@ -212,6 +212,12 @@ func _compute_grid_cell_bytes(cx: int, cz: int, g_arr: PackedByteArray, h_arr: P
 func sync_grid_data_texture() -> void:
 	if tile_map == null:
 		return
+	if _prepare_grid_texture():
+		_sync_water_depth_texture()
+	_bind_grid_textures()
+
+
+func _prepare_grid_texture() -> bool:
 	var w := IsleTileMapScript.WIDTH
 	var h := IsleTileMapScript.HEIGHT
 	var byte_n := w * h * 4
@@ -246,8 +252,12 @@ func sync_grid_data_texture() -> void:
 	else:
 		grid_data_tex.update(img)
 	grid_texture_uploads += 1
-	if water_changed:
-		_sync_water_depth_texture()
+	return water_changed
+
+
+func _bind_grid_textures() -> void:
+	var w := IsleTileMapScript.WIDTH
+	var h := IsleTileMapScript.HEIGHT
 	var is_lake_map := tile_map.is_lake()
 	var is_bay_map := tile_map.is_harbor_bay()
 	if mat_water != null:
@@ -374,6 +384,63 @@ func _sync_water_depth_texture() -> void:
 	if mat_water != null:
 		mat_water.set_shader_parameter("water_depth_tex", water_depth_tex)
 		mat_water.set_shader_parameter("has_water_depth_tex", true)
+
+
+func prepare_checkin_window(candidate: IsleTileMapScript, center: Vector2i, radius: int) -> IsleTerrainChunks:
+	# Keep the new bodies out of the physics world and the live shader uniforms untouched.
+	var stage := IsleTerrainChunks.new()
+	stage.tile_map = candidate
+	stage.catalog = catalog
+	stage.current_season_id = current_season_id
+	stage.current_snow_cover = current_snow_cover
+	stage.mat_ground = mat_ground
+	stage.mat_mist = mat_mist
+	stage.mat_cliff = mat_cliff
+	stage.set_active_window(center, radius, true, true)
+	stage._window_required = Rect2i(Vector2i.ZERO, Vector2i(IsleTileMapScript.ACRES_X, IsleTileMapScript.ACRES_Z))
+	return stage
+
+
+func step_checkin_window(stage: IsleTerrainChunks) -> bool:
+	if stage.grid_data_tex == null:
+		stage._prepare_grid_texture()
+	elif stage.water_depth_tex == null:
+		# The water pass updates its material. Defer sharing the live material until it ends.
+		stage._sync_water_depth_texture()
+		stage.mat_water = mat_water
+	elif stage.has_pending_window():
+		stage.step_camera_stream(3200)
+	else:
+		return false
+	return true
+
+
+func publish_checkin_window(stage: IsleTerrainChunks) -> void:
+	# The live map object remains bound to the session, player and nav. Move the fully
+	# built meshes, colliders and textures together and bind them to its new epoch.
+	assert(not stage.has_pending_window() and not stage.is_inside_tree())
+	tile_map.import_state(stage.tile_map.export_state())
+	clear_all_chunks()
+	_active_center_acre = stage._active_center_acre
+	_active_radius = stage._active_radius
+	_chunks = stage._chunks
+	stage._chunks = {}
+	for chunk: Dictionary in _chunks.values():
+		var node: Node3D = chunk.root
+		stage.remove_child(node)
+		add_child(node)
+		chunk.map_id = tile_map.get_instance_id()
+		chunk.map_epoch = tile_map.reset_epoch
+	_sync_pregen_map_binding(tile_map.get_instance_id(), tile_map.reset_epoch)
+	_grid_data_bytes = stage._grid_data_bytes
+	_grid_data_img = stage._grid_data_img
+	grid_data_tex = stage.grid_data_tex
+	_water_depth_levels = stage._water_depth_levels
+	_water_depth_bytes = stage._water_depth_bytes
+	_water_depth_dist = stage._water_depth_dist
+	_water_depth_img = stage._water_depth_img
+	water_depth_tex = stage.water_depth_tex
+	_bind_grid_textures()
 
 
 func patch_grid_data_halo(cx: int, cz: int, radius: int = 2) -> void:

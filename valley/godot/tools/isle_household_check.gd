@@ -168,12 +168,26 @@ func _run() -> void:
 	var previous_ground := k.terrain_chunks.get_child(0)
 	ui._region_btn.pressed.emit()
 	check(not k.tile_map.is_lake() and not previous_ground.is_queued_for_deletion(), "preview input preserves the previous vista until ready")
-	ui.chosen_layout = 1
-	ui._request_region_preview()
 	for tick in 1024:
 		if not ui._region_preview_pending:
 			break
 		ui._process(0.016)
+	var obsolete := k._checkin_stage
+	k._step_checkin_preview()
+	ui.chosen_layout = 1
+	ui._request_region_preview()
+	k._step_checkin_preview()
+	check(not is_instance_valid(obsolete) and not k.tile_map.is_lake(), "replaced preview releases detached terrain and keeps previous live scene")
+	for tick in 1024:
+		if not ui._region_preview_pending:
+			break
+		ui._process(0.016)
+	check(k._checkin_stage != null and not k.tile_map.is_lake() and not previous_ground.is_queued_for_deletion(), "staging keeps the live map and collision window intact")
+	var steps := 0
+	while k._checkin_stage != null and steps < 1024:
+		k._step_checkin_preview()
+		steps += 1
+	check(steps > 1 and k._checkin_stage == null, "preview ground built over multiple frames")
 	check(k.tile_map.is_lake() and previous_ground.is_queued_for_deletion() and k.terrain_chunks.get_active_acre_count() > 0, "lake preview replaces visible terrain before check-in")
 	for size in [Vector2(540, 360), Vector2(800, 500), Vector2(1320, 828)]:
 		ui.size = size
@@ -181,7 +195,15 @@ func _run() -> void:
 		check(ui._region_btn.visible and audit.overflow == 0 and audit.internal_overlaps == 0, "map controls " + str(size), audit)
 	var expected_lake := Map.new()
 	Generator.generate_island(expected_lake, k.session.world_seed, 1, "north", "双溪湖", true)
-	check(k.tile_map.ground_arr == expected_lake.ground_arr and k.tile_map.placements == expected_lake.placements, "live vista uses selected lake")
+	check(k.tile_map.export_state() == expected_lake.export_state(), "live vista uses selected lake")
+	var chunks := k.terrain_chunks
+	var prepared_grid := chunks._grid_data_bytes.duplicate()
+	var prepared_depth := chunks._water_depth_bytes.duplicate()
+	chunks.sync_grid_data_texture()
+	check(prepared_grid == chunks._grid_data_bytes and prepared_depth == chunks._water_depth_bytes, "prepared terrain and water textures match live rebuild")
+	for key in chunks._chunks:
+		var chunk: Dictionary = chunks._chunks[key]
+		check(chunks.is_chunk_ready(key) and chunk.root.get_parent() == chunks and chunk.land_body.is_inside_tree(), "published terrain and colliders " + str(key))
 	ui._on_next()
 	ui._on_next()
 	check(k.tile_map.ground_arr == expected_lake.ground_arr and k.tile_map.height_arr == expected_lake.height_arr and k.tile_map.landmarks.gen_params == expected_lake.landmarks.gen_params, "formal check-in preserves selected terrain")

@@ -395,6 +395,12 @@ func _generate_candidate(idx: int, budget: Budget) -> void:
 		_sync_departure_button()
 
 
+func is_current_candidate(tm: IsleTileMapScript, seed_value: int) -> bool:
+	if _region_preview_pending or seed_value != world_seed or not _candidate_states.has(chosen_layout):
+		return false
+	return tm.landmarks.gen_params == _candidate_states[chosen_layout].landmarks.gen_params
+
+
 func apply_candidate(tm: IsleTileMapScript, seed_value: int, lake: bool, layout: int, hemisphere: String, island_name: String) -> bool:
 	if seed_value != world_seed or lake != chosen_lake or _minimap_cache_key != _candidate_key() or not _candidate_states.has(layout):
 		return false

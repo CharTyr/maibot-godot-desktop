@@ -394,6 +394,7 @@ var _outdoor_seated: bool = false
 var _outdoor_stand_pos: Vector3 = Vector3.ZERO
 var _outdoor_light_off_pids: Dictionary = {}
 var _checkin_vista_active: bool = false
+var _checkin_stage: IsleTerrainChunksScript
 var _checkin_saved_cam: Dictionary = {}
 var _checkin_ripple_acc: float = 0.0
 var _checkin_ripple_idx: int = 0
@@ -5504,6 +5505,11 @@ func _process(delta: float) -> void:
 		return
 	home_visit.tick(delta)
 	_live_time_s += delta
+	if _checkin_stage != null:
+		_step_checkin_preview()
+	elif _checkin_vista_active and not _startup_select_mode and world_props != null:
+		if world_props.step_camera_stream() and not world_props.get_camera_stream_stats().pending:
+			_refresh_fauna_and_water_anchors(_get_visual_view_acre(IsleTileMapScript.cell_to_acre(55, 86)))
 	_tick_running_food_freshness(delta)
 	_tick_active_habitats(delta)
 	_tick_pomodoro_focus(delta)
@@ -12428,6 +12434,7 @@ func shutdown_kernel() -> void:
 	if is_home_multiplayer():
 		home_visit.finish()
 	_shutdown_done = true
+	_cancel_checkin_preview()
 	if _desktop_pet_mode != null and is_instance_valid(_desktop_pet_mode) and bool(_desktop_pet_mode.get("is_active")):
 		_desktop_pet_mode.call("exit_mode", true)
 	if _is_booted and not _startup_select_mode and session != null and not session.read_only and not session.volatile_mode and not session.is_ephemeral_scene:
@@ -17031,7 +17038,7 @@ func _get_checkin_harbor_vista_anchor(time_s: float) -> Vector3:
 	return wp + Vector3(9.35 + sin(time_s * 0.28) * 0.42, 0.0, -3.35 + cos(time_s * 0.22) * 0.20)
 
 
-func frame_checkin_harbor_vista(immediate: bool = true) -> void:
+func frame_checkin_harbor_vista(immediate: bool = true, stream_props: bool = false) -> void:
 	## Frames the live 3D HD-2D Southern Harbor Gatehouse, Timber Pier, Seaplane, Ocean Waves & Beach
 	## cleanly around the Boarding Pass card whenever IsleOnboardingUi opens in checkin mode.
 	if tile_map == null or camera_rig == null:
@@ -17070,10 +17077,14 @@ func frame_checkin_harbor_vista(immediate: bool = true) -> void:
 		if terrain_chunks != null:
 			terrain_chunks.set_active_window(vista_acre, vista_rad)
 		if world_props != null:
-			world_props.set_camera_view_acre(vista_acre, vista_rad, false)
+			if stream_props:
+				world_props.request_camera_stream(vista_acre, vista_rad, true)
+			else:
+				world_props.set_camera_view_acre(vista_acre, vista_rad, false)
 			if terrain_chunks != null and terrain_chunks.mat_ground != null:
 				world_props.sync_ground_building_rects(terrain_chunks.mat_ground, vista_anchor)
-		_refresh_fauna_and_water_anchors(vista_acre)
+		if not stream_props:
+			_refresh_fauna_and_water_anchors(vista_acre)
 	elif world_props != null and terrain_chunks != null and terrain_chunks.mat_ground != null:
 		world_props.sync_ground_building_rects(terrain_chunks.mat_ground, vista_anchor)
 	camera_rig.follow_actor = false
@@ -17130,30 +17141,49 @@ func _apply_checkin_hemisphere_preview(_hemi: String) -> void:
 	_sync_isle_atmosphere(true)
 
 
+func _cancel_checkin_preview() -> void:
+	if _checkin_stage != null:
+		_checkin_stage.free()
+		_checkin_stage = null
+
+
 func _apply_checkin_region_preview(is_lake: bool, layout_idx: int) -> void:
-	if not _is_checkin_vista_open() or tile_map == null:
+	_cancel_checkin_preview()
+	if not _is_checkin_vista_open() or terrain_chunks == null:
 		return
-	_last_vista_frame_sig = ""
-	_last_checkin_hemi_preview_sig = ""
-	var hm: String = String(ui_root.onboarding_ui.chosen_hemisphere) if (ui_root != null and ui_root.has_modal_built("onboarding_ui")) else tile_map.hemisphere
-	var nm := String(IsleIslandGenScript.LAKE_NAMES[posmod(layout_idx, 6)]) if is_lake else String(tile_map.island_name)
-	var vis := _resolve_visual_season_state()
-	var s_id := String(vis["season_id"])
-	var snow := float(vis["snow_cover"])
-	var sakura := bool(vis["sakura_tinted"])
-	if not ui_root.onboarding_ui.apply_candidate(tile_map, session.world_seed, is_lake, layout_idx, hm, nm):
+	var ob = ui_root.onboarding_ui
+	var candidate := IsleTileMapScript.new()
+	if not ob.apply_candidate(candidate, session.world_seed, is_lake, layout_idx, ob.chosen_hemisphere, ob.get_chosen_island_name()):
 		push_error("Check-in preview missing for seed=%d lake=%s layout=%d" % [session.world_seed, is_lake, layout_idx])
 		return
-	if terrain_chunks != null:
-		# Clear before applying season state & rebuilding texture so stale chunks aren't rebuilt then discarded.
-		terrain_chunks.clear_all_chunks()
-		terrain_chunks.apply_season_state(s_id, snow)
-		terrain_chunks.sync_grid_data_texture()
+	var anchor := _get_checkin_harbor_vista_anchor(_live_time_s)
+	var cell := IsleTileMapScript.world_to_cell(anchor.x, anchor.z)
+	_checkin_stage = terrain_chunks.prepare_checkin_window(candidate, IsleTileMapScript.cell_to_acre(cell.x, cell.y), _get_stream_radius())
+
+
+func _step_checkin_preview() -> void:
+	if not _is_checkin_vista_open() or not ui_root.onboarding_ui.is_current_candidate(_checkin_stage.tile_map, session.world_seed):
+		_cancel_checkin_preview()
+		return
+	var candidate := _checkin_stage.tile_map
+	if _checkin_stage.current_season_id != terrain_chunks.current_season_id or _checkin_stage.current_snow_cover != terrain_chunks.current_snow_cover:
+		_apply_checkin_region_preview(candidate.is_lake(), candidate.layout_id)
+		return
+	if terrain_chunks.step_checkin_window(_checkin_stage):
+		return
+	candidate.hemisphere = ui_root.onboarding_ui.chosen_hemisphere
+	candidate.island_name = ui_root.onboarding_ui.get_chosen_island_name()
+	terrain_chunks.publish_checkin_window(_checkin_stage)
+	print_verbose("[checkin] published %s, terrain stream %s" % [candidate.landmarks.gen_params, _checkin_stage.get_pregen_stats()])
+	_cancel_checkin_preview()
+	_last_vista_frame_sig = ""
+	_last_checkin_hemi_preview_sig = ""
 	if world_props != null:
+		var vis := _resolve_visual_season_state()
 		world_props.clear_dynamic_props()
-		world_props.set_season_state(s_id, sakura, false)
+		world_props.set_season_state(vis.season_id, vis.sakura_tinted, false)
 		world_props.rebuild_landmarks(onboarding, town_hall, villagers)
-	frame_checkin_harbor_vista(true)
+	frame_checkin_harbor_vista(true, true)
 
 
 func _apply_startup_save_preview(is_lake: bool, hemi: String) -> void:
@@ -17182,6 +17212,7 @@ func _apply_startup_save_preview(is_lake: bool, hemi: String) -> void:
 
 
 func _restore_from_checkin_vista() -> void:
+	_cancel_checkin_preview()
 	if not _checkin_vista_active:
 		return
 	_checkin_vista_active = false

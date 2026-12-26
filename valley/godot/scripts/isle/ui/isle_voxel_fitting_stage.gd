@@ -19,8 +19,11 @@ const MIRROR_PITCH_DEG: float = -16.5
 const FULL_BODY_CENTER_Y: float = 1.14
 const FULL_BODY_MIN_HEIGHT_M: float = 3.04
 const FULL_BODY_MIN_WIDTH_M: float = 2.08
+const DUO_FULL_BODY_MIN_WIDTH_M: float = 3.48
+const DUO_HALF_SEP_M: float = 0.72
 const ZOOM_MIN_HEIGHT_M: float = 1.66
 const ZOOM_MIN_WIDTH_M: float = 1.32
+const DUO_ZOOM_MIN_WIDTH_M: float = 2.52
 
 const YAW_STEPS: Array[float] = [0.0, 36.0, 68.0, 134.0, 180.0, -134.0, -68.0, -36.0]
 const HEADINGS: Array[String] = ["正面", "右前", "右侧", "右后", "背面", "左后", "左侧", "左前"]
@@ -36,13 +39,17 @@ var view: SubViewport = null
 var cam: Camera3D = null
 var display: TextureRect = null
 var book: Book = null
+var book_secondary: Book = null
 var actor: Actor = null
+var actor_secondary: Actor = null
 var pedestal: Node3D = null
+var _turntable: Node3D = null
 
 var yaw_deg: float = 0.0
 var zoom_in: bool = false
 var focus_slot: String = "outfit"
 var bg_color: Color = Color("#EDE5D5")
+var show_bezel: bool = true
 
 var _focus_y: float = 1.18
 var _target_focus_y: float = 1.18
@@ -53,10 +60,12 @@ var _drag_start_x: float = 0.0
 var _drag_start_yaw: float = 0.0
 var _drag_moved: bool = false
 var _is_headless: bool = false
+var _duo_mode: bool = false
 var _bezel_radius: int = 8
 var _last_cam_size_m: float = FULL_BODY_MIN_HEIGHT_M
 var _last_center_y_m: float = FULL_BODY_CENTER_Y
 var _last_recipe: Dictionary = {}
+var _last_secondary_recipe: Dictionary = {}
 var _reaction_timer: float = 0.0
 var _idle_render_acc: float = 0.0
 var _needs_render: bool = false
@@ -155,12 +164,18 @@ func _ensure_scene() -> void:
 			post.material_override = ink
 			cam.add_child(post)
 
+	_turntable = Node3D.new()
+	_turntable.name = "FittingTurntable"
+	view.add_child(_turntable)
+
 	_build_wooden_pedestal()
 	actor = Actor.new()
-	view.add_child(actor)
+	_turntable.add_child(actor)
 	actor.setup(book)
 	actor.set_expression(2)
 	actor.mode = 0
+	if _duo_mode:
+		_ensure_secondary_actor()
 
 	if display == null or not is_instance_valid(display):
 		display = TextureRect.new()
@@ -172,6 +187,29 @@ func _ensure_scene() -> void:
 	display.material = null
 	if not _is_headless:
 		display.texture = view.get_texture()
+
+
+func _ensure_secondary_actor() -> void:
+	if _turntable == null or not is_instance_valid(_turntable):
+		return
+	if book_secondary == null:
+		book_secondary = Book.new()
+	if actor_secondary == null or not is_instance_valid(actor_secondary):
+		actor_secondary = Actor.new()
+		actor_secondary.name = "FittingActorSecondary"
+		_turntable.add_child(actor_secondary)
+		actor_secondary.setup(book_secondary)
+		actor_secondary.set_expression(2)
+		actor_secondary.mode = 0
+
+
+func _clear_secondary_actor() -> void:
+	if actor_secondary != null and is_instance_valid(actor_secondary):
+		if actor_secondary.get_parent() != null:
+			actor_secondary.get_parent().remove_child(actor_secondary)
+		actor_secondary.queue_free()
+	actor_secondary = null
+	book_secondary = null
 
 
 func _teardown_scene() -> void:
@@ -188,7 +226,9 @@ func _teardown_scene() -> void:
 		view.queue_free()
 	view = null
 	cam = null
+	_turntable = null
 	actor = null
+	actor_secondary = null
 	pedestal = null
 
 
@@ -203,7 +243,10 @@ func _request_render() -> void:
 func _build_wooden_pedestal() -> void:
 	pedestal = Node3D.new()
 	pedestal.name = "FittingPedestal"
-	view.add_child(pedestal)
+	if _turntable != null and is_instance_valid(_turntable):
+		_turntable.add_child(pedestal)
+	else:
+		view.add_child(pedestal)
 	if _is_headless:
 		return
 	var top_mi := MeshInstance3D.new()
@@ -259,7 +302,16 @@ func _on_visibility_changed() -> void:
 		_teardown_scene()
 		return
 	_ensure_scene()
-	if not _last_recipe.is_empty():
+	if _duo_mode and not _last_recipe.is_empty() and not _last_secondary_recipe.is_empty():
+		book = Bridge.book_from_recipe(_last_recipe, "clover")
+		book_secondary = Bridge.book_from_recipe(_last_secondary_recipe, "clover")
+		if actor != null:
+			actor.apply_book(book)
+		_ensure_secondary_actor()
+		if actor_secondary != null:
+			actor_secondary.apply_book(book_secondary)
+	elif not _last_recipe.is_empty():
+		_clear_secondary_actor()
 		book = Bridge.book_from_recipe(_last_recipe, "clover")
 		if actor != null:
 			actor.apply_book(book)
@@ -270,15 +322,23 @@ func _on_visibility_changed() -> void:
 
 
 func _on_resized() -> void:
+	var inset := 2.0 if show_bezel else 1.0
 	if display != null and is_instance_valid(display):
-		display.position = Vector2(2.0, 2.0)
-		display.size = Vector2(maxf(24.0, size.x - 4.0), maxf(24.0, size.y - 4.0))
+		display.position = Vector2(inset, inset)
+		display.size = Vector2(maxf(24.0, size.x - inset * 2.0), maxf(24.0, size.y - inset * 2.0))
 	_update_camera()
 	_request_render()
 	queue_redraw()
 
 
+func is_duo_mode() -> bool:
+	return _duo_mode
+
+
 func apply_preview_recipe(composed_recipe: Dictionary, reaction_kind: String = "") -> void:
+	_duo_mode = false
+	_last_secondary_recipe = {}
+	_clear_secondary_actor()
 	_last_recipe = composed_recipe.duplicate(true)
 	book = Bridge.book_from_recipe(composed_recipe, "clover")
 	if is_visible_in_tree():
@@ -290,6 +350,33 @@ func apply_preview_recipe(composed_recipe: Dictionary, reaction_kind: String = "
 			_reaction_timer = 0.95
 			if _is_headless:
 				actor.pose(0.08)
+	_update_camera()
+	_request_render()
+	queue_redraw()
+
+
+func apply_duo_recipes(left_recipe: Dictionary, right_recipe: Dictionary, reaction_kind: String = "") -> void:
+	_duo_mode = true
+	_last_recipe = left_recipe.duplicate(true)
+	_last_secondary_recipe = right_recipe.duplicate(true)
+	book = Bridge.book_from_recipe(left_recipe, "clover")
+	book_secondary = Bridge.book_from_recipe(right_recipe, "clover")
+	if is_visible_in_tree():
+		_ensure_scene()
+	if actor != null and is_instance_valid(actor):
+		actor.apply_book(book)
+		_ensure_secondary_actor()
+		if actor_secondary != null and is_instance_valid(actor_secondary):
+			actor_secondary.apply_book(book_secondary)
+		if not reaction_kind.is_empty():
+			actor.trigger_fitting_reaction(reaction_kind)
+			if actor_secondary != null and is_instance_valid(actor_secondary):
+				actor_secondary.trigger_fitting_reaction(reaction_kind)
+			_reaction_timer = 0.95
+			if _is_headless:
+				actor.pose(0.08)
+				if actor_secondary != null and is_instance_valid(actor_secondary):
+					actor_secondary.pose(0.08)
 	_update_camera()
 	_request_render()
 	queue_redraw()
@@ -320,9 +407,13 @@ func update_live_ugc_layer(slot_k: String, ugc_d: Dictionary, palette_hex: Array
 func trigger_reaction(reaction_kind: String) -> void:
 	if actor != null and is_instance_valid(actor) and not reaction_kind.is_empty():
 		actor.trigger_fitting_reaction(reaction_kind)
+		if _duo_mode and actor_secondary != null and is_instance_valid(actor_secondary):
+			actor_secondary.trigger_fitting_reaction(reaction_kind)
 		_reaction_timer = 0.95
 		if _is_headless:
 			actor.pose(0.08)
+			if _duo_mode and actor_secondary != null and is_instance_valid(actor_secondary):
+				actor_secondary.pose(0.08)
 		else:
 			_request_render()
 
@@ -417,8 +508,9 @@ func get_heading_label() -> String:
 
 
 func get_framing_metrics() -> Dictionary:
-	var disp_w := maxf(24.0, size.x - 4.0)
-	var disp_h := maxf(24.0, size.y - 4.0)
+	var inset := 2.0 if show_bezel else 1.0
+	var disp_w := maxf(24.0, size.x - inset * 2.0)
+	var disp_h := maxf(24.0, size.y - inset * 2.0)
 	var aspect := disp_w / maxf(1.0, disp_h)
 	var vis_h := _last_cam_size_m
 	var vis_w := vis_h * aspect
@@ -432,30 +524,52 @@ func get_framing_metrics() -> Dictionary:
 		"visible_min_y_m": _last_center_y_m - world_half_y,
 		"visible_max_y_m": _last_center_y_m + world_half_y,
 		"has_upscale_crop_shader": display != null and display.material != null,
+		"duo_mode": _duo_mode,
 	}
 
 
 func _sync_actor_yaw() -> void:
-	if actor != null:
-		actor.rotation_degrees.y = yaw_deg
-	if pedestal != null:
-		pedestal.rotation_degrees.y = yaw_deg
+	if _duo_mode:
+		if _turntable != null:
+			_turntable.rotation_degrees.y = yaw_deg
+		if pedestal != null:
+			pedestal.rotation_degrees.y = 0.0
+			pedestal.scale = Vector3(2.34, 1.0, 1.28)
+		if actor != null:
+			actor.position = Vector3(-DUO_HALF_SEP_M, 0.0, 0.0)
+			actor.rotation_degrees.y = 8.0
+		if actor_secondary != null and is_instance_valid(actor_secondary):
+			actor_secondary.position = Vector3(DUO_HALF_SEP_M, 0.0, 0.0)
+			actor_secondary.rotation_degrees.y = -8.0
+	else:
+		if _turntable != null:
+			_turntable.rotation_degrees.y = 0.0
+		if actor != null:
+			actor.position = Vector3.ZERO
+			actor.rotation_degrees.y = yaw_deg
+		if pedestal != null:
+			pedestal.scale = Vector3.ONE
+			pedestal.rotation_degrees.y = yaw_deg
 
 
 func _update_camera() -> void:
 	_sync_actor_yaw()
+	var inset := 2.0 if show_bezel else 1.0
 	if display != null:
-		display.position = Vector2(2.0, 2.0)
-		display.size = Vector2(maxf(24.0, size.x - 4.0), maxf(24.0, size.y - 4.0))
+		display.position = Vector2(inset, inset)
+		display.size = Vector2(maxf(24.0, size.x - inset * 2.0), maxf(24.0, size.y - inset * 2.0))
 		display.material = null
-	var vp_w := maxi(24, int(roundf(display.size.x if display != null else maxf(24.0, size.x - 4.0))))
-	var vp_h := maxi(24, int(roundf(display.size.y if display != null else maxf(24.0, size.y - 4.0))))
+	var vp_w := maxi(24, int(roundf(display.size.x if display != null else maxf(24.0, size.x - inset * 2.0))))
+	var vp_h := maxi(24, int(roundf(display.size.y if display != null else maxf(24.0, size.y - inset * 2.0))))
 	var aspect := float(vp_w) / float(maxi(1, vp_h))
 
 	var head_top := actor.get_head_top_m() if (actor != null and actor.has_method("get_head_top_m")) else 2.06
+	if _duo_mode and actor_secondary != null and is_instance_valid(actor_secondary) and actor_secondary.has_method("get_head_top_m"):
+		head_top = maxf(head_top, actor_secondary.get_head_top_m())
 	var dyn_full_h := maxf(FULL_BODY_MIN_HEIGHT_M, head_top + 0.88)
 	var center_y := _focus_y if zoom_in else FULL_BODY_CENTER_Y
-	var ortho_h := maxf(ZOOM_MIN_HEIGHT_M, ZOOM_MIN_WIDTH_M / maxf(0.25, aspect)) if zoom_in else maxf(dyn_full_h, FULL_BODY_MIN_WIDTH_M / maxf(0.25, aspect))
+	var min_w := (DUO_ZOOM_MIN_WIDTH_M if _duo_mode else ZOOM_MIN_WIDTH_M) if zoom_in else (DUO_FULL_BODY_MIN_WIDTH_M if _duo_mode else FULL_BODY_MIN_WIDTH_M)
+	var ortho_h := maxf(ZOOM_MIN_HEIGHT_M, min_w / maxf(0.25, aspect)) if zoom_in else maxf(dyn_full_h, min_w / maxf(0.25, aspect))
 	_last_cam_size_m = ortho_h
 	_last_center_y_m = center_y
 
@@ -502,6 +616,8 @@ func _process(delta: float) -> void:
 		_reaction_timer = maxf(0.0, _reaction_timer - delta)
 		if actor != null and is_instance_valid(actor):
 			actor.pose(delta)
+		if _duo_mode and actor_secondary != null and is_instance_valid(actor_secondary):
+			actor_secondary.pose(delta)
 		need_render = true
 	else:
 		# Throttled ~8 Hz gentle idle breathing/blink instead of 60 Hz continuous GPU passes!
@@ -509,6 +625,8 @@ func _process(delta: float) -> void:
 		if _idle_render_acc >= 0.125:
 			if actor != null and is_instance_valid(actor):
 				actor.pose(_idle_render_acc)
+			if _duo_mode and actor_secondary != null and is_instance_valid(actor_secondary):
+				actor_secondary.pose(_idle_render_acc)
 			_idle_render_acc = 0.0
 			need_render = true
 	if cam_dirty:
@@ -573,4 +691,7 @@ func _gui_input(event: InputEvent) -> void:
 
 func _draw() -> void:
 	var r := Rect2(Vector2.ZERO, size)
-	M._draw_round_box(self, r, bg_color, M.COL_RULE, 1, _bezel_radius)
+	if show_bezel:
+		M._draw_round_box(self, r, bg_color, M.COL_RULE, 1, _bezel_radius)
+	else:
+		M._draw_round_box(self, r, bg_color, bg_color, 0, maxi(0, _bezel_radius - 2))

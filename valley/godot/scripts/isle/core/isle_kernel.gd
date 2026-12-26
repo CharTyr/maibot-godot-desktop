@@ -15793,7 +15793,8 @@ func _sync_terraform(res: Dictionary) -> void:
 		for ac: Vector2i in dirty:
 			terrain_chunks.rebuild_acre(ac.x, ac.y)
 	if tile_nav != null:
-		tile_nav.patch_acres(dirty)
+		# 路面只影响通行成本。按地图的分区版本刷新，保留已有连通表。
+		tile_nav._ensure_synced()
 	if sea_field != null and not tile_map.is_lake() and res.get("sea_changed", false):
 		sea_field.rebuild(tile_map, tile_nav)
 	if world_props != null:

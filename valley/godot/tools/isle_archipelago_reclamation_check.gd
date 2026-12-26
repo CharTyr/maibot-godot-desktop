@@ -183,9 +183,15 @@ func _check_construction() -> void:
 	check(ledger.available("stone") == 6 and ledger.available("clay") == 7, "grouped redo")
 	tf.set_active_mode("path")
 	tf.set_selected_path(Map.PathKind.STONE)
-	k.terraform_apply_op(c)
+	var nav := k.tile_nav
+	for mode in 4:
+		nav.are_cells_connected(c, c + Vector2i.RIGHT, bool(mode & 1), bool(mode & 2))
+	var initial_cost := nav.get_cell_semantic_cost(c.x, c.y)
+	check(k.terraform_apply_op(c).ok and nav._cost_buf[idx] == Nav.COST_PAVED_ROAD, "road cost updated on commit")
+	check(not nav._comp_valid.has(false), "road construction keeps all four connectivity tables")
 	tf.set_selected_path(0)
-	k.terraform_apply_op(c)
+	check(k.terraform_apply_op(c).ok and nav._cost_buf[idx] == initial_cost, "clearing path restores cost")
+	check(not nav._comp_valid.has(false), "clearing path keeps all four connectivity tables")
 	check(ledger.available("stone") == 6, "road recycling")
 	ledger.consume_build_materials({"stone": 6})
 	var gift := {"harbor_gift":true,"sell_price_override":0}
@@ -211,6 +217,10 @@ func _check_construction() -> void:
 		tf.set_selected_path(1 + i % 2)
 		check(k.terraform_apply_op(c).ok, "history edit %d" % i)
 	check(journal.undo.size() == 64, "64-stroke limit")
+	nav.are_cells_connected(c, c + Vector2i.RIGHT)
+	tf.set_active_mode("water")
+	tf.water_op = "carve_freshwater"
+	check(k.terraform_apply_op(c).ok and nav._walkable_bits[idx] == 0 and not nav._comp_valid[0], "water invalidates reachability immediately")
 	k.toggle_terraforming_helmet_op(0)
 	check(k.terraform_strokes.undo.is_empty() and k.terraform_strokes.redo.is_empty(), "closing clears history")
 	k.shutdown_kernel()

@@ -53,7 +53,7 @@ func _run_all() -> void:
 
 	_test_g8_weather_lunar_tide_and_shader()
 	_test_g6_food_ecology_provenance_buffs_and_picnic(db)
-	_assert(_sections_done == 2, "9.1 All 2 G6/G8 test sections completed without runtime abort", _sections_done)
+	_assert(_sections_done == 3, "9.1 All G6/G8 test sections completed without runtime abort", _sections_done)
 
 	if _fail > 0:
 		printerr("ISLE_WEATHER_TIDE_CULINARY_CHECK_FAIL pass=%d fail=%d" % [_pass, _fail])
@@ -169,6 +169,60 @@ func _test_g8_weather_lunar_tide_and_shader() -> void:
 	_assert(ocean_low.size() >= 1 and ocean_low.size() <= 2 and ocean_low == ocean_low_repeat, "1.22 Ocean low-tide rock pools deterministic and capped at <= 2 cells", ocean_low)
 	_assert(ocean_high.is_empty(), "1.23 Ocean high-tide produces 0 low-tide rock pools", ocean_high)
 	_assert(lake_low.is_empty(), "1.24 Lake District produces 0 low-tide rock pools even at negative tide_level", lake_low)
+	_test_live_weather(ocean_tm, lake_tm, dawn_local)
+	_sections_done += 1
+
+
+func _test_live_weather(ocean: IsleTileMapScript, lake: IsleTileMapScript, local_sec: int) -> void:
+	var k := IsleKernel.new()
+	k.clock = IsleClockScript.new()
+	k.clock.initialize_fresh("north", local_sec - 28800)
+	k.session = IsleSession.new()
+	k.session.world_seed = 20260707
+	k.tile_map = ocean
+	var home := k.get_live_weather_sample()
+	for _i in 100:
+		k.is_currently_raining_liquid()
+		k.is_currently_raining()
+		k.is_currently_snowing()
+		k._resolve_live_weather_id()
+	_assert(home.is_read_only() and k._weather_sample_count == 1 and k._harbor_excursion == null,
+		"400 weather queries share one read-only sample and keep harbor unloaded")
+	k.tile_map = lake
+	_assert(k.get_live_weather_sample() == IsleWeatherScript.sample_at(20260707, local_sec, "north", true),
+		"A same-second lake switch changes the tide and mist")
+	k.mystery_tour = IsleMysteryTour.new()
+	k.mystery_tour.tour_map = ocean
+	k.mystery_tour.is_active = true
+	k.mystery_tour.active_phenomenon = "rain"
+	_assert(k.is_currently_raining_liquid() and k.get_live_weather_sample().rain_amount >= 0.72, "Tour rain overlays the current map")
+	k.mystery_tour.active_phenomenon = "fog"
+	_assert(k.get_live_weather_sample().lake_mist_mix >= 0.75, "Tour fog replaces rain in the same second")
+	k.mystery_tour.active_phenomenon = "meteor"
+	_assert(k.get_live_weather_sample().meteor >= 2, "Tour meteor replaces fog in the same second")
+	k.mystery_tour.is_active = false
+	k.tile_map = ocean
+	_assert(k.get_live_weather_sample() == home, "Home weather survives tour overlays")
+	var harbor := IsleHarborExcursion.new()
+	harbor.is_active = true
+	harbor.sim_utc_override = local_sec - 28800
+	k.harbor_excursion = harbor
+	var at_port := k.get_live_weather_sample()
+	var count := k._weather_sample_count
+	k.is_currently_raining()
+	_assert(at_port.is_read_only() and at_port == harbor.sample_harbor_weather() and k._weather_sample_count == count,
+		"Harbor uses its UTC+8 seed and reuses a single sample")
+	harbor.server_time_offset_sec += 1
+	_assert(k.get_live_weather_sample().local_sec == local_sec + 1, "Harbor calibration invalidates weather immediately")
+	harbor.is_active = false
+	_assert(k.get_live_weather_sample() == home, "Returning from harbor restores the home clock and weather")
+	k.clock.advance_simulated_seconds(1)
+	_assert(k.get_live_weather_sample().local_sec == local_sec + 1, "A new simulation second refreshes the sample")
+	k.session.world_seed += 1
+	k.clock.hemisphere = "south"
+	_assert(k.get_live_weather_sample() == IsleWeatherScript.sample_at(20260708, local_sec + 1, "south", false),
+		"Seed and hemisphere changes invalidate the same-second snapshot")
+	k.free()
 	_sections_done += 1
 
 

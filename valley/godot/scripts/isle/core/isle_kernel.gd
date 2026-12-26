@@ -316,6 +316,8 @@ var _outdoor_jam_step: int = 0
 var _raindrop_chime_acc: float = 0.0
 var _raindrop_chime_idx: int = 0
 var _last_weather_sample: Dictionary = {}
+var _last_weather_inputs: Array = []
+var _weather_sample_count: int = 0
 var _low_tide_rock_pool_cells: Array[Vector2i] = []
 var _last_previewed_room_draft_id: String = ""
 var _outdoor_inactive_music_pids: Dictionary = {}
@@ -1790,40 +1792,44 @@ func get_display_clock_snapshot() -> Dictionary:
 	return {}
 
 
+func _cache_live_weather(sample: Dictionary, inputs: Array) -> Dictionary:
+	sample.make_read_only()
+	_last_weather_sample = sample
+	_last_weather_inputs = inputs
+	_weather_sample_count += 1
+	return sample
+
+
 func get_live_weather_sample() -> Dictionary:
+	## All consumers share one immutable sample until its inputs change.
 	if is_on_harbor():
-		var h_sample = harbor_excursion.sample_harbor_weather()
-		_last_weather_sample = h_sample
-		return h_sample
+		if _last_weather_sample.has("harbor_weather_seed") and _last_weather_sample["local_sec"] == _harbor_excursion.get_harbor_local_sec():
+			return _last_weather_sample
+		return _cache_live_weather(_harbor_excursion.sample_harbor_weather(), [])
 	if clock == null or session == null:
 		return _last_weather_sample.duplicate(true)
 	var amap := _active_outdoor_map()
 	var is_lk: bool = amap != null and amap.is_lake()
-	var sample := IsleWeatherScript.sample_at(session.world_seed, clock.get_local_unix_sec(), clock.hemisphere, is_lk)
-	# Honor active Mystery Tour daily phenomenon overlays without polluting home save state
-	if mystery_tour != null and mystery_tour.is_active:
-		var phen := String(mystery_tour.get("active_phenomenon")).strip_edges().to_lower()
-		if phen == "rain" and not bool(sample.get("is_snowing", false)):
-			sample["is_raining_liquid"] = true
-			sample["is_precipitating_now"] = true
-			sample["rain_amount"] = maxf(float(sample.get("rain_amount", 0.0)), 0.72)
-			sample["weather_id"] = "summer_rain"
-		elif phen == "fog":
-			sample["lake_mist_mix"] = maxf(float(sample.get("lake_mist_mix", 0.0)), 0.75)
-		elif phen == "meteor":
-			sample["meteor"] = maxi(int(sample.get("meteor", 0)), 2)
-	_last_weather_sample = sample
-	return sample
+	var local_sec := clock.get_local_unix_sec()
+	var phen := mystery_tour.active_phenomenon.strip_edges().to_lower() if mystery_tour != null and mystery_tour.is_active else ""
+	var inputs := [session.world_seed, local_sec, clock.hemisphere, amap.get_instance_id() if amap != null else 0, is_lk, phen]
+	if inputs == _last_weather_inputs:
+		return _last_weather_sample
+	var sample := IsleWeatherScript.sample_at(session.world_seed, local_sec, clock.hemisphere, is_lk)
+	if phen == "rain" and not bool(sample.get("is_snowing", false)):
+		sample["is_raining_liquid"] = true
+		sample["is_precipitating_now"] = true
+		sample["rain_amount"] = maxf(float(sample.get("rain_amount", 0.0)), 0.72)
+		sample["weather_id"] = "summer_rain"
+	elif phen == "fog":
+		sample["lake_mist_mix"] = maxf(float(sample.get("lake_mist_mix", 0.0)), 0.75)
+	elif phen == "meteor":
+		sample["meteor"] = maxi(int(sample.get("meteor", 0)), 2)
+	return _cache_live_weather(sample, inputs)
 
 
 func is_currently_raining_liquid() -> bool:
-	if clock != null and session != null:
-		var sample := get_live_weather_sample()
-		if bool(sample.get("is_raining_liquid", false)):
-			return true
-		if bool(sample.get("is_snowing", false)):
-			return false
-	return false
+	return clock != null and session != null and bool(get_live_weather_sample().get("is_raining_liquid", false))
 
 
 func is_currently_snowing() -> bool:
@@ -2503,8 +2509,8 @@ func _trigger_critter_refresh(force: bool = false) -> void:
 	var h_now := int(dt_live.get("hour", 10))
 	var hemi_r := HARBOR_HEMISPHERE_CONST if on_harbor_r else clock.hemisphere
 	var dk_now := clock.get_current_day_key()
-	var raining_now := is_currently_raining_liquid()
 	var w_sample_cr := get_live_weather_sample()
+	var raining_now := bool(w_sample_cr["is_raining_liquid"])
 	var amap_live := _active_outdoor_map()
 	var on_tour_r := (mystery_tour != null and mystery_tour.is_active)
 	if fishing != null:
@@ -5461,8 +5467,9 @@ func _process(delta: float) -> void:
 			_active_cafe_dine_in_prop = ""
 			_sync_player_handheld_prop()
 	if ui_root != null and player_actor != null:
+		var raining_now := is_currently_raining_liquid()
 		if ui_root.hud != null:
-			ui_root.hud.is_raining = is_currently_raining_liquid()
+			ui_root.hud.is_raining = raining_now
 		if is_interior_active():
 			_cancel_fell_tree_sequence()
 			if player_controller != null:
@@ -5488,7 +5495,6 @@ func _process(delta: float) -> void:
 			_stop_indoor_jukebox_midi()
 			var pc := get_player_cell()
 			var dt_live := clock.get_datetime()
-			var raining_now := is_currently_raining_liquid()
 			ui_root.hud.player_cell = pc
 			ui_root.hud.player_moving = player_controller != null and player_controller.is_moving()
 			var amap_tick := _active_outdoor_map()

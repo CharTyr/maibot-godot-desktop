@@ -574,6 +574,64 @@ run().catch((err) => {{
         )
         self.assertIn("SHELL_HTML_NODE_CHECKS_OK", proc.stdout)
 
+    def test_06_export_presets_include_filter_and_runtime_audio_assets(self) -> None:
+        """Web export_presets.cfg includes *.mid & *.fstep, and all 15 .mid + 15 .fstep assets exist."""
+        with tempfile.TemporaryDirectory(prefix="mv_web_preset_t6_") as td:
+            root = Path(td)
+            cfg_text = bwp._build_export_presets_cfg(
+                export_html_path=root / "index.html",
+                shell_html_path=SHELL_HTML_PATH,
+                release_template_zip=root / "web_release.zip",
+            )
+            m = re.search(r'^include_filter="([^"]*)"$', cfg_text, flags=re.MULTILINE)
+            self.assertIsNotNone(m, "export_presets.cfg must declare include_filter")
+            filters = [tok.strip() for tok in m.group(1).split(",") if tok.strip()]
+            self.assertIn("*.mid", filters, f"include_filter missing *.mid: {filters}")
+            self.assertIn("*.fstep", filters, f"include_filter missing *.fstep: {filters}")
+
+        music_dir = REPO_ROOT / "valley" / "godot" / "assets" / "music"
+        expected_midis = {
+            "harbor_morning_breeze.mid",
+            "raindrops_on_the_eaves.mid",
+            "sunlight_through_the_pines.mid",
+            *(f"records/song_{i:02d}.mid" for i in range(1, 13)),
+        }
+        actual_midis = {p.relative_to(music_dir).as_posix() for p in music_dir.rglob("*.mid")}
+        self.assertEqual(len(actual_midis), 15, f"Expected 15 .mid files, found {sorted(actual_midis)}")
+        self.assertEqual(actual_midis, expected_midis)
+        for rel in sorted(expected_midis):
+            fp = music_dir / rel
+            self.assertTrue(fp.is_file() and fp.stat().st_size > 0, f"Missing or empty MIDI: {fp}")
+            self.assertEqual(fp.read_bytes()[:4], b"MThd", f"Invalid SMF header in {fp}")
+
+        footsteps_dir = REPO_ROOT / "valley" / "godot" / "assets" / "footsteps"
+        expected_fsteps = {
+            "grass.fstep",
+            "dirt.fstep",
+            "sand.fstep",
+            "wet_sand.fstep",
+            "stone.fstep",
+            "brick.fstep",
+            "wood.fstep",
+            "dock_wood.fstep",
+            "rug.fstep",
+            "mat.fstep",
+            "tile.fstep",
+            "snow.fstep",
+            "swim.fstep",
+            "water_film.fstep",
+            "foliage.fstep",
+        }
+        actual_fsteps = {p.name for p in footsteps_dir.glob("*.fstep")}
+        self.assertEqual(len(actual_fsteps), 15, f"Expected 15 .fstep files, found {sorted(actual_fsteps)}")
+        self.assertEqual(actual_fsteps, expected_fsteps)
+        stale_wavs = list(footsteps_dir.glob("*.wav")) + list(footsteps_dir.glob("*.wav.import"))
+        self.assertEqual(stale_wavs, [], f"Stale WAV / .wav.import files remain: {stale_wavs}")
+        for name in sorted(expected_fsteps):
+            fp = footsteps_dir / name
+            self.assertTrue(fp.is_file() and fp.stat().st_size > 20, f"Missing or tiny .fstep: {fp}")
+            self.assertEqual(fp.read_bytes()[:4], b"MVFS", f"Invalid MVFS magic in {fp}")
+
 
 if __name__ == "__main__":
     unittest.main()

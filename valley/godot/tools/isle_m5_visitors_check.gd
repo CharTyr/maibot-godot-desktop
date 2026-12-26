@@ -306,7 +306,7 @@ func _run() -> void:
 	_assert(not bool(fi_rug.get("ok", false)) and kernel.wallet.pocket_bells == w_v_pre and IsleSaveScript.canonical_checksum(kernel.session.export_world_dict()) == cs_v_pre, "Fault-injected visitor purchase rolls back atomically")
 
 	# 4. Gateway Readonly Observe Fields (Opus §3.5 — ONLY 4 public fields, zero secret leaks!)
-	var obs := kernel.resident_gateway._handle_observe("npc_1")
+	var obs = kernel.resident_gateway._handle_observe("npc_1")
 	var isle_obs: Dictionary = obs.get("isle", {}) as Dictionary
 	_assert(isle_obs.has("visitors_today") and isle_obs.has("starry_night") and isle_obs.has("shop_tier") and isle_obs.has("tailor_open"), "Gateway observe includes all 4 M5 readonly isle fields")
 	for secret_k in ["meteors", "wished", "otter", "rug_tickets", "ledger", "swimming", "swim_state"]:

@@ -438,6 +438,8 @@ func _run_all() -> void:
 	# Terraforming invalidation: unlock designer & apply real terraform op + hidden acre invalidation
 	kernel.session.commit_op("player", "unlock_designer_for_pregen_test", func() -> Dictionary:
 		kernel.island_eval.island_designer_unlocked = true
+		kernel.pockets.add_item("stone", 1)
+		kernel.pockets.add_item("clay", 1)
 		kernel.onboarding.unlock_app("designer")
 		for pid in IsleTerraformingScript.VALID_PERMIT_IDS:
 			kernel.terraforming.unlock_permit(pid)
@@ -549,14 +551,14 @@ func _run_all() -> void:
 		kernel.nook_stop.redeemed_once.append("harbor_pass")
 	var hb_dep := kernel.depart_to_harbor(true)
 	_assert(bool(hb_dep.get("ok", false)) and kernel.is_on_harbor(), "Departed to Public Harbor")
-	var hb_clean := (
+	var hb_clean: bool = (
 		chunks.tile_map == kernel.harbor_excursion.harbor_map
 		and chunks.tile_map != kernel.tile_map
 		and not chunks._pregen_has_last_pos
 		and chunks._pregen_last_look_acre == Vector2i(-99, -99)
 	)
 	_assert(hb_clean, "Harbor switch resets pregen state and binds strictly to harbor_map")
-	var hb_map_id := kernel.harbor_excursion.harbor_map.get_instance_id()
+	var hb_map_id = kernel.harbor_excursion.harbor_map.get_instance_id()
 	cam.pan_by_input(Vector2(-1.0, 0.0), false, 1.0 / 60.0)
 	await _frames(3)
 	var all_hb_chunks_match := true

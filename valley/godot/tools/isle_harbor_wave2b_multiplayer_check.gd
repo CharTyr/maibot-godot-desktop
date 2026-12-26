@@ -270,7 +270,7 @@ func _test_peers_hydration_sleep_block_and_w2a(cat: ValleyCatalog) -> void:
 		var fp := "hb_000000000000000%d" % (i + 1)
 		peer_fps.append(fp)
 		var pb_d := _make_custom_paint_book_dict(accents[i])
-		var pack := k.harbor_net.compute_blob_hash_and_bytes(pb_d)
+		var pack = k.harbor_net.compute_blob_hash_and_bytes(pb_d)
 		var bhash := String(pack["hash"])
 		k.harbor_net.inject_blob_for_test(bhash, pb_d)
 		peers.add_or_update_peer({
@@ -288,7 +288,7 @@ func _test_peers_hydration_sleep_block_and_w2a(cat: ValleyCatalog) -> void:
 	# Step 3 frames and verify <= 2/frame AND strictly nearest-first order!
 	var step_counts: Array[int] = []
 	for _f in range(4):
-		var c_now := peers.step_hydration_budget(player_pos)
+		var c_now = peers.step_hydration_budget(player_pos)
 		step_counts.append(c_now)
 	_assert(peers.max_single_frame_hydrated <= 2, "2.2 frame-sliced hydration strictly <= 2 peers/frame", step_counts)
 	_assert(step_counts[0] == 2 and step_counts[1] == 2 and step_counts[2] == 2 and step_counts[3] == 0, "2.3 6 peers hydrated across 3 frames (2+2+2+0)", step_counts)
@@ -320,7 +320,7 @@ func _test_peers_hydration_sleep_block_and_w2a(cat: ValleyCatalog) -> void:
 	peers.apply_peer_murmur({"from_fp": peer_fps[2], "from_name": "旅人3"})
 	var ear_msgs := k.ui_root.harbor_overlay.get_earshot_messages_copy()
 	_assert(ear_msgs.size() == 1 and String(ear_msgs[0]["text"]) == "今天海港天气真好", "2.9 earshot bar records <=14-tile chat and excludes murmur", ear_msgs)
-	var pcard_before := peers.build_peer_passport_info(near_fp, k.resident_gateway)
+	var pcard_before = peers.build_peer_passport_info(near_fp, k.resident_gateway)
 	_assert((pcard_before.get("heard_lines", []) as Array).size() == 1, "2.10 passport snapshot carries peer heard_lines", pcard_before.get("heard_lines"))
 
 	# Block near_fp -> immediate custom appearance strip + earshot purge + future message rejection!
@@ -387,18 +387,18 @@ func _test_phase4_escrow_shared_items_and_gifts(cat: ValleyCatalog) -> void:
 
 	# Reject pier & ocean no-place zones
 	var sh := k.harbor_shared_items
-	var bad_pier := sh.place_furniture_from_pocket(stool_slot, Vector2i(56, 75), Vector2i(0, 1), Vector2i(56, 76), 0)
+	var bad_pier = sh.place_furniture_from_pocket(stool_slot, Vector2i(56, 75), Vector2i(0, 1), Vector2i(56, 76), 0)
 	_assert(not bool(bad_pier.get("ok", false)) and String(bad_pier.get("reason", "")) == "no_place_zone", "3.3 pier no-place zone rejected", bad_pier)
-	var bad_sea := sh.place_furniture_from_pocket(stool_slot, Vector2i(90, 60), Vector2i(1, 0), Vector2i(92, 60), 0)
+	var bad_sea = sh.place_furniture_from_pocket(stool_slot, Vector2i(90, 60), Vector2i(1, 0), Vector2i(92, 60), 0)
 	_assert(not bool(bad_sea.get("ok", false)), "3.4 ocean no-place zone rejected", bad_sea)
 
 	# Place 2 furniture items on valid Harbor land -> 3rd blocked by <= 2 limit!
 	k.teleport_player_to_cell(Vector2i(42, 55))
-	var p1 := sh.place_furniture_from_pocket(_find_pocket_slot(k, "furn_camp_stool"), Vector2i(42, 55), Vector2i(1, 0))
+	var p1 = sh.place_furniture_from_pocket(_find_pocket_slot(k, "furn_camp_stool"), Vector2i(42, 55), Vector2i(1, 0))
 	_assert(bool(p1.get("ok", false)), "3.5 1st Harbor furniture placed cleanly", p1)
-	var p2 := sh.place_furniture_from_pocket(_find_pocket_slot(k, "furn_armchair_coral"), Vector2i(42, 55), Vector2i(0, -1))
+	var p2 = sh.place_furniture_from_pocket(_find_pocket_slot(k, "furn_armchair_coral"), Vector2i(42, 55), Vector2i(0, -1))
 	_assert(bool(p2.get("ok", false)), "3.6 2nd Harbor furniture placed cleanly", p2)
-	var p3 := sh.place_furniture_from_pocket(_find_pocket_slot(k, "furn_bookshelf"), Vector2i(42, 55), Vector2i(-1, 0))
+	var p3 = sh.place_furniture_from_pocket(_find_pocket_slot(k, "furn_bookshelf"), Vector2i(42, 55), Vector2i(-1, 0))
 	_assert(not bool(p3.get("ok", false)) and String(p3.get("reason", "")) == "furn_limit_reached", "3.7 3rd Harbor furniture rejected by <=2 limit", p3)
 	_assert(k.nook_miles.count_harbor_escrow() == 2, "3.8 2 placed furniture items backed by harbor_escrow", k.nook_miles.count_harbor_escrow())
 
@@ -438,7 +438,7 @@ func _test_phase4_escrow_shared_items_and_gifts(cat: ValleyCatalog) -> void:
 
 	# Untrusted remote UGC blueprint validation via IsleUgcValidator (pure-black color / malformed rejected -> fallback!)
 	var bad_bp_hash := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-	var bad_bp_res := sh.validate_and_register_remote_blueprint(bad_bp_hash, {
+	var bad_bp_res = sh.validate_and_register_remote_blueprint(bad_bp_hash, {
 		"name": "坏蓝图",
 		"place": "floor",
 		"fp": [1, 1],
@@ -492,7 +492,7 @@ func _test_phase4_escrow_shared_items_and_gifts(cat: ValleyCatalog) -> void:
 		})
 		return {"ok": true}
 	)
-	var ovf_r := k2.harbor_shared_items.reconcile_harbor_escrow(false)
+	var ovf_r = k2.harbor_shared_items.reconcile_harbor_escrow(false)
 	_assert(bool(ovf_r.get("ok", false)) and int(ovf_r.get("to_storage", 0)) == 1, "3.18 full-pocket escrow safely overflows to home.storage", ovf_r)
 	var found_in_storage := false
 	for st_e in k2.home.storage_items:
@@ -879,7 +879,7 @@ func _test_review_p0_p3_fixes(cat: ValleyCatalog) -> void:
 		return {"ok": true}
 	)
 	_assert(not k.home.can_store_item("furn_camp_stool", 1, "", {}, k.db), "5.1b P0-1 home.storage verified 100% full")
-	var df_rec := sh.reconcile_harbor_escrow(false)
+	var df_rec = sh.reconcile_harbor_escrow(false)
 	_assert(bool(df_rec.get("ok", false)) and int(df_rec.get("to_overflow", 0)) == 1, "5.2 P0-1 dual-full escrow reconciles cleanly to migration_overflow (0 rollback)", df_rec)
 	_assert(k.home.validate_state().is_empty(), "5.3 P0-1 home.validate_state() passes 100% after migration_overflow", k.home.validate_state())
 	sh.on_drop_claimed({
@@ -1054,9 +1054,9 @@ func _test_review_p0_p3_fixes(cat: ValleyCatalog) -> void:
 	_assert(peers.get_peer_count() == 0, "5.15 P1-1 freed peer actor causes ZERO cast error & cleans cleanly")
 
 	# === P1-2 + P2-3: HTTPRequest body_size_limit, cancel_all, and _session_epoch guard ===
-	var tmp_req := k.harbor_net._spawn_http_request(IsleHarborNetClientScript.MAX_BLOB_BYTES)
+	var tmp_req = k.harbor_net._spawn_http_request(IsleHarborNetClientScript.MAX_BLOB_BYTES)
 	_assert(tmp_req.body_size_limit == 24576 and k.harbor_net._active_http_nodes.size() >= 1, "5.16 P2-3 GET blob HTTPRequest enforces body_size_limit == 24576")
-	var stale_epoch := k.harbor_net._session_epoch
+	var stale_epoch = k.harbor_net._session_epoch
 	var stale_fired := {"flag": false}
 	var cb_stale := func(_h: String, _d: Dictionary) -> void: stale_fired["flag"] = true
 	k.harbor_net.blob_ready.connect(cb_stale)
@@ -1069,7 +1069,7 @@ func _test_review_p0_p3_fixes(cat: ValleyCatalog) -> void:
 	# === P1-3: Real _nav_waypoints & walk/interact/sit/stand send_move ===
 	k.harbor_net.sent_frames_log.clear()
 	k.teleport_player_to_cell(Vector2i(50, 56))
-	var walk_dst := k.harbor_excursion.harbor_map.cell_center_world(56, 56)
+	var walk_dst = k.harbor_excursion.harbor_map.cell_center_world(56, 56)
 	k._dispatch_rimworld_action({"kind": "walk", "stand_pos": walk_dst, "face_pos": walk_dst})
 	var got_move_wps := false
 	for sf in k.harbor_net.sent_frames_log:
@@ -1101,7 +1101,7 @@ func _test_review_p0_p3_fixes(cat: ValleyCatalog) -> void:
 	k._on_harbor_chat_received({"msg_id": "m_dedup_1", "from_fp": "hb_2222222222222222", "from_name": "云朵", "text": "海鸥飞过来了"})
 	var ing: Array = mock_gw.get("ingested_chats") as Array
 	_assert(ing.size() == 1 and String((ing[0] as Dictionary).get("from_home", "")) == "云岛", "5.22 P2-1 ingest_harbor_earshot_chat enriched with peer from_home", ing)
-	var dedup_lines := peers.get_heard_lines_for_peer("hb_2222222222222222", mock_gw)
+	var dedup_lines = peers.get_heard_lines_for_peer("hb_2222222222222222", mock_gw)
 	_assert(dedup_lines.size() == 1, "5.23 P2-1 get_heard_lines_for_peer returns 1 deduplicated line (not 2x!)", dedup_lines)
 
 	# === P2-2: Deferred chat focus when set_chat_target called while overlay suppressed by closing passport modal ===

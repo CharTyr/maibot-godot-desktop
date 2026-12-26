@@ -172,12 +172,12 @@ func _run_all() -> void:
 	# Resident Gateway direct in-process UGC dry_run -> commit -> dedupe -> gift_player!
 	var dry_args := _make_valid_lamp_args()
 	dry_args["dry_run"] = true
-	var dry_r := k.resident_gateway._execute_resident_verb("starter_uchi", "create_ugc_item", dry_args)
+	var dry_r = k.resident_gateway._execute_resident_verb("starter_uchi", "create_ugc_item", dry_args)
 	_ok("gateway_ugc_dry_run_ok_no_state_mutated", bool(dry_r.get("ok", false)) and bool(dry_r.get("dry_run", false)) and k.ugc_registry.defs.is_empty(), str(dry_r))
 
 	k.resident_gateway._active_req_id = "req_lamp_01"
 	k.resident_gateway._active_req_epoch = 1
-	var cr_r := k.resident_gateway._execute_resident_verb("starter_uchi", "create_ugc_item", _make_valid_lamp_args())
+	var cr_r = k.resident_gateway._execute_resident_verb("starter_uchi", "create_ugc_item", _make_valid_lamp_args())
 	var ugc_id := String(cr_r.get("item_id", ""))
 	_ok("gateway_ugc_commit_created", bool(cr_r.get("ok", false)) and ugc_id.begins_with("ugc_") and not bool(cr_r.get("deduped", true)), str(cr_r))
 	_ok("ugc_excluded_from_drop_pool_g5", not k.db.get_furniture_drop_pool().has(ugc_id))
@@ -185,12 +185,12 @@ func _run_all() -> void:
 
 	# Dedupe by content-addressed ID
 	k.resident_gateway._active_req_id = "req_lamp_02"
-	var cr_dup := k.resident_gateway._execute_resident_verb("starter_uchi", "create_ugc_item", _make_valid_lamp_args())
+	var cr_dup = k.resident_gateway._execute_resident_verb("starter_uchi", "create_ugc_item", _make_valid_lamp_args())
 	_ok("gateway_ugc_content_dedupe", bool(cr_dup.get("ok", false)) and String(cr_dup.get("item_id", "")) == ugc_id and bool(cr_dup.get("deduped", false)), str(cr_dup))
 
 	# Gift UGC item from villager -> player pockets & verify zero bell sell quote
 	k.resident_gateway._active_req_id = "req_gift_01"
-	var g_r := k.resident_gateway._execute_resident_verb("starter_uchi", "gift_player", {"item_id": ugc_id, "note": "送你的手作松木小台灯"})
+	var g_r = k.resident_gateway._execute_resident_verb("starter_uchi", "gift_player", {"item_id": ugc_id, "note": "送你的手作松木小台灯"})
 	_ok("gateway_gift_ugc_to_player_pockets", bool(g_r.get("ok", false)) and k.pockets.count_item(ugc_id) == 1, str(g_r))
 	var ugc_slot := _find_slot(k.pockets, ugc_id)
 	_ok("ugc_shop_sell_quote_is_zero", k.shop.quote_slot_sell(k.pockets.get_slot(ugc_slot), k.db, k.onboarding.native_fruit) == 0)
@@ -394,7 +394,7 @@ func _run_all() -> void:
 	_ok("main_tile_map_write_fence_blocks_mutations", not k3.tile_map.add_placement({"id": "fenced_bad", "kind": "weed", "cx": 50, "cz": 50, "w": 1, "h": 1, "blocking": false}))
 	_ok("rollover_deferred_during_tour", bool(k3.check_and_apply_day_rollover().get("deferred_on_tour", false)))
 	# Agent gift_player blocked while player away!
-	var away_r := k3.resident_gateway._execute_resident_verb("starter_uchi", "gift_player", {"item_id": "fruit_apple"})
+	var away_r = k3.resident_gateway._execute_resident_verb("starter_uchi", "gift_player", {"item_id": "fruit_apple"})
 	_ok("gateway_blocks_player_targeted_verb_while_away", not bool(away_r.get("ok", true)) and String(away_r.get("reason", "")) == "player_away", str(away_r))
 	var ret_r := k3.return_from_mystery_tour()
 	var post_tour_cs := IsleSaveScript.canonical_checksum(k3.tile_map.export_state())
@@ -510,7 +510,7 @@ func _run_all() -> void:
 	)
 	# Phone roster visit/gift MUST be blocked while on Mystery Island!
 	k3._on_visit_villager_house("starter_uchi")
-	var visit_blocked := (k3.interior_stage == null or not k3.interior_stage.is_active)
+	var visit_blocked = (k3.interior_stage == null or not k3.interior_stage.is_active)
 	k3.ui_root.open_gift_picker("starter_uchi", "朝霞")
 	var gift_ui_blocked = not k3.ui_root.gift_picker_modal.is_open
 	_ok("p0_02_tour_resolves_tour_map_and_blocks_home_facilities", b_has_pickup and (not leaked_atm) and bool(pb_tour.get("ok", false)) and visit_blocked and gift_ui_blocked, "has_b=%s leak=%s pb=%s vis=%s gft=%s" % [str(b_has_pickup), str(leaked_atm), str(pb_tour.get("ok")), str(visit_blocked), str(gift_ui_blocked)])
@@ -562,27 +562,27 @@ func _run_all() -> void:
 			fl_cell = Vector2i(fx_i, 43); break
 	var red_cos_g := k3.flora_genetics.get_seed_genes_u8("cosmos", "red", k3.db)
 	k3.tile_map.add_placement({"id": "test_fl_01", "kind": "flower", "item_id": "flower_cosmos_red", "cx": fl_cell.x, "cz": fl_cell.y, "w": 1, "h": 1, "blocking": false, "meta": {"species": "cosmos", "color": "red", "genes": red_cos_g, "stage": 3, "watered_today": false, "waterers": [], "visitor_water_count": 0}})
-	var wf_r := k3.resident_gateway._execute_resident_verb("starter_uchi", "water_flower", {"__req_ctx": {"request_id": "wf_req_1", "epoch": 1}})
+	var wf_r = k3.resident_gateway._execute_resident_verb("starter_uchi", "water_flower", {"__req_ctx": {"request_id": "wf_req_1", "epoch": 1}})
 	var wf_pid := String(wf_r.get("flower_pid", ""))
 	var wf_set := bool(((k3.tile_map.placements.get(wf_pid, {}) as Dictionary).get("meta", {}) as Dictionary).get("watered_today", false))
-	var wf_rep := k3.resident_gateway._execute_resident_verb("starter_uchi", "water_flower", {"__req_ctx": {"request_id": "wf_req_1", "epoch": 1}})
+	var wf_rep = k3.resident_gateway._execute_resident_verb("starter_uchi", "water_flower", {"__req_ctx": {"request_id": "wf_req_1", "epoch": 1}})
 	_ok("p1_06_07_water_flower_uses_meta_and_replays_cleanly", bool(wf_r.get("ok", false)) and wf_set and bool(wf_rep.get("ok", false)) and bool(wf_rep.get("replayed", false)) and String(wf_rep.get("flower_pid", "")) == wf_pid, "r=%s rep=%s" % [str(wf_r), str(wf_rep)])
 
 	# P1-08: Real Gift Picker UI lifecycle holds player > agent priority across open -> stay -> close!
 	k3.autonomy.on_agent_lease_acquired("starter_uchi", "agent_live_lease_9")
 	k3.ui_root.open_gift_picker("starter_uchi", "朝霞")
-	var blocked_while_picker_open := k3.resident_gateway._execute_resident_verb("starter_uchi", "say", {"text": "hello"})
+	var blocked_while_picker_open = k3.resident_gateway._execute_resident_verb("starter_uchi", "say", {"text": "hello"})
 	k3.ui_root.gift_picker_modal.close_modal()
 	var fallback_owner := k3.autonomy.get_owner("starter_uchi")
-	var after_release_ok := k3.resident_gateway._execute_resident_verb("starter_uchi", "say", {"text": "hello again"})
+	var after_release_ok = k3.resident_gateway._execute_resident_verb("starter_uchi", "say", {"text": "hello again"})
 	k3.autonomy.on_agent_lease_ended("starter_uchi", 10, cur_dk, k3.session.world_seed, k3.tile_map, "agent_live_lease_9")
 	_ok("p1_08_live_player_priority_blocks_agent_then_falls_back", (not bool(blocked_while_picker_open.get("ok", true))) and String(blocked_while_picker_open.get("reason", "")) == "player_priority_active" and fallback_owner == "agent" and bool(after_release_ok.get("ok", false)))
 
 	# P1-03: Distinct pure-Chinese UGC names produce distinct item_ids & ALWAYS deliver to villager inventory!
 	var stool_bp := {"primitives": [{"kind": "chamfer_box", "ramp": "wood_oak", "pos": [0.0, 0.25, 0.0], "size": [0.46, 0.50, 0.46]}]}
-	var ugc_zh1 := k3.resident_gateway._execute_resident_verb("starter_jock", "create_ugc_item", {"name": "木质圆凳", "place": "floor", "fp": [2, 2], "tags": ["storage_decor"], "blueprint": stool_bp, "__req_ctx": {"request_id": "zh_u1", "epoch": 1}})
-	var ugc_zh2 := k3.resident_gateway._execute_resident_verb("starter_jock", "create_ugc_item", {"name": "星海方凳", "place": "floor", "fp": [2, 2], "tags": ["storage_decor"], "blueprint": stool_bp, "__req_ctx": {"request_id": "zh_u2", "epoch": 1}})
-	var ugc_zh_dup := k3.resident_gateway._execute_resident_verb("starter_jock", "create_ugc_item", {"name": "木质圆凳", "place": "floor", "fp": [2, 2], "tags": ["storage_decor"], "blueprint": stool_bp, "__req_ctx": {"request_id": "zh_u3", "epoch": 1}})
+	var ugc_zh1 = k3.resident_gateway._execute_resident_verb("starter_jock", "create_ugc_item", {"name": "木质圆凳", "place": "floor", "fp": [2, 2], "tags": ["storage_decor"], "blueprint": stool_bp, "__req_ctx": {"request_id": "zh_u1", "epoch": 1}})
+	var ugc_zh2 = k3.resident_gateway._execute_resident_verb("starter_jock", "create_ugc_item", {"name": "星海方凳", "place": "floor", "fp": [2, 2], "tags": ["storage_decor"], "blueprint": stool_bp, "__req_ctx": {"request_id": "zh_u2", "epoch": 1}})
+	var ugc_zh_dup = k3.resident_gateway._execute_resident_verb("starter_jock", "create_ugc_item", {"name": "木质圆凳", "place": "floor", "fp": [2, 2], "tags": ["storage_decor"], "blueprint": stool_bp, "__req_ctx": {"request_id": "zh_u3", "epoch": 1}})
 	var jock_inv_sz := ((k3.villagers.roster["starter_jock"] as Dictionary).get("inventory", []) as Array).size()
 	_ok("p1_03_distinct_chinese_ugc_ids_and_delivery_guaranteed", bool(ugc_zh1.get("ok", false)) and bool(ugc_zh2.get("ok", false)) and bool(ugc_zh_dup.get("ok", false)) and String(ugc_zh1["item_id"]) != String(ugc_zh2["item_id"]) and jock_inv_sz >= 3, "inv=%d u1=%s u2=%s" % [jock_inv_sz, str(ugc_zh1.get("item_id")), str(ugc_zh2.get("item_id"))])
 

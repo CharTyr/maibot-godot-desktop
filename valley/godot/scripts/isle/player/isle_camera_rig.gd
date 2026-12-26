@@ -892,7 +892,7 @@ func _push_to_game(_immediate: bool, _delta: float = 0.016) -> void:
 			world_props.call("sync_npcs_to_camera", eff_pitch, eff_yaw)
 		if indoor_mode:
 			var ik: Variant = game.get("isle_kernel")
-			var istage: Variant = ik.get("interior_stage") if ik != null else null
+			var istage: Variant = ik.get("_interior_stage") if ik != null else null
 			if istage != null and istage.has_method("_sync_indoor_2d_billboards"):
 				istage.call("_sync_indoor_2d_billboards")
 		var ws: Variant = game.get("weather_system")

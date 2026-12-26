@@ -95,7 +95,7 @@ func get_local_zone() -> String:
 			return kernel.multiplayer_zone()
 		if kernel.has_method("is_in_harbor_cafe") and bool(kernel.call("is_in_harbor_cafe")):
 			return "cafe"
-		var ist: Variant = kernel.get("interior_stage")
+		var ist: Variant = kernel.get("_interior_stage")
 		if ist != null and is_instance_valid(ist) and bool(ist.get("is_active")) and String(ist.get("site_id")) == "cafe_shop":
 			return "cafe"
 	return "outdoors"

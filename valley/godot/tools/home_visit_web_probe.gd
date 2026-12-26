@@ -71,9 +71,9 @@ func _process(_delta: float) -> void:
 			k.pockets.add_item("fruit_apple",1)
 			var slot := k.pockets.slots.find_custom(func(x): return x.get("id") == "fruit_apple")
 			var gifts := k.harbor_shared_items
-			var drop := gifts.drop_gift_from_pocket(slot,cell,Vector2i.DOWN)
+			var drop: Dictionary = gifts.drop_gift_from_pocket(slot,cell,Vector2i.DOWN)
 			gifts._ground_drops["d_web"] = {"gx":cell.x,"gz":cell.y,"owner_fp":guest,"item":{"meta":{"tabletop_box_ref":{}}}}
-			var claim := gifts.claim_ground_drop("d_web",cell)
+			var claim: Dictionary = gifts.claim_ground_drop("d_web",cell)
 			if not drop.ok or not claim.ok:
 				win.probeError = str([drop,claim])
 		"recover_gifts":

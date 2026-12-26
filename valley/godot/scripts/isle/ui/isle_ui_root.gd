@@ -1325,6 +1325,18 @@ func _wire_modal_signals(key: String, m: Variant) -> void:
 			m.free_wardrobe_toggled.connect(func(en: bool) -> void: free_wardrobe_toggled.emit(en))
 
 
+func _resolve_ctx_lazy(ctx_key: String, kernel_prop: String) -> Variant:
+	var cur: Variant = _ctx.get(ctx_key, null)
+	if cur != null:
+		return cur
+	var k_ref: Variant = _ctx.get("kernel", null)
+	if k_ref != null and is_instance_valid(k_ref):
+		cur = k_ref.get(kernel_prop)
+		if cur != null:
+			_ctx[ctx_key] = cur
+	return cur
+
+
 func _apply_modal_setup(key: String, m: Variant) -> void:
 	if m == null:
 		return
@@ -1422,7 +1434,10 @@ func _apply_modal_setup(key: String, m: Variant) -> void:
 				m.setup(_ctx.get("db"), _ctx.get("villagers"))
 		"villager_modal":
 			if _ctx.has("villagers"):
-				m.setup(_ctx.get("db"), _ctx.get("villagers"), _ctx.get("clock"), _ctx.get("autonomy"), _ctx.get("gateway"), _ctx.get("thumb_baker"), _ctx.get("catalog"))
+				var gw_v: Variant = _ctx.get("gateway", null)
+				if gw_v == null and _ctx.get("kernel") != null and is_instance_valid(_ctx.get("kernel")):
+					gw_v = _ctx.get("kernel").get("_resident_gateway")
+				m.setup(_ctx.get("db"), _ctx.get("villagers"), _ctx.get("clock"), _ctx.get("autonomy"), gw_v, _ctx.get("thumb_baker"), _ctx.get("catalog"))
 		"gift_picker_modal":
 			if _ctx.has("pockets") and _ctx.has("db"):
 				m.setup(_ctx.get("db"), _ctx.get("pockets"), _ctx.get("thumb_baker"))
@@ -1430,17 +1445,18 @@ func _apply_modal_setup(key: String, m: Variant) -> void:
 			if _ctx.has("mystery_tour"):
 				m.setup(_ctx.get("pockets"), _ctx.get("mystery_tour"), _ctx.get("villagers"), _ctx.get("tile_map"), _ctx.get("clock"), int(_ctx.get("world_seed", 0)))
 			if m.has_method("set_harbor_context"):
-				m.call("set_harbor_context", _ctx.get("nook_stop"), _ctx.get("harbor_excursion"), _ctx.get("home"))
+				m.call("set_harbor_context", _ctx.get("nook_stop"), _resolve_ctx_lazy("harbor_excursion", "harbor_excursion"), _ctx.get("home"))
 		"settings_modal":
 			if _ctx.has("villagers"):
-				m.setup(_ctx.get("gateway"), _ctx.get("villagers"), _ctx.get("db"), hud.onboarding if hud != null else _ctx.get("onboarding"), _ctx.get("maibot_companion"))
-			elif _ctx.has("maibot_companion") and m.has_method("set_maibot_companion"):
+				m.setup(_resolve_ctx_lazy("gateway", "resident_gateway"), _ctx.get("villagers"), _ctx.get("db"), hud.onboarding if hud != null else _ctx.get("onboarding"), _resolve_ctx_lazy("maibot_companion", "maibot_companion"))
+			elif _resolve_ctx_lazy("maibot_companion", "maibot_companion") != null and m.has_method("set_maibot_companion"):
 				m.call("set_maibot_companion", _ctx.get("maibot_companion"))
 			if _ctx.has("dev_free_wardrobe") and m.has_method("sync_free_wardrobe_state"):
 				m.call("sync_free_wardrobe_state", bool(_ctx["dev_free_wardrobe"]))
 		"companion_chat_modal":
-			if _ctx.has("maibot_companion"):
-				m.setup(_ctx.get("maibot_companion"))
+			var mc_cc: Variant = _resolve_ctx_lazy("maibot_companion", "maibot_companion")
+			if mc_cc != null:
+				m.setup(mc_cc)
 		"tailor_modal":
 			if _ctx.has("tailor"):
 				m.setup(_ctx.get("db"), _ctx.get("closet"), _ctx.get("tailor"), _ctx.get("wallet"), _ctx.get("town_hall"), _ctx.get("designs"))
@@ -1458,8 +1474,9 @@ func _apply_modal_setup(key: String, m: Variant) -> void:
 			if _ctx.has("seasonal_events"):
 				m.setup(_ctx.get("db"), _ctx.get("seasonal_events"), _ctx.get("clock"), _ctx.get("wallet"), _ctx.get("pockets"), _ctx.get("designs"), _ctx.get("villagers"), _ctx.get("thumb_baker"))
 		"decor_ui":
-			if _ctx.has("stage"):
-				m.setup(_ctx.get("game"), _ctx.get("catalog"), _ctx.get("db"), _ctx.get("pockets"), _ctx.get("home"), _ctx.get("stage"), _ctx.get("ctrl"), _ctx.get("actor"), _ctx.get("thumb_baker"))
+			var stg_du: Variant = _resolve_ctx_lazy("stage", "interior_stage")
+			if stg_du != null:
+				m.setup(_ctx.get("game"), _ctx.get("catalog"), _ctx.get("db"), _ctx.get("pockets"), _ctx.get("home"), stg_du, _ctx.get("ctrl"), _ctx.get("actor"), _ctx.get("thumb_baker"))
 		"outdoor_decor_ui":
 			if _ctx.has("kernel") and not m.has_node("YardDraftBar"):
 				var bar := preload("res://scripts/isle/ui/isle_yard_draft_bar.gd").new()
@@ -1756,7 +1773,7 @@ func _sync_pocket_modal_context(pm: Variant) -> void:
 	var is_in := false
 	var is_sw := false
 	if k_ref != null and is_instance_valid(k_ref):
-		var stg: Variant = k_ref.get("interior_stage")
+		var stg: Variant = k_ref.get("_interior_stage")
 		is_in = (stg != null and bool(stg.get("is_active")))
 		var sws: Variant = k_ref.get("swim_state")
 		is_sw = (sws != null and sws.has_method("is_in_water") and bool(sws.call("is_in_water")))
@@ -1872,8 +1889,9 @@ func open_settings(initial_tab: String = "") -> void:
 
 func open_companion_chat() -> void:
 	close_all_modals(true)
-	if _ctx.has("maibot_companion"):
-		companion_chat_modal.setup(_ctx.get("maibot_companion"))
+	var mc_oc: Variant = _resolve_ctx_lazy("maibot_companion", "maibot_companion")
+	if mc_oc != null:
+		companion_chat_modal.setup(mc_oc)
 	companion_chat_modal.open_modal()
 	_animate_modal_open_if_idle(companion_chat_modal, IsleMotionScript.MODAL_COMPACT_OPEN_DUR_S)
 	_sync_hud_modal_flags()
@@ -2053,7 +2071,7 @@ func open_airport() -> void:
 	if airport_modal.has_method("set_expedition_context"):
 		airport_modal.call("set_expedition_context", _ctx.get("tile_map"), _ctx.get("clock"), int(_ctx.get("world_seed", 0)))
 	if airport_modal.has_method("set_harbor_context"):
-		airport_modal.call("set_harbor_context", _ctx.get("nook_stop"), _ctx.get("harbor_excursion"), _ctx.get("home"))
+		airport_modal.call("set_harbor_context", _ctx.get("nook_stop"), _resolve_ctx_lazy("harbor_excursion", "harbor_excursion"), _ctx.get("home"))
 	airport_modal.home_visit = _ctx.kernel.home_visit if _ctx.get("kernel") != null else null
 	airport_modal.open_modal()
 	_animate_modal_open_if_idle(airport_modal, IsleMotionScript.MODAL_OPEN_DUR_S)
@@ -2648,7 +2666,7 @@ func _ensure_tabletop_modal() -> Control:
 		_tabletop_modal.call(
 			"setup",
 			_ctx.get("ugc_registry"),
-			_ctx.get("tabletop_bridge"),
+			_resolve_ctx_lazy("tabletop_bridge", "tabletop_bridge"),
 			_ctx.get("catalog"),
 			_ctx.get("db"),
 			String(_ctx.get("tabletop_player_id", "local_player")),

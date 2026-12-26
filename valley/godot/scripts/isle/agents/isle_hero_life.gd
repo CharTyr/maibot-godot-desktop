@@ -151,8 +151,8 @@ func direct(k: Node, verb: String, args: Dictionary) -> Dictionary:
 	if kind not in LEISURE or not args.get("uid", "") is String:
 		return {"ok": false, "reason": "invalid_params"}
 	var option := {"kind": kind}
-	var stage = k.interior_stage
-	if stage.is_active and stage.site_id not in [Cabin.SITE, "home:player"]:
+	var stage: Variant = k.get("_interior_stage")
+	if stage != null and stage.is_active and stage.site_id not in [Cabin.SITE, "home:player"]:
 		return {"ok": false, "reason": "wrong_location"}
 	if kind == "shop":
 		if bool(k.villagers.get("cabin_pending")):
@@ -161,7 +161,7 @@ func direct(k: Node, verb: String, args: Dictionary) -> Dictionary:
 		if not option.room is String or not Cabin.TITLES.has(option.room):
 			return {"ok": false, "reason": "wrong_location"}
 	elif kind in AT_HOME:
-		var at_home: bool = stage.is_active and stage.site_id == "home:player"
+		var at_home: bool = stage != null and stage.is_active and stage.site_id == "home:player"
 		option.room = args.get("room", stage.room_id if at_home and kind != "decorate" else "main")
 		if k.onboarding.player_tent_cell.x < 0 or not option.room is String or option.room not in k.home.get_unlocked_rooms():
 			return {"ok": false, "reason": "wrong_location"}
@@ -188,7 +188,8 @@ func direct(k: Node, verb: String, args: Dictionary) -> Dictionary:
 
 
 func local(k: Node) -> bool:
-	return k.autonomy.get_owner("clover") == "autonomy" and not k.resident_gateway.is_resident_ai_online("clover")
+	var ai_online: bool = bool(k.call("is_resident_ai_online_fast", "clover")) if k.has_method("is_resident_ai_online_fast") else (k.resident_gateway != null and bool(k.resident_gateway.is_resident_ai_online("clover")))
+	return k.autonomy.get_owner("clover") == "autonomy" and not ai_online
 
 
 func interrupt(k: Node, player := false) -> void:
@@ -227,7 +228,8 @@ func blocked(k: Node, waking := false) -> bool:
 
 
 func busy(k: Node, allow_indoor_needs := false) -> bool:
-	return blocked(k) or (k.interior_stage.is_active and not allow_indoor_needs) or k.fishing.cast_state != "idle" or k.villagers.life.mode != "awake"
+	var in_act: bool = bool(k.call("is_interior_active")) if k.has_method("is_interior_active") else (k.interior_stage != null and k.interior_stage.is_active)
+	return blocked(k) or (in_act and not allow_indoor_needs) or k.fishing.cast_state != "idle" or k.villagers.life.mode != "awake"
 
 
 func resume(k: Node) -> void:
@@ -276,13 +278,15 @@ func _show_rest(k: Node) -> void:
 func request_rest(k: Node, mode: String, auto_home := false, bed_uid := "", hint := Vector3.INF) -> Dictionary:
 	if not k.villagers.manager_only or k.onboarding.phase != "active":
 		return {"ok": false, "reason": "not_resident"}
-	var at_home: bool = k.interior_stage.is_active and k.interior_stage.site_id == "home:player"
+	var stg_r: Variant = k.get("_interior_stage")
+	var in_act_r: bool = stg_r != null and stg_r.is_active
+	var at_home: bool = in_act_r and stg_r.site_id == "home:player"
 	var charging_rod: bool = bool(k.get("_fish_charge_active"))
 	var placing_bld: bool = k.has_method("is_building_place_mode") and bool(k.call("is_building_place_mode"))
 	var helmet_on: bool = k.terraforming != null and bool(k.terraforming.helmet_on)
 	var seated_or_hop: bool = bool(k.get("_outdoor_seated")) or bool(k.get("_indoor_seated")) or bool(k.player_actor.is_seated_or_seating()) or bool(k.player_actor.is_getting_up()) or (k.player_controller != null and bool(k.player_controller.is_cliff_hopping()))
 	var on_harbor_r: bool = k.has_method("is_on_harbor") and bool(k.call("is_on_harbor"))
-	if mode != "awake" and (k.mystery_tour.is_active or on_harbor_r or k.swim_state.is_in_water() or k.fishing.cast_state != "idle" or charging_rod or placing_bld or helmet_on or (k.interior_stage.is_active and not at_home) or seated_or_hop):
+	if mode != "awake" and (k.mystery_tour.is_active or on_harbor_r or k.swim_state.is_in_water() or k.fishing.cast_state != "idle" or charging_rod or placing_bld or helmet_on or (in_act_r and not at_home) or seated_or_hop):
 		return {"ok": false, "reason": "busy"}
 	var seat := {}
 	var bed := {}
@@ -366,22 +370,25 @@ func tick(k: Node, delta: float) -> void:
 		elif remaining <= 0 or life.fullness <= Life.HUNGRY or life.energy <= Life.TIRED:
 			_finish_activity(k)
 		return
+	var stg_t: Variant = k.get("_interior_stage")
+	var in_act_t: bool = stg_t != null and stg_t.is_active
 	if (leave_home or (resume_after_rest and local(k))) and not blocked(k) and not walking_to_bed and not indoors and activity != "vignette":
 		# A rested resident can stay in for the rest of the night.
-		if local(k) and k.interior_stage.is_active and k.interior_stage.site_id == "home:player" and k.clock.get_datetime().hour < 6:
+		if local(k) and in_act_t and stg_t.site_id == "home:player" and k.clock.get_datetime().hour < 6:
 			if life.fullness > Life.HUNGRY or _meal(k):
 				return
-		var can_leave: bool = k.interior_stage.site_id == "home:player" or (leave_home and k.interior_stage.site_id == Cabin.SITE)
+		var can_leave: bool = in_act_t and (stg_t.site_id == "home:player" or (leave_home and stg_t.site_id == Cabin.SITE))
 		resume_after_rest = false
 		leave_home = false
-		if k.interior_stage.is_active and can_leave:
+		if can_leave:
 			k.exit_interior()
+			in_act_t = false
 	if walking_to_bed or indoors:
-		if blocked(k) or not _continuing(k) or not k.interior_stage.is_active or not k.player_controller.is_moving():
+		if blocked(k) or not _continuing(k) or not in_act_t or not k.player_controller.is_moving():
 			interrupt(k)
 		return
 	# An idle resident left at home or in the shop can still eat and rest.
-	var inside: bool = k.interior_stage.is_active and k.interior_stage.site_id in ["home:player", Cabin.SITE]
+	var inside: bool = in_act_t and stg_t.site_id in ["home:player", Cabin.SITE]
 	if busy(k, inside):
 		if walking:
 			interrupt(k)
@@ -544,7 +551,8 @@ func start(k: Node, option: Dictionary) -> bool:
 
 
 func _launch(k: Node, option: Dictionary) -> bool:
-	if k.interior_stage.is_active and option.kind in LEISURE:
+	var stg_l: Variant = k.get("_interior_stage")
+	if stg_l != null and stg_l.is_active and option.kind in LEISURE:
 		_browse(k, option)
 		return not plan.is_empty()
 	travel_phase = "walking"
@@ -1865,20 +1873,21 @@ func _scan_curiosity_target(k: Node) -> Vector3:
 	if k == null or k.player_actor == null:
 		return Vector3.INF
 	var origin: Vector3 = k.player_actor.current_anchor_pos
-	if k.interior_stage != null and k.interior_stage.is_active:
-		var near_npcs: Array[Dictionary] = k.interior_stage.get_nearby_indoor_npcs(origin, 4.5)
+	var stg_sc: Variant = k.get("_interior_stage")
+	if stg_sc != null and stg_sc.is_active:
+		var near_npcs: Array[Dictionary] = stg_sc.get_nearby_indoor_npcs(origin, 4.5)
 		if not near_npcs.is_empty():
 			return (near_npcs[0]["pos"] as Vector3) + Vector3(0.0, 0.95, 0.0)
 		var best_in := Vector3.INF
 		var best_in_d := 5.2 * 5.2
-		for item_v in k.interior_stage.get_room_items():
+		for item_v in stg_sc.get_room_items():
 			var it: Dictionary = item_v as Dictionary
 			var iid := String(it.get("id", ""))
 			var uid := String(it.get("uid", ""))
 			var interesting: bool = bool(k.db.item_has_tag(iid, "hearth")) or bool(k.db.item_has_tag(iid, "music")) or bool(k.db.item_has_tag(iid, "critter")) or bool(k.db.item_has_tag(iid, "fish")) or bool(k.db.item_has_tag(iid, "bug"))
 			if not interesting:
 				continue
-			var ent: Dictionary = k.interior_stage.get_furniture_entry(uid)
+			var ent: Dictionary = stg_sc.get_furniture_entry(uid)
 			if not ent.has("world_pos"):
 				continue
 			var wp: Vector3 = ent.world_pos as Vector3
@@ -1926,8 +1935,9 @@ func _scan_curiosity_target(k: Node) -> Vector3:
 
 
 func _is_partner_near_pos(k: Node, pos: Vector3, tol: float) -> bool:
-	if k.interior_stage != null and k.interior_stage.is_active:
-		return not k.interior_stage.get_nearby_indoor_npcs(pos, tol).is_empty()
+	var stg_pn: Variant = k.get("_interior_stage")
+	if stg_pn != null and stg_pn.is_active:
+		return not stg_pn.get_nearby_indoor_npcs(pos, tol).is_empty()
 	if k.world_props != null:
 		var mgr: ValleyResidentActor = k.world_props.get_npc_actor(Living.MANAGER)
 		if mgr != null and is_instance_valid(mgr) and mgr.visible:
@@ -2395,7 +2405,8 @@ func try_start_outdoor_micro_excursion(k: Node) -> bool:
 func _try_start_outdoor_micro_excursion(k: Node) -> bool:
 	if k == null or k.tile_map == null or k.tile_nav == null or k.player_actor == null:
 		return false
-	if not local(k) or blocked(k) or walking or angling or not activity.is_empty() or k.interior_stage.is_active:
+	var in_act_oe: bool = bool(k.call("is_interior_active")) if k.has_method("is_interior_active") else (k.interior_stage != null and k.interior_stage.is_active)
+	if not local(k) or blocked(k) or walking or angling or not activity.is_empty() or in_act_oe:
 		return false
 	var r := _rng_micro(k)
 	var origin: Vector3 = k.player_actor.current_anchor_pos

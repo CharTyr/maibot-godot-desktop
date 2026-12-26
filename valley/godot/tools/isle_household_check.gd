@@ -48,8 +48,8 @@ func submit(cd: Dictionary, verb: String, args: Dictionary, rid: String) -> Dict
 func login(cid: String, index: int) -> Dictionary:
 	var cd := {"id": index}
 	var gw := k.resident_gateway
-	var creds := gw.issue_credential(cid)
-	var auth := gw._handle_authenticate(cd, {"char_id": cid, "token": creds.token, "lease_ttl_ms": 60000}, Time.get_ticks_msec())
+	var creds = gw.issue_credential(cid)
+	var auth = gw._handle_authenticate(cd, {"char_id": cid, "token": creds.token, "lease_ttl_ms": 60000}, Time.get_ticks_msec())
 	check(auth.ok and k.autonomy.get_owner(cid) == "agent", "lease " + cid)
 	return cd
 
@@ -93,8 +93,8 @@ func through(target: String) -> void:
 
 func check_cabin_floor() -> void:
 	var stage := k.interior_stage
-	var spec := stage.current_spec
-	var mat := stage.catalog.indoor_floor_mat
+	var spec = stage.current_spec
+	var mat = stage.catalog.indoor_floor_mat
 	var half_size := Vector2(spec.width_m, spec.depth_m) * 0.5
 	check(mat.get_shader_parameter("room_half_xz") == half_size, "floor covers " + stage.room_id)
 	if stage.room_id == "main":
@@ -106,15 +106,15 @@ func check_displays(expected: int) -> void:
 	var stage := k.interior_stage
 	var reachable := 0
 	for item in stage.get_room_items():
-		var entry := stage.get_furniture_entry(item.uid)
+		var entry = stage.get_furniture_entry(item.uid)
 		var acts := k.resolve_world_actions({"ok": true, "indoor": true, "pos": entry.world_pos})
 		if acts.is_empty() or not stage.walk.find_path_world(k.player_actor.current_anchor_pos, acts[0].stand_pos).ok:
 			check(false, "blocked display", item)
 			continue
 		if item.get("fixture") in ["mannequin", "accessory_stand"]:
-			var fnode := stage.get_furniture_node(item.uid)
+			var fnode = stage.get_furniture_node(item.uid)
 			var expect_rig_name := "MannequinRig" if item.get("fixture") == "mannequin" else "AccessoryRig"
-			var rig := fnode.get_node_or_null(expect_rig_name) if fnode != null else null
+			var rig = fnode.get_node_or_null(expect_rig_name) if fnode != null else null
 			check(rig != null and fnode.get_node_or_null("Garment") == null and rig.get("surfaces") is Array and (rig.get("surfaces") as Array).size() > 0, "3D voxel " + String(item.get("fixture")) + " rig on display", item.id)
 		if item.uid.begins_with("cabin_"):
 			if acts[0].kind == "cabin_buy" and acts[0].uid == item.uid:
@@ -205,7 +205,7 @@ func _run() -> void:
 	k.hero_life.tick(k, 46.0)
 	check(not k.hero_life.walking and k.wallet.pocket_bells == 0, "no double control")
 	var gw := k.resident_gateway
-	var obs := gw._handle_observe("clover")
+	var obs = gw._handle_observe("clover")
 	check(not obs.isle.moving and obs.isle.cell == [k.get_player_cell().x, k.get_player_cell().y], "agent can verify arrival")
 	check(obs.ok and obs.isle.role == "hero" and not obs.isle.targets.is_empty() and obs.isle.document.revision == 0, "bound observation")
 	var manager := login("starter_uchi", 2)
@@ -277,7 +277,7 @@ func _run() -> void:
 	ledger.close_modal()
 	through("left")
 	check_displays(20)
-	var entry := k.interior_stage.get_furniture_entry(uid)
+	var entry = k.interior_stage.get_furniture_entry(uid)
 	var acts := k.resolve_world_actions({"ok": true, "indoor": true, "pos": entry.world_pos})
 	check(acts.size() == 1 and acts[0].kind == "cabin_buy" and acts[0].uid == uid, "click real display")
 	var origin := k.player_actor.current_anchor_pos
@@ -341,7 +341,7 @@ func _run() -> void:
 	k.pockets.slots.fill({"id": "wood_normal", "qty": 30})
 	k._on_world_left_clicked(Vector2(440, 210), dress_hit)
 	check(menu.is_open and menu._ticket.status.is_empty() and (menu._ticket.get("dyes", []) as Array).size() >= 2, "full pockets never block wearable ticket and legal dyes are listed")
-	var dress_node := stage.get_furniture_node(dress)
+	var dress_node = stage.get_furniture_node(dress)
 	var dye_cb: Callable = menu._ticket.get("on_dye_select", Callable()) as Callable
 	if dye_cb.is_valid():
 		dye_cb.call(4)

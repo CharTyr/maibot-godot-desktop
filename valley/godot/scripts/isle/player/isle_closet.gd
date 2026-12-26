@@ -690,6 +690,10 @@ static func bake_live_player_record(
 	if composed.is_empty():
 		composed = Maker.new_recipe()
 	composed = render_recipe(composed)
+	if reg.has_method("register_runtime_recipe"):
+		var fast_res: Dictionary = reg.register_runtime_recipe(composed, char_id, display_name)
+		if bool(fast_res.get("ok", false)):
+			return reg.get_character_record(char_id, true)
 	var maker := Maker.new()
 	var pack: Dictionary = maker.generate(composed, char_id, display_name)
 	if pack.is_empty():

@@ -152,11 +152,11 @@ func _check_hearth() -> void:
 	stage.reconcile(false)
 	for item in stage.get_room_items():
 		if item.id == "rug_harvest_hearth":
-			var node := stage.get_furniture_node(item.uid)
+			var node = stage.get_furniture_node(item.uid)
 			check(node != null and node.find_child("HearthFlame", true, false) == null and node.find_child("HearthGlow", true, false) == null, "harvest rug has no fire")
 		if item.id != "furn_harvest_hearth":
 			continue
-		var entry := stage.get_furniture_entry(item.uid)
+		var entry = stage.get_furniture_entry(item.uid)
 		var options := k.resolve_world_actions({"ok": true, "pos": entry.world_pos})
 		var matches := options.filter(func(o): return o.get("sub") == "hearth" and o.uid == item.uid)
 		check(matches.size() == 1 and not options.any(func(o): return o.get("sub") == "toggle_light"), "hearth uses fire control", options)
@@ -168,7 +168,7 @@ func _check_hearth() -> void:
 		check(stow.ok and not k.home.rooms.main.hearth_states.has(item.uid), "hearth switch removed when packed")
 		_place("main", item.id, 1, 6)
 		stage.reconcile(false)
-		var new_uid := stage.pick_placed_item_uid_at_world(entry.world_pos.x, entry.world_pos.z)
+		var new_uid = stage.pick_placed_item_uid_at_world(entry.world_pos.x, entry.world_pos.z)
 		check(not new_uid.is_empty() and new_uid != item.uid and not stage.is_furniture_hearth_lit(new_uid), "hearth stays extinguished after placement")
 
 

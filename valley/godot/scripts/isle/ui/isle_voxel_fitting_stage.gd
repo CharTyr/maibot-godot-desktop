@@ -301,20 +301,30 @@ func _on_visibility_changed() -> void:
 	if not vis:
 		_teardown_scene()
 		return
+	var had_view := (view != null and is_instance_valid(view))
+	if not had_view:
+		if _duo_mode and not _last_recipe.is_empty() and not _last_secondary_recipe.is_empty():
+			if book == null:
+				book = Bridge.book_from_recipe(_last_recipe, "clover")
+			if book_secondary == null:
+				book_secondary = Bridge.book_from_recipe(_last_secondary_recipe, "clover")
+		elif not _last_recipe.is_empty() and book == null:
+			book = Bridge.book_from_recipe(_last_recipe, "clover")
 	_ensure_scene()
-	if _duo_mode and not _last_recipe.is_empty() and not _last_secondary_recipe.is_empty():
-		book = Bridge.book_from_recipe(_last_recipe, "clover")
-		book_secondary = Bridge.book_from_recipe(_last_secondary_recipe, "clover")
-		if actor != null:
-			actor.apply_book(book)
-		_ensure_secondary_actor()
-		if actor_secondary != null:
-			actor_secondary.apply_book(book_secondary)
-	elif not _last_recipe.is_empty():
-		_clear_secondary_actor()
-		book = Bridge.book_from_recipe(_last_recipe, "clover")
-		if actor != null:
-			actor.apply_book(book)
+	if had_view:
+		if _duo_mode and not _last_recipe.is_empty() and not _last_secondary_recipe.is_empty():
+			book = Bridge.book_from_recipe(_last_recipe, "clover")
+			book_secondary = Bridge.book_from_recipe(_last_secondary_recipe, "clover")
+			if actor != null:
+				actor.apply_book(book)
+			_ensure_secondary_actor()
+			if actor_secondary != null:
+				actor_secondary.apply_book(book_secondary)
+		elif not _last_recipe.is_empty():
+			_clear_secondary_actor()
+			book = Bridge.book_from_recipe(_last_recipe, "clover")
+			if actor != null:
+				actor.apply_book(book)
 	_apply_stage_theme()
 	_update_camera()
 	_request_render()

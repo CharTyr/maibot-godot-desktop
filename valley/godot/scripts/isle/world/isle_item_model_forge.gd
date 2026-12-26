@@ -1109,9 +1109,11 @@ static func dress_showroom(shell: Node3D, spec: Dictionary) -> void:
 	for x in [-1.35, 1.35]:
 		_add_box(decor, Vector3(x, 0.052, entry_cz), Vector3(0.09, 0.02, entry_len - 0.2), ivory)
 	# Branch carpets flush with every side wing entrance, staying clear of counter & corner lamps.
-	for door in RoomShellBuilder.doors(spec):
+	var rsb := load("res://scripts/room_shell_builder.gd") as Script
+	var spec_doors: Array = rsb.call("doors", spec) as Array
+	for door in spec_doors:
 		var d_target := String(door.get("target", ""))
-		var foot := RoomShellBuilder.room_door_foot_for(spec, door)
+		var foot: Vector3 = rsb.call("room_door_foot_for", spec, door) as Vector3
 		var is_l := String(door.get("side", "")) == "left"
 		var b_col := Color("#C2764B") if d_target == "left" else (Color("#B65769") if d_target == "clothes" else Color("#6D974B"))
 		var b_len := (hx - 2.6) if d_target != "clothes" else (hx - 1.55)
@@ -1122,11 +1124,11 @@ static func dress_showroom(shell: Node3D, spec: Dictionary) -> void:
 		_add_cyl(decor, Vector3(x, 4.90, wall_z + 1.55), 0.48, 0.23, 0.36, Color("#EAB054"))
 		_add_sphere(decor, Vector3(x, 4.72, wall_z + 1.55), 0.19, ivory)
 	# Wooden department signboards mounted above every wing entrance in the front lobby.
-	for door in RoomShellBuilder.doors(spec):
+	for door in spec_doors:
 		var d_target := String(door.get("target", ""))
 		var sign_board := Node3D.new()
 		decor.add_child(sign_board)
-		sign_board.position = RoomShellBuilder.room_door_center_for(spec, door) + Vector3(0, 3.44, 0.54)
+		sign_board.position = (rsb.call("room_door_center_for", spec, door) as Vector3) + Vector3(0, 3.44, 0.54)
 		_add_box(sign_board, Vector3.ZERO, Vector3(1.22, 1.03, 0.16), Color("#80543E"))
 		_add_box(sign_board, Vector3(0, 0, 0.09), Vector3(1.07, 0.89, 0.06), Color("#FFF2C7"))
 		if d_target == "left":

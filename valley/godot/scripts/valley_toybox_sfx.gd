@@ -170,7 +170,7 @@ static func resolve_listener_world_pos(ctx: Node) -> Vector3:
 		return Vector3.INF
 	var ik: Variant = ch.get("isle_kernel")
 	if ik != null and is_instance_valid(ik) and bool(ch.get("isle_mode_active")):
-		var in_st: Variant = ik.get("interior_stage")
+		var in_st: Variant = ik.get("_interior_stage")
 		if in_st != null and is_instance_valid(in_st) and bool(in_st.get("is_active")):
 			var pa_in: Variant = ik.get("player_actor")
 			if pa_in != null and is_instance_valid(pa_in) and pa_in.get("current_anchor_pos") is Vector3:

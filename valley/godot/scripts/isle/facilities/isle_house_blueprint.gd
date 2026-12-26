@@ -17,9 +17,8 @@ const IsleRoomLayoutScript = preload("res://scripts/isle/world/isle_room_layout.
 const IsleContentDBScript = preload("res://scripts/isle/core/isle_content_db.gd")
 const IsleRngScript = preload("res://scripts/isle/core/isle_rng.gd")
 const ValleyRoomFinishesScript = preload("res://scripts/valley_room_finishes.gd")
-const RoomShellBuilderScript = preload("res://scripts/room_shell_builder.gd")
 const IsleInteriorSpecsScript = preload("res://scripts/isle/world/isle_interior_specs.gd")
-static func _rsb(): return RoomShellBuilderScript
+static func _rsb() -> Script: return load("res://scripts/room_shell_builder.gd") as Script
 
 # =============================================================================
 # 1. Tunable Playtest Rules: Outdoor Footprint <-> Indoor Area & Structural Caps
@@ -482,9 +481,10 @@ static func default_blueprint_for_stage(stage: int, roof_color: String = "terrac
 			# Stage 2 legacy expansion on 3x3 plot scales main hall above starter 3x3
 			w_m = 15.2; d_m = 11.0
 		var prev_r: Dictionary = existing_rooms.get(rid, {}) as Dictionary if existing_rooms.get(rid) is Dictionary else {}
-		var th_id := String(prev_r.get("theme", rm["def_theme"]))
-		if not _rsb().has_theme_id(th_id):
-			th_id = String(rm["def_theme"])
+		var def_th := String(rm["def_theme"])
+		var th_id := String(prev_r.get("theme", def_th))
+		if th_id != def_th and not _rsb().has_theme_id(th_id):
+			th_id = def_th
 		var fp_i := int(prev_r.get("floor_pattern", -1))
 		var wins := default_windows_for_room(rid, w_m, is_tent)
 		rooms_bp[rid] = {
@@ -764,9 +764,10 @@ static func normalize_blueprint(raw: Dictionary) -> Dictionary:
 		var def_wh := default_wall_height_for_width(w_m, is_tent)
 		var raw_wh := def_wh if legacy_grew_w else float(r_in.get("wall_height_m", def_wh))
 		var wh_m := 5.0 if is_tent else clampf(maxf(raw_wh, def_wh) if is_legacy_v1_save else raw_wh, 5.0, 6.6)
-		var th_id := String(r_in.get("theme", meta["def_theme"]))
-		if not _rsb().has_theme_id(th_id):
-			th_id = String(meta["def_theme"])
+		var def_th := String(meta["def_theme"])
+		var th_id := String(r_in.get("theme", def_th))
+		if th_id != def_th and not _rsb().has_theme_id(th_id):
+			th_id = def_th
 		var fp_i := clampi(int(r_in.get("floor_pattern", -1)), -1, 5)
 		var fin_in: Dictionary = r_in.get("finishes", {}) as Dictionary if r_in.get("finishes") is Dictionary else {}
 		var fin_clean: Dictionary = {}

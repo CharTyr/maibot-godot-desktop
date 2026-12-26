@@ -28,10 +28,11 @@ static func _wearable_slot_badge(id: String) -> String:
 
 
 static func _recolor_live_display(k: Node, uid: String, iid: String, dye: int) -> void:
-	if k == null or k.interior_stage == null or not k.interior_stage.is_active or uid.is_empty():
+	var stg_f: Variant = k.get("_interior_stage") if k != null else null
+	if stg_f == null or not bool(stg_f.get("is_active")) or uid.is_empty():
 		return
-	if k.interior_stage.has_method("get_furniture_node"):
-		var fnode := k.interior_stage.call("get_furniture_node", uid) as Node3D
+	if stg_f.has_method("get_furniture_node"):
+		var fnode := stg_f.call("get_furniture_node", uid) as Node3D
 		if fnode != null:
 			Forge.recolor_shop_fixture(fnode, iid, dye)
 
@@ -91,7 +92,7 @@ static func _default_shop_dye(k: Node, id: String) -> int:
 
 static func open(k: Node) -> void:
 	var away_main: bool = bool(k.call("is_away_from_main_island")) if k.has_method("is_away_from_main_island") else bool(k.mystery_tour.is_active)
-	if k.interior_stage.is_active or (away_main and not k.is_visiting_home()):
+	if k.is_interior_active() or (away_main and not k.is_visiting_home()):
 		return
 	if bool(k.villagers.get("cabin_pending")):
 		if k.has_method("_open_partner_cabin_placement"):
@@ -111,7 +112,7 @@ static func open(k: Node) -> void:
 
 static func enter(k: Node) -> void:
 	var away_main: bool = bool(k.call("is_away_from_main_island")) if k.has_method("is_away_from_main_island") else bool(k.mystery_tour.is_active)
-	if not k.villagers.manager_only or (away_main and not k.is_visiting_home()) or k.interior_stage.is_active:
+	if not k.villagers.manager_only or (away_main and not k.is_visiting_home()) or k.is_interior_active():
 		return
 	k._manage_cabin()
 	k.ui_root.close_all_modals(true)
@@ -440,12 +441,13 @@ static func sell_batch(k: Node, entries_arr: Array) -> void:
 
 
 static func open_ledger(k: Node) -> void:
-	if k.interior_stage.is_active and k.interior_stage.site_id == Cabin.SITE:
+	var stg_l: Variant = k.get("_interior_stage")
+	if stg_l != null and stg_l.is_active and stg_l.site_id == Cabin.SITE:
 		k.ui_root.open_cabin_ledger("ledger", _counter_data(k), _counter_callbacks(k))
 
 
 static func refresh(k: Node) -> void:
-	var stage: Variant = k.interior_stage
+	var stage: Variant = k.get("_interior_stage")
 	if stage != null and stage.is_active and stage.site_id == Cabin.SITE:
 		stage.reconcile()
 		var menu: Variant = k.ui_root.context_menu
@@ -487,8 +489,9 @@ static func trade(k: Node, entry: Dictionary) -> void:
 	var selling := entry.has("slot")
 	var order: bool = not selling and entry.get("uid", "") == ""
 	var disp_wp := Vector3.ZERO
-	if not selling and not order and k.interior_stage != null and k.interior_stage.is_active:
-		var fent: Dictionary = k.interior_stage.get_furniture_entry(String(entry.get("uid", "")))
+	var stg_t: Variant = k.get("_interior_stage")
+	if not selling and not order and stg_t != null and stg_t.is_active:
+		var fent: Dictionary = stg_t.get_furniture_entry(String(entry.get("uid", "")))
 		disp_wp = fent.get("world_pos", Vector3.ZERO) as Vector3
 	k._guard_clock_before_economic_op()
 	var iid_t := String(entry.get("id", ""))
@@ -512,7 +515,7 @@ static func trade(k: Node, entry: Dictionary) -> void:
 			if bool(result.get("wore", false)) and k.player_actor != null and k.player_actor.get("voxel_rig") != null:
 				k.player_actor.voxel_rig.trigger_fitting_reaction("confirm")
 		if k.has_method("play_actor_interaction") and not bool(result.get("wore", false)):
-			var p_act: Variant = k.interior_stage._indoor_npc_actors.get("starter_uchi", null) if (k.interior_stage != null and k.interior_stage.is_active) else null
+			var p_act: Variant = stg_t._indoor_npc_actors.get("starter_uchi", null) if (stg_t != null and stg_t.is_active) else null
 			var p_wp: Vector3 = p_act.current_anchor_pos if p_act != null else Vector3(-0.25, 0.0, -2.75)
 			if selling or order or bool(entry.get("catalog", false)):
 				k.play_actor_interaction(k.player_actor, "present_item", p_wp)
@@ -545,7 +548,8 @@ static func trade(k: Node, entry: Dictionary) -> void:
 
 
 static func open_fitting_room(k: Node, initial_garment: String = "", initial_dye: int = -1) -> Dictionary:
-	if not k.interior_stage.is_active or k.interior_stage.site_id != Cabin.SITE:
+	var stg_fr: Variant = k.get("_interior_stage")
+	if stg_fr == null or not stg_fr.is_active or stg_fr.site_id != Cabin.SITE:
 		return {"ok": false, "reason": "not_in_cabin"}
 	if k.closet.is_wearing_wetsuit():
 		if k.ui_root != null:

@@ -115,7 +115,7 @@ func _check_bedroom() -> void:
 	k.hero_life.interrupt(k, true)
 	_frames(35)
 	var item: Dictionary = k.home.rooms.back.items.back()
-	var entry := k.interior_stage.get_furniture_entry(item.uid)
+	var entry = k.interior_stage.get_furniture_entry(item.uid)
 	if not entry.has("world_pos"):
 		check(false, "second bed present")
 		return

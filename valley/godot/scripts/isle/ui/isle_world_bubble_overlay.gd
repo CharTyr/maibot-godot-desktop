@@ -122,13 +122,13 @@ func _hook_actor_containers() -> void:
 		var npcs_r: Node = wp.get("_npcs_root") as Node
 		if npcs_r != null and is_instance_valid(npcs_r):
 			_hook_container(npcs_r)
-	var istage: Node = kernel.get("interior_stage") as Node
+	var istage: Node = kernel.get("_interior_stage") as Node
 	if istage != null and is_instance_valid(istage):
 		_hook_container(istage)
 		var in_holder: Node = istage.get("_indoor_npcs_holder") as Node
 		if in_holder != null and is_instance_valid(in_holder):
 			_hook_container(in_holder)
-	var hpeers_v: Variant = kernel.get("harbor_peers")
+	var hpeers_v: Variant = kernel.get("_harbor_peers")
 	if is_instance_valid(hpeers_v) and hpeers_v is Node:
 		var hpeers := hpeers_v as Node
 		var proot_v: Variant = hpeers.get("peers_root")
@@ -175,7 +175,7 @@ func _get_harbor_cafe_plaque_info() -> Dictionary:
 		return {}
 	if not (kernel.has_method("is_on_harbor") and bool(kernel.call("is_on_harbor"))):
 		return {}
-	var istage: Node = kernel.get("interior_stage") as Node
+	var istage: Node = kernel.get("_interior_stage") as Node
 	if istage != null and (istage.get("is_active") == true):
 		return {}
 	var wp: Node = kernel.get("world_props") as Node
@@ -221,7 +221,7 @@ func _collect_live_actors() -> Array[ValleyResidentActor]:
 	var pa: ValleyResidentActor = kernel.get("player_actor") as ValleyResidentActor
 	if pa != null and is_instance_valid(pa):
 		out.append(pa)
-	var istage: Node = kernel.get("interior_stage") as Node
+	var istage: Node = kernel.get("_interior_stage") as Node
 	var is_in: bool = (istage != null and (istage.get("is_active") == true))
 	if is_in:
 		var in_map: Variant = istage.get("_indoor_npc_actors")
@@ -239,7 +239,7 @@ func _collect_live_actors() -> Array[ValleyResidentActor]:
 					var act := act_v as ValleyResidentActor
 					if act != null and is_instance_valid(act):
 						out.append(act)
-	var hpeers_v: Variant = kernel.get("harbor_peers")
+	var hpeers_v: Variant = kernel.get("_harbor_peers")
 	if is_instance_valid(hpeers_v) and hpeers_v is Node and (hpeers_v as Node).has_method("get_all_peer_actors"):
 		var p_acts: Variant = (hpeers_v as Node).call("get_all_peer_actors")
 		if p_acts is Array:

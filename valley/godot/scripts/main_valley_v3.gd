@@ -926,7 +926,7 @@ func _compute_turbo_scene_sig() -> int:
 				if is_instance_valid(n_act):
 					var nap: Vector3 = n_act.global_position
 					h = (h * 33) ^ int(roundf(nap.x * 16.0)) ^ (int(roundf(nap.z * 16.0)) * 19)
-		var is_in_i: Variant = isle_kernel.get("interior_stage")
+		var is_in_i: Variant = isle_kernel.get("_interior_stage")
 		if is_in_i != null and bool(is_in_i.get("is_active")) and is_in_i.get("_indoor_npc_actors") is Dictionary:
 			var in_npcs: Dictionary = is_in_i.get("_indoor_npc_actors") as Dictionary
 			for in_k in in_npcs:

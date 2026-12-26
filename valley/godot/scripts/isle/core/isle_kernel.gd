@@ -2450,7 +2450,7 @@ func _on_camera_zoom_changed(_pixel_scale_step: int, _zoom_scale: float) -> void
 	if terrain_chunks != null:
 		terrain_chunks.set_active_window(cam_acre, rad)
 	if world_props != null:
-		world_props.set_camera_view_acre(cam_acre, rad, false)
+		world_props.request_camera_stream(cam_acre, rad)
 
 
 func _on_camera_moved_acre(acre: Vector2i) -> void:
@@ -2460,7 +2460,7 @@ func _on_camera_moved_acre(acre: Vector2i) -> void:
 	if terrain_chunks != null:
 		terrain_chunks.set_active_window(acre, rad)
 	if world_props != null:
-		world_props.set_camera_view_acre(acre, rad, false)
+		world_props.request_camera_stream(acre, rad)
 		if terrain_chunks != null and terrain_chunks.mat_ground != null and camera_rig != null:
 			world_props.sync_ground_building_rects(terrain_chunks.mat_ground, camera_rig.locked_target_pos)
 	_refresh_fauna_and_water_anchors(acre)
@@ -5608,7 +5608,7 @@ func _process(delta: float) -> void:
 			_update_context_prompt(pc, delta, eq_frame)
 		if is_on_harbor():
 			_tick_harbor_nye_and_photo_runtime(delta)
-	if _should_run_predictive_terrain_pregen():
+	if _should_run_predictive_terrain_pregen() and (world_props == null or not world_props.step_camera_stream()):
 		var stream_rad := _get_stream_radius()
 		var tg_res := terrain_chunks.step_predictive_pregen(
 			camera_rig.locked_target_pos,

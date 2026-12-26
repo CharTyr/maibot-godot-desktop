@@ -125,6 +125,19 @@ var _last_center_acre: Vector2i = Vector2i(-99, -99)
 var _last_center_radius: int = -1
 var _camera_view_acre: Vector2i = Vector2i(-99, -99)
 var _camera_view_radius: int = 1
+# One camera target at a time. Explicit world edits and scene setup can drain synchronously.
+const CAMERA_STREAM_BUDGET_USEC := 1400
+var _stream_version: Array = []
+var _stream_pending := false
+var _stream_refresh := false
+var _stream_props: Array[String] = []
+var _stream_flora: Array[Vector2i] = []
+var _stream_retire: Array[String] = []
+var _stream_started_usec := 0
+var stream_last_slice_usec := 0
+var stream_max_slice_usec := 0
+var stream_total_slices := 0
+var stream_retargets := 0
 var _last_cam_pitch: float = -28.5
 var _last_cam_yaw: float = 0.0
 var _concert_stage_root: Node3D = null
@@ -3440,6 +3453,7 @@ func get_nearby_npcs(world_pos: Vector3, max_dist_m: float = 3.2) -> Array[Dicti
 
 
 func clear_dynamic_props() -> void:
+	_cancel_camera_stream()
 	for pid_k in _prop_nodes.keys():
 		var n: Node3D = _prop_nodes[pid_k] as Node3D
 		if n != null and is_instance_valid(n):
@@ -3745,16 +3759,18 @@ func _rebuild_building_footprint_cache() -> void:
 
 
 func set_camera_view_acre(acre: Vector2i, radius: int = 1, force: bool = false) -> void:
-	## Pins outdoor visual prop/flora streaming strictly to the live camera acre so walking the
-	## character across the map (or autonomous agent actions) NEVER unloads elements in front of the camera!
-	var clamped_a := Vector2i(
+	request_camera_stream(acre, radius, force)
+	if _stream_pending:
+		_drain_camera_stream(0)
+
+
+func request_camera_stream(acre: Vector2i, radius: int = 1, force: bool = false) -> void:
+	_camera_view_acre = Vector2i(
 		clampi(acre.x, 0, IsleTileMapScript.ACRES_X - 1),
 		clampi(acre.y, 0, IsleTileMapScript.ACRES_Z - 1)
 	)
-	var clean_r := maxi(1, radius)
-	_camera_view_acre = clamped_a
-	_camera_view_radius = clean_r
-	sync_active_props(clamped_a, clean_r, force)
+	_camera_view_radius = maxi(1, radius)
+	_queue_prop_window(_camera_view_acre, _camera_view_radius, force)
 
 
 func clear_camera_view_anchor() -> void:
@@ -3783,118 +3799,210 @@ func set_hidden_edit_prop(pid: String) -> void:
 
 
 func sync_active_props(center_acre: Vector2i, radius: int = 1, force: bool = false) -> void:
-	if tile_map == null:
-		return
 	var eff_acre := _camera_view_acre if _camera_view_acre.x >= 0 else center_acre
 	var eff_radius := maxi(radius, _camera_view_radius) if _camera_view_acre.x >= 0 else maxi(1, radius)
-	if not force and eff_acre == _last_center_acre and eff_radius == _last_center_radius:
-		return
-	_last_center_acre = eff_acre
-	_last_center_radius = eff_radius
-	var wanted: Dictionary = {}
-	for pid_k in tile_map.placement_ids_in_window(eff_acre, eff_radius):
-		var p: Dictionary = tile_map.placements[pid_k] as Dictionary
-		var cx := int(p.get("cx", 0))
-		var cz := int(p.get("cz", 0))
-		var pid := String(pid_k)
-		var pk_now := String(p.get("kind", ""))
-		if pk_now in ["bridge_furniture", "incline_furniture"]:
-			continue
-		var hs_now := int(p.get("house_stage", 0))
-		var rc_now := String(p.get("roof_color", ""))
-		var bp_rev_now := int(p.get("blueprint_rev", 0))
-		var uc_now := 1 if bool(p.get("under_construction", false)) else 0
-		var hs_style_now := int(p.get("house_style_idx", p.get("style_idx", 0)))
-		var on_plaza_now := 1 if bool(p.get("on_plaza", false)) else 0
-		var bp_sig := "%d|%d|%d|%d|%d|%d|%d|%d" % [bp_rev_now, uc_now, cx, cz, int(p.get("w", 1)), int(p.get("h", 1)), hs_style_now, on_plaza_now]
-		var cs_vis := String((_villagers_ref.get("campsite") as Dictionary).get("visitor_id", "")) if (pk_now == "campsite" and _villagers_ref != null) else ""
-		var m_d: Dictionary = p.get("meta", {}) as Dictionary if (p.get("meta") is Dictionary) else {}
-		var pl_d: Dictionary = m_d.get("planted", {}) as Dictionary if (m_d.get("planted") is Dictionary) else {}
-		var m7_sig := "%s|%s|%d|%d|%d|%d|%d|%s|%d|%d|%d|%d|%d|%s|%d|%d|%d|%s|%s|%s|%s|%s" % [
-			String(p.get("item_id", "")),
-			String(p.get("fruit_id", "")),
-			int(m_d.get("stage", 3)),
-			1 if bool(m_d.get("watered_today", false)) else 0,
-			1 if bool(m_d.get("watered", false)) else 0,
-			int(m_d.get("yield_count", 1)),
-			1 if bool(m_d.get("gold_primed", false)) else 0,
-			String(m_d.get("produce_id", "")),
-			int(p.get("rot", 0)),
-			cx,
-			cz,
-			int(p.get("w", 1)),
-			int(p.get("h", 1)),
-			String(p.get("variant", "")),
-			1 if bool(m_d.get("wilted", false)) else 0,
-			1 if bool(m_d.get("lush", false)) else 0,
-			1 if bool(m_d.get("mulched", false)) else 0,
-			String(pl_d.get("item_id", "")),
-			String(m_d.get("crop_type", "")),
-			String(m_d.get("species", "")),
-			String(m_d.get("color", "")),
-			_compute_extra_prop_meta_sig(m_d),
-		]
-		if pk_now == "fence":
-			m7_sig += str(Landscape.connections(tile_map, Vector2i(cx, cz), p.item_id), m_d.get("gate_mode", ""), _current_season_id)
-		if p.has("growth_stage"):
-			m7_sig += str(p.growth_stage, _current_season_id)
-		if m_d.has("host_pid"):
-			m7_sig += str(m_d, tile_map.placements.get(m_d.host_pid, {}).get("rot", 0))
-		if m_d.has("design_id") and _designs_ref != null:
-			m7_sig += str(_designs_ref.get_slot_by_id(m_d.design_id).hash())
-		wanted[pid] = true
-		var need_spawn := (not _prop_nodes.has(pid)) or (not is_instance_valid(_prop_nodes[pid]))
-		if not need_spawn:
-			var cur_n: Node3D = _prop_nodes[pid] as Node3D
-			if String(cur_n.get_meta("prop_kind", "")) != pk_now or int(cur_n.get_meta("house_stage", 0)) != hs_now or String(cur_n.get_meta("roof_color", "")) != rc_now or String(cur_n.get_meta("bp_sig", "")) != bp_sig or String(cur_n.get_meta("cs_vis", "")) != cs_vis or String(cur_n.get_meta("m7_visual_sig", "")) != m7_sig:
-				cur_n.visible = false
-				if cur_n.get_parent() != null:
-					cur_n.get_parent().remove_child(cur_n)
-				cur_n.queue_free()
-				_prop_nodes.erase(pid)
-				_unregister_prop_hotlists(pid)
-				need_spawn = true
-		if need_spawn:
-			var node := _spawn_prop_node(p)
-			if node != null:
-				if p.has("growth_stage"):
-					node.scale *= float([0.35, 0.58, 0.80, 1.0][clampi(int(p.growth_stage), 1, 4) - 1])
-				node.set_meta("placement_id", pid)
-				node.set_meta("prop_kind", pk_now)
-				node.set_meta("house_stage", hs_now)
-				node.set_meta("roof_color", rc_now)
-				node.set_meta("bp_sig", bp_sig)
-				node.set_meta("cs_vis", cs_vis)
-				node.set_meta("m7_visual_sig", m7_sig)
-				if not hidden_edit_pid.is_empty() and pid == hidden_edit_pid:
-					node.visible = false
-				_props_root.add_child(node)
-				_prop_nodes[pid] = node
-				_register_prop_hotlists(pid, node)
-				_register_subtree_outdoor_lights(node, pid)
-		else:
-			var keep_n: Node3D = _prop_nodes[pid] as Node3D
-			if not hidden_edit_pid.is_empty() and pid == hidden_edit_pid:
-				keep_n.visible = false
-			if pk_now == "fruit_tree" or pk_now == "palm_tree" or (pk_now == "tree" and String(p.get("subtype", "")) == "fruit"):
-				var fc_node := keep_n.find_child("FruitCluster", true, false)
-				if fc_node != null:
-					fc_node.visible = int(p.get("fruit_count", 3)) > 0
+	_queue_prop_window(eff_acre, eff_radius, force)
+	if _stream_pending:
+		_drain_camera_stream(0)
 
-	var to_remove: Array = []
-	for pid_old in _prop_nodes.keys():
-		if not wanted.has(pid_old):
-			to_remove.append(pid_old)
-	for pid_old in to_remove:
-		var n: Node3D = _prop_nodes[pid_old] as Node3D
-		if n != null and is_instance_valid(n):
-			n.queue_free()
-		_prop_nodes.erase(pid_old)
-		_unregister_prop_hotlists(String(pid_old))
-	_sync_acre_ambient_flora(eff_acre, eff_radius)
-	_rebuild_building_footprint_cache()
-	if _mat_ground_ref != null:
-		_sync_ground_tree_bases(_mat_ground_ref, _last_ground_sync_pos)
+
+func _camera_stream_version() -> Array:
+	return [
+		tile_map.get_instance_id(), tile_map.reset_epoch, tile_map.placement_revision,
+		tile_map.terrain_revision, _current_season_id, _m8_sakura_tinted, raining,
+	]
+
+
+func _cancel_camera_stream() -> void:
+	_stream_props.clear()
+	_stream_flora.clear()
+	_stream_retire.clear()
+	_stream_version.clear()
+	_stream_pending = false
+	_stream_refresh = false
+
+
+func _queue_prop_window(center: Vector2i, radius: int, force: bool) -> void:
+	if tile_map == null:
+		return
+	var version := _camera_stream_version()
+	if not force and center == _last_center_acre and radius == _last_center_radius and version == _stream_version:
+		return
+	if _stream_pending:
+		stream_retargets += 1
+	_stream_refresh = force or _stream_refresh or version != _stream_version
+	_stream_version = version
+	_stream_pending = true
+	_stream_started_usec = Time.get_ticks_usec()
+	_last_center_acre = center
+	_last_center_radius = radius
+	_stream_props.clear()
+	_stream_flora.clear()
+	_stream_retire.clear()
+	var wanted := {}
+	var acres: Array[Vector2i] = []
+	for az in range(maxi(0, center.y - radius), mini(IsleTileMapScript.ACRES_Z, center.y + radius + 1)):
+		for ax in range(maxi(0, center.x - radius), mini(IsleTileMapScript.ACRES_X, center.x + radius + 1)):
+			acres.append(Vector2i(ax, az))
+	# pop_back() submits the closest missing placements first, retaining overlap on reversals.
+	acres.sort_custom(func(a: Vector2i, b: Vector2i) -> bool: return a.distance_squared_to(center) > b.distance_squared_to(center))
+	for acre in acres:
+		for pid: String in tile_map.placement_ids_in_acre(acre):
+			wanted[pid] = true
+			if _stream_refresh or not _prop_nodes.has(pid) or not is_instance_valid(_prop_nodes[pid]):
+				_stream_props.append(pid)
+		if catalog != null and (_stream_refresh or not _acre_flora_nodes.has(acre)):
+			_stream_flora.append(acre)
+	for pid: String in _prop_nodes:
+		if not wanted.has(pid):
+			_stream_retire.append(pid)
+
+
+func step_camera_stream(budget_usec: int = CAMERA_STREAM_BUDGET_USEC) -> bool:
+	if not _stream_pending:
+		return false
+	if tile_map == null or tile_map.get_instance_id() != _stream_version[0] or tile_map.reset_epoch != _stream_version[1]:
+		_cancel_camera_stream()
+		return false
+	var start := Time.get_ticks_usec()
+	if _camera_stream_version() != _stream_version:
+		_queue_prop_window(_last_center_acre, _last_center_radius, true)
+	_drain_camera_stream(start + maxi(1, budget_usec))
+	stream_last_slice_usec = Time.get_ticks_usec() - start
+	stream_max_slice_usec = maxi(stream_max_slice_usec, stream_last_slice_usec)
+	stream_total_slices += 1
+	return true
+
+
+func get_camera_stream_stats() -> Dictionary:
+	return {
+		"pending": _stream_pending, "placements": _stream_props.size(),
+		"flora": _stream_flora.size(), "retiring": _stream_retire.size(),
+		"age_usec": Time.get_ticks_usec() - _stream_started_usec if _stream_pending else 0,
+		"last_usec": stream_last_slice_usec, "max_usec": stream_max_slice_usec,
+		"slices": stream_total_slices, "retargets": stream_retargets,
+	}
+
+
+func _drain_camera_stream(deadline: int) -> void:
+	while _stream_pending:
+		if not _stream_props.is_empty():
+			_sync_one_prop(_stream_props.pop_back())
+		elif not _stream_flora.is_empty():
+			_sync_flora_holder(_stream_flora.pop_back())
+		elif not _stream_retire.is_empty():
+			_remove_prop(_stream_retire.pop_back())
+		else:
+			_prune_flora_holders(_last_center_acre, _last_center_radius)
+			if _stream_refresh:
+				_rebuild_building_footprint_cache()
+				if _mat_ground_ref != null:
+					_sync_ground_tree_bases(_mat_ground_ref, _last_ground_sync_pos)
+			_sync_outdoor_chemistry(_last_center_acre, _last_center_radius)
+			_stream_refresh = false
+			_stream_pending = false
+		if deadline > 0 and Time.get_ticks_usec() >= deadline:
+			break
+
+
+func _remove_prop(pid: String) -> void:
+	var n := _prop_nodes.get(pid) as Node3D
+	if is_instance_valid(n):
+		n.queue_free()
+	_prop_nodes.erase(pid)
+	_unregister_prop_hotlists(pid)
+
+
+func _sync_one_prop(pid: String) -> void:
+	var p: Dictionary = tile_map.placements[pid] as Dictionary
+	var cx := int(p.get("cx", 0))
+	var cz := int(p.get("cz", 0))
+	var pk_now := String(p.get("kind", ""))
+	if pk_now in ["bridge_furniture", "incline_furniture"]:
+		_remove_prop(pid)
+		return
+	var hs_now := int(p.get("house_stage", 0))
+	var rc_now := String(p.get("roof_color", ""))
+	var bp_rev_now := int(p.get("blueprint_rev", 0))
+	var uc_now := 1 if bool(p.get("under_construction", false)) else 0
+	var hs_style_now := int(p.get("house_style_idx", p.get("style_idx", 0)))
+	var on_plaza_now := 1 if bool(p.get("on_plaza", false)) else 0
+	var bp_sig := "%d|%d|%d|%d|%d|%d|%d|%d" % [bp_rev_now, uc_now, cx, cz, int(p.get("w", 1)), int(p.get("h", 1)), hs_style_now, on_plaza_now]
+	var cs_vis := String((_villagers_ref.get("campsite") as Dictionary).get("visitor_id", "")) if (pk_now == "campsite" and _villagers_ref != null) else ""
+	var m_d: Dictionary = p.get("meta", {}) as Dictionary if (p.get("meta") is Dictionary) else {}
+	var pl_d: Dictionary = m_d.get("planted", {}) as Dictionary if (m_d.get("planted") is Dictionary) else {}
+	var m7_sig := "%s|%s|%d|%d|%d|%d|%d|%s|%d|%d|%d|%d|%d|%s|%d|%d|%d|%s|%s|%s|%s|%s" % [
+		String(p.get("item_id", "")),
+		String(p.get("fruit_id", "")),
+		int(m_d.get("stage", 3)),
+		1 if bool(m_d.get("watered_today", false)) else 0,
+		1 if bool(m_d.get("watered", false)) else 0,
+		int(m_d.get("yield_count", 1)),
+		1 if bool(m_d.get("gold_primed", false)) else 0,
+		String(m_d.get("produce_id", "")),
+		int(p.get("rot", 0)),
+		cx,
+		cz,
+		int(p.get("w", 1)),
+		int(p.get("h", 1)),
+		String(p.get("variant", "")),
+		1 if bool(m_d.get("wilted", false)) else 0,
+		1 if bool(m_d.get("lush", false)) else 0,
+		1 if bool(m_d.get("mulched", false)) else 0,
+		String(pl_d.get("item_id", "")),
+		String(m_d.get("crop_type", "")),
+		String(m_d.get("species", "")),
+		String(m_d.get("color", "")),
+		_compute_extra_prop_meta_sig(m_d),
+	]
+	if pk_now == "fence":
+		m7_sig += str(Landscape.connections(tile_map, Vector2i(cx, cz), p.item_id), m_d.get("gate_mode", ""), _current_season_id)
+	if p.has("growth_stage"):
+		m7_sig += str(p.growth_stage, _current_season_id)
+	if m_d.has("host_pid"):
+		m7_sig += str(m_d, tile_map.placements.get(m_d.host_pid, {}).get("rot", 0))
+	if m_d.has("design_id") and _designs_ref != null:
+		m7_sig += str(_designs_ref.get_slot_by_id(m_d.design_id).hash())
+	var need_spawn := (not _prop_nodes.has(pid)) or (not is_instance_valid(_prop_nodes[pid]))
+	if not need_spawn:
+		var cur_n: Node3D = _prop_nodes[pid] as Node3D
+		if String(cur_n.get_meta("prop_kind", "")) != pk_now or int(cur_n.get_meta("house_stage", 0)) != hs_now or String(cur_n.get_meta("roof_color", "")) != rc_now or String(cur_n.get_meta("bp_sig", "")) != bp_sig or String(cur_n.get_meta("cs_vis", "")) != cs_vis or String(cur_n.get_meta("m7_visual_sig", "")) != m7_sig:
+			cur_n.visible = false
+			if cur_n.get_parent() != null:
+				cur_n.get_parent().remove_child(cur_n)
+			cur_n.queue_free()
+			_prop_nodes.erase(pid)
+			_unregister_prop_hotlists(pid)
+			need_spawn = true
+	if need_spawn:
+		var node := _spawn_prop_node(p)
+		if node != null:
+			if p.has("growth_stage"):
+				node.scale *= float([0.35, 0.58, 0.80, 1.0][clampi(int(p.growth_stage), 1, 4) - 1])
+			node.set_meta("placement_id", pid)
+			node.set_meta("prop_kind", pk_now)
+			node.set_meta("house_stage", hs_now)
+			node.set_meta("roof_color", rc_now)
+			node.set_meta("bp_sig", bp_sig)
+			node.set_meta("cs_vis", cs_vis)
+			node.set_meta("m7_visual_sig", m7_sig)
+			if not hidden_edit_pid.is_empty() and pid == hidden_edit_pid:
+				node.visible = false
+			_props_root.add_child(node)
+			_prop_nodes[pid] = node
+			_register_prop_hotlists(pid, node)
+			_register_subtree_outdoor_lights(node, pid)
+	else:
+		var keep_n: Node3D = _prop_nodes[pid] as Node3D
+		if not hidden_edit_pid.is_empty() and pid == hidden_edit_pid:
+			keep_n.visible = false
+		if pk_now == "fruit_tree" or pk_now == "palm_tree" or (pk_now == "tree" and String(p.get("subtype", "")) == "fruit"):
+			var fc_node := keep_n.find_child("FruitCluster", true, false)
+			if fc_node != null:
+				fc_node.visible = int(p.get("fruit_count", 3)) > 0
+
+
+func _sync_outdoor_chemistry(eff_acre: Vector2i, eff_radius: int) -> void:
 	if (_context_chemistry == null or not is_instance_valid(_context_chemistry)) and not tile_map.placements.is_empty():
 		_context_chemistry = ContextChemistryScript.new()
 		_context_chemistry.name = "IsleContextChemistry"
@@ -3909,7 +4017,7 @@ func sync_active_props(center_acre: Vector2i, radius: int = 1, force: bool = fal
 			eff_radius,
 			tile_map.terrain_revision,
 			tile_map.nav_revision,
-			tile_map.placements.size(),
+			tile_map.placement_revision,
 		]
 		chem_sig += str(raining)
 		if chem_sig != _last_chemistry_sig:
@@ -4101,48 +4209,44 @@ static func query_ambient_flora_at_cell(
 	return flora_map.get(cell_idx, {}) as Dictionary
 
 
-func _sync_acre_ambient_flora(center_acre: Vector2i, radius: int) -> void:
-	## Deterministically scatters subtle MaiValley waterside reeds & wildflowers (NEVER on paths!).
-	## Invalidates cached acres on terrain/nav/season/cleared-flora changes and honors zero-shift placed < 14 quota.
-	if tile_map == null or _flora_root == null or catalog == null:
-		return
-	var want_acres: Dictionary = {}
-	for az in range(maxi(0, center_acre.y - radius), mini(IsleTileMapScript.ACRES_Z, center_acre.y + radius + 1)):
-		for ax in range(maxi(0, center_acre.x - radius), mini(IsleTileMapScript.ACRES_X, center_acre.x + radius + 1)):
-			var key := Vector2i(ax, az)
-			want_acres[key] = true
-			# Both acre revisions include a one-cell border for cliff and water neighbors.
-			var i := az * IsleTileMapScript.ACRES_X + ax
-			var flora_rev_sig := [
-				tile_map.get_instance_id(), tile_map.reset_epoch, tile_map.placement_index_epoch,
-				tile_map._acre_nav_revs[i], tile_map._acre_sem_revs[i],
-				_current_season_id, _cleared_flora_by_acre.get(key, {}),
-			]
-			if _acre_flora_nodes.has(key) and is_instance_valid(_acre_flora_nodes[key]):
-				var ex_h := _acre_flora_nodes[key] as Node3D
-				if ex_h.get_meta("flora_sig") == flora_rev_sig:
-					continue
-				ex_h.queue_free()
-				_acre_flora_nodes.erase(key)
-			var holder := Node3D.new()
-			holder.name = "FloraAcre_%d_%d" % [ax, az]
-			holder.set_meta("flora_sig", flora_rev_sig)
-			_flora_root.add_child(holder)
-			var flora_entries := collect_acre_ambient_flora(tile_map, ax, az, _current_season_id, _cleared_ambient_flora_ref)
-			for f_v in flora_entries.values():
-				var fd := f_v as Dictionary
-				_add_catalog_piece(
-					holder,
-					String(fd["flora_id"]),
-					fd["pos"] as Vector3,
-					float(fd["rot_deg"]),
-					fd["scale"] as Vector3,
-					String(fd["variant"])
-				)
-			_acre_flora_nodes[key] = holder
+func _sync_flora_holder(key: Vector2i) -> void:
+	var ax := key.x
+	var az := key.y
+	# Both acre revisions include a one-cell border for cliff and water neighbors.
+	var i := az * IsleTileMapScript.ACRES_X + ax
+	var flora_rev_sig := [
+		tile_map.get_instance_id(), tile_map.reset_epoch, tile_map.placement_index_epoch,
+		tile_map._acre_nav_revs[i], tile_map._acre_sem_revs[i],
+		_current_season_id, _cleared_flora_by_acre.get(key, {}),
+	]
+	if _acre_flora_nodes.has(key) and is_instance_valid(_acre_flora_nodes[key]):
+		var ex_h := _acre_flora_nodes[key] as Node3D
+		if ex_h.get_meta("flora_sig") == flora_rev_sig:
+			return
+		ex_h.queue_free()
+		_acre_flora_nodes.erase(key)
+	var holder := Node3D.new()
+	holder.name = "FloraAcre_%d_%d" % [ax, az]
+	holder.set_meta("flora_sig", flora_rev_sig)
+	_flora_root.add_child(holder)
+	var flora_entries := collect_acre_ambient_flora(tile_map, ax, az, _current_season_id, _cleared_ambient_flora_ref)
+	for f_v in flora_entries.values():
+		var fd := f_v as Dictionary
+		_add_catalog_piece(
+			holder,
+			String(fd["flora_id"]),
+			fd["pos"] as Vector3,
+			float(fd["rot_deg"]),
+			fd["scale"] as Vector3,
+			String(fd["variant"])
+		)
+	_acre_flora_nodes[key] = holder
+
+
+func _prune_flora_holders(center: Vector2i, radius: int) -> void:
 	var stale: Array = []
-	for ak in _acre_flora_nodes.keys():
-		if not want_acres.has(ak):
+	for ak: Vector2i in _acre_flora_nodes:
+		if absi(ak.x - center.x) > radius or absi(ak.y - center.y) > radius:
 			stale.append(ak)
 	for ak in stale:
 		var fn: Node3D = _acre_flora_nodes[ak] as Node3D

@@ -139,6 +139,29 @@ func _run() -> void:
 	props.set_camera_view_acre(far_acre, 2, false)
 	_assert(props._last_center_radius == 2 and props._prop_nodes.size() >= cnt_r1, "Zoom-out radius 1->2 widens active props cleanly (%d -> %d)" % [cnt_r1, props._prop_nodes.size()])
 
+	# Interrupt a cold pan, reverse and ensure overlapping nodes keep their identities.
+	var mounted := props._prop_nodes.duplicate()
+	props.request_camera_stream(cam_acre, 2)
+	_assert(props.step_camera_stream(1) and props.get_camera_stream_stats().pending, "A one-microsecond slice leaves unfinished props queued")
+	props.request_camera_stream(far_acre, 2)
+	_drain_stream(props)
+	_assert(mounted == props._prop_nodes and props.stream_retargets == 1, "Reverse cancels stale props and retains the previous window")
+	props.set_camera_view_acre(cam_acre, 1, true)
+	props.request_camera_stream(far_acre, 2)
+	props.step_camera_stream(1)
+	tm.set_path(85, 75, IsleTileMapScript.PathKind.SAND if tm.get_path(85, 75) == 0 else 0)
+	_drain_stream(props)
+	var streamed := props._prop_nodes.duplicate()
+	var streamed_flora := props._acre_flora_nodes.duplicate()
+	props.sync_active_props(far_acre, 2, true)
+	_assert(props.stream_retargets == 2 and streamed == props._prop_nodes and streamed_flora == props._acre_flora_nodes, "A mid-stream edit restarts work and converges to the synchronous window")
+	_assert(streamed.size() == mounted.size() and streamed_flora.size() == 16, "A cold teleport populates the full clipped window")
+	props.request_camera_stream(cam_acre, 1)
+	props.tile_map = lake_tm
+	_assert(not props.step_camera_stream() and not props.get_camera_stream_stats().pending, "A map switch discards unfinished prop jobs")
+	props.tile_map = tm
+	props.set_camera_view_acre(far_acre, 2, true)
+
 	# Edits invalidate the affected acre and, at a border, the adjacent acre.
 	var before_edit := props._acre_flora_nodes.duplicate()
 	for cx in range(81, 89):
@@ -220,3 +243,10 @@ func _changed_flora_acres(before: Dictionary, props: IsleWorldPropsScript) -> Ar
 		if before[acre] != props._acre_flora_nodes[acre]:
 			changed.append(acre)
 	return changed
+
+
+func _drain_stream(props: IsleWorldPropsScript) -> void:
+	for step in 1024:
+		if not props.step_camera_stream(50):
+			return
+	_assert(false, "Camera queue did not drain: %s" % props.get_camera_stream_stats())

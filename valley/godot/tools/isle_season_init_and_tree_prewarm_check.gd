@@ -542,6 +542,11 @@ func _test_item3_island_tree_prewarm_and_budget_sharing() -> void:
 		"crossed=%s ready_before_cross=%s sync_new_tree=%d" % [str(crossed_23), str(palm_hits_before_cross), sync_new_tree_meshes_on_cross]
 	)
 
+	# Finish streaming the new camera window before resetting caches for the cooldown test.
+	for _i in 256:
+		if not wp.step_camera_stream():
+			break
+	_assert(not wp.get_camera_stream_stats().pending, "3A.5b Visible prop jobs finish before resetting warmup caches")
 	# Verify terrain heavy-chunk cooldown strictly blocks tree prewarm in kernel._process!
 	IsleTree3D.clear_cache()
 	IslePlant3D.clear_cache()

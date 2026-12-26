@@ -570,6 +570,9 @@ def main() -> int:
             seq += 1
             _check(bool(ack_rec.get("ready")) and mock.ws_connect_count > prev_wc, f"1.12 WS recovered automatically after server drop ({ack_rec})", counters)
 
+            # Record the connected event before deliberately expiring the login.
+            connected = _send_control(ctrl_path, seq, {"op": "record_moment", "entry_id": 12345}, proc)
+            seq += 1
             mock.close_ws_with_code(4001, "expired")
             ack_lr = _send_control(ctrl_path, seq, {"op": "wait_login_required"}, proc)
             seq += 1
@@ -600,12 +603,16 @@ def main() -> int:
             _check(bool(st_kern.get("hero_local")) and not bool(st_kern.get("clover_online")), f"2.3 Read-only bridge left hero_life autonomous & zero lease ({st_kern})", counters)
 
             # Exercise the real event schema, including cursor advancement and deduplication.
-            _send_control(ctrl_path, seq, {"op": "record_moment"}, proc)
+            offline = _send_control(ctrl_path, seq, {"op": "record_moment", "entry_id": 12346}, proc)
             seq += 1
             page = bridge.poll_proactive_moments()
             moments = page.get("moments", [])
-            _check(any(m["payload"].get("entry_id") == 12345 and m["event_id"] > 0 for m in moments),
+            _check(connected.get("connected") is True and connected.get("added") == 1
+                   and any(m["payload"].get("entry_id") == 12345 and m["event_id"] > 0 for m in moments),
                    "Real island moment delivered through the live gateway", counters)
+            _check(offline.get("connected") is False and offline.get("added") == 0
+                   and not any(m["payload"].get("entry_id") == 12346 for m in moments),
+                   "Expired connection with no active Agent suppresses proactive moments", counters)
             again = bridge.poll_proactive_moments(page["next_cursor"])
             _check(again.get("moments") == [] and page["next_cursor"] > 0,
                    "Gateway cursor prevents duplicate sharing", counters)

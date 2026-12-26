@@ -293,8 +293,13 @@ func _run() -> void:
 						k.autonomy.claim("starter_uchi", "agent", "test_host")
 						print("E2E_ACK " + JSON.stringify({"seq": seq, "op": op}))
 					elif op == "record_moment":
-						comp._emit_proactive_moment({"entry_id": 12345, "kind": "fish", "text": "测试鱼获"})
-						print("E2E_ACK " + JSON.stringify({"seq": seq, "op": op}))
+						var connected: bool = comp.has_live_agent_connection()
+						var before: int = comp.get_messages().size()
+						comp._emit_proactive_moment({"entry_id": int(cd["entry_id"]), "kind": "fish", "text": "测试鱼获"})
+						print("E2E_ACK " + JSON.stringify({
+							"seq": seq, "op": op, "connected": connected,
+							"added": comp.get_messages().size() - before,
+						}))
 					elif op == "wait_ready":
 						var prev_cid := String(cd.get("prev_conn_id", ""))
 						var ok_r := await _wait_until(func() -> bool:

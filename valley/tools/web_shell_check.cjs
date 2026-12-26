@@ -71,5 +71,45 @@ async function check() {
     assert.deepEqual(valid.calls, ['chunks-manifest.json', 'start', entry.parts[0].path]);
     const plain = await boot({config: {requiredChunkFiles: []}});
     assert.deepEqual(plain.calls, ['start', 'index.pck']);
+
+    // Completion can arrive in either order. No timer can replace a successful signal.
+    const slow = valid.window;
+    valid.timers.forEach(cb => cb());
+    assert.equal(slow._mvEngineStarted, true);
+    assert.equal(slow._mvFirstFrameReady, false);
+    assert.equal(slow._mvReady, false);
+    slow._mvNotifyFirstFrame();
+    assert.equal(slow._mvReady, false);
+    slow._mvNotifyInputReady();
+    assert.equal(slow._mvReady, true);
+    assert.ok(valid.elements['mv-loader'].classList.has('is-hidden'));
+
+    const broken = await boot({start(w, opts) {
+        w._mvBootFailed('missing_module');
+        opts.onProgress(500, 500);
+        w._mvNotifyFirstFrame();
+        w._mvNotifyInputReady();
+    }});
+    failed(broken, /missing_module/);
+    assert.equal(broken.elements['mv-status-text'].textContent, '未能启动麦麦谷');
+    assert.equal(broken.window._mvFirstFrameReady, false);
+    assert.equal(broken.window._mvInputReady, false);
+    broken.elements['mv-retry-btn'].click();
+    assert.equal(broken.calls.at(-1), 'reload');
+    let finish;
+    const retry = await boot({start(w) {
+        w._mvNotifyFirstFrame();
+        w._mvNotifyInputReady();
+        return new Promise(resolve => { finish = resolve; });
+    }});
+    broken.window._mvNotifyFirstFrame();
+    broken.timers.forEach(cb => cb());
+    assert.equal(retry.window._mvReady, false);
+    finish();
+    await tick();
+    assert.equal(retry.window._mvReady, true);
+    failed(broken, /missing_module/);
+    const rejected = await boot({start() { throw new Error('bad wasm'); }});
+    failed(rejected, /bad wasm/);
 }
 check().catch(err => { console.error(err); process.exitCode = 1; });

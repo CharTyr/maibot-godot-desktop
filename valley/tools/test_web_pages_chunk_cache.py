@@ -141,7 +141,7 @@ class TestWebPagesChunkCache(unittest.TestCase):
 
     def test_browser_save_waits_for_latest_pass_and_reports_failure(self) -> None:
         shell = SHELL_HTML_PATH.read_text(encoding="utf-8")
-        bridge = shell[shell.index("let saveSerial"):shell.index("const missing = Engine.getMissingFeatures")]
+        bridge = shell[shell.index("let saveSerial"):shell.index("async function startGame()")]
         script = """
 const assert = require('node:assert/strict');
 const calls = [], replies = [];

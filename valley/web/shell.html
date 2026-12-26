@@ -790,7 +790,11 @@
 
 	window.MAIVALLEY_CONFIG = Object.assign({}, window.MAIVALLEY_CONFIG || {});
 	window._mvReady = false;
+	window._mvEngineStarted = false;
 	window._mvFirstFrameReady = false;
+	window._mvInputReady = false;
+	window._mvBootError = '';
+	let bootEnded = false;
 
 	const canvas = document.getElementById('canvas');
 	const loaderEl = document.getElementById('mv-loader');
@@ -906,6 +910,7 @@
 	let bestTotal = 0;
 
 	function updateProgress(current, total, stageLabel) {
+		if (bootEnded) return;
 		if (stageLabel && statusTextEl) {
 			statusTextEl.textContent = stageLabel;
 		}
@@ -933,18 +938,9 @@
 		}
 	}
 
-	let lastChunkError = null;
-	let fallbackHideTimer = 0;
-
-	function clearFallbackHideTimer() {
-		if (fallbackHideTimer) {
-			window.clearTimeout(fallbackHideTimer);
-			fallbackHideTimer = 0;
-		}
-	}
-
 	function showError(err) {
-		clearFallbackHideTimer();
+		if (bootEnded) return;
+		bootEnded = true;
 		console.error('[MaiValley Web]', err);
 		let msg = '启动失败，请刷新重试。';
 		if (err instanceof Error && err.message) {
@@ -952,9 +948,7 @@
 		} else if (typeof err === 'string' && err.trim()) {
 			msg = err;
 		}
-		if (lastChunkError && lastChunkError.message && msg.indexOf(lastChunkError.message) === -1) {
-			msg = lastChunkError.message;
-		}
+		window._mvBootError = msg;
 		ledEl.classList.add('is-error');
 		statusTextEl.textContent = '未能启动麦麦谷';
 		if (progressEl) {
@@ -968,10 +962,9 @@
 		if (retrySlotEl) retrySlotEl.classList.add('is-visible');
 	}
 
-	function hideLoader() {
-		clearFallbackHideTimer();
-		if (window._mvReady) return;
-		lastChunkError = null;
+	function finishBootIfReady() {
+		if (bootEnded || !window._mvEngineStarted || !window._mvFirstFrameReady || !window._mvInputReady) return;
+		bootEnded = true;
 		window._mvReady = true;
 		if (!loaderEl) return;
 		loaderEl.classList.add('is-hidden');
@@ -982,11 +975,19 @@
 		}, 240);
 	}
 
-	// Called by `main_valley_v3.gd` on the first rendered frame after `boot_isle_kernel()` completes,
-	// preventing any blank/splash flash between `engine.startGame()` resolving and the startup UI drawing.
+	// Main can signal from inside startGame before its Promise has resolved.
+	window._mvBootFailed = function (reason) {
+		showError('家园初始化失败（' + reason + '）');
+	};
 	window._mvNotifyFirstFrame = function () {
+		if (bootEnded) return;
 		window._mvFirstFrameReady = true;
-		hideLoader();
+		finishBootIfReady();
+	};
+	window._mvNotifyInputReady = function () {
+		if (bootEnded) return;
+		window._mvInputReady = true;
+		finishBootIfReady();
 	};
 
 	// Transparent streaming chunk reassembler for Cloudflare Pages (< 25 MiB per file).
@@ -1130,9 +1131,7 @@
 		const onProgress = typeof opts.onProgress === 'function' ? opts.onProgress : null;
 
 		function failChunk(err) {
-			if (onChunkError) {
-				try { onChunkError(err); } catch (_e) {}
-			}
+			if (onChunkError) onChunkError(err);
 			return err;
 		}
 
@@ -1465,9 +1464,7 @@
 							return createChunkedResponse(relKey, files[relKey], init, input, {
 								fetchFn: nativeFetch,
 								baseUrl: pageBaseUrl,
-								onChunkError: function (err) {
-									lastChunkError = err;
-								},
+								onChunkError: showError,
 								onProgress: wireProgressActive
 									? function (loadedWire) {
 										reportWireProgress(relKey, loadedWire);
@@ -1487,8 +1484,7 @@
 
 	const GODOT_CONFIG = $GODOT_CONFIG;
 	const GODOT_THREADS_ENABLED = $GODOT_THREADS_ENABLED;
-	const engine = new Engine(GODOT_CONFIG);
-	window._mvEngine = engine;
+	let engine;
 	let saveSerial = 0;
 	window._mvSaveSerial = 0;
 	window._mvDurableSerial = 0;
@@ -1608,18 +1604,18 @@
 		});
 	};
 
-	const missing = Engine.getMissingFeatures({
-		threads: GODOT_THREADS_ENABLED,
-	});
-	if (missing.length !== 0) {
-		showError('当前浏览器缺少运行所需特性：\n' + missing.join('、'));
-		return;
-	}
-
-	installChunkInterceptor().then(function () {
+	async function startGame() {
+		if (typeof Engine !== 'function') throw new Error('游戏启动脚本加载失败（index.js）');
+		const missing = Engine.getMissingFeatures({ threads: GODOT_THREADS_ENABLED });
+		if (missing.length !== 0) throw new Error('浏览器缺少运行所需特性 ' + missing.join('、'));
+		await installChunkInterceptor();
+		if (bootEnded) return;
+		engine = new Engine(GODOT_CONFIG);
+		window._mvEngine = engine;
 		updateProgress(0, wireProgressActive ? wireTotalBytes : bestTotal, '正在加载海湾与家园…');
-		return engine.startGame({
+		await engine.startGame({
 			onProgress: function (current, total) {
+				if (bootEnded) return;
 				if (wireProgressActive) {
 					if (wireTotalBytes > 0 && bestLoaded >= wireTotalBytes && statusTextEl) {
 						statusTextEl.textContent = '正在唤醒海湾与选档台…';
@@ -1629,19 +1625,17 @@
 				updateProgress(current, total, '正在下载海湾与家园…');
 			},
 		});
-	}).then(function () {
-		if (window._mvFirstFrameReady) {
-			hideLoader();
-			return;
-		}
-		if (statusTextEl) {
-			statusTextEl.textContent = '正在唤醒海湾与选档台…';
-		}
-		if (progressEl && bestTotal > 0) {
-			progressEl.value = 100;
-		}
-		fallbackHideTimer = window.setTimeout(hideLoader, 4500);
-	}).catch(showError);
+		if (bootEnded) return;
+		window._mvEngineStarted = true;
+		finishBootIfReady();
+		if (bootEnded) return;
+		statusTextEl.textContent = '正在唤醒海湾与选档台…';
+		if (progressEl && bestTotal > 0) progressEl.value = 100;
+		window.setTimeout(function () {
+			if (!bootEnded) retrySlotEl.classList.add('is-visible');
+		}, 15000);
+	}
+	startGame().catch(showError);
 }());
 	</script>
 </body>

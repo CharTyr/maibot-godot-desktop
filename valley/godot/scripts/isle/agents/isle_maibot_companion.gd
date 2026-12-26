@@ -246,8 +246,7 @@ func _load_resident_profile(rid: String) -> void:
 	_screen_read_target = ""
 	_app_read_target = ""
 	_pending_desktop_confirm.clear()
-	_preapproved_screen_ack.clear()
-	_preapproved_screen_expires_sec = 0.0
+	_clear_preapproved_screen()
 	_reading_screen_started_sec = -1.0
 	_invalidate_bg_jobs()
 	_messages.clear()
@@ -1021,7 +1020,8 @@ func _poll_desktop_bg_jobs() -> void:
 
 
 func _clear_preapproved_screen() -> void:
-	_preapproved_screen_ack.clear()
+	# The caller may still own the approved dictionary while sending its one-shot ack.
+	_preapproved_screen_ack = {}
 	_preapproved_screen_expires_sec = 0.0
 
 
@@ -1594,6 +1594,8 @@ func _on_client_command_received(cmd: Dictionary) -> void:
 			return
 		"screen_state":
 			remote_screen_enabled = bool(cmd.get("enabled", false))
+			if not remote_screen_enabled:
+				_clear_preapproved_screen()
 			var next_rd := bool(cmd.get("busy", false)) or bool(cmd.get("reading", false))
 			if next_rd and (not reading_screen or _reading_screen_started_sec < 0.0):
 				_reading_screen_started_sec = _runtime_sec
@@ -1621,7 +1623,10 @@ func _handle_capture_screen_cmd(cmd_id: String) -> void:
 	if not _preapproved_screen_ack.is_empty() and _runtime_sec < _preapproved_screen_expires_sec:
 		var approved := _preapproved_screen_ack
 		_clear_preapproved_screen()
-		client.send_ack(cmd_id, approved)
+		var sent := client.send_ack(cmd_id, approved)
+		print_verbose("[MaiBot] preapproved screen ack sent=%s base64_chars=%d" % [sent, String(approved["base64"]).length()])
+		if not sent:
+			_reset_reading_screen("发送截屏回执失败")
 		return
 	if capture_provider.is_valid() or not async_desktop_caps_enabled or not DesktopCapsScript.can_use_worker_threads():
 		var cap := _capture_for_selected_screen()

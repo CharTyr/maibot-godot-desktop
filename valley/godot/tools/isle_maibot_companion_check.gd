@@ -500,10 +500,11 @@ func _run() -> void:
 		_assert(bool(aud_cf.get("ok", false)), "6.6e Screen confirm overlay layout clean at %s" % str(sz_cf))
 	comp.reject_pending_desktop_confirm()
 	await process_frame
-	_assert(not comp.has_pending_desktop_confirm() and not k.ui_root.desktop_confirm_overlay.is_open and fake_cli.screen_read_requests == 0, "6.6f Rejecting screen confirmation clears overlay cleanly without sending remote request")
+	_assert(not comp.has_pending_desktop_confirm() and not k.ui_root.desktop_confirm_overlay.is_open and fake_cli.screen_read_requests == 0 and comp._preapproved_screen_ack.is_empty() and fake_cli.sent_acks.is_empty(), "6.6f Rejecting screen confirmation clears overlay cleanly without sending remote request")
 
 	# Approving manual screen read caches single-use frame -> remote capture_screen consumes it without second prompt!
 	comp.trigger_screen_read()
+	var approved_png: PackedByteArray = comp.get_pending_desktop_confirm()["png"]
 	var appr_man: Dictionary = comp.approve_pending_desktop_confirm()
 	_assert(bool(appr_man.get("ok", false)) and fake_cli.screen_read_requests == 1, "6.6f2 Approving manual screen preview requests remote screen read")
 	comp._handle_capture_screen_cmd("cmd_preapproved_1")
@@ -514,11 +515,20 @@ func _run() -> void:
 		and String(fake_cli.sent_acks[0].get("error", "")).is_empty(),
 		"6.6f3 Remote capture_screen consumes single-use pre-approved frame without re-prompting"
 	)
-	comp.reading_screen = false
+	var ack_frame: Dictionary = fake_cli.sent_acks[0]["result"]
+	_assert(
+		Marshalls.base64_to_raw(String(ack_frame.get("base64", ""))) == approved_png
+		and not approved_png.is_empty() and captured_screens == [1, 1]
+		and ack_frame.get("width") == 8 and ack_frame.get("height") == 6
+		and ack_frame.get("captured_at") == "2026-12-25T00:00:00Z"
+		and comp._preapproved_screen_ack.is_empty() and comp._preapproved_screen_expires_sec == 0.0,
+		"6.6f4 Acknowledgement retains the exact preview PNG and metadata after one-shot consumption"
+	)
+	comp._reset_reading_screen()
 
 	# Remote capture_screen command timeout auto-cancels pending confirmation & sends timeout error ack
 	comp._handle_capture_screen_cmd("cmd_timeout_probe")
-	_assert(comp.has_pending_desktop_confirm() and String(comp.get_pending_desktop_confirm().get("source", "")) == "remote_cmd", "6.6g Remote capture_screen enters timed confirmation")
+	_assert(captured_screens == [1, 1, 1] and fake_cli.sent_acks.size() == 1 and comp.has_pending_desktop_confirm() and String(comp.get_pending_desktop_confirm().get("source", "")) == "remote_cmd", "6.6g Remote capture_screen enters timed confirmation")
 	comp.tick(20.5)
 	_assert(
 		not comp.has_pending_desktop_confirm()
@@ -527,6 +537,29 @@ func _run() -> void:
 		and String(fake_cli.sent_acks[1].get("error", "")).find("超时") >= 0,
 		"6.6h Remote screen confirmation auto-cancels after 20s timeout with error ack"
 	)
+
+	comp.trigger_screen_read()
+	comp.approve_pending_desktop_confirm()
+	comp.tick(comp.PREAPPROVED_SCREEN_TTL_SEC)
+	comp._handle_capture_screen_cmd("cmd_expired")
+	_assert(comp._preapproved_screen_ack.is_empty() and comp.has_pending_desktop_confirm() and fake_cli.sent_acks.size() == 2, "6.6h1 Expired approval requires a fresh preview")
+	comp.reject_pending_desktop_confirm()
+	_assert(fake_cli.sent_acks.back()["result"] == null and not String(fake_cli.sent_acks.back()["error"]).is_empty(), "6.6h1a Rejecting a remote preview sends only an error")
+
+	comp.trigger_screen_read()
+	comp.approve_pending_desktop_confirm()
+	_assert(not comp._preapproved_screen_ack.is_empty(), "6.6h1b Approved preview awaits a remote request")
+	fake_cli.state = ClientScript.ConnState.DISCONNECTED
+	comp.set_desktop_screen_read(false)
+	comp._handle_capture_screen_cmd("cmd_revoked")
+	_assert(
+		comp._preapproved_screen_ack.is_empty() and comp._preapproved_screen_expires_sec == 0.0
+		and fake_cli.sent_acks.back()["id"] == "cmd_revoked" and fake_cli.sent_acks.back()["result"] == null
+		and not String(fake_cli.sent_acks.back()["error"]).is_empty(),
+		"6.6h1c Revocation discards the approval immediately and denies capture"
+	)
+	comp.set_desktop_screen_read(true)
+	fake_cli.state = ClientScript.ConnState.READY
 
 	# 30s screen-read watchdog resets stuck reading_screen state and reports timeout cleanly
 	var wd_sig := {"reading": true, "err": ""}

@@ -15,8 +15,19 @@ python3 valley/tools/build_web_pages.py
 构建脚本会自动：
 1. 通过 HTTP 206 Range 仅从 Godot `4.7.2-stable` 官方导出模板包中提取约 `~20 MiB` 的 Web 单线程导出模板（`web_nothreads_release.zip` + `web_nothreads_debug.zip` + `version.txt`）到 `.web-build-cache/`；
 2. 临时生成单线程无 COOP/COEP 依赖的 Web 导出配置，构建完成后自动清理 `valley/godot/export_presets.cfg`；
-3. 将 `valley/web-dist/` 中大于 `20 MiB` 的 `index.wasm` / `index.pck` 切分为 `18 MiB` 的 `.part00` / `.part01` ... 并写入 `chunks-manifest.json`（硬断言所有文件 `< 24 MiB`，满足 Cloudflare Pages `25 MiB` 单文件上限），由 `shell.html` 在浏览器侧通过 `ReadableStream` 透明流式重组；
-4. 生成 `maivalley-config.js` 与 Cloudflare Pages `_headers`。
+3. 将 `valley/web-dist/` 中大于 `20 MiB` 的 `index.wasm` / `index.pck` 按内容 SHA-256 短指纹切分为 `18 MiB` 的 `chunks/<filename>.<idx2>.<sha12>.part` 并写入 `chunks-manifest.json`（硬断言所有文件 `< 24 MiB`，满足 Cloudflare Pages `25 MiB` 单文件上限），由 `shell.html` 在浏览器侧通过 `ReadableStream` 透明流式重组并校验字节长度（同时向后兼容旧版 `.partNN` 清单）；
+4. 生成 `maivalley-config.js` 与差异化 Cloudflare Pages `_headers`。
+
+## 内容指纹分片、长期缓存与跨版本平滑切换
+
+- **内容指纹命名**：每个分片按自身字节的 SHA-256 前 12 位命名（`chunks/index.wasm.00.<sha12>.part`、`chunks/index.pck.00.<sha12>.part`），并在 `chunks-manifest.json`（v2）中记录完整文件 `sha256`、`size` 及每片 `path` / `size` / `sha256`。仅更新游戏资源（`.pck`）而引擎（`.wasm`）不变时，所有 `.wasm` 分片文件名与内容 100% 保持不变，浏览器直接命中本地长缓存；变更的 `.pck` 分片立即生成全新指纹名，避免新旧混读。
+- **差异化 `_headers` 缓存**：
+  - `/chunks/*`：`Cache-Control: public, max-age=31536000, immutable`（1 年不可变长缓存）；
+  - `/`、`/index.html`、`/chunks-manifest.json`、`/maivalley-config.js` 及非指纹入口脚本/资源：`Cache-Control: no-cache, must-revalidate`（每次访问立即校验最新清单，再决定复用旧 WASM 分片或拉取新 PCK 分片）；`shell.html` 拉取 `chunks-manifest.json` 时同样显式携带 `cache: "no-cache"`。
+- **保留上一版分片（Zero-Downtime Rollout）**：
+  - 本地复用同一 `--out-dir` 增量构建时默认自动保留上一版清单引用的旧指纹分片，也可通过 `--retain-prev-chunks <prev_dir>` 显式指定上一版产物目录（传入 `--no-retain-prev-chunks` 可关闭）；
+  - 仅保留「当前版 + 上一版」两代分片，并受 `--max-retained-chunks` 上限与全目录单文件 `< 24 MiB` 硬断言约束，下一次发版会自动淘汰更早世代，避免产物无限膨胀；
+  - 若旧标签页跨越两代以上导致分片 404 或字节长度不匹配，`shell.html` 会给出明确的中文版本更新提示并展示「重新加载」按钮。
 
 本地静态预览：
 

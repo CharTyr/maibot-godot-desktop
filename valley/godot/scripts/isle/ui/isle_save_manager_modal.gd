@@ -1217,13 +1217,18 @@ func creation_target() -> String:
 	return ""
 
 
-func queue_slot_transition(request: Callable) -> void:
+func begin_slot_transition() -> bool:
 	if _slot_transition_pending or not is_open:
-		return
+		return false
 	_slot_transition_pending = true
 	_kstate.reset(self)
 	set_feedback("正在切换家园…")
-	_dispatch_slot_transition.call_deferred(request, _open_generation)
+	return true
+
+
+func queue_slot_transition(request: Callable) -> void:
+	if begin_slot_transition():
+		_dispatch_slot_transition.call_deferred(request, _open_generation)
 
 
 func _dispatch_slot_transition(request: Callable, generation: int) -> void:
@@ -1236,6 +1241,10 @@ func _dispatch_slot_transition(request: Callable, generation: int) -> void:
 	if not is_inside_tree() or not is_open or generation != _open_generation:
 		return
 	var result: Dictionary = request.call()
+	finish_slot_transition(result)
+
+
+func finish_slot_transition(result: Dictionary) -> void:
 	if not is_inside_tree():
 		return
 	_slot_transition_pending = false

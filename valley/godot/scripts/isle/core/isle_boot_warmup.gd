@@ -14,6 +14,18 @@ const LEAF_POST_ORDER: Array[String] = [
 	"res://scripts/isle/ui/isle_ui_root.gd",
 ]
 
+# On single-threaded Web, give input a turn between the heavier dependencies.
+# The model forge is also a dependency of world props, so load it first.
+const WEB_FRAME_ORDER: Array[String] = [
+	"res://scripts/isle/world/isle_item_model_forge.gd",
+	"res://scripts/isle/world/isle_terrain_chunks.gd",
+	"res://scripts/isle/agents/isle_ugc_registry.gd",
+	"res://scripts/isle/agents/isle_villager_autonomy.gd",
+	"res://scripts/isle/facilities/isle_home.gd",
+	"res://scripts/isle/activities/isle_rocks_and_dig.gd",
+	"res://scripts/isle/social/isle_home_visit.gd",
+] + LEAF_POST_ORDER
+
 var _pinned: Array = []
 
 

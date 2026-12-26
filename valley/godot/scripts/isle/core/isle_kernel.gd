@@ -683,16 +683,20 @@ func _import_harbor_ephemeral_deferred(d: Dictionary) -> void:
 	_ensure_harbor_excursion().call("import_harbor_ephemeral", d)
 
 
-func boot(p_game: Node, args: PackedStringArray = PackedStringArray(), p_custom_save_root: String = "") -> Dictionary:
+func boot(p_game: Node, args: PackedStringArray = PackedStringArray(), p_custom_save_root: String = "", startup_ui: IsleUiRootScript = null) -> Dictionary:
 	game = p_game
 	_harbor_boot_args = args.duplicate()
 	_cache_host_refs(p_game)
 	_custom_save_root = p_custom_save_root
 	lighting_preview = ValleyLightingPreviewScript.new()
 	db = IsleContentDBScript.new()
-	db.load_all()
+	if not db.load_all():
+		return {"ok": false, "reason": "content_db_load_failed", "errors": db.load_errors}
 	event_bus = IsleEventBusScript.new()
-	save_store = IsleSaveScript.new(p_custom_save_root) if not p_custom_save_root.is_empty() else IsleSaveScript.new()
+	if startup_ui != null:
+		save_store = startup_ui.save_manager_modal.save_store
+	else:
+		save_store = IsleSaveScript.new(p_custom_save_root) if not p_custom_save_root.is_empty() else IsleSaveScript.new()
 	session = IsleSessionScript.new(save_store, event_bus)
 
 	var slot := "slot_1"
@@ -903,9 +907,13 @@ func boot(p_game: Node, args: PackedStringArray = PackedStringArray(), p_custom_
 			var init_lake := false
 			var init_hemi := hemi
 			if _startup_select_mode:
-				var fixed_slots := save_store.list_fixed_slots()
-				IsleSaveManagerModal.stage_preloaded_fixed_slots(save_store, fixed_slots)
-				var preview_slot := IsleSaveManagerModal.pick_preview_slot(fixed_slots)
+				var preview_slot: Dictionary
+				if startup_ui != null:
+					preview_slot = startup_ui.save_manager_modal.get_selected_slot()
+				else:
+					var fixed_slots := save_store.list_fixed_slots()
+					IsleSaveManagerModal.stage_preloaded_fixed_slots(save_store, fixed_slots)
+					preview_slot = IsleSaveManagerModal.pick_preview_slot(fixed_slots)
 				if not preview_slot.is_empty():
 					init_lake = bool(preview_slot.get("is_lake", false))
 					init_hemi = String(preview_slot.get("hemisphere", hemi))
@@ -1060,27 +1068,11 @@ func boot(p_game: Node, args: PackedStringArray = PackedStringArray(), p_custom_
 	_last_miles_claimable_n = nook_miles.count_claimable_total() if nook_miles != null else 0
 	if villagers.manager_only and not villagers.manager_name.is_empty():
 		db.npcs[IsleVillagersScript.MANAGER_ID]["name"] = villagers.manager_name
-	_mount_scene_objects()
-	if villagers.manager_only:
-		camera_rig.set_follow_actor(true)
-	if not _startup_select_mode and session != null and not session.volatile_mode and _has_saved_maibot_config(session.slot_name):
-		_ensure_maibot_companion()
-	_dev_free_wardrobe = _resolve_initial_free_wardrobe(_harbor_boot_args)
-	_install_web_lifecycle_hooks()
-	_mount_ui()
-	if ui_root != null:
-		ui_root.set_free_wardrobe_enabled(_dev_free_wardrobe, false)
-	event_bus.transaction_committed.connect(_on_transaction_committed)
+	if startup_ui != null:
+		return {"preview_pending": true}
+	_mount_world_and_ui(focus_slot_arg, mount_scene_landmarks())
 	if _startup_select_mode:
-		_is_booted = true
-		frame_checkin_harbor_vista(true)
-		ui_root.open_save_manager_startup(save_store, focus_slot_arg)
-		return {
-			"ok": true,
-			"slot": "",
-			"startup_save_select": true,
-			"slot_count": ui_root.save_manager_modal.slots.size() if (ui_root != null and ui_root.save_manager_modal != null) else 0,
-		}
+		return _startup_result()
 	if not disable_gateway_tcp and (resident_port > 0 or (DisplayServer.get_name() != "headless" and not OS.has_feature("web"))):
 		_ensure_resident_gateway().call("start_listening_from_kernel", target_port)
 	if resident_ws_url.is_empty():
@@ -1126,6 +1118,41 @@ func boot(p_game: Node, args: PackedStringArray = PackedStringArray(), p_custom_
 		ui_root.show_toast("主存档异常，已以只读模式打开备份")
 
 	return {"ok": true, "slot": slot, "seed": session.world_seed, "layout_id": tile_map.layout_id, "phase": onboarding.phase, "migrated_from": int(open_res.get("migrated_from", 0))}
+
+
+func finish_startup_preview(startup_ui: IsleUiRootScript, visuals: Dictionary) -> Dictionary:
+	if not _startup_select_mode or _is_booted or _shutdown_done:
+		return {"ok": false, "reason": "invalid_startup_preview"}
+	_mount_world_and_ui("", visuals, startup_ui)
+	return _startup_result()
+
+
+func _startup_result() -> Dictionary:
+	return {"ok": true, "slot": "", "startup_save_select": true, "slot_count": ui_root.save_manager_modal.slots.size()}
+
+
+func _mount_world_and_ui(focus_slot_arg: String, visuals: Dictionary, startup_ui: IsleUiRootScript = null) -> void:
+	_mount_scene_objects(visuals)
+	if villagers.manager_only:
+		camera_rig.set_follow_actor(true)
+	if not _startup_select_mode and session != null and not session.volatile_mode and _has_saved_maibot_config(session.slot_name):
+		_ensure_maibot_companion()
+	_dev_free_wardrobe = _resolve_initial_free_wardrobe(_harbor_boot_args)
+	_install_web_lifecycle_hooks()
+	_mount_ui(startup_ui)
+	if ui_root != null:
+		ui_root.set_free_wardrobe_enabled(_dev_free_wardrobe, false)
+	event_bus.transaction_committed.connect(_on_transaction_committed)
+	event_bus.transaction_applied.connect(func(_op: String, _rev: int, _persisted: bool):
+		if home_visit.mode == HomeVisit.HOST:
+			home_visit._dirty = true)
+	if _startup_select_mode:
+		_is_booted = true
+		frame_checkin_harbor_vista(true)
+		if startup_ui == null:
+			ui_root.open_save_manager_startup(save_store, focus_slot_arg)
+		else:
+			ui_root.save_manager_modal._emit_selected_biome_preview()
 
 
 func _validate_cross_module_consistency() -> String:
@@ -1521,7 +1548,7 @@ func check_and_apply_day_rollover(is_offline_boot: bool = false) -> Dictionary:
 	return res
 
 
-func _mount_scene_objects() -> void:
+func mount_scene_landmarks() -> Dictionary:
 	var sub_vp: SubViewport = game.get("sub_viewport") as SubViewport if game != null else null
 	var loader: ValleySceneLoader = game.get("scene_loader") as ValleySceneLoader if game != null else null
 	var cat: ValleyCatalog = game.get("catalog") as ValleyCatalog if game != null else null
@@ -1595,7 +1622,14 @@ func _mount_scene_objects() -> void:
 	world_props.sync_m5_world_effects(diving, designs, ugc_registry)
 	# The plaza easel is a runtime obstacle installed after the initial nav build.
 	tile_nav._ensure_synced()
+	return init_vis
 
+
+func _mount_scene_objects(init_vis: Dictionary) -> void:
+	var loader: ValleySceneLoader = game.get("scene_loader") as ValleySceneLoader if game != null else null
+	var cat: ValleyCatalog = game.get("catalog") as ValleyCatalog if game != null else null
+	var init_season := String(init_vis["season_id"])
+	var init_sakura := bool(init_vis["sakura_tinted"])
 	var is_vista_boot := _startup_select_mode or (onboarding != null and onboarding.phase == IsleOnboardingScript.PHASE_CHECKIN)
 	var spawn_c := _get_initial_spawn_cell()
 	var init_acre := IsleTileMapScript.cell_to_acre(spawn_c.x, spawn_c.y)
@@ -2013,16 +2047,19 @@ func _water_partner_garden(cell: Vector2i) -> bool:
 	return result.ok
 
 
-func _mount_ui() -> void:
+func _mount_ui(startup_ui: IsleUiRootScript = null) -> void:
 	var cat: ValleyCatalog = game.get("catalog") as ValleyCatalog if game != null else null
 	thumb_baker = IsleItemThumbBakerScript.new()
 	thumb_baker.name = "IsleItemThumbBaker"
 	add_child(thumb_baker)
 	thumb_baker.setup(db, cat)
 
-	ui_root = IsleUiRootScript.new()
-	ui_root.name = "IsleUiRoot"
-	add_child(ui_root)
+	if startup_ui != null:
+		ui_root = startup_ui
+	else:
+		ui_root = IsleUiRootScript.new()
+		ui_root.name = "IsleUiRoot"
+		add_child(ui_root)
 	ui_root.setup_all(db, tile_map, clock, stamina, nook_miles, onboarding, pockets, wallet, session.world_seed, get_player_cell, thumb_baker)
 	ui_root._ctx["ugc_registry"] = ugc_registry
 	ui_root.setup_m2(db, pockets, clock, tool_ring, diy, critterpedia, thumb_baker, cat)

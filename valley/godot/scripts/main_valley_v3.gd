@@ -36,6 +36,10 @@ var _dev_solar_pinned: bool = false
 var _dev_mode_explicit: bool = false
 var _error_overlay: Control = null
 var _web_first_frame_ticks: int = 0
+var _startup_ui: CanvasLayer
+var _startup_choice: Callable
+var _choice_needs_draw := false
+var _kernel_script: Script
 
 var sub_viewport: SubViewport
 var upscaler_rect: TextureRect
@@ -127,6 +131,174 @@ func _ready() -> void:
 	var u_args_init := OS.get_cmdline_user_args()
 	_detect_dev_mode_flags(u_args_init)
 
+	isle_mode_active = true
+	_isle_base_args = _extract_reusable_isle_args(u_args_init)
+	var launch_args := u_args_init.duplicate()
+	if _should_open_startup_save_select(u_args_init) and not ("--isle-save-select" in launch_args):
+		launch_args.append("--isle-save-select")
+	if _use_staged_selector(launch_args):
+		_start_with_selector(launch_args)
+		return
+	_build_world_host()
+	var boot_res := boot_isle_kernel(launch_args, _isle_custom_save_root)
+	if not bool(boot_res.get("ok", false)):
+		_report_boot_failure(boot_res)
+		return
+	_apply_saved_audio_settings()
+	sync_viewport_aspect()
+	_schedule_web_first_frame_notify()
+
+
+func _use_staged_selector(args: PackedStringArray) -> bool:
+	if not OS.has_feature("web") or "--isle-save-select" not in args:
+		return false
+	for arg in args:
+		if arg.begins_with("--isle-slot=") or arg in ["--no-startup-save-select", "--isle-from-save-select"]:
+			return false
+	return true
+
+
+func _start_with_selector(args: PackedStringArray) -> void:
+	# Mount the actual save controls first. They keep their viewport, focus, import
+	# callbacks and validated summaries while the island is assembled behind them.
+	_sync_root_content_scale()
+	_apply_saved_audio_settings()
+	var ui_sc := load("res://scripts/isle/ui/isle_ui_root.gd") as Script
+	if ui_sc == null or not ui_sc.can_instantiate():
+		_report_boot_failure({"reason": "selector_load_failed"})
+		return
+	var save_sc := load("res://scripts/isle/core/isle_save.gd") as Script
+	if save_sc == null or not save_sc.can_instantiate():
+		_report_boot_failure({"reason": "save_store_load_failed"})
+		return
+	var store = save_sc.new(_isle_custom_save_root) if not _isle_custom_save_root.is_empty() else save_sc.new()
+	var focus_slot := ""
+	for arg in args:
+		if arg.begins_with("--isle-focus-slot="):
+			focus_slot = arg.trim_prefix("--isle-focus-slot=")
+	_startup_ui = ui_sc.new()
+	_startup_ui.name = "IsleUiRoot"
+	add_child(_startup_ui)
+	_startup_ui.save_create_new_slot_requested.connect(_choose_new_slot)
+	_startup_ui.save_enter_slot_requested.connect(_choose_existing_slot)
+	_startup_ui.open_save_manager_startup(store, focus_slot)
+	_startup_ui.hud.hide()
+	if not _startup_ui.is_modal_open("save_manager_modal") or not _startup_ui.is_processing_input():
+		_report_boot_failure({"reason": "selector_input_unavailable"})
+		return
+	_schedule_web_first_frame_notify()
+	# Finish the opening animation before the first synchronous script load.
+	var tree := get_tree()
+	await tree.process_frame
+	while _startup_active() and (
+		RenderingServer.frame_post_draw.is_connected(_on_web_boot_frame_post_draw)
+		or IsleMotionScript.is_opening(_startup_ui.save_manager_modal)
+	):
+		await tree.process_frame
+	if not _startup_active():
+		return
+	var warmup := load("res://scripts/isle/core/isle_boot_warmup.gd") as Script
+	if warmup == null or not warmup.can_instantiate():
+		_report_boot_failure({"reason": "warmup_load_failed"})
+		return
+	var pins: Array[Script] = []
+	for path in warmup.WEB_FRAME_ORDER:
+		if ResourceLoader.has_cached(path):
+			continue
+		var leaf := load(path) as Script
+		if leaf == null or not leaf.can_instantiate():
+			_report_boot_failure({"reason": "warmup_failed %s" % path.get_file()})
+			return
+		pins.append(leaf)
+		if not await _next_startup_turn(tree):
+			return
+	_kernel_script = load("res://scripts/isle/core/isle_kernel.gd") as Script
+	pins.clear()
+	if _kernel_script == null or not _kernel_script.can_instantiate():
+		_report_boot_failure({"reason": "kernel_load_failed"})
+		return
+	_mark_boot_stage("kernel_loaded")
+	if not await _next_startup_turn(tree):
+		return
+	_build_world_host()
+	upscaler_rect.hide()
+	_mark_boot_stage("world_host_ready")
+	_apply_saved_audio_settings()
+	sync_viewport_aspect()
+	if not await _next_startup_turn(tree) or _commit_startup_choice():
+		return
+	var result := boot_isle_kernel(args, _isle_custom_save_root, _startup_ui)
+	if result.get("preview_pending", false):
+		_mark_boot_stage("preview_data_ready")
+		if not await _next_startup_turn(tree) or _commit_startup_choice():
+			return
+		var visuals: Dictionary = isle_kernel.mount_scene_landmarks()
+		_mark_boot_stage("preview_landmarks_ready")
+		if not await _next_startup_turn(tree) or _commit_startup_choice():
+			return
+		_startup_ui.save_create_new_slot_requested.disconnect(_choose_new_slot)
+		_startup_ui.save_enter_slot_requested.disconnect(_choose_existing_slot)
+		result = isle_kernel.finish_startup_preview(_startup_ui, visuals)
+		sync_viewport_aspect()
+	if not result.get("ok", false):
+		_report_boot_failure(result)
+		return
+	upscaler_rect.show()
+	_mark_boot_stage("preview_ready")
+
+
+func _mark_boot_stage(stage: String) -> void:
+	if OS.has_feature("web"):
+		JavaScriptBridge.eval("performance.mark('mv:%s')" % stage, true)
+
+
+func _startup_active() -> bool:
+	return is_inside_tree() and not is_queued_for_deletion() and _startup_ui != null
+
+
+func _next_startup_turn(tree: SceneTree) -> bool:
+	await tree.process_frame
+	if _choice_needs_draw and _startup_active():
+		# Input precedes process_frame. Present the feedback before the next heavy step.
+		_choice_needs_draw = false
+		await tree.process_frame
+	return _startup_active()
+
+
+func _choose_new_slot() -> void:
+	var target: String = _startup_ui.save_manager_modal.creation_target()
+	_queue_startup_choice(create_and_boot_new_isle_slot.bind(_isle_custom_save_root, target))
+
+
+func _choose_existing_slot(slot_id: String) -> void:
+	_queue_startup_choice(_open_existing_slot.bind(slot_id))
+
+
+func _queue_startup_choice(choice: Callable) -> void:
+	if _startup_ui.save_manager_modal.begin_slot_transition():
+		_mark_boot_stage("selector_choice")
+		_choice_needs_draw = true
+		_startup_choice = choice
+
+
+func _open_existing_slot(slot_id: String) -> Dictionary:
+	if not _startup_ui.save_manager_modal.save_store.slot_exists(slot_id):
+		return {"ok": false, "reason": "slot_no_longer_exists"}
+	return switch_isle_slot(slot_id)
+
+
+func _commit_startup_choice() -> bool:
+	if not _startup_choice.is_valid():
+		return false
+	var result: Dictionary = _startup_choice.call()
+	_startup_choice = Callable()
+	if _startup_ui == null:
+		return true
+	_startup_ui.save_manager_modal.finish_slot_transition(result)
+	return false
+
+
+func _build_world_host() -> void:
 	catalog = ValleyCatalog.new()
 	catalog.load_all()
 
@@ -142,26 +314,13 @@ func _ready() -> void:
 	weather_system.setup()
 	sub_viewport.add_child(weather_system)
 
-	nature = preload("res://scripts/valley_nature.gd").new()
+	nature = load("res://scripts/valley_nature.gd").new()
 	sub_viewport.add_child(nature)
 	nature.setup(self)
-	ambient_bgm = preload("res://scripts/valley_midi_sequencer.gd").new()
+	ambient_bgm = load("res://scripts/valley_midi_sequencer.gd").new()
 	ambient_bgm.name = "ValleyAmbientBgm"
 	sub_viewport.add_child(ambient_bgm)
 	ambient_bgm.setup_ambient_director(self)
-
-	isle_mode_active = true
-	_isle_base_args = _extract_reusable_isle_args(u_args_init)
-	var launch_args := u_args_init.duplicate()
-	if _should_open_startup_save_select(u_args_init) and not ("--isle-save-select" in launch_args):
-		launch_args.append("--isle-save-select")
-	var boot_res := boot_isle_kernel(launch_args, _isle_custom_save_root)
-	if not bool(boot_res.get("ok", false)):
-		_report_boot_failure(boot_res)
-		return
-	_apply_saved_audio_settings()
-	sync_viewport_aspect()
-	_schedule_web_first_frame_notify()
 
 
 func _report_boot_failure(result: Dictionary) -> void:
@@ -249,7 +408,12 @@ func _reset_host_state_for_isle_boot() -> void:
 			catalog.call("set_indoor_sun_vis", -1.0)
 
 
-func boot_isle_kernel(p_args: PackedStringArray, p_custom_save_root: String = "") -> Dictionary:
+func boot_isle_kernel(p_args: PackedStringArray, p_custom_save_root: String = "", startup_ui: CanvasLayer = null) -> Dictionary:
+	if _startup_ui != null and startup_ui == null:
+		remove_child(_startup_ui)
+		_startup_ui.queue_free()
+		_startup_ui = null
+		upscaler_rect.show()
 	if not p_custom_save_root.is_empty():
 		_isle_custom_save_root = p_custom_save_root
 	if isle_kernel != null and is_instance_valid(isle_kernel):
@@ -263,15 +427,16 @@ func boot_isle_kernel(p_args: PackedStringArray, p_custom_save_root: String = ""
 		old_k.name = "IsleKernelClosing"
 		old_k.queue_free()
 	_reset_host_state_for_isle_boot()
-	var _leaf_pins: Array = (load("res://scripts/isle/core/isle_boot_warmup.gd")).prewarm_leaf_first()
-	var kernel_sc := load("res://scripts/isle/core/isle_kernel.gd")
-	_leaf_pins.clear()
-	if kernel_sc == null or not kernel_sc.can_instantiate():
+	if _kernel_script == null:
+		var pins: Array = (load("res://scripts/isle/core/isle_boot_warmup.gd")).prewarm_leaf_first()
+		_kernel_script = load("res://scripts/isle/core/isle_kernel.gd") as Script
+		pins.clear()
+	if _kernel_script == null or not _kernel_script.can_instantiate():
 		return {"ok": false, "reason": "kernel_load_failed"}
-	isle_kernel = kernel_sc.new()
+	isle_kernel = _kernel_script.new()
 	isle_kernel.name = "IsleKernel"
 	add_child(isle_kernel)
-	var boot_res: Variant = isle_kernel.call("boot", self, p_args, _isle_custom_save_root)
+	var boot_res: Variant = isle_kernel.call("boot", self, p_args, _isle_custom_save_root, startup_ui)
 	sync_viewport_aspect()
 	return boot_res as Dictionary if (boot_res is Dictionary) else {"ok": false, "reason": "invalid_boot_result"}
 
@@ -301,6 +466,8 @@ func switch_isle_slot(slot_id: String, extra_args: PackedStringArray = PackedStr
 			isle_kernel.ui_root.save_manager_modal.set_feedback("打开家园失败，%s" % reason, true)
 		else:
 			_report_boot_failure(recovery)
+	else:
+		_mark_boot_stage("slot_ready")
 	return result
 
 

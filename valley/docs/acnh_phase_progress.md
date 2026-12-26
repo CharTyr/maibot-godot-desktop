@@ -131,9 +131,16 @@
   - 共享动词 `tabletop`（16 项 `op`）三端对齐 `IsleResidentGateway` / `mai_valley_resident_sdk.py` / `mai_valley_mcp.py`，MCP 修复 `heartbeat_once()` 清理通知缺陷（保留最多 24 条 `tabletop_*`/`table_*`/`harbor_*` 通知）并在 `observe` 白名单透出 `tabletop`；`IsleHarborWakeThrottler` 为 `table_turn_mine` / `table_invite` 提供 `1.2s` 优先唤醒并遵守拉黑与玩家接手 `control_gen` 抢占；家园局自动识别在线搭档租约（`is_resident_ai_online`）避免离线逻辑抢回合。
   - 验收集：`isle_tabletop_core_check.gd`（`106/106`）、`isle_tabletop_ui_and_harbor_check.gd`（`97/97`）、`isle_tabletop_agent_check.gd`（`78/78`）、`isle_save_system_check.gd`（`77/77`）、Harbor Worker `tabletop.test.ts` + `tabletop_parity.test.ts`（总计 7 文件 `55/55`）、Python `test_ws_relay_and_sdk.py`（`24/24`）及真实 3 Godot × 本地 Wrangler 全栈联机 E2E `verify_tabletop_harbor_e2e.py`（`37/37`，0 `SCRIPT ERROR`）。
 
-## 性能、内存卫生与 Web 指纹分片缓存（2026-12-26 实测）
+## 当前加载、渲染与缓存（2026-12-27）
 
-继 2026-12-20 跨端渲染与显存压缩后，2026-12-26 落地两轮共 **8 项**运行性能、内存与网页缓存优化：
+- 网页启动先挂载选档，分帧检查 13 个脚本候选，跳过已缓存项。原生路径预热 7 项。主场景记录 `mv:selector_choice`、`mv:kernel_loaded`、`mv:world_host_ready`、`mv:preview_ready` 和 `mv:slot_ready` 等时间点。提前选档可以跳过预览。
+- 选图按帧生成 6 份候选，选中项优先。地形在独立窗口就绪后一起换入，入住复用同一快照。Web 在入岛时用 8×8 离屏视口预绘 4 类室外材质，绘制后回收视口。环境长循环采用流式播放，居民动作脚本在入住时准备。
+- 相机调度先补可见地形，再处理物件与动物锚点，最后预测预热。地形和物件的协作预算分别为 2.2 和 1.4 毫秒。显式跳转立即更新可见区和拾取投影。远端观察按票据排队并在取景后恢复。施工每格即时更新扣料、通行与碰撞，帧末合并区块、地表纹理和小地图。
+- 光束与高光压缩移到场景分辨率，放大阶段按吸附坐标采样一次。缩略图预烘 57 个静态图块，动态纹理最多持有 320 项，易失 CPU 图块最多 512 项。`cache_stats()` 分列建模、等待绘制、回读及描边耗时。
+
+### 2026-12-26 早期性能与分片缓存基线
+
+继 2026-12-20 跨端渲染与显存压缩后，2026-12-26 落地两轮运行性能、内存与网页缓存优化。下表保留当时的实现与测量结果。
 
 | 优化项 | 核心实现 | 实测结果与回归 |
 | --- | --- | --- |

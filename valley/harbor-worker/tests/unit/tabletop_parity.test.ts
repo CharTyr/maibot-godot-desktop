@@ -732,12 +732,14 @@ describe("Cross-Engine Parity Alignment (Godot IsleTabletopEngine <-> Harbor Wor
     expect(raceStartA.pieces[1]?.uid).toBe("p_2");
 
     // Alice activates skill `glide` on p_1 -> tailwind weight jumps from 1.5/10 to 3.5/12 and score +1!
+    const skill = raceStartA.legal_actions.find((a) => a.op === "use_skill" && a.skill_id === "glide");
+    expect(skill).toMatchObject({ piece_uid: "p_1", skill_id: "glide" });
     await sendFrom(alice.server, {
       t: "table_action",
       table_id: raceTableId,
       op: "use_skill",
-      piece_uid: "p_1",
-      skill_id: "glide",
+      piece_uid: skill!.piece_uid,
+      skill_id: skill!.skill_id,
       req_id: "tb_race_a1",
       expected_rev: raceStartA.rev,
     });

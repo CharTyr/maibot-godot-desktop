@@ -144,11 +144,11 @@ def exercise(root, fixture, rendered, captures):
         assert hero("observe")["conversation"][-1]["reply_emote"] == hello["reply_emote"]
         assert manager("release")["released"]
         local = hero("act", verb="talk", args={"text": "钓竿还有吗？"}, request_id="ask-rod")
-        assert local["ok"] and "钓竿" in local["reply"] and not local["listener_online"], local
+        assert local["ok"] and not local["listener_online"] and "reply" not in local and local["reply_emote"] == "happy", local
         assert hero("act", verb="talk", args={"text": "钓竿还有吗？"}, request_id="ask-rod")["replayed"]
         assert len(hero("observe")["conversation"]) == 4
         arrivals = hero("act", verb="talk", args={"text": "朝霞早呀！今天店里有没有上新好看的裙子或家具？"})
-        assert arrivals["ok"] and arrivals["reply"] and "reply_emote" not in arrivals, arrivals
+        assert arrivals["ok"] and not arrivals["listener_online"] and "reply" not in arrivals and arrivals["reply_emote"] == "happy", arrivals
         bye = hero("act", verb="talk", args={"text": "我想去服装间挑件新裙子，再去水边钓鱼，待会见！"})
         assert bye["ok"] and "reply" not in bye and bye["reply_emote"] == "happy", bye
         later = hero("act", verb="talk", args={"text": "朝霞，我换上了新买的连衣裙，家里也收拾妥当啦，今天先歇息咯！"})

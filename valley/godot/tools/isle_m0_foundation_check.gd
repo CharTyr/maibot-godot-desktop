@@ -161,6 +161,20 @@ func _run_all() -> void:
 	var locked_res := sess_fi.commit_op("player", "after_lock", func() -> Dictionary: return {"ok": true})
 	_check(not bool(locked_res.get("ok", true)) and String(locked_res.get("status", "")) == "commit_unknown", "commit_unknown_rejects_subsequent_writes")
 
+	var initial := sess.export_world_dict()
+	var external := initial.duplicate(true)
+	external["world_seed"] = 87654
+	store.save_slot_atomic("same_gen", initial, 1)
+	var other_store := IsleSaveScript.new(tmp_root, rec_root)
+	var contention := store._with_slot_lock("same_gen", func() -> Dictionary:
+		return {"save": other_store.save_slot_atomic("same_gen", external, 2, 1), "discard": store.delete_unstarted_slot("same_gen", 1)}
+	)
+	_check(contention.save.get("reason") == "slot_busy" and contention.discard.get("reason") == "slot_busy", "concurrent writers and draft cleanup use the same exclusion window")
+	other_store.save_slot_atomic("same_gen", external, 1)
+	var replaced := FileAccess.get_file_as_bytes(store.primary_path("same_gen"))
+	var overwrite := store.save_slot_atomic("same_gen", initial, 2, 1)
+	_check(overwrite.get("reason") == "primary_changed_on_disk" and not store.delete_unstarted_slot("same_gen", 1).ok and FileAccess.get_file_as_bytes(store.primary_path("same_gen")) == replaced, "same generation external replacement survives overwrite and draft cleanup")
+
 	# Migration chain test (v0 -> v1 synthetic registration)
 	var mig_store := IsleSaveScript.new(tmp_root + "_mig", rec_root)
 	mig_store.register_migration(0, func(w: Dictionary) -> Dictionary:

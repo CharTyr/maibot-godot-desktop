@@ -99,6 +99,7 @@ var solar_hour: float = 10.5
 
 var _free_cam_zoom_factor: float = 1.0
 var performance_tier: String = "quality" # "quality" | "turbo"
+var _ambient_energy: float = 0.52
 const UNFOCUSED_BG_MAX_FPS: int = 30
 var _unfocused_fps_throttled: bool = false
 var desktop_pet_mode_active: bool = false
@@ -368,7 +369,6 @@ func _build_environment_and_lights() -> void:
 	env.ambient_light_sky_contribution = 0.0
 	env.reflected_light_source = Environment.REFLECTION_SOURCE_DISABLED
 	env.ambient_light_color = Color("#6E7B90")
-	env.ambient_light_energy = 0.52
 	env.tonemap_mode = Environment.TONE_MAPPER_LINEAR
 	env.glow_enabled = uses_forward_plus()
 	env.glow_intensity = 0.22
@@ -378,6 +378,7 @@ func _build_environment_and_lights() -> void:
 
 	world_env = WorldEnvironment.new()
 	world_env.environment = env
+	set_world_ambient_energy(_ambient_energy)
 	sub_viewport.add_child(world_env)
 
 	sun_light = DirectionalLight3D.new()
@@ -875,6 +876,14 @@ func request_3d_frame(count: int = 2) -> void:
 		sub_viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
 
 
+func set_world_ambient_energy(energy: float) -> void:
+	_ambient_energy = energy
+	# WebGL adds shadowed sunlight and ambient after separate sRGB encodes.
+	# Match the ~4% highlight lift of linear lighting, not a second full exposure.
+	var separate_pass := OS.has_feature("web") and performance_tier == "quality"
+	world_env.environment.ambient_light_energy = energy * 0.05 if separate_pass else energy
+
+
 func set_performance_tier(tier: String) -> void:
 	var clean_t: String = "turbo" if tier.strip_edges().to_lower() == "turbo" else "quality"
 	performance_tier = clean_t
@@ -887,6 +896,7 @@ func set_performance_tier(tier: String) -> void:
 		upscaler_mat.set_shader_parameter("hd2d_enabled", not is_turbo)
 	if world_env != null and world_env.environment != null:
 		world_env.environment.glow_enabled = (not is_turbo) and uses_forward_plus()
+		set_world_ambient_energy(_ambient_energy)
 	if sun_light != null:
 		sun_light.shadow_enabled = not is_turbo
 	if sub_viewport != null and not desktop_pet_mode_active:
@@ -1242,19 +1252,20 @@ func apply_visual_render_hour(hour_val: float) -> Dictionary:
 		sun_light.light_color = Color("#FFF3E0") if indoor_ceiling_light_on else Color("#7684A4")
 		sun_light.light_energy = 0.90 if indoor_ceiling_light_on else 0.36
 		world_env.environment.ambient_light_color = Color("#8A847A") if indoor_ceiling_light_on else Color("#30364D")
-		world_env.environment.ambient_light_energy = 0.58 if indoor_ceiling_light_on else 0.34
+		set_world_ambient_energy(0.58 if indoor_ceiling_light_on else 0.34)
 	else:
 		sun_light.light_color = day_sun_c.lerp(dawn_sun_c, dawn_w).lerp(dusk_sun_c, eve_w).lerp(night_sun_c, night_w)
 		sun_light.light_energy = lerpf(lerpf(lerpf(day_sun_e, 0.94, dawn_w), 0.92, eve_w), 0.42 if is_in else 0.40, night_w) * twilight_dip
 		world_env.environment.ambient_light_color = day_amb_c.lerp(dawn_amb_c, dawn_w).lerp(dusk_amb_c, eve_w).lerp(night_amb_c, night_w)
-		world_env.environment.ambient_light_energy = lerpf(lerpf(day_amb_e, 0.52, dusk_w), 0.55, night_w)
+		var ambient_energy := lerpf(lerpf(day_amb_e, 0.52, dusk_w), 0.55, night_w)
 		if is_in and indoor_lighting_override:
 			if indoor_ceiling_light_on:
 				sun_light.light_color = sun_light.light_color.lerp(Color("#FFE8C8"), night_w * 0.55)
 				sun_light.light_energy = maxf(sun_light.light_energy, lerpf(0.84, 0.72, night_w))
 			else:
 				sun_light.light_energy *= lerpf(0.76, 0.58, night_w)
-				world_env.environment.ambient_light_energy *= lerpf(0.72, 0.56, night_w)
+				ambient_energy *= lerpf(0.72, 0.56, night_w)
+		set_world_ambient_energy(ambient_energy)
 
 	sync_atmosphere_uniforms(render_h)
 
@@ -1360,7 +1371,7 @@ func sync_atmosphere_uniforms(override_hour: float = -1.0) -> void:
 		var dusk_amb_c: Color = Color("#65587E") if is_arid else Color("#5F5980")
 		world_env.environment.ambient_light_color = day_amb_c.lerp(Color("#7D7896"), dawn_w).lerp(dusk_amb_c, eve_w).lerp(Color("#373B60"), night_w)
 		var day_amb_e: float = lerpf(0.54 if is_arid else 0.50, 0.60, cloud_dim)
-		world_env.environment.ambient_light_energy = lerpf(lerpf(day_amb_e, 0.52, dusk_w), 0.55, night_w)
+		set_world_ambient_energy(lerpf(lerpf(day_amb_e, 0.52, dusk_w), 0.55, night_w))
 
 	var g_bias: float = lerpf(lerpf(0.30 * cloud_dim if not is_in else 0.0, 0.40, dusk_w), 1.02, night_w)
 	var g_day_tint: Color = Color(1.0, 1.0, 1.0).lerp(Color(0.85, 0.92, 0.99), cloud_dim if not is_in else 0.0)

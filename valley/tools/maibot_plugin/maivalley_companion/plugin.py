@@ -126,7 +126,7 @@ class MaiValleyCompanionPlugin(MaiBotPlugin):
         self._bridge: MaiValleyCompanionBridge = self._make_bridge(self._config)
         self._proactive_task: Optional[asyncio.Task[Any]] = None
         self._proactive_stop: asyncio.Event = asyncio.Event()
-        self._moment_cursor: int = 0
+        self._moment_cursors: Dict[str, int] = {}
 
     def _make_bridge(self, cfg: Dict[str, Any]) -> MaiValleyCompanionBridge:
         gw = cfg.get("gateway", {}) if isinstance(cfg.get("gateway"), dict) else {}
@@ -156,22 +156,22 @@ class MaiValleyCompanionPlugin(MaiBotPlugin):
         d = self._data_dir()
         return (d / "moment_cursor.json") if d is not None else None
 
-    def _load_cursor_sync(self) -> int:
+    def _load_cursor_sync(self) -> Dict[str, int]:
         cf = self._cursor_file()
         if cf is None or not cf.is_file():
-            return 0
+            return {}
         try:
             data = json.loads(cf.read_text(encoding="utf-8"))
-            return max(0, int(data.get("cursor", 0)))
+            return {k: max(0, int(v)) for k, v in data.get("streams", {}).items()}
         except Exception:
-            return 0
+            return {}
 
-    def _save_cursor_sync(self, cursor: int) -> None:
+    def _save_cursor_sync(self, cursors: Dict[str, int]) -> None:
         cf = self._cursor_file()
         if cf is None:
             return
         tmp = cf.with_suffix(".tmp")
-        tmp.write_text(json.dumps({"cursor": int(cursor)}, ensure_ascii=False) + "\n", encoding="utf-8")
+        tmp.write_text(json.dumps({"streams": cursors}, ensure_ascii=False) + "\n", encoding="utf-8")
         tmp.replace(cf)
 
     async def _call_capability_safe(self, name: str, timeout_ms: int = 30000, **kwargs: Any) -> Any:
@@ -194,7 +194,7 @@ class MaiValleyCompanionPlugin(MaiBotPlugin):
                 self._base_config = copy.deepcopy(merged)
                 self._config = copy.deepcopy(merged)
                 self._bridge = self._make_bridge(self._config)
-        self._moment_cursor = await asyncio.to_thread(self._load_cursor_sync)
+        self._moment_cursors = await asyncio.to_thread(self._load_cursor_sync)
         self._sync_proactive_watcher()
 
     async def on_unload(self) -> None:
@@ -258,15 +258,22 @@ class MaiValleyCompanionPlugin(MaiBotPlugin):
         if parsed is None or not self._config.get("enabled") or not pro.get("enabled"):
             return 0
         bridge = self._bridge
-        res = await asyncio.to_thread(bridge.poll_proactive_moments, self._moment_cursor)
+        res = await asyncio.to_thread(bridge.poll_proactive_moments, cursors=self._moment_cursors.copy())
         if bridge is not self._bridge or not res.get("ok"):
             return 0
-        next_cursor = int(res.get("next_cursor", self._moment_cursor))
+        key = res["stream_key"]
+        next_cursor = int(res["next_cursor"])
         moments = res.get("moments", [])
-        if next_cursor > self._moment_cursor:
-            self._moment_cursor = next_cursor
-            await asyncio.to_thread(self._save_cursor_sync, self._moment_cursor)
+        if moments:
+            next_cursor = int(moments[0]["event_id"])
+
+        async def advance_cursor() -> None:
+            if next_cursor != self._moment_cursors.get(key, 0):
+                self._moment_cursors[key] = next_cursor
+                await asyncio.to_thread(self._save_cursor_sync, self._moment_cursors.copy())
+
         if not moments:
+            await advance_cursor()
             return 0
         platform, chat_type, target_id = parsed
         open_kwargs: Dict[str, Any] = {"platform": platform, "chat_type": chat_type}
@@ -283,10 +290,11 @@ class MaiValleyCompanionPlugin(MaiBotPlugin):
         if not stream_id or bridge is not self._bridge:
             return 0
         # Trigger at most ONE low-intrusion proactive moment per poll cycle
-        latest = moments[-1]
-        payload = latest.get("payload", {}) if isinstance(latest.get("payload"), dict) else {}
+        moment = moments[0]
+        payload = moment.get("payload", {}) if isinstance(moment.get("payload"), dict) else {}
         text = str(payload.get("text") or payload.get("summary") or "").strip()
         if not text:
+            await advance_cursor()
             return 0
         result = await self._call_capability_safe(
             "maisaka.proactive.trigger",
@@ -294,9 +302,12 @@ class MaiValleyCompanionPlugin(MaiBotPlugin):
             intent="share_island_moment",
             reason=f"麦麦岛真实经历：{text}",
             priority="low",
-            metadata={"source": "maivalley_companion", "event_id": latest.get("event_id", 0)},
+            metadata={"source": "maivalley_companion", "event_id": moment.get("event_id", 0)},
         )
-        return int(result is not None and result is not False and not (isinstance(result, dict) and result.get("success") is False))
+        if result is None or result is False or (isinstance(result, dict) and result.get("success") is False):
+            return 0
+        await advance_cursor()
+        return 1
 
     def _format_tool_result(self, res: Dict[str, Any]) -> Dict[str, Any]:
         if res.get("ok"):

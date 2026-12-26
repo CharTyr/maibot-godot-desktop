@@ -86,6 +86,7 @@ void fragment() {
 }
 """
 
+const MAX_SHARED_MESHES := 128
 static var _shared_mesh_cache: Dictionary = {} # "sketch_id|dim|mount|rle" -> ArrayMesh
 
 var viewport_3d: SubViewport = null
@@ -451,7 +452,10 @@ func _compile_sketch_mesh(sk_id: String, entry: Dictionary) -> ArrayMesh:
 		return null
 	var cache_key := "%s|%d|%s|%s" % [sk_id, dim, mount_mode, rle]
 	if _shared_mesh_cache.has(cache_key):
-		return _shared_mesh_cache[cache_key] as ArrayMesh
+		var cached := _shared_mesh_cache[cache_key] as ArrayMesh
+		_shared_mesh_cache.erase(cache_key)
+		_shared_mesh_cache[cache_key] = cached
+		return cached
 	var cat := _ensure_catalog()
 	var cells := W.decode_grid_rle(rle, dim)
 	if cells.is_empty():
@@ -463,6 +467,8 @@ func _compile_sketch_mesh(sk_id: String, entry: Dictionary) -> ArrayMesh:
 	var pkg := UgcBuilder.build_ugc_package(cat, data["bp"] as Dictionary, 101, {})
 	var mesh := pkg.get("mesh", null) as ArrayMesh
 	if mesh != null:
+		if _shared_mesh_cache.size() >= MAX_SHARED_MESHES:
+			_shared_mesh_cache.erase(_shared_mesh_cache.keys()[0])
 		_shared_mesh_cache[cache_key] = mesh
 	return mesh
 

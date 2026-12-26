@@ -699,10 +699,36 @@ func _validate_action_submit_args(_bound_cid: String, verb: String, args: Dictio
 	return {"ok": true}
 
 
+func _cancel_resident_activity(cid: String, reason: String) -> Dictionary:
+	if cid == "clover" and isle_kernel != null and isle_kernel.villagers.manager_only:
+		var life = isle_kernel.hero_life
+		if life != null and not life.plan.is_empty():
+			var result := _execute_resident_verb(cid, "cancel_activity", {"action_id": life.plan.action_id})
+			result["cancelled"] = bool(result.get("ok", false)) and life.plan.is_empty()
+			return result
+		# Being indoors or resting blocks dispatch but is not an agent plan.
+		return {"ok": true, "cancelled": false}
+	return super._cancel_resident_activity(cid, reason)
+
+
+func _needs_action_busy(k: Node, verb: String, args: Dictionary) -> bool:
+	var waking: bool = verb == "set_rest" and args.get("mode") == "awake" and k.villagers.life.mode != "awake"
+	return k.hero_life.blocked(k, waking) or k.fishing.cast_state != "idle" or (k.interior_stage.is_active and k.interior_stage.site_id != "home:player")
+
+
 func _is_resident_busy_for_queue(cid_l: String) -> bool:
 	if cid_l == "clover" and isle_kernel != null and isle_kernel.get("villagers") != null and bool(isle_kernel.villagers.get("manager_only")):
-		if isle_kernel.get("hero_life") != null and isle_kernel.hero_life.busy(isle_kernel):
-			return true
+		var queue: Array = _agent_queues.get(cid_l, [])
+		var head: Dictionary = queue.front() if not queue.is_empty() else {}
+		var verb := String(head.get("verb", ""))
+		var life = isle_kernel.get("hero_life")
+		if life != null:
+			if not life.plan.is_empty():
+				return true
+			if verb in ["set_rest", "eat_meal"]:
+				return _needs_action_busy(isle_kernel, verb, head.get("args", {})) or isle_kernel.player_controller.is_moving()
+			if life.busy(isle_kernel, verb == "start_activity"):
+				return true
 		if isle_kernel.get("player_controller") != null and isle_kernel.player_controller.is_moving():
 			return true
 	return super._is_resident_busy_for_queue(cid_l)
@@ -1282,13 +1308,12 @@ func _household_verb(cid: String, verb: String, args: Dictionary) -> Dictionary:
 		if verb == "talk" and (busy or k.player_controller.is_moving()):
 			return {"ok": false, "reason": "busy"}
 		if verb in ["set_rest", "eat_meal"]:
-			var waking: bool = verb == "set_rest" and args.get("mode") == "awake" and k.villagers.life.mode != "awake"
 			var allow_harbor_eat: bool = (verb == "eat_meal" and cid == "clover" and _is_clover_on_harbor())
 			if allow_harbor_eat:
 				var ui_blk_h: bool = k.ui_root == null or (bool(k.ui_root.call("is_autonomy_blocked")) if k.ui_root.has_method("is_autonomy_blocked") else bool(k.ui_root.is_input_blocked()))
 				busy = k.onboarding.phase != "active" or ui_blk_h or k.swim_state.is_in_water() or k.fishing.cast_state != "idle" or k.villagers.life.mode != "awake"
 			else:
-				busy = k.hero_life.blocked(k, waking) or k.fishing.cast_state != "idle" or (k.interior_stage.is_active and k.interior_stage.site_id != "home:player")
+				busy = _needs_action_busy(k, verb, args)
 		var harbor_blocked_here: bool = (k.harbor_excursion != null and k.harbor_excursion.is_active) and not (verb == "eat_meal" and cid == "clover")
 		if k.mystery_tour.is_active or harbor_blocked_here or (cid == "clover" and (busy or k.player_controller.is_moving())):
 			return {"ok": false, "reason": "player_priority_active"}

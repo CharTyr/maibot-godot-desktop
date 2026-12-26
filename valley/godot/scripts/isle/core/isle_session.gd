@@ -300,6 +300,8 @@ func _persist_current_world() -> Dictionary:
 		save_generation = next_gen
 		last_saved_at_unix = int(sres.get("saved_at_unix", int(Time.get_unix_time_from_system())))
 		dirty_unflushed = false
+		if OS.has_feature("web"):
+			JavaScriptBridge.eval("window._mvDeferredDirty = false", true)
 		first_dirty_unix = 0
 		last_dirty_unix = 0
 		if next_gen == 1:
@@ -307,7 +309,9 @@ func _persist_current_world() -> Dictionary:
 	elif String(sres.get("status", "")) == "commit_unknown":
 		commit_unknown_locked = true
 		read_only = true
-	elif String(sres.get("reason", "")) in ["primary_corrupted_on_disk_refuse_overwrite", "primary_generation_mismatch_on_disk", "primary_missing_on_disk_refuse_overwrite"]:
+		if OS.has_feature("web"):
+			JavaScriptBridge.eval("window._mvDeferredDirty = true", true)
+	elif String(sres.get("reason", "")) in ["primary_corrupted_on_disk_refuse_overwrite", "primary_generation_mismatch_on_disk", "primary_changed_on_disk", "primary_missing_on_disk_refuse_overwrite"]:
 		read_only = true
 	return sres
 
@@ -381,6 +385,17 @@ func lookup_receipt(actor_id: String, op_name: String, request_id: String, reque
 	var replay: Dictionary = (rec.get("result", {}) as Dictionary).duplicate(true)
 	replay["replayed"] = true
 	return {"found": true, "conflict": false, "result": replay}
+
+
+func mark_dirty(now_u: int = -1) -> void:
+	if now_u < 0:
+		now_u = int(Time.get_unix_time_from_system())
+	if not dirty_unflushed:
+		first_dirty_unix = now_u
+		if OS.has_feature("web"):
+			JavaScriptBridge.eval("window._mvDeferredDirty = true", true)
+	dirty_unflushed = true
+	last_dirty_unix = now_u
 
 
 func should_flush_deferred(now_unix: int = -1) -> bool:
@@ -562,10 +577,7 @@ func commit_op(actor_id: String, op_name: String, fn: Callable, request_id: Stri
 	var defer_window_expired := dirty_unflushed and first_dirty_unix > 0 and (now_u - first_dirty_unix) >= MAX_DEFERRED_WINDOW_SEC
 	var can_defer := defer_disk_write and request_id.is_empty() and (not has_nested_receipts) and save_generation > 0 and not volatile_mode and not defer_window_expired
 	if can_defer:
-		if not dirty_unflushed:
-			first_dirty_unix = now_u
-		dirty_unflushed = true
-		last_dirty_unix = now_u
+		mark_dirty(now_u)
 		res["status"] = "committed_deferred"
 		res["persisted_to_disk"] = false
 		_clear_tx_state()

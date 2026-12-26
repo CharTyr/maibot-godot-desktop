@@ -1161,16 +1161,6 @@ func advance_running_freshness(
 	var any_changed := false
 	var any_state_changed := false
 
-	if pockets != null and amb_step > 0 and has_any_perishable(pockets.slots as Array, db):
-		var r_p := _decay_pocket_slots(pockets, amb_step, db)
-		total_spoiled += int(r_p["spoiled_count"])
-		total_overflow += int(r_p.get("overflow_count", 0))
-		for nm_p: String in (r_p["spoiled_names"] as Array[String]):
-			if not spoiled_names.has(nm_p):
-				spoiled_names.append(nm_p)
-		any_changed = any_changed or bool(r_p["changed"])
-		any_state_changed = any_state_changed or bool(r_p["state_changed"])
-
 	var st_cap_resolved := max_slots
 	var overflow_arr_ref: Variant = null
 	var st_arr_ref: Variant = null
@@ -1206,6 +1196,16 @@ func advance_running_freshness(
 					spoiled_names.append(nm_f)
 			any_changed = any_changed or bool(r_f["changed"])
 			any_state_changed = any_state_changed or bool(r_f["state_changed"])
+
+	if pockets != null and amb_step > 0 and has_any_perishable(pockets.slots as Array, db):
+		var r_p := _decay_pocket_slots(pockets, amb_step, db, st_arr_ref, st_cap_resolved, overflow_arr_ref)
+		total_spoiled += int(r_p["spoiled_count"])
+		total_overflow += int(r_p.get("overflow_count", 0))
+		for nm_p: String in (r_p["spoiled_names"] as Array[String]):
+			if not spoiled_names.has(nm_p):
+				spoiled_names.append(nm_p)
+		any_changed = any_changed or bool(r_p["changed"])
+		any_state_changed = any_state_changed or bool(r_p["state_changed"])
 
 	if amb_step > 0 and has_any_perishable_tabletop(home, tile_map, db):
 		var r_tb := _decay_tabletop_and_picnic_dishes(home, tile_map, amb_step, db, st_arr_ref, st_cap_resolved, overflow_arr_ref)
@@ -1433,7 +1433,7 @@ static func _decay_tabletop_and_picnic_dishes(
 	}
 
 
-static func _decay_pocket_slots(pockets: Variant, step_sec: int, db: IsleContentDBScript) -> Dictionary:
+static func _decay_pocket_slots(pockets: Variant, step_sec: int, db: IsleContentDBScript, storage: Variant = null, capacity: int = 40, overflow_arr: Variant = null) -> Dictionary:
 	var spoiled_normal := 0
 	var spoiled_gift := 0
 	var spoiled_names: Array[String] = []
@@ -1486,9 +1486,10 @@ static func _decay_pocket_slots(pockets: Variant, step_sec: int, db: IsleContent
 			pockets.slots[i] = upd
 	var overflow := 0
 	if spoiled_normal > 0:
-		overflow += _add_spoiled_to_pockets(pockets, spoiled_normal, {})
+		overflow += _deposit_spoiled_safely(storage, _add_spoiled_to_pockets(pockets, spoiled_normal), capacity, overflow_arr)
 	if spoiled_gift > 0:
-		overflow += _add_spoiled_to_pockets(pockets, spoiled_gift, {"harbor_gift": true, "sell_price_override": 0})
+		var meta := {"harbor_gift": true, "sell_price_override": 0}
+		overflow += _deposit_spoiled_safely(storage, _add_spoiled_to_pockets(pockets, spoiled_gift, meta), capacity, overflow_arr, meta)
 	return {"changed": changed, "spoiled_count": spoiled_normal + spoiled_gift, "spoiled_names": spoiled_names, "state_changed": state_changed, "overflow_count": overflow}
 
 

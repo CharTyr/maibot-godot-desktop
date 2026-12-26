@@ -75,6 +75,11 @@ var _placed_furniture: Dictionary = {} # furn_uid -> Dictionary (wire furn + pid
 var _ground_drops: Dictionary = {} # drop_uid -> Dictionary (wire drop + visual_node)
 var _pending_mutations: Array[Dictionary] = [] # Unified FIFO: [{op: "furn_place"|"item_drop", escrow_id, item_id, gx, gz, client_drop_id}]
 var _seq: int = 0
+var _scene_epoch := 0
+var _reserved_claims: Dictionary = {}
+var _uploading_drops: Dictionary = {}
+var _web_gift_acks: Dictionary = {}
+var _web_drop_sends: Dictionary = {}
 
 # Ephemeral Harbor remote blueprint cache (capped at 256, purged cleanly on Harbor exit)
 var _remote_bp_item_ids: Dictionary = {} # bp_hash -> ephemeral item_id
@@ -108,6 +113,8 @@ func setup(
 	home = p_home
 	nook_miles = p_nook_miles
 	session = p_session
+	if ugc_registry != null and ugc_registry.has_method("has_free_tabletop_slot"):
+		ugc_registry.reserved_gift_slots = _reserved_gift_slots
 	if net_client != null and net_client is Object and net_client.has_signal("welcome_received"):
 		var cb := Callable(self, "_on_net_welcome_retry_tabletop_gifts")
 		if not net_client.is_connected("welcome_received", cb):
@@ -167,15 +174,26 @@ func flush_pending_gift_bp_claims() -> int:
 			if not (cl_v is Dictionary):
 				continue
 			var cl := cl_v as Dictionary
+			if cl.get("tracked", false):
+				continue # The room replays this receipt on reconnect.
 			var meta_d: Dictionary = (cl.get("meta", {}) as Dictionary).duplicate(true) if (cl.get("meta") is Dictionary) else {}
 			meta_d["harbor_gift"] = true
 			meta_d["sell_price_override"] = 0
-			_commit_received_harbor_gift(FALLBACK_FURN_ITEM_ID, clampi(int(cl.get("qty", 1)), 1, 99), String(cl.get("variant", "")), meta_d)
+			_commit_received_harbor_gift(FALLBACK_FURN_ITEM_ID, clampi(int(cl.get("qty", 1)), 1, 99), String(cl.get("variant", "")), meta_d, String(cl.get("drop_uid", "")))
 			count += 1
 	return count
 
 
 func clear_runtime_scene(purge_ephemeral_bps: bool = true) -> void:
+	_scene_epoch += 1
+	for uid in _uploading_drops:
+		_refund_single_escrow_id(uid)
+	_uploading_drops.clear()
+	for uid in _web_drop_sends:
+		if nook_miles != null and nook_miles.gift_reservations.has(uid):
+			_release_claim(uid)
+	_web_drop_sends.clear()
+	_reserved_claims.clear()
 	# Flush pending won UGC gifts BEFORE clearing runtime queues!
 	flush_pending_gift_bp_claims()
 	var hmap := _get_harbor_map()
@@ -337,6 +355,10 @@ func reconcile_harbor_escrow(show_toast_on_overflow: bool = true) -> Dictionary:
 		var to_overflow := 0
 		var failed_back: Array[Dictionary] = []
 		for entry in entries:
+			# A tracked drop can have been claimed while offline. Only its room can settle it.
+			if not String(entry.get("gift_room", "")).is_empty():
+				nook_miles.add_harbor_escrow(entry)
+				continue
 			var snap: Dictionary = entry.get("slot_snapshot", {}) as Dictionary
 			var dr := _deliver_snapshot_to_pockets_or_storage(snap)
 			if bool(dr.get("ok", false)):
@@ -357,7 +379,7 @@ func reconcile_harbor_escrow(show_toast_on_overflow: bool = true) -> Dictionary:
 			"to_pockets": to_pockets,
 			"to_storage": to_storage,
 			"to_overflow": to_overflow,
-			"remaining_escrow": failed_back.size(),
+			"remaining_escrow": nook_miles.harbor_escrow.size(),
 		}
 
 	var res: Dictionary
@@ -373,12 +395,22 @@ func reconcile_harbor_escrow(show_toast_on_overflow: bool = true) -> Dictionary:
 	return res
 
 
-func reconcile_against_welcome(resumed: bool, server_furn: Array, server_drops: Array) -> Dictionary:
+func reconcile_against_welcome(resumed: bool, server_furn: Array, server_drops: Array, receipts: Array = []) -> Dictionary:
 	## P0-2: Authoritative escrow reconciliation against `welcome` room snapshot!
 	## - `placed`: kept only if `furn_uid` still exists on server; otherwise refunded (expired/resumed=false).
 	## - `drop`: kept if still present on server; if `resumed == true` & previously landed (`drop_uid != ""`) & absent ->
 	##   claimed by another traveler during grace disconnect -> permanently CONSUMED (ZERO 1->2 dupe!);
 	##   if `resumed == false` or never landed -> refunded safely!
+	var room_key := _gift_room()
+	if nook_miles != null and not room_key.is_empty() and not (session != null and session.read_only):
+		var outstanding := {}
+		for receipt in receipts:
+			if receipt is Dictionary:
+				outstanding[receipt.get("drop_uid")] = true
+		for records in [nook_miles.gift_reservations, nook_miles.unsettled_deliveries]:
+			for uid in records.keys():
+				if records[uid] == room_key and not outstanding.has(uid):
+					records.erase(uid)
 	if nook_miles == null or nook_miles.harbor_escrow.is_empty():
 		return {"ok": true, "kept": 0, "refunded": 0, "consumed": 0}
 	if session != null and (bool(session.get("read_only")) or bool(session.get("commit_unknown_locked"))):
@@ -393,6 +425,10 @@ func reconcile_against_welcome(resumed: bool, server_furn: Array, server_drops: 
 				live_furn_uids[fuid] = true
 	var live_drop_uids: Dictionary = {}
 	var live_client_drop_ids: Dictionary = {}
+	var claimed_ids := {}
+	for receipt in receipts:
+		if receipt is Dictionary and receipt.get("owner_fp") == my_fp:
+			claimed_ids[String(receipt.get("client_drop_id", ""))] = true
 	for dv in server_drops:
 		if dv is Dictionary and String((dv as Dictionary).get("owner_fp", "")).strip_edges().to_lower() == my_fp:
 			var duid := String((dv as Dictionary).get("drop_uid", "")).strip_edges()
@@ -428,10 +464,11 @@ func reconcile_against_welcome(resumed: bool, server_furn: Array, server_drops: 
 				var duid := String(entry.get("drop_uid", "")).strip_edges()
 				var cdid := String(entry.get("client_drop_id", "")).strip_edges()
 				var still_live := (not duid.is_empty() and live_drop_uids.has(duid)) or (not cdid.is_empty() and live_client_drop_ids.has(cdid))
-				if still_live:
+				var room := String(entry.get("gift_room", ""))
+				if still_live or (not room.is_empty() and (room != _gift_room() or claimed_ids.has(cdid))):
 					nook_miles.add_harbor_escrow(entry)
 					kept += 1
-				elif resumed and not duid.is_empty():
+				elif room.is_empty() and resumed and not duid.is_empty():
 					# Claimed by someone else during <50s grace window -> consume permanently (ZERO dupe!)
 					consumed += 1
 				else:
@@ -492,6 +529,10 @@ func reconcile_against_bye_ack(msg: Dictionary) -> Dictionary:
 				var duid := String(entry.get("drop_uid", "")).strip_edges()
 				var cdid := String(entry.get("client_drop_id", "")).strip_edges()
 				var should_refund := false
+				var room := String(entry.get("gift_room", ""))
+				if not room.is_empty() and (room != _gift_room() or not ret_set.has(cdid)):
+					nook_miles.add_harbor_escrow(entry)
+					continue
 				if duid.is_empty():
 					# Never confirmed landed on server
 					should_refund = true
@@ -668,7 +709,7 @@ func _find_nearby_drop_cell(hmap: Variant, player_cell: Vector2i, facing_dir: Ve
 # =============================================================================
 # Branch 1: Shared Furniture Place & Stow
 # =============================================================================
-func _prepare_ugc_blueprint_blob_hash(iid: String) -> String:
+func _prepare_ugc_blueprint_blob_hash(iid: String, required_blobs: Variant = null) -> String:
 	if not iid.begins_with("ugc_") or ugc_registry == null or net_client == null:
 		return ""
 	if not ugc_registry.defs.has(iid):
@@ -694,6 +735,12 @@ func _prepare_ugc_blueprint_blob_hash(iid: String) -> String:
 		"tags": (rec.get("tags", []) as Array).duplicate(true),
 		"blueprint": bp_raw,
 	}
+	if required_blobs is Dictionary:
+		var packed: Dictionary = net_client.call("compute_blob_hash_and_bytes", portable, 8192)
+		if not packed.ok:
+			return ""
+		required_blobs[packed.hash] = portable
+		return String(packed.hash)
 	var up_r: Dictionary = net_client.call("upload_blob_dict", portable, 8192) as Dictionary
 	if bool(up_r.get("ok", false)):
 		return String(up_r.get("hash", ""))
@@ -1122,6 +1169,29 @@ static func _build_tabletop_box_ref_from_bundle_set(bundle_set: Dictionary) -> D
 	return out_ref
 
 
+func _gift_room() -> String:
+	return String(net_client.call("gift_room_key")) if net_client != null and net_client.has_method("gift_room_key") else ""
+
+
+func _ack_gift(uid: String) -> void:
+	if uid.is_empty() or _gift_room().is_empty():
+		return
+	if nook_miles != null and nook_miles.unsettled_deliveries.get(uid, _gift_room()) != _gift_room():
+		return
+	if OS.has_feature("web"):
+		_web_gift_acks[uid] = _gift_room()
+		IsleSaveScript.sync_web_idbfs("gift_ack")
+	else:
+		net_client.acknowledge_gift(uid)
+
+
+func flush_web_gift_acks() -> void:
+	for uid in _web_gift_acks:
+		if _web_gift_acks[uid] == _gift_room():
+			net_client.acknowledge_gift(uid)
+	_web_gift_acks.clear()
+
+
 func _is_net_online_for_drop() -> bool:
 	if net_client == null:
 		return false
@@ -1152,7 +1222,7 @@ func drop_gift_from_pocket(slot_idx: int, player_cell: Vector2i, facing_dir: Vec
 	for d_v in _ground_drops.values():
 		if String((d_v as Dictionary).get("owner_fp", "")) == _my_fp_id():
 			my_drop_cnt += 1
-	if my_drop_cnt + _count_pending_mutations("item_drop") >= MAX_DROPS_PER_PLAYER:
+	if my_drop_cnt + _count_pending_mutations("item_drop") + _uploading_drops.size() >= MAX_DROPS_PER_PLAYER:
 		return {"ok": false, "reason": "drop_limit_reached", "toast": "海港同时放置的地面礼物已达上限"}
 
 	var hmap := _get_harbor_map()
@@ -1182,7 +1252,9 @@ func drop_gift_from_pocket(slot_idx: int, player_cell: Vector2i, facing_dir: Vec
 		tabletop_blobs = (bset.get("blobs", {}) as Dictionary).duplicate(true)
 		wire_meta["tabletop_box_ref"] = tabletop_ref
 		wire_meta.erase("tabletop_box_id")
-	var bp_hash := "" if not tabletop_box_id.is_empty() else _prepare_ugc_blueprint_blob_hash(iid)
+	var bp_hash := "" if not tabletop_box_id.is_empty() else _prepare_ugc_blueprint_blob_hash(iid, tabletop_blobs)
+	if iid.begins_with("ugc_") and tabletop_box_id.is_empty() and bp_hash.is_empty():
+		return {"ok": false, "reason": "blueprint_unavailable", "toast": "暂时无法读取礼物蓝图"}
 
 	_seq += 1
 	var client_drop_id := "hd_%d_%d" % [Time.get_ticks_usec(), _seq]
@@ -1199,6 +1271,7 @@ func drop_gift_from_pocket(slot_idx: int, player_cell: Vector2i, facing_dir: Vec
 			"furn_uid": "",
 			"drop_uid": "",
 			"client_drop_id": client_drop_id,
+			"gift_room": _gift_room(),
 			"slot_snapshot": snap,
 		})
 		return {"ok": true}
@@ -1226,44 +1299,52 @@ func drop_gift_from_pocket(slot_idx: int, player_cell: Vector2i, facing_dir: Vec
 	if not wire_meta.is_empty():
 		wire_item["meta"] = wire_meta
 
-	if not tabletop_box_id.is_empty():
-		# Advisor Blocker #6: MUST wait for confirmed HTTP 200 on ALL manifest + bundle blobs BEFORE sending item_drop!
-		# On upload failure, atomically refund escrow so ZERO items are ever lost!
-		var gx_f := float(target_cell.x)
-		var gz_f := float(target_cell.y)
-		var upload_res_box := {"ok": true, "pending": true, "client_drop_id": client_drop_id, "cell": target_cell, "awaiting_blob_upload": true}
-		net_client.call("ensure_blobs_uploaded", tabletop_blobs, func(up_res: Dictionary) -> void:
-			if not bool(up_res.get("ok", false)) or not _is_net_online_for_drop():
-				_refund_single_escrow_id(client_drop_id)
-				upload_res_box["ok"] = false
-				upload_res_box["reason"] = String(up_res.get("reason", "blob_upload_failed"))
-				if kernel != null and kernel.get("ui_root") != null:
-					kernel.get("ui_root").call("show_toast", "桌游盒素材上传失败，已退回口袋，请稍后重试")
-					kernel.get("ui_root").call("refresh_all_views")
-				return
+	# A browser crash before escrow reaches IndexedDB must not leave a live server drop.
+	var result := {"ok": true, "pending": true, "client_drop_id": client_drop_id, "cell": target_cell}
+	var epoch := _scene_epoch
+	_uploading_drops[client_drop_id] = true
+	var publish := func(res: Dictionary) -> void:
+		if epoch != _scene_epoch or not _uploading_drops.erase(client_drop_id):
+			return
+		if not nook_miles.harbor_escrow.any(func(e: Dictionary) -> bool: return e.get("escrow_id") == client_drop_id):
+			return
+		result.erase("awaiting_blob_upload")
+		if res.get("ok", false) and _is_net_online_for_drop():
 			_pending_mutations.append({
-				"op": "item_drop",
-				"escrow_id": client_drop_id,
-				"item_id": iid,
-				"gx": target_cell.x,
-				"gz": target_cell.y,
-				"client_drop_id": client_drop_id,
+				"op": "item_drop", "escrow_id": client_drop_id, "item_id": iid,
+				"gx": target_cell.x, "gz": target_cell.y, "client_drop_id": client_drop_id,
 			})
-			net_client.call("send_item_drop", client_drop_id, wire_item, gx_f, gz_f)
-			upload_res_box["awaiting_blob_upload"] = false
-		)
-		return upload_res_box
+			if net_client.call("send_item_drop", client_drop_id, wire_item, float(target_cell.x), float(target_cell.y)):
+				return
+			_pending_mutations.pop_back()
+		_refund_single_escrow_id(client_drop_id)
+		result["ok"] = false
+		result["pending"] = false
+		result["reason"] = String(res.get("reason", "send_failed"))
+		if kernel != null and kernel.get("ui_root") != null:
+			kernel.ui_root.show_toast("赠礼未发出，请检查存档和网络后重试")
+			kernel.ui_root.refresh_all_views()
+	var start := func(saved: bool) -> void:
+		if not saved:
+			publish.call({"ok": false, "reason": "save_sync_failed"})
+		elif tabletop_blobs.is_empty():
+			publish.call({"ok": true})
+		else:
+			result["awaiting_blob_upload"] = true
+			net_client.call("ensure_blobs_uploaded", tabletop_blobs, publish)
+	if OS.has_feature("web") and session != null and not session.volatile_mode:
+		_web_drop_sends[client_drop_id] = start
+		IsleSaveScript.sync_web_idbfs("gift_escrow")
+	else:
+		start.call(true)
+	return result
 
-	_pending_mutations.append({
-		"op": "item_drop",
-		"escrow_id": client_drop_id,
-		"item_id": iid,
-		"gx": target_cell.x,
-		"gz": target_cell.y,
-		"client_drop_id": client_drop_id,
-	})
-	net_client.call("send_item_drop", client_drop_id, wire_item, float(target_cell.x), float(target_cell.y))
-	return {"ok": true, "pending": true, "client_drop_id": client_drop_id, "cell": target_cell}
+
+func settle_web_drops(saved: bool) -> void:
+	var pending := _web_drop_sends.values()
+	_web_drop_sends.clear()
+	for start in pending:
+		start.call(saved)
 
 
 func sync_initial_ground_drops(list: Array) -> void:
@@ -1368,11 +1449,32 @@ func pick_ground_drop_near(world_pos: Vector3, max_radius_m: float = 1.6) -> Dic
 	return hit
 
 
+func _reserved_gift_slots() -> int:
+	var reserved := _reserved_claims.duplicate()
+	if nook_miles != null:
+		reserved.merge(nook_miles.gift_reservations)
+		reserved.merge(nook_miles.pending_tabletop_gifts)
+	return reserved.size()
+
+
+func _release_claim(uid: String) -> void:
+	_reserved_claims.erase(uid)
+	if nook_miles == null or not nook_miles.gift_reservations.has(uid):
+		return
+	var release := func() -> Dictionary:
+		nook_miles.gift_reservations.erase(uid)
+		return {"ok": true}
+	if session == null:
+		release.call()
+	else:
+		session.commit_op("system", "release_tabletop_claim", release)
+
+
 func claim_ground_drop(drop_uid: String, player_cell: Vector2i) -> Dictionary:
 	var uid := drop_uid.strip_edges()
 	if not _ground_drops.has(uid):
 		return {"ok": false, "reason": "already_claimed"}
-	if net_client == null or not bool(net_client.call("is_connected_online")):
+	if not _is_net_online_for_drop():
 		return {"ok": false, "reason": "offline"}
 	var rec := _ground_drops[uid] as Dictionary
 	var gx := float(rec.get("gx", 0.0))
@@ -1382,6 +1484,21 @@ func claim_ground_drop(drop_uid: String, player_cell: Vector2i) -> Dictionary:
 		return {"ok": false, "reason": "too_far", "toast": "请走近一点再拾取礼物"}
 
 	# Pre-check local pocket space BEFORE sending item_claim!
+	if _reserved_claims.has(uid) or (nook_miles != null and nook_miles.gift_reservations.has(uid)):
+		return {"ok": false, "reason": "claim_pending"}
+	var item: Variant = rec.get("item")
+	var meta: Variant = item.get("meta") if item is Dictionary else null
+	var box_claim: bool = rec.get("owner_fp") != _my_fp_id() and meta is Dictionary and meta.get("tabletop_box_ref") is Dictionary
+	if not box_claim and item is Dictionary and rec.get("owner_fp") != _my_fp_id() and String(item.get("id", "")).begins_with("ugc_"):
+		if not IsleSaveScript._is_sha256_hex(String(item.get("bp_hash", ""))) and (ugc_registry == null or not ugc_registry.defs.has(item.id)):
+			return {"ok": false, "reason": "blueprint_unavailable", "toast": "这份礼物缺少可用的蓝图"}
+		if ugc_registry == null or (not ugc_registry.defs.has(item.id) and ugc_registry.defs.size() >= ugc_registry.MAX_DEFS_PER_ISLAND):
+			return {"ok": false, "reason": "island_ugc_cap_reached", "toast": "自制家具收藏已满"}
+	if box_claim:
+		if ugc_registry == null or nook_miles == null:
+			return {"ok": false, "reason": "not_ready"}
+		if not ugc_registry.has_free_tabletop_slot() or _reserved_gift_slots() >= nook_miles.MAX_PENDING_TABLETOP_GIFTS:
+			return {"ok": false, "reason": "tabletop_box_cap_reached", "toast": "桌游盒收藏已满"}
 	if pockets != null and int(pockets.call("count_free_slots")) <= 0:
 		var item_d: Dictionary = rec.get("item", {}) as Dictionary
 		var iid := String(item_d.get("id", ""))
@@ -1396,12 +1513,31 @@ func claim_ground_drop(drop_uid: String, player_cell: Vector2i) -> Dictionary:
 	if String(net_client.get("last_sent_zone")) != "outdoors" or Vector2(pcx - float(net_client.get("last_sent_cx")), pcz - float(net_client.get("last_sent_cz"))).length() > 0.25:
 		net_client.call("send_move", pcx, pcz, pcx, pcz, [], "outdoors")
 
-	net_client.call("send_item_claim", uid)
+	var room := _gift_room()
+	if box_claim and not room.is_empty() and session != null:
+		var reserved: Dictionary = session.commit_op("player", "reserve_tabletop_claim", func() -> Dictionary:
+			nook_miles.gift_reservations[uid] = room
+			return {"ok": true}
+		)
+		if not reserved.ok:
+			return reserved
+		if OS.has_feature("web") and not session.volatile_mode:
+			_web_drop_sends[uid] = func(saved: bool) -> void:
+				if not saved or room != _gift_room() or not _ground_drops.has(uid) or not net_client.call("send_item_claim", uid):
+					_release_claim(uid)
+			IsleSaveScript.sync_web_idbfs("gift_claim")
+			return {"ok": true, "pending": true, "drop_uid": uid}
+	if box_claim:
+		_reserved_claims[uid] = true
+	if not net_client.call("send_item_claim", uid):
+		_release_claim(uid)
+		return {"ok": false, "reason": "send_failed"}
 	return {"ok": true, "pending": true, "drop_uid": uid}
 
 
 func on_drop_claimed(msg: Dictionary) -> void:
 	var drop_uid := String(msg.get("drop_uid", "")).strip_edges()
+	_reserved_claims.erase(drop_uid)
 	var client_drop_id := String(msg.get("client_drop_id", "")).strip_edges()
 	var owner_fp := String(msg.get("owner_fp", "")).strip_edges().to_lower()
 	var claimer_fp := String(msg.get("claimer_fp", "")).strip_edges().to_lower()
@@ -1411,6 +1547,8 @@ func on_drop_claimed(msg: Dictionary) -> void:
 
 	_remove_ground_drop_visual(drop_uid)
 	var my_fp := _my_fp_id()
+	if claimer_fp != my_fp:
+		_release_claim(drop_uid)
 
 	# Case 1: My drop was claimed by SOMEONE ELSE -> permanently clear from harbor_escrow!
 	if owner_fp == my_fp and claimer_fp != my_fp:
@@ -1425,7 +1563,8 @@ func on_drop_claimed(msg: Dictionary) -> void:
 							ugc_registry.call("mark_tabletop_box_gifted_out", gifted_bid)
 				return {"ok": true}
 			if session != null:
-				session.commit_op("player", "harbor_gift_given_settled", clear_op)
+				if session.commit_op("player", "harbor_gift_given_settled", clear_op).get("ok", false):
+					_ack_gift(drop_uid)
 			else:
 				clear_op.call()
 		if kernel != null and kernel.get("ui_root") != null:
@@ -1446,7 +1585,9 @@ func on_drop_claimed(msg: Dictionary) -> void:
 					return dr
 				return dr
 			if session != null:
-				session.commit_op("player", "harbor_gift_reclaimed", reclaim_op)
+				var result: Dictionary = session.commit_op("player", "harbor_gift_reclaimed", reclaim_op)
+				if result.get("ok", false) or result.get("reason") == "escrow_missing":
+					_ack_gift(drop_uid)
 			else:
 				reclaim_op.call()
 		if kernel != null and kernel.get("ui_root") != null:
@@ -1456,6 +1597,9 @@ func on_drop_claimed(msg: Dictionary) -> void:
 
 	# Case 3: I won the atomic claim for SOMEONE ELSE's gift!
 	if claimer_fp == my_fp and owner_fp != my_fp:
+		if nook_miles != null and nook_miles.has_delivered_tabletop_drop_uid(drop_uid):
+			_ack_gift(drop_uid)
+			return
 		_accept_won_harbor_gift(granted_item, drop_uid)
 
 
@@ -1481,13 +1625,17 @@ func _accept_won_harbor_gift(granted_item: Dictionary, drop_uid: String = "") ->
 			return
 
 	# If gift is a custom UGC item with bp_hash not yet registered permanently in local ugc_registry:
-	if iid.begins_with("ugc_") and bp_hash.length() == 64 and (ugc_registry == null or not ugc_registry.defs.has(iid)):
+	if iid.begins_with("ugc_") and (ugc_registry == null or not ugc_registry.defs.has(iid)):
+		if not IsleSaveScript._is_sha256_hex(bp_hash):
+			return
 		if net_client != null and bool(net_client.call("has_cached_blob", bp_hash)):
 			var blob_d: Dictionary = net_client.call("get_cached_blob", bp_hash) as Dictionary
 			iid = _register_permanent_gifted_ugc(bp_hash, blob_d, meta_d)
 		elif net_client != null and net_client.has_method("fetch_blob"):
 			var pending_list: Array = _pending_gift_bp_claims.get(bp_hash, []) as Array
 			pending_list.append({
+				"tracked": not _gift_room().is_empty(),
+				"drop_uid": drop_uid,
 				"item_id": iid,
 				"qty": qty,
 				"variant": var_s,
@@ -1499,7 +1647,9 @@ func _accept_won_harbor_gift(granted_item: Dictionary, drop_uid: String = "") ->
 		else:
 			iid = FALLBACK_FURN_ITEM_ID
 
-	_commit_received_harbor_gift(iid, qty, var_s, meta_d)
+	if iid == FALLBACK_FURN_ITEM_ID and not bp_hash.is_empty() and not _gift_room().is_empty():
+		return
+	_commit_received_harbor_gift(iid, qty, var_s, meta_d, drop_uid)
 
 
 func _register_permanent_gifted_ugc(bp_hash: String, blob_dict: Dictionary, gift_meta: Dictionary) -> String:
@@ -1519,7 +1669,9 @@ func _register_permanent_gifted_ugc(bp_hash: String, blob_dict: Dictionary, gift
 	var out_iid := String(val_res["item_id"])
 	var clean_bp := (val_res["bp"] as Dictionary).duplicate(true)
 	var clean_hash := String(val_res["bp_hash"])
-	ugc_registry.write_blueprint_side_file(clean_hash, clean_bp)
+	var written: Dictionary = ugc_registry.write_blueprint_side_file(clean_hash, clean_bp)
+	if not written.get("ok", false):
+		return FALLBACK_FURN_ITEM_ID
 	var dk := int(kernel.clock.get_current_day_key()) if (kernel != null and kernel.get("clock") != null) else 0
 	var reg_op := func() -> Dictionary:
 		return ugc_registry.register_validated_creation(val_res, "harbor_gift", dk, true)
@@ -1530,9 +1682,11 @@ func _register_permanent_gifted_ugc(bp_hash: String, blob_dict: Dictionary, gift
 	return FALLBACK_FURN_ITEM_ID
 
 
-func _commit_received_harbor_gift(iid: String, qty: int, var_s: String, meta_d: Dictionary) -> void:
+func _commit_received_harbor_gift(iid: String, qty: int, var_s: String, meta_d: Dictionary, drop_uid: String = "") -> void:
 	var final_iid := iid
 	if db != null and not bool(db.call("has_item", final_iid)):
+		if final_iid.begins_with("ugc_") and not _gift_room().is_empty():
+			return
 		final_iid = FALLBACK_FURN_ITEM_ID
 	var snap := {
 		"id": final_iid,
@@ -1542,8 +1696,14 @@ func _commit_received_harbor_gift(iid: String, qty: int, var_s: String, meta_d: 
 		"meta": meta_d,
 	}
 	var grant_op := func() -> Dictionary:
+		if nook_miles != null and not drop_uid.is_empty():
+			if nook_miles.has_delivered_tabletop_drop_uid(drop_uid):
+				return {"ok": true, "already_delivered": true}
+			nook_miles.mark_tabletop_drop_uid_delivered(drop_uid, _gift_room())
 		return _deliver_snapshot_to_pockets_or_storage(snap)
 	var res: Dictionary = session.commit_op("player", "harbor_gift_received", grant_op) as Dictionary if session != null else grant_op.call()
+	if bool(res.get("ok", false)):
+		_ack_gift(drop_uid)
 	if bool(res.get("ok", false)) and kernel != null and kernel.get("ui_root") != null:
 		var uir: Variant = kernel.get("ui_root")
 		var from_hm := String(meta_d.get("gift_from_home", "")).strip_edges()
@@ -1584,7 +1744,9 @@ func on_blob_ready(blob_hash: String, data: Dictionary) -> void:
 		for cl_v in claims:
 			var cl := cl_v as Dictionary
 			var perm_iid := _register_permanent_gifted_ugc(h, data, cl.get("meta", {}) as Dictionary)
-			_commit_received_harbor_gift(perm_iid, int(cl.get("qty", 1)), String(cl.get("variant", "")), cl.get("meta", {}) as Dictionary)
+			if perm_iid == FALLBACK_FURN_ITEM_ID and cl.get("tracked", false):
+				continue
+			_commit_received_harbor_gift(perm_iid, int(cl.get("qty", 1)), String(cl.get("variant", "")), cl.get("meta", {}) as Dictionary, String(cl.get("drop_uid", "")))
 	_on_tabletop_gift_blob_ready(h, data)
 
 
@@ -1597,7 +1759,9 @@ func on_blob_failed(blob_hash: String, reason: String) -> void:
 		_pending_gift_bp_claims.erase(h)
 		for cl_v in claims:
 			var cl := cl_v as Dictionary
-			_commit_received_harbor_gift(FALLBACK_FURN_ITEM_ID, int(cl.get("qty", 1)), String(cl.get("variant", "")), cl.get("meta", {}) as Dictionary)
+			if cl.get("tracked", false):
+				continue
+			_commit_received_harbor_gift(FALLBACK_FURN_ITEM_ID, int(cl.get("qty", 1)), String(cl.get("variant", "")), cl.get("meta", {}) as Dictionary, String(cl.get("drop_uid", "")))
 	_on_tabletop_gift_blob_failed(h, reason)
 
 
@@ -1844,7 +2008,7 @@ func _finalize_tabletop_gift_recovery(rec_id: String) -> Dictionary:
 			return dr
 		if nook_miles != null:
 			nook_miles.remove_pending_tabletop_gift(rec_id)
-			nook_miles.mark_tabletop_drop_uid_delivered(rec_id)
+			nook_miles.mark_tabletop_drop_uid_delivered(rec_id, _gift_room())
 		return {
 			"ok": true,
 			"box_id": local_box_id,
@@ -1863,6 +2027,7 @@ func _finalize_tabletop_gift_recovery(rec_id: String) -> Dictionary:
 		return res
 
 	_pending_tabletop_gift_downloads.erase(rec_id)
+	_ack_gift(rec_id)
 	if not bool(res.get("already_delivered", false)) and kernel != null and kernel.get("ui_root") != null:
 		var uir: Variant = kernel.get("ui_root")
 		var from_hm := String(meta_d.get("gift_from_home", "")).strip_edges()
@@ -1967,8 +2132,12 @@ func on_server_error(msg: Dictionary) -> void:
 
 	# P0-4: Explicit item_claim errors carry `drop_uid` (or action == "item_claim") -> NEVER refund any drop/place escrow!
 	if msg.has("drop_uid") or action == "item_claim" or code in ["already_claimed", "drop_not_found"]:
+		if msg.has("drop_uid"):
+			_release_claim(String(msg["drop_uid"]))
 		if kernel != null and kernel.get("ui_root") != null:
-			if code == "already_claimed" or code == "drop_not_found":
+			if code == "gift_inbox_full":
+				kernel.get("ui_root").call("show_toast", "仍有赠礼待结算，请双方重新连接原房间后再试")
+			elif code == "already_claimed" or code == "drop_not_found":
 				kernel.get("ui_root").call("show_toast", "这份礼物刚刚已被其他旅人抢先领走啦")
 			elif code == "too_far":
 				kernel.get("ui_root").call("show_toast", "请走近一点再拾取海港礼物")

@@ -157,6 +157,10 @@ func _check_blocked(hero: Dictionary, wood: Dictionary) -> void:
 		ids.append(k.trees.spawn_ground_item(cell.x, cell.y, "tree_branch").id)
 	var blocked := submit(hero, "tend", wood, "blocked")
 	check(blocked.get("reason") == "surrounding_blocked" and not k.rocks_dig.tree_chops_today.has(wood.pid), "blocked ground consumes no strike")
+	var before := k.pockets.to_dict().duplicate(true)
+	for op in ["chop_tree", "fell_tree"]:
+		var result: Dictionary = k.rocks_dig.call(op, wood.pid, k.tile_map, k.pockets, k.trees, k.db, k.nook_miles, k.session.world_seed)
+		check(result.get("reason") == "surrounding_blocked" and not k.rocks_dig.tree_chops_today.has(wood.pid) and k.tile_map.placements[wood.pid] == p and k.pockets.to_dict() == before, "blocked player harvest is atomic: " + op, result)
 	for pid in ids:
 		k.tile_map.remove_placement(pid)
 	var saved := k.pockets.to_dict().duplicate(true)

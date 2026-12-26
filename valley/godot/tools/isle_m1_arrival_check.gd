@@ -376,6 +376,7 @@ func _test_astra_security_and_forge_regressions() -> void:
 	var br := k_bad.boot(null, PackedStringArray(["--isle-slot=corrupt_no_lm"]), tmp_dir)
 	var raw_after_bytes := FileAccess.get_file_as_bytes(sv.primary_path("corrupt_no_lm"))
 	_check(not bool(br.get("ok", false)) and k_bad.session.read_only and raw_before_bytes == raw_after_bytes, "astra_p0_corrupt_save_not_overwritten_exact_bytes")
+	k_bad.shutdown_kernel()
 	k_bad.free()
 
 	# 2b. P0-01: Existing save with valid landmarks BUT missing onboarding module MUST be rejected & locked read-only!
@@ -395,6 +396,7 @@ func _test_astra_security_and_forge_regressions() -> void:
 	var k_no_onb := IsleKernelScript.new()
 	var br_onb := k_no_onb.boot(null, PackedStringArray(["--isle-slot=missing_onb"]), tmp_dir)
 	_check(not bool(br_onb.get("ok", false)) and String(br_onb.get("reason", "")) == "corrupt_missing_module" and FileAccess.get_file_as_bytes(sv.primary_path("missing_onb")) == raw_onb_before, "astra_p0_missing_onboarding_module_rejected_and_preserved")
+	k_no_onb.shutdown_kernel()
 	k_no_onb.free()
 
 	# 2c. P0-02: Runtime disk corruption during active session refuses overwrite & preserves disk bytes!
@@ -402,6 +404,11 @@ func _test_astra_security_and_forge_regressions() -> void:
 	root.add_child(k_rt)
 	var rt_boot := k_rt.boot(null, PackedStringArray(["--isle-slot=rt_corrupt_slot", "--isle-layout=0"]), tmp_dir)
 	_check(bool(rt_boot.get("ok", false)), "astra_p0_rt_slot_boot_ok")
+	k_rt.session.commit_op("player", "deferred", func() -> Dictionary:
+		k_rt.wallet.add_pocket_bells(1)
+		return {"ok": true}
+	, "", {}, true)
+	_check(k_rt.session.dirty_unflushed, "deferred progress pending before corruption")
 	var rt_path := sv.primary_path("rt_corrupt_slot")
 	var corrupt_txt := "{runtime_disk_corruption_do_not_overwrite"
 	var cf := FileAccess.open(rt_path, FileAccess.WRITE)
@@ -412,6 +419,7 @@ func _test_astra_security_and_forge_regressions() -> void:
 		return {"ok": true}
 	)
 	_check(not bool(rt_commit.get("ok", false)) and String(rt_commit.get("reason", "")) == "primary_corrupted_on_disk_refuse_overwrite" and FileAccess.get_file_as_string(rt_path) == corrupt_txt and k_rt.session.read_only, "astra_p0_runtime_disk_corruption_refuses_overwrite")
+	_check(k_rt.flush_for_quit().get("reason") == "dirty_state_blocked" and k_rt.request_return_to_startup().get("reason") == "dirty_state_blocked" and k_rt.session.dirty_unflushed, "dirty read-only slot blocks exit and title")
 	k_rt.queue_free()
 
 	# 3. P1-01 & P0-01: Cross-05:00 checkin keeps days_visited==0 BEFORE checkin, settles Day-1 ONCE (==1) AFTER, and repeat checkin keeps 100% full canonical world checksum intact!
@@ -486,6 +494,7 @@ func _test_astra_security_and_forge_regressions() -> void:
 	var k_tpl := IsleKernelScript.new()
 	k_tpl.boot(null, PackedStringArray(["--volatile-world"]), tmp_dir)
 	var base_mods: Dictionary = (k_tpl.session.export_world_dict().get("modules", {}) as Dictionary).duplicate(true)
+	k_tpl.shutdown_kernel()
 	k_tpl.free()
 	base_mods["tile_map"] = tm_bad.export_state()
 	base_mods["onboarding"] = IsleOnboardingScript.new().to_dict()
@@ -496,6 +505,7 @@ func _test_astra_security_and_forge_regressions() -> void:
 	var k_oob := IsleKernelScript.new()
 	var br_oob := k_oob.boot(null, PackedStringArray(["--isle-slot=bad_lm_oob"]), tmp_dir)
 	_check(not bool(br_oob.get("ok", false)) and k_oob.session.read_only, "astra_p0c_oob_landmark_rejected_with_all_modules")
+	k_oob.shutdown_kernel()
 	k_oob.free()
 	# Case 2: PHASE_ACTIVE without player_tent placement on map OR phone_unlocked=false
 	var m_act := base_mods.duplicate(true)
@@ -506,6 +516,7 @@ func _test_astra_security_and_forge_regressions() -> void:
 	var k_ant := IsleKernelScript.new()
 	var br_ant := k_ant.boot(null, PackedStringArray(["--isle-slot=bad_active_notent"]), tmp_dir)
 	_check(not bool(br_ant.get("ok", false)) and String(br_ant.get("reason", "")) == "corrupt_missing_player_tent_placement" and k_ant.session.read_only, "astra_p0c_active_missing_tent_rejected")
+	k_ant.shutdown_kernel()
 	k_ant.free()
 	# Case 3: PHASE_PITCH_TENT without camp_tent_kit in pockets
 	var m_pt := base_mods.duplicate(true)
@@ -514,6 +525,7 @@ func _test_astra_security_and_forge_regressions() -> void:
 	var k_pnk := IsleKernelScript.new()
 	var br_pnk := k_pnk.boot(null, PackedStringArray(["--isle-slot=bad_pitch_nokit"]), tmp_dir)
 	_check(not bool(br_pnk.get("ok", false)) and String(br_pnk.get("reason", "")) == "corrupt_pitch_tent_missing_kit" and k_pnk.session.read_only, "astra_p0c_pitch_tent_missing_kit_rejected")
+	k_pnk.shutdown_kernel()
 	k_pnk.free()
 	# Case 4: Negative generation rejected by IsleSave.parse_and_validate_file (P0-B)
 	var neg_path: String = sv.primary_path("neg_gen")
@@ -535,6 +547,7 @@ func _test_astra_security_and_forge_regressions() -> void:
 	var br_cz93 := k_cz93.boot(null, PackedStringArray(["--isle-slot=bad_tent_cz93"]), tmp_dir)
 	var cz93_errs: Array = br_cz93.get("errors", []) as Array
 	_check(not bool(br_cz93.get("ok", true)) and String(br_cz93.get("reason", "")) == "corrupt_module_validation_failed" and cz93_errs.has("onboarding:invalid_player_tent_cell_after_pitch") and k_cz93.session.read_only, "astra_p0c_tent_entrance_cz96_oob_rejected")
+	k_cz93.shutdown_kernel()
 	k_cz93.free()
 	var m_ld := base_mods.duplicate(true)
 	(m_ld["onboarding"] as Dictionary)["phase"] = IsleOnboardingScript.PHASE_LANDED_DOCK
@@ -543,6 +556,7 @@ func _test_astra_security_and_forge_regressions() -> void:
 	var k_ld := IsleKernelScript.new()
 	var br_ld := k_ld.boot(null, PackedStringArray(["--isle-slot=bad_landed_tent"]), tmp_dir)
 	_check(not bool(br_ld.get("ok", true)) and String(br_ld.get("reason", "")) == "corrupt_landed_dock_unexpected_tent" and k_ld.session.read_only, "astra_p0c_landed_dock_unexpected_tent_rejected")
+	k_ld.shutdown_kernel()
 	k_ld.free()
 	var m_ld_neg := base_mods.duplicate(true)
 	(m_ld_neg["onboarding"] as Dictionary)["phase"] = IsleOnboardingScript.PHASE_LANDED_DOCK
@@ -551,6 +565,7 @@ func _test_astra_security_and_forge_regressions() -> void:
 	var k_ld_neg := IsleKernelScript.new()
 	var br_ld_neg := k_ld_neg.boot(null, PackedStringArray(["--isle-slot=bad_landed_negx"]), tmp_dir)
 	_check(not bool(br_ld_neg.get("ok", true)) and String(br_ld_neg.get("reason", "")) == "corrupt_landed_dock_unexpected_tent" and k_ld_neg.session.read_only, "astra_p0c_landed_dock_negx_coord_rejected")
+	k_ld_neg.shutdown_kernel()
 	k_ld_neg.free()
 
 	# 4. P1-02: Clock rollback NEVER refreshes x5 (slot 0) OR x2 (slot 1), nor on restoring to high-water day!

@@ -584,6 +584,17 @@ func _test_harbor_confirmed_upload_cafe_and_recoverable_gifts() -> void:
 	held_puts.clear()
 	net.mock_blob_put_handler = func(h_hex: String, raw_b: PackedByteArray, done_cb: Callable) -> void:
 		held_puts.append({"hash": h_hex, "bytes": raw_b, "done": done_cb})
+	var delayed := k.harbor_shared_items.drop_gift_from_pocket(tt_slot2, drop_cell, Vector2i(0, 1), drop_cell)
+	k._on_harbor_welcome({"resumed": true, "placed_furniture": [], "peers": [], "ground_drops": []})
+	for pending in held_puts:
+		(pending.done as Callable).call(true, "")
+	_assert(delayed.ok and not held_puts.is_empty() and k.pockets.count_item(tt_item_id) == 1 and k.nook_miles.harbor_escrow.is_empty() and not net.sent_frames_log.any(func(fr: Dictionary) -> bool: return fr.t == "item_drop"), "A stale upload cannot send a refunded box")
+	held_puts.clear()
+	net._uploaded_hashes.clear()
+	for idx in k.pockets.capacity:
+		if k.pockets.get_slot(idx).get("id") == tt_item_id:
+			tt_slot2 = idx
+			break
 	var drop_ok_r := k.harbor_shared_items.drop_gift_from_pocket(tt_slot2, drop_cell, Vector2i(0, 1), drop_cell)
 	var sent_drop_before_ack := net.sent_frames_log.filter(func(fr: Dictionary) -> bool: return String(fr.get("t", "")) == "item_drop")
 	for hi in range(held_puts.size()):
@@ -602,6 +613,29 @@ func _test_harbor_confirmed_upload_cafe_and_recoverable_gifts() -> void:
 		"4.7b drop_gift_from_pocket gates item_drop on all blob ACKs & transmits normalized tabletop_box_ref",
 		[held_puts.size(), sent_drop_before_ack.size(), sent_ref]
 	)
+	var sh := k.harbor_shared_items
+	var boxes := k.ugc_registry.tabletop_boxes.duplicate(true)
+	for n in range(boxes.size(), IsleUgcRegistryScript.MAX_TABLETOP_BOXES_PER_ISLAND):
+		k.ugc_registry.tabletop_boxes[str(n)] = {}
+	sh._ground_drops["full"] = {"owner_fp": "peer", "gx": drop_cell.x, "gz": drop_cell.y, "item": {"meta": sent_drop_meta}}
+	_assert(sh.claim_ground_drop("full", drop_cell).get("reason") == "tabletop_box_cap_reached", "Full collection rejects peer box before claim")
+	k.ugc_registry.tabletop_boxes.erase(str(IsleUgcRegistryScript.MAX_TABLETOP_BOXES_PER_ISLAND - 1))
+	sh._ground_drops["last_slot"] = sh._ground_drops["full"].duplicate(true)
+	var last_claim := sh.claim_ground_drop("last_slot", drop_cell)
+	_assert(last_claim.ok and not k.ugc_registry.has_free_tabletop_slot() and sh.claim_ground_drop("full", drop_cell).get("reason") == "tabletop_box_cap_reached", "In-flight claim reserves the last collection slot")
+	sh.on_server_error({"action": "item_claim", "code": "too_far", "drop_uid": "last_slot"})
+	_assert(sh._reserved_claims.is_empty(), "Rejected claim releases reservation")
+	sh._ground_drops.erase("last_slot")
+	sh._ground_drops.erase("full")
+	k.ugc_registry.tabletop_boxes = boxes
+	net.gift_receipts_enabled = true
+	net.current_room_id = "gift_room"
+	sh._ground_drops["disconnect"] = {"owner_fp": "peer", "gx": drop_cell.x, "gz": drop_cell.y, "item": {"meta": sent_drop_meta}}
+	var lost_claim := sh.claim_ground_drop("disconnect", drop_cell)
+	sh.clear_runtime_scene(false)
+	_assert(lost_claim.ok and sh._reserved_gift_slots() == 1 and k.nook_miles.to_dict().get("gift_reservations", {}).has("disconnect"), "Disconnected claim retains its saved reservation", lost_claim)
+	sh.reconcile_against_welcome(false, [], [], [])
+	_assert(sh._reserved_gift_slots() == 0, "Room confirms no claim and releases reserved slot")
 	var bset := k.ugc_registry.get_tabletop_box_bundle_set(Starter.TIDEBRIDGE_BOX_ID)
 
 	# 4.8 Recoverable Tabletop Gift Claim (Missing blobs -> NEVER degrades to furn_camp_stool -> Retry restores full box!)

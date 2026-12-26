@@ -152,6 +152,7 @@ interface FurnRow {
 }
 
 interface DropRow {
+  tracked: number;
   drop_uid: string;
   client_drop_id: string;
   owner_fp: string;
@@ -588,6 +589,10 @@ export class RoomDO implements DurableObject {
         dropped_ms INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS idx_drop_owner ON ground_drops(owner_fp);
+      CREATE TABLE IF NOT EXISTS gift_receipts (
+        fp TEXT NOT NULL, drop_uid TEXT NOT NULL, payload TEXT NOT NULL,
+        PRIMARY KEY (fp, drop_uid)
+      );
       CREATE TABLE IF NOT EXISTS harbor_tables (
         table_id TEXT PRIMARY KEY,
         host_fp TEXT NOT NULL,
@@ -627,6 +632,10 @@ export class RoomDO implements DurableObject {
       );
     }
 
+    const dropCols = this.ctx.storage.sql.exec("SELECT name FROM pragma_table_info('ground_drops')").toArray();
+    if (!dropCols.some((col) => col.name === "tracked")) {
+      this.ctx.storage.sql.exec("ALTER TABLE ground_drops ADD COLUMN tracked INTEGER NOT NULL DEFAULT 0");
+    }
     const tableCntRows = this.ctx.storage.sql
       .exec("SELECT COUNT(*) AS cnt FROM harbor_tables")
       .toArray() as unknown as Array<{ cnt: number }>;
@@ -1279,6 +1288,11 @@ export class RoomDO implements DurableObject {
       case "item_drop":
         this.handleItemDrop(ws, att, msg);
         return;
+      case "gift_ack": {
+        const uid = sanitizeIdToken(msg.drop_uid, 64);
+        if (uid) this.ctx.storage.sql.exec("DELETE FROM gift_receipts WHERE fp = ? AND drop_uid = ?", att.fp, uid);
+        return;
+      }
       case "item_claim":
         this.handleItemClaim(ws, att, msg);
         return;
@@ -1706,6 +1720,11 @@ export class RoomDO implements DurableObject {
         peers,
         placed_furniture: placedFurniture,
         ground_drops: groundDrops,
+        ...(msg.gift_receipts === true ? {
+          gift_receipts: this.ctx.storage.sql
+            .exec("SELECT payload FROM gift_receipts WHERE fp = ? ORDER BY rowid", fpId)
+            .toArray().map((r) => JSON.parse(String(r.payload))),
+        } : {}),
         tables: zoneTables,
       };
 
@@ -2594,8 +2613,8 @@ export class RoomDO implements DurableObject {
 
     this.ctx.storage.sql.exec(
       `INSERT INTO ground_drops
-        (drop_uid, client_drop_id, owner_fp, owner_name, owner_home, item_json, gx, gz, dropped_ms)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        (drop_uid, client_drop_id, owner_fp, owner_name, owner_home, item_json, gx, gz, dropped_ms, tracked)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       dropUid,
       clientDropId,
       att.fp,
@@ -2605,6 +2624,7 @@ export class RoomDO implements DurableObject {
       rGx,
       rGz,
       now,
+      msg.gift_receipts === true ? 1 : 0,
     );
 
     att.act_ms = now;
@@ -2640,6 +2660,7 @@ export class RoomDO implements DurableObject {
         t: "error",
         code: "rate_limited",
         action: "item_claim",
+        drop_uid: sanitizeIdToken(msg.drop_uid, 64),
         retry_after_ms: limit.retryAfterMs,
       });
       return;
@@ -2649,6 +2670,7 @@ export class RoomDO implements DurableObject {
       this.sendJson(ws, {
         t: "error",
         code: "indoor_no_claim",
+        drop_uid: sanitizeIdToken(msg.drop_uid, 64),
         action: "item_claim",
       });
       return;
@@ -2662,8 +2684,8 @@ export class RoomDO implements DurableObject {
 
     // Synchronous proximity check BEFORE atomic delete so out-of-range snipers cannot delete drops
     const peekRows = this.ctx.storage.sql
-      .exec("SELECT gx, gz FROM ground_drops WHERE drop_uid = ?", dropUid)
-      .toArray() as unknown as Array<{ gx: number; gz: number }>;
+      .exec("SELECT * FROM ground_drops WHERE drop_uid = ?", dropUid)
+      .toArray() as unknown as DropRow[];
     const peek = peekRows[0];
     if (!peek) {
       this.sendJson(ws, { t: "error", code: "already_claimed", drop_uid: dropUid });
@@ -2679,17 +2701,7 @@ export class RoomDO implements DurableObject {
       return;
     }
 
-    // Atomic single-statement delete-and-return inside single-threaded DO SQLite (zero awaits!)
-    const deleted = this.ctx.storage.sql
-      .exec("DELETE FROM ground_drops WHERE drop_uid = ? RETURNING *", dropUid)
-      .toArray() as unknown as DropRow[];
-
-    const row = deleted[0];
-    if (!row) {
-      this.sendJson(ws, { t: "error", code: "already_claimed", drop_uid: dropUid });
-      return;
-    }
-
+    const row = peek;
     const parsedItem = JSON.parse(row.item_json) as Partial<DropItemPayload>;
     const cleanMeta = sanitizeDropMeta(parsedItem.meta);
     const reclaimed = row.owner_fp === att.fp;
@@ -2706,10 +2718,7 @@ export class RoomDO implements DurableObject {
           sell_price_override: 0,
         });
 
-    att.act_ms = now;
-    serializeAttachmentChecked(ws, att);
-
-    this.broadcastAuthenticated({
+    const receipt = {
       t: "drop_claimed",
       drop_uid: row.drop_uid,
       client_drop_id: row.client_drop_id,
@@ -2717,7 +2726,30 @@ export class RoomDO implements DurableObject {
       claimer_fp: att.fp,
       reclaimed,
       granted_item: grantedItem,
+    };
+    const recipients = new Set<string>();
+    if (row.tracked) recipients.add(row.owner_fp);
+    if (msg.gift_receipts === true) recipients.add(att.fp);
+    const sql = this.ctx.storage.sql;
+    // Bound welcome payloads. Never evict unacknowledged transfers to make space.
+    for (const fp of recipients) {
+      const count = sql.exec("SELECT COUNT(*) AS n FROM gift_receipts WHERE fp = ?", fp).toArray()[0];
+      if (Number(count?.n) >= 32) {
+        this.sendJson(ws, { t: "error", action: "item_claim", code: "gift_inbox_full", drop_uid: dropUid });
+        return;
+      }
+    }
+    // No awaits between the proximity check and commit. Persist both sides before broadcasting.
+    this.ctx.storage.transactionSync(() => {
+      sql.exec("DELETE FROM ground_drops WHERE drop_uid = ?", dropUid);
+      for (const fp of recipients) {
+        sql.exec("INSERT INTO gift_receipts (fp, drop_uid, payload) VALUES (?, ?, ?)",
+          fp, dropUid, JSON.stringify(receipt));
+      }
     });
+    att.act_ms = now;
+    serializeAttachmentChecked(ws, att);
+    this.broadcastAuthenticated(receipt);
     this.maybeScheduleThrottledLobbyReport(now);
   }
 

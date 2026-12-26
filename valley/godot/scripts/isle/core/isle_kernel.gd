@@ -6408,6 +6408,8 @@ func _execute_context_target_action(ctx_target: Dictionary) -> void:
 			if felled_now:
 				_sync_world_visual_hooks()
 			ui_root.refresh_all_views()
+		elif ch_res.get("reason") == "surrounding_blocked":
+			ui_root.show_toast("树周围没有足够的空地，请先拾取掉落物")
 	elif k == "fell_tree":
 		var tpid_f := String(_last_context_target["pid"])
 		var cc_f: Vector2i = _last_context_target["cell"] as Vector2i
@@ -6830,7 +6832,7 @@ func _record_partner_life_event(cid: String, kind: String, summary: String, deta
 	var parts: Array = participants if not participants.is_empty() else [cid]
 	villagers.life.record(self, kind, text, details, parts)
 	if session != null:
-		session.dirty_unflushed = true
+		session.mark_dirty()
 
 
 func _record_first_catch_in_tx(kind: String, verb: String, res: Dictionary) -> void:
@@ -6860,7 +6862,7 @@ func _record_first_catch_in_tx(kind: String, verb: String, res: Dictionary) -> v
 	var parts: Array = ["clover"]
 	villagers.life.record(self, kind, text, det, parts)
 	if session != null:
-		session.dirty_unflushed = true
+		session.mark_dirty()
 
 
 func _record_tour_life_event(summary: String, details: Dictionary, participants: Array) -> void:
@@ -6874,7 +6876,7 @@ func _record_tour_life_event(summary: String, details: Dictionary, participants:
 		return
 	villagers.life.record(self, "tour", summary, details, participants)
 	if session != null:
-		session.dirty_unflushed = true
+		session.mark_dirty()
 
 
 func _record_harbor_life_event(summary: String, details: Dictionary) -> void:
@@ -6894,7 +6896,7 @@ func _record_harbor_life_event(summary: String, details: Dictionary) -> void:
 	else:
 		villagers.life.record(self, "harbor", summary, details, ["clover"])
 		if session != null:
-			session.dirty_unflushed = true
+			session.mark_dirty()
 
 
 func _try_open_airport() -> bool:
@@ -11251,6 +11253,13 @@ func _start_fell_tree_sequence(tpid: String, cc: Vector2i, amap: IsleTileMapScri
 	if is_on_harbor() or amap.is_harbor_bay() or _is_harbor_builtin_placement(amap.placements.get(tpid, {}) as Dictionary):
 		return
 	var chops_done := int(rocks_dig.tree_chops_today.get(tpid, 0)) if rocks_dig != null else 0
+	var needed := maxi(0, 3 - chops_done)
+	var tree: Dictionary = amap.placements[tpid]
+	if IsleTreesScript.is_fruit_tree(tree):
+		needed += maxi(0, int(tree.get("fruit_count", 0)))
+	if needed > 0 and trees.find_free_drop_cells(cc.x, cc.y, needed).size() < needed:
+		ui_root.show_toast("树周围没有足够的空地，请先拾取掉落物")
+		return
 	var total_swings := maxi(1, 3 - chops_done)
 	if total_swings <= 1:
 		_execute_fell_tree_final_swing(tpid, cc, amap)
@@ -11740,6 +11749,8 @@ func flush_for_quit() -> Dictionary:
 	_tick_pomodoro_focus(0.0)
 	if not _is_booted or _startup_select_mode or session == null:
 		return {"ok": true, "noop": true}
+	if not session.volatile_mode and (session.commit_unknown_locked or (session.read_only and session.dirty_unflushed)):
+		return {"ok": false, "reason": "dirty_state_blocked"}
 	if session.read_only or session.volatile_mode or session.is_ephemeral_scene:
 		return {"ok": true, "noop": true}
 	if villagers != null and villagers.manager_only:
@@ -11798,6 +11809,20 @@ func _cleanup_web_lifecycle_hooks() -> void:
 
 func _on_web_lifecycle_flush(args: Array) -> void:
 	var tag := String(args[0]) if not args.is_empty() else "web_lifecycle"
+	if tag in ["save_synced", "storage_synced", "save_sync_failed"] and harbor_shared_items != null:
+		if tag != "save_sync_failed":
+			harbor_shared_items.flush_web_gift_acks()
+		harbor_shared_items.settle_web_drops(tag != "save_sync_failed")
+	if tag == "storage_synced":
+		return
+	if tag in ["save_synced", "save_sync_failed"]:
+		if ui_root != null:
+			var failed := tag == "save_sync_failed"
+			var msg := "浏览器保存失败，请重试或导出存档" if failed else "家园进度已保存"
+			ui_root.show_toast(msg)
+			if ui_root.is_modal_open("save_manager_modal"):
+				ui_root.save_manager_modal.set_feedback(msg, failed)
+		return
 	_tick_pomodoro_focus(0.0)
 	if _is_booted and not _startup_select_mode and session != null and not session.read_only and not session.volatile_mode and not session.is_ephemeral_scene:
 		if villagers != null and villagers.manager_only:
@@ -11952,7 +11977,7 @@ func _on_transaction_committed(op_name: String, _world_rev: int) -> void:
 		return
 	_last_autosave_hud_s = _live_time_s
 	if ui_root != null and ui_root.hud != null:
-		ui_root.hud.pulse_autosave("已自动保存", 1.35)
+		ui_root.hud.pulse_autosave("正在保存" if OS.has_feature("web") else "已自动保存", 1.35)
 
 
 func open_save_manager() -> void:
@@ -12009,15 +12034,32 @@ func manual_save_now() -> Dictionary:
 		IsleSaveScript.sync_web_idbfs("manual_save")
 		if ui_root != null:
 			if ui_root.hud != null:
-				ui_root.hud.pulse_autosave("已手动保存", 1.8)
-			ui_root.show_toast("家园进度已立即保存")
+				ui_root.hud.pulse_autosave("正在保存" if OS.has_feature("web") else "已手动保存", 1.8)
+			ui_root.show_toast("正在保存到浏览器" if OS.has_feature("web") else "家园进度已立即保存")
 			if ui_root.is_modal_open("save_manager_modal"):
 				ui_root.save_manager_modal.refresh_slots(session.slot_name)
-				ui_root.save_manager_modal.set_feedback("当前家园进度已立即保存", false)
+				ui_root.save_manager_modal.set_feedback("正在保存到浏览器" if OS.has_feature("web") else "当前家园进度已立即保存", false)
 	else:
 		if ui_root != null:
 			ui_root.show_toast("保存未成功：%s" % String(res.get("reason", "save_failed")))
 	return res
+
+
+func _save_before_leaving() -> Dictionary:
+	if _startup_select_mode or session == null or session.volatile_mode:
+		return {"ok": true}
+	if not session.read_only and not session.commit_unknown_locked and not session.is_ephemeral_scene:
+		var result := manual_save_now()
+		if bool(result.get("ok", false)):
+			return result
+	if not session.dirty_unflushed and not session.commit_unknown_locked:
+		return {"ok": true}
+	if ui_root != null:
+		var msg := "进度尚未保存，请先重试或导出存档"
+		ui_root.show_toast(msg)
+		if ui_root.is_modal_open("save_manager_modal"):
+			ui_root.save_manager_modal.set_feedback(msg, true)
+	return {"ok": false, "reason": "dirty_state_blocked"}
 
 
 func request_switch_to_slot(slot_id: String) -> Dictionary:
@@ -12028,46 +12070,40 @@ func request_switch_to_slot(slot_id: String) -> Dictionary:
 		if ui_root != null and ui_root.is_modal_open("save_manager_modal"):
 			ui_root.save_manager_modal.close_modal()
 		return {"ok": true, "slot": clean, "noop": true}
-	if not _startup_select_mode and session != null and not session.volatile_mode and not session.read_only and not session.is_ephemeral_scene:
-		var sv_r := manual_save_now()
-		if not bool(sv_r.get("ok", false)) and session.dirty_unflushed:
-			if ui_root != null and ui_root.is_modal_open("save_manager_modal"):
-				ui_root.save_manager_modal.set_feedback("当前存档保存失败，已取消切换以防丢失进度", true)
-			return sv_r
+	var guard := _save_before_leaving()
+	if not bool(guard.get("ok", false)):
+		return guard
 	if game != null and game.has_method("switch_isle_slot"):
 		return game.call("switch_isle_slot", clean, PackedStringArray(), _custom_save_root) as Dictionary
 	return {"ok": false, "reason": "host_switch_unavailable"}
 
 
 func request_create_new_slot() -> Dictionary:
-	if not _startup_select_mode and session != null and not session.volatile_mode and not session.read_only and not session.is_ephemeral_scene:
-		var sv_r := manual_save_now()
-		if not bool(sv_r.get("ok", false)) and session.dirty_unflushed:
-			if ui_root != null and ui_root.is_modal_open("save_manager_modal"):
-				ui_root.save_manager_modal.set_feedback("当前存档保存失败，已取消新建以防丢失进度", true)
-			return sv_r
+	var requested := ""
+	if ui_root != null and ui_root.save_manager_modal != null:
+		requested = String(ui_root.save_manager_modal.get_selected_slot().get("slot_id", ""))
+	var guard := _save_before_leaving()
+	if not bool(guard.get("ok", false)):
+		return guard
 	if game != null and game.has_method("create_and_boot_new_isle_slot"):
-		var requested := ""
-		if ui_root != null and ui_root.save_manager_modal != null:
-			requested = String(ui_root.save_manager_modal.get_selected_slot().get("slot_id", ""))
 		return game.call("create_and_boot_new_isle_slot", _custom_save_root, requested) as Dictionary
 	return {"ok": false, "reason": "host_create_unavailable"}
 
 
 func request_return_to_startup() -> Dictionary:
 	var focus_s := session.slot_name if (session != null and not session.volatile_mode and not _startup_select_mode) else ""
-	if not _startup_select_mode and session != null and not session.volatile_mode and not session.read_only and not session.is_ephemeral_scene:
-		var sv_r := manual_save_now()
-		if not bool(sv_r.get("ok", false)) and session.dirty_unflushed:
-			if ui_root != null and ui_root.is_modal_open("save_manager_modal"):
-				ui_root.save_manager_modal.set_feedback("当前存档保存失败，已取消返回标题页以防丢失进度", true)
-			return sv_r
+	var guard := _save_before_leaving()
+	if not bool(guard.get("ok", false)):
+		return guard
 	if game != null and game.has_method("open_isle_startup_save_select"):
 		return game.call("open_isle_startup_save_select", focus_s, _custom_save_root) as Dictionary
 	return {"ok": false, "reason": "host_startup_unavailable"}
 
 
 func _on_onboarding_return_to_saves() -> void:
+	if session != null and (session.dirty_unflushed or session.commit_unknown_locked) and not _save_before_leaving().ok:
+		return
+	var draft_generation := session.save_generation if session != null else 0
 	var cur_slot := session.slot_name if session != null else ""
 	var should_discard := (
 		_created_from_save_select
@@ -12075,14 +12111,15 @@ func _on_onboarding_return_to_saves() -> void:
 		and onboarding.phase == IsleOnboardingScript.PHASE_CHECKIN
 		and session != null
 		and not session.volatile_mode
-		and session.save_generation <= 2
+		and not session.read_only
+		and draft_generation <= 2
 		and not cur_slot.is_empty()
 	)
 	if game != null and game.has_method("open_isle_startup_save_select"):
 		var store_ref := save_store
 		game.call("open_isle_startup_save_select", "", _custom_save_root)
 		if should_discard and store_ref != null:
-			store_ref.delete_slot(cur_slot)
+			store_ref.delete_unstarted_slot(cur_slot, draft_generation)
 			if game.get("isle_kernel") != null and game.isle_kernel.ui_root != null and game.isle_kernel.ui_root.has_modal_built("save_manager_modal"):
 				game.isle_kernel.ui_root.save_manager_modal.refresh_slots()
 
@@ -13146,7 +13183,7 @@ func _stop_harbor_multiplayer_session() -> void:
 	_harbor_last_net_state = "offline"
 	_reset_gateway_harbor_session()
 	if harbor_net != null:
-		harbor_net.leave_room_gracefully()
+		harbor_net.finish_room_after_gifts()
 	if harbor_peers != null:
 		harbor_peers.clear_all_peers()
 	if harbor_shared_items != null:
@@ -13180,6 +13217,8 @@ func switch_harbor_route(mode: String, channel_id: int = 0, passcode: String = "
 
 func _on_harbor_bye_acked(msg: Dictionary) -> void:
 	if not is_on_harbor():
+		if harbor_shared_items != null and msg.has("returned_drop_ids"):
+			harbor_shared_items.reconcile_against_bye_ack(msg)
 		return
 	if harbor_shared_items != null:
 		harbor_shared_items.reconcile_against_bye_ack(msg)
@@ -13290,7 +13329,11 @@ func _on_harbor_welcome(msg: Dictionary) -> void:
 		harbor_peers.sync_initial_peers(peers_arr)
 		harbor_peers.refresh_for_local_zone()
 	if harbor_shared_items != null:
-		harbor_shared_items.reconcile_against_welcome(resumed, furn_arr, drops_arr)
+		var receipts: Array = msg.get("gift_receipts", []) if msg.get("gift_receipts") is Array else []
+		harbor_shared_items.reconcile_against_welcome(resumed, furn_arr, drops_arr, receipts)
+		for receipt in receipts:
+			if receipt is Dictionary and not String(receipt.get("drop_uid", "")).is_empty():
+				harbor_shared_items.on_drop_claimed(receipt)
 	if zone_mismatch and harbor_net != null:
 		var live_pose := _build_harbor_live_pose_ctx()
 		var live_x := float(live_pose.get("cx", 0.0 if local_zone == "cafe" else 56.0))
@@ -13614,6 +13657,8 @@ func _wake_harbor_peers_for_active_camera() -> void:
 
 
 func trigger_harbor_group_photo_capture(trigger_source: String, toast_msg: String = "", force_nye_tag: bool = false) -> Dictionary:
+	if is_desktop_pet_active():
+		return {"ok": false, "reason": "desktop_pet_active"}
 	if not is_on_harbor() or is_in_harbor_cafe() or ui_root == null:
 		return {"ok": false, "reason": "not_harbor_outdoors"}
 	var cm: Variant = ui_root.prepare_camera_mode_for_auto_capture(true, is_on_harbor_photo_stage(), _harbor_photo_cue_cooldown_s)

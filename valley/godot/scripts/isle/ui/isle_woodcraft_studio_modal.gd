@@ -445,6 +445,9 @@ func _capture_snapshot() -> Dictionary:
 		"mount_mode": _mount_mode,
 		"grid": _grid.duplicate(),
 		"flower_id": _flower_id,
+		"name": _custom_name_text,
+		"active": _active_sketch_id,
+		"selected": _selected_saved_sketch_id,
 	}
 
 
@@ -484,6 +487,14 @@ func _restore_snapshot(snap: Dictionary) -> void:
 		_sym_mode = 1
 	_grid = (snap.get("grid", _grid) as PackedInt32Array).duplicate()
 	_flower_id = String(snap.get("flower_id", _flower_id))
+	_set_name_programmatic(String(snap["name"]))
+	_active_sketch_id = String(snap["active"])
+	_selected_saved_sketch_id = String(snap["selected"])
+	if ugc_registry_ref != null:
+		if ugc_registry_ref.get_woodcraft_sketch(_active_sketch_id).is_empty():
+			_active_sketch_id = ""
+		if ugc_registry_ref.get_woodcraft_sketch(_selected_saved_sketch_id).is_empty():
+			_selected_saved_sketch_id = ""
 	_last_board_sig = ""
 	_last_ghost_sig = ""
 	_refresh_stage_and_payload(true)
@@ -518,6 +529,8 @@ func _apply_starter_blueprint(preset_id: String, record_undo: bool = true) -> vo
 
 
 func _load_saved_sketch(sk: Dictionary) -> void:
+	# The picker already points at the incoming sketch, not the canvas being saved.
+	_selected_saved_sketch_id = _active_sketch_id
 	_push_undo()
 	var d_new := 12 if int(sk.get("dim", 8)) == 12 else 8
 	var m_new := "wall" if String(sk.get("mount_mode", "ground")) == "wall" else "ground"
@@ -568,6 +581,12 @@ func _save_to_sketchbook(overwrite_active: bool) -> void:
 func notify_sketch_save_result(res: Dictionary) -> void:
 	_saved_sketches_dirty = true
 	if bool(res.get("ok", false)):
+		if _active_sketch_id != String(res.get("id", "")):
+			# Save As preserves earlier canvases without restoring an old overwrite target.
+			for snapshot in _undo_stack + _redo_stack:
+				var target := String(res.get("id", "")) if snapshot.active == _active_sketch_id else ""
+				snapshot["active"] = target
+				snapshot["selected"] = target
 		_active_sketch_id = String(res.get("id", ""))
 		_selected_saved_sketch_id = _active_sketch_id
 		_sketch_tab = "saved"

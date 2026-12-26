@@ -87,6 +87,7 @@ var net_state: String = STATE_OFFLINE
 var active_base_url: String = ""
 var current_mode: String = "auto" # "auto" | "channel" | "passcode"
 var current_room_id: String = ""
+var gift_receipts_enabled := false
 var current_ws_path: String = ""
 var display_label: String = OFFLINE_DISPLAY_LABEL
 var is_private_room: bool = false
@@ -1101,6 +1102,15 @@ func switch_room(mode: String, channel_id: int = 0, passcode: String = "", profi
 	return connect_harbor(next_ctx, mode, channel_id, passcode)
 
 
+func finish_room_after_gifts() -> void:
+	if gift_receipts_enabled and is_connected_online() and send_bye():
+		_pending_switch.clear()
+		_bye_flush_timer = 0.60
+		_ws.poll()
+	else:
+		leave_room_gracefully()
+
+
 func leave_room_gracefully() -> void:
 	## Called on Return Home & shutdown/slot-switch: sends `bye` and flushes outbound WS frame immediately (0 ghost slot!).
 	_pending_switch.clear()
@@ -1278,6 +1288,14 @@ func _set_state(next_st: String, next_lbl: String) -> void:
 func _process(delta: float) -> void:
 	if _bye_flush_timer > 0.0:
 		_bye_flush_timer -= delta
+		if _pending_switch.is_empty():
+			# Back home: wait only for the final list of unclaimed gifts.
+			if _ws != null:
+				_ws.poll()
+				_drain_ws_packets(true)
+			if _bye_acked_emitted or _bye_flush_timer <= 0.0:
+				leave_room_gracefully()
+			return
 		if _ws != null:
 			_ws.poll()
 			_drain_ws_packets()
@@ -1368,7 +1386,7 @@ func _handle_unexpected_disconnect(reason: String) -> void:
 	_set_state(STATE_RECONNECTING, "重连海港中")
 
 
-func _drain_ws_packets() -> void:
+func _drain_ws_packets(bye_only: bool = false) -> void:
 	var ws := _ws
 	if ws == null:
 		return
@@ -1380,7 +1398,7 @@ func _drain_ws_packets() -> void:
 		if raw_s == "{\"t\":\"pong\"}":
 			continue
 		var parsed: Variant = JSON.parse_string(raw_s)
-		if parsed is Dictionary:
+		if parsed is Dictionary and (not bye_only or parsed.get("t") == "bye_ack"):
 			handle_incoming_message(parsed as Dictionary)
 
 
@@ -1427,6 +1445,7 @@ func _send_hello_handshake() -> void:
 				hello_ahash = ""
 	var hello_msg: Dictionary = {
 		"t": "hello",
+		"gift_receipts": true,
 		"fp_id": String(signed["fp_id"]),
 		"pub_spki_b64": String(signed["pub_spki_b64"]),
 		"room_code": current_room_id,
@@ -1548,6 +1567,7 @@ func handle_incoming_message(msg: Dictionary) -> void:
 
 
 func _handle_welcome(msg: Dictionary) -> void:
+	gift_receipts_enabled = msg.get("gift_receipts") is Array
 	_grace_deadline_ms = 0
 	_reconnect_attempt = 0
 	_reconnect_wait_s = 0.0
@@ -1774,6 +1794,7 @@ func send_item_drop(client_drop_id: String, item_payload: Dictionary, gx: float,
 		return false
 	return _send_json_frame({
 		"t": "item_drop",
+		"gift_receipts": gift_receipts_enabled,
 		"client_drop_id": client_drop_id.strip_edges().substr(0, 64),
 		"item": item_payload,
 		"gx": snappedf(gx, 0.01),
@@ -1789,8 +1810,20 @@ func send_item_claim(drop_uid: String) -> bool:
 		return false
 	return _send_json_frame({
 		"t": "item_claim",
+		"gift_receipts": gift_receipts_enabled,
 		"drop_uid": clean_d,
 	})
+
+
+func gift_room_key() -> String:
+	if not gift_receipts_enabled or current_room_id.is_empty():
+		return ""
+	return (active_base_url + "|" + current_room_id).sha256_text()
+
+
+func acknowledge_gift(uid: String) -> void:
+	if gift_receipts_enabled and not uid.is_empty() and (is_connected_online() or record_sent_for_test):
+		_send_json_frame({"t": "gift_ack", "drop_uid": uid})
 
 
 func send_photo_cue(cue_id: String = "") -> bool:

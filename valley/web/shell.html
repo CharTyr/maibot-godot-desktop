@@ -1463,6 +1463,14 @@
 	const GODOT_THREADS_ENABLED = $GODOT_THREADS_ENABLED;
 	const engine = new Engine(GODOT_CONFIG);
 	window._mvEngine = engine;
+	let saveSerial = 0;
+	let pendingManualOwner = null;
+	window._mvSavePending = false;
+	window.addEventListener('beforeunload', function (event) {
+		if (!window._mvSavePending && !window._mvDeferredDirty) return;
+		event.preventDefault();
+		event.returnValue = '';
+	});
 
 	// Coalesced IDBFS sync bridge used by IsleSave.sync_web_idbfs() & browser lifecycle flush hooks.
 	let syncInFlight = false;
@@ -1493,6 +1501,10 @@
 			settleWaiters(completed, ok, errMsg);
 		};
 		try {
+			if (rtenv && typeof rtenv.isPersistent === 'function' && !rtenv.isPersistent()) {
+				settleWaiters(batchWaiters, false, 'unavailable');
+				return false;
+			}
 			if (rtenv && typeof rtenv.syncFS === 'function') {
 				syncInFlight = true;
 				activeWaiters = batchWaiters;
@@ -1543,6 +1555,22 @@
 			});
 			if (!started) {
 				resolve({ ok: false, error: 'unavailable' });
+			}
+		});
+	};
+
+	// The latest completed pass covers every earlier write to this filesystem.
+	window._mvPersistSave = function (reason) {
+		const serial = ++saveSerial;
+		window._mvSavePending = true;
+		if (reason === 'manual_save') pendingManualOwner = window._mvKernelLifecycleOwner;
+		window._mvSyncIdbfsAsync(reason).then(function (result) {
+			if (serial !== saveSerial) return;
+			window._mvSavePending = !result.ok;
+			const manual = pendingManualOwner != null && pendingManualOwner === window._mvKernelLifecycleOwner;
+			if (result.ok) pendingManualOwner = null;
+			if (window._mvKernelLifecycleCb) {
+				window._mvKernelLifecycleCb(result.ok ? (manual ? 'save_synced' : 'storage_synced') : 'save_sync_failed');
 			}
 		});
 	};

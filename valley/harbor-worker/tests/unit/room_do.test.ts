@@ -135,7 +135,7 @@ function createRoomHarness(opts?: {
       cx: optsPeer?.cx,
       cz: optsPeer?.cz,
     });
-    await sendFrom(server, hello);
+    await sendFrom(server, { ...hello, gift_receipts: true });
     await roomState.flushWaitUntil();
 
     const msgs = client.drainJson();
@@ -169,6 +169,29 @@ function createRoomHarness(opts?: {
 }
 
 describe("RoomDO protocol, security, earshot culling, grace reconnect & Phase 4 atomicity", () => {
+  it("replays unconfirmed claims to each party until that party acknowledges", async () => {
+    const h = createRoomHarness();
+    const a = await generateTestIdentity();
+    const b = await generateTestIdentity();
+    const pos = { cx: 30, cz: 45 };
+    const sender = await h.connectPeer(a, pos);
+    const receiver = await h.connectPeer(b, pos);
+    await h.sendFrom(sender.server, {
+      t: "item_drop", gift_receipts: true, client_drop_id: "gift_1",
+      item: { id: "fruit_apple", qty: 1 }, gx: 30, gz: 45,
+    });
+    const spawned = sender.client.drainJson().find((m) => m.t === "drop_spawned")!;
+    const uid = (spawned.drop as Record<string, unknown>).drop_uid;
+    await h.sendFrom(receiver.server, { t: "item_claim", gift_receipts: true, drop_uid: uid });
+    h.simulateHibernationWakeup();
+    const resumed = await h.connectPeer(b, pos);
+    expect(resumed.welcome.ground_drops).toEqual([]);
+    expect(resumed.welcome.gift_receipts).toMatchObject([{ drop_uid: uid, claimer_fp: b.fp_id }]);
+    await h.sendFrom(resumed.server, { t: "gift_ack", drop_uid: uid });
+    expect((await h.connectPeer(a, pos)).welcome.gift_receipts).toMatchObject([{ drop_uid: uid }]);
+    expect((await h.connectPeer(b, pos)).welcome.gift_receipts).toEqual([]);
+  });
+
   it("enforces serializeAttachment strictly < 1800 bytes even under worst-case multi-byte UTF-8 profiles", () => {
     const [, server] = createFakeWebSocketPair();
     const worstAtt: WsAttachment = {
@@ -1463,6 +1486,7 @@ describe("RoomDO protocol, security, earshot culling, grace reconnect & Phase 4 
     expect(alice.client.drainJson()[0]).toEqual({
       t: "error",
       code: "indoor_no_claim",
+      drop_uid: outdoorDropUid,
       action: "item_claim",
     });
 

@@ -146,6 +146,17 @@ export class FakeDurableObjectState {
 
   readonly storage = {
     sql: this.sql,
+    transactionSync: <T>(fn: () => T): T => {
+      this.sql.db.exec("BEGIN");
+      try {
+        const result = fn();
+        this.sql.db.exec("COMMIT");
+        return result;
+      } catch (error) {
+        this.sql.db.exec("ROLLBACK");
+        throw error;
+      }
+    },
     setAlarm: async (ts: number | Date): Promise<void> => {
       const ms = typeof ts === "number" ? ts : ts.getTime();
       this.alarmAtMs = ms;

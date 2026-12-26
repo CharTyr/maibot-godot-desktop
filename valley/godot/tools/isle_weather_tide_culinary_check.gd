@@ -226,6 +226,16 @@ func _test_g6_food_ecology_provenance_buffs_and_picnic(db: IsleContentDBScript) 
 	_assert(home_cap.storage_items.size() <= 4, "2.4 Capacity-safe decay strictly respects storage max_slots cap <= 4", home_cap.storage_items.size())
 	_assert(home_cap.migration_overflow.size() == 1 and String((home_cap.migration_overflow[0] as Dictionary).get("id", "")) == "spoiled_food", "2.5 Overflow spoiled_food safely routed to migration_overflow", home_cap.migration_overflow)
 
+	var full := IslePocketsScript.new()
+	full.setup(db, 20)
+	for n in full.capacity:
+		full.slots[n] = {"id":"stone", "qty":30, "meta":{}}
+	full.slots[0] = {"id":"fruit_apple", "qty":2, "meta":{"fresh_u":[5,500], "fresh_state":"stale"}}
+	full.slots[1] = full.slots[0].duplicate(true)
+	full.slots[1].meta.harbor_gift = true
+	var decay := eco.advance_running_freshness(20.0, full, home_cap, db, false, 4, null)
+	_assert(decay.spoiled_count == 2 and full.count_item("fruit_apple") == 2 and home_cap.migration_overflow.size() == 2 and home_cap.migration_overflow[0].qty == 2 and home_cap.migration_overflow[1].meta.get("sell_price_override") == 0, "Partial spoilage with full pockets preserves separate gift and normal stacks", decay)
+
 	# Served tabletop keepsake dish NEVER decays, while normal served dish decays cleanly
 	home_cap.rooms["main"]["items"] = [
 		{"uid": "tb_ks", "id": "dish_kelp_dashi", "x2": 0, "z2": 0, "rot": 0, "variant": "", "meta": {"fresh_u": [10], "fresh_state": "stale", "served_portions": 2, "keepsake": true}},

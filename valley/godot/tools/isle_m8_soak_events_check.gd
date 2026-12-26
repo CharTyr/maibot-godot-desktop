@@ -715,6 +715,7 @@ func _run() -> void:
 	var cu_r := fi_k.start_seasonal_derby_op("fish")
 	fi_k.save_store._test_fail_after_rename_readback = false
 	_assert(not bool(cu_r.get("ok", true)) and String(cu_r.get("reason", "")) == "readback_failed_after_replace" and fi_k.session.commit_unknown_locked and fi_k.session.read_only, "After-rename readback failure locks session `commit_unknown_locked`")
+	_assert(not fi_k.flush_for_quit().ok and not fi_k.request_return_to_startup().ok, "Unknown commit blocks exit even without deferred changes")
 	var blocked_after_cu := fi_k.start_seasonal_derby_op("fish")
 	_assert(not bool(blocked_after_cu.get("ok", true)) and String(blocked_after_cu.get("reason", "")) == "commit_unknown_write_locked", "Write fence strictly rejects subsequent mutations after commit_unknown")
 

@@ -523,6 +523,8 @@ func _request_sync_hud_modal_flags() -> void:
 func _is_harbor_outdoors_safe() -> bool:
 	if kernel_ref == null or not is_instance_valid(kernel_ref):
 		return true
+	if kernel_ref.has_method("is_desktop_pet_active") and kernel_ref.call("is_desktop_pet_active"):
+		return false
 	var on_hb: bool = (not bool(kernel_ref.has_method("is_on_harbor"))) or bool(kernel_ref.call("is_on_harbor"))
 	var in_cf: bool = bool(kernel_ref.has_method("is_in_harbor_cafe")) and bool(kernel_ref.call("is_in_harbor_cafe"))
 	return on_hb and not in_cf
@@ -1039,16 +1041,14 @@ func _capture_polaroid_async(opts: Dictionary = {}) -> void:
 	var native_svp := _get_native_pixel_subviewport()
 	var img: Image = null
 	var captured_native := false
-	if not is_headless and native_svp != null and native_svp.get_texture() != null:
+	if not is_headless and native_svp != null and native_svp.render_target_update_mode != SubViewport.UPDATE_DISABLED and native_svp.get_texture() != null:
 		var raw_sub := native_svp.get_texture().get_image()
 		if raw_sub != null and not raw_sub.is_empty():
 			# Trim the 1px subpixel-stabilization border so the saved PNG is 100% pure 1:1 native game pixel art!
 			if raw_sub.get_width() > 4 and raw_sub.get_height() > 4:
 				img = raw_sub.get_region(Rect2i(1, 1, raw_sub.get_width() - 2, raw_sub.get_height() - 2))
-			else:
-				img = raw_sub
-			captured_native = true
-	if not is_headless and (img == null or img.is_empty()) and cap_vp != null and cap_vp.get_texture() != null:
+				captured_native = true
+	if not is_harbor_auto and not is_headless and (img == null or img.is_empty()) and cap_vp != null and cap_vp.get_texture() != null:
 		img = cap_vp.get_texture().get_image()
 	if (img == null or img.is_empty()) and is_headless and allow_headless_capture_for_test:
 		img = _build_headless_harbor_fallback_image(440, 276)

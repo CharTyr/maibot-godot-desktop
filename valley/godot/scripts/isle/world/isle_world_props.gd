@@ -7415,7 +7415,7 @@ func _clear_design_ground_batches() -> void:
 
 func spawn_sky_meteor_streak(player_pos: Vector3) -> void:
 	## Carbon §3.1: Upper 26% sky-band diagonal warm-gold pixel meteor streak + grazing OmniLight3D!
-	if _fx_root == null:
+	if _desktop_pet_paused or _fx_root == null:
 		return
 	var rig := Node3D.new()
 	var core := _make_box_mesh(Vector3(0.22, 0.22, 0.22), Color("#FFF8DC"), true)

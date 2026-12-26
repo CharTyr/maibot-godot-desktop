@@ -2,6 +2,7 @@ extends "res://tools/isle_household_check.gd"
 ## Exercise asset selection, picking, arrival, idle motor ticks and release together.
 const Seating = preload("res://scripts/isle/world/isle_seating.gd")
 const HEIGHTS := {
+	"furn_cafe_barstool": 0.72,
 	"furn_plush_sofa": 0.922, "furn_armchair_coral": 0.922, "furn_pumpkin_throne": 0.922,
 	"furn_piano_bench_velvet": 0.72, "camp_cot": 0.71, "furn_window_daybed_bench": 0.71,
 	"furn_garden_bench": 0.777,

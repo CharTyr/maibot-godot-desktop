@@ -45,6 +45,15 @@ func _frames(n: int) -> void:
 		await process_frame
 
 
+func _next_prediction(chunks: IsleTerrainChunksScript, pos: Vector3, target: Vector3, radius: int) -> Dictionary:
+	for frame in 100:
+		var result := chunks.step_predictive_pregen(pos, target, radius)
+		if result.skipped_reason != "slicing":
+			return result
+	_assert(false, "Prediction failed to converge", str(chunks.get_pregen_stats()))
+	return {}
+
+
 func _chunk_has_colliders(chunks: IsleTerrainChunksScript, acre: Vector2i) -> bool:
 	if not chunks._chunks.has(acre):
 		return false
@@ -213,12 +222,12 @@ func _run_all() -> void:
 	chunks.reset_predictive_pregen(true)
 	_assert(kernel._get_stream_radius() == 2 and chunks._chunks.size() == 9, "Far zoom reports radius=2 while initial load holds 3x3 (9 chunks)")
 
-	# Step 28 frames slowly westward (~0.45m/frame -> 12.6m total; stays inside acre (3,3) while lookahead enters (2,3))
+	# Move 12.6m west inside (3,3) while the 15m lookahead enters (2,3).
 	var max_frame_delta := 0
 	var prev_total := 0
 	var cur_p := start_pos
-	for _step_i in range(28):
-		cur_p.x -= 0.45
+	for _step_i in range(280):
+		cur_p.x -= 0.045
 		var des_p := cur_p + Vector3(-1.5, 0.0, 0.0)
 		var r_step := chunks.step_predictive_pregen(cur_p, des_p, 2, 15.0, 4) # Even requesting 4 MUST hard-cap to <= 1!
 		var built_now := int(r_step.get("built", 0))
@@ -251,12 +260,15 @@ func _run_all() -> void:
 	chunks.reset_predictive_pregen(true)
 	var live_max_per_frame := 0
 	var live_prev := 0
-	for _lf in range(24):
+	for _lf in range(360):
+		cam.snap_immediate(start_pos)
 		cam.pan_by_input(Vector2(-1.0, 0.0), false, 1.0 / 60.0)
 		await process_frame
 		var d_live := chunks.pregen_total_builds - live_prev
 		live_max_per_frame = maxi(live_max_per_frame, d_live)
 		live_prev = chunks.pregen_total_builds
+		if live_prev >= 16:
+			break
 	_assert(
 		chunks.pregen_total_builds >= 16 and live_max_per_frame <= 1,
 		"Live kernel._process drives progressive <=1/frame pregen during camera pan_by_input",
@@ -272,9 +284,9 @@ func _run_all() -> void:
 	chunks.reset_predictive_pregen(true)
 	chunks.pregen_heavy_chunk_guard_ms = 0.0001 # Trigger breather cooldown after any build
 	var g_pos := start_pos
-	var g1 := chunks.step_predictive_pregen(g_pos, g_pos + Vector3(-2.0, 0.0, 0.0), 2)
+	var g1 := chunks.step_predictive_pregen(g_pos, g_pos + Vector3(-2.0, 0.0, 0.0), 2, 15.0, 1, 1000000)
 	var g2 := chunks.step_predictive_pregen(g_pos + Vector3(-0.3, 0.0, 0.0), g_pos + Vector3(-2.3, 0.0, 0.0), 2)
-	var g3 := chunks.step_predictive_pregen(g_pos + Vector3(-0.6, 0.0, 0.0), g_pos + Vector3(-2.6, 0.0, 0.0), 2)
+	var g3 := chunks.step_predictive_pregen(g_pos + Vector3(-0.6, 0.0, 0.0), g_pos + Vector3(-2.6, 0.0, 0.0), 2, 15.0, 1, 1000000)
 	chunks.pregen_heavy_chunk_guard_ms = IsleTerrainChunksScript.PREGEN_HEAVY_CHUNK_GUARD_MS
 	var stats_g := chunks.get_pregen_stats()
 	_assert(
@@ -295,13 +307,17 @@ func _run_all() -> void:
 	chunks.set_active_window(start_acre, 1, true)
 	chunks.reset_predictive_pregen(true)
 	var rev_pos := start_pos
-	var w1 := chunks.step_predictive_pregen(rev_pos, rev_pos + Vector3(-2.0, 0.0, 0.0), 2)
+	var w1 := chunks.step_predictive_pregen(rev_pos, rev_pos + Vector3(-2.0, 0.0, 0.0), 2, 15.0, 1, 100)
+	_assert(w1.skipped_reason == "slicing" and not chunks._chunks.has(w1.acre) and chunks.has_stream_build(),
+		"Partial geometry remains unpublished until the last slice", str(chunks.get_pregen_stats()))
 	var w2 := chunks.step_predictive_pregen(rev_pos + Vector3(-0.3, 0.0, 0.0), rev_pos + Vector3(-2.3, 0.0, 0.0), 2)
 	var w1_ac: Vector2i = w1.get("acre", Vector2i(-1, -1)) as Vector2i
 	var w2_ac: Vector2i = w2.get("acre", Vector2i(-1, -1)) as Vector2i
 	# Reverse immediately to EAST without pausing!
 	var e1 := chunks.step_predictive_pregen(rev_pos + Vector3(-0.3, 0.0, 0.0), rev_pos + Vector3(2.2, 0.0, 0.0), 2)
 	var e2 := chunks.step_predictive_pregen(rev_pos, rev_pos + Vector3(2.5, 0.0, 0.0), 2)
+	_assert(chunks.get_pregen_stats().cancelled_builds > 0 and not chunks.is_chunk_ready(w1_ac),
+		"Reversal discards unfinished west geometry")
 	var e1_ac: Vector2i = e1.get("acre", Vector2i(-1, -1)) as Vector2i
 	var e2_ac: Vector2i = e2.get("acre", Vector2i(-1, -1)) as Vector2i
 	_assert(
@@ -321,7 +337,7 @@ func _run_all() -> void:
 	var r1_built_acres: Array[Vector2i] = []
 	var r1_hit_complete := false
 	for _zi in range(10):
-		var zr := chunks.step_predictive_pregen(z_pos, z_pos + Vector3(-2.0, 0.0, 0.0), 1)
+		var zr := _next_prediction(chunks, z_pos, z_pos + Vector3(-2.0, 0.0, 0.0), 1)
 		if int(zr.get("built", 0)) == 1:
 			r1_built_acres.append(zr.get("acre", Vector2i(-1, -1)) as Vector2i)
 		elif String(zr.get("skipped_reason", "")) == "complete":
@@ -338,7 +354,7 @@ func _run_all() -> void:
 	)
 
 	# Now zoom out to radius=2: progressively expands into outer ring (1 chunk/frame)
-	var z2_res := chunks.step_predictive_pregen(z_pos, z_pos + Vector3(-2.0, 0.0, 0.0), 2)
+	var z2_res := _next_prediction(chunks, z_pos, z_pos + Vector3(-2.0, 0.0, 0.0), 2)
 	var z2_ac: Vector2i = z2_res.get("acre", Vector2i(-1, -1)) as Vector2i
 	_assert(
 		int(z2_res.get("built", 0)) == 1 and (z2_ac.x == 0 or z2_ac.y == 1 or z2_ac.y == 5),
@@ -384,7 +400,7 @@ func _run_all() -> void:
 	chunks.set_active_window(start_acre, 1, true)
 	chunks.reset_predictive_pregen(true)
 	# Prebuild hidden west chunk (1, 3) in summer
-	var pre_s := chunks.step_predictive_pregen(start_pos, start_pos + Vector3(-2.0, 0.0, 0.0), 2)
+	var pre_s := _next_prediction(chunks, start_pos, start_pos + Vector3(-2.0, 0.0, 0.0), 2)
 	var hidden_ac: Vector2i = pre_s.get("acre", Vector2i(-1, -1)) as Vector2i
 	_assert(
 		hidden_ac.x >= 0
@@ -413,7 +429,7 @@ func _run_all() -> void:
 	)
 
 	# Panning back toward hidden_ac rebuilds it in winter
-	var rebuilt_winter := chunks.step_predictive_pregen(start_pos, start_pos + Vector3(-2.0, 0.0, 0.0), 2)
+	var rebuilt_winter := _next_prediction(chunks, start_pos, start_pos + Vector3(-2.0, 0.0, 0.0), 2)
 	var rw_ac: Vector2i = rebuilt_winter.get("acre", Vector2i(-1, -1)) as Vector2i
 	_assert(
 		int(rebuilt_winter.get("built", 0)) == 1
@@ -425,7 +441,7 @@ func _run_all() -> void:
 
 	# Snow-line threshold toggle within same season_id ("spring" 0.0 -> 0.60 -> 0.0)
 	chunks.apply_season_state("spring", 0.0)
-	var pre_sp := chunks.step_predictive_pregen(start_pos, start_pos + Vector3(-2.0, 0.0, 0.0), 2)
+	var pre_sp := _next_prediction(chunks, start_pos, start_pos + Vector3(-2.0, 0.0, 0.0), 2)
 	var sp_ac: Vector2i = pre_sp.get("acre", Vector2i(-1, -1)) as Vector2i
 	chunks.apply_season_state("spring", 0.60)
 	_assert(

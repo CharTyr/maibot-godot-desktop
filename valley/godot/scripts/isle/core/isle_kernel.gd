@@ -5613,14 +5613,16 @@ func _process(delta: float) -> void:
 		var tg_res := terrain_chunks.step_predictive_pregen(
 			camera_rig.locked_target_pos,
 			camera_rig.desired_target_pos,
-			stream_rad
+			stream_rad,
+			IsleTerrainChunksScript.PREGEN_DEFAULT_LOOKAHEAD_M,
+			0 if terrain_chunks.has_stream_build() and Engine.get_process_frames() % 3 == 0 else 1
 		)
 		var tg_reason := String(tg_res.get("skipped_reason", ""))
 		var tg_built := int(tg_res.get("built", 0))
 		if tg_reason == "teleport_reset":
 			if world_props != null:
 				world_props.reset_predictive_tree_prewarm()
-		elif tg_built > 0 or tg_reason == "frame_guard_cooldown":
+		elif tg_built > 0 or tg_reason == "frame_guard_cooldown" or tg_reason == "slicing":
 			if world_props != null:
 				world_props.sync_predictive_prewarm_camera_pos(camera_rig.locked_target_pos)
 		elif (

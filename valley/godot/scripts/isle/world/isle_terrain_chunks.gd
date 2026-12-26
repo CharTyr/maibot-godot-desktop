@@ -2,7 +2,7 @@ extends Node3D
 class_name IsleTerrainChunks
 ## 42-acre (7x6, 16x16 tiles each) chunked HD-2D terrain mesh + collider builder for IsleTileMap.
 ## Reuses MaiValley's exact meadow_grass, toon_palette, and acnh_water shaders.
-## Supports O(16x16) per-acre rebuild (< 50 ms) and 3x3 active streaming window around the player.
+## Runtime streaming prepares 16×16 acres in slices before publishing their meshes and physics together.
 
 const IsleTileMapScript = preload("res://scripts/isle/world/isle_tile_map.gd")
 const IsleRngScript = preload("res://scripts/isle/core/isle_rng.gd")
@@ -60,6 +60,42 @@ const PREGEN_IDLE_DEADZONE_M: float = 0.15
 const PREGEN_TELEPORT_JUMP_M: float = 24.0
 const PREGEN_MAX_BUILDS_HARD_CAP: int = 1
 const PREGEN_HEAVY_CHUNK_GUARD_MS: float = 22.0
+const STREAM_BUDGET_US := 2200
+
+# Only resources are held between slices. A cancelled job owns no nodes or live physics.
+class AcreBuild:
+	var key: Vector2i
+	var map_id: int
+	var epoch: int
+	var revision: int
+	var season: int
+	var next_cell := 0
+	var surfaces: Array[SurfaceTool] = [SurfaceTool.new(), SurfaceTool.new(), SurfaceTool.new(), SurfaceTool.new()]
+	var used := [false, false, false, false]
+	var meshes: Array[ArrayMesh] = []
+	var prepare_us := 0
+	var commit_us := 0
+	var started_us := Time.get_ticks_usec()
+
+	func _init(acre: Vector2i, map: IsleTileMapScript, season_code: int) -> void:
+		key = acre
+		map_id = map.get_instance_id()
+		epoch = map.reset_epoch
+		revision = map.terrain_revision
+		season = season_code
+		for surface in surfaces:
+			surface.begin(Mesh.PRIMITIVE_TRIANGLES)
+
+	func matches(acre: Vector2i, map: IsleTileMapScript, season_code: int) -> bool:
+		return key == acre and map_id == map.get_instance_id() and epoch == map.reset_epoch and revision == map.terrain_revision and season == season_code
+
+
+var _stream_build: AcreBuild
+var _max_slice_us := 0
+var _last_slice_us := 0
+var _cancelled_builds := 0
+var _last_prepare_us := 0
+var _last_commit_us := 0
 
 const _PREGEN_NOOP_NO_MAP: Dictionary = {"built": 0, "skipped_reason": "no_map", "acre": Vector2i(-1, -1), "ms": 0.0}
 const _PREGEN_NOOP_IDLE: Dictionary = {"built": 0, "skipped_reason": "idle", "acre": Vector2i(-1, -1), "ms": 0.0}
@@ -608,6 +644,7 @@ func apply_season_state(season_id: String, snow_cover: float) -> void:
 		mat_water.set_shader_parameter("autumn_pond", current_season_id == "autumn")
 		mat_water.set_shader_parameter("lake_lily_enabled", is_lake_now and current_season_id != "winter")
 	if next_code != prev_code:
+		_cancel_stream_build()
 		_pregen_complete_valid = false
 		for ak in _chunks.keys():
 			var a := ak as Vector2i
@@ -989,6 +1026,7 @@ func _on_capture_frame_post_draw() -> void:
 
 
 func _exit_tree() -> void:
+	_cancel_stream_build()
 	if RenderingServer.frame_post_draw.is_connected(_on_capture_frame_post_draw):
 		RenderingServer.frame_post_draw.disconnect(_on_capture_frame_post_draw)
 	_capture_restore_chunks.clear()
@@ -1061,6 +1099,7 @@ func is_chunk_ready(acre: Vector2i) -> bool:
 
 
 func _sync_pregen_map_binding(cur_map_id: int, cur_map_epoch: int) -> void:
+	_cancel_stream_build()
 	_pregen_map_id = cur_map_id
 	_pregen_map_epoch = cur_map_epoch
 	_pregen_has_last_pos = false
@@ -1101,6 +1140,7 @@ func rebind_unchanged_map_epoch() -> void:
 
 
 func reset_predictive_pregen(reset_telemetry: bool = false) -> void:
+	_cancel_stream_build()
 	_pregen_has_last_pos = false
 	_pregen_last_cur_pos = Vector3.ZERO
 	_pregen_last_dir_xz = Vector2.ZERO
@@ -1115,6 +1155,11 @@ func reset_predictive_pregen(reset_telemetry: bool = false) -> void:
 	_pregen_map_id = tile_map.get_instance_id() if tile_map != null else 0
 	_pregen_map_epoch = tile_map.reset_epoch if tile_map != null else -1
 	if reset_telemetry:
+		_max_slice_us = 0
+		_last_slice_us = 0
+		_cancelled_builds = 0
+		_last_prepare_us = 0
+		_last_commit_us = 0
 		pregen_total_builds = 0
 		pregen_total_build_ms = 0.0
 		pregen_last_build_ms = 0.0
@@ -1129,6 +1174,8 @@ func invalidate_acre(ax: int, az: int, rebuild_if_visible: bool = true) -> void:
 		return
 	_pregen_complete_valid = false
 	var key := Vector2i(ax, az)
+	if _stream_build != null and _stream_build.key == key:
+		_cancel_stream_build()
 	if not _chunks.has(key):
 		return
 	var cd: Dictionary = _chunks[key] as Dictionary
@@ -1171,6 +1218,13 @@ func get_predictive_lookahead_state() -> Dictionary:
 
 func get_pregen_stats() -> Dictionary:
 	return {
+		"pending_acre": _stream_build.key if _stream_build != null else Vector2i(-1, -1),
+		"pending_age_us": Time.get_ticks_usec() - _stream_build.started_us if _stream_build != null else 0,
+		"max_slice_us": _max_slice_us,
+		"last_slice_us": _last_slice_us,
+		"last_prepare_us": _last_prepare_us,
+		"last_commit_us": _last_commit_us,
+		"cancelled_builds": _cancelled_builds,
 		"total_builds": pregen_total_builds,
 		"total_build_ms": pregen_total_build_ms,
 		"last_build_ms": pregen_last_build_ms,
@@ -1193,7 +1247,8 @@ func step_predictive_pregen(
 	desired_world_pos: Vector3,
 	window_radius: int,
 	lookahead_m: float = PREGEN_DEFAULT_LOOKAHEAD_M,
-	max_builds_per_frame: int = 1
+	max_builds_per_frame: int = 1,
+	budget_us: int = STREAM_BUDGET_US
 ) -> Dictionary:
 	## Progressively prebuilds at most 1 missing/stale terrain chunk per frame along the live camera heading.
 	## Preserves O(1) zero-allocation fast returns when stationary (< 0.15m) or when the predicted window is ready.
@@ -1215,6 +1270,7 @@ func step_predictive_pregen(
 			_pregen_last_look_acre = Vector2i(-99, -99)
 			_pregen_last_cur_pos = cur_world_pos
 			pregen_teleport_resets += 1
+			_cancel_stream_build()
 			return _PREGEN_NOOP_TELEPORT
 	_pregen_last_cur_pos = cur_world_pos
 	_pregen_has_last_pos = true
@@ -1224,11 +1280,12 @@ func step_predictive_pregen(
 	var dz := desired_world_pos.z - cur_world_pos.z
 	var dist_sq := dx * dx + dz * dz
 	if dist_sq < PREGEN_IDLE_DEADZONE_M * PREGEN_IDLE_DEADZONE_M:
+		_cancel_stream_build()
 		return _PREGEN_NOOP_IDLE
 
 	# 3. Strict per-frame build budget (<= 1) & complex-acre frame-time guard
 	var budget := clampi(max_builds_per_frame, 0, PREGEN_MAX_BUILDS_HARD_CAP)
-	if budget <= 0:
+	if budget <= 0 or budget_us <= 0:
 		return _PREGEN_NOOP_BUDGET
 	if _pregen_cooldown_frames > 0:
 		_pregen_cooldown_frames -= 1
@@ -1266,6 +1323,7 @@ func step_predictive_pregen(
 		and _pregen_complete_season_code == cur_s_code
 		and _pregen_complete_terrain_rev == cur_t_rev
 	):
+		_cancel_stream_build()
 		return _PREGEN_NOOP_COMPLETE
 
 	# 7. Allocation-free scalar candidate pick:
@@ -1311,6 +1369,7 @@ func step_predictive_pregen(
 				best_az = az
 
 	if best_ax < 0:
+		_cancel_stream_build()
 		_pregen_complete_valid = true
 		_pregen_complete_cur_acre = cur_acre
 		_pregen_complete_look_acre = look_acre
@@ -1319,15 +1378,18 @@ func step_predictive_pregen(
 		_pregen_complete_terrain_rev = cur_t_rev
 		return _PREGEN_NOOP_COMPLETE
 
-	var ms := rebuild_acre(best_ax, best_az)
 	var built_acre := Vector2i(best_ax, best_az)
+	var done := _step_stream_build(built_acre, budget_us)
+	if pregen_heavy_chunk_guard_ms > 0.0 and _last_slice_us > pregen_heavy_chunk_guard_ms * 1000.0:
+		_pregen_cooldown_frames = 1
+	if not done:
+		return {"built": 0, "skipped_reason": "slicing", "acre": built_acre, "look_acre": look_acre, "tier": best_tier}
+	var ms := last_acre_rebuild_ms
 	pregen_total_builds += 1
 	pregen_total_build_ms += ms
 	pregen_last_build_ms = ms
 	pregen_max_build_ms = maxf(pregen_max_build_ms, ms)
 	pregen_last_built_acre = built_acre
-	if pregen_heavy_chunk_guard_ms > 0.0 and ms > pregen_heavy_chunk_guard_ms:
-		_pregen_cooldown_frames = 1
 	return {
 		"built": 1,
 		"skipped_reason": "",
@@ -1436,6 +1498,33 @@ func get_active_acre_count() -> int:
 	return cnt
 
 
+func _cancel_stream_build() -> void:
+	if _stream_build != null:
+		_cancelled_builds += 1
+		_stream_build = null
+
+
+func has_stream_build() -> bool:
+	return _stream_build != null
+
+
+func _step_stream_build(key: Vector2i, budget_us: int) -> bool:
+	var start := Time.get_ticks_usec()
+	var season := _mesh_season_code()
+	if _stream_build != null and not _stream_build.matches(key, tile_map, season):
+		_cancel_stream_build()
+	if _stream_build == null:
+		_stream_build = AcreBuild.new(key, tile_map, season)
+	var done := _advance_build(_stream_build, start + budget_us)
+	_last_slice_us = Time.get_ticks_usec() - start
+	_max_slice_us = maxi(_max_slice_us, _last_slice_us)
+	if done:
+		_last_prepare_us = _stream_build.prepare_us
+		_last_commit_us = _stream_build.commit_us
+		_stream_build = null
+	return done
+
+
 func rebuild_acre(ax: int, az: int) -> float:
 	if tile_map == null or ax < 0 or ax >= IsleTileMapScript.ACRES_X or az < 0 or az >= IsleTileMapScript.ACRES_Z:
 		return 0.0
@@ -1443,8 +1532,17 @@ func rebuild_acre(ax: int, az: int) -> float:
 	var cur_map_epoch := tile_map.reset_epoch
 	if _pregen_map_id != cur_map_id or _pregen_map_epoch != cur_map_epoch:
 		_sync_pregen_map_binding(cur_map_id, cur_map_epoch)
-	var t0_us := Time.get_ticks_usec()
 	var key := Vector2i(ax, az)
+	if _stream_build != null and _stream_build.key == key:
+		_cancel_stream_build()
+	var build := AcreBuild.new(key, tile_map, _mesh_season_code())
+	_advance_build(build, 0)
+	return last_acre_rebuild_ms
+
+
+func _get_or_create_chunk(key: Vector2i) -> Dictionary:
+	var ax := key.x
+	var az := key.y
 	var cd: Dictionary = _chunks.get(key, {}) as Dictionary
 	if cd.is_empty():
 		var r := Node3D.new()
@@ -1510,27 +1608,61 @@ func rebuild_acre(ax: int, az: int) -> float:
 			"map_id": 0, "map_epoch": -1, "terrain_rev": -1,
 		}
 		_chunks[key] = cd
+	return cd
 
-	var st_grass := SurfaceTool.new()
-	st_grass.begin(Mesh.PRIMITIVE_TRIANGLES)
-	var st_cliff := SurfaceTool.new()
-	st_cliff.begin(Mesh.PRIMITIVE_TRIANGLES)
-	var st_water := SurfaceTool.new()
-	st_water.begin(Mesh.PRIMITIVE_TRIANGLES)
-	var st_mist := SurfaceTool.new()
-	st_mist.begin(Mesh.PRIMITIVE_TRIANGLES)
-	_acre_has_grass = false
-	_acre_has_cliff = false
-	_acre_has_water = false
-	_acre_has_mist = false
 
+func _replace_colliders(key: Vector2i, cd: Dictionary) -> void:
+	var x_start := key.x * IsleTileMapScript.ACRE_SIZE
+	var z_start := key.y * IsleTileMapScript.ACRE_SIZE
 	var lb_n: StaticBody3D = cd["land_body"] as StaticBody3D
 	var wb_n: StaticBody3D = cd["water_body"] as StaticBody3D
 	var cb_n: StaticBody3D = cd["cliff_body"] as StaticBody3D
 	for b in [lb_n, wb_n, cb_n]:
 		for ch in b.get_children():
 			ch.free()
+	for cz in range(z_start, z_start + IsleTileMapScript.ACRE_SIZE):
+		_build_row_colliders(lb_n, wb_n, cb_n, x_start, x_start + IsleTileMapScript.ACRE_SIZE, cz)
 
+
+func _advance_build(build: AcreBuild, deadline_us: int) -> bool:
+	var start := Time.get_ticks_usec()
+	if build.next_cell < IsleTileMapScript.ACRE_SIZE * IsleTileMapScript.ACRE_SIZE:
+		_acre_has_grass = build.used[0]
+		_acre_has_cliff = build.used[1]
+		_acre_has_water = build.used[2]
+		_acre_has_mist = build.used[3]
+		_prepare_geometry(build, deadline_us)
+		build.used = [_acre_has_grass, _acre_has_cliff, _acre_has_water, _acre_has_mist]
+		var now := Time.get_ticks_usec()
+		build.prepare_us += now - start
+		if deadline_us > 0 and now >= deadline_us:
+			return false
+		start = now
+	# SurfaceTool.index/commit and scene publication are indivisible. Check between surfaces.
+	while build.meshes.size() < build.surfaces.size():
+		var i := build.meshes.size()
+		var surface := build.surfaces[i]
+		var mesh: ArrayMesh
+		if build.used[i]:
+			surface.index()
+			mesh = surface.commit()
+		build.meshes.append(mesh)
+		if deadline_us > 0 and Time.get_ticks_usec() >= deadline_us:
+			build.commit_us += Time.get_ticks_usec() - start
+			return false
+	_publish_build(build)
+	build.commit_us += Time.get_ticks_usec() - start
+	last_acre_rebuild_ms = float(build.prepare_us + build.commit_us) / 1000.0
+	return true
+
+
+func _prepare_geometry(build: AcreBuild, deadline_us: int) -> void:
+	var st_grass := build.surfaces[0]
+	var st_cliff := build.surfaces[1]
+	var st_water := build.surfaces[2]
+	var st_mist := build.surfaces[3]
+	var ax := build.key.x
+	var az := build.key.y
 	var is_winter := (current_snow_cover >= 0.45 or current_season_id == "winter")
 	var uv_lip := _ramp_uv("wall_cream" if is_winter else ("fabric_ochre" if current_season_id == "autumn" else "foliage_meadow"))
 	var uv_moss := _ramp_uv("wall_sky" if is_winter else ("wood_oak" if current_season_id == "autumn" else ("foliage_pine" if tile_map.is_lake() else "roof_moss_green")))
@@ -1547,10 +1679,14 @@ func rebuild_acre(ax: int, az: int) -> float:
 	var z_end := mini(IsleTileMapScript.HEIGHT, z_start + IsleTileMapScript.ACRE_SIZE)
 	var cs := IsleTileMapScript.TILE_SIZE_M
 
-	for cz in range(z_start, z_end):
-		# Row-run merged colliders per acre for fast physics & low shape count
-		_build_row_colliders(lb_n, wb_n, cb_n, x_start, x_end, cz)
-		for cx in range(x_start, x_end):
+	@warning_ignore("integer_division")
+	var first_row := z_start + build.next_cell / IsleTileMapScript.ACRE_SIZE
+	var first_col := x_start + build.next_cell % IsleTileMapScript.ACRE_SIZE
+	for cz in range(first_row, z_end):
+		for cx in range(first_col if cz == first_row else x_start, x_end):
+			if deadline_us > 0 and Time.get_ticks_usec() >= deadline_us:
+				return
+			build.next_cell += 1
 			var x0 := IsleTileMapScript.ORIGIN_X + float(cx) * cs
 			var x1 := x0 + cs
 			var z0 := IsleTileMapScript.ORIGIN_Z + float(cz) * cs
@@ -1639,14 +1775,14 @@ func rebuild_acre(ax: int, az: int) -> float:
 			_emit_chamfered_grass_poly(st_grass, x0, x1, z0, z1, y_top, c_nw, c_ne, c_se, c_sw, encoded_col)
 
 			# Determine organic contour endpoint pins so curved corners & architectural tiles weld 100% watertight!
-			var pin_n0 := (c_nw > 0.0) or _is_architectural_cell(cx - 1, cz) or _neighbor_height_for_mesh(cx - 1, cz, lv) < lv or _neighbor_height_for_mesh(cx - 1, cz - 1, lv) >= lv
-			var pin_n1 := (c_ne > 0.0) or _is_architectural_cell(cx + 1, cz) or _neighbor_height_for_mesh(cx + 1, cz, lv) < lv or _neighbor_height_for_mesh(cx + 1, cz - 1, lv) >= lv
-			var pin_s0 := (c_se > 0.0) or _is_architectural_cell(cx + 1, cz) or _neighbor_height_for_mesh(cx + 1, cz, lv) < lv or _neighbor_height_for_mesh(cx + 1, cz + 1, lv) >= lv
-			var pin_s1 := (c_sw > 0.0) or _is_architectural_cell(cx - 1, cz) or _neighbor_height_for_mesh(cx - 1, cz, lv) < lv or _neighbor_height_for_mesh(cx - 1, cz + 1, lv) >= lv
-			var pin_w0 := (c_sw > 0.0) or _is_architectural_cell(cx, cz + 1) or _neighbor_height_for_mesh(cx, cz + 1, lv) < lv or _neighbor_height_for_mesh(cx - 1, cz + 1, lv) >= lv
-			var pin_w1 := (c_nw > 0.0) or _is_architectural_cell(cx, cz - 1) or _neighbor_height_for_mesh(cx, cz - 1, lv) < lv or _neighbor_height_for_mesh(cx - 1, cz - 1, lv) >= lv
-			var pin_e0 := (c_ne > 0.0) or _is_architectural_cell(cx, cz - 1) or _neighbor_height_for_mesh(cx, cz - 1, lv) < lv or _neighbor_height_for_mesh(cx + 1, cz - 1, lv) >= lv
-			var pin_e1 := (c_se > 0.0) or _is_architectural_cell(cx, cz + 1) or _neighbor_height_for_mesh(cx, cz + 1, lv) < lv or _neighbor_height_for_mesh(cx + 1, cz + 1, lv) >= lv
+			var pin_n0 := drop_n and ((c_nw > 0.0) or _is_architectural_cell(cx - 1, cz) or _neighbor_height_for_mesh(cx - 1, cz, lv) < lv or _neighbor_height_for_mesh(cx - 1, cz - 1, lv) >= lv)
+			var pin_n1 := drop_n and ((c_ne > 0.0) or _is_architectural_cell(cx + 1, cz) or _neighbor_height_for_mesh(cx + 1, cz, lv) < lv or _neighbor_height_for_mesh(cx + 1, cz - 1, lv) >= lv)
+			var pin_s0 := drop_s and ((c_se > 0.0) or _is_architectural_cell(cx + 1, cz) or _neighbor_height_for_mesh(cx + 1, cz, lv) < lv or _neighbor_height_for_mesh(cx + 1, cz + 1, lv) >= lv)
+			var pin_s1 := drop_s and ((c_sw > 0.0) or _is_architectural_cell(cx - 1, cz) or _neighbor_height_for_mesh(cx - 1, cz, lv) < lv or _neighbor_height_for_mesh(cx - 1, cz + 1, lv) >= lv)
+			var pin_w0 := drop_w and ((c_sw > 0.0) or _is_architectural_cell(cx, cz + 1) or _neighbor_height_for_mesh(cx, cz + 1, lv) < lv or _neighbor_height_for_mesh(cx - 1, cz + 1, lv) >= lv)
+			var pin_w1 := drop_w and ((c_nw > 0.0) or _is_architectural_cell(cx, cz - 1) or _neighbor_height_for_mesh(cx, cz - 1, lv) < lv or _neighbor_height_for_mesh(cx - 1, cz - 1, lv) >= lv)
+			var pin_e0 := drop_e and ((c_ne > 0.0) or _is_architectural_cell(cx, cz - 1) or _neighbor_height_for_mesh(cx, cz - 1, lv) < lv or _neighbor_height_for_mesh(cx + 1, cz - 1, lv) >= lv)
+			var pin_e1 := drop_e and ((c_se > 0.0) or _is_architectural_cell(cx, cz + 1) or _neighbor_height_for_mesh(cx, cz + 1, lv) < lv or _neighbor_height_for_mesh(cx + 1, cz + 1, lv) >= lv)
 
 			# Classify gentle L1->L0 coastal transitions (meadow/path-to-beach / rock-shore berm & low lakeside banks) vs tall cliffs!
 			var berm_n := drop_n and not is_struct_arch and not is_beach_tile and _is_gentle_coastal_step(cx, cz - 1, lv)
@@ -1771,33 +1907,18 @@ func rebuild_acre(ax: int, az: int) -> float:
 				else:
 					_emit_cliff_span(st_cliff, Vector3(x1, 0, z0 + c_ne), Vector3(x1, 0, z1 - c_se), y_top, ey, Vector3(1, 0, 0), eff_lip_uv, uv_earth, uv_earth_deep, uv_stone_a, uv_moss, pin_e0 or is_arch, pin_e1 or is_arch)
 
-	if _acre_has_grass:
-		st_grass.index()
-		(cd["grass_mi"] as MeshInstance3D).mesh = st_grass.commit()
-	else:
-		(cd["grass_mi"] as MeshInstance3D).mesh = null
-	if _acre_has_cliff:
-		st_cliff.index()
-		(cd["cliff_mi"] as MeshInstance3D).mesh = st_cliff.commit()
-	else:
-		(cd["cliff_mi"] as MeshInstance3D).mesh = null
-	if _acre_has_water:
-		st_water.index()
-		(cd["water_mi"] as MeshInstance3D).mesh = st_water.commit()
-	else:
-		(cd["water_mi"] as MeshInstance3D).mesh = null
-	var m_mi_c: MeshInstance3D = cd.get("mist_mi", null) as MeshInstance3D
-	if m_mi_c != null:
-		if _acre_has_mist:
-			st_mist.index()
-			m_mi_c.mesh = st_mist.commit()
-		else:
-			m_mi_c.mesh = null
+func _publish_build(build: AcreBuild) -> void:
+	var cd := _get_or_create_chunk(build.key)
+	_replace_colliders(build.key, cd)
+	(cd["grass_mi"] as MeshInstance3D).mesh = build.meshes[0]
+	(cd["cliff_mi"] as MeshInstance3D).mesh = build.meshes[1]
+	(cd["water_mi"] as MeshInstance3D).mesh = build.meshes[2]
+	(cd["mist_mi"] as MeshInstance3D).mesh = build.meshes[3]
 	cd["season_sig"] = _current_season_sig()
-	cd["season_code"] = _mesh_season_code()
-	cd["map_id"] = cur_map_id
-	cd["map_epoch"] = cur_map_epoch
-	cd["terrain_rev"] = tile_map.terrain_revision
+	cd["season_code"] = build.season
+	cd["map_id"] = build.map_id
+	cd["map_epoch"] = build.epoch
+	cd["terrain_rev"] = build.revision
 	if bool(cd.get("dirty", false)):
 		cd["dirty"] = false
 		_dirty_chunk_count = maxi(0, _dirty_chunk_count - 1)
@@ -1805,9 +1926,6 @@ func rebuild_acre(ax: int, az: int) -> float:
 		cd["clean"] = true
 		_clean_chunk_count += 1
 	_pregen_complete_valid = false
-
-	last_acre_rebuild_ms = float(Time.get_ticks_usec() - t0_us) / 1000.0
-	return last_acre_rebuild_ms
 
 
 func _build_row_colliders(lb: StaticBody3D, wb: StaticBody3D, cb: StaticBody3D, x0_i: int, x1_i: int, cz: int) -> void:

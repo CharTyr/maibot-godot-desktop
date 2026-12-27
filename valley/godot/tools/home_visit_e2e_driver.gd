@@ -64,10 +64,57 @@ func _execute_op(k: Node, op: String, cmd: Dictionary) -> Dictionary:
 			await create_timer(1.25).timeout
 			var pl_id := "locked_place_on_table"
 			net.send_home({"t":"home_op_req","op":"place","zone":"home:main","req_id":pl_id,"args":{"item_id":"furn_desk_lamp","cx":-0.5,"cz":0.5,"rot":0}})
-			var pl_denied := await _wait_until(func(): return replies.any(func(r): return r.get("req_id") == pl_id and not bool(r.get("ok", true))),4)
+			var pl_denied := await _wait_until(func(): return replies.any(func(r): return r.get("req_id") == pl_id and not bool(r.get("ok", true)) and r.get("code", "") in ["occupied", "protected"]),4)
 			if not pl_denied:
 				return {"ok":false,"action":"place_on_locked_table","acks":replies,"errors":_server_errors_log}
 			return {"ok":true}
+		"home_crosszone_table_guard_e2e":
+			# Guest A exited home:main -> outdoors after Guest B opened tabletop on visit_game (sitting on visit_game_desk)
+			var desk_cx := int(cmd.desk_cx)
+			var desk_cz := int(cmd.desk_cz)
+			var empty_cx := int(cmd.empty_cx)
+			var empty_cz := int(cmd.empty_cz)
+			var move_pid := String(cmd.move_pid)
+			var table_synced := await _wait_until(func(): return not k._find_harbor_table_for_furn("visit_game").is_empty(), 8)
+			if not table_synced:
+				return {"ok":false,"reason":"table_list_not_synced_on_zone_switch","tables":k._harbor_tables_by_id}
+			var stand_c: Vector2i = k._find_nearest_walkable_dry_cell(k.tile_map, Vector2i(desk_cx, desk_cz + 2))
+			k.teleport_player_to_cell(stand_c)
+			k._sync_harbor_local_move()
+			await create_timer(0.35).timeout
+			var l_slot := _find_pocket_slot(k, "furn_desk_lamp")
+			if l_slot < 0:
+				return {"ok":false,"reason":"missing_lamp"}
+			k._on_pocket_action("place_3d", l_slot, {})
+			var odu = k.ui_root.outdoor_decor_ui
+			if not odu.is_open:
+				return {"ok":false,"reason":"lamp_preview_not_open"}
+			odu._cand_cell = Vector2i(empty_cx, empty_cz)
+			odu._rot_deg = 0
+			odu._revalidate()
+			var prev_ok: bool = odu._cand_ok
+			var prev_reason: String = odu._cand_reason
+			await create_timer(0.1).timeout
+			odu.close_mode()
+			await create_timer(0.1).timeout
+			if prev_ok or prev_reason != "surface_locked":
+				return {"ok":false,"reason":"preview_did_not_block_active_table","prev_ok":prev_ok,"prev_reason":prev_reason,"tables":k._harbor_tables_by_id}
+			await create_timer(1.25).timeout
+			var place_req_id := "cz_place_active_tbl"
+			net.send_home({"t":"home_op_req","op":"place","zone":"outdoors","req_id":place_req_id,"args":{"item_id":"furn_desk_lamp","cx":empty_cx,"cz":empty_cz,"rot":0}})
+			var place_denied := await _wait_until(func(): return replies.any(func(r): return r.get("req_id") == place_req_id and not bool(r.get("ok", true)) and r.get("code", "") == "occupied"), 5)
+			if not place_denied:
+				return {"ok":false,"reason":"raw_place_not_occupied","acks":replies}
+			await create_timer(1.25).timeout
+			var move_req_id := "cz_move_active_tbl"
+			net.send_home({"t":"home_op_req","op":"move","zone":"outdoors","req_id":move_req_id,"args":{"pid":move_pid,"cx":empty_cx,"cz":empty_cz,"rot":0}})
+			var move_denied := await _wait_until(func(): return replies.any(func(r): return r.get("req_id") == move_req_id and not bool(r.get("ok", true)) and r.get("code", "") == "occupied"), 5)
+			if not move_denied:
+				return {"ok":false,"reason":"raw_move_not_occupied","acks":replies}
+			return {"ok":true,"prev_reason":prev_reason}
+		"home_check_desk_children":
+			var ch: Array = k.tile_map.surface_children.get("visit_game_desk", [])
+			return {"ok":ch.size() == 1 and String(ch[0]) == "visit_game","children":ch}
 		"home_outdoor_codecor_e2e":
 			# 1. Verify host's outdoor harbor-gift chair cannot be stowed by full-tier guest
 			if not k.tile_map.placements.has("visit_gift_chair"):
@@ -170,9 +217,27 @@ func _execute_op(k: Node, op: String, cmd: Dictionary) -> Dictionary:
 			if op == "home_pocket_box":
 				var granted: Dictionary = k.grant_tabletop_box_to_pocket(box.box_id)
 				return {"ok":granted.ok,"id":box.box_id,"source":k.ugc_registry.tabletop_boxes[box.box_id].manifest_hash}
-			var placed: bool = k.tile_map.add_placement({"id":"visit_game","kind":"furniture","item_id":item,
-				"cx":12,"cz":12,"w":1,"h":1,"rot":0,"meta":{"tabletop_box_id":box.box_id}})
-			return {"ok":placed,"source":k.ugc_registry.tabletop_boxes[box.box_id].manifest_hash}
+			var desk_c := Vector2i(12, 12)
+			var found_desk := false
+			for cz in range(20, 74):
+				for cx in range(20, 88):
+					if k.tile_map.can_place_footprint(cx, cz, 2, 2, true, false, "", true) and k.tile_map.get_walkable_land(cx, cz + 2):
+						var h0: int = k.tile_map.get_height(cx, cz)
+						if k.tile_map.get_height(cx + 1, cz) == h0 and k.tile_map.get_height(cx, cz + 1) == h0 and k.tile_map.get_height(cx + 1, cz + 1) == h0:
+							desk_c = Vector2i(cx, cz)
+							found_desk = true
+							break
+				if found_desk:
+					break
+			var desk_placed: bool = k.tile_map.add_placement({"id":"visit_game_desk","kind":"furniture","item_id":"furn_wooden_table",
+				"cx":desk_c.x,"cz":desk_c.y,"w":2,"h":2,"rot":0,"blocking":true,"meta":{}})
+			var snap_md: Dictionary = k.trees.Layout.snap(k.tile_map, k.db, k.world_props.catalog, "furn_desk_lamp", desk_c)
+			if snap_md.is_empty():
+				snap_md = {"host_pid":"visit_game_desk","surface_slot":0,"local_offset":[-0.425, 0.72, -0.345]}
+			snap_md["tabletop_box_id"] = box.box_id
+			var placed: bool = desk_placed and k.tile_map.add_placement({"id":"visit_game","kind":"furniture","item_id":item,
+				"cx":desk_c.x,"cz":desk_c.y,"w":1,"h":1,"rot":0,"blocking":false,"meta":snap_md})
+			return {"ok":placed,"source":k.ugc_registry.tabletop_boxes[box.box_id].manifest_hash,"desk_cx":desk_c.x,"desk_cz":desk_c.y,"empty_cx":desk_c.x + 1,"empty_cz":desk_c.y}
 		"home_spectate":
 			var joined: Dictionary = await super._execute_op(k,"send_table_join",{"table_id":cmd.table_id,"role":"spectator"})
 			var ready := await _wait_until(func(): return k._harbor_active_table_box.get("box_id") == cmd.box,8)
@@ -198,6 +263,7 @@ func _execute_op(k: Node, op: String, cmd: Dictionary) -> Dictionary:
 				k.wallet.credit_bells(90000,true)
 				k.pockets.add_item("fruit_apple",2)
 				k.pockets.add_item("furn_camp_stool",1)
+				k.pockets.add_item("furn_desk_lamp",1)
 				return k.harbor_identity.ensure_identity())
 		"home_open","home_join":
 			var start: Dictionary = visit.start(op == "home_open",cmd.get("code",""),true)

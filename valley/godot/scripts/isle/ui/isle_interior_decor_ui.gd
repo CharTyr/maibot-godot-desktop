@@ -1094,15 +1094,29 @@ func _sync_ghost_tint_state(valid: bool) -> void:
 			sp.modulate = std_tint
 
 
+static func _detach_ghost_materials(node: Node) -> void:
+	if node == null or not is_instance_valid(node):
+		return
+	if node is MeshInstance3D:
+		var mi := node as MeshInstance3D
+		mi.material_override = null
+		if mi.mesh != null:
+			for si in range(mi.mesh.get_surface_count()):
+				mi.set_surface_override_material(si, null)
+	for c in node.get_children():
+		_detach_ghost_materials(c)
+
+
 func _clear_ghost() -> void:
+	if _ghost_node != null and is_instance_valid(_ghost_node):
+		_detach_ghost_materials(_ghost_node)
+		if _ghost_node.get_parent() != null:
+			_ghost_node.get_parent().remove_child(_ghost_node)
+		_ghost_node.queue_free()
 	_ghost_mats.clear()
 	_ghost_std_mats.clear()
 	_ghost_sprites.clear()
 	_cand_world_pos = null
-	if _ghost_node != null and is_instance_valid(_ghost_node):
-		if _ghost_node.get_parent() != null:
-			_ghost_node.get_parent().remove_child(_ghost_node)
-		_ghost_node.queue_free()
 	_ghost_node = null
 	_ghost_sig = ""
 	_has_ghost_aabb = false

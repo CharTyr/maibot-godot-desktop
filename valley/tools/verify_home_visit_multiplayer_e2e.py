@@ -282,6 +282,23 @@ def main():
             b.wait(lambda s: s["placement"].get("cx") == placed_out["cx"] and s["placement"].get("cz") == placed_out["cz"] and s["placement"].get("rot") == 90, pid=placed_out["pid"])
             host.wait(lambda s: bool(s["placement"]), pid="visit_gift_chair")
             print("PASS outdoor full-tier co-decor UI (place/move) & harbor-gift protection", flush=True)
+            # R2-1 & R2-3: Host & Guest A go indoors (home:main); Guest B opens outdoor tabletop on visit_game_desk;
+            # Guest A returns outdoors -> receives table_list, previewing furn_desk_lamp blocks with surface_locked (0 material errors),
+            # raw place/move onto empty slot rejected by RoomDO with occupied without ever mutating host's table!
+            host.run("home_private")
+            a.run("home_private")
+            host.wait(lambda s: s["zone"] == "home:main")
+            a.wait(lambda s: s["zone"] == "home:main")
+            cz_play = b.run("home_play_box")
+            a.run("home_out")
+            a.wait(lambda s: s["zone"] == "outdoors")
+            a.run("home_crosszone_table_guard_e2e", desk_cx=box["desk_cx"], desk_cz=box["desk_cz"],
+                  empty_cx=box["empty_cx"], empty_cz=box["empty_cz"], move_pid=placed_out["pid"], call_timeout_s=24)
+            host.run("home_check_desk_children")
+            b.run("send_table_leave", table_id=cz_play["table_id"])
+            host.run("home_out")
+            host.wait(lambda s: s["zone"] == "outdoors")
+            print("PASS cross-zone tabletop zone sync, preview lock & RoomDO target surface guard", flush=True)
             host.run("home_drop_publish_echo", call_timeout_s=25)
             b.wait(lambda s: s["name"] == "晚到岛")
             print("PASS dropped publication echo, retry and confirmed root", flush=True)
@@ -353,7 +370,8 @@ def main():
             host.run("home_end")
             print("PASS remembered tier in a new room, kick and restore")
             for c in clients:
-                assert not any("SCRIPT ERROR" in line for line in c.logs), c.role
+                bad_lines = [line for line in c.logs if "SCRIPT ERROR" in line or line.startswith("ERROR:")]
+                assert not bad_lines, (c.role, bad_lines[:8])
         for c in clients:
             c.stop()
             assert c.proc.returncode == 0, (c.role, c.proc.returncode)

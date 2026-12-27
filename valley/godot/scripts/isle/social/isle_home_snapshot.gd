@@ -3,6 +3,7 @@ extends RefCounted
 const Map = preload("res://scripts/isle/world/isle_tile_map.gd")
 const Schema = preload("res://scripts/isle/tabletop/isle_tabletop_schema.gd")
 const Pockets = preload("res://scripts/isle/player/isle_pockets.gd")
+const RoomLayout = preload("res://scripts/isle/world/isle_room_layout.gd")
 const MAX_BLOB_BYTES := 24576
 const ROOMS := ["main","left","right","back","upstairs","basement"]
 const SECTIONS := ["terrain_chunk", "outdoor_world_chunk", "interiors_and_shop_chunk", "assets"]
@@ -251,6 +252,9 @@ static func _public_fields(k) -> Dictionary:
 		pub.items = []
 		for entry in room.get("items",[]):
 			var p := placement(entry)
+			var fp_in: Vector2i = RoomLayout.get_item_footprint(String(entry.get("id", "")), k.db, int(entry.get("rot", 0)))
+			p.w = fp_in.x
+			p.h = fp_in.y
 			pub.items.append(p)
 			_reference(k,p,"home:"+rid,assets,index)
 		for i in pub.items.size():

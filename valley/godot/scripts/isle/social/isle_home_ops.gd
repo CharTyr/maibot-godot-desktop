@@ -622,6 +622,9 @@ func _indoor(req: Dictionary) -> Dictionary:
 	var room_items_after: Array = k.home.rooms[rid].items
 	var pub_items: Array = room_items_after.map(Snapshot.placement)
 	for i in pub_items.size():
+		var fp_in: Vector2i = RoomLayout.get_item_footprint(String(room_items_after[i].get("id", "")), k.db, int(room_items_after[i].get("rot", 0)))
+		pub_items[i].w = fp_in.x
+		pub_items[i].h = fp_in.y
 		for child in k.home.surface_indices(room_items_after,i,k.db):
 			pub_items[child].host_uid = pub_items[i].uid
 	var patch_data := {"room":rid,"items":pub_items}

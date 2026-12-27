@@ -1443,12 +1443,14 @@ export class RoomDO implements DurableObject {
     for (const { ws, att } of this.getAuthenticatedSockets()) {
       if (this.parseZone(att.zn, att.fp) && this.validPos(att.zn, att.cx, att.cz)
         && this.validPos(att.zn, att.tx, att.tz)) continue;
-      this.purgePlayerTables(att.fp, att.zn, "zone_left");
+      const hadActiveTables = this.activeTableCount > 0;
+      if (hadActiveTables) this.purgePlayerTables(att.fp, att.zn, "zone_left");
       const { cx, cz } = this.exitPoint(att.zn);
       Object.assign(att, { zn: "outdoors", cx, cz, tx: cx, tz: cz, st: "" });
       serializeAttachmentChecked(ws, att);
       const state = { zone: "outdoors", cx, cz, seat_uid: "", held_tool: att.tl_id, umbrella_id: att.um };
       this.sendJson(ws, { t: "state_ack", ...state, forced_exit: true });
+      if (hadActiveTables || this.activeTableCount > 0) this.sendZoneTableList(ws, "outdoors");
       this.broadcastAuthenticated({ t: "peer_state", fp_id: att.fp, ...state }, ws);
     }
     for (const row of this.getValidGraceRows(this.nowFn())) {
@@ -1605,6 +1607,31 @@ export class RoomDO implements DurableObject {
       || (this.activeTableCount > 0 && this.loadZoneTableSessions(zone).some(s => s.furn_uid === pid));
   }
 
+  private homeFootprintTargets(zone: HarborZone, cx: number, cz: number): string[] {
+    const footprints = this.home?.data.view.footprints;
+    if (!footprints || footprints.length === 0) return [];
+    const roundHalfAway = (v: number): number => Math.sign(v) * Math.floor(Math.abs(v) + 0.5);
+    const tx = zone === "outdoors" ? Math.floor(cx) : roundHalfAway(cx * 2);
+    const tz = zone === "outdoors" ? Math.floor(cz) : roundHalfAway(cz * 2);
+    const out: string[] = [];
+    for (const fp of footprints) {
+      if (fp.zone !== zone) continue;
+      if (tx >= fp.x && tx < fp.x + fp.w && tz >= fp.z && tz < fp.z + fp.h) {
+        out.push(fp.uid);
+      }
+    }
+    return out;
+  }
+
+  private sendZoneTableList(ws: WebSocket, zone: HarborZone): void {
+    const zoneSessions = this.activeTableCount > 0 ? this.loadZoneTableSessions(zone) : [];
+    this.sendJson(ws, {
+      t: "table_list",
+      zone,
+      tables: zoneSessions.map((s) => buildPublicSummary(s)),
+    });
+  }
+
   private homeGroupBlocked(zone: HarborZone, pid: string, now: number): boolean {
     if (!pid) return false;
     const zoneSurfaces = (this.home?.data.view.surfaces ?? []).filter(item => item.zone === zone);
@@ -1672,7 +1699,19 @@ export class RoomDO implements DurableObject {
       }
       const owner = this.hostSocket();
       const pid = record(msg.args) && typeof msg.args.pid === "string" ? msg.args.pid : "";
-      const occupied = this.homeGroupBlocked(att.zn, pid, now);
+      let occupied = this.homeGroupBlocked(att.zn, pid, now);
+      if (!occupied && type === "home_op_req" && (msg.op === "place" || msg.op === "move") && record(msg.args)) {
+        const acx = msg.args.cx;
+        const acz = msg.args.cz;
+        if (typeof acx === "number" && typeof acz === "number" && Number.isFinite(acx) && Number.isFinite(acz)) {
+          for (const targetUid of this.homeFootprintTargets(att.zn, acx, acz)) {
+            if (this.homeGroupBlocked(att.zn, targetUid, now)) {
+              occupied = true;
+              break;
+            }
+          }
+        }
+      }
       const decision = home.request(att, msg, now, !!owner, occupied);
       if ("reply" in decision) this.sendJson(ws, decision.reply);
       else if (!owner || !this.sendJson(owner, decision.forward)) {
@@ -2428,8 +2467,12 @@ export class RoomDO implements DurableObject {
     serializeAttachmentChecked(ws, att);
 
     if (zoneChanged && this.home?.data.npc?.zone === att.zn) this.sendJson(ws, this.home.data.npc);
-    if (zoneChanged && this.activeTableCount > 0) {
+    const hadActiveTables = this.activeTableCount > 0;
+    if (zoneChanged && hadActiveTables) {
       this.purgePlayerTables(att.fp, curZone, "zone_left");
+    }
+    if (zoneChanged && (hadActiveTables || this.activeTableCount > 0)) {
+      this.sendZoneTableList(ws, att.zn);
     }
 
     this.broadcastAuthenticated(
@@ -2612,8 +2655,12 @@ export class RoomDO implements DurableObject {
     this.broadcastAuthenticated(statePayload, ws);
 
     if (zoneChanged && this.home?.data.npc?.zone === att.zn) this.sendJson(ws, this.home.data.npc);
-    if (zoneChanged && this.activeTableCount > 0) {
+    const hadActiveTables = this.activeTableCount > 0;
+    if (zoneChanged && hadActiveTables) {
       this.purgePlayerTables(att.fp, curZone, "zone_left");
+    }
+    if (zoneChanged && (hadActiveTables || this.activeTableCount > 0)) {
+      this.sendZoneTableList(ws, att.zn);
     }
     if (reaction.length > 0 && this.activeTableCount > 0) {
       this.dispatchAutoWorldEvent(

@@ -7,6 +7,15 @@ export type Point = { cx: number; cz: number };
 type Size = { w: number; d: number };
 export type Frame = Record<string, unknown>;
 
+export interface HomeFootprint {
+  zone: string;
+  uid: string;
+  x: number;
+  z: number;
+  w: number;
+  h: number;
+}
+
 export interface HomeView {
   rooms: Record<string, Size>;
   blockedTiles: string;
@@ -16,11 +25,17 @@ export interface HomeView {
   units: Record<string, { zone: string; id: string; price_g: number }>;
   protectedIds: string[];
   surfaces: { zone: string; uid: string; parent: string; locked: boolean }[];
+  footprints?: HomeFootprint[];
   doors: Record<string, Point>;
   tables: { zone: string; furn_uid: string; manifest_hash: string }[];
   bulletin: boolean;
   notes: { note_id: string; author_fp: string }[];
 }
+
+const NON_FURN_OUTDOOR_KINDS = new Set([
+  "tree", "fruit_tree", "cedar_tree", "palm_tree", "stump",
+  "flower", "crop", "weed", "rock", "shell", "ground_item", "buried_item", "money_spot",
+]);
 
 export function record(v: unknown): v is Frame {
   return v !== null && typeof v === "object" && !Array.isArray(v);
@@ -144,7 +159,7 @@ export function inspectSnapshot(hash: string, load: (hash: string) => string | n
     }
   }
   const view: HomeView = {
-    rooms, doors, tables: [], surfaces: [], bulletin: false, notes: [], units: {}, blockedTiles: "", protectedIds: [],
+    rooms, doors, tables: [], surfaces: [], footprints: [], bulletin: false, notes: [], units: {}, blockedTiles: "", protectedIds: [],
     offset: 0, weatherSeed: 0, world: { weather: "clear", time_phase: "day", wind: 0, tide: "mid" },
   };
   let mask: string[] = [];
@@ -169,8 +184,12 @@ export function inspectSnapshot(hash: string, load: (hash: string) => string | n
         }
         const locked = record(p.meta) && !!(p.meta.locked || p.meta.protected || p.meta.keepsake);
         const parent = record(p.meta) && token(p.meta.host_pid) ? p.meta.host_pid : "";
+        const kind = typeof p.kind === "string" ? p.kind : "";
         if (locked) view.protectedIds.push(id);
         if (locked || parent) view.surfaces.push({ zone: "outdoors", uid: id, parent, locked });
+        if (locked || parent || !NON_FURN_OUTDOOR_KINDS.has(kind)) {
+          view.footprints!.push({ zone: "outdoors", uid: id, x: p.cx, z: p.cz, w, h });
+        }
         if (p.item_id === "furn_bulletin_board" || p.def_id === "furn_bulletin_board") view.bulletin = true;
       }
       view.blockedTiles = mask.join("");
@@ -203,6 +222,12 @@ export function inspectSnapshot(hash: string, load: (hash: string) => string | n
           const parent = token(item.host_uid) ? item.host_uid
             : (record(item.meta) && token(item.meta.host_uid) ? item.meta.host_uid : "");
           if (locked || parent) view.surfaces.push({zone: "home:" + id, uid: item.uid, parent, locked});
+          if (typeof item.x2 === "number" && Number.isInteger(item.x2)
+            && typeof item.z2 === "number" && Number.isInteger(item.z2)) {
+            const iw = typeof item.w === "number" && Number.isInteger(item.w) && item.w > 0 && item.w <= 24 ? item.w : 1;
+            const ih = typeof item.h === "number" && Number.isInteger(item.h) && item.h > 0 && item.h <= 24 ? item.h : 1;
+            view.footprints!.push({ zone: "home:" + id, uid: item.uid, x: item.x2, z: item.z2, w: iw, h: ih });
+          }
         }
       }
     }

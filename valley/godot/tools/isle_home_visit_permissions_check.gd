@@ -590,6 +590,56 @@ func _check_visit_home_diving(k: IsleKernel) -> void:
 	k.home_visit.mode = ""
 	k.home_visit.ready = false
 	Guest.bind_scene(k, false, true)
+	_check_r2_pre_install_rollover_and_headless_preview(k)
+
+
+func _check_r2_pre_install_rollover_and_headless_preview(k: IsleKernel) -> void:
+	# R2-2: Crossing 05:00 while connecting to VISIT_HOME (ready=false, scene.original empty -> k.clock is STILL main-island clock!)
+	# MUST NOT bump k.clock.high_water_day_key; canceling via finish() MUST run main-island rollover (days_processed=1, diving reset).
+	var t_0459 := int(Time.get_unix_time_from_datetime_dict({"year": 2026, "month": 12, "day": 27, "hour": 4, "minute": 59, "second": 0}))
+	var t_0501 := t_0459 + 120
+	k.clock.timezone_offset_sec = 0
+	k.clock.fixed_offset_sec = 0
+	k.clock.sim_now_utc_override = t_0459
+	var dk_before: int = k.clock.get_current_day_key()
+	k.clock.high_water_day_key = dk_before
+	k.diving.day_key = dk_before
+	k.diving.caught = ["%d:4:7" % dk_before]
+
+	k.home_visit.mode = "VISIT_HOME"
+	k.home_visit.ready = false
+	k.home_visit.scene.original.clear()
+	k.clock.sim_now_utc_override = t_0501
+	var dk_after: int = k.clock.get_current_day_key()
+	_assert(dk_after == dk_before + 1, "R2-2 clock crossed 05:00 by +1 day", [dk_before, dk_after])
+	k._tick_m5_outdoor_runtime(0.05, k.get_player_cell(), k.clock.get_datetime(), k.is_away_from_main_island())
+	var def_r: Dictionary = k.check_and_apply_day_rollover()
+	_assert(bool(def_r.get("deferred_on_visit", false)), "R2-2 rollover deferred during connecting", def_r)
+	_assert(k.clock.high_water_day_key == dk_before, "R2-2 connecting tick MUST NOT advance real home clock high_water_day_key", [k.clock.high_water_day_key, dk_before])
+	_assert(k.diving.day_key == dk_before and k.diving.caught.size() == 1, "R2-2 diving daily state untouched before cancel", [k.diving.day_key, k.diving.caught])
+
+	# Cancel/fail connection before scene.install -> finish() must run main-island rollover!
+	k.home_visit.finish("连接取消")
+	_assert(k.home_visit.mode == "", "R2-2 finish cleared VISIT_HOME mode")
+	_assert(k.clock.high_water_day_key == dk_after, "R2-2 cancel finish applied main-island rollover to next day", [k.clock.high_water_day_key, dk_after])
+	_assert(k.diving.day_key == dk_after and k.diving.caught.is_empty(), "R2-2 rollover reset diving.day_key and cleared caught", [k.diving.day_key, k.diving.caught])
+	k.clock.sim_now_utc_override = -1
+
+	# R2-3: Opening and closing IsleOutdoorDecorUi preview for furn_desk_lamp detaches ghost materials cleanly (0 errors)
+	k.pockets.add_item("furn_desk_lamp", 1)
+	var lamp_slot := -1
+	for si in k.pockets.slots.size():
+		if String(k.pockets.get_slot(si).get("id", "")) == "furn_desk_lamp":
+			lamp_slot = si
+			break
+	_assert(lamp_slot >= 0, "R2-3 lamp pocket slot seeded")
+	if lamp_slot >= 0 and k.ui_root != null:
+		k.ui_root.open_outdoor_decor_place(lamp_slot, "furn_desk_lamp", "")
+		var odu = k.ui_root.outdoor_decor_ui
+		_assert(odu.is_open and odu._ghost_node != null, "R2-3 outdoor decor preview opened for furn_desk_lamp")
+		odu.close_mode()
+		_assert(not odu.is_open and odu._ghost_node == null and odu._ghost_mats.is_empty(), "R2-3 outdoor decor close_mode detached ghost cleanly")
+		k.pockets.remove_slot(lamp_slot, 1)
 
 
 class _OnlineNetProbe extends IsleHarborNetClient:

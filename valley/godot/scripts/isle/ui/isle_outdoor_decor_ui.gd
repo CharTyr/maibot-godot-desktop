@@ -843,6 +843,8 @@ func _cache_ghost_local_aabb() -> void:
 
 
 func _make_ghost_material(src_mat: Material) -> Material:
+	if src_mat == null:
+		return null
 	if src_mat is ShaderMaterial:
 		var dup_sm := (src_mat as ShaderMaterial).duplicate() as ShaderMaterial
 		if catalog != null and catalog.toon_shader != null and dup_sm.shader != null and dup_sm.shader != catalog.toon_shader:
@@ -869,16 +871,33 @@ func _apply_preview_alpha_088(node: Node) -> void:
 		var mi := node as MeshInstance3D
 		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		if mi.material_override != null:
-			mi.material_override = _make_ghost_material(mi.material_override)
+			var gm_ov := _make_ghost_material(mi.material_override)
+			if gm_ov != null:
+				mi.material_override = gm_ov
 		elif mi.mesh != null:
 			for si in range(mi.mesh.get_surface_count()):
 				var sm := mi.get_surface_override_material(si)
 				if sm == null:
 					sm = mi.mesh.surface_get_material(si)
 				if sm != null:
-					mi.set_surface_override_material(si, _make_ghost_material(sm))
+					var gm_s := _make_ghost_material(sm)
+					if gm_s != null:
+						mi.set_surface_override_material(si, gm_s)
 	for c in node.get_children():
 		_apply_preview_alpha_088(c)
+
+
+static func _detach_ghost_materials(node: Node) -> void:
+	if node == null or not is_instance_valid(node):
+		return
+	if node is MeshInstance3D:
+		var mi := node as MeshInstance3D
+		mi.material_override = null
+		if mi.mesh != null:
+			for si in range(mi.mesh.get_surface_count()):
+				mi.set_surface_override_material(si, null)
+	for c in node.get_children():
+		_detach_ghost_materials(c)
 
 
 func _sync_ghost_tint_state(valid: bool) -> void:
@@ -902,14 +921,15 @@ func _sync_ghost_tint_state(valid: bool) -> void:
 
 
 func _clear_ghost() -> void:
+	if _ghost_node != null and is_instance_valid(_ghost_node):
+		_detach_ghost_materials(_ghost_node)
+		if _ghost_node.get_parent() != null:
+			_ghost_node.get_parent().remove_child(_ghost_node)
+		_ghost_node.queue_free()
 	_ghost_mats.clear()
 	_ghost_std_mats.clear()
 	_ghost_sprites.clear()
 	_cand_world_pos = null
-	if _ghost_node != null and is_instance_valid(_ghost_node):
-		if _ghost_node.get_parent() != null:
-			_ghost_node.get_parent().remove_child(_ghost_node)
-		_ghost_node.queue_free()
 	_ghost_node = null
 	_ghost_sig = ""
 	_has_ghost_aabb = false

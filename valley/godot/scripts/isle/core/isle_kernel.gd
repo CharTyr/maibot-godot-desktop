@@ -14869,10 +14869,10 @@ func _personal_diving_clock() -> IsleClockScript:
 
 
 func _diving_caught_scope() -> String:
-	if not is_visiting_home():
+	if not is_visiting_home() or home_visit == null or home_visit.scene == null or home_visit.scene.original.is_empty():
 		return ""
 	var scope_id := ""
-	if home_visit != null and not String(home_visit.host_fp).strip_edges().is_empty():
+	if not String(home_visit.host_fp).strip_edges().is_empty():
 		scope_id = String(home_visit.host_fp).strip_edges()
 	elif harbor_net != null and not String(harbor_net.current_room_id).strip_edges().is_empty():
 		scope_id = String(harbor_net.current_room_id).strip_edges()
@@ -14885,7 +14885,8 @@ func _tick_m5_outdoor_runtime(delta: float, pc: Vector2i, dt_live: Dictionary, o
 	_splash_ring_t = maxf(0.0, _splash_ring_t - delta * 1.45)
 	var cur_dk := clock.get_current_day_key()
 	var hw_dk := clock.high_water_day_key
-	if is_visiting_home() and cur_dk != hw_dk:
+	var visit_ephemeral_clock: bool = is_visiting_home() and home_visit != null and home_visit.scene != null and not home_visit.scene.original.is_empty() and clock != home_visit.scene.original.get("clock")
+	if visit_ephemeral_clock and cur_dk != hw_dk:
 		clock.high_water_day_key = cur_dk
 		hw_dk = cur_dk
 		if diving != null:
@@ -20514,6 +20515,8 @@ func _on_harbor_tables_snapshot(tables: Array) -> void:
 			var tid := String(td.get("table_id", ""))
 			if not tid.is_empty():
 				_harbor_tables_by_id[tid] = td
+	if ui_root != null and ui_root.outdoor_decor_ui != null and ui_root.outdoor_decor_ui.is_open:
+		ui_root.outdoor_decor_ui.refresh()
 	_sync_harbor_tabletop_overlay_pill()
 
 
@@ -20523,6 +20526,8 @@ func _on_harbor_table_opened_or_updated(table: Dictionary) -> void:
 		_harbor_tables_by_id[tid] = table.duplicate(true)
 	if ui_root != null and ui_root.is_tabletop_modal_open() and ui_root.tabletop_modal != null and ui_root.tabletop_modal.has_method("set_world_context"):
 		ui_root.tabletop_modal.call("set_world_context", _current_tabletop_venue(), is_multiplayer_active(), _harbor_tables_by_id.values(), _collect_invitable_tabletop_peers())
+	if ui_root != null and ui_root.outdoor_decor_ui != null and ui_root.outdoor_decor_ui.is_open:
+		ui_root.outdoor_decor_ui.refresh()
 	_sync_harbor_tabletop_overlay_pill()
 
 
@@ -20532,6 +20537,8 @@ func _on_harbor_table_closed(msg: Dictionary) -> void:
 	_remove_harbor_pending_invites_for_table(tid)
 	if _harbor_table_hydrate_tid == tid:
 		_clear_harbor_table_box()
+	if ui_root != null and ui_root.outdoor_decor_ui != null and ui_root.outdoor_decor_ui.is_open:
+		ui_root.outdoor_decor_ui.refresh()
 	if _harbor_active_table_id == tid:
 		_harbor_active_table_id = ""
 		_harbor_active_table_view.clear()

@@ -497,4 +497,96 @@ describe("Signed homestead rooms", () => {
       }
     }
   });
+
+  it("blocks place/move onto locked or active-tabletop carrying surfaces across zones and pushes table_list on zone change", async () => {
+    const h = await setup();
+    const host = await h.join(h.host);
+    const a = await h.join(await generateTestIdentity());
+    const b = await h.join(await generateTestIdentity());
+    const updated = await homeFixture(h.put, {
+      tableHash: h.tableHash,
+      indoorItems: [
+        { uid: "desk", x2: 2, z2: 0, w: 4, h: 3 },
+        { uid: "chess", x2: 2, z2: 0, w: 1, h: 1, host_uid: "desk" },
+        { uid: "locked_desk", x2: -3, z2: 0, w: 4, h: 3, meta: { locked: true } },
+        { uid: "free_lamp", x2: -4, z2: -2, w: 1, h: 1 },
+      ],
+      outdoorExtra: {
+        out_locked_tbl: { id: "out_locked_tbl", kind: "furniture", cx: 32, cz: 45, w: 2, h: 2, def_id: "furn_wooden_table", meta: { locked: true } },
+        out_game_tbl: { id: "out_game_tbl", kind: "furniture", cx: 36, cz: 45, w: 2, h: 2, def_id: "furn_wooden_table", meta: {} },
+        out_game_box: { id: "out_game_box", kind: "furniture", cx: 36, cz: 45, w: 1, h: 1, def_id: "furn_desk_lamp", meta: { host_pid: "out_game_tbl" } },
+        out_free_lamp: { id: "out_free_lamp", kind: "furniture", cx: 39, cz: 45, w: 1, h: 1, def_id: "furn_desk_lamp", meta: {} },
+      },
+      extraTables: [{ zone: "outdoors", furn_uid: "out_game_box", manifest_hash: h.tableHash }],
+    });
+    await host.send({ t: "home_snapshot", snapshot_manifest_hash: updated.hash });
+    await host.send({ t: "home_table_rules", manifest_hash: h.tableHash, manifest: h.rules });
+    await host.send({ t: "set_guest_tier", target_fp: a.fp, tier: "full" });
+    await host.send({ t: "set_guest_tier", target_fp: b.fp, tier: "assist" });
+
+    // Host and guest A enter home:main while guest B stays outdoors and opens tabletop on out_game_box
+    await host.send({ t: "move", zone: "home:main", cx: 0, cz: 0 });
+    await a.send({ t: "move", zone: "home:main", cx: 0, cz: 0 });
+    host.drain(); a.drain(); b.drain();
+    await b.send({
+      t: "table_open", game_id: "race", play_mode: "rules", source_kind: "furniture",
+      furn_uid: "out_game_box", manifest_hash: h.tableHash, box_version_hash: h.tableHash,
+    });
+    expect(b.drain()).toContainEqual(expect.objectContaining({ t: "table_opened" }));
+    expect(host.drain()).toEqual([]);
+    expect(a.drain()).toEqual([]);
+
+    // Guest A leaves home:main -> outdoors via move: MUST receive table_list with active outdoor table!
+    await a.send({ t: "move", zone: "outdoors", cx: 37, cz: 46 });
+    expect(a.drain()).toContainEqual(expect.objectContaining({
+      t: "table_list",
+      zone: "outdoors",
+      tables: [expect.objectContaining({ furn_uid: "out_game_box" })],
+    }));
+    host.drain();
+
+    // Outdoor place/move onto empty slot (37, 45) of out_game_tbl (active tabletop) and (33, 46) of out_locked_tbl
+    // MUST be rejected directly by RoomDO with "occupied" and NEVER forwarded to host in home:main!
+    for (const [id, action, args] of [
+      ["out_place_game", "place", { item_id: "furn_desk_lamp", cx: 37, cz: 45, rot: 0 }],
+      ["out_move_game", "move", { pid: "out_free_lamp", cx: 37, cz: 45, rot: 0 }],
+      ["out_place_lock", "place", { item_id: "furn_desk_lamp", cx: 33, cz: 46, rot: 0 }],
+      ["out_move_lock", "move", { pid: "out_free_lamp", cx: 33, cz: 46, rot: 0 }],
+    ] as const) {
+      h.advance(1000);
+      await a.send(op(id, action, { ...args }, "outdoors"));
+      expect(a.drain()[0]).toMatchObject({ ok: false, code: "occupied" });
+      expect(host.drain()).toEqual([]);
+    }
+
+    // Guest A re-enters home:main via state: MUST receive empty table_list for home:main!
+    h.advance(1000);
+    await a.send({ t: "state", zone: "home:main", cx: 0, cz: 0 });
+    expect(a.drain()).toContainEqual(expect.objectContaining({ t: "table_list", zone: "home:main", tables: [] }));
+
+    // Host exits to outdoors while guest B enters home:main and opens tabletop on indoor chess (child of desk)
+    await host.send({ t: "move", zone: "outdoors", cx: 17, cz: 18 });
+    await b.send({ t: "move", zone: "home:main", cx: 1, cz: 0 });
+    host.drain(); a.drain(); b.drain();
+    await b.send({
+      t: "table_open", game_id: "race", play_mode: "rules", source_kind: "furniture",
+      furn_uid: "chess", manifest_hash: h.tableHash, box_version_hash: h.tableHash,
+    });
+    expect(b.drain()).toContainEqual(expect.objectContaining({ t: "table_opened" }));
+    host.drain(); a.drain();
+
+    // Indoor place/move onto empty slot of locked_desk (-0.5, 0.5 -> x2=-1,z2=1) and active tabletop desk (2.0, 0.5 -> x2=4,z2=1)
+    // MUST be rejected directly by RoomDO with "occupied" and NEVER forwarded to host in outdoors!
+    for (const [id, action, args] of [
+      ["in_place_lock", "place", { item_id: "furn_desk_lamp", cx: -0.5, cz: 0.5, rot: 0 }],
+      ["in_move_lock", "move", { pid: "free_lamp", cx: -0.5, cz: 0.5, rot: 0 }],
+      ["in_place_game", "place", { item_id: "furn_desk_lamp", cx: 2.0, cz: 0.5, rot: 0 }],
+      ["in_move_game", "move", { pid: "free_lamp", cx: 2.0, cz: 0.5, rot: 0 }],
+    ] as const) {
+      h.advance(1000);
+      await a.send(op(id, action, { ...args }, "home:main"));
+      expect(a.drain()[0]).toMatchObject({ ok: false, code: "occupied" });
+      expect(host.drain()).toEqual([]);
+    }
+  });
 });

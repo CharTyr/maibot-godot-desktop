@@ -479,14 +479,7 @@ func get_active_hover_label_info() -> Dictionary:
 	var vs := size
 	if vs.x < 10.0 or vs.y < 10.0:
 		return {}
-	var tw := M.measure_text_px(lbl, 12)
-	var chip_w := roundf(tw + 14.0)
-	var chip_h := 20.0
-	var btn_r := Rect2(b.position, b.size)
-	var cx := roundf(clampf(btn_r.get_center().x - chip_w * 0.5, 6.0, maxf(6.0, vs.x - chip_w - 6.0)))
-	var place_above := (btn_r.get_center().y > vs.y * 0.5) or (btn_r.end.y + 4.0 + chip_h > vs.y - 6.0)
-	var cy := roundf(maxf(6.0, btn_r.position.y - chip_h - 4.0)) if place_above else roundf(btn_r.end.y + 4.0)
-	return {"label": lbl, "rect": Rect2(cx, cy, chip_w, chip_h)}
+	return {"label": lbl, "rect": M.key_hint_rect(vs, b.get_rect(), lbl)}
 
 
 func _draw_hover_label_chip(ci: Control) -> void:
@@ -495,14 +488,7 @@ func _draw_hover_label_chip(ci: Control) -> void:
 	var info := get_active_hover_label_info()
 	if info.is_empty():
 		return
-	var f := ValleyPocketUiTheme.get_pixel_font()
-	if f == null:
-		return
-	var hr: Rect2 = info["rect"] as Rect2
-	var lbl: String = String(info["label"])
-	M._draw_round_box(ci, Rect2(hr.position.x + 1.0, hr.position.y + 2.0, hr.size.x, hr.size.y), M.COL_FLOAT_SHADOW, Color(0, 0, 0, 0), 0, 5)
-	M.draw_lcd_screen(ci, hr, false, false)
-	M.draw_text(ci, f, Vector2(hr.position.x, M.text_baseline_y(hr.position.y, hr.size.y, 12)), lbl, HORIZONTAL_ALIGNMENT_CENTER, hr.size.x, 12, M.COL_INK_DEEP)
+	M.draw_key_hint_box(ci, info.rect, info.label)
 
 
 func _ready() -> void:

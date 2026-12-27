@@ -30,10 +30,10 @@ signal closed()
 
 const SLOT_TABS: Array[Dictionary] = [
 	{"slot": "outfit", "short": "上", "label": "上装", "icon": "shirt"},
-	{"slot": "bottom", "short": "下", "label": "下装", "icon": "shirt"},
+	{"slot": "bottom", "short": "下", "label": "下装", "icon": "pants"},
 	{"slot": "hat", "short": "头", "label": "头饰", "icon": "hat"},
-	{"slot": "shoes", "short": "鞋", "label": "鞋子", "icon": "sparkle"},
-	{"slot": "back", "short": "背", "label": "背饰", "icon": "flag"},
+	{"slot": "shoes", "short": "鞋", "label": "鞋子", "icon": "shoes"},
+	{"slot": "back", "short": "背", "label": "背饰", "icon": "wear_back"},
 ]
 
 const GARMENT_LABEL_OVERRIDES: Dictionary = {
@@ -177,9 +177,15 @@ var _body_rect: Rect2 = Rect2()
 var _canvas_rect: Rect2 = Rect2()
 var _pal_rects: Array[Rect2] = []
 var _tool_rects: Dictionary = {}
-## Minimum key width that fits draw_icon_keycap's [12px icon + 2px gap + 12px glyph] plus side padding.
-const TOOL_ICON_LABEL_MIN_W: float = 34.0
-var _tool_grid_5x2: bool = false
+const TOOL_ICONS := {
+	"brush": "paint_brush", "line": "paint_line", "fill": "paint_fill", "eyedrop": "paint_pick",
+	"mirror": "paint_mirror", "undo": "undo", "redo": "redo",
+}
+const TOOL_NAMES := {
+	"brush": "画笔", "line": "直线", "fill": "填充", "eyedrop": "取色",
+	"mirror": "左右对称", "undo": "撤销", "redo": "重做", "clear": "用当前色铺满画布",
+	"size": "笔触大小", "precision": "切换画布尺寸",
+}
 var _slot_rects: Array[Rect2] = []
 var _slot_prev_rect: Rect2 = Rect2()
 var _slot_next_rect: Rect2 = Rect2()
@@ -815,17 +821,14 @@ func _compute_layout() -> void:
 	var tools2 := ["size", "mirror", "precision", "undo", "redo", "clear"]
 	var th := 20.0 if is_tiny else (26.0 if is_large else 22.0)
 	var t2_g := 2.0 if is_tiny else (4.0 if is_large else 3.0)
-	# Narrow control columns (440px tiny tier: ctrl_w≈111) cannot fit [icon + glyph] in 4 keys nor a
-	# legible glyph in 6 keys, so reflow the 10 tools into an even 5 + 5 grid of text-only keys.
-	_tool_grid_5x2 = (ctrl_w - 3.0 * t1_g) / 4.0 < TOOL_ICON_LABEL_MIN_W and (ctrl_w - 5.0 * t2_g) / 6.0 < 20.0
-	if _tool_grid_5x2:
-		tools1 = ["brush", "line", "fill", "eyedrop", "size"]
-		tools2 = ["mirror", "precision", "undo", "redo", "clear"]
-		t1_g = t2_g
+	# Move Clear to the footer when its two-character label would crowd the tool row.
+	var clear_in_footer := (ctrl_w - 5.0 * t2_g) / 6.0 < 38.0
+	if clear_in_footer:
+		tools2.pop_back()
 	var t2_y := t1_y + th + (3.0 if is_tiny else (6.0 if is_large else 4.0))
-	_layout_key_row(tools1, right_x, t1_y, ctrl_w, th, t1_g, _tool_grid_5x2)
+	_layout_key_row(tools1, right_x, t1_y, ctrl_w, th, t1_g)
 	# Tool Row 2 (modifiers/actions): [1x/2x Size], Mirror X, 16/32, Undo, Redo, Clear
-	_layout_key_row(tools2, right_x, t2_y, ctrl_w, th, t2_g, _tool_grid_5x2)
+	_layout_key_row(tools2, right_x, t2_y, ctrl_w, th, t2_g)
 
 	# 4x2 Pattern Slot Deck + Page Strip
 	_slot_rects.clear()
@@ -888,22 +891,18 @@ func _compute_layout() -> void:
 	_clear_wear_rect = Rect2()
 	_ground_rect = Rect2(px + pad, fy, gnd_w, foot_h)
 	_flag_rect = Rect2(_ground_rect.end.x + ag, fy, flg_w, foot_h)
+	if clear_in_footer:
+		_tool_rects["clear"] = Rect2(_flag_rect.end.x + ag, fy, 52.0, foot_h)
 	var save_w := 92.0 if is_tiny else (132.0 if is_large else 108.0)
 	_save_rect = Rect2(px + pw - pad - save_w, fy, save_w, foot_h)
 
 
-func _layout_key_row(keys: Array, x0: float, y: float, row_w: float, h: float, gap: float, even: bool) -> void:
-	## even=true: widths differ by at most 1px (tiny 5+5 grid). even=false: legacy floor widths with the
-	## trailing key absorbing the remainder (kept byte-identical for wide-short / desktop tiers).
-	var n := keys.size()
-	if n <= 0:
-		return
-	var step := (row_w + gap) / float(n)
-	var kw := floorf((row_w - float(n - 1) * gap) / float(n))
-	for i in range(n):
-		var kx := roundf(float(i) * step) if even else float(i) * (kw + gap)
-		var kx_end := row_w if i == n - 1 else ((roundf(float(i + 1) * step) - gap) if even else kx + kw)
-		_tool_rects[keys[i]] = Rect2(x0 + kx, y, kx_end - kx, h)
+func _layout_key_row(keys: Array, x0: float, y: float, row_w: float, h: float, gap: float) -> void:
+	var step := (row_w + gap) / float(keys.size())
+	for i in keys.size():
+		var left := roundf(float(i) * step)
+		var right := roundf(float(i + 1) * step) - gap
+		_tool_rects[keys[i]] = Rect2(x0 + left, y, right - left, h)
 
 
 func _collect_hit_rects() -> Dictionary:
@@ -1449,43 +1448,19 @@ func _draw() -> void:
 		if is_sel_c:
 			draw_rect(Rect2(pr.position.x + 2.0, pr.position.y + 2.0, pr.size.x - 4.0, 1.0), Color("#FFFBF0"), true)
 
-	# Tool Row 1 (Brush / Line / Fill / Eyedropper)
-	var compact_t1 := (_tool_rects["brush"] as Rect2).size.x < 54.0
-	# Keys too narrow for [12px icon + gap + glyph] draw text-only (active tool = mint + bold) so glyphs never collide.
-	var text_only_t1 := _tool_grid_5x2 or (_tool_rects["brush"] as Rect2).size.x < TOOL_ICON_LABEL_MIN_W
-	var t1_defs := [
-		["brush", "shirt_pen", "画笔", "笔"],
-		["line", "sliders", "直线", "线"],
-		["fill", "roller", "填充", "填"],
-		["eyedrop", "sparkle", "吸管", "吸"],
-	]
-	for t1d in t1_defs:
-		var t1k := String(t1d[0])
-		var t1r := _tool_rects[t1k] as Rect2
-		var t1_on := (_tool_mode == t1k)
-		if text_only_t1:
-			var t1f := M.draw_keycap(self, t1r, "mint" if t1_on else "normal", _kstate.is_pressed("tool_" + t1k), _kstate.is_hovered("tool_" + t1k))
-			M.draw_text(self, f, Vector2(t1f.position.x, M.text_baseline_y(t1f.position.y, t1f.size.y, 12)), String(t1d[3]), HORIZONTAL_ALIGNMENT_CENTER, t1f.size.x, 12, M.COL_ON_INK if t1_on else M.COL_INK_DEEP, t1_on)
-		else:
-			M.draw_icon_keycap(self, t1r, String(t1d[1]), String(t1d[3]) if compact_t1 else String(t1d[2]), "mint" if t1_on else "normal", _kstate.is_pressed("tool_" + t1k), _kstate.is_hovered("tool_" + t1k))
-
-	# Tool Row 2 (1x/2x | Mirror | 16/32 | Undo | Redo | Clear)
-	var t2_defs := [
-		{"k": "size", "lbl": "%d×" % _brush_size, "tone": "mint" if _brush_size == 2 else "normal", "en": true},
-		{"k": "mirror", "lbl": "对称" if is_large else "轴", "tone": "mint" if _mirror_x else "normal", "en": true},
-		{"k": "precision", "lbl": "32" if _active_kind == "s16" else "16", "tone": "normal", "en": true},
-		{"k": "undo", "lbl": "撤销" if is_large else "撤", "tone": "normal" if not _undo_stack.is_empty() else "locked", "en": not _undo_stack.is_empty()},
-		{"k": "redo", "lbl": "重做" if is_large else "重", "tone": "normal" if not _redo_stack.is_empty() else "locked", "en": not _redo_stack.is_empty()},
-		{"k": "clear", "lbl": "清空" if is_large else "清", "tone": "normal", "en": true},
-	]
-	for td in t2_defs:
-		var tk := String(td["k"])
-		var tr := _tool_rects[tk] as Rect2
-		var en := bool(td["en"])
-		var tone := String(td["tone"])
-		var tf := M.draw_keycap(self, tr, tone, en and _kstate.is_pressed("tool_" + tk), en and _kstate.is_hovered("tool_" + tk))
-		var fg := M.COL_ON_INK if tone == "mint" else (M.COL_INK_DEEP if en else M.COL_SCREEN_DIM)
-		M.draw_text(self, f, Vector2(tf.position.x, M.text_baseline_y(tf.position.y, tf.size.y, 12)), String(td["lbl"]), HORIZONTAL_ALIGNMENT_CENTER, tf.size.x, 12, fg)
+	# Compact tool strip. Keep values and the destructive action legible.
+	for key: String in _tool_rects:
+		var tr := _tool_rects[key] as Rect2
+		var active := key == _tool_mode or (key == "mirror" and _mirror_x) or (key == "size" and _brush_size == 2)
+		var enabled := not ((key == "undo" and _undo_stack.is_empty()) or (key == "redo" and _redo_stack.is_empty()))
+		var tone := "locked" if not enabled else ("mint" if active else "normal")
+		var id := "tool_" + key
+		var label := ""
+		match key:
+			"size": label = "%d×" % _brush_size
+			"precision": label = "32" if _active_kind == "s16" else "16"
+			"clear": label = "清空"
+		M.draw_icon_keycap(self, tr, TOOL_ICONS.get(key, ""), label, tone, enabled and _kstate.is_pressed(id), enabled and _kstate.is_hovered(id))
 
 	# 4x2 Pattern Slot Deck
 	for si in range(_slot_rects.size()):
@@ -1533,11 +1508,10 @@ func _draw() -> void:
 		var tab_d := SLOT_TABS[ci]
 		var is_cur_t := (ci == _active_slot_tab_idx)
 		var has_worn := _slot_has_worn_design(String(tab_d["slot"]))
-		var cf := M.draw_keycap(self, cr, "mint" if is_cur_t else "normal", _kstate.is_pressed("cat_%d" % ci), _kstate.is_hovered("cat_%d" % ci))
-		var t_lbl := String(tab_d["label"]) if cr.size.x >= 36.0 else String(tab_d["short"])
-		M.draw_text(self, f, Vector2(cf.position.x, M.text_baseline_y(cf.position.y, cf.size.y, 12)), t_lbl, HORIZONTAL_ALIGNMENT_CENTER, cf.size.x, 12, M.COL_ON_INK if is_cur_t else M.COL_INK_DEEP, is_cur_t)
+		var id := "cat_%d" % ci
+		M.draw_icon_keycap(self, cr, tab_d.icon, "", "mint" if is_cur_t else "normal", _kstate.is_pressed(id), _kstate.is_hovered(id))
 		if has_worn:
-			draw_rect(Rect2(cf.end.x - 5.0, cf.position.y + 2.0, 3.0, 3.0), Color("#FFFBF0") if is_cur_t else Color("#42A868"), true)
+			draw_rect(Rect2(cr.end.x - 5.0, cr.position.y + 2.0, 3.0, 3.0), Color("#FFFBF0") if is_cur_t else Color("#42A868"), true)
 
 	# Live Interactive 360-degree 3D Voxel Fitting Stage (headless fallback draws baked 2D portrait underneath)
 	if _mannequin_rect.has_area() and (DisplayServer.get_name() == "headless" or _fitting_stage == null):
@@ -1561,11 +1535,31 @@ func _draw() -> void:
 	M.draw_icon_keycap(self, _ground_rect, "roller", "铺地面" if not is_tiny else "铺地", "normal", _kstate.is_pressed("ground"), _kstate.is_hovered("ground"))
 	M.draw_icon_keycap(self, _flag_rect, "flag", "设旗帜" if not is_tiny else "设旗", "normal", _kstate.is_pressed("flag"), _kstate.is_hovered("flag"))
 	if not _status_msg.is_empty():
-		var sx := _flag_rect.end.x + 6.0
+		var clear_rect: Rect2 = _tool_rects["clear"]
+		var sx := (clear_rect.end.x if clear_rect.position.y == _flag_rect.position.y else _flag_rect.end.x) + 6.0
 		var sw_s := _save_rect.position.x - sx - 6.0
 		if sw_s > 30.0:
 			M.draw_text(self, f, Vector2(sx, M.text_baseline_y(_save_rect.position.y, _save_rect.size.y, 12)), M.fit_text_px(_status_msg, sw_s, 12), HORIZONTAL_ALIGNMENT_CENTER, sw_s, 12, M.COL_ACCENT_TEXT)
 	M.draw_icon_keycap(self, _save_rect, "check", "保存图案" if not is_tiny else "保存", "coral", _kstate.is_pressed("save"), _kstate.is_hovered("save"))
+
+	if _kstate.hover_id.begins_with("tool_"):
+		var tool := _kstate.hover_id.trim_prefix("tool_")
+		M.draw_key_hint_box(self, _hint_rect(_tool_rects[tool], TOOL_NAMES[tool]), TOOL_NAMES[tool])
+	for i in _cat_tab_rects.size():
+		if _kstate.is_hovered("cat_%d" % i):
+			var label: String = SLOT_TABS[i].label
+			M.draw_key_hint_box(self, _hint_rect(_cat_tab_rects[i], label), label)
+
+
+func _hint_rect(key: Rect2, label: String) -> Rect2:
+	var hint := M.key_hint_rect(size, key, label)
+	# The live fitting stage draws above the modal. Keep its tabs' hints above it.
+	if hint.intersects(_mannequin_rect):
+		if key.end.y <= _mannequin_rect.position.y:
+			hint.position.y = key.position.y - hint.size.y - M.SP_4
+		else:
+			hint.position.x = _mannequin_rect.position.x - hint.size.x - M.SP_4
+	return hint
 
 
 func _draw_template_uv_guides() -> void:

@@ -252,10 +252,10 @@ func _compute_layout() -> void:
 	var close_w := 26.0 if not is_desk else 28.0
 	_close_rect = Rect2(px + pw - pad - close_w, hdr_y, close_w, hdr_h)
 
-	var set_w := 56.0 if not is_desk else 64.0
+	var set_w := close_w
 	_settings_rect = Rect2(_close_rect.position.x - M.SP_4 - set_w, hdr_y, set_w, hdr_h)
 
-	var pet_w := 56.0 if not is_desk else 64.0
+	var pet_w := close_w
 	_pet_rect = Rect2(_settings_rect.position.x - M.SP_4 - pet_w, hdr_y, pet_w, hdr_h)
 
 	var st_w := 68.0 if not is_desk else 76.0
@@ -497,8 +497,8 @@ func _draw() -> void:
 	M.draw_led(self, Vector2(_status_rect.position.x + 7.0, roundf(_status_rect.position.y + (_status_rect.size.y - 6.0) * 0.5)), ready)
 	M.draw_text(self, f, Vector2(_status_rect.position.x + 17.0, M.text_baseline_y(_status_rect.position.y, _status_rect.size.y, 12)), M.fit_text_px(st_lbl, _status_rect.size.x - 22.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT if ready else M.COL_SCREEN_DIM)
 
-	M.draw_icon_keycap(self, _pet_rect, "desktop_pet", "桌宠", "normal", _kstate.is_pressed("pet"), _kstate.is_hovered("pet"))
-	M.draw_icon_keycap(self, _settings_rect, "gear", "接入", "normal", _kstate.is_pressed("settings"), _kstate.is_hovered("settings"))
+	M.draw_icon_keycap(self, _pet_rect, "desktop_pet", "", "normal", _kstate.is_pressed("pet"), _kstate.is_hovered("pet"))
+	M.draw_icon_keycap(self, _settings_rect, "gear", "", "normal", _kstate.is_pressed("settings"), _kstate.is_hovered("settings"))
 	M.draw_icon_keycap(self, _close_rect, "close", "", "normal", _kstate.is_pressed("close"), _kstate.is_hovered("close"))
 
 	# Recessed LCD conversation viewport
@@ -516,6 +516,11 @@ func _draw() -> void:
 	var can_send := ready and _composer != null and not _composer.text.strip_edges().is_empty() and not (companion != null and bool(companion.get("sending")))
 	M.draw_icon_keycap(self, _send_rect, "", "发送", "coral" if can_send else "locked", can_send and _kstate.is_pressed("send"), can_send and _kstate.is_hovered("send"))
 
+	if _kstate.is_hovered("settings"):
+		M.draw_key_hint(self, _settings_rect, "接入设置")
+	elif _kstate.is_hovered("pet"):
+		M.draw_key_hint(self, _pet_rect, "桌宠")
+
 
 func _draw_message_log(f: Font, ready: bool) -> void:
 	var lay := _compute_log_layout(ready)
@@ -530,7 +535,7 @@ func _draw_message_log(f: Font, ready: bool) -> void:
 	var line_h := _log_layout.line_height
 
 	if blocks.is_empty():
-		var empty_sub := "在下方输入一句话开始聊天" if ready else "先点右上「接入」登录并连接 Bot"
+		var empty_sub := "在下方输入一句话开始聊天" if ready else "点右上角齿轮，登录并连接 Bot"
 		M.draw_empty_state(self, view, "chat", "还没有聊天记录", empty_sub)
 	else:
 		for blk_v in blocks:

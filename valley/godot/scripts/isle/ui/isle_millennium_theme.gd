@@ -123,6 +123,9 @@ const ICON_ALIASES := {
 
 ## Curated 2-color duotone palettes for pixel UI icons: [primary (#), accent (+)]
 const ICON_DUOTONE := {
+	"wear_back": [Color("#70452C"), Color("#EAB36B")],
+	"hair_bow": [Color("#893C57"), Color("#F498AC")],
+	"paint_mirror": [Color("#37536B"), Color("#4F91C1")],
 	"phone": [Color("#4A443A"), Color("#6BC484")],
 	"bag": [Color("#7A4F38"), Color("#E6B84C")],
 	"tool_ring": [Color("#4A6478"), Color("#F08A5D")],
@@ -256,6 +259,118 @@ const ICON_DUOTONE := {
 
 ## Additional 12x12 duotone pixel UI icons ('#' primary, '+' accent, '.' transparent)
 const EXTRA_PIXEL_ICONS_12 := {
+	"wear_back": [
+		"....####....",
+		"...#....#...",
+		"..########..",
+		".#++++++++#.",
+		"##++####++##",
+		"#.+#++++#+.#",
+		"#.+######+.#",
+		"#.+#++++#+.#",
+		"#.+#++++#+.#",
+		"##+######+##",
+		".#++++++++#.",
+		"..########..",
+	],
+	"hair_bow": [
+		"............",
+		".##......##.",
+		"#++##..##++#",
+		"#++++##++++#",
+		"#++######++#",
+		"#+++#+##+++#",
+		"#++######++#",
+		"#++##..##++#",
+		".##+#..#+##.",
+		"..#+#..#+#..",
+		"..##....##..",
+		"............",
+	],
+	"paint_brush": [
+		".........##.",
+		"........#+##",
+		".......#+++#",
+		"......#+++#.",
+		".....#+++#..",
+		"....#+++#...",
+		"...#####....",
+		"..#++++#....",
+		".#++++#.....",
+		".#+++#......",
+		"#++##.......",
+		"###.........",
+	],
+	"paint_line": [
+		"........####",
+		"........#++#",
+		"........#++#",
+		".......#####",
+		"......##....",
+		".....##.....",
+		"....##......",
+		"...##.......",
+		"#####.......",
+		"#++#........",
+		"#++#........",
+		"####........",
+	],
+	"paint_fill": [
+		"...##.......",
+		"..#..#......",
+		"..#.#.#.....",
+		"..##...#....",
+		".#..#...#...",
+		"#....#...#..",
+		".#++++++#...",
+		"..#++++#..+.",
+		"...#++#..+++",
+		"....##...+++",
+		"..........+.",
+		"............",
+	],
+	"paint_pick": [
+		"........###.",
+		".......####.",
+		"....#..####.",
+		".....#####..",
+		"....#..##...",
+		"...#..#.##..",
+		"..#..#...#..",
+		".#++#.......",
+		".#+#........",
+		"##.....++...",
+		".......++...",
+		"............",
+	],
+	"paint_mirror": [
+		".....##.....",
+		".#...##...+.",
+		".##......++.",
+		".###.##.+++.",
+		".###.##.+++.",
+		".###....+++.",
+		".###.##.+++.",
+		".###.##.+++.",
+		".##......++.",
+		".#...##...+.",
+		".....##.....",
+		"............",
+	],
+	"paint_eraser": [
+		"............",
+		"......###...",
+		".....#+++#..",
+		"....#+++++#.",
+		"...#+++++++#",
+		"..###+++++#.",
+		".#...##++#..",
+		"#......##...",
+		".#....#.....",
+		"..#..#......",
+		"...########.",
+		"............",
+	],
 	"newspaper": [
 		".##########.",
 		"##++++++++##",
@@ -1736,6 +1851,29 @@ static func draw_hairline(ci: CanvasItem, x0: float, y0: float, length: float, v
 		ci.draw_rect(Rect2(roundf(x0), roundf(y0), 1.0, roundf(length)), col, true)
 	else:
 		ci.draw_rect(Rect2(roundf(x0), roundf(y0), roundf(length), 1.0), col, true)
+
+
+static func key_hint_rect(vs: Vector2, btn_r: Rect2, lbl: String) -> Rect2:
+	var tw := measure_text_px(lbl, 12)
+	var chip_w := roundf(tw + 14.0)
+	var chip_h := 20.0
+	var cx := roundf(clampf(btn_r.get_center().x - chip_w * 0.5, 6.0, maxf(6.0, vs.x - chip_w - 6.0)))
+	var place_above := (btn_r.get_center().y > vs.y * 0.5) or (btn_r.end.y + 4.0 + chip_h > vs.y - 6.0)
+	var cy := roundf(maxf(6.0, btn_r.position.y - chip_h - 4.0)) if place_above else roundf(btn_r.end.y + 4.0)
+	return Rect2(cx, cy, chip_w, chip_h)
+
+
+static func draw_key_hint_box(ci: Control, hr: Rect2, lbl: String) -> void:
+	var f := get_body_font()
+	if f == null:
+		return
+	_draw_round_box(ci, Rect2(hr.position.x + 1.0, hr.position.y + 2.0, hr.size.x, hr.size.y), COL_FLOAT_SHADOW, Color(0, 0, 0, 0), 0, 5)
+	draw_lcd_screen(ci, hr, false, false)
+	draw_text(ci, f, Vector2(hr.position.x, text_baseline_y(hr.position.y, hr.size.y, 12)), lbl, HORIZONTAL_ALIGNMENT_CENTER, hr.size.x, 12, COL_INK_DEEP)
+
+
+static func draw_key_hint(ci: Control, key: Rect2, label: String) -> void:
+	draw_key_hint_box(ci, key_hint_rect(ci.size, key, label), label)
 
 
 static func draw_icon_keycap(

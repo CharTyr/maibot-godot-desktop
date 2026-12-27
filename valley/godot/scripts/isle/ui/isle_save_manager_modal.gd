@@ -738,7 +738,7 @@ func _compute_layout() -> void:
 		var ret_w := 80.0 if _tier == M.TIER_TINY else 88.0
 		_header_title_return_rect = Rect2(roundf(_close_rect.position.x - M.SP_12 - ret_w), hy, ret_w, h_btn_h)
 		if _sub_mode == "slots":
-			var sv_w := 96.0
+			var sv_w := h_btn_h + M.SP_4
 			_header_save_rect = Rect2(roundf(_header_title_return_rect.position.x - M.SP_8 - sv_w), hy, sv_w, h_btn_h)
 
 	var groove_y := roundf(_panel_rect.position.y + header_h)
@@ -1624,7 +1624,7 @@ func _draw() -> void:
 				self,
 				_header_save_rect,
 				"save_card",
-				"立即保存",
+				"",
 				"mint" if sv_ok else "locked",
 				sv_ok and _kstate.is_pressed("hdr_save"),
 				sv_ok and _kstate.is_hovered("hdr_save")
@@ -1674,6 +1674,8 @@ func _draw() -> void:
 		_draw_slots_footer(f)
 	else:
 		_draw_import_footer()
+	if _kstate.is_hovered("hdr_save") and _header_save_rect.has_area():
+		M.draw_key_hint(self, _header_save_rect, "立即保存")
 
 
 func _draw_slots_lcd(f: Font, y_off: float) -> void:
@@ -1951,7 +1953,7 @@ func _draw_slots_footer(f: Font) -> void:
 	M.draw_icon_keycap(
 		self,
 		_btn_new_rect,
-		"sparkle",
+		"" if _btn_new_rect.size.x < 86.0 else "sparkle",
 		"新建家园",
 		"coral" if create_is_primary else ("normal" if can_create else "locked"),
 		can_create and _kstate.is_pressed("new_slot"),
@@ -1960,7 +1962,7 @@ func _draw_slots_footer(f: Font) -> void:
 	M.draw_icon_keycap(
 		self,
 		_btn_import_rect,
-		"folder",
+		"" if _btn_import_rect.size.x < 86.0 else "folder",
 		"导入存档",
 		"normal",
 		_kstate.is_pressed("open_import"),
@@ -1973,7 +1975,7 @@ func _draw_slots_footer(f: Font) -> void:
 			M.draw_icon_keycap(
 				self,
 				_btn_delete_rect,
-				"trash",
+				"" if _btn_delete_rect.size.x < 60.0 else "trash",
 				"删除",
 				"normal" if can_del else "locked",
 				can_del and _kstate.is_pressed("delete_slot"),
@@ -1984,7 +1986,7 @@ func _draw_slots_footer(f: Font) -> void:
 			M.draw_icon_keycap(
 				self,
 				_btn_export_rect,
-				"package",
+				"" if _btn_export_rect.size.x < 60.0 else "package",
 				"导出",
 				"normal" if can_exp else "locked",
 				can_exp and _kstate.is_pressed("export_slot"),

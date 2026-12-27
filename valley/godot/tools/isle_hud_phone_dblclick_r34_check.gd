@@ -417,10 +417,14 @@ func _test_2_button_truncation_audit(k: Node) -> void:
 		svm.setup(k.save_store)
 		svm.open_ingame(k.session.slot_name, false, false, Callable(), k.session.volatile_mode)
 		svm._compute_layout()
-		all_modals_ok = all_modals_ok and _check_keycap_fit("SaveMgr", tag, "hdr_save", svm._header_save_rect, "save_card", "立即保存")
+		var save_key: Rect2 = svm._header_save_rect
+		all_modals_ok = all_modals_ok and save_key.size.x >= 24 and save_key.size.y >= 20 and not save_key.intersects(svm._header_title_return_rect)
+		all_modals_ok = all_modals_ok and Rect2(Vector2.ZERO, sz).encloses(M.key_hint_rect(sz, save_key, "立即保存"))
 		all_modals_ok = all_modals_ok and _check_keycap_fit("SaveMgr", tag, "hdr_ret", svm._header_title_return_rect, "logout", "选档页")
 		all_modals_ok = all_modals_ok and _check_keycap_fit("SaveMgr", tag, "new", svm._btn_new_rect, "sparkle", "新建家园")
 		all_modals_ok = all_modals_ok and _check_keycap_fit("SaveMgr", tag, "import", svm._btn_import_rect, "folder", "导入存档")
+		all_modals_ok = all_modals_ok and _check_keycap_fit("SaveMgr", tag, "delete", svm._btn_delete_rect, "" if svm._btn_delete_rect.size.x < 60.0 else "trash", "删除")
+		all_modals_ok = all_modals_ok and _check_keycap_fit("SaveMgr", tag, "export", svm._btn_export_rect, "" if svm._btn_export_rect.size.x < 60.0 else "package", "导出")
 		all_modals_ok = all_modals_ok and _check_keycap_fit("SaveMgr", tag, "primary", svm._btn_primary_rect, "home", "继续游戏")
 		svm.close_modal()
 
@@ -456,7 +460,13 @@ func _test_2_button_truncation_audit(k: Node) -> void:
 		tm.size = sz
 		tm.open_modal("fitting", k._get_player_base_recipe())
 		tm._compute_layout()
-		all_modals_ok = all_modals_ok and _check_keycap_fit("Tailor", tag, "undo", tm._undo_rect, "undo", "还原")
+		var undo_key: Rect2 = tm._undo_rect
+		all_modals_ok = all_modals_ok and undo_key.size.x >= 24 and undo_key.size.y >= 20 and tm._body_rect.encloses(tm._rot_mid_rect)
+		all_modals_ok = all_modals_ok and Rect2(Vector2.ZERO, sz).encloses(M.key_hint_rect(sz, undo_key, "还原穿搭"))
+		for ti in tm._tab_rects.size():
+			var tab: Rect2 = tm._tab_rects[ti]
+			var spec: Dictionary = tm._tab_defs[ti]
+			all_modals_ok = all_modals_ok and M.get_duotone_icon(spec.icon) != null and not tab.intersects(M.key_hint_rect(sz, tab, spec.label))
 		all_modals_ok = all_modals_ok and _check_keycap_fit("Tailor", tag, "sec_cta", tm._secondary_cta_rect, "package", "收入衣柜")
 		all_modals_ok = all_modals_ok and _check_keycap_fit("Tailor", tag, "cta", tm._cta_rect, "check", "换上买下")
 		tm.close_modal()

@@ -2107,7 +2107,8 @@ func _draw() -> void:
 		elif tid == "project" and ren.has_active_project():
 			lbl += "·"
 		var tk := "tab_%d" % ti
-		M.draw_icon_keycap(self, _tab_rects[ti], String(td["icon"]), lbl, "mint" if act else "normal", _kstate.is_pressed(tk), _kstate.is_hovered(tk))
+		var icon := String(td["icon"]) if _tab_rects[ti].size.x >= 64.0 else ""
+		M.draw_icon_keycap(self, _tab_rects[ti], icon, lbl, "mint" if act else "normal", _kstate.is_pressed(tk), _kstate.is_hovered(tk))
 
 	# Right Column Body LCD
 	var body_y := _tab_rects[0].end.y + 6.0

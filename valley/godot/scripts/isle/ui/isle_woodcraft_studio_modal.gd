@@ -28,8 +28,8 @@ const TOOL_SPECS: Array[Dictionary] = [
 	{"id": "carve", "label": "削凿", "icon": "scissors"},
 	{"id": "beam", "label": "拉梁", "icon": "roller"},
 	{"id": "extrude", "label": "推拉", "icon": "deposit"},
-	{"id": "bucket", "label": "填色", "icon": "palette"},
-	{"id": "pick", "label": "吸取", "icon": "search"},
+	{"id": "bucket", "label": "填色", "icon": "paint_fill"},
+	{"id": "pick", "label": "吸取", "icon": "paint_pick"},
 ]
 
 const SYM_SPECS: Array[Dictionary] = [
@@ -2365,7 +2365,7 @@ func _draw_left_sculpt_deck(f: Font, is_tiny: bool) -> void:
 		var tr: Rect2 = td["rect"] as Rect2
 		var spec: Dictionary = td["spec"] as Dictionary
 		var tk := "tool_" + tid
-		var ic := "" if is_tiny else String(spec["icon"])
+		var ic := "" if size.x < 740.0 else String(spec["icon"])
 		M.draw_icon_keycap(self, tr, ic, String(spec["label"]), "mint" if _tool_id == tid else "normal", _kstate.is_pressed(tk), _kstate.is_hovered(tk))
 
 	if _left_hdr_visible and not _shape_btn_rects.is_empty():
@@ -2379,12 +2379,12 @@ func _draw_left_sculpt_deck(f: Font, is_tiny: bool) -> void:
 		var sr: Rect2 = sd["rect"] as Rect2
 		var sspec: Dictionary = sd["spec"] as Dictionary
 		var sk := "shape_%d" % sid
-		var sic := "" if is_tiny else String(sspec["icon"])
+		var sic := "" if size.x < 740.0 else String(sspec["icon"])
 		M.draw_icon_keycap(self, sr, sic, String(sspec["label"]), "mint" if _shape_id == sid else "normal", _kstate.is_pressed(sk), _kstate.is_hovered(sk))
 
 	var rotatable_sh := bool(IsleCustomWoodcraftScript.get_shape_def(_shape_id).get("rotatable", false))
 	var r_lbl := IsleCustomWoodcraftScript.rot_label_zh(_shape_id, _rot_q) if rotatable_sh else "转向"
-	M.draw_icon_keycap(self, _rot_shape_rect, "" if is_tiny else "rotate_90", r_lbl, "gold" if rotatable_sh else "locked", _kstate.is_pressed("rot_shape"), _kstate.is_hovered("rot_shape"))
+	M.draw_icon_keycap(self, _rot_shape_rect, "" if size.x < 740.0 else "rotate_90", r_lbl, "gold" if rotatable_sh else "locked", _kstate.is_pressed("rot_shape"), _kstate.is_hovered("rot_shape"))
 
 	for smd in _sym_btn_rects:
 		var sm_id := int(smd["id"])

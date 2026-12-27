@@ -54,10 +54,11 @@ const WARDROBE_SUBTABS: Array[Dictionary] = [
 	{"slot": "bottom", "label": "下装", "icon": "pants"},
 	{"slot": "shoes", "label": "鞋子", "icon": "shoes"},
 	{"slot": "hat", "label": "头饰", "icon": "hat"},
-	{"slot": "back", "label": "背饰", "icon": "sparkle"},
-	{"slot": "pin", "label": "配饰", "icon": "leaf"},
+	{"slot": "back", "label": "背饰", "icon": "wear_back"},
+	{"slot": "pin", "label": "配饰", "icon": "hair_bow"},
 ]
 const TOOL_IDS: Array[String] = ["brush", "erase", "fill", "pick"]
+const PAINT_ICONS := {"brush": "paint_brush", "erase": "paint_eraser", "fill": "paint_fill", "pick": "paint_pick"}
 const TOOL_LABELS: Array[String] = ["画笔", "橡皮", "填充", "取色"]
 const SIDE_SHORT: Array[String] = ["前", "背", "左", "右", "顶", "底"]
 const GROOMING_PAINT_LAYERS: Array[String] = ["face", "skin", "hair"]
@@ -864,7 +865,7 @@ class _StudioStyleCanvas extends Control:
 					M.draw_text(self, f, Vector2(face_g.position.x + 2.0, gname_y), M.fit_text_px(gl_lbl, face_g.size.x - 4.0, 12), HORIZONTAL_ALIGNMENT_CENTER, face_g.size.x - 4.0, 12, M.COL_ON_INK if is_gl_sel else M.COL_INK_DEEP)
 				"ward_sub":
 					var sl := String(it["payload"])
-					var show_ic := r.size.x >= 56.0
+					var show_ic := r.size.x >= 64.0
 					M.draw_icon_keycap(self, r, String(it["icon"]) if show_ic else "", String(it["label"]), "mint" if sl == active_slot else "normal", prs, hov)
 				"style_card":
 					r.position.y += dy_anim
@@ -1105,6 +1106,10 @@ class _StudioPaintPanel extends Control:
 		mouse_filter = Control.MOUSE_FILTER_STOP
 		texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 		add_child(board)
+		mouse_exited.connect(func() -> void:
+			if kstate.set_hover("", self):
+				queue_redraw()
+		)
 		resized.connect(_layout_all)
 
 	func _add_item(id: String, r: Rect2, kind: String, payload: Variant = null, extra: Dictionary = {}) -> void:
@@ -1131,11 +1136,26 @@ class _StudioPaintPanel extends Control:
 		var grooming_only := owner_studio != null and owner_studio.has_method("_is_hero_grooming_only") and bool(owner_studio.call("_is_hero_grooming_only"))
 		var active_layers: Array = GROOMING_PAINT_LAYERS if grooming_only else Book.LAYERS
 		var l_gap := 2.0 if iw < 350.0 else 3.0
-		var l_w := floorf((iw - l_gap * float(active_layers.size() - 1)) / float(active_layers.size()))
+		var layer_space: float = iw - l_gap * (active_layers.size() - 1)
+		var compact_layers := layer_space < 36.0 * active_layers.size() and not grooming_only
+		var layer_x := ix
 		for li in range(active_layers.size()):
 			var lk: String = String(active_layers[li])
 			var lbl := String(P.TITLES[lk])
-			_add_item("lay_%s" % lk, Rect2(ix + float(li) * (l_w + l_gap), y, l_w, row_h), "layer", lk, {"label": lbl})
+			var icon := ""
+			var width := floorf(layer_space / float(active_layers.size() - li))
+			if compact_layers:
+				# Reserve space for the three facial and hair labels. Wearables share the wardrobe icons.
+				if lk in GROOMING_PAINT_LAYERS:
+					width = 36.0
+				else:
+					for part in WARDROBE_SUBTABS:
+						if part.slot == lk:
+							icon = part.icon
+							break
+			_add_item("lay_%s" % lk, Rect2(layer_x, y, width, row_h), "layer", lk, {"label": lbl, "icon": icon})
+			layer_x += width + l_gap
+			layer_space -= width
 		y += row_h + 4.0
 
 		# Row 2: Contextual Sub-region Controls + Right Solo/Clear (40px guarantees crisp 2 CJK chars at 540x360!)
@@ -1245,6 +1265,7 @@ class _StudioPaintPanel extends Control:
 		var act: Actor = owner_studio.get("actor") as Actor
 		var f := M.get_body_font()
 		var pal: Array = owner_studio.get("_palette_colors") as Array
+		var hint := ""
 		var rec: Array = owner_studio.get("_recent") as Array
 
 		for it in items:
@@ -1256,8 +1277,10 @@ class _StudioPaintPanel extends Control:
 			match kind:
 				"layer":
 					var active := String(it["payload"]) == lay
-					var face := M.draw_keycap(self, r, "mint" if active else "normal", prs, hov)
-					M.draw_text(self, f, Vector2(face.position.x, M.text_baseline_y(face.position.y, face.size.y, 12)), String(it["label"]), HORIZONTAL_ALIGNMENT_CENTER, face.size.x, 12, M.COL_ON_INK if active else M.COL_INK_DEEP)
+					var icon := String(it.icon)
+					M.draw_icon_keycap(self, r, icon, it.label if icon.is_empty() else "", "mint" if active else "normal", prs, hov)
+					if hov and not icon.is_empty():
+						hint = it.label
 				"solo":
 					M.draw_icon_keycap(self, r, "", String(it["label"]), "mint" if is_solo else "normal", prs, hov)
 				"clear":
@@ -1275,7 +1298,9 @@ class _StudioPaintPanel extends Control:
 				"side":
 					M.draw_icon_keycap(self, r, "", String(it["label"]), "mint" if cur_side == int(it["payload"]) else "normal", prs, hov)
 				"tool":
-					M.draw_icon_keycap(self, r, "", String(it["label"]), "mint" if cur_tool == String(it["payload"]) else "normal", prs, hov)
+					M.draw_icon_keycap(self, r, PAINT_ICONS[it.payload], "", "mint" if cur_tool == it.payload else "normal", prs, hov)
+					if hov:
+						hint = it.label
 				"radius":
 					M.draw_icon_keycap(self, r, "", String(it["label"]), "mint" if cur_rad == int(it["payload"]) else "normal", prs, hov)
 				"mirror":
@@ -1308,6 +1333,9 @@ class _StudioPaintPanel extends Control:
 					if qi < rec.size():
 						var c := rec[qi] as Color
 						_draw_mini_swatch(r, c, c.to_rgba32() == cur_brush.to_rgba32(), hov)
+
+		if not hint.is_empty():
+			M.draw_key_hint(self, hit_map[kstate.hover_id], hint)
 
 	func _gui_input(ev: InputEvent) -> void:
 		if owner_studio == null or not visible:
@@ -1483,7 +1511,7 @@ func _build_ui() -> void:
 	redo.pressed.connect(_history.bind(true))
 	_top_row.add_child(redo)
 
-	_btn_random = MBtn.new("dice", "随机搭配灵感", "normal", Vector2(54, 24), false, "随机")
+	_btn_random = MBtn.new("dice", "随机搭配", "normal", Vector2(28, 24), true, "")
 	_btn_random.pressed.connect(_randomize_look)
 	_top_row.add_child(_btn_random)
 
@@ -1683,22 +1711,9 @@ func adapt_to_viewport(win_sz: Vector2) -> void:
 	var hdr_h := 24.0 if tier == 0 else (24.0 if tier == 1 else 28.0)
 	if _title_spacer != null:
 		_title_spacer.custom_minimum_size = Vector2(88.0 if tier == 0 else 108.0, hdr_h)
-	var full_hdr := (tier == 2)
-	if undo != null:
-		undo.icon_only = not full_hdr
-		undo.set_key_size(Vector2(58.0 if full_hdr else 26.0, hdr_h))
-	if redo != null:
-		redo.icon_only = not full_hdr
-		redo.set_key_size(Vector2(58.0 if full_hdr else 26.0, hdr_h))
-	if _btn_random != null:
-		var show_r_lbl := panel_w >= 580.0
-		_btn_random.icon_only = not show_r_lbl
-		_btn_random.set_key_size(Vector2(54.0 if show_r_lbl else 26.0, hdr_h))
-	if _btn_more != null:
-		_btn_more.icon_only = not full_hdr
-		_btn_more.set_key_size(Vector2(58.0 if full_hdr else 26.0, hdr_h))
-	if _btn_close != null:
-		_btn_close.set_key_size(Vector2(26.0 if tier < 2 else 30.0, hdr_h))
+	for key in [undo, redo, _btn_random, _btn_more, _btn_close]:
+		if key != null:
+			key.set_key_size(Vector2(26.0 if tier < 2 else 30.0, hdr_h))
 
 	if _body_row != null:
 		_body_row.add_theme_constant_override("separation", 8 if tier == 0 else (12 if tier == 1 else 16))

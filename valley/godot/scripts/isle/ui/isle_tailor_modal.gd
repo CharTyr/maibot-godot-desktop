@@ -31,9 +31,9 @@ const WARDROBE_TABS: Array[Dictionary] = [
 	{"id": "bottom", "label": "下装", "short": "下", "icon": "pants"},
 	{"id": "shoes", "label": "鞋履", "short": "鞋", "icon": "shoes"},
 	{"id": "hat", "label": "帽饰", "short": "帽", "icon": "hat"},
-	{"id": "back", "label": "背饰", "short": "背", "icon": "sparkle"},
+	{"id": "back", "label": "背饰", "short": "背", "icon": "wear_back"},
 	{"id": "glasses", "label": "镜饰", "short": "镜", "icon": "glasses"},
-	{"id": "clip", "label": "发饰", "short": "夹", "icon": "leaf"},
+	{"id": "clip", "label": "发饰", "short": "夹", "icon": "hair_bow"},
 	{"id": "wetsuit", "label": "潜水", "short": "潜", "icon": "snorkel"},
 ]
 
@@ -43,9 +43,9 @@ const BOUTIQUE_TABS_BASE: Array[Dictionary] = [
 	{"id": "bottom", "label": "下装", "short": "下", "icon": "pants"},
 	{"id": "shoes", "label": "鞋履", "short": "鞋", "icon": "shoes"},
 	{"id": "hat", "label": "帽饰", "short": "帽", "icon": "hat"},
-	{"id": "back", "label": "背饰", "short": "背", "icon": "sparkle"},
+	{"id": "back", "label": "背饰", "short": "背", "icon": "wear_back"},
 	{"id": "glasses", "label": "镜饰", "short": "镜", "icon": "glasses"},
-	{"id": "clip", "label": "发饰", "short": "夹", "icon": "leaf"},
+	{"id": "clip", "label": "发饰", "short": "夹", "icon": "hair_bow"},
 ]
 
 const SLOT_BADGE_ZH: Dictionary = {
@@ -239,7 +239,7 @@ func _is_free_wardrobe_active() -> bool:
 func _build_active_tab_defs() -> Array[Dictionary]:
 	if mode != "boutique_fitting":
 		if free_wardrobe_mode:
-			var free_tabs: Array[Dictionary] = [{"id": "all", "label": "全部", "short": "全", "icon": "shirt"}]
+			var free_tabs: Array[Dictionary] = [{"id": "all", "label": "全部", "short": "全", "icon": "bag"}]
 			free_tabs.append_array(WARDROBE_TABS.duplicate(true))
 			return free_tabs
 		return WARDROBE_TABS.duplicate(true)
@@ -864,7 +864,7 @@ func _compute_layout() -> void:
 	var left_w := 156.0 if _is_compact else 184.0
 	var turn_h := 22.0
 	var stage_top := body_y + 6.0
-	var stage_h := maxf(136.0, body_h - turn_h - 16.0)
+	var stage_h := body_h - turn_h - 16.0
 	var stage_w := left_w - 12.0
 	_stage_rect = Rect2(roundf(_body_rect.position.x + (left_w - stage_w) * 0.5), roundf(stage_top), roundf(stage_w), roundf(stage_h))
 	if _fitting_stage != null:
@@ -959,13 +959,13 @@ func _compute_layout() -> void:
 	if mode == "boutique_fitting":
 		var cta_w := 98.0 if _is_compact else 112.0
 		var sec_w := 88.0 if _is_compact else 102.0
-		var undo_w := 56.0 if _is_compact else 68.0
+		var undo_w := foot_h + M.SP_4
 		_cta_rect = Rect2(px + pw - pad - cta_w, foot_y, cta_w, foot_h)
 		_secondary_cta_rect = Rect2(_cta_rect.position.x - sec_w - 6.0, foot_y, sec_w, foot_h)
 		_undo_rect = Rect2(_secondary_cta_rect.position.x - undo_w - 6.0, foot_y, undo_w, foot_h)
 	else:
 		var cta_w := 116.0 if _is_compact else 132.0
-		var undo_w := 68.0 if _is_compact else 82.0
+		var undo_w := foot_h + M.SP_4
 		_cta_rect = Rect2(px + pw - pad - cta_w, foot_y, cta_w, foot_h)
 		_secondary_cta_rect = Rect2()
 		_undo_rect = Rect2(_cta_rect.position.x - undo_w - 6.0, foot_y, undo_w, foot_h)
@@ -1362,7 +1362,13 @@ func _draw() -> void:
 	var px := _panel_rect.position.x
 	var py := _panel_rect.position.y
 	M.draw_rainbow_emblem(self, Vector2(px + pad, roundf(py + pad + (hdr_h - 14.0) * 0.5)), 10.0)
-	var hdr_title := "试衣间 · 当日现货混搭" if mode == "boutique_fitting" else ("我的衣柜 · 全服饰选搭" if _is_free_wardrobe_active() else "我的衣柜")
+	var hdr_title := "试衣间" if mode == "boutique_fitting" else ("全服饰衣柜" if _is_free_wardrobe_active() else "我的衣柜")
+	var icon_tabs := _tab_rects[0].size.x < 64.0
+	if icon_tabs:
+		for tab in _tab_defs:
+			if tab.id == _tab_id:
+				hdr_title += " · " + String(tab.label)
+				break
 	M.draw_text(self, f, Vector2(px + pad + 30.0, M.text_baseline_y(py + pad, hdr_h, 12)), hdr_title, HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, M.COL_INK_DEEP, true)
 	if mode == "boutique_fitting":
 		var w_txt := "余 %s G" % IsleWalletScript.format_number(_wallet_available())
@@ -1375,8 +1381,7 @@ func _draw() -> void:
 		var tid := String(t_def["id"])
 		var active := (tid == _tab_id)
 		var t_tag := "tab_%d" % ti
-		var use_short := _is_compact or _tab_defs.size() >= 9
-		var lbl := String(t_def["short"]) if use_short else String(t_def["label"])
+		var lbl := "" if icon_tabs else String(t_def["label"])
 		var tr := _tab_rects[ti]
 		M.draw_icon_keycap(self, tr, String(t_def["icon"]), lbl, "mint" if active else "normal", _kstate.is_pressed(t_tag), _kstate.is_hovered(t_tag))
 		if mode == "boutique_fitting" and tid != "all" and _count_stock_for_tab(tid) > 0 and not active:
@@ -1464,15 +1469,29 @@ func _draw() -> void:
 		else:
 			var tot_s := "已选 %d 件 · %s G" % [cart.size(), IsleWalletScript.format_number(cart_tot)]
 			M.draw_badge_pill(self, pill_r, "bag", tot_s, Color("#EDF6EE"), Color("#A9D2B2"), M.COL_ACCENT_TEXT, false)
-		M.draw_icon_keycap(self, _undo_rect, "undo", "还原", "normal", _kstate.is_pressed("undo"), _kstate.is_hovered("undo"))
+		M.draw_icon_keycap(self, _undo_rect, "undo", "", "normal", _kstate.is_pressed("undo"), _kstate.is_hovered("undo"))
 		M.draw_icon_keycap(self, _secondary_cta_rect, "package" if can_pay else "", "收入衣柜", "normal" if can_pay else "locked", can_pay and _kstate.is_pressed("sec_cta"), can_pay and _kstate.is_hovered("sec_cta"))
 		M.draw_icon_keycap(self, _cta_rect, "check" if can_pay else "", "换上买下", "coral" if can_pay else "locked", can_pay and _kstate.is_pressed("cta"), can_pay and _kstate.is_hovered("cta"))
 	else:
 		if not _status_msg.is_empty():
 			var st_w := maxf(48.0, _undo_rect.position.x - (px + pad) - 8.0)
 			M.draw_badge_pill(self, Rect2(px + pad, _cta_rect.position.y + 3.0, st_w, _cta_rect.size.y - 6.0), "sparkle", _status_msg, Color("#EDF6EE"), Color("#A9D2B2"), M.COL_ACCENT_TEXT, false)
-		M.draw_icon_keycap(self, _undo_rect, "undo", "还原", "normal", _kstate.is_pressed("undo"), _kstate.is_hovered("undo"))
+		M.draw_icon_keycap(self, _undo_rect, "undo", "", "normal", _kstate.is_pressed("undo"), _kstate.is_hovered("undo"))
 		M.draw_icon_keycap(self, _cta_rect, "check", "换上穿搭", "coral", _kstate.is_pressed("cta"), _kstate.is_hovered("cta"))
+
+	if not _decal_popup_open:
+		if _kstate.hover_id.begins_with("card_"):
+			var idx := _kstate.hover_id.trim_prefix("card_").to_int()
+			if idx < _card_rects.size():
+				var card := _card_rects[idx]
+				M.draw_key_hint(self, card.rect, card.item.get("name", "摘下"))
+		elif _kstate.is_hovered("undo"):
+			M.draw_key_hint(self, _undo_rect, "还原穿搭")
+		elif icon_tabs:
+			for i in _tab_rects.size():
+				if _kstate.is_hovered("tab_%d" % i):
+					M.draw_key_hint(self, _tab_rects[i], _tab_defs[i].label)
+					break
 
 
 func _slot_tag_for_garment(gid: String, sl: String) -> String:
@@ -1533,17 +1552,23 @@ func _draw_garment_grid(f: Font, div_x: float) -> void:
 		var txt_x := cr.position.x + card_pad_x
 		var txt_w := maxf(16.0, cr.size.x - card_pad_x * 2.0)
 		var has_price_row := (mode == "boutique_fitting" and not is_unequip)
+		var icon_card := cr.size.x < 68.0 and not is_unequip
 		var name_y := (cf.end.y - 18.0) if has_price_row else (cf.end.y - 5.0)
+		var thumb_bottom := name_y + 2.0 if icon_card else name_y - 13.0
 		if is_unequip:
 			var ic_u := M.get_duotone_icon("close", 12, false)
 			if ic_u != null:
 				draw_texture(ic_u, Vector2(roundf(cf.position.x + (cf.size.x - 12.0) * 0.5), roundf(cf.position.y + (name_y - 14.0 - cf.position.y - 12.0) * 0.5)))
 			M.draw_text(self, f, Vector2(txt_x, name_y), "摘下", HORIZONTAL_ALIGNMENT_CENTER, txt_w, 12, M.COL_ON_INK if is_worn else M.COL_INK)
 			continue
+		if icon_card and cur_worn_id == gid and mode == "wardrobe" and _status_msg.is_empty() and _tab_id != "all":
+			var label_y := M.text_baseline_y(_cta_rect.position.y, _cta_rect.size.y, 12)
+			var label_w := _undo_rect.position.x - _body_rect.position.x - M.SP_8
+			M.draw_text(self, f, Vector2(_body_rect.position.x, label_y), M.fit_text_px(String(it.name), label_w, 12), HORIZONTAL_ALIGNMENT_LEFT, label_w, 12, M.COL_INK_DEEP)
 		var slot_dye := int(_draft_var.get(sl, _active_dye)) if is_worn else _active_dye
 		var thumb_dye := slot_dye if _can_use_dye_in_current_mode(gid, slot_dye) else _valid_dyes_for_garment(gid)[0]
 		var gtex := _get_garment_thumb(sl, gid, thumb_dye)
-		var avail_r := Rect2(cf.position.x + 2.0, cf.position.y + 2.0, cf.size.x - 4.0, maxf(18.0, (name_y - 13.0) - (cf.position.y + 2.0)))
+		var avail_r := Rect2(cf.position.x + 2.0, cf.position.y + 2.0, cf.size.x - 4.0, maxf(8.0, thumb_bottom - (cf.position.y + 2.0)))
 		var thumb_r := _pixel_thumb_rect(gtex, avail_r)
 		# Corner slot tag (连衣 / 潜水 / 上装…): must never cover the garment icon or the name row.
 		# Nudge the icon right when the card has slack; otherwise (tiny tier cards) drop the tag.
@@ -1567,7 +1592,8 @@ func _draw_garment_grid(f: Font, div_x: float) -> void:
 		var full_nm := String(it.get("name", gid))
 		var short_nm := String(it.get("short", full_nm))
 		var raw_nm := short_nm if (_is_compact or has_price_row or M.measure_text_px(full_nm, 12) > txt_w) else full_nm
-		M.draw_text(self, f, Vector2(txt_x, name_y), M.fit_text_px(raw_nm, txt_w, 12), HORIZONTAL_ALIGNMENT_CENTER, txt_w, 12, M.COL_ON_INK if is_worn else M.COL_INK)
+		if not icon_card:
+			M.draw_text(self, f, Vector2(txt_x, name_y), M.fit_text_px(raw_nm, txt_w, 12), HORIZONTAL_ALIGNMENT_CENTER, txt_w, 12, M.COL_ON_INK if is_worn else M.COL_INK)
 		if has_price_row:
 			var p_box := Rect2(cf.position.x + 4.0, cf.end.y - 15.0, cf.size.x - 8.0, 13.0)
 			if _owns_garment_dye(gid, thumb_dye):

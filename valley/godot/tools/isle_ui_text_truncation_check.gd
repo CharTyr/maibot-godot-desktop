@@ -102,6 +102,11 @@ func _compact_studio(k: Node, maker: RefCounted, viewport: Vector2) -> void:
 		_check(_keys_fit(cs._style_canvas, cs._style_canvas.hit_map), "Studio tab %d keys fit %s" % [tab, viewport])
 	cs._set_tab(3)
 	await _wait_frames(3)
+	var paint_keys: Dictionary = cs._paint_page.hit_map
+	for part in cs.book.LAYERS:
+		var key: Rect2 = paint_keys["lay_" + part]
+		var min_width := 36.0 if part in cs.GROOMING_PAINT_LAYERS else 24.0
+		_check(key.size.x >= min_width, "Studio %s layer width %s" % [part, viewport], str(key))
 	for color in [Color.RED, Color.BLUE, Color.GREEN, Color.YELLOW, Color.WHITE]:
 		cs._recent.push_back(color)
 	for layer in cs.book.LAYERS:
@@ -113,6 +118,9 @@ func _compact_studio(k: Node, maker: RefCounted, viewport: Vector2) -> void:
 
 
 func _run() -> void:
+	for icon in ["paint_brush", "paint_line", "paint_fill", "paint_pick", "paint_mirror", "paint_eraser", "wear_back", "hair_bow"]:
+		var rows: Array = M.EXTRA_PIXEL_ICONS_12[icon]
+		_check(rows.size() == 12 and rows.all(func(row): return row.length() == 12) and M.get_duotone_icon(icon, 12) != null, "Pixel icon fits 12x12 " + icon)
 	# 1. Core fit_text_px invariant: fitted string NEVER exceeds max_px (catches spacing_glyph +1px bug)
 	var samples := [
 		"hat_straw_ribbon",
@@ -151,6 +159,21 @@ func _run() -> void:
 
 	for viewport in [Vector2(440, 276), Vector2(540, 360), Vector2(640, 320)]:
 		await _compact_studio(k, maker, viewport)
+		ui.open_design_studio(k._get_player_base_recipe())
+		var ds = ui.design_modal
+		ds.size = viewport
+		var layout: Dictionary = ds.get_layout_audit()
+		var tools: Dictionary = ds._tool_rects
+		_check(layout.overflow == 0 and layout.internal_overlaps == 0 and tools.size() == 10 and tools["clear"].size.x >= 38.0, "Design tools and clear action %s" % viewport, str(layout))
+		for key in tools:
+			var rect: Rect2 = tools[key]
+			var hint: Rect2 = ds._hint_rect(rect, ds.TOOL_NAMES[key])
+			_check(rect.size.x >= 20.0 and not rect.intersects(hint) and not hint.intersects(ds._mannequin_rect) and Rect2(Vector2.ZERO, viewport).encloses(hint), "Design %s key and hint %s" % [key, viewport], str(rect))
+		for i in ds._cat_tab_rects.size():
+			var tab: Rect2 = ds._cat_tab_rects[i]
+			var hint: Rect2 = ds._hint_rect(tab, ds.SLOT_TABS[i].label)
+			_check(Rect2(Vector2.ZERO, viewport).encloses(hint) and not hint.intersects(tab) and not hint.intersects(ds._mannequin_rect), "Garment category hint %s at %s" % [i, viewport])
+		ui.close_all_modals(true)
 
 	# Woodcraft studio short windows: every key stays inside its pane, >= 18px tall, no overlaps.
 	for wc_vp in [Vector2(440, 276), Vector2(640, 320), Vector2(660, 414)]:

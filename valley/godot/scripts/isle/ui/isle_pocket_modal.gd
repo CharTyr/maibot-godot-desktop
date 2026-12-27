@@ -86,7 +86,7 @@ func _ready() -> void:
 	theme = ValleyPocketUiTheme.get_root_theme()
 	set_process(false)
 
-	_sort_btn = MBtn.new("sort", "整理", "normal", Vector2(64, 30), false, "整理")
+	_sort_btn = MBtn.new("sort", "整理口袋", "normal", Vector2(32, 30), true, "")
 	_sort_btn.pressed.connect(func() -> void:
 		_close_popovers()
 		action_requested.emit("sort", -1, {})
@@ -298,7 +298,7 @@ func _compute_layout() -> void:
 	var tray_left := roundf(gx0 - tray_pad)
 	var tray_right := roundf(gx0 + grid_w + tray_pad)
 	var close_w := 32.0 if is_large else 28.0
-	var sort_w := 64.0 if is_large else 60.0
+	var sort_w := close_w
 	_close_btn.set_key_size(Vector2(close_w, btn_h))
 	_sort_btn.set_key_size(Vector2(sort_w, btn_h))
 	_close_btn.position = Vector2(tray_right - close_w, btn_y)

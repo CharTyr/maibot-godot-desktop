@@ -7,13 +7,16 @@ extends SceneTree
 const IsleKernelScript = preload("res://scripts/isle/core/isle_kernel.gd")
 const IslePassportModalScript = preload("res://scripts/isle/ui/isle_passport_modal.gd")
 const IsleTownHallScript = preload("res://scripts/isle/facilities/isle_town_hall.gd")
+const M = preload("res://scripts/isle/ui/isle_millennium_theme.gd")
 
 const TEST_RES: Array[Vector2i] = [
 	Vector2i(1320, 828),
 	Vector2i(800, 500),
 	Vector2i(660, 414),
 	Vector2i(640, 360),
+	Vector2i(640, 320),
 	Vector2i(540, 360),
+	Vector2i(440, 276),
 ]
 
 var _pass: int = 0
@@ -128,6 +131,34 @@ func _send_wheel(ctrl: Control, pos: Vector2, down: bool) -> void:
 	mb.pressed = true
 	mb.position = pos
 	ctrl._gui_input(mb)
+
+
+func _send_hover(ctrl: Control, pos: Vector2) -> void:
+	var mm := InputEventMouseMotion.new()
+	mm.position = pos
+	ctrl._gui_input(mm)
+
+
+func _audit_truncation(tag: String, ctrl: Control, ui_sz: Vector2) -> Array[Dictionary]:
+	ctrl.set_anchors_preset(Control.PRESET_TOP_LEFT)
+	ctrl.position = Vector2.ZERO
+	ctrl.size = ui_sz
+	if ctrl.get("_layout_dirty") != null:
+		ctrl.set("_layout_dirty", true)
+	if ctrl.has_method("_compute_layout"):
+		ctrl.call("_compute_layout")
+	M.truncation_audit_hits.clear()
+	M.truncation_audit_tag = tag
+	M.truncation_audit_enabled = true
+	ctrl.queue_redraw()
+	await process_frame
+	await process_frame
+	M.truncation_audit_enabled = false
+	var hits: Array[Dictionary] = []
+	for h in M.truncation_audit_hits:
+		hits.append(h as Dictionary)
+	M.truncation_audit_hits.clear()
+	return hits
 
 
 func _initialize() -> void:
@@ -255,6 +286,60 @@ func _run() -> void:
 
 	pm._on_profile_pressed()
 	_assert(kernel.ui_root.dialogue.visible, "profile_button_opens_resident_profile_selector")
+	kernel.ui_root.close_all_modals(true)
+
+	# 6. Zero-truncation audit & hover-hint verification on Passport across 440x276, 640x320, 660x414
+	for b_mode in ["island", "lake"]:
+		pm.biome_override = b_mode
+		for vp_sz in [Vector2(440, 276), Vector2(640, 320), Vector2(660, 414)]:
+			var ttag := "passport_%s_%dx%d" % [b_mode, int(vp_sz.x), int(vp_sz.y)]
+			pm.open_modal()
+			var hits_v := await _audit_truncation(ttag + "_visa", pm, vp_sz)
+			_assert(hits_v.is_empty(), "zero_truncation_%s_visa %s" % [ttag, str(hits_v.slice(0, 2))])
+			pm._toggle_word_tray()
+			var hits_w := await _audit_truncation(ttag + "_words", pm, vp_sz)
+			_assert(hits_w.is_empty(), "zero_truncation_%s_words %s" % [ttag, str(hits_w.slice(0, 2))])
+	pm.biome_override = "island"
+	pm.open_modal()
+	var _h_init := await _audit_truncation("passport_hover_init", pm, Vector2(440, 276))
+	for i in range(4):
+		_send_hover(pm, pm._info_card_rects[i].get_center())
+		await process_frame
+		var hid := "visa_%d" % i
+		var hentry: Dictionary = pm._hover_hint_entries.get(hid, {}) as Dictionary
+		var htxt := String(hentry.get("text", ""))
+		_assert(pm._hover_info_id == hid and not htxt.is_empty() and M.measure_text_px(htxt, 12) + 14.0 <= 428.0, "passport_440_hover_hint_%s" % hid)
+	_send_hover(pm, pm._island_tag_rect.get_center())
+	await process_frame
+	_assert(pm._hover_info_id == "island_tag" and String((pm._hover_hint_entries.get("island_tag", {}) as Dictionary).get("text", "")).contains("半球"), "passport_440_hover_hint_island_tag")
+	_send_hover(pm, pm._arrival_pill_rect.get_center())
+	await process_frame
+	_assert(pm._hover_info_id == "arrival_pill" and String((pm._hover_hint_entries.get("arrival_pill", {}) as Dictionary).get("text", "")).contains("抵达"), "passport_440_hover_hint_arrival_pill")
+	pm.biome_override = ""
+	kernel.ui_root.close_all_modals(true)
+
+	# 7. Zero-truncation audit & hover-hint verification on Airport across 440x276, 640x320, 660x414
+	kernel.ui_root.open_airport()
+	var am = kernel.ui_root.airport_modal
+	for vp_sz in [Vector2(440, 276), Vector2(640, 320), Vector2(660, 414)]:
+		for r_idx in range(3):
+			am.select_route(r_idx)
+			var ahits := await _audit_truncation("airport_r%d_%dx%d" % [r_idx, int(vp_sz.x), int(vp_sz.y)], am, vp_sz)
+			_assert(ahits.is_empty(), "zero_truncation_airport_r%d_%dx%d %s" % [r_idx, int(vp_sz.x), int(vp_sz.y), str(ahits.slice(0, 2))])
+		am.select_harbor_route()
+		var hhits := await _audit_truncation("airport_hb_%dx%d" % [int(vp_sz.x), int(vp_sz.y)], am, vp_sz)
+		_assert(hhits.is_empty(), "zero_truncation_airport_harbor_%dx%d %s" % [int(vp_sz.x), int(vp_sz.y), str(hhits.slice(0, 2))])
+	am.select_route(0)
+	var _ah_init := await _audit_truncation("airport_hover_init", am, Vector2(440, 276))
+	_send_hover(am, am._harbor_rect.get_center())
+	await process_frame
+	_assert(am._hover_hint_entries.has("harbor_card"), "airport_440_hover_hint_harbor")
+	_send_hover(am, am._desc_rect.get_center())
+	await process_frame
+	_assert(am._hover_info_id == "desc_bar" and am._hover_hint_entries.has("desc_bar"), "airport_440_hover_hint_desc")
+	_send_hover(am, am._foot_pill_rect.get_center())
+	await process_frame
+	_assert(am._hover_info_id == "foot_pill" and am._hover_hint_entries.has("foot_pill"), "airport_440_hover_hint_foot")
 	kernel.ui_root.close_all_modals(true)
 
 	host.queue_free()

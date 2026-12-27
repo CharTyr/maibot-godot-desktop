@@ -86,6 +86,7 @@ func _run_all() -> void:
 	await _test_p1_online_partner_and_random_dealing()
 	await _test_p1_blank_box_general_studio_e2e()
 	await _test_carbon_final_lobby_remix_manual_and_errors()
+	await _test_round7_studio_and_lobby_ui_layout()
 
 	_cleanup_tmp()
 	if _fail > 0:
@@ -1526,4 +1527,141 @@ func _test_carbon_final_lobby_remix_manual_and_errors() -> void:
 	k.shutdown_kernel()
 	root.remove_child(k)
 	k.free()
+	await process_frame
+
+
+# ==============================================================================
+# 10. Round 7 UI Regression: Studio Board/Dice/Rules Layout + Lobby Starter Removal
+# ==============================================================================
+func _test_round7_studio_and_lobby_ui_layout() -> void:
+	print("-- 10. Round 7 UI Regression (Board switch/captions, Dice stacked bar, Rules icons, Lobby no install_starter) --")
+	var cat := ValleyCatalog.new()
+	cat.load_all()
+	var db := IsleContentDBScript.new()
+	db.load_all()
+	var reg := IsleUgcRegistryScript.new()
+	reg.setup(db, cat, null, "slot_1", true)
+	var bridge := BridgeScript.new()
+	bridge.setup(reg, null, "hb_aaaa000000000001", "麦麦")
+
+	var modal := ModalScript.new()
+	root.add_child(modal)
+	modal.setup(reg, bridge, cat, db, "hb_aaaa000000000001", "麦麦")
+
+	var check_no_hit_overlaps := func() -> Array[String]:
+		var errs: Array[String] = []
+		var keys := modal._hit_rects.keys()
+		for i in range(keys.size()):
+			var r1: Rect2 = modal._hit_rects[keys[i]] as Rect2
+			for j in range(i + 1, keys.size()):
+				var r2: Rect2 = modal._hit_rects[keys[j]] as Rect2
+				if r1.grow(-0.5).intersects(r2.grow(-0.5)):
+					errs.append("%s<>%s" % [String(keys[i]), String(keys[j])])
+		return errs
+
+	# 10.1 Empty Lobby: NO install_starter button; new_box spans full left-column inner width at 440, 640, 1320
+	modal.open_lobby()
+	for vp in [Vector2(440.0, 276.0), Vector2(640.0, 320.0), Vector2(1320.0, 828.0)]:
+		modal.adapt_to_viewport(vp)
+		await process_frame
+		var nb: Rect2 = modal._hit_rects.get("new_box", Rect2()) as Rect2
+		var want_w: float = modal._lobby_list_rect.size.x - 16.0
+		var ov := check_no_hit_overlaps.call() as Array
+		_assert(
+			modal.get_layout_audit().is_empty()
+			and ov.is_empty()
+			and not modal._hit_rects.has("install_starter")
+			and absf(nb.size.x - want_w) <= 1.0,
+			"10.1 Empty Lobby omits install_starter & new_box spans full left width at %dx%d" % [int(vp.x), int(vp.y)],
+			[modal._hit_rects.has("install_starter"), nb.size.x, want_w, ov]
+		)
+
+	# 10.2 Studio Board, Kit (Dice), Rules across 440x276, 640x320, 1320x828
+	modal.open_studio("new", "")
+	for vp in [Vector2(440.0, 276.0), Vector2(640.0, 320.0), Vector2(1320.0, 828.0)]:
+		# Board tab: separated captions + switch key
+		modal._studio_tab = "board"
+		modal._studio_scroll = 0.0
+		modal.adapt_to_viewport(vp)
+		await process_frame
+		var bx := modal._studio_body_rect.position.x + 8.0
+		var tc_r: Rect2 = modal._hit_rects.get("studio_terrain_cycle", Rect2()) as Rect2
+		var tb_r: Rect2 = modal._hit_rects.get("studio_terrain_block", Rect2()) as Rect2
+		var sk_r: Rect2 = modal._hit_rects.get("studio_sketch_cycle", Rect2()) as Rect2
+		var ov_b := check_no_hit_overlaps.call() as Array
+		_assert(
+			modal.get_layout_audit().is_empty()
+			and ov_b.is_empty()
+			and tc_r.position.x >= bx + ModalScript.STUDIO_CAPTION_W - 0.5
+			and sk_r.position.x >= bx + ModalScript.STUDIO_CAPTION_W - 0.5
+			and tb_r.position.x > tc_r.end.x + 4.0,
+			"10.2a Studio board captions + switch key layout clean at %dx%d" % [int(vp.x), int(vp.y)],
+			[tc_r, tb_r, sk_r, ov_b]
+		)
+
+		# Kit -> Dice sub-tab: stacked bar + 3 rows visible with no overflow/overlap
+		modal._studio_tab = "kit"
+		modal._studio_kit_subtab = "dice"
+		modal._studio_scroll = 0.0
+		modal.adapt_to_viewport(vp)
+		await process_frame
+		var ov_k := check_no_hit_overlaps.call() as Array
+		var dice_hits_ok := (
+			modal._hit_rects.has("die_w_minus_0")
+			and modal._hit_rects.has("die_w_plus_0")
+			and modal._hit_rects.has("die_w_minus_2")
+			and modal._hit_rects.has("die_w_plus_2")
+		)
+		_assert(
+			modal.get_layout_audit().is_empty()
+			and ov_k.is_empty()
+			and dice_hits_ok
+			and modal._studio_max <= 0.5,
+			"10.2b Studio dice sub-tab stacked bar + 3 rows fit cleanly at %dx%d" % [int(vp.x), int(vp.y)],
+			[dice_hits_ok, modal._studio_max, ov_k]
+		)
+
+		# Rules tab: aligned left captions + compact icon-only edit/delete keycaps
+		modal._studio_tab = "rules"
+		modal._studio_scroll = 0.0
+		modal.adapt_to_viewport(vp)
+		await process_frame
+		var ev_r: Rect2 = modal._hit_rects.get("rule_ev_cycle", Rect2()) as Rect2
+		var cd_r: Rect2 = modal._hit_rects.get("rule_cond_cycle", Rect2()) as Rect2
+		var ac_r: Rect2 = modal._hit_rects.get("rule_act_cycle", Rect2()) as Rect2
+		var ed_r: Rect2 = modal._hit_rects.get("studio_edit_rule_0", Rect2()) as Rect2
+		var dl_r: Rect2 = modal._hit_rects.get("studio_del_rule_0", Rect2()) as Rect2
+		var ov_r := check_no_hit_overlaps.call() as Array
+		_assert(
+			modal.get_layout_audit().is_empty()
+			and ov_r.is_empty()
+			and absf(ev_r.position.x - (bx + ModalScript.STUDIO_CAPTION_W)) <= 0.5
+			and absf(cd_r.position.x - ev_r.position.x) <= 0.5
+			and absf(ac_r.position.x - ev_r.position.x) <= 0.5
+			and ed_r.size.x == ModalScript.STUDIO_RULE_ICON_W
+			and dl_r.size.x == ModalScript.STUDIO_RULE_ICON_W
+			and dl_r.position.x >= ed_r.end.x + 3.5,
+			"10.2c Studio rules captions + icon-only edit/delete keycaps clean at %dx%d" % [int(vp.x), int(vp.y)],
+			[ev_r, cd_r, ac_r, ed_r, dl_r, ov_r]
+		)
+
+	# 10.3 Functional check: board switch toggles blocked; dice minus locks cleanly at 0
+	modal._studio_tab = "board"
+	modal.adapt_to_viewport(Vector2(440.0, 276.0))
+	var td_before := modal._ensure_studio_terrain_def(modal._studio_selected_terrain_tag)
+	var blk0 := bool(td_before.get("blocked", false))
+	modal._handle_click((modal._hit_rects["studio_terrain_block"] as Rect2).get_center())
+	var blk1 := bool(modal._ensure_studio_terrain_def(modal._studio_selected_terrain_tag).get("blocked", false))
+	_assert(blk1 == (not blk0), "10.3a Board switch key toggles terrain blocked state", [blk0, blk1])
+
+	modal._studio_tab = "kit"
+	modal._studio_kit_subtab = "dice"
+	modal.adapt_to_viewport(Vector2(440.0, 276.0))
+	modal._handle_click((modal._hit_rects["die_w_minus_2"] as Rect2).get_center()) # 1 -> 0
+	modal._handle_click((modal._hit_rects["die_w_minus_2"] as Rect2).get_center()) # stays 0
+	var d0_faces: Array = (((modal._draft_box["shared_kit"] as Dictionary)["dice_templates"] as Array)[0] as Dictionary)["faces"] as Array
+	var w2 := float((d0_faces[2] as Dictionary).get("weight", -1.0))
+	_assert(absf(w2) <= 0.001, "10.3b Dice minus stepper clamps safely at 0.0", w2)
+
+	modal.queue_free()
 	await process_frame

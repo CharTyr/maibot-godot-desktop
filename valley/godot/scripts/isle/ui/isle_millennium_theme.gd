@@ -259,6 +259,20 @@ const ICON_DUOTONE := {
 
 ## Additional 12x12 duotone pixel UI icons ('#' primary, '+' accent, '.' transparent)
 const EXTRA_PIXEL_ICONS_12 := {
+	"cycle": [
+		"............",
+		"........#...",
+		".........#..",
+		".##########.",
+		".........#..",
+		"........#...",
+		"...#........",
+		"..#.........",
+		".##########.",
+		"..#.........",
+		"...#........",
+		"............",
+	],
 	"wear_back": [
 		"....####....",
 		"...#....#...",
@@ -1874,6 +1888,27 @@ static func draw_key_hint_box(ci: Control, hr: Rect2, lbl: String) -> void:
 
 static func draw_key_hint(ci: Control, key: Rect2, label: String) -> void:
 	draw_key_hint_box(ci, key_hint_rect(ci.size, key, label), label)
+
+
+# Preview indices are shared by the indoor and outdoor stages. -1 follows the clock.
+const LIGHT_NAMES := ["实时", "清晨", "白天", "黄昏", "夜晚"]
+const LIGHT_ICONS := ["clock", "dawn", "sun", "dusk", "moon"]
+
+
+static func next_light_preview(current: int) -> int:
+	return (current + 2) % LIGHT_NAMES.size() - 1
+
+
+static func draw_light_key(ci: Control, key: Rect2, current: int, state: KeycapState) -> void:
+	var idx := current + 1
+	var hover := state.is_hovered("light")
+	var face := draw_keycap(ci, key, "mint" if current >= 0 else "normal", state.is_pressed("light"), hover)
+	var mid := roundf(face.get_center().y)
+	draw_icon(ci, Vector2(face.position.x + SP_8, mid - 6.0), LIGHT_ICONS[idx], 12)
+	draw_icon(ci, Vector2(face.end.x - 20.0, mid - 6.0), "cycle", 12)
+	draw_text(ci, get_body_font(), Vector2(face.position.x, text_baseline_y(face.position.y, face.size.y, 12)), LIGHT_NAMES[idx], HORIZONTAL_ALIGNMENT_CENTER, face.size.x, 12, COL_INK_DEEP)
+	if hover:
+		draw_key_hint(ci, key, "切换到" + LIGHT_NAMES[next_light_preview(current) + 1] + "光照")
 
 
 static func draw_icon_keycap(

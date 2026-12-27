@@ -319,7 +319,8 @@ func _compute_layout() -> void:
 
 	if active_tab == "ledger":
 		var cols := 2 if is_tiny else 3
-		var rows_n := 4 if is_short else 5
+		var avail_h := _body_rect.end.y - grid_y - lpad
+		var rows_n := 3 if (is_short and avail_h < 160.0) else (4 if is_short else 5)
 		var per_p := cols * rows_n
 		_total_pages = maxi(1, int(ceil(float(maxi(1, ledger_entries.size())) / float(per_p))))
 		_page = clampi(_page, 0, _total_pages - 1)
@@ -584,11 +585,14 @@ func _draw() -> void:
 		var sy := _body_rect.position.y + 8.0
 		var sw := _body_rect.size.x - 20.0
 		var cap_frac := clampf(float(ledger_stored_count) / float(ledger_capacity), 0.0, 1.0)
-		var left_w := floorf(sw * 0.44)
+		var left_w := floorf(sw * (0.38 if is_tiny else 0.44))
 		M.draw_text(self, f, Vector2(sx, sy + 11.0), "仓库存货 %d / %d" % [ledger_stored_count, ledger_capacity], HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, M.COL_INK_DEEP)
 		M.draw_segmented_meter(self, Rect2(sx, sy + 15.0, left_w, 8.0), cap_frac, 12)
+		var ship_pill_w := sw - left_w - 10.0
 		var ship_s := "明早到货 %d 件 · 余 %d 补给位" % [ledger_incoming_count, ledger_free_slots]
-		M.draw_badge_pill(self, Rect2(sx + left_w + 10.0, sy + 1.0, sw - left_w - 10.0, 22.0), "package", ship_s, Color("#F3EFE2"), M.COL_RULE, M.COL_SCREEN_INK)
+		if M.measure_text_px(ship_s, 12) + 32.0 > ship_pill_w:
+			ship_s = "明早到货 %d · 空位 %d" % [ledger_incoming_count, ledger_free_slots]
+		M.draw_badge_pill(self, Rect2(sx + left_w + 10.0, sy + 1.0, ship_pill_w, 22.0), "package", ship_s, Color("#F3EFE2"), M.COL_RULE, M.COL_SCREEN_INK)
 		M.draw_hairline(self, sx, sy + 28.0, sw)
 
 		if ledger_entries.is_empty():
@@ -610,13 +614,22 @@ func _draw() -> void:
 				var ix := icon_box.end.x + 5.0
 				var iw := maxf(24.0, r.end.x - ix - 6.0)
 				var nm := db.get_item_name(iid) if db != null else iid
-				M.draw_text(self, f, Vector2(ix, r.position.y + 15.0), M.fit_text_px(nm, iw, 12), HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, M.COL_INK_DEEP)
 				var stat_parts: PackedStringArray = []
 				if stored > 0:
 					stat_parts.append("在库×%d" % stored)
 				if incoming > 0:
 					stat_parts.append("在途×%d" % incoming)
-				M.draw_text(self, f, Vector2(ix, r.end.y - 6.0), M.fit_text_px(" · ".join(stat_parts), iw, 12), HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, M.COL_ACCENT_TEXT if incoming > 0 else M.COL_SCREEN_DIM)
+				var stat_s := " · ".join(stat_parts)
+				if r.size.y < 32.0:
+					var base_y := M.text_baseline_y(r.position.y, r.size.y, 12)
+					var stat_w := M.measure_text_px(stat_s, 12) if not stat_s.is_empty() else 0.0
+					var nm_w := maxf(24.0, iw - (stat_w + 6.0 if stat_w > 0.0 else 0.0))
+					M.draw_text(self, f, Vector2(ix, base_y), M.fit_text_px(nm, nm_w, 12), HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, M.COL_INK_DEEP)
+					if not stat_s.is_empty():
+						M.draw_text(self, f, Vector2(r.end.x - 6.0 - stat_w, base_y), stat_s, HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, M.COL_ACCENT_TEXT if incoming > 0 else M.COL_SCREEN_DIM)
+				else:
+					M.draw_text(self, f, Vector2(ix, r.position.y + 14.0), M.fit_text_px(nm, iw, 12), HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, M.COL_INK_DEEP)
+					M.draw_text(self, f, Vector2(ix, r.end.y - 5.0), M.fit_text_px(stat_s, iw, 12), HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, M.COL_ACCENT_TEXT if incoming > 0 else M.COL_SCREEN_DIM)
 		if _total_pages > 1:
 			M.draw_pagination_bar(self, pag_r, _page, _total_pages, is_tiny, _kstate)
 		return

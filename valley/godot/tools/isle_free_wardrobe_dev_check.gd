@@ -740,6 +740,28 @@ func _run() -> void:
 		"[P2-1] adjusting audio/quality under --free-wardrobe preserves persisted dev_free_wardrobe=false",
 		after_vol
 	)
+	# Volume slider: the leftmost stop mutes, dragging previews live, only release persists.
+	sm_p21._compute_layout()
+	check(String(sm_p21._amb_rects[0]["id"]) == "off", "[slider] leftmost ambience stop is mute")
+	var v_stops: Array[float] = sm_p21._volume_stops(sm_p21._amb_rects)
+	var v_y := (sm_p21._amb_rects[0]["rect"] as Rect2).get_center().y
+	var v_press := InputEventMouseButton.new()
+	v_press.button_index = MOUSE_BUTTON_LEFT
+	v_press.pressed = true
+	v_press.position = Vector2(v_stops[3], v_y)
+	sm_p21._gui_input(v_press)
+	var v_move := InputEventMouseMotion.new()
+	v_move.button_mask = MOUSE_BUTTON_MASK_LEFT
+	v_move.position = Vector2(v_stops[0] - 40.0, v_y)
+	sm_p21._gui_input(v_move)
+	check(sm_p21.ambience_level == "off" and String(_read_audio_settings_json().get("ambience_volume", "")) == "soft", "[slider] dragging past the left end previews mute without saving")
+	var v_release := InputEventMouseButton.new()
+	v_release.button_index = MOUSE_BUTTON_LEFT
+	v_release.position = v_move.position
+	sm_p21._gui_input(v_release)
+	var v_saved := _read_audio_settings_json()
+	check(String(v_saved.get("ambience_volume", "")) == "off" and bool(v_saved.get("ambience_muted", false)), "[slider] release persists mute")
+	sm_p21._set_ambience_level("soft")
 	sm_p21.set_free_wardrobe_enabled(true, true)
 	check(bool(_read_audio_settings_json().get("dev_free_wardrobe", false)), "[P2-1] explicit Settings ON toggle persists dev_free_wardrobe=true")
 	sm_p21.set_free_wardrobe_enabled(false, true)

@@ -138,10 +138,28 @@ static func draw_derby_view(host: Control, f: Font, is_fish: bool, compact: bool
 	var ry := right_r.position.y + r_pad
 	var rw := right_r.size.x - r_pad * 2.0
 	M.draw_text(host, f, Vector2(rx, ry + (13.0 if not short_b else 11.0)), "奖杯", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
-	M.draw_stat_tile(host, Rect2(rx, ry + (20.0 if not short_b else 16.0), rw, tile_h), "star", "积分", "%d / %d" % [bal, lt], M.COL_ACCENT_TEXT, short_b)
+	var next_goal := 100 if lt < 100 else (200 if lt < 200 else 300)
+	var score_lbl := "积分"
+	var score_val := ""
+	var score_col := M.COL_ACCENT_TEXT
+	if lt <= 0 and bal <= 0:
+		if d_act:
+			score_val = "0 / 100"
+		else:
+			score_val = "暂无积分" if is_redeem_only else "开赛后累计"
+			score_col = M.COL_SCREEN_DIM
+	elif lt <= 0:
+		score_val = "可兑 %d" % bal
+	else:
+		score_val = "%d / %d" % [lt, next_goal]
+		if bal > 0 and bal != lt:
+			var alt_lbl := "积分 · 可兑 %d" % bal
+			if M.measure_text_px(alt_lbl, 12) <= rw - 32.0:
+				score_lbl = alt_lbl
+	M.draw_stat_tile(host, Rect2(rx, ry + (20.0 if not short_b else 16.0), rw, tile_h), "star", score_lbl, score_val, score_col, short_b)
 
 	var bar_y := ry + (74.0 if not short_b else 58.0)
-	M.draw_segmented_meter(host, Rect2(rx, bar_y, rw, 8.0), clampf(float(lt) / 300.0, 0.0, 1.0), 10, M.COL_METER)
+	M.draw_segmented_meter(host, Rect2(rx, bar_y, rw, 8.0), clampf(float(lt) / 300.0, 0.0, 1.0), 12, M.COL_METER)
 
 	var tr_y := bar_y + (13.0 if not short_b else 10.0)
 	var pfx_t := "trophy_fish_" if is_fish else "trophy_bug_"
@@ -162,8 +180,9 @@ static func draw_derby_view(host: Control, f: Font, is_fish: bool, compact: bool
 
 	var cur_dk := int(clock.call("get_current_day_key")) if clock != null else 0
 	var free_hw := int(sev.get("fish_free_entry_hw_dk" if is_fish else "bug_free_entry_hw_dk")) if sev != null else -1
-	var cta_lbl := "进行中" if d_act else ("仅兑奖" if is_redeem_only else ("免费开赛" if free_hw < cur_dk else "开赛 · 500"))
+	var is_event_live := (String(ev_now.get("id", "")) == String(host.get("active_event_id"))) and not bool(ev_now.get("rolled_back", false))
 	var cta_ok: bool = bool(host.call("_is_btn_enabled", "cta"))
+	var cta_lbl := "进行中" if d_act else ("仅兑奖" if is_redeem_only else ("已满 40/40" if box_arr.size() >= 40 else ("非赛会日" if not is_event_live else ("免费开赛" if free_hw < cur_dk else "开赛 · 500"))))
 	M.draw_icon_keycap(host, cta_r, "fish" if is_fish else "butterfly", cta_lbl, "coral" if cta_ok else "locked", cta_ok and kstate.is_pressed("cta"), cta_ok and kstate.is_hovered("cta"))
 
 

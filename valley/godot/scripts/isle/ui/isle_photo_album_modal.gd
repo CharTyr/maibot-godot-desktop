@@ -79,6 +79,7 @@ var _decode_mailbox: _DecodeMailbox = _DecodeMailbox.new()
 var _decode_epoch: int = 0
 
 var _page: int = 0
+var _per_page: int = 6
 var _total_pages: int = 1
 var _selected_idx: int = -1 # -1 = corkboard grid, >= 0 = full-frame lightbox viewer
 var _confirm_delete: bool = false
@@ -233,6 +234,8 @@ func close_modal() -> void:
 
 
 func _set_selected_idx(next_idx: int) -> void:
+	if next_idx < 0 and _selected_idx >= 0 and _per_page > 0:
+		_page = clampi(_selected_idx / _per_page, 0, maxi(0, _total_pages - 1))
 	_selected_idx = next_idx
 	_confirm_delete = false
 	_layout_dirty = true
@@ -327,6 +330,7 @@ static func _parse_photo_meta(full_path: String, fn: String = "") -> Dictionary:
 	var room := ""
 	var weather := ""
 	var filter_id := "natural"
+	var caption := ""
 
 	var sidecar_path := full_path.get_basename() + ".json"
 	if FileAccess.file_exists(sidecar_path):
@@ -372,6 +376,7 @@ static func _parse_photo_meta(full_path: String, fn: String = "") -> Dictionary:
 				var flt := String(sd.get("filter_id", "")).strip_edges()
 				if not flt.is_empty():
 					filter_id = flt
+				caption = String(sd.get("caption", "")).strip_edges()
 
 	return {
 		"path": full_path,
@@ -383,6 +388,7 @@ static func _parse_photo_meta(full_path: String, fn: String = "") -> Dictionary:
 		"pixel_w": pixel_w,
 		"pixel_h": pixel_h,
 		"island_name": island_name,
+		"caption": caption,
 		"local_date": local_date,
 		"local_hm": local_hm,
 		"date_short": "%02d/%02d %s" % [mo, dy, local_hm],
@@ -802,6 +808,14 @@ func get_layout_audit() -> Dictionary:
 	}
 
 
+static func _grid_card_chrome(is_large: bool, is_compact: bool) -> Dictionary:
+	if is_large:
+		return {"img_pad": 6.0, "cap_h": 22.0}
+	if is_compact:
+		return {"img_pad": 4.0, "cap_h": 16.0}
+	return {"img_pad": 4.0, "cap_h": 18.0}
+
+
 func _compute_layout() -> void:
 	var vs := size
 	if vs.x < 10.0 or vs.y < 10.0:
@@ -810,34 +824,34 @@ func _compute_layout() -> void:
 	_layout_dirty = false
 	_ui_tier = M.ui_tier(vs)
 	var is_large := (_ui_tier == M.TIER_DESKTOP and vs.x >= 960.0 and vs.y >= 620.0)
-	var cols := 3
-	var rows := 2
-	var pw := 832.0
-	var ph := 536.0
+	var cols := 4
+	var rows := 3
+	var pw := 900.0
+	var ph := 568.0
 	if _ui_tier == M.TIER_TINY:
 		_tier = "compact"
-		cols = 2
-		rows = 1
+		cols = 3
+		rows = 2
 		pw = 516.0
 		ph = 342.0
 	elif _ui_tier == M.TIER_WIDE_SHORT:
 		_tier = "mid"
-		cols = 3
+		cols = 4
 		rows = 2
-		pw = 616.0
+		pw = 624.0
 		ph = 344.0
 	elif not is_large:
 		_tier = "mid"
-		cols = 3
-		rows = 2
-		pw = 636.0
-		ph = 396.0
+		cols = 4
+		rows = 3
+		pw = 740.0 if vs.x >= 760.0 else 636.0
+		ph = 468.0 if vs.y >= 460.0 else 396.0
 	else:
 		_tier = "desktop"
-		cols = 3
-		rows = 2
-		pw = 832.0
-		ph = 536.0
+		cols = 4
+		rows = 3
+		pw = 900.0
+		ph = 568.0
 	pw = minf(pw, vs.x - 16.0)
 	ph = minf(ph, vs.y - 16.0)
 	var px := roundf((vs.x - pw) * 0.5)
@@ -845,8 +859,8 @@ func _compute_layout() -> void:
 	_panel_rect = Rect2(px, py, pw, ph)
 
 	var is_c := (_ui_tier == M.TIER_TINY)
-	var pad := 10.0 if not is_large else 18.0
-	var hdr_h := 36.0 if not is_large else 50.0
+	var pad := 8.0 if is_c else (10.0 if not is_large else 16.0)
+	var hdr_h := 34.0 if not is_large else 48.0
 	var hdr_mid_y := roundf(py + hdr_h * 0.5)
 	var close_w := 28.0 if not is_large else 32.0
 	var close_h := 24.0 if not is_large else 30.0
@@ -862,23 +876,24 @@ func _compute_layout() -> void:
 	_cork_rect = Rect2(roundf(px + pad), cork_y, roundf(pw - pad * 2.0), cork_h)
 
 	var per_page := cols * rows
+	_per_page = per_page
 	_total_pages = maxi(1, int(ceil(float(_photos.size()) / float(per_page))))
 	_page = clampi(_page, 0, _total_pages - 1)
 
-	# Paginated Polaroid card grid inside the corkboard
-	var pg_h := 22.0 if not is_large else 26.0
-	var pg_bot_margin := 6.0 if not is_large else 10.0
-	var pg_top_gap := 6.0 if not is_large else 10.0
-	var inner_pad := 10.0 if not is_large else 16.0
+	# Responsive Polaroid thumbnail grid inside the corkboard
+	var pg_h := 20.0 if is_c else (22.0 if not is_large else 26.0)
+	var pg_bot_margin := 5.0 if is_c else (6.0 if not is_large else 10.0)
+	var pg_top_gap := 5.0 if is_c else (6.0 if not is_large else 10.0)
+	var inner_pad := 7.0 if is_c else (8.0 if not is_large else 14.0)
 	_pag_bar_rect = Rect2(_cork_rect.position.x + inner_pad, roundf(_cork_rect.end.y - pg_bot_margin - pg_h), _cork_rect.size.x - inner_pad * 2.0, pg_h)
 	var grid_w := _cork_rect.size.x - inner_pad * 2.0
 	var grid_h := (_pag_bar_rect.position.y - pg_top_gap - (_cork_rect.position.y + inner_pad)) if _total_pages > 1 else (_cork_rect.size.y - inner_pad * 2.0)
-	var gap_x := 10.0 if not is_large else 18.0
-	var gap_y := 8.0 if not is_large else 16.0
+	var gap_x := 7.0 if is_c else (8.0 if not is_large else 12.0)
+	var gap_y := 6.0 if is_c else (8.0 if not is_large else 12.0)
 	var cw := floorf((grid_w - gap_x * float(cols - 1)) / float(cols))
 	var ch := floorf((grid_h - gap_y * float(rows - 1)) / float(rows))
-	var card_w := minf(cw, floorf(ch * 1.38))
-	var card_h := minf(ch, floorf(card_w / 1.12))
+	var card_w := minf(cw, floorf(ch * 1.56))
+	var card_h := minf(ch, floorf(card_w / 1.15))
 	var tot_gw := card_w * float(cols) + gap_x * float(cols - 1)
 	var tot_gh := card_h * float(rows) + gap_y * float(rows - 1)
 	var gx0 := roundf(_cork_rect.position.x + (_cork_rect.size.x - tot_gw) * 0.5)
@@ -1194,6 +1209,7 @@ func _draw_photo_layer() -> void:
 	if not is_open or _photos.is_empty():
 		return
 	var is_large := (_ui_tier == M.TIER_DESKTOP and size.x >= 960.0 and size.y >= 620.0)
+	var is_c := (_ui_tier == M.TIER_TINY)
 	if _selected_idx >= 0 and _selected_idx < _photos.size():
 		var p_meta := _photos[_selected_idx]
 		var border_p := 8.0 if not is_large else 12.0
@@ -1201,8 +1217,9 @@ func _draw_photo_layer() -> void:
 		var photo_r := Rect2(_lb_frame_rect.position.x + border_p, _lb_frame_rect.position.y + border_p, _lb_frame_rect.size.x - border_p * 2.0, _lb_frame_rect.size.y - border_p - cap_h)
 		_draw_photo_on_layer(_photo_layer, String(p_meta["path"]), photo_r)
 		return
-	var img_pad := 5.0 if not is_large else 8.0
-	var cap_h_g := 20.0 if not is_large else 26.0
+	var chm := _grid_card_chrome(is_large, is_c)
+	var img_pad := float(chm["img_pad"])
+	var cap_h_g := float(chm["cap_h"])
 	for ci in range(_card_entries.size()):
 		var ce := _card_entries[ci]
 		var dr := _card_draw_rect(ci)
@@ -1218,6 +1235,7 @@ func _draw_overlay_layer() -> void:
 		return
 	var f := M.get_body_font()
 	var is_large := (_ui_tier == M.TIER_DESKTOP and size.x >= 960.0 and size.y >= 620.0)
+	var is_c := (_ui_tier == M.TIER_TINY)
 	if _selected_idx >= 0 and _selected_idx < _photos.size():
 		var p_meta := _photos[_selected_idx]
 		var border_p := 8.0 if not is_large else 12.0
@@ -1226,8 +1244,9 @@ func _draw_overlay_layer() -> void:
 		_overlay_layer.draw_rect(photo_r, M.COL_LINE, false, 1.0)
 		_draw_postal_date_stamp(_overlay_layer, photo_r, String(p_meta["stamp_code"]), f)
 		return
-	var img_pad := 5.0 if not is_large else 8.0
-	var cap_h_g := 20.0 if not is_large else 26.0
+	var chm := _grid_card_chrome(is_large, is_c)
+	var img_pad := float(chm["img_pad"])
+	var cap_h_g := float(chm["cap_h"])
 	for ci in range(_card_entries.size()):
 		var ce := _card_entries[ci]
 		var dr := _card_draw_rect(ci)
@@ -1307,9 +1326,28 @@ func _draw() -> void:
 		var photo_r := Rect2(_lb_frame_rect.position.x + border_p, _lb_frame_rect.position.y + border_p, _lb_frame_rect.size.x - border_p * 2.0, _lb_frame_rect.size.y - border_p - cap_h)
 		M._draw_round_box(self, photo_r, Color("#E5DDD0"), Color("#C4B9A5"), 1, 4)
 
-		var cap_txt := "%s  (%d/%d)" % [String(p_meta["date_full"]), _selected_idx + 1, _photos.size()]
+		var caption_s := String(p_meta.get("caption", "")).strip_edges()
+		var date_full_s := String(p_meta.get("date_full", ""))
+		var date_short_s := String(p_meta.get("date_short", ""))
+		var idx_tag := "(%d/%d)" % [_selected_idx + 1, _photos.size()]
+		var cap_max_w := _lb_frame_rect.size.x - 16.0
+		var cap_txt := "%s  %s" % [date_full_s, idx_tag]
+		if not caption_s.is_empty():
+			var full_c := "%s · %s  %s" % [caption_s, date_full_s, idx_tag]
+			var med_c := "%s · %s  %s" % [caption_s, date_short_s, idx_tag]
+			if M.measure_text_px(full_c, 12) <= cap_max_w:
+				cap_txt = full_c
+			elif M.measure_text_px(med_c, 12) <= cap_max_w:
+				cap_txt = med_c
+			else:
+				var tail_s := " · %s %s" % [date_short_s, idx_tag]
+				var tail_w := M.measure_text_px(tail_s, 12)
+				if cap_max_w - tail_w >= 44.0:
+					cap_txt = M.fit_text_px(caption_s, cap_max_w - tail_w, 12) + tail_s
+				else:
+					cap_txt = M.fit_text_px("%s  %s" % [date_short_s, idx_tag], cap_max_w, 12)
 		var lb_chin_y := M.text_baseline_y(photo_r.end.y, _lb_frame_rect.end.y - photo_r.end.y, 12)
-		M.draw_text(self, f, Vector2(_lb_frame_rect.position.x + 10.0, lb_chin_y), M.fit_text_px(cap_txt, _lb_frame_rect.size.x - 20.0, 12), HORIZONTAL_ALIGNMENT_CENTER, _lb_frame_rect.size.x - 20.0, 12, M.COL_INK_DEEP)
+		M.draw_text(self, f, Vector2(_lb_frame_rect.position.x + 8.0, lb_chin_y), M.fit_text_px(cap_txt, cap_max_w, 12), HORIZONTAL_ALIGNMENT_CENTER, cap_max_w, 12, M.COL_INK_DEEP)
 
 		M.draw_icon_keycap(self, _lb_prev_rect, "chevron_left", "", "normal" if _selected_idx > 0 else "locked", _pressed_tag == "lb_prev", _hover_tag == "lb_prev")
 		M.draw_icon_keycap(self, _lb_frame_btn_rect, "camera_album", "装裱", "coral" if not _confirm_delete else "normal", _pressed_tag == "lb_frame", _hover_tag == "lb_frame")
@@ -1319,9 +1357,10 @@ func _draw() -> void:
 		M.draw_icon_keycap(self, _lb_next_rect, "chevron_right", "", "normal" if _selected_idx + 1 < _photos.size() else "locked", _pressed_tag == "lb_next", _hover_tag == "lb_next")
 		return
 
-	# Paginated Crisp Horizontal Pinned Polaroid Cards Grid (razor-sharp pixel typography!)
-	var img_pad := 5.0 if not is_large else 8.0
-	var cap_h_g := 20.0 if not is_large else 26.0
+	# Responsive Crisp Horizontal Pinned Polaroid Thumbnail Grid
+	var chm := _grid_card_chrome(is_large, is_c)
+	var img_pad := float(chm["img_pad"])
+	var cap_h_g := float(chm["cap_h"])
 	for ci in range(_card_entries.size()):
 		var ce := _card_entries[ci]
 		var p_idx := int(ce["idx"])
@@ -1331,12 +1370,17 @@ func _draw() -> void:
 		var dr := _card_draw_rect(ci)
 		M._draw_round_box(self, Rect2(dr.position + Vector2(1.0, 3.0), dr.size), Color(0.24, 0.17, 0.13, 0.30 if is_hov else 0.22), Color(0.2, 0.2, 0.2, 0.0), 0, 8)
 		M._draw_round_box(self, dr, Color("#FFFDF6") if is_hov else Color("#FAF7EE"), M.COL_HOT if is_hov else Color("#7A6C5B"), 2, 8)
+		if is_hov:
+			M.draw_focus_brackets(self, dr, 0.0, M.COL_HOT)
 
 		var photo_r := Rect2(dr.position.x + img_pad, dr.position.y + img_pad, dr.size.x - img_pad * 2.0, dr.size.y - img_pad - cap_h_g)
 		M._draw_round_box(self, photo_r, Color("#E8E0D2"), Color("#CFC5B0"), 1, 3)
 
 		var card_chin_y := M.text_baseline_y(photo_r.end.y, dr.end.y - photo_r.end.y, 12)
-		M.draw_text(self, f, Vector2(dr.position.x + 5.0, card_chin_y), M.fit_text_px(String(p_meta["date_short"]), dr.size.x - 10.0, 12), HORIZONTAL_ALIGNMENT_CENTER, dr.size.x - 10.0, 12, M.COL_INK_DEEP)
+		var date_s := String(p_meta["date_short"])
+		if M.measure_text_px(date_s, 12) > dr.size.x - 8.0:
+			date_s = String(p_meta.get("stamp_code", date_s))
+		M.draw_text(self, f, Vector2(dr.position.x + 4.0, card_chin_y), M.fit_text_px(date_s, dr.size.x - 8.0, 12), HORIZONTAL_ALIGNMENT_CENTER, dr.size.x - 8.0, 12, M.COL_INK_DEEP)
 
 	# Unified Millennium Pagination Bar (synced via M.calc_pagination_rects + KeycapState)
 	var pg_res := M.draw_pagination_bar(self, _pag_bar_rect, _page, _total_pages, is_c, _kstate)

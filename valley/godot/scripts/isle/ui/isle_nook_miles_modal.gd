@@ -527,7 +527,7 @@ func _compute_layout() -> void:
 
 	var btn_h := M.H_KEY_SM if tight_head else M.H_KEY_MD
 	var btn_y := roundf(py + (top_h - btn_h) * 0.5)
-	var use_narrow_head := (_is_compact or pw < 640.0)
+	var use_narrow_head := (_is_compact or pw < 560.0)
 	var close_gap := M.SP_8 if use_narrow_head else M.SP_12
 	if tight_head:
 		_close_btn.icon_only = true
@@ -551,15 +551,15 @@ func _compute_layout() -> void:
 	var miles_disp := roundi(_display_miles)
 	var ms := "%s 印记" % IsleWalletScript.format_number(miles_disp)
 	var mw := M.measure_text_px(ms, 12)
-	var odo_w := roundf(mw + 28.0)
+	var odo_w := roundf(mw + 36.0)
 	var odo_gap := M.SP_8 if _claim_all_btn.visible else close_gap
 	var right_anchor := _claim_all_btn.position.x if _claim_all_btn.visible else _close_btn.position.x
-	var odo_h := btn_h
-	_odometer_rect = Rect2(roundf(right_anchor - odo_w - odo_gap), btn_y, odo_w, odo_h)
+	var odo_h := btn_h - 2.0
+	_odometer_rect = Rect2(roundf(right_anchor - odo_w - odo_gap), roundf(btn_y + 1.0), odo_w, odo_h)
 
-	# 3 Cartridge Bookmark Tabs (4px intra-group tab spacing)
+	# 3 Unified Keycap Tabs (4px intra-group tab spacing)
 	_tab_rects.clear()
-	var tab_x := roundf(px + pad + (62.0 if _is_compact else 88.0))
+	var tab_x := roundf(px + pad + (52.0 if _is_compact else 80.0))
 	var tab_h := btn_h
 	var is_arr := nook_miles != null and nook_miles.is_arrival_guide_active()
 	var tab_defs: Array[Dictionary] = [
@@ -567,10 +567,11 @@ func _compute_layout() -> void:
 		{"id": "stamps", "label": "印章" if use_narrow_head else "印章册", "led": _cached_claimable_stamps > 0},
 		{"id": "redeem", "label": "兑换", "led": false},
 	]
+	var ic_w := 0.0 if use_narrow_head else 16.0
 	for td in tab_defs:
 		var lbl_s := String(td["label"])
 		var has_l := bool(td["led"])
-		var tw := M.measure_text_px(lbl_s, 12) + (22.0 if has_l else 14.0) + (0.0 if use_narrow_head else 12.0)
+		var tw := M.measure_text_px(lbl_s, 12) + ic_w + (30.0 if has_l else 16.0)
 		var tr := Rect2(tab_x, btn_y, roundf(tw), tab_h)
 		_tab_rects.append(tr)
 		tab_x += tr.size.x + M.SP_4
@@ -833,7 +834,7 @@ func _draw() -> void:
 	M.draw_chassis(self, _panel_rect, true, M.COL_PANEL)
 
 	var tight_head := (_is_compact or _is_short_vp)
-	var use_narrow_head := (_is_compact or _panel_rect.size.x < 640.0)
+	var use_narrow_head := (_is_compact or _panel_rect.size.x < 560.0)
 	var pad := M.SP_8 if tight_head else M.SP_12
 	var top_h := 34.0 if tight_head else 38.0
 	var hx := roundf(_panel_rect.position.x + pad)
@@ -843,7 +844,7 @@ func _draw() -> void:
 	M.draw_text(self, f, Vector2(roundf(hx + ew + 6.0), M.text_baseline_y(_panel_rect.position.y, top_h, 12)), "印记" if _is_compact else "生活印记", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
 	M.draw_engraved_groove(self, _panel_rect.position.x + 10.0, roundf(_panel_rect.position.y + top_h), _panel_rect.size.x - 20.0)
 
-	# 3 Cartridge Bookmark Tabs
+	# 3 Unified Keycap Tabs (mint active, normal inactive, green LED when claimable)
 	var is_arr := nook_miles != null and nook_miles.is_arrival_guide_active()
 	var tab_meta: Array[Dictionary] = [
 		{"id": "today", "label": "初到" if is_arr else "随记", "icon": "tent" if is_arr else "sun", "led": _cached_claimable_today > 0},
@@ -856,31 +857,21 @@ func _draw() -> void:
 		var tid := String(tm["id"])
 		var is_act := (active_tab == tid)
 		var tk := "tab_%s" % tid
-		var draw_r := Rect2(tr.position.x, tr.position.y - (1.0 if is_act else 0.0), tr.size.x, tr.size.y)
-		var bg_c := Color("#FFFDF7") if is_act else (Color("#F2ECE0") if _kstate.is_hovered(tk) else Color("#E1D9C5"))
-		var bd_c := M.COL_LINE if is_act else Color("#9C927E")
-		M._draw_round_box(self, draw_r, bg_c, bd_c, 1, 6)
-		if is_act:
-			draw_rect(Rect2(draw_r.position.x + 4.0, draw_r.end.y - 2.0, draw_r.size.x - 8.0, 2.0), Color("#6BC484"), true)
-		var cx_t := draw_r.position.x + (6.0 if use_narrow_head else 8.0)
-		if not use_narrow_head:
-			var tic := M.get_duotone_icon(String(tm["icon"]), 12, not is_act)
-			if tic != null:
-				draw_texture(tic, Vector2(cx_t, roundf(draw_r.position.y + (draw_r.size.y - 12.0) * 0.5)))
-				cx_t += 15.0
+		var tab_ic := "" if use_narrow_head else String(tm["icon"])
 		var lbl_t := String(tm["label"])
-		M.draw_text(self, f, Vector2(cx_t, M.text_baseline_y(draw_r.position.y, draw_r.size.y, 12)), lbl_t, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP if is_act else M.COL_PRINT)
+		var is_down := _kstate.is_pressed(tk)
+		M.draw_icon_keycap(self, tr, tab_ic, lbl_t, "mint" if is_act else "normal", is_down, _kstate.is_hovered(tk))
 		if bool(tm["led"]):
-			M.draw_led(self, Vector2(roundf(draw_r.end.x - 10.0), roundf(draw_r.position.y + (draw_r.size.y - 6.0) * 0.5)), true)
+			var led_dy := 1.0 if is_down else 0.0
+			M.draw_led(self, Vector2(roundf(tr.end.x - 10.0), roundf(tr.position.y + (tr.size.y - 8.0) * 0.5 + led_dy)), true)
 
-	# Dark Oscilloscope Rolling Odometer
-	M.draw_lcd_screen(self, _odometer_rect, true, false)
-	var ic_st := M.get_duotone_icon("nook_stamp", 12, false)
-	if ic_st != null:
-		draw_texture(ic_st, Vector2(roundf(_odometer_rect.position.x + 7.0), roundf(_odometer_rect.position.y + (_odometer_rect.size.y - 12.0) * 0.5)))
+	# Warm Light Mint/Cream Life Marks Balance Pill
 	var ms := "%s 印记" % IsleWalletScript.format_number(roundi(_display_miles))
-	var odo_col := M.COL_ON.lerp(Color("#FFE47A"), clampf(_odo_pop_t, 0.0, 1.0))
-	M.draw_text(self, f, Vector2(roundf(_odometer_rect.position.x + 22.0), M.text_baseline_y(_odometer_rect.position.y, _odometer_rect.size.y, 12)), ms, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, odo_col)
+	var pop_f := clampf(_odo_pop_t, 0.0, 1.0)
+	var odo_bg := Color("#EBF6EE").lerp(Color("#FDF4DF"), pop_f)
+	var odo_bd := Color("#8EC49B").lerp(Color("#DFB553"), pop_f)
+	var odo_txt := M.COL_ACCENT_TEXT.lerp(Color("#785216"), pop_f)
+	M.draw_badge_pill(self, _odometer_rect, "nook_stamp", ms, odo_bg, odo_bd, odo_txt, true)
 
 	if _split_two_pages:
 		M._draw_round_box(self, _spread_rect, Color("#FBF8EE"), Color("#7C7261"), 1, 9)
@@ -1294,8 +1285,8 @@ func _draw_pegboard_clipped(f: Font, w: float, h: float) -> void:
 
 		M._draw_round_box(_left_clip, Rect2(roundf(cr.position.x + (cw - 20.0) * 0.5), cr.position.y + 4.0, 20.0, 4.0), Color("#E2D9C5"), Color("#BFB49D"), 1, 2)
 
-		var bub_sz := 32.0 if _is_compact else 38.0
-		var bub_r := Rect2(roundf(cr.position.x + (cw - bub_sz) * 0.5), cr.position.y + 11.0, bub_sz, bub_sz)
+		var bub_sz := 30.0 if _is_compact else 36.0
+		var bub_r := Rect2(roundf(cr.position.x + (cw - bub_sz) * 0.5), cr.position.y + 10.0, bub_sz, bub_sz)
 		M._draw_round_box(_left_clip, bub_r, Color("#F6F0E2"), Color("#D5CAB4"), 1, 8)
 		var vis := _offer_icon_and_thumb(o)
 		var th: Texture2D = vis["thumb"] as Texture2D
@@ -1314,15 +1305,18 @@ func _draw_pegboard_clipped(f: Font, w: float, h: float) -> void:
 			_draw_wrapped_lines(_left_clip, f, cr.position.x + 4.0, bub_r.end.y + 2.0, nm_w, short_nm, 2, 13.0, M.COL_INK_DEEP, HORIZONTAL_ALIGNMENT_CENTER)
 
 		var cost := int(o.get("cost", 0))
-		var pill_w := minf(cw - 12.0, 92.0)
-		var pill_r := Rect2(roundf(cr.position.x + (cw - pill_w) * 0.5), roundf(cr.end.y - 20.0), pill_w, 16.0)
+		var cost_s := "%s 印记" % IsleWalletScript.format_number(cost)
+		var affordable := (cur_miles >= cost)
+		var pill_h := 17.0 if _is_compact else 18.0
+		var need_w := (M.measure_text_px("已收入", 12) + 34.0) if done else (M.measure_text_px(cost_s, 12) + (36.0 if affordable else 22.0))
+		var pill_w := minf(cw - 14.0, maxf(86.0, need_w))
+		var pill_r := Rect2(roundf(cr.position.x + (cw - pill_w) * 0.5), roundf(cr.end.y - pill_h - 4.0), pill_w, pill_h)
 		if done:
-			M._draw_round_box(_left_clip, pill_r, Color("#EDF6EE"), Color("#A9D2B2"), 1, 4)
-			M.draw_text(_left_clip, f, Vector2(pill_r.position.x, M.text_baseline_y(pill_r.position.y, 16.0, 12)), "已收入", HORIZONTAL_ALIGNMENT_CENTER, pill_w, 12, M.COL_ACCENT_TEXT)
+			M.draw_badge_pill(_left_clip, pill_r, "check", "已收入", Color("#EDF6EE"), Color("#A9D2B2"), M.COL_ACCENT_TEXT, true)
+		elif affordable:
+			M.draw_badge_pill(_left_clip, pill_r, "nook_stamp", cost_s, Color("#EBF6EE"), Color("#86C296"), M.COL_ACCENT_TEXT, true)
 		else:
-			M._draw_round_box(_left_clip, pill_r, Color("#3A3631"), Color("#26231F"), 1, 4)
-			var p_col := M.COL_ON if cur_miles >= cost else Color("#CFC7B8")
-			M.draw_text(_left_clip, f, Vector2(pill_r.position.x, M.text_baseline_y(pill_r.position.y, 16.0, 12)), "%s 印记" % IsleWalletScript.format_number(cost), HORIZONTAL_ALIGNMENT_CENTER, pill_w, 12, p_col)
+			M.draw_badge_pill(_left_clip, pill_r, "", cost_s, Color("#EFEAE0"), Color("#D6CEBD"), Color("#8C8476"), true)
 
 		_left_hit_items.append({
 			"id": "of_%s" % oid,

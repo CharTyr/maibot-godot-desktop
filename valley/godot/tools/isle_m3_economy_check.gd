@@ -606,6 +606,142 @@ func _run_all() -> void:
 	k.thumb_baker.queue_bake_item("fish_koi", "gold")
 	_check(has_def_sofa and k.thumb_baker._bake_queue.size() >= 3, "m3_thumb_baker_fifo_queue_preserves_default_variant_and_dedupes", "def=%s q=%s" % [str(has_def_sofa), str(k.thumb_baker._bake_queue)])
 
+	# === 12. Round 7 UI Craft: DIY Batch Stepper & Savings Slider/Toggle Regressions ===
+	var send_click := func(ctrl: Control, pt: Vector2) -> void:
+		var ev_mm := InputEventMouseMotion.new()
+		ev_mm.position = pt
+		ctrl._gui_input(ev_mm)
+		for pressed_v in [true, false]:
+			var ev_mb := InputEventMouseButton.new()
+			ev_mb.button_index = MOUSE_BUTTON_LEFT
+			ev_mb.pressed = pressed_v
+			ev_mb.position = pt
+			if pressed_v:
+				ev_mb.button_mask = MOUSE_BUTTON_MASK_LEFT
+			ctrl._gui_input(ev_mb)
+
+	# 12.1 DIY stepper respects material max & locked limits + smart compact card names at 440x276
+	k.pockets.setup(k.db, k.pockets.capacity)
+	k.home.storage_items.clear()
+	var rod_rec := k.db.get_recipe("diy_flimsy_rod")
+	var rod_ingr := rod_rec.get("ingredients", {}) as Dictionary
+	for ing_k in rod_ingr.keys():
+		k.pockets.add_item(String(ing_k), int(rod_ingr[ing_k]) * 3)
+	var dm: Control = k.ui_root.diy_modal
+	dm.size = Vector2(440.0, 276.0)
+	dm.open_modal(true, "tools", "workbench")
+	dm._selected_recipe_id = "diy_flimsy_rod"
+	dm._batch_qty = 1
+	dm._compute_layout()
+	var max_3: int = dm.get_max_craftable("diy_flimsy_rod")
+	var hits_at_1: Dictionary = dm._collect_hit_rects()
+	send_click.call(dm, dm._batch_dec_rect.get_center())
+	var qty_after_locked_dec: int = dm._batch_qty
+	send_click.call(dm, dm._batch_inc_rect.get_center())
+	send_click.call(dm, dm._batch_inc_rect.get_center())
+	var qty_at_max: int = dm._batch_qty
+	var hits_at_max: Dictionary = dm._collect_hit_rects()
+	send_click.call(dm, dm._batch_inc_rect.get_center())
+	var qty_after_locked_inc: int = dm._batch_qty
+	send_click.call(dm, dm._batch_dec_rect.get_center())
+	var qty_after_dec: int = dm._batch_qty
+	k.pockets.setup(k.db, k.pockets.capacity)
+	dm.refresh()
+	var max_0: int = dm.get_max_craftable("diy_flimsy_rod")
+	var qty_after_empty: int = dm._batch_qty
+	var hits_at_0: Dictionary = dm._collect_hit_rects()
+	var compact_net: String = dm._compact_card_name("简陋捕虫网", 61.0)
+	var compact_can: String = dm._compact_card_name("简陋浇水壶", 61.0)
+	dm.close_modal()
+	_check(
+		max_3 == 3 and not hits_at_1.has("batch_dec") and hits_at_1.has("batch_inc")
+		and qty_after_locked_dec == 1 and qty_at_max == 3
+		and hits_at_max.has("batch_dec") and not hits_at_max.has("batch_inc")
+		and qty_after_locked_inc == 3 and qty_after_dec == 2
+		and max_0 == 0 and qty_after_empty == 1
+		and not hits_at_0.has("batch_dec") and not hits_at_0.has("batch_inc")
+		and compact_net == "捕虫网" and compact_can == "浇水壶",
+		"m3_diy_stepper_material_max_locked_limits_and_compact_names",
+		"m3=%d q=%d/%d/%d/%d m0=%d q0=%d net=%s can=%s" % [max_3, qty_after_locked_dec, qty_at_max, qty_after_locked_inc, qty_after_dec, max_0, qty_after_empty, compact_net, compact_can]
+	)
+
+	# 12.2 Savings terminal slider drag/release deposits/withdraws exact amount, syncs LineEdit, locks confirm at 0
+	var ns: Control = k.ui_root.nook_stop_modal
+	k.wallet.pocket_bells = 10000
+	k.wallet.abd_bells = 4000
+	var ns_quad_ok := true
+	for sz_ns in [Vector2(440.0, 276.0), Vector2(640.0, 320.0), Vector2(540.0, 360.0), Vector2(1320.0, 828.0)]:
+		ns.size = sz_ns
+		k.ui_root.open_nook_stop("abd")
+		var aud_ns: Dictionary = ns.get_layout_audit()
+		if int(aud_ns.get("overlaps", 1)) != 0 or int(aud_ns.get("overflows", 1)) != 0:
+			ns_quad_ok = false
+	ns.size = Vector2(440.0, 276.0)
+	k.ui_root.open_nook_stop("abd")
+	ns._compute_layout()
+	var locked_zero_init: bool = (int(ns._transfer_amount) == 0) and not (ns._collect_hit_rects() as Dictionary).has("confirm")
+	send_click.call(ns, ns._confirm_rect.get_center())
+	var zero_noop := (k.wallet.pocket_bells == 10000 and k.wallet.abd_bells == 4000)
+
+	# Drag deposit slider to midpoint (5,000 G) and confirm
+	var sl_bounds: Vector2 = ns._slider_rail_bounds()
+	var sl_y: float = ns._slider_rect.get_center().y
+	var sl_mid := Vector2((sl_bounds.x + sl_bounds.y) * 0.5, sl_y)
+	var mb_down := InputEventMouseButton.new()
+	mb_down.button_index = MOUSE_BUTTON_LEFT; mb_down.pressed = true; mb_down.button_mask = MOUSE_BUTTON_MASK_LEFT
+	mb_down.position = Vector2(sl_bounds.x, sl_y)
+	ns._gui_input(mb_down)
+	var mm_mid := InputEventMouseMotion.new()
+	mm_mid.button_mask = MOUSE_BUTTON_MASK_LEFT; mm_mid.position = sl_mid
+	ns._gui_input(mm_mid)
+	var mid_drag_ok: bool = ns._slider_dragging and ns._transfer_amount == 5000 and ns._amount_edit.text == "5000"
+	var mb_up := InputEventMouseButton.new()
+	mb_up.button_index = MOUSE_BUTTON_LEFT; mb_up.pressed = false; mb_up.position = sl_mid
+	ns._gui_input(mb_up)
+	var dep_ready_ok: bool = (not ns._slider_dragging) and (ns._collect_hit_rects() as Dictionary).has("confirm")
+	send_click.call(ns, ns._confirm_rect.get_center())
+	var dep_exact_ok: bool = (k.wallet.pocket_bells == 5000 and k.wallet.abd_bells == 9000 and int(ns._transfer_amount) == 0)
+
+	# Toggle to 取出, drag past right end -> snaps to exact max (9,000 G), confirm withdraws exact amount
+	send_click.call(ns, ns._mode_wd_rect.get_center())
+	var mode_wd_ok: bool = (ns._transfer_mode == "withdraw")
+	var sl_bounds2: Vector2 = ns._slider_rail_bounds()
+	var sl_y2: float = ns._slider_rect.get_center().y
+	var sl_mid2 := Vector2((sl_bounds2.x + sl_bounds2.y) * 0.5, sl_y2)
+	var mb_wd_down := InputEventMouseButton.new()
+	mb_wd_down.button_index = MOUSE_BUTTON_LEFT; mb_wd_down.pressed = true; mb_wd_down.button_mask = MOUSE_BUTTON_MASK_LEFT
+	mb_wd_down.position = sl_mid2
+	ns._gui_input(mb_wd_down)
+	var mm_right := InputEventMouseMotion.new()
+	mm_right.button_mask = MOUSE_BUTTON_MASK_LEFT; mm_right.position = Vector2(sl_bounds2.y + 24.0, sl_y2)
+	ns._gui_input(mm_right)
+	var mb_wd_up := InputEventMouseButton.new()
+	mb_wd_up.button_index = MOUSE_BUTTON_LEFT; mb_wd_up.pressed = false; mb_wd_up.position = Vector2(sl_bounds2.y + 24.0, sl_y2)
+	ns._gui_input(mb_wd_up)
+	var wd_max_snap_ok: bool = (int(ns._transfer_amount) == 9000 and ns._amount_edit.text == "9000")
+	send_click.call(ns, ns._confirm_rect.get_center())
+	var wd_exact_ok: bool = (k.wallet.pocket_bells == 14000 and k.wallet.abd_bells == 0 and int(ns._transfer_amount) == 0)
+
+	# When max == 0 (0 bank in withdraw mode), slider & confirm are locked; LineEdit syncs & clamps on mode toggle
+	var wd_zero_locked: bool = (int(ns._get_max_transfer()) == 0) and not (ns._collect_hit_rects() as Dictionary).has("slider") and not (ns._collect_hit_rects() as Dictionary).has("confirm")
+	send_click.call(ns, ns._mode_dep_rect.get_center())
+	ns._amount_edit.text = "2500"
+	ns._on_amount_text_changed("2500")
+	var edit_sync_ok: bool = (ns._transfer_amount == 2500)
+	send_click.call(ns, ns._mode_wd_rect.get_center())
+	var toggle_clamp_ok: bool = (ns._transfer_amount == 0 and ns._amount_edit.text == "")
+	ns.close_modal()
+	_check(
+		ns_quad_ok and locked_zero_init and zero_noop and mid_drag_ok and dep_ready_ok and dep_exact_ok
+		and mode_wd_ok and wd_max_snap_ok and wd_exact_ok and wd_zero_locked and edit_sync_ok and toggle_clamp_ok,
+		"m3_nook_stop_slider_drag_toggle_sync_and_locked_zero",
+		"quad=%s z=%s/%s mid=%s/%s dep=%s wd=%s/%s/%s lk=%s ed=%s cl=%s" % [
+			str(ns_quad_ok), str(locked_zero_init), str(zero_noop), str(mid_drag_ok), str(dep_ready_ok),
+			str(dep_exact_ok), str(mode_wd_ok), str(wd_max_snap_ok), str(wd_exact_ok), str(wd_zero_locked),
+			str(edit_sync_ok), str(toggle_clamp_ok)
+		]
+	)
+
 	k.free()
 
 	print("[SUMMARY] isle_m3_economy_check: passed=%d failed=%d" % [_passed, _failed])

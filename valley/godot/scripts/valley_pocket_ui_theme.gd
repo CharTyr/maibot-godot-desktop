@@ -3016,8 +3016,8 @@ static func get_root_theme() -> Theme:
 		th.default_font_size = 12
 		th.set_font("font", "TooltipLabel", f)
 	th.set_font_size("font_size", "TooltipLabel", 12)
-	th.set_color("font_color", "TooltipLabel", Color("#FAF4E6"))
-	var tip_sb := make_pixel_tile_style(Color("#2C2522"), COL_INK, Color("#49403B"), 6)
+	th.set_color("font_color", "TooltipLabel", Color("#2F2B25"))
+	var tip_sb := make_pixel_tile_style(Color("#FCF9F1"), Color("#AEA38F"), Color("#E9E2D6"), 4)
 	th.set_stylebox("panel", "TooltipPanel", tip_sb)
 	if f != null:
 		th.set_font("font", "PopupMenu", f)

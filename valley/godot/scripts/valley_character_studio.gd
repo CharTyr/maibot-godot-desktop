@@ -2,7 +2,7 @@ extends PanelContainer
 ## MaiValley 角色工坊 · 千禧像素硬件风可视化角色自定义与 2D+3D 体素手绘工坊。
 ## - 左侧：纯正面默认 3D 实时展示台（造型模式左键直接流畅旋转、手绘模式支持 3D 直绘、自动镜头聚焦与姿态预览）
 ## - 右侧：四页千禧图标页签 [基础 / 发型 / 穿搭 / 手绘]：
-##     * 基础：头身比键帽、7 档肤色、8 组双色像素瞳色、5 档腮红与眨眼表情试看
+##     * 基础：头身比滑条、7 档肤色、8 组双色像素瞳色、5 档腮红与眨眼表情试看
 ##     * 发型：顶部 9 色发色条 + [前发/侧发/后发/发束] 实时同色体素缩略图 4×2 卡片网格 + 翻页条
 ##     * 穿搭：[上装/下装/鞋子/头饰/背饰/配饰] 实时体素单品缩略图 4×2 卡片网格（严格遵循衣橱拥有权限）
 ##     * 手绘：完整 8 图层 2D+3D 体素像素画板、智能提取色板与 PNG 导入导出
@@ -423,11 +423,13 @@ class _StageOverlay extends Control:
 # Visual-First Millennium Styling Canvas (基础 / 发型 / 穿搭)
 # =============================================================================
 class _StudioStyleCanvas extends Control:
+	const RATIO_VALUE_W := 40.0
 	const GLASSES := {"glasses_round": "圆框镜", "glasses_sunglasses": "墨镜", "glasses_half_rim": "半框镜", "glasses_monocle": "单片镜"}
 	var owner_studio: PanelContainer = null
 	var kstate: M.KeycapState = M.KeycapState.new()
 	var items: Array[Dictionary] = [] # [{id, rect, kind, payload, ...}]
 	var hit_map: Dictionary = {}
+	var ratio_dragging := false
 
 	func _init(p_owner: PanelContainer) -> void:
 		owner_studio = p_owner
@@ -473,11 +475,15 @@ class _StudioStyleCanvas extends Control:
 		var y := iy + maxf(0.0, floorf((ih - total_h) * 0.45))
 
 		# Band 1: Head-to-Body Ratio (1:1.00 .. 1:1.25)
+		# One slider: contiguous stops keep a drag continuous, the value sits on the right.
 		var ratio_n := (P.OPTIONS["ratio"] as Array).size()
-		var r_gap := 3.0 if iw < 350.0 else 4.0
-		var r_bw := floorf((iw - lbl_w - r_gap * float(ratio_n - 1)) / float(ratio_n))
+		var track_x := ix + lbl_w + 4.0
+		var track_w := iw - lbl_w - 4.0 - RATIO_VALUE_W - 6.0
+		var left := track_x
 		for ri in range(ratio_n):
-			_add_item("ratio_%d" % ri, Rect2(ix + lbl_w + float(ri) * (r_bw + r_gap), y, r_bw, row_h), "ratio", ri)
+			var right := roundf(track_x + track_w * float(ri + 1) / float(ratio_n))
+			_add_item("ratio_%d" % ri, Rect2(left, y, right - left, row_h), "ratio", ri)
+			left = right
 		y += row_h + sec_gap
 		items.append({"id": "_div_1", "rect": Rect2(ix, y, iw, 1.0), "kind": "divider"})
 		y += sec_gap
@@ -746,12 +752,9 @@ class _StudioStyleCanvas extends Control:
 					"divider":
 						M.draw_hairline(self, r.position.x, r.position.y, r.size.x, false, M.COL_RULE)
 					"ratio":
-						var ri := int(it["payload"])
-						if ri == 0:
+						if int(it["payload"]) == 0:
 							M.draw_text(self, f, Vector2(ix, M.text_baseline_y(r.position.y, r.size.y, 12)), "头身比", HORIZONTAL_ALIGNMENT_LEFT, 44.0, 12, M.COL_INK)
-						var full_r := String(P.OPTIONS["ratio"][ri])
-						var disp_r := full_r if r.size.x >= 56.0 else (full_r.substr(2) if full_r.begins_with("1:") else full_r)
-						M.draw_icon_keycap(self, r, "", disp_r, "mint" if cur_ratio == ri else "normal", prs, hov)
+							_draw_ratio_slider(f, dy_anim, cur_ratio)
 					"skin":
 						var si := int(it["payload"])
 						if si == 0:
@@ -919,10 +922,94 @@ class _StudioStyleCanvas extends Control:
 						var text := caption if hovering_style else "已选 · %s" % caption
 						M.draw_text(self, f, Vector2(pr.position.x, M.text_baseline_y(pr.position.y, pr.size.y, 12)), M.fit_text_px(text, hint_w, 12), HORIZONTAL_ALIGNMENT_LEFT, hint_w, 12, M.COL_SCREEN_INK)
 
+	func _ratio_track() -> Rect2:
+		var out := Rect2()
+		for it in items:
+			if String(it["kind"]) == "ratio":
+				out = (it["rect"] as Rect2) if not out.has_area() else out.merge(it["rect"] as Rect2)
+		return out
+
+	func _ratio_stops(track: Rect2) -> Array[float]:
+		var n := (P.OPTIONS["ratio"] as Array).size()
+		var out: Array[float] = []
+		for i in n:
+			out.append(roundf(track.position.x + 7.0 + (track.size.x - 14.0) * float(i) / float(n - 1)))
+		return out
+
+	func _ratio_at(x: float) -> int:
+		var stops := _ratio_stops(_ratio_track())
+		var best := 0
+		for i in stops.size():
+			if absf(x - stops[i]) < absf(x - stops[best]):
+				best = i
+		return best
+
+	func _draw_ratio_slider(f: Font, dy: float, cur: int) -> void:
+		var track := _ratio_track()
+		track.position.y += dy
+		var stops := _ratio_stops(track)
+		var hovered := false
+		for it in items:
+			if String(it["kind"]) == "ratio":
+				hovered = hovered or kstate.is_hovered(String(it["id"]))
+		var mid := roundf(track.get_center().y)
+		var rail := Rect2(stops[0], mid - 2.0, stops.back() - stops[0], 4.0)
+		M._draw_round_box(self, rail.grow(1.0), M.COL_METER_TRACK, M.COL_RULE, 1, 2)
+		draw_rect(Rect2(rail.position, Vector2(stops[cur] - rail.position.x, rail.size.y)), M.COL_METER)
+		for i in stops.size():
+			if i != cur:
+				draw_rect(Rect2(stops[i] - 1.0, mid - 5.0, 2.0, 10.0), M.COL_METER if i < cur else M.COL_LO)
+		var knob_h := minf(track.size.y - 4.0, 20.0)
+		M.draw_keycap(self, Rect2(stops[cur] - 7.0, roundf(mid - knob_h * 0.5), 14.0, knob_h), "mint", ratio_dragging, hovered and not ratio_dragging)
+		M.draw_text(self, f, Vector2(track.end.x + 6.0, M.text_baseline_y(track.position.y, track.size.y, 12)), String(P.OPTIONS["ratio"][cur]), HORIZONTAL_ALIGNMENT_LEFT, RATIO_VALUE_W, 12, M.COL_ACCENT_TEXT)
+
+	func _notification(what: int) -> void:
+		if what == NOTIFICATION_VISIBILITY_CHANGED and not is_visible_in_tree() and ratio_dragging:
+			ratio_dragging = false
+			owner_studio.call("_end_ratio_drag")
+
+	func _cur_ratio() -> int:
+		var bk: Variant = owner_studio.get("book")
+		return int(bk.settings.get("ratio", 0)) if bk != null else 0
+
+	## Drag the head-to-body slider: the model follows live, release commits one undo step.
+	func _handle_ratio_drag(ev: InputEvent) -> bool:
+		if int(owner_studio.get("_tab_idx")) != 0:
+			return false
+		if ev is InputEventMouseButton and (ev as InputEventMouseButton).button_index == MOUSE_BUTTON_LEFT:
+			var mb := ev as InputEventMouseButton
+			if mb.pressed and not mb.canceled and not ratio_dragging:
+				if not _ratio_track().has_point(mb.position):
+					return false
+				ratio_dragging = true
+				owner_studio.call("_begin_ratio_drag")
+				ValleyPocketUiTheme.play_sfx("press", self)
+				owner_studio.call("_preview_ratio", _ratio_at(mb.position.x))
+				queue_redraw()
+				return true
+			if not ratio_dragging:
+				return false
+			ratio_dragging = false
+			owner_studio.call("_end_ratio_drag", mb.canceled)
+			queue_redraw()
+			return true
+		if ev is InputEventMouseMotion and ratio_dragging:
+			var idx := _ratio_at((ev as InputEventMouseMotion).position.x)
+			if idx != _cur_ratio():
+				ValleyPocketUiTheme.play_sfx("tab", self)
+				owner_studio.call("_preview_ratio", idx)
+				queue_redraw()
+			return true
+		return false
+
 	func _gui_input(ev: InputEvent) -> void:
 		if owner_studio == null:
 			return
 		_rebuild_items()
+		if _handle_ratio_drag(ev):
+			kstate.update(self, ev, hit_map)
+			accept_event()
+			return
 		if ev is InputEventMouseButton:
 			var mb := ev as InputEventMouseButton
 			if mb.pressed and mb.button_index in [MOUSE_BUTTON_WHEEL_UP, MOUSE_BUTTON_WHEEL_DOWN]:
@@ -2278,6 +2365,44 @@ func _apply_preset(idx: int) -> void:
 			message.text = "已套用「%s」，未拥有的衣物保留原穿搭" % pname
 		else:
 			message.text = "已套用「%s」" % pname
+
+
+## Head-to-body slider drag. book.style() commits every step, so only the first
+## step's history entry is kept: the whole drag undoes in one go.
+var _ratio_drag_origin := -1
+var _ratio_drag_changed := false
+
+
+func _begin_ratio_drag() -> void:
+	_end_input()
+	_ratio_drag_origin = int(book.settings.get("ratio", 0))
+	_ratio_drag_changed = false
+
+
+func _preview_ratio(idx: int) -> void:
+	if int(book.settings.get("ratio", -1)) == idx or not _style_available("ratio", idx):
+		return
+	var before := book.past.size()
+	book.style("ratio", idx)
+	if book.past.size() > before or book.past.size() == Book.MAX_HISTORY:
+		if _ratio_drag_changed:
+			book.past.pop_back()
+		_ratio_drag_changed = true
+	actor.refresh("ratio")
+	if _style_canvas != null:
+		_style_canvas.queue_redraw()
+
+
+func _end_ratio_drag(cancel: bool = false) -> void:
+	if cancel and _ratio_drag_origin >= 0:
+		_preview_ratio(_ratio_drag_origin)
+	if _ratio_drag_changed and int(book.settings.get("ratio", 0)) == _ratio_drag_origin:
+		book.past.pop_back()
+	_ratio_drag_origin = -1
+	_ratio_drag_changed = false
+	_sync_recipe_from_book()
+	_sync_all_ui()
+	_focus_camera_zone("full", DEFAULT_YAW_DEG, true)
 
 
 func _select_style(idx: int, key: String) -> void:

@@ -1279,14 +1279,14 @@ func _compute_layout() -> void:
 	var kh := 26.0 if is_ultra_compact else (28.0 if not is_large else 34.0)
 	var bh := kh + pad * 2.0
 
-	var w_ang := 22.0 if is_ultra_compact else (26.0 if not is_large else 34.0)
-	var w_zm := 46.0 if is_ultra_compact else (48.0 if _is_compact else (50.0 if not is_large else 64.0))
-	var w_lt := 52.0 if is_ultra_compact else (58.0 if _is_compact else (62.0 if not is_large else 72.0))
-	var w_fl := 52.0 if is_ultra_compact else (58.0 if _is_compact else (62.0 if not is_large else 72.0))
-	var w_pose := 54.0 if is_ultra_compact else (60.0 if _is_compact else (80.0 if not is_large else 88.0))
-	var w_sh := 56.0 if is_ultra_compact else (62.0 if _is_compact else (66.0 if not is_large else 92.0))
-	var w_alb := 52.0 if is_ultra_compact else (58.0 if _is_compact else (62.0 if not is_large else 72.0))
-	var w_cl := 22.0 if is_ultra_compact else (26.0 if not is_large else 34.0)
+	var w_ang := 24.0 if is_ultra_compact else (26.0 if not is_large else 34.0)
+	var w_zm := 54.0 if is_ultra_compact else (54.0 if _is_compact else (56.0 if not is_large else 64.0))
+	var w_lt := 56.0 if is_ultra_compact else (58.0 if _is_compact else (62.0 if not is_large else 72.0))
+	var w_fl := 56.0 if is_ultra_compact else (58.0 if _is_compact else (62.0 if not is_large else 72.0))
+	var w_pose := 56.0 if is_ultra_compact else (60.0 if _is_compact else (80.0 if not is_large else 88.0))
+	var w_sh := 62.0 if is_ultra_compact else (62.0 if _is_compact else (66.0 if not is_large else 92.0))
+	var w_alb := 28.0 if is_ultra_compact else (58.0 if _is_compact else (62.0 if not is_large else 72.0))
+	var w_cl := 24.0 if is_ultra_compact else (26.0 if not is_large else 34.0)
 
 	var bw := pad * 2.0 + w_ang * 2.0 + w_zm + w_lt + w_fl + w_pose + w_sh + w_alb + w_cl + gap * 8.0
 	var bx := roundf((vs.x - bw) * 0.5)
@@ -1598,8 +1598,17 @@ func _draw() -> void:
 		M.draw_icon_keycap(self, _btn_filter_rect, "palette", String(FILTER_PRESETS[_filter_idx]["label"]), "mint" if _filter_idx > 0 else "normal", _pressed_tag == "filter", _hover_tag == "filter")
 		M.draw_icon_keycap(self, _btn_pose_rect, "heart", "镜头" if _is_compact else "看镜头", "mint" if _pose_flash_t > 0.01 else "normal", _pressed_tag == "pose", _hover_tag == "pose")
 		M.draw_icon_keycap(self, _btn_shutter_rect, "camera", "快门", "coral", _pressed_tag == "shutter", _hover_tag == "shutter")
-		M.draw_icon_keycap(self, _btn_album_rect, "book", "相册", "normal", _pressed_tag == "album", _hover_tag == "album")
+		M.draw_icon_keycap(self, _btn_album_rect, "camera_album" if size.x < 480.0 else "book", "" if size.x < 480.0 else "相册", "normal", _pressed_tag == "album", _hover_tag == "album")
 		M.draw_icon_keycap(self, _btn_close_rect, "close", "", "normal", _pressed_tag == "close", _hover_tag == "close")
+		match _hover_tag:
+			"left": M.draw_key_hint(self, _btn_left_rect, "左转镜头")
+			"right": M.draw_key_hint(self, _btn_right_rect, "右转镜头")
+			"zoom": M.draw_key_hint(self, _btn_zoom_rect, "切换焦距")
+			"light": M.draw_key_hint(self, _btn_light_rect, "切换光照")
+			"filter": M.draw_key_hint(self, _btn_filter_rect, "切换滤镜")
+			"pose": M.draw_key_hint(self, _btn_pose_rect, "看镜头")
+			"album": M.draw_key_hint(self, _btn_album_rect, "打开相册")
+			"close": M.draw_key_hint(self, _btn_close_rect, "退出拍照")
 
 	# 4. Stage 8 Authentic 2-Stage Developing Polaroid Print Card (-7.5° -> -2.4° & #4B3B32 -> #D8C5AA -> 0!)
 	var rm := IsleMotionScript.is_reduced_motion()

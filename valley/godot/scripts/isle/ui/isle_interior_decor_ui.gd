@@ -35,7 +35,6 @@ const SHELF_TABS: Array[Dictionary] = [
 	{"id": "wall", "label": "墙饰", "icon": "window"},
 	{"id": "critter", "label": "生物", "icon": "butterfly"},
 ]
-const LIGHT_ICONS: Array[String] = ["dawn", "sun", "dusk", "moon"]
 const COMPASS_8_ZH: Array[String] = ["朝南", "朝东南", "朝东", "朝东北", "朝北", "朝西北", "朝西", "朝西南"]
 
 var game: Node = null
@@ -119,7 +118,7 @@ var _theme_btn_r: Rect2 = Rect2()
 var _floor_btn_r: Rect2 = Rect2()
 
 var _tr_rect: Rect2 = Rect2()
-var _light_rects: Array[Rect2] = []
+var _light_rect := Rect2()
 var _undo_btn_r: Rect2 = Rect2()
 var _done_btn_r: Rect2 = Rect2()
 
@@ -1390,18 +1389,14 @@ func _compute_layout() -> void:
 	_theme_btn_r = Rect2(x, ky, th_w, k_h)
 	_floor_btn_r = Rect2(x + th_w + 6.0, ky, fl_w, k_h)
 
-	# 2. Top-Right All-Icon Lighting Strip [dawn][sun][dusk][moon] | [undo] [check 完成]
-	var l_sz := 22.0 if not is_large else 28.0
+	# 2. Top-Right Lighting Preview | [undo] [check 完成]
+	var light_w := 80.0 if not is_large else 92.0
 	var undo_w := 24.0 if not is_large else 32.0
 	var done_w := 28.0 if _is_compact else (60.0 if not is_large else 68.0)
-	var tr_w := 12.0 + l_sz * 4.0 + 3.0 * 3.0 + 11.0 + undo_w + 6.0 + done_w
+	var tr_w := 12.0 + light_w + 10.0 + undo_w + 6.0 + done_w
 	_tr_rect = Rect2(vs.x - m - tr_w, m, tr_w, top_h)
-	_light_rects.clear()
-	var lx := _tr_rect.position.x + 6.0
-	for _i in range(4):
-		_light_rects.append(Rect2(lx, ky, l_sz, k_h))
-		lx += l_sz + 3.0
-	lx += 8.0
+	_light_rect = Rect2(_tr_rect.position.x + 6.0, ky, light_w, k_h)
+	var lx := _light_rect.end.x + 10.0
 	_undo_btn_r = Rect2(lx, ky, undo_w, k_h)
 	_done_btn_r = Rect2(_undo_btn_r.end.x + 6.0, ky, done_w, k_h)
 
@@ -1564,8 +1559,7 @@ func _collect_hit_rects() -> Dictionary:
 		"undo": _undo_btn_r,
 		"done": _done_btn_r,
 	}
-	for li in range(_light_rects.size()):
-		hits["light_%d" % li] = _light_rects[li]
+	hits["light"] = _light_rect
 	for ti in range(_shelf_tab_rects.size()):
 		hits["stab_%d" % ti] = _shelf_tab_rects[ti]
 	for ci in range(_shelf_card_rects.size()):
@@ -1692,12 +1686,10 @@ func _gui_input(event: InputEvent) -> void:
 			close_mode(); accept_event(); return
 		if _undo_btn_r.has_point(mp):
 			_trigger_undo(); accept_event(); return
-		for li in range(_light_rects.size()):
-			if _light_rects[li].has_point(mp) and stage != null:
-				var next_l := -1 if stage.visual_light_preview_idx == li else li
-				stage.set_visual_light_preview(next_l)
-				ValleyPocketUiTheme.play_sfx("tab", self)
-				queue_redraw(); accept_event(); return
+		if _light_rect.has_point(mp) and stage != null:
+			stage.set_visual_light_preview(M.next_light_preview(stage.visual_light_preview_idx))
+			ValleyPocketUiTheme.play_sfx("tab", self)
+			queue_redraw(); accept_event(); return
 		# 2. Top-Left Room & Finish Controls
 		if _room_prev_r.has_point(mp) or _room_next_r.has_point(mp):
 			if home != null and stage != null:
@@ -1922,12 +1914,9 @@ func _draw() -> void:
 	var fl_nm := raw_fl.substr(0, 2) if _is_compact else raw_fl
 	M.draw_icon_keycap(self, _floor_btn_r, "window", fl_nm, "normal" if can_finish else "locked", can_finish and _kstate.is_pressed("floor"), can_finish and _kstate.is_hovered("floor"))
 
-	# 3. Top-Right All-Icon 4-Time Visual Light Preview + Hairline + Undo + Done Strip
+	# 3. Top-Right Lighting Preview + Hairline + Undo + Done Strip
 	M.draw_chassis(self, _tr_rect, true, M.COL_PANEL)
-	for li in range(4):
-		var act_l := (stage.visual_light_preview_idx == li)
-		var lk := "light_%d" % li
-		M.draw_icon_keycap(self, _light_rects[li], LIGHT_ICONS[li], "", "mint" if act_l else "normal", _kstate.is_pressed(lk), _kstate.is_hovered(lk))
+	M.draw_light_key(self, _light_rect, stage.visual_light_preview_idx, _kstate)
 	M.draw_hairline(self, _undo_btn_r.position.x - 4.0, _undo_btn_r.position.y + 2.0, _undo_btn_r.size.y - 4.0, true, M.COL_LO)
 	var can_undo := not _undo_stack.is_empty()
 	M.draw_icon_keycap(self, _undo_btn_r, "undo", "", "normal" if can_undo else "locked", can_undo and _kstate.is_pressed("undo"), can_undo and _kstate.is_hovered("undo"))

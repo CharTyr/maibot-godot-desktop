@@ -717,17 +717,27 @@ func _draw() -> void:
 		var md_t := clampf((float(main_r_now.get("depth_m", 8.0 if is_t_now else 9.8)) - 8.0) / 7.6, 0.0, 1.0)
 		var mw_px := roundf(lerpf(32.0, 48.0, mw_t))
 		var mh_px := roundf(lerpf(18.0, 26.0, md_t))
+		var compact_map := map_r.size.y < 54.0
+		var back_h := 14.0 if compact_map else 16.0
+		var back_gap := 2.0 if compact_map else 3.0
+		mh_px = minf(mh_px, maxf(14.0, floorf(map_r.size.y - back_h - back_gap - 8.0)))
 		var mcx := roundf(map_r.position.x + map_r.size.x * 0.5)
-		var mcy := roundf(map_r.position.y + map_r.size.y * 0.56)
-		var mr_box := Rect2(roundf(mcx - mw_px * 0.5), roundf(mcy - mh_px * 0.5), mw_px, mh_px)
+		var stack_h := back_h + back_gap + mh_px
+		var back_y := roundf(map_r.position.y + maxf(3.0, (map_r.size.y - stack_h) * 0.5))
+		var main_y := back_y + back_h + back_gap
+		var mcy := roundf(main_y + mh_px * 0.5)
+		var mr_box := Rect2(roundf(mcx - mw_px * 0.5), main_y, mw_px, mh_px)
+		var side_h := minf(18.0, mh_px)
+		var side_y := roundf(mcy - side_h * 0.5)
+		var up_y := map_r.position.y + (4.0 if compact_map else 7.0)
 		var up_w := 28.0
 		var m_rects := {
 			"main": mr_box,
-			"back": Rect2(mcx - 16.0, mr_box.position.y - 19.0, 32.0, 16.0),
-			"left": Rect2(mr_box.position.x - 31.0, mcy - 9.0, 28.0, 18.0),
-			"right": Rect2(mr_box.end.x + 3.0, mcy - 9.0, 28.0, 18.0),
-			"upstairs": Rect2(map_r.end.x - up_w - 8.0, map_r.position.y + 7.0, up_w, 16.0),
-			"basement": Rect2(map_r.position.x + 8.0, map_r.position.y + 7.0, 28.0, 16.0),
+			"back": Rect2(mcx - 16.0, back_y, 32.0, back_h),
+			"left": Rect2(mr_box.position.x - 31.0, side_y, 28.0, side_h),
+			"right": Rect2(mr_box.end.x + 3.0, side_y, 28.0, side_h),
+			"upstairs": Rect2(map_r.end.x - up_w - 8.0, up_y, up_w, back_h),
+			"basement": Rect2(map_r.position.x + 8.0, up_y, 28.0, back_h),
 		}
 		var room_keys_draw: Array[String] = ["main", "back", "left", "right", "upstairs", "basement"]
 		var room_labels_map := {"main": "主厅", "back": "后室", "left": "左室", "right": "右室", "upstairs": "二楼", "basement": "地下", "upstairs_left": "二左", "upstairs_right": "二右"}
@@ -809,8 +819,12 @@ func _draw() -> void:
 		var tile_h := 38.0 if not is_large else 48.0
 		var tile_y := bp_r.end.y - tile_h - (8.0 if not is_large else 12.0)
 		var tw_r := floorf((bw - 8.0) * 0.5)
-		M.draw_stat_tile(self, Rect2(bx, tile_y, tw_r, tile_h), "newspaper", "草案", "%d 份" % d_cnt, M.COL_INK_DEEP, true)
-		M.draw_stat_tile(self, Rect2(bx + tw_r + 8.0, tile_y, bw - tw_r - 8.0, tile_h), "package", "暂存", "%d 件" % esc_cnt, Color("#946834") if esc_cnt > 0 else M.COL_SCREEN_DIM, true)
+		if tile_y < by0 + 54.0:
+			var summary := "草案 %d 份 · 暂存 %d 件" % [d_cnt, esc_cnt]
+			M.draw_text(self, f, Vector2(bx, bp_r.end.y - 8.0), M.fit_text_px(summary, bw, 12), HORIZONTAL_ALIGNMENT_LEFT, bw, 12, M.COL_SCREEN_INK)
+		else:
+			M.draw_stat_tile(self, Rect2(bx, tile_y, tw_r, tile_h), "newspaper", "草案", "%d 份" % d_cnt, M.COL_INK_DEEP, true)
+			M.draw_stat_tile(self, Rect2(bx + tw_r + 8.0, tile_y, bw - tw_r - 8.0, tile_h), "package", "暂存", "%d 件" % esc_cnt, Color("#946834") if esc_cnt > 0 else M.COL_SCREEN_DIM, true)
 
 		# HORIZONTAL HAIRLINE + Independent Personal Storage Expansion Bar
 		M.draw_hairline(self, ix, hl_y, iw)
@@ -828,6 +842,12 @@ func _draw() -> void:
 		var can_upg_st := home.stage >= 1 and not next_st.is_empty()
 		M.draw_icon_keycap(self, st_upg_r, "package", st_btn_lbl, st_btn_sty, can_upg_st and _kstate.is_pressed("storage_upg"), can_upg_st and _kstate.is_hovered("storage_upg"))
 		M.draw_icon_keycap(self, cta_r, "house_edit", "打开改建工坊", "coral", _kstate.is_pressed("cta"), _kstate.is_hovered("cta"))
+
+	if _tab == "storage" and _is_compact:
+		for fi in _filter_rects.size():
+			if _kstate.is_hovered("filt_%d" % fi):
+				M.draw_key_hint(self, _filter_rects[fi], STORAGE_FILTERS[fi].label)
+				break
 
 
 func _draw_freshness_dot(cf: Rect2, slot_d: Dictionary) -> void:

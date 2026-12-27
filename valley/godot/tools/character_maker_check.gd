@@ -514,6 +514,26 @@ func _run() -> void:
 	studio._history(true)
 	check(int(studio.book.settings["ratio"]) == 4, "studio redo reapplies ratio")
 
+	# Head-to-body slider: a whole drag is one undo step; cancel and drag-back leave no history.
+	var past_r: int = studio.book.past.size()
+	studio._begin_ratio_drag()
+	for ri in [5, 2, 0, 1]:
+		studio._preview_ratio(ri)
+	studio._end_ratio_drag()
+	check(int(studio.book.settings["ratio"]) == 1 and studio.book.past.size() == past_r + 1, "ratio slider drag commits exactly one undo step")
+	studio._history(false)
+	check(int(studio.book.settings["ratio"]) == 4, "undo after ratio slider drag restores the pre-drag ratio")
+	past_r = studio.book.past.size()
+	studio._begin_ratio_drag()
+	studio._preview_ratio(0)
+	studio._end_ratio_drag(true)
+	check(int(studio.book.settings["ratio"]) == 4 and studio.book.past.size() == past_r, "cancelled ratio drag restores ratio without history")
+	studio._begin_ratio_drag()
+	studio._preview_ratio(2)
+	studio._preview_ratio(4)
+	studio._end_ratio_drag()
+	check(int(studio.book.settings["ratio"]) == 4 and studio.book.past.size() == past_r, "ratio drag back to the start leaves no history")
+
 	studio.book.begin()
 	studio.book.put("face", Vector2i(7, 13), Color("ff6688"))
 	studio.book.commit()

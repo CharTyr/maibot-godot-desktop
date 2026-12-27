@@ -25,27 +25,14 @@ signal closed()
 
 const SETTINGS_FILE_PATH := "user://audio_settings.json"
 
+# Slider order: the leftmost stop mutes.
 const VOLUME_TIERS: Array[Dictionary] = [
+	{"id": "off", "label": "静音"},
 	{"id": "soft", "label": "轻柔"},
 	{"id": "medium", "label": "适中"},
 	{"id": "full", "label": "充盈"},
-	{"id": "off", "label": "静音"},
 ]
-
-const QUALITY_MODES: Array[Dictionary] = [
-	{"id": "quality", "label": "精致"},
-	{"id": "turbo", "label": "轻快"},
-]
-
-const MOTION_MODES: Array[Dictionary] = [
-	{"id": "standard", "label": "标准"},
-	{"id": "reduced", "label": "减弱"},
-]
-
-const FREE_WARDROBE_MODES: Array[Dictionary] = [
-	{"id": "off", "label": "关闭"},
-	{"id": "on", "label": "开启"},
-]
+const VOLUME_VALUE_W := 40.0
 
 var resident_gateway: Variant = null
 var villagers: Variant = null
@@ -76,10 +63,12 @@ var _tab_maibot_rect: Rect2 = Rect2()
 var _body_rect: Rect2 = Rect2()
 var _amb_rects: Array[Dictionary] = []
 var _sfx_rects: Array[Dictionary] = []
-var _qual_rects: Array[Dictionary] = []
-var _motion_rects: Array[Dictionary] = []
-var _free_ward_rects: Array[Dictionary] = []
-var _motion_lbl_x: float = 0.0
+# Volume slider drag: "amb" | "sfx" | "". Levels preview live and persist on release.
+var _vol_drag := ""
+var _vol_drag_origin := ""
+var _quality_rect := Rect2()
+var _motion_rect := Rect2()
+var _wardrobe_rect := Rect2()
 var _quick_wardrobe_rect: Rect2 = Rect2()
 var _hl1_y: float = 0.0
 var _hl2_y: float = 0.0
@@ -291,6 +280,9 @@ func close_modal() -> void:
 	if not is_open:
 		return
 	is_open = false
+	if not _vol_drag.is_empty():
+		_preview_volume(_vol_drag, _vol_drag_origin)
+		_vol_drag = ""
 	_kstate.reset(self)
 	if _host_edit != null:
 		_host_edit.release_focus()
@@ -327,15 +319,8 @@ func get_layout_audit() -> Dictionary:
 		for s in _sfx_rects:
 			check_rects.append(s["rect"] as Rect2)
 			overlap_rects.append(s["rect"] as Rect2)
-		for q in _qual_rects:
-			check_rects.append(q["rect"] as Rect2)
-			overlap_rects.append(q["rect"] as Rect2)
-		for mr in _motion_rects:
-			check_rects.append(mr["rect"] as Rect2)
-			overlap_rects.append(mr["rect"] as Rect2)
-		for fw in _free_ward_rects:
-			check_rects.append(fw["rect"] as Rect2)
-			overlap_rects.append(fw["rect"] as Rect2)
+		check_rects.append_array([_quality_rect, _motion_rect, _wardrobe_rect])
+		overlap_rects.append_array([_quality_rect, _motion_rect, _wardrobe_rect])
 		if _quick_wardrobe_rect.has_area():
 			check_rects.append(_quick_wardrobe_rect)
 			overlap_rects.append(_quick_wardrobe_rect)
@@ -917,12 +902,9 @@ func _collect_hit_rects() -> Dictionary:
 			hits["amb_%s" % String(a["id"])] = a["rect"] as Rect2
 		for s in _sfx_rects:
 			hits["sfx_%s" % String(s["id"])] = s["rect"] as Rect2
-		for q in _qual_rects:
-			hits["qual_%s" % String(q["id"])] = q["rect"] as Rect2
-		for mr in _motion_rects:
-			hits["mot_%s" % String(mr["id"])] = mr["rect"] as Rect2
-		for fw in _free_ward_rects:
-			hits["fw_%s" % String(fw["id"])] = fw["rect"] as Rect2
+		hits["quality"] = _quality_rect
+		hits["motion"] = _motion_rect
+		hits["wardrobe"] = _wardrobe_rect
 		if _quick_wardrobe_rect.has_area():
 			hits["quick_wardrobe"] = _quick_wardrobe_rect
 		if resident_gateway != null:
@@ -1005,40 +987,29 @@ func _compute_layout() -> void:
 	var pill_x0 := ix + lbl_w
 	var pill_area_w := iw - lbl_w
 
-	# Budget seven rows and the gateway heading inside the actual LCD, including
-	# the heights between UI tiers. Only the shortest screens need a split row.
-	var split_row := _body_rect.size.y < 248.0
+	# Two volume rows, two preference rows and two companion rows.
 	var tier_h := M.H_KEY_MD if _tier == M.TIER_DESKTOP else M.H_KEY_SM
-	var row_gap := 10.0 if is_large else (4.0 if _body_rect.size.y < 272.0 else 6.0)
-	var sec_gap := 22.0 if is_large else (12.0 if _body_rect.size.y < 272.0 else 16.0)
+	var row_gap := 12.0 if is_large else (4.0 if _body_rect.size.y < 248.0 else 8.0)
+	var sec_gap := 28.0 if is_large else (12.0 if _body_rect.size.y < 248.0 else 20.0)
 	_sec3_h = 22.0 if is_large else 18.0
-	var rows := 6 if split_row else 7
+	var rows := 6
 	var content_h := rows * tier_h + (rows - 3) * row_gap + 2.0 * sec_gap + _sec3_h + M.SP_4
 	var y_cur := _body_rect.position.y + floorf((_body_rect.size.y - content_h) * 0.5)
-	_layout_choices(_amb_rects, VOLUME_TIERS, Rect2(pill_x0, y_cur, pill_area_w, tier_h))
+	var slider_w := pill_area_w - VOLUME_VALUE_W - M.SP_8
+	_layout_choices(_amb_rects, VOLUME_TIERS, Rect2(pill_x0, y_cur, slider_w, tier_h))
 	y_cur += tier_h + row_gap
-	_layout_choices(_sfx_rects, VOLUME_TIERS, Rect2(pill_x0, y_cur, pill_area_w, tier_h))
+	_layout_choices(_sfx_rects, VOLUME_TIERS, Rect2(pill_x0, y_cur, slider_w, tier_h))
 	_hl1_y = roundf(y_cur + tier_h + sec_gap * 0.5)
 	y_cur += tier_h + sec_gap
 
-	_motion_lbl_x = ix
-	var mode_label_w := 52.0 if split_row else lbl_w
-	var mode_w := (floorf((iw - M.SP_12) * 0.5) if split_row else iw) - mode_label_w
-	_layout_choices(_qual_rects, QUALITY_MODES, Rect2(ix + mode_label_w, y_cur, mode_w, tier_h))
-	if split_row:
-		_motion_lbl_x = ix + iw - mode_w - mode_label_w
-	else:
-		y_cur += tier_h + row_gap
-	_layout_choices(_motion_rects, MOTION_MODES, Rect2(_motion_lbl_x + mode_label_w, y_cur, mode_w, tier_h))
+	var half_w := floorf((iw - M.SP_8) * 0.5)
+	_quality_rect = Rect2(ix, y_cur, half_w, tier_h)
+	_motion_rect = Rect2(ix + iw - half_w, y_cur, half_w, tier_h)
 	y_cur += tier_h + row_gap
-
-	var wardrobe_w := pill_area_w
+	_wardrobe_rect = Rect2(ix, y_cur, half_w if _can_show_quick_wardrobe() else iw, tier_h)
 	_quick_wardrobe_rect = Rect2()
 	if _can_show_quick_wardrobe():
-		var quick_w := 86.0 if is_ultra_compact else (92.0 if not is_large else 108.0)
-		wardrobe_w -= quick_w + M.SP_8
-		_quick_wardrobe_rect = Rect2(ix + iw - quick_w, y_cur, quick_w, tier_h)
-	_layout_choices(_free_ward_rects, FREE_WARDROBE_MODES, Rect2(pill_x0, y_cur, wardrobe_w, tier_h))
+		_quick_wardrobe_rect = Rect2(_motion_rect.position.x, y_cur, half_w, tier_h)
 	_hl2_y = roundf(y_cur + tier_h + sec_gap * 0.5)
 	y_cur += tier_h + sec_gap
 
@@ -1128,8 +1099,87 @@ func _compute_layout() -> void:
 		_pass_edit.size = _mb_pass_rect.size
 
 
+func _volume_track(options: Array[Dictionary]) -> Rect2:
+	if options.is_empty():
+		return Rect2()
+	return (options[0]["rect"] as Rect2).merge(options.back()["rect"] as Rect2)
+
+
+## Stops span the whole track (inset by half a knob) so the value reads right after the rail.
+func _volume_stops(options: Array[Dictionary]) -> Array[float]:
+	var track := _volume_track(options)
+	var out: Array[float] = []
+	for i in options.size():
+		out.append(roundf(track.position.x + 7.0 + (track.size.x - 14.0) * float(i) / float(options.size() - 1)))
+	return out
+
+
+func _volume_level_at(options: Array[Dictionary], x: float) -> String:
+	var stops := _volume_stops(options)
+	var best := 0
+	for i in stops.size():
+		if absf(x - stops[i]) < absf(x - stops[best]):
+			best = i
+	return String(options[best]["id"])
+
+
+func _preview_volume(which: String, level_id: String) -> void:
+	var cur := ambience_level if which == "amb" else sfx_level
+	if cur == level_id:
+		return
+	if which == "amb":
+		ambience_level = level_id
+	else:
+		sfx_level = level_id
+	_apply_audio_buses()
+	if level_id != "off":
+		ValleyPocketUiTheme.play_sfx("tab", self)
+	queue_redraw()
+
+
+## Returns true when the event belonged to a volume slider.
+func _handle_volume_drag(event: InputEvent) -> bool:
+	if _active_tab != 0:
+		return false
+	if event is InputEventMouseButton and (event as InputEventMouseButton).button_index == MOUSE_BUTTON_LEFT:
+		var mb := event as InputEventMouseButton
+		if mb.pressed and not mb.canceled and _vol_drag.is_empty():
+			for w: String in ["amb", "sfx"]:
+				var opts: Array[Dictionary] = _amb_rects if w == "amb" else _sfx_rects
+				if _volume_track(opts).has_point(mb.position):
+					_vol_drag = w
+					_vol_drag_origin = ambience_level if w == "amb" else sfx_level
+					_preview_volume(w, _volume_level_at(opts, mb.position.x))
+					queue_redraw()
+					return true
+			return false
+		if _vol_drag.is_empty():
+			return false
+		var which := _vol_drag
+		_vol_drag = ""
+		if mb.canceled:
+			_preview_volume(which, _vol_drag_origin)
+		else:
+			var final := ambience_level if which == "amb" else sfx_level
+			if which == "amb":
+				_set_ambience_level(final)
+			else:
+				_set_sfx_level(final)
+		queue_redraw()
+		return true
+	if event is InputEventMouseMotion and not _vol_drag.is_empty():
+		var opts: Array[Dictionary] = _amb_rects if _vol_drag == "amb" else _sfx_rects
+		_preview_volume(_vol_drag, _volume_level_at(opts, (event as InputEventMouseMotion).position.x))
+		return true
+	return false
+
+
 func _gui_input(event: InputEvent) -> void:
 	if not is_open:
+		return
+	if _handle_volume_drag(event):
+		_kstate.update(self, event, _collect_hit_rects())
+		accept_event()
 		return
 	var clicked := _kstate.update_click(self, event, _collect_hit_rects())
 	if event is InputEventMouseButton and (event.pressed or clicked) and not event.canceled:
@@ -1170,21 +1220,18 @@ func _gui_input(event: InputEvent) -> void:
 				_set_sfx_level(String(s["id"]))
 				accept_event()
 				return
-		for q in _qual_rects:
-			if (q["rect"] as Rect2).has_point(mp):
-				_set_quality_mode(String(q["id"]))
-				accept_event()
-				return
-		for mr in _motion_rects:
-			if (mr["rect"] as Rect2).has_point(mp):
-				_set_reduced_motion(String(mr["id"]) == "reduced")
-				accept_event()
-				return
-		for fw in _free_ward_rects:
-			if (fw["rect"] as Rect2).has_point(mp):
-				set_free_wardrobe_enabled(String(fw["id"]) == "on", true)
-				accept_event()
-				return
+		if _quality_rect.has_point(mp):
+			_set_quality_mode("turbo" if quality_mode == "quality" else "quality")
+			accept_event()
+			return
+		if _motion_rect.has_point(mp):
+			_set_reduced_motion(not reduced_motion)
+			accept_event()
+			return
+		if _wardrobe_rect.has_point(mp):
+			set_free_wardrobe_enabled(not dev_free_wardrobe, true)
+			accept_event()
+			return
 		if _quick_wardrobe_rect.has_area() and _quick_wardrobe_rect.has_point(mp):
 			ValleyPocketUiTheme.play_sfx("confirm", self)
 			close_modal()
@@ -1384,12 +1431,12 @@ func _draw() -> void:
 		_draw_maibot_tab(f, ix, iw, is_large)
 		return
 
-	_draw_choice_row(f, ix, "leaf", "环境音", _amb_rects, "amb_", ambience_level)
-	_draw_choice_row(f, ix, "music", "音效", _sfx_rects, "sfx_", sfx_level)
+	_draw_volume_slider(f, ix, "leaf", "环境音", _amb_rects, "amb", ambience_level)
+	_draw_volume_slider(f, ix, "music", "音效", _sfx_rects, "sfx", sfx_level)
 	M.draw_hairline(self, ix, _hl1_y, iw)
-	_draw_choice_row(f, ix, "sparkle", "画质", _qual_rects, "qual_", quality_mode)
-	_draw_choice_row(f, _motion_lbl_x, "sliders", "动效", _motion_rects, "mot_", "reduced" if reduced_motion else "standard")
-	_draw_choice_row(f, ix, "shirt", "全服饰", _free_ward_rects, "fw_", "on" if dev_free_wardrobe else "off")
+	_draw_preference(f, "quality", _quality_rect, "sparkle", "画质", "精致" if quality_mode == "quality" else "轻快")
+	_draw_preference(f, "motion", _motion_rect, "sliders", "动效", "减弱" if reduced_motion else "标准")
+	_draw_preference(f, "wardrobe", _wardrobe_rect, "shirt", "全服饰", "开启" if dev_free_wardrobe else "关闭")
 	if _quick_wardrobe_rect.has_area():
 		M.draw_icon_keycap(self, _quick_wardrobe_rect, "shirt", "立即换装", "normal", _kstate.is_pressed("quick_wardrobe"), _kstate.is_hovered("quick_wardrobe"))
 	M.draw_hairline(self, ix, _hl2_y, iw)
@@ -1451,26 +1498,58 @@ func _draw() -> void:
 	var can_rev := resident_gateway != null and has_cred
 	M.draw_icon_keycap(self, _revoke_rect, "close", "吊销", "normal" if can_rev else "locked", can_rev and _kstate.is_pressed("revoke"), can_rev and _kstate.is_hovered("revoke"))
 
+	if _kstate.is_hovered("quality"):
+		M.draw_key_hint(self, _quality_rect, "切换到轻快" if quality_mode == "quality" else "切换到精致")
+	elif _kstate.is_hovered("motion"):
+		M.draw_key_hint(self, _motion_rect, "恢复标准动效" if reduced_motion else "减弱动效")
+	elif _kstate.is_hovered("wardrobe"):
+		M.draw_key_hint(self, _wardrobe_rect, "关闭全服饰选搭" if dev_free_wardrobe else "开启全服饰选搭")
 
-func _draw_choice_row(f: Font, x: float, icon: String, label: String, options: Array[Dictionary], prefix: String, selected: String) -> void:
-	var first := options[0]["rect"] as Rect2
-	var track := first.merge(options.back()["rect"] as Rect2)
-	M.draw_icon(self, Vector2(x, roundf(track.get_center().y - 6.0)), icon, 12)
+
+func _draw_preference(f: Font, key: String, rect: Rect2, icon: String, label: String, value: String) -> void:
+	var face := M.draw_keycap(self, rect, "normal", _kstate.is_pressed(key), _kstate.is_hovered(key))
+	var mid := roundf(face.get_center().y)
+	var baseline := M.text_baseline_y(face.position.y, face.size.y, 12)
+	M.draw_icon(self, Vector2(face.position.x + M.SP_8, mid - 6.0), icon, 12)
+	M.draw_text(self, f, Vector2(face.position.x + M.SP_24, baseline), label, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
+	var is_switch := key == "wardrobe"
+	var end_x := face.end.x - (40.0 if is_switch else 28.0)
+	M.draw_text(self, f, Vector2(end_x - M.measure_text_px(value, 12), baseline), value, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
+	if is_switch:
+		var track := Rect2(face.end.x - 32.0, mid - 6.0, 24.0, 12.0)
+		M._draw_round_box(self, track, M.COL_METER if dev_free_wardrobe else M.COL_SCREEN_DIM, M.COL_LINE, 1, 5)
+		var knob_x := track.end.x - 10.0 if dev_free_wardrobe else track.position.x + 2.0
+		M._draw_round_box(self, Rect2(knob_x, mid - 4.0, 8.0, 8.0), M.COL_SCREEN, M.COL_SCREEN, 0, 3)
+	else:
+		M.draw_icon(self, Vector2(face.end.x - 20.0, mid - 6.0), "cycle", 12)
+
+
+func _draw_volume_slider(f: Font, x: float, icon: String, label: String, options: Array[Dictionary], which: String, selected: String) -> void:
+	var track := _volume_track(options)
+	var mid := roundf(track.get_center().y)
+	M.draw_icon(self, Vector2(x, mid - 6.0), icon, 12)
 	M.draw_text(self, f, Vector2(x + M.SP_16, M.text_baseline_y(track.position.y, track.size.y, 12)), label, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
-	M._draw_round_box(self, track, Color("#F1EBDD"), M.COL_RULE, 1, 7)
-	for option in options:
-		var key := prefix + String(option["id"])
-		var active := String(option["id"]) == selected
-		var r := option["rect"] as Rect2
-		var face := r
-		if active or _kstate.is_hovered(key) or _kstate.is_pressed(key):
-			face = M.draw_tinted_keycap(self, r, Color("#D6EFDA") if active else M.COL_PANEL, _kstate.is_pressed(key), _kstate.is_hovered(key))
-		var caption := String(option["label"])
-		var text_x := roundf(face.get_center().x - M.measure_text_px(caption, 12) * 0.5)
-		if active:
-			text_x += M.SP_8
-			M.draw_icon(self, Vector2(text_x - M.SP_16, roundf(face.get_center().y - 6.0)), "check", 12)
-		M.draw_text(self, f, Vector2(text_x, M.text_baseline_y(face.position.y, face.size.y, 12)), caption, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT if active else M.COL_INK_DEEP)
+	var stops := _volume_stops(options)
+	var sel_i := 0
+	var hovered := false
+	for i in options.size():
+		if String(options[i]["id"]) == selected:
+			sel_i = i
+		hovered = hovered or _kstate.is_hovered("%s_%s" % [which, String(options[i]["id"])])
+	var rail := Rect2(stops[0], mid - 2.0, stops.back() - stops[0], 4.0)
+	M._draw_round_box(self, rail.grow(1.0), M.COL_METER_TRACK, M.COL_RULE, 1, 2)
+	if sel_i > 0:
+		draw_rect(Rect2(rail.position, Vector2(stops[sel_i] - rail.position.x, rail.size.y)), M.COL_METER)
+	for i in stops.size():
+		if i != sel_i:
+			draw_rect(Rect2(stops[i] - 1.0, mid - 5.0, 2.0, 10.0), M.COL_METER if i < sel_i else M.COL_LO)
+	var dragging := _vol_drag == which
+	var knob_h := minf(track.size.y - 4.0, 20.0)
+	var knob := Rect2(stops[sel_i] - 7.0, roundf(mid - knob_h * 0.5), 14.0, knob_h)
+	M.draw_keycap(self, knob, "mint" if sel_i > 0 else "normal", dragging, hovered and not dragging)
+	var caption := String(options[sel_i]["label"])
+	var value_x := track.end.x + M.SP_8 + 2.0
+	M.draw_text(self, f, Vector2(value_x, M.text_baseline_y(track.position.y, track.size.y, 12)), caption, HORIZONTAL_ALIGNMENT_LEFT, VOLUME_VALUE_W, 12, M.COL_SCREEN_DIM if sel_i == 0 else M.COL_ACCENT_TEXT)
 
 
 func _draw_mb_key(key: String, r: Rect2, icon: String, caption: String, tone: String) -> void:

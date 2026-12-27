@@ -47,7 +47,11 @@ var is_open: bool = false
 var _visit: Variant
 var _board := VBoxContainer.new()
 var _notes := ItemList.new()
+var _board_empty: Control = null
 var _text := LineEdit.new()
+var _post_btn: MBtn = null
+var _delete_btn: MBtn = null
+var _note_can_delete: Array[bool] = []
 var _active_tab: int = 0 # 0 = inbox (default for M3 compatibility), 1 = almanac
 var _selected_id: String = ""
 var _page: int = 0
@@ -90,6 +94,23 @@ func _ready() -> void:
 	_notes.add_theme_font_override("font", M.get_body_font())
 	_notes.add_theme_font_size_override("font_size", 12)
 	_notes.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	_notes.item_selected.connect(func(_idx: int) -> void: _sync_board_buttons())
+	_notes.multi_selected.connect(func(_idx: int, _sel: bool) -> void: _sync_board_buttons())
+	_notes.empty_clicked.connect(func(_at: Vector2, _btn: int) -> void:
+		_notes.deselect_all()
+		_sync_board_buttons()
+	)
+	_notes.resized.connect(func() -> void:
+		if _board_empty != null and _board_empty.visible:
+			_board_empty.queue_redraw()
+	)
+	_board_empty = Control.new()
+	_board_empty.name = "BulletinEmptyState"
+	_board_empty.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_board_empty.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	_board_empty.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_board_empty.draw.connect(_draw_board_empty)
+	_notes.add_child(_board_empty)
 	_board.add_child(_notes)
 	var row := HBoxContainer.new()
 	_board.add_child(row)
@@ -97,11 +118,23 @@ func _ready() -> void:
 	M.style_compact_input(_text)
 	_text.max_length = 120
 	_text.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_text.text_changed.connect(func(_s: String) -> void: _sync_board_buttons())
+	_text.text_submitted.connect(func(_s: String) -> void:
+		if _post_btn != null and not _post_btn.disabled:
+			_change_note(true)
+	)
 	row.add_child(_text)
-	for label in ["贴留言","删除所选"]:
-		var btn := MBtn.new("", "", "mint" if label == "贴留言" else "normal", Vector2(78, 28), false, label)
-		btn.pressed.connect(_change_note.bind(label == "贴留言"))
+	for label in ["贴留言", "删除所选"]:
+		var is_post: bool = (label == "贴留言")
+		var btn := MBtn.new("", "", "mint" if is_post else "normal", Vector2(78, 28), false, label)
+		btn.disabled = true
+		btn.pressed.connect(_change_note.bind(is_post))
 		row.add_child(btn)
+		if is_post:
+			_post_btn = btn
+		else:
+			_delete_btn = btn
+	_sync_board_buttons()
 	visible = false
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	set_anchors_preset(Control.PRESET_FULL_RECT)
@@ -150,25 +183,92 @@ func open_bulletin(visit) -> void:
 	open_modal(2,visit)
 
 
+func _draw_board_empty() -> void:
+	if _board_empty == null or not _board_empty.visible:
+		return
+	M.draw_empty_state(
+		_board_empty,
+		Rect2(Vector2.ZERO, _board_empty.size),
+		"newspaper",
+		"还没有留言",
+		"在下方写一句贴到公告板上"
+	)
+
+
+func _can_delete_note(note: Dictionary) -> bool:
+	if _visit == null:
+		return false
+	var mode := String(_visit.mode)
+	if mode.is_empty() or mode == "HOST_HOME":
+		return true
+	var my_fp := ""
+	if _visit.k != null and _visit.k.get("harbor_identity") != null:
+		my_fp = String(_visit.k.harbor_identity.fp_id)
+	var host_fp := String(_visit.host_fp)
+	var author_fp := String(note.get("author_fp", ""))
+	return (not my_fp.is_empty()) and (my_fp == host_fp or my_fp == author_fp)
+
+
+func _sync_board_buttons() -> void:
+	if _board_empty != null:
+		_board_empty.visible = (_notes.item_count == 0)
+		if _board_empty.visible:
+			_board_empty.queue_redraw()
+	if _post_btn != null:
+		var can_post := _visit != null and _active_tab == 2 and not IsleMailboxScript.clean_note(_text.text).is_empty()
+		_post_btn.disabled = not can_post
+		_post_btn.queue_redraw()
+	if _delete_btn != null:
+		var can_del := false
+		if _visit != null and _active_tab == 2:
+			var sel := _notes.get_selected_items()
+			if not sel.is_empty():
+				var idx := int(sel[0])
+				if idx >= 0 and idx < _note_can_delete.size():
+					can_del = _note_can_delete[idx]
+		_delete_btn.disabled = not can_del
+		_delete_btn.queue_redraw()
+
+
 func _change_note(post: bool) -> void:
 	if _visit == null or _active_tab != 2:
 		return
-	var selected := _notes.get_selected_items()
-	if not post and selected.is_empty():
+	if post:
+		var cleaned := IsleMailboxScript.clean_note(_text.text)
+		if cleaned.is_empty():
+			_sync_board_buttons()
+			return
+		var res_p: Dictionary = _visit.ops.edit_note("bulletin_post", {"text": cleaned})
+		if res_p.ok:
+			_text.clear()
+			refresh_notes()
+		else:
+			_visit.toast("请检查留言内容、署名和公告栏距离")
+			_sync_board_buttons()
 		return
-	var args := {"text":IsleMailboxScript.clean_note(_text.text)} if post else {"note_id":_notes.get_item_metadata(selected[0])}
-	var res: Dictionary = _visit.ops.edit_note("bulletin_post" if post else "bulletin_delete",args)
+	var selected := _notes.get_selected_items()
+	if selected.is_empty():
+		_sync_board_buttons()
+		return
+	var sel_idx := int(selected[0])
+	if sel_idx < 0 or sel_idx >= _note_can_delete.size() or not _note_can_delete[sel_idx]:
+		_sync_board_buttons()
+		return
+	var res: Dictionary = _visit.ops.edit_note("bulletin_delete", {"note_id": _notes.get_item_metadata(sel_idx)})
 	if res.ok:
 		_text.clear()
 		refresh_notes()
 	else:
 		_visit.toast("请检查留言内容、署名和公告栏距离")
+		_sync_board_buttons()
 
 
 func refresh_notes() -> void:
-	if _visit == null:
-		return
 	_notes.clear()
+	_note_can_delete.clear()
+	if _visit == null:
+		_sync_board_buttons()
+		return
 	var notes: Array = _visit.visible_notes()
 	notes.reverse()
 	for n in notes:
@@ -176,6 +276,8 @@ func refresh_notes() -> void:
 		var idx := _notes.add_item(line)
 		_notes.set_item_metadata(idx,n.note_id)
 		_notes.set_item_tooltip(idx,line)
+		_note_can_delete.append(_can_delete_note(n))
+	_sync_board_buttons()
 
 
 func open_modal(initial_tab: int = 0, visit = null) -> void:
@@ -1106,12 +1208,13 @@ func _draw_almanac_tab(f: Font, area_r: Rect2, uncl_n: int, unrd_n: int) -> void
 	var left_w := roundf((iw - col_gap) * 0.54)
 	var right_x := ix + left_w + col_gap
 	var right_w := iw - left_w - col_gap
-	var cp := 10.0 if _is_compact else 14.0
+	var short_cards := col_h < 166.0
+	var cp := 6.0 if short_cards else (10.0 if _is_compact else 14.0)
 	var chdr_h := 14.0 if _is_compact else 16.0
-	var div_above := 6.0 if _is_compact else 8.0
-	var div_below := 9.0 if _is_compact else 13.0
-	var row_stride := 19.0 if _is_compact else 24.0
-	var row_h := 16.0 if _is_compact else 20.0
+	var div_above := 3.0 if short_cards else (6.0 if _is_compact else 8.0)
+	var div_below := 4.0 if short_cards else (9.0 if _is_compact else 13.0)
+	var row_stride := 16.0 if short_cards else (19.0 if _is_compact else 24.0)
+	var row_h := 14.0 if short_cards else (16.0 if _is_compact else 20.0)
 
 	# Left Card A: Today & Tomorrow Weather Forecast
 	var c1_h := roundf((col_h - card_gap) * 0.52)

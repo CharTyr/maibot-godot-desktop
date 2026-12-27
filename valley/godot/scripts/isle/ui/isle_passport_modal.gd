@@ -153,6 +153,9 @@ var _remote_actions_rect: Rect2 = Rect2()
 
 var _hit_rects: Dictionary = {}
 var _chip_hits: Array[Dictionary] = []
+var _info_hint_rects: Dictionary = {}
+var _hover_info_id: String = ""
+var _hover_hint_entries: Dictionary = {}
 var _kstate: M.KeycapState
 
 var _flag_cache_pixels: PackedInt32Array = PackedInt32Array()
@@ -185,20 +188,24 @@ func _ready() -> void:
 
 	_profile_btn = MBtn.new("book", "个人档案", "gold", Vector2(86, 24), false, "档案")
 	_profile_btn.pressed.connect(_on_profile_pressed)
+	_profile_btn.mouse_entered.connect(_clear_info_hover)
 	add_child(_profile_btn)
 
 	_close_btn = MBtn.new("close", "关闭", "normal", Vector2(32, 30), true, "")
 	_close_btn.pressed.connect(func() -> void: close_modal())
+	_close_btn.mouse_entered.connect(_clear_info_hover)
 	add_child(_close_btn)
 
 	_say_to_btn = MBtn.new("chat", "对这位旅人说话", "mint", Vector2(124, 30), false, "对 Ta 说话")
 	_say_to_btn.visible = false
 	_say_to_btn.pressed.connect(_on_say_to_pressed)
+	_say_to_btn.mouse_entered.connect(_clear_info_hover)
 	add_child(_say_to_btn)
 
 	_block_btn = MBtn.new("lock", "屏蔽该旅人的发言与自定义装扮", "coral", Vector2(116, 30), false, "屏蔽此人")
 	_block_btn.visible = false
 	_block_btn.pressed.connect(_on_block_toggle_pressed)
+	_block_btn.mouse_entered.connect(_clear_info_hover)
 	add_child(_block_btn)
 	_tiers.hide()
 	add_child(_tiers)
@@ -581,13 +588,13 @@ func _sync_remote_buttons() -> void:
 	_say_to_btn.disabled = blk
 	_say_to_btn.tone = "locked" if blk else "mint"
 	_say_to_btn.display_label = "对 Ta 说话"
-	_say_to_btn.tooltip_text = "已屏蔽该旅人" if blk else "对这位旅人说话"
+	_say_to_btn.hover_label = "已屏蔽该旅人" if blk else "对这位旅人说话"
 	_say_to_btn.queue_redraw()
 	_block_btn.disabled = false
 	_block_btn.icon_name = "unlock" if blk else "lock"
 	_block_btn.tone = "normal" if blk else "coral"
 	_block_btn.display_label = "取消屏蔽" if blk else "屏蔽此人"
-	_block_btn.tooltip_text = "恢复展示该旅人的发言与自定义装扮" if blk else "屏蔽该旅人的发言与自定义装扮"
+	_block_btn.hover_label = "恢复展示该旅人的发言与自定义装扮" if blk else "屏蔽该旅人的发言与自定义装扮"
 	_block_btn.queue_redraw()
 
 
@@ -721,6 +728,9 @@ func close_modal() -> void:
 	_teardown_voxel_portrait_stage()
 	_hit_rects.clear()
 	_chip_hits.clear()
+	_info_hint_rects.clear()
+	_hover_hint_entries.clear()
+	_hover_info_id = ""
 	if _kstate != null:
 		_kstate.reset(self)
 	IsleMotionScript.animate_modal_close(self, func() -> void:
@@ -1069,12 +1079,80 @@ func _compute_layout() -> void:
 	_layout_vp_size = vs
 
 
+func _clear_info_hover() -> void:
+	if not _hover_info_id.is_empty():
+		_hover_info_id = ""
+		queue_redraw()
+
+
+static func _pick_fit(candidates: Array[String], max_px: float) -> String:
+	for c in candidates:
+		if c.is_empty() or M.measure_text_px(c, 12) <= max_px:
+			return c
+	return candidates[candidates.size() - 1] if not candidates.is_empty() else ""
+
+
+static func _format_date_variants(arr_raw: String) -> Dictionary:
+	var clean := arr_raw.strip_edges()
+	var parts := clean.replace(".", "-").replace("/", "-").split("-", false)
+	if parts.size() >= 3:
+		var y_full := parts[0]
+		var y_short := y_full.right(2) if y_full.length() >= 2 else y_full
+		var mm := parts[1]
+		var dd := parts[2]
+		return {
+			"dot_full": "%s.%s.%s" % [y_full, mm, dd],
+			"dot_short": "%s.%s.%s" % [y_short, mm, dd],
+			"md": "%s/%s" % [mm, dd],
+		}
+	var fallback := clean.replace("-", ".")
+	return {"dot_full": fallback, "dot_short": fallback, "md": fallback}
+
+
+func _update_info_hover(event: InputEvent) -> void:
+	var next_id := ""
+	var is_touch_emu := (event.device == InputEvent.DEVICE_ID_EMULATION)
+	if event is InputEventMouseMotion:
+		var mm := event as InputEventMouseMotion
+		if not (is_touch_emu and (mm.button_mask & MOUSE_BUTTON_MASK_LEFT) == 0):
+			for k in _info_hint_rects.keys():
+				var r: Rect2 = _info_hint_rects[k] as Rect2
+				if r.has_area() and r.has_point(mm.position):
+					next_id = String(k)
+					break
+	elif event is InputEventMouseButton:
+		var mb := event as InputEventMouseButton
+		if mb.button_index == MOUSE_BUTTON_LEFT:
+			if not is_touch_emu:
+				for k in _info_hint_rects.keys():
+					var r: Rect2 = _info_hint_rects[k] as Rect2
+					if r.has_area() and r.has_point(mb.position):
+						next_id = String(k)
+						break
+		else:
+			return
+	else:
+		return
+	if next_id != _hover_info_id:
+		_hover_info_id = next_id
+		queue_redraw()
+
+
 func _rebuild_interactive_hits() -> void:
 	_hit_rects.clear()
 	_chip_hits.clear()
+	_info_hint_rects.clear()
 	if not _remote_peer_mode:
 		_hit_rects["title_plaque"] = _title_plaque_rect
 	_hit_rects["portrait_pose"] = _portrait_rect
+	if _island_tag_rect.has_area():
+		_info_hint_rects["island_tag"] = _island_tag_rect
+	if _arrival_pill_rect.has_area():
+		_info_hint_rects["arrival_pill"] = _arrival_pill_rect
+	if not _remote_peer_mode and not _word_tray_open:
+		for i in range(_info_card_rects.size()):
+			if _info_card_rects[i].has_area():
+				_info_hint_rects["visa_%d" % i] = _info_card_rects[i]
 	if not _remote_peer_mode and _word_tray_open and nook_miles != null and _word_list_rects.size() >= 2:
 		var m := _word_chip_metrics()
 		var step := m.x + m.y
@@ -1205,6 +1283,7 @@ func _gui_input(event: InputEvent) -> void:
 
 	if _kstate != null:
 		_kstate.update(self, event, _hit_rects)
+	_update_info_hover(event)
 	IsleScrollbarDragScript.apply_cursor(self, [_pref_scrollbar, _suff_scrollbar])
 
 	if event is InputEventPanGesture:
@@ -1349,7 +1428,7 @@ func _get_life_mark_visa_summary() -> Dictionary:
 		return _cached_life_visa
 	_life_visa_dirty = false
 	if nook_miles == null:
-		_cached_life_visa = {"title": "安家首印", "sub": "生活手帐已开启", "icon": "nook_stamp", "stamped": true}
+		_cached_life_visa = {"title": "安家首印", "sub": "生活手帐已开启", "icon": "nook_stamp", "stamped": true, "claimed_count": 0, "words_count": 2}
 		return _cached_life_visa
 	var total_claimed := 0
 	var featured_name := ""
@@ -1370,13 +1449,18 @@ func _get_life_mark_visa_summary() -> Dictionary:
 			"sub": "已集%d印·%d词" % [total_claimed, words_n],
 			"icon": featured_icon,
 			"stamped": true,
+			"claimed_count": total_claimed,
+			"words_count": words_n,
 		}
 		return _cached_life_visa
+	var eff_words := maxi(2, words_n)
 	_cached_life_visa = {
 		"title": "初抵家园",
-		"sub": "已备 %d 枚称号词" % maxi(2, words_n),
+		"sub": "已备 %d 枚称号词" % eff_words,
 		"icon": "wax_seal",
 		"stamped": false,
+		"claimed_count": 0,
+		"words_count": eff_words,
 	}
 	return _cached_life_visa
 
@@ -1421,6 +1505,7 @@ func _draw() -> void:
 		return
 	var is_large := (_tier == M.TIER_DESKTOP and size.x >= 760.0 and size.y >= 460.0)
 	var ct := get_cover_theme()
+	_hover_hint_entries.clear()
 
 	# 1. Backdrop & Biome-Tailored Leather Passport Cover (Lake Forest Green vs Island Harbor Navy)
 	draw_rect(Rect2(Vector2.ZERO, size), M.COL_BACKDROP, true)
@@ -1434,6 +1519,27 @@ func _draw() -> void:
 
 	# 4. Right Page: Hero Resident Name & Interactive Gold-Foil Title Plaque + Visa Stamps OR Direct Word Selector
 	_draw_right_title_and_visas(f, is_large, ct)
+
+	# 5. Topmost Shared Hover-Hint Box for Stamp Cards & Shortened/Truncated Pills
+	_draw_active_hover_hint()
+
+
+func _draw_active_hover_hint() -> void:
+	if _dragging_portrait:
+		return
+	if not _hover_info_id.is_empty() and _hover_hint_entries.has(_hover_info_id):
+		var entry: Dictionary = _hover_hint_entries[_hover_info_id] as Dictionary
+		var lbl := String(entry.get("text", ""))
+		var anchor: Rect2 = entry.get("rect", Rect2()) as Rect2
+		if not lbl.is_empty() and anchor.has_area():
+			M.draw_key_hint(self, anchor, lbl)
+			return
+	if _kstate != null and not _kstate.hover_id.is_empty() and _hover_hint_entries.has(_kstate.hover_id):
+		var entry2: Dictionary = _hover_hint_entries[_kstate.hover_id] as Dictionary
+		var lbl2 := String(entry2.get("text", ""))
+		var anchor2: Rect2 = entry2.get("rect", Rect2()) as Rect2
+		if not lbl2.is_empty() and anchor2.has_area():
+			M.draw_key_hint(self, anchor2, lbl2)
 
 
 func _draw_leather_passport_cover(f: Font, is_large: bool, ct: Dictionary) -> void:
@@ -1711,7 +1817,6 @@ func _draw_left_identity_page(f: Font, is_large: bool, ct: Dictionary) -> void:
 	M.draw_text(self, f, Vector2(p_r.position.x, M.text_baseline_y(p_r.position.y, 16.0, 12)), p_lbl, HORIZONTAL_ALIGNMENT_CENTER, p_w, 12, M.COL_INK_DEEP)
 
 	# 3. Woven 16x16 Island Flag & Homeland Plaque (_island_tag_rect)
-	M.draw_cozy_card(self, _island_tag_rect, Color("#F7F2E3"), Color("#CFC4AC"), Color("#E3DAC6"), 3.0)
 	var flag_sz := 32.0 if _island_tag_rect.size.y >= 40.0 else 16.0
 	var flag_box := Rect2(
 		roundf(_island_tag_rect.position.x + 7.0),
@@ -1719,9 +1824,22 @@ func _draw_left_identity_page(f: Font, is_large: bool, ct: Dictionary) -> void:
 		flag_sz + 4.0,
 		flag_sz + 4.0
 	)
-	M._draw_round_box(self, flag_box, Color("#FFFDF7"), Color("#B99B58"), 1, 4)
 	var is_lake := (String(ct["id"]) == "lake")
 	var biome_s := "湖区" if is_lake else "海岛"
+	var ftx_pre := roundf(flag_box.end.x + 8.0)
+	var ftw_pre := maxf(24.0, _island_tag_rect.end.x - ftx_pre - 6.0)
+	var island_has_hint := false
+	if _remote_peer_mode:
+		var r_home_pre := String(_remote_peer_info.get("home_name", "远方家园"))
+		island_has_hint = (M.measure_text_px(r_home_pre, 12) > ftw_pre)
+	else:
+		var i_name_pre := onboarding.island_name if onboarding != null else "麦麦谷"
+		var hemi_pre := "南半球" if (onboarding != null and onboarding.hemisphere == "south") else "北半球"
+		island_has_hint = (M.measure_text_px(i_name_pre, 12) > ftw_pre) or (M.measure_text_px("%s·%s" % [biome_s, hemi_pre], 12) > ftw_pre)
+	var island_hov := (_hover_info_id == "island_tag" and island_has_hint)
+	var island_bd := Color("#B8964E") if island_hov else Color("#CFC4AC")
+	M.draw_cozy_card(self, _island_tag_rect, Color("#F7F2E3"), island_bd, Color("#E3DAC6"), 3.0)
+	M._draw_round_box(self, flag_box, Color("#FFFDF7"), Color("#B99B58"), 1, 4)
 	if _remote_peer_mode:
 		var rc_center := flag_box.position + flag_box.size * 0.5
 		_draw_pixel_stamp_disc(rc_center, int(floorf(flag_sz * 0.44)), ct["studio_bg"] as Color, ct["biome_ink"] as Color, false)
@@ -1734,29 +1852,55 @@ func _draw_left_identity_page(f: Font, is_large: bool, ct: Dictionary) -> void:
 		var ftw_r := maxf(24.0, _island_tag_rect.end.x - ftx_r - 6.0)
 		var rr1_y := _island_tag_rect.position.y + (4.0 if _island_tag_rect.size.y < 48.0 else 6.0)
 		var rr2_y := _island_tag_rect.end.y - (19.0 if _island_tag_rect.size.y < 48.0 else 22.0)
-		M.draw_text(self, f, Vector2(ftx_r, M.text_baseline_y(rr1_y, 16.0, 12)), M.fit_text_px(r_home, ftw_r, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
+		var r_home_fit := M.fit_text_px(r_home, ftw_r, 12)
+		M.draw_text(self, f, Vector2(ftx_r, M.text_baseline_y(rr1_y, 16.0, 12)), r_home_fit, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
 		M.draw_text(self, f, Vector2(ftx_r, M.text_baseline_y(rr2_y, 15.0, 12)), M.fit_text_px("%s家园" % biome_s, ftw_r, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, ct["biome_ink"] as Color)
+		if r_home_fit != r_home:
+			_hover_hint_entries["island_tag"] = {"rect": _island_tag_rect, "text": "%s · %s家园" % [r_home, biome_s]}
 
 		# 4. Short Public Imprint Capsule Pill (last 6 chars of fp_id)
 		var fp_s := _short_fp_suffix(String(_remote_peer_info.get("fp_id", "")))
-		M.draw_badge_pill(self, _arrival_pill_rect, "wax_seal", "印记 · %s" % fp_s, Color("#F5EFE0"), Color("#D2C7B0"), M.COL_SCREEN_DIM)
+		var full_fp := "印记 · %s" % fp_s
+		var shown_fp := _pick_fit([full_fp, "印记:%s" % fp_s, fp_s], maxf(24.0, _arrival_pill_rect.size.x - 32.0))
+		M.draw_badge_pill(self, _arrival_pill_rect, "wax_seal", shown_fp, Color("#F5EFE0"), Color("#D2C7B0"), M.COL_SCREEN_DIM)
+		if shown_fp != full_fp:
+			_hover_hint_entries["arrival_pill"] = {"rect": _arrival_pill_rect, "text": full_fp}
 	else:
 		var flag_tex := _get_flag_texture()
 		if flag_tex != null:
 			draw_texture_rect(flag_tex, Rect2(flag_box.position.x + 2.0, flag_box.position.y + 2.0, flag_sz, flag_sz), false)
 
 		var i_name := onboarding.island_name if onboarding != null else "麦麦谷"
-		var hemi_s := "南半球" if (onboarding != null and onboarding.hemisphere == "south") else "北半球"
+		var is_south := (onboarding != null and onboarding.hemisphere == "south")
+		var hemi_s := "南半球" if is_south else "北半球"
+		var hemi_short := "南" if is_south else "北"
 		var ftx := roundf(flag_box.end.x + 8.0)
 		var ftw := maxf(24.0, _island_tag_rect.end.x - ftx - 6.0)
 		var r1_y := _island_tag_rect.position.y + (4.0 if _island_tag_rect.size.y < 48.0 else 6.0)
 		var r2_y := _island_tag_rect.end.y - (19.0 if _island_tag_rect.size.y < 48.0 else 22.0)
-		M.draw_text(self, f, Vector2(ftx, M.text_baseline_y(r1_y, 16.0, 12)), M.fit_text_px(i_name, ftw, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
-		M.draw_text(self, f, Vector2(ftx, M.text_baseline_y(r2_y, 15.0, 12)), M.fit_text_px("%s·%s" % [biome_s, hemi_s], ftw, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, ct["biome_ink"] as Color)
+		var name_fit := M.fit_text_px(i_name, ftw, 12)
+		var full_sub := "%s·%s" % [biome_s, hemi_s]
+		var shown_sub := _pick_fit([full_sub, "%s·%s" % [biome_s, hemi_short], biome_s], ftw)
+		M.draw_text(self, f, Vector2(ftx, M.text_baseline_y(r1_y, 16.0, 12)), name_fit, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
+		M.draw_text(self, f, Vector2(ftx, M.text_baseline_y(r2_y, 15.0, 12)), M.fit_text_px(shown_sub, ftw, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, ct["biome_ink"] as Color)
+		if shown_sub != full_sub or name_fit != i_name:
+			_hover_hint_entries["island_tag"] = {"rect": _island_tag_rect, "text": "%s · %s" % [i_name, full_sub]}
 
 		# 4. Clean Arrival Date Capsule Pill (_arrival_pill_rect — zero co-living partner box, zero 2D faces!)
 		var arr_s := onboarding.arrival_date if onboarding != null else "2026-12-17"
-		M.draw_badge_pill(self, _arrival_pill_rect, "ticket", "%s 抵达" % arr_s, Color("#F5EFE0"), Color("#D2C7B0"), M.COL_SCREEN_DIM)
+		var dv := _format_date_variants(arr_s)
+		var full_arr := "%s 抵达" % arr_s
+		var arr_avail := maxf(24.0, _arrival_pill_rect.size.x - 32.0)
+		var shown_arr := _pick_fit([
+			full_arr,
+			"%s 抵达" % String(dv["dot_short"]),
+			"%s 抵" % String(dv["dot_short"]),
+			"%s 抵" % String(dv["md"]),
+		], arr_avail)
+		var arr_hov := (_hover_info_id == "arrival_pill" and shown_arr != full_arr)
+		M.draw_badge_pill(self, _arrival_pill_rect, "ticket", shown_arr, Color("#F5EFE0"), Color("#B8964E") if arr_hov else Color("#D2C7B0"), M.COL_SCREEN_DIM)
+		if shown_arr != full_arr:
+			_hover_hint_entries["arrival_pill"] = {"rect": _arrival_pill_rect, "text": full_arr}
 
 
 func _draw_right_title_and_visas(f: Font, is_large: bool, ct: Dictionary) -> void:
@@ -1776,7 +1920,8 @@ func _draw_right_title_and_visas(f: Font, is_large: bool, ct: Dictionary) -> voi
 
 	var allow_s := "%s G·%s 印记" % [bells_s, miles_s]
 	var allow_max_w := _hero_card_rect.size.x * 0.58
-	var clean_allow := M.fit_text_px(allow_s, allow_max_w, 12)
+	var allow_pick := _pick_fit([allow_s, "%sG·%s印" % [bells_s, miles_s]], allow_max_w)
+	var clean_allow := M.fit_text_px(allow_pick, allow_max_w, 12)
 	var allow_w := M.measure_text_px(clean_allow, 12) + 16.0
 	var allow_x := roundf(_hero_card_rect.end.x - h_pad - allow_w)
 	var coin_ic := M.get_duotone_icon("coin", 12, false)
@@ -1830,7 +1975,7 @@ func _draw_right_title_and_visas(f: Font, is_large: bool, ct: Dictionary) -> voi
 
 	var cue_s := "完成" if _word_tray_open else "更换称号"
 	if _is_compact and not _word_tray_open:
-		cue_s = "选词"
+		cue_s = "更改"
 	var cue_w := M.measure_text_px(cue_s, 12) + 14.0
 	var cue_r := Rect2(roundf(plq_r.end.x - cue_w - 6.0), roundf(plq_r.position.y + (plq_r.size.y - 16.0) * 0.5), cue_w, 16.0)
 	M._draw_round_box(self, cue_r, Color("#E3F5E8") if _word_tray_open else Color("#F3E3B3"), Color("#529668") if _word_tray_open else Color("#C49D46"), 1, 4)
@@ -1842,17 +1987,20 @@ func _draw_right_title_and_visas(f: Font, is_large: bool, ct: Dictionary) -> voi
 		draw_texture(sp_ic, Vector2(tx_plq, roundf(plq_r.position.y + (plq_r.size.y - 12.0) * 0.5)))
 		tx_plq += 16.0
 	var title_avail := maxf(36.0, cue_r.position.x - tx_plq - 6.0)
+	var title_fit := M.fit_text_px(title_s, title_avail, 12)
 	M.draw_text(
 		self,
 		f,
 		Vector2(tx_plq, M.text_baseline_y(plq_r.position.y, plq_r.size.y, 12)),
-		M.fit_text_px(title_s, title_avail, 12),
+		title_fit,
 		HORIZONTAL_ALIGNMENT_LEFT,
 		-1,
 		12,
 		M.COL_INK_DEEP,
 		true
 	)
+	if title_fit != title_s:
+		_hover_hint_entries["title_plaque"] = {"rect": plq_r, "text": title_s}
 
 	# 2. Full-Height Right Page Body: Either 2x2 Hand-Stamped Visas OR 2-Column Direct Word Picker
 	if _word_tray_open:
@@ -1977,8 +2125,9 @@ func _draw_remote_peer_right_page(f: Font, is_large: bool, ct: Dictionary) -> vo
 	var otw := maxf(24.0, imp_r.position.x - otx - 6.0)
 	var oy1 := org_r.position.y + (5.0 if org_r.size.y < 50.0 else 9.0)
 	var oy2 := org_r.end.y - (20.0 if org_r.size.y < 50.0 else 23.0)
-	M.draw_text(self, f, Vector2(otx, M.text_baseline_y(oy1, 15.0, 12)), M.fit_text_px("来自 %s" % r_home, otw, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
-	var stamp_sub := "湖区栈桥签发" if is_lake else "海岛港口签发"
+	var from_s := _pick_fit(["来自 %s" % r_home, r_home], otw)
+	M.draw_text(self, f, Vector2(otx, M.text_baseline_y(oy1, 15.0, 12)), M.fit_text_px(from_s, otw, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
+	var stamp_sub := _pick_fit(["湖区栈桥签发" if is_lake else "海岛港口签发", "湖区签发" if is_lake else "海岛签发"], otw)
 	M.draw_text(self, f, Vector2(otx, M.text_baseline_y(oy2, 15.0, 12)), M.fit_text_px(stamp_sub, otw, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, ink)
 
 	# 3. Nearby Heard Dialogue Card (_remote_heard_card_rect)
@@ -2046,7 +2195,10 @@ func _draw_remote_peer_right_page(f: Font, is_large: bool, ct: Dictionary) -> vo
 func _draw_visa_stamps_grid(f: Font, is_large: bool, ct: Dictionary) -> void:
 	var is_lake := (String(ct["id"]) == "lake")
 	var arr_raw := onboarding.arrival_date if onboarding != null else "2026-12-17"
-	var arr_dot := arr_raw.replace("-", ".")
+	var dv := _format_date_variants(arr_raw)
+	var arr_dot := String(dv["dot_full"])
+	var arr_short_dot := String(dv["dot_short"])
+	var arr_md := String(dv["md"])
 	var fruit_id := onboarding.native_fruit if onboarding != null else "fruit_apple"
 	var fruit_s := db.get_item_name(fruit_id) if (db != null and onboarding != null) else "苹果"
 	var fruit_thumb: Texture2D = null
@@ -2057,6 +2209,24 @@ func _draw_visa_stamps_grid(f: Font, is_large: bool, ct: Dictionary) -> void:
 	var hemi_s := "南半球" if (onboarding != null and onboarding.hemisphere == "south") else "北半球"
 	var season_d := _get_season_info()
 	var life_d := _get_life_mark_visa_summary()
+	var claimed_n := int(life_d.get("claimed_count", 0))
+	var words_n := int(life_d.get("words_count", 2))
+	var port_sub_full := String(ct["port_sub"])
+	var season_main_full := "%s·%s" % [hemi_s, String(season_d["name"])]
+	var season_sub_full := "湖畔岁时观测" if is_lake else "海风岁时观测"
+	var life_title_full := String(life_d["title"])
+	var life_sub_full := String(life_d["sub"])
+
+	var life_main_cands: Array[String] = [life_title_full]
+	var life_sub_cands: Array[String] = [life_sub_full]
+	if claimed_n > 0:
+		life_main_cands.append("已集%d印" % claimed_n)
+		life_main_cands.append("%d 印" % claimed_n)
+		life_sub_cands.append("集%d印·%d词" % [claimed_n, words_n])
+		life_sub_cands.append("%d印·%d词" % [claimed_n, words_n])
+	else:
+		life_sub_cands.append("称号词 %d 枚" % words_n)
+		life_sub_cands.append("已备 %d 词" % words_n)
 
 	var visas: Array[Dictionary] = [
 		{
@@ -2066,8 +2236,9 @@ func _draw_visa_stamps_grid(f: Font, is_large: bool, ct: Dictionary) -> void:
 			"icon": String(ct["port_icon"]),
 			"thumb": null,
 			"tag": "初抵签证",
-			"main": arr_dot,
-			"sub": String(ct["port_sub"]),
+			"main_cands": [arr_dot, arr_short_dot, arr_md],
+			"sub_cands": [port_sub_full, "湖区核发" if is_lake else "海岛核发"],
+			"hint": "初抵签证：%s · %s" % [arr_dot, port_sub_full],
 		},
 		{
 			"shape": "postal",
@@ -2076,8 +2247,9 @@ func _draw_visa_stamps_grid(f: Font, is_large: bool, ct: Dictionary) -> void:
 			"icon": "apple",
 			"thumb": fruit_thumb,
 			"tag": "故土特产",
-			"main": fruit_s,
-			"sub": "%s原生风物" % biome_s,
+			"main_cands": [fruit_s],
+			"sub_cands": ["%s原生风物" % biome_s, "%s特产" % biome_s],
+			"hint": "故土特产：%s · %s原生风物" % [fruit_s, biome_s],
 		},
 		{
 			"shape": "crest",
@@ -2086,8 +2258,9 @@ func _draw_visa_stamps_grid(f: Font, is_large: bool, ct: Dictionary) -> void:
 			"icon": String(season_d["icon"]),
 			"thumb": null,
 			"tag": "水土时令",
-			"main": "%s·%s" % [hemi_s, String(season_d["name"])],
-			"sub": "湖畔岁时观测" if is_lake else "海风岁时观测",
+			"main_cands": [season_main_full, hemi_s],
+			"sub_cands": [season_sub_full, "岁时观测"],
+			"hint": "水土时令：%s · %s" % [season_main_full, season_sub_full],
 		},
 		{
 			"shape": "seal",
@@ -2096,8 +2269,9 @@ func _draw_visa_stamps_grid(f: Font, is_large: bool, ct: Dictionary) -> void:
 			"icon": String(life_d["icon"]),
 			"thumb": null,
 			"tag": "生活足迹",
-			"main": String(life_d["title"]),
-			"sub": String(life_d["sub"]),
+			"main_cands": life_main_cands,
+			"sub_cands": life_sub_cands,
+			"hint": "生活足迹：%s · %s" % [life_title_full, life_sub_full],
 		},
 	]
 
@@ -2106,15 +2280,18 @@ func _draw_visa_stamps_grid(f: Font, is_large: bool, ct: Dictionary) -> void:
 		var vd := visas[i]
 		var ink: Color = vd["ink"] as Color
 		var wash: Color = vd["wash"] as Color
-		var bd := ink.lerp(Color("#D5CAB4"), 0.58)
+		var card_hov := (_hover_info_id == "visa_%d" % i)
+		var bd := ink.lerp(Color("#D5CAB4"), 0.25 if card_hov else 0.58)
+		_hover_hint_entries["visa_%d" % i] = {"rect": cr, "text": String(vd["hint"])}
 
 		M._draw_round_box(self, cr, wash, bd, 1, 6)
 		var in_bd := Color(ink.r, ink.g, ink.b, 0.22)
 		draw_rect(Rect2(cr.position.x + 6.0, cr.position.y + 3.0, cr.size.x - 12.0, 1.0), in_bd, true)
 		draw_rect(Rect2(cr.position.x + 6.0, cr.end.y - 4.0, cr.size.x - 12.0, 1.0), in_bd, true)
 
-		var med_sz := 36.0 if _is_compact else (46.0 if is_large else 40.0)
-		var pad_x := 8.0 if _is_compact else (12.0 if is_large else 10.0)
+		var narrow_card := (cr.size.x < 126.0)
+		var med_sz := 34.0 if narrow_card else (36.0 if _is_compact else (46.0 if is_large else 40.0))
+		var pad_x := 6.0 if narrow_card else (8.0 if _is_compact else (12.0 if is_large else 10.0))
 		var med_r := Rect2(
 			roundf(cr.position.x + pad_x),
 			roundf(cr.position.y + (cr.size.y - med_sz) * 0.5),
@@ -2138,7 +2315,8 @@ func _draw_visa_stamps_grid(f: Font, is_large: bool, ct: Dictionary) -> void:
 
 		var th: Texture2D = vd["thumb"] as Texture2D
 		if th != null:
-			M.draw_pixel_thumb(self, th, med_r.grow(-3.0))
+			var th_inset := -2.0 if med_sz <= 36.0 else -3.0
+			M.draw_pixel_thumb(self, th, med_r.grow(th_inset))
 		else:
 			var want_ic_sz := 24 if med_sz >= 38.0 else 12
 			var ic := M.get_duotone_icon(String(vd["icon"]), want_ic_sz, false)
@@ -2146,13 +2324,29 @@ func _draw_visa_stamps_grid(f: Font, is_large: bool, ct: Dictionary) -> void:
 				var isz := ic.get_size()
 				draw_texture(ic, Vector2(roundf(mc.x - isz.x * 0.5), roundf(mc.y - isz.y * 0.5)))
 
-		var tx := roundf(med_r.end.x + (6.0 if _is_compact else 10.0))
+		var tx := roundf(med_r.end.x + (5.0 if narrow_card else (6.0 if _is_compact else 10.0)))
 		var tw := maxf(24.0, cr.end.x - tx - (5.0 if _is_compact else 8.0))
-		var block_h := 50.0 if not is_large else 56.0
-		var y0 := roundf(cr.position.y + (cr.size.y - block_h) * 0.5)
-		M.draw_text(self, f, Vector2(tx, M.text_baseline_y(y0, 14.0, 12)), M.fit_text_px(String(vd["tag"]), tw, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, ink)
-		M.draw_text(self, f, Vector2(tx, M.text_baseline_y(y0 + (17.0 if not is_large else 19.0), 16.0, 12)), M.fit_text_px(String(vd["main"]), tw, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
-		M.draw_text(self, f, Vector2(tx, M.text_baseline_y(y0 + (35.0 if not is_large else 39.0), 14.0, 12)), M.fit_text_px(String(vd["sub"]), tw, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+		var compact_two_line := (tw < 80.0 or cr.size.y < 54.0)
+		var main_cands: Array[String] = []
+		for mc_s in (vd["main_cands"] as Array):
+			main_cands.append(String(mc_s))
+		var shown_main := _pick_fit(main_cands, tw)
+
+		if compact_two_line:
+			var block_h2 := 34.0
+			var y0_2 := roundf(cr.position.y + (cr.size.y - block_h2) * 0.5)
+			M.draw_text(self, f, Vector2(tx, M.text_baseline_y(y0_2, 14.0, 12)), M.fit_text_px(String(vd["tag"]), tw, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, ink)
+			M.draw_text(self, f, Vector2(tx, M.text_baseline_y(y0_2 + 18.0, 16.0, 12)), M.fit_text_px(shown_main, tw, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
+		else:
+			var sub_cands: Array[String] = []
+			for sc_s in (vd["sub_cands"] as Array):
+				sub_cands.append(String(sc_s))
+			var shown_sub := _pick_fit(sub_cands, tw)
+			var block_h := 50.0 if not is_large else 56.0
+			var y0 := roundf(cr.position.y + (cr.size.y - block_h) * 0.5)
+			M.draw_text(self, f, Vector2(tx, M.text_baseline_y(y0, 14.0, 12)), M.fit_text_px(String(vd["tag"]), tw, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, ink)
+			M.draw_text(self, f, Vector2(tx, M.text_baseline_y(y0 + (17.0 if not is_large else 19.0), 16.0, 12)), M.fit_text_px(shown_main, tw, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
+			M.draw_text(self, f, Vector2(tx, M.text_baseline_y(y0 + (35.0 if not is_large else 39.0), 14.0, 12)), M.fit_text_px(shown_sub, tw, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
 
 
 func _draw_word_picker_tray(f: Font, _is_large: bool, ct: Dictionary) -> void:
@@ -2205,14 +2399,17 @@ func _draw_word_picker_tray(f: Font, _is_large: bool, ct: Dictionary) -> void:
 			M.draw_stamp_pip(self, Vector2(dr.position.x + 6.0, roundf(dr.position.y + (dr.size.y - 8.0) * 0.5)), true, M.COL_ON)
 		var wx := dr.position.x + (18.0 if active else 8.0)
 		var ww := maxf(16.0, dr.end.x - wx - 6.0)
+		var word_fit := M.fit_text_px(word, ww, 12)
 		M.draw_text(
 			self,
 			f,
 			Vector2(wx, M.text_baseline_y(dr.position.y, dr.size.y, 12)),
-			M.fit_text_px(word, ww, 12),
+			word_fit,
 			HORIZONTAL_ALIGNMENT_LEFT,
 			-1,
 			12,
 			Color("#1E4B2E") if active else M.COL_INK_DEEP,
 			active
 		)
+		if word_fit != word:
+			_hover_hint_entries[hid] = {"rect": dr, "text": word}

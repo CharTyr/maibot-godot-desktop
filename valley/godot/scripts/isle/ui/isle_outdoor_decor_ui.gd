@@ -39,7 +39,6 @@ const SHELF_TABS: Array[Dictionary] = [
 	{"id": "fence", "label": "营造", "icon": "hammer"},
 	{"id": "plants", "label": "植物·生态", "icon": "leaf"},
 ]
-const LIGHT_ICONS: Array[String] = ["dawn", "sun", "dusk", "moon"]
 const COMPASS_8_ZH: Array[String] = ["朝南", "朝东南", "朝东", "朝东北", "朝北", "朝西北", "朝西", "朝西南"]
 const RMB_DRAG_THRESHOLD_PX: float = 6.0
 const MAX_UNDO: int = 64
@@ -122,7 +121,7 @@ var _has_ghost_aabb: bool = false
 
 # Layout hitboxes
 var _tr_rect: Rect2 = Rect2()
-var _light_rects: Array[Rect2] = []
+var _light_rect := Rect2()
 var _undo_btn_r: Rect2 = Rect2()
 var _top_close_r: Rect2 = Rect2()
 
@@ -1077,21 +1076,17 @@ func _compute_layout() -> void:
 	var is_large := (_tier == M.TIER_DESKTOP and vs.x >= 860.0 and vs.y >= 520.0)
 	var m := 8.0 if not is_large else 16.0
 
-	# 1. Top-Right All-Icon Lighting Strip [dawn][sun][dusk][moon] | [undo] [check 完成]
+	# 1. Top-Right Lighting Preview | [undo] [check 完成]
 	var k_h := 22.0 if not is_large else 28.0
 	var top_h := k_h + (8.0 if not is_large else 12.0)
 	var ky := m + (4.0 if not is_large else 6.0)
-	var l_sz := 22.0 if not is_large else 28.0
+	var light_w := 80.0 if not is_large else 92.0
 	var undo_w := 24.0 if not is_large else 32.0
 	var done_w := 62.0 if not is_large else 68.0
-	var tr_w := 12.0 + l_sz * 4.0 + 3.0 * 3.0 + 11.0 + undo_w * 2 + 12.0 + done_w * 2 + 84.0
+	var tr_w := 12.0 + light_w + 10.0 + undo_w * 2 + 12.0 + done_w * 2 + 84.0
 	_tr_rect = Rect2(roundf(vs.x - m - tr_w), roundf(m), tr_w, top_h)
-	_light_rects.clear()
-	var lx := _tr_rect.position.x + 6.0
-	for _i in range(4):
-		_light_rects.append(Rect2(lx, ky, l_sz, k_h))
-		lx += l_sz + 3.0
-	lx += 8.0
+	_light_rect = Rect2(_tr_rect.position.x + 6.0, ky, light_w, k_h)
+	var lx := _light_rect.end.x + 10.0
 	_undo_btn_r = Rect2(lx, ky, undo_w, k_h)
 	_redo_btn_r = Rect2(_undo_btn_r.end.x + 3, ky, undo_w, k_h)
 	_lock_btn_r = Rect2(_redo_btn_r.end.x + 3, ky, done_w, k_h)
@@ -1191,8 +1186,7 @@ func _collect_hit_rects() -> Dictionary:
 		"undo": _undo_btn_r,
 		"close": _top_close_r,
 	}
-	for li in range(_light_rects.size()):
-		hits["light_%d" % li] = _light_rects[li]
+	hits["light"] = _light_rect
 	for ti in range(_shelf_tab_rects.size()):
 		hits["stab_%d" % ti] = _shelf_tab_rects[ti]
 	for ci in range(_shelf_card_rects.size()):
@@ -1342,12 +1336,11 @@ func _gui_input(event: InputEvent) -> void:
 			_toggle_lock(); accept_event(); return
 		if _undo_btn_r.has_point(mp):
 			_trigger_undo(); accept_event(); return
-		for li in range(_light_rects.size()):
-			if _light_rects[li].has_point(mp):
-				_light_preview_idx = -1 if _light_preview_idx == li else li
-				lighting_preview_requested.emit(_light_preview_idx)
-				ValleyPocketUiTheme.play_sfx("tab", self)
-				queue_redraw(); accept_event(); return
+		if _light_rect.has_point(mp):
+			_light_preview_idx = M.next_light_preview(_light_preview_idx)
+			lighting_preview_requested.emit(_light_preview_idx)
+			ValleyPocketUiTheme.play_sfx("tab", self)
+			queue_redraw(); accept_event(); return
 		# 2. Floating 3-Key Action Capsule
 		if _capsule_rect.has_area() and _capsule_rect.has_point(mp):
 			if _cap_place_r.has_point(mp):
@@ -1622,12 +1615,9 @@ func _draw() -> void:
 		M._draw_round_box(self, pr, pill_bg, pill_bd, 2, 10, M.COL_FLOAT_SHADOW, Vector2(0.0, 2.0), 4)
 		M.draw_text(self, f, Vector2(pr.position.x + 14.0, M.text_baseline_y(pr.position.y, pr.size.y, 12)), clean_pill, HORIZONTAL_ALIGNMENT_CENTER, pr.size.x - 28.0, 12, M.COL_INK_DEEP if _cand_ok else M.COL_DANGER)
 
-	# 4. Top-Right All-Icon 4-Time Visual Light Preview + Hairline + Undo + Done Strip
+	# 4. Top-Right Lighting Preview + Hairline + Undo + Done Strip
 	M.draw_chassis(self, _tr_rect, true, M.COL_PANEL)
-	for li in range(4):
-		var act_l := (_light_preview_idx == li)
-		var lk := "light_%d" % li
-		M.draw_icon_keycap(self, _light_rects[li], LIGHT_ICONS[li], "", "mint" if act_l else "normal", _kstate.is_pressed(lk), _kstate.is_hovered(lk))
+	M.draw_light_key(self, _light_rect, _light_preview_idx, _kstate)
 	M.draw_hairline(self, _undo_btn_r.position.x - 4.0, _undo_btn_r.position.y + 2.0, _undo_btn_r.size.y - 4.0, true, M.COL_LO)
 	M.draw_icon_keycap(self, _terrain_btn, "hardhat", "地形施工", "mint", _kstate.is_pressed("terrain"), _kstate.is_hovered("terrain"))
 	var can_undo := not _undo_stack.is_empty()

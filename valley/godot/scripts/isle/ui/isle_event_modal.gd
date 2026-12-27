@@ -205,11 +205,15 @@ func _process(delta: float) -> void:
 func _collect_hit_rects() -> Dictionary:
 	var hits: Dictionary = {
 		"close": _close_rect,
-		"cta": _cta_rect,
 	}
-	if _sec_btn1_rect.has_area(): hits["sec1"] = _sec_btn1_rect
-	if _sec_btn2_rect.has_area(): hits["sec2"] = _sec_btn2_rect
-	if _sec_btn3_rect.has_area(): hits["sec3"] = _sec_btn3_rect
+	if _cta_rect.has_area() and _is_btn_enabled("cta"):
+		hits["cta"] = _cta_rect
+	if _sec_btn1_rect.has_area() and _is_btn_enabled("sec1"):
+		hits["sec1"] = _sec_btn1_rect
+	if _sec_btn2_rect.has_area() and _is_btn_enabled("sec2"):
+		hits["sec2"] = _sec_btn2_rect
+	if _sec_btn3_rect.has_area() and _is_btn_enabled("sec3"):
+		hits["sec3"] = _sec_btn3_rect
 	for ti in range(_tab_rects.size()):
 		hits["tab_%d" % ti] = _tab_rects[ti]
 	for ii in range(_item_rects.size()):

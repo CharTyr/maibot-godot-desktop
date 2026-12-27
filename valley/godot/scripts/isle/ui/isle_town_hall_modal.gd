@@ -291,11 +291,18 @@ func _compute_layout() -> void:
 		_tab_rects.append(Rect2(tx, tab_y, cur_tw, tab_h))
 
 	var cta_h := 26.0 if _tier != M.TIER_DESKTOP else (34.0 if is_large else 28.0)
-	var cta_w := 116.0 if is_tiny else (156.0 if is_large else 132.0)
+	var base_cta_w := 116.0 if is_tiny else (156.0 if is_large else 132.0)
+	var cta_info := _compute_cta_info()
+	var need_cta_w := ceilf(M.measure_text_px(String(cta_info["label"]), 12) + 36.0)
+	var cta_w := clampf(maxf(base_cta_w, need_cta_w), base_cta_w, floorf(inner_w * 0.56))
 	var cta_y := py + ph - pad - cta_h
 	var body_y := tab_y + tab_h + (6.0 if not is_large else 10.0)
 	_body_rect = Rect2(px + pad, body_y, inner_w, cta_y - body_y - (6.0 if not is_large else 10.0))
 	_cta_rect = Rect2(px + pw - pad - cta_w, cta_y, cta_w, cta_h)
+	var max_cell := 18.0 if is_large else (13.0 if _tier == M.TIER_DESKTOP else 11.0)
+	_flag_cell_px = clampf(floorf((_body_rect.size.y - M.SP_8) / 16.0), 1.0, max_cell)
+	var side := _flag_cell_px * 16.0
+	_flag_canvas_rect = Rect2(_body_rect.position.x + (18.0 if is_large else 14.0), roundf(_body_rect.get_center().y - side * 0.5), side, side)
 
 
 func _collect_hit_rects() -> Dictionary:
@@ -348,6 +355,7 @@ func _gui_input(event: InputEvent) -> void:
 					_status_msg = ""
 					_hit_boxes.clear()
 					_tune_col_rects.clear()
+					_compute_layout()
 					ValleyPocketUiTheme.play_sfx("tab", self)
 					queue_redraw()
 				accept_event()
@@ -524,6 +532,60 @@ func _set_tune_at(col: int, my: float) -> void:
 		queue_redraw()
 
 
+func _get_infra_state() -> Dictionary:
+	var max_cap := IsleVillagersScript.MAX_VILLAGERS
+	var plot_cost := IsleVillagersScript.PLOT_KIT_COST
+	var v_now := villagers.get_villager_count() if villagers != null else 0
+	var e_now := villagers.get_empty_plot_ids().size() if villagers != null else 0
+	var total_plots := villagers.plots.size() if villagers != null else (v_now + e_now)
+	var sold_now := maxi(0, total_plots - v_now - e_now)
+	var total_b := (wallet.pocket_bells + wallet.abd_bells) if wallet != null else 0
+	var plots_full := total_plots >= max_cap
+	var can_afford := total_b >= plot_cost
+	var short_by := maxi(0, plot_cost - total_b)
+	var th_stage := town_hall.stage if town_hall != null else 0
+	return {
+		"max_cap": max_cap,
+		"plot_cost": plot_cost,
+		"v_now": v_now,
+		"e_now": e_now,
+		"sold_now": sold_now,
+		"total_plots": total_plots,
+		"total_b": total_b,
+		"plots_full": plots_full,
+		"can_afford": can_afford,
+		"short_by": short_by,
+		"th_stage": th_stage,
+	}
+
+
+func _compute_cta_info() -> Dictionary:
+	var icon := "check"
+	var label := "保存旋律"
+	var style := "coral"
+	match active_tab:
+		"tune":
+			label = "保存旋律"
+		"flag":
+			label = "升起旗帜"
+		"ordinance":
+			label = "颁布条例"
+		"infra":
+			if _infra_sub == "plot":
+				var st := _get_infra_state()
+				if bool(st["plots_full"]):
+					icon = "check"
+					label = "宅地已满"
+					style = "locked"
+				else:
+					icon = "home"
+					label = "购买宅地 · %s G" % IsleWalletScript.format_number(int(st["plot_cost"]))
+					style = "coral" if bool(st["can_afford"]) else "locked"
+			else:
+				label = "返回条例"
+	return {"icon": icon, "label": label, "style": style}
+
+
 func _draw() -> void:
 	if not is_open:
 		return
@@ -565,35 +627,52 @@ func _draw() -> void:
 	else:
 		_draw_infra_tab(f)
 
-	# Footer status pill (only when actionable/status) + single Coral CTA
+	# Footer status readout + single CTA (zero duplicated cost on infra!)
 	var foot_y := _cta_rect.position.y
 	var foot_h := _cta_rect.size.y
 	var pill_x := _body_rect.position.x
 	var pill_w := _cta_rect.position.x - pill_x - 10.0
 	var foot_icon := "music"
 	var foot_txt := _status_msg
-	var cta_icon := "check"
-	var cta_lbl := "保存旋律"
-	var cta_style := "coral"
+	var foot_plain_readout := false
+	var foot_text_col := M.COL_SCREEN_INK
+	var cta_info := _compute_cta_info()
+	var cta_icon := String(cta_info["icon"])
+	var cta_lbl := String(cta_info["label"])
+	var cta_style := String(cta_info["style"])
 	match active_tab:
-		"tune":
-			cta_lbl = "保存旋律"
 		"flag":
 			foot_icon = "flag"
-			cta_lbl = "升起旗帜"
 		"ordinance":
 			foot_icon = "coin"
-			cta_lbl = "颁布条例"
 		"infra":
-			foot_icon = "hardhat"
 			if _infra_sub == "plot":
-				if foot_txt.is_empty(): foot_txt = "10,000 G"
-				cta_lbl = "购买宅地"
+				var st := _get_infra_state()
+				if foot_txt.is_empty():
+					foot_plain_readout = true
+					if bool(st["plots_full"]):
+						foot_icon = "check"
+						foot_txt = "已达 %d 户宅地上限" % int(st["max_cap"])
+						foot_text_col = M.COL_ACCENT_TEXT
+					elif not bool(st["can_afford"]):
+						foot_icon = "alert"
+						foot_txt = "余额不足 · 还差 %s G" % IsleWalletScript.format_number(int(st["short_by"]))
+						foot_text_col = M.COL_HOT_SIDE
+				else:
+					foot_icon = "home"
 			else:
-				cta_lbl = "返回条例"
+				foot_icon = "bridge"
 
-	if not foot_txt.is_empty():
-		M.draw_badge_pill(self, Rect2(pill_x, foot_y, pill_w, foot_h), foot_icon, foot_txt, Color("#F3EFE2"), M.COL_RULE, M.COL_SCREEN_INK)
+	if not foot_txt.is_empty() and pill_w >= 48.0:
+		if foot_plain_readout:
+			var fx := roundf(pill_x + 2.0)
+			if not foot_icon.is_empty():
+				M.draw_icon(self, Vector2(fx, roundf(foot_y + (foot_h - 12.0) * 0.5)), foot_icon, 12)
+				fx += 16.0
+			var avail_fw := maxf(16.0, pill_x + pill_w - fx)
+			M.draw_text(self, f, Vector2(fx, M.text_baseline_y(foot_y, foot_h, 12)), M.fit_text_px(foot_txt, avail_fw, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, foot_text_col)
+		else:
+			M.draw_badge_pill(self, Rect2(pill_x, foot_y, pill_w, foot_h), foot_icon, foot_txt, Color("#F3EFE2"), M.COL_RULE, M.COL_SCREEN_INK)
 	M.draw_icon_keycap(self, _cta_rect, cta_icon, cta_lbl, cta_style, _kstate.is_pressed("cta") and cta_style != "locked", _kstate.is_hovered("cta") and cta_style != "locked")
 
 
@@ -661,12 +740,10 @@ func _draw_flag_tab(f: Font) -> void:
 	M.draw_lcd_screen(self, _body_rect, false, true)
 	_rebuild_flag_tex_if_needed()
 	var is_large := (_tier == M.TIER_DESKTOP and size.x >= 860.0 and size.y >= 540.0)
-	_flag_cell_px = 18.0 if is_large else (13.0 if _tier == M.TIER_DESKTOP else 11.0)
-	var canvas_sz := _flag_cell_px * 16.0
+	var canvas_sz := _flag_canvas_rect.size.x
 	var left_w := canvas_sz + (36.0 if is_large else 28.0)
-	var cx0 := roundf(_body_rect.position.x + (left_w - canvas_sz) * 0.5)
-	var cy0 := roundf(_body_rect.position.y + (_body_rect.size.y - canvas_sz) * 0.5)
-	_flag_canvas_rect = Rect2(cx0, cy0, canvas_sz, canvas_sz)
+	var cx0 := _flag_canvas_rect.position.x
+	var cy0 := _flag_canvas_rect.position.y
 	draw_rect(_flag_canvas_rect.grow(2.0), M.COL_LINE, true)
 	if _flag_tex != null:
 		draw_texture_rect(_flag_tex, _flag_canvas_rect, false)
@@ -686,10 +763,10 @@ func _draw_flag_tab(f: Font) -> void:
 	var sw := floorf((rw - 7.0 * sg) / 8.0)
 	var sh := 20.0 if _tier != M.TIER_DESKTOP else (28.0 if is_large else 24.0)
 	var pal_h := 2.0 * sh + sg
-	var g1 := 10.0 if not is_large else 16.0
+	var g1 := 6.0 if _body_rect.size.y < 160.0 else (10.0 if not is_large else 16.0)
 	var th := 22.0 if _tier != M.TIER_DESKTOP else (28.0 if is_large else 24.0)
-	var g2 := 10.0 if not is_large else 18.0
-	var prev_h := clampf(_body_rect.size.y - pal_h - g1 - th - g2 - 24.0, 52.0, 88.0)
+	var g2 := 6.0 if _body_rect.size.y < 160.0 else (10.0 if not is_large else 18.0)
+	var prev_h := clampf(_body_rect.size.y - pal_h - g1 - th - g2 - 24.0, 40.0, 88.0)
 	var prev_w := roundf(prev_h * 1.45)
 	var prev_box_h := prev_h + 12.0
 	var total_rh := pal_h + g1 + th + g2 + prev_box_h
@@ -706,22 +783,25 @@ func _draw_flag_tab(f: Font) -> void:
 
 	var ty := ry + pal_h + g1
 	var tools := [
-		["pen", "palette", "画笔"],
-		["fill", "roller", "填充"],
-		["mirror", "sliders", "对称"],
+		["pen", "paint_brush", "画笔"],
+		["fill", "paint_fill", "填充"],
+		["mirror", "paint_mirror", "对称"],
 		["undo", "undo", "撤销"],
 		["preset", "stamp", "徽章"],
 	]
 	var tg := 4.0 if not is_large else 6.0
 	var tw := floorf((rw - float(tools.size() - 1) * tg) / float(tools.size()))
-	var short_t := (tw < 54.0)
+	var icon_only := tw < 54.0
+	var tip_index := -1
 	for ti in range(tools.size()):
 		var td: Array = tools[ti] as Array
 		var tr := Rect2(rx + float(ti) * (tw + tg), ty, tw, th)
 		var tid := String(td[0])
 		var is_t := (tid == _flag_tool) or (tid == "mirror" and _flag_mirror_x)
 		var fk := "flag_tool_%d" % ti
-		var tlbl := String(td[2]).left(1) if short_t else String(td[2])
+		var tlbl := "" if icon_only else String(td[2])
+		if icon_only and _kstate.is_hovered(fk):
+			tip_index = ti
 		M.draw_icon_keycap(self, tr, String(td[1]), tlbl, "mint" if is_t else "normal", _kstate.is_pressed(fk), _kstate.is_hovered(fk))
 		_hit_boxes.append({"rect": tr, "kind": "flag_tool", "val": tid, "hit_key": fk})
 
@@ -736,6 +816,9 @@ func _draw_flag_tab(f: Font) -> void:
 	var hint_x := prev_r.end.x + 8.0
 	if _body_rect.end.x - hint_x >= 72.0:
 		M.draw_text(self, f, Vector2(hint_x, M.text_baseline_y(prev_r.position.y, prev_r.size.y, 12)), "右键吸色", HORIZONTAL_ALIGNMENT_LEFT, _body_rect.end.x - hint_x - 8.0, 12, M.COL_SCREEN_DIM)
+
+	if tip_index >= 0:
+		M.draw_key_hint(self, Rect2(rx + float(tip_index) * (tw + tg), ty, tw, th), tools[tip_index][2])
 
 
 func _draw_ordinance_tab(f: Font) -> void:
@@ -797,20 +880,86 @@ func _draw_ordinance_tab(f: Font) -> void:
 
 func _draw_infra_tab(f: Font) -> void:
 	M.draw_lcd_screen(self, _body_rect, false, true)
-	var pad := 8.0 if _is_compact else 14.0
-	var y0 := _body_rect.position.y + (6.0 if _is_compact else 10.0)
-	var gy0 := y0
 	if _infra_sub != "plot":
-		M.draw_text(self, f, _body_rect.get_center() - Vector2(145, 0), "桥坡请到 DIY 工作台的「营造」页制作", HORIZONTAL_ALIGNMENT_CENTER, 290, 12, M.COL_INK_DEEP)
-	if _infra_sub == "plot":
-		var info_r := Rect2(_body_rect.position.x + pad, gy0, _body_rect.size.x - pad * 2.0, _body_rect.end.y - gy0 - pad)
-		var v_now := villagers.get_villager_count() if villagers != null else 0
-		var e_now := villagers.get_empty_plot_ids().size() if villagers != null else 0
-		var t_gap := 8.0 if _is_compact else 14.0
-		var t_w := floorf((info_r.size.x - t_gap * 2.0) / 3.0)
-		var t_h := 54.0 if _is_compact else 76.0
-		var ty_p := roundf(info_r.position.y + (info_r.size.y - t_h) * 0.5)
-		M.draw_stat_tile(self, Rect2(info_r.position.x, ty_p, t_w, t_h), "users", "居民", "%d / 10" % v_now, M.COL_INK_DEEP, _is_compact)
-		M.draw_stat_tile(self, Rect2(info_r.position.x + t_w + t_gap, ty_p, t_w, t_h), "home", "空宅地", "%d 处" % e_now, M.COL_ACCENT_TEXT, _is_compact)
-		M.draw_stat_tile(self, Rect2(info_r.position.x + (t_w + t_gap) * 2.0, ty_p, info_r.size.x - (t_w + t_gap) * 2.0, t_h), "coin", "费用", "10,000 G", M.COL_HOT_SIDE, _is_compact)
+		M.draw_empty_state(self, _body_rect, "bridge", "桥坡营建指南", "桥坡请到 DIY 工作台的「营造」页制作")
 		return
+
+	var is_large := (_tier == M.TIER_DESKTOP and size.x >= 860.0 and size.y >= 540.0)
+	var tight := _body_rect.size.y < 176.0
+	var pad_x := 10.0 if _is_compact else (20.0 if is_large else 16.0)
+	var info_x := _body_rect.position.x + pad_x
+	var info_w := _body_rect.size.x - pad_x * 2.0
+
+	var st := _get_infra_state()
+	var max_cap := int(st["max_cap"])
+	var v_now := int(st["v_now"])
+	var e_now := int(st["e_now"])
+	var sold_now := int(st["sold_now"])
+	var plots_full := bool(st["plots_full"])
+	var th_stage := int(st["th_stage"])
+
+	# Vertical rhythm metrics tailored so zero dead band appears at 440x276, 640x320, 660x414, or 1320x828
+	var hdr_h := 16.0 if tight else 18.0
+	var meter_gap := 4.0 if tight else 6.0
+	var meter_h := 12.0 if tight else (16.0 if not _is_compact else 14.0)
+	var sec_gap := 10.0 if tight else (18.0 if is_large else 14.0)
+	var tile_h := 52.0 if tight else (84.0 if is_large else (74.0 if not _is_compact else 62.0))
+	var show_sub_tip := _body_rect.size.y >= 184.0
+	var note_h := 26.0 if tight else (52.0 if show_sub_tip else 32.0)
+
+	var block_h := hdr_h + meter_gap + meter_h + sec_gap + tile_h + sec_gap + note_h
+	var y_cur := roundf(_body_rect.position.y + maxf(6.0, (_body_rect.size.y - block_h) * 0.5))
+
+	# 1. Resident Capacity Meter Header + 10-Segment Meter
+	M.draw_icon(self, Vector2(info_x, roundf(y_cur + (hdr_h - 12.0) * 0.5)), "users", 12)
+	M.draw_text(self, f, Vector2(info_x + 16.0, M.text_baseline_y(y_cur, hdr_h, 12)), "居民容量", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
+	var cap_readout := "居民 %d / %d" % [v_now, max_cap]
+	if sold_now > 0:
+		cap_readout = "居民 %d / %d · 待迁入 %d" % [v_now, max_cap, sold_now]
+	M.draw_text(self, f, Vector2(info_x + 88.0, M.text_baseline_y(y_cur, hdr_h, 12)), M.fit_text_px(cap_readout, info_w - 88.0, 12), HORIZONTAL_ALIGNMENT_RIGHT, info_w - 88.0, 12, M.COL_ACCENT_TEXT if plots_full else M.COL_INK_DEEP)
+	y_cur += hdr_h + meter_gap
+
+	var meter_r := Rect2(info_x, y_cur, info_w, meter_h)
+	M.draw_segmented_meter(self, meter_r, float(v_now) / float(maxi(1, max_cap)), max_cap, M.COL_METER)
+	y_cur += meter_h + sec_gap
+
+	# 2. Two Balanced Stat Tiles (已有居民 / 空闲宅地) — zero duplicated cost!
+	var t_gap := 10.0 if _is_compact else 16.0
+	var t_w := floorf((info_w - t_gap) * 0.5)
+	M.draw_stat_tile(self, Rect2(info_x, y_cur, t_w, tile_h), "users", "已有居民", "%d 位" % v_now, M.COL_INK_DEEP, tight)
+	var empty_val := "%d 处" % e_now
+	var empty_col := M.COL_ACCENT_TEXT if e_now > 0 else M.COL_SCREEN_DIM
+	M.draw_stat_tile(self, Rect2(info_x + t_w + t_gap, y_cur, info_w - t_w - t_gap, tile_h), "home", "空闲宅地", empty_val, empty_col, tight)
+	y_cur += tile_h + sec_gap
+
+	# 3. Concise Contextual Guidance Strip (handles full / empty plot / tent / hall + bridge note)
+	var note_r := Rect2(info_x, y_cur, info_w, note_h)
+	M._draw_round_box(self, note_r, Color("#F6F1E4"), Color("#DFD5BE"), 1, 8)
+	var note_icon := "home"
+	var note_line1 := "购置空宅地后，可在航线旅途中邀请新伙伴定居"
+	if plots_full and e_now > 0:
+		note_icon = "sparkle"
+		note_line1 = "宅地已达上限，尚有 %d 处空宅地可邀请新伙伴定居" % e_now
+	elif plots_full:
+		note_icon = "check"
+		note_line1 = "岛上 10 处宅地已全部划定，居民已满员"
+	elif e_now > 0:
+		note_icon = "sparkle"
+		note_line1 = "已有 %d 处空宅地，可在航线旅途或露营地邀请新伙伴" % e_now
+	elif th_stage == 0 and v_now < 3 and not tight:
+		note_icon = "home"
+		note_line1 = "购置空宅地并在航线旅途中邀请伙伴，满 3 位居民可升级服务处"
+
+	var nx := note_r.position.x + 10.0
+	var nw := note_r.size.x - 20.0
+	if show_sub_tip:
+		var line1_y := note_r.position.y + 6.0
+		var line_h := 18.0
+		M.draw_icon(self, Vector2(nx, roundf(line1_y + (line_h - 12.0) * 0.5)), note_icon, 12)
+		M.draw_text(self, f, Vector2(nx + 16.0, M.text_baseline_y(line1_y, line_h, 12)), M.fit_text_px(note_line1, nw - 16.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
+		var line2_y := line1_y + line_h + 4.0
+		M.draw_icon(self, Vector2(nx, roundf(line2_y + (line_h - 12.0) * 0.5)), "bridge", 12)
+		M.draw_text(self, f, Vector2(nx + 16.0, M.text_baseline_y(line2_y, line_h, 12)), M.fit_text_px("桥坡设施请前往 DIY 工作台的「营造」页制作", nw - 16.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+	else:
+		M.draw_icon(self, Vector2(nx, roundf(note_r.position.y + (note_r.size.y - 12.0) * 0.5)), note_icon, 12)
+		M.draw_text(self, f, Vector2(nx + 16.0, M.text_baseline_y(note_r.position.y, note_r.size.y, 12)), M.fit_text_px(note_line1, nw - 16.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)

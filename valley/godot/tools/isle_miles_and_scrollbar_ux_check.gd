@@ -160,6 +160,7 @@ func _run() -> void:
 	_test_passport_scrollbars_drag(kernel)
 	_test_companion_chat_scrollbar_drag(kernel)
 	_test_mailbox_scrollbar_drag(kernel)
+	await _test_round7_misc_ui_polish(kernel)
 
 	kernel.ui_root.close_all_modals(true)
 	host.queue_free()
@@ -562,3 +563,118 @@ func _test_mailbox_scrollbar_drag(kernel: Node) -> void:
 	_assert(mbm._body_scroll_line < mbm._body_max_scroll / 2, "mailbox_scrollbar_track_click_jumps_up", [mbm._body_scroll_line, mbm._body_max_scroll])
 	_send_mouse_up(mbm, Vector2(cx, tr.position.y + 4.0))
 	mbm.close_modal()
+
+
+func _test_round7_misc_ui_polish(kernel: Node) -> void:
+	# 1. Bulletin board empty state + live disabled/enabled state for 贴留言 and 删除所选
+	kernel.mailbox.bulletin_notes.clear()
+	var mbm: Control = kernel.ui_root.mailbox_modal
+	_set_res(mbm, Vector2i(440, 276))
+	kernel.ui_root.open_bulletin()
+	_assert(mbm._active_tab == 2 and mbm._board_empty != null and mbm._board_empty.visible, "bulletin_empty_state_visible_when_no_notes")
+	_assert(mbm._post_btn != null and mbm._post_btn.disabled, "bulletin_post_btn_disabled_when_empty")
+	_assert(mbm._delete_btn != null and mbm._delete_btn.disabled, "bulletin_delete_btn_disabled_without_selection")
+
+	# Whitespace-only must stay disabled
+	mbm._text.text = "   \t  "
+	mbm._text.text_changed.emit(mbm._text.text)
+	_assert(mbm._post_btn.disabled, "bulletin_post_btn_disabled_on_whitespace_only")
+
+	# Real text enables 贴留言 live via text_changed
+	mbm._text.text = "欢迎来小岛做客！"
+	mbm._text.text_changed.emit(mbm._text.text)
+	_assert(not mbm._post_btn.disabled, "bulletin_post_btn_enabled_on_text_changed")
+
+	# Clearing text disables 贴留言 again
+	mbm._text.text = ""
+	mbm._text.text_changed.emit("")
+	_assert(mbm._post_btn.disabled, "bulletin_post_btn_redisabled_on_clear")
+
+	# Add a note and check selection enables/disables 删除所选
+	kernel.mailbox.append_note({
+		"note_id": "n_r7_1",
+		"text": "留言测试",
+		"author_fp": "hb_self_test",
+		"author_home": "小岛",
+		"author_name": "麦麦",
+		"game_date_label": "2026-04-11",
+	})
+	mbm.refresh_notes()
+	_assert(not mbm._board_empty.visible, "bulletin_empty_state_hidden_when_notes_exist")
+	_assert(mbm._delete_btn.disabled, "bulletin_delete_btn_disabled_before_selecting_note")
+	mbm._notes.select(0)
+	mbm._notes.item_selected.emit(0)
+	_assert(not mbm._delete_btn.disabled, "bulletin_delete_btn_enabled_when_deletable_note_selected")
+	mbm._notes.deselect_all()
+	mbm._sync_board_buttons()
+	_assert(mbm._delete_btn.disabled, "bulletin_delete_btn_disabled_after_deselect")
+	mbm.close_modal()
+	kernel.mailbox.bulletin_notes.clear()
+
+	# 2. Nook Miles unified tabs & warm light pills (no dark #3A3631 charcoal pills)
+	var miles_src := FileAccess.get_file_as_string("res://scripts/isle/ui/isle_nook_miles_modal.gd")
+	_assert(miles_src.find("#3A3631") < 0, "miles_modal_no_dark_charcoal_price_pills")
+	_assert(miles_src.find("M.draw_icon_keycap(self, tr") >= 0, "miles_modal_uses_unified_draw_icon_keycap_tabs")
+	var mm: Control = kernel.ui_root.miles_modal
+	for res_m in [Vector2i(440, 276), Vector2i(640, 320), Vector2i(660, 414), Vector2i(1320, 828)]:
+		_set_res(mm, res_m)
+		mm.open_modal("redeem")
+		var tab_end: float = (mm._tab_rects[2] as Rect2).end.x if mm._tab_rects.size() >= 3 else 0.0
+		var odo_x: float = (mm._odometer_rect as Rect2).position.x
+		_assert(tab_end < odo_x - 2.0, "miles_header_tabs_clear_of_odometer_%dx%d" % [res_m.x, res_m.y], [tab_end, odo_x])
+		mm.close_modal()
+
+	# 3. Photo album responsive grid (3x2 at 440x276, 4x2 at 640x320, 4x3 at 660x414 & 1320x828) + lightbox roundtrip
+	var photo_dir := _tmp_root.path_join("r7_album_photos")
+	DirAccess.make_dir_recursive_absolute(photo_dir)
+	var img_p := Image.create(32, 20, false, Image.FORMAT_RGBA8)
+	img_p.fill(Color("#D8A679"))
+	for pi in range(14):
+		img_p.save_png(photo_dir.path_join("photo_%d_000001.png" % (1775900000 + pi * 60)))
+	var alb: Control = kernel.ui_root.photo_album_modal
+	alb.photos_dir_override = photo_dir
+	alb.open_modal()
+	for spec in [
+		{"res": Vector2i(440, 276), "want": 6},
+		{"res": Vector2i(640, 320), "want": 8},
+		{"res": Vector2i(660, 414), "want": 12},
+		{"res": Vector2i(1320, 828), "want": 12},
+	]:
+		var r_a: Vector2i = spec["res"]
+		var want_n: int = int(spec["want"])
+		_set_res(alb, r_a)
+		alb._selected_idx = -1
+		alb._compute_layout()
+		var ga: Dictionary = alb.get_layout_audit()
+		_assert(alb._card_entries.size() == want_n and int(ga["overflow"]) == 0 and int(ga["internal_overlaps"]) == 0, "album_responsive_grid_%dx%d_shows_%d" % [r_a.x, r_a.y, want_n], [alb._card_entries.size(), ga])
+		# Click first thumbnail -> enters lightbox
+		var c0: Vector2 = ((alb._card_entries[0] as Dictionary)["rect"] as Rect2).get_center()
+		_send_mouse_down(alb, c0)
+		_send_mouse_up(alb, c0)
+		var lba: Dictionary = alb.get_layout_audit()
+		_assert(alb._selected_idx == 0 and int(lba["overflow"]) == 0 and int(lba["internal_overlaps"]) == 0, "album_lightbox_open_clean_%dx%d" % [r_a.x, r_a.y], lba)
+		# Right-click returns to grid
+		_send_mouse_down(alb, Vector2(12.0, 12.0), MOUSE_BUTTON_RIGHT)
+		_assert(alb._selected_idx == -1 and alb.is_open, "album_right_click_returns_to_grid_%dx%d" % [r_a.x, r_a.y])
+	alb.close_modal()
+	alb.photos_dir_override = ""
+
+	# 4. Fishing Tourney derby modal: never shows "0 / 0", disabled actions non-interactive in hit rects, live derby enables CTA
+	var ev_views_src := FileAccess.get_file_as_string("res://scripts/isle/ui/isle_event_modal_views.gd")
+	_assert(ev_views_src.find("\"%d / %d\" % [bal, lt]") < 0, "event_modal_views_removed_0_slash_0_bal_lt_format")
+	var evm: Control = kernel.ui_root.event_modal
+	# Set clock to 2nd Saturday of April 2026 (2026-04-11 10:00 local) -> Fishing Tourney active derby window
+	var tz_e: int = kernel.clock.timezone_offset_sec
+	var apr11_utc: int = Time.get_unix_time_from_datetime_dict({"year": 2026, "month": 4, "day": 11, "hour": 10, "minute": 0, "second": 0}) - tz_e
+	kernel.clock.initialize_fresh("north", apr11_utc)
+	kernel.seasonal_events.fish_pts_balance = 0
+	kernel.seasonal_events.fish_pts_lifetime = 0
+	kernel.seasonal_events.fish_derby_box.clear()
+	kernel.seasonal_events.derby_active = false
+	_set_res(evm, Vector2i(440, 276))
+	evm.open_modal("fishing_tourney", 0)
+	var hits: Dictionary = evm._collect_hit_rects()
+	_assert(hits.has("cta") and evm._is_btn_enabled("cta"), "fishing_tourney_live_cta_enabled_and_interactive")
+	_assert(not hits.has("sec1") and not hits.has("sec2") and not hits.has("sec3"), "fishing_tourney_locked_buttons_excluded_from_hit_rects", hits.keys())
+	evm.close_modal()
+	await process_frame

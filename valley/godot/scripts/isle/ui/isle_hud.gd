@@ -438,8 +438,8 @@ func get_top_left_layout_audit() -> Dictionary:
 func _bind_hud_button_hover(btn: MBtn, label: String) -> void:
 	if btn == null:
 		return
+	btn.external_hint = true
 	btn.hover_label = label
-	btn.tooltip_text = ""
 	btn.mouse_entered.connect(func() -> void:
 		if _hovered_icon_btn != btn:
 			_hovered_icon_btn = btn

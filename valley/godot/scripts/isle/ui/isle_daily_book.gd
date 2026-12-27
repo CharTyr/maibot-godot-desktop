@@ -296,7 +296,7 @@ func _layout() -> void:
 	nap.position = Vector2(roundf(sleep.position.x - (act_w + M.SP_8 if sleep.visible else 0.0)), footer_y)
 	nap.display_label = String({"awake": "休息", "rest": "起身", "sleep": "唤醒"}.get(cur_mode, "休息"))
 	nap.icon_name = "tea" if sleep.visible else "sun"
-	nap.tooltip_text = nap.display_label
+	nap.hover_label = nap.display_label
 	nap.queue_redraw()
 	sleep.queue_redraw()
 	prev.queue_redraw()

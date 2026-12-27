@@ -9,7 +9,14 @@ const IsleMotionScript = preload("res://scripts/isle/ui/isle_motion.gd")
 
 var icon_name: String = ""
 var display_label: String = ""
-var hover_label: String = ""
+var hover_label: String = "":
+	set(value):
+		hover_label = value
+		accessibility_description = value
+		if _hint_layer != null:
+			_hint_layer.queue_redraw()
+var external_hint := false
+var _hint_layer: Control
 var tone: String = "normal" # "normal" | "mint" | "coral" | "danger" | "gold" | "locked"
 var icon_only: bool = false
 var is_active_pressed: bool = false
@@ -23,7 +30,7 @@ var _is_hovered_ptr: bool = false
 
 func _init(p_icon: String = "", p_tip: String = "", p_tone: String = "normal", p_size: Vector2 = Vector2(72, 32), p_icon_only: bool = false, p_label: String = "") -> void:
 	icon_name = p_icon
-	tooltip_text = p_tip
+	hover_label = p_tip
 	tone = p_tone
 	icon_only = p_icon_only
 	display_label = p_label
@@ -67,14 +74,46 @@ func _kill_anim_tw() -> void:
 	_anim_tw = null
 
 
+func _draw_hover_hint() -> void:
+	if hover_label.is_empty() or (not icon_only and hover_label == get_fitted_label()):
+		return
+	var bounds := get_viewport_rect().size
+	var label := M.fit_text_px(hover_label, bounds.x - 26.0, 12)
+	var anchor := Rect2(get_global_rect().get_center() - size * 0.5, size)
+	M.draw_key_hint_box(_hint_layer, M.key_hint_rect(bounds, anchor, label), label)
+
+
+func _show_hover_hint() -> void:
+	if external_hint or hover_label.is_empty() or _is_touch_emulated():
+		return
+	if _hint_layer == null:
+		# Keep pixel text independent of the key's hover scale and parent clipping.
+		_hint_layer = Control.new()
+		_hint_layer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_hint_layer.top_level = true
+		_hint_layer.z_index = 1
+		add_child(_hint_layer)
+		_hint_layer.draw.connect(_draw_hover_hint)
+		item_rect_changed.connect(_hint_layer.queue_redraw)
+	_hint_layer.show()
+	_hint_layer.queue_redraw()
+
+
+func _hide_hover_hint() -> void:
+	if _hint_layer != null:
+		_hint_layer.hide()
+
+
 func _on_visibility_changed() -> void:
-	if not visible:
+	if not is_visible_in_tree():
+		_hide_hover_hint()
 		_is_hovered_ptr = false
 		_kill_anim_tw()
 		scale = Vector2.ONE
 
 
 func _on_mouse_entered() -> void:
+	_show_hover_hint()
 	if disabled or _is_touch_emulated():
 		_is_hovered_ptr = false
 		scale = Vector2.ONE
@@ -92,6 +131,7 @@ func _on_mouse_entered() -> void:
 
 
 func _on_mouse_exited() -> void:
+	_hide_hover_hint()
 	_is_hovered_ptr = false
 	if DisplayServer.get_name() == "headless" or disabled or not is_inside_tree() or IsleMotionScript.is_reduced_motion() or _is_touch_emulated():
 		_kill_anim_tw()
@@ -108,6 +148,7 @@ func _on_mouse_exited() -> void:
 
 
 func _on_button_down() -> void:
+	_hide_hover_hint()
 	if disabled:
 		return
 	ValleyPocketUiTheme.play_sfx("press", self)

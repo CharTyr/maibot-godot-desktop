@@ -839,7 +839,7 @@ func _compute_layout() -> void:
 	var pag_gap := 4.0 if is_tiny else (6.0 if is_large else 5.0)
 	var bot_pad := 6.0 if is_tiny else (10.0 if is_large else 8.0)
 	var deck_avail_h := (_body_rect.end.y - bot_pad - pag_h - pag_gap) - sy
-	var sh := clampf(floorf((deck_avail_h - sg) * 0.5), 34.0, 82.0 if is_large else 62.0)
+	var sh := clampf(floorf((deck_avail_h - sg) * 0.5), 20.0, 82.0 if is_large else 62.0)
 	for si in range(8):
 		var sc := si % 4
 		var sr := si / 4
@@ -1557,6 +1557,7 @@ func _hint_rect(key: Rect2, label: String) -> Rect2:
 	if hint.intersects(_mannequin_rect):
 		if key.end.y <= _mannequin_rect.position.y:
 			hint.position.y = key.position.y - hint.size.y - M.SP_4
+			hint.position.x = minf(hint.position.x, _close_rect.position.x - hint.size.x - M.SP_4)
 		else:
 			hint.position.x = _mannequin_rect.position.x - hint.size.x - M.SP_4
 	return hint

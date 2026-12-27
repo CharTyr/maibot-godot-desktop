@@ -281,6 +281,8 @@ func _compute_layout() -> void:
 		_ring_radius = 104.0
 		_slot_radius = 24.0
 		_center_radius = 52.0
+	# Keep focus brackets and the +6px hover spoke pop inside short viewports (e.g. 440x276).
+	_ring_radius = minf(_ring_radius, maxf(68.0, floorf(minf(vs.x, vs.y) * 0.5 - _slot_radius - 18.0)))
 	_center_pos = Vector2(roundf(vs.x * 0.5), roundf(vs.y * 0.5))
 	# Resting hitboxes are ALWAYS active on frame 1 (zero input delay during starburst!)
 	_slot_centers.clear()

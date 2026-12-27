@@ -52,6 +52,9 @@ var home_visit: Variant
 var _visits := HBoxContainer.new()
 var _invite := LineEdit.new()
 var _desc_rect: Rect2 = Rect2()
+var _foot_pill_rect: Rect2 = Rect2()
+var _hover_info_id: String = ""
+var _hover_hint_entries: Dictionary = {}
 
 
 func _ready() -> void:
@@ -59,14 +62,17 @@ func _ready() -> void:
 	add_child(_visits)
 	var open := MBtn.new("home", "", "normal", Vector2(90, 24), false, "开门迎客")
 	open.pressed.connect(_travel.bind(true))
+	open.mouse_entered.connect(_clear_info_hover)
 	_visits.add_child(open)
 	_invite.placeholder_text = "输入家园暗号"
 	M.style_compact_input(_invite)
 	_invite.max_length = 8
 	_invite.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_invite.mouse_entered.connect(_clear_info_hover)
 	_visits.add_child(_invite)
 	var visit := MBtn.new("plane", "", "mint", Vector2(112, 24), false, "前往他人家园")
 	visit.pressed.connect(_travel.bind(false))
+	visit.mouse_entered.connect(_clear_info_hover)
 	_visits.add_child(visit)
 	visible = false
 	mouse_filter = Control.MOUSE_FILTER_STOP
@@ -242,10 +248,97 @@ func close_modal() -> void:
 	if not is_open:
 		return
 	is_open = false
+	_hover_info_id = ""
+	_hover_hint_entries.clear()
 	_kstate.reset(self)
 	IsleMotionScript.animate_modal_close(self, func() -> void:
 		closed.emit()
 	)
+
+
+func _clear_info_hover() -> void:
+	if not _hover_info_id.is_empty():
+		_hover_info_id = ""
+		queue_redraw()
+
+
+static func _pick_fit(candidates: Array[String], max_px: float) -> String:
+	for c in candidates:
+		if c.is_empty() or M.measure_text_px(c, 12) <= max_px:
+			return c
+	return candidates[candidates.size() - 1] if not candidates.is_empty() else ""
+
+
+func _fit_hint_label(raw: String) -> String:
+	var max_w := maxf(60.0, size.x - 26.0)
+	if M.measure_text_px(raw, 12) <= max_w:
+		return raw
+	var trimmed := raw.trim_suffix("。")
+	if M.measure_text_px(trimmed, 12) <= max_w:
+		return trimmed
+	return M.fit_text_px(trimmed, max_w, 12)
+
+
+func _desc_candidates_for_route(route: Dictionary, is_harbor: bool, harbor_ok: bool) -> Array[String]:
+	if is_harbor:
+		if harbor_ok:
+			return [
+				"两面松林溪潭与两面潮汐海岸，永久通行证免券往返。",
+				"松林溪潭与潮汐海岸，通行证免券往返。",
+			]
+		return [
+			"需在印记目录兑换海港航线通行证（1,500 印记）。",
+			"印记目录兑换海港通行证（1,500 印记）。",
+		]
+	var full_d := String(route.get("desc_zh", "选择航线并消耗 1 张远行券启程。"))
+	var kind := String(route.get("route_kind", ""))
+	if kind == "opposite_biome":
+		if bool(route.get("is_lake", false)):
+			return [
+				full_d,
+				"群松环抱的淡水高山湖洲，可寻菌菇野莓与湖区鱼虫。",
+				"淡水高山湖洲，可寻菌菇野莓与湖区鱼虫。",
+			]
+		return [
+			full_d,
+			"碧海珊瑚礁浅滩，码头免费借潜水服，可下海寻贝。",
+			"珊瑚礁浅滩，免费借潜水服下海寻贝。",
+		]
+	if kind == "uncharted":
+		return [
+			full_d,
+			"驶向未测绘秘境，可能邂逅姊妹果林、金矿或星夜洲。",
+			"未测绘秘境，随机邂逅果林、金矿或星夜洲。",
+		]
+	var biome_lbl := String(route.get("biome_label_zh", "秘境"))
+	var phen_lbl := String(route.get("phenomenon_label_zh", "特殊天象"))
+	return [full_d, "%s · %s，探索收获更丰富。" % [biome_lbl, phen_lbl]]
+
+
+func _update_info_hover(event: InputEvent) -> void:
+	var next_id := ""
+	var is_touch_emu := (event.device == InputEvent.DEVICE_ID_EMULATION)
+	var pos := Vector2(-1.0, -1.0)
+	if event is InputEventMouseMotion:
+		var mm := event as InputEventMouseMotion
+		if not (is_touch_emu and (mm.button_mask & MOUSE_BUTTON_MASK_LEFT) == 0):
+			pos = mm.position
+	elif event is InputEventMouseButton:
+		var mb := event as InputEventMouseButton
+		if mb.button_index != MOUSE_BUTTON_LEFT:
+			return
+		if not is_touch_emu:
+			pos = mb.position
+	else:
+		return
+	if pos.x >= 0.0 and not _is_away_excursion():
+		if not _visits.visible and _desc_rect.has_area() and _desc_rect.has_point(pos):
+			next_id = "desc_bar"
+		elif _foot_pill_rect.has_area() and _foot_pill_rect.has_point(pos):
+			next_id = "foot_pill"
+	if next_id != _hover_info_id:
+		_hover_info_id = next_id
+		queue_redraw()
 
 
 func get_panel_rect() -> Rect2:
@@ -319,6 +412,7 @@ func _compute_layout() -> void:
 		var w_i := (px0 + rw - cx) if i == 2 else card_w
 		_route_rects.append(Rect2(roundf(cx), roundf(cards_y), roundf(w_i), roundf(card_h)))
 	_desc_rect = Rect2(roundf(px0), roundf(desc_y), roundf(rw), roundf(desc_h))
+	_foot_pill_rect = Rect2(_lcd_rect.position.x, _cta_rect.position.y, _cta_rect.position.x - _lcd_rect.position.x - 10.0, _cta_rect.size.y)
 	_visits.visible = home_visit != null and is_harbor_unlocked() and not _is_away_excursion() and home_visit.mode == ""
 	_visits.position = _desc_rect.position
 	_visits.size = _desc_rect.size
@@ -357,6 +451,7 @@ func _gui_input(event: InputEvent) -> void:
 	if not is_open:
 		return
 	_kstate.update(self, event, _collect_hit_rects())
+	_update_info_hover(event)
 	if event is InputEventKey and (event as InputEventKey).pressed and not (event as InputEventKey).echo:
 		var kc := (event as InputEventKey).keycode
 		if kc == KEY_ESCAPE:
@@ -507,6 +602,12 @@ func _draw_route_card(r: Rect2, route: Dictionary, _idx: int, selected: bool, ho
 
 	# Keep the destination and route selectable above the invite row on short screens.
 	if r.size.y < 72.0:
+		var biome_c: String = String(route.get("biome_label_zh", "随机地貌"))
+		var phen_c: String = String(route.get("phenomenon_label_zh", "晴朗常规"))
+		_hover_hint_entries["route_%d" % _idx] = {
+			"rect": r,
+			"text": _fit_hint_label("%s · %s · %s（1 张远行券）" % [title_s, biome_c, phen_c]),
+		}
 		return
 	# Row 3 & 4: Biome & Phenomenon Preview Chips
 	var chip_h := 18.0 if _is_compact else 20.0
@@ -557,6 +658,7 @@ func _draw() -> void:
 	var close_r := _close_rect
 	var lcd_r := _lcd_rect
 	var cta_r := _cta_rect
+	_hover_hint_entries.clear()
 
 	draw_rect(Rect2(Vector2.ZERO, size), M.COL_BACKDROP, true)
 	M.draw_chassis(self, pr, true, M.COL_PANEL)
@@ -623,7 +725,7 @@ func _draw() -> void:
 		var hdr_title := "航线一览"
 		M.draw_text(self, bf, Vector2(px0 + 18.0, M.text_baseline_y(sy0, hdr_h, 12)), hdr_title, HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, M.COL_INK_DEEP, true)
 
-		var tix_w := 104.0 if _is_compact else 118.0
+		var tix_w := 112.0 if _is_compact else 118.0
 		var tix_r := Rect2(lcd_r.end.x - pad_x - tix_w, sy0 + 1.0, tix_w, hdr_h - 2.0)
 		M.draw_badge_pill(
 			self,
@@ -659,8 +761,17 @@ func _draw() -> void:
 		var hb_title_w := M.measure_text_px(hb_title, 12) + 26.0
 		var hb_note_x := hx0 + hb_title_w
 		var hb_note_w := maxf(40.0, _harbor_btn_rect.position.x - hb_note_x - 8.0)
-		var hb_note := "永久免费 · 独自出行 · 双生态海湾" if harbor_ok else "需在印记目录兑换海港航线通行证"
-		M.draw_text(self, f, Vector2(hb_note_x, M.text_baseline_y(_harbor_rect.position.y, _harbor_rect.size.y, 12)), M.fit_text_px(hb_note, hb_note_w, 12), HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, M.COL_ACCENT_TEXT if harbor_ok else M.COL_SCREEN_DIM)
+		var hb_note_full := "永久免费 · 独自出行 · 双生态海湾" if harbor_ok else "需在印记目录兑换海港航线通行证"
+		var hb_note_cands: Array[String] = [hb_note_full, "永久免费 · 双生态海湾", "永久免费往返"]
+		if not harbor_ok:
+			hb_note_cands = [hb_note_full, "需在印记目录兑换通行证", "印记目录兑换通行证"]
+		var hb_note := _pick_fit(hb_note_cands, hb_note_w)
+		var hb_note_fit := M.fit_text_px(hb_note, hb_note_w, 12)
+		M.draw_text(self, f, Vector2(hb_note_x, M.text_baseline_y(_harbor_rect.position.y, _harbor_rect.size.y, 12)), hb_note_fit, HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, M.COL_ACCENT_TEXT if harbor_ok else M.COL_SCREEN_DIM)
+		if hb_note_fit != hb_note_full:
+			var hb_hint := ("%s：%s" % [hb_title, hb_note_full]) if harbor_ok else "公共海港：需在印记目录兑换海港航线通行证（1,500 印记）"
+			_hover_hint_entries["harbor_card"] = {"rect": _harbor_rect, "text": _fit_hint_label(hb_hint)}
+			_hover_hint_entries["harbor_go"] = {"rect": _harbor_btn_rect, "text": _fit_hint_label(hb_hint)}
 		M.draw_icon_keycap(
 			self,
 			_harbor_btn_rect,
@@ -679,18 +790,57 @@ func _draw() -> void:
 
 		# Selected Route Description Strip
 		var sel_route: Dictionary = get_selected_route()
-		var sel_desc: String = ("两面松林溪潭与两面潮汐海岸，永久通行证免券往返。" if harbor_ok else "需在印记目录兑换海港航线通行证（1,500 印记）。") if harbor_selected else String(sel_route.get("desc_zh", "选择航线并消耗 1 张远行券启程。"))
+		var desc_cands := _desc_candidates_for_route(sel_route, harbor_selected, harbor_ok)
+		var desc_full := desc_cands[0]
+		var desc_avail := maxf(40.0, _desc_rect.size.x - 40.0)
+		var sel_desc := _pick_fit(desc_cands, desc_avail)
 		if not _visits.visible:
-			M.draw_badge_pill(self, _desc_rect, "passport" if harbor_selected else "package", sel_desc, Color("#F4EFE0"), M.COL_RULE, M.COL_SCREEN_INK, false)
+			var desc_hov := (_hover_info_id == "desc_bar" and sel_desc != desc_full)
+			M.draw_badge_pill(self, _desc_rect, "passport" if harbor_selected else "package", sel_desc, Color("#F4EFE0"), Color("#9A8B74") if desc_hov else M.COL_RULE, M.COL_SCREEN_INK, false)
+			if sel_desc != desc_full or M.measure_text_px(sel_desc, 12) > desc_avail:
+				_hover_hint_entries["desc_bar"] = {"rect": _desc_rect, "text": _fit_hint_label(desc_full)}
 
 		# Footer: Ticket / Pass Info + Single Accent Launch CTA
-		var foot_pill := Rect2(lcd_r.position.x, cta_r.position.y, cta_r.position.x - lcd_r.position.x - 10.0, cta_r.size.y)
+		var foot_pill := _foot_pill_rect
+		var foot_avail := maxf(40.0, foot_pill.size.x - 40.0)
 		if harbor_selected:
-			var hb_foot := "海港航线通行证 · 0 券免费直达" if harbor_ok else "需在印记目录兑换海港航线通行证"
-			M.draw_badge_pill(self, foot_pill, "passport", hb_foot, Color("#EAF4FA") if harbor_ok else Color("#F3EFE2"), Color("#94BFD8") if harbor_ok else M.COL_RULE, M.COL_INK_DEEP if harbor_ok else M.COL_SCREEN_DIM, false)
+			var hb_foot_full := "海港航线通行证 · 0 券免费直达" if harbor_ok else "需在印记目录兑换海港航线通行证"
+			var hb_foot_cands: Array[String] = [hb_foot_full, "海港通行证 · 0 券免费直达", "通行证免费直达"]
+			if not harbor_ok:
+				hb_foot_cands = [hb_foot_full, "需在印记目录兑换通行证", "印记目录兑换通行证"]
+			var hb_foot := _pick_fit(hb_foot_cands, foot_avail)
+			var foot_hov_h := (_hover_info_id == "foot_pill" and hb_foot != hb_foot_full)
+			M.draw_badge_pill(self, foot_pill, "passport", hb_foot, Color("#EAF4FA") if harbor_ok else Color("#F3EFE2"), (Color("#7AA8C4") if harbor_ok else Color("#9A8B74")) if foot_hov_h else (Color("#94BFD8") if harbor_ok else M.COL_RULE), M.COL_INK_DEEP if harbor_ok else M.COL_SCREEN_DIM, false)
+			if hb_foot != hb_foot_full or M.measure_text_px(hb_foot, 12) > foot_avail:
+				_hover_hint_entries["foot_pill"] = {"rect": foot_pill, "text": _fit_hint_label(hb_foot_full)}
 			M.draw_icon_keycap(self, cta_r, "plane", "前往海港", "coral" if harbor_ok else "locked", _kstate.is_pressed("cta"), _kstate.is_hovered("cta"))
 		else:
 			var sel_title: String = String(sel_route.get("title_zh", "素材秘境"))
-			var tip_s := ("1 张远行券 · 启程前往%s" % sel_title) if t_cnt > 0 else "需持有 1 张远行券（1,200 印记兑换）"
-			M.draw_badge_pill(self, foot_pill, "ticket", tip_s, Color("#F3EFE2"), M.COL_RULE, M.COL_SCREEN_INK if t_cnt > 0 else M.COL_SCREEN_DIM, false)
+			var tip_full := ("1 张远行券 · 启程前往%s" % sel_title) if t_cnt > 0 else "需持有 1 张远行券（1,200 印记兑换）"
+			var tip_cands: Array[String] = [tip_full, "1 券 · 启程前往%s" % sel_title, "消耗 1 张远行券启程"]
+			if t_cnt <= 0:
+				tip_cands = [tip_full, "需 1 张远行券（1,200 印记）", "需持有 1 张远行券"]
+			var tip_s := _pick_fit(tip_cands, foot_avail)
+			var foot_hov_r := (_hover_info_id == "foot_pill" and tip_s != tip_full)
+			M.draw_badge_pill(self, foot_pill, "ticket", tip_s, Color("#F3EFE2"), Color("#9A8B74") if foot_hov_r else M.COL_RULE, M.COL_SCREEN_INK if t_cnt > 0 else M.COL_SCREEN_DIM, false)
+			if tip_s != tip_full or M.measure_text_px(tip_s, 12) > foot_avail:
+				_hover_hint_entries["foot_pill"] = {"rect": foot_pill, "text": _fit_hint_label(tip_full)}
 			M.draw_icon_keycap(self, cta_r, "plane", "出发", "coral" if t_cnt > 0 else "locked", _kstate.is_pressed("cta"), _kstate.is_hovered("cta"))
+
+		_draw_active_hover_hint()
+
+
+func _draw_active_hover_hint() -> void:
+	if not _hover_info_id.is_empty() and _hover_hint_entries.has(_hover_info_id):
+		var entry: Dictionary = _hover_hint_entries[_hover_info_id] as Dictionary
+		var lbl := String(entry.get("text", ""))
+		var anchor: Rect2 = entry.get("rect", Rect2()) as Rect2
+		if not lbl.is_empty() and anchor.has_area():
+			M.draw_key_hint(self, anchor, lbl)
+			return
+	if not _kstate.hover_id.is_empty() and _hover_hint_entries.has(_kstate.hover_id):
+		var entry2: Dictionary = _hover_hint_entries[_kstate.hover_id] as Dictionary
+		var lbl2 := String(entry2.get("text", ""))
+		var anchor2: Rect2 = entry2.get("rect", Rect2()) as Rect2
+		if not lbl2.is_empty() and anchor2.has_area():
+			M.draw_key_hint(self, anchor2, lbl2)

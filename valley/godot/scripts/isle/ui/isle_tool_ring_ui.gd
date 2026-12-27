@@ -188,6 +188,7 @@ func _compute_layout() -> void:
 		_ring_radius = 94.0
 		_slot_radius = 25.0
 		_center_radius = 44.0
+	_ring_radius = minf(_ring_radius, maxf(68.0, floorf(minf(vs.x, vs.y) * 0.5 - _slot_radius - 14.0)))
 	_center_pos = Vector2(roundf(vs.x * 0.5), roundf(vs.y * 0.5))
 	_slot_centers.clear()
 	_slot_rects.clear()

@@ -186,6 +186,16 @@ const WEATHER_LABELS := {"clear": "晴", "rain": "雨", "breeze": "微风", "sno
 const TIDE_VALUES: PackedStringArray = ["low", "mid", "high"]
 const TIDE_LABELS := {"low": "退潮", "mid": "平潮", "high": "涨潮"}
 const STUDIO_CMP_OPS: PackedStringArray = [">=", "==", "<=", ">", "<", "!="]
+const DICE_FACE_COLORS: Array[Color] = [
+	Color("#7FD198"), # Mint
+	Color("#ECC45E"), # Gold / Amber
+	Color("#F0936B"), # Coral
+	Color("#7EC1DE"), # Sky Blue
+	Color("#B89ED6"), # Lavender
+	Color("#E69BA8"), # Rose
+]
+const STUDIO_CAPTION_W: float = 32.0
+const STUDIO_RULE_ICON_W: float = 26.0
 
 var ugc_registry: Variant = null
 var tabletop_bridge: Variant = null
@@ -1171,20 +1181,10 @@ func _layout_lobby_screen(is_tiny: bool) -> void:
 	_lobby_list_rect = Rect2(px + pad, body_y, left_w, body_h)
 	_lobby_detail_rect = Rect2(_lobby_list_rect.end.x + split_g, body_y, maxf(120.0, px + pw - pad - (_lobby_list_rect.end.x + split_g)), body_h)
 
-	# Left column bottom buttons: New Box (+ Starter if missing)
+	# Left column bottom button: New Box always spans full inner width
 	var btn_h := M.H_KEY_SM
-	var has_starter := false
-	for bm in _box_list:
-		if String(bm.get("box_id", "")) == Starter.TIDEBRIDGE_BOX_ID:
-			has_starter = true
-			break
 	var list_bot_y := _lobby_list_rect.end.y - M.SP_8 - btn_h
-	if not has_starter:
-		var hw := floorf((_lobby_list_rect.size.x - M.SP_16 - M.SP_4) * 0.5)
-		_register_hit("new_box", Rect2(_lobby_list_rect.position.x + M.SP_8, list_bot_y, hw, btn_h))
-		_register_hit("install_starter", Rect2(_lobby_list_rect.position.x + M.SP_8 + hw + M.SP_4, list_bot_y, _lobby_list_rect.size.x - M.SP_16 - hw - M.SP_4, btn_h))
-	else:
-		_register_hit("new_box", Rect2(_lobby_list_rect.position.x + M.SP_8, list_bot_y, _lobby_list_rect.size.x - M.SP_16, btn_h))
+	_register_hit("new_box", Rect2(_lobby_list_rect.position.x + M.SP_8, list_bot_y, _lobby_list_rect.size.x - M.SP_16, btn_h))
 
 	# Left column scrollable list items (Boxes + Active Room Tables)
 	var list_top := _lobby_list_rect.position.y + 24.0
@@ -1550,6 +1550,9 @@ func _layout_studio_screen(is_tiny: bool) -> void:
 	var total_h := 16.0
 	var row_h := M.H_KEY_SM
 
+	var studio_hint_rect := Rect2()
+	var studio_hint_label := ""
+
 	if _studio_tab == "box":
 		if _studio_title_input != null:
 			_place_studio_input(_studio_title_input, Rect2(bx + 68.0, cy, maxf(80.0, bw - 68.0), row_h))
@@ -1566,8 +1569,7 @@ func _layout_studio_screen(is_tiny: bool) -> void:
 		for li in range(Schema.LICENSES.size()):
 			var lic_id := String(Schema.LICENSES[li])
 			var lr := Rect2(bx + 68.0 + float(li) * (lw + M.SP_4), cy, lw, row_h)
-			if lr.end.y >= _studio_body_rect.position.y and lr.position.y <= _studio_body_rect.end.y:
-				_register_hit("studio_lic_%s" % lic_id, lr.intersection(_studio_body_rect), {"license": lic_id})
+			_register_studio_hit("studio_lic_%s" % lic_id, lr, {"license": lic_id})
 		cy += row_h + M.SP_8
 		total_h += row_h + M.SP_8
 
@@ -1577,12 +1579,10 @@ func _layout_studio_screen(is_tiny: bool) -> void:
 		var gx := bx
 		for gi in range(mini(g_cnt, 4)):
 			var gr := Rect2(gx, cy, 74.0, row_h)
-			if gr.end.y >= _studio_body_rect.position.y and gr.position.y <= _studio_body_rect.end.y:
-				_register_hit("studio_game_%d" % gi, gr.intersection(_studio_body_rect), {"idx": gi})
+			_register_studio_hit("studio_game_%d" % gi, gr, {"idx": gi})
 			gx += 78.0
 		var add_g_r := Rect2(minf(gx, bx + bw - 64.0), cy, 64.0, row_h)
-		if add_g_r.end.y >= _studio_body_rect.position.y and add_g_r.position.y <= _studio_body_rect.end.y:
-			_register_hit("studio_add_game", add_g_r.intersection(_studio_body_rect))
+		_register_studio_hit("studio_add_game", add_g_r)
 		cy += row_h + M.SP_4
 		total_h += row_h + M.SP_4
 
@@ -1597,17 +1597,16 @@ func _layout_studio_screen(is_tiny: bool) -> void:
 		total_h += row_h + M.SP_8 + 24.0
 
 	elif _studio_tab == "board":
-		var bw2 := floorf((bw - M.SP_4 * 2.0) / 3.0)
-		_register_studio_hit("studio_board_flat", Rect2(bx, cy, bw2, row_h))
-		_register_studio_hit("studio_board_3d", Rect2(bx + bw2 + M.SP_4, cy, bw2, row_h))
-		_register_studio_hit("studio_add_stop", Rect2(bx + (bw2 + M.SP_4) * 2.0, cy, bw - (bw2 + M.SP_4) * 2.0, row_h))
+		var board_w := floorf((bw - M.SP_4) * 0.5)
+		_register_studio_hit("studio_board_kind", Rect2(bx, cy, board_w, row_h))
+		_register_studio_hit("studio_add_stop", Rect2(bx + board_w + M.SP_4, cy, bw - board_w - M.SP_4, row_h))
 		cy += row_h + M.SP_4
 		total_h += row_h + M.SP_4
 
-		# Terrain tag selector + blocked toggle
-		var t_w1 := floorf((bw - M.SP_4) * 0.54)
-		_register_studio_hit("studio_terrain_cycle", Rect2(bx, cy, t_w1, row_h))
-		_register_studio_hit("studio_terrain_block", Rect2(bx + t_w1 + M.SP_4, cy, bw - t_w1 - M.SP_4, row_h))
+		# Terrain tag selector (caption + cycle key) + boolean switch toggle
+		var t_left := floorf((bw - M.SP_8) * 0.52)
+		_register_studio_hit("studio_terrain_cycle", Rect2(bx + STUDIO_CAPTION_W, cy, maxf(48.0, t_left - STUDIO_CAPTION_W), row_h))
+		_register_studio_hit("studio_terrain_block", Rect2(bx + t_left + M.SP_8, cy, bw - t_left - M.SP_8, row_h))
 		cy += row_h + M.SP_4
 		total_h += row_h + M.SP_4
 
@@ -1620,10 +1619,10 @@ func _layout_studio_screen(is_tiny: bool) -> void:
 		cy += row_h + M.SP_4
 		total_h += row_h + M.SP_4
 
-		# 3D Woodcraft sketch selector + place / remove miniature instance
+		# 3D Woodcraft sketch selector (caption + cycle key) + place / remove miniature instance
 		var sk_w1 := floorf(bw * 0.44)
 		var sk_w2 := floorf(bw * 0.30)
-		_register_studio_hit("studio_sketch_cycle", Rect2(bx, cy, sk_w1, row_h))
+		_register_studio_hit("studio_sketch_cycle", Rect2(bx + STUDIO_CAPTION_W, cy, maxf(48.0, sk_w1 - STUDIO_CAPTION_W), row_h))
 		_register_studio_hit("studio_place_sketch", Rect2(bx + sk_w1 + M.SP_4, cy, sk_w2, row_h))
 		_register_studio_hit("studio_remove_sketch", Rect2(bx + sk_w1 + sk_w2 + M.SP_8, cy, bw - sk_w1 - sk_w2 - M.SP_8, row_h))
 		cy += row_h + M.SP_8
@@ -1651,13 +1650,17 @@ func _layout_studio_screen(is_tiny: bool) -> void:
 			if not dice_arr.is_empty():
 				var d0 := dice_arr[0] as Dictionary
 				var faces: Array = d0.get("faces", []) as Array if d0.get("faces") is Array else []
-				cy += 20.0
-				total_h += 20.0
+				var dm := _studio_dice_bar_metrics()
+				var pre_h := float(dm["hdr_h"]) + float(dm["bar_h"]) + float(dm["bar_gap"])
+				cy += pre_h
+				total_h += pre_h
 				for fi in range(faces.size()):
-					_register_studio_hit("die_w_minus_%d" % fi, Rect2(bx + bw - 56.0, cy, 24.0, row_h), {"face_idx": fi})
-					_register_studio_hit("die_w_plus_%d" % fi, Rect2(bx + bw - 28.0, cy, 24.0, row_h), {"face_idx": fi})
+					_register_studio_hit("die_w_minus_%d" % fi, Rect2(bx + bw - 52.0, cy, 24.0, row_h), {"face_idx": fi})
+					_register_studio_hit("die_w_plus_%d" % fi, Rect2(bx + bw - 24.0, cy, 24.0, row_h), {"face_idx": fi})
 					cy += row_h + M.SP_4
 					total_h += row_h + M.SP_4
+				if not faces.is_empty():
+					total_h = maxf(0.0, total_h - M.SP_8)
 		elif _studio_kit_subtab == "card":
 			var cards_a: Array = kit.get("card_templates", []) as Array if kit.get("card_templates") is Array else []
 			_register_studio_hit("kit_add_card", Rect2(bx, cy, 88.0, row_h))
@@ -1724,26 +1727,28 @@ func _layout_studio_screen(is_tiny: bool) -> void:
 				total_h += row_h + M.SP_4
 
 	elif _studio_tab == "rules":
-		# Declarative Rule Composer: Trigger Event + Condition + Action + Commit
-		var r1_w := floorf((bw - M.SP_4) * 0.62)
-		_register_studio_hit("rule_ev_cycle", Rect2(bx, cy, r1_w, row_h))
-		_register_studio_hit("studio_add_rule", Rect2(bx + r1_w + M.SP_4, cy, bw - r1_w - M.SP_4, row_h))
+		# Declarative Rule Composer: Caption + Cycle Keys + Commit
+		var rem_w := bw - STUDIO_CAPTION_W
+		var add_w := clampf(floorf(rem_w * 0.36), 96.0, 148.0)
+		var ev_w := rem_w - add_w - M.SP_4
+		_register_studio_hit("rule_ev_cycle", Rect2(bx + STUDIO_CAPTION_W, cy, ev_w, row_h))
+		_register_studio_hit("studio_add_rule", Rect2(bx + STUDIO_CAPTION_W + ev_w + M.SP_4, cy, add_w, row_h))
 		cy += row_h + M.SP_4
 		total_h += row_h + M.SP_4
 
-		var rc_w1 := floorf((bw - 64.0) * 0.50)
-		var rc_w2 := bw - 64.0 - rc_w1 - M.SP_4
-		_register_studio_hit("rule_cond_cycle", Rect2(bx, cy, rc_w1, row_h))
-		_register_studio_hit("rule_cond_param", Rect2(bx + rc_w1 + M.SP_4, cy, rc_w2, row_h))
+		var step_total := 60.0 # 4px gap + 26px minus + 4px gap + 26px plus
+		var pair_w := rem_w - step_total
+		var rc_w1 := floorf((pair_w - M.SP_4) * 0.52)
+		var rc_w2 := pair_w - M.SP_4 - rc_w1
+		_register_studio_hit("rule_cond_cycle", Rect2(bx + STUDIO_CAPTION_W, cy, rc_w1, row_h))
+		_register_studio_hit("rule_cond_param", Rect2(bx + STUDIO_CAPTION_W + rc_w1 + M.SP_4, cy, rc_w2, row_h))
 		_register_studio_hit("rule_cond_minus", Rect2(bx + bw - 56.0, cy, 26.0, row_h))
 		_register_studio_hit("rule_cond_plus", Rect2(bx + bw - 26.0, cy, 26.0, row_h))
 		cy += row_h + M.SP_4
 		total_h += row_h + M.SP_4
 
-		var ra_w1 := floorf((bw - 64.0) * 0.50)
-		var ra_w2 := bw - 64.0 - ra_w1 - M.SP_4
-		_register_studio_hit("rule_act_cycle", Rect2(bx, cy, ra_w1, row_h))
-		_register_studio_hit("rule_act_param", Rect2(bx + ra_w1 + M.SP_4, cy, ra_w2, row_h))
+		_register_studio_hit("rule_act_cycle", Rect2(bx + STUDIO_CAPTION_W, cy, rc_w1, row_h))
+		_register_studio_hit("rule_act_param", Rect2(bx + STUDIO_CAPTION_W + rc_w1 + M.SP_4, cy, rc_w2, row_h))
 		_register_studio_hit("rule_act_minus", Rect2(bx + bw - 56.0, cy, 26.0, row_h))
 		_register_studio_hit("rule_act_plus", Rect2(bx + bw - 26.0, cy, 26.0, row_h))
 		cy += row_h + M.SP_8
@@ -1751,9 +1756,11 @@ func _layout_studio_screen(is_tiny: bool) -> void:
 
 		var gd := _get_studio_active_game()
 		var rules: Array = gd.get("rules", []) as Array if gd.get("rules") is Array else []
+		var edit_x := bx + bw - STUDIO_RULE_ICON_W * 2.0 - M.SP_4
+		var del_x := bx + bw - STUDIO_RULE_ICON_W
 		for ri in range(rules.size()):
-			_register_studio_hit("studio_edit_rule_%d" % ri, Rect2(bx + bw - 100.0, cy, 48.0, row_h), {"idx": ri})
-			_register_studio_hit("studio_del_rule_%d" % ri, Rect2(bx + bw - 48.0, cy, 48.0, row_h), {"idx": ri})
+			_register_studio_hit("studio_edit_rule_%d" % ri, Rect2(edit_x, cy, STUDIO_RULE_ICON_W, row_h), {"idx": ri})
+			_register_studio_hit("studio_del_rule_%d" % ri, Rect2(del_x, cy, STUDIO_RULE_ICON_W, row_h), {"idx": ri})
 			cy += row_h + M.SP_4
 			total_h += row_h + M.SP_4
 
@@ -1776,10 +1783,21 @@ func _resolve_take_pocket_availability() -> Dictionary:
 
 
 func _register_studio_hit(key: String, r: Rect2, payload: Dictionary = {}) -> void:
-	if r.end.y >= _studio_body_rect.position.y and r.position.y <= _studio_body_rect.end.y:
-		var clipped := r.intersection(_studio_body_rect)
-		if clipped.size.x >= 4.0 and clipped.size.y >= 4.0:
-			_register_hit(key, clipped, payload)
+	if _studio_row_visible(r.position.y, r.size.y):
+		_register_hit(key, r, payload)
+
+
+func _studio_row_visible(y: float, height: float) -> bool:
+	return y >= _studio_body_rect.position.y and y + height <= _studio_body_rect.end.y
+
+
+func _studio_dice_bar_metrics() -> Dictionary:
+	var tight := _studio_body_rect.size.y < 190.0
+	return {
+		"hdr_h": 15.0 if tight else 18.0,
+		"bar_h": 16.0 if tight else 20.0,
+		"bar_gap": 5.0 if tight else 8.0,
+	}
 
 
 func _ensure_studio_terrain_def(tag: String) -> Dictionary:
@@ -2198,7 +2216,7 @@ func _composer_act_param_label() -> String:
 
 
 func _place_studio_input(le: LineEdit, r: Rect2) -> void:
-	if r.position.y >= _studio_body_rect.position.y - 2.0 and r.end.y <= _studio_body_rect.end.y + 2.0:
+	if _studio_row_visible(r.position.y, r.size.y):
 		le.visible = true
 		le.position = r.position
 		le.size = r.size
@@ -2357,8 +2375,6 @@ func _handle_click(mp: Vector2) -> void:
 				open_lobby(_selected_box_id)
 		"new_box":
 			open_studio("new")
-		"install_starter":
-			ensure_starter_requested.emit()
 		"mode_rules":
 			_selected_play_mode = "rules"
 			queue_redraw()
@@ -2450,13 +2466,10 @@ func _handle_click(mp: Vector2) -> void:
 				_sync_studio_inputs_from_draft()
 				_compute_layout()
 				queue_redraw()
-		"studio_board_flat":
+		"studio_board_kind":
 			if _draft_box.get("board") is Dictionary:
-				(_draft_box["board"] as Dictionary)["kind"] = "flat"
-				queue_redraw()
-		"studio_board_3d":
-			if _draft_box.get("board") is Dictionary:
-				(_draft_box["board"] as Dictionary)["kind"] = "voxel_3d"
+				var board := _draft_box["board"] as Dictionary
+				board["kind"] = "flat" if board.get("kind") == "voxel_3d" else "voxel_3d"
 				queue_redraw()
 		"studio_terrain_cycle":
 			var ti_c := STUDIO_TERRAIN_TAGS.find(_studio_selected_terrain_tag)
@@ -2864,7 +2877,10 @@ func _handle_dynamic_hit(hit_key: String, payload: Dictionary) -> void:
 			var faces: Array = (dice_a[0] as Dictionary).get("faces", []) as Array
 			if fi >= 0 and fi < faces.size():
 				var fd := faces[fi] as Dictionary
-				fd["weight"] = maxf(0.0, float(fd.get("weight", 1.0)) + delta_w)
+				var cur_w := float(fd.get("weight", 1.0))
+				if delta_w < 0.0 and cur_w <= 0.001:
+					return
+				fd["weight"] = maxf(0.0, cur_w + delta_w)
 				var eff := Schema.compute_effective_dice(dice_a[0] as Dictionary, [])
 				_studio_error = "" if bool(eff.get("ok", false)) else "骰面总权重不能为 0，保存已拦截"
 				queue_redraw()
@@ -2949,9 +2965,12 @@ func _draw_btn(key: String, label: String, tone: String = "normal", icon_name: S
 	if not _hit_rects.has(key):
 		return
 	var r: Rect2 = _hit_rects[key] as Rect2
+	var is_locked := (tone == "locked")
+	var pressed := (not is_locked) and _kstate.is_pressed(key)
+	var hovered := (not is_locked) and _kstate.is_hovered(key)
 	var use_icon := not icon_name.is_empty() and (label.is_empty() or (16.0 + M.measure_text_px(label, 12) <= r.size.x - 10.0))
 	if not use_icon:
-		var face := M.draw_keycap(self, r, tone, _kstate.is_pressed(key), _kstate.is_hovered(key))
+		var face := M.draw_keycap(self, r, tone, pressed, hovered)
 		var f := M.get_body_font()
 		if f != null:
 			var col := M.COL_INK_DEEP
@@ -2961,11 +2980,112 @@ func _draw_btn(key: String, label: String, tone: String = "normal", icon_name: S
 				col = M.COL_HOT_INK
 			elif tone == "danger":
 				col = Color("#FFF9F2")
-			elif tone == "locked":
+			elif is_locked:
 				col = M.COL_SCREEN_DIM
 			M.draw_text(self, f, Vector2(face.position.x + 2.0, M.text_baseline_y(face.position.y, face.size.y, 12)), M.fit_text_px(label, face.size.x - 4.0, 12), HORIZONTAL_ALIGNMENT_CENTER, face.size.x - 4.0, 12, col)
 	else:
-		M.draw_icon_keycap(self, r, icon_name, label, tone, _kstate.is_pressed(key), _kstate.is_hovered(key))
+		M.draw_icon_keycap(self, r, icon_name, label, tone, pressed, hovered)
+
+
+func _draw_cycle_key(key: String, value: String, tone: String = "normal") -> void:
+	if not _hit_rects.has(key):
+		return
+	var r: Rect2 = _hit_rects[key] as Rect2
+	var is_locked := (tone == "locked")
+	var face := M.draw_keycap(self, r, tone, (not is_locked) and _kstate.is_pressed(key), (not is_locked) and _kstate.is_hovered(key))
+	var f := M.get_body_font()
+	if f == null:
+		return
+	var col := M.COL_INK_DEEP
+	if tone in ["mint", "on"]:
+		col = M.COL_ON_INK
+	elif tone in ["coral", "hot"]:
+		col = M.COL_HOT_INK
+	elif is_locked:
+		col = M.COL_SCREEN_DIM
+	var mid := roundf(face.get_center().y)
+	var text_w := maxf(8.0, face.size.x - 24.0)
+	var fitted := M.fit_text_px(value, text_w, 12)
+	M.draw_text(self, f, Vector2(face.position.x + 6.0, M.text_baseline_y(face.position.y, face.size.y, 12)), fitted, HORIZONTAL_ALIGNMENT_CENTER, text_w, 12, col)
+	M.draw_icon(self, Vector2(face.end.x - 16.0, mid - 6.0), "cycle", 12, is_locked)
+
+
+func _draw_readout_pill(key: String, value: String, dimmed: bool = false) -> void:
+	if not _hit_rects.has(key):
+		return
+	var r: Rect2 = _hit_rects[key] as Rect2
+	var f := M.get_body_font()
+	if f == null:
+		return
+	M._draw_round_box(self, Rect2(r.position.x, r.position.y + 1.0, r.size.x, maxf(10.0, r.size.y - 2.0)), Color("#F4EFE1") if dimmed else Color("#FAF6EA"), M.COL_RULE, 1, 5)
+	var fitted := M.fit_text_px(value, maxf(8.0, r.size.x - 10.0), 12)
+	M.draw_text(self, f, Vector2(r.position.x + 5.0, M.text_baseline_y(r.position.y, r.size.y, 12)), fitted, HORIZONTAL_ALIGNMENT_CENTER, r.size.x - 10.0, 12, M.COL_SCREEN_DIM if dimmed else M.COL_INK_DEEP)
+
+
+func _draw_switch_key(key: String, label: String, on: bool, on_text: String = "是", off_text: String = "否") -> void:
+	if not _hit_rects.has(key):
+		return
+	var r: Rect2 = _hit_rects[key] as Rect2
+	var face := M.draw_keycap(self, r, "normal", _kstate.is_pressed(key), _kstate.is_hovered(key))
+	var f := M.get_body_font()
+	if f == null:
+		return
+	var mid := roundf(face.get_center().y)
+	var baseline := M.text_baseline_y(face.position.y, face.size.y, 12)
+	var val_str := on_text if on else off_text
+	var val_w := M.measure_text_px(val_str, 12)
+	var end_x := face.end.x - 40.0
+	var lbl_max_w := maxf(16.0, end_x - val_w - (face.position.x + M.SP_8) - M.SP_8)
+	M.draw_text(self, f, Vector2(face.position.x + M.SP_8, baseline), M.fit_text_px(label, lbl_max_w, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
+	M.draw_text(self, f, Vector2(end_x - val_w, baseline), val_str, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT if on else M.COL_INK_DEEP)
+	var track := Rect2(face.end.x - 32.0, mid - 6.0, 24.0, 12.0)
+	M._draw_round_box(self, track, M.COL_METER if on else M.COL_SCREEN_DIM, M.COL_LINE, 1, 5)
+	var knob_x := track.end.x - 10.0 if on else track.position.x + 2.0
+	M._draw_round_box(self, Rect2(knob_x, mid - 4.0, 8.0, 8.0), M.COL_SCREEN, M.COL_SCREEN, 0, 3)
+
+
+func _draw_dice_stacked_bar(f: Font, bar_r: Rect2, faces: Array, eff_faces: Array, eff_ok: bool) -> void:
+	if not eff_ok or faces.is_empty():
+		M._draw_round_box(self, bar_r, Color("#F9EAE4"), M.COL_DANGER, 1, 4)
+		M.draw_text(self, f, Vector2(bar_r.position.x, M.text_baseline_y(bar_r.position.y, bar_r.size.y, 12)), "无有效权重 (0%)", HORIZONTAL_ALIGNMENT_CENTER, bar_r.size.x, 12, M.COL_DANGER)
+		return
+	M._draw_round_box(self, bar_r, Color("#EFE9DB"), M.COL_LINE, 1, 4)
+	var inner_r := Rect2(bar_r.position.x + 1.0, bar_r.position.y + 1.0, maxf(2.0, bar_r.size.x - 2.0), maxf(2.0, bar_r.size.y - 2.0))
+	var active_indices: Array[int] = []
+	var active_pcts: Array[float] = []
+	for fi in range(faces.size()):
+		var fd := faces[fi] as Dictionary
+		var w_v := float(fd.get("weight", 0.0))
+		var pct := float((eff_faces[fi] as Dictionary).get("probability_pct", 0.0)) if fi < eff_faces.size() else 0.0
+		if w_v > 0.0001 and pct > 0.0001:
+			active_indices.append(fi)
+			active_pcts.append(pct)
+	if active_indices.is_empty():
+		return
+	var cur_x := inner_r.position.x
+	var end_x := inner_r.end.x
+	var total_w := inner_r.size.x
+	for ai in range(active_indices.size()):
+		var fi := active_indices[ai]
+		var pct := active_pcts[ai]
+		var seg_w := (end_x - cur_x) if (ai == active_indices.size() - 1) else maxf(2.0, roundf(total_w * (pct / 100.0)))
+		seg_w = minf(seg_w, maxf(0.0, end_x - cur_x))
+		if seg_w <= 0.0:
+			continue
+		var seg_r := Rect2(cur_x, inner_r.position.y, seg_w, inner_r.size.y)
+		var seg_col: Color = DICE_FACE_COLORS[fi % DICE_FACE_COLORS.size()]
+		draw_rect(seg_r, seg_col, true)
+		draw_rect(Rect2(seg_r.position.x, seg_r.position.y, seg_r.size.x, 1.0), seg_col.lightened(0.28), true)
+		if ai > 0:
+			draw_rect(Rect2(seg_r.position.x, seg_r.position.y, 1.0, seg_r.size.y), M.COL_LINE, true)
+		if seg_r.size.y >= 14.0:
+			var pct_s := ("%d%%" % int(roundf(pct))) if absf(pct - roundf(pct)) < 0.05 else ("%.1f%%" % pct)
+			if M.measure_text_px(pct_s, 12) + 6.0 > seg_r.size.x:
+				pct_s = "%d%%" % int(roundf(pct))
+			if M.measure_text_px(pct_s, 12) + 6.0 <= seg_r.size.x:
+				M.draw_text(self, f, Vector2(seg_r.position.x, M.text_baseline_y(seg_r.position.y, seg_r.size.y, 12)), pct_s, HORIZONTAL_ALIGNMENT_CENTER, seg_r.size.x, 12, M.COL_INK_DEEP)
+		cur_x += seg_w
+	M._draw_round_box(self, bar_r, Color(0, 0, 0, 0), M.COL_LINE, 1, 4)
 
 
 func _draw_screen_header_chrome(hdr_h: float, right_limit_x: float, title_end_x: float) -> void:
@@ -3019,8 +3139,6 @@ func _draw_lobby_screen(f: Font) -> void:
 		M.draw_text(self, f, Vector2(face_t.position.x + 6.0, M.text_baseline_y(face_t.position.y, face_t.size.y, 12)), M.fit_text_px(t_lbl, face_t.size.x - 12.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
 	_lobby_list_sb.draw(self, M.COL_RULE, M.COL_LO, M.COL_LINE, M.COL_INK_DEEP)
 	_draw_btn("new_box", "新建桌游盒", "normal", "cube_plus")
-	if _hit_rects.has("install_starter"):
-		_draw_btn("install_starter", "领潮桥湾", "mint", "gift")
 
 	# Right column: Inspector
 	M.draw_lcd_screen(self, _lobby_detail_rect, false, true)
@@ -3028,7 +3146,7 @@ func _draw_lobby_screen(f: Font) -> void:
 	var dy := _lobby_detail_rect.position.y + M.SP_8
 	var dw := _lobby_detail_rect.size.x - M.SP_16
 	if _selected_box_assembled.is_empty():
-		M.draw_empty_state(self, _lobby_detail_rect, "book", "选择或新建桌游盒", "内置《潮桥湾》支持一盒两玩")
+		M.draw_empty_state(self, _lobby_detail_rect, "book", "选择或新建桌游盒", "从左侧选择一个桌游盒，或点击新建")
 		return
 
 	var b_title := String(_selected_box_assembled.get("title", "桌游盒"))
@@ -3309,12 +3427,18 @@ func _draw_studio_screen(f: Font) -> void:
 	var cy := _studio_body_rect.position.y + M.SP_8 - _studio_scroll
 	var row_h := M.H_KEY_SM
 
+	var studio_hint_rect := Rect2()
+	var studio_hint_label := ""
+
 	if _studio_tab == "box":
-		M.draw_text(self, f, Vector2(bx, M.text_baseline_y(cy, row_h, 12)), "盒子名称", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
+		if _studio_row_visible(cy, row_h):
+			M.draw_text(self, f, Vector2(bx, M.text_baseline_y(cy, row_h, 12)), "盒子名称", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
 		cy += row_h + M.SP_4
-		M.draw_text(self, f, Vector2(bx, M.text_baseline_y(cy, row_h, 12)), "盒子简介", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
+		if _studio_row_visible(cy, row_h):
+			M.draw_text(self, f, Vector2(bx, M.text_baseline_y(cy, row_h, 12)), "盒子简介", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
 		cy += row_h + M.SP_8
-		M.draw_text(self, f, Vector2(bx, M.text_baseline_y(cy, row_h, 12)), "分享许可", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
+		if _studio_row_visible(cy, row_h):
+			M.draw_text(self, f, Vector2(bx, M.text_baseline_y(cy, row_h, 12)), "分享许可", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
 		var cur_lic := String(_draft_box.get("license", "allow_remix"))
 		for lic_id in Schema.LICENSES:
 			var active_l := String(lic_id) == cur_lic
@@ -3326,58 +3450,63 @@ func _draw_studio_screen(f: Font) -> void:
 			_draw_btn("studio_game_%d" % gi, String((games[gi] as Dictionary).get("name", "玩法")), "mint" if gi == _studio_game_idx else "normal")
 		_draw_btn("studio_add_game", "+ 玩法", "gold")
 		cy += row_h + M.SP_4
-		M.draw_text(self, f, Vector2(bx, M.text_baseline_y(cy, row_h, 12)), "玩法名称", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
+		if _studio_row_visible(cy, row_h):
+			M.draw_text(self, f, Vector2(bx, M.text_baseline_y(cy, row_h, 12)), "玩法名称", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
 		cy += row_h + M.SP_4
-		M.draw_text(self, f, Vector2(bx, M.text_baseline_y(cy, row_h, 12)), "说明书", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
+		if _studio_row_visible(cy, row_h):
+			M.draw_text(self, f, Vector2(bx, M.text_baseline_y(cy, row_h, 12)), "说明书", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
 		cy += row_h + M.SP_8
 		var lin: Dictionary = _draft_box.get("lineage", {}) as Dictionary if _draft_box.get("lineage") is Dictionary else {}
 		var attr_s := "署名链：%s" % String(lin.get("original_author_name", local_display_name))
 		if lin.get("ancestors") is Array and not (lin["ancestors"] as Array).is_empty():
 			attr_s += " → %s（不可删改）" % local_display_name
-		if cy + 14.0 <= _studio_body_rect.end.y:
+		if _studio_row_visible(cy, 14.0):
 			M.draw_text(self, f, Vector2(bx, cy + 12.0), M.fit_text_px(attr_s, bw, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
 
 	elif _studio_tab == "board":
 		var b_kind := String((_draft_box.get("board", {}) as Dictionary).get("kind", "flat"))
-		_draw_btn("studio_board_flat", "平面棋盘", "mint" if b_kind == "flat" else "normal")
-		_draw_btn("studio_board_3d", "立体木作", "mint" if b_kind == "voxel_3d" else "normal")
+		_draw_btn("studio_board_kind", "立体木作" if b_kind == "voxel_3d" else "平面棋盘", "normal", "cycle")
 		_draw_btn("studio_add_stop", "+ 落子位", "gold")
 		cy += row_h + M.SP_4
 
 		var t_lbl_cur := String(TERRAIN_TAG_LABELS.get(_studio_selected_terrain_tag, _studio_selected_terrain_tag))
 		var td_cur := _ensure_studio_terrain_def(_studio_selected_terrain_tag)
 		var is_blk_cur := bool(td_cur.get("blocked", false))
-		_draw_btn("studio_terrain_cycle", "地形：%s" % t_lbl_cur, "gold")
-		_draw_btn("studio_terrain_block", "阻挡：是" if is_blk_cur else "阻挡：否", "coral" if is_blk_cur else "normal")
+		if _studio_row_visible(cy, row_h):
+			M.draw_text(self, f, Vector2(bx, M.text_baseline_y(cy, row_h, 12)), "地形", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+		_draw_cycle_key("studio_terrain_cycle", t_lbl_cur, "gold")
+		_draw_switch_key("studio_terrain_block", "阻挡", is_blk_cur, "是", "否")
 		cy += row_h + M.SP_4
 
 		var half_w := floorf((bw - M.SP_8) * 0.5)
-		if cy + row_h >= _studio_body_rect.position.y and cy <= _studio_body_rect.end.y:
+		if _studio_row_visible(cy, row_h):
 			var m_cost := int(td_cur.get("move_cost", 1))
 			var e_sc := _get_studio_terrain_enter_score(_studio_selected_terrain_tag)
 			M.draw_text(self, f, Vector2(bx, M.text_baseline_y(cy, row_h, 12)), M.fit_text_px("移动耗体力 %d" % m_cost, half_w - 60.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_INK)
-			_draw_btn("studio_terrain_cost_minus", "-", "normal")
-			_draw_btn("studio_terrain_cost_plus", "+", "normal")
+			_draw_btn("studio_terrain_cost_minus", "-", "locked" if m_cost <= 0 else "normal")
+			_draw_btn("studio_terrain_cost_plus", "+", "locked" if m_cost >= 5 else "normal")
 			M.draw_text(self, f, Vector2(bx + half_w + M.SP_8, M.text_baseline_y(cy, row_h, 12)), M.fit_text_px("踩入分 %+d" % e_sc, half_w - 60.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_INK)
-			_draw_btn("studio_terrain_enter_minus", "-", "normal")
-			_draw_btn("studio_terrain_enter_plus", "+", "normal")
+			_draw_btn("studio_terrain_enter_minus", "-", "locked" if e_sc <= -3 else "normal")
+			_draw_btn("studio_terrain_enter_plus", "+", "locked" if e_sc >= 5 else "normal")
 		cy += row_h + M.SP_4
 
 		var sks_l := _get_studio_woodcraft_sketches()
-		var sk_lbl := "草图：暂无"
+		var sk_val := "暂无"
 		if not sks_l.is_empty():
 			var cur_sk := sks_l[posmod(_studio_selected_sketch_idx, sks_l.size())] as Dictionary
-			sk_lbl = "草图：%s" % String(cur_sk.get("name", "木作"))
+			sk_val = String(cur_sk.get("name", "木作"))
 		var inst_cnt := ((_draft_box.get("board", {}) as Dictionary).get("inline_instances", []) as Array).size() if (_draft_box.get("board", {}) as Dictionary).get("inline_instances") is Array else 0
-		_draw_btn("studio_sketch_cycle", sk_lbl, "normal")
+		if _studio_row_visible(cy, row_h):
+			M.draw_text(self, f, Vector2(bx, M.text_baseline_y(cy, row_h, 12)), "草图", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+		_draw_cycle_key("studio_sketch_cycle", sk_val, "locked" if sks_l.is_empty() else "normal")
 		_draw_btn("studio_place_sketch", "放微缩(%d)" % inst_cnt, "mint")
-		_draw_btn("studio_remove_sketch", "删实例", "normal")
+		_draw_btn("studio_remove_sketch", "删实例", "locked" if inst_cnt <= 0 else "normal")
 		cy += row_h + M.SP_8
 
 		var stops: Array = (_draft_box.get("board", {}) as Dictionary).get("stops", []) as Array
 		for si in range(stops.size()):
 			var sd := stops[si] as Dictionary
-			if cy + row_h >= _studio_body_rect.position.y and cy <= _studio_body_rect.end.y:
+			if _studio_row_visible(cy, row_h):
 				var tgs_arr: Array = sd.get("default_terrain_tags", []) as Array if sd.get("default_terrain_tags") is Array else []
 				var zh_tags: PackedStringArray = PackedStringArray()
 				for tv_s in tgs_arr:
@@ -3400,20 +3529,41 @@ func _draw_studio_screen(f: Font) -> void:
 				var d0 := dice_a[0] as Dictionary
 				var eff := Schema.compute_effective_dice(d0, [])
 				var eff_ok := bool(eff.get("ok", false))
-				var hdr_d := "%s · 实时归一概率" % String(d0.get("name", "骰子")) if eff_ok else "总权重为 0，已拦截保存！"
-				M.draw_text(self, f, Vector2(bx, cy + 14.0), M.fit_text_px(hdr_d, bw, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT if eff_ok else M.COL_DANGER)
-				cy += 20.0
 				var faces: Array = d0.get("faces", []) as Array if d0.get("faces") is Array else []
 				var eff_faces: Array = eff.get("faces", []) as Array if eff_ok else []
+				var dm := _studio_dice_bar_metrics()
+				var hdr_h_d := float(dm["hdr_h"])
+				var bar_h_d := float(dm["bar_h"])
+				var bar_gap_d := float(dm["bar_gap"])
+				var hdr_d := "%s · 实时归一概率" % String(d0.get("name", "骰子")) if eff_ok else "总权重为 0，已拦截保存！"
+				if _studio_row_visible(cy, hdr_h_d):
+					M.draw_text(self, f, Vector2(bx, M.text_baseline_y(cy, hdr_h_d, 12)), M.fit_text_px(hdr_d, bw, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT if eff_ok else M.COL_DANGER)
+				cy += hdr_h_d
+				var bar_r := Rect2(bx, cy, bw, bar_h_d)
+				if _studio_row_visible(cy, bar_h_d):
+					_draw_dice_stacked_bar(f, bar_r, faces, eff_faces, eff_ok)
+				cy += bar_h_d + bar_gap_d
+				var pct_col_w := 46.0
+				var pct_x := bx + bw - 52.0 - pct_col_w - M.SP_4
 				for fi in range(faces.size()):
 					var fd := faces[fi] as Dictionary
 					var pct := float((eff_faces[fi] as Dictionary).get("probability_pct", 0.0)) if fi < eff_faces.size() else 0.0
 					var w_val := float(fd.get("weight", 0.0))
+					var is_zero := w_val <= 0.001
 					var w_str := ("%d" % int(roundf(w_val))) if absf(w_val - roundf(w_val)) < 0.001 else ("%.1f" % w_val)
-					var line_f := "%s · 权%s → %.1f%%" % [String(fd.get("label", "")), w_str, pct]
-					if cy + row_h >= _studio_body_rect.position.y and cy <= _studio_body_rect.end.y:
-						M.draw_text(self, f, Vector2(bx, M.text_baseline_y(cy, row_h, 12)), M.fit_text_px(line_f, bw - 62.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_INK)
-						_draw_btn("die_w_minus_%d" % fi, "-", "normal")
+					var label_f := "%s · 权%s" % [String(fd.get("label", "")), w_str]
+					var pct_f := "%.1f%%" % pct
+					if _studio_row_visible(cy, row_h):
+						var sw_r := Rect2(bx, roundf(cy + (row_h - 10.0) * 0.5), 10.0, 10.0)
+						var sw_col: Color = Color("#EAE4D6") if is_zero else DICE_FACE_COLORS[fi % DICE_FACE_COLORS.size()]
+						var sw_bd: Color = M.COL_RULE if is_zero else M.COL_LINE
+						M._draw_round_box(self, sw_r, sw_col, sw_bd, 1, 3)
+						var text_x := bx + 15.0
+						var text_max_w := maxf(24.0, pct_x - text_x - M.SP_4)
+						var base_y := M.text_baseline_y(cy, row_h, 12)
+						M.draw_text(self, f, Vector2(text_x, base_y), M.fit_text_px(label_f, text_max_w, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM if is_zero else M.COL_INK_DEEP)
+						M.draw_text(self, f, Vector2(pct_x, base_y), pct_f, HORIZONTAL_ALIGNMENT_RIGHT, pct_col_w, 12, M.COL_SCREEN_DIM if is_zero else M.COL_ACCENT_TEXT)
+						_draw_btn("die_w_minus_%d" % fi, "-", "locked" if is_zero else "normal")
 						_draw_btn("die_w_plus_%d" % fi, "+", "normal")
 					cy += row_h + M.SP_4
 		elif _studio_kit_subtab == "card":
@@ -3426,7 +3576,7 @@ func _draw_studio_screen(f: Font) -> void:
 				var deck_q := _get_card_deck_qty(String(sel_c.get("id", "")))
 				var half_c := floorf((bw - M.SP_8) * 0.5)
 				_draw_btn("kit_card_sel_target", "目标：%s" % tk_sel, "normal")
-				if cy + row_h >= _studio_body_rect.position.y and cy <= _studio_body_rect.end.y:
+				if _studio_row_visible(cy, row_h):
 					M.draw_text(self, f, Vector2(bx + half_c + M.SP_8, M.text_baseline_y(cy, row_h, 12)), M.fit_text_px("牌堆 %d张" % deck_q, half_c - 60.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_INK)
 				_draw_btn("kit_card_deck_minus", "-", "normal")
 				_draw_btn("kit_card_deck_plus", "+", "normal")
@@ -3440,7 +3590,7 @@ func _draw_studio_screen(f: Font) -> void:
 				cy += row_h + M.SP_8
 			for ci in range(cards_a.size()):
 				var cd := cards_a[ci] as Dictionary
-				if cy + row_h >= _studio_body_rect.position.y and cy <= _studio_body_rect.end.y:
+				if _studio_row_visible(cy, row_h):
 					var q_i := _get_card_deck_qty(String(cd.get("id", "")))
 					var c_lbl := "%s · %d张 · %s" % [String(cd.get("name", "")), q_i, String(cd.get("front_text", ""))]
 					_draw_btn("kit_select_card_%d" % ci, c_lbl, "mint" if ci == _studio_selected_card_idx else "normal")
@@ -3456,7 +3606,7 @@ func _draw_studio_screen(f: Font) -> void:
 				var stam_v := int((sel_p.get("base_attrs", {}) as Dictionary).get("stamina", 2))
 				var has_sk := sel_p.get("skills") is Array and not (sel_p["skills"] as Array).is_empty()
 				var half_p := floorf((bw - M.SP_8) * 0.5)
-				if cy + row_h >= _studio_body_rect.position.y and cy <= _studio_body_rect.end.y:
+				if _studio_row_visible(cy, row_h):
 					M.draw_text(self, f, Vector2(bx, M.text_baseline_y(cy, row_h, 12)), M.fit_text_px("基础体力 %d" % stam_v, half_p - 60.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_INK)
 				_draw_btn("kit_piece_stam_minus", "-", "normal")
 				_draw_btn("kit_piece_stam_plus", "+", "normal")
@@ -3466,7 +3616,7 @@ func _draw_studio_screen(f: Font) -> void:
 					var sk0 := (sel_p["skills"] as Array)[0] as Dictionary
 					var sk_cost := int((sk0.get("cost", {}) as Dictionary).get("stamina", 0))
 					var sk_cd := int(sk0.get("cooldown", 1))
-					if cy + row_h >= _studio_body_rect.position.y and cy <= _studio_body_rect.end.y:
+					if _studio_row_visible(cy, row_h):
 						M.draw_text(self, f, Vector2(bx, M.text_baseline_y(cy, row_h, 12)), M.fit_text_px("耗体力 %d" % sk_cost, half_p - 60.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_INK)
 						M.draw_text(self, f, Vector2(bx + half_p + M.SP_8, M.text_baseline_y(cy, row_h, 12)), M.fit_text_px("冷却 %d回合" % sk_cd, half_p - 60.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_INK)
 					_draw_btn("kit_skill_cost_minus", "-", "normal")
@@ -3484,39 +3634,64 @@ func _draw_studio_screen(f: Font) -> void:
 			for pi in range(pieces_a.size()):
 				var pd := pieces_a[pi] as Dictionary
 				var has_sk2 := pd.get("skills") is Array and not (pd["skills"] as Array).is_empty()
-				if cy + row_h >= _studio_body_rect.position.y and cy <= _studio_body_rect.end.y:
+				if _studio_row_visible(cy, row_h):
 					var p_lbl := "%s · 体力%d · %s" % [String(pd.get("name", "")), int((pd.get("base_attrs", {}) as Dictionary).get("stamina", 2)), "有技能" if has_sk2 else "无技能"]
 					_draw_btn("kit_select_piece_%d" % pi, p_lbl, "mint" if pi == _studio_selected_piece_idx else "normal")
 				cy += row_h + M.SP_4
 
 	elif _studio_tab == "rules":
 		var ev_lbl := String(RULE_EVENT_LABELS.get(_rule_draft_event, _rule_draft_event))
-		_draw_btn("rule_ev_cycle", "触发：%s" % ev_lbl, "gold")
+		if _studio_row_visible(cy, row_h):
+			M.draw_text(self, f, Vector2(bx, M.text_baseline_y(cy, row_h, 12)), "触发", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+		_draw_cycle_key("rule_ev_cycle", ev_lbl, "gold")
 		_draw_btn("studio_add_rule", "保存编辑" if _studio_editing_rule_idx >= 0 else "+ 添加此规则", "mint")
 		cy += row_h + M.SP_4
 
 		var co_lbl := String(RULE_COND_LABELS.get(_rule_draft_cond_op, _rule_draft_cond_op))
-		_draw_btn("rule_cond_cycle", "条件：%s" % co_lbl, "normal")
-		_draw_btn("rule_cond_param", _composer_cond_param_label(), "normal")
-		_draw_btn("rule_cond_minus", "-", "normal")
-		_draw_btn("rule_cond_plus", "+", "normal")
+		var cond_is_num := _rule_draft_cond_op in ["piece_attr_cmp", "score_cmp", "var_cmp", "hand_count_cmp"]
+		if _studio_row_visible(cy, row_h):
+			M.draw_text(self, f, Vector2(bx, M.text_baseline_y(cy, row_h, 12)), "条件", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+		_draw_cycle_key("rule_cond_cycle", co_lbl, "normal")
+		if _rule_draft_cond_op == "none":
+			_draw_readout_pill("rule_cond_param", "—", true)
+		else:
+			_draw_cycle_key("rule_cond_param", _composer_cond_param_label(), "normal")
+		_draw_btn("rule_cond_minus", "-", "locked" if (not cond_is_num or _rule_draft_cond_val <= 0) else "normal")
+		_draw_btn("rule_cond_plus", "+", "locked" if (not cond_is_num or _rule_draft_cond_val >= 20) else "normal")
 		cy += row_h + M.SP_4
 
 		var ao_lbl := String(RULE_ACTION_LABELS.get(_rule_draft_act_op, _rule_draft_act_op))
-		_draw_btn("rule_act_cycle", "动作：%s" % ao_lbl, "normal")
-		_draw_btn("rule_act_param", _composer_act_param_label(), "normal")
-		_draw_btn("rule_act_minus", "-", "normal")
-		_draw_btn("rule_act_plus", "+", "normal")
+		var act_param_cycle := _rule_draft_act_op in ["add_stop_tag", "remove_stop_tag", "set_dice_mod"]
+		var act_is_num := _rule_draft_act_op in ["add_score", "add_piece_attr", "draw_card", "add_var", "set_dice_mod", "discard_card"]
+		if _studio_row_visible(cy, row_h):
+			M.draw_text(self, f, Vector2(bx, M.text_baseline_y(cy, row_h, 12)), "动作", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+		_draw_cycle_key("rule_act_cycle", ao_lbl, "normal")
+		if act_param_cycle:
+			_draw_cycle_key("rule_act_param", _composer_act_param_label(), "normal")
+		else:
+			_draw_readout_pill("rule_act_param", _composer_act_param_label(), false)
+		_draw_btn("rule_act_minus", "-", "locked" if not act_is_num else "normal")
+		_draw_btn("rule_act_plus", "+", "locked" if not act_is_num else "normal")
 		cy += row_h + M.SP_8
 
 		var gd_r := _get_studio_active_game()
 		var rules: Array = gd_r.get("rules", []) as Array if gd_r.get("rules") is Array else []
+		var rule_txt_w := bw - (STUDIO_RULE_ICON_W * 2.0 + M.SP_4 + M.SP_8)
 		for ri in range(rules.size()):
 			var rd := rules[ri] as Dictionary
-			if cy + row_h >= _studio_body_rect.position.y and cy <= _studio_body_rect.end.y:
-				M.draw_text(self, f, Vector2(bx, M.text_baseline_y(cy, row_h, 12)), M.fit_text_px(_summarize_rule_zh(rd), bw - 104.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT if ri == _studio_editing_rule_idx else M.COL_SCREEN_INK)
-				_draw_btn("studio_edit_rule_%d" % ri, "编辑", "gold" if ri == _studio_editing_rule_idx else "normal")
-				_draw_btn("studio_del_rule_%d" % ri, "删除", "normal")
+			if _studio_row_visible(cy, row_h):
+				var edit_key := "studio_edit_rule_%d" % ri
+				var del_key := "studio_del_rule_%d" % ri
+				var del_hov := _kstate.is_hovered(del_key)
+				M.draw_text(self, f, Vector2(bx, M.text_baseline_y(cy, row_h, 12)), M.fit_text_px(_summarize_rule_zh(rd), rule_txt_w, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT if ri == _studio_editing_rule_idx else M.COL_SCREEN_INK)
+				_draw_btn(edit_key, "", "gold" if ri == _studio_editing_rule_idx else "normal", "paint_line")
+				_draw_btn(del_key, "", "danger" if del_hov else "normal", "trash")
+				if _kstate.is_hovered(edit_key) and _hit_rects.has(edit_key):
+					studio_hint_rect = _hit_rects[edit_key] as Rect2
+					studio_hint_label = "编辑规则"
+				elif del_hov and _hit_rects.has(del_key):
+					studio_hint_rect = _hit_rects[del_key] as Rect2
+					studio_hint_label = "删除规则"
 			cy += row_h + M.SP_4
 
 	if not _studio_error.is_empty():
@@ -3529,3 +3704,6 @@ func _draw_studio_screen(f: Font) -> void:
 	_draw_btn("studio_playtest_free", "自由试玩", "normal", "hand")
 	_draw_btn("studio_playtest_rules", "规则试玩", "normal", "sparkle")
 	_draw_btn("studio_save", "保存成品", "coral", "check")
+
+	if studio_hint_rect.has_area() and not studio_hint_label.is_empty():
+		M.draw_key_hint(self, studio_hint_rect, studio_hint_label)

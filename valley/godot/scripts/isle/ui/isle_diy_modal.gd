@@ -28,6 +28,84 @@ const CAT_TABS: Array[Dictionary] = [
 	{"id": "cooking", "label": "料理", "icon": "cooking_pot"},
 ]
 
+const MAX_BATCH_QTY: int = 5
+
+const COMPACT_NAME_OVERRIDES: Dictionary = {
+	"三折镜面梳妆台": "梳妆台",
+	"露天木构市集摊台": "市集摊台",
+	"立式木框展示牌": "展示牌",
+	"像素画板木路标": "木路标",
+	"藤蔓花架木拱门": "木拱门",
+	"面南庭院木敞亭": "庭院敞亭",
+	"锻铁花园拱门扉": "锻铁拱门",
+	"原木庭院柴门": "庭院柴门",
+	"双层石砌涌泉": "石砌涌泉",
+	"四季绿篱围栏": "绿篱围栏",
+	"复古奶白冰箱": "复古冰箱",
+	"雪松木种植箱": "种植箱",
+	"红陶园艺花盆": "红陶花盆",
+	"林间原木台阶": "原木台阶",
+	"绿茵自然缓坡": "自然缓坡",
+	"青石砌筑石阶": "青石石阶",
+	"红砖扶手阶梯": "红砖阶梯",
+	"溪谷绳索吊桥": "绳索吊桥",
+	"海风木桩桥": "木桩桥",
+	"红砖市政桥": "红砖桥",
+	"青石拱廊桥": "青石桥",
+	"野趣原木桥": "原木桥",
+	"青石庭院拱门": "青石拱门",
+	"海湾白木围栏": "白木围栏",
+	"锻铁雕花围栏": "锻铁围栏",
+	"青苔山石矮墙": "山石矮墙",
+	"青苔石砌古井": "石砌古井",
+	"交织柴扉篱": "柴扉篱",
+	"紫藤花廊架": "紫藤花架",
+	"山林柴火架": "柴火架",
+	"菌菇小夜灯": "菌菇夜灯",
+	"松果木提灯": "松果提灯",
+	"星辰新星灯": "新星灯",
+	"龟背竹盆栽": "龟背盆栽",
+	"浮木湖畔长椅": "浮木长椅",
+	"湖畔垂钓竹篓": "垂钓竹篓",
+	"竹筒添水石钵": "添水石钵",
+	"陶釉水壶茶具": "水壶茶具",
+	"新月星光躺椅": "新月躺椅",
+	"星屑彩灯花环": "星屑花环",
+	"星辰换装魔杖": "星辰魔杖",
+	"人鱼珍珠置物架": "珍珠货架",
+	"珊瑚贝壳珍珠灯": "珊瑚夜灯",
+	"海星贝壳圆床": "贝壳圆床",
+	"海贝梳妆镜台": "海贝镜台",
+	"潮音焙豆黄油酥饼": "黄油酥饼",
+	"蒜香橄榄油蛤蜊锅": "蒜香蛤蜊",
+	"金秋南瓜蔬菜咖喱": "蔬菜咖喱",
+	"四色南瓜面疙瘩": "南瓜疙瘩",
+	"奶油胡萝卜浓汤": "胡萝卜汤",
+	"山谷海陆酥皮派": "海陆酥派",
+	"海葡萄鲜蔬沙拉": "鲜蔬沙拉",
+	"金菊舒心草本茶": "金菊花茶",
+	"静湖莲香炖鱼锅": "莲香鱼锅",
+	"风信子清露花茶": "风信花茶",
+	"鸡油菌奶油烩饭": "菌菇烩饭",
+	"昆布清鲜高汤": "昆布高汤",
+	"松茸奶油浓汤": "松茸浓汤",
+	"海味奶油浓汤": "海味浓汤",
+	"海风椰香曲奇": "椰香曲奇",
+	"炭烤湖红点鲑": "炭烤鲑鱼",
+	"玫瑰花香暖茶": "玫瑰暖茶",
+	"琥珀苹果果酱": "苹果果酱",
+	"田园鲜蔬咸派": "鲜蔬咸派",
+	"罗勒番茄意面": "番茄意面",
+	"野莓椰乳芭菲": "野莓芭菲",
+	"山林野莓派": "野莓派",
+	"焦糖松饼叠": "焦糖松饼",
+	"缤纷鲜果挞": "鲜果挞",
+	"肉桂南瓜派": "南瓜派",
+	"蜜桃晶冻杯": "蜜桃晶冻",
+	"香煎鲜鱼排": "香煎鱼排",
+	"黄油烤土豆": "烤土豆",
+}
+
 var db: IsleContentDBScript = null
 var pockets: IslePocketsScript = null
 var diy: IsleDiyScript = null
@@ -57,6 +135,10 @@ var _tabletop_btn_rect: Rect2 = Rect2()
 var _tab_rects: Array[Rect2] = []
 var _card_rects: Array[Dictionary] = []
 var _batch_rects: Array[Rect2] = []
+var _batch_row_rect: Rect2 = Rect2()
+var _batch_dec_rect: Rect2 = Rect2()
+var _batch_val_rect: Rect2 = Rect2()
+var _batch_inc_rect: Rect2 = Rect2()
 var _craft_btn_rect: Rect2 = Rect2()
 var _left_lcd_r: Rect2 = Rect2()
 var _right_lcd_r: Rect2 = Rect2()
@@ -282,6 +364,7 @@ func open_modal(p_at_workbench: bool = true, initial_tab: String = "", p_station
 	_kstate.reset(self)
 	_invalidate_recipe_cache()
 	_ensure_valid_selection()
+	_clamp_batch_qty()
 	_compute_layout()
 	IsleMotionScript.animate_modal_open(self)
 	ValleyPocketUiTheme.play_sfx("open", self)
@@ -297,6 +380,10 @@ func close_modal() -> void:
 	set_process(false)
 	_card_rects.clear()
 	_batch_rects.clear()
+	_batch_row_rect = Rect2()
+	_batch_dec_rect = Rect2()
+	_batch_val_rect = Rect2()
+	_batch_inc_rect = Rect2()
 	_pag_rects.clear()
 	_kstate.reset(self)
 	IsleMotionScript.animate_modal_close(self, func() -> void:
@@ -329,6 +416,7 @@ func restore_view_state(st: Dictionary) -> void:
 	_kstate.reset(self)
 	_invalidate_recipe_cache()
 	_ensure_valid_selection()
+	_clamp_batch_qty()
 	_compute_layout()
 	IsleMotionScript.animate_modal_open(self)
 	ValleyPocketUiTheme.play_sfx("open", self)
@@ -340,9 +428,55 @@ func refresh() -> void:
 	if is_open:
 		_invalidate_recipe_cache()
 		_ensure_valid_selection()
+		_clamp_batch_qty()
 		_compute_layout()
 		_request_visible_thumbs()
 		queue_redraw()
+
+
+func get_max_craftable(recipe_id: String = "") -> int:
+	var rid := recipe_id if not recipe_id.is_empty() else _selected_recipe_id
+	if rid.is_empty() or db == null or diy == null or pockets == null:
+		return 0
+	var srec := db.get_recipe(rid)
+	if srec.is_empty():
+		return 0
+	var rec_st := String(srec.get("workbench_kind", "craft"))
+	var check_st := ("cooking" if station_mode == "stove" else "craft") if at_workbench else rec_st
+	var best := 0
+	for q in range(1, MAX_BATCH_QTY + 1):
+		if bool(diy.can_craft_on(rid, pockets, check_st, q, {}, {}, diy.workbench_home).get("ok", false)):
+			best = q
+		else:
+			break
+	return best
+
+
+func _clamp_batch_qty() -> void:
+	var max_c := maxi(1, get_max_craftable(_selected_recipe_id))
+	_batch_qty = clampi(_batch_qty, 1, max_c)
+
+
+static func _compact_card_name(full_nm: String, max_px: float) -> String:
+	if full_nm.is_empty() or M.measure_text_px(full_nm, 12) <= max_px:
+		return full_nm
+	if COMPACT_NAME_OVERRIDES.has(full_nm):
+		var ov := String(COMPACT_NAME_OVERRIDES[full_nm])
+		if M.measure_text_px(ov, 12) <= max_px:
+			return ov
+		return M.fit_text_px(ov, max_px, 12)
+	var candidate := full_nm
+	if candidate.begins_with("简陋") and candidate.length() > 2:
+		candidate = candidate.substr(2)
+	elif candidate.begins_with("金色") and candidate.length() > 2:
+		candidate = "金" + candidate.substr(2)
+	elif candidate.begins_with("木制") and candidate.length() > 2:
+		candidate = candidate.substr(2)
+	elif candidate.begins_with("朴素") and candidate.length() > 2:
+		candidate = candidate.substr(2)
+	if M.measure_text_px(candidate, 12) <= max_px:
+		return candidate
+	return M.fit_text_px(candidate, max_px, 12)
 
 
 func get_panel_rect() -> Rect2:
@@ -364,6 +498,7 @@ func _process(delta: float) -> void:
 		_pending_craft_id = ""
 		craft_requested.emit(rid, bq)
 		_invalidate_recipe_cache()
+		_clamp_batch_qty()
 		queue_redraw()
 
 
@@ -434,8 +569,11 @@ func _ensure_valid_selection() -> void:
 	var list := _filtered_recipes()
 	for r in list:
 		if String(r.get("id", "")) == _selected_recipe_id:
+			_clamp_batch_qty()
 			return
 	_selected_recipe_id = String(list[0].get("id", "")) if not list.is_empty() else ""
+	_batch_qty = 1
+	_clamp_batch_qty()
 
 
 func _compute_layout() -> void:
@@ -524,32 +662,58 @@ func _compute_layout() -> void:
 	var cta_h := M.H_KEY_SM if _tier != M.TIER_DESKTOP else M.H_KEY_MD
 	_craft_btn_rect = Rect2(right_x + r_in_pad, body_y + body_h - cta_h - M.SP_8, right_w - r_in_pad * 2.0, cta_h)
 
-	var bw := floorf((right_w - r_in_pad * 2.0 - M.SP_4 * 4.0) / 5.0)
 	var bh := M.H_KEY_SM
 	var by := _craft_btn_rect.position.y - bh - M.SP_4
-	for bi in range(5):
-		_batch_rects.append(Rect2(right_x + r_in_pad + float(bi) * (bw + M.SP_4), by, bw, bh))
+	var row_w := right_w - r_in_pad * 2.0
+	_batch_row_rect = Rect2(right_x + r_in_pad, by, row_w, bh)
+	var lbl_w := 30.0 if is_tiny else 36.0
+	var step_w := minf(row_w - lbl_w - M.SP_4, 152.0 if not is_tiny else 124.0)
+	var btn_w := 24.0 if is_tiny else (26.0 if _tier != M.TIER_DESKTOP else 28.0)
+	var step_x := roundf(_batch_row_rect.end.x - step_w)
+	_batch_dec_rect = Rect2(step_x, by, btn_w, bh)
+	_batch_inc_rect = Rect2(roundf(_batch_row_rect.end.x - btn_w), by, btn_w, bh)
+	var val_x := _batch_dec_rect.end.x + M.SP_4
+	var val_w := maxf(32.0, _batch_inc_rect.position.x - M.SP_4 - val_x)
+	_batch_val_rect = Rect2(val_x, by, val_w, bh - 2.0)
 	_layout_dirty = false
 	_layout_vp_size = vs
 
 
-func _hit_keycap_key(mp: Vector2) -> String:
-	if _close_rect.has_point(mp): return "close"
-	if _filter_rect.has_point(mp): return "filter"
-	if _studio_btn_rect.has_area() and _studio_btn_rect.has_point(mp): return "open_woodcraft"
-	if _tabletop_btn_rect.has_area() and _tabletop_btn_rect.has_point(mp): return "open_tabletop"
+func _can_craft_selected_now() -> bool:
+	if not at_workbench or _selected_recipe_id.is_empty() or diy == null or pockets == null:
+		return false
+	var st_k := "cooking" if station_mode == "stove" else "craft"
+	return bool(diy.can_craft_on(_selected_recipe_id, pockets, st_k, _batch_qty, {}, {}, diy.workbench_home).get("ok", false))
+
+
+func _collect_hit_rects() -> Dictionary:
+	var hits: Dictionary = {
+		"close": _close_rect,
+		"filter": _filter_rect,
+	}
+	if _studio_btn_rect.has_area():
+		hits["open_woodcraft"] = _studio_btn_rect
+	if _tabletop_btn_rect.has_area():
+		hits["open_tabletop"] = _tabletop_btn_rect
 	for ti in range(_tab_rects.size()):
-		if _tab_rects[ti].has_point(mp): return "tab_%d" % ti
+		hits["tab_%d" % ti] = _tab_rects[ti]
 	for ci in range(_card_rects.size()):
-		if (_card_rects[ci]["rect"] as Rect2).has_point(mp): return "card_%d" % ci
-	for bi in range(_batch_rects.size()):
-		if _batch_rects[bi].has_point(mp): return "batch_%d" % bi
+		hits["card_%d" % ci] = _card_rects[ci]["rect"] as Rect2
 	var pr: Rect2 = _pag_rects.get("prev_rect", Rect2()) as Rect2
 	var nr: Rect2 = _pag_rects.get("next_rect", Rect2()) as Rect2
-	if pr.has_area() and pr.has_point(mp): return "pag_prev"
-	if nr.has_area() and nr.has_point(mp): return "pag_next"
-	if _craft_btn_rect.has_point(mp): return "cta"
-	return ""
+	if pr.has_area() and _page > 0:
+		hits["pag_prev"] = pr
+	if nr.has_area() and _page + 1 < _total_pages:
+		hits["pag_next"] = nr
+	if not _selected_recipe_id.is_empty():
+		var max_c := get_max_craftable(_selected_recipe_id)
+		if _batch_dec_rect.has_area() and _batch_qty > 1:
+			hits["batch_dec"] = _batch_dec_rect
+		if _batch_inc_rect.has_area() and max_c > 1 and _batch_qty < max_c:
+			hits["batch_inc"] = _batch_inc_rect
+		if _craft_btn_rect.has_area() and _can_craft_selected_now():
+			hits["cta"] = _craft_btn_rect
+	return hits
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -571,32 +735,18 @@ func _unhandled_input(event: InputEvent) -> void:
 func _gui_input(event: InputEvent) -> void:
 	if not is_open or _craft_anim_t >= 0.0:
 		return
-	if event is InputEventMouseMotion:
-		var mm := event as InputEventMouseMotion
-		var dirty_m := _kstate.set_hover(_hit_keycap_key(mm.position), self)
-		if (mm.button_mask & MOUSE_BUTTON_MASK_LEFT) == 0 and _kstate.set_pressed(""):
-			dirty_m = true
-		if dirty_m:
-			queue_redraw()
-		return
 	if event is InputEventMouseButton:
-		var mb := event as InputEventMouseButton
-		var mp := mb.position
-		if not mb.pressed:
-			if _kstate.set_pressed(""):
-				queue_redraw()
-			return
-		if mb.button_index == MOUSE_BUTTON_WHEEL_UP:
+		var mb_pre := event as InputEventMouseButton
+		if mb_pre.pressed and mb_pre.button_index == MOUSE_BUTTON_WHEEL_UP:
 			if _page > 0:
 				_page -= 1
 				_compute_layout()
 				ValleyPocketUiTheme.play_sfx("tab", self)
-				_compute_layout()
 				_request_visible_thumbs()
 				queue_redraw()
 			accept_event()
 			return
-		if mb.button_index == MOUSE_BUTTON_WHEEL_DOWN:
+		if mb_pre.pressed and mb_pre.button_index == MOUSE_BUTTON_WHEEL_DOWN:
 			if _page + 1 < _total_pages:
 				_page += 1
 				_compute_layout()
@@ -605,19 +755,29 @@ func _gui_input(event: InputEvent) -> void:
 				queue_redraw()
 			accept_event()
 			return
-		if mb.button_index == MOUSE_BUTTON_RIGHT:
+		if mb_pre.pressed and mb_pre.button_index == MOUSE_BUTTON_RIGHT:
 			close_modal()
 			accept_event()
 			return
+	var hits := _collect_hit_rects()
+	var clicked := _kstate.update_click(self, event, hits)
+	if event is InputEventMouseButton and not (event as InputEventMouseButton).canceled:
+		var mb := event as InputEventMouseButton
 		if mb.button_index != MOUSE_BUTTON_LEFT:
 			return
-
-		if _close_rect.has_point(mp) or not _panel_rect.has_point(mp):
+		var mp := mb.position
+		if mb.pressed and not _panel_rect.has_point(mp):
 			close_modal()
 			accept_event()
 			return
+		if not clicked:
+			accept_event()
+			return
 
-		_kstate.set_pressed(_hit_keycap_key(mp))
+		if _close_rect.has_point(mp):
+			close_modal()
+			accept_event()
+			return
 		if _studio_btn_rect.has_area() and _studio_btn_rect.has_point(mp):
 			open_woodcraft_studio_requested.emit(at_workbench, station_mode)
 			accept_event()
@@ -683,18 +843,28 @@ func _gui_input(event: InputEvent) -> void:
 			if (cd["rect"] as Rect2).has_point(mp):
 				_selected_recipe_id = String(cd["recipe_id"])
 				_batch_qty = 1
+				_clamp_batch_qty()
 				ValleyPocketUiTheme.play_sfx("press", self)
 				_request_visible_thumbs()
 				queue_redraw()
 				accept_event()
 				return
-		for bi in range(_batch_rects.size()):
-			if _batch_rects[bi].has_point(mp):
-				_batch_qty = bi + 1
+
+		var max_c := get_max_craftable(_selected_recipe_id)
+		if _batch_dec_rect.has_area() and _batch_dec_rect.has_point(mp):
+			if _batch_qty > 1:
+				_batch_qty -= 1
 				ValleyPocketUiTheme.play_sfx("tab", self)
 				queue_redraw()
-				accept_event()
-				return
+			accept_event()
+			return
+		if _batch_inc_rect.has_area() and _batch_inc_rect.has_point(mp):
+			if max_c > 1 and _batch_qty < max_c:
+				_batch_qty += 1
+				ValleyPocketUiTheme.play_sfx("tab", self)
+				queue_redraw()
+			accept_event()
+			return
 		if at_workbench and _craft_btn_rect.has_point(mp) and _craft_anim_t < 0.0 and not _selected_recipe_id.is_empty():
 			var st_k := "cooking" if station_mode == "stove" else "craft"
 			if bool(diy.can_craft_on(_selected_recipe_id, pockets, st_k, _batch_qty, {}, {}, diy.workbench_home).get("ok", false)):
@@ -759,6 +929,8 @@ func _draw() -> void:
 	var pag_h := 20.0 if _tier != M.TIER_DESKTOP else M.H_KEY_SM
 	var pag_r := Rect2(left_r.position.x + M.SP_8, left_r.end.y - pag_h - M.SP_4, left_r.size.x - M.SP_16, pag_h)
 
+	var hovered_hint_rect := Rect2()
+	var hovered_hint_text := ""
 	for ci in range(_card_rects.size()):
 		var cd := _card_rects[ci]
 		var cr := cd["rect"] as Rect2
@@ -783,6 +955,7 @@ func _draw() -> void:
 			_draw_thumb_placeholder(th_rect)
 		M.draw_led(self, Vector2(cf.end.x - 9.0, cf.position.y + 3.0), can_mk)
 		var nm_col := M.COL_ON_INK if is_sel else (M.COL_INK_DEEP if can_mk else M.COL_SCREEN_DIM)
+		var card_shortened := false
 		if wrap_two:
 			var n_ch := full_nm.length()
 			var split_i := clampi((n_ch + 1) / 2, 1, maxi(1, n_ch - 1))
@@ -794,12 +967,17 @@ func _draw() -> void:
 				l2 = String(wlines[1]) if wlines.size() > 1 else ""
 				if wlines.size() > 2:
 					l2 = M.fit_text_px(l2 + String(wlines[2]), lbl_w, 12)
+					card_shortened = true
 			M.draw_text(self, f, Vector2(cf.position.x + 1.0, cf.end.y - 15.0), l1, HORIZONTAL_ALIGNMENT_CENTER, lbl_w, 12, nm_col)
 			if not l2.is_empty():
 				M.draw_text(self, f, Vector2(cf.position.x + 1.0, cf.end.y - 3.0), l2, HORIZONTAL_ALIGNMENT_CENTER, lbl_w, 12, nm_col)
 		else:
-			var short_nm := M.fit_text_px(full_nm, lbl_w, 12)
+			var short_nm := _compact_card_name(full_nm, lbl_w)
+			card_shortened = (short_nm != full_nm)
 			M.draw_text(self, f, Vector2(cf.position.x + 1.0, cf.end.y - 3.0), short_nm, HORIZONTAL_ALIGNMENT_CENTER, lbl_w, 12, nm_col)
+		if card_shortened and _kstate.is_hovered(ck):
+			hovered_hint_rect = cr
+			hovered_hint_text = full_nm
 
 	M.draw_pagination_bar(self, pag_r, _page, _total_pages, is_tiny, _kstate)
 
@@ -807,8 +985,12 @@ func _draw() -> void:
 		var es := _empty_state_copy()
 		M.draw_text(self, f, Vector2(left_r.position.x + 8.0, roundf(left_r.position.y + (left_r.size.y - pag_h) * 0.5)), String(es.get("title", "暂无匹配配方")), HORIZONTAL_ALIGNMENT_CENTER, left_r.size.x - 16.0, 12, M.COL_SCREEN_DIM)
 		M.draw_empty_state(self, right_r, "diy_card", String(es.get("title", "暂无配方")), String(es.get("sub", "")))
+		if is_tiny and _kstate.is_hovered("filter"):
+			M.draw_key_hint(self, _filter_rect, "显示全部配方" if _only_craftable else "仅看可制作")
 		return
 
+	var max_c := get_max_craftable(_selected_recipe_id)
+	_batch_qty = clampi(_batch_qty, 1, maxi(1, max_c))
 	var srec := db.get_recipe(_selected_recipe_id)
 	var sout := String(srec.get("output", ""))
 	var out_qty := maxi(1, int(srec.get("qty", 1)))
@@ -853,15 +1035,21 @@ func _draw() -> void:
 	var ing_lbl_y := hl_y + 15.0
 	M.draw_text(self, f, Vector2(rx, ing_lbl_y), "所需材料", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
 	var ing_top := ing_lbl_y + 5.0
-	var ing_bottom := (_batch_rects[0].position.y - 5.0) if not _batch_rects.is_empty() else (_craft_btn_rect.position.y - 6.0)
+	var ing_bottom := (_batch_row_rect.position.y - 5.0) if _batch_row_rect.has_area() else (_craft_btn_rect.position.y - 6.0)
 	var avail_ing_h := maxf(20.0, ing_bottom - ing_top)
 	var ingr := srec.get("ingredients", {}) as Dictionary
 	_draw_ingredients_block(f, rx, rw, ing_top, ing_bottom, avail_ing_h, ingr, _batch_qty)
 
-	for bi in range(_batch_rects.size()):
-		var active := (_batch_qty == bi + 1)
-		var bk := "batch_%d" % bi
-		M.draw_icon_keycap(self, _batch_rects[bi], "", "×%d" % (bi + 1), "mint" if active else "normal", _kstate.is_pressed(bk), _kstate.is_hovered(bk))
+	# Batch Stepper: "数量"  [ - ]  N / max  [ + ]
+	var can_dec := _batch_qty > 1
+	var can_inc := max_c > 1 and _batch_qty < max_c
+	M.draw_text(self, f, Vector2(_batch_row_rect.position.x, M.text_baseline_y(_batch_row_rect.position.y, _batch_row_rect.size.y, 12)), "数量", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+	M.draw_icon_keycap(self, _batch_dec_rect, "", "-", "normal" if can_dec else "locked", can_dec and _kstate.is_pressed("batch_dec"), can_dec and _kstate.is_hovered("batch_dec"))
+	M.draw_cozy_card(self, _batch_val_rect, Color("#FAF6EA"), M.COL_RULE, Color(0, 0, 0, 0), 2.5)
+	var val_txt := ("%d / %d" % [_batch_qty, max_c]) if max_c >= 1 else "×1"
+	var val_col := (M.COL_ACCENT_TEXT if _batch_qty > 1 else M.COL_INK_DEEP) if max_c >= 1 else M.COL_SCREEN_DIM
+	M.draw_text(self, f, Vector2(_batch_val_rect.position.x, M.text_baseline_y(_batch_val_rect.position.y, _batch_val_rect.size.y, 12)), val_txt, HORIZONTAL_ALIGNMENT_CENTER, _batch_val_rect.size.x, 12, val_col)
+	M.draw_icon_keycap(self, _batch_inc_rect, "", "+", "normal" if can_inc else "locked", can_inc and _kstate.is_pressed("batch_inc"), can_inc and _kstate.is_hovered("batch_inc"))
 
 	var is_cook_rec := (String(srec.get("workbench_kind", "craft")) == "cooking")
 	if _craft_anim_t >= 0.0:
@@ -872,7 +1060,8 @@ func _draw() -> void:
 		var cur_st2 := "cooking" if station_mode == "stove" else "craft"
 		var chk := diy.can_craft_on(_selected_recipe_id, pockets, cur_st2, _batch_qty, {}, {}, diy.workbench_home)
 		var can_now := at_workbench and bool(chk.get("ok", false))
-		var blbl := "烹饪" if is_cook_rec else "制作"
+		var base_verb := "烹饪" if is_cook_rec else "制作"
+		var blbl := ("%s ×%d" % [base_verb, _batch_qty]) if _batch_qty > 1 else base_verb
 		if not at_workbench:
 			blbl = "需在灶台" if is_cook_rec else "需在工作台"
 		elif not can_now:
@@ -888,6 +1077,11 @@ func _draw() -> void:
 			else:
 				blbl = "材料不足"
 		M.draw_icon_keycap(self, _craft_btn_rect, "cooking_pot" if is_cook_rec else "hammer", blbl, "coral" if can_now else "locked", can_now and _kstate.is_pressed("cta"), can_now and _kstate.is_hovered("cta"))
+
+	if not hovered_hint_text.is_empty() and hovered_hint_rect.has_area():
+		M.draw_key_hint(self, hovered_hint_rect, hovered_hint_text)
+	elif is_tiny and _kstate.is_hovered("filter"):
+		M.draw_key_hint(self, _filter_rect, "显示全部配方" if _only_craftable else "仅看可制作")
 
 
 func _draw_ingredients_block(f: Font, rx: float, rw: float, ing_top: float, ing_bottom: float, avail_ing_h: float, ingr: Dictionary, mult_qty: int, force_two_col: bool = false) -> void:

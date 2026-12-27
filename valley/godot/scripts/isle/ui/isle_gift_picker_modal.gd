@@ -191,6 +191,9 @@ func _compute_layout() -> void:
 
 	# Show unlocked pocket rows cleanly centered inside _lcd_rect
 	_slot_rects.clear()
+	sw = minf(sw, floorf((_lcd_rect.size.x - M.SP_8 - 9.0 * gap) / 10.0))
+	sh = minf(sh, floorf((_lcd_rect.size.y - M.SP_8 - float(rows - 1) * gap) / float(rows)))
+	gh = float(rows) * sh + float(rows - 1) * gap
 	var gw := 10.0 * sw + 9.0 * gap
 	var gx0 := roundf(_lcd_rect.position.x + (_lcd_rect.size.x - gw) * 0.5)
 	var gy0 := roundf(_lcd_rect.position.y + (_lcd_rect.size.y - gh) * 0.5)

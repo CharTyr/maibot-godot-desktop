@@ -730,14 +730,27 @@ func _test_section_3_camera_lighting_pose_album(kernel: Node) -> void:
 	_assert(album.is_open and album._photos.size() == 3, "3.16 Photo album loaded all 3 synthetic PNGs")
 	_assert(String(album._photos[0]["filename"]) == "photo_1760000300_100003.png", "3.17 Photo album sorted photos newest-first")
 
-	# Grid pagination test at compact 540x360 (2 cards per page -> 2 pages for 3 photos)
+	# Responsive thumbnail grid pagination test at compact 540x360 (3x2 = 6 cards per page)
 	_set_ctrl_res(album, Vector2i(540, 360))
 	album._compute_layout()
-	_assert(album._total_pages == 2 and album._card_entries.size() == 2, "3.18 Compact 540x360 grid paginates 3 photos into 2 pages (2 cards on page 0)")
+	_assert(album._total_pages == 1 and album._card_entries.size() == 3, "3.18 Compact 540x360 3x2 grid fits 3 photos on 1 page (cards=%d)" % album._card_entries.size())
+	var extra_paths: Array[String] = []
+	for ei in range(4):
+		var ep := photos_dir.path_join("photo_17600000%02d_10000%d.png" % [ei + 1, ei + 4])
+		_write_warm_png(ep, Color("#E8DFC8"), Color("#8AC6C2"))
+		extra_paths.append(ep)
+	album.refresh_photos()
+	album._compute_layout()
+	var pg0_ok := (album._total_pages == 2 and album._card_entries.size() == 6)
 	album._page = 1
 	album._compute_layout()
-	_assert(album._card_entries.size() == 1, "3.19 Page 1 displays remaining 1 Polaroid card")
+	var pg1_ok := (album._card_entries.size() == 1)
+	_assert(pg0_ok and pg1_ok, "3.19 Compact 540x360 grid paginates 7 photos into 2 pages (6 on page 0, 1 on page 1)")
+	for ep in extra_paths:
+		DirAccess.remove_absolute(ep)
 	album._page = 0
+	album.refresh_photos()
+	album._compute_layout()
 
 	# Tri-res audit in BOTH grid mode and lightbox mode
 	for res in TRI_RES:
@@ -1337,8 +1350,7 @@ func _test_section_6_almanac_critterpedia_phone_tri_res(kernel: Node) -> void:
 			s_btns.append(a_d["rect"] as Rect2)
 		for s_d in set_m._sfx_rects:
 			s_btns.append(s_d["rect"] as Rect2)
-		for q_d in set_m._qual_rects:
-			s_btns.append(q_d["rect"] as Rect2)
+		s_btns.append_array([set_m._quality_rect, set_m._motion_rect, set_m._wardrobe_rect, set_m._quick_wardrobe_rect])
 		for si in range(s_btns.size()):
 			for sj in range(si + 1, s_btns.size()):
 				if s_btns[si].grow(-0.5).intersects(s_btns[sj].grow(-0.5)):

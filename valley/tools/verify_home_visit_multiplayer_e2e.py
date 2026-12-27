@@ -238,6 +238,7 @@ def main():
             for c in clients:
                 c.run("home_prepare")
             box = host.run("home_place_box")
+            host.run("home_seed_indoor_box")
             host.run("home_seed_table")
             pocket_boxes = [(c, c.run("home_pocket_box")) for c in (host, a)]
             unclaimed = host.run("home_pocket_box", id="box_unclaimed")
@@ -295,10 +296,32 @@ def main():
             a.run("home_crosszone_table_guard_e2e", desk_cx=box["desk_cx"], desk_cz=box["desk_cz"],
                   empty_cx=box["empty_cx"], empty_cz=box["empty_cz"], move_pid=placed_out["pid"], call_timeout_s=24)
             host.run("home_check_desk_children")
-            b.run("send_table_leave", table_id=cz_play["table_id"])
+            # P1-2: Host returns outdoors while Guest B's tabletop game on visit_game_desk is still live -> host local move/stow blocked!
             host.run("home_out")
             host.wait(lambda s: s["zone"] == "outdoors")
-            print("PASS cross-zone tabletop zone sync, preview lock & RoomDO target surface guard", flush=True)
+            host.run("home_host_local_inuse_guard_e2e")
+            b.run("send_table_leave", table_id=cz_play["table_id"])
+            print("PASS cross-zone tabletop zone sync, preview lock, RoomDO guard & host local in-use protection", flush=True)
+            # P1-1: Host stays outdoors; Guest B (assist) & Guest A (full) enter home:main;
+            # Guest B opens indoor floor 2x2 tabletop box -> Host gets cross-zone active_tables_by_zone;
+            # Guest A tries to place 4x3 table with anchor outside box covering box -> rejected!
+            host.run("home_tier", fp=guests[1]["fp"], level="assist")
+            b.wait(lambda s: s["tier"] == "assist")
+            b.run("home_private")
+            a.run("home_private")
+            b.wait(lambda s: s["zone"] == "home:main")
+            a.wait(lambda s: s["zone"] == "home:main")
+            in_play = b.run("home_play_indoor_box")
+            host.run("home_host_has_active_indoor_table")
+            a.run("home_reverse_host_guard_e2e", call_timeout_s=20)
+            b.run("send_table_leave", table_id=in_play["table_id"])
+            a.run("home_out")
+            b.run("home_out")
+            a.wait(lambda s: s["zone"] == "outdoors")
+            b.wait(lambda s: s["zone"] == "outdoors")
+            host.run("home_tier", fp=guests[1]["fp"], level="default")
+            b.wait(lambda s: s["tier"] == "default")
+            print("PASS cross-zone reverse-host 4x3 table over active 2x2 floor tabletop blocked", flush=True)
             host.run("home_drop_publish_echo", call_timeout_s=25)
             b.wait(lambda s: s["name"] == "晚到岛")
             print("PASS dropped publication echo, retry and confirmed root", flush=True)

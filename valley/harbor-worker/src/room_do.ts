@@ -1607,20 +1607,73 @@ export class RoomDO implements DurableObject {
       || (this.activeTableCount > 0 && this.loadZoneTableSessions(zone).some(s => s.furn_uid === pid));
   }
 
-  private homeFootprintTargets(zone: HarborZone, cx: number, cz: number): string[] {
+  private collectAllHomeActiveTables(): Record<string, string[]> {
+    const out: Record<string, string[]> = {};
+    if (!this.home || this.activeTableCount <= 0) return out;
+    for (const s of this.loadAllTableSessions()) {
+      if (!s.furn_uid) continue;
+      const list = out[s.zone] ?? (out[s.zone] = []);
+      if (!list.includes(s.furn_uid)) list.push(s.furn_uid);
+    }
+    return out;
+  }
+
+  private pushHostActiveTables(): void {
+    if (!this.home) return;
+    const owner = this.hostSocket();
+    if (!owner) return;
+    this.sendJson(owner, {
+      t: "home_active_tables",
+      tables_by_zone: this.collectAllHomeActiveTables(),
+    });
+  }
+
+  private homeFootprintTargetsRect(zone: HarborZone, tx: number, tz: number, cw: number, ch: number): string[] {
     const footprints = this.home?.data.view.footprints;
     if (!footprints || footprints.length === 0) return [];
-    const roundHalfAway = (v: number): number => Math.sign(v) * Math.floor(Math.abs(v) + 0.5);
-    const tx = zone === "outdoors" ? Math.floor(cx) : roundHalfAway(cx * 2);
-    const tz = zone === "outdoors" ? Math.floor(cz) : roundHalfAway(cz * 2);
+    const rw = Math.max(1, Math.min(24, Math.floor(cw)));
+    const rh = Math.max(1, Math.min(24, Math.floor(ch)));
     const out: string[] = [];
     for (const fp of footprints) {
       if (fp.zone !== zone) continue;
-      if (tx >= fp.x && tx < fp.x + fp.w && tz >= fp.z && tz < fp.z + fp.h) {
+      if (tx < fp.x + fp.w && tx + rw > fp.x && tz < fp.z + fp.h && tz + rh > fp.z) {
         out.push(fp.uid);
       }
     }
     return out;
+  }
+
+  private homeCandidateRectTargets(zone: HarborZone, op: string, pid: string, args: Frame): string[] {
+    const footprints = this.home?.data.view.footprints;
+    if (!footprints || footprints.length === 0) return [];
+    const roundHalfAway = (v: number): number => Math.sign(v) * Math.floor(Math.abs(v) + 0.5);
+    const dimArg = (v: unknown): number =>
+      typeof v === "number" && Number.isInteger(v) && v >= 1 && v <= 24 ? v : 1;
+    const srcFp = pid ? footprints.find((fp) => fp.zone === zone && fp.uid === pid) : undefined;
+    if (op === "rotate") {
+      if (!srcFp) return [];
+      const rw = Math.max(srcFp.h, dimArg(args.w));
+      const rh = Math.max(srcFp.w, dimArg(args.h));
+      return this.homeFootprintTargetsRect(zone, srcFp.x, srcFp.z, rw, rh).filter((uid) => uid !== pid);
+    }
+    const acx = args.cx;
+    const acz = args.cz;
+    if (typeof acx !== "number" || typeof acz !== "number" || !Number.isFinite(acx) || !Number.isFinite(acz)) {
+      return [];
+    }
+    const tx = zone === "outdoors" ? Math.floor(acx) : roundHalfAway(acx * 2);
+    const tz = zone === "outdoors" ? Math.floor(acz) : roundHalfAway(acz * 2);
+    let rw = dimArg(args.w);
+    let rh = dimArg(args.h);
+    if (op === "move" && srcFp) {
+      const targetRot = typeof args.rot === "number" && Number.isInteger(args.rot) ? (((args.rot % 4) + 4) % 4) : (srcFp.rot ?? 0);
+      const swap = ((targetRot - (srcFp.rot ?? 0)) & 1) === 1;
+      const baseW = swap ? srcFp.h : srcFp.w;
+      const baseH = swap ? srcFp.w : srcFp.h;
+      rw = Math.max(rw, baseW);
+      rh = Math.max(rh, baseH);
+    }
+    return this.homeFootprintTargetsRect(zone, tx, tz, rw, rh).filter((uid) => uid !== pid);
   }
 
   private sendZoneTableList(ws: WebSocket, zone: HarborZone): void {
@@ -1700,26 +1753,32 @@ export class RoomDO implements DurableObject {
       const owner = this.hostSocket();
       const pid = record(msg.args) && typeof msg.args.pid === "string" ? msg.args.pid : "";
       let occupied = this.homeGroupBlocked(att.zn, pid, now);
-      if (!occupied && type === "home_op_req" && (msg.op === "place" || msg.op === "move") && record(msg.args)) {
-        const acx = msg.args.cx;
-        const acz = msg.args.cz;
-        if (typeof acx === "number" && typeof acz === "number" && Number.isFinite(acx) && Number.isFinite(acz)) {
-          for (const targetUid of this.homeFootprintTargets(att.zn, acx, acz)) {
-            if (this.homeGroupBlocked(att.zn, targetUid, now)) {
-              occupied = true;
-              break;
-            }
+      if (!occupied && type === "home_op_req" && (msg.op === "place" || msg.op === "move" || msg.op === "rotate") && record(msg.args)) {
+        for (const targetUid of this.homeCandidateRectTargets(att.zn, msg.op, pid, msg.args)) {
+          if (this.homeGroupBlocked(att.zn, targetUid, now)) {
+            occupied = true;
+            break;
           }
         }
       }
       const decision = home.request(att, msg, now, !!owner, occupied);
       if ("reply" in decision) this.sendJson(ws, decision.reply);
-      else if (!owner || !this.sendJson(owner, decision.forward)) {
-        const req = decision.forward;
-        if (req.recovery) return reject("home_pending");
-        const failed = home.settle({ t: type === "shop_buy_req" ? "shop_buy_ack" : "home_op_ack",
-          guest_fp: att.fp, tx_id: req.tx_id, req_id: req.req_id, ok: false, code: "host_offline" });
-        if (failed) this.sendJson(ws, failed.reply);
+      else {
+        const forwardFrame: Frame = type === "home_op_req"
+          ? {
+            ...decision.forward,
+            active_table_uids: this.activeTableCount > 0
+              ? this.loadZoneTableSessions(att.zn).map((s) => s.furn_uid).filter((u) => u.length > 0)
+              : [],
+          }
+          : decision.forward;
+        if (!owner || !this.sendJson(owner, forwardFrame)) {
+          const req = decision.forward;
+          if (req.recovery) return reject("home_pending");
+          const failed = home.settle({ t: type === "shop_buy_req" ? "shop_buy_ack" : "home_op_ack",
+            guest_fp: att.fp, tx_id: req.tx_id, req_id: req.req_id, ok: false, code: "host_offline" });
+          if (failed) this.sendJson(ws, failed.reply);
+        }
       }
       return true;
     }
@@ -2224,6 +2283,7 @@ export class RoomDO implements DurableObject {
           host_online: fpId === home.data.host_fp || !!this.hostSocket(), tier: home.tier(fpId),
           npc: home.data.npc?.zone === zn ? home.data.npc : null,
           home_receipts: home.receipts(fpId), home_pending_ids: home.pendingIds(fpId),
+          ...(fpId === home.data.host_fp ? { home_active_tables: this.collectAllHomeActiveTables() } : {}),
         } : {}),
         server_utc_ms: now,
         utc_offset_sec: home?.data.view.offset ?? HARBOR_UTC_OFFSET_SEC,
@@ -3491,6 +3551,7 @@ export class RoomDO implements DurableObject {
       .toArray();
     if (deleted.length > 0) {
       this.activeTableCount = Math.max(0, this.activeTableCount - deleted.length);
+      this.pushHostActiveTables();
     }
   }
 
@@ -4072,6 +4133,7 @@ export class RoomDO implements DurableObject {
 
       const summary = buildPublicSummary(session);
       this.broadcastToZone(session.zone, { t: "table_opened", table: summary });
+      this.pushHostActiveTables();
       this.sendJson(ws, { t: "table_view", view: buildViewFor(session, liveAtt.fp) });
       this.maybeScheduleThrottledLobbyReport(now);
     } finally {

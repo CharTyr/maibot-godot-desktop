@@ -14,6 +14,7 @@ var tier := "default"
 var tiers := {}
 var people := {}
 var facts := {}
+var active_tables_by_zone := {}
 var scene := Scene.new()
 var ops := Ops.new()
 var manifest_hash := ""
@@ -234,6 +235,7 @@ func welcome(msg: Dictionary) -> void:
 			return
 	host_online = msg.get("host_online",true)
 	tier = msg.get("tier","default")
+	active_tables_by_zone = (msg.get("home_active_tables", {}) as Dictionary).duplicate(true) if (msg.get("home_active_tables") is Dictionary) else {}
 	for peer in msg.get("peers",[]):
 		joined(peer)
 	for ack in msg.get("home_receipts",[]):
@@ -508,6 +510,14 @@ func message(msg: Dictionary) -> void:
 				ops.authorize(msg)
 		"home_op_ack","shop_buy_ack":
 			ops.receive(msg)
+		"home_active_tables":
+			if mode == HOST and msg.get("tables_by_zone") is Dictionary:
+				active_tables_by_zone = (msg["tables_by_zone"] as Dictionary).duplicate(true)
+				if k.ui_root != null:
+					if k.ui_root.is_modal_open("outdoor_decor_ui"):
+						k.ui_root.outdoor_decor_ui.refresh()
+					if k.ui_root.is_modal_open("decor_ui"):
+						k.ui_root.decor_ui.refresh()
 		"home_world_patch":
 			if mode == VISIT and msg.patch.get("sold_out",false):
 				_sold_units[msg.patch.unit_id] = true
@@ -753,6 +763,7 @@ func finish(reason := "已结束串门") -> void:
 	tiers.clear()
 	people.clear()
 	facts.clear()
+	active_tables_by_zone.clear()
 	public_boxes = {}
 	_sold_units.clear()
 	_patches.clear()
@@ -777,3 +788,15 @@ func finish(reason := "已结束串门") -> void:
 
 func visible_notes() -> Array:
 	return k.mailbox.bulletin_notes.filter(func(n): return not k.harbor_identity.is_blocked(n.author_fp))
+
+
+func has_active_table_in_zone(zone: String, furn_uid: String) -> bool:
+	if furn_uid.is_empty() or active_tables_by_zone.is_empty():
+		return false
+	if zone.is_empty():
+		for arr_v in active_tables_by_zone.values():
+			if arr_v is Array and (arr_v as Array).has(furn_uid):
+				return true
+		return false
+	var z_arr: Variant = active_tables_by_zone.get(zone, [])
+	return (z_arr is Array) and (z_arr as Array).has(furn_uid)

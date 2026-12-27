@@ -286,6 +286,9 @@ func begin_edit_existing(pid: String) -> void:
 		return
 	if _is_guest_co_decor() and not kernel.home_visit.ops.can_guest_edit_outdoor_placement(pid):
 		return
+	if not _is_guest_co_decor() and kernel != null and kernel.has_method("is_home_multiplayer") and bool(kernel.call("is_home_multiplayer")) and kernel.home_visit != null and kernel.home_visit.ops.is_outdoor_group_in_use_for_host(tile_map, pid):
+		ValleyPocketUiTheme.play_sfx("deny", self)
+		return
 	var entry := tile_map.placements[pid] as Dictionary
 	var kind := String(entry.get("kind", ""))
 	if not (kind in ["furniture", "fence"] or kind in Infra.KINDS):
@@ -655,10 +658,13 @@ func _validate_cell(cell: Vector2i, rot_deg: int, npc_cells_override: Variant = 
 	if tile_map == null or _item_id.is_empty():
 		return {"ok": false, "reason": "not_ready", "label": "不可摆放"}
 	var guest_co := _is_guest_co_decor()
+	var host_mp: bool = (not guest_co) and kernel != null and kernel.has_method("is_home_multiplayer") and bool(kernel.call("is_home_multiplayer")) and kernel.home_visit != null
 	if tile_map.write_fence and not guest_co:
 		return {"ok": false, "reason": "write_fenced", "label": "此地不可摆放"}
 	if Layout.locked(tile_map.placements.get(_edit_pid, {})):
 		return {"ok": false, "label": "请先解锁物件"}
+	if host_mp and _mode == "edit" and kernel.home_visit.ops.is_outdoor_group_in_use_for_host(tile_map, _edit_pid):
+		return {"ok": false, "reason": "occupied", "label": "访客正在使用中"}
 	if guest_co:
 		if _mode == "edit" and not kernel.home_visit.ops.can_guest_edit_outdoor_placement(_edit_pid):
 			return {"ok": false, "reason": "protected", "label": "受保护物件不可移动"}
@@ -678,8 +684,12 @@ func _validate_cell(cell: Vector2i, rot_deg: int, npc_cells_override: Variant = 
 	if not snap_d.is_empty():
 		if guest_co and kernel.home_visit.ops._outdoor_group_blocked(tile_map, String(snap_d.get("host_pid", ""))):
 			return {"ok": false, "reason": "surface_locked", "label": "桌面已锁定或使用中"}
+		if host_mp and kernel.home_visit.ops.is_outdoor_group_in_use_for_host(tile_map, String(snap_d.get("host_pid", ""))):
+			return {"ok": false, "reason": "occupied", "label": "访客正在使用中"}
 		return {"ok": true}
 	var fp := _get_tile_footprint(rot_deg)
+	if host_mp and kernel.home_visit.ops.is_outdoor_rect_in_use_for_host(tile_map, cell, fp, _edit_pid):
+		return {"ok": false, "reason": "occupied", "label": "访客正在使用中"}
 	var blocking := _is_item_blocking()
 	var pc := _player_cell()
 	var fp_rect := Rect2i(cell.x, cell.y, fp.x, fp.y)

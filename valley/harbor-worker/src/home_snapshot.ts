@@ -14,6 +14,7 @@ export interface HomeFootprint {
   z: number;
   w: number;
   h: number;
+  rot?: number;
 }
 
 export interface HomeView {
@@ -188,7 +189,8 @@ export function inspectSnapshot(hash: string, load: (hash: string) => string | n
         if (locked) view.protectedIds.push(id);
         if (locked || parent) view.surfaces.push({ zone: "outdoors", uid: id, parent, locked });
         if (locked || parent || !NON_FURN_OUTDOOR_KINDS.has(kind)) {
-          view.footprints!.push({ zone: "outdoors", uid: id, x: p.cx, z: p.cz, w, h });
+          const rotQ = typeof p.rot === "number" && Number.isFinite(p.rot) ? (((Math.round(p.rot / 90) % 4) + 4) % 4) : 0;
+          view.footprints!.push({ zone: "outdoors", uid: id, x: p.cx, z: p.cz, w, h, rot: rotQ });
         }
         if (p.item_id === "furn_bulletin_board" || p.def_id === "furn_bulletin_board") view.bulletin = true;
       }
@@ -226,7 +228,8 @@ export function inspectSnapshot(hash: string, load: (hash: string) => string | n
             && typeof item.z2 === "number" && Number.isInteger(item.z2)) {
             const iw = typeof item.w === "number" && Number.isInteger(item.w) && item.w > 0 && item.w <= 24 ? item.w : 1;
             const ih = typeof item.h === "number" && Number.isInteger(item.h) && item.h > 0 && item.h <= 24 ? item.h : 1;
-            view.footprints!.push({ zone: "home:" + id, uid: item.uid, x: item.x2, z: item.z2, w: iw, h: ih });
+            const rotQ = typeof item.rot === "number" && Number.isFinite(item.rot) ? (((Math.round(item.rot / 90) % 4) + 4) % 4) : 0;
+            view.footprints!.push({ zone: "home:" + id, uid: item.uid, x: item.x2, z: item.z2, w: iw, h: ih, rot: rotQ });
           }
         }
       }

@@ -4186,8 +4186,9 @@ func _build_outdoor_placement_actions(amap: IsleTileMapScript, bp: Dictionary, c
 				if biid == "furn_moss_stone_well":
 					actions.append({"kind": "draw_well", "pid": bpid, "label": "摇辘轳提水", "icon": "leaf", "stand_pos": sp_b, "face_pos": bpos})
 				actions.append({"kind": "outdoor_workbench", "label": "装修工作台", "icon": "hammer", "immediate": true})
-				actions.append({"kind": "outdoor_decor_edit", "pid": bpid, "label": "挪动", "icon": "house_edit", "immediate": true})
-				actions.append({"kind": "outdoor_pickup_furniture", "pid": bpid, "cell": cell, "label": "收回口袋", "icon": "package", "stand_pos": sp_b, "face_pos": bpos})
+				if not (is_home_multiplayer() and home_visit != null and home_visit.ops.is_outdoor_group_in_use_for_host(amap, bpid)):
+					actions.append({"kind": "outdoor_decor_edit", "pid": bpid, "label": "挪动", "icon": "house_edit", "immediate": true})
+					actions.append({"kind": "outdoor_pickup_furniture", "pid": bpid, "cell": cell, "label": "收回口袋", "icon": "package", "stand_pos": sp_b, "face_pos": bpos})
 	elif bk == "rock":
 		if _is_tool_equipped("shovel"):
 			var rpid_b := String(bp["id"])
@@ -5626,6 +5627,10 @@ func _execute_world_action(act: Dictionary) -> void:
 		if ui_root != null and (not is_away_from_main_island() or (is_visiting_home() and home_visit.tier == "full")):
 			if is_visiting_home() and not home_visit.ops.can_guest_edit_outdoor_placement(edit_pid):
 				ui_root.show_toast("这件家具受保护，无法挪动")
+				ValleyPocketUiTheme.play_sfx("deny", self)
+				return
+			if is_home_multiplayer() and not is_visiting_home() and home_visit != null and home_visit.ops.is_outdoor_group_in_use_for_host(tile_map, edit_pid):
+				ui_root.show_toast("访客正在使用该家具或桌面桌游，暂时无法挪动")
 				ValleyPocketUiTheme.play_sfx("deny", self)
 				return
 			ui_root.open_outdoor_decor_edit(edit_pid)
@@ -10508,8 +10513,18 @@ func _on_enter_interior_decor() -> void:
 
 func _on_interior_op(op: Dictionary) -> void:
 	if is_visiting_home():
-		if op.get("source","pocket") == "pocket":
-			home_visit.ops.request(op.get("kind",""),{"pid":op.get("uid",""),"cx":float(op.get("x2",0))/2,"cz":float(op.get("z2",0))/2,"rot":posmod(int(op.get("rot",0))/90,4),"slot":op.get("source_idx",-1)})
+		var req_r := {"ok": false, "reason": "forbidden"}
+		var g_kind := String(op.get("kind", ""))
+		if op.get("source", "pocket") == "pocket" and g_kind in ["place", "move", "stow", "rotate"]:
+			req_r = home_visit.ops.request(g_kind, {
+				"pid": String(op.get("uid", "")),
+				"cx": float(op.get("x2", 0)) / 2.0,
+				"cz": float(op.get("z2", 0)) / 2.0,
+				"rot": posmod(roundi(float(op.get("rot", 0)) / 90.0), 4),
+				"slot": int(op.get("source_idx", -1)),
+			})
+		if ui_root != null and ui_root.is_modal_open("decor_ui") and ui_root.decor_ui != null and ui_root.decor_ui.has_method("notify_interior_op_result"):
+			ui_root.decor_ui.call("notify_interior_op_result", op, req_r)
 		return
 	if _indoor_seated or _is_player_resting():
 		ui_root.show_toast("先起身再布置")
@@ -10526,6 +10541,21 @@ func _on_interior_op(op: Dictionary) -> void:
 	op_eff["occupied_uids"] = _sync_runtime_occupied_uids_for_room(target_rid)
 	var defer_in_io: bool = kind in ["place", "move", "stow", "set_theme", "set_floor_pattern"]
 	var res := session.commit_op("player", "interior_%s" % kind, func() -> Dictionary:
+		if is_home_multiplayer() and home_visit != null and home != null and home.rooms.has(target_rid):
+			var r_items_chk: Array = home.rooms[target_rid].get("items", []) as Array
+			if kind in ["move", "stow", "rotate"]:
+				var h_idx: int = home._find_room_item_index(r_items_chk, pre_uid)
+				if h_idx >= 0 and home_visit.ops.is_indoor_group_in_use_for_host(target_rid, r_items_chk, h_idx):
+					return {"ok": false, "reason": "occupied", "label": "访客正在使用该家具或桌面桌游，暂时无法挪动或收起"}
+			if kind in ["place", "move", "rotate"]:
+				var cur_it: Dictionary = home.find_room_item(target_rid, pre_uid) if kind != "place" else {}
+				var h_iid := String(pre_slot_d.get("id", "")) if kind == "place" else String(cur_it.get("id", ""))
+				var h_x2 := int(cur_it.get("x2", 0)) if kind == "rotate" else int(op_eff.get("x2", 0))
+				var h_z2 := int(cur_it.get("z2", 0)) if kind == "rotate" else int(op_eff.get("z2", 0))
+				var h_rot := posmod(int(cur_it.get("rot", 0)) + 90, 360) if kind == "rotate" else posmod(int(op_eff.get("rot", 0)), 360)
+				var h_ign := "" if kind == "place" else pre_uid
+				if home_visit.ops.is_indoor_rect_in_use_for_host(target_rid, r_items_chk, h_iid, h_x2, h_z2, h_rot, h_ign):
+					return {"ok": false, "reason": "occupied", "label": "访客正在使用该桌面或桌游，暂时无法摆放"}
 		var r_in := home.apply_interior_op(op_eff, pockets, db, pc2, tile_map, nook_miles)
 		if bool(r_in.get("ok", false)) and kind == "place":
 			sync_decor_placed_peak()
@@ -18222,6 +18252,14 @@ func _on_outdoor_place_committed(slot_idx: int, cell: Vector2i, rot_deg: int) ->
 		var iid := String(pre_op_sd.get("id", ""))
 		if IslePocketsScript.is_slot_dict_locked(pre_op_sd):
 			return {"ok": false, "reason": "locked"}
+		if is_home_multiplayer() and home_visit != null:
+			var cat_p = world_props.catalog if world_props != null else null
+			var snap_hp: Dictionary = IsleTreesScript.Layout.snap(tile_map, db, cat_p, iid, cell)
+			if not snap_hp.is_empty() and home_visit.ops.is_outdoor_group_in_use_for_host(tile_map, String(snap_hp.get("host_pid", ""))):
+				return {"ok": false, "reason": "occupied", "label": "访客正在使用该桌面或桌游，暂时无法摆放"}
+			var fp_hp: Vector2i = IsleTreesScript.compute_outdoor_tile_footprint(iid, db, rot_deg)
+			if home_visit.ops.is_outdoor_rect_in_use_for_host(tile_map, cell, fp_hp, ""):
+				return {"ok": false, "reason": "occupied", "label": "访客正在使用该位置家具，暂时无法摆放"}
 		if db.get_item_category(iid) in ["seed", "flower", "fruit"] or iid == "potted_tree" or iid.begins_with("start_"):
 			if cell in npc_cells:
 				return {"ok": false, "reason": "overlaps_npc"}
@@ -18303,6 +18341,18 @@ func _on_outdoor_move_committed(pid: String, cell: Vector2i, rot_deg: int) -> vo
 			return lm
 		if tile_map.placements.get(pid, {}).get("kind") in Infra.KINDS:
 			return {"ok":false,"reason":"home_construction_paused"} if is_home_multiplayer() else Infra.apply(tile_map, db, pockets, home, npc_cells + [pc], pid, cell, rot_deg)
+		if is_home_multiplayer() and home_visit != null:
+			if home_visit.ops.is_outdoor_group_in_use_for_host(tile_map, pid):
+				return {"ok": false, "reason": "occupied", "label": "访客正在使用该家具或桌面桌游，暂时无法移动"}
+			var mv_ent: Dictionary = tile_map.placements.get(pid, {}) as Dictionary
+			var mv_iid := String(mv_ent.get("item_id", ""))
+			var cat_m = world_props.catalog if world_props != null else null
+			var snap_hm: Dictionary = IsleTreesScript.Layout.snap(tile_map, db, cat_m, mv_iid, cell, pid)
+			if not snap_hm.is_empty() and home_visit.ops.is_outdoor_group_in_use_for_host(tile_map, String(snap_hm.get("host_pid", ""))):
+				return {"ok": false, "reason": "occupied", "label": "目标桌面正在使用中，暂时无法移动"}
+			var fp_hm: Vector2i = IsleTreesScript.compute_outdoor_tile_footprint(mv_iid, db, rot_deg)
+			if home_visit.ops.is_outdoor_rect_in_use_for_host(tile_map, cell, fp_hm, pid):
+				return {"ok": false, "reason": "occupied", "label": "访客正在使用目标区域家具，暂时无法移动"}
 		return trees.move_placed_furniture(pid, cell, rot_deg, tile_map, db, pc, npc_cells, world_props.catalog if world_props != null else null)
 	, "", {}, true)
 	_sync_infra(res)
@@ -18370,6 +18420,8 @@ func _on_outdoor_stow_committed(pid: String) -> void:
 			if st_pd.get("kind") in Infra.KINDS:
 				var occupied := world_props.get_occupied_npc_cells() if world_props != null else []
 				return {"ok":false,"reason":"home_construction_paused"} if is_home_multiplayer() else Infra.apply(tile_map, db, pockets, home, occupied + [get_player_cell()], pid, Vector2i.ZERO, 0, -1, true)
+			if is_home_multiplayer() and home_visit != null and home_visit.ops.is_outdoor_group_in_use_for_host(tile_map, pid):
+				return {"ok": false, "reason": "occupied", "label": "访客正在使用该家具或桌面桌游，暂时无法收起"}
 			var st_iid_chk := String(st_pd.get("item_id", ""))
 			var st_md_chk: Dictionary = st_pd.get("meta", {}) as Dictionary if (st_pd.get("meta") is Dictionary) else {}
 			if IsleHabitatsScript.is_enclosure_item(st_iid_chk, db) and IsleHabitatsScript.is_habitat_non_empty(st_md_chk):
@@ -18798,6 +18850,29 @@ func _collect_occupied_indoor_uids(room_id: String) -> Array[String]:
 			var duid := String(ad.get("dish_uid", ""))
 			if not duid.is_empty() and not out.has(duid):
 				out.append(duid)
+	if is_home_multiplayer():
+		var rzone := "home:" + room_id
+		if harbor_peers != null:
+			for peer in harbor_peers._peers.values():
+				if String(peer.get("zone", "")) != rzone:
+					continue
+				var su := String(peer.get("seat_uid", ""))
+				if su.begins_with(rzone + ":"):
+					var p_fuid := su.trim_prefix(rzone + ":").get_slice(":", 0)
+					if not p_fuid.is_empty() and not out.has(p_fuid):
+						out.append(p_fuid)
+		for td_v in _harbor_tables_by_id.values():
+			if td_v is Dictionary and String((td_v as Dictionary).get("zone", rzone)) == rzone:
+				var tfu := String((td_v as Dictionary).get("furn_uid", ""))
+				if not tfu.is_empty() and not out.has(tfu):
+					out.append(tfu)
+		if home_visit != null:
+			var z_arr: Variant = home_visit.active_tables_by_zone.get(rzone, [])
+			if z_arr is Array:
+				for tu in (z_arr as Array):
+					var tus := String(tu)
+					if not tus.is_empty() and not out.has(tus):
+						out.append(tus)
 	return out
 
 
@@ -20060,6 +20135,16 @@ func _find_harbor_table_for_furn(furn_uid: String) -> String:
 	return ""
 
 
+func is_furniture_active_tabletop(furn_uid: String, zone: String = "") -> bool:
+	if furn_uid.is_empty():
+		return false
+	if _find_harbor_table_for_furn(furn_uid) != "":
+		return true
+	if home_visit != null and not home_visit.mode.is_empty():
+		return home_visit.has_active_table_in_zone(zone, furn_uid)
+	return false
+
+
 func _collect_invitable_tabletop_peers() -> Array[Dictionary]:
 	var out: Array[Dictionary] = []
 	if is_multiplayer_active() and harbor_peers != null:
@@ -20517,6 +20602,8 @@ func _on_harbor_tables_snapshot(tables: Array) -> void:
 				_harbor_tables_by_id[tid] = td
 	if ui_root != null and ui_root.outdoor_decor_ui != null and ui_root.outdoor_decor_ui.is_open:
 		ui_root.outdoor_decor_ui.refresh()
+	if ui_root != null and ui_root.decor_ui != null and ui_root.decor_ui.is_open:
+		ui_root.decor_ui.refresh()
 	_sync_harbor_tabletop_overlay_pill()
 
 
@@ -20528,6 +20615,8 @@ func _on_harbor_table_opened_or_updated(table: Dictionary) -> void:
 		ui_root.tabletop_modal.call("set_world_context", _current_tabletop_venue(), is_multiplayer_active(), _harbor_tables_by_id.values(), _collect_invitable_tabletop_peers())
 	if ui_root != null and ui_root.outdoor_decor_ui != null and ui_root.outdoor_decor_ui.is_open:
 		ui_root.outdoor_decor_ui.refresh()
+	if ui_root != null and ui_root.decor_ui != null and ui_root.decor_ui.is_open:
+		ui_root.decor_ui.refresh()
 	_sync_harbor_tabletop_overlay_pill()
 
 
@@ -20539,6 +20628,8 @@ func _on_harbor_table_closed(msg: Dictionary) -> void:
 		_clear_harbor_table_box()
 	if ui_root != null and ui_root.outdoor_decor_ui != null and ui_root.outdoor_decor_ui.is_open:
 		ui_root.outdoor_decor_ui.refresh()
+	if ui_root != null and ui_root.decor_ui != null and ui_root.decor_ui.is_open:
+		ui_root.decor_ui.refresh()
 	if _harbor_active_table_id == tid:
 		_harbor_active_table_id = ""
 		_harbor_active_table_view.clear()

@@ -640,6 +640,215 @@ func _check_r2_pre_install_rollover_and_headless_preview(k: IsleKernel) -> void:
 		odu.close_mode()
 		_assert(not odu.is_open and odu._ghost_node == null and odu._ghost_mats.is_empty(), "R2-3 outdoor decor close_mode detached ghost cleanly")
 		k.pockets.remove_slot(lamp_slot, 1)
+	_check_r3_rect_host_and_indoor_decor_ux(k)
+
+
+func _check_r3_rect_host_and_indoor_decor_ux(k: IsleKernel) -> void:
+	# Prepare a real 2x2 tabletop box runtime item
+	var Starter := preload("res://scripts/isle/tabletop/isle_tabletop_starter.gd")
+	k.harbor_identity.ensure_identity()
+	var box: Dictionary = Starter.load_tidebridge_full_box()
+	box.box_id = "box_r3_check"
+	box.erase("lineage")
+	box.author_fp = k.harbor_identity.fp_id
+	var reg_r: Dictionary = k.ugc_registry.register_tabletop_box(box, k.harbor_identity.fp_id, "host")
+	_assert(bool(reg_r.get("ok", false)), "R3 register tabletop box", reg_r)
+	var box_iid: String = k.ugc_registry.ensure_tabletop_box_runtime_item(box.box_id)
+
+	# --- P1-1: Host outdoors, active indoor 2x2 floor tabletop box; reverse-host 4x3 table place/move/rotate MUST reject ---
+	host(k, "full")
+	k._harbor_tables_by_id.clear()
+	k.home_visit.active_tables_by_zone.clear()
+	var main_items: Array = k.home.rooms.main.items
+	var orig_main_n := main_items.size()
+	main_items.append({"id": box_iid, "uid": "r3_floor_box", "x2": 0, "z2": 0, "rot": 0, "variant": "", "meta": {"tabletop_box_id": box.box_id}})
+	main_items.append({"id": "furn_wooden_table", "uid": "r3_side_tbl", "x2": -5, "z2": -3, "rot": 0, "variant": "", "meta": {}})
+	main_items.append({"id": "furn_wooden_table", "uid": "r3_rot_tbl", "x2": -2, "z2": -3, "rot": 0, "variant": "", "meta": {}})
+	var before_r3 := main_items.duplicate(true)
+
+	# 1a. Via active_table_uids attached by RoomDO on forwarded req (even while host has zero local indoor table cache!)
+	k.harbor_peers.add_or_update_peer({"fp_id": GUEST, "zone": "home:main", "cx": 0.0, "cz": 0.0})
+	var r3_place: Dictionary = k.home_visit.ops.authorize({
+		"t": "home_op_req", "req_id": "r3_rev_place", "op": "place", "zone": "home:main",
+		"guest_fp": GUEST, "cx": 0.0, "cz": 0.0, "active_table_uids": ["r3_floor_box"],
+		"args": {"item_id": "furn_wooden_table", "cx": -0.5, "cz": -0.5, "rot": 0},
+	})
+	_assert(not bool(r3_place.get("ok", true)) and main_items == before_r3, "P1-1 host rejects reverse-host place via req.active_table_uids", r3_place)
+
+	var r3_move: Dictionary = k.home_visit.ops.authorize({
+		"t": "home_op_req", "req_id": "r3_rev_move", "op": "move", "zone": "home:main",
+		"guest_fp": GUEST, "cx": -2.0, "cz": -1.0, "active_table_uids": ["r3_floor_box"],
+		"args": {"pid": "r3_side_tbl", "cx": -0.5, "cz": -0.5, "rot": 0},
+	})
+	_assert(not bool(r3_move.get("ok", true)) and main_items == before_r3, "P1-1 host rejects reverse-host move via req.active_table_uids", r3_move)
+
+	# 1b. Via home_active_tables push to host (even without active_table_uids on req)
+	k.home_visit.message({"t": "home_active_tables", "tables_by_zone": {"home:main": ["r3_floor_box"]}})
+	_assert(k.is_furniture_active_tabletop("r3_floor_box", "home:main"), "P1-1 host tracks cross-zone active_tables_by_zone")
+	var r3_rot: Dictionary = k.home_visit.ops.authorize({
+		"t": "home_op_req", "req_id": "r3_rev_rot", "op": "rotate", "zone": "home:main",
+		"guest_fp": GUEST, "cx": -1.0, "cz": -1.0,
+		"args": {"pid": "r3_rot_tbl"},
+	})
+	_assert(not bool(r3_rot.get("ok", true)) and main_items == before_r3, "P1-1 host rejects reverse-host rotate via home_active_tables", r3_rot)
+
+	# --- P1-2: HOST_HOME local decor (outdoors & indoors) MUST block in-use parent table & remote seated bench ---
+	# 2a. Indoors host local _on_interior_op
+	main_items.append({"id": "furn_wooden_table", "uid": "r3_host_in_tbl", "x2": 3, "z2": 2, "rot": 0, "variant": "", "meta": {}})
+	main_items.append({"id": box_iid, "uid": "r3_host_in_box", "x2": 3, "z2": 2, "rot": 0, "variant": "", "meta": {"tabletop_box_id": box.box_id}})
+	main_items.append({"id": "furn_wooden_chair", "uid": "r3_host_in_chair", "x2": -5, "z2": 2, "rot": 0, "variant": "", "meta": {}})
+	k.home_visit.message({"t": "home_active_tables", "tables_by_zone": {"home:main": ["r3_floor_box", "r3_host_in_box"], "outdoors": ["r3_out_box"]}})
+	k.harbor_peers.add_or_update_peer({"fp_id": GUEST, "zone": "home:main", "cx": -2.5, "cz": 1.0, "seat_uid": "home:main:r3_host_in_chair:0"})
+	var before_host_in := main_items.duplicate(true)
+	k._on_interior_op({"kind": "move", "room_id": "main", "uid": "r3_host_in_tbl", "x2": 2, "z2": 2, "rot": 0})
+	k._on_interior_op({"kind": "move", "room_id": "main", "uid": "r3_host_in_tbl", "x2": 3, "z2": 2, "rot": 90})
+	k._on_interior_op({"kind": "stow", "room_id": "main", "uid": "r3_host_in_tbl"})
+	k._on_interior_op({"kind": "move", "room_id": "main", "uid": "r3_host_in_chair", "x2": -4, "z2": 2, "rot": 0})
+	k._on_interior_op({"kind": "stow", "room_id": "main", "uid": "r3_host_in_chair"})
+	var tbl_slot := -1
+	k.pockets.add_item("furn_wooden_table", 1)
+	for si in k.pockets.slots.size():
+		if String(k.pockets.get_slot(si).get("id", "")) == "furn_wooden_table":
+			tbl_slot = si
+			break
+	if tbl_slot >= 0:
+		k._on_interior_op({"kind": "place", "room_id": "main", "source": "pocket", "source_idx": tbl_slot, "x2": -1, "z2": -1, "rot": 0})
+	_assert(main_items == before_host_in, "P1-2 HOST_HOME local indoor move/rotate/stow/reverse-place all blocked on active tabletop & seated chair", [main_items.size(), before_host_in.size()])
+
+	# 2b. Outdoors host local decor (parent table carrying active tabletop box + remote seated bench)
+	var spot_o := Vector2i(-1, -1)
+	var bench_o := Vector2i(-1, -1)
+	var move_o := Vector2i(-1, -1)
+	for cz in range(20, 74):
+		for cx in range(20, 86):
+			if k.tile_map.can_place_footprint(cx, cz, 2, 2, true, false, "", true) and k.tile_map.can_place_footprint(cx + 3, cz, 2, 1, true, false, "", true) and k.tile_map.can_place_footprint(cx, cz + 3, 2, 2, true, false, "", true):
+				var h0: int = k.tile_map.get_height(cx, cz)
+				if k.tile_map.get_height(cx + 1, cz) == h0 and k.tile_map.get_height(cx, cz + 1) == h0 and k.tile_map.get_height(cx + 1, cz + 1) == h0 and k.tile_map.get_height(cx + 3, cz) == h0 and k.tile_map.get_height(cx + 4, cz) == h0:
+					spot_o = Vector2i(cx, cz)
+					bench_o = Vector2i(cx + 3, cz)
+					move_o = Vector2i(cx, cz + 3)
+					break
+		if spot_o.x >= 0:
+			break
+	_assert(spot_o.x >= 0, "P1-2 found outdoor host test spots")
+	if spot_o.x >= 0:
+		_assert(k.tile_map.add_placement({"id": "r3_out_tbl", "kind": "furniture", "item_id": "furn_wooden_table", "cx": spot_o.x, "cz": spot_o.y, "w": 2, "h": 2, "rot": 0, "blocking": true, "meta": {}}), "P1-2 seed r3_out_tbl")
+		_assert(k.tile_map.add_placement({"id": "r3_out_box", "kind": "furniture", "item_id": box_iid, "cx": spot_o.x, "cz": spot_o.y, "w": 1, "h": 1, "rot": 0, "blocking": false, "meta": {"host_pid": "r3_out_tbl", "surface_slot": 0, "local_offset": [-0.425, 0.72, -0.345], "tabletop_box_id": box.box_id}}), "P1-2 seed r3_out_box")
+		_assert(k.tile_map.add_placement({"id": "r3_out_bench", "kind": "furniture", "item_id": "furn_garden_bench", "cx": bench_o.x, "cz": bench_o.y, "w": 2, "h": 1, "rot": 0, "blocking": true, "meta": {}}), "P1-2 seed r3_out_bench")
+		k.harbor_peers.add_or_update_peer({"fp_id": GUEST, "zone": "outdoors", "cx": float(bench_o.x), "cz": float(bench_o.y), "seat_uid": "r3_out_bench:0"})
+		var acts_tbl: Array[Dictionary] = k._build_outdoor_placement_actions(k.tile_map, k.tile_map.placements["r3_out_tbl"], spot_o, false, Vector3.ZERO, true)
+		var acts_bnc: Array[Dictionary] = k._build_outdoor_placement_actions(k.tile_map, k.tile_map.placements["r3_out_bench"], bench_o, false, Vector3.ZERO, true)
+		_assert(not acts_tbl.any(func(a): return a.get("kind") in ["outdoor_decor_edit", "outdoor_pickup_furniture"]), "P1-2 host outdoor menu hides move/stow on active tabletop parent table", acts_tbl)
+		_assert(not acts_bnc.any(func(a): return a.get("kind") in ["outdoor_decor_edit", "outdoor_pickup_furniture"]), "P1-2 host outdoor menu hides move/stow on peer-seated bench", acts_bnc)
+		k._on_outdoor_move_committed("r3_out_tbl", move_o, 90)
+		k._on_outdoor_stow_committed("r3_out_tbl")
+		k._on_outdoor_move_committed("r3_out_bench", move_o, 0)
+		k._on_outdoor_stow_committed("r3_out_bench")
+		_assert(k.tile_map.placements.has("r3_out_tbl") and int(k.tile_map.placements["r3_out_tbl"].cx) == spot_o.x and int(k.tile_map.placements["r3_out_tbl"].rot) == 0, "P1-2 host outdoor move/rotate/stow blocked on active tabletop parent table")
+		_assert(k.tile_map.placements.has("r3_out_box"), "P1-2 active tabletop child box preserved")
+		_assert(k.tile_map.placements.has("r3_out_bench") and int(k.tile_map.placements["r3_out_bench"].cx) == bench_o.x, "P1-2 host outdoor move/stow blocked on remote-seated bench")
+		# Outdoor UI preview on host also blocks placing lamp onto active tabletop table
+		k.pockets.add_item("furn_desk_lamp", 1)
+		var l_s := -1
+		for si in k.pockets.slots.size():
+			if String(k.pockets.get_slot(si).get("id", "")) == "furn_desk_lamp":
+				l_s = si
+				break
+		if l_s >= 0 and k.ui_root != null:
+			k.ui_root.open_outdoor_decor_place(l_s, "furn_desk_lamp", "")
+			var odu_h = k.ui_root.outdoor_decor_ui
+			var v_host: Dictionary = odu_h._validate_cell(Vector2i(spot_o.x + 1, spot_o.y), 0)
+			_assert(not bool(v_host.get("ok", true)) and String(v_host.get("reason", "")) == "occupied", "P1-2 host outdoor preview blocks placing lamp onto active tabletop table", v_host)
+			odu_h.close_mode()
+			k.pockets.remove_slot(l_s, 1)
+		k.tile_map.remove_placement("r3_out_box")
+		k.tile_map.remove_placement("r3_out_tbl")
+		k.tile_map.remove_placement("r3_out_bench")
+	if tbl_slot >= 0:
+		k.pockets.remove_slot(tbl_slot, 1)
+	while main_items.size() > orig_main_n:
+		main_items.pop_back()
+	k.home_visit.active_tables_by_zone.clear()
+	k.harbor_peers.clear_all_peers()
+	k.home_visit.mode = ""
+	k.home_visit.ready = false
+	k.session.hosting_home = false
+
+	# --- P2-1 & P2-2: Guest IsleInteriorDecorUi 90° rotation step & async req_id ACK lifecycle ---
+	var visit_pkt := Snapshot.pack(k)
+	var visit_view := Snapshot.decode(visit_pkt.manifest, visit_pkt.blobs)
+	var saved_net := k.harbor_net
+	var net_probe := _OnlineNetProbe.new()
+	net_probe.current_room_id = "home-INDEC90"
+	k.harbor_net = net_probe
+	k.home_visit.mode = "VISIT_HOME"
+	k.home_visit.ready = true
+	k.home_visit.host_online = true
+	k.home_visit.host_fp = "hb_host_indec_0001"
+	k.home_visit.tier = "full"
+	_assert(k.home_visit.scene.install(k, visit_view), "P2-1/2 install guest visit scene for indoor decor")
+	k.home.rooms.main.items = [
+		{"id": "furn_camp_stool", "uid": "r3_guest_mv_stool", "x2": -4, "z2": -4, "rot": 45, "variant": "", "meta": {}},
+	]
+	Guest.bind_scene(k, true, false)
+	k.pockets.slots.fill({})
+	k.pockets.equipped_slot = -1
+	k.pockets.add_item("furn_camp_stool", 1)
+	var ent_in := k.enter_player_home("main")
+	_assert(bool(ent_in.get("ok", false)), "P2-1/2 guest enters home:main", ent_in)
+	k.ui_root.open_decor_mode()
+	var dui = k.ui_root.decor_ui
+	_assert(dui.is_open and dui.kernel == k and dui._is_guest_co_decor(), "P2-1/2 guest decor_ui open in guest_co_decor mode")
+	_assert(dui.select_shelf_item_for_test("furn_camp_stool", 2, -2, 0), "P2-1/2 guest selects pocket stool")
+	# P2-1: 45-degree requests MUST snap strictly to 90-degree increments (0 -> 90 -> 180 -> 270 -> 0)
+	var rots: Array[int] = []
+	for _ri in 4:
+		dui._rotate_candidate(45)
+		rots.append(dui._cand_rot)
+	_assert(rots == [90, 180, 270, 0], "P2-1 guest indoor rotate steps strictly by 90 deg", rots)
+	dui._rotate_candidate(-45)
+	_assert(dui._cand_rot == 270, "P2-1 guest indoor reverse rotate steps by -90 deg", dui._cand_rot)
+	dui._rotate_candidate(45)
+	_assert(dui._cand_rot == 0, "P2-1 guest indoor back to 0 deg", dui._cand_rot)
+
+	# P2-2: Async place must NOT falsely fail synchronously; handles ok:false then ok:true ACKs accurately!
+	dui._cand_x2 = 2
+	dui._cand_z2 = -2
+	dui._shake_t = 0.0
+	dui._commit_place_or_move()
+	var req_id_1: String = dui._guest_pending_req_id
+	_assert(not req_id_1.is_empty() and is_equal_approx(dui._shake_t, 0.0) and dui._mode == "new", "P2-2 async indoor place waits for ACK without premature failure shake", [req_id_1, dui._shake_t, dui._mode, dui._cand_check])
+	_assert(k.nook_miles.home_pending.has(req_id_1), "P2-2 home_pending tracks indoor place req_id")
+	# Simulate rejected ACK -> clears pending req_id & triggers real rejection shake!
+	k.home_visit.ops.receive({"t": "home_op_ack", "req_id": req_id_1, "guest_fp": k.harbor_identity.fp_id, "ok": false, "code": "occupied"})
+	_assert(dui._guest_pending_req_id.is_empty() and dui._shake_t > 0.0, "P2-2 rejected ACK clears pending req_id and shows rejection shake", [dui._guest_pending_req_id, dui._shake_t])
+	# Re-commit place & receive ok:true ACK -> clears selection & ghost!
+	dui._shake_t = 0.0
+	dui._rebuild_shelf_entries()
+	_assert(dui.select_shelf_item_for_test("furn_camp_stool", 2, -2, 90), "P2-2 re-select refunded stool")
+	dui._commit_place_or_move()
+	var req_id_2: String = dui._guest_pending_req_id
+	_assert(not req_id_2.is_empty() and is_equal_approx(dui._shake_t, 0.0), "P2-2 second async indoor place queued cleanly")
+	k.home_visit.ops.receive({"t": "home_op_ack", "req_id": req_id_2, "guest_fp": k.harbor_identity.fp_id, "ok": true})
+	_assert(dui._guest_pending_req_id.is_empty() and dui._mode == "none" and dui._ghost_node == null, "P2-2 ok:true ACK clears selection and ghost cleanly", [dui._guest_pending_req_id, dui._mode, dui._ghost_node])
+
+	# Also test guest move (initial 45° snaps to 90°!) & stow async lifecycle
+	dui._begin_move_existing("r3_guest_mv_stool")
+	_assert(dui._mode == "move" and dui._cand_rot % 90 == 0, "P2-1 existing 45° item aligned to 90° multiple on guest select", [dui._mode, dui._cand_rot])
+	dui._shake_t = 0.0
+	dui._commit_stow()
+	var req_id_stow: String = dui._guest_pending_req_id
+	_assert(not req_id_stow.is_empty() and is_equal_approx(dui._shake_t, 0.0), "P2-2 async indoor stow waits for ACK without premature failure")
+	k.home_visit.ops.receive({"t": "home_op_ack", "req_id": req_id_stow, "guest_fp": k.harbor_identity.fp_id, "ok": true})
+	_assert(dui._guest_pending_req_id.is_empty() and dui._mode == "none", "P2-2 ok:true stow ACK clears selection cleanly")
+
+	dui.close_mode()
+	k.home_visit.finish("室内装修测试结束")
+	k.harbor_net = saved_net
+	net_probe.free()
+	k.nook_miles.home_pending.clear()
+	k.nook_miles.home_receipts.clear()
+	k.nook_miles.home_recovery.clear()
 
 
 class _OnlineNetProbe extends IsleHarborNetClient:

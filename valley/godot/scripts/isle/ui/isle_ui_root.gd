@@ -2088,6 +2088,8 @@ func open_decor_mode() -> void:
 		show_toast("需先起身")
 		return
 	close_all_modals(true)
+	decor_ui.kernel = _ctx.get("kernel")
+	decor_ui.home = _ctx.get("home")
 	decor_ui.open_mode()
 	_sync_hud_modal_flags()
 

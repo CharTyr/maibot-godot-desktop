@@ -38,6 +38,7 @@ const SHELF_TABS: Array[Dictionary] = [
 const COMPASS_8_ZH: Array[String] = ["朝南", "朝东南", "朝东", "朝东北", "朝北", "朝西北", "朝西", "朝西南"]
 
 var game: Node = null
+var kernel: Node = null
 var catalog: ValleyCatalog = null
 var db: IsleContentDBScript = null
 var pockets: IslePocketsScript = null
@@ -73,6 +74,8 @@ var _pending_conflict_revert: bool = false
 var _undo_stack: Array[Dictionary] = []
 var _undo_room_id: String = ""
 var _pending_op_ctx: Dictionary = {}
+var _guest_pending_req_id: String = ""
+var _guest_pending_kind: String = ""
 var _last_decor_draw_sig: int = 0
 var _cached_ui_root: Node = null
 var _has_peek_slot: int = -1
@@ -148,12 +151,28 @@ func _ready() -> void:
 		resized.connect(_on_resized)
 
 
+func _is_guest_co_decor() -> bool:
+	return kernel != null and kernel.has_method("is_visiting_home") and bool(kernel.call("is_visiting_home")) and kernel.home_visit != null and String(kernel.home_visit.tier) == "full" and bool(kernel.home_visit.ready)
+
+
+func _is_host_multiplayer() -> bool:
+	return (not _is_guest_co_decor()) and kernel != null and kernel.has_method("is_home_multiplayer") and bool(kernel.call("is_home_multiplayer")) and kernel.home_visit != null
+
+
+func _rot_step_deg(fast_90: bool) -> int:
+	if _is_guest_co_decor():
+		return 90
+	return 90 if fast_90 else 45
+
+
 func _exit_tree() -> void:
 	_reset_drag_state(true)
 	clear_room_draft_preview()
 	_clear_ghost()
 	_undo_stack.clear()
 	_pending_op_ctx.clear()
+	_guest_pending_req_id = ""
+	_guest_pending_kind = ""
 	_cand_world_pos = null
 	_cached_ui_root = null
 
@@ -225,6 +244,8 @@ func open_mode() -> void:
 	_cand_world_pos = null
 	_pending_conflict_revert = false
 	_pending_op_ctx.clear()
+	_guest_pending_req_id = ""
+	_guest_pending_kind = ""
 	_shelf_page = 0
 	_undo_stack.clear()
 	_undo_room_id = stage.room_id
@@ -253,6 +274,8 @@ func close_mode() -> void:
 	_cand_world_pos = null
 	_pending_conflict_revert = false
 	_pending_op_ctx.clear()
+	_guest_pending_req_id = ""
+	_guest_pending_kind = ""
 	_undo_stack.clear()
 	_undo_room_id = ""
 	_shelf_card_rects.clear()
@@ -285,10 +308,11 @@ func refresh() -> void:
 		else:
 			_set_hidden_drag_node(_active_move_uid)
 	elif _mode == "new":
-		# Re-bind source index if item stack still exists
+		# Re-bind source index if item stack still exists (keep selection intact while guest ACK is in flight)
 		var rebound := _find_matching_shelf_entry(_active_item_id, _active_variant)
 		if rebound.is_empty():
-			_cancel_selection()
+			if _guest_pending_req_id.is_empty():
+				_cancel_selection()
 		else:
 			_active_source = String(rebound["source"])
 			_active_source_idx = int(rebound["source_idx"])
@@ -302,11 +326,19 @@ func notify_interior_op_result(op: Dictionary, res: Dictionary) -> void:
 	## Explicit commit callback from IsleKernel driving undo push, SFX, and selection clear accurately.
 	if not is_open:
 		_pending_op_ctx.clear()
+		_guest_pending_req_id = ""
+		_guest_pending_kind = ""
 		return
 	var ctx := _pending_op_ctx.duplicate(true)
 	_pending_op_ctx.clear()
 	var ok := bool(res.get("ok", false))
 	var kind := String(op.get("kind", ctx.get("kind", "")))
+	if ok and bool(res.get("pending", false)):
+		_guest_pending_req_id = String(res.get("id", ""))
+		_guest_pending_kind = kind
+		ValleyPocketUiTheme.play_sfx("press", self)
+		queue_redraw()
+		return
 	if not ok:
 		if kind in ["place", "move"]:
 			_shake_t = 0.24
@@ -353,6 +385,26 @@ func notify_interior_op_result(op: Dictionary, res: Dictionary) -> void:
 	queue_redraw()
 
 
+func notify_guest_home_op_ack(ack: Dictionary) -> void:
+	var ack_id := String(ack.get("req_id", ""))
+	if ack_id.is_empty() or ack_id != _guest_pending_req_id:
+		return
+	var p_kind := _guest_pending_kind
+	_guest_pending_req_id = ""
+	_guest_pending_kind = ""
+	if not is_open:
+		return
+	if bool(ack.get("ok", false)):
+		ValleyPocketUiTheme.play_sfx("tab" if p_kind == "stow" else "confirm", self)
+		_cancel_selection()
+		_rebuild_shelf_entries()
+		_compute_layout()
+	else:
+		_shake_t = 0.24
+		ValleyPocketUiTheme.play_sfx("deny", self)
+	queue_redraw()
+
+
 func begin_place_from_pocket_slot(slot_idx: int) -> bool:
 	## Seamlessly starts indoor placement for a specific pocket furniture slot (called when clicking "选位摆放" indoors).
 	if not is_open or pockets == null or slot_idx < 0:
@@ -386,7 +438,7 @@ func select_shelf_item_for_test(item_id: String, x2: int, z2: int, rot_deg: int 
 			_begin_place_from_entry(e)
 			_cand_x2 = x2
 			_cand_z2 = z2
-			_cand_rot = posmod(rot_deg, 360)
+			_cand_rot = posmod(roundi(float(rot_deg) / 90.0) * 90, 360) if _is_guest_co_decor() else posmod(rot_deg, 360)
 			_sync_rot_pivot()
 			_revalidate_candidate()
 			_sync_ghost_transform()
@@ -470,6 +522,9 @@ func _activate_furniture_drag() -> void:
 		return
 	_drag_active = true
 	_begin_move_existing(_drag_uid)
+	if _mode != "move":
+		_reset_drag_state(true)
+		return
 	if game != null:
 		ValleyToyboxSfxScript.play("furniture_pop", game)
 	queue_redraw()
@@ -517,24 +572,28 @@ func _rebuild_shelf_entries() -> void:
 	_shelf_entries.clear()
 	if home == null or db == null:
 		return
+	var guest_co := _is_guest_co_decor()
 	var grouped: Dictionary = {} # key -> entry
 	var order: Array[String] = []
-	# 1. Home Storage items first (ACNH standard when inside a house!)
-	for si in range(home.storage_items.size()):
-		var st := home.storage_items[si]
-		var iid := String(st.get("id", ""))
-		if not _matches_shelf_filter(iid):
-			continue
-		var var_s := String(st.get("variant", ""))
-		var key := "S|%s|%s" % [iid, var_s]
-		if grouped.has(key):
-			(grouped[key] as Dictionary)["count"] = int((grouped[key] as Dictionary)["count"]) + maxi(1, int(st.get("qty", 1)))
-		else:
-			grouped[key] = {"id": iid, "variant": var_s, "count": maxi(1, int(st.get("qty", 1))), "source": "storage", "source_idx": si}
-			order.append(key)
+	# 1. Home Storage items first (ACNH standard when inside a house; skipped for visiting guests!)
+	if not guest_co:
+		for si in range(home.storage_items.size()):
+			var st := home.storage_items[si]
+			var iid := String(st.get("id", ""))
+			if not _matches_shelf_filter(iid):
+				continue
+			var var_s := String(st.get("variant", ""))
+			var key := "S|%s|%s" % [iid, var_s]
+			if grouped.has(key):
+				(grouped[key] as Dictionary)["count"] = int((grouped[key] as Dictionary)["count"]) + maxi(1, int(st.get("qty", 1)))
+			else:
+				grouped[key] = {"id": iid, "variant": var_s, "count": maxi(1, int(st.get("qty", 1))), "source": "storage", "source_idx": si}
+				order.append(key)
 	# 2. Pockets items merged right into the same shelf!
 	if pockets != null:
 		for pi in range(pockets.slots.size()):
+			if guest_co and not kernel.home_visit.ops.can_guest_place_pocket_slot(pi):
+				continue
 			var sd := _peek_pocket_slot(pi)
 			if sd.is_empty():
 				continue
@@ -855,16 +914,22 @@ func _begin_move_existing(uid: String) -> void:
 	if stage == null:
 		return
 	clear_room_draft_preview()
-	for it_v in stage.get_room_items():
-		var it := it_v as Dictionary
+	var r_items := stage.get_room_items()
+	for ri in range(r_items.size()):
+		var it := r_items[ri] as Dictionary
 		if String(it.get("uid", "")) == uid:
+			if _is_host_multiplayer() and kernel.home_visit.ops.is_indoor_group_in_use_for_host(stage.room_id, r_items, ri):
+				ValleyPocketUiTheme.play_sfx("deny", self)
+				if kernel.ui_root != null:
+					kernel.ui_root.show_toast("访客正在使用该家具或桌面桌游，暂时无法挪动")
+				return
 			_mode = "move"
 			_active_move_uid = uid
 			_active_item_id = String(it.get("id", ""))
 			_active_variant = String(it.get("variant", ""))
 			_cand_x2 = int(it.get("x2", 0))
 			_cand_z2 = int(it.get("z2", 0))
-			_cand_rot = int(it.get("rot", 0))
+			_cand_rot = posmod(roundi(float(it.get("rot", 0)) / 90.0) * 90, 360) if _is_guest_co_decor() else int(it.get("rot", 0))
 			_set_hidden_drag_node(uid)
 			_sync_rot_pivot()
 			_revalidate_candidate()
@@ -890,7 +955,11 @@ func _rotate_candidate(delta_deg: int) -> void:
 		return
 	if not _has_rot_pivot:
 		_sync_rot_pivot()
-	_cand_rot = posmod(_cand_rot + delta_deg, 360)
+	if _is_guest_co_decor():
+		var step_90 := -90 if delta_deg < 0 else 90
+		_cand_rot = posmod(roundi(float(_cand_rot) / 90.0) * 90 + step_90, 360)
+	else:
+		_cand_rot = posmod(_cand_rot + delta_deg, 360)
 	var new_fp := IsleRoomLayoutScript.get_item_footprint(_active_item_id, db, _cand_rot)
 	_cand_x2 = int(roundf(_rot_pivot_xz.x - float(new_fp.x) * 0.5))
 	_cand_z2 = int(roundf(_rot_pivot_xz.y - float(new_fp.y) * 0.5))
@@ -990,6 +1059,29 @@ func _revalidate_candidate() -> void:
 					sim_s["z2"] = snz2
 					sim_s["rot"] = snrot
 					sim_items.append(sim_s)
+	if bool(_cand_check.get("ok", false)) and _is_host_multiplayer():
+		if _mode == "move" and not _active_move_uid.is_empty():
+			var h_mi: int = home._find_room_item_index(r_items, _active_move_uid) if home != null else -1
+			if h_mi >= 0 and kernel.home_visit.ops.is_indoor_group_in_use_for_host(stage.room_id, r_items, h_mi):
+				_cand_check = {"ok": false, "reason": "occupied", "label": "访客正在使用中"}
+		if bool(_cand_check.get("ok", false)) and kernel.home_visit.ops.is_indoor_rect_in_use_for_host(stage.room_id, r_items, _active_item_id, _cand_x2, _cand_z2, _cand_rot, ign):
+			_cand_check = {"ok": false, "reason": "occupied", "label": "访客正在使用中"}
+	elif bool(_cand_check.get("ok", false)) and _is_guest_co_decor():
+		var occ_g: Dictionary = {"occupied_uids": kernel._sync_runtime_occupied_uids_for_room(stage.room_id)}
+		if _mode == "move" and not _active_move_uid.is_empty():
+			var g_mi: int = home._find_room_item_index(r_items, _active_move_uid) if home != null else -1
+			if g_mi >= 0 and kernel.home_visit.ops._indoor_group_blocked(stage.room_id, r_items, g_mi, occ_g):
+				_cand_check = {"ok": false, "reason": "protected", "label": "受保护或使用中"}
+		if bool(_cand_check.get("ok", false)):
+			var g_rect := Rect2i(Vector2i(_cand_x2, _cand_z2), IsleRoomLayoutScript.get_item_footprint(_active_item_id, db, _cand_rot))
+			for gj in r_items.size():
+				var gex: Dictionary = r_items[gj] as Dictionary
+				if not ign.is_empty() and String(gex.get("uid", "")) == ign:
+					continue
+				var gex_r := Rect2i(Vector2i(int(gex.get("x2", 0)), int(gex.get("z2", 0))), IsleRoomLayoutScript.get_item_footprint(String(gex.get("id", "")), db, int(gex.get("rot", 0))))
+				if g_rect.intersects(gex_r) and kernel.home_visit.ops._indoor_group_blocked(stage.room_id, r_items, gj, occ_g):
+					_cand_check = {"ok": false, "reason": "protected", "label": "桌面已锁定或使用中"}
+					break
 	_sync_ghost_tint_state(bool(_cand_check.get("ok", false)))
 
 
@@ -1156,7 +1248,7 @@ func _cache_ghost_local_aabb() -> void:
 
 
 func _commit_place_or_move() -> void:
-	if _mode == "none" or stage == null:
+	if _mode == "none" or stage == null or not _guest_pending_req_id.is_empty():
 		return
 	_revalidate_candidate()
 	if not bool(_cand_check.get("ok", false)):
@@ -1221,6 +1313,8 @@ func _commit_place_or_move() -> void:
 
 
 func _commit_stow() -> void:
+	if not _guest_pending_req_id.is_empty():
+		return
 	if _mode == "move" and stage != null and not _active_move_uid.is_empty():
 		var saved_main: Dictionary = {}
 		var saved_stacked: Array[Dictionary] = []
@@ -1670,7 +1764,7 @@ func _gui_input(event: InputEvent) -> void:
 					queue_redraw()
 				accept_event(); return
 			if _mode != "none":
-				_rotate_candidate(90 if (mb.shift_pressed or mb.ctrl_pressed) else 45)
+				_rotate_candidate(_rot_step_deg(mb.shift_pressed or mb.ctrl_pressed))
 				accept_event(); return
 			var crig_wu: Variant = player_controller.get("camera_rig") if player_controller != null else null
 			if crig_wu != null:
@@ -1683,14 +1777,14 @@ func _gui_input(event: InputEvent) -> void:
 					queue_redraw()
 				accept_event(); return
 			if _mode != "none":
-				_rotate_candidate(-90 if (mb.shift_pressed or mb.ctrl_pressed) else -45)
+				_rotate_candidate(-_rot_step_deg(mb.shift_pressed or mb.ctrl_pressed))
 				accept_event(); return
 			var crig_wd: Variant = player_controller.get("camera_rig") if player_controller != null else null
 			if crig_wd != null:
 				crig_wd.call("step_zoom", 1); accept_event(); return
 		if mb.button_index == MOUSE_BUTTON_RIGHT:
 			if _mode != "none":
-				_rotate_candidate(90 if mb.shift_pressed else 45)
+				_rotate_candidate(_rot_step_deg(mb.shift_pressed))
 				accept_event()
 			return
 		if mb.button_index != MOUSE_BUTTON_LEFT:
@@ -1699,7 +1793,9 @@ func _gui_input(event: InputEvent) -> void:
 		if _done_btn_r.has_point(mp):
 			close_mode(); accept_event(); return
 		if _undo_btn_r.has_point(mp):
-			_trigger_undo(); accept_event(); return
+			if not _is_guest_co_decor():
+				_trigger_undo()
+			accept_event(); return
 		if _light_rect.has_point(mp) and stage != null:
 			stage.set_visual_light_preview(M.next_light_preview(stage.visual_light_preview_idx))
 			ValleyPocketUiTheme.play_sfx("tab", self)
@@ -1713,19 +1809,21 @@ func _gui_input(event: InputEvent) -> void:
 					var step := -1 if _room_prev_r.has_point(mp) else 1
 					var nxt := unlocked[posmod(ci + step, unlocked.size())]
 					_cancel_selection()
+					_guest_pending_req_id = ""
+					_guest_pending_kind = ""
 					clear_room_draft_preview()
 					_undo_stack.clear()
 					_undo_room_id = nxt
 					room_switch_requested.emit(nxt)
 					ValleyPocketUiTheme.play_sfx("tab", self)
 			accept_event(); return
-		if _theme_btn_r.has_point(mp) and home != null and stage != null and home.stage > 0:
+		if _theme_btn_r.has_point(mp) and home != null and stage != null and home.stage > 0 and not _is_guest_co_decor():
 			var cur_th := String(stage.current_spec.get("theme", "oak_warm"))
 			_push_undo({"undo_kind": "set_theme", "room_id": stage.room_id, "theme": cur_th})
 			interior_op_requested.emit({"kind": "set_theme", "room_id": stage.room_id, "theme": RoomShellBuilder.next_theme_id(cur_th)})
 			ValleyPocketUiTheme.play_sfx("tab", self)
 			accept_event(); return
-		if _floor_btn_r.has_point(mp) and home != null and stage != null and home.stage > 0:
+		if _floor_btn_r.has_point(mp) and home != null and stage != null and home.stage > 0 and not _is_guest_co_decor():
 			var rd := home.rooms.get(stage.room_id, {}) as Dictionary
 			var cur_fp := int(rd.get("floor_pattern", -1))
 			_push_undo({"undo_kind": "set_floor_pattern", "room_id": stage.room_id, "floor_pattern": cur_fp})
@@ -1740,7 +1838,7 @@ func _gui_input(event: InputEvent) -> void:
 				if _cap_place_r.has_point(mp):
 					_commit_place_or_move()
 				elif _cap_rot_r.has_point(mp):
-					_rotate_candidate(90 if mb.shift_pressed else 45)
+					_rotate_candidate(_rot_step_deg(mb.shift_pressed))
 				elif _cap_stow_r.has_point(mp):
 					_commit_stow()
 			elif not _preview_draft_id.is_empty():
@@ -1857,7 +1955,7 @@ func _unhandled_input(event: InputEvent) -> void:
 				get_viewport().set_input_as_handled()
 			KEY_R:
 				if _mode != "none":
-					_rotate_candidate(90 if (event as InputEventKey).shift_pressed else 45)
+					_rotate_candidate(_rot_step_deg((event as InputEventKey).shift_pressed))
 					get_viewport().set_input_as_handled()
 			KEY_Z:
 				if (event as InputEventKey).ctrl_pressed or (event as InputEventKey).meta_pressed:

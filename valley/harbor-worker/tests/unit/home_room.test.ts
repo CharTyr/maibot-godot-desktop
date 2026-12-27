@@ -421,7 +421,7 @@ describe("Signed homestead rooms", () => {
     await a.send(table);
     const frames = a.drain();
     expect(frames).toContainEqual(expect.objectContaining({ t: "table_opened" }));
-    expect(host.drain()).toEqual([]);
+    expect(host.drain()).toEqual([{ t: "home_active_tables", tables_by_zone: { "home:main": ["chess"] } }]);
     await host.send({ t: "set_guest_tier", target_fp: a.fp, tier: "full" });
     host.drain(); a.drain();
     await a.send(op("occupied_surface", "stow", {pid: "desk"}, "home:main"));
@@ -533,7 +533,7 @@ describe("Signed homestead rooms", () => {
       furn_uid: "out_game_box", manifest_hash: h.tableHash, box_version_hash: h.tableHash,
     });
     expect(b.drain()).toContainEqual(expect.objectContaining({ t: "table_opened" }));
-    expect(host.drain()).toEqual([]);
+    expect(host.drain()).toEqual([{ t: "home_active_tables", tables_by_zone: { outdoors: ["out_game_box"] } }]);
     expect(a.drain()).toEqual([]);
 
     // Guest A leaves home:main -> outdoors via move: MUST receive table_list with active outdoor table!
@@ -588,5 +588,79 @@ describe("Signed homestead rooms", () => {
       expect(a.drain()[0]).toMatchObject({ ok: false, code: "occupied" });
       expect(host.drain()).toEqual([]);
     }
+  });
+
+  it("blocks full rotated footprint reverse-hosting over active tabletop boxes and syncs all-zone active tables to host", async () => {
+    const h = await setup();
+    const host = await h.join(h.host);
+    const a = await h.join(await generateTestIdentity());
+    const b = await h.join(await generateTestIdentity());
+    const updated = await homeFixture(h.put, {
+      indoorItems: [
+        { uid: "floor_box", x2: 0, z2: 0, w: 2, h: 2, rot: 0 },
+        { uid: "free_table", x2: -5, z2: -3, w: 4, h: 3, rot: 0 },
+        { uid: "rot_table", x2: -1, z2: -2, w: 3, h: 2, rot: 0 },
+      ],
+      extraTables: [{ zone: "home:main", furn_uid: "floor_box", manifest_hash: h.tableHash }],
+    });
+    await host.send({ t: "home_snapshot", snapshot_manifest_hash: updated.hash });
+    await host.send({ t: "home_table_rules", manifest_hash: h.tableHash, manifest: h.rules });
+    await host.send({ t: "set_guest_tier", target_fp: a.fp, tier: "full" });
+    await host.send({ t: "set_guest_tier", target_fp: b.fp, tier: "assist" });
+    // Host stays outdoors; guests A and B enter home:main
+    await a.send({ t: "move", zone: "home:main", cx: 0, cz: 0 });
+    await b.send({ t: "move", zone: "home:main", cx: 0, cz: 0 });
+    host.drain(); a.drain(); b.drain();
+
+    // Guest B opens tabletop game on 2x2 floor_box in home:main
+    await b.send({
+      t: "table_open", game_id: "race", play_mode: "rules", source_kind: "furniture",
+      furn_uid: "floor_box", manifest_hash: h.tableHash, box_version_hash: h.tableHash,
+    });
+    const bFrames = b.drain();
+    expect(bFrames).toContainEqual(expect.objectContaining({ t: "table_opened" }));
+    const openTbl = bFrames.find((m) => m.t === "table_opened") as Frame;
+    const tableId = String((openTbl.table as Frame).table_id);
+
+    // Host (still outdoors!) receives ONLY public zone->furn_uid occupancy map (zero table_view / private hands)
+    expect(host.drain()).toEqual([{ t: "home_active_tables", tables_by_zone: { "home:main": ["floor_box"] } }]);
+
+    // Host reconnect welcome also includes home_active_tables across all zones
+    await host.disconnect();
+    h.advance(1000);
+    const resumedHost = await h.join(h.host);
+    expect(resumedHost.welcome?.home_active_tables).toEqual({ "home:main": ["floor_box"] });
+    resumedHost.drain(); a.drain();
+
+    // 1. Place 4x3 table at (-0.5, -0.5) -> x2=-1,z2=-1 (anchor outside 0..2,0..2, full 4x3 rect covers floor_box!)
+    h.advance(1000);
+    await a.send(op("rev_place", "place", { item_id: "furn_wooden_table", cx: -0.5, cz: -0.5, rot: 0, w: 4, h: 3 }, "home:main"));
+    expect(a.drain()[0]).toMatchObject({ ok: false, code: "occupied" });
+    expect(resumedHost.drain()).toEqual([]);
+
+    // 2. Move 4x3 free_table to (-0.5, -0.5) even WITHOUT client w/h (server uses stored footprint!)
+    h.advance(1000);
+    await a.send(op("rev_move", "move", { pid: "free_table", cx: -0.5, cz: -0.5, rot: 0 }, "home:main"));
+    expect(a.drain()[0]).toMatchObject({ ok: false, code: "occupied" });
+    expect(resumedHost.drain()).toEqual([]);
+
+    // 3. Rotate 3x2 rot_table at (-1, -2) -> post-rotation 2x3 spans z2=-2..0 intersecting floor_box!
+    h.advance(1000);
+    await a.send(op("rev_rot", "rotate", { pid: "rot_table" }, "home:main"));
+    expect(a.drain()[0]).toMatchObject({ ok: false, code: "occupied" });
+    expect(resumedHost.drain()).toEqual([]);
+
+    // 4. Forged place omitting w/h: forwarded frame to host MUST include active_table_uids for host authority check!
+    h.advance(1000);
+    await a.send(op("forged_place", "place", { item_id: "furn_wooden_table", cx: -0.5, cz: -0.5, rot: 0 }, "home:main"));
+    expect(resumedHost.drain()[0]).toMatchObject({
+      t: "home_op_req",
+      req_id: "forged_place",
+      active_table_uids: ["floor_box"],
+    });
+
+    // 5. Guest B closes table -> host receives updated empty tables_by_zone
+    await b.send({ t: "table_leave", table_id: tableId });
+    expect(resumedHost.drain()).toEqual([{ t: "home_active_tables", tables_by_zone: {} }]);
   });
 });

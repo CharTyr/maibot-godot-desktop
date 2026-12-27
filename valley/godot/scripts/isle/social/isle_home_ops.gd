@@ -13,6 +13,7 @@ const TOOLS := {"water":"watering_can","hit_rock":"shovel","chop_wood":"axe"}
 var visit: WeakRef
 var _web_outbox := {}
 var _retry_save_at := 0
+var _req_active_table_uids := {}
 var v:
 	get: return visit.get_ref()
 var k:
@@ -142,6 +143,27 @@ func request(op: String, args: Dictionary) -> Dictionary:
 		if item.is_empty() or k.pockets.is_slot_protected(slot) or Pockets.is_harbor_gift_slot(item) or not item.get("meta",{}).is_empty() or not String(item.get("variant","")).is_empty() or not _soft(item.id):
 			return {"ok":false,"reason":"protected_item"}
 		args.item_id = item.id
+	if op in ["place","move","rotate"]:
+		var dim_iid := String(args.get("item_id",""))
+		var dim_rot_q := posmod(int(args.get("rot",0)), 4)
+		if op != "place":
+			var dim_pid := String(args.get("pid",""))
+			if zone == "outdoors" and k.tile_map != null and k.tile_map.placements.has(dim_pid):
+				var dp: Dictionary = k.tile_map.placements[dim_pid]
+				dim_iid = String(dp.get("item_id",""))
+				if op == "rotate":
+					dim_rot_q = posmod(roundi(float(dp.get("rot",0)) / 90.0) + 1, 4)
+			elif zone.begins_with("home:") and k.home != null:
+				var drid := zone.trim_prefix("home:")
+				var dp_in: Dictionary = k.home.find_room_item(drid, dim_pid)
+				if not dp_in.is_empty():
+					dim_iid = String(dp_in.get("id",""))
+					if op == "rotate":
+						dim_rot_q = posmod(roundi(float(dp_in.get("rot",0)) / 90.0) + 1, 4)
+		if not dim_iid.is_empty() and k.db != null and k.db.has_item(dim_iid):
+			var fp_dim: Vector2i = Trees.compute_outdoor_tile_footprint(dim_iid, k.db, dim_rot_q * 90) if zone == "outdoors" else RoomLayout.get_item_footprint(dim_iid, k.db, dim_rot_q * 90)
+			args.w = clampi(fp_dim.x, 1, 24)
+			args.h = clampi(fp_dim.y, 1, 24)
 	return _queue(id,{"t":"home_op_req","req_id":id,"op":op,"zone":zone,"args":args},slot if op == "place" else -1)
 
 
@@ -235,6 +257,8 @@ func receive(ack: Dictionary) -> void:
 			v.facts["购物" if key == "tx_id" else ("留言" if entry.wire.op.begins_with("bulletin") else "互动")] = true
 		v.toast("已完成" if ack.ok else "未成交，已退还预扣物品或款项" if key == "tx_id" or entry.has("item") else "主人未批准该操作")
 		if k.ui_root != null:
+			if key == "req_id" and k.ui_root.is_modal_open("decor_ui") and k.ui_root.decor_ui != null and k.ui_root.decor_ui.has_method("notify_guest_home_op_ack"):
+				k.ui_root.decor_ui.call("notify_guest_home_op_ack", ack)
 			k.ui_root.refresh_all_views()
 	var confirm := {"t":"home_receipt_ack"}
 	confirm[key] = id
@@ -318,20 +342,82 @@ func _near(req: Dictionary, x: float, z: float) -> bool:
 	return Vector2(req.cx,req.cz).distance_to(Vector2(x,z)) <= 3.5
 
 
-func _blocked(pid: String, p: Dictionary) -> bool:
+func _blocked(pid: String, p: Dictionary, zone: String = "") -> bool:
 	var md: Dictionary = p.get("meta",{}) if p.get("meta") is Dictionary else {}
 	if md.get("locked",false) or md.get("protected",false) or md.get("keepsake",false) or Pockets.is_harbor_gift_meta(md):
 		return true
 	if int(md.get("served_portions",0)) > 0 or md.get("occupied",false) or md.get("dining_active",false) or not String(md.get("occupied_by","")).strip_edges().is_empty():
 		return true
-	if k._find_harbor_table_for_furn(pid) != "":
+	if _req_active_table_uids.has(pid) or k.is_furniture_active_tabletop(pid, zone):
 		return true
 	if k.autonomy != null and k.autonomy.is_furniture_occupied(pid):
 		return true
 	if k._indoor_seat_uid == pid or (k.player_actor != null and (":"+pid+":") in (":"+k.player_actor.occupied_socket_uid+":")):
 		return true
 	for peer in k.harbor_peers._peers.values():
-		if (":"+pid+":") in (":"+String(peer.seat_uid)+":"):
+		if (zone.is_empty() or String(peer.get("zone","")) == zone) and (":"+pid+":") in (":"+String(peer.seat_uid)+":"):
+			return true
+	return false
+
+
+func _member_in_use_for_host(uid: String, zone: String) -> bool:
+	if uid.is_empty():
+		return false
+	if _req_active_table_uids.has(uid) or k.is_furniture_active_tabletop(uid, zone):
+		return true
+	if k.harbor_peers != null:
+		for peer in k.harbor_peers._peers.values():
+			if (zone.is_empty() or String(peer.get("zone","")) == zone) and (":"+uid+":") in (":"+String(peer.get("seat_uid",""))+":"):
+				return true
+	return false
+
+
+func is_outdoor_group_in_use_for_host(tm, pid: String) -> bool:
+	for member_id in _outdoor_group_ids(tm, pid):
+		if _member_in_use_for_host(member_id, "outdoors"):
+			return true
+	return false
+
+
+func is_outdoor_rect_in_use_for_host(tm, cell: Vector2i, fp: Vector2i, ignore_pid: String = "") -> bool:
+	if tm == null:
+		return false
+	var w_c := maxi(1, fp.x)
+	var h_c := maxi(1, fp.y)
+	for dz in range(h_c):
+		for dx in range(w_c):
+			var tx := cell.x + dx
+			var tz := cell.y + dz
+			if not tm.in_bounds(tx, tz):
+				continue
+			var occ: Dictionary = tm.get_any_placement_at(tx, tz)
+			if not occ.is_empty():
+				var opid := String(occ.get("id", ""))
+				if (ignore_pid.is_empty() or opid != ignore_pid) and is_outdoor_group_in_use_for_host(tm, opid):
+					return true
+	return false
+
+
+func is_indoor_group_in_use_for_host(rid: String, items: Array, idx: int) -> bool:
+	var zone := "home:" + rid
+	for gi in _indoor_group_indices(items, idx):
+		var member: Dictionary = items[gi]
+		if _member_in_use_for_host(String(member.get("uid", "")), zone):
+			return true
+	return false
+
+
+func is_indoor_rect_in_use_for_host(rid: String, items: Array, iid: String, x2: int, z2: int, rot: int, ignore_uid: String = "") -> bool:
+	if iid.is_empty() or k.db == null:
+		return false
+	var cand_rect := Rect2i(Vector2i(x2, z2), RoomLayout.get_item_footprint(iid, k.db, posmod(rot, 360)))
+	for j in items.size():
+		var ex: Dictionary = items[j]
+		var euid := String(ex.get("uid", ""))
+		if not ignore_uid.is_empty() and euid == ignore_uid:
+			continue
+		var ex_rect := Rect2i(Vector2i(int(ex.get("x2", 0)), int(ex.get("z2", 0))), RoomLayout.get_item_footprint(String(ex.get("id", "")), k.db, int(ex.get("rot", 0))))
+		if cand_rect.intersects(ex_rect) and is_indoor_group_in_use_for_host(rid, items, j):
 			return true
 	return false
 
@@ -365,7 +451,7 @@ func _outdoor_group_ids(tm, pid: String) -> Array[String]:
 
 func _outdoor_group_blocked(tm, pid: String) -> bool:
 	for member_id in _outdoor_group_ids(tm, pid):
-		if _blocked(member_id, tm.placements[member_id]):
+		if _blocked(member_id, tm.placements[member_id], "outdoors"):
 			return true
 	return false
 
@@ -430,9 +516,10 @@ func _indoor_group_indices(items: Array, idx: int) -> Array[int]:
 
 
 func _indoor_group_blocked(rid: String, items: Array, idx: int, op: Dictionary) -> bool:
+	var zone := "home:" + rid
 	for gi in _indoor_group_indices(items, idx):
 		var member: Dictionary = items[gi]
-		if _blocked(String(member.get("uid", "")), member) or k.home.is_room_item_occupied(rid, member, op):
+		if _blocked(String(member.get("uid", "")), member, zone) or k.home.is_room_item_occupied(rid, member, op):
 			return true
 	return false
 
@@ -452,6 +539,17 @@ func _held_item(req: Dictionary, peer: Dictionary, local: bool) -> String:
 
 
 func _apply(req: Dictionary, tool: String) -> Dictionary:
+	_req_active_table_uids.clear()
+	for t_uid in req.get("active_table_uids", []):
+		var su := String(t_uid)
+		if not su.is_empty():
+			_req_active_table_uids[su] = true
+	var res := _apply_inner(req, tool)
+	_req_active_table_uids.clear()
+	return res
+
+
+func _apply_inner(req: Dictionary, tool: String) -> Dictionary:
 	var a: Dictionary = req.args
 	var op := String(req.op)
 	var tm = k.tile_map
@@ -533,14 +631,24 @@ func _apply(req: Dictionary, tool: String) -> Dictionary:
 			if k.world_props != null:
 				occupied.append_array(k.world_props.get_occupied_npc_cells())
 			var catalog = k.world_props.catalog if k.world_props != null else null
-			if op in ["place","move"]:
+			if op in ["place","move","rotate"]:
 				var cand_iid := String(a.get("item_id","")) if op == "place" else String(p.get("item_id",""))
-				var dest_occ: Dictionary = tm.get_any_placement_at(target.x,target.y) if tm.in_bounds(target.x,target.y) else {}
-				if not dest_occ.is_empty() and (op == "place" or String(dest_occ.get("id","")) != pid) and _outdoor_group_blocked(tm,String(dest_occ.get("id",""))):
-					return {"ok":false,"reason":"surface_locked"}
-				var snap_chk: Dictionary = Trees.Layout.snap(tm,k.db,catalog,cand_iid,target,"" if op == "place" else pid)
-				if not snap_chk.is_empty() and _outdoor_group_blocked(tm,String(snap_chk.get("host_pid",""))):
-					return {"ok":false,"reason":"surface_locked"}
+				var dest_cell := cell if op == "rotate" else target
+				var cand_rot_deg := posmod(int(p.get("rot",0)) + 90, 360) if op == "rotate" else posmod(int(a.get("rot",0)) * 90, 360)
+				var fp_out: Vector2i = Trees.compute_outdoor_tile_footprint(cand_iid, k.db, cand_rot_deg)
+				for dz in range(maxi(1, fp_out.y)):
+					for dx in range(maxi(1, fp_out.x)):
+						var tx := dest_cell.x + dx
+						var tz := dest_cell.y + dz
+						if not tm.in_bounds(tx, tz):
+							continue
+						var dest_occ: Dictionary = tm.get_any_placement_at(tx, tz)
+						if not dest_occ.is_empty() and (op == "place" or String(dest_occ.get("id","")) != pid) and _outdoor_group_blocked(tm, String(dest_occ.get("id",""))):
+							return {"ok":false,"reason":"surface_locked"}
+				if op in ["place","move"]:
+					var snap_chk: Dictionary = Trees.Layout.snap(tm,k.db,catalog,cand_iid,target,"" if op == "place" else pid)
+					if not snap_chk.is_empty() and _outdoor_group_blocked(tm,String(snap_chk.get("host_pid",""))):
+						return {"ok":false,"reason":"surface_locked"}
 			if op == "place":
 				if not _soft(a.get("item_id","")):
 					return {"ok":false,"reason":"invalid_item"}
@@ -600,6 +708,14 @@ func _indoor(req: Dictionary) -> Dictionary:
 		var cand_z2: int = int(p.get("z2",0)) if req.op == "rotate" else int(op.z2)
 		var cand_rot: int = posmod(int(p.get("rot",0)) + 90, 360) if req.op == "rotate" else posmod(int(op.rot), 360)
 		var mask_info: Dictionary = k.home.get_room_mask_info(rid)
+		var cand_rect := Rect2i(Vector2i(cand_x2,cand_z2),RoomLayout.get_item_footprint(cand_iid,k.db,cand_rot))
+		for j in items.size():
+			var ex: Dictionary = items[j]
+			if not ignore_uid.is_empty() and String(ex.get("uid","")) == ignore_uid:
+				continue
+			var ex_rect := Rect2i(Vector2i(int(ex.get("x2",0)),int(ex.get("z2",0))),RoomLayout.get_item_footprint(String(ex.get("id","")),k.db,int(ex.get("rot",0))))
+			if cand_rect.intersects(ex_rect) and _indoor_group_blocked(rid,items,j,op):
+				return {"ok":false,"reason":"protected"}
 		var pre_chk: Dictionary = RoomLayout.can_place(items,mask_info,cand_iid,cand_x2,cand_z2,cand_rot,k.db,ignore_uid)
 		if bool(pre_chk.get("ok",false)):
 			var dest_host_uid := String(pre_chk.get("host_uid",""))
@@ -607,15 +723,6 @@ func _indoor(req: Dictionary) -> Dictionary:
 				var dh_idx: int = k.home._find_room_item_index(items,dest_host_uid)
 				if dh_idx >= 0 and _indoor_group_blocked(rid,items,dh_idx,op):
 					return {"ok":false,"reason":"protected"}
-			if RoomLayout.item_is_table_host(cand_iid,k.db):
-				var cand_rect := Rect2i(Vector2i(cand_x2,cand_z2),RoomLayout.get_item_footprint(cand_iid,k.db,cand_rot))
-				for j in items.size():
-					var ex: Dictionary = items[j]
-					if String(ex.get("uid","")) == ignore_uid or RoomLayout.get_item_place_layer(String(ex.get("id","")),k.db) != "surface":
-						continue
-					var ex_rect := Rect2i(Vector2i(int(ex.get("x2",0)),int(ex.get("z2",0))),RoomLayout.get_item_footprint(String(ex.get("id","")),k.db,int(ex.get("rot",0))))
-					if cand_rect.intersects(ex_rect) and _indoor_group_blocked(rid,items,j,op):
-						return {"ok":false,"reason":"protected"}
 	var res: Dictionary = k.home.rotate_room_furniture(rid,pid,k.db) if req.op == "rotate" else k.home.apply_interior_op(op,pk if req.op == "place" else k.pockets,k.db)
 	if not res.ok:
 		return res
@@ -702,6 +809,8 @@ func _refresh(delta: Dictionary) -> void:
 		k.interior_stage.reconcile()
 		if k.interior_stage.site_id == k.Cabin.SITE:
 			CabinUi.refresh(k)
+		elif k.ui_root != null and k.ui_root.is_modal_open("decor_ui"):
+			k.ui_root.decor_ui.refresh()
 	elif k.world_props != null:
 		var cell: Vector2i = k.get_player_cell()
 		k.world_props.sync_active_props(k.tile_map.cell_to_acre(cell.x,cell.y),k._get_stream_radius(),true)

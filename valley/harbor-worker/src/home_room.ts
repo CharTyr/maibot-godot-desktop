@@ -59,6 +59,12 @@ function cleanArgs(op: string, raw: Frame, att: WsAttachment, data: HomeData, no
     if (![0, 1, 2, 3].includes(Number(raw.rot)) || typeof raw.rot !== "number") return null;
     args.rot = raw.rot;
   }
+  for (const dimKey of ["w", "h"] as const) {
+    if (raw[dimKey] !== undefined) {
+      if (typeof raw[dimKey] !== "number" || !Number.isInteger(raw[dimKey]) || raw[dimKey] < 1 || raw[dimKey] > 24) return null;
+      args[dimKey] = raw[dimKey];
+    }
+  }
   return args;
 }
 

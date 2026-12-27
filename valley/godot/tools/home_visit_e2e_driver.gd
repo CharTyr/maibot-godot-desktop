@@ -115,6 +115,56 @@ func _execute_op(k: Node, op: String, cmd: Dictionary) -> Dictionary:
 		"home_check_desk_children":
 			var ch: Array = k.tile_map.surface_children.get("visit_game_desk", [])
 			return {"ok":ch.size() == 1 and String(ch[0]) == "visit_game","children":ch}
+		"home_host_local_inuse_guard_e2e":
+			# Host in HOST_HOME attempts local move/stow on active outdoor tabletop parent table -> MUST be blocked!
+			var before_tbl: Dictionary = k.tile_map.placements.get("visit_game_desk", {}).duplicate(true)
+			var bx := int(before_tbl.get("cx", -1))
+			var bz := int(before_tbl.get("cz", -1))
+			k._on_outdoor_move_committed("visit_game_desk", Vector2i(bx + 1, bz), 90)
+			k._on_outdoor_stow_committed("visit_game_desk")
+			var after_tbl: Dictionary = k.tile_map.placements.get("visit_game_desk", {})
+			var ok_tbl: bool = not after_tbl.is_empty() and int(after_tbl.get("cx", -1)) == bx and int(after_tbl.get("cz", -1)) == bz and int(after_tbl.get("rot", -1)) == int(before_tbl.get("rot", 0)) and k.tile_map.placements.has("visit_game")
+			return {"ok":ok_tbl,"before":before_tbl,"after":after_tbl,"active_by_zone":visit.active_tables_by_zone}
+		"home_seed_indoor_box":
+			var box_in: Dictionary = IsleTabletopStarterScript.load_tidebridge_full_box()
+			box_in.box_id = "box_visit_indoor"
+			box_in.license = "play_only"
+			box_in.erase("lineage")
+			var saved_in: Dictionary = k.ugc_registry.register_tabletop_box(box_in, k.harbor_identity.fp_id, "host")
+			if not saved_in.ok:
+				return saved_in
+			var iid_in: String = k.ugc_registry.ensure_tabletop_box_runtime_item(box_in.box_id)
+			k.home.rooms.main.items.append({"id":iid_in,"uid":"visit_indoor_box","x2":2,"z2":0,"rot":0,"variant":"","meta":{"tabletop_box_id":box_in.box_id}})
+			return {"ok":true,"id":box_in.box_id,"iid":iid_in}
+		"home_play_indoor_box":
+			var acts_in: Array[Dictionary] = []
+			var it_in: Dictionary = k.home.find_room_item("main", "visit_indoor_box")
+			if it_in.is_empty():
+				return {"ok":false,"reason":"missing_indoor_box"}
+			k._append_tabletop_box_context_actions(acts_in, it_in.meta.tabletop_box_id, it_in.uid, Vector3.ZERO, Vector3.ZERO)
+			if acts_in.is_empty() or acts_in[0].kind != "home_table_open":
+				return {"ok":false,"actions":acts_in}
+			var cnt_in := _table_view_log.size()
+			k._execute_world_action(acts_in[0])
+			var opened_in := await _wait_until(func(): return _table_view_log.size() > cnt_in and not k._harbor_active_table_box.is_empty(), 8)
+			return {"ok":opened_in,"table_id":k._harbor_active_table_id,"errors":_server_errors_log}
+		"home_reverse_host_guard_e2e":
+			# Guest A in home:main tries to place 4x3 wooden table at x2=1,z2=-1 (cx=0.5, cz=-0.5) covering 2x2 active visit_indoor_box at (2,0)
+			await create_timer(1.25).timeout
+			var tbl_s := _find_pocket_slot(k, "furn_wooden_table")
+			if tbl_s < 0:
+				return {"ok":false,"reason":"missing_wooden_table"}
+			var req_r: Dictionary = visit.ops.request("place", {"cx":0.5,"cz":-0.5,"rot":0,"slot":tbl_s})
+			if not req_r.ok:
+				return {"ok":false,"reason":"request_failed","res":req_r}
+			var req_id := String(req_r.id)
+			var denied := await _wait_until(func(): return replies.any(func(r): return r.get("req_id") == req_id and not bool(r.get("ok", true)) and r.get("code", "") in ["occupied", "protected"]), 6)
+			if not denied:
+				return {"ok":false,"reason":"reverse_host_not_denied","req_id":req_id,"acks":replies}
+			return {"ok":true,"req_id":req_id}
+		"home_host_has_active_indoor_table":
+			var synced := await _wait_until(func(): return k.is_furniture_active_tabletop("visit_indoor_box", "home:main"), 8)
+			return {"ok":synced,"active_by_zone":visit.active_tables_by_zone}
 		"home_outdoor_codecor_e2e":
 			# 1. Verify host's outdoor harbor-gift chair cannot be stowed by full-tier guest
 			if not k.tile_map.placements.has("visit_gift_chair"):
@@ -264,6 +314,7 @@ func _execute_op(k: Node, op: String, cmd: Dictionary) -> Dictionary:
 				k.pockets.add_item("fruit_apple",2)
 				k.pockets.add_item("furn_camp_stool",1)
 				k.pockets.add_item("furn_desk_lamp",1)
+				k.pockets.add_item("furn_wooden_table",1)
 				return k.harbor_identity.ensure_identity())
 		"home_open","home_join":
 			var start: Dictionary = visit.start(op == "home_open",cmd.get("code",""),true)

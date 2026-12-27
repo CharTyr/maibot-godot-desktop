@@ -3786,10 +3786,35 @@ func _build_indoor_furniture_actions(fent: Dictionary, seat_hint: Vector3, fast_
 	elif actions.is_empty() and not db.item_has_tag(fiid, "seat"):
 		actions.append({"kind": "indoor_furniture", "sub": "admire", "uid": f_uid, "item_id": fiid, "label": "查看·%s" % fname, "icon": "sparkle", "stand_pos": stand_i, "face_pos": fpos})
 	if bool(interior_stage.current_spec.get("editable", false)):
-		actions.append({"kind": "open_decor_mode", "label": "布置房间", "icon": "house_edit", "immediate": true})
-		actions.append({"kind": "indoor_stow_uid", "uid": f_uid, "label": "收回", "icon": "package", "immediate": true})
+		var can_open_decor := (not is_visiting_home()) or (home_visit != null and home_visit.ready and home_visit.tier == "full")
+		if can_open_decor:
+			actions.append({"kind": "open_decor_mode", "label": "布置房间", "icon": "house_edit", "immediate": true})
+		if _can_show_indoor_stow_action(interior_stage.room_id, f_uid):
+			actions.append({"kind": "indoor_stow_uid", "uid": f_uid, "label": "收回", "icon": "package", "immediate": true})
 	_tag_actions_interact_rect(actions, frect)
 	return actions
+
+
+func _can_show_indoor_stow_action(room_id: String, uid: String) -> bool:
+	if home == null or uid.is_empty() or not home.rooms.has(room_id):
+		return false
+	var r_items: Array = (home.rooms[room_id] as Dictionary).get("items", []) as Array
+	var idx: int = home._find_room_item_index(r_items, uid)
+	if idx < 0:
+		return false
+	var occ_op := {"occupied_uids": _sync_runtime_occupied_uids_for_room(room_id)}
+	if is_visiting_home():
+		if home_visit == null or not home_visit.ready or home_visit.tier != "full":
+			return false
+		var fiid := String((r_items[idx] as Dictionary).get("id", ""))
+		if not home_visit.ops._soft(fiid):
+			return false
+		return not home_visit.ops._indoor_group_blocked(room_id, r_items, idx, occ_op)
+	if home.is_room_item_group_occupied(room_id, r_items, idx, db, occ_op):
+		return false
+	if is_home_multiplayer() and home_visit != null and home_visit.ops.is_indoor_group_in_use_for_host(room_id, r_items, idx):
+		return false
+	return true
 
 
 func _build_outdoor_npc_actions(npc: Dictionary, amap: IsleTileMapScript, on_tour: bool, overlap_seat: Dictionary = {}) -> Array[Dictionary]:
@@ -18885,6 +18910,13 @@ func _sync_runtime_occupied_uids_for_room(room_id: String) -> Array[String]:
 	return occ
 
 
+func _sync_all_home_runtime_occupied_uids() -> void:
+	if home == null:
+		return
+	for rid_v in home.rooms.keys():
+		_sync_runtime_occupied_uids_for_room(String(rid_v))
+
+
 func _find_first_pocket_dish_slot() -> int:
 	if pockets == null or db == null:
 		return -1
@@ -19809,7 +19841,32 @@ func _on_room_draft_apply_requested(draft_id: String, _draft: Dictionary) -> voi
 	if home == null or home.renovation == null or session == null:
 		return
 	var res := session.commit_op("player", "accept_room_draft", func() -> Dictionary:
-		return home.renovation.accept_room_draft("player", draft_id, home, pockets, db, clock)
+		_sync_all_home_runtime_occupied_uids()
+		var draft_guard := func(op_payload: Dictionary, rid: String, _cur_it: Dictionary, iid: String) -> Dictionary:
+			if not home.rooms.has(rid):
+				return {"ok": true}
+			var r_items: Array = (home.rooms[rid] as Dictionary).get("items", []) as Array
+			var occ_op := {"occupied_uids": _sync_runtime_occupied_uids_for_room(rid)}
+			var kind_d := String(op_payload.get("kind", ""))
+			var uid_d := String(op_payload.get("uid", ""))
+			if kind_d in ["move", "stow"]:
+				var idx_d: int = home._find_room_item_index(r_items, uid_d)
+				if idx_d >= 0:
+					if home.is_room_item_group_occupied(rid, r_items, idx_d, db, occ_op):
+						return {"ok": false, "reason": "occupied"}
+					if is_home_multiplayer() and home_visit != null and home_visit.ops.is_indoor_group_in_use_for_host(rid, r_items, idx_d):
+						return {"ok": false, "reason": "occupied"}
+			if kind_d in ["place", "move"]:
+				var gx2 := int(op_payload.get("x2", 0))
+				var gz2 := int(op_payload.get("z2", 0))
+				var grot := posmod(int(op_payload.get("rot", 0)), 360)
+				var gign := "" if kind_d == "place" else uid_d
+				if home.is_room_rect_occupied(rid, r_items, iid, gx2, gz2, grot, db, gign, occ_op):
+					return {"ok": false, "reason": "occupied"}
+				if is_home_multiplayer() and home_visit != null and home_visit.ops.is_indoor_rect_in_use_for_host(rid, r_items, iid, gx2, gz2, grot, gign):
+					return {"ok": false, "reason": "occupied"}
+			return {"ok": true}
+		return home.renovation.accept_room_draft("player", draft_id, home, pockets, db, clock, draft_guard)
 	)
 	if _interior_stage != null and _interior_stage.has_method("clear_room_draft_preview"):
 		_interior_stage.call("clear_room_draft_preview")
@@ -19819,10 +19876,16 @@ func _on_room_draft_apply_requested(draft_id: String, _draft: Dictionary) -> voi
 		if is_interior_active():
 			interior_stage.reconcile(false)
 		if ui_root != null:
-			ui_root.show_toast("已应用房间布置方案")
+			var sk_arr: Array = res.get("skipped_ops", []) as Array
+			var had_occ := sk_arr.any(func(s): return String((s as Dictionary).get("reason", "")) == "occupied")
+			ui_root.show_toast("已应用部分方案，使用中的家具或桌游已跳过" if had_occ else "已应用房间布置方案")
 			ui_root.refresh_all_views()
 	elif ui_root != null:
-		ui_root.show_toast("该布置草案已过期或部分家具被锁定")
+		if String(res.get("reason", "")) == "occupied":
+			ValleyPocketUiTheme.play_sfx("deny", self)
+			ui_root.show_toast("访客正在使用相关家具或桌面桌游，草案暂未应用")
+		else:
+			ui_root.show_toast("该布置草案已过期或部分家具被锁定")
 
 
 # ==============================================================================
@@ -20604,6 +20667,7 @@ func _on_harbor_tables_snapshot(tables: Array) -> void:
 		ui_root.outdoor_decor_ui.refresh()
 	if ui_root != null and ui_root.decor_ui != null and ui_root.decor_ui.is_open:
 		ui_root.decor_ui.refresh()
+	_sync_all_home_runtime_occupied_uids()
 	_sync_harbor_tabletop_overlay_pill()
 
 
@@ -20617,6 +20681,7 @@ func _on_harbor_table_opened_or_updated(table: Dictionary) -> void:
 		ui_root.outdoor_decor_ui.refresh()
 	if ui_root != null and ui_root.decor_ui != null and ui_root.decor_ui.is_open:
 		ui_root.decor_ui.refresh()
+	_sync_all_home_runtime_occupied_uids()
 	_sync_harbor_tabletop_overlay_pill()
 
 
@@ -20630,6 +20695,7 @@ func _on_harbor_table_closed(msg: Dictionary) -> void:
 		ui_root.outdoor_decor_ui.refresh()
 	if ui_root != null and ui_root.decor_ui != null and ui_root.decor_ui.is_open:
 		ui_root.decor_ui.refresh()
+	_sync_all_home_runtime_occupied_uids()
 	if _harbor_active_table_id == tid:
 		_harbor_active_table_id = ""
 		_harbor_active_table_view.clear()

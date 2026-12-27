@@ -4,11 +4,12 @@ const Map = preload("res://scripts/isle/world/isle_tile_map.gd")
 const Schema = preload("res://scripts/isle/tabletop/isle_tabletop_schema.gd")
 const Pockets = preload("res://scripts/isle/player/isle_pockets.gd")
 const RoomLayout = preload("res://scripts/isle/world/isle_room_layout.gd")
+const Trees = preload("res://scripts/isle/activities/isle_trees.gd")
 const MAX_BLOB_BYTES := 24576
 const ROOMS := ["main","left","right","back","upstairs","basement"]
 const SECTIONS := ["terrain_chunk", "outdoor_world_chunk", "interiors_and_shop_chunk", "assets"]
 const META := "dir style bridge_id incline_id span locked protected keepsake host_pid host_uid slot surface_slot surface_x surface_z surface_y slot_idx open gate_open gate_mode is_open light_on lit on variant design_id pattern_id box_id tabletop_box_id bp_hash crop_type produce_id stage watered_today watered_days wet wilted dry_days yield_count flower_id color species genes gold_rose sterile sterile_gold growth_locked gyroid_id family_id buried playing volume"
-const FIELDS := "id uid def_id item_id npc_id kind cx cz x2 z2 w h rot variant blocks blocking growth_stage growth_locked fruit_count fruit_id tree_type species stage color watered_today flower_id wall wall_side wall_u wall_v mount host_uid surface_slot"
+const FIELDS := "id uid def_id item_id npc_id kind cx cz x2 z2 w h bw bh rot variant blocks blocking growth_stage growth_locked fruit_count fruit_id tree_type species stage color watered_today flower_id wall wall_side wall_u wall_v mount host_uid surface_slot"
 
 
 static var _placement_fields := FIELDS.split(" ")
@@ -216,6 +217,11 @@ static func _public_fields(k) -> Dictionary:
 		if tm.placements[id].get("kind") in ["ground_item","buried_item","money_spot"]:
 			continue
 		var p := placement(tm.placements[id])
+		var out_iid := String(p.get("item_id", p.get("def_id", "")))
+		if not out_iid.is_empty() and k.db != null and k.db.has_item(out_iid) and String(p.get("kind", "")) in ["furniture", "fence"]:
+			var base_out: Vector2i = Trees.compute_outdoor_tile_footprint(out_iid, k.db, 0)
+			p.bw = base_out.x
+			p.bh = base_out.y
 		bands[clampi(int(p.cz) / 16,0,5)][id] = p
 		if p.get("item_id",p.get("def_id")) == "furn_bulletin_board":
 			index.bulletin = true
@@ -252,9 +258,13 @@ static func _public_fields(k) -> Dictionary:
 		pub.items = []
 		for entry in room.get("items",[]):
 			var p := placement(entry)
-			var fp_in: Vector2i = RoomLayout.get_item_footprint(String(entry.get("id", "")), k.db, int(entry.get("rot", 0)))
+			var iid_in := String(entry.get("id", ""))
+			var fp_in: Vector2i = RoomLayout.get_item_footprint(iid_in, k.db, int(entry.get("rot", 0)))
+			var base_in: Vector2i = RoomLayout.get_item_footprint(iid_in, k.db, 0)
 			p.w = fp_in.x
 			p.h = fp_in.y
+			p.bw = base_in.x
+			p.bh = base_in.y
 			pub.items.append(p)
 			_reference(k,p,"home:"+rid,assets,index)
 		for i in pub.items.size():

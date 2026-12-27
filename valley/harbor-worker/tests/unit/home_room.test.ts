@@ -663,4 +663,71 @@ describe("Signed homestead rooms", () => {
     await b.send({ t: "table_leave", table_id: tableId });
     expect(resumedHost.drain()).toEqual([{ t: "home_active_tables", tables_by_zone: {} }]);
   });
+
+  it("uses exact base bw/bh when straightening a 45-degree 4x3 indoor table to 90 deg adjacent to an active tabletop", async () => {
+    const h = await setup();
+    const host = await h.join(h.host);
+    const a = await h.join(await generateTestIdentity());
+    const b = await h.join(await generateTestIdentity());
+    const updated = await homeFixture(h.put, {
+      indoorItems: [
+        // 4x3 table at 45 deg has 4x4 AABB in snapshot, plus exact unrotated base bw=4, bh=3 (starts non-overlapping at x2=-5)
+        { uid: "diag_tbl", x2: -5, z2: -2, w: 4, h: 4, bw: 4, bh: 3, rot: 45 },
+        // Active 2x2 tabletop box sits immediately to the right of target x2=-2..1 at x2=1..3 (column 4 of old 4x4 AABB!)
+        { uid: "adj_box", x2: 1, z2: -2, w: 2, h: 2, bw: 2, bh: 2, rot: 0 },
+      ],
+      extraTables: [{ zone: "home:main", furn_uid: "adj_box", manifest_hash: h.tableHash }],
+    });
+    await host.send({ t: "home_snapshot", snapshot_manifest_hash: updated.hash });
+    await host.send({ t: "home_table_rules", manifest_hash: h.tableHash, manifest: h.rules });
+    await host.send({ t: "set_guest_tier", target_fp: a.fp, tier: "full" });
+    await host.send({ t: "set_guest_tier", target_fp: b.fp, tier: "assist" });
+    await a.send({ t: "move", zone: "home:main", cx: -1, cz: -1 });
+    await b.send({ t: "move", zone: "home:main", cx: 1, cz: -1 });
+    await b.send({
+      t: "table_open", game_id: "race", play_mode: "rules", source_kind: "furniture",
+      furn_uid: "adj_box", manifest_hash: h.tableHash, box_version_hash: h.tableHash,
+    });
+    host.drain(); a.drain(); b.drain();
+
+    // Straightening diag_tbl to 90 deg (rot=1 -> exact 3x4 = x2 -2..1) does NOT intersect adj_box (x2 1..3) -> forwarded to host!
+    h.advance(1000);
+    await a.send(op("straighten_90", "move", { pid: "diag_tbl", cx: -1.0, cz: -1.0, rot: 1, w: 3, h: 4 }, "home:main"));
+    expect(a.drain()).toEqual([]);
+    expect(host.drain()[0]).toMatchObject({ t: "home_op_req", req_id: "straighten_90", op: "move" });
+
+    // Moving diag_tbl to 0 deg (rot=0 -> exact 4x3 = x2 -2..2) DOES intersect adj_box (even with spoofed w=1,h=1!) -> blocked by RoomDO!
+    h.advance(1000);
+    await a.send(op("overlap_0_spoofed", "move", { pid: "diag_tbl", cx: -1.0, cz: -1.0, rot: 0, w: 1, h: 1 }, "home:main"));
+    expect(a.drain()[0]).toMatchObject({ ok: false, code: "occupied" });
+    expect(host.drain()).toEqual([]);
+  });
+
+  it("blocks outdoor ops targeting furniture occupied via real hb:<pid>:<slot> seat prefix", async () => {
+    const h = await setup();
+    const host = await h.join(h.host);
+    const a = await h.join(await generateTestIdentity());
+    const b = await h.join(await generateTestIdentity());
+    const updated = await homeFixture(h.put, {
+      outdoorExtra: {
+        out_bench: { id: "out_bench", cx: 32, cz: 45, w: 2, h: 1, bw: 2, bh: 1, rot: 0, def_id: "furn_garden_bench", meta: {} },
+      },
+    });
+    await host.send({ t: "home_snapshot", snapshot_manifest_hash: updated.hash });
+    await host.send({ t: "set_guest_tier", target_fp: a.fp, tier: "full" });
+    await b.send({ t: "state", zone: "outdoors", cx: 32, cz: 45, seat_uid: "hb:out_bench:0" });
+    host.drain(); a.drain(); b.drain();
+
+    for (const [id, action, args] of [
+      ["hb_move", "move", { pid: "out_bench", cx: 32, cz: 46, rot: 0 }],
+      ["hb_rot", "rotate", { pid: "out_bench" }],
+      ["hb_stow", "stow", { pid: "out_bench" }],
+      ["hb_place_over", "place", { item_id: "furn_desk_lamp", cx: 32, cz: 45, rot: 0, w: 1, h: 1 }],
+    ] as const) {
+      h.advance(1000);
+      await a.send(op(id, action, { ...args }, "outdoors"));
+      expect(a.drain()[0]).toMatchObject({ ok: false, code: "occupied" });
+      expect(host.drain()).toEqual([]);
+    }
+  });
 });

@@ -14,7 +14,10 @@ export interface HomeFootprint {
   z: number;
   w: number;
   h: number;
+  bw?: number;
+  bh?: number;
   rot?: number;
+  rotDeg?: number;
 }
 
 export interface HomeView {
@@ -189,8 +192,14 @@ export function inspectSnapshot(hash: string, load: (hash: string) => string | n
         if (locked) view.protectedIds.push(id);
         if (locked || parent) view.surfaces.push({ zone: "outdoors", uid: id, parent, locked });
         if (locked || parent || !NON_FURN_OUTDOOR_KINDS.has(kind)) {
-          const rotQ = typeof p.rot === "number" && Number.isFinite(p.rot) ? (((Math.round(p.rot / 90) % 4) + 4) % 4) : 0;
-          view.footprints!.push({ zone: "outdoors", uid: id, x: p.cx, z: p.cz, w, h, rot: rotQ });
+          const rotDeg = typeof p.rot === "number" && Number.isFinite(p.rot) ? (((Math.round(p.rot) % 360) + 360) % 360) : 0;
+          const rotQ = (((Math.round(rotDeg / 90) % 4) + 4) % 4);
+          const bw = typeof p.bw === "number" && Number.isInteger(p.bw) && p.bw > 0 && p.bw <= 24 ? p.bw : undefined;
+          const bh = typeof p.bh === "number" && Number.isInteger(p.bh) && p.bh > 0 && p.bh <= 24 ? p.bh : undefined;
+          view.footprints!.push({
+            zone: "outdoors", uid: id, x: p.cx, z: p.cz, w, h, rot: rotQ, rotDeg,
+            ...(bw !== undefined && bh !== undefined ? { bw, bh } : {}),
+          });
         }
         if (p.item_id === "furn_bulletin_board" || p.def_id === "furn_bulletin_board") view.bulletin = true;
       }
@@ -228,8 +237,14 @@ export function inspectSnapshot(hash: string, load: (hash: string) => string | n
             && typeof item.z2 === "number" && Number.isInteger(item.z2)) {
             const iw = typeof item.w === "number" && Number.isInteger(item.w) && item.w > 0 && item.w <= 24 ? item.w : 1;
             const ih = typeof item.h === "number" && Number.isInteger(item.h) && item.h > 0 && item.h <= 24 ? item.h : 1;
-            const rotQ = typeof item.rot === "number" && Number.isFinite(item.rot) ? (((Math.round(item.rot / 90) % 4) + 4) % 4) : 0;
-            view.footprints!.push({ zone: "home:" + id, uid: item.uid, x: item.x2, z: item.z2, w: iw, h: ih, rot: rotQ });
+            const bw = typeof item.bw === "number" && Number.isInteger(item.bw) && item.bw > 0 && item.bw <= 24 ? item.bw : undefined;
+            const bh = typeof item.bh === "number" && Number.isInteger(item.bh) && item.bh > 0 && item.bh <= 24 ? item.bh : undefined;
+            const rotDeg = typeof item.rot === "number" && Number.isFinite(item.rot) ? (((Math.round(item.rot) % 360) + 360) % 360) : 0;
+            const rotQ = (((Math.round(rotDeg / 90) % 4) + 4) % 4);
+            view.footprints!.push({
+              zone: "home:" + id, uid: item.uid, x: item.x2, z: item.z2, w: iw, h: ih, rot: rotQ, rotDeg,
+              ...(bw !== undefined && bh !== undefined ? { bw, bh } : {}),
+            });
           }
         }
       }

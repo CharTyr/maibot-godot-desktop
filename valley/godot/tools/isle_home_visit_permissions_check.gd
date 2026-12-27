@@ -794,6 +794,7 @@ func _check_r3_rect_host_and_indoor_decor_ux(k: IsleKernel) -> void:
 	k.pockets.slots.fill({})
 	k.pockets.equipped_slot = -1
 	k.pockets.add_item("furn_camp_stool", 1)
+	k.pockets.add_item("furn_desk_lamp", 1)
 	var ent_in := k.enter_player_home("main")
 	_assert(bool(ent_in.get("ok", false)), "P2-1/2 guest enters home:main", ent_in)
 	k.ui_root.open_decor_mode()
@@ -811,7 +812,7 @@ func _check_r3_rect_host_and_indoor_decor_ux(k: IsleKernel) -> void:
 	dui._rotate_candidate(45)
 	_assert(dui._cand_rot == 0, "P2-1 guest indoor back to 0 deg", dui._cand_rot)
 
-	# P2-2: Async place must NOT falsely fail synchronously; handles ok:false then ok:true ACKs accurately!
+	# P2-2: Async place must NOT falsely fail synchronously; freezes selection switch while pending & guards stale ACKs by gen!
 	dui._cand_x2 = 2
 	dui._cand_z2 = -2
 	dui._shake_t = 0.0
@@ -819,17 +820,47 @@ func _check_r3_rect_host_and_indoor_decor_ux(k: IsleKernel) -> void:
 	var req_id_1: String = dui._guest_pending_req_id
 	_assert(not req_id_1.is_empty() and is_equal_approx(dui._shake_t, 0.0) and dui._mode == "new", "P2-2 async indoor place waits for ACK without premature failure shake", [req_id_1, dui._shake_t, dui._mode, dui._cand_check])
 	_assert(k.nook_miles.home_pending.has(req_id_1), "P2-2 home_pending tracks indoor place req_id")
+	# Round-4 P2-2: While req_id_1 is in-flight, switching shelf/room item or rotating MUST be frozen!
+	_assert(not dui.select_shelf_item_for_test("furn_desk_lamp", -2, -2, 0), "R4 P2-2 pending op freezes select_shelf_item_for_test switch")
+	dui._begin_move_existing("r3_guest_mv_stool")
+	dui._rotate_candidate(90)
+	_assert(dui._mode == "new" and dui._active_item_id == "furn_camp_stool" and dui._cand_rot == 0, "R4 P2-2 pending op freezes room pick and rotation", [dui._mode, dui._active_item_id, dui._cand_rot])
 	# Simulate rejected ACK -> clears pending req_id & triggers real rejection shake!
 	k.home_visit.ops.receive({"t": "home_op_ack", "req_id": req_id_1, "guest_fp": k.harbor_identity.fp_id, "ok": false, "code": "occupied"})
 	_assert(dui._guest_pending_req_id.is_empty() and dui._shake_t > 0.0, "P2-2 rejected ACK clears pending req_id and shows rejection shake", [dui._guest_pending_req_id, dui._shake_t])
-	# Re-commit place & receive ok:true ACK -> clears selection & ghost!
+	# Re-commit place & test generation mismatch guard: a late ACK whose gen != current selection gen MUST NOT clear B's ghost or shake B!
 	dui._shake_t = 0.0
 	dui._rebuild_shelf_entries()
 	_assert(dui.select_shelf_item_for_test("furn_camp_stool", 2, -2, 90), "P2-2 re-select refunded stool")
 	dui._commit_place_or_move()
 	var req_id_2: String = dui._guest_pending_req_id
 	_assert(not req_id_2.is_empty() and is_equal_approx(dui._shake_t, 0.0), "P2-2 second async indoor place queued cleanly")
+	# Simulate stale ACK after selection advanced to a new generation (lamp B selected)
+	var saved_pending_req := req_id_2
+	var saved_pending_gen: int = dui._guest_pending_gen
+	dui._clear_guest_pending_op()
+	_assert(dui.select_shelf_item_for_test("furn_desk_lamp", -2, -2, 0), "R4 P2-2 select lamp B on next generation")
+	var lamp_b_gen: int = dui._guest_selection_gen
+	_assert(lamp_b_gen > saved_pending_gen, "R4 P2-2 selection generation incremented for lamp B")
+	dui._guest_pending_req_id = saved_pending_req
+	dui._guest_pending_kind = "place"
+	dui._guest_pending_gen = saved_pending_gen
+	dui._shake_t = 0.0
+	dui.notify_guest_home_op_ack({"t": "home_op_ack", "req_id": saved_pending_req, "ok": true})
+	_assert(dui._mode == "new" and dui._active_item_id == "furn_desk_lamp" and dui._ghost_node != null and is_equal_approx(dui._shake_t, 0.0), "R4 P2-2 stale ok:true ACK MUST NOT clear lamp B ghost", [dui._mode, dui._active_item_id, dui._ghost_node])
+	dui._guest_pending_req_id = "stale_err_req"
+	dui._guest_pending_kind = "place"
+	dui._guest_pending_gen = saved_pending_gen
+	dui.notify_guest_home_op_ack({"t": "home_op_ack", "req_id": "stale_err_req", "ok": false})
+	_assert(is_equal_approx(dui._shake_t, 0.0) and dui._active_item_id == "furn_desk_lamp", "R4 P2-2 stale ok:false ACK MUST NOT shake lamp B", [dui._shake_t, dui._active_item_id])
+	# Settle req_id_2 normally in home_pending
 	k.home_visit.ops.receive({"t": "home_op_ack", "req_id": req_id_2, "guest_fp": k.harbor_identity.fp_id, "ok": true})
+	# Now test matching-gen ok:true ACK clears selection & ghost cleanly
+	_assert(dui.select_shelf_item_for_test("furn_desk_lamp", -2, -2, 0), "P2-2 select lamp B for matching ACK")
+	dui._commit_place_or_move()
+	var req_id_3: String = dui._guest_pending_req_id
+	_assert(not req_id_3.is_empty(), "P2-2 lamp B async place queued")
+	k.home_visit.ops.receive({"t": "home_op_ack", "req_id": req_id_3, "guest_fp": k.harbor_identity.fp_id, "ok": true})
 	_assert(dui._guest_pending_req_id.is_empty() and dui._mode == "none" and dui._ghost_node == null, "P2-2 ok:true ACK clears selection and ghost cleanly", [dui._guest_pending_req_id, dui._mode, dui._ghost_node])
 
 	# Also test guest move (initial 45° snaps to 90°!) & stow async lifecycle
@@ -842,6 +873,14 @@ func _check_r3_rect_host_and_indoor_decor_ux(k: IsleKernel) -> void:
 	k.home_visit.ops.receive({"t": "home_op_ack", "req_id": req_id_stow, "guest_fp": k.harbor_identity.fp_id, "ok": true})
 	_assert(dui._guest_pending_req_id.is_empty() and dui._mode == "none", "P2-2 ok:true stow ACK clears selection cleanly")
 
+	# R4 P3-1: Indoor context menu stow visibility for guest tiers (assist hides decor & stow; full hides locked/in-use, allows free)
+	k.home.rooms.main.items.append({"id": "furn_wooden_chair", "uid": "r4_vis_locked_ch", "x2": 2, "z2": 0, "rot": 0, "variant": "", "meta": {"locked": true}})
+	k.home_visit.tier = "assist"
+	_assert(not k._can_show_indoor_stow_action("main", "r3_guest_mv_stool"), "R4 P3-1 assist guest hides indoor stow action")
+	k.home_visit.tier = "full"
+	_assert(not k._can_show_indoor_stow_action("main", "r4_vis_locked_ch"), "R4 P3-1 full guest hides indoor stow on locked furniture")
+	_assert(k._can_show_indoor_stow_action("main", "r3_guest_mv_stool"), "R4 P3-1 full guest shows indoor stow on free soft furniture")
+
 	dui.close_mode()
 	k.home_visit.finish("室内装修测试结束")
 	k.harbor_net = saved_net
@@ -849,6 +888,222 @@ func _check_r3_rect_host_and_indoor_decor_ux(k: IsleKernel) -> void:
 	k.nook_miles.home_pending.clear()
 	k.nook_miles.home_receipts.clear()
 	k.nook_miles.home_recovery.clear()
+
+	_check_r4_bypasses_and_ux(k, box_iid, box.box_id)
+
+
+func _check_r4_bypasses_and_ux(k: IsleKernel, box_iid: String, box_id: String) -> void:
+	const Yard := preload("res://scripts/isle/world/isle_personal_yard.gd")
+	const Yards := preload("res://scripts/isle/agents/isle_yard_actions.gd")
+
+	# --- R4 P1-1a & P1-2a & P3-1: Room Draft + Real ResidentGateway Indoor Agent decorate + Indoor Context Menu ---
+	var main_items: Array = k.home.rooms.main.items
+	var orig_items := main_items.duplicate(true)
+	main_items.clear()
+	main_items.append({"id": "furn_wooden_table", "uid": "r4_in_tbl", "x2": -4, "z2": -2, "rot": 0, "variant": "", "meta": {}})
+	main_items.append({"id": box_iid, "uid": "r4_in_box", "x2": -4, "z2": -2, "rot": 0, "variant": "", "meta": {"tabletop_box_id": box_id}})
+	main_items.append({"id": box_iid, "uid": "r4_in_floor_box", "x2": 1, "z2": 0, "rot": 0, "variant": "", "meta": {"tabletop_box_id": box_id}})
+	main_items.append({"id": "furn_wooden_chair", "uid": "r4_in_chair_occ", "x2": -4, "z2": 2, "rot": 0, "variant": "", "meta": {}})
+	main_items.append({"id": "furn_camp_stool", "uid": "r4_in_stool_free", "x2": 3, "z2": -3, "rot": 0, "variant": "", "meta": {}})
+
+	k.pockets.slots.fill({})
+	k.pockets.equipped_slot = -1
+	k.pockets.add_item("furn_wooden_table", 1)
+	# 1. Create room draft BEFORE guests open tabletops (valid at creation time!) and persist it so failed apply rollback preserves it
+	var rd_r: Dictionary = k.session.commit_op("player", "r4_seed_draft", func() -> Dictionary:
+		return k.home.renovation.add_room_draft(
+			"clover", "main", "R4 冲突方案", "尝试收回并覆盖桌游",
+			[
+				{"kind": "stow", "uid": "r4_in_tbl"},
+				{"kind": "move", "uid": "r4_in_chair_occ", "x2": -3, "z2": 2, "rot": 0},
+				{"kind": "place", "item_id": "furn_wooden_table", "source": "pocket", "x2": 0, "z2": -1, "rot": 0},
+			],
+			k.home, k.db, {}, k.clock, "r4_draft_occ"
+		)
+	)
+	_assert(bool(rd_r.get("ok", false)), "R4 P1-1 room draft created before tabletop opens", rd_r)
+	var rd_id := String((rd_r.get("room_draft", {}) as Dictionary).get("id", ""))
+	_assert(not rd_id.is_empty(), "R4 P1-1 room draft id assigned", rd_r)
+
+	# 2. Now open HOST_HOME, push cross-zone home_active_tables & remote seated peer!
+	host(k, "full")
+	k.harbor_peers.add_or_update_peer({"fp_id": GUEST, "zone": "home:main", "cx": -2.0, "cz": 1.0, "seat_uid": "home:main:r4_in_chair_occ:0"})
+	k.home_visit.message({"t": "home_active_tables", "tables_by_zone": {"home:main": ["r4_in_box", "r4_in_floor_box"]}})
+	_assert(k.home.is_room_item_occupied("main", {"uid": "r4_in_box"}), "R4 P1-1 home_active_tables synced immediately into home._runtime_occupied_uids")
+	_assert(k.home.is_room_item_group_occupied("main", main_items, 0, k.db), "R4 P1-1 parent table group reports occupied via tabletop child")
+
+	# 3. P3-1: Host indoor stow menu hides on in-use parent table & remote-seated chair, shows on free stool
+	_assert(not k._can_show_indoor_stow_action("main", "r4_in_tbl"), "R4 P3-1 host indoor menu hides stow on active tabletop parent table")
+	_assert(not k._can_show_indoor_stow_action("main", "r4_in_chair_occ"), "R4 P3-1 host indoor menu hides stow on remote-seated chair")
+	_assert(k._can_show_indoor_stow_action("main", "r4_in_stool_free"), "R4 P3-1 host indoor menu shows stow on free stool")
+
+	# 4. P1-1a: Applying the room draft via _on_room_draft_apply_requested MUST reject all 3 occupied ops & keep draft intact!
+	var before_draft := (k.home.rooms.main.items as Array).duplicate(true)
+	k._on_room_draft_apply_requested(rd_id, {})
+	_assert(k.home.rooms.main.items == before_draft, "R4 P1-1 room draft apply blocked from stowing/moving/reverse-covering active tabletop & seated chair")
+	var rd_after_idx: int = k.home.renovation._find_room_draft_idx(rd_id)
+	_assert(rd_after_idx >= 0 and String(k.home.renovation.room_drafts[rd_after_idx].get("status", "")) == "draft", "R4 P1-1 blocked room draft stays pending draft (not consumed)", [rd_id, rd_after_idx])
+	if rd_after_idx >= 0:
+		k.home.renovation.room_drafts.remove_at(rd_after_idx)
+
+	# 5. P1-2a: Real IsleResidentGateway Agent decorate indoors MUST reject moving/stowing active parent table & reverse-covering floor box!
+	var ent_h := k.enter_player_home("main")
+	_assert(bool(ent_h.get("ok", false)), "R4 P1-2 host enters home:main for gateway check", ent_h)
+	k.player_actor.current_anchor_pos = Vector3(1.5, 0.0, 2.5)
+	var gw := k.resident_gateway
+	var prev_mgr := k.villagers.manager_only
+	k.villagers.manager_only = true
+	var creds: Dictionary = gw.issue_credential("clover")
+	var cd := {"id": 91}
+	var auth_r: Dictionary = gw._handle_authenticate(cd, {"char_id": "clover", "token": creds.token, "lease_ttl_ms": 60000}, Time.get_ticks_msec())
+	_assert(bool(auth_r.get("ok", false)), "R4 P1-2 gateway authenticates clover", auth_r)
+	var gw_in_mv: Dictionary = gw._handle_action_submit(cd, "clover", {"request_id": "r4_in_mv", "verb": "decorate", "args": {"room": "main", "kind": "move", "uid": "r4_in_tbl", "x2": -3, "z2": -2, "rot": 0}, "epoch": gw.get_world_epoch(), "lease_id": cd.lease_id}, Time.get_ticks_msec())
+	var gw_in_st: Dictionary = gw._handle_action_submit(cd, "clover", {"request_id": "r4_in_st", "verb": "decorate", "args": {"room": "main", "kind": "stow", "uid": "r4_in_tbl"}, "epoch": gw.get_world_epoch(), "lease_id": cd.lease_id}, Time.get_ticks_msec())
+	var gw_in_pl: Dictionary = gw._handle_action_submit(cd, "clover", {"request_id": "r4_in_pl", "verb": "decorate", "args": {"room": "main", "kind": "place", "source": "pocket", "slot": 0, "item": k.pockets.get_slot(0), "x2": 0, "z2": -1, "rot": 0}, "epoch": gw.get_world_epoch(), "lease_id": cd.lease_id}, Time.get_ticks_msec())
+	_assert(not bool(gw_in_mv.get("ok", true)) and String(gw_in_mv.get("reason", "")) == "occupied", "R4 P1-2 gateway indoor decorate move blocked on active tabletop parent table", gw_in_mv)
+	_assert(not bool(gw_in_st.get("ok", true)) and String(gw_in_st.get("reason", "")) == "occupied", "R4 P1-2 gateway indoor decorate stow blocked on active tabletop parent table", gw_in_st)
+	_assert(not bool(gw_in_pl.get("ok", true)) and String(gw_in_pl.get("reason", "")) == "occupied", "R4 P1-2 gateway indoor decorate reverse-host place blocked over floor tabletop box", gw_in_pl)
+	_assert(k.home.rooms.main.items == before_draft, "R4 P1-2 indoor room items untouched after blocked gateway ops")
+	k.exit_interior()
+
+	# --- R4 P2-1: 45-degree 4x3 table exports bw=4,bh=3 and straightens to 90 deg (3x4) next to active tabletop ---
+	var diag_items: Array = k.home.rooms.main.items
+	diag_items.clear()
+	diag_items.append({"id": "furn_wooden_table", "uid": "r4_diag_tbl", "x2": -5, "z2": -2, "rot": 45, "variant": "", "meta": {}})
+	diag_items.append({"id": box_iid, "uid": "r4_adj_box", "x2": 1, "z2": -2, "rot": 0, "variant": "", "meta": {"tabletop_box_id": box_id}})
+	k.home_visit.message({"t": "home_active_tables", "tables_by_zone": {"home:main": ["r4_adj_box"]}})
+	var diag_pkt := Snapshot.pack(k)
+	var diag_view := Snapshot.decode(diag_pkt.manifest, diag_pkt.blobs)
+	var diag_snap_it: Dictionary = {}
+	for it_v in diag_view.interiors_and_shop_chunk.home.rooms.main.items:
+		if String((it_v as Dictionary).get("uid", "")) == "r4_diag_tbl":
+			diag_snap_it = it_v as Dictionary
+			break
+	_assert(int(diag_snap_it.get("w", 0)) == 4 and int(diag_snap_it.get("h", 0)) == 4 and int(diag_snap_it.get("bw", 0)) == 4 and int(diag_snap_it.get("bh", 0)) == 3 and int(diag_snap_it.get("rot", -1)) == 45, "R4 P2-1 snapshot exports w=4,h=4 and base bw=4,bh=3 for 45-deg 4x3 table", diag_snap_it)
+	k.harbor_peers.add_or_update_peer({"fp_id": GUEST, "zone": "home:main", "cx": -1.5, "cz": -1.0})
+	var str_ok: Dictionary = k.home_visit.ops.authorize({
+		"t": "home_op_req", "req_id": "r4_diag_straighten_90", "op": "move", "zone": "home:main",
+		"guest_fp": GUEST, "cx": -1.5, "cz": -1.0,
+		"args": {"pid": "r4_diag_tbl", "cx": -1.0, "cz": -1.0, "rot": 1, "w": 3, "h": 4},
+	})
+	_assert(bool(str_ok.get("ok", false)), "R4 P2-1 host allows straightening 45-deg 4x3 table to 90-deg (3x4) next to active tabletop", str_ok)
+	var ov_no: Dictionary = k.home_visit.ops.authorize({
+		"t": "home_op_req", "req_id": "r4_diag_overlap_0", "op": "move", "zone": "home:main",
+		"guest_fp": GUEST, "cx": -1.5, "cz": -1.0,
+		"args": {"pid": "r4_diag_tbl", "cx": -1.0, "cz": -1.0, "rot": 0, "w": 4, "h": 3},
+	})
+	_assert(not bool(ov_no.get("ok", true)), "R4 P2-1 host rejects rotating 4x3 table to 0 deg overlapping adjacent active tabletop", ov_no)
+
+	# --- R4 P1-1b & P1-2b: Yard Draft adopt + Real ResidentGateway outdoor yard:hero Agent decorate ---
+	# Place player_tent on a deterministic flat grass meadow north of plaza so hero yard has guaranteed plaza connectivity
+	var po_y := k.tile_map.get_plaza_origin()
+	var h_y := po_y - Vector2i(6, 11)
+	k.session.commit_op("player", "r4_prep_yard", func() -> Dictionary:
+		for x in range(h_y.x - 3, h_y.x + 14):
+			for z in range(h_y.y - 3, po_y.y):
+				var ex_p := k.tile_map.get_any_placement_at(x, z)
+				if not ex_p.is_empty() and not IsleTileMapScript.is_building_placement_kind(String(ex_p.get("kind", ""))):
+					k.tile_map.remove_placement(String(ex_p.id))
+				k.tile_map.set_ground(x, z, IsleTileMapScript.Ground.GRASS)
+				k.tile_map.set_height(x, z, 1)
+				k.tile_map.set_path(x, z, IsleTileMapScript.PathKind.NONE)
+		for pid_h in k.tile_map.placements.keys():
+			var hp: Dictionary = k.tile_map.placements[pid_h]
+			if String(hp.get("kind", "")) in ["player_tent", "player_house"]:
+				k.tile_map.remove_placement(String(pid_h))
+				break
+		k.tile_map.add_placement({"id": "player_tent", "kind": "player_tent", "cx": h_y.x, "cz": h_y.y, "w": 3, "h": 3, "blocking": true})
+		k.onboarding.player_tent_cell = h_y
+		k.tile_nav.setup(k.tile_map)
+		return {"ok": true}
+	)
+	var hero_yard: Dictionary = Yard.derive(k.tile_map).hero
+	var y_cells: Dictionary = hero_yard.cells
+	var y_2x2_candidates: Array[Vector2i] = []
+	for cv in y_cells.keys():
+		var c := cv as Vector2i
+		var r2 := Rect2i(c, Vector2i(2, 2))
+		if Yard.contains(y_cells, r2) and k.tile_map.can_place_footprint(c.x, c.y, 2, 2, true, false, "", true):
+			var bd := false
+			for dx in 2:
+				for dz in 2:
+					if k.tile_map.is_building_doorway_or_apron_cell(c.x + dx, c.y + dz):
+						bd = true
+			if not bd:
+				y_2x2_candidates.append(c)
+	var y_tbl_c := Vector2i(-1, -1)
+	var y_dst_c := Vector2i(-1, -1)
+	var y_peer_c := Vector2i(-1, -1)
+	k.teleport_player_to_cell(po_y + Vector2i(2, 4))
+	k.home_visit.active_tables_by_zone.clear()
+	for c_src in y_2x2_candidates:
+		k.tile_map.add_placement({"id": "_r4_probe_tbl", "kind": "furniture", "item_id": "furn_wooden_table", "cx": c_src.x, "cz": c_src.y, "w": 2, "h": 2, "rot": 0, "blocking": true, "meta": {}})
+		for c_dst in y_2x2_candidates:
+			if c_dst == c_src:
+				continue
+			var probe_p: Dictionary = Yards.plan(k, "clover", [{"room": "yard:hero", "kind": "move", "uid": "_r4_probe_tbl", "cx": c_dst.x, "cz": c_dst.y, "rot": 0}], true)
+			if bool(probe_p.get("ok", false)):
+				y_tbl_c = c_src
+				y_dst_c = c_dst
+				break
+		k.tile_map.remove_placement("_r4_probe_tbl")
+		if y_tbl_c.x >= 0:
+			break
+	for cv in y_cells.keys():
+		var c := cv as Vector2i
+		if y_tbl_c.x >= 0 and not Rect2i(y_tbl_c, Vector2i(2, 2)).has_point(c) and not k.tile_map.is_building_doorway_or_apron_cell(c.x, c.y) and k.tile_map.can_place_footprint(c.x, c.y, 1, 1, true, false, "", true):
+			y_peer_c = c
+			break
+	_assert(y_tbl_c.x >= 0 and y_dst_c.x >= 0 and y_peer_c.x >= 0, "R4 P1-1/2 located yard:hero test spots", [y_tbl_c, y_dst_c, y_peer_c])
+	if y_tbl_c.x >= 0 and y_dst_c.x >= 0 and y_peer_c.x >= 0:
+		k.teleport_player_to_cell(k.tile_map.get_plaza_origin() + Vector2i(2, 4))
+		k.home_visit.active_tables_by_zone.clear()
+		var yards_cls := Yards
+		var yp_r: Dictionary = k.session.commit_op("player", "r4_seed_yard", func() -> Dictionary:
+			if not k.tile_map.add_placement({"id": "r4_y_tbl", "kind": "furniture", "item_id": "furn_wooden_table", "cx": y_tbl_c.x, "cz": y_tbl_c.y, "w": 2, "h": 2, "rot": 0, "blocking": true, "meta": {}}):
+				return {"ok": false, "reason": "seed_tbl_failed"}
+			if not k.tile_map.add_placement({"id": "r4_y_box", "kind": "furniture", "item_id": box_iid, "cx": y_tbl_c.x, "cz": y_tbl_c.y, "w": 1, "h": 1, "rot": 0, "blocking": false, "meta": {"host_pid": "r4_y_tbl", "surface_slot": 0, "local_offset": [-0.425, 0.72, -0.345], "tabletop_box_id": box_id}}):
+				return {"ok": false, "reason": "seed_box_failed"}
+			k.pockets.slots.fill({})
+			k.pockets.equipped_slot = -1
+			k.pockets.add_item("furn_desk_lamp", 1)
+			k.pockets.add_item("furn_wooden_chair", 1)
+			return yards_cls.propose(k, "clover", {"room": "yard:hero", "note": "挪动院子餐桌", "ops": [{"room": "yard:hero", "kind": "move", "uid": "r4_y_tbl", "cx": y_dst_c.x, "cz": y_dst_c.y, "rot": 0}]})
+		)
+		_assert(bool(yp_r.get("ok", false)), "R4 P1-1b yard draft proposed while table idle", yp_r)
+		# Activate tabletop on r4_y_box & park remote peer on y_peer_c!
+		k.home_visit.message({"t": "home_active_tables", "tables_by_zone": {"outdoors": ["r4_y_box"]}})
+		k.harbor_peers.add_or_update_peer({"fp_id": GUEST, "zone": "outdoors", "cx": float(y_peer_c.x), "cz": float(y_peer_c.y), "seat_uid": ""})
+		# 1. Adopting yard draft MUST fail with occupied & preserve table + box!
+		var yrev_r: Dictionary = Yards.review(k, "clover", yp_r.get("draft", {}), true)
+		_assert(not bool(yrev_r.get("ok", true)) and String(yrev_r.get("reason", "")) == "occupied", "R4 P1-1b yard draft adopt blocked when tabletop became active", yrev_r)
+		_assert(k.tile_map.placements.has("r4_y_tbl") and int(k.tile_map.placements["r4_y_tbl"].cx) == y_tbl_c.x and k.tile_map.placements.has("r4_y_box"), "R4 P1-1b yard table & box untouched after blocked draft")
+		k.tile_map.landmarks.get("yard_drafts", {}).erase("hero")
+		# 2. Real gateway Agent decorate on yard:hero MUST block move/stow active table, host_pid place onto active table, and place onto remote peer cell!
+		var gw_ymv: Dictionary = gw._handle_action_submit(cd, "clover", {"request_id": "r4_ymv", "verb": "decorate", "args": {"room": "yard:hero", "kind": "move", "uid": "r4_y_tbl", "cx": y_dst_c.x, "cz": y_dst_c.y, "rot": 0}, "epoch": gw.get_world_epoch(), "lease_id": cd.lease_id}, Time.get_ticks_msec())
+		var gw_yst: Dictionary = gw._handle_action_submit(cd, "clover", {"request_id": "r4_yst", "verb": "decorate", "args": {"room": "yard:hero", "kind": "stow", "uid": "r4_y_tbl"}, "epoch": gw.get_world_epoch(), "lease_id": cd.lease_id}, Time.get_ticks_msec())
+		var gw_yhost: Dictionary = gw._handle_action_submit(cd, "clover", {"request_id": "r4_yhost", "verb": "decorate", "args": {"room": "yard:hero", "kind": "place", "source": "pocket", "slot": 0, "item": "furn_desk_lamp", "cx": y_tbl_c.x, "cz": y_tbl_c.y, "rot": 0, "host_pid": "r4_y_tbl", "surface_slot": 1}, "epoch": gw.get_world_epoch(), "lease_id": cd.lease_id}, Time.get_ticks_msec())
+		var gw_ypeer: Dictionary = gw._handle_action_submit(cd, "clover", {"request_id": "r4_ypeer", "verb": "decorate", "args": {"room": "yard:hero", "kind": "place", "source": "pocket", "slot": 1, "item": "furn_wooden_chair", "cx": y_peer_c.x, "cz": y_peer_c.y, "rot": 0}, "epoch": gw.get_world_epoch(), "lease_id": cd.lease_id}, Time.get_ticks_msec())
+		_assert(not bool(gw_ymv.get("ok", true)) and String(gw_ymv.get("reason", "")) == "occupied", "R4 P1-2b gateway yard decorate move blocked on active tabletop parent table", gw_ymv)
+		_assert(not bool(gw_yst.get("ok", true)) and String(gw_yst.get("reason", "")) == "occupied", "R4 P1-2b gateway yard decorate stow blocked on active tabletop parent table", gw_yst)
+		_assert(not bool(gw_yhost.get("ok", true)) and String(gw_yhost.get("reason", "")) == "occupied", "R4 P1-2b gateway yard decorate place onto active tabletop host_pid blocked", gw_yhost)
+		_assert(not bool(gw_ypeer.get("ok", true)) and String(gw_ypeer.get("reason", "")) in ["occupied", "overlaps_player"], "R4 P1-2b gateway yard decorate place onto remote peer cell blocked", gw_ypeer)
+		k.tile_map.remove_placement("r4_y_box")
+		k.tile_map.remove_placement("r4_y_tbl")
+
+	# Clean restore
+	k.villagers.manager_only = prev_mgr
+	k.autonomy.release("clover", "agent")
+	var restore_items: Array = k.home.rooms.main.items
+	restore_items.clear()
+	for it_o in orig_items:
+		restore_items.append(it_o)
+	k.home_visit.active_tables_by_zone.clear()
+	k._sync_all_home_runtime_occupied_uids()
+	k.harbor_peers.clear_all_peers()
+	k.home_visit.mode = ""
+	k.home_visit.ready = false
+	k.session.hosting_home = false
 
 
 class _OnlineNetProbe extends IsleHarborNetClient:

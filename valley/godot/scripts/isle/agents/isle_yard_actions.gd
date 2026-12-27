@@ -65,7 +65,13 @@ static func reserve(k, cid: String, op: Dictionary, debits: Dictionary) -> Dicti
 	var it: Dictionary = slots[i]
 	if locked(it) or (cid == "clover" and src == "pocket" and k.pockets.is_slot_protected(i)):
 		return fail("item_locked")
-	if op.get("item") != it.id and op.get("item") != it and JSON.parse_string(JSON.stringify(op.get("item"))) != JSON.parse_string(JSON.stringify(it)):
+	var req_it: Variant = op.get("item")
+	var id_match: bool = (req_it is String and String(req_it) == String(it.get("id", "")))
+	var dict_match: bool = false
+	if req_it is Dictionary:
+		var req_d := req_it as Dictionary
+		dict_match = (req_d == it or JSON.parse_string(JSON.stringify(req_d)) == JSON.parse_string(JSON.stringify(it)))
+	if not id_match and not dict_match:
 		return fail("item_changed")
 	var key := "%s:%d" % [src, i]
 	var n := int(debits.get(key, {}).get("qty", 0)) + 1
@@ -119,7 +125,16 @@ static func actor_overlap(k, area: Rect2i) -> bool:
 		for c in k.world_props.get_occupied_npc_cells():
 			if area.has_point(c):
 				return true
+	if k.has_method("is_home_multiplayer") and bool(k.call("is_home_multiplayer")) and k.harbor_peers != null:
+		for peer in k.harbor_peers._peers.values():
+			if String(peer.get("zone", "outdoors")) == "outdoors":
+				if area.has_point(Vector2i(roundi(float(peer.get("cx", -999))), roundi(float(peer.get("cz", -999))))):
+					return true
 	return false
+
+
+static func _host_home_mp(k) -> bool:
+	return k.has_method("is_home_multiplayer") and bool(k.call("is_home_multiplayer")) and k.home_visit != null and k.home_visit.ops != null
 
 
 static func attach(k, tm: Map, cells: Dictionary, p: Dictionary, op: Dictionary) -> Dictionary:
@@ -179,12 +194,16 @@ static func plan(k, cid: String, ops: Array, draft := false) -> Dictionary:
 		var host: Dictionary = live.placements.get(p.get("meta", {}).get("host_pid", ""), {})
 		if locked(host) or locked(p):
 			return fail("item_locked")
+		if _host_home_mp(k) and k.home_visit.ops.is_outdoor_group_in_use_for_host(live, p.id):
+			return fail("occupied")
 		if actor_overlap(k, Yard.rect(p)):
 			return fail("occupied")
 		groups[p.id] = [p] + Yard.children(live, p.id)
 		for member in groups[p.id]:
 			if locked(member):
 				return fail("item_locked")
+			if actor_overlap(k, Yard.rect(member)):
+				return fail("occupied")
 			if not Yard.contains(cells, Yard.rect(member)) or tm.remove_placement(member.id).is_empty():
 				return fail("invalid_group")
 			changes.remove.append(member.id)
@@ -214,6 +233,10 @@ static func plan(k, cid: String, ops: Array, draft := false) -> Dictionary:
 				return src
 			it = src.item
 		if op.kind == "plant":
+			if actor_overlap(k, Rect2i(c, Vector2i.ONE)):
+				return fail("overlaps_player")
+			if _host_home_mp(k) and k.home_visit.ops.is_outdoor_rect_in_use_for_host(live, c, Vector2i.ONE, ""):
+				return fail("occupied")
 			changes.plant = {"item": it, "cell": c}
 			continue
 		if not decor(k, it.id):
@@ -229,12 +252,16 @@ static func plan(k, cid: String, ops: Array, draft := false) -> Dictionary:
 		if op.has("host_pid") and (not op.host_pid is String or op.host_pid.is_empty()):
 			return fail("invalid_host")
 		if op.has("host_pid"):
+			if _host_home_mp(k) and k.home_visit.ops.is_outdoor_group_in_use_for_host(live, String(op.host_pid)):
+				return fail("occupied")
 			var attached := attach(k, tm, cells, p, op)
 			if not attached.ok:
 				return attached
 		else:
 			if not Yard.contains(cells, Yard.rect(p)):
 				return fail("outside_personal_yard")
+			if _host_home_mp(k) and k.home_visit.ops.is_outdoor_rect_in_use_for_host(live, c, fp, "" if group.is_empty() else String(op.uid)):
+				return fail("occupied")
 			for x in range(c.x, c.x + fp.x):
 				for z in range(c.y, c.y + fp.y):
 					if tm.is_building_doorway_or_apron_cell(x, z):
@@ -395,6 +422,8 @@ static func upstairs(k, op: Dictionary) -> Dictionary:
 	else:
 		if idx < 0 or locked(items[idx]):
 			return fail("item_locked")
+		if _host_home_mp(k) and k.home_visit.ops._member_in_use_for_host(String(items[idx].get("uid", "")), "cabin:upstairs"):
+			return fail("occupied")
 		it = items[idx].duplicate(true)
 		if op.kind == "stow":
 			if not k.villagers.add_item_to_villager_inventory("starter_uchi", it.id, false, it.get("variant", ""), it.get("meta", {})).ok:
@@ -407,6 +436,15 @@ static func upstairs(k, op: Dictionary) -> Dictionary:
 		it[key] = int(op.get(key, 0))
 	if it.rot not in Yard.Trees.VALID_FURN_ROTS:
 		return fail("invalid_rot")
+	if _host_home_mp(k):
+		var up_cand := Rect2i(Vector2i(int(it.x2), int(it.z2)), Layout.get_item_footprint(String(it.id), k.db, int(it.rot)))
+		for up_ex in cabin.room_items("upstairs"):
+			var up_uid := String(up_ex.get("uid", ""))
+			if op.kind != "place" and up_uid == String(it.get("uid", "")):
+				continue
+			var up_r := Rect2i(Vector2i(int(up_ex.get("x2", 0)), int(up_ex.get("z2", 0))), Layout.get_item_footprint(String(up_ex.get("id", "")), k.db, int(up_ex.get("rot", 0))))
+			if up_cand.intersects(up_r) and k.home_visit.ops._member_in_use_for_host(up_uid, "cabin:upstairs"):
+				return fail("occupied")
 	var mask := Specs.build_mask_info(Specs.site_room_spec(cabin.SITE, "upstairs"))
 	var pos: Vector3 = k.player_actor.current_anchor_pos
 	var check := Layout.can_place(cabin.room_items("upstairs"), mask, it.id, it.x2, it.z2, it.rot, k.db, it.uid, Layout.world_to_cell2(pos.x, pos.z) if inside else Vector2i(99999, 99999))

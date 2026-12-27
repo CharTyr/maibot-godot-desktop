@@ -236,6 +236,8 @@ func welcome(msg: Dictionary) -> void:
 	host_online = msg.get("host_online",true)
 	tier = msg.get("tier","default")
 	active_tables_by_zone = (msg.get("home_active_tables", {}) as Dictionary).duplicate(true) if (msg.get("home_active_tables") is Dictionary) else {}
+	if k.has_method("_sync_all_home_runtime_occupied_uids"):
+		k.call("_sync_all_home_runtime_occupied_uids")
 	for peer in msg.get("peers",[]):
 		joined(peer)
 	for ack in msg.get("home_receipts",[]):
@@ -513,6 +515,8 @@ func message(msg: Dictionary) -> void:
 		"home_active_tables":
 			if mode == HOST and msg.get("tables_by_zone") is Dictionary:
 				active_tables_by_zone = (msg["tables_by_zone"] as Dictionary).duplicate(true)
+				if k.has_method("_sync_all_home_runtime_occupied_uids"):
+					k.call("_sync_all_home_runtime_occupied_uids")
 				if k.ui_root != null:
 					if k.ui_root.is_modal_open("outdoor_decor_ui"):
 						k.ui_root.outdoor_decor_ui.refresh()
@@ -764,6 +768,8 @@ func finish(reason := "已结束串门") -> void:
 	people.clear()
 	facts.clear()
 	active_tables_by_zone.clear()
+	if k.has_method("_sync_all_home_runtime_occupied_uids"):
+		k.call("_sync_all_home_runtime_occupied_uids")
 	public_boxes = {}
 	_sold_units.clear()
 	_patches.clear()

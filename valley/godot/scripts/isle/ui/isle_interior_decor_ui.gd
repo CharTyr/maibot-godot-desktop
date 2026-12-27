@@ -76,6 +76,9 @@ var _undo_room_id: String = ""
 var _pending_op_ctx: Dictionary = {}
 var _guest_pending_req_id: String = ""
 var _guest_pending_kind: String = ""
+var _guest_selection_gen: int = 0
+var _guest_pending_gen: int = 0
+var _guest_pending_since_ms: int = 0
 var _last_decor_draw_sig: int = 0
 var _cached_ui_root: Node = null
 var _has_peek_slot: int = -1
@@ -165,14 +168,25 @@ func _rot_step_deg(fast_90: bool) -> int:
 	return 90 if fast_90 else 45
 
 
+func _has_guest_pending_op() -> bool:
+	return not _guest_pending_req_id.is_empty()
+
+
+func _clear_guest_pending_op() -> void:
+	_guest_pending_req_id = ""
+	_guest_pending_kind = ""
+	_guest_pending_gen = 0
+	_guest_pending_since_ms = 0
+
+
 func _exit_tree() -> void:
 	_reset_drag_state(true)
 	clear_room_draft_preview()
 	_clear_ghost()
 	_undo_stack.clear()
 	_pending_op_ctx.clear()
-	_guest_pending_req_id = ""
-	_guest_pending_kind = ""
+	_clear_guest_pending_op()
+	_guest_selection_gen += 1
 	_cand_world_pos = null
 	_cached_ui_root = null
 
@@ -244,8 +258,8 @@ func open_mode() -> void:
 	_cand_world_pos = null
 	_pending_conflict_revert = false
 	_pending_op_ctx.clear()
-	_guest_pending_req_id = ""
-	_guest_pending_kind = ""
+	_clear_guest_pending_op()
+	_guest_selection_gen += 1
 	_shelf_page = 0
 	_undo_stack.clear()
 	_undo_room_id = stage.room_id
@@ -274,8 +288,8 @@ func close_mode() -> void:
 	_cand_world_pos = null
 	_pending_conflict_revert = false
 	_pending_op_ctx.clear()
-	_guest_pending_req_id = ""
-	_guest_pending_kind = ""
+	_clear_guest_pending_op()
+	_guest_selection_gen += 1
 	_undo_stack.clear()
 	_undo_room_id = ""
 	_shelf_card_rects.clear()
@@ -326,8 +340,7 @@ func notify_interior_op_result(op: Dictionary, res: Dictionary) -> void:
 	## Explicit commit callback from IsleKernel driving undo push, SFX, and selection clear accurately.
 	if not is_open:
 		_pending_op_ctx.clear()
-		_guest_pending_req_id = ""
-		_guest_pending_kind = ""
+		_clear_guest_pending_op()
 		return
 	var ctx := _pending_op_ctx.duplicate(true)
 	_pending_op_ctx.clear()
@@ -336,6 +349,8 @@ func notify_interior_op_result(op: Dictionary, res: Dictionary) -> void:
 	if ok and bool(res.get("pending", false)):
 		_guest_pending_req_id = String(res.get("id", ""))
 		_guest_pending_kind = kind
+		_guest_pending_gen = _guest_selection_gen
+		_guest_pending_since_ms = Time.get_ticks_msec()
 		ValleyPocketUiTheme.play_sfx("press", self)
 		queue_redraw()
 		return
@@ -390,9 +405,14 @@ func notify_guest_home_op_ack(ack: Dictionary) -> void:
 	if ack_id.is_empty() or ack_id != _guest_pending_req_id:
 		return
 	var p_kind := _guest_pending_kind
-	_guest_pending_req_id = ""
-	_guest_pending_kind = ""
+	var gen_match := (_guest_pending_gen == _guest_selection_gen)
+	_clear_guest_pending_op()
 	if not is_open:
+		return
+	if not gen_match:
+		_rebuild_shelf_entries()
+		_compute_layout()
+		queue_redraw()
 		return
 	if bool(ack.get("ok", false)):
 		ValleyPocketUiTheme.play_sfx("tab" if p_kind == "stow" else "confirm", self)
@@ -407,7 +427,7 @@ func notify_guest_home_op_ack(ack: Dictionary) -> void:
 
 func begin_place_from_pocket_slot(slot_idx: int) -> bool:
 	## Seamlessly starts indoor placement for a specific pocket furniture slot (called when clicking "选位摆放" indoors).
-	if not is_open or pockets == null or slot_idx < 0:
+	if not is_open or pockets == null or slot_idx < 0 or _has_guest_pending_op():
 		return false
 	var sd := _peek_pocket_slot(slot_idx)
 	if sd.is_empty():
@@ -432,6 +452,8 @@ func begin_place_from_pocket_slot(slot_idx: int) -> bool:
 
 func select_shelf_item_for_test(item_id: String, x2: int, z2: int, rot_deg: int = 0) -> bool:
 	## Deterministic helper for live Metal visual verification of Decorate Mode!
+	if _has_guest_pending_op():
+		return false
 	_rebuild_shelf_entries()
 	for e in _shelf_entries:
 		if String(e["id"]) == item_id:
@@ -451,6 +473,9 @@ func _process(delta: float) -> void:
 	if not is_open:
 		set_process(false)
 		return
+	if _has_guest_pending_op() and _guest_pending_since_ms > 0 and Time.get_ticks_msec() - _guest_pending_since_ms >= 15000:
+		_clear_guest_pending_op()
+		queue_redraw()
 	if _drag_pending and not _drag_active and not _drag_uid.is_empty():
 		_drag_press_sec += delta
 		if _drag_press_sec >= 0.14:
@@ -517,8 +542,8 @@ func _reset_drag_state(restore_visibility: bool = true) -> void:
 
 
 func _activate_furniture_drag() -> void:
-	if _drag_uid.is_empty() or stage == null:
-		_reset_drag_state(true)
+	if _drag_uid.is_empty() or stage == null or _has_guest_pending_op():
+		_reset_drag_state(not _has_guest_pending_op())
 		return
 	_drag_active = true
 	_begin_move_existing(_drag_uid)
@@ -886,8 +911,11 @@ func _find_matching_shelf_entry(iid: String, var_s: String) -> Dictionary:
 
 
 func _begin_place_from_entry(entry: Dictionary) -> void:
+	if _has_guest_pending_op():
+		return
 	clear_room_draft_preview()
 	_set_hidden_drag_node("")
+	_guest_selection_gen += 1
 	_mode = "new"
 	_active_item_id = String(entry["id"])
 	_active_variant = String(entry.get("variant", ""))
@@ -911,7 +939,7 @@ func _begin_place_from_entry(entry: Dictionary) -> void:
 
 
 func _begin_move_existing(uid: String) -> void:
-	if stage == null:
+	if stage == null or _has_guest_pending_op():
 		return
 	clear_room_draft_preview()
 	var r_items := stage.get_room_items()
@@ -923,6 +951,7 @@ func _begin_move_existing(uid: String) -> void:
 				if kernel.ui_root != null:
 					kernel.ui_root.show_toast("访客正在使用该家具或桌面桌游，暂时无法挪动")
 				return
+			_guest_selection_gen += 1
 			_mode = "move"
 			_active_move_uid = uid
 			_active_item_id = String(it.get("id", ""))
@@ -948,7 +977,7 @@ func _sync_rot_pivot() -> void:
 
 
 func _rotate_candidate(delta_deg: int) -> void:
-	if _mode == "none" or _active_item_id.is_empty():
+	if _mode == "none" or _active_item_id.is_empty() or _has_guest_pending_op():
 		return
 	if IsleRoomLayoutScript.get_item_place_layer(_active_item_id, db) == "wall":
 		ValleyPocketUiTheme.play_sfx("cancel", self)
@@ -973,6 +1002,7 @@ func _cancel_selection() -> void:
 	_reset_drag_state(true)
 	_ghost_dragging = false
 	_pending_conflict_revert = false
+	_guest_selection_gen += 1
 	_mode = "none"
 	_active_item_id = ""
 	_active_move_uid = ""
@@ -1809,8 +1839,7 @@ func _gui_input(event: InputEvent) -> void:
 					var step := -1 if _room_prev_r.has_point(mp) else 1
 					var nxt := unlocked[posmod(ci + step, unlocked.size())]
 					_cancel_selection()
-					_guest_pending_req_id = ""
-					_guest_pending_kind = ""
+					_clear_guest_pending_op()
 					clear_room_draft_preview()
 					_undo_stack.clear()
 					_undo_room_id = nxt
@@ -1882,10 +1911,14 @@ func _gui_input(event: InputEvent) -> void:
 				accept_event(); return
 			for cd in _shelf_card_rects:
 				if (cd["rect"] as Rect2).has_point(mp):
-					_begin_place_from_entry(cd["entry"] as Dictionary)
-					queue_redraw(); accept_event(); return
+					if not _has_guest_pending_op():
+						_begin_place_from_entry(cd["entry"] as Dictionary)
+						queue_redraw()
+					accept_event(); return
 			accept_event(); return
 		# 5. Click inside 3D Room Viewport: place if holding ghost, else pick 3D furniture via ray first!
+		if _has_guest_pending_op():
+			accept_event(); return
 		if player_controller != null and player_controller.has_method("raycast_indoor_floor_from_screen"):
 			var hit: Dictionary = player_controller.call("raycast_indoor_floor_from_screen", _ui_to_screen(mp), 0.0) as Dictionary
 			if bool(hit.get("ok", false)):
@@ -1946,7 +1979,9 @@ func _unhandled_input(event: InputEvent) -> void:
 		var kc := (event as InputEventKey).keycode
 		match kc:
 			KEY_ESCAPE, KEY_H:
-				if _mode != "none":
+				if _has_guest_pending_op():
+					close_mode()
+				elif _mode != "none":
 					_cancel_selection(); queue_redraw()
 				elif not _preview_draft_id.is_empty():
 					clear_room_draft_preview(); _compute_layout(); queue_redraw()
@@ -1954,7 +1989,7 @@ func _unhandled_input(event: InputEvent) -> void:
 					close_mode()
 				get_viewport().set_input_as_handled()
 			KEY_R:
-				if _mode != "none":
+				if _mode != "none" and not _has_guest_pending_op():
 					_rotate_candidate(_rot_step_deg((event as InputEventKey).shift_pressed))
 					get_viewport().set_input_as_handled()
 			KEY_Z:
@@ -1970,19 +2005,19 @@ func _unhandled_input(event: InputEvent) -> void:
 					player_controller.get("camera_rig").call("step_peek_yaw", 1, true)
 					get_viewport().set_input_as_handled()
 			KEY_X, KEY_BACKSPACE:
-				if _mode != "none":
+				if _mode != "none" and not _has_guest_pending_op():
 					_commit_stow(); get_viewport().set_input_as_handled()
 			KEY_SPACE, KEY_ENTER:
-				if _mode != "none":
+				if _mode != "none" and not _has_guest_pending_op():
 					_commit_place_or_move(); get_viewport().set_input_as_handled()
 			KEY_W, KEY_UP:
-				if _mode != "none": _cand_z2 -= 1; _clamp_candidate_to_room(); _auto_align_wall_yaw(); _sync_rot_pivot(); _revalidate_candidate(); _sync_ghost_transform(); queue_redraw(); get_viewport().set_input_as_handled()
+				if _mode != "none" and not _has_guest_pending_op(): _cand_z2 -= 1; _clamp_candidate_to_room(); _auto_align_wall_yaw(); _sync_rot_pivot(); _revalidate_candidate(); _sync_ghost_transform(); queue_redraw(); get_viewport().set_input_as_handled()
 			KEY_S, KEY_DOWN:
-				if _mode != "none": _cand_z2 += 1; _clamp_candidate_to_room(); _auto_align_wall_yaw(); _sync_rot_pivot(); _revalidate_candidate(); _sync_ghost_transform(); queue_redraw(); get_viewport().set_input_as_handled()
+				if _mode != "none" and not _has_guest_pending_op(): _cand_z2 += 1; _clamp_candidate_to_room(); _auto_align_wall_yaw(); _sync_rot_pivot(); _revalidate_candidate(); _sync_ghost_transform(); queue_redraw(); get_viewport().set_input_as_handled()
 			KEY_A, KEY_LEFT:
-				if _mode != "none": _cand_x2 -= 1; _clamp_candidate_to_room(); _auto_align_wall_yaw(); _sync_rot_pivot(); _revalidate_candidate(); _sync_ghost_transform(); queue_redraw(); get_viewport().set_input_as_handled()
+				if _mode != "none" and not _has_guest_pending_op(): _cand_x2 -= 1; _clamp_candidate_to_room(); _auto_align_wall_yaw(); _sync_rot_pivot(); _revalidate_candidate(); _sync_ghost_transform(); queue_redraw(); get_viewport().set_input_as_handled()
 			KEY_D, KEY_RIGHT:
-				if _mode != "none": _cand_x2 += 1; _clamp_candidate_to_room(); _auto_align_wall_yaw(); _sync_rot_pivot(); _revalidate_candidate(); _sync_ghost_transform(); queue_redraw(); get_viewport().set_input_as_handled()
+				if _mode != "none" and not _has_guest_pending_op(): _cand_x2 += 1; _clamp_candidate_to_room(); _auto_align_wall_yaw(); _sync_rot_pivot(); _revalidate_candidate(); _sync_ghost_transform(); queue_redraw(); get_viewport().set_input_as_handled()
 
 
 func _draw() -> void:

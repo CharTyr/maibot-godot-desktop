@@ -443,6 +443,8 @@ function seatMatchesFurniture(seatUid: string, furnUid: string): boolean {
     seatUid === furnUid ||
     seatUid === `furn:${furnUid}` ||
     seatUid.startsWith(`furn:${furnUid}:`) ||
+    seatUid === `hb:${furnUid}` ||
+    seatUid.startsWith(`hb:${furnUid}:`) ||
     seatUid.startsWith(`${furnUid}:`)
   );
 }
@@ -1550,7 +1552,12 @@ export class RoomDO implements DurableObject {
         if (this.closedSockets.has(ws) || this.hostSocket() !== ws || home.data.closed
           || revision !== this.snapshotRevision) return;
         home.data.snapshot_manifest_hash = hash;
-        this.ctx.storage.sql.exec("DELETE FROM home_table_rules");
+        const validRuleHashes = new Set(view.tables.map((t) => t.manifest_hash));
+        for (const row of this.ctx.storage.sql.exec<{ view_hash: string }>("SELECT view_hash FROM home_table_rules").toArray()) {
+          if (!validRuleHashes.has(row.view_hash)) {
+            this.ctx.storage.sql.exec("DELETE FROM home_table_rules WHERE view_hash = ?", row.view_hash);
+          }
+        }
         home.data.view = view;
         home.save("snapshot_manifest_hash", "view");
         this.enforceZones();
@@ -1652,8 +1659,17 @@ export class RoomDO implements DurableObject {
     const srcFp = pid ? footprints.find((fp) => fp.zone === zone && fp.uid === pid) : undefined;
     if (op === "rotate") {
       if (!srcFp) return [];
-      const rw = Math.max(srcFp.h, dimArg(args.w));
-      const rh = Math.max(srcFp.w, dimArg(args.h));
+      const isOrtho = srcFp.rotDeg === undefined || (srcFp.rotDeg % 90) === 0;
+      let rw: number;
+      let rh: number;
+      if (isOrtho && srcFp.bw !== undefined && srcFp.bh !== undefined) {
+        const nextRot = ((srcFp.rot ?? 0) + 1) & 3;
+        rw = (nextRot & 1) === 1 ? srcFp.bh : srcFp.bw;
+        rh = (nextRot & 1) === 1 ? srcFp.bw : srcFp.bh;
+      } else {
+        rw = Math.max(srcFp.h, dimArg(args.w));
+        rh = Math.max(srcFp.w, dimArg(args.h));
+      }
       return this.homeFootprintTargetsRect(zone, srcFp.x, srcFp.z, rw, rh).filter((uid) => uid !== pid);
     }
     const acx = args.cx;
@@ -1667,11 +1683,16 @@ export class RoomDO implements DurableObject {
     let rh = dimArg(args.h);
     if (op === "move" && srcFp) {
       const targetRot = typeof args.rot === "number" && Number.isInteger(args.rot) ? (((args.rot % 4) + 4) % 4) : (srcFp.rot ?? 0);
-      const swap = ((targetRot - (srcFp.rot ?? 0)) & 1) === 1;
-      const baseW = swap ? srcFp.h : srcFp.w;
-      const baseH = swap ? srcFp.w : srcFp.h;
-      rw = Math.max(rw, baseW);
-      rh = Math.max(rh, baseH);
+      if (srcFp.bw !== undefined && srcFp.bh !== undefined) {
+        rw = (targetRot & 1) === 1 ? srcFp.bh : srcFp.bw;
+        rh = (targetRot & 1) === 1 ? srcFp.bw : srcFp.bh;
+      } else {
+        const swap = ((targetRot - (srcFp.rot ?? 0)) & 1) === 1;
+        const baseW = swap ? srcFp.h : srcFp.w;
+        const baseH = swap ? srcFp.w : srcFp.h;
+        rw = Math.max(rw, baseW);
+        rh = Math.max(rh, baseH);
+      }
     }
     return this.homeFootprintTargetsRect(zone, tx, tz, rw, rh).filter((uid) => uid !== pid);
   }

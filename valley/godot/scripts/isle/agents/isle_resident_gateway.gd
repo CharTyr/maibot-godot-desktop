@@ -3306,11 +3306,16 @@ func _exec_share_meal(cid: String, args: Dictionary) -> Dictionary:
 				"x2": int(spot["x2"]),
 				"z2": int(spot["z2"]),
 				"rot": int(spot["rot"]),
+				"occupied_uids": k._sync_runtime_occupied_uids_for_room(room_s),
 				"meta_patch": {
 					"served_portions": IsleFoodEcologyScript.DEFAULT_SERVED_PORTIONS,
 					"cooked_by": cid,
 				},
 			}
+			if k.is_home_multiplayer() and k.home_visit != null and k.home.rooms.has(room_s):
+				var r_items_srv: Array = (k.home.rooms[room_s] as Dictionary).get("items", []) as Array
+				if k.home_visit.ops.is_indoor_rect_in_use_for_host(room_s, r_items_srv, p_iid, int(spot["x2"]), int(spot["z2"]), int(spot["rot"]), ""):
+					return {"ok": false, "reason": "occupied"}
 			var pl_res: Dictionary = k.home.apply_interior_op(op_place, k.pockets, k.db, spot["player_cell2"] as Vector2i, k.tile_map, k.nook_miles)
 			if not bool(pl_res.get("ok", false)):
 				return pl_res

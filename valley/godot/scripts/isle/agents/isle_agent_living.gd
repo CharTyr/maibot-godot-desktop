@@ -264,6 +264,8 @@ static func decorate(k: Node, args: Dictionary, cid := "clover") -> Dictionary:
 		if op.rot not in [0, 45, 90, 135, 180, 225, 270, 315]:
 			return {"ok": false, "reason": "invalid_rot"}
 	var id: String
+	var room_items_live: Array = stage.get_room_items()
+	op["occupied_uids"] = k._sync_runtime_occupied_uids_for_room(stage.room_id)
 	if kind == "place":
 		op.source = args.get("source", "pocket")
 		if op.source not in ["pocket", "storage"]:
@@ -273,16 +275,22 @@ static func decorate(k: Node, args: Dictionary, cid := "clover") -> Dictionary:
 			return {"ok": false, "reason": "item_changed"}
 		id = item.id
 		op.source_idx = int(args.slot)
+		if k.is_home_multiplayer() and k.home_visit != null and k.home_visit.ops.is_indoor_rect_in_use_for_host(stage.room_id, room_items_live, id, int(op.x2), int(op.z2), int(op.rot), ""):
+			return {"ok": false, "reason": "occupied"}
 	else:
-		var items: Array = stage.get_room_items()
-		var index := items.find_custom(func(item): return item.uid == args.get("uid"))
-		if index < 0 or Life.protected(items[index]):
+		var index := room_items_live.find_custom(func(item): return item.uid == args.get("uid"))
+		if index < 0 or Life.protected(room_items_live[index]):
 			return {"ok": false, "reason": "item_changed"}
-		for j in k.home.surface_indices(items, index, k.db):
-			if Life.protected(items[j]):
+		for gj in k.home.room_item_group_indices(room_items_live, index, k.db):
+			if gj != index and Life.protected(room_items_live[gj]):
 				return {"ok": false, "reason": "protected_surface"}
-		op.uid = items[index].uid
-		id = items[index].id
+		if k.is_home_multiplayer() and k.home_visit != null:
+			if k.home_visit.ops.is_indoor_group_in_use_for_host(stage.room_id, room_items_live, index):
+				return {"ok": false, "reason": "occupied"}
+			if kind == "move" and k.home_visit.ops.is_indoor_rect_in_use_for_host(stage.room_id, room_items_live, String(room_items_live[index].id), int(op.x2), int(op.z2), int(op.rot), String(room_items_live[index].uid)):
+				return {"ok": false, "reason": "occupied"}
+		op.uid = room_items_live[index].uid
+		id = room_items_live[index].id
 	var pos: Vector3 = k.player_actor.current_anchor_pos
 	var result: Dictionary = k.home.apply_interior_op(op, k.pockets, k.db, k.IsleRoomLayoutScript.world_to_cell2(pos.x, pos.z), k.tile_map, k.nook_miles)
 	if result.ok:

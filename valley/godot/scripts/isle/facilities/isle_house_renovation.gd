@@ -660,9 +660,10 @@ func accept_room_draft(
 	home: Variant,
 	pockets: IslePocketsScript,
 	db: IsleContentDBScript,
-	clock: IsleClockScript = null
+	clock: IsleClockScript = null,
+	op_guard: Callable = Callable()
 ) -> Dictionary:
-	## PLAYER ONLY: Applies a pending room layout draft to live `home.rooms` (skipping stale/protected items cleanly;
+	## PLAYER ONLY: Applies a pending room layout draft to live `home.rooms` (skipping stale/protected/occupied items cleanly;
 	## `ghost_sketch` entries remain non-binding guides).
 	if actor != "player":
 		return {"ok": false, "reason": "player_only"}
@@ -701,14 +702,20 @@ func accept_room_draft(
 			if cur_it.is_empty() or _is_protected_item_entry(cur_it):
 				skipped_ops.append({"op": op.duplicate(true), "reason": "missing_or_protected"})
 				continue
-			var res_op: Dictionary = home.call("apply_interior_op", {
+			var op_payload := {
 				"kind": kind,
 				"room_id": rid,
 				"uid": uid,
 				"x2": int(op.get("x2", 0)),
 				"z2": int(op.get("z2", 0)),
 				"rot": posmod(int(op.get("rot", 0)), 360),
-			}, pockets, db) as Dictionary
+			}
+			if op_guard.is_valid():
+				var g_res: Variant = op_guard.call(op_payload, rid, cur_it, String(cur_it.get("id", "")))
+				if g_res is Dictionary and not bool((g_res as Dictionary).get("ok", true)):
+					skipped_ops.append({"op": op.duplicate(true), "reason": String((g_res as Dictionary).get("reason", "occupied"))})
+					continue
+			var res_op: Dictionary = home.call("apply_interior_op", op_payload, pockets, db) as Dictionary
 			if bool(res_op.get("ok", false)):
 				applied_ops += 1
 			else:
@@ -732,7 +739,7 @@ func accept_room_draft(
 			if src_idx < 0:
 				skipped_ops.append({"op": op.duplicate(true), "reason": "source_item_missing"})
 				continue
-			var res_p: Dictionary = home.call("apply_interior_op", {
+			var pl_payload := {
 				"kind": "place",
 				"room_id": rid,
 				"source": src,
@@ -740,11 +747,29 @@ func accept_room_draft(
 				"x2": int(op.get("x2", 0)),
 				"z2": int(op.get("z2", 0)),
 				"rot": posmod(int(op.get("rot", 0)), 360),
-			}, pockets, db) as Dictionary
+			}
+			if op_guard.is_valid():
+				var gp_res: Variant = op_guard.call(pl_payload, rid, {}, iid)
+				if gp_res is Dictionary and not bool((gp_res as Dictionary).get("ok", true)):
+					skipped_ops.append({"op": op.duplicate(true), "reason": String((gp_res as Dictionary).get("reason", "occupied"))})
+					continue
+			var res_p: Dictionary = home.call("apply_interior_op", pl_payload, pockets, db) as Dictionary
 			if bool(res_p.get("ok", false)):
 				applied_ops += 1
 			else:
 				skipped_ops.append({"op": op.duplicate(true), "reason": String(res_p.get("reason", "failed"))})
+
+	var any_occupied := skipped_ops.any(func(s): return String((s as Dictionary).get("reason", "")) == "occupied")
+	if applied_ops == 0 and any_occupied:
+		return {
+			"ok": false,
+			"reason": "occupied",
+			"draft_id": draft_id.strip_edges(),
+			"room_id": rid,
+			"applied_ops": 0,
+			"skipped_ops": skipped_ops,
+			"ghost_sketches": ghost_sketches,
+		}
 
 	rd["status"] = "applied"
 	rd["updated_utc"] = clock.get_effective_utc_sec() if clock != null else int(Time.get_unix_time_from_system())

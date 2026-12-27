@@ -669,6 +669,12 @@ func _apply_inner(req: Dictionary, tool: String) -> Dictionary:
 		return {"ok":false,"reason":result.get("reason","invalid_target")}
 	changes.patch.pid = pid
 	changes.patch.placement = Snapshot.placement(tm.placements[pid]) if tm.placements.has(pid) else {}
+	if not changes.patch.placement.is_empty():
+		var out_piid := String(changes.patch.placement.get("item_id", changes.patch.placement.get("def_id", "")))
+		if not out_piid.is_empty() and k.db != null and k.db.has_item(out_piid) and String(changes.patch.placement.get("kind", "")) in ["furniture", "fence"]:
+			var base_out_p: Vector2i = Trees.compute_outdoor_tile_footprint(out_piid, k.db, 0)
+			changes.patch.placement.bw = base_out_p.x
+			changes.patch.placement.bh = base_out_p.y
 	return changes
 
 
@@ -729,9 +735,13 @@ func _indoor(req: Dictionary) -> Dictionary:
 	var room_items_after: Array = k.home.rooms[rid].items
 	var pub_items: Array = room_items_after.map(Snapshot.placement)
 	for i in pub_items.size():
-		var fp_in: Vector2i = RoomLayout.get_item_footprint(String(room_items_after[i].get("id", "")), k.db, int(room_items_after[i].get("rot", 0)))
+		var iid_in := String(room_items_after[i].get("id", ""))
+		var fp_in: Vector2i = RoomLayout.get_item_footprint(iid_in, k.db, int(room_items_after[i].get("rot", 0)))
+		var base_in: Vector2i = RoomLayout.get_item_footprint(iid_in, k.db, 0)
 		pub_items[i].w = fp_in.x
 		pub_items[i].h = fp_in.y
+		pub_items[i].bw = base_in.x
+		pub_items[i].bh = base_in.y
 		for child in k.home.surface_indices(room_items_after,i,k.db):
 			pub_items[child].host_uid = pub_items[i].uid
 	var patch_data := {"room":rid,"items":pub_items}

@@ -858,6 +858,65 @@ func clear_runtime_occupied_uids(room_id: String = "") -> void:
 		_runtime_occupied_uids.erase(room_id)
 
 
+func room_item_group_indices(r_items: Array, idx: int, db: IsleContentDBScript) -> Array[int]:
+	## Whole surface-hosting group (walks upward to carrying table root if idx sits atop one,
+	## then collects root + all stacked surface children).
+	if idx < 0 or idx >= r_items.size():
+		return []
+	var root := idx
+	if db != null:
+		for hi in range(r_items.size()):
+			if hi == idx:
+				continue
+			if surface_indices(r_items, hi, db).has(idx):
+				root = hi
+				break
+	var out: Array[int] = [root]
+	if db != null:
+		for cj in surface_indices(r_items, root, db):
+			if not out.has(cj):
+				out.append(cj)
+	return out
+
+
+func is_room_item_group_occupied(room_id: String, r_items: Array, idx: int, db: IsleContentDBScript, op: Dictionary = {}) -> bool:
+	for gi in room_item_group_indices(r_items, idx, db):
+		if is_room_item_occupied(room_id, r_items[gi] as Dictionary, op):
+			return true
+	return false
+
+
+func is_room_rect_occupied(
+	room_id: String,
+	r_items: Array,
+	iid: String,
+	x2: int,
+	z2: int,
+	rot: int,
+	db: IsleContentDBScript,
+	ignore_uid: String = "",
+	op: Dictionary = {}
+) -> bool:
+	if db == null or iid.is_empty():
+		return false
+	var cand_layer := IsleRoomLayoutScript.get_item_place_layer(iid, db)
+	if cand_layer in ["rug", "wall"]:
+		return false
+	var cand_rect := Rect2i(Vector2i(x2, z2), IsleRoomLayoutScript.get_item_footprint(iid, db, rot))
+	for j in range(r_items.size()):
+		var ex := r_items[j] as Dictionary
+		var ex_uid := String(ex.get("uid", ""))
+		if not ignore_uid.is_empty() and ex_uid == ignore_uid:
+			continue
+		var ex_iid := String(ex.get("id", ""))
+		if IsleRoomLayoutScript.get_item_place_layer(ex_iid, db) in ["rug", "wall"]:
+			continue
+		var ex_rect := Rect2i(Vector2i(int(ex.get("x2", 0)), int(ex.get("z2", 0))), IsleRoomLayoutScript.get_item_footprint(ex_iid, db, int(ex.get("rot", 0))))
+		if cand_rect.intersects(ex_rect) and is_room_item_group_occupied(room_id, r_items, j, db, op):
+			return true
+	return false
+
+
 func is_room_item_occupied(room_id: String, item: Dictionary, op: Dictionary = {}) -> bool:
 	## G1 occupied lock: true if seat/furniture is actively occupied or dish has served_portions > 0.
 	if item.is_empty():
@@ -1054,6 +1113,10 @@ func apply_interior_op(
 		if not _is_decoratable_item(iid, db):
 			return {"ok": false, "reason": "not_decoratable"}
 
+		var is_serving_dish := (op.get("meta_patch") is Dictionary and (op.get("meta_patch") as Dictionary).has("served_portions"))
+		if not is_serving_dish and is_room_rect_occupied(room_id, r_items, iid, x2, z2, rot, db, "", op):
+			return {"ok": false, "reason": "occupied", "label": "桌面或物件正在使用中，无法摆放"}
+
 		var check := IsleRoomLayoutScript.can_place(r_items, mask_info, iid, x2, z2, rot, db, "", player_cell2)
 		if not bool(check.get("ok", false)):
 			return check
@@ -1135,18 +1198,16 @@ func apply_interior_op(
 			return {"ok": false, "reason": "not_found"}
 		var cur := r_items[idx] as Dictionary
 		var iid := String(cur.get("id", ""))
-		if is_room_item_occupied(room_id, cur, op):
+		if is_room_item_group_occupied(room_id, r_items, idx, db, op):
 			return {"ok": false, "reason": "occupied", "label": "使用中无法移动"}
-		if IsleRoomLayoutScript.item_is_table_host(iid, db):
-			for occ_cj in surface_indices(r_items, idx, db):
-				if is_room_item_occupied(room_id, r_items[occ_cj] as Dictionary, op):
-					return {"ok": false, "reason": "occupied", "label": "餐桌使用中，无法移动"}
 		var old_x2 := int(cur.get("x2", 0))
 		var old_z2 := int(cur.get("z2", 0))
 		var old_rot := posmod(int(cur.get("rot", 0)), 360)
 		var nx2 := int(op.get("x2", old_x2))
 		var nz2 := int(op.get("z2", old_z2))
 		var nrot := posmod(int(op.get("rot", old_rot)), 360)
+		if is_room_rect_occupied(room_id, r_items, iid, nx2, nz2, nrot, db, uid, op):
+			return {"ok": false, "reason": "occupied", "label": "目标位置有正在使用中的物件"}
 		var check := IsleRoomLayoutScript.can_place(r_items, mask_info, iid, nx2, nz2, nrot, db, uid, player_cell2)
 		if not bool(check.get("ok", false)):
 			return check
@@ -1240,7 +1301,9 @@ func apply_interior_op(
 		var dur := int(cur.get("durability", 0))
 		var prefer_pocket := bool(op.get("prefer_pocket", false))
 
-		# Check stacked surface items on a table host: pre-validate occupancy, habitat contents, & capacity BEFORE mutating!
+		# Check stacked surface items on a table host: pre-validate occupancy (whole group!), habitat contents, & capacity BEFORE mutating!
+		if is_room_item_group_occupied(room_id, r_items, idx, db, op):
+			return {"ok": false, "reason": "occupied", "label": "使用中无法收起"}
 		var stacked_indices := surface_indices(r_items, idx, db)
 		var all_indices: Array[int] = [idx]
 		for sj_idx in stacked_indices:

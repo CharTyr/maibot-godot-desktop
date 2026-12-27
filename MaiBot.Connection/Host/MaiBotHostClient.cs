@@ -91,8 +91,10 @@ public sealed class MaiBotHostClient : IDisposable
 
 		var result = await RequestAsync(HttpMethod.Get, "api/host/bots", null, null, cancellationToken)
 			.ConfigureAwait(false);
+		if (!result.TryGetProperty("bots", out var rows) || rows.ValueKind != JsonValueKind.Array)
+			throw new InvalidDataException("宿主返回了无效的 Bot 列表");
 		var bots = new List<BotInstance>();
-		foreach (var row in result.GetProperty("bots").EnumerateArray())
+		foreach (var row in rows.EnumerateArray())
 		{
 			var id = StringField(row, "bot_id");
 			if (!Guid.TryParseExact(id, "N", out _))

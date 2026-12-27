@@ -2,6 +2,7 @@ extends RefCounted
 ## Public wire model. Never serialize a save module or copy arbitrary metadata.
 const Map = preload("res://scripts/isle/world/isle_tile_map.gd")
 const Schema = preload("res://scripts/isle/tabletop/isle_tabletop_schema.gd")
+const Pockets = preload("res://scripts/isle/player/isle_pockets.gd")
 const MAX_BLOB_BYTES := 24576
 const ROOMS := ["main","left","right","back","upstairs","basement"]
 const SECTIONS := ["terrain_chunk", "outdoor_world_chunk", "interiors_and_shop_chunk", "assets"]
@@ -28,6 +29,8 @@ static func placement(p: Dictionary) -> Dictionary:
 		out.def_id = out.get("item_id","")
 	var md: Dictionary = p.get("meta", {}) if p.get("meta") is Dictionary else {}
 	out.meta = pick(md, META)
+	if Pockets.is_harbor_gift_meta(md):
+		out.meta.protected = true
 	if md.get("local_offset") is Array and md.local_offset.size() == 3:
 		out.meta.local_offset = [float(md.local_offset[0]),float(md.local_offset[1]),float(md.local_offset[2])]
 	if md.get("cells") is Array:

@@ -44,21 +44,97 @@ func _execute_op(k: Node, op: String, cmd: Dictionary) -> Dictionary:
 			return {"ok":view.ok and not meta.can_edit and meta.license == "play_only" and not view.box.can_copy and not view.box.can_remix and view.box.edit_source_stripped}
 		"home_seed_table":
 			var items: Array = k.home.rooms.main.items
-			items.append({"id":"furn_wooden_table","uid":"visit_table","x2":-3,"z2":0,"rot":0,"meta":{}})
-			items.append({"id":"furn_desk_lamp","uid":"visit_lamp","x2":-2,"z2":1,"rot":0,"meta":{"locked":true}})
+			items.append({"id":"furn_wooden_table","uid":"visit_table","x2":-3,"z2":0,"rot":0,"variant":"","meta":{}})
+			items.append({"id":"furn_desk_lamp","uid":"visit_lamp","x2":-2,"z2":1,"rot":0,"variant":"","meta":{"locked":true}})
+			items.append({"id":"furn_ceramic_vase","uid":"visit_sibling","x2":-3,"z2":0,"rot":0,"variant":"","meta":{}})
 			furniture_before = items.duplicate(true)
-			return {"ok":k.home.surface_indices(items,items.size()-2,k.db).has(items.size()-1)}
+			var gift_cell: Vector2i = k._find_nearest_walkable_dry_cell(k.tile_map, k.tile_map.get_airport_tile() + Vector2i(2, -4))
+			k.tile_map.add_placement({"id":"visit_gift_chair","kind":"furniture","item_id":"furn_wooden_chair","cx":gift_cell.x,"cz":gift_cell.y,"w":1,"h":1,"rot":0,"blocking":true,"meta":{"harbor_gift":true,"sell_price_override":0}})
+			return {"ok":k.home.surface_indices(items,items.size()-3,k.db).has(items.size()-2),"gift_cell":[gift_cell.x,gift_cell.y]}
 		"home_locked_group":
 			await create_timer(0.45).timeout
-			for action in ["move","rotate","stow"]:
-				var id := "locked_" + String(action)
-				net.send_home({"t":"home_op_req","op":action,"zone":"home:main","req_id":id,"args":{"pid":"visit_table","cx":0,"cz":0}})
+			for pair in [["visit_table", "move"], ["visit_table", "rotate"], ["visit_table", "stow"], ["visit_sibling", "stow"]]:
+				var target_pid: String = pair[0]
+				var action: String = pair[1]
+				var id := "locked_%s_%s" % [target_pid, action]
+				net.send_home({"t":"home_op_req","op":action,"zone":"home:main","req_id":id,"args":{"pid":target_pid,"cx":0,"cz":0}})
 				var denied := await _wait_until(func(): return replies.any(func(r): return r.get("req_id") == id and r.code in ["occupied","protected"]),4)
 				if not denied:
-					return {"ok":false,"action":action,"acks":replies,"errors":_server_errors_log}
+					return {"ok":false,"target":target_pid,"action":action,"acks":replies,"errors":_server_errors_log}
+			await create_timer(1.25).timeout
+			var pl_id := "locked_place_on_table"
+			net.send_home({"t":"home_op_req","op":"place","zone":"home:main","req_id":pl_id,"args":{"item_id":"furn_desk_lamp","cx":-0.5,"cz":0.5,"rot":0}})
+			var pl_denied := await _wait_until(func(): return replies.any(func(r): return r.get("req_id") == pl_id and not bool(r.get("ok", true))),4)
+			if not pl_denied:
+				return {"ok":false,"action":"place_on_locked_table","acks":replies,"errors":_server_errors_log}
 			return {"ok":true}
+		"home_outdoor_codecor_e2e":
+			# 1. Verify host's outdoor harbor-gift chair cannot be stowed by full-tier guest
+			if not k.tile_map.placements.has("visit_gift_chair"):
+				return {"ok":false,"reason":"missing_gift_chair"}
+			var gp_gift: Dictionary = k.tile_map.placements["visit_gift_chair"]
+			var stand_gift: Vector2i = k._find_nearest_walkable_dry_cell(k.tile_map, Vector2i(int(gp_gift.cx), int(gp_gift.cz)))
+			k.teleport_player_to_cell(stand_gift)
+			k._sync_harbor_local_move()
+			await create_timer(1.25).timeout
+			var gift_id := "gift_stow_e2e"
+			net.send_home({"t":"home_op_req","op":"stow","zone":"outdoors","req_id":gift_id,"args":{"pid":"visit_gift_chair"}})
+			var gift_denied := await _wait_until(func(): return replies.any(func(r): return r.get("req_id") == gift_id and not bool(r.get("ok", true))),4)
+			if not gift_denied:
+				return {"ok":false,"reason":"gift_stow_not_denied","acks":replies}
+			# 2. Place, move, and verify a soft stool outdoors via IsleOutdoorDecorUi while write_fence stays true!
+			var spot := Vector2i(-1, -1)
+			var move_spot := Vector2i(-1, -1)
+			for cz in range(20, 74):
+				for cx in range(20, 90):
+					if k.tile_map.can_place_footprint(cx, cz, 1, 1, true, false, "", true) and k.tile_map.can_place_footprint(cx + 1, cz, 1, 1, true, false, "", true) and k.tile_map.can_place_footprint(cx, cz + 1, 1, 1, true, false, "", true) and k.tile_map.get_height(cx, cz) == k.tile_map.get_height(cx + 1, cz) and k.tile_map.get_height(cx, cz) == k.tile_map.get_height(cx, cz + 1):
+						spot = Vector2i(cx + 1, cz)
+						move_spot = Vector2i(cx, cz + 1)
+						k.teleport_player_to_cell(Vector2i(cx, cz))
+						break
+				if spot.x >= 0:
+					break
+			if spot.x < 0:
+				return {"ok":false,"reason":"no_codecor_spot"}
+			k._sync_harbor_local_move()
+			await create_timer(1.25).timeout
+			var s_slot := _find_pocket_slot(k, "furn_camp_stool")
+			if s_slot < 0:
+				return {"ok":false,"reason":"missing_stool"}
+			var before_pids: Array = k.tile_map.placements.keys()
+			k._on_pocket_action("place_3d", s_slot, {})
+			var odu = k.ui_root.outdoor_decor_ui
+			if not odu.is_open or odu._mode != "place" or not k.tile_map.write_fence or not original.write_fence:
+				return {"ok":false,"reason":"place_ui_failed","open":odu.is_open,"mode":odu._mode,"wf":k.tile_map.write_fence}
+			odu._cand_cell = spot
+			odu._rot_deg = 0
+			odu._try_commit()
+			var placed_ok := await _wait_until(func(): return k.tile_map.placements.size() > before_pids.size() and k.nook_miles.home_pending.is_empty(), 8)
+			if not placed_ok:
+				return {"ok":false,"reason":"place_not_patched","acks":replies,"pending":k.nook_miles.home_pending.keys()}
+			var new_pid := ""
+			for pid_k in k.tile_map.placements.keys():
+				if not before_pids.has(pid_k):
+					new_pid = String(pid_k)
+					break
+			odu.close_mode()
+			await create_timer(1.25).timeout
+			k._execute_world_action({"kind": "outdoor_decor_edit", "pid": new_pid, "immediate": true})
+			if not odu.is_open or odu._mode != "edit" or odu._edit_pid != new_pid:
+				return {"ok":false,"reason":"edit_ui_failed","pid":new_pid}
+			odu._cand_cell = move_spot
+			odu._rot_deg = 90
+			odu._try_commit()
+			var moved_ok := await _wait_until(func():
+				var pe: Dictionary = k.tile_map.placements.get(new_pid, {})
+				return int(pe.get("cx", -1)) == move_spot.x and int(pe.get("cz", -1)) == move_spot.y and int(pe.get("rot", -1)) == 90
+			, 8)
+			odu.close_mode()
+			if not moved_ok:
+				return {"ok":false,"reason":"move_not_patched","entry":k.tile_map.placements.get(new_pid, {}),"acks":replies}
+			return {"ok":k.tile_map.write_fence and original.write_fence,"pid":new_pid,"cx":move_spot.x,"cz":move_spot.y}
 		"home_check_group":
-			return {"ok":not furniture_before.is_empty() and furniture_before == k.home.rooms.main.items}
+			return {"ok":not furniture_before.is_empty() and furniture_before == k.home.rooms.main.items,"before":furniture_before,"after":k.home.rooms.main.items}
 		"home_drop_publish_echo":
 			var old: String = visit.manifest_hash
 			net.home_message.disconnect(visit.message)
@@ -121,13 +197,14 @@ func _execute_op(k: Node, op: String, cmd: Dictionary) -> Dictionary:
 			return k.session.commit_op("test","visit_seed",func():
 				k.wallet.credit_bells(90000,true)
 				k.pockets.add_item("fruit_apple",2)
+				k.pockets.add_item("furn_camp_stool",1)
 				return k.harbor_identity.ensure_identity())
 		"home_open","home_join":
 			var start: Dictionary = visit.start(op == "home_open",cmd.get("code",""),true)
 			var ok := await _wait_until(func(): return visit.ready or visit.mode == "",30)
 			return {"ok":ok and visit.ready,"start":start,"fp":k.harbor_identity.fp_id,"code":net.current_passcode,"hash":visit.manifest_hash,"offline":net.offline_reason,"errors":_server_errors_log,"failed":_blob_failed_log}
 		"home_state":
-			return {"ok":true,"zone":k.multiplayer_zone(),"tier":visit.tier,"peers":_summarize_peers(k),"receipts":replies,"notes":visit.visible_notes(),"pending":k.nook_miles.home_pending.size(),"money":k.wallet.pocket_bells+k.wallet.abd_bells,"mode":visit.mode,"fenced":original.write_fence,"temporary":k.session.is_ephemeral_scene,"restored":original==k.tile_map,"name":k.tile_map.island_name,"pockets":_summarize_pockets(k),"stock":k.villagers.cabin.stock,"manifest":visit.manifest_hash,"fruit":k.tile_map.placements.get(cmd.get("pid",""),{}).get("fruit_count",-1),"errors":_server_errors_log,"escrow":k.nook_miles.harbor_escrow.size(),"drops":k.harbor_shared_items.get_ground_drops_copy(),"recover":visit._recovering,"resumed":net.last_resumed,"connected":net.is_connected_online()}
+			return {"ok":true,"zone":k.multiplayer_zone(),"tier":visit.tier,"peers":_summarize_peers(k),"receipts":replies,"notes":visit.visible_notes(),"pending":k.nook_miles.home_pending.size(),"money":k.wallet.pocket_bells+k.wallet.abd_bells,"mode":visit.mode,"fenced":original.write_fence,"temporary":k.session.is_ephemeral_scene,"restored":original==k.tile_map,"name":k.tile_map.island_name,"pockets":_summarize_pockets(k),"stock":k.villagers.cabin.stock,"manifest":visit.manifest_hash,"fruit":k.tile_map.placements.get(cmd.get("pid",""),{}).get("fruit_count",-1),"placement":k.tile_map.placements.get(cmd.get("pid",""),{}),"errors":_server_errors_log,"escrow":k.nook_miles.harbor_escrow.size(),"drops":k.harbor_shared_items.get_ground_drops_copy(),"recover":visit._recovering,"resumed":net.last_resumed,"connected":net.is_connected_online()}
 		"home_tier":
 			return {"ok":visit.set_tier(cmd.fp,cmd.level)}
 		"home_private":

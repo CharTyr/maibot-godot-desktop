@@ -36,8 +36,54 @@ func check(k: IsleKernel) -> void:
 	k.home.storage_items.clear()
 	k.home.fridge_items.clear()
 	k.nook_miles.home_pending.clear()
+	_check_harbor_gift_projection(k)
 	_check_pattern_groups(k)
 	_check_snapshot_upload(k)
+
+
+func _check_harbor_gift_projection(k: IsleKernel) -> void:
+	var secret_fp := "hb_gift_secret_0123"
+	var secret_name := "密友赠礼人"
+	var secret_home := "秘密赠礼岛"
+	var gift_meta := {
+		"harbor_gift": true,
+		"gift_from_fp": secret_fp,
+		"gift_from_name": secret_name,
+		"gift_from_home": secret_home,
+		"sell_price_override": 0,
+	}
+	var out_pid := "pf_gift_privacy_test"
+	k.tile_map.placements[out_pid] = {
+		"id": out_pid, "kind": "furniture", "item_id": "furn_wooden_chair",
+		"cx": 30, "cz": 45, "w": 1, "h": 1, "rot": 0, "blocking": true, "meta": gift_meta.duplicate(true),
+	}
+	var in_uid := "rf_gift_privacy_test"
+	k.home.rooms.main.items.append({
+		"id": "furn_wooden_chair", "uid": in_uid, "x2": -2, "z2": 0, "rot": 0, "meta": gift_meta.duplicate(true),
+	})
+	var pkt := Snapshot.pack(k)
+	_assert(not pkt.is_empty(), "harbor gift snapshot packs cleanly")
+	if not pkt.is_empty():
+		var dump := ""
+		for blob in pkt.blobs.values():
+			dump += JSON.stringify(blob)
+			if blob.has("data") and blob.has("band"):
+				dump += Marshalls.base64_to_raw(blob.data).get_string_from_utf8()
+		for leaked in ["harbor_gift", "gift_from_fp", "gift_from_name", "gift_from_home", "sell_price_override", secret_fp, secret_name, secret_home]:
+			_assert(not dump.contains(leaked), "harbor gift snapshot strips private field: " + leaked)
+		var decoded := Snapshot.decode(pkt.manifest, pkt.blobs)
+		_assert(not decoded.is_empty(), "harbor gift snapshot decodes")
+		if not decoded.is_empty():
+			var out_pub: Dictionary = decoded.outdoor_world_chunk.get(out_pid, {})
+			_assert(bool(out_pub.get("meta", {}).get("protected", false)), "outdoor harbor gift derives meta.protected = true", out_pub)
+			var in_found := {}
+			for it in decoded.interiors_and_shop_chunk.home.rooms.main.items:
+				if String(it.get("uid", "")) == in_uid:
+					in_found = it
+					break
+			_assert(bool(in_found.get("meta", {}).get("protected", false)), "indoor harbor gift derives meta.protected = true", in_found)
+	k.tile_map.placements.erase(out_pid)
+	k.home.rooms.main.items.pop_back()
 
 
 func _check_pattern_groups(k: IsleKernel) -> void:

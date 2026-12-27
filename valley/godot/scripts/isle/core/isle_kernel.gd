@@ -4168,19 +4168,26 @@ func _build_outdoor_placement_actions(amap: IsleTileMapScript, bp: Dictionary, c
 			var sh_fuid_tt := bpid if is_home_multiplayer() else String(b_meta.get("harbor_furn_uid", ""))
 			_append_tabletop_box_context_actions(actions, out_tt_bid, sh_fuid_tt, sp_b, bpos)
 		if not on_tour:
-			if biid.begins_with("fence_gate_") and is_visiting_home():
-				actions.append({"kind":"home_gate","pid":bpid,"label":"开关栅栏门","icon":"home","stand_pos":sp_b,"face_pos":bpos})
-			elif biid.begins_with("fence_gate_"):
-				for mode in ["auto", "open", "bolted"]:
-					if mode != b_meta.get("gate_mode", "auto"):
-						actions.append({"kind": "gate_mode", "mode": mode, "pid": bpid, "label": {"auto": "自动感应", "open": "常开", "bolted": "插销合拢"}[mode], "icon": "house_edit", "immediate": true})
-			if db.item_has_tag(biid, "sign"):
-				actions.append({"kind": "sign_design", "pid": bpid, "label": "换图案", "icon": "leaf", "immediate": true})
-			if biid == "furn_moss_stone_well":
-				actions.append({"kind": "draw_well", "pid": bpid, "label": "摇辘轳提水", "icon": "leaf", "stand_pos": sp_b, "face_pos": bpos})
-			actions.append({"kind": "outdoor_workbench", "label": "装修工作台", "icon": "hammer", "immediate": true})
-			actions.append({"kind": "outdoor_decor_edit", "pid": bpid, "label": "挪动", "icon": "house_edit", "immediate": true})
-			actions.append({"kind": "outdoor_pickup_furniture", "pid": bpid, "cell": cell, "label": "收回口袋", "icon": "package", "stand_pos": sp_b, "face_pos": bpos})
+			if is_visiting_home():
+				if biid.begins_with("fence_gate_") and String(b_meta.get("gate_mode", "auto")) != "bolted":
+					actions.append({"kind":"home_gate","pid":bpid,"label":"开关栅栏门","icon":"home","stand_pos":sp_b,"face_pos":bpos})
+				if biid == "furn_moss_stone_well":
+					actions.append({"kind": "draw_well", "pid": bpid, "label": "摇辘轳提水", "icon": "leaf", "stand_pos": sp_b, "face_pos": bpos})
+				if home_visit.ops.can_guest_edit_outdoor_placement(bpid):
+					actions.append({"kind": "outdoor_decor_edit", "pid": bpid, "label": "挪动", "icon": "house_edit", "immediate": true})
+					actions.append({"kind": "outdoor_pickup_furniture", "pid": bpid, "cell": cell, "label": "收回", "icon": "package", "stand_pos": sp_b, "face_pos": bpos})
+			else:
+				if biid.begins_with("fence_gate_"):
+					for mode in ["auto", "open", "bolted"]:
+						if mode != b_meta.get("gate_mode", "auto"):
+							actions.append({"kind": "gate_mode", "mode": mode, "pid": bpid, "label": {"auto": "自动感应", "open": "常开", "bolted": "插销合拢"}[mode], "icon": "house_edit", "immediate": true})
+				if db.item_has_tag(biid, "sign"):
+					actions.append({"kind": "sign_design", "pid": bpid, "label": "换图案", "icon": "leaf", "immediate": true})
+				if biid == "furn_moss_stone_well":
+					actions.append({"kind": "draw_well", "pid": bpid, "label": "摇辘轳提水", "icon": "leaf", "stand_pos": sp_b, "face_pos": bpos})
+				actions.append({"kind": "outdoor_workbench", "label": "装修工作台", "icon": "hammer", "immediate": true})
+				actions.append({"kind": "outdoor_decor_edit", "pid": bpid, "label": "挪动", "icon": "house_edit", "immediate": true})
+				actions.append({"kind": "outdoor_pickup_furniture", "pid": bpid, "cell": cell, "label": "收回口袋", "icon": "package", "stand_pos": sp_b, "face_pos": bpos})
 	elif bk == "rock":
 		if _is_tool_equipped("shovel"):
 			var rpid_b := String(bp["id"])
@@ -5615,8 +5622,15 @@ func _execute_world_action(act: Dictionary) -> void:
 				_play_world_foley("furniture_pop")
 		return
 	if k == "outdoor_decor_edit":
-		if ui_root != null and not is_away_from_main_island():
-			ui_root.open_outdoor_decor_edit(String(act.get("pid", "")))
+		var edit_pid := String(act.get("pid", ""))
+		if ui_root != null and (not is_away_from_main_island() or (is_visiting_home() and home_visit.tier == "full")):
+			if is_visiting_home() and not home_visit.ops.can_guest_edit_outdoor_placement(edit_pid):
+				ui_root.show_toast("这件家具受保护，无法挪动")
+				ValleyPocketUiTheme.play_sfx("deny", self)
+				return
+			ui_root.open_outdoor_decor_edit(edit_pid)
+		elif ui_root != null and is_visiting_home():
+			ui_root.show_toast("需要主人开放共同布置")
 		return
 	if k == "outdoor_pickup_furniture":
 		_on_outdoor_stow_committed(String(act.get("pid", "")))
@@ -8855,6 +8869,11 @@ func _on_pocket_action(action: String, slot_idx: int, extra: Dictionary) -> void
 		return
 	if is_visiting_home() and action in ["place","place_3d"]:
 		if home_visit.tier == "full":
+			if not home_visit.ops.can_guest_place_pocket_slot(slot_idx):
+				if ui_root != null:
+					ui_root.show_toast("该物品受保护或不支持做客摆放")
+				ValleyPocketUiTheme.play_sfx("deny", self)
+				return
 			var selected := pockets.get_slot(slot_idx)
 			ui_root.open_outdoor_decor_place(slot_idx,String(selected.get("id","")),String(selected.get("variant","")))
 		else:
@@ -14843,10 +14862,43 @@ func _can_dive_active_map(on_tour_live: bool, amap_ref: Variant = null) -> bool:
 	return mystery_tour != null and mystery_tour.is_active and mystery_tour.allow_current_tour_swim()
 
 
+func _personal_diving_clock() -> IsleClockScript:
+	if is_visiting_home() and home_visit != null and home_visit.scene != null and home_visit.scene.original.has("clock"):
+		return home_visit.scene.original["clock"] as IsleClockScript
+	return clock
+
+
+func _diving_caught_scope() -> String:
+	if not is_visiting_home():
+		return ""
+	var scope_id := ""
+	if home_visit != null and not String(home_visit.host_fp).strip_edges().is_empty():
+		scope_id = String(home_visit.host_fp).strip_edges()
+	elif harbor_net != null and not String(harbor_net.current_room_id).strip_edges().is_empty():
+		scope_id = String(harbor_net.current_room_id).strip_edges()
+	else:
+		scope_id = "remote"
+	return "visit:%s" % scope_id
+
+
 func _tick_m5_outdoor_runtime(delta: float, pc: Vector2i, dt_live: Dictionary, on_tour_live: bool) -> void:
 	_splash_ring_t = maxf(0.0, _splash_ring_t - delta * 1.45)
 	var cur_dk := clock.get_current_day_key()
 	var hw_dk := clock.high_water_day_key
+	if is_visiting_home() and cur_dk != hw_dk:
+		clock.high_water_day_key = cur_dk
+		hw_dk = cur_dk
+		if diving != null:
+			var dk_prefix := "%d:" % cur_dk
+			var purged_stale := false
+			for sid_k in diving.active_spawns.keys():
+				if not String(sid_k).begins_with(dk_prefix):
+					diving.active_spawns.erase(sid_k)
+					purged_stale = true
+			if purged_stale:
+				_m5_effect_acc = maxf(_m5_effect_acc, 1.6)
+				if world_props != null:
+					world_props.sync_m5_world_effects(diving, designs)
 	var gate_dk := maxi(cur_dk, hw_dk)
 	var hr_now := int(dt_live.get("hour", 10))
 	var min_now := int(dt_live.get("minute", 0))
@@ -14886,6 +14938,10 @@ func _tick_m5_outdoor_runtime(delta: float, pc: Vector2i, dt_live: Dictionary, o
 				if world_props != null:
 					world_props.sync_m5_world_effects(diving, designs)
 				ui_root.refresh_all_views()
+			elif not bool(catch_r.get("ok", false)) and String(catch_r.get("reason", "")) == "pocket_full":
+				if ui_root != null:
+					ui_root.show_toast("随身口袋已满，先腾出空位再来捕捞吧")
+				ValleyPocketUiTheme.play_sfx("deny", self)
 			if swim_state.pending_exit_after_surface:
 				var pend_lc := swim_state.target_exit_cell
 				swim_state.pending_exit_after_surface = false
@@ -14901,7 +14957,7 @@ func _tick_m5_outdoor_runtime(delta: float, pc: Vector2i, dt_live: Dictionary, o
 		if _m5_effect_acc >= 1.6:
 			_m5_effect_acc = 0.0
 			if cur_dk == hw_dk:
-				diving.refresh_nearby_spawns(pc, sea_field, db, session.world_seed, gate_dk, clock.hemisphere, int(dt_live.get("month", 6)), hr_now, _get_visual_view_cell(pc))
+				diving.refresh_nearby_spawns(pc, sea_field, db, session.world_seed, gate_dk, clock.hemisphere, int(dt_live.get("month", 6)), hr_now, _get_visual_view_cell(pc), _diving_caught_scope())
 			if world_props != null:
 				world_props.sync_m5_world_effects(diving, designs)
 		if swim_state != null and swim_state.is_in_water():
@@ -15045,10 +15101,14 @@ func resolve_dive_catch_op() -> Dictionary:
 	var dt := clock.get_datetime()
 	var m_now := int(dt.get("month", 6))
 	var hr_now := int(dt.get("hour", 12))
-	var d_str := clock.get_date_key_string()
+	var pclock := _personal_diving_clock()
+	var p_cur_dk := pclock.get_current_day_key()
+	var p_hw_dk := pclock.high_water_day_key
+	var d_str := pclock.get_date_key_string(maxi(p_cur_dk, p_hw_dk))
+	var caught_scope := _diving_caught_scope()
 	var ppos := player_actor.current_anchor_pos
 	var res := session.commit_op("player", "dive_catch", func() -> Dictionary:
-		var d_out: Dictionary = diving.resolve_dive_catch(canon_sid, true, clock.get_current_day_key(), clock.high_water_day_key, session.world_seed, clock.hemisphere, m_now, pockets, db, critterpedia, nook_miles, d_str, ppos, sea_field, hr_now)
+		var d_out: Dictionary = diving.resolve_dive_catch(canon_sid, true, clock.get_current_day_key(), clock.high_water_day_key, session.world_seed, clock.hemisphere, m_now, pockets, db, critterpedia, nook_miles, d_str, ppos, sea_field, hr_now, p_cur_dk, p_hw_dk, caught_scope)
 		# MV-16: First-time Critterpedia discovery is a memorable experience -> Life Diary (inside the tx!).
 		_record_first_catch_in_tx("sea", "首次潜获", d_out)
 		return d_out
@@ -15131,8 +15191,10 @@ func force_land_from_swim() -> void:
 
 func trade_with_otter() -> Dictionary:
 	_guard_clock_before_economic_op()
+	var pclock := _personal_diving_clock()
+	var p_seed: int = int(home_visit.scene.original["session"].world_seed) if (is_visiting_home() and home_visit != null and home_visit.scene != null and home_visit.scene.original.has("session")) else session.world_seed
 	var res := session.commit_op("player", "otter_trade", func() -> Dictionary:
-		return diving.trade_scallop_with_otter(clock.get_current_day_key(), clock.high_water_day_key, session.world_seed, pockets, diy, db)
+		return diving.trade_scallop_with_otter(pclock.get_current_day_key(), pclock.high_water_day_key, p_seed, pockets, diy, db)
 	)
 	if bool(res.get("ok", false)) and ui_root != null:
 		ValleyPocketUiTheme.play_sfx("success", self)
@@ -18111,9 +18173,23 @@ func _next_sign_design(current: String) -> String:
 	return designs.slots[0].id
 
 
+func _finish_guest_outdoor_decor_request(op_kind: String, req_r: Dictionary) -> void:
+	if world_props != null:
+		world_props.set_hidden_edit_prop("")
+	if ui_root != null:
+		if ui_root.is_modal_open("outdoor_decor_ui"):
+			if ui_root.outdoor_decor_ui.has_method("notify_outdoor_op_result"):
+				ui_root.outdoor_decor_ui.call("notify_outdoor_op_result", op_kind, req_r)
+			elif ui_root.outdoor_decor_ui.has_method("notify_operation_committed"):
+				ui_root.outdoor_decor_ui.call("notify_operation_committed", op_kind, req_r)
+		ValleyPocketUiTheme.play_sfx("confirm" if bool(req_r.get("ok", false)) else "deny", self)
+		ui_root.refresh_all_views()
+
+
 func _on_outdoor_place_committed(slot_idx: int, cell: Vector2i, rot_deg: int) -> void:
 	if is_visiting_home():
-		home_visit.ops.request("place",{"cx":cell.x,"cz":cell.y,"rot":posmod(rot_deg / 90,4),"slot":slot_idx})
+		var req_r: Dictionary = home_visit.ops.request("place",{"cx":cell.x,"cz":cell.y,"rot":posmod(roundi(float(rot_deg) / 90.0),4),"slot":slot_idx})
+		_finish_guest_outdoor_decor_request("place", req_r)
 		return
 	if _is_player_resting():
 		if ui_root != null:
@@ -18196,7 +18272,8 @@ func _on_outdoor_place_committed(slot_idx: int, cell: Vector2i, rot_deg: int) ->
 
 func _on_outdoor_move_committed(pid: String, cell: Vector2i, rot_deg: int) -> void:
 	if is_visiting_home():
-		home_visit.ops.request("move",{"pid":pid,"cx":cell.x,"cz":cell.y,"rot":posmod(rot_deg / 90,4)})
+		var req_r: Dictionary = home_visit.ops.request("move",{"pid":pid,"cx":cell.x,"cz":cell.y,"rot":posmod(roundi(float(rot_deg) / 90.0),4)})
+		_finish_guest_outdoor_decor_request("move", req_r)
 		return
 	if _is_player_resting() or (_outdoor_seated and player_actor.occupied_socket_uid.begins_with(pid + ":")):
 		if world_props != null:
@@ -18270,7 +18347,8 @@ func _on_outdoor_move_committed(pid: String, cell: Vector2i, rot_deg: int) -> vo
 
 func _on_outdoor_stow_committed(pid: String) -> void:
 	if is_visiting_home():
-		home_visit.ops.request("stow",{"pid":pid})
+		var req_r: Dictionary = home_visit.ops.request("stow",{"pid":pid})
+		_finish_guest_outdoor_decor_request("stow", req_r)
 		return
 	if _is_player_resting() or (_outdoor_seated and player_actor.occupied_socket_uid.begins_with(pid + ":")):
 		if world_props != null:

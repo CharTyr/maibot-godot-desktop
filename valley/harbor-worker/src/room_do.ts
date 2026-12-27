@@ -1605,6 +1605,35 @@ export class RoomDO implements DurableObject {
       || (this.activeTableCount > 0 && this.loadZoneTableSessions(zone).some(s => s.furn_uid === pid));
   }
 
+  private homeGroupBlocked(zone: HarborZone, pid: string, now: number): boolean {
+    if (!pid) return false;
+    const zoneSurfaces = (this.home?.data.view.surfaces ?? []).filter(item => item.zone === zone);
+    let root = pid;
+    const seenUp = new Set<string>([root]);
+    while (true) {
+      const self = zoneSurfaces.find(item => item.uid === root);
+      if (!self?.parent || seenUp.has(self.parent)) break;
+      root = self.parent;
+      seenUp.add(root);
+    }
+    const members = new Set<string>([root]);
+    let grew = true;
+    while (grew) {
+      grew = false;
+      for (const item of zoneSurfaces) {
+        if (item.parent && members.has(item.parent) && !members.has(item.uid)) {
+          members.add(item.uid);
+          grew = true;
+        }
+      }
+    }
+    for (const uid of members) {
+      if (this.homeTargetOccupied(zone, uid, now)) return true;
+      if (zone === "outdoors" && this.home?.data.view.protectedIds.includes(uid)) return true;
+    }
+    return zoneSurfaces.some(item => members.has(item.uid) && item.locked);
+  }
+
   private dispatchHome(ws: WebSocket, att: WsAttachment, msg: Frame, type: string): boolean | Promise<void> {
     const home = this.home!;
     const data = home.data;
@@ -1643,10 +1672,7 @@ export class RoomDO implements DurableObject {
       }
       const owner = this.hostSocket();
       const pid = record(msg.args) && typeof msg.args.pid === "string" ? msg.args.pid : "";
-      const group = pid && att.zn.startsWith("home:") ? (data.view.surfaces ?? []).filter(
-        item => item.zone === att.zn && (item.parent === pid || item.uid === pid)) : [];
-      const occupied = !!pid && (this.homeTargetOccupied(att.zn, pid, now)
-        || group.some(item => item.locked || this.homeTargetOccupied(att.zn, item.uid, now)));
+      const occupied = this.homeGroupBlocked(att.zn, pid, now);
       const decision = home.request(att, msg, now, !!owner, occupied);
       if ("reply" in decision) this.sendJson(ws, decision.reply);
       else if (!owner || !this.sendJson(owner, decision.forward)) {

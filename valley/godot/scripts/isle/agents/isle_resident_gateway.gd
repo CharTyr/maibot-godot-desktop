@@ -1510,6 +1510,8 @@ func _household_verb(cid: String, verb: String, args: Dictionary) -> Dictionary:
 			if k.ui_root != null:
 				k.ui_root.refresh_all_views()
 		elif verb in ["buy_display", "sell_pocket", "arrange_display", "order_display"]:
+			if verb in ["buy_display", "sell_pocket"] and String(result.get("status", "")) != "rolled_back" and not bool(result.get("rolled_back", false)) and k.has_method("is_visiting_home") and bool(k.is_visiting_home()) and k.get("home_visit") != null:
+				k.home_visit.facts["购物"] = true
 			var act_cab := _find_actor(cid)
 			if act_cab == null and cid == "clover":
 				act_cab = k.player_actor

@@ -188,7 +188,19 @@ func setup(
 	_has_peek_slot = -1
 
 
+func _is_guest_co_decor() -> bool:
+	return kernel != null and kernel.has_method("is_visiting_home") and bool(kernel.call("is_visiting_home")) and kernel.home_visit != null and String(kernel.home_visit.tier) == "full" and bool(kernel.home_visit.ready)
+
+
 func _peek_pocket_slot(idx: int) -> Dictionary:
+	if _is_guest_co_decor():
+		if pockets == null or idx < 0 or idx >= pockets.slots.size():
+			return {}
+		if _has_peek_slot == -1:
+			_has_peek_slot = 1 if pockets.has_method("peek_slot") else 0
+		if _has_peek_slot == 1:
+			return pockets.call("peek_slot", idx) as Dictionary
+		return pockets.get_slot(idx)
 	if pockets != null and idx >= pockets.slots.size():
 		return Layout.source(pockets, home, idx)
 	if pockets == null or idx < 0:
@@ -239,6 +251,8 @@ func _reset_yard_draft_preview() -> void:
 func begin_place_from_pocket(slot_idx: int, item_id: String, variant: String = "") -> void:
 	if item_id.is_empty() or tile_map == null:
 		return
+	if _is_guest_co_decor() and not kernel.home_visit.ops.can_guest_place_pocket_slot(slot_idx):
+		return
 	var was_open := is_open
 	_reset_yard_draft_preview()
 	_clear_selection(true)
@@ -270,6 +284,8 @@ func begin_place_from_pocket(slot_idx: int, item_id: String, variant: String = "
 func begin_edit_existing(pid: String) -> void:
 	if pid.is_empty() or tile_map == null or not tile_map.placements.has(pid):
 		return
+	if _is_guest_co_decor() and not kernel.home_visit.ops.can_guest_edit_outdoor_placement(pid):
+		return
 	var entry := tile_map.placements[pid] as Dictionary
 	var kind := String(entry.get("kind", ""))
 	if not (kind in ["furniture", "fence"] or kind in Infra.KINDS):
@@ -290,6 +306,8 @@ func begin_edit_existing(pid: String) -> void:
 	_variant = String(entry.get("variant", ""))
 	_cand_cell = Vector2i(int(entry.get("cx", 0)), int(entry.get("cz", 0)))
 	_rot_deg = posmod(int(entry.get("rot", 0)), 360)
+	if _is_guest_co_decor():
+		_rot_deg = posmod(roundi(float(_rot_deg) / 90.0) * 90, 360)
 	_shake_t = 0.0
 	_pending_conflict_revert = false
 	_sync_rot_pivot()
@@ -507,13 +525,17 @@ func _rebuild_shelf_entries() -> void:
 	_shelf_entries.clear()
 	if pockets == null or db == null:
 		return
+	var guest_co := _is_guest_co_decor()
 	var grouped: Dictionary = {}
 	var order: Array[String] = []
-	for pi in range(pockets.slots.size() + (home.storage_items.size() if home != null else 0)):
+	var total_slots: int = pockets.slots.size() if guest_co else (pockets.slots.size() + (home.storage_items.size() if home != null else 0))
+	for pi in range(total_slots):
 		var sd: Dictionary = _peek_pocket_slot(pi)
 		if IslePockets.is_slot_dict_locked(sd):
 			continue
 		if sd.is_empty():
+			continue
+		if guest_co and not kernel.home_visit.ops.can_guest_place_pocket_slot(pi):
 			continue
 		var iid := String(sd.get("id", ""))
 		var cls := _classify_shelf_item(iid)
@@ -535,9 +557,13 @@ func _rebuild_shelf_entries() -> void:
 func _find_pocket_slot(iid: String, var_s: String) -> int:
 	if pockets == null or iid.is_empty():
 		return -1
-	for pi in range(pockets.slots.size() + (home.storage_items.size() if home != null else 0)):
+	var guest_co := _is_guest_co_decor()
+	var total_slots: int = pockets.slots.size() if guest_co else (pockets.slots.size() + (home.storage_items.size() if home != null else 0))
+	for pi in range(total_slots):
 		var sd: Dictionary = _peek_pocket_slot(pi)
 		if IslePockets.is_slot_dict_locked(sd):
+			continue
+		if guest_co and not kernel.home_visit.ops.can_guest_place_pocket_slot(pi):
 			continue
 		if not sd.is_empty() and String(sd.get("id", "")) == iid and String(sd.get("variant", "")) == var_s:
 			return pi
@@ -628,14 +654,30 @@ func _get_occupied_npc_cells() -> Array[Vector2i]:
 func _validate_cell(cell: Vector2i, rot_deg: int, npc_cells_override: Variant = null) -> Dictionary:
 	if tile_map == null or _item_id.is_empty():
 		return {"ok": false, "reason": "not_ready", "label": "不可摆放"}
-	if tile_map.write_fence:
+	var guest_co := _is_guest_co_decor()
+	if tile_map.write_fence and not guest_co:
 		return {"ok": false, "reason": "write_fenced", "label": "此地不可摆放"}
 	if Layout.locked(tile_map.placements.get(_edit_pid, {})):
 		return {"ok": false, "label": "请先解锁物件"}
+	if guest_co:
+		if _mode == "edit" and not kernel.home_visit.ops.can_guest_edit_outdoor_placement(_edit_pid):
+			return {"ok": false, "reason": "protected", "label": "受保护物件不可移动"}
+		if _mode == "place" and not kernel.home_visit.ops.can_guest_place_pocket_slot(_slot_idx):
+			return {"ok": false, "reason": "protected_item", "label": "此物品不可摆放"}
+		if not kernel.home_visit.ops._soft(_item_id):
+			return {"ok": false, "reason": "invalid_item", "label": "做客暂不支持摆放此物品"}
+		var pc_g := _player_cell()
+		if pc_g.x > -500 and Vector2(pc_g.x, pc_g.y).distance_to(Vector2(cell.x, cell.y)) > 3.5:
+			return {"ok": false, "reason": "too_far", "label": "需走近身边摆放"}
 	if db.get_item(_item_id).has("infra_kind"):
+		if guest_co:
+			return {"ok": false, "reason": "invalid_item", "label": "做客不能修建基建"}
 		var npcs: Array = npc_cells_override if npc_cells_override != null else _get_occupied_npc_cells()
 		return Infra.preview(tile_map, db, _item_id, cell, rot_deg, _edit_pid, not _manual_axis, npcs + [_player_cell()])
-	if not Layout.snap(tile_map, db, catalog, _item_id, cell, _edit_pid).is_empty():
+	var snap_d := Layout.snap(tile_map, db, catalog, _item_id, cell, _edit_pid)
+	if not snap_d.is_empty():
+		if guest_co and kernel.home_visit.ops._outdoor_group_blocked(tile_map, String(snap_d.get("host_pid", ""))):
+			return {"ok": false, "reason": "surface_locked", "label": "桌面已锁定或使用中"}
 		return {"ok": true}
 	var fp := _get_tile_footprint(rot_deg)
 	var blocking := _is_item_blocking()
@@ -650,6 +692,10 @@ func _validate_cell(cell: Vector2i, rot_deg: int, npc_cells_override: Variant = 
 			var orig_entry := tile_map.placements[_edit_pid] as Dictionary
 			orig_cell = Vector2i(int(orig_entry.get("cx", -999)), int(orig_entry.get("cz", -999)))
 		var npc_cells: Array[Vector2i] = npc_cells_override as Array[Vector2i] if npc_cells_override is Array else _get_occupied_npc_cells()
+		if guest_co and kernel.get("harbor_peers") != null:
+			for peer_v in kernel.harbor_peers._peers.values():
+				if peer_v is Dictionary and String((peer_v as Dictionary).get("zone", "")) == "outdoors":
+					npc_cells.append(Vector2i(roundi(float((peer_v as Dictionary).get("cx", -999))), roundi(float((peer_v as Dictionary).get("cz", -999)))))
 		for nc in npc_cells:
 			if editing_occ and orig_cell.x > -500 and absi(nc.x - orig_cell.x) <= 2 and absi(nc.y - orig_cell.y) <= 2:
 				continue
@@ -884,7 +930,11 @@ func _rotate_candidate(delta_deg: int) -> void:
 		return
 	if not _has_rot_pivot:
 		_sync_rot_pivot()
-	_rot_deg = posmod(_rot_deg + delta_deg, 360)
+	if _is_guest_co_decor():
+		var step_deg := 90 if delta_deg >= 0 else -90
+		_rot_deg = posmod(roundi(float(_rot_deg + step_deg) / 90.0) * 90, 360)
+	else:
+		_rot_deg = posmod(_rot_deg + delta_deg, 360)
 	var new_fp := _get_tile_footprint(_rot_deg)
 	var nx := int(roundf(_rot_pivot_xz.x - float(new_fp.x) * 0.5))
 	var nz := int(roundf(_rot_pivot_xz.y - float(new_fp.y) * 0.5))
@@ -909,24 +959,28 @@ func _try_commit() -> void:
 	var pid := _edit_pid
 	var cell := _cand_cell if _infra_entry.is_empty() else Vector2i(_infra_entry.cx, _infra_entry.cz)
 	var rdeg := _rot_deg
-	var before := History.capture(tile_map, pockets, home)
-	_clear_selection(cur_mode != "edit")
+	var guest_co := _is_guest_co_decor()
+	var before := {} if guest_co else History.capture(tile_map, pockets, home)
+	_clear_selection(cur_mode != "edit" or guest_co)
 	if cur_mode == "place":
 		commit_place_requested.emit(s_idx, cell, rdeg)
 	else:
 		commit_move_requested.emit(pid, cell, rdeg)
-	_record(before)
+	if not guest_co:
+		_record(before)
 	_set_hidden_edit_node("")
 	refresh()
 
 
 func _try_stow_or_cancel() -> void:
+	var guest_co := _is_guest_co_decor()
 	if _mode == "edit":
 		var pid := _edit_pid
-		var before := History.capture(tile_map, pockets, home)
+		var before := {} if guest_co else History.capture(tile_map, pockets, home)
 		_clear_selection(true)
 		stow_existing_requested.emit(pid)
-		_record(before)
+		if not guest_co:
+			_record(before)
 	else:
 		_clear_selection(true)
 	refresh()
@@ -957,6 +1011,8 @@ func _trigger_undo(redo := false) -> void:
 
 
 func _toggle_lock() -> void:
+	if _is_guest_co_decor():
+		return
 	var pid := _edit_pid if _mode == "edit" else _hover_pid
 	if kernel == null or not tile_map.placements.has(pid):
 		return
@@ -968,6 +1024,8 @@ func _toggle_lock() -> void:
 
 
 func _paint_to(cell: Vector2i) -> void:
+	if _is_guest_co_decor():
+		return
 	var start: Vector2i = cell if _stroke.is_empty() else _stroke.back()
 	var count := maxi(absi(cell.x - start.x), absi(cell.y - start.y))
 	for i in range(count + 1):
@@ -977,6 +1035,9 @@ func _paint_to(cell: Vector2i) -> void:
 
 
 func _finish_stroke() -> void:
+	if _is_guest_co_decor():
+		_stroke.clear()
+		return
 	var before := History.capture(tile_map, pockets, home)
 	var iid := _item_id
 	var variant := _variant
@@ -998,9 +1059,12 @@ func _pick_outdoor_furniture_at_world(wx: float, wz: float) -> String:
 	var c := IsleTileMapScript.world_to_cell(wx, wz)
 	var occ := tile_map.get_any_placement_at(c.x, c.y)
 	if not occ.is_empty():
+		var pid := String(occ.get("id", ""))
+		if _is_guest_co_decor():
+			return pid if kernel.home_visit.ops.can_guest_edit_outdoor_placement(pid) else ""
 		var k := String(occ.get("kind", ""))
 		if k in ["furniture", "fence", "flower"] or k in Infra.KINDS:
-			return String(occ.get("id", ""))
+			return pid
 	return ""
 
 
@@ -1336,8 +1400,9 @@ func _gui_input(event: InputEvent) -> void:
 		if _top_close_r.has_point(mp):
 			close_mode(); accept_event(); return
 		if _terrain_btn.has_point(mp):
-			close_mode()
-			terrain_requested.emit()
+			if not _is_guest_co_decor():
+				close_mode()
+				terrain_requested.emit()
 			accept_event()
 			return
 		if _redo_btn_r.has_point(mp):
@@ -1390,7 +1455,7 @@ func _gui_input(event: InputEvent) -> void:
 		if _mode != "none":
 			var prev_c := _cand_cell
 			_update_hover_from_screen(mp)
-			if _mode == "place" and _get_tile_footprint(_rot_deg) == Vector2i.ONE and (db.get_item_category(_item_id) == "fence" or db.get_item(_item_id).get("place") == "rug" or db.item_has_tag(_item_id, "mat")):
+			if not _is_guest_co_decor() and _mode == "place" and _get_tile_footprint(_rot_deg) == Vector2i.ONE and (db.get_item_category(_item_id) == "fence" or db.get_item(_item_id).get("place") == "rug" or db.item_has_tag(_item_id, "mat")):
 				_stroke.clear()
 				_paint_to(_cand_cell)
 				_ghost_dragging = true
@@ -1629,18 +1694,19 @@ func _draw() -> void:
 		M.draw_text(self, f, Vector2(pr.position.x + 14.0, M.text_baseline_y(pr.position.y, pr.size.y, 12)), clean_pill, HORIZONTAL_ALIGNMENT_CENTER, pr.size.x - 28.0, 12, M.COL_INK_DEEP if _cand_ok else M.COL_DANGER)
 
 	# 4. Top-Right Lighting Preview + Hairline + Undo + Done Strip
+	var guest_co_draw := _is_guest_co_decor()
 	M.draw_chassis(self, _tr_rect, true, M.COL_PANEL)
 	M.draw_light_key(self, _light_rect, _light_preview_idx, _kstate)
 	M.draw_hairline(self, _undo_btn_r.position.x - 4.0, _undo_btn_r.position.y + 2.0, _undo_btn_r.size.y - 4.0, true, M.COL_LO)
-	M.draw_icon_keycap(self, _terrain_btn, "hardhat", "地形施工", "mint", _kstate.is_pressed("terrain"), _kstate.is_hovered("terrain"))
-	var can_undo := not _undo_stack.is_empty()
+	M.draw_icon_keycap(self, _terrain_btn, "hardhat", "地形施工", "locked" if guest_co_draw else "mint", not guest_co_draw and _kstate.is_pressed("terrain"), not guest_co_draw and _kstate.is_hovered("terrain"))
+	var can_undo := (not guest_co_draw) and (not _undo_stack.is_empty())
 	M.draw_icon_keycap(self, _undo_btn_r, "undo", "", "normal" if can_undo else "locked", can_undo and _kstate.is_pressed("undo"), can_undo and _kstate.is_hovered("undo"))
-	var can_redo := not _redo_stack.is_empty()
+	var can_redo := (not guest_co_draw) and (not _redo_stack.is_empty())
 	M.draw_icon_keycap(self, _redo_btn_r, "redo", "", "normal" if can_redo else "locked", can_redo and _kstate.is_pressed("redo"), can_redo and _kstate.is_hovered("redo"))
 	var lock_pid := _edit_pid if _mode == "edit" else _hover_pid
-	var can_lock := not lock_pid.is_empty() and tile_map.placements.has(lock_pid)
+	var can_lock := (not guest_co_draw) and (not lock_pid.is_empty() and tile_map.placements.has(lock_pid))
 	var locked := Layout.locked(tile_map.placements.get(lock_pid, {}))
-	M.draw_icon_keycap(self, _lock_btn_r, "lock", "解锁" if locked else "锁定", "mint" if locked else ("normal" if can_lock else "locked"), can_lock and _kstate.is_pressed("lock"), can_lock and _kstate.is_hovered("lock"))
+	M.draw_icon_keycap(self, _lock_btn_r, "lock", "解锁" if locked else "锁定", "locked" if guest_co_draw else ("mint" if locked else ("normal" if can_lock else "locked")), can_lock and _kstate.is_pressed("lock"), can_lock and _kstate.is_hovered("lock"))
 	for p in tile_map.placements.values():
 		if not Layout.locked(p):
 			continue

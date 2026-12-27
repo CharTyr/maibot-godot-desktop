@@ -1920,7 +1920,8 @@ func _is_player_resting() -> bool:
 
 func open_outdoor_workbench() -> void:
 	var kernel = _ctx.get("kernel")
-	if kernel == null or kernel.is_away_from_main_island() or _is_player_resting() or (kernel.interior_stage != null and kernel.interior_stage.is_active):
+	var guest_full: bool = kernel != null and kernel.has_method("is_visiting_home") and bool(kernel.call("is_visiting_home")) and kernel.home_visit != null and String(kernel.home_visit.tier) == "full" and bool(kernel.home_visit.ready)
+	if kernel == null or (kernel.is_away_from_main_island() and not guest_full) or _is_player_resting() or (kernel.interior_stage != null and kernel.interior_stage.is_active):
 		return
 	close_all_modals(true)
 	outdoor_decor_ui.kernel = kernel
@@ -1934,6 +1935,8 @@ func open_outdoor_decor_place(slot_idx: int, item_id: String, variant: String = 
 		show_toast("需先起身")
 		return
 	close_all_modals(true)
+	outdoor_decor_ui.kernel = _ctx.get("kernel")
+	outdoor_decor_ui.home = _ctx.get("home")
 	outdoor_decor_ui.begin_place_from_pocket(slot_idx, item_id, variant)
 	_sync_hud_modal_flags()
 
@@ -1943,6 +1946,8 @@ func open_outdoor_decor_edit(pid: String) -> void:
 		show_toast("需先起身")
 		return
 	close_all_modals(true)
+	outdoor_decor_ui.kernel = _ctx.get("kernel")
+	outdoor_decor_ui.home = _ctx.get("home")
 	outdoor_decor_ui.begin_edit_existing(pid)
 	_sync_hud_modal_flags()
 

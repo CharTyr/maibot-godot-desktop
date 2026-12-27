@@ -167,7 +167,10 @@ export function inspectSnapshot(hash: string, load: (hash: string) => string | n
         for (let z = p.cz; z < Math.min(96, p.cz + h); z++) {
           for (let x = p.cx; x < Math.min(112, p.cx + w); x++) mask[z * 112 + x] = "1";
         }
-        if (record(p.meta) && (p.meta.locked || p.meta.protected || p.meta.keepsake)) view.protectedIds.push(id);
+        const locked = record(p.meta) && !!(p.meta.locked || p.meta.protected || p.meta.keepsake);
+        const parent = record(p.meta) && token(p.meta.host_pid) ? p.meta.host_pid : "";
+        if (locked) view.protectedIds.push(id);
+        if (locked || parent) view.surfaces.push({ zone: "outdoors", uid: id, parent, locked });
         if (p.item_id === "furn_bulletin_board" || p.def_id === "furn_bulletin_board") view.bulletin = true;
       }
       view.blockedTiles = mask.join("");
@@ -197,7 +200,8 @@ export function inspectSnapshot(hash: string, load: (hash: string) => string | n
         for (const item of room.items) {
           if (!record(item) || !token(item.uid)) continue;
           const locked = record(item.meta) && !!(item.meta.locked || item.meta.protected || item.meta.keepsake);
-          const parent = token(item.host_uid) ? item.host_uid : "";
+          const parent = token(item.host_uid) ? item.host_uid
+            : (record(item.meta) && token(item.meta.host_uid) ? item.meta.host_uid : "");
           if (locked || parent) view.surfaces.push({zone: "home:" + id, uid: item.uid, parent, locked});
         }
       }

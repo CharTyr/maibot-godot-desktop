@@ -5,6 +5,7 @@ const Trees = preload("res://scripts/isle/activities/isle_trees.gd")
 const Shop = preload("res://scripts/isle/facilities/isle_shop.gd")
 const CabinUi = preload("res://scripts/isle/ui/isle_cabin_ui.gd")
 const Save = preload("res://scripts/isle/core/isle_save.gd")
+const RoomLayout = preload("res://scripts/isle/world/isle_room_layout.gd")
 const DEFAULT := ["water","toggle","bulletin_post","bulletin_delete"]
 const ASSIST := ["shake_tree","harvest","chop_wood","hit_rock"]
 const DECOR := ["place","move","rotate","stow"]
@@ -138,7 +139,7 @@ func request(op: String, args: Dictionary) -> Dictionary:
 	args.erase("slot")
 	if op == "place":
 		var item: Dictionary = k.pockets.get_slot(slot)
-		if item.is_empty() or k.pockets.is_slot_protected(slot) or not item.get("meta",{}).is_empty() or not String(item.get("variant","")).is_empty() or not _soft(item.id):
+		if item.is_empty() or k.pockets.is_slot_protected(slot) or Pockets.is_harbor_gift_slot(item) or not item.get("meta",{}).is_empty() or not String(item.get("variant","")).is_empty() or not _soft(item.id):
 			return {"ok":false,"reason":"protected_item"}
 		args.item_id = item.id
 	return _queue(id,{"t":"home_op_req","req_id":id,"op":op,"zone":zone,"args":args},slot if op == "place" else -1)
@@ -318,13 +319,12 @@ func _near(req: Dictionary, x: float, z: float) -> bool:
 
 
 func _blocked(pid: String, p: Dictionary) -> bool:
-	var md: Dictionary = p.get("meta",{})
-	if md.get("locked",false) or md.get("protected",false) or md.get("keepsake",false):
+	var md: Dictionary = p.get("meta",{}) if p.get("meta") is Dictionary else {}
+	if md.get("locked",false) or md.get("protected",false) or md.get("keepsake",false) or Pockets.is_harbor_gift_meta(md):
+		return true
+	if int(md.get("served_portions",0)) > 0 or md.get("occupied",false) or md.get("dining_active",false) or not String(md.get("occupied_by","")).strip_edges().is_empty():
 		return true
 	if k._find_harbor_table_for_furn(pid) != "":
-		return true
-	var parent: Dictionary = k.tile_map.placements.get(md.get("host_pid",""),{})
-	if not parent.is_empty() and parent.get("meta",{}).get("locked",false):
 		return true
 	if k.autonomy != null and k.autonomy.is_furniture_occupied(pid):
 		return true
@@ -332,6 +332,107 @@ func _blocked(pid: String, p: Dictionary) -> bool:
 		return true
 	for peer in k.harbor_peers._peers.values():
 		if (":"+pid+":") in (":"+String(peer.seat_uid)+":"):
+			return true
+	return false
+
+
+func _outdoor_group_ids(tm, pid: String) -> Array[String]:
+	var out: Array[String] = []
+	if tm == null or pid.is_empty() or not tm.placements.has(pid):
+		return out
+	var root := pid
+	var seen := {root: true}
+	while true:
+		var cur: Dictionary = tm.placements.get(root, {})
+		var md: Dictionary = cur.get("meta", {}) if cur.get("meta") is Dictionary else {}
+		var parent_id := String(md.get("host_pid", ""))
+		if parent_id.is_empty() or not tm.placements.has(parent_id) or seen.has(parent_id):
+			break
+		root = parent_id
+		seen[root] = true
+	var queue: Array[String] = [root]
+	var visited := {root: true}
+	while not queue.is_empty():
+		var cur_id: String = queue.pop_front()
+		out.append(cur_id)
+		for cid_v in tm.surface_children.get(cur_id, []):
+			var cid := String(cid_v)
+			if tm.placements.has(cid) and not visited.has(cid):
+				visited[cid] = true
+				queue.append(cid)
+	return out
+
+
+func _outdoor_group_blocked(tm, pid: String) -> bool:
+	for member_id in _outdoor_group_ids(tm, pid):
+		if _blocked(member_id, tm.placements[member_id]):
+			return true
+	return false
+
+
+func can_guest_place_pocket_slot(slot_idx: int) -> bool:
+	if v == null or v.mode != v.VISIT or not v.ready or v.tier != "full" or k == null or k.pockets == null:
+		return false
+	if slot_idx < 0 or slot_idx >= k.pockets.slots.size():
+		return false
+	var item: Dictionary = k.pockets.get_slot(slot_idx)
+	if item.is_empty() or k.pockets.is_slot_protected(slot_idx) or Pockets.is_harbor_gift_slot(item):
+		return false
+	return item.get("meta", {}).is_empty() and String(item.get("variant", "")).is_empty() and _soft(String(item.get("id", "")))
+
+
+func can_guest_edit_outdoor_placement(pid: String) -> bool:
+	if v == null or v.mode != v.VISIT or not v.ready or v.tier != "full" or k == null or k.tile_map == null:
+		return false
+	if pid.is_empty() or not k.tile_map.placements.has(pid):
+		return false
+	var p: Dictionary = k.tile_map.placements[pid]
+	if String(p.get("kind", "")) != "furniture" or not _soft(String(p.get("item_id", ""))):
+		return false
+	if not k.tile_map.surface_children.get(pid, []).is_empty():
+		return false
+	return not _outdoor_group_blocked(k.tile_map, pid)
+
+
+func _indoor_group_indices(items: Array, idx: int) -> Array[int]:
+	var out: Array[int] = []
+	if idx < 0 or idx >= items.size():
+		return out
+	var root_idx := idx
+	var seen_up := {root_idx: true}
+	while true:
+		var cur: Dictionary = items[root_idx]
+		var next_parent := -1
+		var explicit_host := String(cur.get("host_uid", ""))
+		if explicit_host.is_empty() and cur.get("meta") is Dictionary:
+			explicit_host = String((cur.get("meta") as Dictionary).get("host_uid", ""))
+		if not explicit_host.is_empty():
+			next_parent = k.home._find_room_item_index(items, explicit_host)
+		if next_parent < 0 and RoomLayout.get_item_place_layer(String(cur.get("id", "")), k.db) == "surface":
+			for h_i in items.size():
+				if h_i != root_idx and root_idx in k.home.surface_indices(items, h_i, k.db):
+					next_parent = h_i
+					break
+		if next_parent < 0 or seen_up.has(next_parent):
+			break
+		root_idx = next_parent
+		seen_up[root_idx] = true
+	var added := {}
+	for gi in [root_idx, idx]:
+		if not added.has(gi):
+			added[gi] = true
+			out.append(gi)
+	for child_i in k.home.surface_indices(items, root_idx, k.db):
+		if not added.has(child_i):
+			added[child_i] = true
+			out.append(child_i)
+	return out
+
+
+func _indoor_group_blocked(rid: String, items: Array, idx: int, op: Dictionary) -> bool:
+	for gi in _indoor_group_indices(items, idx):
+		var member: Dictionary = items[gi]
+		if _blocked(String(member.get("uid", "")), member) or k.home.is_room_item_occupied(rid, member, op):
 			return true
 	return false
 
@@ -364,7 +465,7 @@ func _apply(req: Dictionary, tool: String) -> Dictionary:
 	var pk := Pockets.new()
 	pk.setup(k.db)
 	var changes := {"ok":true,"items":[],"patch":{}}
-	if op != "place" and (p.is_empty() or _blocked(pid,p) or not _near(req,p.cx,p.cz)):
+	if op != "place" and (p.is_empty() or _outdoor_group_blocked(tm,pid) or not _near(req,p.cx,p.cz)):
 		return {"ok":false,"reason":"invalid_target"}
 	if op in ["place","move","move_flower"] and (not _near(req,target.x,target.y) or not tm.in_bounds(target.x,target.y)):
 		return {"ok":false,"reason":"too_far"}
@@ -429,12 +530,17 @@ func _apply(req: Dictionary, tool: String) -> Dictionary:
 			for other in k.harbor_peers._peers.values():
 				if other.zone == "outdoors":
 					occupied.append(Vector2i(roundi(other.cx),roundi(other.cz)))
-			var surface: Dictionary = tm.get_placement_at(target.x,target.y) if tm.in_bounds(target.x,target.y) else {}
-			if not surface.is_empty() and _blocked(surface.id,surface):
-				return {"ok":false,"reason":"surface_locked"}
 			if k.world_props != null:
 				occupied.append_array(k.world_props.get_occupied_npc_cells())
 			var catalog = k.world_props.catalog if k.world_props != null else null
+			if op in ["place","move"]:
+				var cand_iid := String(a.get("item_id","")) if op == "place" else String(p.get("item_id",""))
+				var dest_occ: Dictionary = tm.get_any_placement_at(target.x,target.y) if tm.in_bounds(target.x,target.y) else {}
+				if not dest_occ.is_empty() and (op == "place" or String(dest_occ.get("id","")) != pid) and _outdoor_group_blocked(tm,String(dest_occ.get("id",""))):
+					return {"ok":false,"reason":"surface_locked"}
+				var snap_chk: Dictionary = Trees.Layout.snap(tm,k.db,catalog,cand_iid,target,"" if op == "place" else pid)
+				if not snap_chk.is_empty() and _outdoor_group_blocked(tm,String(snap_chk.get("host_pid",""))):
+					return {"ok":false,"reason":"surface_locked"}
 			if op == "place":
 				if not _soft(a.get("item_id","")):
 					return {"ok":false,"reason":"invalid_item"}
@@ -465,34 +571,60 @@ func _soft(iid: String) -> bool:
 func _indoor(req: Dictionary) -> Dictionary:
 	var a: Dictionary = req.args
 	var rid := String(req.zone).trim_prefix("home:")
+	if not k.home.rooms.has(rid):
+		return {"ok":false,"reason":"room_locked"}
 	var pid := String(a.get("pid",""))
 	var p: Dictionary = k.home.find_room_item(rid,pid)
 	var pk := Pockets.new()
 	pk.setup(k.db)
 	if req.op == "place":
 		if not _soft(a.get("item_id","")):
-			return {"ok":false}
+			return {"ok":false,"reason":"invalid_item"}
 		pk.add_item(a.item_id,1)
-	elif p.is_empty() or not _soft(p.id) or _blocked(pid,p) or not _near(req,p.x2*0.5,p.z2*0.5):
-		return {"ok":false}
+	elif p.is_empty() or not _soft(p.id) or not _near(req,p.x2*0.5,p.z2*0.5):
+		return {"ok":false,"reason":"invalid_target"}
 	var x := float(a.get("cx",0))
 	var z := float(a.get("cz",0))
 	if req.op in ["move","place"] and not _near(req,x,z):
-		return {"ok":false}
+		return {"ok":false,"reason":"too_far"}
 	var op := {"kind":req.op,"room_id":rid,"source":"pocket","source_idx":0,"uid":pid,"x2":roundi(x*2),"z2":roundi(z*2),"rot":int(a.get("rot",0))*90,"occupied_uids":k._sync_runtime_occupied_uids_for_room(rid)}
+	var items: Array = k.home.rooms[rid].items
 	if req.op != "place":
-		var items: Array = k.home.rooms[rid].items
 		var idx: int = k.home._find_room_item_index(items,pid)
-		var group: Array[int] = k.home.surface_indices(items,idx,k.db)
-		group.append(idx)
-		for i in group:
-			var member: Dictionary = items[i]
-			if _blocked(member.uid,member) or k.home.is_room_item_occupied(rid,member,op):
-				return {"ok":false,"reason":"protected"}
+		if idx < 0 or _indoor_group_blocked(rid,items,idx,op):
+			return {"ok":false,"reason":"protected"}
+	if req.op in ["place","move","rotate"]:
+		var cand_iid := String(a.get("item_id","")) if req.op == "place" else String(p.get("id",""))
+		var ignore_uid := "" if req.op == "place" else pid
+		var cand_x2: int = int(p.get("x2",0)) if req.op == "rotate" else int(op.x2)
+		var cand_z2: int = int(p.get("z2",0)) if req.op == "rotate" else int(op.z2)
+		var cand_rot: int = posmod(int(p.get("rot",0)) + 90, 360) if req.op == "rotate" else posmod(int(op.rot), 360)
+		var mask_info: Dictionary = k.home.get_room_mask_info(rid)
+		var pre_chk: Dictionary = RoomLayout.can_place(items,mask_info,cand_iid,cand_x2,cand_z2,cand_rot,k.db,ignore_uid)
+		if bool(pre_chk.get("ok",false)):
+			var dest_host_uid := String(pre_chk.get("host_uid",""))
+			if not dest_host_uid.is_empty():
+				var dh_idx: int = k.home._find_room_item_index(items,dest_host_uid)
+				if dh_idx >= 0 and _indoor_group_blocked(rid,items,dh_idx,op):
+					return {"ok":false,"reason":"protected"}
+			if RoomLayout.item_is_table_host(cand_iid,k.db):
+				var cand_rect := Rect2i(Vector2i(cand_x2,cand_z2),RoomLayout.get_item_footprint(cand_iid,k.db,cand_rot))
+				for j in items.size():
+					var ex: Dictionary = items[j]
+					if String(ex.get("uid","")) == ignore_uid or RoomLayout.get_item_place_layer(String(ex.get("id","")),k.db) != "surface":
+						continue
+					var ex_rect := Rect2i(Vector2i(int(ex.get("x2",0)),int(ex.get("z2",0))),RoomLayout.get_item_footprint(String(ex.get("id","")),k.db,int(ex.get("rot",0))))
+					if cand_rect.intersects(ex_rect) and _indoor_group_blocked(rid,items,j,op):
+						return {"ok":false,"reason":"protected"}
 	var res: Dictionary = k.home.rotate_room_furniture(rid,pid,k.db) if req.op == "rotate" else k.home.apply_interior_op(op,pk if req.op == "place" else k.pockets,k.db)
 	if not res.ok:
 		return res
-	var patch_data := {"room":rid,"items":k.home.rooms[rid].items.map(Snapshot.placement)}
+	var room_items_after: Array = k.home.rooms[rid].items
+	var pub_items: Array = room_items_after.map(Snapshot.placement)
+	for i in pub_items.size():
+		for child in k.home.surface_indices(room_items_after,i,k.db):
+			pub_items[child].host_uid = pub_items[i].uid
+	var patch_data := {"room":rid,"items":pub_items}
 	if JSON.stringify(patch_data).to_utf8_buffer().size() > 6000:
 		patch_data = {"refresh_room":rid}
 	return {"ok":true,"patch":patch_data}
@@ -570,6 +702,8 @@ func _refresh(delta: Dictionary) -> void:
 	elif k.world_props != null:
 		var cell: Vector2i = k.get_player_cell()
 		k.world_props.sync_active_props(k.tile_map.cell_to_acre(cell.x,cell.y),k._get_stream_radius(),true)
+		if k.ui_root != null and k.ui_root.is_modal_open("outdoor_decor_ui"):
+			k.ui_root.outdoor_decor_ui.refresh()
 
 
 func edit_note(op: String, args: Dictionary) -> Dictionary:

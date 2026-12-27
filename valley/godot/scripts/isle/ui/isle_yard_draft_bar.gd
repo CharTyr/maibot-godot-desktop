@@ -54,7 +54,7 @@ func reset() -> void:
 	close_preview.hide()
 	dismiss.hide()
 	for cid in views:
-		views[cid].visible = k.tile_map.landmarks.get("yard_drafts", {}).has(Actions.OWNERS[cid])
+		views[cid].visible = (k == null or not k.has_method("is_visiting_home") or not bool(k.call("is_visiting_home"))) and k.tile_map.landmarks.get("yard_drafts", {}).has(Actions.OWNERS[cid])
 
 
 func preview(cid: String) -> void:

@@ -427,7 +427,9 @@ static func sell_batch(k: Node, entries_arr: Array) -> void:
 		return {"ok": true, "earned": total_earned, "qty": total_qty, "slots": sold_slots}
 	)
 	var ledger_m: Variant = k.ui_root.cabin_ledger_modal if (k.ui_root != null and k.ui_root.has_modal_built("cabin_ledger_modal")) else null
-	if bool(result.get("ok", false)):
+	if bool(result.get("ok", false)) and String(result.get("status", "")) != "rolled_back" and not bool(result.get("rolled_back", false)):
+		if k.has_method("is_visiting_home") and bool(k.is_visiting_home()) and k.get("home_visit") != null:
+			k.home_visit.facts["购物"] = true
 		refresh(k)
 		k._sync_player_handheld_prop()
 		k.ui_root.refresh_all_views()
@@ -525,7 +527,9 @@ static func trade(k: Node, entry: Dictionary) -> void:
 			return k.villagers.cabin.buy_wearable_to_closet(k, entry.id, entry.uid, buy_dye, wear_now, false, entry.get("catalog", false))
 		return k.villagers.cabin.buy(k, entry.id, entry.uid, order, entry.get("catalog", false))
 	)
-	if result.ok:
+	if bool(result.get("ok", false)) and String(result.get("status", "")) != "rolled_back" and not bool(result.get("rolled_back", false)):
+		if k.has_method("is_visiting_home") and bool(k.is_visiting_home()) and k.get("home_visit") != null:
+			k.home_visit.facts["购物"] = true
 		if bool(result.get("to_closet", false)):
 			k._refresh_player_closet_appearance()
 			if bool(result.get("wore", false)) and k.player_actor != null and k.player_actor.get("voxel_rig") != null:
@@ -589,7 +593,9 @@ static func checkout_fitting_room(k: Node, cart: Array, eq: Dictionary, ev: Dict
 	var result: Dictionary = k.session.commit_op("player", "cabin_fitting_checkout", func() -> Dictionary:
 		return k.villagers.cabin.buy_fitting_room_cart(k, cart, eq, ev, wear_now)
 	)
-	if bool(result.get("ok", false)):
+	if bool(result.get("ok", false)) and String(result.get("status", "")) != "rolled_back" and not bool(result.get("rolled_back", false)):
+		if k.has_method("is_visiting_home") and bool(k.is_visiting_home()) and k.get("home_visit") != null:
+			k.home_visit.facts["购物"] = true
 		k._refresh_player_closet_appearance()
 		refresh(k)
 		k._sync_player_handheld_prop()

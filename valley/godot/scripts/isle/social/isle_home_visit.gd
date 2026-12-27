@@ -485,6 +485,11 @@ func message(msg: Dictionary) -> void:
 					return {"ok":true})
 			elif msg.target_fp == k.harbor_identity.fp_id:
 				tier = msg.tier
+				if tier != "full" and k.ui_root != null:
+					if k.ui_root.is_modal_open("outdoor_decor_ui"):
+						k.ui_root.outdoor_decor_ui.close_mode()
+					if k.ui_root.is_modal_open("decor_ui"):
+						k.ui_root.decor_ui.close_mode()
 				if tier == "default":
 					_eject_private()
 		"peer_npc_left":
@@ -712,6 +717,8 @@ func finish(reason := "已结束串门") -> void:
 			k.player_controller.cancel_click_walk(true)
 			k.player_controller.set_swim_context(null,null,null)
 		k.swim_state.reset_on_tour_return()
+		if k.diving != null:
+			k.diving.reset_runtime()
 		k._clear_outdoor_critter_runtime()
 		scene.restore(k)
 	mode = ""
@@ -722,6 +729,15 @@ func finish(reason := "已结束串门") -> void:
 	if not hosted and swapped:
 		Scene.bind_scene(k,false,true)
 		k.check_and_apply_day_rollover()
+		if k.diving != null:
+			if k.tile_map != null and not k.tile_map.is_lake() and k.sea_field != null:
+				var anchor: Vector3 = k.player_actor.current_anchor_pos if k.player_actor != null else Vector3.ZERO
+				k.diving.restore_otter_if_pending(k.clock.get_current_day_key(), k.clock.high_water_day_key, k.sea_field, anchor)
+			else:
+				k.diving.otter_visible = false
+				k.diving.otter_active_pos = Vector3.ZERO
+			if k.world_props != null:
+				k.world_props.sync_m5_world_effects(k.diving, k.designs)
 	if was_ready:
 		var names := "、".join(people.values())
 		var summary := ("开门迎客：" + (names if names != "" else "暂无来客")) if hosted else ("前往" + island + "做客" + ("，见到" + names if names != "" else ""))

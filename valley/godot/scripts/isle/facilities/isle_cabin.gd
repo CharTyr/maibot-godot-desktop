@@ -909,10 +909,7 @@ func buy_wearable_to_closet(
 			did_wear = bool(k.closet.equip_garment_smart(slot, id, dv).get("ok", false))
 	if k.nook_miles != null:
 		k.nook_miles.record_stat("bells_spent", price)
-	if visiting:
-		if k.get("home_visit") != null:
-			k.home_visit.facts["购物"] = true
-	else:
+	if not visiting:
 		k.villagers.life.record(k, "buy", "买下" + k.db.get_item_name(id) + "  -%d G" % price,
 			{"item_id": id, "stock_id": uid, "dye": dv, "cost": price, "to_closet": true})
 	return {"ok": true, "item_id": id, "stock_id": uid, "dye": dv, "price": price, "wore": did_wear, "to_closet": true}
@@ -1006,8 +1003,6 @@ func buy_fitting_room_cart(
 				k.closet.equip_garment_smart(sk, eg, edv)
 	if k.nook_miles != null:
 		k.nook_miles.record_stat("bells_spent", total_cost)
-	if visiting and k.get("home_visit") != null:
-		k.home_visit.facts["购物"] = true
 	return {"ok": true, "count": validated.size(), "total_cost": total_cost, "wear_now": wear_now}
 
 
@@ -1096,10 +1091,7 @@ static func sell(k: Node, slot: int, expected: Dictionary, automatic: bool, harv
 		if k.nook_miles != null:
 			k.nook_miles.record_stat("bells_earned", price)
 		var visiting := k.has_method("is_visiting_home") and bool(k.is_visiting_home())
-		if visiting:
-			if k.get("home_visit") != null:
-				k.home_visit.facts["购物"] = true
-		elif not harvest:
+		if not visiting and not harvest:
 			var qty_suffix := (" ×%d" % sell_qty) if sell_qty > 1 else ""
 			k.villagers.life.record(k, "sell", "卖出%s%s  +%d G" % [k.db.get_item_name(item.id), qty_suffix, price],
 				{"item_id": item.id, "qty": sell_qty, "earned": price, "stock_id": meta.get("stock_id", "")})

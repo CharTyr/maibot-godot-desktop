@@ -430,4 +430,71 @@ describe("Signed homestead rooms", () => {
     await host.send({ t: "set_guest_tier", target_fp: a.fp, tier: "default" });
     expect(h.state.sql.exec("SELECT * FROM harbor_tables").toArray()).toEqual([]);
   });
+
+  it("blocks upward/sibling surface group ops indoors and host_pid groups outdoors", async () => {
+    const h = await setup();
+    const host = await h.join(h.host);
+    const a = await h.join(await generateTestIdentity());
+    const updated = await homeFixture(h.put, {
+      tableHash: h.tableHash,
+      indoorItems: [
+        { uid: "desk" },
+        { uid: "chess", host_uid: "desk" },
+        { uid: "desk_lamp", host_uid: "desk" },
+        { uid: "locked_desk", meta: { locked: true } },
+        { uid: "locked_desk_lamp", host_uid: "locked_desk" },
+        { uid: "gift_desk" },
+        { uid: "gift_vase", host_uid: "gift_desk", meta: { protected: true } },
+        { uid: "gift_sibling", host_uid: "gift_desk" },
+      ],
+      outdoorExtra: {
+        out_locked_tbl: { id: "out_locked_tbl", cx: 32, cz: 45, w: 2, h: 1, def_id: "furn_wooden_table", meta: { locked: true } },
+        out_locked_lamp: { id: "out_locked_lamp", cx: 32, cz: 45, def_id: "furn_desk_lamp", meta: { host_pid: "out_locked_tbl" } },
+        out_gift_tbl: { id: "out_gift_tbl", cx: 34, cz: 45, w: 2, h: 1, def_id: "furn_wooden_table", meta: { protected: true } },
+        out_gift_lamp: { id: "out_gift_lamp", cx: 34, cz: 45, def_id: "furn_desk_lamp", meta: { host_pid: "out_gift_tbl" } },
+        out_game_tbl: { id: "out_game_tbl", cx: 36, cz: 45, w: 2, h: 1, def_id: "furn_wooden_table", meta: {} },
+        out_game_box: { id: "out_game_box", cx: 36, cz: 45, def_id: "furn_desk_lamp", meta: { host_pid: "out_game_tbl" } },
+        out_game_lamp: { id: "out_game_lamp", cx: 36, cz: 45, def_id: "furn_desk_lamp", meta: { host_pid: "out_game_tbl" } },
+      },
+      extraTables: [{ zone: "outdoors", furn_uid: "out_game_box", manifest_hash: h.tableHash }],
+    });
+    await host.send({ t: "home_snapshot", snapshot_manifest_hash: updated.hash });
+    await host.send({ t: "home_table_rules", manifest_hash: h.tableHash, manifest: h.rules });
+    await host.send({ t: "set_guest_tier", target_fp: a.fp, tier: "full" });
+    host.drain(); a.drain();
+
+    // Outdoors: open active tabletop game on out_game_box, then try child/parent ops
+    await a.send({
+      t: "table_open", game_id: "race", play_mode: "rules", source_kind: "furniture",
+      furn_uid: "out_game_box", manifest_hash: h.tableHash, box_version_hash: h.tableHash,
+    });
+    expect(a.drain()).toContainEqual(expect.objectContaining({ t: "table_opened" }));
+    host.drain();
+    for (const [idx, pid] of ["out_locked_lamp", "out_gift_tbl", "out_gift_lamp", "out_game_lamp", "out_game_tbl"].entries()) {
+      for (const action of ["stow", "move", "rotate"]) {
+        h.advance(1000);
+        await a.send(op(`out_${idx}_${action}`, action, { pid, cx: 32, cz: 46 }, "outdoors"));
+        expect(a.drain()[0]).toMatchObject({ ok: false, code: "occupied" });
+        expect(host.drain()).toEqual([]);
+      }
+    }
+
+    // Indoors: open active tabletop game on chess (child of desk), test upward + sibling lookup
+    await a.send({ t: "move", zone: "home:main", cx: 0, cz: 0 });
+    a.drain(); host.drain();
+    await a.send({
+      t: "table_open", game_id: "race", play_mode: "rules", source_kind: "furniture",
+      furn_uid: "chess", manifest_hash: h.tableHash, box_version_hash: h.tableHash,
+    });
+    expect(a.drain()).toContainEqual(expect.objectContaining({ t: "table_opened" }));
+    host.drain();
+    for (const [idx, pid] of ["desk_lamp", "locked_desk_lamp", "gift_sibling", "gift_desk"].entries()) {
+      for (const action of ["stow", "move", "rotate"]) {
+        h.advance(1000);
+        await a.send(op(`in_${idx}_${action}`, action, { pid, cx: 0, cz: 0 }, "home:main"));
+        expect(a.drain()[0]).toMatchObject({ ok: false, code: "occupied" });
+        expect(host.drain()).toEqual([]);
+      }
+    }
+  });
 });

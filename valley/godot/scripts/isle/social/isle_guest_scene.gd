@@ -3,7 +3,8 @@ extends "res://scripts/isle/core/isle_session.gd"
 ## module is registered with the local store, even during rollback or shutdown.
 const Map = preload("res://scripts/isle/world/isle_tile_map.gd")
 const Nav = preload("res://scripts/isle/world/isle_tile_nav.gd")
-const PERSONAL := ["agent_sell_pocket","agent_buy_display","pocket_equip","pocket_unequip","pocket_wear_wetsuit","pocket_wear_garment","pocket_sort","pocket_move_slot","catch_bug","reel_fish","dive_catch","equip_tool_ring","unequip_tool","cabin_trade","cabin_sell_batch","cabin_fitting_checkout","harbor_toggle_block","visit_cabin","enter_water","exit_water","equip_item","equip_tool"]
+const PERSONAL := ["agent_sell_pocket","agent_buy_display","pocket_equip","pocket_unequip","pocket_wear_wetsuit","pocket_wear_garment","pocket_sort","pocket_move_slot","catch_bug","reel_fish","dive_catch","otter_trade","equip_tool_ring","unequip_tool","cabin_trade","cabin_sell_batch","cabin_fitting_checkout","harbor_toggle_block","visit_cabin","enter_water","exit_water","equip_item","equip_tool"]
+const SHOP_FACT_OPS := ["cabin_trade","cabin_sell_batch","cabin_fitting_checkout","agent_sell_pocket","agent_buy_display"]
 const SWAP := ["session","tile_map","tile_nav","home","villagers","clock","town_hall","cafe","trees","rocks_dig","farming","flora_genetics","gyroids","designs","mailbox"]
 var original := {}
 var needs_bind := true
@@ -11,12 +12,18 @@ var placement_patched := false
 var _manifest := {}
 var _hall := {}
 var _blueprints := {}
+var _visit_ref: WeakRef = null
 
 
 func commit_op(actor_id: String, op_name: String, fn: Callable, request_id: String = "", request_args: Dictionary = {}, defer_disk_write: bool = false, touched_modules: PackedStringArray = PackedStringArray()) -> Dictionary:
 	if op_name in PERSONAL and original.has("session") and actor_id in ["player","clover"]:
 		var scoped_id := (world_id + ":" + request_id).sha256_text() if not request_id.is_empty() else ""
-		return original.session.commit_op(actor_id,op_name,fn,scoped_id,request_args,false,touched_modules)
+		var res: Dictionary = original.session.commit_op(actor_id,op_name,fn,scoped_id,request_args,false,touched_modules)
+		if op_name in SHOP_FACT_OPS and bool(res.get("ok",false)) and String(res.get("status","")) != "rolled_back" and not bool(res.get("rolled_back",false)) and original.session._tx_depth == 0:
+			var visit_obj = _visit_ref.get_ref() if _visit_ref != null else null
+			if visit_obj != null:
+				visit_obj.facts["购物"] = true
+		return res
 	return {"ok":false,"status":"rejected","reason":"ephemeral_scene_read_only"}
 
 
@@ -48,11 +55,16 @@ func install(k, data: Dictionary) -> bool:
 		for key in SWAP.slice(3):
 			k.set(key,original[key].get_script().new())
 		k.tile_nav = Nav.new()
+		_visit_ref = weakref(k.home_visit) if k.get("home_visit") != null else null
+		if k.diving != null:
+			k.diving.reset_runtime()
 		k._clear_outdoor_critter_runtime()
 		k._stand_up_if_seated(true)
 		if k.player_controller != null:
 			k.player_controller.cancel_click_walk(true)
 	if needs_bind:
+		if k.diving != null:
+			k.diving.reset_runtime()
 		k.tile_map = tm
 		k.tile_nav.setup(tm)
 		k.trees.setup(k.db,tm,k.pockets,k.wallet,k.stamina,k.nook_miles)
@@ -132,10 +144,13 @@ func install(k, data: Dictionary) -> bool:
 func restore(k) -> void:
 	if original.is_empty():
 		return
+	if k.diving != null:
+		k.diving.reset_runtime()
 	for key in original:
 		k.set(key,original[key])
 	k.tile_map.write_fence = false
 	original.clear()
+	_visit_ref = null
 	_manifest = {}
 	_blueprints = {}
 	_hall = {}
@@ -188,6 +203,15 @@ static func bind_scene(k, visiting: bool, arrive: bool) -> void:
 	k._refresh_fauna_and_water_anchors(acre)
 	if arrive:
 		k.teleport_player_to_cell(cell)
+	if not visiting and k.diving != null:
+		if not tm.is_lake() and k.sea_field != null:
+			var anchor: Vector3 = k.player_actor.current_anchor_pos if k.player_actor != null else Vector3.ZERO
+			k.diving.restore_otter_if_pending(k.clock.get_current_day_key(), k.clock.high_water_day_key, k.sea_field, anchor)
+		else:
+			k.diving.otter_visible = false
+			k.diving.otter_active_pos = Vector3.ZERO
+		if k.world_props != null:
+			k.world_props.sync_m5_world_effects(k.diving, k.designs)
 	k._apply_season_visuals()
 	k._sync_world_visual_hooks()
 	k._trigger_critter_refresh(true)

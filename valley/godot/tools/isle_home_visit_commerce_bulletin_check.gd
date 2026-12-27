@@ -151,7 +151,34 @@ func _check_visitor_cabin_facts_and_ledger_isolation(k: IsleKernel) -> void:
 	_assert(bool(k.home_visit.facts.get("购物", false)), "visitor sell_pocket marks home_visit.facts['购物']")
 	_assert(k.villagers.life.entries.is_empty(), "visitor sell_pocket does not pollute temp k.villagers.life", k.villagers.life.entries)
 
-	# 2. Buying garment from mannequin/stand in cabin:clothes marks facts["购物"] without polluting temp k.villagers.life
+	# 1b. P2-7 rollback guard: forced commit_op rollback MUST NOT leak home_visit.facts["购物"] for any of the 4 trade paths!
+	var orig_session := k.home_visit.scene.original.session as IsleSession
+	var fail_guard := _FailValidator.new()
+	orig_session.register_module("_test_fail_guard", fail_guard)
+	k.pockets.add_item("fruit_apple", 2)
+	var rb_slot := -1
+	for si in range(k.pockets.slots.size()):
+		if String(k.pockets.get_slot(si).get("id", "")) == "fruit_apple":
+			rb_slot = si
+			break
+	_assert(rb_slot >= 0, "seeded apple for rollback test")
+	var rb_item := k.pockets.get_slot(rb_slot)
+	var rb_bells_before := k.wallet.pocket_bells + k.wallet.abd_bells
+	var rb_qty_before := k.pockets.count_item("fruit_apple")
+
+	# Single sell via CabinUi.trade under forced rollback
+	k.home_visit.facts.clear()
+	k.CabinUi.trade(k, {"slot": rb_slot, "item": rb_item, "id": "fruit_apple", "price": k.Cabin.sell_quote(k, rb_item)})
+	_assert(not k.home_visit.facts.has("购物"), "single sell rollback never leaks facts['购物']", k.home_visit.facts)
+	_assert(k.wallet.pocket_bells + k.wallet.abd_bells == rb_bells_before and k.pockets.count_item("fruit_apple") == rb_qty_before, "single sell rolled back bells and pockets")
+
+	# Batch sell via CabinUi.sell_batch under forced rollback
+	k.home_visit.facts.clear()
+	k.CabinUi.sell_batch(k, [{"slot": rb_slot, "item": rb_item, "qty": 1}])
+	_assert(not k.home_visit.facts.has("购物"), "batch sell rollback never leaks facts['购物']", k.home_visit.facts)
+	_assert(k.wallet.pocket_bells + k.wallet.abd_bells == rb_bells_before and k.pockets.count_item("fruit_apple") == rb_qty_before, "batch sell rolled back bells and pockets")
+
+	# 2. Switch to cabin:clothes; test rollback on mannequin buy & fitting room checkout, then verify committed writes!
 	k.interior_stage.switch_room("clothes")
 	_assert(k.multiplayer_zone() == "cabin:clothes", "visitor switched to cabin:clothes")
 	var vc := k.villagers.cabin
@@ -175,22 +202,41 @@ func _check_visitor_cabin_facts_and_ledger_isolation(k: IsleKernel) -> void:
 		if not g1.is_empty() and not g2.is_empty():
 			break
 	_assert(not g1.is_empty() and not g2.is_empty(), "found two unowned garments in visited cabin:clothes")
+
+	# Mannequin buy via CabinUi.trade under forced rollback
 	k.home_visit.facts.clear()
-	var buy_g1: Dictionary = k.session.commit_op("player", "cabin_trade", func() -> Dictionary:
-		return vc.buy_wearable_to_closet(k, g1, String(vc.stock[g1]), d1, false)
-	)
-	_assert(bool(buy_g1.get("ok", false)) and k.closet.owns(g1, d1), "visitor buys mannequin garment into own closet", buy_g1)
-	_assert(bool(k.home_visit.facts.get("购物", false)), "visitor mannequin buy marks home_visit.facts['购物']")
+	k.CabinUi.trade(k, {"id": g1, "uid": String(vc.stock[g1]), "dye": d1, "wear_now": false})
+	_assert(not k.home_visit.facts.has("购物"), "mannequin buy rollback never leaks facts['购物']", k.home_visit.facts)
+	_assert(not k.closet.owns(g1, d1) and k.wallet.pocket_bells + k.wallet.abd_bells == rb_bells_before, "mannequin buy rolled back closet and bells")
+
+	# Fitting room checkout via CabinUi.checkout_fitting_room under forced rollback
+	k.home_visit.facts.clear()
+	var rb_fit := k.CabinUi.checkout_fitting_room(k, [{"id": g2, "dye": d2}], {}, {}, false)
+	_assert(not bool(rb_fit.get("ok", false)) and String(rb_fit.get("status", "")) == "rolled_back", "fitting room checkout rolled back under guard", rb_fit)
+	_assert(not k.home_visit.facts.has("购物"), "fitting room rollback never leaks facts['购物']", k.home_visit.facts)
+	_assert(not k.closet.owns(g2, d2) and k.wallet.pocket_bells + k.wallet.abd_bells == rb_bells_before, "fitting room rolled back closet and bells")
+
+	# Disarm forced rollback and verify committed mannequin buy, fitting room checkout, and batch sell mark facts["购物"]!
+	fail_guard.should_fail = false
+	orig_session._modules.erase("_test_fail_guard")
+	orig_session._module_order.erase("_test_fail_guard")
+
+	k.home_visit.facts.clear()
+	k.CabinUi.trade(k, {"id": g1, "uid": String(vc.stock[g1]), "dye": d1, "wear_now": false})
+	_assert(k.closet.owns(g1, d1), "visitor buys mannequin garment into own closet via CabinUi.trade")
+	_assert(bool(k.home_visit.facts.get("购物", false)), "committed mannequin buy marks home_visit.facts['购物']")
 	_assert(k.villagers.life.entries.is_empty(), "visitor mannequin buy does not pollute temp k.villagers.life", k.villagers.life.entries)
 
-	# 3. Buying garment via fitting room cart marks facts["购物"] without polluting temp k.villagers.life
 	k.home_visit.facts.clear()
-	var buy_g2: Dictionary = k.session.commit_op("player", "cabin_fitting_checkout", func() -> Dictionary:
-		return vc.buy_fitting_room_cart(k, [{"id": g2, "dye": d2}], {}, {}, false)
-	)
+	var buy_g2 := k.CabinUi.checkout_fitting_room(k, [{"id": g2, "dye": d2}], {}, {}, false)
 	_assert(bool(buy_g2.get("ok", false)) and k.closet.owns(g2, d2), "visitor fitting room checkout grants garment into own closet", buy_g2)
-	_assert(bool(k.home_visit.facts.get("购物", false)), "visitor fitting room checkout marks home_visit.facts['购物']")
+	_assert(bool(k.home_visit.facts.get("购物", false)), "committed fitting room checkout marks home_visit.facts['购物']")
 	_assert(k.villagers.life.entries.is_empty(), "visitor fitting room checkout does not pollute temp k.villagers.life", k.villagers.life.entries)
+
+	k.interior_stage.switch_room("main")
+	k.home_visit.facts.clear()
+	k.CabinUi.sell_batch(k, [{"slot": rb_slot, "item": k.pockets.get_slot(rb_slot), "qty": 1}])
+	_assert(bool(k.home_visit.facts.get("购物", false)), "committed batch sell marks home_visit.facts['购物']")
 
 	# Restore home scene and verify host still sees all 3 tabs on home island
 	k.exit_interior()
@@ -201,3 +247,16 @@ func _check_visitor_cabin_facts_and_ledger_isolation(k: IsleKernel) -> void:
 	k.CabinUi.list_items(k, true)
 	_assert(ledger.is_open and ledger.get_visible_tab_ids() == ["sell", "catalog", "ledger"] and ledger._tab_rects.size() == 3, "host home island ledger retains all 3 tabs", ledger.get_visible_tab_ids())
 	ledger.close_modal()
+
+
+class _FailValidator extends RefCounted:
+	var should_fail := true
+	func export_state() -> Dictionary:
+		return {}
+	func import_state(_d: Dictionary) -> void:
+		pass
+	func validate_state() -> Array[String]:
+		var errs: Array[String] = []
+		if should_fail:
+			errs.append("forced_test_rollback")
+		return errs

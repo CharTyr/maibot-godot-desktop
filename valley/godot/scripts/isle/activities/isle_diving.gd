@@ -192,6 +192,13 @@ static func parse_spawn_id(spawn_id: String) -> Dictionary:
 	return {"ok": true, "dk": dk, "hour": hr, "serial": ser}
 
 
+static func caught_key(canon_id: String, scope_prefix: String = "") -> String:
+	var clean_scope := scope_prefix.strip_edges()
+	if clean_scope.is_empty():
+		return canon_id
+	return "%s:%s" % [clean_scope, canon_id]
+
+
 func refresh_nearby_spawns(
 	player_cell: Vector2i,
 	sea_field: IsleSeaFieldScript,
@@ -201,7 +208,8 @@ func refresh_nearby_spawns(
 	hemisphere: String,
 	month: int,
 	hour: int,
-	keep_cell: Vector2i = Vector2i(-1, -1)
+	keep_cell: Vector2i = Vector2i(-1, -1),
+	caught_scope: String = ""
 ) -> void:
 	if sea_field == null or sea_field.tile_map == null or db == null:
 		return
@@ -216,7 +224,7 @@ func refresh_nearby_spawns(
 		var sc: Vector2i = sd.get("cell", Vector2i(-99, -99)) as Vector2i
 		var far_p := Vector2(sc - player_cell).length() > 18.0
 		var far_c := (keep_cell.x < 0) or (Vector2(sc - keep_cell).length() > 18.0)
-		if not String(sid).begins_with(prefix) or caught.has(String(sid)) or (far_p and far_c):
+		if not String(sid).begins_with(prefix) or caught.has(caught_key(String(sid), caught_scope)) or (far_p and far_c):
 			active_spawns.erase(sid)
 	if active_spawns.size() >= MAX_ACTIVE_SHADOWS:
 		return
@@ -253,7 +261,7 @@ func refresh_nearby_spawns(
 		for probe in range(MAX_SERIAL_PER_HOUR):
 			var cand_ser := (_next_serial + probe) % MAX_SERIAL_PER_HOUR
 			var cand_sid := "%d:%d:%d" % [gate_dk, hour, cand_ser]
-			if not caught.has(cand_sid) and not active_spawns.has(cand_sid):
+			if not caught.has(caught_key(cand_sid, caught_scope)) and not active_spawns.has(cand_sid):
 				ser = cand_ser
 				sid = cand_sid
 				_next_serial = (cand_ser + 1) % MAX_SERIAL_PER_HOUR
@@ -430,10 +438,14 @@ func resolve_dive_catch(
 	date_str: String,
 	player_pos: Vector3 = Vector3.ZERO,
 	sea_field: IsleSeaFieldScript = null,
-	cur_hour: int = -1
+	cur_hour: int = -1,
+	personal_cur_dk: int = -1,
+	personal_hw_dk: int = -1,
+	caught_scope: String = ""
 ) -> Dictionary:
 	## Server-authoritative dive catch op (Opus §2 + Astra M5 v1 hardened):
-	## - Requires `is_diving_now`, `cur_dk == hw_dk`, valid canonical `spawn_id`, active live spawn in `active_spawns`,
+	## - Separates ecological spawn day (`spawn_dk`) from guest's persistent personal settlement day (`personal_dk`).
+	## - Requires `is_diving_now`, non-rolled-back clocks, valid canonical `spawn_id`, active live spawn in `active_spawns`,
 	##   current hour match, proximity <= 1.65m, not already in `caught`, and exact-metadata pocket room!
 	## - Re-derives species deterministically from canonical `spawn_id` (client cannot spoof species!).
 	## - Natural Pearl uses `{}` metadata (stacks cleanly!) and is NEVER written to Critterpedia;
@@ -442,22 +454,28 @@ func resolve_dive_catch(
 		return {"ok": false, "reason": "not_diving"}
 	if cur_dk < hw_dk:
 		return {"ok": false, "reason": "clock_rolled_back"}
+	var p_cur_dk := personal_cur_dk if personal_cur_dk >= 0 else cur_dk
+	var p_hw_dk := personal_hw_dk if personal_hw_dk >= 0 else hw_dk
+	if p_cur_dk < p_hw_dk:
+		return {"ok": false, "reason": "clock_rolled_back"}
 	var parsed := parse_spawn_id(spawn_id)
 	if not bool(parsed.get("ok", false)):
 		return {"ok": false, "reason": "invalid_spawn_id"}
-	var gate_dk := maxi(cur_dk, hw_dk)
+	var spawn_dk := maxi(cur_dk, hw_dk)
+	var personal_dk := maxi(p_cur_dk, p_hw_dk)
 	var sp_dk := int(parsed["dk"])
 	var sp_hr := int(parsed["hour"])
 	var sp_ser := int(parsed["serial"])
-	if sp_dk != gate_dk:
+	if sp_dk != spawn_dk:
 		return {"ok": false, "reason": "stale_spawn_day"}
 	if cur_hour >= 0 and sp_hr != cur_hour:
 		return {"ok": false, "reason": "stale_spawn_hour"}
-	if day_key < gate_dk:
-		day_key = gate_dk
+	if day_key < personal_dk:
+		day_key = personal_dk
 		caught.clear()
 	var canon_id := "%d:%d:%d" % [sp_dk, sp_hr, sp_ser]
-	if caught.has(canon_id) or caught.size() >= MAX_CAUGHT_PER_DAY:
+	var caught_id := caught_key(canon_id, caught_scope)
+	if caught.has(caught_id) or caught.size() >= MAX_CAUGHT_PER_DAY:
 		return {"ok": false, "reason": "already_caught"}
 	if not active_spawns.has(canon_id):
 		return {"ok": false, "reason": "spawn_not_active"}
@@ -468,7 +486,7 @@ func resolve_dive_catch(
 	if pockets == null or db == null:
 		return {"ok": false, "reason": "missing_dep"}
 
-	var spec := derive_spawn_spec(world_seed, gate_dk, sp_hr, sp_ser, db, hemisphere, month)
+	var spec := derive_spawn_spec(world_seed, spawn_dk, sp_hr, sp_ser, db, hemisphere, month)
 	if spec.is_empty():
 		return {"ok": false, "reason": "no_species"}
 	var iid := String(spec["item_id"])
@@ -480,9 +498,9 @@ func resolve_dive_catch(
 	if not bool(add_res.get("ok", false)):
 		return add_res
 
-	if day_key < gate_dk:
-		day_key = gate_dk
-	caught.append(canon_id)
+	if day_key < personal_dk:
+		day_key = personal_dk
+	caught.append(caught_id)
 	active_spawns.erase(canon_id)
 
 	var is_new := false
@@ -494,15 +512,16 @@ func resolve_dive_catch(
 
 	# Daily first Scallop summons offshore sea otter `otter_langzhe` strictly in open swimmable water!
 	var summoned_otter := false
-	if iid == "sea_scallop" and otter_spawn_dk < gate_dk and otter_traded_dk < gate_dk:
-		otter_spawn_dk = gate_dk
+	if iid == "sea_scallop" and otter_spawn_dk < personal_dk and otter_traded_dk < personal_dk:
+		otter_spawn_dk = personal_dk
 		otter_visible = false
-		restore_otter_if_pending(cur_dk, hw_dk, sea_field, player_pos)
+		restore_otter_if_pending(p_cur_dk, p_hw_dk, sea_field, player_pos)
 		summoned_otter = true
 
 	return {
 		"ok": true,
 		"spawn_id": canon_id,
+		"caught_key": caught_id,
 		"item_id": iid,
 		"name": String(spec["name"]),
 		"is_pearl": is_pearl,

@@ -74,31 +74,308 @@ func check(k: IsleKernel) -> void:
 	var tree_kind_after := String((k.tile_map.placements[tree.id] as Dictionary).get("kind", ""))
 	_assert(tree_kind_after != "stump" and tree_kind_after == tree_kind_before, "4 iron axe chops never fell host tree", tree_kind_after)
 
-	# Reset host mode before VISIT_HOME island vs lake diving regression
+	# P1-2 & P1-3: Harbor gift & bidirectional surface group protection (indoor + outdoor)
+	_check_harbor_gift_and_surface_group_protection(k)
+
+	# Reset host mode before VISIT_HOME outdoor co-decor UI & diving regressions
 	k.home_visit.mode = ""
 	k.home_visit.ready = false
 	k.session.hosting_home = false
 	k.home_visit.facts.clear()
+	_check_visit_home_outdoor_co_decor_ui(k)
 	_check_visit_home_diving(k)
+
+
+func _find_open_grass_patch(tm: IsleTileMapScript, w: int, h: int) -> Vector2i:
+	for cz in range(18, 78):
+		for cx in range(18, 92):
+			var ok := true
+			for dz in range(h):
+				for dx in range(w):
+					var tx := cx + dx
+					var tz := cz + dz
+					if not tm.can_place_footprint(tx, tz, 1, 1, true, false, "", true):
+						ok = false
+						break
+					if tm.get_height(tx, tz) != tm.get_height(cx, cz):
+						ok = false
+						break
+				if not ok:
+					break
+			if ok:
+				return Vector2i(cx, cz)
+	return Vector2i(-1, -1)
+
+
+func _check_harbor_gift_and_surface_group_protection(k: IsleKernel) -> void:
+	host(k, "full", "home:main")
+	var items: Array = k.home.rooms.main.items
+	var saved_items := items.duplicate(true)
+	items.clear()
+	var gift_meta := {"harbor_gift": true, "gift_from_fp": GUEST, "sell_price_override": 0}
+	items.append({"id": "furn_wooden_table", "uid": "desk_lock", "x2": -6, "z2": -4, "rot": 0, "meta": {"locked": true}})
+	items.append({"id": "furn_desk_lamp", "uid": "lamp_on_locked", "x2": -5, "z2": -3, "rot": 0, "meta": {}})
+	items.append({"id": "furn_wooden_table", "uid": "desk_dine", "x2": 2, "z2": -4, "rot": 0, "meta": {}})
+	items.append({"id": "furn_tea_set", "uid": "dish_active", "x2": 2, "z2": -4, "rot": 0, "meta": {"dining_active": true}})
+	items.append({"id": "furn_desk_lamp", "uid": "lamp_on_dine", "x2": 4, "z2": -3, "rot": 0, "meta": {}})
+	items.append({"id": "furn_wooden_table", "uid": "desk_gift", "x2": -6, "z2": 1, "rot": 0, "meta": gift_meta.duplicate(true)})
+	items.append({"id": "furn_desk_lamp", "uid": "lamp_on_gift", "x2": -5, "z2": 2, "rot": 0, "meta": {}})
+	items.append({"id": "furn_wooden_table", "uid": "desk_free", "x2": 2, "z2": 1, "rot": 0, "meta": {}})
+	items.append({"id": "furn_desk_lamp", "uid": "lamp_free", "x2": 3, "z2": 2, "rot": 0, "meta": {}})
+	items.append({"id": "furn_wooden_chair", "uid": "chair_gift", "x2": -1, "z2": 1, "rot": 0, "meta": gift_meta.duplicate(true)})
+	var before_in := items.duplicate(true)
+
+	# 1. Indoor harbor gift furniture & children on locked/dining_active/gift tables reject move/rotate/stow
+	for target_uid in ["chair_gift", "desk_gift", "lamp_on_locked", "lamp_on_dine", "lamp_on_gift"]:
+		var item_d := k.home.find_room_item("main", target_uid)
+		var rx := float(item_d.x2) * 0.5
+		var rz := float(item_d.z2) * 0.5
+		for action in ["move", "rotate", "stow"]:
+			var res := k.home_visit.ops._indoor({"zone": "home:main", "cx": rx, "cz": rz, "op": action, "args": {"pid": target_uid, "cx": rx, "cz": rz + 0.5, "rot": 0}})
+			_assert(not bool(res.get("ok", false)) and String(res.get("reason", "")) == "protected" and items == before_in, "indoor %s rejects %s" % [target_uid, action], res)
+
+	# 2. Indoor place onto locked / dining_active / gift table rejected with zero state change
+	for dest in [
+		{"name": "desk_lock", "x2": -4, "z2": -3},
+		{"name": "desk_dine", "x2": 5, "z2": -3},
+		{"name": "desk_gift", "x2": -4, "z2": 2},
+	]:
+		var px := float(dest.x2) * 0.5
+		var pz := float(dest.z2) * 0.5
+		var pr := k.home_visit.ops._indoor({"zone": "home:main", "cx": px, "cz": pz, "op": "place", "args": {"item_id": "furn_ceramic_vase", "cx": px, "cz": pz, "rot": 0}})
+		_assert(not bool(pr.get("ok", false)) and String(pr.get("reason", "")) == "protected" and items == before_in, "indoor place onto %s rejected" % dest.name, pr)
+
+	# 3. Indoor move of unlocked child lamp_free onto locked / dining_active / gift table rejected
+	for dest in [
+		{"name": "desk_lock", "x2": -4, "z2": -3},
+		{"name": "desk_dine", "x2": 5, "z2": -3},
+		{"name": "desk_gift", "x2": -4, "z2": 2},
+	]:
+		var px := float(dest.x2) * 0.5
+		var pz := float(dest.z2) * 0.5
+		var mr := k.home_visit.ops._indoor({"zone": "home:main", "cx": 1.5, "cz": 1.0, "op": "move", "args": {"pid": "lamp_free", "cx": px, "cz": pz, "rot": 0}})
+		_assert(not bool(mr.get("ok", false)) and items == before_in, "indoor move lamp_free onto %s rejected" % dest.name, mr)
+
+	# 4. Positive control: placing unlocked vase onto unlocked desk_free succeeds
+	var ok_pl := k.home_visit.ops._indoor({"zone": "home:main", "cx": 2.0, "cz": 1.0, "op": "place", "args": {"item_id": "furn_ceramic_vase", "cx": 2.0, "cz": 1.0, "rot": 0}})
+	_assert(bool(ok_pl.get("ok", false)), "indoor place onto unlocked desk_free succeeds", ok_pl)
+	items.assign(saved_items)
+
+	# 5. Outdoor harbor gift & multi-cell table group checks (upward, sibling, non-anchor destination)
+	host(k, "full", "outdoors")
+	var patch := _find_open_grass_patch(k.tile_map, 9, 5)
+	_assert(patch.x >= 0, "found open outdoor grass patch for gift/surface group checks")
+	if patch.x < 0:
+		return
+	var bx := patch.x
+	var bz := patch.y
+	var created_pids: Array[String] = []
+	var add_p := func(entry: Dictionary) -> void:
+		k.tile_map.placements[String(entry.id)] = entry
+		created_pids.append(String(entry.id))
+	add_p.call({"id": "out_gift_chair", "kind": "furniture", "item_id": "furn_wooden_chair", "cx": bx, "cz": bz, "w": 1, "h": 1, "rot": 0, "blocking": true, "meta": gift_meta.duplicate(true)})
+	add_p.call({"id": "out_tbl_locked", "kind": "furniture", "item_id": "furn_dining_table", "cx": bx + 2, "cz": bz, "w": 3, "h": 2, "rot": 0, "blocking": true, "meta": {"locked": true}})
+	add_p.call({"id": "out_lamp_locked", "kind": "furniture", "item_id": "furn_desk_lamp", "cx": bx + 2, "cz": bz, "w": 1, "h": 1, "rot": 0, "blocking": false, "meta": {"host_pid": "out_tbl_locked", "surface_slot": 0, "local_offset": [-0.425, 1.56, -0.345]}})
+	add_p.call({"id": "out_tbl_gift_child", "kind": "furniture", "item_id": "furn_dining_table", "cx": bx + 2, "cz": bz + 2, "w": 3, "h": 2, "rot": 0, "blocking": true, "meta": {}})
+	add_p.call({"id": "out_lamp_gift", "kind": "furniture", "item_id": "furn_desk_lamp", "cx": bx + 2, "cz": bz + 2, "w": 1, "h": 1, "rot": 0, "blocking": false, "meta": {"host_pid": "out_tbl_gift_child", "surface_slot": 0, "local_offset": [-0.425, 1.56, -0.345], "harbor_gift": true, "sell_price_override": 0}})
+	add_p.call({"id": "out_lamp_sibling", "kind": "furniture", "item_id": "furn_desk_lamp", "cx": bx + 2, "cz": bz + 2, "w": 1, "h": 1, "rot": 0, "blocking": false, "meta": {"host_pid": "out_tbl_gift_child", "surface_slot": 1, "local_offset": [0.425, 1.56, -0.345]}})
+	add_p.call({"id": "out_tbl_free", "kind": "furniture", "item_id": "furn_wooden_table", "cx": bx + 6, "cz": bz, "w": 2, "h": 2, "rot": 0, "blocking": true, "meta": {}})
+	add_p.call({"id": "out_lamp_free", "kind": "furniture", "item_id": "furn_desk_lamp", "cx": bx + 6, "cz": bz, "w": 1, "h": 1, "rot": 0, "blocking": false, "meta": {"host_pid": "out_tbl_free", "surface_slot": 0, "local_offset": [0.0, 1.07, 0.0]}})
+	k.tile_map.rebuild_placement_indices()
+
+	for target_pid in ["out_gift_chair", "out_lamp_locked", "out_lamp_gift", "out_lamp_sibling"]:
+		var tp: Dictionary = k.tile_map.placements[target_pid]
+		for action in ["move", "rotate", "stow"]:
+			var req_id := "og_%s_%s" % [target_pid, action]
+			var out_ack := k.home_visit.ops.authorize({"t": "home_op_req", "op": action, "zone": "outdoors", "guest_fp": GUEST, "req_id": req_id, "cx": tp.cx, "cz": tp.cz, "args": {"pid": target_pid, "cx": bx, "cz": bz + 4, "rot": 1}})
+			_assert(not bool(out_ack.get("ok", false)) and k.tile_map.placements.has(target_pid), "outdoor %s rejects %s" % [target_pid, action], out_ack)
+
+	# Outdoor place onto NON-ANCHOR cells of multi-cell locked table and table with gift child -> rejected!
+	for dest in [
+		{"name": "out_tbl_locked_non_anchor", "cx": bx + 4, "cz": bz + 1},
+		{"name": "out_tbl_gift_child_non_anchor", "cx": bx + 4, "cz": bz + 3},
+	]:
+		var pl_ack := k.home_visit.ops.authorize({"t": "home_op_req", "op": "place", "zone": "outdoors", "guest_fp": GUEST, "req_id": "pl_" + dest.name, "cx": dest.cx, "cz": dest.cz, "args": {"item_id": "furn_ceramic_vase", "cx": dest.cx, "cz": dest.cz, "rot": 0}})
+		_assert(not bool(pl_ack.get("ok", false)) and String(pl_ack.get("code", "")) == "surface_locked", "outdoor place onto %s rejected" % dest.name, pl_ack)
+		var mv_ack := k.home_visit.ops.authorize({"t": "home_op_req", "op": "move", "zone": "outdoors", "guest_fp": GUEST, "req_id": "mv_" + dest.name, "cx": bx + 5, "cz": bz + 1, "args": {"pid": "out_lamp_free", "cx": dest.cx, "cz": dest.cz, "rot": 0}})
+		_assert(not bool(mv_ack.get("ok", false)), "outdoor move lamp_free onto %s rejected" % dest.name, mv_ack)
+
+	for pid_c in created_pids:
+		k.tile_map.placements.erase(pid_c)
+	k.tile_map.rebuild_placement_indices()
+
+
+func _check_visit_home_outdoor_co_decor_ui(k: IsleKernel) -> void:
+	var orig_map := k.tile_map
+	var patch := _find_open_grass_patch(orig_map, 8, 5)
+	_assert(patch.x >= 0, "found open grass patch for outdoor co-decor UI check")
+	if patch.x < 0:
+		return
+	var bx := patch.x
+	var bz := patch.y
+	var gift_meta := {"harbor_gift": true, "gift_from_fp": GUEST, "sell_price_override": 0}
+	var seeded := ["co_chair", "co_gift_chair", "co_locked_tbl"]
+	orig_map.placements["co_chair"] = {"id": "co_chair", "kind": "furniture", "item_id": "furn_wooden_chair", "cx": bx + 1, "cz": bz + 1, "w": 1, "h": 1, "rot": 0, "blocking": true, "meta": {}}
+	orig_map.placements["co_gift_chair"] = {"id": "co_gift_chair", "kind": "furniture", "item_id": "furn_wooden_chair", "cx": bx + 3, "cz": bz + 1, "w": 1, "h": 1, "rot": 0, "blocking": true, "meta": gift_meta}
+	orig_map.placements["co_locked_tbl"] = {"id": "co_locked_tbl", "kind": "furniture", "item_id": "furn_wooden_table", "cx": bx + 5, "cz": bz + 1, "w": 2, "h": 2, "rot": 0, "blocking": true, "meta": {"locked": true}}
+	orig_map.rebuild_placement_indices()
+	var pkt := Snapshot.pack(k)
+	var view := Snapshot.decode(pkt.manifest, pkt.blobs)
+	for spid in seeded:
+		orig_map.placements.erase(spid)
+	orig_map.rebuild_placement_indices()
+	_assert(not view.is_empty(), "co-decor UI snapshot decoded")
+	if view.is_empty():
+		return
+
+	k.home_visit.mode = "VISIT_HOME"
+	k.home_visit.ready = true
+	k.home_visit.host_online = true
+	k.home_visit.tier = "full"
+	k.home_visit.host_fp = "hb_host_codecor01"
+	var orig_net := k.harbor_net
+	var mock_net := _OnlineNetProbe.new()
+	mock_net.current_room_id = "home-CODECOR"
+	mock_net.record_sent_for_test = true
+	k._harbor_net = mock_net
+	_assert(k.home_visit.scene.install(k, view), "install guest view for co-decor UI")
+	Guest.bind_scene(k, true, false)
+	k.teleport_player_to_cell(Vector2i(bx, bz + 1))
+	_assert(k.tile_map.write_fence and orig_map.write_fence, "both temp and main maps remain write_fenced during VISIT_HOME")
+
+	# 1. Context menu offers move/stow for unlocked soft furniture, hides for harbor-gift & locked table
+	var ok_acts := k._build_outdoor_placement_actions(k.tile_map, k.tile_map.placements["co_chair"], Vector2i(bx + 1, bz + 1), false, Vector3.ZERO, true)
+	var ok_kinds := ok_acts.map(func(a): return String(a.get("kind", "")))
+	_assert(ok_kinds.has("outdoor_decor_edit") and ok_kinds.has("outdoor_pickup_furniture"), "full-tier guest context menu includes move & stow for unlocked soft chair", ok_kinds)
+	for blocked_pid in ["co_gift_chair", "co_locked_tbl"]:
+		var bp_d: Dictionary = k.tile_map.placements[blocked_pid]
+		var blk_acts := k._build_outdoor_placement_actions(k.tile_map, bp_d, Vector2i(bp_d.cx, bp_d.cz), false, Vector3.ZERO, true)
+		var blk_kinds := blk_acts.map(func(a): return String(a.get("kind", "")))
+		_assert(not blk_kinds.has("outdoor_decor_edit") and not blk_kinds.has("outdoor_pickup_furniture"), "protected %s hides guest move & stow" % blocked_pid, blk_kinds)
+
+	# 2. Clicking outdoor_decor_edit opens IsleOutdoorDecorUi and previews cleanly despite write_fence == true
+	var temp_before_sig := JSON.stringify(k.tile_map.placements)
+	k._execute_world_action({"kind": "outdoor_decor_edit", "pid": "co_chair", "immediate": true})
+	var odu = k.ui_root.outdoor_decor_ui
+	_assert(odu.is_open and odu._mode == "edit" and odu._edit_pid == "co_chair", "full-tier outdoor_decor_edit opens IsleOutdoorDecorUi in edit mode", [odu.is_open, odu._mode, odu._edit_pid])
+	var near_val: Dictionary = odu._validate_cell(Vector2i(bx + 1, bz + 2), 0)
+	_assert(bool(near_val.get("ok", false)), "guest co-decor _validate_cell allows nearby cell with write_fence intact", near_val)
+	var far_val: Dictionary = odu._validate_cell(Vector2i(bx + 6, bz + 4), 0)
+	_assert(not bool(far_val.get("ok", false)) and String(far_val.get("reason", "")) == "too_far", "guest co-decor _validate_cell enforces <= 3.5 tile range", far_val)
+
+	# 3. Committing move routes via home_visit.ops.request("move"), restores hidden edit prop, and never writes temp map locally
+	odu._cand_cell = Vector2i(bx + 1, bz + 2)
+	odu._rot_deg = 90
+	k.harbor_net.sent_frames_log.clear()
+	odu._try_commit()
+	var move_sent: Array = k.harbor_net.sent_frames_log.filter(func(f): return f.get("t") == "home_op_req" and f.get("op") == "move")
+	_assert(move_sent.size() == 1 and move_sent[0].zone == "outdoors" and move_sent[0].args.pid == "co_chair" and int(move_sent[0].args.cx) == bx + 1 and int(move_sent[0].args.cz) == bz + 2 and int(move_sent[0].args.rot) == 1, "outdoor move sent home_op_req to host", move_sent)
+	_assert(String(k.world_props.hidden_edit_pid) == "", "outdoor move restores hidden edit prop immediately", k.world_props.hidden_edit_pid)
+	_assert(JSON.stringify(k.tile_map.placements) == temp_before_sig and k.tile_map.write_fence and orig_map.write_fence, "outdoor move does not mutate temp map locally and keeps write_fence intact")
+	odu.close_mode()
+
+	# 4. Pocket place_3d: blocks harbor gift, opens outdoor_decor_ui for eligible soft lamp, blocks locked table snap, commits place with escrow + refund
+	k.pockets.slots.fill({})
+	k.pockets.equipped_slot = -1
+	k.pockets.add_item("furn_desk_lamp", 1)
+	k.pockets.add_item("furn_camp_stool", 1, -1, "", gift_meta)
+	var lamp_slot := 0
+	var gift_slot := 1
+	k._on_pocket_action("place_3d", gift_slot, {})
+	_assert(not odu.is_open, "pocket place_3d rejects harbor-gift furniture in VISIT_HOME")
+	k._on_pocket_action("place_3d", lamp_slot, {})
+	_assert(odu.is_open and odu._mode == "place" and odu._item_id == "furn_desk_lamp", "pocket place_3d opens outdoor_decor_ui for eligible soft furniture")
+	var snap_locked_val: Dictionary = odu._validate_cell(Vector2i(bx + 5, bz + 1), 0)
+	_assert(not bool(snap_locked_val.get("ok", false)), "guest co-decor preview rejects snapping onto locked/far table", snap_locked_val)
+	# Move closer to co_locked_tbl so distance <= 3.5 and verify explicit surface_locked check!
+	k.teleport_player_to_cell(Vector2i(bx + 4, bz + 1))
+	var snap_locked_near: Dictionary = odu._validate_cell(Vector2i(bx + 5, bz + 1), 0)
+	_assert(not bool(snap_locked_near.get("ok", false)) and String(snap_locked_near.get("reason", "")) == "surface_locked", "guest co-decor preview blocks snapping onto locked carrying table", snap_locked_near)
+	k.teleport_player_to_cell(Vector2i(bx, bz + 1))
+	odu._cand_cell = Vector2i(bx, bz + 2)
+	odu._rot_deg = 0
+	k.harbor_net.sent_frames_log.clear()
+	k.nook_miles.home_pending.clear()
+	odu._try_commit()
+	var place_sent: Array = k.harbor_net.sent_frames_log.filter(func(f): return f.get("t") == "home_op_req" and f.get("op") == "place")
+	_assert(place_sent.size() == 1 and place_sent[0].zone == "outdoors" and place_sent[0].args.item_id == "furn_desk_lamp", "outdoor place sent home_op_req to host", place_sent)
+	_assert(k.pockets.count_item("furn_desk_lamp") == 0 and k.nook_miles.home_pending.size() == 1, "outdoor place pre-deducted 1 pocket item into home_pending")
+	_assert(JSON.stringify(k.tile_map.placements) == temp_before_sig and k.tile_map.write_fence and orig_map.write_fence, "outdoor place never mutates temp map locally")
+	# Simulate host rejection ACK -> refunds pre-deducted pocket item!
+	var pl_req_id := String(place_sent[0].req_id)
+	k.home_visit.ops.receive({"t": "home_op_ack", "guest_fp": k.harbor_identity.fp_id, "req_id": pl_req_id, "ok": false, "code": "surface_locked"})
+	_assert(k.pockets.count_item("furn_desk_lamp") == 1 and k.nook_miles.home_pending.is_empty(), "outdoor place rejection refunds pre-deducted pocket item")
+	odu.close_mode()
+
+	# Clean exit from co-decor UI test
+	k._harbor_net = orig_net
+	mock_net.free()
+	k.home_visit.scene.restore(k)
+	k.home_visit.mode = ""
+	k.home_visit.ready = false
+	k.home_visit.host_online = false
+	k.home_visit.tier = "default"
+	k.home_visit.host_fp = ""
+	Guest.bind_scene(k, false, true)
+	_assert(not orig_map.write_fence, "main map write_fence released after co-decor UI check")
+
+
+func _find_sea_spawn_serial(k: IsleKernel, dk: int, hr: int, m_now: int, want_item: String = "", forbid_pearl: bool = false) -> int:
+	for ser in range(64):
+		var spec := k.diving.derive_spawn_spec(k.session.world_seed, dk, hr, ser, k.db, k.clock.hemisphere, m_now)
+		if spec.is_empty():
+			continue
+		if not want_item.is_empty() and String(spec.get("item_id", "")) != want_item:
+			continue
+		if forbid_pearl and bool(spec.get("is_pearl", false)):
+			continue
+		return ser
+	return -1
 
 
 func _check_visit_home_diving(k: IsleKernel) -> void:
 	var orig_map := k.tile_map
+	var orig_clock := k.clock
 	var orig_terrain_rev := orig_map.terrain_revision
 	var orig_placements_sig := JSON.stringify(orig_map.placements)
+
+	# P1-1 setup: guest home clock is 04:40 (day_key = D), guest already caught a creature today!
+	var base_utc := 1800000000
+	orig_clock.sim_now_utc_override = base_utc
+	orig_clock.timezone_offset_sec = 0
+	var loc_0440 := int(floor(float(base_utc) / 86400.0)) * 86400 + 4 * 3600 + 40 * 60
+	orig_clock.fixed_offset_sec = loc_0440 - base_utc
+	var personal_dk := orig_clock.get_current_day_key()
+	orig_clock.last_day_key = personal_dk
+	orig_clock.high_water_day_key = personal_dk
+	var personal_date_str := orig_clock.get_date_key_string(personal_dk)
+	k.diving.reset_fresh()
+	k.diving.day_key = personal_dk
+	var home_caught_id := "%d:4:0" % personal_dk
+	k.diving.caught.append(home_caught_id)
+	k.critterpedia.reset_fresh()
+
+	# Host snapshot is +1h timezone ahead -> 05:40 (spawn_dk = personal_dk + 1)!
 	var island_packet := Snapshot.pack(k)
 	var island_view := Snapshot.decode(island_packet.manifest, island_packet.blobs)
 	_assert(not island_view.is_empty(), "diving island snapshot decoded")
 	if island_view.is_empty():
 		return
+	island_view.interiors_and_shop_chunk.timezone_offset_sec = orig_clock.timezone_offset_sec + 3600
+	island_view.interiors_and_shop_chunk.fixed_offset_sec = orig_clock.fixed_offset_sec
 
-	# 1. Island VISIT_HOME diving
+	# 1. Island VISIT_HOME diving (cross-timezone P1-1 + rollover P2-5 + otter P2-6 + full-pocket toast P3-8)
 	k.home_visit.mode = "VISIT_HOME"
 	k.home_visit.ready = true
+	k.home_visit.host_fp = "hb_host_tz_ocean1"
 	k.home_visit.facts.clear()
 	k.harbor_net.current_room_id = "home-DIVEISL"
 	_assert(k.home_visit.scene.install(k, island_view), "visit island scene installed for diving")
+	k.clock.sim_now_utc_override = base_utc
+	k.clock.high_water_day_key = k.clock.get_current_day_key()
 	Guest.bind_scene(k, true, true)
+	var host_dk := k.clock.get_current_day_key()
+	_assert(host_dk == personal_dk + 1, "host timezone is 1 game-day ahead of guest personal clock", [personal_dk, host_dk])
 	_assert(not k.tile_map.is_lake() and k.sea_field != null and not k.sea_field._entry_cells.is_empty(), "visited island sea_field built")
 	var host_placements_sig := JSON.stringify(k.tile_map.placements)
 	var entry_c: Vector2i = k.sea_field._entry_cells.keys()[0] as Vector2i
@@ -124,7 +401,10 @@ func _check_visit_home_diving(k: IsleKernel) -> void:
 	var bubble_cnt := int(k.terrain_chunks.mat_water.get_shader_parameter("dive_bubble_count")) if (k.terrain_chunks != null and k.terrain_chunks.mat_water != null) else -1
 	_assert(bubble_cnt > 0, "visit island water shader dive_bubble_count > 0", bubble_cnt)
 
-	# (c) Catch a non-pearl sea creature: persists to guest critterpedia & sets home_visit.facts["潜海"], zero terrain pollution
+	# (c) P1-1 Cross-timezone catch: preserves guest day_key == personal_dk, keeps home catch intact, uses visit-scoped key & guest date!
+	var dt_host := k.clock.get_datetime()
+	var hr_host := int(dt_host.get("hour", 5))
+	var m_host := int(dt_host.get("month", 6))
 	var target_sid := ""
 	for sid_k in k.diving.active_spawns.keys():
 		var sd := k.diving.active_spawns[sid_k] as Dictionary
@@ -132,46 +412,154 @@ func _check_visit_home_diving(k: IsleKernel) -> void:
 			target_sid = String(sid_k)
 			break
 	if target_sid.is_empty():
-		var dk := maxi(k.clock.get_current_day_key(), k.clock.high_water_day_key)
-		var hr := int(k.clock.get_datetime().get("hour", 12))
-		var m_now := int(k.clock.get_datetime().get("month", 6))
-		for ser in range(64):
-			var spec := k.diving.derive_spawn_spec(k.session.world_seed, dk, hr, ser, k.db, k.clock.hemisphere, m_now)
-			if not spec.is_empty() and not bool(spec.get("is_pearl", false)):
-				var cand_sid := "%d:%d:%d" % [dk, hr, ser]
-				if not k.diving.caught.has(cand_sid):
-					var sw := k.tile_map.cell_center_world(adj_sea.x, adj_sea.y)
-					sw.y = IsleTileMapScript.WATER_SURFACE_Y
-					k.diving.active_spawns[cand_sid] = {"spawn_id": cand_sid, "is_pearl": false, "item_id": String(spec["item_id"]), "shadow": int(spec["shadow"]), "speed": 0, "bubble": String(spec["bubble"]), "cell": adj_sea, "world_pos": sw, "vel_xz": Vector2.ZERO, "phase": 0.0}
-					target_sid = cand_sid
-					break
-	_assert(not target_sid.is_empty(), "selected non-pearl sea spawn on visited island")
+		var ser0 := _find_sea_spawn_serial(k, host_dk, hr_host, m_host, "", true)
+		_assert(ser0 >= 0, "derived non-pearl spawn on host clock")
+		var spec0 := k.diving.derive_spawn_spec(k.session.world_seed, host_dk, hr_host, ser0, k.db, k.clock.hemisphere, m_host)
+		target_sid = "%d:%d:%d" % [host_dk, hr_host, ser0]
+		var sw0 := k.tile_map.cell_center_world(adj_sea.x, adj_sea.y)
+		sw0.y = IsleTileMapScript.WATER_SURFACE_Y
+		k.diving.active_spawns[target_sid] = {"spawn_id": target_sid, "is_pearl": false, "item_id": String(spec0["item_id"]), "shadow": int(spec0["shadow"]), "speed": 0, "bubble": String(spec0["bubble"]), "cell": adj_sea, "world_pos": sw0, "vel_xz": Vector2.ZERO, "phase": 0.0}
 	var enter_ok := k.enter_water(adj_sea)
 	_assert(bool(enter_ok.get("ok", false)), "visit island enter_water succeeds with wetsuit", enter_ok)
 	k.swim_state.tick(1.0)
 	var target_wp: Vector3 = (k.diving.active_spawns[target_sid] as Dictionary)["world_pos"] as Vector3
 	k.player_actor.current_anchor_pos = target_wp
-	var dive_ok := k.start_dive()
-	_assert(bool(dive_ok.get("ok", false)), "visit island start_dive succeeds", dive_ok)
+	_assert(bool(k.start_dive().get("ok", false)), "visit island start_dive succeeds")
 	var catch_r := k.resolve_dive_catch_op()
-	_assert(bool(catch_r.get("ok", false)) and not bool(catch_r.get("is_pearl", false)), "visit island dive catch succeeds", catch_r)
+	_assert(bool(catch_r.get("ok", false)) and not bool(catch_r.get("is_pearl", false)), "P1-1 cross-timezone dive catch succeeds", catch_r)
 	var caught_id := String(catch_r.get("item_id", ""))
-	_assert(not caught_id.is_empty() and k.critterpedia.has_caught(caught_id), "visit island dive catch recorded in guest critterpedia", caught_id)
+	_assert(k.diving.day_key == personal_dk, "P1-1 cross-timezone catch keeps guest diving.day_key == personal_dk", [k.diving.day_key, personal_dk, host_dk])
+	_assert(k.diving.caught.has(home_caught_id), "P1-1 cross-timezone catch never clears guest home caught list", k.diving.caught)
+	var expected_scoped := "visit:hb_host_tz_ocean1:%s" % target_sid
+	_assert(k.diving.caught.has(expected_scoped), "P1-1 visit catch uses host-scoped anti-replay key", k.diving.caught)
+	_assert(k.critterpedia.has_caught(caught_id) and String((k.critterpedia.entries[caught_id] as Dictionary).get("first_date", "")) == personal_date_str, "P1-1 critterpedia date uses guest personal clock", [k.critterpedia.entries.get(caught_id, {}), personal_date_str])
 	_assert(bool(k.home_visit.facts.get("潜海", false)), "visit island dive catch sets home_visit.facts['潜海']")
 	_assert(JSON.stringify(k.tile_map.placements) == host_placements_sig, "visit island dive catch leaves host map untouched")
 	_assert(orig_map.terrain_revision == orig_terrain_rev and JSON.stringify(orig_map.placements) == orig_placements_sig, "visit island dive catch leaves guest home terrain untouched")
 
-	# Cleanly exit island VISIT_HOME
-	k.swim_state.reset_on_tour_return()
-	k._clear_outdoor_critter_runtime()
-	k.home_visit.scene.restore(k)
-	k.home_visit.mode = ""
-	k.home_visit.ready = false
-	Guest.bind_scene(k, false, true)
+	# (d) P3-8 Full pocket dive catch rollback shows toast and keeps shadow active!
+	k.swim_state.tick(1.5) # return to surface
+	var saved_pockets: Array = k.pockets.slots.duplicate(true)
+	for pi in range(k.pockets.slots.size()):
+		if (k.pockets.slots[pi] as Dictionary).is_empty():
+			k.pockets.slots[pi] = {"id": "furn_camp_stool", "qty": 1, "variant": "", "meta": {}}
+	var fp_ser := _find_sea_spawn_serial(k, host_dk, hr_host, m_host, "", true)
+	if fp_ser >= 0:
+		var fp_sid := "%d:%d:%d" % [host_dk, hr_host, fp_ser]
+		if k.diving.caught.has("visit:hb_host_tz_ocean1:%s" % fp_sid):
+			for alt_s in range(64):
+				var alt_sid := "%d:%d:%d" % [host_dk, hr_host, alt_s]
+				if not k.diving.caught.has("visit:hb_host_tz_ocean1:%s" % alt_sid):
+					fp_ser = alt_s
+					fp_sid = alt_sid
+					break
+		var fp_spec := k.diving.derive_spawn_spec(k.session.world_seed, host_dk, hr_host, fp_ser, k.db, k.clock.hemisphere, m_host)
+		var fp_wp := k.tile_map.cell_center_world(adj_sea.x, adj_sea.y)
+		fp_wp.y = IsleTileMapScript.WATER_SURFACE_Y
+		k.diving.active_spawns[fp_sid] = {"spawn_id": fp_sid, "is_pearl": bool(fp_spec["is_pearl"]), "item_id": String(fp_spec["item_id"]), "shadow": int(fp_spec["shadow"]), "speed": 0, "bubble": String(fp_spec["bubble"]), "cell": adj_sea, "world_pos": fp_wp, "vel_xz": Vector2.ZERO, "phase": 0.0}
+		k.player_actor.current_anchor_pos = fp_wp
+		k.ui_root.clear_toast()
+		_assert(bool(k.start_dive().get("ok", false)), "P3-8 start_dive for full-pocket check")
+		k._tick_m5_outdoor_runtime(1.25, adj_sea, k.clock.get_datetime(), k.is_away_from_main_island())
+		_assert(k.ui_root.hud._toast_text == "随身口袋已满，先腾出空位再来捕捞吧", "P3-8 full pocket dive catch shows toast", k.ui_root.hud._toast_text)
+		_assert(k.diving.active_spawns.has(fp_sid), "P3-8 full pocket dive preserves shadow for retry")
+	k.pockets.slots.assign(saved_pockets)
+
+	# (e) P2-5 Host clock crosses 05:00 during visit (04:59 -> 05:01): ephemeral hw_dk advances, stale spawns purged, new shadows catch cleanly!
+	var orig_hw_before := orig_clock.high_water_day_key
+	var loc_0459 := (host_dk + 1) * 86400 + 4 * 3600 + 59 * 60
+	k.clock.fixed_offset_sec = loc_0459 - base_utc - k.clock.timezone_offset_sec
+	var pre_roll_dk := k.clock.get_current_day_key()
+	k.clock.high_water_day_key = pre_roll_dk
+	k.diving.active_spawns.clear()
+	k._m5_effect_acc = 1.6
+	k._tick_m5_outdoor_runtime(0.05, adj_sea, k.clock.get_datetime(), k.is_away_from_main_island())
+	_assert(k.diving.active_spawns.size() > 0, "P2-5 spawns active at 04:59 before host rollover")
+	var stale_sid := String(k.diving.active_spawns.keys()[0])
+	# Advance ONLY host ephemeral clock across 05:00 to 05:01 (+120s)!
+	k.clock.fixed_offset_sec += 120
+	var post_roll_dk := k.clock.get_current_day_key()
+	_assert(post_roll_dk == pre_roll_dk + 1 and k.clock.high_water_day_key == pre_roll_dk, "P2-5 host clock crossed 05:00 while ephemeral hw_dk lagged")
+	k._m5_effect_acc = 1.6
+	k._tick_m5_outdoor_runtime(0.05, adj_sea, k.clock.get_datetime(), k.is_away_from_main_island())
+	_assert(k.clock.high_water_day_key == post_roll_dk, "P2-5 ephemeral host hw_dk synced to post_roll_dk", [k.clock.high_water_day_key, post_roll_dk])
+	_assert(orig_clock.high_water_day_key == orig_hw_before, "P2-5 guest original clock untouched by host rollover", [orig_clock.high_water_day_key, orig_hw_before])
+	_assert(not k.diving.active_spawns.has(stale_sid) and k.diving.active_spawns.size() > 0, "P2-5 stale spawns purged and new-day shadows spawned", k.diving.active_spawns.keys())
+	var fresh_sid := String(k.diving.active_spawns.keys()[0])
+	_assert(fresh_sid.begins_with("%d:" % post_roll_dk), "P2-5 new shadow carries new host day_key", fresh_sid)
+	k.player_actor.current_anchor_pos = (k.diving.active_spawns[fresh_sid] as Dictionary)["world_pos"] as Vector3
+	_assert(bool(k.start_dive().get("ok", false)), "P2-5 start_dive on post-rollover shadow")
+	var fresh_catch := k.resolve_dive_catch_op()
+	_assert(bool(fresh_catch.get("ok", false)), "P2-5 post-05:00 shadow catches cleanly without stale_spawn_day", fresh_catch)
+	_assert(k.diving.day_key == personal_dk, "P2-5 post-rollover catch still preserves guest personal_dk")
+	k.swim_state.tick(1.5)
+
+	# (f) P2-6 Scallop summons otter on host island, otter_trade commits to guest personal save, and return resets/restores cleanly!
+	var dt_post := k.clock.get_datetime()
+	var sc_hr := int(dt_post.get("hour", 5))
+	var sc_m := int(dt_post.get("month", 6))
+	var sc_ser := -1
+	var sc_dk := post_roll_dk
+	for try_off in range(48):
+		var cand_dk := post_roll_dk + (try_off / 24)
+		var cand_hr := (sc_hr + try_off) % 24
+		var found_s := _find_sea_spawn_serial(k, cand_dk, cand_hr, sc_m, "sea_scallop")
+		if found_s >= 0:
+			sc_dk = cand_dk
+			sc_hr = cand_hr
+			sc_ser = found_s
+			break
+	_assert(sc_ser >= 0, "P2-6 located deterministic sea_scallop spawn")
+	if sc_ser >= 0:
+		var loc_sc := sc_dk * 86400 + sc_hr * 3600 + (86400 if sc_hr < 5 else 0) + 120
+		k.clock.fixed_offset_sec = loc_sc - base_utc - k.clock.timezone_offset_sec
+		k.clock.high_water_day_key = k.clock.get_current_day_key()
+		var sc_sid := "%d:%d:%d" % [sc_dk, sc_hr, sc_ser]
+		var sc_wp := k.tile_map.cell_center_world(adj_sea.x, adj_sea.y)
+		sc_wp.y = IsleTileMapScript.WATER_SURFACE_Y
+		k.diving.active_spawns[sc_sid] = {"spawn_id": sc_sid, "is_pearl": false, "item_id": "sea_scallop", "shadow": 3, "speed": 1, "bubble": "pulse", "cell": adj_sea, "world_pos": sc_wp, "vel_xz": Vector2.ZERO, "phase": 0.0}
+		k.player_actor.current_anchor_pos = sc_wp
+		_assert(bool(k.start_dive().get("ok", false)), "P2-6 start_dive for sea_scallop")
+		var sc_catch := k.resolve_dive_catch_op()
+		_assert(bool(sc_catch.get("ok", false)) and bool(sc_catch.get("summoned_otter", false)), "P2-6 sea_scallop summons otter on host island", sc_catch)
+		_assert(k.diving.otter_spawn_dk == personal_dk and k.diving.otter_visible, "P2-6 otter_spawn_dk uses personal_dk and becomes visible", [k.diving.otter_spawn_dk, personal_dk, k.diving.otter_visible])
+		var ot_res := k.trade_with_otter()
+		_assert(bool(ot_res.get("ok", false)), "P2-6 otter_trade succeeds during VISIT_HOME (not ephemeral_scene_read_only)", ot_res)
+		_assert(k.diving.otter_traded_dk == personal_dk and not k.diving.otter_visible, "P2-6 otter_trade persists personal_dk and hides otter", [k.diving.otter_traded_dk, personal_dk])
+
+		# Now simulate leaving WITHOUT trading: plant foreign otter coordinates and return via home_visit.finish()!
+		k.diving.otter_traded_dk = -1
+		k.diving.otter_spawn_dk = personal_dk
+		k.diving.otter_visible = true
+		k.diving.otter_active_pos = Vector3(999.0, IsleTileMapScript.WATER_SURFACE_Y, 999.0)
+	k.home_visit.finish("潜海返航")
 	_assert(k.critterpedia.has_caught(caught_id), "guest critterpedia preserves visited dive catch after restore")
+	_assert(k.diving.otter_visible and k.diving.otter_active_pos.x < 900.0 and k.sea_field.is_swimmable_world(k.diving.otter_active_pos.x, k.diving.otter_active_pos.z), "P2-6 returning to ocean home restores pending otter in valid home sea_field", k.diving.otter_active_pos)
+
+	# Also test returning to a LAKE home island with untraded pending otter -> must stay hidden!
+	var lake_gen := preload("res://scripts/isle/world/isle_island_gen.gd")
+	var lake_home_tm := IsleTileMapScript.new()
+	lake_gen.generate_island(lake_home_tm, 20260911, 0, "north", "湖畔主岛", true)
+	var saved_home_tm := k.tile_map
+	k.tile_map = lake_home_tm
+	k.tile_nav.setup(lake_home_tm)
+	k.home_visit.mode = "VISIT_HOME"
+	k.home_visit.ready = true
+	k.harbor_net.current_room_id = "home-LAKERET"
+	_assert(k.home_visit.scene.install(k, island_view), "install ocean host view from lake home")
+	Guest.bind_scene(k, true, true)
+	k.diving.otter_traded_dk = -1
+	k.diving.otter_spawn_dk = personal_dk
+	k.diving.otter_visible = true
+	k.diving.otter_active_pos = Vector3(888.0, IsleTileMapScript.WATER_SURFACE_Y, 888.0)
+	k.home_visit.finish("湖岛返航")
+	_assert(k.tile_map.is_lake() and not k.diving.otter_visible and k.diving.otter_active_pos == Vector3.ZERO, "P2-6 returning to lake home clears foreign otter and keeps it hidden", [k.diving.otter_visible, k.diving.otter_active_pos])
+	k.tile_map = saved_home_tm
+	k.tile_nav.setup(saved_home_tm)
+	Guest.bind_scene(k, false, true)
+	orig_clock.sim_now_utc_override = -1
 
 	# 2. Lake VISIT_HOME forbids entering water and spawns zero deep-sea bubbles
-	var lake_gen := preload("res://scripts/isle/world/isle_island_gen.gd")
 	var lake_tm := IsleTileMapScript.new()
 	lake_gen.generate_island(lake_tm, 20260909, 0, "north", "湖畔家", true)
 	var lake_t: Dictionary = Snapshot._terrain(lake_tm)
@@ -202,3 +590,8 @@ func _check_visit_home_diving(k: IsleKernel) -> void:
 	k.home_visit.mode = ""
 	k.home_visit.ready = false
 	Guest.bind_scene(k, false, true)
+
+
+class _OnlineNetProbe extends IsleHarborNetClient:
+	func is_connected_online() -> bool:
+		return true

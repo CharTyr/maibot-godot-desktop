@@ -9,6 +9,7 @@ var current := {}
 var author := ""
 var views := {}
 var adopt: ButtonKey
+var close_preview: ButtonKey
 var dismiss: ButtonKey
 
 
@@ -22,11 +23,14 @@ func setup(kernel: Node) -> void:
 		btn.pressed.connect(preview.bind(cid))
 		views[cid] = btn
 		add_child(btn)
-	adopt = ButtonKey.new("", "", "mint", Vector2(88, 26), false, "采纳落位")
-	dismiss = ButtonKey.new("", "", "normal", Vector2(88, 26), false, "收起草案")
+	adopt = ButtonKey.new("check", "", "mint", Vector2(92, 26), false, "采纳落位")
+	close_preview = ButtonKey.new("close", "", "normal", Vector2(92, 26), false, "退出预览")
+	dismiss = ButtonKey.new("trash", "", "danger", Vector2(92, 26), false, "放弃草案")
 	add_child(adopt)
+	add_child(close_preview)
 	add_child(dismiss)
 	adopt.pressed.connect(decide.bind(true))
+	close_preview.pressed.connect(reset)
 	dismiss.pressed.connect(decide.bind(false))
 	bench.visibility_changed.connect(reset)
 	reset()
@@ -36,6 +40,10 @@ func _layout() -> void:
 	position = Vector2(8, 48 if bench.size.x < 720 else 10)
 
 
+func is_previewing() -> bool:
+	return not author.is_empty()
+
+
 func reset() -> void:
 	if is_instance_valid(ghosts):
 		ghosts.queue_free()
@@ -43,6 +51,7 @@ func reset() -> void:
 	current = {}
 	author = ""
 	adopt.hide()
+	close_preview.hide()
 	dismiss.hide()
 	for cid in views:
 		views[cid].visible = k.tile_map.landmarks.get("yard_drafts", {}).has(Actions.OWNERS[cid])
@@ -55,6 +64,7 @@ func preview(cid: String) -> void:
 	var result := Actions.plan(k, cid, current.get("ops", []), true)
 	for btn in views.values():
 		btn.hide()
+	close_preview.show()
 	dismiss.show()
 	if not result.ok:
 		k.ui_root.show_toast("方案已失效：" + result.reason)
@@ -76,15 +86,19 @@ func preview(cid: String) -> void:
 		var center: Vector3 = bench.Layout.position(k.tile_map, host, p.meta) if p.meta.has("host_pid") else k._placement_center_world(k.tile_map, p)
 		model.position = center + Vector3.UP * 0.04
 	k.camera_rig.set_follow_actor(false)
-	k.camera_rig.focus_world_pos(ghosts.get_child(0).position, false)
-	if not current.note.is_empty():
-		k.ui_root.show_toast(current.note)
+	if ghosts.get_child_count() > 0:
+		k.camera_rig.focus_world_pos(ghosts.get_child(0).position, false)
+	var note := String(current.get("note", "")).strip_edges()
+	if not note.is_empty():
+		k.ui_root.show_toast(note)
 
 
 func decide(accept: bool) -> void:
 	var result := Actions.review(k, author, current, accept)
 	if not result.ok:
-		k.ui_root.show_toast("无法采纳：" + result.reason)
+		k.ui_root.show_toast(("无法采纳：" if accept else "无法放弃：") + String(result.get("reason", "")))
+	elif not accept:
+		k.ui_root.show_toast("已放弃该庭院草案")
 	reset()
 
 

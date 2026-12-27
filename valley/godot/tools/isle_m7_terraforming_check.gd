@@ -320,7 +320,7 @@ func _run() -> void:
 	while kernel.designs.slots.size() < 8:
 		var idx_d := kernel.designs.slots.size()
 		kernel.designs.slots.append({"id": "slot_%d" % idx_d, "name": "石径%d" % (idx_d + 1), "pixels": PackedByteArray()})
-	for vp_sz in [Vector2(1320, 828), Vector2(540, 360)]:
+	for vp_sz in [Vector2(1320, 828), Vector2(860, 540), Vector2(640, 360), Vector2(540, 360)]:
 		root.content_scale_size = Vector2i(int(vp_sz.x), int(vp_sz.y))
 		root.size = Vector2i(int(vp_sz.x), int(vp_sz.y))
 		tf_bar.size = vp_sz
@@ -328,6 +328,13 @@ func _run() -> void:
 		tf_bar._design_page = 0
 		kernel.terraforming.set_active_mode("path")
 		kernel.terraforming.set_selected_path(1, 0)
+		var bar_r := tf_bar.get_panel_rect()
+		if int(vp_sz.x) == 640:
+			_assert(tf_bar._labeled_keys.has("decor") and tf_bar._labeled_keys.has("apply"), "640x360 pixel-desktop labels decor and apply")
+			_assert(bar_r.position.x >= 136.0 and bar_r.end.x <= 500.0, "640x360 terraforming bar clears HUD clock and pockets/minimap")
+		elif int(vp_sz.x) == 860:
+			_assert(tf_bar._labeled_keys.has("decor") and tf_bar._labeled_keys.has("road") and tf_bar._labeled_keys.has("apply"), "860x540 labels core terraforming modes and decor")
+			_assert(bar_r.position.x >= 230.0 and bar_r.end.x <= 684.0, "860x540 terraforming bar clears wide clock and pockets/minimap")
 		# Click material button via REAL viewport input dispatch (`root.push_input`) -> opens 9-swatch popover!
 		var mb_mat := InputEventMouseButton.new()
 		mb_mat.button_index = MOUSE_BUTTON_LEFT; mb_mat.pressed = true

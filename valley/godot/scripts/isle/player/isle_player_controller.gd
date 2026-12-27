@@ -1447,7 +1447,10 @@ func _process(delta: float) -> void:
 						var ak_s := String(stuck_act.get("kind", ""))
 						var is_talk_s := ak_s in ["partner_chat", "npc", "manager_services", "gift_villager", "seasonal_villager", "partner_cabin_site", "cafe_cameo_chat", "recruit_villager"]
 						var close_reach := 2.45 if (is_talk_s or ak_s in ["diy_workbench", "nook_stop", "shop", "cabin_enter", "cabin_sell", "cabin_catalog", "cabin_ledger", "home_hub", "mailbox", "place_partner_cabin_plaza", "airport_counter"]) else 1.75
-						var sep_ok_s := (not is_talk_s) or dist_face >= 1.00 or dist_wp <= 0.65
+						var rel_s := Vector2(actor.current_anchor_pos.x - fp_s.x, actor.current_anchor_pos.z - fp_s.z) if do_face_s else Vector2.ZERO
+						var behind_cnt_s: bool = interior_walk != null and do_face_s and fp_s.z < -0.35 and ak_s in ["partner_chat", "manager_services", "gift_villager"]
+						var framing_ok_s: bool = dist_wp <= 0.65 or behind_cnt_s or absf(rel_s.x) >= 1.15 or (absf(rel_s.y) >= 2.25 and absf(rel_s.x) >= 0.85)
+						var sep_ok_s: bool = (not is_talk_s) or ((dist_face >= 1.00 or dist_wp <= 0.65) and framing_ok_s)
 						if sep_ok_s and (dist_wp <= close_reach or dist_face <= close_reach):
 							if do_face_s:
 								face_world_point(fp_s)

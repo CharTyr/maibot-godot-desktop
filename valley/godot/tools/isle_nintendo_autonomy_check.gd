@@ -642,3 +642,52 @@ func _verify_phase4_grounded_autonomy_optimizations() -> void:
 		check(false, "skipped 22:00 curfew departure assertions because curfew_guest was null")
 	k.exit_interior()
 	k.clock.sim_now_utc_override = saved_u3
+
+	# 7. Partner Sit Diary: simulated-clock cooldown, plaza bench label & first-time placed-seat memory!
+	k._partner_life_log_cds.clear()
+	k._partner_life_last_sig = ""
+	k._partner_life_clock_base_utc = -1
+	k.autonomy._tick_accum = 10.0
+	var pbench_pid := "player_test_bench_%d" % Time.get_ticks_usec()
+	k.tile_map.placements[pbench_pid] = {"id": pbench_pid, "kind": "furniture", "item_id": "furn_garden_bench", "cx": 40, "cz": 40, "w": 2, "h": 1, "rot": 0, "blocking": true, "meta": {}}
+	var plaza_nm: String = k.autonomy._resolve_seat_display_name("plaza_bench", k.tile_map)
+	var player_nm: String = k.autonomy._resolve_seat_display_name(pbench_pid, k.tile_map)
+	check(plaza_nm == "广场长椅" and player_nm == "庭院木长椅", "plaza bench and player-placed bench use distinct display names", [plaza_nm, player_nm])
+	var diary_before: int = k.villagers.life.entries.size()
+	k._record_partner_life_event("starter_uchi", "sit", "在%s上坐了会儿" % plaza_nm, {"seat_pid": "plaza_bench"}, ["starter_uchi"], 180.0)
+	check(k.villagers.life.entries.size() == diary_before + 1 and k.villagers.life.entries.back().summary == "在广场长椅上坐了会儿", "plaza bench sit logged")
+	k.autonomy._tick_accum += 20.0
+	k._record_partner_life_event("starter_uchi", "sit", "在%s上坐了会儿" % player_nm, {"seat_pid": pbench_pid}, ["starter_uchi"], 180.0)
+	var first_e: Dictionary = k.villagers.life.entries.back()
+	check(k.villagers.life.entries.size() == diary_before + 2 and first_e.summary == "第一次在庭院木长椅上坐了会儿" and bool(first_e.details.get("first_use", false)) and first_e.details.get("seat_pid") == pbench_pid,
+		"first sit on player-placed seat bypasses plaza cooldown and logs distinct memory", first_e)
+	k.autonomy._tick_accum += 30.0
+	k._record_partner_life_event("starter_uchi", "sit", "在%s上坐了会儿" % player_nm, {"seat_pid": pbench_pid}, ["starter_uchi"], 180.0)
+	check(k.villagers.life.entries.size() == diary_before + 2, "repeat sit within 180s simulated cooldown is throttled")
+	k.autonomy._tick_accum += 190.0
+	k._record_partner_life_event("starter_uchi", "sit", "在%s上坐了会儿" % player_nm, {"seat_pid": pbench_pid}, ["starter_uchi"], 180.0)
+	var second_e: Dictionary = k.villagers.life.entries.back()
+	check(k.villagers.life.entries.size() == diary_before + 3 and second_e.summary == "在庭院木长椅上坐了会儿" and not second_e.details.has("first_use"),
+		"simulated-clock cooldown expiry allows normal follow-up sit entry without repeating first-time copy", second_e)
+	k.tile_map.placements.erase(pbench_pid)
+
+	# 8. Outdoor Talk Stand Position: lateral separation across smooth grass/beach shoreline & tight spaces!
+	var shore_tm := Kernel.IsleTileMapScript.new()
+	shore_tm.ground_arr.fill(Kernel.IsleTileMapScript.Ground.GRASS)
+	shore_tm.height_arr.fill(1)
+	for sx in range(44, 52):
+		for sz in range(44, 52):
+			if sx < 47:
+				shore_tm.set_ground(sx, sz, Kernel.IsleTileMapScript.Ground.BEACH)
+				shore_tm.set_height(sx, sz, 0)
+			if sx >= 48 and sz <= 48:
+				shore_tm.set_ground(sx, sz, Kernel.IsleTileMapScript.Ground.RIVER)
+	var shore_nav := Kernel.IsleTileNavScript.new()
+	shore_nav.setup(shore_tm)
+	var prev_nav = k.tile_nav
+	k.tile_nav = shore_nav
+	var npc_shore := shore_tm.cell_center_world(47, 47)
+	var from_dock := shore_tm.cell_center_world(47, 50)
+	var stand_shore: Vector3 = k._find_outdoor_talk_stand_pos(shore_tm, npc_shore, null, from_dock)
+	k.tile_nav = prev_nav
+	check(absf(stand_shore.x - npc_shore.x) >= 1.15, "outdoor talk stand prefers lateral beach/grass spot over stacking south", [npc_shore, stand_shore])

@@ -386,7 +386,7 @@
      - 放置或移动后必须保证房屋南门进出路径 `_find_building_front_door_pos` 与主广场连通（阻挡房门返回 `blocks_doorway`）；
      - 遵守 `player > agent > autonomy` 与 `control_gen` 抢占：当玩家本人正打开营造栏或户外摆设工作台时，Agent 户外 `decorate` 请求返回 `player_decorating_busy` 礼貌让路。
 2. **庭院布置草案（`curate_space` 新增 `op: "propose_yard_layout"`）**：
-   - 与室内 `propose_room_layout` 对称：Agent 可提交一套非破坏性的庭院摆设草案（`<= 24` 件已有库存/庭院未锁定家具的建议坐标与说明 `note`），不直接改动世界；玩家打开户外摆设工作台时顶栏显示「查看主角/搭档的庭院方案」半透明 3D 幽灵预览，可一键**「采纳落位」**或**「收起草案」**。
+   - 与室内 `propose_room_layout` 对称：Agent 可提交一套非破坏性的庭院摆设草案（`<= 24` 件已有库存/庭院未锁定家具的建议坐标与说明 `note`），不直接改动世界；玩家打开户外摆设工作台时顶栏显示「主角/搭档庭院方案」半透明 3D 幽灵预览，可一键**「采纳落位」**、**「退出预览」**（无损保留草案）或**「放弃草案」**（永久删除）。
 3. **观察数据与离线自治补完**：
    - `observe()["isle"]` 新增只读 `yards: {"hero": {bounds, cells_count, items, draft?}, "partner": {bounds, cells_count, items, draft?}}`；
    - 修复 `IsleVillagerAutonomy` 中搭档离线 `water_garden` 行为，使其真实对 `yard:partner` 及广场周边的花草与作物执行浇水更新湿土状态。

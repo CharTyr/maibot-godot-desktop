@@ -776,6 +776,9 @@ func boot(p_game: Node, args: PackedStringArray = PackedStringArray(), p_custom_
 
 	clock = IsleClockScript.new()
 	clock.initialize_fresh(hemi, sim_utc_arg)
+	_partner_life_log_cds.clear()
+	_partner_life_last_sig = ""
+	_partner_life_clock_base_utc = -1
 	tile_map = IsleTileMapScript.new()
 	wallet = IsleWalletScript.new()
 	stamina = IsleStaminaScript.new()
@@ -3144,20 +3147,21 @@ func _find_outdoor_talk_stand_pos(amap: IsleTileMapScript, npc_pos: Vector3, npc
 
 	var best_pt := Vector3.INF
 	var best_sc := INF
-	var angles: Array[float] = [90.0, -90.0, 78.0, -78.0, 102.0, -102.0, 66.0, -66.0, 114.0, -114.0, 52.0, -52.0, 128.0, -128.0, 35.0, -35.0, 145.0, -145.0, 0.0, 180.0]
+	var lateral_angles: Array[float] = [90.0, -90.0, 78.0, -78.0, 102.0, -102.0, 66.0, -66.0, 114.0, -114.0, 52.0, -52.0, 128.0, -128.0, 35.0, -35.0, 145.0, -145.0]
 	for rad_m: float in [2.05, 2.35, 1.88, 2.70]:
-		for ang_deg in angles:
+		for ang_deg in lateral_angles:
 			var rad := deg_to_rad(ang_deg)
 			var cx_w := npc_pos.x + sin(rad) * rad_m
 			var cz_w := npc_pos.z + cos(rad) * rad_m
 			var cc := IsleTileMapScript.world_to_cell(cx_w, cz_w)
 			if not amap.in_bounds(cc.x, cc.y) or not amap.get_walkable_land(cc.x, cc.y) or amap.is_water_cell(cc.x, cc.y):
 				continue
-			if absi(amap.get_height(cc.x, cc.y) - npc_h) > 0:
+			var cand_y := amap.world_surface_y(cx_w, cz_w)
+			if absf(cand_y - npc_pos.y) > 0.65:
 				continue
 			if nav_now != null and not nav_now.is_walkable(cc.x, cc.y):
 				continue
-			var cand := Vector3(cx_w, amap.world_surface_y(cx_w, cz_w), cz_w)
+			var cand := Vector3(cx_w, cand_y, cz_w)
 			var rel := Vector2(cand.x - npc_pos.x, cand.z - npc_pos.z)
 			var d_npc := rel.length()
 			if d_npc < 1.82:
@@ -3171,6 +3175,8 @@ func _find_outdoor_talk_stand_pos(amap: IsleTileMapScript, npc_pos: Vector3, npc
 					continue
 			var d_player := Vector2(cand.x - from_pos.x, cand.z - from_pos.z).length()
 			var sc := d_player * 0.45 + absf(d_npc - 2.08) * 0.45
+			if amap.get_height(cc.x, cc.y) != npc_h:
+				sc += 0.60
 			# Camera framing: enforce >=1.75m lateral X separation so big voxel heads never clip on screen!
 			if absf(rel.x) < 1.75:
 				sc += 4.2 + (1.75 - absf(rel.x)) * 2.5
@@ -3189,6 +3195,66 @@ func _find_outdoor_talk_stand_pos(amap: IsleTileMapScript, npc_pos: Vector3, npc
 			break
 	if best_pt.is_finite():
 		return best_pt
+	# Tight-space outdoor fallback: prioritize lateral X separation before accepting pure Z-axis spots.
+	var fb_best := Vector3.INF
+	var fb_sc := INF
+	var tight_angles: Array[float] = [90.0, -90.0, 75.0, -75.0, 105.0, -105.0, 60.0, -60.0, 120.0, -120.0, 45.0, -45.0, 135.0, -135.0]
+	for fb_r: float in [1.65, 1.45, 1.25]:
+		for ang_deg in tight_angles:
+			var rad := deg_to_rad(ang_deg)
+			var cx_w := npc_pos.x + sin(rad) * fb_r
+			var cz_w := npc_pos.z + cos(rad) * fb_r
+			var cc := IsleTileMapScript.world_to_cell(cx_w, cz_w)
+			if not amap.in_bounds(cc.x, cc.y) or not amap.get_walkable_land(cc.x, cc.y) or amap.is_water_cell(cc.x, cc.y):
+				continue
+			var cand_y := amap.world_surface_y(cx_w, cz_w)
+			if absf(cand_y - npc_pos.y) > 0.65:
+				continue
+			if nav_now != null and not nav_now.is_walkable(cc.x, cc.y):
+				continue
+			var cand := Vector3(cx_w, cand_y, cz_w)
+			if w3d != null and player_controller != null and not player_controller.motor._is_solid_clear_at(w3d, cand, IsleMotorScript.ACTOR_RADIUS_M):
+				continue
+			if nav_now != null and start_c != cc:
+				if not reach_cache.has(cc):
+					reach_cache[cc] = bool(nav_now.find_path_cells(start_c, cc).get("ok", false))
+				if not bool(reach_cache[cc]):
+					continue
+			var rel_fb := Vector2(cand.x - npc_pos.x, cand.z - npc_pos.z)
+			var d_player_fb := Vector2(cand.x - from_pos.x, cand.z - from_pos.z).length()
+			var sc_fb := -absf(rel_fb.x) * 2.5 + absf(rel_fb.y) * 0.5 + d_player_fb * 0.15
+			if amap.get_height(cc.x, cc.y) != npc_h:
+				sc_fb += 0.60
+			if sc_fb < fb_sc:
+				fb_sc = sc_fb
+				fb_best = cand
+		if fb_best.is_finite():
+			return fb_best
+	# Adjacent cell fallback still strongly prefers East/West over stacking directly North/South.
+	var adj_best := Vector3.INF
+	var adj_sc := INF
+	for off in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(1, 1), Vector2i(-1, 1), Vector2i(1, -1), Vector2i(-1, -1), Vector2i(0, 1), Vector2i(0, -1)]:
+		var ac: Vector2i = npc_cell + off
+		if not amap.in_bounds(ac.x, ac.y) or not amap.get_walkable_land(ac.x, ac.y) or amap.is_water_cell(ac.x, ac.y):
+			continue
+		if nav_now != null and not nav_now.is_walkable(ac.x, ac.y):
+			continue
+		var wp := amap.cell_center_world(ac.x, ac.y)
+		if absf(wp.y - npc_pos.y) > 0.65:
+			continue
+		if nav_now != null and start_c != ac:
+			if not reach_cache.has(ac):
+				reach_cache[ac] = bool(nav_now.find_path_cells(start_c, ac).get("ok", false))
+			if not bool(reach_cache[ac]):
+				continue
+		var rel_a := Vector2(wp.x - npc_pos.x, wp.z - npc_pos.z)
+		var d_pa := Vector2(wp.x - from_pos.x, wp.z - from_pos.z).length()
+		var sc_a := -absf(rel_a.x) * 3.0 + absf(rel_a.y) * 0.6 + d_pa * 0.25
+		if sc_a < adj_sc:
+			adj_sc = sc_a
+			adj_best = wp
+	if adj_best.is_finite():
+		return adj_best
 	var adj_n := _find_adjacent_walkable_cell(npc_cell, from_pos)
 	if adj_n.x >= 0:
 		return amap.cell_center_world(adj_n.x, adj_n.y)
@@ -4936,7 +5002,9 @@ func _dispatch_rimworld_action(act: Dictionary) -> void:
 	if not ok:
 		var dist_now := Vector2(player_actor.current_anchor_pos.x - stand_p.x, player_actor.current_anchor_pos.z - stand_p.z).length()
 		var face_now := Vector2(player_actor.current_anchor_pos.x - face_p.x, player_actor.current_anchor_pos.z - face_p.z).length()
-		if minf(dist_now, face_now) <= 2.35 and (not is_talk_act or face_now >= 0.95):
+		var behind_cnt_fb: bool = in_in_d and interior_stage.site_id == Cabin.SITE and interior_stage.room_id == "main" and face_p.z < -0.35 and k in ["partner_chat", "manager_services", "gift_villager"]
+		var talk_fb_ok: bool = (not is_talk_act) or dist_now <= 0.65 or _is_talk_framing_clear(player_actor.current_anchor_pos, face_p, in_in_d, behind_cnt_fb)
+		if minf(dist_now, face_now) <= 2.35 and talk_fb_ok:
 			player_actor.face_towards_world_pos(face_p)
 			_on_pending_action_arrived(act)
 		else:
@@ -7352,6 +7420,35 @@ func _open_profiles() -> void:
 
 var _partner_life_log_cds: Dictionary = {}
 var _partner_life_last_sig: String = ""
+var _partner_life_clock_base_utc: int = -1
+
+
+func _partner_life_now_s() -> float:
+	var sim_s := float(autonomy._tick_accum) if autonomy != null else 0.0
+	var clock_s := 0.0
+	if clock != null:
+		var eff_utc := int(clock.get_effective_utc_sec())
+		if _partner_life_clock_base_utc < 0:
+			_partner_life_clock_base_utc = eff_utc
+		clock_s = float(maxi(0, eff_utc - _partner_life_clock_base_utc))
+	return maxf(sim_s, clock_s)
+
+
+func _has_partner_sat_seat_in_diary(cid: String, seat_pid: String) -> bool:
+	if villagers == null or villagers.life == null or seat_pid.is_empty():
+		return false
+	for e in villagers.life.entries:
+		if not (e is Dictionary):
+			continue
+		if String(e.get("kind", "")) != "sit":
+			continue
+		var parts: Variant = e.get("participants", [])
+		if not (parts is Array) or not (cid in (parts as Array)):
+			continue
+		var det: Variant = e.get("details", {})
+		if det is Dictionary and String((det as Dictionary).get("seat_pid", "")) == seat_pid:
+			return true
+	return false
 
 
 func _record_partner_life_event(cid: String, kind: String, summary: String, details: Dictionary = {}, participants: Array = [], cooldown_s: float = 180.0) -> void:
@@ -7367,17 +7464,31 @@ func _record_partner_life_event(cid: String, kind: String, summary: String, deta
 	if p_nm.is_empty():
 		p_nm = "主角"
 	var text := summary.replace("{player}", p_nm)
-	var now_s := float(Time.get_ticks_msec()) * 0.001
+	var now_s := _partner_life_now_s()
 	var cd_key := "%s:%s" % [kind, "co" if bool(details.get("co_sit", false)) else cid]
+	var seat_pid := String(details.get("seat_pid", "")) if kind == "sit" else ""
+	var is_first_placed_seat := (
+		kind == "sit"
+		and not bool(details.get("co_sit", false))
+		and not seat_pid.is_empty()
+		and seat_pid not in ["plaza_garden_bench", "plaza_bench"]
+		and not _has_partner_sat_seat_in_diary(cid, seat_pid)
+	)
+	var log_details := details.duplicate(true)
+	if is_first_placed_seat:
+		log_details["first_use"] = true
+		if text.begins_with("在"):
+			text = "第一次" + text
 	var sig := "%s|%s" % [cd_key, text]
-	if _partner_life_log_cds.has(cd_key) and now_s < float(_partner_life_log_cds[cd_key]):
-		return
-	if sig == _partner_life_last_sig and _partner_life_log_cds.has(cd_key) and now_s < float(_partner_life_log_cds[cd_key]) + 60.0:
-		return
+	if not is_first_placed_seat:
+		if _partner_life_log_cds.has(cd_key) and now_s < float(_partner_life_log_cds[cd_key]):
+			return
+		if sig == _partner_life_last_sig and _partner_life_log_cds.has(cd_key) and now_s < float(_partner_life_log_cds[cd_key]) + 60.0:
+			return
 	_partner_life_log_cds[cd_key] = now_s + maxf(10.0, cooldown_s)
 	_partner_life_last_sig = sig
 	var parts: Array = participants if not participants.is_empty() else [cid]
-	villagers.life.record(self, kind, text, details, parts)
+	villagers.life.record(self, kind, text, log_details, parts)
 	if session != null:
 		session.mark_dirty()
 
@@ -12601,6 +12712,9 @@ func shutdown_kernel() -> void:
 		ugc_registry.reset_fresh()
 	_outdoor_light_off_pids.clear()
 	_saved_capture_bubble_vis.clear()
+	_partner_life_log_cds.clear()
+	_partner_life_last_sig = ""
+	_partner_life_clock_base_utc = -1
 	_world_bubbles_suppressed = false
 	if autonomy != null:
 		autonomy.on_greet_player = Callable()

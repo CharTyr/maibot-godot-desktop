@@ -522,8 +522,8 @@ func _emit_life_event(cid: String, kind: String, summary: String, details: Dicti
 
 
 func _resolve_seat_display_name(spid: String, tile_map: IsleTileMapScript) -> String:
-	if spid == "plaza_garden_bench":
-		return "长椅"
+	if spid in ["plaza_garden_bench", "plaza_bench"]:
+		return "广场长椅"
 	if tile_map != null and tile_map.placements.has(spid):
 		var bp: Dictionary = tile_map.placements[spid] as Dictionary
 		var iid := String(bp.get("item_id", ""))

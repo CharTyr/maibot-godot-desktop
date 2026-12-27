@@ -168,4 +168,4 @@ Get-Clipboard | Set-Content -NoNewline "$HOME\.config\maivalley\clover.token"
 
 - `decorate`：`place` 传 `room, kind, source, slot, item, cx, cz, rot`；`move` 传 `room, kind, uid, cx, cz, rot`；`stow` 传 `room, kind, uid`；`plant` 传 `room, kind, slot, item, cx, cz`。角度 0..315，步长 45。桌面另传 `host_pid, surface_slot`（从 0 开始，坐标为宿主原点）。
 - `source=pocket` 取本人背包；`storage` 取主角家仓或搭档未陈列库存 `isle.yard_storage`。slot 从 0 起，item 用观察原值或物品 ID。锁定、越界、挡门和玩家营造分别返回 `item_locked`、`outside_personal_yard`、`blocks_doorway`、`player_decorating_busy`。
-- `curate_space("propose_yard_layout", {"ops": [op], "note": "南门留出通道"}, request_id=...)`：op 为上述本人庭院 place/move 参数，合计 1..24 件。草案不扣货；玩家在户外工作台预览、采纳或收起，采纳时整批重新核验。
+- `curate_space("propose_yard_layout", {"ops": [op], "note": "南门留出通道"}, request_id=...)`：op 为上述本人庭院 place/move 参数，合计 1..24 件。草案不扣货；玩家在户外工作台预览、采纳、退出预览（保留草案）或放弃草案，采纳时整批重新核验。

@@ -230,10 +230,17 @@ func open_workbench() -> void:
 	queue_redraw()
 
 
+func _reset_yard_draft_preview() -> void:
+	var bar := get_node_or_null("YardDraftBar")
+	if bar != null and bar.has_method("reset"):
+		bar.call("reset")
+
+
 func begin_place_from_pocket(slot_idx: int, item_id: String, variant: String = "") -> void:
 	if item_id.is_empty() or tile_map == null:
 		return
 	var was_open := is_open
+	_reset_yard_draft_preview()
 	_clear_selection(true)
 	is_open = true
 	visible = true
@@ -268,6 +275,7 @@ func begin_edit_existing(pid: String) -> void:
 	if not (kind in ["furniture", "fence"] or kind in Infra.KINDS):
 		return
 	var was_open := is_open
+	_reset_yard_draft_preview()
 	_clear_selection(true)
 	is_open = true
 	visible = true
@@ -1184,6 +1192,8 @@ func _collect_hit_rects() -> Dictionary:
 	var hits: Dictionary = {
 		"terrain": _terrain_btn,
 		"undo": _undo_btn_r,
+		"redo": _redo_btn_r,
+		"lock": _lock_btn_r,
 		"close": _top_close_r,
 	}
 	hits["light"] = _light_rect
@@ -1430,9 +1440,12 @@ func _unhandled_input(event: InputEvent) -> void:
 		var kc := ke.keycode
 		match kc:
 			KEY_ESCAPE:
+				var draft_bar := get_node_or_null("YardDraftBar")
 				if _mode != "none":
 					_clear_selection(true)
 					queue_redraw()
+				elif draft_bar != null and draft_bar.has_method("is_previewing") and bool(draft_bar.call("is_previewing")):
+					draft_bar.call("reset")
 				else:
 					close_mode()
 				get_viewport().set_input_as_handled()
@@ -1622,9 +1635,12 @@ func _draw() -> void:
 	M.draw_icon_keycap(self, _terrain_btn, "hardhat", "地形施工", "mint", _kstate.is_pressed("terrain"), _kstate.is_hovered("terrain"))
 	var can_undo := not _undo_stack.is_empty()
 	M.draw_icon_keycap(self, _undo_btn_r, "undo", "", "normal" if can_undo else "locked", can_undo and _kstate.is_pressed("undo"), can_undo and _kstate.is_hovered("undo"))
-	M.draw_icon_keycap(self, _redo_btn_r, "redo", "", "locked" if _redo_stack.is_empty() else "normal", false, false)
-	var locked := Layout.locked(tile_map.placements.get(_edit_pid, {}))
-	M.draw_icon_keycap(self, _lock_btn_r, "lock", "解锁" if locked else "锁定", "mint" if locked else "normal", false, false)
+	var can_redo := not _redo_stack.is_empty()
+	M.draw_icon_keycap(self, _redo_btn_r, "redo", "", "normal" if can_redo else "locked", can_redo and _kstate.is_pressed("redo"), can_redo and _kstate.is_hovered("redo"))
+	var lock_pid := _edit_pid if _mode == "edit" else _hover_pid
+	var can_lock := not lock_pid.is_empty() and tile_map.placements.has(lock_pid)
+	var locked := Layout.locked(tile_map.placements.get(lock_pid, {}))
+	M.draw_icon_keycap(self, _lock_btn_r, "lock", "解锁" if locked else "锁定", "mint" if locked else ("normal" if can_lock else "locked"), can_lock and _kstate.is_pressed("lock"), can_lock and _kstate.is_hovered("lock"))
 	for p in tile_map.placements.values():
 		if not Layout.locked(p):
 			continue

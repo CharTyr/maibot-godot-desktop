@@ -1682,7 +1682,7 @@ export class RoomDO implements DurableObject {
     let rw = dimArg(args.w);
     let rh = dimArg(args.h);
     if (op === "move" && srcFp) {
-      const targetRot = typeof args.rot === "number" && Number.isInteger(args.rot) ? (((args.rot % 4) + 4) % 4) : (srcFp.rot ?? 0);
+      const targetRot = typeof args.rot === "number" && Number.isInteger(args.rot) ? (((args.rot % 4) + 4) % 4) : 0;
       if (srcFp.bw !== undefined && srcFp.bh !== undefined) {
         rw = (targetRot & 1) === 1 ? srcFp.bh : srcFp.bw;
         rh = (targetRot & 1) === 1 ? srcFp.bw : srcFp.bh;

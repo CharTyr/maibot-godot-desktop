@@ -1993,7 +1993,7 @@ func _unhandled_input(event: InputEvent) -> void:
 					_rotate_candidate(_rot_step_deg((event as InputEventKey).shift_pressed))
 					get_viewport().set_input_as_handled()
 			KEY_Z:
-				if (event as InputEventKey).ctrl_pressed or (event as InputEventKey).meta_pressed:
+				if ((event as InputEventKey).ctrl_pressed or (event as InputEventKey).meta_pressed) and not _is_guest_co_decor() and not _has_guest_pending_op():
 					_trigger_undo()
 					get_viewport().set_input_as_handled()
 			KEY_Q:

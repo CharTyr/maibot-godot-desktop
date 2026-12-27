@@ -544,25 +544,30 @@ func _apply_audio_buses() -> void:
 	ValleyPocketUiTheme.apply_bus_volume_levels(ambience_level, sfx_level)
 
 
-func _set_ambience_level(level_id: String) -> void:
+func _set_ambience_level(level_id: String, play_sound: bool = true) -> void:
 	if not (level_id in ["soft", "medium", "full", "off"]):
 		return
 	ambience_level = level_id
 	_apply_audio_buses()
 	_save_settings()
-	ValleyPocketUiTheme.play_sfx("tab", self)
+	if play_sound:
+		var idx := _volume_stop_index(level_id)
+		var norm := float(idx) / float(maxi(1, VOLUME_TIERS.size() - 1))
+		ValleyPocketUiTheme.play_slider_tick(norm, self, idx == 0 or idx == VOLUME_TIERS.size() - 1)
 	audio_settings_changed.emit(ambience_level, sfx_level)
 	queue_redraw()
 
 
-func _set_sfx_level(level_id: String) -> void:
+func _set_sfx_level(level_id: String, play_sound: bool = true) -> void:
 	if not (level_id in ["soft", "medium", "full", "off"]):
 		return
 	sfx_level = level_id
 	_apply_audio_buses()
 	_save_settings()
-	if sfx_level != "off":
-		ValleyPocketUiTheme.play_sfx("tab", self)
+	if play_sound and sfx_level != "off":
+		var idx := _volume_stop_index(level_id)
+		var norm := float(idx) / float(maxi(1, VOLUME_TIERS.size() - 1))
+		ValleyPocketUiTheme.play_slider_tick(norm, self, idx == 0 or idx == VOLUME_TIERS.size() - 1)
 	audio_settings_changed.emit(ambience_level, sfx_level)
 	queue_redraw()
 
@@ -1123,6 +1128,21 @@ func _volume_level_at(options: Array[Dictionary], x: float) -> String:
 	return String(options[best]["id"])
 
 
+func _volume_stop_index(level_id: String) -> int:
+	for i in VOLUME_TIERS.size():
+		if String(VOLUME_TIERS[i]["id"]) == level_id:
+			return i
+	return 0
+
+
+func _play_volume_tick(which: String, level_id: String, volume_offset_db: float = 0.0) -> void:
+	if which == "sfx" and level_id == "off":
+		return
+	var idx := _volume_stop_index(level_id)
+	var norm := float(idx) / float(maxi(1, VOLUME_TIERS.size() - 1))
+	ValleyPocketUiTheme.play_slider_tick(norm, self, idx == 0 or idx == VOLUME_TIERS.size() - 1, volume_offset_db)
+
+
 func _preview_volume(which: String, level_id: String) -> void:
 	var cur := ambience_level if which == "amb" else sfx_level
 	if cur == level_id:
@@ -1132,8 +1152,7 @@ func _preview_volume(which: String, level_id: String) -> void:
 	else:
 		sfx_level = level_id
 	_apply_audio_buses()
-	if level_id != "off":
-		ValleyPocketUiTheme.play_sfx("tab", self)
+	_play_volume_tick(which, level_id)
 	queue_redraw()
 
 
@@ -1149,7 +1168,11 @@ func _handle_volume_drag(event: InputEvent) -> bool:
 				if _volume_track(opts).has_point(mb.position):
 					_vol_drag = w
 					_vol_drag_origin = ambience_level if w == "amb" else sfx_level
-					_preview_volume(w, _volume_level_at(opts, mb.position.x))
+					var target := _volume_level_at(opts, mb.position.x)
+					if target != _vol_drag_origin:
+						_preview_volume(w, target)
+					else:
+						_play_volume_tick(w, target, -2.5)
 					queue_redraw()
 					return true
 			return false
@@ -1162,9 +1185,9 @@ func _handle_volume_drag(event: InputEvent) -> bool:
 		else:
 			var final := ambience_level if which == "amb" else sfx_level
 			if which == "amb":
-				_set_ambience_level(final)
+				_set_ambience_level(final, false)
 			else:
-				_set_sfx_level(final)
+				_set_sfx_level(final, false)
 		queue_redraw()
 		return true
 	if event is InputEventMouseMotion and not _vol_drag.is_empty():

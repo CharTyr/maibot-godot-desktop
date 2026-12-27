@@ -47,6 +47,7 @@ var _hit_map: Dictionary = {}
 var _kstate: M.KeycapState = M.KeycapState.new()
 
 var _dragging: String = "" # "" | "sv" | "hue"
+var _last_hue_detent: int = -1
 var _anchor_node: Control = null
 var _sv_img: Image = null
 var _sv_tex: ImageTexture = null
@@ -396,9 +397,13 @@ func _update_sv_from_pos(pos: Vector2) -> void:
 	_apply_hsv(_h, sx, 1.0 - sy)
 
 
-func _update_hue_from_pos(pos: Vector2) -> void:
+func _update_hue_from_pos(pos: Vector2, force_tick: bool = false) -> void:
 	var hy := clampf((pos.y - _hue_rect.position.y) / maxf(1.0, _hue_rect.size.y - 1.0), 0.0, 0.999)
 	_apply_hsv(hy, _s, _v)
+	var detent := int(floorf(hy * 18.0))
+	if force_tick or detent != _last_hue_detent:
+		_last_hue_detent = detent
+		ValleyPocketUiTheme.play_slider_tick(hy, self, false, -3.5)
 
 
 func _gui_input(ev: InputEvent) -> void:
@@ -445,7 +450,7 @@ func _gui_input(ev: InputEvent) -> void:
 				return
 			if _hue_rect.grow(2.0).has_point(mb.position):
 				_dragging = "hue"
-				_update_hue_from_pos(mb.position)
+				_update_hue_from_pos(mb.position, true)
 				accept_event()
 				return
 			_kstate.update(self, ev, _hit_map)

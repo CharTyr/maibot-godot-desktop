@@ -459,6 +459,12 @@ func _collect_hit_rects() -> Dictionary:
 	return hits
 
 
+func _play_amount_tick(amt: int, volume_offset_db: float = 0.0) -> void:
+	var max_v := _get_max_transfer()
+	var norm := float(amt) / float(maxi(1, max_v))
+	ValleyPocketUiTheme.play_slider_tick(norm, self, amt <= 0 or amt >= max_v, volume_offset_db)
+
+
 func _handle_slider_drag(event: InputEvent) -> bool:
 	if event is InputEventMouseButton and (event as InputEventMouseButton).button_index == MOUSE_BUTTON_LEFT:
 		var mb := event as InputEventMouseButton
@@ -469,8 +475,12 @@ func _handle_slider_drag(event: InputEvent) -> bool:
 			_slider_drag_origin = _transfer_amount
 			if _amount_edit != null and _amount_edit.has_focus():
 				_amount_edit.release_focus()
-			_set_transfer_amount(_amount_at_slider_x(mb.position.x), true)
-			ValleyPocketUiTheme.play_sfx("press", self)
+			var next_p := _amount_at_slider_x(mb.position.x)
+			if next_p != _transfer_amount:
+				_set_transfer_amount(next_p, true)
+				_play_amount_tick(next_p)
+			else:
+				_play_amount_tick(next_p, -3.5)
 			queue_redraw()
 			return true
 		if not _slider_dragging:
@@ -479,15 +489,17 @@ func _handle_slider_drag(event: InputEvent) -> bool:
 		if mb.canceled:
 			_set_transfer_amount(_slider_drag_origin, true)
 		else:
-			_set_transfer_amount(_amount_at_slider_x(mb.position.x), true)
-			ValleyPocketUiTheme.play_sfx("tab", self)
+			var end_amt := _amount_at_slider_x(mb.position.x)
+			if end_amt != _transfer_amount:
+				_set_transfer_amount(end_amt, true)
+				_play_amount_tick(end_amt)
 		queue_redraw()
 		return true
 	if event is InputEventMouseMotion and _slider_dragging:
 		var next_amt := _amount_at_slider_x((event as InputEventMouseMotion).position.x)
 		if next_amt != _transfer_amount:
 			_set_transfer_amount(next_amt, true)
-			ValleyPocketUiTheme.play_sfx("tab", self)
+			_play_amount_tick(next_amt)
 			queue_redraw()
 		return true
 	return false

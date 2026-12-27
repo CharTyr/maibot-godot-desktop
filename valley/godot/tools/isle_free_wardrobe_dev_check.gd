@@ -761,6 +761,24 @@ func _run() -> void:
 	sm_p21._gui_input(v_release)
 	var v_saved := _read_audio_settings_json()
 	check(String(v_saved.get("ambience_volume", "")) == "off" and bool(v_saved.get("ambience_muted", false)), "[slider] release persists mute")
+	var tick_mid := ValleyPocketUiTheme.get_slider_tick_stream(false)
+	var tick_edge := ValleyPocketUiTheme.get_slider_tick_stream(true)
+	check(
+		tick_mid != null and tick_edge != null
+		and tick_mid == ValleyPocketUiTheme.get_slider_tick_stream(false)
+		and tick_mid.format == AudioStreamWAV.FORMAT_16_BITS and tick_mid.mix_rate == 44100 and not tick_mid.stereo
+		and tick_edge.data.size() > tick_mid.data.size()
+		and absi(tick_mid.data.decode_s16(0)) == 0 and absi(tick_mid.data.decode_s16(tick_mid.data.size() - 2)) <= 2
+		and absi(tick_edge.data.decode_s16(0)) == 0 and absi(tick_edge.data.decode_s16(tick_edge.data.size() - 2)) <= 2,
+		"[slider_sfx] procedural detent & edge WAVs are cached 16-bit 44.1kHz mono with click-free zero endpoints"
+	)
+	check(
+		ValleyPocketUiTheme.slider_tick_pitch(0.0, true) < ValleyPocketUiTheme.slider_tick_pitch(0.0, false)
+		and ValleyPocketUiTheme.slider_tick_pitch(0.0, false) < ValleyPocketUiTheme.slider_tick_pitch(0.5, false)
+		and ValleyPocketUiTheme.slider_tick_pitch(0.5, false) < ValleyPocketUiTheme.slider_tick_pitch(1.0, false)
+		and ValleyPocketUiTheme.slider_tick_pitch(1.0, false) < ValleyPocketUiTheme.slider_tick_pitch(1.0, true),
+		"[slider_sfx] slider tick pitch rises smoothly across [0, 1] with distinct low/high end-stops"
+	)
 	sm_p21._set_ambience_level("soft")
 	sm_p21.set_free_wardrobe_enabled(true, true)
 	check(bool(_read_audio_settings_json().get("dev_free_wardrobe", false)), "[P2-1] explicit Settings ON toggle persists dev_free_wardrobe=true")

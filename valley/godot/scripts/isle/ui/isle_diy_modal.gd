@@ -854,14 +854,16 @@ func _gui_input(event: InputEvent) -> void:
 		if _batch_dec_rect.has_area() and _batch_dec_rect.has_point(mp):
 			if _batch_qty > 1:
 				_batch_qty -= 1
-				ValleyPocketUiTheme.play_sfx("tab", self)
+				var n_d := float(_batch_qty - 1) / float(maxi(1, max_c - 1))
+				ValleyPocketUiTheme.play_slider_tick(n_d, self, _batch_qty <= 1)
 				queue_redraw()
 			accept_event()
 			return
 		if _batch_inc_rect.has_area() and _batch_inc_rect.has_point(mp):
 			if max_c > 1 and _batch_qty < max_c:
 				_batch_qty += 1
-				ValleyPocketUiTheme.play_sfx("tab", self)
+				var n_u := float(_batch_qty - 1) / float(maxi(1, max_c - 1))
+				ValleyPocketUiTheme.play_slider_tick(n_u, self, _batch_qty >= max_c)
 				queue_redraw()
 			accept_event()
 			return

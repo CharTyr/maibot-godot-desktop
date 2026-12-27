@@ -972,6 +972,11 @@ class _StudioStyleCanvas extends Control:
 		var bk: Variant = owner_studio.get("book")
 		return int(bk.settings.get("ratio", 0)) if bk != null else 0
 
+	func _play_ratio_tick(idx: int, volume_offset_db: float = 0.0) -> void:
+		var n := (P.OPTIONS["ratio"] as Array).size()
+		var norm := float(idx) / float(maxi(1, n - 1))
+		ValleyPocketUiTheme.play_slider_tick(norm, self, idx == 0 or idx == n - 1, volume_offset_db)
+
 	## Drag the head-to-body slider: the model follows live, release commits one undo step.
 	func _handle_ratio_drag(ev: InputEvent) -> bool:
 		if int(owner_studio.get("_tab_idx")) != 0:
@@ -982,9 +987,14 @@ class _StudioStyleCanvas extends Control:
 				if not _ratio_track().has_point(mb.position):
 					return false
 				ratio_dragging = true
+				var prev := _cur_ratio()
 				owner_studio.call("_begin_ratio_drag")
-				ValleyPocketUiTheme.play_sfx("press", self)
-				owner_studio.call("_preview_ratio", _ratio_at(mb.position.x))
+				var target := _ratio_at(mb.position.x)
+				if target != prev:
+					owner_studio.call("_preview_ratio", target)
+					_play_ratio_tick(target)
+				else:
+					_play_ratio_tick(target, -3.5)
 				queue_redraw()
 				return true
 			if not ratio_dragging:
@@ -996,7 +1006,7 @@ class _StudioStyleCanvas extends Control:
 		if ev is InputEventMouseMotion and ratio_dragging:
 			var idx := _ratio_at((ev as InputEventMouseMotion).position.x)
 			if idx != _cur_ratio():
-				ValleyPocketUiTheme.play_sfx("tab", self)
+				_play_ratio_tick(idx)
 				owner_studio.call("_preview_ratio", idx)
 				queue_redraw()
 			return true

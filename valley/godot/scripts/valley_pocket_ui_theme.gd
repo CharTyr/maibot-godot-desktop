@@ -1918,9 +1918,12 @@ static var _sfx_players: Array[AudioStreamPlayer] = []
 static var _sfx_ring_idx: int = 0
 static var _sfx_audio_allowed: int = -1 # -1 unknown, 0 muted/headless, 1 active
 static var _last_hover_sfx_ms: int = 0
+static var _last_slider_sfx_ms: int = 0
 static var _last_ui_sfx_ms: int = 0
 static var _last_ui_sfx_kind: String = ""
 static var _last_ui_sfx_player: AudioStreamPlayer = null
+static var _slider_tick_wav: AudioStreamWAV = null
+static var _slider_edge_wav: AudioStreamWAV = null
 static var sfx_muted: bool = false
 static var sfx_volume_level: String = "medium" # "off" | "soft" | "medium" | "full"
 static var ambience_volume_level: String = "medium" # "off" | "soft" | "medium" | "full"
@@ -2232,6 +2235,126 @@ static func _is_audio_enabled(ctx: Node = null) -> bool:
 
 static func _build_sfx_wav(kind: String) -> AudioStreamWAV:
 	return UI_SOUNDS.get(kind) as AudioStreamWAV
+
+
+## Procedural wooden-mechanical slider detent click (44100 Hz 16-bit mono, ~1ms instant attack).
+## `at_edge = true` adds a warmer stop-seat resonance for hitting min/max bounds.
+static func get_slider_tick_stream(at_edge: bool = false) -> AudioStreamWAV:
+	if at_edge and _slider_edge_wav != null:
+		return _slider_edge_wav
+	if not at_edge and _slider_tick_wav != null:
+		return _slider_tick_wav
+	const SR := 44100
+	var dur := 0.046 if at_edge else 0.034
+	var n := int(SR * dur)
+	var atk := 0.0010 if at_edge else 0.0009
+	var tail := 0.0050 if at_edge else 0.0040
+	var raw := PackedFloat32Array()
+	raw.resize(n)
+	var peak := 0.0
+	for i in range(n):
+		var t := float(i) / float(SR)
+		var env_in := 0.5 - 0.5 * cos(PI * minf(1.0, t / atk))
+		var env_out := 0.5 - 0.5 * cos(PI * minf(1.0, maxf(0.0, dur - t) / tail))
+		var v: float
+		if not at_edge:
+			var body := sin(TAU * 540.0 * t) * exp(-t / 0.0075) * 0.58
+			var f_wood := 920.0 + 260.0 * exp(-t / 0.0025)
+			var wood := sin(TAU * f_wood * t) * exp(-t / 0.0042) * 0.30
+			var snap := sin(TAU * 2350.0 * t) * exp(-t / 0.0014) * 0.18
+			v = (body + wood + snap) * env_in * env_out
+		else:
+			var body_e := sin(TAU * 460.0 * t) * exp(-t / 0.0105) * 0.60
+			var wood_e := sin(TAU * 920.0 * t) * exp(-t / 0.0055) * 0.28
+			var snap_e := sin(TAU * 2100.0 * t) * exp(-t / 0.0018) * 0.20
+			var seat := 0.0
+			if t >= 0.0075:
+				var ts := t - 0.0075
+				seat = sin(TAU * 320.0 * ts) * exp(-ts / 0.0065) * 0.22
+			v = (body_e + wood_e + snap_e + seat) * env_in * env_out
+		raw[i] = v
+		var av := absf(v)
+		if av > peak:
+			peak = av
+	var target_pk := 0.34 if at_edge else 0.30
+	var gain := (target_pk / peak) if peak > 1e-6 else 1.0
+	var pcm := PackedByteArray()
+	pcm.resize(n * 2)
+	for i in range(n):
+		var s16 := clampi(int(roundf(raw[i] * gain * 32767.0)), -32768, 32767)
+		pcm.encode_s16(i * 2, s16)
+	var wav := AudioStreamWAV.new()
+	wav.format = AudioStreamWAV.FORMAT_16_BITS
+	wav.mix_rate = SR
+	wav.stereo = false
+	wav.data = pcm
+	if at_edge:
+		_slider_edge_wav = wav
+	else:
+		_slider_tick_wav = wav
+	return wav
+
+
+static func slider_tick_pitch(norm: float, at_edge: bool = false) -> float:
+	var t := clampf(norm, 0.0, 1.0)
+	if at_edge:
+		if t <= 0.001:
+			return 0.78
+		if t >= 0.999:
+			return 1.26
+	return lerpf(0.86, 1.22, t)
+
+
+## Tactile slider / stepper detent click with musical pitch progression across [0, 1].
+static func play_slider_tick(norm: float, ctx: Node, at_edge: bool = false, volume_offset_db: float = 0.0) -> void:
+	if ctx == null or not ctx.is_inside_tree() or not _is_audio_enabled(ctx):
+		return
+	var now_ms := Time.get_ticks_msec()
+	var min_gap := 12 if at_edge else 28
+	if _last_slider_sfx_ms > 0 and (now_ms - _last_slider_sfx_ms) < min_gap:
+		return
+	ensure_audio_buses()
+	var root_vp: Node = ctx.get_tree().root
+	if root_vp == null or not is_instance_valid(root_vp):
+		return
+	var valid_players: Array[AudioStreamPlayer] = []
+	for p in _sfx_players:
+		if is_instance_valid(p):
+			valid_players.append(p)
+	_sfx_players = valid_players
+	if _sfx_players.is_empty():
+		for idx in range(4):
+			var pl := AudioStreamPlayer.new()
+			pl.name = "PocketUiSfx_%d" % idx
+			pl.bus = "SFX"
+			pl.volume_db = -12.0
+			if root_vp.is_node_ready():
+				root_vp.add_child(pl)
+			if pl.get_parent() == null:
+				pl.set_meta("sfx_attach_pending", true)
+				root_vp.add_child.call_deferred(pl)
+			_sfx_players.append(pl)
+	var player: AudioStreamPlayer = null
+	var base_idx := maxi(0, _sfx_ring_idx)
+	for attempt in range(_sfx_players.size()):
+		var cand := _sfx_players[(base_idx + attempt) % _sfx_players.size()]
+		if cand.is_inside_tree():
+			player = cand
+			_sfx_ring_idx = base_idx + attempt + 1
+			break
+	if player == null:
+		player = _sfx_players[base_idx % _sfx_players.size()]
+		_sfx_ring_idx = base_idx + 1
+	player.bus = "SFX"
+	player.stream = get_slider_tick_stream(at_edge)
+	player.pitch_scale = slider_tick_pitch(norm, at_edge)
+	var target_db := -11.5 + (1.0 if at_edge else 0.0) + volume_offset_db
+	player.volume_db = target_db
+	_last_slider_sfx_ms = now_ms
+	if player.is_inside_tree():
+		player.play()
+	else:
+		_attach_and_play_sfx_later(player, root_vp, "slider_tick", target_db, now_ms)
 
 
 static func play_sfx(kind: String, ctx: Node) -> void:

@@ -1049,7 +1049,7 @@ func is_harbor_bay() -> bool:
 
 func is_boundary_ridge(cx: int, cz: int) -> bool:
 	if is_lake():
-		return mini(cz, mini(cx, WIDTH - 1 - cx)) < 6
+		return mini(cz, mini(cx, WIDTH - 1 - cx)) < 6 and not is_water_cell(cx, cz)
 	if is_harbor_bay():
 		var wz_lim := int(landmarks.get("bay_west_shore_z", HEIGHT - 18))
 		var nx_lim := int(landmarks.get("bay_north_shore_x", WIDTH - 18))

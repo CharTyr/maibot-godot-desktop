@@ -65,7 +65,9 @@ static func _populate_map(tile_map: IsleTileMapScript, clean_layout: int, params
 		await _smooth_cliff_tiers(tile_map, lake, budget)
 		if budget != null and not await budget.checkpoint():
 			return
-		Landform.streams(tile_map, params)
+		await Landform.streams(tile_map, params, budget)
+		if budget != null and not await budget.checkpoint():
+			return
 		tile_map.landmarks["river_mouths"] = _detect_river_mouths(tile_map, [])
 	elif lake:
 		await _generate_lake_district(tile_map, clean_layout, plaza_cx, plaza_cz, budget)

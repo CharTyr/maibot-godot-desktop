@@ -67,10 +67,12 @@ func _run() -> void:
 						if not tm.is_water_cell(x, z):
 							area += 1
 				var limits: Array = {"mini": [0.24, 0.30], "small": [0.38, 0.45], "medium": [0.56, 0.64], "large": [0.72, 0.78]}[scale_name]
-				if not (scale_name == "medium" and layout < 4 and params.relief == "balanced" and params.water_density == "balanced"):
+				var custom: bool = not (scale_name == "medium" and layout < 4 and params.relief == "balanced" and params.water_density == "balanced")
+				if custom:
 					check(area >= limits[0] * 8400 and area <= limits[1] * 8400, "area " + label)
 				if lake:
 					check(not tm.bridges.is_empty() and not tm.ramps.is_empty(), "lake infrastructure " + label)
+					_check_lake_ring_mountains(tm, custom, label)
 				var rocks := 0
 				var native := 0
 				var starts := {"tree_branch": 0, "stone": 0, "weed": 0}
@@ -105,6 +107,90 @@ func _run() -> void:
 	await _check_construction()
 	print("ISLE_ARCHIPELAGO_RECLAMATION failures: ", failures)
 	quit(1 if failures else 0)
+
+
+func _check_lake_ring_mountains(tm: Map, custom: bool, label: String) -> void:
+	var w := Map.WIDTH
+	var h := Map.HEIGHT
+	var sheer := 0
+	var seam_sea := 0
+	var south_ridge_land := 0
+	var west_l23 := 0
+	var east_l23 := 0
+	var north_l23 := 0
+	for z in range(h):
+		for x in range(w):
+			var lv := tm.get_height(x, z)
+			var g := tm.get_ground(x, z)
+			if custom:
+				if x + 1 < w and absi(lv - tm.get_height(x + 1, z)) >= 2:
+					sheer += 1
+				if z + 1 < h and absi(lv - tm.get_height(x, z + 1)) >= 2:
+					sheer += 1
+			if mini(z, mini(x, w - 1 - x)) < 6 and tm.is_water_cell(x, z):
+				check(not tm.is_boundary_ridge(x, z), "lake border water not ridge %s (%d,%d)" % [label, x, z])
+			if z >= 89 and (x < 6 or x >= w - 6) and g != G.SEA:
+				south_ridge_land += 1
+	for z in range(6, 76):
+		if tm.get_ground(6, z) == G.SEA:
+			seam_sea += 1
+		if tm.get_ground(w - 7, z) == G.SEA:
+			seam_sea += 1
+		if tm.get_height(6, z) >= 2:
+			west_l23 += 1
+		if tm.get_height(w - 7, z) >= 2:
+			east_l23 += 1
+	for x in range(6, w - 6):
+		if tm.get_ground(x, 6) == G.SEA:
+			seam_sea += 1
+		if tm.get_height(x, 6) >= 2:
+			north_l23 += 1
+	check(south_ridge_land == 0, "lake south border water %d %s" % [south_ridge_land, label])
+	check(seam_sea == 0, "lake ring no moat %d %s" % [seam_sea, label])
+	check(west_l23 >= 65 and east_l23 >= 65 and north_l23 >= 95, "lake 3-sided mountain ring (%d,%d,%d) %s" % [west_l23, east_l23, north_l23, label])
+	if custom:
+		check(sheer == 0, "lake zero sheer drops %d %s" % [sheer, label])
+		var pond_seen := {}
+		var pond_bad := 0
+		var wf_bad := 0
+		for z in range(h):
+			for x in range(w):
+				var g := tm.get_ground(x, z)
+				var lv := tm.get_height(x, z)
+				if g == G.POND:
+					for d: Vector2i in TF.DIRS_4:
+						if Map.in_bounds(x + d.x, z + d.y) and (tm.get_ground(x + d.x, z + d.y) == G.SEA or tm.get_height(x + d.x, z + d.y) < lv):
+							pond_bad += 1
+					var sc := Vector2i(x, z)
+					if not pond_seen.has(sc):
+						var q: Array[Vector2i] = [sc]
+						pond_seen[sc] = true
+						var qi := 0
+						while qi < q.size():
+							var cur := q[qi]
+							qi += 1
+							for d: Vector2i in TF.DIRS_4:
+								var nb := cur + d
+								if Map.in_bounds(nb.x, nb.y) and not pond_seen.has(nb) and tm.get_ground(nb.x, nb.y) == G.POND:
+									pond_seen[nb] = true
+									q.append(nb)
+						if q.size() < 6:
+							pond_bad += 1
+				elif g == G.RIVER and lv >= 2:
+					for d: Vector2i in TF.DIRS_4:
+						if Map.in_bounds(x + d.x, z + d.y) and tm.get_height(x + d.x, z + d.y) < lv:
+							wf_bad += 1
+				elif g == G.WATERFALL:
+					var drops := false
+					for d: Vector2i in TF.DIRS_4:
+						if Map.in_bounds(x + d.x, z + d.y) and tm.get_height(x + d.x, z + d.y) < lv:
+							drops = true
+					if lv < 2 or not drops:
+						wf_bad += 1
+		check(pond_bad == 0 and wf_bad == 0, "lake pond/waterfall topology (%d,%d) %s" % [pond_bad, wf_bad, label])
+	if tm.landmarks.has("lake_jetty_tile"):
+		var jt: Array = tm.landmarks["lake_jetty_tile"]
+		check(not tm.is_water_cell(int(jt[0]), int(jt[1]) - 1), "lake jetty anchored %s" % label)
 
 
 func _check_vault() -> void:

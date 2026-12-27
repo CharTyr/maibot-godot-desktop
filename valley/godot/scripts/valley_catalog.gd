@@ -1114,6 +1114,7 @@ func get_surface_material(slot_kind: String, glass_mode: String, remap_dict: Dic
 	var mat: ShaderMaterial = ShaderMaterial.new()
 	mat.shader = _resolve_target_toon_shader(uses_dither, allow_xr)
 	mat.set_shader_parameter("palette_tex", palette_tex)
+	mat.set_shader_parameter("pixel_dither_strength", 1.0)
 	if is_ghost:
 		var gp: Array = _ghost_params_for_state(_cur_ghost_state)
 		mat.set_shader_parameter("ghost_tint", gp[0])

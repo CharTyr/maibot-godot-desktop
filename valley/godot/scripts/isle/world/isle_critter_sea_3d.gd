@@ -656,7 +656,9 @@ static func _build_jellyfish_or_eel(cat: ValleyCatalog, sea_id: String) -> Dicti
 	var bpiv := Vector3(0.0, 0.42, 0.0)
 	var bell_ctx := S.SculptCtx.new(cat)
 	S.add_dome(bell_ctx, Vector3.ZERO, Vector3(0.38, 0.24, 0.38), "sky_water", Vector3.ZERO, 8, 16)
-	S.add_dome(bell_ctx, Vector3(0.0, 0.02, 0.0), Vector3(0.39, 0.05, 0.39), "window_day", Vector3.ZERO, 3, 14, false, "glass")
+	# The translucent rim and its trails must each retain at least one stable
+	# native pixel after the 0.54 species scale is applied.
+	S.add_dome(bell_ctx, Vector3(0.0, 0.02, 0.0), Vector3(0.39, 0.075, 0.39), "window_day", Vector3.ZERO, 3, 14, false, "glass")
 	for ci in range(4):
 		var a := float(ci) * TAU / 4.0 + PI * 0.25
 		S.add_spot_dome(bell_ctx, Vector3(cos(a) * 0.14, 0.222, sin(a) * 0.14), Vector3(cos(a) * 0.35, 1.0, sin(a) * 0.35), 0.084, 0.036, "fabric_coral")
@@ -672,11 +674,11 @@ static func _build_jellyfish_or_eel(cat: ValleyCatalog, sea_id: String) -> Dicti
 			dir * 0.14 + Vector3(0, 0.26, 0),
 			dir * 0.07 + Vector3(0, 0.12, 0),
 			dir * 0.12 + Vector3(0, 0.02, 0),
-		], tpiv), [0.042, 0.034, 0.026, 0.012], "wall_lavender", 6, 2)
+		], tpiv), [0.050, 0.040, 0.030, 0.018], "wall_lavender", 6, 2)
 	for fi in range(8):
 		var a := float(fi) * TAU / 8.0
 		var dir := Vector3(cos(a), 0.0, sin(a))
-		S.add_tube_path(tctx, _shift_pts([dir * 0.32 + Vector3(0, 0.42, 0), dir * 0.34 + Vector3(0, 0.18, 0)], tpiv), [0.012, 0.006], "wall_sky", 4)
+		S.add_tube_path(tctx, _shift_pts([dir * 0.32 + Vector3(0, 0.42, 0), dir * 0.34 + Vector3(0, 0.18, 0)], tpiv), [0.018, 0.010], "wall_sky", 4)
 	_add_part(parts, "TentaclesPivot", tctx.commit_mesh(), tpiv)
 	return {"body": null, "parts": parts, "anim_kind": "jellyfish"}
 
@@ -776,6 +778,7 @@ static func build_sea_node(sea_id: String, sdef: Dictionary = {}, catalog: Valle
 	root.set_meta("rig_scale", rig)
 	root.set_meta("base_scale", sc)
 	root.set_meta("sea_pivots", pivots_map)
+	S.enable_pixel_clean_rendering(root)
 	return root
 
 
@@ -791,6 +794,7 @@ static func animate_sea_3d(node: Node3D, t: float, phase: float = 0.0) -> void:
 	## anemone bloom, kelp current, urchin spine quiver, and benthic tide breathing!
 	if node == null or not is_instance_valid(node):
 		return
+	S.sync_pixel_clean_rendering(node)
 	var rig := node.get_meta("rig_scale", null) as Node3D if node.has_meta("rig_scale") else null
 	if rig == null or not is_instance_valid(rig):
 		return

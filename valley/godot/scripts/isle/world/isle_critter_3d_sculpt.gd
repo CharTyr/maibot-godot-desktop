@@ -197,6 +197,70 @@ static func bind_mesh_instance(mesh: ArrayMesh, catalog: ValleyCatalog, node_nam
 	return mi
 
 
+static func enable_pixel_clean_rendering(root: Node3D) -> void:
+	## Give one critter rig local toon material copies. Shared world materials
+	## remain untouched while this rig gets stable palette steps and pixel snapping.
+	if root == null or not is_instance_valid(root):
+		return
+	var origin := root.global_position if root.is_inside_tree() else root.position
+	var mats: Array[ShaderMaterial] = []
+	var pairs: Array[Dictionary] = []
+	for node_v in root.find_children("*", "MeshInstance3D", true, false):
+		var mi := node_v as MeshInstance3D
+		if mi == null or mi.mesh == null:
+			continue
+		for s_idx in range(mi.mesh.get_surface_count()):
+			var base := mi.get_surface_override_material(s_idx)
+			if not (base is ShaderMaterial):
+				continue
+			var local_mat := (base as ShaderMaterial).duplicate(false) as ShaderMaterial
+			local_mat.set_shader_parameter("snap_to_pixel_grid", true)
+			local_mat.set_shader_parameter("rig_world_origin", origin)
+			local_mat.set_shader_parameter("pixel_dither_strength", 0.0)
+			mi.set_surface_override_material(s_idx, local_mat)
+			mats.append(local_mat)
+			pairs.append({"local": local_mat, "base": base as ShaderMaterial})
+	root.set_meta("_critter_pixel_materials", mats)
+	root.set_meta("_critter_pixel_material_pairs", pairs)
+
+
+static func sync_pixel_clean_rendering(root: Node3D) -> void:
+	## Update the shared origin after a critter moves. All articulated parts use
+	## the same origin, so their silhouette lands on one screen pixel grid.
+	if root == null or not is_instance_valid(root):
+		return
+	var pairs_v: Variant = root.get_meta("_critter_pixel_material_pairs", null)
+	if not (pairs_v is Array):
+		return
+	var origin := root.global_position if root.is_inside_tree() else root.position
+	for pair_v in pairs_v as Array:
+		var pair := pair_v as Dictionary
+		var mat := pair.get("local", null) as ShaderMaterial
+		var base := pair.get("base", null) as ShaderMaterial
+		if mat == null or not is_instance_valid(mat):
+			continue
+		mat.set_shader_parameter("rig_world_origin", origin)
+		if base == null or not is_instance_valid(base):
+			continue
+		# Local copies must follow catalog lighting changes while retaining their
+		# own pixel-lock parameters. These are the values changed by
+		# apply_continuous_lighting_state() and indoor GI transitions.
+		for parameter_name in [
+			"time_of_day_shade_bias",
+			"night_tint",
+			"shadow_floor",
+			"emissive_strength",
+			"wind_sway",
+			"wind_speed",
+			"wind_amp",
+			"indoor_gi_active",
+			"indoor_sun_vis"
+		]:
+			var value: Variant = base.get_shader_parameter(parameter_name)
+			if value != null:
+				mat.set_shader_parameter(parameter_name, value)
+
+
 static func _basis_from_deg(rot_deg: Vector3) -> Basis:
 	if rot_deg == Vector3.ZERO:
 		return Basis.IDENTITY

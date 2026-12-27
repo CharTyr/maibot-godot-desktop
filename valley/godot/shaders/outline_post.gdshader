@@ -375,7 +375,13 @@ void fragment() {
 				if (is_silhouette) {
 					float base_luma = dot(base_col, vec3(0.299, 0.587, 0.114));
 					vec3 tinted_ink = mix(outline_col_lin, base_col * 0.36 + outline_col_lin * 0.52, 0.28);
-					vec3 ink_col = mix(base_col * 0.45, tinted_ink, mix(0.86, 0.94, smoothstep(0.15, 0.65, base_luma)));
+					// A one-pixel feature has no stable interior for a full ink stroke.
+					// Keep its palette color and apply only a restrained warm darkening, while
+					// wider silhouettes retain the original high-contrast outline.
+					vec3 thin_ink_col = mix(base_col * 0.72, tinted_ink, 0.24);
+					vec3 ink_col = is_thin_1px
+						? mix(base_col, thin_ink_col, 0.78)
+						: mix(base_col * 0.45, tinted_ink, mix(0.86, 0.94, smoothstep(0.15, 0.65, base_luma)));
 					// Gently soften dark foreground ink outlines on unreachable deep-woods trees into muted pine-toned outlines
 					vec3 soft_ink = mix(base_col * 0.72, ink_col, 0.32);
 					final_col = mix(ink_col, soft_ink, smoothstep(0.05, 0.85, bfade));
@@ -384,10 +390,11 @@ void fragment() {
 					vec3 n_l = reconstruct_view_normal(p_l, p_l2, p_c, p_ul, p_dl);
 					float dn = distance(n_c, n_u) * 0.65 + distance(n_c, n_l) * 0.55;
 					float convex_check = min(dot(n_c, p_u - p_c), dot(n_c, p_l - p_c));
-					bool is_inner_crease = (dn > normal_threshold) && (convex_check < 0.04) && (abs(z_c - z_u) < eff_depth_threshold * 0.65) && (abs(z_c - z_l) < eff_depth_threshold * 0.65);
+					bool crease_has_support = (same_fg_diags >= 2) && (same_fg_step2 >= 2);
+					bool is_inner_crease = crease_has_support && (dn > normal_threshold) && (convex_check < 0.04) && (abs(z_c - z_u) < eff_depth_threshold * 0.65) && (abs(z_c - z_l) < eff_depth_threshold * 0.65);
 
 					float cav = 0.0;
-					if (cavity_ao_strength > 0.01 && z_c < 160.0) {
+					if (cavity_ao_strength > 0.01 && crease_has_support && z_c < 160.0) {
 						vec3 n_r = reconstruct_view_normal(p_r, p_c, p_r2, p_ur, p_dr);
 						vec3 n_d = reconstruct_view_normal(p_d, p_dl, p_dr, p_c, p_d2);
 						cav += eval_cavity_analytic(p_c, n_c, p_l, n_l, INV_VIEW_MATRIX, eff_depth_threshold, has_xray, cam_fwd);

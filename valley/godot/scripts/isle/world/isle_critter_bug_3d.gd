@@ -69,6 +69,11 @@ static func _build_butterfly_or_moth_spec(bug_id: String, cat: ValleyCatalog) ->
 	var is_paper := (bug_id == "bug_paper_kite")
 	var is_common := (bug_id == "bug_common_butterfly")
 	var is_yellow := (bug_id == "bug_yellow_butterfly")
+	# Monarch wings need a stable raster footprint at the native 16 px/m view.
+	# Their previous 0.026/0.024 m plates collapsed to subpixel edge strips
+	# after the species scale and the outline post pass were applied.
+	var fore_wing_thickness := 0.046 if is_monarch else 0.026
+	var hind_wing_thickness := 0.040 if is_monarch else 0.024
 
 	var wing_r := "fabric_cream"
 	var mark_r := "outline"
@@ -193,15 +198,15 @@ static func _build_butterfly_or_moth_spec(bug_id: String, cat: ValleyCatalog) ->
 		var xf_f := Transform3D(Basis.IDENTITY, Vector3(0.0, 0.010, 0.0))
 		var xf_h := Transform3D(Basis.IDENTITY, Vector3(0.0, -0.010, 0.0))
 		var hw_smooth: int = 0 if is_swallow else 1
-		S.add_wing_plate(wctx, hw, 0.024, wing_r, xf_h, 0.014, "palette", hw_smooth)
-		S.add_wing_plate(wctx, fw, 0.026, wing_r, xf_f, 0.020, "palette", 1)
+		S.add_wing_plate(wctx, hw, hind_wing_thickness, wing_r, xf_h, 0.014, "palette", hw_smooth)
+		S.add_wing_plate(wctx, fw, fore_wing_thickness, wing_r, xf_f, 0.020, "palette", 1)
 
 		var mk := func(pts_l: Array, ramp_m: String, on_fore: bool = true, slot_m: String = "palette") -> void:
 			var pts := pts_l if sign_x > 0.0 else _mirror_poly_x(pts_l)
 			if on_fore:
-				S.add_wing_mark(wctx, pts, 0.026, ramp_m, xf_f, slot_m, fw, 0.026, 0.020, 1)
+				S.add_wing_mark(wctx, pts, fore_wing_thickness, ramp_m, xf_f, slot_m, fw, fore_wing_thickness, 0.020, 1)
 			else:
-				S.add_wing_mark(wctx, pts, 0.022, ramp_m, xf_h, slot_m, hw, 0.024, 0.014, hw_smooth)
+				S.add_wing_mark(wctx, pts, hind_wing_thickness, ramp_m, xf_h, slot_m, hw, hind_wing_thickness, 0.014, hw_smooth)
 
 		if is_common:
 			mk.call([Vector2(0.48, 0.36), Vector2(0.68, 0.34), Vector2(0.64, 0.18), Vector2(0.50, 0.24)], mark_r, true)
@@ -276,6 +281,10 @@ static func _build_dragonfly_spec(bug_id: String, cat: ValleyCatalog) -> Diction
 	var is_banded := (bug_id == "bug_banded_dragonfly")
 	var is_red := (bug_id == "bug_red_dragonfly")
 	var is_darner := (bug_id == "bug_darner_dragonfly")
+	# Banded Dragonfly wings otherwise project below one native pixel in
+	# profile and become isolated outline dots. Keep the other dragonflies'
+	# silhouettes unchanged.
+	var dragonfly_wing_thickness := 0.050 if is_banded else (0.018 if is_damselfly else 0.020)
 
 	var thor_r := "fabric_teal" if is_damselfly else ("outline" if is_banded else ("roof_berry_red" if is_red else ("roof_moss_green" if is_darner else "fabric_teal")))
 	var tail_r := "sky_water" if is_damselfly else ("outline" if is_banded else ("roof_berry_red" if is_red else "sky_water"))
@@ -327,8 +336,8 @@ static func _build_dragonfly_spec(bug_id: String, cat: ValleyCatalog) -> Diction
 			fw = _mirror_poly_x(fw)
 			hw = _mirror_poly_x(hw)
 		var wing_ramp := "wall_sky" if is_damselfly else "sky_water"
-		S.add_wing_plate(wctx, fw, 0.018 if is_damselfly else 0.020, wing_ramp, Transform3D(Basis.IDENTITY, Vector3(0, 0.014, 0.04)), 0.008, "palette", 1)
-		S.add_wing_plate(wctx, hw, 0.018 if is_damselfly else 0.020, wing_ramp, Transform3D(Basis.IDENTITY, Vector3(0, -0.006, -0.04)), 0.008, "palette", 1)
+		S.add_wing_plate(wctx, fw, dragonfly_wing_thickness, wing_ramp, Transform3D(Basis.IDENTITY, Vector3(0, 0.014, 0.04)), 0.008, "palette", 1)
+		S.add_wing_plate(wctx, hw, dragonfly_wing_thickness, wing_ramp, Transform3D(Basis.IDENTITY, Vector3(0, -0.006, -0.04)), 0.008, "palette", 1)
 		# Crisp leading-edge vein rib
 		S.add_tube_path(wctx, [Vector3(sign_x * 0.02, 0.018, 0.08 if is_damselfly else 0.10), Vector3(sign_x * (0.68 if is_damselfly else 0.76), 0.018, 0.11 if is_damselfly else 0.15)], [0.009, 0.006], "fabric_teal" if is_damselfly else "roof_slate_blue", 4)
 		return wctx.commit_mesh()
@@ -517,6 +526,8 @@ static func _build_mantis_spec(is_orchid: bool, cat: ValleyCatalog) -> Dictionar
 	var main_r := "wall_blush" if is_orchid else "foliage_meadow"
 	var acc_r := "fabric_coral" if is_orchid else "roof_moss_green"
 	var bctx := S.SculptCtx.new(cat)
+	var leg_mid_r := 0.030 if is_orchid else 0.020
+	var leg_tip_r := 0.018 if is_orchid else 0.012
 
 	# 4 slender splayed walking legs split into alternating LegsAPivot & LegsBPivot (with wide petal lobes on Orchid Mantis!)
 	var lpiv := Vector3(0.0, 0.24, 0.0)
@@ -525,8 +536,8 @@ static func _build_mantis_spec(is_orchid: bool, cat: ValleyCatalog) -> Dictionar
 	for side in [-1.0, 1.0]:
 		var rear_ctx := la_ctx if side > 0.0 else lb_ctx
 		var mid_ctx := lb_ctx if side > 0.0 else la_ctx
-		S.add_tube_path(rear_ctx, _shift_pts([Vector3(side * 0.06, 0.24, -0.06), Vector3(side * 0.28, 0.22, -0.22), Vector3(side * 0.36, 0.01, -0.34)], lpiv), [0.026, 0.020, 0.012], acc_r, 6)
-		S.add_tube_path(mid_ctx, _shift_pts([Vector3(side * 0.06, 0.25, 0.06), Vector3(side * 0.26, 0.20, 0.14), Vector3(side * 0.34, 0.01, 0.22)], lpiv), [0.024, 0.018, 0.012], acc_r, 6)
+		S.add_tube_path(rear_ctx, _shift_pts([Vector3(side * 0.06, 0.24, -0.06), Vector3(side * 0.28, 0.22, -0.22), Vector3(side * 0.36, 0.01, -0.34)], lpiv), [0.034 if is_orchid else 0.026, leg_mid_r, leg_tip_r], acc_r, 6)
+		S.add_tube_path(mid_ctx, _shift_pts([Vector3(side * 0.06, 0.25, 0.06), Vector3(side * 0.26, 0.20, 0.14), Vector3(side * 0.34, 0.01, 0.22)], lpiv), [0.032 if is_orchid else 0.024, leg_mid_r, leg_tip_r], acc_r, 6)
 		if is_orchid:
 			S.add_ellipsoid(rear_ctx, Vector3(side * 0.26, 0.16, -0.18) - lpiv, Vector3(0.085, 0.055, 0.095), "wall_blush", Vector3(0, side * 24.0, side * -18.0), 5, 8)
 			S.add_ellipsoid(mid_ctx, Vector3(side * 0.24, 0.14, 0.13) - lpiv, Vector3(0.075, 0.050, 0.085), "wall_blush", Vector3(0, -side * 18.0, side * -15.0), 5, 8)
@@ -538,7 +549,7 @@ static func _build_mantis_spec(is_orchid: bool, cat: ValleyCatalog) -> Dictionar
 			Vector3(0.0, 0.28, -0.22),
 			Vector3(0.0, 0.42, -0.44),
 			Vector3(0.0, 0.56, -0.40),
-		], [0.075, 0.145, 0.135, 0.035], main_r, 8, 2, true, true, Vector2(1.25, 0.65))
+		], [0.086, 0.160, 0.150, 0.052], main_r, 8, 2, true, true, Vector2(1.25, 0.65))
 		S.add_spot_dome(bctx, Vector3(0.0, 0.39, -0.34), Vector3(0, 0.6, 0.8), 0.095, 0.035, acc_r)
 	else:
 		S.add_tube_path(bctx, [
@@ -1301,6 +1312,7 @@ static func build_bug_node(species_id: String, bdef: Dictionary = {}, catalog: V
 	root.set_meta("rig_scale", rig)
 	root.set_meta("base_scale", sc)
 	root.set_meta("base_pitch_rad", def_pitch)
+	S.enable_pixel_clean_rendering(root)
 	return root
 
 
@@ -1327,6 +1339,7 @@ static func animate_bug_3d(node: Node3D, t: float, phase: float, heading_yaw: fl
 	## mantis radar scan, beetle horn/antennae motion, cicada buzz & cricket chirp!
 	if node == null or not is_instance_valid(node):
 		return
+	S.sync_pixel_clean_rendering(node)
 	var kind := String(node.get_meta("critter_kind", "beetle"))
 	var wl := node.get_meta("wing_l_piv", null) as Node3D if node.has_meta("wing_l_piv") else null
 	if wl != null and not is_instance_valid(wl): wl = null

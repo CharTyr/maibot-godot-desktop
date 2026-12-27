@@ -9,6 +9,23 @@ const OcclusionShader = preload("res://shaders/voxel_occlusion.gdshader")
 const U := Patch.UNIT_M
 const FRONT_HEAD_YAW_DEG := 12.0
 
+
+static func pixel_heading_deg(raw_deg: float) -> float:
+	## Render game locomotion on stable 8-way voxel headings. Movement and
+	## camera-facing state remain continuous outside this display orientation.
+	var wrapped := wrapf(raw_deg, -180.0, 180.0)
+	var a := absf(wrapped)
+	var sgn := -1.0 if wrapped < 0.0 else 1.0
+	if a <= 22.5:
+		return 0.0
+	if a <= 67.5:
+		return sgn * 36.0
+	if a <= 112.5:
+		return sgn * 68.0
+	if a <= 157.5:
+		return sgn * 135.0
+	return sgn * 180.0
+
 var root_pelvis: Node3D
 var torso_pivot: Node3D
 var head_pivot: Node3D
@@ -88,6 +105,13 @@ var _last_occ_aabb_min := Vector3.ZERO
 var _last_occ_aabb_max := Vector3.ZERO
 var _last_hair_lift_r := -1.0
 var _last_hair_lift_l := -1.0
+
+## Keep the alpha-backed hair shells just outside the head's voxel faces.
+## 0.003u was below a stable depth-buffer step at oblique 1:1 views.
+const HAIR_SHELL_OFFSET_U := 0.10
+const CROWN_CAP_CENTER_Y_U := 8.32
+const CROWN_CAP_HEIGHT_U := 0.36
+const CROWN_CAP_BOTTOM_Y_U := CROWN_CAP_CENTER_Y_U - CROWN_CAP_HEIGHT_U * 0.5
 
 
 func _make_bone(parent: Node3D, title: String, pos: Vector3) -> Node3D:
@@ -588,7 +612,7 @@ func _sync_surface_render_flags() -> void:
 
 func get_head_top_m() -> float:
 	var body_h: float = float(metrics.get("body_h", 8.0))
-	var top_vox := body_h + 8.4
+	var top_vox := body_h + CROWN_CAP_CENTER_Y_U + CROWN_CAP_HEIGHT_U * 0.5
 	if book != null:
 		var hat_id := int(book.settings.get("hat", 0))
 		if hat_id in [7, 10, 15, 16]:
@@ -1145,24 +1169,24 @@ func build_hair(part: String) -> void:
 			_build_rear(parent, style)
 	else:
 		if not (int(book.settings.get("hat", 0)) in P.FULL_CROWN_HATS):
-			hair_box(parent, "CrownCap", Vector3(7.65, 0.42, 7.65), Rect2i(49, 1, 14, 14), Vector3(0.0, 8.18, 0.0))
+			hair_box(parent, "CrownCap", Vector3(7.65, CROWN_CAP_HEIGHT_U, 7.65), Rect2i(49, 1, 14, 14), Vector3(0.0, CROWN_CAP_CENTER_Y_U, 0.0))
 	_active_hair_batch = null
 	_active_hair_parent = null
 	var r := P.rect("hair", part)
 	match part:
 		"前发":
 			r.size.y = 16
-			st.plane(Vector3(0.0, 4.0, 4.004), Vector3.RIGHT * 8.0, Vector3.DOWN * 8.0, Vector3.BACK, part, 0, r)
+			st.plane(Vector3(0.0, 4.0, 4.0 + HAIR_SHELL_OFFSET_U), Vector3.RIGHT * 8.0, Vector3.DOWN * 8.0, Vector3.BACK, part, 0, r)
 		"侧发":
 			r.size.y = 16
 			for sx: float in [-1.0, 1.0]:
-				st.plane(Vector3(sx * 4.003, 4.0, 0.0), Vector3.BACK * 8.0, Vector3.DOWN * 8.0, Vector3.RIGHT * sx, part, 0, r)
+				st.plane(Vector3(sx * (4.0 + HAIR_SHELL_OFFSET_U), 4.0, 0.0), Vector3.BACK * 8.0, Vector3.DOWN * 8.0, Vector3.RIGHT * sx, part, 0, r)
 		"后发":
 			r.size.y = 16
-			st.plane(Vector3(0.0, 4.0, -4.003), Vector3.LEFT * 8.0, Vector3.DOWN * 8.0, Vector3.FORWARD, part, 0, r)
+			st.plane(Vector3(0.0, 4.0, -(4.0 + HAIR_SHELL_OFFSET_U)), Vector3.LEFT * 8.0, Vector3.DOWN * 8.0, Vector3.FORWARD, part, 0, r)
 		"头顶":
 			r.size.y = 16
-			st.plane(Vector3(0.0, 8.003, 0.0), Vector3.RIGHT * 8.0, Vector3.BACK * 8.0, Vector3.UP, part, 0, r)
+			st.plane(Vector3(0.0, 8.0 + HAIR_SHELL_OFFSET_U, 0.0), Vector3.RIGHT * 8.0, Vector3.BACK * 8.0, Vector3.UP, part, 0, r)
 	st.attach(parent, mats["hair"], part + "发底")
 
 

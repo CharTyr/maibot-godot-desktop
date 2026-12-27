@@ -3349,22 +3349,13 @@ func _sync_voxel_rig(dt: float, instant: bool = false) -> void:
 		rel_yaw_deg = rel_yaw_raw
 		profile_head_yaw = 0.0
 	elif moving_flag:
-		var a := absf(rel_yaw_raw)
 		var sgn := 1.0 if rel_yaw_raw >= 0.0 else -1.0
-		if a <= 45.0:
-			rel_yaw_deg = sgn * lerpf(0.0, 36.0, a / 45.0)
-		elif a <= 90.0:
-			rel_yaw_deg = sgn * lerpf(36.0, 68.0, (a - 45.0) / 45.0)
-		elif a <= 135.0:
-			rel_yaw_deg = sgn * lerpf(68.0, 135.0, (a - 90.0) / 45.0)
-		else:
-			rel_yaw_deg = sgn * a
-		var prof_w := 1.0 - clampf(absf(a - 90.0) / 36.0, 0.0, 1.0)
-		if prof_w > 0.0 and not _walk_facing_back:
-			profile_head_yaw = -sgn * 14.0 * prof_w
-		elif a < 28.0:
-			var front_w := 1.0 - clampf(a / 28.0, 0.0, 1.0)
-			profile_head_yaw = VoxelRigScript.FRONT_HEAD_YAW_DEG * front_w
+		rel_yaw_deg = VoxelRigScript.pixel_heading_deg(rel_yaw_raw)
+		var q_a := absf(rel_yaw_deg)
+		if q_a == 68.0 and not _walk_facing_back:
+			profile_head_yaw = -sgn * 14.0
+		elif q_a == 0.0:
+			profile_head_yaw = VoxelRigScript.FRONT_HEAD_YAW_DEG
 	else:
 		rel_yaw_deg = wrapf(roundf(rel_yaw_raw / 45.0) * 45.0, -180.0, 180.0)
 		if absf(rel_yaw_deg) > 78.0 and absf(rel_yaw_deg) < 102.0 and not _walk_facing_back:
@@ -3925,11 +3916,11 @@ func sync_desktop_pet_mirror_from(
 		var wf := src._world_facing_xz.normalized()
 		if absf(wf.x) > 0.22:
 			var sgn := 1.0 if wf.x >= 0.0 else -1.0
-			desk_yaw_deg = sgn * lerpf(24.0, 56.0, clampf(absf(wf.x), 0.0, 1.0))
-			profile_head_yaw = -sgn * 10.0
+			desk_yaw_deg = VoxelRigScript.pixel_heading_deg(sgn * lerpf(24.0, 56.0, clampf(absf(wf.x), 0.0, 1.0)))
+			profile_head_yaw = -sgn * (14.0 if absf(desk_yaw_deg) == 68.0 else 10.0)
 		elif wf.y < -0.25:
 			# Walking north on the island: show lively 3/4 view instead of only the back of the head
-			desk_yaw_deg = 32.0
+			desk_yaw_deg = VoxelRigScript.pixel_heading_deg(32.0)
 			profile_head_yaw = -10.0
 		else:
 			desk_yaw_deg = 0.0

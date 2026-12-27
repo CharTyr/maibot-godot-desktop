@@ -22,6 +22,14 @@ uniform vec4 remap_dst = vec4(-1.0, -1.0, -1.0, -1.0);
 uniform vec3 ghost_tint : source_color = vec3(0.72, 0.96, 0.82);
 uniform float ghost_mix : hint_range(0.0, 1.0) = 0.0;
 uniform float alpha_dither : hint_range(0.0, 1.0) = 1.0;
+// Optional per-rig pixel lock. Shared world materials leave this disabled.
+// Critter rigs enable it on local material copies so their articulated parts
+// share one screen-pixel translation instead of crawling independently.
+uniform bool snap_to_pixel_grid = false;
+uniform vec3 rig_world_origin = vec3(0.0);
+// Procedural critters use a stable palette step. World surfaces keep the
+// subtle Bayer lighting variation at the default strength of 1.0.
+uniform float pixel_dither_strength : hint_range(0.0, 1.0) = 1.0;
 
 // 室内无灯态空间光影层次场: 全墙位 4 格窗棂直射阳斑 + 窗户天光漫射 GI + 顶梁/深墙角故事书渐变暗角
 uniform bool indoor_gi_active = false;
@@ -164,6 +172,27 @@ vec2 evalIndoorFurnitureDaylight(vec3 world_p, bool need_direct_sun) {
 }
 
 void vertex() {
+	if (!IN_SHADOW_PASS && snap_to_pixel_grid && PROJECTION_MATRIX[3][3] > 0.5 && VIEWPORT_SIZE.x > 1.0 && VIEWPORT_SIZE.y > 1.0 && VIEWPORT_SIZE.x < 1024.0) {
+		vec3 cam_horiz = INV_VIEW_MATRIX[2].xyz;
+		cam_horiz.y = 0.0;
+		float ch_len = length(cam_horiz);
+		vec3 face_ref_ws = rig_world_origin + ((ch_len > 0.001) ? (cam_horiz / ch_len) * 0.50 : vec3(0.0, 0.0, 0.50));
+		vec4 orig_clip = PROJECTION_MATRIX * (VIEW_MATRIX * vec4(face_ref_ws, 1.0));
+		vec2 orig_px = (orig_clip.xy / max(abs(orig_clip.w), 0.0001) * 0.5 + 0.5) * VIEWPORT_SIZE;
+		vec2 snap_delta_px = round(orig_px) - orig_px;
+		vec3 delta_vs = vec3(
+			snap_delta_px.x * 2.0 * INV_PROJECTION_MATRIX[0][0] / VIEWPORT_SIZE.x,
+			snap_delta_px.y * 2.0 * INV_PROJECTION_MATRIX[1][1] / VIEWPORT_SIZE.y,
+			0.0
+		);
+		mat3 mv3 = mat3(MODELVIEW_MATRIX);
+		vec3 inv_scale2 = vec3(
+			1.0 / max(dot(mv3[0], mv3[0]), 1e-6),
+			1.0 / max(dot(mv3[1], mv3[1]), 1e-6),
+			1.0 / max(dot(mv3[2], mv3[2]), 1e-6)
+		);
+		VERTEX += (transpose(mv3) * delta_vs) * inv_scale2;
+	}
 	v_paper = UV2.y == 8.0 ? int(UV2.x) : (UV2.y == 9.0 ? -int(UV2.x) : 0);
 	int raw_row = clamp(int(floor(UV.y * 64.0)), 0, 63);
 	if (remap_src.x >= 0.0 && raw_row == int(round(remap_src.x))) {
@@ -298,7 +327,7 @@ void light() {
 			float eff_att = min(clean_att, 1.0 - mtn_sh);
 			float shadow_f = mix(shadow_floor, 1.0, eff_att);
 			float crown_bias = wind_sway ? (smoothstep(1.8, 5.0, v_local_y) * 0.045) : 0.0;
-			float bayer_toon = bayer2x2_norm(w_bayer) * 0.022;
+			float bayer_toon = bayer2x2_norm(w_bayer) * 0.022 * pixel_dither_strength;
 			lit_score = ndl * shadow_f + crown_bias + bayer_toon - time_of_day_shade_bias * 0.21;
 		}
 
@@ -355,7 +384,7 @@ void light() {
 		float ndl = 0.30 + 0.70 * max(dot(NORMAL, LIGHT), 0.0);
 		float a = clamp(ATTENUATION, 0.0, 1.0);
 		float raw_i = (a * a * (3.0 - 2.0 * a)) * ndl;
-		float bayer = mv_bayer4x4_norm(ivec2(FRAGCOORD.xy)) * 0.075;
+		float bayer = mv_bayer4x4_norm(ivec2(FRAGCOORD.xy)) * 0.075 * pixel_dither_strength;
 		float qi = raw_i + bayer;
 
 		float band = 0.0;

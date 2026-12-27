@@ -217,6 +217,8 @@ CORE_ISLE_CHECKS=(
   isle_household_check
   isle_nintendo_pathfinding_check
   isle_nintendo_autonomy_check
+  isle_autonomy_pacing_check
+  isle_critter_pixel_clean_check
   isle_ambient_soundscape_check
   isle_woodcraft_studio_check
   isle_save_system_check

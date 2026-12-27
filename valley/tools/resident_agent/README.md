@@ -6,6 +6,8 @@
 
 切换到桌宠模式后，岛上的时间、居民活动和现有 Agent 连接继续运行。`look` 仍按需返回所控制居民看到的岛屿画面，桌面窗口不在取景范围内。
 
+接管主角时，本地临时安排的看花、观察鱼虫等短活动会让出控制权。这些动作不写手帐。正在执行的正式休闲路线会保留，接管后可用 `observe` 查看当前活动，再决定继续或取消。
+
 > **MaiBot 伴随模式说明**：若通过 MaiBot 同步聊天并按权限短时执行岛上行动，推荐使用仓库配套的 [MaiBot 1.x 扩展插件](../maibot_plugin/maivalley_companion/README.md)，或在接入本 MCP 服务时设置 `MAIVALLEY_COMPANION_MODE=1`（`observe`/`shop`/`wait_action` 走 `acquire_lease=false, client_kind="maibot_companion"` 绝不占租约，`act` 短时申请 `<=15s` 伴随租约并在单次调用后立即释放，且需在游戏「掌机 → 系统设置 → 麦麦接入」显式开启行动授权）。
 
 ## 实时串门

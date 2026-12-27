@@ -45,7 +45,7 @@ Run `python3 valley/tools/lint_valley_contracts.py --with-godot` before finishin
 - Room transitions, storage, lease handoff, packaged stdio MCP: `godot/tools/isle_agent_handoff_check.gd`, `python3 valley/tools/verify_isle_agent.py` (add `--rendered` on a graphics device for detached `look` views)
 - Voxel wardrobe, studio, fitting, Agent equipment & dev free-wardrobe toggle (`--free-wardrobe` / Settings「全服饰选搭（开发）」): `godot/tools/isle_voxel_wardrobe_check.gd`, `godot/tools/isle_free_wardrobe_dev_check.gd`, `godot/tools/character_maker_check.gd`
 - Lake, cabin, profiles, Agent shop control: `godot/tools/isle_household_check.gd`
-- Hero routine, sleep recovery, journal, offline micro-theatre: `godot/tools/isle_daily_life_check.gd`, `godot/tools/isle_nintendo_autonomy_check.gd`
+- Hero routine, sleep recovery, journal and offline activity use `godot/tools/isle_daily_life_check.gd`, `godot/tools/isle_nintendo_autonomy_check.gd` and `godot/tools/isle_autonomy_pacing_check.gd`. Keep the sub-second simulation in the pacing check. Short outings must preserve progress toward needs and scheduled work, recheck moving subjects and yield to player or Agent control.
 - Wood, mining, protected tools, rollback: `godot/tools/isle_gathering_check.gd`
 - 24h / 7-day pacing, income, inventory: `godot/tools/isle_full_day_check.gd` (`--tent`, `--week`, `--week --island`)
 - Seating, beds, poses, handhelds, voxel actions: `godot/tools/isle_seating_check.gd`, `godot/tools/isle_home_routine_check.gd`, `godot/tools/isle_pickup_interaction_anim_check.gd`, `godot/tools/umbrella_check.gd`

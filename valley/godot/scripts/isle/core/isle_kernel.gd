@@ -5224,10 +5224,13 @@ func _on_rod_charge_released(_screen_pos: Vector2, hit: Dictionary) -> void:
 		player_actor.set_fishing_motion_phase("ended")
 
 
-func _on_pending_action_aborted(act: Dictionary, _reason: String) -> void:
-	if ui_root == null or String(act.get("kind", "")) == "local_work":
+func _on_pending_action_aborted(act: Dictionary, reason: String) -> void:
+	if String(act.get("kind", "")) == "local_work":
+		if reason == "blocked" and act.has("rest") and hero_life != null:
+			hero_life.on_rest_path_blocked(self, act)
 		return
-	ui_root.show_toast("走不过去")
+	if ui_root != null:
+		ui_root.show_toast("走不过去")
 
 
 func _on_pending_action_arrived(act: Dictionary) -> void:

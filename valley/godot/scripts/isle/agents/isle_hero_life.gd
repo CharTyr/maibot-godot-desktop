@@ -5,6 +5,8 @@ const Navigation = preload("res://scripts/isle/agents/isle_agent_navigation.gd")
 const Cabin = preload("res://scripts/isle/facilities/isle_cabin.gd")
 const Life = preload("res://scripts/isle/social/isle_daily_life.gd")
 const TileMapData = preload("res://scripts/isle/world/isle_tile_map.gd")
+const Trees = preload("res://scripts/isle/activities/isle_trees.gd")
+const Rng = preload("res://scripts/isle/core/isle_rng.gd")
 const House = preload("res://scripts/isle/agents/isle_housekeeping.gd")
 const Gathering = preload("res://scripts/isle/agents/isle_resource_gathering.gd")
 const Routine = preload("res://scripts/isle/agents/isle_routine.gd")
@@ -57,6 +59,8 @@ var _vignette_item_id := ""
 var _vignette_focus := Vector3.INF
 var _stroll_context := ""
 var _stroll_focus := Vector3.INF
+var _watch_uid := ""
+var _recent_pastimes: Array[String] = []
 var _pending_wave_rem := 0.0
 var _pending_wave_pos := Vector3.ZERO
 var _dream_seq: int = 0
@@ -361,6 +365,9 @@ func tick(k: Node, delta: float) -> void:
 		if not _continuing(k) or blocked(k) or k.player_controller.is_moving():
 			interrupt(k)
 			return
+		# Short, unscheduled pauses are still free time. Finish the gesture before deciding.
+		if plan.is_empty() and activity in ["micro_stroll", "vignette"]:
+			idle += delta
 		remaining -= delta
 		if remaining > 0.0 and local(k):
 			_tick_active_micro_theatre(k, delta)
@@ -402,7 +409,9 @@ func tick(k: Node, delta: float) -> void:
 			k.player_controller.cancel_click_walk()
 			_finish_approach(k)
 			return
-		idle = 0.0
+		# A local detour suspends the idle clock. Manual travel starts a fresh wait.
+		if not walking or not plan.is_empty():
+			idle = 0.0
 		return
 	if walking:
 		if plan.get("destination") == "manager" and Living.can_talk(k):
@@ -411,26 +420,24 @@ func tick(k: Node, delta: float) -> void:
 			return
 		_end_plan("failed", "path_stopped")
 	walking = false
-	if local(k):
-		_tick_idle_micro_life(k, delta, inside)
-		if walking or not activity.is_empty():
-			return
+	if not local(k):
+		idle = 0.0
+		return
 	idle += delta
-	if idle < IDLE_SECONDS or not local(k):
+	if idle < IDLE_SECONDS:
+		_tick_idle_micro_life(k, delta, inside)
 		return
 	idle = 0.0
 	if life.fullness <= Life.HUNGRY and _meal(k):
 		return
 	var hour: int = k.clock.get_datetime().hour
 	var night := hour >= 22 or hour < 6
-	var tired: bool = wake_grace <= 0 and (life.energy <= Life.TIRED or (night and life.energy < 80 and not _slept_tonight(k)))
+	var tired := _needs_rest(k, night)
 	if inside:
 		if tired and k.interior_stage.site_id == "home:player":
 			_find_bed(k, "sleep" if night else "rest")
 		elif tired or life.fullness <= Life.HUNGRY:
 			k.exit_interior()
-		elif k.interior_stage.site_id == "home:player" and not resume_after_rest and delta < 0.5:
-			_try_start_room_vignette(k, false)
 		return
 	if tired:
 		_go_home(k, "sleep" if night else "rest")
@@ -457,6 +464,20 @@ func tick(k: Node, delta: float) -> void:
 			return
 	# Staying put is valid, including when the path to an activity is blocked.
 	routine.quiet = 15 * 60
+
+
+func _needs_rest(k: Node, night: bool) -> bool:
+	var life: Life = k.villagers.life
+	return wake_grace <= 0 and (life.energy <= Life.TIRED or (night and life.energy < 80 and not _slept_tonight(k)))
+
+
+func _can_roam(k: Node, inside: bool) -> bool:
+	var life: Life = k.villagers.life
+	if life.fullness <= Life.HUNGRY or life.energy <= Life.TIRED:
+		return false
+	var hour: int = k.clock.get_datetime().hour
+	var night := hour >= 22 or hour < 6
+	return not _needs_rest(k, night) and (inside or night or routine.quiet > 0.0)
 
 
 func _slept_tonight(k: Node) -> bool:
@@ -884,13 +905,15 @@ func _finish_activity(k: Node, interrupted := false) -> void:
 	var return_book: bool = not interrupted and activity == "read" and not book_source.is_empty() and k._indoor_seated
 	activity = ""
 	remaining = 0
-	idle = 0
+	if interrupted or was_auto_visit or finished_kind not in ["micro_stroll", "vignette"]:
+		idle = 0.0
 	micro_prop = ""
 	_vignette_kind = ""
 	_vignette_item_id = ""
 	_vignette_focus = Vector3.INF
 	_stroll_context = ""
 	_stroll_focus = Vector3.INF
+	_watch_uid = ""
 	_shop_resume_rem = 0.0
 	k.player_actor.clear_curiosity_gaze()
 	k.player_actor.clear_activity_posture()
@@ -915,8 +938,29 @@ func _finish_activity(k: Node, interrupted := false) -> void:
 
 
 func _go_home(k: Node, mode: String) -> void:
+	generation += 1
 	if not _visit_home(k, {"rest": mode}):
 		request_rest(k, mode, true)
+
+
+func on_rest_path_blocked(k: Node, action: Dictionary) -> void:
+	if not walking or action.get("generation") != generation or not plan.is_empty():
+		return
+	if not local(k) or busy(k, true) or k.player_controller.is_moving() or k.session.read_only or k.session.commit_unknown_locked:
+		return
+	# The dock's solid props can block a direct return from a fishing spot.
+	# Try its boarding aisle once, then use the usual unreachable-home fallback.
+	if not k.is_interior_active() and not action.has("dock_step"):
+		var here: Vector2i = k.get_player_cell()
+		if k.tile_map.get_ground(here.x, here.y) == TileMapData.Ground.AIRPORT_DOCK:
+			var aisle: Vector3 = k._find_dock_stand_pos(k.tile_map)
+			if k.player_actor.current_anchor_pos.distance_to(aisle) > 0.6:
+				if _walk(k, aisle, aisle, {"rest": action.rest, "dock_step": "aisle"}):
+					return
+	walking = false
+	walking_to_bed = false
+	idle = 0.0
+	request_rest(k, action.rest, true)
 
 
 func _find_bed(k: Node, mode: String) -> void:
@@ -1187,7 +1231,10 @@ func arrive(k: Node, action: Dictionary) -> void:
 			k.ui_root.refresh_all_views()
 		return
 	if action.has("rest"):
-		if k.enter_player_home().ok:
+		if action.get("dock_step") == "aisle":
+			if not _visit_home(k, {"rest": action.rest, "dock_step": "return"}):
+				request_rest(k, action.rest, true)
+		elif k.enter_player_home().ok:
 			_find_bed(k, action.rest)
 		else:
 			request_rest(k, action.rest, true)
@@ -1361,7 +1408,7 @@ func feedback(k: Node, pid: String, result: Dictionary) -> void:
 	k.ui_root.refresh_all_views()
 
 
-func fishing_spots(k: Node) -> Array:
+func fishing_spots(k: Node, include_shadow := false) -> Array:
 	var out := []
 	var here: Vector2i = k.get_player_cell()
 	for fish in k.fishing.active_shadows.values():
@@ -1370,8 +1417,11 @@ func fishing_spots(k: Node) -> Array:
 			for step in range(1, 4):
 				var land: Vector2i = water + dir * step
 				if k.tile_nav.is_walkable(land.x, land.y):
-					out.append({"x": water.x, "z": water.y, "stand_x": land.x, "stand_z": land.y,
-						"rank": here.distance_squared_to(land)})
+					var spot := {"x": water.x, "z": water.y, "stand_x": land.x, "stand_z": land.y,
+						"rank": here.distance_squared_to(land)}
+					if include_shadow:
+						spot.watch_uid = fish.uid
+					out.append(spot)
 					break
 	out.sort_custom(func(a, b): return a.rank < b.rank)
 	return out
@@ -1530,6 +1580,7 @@ func _clear_micro_runtime(k: Node) -> void:
 	_vignette_focus = Vector3.INF
 	_stroll_context = ""
 	_stroll_focus = Vector3.INF
+	_watch_uid = ""
 	_shop_resume_rem = 0.0
 	_pending_wave_rem = 0.0
 	_pending_rps_rem = 0.0
@@ -1748,7 +1799,10 @@ func _tick_active_micro_theatre(k: Node, delta: float) -> void:
 				k.player_actor.play_tool_action("stretch_yawn")
 		"stroll", "micro_stroll":
 			_micro_cd = r.randf_range(14.0, 22.0) if serene_focus else (r.randf_range(5.2, 9.4) if activity == "micro_stroll" else r.randf_range(5.8, 10.2))
-			if activity == "micro_stroll" and _stroll_context in ["workbench", "bulletin", "music", "bug_watch", "fish_watch", "partner_visit"]:
+			if activity == "micro_stroll" and not _refresh_excursion_focus(k):
+				_finish_activity(k)
+				return
+			if activity == "micro_stroll" and _stroll_context in ["workbench", "bulletin", "music", "bug_watch", "fish_watch", "partner_visit", "tree"]:
 				_replay_outdoor_micro_excursion_beat(k, r)
 				return
 			if k._outdoor_seated:
@@ -1830,13 +1884,13 @@ func _tick_idle_micro_life(k: Node, delta: float, inside: bool) -> void:
 		_indoor_roam_cd -= delta
 		if _indoor_roam_cd <= 0.0:
 			_indoor_roam_cd = r.randf_range(18.0, 28.0)
-			if _try_start_room_vignette(k, false):
+			if _can_roam(k, true) and _try_start_room_vignette(k, false):
 				return
-	elif not inside and not k.player_actor.is_seated_or_seating() and k.villagers.life.fullness > Life.HUNGRY and k.villagers.life.energy > Life.TIRED:
+	elif not inside and not k.player_actor.is_seated_or_seating():
 		_outdoor_roam_cd -= delta
 		if _outdoor_roam_cd <= 0.0:
 			_outdoor_roam_cd = r.randf_range(24.0, 38.0)
-			if _try_start_outdoor_micro_excursion(k):
+			if _can_roam(k, false) and _try_start_outdoor_micro_excursion(k):
 				return
 	_idle_wish_cd -= delta
 	if _idle_wish_cd <= 0.0:
@@ -2068,6 +2122,36 @@ static func classify_vignette_item(k: Node, iid: String, uid: String = "") -> St
 	return ""
 
 
+func _remember_pastime(kind: String) -> void:
+	_recent_pastimes.push_front("bench" if kind == "bench_duet" else kind)
+	if _recent_pastimes.size() > 2:
+		_recent_pastimes.pop_back()
+
+
+# Prefer new activities without enforcing a fixed rotation. Several insects or
+# identical furniture pieces should not crowd out an entire room's other choices.
+func _pick_pastime(k: Node, candidates: Array[Dictionary], key: String) -> Dictionary:
+	var groups := {}
+	for candidate in candidates:
+		var kind := String(candidate[key])
+		if kind == "bench_duet":
+			kind = "bench"
+		if not groups.has(kind):
+			groups[kind] = {"weight": candidate.get("weight", 1), "options": []}
+		groups[kind].options.append(candidate)
+	if groups.size() > 1 and not _recent_pastimes.is_empty():
+		groups.erase(_recent_pastimes[0])
+	if _recent_pastimes.size() == 2 and groups.has(_recent_pastimes[1]):
+		groups[_recent_pastimes[1]].weight *= 0.35
+	var temperament := Quirks.resolve_temperament(k.villagers, "clover")
+	for kind in groups:
+		if Quirks.favors_pastime(temperament, kind):
+			groups[kind].weight *= 2
+	var r := _rng_micro(k)
+	var group: Dictionary = Rng.pick_weighted(r, groups.values())
+	return group.options[r.randi_range(0, group.options.size() - 1)]
+
+
 func _try_start_room_vignette(k: Node, current_room_only: bool) -> bool:
 	if k == null or not k.is_interior_active() or k.interior_stage.site_id != "home:player":
 		return false
@@ -2094,7 +2178,7 @@ func _try_start_room_vignette(k: Node, current_room_only: bool) -> bool:
 		cands.append(spot_opt)
 	if cands.is_empty():
 		return false
-	var start_idx := r.randi_range(0, cands.size() - 1)
+	var start_idx := cands.find(_pick_pastime(k, cands, "vignette_kind"))
 	for off in cands.size():
 		var opt: Dictionary = cands[(start_idx + off) % cands.size()]
 		if String(opt.get("kind", "")) == "spot_vignette":
@@ -2219,6 +2303,7 @@ func _begin_spot_vignette_at(k: Node, opt: Dictionary) -> void:
 	var serene_focus := is_co_focus_serene(k)
 	_vignette_done_this_visit = true
 	_vignette_kind = vkind
+	_remember_pastime(vkind)
 	_vignette_item_id = ""
 	_vignette_focus = opt.get("focus_pos", opt.get("face_pos", k.player_actor.current_anchor_pos)) as Vector3
 	activity = "vignette"
@@ -2241,6 +2326,7 @@ func _begin_room_vignette_at(k: Node, entry: Dictionary, option: Dictionary) -> 
 	var serene_focus := is_co_focus_serene(k)
 	_vignette_done_this_visit = true
 	_vignette_kind = vkind
+	_remember_pastime(vkind)
 	_vignette_item_id = iid
 	activity = "vignette"
 	remaining = _rng_micro(k).randf_range(26.0, 42.0) if serene_focus else _rng_micro(k).randf_range(11.5, 16.0)
@@ -2450,7 +2536,7 @@ func _try_start_outdoor_micro_excursion(k: Node) -> bool:
 			if not (bv is Dictionary):
 				continue
 			var bd := bv as Dictionary
-			if bool(bd.get("is_swarm", false)) or not bd.has("world_pos"):
+			if not _watchable_bug(bd):
 				continue
 			var bp: Vector3 = bd["world_pos"] as Vector3
 			var bp_d2 := origin.distance_squared_to(bp)
@@ -2462,14 +2548,14 @@ func _try_start_outdoor_micro_excursion(k: Node) -> bool:
 				if k.tile_nav.is_walkable(b_adj.x, b_adj.y) and k.tile_map.get_height(b_adj.x, b_adj.y) == k.tile_map.get_height(bc.x, bc.y) and k.tile_nav.are_cells_connected(here_c, b_adj):
 					var b_sw: Vector3 = k.tile_map.cell_center_world(b_adj.x, b_adj.y)
 					if bool(k.tile_nav.find_path_world(origin, b_sw, false, false).get("ok", false)):
-						cands.append({"context": "bug_watch", "stand": b_sw, "face": bp, "weight": 3})
+						cands.append({"context": "bug_watch", "watch_uid": bd.uid, "stand": b_sw, "face": bp, "weight": 3})
 						break
 			if cands.size() >= 6:
 				break
 
 	# 3. Live fish shadow shoreline watching
 	if k.fishing != null:
-		for fspot in fishing_spots(k).slice(0, 3):
+		for fspot in fishing_spots(k, true).slice(0, 3):
 			var fc_s := Vector2i(int(fspot.stand_x), int(fspot.stand_z))
 			if not k.tile_nav.are_cells_connected(here_c, fc_s):
 				continue
@@ -2478,7 +2564,7 @@ func _try_start_outdoor_micro_excursion(k: Node) -> bool:
 			if f_d2 <= 16.5 * 16.5 and f_d2 >= 2.0 * 2.0:
 				if bool(k.tile_nav.find_path_world(origin, f_sw, false, false).get("ok", false)):
 					var f_fw: Vector3 = k.tile_map.cell_center_world(int(fspot.x), int(fspot.z))
-					cands.append({"context": "fish_watch", "stand": f_sw, "face": f_fw, "weight": 2})
+					cands.append({"context": "fish_watch", "watch_uid": fspot.watch_uid, "stand": f_sw, "face": f_fw, "weight": 2})
 					break
 
 	# 4. Outdoor DIY Workbench, Bulletin Board, Jukebox/Music, Blooming Flowers & Campfire
@@ -2486,15 +2572,18 @@ func _try_start_outdoor_micro_excursion(k: Node) -> bool:
 	var found_bb := false
 	var found_mus := false
 	var found_fl := false
-	for pv in k.tile_map.placements.values():
-		if found_wb and found_bb and found_mus and (found_fl or rain_now):
+	var found_tree := false
+	var acre := TileMapData.cell_to_acre(here_c.x, here_c.y)
+	for pid in k.tile_map.placement_ids_in_window(acre, 1):
+		if found_wb and found_bb and found_mus and ((found_fl and found_tree) or rain_now):
 			break
-		var pd := pv as Dictionary
+		var pd: Dictionary = k.tile_map.placements[pid]
 		var pk := String(pd.get("kind", ""))
 		var piid := String(pd.get("item_id", ""))
 		var pcx := int(pd.get("cx", 0))
 		var pcz := int(pd.get("cz", 0))
-		if here_c.distance_squared_to(Vector2i(pcx, pcz)) > 18 * 18:
+		var cells_sq := here_c.distance_squared_to(Vector2i(pcx, pcz))
+		if cells_sq > 9 * 9:
 			continue
 		var ctx_tag := ""
 		var wt_p := 2
@@ -2508,6 +2597,8 @@ func _try_start_outdoor_micro_excursion(k: Node) -> bool:
 			wt_p = 3
 		elif not found_fl and not rain_now and pk in ["flower", "crop"]:
 			ctx_tag = "flower"
+		elif not found_tree and not rain_now and Trees.is_tree_kind(pk) and cells_sq <= 7 * 7:
+			ctx_tag = "tree"
 		if ctx_tag.is_empty():
 			continue
 		var pw_w := maxi(1, int(pd.get("w", 1)))
@@ -2518,6 +2609,8 @@ func _try_start_outdoor_micro_excursion(k: Node) -> bool:
 			TileMapData.ORIGIN_Z + (float(pcz) + float(pw_h) * 0.5) * TileMapData.TILE_SIZE_M
 		)
 		face_p.y = k.tile_map.world_surface_y(face_p.x, face_p.z)
+		if origin.distance_squared_to(face_p) < 3.0 * 3.0:
+			continue
 		var stand_candidates: Array[Vector2i] = [
 			Vector2i(pcx, pcz + pw_h),
 			Vector2i(pcx + pw_w - 1, pcz + pw_h),
@@ -2529,11 +2622,12 @@ func _try_start_outdoor_micro_excursion(k: Node) -> bool:
 			if k.tile_nav.is_walkable(sc_p.x, sc_p.y) and k.tile_map.get_height(sc_p.x, sc_p.y) == k.tile_map.get_height(pcx, pcz) and k.tile_nav.are_cells_connected(here_c, sc_p):
 				var sw_p: Vector3 = k.tile_map.cell_center_world(sc_p.x, sc_p.y)
 				if origin.distance_squared_to(sw_p) >= 1.6 * 1.6 and bool(k.tile_nav.find_path_world(origin, sw_p, false, false).get("ok", false)):
-					cands.append({"context": ctx_tag, "stand": sw_p, "face": face_p, "weight": wt_p})
+					cands.append({"context": ctx_tag, "stand": sw_p, "face": face_p, "weight": wt_p, "pid": pd.id})
 					if ctx_tag == "workbench": found_wb = true
 					elif ctx_tag == "bulletin": found_bb = true
 					elif ctx_tag == "music": found_mus = true
 					elif ctx_tag == "flower": found_fl = true
+					elif ctx_tag == "tree": found_tree = true
 					break
 
 	# 5. Evening campfire warmth or solo bench breather
@@ -2550,7 +2644,7 @@ func _try_start_outdoor_micro_excursion(k: Node) -> bool:
 						break
 	if not rain_now and k.autonomy != null and k.world_props != null and r.randf() < 0.35:
 		var solo_b: Dictionary = k.autonomy.find_free_outdoor_bench_for_hero(origin, k.tile_map, k.tile_nav, k.db, k.world_props, false)
-		if not solo_b.is_empty():
+		if not solo_b.is_empty() and not solo_b.co_sit:
 			cands.append({
 				"context": "bench",
 				"stand": solo_b["stand_pos"],
@@ -2561,14 +2655,46 @@ func _try_start_outdoor_micro_excursion(k: Node) -> bool:
 
 	if cands.is_empty():
 		return false
-	var weighted: Array[Dictionary] = []
-	for cd in cands:
-		var w_cnt := maxi(1, int(cd.get("weight", 1)))
-		for _wi in range(w_cnt):
-			weighted.append(cd)
-	var chosen: Dictionary = weighted[r.randi_range(0, weighted.size() - 1)]
+	var chosen := _pick_pastime(k, cands, "context")
 	generation += 1
 	return _walk(k, chosen["stand"] as Vector3, chosen["face"] as Vector3, {"micro_excursion": chosen})
+
+
+static func _watchable_bug(bug: Dictionary) -> bool:
+	return (bug.has("uid") and bug.has("world_pos") and not bug.get("is_swarm", false)
+		and bug.get("ai_state", "") not in ["chasing", "wasp_alert", "wasp_chasing"])
+
+
+# Resolve the same subject again on arrival and before each gesture. A moving
+# subject may draw the resident's gaze, never another chase across the island.
+func _refresh_excursion_focus(k: Node) -> bool:
+	var max_distance := 5.0
+	match _stroll_context:
+		"bug_watch":
+			var bug: Dictionary = k.bugs.active_bugs.get(_watch_uid, {})
+			if not _watchable_bug(bug):
+				return false
+			_stroll_focus = bug.world_pos
+		"fish_watch":
+			var fish: Dictionary = k.fishing.active_shadows.get(_watch_uid, {})
+			if fish.is_empty():
+				return false
+			_stroll_focus = fish.world_pos
+			max_distance = 7.5 # A bank may be three cells away.
+		"partner_visit":
+			var partner: ValleyResidentActor = k.world_props.get_npc_actor(Living.MANAGER)
+			if not is_instance_valid(partner) or not partner.visible:
+				return false
+			_stroll_focus = partner.current_anchor_pos
+		_:
+			if _watch_uid.is_empty():
+				return true
+			var placement: Dictionary = k.tile_map.placements.get(_watch_uid, {})
+			if placement.is_empty():
+				return false
+			var cell := TileMapData.world_to_cell(_stroll_focus.x, _stroll_focus.z)
+			return Rect2i(placement.cx, placement.cz, placement.get("w", 1), placement.get("h", 1)).has_point(cell)
+	return k.player_actor.current_anchor_pos.distance_squared_to(_stroll_focus) <= max_distance * max_distance
 
 
 func _begin_outdoor_micro_excursion_at(k: Node, spec: Dictionary) -> void:
@@ -2576,14 +2702,21 @@ func _begin_outdoor_micro_excursion_at(k: Node, spec: Dictionary) -> void:
 	var r := _rng_micro(k)
 	_stroll_context = ctx
 	_stroll_focus = spec.get("face", k.player_actor.current_anchor_pos) as Vector3
+	_watch_uid = String(spec.get("watch_uid", spec.get("pid", "")))
+	if not _refresh_excursion_focus(k):
+		_clear_micro_runtime(k)
+		return
 	micro_prop = ""
 	if spec.has("bench_seat") and local(k):
 		var bseat: Dictionary = spec["bench_seat"] as Dictionary
 		var b_sock := String(bseat.get("socket_uid", ""))
-		if not b_sock.is_empty() and (k.autonomy == null or not k.autonomy.is_socket_occupied(b_sock)):
-			k._take_seat(bseat, false)
-			var hr_b := int(k.clock.get_datetime().get("hour", 14))
-			micro_prop = "tea_cup" if (hr_b >= 16 or hr_b < 9) else "coffee_cup"
+		if b_sock.is_empty() or k.autonomy.is_socket_occupied(b_sock):
+			_clear_micro_runtime(k)
+			return
+		k._take_seat(bseat, false)
+		var hr_b := int(k.clock.get_datetime().get("hour", 14))
+		micro_prop = "tea_cup" if (hr_b >= 16 or hr_b < 9) else "coffee_cup"
+	_remember_pastime(ctx)
 	var serene_focus := is_co_focus_serene(k)
 	activity = "micro_stroll"
 	remaining = r.randf_range(28.0, 44.0) if serene_focus else (r.randf_range(20.0, 32.0) if k._outdoor_seated else r.randf_range(11.0, 18.0))
@@ -2609,6 +2742,10 @@ func _replay_outdoor_micro_excursion_beat(k: Node, r: RandomNumberGenerator) -> 
 	if k == null or k.player_actor == null:
 		return
 	match _stroll_context:
+		"tree":
+			k.player_actor.look_at_curiosity(_stroll_focus + Vector3.UP * 3.2, 3.6, false)
+			if not is_co_focus_serene(k):
+				k.player_actor.play_tool_action("stretch_yawn" if r.randf() < 0.5 else "hum_sway")
 		"workbench":
 			if _stroll_focus.is_finite():
 				k.player_actor.face_towards_world_pos(_stroll_focus, 4.2)
@@ -2644,13 +2781,5 @@ func _replay_outdoor_micro_excursion_beat(k: Node, r: RandomNumberGenerator) -> 
 				k.player_actor.look_at_curiosity(_stroll_focus, 3.4, false)
 			k.player_actor.show_pixel_bubble("fish" if r.randf() < 0.6 else "question", "", 2.3)
 		"partner_visit":
-			var pf := _stroll_focus
-			if k.world_props != null:
-				var mgr_p: ValleyResidentActor = k.world_props.get_npc_actor(Living.MANAGER)
-				if mgr_p != null and is_instance_valid(mgr_p) and mgr_p.visible:
-					pf = mgr_p.current_anchor_pos
-			if pf.is_finite():
-				k.player_actor.face_towards_world_pos(pf, 4.5)
-				k.player_actor.look_at_curiosity(pf + Vector3(0.0, 0.95, 0.0), 3.0, true)
-			k.player_actor.trigger_greet_hop()
-			k.player_actor.show_pixel_bubble("heart" if r.randf() < 0.5 else "happy", "", 2.4)
+			k.player_actor.face_towards_world_pos(_stroll_focus, 4.5)
+			k.player_actor.look_at_curiosity(_stroll_focus + Vector3(0.0, 0.95, 0.0), 3.0, true)

@@ -145,7 +145,13 @@ func _tally() -> void:
 		print("FACT ", fact.stamp, " ", fact.summary)
 		if week and fact.details.get("cost", 0) > 0:
 			var id: String = fact.details.item_id
-			check(id in ["tool_flimsy_rod", "tool_flimsy_watering_can", "tool_flimsy_axe"] or id.begins_with("start_") or id in House.Cabin.FRUITS, "essential purchase " + id)
+			if id in [Routine.Gathering.AXE, Routine.Gathering.SHOVEL]:
+				var task := "hit_rock" if id == Routine.Gathering.SHOVEL else "chop_tree"
+				var use: Dictionary = life.entries[i + 1] if i + 1 < life.entries.size() else {}
+				check(use.get("kind") == task and use.time == fact.time and use.details.get("tool") == id
+					and House.funds(k) >= House.CASH_BUFFER, "needed tool used immediately with reserve intact: " + id, use)
+			else:
+				check(id in ["tool_flimsy_rod", "tool_flimsy_watering_can"] or id.begins_with("start_") or id in House.Cabin.FRUITS, "essential purchase " + id)
 		counts[fact.kind] = counts.get(fact.kind, 0) + 1
 		balances.earned += int(fact.details.get("earned", 0))
 		balances.spent += int(fact.details.get("cost", 0))

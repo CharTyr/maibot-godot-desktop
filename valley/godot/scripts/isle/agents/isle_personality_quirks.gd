@@ -105,6 +105,19 @@ static func resolve_temperament(villagers: Variant, cid: String) -> String:
 	return ARCHETYPES[h]
 
 
+static func favors_pastime(temperament: String, kind: String) -> bool:
+	match temperament:
+		"lively":
+			return kind in ["partner_visit", "music", "guest_chat", "rug_roll", "jukebox", "instrument"]
+		"dreamy":
+			return kind in ["tree", "flower", "bench", "floor_sit", "window_peek"]
+		"thinker":
+			return kind in ["bug_watch", "fish_watch", "bulletin", "bookshelf_browse", "easel", "critter"]
+		"cool":
+			return kind in ["campfire", "workbench", "mirror", "hearth"]
+	return false
+
+
 static func fourth_wall_reaction_for(temperament: String, rng_roll: float = 0.35) -> Dictionary:
 	match temperament:
 		"dreamy":

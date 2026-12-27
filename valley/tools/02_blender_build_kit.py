@@ -31,6 +31,28 @@ scene.unit_settings.scale_length = 1.0
 
 pal_img = bpy.data.images.load(PAL_PNG)
 
+
+def _supported_gltf_export_formats():
+    """Return formats exposed by the installed Blender glTF exporter.
+
+    Blender 5.3 hides GLTF_EMBEDDED unless the add-on preference enables it,
+    while older Blender releases may expose it by default.  Ask the exporter
+    for its dynamic enum first, then keep an RNA fallback for custom add-on
+    builds where the helper is unavailable.
+    """
+    try:
+        import io_scene_gltf2
+        return {item[0] for item in io_scene_gltf2.get_format_items(bpy.context.scene, bpy.context)}
+    except (ImportError, AttributeError, KeyError, TypeError):
+        try:
+            prop = bpy.ops.export_scene.gltf.get_rna_type().properties["export_format"]
+            return {item.identifier for item in prop.enum_items}
+        except (AttributeError, KeyError, TypeError):
+            return set()
+
+
+GLTF_EXPORT_FORMATS = _supported_gltf_export_formats()
+
 def make_standard_material(name: str, emissive: bool = False):
     mat = bpy.data.materials.new(name=name)
     mat.use_nodes = True
@@ -327,14 +349,21 @@ class BlockBuilder:
             out_gltf = os.path.join(BLOCKS_OUT, f"{self.name}.gltf")
             out_glb = os.path.join(BLOCKS_OUT, f"{self.name}.glb")
             if os.path.exists(out_gltf) and not os.path.exists(out_glb):
-                bpy.ops.export_scene.gltf(
-                    filepath=out_gltf,
-                    use_selection=True,
-                    export_format='GLTF_EMBEDDED',
-                    export_yup=True,
-                    export_apply=True,
-                    export_materials='EXPORT',
-                )
+                if "GLTF_EMBEDDED" not in GLTF_EXPORT_FORMATS:
+                    # These legacy files are single-file embedded glTF assets.
+                    # GLTF_SEPARATE would add .bin/texture sidecars and change
+                    # their contract, so preserve them on Blender builds that
+                    # no longer expose the embedded format.
+                    print(f"[SKIP] Preserved embedded legacy asset {out_gltf} (GLTF_EMBEDDED unavailable)")
+                else:
+                    bpy.ops.export_scene.gltf(
+                        filepath=out_gltf,
+                        use_selection=True,
+                        export_format='GLTF_EMBEDDED',
+                        export_yup=True,
+                        export_apply=True,
+                        export_materials='EXPORT',
+                    )
             else:
                 bpy.ops.export_scene.gltf(
                     filepath=out_glb,

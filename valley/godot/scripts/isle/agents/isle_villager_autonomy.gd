@@ -58,7 +58,7 @@ static func is_partner_cabin_hours(clock_hour: int) -> bool:
 
 const ACTIVITIES := [
 	{"id": "stroll_plaza", "label": "正在广场悠闲漫步", "short": "广场漫步", "bubble": "music"},
-	{"id": "fish_bank", "label": "正在溪畔悠闲垂钓", "short": "溪畔垂钓", "bubble": "fish"},
+	{"id": "fish_bank", "label": "正在岸边看水波", "short": "岸边观水", "bubble": "fish"},
 	{"id": "water_garden", "label": "正在照料庭院花草", "short": "照料花草", "bubble": "flower"},
 	{"id": "sip_tea", "label": "正在阳光下惬意品茶", "short": "窗边品茶", "bubble": "coffee"},
 	{"id": "hum_tune", "label": "正在轻轻哼唱岛歌", "short": "哼唱岛歌", "bubble": "music"},
@@ -481,6 +481,8 @@ func get_activity_label(vid: String, compact: bool = false) -> String:
 		return "搭档小屋" if compact else "搭档小屋 · 一楼前厅"
 	if String(p.get("mode", "")) == "walk_to_cabin":
 		return "返回小屋" if compact else "正在走回搭档小屋"
+	if String(p.get("mode", "")) == "walk_to_seat":
+		return "去歇脚" if compact else "正走去找个座位歇脚"
 	if String(p.get("mode", "")) == "seated":
 		return "静坐小憩" if compact else "正在户外椅凳上惬意小憩"
 	var act: Dictionary = p.get("activity", ACTIVITIES[0]) as Dictionary
@@ -1436,9 +1438,12 @@ func _assign_next_goal(
 ) -> void:
 	var seq := int(p.get("replan_seq", 0)) + 1
 	var rng := IsleRngScript.for_stream(world_seed, "goal_%s_%d" % [cid, seq], day_key * 24 + posmod(clock_hour, 24))
+	var last := String(p.get("last_outdoor_activity", ""))
+	p["goal_face_pos"] = Vector3.INF
+	p.erase("campfire_pos")
 	var player_seated_outdoors := is_instance_valid(_bound_player) and not _bound_player.occupied_socket_uid.is_empty()
 	var seat_prob := 0.84 if player_seated_outdoors else 0.42
-	if not _last_is_raining and rng.randf() < seat_prob:
+	if last != "seated" and not _last_is_raining and rng.randf() < seat_prob:
 		var seat_pick := _find_nearby_outdoor_seat(cid, actor.current_anchor_pos, tile_map, nav, db_ref, rng)
 		if not seat_pick.is_empty():
 			var spid := String(seat_pick["pid"])
@@ -1457,7 +1462,7 @@ func _assign_next_goal(
 			p["replan_seq"] = seq
 			return
 	# Evening dry-weather plaza campfire gathering (warm hands & hum island melody by the fire!)
-	if not _last_is_raining and (clock_hour >= 18 or clock_hour < 6) and _last_world_props != null and rng.randf() < 0.36:
+	if last != "campfire_warm" and not _last_is_raining and (clock_hour >= 18 or clock_hour < 6) and _last_world_props != null and rng.randf() < 0.36:
 		var cf_goal := _find_campfire_gather_spot(actor.current_anchor_pos, tile_map, nav, rng)
 		if not cf_goal.is_empty():
 			p["activity"] = {"id": "campfire_warm", "label": "正在篝火旁烤火哼歌", "short": "篝火小聚", "bubble": "fire"}
@@ -1474,7 +1479,7 @@ func _assign_next_goal(
 	var is_partner_breather := (cid == "starter_uchi" and _last_villagers != null and bool(_last_villagers.get("manager_only")) and is_partner_work_hours(clock_hour))
 	var sem_max_r := 11.0 if is_partner_breather else 24.0
 	if rng.randf() < 0.72:
-		var sem_goal := _find_semantic_outdoor_goal(cid, actor.current_anchor_pos, tile_map, nav, db_ref, clock_hour, sem_max_r, rng)
+		var sem_goal := _find_semantic_outdoor_goal(cid, actor.current_anchor_pos, tile_map, nav, db_ref, clock_hour, sem_max_r, rng, last)
 		if not sem_goal.is_empty():
 			p["activity"] = sem_goal["activity"]
 			p["target_cell"] = sem_goal["cell"]
@@ -1519,9 +1524,9 @@ func _assign_next_goal(
 			chosen_cell = cand_c
 			chosen_wps = res.get("waypoints", []) as Array
 			break
-	p["activity"] = OPEN_STROLL_ACTIVITIES[rng.randi_range(0, OPEN_STROLL_ACTIVITIES.size() - 1)]
+	var strolls := OPEN_STROLL_ACTIVITIES.filter(func(act): return act.id != last)
+	p["activity"] = strolls[rng.randi_range(0, strolls.size() - 1)]
 	p["target_cell"] = chosen_cell
-	p["goal_face_pos"] = Vector3.INF
 	p["mode"] = "walk"
 	p["path_wps"] = chosen_wps
 	p["path_idx"] = 0
@@ -1727,7 +1732,7 @@ func tick(
 			p["wish_timer"] = wish_t
 
 		# 2. Friendly proximity encounter with Clover (2.8m, 45s CD): mutual wave OR Tomodachi Life 2-person RPS / sync dance!
-		if p_actor != null and is_instance_valid(p_actor) and mode in ["walk", "idle"]:
+		if is_instance_valid(p_actor) and p_actor.visible and mode in ["walk", "idle"]:
 			var d_pl_sq := Vector2(p_actor.current_anchor_pos.x - actor.current_anchor_pos.x, p_actor.current_anchor_pos.z - actor.current_anchor_pos.z).length_squared()
 			if d_pl_sq <= 2.8 * 2.8 and not _greet_cds.has(cid):
 				_greet_cds[cid] = 45.0
@@ -2046,6 +2051,7 @@ func tick(
 						actor.equip_handheld_prop(_bound_catalog, cozy_p)
 					var co_now := has_co_sitter_on_furniture(String(p.get("seat_pid", "")), cid)
 					p["mode"] = "seated"
+					p["last_outdoor_activity"] = "seated"
 					p["seat_prop"] = cozy_p
 					p["seat_timer"] = srng.randf_range(22.0, 36.0) if co_now else srng.randf_range(14.0, 25.0)
 					p["seat_micro_cd"] = 2.2 if co_now else 4.5
@@ -2073,6 +2079,7 @@ func tick(
 						actor.face_towards_world_pos(g_face, 4.5)
 					var act_inf: Dictionary = p.get("activity", {}) as Dictionary
 					var act_id_a := String(act_inf.get("id", ""))
+					p["last_outdoor_activity"] = act_id_a
 					if act_id_a == "water_garden":
 						if g_face.is_finite():
 							actor.look_at_curiosity(g_face + Vector3(0.0, 0.25, 0.0), 3.0, true)
@@ -2101,7 +2108,7 @@ func tick(
 							actor.look_at_curiosity(g_face, 3.4, false)
 						actor.show_pixel_bubble("fish", "", 2.4)
 						if cid == "starter_uchi":
-							_emit_life_event(cid, "view", "去水边看了会儿鱼影", {"activity": act_id_a}, [cid], 240.0)
+							_emit_life_event(cid, "view", "在岸边看了会儿水波", {"activity": act_id_a}, [cid], 240.0)
 					elif act_id_a == "campfire_warm":
 						var cf_p: Vector3 = p.get("campfire_pos", Vector3.INF) as Vector3
 						if cf_p.is_finite():
@@ -2373,7 +2380,8 @@ func _find_semantic_outdoor_goal(
 	db_ref: Variant,
 	clock_hour: int,
 	max_dist_m: float,
-	rng: Variant
+	rng: Variant,
+	last_activity: String = ""
 ) -> Dictionary:
 	if tile_map == null or nav == null:
 		return {}
@@ -2392,7 +2400,7 @@ func _find_semantic_outdoor_goal(
 					pool.append({
 						"cell": h_stand,
 						"face_pos": _bound_player.current_anchor_pos,
-						"activity": {"id": "stroll_plaza", "label": "正在散步顺路看看伙伴", "short": "探望伙伴", "bubble": "heart"},
+						"activity": {"id": "visit_clover", "label": "正在散步顺路看看伙伴", "short": "探望伙伴", "bubble": "heart"},
 					})
 					break
 
@@ -2466,6 +2474,8 @@ func _find_semantic_outdoor_goal(
 	var max_dist_sq := max_dist_m * max_dist_m
 	for off in pool.size():
 		var cand := pool[(start_i + off) % pool.size()]
+		if cand.activity.id == last_activity and last_activity != "water_garden":
+			continue
 		var c_cell := cand["cell"] as Vector2i
 		if not nav.are_cells_connected(acell, c_cell):
 			continue

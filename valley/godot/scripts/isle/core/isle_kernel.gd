@@ -3588,6 +3588,10 @@ func _build_indoor_npc_actions(in_npc: Dictionary, fast_nearby: bool = false, ov
 	var from_p := player_actor.current_anchor_pos if player_actor != null else in_npos
 	if interior_stage.site_id in [Cabin.SITE, "home:player"] and in_nid == IsleVillagersScript.MANAGER_ID:
 		var partner_stand := from_p if fast_nearby else _find_indoor_talk_stand_pos(in_npos, in_act, from_p)
+		if is_visiting_home():
+			if interior_stage.site_id == Cabin.SITE and interior_stage.room_id == "main":
+				actions.append({"kind": "cabin_sell", "label": "出售物品", "icon": "coin", "stand_pos": partner_stand, "face_pos": in_npos})
+			return actions
 		actions.append({"kind": "partner_chat", "npc_id": in_nid, "label": "交谈", "icon": "chat", "stand_pos": partner_stand, "face_pos": in_npos})
 		if interior_stage.site_id == Cabin.SITE and interior_stage.room_id == "main":
 			actions.append({"kind": "cabin_sell", "label": "出售物品", "icon": "coin", "stand_pos": partner_stand, "face_pos": in_npos})
@@ -3659,7 +3663,11 @@ func _build_indoor_furniture_actions(fent: Dictionary, seat_hint: Vector3, fast_
 		return actions
 	if interior_stage.site_id == Cabin.SITE and interior_stage.room_id != "upstairs":
 		var stand_cab := player_actor.current_anchor_pos if fast_nearby else _indoor_furniture_approach(fent, player_actor.current_anchor_pos)
-		var cab_acts := CabinUi.actions(interior_stage.room_id, fent, "%s · %d G" % [fname, db.get_item(fiid).get("buy_price", 0)], stand_cab, fpos)
+		var cab_acts: Array[Dictionary] = []
+		if is_visiting_home() and interior_stage.room_id == "main" and f_uid == "counter":
+			cab_acts = [{"kind": "cabin_sell", "label": "出售物品", "icon": "coin", "stand_pos": stand_cab, "face_pos": fpos}]
+		else:
+			cab_acts = CabinUi.actions(interior_stage.room_id, fent, "%s · %d G" % [fname, db.get_item(fiid).get("buy_price", 0)], stand_cab, fpos)
 		_tag_actions_interact_rect(cab_acts, frect)
 		return cab_acts
 	if interior_stage.site_id == "tailor_shop":
@@ -4302,6 +4310,9 @@ func resolve_world_actions(hit: Dictionary, for_hover: bool = false) -> Array[Di
 			if not in_peer_hit.is_empty():
 				var ip_fp := String(in_peer_hit.get("fp_id", ""))
 				var ip_nm := String(in_peer_hit.get("name", "旅人"))
+				if is_visiting_home() and ip_fp == IsleVillagersScript.MANAGER_ID and interior_stage.site_id == Cabin.SITE and interior_stage.room_id == "main":
+					var sp_p: Vector3 = interior_stage.walk.clamp_to_nearest_walkable(Vector3(wp.x, 0.0, wp.z + 1.45), player_actor.current_anchor_pos)
+					actions.append({"kind": "cabin_sell", "label": "出售物品", "icon": "coin", "stand_pos": sp_p, "face_pos": wp})
 				actions.append({"kind": "harbor_peer_card", "fp_id": ip_fp, "name": ip_nm, "label": "查看 %s 的护照" % ip_nm, "icon": "passport", "immediate": true})
 				return actions
 		var link_hit: Dictionary = {}
@@ -4325,8 +4336,8 @@ func resolve_world_actions(hit: Dictionary, for_hover: bool = false) -> Array[Di
 		var f_uid := String(furn_hit.get("uid", ""))
 		if f_uid.is_empty() and win_hit.is_empty():
 			f_uid = interior_stage.pick_placed_item_uid_at_world(wp.x, wp.z)
-		# The lobby counter in Partner Cabin is purely decorative; never let it steal clicks from the Partner or stairs!
-		if interior_stage.site_id == Cabin.SITE and f_uid == "counter":
+		# The lobby counter in Partner Cabin is purely decorative on home island; visitors use it to sell items.
+		if interior_stage.site_id == Cabin.SITE and f_uid == "counter" and not is_visiting_home():
 			f_uid = ""
 			furn_hit = {}
 		var nt_best := float(in_npc.get("t", INF)) if (not in_npc.is_empty() and in_npc.has("t")) else INF
@@ -7499,6 +7510,8 @@ func _record_partner_life_event(cid: String, kind: String, summary: String, deta
 func _record_first_catch_in_tx(kind: String, verb: String, res: Dictionary) -> void:
 	## MV-16: Records a first-time Critterpedia discovery (bug / fish / sea creature) into the Life Diary.
 	## Called INSIDE the catch transaction so the entry commits or rolls back together with the catch.
+	if is_visiting_home():
+		return
 	if not bool(res.get("ok", false)) or not bool(res.get("is_new", false)):
 		return
 	if villagers == null or not villagers.manager_only or villagers.life == null or clock == null:
@@ -7665,6 +7678,10 @@ func _find_partner_sit_together_action() -> Dictionary:
 
 
 func _open_partner_shop_menu() -> void:
+	if is_visiting_home():
+		if ui_root != null:
+			ui_root.show_toast("做客期间不能进行这项操作")
+		return
 	if villagers == null or not villagers.manager_only or villagers.cabin_pending:
 		return
 	var vid := IsleVillagersScript.MANAGER_ID
@@ -7729,28 +7746,34 @@ func _open_partner_dialogue() -> void:
 		intro = "来啦！我平时在这儿顺手帮大家代售些家具、衣服和工具，两边房间都能随便逛逛。今天想办什么事？"
 	var sit_act := _find_partner_sit_together_action()
 	var choices: Array = []
-	if villagers.cabin_pending:
-		choices.append({"id": "place_cabin", "label": "搭档小屋选址"})
-	choices.append({"id": "greet", "label": "打个招呼"})
-	if not sit_act.is_empty():
-		choices.append({"id": "sit_together", "label": "一起坐下"})
-	if in_cabin_shop_floor and not villagers.cabin_pending:
-		choices.append({"id": "sell_items", "label": "出售物品"})
-		choices.append({"id": "shop_management", "label": "店务管理"})
-		choices.append({"id": "gift", "label": "送礼物"})
-		for ev in _seasonal_choices(vid):
-			choices.append({"id": "seasonal:" + String(ev.id), "label": String(ev.label)})
-		choices.append({"id": "home_management", "label": "家园管理"})
-	else:
-		choices.append({"id": "gift", "label": "送礼物"})
-		for ev in _seasonal_choices(vid):
-			choices.append({"id": "seasonal:" + String(ev.id), "label": String(ev.label)})
-		if not villagers.cabin_pending:
+	if is_visiting_home():
+		if in_cabin_shop_floor and not villagers.cabin_pending:
 			choices.append({"id": "sell_items", "label": "出售物品"})
-		choices.append({"id": "home_management", "label": "家园管理"})
-		if not villagers.cabin_pending:
+	else:
+		if villagers.cabin_pending:
+			choices.append({"id": "place_cabin", "label": "搭档小屋选址"})
+		choices.append({"id": "greet", "label": "打个招呼"})
+		if not sit_act.is_empty():
+			choices.append({"id": "sit_together", "label": "一起坐下"})
+		if in_cabin_shop_floor and not villagers.cabin_pending:
+			choices.append({"id": "sell_items", "label": "出售物品"})
 			choices.append({"id": "shop_management", "label": "店务管理"})
-	choices.append({"id": "profiles", "label": "角色与档案"})
+			choices.append({"id": "gift", "label": "送礼物"})
+			for ev in _seasonal_choices(vid):
+				choices.append({"id": "seasonal:" + String(ev.id), "label": String(ev.label)})
+			choices.append({"id": "home_management", "label": "家园管理"})
+		else:
+			choices.append({"id": "gift", "label": "送礼物"})
+			for ev in _seasonal_choices(vid):
+				choices.append({"id": "seasonal:" + String(ev.id), "label": String(ev.label)})
+			if not villagers.cabin_pending:
+				choices.append({"id": "sell_items", "label": "出售物品"})
+			choices.append({"id": "home_management", "label": "家园管理"})
+			if not villagers.cabin_pending:
+				choices.append({"id": "shop_management", "label": "店务管理"})
+		choices.append({"id": "profiles", "label": "角色与档案"})
+	if choices.is_empty():
+		return
 	ui_root.open_dialogue([{
 		"speaker_id": vid,
 		"speaker_name": db.get_npc_name(vid),
@@ -10412,7 +10435,7 @@ func _update_indoor_context_prompt(delta_s: float = 0.016) -> void:
 		var f_uid := String(it.get("uid", ""))
 		if f_uid.is_empty():
 			continue
-		if interior_stage.site_id == Cabin.SITE and f_uid == "counter":
+		if interior_stage.site_id == Cabin.SITE and f_uid == "counter" and not is_visiting_home():
 			continue
 		var fent = interior_stage.get_furniture_entry(f_uid)
 		if fent.is_empty() or not fent.has("world_pos"):
@@ -13193,9 +13216,11 @@ func _on_recruit_villager(vid: String) -> void:
 
 
 func _clear_outdoor_critter_runtime() -> void:
-	## Clears transient outdoor fish shadows, active bobber cast, bugs, petals, fireworks & hostile pursuits when switching islands!
+	## Clears transient outdoor fish shadows, active bobber cast, diving spawns, bugs, petals, fireworks & hostile pursuits when switching islands!
 	if fishing != null:
 		fishing.reset_runtime()
+	if diving != null:
+		diving.active_spawns.clear()
 	if bugs != null:
 		bugs.active_bugs.clear()
 		bugs.clear_hostile_pursuits()
@@ -14803,6 +14828,21 @@ func _sync_main_island_npcs() -> void:
 	_sync_m6_concert_stage(false)
 
 
+func _can_dive_active_map(on_tour_live: bool, amap_ref: Variant = null) -> bool:
+	var amap_d: Variant = amap_ref if amap_ref != null else _active_outdoor_map()
+	if amap_d == null:
+		return false
+	if amap_d.has_method("is_lake") and bool(amap_d.call("is_lake")):
+		return false
+	if amap_d.has_method("is_harbor_bay") and bool(amap_d.call("is_harbor_bay")):
+		return false
+	if not on_tour_live:
+		return true
+	if is_visiting_home():
+		return true
+	return mystery_tour != null and mystery_tour.is_active and mystery_tour.allow_current_tour_swim()
+
+
 func _tick_m5_outdoor_runtime(delta: float, pc: Vector2i, dt_live: Dictionary, on_tour_live: bool) -> void:
 	_splash_ring_t = maxf(0.0, _splash_ring_t - delta * 1.45)
 	var cur_dk := clock.get_current_day_key()
@@ -14814,7 +14854,7 @@ func _tick_m5_outdoor_runtime(delta: float, pc: Vector2i, dt_live: Dictionary, o
 
 	# 1. Swimming & Diving pure-runtime state machine
 	var amap_m5 := _active_outdoor_map()
-	var can_dive_here := (not on_tour_live) or (mystery_tour != null and mystery_tour.allow_current_tour_swim())
+	var can_dive_here := _can_dive_active_map(on_tour_live, amap_m5)
 	if swim_state != null and swim_state.is_in_water():
 		var sev := swim_state.tick(delta)
 		if sev == "entered_surface":
@@ -14897,7 +14937,7 @@ func _sync_m5_shaders(starry_now: bool) -> void:
 	var in_water := swim_state != null and swim_state.is_in_water()
 	var sub_mix := swim_state.submerge_blend if in_water else 0.0
 	var on_tour_now := is_away_from_main_island()
-	var can_dive_sh := (not on_tour_now) or (mystery_tour != null and mystery_tour.is_active and mystery_tour.allow_current_tour_swim())
+	var can_dive_sh := _can_dive_active_map(on_tour_now)
 	if terrain_chunks != null and terrain_chunks.mat_water != null:
 		terrain_chunks.mat_water.set_shader_parameter("dive_submerge_mix", sub_mix)
 		terrain_chunks.mat_water.set_shader_parameter("meteor_mix", 1.0 if starry_now else 0.0)
@@ -14942,12 +14982,13 @@ func enter_water(sea_cell: Vector2i = Vector2i(-1, -1)) -> Dictionary:
 	var on_entry := sea_field.is_entry_cell(pc) and anav.is_walkable(pc.x, pc.y)
 	var in_int := is_interior_active()
 	var on_t := is_away_from_main_island()
-	var allow_tour_swim := (is_visiting_home() and not tile_map.is_lake()) or (mystery_tour != null and mystery_tour.is_active and mystery_tour.allow_current_tour_swim())
+	var on_mystery_ocean := mystery_tour != null and mystery_tour.is_active and mystery_tour.allow_current_tour_swim()
+	var allow_tour_swim := (is_visiting_home() and not amap.is_lake()) or on_mystery_ocean
 	var ui_blk := ui_root != null and ui_root.is_any_modal_open()
 	var chk := swim_state.can_enter(closet != null and closet.is_wearing_wetsuit(), on_entry, in_int, on_t, ui_blk, allow_tour_swim)
 	if not bool(chk.get("ok", false)):
 		if ui_root != null and String(chk.get("reason", "")) == "need_wetsuit":
-			ui_root.show_toast("请先在岸边潜具架借用潜水服哦" if allow_tour_swim else "请先穿上潜水服再下海潜水哦")
+			ui_root.show_toast("请先在岸边潜具架借用潜水服哦" if on_mystery_ocean else "请先穿上潜水服再下海潜水哦")
 		return chk
 	var target_s := sea_cell if sea_cell.x >= 0 else sea_field.get_entry_sea_cell(pc)
 	if target_s.x < 0 or not sea_field.is_swimmable(target_s.x, target_s.y):

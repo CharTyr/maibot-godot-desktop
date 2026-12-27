@@ -325,6 +325,7 @@ static func open_cabinet(k: Node, department: String) -> void:
 
 
 static func _counter_data(k: Node) -> Dictionary:
+	var visiting := k.has_method("is_visiting_home") and bool(k.is_visiting_home())
 	var cabin: Cabin = k.villagers.cabin
 	var sell_list: Array[Dictionary] = []
 	var has_peek: bool = k.pockets.has_method("peek_slot")
@@ -345,53 +346,58 @@ static func _counter_data(k: Node) -> Dictionary:
 				"locked": Pockets.is_slot_dict_locked(item),
 			})
 	var cat_list: Array[Dictionary] = []
-	for id in cabin.known:
-		var buy_p := int(k.db.get_item(id).get("buy_price", 0))
-		if buy_p <= 0:
-			continue
-		cat_list.append({
-			"id": id,
-			"uid": cabin.catalog_uid(id),
-			"catalog": true,
-			"price": buy_p,
-		})
 	var led_list: Array[Dictionary] = []
-	var wh_counts: Dictionary = {}
 	var wh_total := 0
-	for wh_id in cabin.warehouse.values():
-		wh_counts[wh_id] = int(wh_counts.get(wh_id, 0)) + 1
-		wh_total += 1
-	for id in cabin.supply:
-		var stored := int(wh_counts.get(id, 0))
-		var incoming := int(cabin.quantities.get(id, 0))
-		if stored + incoming > 0:
-			led_list.append({
-				"kind": "cabinet",
-				"idx": -1,
+	if not visiting:
+		for id in cabin.known:
+			var buy_p := int(k.db.get_item(id).get("buy_price", 0))
+			if buy_p <= 0:
+				continue
+			cat_list.append({
 				"id": id,
-				"price": 0,
-				"stored": stored,
-				"incoming": incoming,
+				"uid": cabin.catalog_uid(id),
+				"catalog": true,
+				"price": buy_p,
 			})
+		var wh_counts: Dictionary = {}
+		for wh_id in cabin.warehouse.values():
+			wh_counts[wh_id] = int(wh_counts.get(wh_id, 0)) + 1
+			wh_total += 1
+		for id in cabin.supply:
+			var stored := int(wh_counts.get(id, 0))
+			var incoming := int(cabin.quantities.get(id, 0))
+			if stored + incoming > 0:
+				led_list.append({
+					"kind": "cabinet",
+					"idx": -1,
+					"id": id,
+					"price": 0,
+					"stored": stored,
+					"incoming": incoming,
+				})
 	return {
+		"visitor_only": visiting,
 		"wallet_total": k.wallet.pocket_bells + k.wallet.abd_bells,
 		"sell_entries": sell_list,
 		"catalog_entries": cat_list,
 		"ledger_entries": led_list,
 		"stored_count": wh_total,
 		"storage_capacity": Cabin.STORAGE_CAPACITY,
-		"incoming_count": cabin.incoming_units(),
-		"free_slots": cabin.boat_free(),
+		"incoming_count": 0 if visiting else cabin.incoming_units(),
+		"free_slots": 0 if visiting else cabin.boat_free(),
 	}
 
 
 static func _counter_callbacks(k: Node) -> Dictionary:
-	return {
+	var visiting := k.has_method("is_visiting_home") and bool(k.is_visiting_home())
+	var cbs := {
 		"on_sell": func(entries_arr: Array) -> void:
 			sell_batch(k, entries_arr),
-		"on_catalog_buy": func(entry: Dictionary) -> void:
-			trade(k, entry),
 	}
+	if not visiting:
+		cbs["on_catalog_buy"] = func(entry: Dictionary) -> void:
+			trade(k, entry)
+	return cbs
 
 
 static func sell_batch(k: Node, entries_arr: Array) -> void:
@@ -441,6 +447,10 @@ static func sell_batch(k: Node, entries_arr: Array) -> void:
 
 
 static func open_ledger(k: Node) -> void:
+	if k.has_method("is_visiting_home") and bool(k.is_visiting_home()):
+		if k.ui_root != null:
+			k.ui_root.show_toast("做客期间不能进行这项操作")
+		return
 	var stg_l: Variant = k.get("_interior_stage")
 	if stg_l != null and stg_l.is_active and stg_l.site_id == Cabin.SITE:
 		k.ui_root.open_cabin_ledger("ledger", _counter_data(k), _counter_callbacks(k))
@@ -467,8 +477,12 @@ static func refresh(k: Node) -> void:
 static func list_items(k: Node, selling: bool, _offset := 0) -> void:
 	if k.ui_root == null:
 		return
+	var visiting := k.has_method("is_visiting_home") and bool(k.is_visiting_home())
+	if visiting and not selling:
+		k.ui_root.show_toast("做客期间不能进行这项操作")
+		return
 	var data := _counter_data(k)
-	k.ui_root.open_cabin_ledger("sell" if selling else "catalog", data, _counter_callbacks(k))
+	k.ui_root.open_cabin_ledger("sell" if (selling or visiting) else "catalog", data, _counter_callbacks(k))
 
 
 static func confirm(k: Node, entry: Dictionary) -> void:
@@ -495,6 +509,8 @@ static func trade(k: Node, entry: Dictionary) -> void:
 		disp_wp = fent.get("world_pos", Vector3.ZERO) as Vector3
 	k._guard_clock_before_economic_op()
 	var iid_t := String(entry.get("id", ""))
+	if k.is_visiting_home() and bool(entry.get("catalog", false)):
+		return
 	var is_wearable_buy := (not selling) and (not order) and (not Closet.slot_for_garment(iid_t).is_empty())
 	if k.is_visiting_home() and not selling and not is_wearable_buy:
 		var order_result: Dictionary = k.home_visit.ops.buy(iid_t,String(entry.get("uid","")))

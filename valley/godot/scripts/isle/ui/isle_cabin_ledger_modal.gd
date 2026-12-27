@@ -26,6 +26,8 @@ var thumb_baker: Variant = null
 
 var is_open: bool = false
 var active_tab: String = "sell"
+var _visitor_only: bool = false
+var _visible_tabs: Array[Dictionary] = []
 var wallet_total: int = 0
 var sell_entries: Array[Dictionary] = []
 var catalog_entries: Array[Dictionary] = []
@@ -167,8 +169,27 @@ func get_panel_rect() -> Rect2:
 	return _panel_rect
 
 
+func _sync_visible_tabs() -> void:
+	_visible_tabs.clear()
+	for td in TABS:
+		if _visitor_only and String(td["id"]) != "sell":
+			continue
+		_visible_tabs.append(td)
+	if _visible_tabs.is_empty():
+		_visible_tabs.append(TABS[0])
+
+
+func get_visible_tab_ids() -> Array[String]:
+	var out: Array[String] = []
+	for td in _visible_tabs:
+		out.append(String(td["id"]))
+	return out
+
+
 func open_modal(initial_tab: String, data: Dictionary, callbacks: Dictionary = {}) -> void:
-	active_tab = initial_tab if initial_tab in ["sell", "catalog", "ledger"] else "sell"
+	_visitor_only = bool(data.get("visitor_only", false))
+	_sync_visible_tabs()
+	active_tab = "sell" if _visitor_only else (initial_tab if initial_tab in ["sell", "catalog", "ledger"] else "sell")
 	_callbacks = callbacks
 	_selected_sell_slots.clear()
 	_selected_catalog_idx = 0
@@ -206,6 +227,10 @@ func refresh_data(data: Dictionary) -> void:
 
 
 func _apply_data(data: Dictionary) -> void:
+	_visitor_only = bool(data.get("visitor_only", false))
+	_sync_visible_tabs()
+	if _visitor_only:
+		active_tab = "sell"
 	wallet_total = int(data.get("wallet_total", wallet_total))
 	var se_v: Variant = data.get("sell_entries", [])
 	sell_entries = []
@@ -221,8 +246,17 @@ func _apply_data(data: Dictionary) -> void:
 		if not valid_slots.has(k_sl):
 			_selected_sell_slots.erase(k_sl)
 
-	var ce_v: Variant = data.get("catalog_entries", [])
 	catalog_entries = []
+	ledger_entries = []
+	if _visitor_only:
+		_selected_catalog_idx = 0
+		ledger_stored_count = 0
+		ledger_capacity = maxi(1, int(data.get("storage_capacity", 24)))
+		ledger_incoming_count = 0
+		ledger_free_slots = 0
+		return
+
+	var ce_v: Variant = data.get("catalog_entries", [])
 	if ce_v is Array:
 		for x in ce_v as Array:
 			if x is Dictionary:
@@ -230,7 +264,6 @@ func _apply_data(data: Dictionary) -> void:
 	_selected_catalog_idx = clampi(_selected_catalog_idx, 0, maxi(0, catalog_entries.size() - 1))
 
 	var le_v: Variant = data.get("ledger_entries", [])
-	ledger_entries = []
 	if le_v is Array:
 		for x in le_v as Array:
 			if x is Dictionary:
@@ -295,12 +328,14 @@ func _compute_layout() -> void:
 	var hdr_h := 24.0
 	_close_rect = Rect2(px + pw - pad - 24.0, py + pad, 24.0, hdr_h)
 
+	if _visible_tabs.is_empty():
+		_sync_visible_tabs()
 	_tab_rects.clear()
 	var ty := py + pad + hdr_h + 6.0
 	var th := 24.0
 	var tw := 76.0 if is_tiny else 94.0
 	var tx := px + pad
-	for _i in range(TABS.size()):
+	for _i in range(_visible_tabs.size()):
 		_tab_rects.append(Rect2(tx, ty, tw, th))
 		tx += tw + 6.0
 
@@ -434,8 +469,8 @@ func _gui_input(event: InputEvent) -> void:
 			accept_event()
 			return
 		for ti in range(_tab_rects.size()):
-			if _tab_rects[ti].has_point(mp):
-				var next_t := String(TABS[ti]["id"])
+			if _tab_rects[ti].has_point(mp) and ti < _visible_tabs.size():
+				var next_t := String(_visible_tabs[ti]["id"])
 				if next_t != active_tab:
 					active_tab = next_t
 					_page = 0
@@ -568,8 +603,8 @@ func _draw() -> void:
 	M.draw_icon_keycap(self, _close_rect, "close", "", "normal", _kstate.is_pressed("close"), _kstate.is_hovered("close"))
 
 	# Tabs
-	for ti in range(TABS.size()):
-		var td := TABS[ti]
+	for ti in range(_visible_tabs.size()):
+		var td := _visible_tabs[ti]
 		var active := String(td["id"]) == active_tab
 		var tk := "tab_%d" % ti
 		var lbl := String(td["short"]) if is_tiny else String(td["label"])

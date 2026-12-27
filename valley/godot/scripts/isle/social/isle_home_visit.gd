@@ -724,7 +724,7 @@ func finish(reason := "已结束串门") -> void:
 		k.check_and_apply_day_rollover()
 	if was_ready:
 		var names := "、".join(people.values())
-		var summary := ("开门迎客：" + (names if names != "" else "暂无来客")) if hosted else ("前往" + island + "做客，见到" + names)
+		var summary := ("开门迎客：" + (names if names != "" else "暂无来客")) if hosted else ("前往" + island + "做客" + ("，见到" + names if names != "" else ""))
 		if not facts.is_empty():
 			summary += " · " + "、".join(facts.keys())
 		k._record_harbor_life_event(summary,{"home_visit":true,"people":people.values(),"facts":facts.duplicate()})

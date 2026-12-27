@@ -52,7 +52,7 @@ func intercept(kind: String, act: Dictionary) -> bool:
 	if kind == "shop":
 		CabinUi.enter(k)
 		return true
-	if kind in ["fell_tree","break_rock","chop_stump","shop_catalog","cabin_catalog","cabin_ledger","mailbox","open_fridge","open_home_storage","storage","open_storage","open_flag_editor","nook_stop","dig","pluck_flower","pickup","diy_workbench","open_cooking_station","enter_tailor_shop","enter_shop_t2","visit_villager_house","sleep_tent","toggle_window_curtain","open_wardrobe"]:
+	if kind in ["fell_tree","break_rock","chop_stump","shop_catalog","cabin_catalog","cabin_ledger","partner_shop_menu","mailbox","open_fridge","open_home_storage","storage","open_storage","open_flag_editor","nook_stop","dig","pluck_flower","pickup","diy_workbench","open_cooking_station","enter_tailor_shop","enter_shop_t2","visit_villager_house","sleep_tent","toggle_window_curtain","open_wardrobe"]:
 		v.toast("做客期间不能进行这项操作")
 		return true
 	return false
@@ -393,7 +393,7 @@ func _apply(req: Dictionary, tool: String) -> Dictionary:
 			var rock := op == "hit_rock"
 			if rock and (pid == k.rocks_dig.money_rock_id or p.get("money_rock",false)):
 				return {"ok":false,"reason":"protected"}
-			pk.add_item(tool,1)
+			pk.add_item(tool if rock else "tool_stone_axe",1)
 			pk.equip_slot(0)
 			if rock:
 				result = k.rocks_dig.hit_rock(pid,tm,pk,null,k.trees,null,k.db,null,Time.get_ticks_msec(),k.session.world_seed)

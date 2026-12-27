@@ -4,13 +4,14 @@
 
 ## 实时串门 V1–V4
 
-客户端以 IsleHomeVisit 协调家园会话，IsleHomeSnapshot 发布白名单分片，IsleGuestScene 隔离临时地图，IsleHomeOps 负责主客事务。权限记忆、未决和回执复用 nook_miles；公告留言在 mailbox 内。协议和专项入口分别见 [wire](../godot/home_visit_protocol.md) 与 [验收矩阵](../AGENTS.md#targeted-verification-matrix)。本地联调通过，独立审查另行记录，未部署生产。
+客户端以 IsleHomeVisit 协调家园会话，IsleHomeSnapshot 发布白名单分片，IsleGuestScene 隔离临时地图，IsleHomeOps 负责主客事务。权限记忆、未决和回执复用 nook_miles；公告留言在 mailbox 内。协议和专项入口分别见 [wire](../godot/home_visit_protocol.md) 与 [验收矩阵](../AGENTS.md#targeted-verification-matrix)。本地联调、三轮退回修复与源码审计收口均已通过，线上房间服 `/blobs/missing` 已就绪。
 
 房主只比较可公开字段，复用未变的户外分区和资源。图案按 UTF-8 字节打包，每包最多 24,576 字节。发布前通过 `POST /blobs/missing` 每批核验最多 60 个哈希，只补传缺失内容，并发上限 4。上传与限流等待共用 45 秒期限。访客校验后按变化分区更新，单独刷新留言时保留场景。
 
-2026-12-26 · Godot 4.7.2 / 本地 Wrangler，基于包含未跟踪文件的岛建工作区：
+2026-12-26 / 2026-12-27 · Godot 4.7.2 / 本地 Wrangler：
 
-- 房间服 `npm run typecheck`、`npm test`（8 文件、70 项）通过。家园专项按会话、隐私、权限、交易与留言顺序分别通过 16、40、55、97 项。
+- 房间服 `npm run typecheck`、`npm test`（8 文件、70 项）通过。家园专项按会话、隐私、权限、交易与留言顺序分别通过 47、165、86、123 项。
+- 2026-12-27 源码审计收口补验：协助/完全档访客持铁斧或金斧 `chop_wood` 统一以非砍伐斧头结算，连砍 4 下仅取满 3 份木材且绝不伐倒房主树木；补通 `VISIT_HOME` 海岛潜海的深海生物刷新、水面 `dive_bubble_count` 气泡着色器与非外岛潜水服提示（湖区家园继续禁潜），潜海捕获直入访客原档图鉴并记入 `home_visit.facts["潜海"]`；修复无名返航手帐末尾悬空标点；访客在搭档小屋买衣、试衣间结账及前厅出售均同步记录 `facts["购物"]` 且不污染临时 `villagers`；前厅收银台/对话与账本对访客隐藏仅限房主的「订购目录 / 进货簿」页签，单页签模式通过 `1320×828`、`540×360`、`440×276` 零截断与零越界检查（`isle_ui_text_truncation_check` `143/143`、`isle_m5_ocean_check` `118/118`、`isle_household_check` `240/240`、`test_ws_relay_and_sdk.py` `30/30`、契约门禁 `7/7` 及三进程 `verify_home_visit_multiplayer_e2e.py` 全通过）；重打 `MaiValley-Agent.zip` 并核验包内 `mai_valley_resident_sdk.py` 与 `mai_valley_mcp.py` 均含 `bulletin_notes` / `home_visit`。
 - 第二轮退回补验：真实 Godot Web 导出与隔离 Chrome IndexedDB，注入同步延迟及失败，关页重开检查预扣、入包、扣架和重放。Web 探针只记录待发网络帧，真实房间服另跑多人联机。主客限玩盒赠礼覆盖领取、收回、旁观隔离、关岛退还及公开源哈希 404。两房 80 次留言加 1 笔交易验证只保存终态、读档可重放、已结房间单独回收。
 - 第三轮退回补验：送方托管、领方预留各自在原档提交后、发包前强杀；闭岛后两次重启，已领不退、未送达只退一次，预留、未确认账和路由归零。房服按认证身份封存未到服 ID 并拒绝迟到包；重载先注册已验证桌游盒，再导入口袋。Web 在写入 IndexedDB 后截停发包回调并关页，重开核账。
 - 一个房主与两个访客实测：公开分块、场上与主客口袋限玩盒的规则隔离（原哈希 HTTP 404）、旁观、私室降权、整桌联动锁、采收与留言、同件孤品只扣一笔且只入包一次、丢回执重连、快照回显丢失和晚到开桌、买衣卖货、房主续接、关岛对账、原图恢复、新房权限记忆与请离。

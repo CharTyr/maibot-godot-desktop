@@ -1,6 +1,6 @@
 # MaiValley 多人联机「前往他人家园（实时串门）」实现规格书
 
-> 状态：**V1–V4 已完成本地联调与两轮退回修复，待独立复审** · 2026-12-26
+> 状态：**V1–V4 已完成本地联调、三轮退回修复与源码审计收口（线上 Worker `/blobs/missing` 已就绪）** · 2026-12-27
 > 适用基线：`valley` 主线（`IsleSave v8` 38 模块、`MODAL_DEFS == 34`、`APPS == 16`、`lint_valley_contracts.py` `M1..M8` 7 项机械门禁）  
 > 前置衔接：排在 [家园营造（岛建）系统完整实现规格书](island-building-spec.md)（[TODO.md](TODO.md) 批次 A–D）数据结构定型之后推进，避免家园公开快照格式二次迁移  
 > 关联文档：[工程准则](../AGENTS.md) · [原创玩法决定](maivalley-gameplay.md) · [待讨论的玩法](maivalley-open-questions.md) · [海港房间服说明](../harbor-worker/README.md)

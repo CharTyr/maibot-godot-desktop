@@ -74,6 +74,43 @@ func check(k: IsleKernel) -> void:
 	v._pending_publish = {"hash":"candidate","boxes":{},"npc":{"name":"new"}}
 	v._confirm_publish("candidate",true)
 	_assert(v.manifest_hash == "candidate" and v.npc_card.name == "new","welcome recovers lost echo")
+	_check_return_diary_summaries(k, view)
+
+
+func _check_return_diary_summaries(k: IsleKernel, view: Dictionary) -> void:
+	# 1. Host summary with no guests -> "开门迎客：暂无来客"
+	var before_n := k.villagers.life.entries.size()
+	k.home_visit.people.clear()
+	k.home_visit.facts.clear()
+	k.home_visit.finish("结束迎客")
+	_assert(k.villagers.life.entries.size() == before_n + 1, "host finish records diary entry")
+	var host_sum := String((k.villagers.life.entries.back() as Dictionary).get("summary", ""))
+	_assert(host_sum == "开门迎客：暂无来客", "host empty guests diary summary", host_sum)
+
+	# 2. Guest return with empty people (before any peer sync) -> no dangling "，见到"
+	k.home_visit.mode = "VISIT_HOME"
+	k.home_visit.ready = true
+	k.harbor_net.current_room_id = "home-DIARY0"
+	_assert(k.home_visit.scene.install(k, view), "install guest view for nameless return diary")
+	var visited_name: String = k.tile_map.island_name
+	k.home_visit.people.clear()
+	k.home_visit.facts.clear()
+	var guest_before: int = k.home_visit.scene.original.villagers.life.entries.size()
+	k.home_visit.finish("提前返航")
+	_assert(k.villagers.life.entries.size() == guest_before + 1, "guest nameless finish records diary entry")
+	var empty_sum := String((k.villagers.life.entries.back() as Dictionary).get("summary", ""))
+	_assert(empty_sum == "前往" + visited_name + "做客" and not empty_sum.contains("，见到"), "guest nameless return has no dangling '，见到'", empty_sum)
+
+	# 3. Guest return with people and facts -> appends "，见到..." and " · ..."
+	k.home_visit.mode = "VISIT_HOME"
+	k.home_visit.ready = true
+	k.harbor_net.current_room_id = "home-DIARY1"
+	_assert(k.home_visit.scene.install(k, view), "install guest view for named return diary")
+	k.home_visit.people = {GUEST: "小青"}
+	k.home_visit.facts = {"潜海": true}
+	k.home_visit.finish("圆满返航")
+	var named_sum := String((k.villagers.life.entries.back() as Dictionary).get("summary", ""))
+	_assert(named_sum == "前往" + visited_name + "做客，见到小青 · 潜海", "guest named return includes people and facts", named_sum)
 
 
 class PublishProbe extends IsleHarborNetClient:

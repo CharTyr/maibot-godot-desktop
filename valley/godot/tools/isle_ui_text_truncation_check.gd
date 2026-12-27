@@ -307,5 +307,36 @@ func _run() -> void:
 		ui.close_all_modals(true)
 		_check(tt_hits.is_empty(), "%s TabletopModal lobby summary zero truncation" % pname, str(tt_hits.slice(0, 3)))
 
+	# Cabin Ledger Modal: visitor single-tab sell mode across 1320x828 (660x414), 540x360, and 440x276
+	var visitor_sell_data := {
+		"visitor_only": true,
+		"wallet_total": 12450,
+		"sell_entries": [
+			{"slot": 0, "id": "fruit_apple", "qty": 3, "unit_price": 100, "price": 300, "locked": false, "item": {"id": "fruit_apple", "qty": 3}},
+			{"slot": 1, "id": "wood_soft", "qty": 5, "unit_price": 60, "price": 300, "locked": false, "item": {"id": "wood_soft", "qty": 5}},
+		],
+		"catalog_entries": [],
+		"ledger_entries": [],
+		"stored_count": 0,
+		"storage_capacity": 200,
+		"incoming_count": 0,
+		"free_slots": 0,
+	}
+	for lprof in [
+		{"name": "1320x828", "win": Vector2i(1320, 828), "ui": Vector2(660, 414)},
+		{"name": "540x360", "win": Vector2i(540, 360), "ui": Vector2(540, 360)},
+		{"name": "440x276", "win": Vector2i(440, 276), "ui": Vector2(440, 276)},
+	]:
+		var lpname := String(lprof["name"])
+		var lwin := lprof["win"] as Vector2i
+		var luisz := lprof["ui"] as Vector2
+		await _set_res(ui, lwin, luisz)
+		ui.open_cabin_ledger("sell", visitor_sell_data, {})
+		var lm = ui.cabin_ledger_modal
+		var lm_hits := await _audit_screen(lpname + "/CabinLedger_visitor", lm, luisz)
+		var lm_bounds_ok: bool = lm != null and lm.get_visible_tab_ids() == ["sell"] and Rect2(Vector2.ZERO, luisz).encloses(lm._panel_rect) and lm._panel_rect.encloses(lm._tab_rects[0]) and lm._panel_rect.encloses(lm._cta_rect)
+		ui.close_all_modals(true)
+		_check(lm_hits.is_empty() and lm_bounds_ok, "%s CabinLedgerModal visitor single-tab zero truncation & clean bounds" % lpname, str(lm_hits.slice(0, 3)))
+
 	print("[SUMMARY] isle_ui_text_truncation_check passed=%d failed=%d" % [_passed, _failed])
 	quit(0 if _failed == 0 else 1)

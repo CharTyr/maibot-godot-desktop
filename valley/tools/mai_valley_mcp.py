@@ -206,16 +206,59 @@ def tools_for(cid: str):
         hero_opt_res = {"resident": {"type": "string", "enum": ["clover"]}} if cid == "both" else {}
         result.append(tool("try_on", f"在服装间按 offers 试穿，返回三视图，不消费。{role_note}",
                            {"item_id": STRING, "stock_id": STRING, **hero_opt_res}, ("item_id", "stock_id")))
-        result.append(tool("wait_action", f"等到活动结束或进入指定阶段。超时返回当前进度，活动继续。{role_note}",
+    ## R2-U.2: wait_action is available for the Partner too - it tracks the unified mover walk
+    ## execution (and its terminal done / cancelled / aborted outcome), never a `wrong_role`.
+    if cid == "starter_uchi":
+        result.append(tool("wait_action", "等到搭档的行走执行结束（done / cancelled / aborted）。超时返回当前进度，行走继续。",
+                           {"seconds": {"type": "integer", "minimum": 0, "maximum": 60, "default": 15},
+                            ## R3-08 / R3-14: an optional PINNED execution id (wait for THAT execution).
+                            "execution_id": {"type": "integer", "minimum": 0, "maximum": 2147483647}}, ()))
+    elif cid == "both":
+        result.append(tool("wait_action", "等到活动结束或进入指定阶段（仅主角 clover 支持 hero_life 阶段；搭档按行走执行结算）。超时返回当前进度，活动继续。",
                            {"action_id": STRING, "phase": STRING,
                             "seconds": {"type": "integer", "minimum": 0, "maximum": 60, "default": 15},
-                            **hero_opt_res},
+                            ## R3-08 / R3-14: only meaningful for `starter_uchi` (pins the waited execution).
+                            "execution_id": {"type": "integer", "minimum": 0, "maximum": 2147483647},
+                            "resident": {"type": "string", "enum": ["clover", "starter_uchi"]}},
+                           ()))
+    else:
+        result.append(tool("wait_action", "等到活动结束或进入指定阶段。超时返回当前进度，活动继续。",
+                           {"action_id": STRING, "phase": STRING,
+                            "seconds": {"type": "integer", "minimum": 0, "maximum": 60, "default": 15}},
                            ("action_id",)))
     return {t["name"]: t for t in result}
 
 
 def error(reason, **extra):
     return {"ok": False, "reason": reason, **extra}
+
+
+def _submit_with_control_gen(client, verb: str, args, request: str):
+    """Submit an action, transparently obtaining a fresh ownership generation when the gateway
+    demands a re-observe (post player-handoff `require_observe`).
+
+    R2-L: an EXPLICITLY stale generation is NEVER silently rewritten / replayed under a newer
+    generation. When the client already carried a cached generation (or the caller passed one),
+    the `stale_control_gen` response is returned verbatim so the Agent must observe and make a
+    fresh decision. Only a client that has NOT yet observed (fresh short-lived companion lease,
+    no cached generation) may retry ONCE, and only for `require_observe == True`.
+
+    A rejected submit is never receipt-recorded server side, so retrying the SAME request_id
+    after a clean observation is safe and cannot double-execute.
+    """
+    had_cached_gen = hasattr(client, "scoped_control_gen") and client.scoped_control_gen() is not None
+    res = client.action_submit(verb, args, request_id=request)
+    if not isinstance(res, dict) or res.get("ok") or res.get("reason") != "stale_control_gen":
+        return res
+    if had_cached_gen:
+        return res
+    if not res.get("require_observe"):
+        return res
+    obs = client.observe()
+    if not (isinstance(obs, dict) and obs.get("ok")):
+        return res
+    # observe() refreshed the scoped generation cache; retry ONCE with the SAME request_id.
+    return client.action_submit(verb, args, request_id=request)
 
 
 def validate_verb_args(cid: str, verb: str, args: dict):
@@ -547,7 +590,7 @@ class _SingleSlot:
             finally:
                 self.disconnect()
 
-    def _call_companion(self, name: str, args: dict, request: str):
+    def _call_companion(self, name: str, args: dict, request: str, target_exec_id: int = -1):
         """Short-lived companion mode: read-only calls NEVER acquire a resident lease;
         action/render calls acquire a bounded lease (<=15s, takeover=False) and release immediately."""
         read_only = name in ("observe", "shop", "wait_action")
@@ -567,9 +610,9 @@ class _SingleSlot:
                     assert self.client is not None
                     if name == "act":
                         sent = True
-                        return self.client.action_submit(args["verb"], args["args"], request_id=request)
+                        return _submit_with_control_gen(self.client, args["verb"], args["args"], request)
                     if name == "wait_action":
-                        return self.client.activity()
+                        return self._wait_action(args, target_exec_id)
                     if name == "try_on":
                         return self.client.try_on(args["item_id"], args["stock_id"])
                     return self.read(name)
@@ -590,6 +633,100 @@ class _SingleSlot:
                                 pass
                         self.disconnect()
 
+    def validate_wait_action_args(self, args: dict):
+        """R3-08: STRICT per-resident `wait_action` argument validation, run BEFORE any worker
+        thread is spawned (the worker must never raise `KeyError: 'action_id'`).
+
+        - clover: a non-empty string `action_id` is REQUIRED.
+        - starter_uchi: `execution_id` is optional; when present it must be a non-negative int.
+        """
+        if not isinstance(args, dict):
+            return error("invalid_params")
+        if self.cid == "clover":
+            action_id = args.get("action_id", None)
+            if not isinstance(action_id, str) or not action_id.strip():
+                return error("invalid_params")
+        else:
+            if "execution_id" in args and args["execution_id"] is not None:
+                eid = args["execution_id"]
+                if type(eid) is not int or eid < 0:
+                    return error("invalid_params")
+        return None
+
+    def _wait_action(self, args: dict, target_exec_id: int = -1):
+        """R3-14: ONE non-blocking poll of the unified mover walk execution and its terminal
+        outcome (`done` / `cancelled` / `aborted` / `replaced`).
+
+        The wait pins a TARGET execution id (an explicit `args["execution_id"]`, else the live
+        `execution_id` of this first poll) and matches a terminal state STRICTLY for that id in
+        `recent_outcomes` - so an execution replaced by a newer one returns `replaced` immediately
+        instead of waiting for (and reporting) the newer execution's `done`.
+
+        The caller owns the loop (cancellable worker thread): this method never sleeps and never
+        holds the slot lock across a wait.
+        """
+        assert self.client is not None
+        if self.cid == "clover":
+            return self.client.activity()
+        act = self.client.activity()
+        if not isinstance(act, dict) or not act.get("ok"):
+            return act if isinstance(act, dict) else error("gateway_error")
+        cur_eid = 0
+        try:
+            cur_eid = int(act.get("execution_id", 0) or 0)
+        except (TypeError, ValueError):
+            cur_eid = 0
+        pinned = int(target_exec_id) if int(target_exec_id) >= 0 else -1
+        if pinned < 0:
+            raw_eid = args.get("execution_id", None)
+            if type(raw_eid) is int and raw_eid >= 0:
+                pinned = raw_eid
+            else:
+                pinned = cur_eid
+        outcome = None
+        for oc in act.get("recent_outcomes", []) or []:
+            if not isinstance(oc, dict):
+                continue
+            try:
+                oc_eid = int(oc.get("execution_id", 0) or 0)
+            except (TypeError, ValueError):
+                continue
+            if oc_eid == pinned:
+                outcome = oc
+                break
+        if outcome is not None:
+            state = str(outcome.get("state", ""))
+        elif pinned <= 0:
+            state = str(act.get("walk_state", "idle"))
+        elif cur_eid != pinned:
+            ## R4-11: NEVER fabricate `replaced` when `pinned` is neither active nor in
+            ## `recent_outcomes` (unknown, never-issued, cross-session, or evicted execution id).
+            return {
+                "ok": False,
+                "reason": "unknown_execution",
+                "walk_state": "unknown_execution",
+                "execution_id": pinned,
+                "target_execution_id": pinned,
+                "current_execution_id": cur_eid,
+                "recent_outcomes": act.get("recent_outcomes", []),
+                "terminal": False,
+                "timed_out": False,
+            }
+        else:
+            state = str(act.get("walk_state", "") or "running")
+        terminal = state in ("done", "cancelled", "aborted", "replaced") or (pinned <= 0 and not act.get("active"))
+        return {
+            "ok": True,
+            "activity": act.get("activity", {}),
+            "walk_state": state or str(act.get("walk_state", "idle")),
+            "execution_id": pinned if pinned > 0 else cur_eid,
+            "target_execution_id": pinned,
+            "destination_cell": act.get("destination_cell", []),
+            "recent_outcomes": act.get("recent_outcomes", []),
+            "terminal": terminal,
+            "timed_out": False,
+        }
+
     def read(self, name: str):
         assert self.client is not None
         if name == "look":
@@ -609,6 +746,9 @@ class _SingleSlot:
             "fishing_state", "renovation", "environment", "exhibition", "sketches",
             "life_marks", "active_event", "day_key", "visitors_today", "starry_night", "player_away",
             "tabletop",
+            ## R2-U.2: ownership generation / owner and the partner's mover walk must be visible.
+            "control_gen", "control_owner", "moving", "execution_id", "walk_activity",
+            "walk_state", "recent_outcomes",
         ):
             if key in world and key not in view:
                 view[key] = world[key]
@@ -631,10 +771,10 @@ class _SingleSlot:
             view["recent"] = []
         return view
 
-    def call(self, name: str, args: dict):
+    def call(self, name: str, args: dict, target_exec_id: int = -1):
         if name == "release":
             return self.release()
-        if name in ("try_on", "wait_action") and self.cid != "clover":
+        if name == "try_on" and self.cid != "clover":
             return error("wrong_role")
         if name == "act":
             if args.get("verb") not in _verbs_for(self.cid):
@@ -644,7 +784,7 @@ class _SingleSlot:
                 return v_err
         request = args.get("request_id") or uuid.uuid4().hex
         if self.companion_mode:
-            return self._call_companion(name, args, request)
+            return self._call_companion(name, args, request, target_exec_id)
         with self.lock:
             # A lost acknowledgement may hide a completed purchase. Never retry a write here.
             sent = False
@@ -657,9 +797,9 @@ class _SingleSlot:
                     assert self.client is not None
                     if name == "act":
                         sent = True
-                        return self.client.action_submit(args["verb"], args["args"], request_id=request)
+                        return _submit_with_control_gen(self.client, args["verb"], args["args"], request)
                     if name == "wait_action":
-                        return self.client.activity()
+                        return self._wait_action(args, target_exec_id)
                     if name == "try_on":
                         return self.client.try_on(args["item_id"], args["stock_id"])
                     return self.read(name)
@@ -705,13 +845,35 @@ class Resident:
             out[cid] = sl.release()
         return out[self.mode] if self.mode != "both" else {"ok": True, "released": out}
 
-    def call(self, name: str, args: dict):
+    def call(self, name: str, args: dict, target_exec_id: int = -1):
         if name == "release" and self.mode == "both" and "resident" not in args:
             return self.release_all()
         sl = self.slot_for(args)
-        return sl.call(name, args)
+        return sl.call(name, args, target_exec_id)
 
     def wait(self, args: dict, cancel: threading.Event, result: dict, session, sl: _SingleSlot):
+        ## R3-14: a Partner wait_action is NOT terminal until the PINNED execution id has a terminal
+        ## outcome. Polling runs HERE on the cancellable worker thread and the slot lock is held
+        ## ONLY around each individual RPC - never across a sleep / loop - so
+        ## `notifications/cancelled`, parallel requests and heartbeats are never blocked.
+        if isinstance(result, dict) and result.get("ok") and "isle_activity" not in result:
+            deadline = time.monotonic() + float(args.get("seconds", 15))
+            target = int(result.get("target_execution_id", -1))
+            while True:
+                if not isinstance(result, dict) or not result.get("ok"):
+                    return result
+                if bool(result.get("terminal", False)):
+                    return result
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    result["timed_out"] = True
+                    return result
+                if cancel.wait(min(0.4, max(0.05, left))):
+                    return error("cancelled")
+                with sl.lock:
+                    if (not self.companion_mode) and session is not sl.client:
+                        return error("session_ended")
+                    result = sl.call("wait_action", args, target)
         deadline = time.monotonic() + args.get("seconds", 15)
         while result.get("ok"):
             state = result.get("isle_activity", {})
@@ -816,7 +978,9 @@ def main():
                     send(rid, error={"code": -32602, "message": "Invalid tool or arguments"})
                 elif (
                     resident.mode == "both"
-                    and name in ("try_on", "wait_action")
+                    ## R3-08: `wait_action` is available for the Partner too - only `try_on`
+                    ## keeps the legacy `wrong_role` fence.
+                    and name == "try_on"
                     and args.get("resident") == "starter_uchi"
                     and valid(resident.tools[name]["inputSchema"], {**args, "resident": "clover"})
                 ):
@@ -830,6 +994,13 @@ def main():
                         answer(rid, error("wait_in_progress"))
                         continue
                     sl = resident.slot_for(args)
+                    ## R3-08: validate STRICTLY for the SELECTED resident BEFORE spawning the
+                    ## worker - a Clover `wait_action` without a non-empty `action_id` returns
+                    ## `invalid_params` here instead of `KeyError` inside the worker thread.
+                    bad_args = sl.validate_wait_action_args(args)
+                    if bad_args is not None:
+                        answer(rid, bad_args)
+                        continue
                     # Acquire in input order so a pending wait cannot reclaim a released lease.
                     with sl.lock:
                         initial = sl.call(name, args)

@@ -147,6 +147,7 @@ class _MockGatewayServer:
         if method == "self.observe":
             if st.get("client_kind") == "maibot_companion" and not self.allow_observe:
                 return self._err(rid, -32011, "Observe disabled", "companion_observe_not_authorized")
+            st["observed_gen"] = int(getattr(self, "control_gen", 0))
             return self._ok(
                 rid,
                 {
@@ -157,6 +158,7 @@ class _MockGatewayServer:
                         "region": "island",
                         "in_cabin": False,
                         "cell": [16, 20],
+                        "control_gen": int(getattr(self, "control_gen", 0)),
                         "scene": self.scene_override or {"place": "海滩南岸", "activity": "漫步", "can_talk": self.can_talk},
                         "fishing_state": "idle",
                         "fishing_spots": list(self.fishing_spots),
@@ -199,6 +201,13 @@ class _MockGatewayServer:
                 return self._err(rid, -32005, "Lease required", "lease_required")
             if self.player_priority:
                 return self._ok(rid, {"ok": False, "reason": "player_priority_active"})
+            if getattr(self, "require_post_handoff_observe", False):
+                live_gen = int(getattr(self, "control_gen", 0))
+                if st.get("observed_gen", -1) != live_gen or params.get("control_gen") != live_gen:
+                    return self._ok(
+                        rid,
+                        {"ok": False, "reason": "stale_control_gen", "require_observe": True, "control_gen": live_gen},
+                    )
             return self._ok(rid, {"ok": True, "action_id": "act_1", "verb": params.get("verb")})
 
         return self._err(rid, -32601, "Method not found", "method_not_found")
@@ -333,6 +342,40 @@ class MaiValleyCompanionPluginTests(unittest.TestCase):
         bad_act = self.bridge.do_activity("delete_world")
         self.assertFalse(bad_act["ok"])
         self.assertEqual(bad_act["reason"], "unsupported_activity")
+
+    def test_post_handoff_short_actions_observe_and_bind_control_gen(self) -> None:
+        # R7-P1-01: After a player takeover + release (`control_gen` bumped, `require_observe=True`),
+        # each short-lived bridge action observes on its own lease and binds the live `control_gen`,
+        # while a genuinely stale `control_gen` is still rejected by the gateway.
+        self.srv.allow_actions = True
+        self.srv.control_gen = 7
+        self.srv.require_post_handoff_observe = True
+        self.srv.calls.clear()
+
+        act_res = self.bridge.do_activity("stroll", wait_seconds=1)
+        self.assertTrue(act_res["ok"], act_res)
+        rest_res = self.bridge.go_home_rest("sleep", wait_seconds=1)
+        self.assertTrue(rest_res["ok"], rest_res)
+        cancel_res = self.bridge.cancel_action("act_1")
+        self.assertTrue(cancel_res["ok"], cancel_res)
+        self.assertEqual(self.srv.active_leases, {})
+
+        submits = [c for c in self.srv.calls if c["method"] == "action.submit"]
+        self.assertEqual(len(submits), 3)
+        for s in submits:
+            self.assertEqual(s["params"].get("control_gen"), 7)
+
+        # Genuine stale generation submitted directly without matching live gen is still rejected
+        sess = self.bridge._open_session(acquire_lease=True)
+        try:
+            sess.call("self.observe", {})
+            self.srv.control_gen = 8  # Player took over between observe and submit
+            stale = self.bridge._submit_verb(sess, "walk", {"destination": "plaza"})
+            self.assertFalse(stale["ok"])
+            self.assertEqual(stale["reason"], "stale_control_gen")
+        finally:
+            sess.release_safe("test_done")
+            sess.close()
 
     def test_plugin_lifecycle_tools_config_update_and_proactive_trigger(self) -> None:
         async def _run() -> None:

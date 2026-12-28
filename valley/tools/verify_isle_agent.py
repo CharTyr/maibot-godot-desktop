@@ -73,7 +73,10 @@ def mcp(root, fixture, cid="clover", token_for=None):
         assert rpc("initialize", {"protocolVersion": "2025-11-25"})["capabilities"] == {"tools": {}}
         rpc("notifications/initialized", {}, True)
         tools = {tool["name"] for tool in rpc("tools/list", {})["tools"]}
-        assert ("wait_action" in tools) == (cid == "clover")
+        ## R2-U.2: `wait_action` is exposed for BOTH residents (the Partner tracks its unified
+        ## mover walk execution / terminal outcome); `try_on` stays hero-only.
+        assert "wait_action" in tools
+        assert ("try_on" in tools) == (cid != "starter_uchi")
         yield call
     finally:
         process.stdin.close()
@@ -83,6 +86,174 @@ def mcp(root, fixture, cid="clover", token_for=None):
             process.kill()
             process.wait()
             raise
+
+
+@contextmanager
+def mcp_both(root, fixture):
+    """R3-08 / R3-14: the `MAIVALLEY_RESIDENT=both` mode with BOTH resident credentials."""
+    env = _isolated_godot_env(
+        root,
+        {
+            "MAIVALLEY_PORT": str(fixture["port"]),
+            "MAIVALLEY_RESIDENT": "both",
+            "MAIVALLEY_TOKEN_FILE_CLOVER": str(root / "clover"),
+            "MAIVALLEY_TOKEN_FILE_STARTER_UCHI": str(root / "starter_uchi"),
+        },
+    )
+    process = subprocess.Popen([sys.executable, "-B", "MaiValley-Agent/mai_valley_mcp.py"],
+                               cwd=root, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                               text=True, encoding="utf8")
+    seq = 0
+
+    def send(msg):
+        print(json.dumps(msg), file=process.stdin, flush=True)
+
+    def read_reply(want_id, timeout=90):
+        deadline = time.monotonic() + timeout
+        while True:
+            assert select.select([process.stdout], [], [], max(0.1, deadline - time.monotonic()))[0], "stdio timeout"
+            line = process.stdout.readline()
+            assert not any(fixture[role] in line for role in ("clover", "starter_uchi"))
+            reply = json.loads(line)
+            if reply.get("id") == want_id and "result" in reply:
+                return reply["result"]
+            assert reply.get("id") is None or reply.get("id") == want_id, reply
+
+    def call_with_id(rid, name, args):
+        send({"jsonrpc": "2.0", "id": rid, "method": "tools/call", "params": {"name": name, "arguments": args}})
+        return read_reply(rid)
+
+    def call(name, **args):
+        nonlocal seq
+        seq += 1
+        msg = call_with_id(seq, name, args)
+        result = json.loads(msg["content"][0]["text"])
+        assert msg["isError"] != result["ok"], result
+        return result
+
+    def next_id():
+        nonlocal seq
+        seq += 1
+        return seq
+
+    try:
+        init_id = next_id()
+        send({"jsonrpc": "2.0", "id": init_id, "method": "initialize", "params": {"protocolVersion": "2025-11-25"}})
+        read_reply(init_id, 30)
+        send({"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}})
+        list_id = next_id()
+        send({"jsonrpc": "2.0", "id": list_id, "method": "tools/list", "params": {}})
+        listing = read_reply(list_id, 30)
+        tools = {tool["name"] for tool in listing["tools"]}
+        assert "wait_action" in tools and "act" in tools
+        yield call, send, call_with_id, next_id
+    finally:
+        process.stdin.close()
+        try:
+            assert process.wait(timeout=6) == 0
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+            raise
+
+
+def exercise_both(root, fixture):
+    """R3-08 / R3-16: Partner `wait_action` in dual mode - completion, replacement pinned by
+    `execution_id`, non-blocking cancellation and Clover's missing-`action_id` rejection."""
+    with mcp_both(root, fixture) as (call, send, call_with_id, next_id):
+        hero_view = call("observe", resident="clover")
+        assert hero_view["ok"], hero_view
+        partner_view = call("observe", resident="starter_uchi")
+        assert partner_view["ok"], partner_view
+
+        # 1. Clover `wait_action` without a non-empty action_id is rejected (never a worker KeyError).
+        missing = call("wait_action", resident="clover", seconds=1)
+        assert not missing["ok"] and missing["reason"] == "invalid_params", missing
+
+        landmarks = hero_view["map"]["landmarks"]
+        targets = [landmarks[name] for name in ("dock", "plaza", "shop") if name in landmarks]
+        assert targets, hero_view["map"]
+
+        # 2. A Partner walk completes and its `wait_action` strictly reports `done` at the target cell.
+        started = None
+        target_cell = None
+        for cell in targets:
+            res = call("act", resident="starter_uchi", verb="walk", args={"cx": int(cell[0]), "cz": int(cell[1])})
+            if res.get("ok"):
+                started = res
+                target_cell = [int(cell[0]), int(cell[1])]
+                break
+        assert started and started.get("state") == "running" and target_cell is not None, started
+        first_eid = int(started["execution_id"])
+        # 2a. Zero-second wait reports timed_out while walk is still running.
+        t0 = call("wait_action", resident="starter_uchi", seconds=0, execution_id=first_eid)
+        assert t0["ok"] and t0["timed_out"] and t0["walk_state"] == "running", t0
+        # 2b. Full wait strictly reaches terminal `done` (never accepting `aborted`/`cancelled`) at exact target_cell.
+        done = call("wait_action", resident="starter_uchi", seconds=60, execution_id=first_eid)
+        assert done["ok"] and not done["timed_out"], done
+        assert done["walk_state"] == "done", done
+        assert int(done["target_execution_id"]) == first_eid, done
+        after_obs = call("observe", resident="starter_uchi")
+        arr_cell = after_obs.get("cell", [])
+        assert arr_cell == target_cell, (arr_cell, target_cell)
+        print("PASS dual-mode partner wait_action completion (done at %s)" % arr_cell, flush=True)
+
+        # 2c. R4-11: Unknown / never-issued execution_id returns `unknown_execution` (never fabricated `replaced`).
+        unk = call("wait_action", resident="starter_uchi", seconds=0, execution_id=999999)
+        assert not unk["ok"] and unk.get("reason") == "unknown_execution", unk
+        print("PASS dual-mode partner wait_action unknown_execution guard", flush=True)
+
+        # 2d. R4-12: Real SDK `action.cancel` on an in-flight Partner walk -> MCP `wait_action` strictly reports `cancelled`.
+        far_cancel = next((c for c in targets if [int(c[0]), int(c[1])] != arr_cell), targets[-1])
+        assert call("release", resident="starter_uchi")["released"]
+        sys.path.insert(0, str(root / "MaiValley-Agent"))
+        from mai_valley_resident_sdk import MaiValleyResidentClient
+        sdk_cli = MaiValleyResidentClient(
+            host="127.0.0.1",
+            port=int(fixture["port"]),
+        )
+        try:
+            sdk_cli.authenticate(fixture["starter_uchi"], char_id="starter_uchi")
+            sdk_cli.observe()
+            w_sdk = sdk_cli.action_submit("walk", {"cx": int(far_cancel[0]), "cz": int(far_cancel[1])}, request_id="verify_sdk_cancel_walk")
+            assert w_sdk.get("ok") and int(w_sdk.get("execution_id", 0)) > 0, w_sdk
+            cancel_eid = int(w_sdk["execution_id"])
+            c_sdk = sdk_cli.action_cancel(reason="verify_sdk_cancel")
+            assert c_sdk.get("ok") and c_sdk.get("cancelled"), c_sdk
+            sdk_cli.release(reason="verify_sdk_cancel_done")
+        finally:
+            sdk_cli.close()
+        cancelled_res = call("wait_action", resident="starter_uchi", seconds=15, execution_id=cancel_eid)
+        assert cancelled_res["ok"] and cancelled_res["walk_state"] == "cancelled" and cancelled_res["terminal"], cancelled_res
+        print("PASS dual-mode partner wait_action SDK action.cancel (cancelled eid=%d)" % cancel_eid, flush=True)
+
+        # 3. Replacement: waiting on the PINNED execution id returns `replaced` immediately.
+        far = list(reversed(targets))
+        first = call("act", resident="starter_uchi", verb="walk", args={"cx": int(far[0][0]), "cz": int(far[0][1])})
+        assert first.get("ok"), first
+        second = call("act", resident="starter_uchi", verb="walk", args={"cx": int(far[1][0]), "cz": int(far[1][1])})
+        assert second.get("ok") and int(second["execution_id"]) > int(first["execution_id"]), second
+        rep = call("wait_action", resident="starter_uchi", seconds=30, execution_id=int(first["execution_id"]))
+        assert rep["ok"] and rep["walk_state"] == "replaced", rep
+        print("PASS dual-mode partner wait_action replacement pinned by execution_id", flush=True)
+
+        # 4. Cancellation never blocks the server: a cancelled request gets NO reply and the
+        #    very next request is answered immediately.
+        long_walk = call("act", resident="starter_uchi", verb="walk",
+                         args={"cx": int(far[0][0]), "cz": int(far[0][1])})
+        assert long_walk.get("ok"), long_walk
+        wait_id = next_id()
+        send({"jsonrpc": "2.0", "id": wait_id, "method": "tools/call", "params": {
+            "name": "wait_action", "arguments": {"resident": "starter_uchi", "seconds": 60}}})
+        time.sleep(1.0)
+        send({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": wait_id}})
+        probe_id = next_id()
+        probe = call_with_id(probe_id, "observe", {"resident": "starter_uchi"})
+        assert json.loads(probe["content"][0]["text"])["ok"], probe
+        # The wait registry is free again (the cancelled wait was removed).
+        again = call("wait_action", resident="starter_uchi", seconds=45)
+        assert again["ok"], again
+        print("PASS dual-mode partner wait_action cancellation does not block the server", flush=True)
 
 
 def exercise(root, fixture, rendered, captures):
@@ -121,6 +292,8 @@ def exercise(root, fixture, rendered, captures):
         assert view["recap"]["scope"] == "recent"
         admin = manager("observe")
         assert admin["ok"] and "wallet" not in admin and "body" not in admin, admin
+        ## R2-U: the Partner's unified mover walk is observable and waitable.
+        assert "moving" in admin and "execution_id" in admin and "walk_activity" in admin, admin
         assert "fixtures" in manager("shop")["shop"]
         with mcp(root, fixture) as other:
             assert other("observe")["reason"] == "lease_held"
@@ -325,6 +498,7 @@ def exercise(root, fixture, rendered, captures):
     with mcp(root, fixture) as hero:
         assert hero("observe")["recap"]["facts"] == []
         print("PASS EOF releases lease", flush=True)
+    exercise_both(root, fixture)
 
 
 def main():

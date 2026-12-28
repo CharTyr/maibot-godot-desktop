@@ -233,6 +233,10 @@ func set_follow_actor(enabled: bool) -> void:
 	follow_actor = enabled
 	if enabled and target_actor != null and is_instance_valid(target_actor):
 		desired_target_pos = _target_for_actor()
+	elif not enabled:
+		## Live-2: immediately anchor desired_target_pos when detaching follow so a mid-walk
+		## free-camera switch has 0.000m residual lerp drift.
+		desired_target_pos = locked_target_pos
 
 
 func fly_to_player_and_follow() -> void:

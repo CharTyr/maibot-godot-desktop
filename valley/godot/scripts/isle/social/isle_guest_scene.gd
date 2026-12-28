@@ -28,6 +28,10 @@ func commit_op(actor_id: String, op_name: String, fn: Callable, request_id: Stri
 
 
 func install(k, data: Dictionary) -> bool:
+	## R3-01: a Home Visit ENTER swaps the session / tile map / nav: hard-stop EVERY resident body
+	## (mid cliff-hop / river-vault / forced input / motor velocity) BEFORE anything is swapped.
+	if k != null and k.has_method("_cancel_all_resident_executions"):
+		k.call("_cancel_all_resident_executions", "home_visit_enter")
 	var interior: Dictionary = data.interiors_and_shop_chunk
 	if not interior.get("home") is Dictionary or not interior.get("cabin") is Dictionary or not interior.get("town_hall") is Dictionary:
 		return false
@@ -213,5 +217,12 @@ static func bind_scene(k, visiting: bool, arrive: bool) -> void:
 		if k.world_props != null:
 			k.world_props.sync_m5_world_effects(k.diving, k.designs)
 	k._apply_season_visuals()
+	## R2-D / R2-K: the guest scene swapped `k.tile_map` / `k.tile_nav` / `k.terrain_chunks`, so
+	## EVERY resident mover must be rebound: Clover's mover follows the active guest map while the
+	## stay-at-home partner is detached (never handed the guest map).
+	if k.has_method("_cancel_all_resident_executions"):
+		k.call("_cancel_all_resident_executions", "guest_scene_bind")
+	if k.has_method("_rebind_resident_movers"):
+		k.call("_rebind_resident_movers", true)
 	k._sync_world_visual_hooks()
 	k._trigger_critter_refresh(true)

@@ -200,17 +200,55 @@ func _run_all() -> void:
 	var tmp_root := "user://isle_nintendo_nav_test_%d_%d" % [int(Time.get_unix_time_from_system()), OS.get_process_id()]
 	var kernel := IsleKernelScript.new()
 	root.add_child(kernel)
-	var boot_r := kernel.boot(null, PackedStringArray(["--isle-skip-onboarding", "--no-resident-gateway", "--isle-slot=slot_1", "--isle-seed=20260501"]), tmp_root)
+	## R3-19: forward a caller-supplied `--isle-sim-utc=...` user arg to the kernel so this check
+	## is deterministic when pinned (and assert the kernel clock actually adopted it).
+	var boot_args := PackedStringArray(["--isle-skip-onboarding", "--no-resident-gateway", "--isle-slot=slot_1", "--isle-seed=20260501"])
+	var pinned_utc := -1
+	for uarg in OS.get_cmdline_user_args():
+		var ua := String(uarg)
+		if ua.begins_with("--isle-sim-utc="):
+			pinned_utc = int(ua.substr("--isle-sim-utc=".length()))
+			boot_args.append(ua)
+	var boot_r := kernel.boot(null, boot_args, tmp_root)
 	await _frames(4)
 	_check(bool(boot_r.get("ok", false)) and kernel.player_actor != null, "live_kernel_boot_ok")
+	if pinned_utc > 0:
+		_check(kernel.clock != null and int(kernel.clock.get_now_utc_sec()) == pinned_utc, "live_kernel_adopted_pinned_sim_utc", "pinned=%d actual=%d" % [pinned_utc, int(kernel.clock.get_now_utc_sec()) if kernel.clock != null else -1])
 
 	var k_tm: IsleTileMapScript = kernel.tile_map
 	var k_nav: IsleTileNavScript = kernel.tile_nav
 	var hero: ValleyResidentActor = kernel.player_actor
 
-	# Build a clean controlled river & 1-tile wooden bridge arena on flat L1 grass
+	# Build a clean controlled river & 1-tile wooden bridge arena on flat L1 grass.
+	## The arena must NEVER delete a roster villager-house placement: `villagers.validate_state()`
+	## reports `missing_villager_house_<vid>` the moment its house leaves the map, and the next
+	## `session.commit_op()` (e.g. a butterfly pollinating a flower) then rolls the WHOLE world
+	## back through `tile_map.import_state()` - silently wiping this synthetic arena and making
+	## the etiquette results depend on real-time bug timing. So the arena origin is chosen
+	## deterministically as the first candidate whose rectangle holds no villager house cell.
 	var bx0 := 50
 	var bz0 := 54
+	var roster_house_cells: Array[Vector2i] = []
+	for vid_h in kernel.villagers.roster.keys():
+		var hc_h: Array = ((kernel.villagers.roster[vid_h] as Dictionary).get("house_cell", [-1, -1]) as Array)
+		if hc_h.size() >= 2 and int(hc_h[0]) >= 0 and int(hc_h[1]) >= 0:
+			roster_house_cells.append(Vector2i(int(hc_h[0]), int(hc_h[1])))
+	if not roster_house_cells.is_empty():
+		for cand_bz in [54, 60, 66, 48, 42, 72, 36, 78, 30]:
+			var found_cand := false
+			for cand_bx in [50, 42, 58, 34, 66, 26, 74, 18, 82]:
+				var hits_house := false
+				for hc_c in roster_house_cells:
+					if hc_c.x >= cand_bx - 6 and hc_c.x <= cand_bx + 10 and hc_c.y >= cand_bz - 5 and hc_c.y <= cand_bz + 5:
+						hits_house = true
+						break
+				if not hits_house and cand_bx - 6 >= 0 and cand_bz - 5 >= 0 and cand_bx + 10 < IsleTileMapScript.WIDTH and cand_bz + 5 < IsleTileMapScript.HEIGHT:
+					bx0 = cand_bx
+					bz0 = cand_bz
+					found_cand = true
+					break
+			if found_cand:
+				break
 	for az in range(bz0 - 4, bz0 + 5):
 		for ax in range(bx0 - 5, bx0 + 9):
 			var ex_pid := String(k_tm._occ_by_cell.get(k_tm.idx(ax, az), ""))

@@ -81,6 +81,8 @@ signal pentatonic_note_played(hz: float, actor_pos: Vector3)
 signal pentatonic_bar_closed()
 signal recenter_camera_requested()
 signal offscreen_indicator_requested()
+signal resident_follow_requested(vid: String, follow: bool)
+signal resident_control_requested(vid: String, take: bool)
 signal pocket_action_requested(action: String, slot_idx: int, extra: Dictionary)
 signal phone_app_requested(app_id: String)
 signal claim_plus_requested(slot_idx: int)
@@ -344,6 +346,18 @@ const PET_RESIDENT_MODALS: Array[String] = [
 	"nook_phone",
 	"settings_modal",
 	"companion_chat_modal",
+]
+## R2-E: PURE OBSERVATION panels. Opening them (NookPhone is required to reach the Partner
+## Panel app!) must NEVER interrupt an already-active reading / sitting / resting / walking.
+const OBSERVATION_MODALS: Array[String] = [
+	"nook_phone",
+	"daily_book",
+	"villager_modal",
+	"companion_chat_modal",
+	"passport_modal",
+	"profile_editor",
+	"critterpedia_modal",
+	"map_modal",
 ]
 var _was_hovering_ui: bool = false
 var _hovering_blocking_ui: bool = false
@@ -1200,6 +1214,8 @@ func _wire_modal_signals(key: String, m: Variant) -> void:
 			m.recruit_camper_requested.connect(func(vid: String) -> void: villager_recruit_requested.emit(vid))
 			m.companion_chat_requested.connect(func() -> void: companion_chat_requested.emit())
 			m.companion_settings_requested.connect(func() -> void: companion_settings_requested.emit())
+			m.follow_resident_requested.connect(func(vid: String, p_follow: bool) -> void: resident_follow_requested.emit(vid, p_follow))
+			m.control_resident_requested.connect(func(vid: String, p_take: bool) -> void: resident_control_requested.emit(vid, p_take))
 			m.closed.connect(_sync_hud_modal_flags)
 		"gift_picker_modal":
 			m.gift_confirmed.connect(func(vid: String, sl: int, aw: bool) -> void: villager_gift_requested.emit(vid, sl, aw))
@@ -1437,7 +1453,7 @@ func _apply_modal_setup(key: String, m: Variant) -> void:
 				var gw_v: Variant = _ctx.get("gateway", null)
 				if gw_v == null and _ctx.get("kernel") != null and is_instance_valid(_ctx.get("kernel")):
 					gw_v = _ctx.get("kernel").get("_resident_gateway")
-				m.setup(_ctx.get("db"), _ctx.get("villagers"), _ctx.get("clock"), _ctx.get("autonomy"), gw_v, _ctx.get("thumb_baker"), _ctx.get("catalog"))
+				m.setup(_ctx.get("db"), _ctx.get("villagers"), _ctx.get("clock"), _ctx.get("autonomy"), gw_v, _ctx.get("thumb_baker"), _ctx.get("catalog"), _ctx.get("onboarding"), _ctx.get("kernel"))
 		"gift_picker_modal":
 			if _ctx.has("pockets") and _ctx.has("db"):
 				m.setup(_ctx.get("db"), _ctx.get("pockets"), _ctx.get("thumb_baker"))
@@ -1704,6 +1720,25 @@ func is_input_blocked() -> bool:
 	return _room_wipe_active or is_any_modal_open() or (dialogue != null and dialogue.is_open) or (context_menu != null and context_menu.is_open) or (desktop_confirm_overlay != null and desktop_confirm_overlay.is_open)
 
 
+func is_autonomy_interrupting() -> bool:
+	## R2-E: PURE OBSERVATION panels (NookPhone, Daily Book, Partner Panel, companion chat,
+	## passport, profile editor, critterpedia, map) must NEVER interrupt an ALREADY-ACTIVE
+	## hero_life activity (reading / sitting / resting / walking). `is_autonomy_blocked()` still
+	## blocks STARTING a new autonomous activity and `is_input_blocked()` still blocks world input.
+	if (dialogue != null and dialogue.is_open) or (context_menu != null and context_menu.is_open):
+		return true
+	if _character_studio != null and _character_studio.visible:
+		return true
+	if is_tabletop_modal_open():
+		return true
+	for k in _modals.keys():
+		if k in OBSERVATION_MODALS or k == "terraforming_bar":
+			continue
+		if is_modal_open(k):
+			return true
+	return false
+
+
 func is_autonomy_blocked() -> bool:
 	## Companion chat is a pure observation/conversation overlay: it blocks world clicks
 	## while intentionally allowing hero_life autonomous life to continue uninterrupted.
@@ -1714,11 +1749,19 @@ func is_autonomy_blocked() -> bool:
 	if is_tabletop_modal_open():
 		return true
 	for k in _modals.keys():
-		if k in ["terraforming_bar", "companion_chat_modal"]:
+		## Pure observation panels never block autonomous life: opening them must NEVER interrupt
+		## an ongoing reading / sitting / resting / walking activity or stand anyone up.
+		if k in ["terraforming_bar", "companion_chat_modal", "villager_modal"]:
 			continue
 		if is_modal_open(k):
 			return true
 	return false
+
+
+func cancel_hero_pointer_gestures() -> void:
+	## Called on a control switch: any hovering / mid-gesture world pointer context is dropped.
+	if context_menu != null:
+		context_menu.clear_hover_hint()
 
 
 func open_context_menu(screen_pos: Vector2, actions: Array[Dictionary], ticket: Dictionary = {}) -> void:
@@ -2058,6 +2101,13 @@ func open_villagers(focus_vid: String = "") -> void:
 
 
 func open_gift_picker(vid: String, disp_name: String) -> void:
+	## R3-12: opening the gift picker is a HERO-PERSONAL player UI entry point. Refuse it UPFRONT
+	## (never open-then-immediately-close) unless the player currently controls Clover.
+	var k_ref: Variant = _ctx.get("kernel", null)
+	if k_ref != null and is_instance_valid(k_ref) and k_ref.has_method("get_controlled_cid"):
+		if String(k_ref.call("get_controlled_cid")) != "clover":
+			show_toast("请先切回操控主角")
+			return
 	close_all_modals(true)
 	gift_picker_modal.open_for_villager(vid, disp_name)
 	gift_picker_opened.emit(vid)
@@ -2593,21 +2643,48 @@ func _unhandled_input(event: InputEvent) -> void:
 				toggle_tool_ring(true)
 				get_viewport().set_input_as_handled()
 		KEY_Z:
+			## R2-G.3: a hands-off session (nobody controlled) never opens the reaction picker.
+			if not _is_any_resident_controlled():
+				return
 			if not any_modal or is_modal_open("reactions_ui"):
 				toggle_reactions(true)
 				get_viewport().set_input_as_handled()
 		KEY_H:
-			if hud.in_interior and hud.interior_editable and not any_modal:
+			if hud.in_interior and hud.interior_editable and not any_modal and _is_hero_interaction_allowed():
 				open_decor_mode()
 				get_viewport().set_input_as_handled()
 		KEY_L:
-			if hud.in_interior and hud.interior_editable and not any_modal:
+			if hud.in_interior and hud.interior_editable and not any_modal and _is_hero_interaction_allowed():
 				room_ceiling_light_toggle_requested.emit()
 				get_viewport().set_input_as_handled()
 		KEY_F, KEY_SPACE:
-			if not any_modal:
+			if not any_modal and _is_hero_interaction_allowed():
 				interact_requested.emit()
+			if not any_modal:
 				get_viewport().set_input_as_handled()
+
+
+func _is_hero_interaction_allowed() -> bool:
+	## Mirrors the kernel control guard so a keyboard interact never reaches Clover unless the
+	## player actually controls her.
+	var k: Variant = _ctx.get("kernel")
+	if k == null or not is_instance_valid(k):
+		return true
+	var ctl: Variant = k.get("controlled_cid")
+	if ctl == null:
+		return true
+	return String(ctl) == "clover"
+
+
+func _is_any_resident_controlled() -> bool:
+	## R2-G.3: reactions belong to the CONTROLLED resident; a hands-off session has none.
+	var k: Variant = _ctx.get("kernel")
+	if k == null or not is_instance_valid(k):
+		return true
+	var ctl: Variant = k.get("controlled_cid")
+	if ctl == null:
+		return true
+	return not String(ctl).is_empty()
 
 
 func _ensure_character_studio() -> Control:

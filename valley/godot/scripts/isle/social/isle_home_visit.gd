@@ -730,6 +730,9 @@ func finish(reason := "已结束串门") -> void:
 		if k.player_controller != null:
 			k.player_controller.cancel_click_walk(true)
 			k.player_controller.set_swim_context(null,null,null)
+		## R3-01: a Home Visit EXIT restores the home scene: hard-stop EVERY resident body first.
+		if k.has_method("_cancel_all_resident_executions"):
+			k.call("_cancel_all_resident_executions", "home_visit_exit")
 		k.swim_state.reset_on_tour_return()
 		if k.diving != null:
 			k.diving.reset_runtime()

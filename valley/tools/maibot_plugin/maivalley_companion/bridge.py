@@ -233,6 +233,8 @@ class _GatewaySession:
         self.lease_id: str = ""
         self.world_epoch: int = 1
         self.read_only: bool = True
+        self.control_gen: Optional[int] = None
+        self._observed_lease: bool = False
 
     def connect(self) -> "_GatewaySession":
         try:
@@ -240,6 +242,8 @@ class _GatewaySession:
             sock.settimeout(self.timeout_s)
             self._sock = sock
             self._buf.clear()
+            self.control_gen = None
+            self._observed_lease = False
             return self
         except OSError as exc:
             raise GatewayRpcError(-32099, "connection_refused", {"reason": "connection_refused", "detail": str(exc)}) from exc
@@ -252,6 +256,8 @@ class _GatewaySession:
                 pass
             self._sock = None
         self._buf.clear()
+        self.control_gen = None
+        self._observed_lease = False
 
     def _read_line(self, deadline: float) -> Optional[str]:
         assert self._sock is not None
@@ -317,7 +323,14 @@ class _GatewaySession:
                         str(err.get("message", "gateway_error")),
                         err.get("data"),
                     )
-                return msg.get("result")
+                res_val = msg.get("result")
+                if method == "self.observe" and isinstance(res_val, dict) and res_val.get("ok"):
+                    self._observed_lease = True
+                    isle_d = res_val.get("isle")
+                    cg = isle_d.get("control_gen") if isinstance(isle_d, dict) else res_val.get("control_gen")
+                    if isinstance(cg, int) and not isinstance(cg, bool) and cg >= 0:
+                        self.control_gen = cg
+                return res_val
 
     def authenticate(
         self,
@@ -344,6 +357,8 @@ class _GatewaySession:
         self.lease_id = str(res.get("lease_id", ""))
         self.world_epoch = int(res.get("world_epoch", 1))
         self.read_only = bool(res.get("read_only", not acquire_lease))
+        self.control_gen = None
+        self._observed_lease = False
         return res
 
     def release_safe(self, reason: str = "companion_done") -> None:
@@ -408,17 +423,22 @@ class MaiValleyCompanionBridge:
                 sess.close()
 
     def _submit_verb(self, sess: _GatewaySession, verb: str, args: Dict[str, Any]) -> Dict[str, Any]:
-        res = sess.call(
-            "action.submit",
-            {
-                "request_id": f"mbc_{uuid.uuid4().hex[:16]}",
-                "epoch": sess.world_epoch,
-                "lease_id": sess.lease_id,
-                "verb": verb,
-                "args": args,
-                "queue_mode": "replace",
-            },
-        )
+        # R7-P1-01: Each short-lived lease connection must observe on THIS lease and bind the
+        # live `control_gen` before submitting an action so post-handoff `require_observe` passes
+        # while genuine mid-call stale generations are still rejected by the gateway.
+        if sess.lease_id and not sess._observed_lease:
+            sess.call("self.observe", {})
+        submit_params: Dict[str, Any] = {
+            "request_id": f"mbc_{uuid.uuid4().hex[:16]}",
+            "epoch": sess.world_epoch,
+            "lease_id": sess.lease_id,
+            "verb": verb,
+            "args": args,
+            "queue_mode": "replace",
+        }
+        if sess.control_gen is not None:
+            submit_params["control_gen"] = sess.control_gen
+        res = sess.call("action.submit", submit_params)
         return res if isinstance(res, dict) else {"ok": False, "reason": "invalid_gateway_reply"}
 
     def _get_running_action_id(self, sess: _GatewaySession) -> str:

@@ -271,7 +271,14 @@ func enter_custom_room(p_site_id: String, title_zh: String, room_dict: Dictionar
 	return enter(p_site_id, "main", "front")
 
 
-func exit() -> Dictionary:
+func set_outdoor_follow_override(p_follow: bool) -> void:
+	## R7-P2-02: explicit indoor view/follow choice (e.g. clicking "跟随" in Partner Panel or
+	## entering free camera while inside) updates what `exit()` restores outdoors.
+	if is_active:
+		_outdoor_follow = p_follow
+
+
+func exit(p_keep_free_camera: bool = false) -> Dictionary:
 	if not is_active:
 		return {"ok": false, "reason": "not_in_interior"}
 	is_active = false
@@ -295,8 +302,12 @@ func exit() -> Dictionary:
 		if camera_rig.has_method("clear_indoor_constraints"):
 			camera_rig.call("clear_indoor_constraints", _outdoor_return_zoom, _outdoor_return_peek)
 		if camera_rig.has_method("set_follow_actor"):
-			camera_rig.call("set_follow_actor", _outdoor_follow)
-		if player_actor != null and camera_rig.has_method("snap_immediate"):
+			## R3-13: the player explicitly chose a FREE camera indoors (`view_cid == ""`), so the
+			## pre-entry `follow_actor` snapshot must NOT be restored on the way out.
+			camera_rig.call("set_follow_actor", false if p_keep_free_camera else _outdoor_follow)
+		if p_keep_free_camera:
+			camera_rig.target_actor = null
+		elif player_actor != null and camera_rig.has_method("snap_immediate"):
 			camera_rig.call("snap_immediate", player_actor.current_anchor_pos)
 
 	_apply_indoor_environment(false)
@@ -394,6 +405,16 @@ func spawn_indoor_npc(npc_id: String, pos: Vector3, facing: Vector2, char_rec: D
 	act.apply_driven_motion(pos, facing.normalized() if facing.length_squared() > 0.01 else Vector2(0.0, 1.0), 0.0, 0.0)
 	_indoor_npc_actors[npc_id] = act
 	return act
+
+
+func remove_indoor_npc(npc_id: String) -> void:
+	## R3-03: frees ONE indoor cameo cleanly (used when that resident atomically leaves the room).
+	if not _indoor_npc_actors.has(npc_id):
+		return
+	var one := _indoor_npc_actors[npc_id] as Node
+	if one != null and is_instance_valid(one):
+		one.queue_free()
+	_indoor_npc_actors.erase(npc_id)
 
 
 func remove_indoor_npcs_except(keep_ids: Array) -> void:

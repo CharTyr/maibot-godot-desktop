@@ -25,7 +25,7 @@ import os
 import socket
 import time
 from pathlib import Path
-from typing import Any, Deque, Dict, List, Optional
+from typing import Any, Deque, Dict, List, Optional, Tuple
 
 MAX_LINE_BYTES = 8 * 1024 * 1024
 DEFAULT_MAX_PENDING_NOTIFICATIONS = 1024
@@ -307,6 +307,10 @@ class MaiValleyResidentClient:
         self.char_id: str = ""
         self.lease_id: str = ""
         self.world_epoch: int = 1
+        # Ownership generation observed from the gateway; a submit carrying a stale generation is rejected.
+        # SCOPED to (char_id, lease_id, world_epoch): a new connection / lease / epoch invalidates it.
+        self.control_gen: Optional[int] = None
+        self._control_gen_scope: Tuple[str, str, int] = ("", "", 1)
 
     def connect(self, retries: int = 1, retry_delay: float = 0.2) -> "MaiValleyResidentClient":
         self.close()
@@ -338,6 +342,37 @@ class MaiValleyResidentClient:
         self._scan_from = 0
         self.lease_id = ""
         self.char_id = ""
+        self.clear_control_gen()
+
+    # ---- Ownership generation cache (scoped to the exact identity / lease / epoch) ----
+    def clear_control_gen(self) -> None:
+        """Drops the cached ownership generation. Called on close / release / auth / lease acquire."""
+        self.control_gen = None
+        self._control_gen_scope = (self.char_id, self.lease_id, self.world_epoch)
+
+    def _cache_control_gen(self, value: Any) -> None:
+        """Only a non-negative int from a SUCCESSFUL observe is ever cached."""
+        if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+            self.control_gen = int(value)
+            self._control_gen_scope = (self.char_id, self.lease_id, self.world_epoch)
+        else:
+            self.control_gen = None
+            self._control_gen_scope = (self.char_id, self.lease_id, self.world_epoch)
+
+    def scoped_control_gen(
+        self,
+        lease_id: Optional[str] = None,
+        epoch: Optional[int] = None,
+    ) -> Optional[int]:
+        """Cached generation for the EXACT target scope, or None when it no longer applies."""
+        scope = (
+            self.char_id,
+            str(lease_id if lease_id is not None else self.lease_id),
+            int(epoch if epoch is not None else self.world_epoch),
+        )
+        if self.control_gen is None or self._control_gen_scope != scope:
+            return None
+        return self.control_gen
 
     def __enter__(self) -> "MaiValleyResidentClient":
         if self._sock is None:
@@ -482,11 +517,13 @@ class MaiValleyResidentClient:
             params["acquire_lease"] = False
         if client_kind is not None:
             params["client_kind"] = str(client_kind)
+        self.clear_control_gen()
         res = self.call("session.authenticate", params)
         if isinstance(res, dict) and res.get("ok"):
             self.char_id = str(res.get("char_id", ""))
             self.lease_id = str(res.get("lease_id", ""))
             self.world_epoch = int(res.get("world_epoch", self.world_epoch))
+        self.clear_control_gen()
         return res
 
     def heartbeat(
@@ -516,6 +553,7 @@ class MaiValleyResidentClient:
         res = self.call("session.release", params)
         if isinstance(res, dict) and res.get("ok"):
             self.lease_id = ""
+        self.clear_control_gen()
         return res
 
     # ---- First-Person Observation & Activity ----
@@ -535,7 +573,39 @@ class MaiValleyResidentClient:
         params: Dict[str, Any] = {}
         if char_id is not None:
             params["char_id"] = str(char_id)
-        return self.call("self.observe", params)
+        res = self.call("self.observe", params)
+        if isinstance(res, dict) and res.get("ok"):
+            ## R3-15: the cached ownership generation is keyed to the EXACT observed identity AND
+            ## the observed world epoch. BOTH fields are now REQUIRED and strictly typed:
+            ## a missing / wrong-typed / mismatched `char_id`, or a missing / wrong-typed /
+            ## regressing `world_epoch`, clears the cached generation and caches NOTHING.
+            obs_cid = res.get("char_id")
+            if not (isinstance(obs_cid, str) and obs_cid and self.char_id and obs_cid == self.char_id):
+                self.clear_control_gen()
+                return {
+                    "ok": False,
+                    "reason": "observe_identity_mismatch",
+                    "char_id": obs_cid,
+                    "expected_char_id": self.char_id,
+                }
+            obs_epoch = res.get("world_epoch")
+            epoch_ok = (
+                isinstance(obs_epoch, int)
+                and not isinstance(obs_epoch, bool)
+                and obs_epoch >= 1
+                and obs_epoch >= int(self.world_epoch)
+            )
+            if not epoch_ok:
+                self.clear_control_gen()
+                return {
+                    "ok": False,
+                    "reason": "observe_epoch_invalid",
+                    "world_epoch": obs_epoch,
+                    "expected_min_world_epoch": int(self.world_epoch),
+                }
+            self.world_epoch = int(obs_epoch)
+            self._cache_control_gen(res.get("control_gen"))
+        return res
 
     def look(self, *, lease_id: Optional[str] = None) -> Dict[str, Any]:
         """Render the bound resident's view, returned as a base64 PNG with projected markers."""
@@ -582,6 +652,7 @@ class MaiValleyResidentClient:
         epoch: Optional[int] = None,
         lease_id: Optional[str] = None,
         queue_mode: str = "replace",
+        control_gen: Optional[int] = None,
     ) -> Dict[str, Any]:
         params: Dict[str, Any] = {
             "request_id": str(request_id),
@@ -591,6 +662,9 @@ class MaiValleyResidentClient:
             "args": dict(args) if args is not None else {},
             "queue_mode": str(queue_mode),
         }
+        cg = control_gen if control_gen is not None else self.scoped_control_gen(lease_id, epoch)
+        if isinstance(cg, int) and not isinstance(cg, bool) and cg >= 0:
+            params["control_gen"] = int(cg)
         return self.call("action.submit", params)
 
     def action_cancel(
@@ -601,6 +675,7 @@ class MaiValleyResidentClient:
         lease_id: Optional[str] = None,
         request_id: Optional[str] = None,
         epoch: Optional[int] = None,
+        control_gen: Optional[int] = None,
     ) -> Dict[str, Any]:
         params: Dict[str, Any] = {
             "lease_id": str(lease_id if lease_id is not None else self.lease_id),
@@ -611,6 +686,9 @@ class MaiValleyResidentClient:
             params["request_id"] = str(request_id)
         if epoch is not None:
             params["epoch"] = int(epoch)
+        cg = control_gen if control_gen is not None else self.scoped_control_gen(lease_id, epoch)
+        if isinstance(cg, int) and not isinstance(cg, bool) and cg >= 0:
+            params["control_gen"] = int(cg)
         return self.call("action.cancel", params)
 
     def action_resume(
@@ -619,6 +697,7 @@ class MaiValleyResidentClient:
         lease_id: Optional[str] = None,
         request_id: Optional[str] = None,
         epoch: Optional[int] = None,
+        control_gen: Optional[int] = None,
     ) -> Dict[str, Any]:
         params: Dict[str, Any] = {
             "lease_id": str(lease_id if lease_id is not None else self.lease_id),
@@ -627,6 +706,9 @@ class MaiValleyResidentClient:
             params["request_id"] = str(request_id)
         if epoch is not None:
             params["epoch"] = int(epoch)
+        cg = control_gen if control_gen is not None else self.scoped_control_gen(lease_id, epoch)
+        if isinstance(cg, int) and not isinstance(cg, bool) and cg >= 0:
+            params["control_gen"] = int(cg)
         return self.call("action.resume", params)
 
     # ---- House Renovation Helpers (Hero Agent: Draft / Preview / Voluntary Contribution) ----

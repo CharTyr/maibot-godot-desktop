@@ -218,27 +218,28 @@ func _collect_live_actors() -> Array[ValleyResidentActor]:
 	var out: Array[ValleyResidentActor] = []
 	if kernel == null or not is_instance_valid(kernel):
 		return out
-	var pa: ValleyResidentActor = kernel.get("player_actor") as ValleyResidentActor
-	if pa != null and is_instance_valid(pa):
-		out.append(pa)
-	var istage: Node = kernel.get("_interior_stage") as Node
+	## R2-R.1: `is_instance_valid()` is ALWAYS checked BEFORE `as` / `is` (a freed object cast
+	## raises "Trying to cast a freed object").
+	var pa_v: Variant = kernel.get("player_actor")
+	if is_instance_valid(pa_v) and pa_v is ValleyResidentActor:
+		out.append(pa_v as ValleyResidentActor)
+	var istage: Node = kernel.get("_interior_stage") as Node if is_instance_valid(kernel.get("_interior_stage")) else null
 	var is_in: bool = (istage != null and (istage.get("is_active") == true))
 	if is_in:
 		var in_map: Variant = istage.get("_indoor_npc_actors")
 		if in_map is Dictionary:
 			for act_v in (in_map as Dictionary).values():
-				var act := act_v as ValleyResidentActor
-				if act != null and is_instance_valid(act):
-					out.append(act)
+				if is_instance_valid(act_v) and act_v is ValleyResidentActor:
+					out.append(act_v as ValleyResidentActor)
 	else:
-		var wp: Node = kernel.get("world_props") as Node
+		var wp_v: Variant = kernel.get("world_props")
+		var wp: Node = wp_v as Node if is_instance_valid(wp_v) else null
 		if wp != null:
 			var out_map: Variant = wp.get("_npc_actors")
 			if out_map is Dictionary:
 				for act_v in (out_map as Dictionary).values():
-					var act := act_v as ValleyResidentActor
-					if act != null and is_instance_valid(act):
-						out.append(act)
+					if is_instance_valid(act_v) and act_v is ValleyResidentActor:
+						out.append(act_v as ValleyResidentActor)
 	var hpeers_v: Variant = kernel.get("_harbor_peers")
 	if is_instance_valid(hpeers_v) and hpeers_v is Node and (hpeers_v as Node).has_method("get_all_peer_actors"):
 		var p_acts: Variant = (hpeers_v as Node).call("get_all_peer_actors")

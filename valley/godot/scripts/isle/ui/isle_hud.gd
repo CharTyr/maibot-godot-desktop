@@ -145,6 +145,9 @@ var kernel_ref: Node = null
 var camera_following: bool = false
 var _cached_camera_following: bool = false
 var _recenter_style_synced: bool = false
+## Which resident the HUD currently frames ("" = free camera). Pure view state; never claims control.
+var view_resident_cid: String = "clover"
+var _cached_view_resident_cid: String = "clover"
 
 const OFFSCREEN_ENTER_MARGIN_PX: float = 14.0
 const OFFSCREEN_EXIT_MARGIN_PX: float = 18.0
@@ -188,18 +191,31 @@ func set_camera_following(following: bool) -> void:
 func _sync_recenter_btn_state() -> void:
 	if _recenter_btn == null:
 		return
-	if _recenter_style_synced and _cached_camera_following == camera_following:
+	if _recenter_style_synced and _cached_camera_following == camera_following and _cached_view_resident_cid == view_resident_cid:
 		return
 	_recenter_style_synced = true
 	_cached_camera_following = camera_following
+	_cached_view_resident_cid = view_resident_cid
 	_recenter_btn.show_led = true
 	_recenter_btn.tone = "mint" if camera_following else "normal"
 	_recenter_btn.led_active = camera_following
-	_recenter_btn.hover_label = "跟随主角中" if camera_following else "定位并跟随"
+	_recenter_btn.hover_label = _camera_follow_hover_label()
 	_recenter_btn.tooltip_text = ""
 	_recenter_btn.queue_redraw()
 	if _hovered_icon_btn == _recenter_btn:
 		_redraw_hover_chip()
+
+
+func _camera_follow_hover_label() -> String:
+	## The label can NEVER disagree with view_cid: hero / partner only when that resident is the
+	## viewed one AND the camera actually follows them.
+	if not camera_following:
+		return "定位并跟随"
+	if view_resident_cid == "clover":
+		return "跟随主角中"
+	if view_resident_cid == "starter_uchi":
+		return "跟随搭档中"
+	return "定位并跟随"
 
 
 func is_offscreen_indicator_visible() -> bool:
@@ -1177,7 +1193,9 @@ func _compute_top_banners(redraw_proxies: bool = true) -> void:
 				cand.position.y = maxf(cand.position.y, roundf(sr_st0.end.y + M.SP_8))
 		_sleep_pill_rect = cand
 		if _wake_btn != null:
-			_wake_btn.visible = true
+			## R2-G.1: the wake keycap is a HERO-PERSONAL mutation; it is hidden unless the player
+			## actually controls Clover (the kernel handler guards it again).
+			_wake_btn.visible = _is_hero_control_active()
 			_wake_btn.display_label = "唤醒" if is_sleep else "起身"
 			_wake_btn.set_key_size(Vector2(wk_w, wk_h))
 			_wake_btn.position = Vector2(roundf(_sleep_pill_rect.end.x - wk_w - M.SP_4), roundf(_sleep_pill_rect.position.y + (sp_h - wk_h) * 0.5))
@@ -1267,12 +1285,37 @@ func _notification(what: int) -> void:
 		_idle_sec = 0.0
 
 
+func _is_hero_control_active() -> bool:
+	## R2-G.1: true only while the player actually controls Clover.
+	if kernel_ref == null or not is_instance_valid(kernel_ref):
+		return true
+	var ctl: Variant = kernel_ref.get("controlled_cid")
+	if ctl == null:
+		return true
+	return String(ctl) == "clover"
+
+
 func _resolve_player_actor() -> Node3D:
+	## The framed resident, not necessarily the hero. Hands-off view mode has no indicator at all.
+	if view_resident_cid.is_empty():
+		return null
 	if player_actor_ref != null and is_instance_valid(player_actor_ref):
+		if view_resident_cid != "clover" and not player_actor_ref.is_visible_in_tree():
+			return null
 		return player_actor_ref
+	## R2-R.3: NEVER silently fall back to Clover when the viewed resident is the partner. Resolving
+	## through the kernel returns the LIVE actor for `view_cid` (or null when it is missing / hidden).
 	if kernel_ref != null and is_instance_valid(kernel_ref):
+		if kernel_ref.has_method("get_resident_actor"):
+			var rv: Variant = kernel_ref.call("get_resident_actor", view_resident_cid)
+			if is_instance_valid(rv) and rv is Node3D:
+				player_actor_ref = rv as Node3D
+				if view_resident_cid != "clover" and not player_actor_ref.is_visible_in_tree():
+					return null
+				return player_actor_ref
+			return null
 		var pa: Variant = kernel_ref.get("player_actor")
-		if pa is Node3D and is_instance_valid(pa):
+		if is_instance_valid(pa) and pa is Node3D:
 			player_actor_ref = pa as Node3D
 			return player_actor_ref
 	return null

@@ -102,6 +102,25 @@ static func landmarks(k: Node) -> Dictionary:
 		if anav.is_walkable(56, 58):
 			out["harbor_photo_stage"] = [56, 58]
 		return out
+	## R4-08: Mystery Tour uses `tour_map` / `tour_nav` landmarks — NEVER main-island coordinates!
+	if k != null and k.get("mystery_tour") != null and bool(k.mystery_tour.is_active):
+		var tmap = k.mystery_tour.tour_map
+		var tnav = k.mystery_tour.tour_nav
+		if tmap == null or tnav == null:
+			return out
+		var tdock: Vector2i = tmap.get_airport_tile()
+		for i in 7:
+			var dcell := tdock + Vector2i.UP * i
+			if tnav.is_walkable(dcell.x, dcell.y):
+				out["dock"] = [dcell.x, dcell.y]
+				break
+		var tplaza: Vector2i = tmap.get_plaza_origin() + Vector2i(3, 3)
+		for i in 7:
+			var pcell := tplaza + Vector2i.DOWN * i
+			if tnav.is_walkable(pcell.x, pcell.y):
+				out["plaza"] = [pcell.x, pcell.y]
+				break
+		return out
 	var plaza: Vector2i = k.tile_map.get_plaza_origin() + Vector2i(3, 3)
 	var dock: Vector2i = k.tile_map.get_airport_tile()
 	for key in ["plaza", "dock"]:
@@ -197,15 +216,111 @@ static func _is_harbor_gate_apron(k: Node, c: Vector2i) -> bool:
 	return absi(c.x - dock.x) <= 1 and c.y >= dock.y - 3 and c.y <= dock.y
 
 
-static func destination(k: Node, args: Dictionary, coords: Dictionary) -> Dictionary:
-	var here: Vector2i = k.get_player_cell()
-	var on_harbor := k != null and k.has_method("is_on_harbor") and bool(k.call("is_on_harbor"))
-	var anav = _active_nav(k)
+static func _resident_here_cell(k: Node, cid: String) -> Vector2i:
+	## R2-T.3 / R4-08 / R6-03: `here` is computed from THIS resident's authoritative outdoor cell:
+	## - Partner in main-island cabin -> cabin porch cell
+	## - Partner visiting `home:player` -> player's home door cell (NEVER indoor stage local coords!)
+	## - Otherwise -> resident's outdoor body on THIS resident's active outdoor map
+	var key := String(cid).strip_edges().to_lower()
+	if key.is_empty() or key == "clover" or not k.has_method("get_resident_actor"):
+		return k.get_player_cell()
+	var aut: Variant = k.get("autonomy")
+	var on_tour := k.get("mystery_tour") != null and bool(k.mystery_tour.is_active)
+	var tm: Variant = _resident_map(k, key)
+	var nav: Variant = _resident_nav(k, key)
+	if (not on_tour) and aut != null:
+		if aut.has_method("is_partner_in_cabin") and bool(aut.call("is_partner_in_cabin", key)) and aut.has_method("resolve_cabin_porch_cell") and tm != null:
+			var porch: Vector2i = aut.call("resolve_cabin_porch_cell", k.get("villagers"), tm, nav, key)
+			if porch.x >= 0:
+				return porch
+		if aut.has_method("is_partner_visiting_home") and bool(aut.call("is_partner_visiting_home", key)):
+			if k.has_method("resolve_home_door_cell"):
+				var hc_k: Vector2i = k.call("resolve_home_door_cell", key) as Vector2i
+				if hc_k.x >= 0:
+					return hc_k
+			if k.get("hero_life") != null and tm != null:
+				var hdoor: Vector3 = k.hero_life.home_door(k)
+				var hc: Vector2i = Map.world_to_cell(hdoor.x, hdoor.z)
+				if bool(tm.call("in_bounds", hc.x, hc.y)):
+					return hc
+	var out_v: Variant = k.call("_outdoor_resident_actor", key) if k.has_method("_outdoor_resident_actor") else k.call("get_resident_actor", key)
+	var act: ValleyResidentActor = out_v as ValleyResidentActor if (out_v != null and is_instance_valid(out_v)) else null
+	if act != null and act.is_inside_tree():
+		return Map.world_to_cell(act.current_anchor_pos.x, act.current_anchor_pos.z)
+	return k.get_player_cell()
+
+
+static func _resident_map(k: Node, cid: String):
+	if k == null:
+		return null
+	if k.has_method("_active_outdoor_map_for"):
+		return k.call("_active_outdoor_map_for", cid)
+	return k.get("tile_map")
+
+
+static func _resident_nav(k: Node, cid: String):
+	if k == null:
+		return null
+	if k.has_method("_active_outdoor_nav_for"):
+		return k.call("_active_outdoor_nav_for", cid)
+	return k.get("tile_nav")
+
+
+static func _resident_pid_target(k: Node, cid: String, pid_s: String, here: Vector2i) -> Dictionary:
+	## R3-17: a NON-Clover resident resolves `pid` from ITS OWN active map / nav, relative to ITS
+	## OWN cell - never through `hero_life.targets(k)`, which filters by Clover's 32-tile radius,
+	## pockets, tools and stamina.
+	var tm = _resident_map(k, cid)
+	var nav = _resident_nav(k, cid)
+	if tm == null or nav == null:
+		return {"ok": false, "reason": "resident_not_in_scene"}
+	if not tm.placements.has(pid_s):
+		return {"ok": false, "reason": "target_changed"}
+	var pl: Dictionary = tm.placements[pid_s] as Dictionary
+	var cx := int(pl.get("cx", 0))
+	var cz := int(pl.get("cz", 0))
+	var w := maxi(1, int(pl.get("w", 1)))
+	var h := maxi(1, int(pl.get("h", 1)))
+	var best := Vector2i(-1, -1)
+	var best_cost := -1
+	for dz in range(-1, h + 1):
+		for dx in range(-1, w + 1):
+			if dx >= 0 and dx < w and dz >= 0 and dz < h:
+				continue
+			var c := Vector2i(cx + dx, cz + dz)
+			if not bool(tm.call("in_bounds", c.x, c.y)) or not bool(nav.call("is_walkable", c.x, c.y)):
+				continue
+			var cost := (c.x - here.x) * (c.x - here.x) + (c.y - here.y) * (c.y - here.y)
+			if best.x >= 0 and cost >= best_cost:
+				continue
+			if not bool(nav.call("find_path_cells", here, c).get("ok", false)):
+				continue
+			best = c
+			best_cost = cost
+	if best.x < 0:
+		return {"ok": false, "reason": "unreachable"}
+	return {"ok": true, "cell": best}
+
+
+static func destination(k: Node, args: Dictionary, coords: Dictionary, cid: String = "clover") -> Dictionary:
+	var key := String(cid).strip_edges().to_lower()
+	var is_partner := key != "" and key != "clover"
+	var here: Vector2i = _resident_here_cell(k, key if is_partner else "clover")
+	var on_harbor := (not is_partner) and k != null and k.has_method("is_on_harbor") and bool(k.call("is_on_harbor"))
+	var anav = _resident_nav(k, key if is_partner else "clover")
 	var name = args.get("destination", "")
 	if not name is String or not args.get("pid", "") is String or not coords.ok:
 		return {"ok": false, "reason": "invalid_params"}
 	if int(not name.is_empty()) + int(args.has("pid")) + int(coords.mode == "explicit") != 1:
 		return {"ok": false, "reason": "choose_one_destination"}
+	if is_partner and not coords.mode == "explicit":
+		## R2-T.3: never a hero-only semantic target (fishing_spot / manager) for the partner.
+		if args.has("pid"):
+			## R3-17: resolve `pid` from THIS resident's own active map / nav / cell.
+			return _resident_pid_target(k, key, String(args.get("pid", "")), here)
+		var nm := String(name)
+		if nm in ["manager", "fishing_spot", "shore"]:
+			return {"ok": false, "reason": "unsupported_partner_destination"}
 	if coords.mode == "explicit":
 		var cell := Vector2i(coords.cx, coords.cz)
 		if anav == null or not anav.is_walkable(cell.x, cell.y):
@@ -237,14 +352,18 @@ static func destination(k: Node, args: Dictionary, coords: Dictionary) -> Dictio
 		var actor_visible: bool = is_instance_valid(actor) and bool(actor.is_visible_in_tree())
 		var need_emerge := false
 		var target_pos := Vector2i(-1, -1)
+		var partner_in_cabin_main: bool = k.autonomy != null and k.autonomy.is_partner_in_cabin("starter_uchi") and k.autonomy.get_partner_cabin_room("starter_uchi") == "main" and not k.mystery_tour.is_active and _has_placed_partner_cabin(k)
+		var partner_autonomous: bool = (k.autonomy == null or k.autonomy.get_owner("starter_uchi") == "autonomy") and not (k.has_method("is_resident_ai_online_fast") and bool(k.call("is_resident_ai_online_fast", "starter_uchi")))
 		if actor_visible:
 			target_pos = Map.world_to_cell(actor.position.x, actor.position.z)
-		elif k.autonomy != null and k.autonomy.is_partner_in_cabin("starter_uchi") and k.autonomy.get_partner_cabin_room("starter_uchi") == "main" and not k.mystery_tour.is_active and _has_placed_partner_cabin(k):
-			# Only emerge partner during daytime main-room duty, and ONLY after verifying porch reachability!
+		elif partner_in_cabin_main:
+			# R6-01: only emerge an autonomous partner on daytime main-room duty; when the partner
+			# is controlled by the player or an Agent, another resident's walk request MUST only
+			# compute the cabin porch approach cell and NEVER change the partner's location!
 			var porch_c: Vector2i = k.autonomy.resolve_cabin_porch_cell(k.villagers, k.tile_map, k.tile_nav, "starter_uchi")
 			if porch_c.x >= 0:
 				target_pos = porch_c
-				need_emerge = true
+				need_emerge = partner_autonomous
 		if target_pos.x >= 0 and Map.in_bounds(target_pos.x, target_pos.y):
 			var target_h: int = int(k.tile_map.get_height(target_pos.x, target_pos.y))
 			var space: PhysicsDirectSpaceState3D = null
@@ -271,7 +390,10 @@ static func destination(k: Node, args: Dictionary, coords: Dictionary) -> Dictio
 			if bool(multi_res.get("ok", false)):
 				if need_emerge:
 					k.autonomy.emerge_partner_from_cabin("starter_uchi", k.world_props, 45.0)
-				return {"ok": true, "cell": multi_res["goal_cell"] as Vector2i, "face": target_pos}
+				var mgr_res := {"ok": true, "cell": multi_res["goal_cell"] as Vector2i, "face": target_pos}
+				if partner_in_cabin_main and not need_emerge:
+					mgr_res["manager_in_cabin"] = true
+				return mgr_res
 		return {"ok": false, "reason": "manager_not_nearby"}
 	if name in ["shop", "partner_cabin"] and bool(k.villagers.get("cabin_pending")):
 		return {"ok": false, "reason": "cabin_pending"}

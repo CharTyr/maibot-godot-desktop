@@ -142,6 +142,10 @@ var _agent_queues: Dictionary = {}
 var _agent_queue_paused: Dictionary = {}
 # Player priority override markers (in addition to optional action_scheduler)
 var _player_priority_holds: Dictionary = {}
+
+## Multi-resident Phase 1: control generation tracking (player > agent > autonomy handoffs).
+## cid_lower -> control_gen observed at the last player ownership handoff.
+var _handoff_control_gen: Dictionary = {}
 # Pending offers: offer_id -> dict
 var _pending_offers: Dictionary = {}
 # First-person heard speech ring buffer: cid_lower -> Array[Dictionary]
@@ -1043,6 +1047,105 @@ func _has_player_priority(cid_l: String) -> bool:
 	return false
 
 
+func _get_resident_control_gen(_cid_l: String) -> int:
+	## Virtual: host scenes with an ownership table override this. -1 = no table (legacy behaviour).
+	return -1
+
+
+func _get_resident_handoff_gen(_cid_l: String) -> int:
+	## Virtual: the control gen of the LAST player takeover / release handoff (0 = never).
+	return int(_handoff_control_gen.get(_cid_l, 0))
+
+
+func _get_resident_control_owner(cid_l: String) -> String:
+	return "player" if _has_player_priority(cid_l) else ("agent" if is_agent_online(cid_l) else "autonomy")
+
+
+func _mark_control_gen_observed(cd: Dictionary, cid_l: String, control_gen: int) -> void:
+	## ONLY ever called from a REAL observe call. Auth / lease acquire must never mark a
+	## connection as having observed the current generation (that would bypass require_observe).
+	if cd.is_empty() or control_gen < 0:
+		return
+	var obs: Dictionary = cd.get("observed_control_gen", {}) as Dictionary
+	obs[cid_l] = control_gen
+	cd["observed_control_gen"] = obs
+
+
+func _observed_control_gen_for(cd: Dictionary, cid_l: String) -> int:
+	## -1 means "this connection has never observed". A missing entry is NEVER assumed current.
+	var obs: Dictionary = cd.get("observed_control_gen", {}) as Dictionary
+	if obs.has(cid_l):
+		return int(obs[cid_l])
+	return -1
+
+
+func _validate_control_gen(cd: Dictionary, bound_cid: String, params: Dictionary) -> Dictionary:
+	## Shared ownership-generation validation for action.submit / action.cancel / action.resume.
+	## Callers MUST invoke it strictly AFTER the idempotent receipt replay check and BEFORE any
+	## state mutation.
+	var cur_cgen := _get_resident_control_gen(bound_cid)
+	if params.has("control_gen") and params["control_gen"] != null:
+		if not _is_int_like(params["control_gen"]) or int(params["control_gen"]) < 0:
+			return _param_error("control_gen", "int")
+		var sub_cgen := int(params["control_gen"])
+		if sub_cgen != cur_cgen:
+			return {
+				"ok": false,
+				"reason": "stale_control_gen",
+				"char_id": bound_cid,
+				"submitted_control_gen": sub_cgen,
+				"current_control_gen": cur_cgen,
+			}
+		return {"ok": true, "current_control_gen": cur_cgen}
+	## Legacy client (no generation): compatible while NO player handoff has ever happened.
+	## After a handoff the connection must re-observe before it may mutate anything.
+	var hgen := _get_resident_handoff_gen(bound_cid)
+	if hgen > 0 and int(_observed_control_gen_for(cd, bound_cid)) < hgen:
+		return {
+			"ok": false,
+			"reason": "stale_control_gen",
+			"char_id": bound_cid,
+			"require_observe": true,
+			"current_control_gen": cur_cgen,
+		}
+	return {"ok": true, "current_control_gen": cur_cgen}
+
+
+func on_resident_control_changed(cid: String, prev_owner: String, new_owner: String, new_gen: int) -> void:
+	## Ownership handoff purge: every queued step captured BEFORE the handoff is stale.
+	var cid_l := _norm_cid(cid)
+	if cid_l.is_empty():
+		return
+	if prev_owner != "player" and new_owner != "player":
+		return
+	_handoff_control_gen[cid_l] = new_gen
+	var q_arr: Array = _agent_queues.get(cid_l, [])
+	if not q_arr.is_empty():
+		var kept: Array = []
+		var dropped := 0
+		for st_v in q_arr:
+			if not (st_v is Dictionary):
+				continue
+			if int((st_v as Dictionary).get("control_gen", -1)) == new_gen:
+				kept.append(st_v)
+			else:
+				dropped += 1
+		_agent_queues[cid_l] = kept
+		if dropped > 0:
+			notify_resident_event(cid_l, "control_handoff", {
+				"prev_owner": prev_owner,
+				"owner": new_owner,
+				"control_gen": new_gen,
+				"dropped_queued_steps": dropped,
+			}, "high")
+			return
+	notify_resident_event(cid_l, "control_handoff", {
+		"prev_owner": prev_owner,
+		"owner": new_owner,
+		"control_gen": new_gen,
+	}, "passive")
+
+
 func _consume_wake_quota(cid_l: String, now_ms: int) -> bool:
 	var arr: Array = _wake_rate_timestamps.get(cid_l, [])
 	var cutoff := now_ms - WAKE_WINDOW_MS
@@ -1819,8 +1922,11 @@ func _execute_method(cd: Dictionary, method: String, params: Dictionary, now_ms:
 			return _handle_heartbeat(cd, bound_cid, params, t_ms)
 		"session.release":
 			return _handle_release(cd, bound_cid, params, t_ms)
-		"self.observe", "perceive":
-			return _handle_observe(bound_cid)
+		"self.observe", "perceive", "observe", "world.observe", "state.observe":
+			var obs_res := _handle_observe(bound_cid)
+			if bool(obs_res.get("ok", false)):
+				_mark_control_gen_observed(cd, bound_cid, int(obs_res.get("control_gen", -1)))
+			return obs_res
 		"self.look":
 			var lease := _validate_active_lease(cd, bound_cid, params, t_ms, true)
 			if not lease.ok:
@@ -2013,6 +2119,9 @@ func _handle_authenticate(cd: Dictionary, params: Dictionary, now_ms: int) -> Di
 	cd["credential_scope"] = cred_scope
 	cd["client_kind"] = client_kind
 	cd["read_only_session"] = false
+	## Deliberately NOT marked as observed here: a fresh connection must execute a REAL observe
+	## before it may act after a player handoff (re-auth must never bypass `require_observe`).
+	cd["observed_control_gen"] = {}
 	lease_acquired.emit(bound_cid, lid)
 	return {
 		"ok": true,
@@ -2316,6 +2425,8 @@ func _handle_observe(bound_cid: String) -> Dictionary:
 		"ok": true,
 		"char_id": bound_cid,
 		"world_epoch": get_world_epoch(),
+		"control_gen": _get_resident_control_gen(bound_cid),
+		"control_owner": _get_resident_control_owner(bound_cid),
 		"world_time": _resolve_world_time_dict(),
 		"environment": _build_resident_env_info(act),
 		"forecast_tonight": tonight_fc,
@@ -2420,10 +2531,15 @@ func _tick_agent_queues(now_ms: int = -1) -> void:
 
 func _dispatch_queued_step(cid_l: String, q_arr: Array, cur_epoch: int, t_ms: int) -> Dictionary:
 	var dropped_stale := 0
+	var cur_cgen := _get_resident_control_gen(cid_l)
 	while not q_arr.is_empty():
 		var next_step: Dictionary = q_arr.pop_front()
 		var step_epoch := int(next_step.get("epoch", cur_epoch))
 		if step_epoch != cur_epoch:
+			dropped_stale += 1
+			continue
+		# Re-verify ownership generation at dequeue time: a command queued before a handoff never runs.
+		if next_step.has("control_gen") and int(next_step.get("control_gen", cur_cgen)) != cur_cgen:
 			dropped_stale += 1
 			continue
 		var step_verb := String(next_step.get("verb", ""))
@@ -2502,6 +2618,12 @@ func _handle_action_submit(cd: Dictionary, bound_cid: String, params: Dictionary
 		return arg_chk
 
 	# Priority hierarchy: Player explicit command > Agent
+	# Ownership generation staleness: a command captured before a handoff must never run afterwards.
+	var cgen_chk := _validate_control_gen(cd, bound_cid, params)
+	if not bool(cgen_chk.get("ok", false)):
+		return cgen_chk
+	var cur_cgen := int(cgen_chk.get("current_control_gen", -1))
+
 	if _has_player_priority(bound_cid):
 		return {"ok": false, "reason": "preempted_by_player", "char_id": bound_cid}
 
@@ -2509,7 +2631,7 @@ func _handle_action_submit(cd: Dictionary, bound_cid: String, params: Dictionary
 		var q_arr: Array = _agent_queues.get(bound_cid, [])
 		if q_arr.size() >= MAX_AGENT_QUEUE_LEN:
 			return {"ok": false, "reason": "queue_full", "max_queue_len": MAX_AGENT_QUEUE_LEN}
-		q_arr.append({"request_id": req_id, "epoch": req_epoch, "verb": verb, "args": args})
+		q_arr.append({"request_id": req_id, "epoch": req_epoch, "verb": verb, "args": args, "control_gen": cur_cgen})
 		_agent_queues[bound_cid] = q_arr
 		var q_res := {
 			"ok": true,
@@ -2761,6 +2883,10 @@ func _handle_action_cancel(cd: Dictionary, bound_cid: String, params: Dictionary
 	var idem := _check_optional_request_id(bound_cid, "action.cancel", params, [clear_q, reason_s])
 	if not bool(idem.get("ok", false)):
 		return idem["response"]
+	## Strictly AFTER the idempotent receipt replay check and BEFORE any state mutation.
+	var cgen_chk := _validate_control_gen(cd, bound_cid, params)
+	if not bool(cgen_chk.get("ok", false)):
+		return cgen_chk
 	if _has_player_priority(bound_cid):
 		return {"ok": false, "reason": "preempted_by_player", "char_id": bound_cid}
 	var cancel := _cancel_resident_activity(bound_cid, reason_s)
@@ -2792,6 +2918,10 @@ func _handle_action_resume(cd: Dictionary, bound_cid: String, params: Dictionary
 	var idem := _check_optional_request_id(bound_cid, "action.resume", params, [])
 	if not bool(idem.get("ok", false)):
 		return idem["response"]
+	## Strictly AFTER the idempotent receipt replay check and BEFORE any state mutation.
+	var cgen_chk := _validate_control_gen(cd, bound_cid, params)
+	if not bool(cgen_chk.get("ok", false)):
+		return cgen_chk
 	if _has_player_priority(bound_cid):
 		return {"ok": false, "reason": "preempted_by_player", "char_id": bound_cid}
 	_agent_queue_paused[bound_cid] = false

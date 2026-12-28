@@ -67,11 +67,13 @@ static func snapshot(k: Node, cid: String, weather: Dictionary, dt: Dictionary) 
 				break
 	var stage = k.interior_stage
 	var inside: bool = stage != null and stage.is_active
-	var partner_in_cabin: bool = (not hero) and k.autonomy != null and k.autonomy.is_partner_in_cabin(cid)
+	var on_tour_global: bool = k.get("mystery_tour") != null and bool(k.mystery_tour.is_active)
+	var partner_in_cabin: bool = (not hero) and (not on_tour_global) and k.autonomy != null and k.autonomy.is_partner_in_cabin(cid)
+	var partner_visiting_home: bool = (not hero) and (not on_tour_global) and k.autonomy != null and k.autonomy.has_method("is_partner_visiting_home") and bool(k.autonomy.call("is_partner_visiting_home", cid))
 	var partner_room: String = k.autonomy.get_partner_cabin_room(cid) if partner_in_cabin else ""
 	var manager = k.world_props.get_npc_actor("starter_uchi") if (k.world_props != null and not on_harbor_global) else null
 	var self_actor = k.player_actor if hero else manager
-	scene.site = "harbor" if hero_on_harbor else ("outdoors" if self_actor != null else "unknown")
+	scene.site = "harbor" if hero_on_harbor else ("mystery_tour" if (on_tour_global and self_actor != null) else ("outdoors" if self_actor != null else "unknown"))
 	if hero and inside:
 		scene.site = stage.site_id
 		scene.room = stage.room_id
@@ -108,6 +110,19 @@ static func snapshot(k: Node, cid: String, weather: Dictionary, dt: Dictionary) 
 			obj["distance_m"] = snappedf(distance, 0.1)
 			scene.furniture.append(obj)
 		scene.furniture.sort_custom(func(a, b): return a.distance_m < b.distance_m)
+	elif partner_visiting_home:
+		scene.site = "home:player"
+		scene.room = "main"
+		if k.get("hero_life") != null:
+			var hc_s: Vector2i = Navigation._resident_here_cell(k, cid)
+			scene.cell = [hc_s.x, hc_s.y]
+			scene.map = Navigation.describe(k, hc_s)
+		if inside and stage.site_id == "home:player" and stage.room_id == "main":
+			var in_vis = stage._indoor_npc_actors.get(cid, null)
+			var ref_v: Vector3 = in_vis.position if is_instance_valid(in_vis) else Vector3.ZERO
+			if is_instance_valid(k.player_actor) and k.player_actor.is_visible_in_tree():
+				var p_dist_v: float = k.player_actor.position.distance_to(ref_v) if is_instance_valid(in_vis) else 0.0
+				scene.people.append({"char_id": "clover", "name": k.onboarding.player_name, "distance_m": snappedf(p_dist_v, 0.1)})
 	elif partner_in_cabin:
 		scene.site = k.Cabin.SITE
 		scene.room = partner_room
@@ -130,10 +145,12 @@ static func snapshot(k: Node, cid: String, weather: Dictionary, dt: Dictionary) 
 					var o_dist: float = in_act.position.distance_to(ref_pos) if is_instance_valid(indoor_self) else 0.0
 					scene.people.append({"char_id": other_in, "name": k.db.get_npc_name(other_in), "distance_m": snappedf(o_dist, 0.1)})
 	elif self_actor != null:
-		var active_tm = (k._active_outdoor_map() if k.has_method("_active_outdoor_map") else k.tile_map) if hero_on_harbor else k.tile_map
+		var active_tm = k._active_outdoor_map_for(cid) if k.has_method("_active_outdoor_map_for") else ((k._active_outdoor_map() if k.has_method("_active_outdoor_map") else k.tile_map) if hero_on_harbor else k.tile_map)
+		if active_tm == null:
+			active_tm = k.tile_map
 		var cell: Vector2i = active_tm.world_to_cell(self_actor.position.x, self_actor.position.z)
 		scene.cell = [cell.x, cell.y]
-		if not k.mystery_tour.is_active and not hero_on_harbor:
+		if not hero_on_harbor:
 			scene.map = Navigation.describe(k, cell)
 		if k.world_props != null:
 			var outdoor_ids: Array = k.world_props._npc_actors.keys()

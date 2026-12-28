@@ -20,6 +20,11 @@ const ResidentPassingScript = preload("res://scripts/resident_passing.gd")
 const IsleRngScript = preload("res://scripts/isle/core/isle_rng.gd")
 const Quirks = preload("res://scripts/isle/agents/isle_personality_quirks.gd")
 
+## Emitted whenever the EFFECTIVE control owner (player > agent > autonomy) changes for a resident.
+signal control_changed(cid: String, prev_owner: String, new_owner: String, new_gen: int)
+
+const DEFAULT_PLAYER_HOLD_ID: String = "__default_player__"
+
 const PRIO_AUTONOMY: int = 1
 const PRIO_AGENT: int = 2
 const PRIO_PLAYER: int = 3
@@ -96,6 +101,35 @@ var on_greet_player: Callable = Callable()
 var on_duo_game_player: Callable = Callable()
 var water_target: Callable
 var on_life_event: Callable = Callable()
+## Set by IsleKernel: returns true while this resident's IsleResidentMover is actively driving them,
+## so autonomy.tick never overwrites a unified frame-by-frame route.
+var is_mover_active: Callable = Callable()
+## Set by IsleKernel: (cid, world_pos, run_fast) -> bool. Routes outdoor autonomous walking through
+## the ONE unified mover so a takeover / release never freezes or snaps an in-flight route.
+## Unbound (standalone unit tests) cleanly falls back to the legacy in-autonomy stepper.
+var command_walk_mover: Callable = Callable()
+## Set by IsleKernel: (cid, world_pos, run_fast, action, meta) -> Dictionary. R2-C / R2-M: routes
+## `walk_to_seat` / `walk_to_cabin` through the unified mover WITH an attached arrival action.
+var command_walk_mover_action: Callable = Callable()
+## Set by IsleKernel: cid -> Dictionary describing the LIVE mover execution (source / plan identity).
+var get_mover_tag: Callable = Callable()
+## Set by IsleKernel: (cid, reason) -> void. Cancels an AUTONOMY-OWNED mover route only.
+var cancel_autonomy_mover: Callable = Callable()
+## Set by IsleKernel: () -> Dictionary {"hour": int, "day_key": int}. R4-07: live clock lookup on arrival.
+var get_live_clock: Callable = Callable()
+## R4-09: true only while Clover is physically outdoors on the active map (prevents indoor Clover
+## coordinates from leaking through `_bound_player` into outdoor semantic goals / co-sit / collision).
+var _player_is_outdoors: bool = true
+## R5-01: pure-runtime map of residents currently visiting inside `home:player` (single location
+## truth: while visiting indoors, outdoor autonomy/walking/seating is paused and outdoor body hidden).
+var _visiting_home_cids: Dictionary = {}
+## cid -> execution_id that owns the current autonomy seat reservation (R2-C). A terminal event
+## only releases the booking when the ids still match, so a NEWER execution is never cleared.
+var _seat_exec_id: Dictionary = {}
+const SEAT_EXEC_PENDING: int = -1
+## cid -> control gen of the LAST player takeover / release handoff. Persisted inside autonomy so
+## even a lazily-created gateway learns about a handoff that happened before it existed.
+var handoff_gen: Dictionary = {}
 var _cached_nav: IsleTileNavScript = null
 var _bound_nav: IsleTileNavScript = null
 var _npc_passing: Dictionary = {} # cid -> ResidentPassing
@@ -109,6 +143,8 @@ var _last_villagers: Variant = null
 var _last_tile_map: IsleTileMapScript = null
 var _last_is_raining: bool = false
 var _last_hour_f: float = 10.0
+var _last_world_seed: int = 101
+var _last_day_key: int = 0
 var co_focus_serene: bool = false # G2 Pomodoro Co-Focus serenity flag (pure runtime; suppresses noisy RPS/sync-dance)
 
 
@@ -132,14 +168,41 @@ func bind_world_context(
 	_bound_catalog = p_catalog
 
 
+func get_handoff_gen(vid: String) -> int:
+	var cid := vid.strip_edges().to_lower()
+	return int(handoff_gen.get(cid, 0))
+
+
+func _note_handoff(cid: String, prev_owner: String, next_owner: String, next_gen: int) -> void:
+	## A player takeover OR release is a handoff: commands captured before it are stale.
+	if prev_owner == "player" or next_owner == "player":
+		handoff_gen[cid] = next_gen
+
+
+func set_player_outdoors(is_outdoors: bool) -> void:
+	_player_is_outdoors = is_outdoors
+
+
+func _outdoor_player_actor(explicit_actor: ValleyResidentActor = null) -> ValleyResidentActor:
+	## R4-09: authoritative outdoor Clover handle; returns null whenever Clover is indoors.
+	if not _player_is_outdoors:
+		return null
+	var pl: ValleyResidentActor = explicit_actor if (explicit_actor != null and is_instance_valid(explicit_actor)) else _bound_player
+	if pl != null and is_instance_valid(pl) and pl.visible:
+		return pl
+	return null
+
+
 func reset_runtime() -> void:
 	control.clear()
+	handoff_gen.clear()
 	plans.clear()
 	_occupied_seats.clear()
 	_villager_seat.clear()
 	_pair_social_cds.clear()
 	_greet_cds.clear()
 	_cabin_duty_defer_rem.clear()
+	_seat_exec_id.clear()
 	_npc_passing.clear()
 	_npc_vel.clear()
 	_npc_facing.clear()
@@ -147,6 +210,8 @@ func reset_runtime() -> void:
 	_cached_nav = null
 	_bound_nav = null
 	_bound_player = null
+	_player_is_outdoors = true
+	_visiting_home_cids.clear()
 	_bound_db = null
 	_bound_catalog = null
 	_last_world_props = null
@@ -154,6 +219,8 @@ func reset_runtime() -> void:
 	_last_tile_map = null
 	_last_is_raining = false
 	_last_hour_f = 10.0
+	_last_world_seed = 101
+	_last_day_key = 0
 	co_focus_serene = false
 
 
@@ -165,8 +232,15 @@ static func _prio_for(owner: String) -> int:
 
 func _ensure_ctrl(cid: String) -> Dictionary:
 	if not control.has(cid):
-		control[cid] = {"owner": "autonomy", "prio": PRIO_AUTONOMY, "gen": 0, "player_gen": -1, "agent_leases": {}}
-	return control[cid] as Dictionary
+		control[cid] = {"owner": "autonomy", "prio": PRIO_AUTONOMY, "gen": 0, "player_gen": -1, "agent_leases": {}, "player_holds": {}}
+	var cur := control[cid] as Dictionary
+	# Scoped player holds (hold_id -> gen): a default/"gift" hold never destroys an explicit "control" hold.
+	if not (cur.get("player_holds", null) is Dictionary):
+		cur["player_holds"] = {}
+		if int(cur.get("player_gen", -1)) >= 0:
+			(cur["player_holds"] as Dictionary)[DEFAULT_PLAYER_HOLD_ID] = int(cur["player_gen"])
+		control[cid] = cur
+	return cur
 
 
 func _release_seat_booking_for(cid: String, stand_actor: bool = false, world_props: Variant = null, tile_map: IsleTileMapScript = null) -> void:
@@ -236,7 +310,8 @@ func is_socket_occupied(socket_uid: String, ignore_cid: String = "") -> bool:
 	var pid_only := socket_uid.split(":")[0] if socket_uid.find(":") >= 0 else socket_uid
 	if _occupied_seats.has(pid_only) and String(_occupied_seats[pid_only]) != ignore_cid:
 		return true
-	if ignore_cid != "clover" and is_instance_valid(_bound_player) and _bound_player.occupied_socket_uid == socket_uid:
+	var pl_out := _outdoor_player_actor()
+	if ignore_cid != "clover" and pl_out != null and pl_out.occupied_socket_uid == socket_uid:
 		return true
 	return false
 
@@ -249,14 +324,16 @@ func is_furniture_occupied(pid: String) -> bool:
 		var sk_s := String(sk)
 		if sk_s == pid or sk_s.begins_with(prefix):
 			return true
-	return is_instance_valid(_bound_player) and _bound_player.occupied_socket_uid.begins_with(prefix)
+	var pl_out := _outdoor_player_actor()
+	return pl_out != null and pl_out.occupied_socket_uid.begins_with(prefix)
 
 
 func has_co_sitter_on_furniture(pid: String, ignore_cid: String = "") -> bool:
 	if pid.is_empty():
 		return false
 	var prefix := pid + ":"
-	if ignore_cid != "clover" and is_instance_valid(_bound_player) and _bound_player.occupied_socket_uid.begins_with(prefix):
+	var pl_out := _outdoor_player_actor()
+	if ignore_cid != "clover" and pl_out != null and pl_out.occupied_socket_uid.begins_with(prefix):
 		return true
 	for sk in _occupied_seats.keys():
 		var sk_s := String(sk)
@@ -360,7 +437,89 @@ func resolve_free_plaza_bench_seat(
 	return {}
 
 
+func seat_resident_at_outdoor_socket(
+	cid: String,
+	actor: ValleyResidentActor,
+	pid: String,
+	seat_dict: Dictionary,
+	world_props: Variant = null,
+	tile_map: IsleTileMapScript = null
+) -> bool:
+	## Player / Agent seating uses the EXACT SAME `_occupied_seats` table as autonomous residents,
+	## so a seat can never be double-booked and a later stand-up always restores the walkable spot.
+	var c := cid.strip_edges().to_lower()
+	if actor == null or not is_instance_valid(actor) or seat_dict.is_empty():
+		return false
+	var sock := String(seat_dict.get("socket_uid", ""))
+	if sock.is_empty():
+		sock = "%s:0" % pid
+	if is_socket_occupied(sock, c):
+		return false
+	_release_seat_booking_for(c, true, world_props, tile_map)
+	_occupied_seats[sock] = c
+	_villager_seat[c] = sock
+	var p: Dictionary = plans.get(c, {}) as Dictionary
+	if p.is_empty():
+		p = {
+			"day_key": 0, "slot_hour": 0, "activity": ACTIVITIES[0], "target_cell": Vector2i(56, 63),
+			"waypoint_timer": 1.0, "mode": "idle", "resume_mode": "", "path_wps": [], "path_idx": 0,
+			"path_dirty": true, "seat_pid": "", "seat": {}, "seat_stand_pos": Vector3.INF, "seat_timer": 0.0,
+			"seat_prop": "", "social_timer": 0.0, "wish_timer": 28.0, "weather_prop": "", "replan_seq": 0,
+		}
+	p["mode"] = "seated"
+	p["seat_pid"] = pid
+	p["seat_socket_uid"] = sock
+	p["seat"] = seat_dict
+	p["seat_stand_pos"] = seat_dict.get("stand_front_pos", actor.current_anchor_pos)
+	p["seat_timer"] = 60.0
+	p["seat_micro_cd"] = 4.5
+	p["last_outdoor_activity"] = "seated"
+	p["path_wps"] = []
+	p["path_idx"] = 0
+	p["path_dirty"] = true
+	plans[c] = p
+	actor.clear_curiosity_gaze()
+	actor.unequip_handheld_prop(false)
+	actor.sit_at_socket(seat_dict, false)
+	return true
+
+
+func stand_up_resident_if_seated(
+	cid: String,
+	actor: ValleyResidentActor,
+	world_props: Variant = null,
+	tile_map: IsleTileMapScript = null
+) -> bool:
+	## Cleanly stands a resident up and releases their seat booking before a new command moves them.
+	var c := cid.strip_edges().to_lower()
+	var had_booking := _villager_seat.has(c)
+	var was_seated := actor != null and is_instance_valid(actor) and (actor.is_seated_or_seating() or actor.is_getting_up())
+	_release_seat_booking_for(c, true, world_props, tile_map)
+	var p: Dictionary = plans.get(c, {}) as Dictionary
+	if not p.is_empty() and String(p.get("mode", "")) in ["seated", "walk_to_seat"]:
+		p["mode"] = "idle"
+		p["waypoint_timer"] = 1.6
+		plans[c] = p
+	if actor == null or not is_instance_valid(actor):
+		return had_booking or was_seated
+	if actor.is_getting_up():
+		return true
+	if not actor.is_seated_or_seating():
+		return had_booking or was_seated
+	var tm := tile_map if tile_map != null else _last_tile_map
+	var stand_pos := actor.current_anchor_pos
+	if tm != null:
+		stand_pos = _resolve_safe_dismount_pos(stand_pos, actor.current_anchor_pos, tm)
+	actor.clear_curiosity_gaze()
+	actor.unequip_handheld_prop(false)
+	actor.stand_up_to(stand_pos, false)
+	_apply_weather_time_prop_for_actor(c, actor, plans.get(c, {}) as Dictionary, _bound_catalog)
+	return true
+
+
 func _recompute_effective_owner(cid: String, cur: Dictionary, clock_hour: int, day_key: int, world_seed: int, tile_map: IsleTileMapScript) -> void:
+	## Recomputes who effectively owns a resident. NEVER stands anyone up, NEVER emerges the partner
+	## from the cabin and NEVER force-replans an ongoing activity: ownership changes are side-effect free.
 	var prev_owner := String(cur.get("owner", "autonomy"))
 	var next_owner := "autonomy"
 	var next_prio := PRIO_AUTONOMY
@@ -372,27 +531,77 @@ func _recompute_effective_owner(cid: String, cur: Dictionary, clock_hour: int, d
 		next_prio = PRIO_AGENT
 	cur["owner"] = next_owner
 	cur["prio"] = next_prio
-	cur["gen"] = int(cur.get("gen", 0)) + 1
+	var next_gen := int(cur.get("gen", 0)) + 1
+	cur["gen"] = next_gen
 	control[cid] = cur
 	if next_owner == "autonomy" and prev_owner != "autonomy":
+		_plan_or_preserve_for_autonomy(cid, clock_hour, day_key, world_seed, tile_map)
+	_note_handoff(cid, prev_owner, next_owner, next_gen)
+	control_changed.emit(cid, prev_owner, next_owner, next_gen)
+
+
+func _plan_or_preserve_for_autonomy(cid: String, clock_hour: int, day_key: int, world_seed: int, tile_map: IsleTileMapScript) -> void:
+	## A resident that is actively walking, seated or inside the cabin keeps its live plan; only an
+	## idle resident gets a fresh deterministic slot plan for the current clock hour.
+	var p: Dictionary = plans.get(cid, {}) as Dictionary
+	if p.is_empty():
 		_plan_for_hour(cid, day_key, clock_hour, world_seed, tile_map)
-	elif next_owner == "agent" and prev_owner != "agent":
-		_release_seat_booking_for(cid, true, _last_world_props, tile_map)
-		emerge_partner_from_cabin(cid)
+		return
+	var mover_active := is_mover_active.is_valid() and bool(is_mover_active.call(cid))
+	var mode := String(p.get("mode", ""))
+	var seated := mode == "seated"
+	if not seated and _last_world_props != null and _last_world_props.has_method("get_npc_actor"):
+		var act_s: ValleyResidentActor = _last_world_props.call("get_npc_actor", cid) as ValleyResidentActor
+		if act_s != null and is_instance_valid(act_s) and act_s.is_seated_or_seating():
+			seated = true
+	if mover_active or seated or mode == "in_cabin" or mode == "walk_to_cabin" or mode == "home_visit" or is_partner_visiting_home(cid):
+		## R2-M / R6-03: active cabin / home_visit plans survive release instead of being re-planned to `walk`.
+		p["slot_hour"] = clock_hour
+		p["day_key"] = day_key
+		if mover_active:
+			p["path_dirty"] = true
+		if is_partner_visiting_home(cid):
+			p["mode"] = "home_visit"
+			p["location"] = "home_visit"
+		plans[cid] = p
+		return
+	_plan_for_hour(cid, day_key, clock_hour, world_seed, tile_map)
 
 
-func claim(vid: String, owner: String, lease_id: String = "") -> Dictionary:
+func get_control_gen(vid: String) -> int:
+	var cid := vid.strip_edges().to_lower()
+	return int((control.get(cid, {}) as Dictionary).get("gen", 0))
+
+
+func has_player_hold(vid: String, hold_id: String = "") -> bool:
+	var cid := vid.strip_edges().to_lower()
+	var holds: Dictionary = ((control.get(cid, {}) as Dictionary).get("player_holds", {}) as Dictionary)
+	if holds.is_empty():
+		return false
+	if hold_id.is_empty():
+		return true
+	return holds.has(hold_id)
+
+
+func claim(vid: String, owner: String, lease_id: String = "", hold_id: String = "") -> Dictionary:
 	var cid := vid.strip_edges().to_lower()
 	var req_p := _prio_for(owner)
 	var cur := _ensure_ctrl(cid)
+	var prev_owner := String(cur.get("owner", "autonomy"))
 	var next_gen := int(cur.get("gen", 0)) + 1
 	if owner == "player":
+		var hid := hold_id if not hold_id.is_empty() else DEFAULT_PLAYER_HOLD_ID
+		var holds: Dictionary = (cur.get("player_holds", {}) as Dictionary).duplicate()
+		holds[hid] = next_gen
+		cur["player_holds"] = holds
 		cur["player_gen"] = next_gen
 		cur["owner"] = "player"
 		cur["prio"] = PRIO_PLAYER
 		cur["gen"] = next_gen
 		control[cid] = cur
-		return {"ok": true, "owner": "player", "gen": next_gen}
+		_note_handoff(cid, prev_owner, "player", next_gen)
+		control_changed.emit(cid, prev_owner, "player", next_gen)
+		return {"ok": true, "owner": "player", "gen": next_gen, "hold_id": hid}
 	if owner == "agent":
 		var lid := lease_id if not lease_id.is_empty() else "__default_agent__"
 		var leases: Dictionary = (cur.get("agent_leases", {}) as Dictionary).duplicate()
@@ -403,8 +612,8 @@ func claim(vid: String, owner: String, lease_id: String = "") -> Dictionary:
 			cur["owner"] = "agent"
 			cur["prio"] = PRIO_AGENT
 			control[cid] = cur
-			_release_seat_booking_for(cid, true)
-			emerge_partner_from_cabin(cid)
+			_note_handoff(cid, prev_owner, "agent", next_gen)
+			control_changed.emit(cid, prev_owner, "agent", next_gen)
 			return {"ok": true, "owner": "agent", "gen": next_gen, "lease_id": lid}
 		# Player holds higher priority right now; lease is still tracked so player release falls back to agent!
 		control[cid] = cur
@@ -415,21 +624,47 @@ func claim(vid: String, owner: String, lease_id: String = "") -> Dictionary:
 	cur["prio"] = PRIO_AUTONOMY
 	cur["gen"] = next_gen
 	control[cid] = cur
+	_note_handoff(cid, prev_owner, "autonomy", next_gen)
+	control_changed.emit(cid, prev_owner, "autonomy", next_gen)
 	return {"ok": true, "owner": "autonomy", "gen": next_gen}
 
 
-func release(vid: String, owner: String, gen: int = -1, clock_hour: int = 10, day_key: int = 0, world_seed: int = 101, tile_map: IsleTileMapScript = null, lease_id: String = "") -> bool:
+func release(vid: String, owner: String, gen: int = -1, clock_hour: int = 10, day_key: int = 0, world_seed: int = 101, tile_map: IsleTileMapScript = null, lease_id: String = "", hold_id: String = "") -> bool:
 	var cid := vid.strip_edges().to_lower()
 	if not control.has(cid):
 		return false
 	var cur := control[cid] as Dictionary
 	if owner == "player":
-		var pgen := int(cur.get("player_gen", -1))
-		if pgen < 0:
+		var holds: Dictionary = (cur.get("player_holds", {}) as Dictionary).duplicate()
+		if int(cur.get("player_gen", -1)) < 0 and holds.is_empty():
 			return false
-		if gen >= 0 and pgen != gen:
-			return false
-		cur["player_gen"] = -1
+		if not hold_id.is_empty():
+			if not holds.has(hold_id):
+				return false
+			if gen >= 0 and int(holds[hold_id]) != gen:
+				return false
+			holds.erase(hold_id)
+		elif gen >= 0:
+			var matched_h := ""
+			for hk in holds.keys():
+				if int(holds[hk]) == gen:
+					matched_h = String(hk)
+					break
+			if matched_h.is_empty():
+				return false
+			holds.erase(matched_h)
+		else:
+			## BOTH `gen < 0` AND an empty `hold_id`: an UNSCOPED release. It may ONLY drop the
+			## implicit default hold. A sole NAMED hold ("control", "gift", ...) is never guessed
+			## away here - only a matching `hold_id` or an explicit matching `gen >= 0` releases it.
+			if not holds.has(DEFAULT_PLAYER_HOLD_ID):
+				return false
+			holds.erase(DEFAULT_PLAYER_HOLD_ID)
+		cur["player_holds"] = holds
+		var best_gen := -1
+		for hk2 in holds.keys():
+			best_gen = maxi(best_gen, int(holds[hk2]))
+		cur["player_gen"] = best_gen
 		_recompute_effective_owner(cid, cur, clock_hour, day_key, world_seed, tile_map)
 		return true
 	if owner == "agent":
@@ -471,8 +706,333 @@ func get_owner(vid: String) -> String:
 	return String((control.get(cid, {}) as Dictionary).get("owner", "autonomy"))
 
 
+func _drive_walk_via_mover(cid: String, actor: ValleyResidentActor, p: Dictionary, tile_map: IsleTileMapScript, mode: String) -> bool:
+	## Returns true when this frame is owned by the unified mover (route started or still live).
+	## Returns false to fall back to the legacy in-autonomy stepper (arrival, blocked, unreachable).
+	## R2-A: every delegated route is tagged with the plan identity it serves, and the
+	## source-specific narrow-bridge priority (10 stroll / 20 cabin) is restored.
+	## R2-C / R2-M: `walk_to_seat` / `walk_to_cabin` carry an attached arrival ACTION so the
+	## terminal transition (sit down / enter cabin) happens through the unified mover.
+	var tgt_c: Vector2i = p.get("target_cell", Vector2i(-1, -1)) as Vector2i
+	var tgt_w := tile_map.cell_center_world(tgt_c.x, tgt_c.y)
+	var delegated := bool(p.get("_mover_delegated", false))
+	var delegated_c: Vector2i = p.get("_mover_goal_cell", Vector2i(-99, -99)) as Vector2i
+	if delegated and delegated_c != tgt_c:
+		## The plan picked a fresh goal: drop the stale delegation and re-path.
+		p.erase("_mover_delegated")
+		p.erase("_mover_goal_cell")
+		p["path_wps"] = []
+		p["path_idx"] = 0
+		p["path_dirty"] = true
+		if int(_seat_exec_id.get(cid, 0)) != 0:
+			_release_seat_booking_for(cid, false, _last_world_props, _last_tile_map)
+			_seat_exec_id.erase(cid)
+			p = plans.get(cid, {}) as Dictionary
+		return false
+	if delegated:
+		var d_goal := Vector2(tgt_w.x - actor.current_anchor_pos.x, tgt_w.z - actor.current_anchor_pos.z).length()
+		var arrive_tol := 1.45 if mode == "walk_to_cabin" else 0.95
+		p.erase("_mover_delegated")
+		p.erase("_mover_goal_cell")
+		p["path_wps"] = []
+		p["path_idx"] = 0
+		p["path_dirty"] = false
+		p.erase("_blocked_repath")
+		p.erase("_blocked_count")
+		p.erase("_walk_goal")
+		if d_goal <= arrive_tol:
+			## Arrived under the unified mover: let the arrival handling below run.
+			return false
+		## Stopped short (blocked / replaced): re-plan through the legacy stepper this frame.
+		p["path_dirty"] = true
+		return false
+	var meta := {
+		"mode": mode,
+		"plan_seq": int(p.get("replan_seq", 0)),
+		"target_cell": tgt_c,
+	}
+	var act: Dictionary = {}
+	if mode == "walk_to_seat":
+		act = {
+			"kind": "autonomy_seat",
+			"seat_pid": String(p.get("seat_pid", "")),
+			"seat_socket_uid": String(p.get("seat_socket_uid", "")),
+			"seat": p.get("seat", {}),
+			"seat_hint": (p.get("seat", {}) as Dictionary).get("anchor_pos", tgt_w),
+			"orig_stand_pos": tgt_w,
+			"stand_pos": tgt_w,
+			"face_pos": (p.get("seat", {}) as Dictionary).get("anchor_pos", tgt_w),
+			"reach_m": 0.85,
+		}
+	elif mode == "walk_to_cabin":
+		act = {
+			"kind": "autonomy_cabin_return",
+			"porch_cell": tgt_c,
+			"clock_hour": int(p.get("slot_hour", 10)),
+			"day_key": int(p.get("day_key", 0)),
+			"orig_stand_pos": tgt_w,
+			"stand_pos": tgt_w,
+			"face_pos": tgt_w,
+			"reach_m": 0.95,
+		}
+	if mode == "walk_to_seat":
+		## Mark the booking as "a new seat execution is being installed" so the mover's `replaced`
+		## terminal event for the superseded execution can never release the NEW booking.
+		_seat_exec_id[cid] = SEAT_EXEC_PENDING
+	if command_walk_mover_action.is_valid():
+		var cmd: Variant = command_walk_mover_action.call(cid, tgt_w, mode == "walk_to_cabin", act, meta)
+		var res: Dictionary = cmd as Dictionary if cmd is Dictionary else {"ok": false}
+		if not bool(res.get("ok", false)):
+			if mode == "walk_to_seat":
+				_seat_exec_id.erase(cid)
+			return false
+		var eid := int(res.get("execution_id", 0))
+		if mode == "walk_to_seat":
+			if eid <= 0:
+				_seat_exec_id.erase(cid)
+				return false
+		if String(res.get("state", "")) != "running":
+			## R3-11 / R4-07: a SYNCHRONOUS zero-distance arrival already finished (`state == "done"`)
+			## and settled through `on_mover_seat_arrival` or `on_mover_cabin_arrival`. Sync `p` in
+			## place from the newly committed `plans[cid]` so the caller's `plans[cid] = p` NEVER
+			## overwrites the settled state (`in_cabin` / `seated` / `idle`).
+			if mode == "walk_to_seat":
+				_seat_exec_id.erase(cid)
+			if plans.has(cid) and plans[cid] is Dictionary:
+				var settled_p := (plans[cid] as Dictionary).duplicate(false)
+				p.clear()
+				p.merge(settled_p, true)
+			p["_mover_delegated"] = false
+			p["path_wps"] = []
+			p["path_idx"] = 0
+			p["path_dirty"] = false
+			return true
+		if mode == "walk_to_seat":
+			_seat_exec_id[cid] = eid
+		p["_mover_delegated"] = true
+		p["_mover_goal_cell"] = tgt_c
+		p["path_wps"] = []
+		p["path_idx"] = 0
+		p["path_dirty"] = false
+		return true
+	if not act.is_empty():
+		return false
+	if not command_walk_mover.is_valid():
+		return false
+	if not bool(command_walk_mover.call(cid, tgt_w, mode == "walk_to_cabin")):
+		## No mover in the scene / unreachable: fall back cleanly to the legacy stepper.
+		return false
+	p["_mover_delegated"] = true
+	p["_mover_goal_cell"] = tgt_c
+	p["path_wps"] = []
+	p["path_idx"] = 0
+	p["path_dirty"] = false
+	return true
+
+
+func _is_stale_autonomy_delegation(cid: String, p: Dictionary) -> bool:
+	## R2-A: is the LIVE execution an AUTONOMY-owned route whose plan has been superseded?
+	## NEVER true for a player-owned or Agent-owned route.
+	if not get_mover_tag.is_valid():
+		return false
+	var tag_v: Variant = get_mover_tag.call(cid)
+	if not (tag_v is Dictionary):
+		return false
+	var tag := tag_v as Dictionary
+	if not bool(tag.get("valid", false)):
+		return false
+	if String(tag.get("source", "")) != "autonomy":
+		return false
+	if p.is_empty():
+		return false
+	var mode := String(p.get("mode", ""))
+	## A plan that no longer wants a walk at all supersedes any autonomy route.
+	if mode in ["idle", "seated", "in_cabin", "social"]:
+		return true
+	if int(p.get("replan_seq", -1)) != int(tag.get("plan_seq", -2)):
+		return true
+	if mode != String(tag.get("mode", "")):
+		return true
+	var tc: Vector2i = p.get("target_cell", Vector2i(-99, -99)) as Vector2i
+	if tc != (tag.get("target_cell", Vector2i(-98, -98)) as Vector2i):
+		return true
+	return false
+
+
+func on_resident_execution_terminal(cid: String, execution_id: int, state: String) -> void:
+	## R2-C.5: a terminal event releases the autonomy seat reservation ONLY when it belongs to
+	## THIS exact execution id - a newer execution's booking is NEVER cleared and no terminal
+	## path can leak `_occupied_seats`.
+	var c := cid.strip_edges().to_lower()
+	var cur := int(_seat_exec_id.get(c, 0))
+	if cur == 0 or cur == SEAT_EXEC_PENDING:
+		return
+	if cur != execution_id:
+		return
+	_seat_exec_id.erase(c)
+	if state == "done":
+		return
+	_release_seat_booking_for(c, false, _last_world_props, _last_tile_map)
+
+
+func _idle_after_failed_arrival(cid: String, p: Dictionary) -> void:
+	_seat_exec_id.erase(cid)
+	if p.is_empty():
+		return
+	p["mode"] = "idle"
+	p["waypoint_timer"] = 1.6
+	p["path_wps"] = []
+	p["path_idx"] = 0
+	p["path_dirty"] = false
+	p.erase("_mover_delegated")
+	p.erase("_mover_goal_cell")
+	plans[cid] = p
+
+
+static func _arrival_is_local(actor_pos: Vector3, live_stand: Vector3, orig_stand: Vector3, max_m: float = 2.6, max_moved_m: float = 1.5) -> bool:
+	## R2-H: a seat / furniture that moved away mid-walk must NEVER teleport the walker.
+	var d_now := Vector2(live_stand.x - actor_pos.x, live_stand.z - actor_pos.z).length()
+	if d_now > max_m:
+		return false
+	if orig_stand.is_finite():
+		var d_moved := Vector2(live_stand.x - orig_stand.x, live_stand.z - orig_stand.z).length()
+		if d_moved > max_moved_m:
+			return false
+	return true
+
+
+func on_mover_seat_arrival(cid: String, act: Dictionary) -> void:
+	## R2-C.3: complete the seating INDEPENDENT of current ownership (an Agent lease or a player
+	## takeover arriving mid-walk must not strand the resident standing on a booked seat).
+	var c := cid.strip_edges().to_lower()
+	var eid := int(act.get("execution_id", 0))
+	if int(_seat_exec_id.get(c, 0)) == eid:
+		_seat_exec_id.erase(c)
+	var wp: Variant = _last_world_props
+	var tm := _last_tile_map
+	var p: Dictionary = plans.get(c, {}) as Dictionary
+	if wp == null or tm == null or not wp.has_method("get_npc_actor"):
+		_release_seat_booking_for(c, false, wp, tm)
+		_idle_after_failed_arrival(c, p)
+		return
+	var actor: ValleyResidentActor = wp.call("get_npc_actor", c) as ValleyResidentActor
+	if actor == null or not is_instance_valid(actor):
+		_release_seat_booking_for(c, false, wp, tm)
+		_idle_after_failed_arrival(c, p)
+		return
+	var spid := String(act.get("seat_pid", p.get("seat_pid", "")))
+	if spid.is_empty() or not _outdoor_seat_still_exists(spid, tm, wp):
+		_release_seat_booking_for(c, false, wp, tm)
+		_idle_after_failed_arrival(c, p)
+		return
+	var seat_d: Dictionary = act.get("seat", {}) as Dictionary if (act.get("seat", null) is Dictionary) else (p.get("seat", {}) as Dictionary)
+	var sock := String(seat_d.get("socket_uid", act.get("seat_socket_uid", spid + ":0")))
+	if sock.is_empty() or is_socket_occupied(sock, c):
+		_release_seat_booking_for(c, false, wp, tm)
+		_idle_after_failed_arrival(c, p)
+		return
+	## R3-10: the socket is re-resolved LIVE (from the CURRENT placement / plaza bench), never
+	## trusted from the stale `act.seat` snapshot captured when the walk started. This is the exact
+	## same live resolver player seating uses.
+	var hint_live: Vector3 = act.get("seat_hint", seat_d.get("anchor_pos", actor.current_anchor_pos)) as Vector3
+	var cat_live: ValleyCatalog = _bound_catalog
+	if cat_live == null and wp != null:
+		cat_live = wp.get("catalog") as ValleyCatalog
+	var live_seat: Dictionary = {}
+	if tm.placements.has(spid):
+		live_seat = resolve_free_outdoor_seat(_bound_db, cat_live, tm, tm.placements[spid] as Dictionary, hint_live, c)
+	elif wp.has_method("get_plaza_bench_info"):
+		var pb_live: Dictionary = wp.call("get_plaza_bench_info") as Dictionary
+		if not pb_live.is_empty():
+			live_seat = resolve_free_plaza_bench_seat(cat_live, pb_live, hint_live, c)
+	if live_seat.is_empty():
+		## The seat is no longer resolvable live (moved away / all sockets taken).
+		_release_seat_booking_for(c, false, wp, tm)
+		_idle_after_failed_arrival(c, p)
+		return
+	seat_d = live_seat
+	sock = String(seat_d.get("socket_uid", sock))
+	if sock.is_empty() or is_socket_occupied(sock, c):
+		_release_seat_booking_for(c, false, wp, tm)
+		_idle_after_failed_arrival(c, p)
+		return
+	var live_stand: Vector3 = seat_d.get("stand_front_pos", actor.current_anchor_pos) as Vector3
+	var orig_stand: Vector3 = act.get("orig_stand_pos", Vector3.INF) as Vector3
+	if not _arrival_is_local(actor.current_anchor_pos, live_stand, orig_stand):
+		## Furniture moved away / out of local reach (live distance > 2.6m OR displacement from the
+		## originally approached stand > 1.5m): release the booking and stay put.
+		_release_seat_booking_for(c, false, wp, tm)
+		_idle_after_failed_arrival(c, p)
+		return
+	if _occupied_seats.get(sock, "") == c:
+		_occupied_seats.erase(sock)
+	if not seat_resident_at_outdoor_socket(c, actor, spid, seat_d, wp, tm):
+		_release_seat_booking_for(c, false, wp, tm)
+		_idle_after_failed_arrival(c, p)
+		return
+	var srng := IsleRngScript.for_stream(int(_last_world_seed), "seat_%s_%d" % [c, int(p.get("replan_seq", 0))], int(p.get("day_key", 0)))
+	var cozy_p := COZY_SEAT_PROPS[srng.randi_range(0, COZY_SEAT_PROPS.size() - 1)]
+	if _bound_catalog != null:
+		actor.equip_handheld_prop(_bound_catalog, cozy_p)
+	var p2: Dictionary = plans.get(c, {}) as Dictionary
+	p2["mode"] = "seated"
+	p2["last_outdoor_activity"] = "seated"
+	p2["seat_prop"] = cozy_p
+	p2["seat_timer"] = srng.randf_range(22.0, 36.0) if has_co_sitter_on_furniture(spid, c) else srng.randf_range(14.0, 25.0)
+	p2["seat_micro_cd"] = 2.2 if has_co_sitter_on_furniture(spid, c) else 4.5
+	p2.erase("_mover_delegated")
+	p2.erase("_mover_goal_cell")
+	plans[c] = p2
+
+
+func on_mover_cabin_arrival(cid: String, _act: Dictionary) -> void:
+	## R2-C.4 / R4-07 / R4-01: reach the porch cleanly across handoffs. Re-read the LIVE kernel
+	## clock hour & day_key (never stale departure `act.clock_hour`) and confirm porch proximity
+	## before hiding the partner inside the cabin.
+	var c := cid.strip_edges().to_lower()
+	var wp: Variant = _last_world_props
+	var tm := _last_tile_map
+	var p: Dictionary = plans.get(c, {}) as Dictionary
+	var hour := int(_last_hour_f)
+	var day_key := int(_last_day_key)
+	if get_live_clock.is_valid():
+		var live_c: Variant = get_live_clock.call()
+		if live_c is Dictionary:
+			hour = int((live_c as Dictionary).get("hour", hour))
+			day_key = int((live_c as Dictionary).get("day_key", day_key))
+	var actor: ValleyResidentActor = null
+	if wp != null and wp.has_method("get_npc_actor"):
+		actor = wp.call("get_npc_actor", c) as ValleyResidentActor
+	var at_porch := true
+	if actor != null and is_instance_valid(actor) and tm != null and _last_villagers != null:
+		var porch_c := resolve_cabin_porch_cell(_last_villagers, tm, null, c)
+		if porch_c.x >= 0:
+			var porch_w := tm.cell_center_world(porch_c.x, porch_c.y)
+			at_porch = Vector2(porch_w.x - actor.current_anchor_pos.x, porch_w.z - actor.current_anchor_pos.z).length() <= 2.6
+	var is_mgr := c == "starter_uchi" and _last_villagers != null and bool(_last_villagers.get("manager_only"))
+	if is_mgr and at_porch and get_owner(c) == "autonomy" and is_partner_cabin_hours(hour) and not is_cabin_duty_deferred(c):
+		place_partner_in_cabin(c, _last_villagers, tm, wp, day_key, hour, "", true)
+		return
+	if actor != null and is_instance_valid(actor):
+		actor.end_driven_control()
+		actor.face_towards_world_pos(actor.current_anchor_pos + Vector3(0.0, 0.0, 2.0), 3.0)
+		actor.show_pixel_bubble("sparkle", "", 2.4)
+	p["mode"] = "idle"
+	p["day_key"] = day_key
+	p["slot_hour"] = hour
+	p["waypoint_timer"] = 6.0
+	p["path_wps"] = []
+	p["path_idx"] = 0
+	p["path_dirty"] = false
+	p.erase("_mover_delegated")
+	p.erase("_mover_goal_cell")
+	plans[c] = p
+
+
 func get_activity_label(vid: String, compact: bool = false) -> String:
 	var cid := vid.strip_edges().to_lower()
+	if is_partner_visiting_home(cid):
+		return "来做客" if compact else "正在家里做客"
 	var p := plans.get(cid, {}) as Dictionary
 	if String(p.get("mode", "")) == "in_cabin":
 		var c_room := String(p.get("cabin_room", "main"))
@@ -550,7 +1110,7 @@ func place_partner_in_cabin(
 	if villagers == null or tile_map == null or bool(villagers.get("cabin_pending")):
 		return
 	if not control.has(cid):
-		control[cid] = {"owner": "autonomy", "prio": PRIO_AUTONOMY, "gen": 1, "player_gen": -1, "agent_leases": {}}
+		control[cid] = {"owner": "autonomy", "prio": PRIO_AUTONOMY, "gen": 1, "player_gen": -1, "agent_leases": {}, "player_holds": {}}
 	if get_owner(cid) != "autonomy":
 		return
 	var wp: Variant = world_props if world_props != null else _last_world_props
@@ -653,6 +1213,100 @@ func sync_partner_schedule_on_boot_or_jump(
 		emerge_partner_from_cabin(cid, world_props, 0.0)
 
 
+func is_partner_visiting_home(vid: String = "starter_uchi") -> bool:
+	var cid := vid.strip_edges().to_lower()
+	return bool(_visiting_home_cids.get(cid, false))
+
+
+func set_partner_visiting_home(vid: String, active: bool, world_props: Variant = null) -> void:
+	## R5-01: explicit runtime location transition for home visits inside `home:player`.
+	## While active, the resident is indoors (outdoor actor hidden & outdoor autonomy skipped).
+	var cid := vid.strip_edges().to_lower()
+	if cid.is_empty():
+		return
+	var wp: Variant = world_props if world_props != null else _last_world_props
+	var actor: ValleyResidentActor = null
+	if wp != null and wp.has_method("get_npc_actor"):
+		actor = wp.call("get_npc_actor", cid) as ValleyResidentActor
+	if active:
+		_visiting_home_cids[cid] = true
+		_seat_exec_id.erase(cid)
+		_release_seat_booking_for(cid, false, wp, _last_tile_map)
+		if actor != null and is_instance_valid(actor):
+			actor.end_driven_control()
+			actor.visible = false
+		var p_in: Dictionary = plans.get(cid, {}) as Dictionary
+		p_in["location"] = "home_visit"
+		p_in["mode"] = "home_visit"
+		p_in["path_wps"] = []
+		p_in["path_idx"] = 0
+		p_in["path_dirty"] = false
+		p_in.erase("_mover_delegated")
+		p_in.erase("_mover_goal_cell")
+		plans[cid] = p_in
+	else:
+		_visiting_home_cids.erase(cid)
+		if plans.has(cid):
+			var p_out: Dictionary = plans[cid] as Dictionary
+			if String(p_out.get("location", "")) == "home_visit":
+				p_out["location"] = "main_island"
+			if String(p_out.get("mode", "")) == "home_visit":
+				p_out["mode"] = "idle"
+				p_out["waypoint_timer"] = 1.6
+				p_out["path_wps"] = []
+				p_out["path_idx"] = 0
+				p_out["path_dirty"] = false
+			plans[cid] = p_out
+		if actor != null and is_instance_valid(actor) and not is_partner_in_cabin(cid):
+			actor.visible = true
+
+
+func enter_mystery_tour(vid: String = "starter_uchi", world_props: Variant = null, tile_map: IsleTileMapScript = null) -> void:
+	## R4-08: explicit location & occupancy transition on Mystery Tour departure so main-island
+	## `in_cabin` / `seated` / `_occupied_seats` never bleed onto the tour island.
+	var cid := vid.strip_edges().to_lower()
+	if cid.is_empty():
+		return
+	_visiting_home_cids.erase(cid)
+	var wp: Variant = world_props if world_props != null else _last_world_props
+	var tm: IsleTileMapScript = tile_map if tile_map != null else _last_tile_map
+	_seat_exec_id.erase(cid)
+	_release_seat_booking_for(cid, false, wp, tm)
+	var p: Dictionary = plans.get(cid, {}) as Dictionary
+	p["mode"] = "idle"
+	p["location"] = "mystery_tour"
+	p["cabin_room"] = ""
+	p["cabin_phase"] = ""
+	p["seat_pid"] = ""
+	p["seat_socket_uid"] = ""
+	p["seat"] = {}
+	p["seat_stand_pos"] = Vector3.INF
+	p["seat_timer"] = 0.0
+	p["seat_prop"] = ""
+	p["resume_mode"] = ""
+	p["path_wps"] = []
+	p["path_idx"] = 0
+	p["path_dirty"] = false
+	p["waypoint_timer"] = 6.0
+	p["activity"] = ACTIVITIES[0]
+	p.erase("_mover_delegated")
+	p.erase("_mover_goal_cell")
+	plans[cid] = p
+
+
+func leave_mystery_tour(vid: String, villagers: Variant, tile_map: IsleTileMapScript, world_props: Variant = null, day_key: int = 0, clock_hour: int = 10) -> void:
+	## R4-08: restore main-island location and reconcile schedule when returning from Mystery Tour.
+	var cid := vid.strip_edges().to_lower()
+	if cid.is_empty():
+		return
+	if plans.has(cid):
+		var p: Dictionary = plans[cid] as Dictionary
+		p["location"] = "main_island"
+		plans[cid] = p
+	if get_owner(cid) == "autonomy":
+		sync_partner_schedule_on_boot_or_jump(cid, villagers, tile_map, world_props, day_key, clock_hour)
+
+
 func emerge_partner_from_cabin(vid: String = "starter_uchi", world_props: Variant = null, grace_seconds: float = 35.0) -> void:
 	var cid := vid.strip_edges().to_lower()
 	if grace_seconds > 0.0:
@@ -726,7 +1380,7 @@ func walk_partner_to_plaza(
 	if tile_map == null:
 		return false
 	if not control.has(cid):
-		control[cid] = {"owner": "autonomy", "prio": PRIO_AUTONOMY, "gen": 1, "player_gen": -1, "agent_leases": {}}
+		control[cid] = {"owner": "autonomy", "prio": PRIO_AUTONOMY, "gen": 1, "player_gen": -1, "agent_leases": {}, "player_holds": {}}
 	if get_owner(cid) != "autonomy":
 		return false
 	var nav := _resolve_nav(tile_map, tile_nav)
@@ -795,7 +1449,7 @@ func send_to_cabin(
 	if villagers == null or tile_map == null or bool(villagers.get("cabin_pending")):
 		return false
 	if not control.has(cid):
-		control[cid] = {"owner": "autonomy", "prio": PRIO_AUTONOMY, "gen": 1, "player_gen": -1, "agent_leases": {}}
+		control[cid] = {"owner": "autonomy", "prio": PRIO_AUTONOMY, "gen": 1, "player_gen": -1, "agent_leases": {}, "player_holds": {}}
 	if get_owner(cid) != "autonomy":
 		return false
 	var nav := _resolve_nav(tile_map, tile_nav)
@@ -855,8 +1509,24 @@ func on_agent_lease_acquired(vid: String, lease_id: String = "") -> int:
 
 func on_agent_lease_ended(vid: String, clock_hour: int, day_key: int, world_seed: int, tile_map: IsleTileMapScript, lease_id: String = "") -> bool:
 	var was_released := release(vid, "agent", -1, clock_hour, day_key, world_seed, tile_map, lease_id)
-	if was_released and get_owner(vid) == "autonomy" and not is_partner_sleep_hours(clock_hour) and not is_partner_in_cabin(vid):
-		defer_cabin_duty(vid, 30.0)
+	var cid := vid.strip_edges().to_lower()
+	if was_released and get_owner(cid) == "autonomy" and not is_partner_sleep_hours(clock_hour) and not is_partner_in_cabin(cid):
+		defer_cabin_duty(cid, 30.0)
+		## R5-02: if the Agent cancelled an in-flight `walk_to_cabin` before disconnecting (so no
+		## active mover is driving them), clear the stale `walk_to_cabin` plan to `idle` so the
+		## 30s defer actually keeps them outdoors. (If a mover IS still actively walking, leave it!)
+		if plans.has(cid) and String((plans[cid] as Dictionary).get("mode", "")) == "walk_to_cabin":
+			var mover_running := is_mover_active.is_valid() and bool(is_mover_active.call(cid))
+			if not mover_running:
+				var p_d: Dictionary = plans[cid] as Dictionary
+				p_d["mode"] = "idle"
+				p_d["waypoint_timer"] = 4.0
+				p_d["path_wps"] = []
+				p_d["path_idx"] = 0
+				p_d["path_dirty"] = false
+				p_d.erase("_mover_delegated")
+				p_d.erase("_mover_goal_cell")
+				plans[cid] = p_d
 	return was_released
 
 
@@ -935,8 +1605,8 @@ func _resolve_nav(tile_map: IsleTileMapScript, passed_nav: Variant) -> IsleTileN
 
 func _collect_solid_other_actors(self_actor: ValleyResidentActor, world_props: Variant = null, p_actor: ValleyResidentActor = null) -> Array:
 	var out: Array = []
-	var pl := p_actor if (p_actor != null and is_instance_valid(p_actor)) else _bound_player
-	if pl != null and is_instance_valid(pl) and pl != self_actor and pl.visible:
+	var pl := _outdoor_player_actor(p_actor)
+	if pl != null and pl != self_actor:
 		out.append(pl)
 	var wp: Variant = world_props if world_props != null else _last_world_props
 	if wp != null:
@@ -1441,7 +2111,8 @@ func _assign_next_goal(
 	var last := String(p.get("last_outdoor_activity", ""))
 	p["goal_face_pos"] = Vector3.INF
 	p.erase("campfire_pos")
-	var player_seated_outdoors := is_instance_valid(_bound_player) and not _bound_player.occupied_socket_uid.is_empty()
+	var pl_out := _outdoor_player_actor()
+	var player_seated_outdoors := pl_out != null and not pl_out.occupied_socket_uid.is_empty()
 	var seat_prob := 0.84 if player_seated_outdoors else 0.42
 	if last != "seated" and not _last_is_raining and rng.randf() < seat_prob:
 		var seat_pick := _find_nearby_outdoor_seat(cid, actor.current_anchor_pos, tile_map, nav, db_ref, rng)
@@ -1598,7 +2269,8 @@ func tick(
 	tile_nav: Variant = null,
 	player_actor: Variant = null,
 	db: Variant = null,
-	catalog: Variant = null
+	catalog: Variant = null,
+	player_is_outdoors: bool = true
 ) -> void:
 	if villagers == null or tile_map == null:
 		return
@@ -1606,6 +2278,10 @@ func tick(
 	_last_world_props = world_props
 	_last_villagers = villagers
 	_last_tile_map = tile_map
+	_last_world_seed = world_seed
+	_last_day_key = day_key
+	_last_hour_f = float(clock_hour)
+	_player_is_outdoors = player_is_outdoors
 	if db != null:
 		_bound_db = db
 	elif _bound_db == null and world_props != null:
@@ -1614,9 +2290,14 @@ func tick(
 		_bound_catalog = catalog
 	elif _bound_catalog == null and world_props != null:
 		_bound_catalog = world_props.get("catalog")
-	var p_actor: ValleyResidentActor = player_actor as ValleyResidentActor if player_actor is ValleyResidentActor else _bound_player
-	if p_actor != null and is_instance_valid(p_actor):
-		_bound_player = p_actor
+	## R3-17 / R4-09: an INDOOR player must NEVER be resurrected from `_bound_player` (an indoor
+	## Clover is not an outdoor social actor and must not leak into outdoor obstacle / greeting /
+	## semantic-goal / co-sit checks).
+	var p_actor: ValleyResidentActor = null
+	if player_is_outdoors:
+		p_actor = player_actor as ValleyResidentActor if player_actor is ValleyResidentActor else _bound_player
+		if p_actor != null and is_instance_valid(p_actor):
+			_bound_player = p_actor
 	var nav := _resolve_nav(tile_map, tile_nav)
 
 	_decrement_cooldowns(delta)
@@ -1638,8 +2319,52 @@ func tick(
 	for vid_k in ros.keys():
 		var cid := String(vid_k).strip_edges().to_lower()
 		if not control.has(cid):
-			control[cid] = {"owner": "autonomy", "prio": PRIO_AUTONOMY, "gen": 1, "player_gen": -1, "agent_leases": {}}
+			control[cid] = {"owner": "autonomy", "prio": PRIO_AUTONOMY, "gen": 1, "player_gen": -1, "agent_leases": {}, "player_holds": {}}
+		## R5-01: a resident currently visiting inside `home:player` is NOT outdoors — skip ALL
+		## outdoor movement, seat picking, and legacy stepper fallback so no dual-actor activity occurs.
+		if is_partner_visiting_home(cid):
+			continue
+		# A unified IsleResidentMover already drives this resident frame-by-frame; autonomy must never
+		# overwrite their position until they arrive. The plan is kept and re-pathed on handback.
+		## R2-A: an AUTONOMY-owned mover whose plan has been superseded (fixture relocation, fresh
+		## goal, idle state, ...) MUST be cancelled so the new plan can run. A player-owned or
+		## Agent-owned route is NEVER touched.
+		if is_mover_active.is_valid() and bool(is_mover_active.call(cid)):
+			var p_mv: Dictionary = plans.get(cid, {}) as Dictionary
+			if get_owner(cid) == "autonomy" and _is_stale_autonomy_delegation(cid, p_mv):
+				if cancel_autonomy_mover.is_valid():
+					cancel_autonomy_mover.call(cid, "replanned")
+				p_mv.erase("_mover_delegated")
+				p_mv.erase("_mover_goal_cell")
+				p_mv["path_wps"] = []
+				p_mv["path_idx"] = 0
+				p_mv["path_dirty"] = true
+				plans[cid] = p_mv
+			else:
+				if not p_mv.is_empty():
+					## A route already delegated to the unified mover keeps its own target; only a
+					## plan that was never delegated needs a re-path once the mover is done with it.
+					if not bool(p_mv.get("_mover_delegated", false)):
+						p_mv["path_dirty"] = true
+					plans[cid] = p_mv
+				continue
 		if get_owner(cid) != "autonomy":
+			## R2-M / R2-C: the moment autonomy stops owning a mid-walk plan (player takeover /
+			## Agent lease / release), the ALREADY-PLANNED route is handed to the unified mover so
+			## the resident keeps walking to the seat / porch instead of FREEZING in place.
+			if command_walk_mover_action.is_valid():
+				var p_own: Dictionary = plans.get(cid, {}) as Dictionary
+				var mode_own := String(p_own.get("mode", ""))
+				## R2-C: an autonomous `walk_to_seat` keeps running across ANY handover.
+				## R3-02: a `walk_to_cabin` ALSO keeps running across BOTH a player takeover AND an
+				## Agent lease (the reproduced mid-walk freeze); the porch arrival decides whether
+				## the partner actually enters the cabin.
+				var carry_ok := mode_own == "walk_to_seat" or (mode_own == "walk_to_cabin" and get_owner(cid) in ["player", "agent"])
+				if carry_ok and not bool(p_own.get("_mover_delegated", false)) and not bool(p_own.get("_mover_porch_arrived", false)):
+					var act_own: ValleyResidentActor = world_props.call("get_npc_actor", cid) as ValleyResidentActor if (world_props != null and world_props.has_method("get_npc_actor")) else null
+					if act_own != null and is_instance_valid(act_own):
+						if _drive_walk_via_mover(cid, act_own, p_own, tile_map, mode_own):
+							plans[cid] = p_own
 			continue
 		if world_props != null and world_props.has_method("is_concert_spectator") and bool(world_props.call("is_concert_spectator", cid)):
 			continue
@@ -1829,6 +2554,20 @@ func tick(
 				continue
 
 		if mode == "walk" or mode == "walk_to_seat" or mode == "walk_to_cabin":
+			## Unified mover delegation: the frame-by-frame locomotion is owned by the one
+			## IsleResidentMover, so a takeover / release never freezes or snaps the route.
+			## R2-C / R2-M: `walk_to_seat` and `walk_to_cabin` now ALSO route through the mover
+			## with an attached arrival action (`autonomy_seat` / `autonomy_cabin_return`).
+			## R3-02: production `autonomy.tick()` delegates `walk_to_cabin` from the START, exactly
+			## like `walk` / `walk_to_seat` - the route must never freeze waiting for a handover.
+			var delegated_ok := false
+			if command_walk_mover_action.is_valid():
+				delegated_ok = _drive_walk_via_mover(cid, actor, p, tile_map, mode)
+			elif command_walk_mover.is_valid() and mode == "walk":
+				delegated_ok = _drive_walk_via_mover(cid, actor, p, tile_map, mode)
+			if delegated_ok:
+				plans[cid] = p
+				continue
 			if bool(p.get("path_dirty", false)):
 				p["path_dirty"] = false
 				var tgt_c: Vector2i = p["target_cell"] as Vector2i
@@ -1840,10 +2579,12 @@ func tick(
 					p["path_idx"] = 1 if new_wps.size() > 1 else 0
 				else:
 					# Never straight-line walk through houses, furniture, rivers or cliffs when A* fails!
-					if mode == "walk_to_cabin" and is_partner_mgr and is_partner_cabin_hours(clock_hour):
-						# Avoid stranding the partner forever on island docks/riverside if cabin path is blocked!
-						place_partner_in_cabin(cid, villagers, tile_map, world_props, day_key, clock_hour)
-						continue
+					# R4-01: NEVER teleport into the cabin from afar; only enter if ALREADY within porch reach.
+					if mode == "walk_to_cabin" and is_partner_mgr and is_partner_cabin_hours(clock_hour) and not is_cabin_duty_deferred(cid):
+						var dist_porch_fail := Vector2(tgt_w.x - actor.current_anchor_pos.x, tgt_w.z - actor.current_anchor_pos.z).length()
+						if dist_porch_fail <= 2.45:
+							place_partner_in_cabin(cid, villagers, tile_map, world_props, day_key, clock_hour)
+							continue
 					if mode == "walk_to_seat":
 						_release_seat_booking_for(cid, false, world_props, tile_map)
 						p = plans[cid] as Dictionary
@@ -1851,9 +2592,10 @@ func tick(
 					p["path_wps"] = []
 					p["path_idx"] = 0
 					p["mode"] = "idle"
-					p["waypoint_timer"] = 1.2
+					p["waypoint_timer"] = 4.0 if mode == "walk_to_cabin" else 1.2
 					p["_blocked_repath"] = false
 					p["_blocked_count"] = 0
+					p["_stall_repaths"] = 0
 					plans[cid] = p
 					continue
 
@@ -1863,7 +2605,7 @@ func tick(
 				var porch_w0 := tile_map.cell_center_world((p["target_cell"] as Vector2i).x, (p["target_cell"] as Vector2i).y)
 				var dist_porch0 := Vector2(porch_w0.x - actor.current_anchor_pos.x, porch_w0.z - actor.current_anchor_pos.z).length()
 				if dist_porch0 <= 1.45:
-					if is_partner_mgr and is_partner_cabin_hours(clock_hour):
+					if is_partner_mgr and is_partner_cabin_hours(clock_hour) and not is_cabin_duty_deferred(cid):
 						place_partner_in_cabin(cid, villagers, tile_map, world_props, day_key, clock_hour)
 						continue
 					pidx = wps.size()
@@ -1880,12 +2622,23 @@ func tick(
 							var sr := int(p.get("_stall_repaths", 0)) + 1
 							p["_stall_repaths"] = sr
 							p["_stall_s"] = 0.0
-							if dist_porch0 <= 2.45 or sr >= 2:
-								if is_partner_mgr and is_partner_cabin_hours(clock_hour):
+							if dist_porch0 <= 2.45:
+								if is_partner_mgr and is_partner_cabin_hours(clock_hour) and not is_cabin_duty_deferred(cid):
 									place_partner_in_cabin(cid, villagers, tile_map, world_props, day_key, clock_hour)
 									continue
 								pidx = wps.size()
 								p["path_idx"] = pidx
+							elif sr >= 2:
+								## R4-01: stalled far from the porch -> wait / replan instead of teleporting into the cabin.
+								actor.end_driven_control()
+								p["mode"] = "idle"
+								p["waypoint_timer"] = 4.0
+								p["path_wps"] = []
+								p["path_idx"] = 0
+								p["path_dirty"] = false
+								p["_stall_repaths"] = 0
+								plans[cid] = p
+								continue
 							else:
 								p["path_wps"] = []
 								p["path_idx"] = 0
@@ -1985,15 +2738,25 @@ func tick(
 						if mode == "walk_to_cabin":
 							var porch_w := tile_map.cell_center_world((p["target_cell"] as Vector2i).x, (p["target_cell"] as Vector2i).y)
 							var dist_porch := Vector2(porch_w.x - actor.current_anchor_pos.x, porch_w.z - actor.current_anchor_pos.z).length()
-							if dist_porch <= 2.35 or bcnt >= 3:
-								# Close enough to doorway or repeatedly blocked by an island prop/actor -> cleanly enter cabin!
-								if is_partner_mgr and is_partner_cabin_hours(clock_hour):
+							if dist_porch <= 2.35:
+								if is_partner_mgr and is_partner_cabin_hours(clock_hour) and not is_cabin_duty_deferred(cid):
 									place_partner_in_cabin(cid, villagers, tile_map, world_props, day_key, clock_hour)
 								else:
 									p["mode"] = "idle"
 									p["waypoint_timer"] = 3.0
 									p["_blocked_count"] = 0
 									plans[cid] = p
+								continue
+							if bcnt >= 3:
+								## R4-01: repeatedly blocked far from the porch -> wait / replan, never teleport.
+								p["mode"] = "idle"
+								p["waypoint_timer"] = 4.0
+								p["path_wps"] = []
+								p["path_idx"] = 0
+								p["path_dirty"] = false
+								p["_blocked_count"] = 0
+								p["_blocked_repath"] = false
+								plans[cid] = p
 								continue
 							# Skip stuck intermediate waypoint first before forcing a full repath!
 							if pidx + 1 < wps.size():
@@ -2063,14 +2826,16 @@ func tick(
 						else:
 							_emit_life_event(cid, "sit", "在%s上坐了会儿" % seat_nm, {"seat_pid": spid_log}, [cid], 180.0)
 				elif mode == "walk_to_cabin":
-					if is_partner_mgr and is_partner_cabin_hours(clock_hour):
+					var porch_end_w := tile_map.cell_center_world((p["target_cell"] as Vector2i).x, (p["target_cell"] as Vector2i).y)
+					var dist_porch_end := Vector2(porch_end_w.x - actor.current_anchor_pos.x, porch_end_w.z - actor.current_anchor_pos.z).length()
+					if dist_porch_end <= 2.45 and is_partner_mgr and is_partner_cabin_hours(clock_hour) and not is_cabin_duty_deferred(cid):
 						place_partner_in_cabin(cid, villagers, tile_map, world_props, day_key, clock_hour, "", true)
 						continue
 					else:
 						actor.face_towards_world_pos(actor.current_anchor_pos + Vector3(0.0, 0.0, 2.0), 3.0)
 						actor.show_pixel_bubble("sparkle", "", 2.4)
 						p["mode"] = "idle"
-						p["waypoint_timer"] = 6.0
+						p["waypoint_timer"] = 4.0 if dist_porch_end > 2.45 else 6.0
 				else:
 					p["mode"] = "idle"
 					p["idle_micro_cd"] = 2.4
@@ -2389,17 +3154,18 @@ func _find_semantic_outdoor_goal(
 	var max_cells := maxi(5, int(round(max_dist_m / IsleTileMapScript.TILE_SIZE_M)))
 	var pool: Array[Dictionary] = []
 
-	# 1. Off-duty social stroll toward Clover when Clover is visibly outdoors!
-	if not is_partner_work_hours(clock_hour) and _bound_player != null and is_instance_valid(_bound_player) and _bound_player.visible:
-		var d_hero := Vector2(_bound_player.current_anchor_pos.x - actor_pos.x, _bound_player.current_anchor_pos.z - actor_pos.z).length()
+	# 1. Off-duty social stroll toward Clover ONLY when Clover is visibly outdoors!
+	var pl_sem := _outdoor_player_actor()
+	if not is_partner_work_hours(clock_hour) and pl_sem != null:
+		var d_hero := Vector2(pl_sem.current_anchor_pos.x - actor_pos.x, pl_sem.current_anchor_pos.z - actor_pos.z).length()
 		if d_hero >= 4.0 and d_hero <= max_dist_m:
-			var hc := IsleTileMapScript.world_to_cell(_bound_player.current_anchor_pos.x, _bound_player.current_anchor_pos.z)
+			var hc := IsleTileMapScript.world_to_cell(pl_sem.current_anchor_pos.x, pl_sem.current_anchor_pos.z)
 			for hoff in [Vector2i(0, 1), Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, -1), Vector2i(1, 1), Vector2i(-1, 1)]:
 				var h_stand: Vector2i = hc + hoff
 				if nav.is_walkable(h_stand.x, h_stand.y) and h_stand != acell:
 					pool.append({
 						"cell": h_stand,
-						"face_pos": _bound_player.current_anchor_pos,
+						"face_pos": pl_sem.current_anchor_pos,
 						"activity": {"id": "visit_clover", "label": "正在散步顺路看看伙伴", "short": "探望伙伴", "bubble": "heart"},
 					})
 					break

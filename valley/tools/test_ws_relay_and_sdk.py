@@ -936,6 +936,347 @@ class TestPythonSdks(unittest.TestCase):
             srv.close()
 
 
+    def test_sdk_observe_verifies_identity_and_epoch_before_caching_control_gen(self) -> None:
+        """R2-V: the cached ownership generation must be keyed to the OBSERVED
+        (char_id, lease_id, world_epoch) - never to a pre-observation scope."""
+        cli = MaiValleyResidentClient(port=1, timeout=0.1)
+        cli.char_id = "clover"
+        cli.lease_id = "lease_a"
+        cli.world_epoch = 7
+        seen: list = []
+
+        def _fake_call(method, params=None, **_kw):
+            seen.append((method, params))
+            return {"ok": True, "char_id": "clover", "world_epoch": 9, "control_gen": 42}
+
+        cli.call = _fake_call  # type: ignore[assignment]
+        res = cli.observe()
+        self.assertTrue(res["ok"])
+        self.assertEqual(seen[0][0], "self.observe")
+        self.assertEqual(cli.world_epoch, 9, "observe must update world_epoch before caching")
+        self.assertEqual(cli.control_gen, 42)
+        self.assertEqual(cli.scoped_control_gen(epoch=9), 42)
+        self.assertIsNone(cli.scoped_control_gen(epoch=7), "a generation may never leak across epochs")
+        self.assertIsNone(cli.scoped_control_gen(lease_id="other_lease"))
+
+        # A hidden reload bumps the epoch again: the previous generation must not survive.
+        cli.call = lambda method, params=None, **_kw: {  # type: ignore[assignment]
+            "ok": True, "char_id": "clover", "world_epoch": 10, "control_gen": 43,
+        }
+        cli.observe()
+        self.assertEqual(cli.world_epoch, 10)
+        self.assertEqual(cli.control_gen, 43)
+        self.assertIsNone(cli.scoped_control_gen(epoch=9))
+
+    def test_sdk_observe_identity_mismatch_refuses_and_clears_control_gen(self) -> None:
+        """R2-V: an observation for ANOTHER resident must never seed this client's cache."""
+        cli = MaiValleyResidentClient(port=1, timeout=0.1)
+        cli.char_id = "clover"
+        cli.lease_id = "lease_b"
+        cli.world_epoch = 3
+        cli.call = lambda method, params=None, **_kw: {  # type: ignore[assignment]
+            "ok": True, "char_id": "starter_uchi", "world_epoch": 3, "control_gen": 5,
+        }
+        res = cli.observe()
+        self.assertFalse(res["ok"])
+        self.assertEqual(res["reason"], "observe_identity_mismatch")
+        self.assertIsNone(cli.control_gen)
+        self.assertIsNone(cli.scoped_control_gen())
+
+    def test_sdk_reconnect_invalidates_the_cached_control_gen(self) -> None:
+        """R2-V: a reconnect / re-auth drops the cached generation so it can never be replayed."""
+        cli = MaiValleyResidentClient(port=1, timeout=0.1)
+        cli.char_id = "clover"
+        cli.lease_id = "lease_c"
+        cli.world_epoch = 4
+        cli.call = lambda method, params=None, **_kw: {  # type: ignore[assignment]
+            "ok": True, "char_id": "clover", "world_epoch": 4, "control_gen": 11,
+        }
+        cli.observe()
+        self.assertEqual(cli.control_gen, 11)
+        cli.clear_control_gen()
+        self.assertIsNone(cli.control_gen)
+        self.assertIsNone(cli.scoped_control_gen())
+
+    def test_mcp_never_silently_replays_an_explicitly_stale_control_gen(self) -> None:
+        """R2-L: a stale generation the caller already held is returned verbatim."""
+        cached = mock.Mock()
+        cached.scoped_control_gen.return_value = 5
+        cached.action_submit.return_value = {
+            "ok": False, "reason": "stale_control_gen", "require_observe": True,
+        }
+        res = mcp._submit_with_control_gen(cached, "walk", {"cx": 1, "cz": 2}, "r_cached")
+        self.assertEqual(res["reason"], "stale_control_gen")
+        cached.observe.assert_not_called()
+        self.assertEqual(cached.action_submit.call_count, 1)
+
+        fresh = mock.Mock()
+        fresh.scoped_control_gen.return_value = None
+        fresh.action_submit.side_effect = [
+            {"ok": False, "reason": "stale_control_gen", "require_observe": True},
+            {"ok": True, "state": "running"},
+        ]
+        fresh.observe.return_value = {"ok": True}
+        res2 = mcp._submit_with_control_gen(fresh, "walk", {"cx": 1, "cz": 2}, "r_fresh")
+        self.assertTrue(res2["ok"])
+        self.assertEqual(fresh.observe.call_count, 1, "retry at most ONCE")
+        self.assertEqual(fresh.action_submit.call_count, 2)
+
+        strict = mock.Mock()
+        strict.scoped_control_gen.return_value = None
+        strict.action_submit.return_value = {"ok": False, "reason": "stale_control_gen"}
+        res3 = mcp._submit_with_control_gen(strict, "walk", {}, "r_strict")
+        self.assertEqual(res3["reason"], "stale_control_gen")
+        strict.observe.assert_not_called()
+
+    def test_mcp_partner_wait_action_is_not_wrong_role(self) -> None:
+        """R2-U.2: the Partner can wait on its own unified mover walk execution."""
+        slot = mcp._SingleSlot("starter_uchi", single_mode=True)
+        fake_client = mock.Mock()
+        fake_client.activity.return_value = {
+            "ok": True,
+            "active": False,
+            "activity": {},
+            "walk_state": "done",
+            "execution_id": 7,
+            "recent_outcomes": [{"execution_id": 7, "state": "done"}],
+        }
+        slot.client = fake_client
+        res = slot._wait_action({"seconds": 1})
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["walk_state"], "done")
+        self.assertEqual(res["execution_id"], 7)
+        self.assertFalse(res["timed_out"])
+        self.assertNotEqual(res.get("reason"), "wrong_role")
+
+    def test_sdk_observe_requires_strict_char_id_and_world_epoch(self) -> None:
+        """R3-15: a missing / wrong-typed / mismatched identity or a wrong-typed / regressing
+        epoch must clear the cached generation and cache NOTHING."""
+        def _client() -> MaiValleyResidentClient:
+            cli = MaiValleyResidentClient(port=1, timeout=0.1)
+            cli.char_id = "clover"
+            cli.lease_id = "lease_strict"
+            cli.world_epoch = 8
+            cli.control_gen = 77
+            cli._control_gen_scope = ("clover", "lease_strict", 8)
+            return cli
+
+        # 1. missing char_id AND missing world_epoch
+        cli = _client()
+        cli.call = lambda method, params=None, **_kw: {"ok": True, "control_gen": 99}  # type: ignore[assignment]
+        res = cli.observe()
+        self.assertFalse(res["ok"])
+        self.assertIsNone(cli.control_gen, "a missing identity / epoch must never cache")
+        self.assertIsNone(cli.scoped_control_gen())
+        self.assertEqual(cli.world_epoch, 8, "a rejected observation must not move the epoch")
+
+        # 2. world_epoch sent as a STRING ("8")
+        cli = _client()
+        cli.call = lambda method, params=None, **_kw: {  # type: ignore[assignment]
+            "ok": True, "char_id": "clover", "world_epoch": "8", "control_gen": 5,
+        }
+        res = cli.observe()
+        self.assertFalse(res["ok"])
+        self.assertEqual(res["reason"], "observe_epoch_invalid")
+        self.assertIsNone(cli.control_gen)
+        self.assertIsNone(cli.scoped_control_gen())
+
+        # 3. char_id as an INT (42) and a REGRESSING epoch are both refused
+        cli = _client()
+        cli.call = lambda method, params=None, **_kw: {  # type: ignore[assignment]
+            "ok": True, "char_id": 42, "world_epoch": 9, "control_gen": 6,
+        }
+        res = cli.observe()
+        self.assertFalse(res["ok"])
+        self.assertEqual(res["reason"], "observe_identity_mismatch")
+        self.assertIsNone(cli.control_gen)
+
+        cli = _client()
+        cli.call = lambda method, params=None, **_kw: {  # type: ignore[assignment]
+            "ok": True, "char_id": "clover", "world_epoch": 3, "control_gen": 7,
+        }
+        res = cli.observe()
+        self.assertFalse(res["ok"])
+        self.assertEqual(res["reason"], "observe_epoch_invalid")
+        self.assertIsNone(cli.control_gen)
+        self.assertEqual(cli.world_epoch, 8, "a regressing epoch must never be adopted")
+
+        # positive control: a strictly valid observation still caches
+        cli = _client()
+        cli.call = lambda method, params=None, **_kw: {  # type: ignore[assignment]
+            "ok": True, "char_id": "clover", "world_epoch": 8, "control_gen": 13,
+        }
+        ok = cli.observe()
+        self.assertTrue(ok["ok"])
+        self.assertEqual(cli.control_gen, 13)
+
+    def test_mcp_partner_wait_action_pins_execution_id(self) -> None:
+        """R3-14: the wait pins a TARGET execution id and matches a terminal state strictly for
+        that id, so an execution replaced by a newer one returns `replaced` immediately."""
+        slot = mcp._SingleSlot("starter_uchi", single_mode=True)
+        fake_client = mock.Mock()
+        slot.client = fake_client
+
+        fake_client.activity.return_value = {
+            "ok": True, "active": True, "activity": {}, "walk_state": "running",
+            "execution_id": 17, "recent_outcomes": [],
+        }
+        first = slot._wait_action({"seconds": 5})
+        self.assertTrue(first["ok"])
+        self.assertEqual(first["target_execution_id"], 17)
+        self.assertFalse(first["terminal"])
+
+        # exec 17 was replaced by exec 18: waiting for the PINNED 17 must return `replaced` NOW.
+        fake_client.activity.return_value = {
+            "ok": True, "active": True, "activity": {}, "walk_state": "running",
+            "execution_id": 18,
+            "recent_outcomes": [{"execution_id": 17, "state": "replaced"}],
+        }
+        second = slot._wait_action({"seconds": 5}, 17)
+        self.assertTrue(second["ok"])
+        self.assertEqual(second["walk_state"], "replaced")
+        self.assertTrue(second["terminal"])
+        self.assertEqual(second["execution_id"], 17)
+
+        # An EXPLICIT execution_id pins the same way on the very first poll.
+        explicit = slot._wait_action({"seconds": 5, "execution_id": 17})
+        self.assertEqual(explicit["target_execution_id"], 17)
+        self.assertEqual(explicit["walk_state"], "replaced")
+        self.assertTrue(explicit["terminal"])
+
+        # A finished pinned execution reports its own terminal state.
+        fake_client.activity.return_value = {
+            "ok": True, "active": False, "activity": {}, "walk_state": "done",
+            "execution_id": 18,
+            "recent_outcomes": [{"execution_id": 17, "state": "replaced"}, {"execution_id": 18, "state": "done"}],
+        }
+        third = slot._wait_action({"seconds": 5}, 18)
+        self.assertEqual(third["walk_state"], "done")
+        self.assertTrue(third["terminal"])
+
+    def test_mcp_partner_wait_polls_off_lock_and_is_cancellable(self) -> None:
+        """R3-14: the partner wait polls on the cancellable worker thread and holds the slot lock
+        ONLY around each individual RPC - never across a sleep / loop."""
+        resident = mcp.Resident.__new__(mcp.Resident)
+        resident.companion_mode = False
+        lock = threading.RLock()
+        polls = {"n": 0}
+
+        class _Slot:
+            def __init__(self, terminal_after: int = 2) -> None:
+                self.lock = lock
+                self.client = object()
+                self.terminal_after = terminal_after
+
+            def call(self, name, args, target_exec_id=-1):
+                with self.lock:
+                    polls["n"] += 1
+                    return {
+                        "ok": True, "activity": {}, "walk_state": "running",
+                        "execution_id": 21, "target_execution_id": 21,
+                        "recent_outcomes": [], "terminal": polls["n"] >= self.terminal_after,
+                        "timed_out": False,
+                    }
+
+        class _Cancel:
+            def __init__(self) -> None:
+                self.event = threading.Event()
+                self.calls = 0
+                self.lock_held_during_sleep = False
+
+            def wait(self, timeout):
+                self.calls += 1
+                if not lock.acquire(blocking=False):
+                    self.lock_held_during_sleep = True
+                else:
+                    lock.release()
+                return self.event.wait(min(timeout, 0.05))
+
+            def is_set(self):
+                return self.event.is_set()
+
+            def set(self):
+                self.event.set()
+
+        cancel = _Cancel()
+        initial = {
+            "ok": True, "activity": {}, "walk_state": "running", "execution_id": 21,
+            "target_execution_id": 21, "recent_outcomes": [], "terminal": False, "timed_out": False,
+        }
+        slot = _Slot()
+        result = resident.wait({"seconds": 5}, cancel, initial, slot.client, slot)
+        self.assertTrue(result["ok"])
+        self.assertTrue(result["terminal"])
+        self.assertEqual(polls["n"], 2, "the terminal poll is the last one")
+        self.assertGreaterEqual(cancel.calls, 1)
+        self.assertFalse(cancel.lock_held_during_sleep, "the slot lock must never be held across a worker sleep")
+
+        # Cancellation: the worker returns `cancelled` immediately.
+        cancel2 = _Cancel()
+        slot2 = _Slot(terminal_after=10 ** 9)
+        polls["n"] = 0
+        forever = {
+            "ok": True, "activity": {}, "walk_state": "running", "execution_id": 22,
+            "target_execution_id": 22, "recent_outcomes": [], "terminal": False, "timed_out": False,
+        }
+        threading.Timer(0.15, cancel2.set).start()
+        cancelled = resident.wait({"seconds": 30}, cancel2, forever, slot2.client, slot2)
+        self.assertFalse(cancelled["ok"])
+        self.assertEqual(cancelled["reason"], "cancelled")
+
+    def test_mcp_wait_action_validates_the_selected_resident(self) -> None:
+        """R3-08: strict per-resident `wait_action` args - Clover needs a non-empty `action_id`
+        (never a worker KeyError) and the Partner accepts an optional non-negative `execution_id`."""
+        clover = mcp._SingleSlot("clover", single_mode=False)
+        self.assertIsNone(clover.validate_wait_action_args({"action_id": "abc", "seconds": 5}))
+        bad = clover.validate_wait_action_args({"seconds": 5})
+        self.assertEqual(bad["reason"], "invalid_params")
+        empty = clover.validate_wait_action_args({"action_id": "   "})
+        self.assertEqual(empty["reason"], "invalid_params")
+        self.assertEqual(clover.validate_wait_action_args({"action_id": 42})["reason"], "invalid_params")
+
+        partner = mcp._SingleSlot("starter_uchi", single_mode=False)
+        self.assertIsNone(partner.validate_wait_action_args({"seconds": 0}))
+        self.assertIsNone(partner.validate_wait_action_args({"seconds": 5, "execution_id": 17}))
+        self.assertEqual(partner.validate_wait_action_args({"execution_id": -1})["reason"], "invalid_params")
+        self.assertEqual(partner.validate_wait_action_args({"execution_id": "17"})["reason"], "invalid_params")
+        self.assertEqual(partner.validate_wait_action_args({"execution_id": True})["reason"], "invalid_params")
+
+    def test_mcp_both_mode_partner_wait_action_is_not_wrong_role(self) -> None:
+        """R3-08: under `MAIVALLEY_RESIDENT=both` a Partner `wait_action` never hits the legacy
+        `wrong_role` fence, and a Clover wait without `action_id` returns `invalid_params`."""
+        requests = "\n".join(
+            [
+                json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}),
+                json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
+                    "name": "wait_action", "arguments": {"resident": "starter_uchi", "seconds": 0}}}),
+                json.dumps({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {
+                    "name": "wait_action", "arguments": {"resident": "clover", "seconds": 0}}}),
+                json.dumps({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {
+                    "name": "try_on", "arguments": {"resident": "starter_uchi", "item_id": "x", "stock_id": "y"}}}),
+            ]
+        ) + "\n"
+        env = dict(os.environ, MAIVALLEY_RESIDENT="both")
+        proc = subprocess.run(
+            [sys.executable, "-B", str(TOOLS_DIR / "mai_valley_mcp.py")],
+            input=requests, capture_output=True, text=True, env=env, timeout=15, check=True,
+        )
+        resps = [json.loads(ln) for ln in proc.stdout.strip().splitlines() if ln.strip()]
+        self.assertEqual(len(resps), 4)
+        tools = {t["name"] for t in resps[0]["result"]["tools"]}
+        self.assertIn("wait_action", tools)
+        wait_schema = next(t for t in resps[0]["result"]["tools"] if t["name"] == "wait_action")
+        self.assertIn("execution_id", wait_schema["inputSchema"]["properties"])
+        partner_wait = json.loads(resps[1]["result"]["content"][0]["text"])
+        self.assertNotEqual(partner_wait.get("reason"), "wrong_role")
+        clover_missing = json.loads(resps[2]["result"]["content"][0]["text"])
+        self.assertFalse(clover_missing["ok"])
+        self.assertEqual(clover_missing["reason"], "invalid_params")
+        # The hero-only try_on fence still answers `wrong_role` for the partner.
+        try_on = json.loads(resps[3]["result"]["content"][0]["text"])
+        self.assertEqual(try_on["reason"], "wrong_role")
+
+
 class TestMcpAndPackagerAndLinter(unittest.TestCase):
     def test_mcp_celebrate_event_role_and_observe_keys_and_missing_journal(self) -> None:
         clover_verbs = mcp._verbs_for("clover")
@@ -1496,6 +1837,61 @@ class TestMcpAndPackagerAndLinter(unittest.TestCase):
                     any(expected_frag in e for e in m8_errs),
                     f"M8 missed '{expected_frag}': {m8_errs}",
                 )
+
+    def test_mcp_partner_wait_action_unknown_execution_not_fabricated_as_replaced(self) -> None:
+        """R4-11: `_SingleSlot._wait_action` must return `unknown_execution` for never-issued or
+        evicted execution_ids instead of fabricating `walk_state == 'replaced'`."""
+        import mai_valley_mcp as mcp_mod
+
+        slot = mcp_mod._SingleSlot(cid="starter_uchi", single_mode=False, companion_mode=False)
+        fake_client = mock.Mock()
+        slot.client = fake_client
+
+        # 1. Never-issued execution_id 999999 while live execution is 1 and recent_outcomes is empty.
+        fake_client.activity.return_value = {
+            "ok": True,
+            "active": True,
+            "execution_id": 1,
+            "walk_state": "running",
+            "activity": {"kind": "walk", "state": "running"},
+            "destination_cell": [55, 58],
+            "recent_outcomes": [],
+        }
+        unk = slot._wait_action({"execution_id": 999999})
+        self.assertFalse(unk["ok"])
+        self.assertEqual(unk["reason"], "unknown_execution")
+        self.assertNotEqual(unk.get("walk_state"), "replaced")
+        self.assertFalse(unk.get("terminal"))
+
+        # 2. Explicitly recorded `replaced` outcome DOES report `replaced`.
+        fake_client.activity.return_value = {
+            "ok": True,
+            "active": True,
+            "execution_id": 2,
+            "walk_state": "running",
+            "activity": {"kind": "walk", "state": "running"},
+            "destination_cell": [56, 60],
+            "recent_outcomes": [{"execution_id": 1, "state": "replaced", "reason": "replaced"}],
+        }
+        rep = slot._wait_action({"execution_id": 1})
+        self.assertTrue(rep["ok"])
+        self.assertEqual(rep["walk_state"], "replaced")
+        self.assertTrue(rep["terminal"])
+
+        # 3. Explicitly recorded `done` outcome reports `done`.
+        fake_client.activity.return_value = {
+            "ok": True,
+            "active": False,
+            "execution_id": 0,
+            "walk_state": "done",
+            "activity": {},
+            "destination_cell": [],
+            "recent_outcomes": [{"execution_id": 2, "state": "done", "reason": ""}],
+        }
+        done = slot._wait_action({"execution_id": 2})
+        self.assertTrue(done["ok"])
+        self.assertEqual(done["walk_state"], "done")
+        self.assertTrue(done["terminal"])
 
 
 if __name__ == "__main__":

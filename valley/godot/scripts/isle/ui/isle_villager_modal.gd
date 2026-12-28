@@ -17,6 +17,8 @@ signal gift_villager_requested(vid: String)
 signal recruit_camper_requested(vid: String)
 signal companion_chat_requested()
 signal companion_settings_requested()
+signal follow_resident_requested(vid: String, follow: bool)
+signal control_resident_requested(vid: String, take: bool)
 signal closed()
 
 const PERSONALITY_ZH := {
@@ -45,6 +47,8 @@ var autonomy: Variant = null
 var resident_gateway: Variant = null
 var thumb_baker: Variant = null
 var catalog: ValleyCatalog = null
+var onboarding: Variant = null
+var kernel: Variant = null
 
 var is_open: bool = false
 var _ui_tier: int = M.TIER_DESKTOP
@@ -59,11 +63,15 @@ var _left_w: float = 176.0
 var _cta_rect: Rect2 = Rect2()
 var _chat_rect: Rect2 = Rect2()
 var _cfg_rect: Rect2 = Rect2()
+var _follow_rect: Rect2 = Rect2()
+var _control_rect: Rect2 = Rect2()
 var _tile_hits: Array[Dictionary] = []
 var _kstate: M.KeycapState = M.KeycapState.new()
 var _maker: Maker = null
 var _manager_tex_key: String = ""
 var _manager_body_tex: ImageTexture = null
+var _hero_tex_key: String = ""
+var _hero_body_tex: ImageTexture = null
 var _layout_dirty: bool = true
 var _layout_vp_size: Vector2 = Vector2(-1.0, -1.0)
 
@@ -82,7 +90,7 @@ func _ready() -> void:
 	)
 
 
-func setup(p_db: IsleContentDBScript, p_vil: IsleVillagersScript, p_clock: IsleClockScript, p_auto: Variant, p_gw: Variant, p_baker: Variant = null, p_cat: ValleyCatalog = null) -> void:
+func setup(p_db: IsleContentDBScript, p_vil: IsleVillagersScript, p_clock: IsleClockScript, p_auto: Variant, p_gw: Variant, p_baker: Variant = null, p_cat: ValleyCatalog = null, p_onboarding: Variant = null, p_kernel: Variant = null) -> void:
 	db = p_db
 	villagers = p_vil
 	clock = p_clock
@@ -90,6 +98,93 @@ func setup(p_db: IsleContentDBScript, p_vil: IsleVillagersScript, p_clock: IsleC
 	resident_gateway = p_gw
 	thumb_baker = p_baker
 	catalog = p_cat
+	onboarding = p_onboarding
+	kernel = p_kernel
+
+
+func _dual_resident_ids() -> Array[String]:
+	return ["clover", "starter_uchi"]
+
+
+func _resident_display_name(vid: String) -> String:
+	if vid == "clover":
+		if onboarding != null:
+			var nm := String(onboarding.get("player_name")).strip_edges()
+			if not nm.is_empty():
+				return nm
+		return "麦麦"
+	return db.get_npc_name(vid) if db != null else vid
+
+
+func _resident_role_label(vid: String) -> String:
+	return "主角" if vid == "clover" else "搭档"
+
+
+func _resident_owner(vid: String) -> String:
+	if kernel != null and kernel.has_method("get_resident_owner"):
+		return String(kernel.call("get_resident_owner", vid))
+	if autonomy != null and autonomy.has_method("get_owner"):
+		return String(autonomy.call("get_owner", vid))
+	return "autonomy"
+
+
+func _resident_control_badge(vid: String) -> String:
+	## R2-I / Live-1: ONE source of truth shared with the CTA keycap, reflecting REAL authority
+	## while staying <= 48 px at the 12px pixel font so compact 540x360 tiles never truncate.
+	## `"玩家操控"` <-> 「放手」; `"AI 在线"` / `"自主生活"` <-> 「操控」.
+	if _is_controlling_resident(vid):
+		return "玩家操控"
+	if _resident_owner(vid) == "agent":
+		return "AI 在线"
+	return "自主生活"
+
+
+func _fit_font_px(txt: String, avail_w: float, base_px: float = 12.0, min_px: float = 9.0) -> float:
+	## R2-I / R2-X: the honest authority labels ("玩家操控" / "AI 在线" / "自主生活") must never
+	## be TRUNCATED on a compact panel; shrink by whole pixels until the string fits instead.
+	var fs := base_px
+	while fs > min_px and M.measure_text_px(txt, fs) > avail_w:
+		fs -= 1.0
+	return fs
+
+
+func _resident_activity_label(vid: String) -> String:
+	## Real per-resident activity (hero from hero_life / mover, partner from autonomy) - never
+	## a partner label on Clover's card.
+	if kernel != null and kernel.has_method("get_resident_activity_label"):
+		return String(kernel.call("get_resident_activity_label", vid))
+	if autonomy != null and autonomy.has_method("get_activity_label"):
+		return String(autonomy.call("get_activity_label", vid, false))
+	return "家园广场附近"
+
+
+func _is_viewing_resident(vid: String) -> bool:
+	if kernel != null and kernel.has_method("get_view_cid"):
+		return String(kernel.call("get_view_cid")) == vid
+	return vid == "clover"
+
+
+func _is_controlling_resident(vid: String) -> bool:
+	## R2-I: HONEST authority - an explicit player hold or a live manual player command.
+	## `controlled_cid` alone (the boot default click target) is NOT authority.
+	if kernel != null and kernel.has_method("has_explicit_player_control"):
+		return bool(kernel.call("has_explicit_player_control", vid))
+	if kernel != null and kernel.has_method("get_controlled_cid"):
+		return String(kernel.call("get_controlled_cid")) == vid
+	return false
+
+
+func is_camera_following_resident(vid: String) -> bool:
+	## True when the camera currently follows `vid` (not merely framing them).
+	if kernel == null or not kernel.has_method("get_resident_actor"):
+		return false
+	var cam: Variant = kernel.get("camera_rig")
+	if cam == null or not bool(cam.get("follow_actor")):
+		return false
+	var tgt: Variant = cam.get("target_actor")
+	if tgt == null:
+		return false
+	return tgt == kernel.call("get_resident_actor", vid)
 
 
 func open_modal(focus_vid: String = "") -> void:
@@ -140,6 +235,8 @@ func _display_ids() -> Array[String]:
 	var out: Array[String] = []
 	if villagers == null:
 		return out
+	if _is_dual_resident_mode():
+		return _dual_resident_ids()
 	for k in villagers.roster.keys():
 		out.append(String(k))
 	out.sort()
@@ -157,13 +254,35 @@ func _is_ai_online(vid: String) -> bool:
 
 
 func _get_full_body_tex(reg: ValleyCharacterRegistry, vid: String) -> Texture2D:
+	## Clover renders HER OWN live full-body sprite (`isle_player_live`); the partner renders the
+	## partner's. The two were previously swapped for both cards in dual mode.
+	if vid == "clover":
+		if reg != null:
+			var crec: Dictionary = reg.get_character_record("isle_player_live", true)
+			var ctexs: Variant = crec.get("textures", null)
+			if ctexs is Dictionary and (ctexs as Dictionary).get("front", null) is Texture2D:
+				return (ctexs as Dictionary)["front"] as Texture2D
+		var base_r := _hero_recipe()
+		if not base_r.is_empty():
+			var hk := "hero_%d" % hash(base_r)
+			if hk != _hero_tex_key or _hero_body_tex == null:
+				_hero_tex_key = hk
+				if _maker == null:
+					_maker = Maker.new()
+				var him: Image = _maker.render(base_r, 0)
+				if him != null and not him.is_empty():
+					_hero_body_tex = ImageTexture.create_from_image(him)
+			if _hero_body_tex != null:
+				return _hero_body_tex
+		return ValleyPocketUiTheme.get_character_face_icon(reg, "isle_player_live")
+	var partner_live := _is_dual_resident_mode() and villagers != null and not villagers.manager_recipe.is_empty()
 	if reg != null:
-		var cid := "isle_manager_live" if (_is_dual_resident_mode() and villagers != null and not villagers.manager_recipe.is_empty()) else ("isle_npc_%s" % vid)
+		var cid := "isle_manager_live" if partner_live else ("isle_npc_%s" % vid)
 		var rec: Dictionary = reg.get_character_record(cid, true)
 		var texs: Variant = rec.get("textures", null)
 		if texs is Dictionary and (texs as Dictionary).get("front", null) is Texture2D:
 			return (texs as Dictionary)["front"] as Texture2D
-	if _is_dual_resident_mode() and villagers != null and not villagers.manager_recipe.is_empty():
+	if partner_live:
 		var rk := str(villagers.manager_recipe.hash())
 		if rk != _manager_tex_key or _manager_body_tex == null:
 			_manager_tex_key = rk
@@ -175,6 +294,18 @@ func _get_full_body_tex(reg: ValleyCharacterRegistry, vid: String) -> Texture2D:
 		if _manager_body_tex != null:
 			return _manager_body_tex
 	return ValleyPocketUiTheme.get_character_face_icon(reg, "isle_npc_%s" % vid)
+
+
+func _hero_recipe() -> Dictionary:
+	if kernel != null and is_instance_valid(kernel) and kernel.has_method("_get_player_base_recipe"):
+		var r: Variant = kernel.call("_get_player_base_recipe")
+		if r is Dictionary:
+			return r as Dictionary
+	if onboarding != null and onboarding.has_method("get_effective_player_recipe"):
+		var r2: Variant = onboarding.call("get_effective_player_recipe")
+		if r2 is Dictionary:
+			return r2 as Dictionary
+	return {}
 
 
 func _compute_layout() -> void:
@@ -207,7 +338,8 @@ func _compute_layout() -> void:
 	_lcd_rect = Rect2(roundf(px + pad), roundf(py + hdr_h + 8.0), roundf(pw - pad * 2.0), roundf(ph - hdr_h - pad - 8.0))
 
 	if dual:
-		_left_w = 144.0 if not is_desk else 160.0
+		## R2-I / R2-X: the honest 4-character authority labels must fit the tile at EVERY tier.
+		_left_w = 164.0 if not is_desk else 180.0
 	else:
 		_left_w = minf(224.0 if vs.x >= 800.0 else 174.0, roundf(_lcd_rect.size.x * 0.34))
 
@@ -219,18 +351,24 @@ func _compute_layout() -> void:
 	var cta_w := minf(110.0 if is_desk else 96.0, rw)
 	_cta_rect = Rect2(roundf(rx0 + rw - cta_w), roundf(by), cta_w, btn_h)
 	if dual:
-		var rem_f := maxf(0.0, _cta_rect.position.x - rx0 - 6.0)
-		var chat_w := floorf((rem_f - 4.0) * 0.52)
-		var cfg_w := maxf(40.0, rem_f - chat_w - 4.0)
-		if chat_w >= 44.0 and cfg_w >= 44.0:
-			_chat_rect = Rect2(roundf(rx0), roundf(by), chat_w, btn_h)
-			_cfg_rect = Rect2(roundf(_chat_rect.end.x + 4.0), roundf(by), cfg_w, btn_h)
-		else:
-			_chat_rect = Rect2(roundf(rx0), roundf(by), maxf(44.0, rem_f), btn_h)
-			_cfg_rect = Rect2()
+		# Two crisp action rows on the right card: [follow | control] above [chat | settings | gift].
+		var gap_b := 6.0
+		var by2 := _lcd_rect.end.y - btn_h - (8.0 if not is_desk else 10.0)
+		var by1 := by2 - btn_h - gap_b
+		var half_w := floorf((rw - gap_b) * 0.5)
+		_follow_rect = Rect2(roundf(rx0), roundf(by1), half_w, btn_h)
+		_control_rect = Rect2(roundf(rx0 + half_w + gap_b), roundf(by1), rw - half_w - gap_b, btn_h)
+		var side_w := floorf((rw - gap_b * 2.0) * 0.30)
+		_chat_rect = Rect2(roundf(rx0), roundf(by2), side_w, btn_h)
+		_cfg_rect = Rect2(roundf(rx0 + side_w + gap_b), roundf(by2), side_w, btn_h)
+		_cta_rect = Rect2(roundf(rx0 + (side_w + gap_b) * 2.0), roundf(by2), rw - (side_w + gap_b) * 2.0, btn_h)
 	else:
+		## Legacy roster mode draws NO chat / settings keycaps. The rects must therefore be empty,
+		## otherwise invisible hitboxes would silently fire companion_chat / companion_settings.
 		_chat_rect = Rect2()
 		_cfg_rect = Rect2()
+		_follow_rect = Rect2()
+		_control_rect = Rect2()
 	_layout_dirty = false
 	_layout_vp_size = vs
 
@@ -241,12 +379,19 @@ func _collect_hit_rects() -> Dictionary:
 		hits["tile_%d" % i] = _tile_hits[i]["rect"]
 	for i in range(_ugc_hits.size()):
 		hits["ugc_%d" % i] = _ugc_hits[i]["rect"]
-	if not _selected_vid.is_empty():
+	## R2-X: the gift keycap is only hit-tested when it actually has area AND is really drawn.
+	## In dual-resident mode Clover never gets a gift keycap, so an invisible rectangle must not
+	## swallow hover / press state.
+	if not _selected_vid.is_empty() and _cta_rect.has_area() and not (_is_dual_resident_mode() and _selected_vid == "clover"):
 		hits["cta"] = _cta_rect
 	if _chat_rect.has_area():
 		hits["chat"] = _chat_rect
 	if _cfg_rect.has_area():
 		hits["cfg"] = _cfg_rect
+	if _follow_rect.has_area():
+		hits["follow"] = _follow_rect
+	if _control_rect.has_area():
+		hits["control"] = _control_rect
 	return hits
 
 
@@ -296,9 +441,22 @@ func _gui_input(event: InputEvent) -> void:
 			companion_settings_requested.emit()
 			accept_event()
 			return
+		if _follow_rect.has_area() and _follow_rect.has_point(mp):
+			ValleyPocketUiTheme.play_sfx("confirm", self)
+			follow_resident_requested.emit(_selected_vid, not is_camera_following_resident(_selected_vid))
+			queue_redraw()
+			accept_event()
+			return
+		if _control_rect.has_area() and _control_rect.has_point(mp):
+			ValleyPocketUiTheme.play_sfx("confirm", self)
+			control_resident_requested.emit(_selected_vid, not _is_controlling_resident(_selected_vid))
+			queue_redraw()
+			accept_event()
+			return
 		if not _selected_vid.is_empty():
 			var is_camper := (villagers != null and not villagers.roster.has(_selected_vid))
-			if _cta_rect.has_point(mp):
+			var self_gift_blocked := _is_dual_resident_mode() and _selected_vid == "clover"
+			if _cta_rect.has_area() and _cta_rect.has_point(mp) and not self_gift_blocked:
 				ValleyPocketUiTheme.play_sfx("confirm", self)
 				var cv := _selected_vid
 				if is_camper:
@@ -362,16 +520,44 @@ func _draw_dual_resident_card(f: Font, reg: ValleyCharacterRegistry, div_x: floa
 		return
 
 	var vdef := db.get_villager_def(_selected_vid) if db != null else {}
-	var disp_name := db.get_npc_name(_selected_vid) if db != null else _selected_vid
+	var disp_name := _resident_display_name(_selected_vid)
 	var ai_live := _is_ai_online(_selected_vid)
-	var loc_lbl := "在线协作" if ai_live else (String(autonomy.call("get_activity_label", _selected_vid, false)) if (autonomy != null and autonomy.has_method("get_activity_label")) else "家园广场附近")
+	var loc_lbl := "在线协作" if ai_live else _resident_activity_label(_selected_vid)
 	loc_lbl = loc_lbl.replace("海岛", "家园")
 
-	# Left Showcase Bay: Full-body 3D Voxel Sprite
+	# Left Showcase Bay: two compact resident tiles (pure view switch, NEVER a control claim) + full-body sprite
 	var lx0 := _lcd_rect.position.x + 10.0
 	var lw := _left_w - 20.0
-	var port_sz := minf(lw, _lcd_rect.size.y - 24.0)
-	var port_r := Rect2(roundf(lx0 + (lw - port_sz) * 0.5), roundf(_lcd_rect.position.y + (_lcd_rect.size.y - port_sz) * 0.5), port_sz, port_sz)
+	var tile_h := 56.0 if is_desk else 50.0
+	var tile_gap := 6.0
+	var tw := floorf((lw - tile_gap) * 0.5)
+	var ty := _lcd_rect.position.y + 8.0
+	var ids := _dual_resident_ids()
+	for ti in range(ids.size()):
+		var vid := ids[ti]
+		var tr := Rect2(roundf(lx0 + float(ti) * (tw + tile_gap)), roundf(ty), tw, tile_h)
+		var is_sel := (vid == _selected_vid)
+		var tk := "tile_%d" % ti
+		var face_t := M.draw_keycap(self, tr, "mint" if is_sel else "normal", _kstate.is_pressed(tk), _kstate.is_hovered(tk) or is_sel)
+		if is_sel:
+			M.draw_focus_brackets(self, tr, 0.0, M.COL_HOT)
+		var tx := face_t.position.x + 4.0
+		var avail_w := face_t.size.x - 8.0
+		var nm_s := _resident_display_name(vid)
+		var nm_fs := _fit_font_px(nm_s, avail_w, 12.0)
+		M.draw_text(self, f, Vector2(tx, M.text_baseline_y(face_t.position.y + 3.0, 14.0, nm_fs)), M.fit_text_px(nm_s, avail_w, nm_fs), HORIZONTAL_ALIGNMENT_LEFT, -1, nm_fs, M.COL_ON_INK if is_sel else M.COL_INK_DEEP)
+		var bd_s := _resident_control_badge(vid)
+		var bd_fs := _fit_font_px(bd_s, avail_w, 12.0)
+		M.draw_text(self, f, Vector2(tx, M.text_baseline_y(face_t.position.y + 17.0, 14.0, bd_fs)), M.fit_text_px(bd_s, avail_w, bd_fs), HORIZONTAL_ALIGNMENT_LEFT, -1, bd_fs, M.COL_INK_DEEP if is_sel else M.COL_SCREEN_DIM)
+		var follow_lbl := "跟随中" if is_camera_following_resident(vid) else "未跟随"
+		var fl_fs := _fit_font_px(follow_lbl, avail_w, 12.0)
+		M.draw_text(self, f, Vector2(tx, M.text_baseline_y(face_t.position.y + 31.0, 14.0, fl_fs)), M.fit_text_px(follow_lbl, avail_w, fl_fs), HORIZONTAL_ALIGNMENT_LEFT, -1, fl_fs, M.COL_ACCENT_TEXT if is_camera_following_resident(vid) else M.COL_SCREEN_DIM)
+		_tile_hits.append({"rect": tr, "vid": vid})
+
+	var port_top := ty + tile_h + 8.0
+	var port_h := _lcd_rect.end.y - port_top - 8.0
+	var port_sz := maxf(24.0, minf(lw, port_h))
+	var port_r := Rect2(roundf(lx0 + (lw - port_sz) * 0.5), roundf(port_top + (port_h - port_sz) * 0.5), port_sz, port_sz)
 	var p_bg := Color.html(String(vdef.get("nameplate_bg", "#EADAC6"))).lerp(Color("#FCF9F1"), 0.78)
 	M.draw_cozy_card(self, port_r, p_bg, Color("#CFC4AE"), Color("#E2DAC7"), 4.0)
 	var ped_w := roundf(port_sz * 0.58)
@@ -380,21 +566,26 @@ func _draw_dual_resident_card(f: Font, reg: ValleyCharacterRegistry, div_x: floa
 	if body_tex != null:
 		M.draw_pixel_thumb(self, body_tex, Rect2(port_r.position + Vector2(6.0, 6.0), port_r.size - Vector2(12.0, 12.0)))
 
-	# Right Bay: Clean Name + Current Location Only + Gift Action
+	# Right Bay: Clean Name + Role + Current Location + Follow / Control / Chat / Settings / Gift
 	var r_pad := 14.0 if is_desk else 10.0
 	var rx := div_x + r_pad
 	var rw := _lcd_rect.end.x - rx - r_pad
-	var ry := _lcd_rect.position.y + (16.0 if is_desk else 12.0)
+	var ry := _lcd_rect.position.y + (10.0 if is_desk else 8.0)
 
-	M.draw_text(self, f, Vector2(rx, M.text_baseline_y(ry, 18.0, 12)), M.fit_text_px(disp_name, rw, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
-	M.draw_text(self, f, Vector2(rx, M.text_baseline_y(ry + 20.0, 14.0, 12)), "搭档", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+	var ctl_raw := _resident_control_badge(_selected_vid)
+	var ctl_fs := _fit_font_px(ctl_raw, 64.0, 12.0)
+	var ctl_badge := M.fit_text_px(ctl_raw, 64.0, ctl_fs)
+	M.draw_text(self, f, Vector2(rx, M.text_baseline_y(ry, 18.0, 12)), M.fit_text_px(disp_name, rw - 68.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
+	M.draw_text(self, f, Vector2(rx, M.text_baseline_y(ry + 20.0, 14.0, 12)), _resident_role_label(_selected_vid), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+	var ctl_badge_x := rx + rw - M.measure_text_px(ctl_badge, ctl_fs)
+	M.draw_text(self, f, Vector2(ctl_badge_x, M.text_baseline_y(ry, 18.0, ctl_fs)), ctl_badge, HORIZONTAL_ALIGNMENT_LEFT, -1, ctl_fs, M.COL_ACCENT_TEXT)
 
-	var y_loc := ry + (44.0 if is_desk else 38.0)
-	M.draw_hairline(self, rx, y_loc - 8.0, rw)
+	var y_loc := ry + (40.0 if is_desk else 36.0)
+	M.draw_hairline(self, rx, y_loc - 6.0, rw)
 	M.draw_text(self, f, Vector2(rx, M.text_baseline_y(y_loc, 14.0, 12)), "当前位置", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
 
-	var pill_h := 26.0 if is_desk else 24.0
-	var pill_y := y_loc + 20.0
+	var pill_h := 24.0 if is_desk else 22.0
+	var pill_y := y_loc + 18.0
 	var st_r := Rect2(rx, pill_y, rw, pill_h)
 	M._draw_round_box(self, st_r, Color("#EDF6EE") if ai_live else Color("#FAF3DF"), M.COL_METER if ai_live else M.COL_GOLD, 1, 8)
 	if ai_live:
@@ -403,12 +594,20 @@ func _draw_dual_resident_card(f: Font, reg: ValleyCharacterRegistry, div_x: floa
 		M.draw_colored_led(self, Vector2(st_r.position.x + 9.0, roundf(st_r.position.y + (pill_h - 6.0) * 0.5)), true, M.COL_GOLD, Color("#FFF7CC"))
 	M.draw_text(self, f, Vector2(st_r.position.x + 21.0, M.text_baseline_y(st_r.position.y, pill_h, 12)), M.fit_text_px(loc_lbl, rw - 28.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT if ai_live else Color("#6C4F1A"))
 
-	# Footer Actions (Island Chat + Companion Settings + Gift)
+	# Row 1: camera follow / player control (both are explicit intent; a tile click is only a view).
+	if _follow_rect.has_area():
+		var is_fol := is_camera_following_resident(_selected_vid)
+		M.draw_icon_keycap(self, _follow_rect, "pin", "取消跟随" if is_fol else "跟随", "mint" if is_fol else "normal", _kstate.is_pressed("follow"), _kstate.is_hovered("follow"))
+	if _control_rect.has_area():
+		var is_ctl := _is_controlling_resident(_selected_vid)
+		M.draw_icon_keycap(self, _control_rect, "hand", "放手" if is_ctl else "操控", "coral" if is_ctl else "normal", _kstate.is_pressed("control"), _kstate.is_hovered("control"))
+	# Row 2: Island Chat + Companion Settings + Gift (self-gift is never offered).
 	if _chat_rect.has_area():
 		M.draw_icon_keycap(self, _chat_rect, "chat", "聊天", "mint", _kstate.is_pressed("chat"), _kstate.is_hovered("chat"))
 	if _cfg_rect.has_area():
 		M.draw_icon_keycap(self, _cfg_rect, "gear", "接入", "normal", _kstate.is_pressed("cfg"), _kstate.is_hovered("cfg"))
-	M.draw_icon_keycap(self, _cta_rect, "gift", "赠送礼物", "coral", _kstate.is_pressed("cta"), _kstate.is_hovered("cta"))
+	if _cta_rect.has_area() and _selected_vid != "clover":
+		M.draw_icon_keycap(self, _cta_rect, "gift", "赠送礼物", "coral", _kstate.is_pressed("cta"), _kstate.is_hovered("cta"))
 
 
 func _draw_legacy_roster_card(f: Font, reg: ValleyCharacterRegistry, div_x: float, is_desk: bool) -> void:

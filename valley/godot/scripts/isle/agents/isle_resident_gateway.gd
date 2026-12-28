@@ -688,6 +688,39 @@ func _is_verb_allowed(verb: String) -> bool:
 	return (verb in ALLOWED_VERBS) or (verb in ISLE_VERBS)
 
 
+func _get_resident_control_gen(cid_l: String) -> int:
+	var aut: Variant = isle_kernel.get("autonomy") if isle_kernel != null else null
+	if aut != null and aut.has_method("get_control_gen"):
+		return int(aut.call("get_control_gen", cid_l))
+	return -1
+
+
+func _get_resident_handoff_gen(cid_l: String) -> int:
+	## Reads the handoff generation STRAIGHT from autonomy, so even a lazily-created gateway
+	## learns about a player takeover / release that happened before it existed.
+	var aut: Variant = isle_kernel.get("autonomy") if isle_kernel != null else null
+	if aut != null and aut.has_method("get_handoff_gen"):
+		return int(aut.call("get_handoff_gen", cid_l))
+	return super._get_resident_handoff_gen(cid_l)
+
+
+func _has_player_priority(cid_l: String) -> bool:
+	## Autonomy is the SINGLE source of truth for resident control priority in Isle mode.
+	## The gateway-local `_player_priority_holds` map is deliberately NOT consulted, so a direct
+	## control switch can never leave the previous resident permanently preempted for its Agent.
+	var aut: Variant = isle_kernel.get("autonomy") if isle_kernel != null else null
+	if aut != null and aut.has_method("get_owner") and String(aut.call("get_owner", cid_l)) == "player":
+		return true
+	## R2-I: a LIVE manual player command (click-to-walk / click-to-interact / rod cast) is
+	## explicit authority even when the control table still says autonomy / agent. An Agent may
+	## NEVER cancel or preempt such a command on Clover or the partner.
+	if isle_kernel != null and isle_kernel.has_method("is_resident_player_commanded") and bool(isle_kernel.call("is_resident_player_commanded", cid_l)):
+		return true
+	if aut != null and aut.has_method("get_owner"):
+		return false
+	return super._has_player_priority(cid_l)
+
+
 func start_listening(p_port: int = DEFAULT_PORT) -> bool:
 	## P1-05: Refuse implicit auto-listen from ValleyResidentGateway.import_state() when Kernel owns lifecycle!
 	if not _allow_kernel_listen:
@@ -714,14 +747,31 @@ func _validate_action_submit_args(_bound_cid: String, verb: String, args: Dictio
 
 
 func _cancel_resident_activity(cid: String, reason: String) -> Dictionary:
+	## R4-10: atomic cancel for Clover — validate & cancel hero_life FIRST before touching the
+	## mover, so a rejected cancel leaves BOTH the mover and the business plan intact, while an
+	## accepted cancel tears down BOTH cleanly.
 	if cid == "clover" and isle_kernel != null and isle_kernel.villagers.manager_only:
 		var life = isle_kernel.hero_life
 		if life != null and not life.plan.is_empty():
 			var result := _execute_resident_verb(cid, "cancel_activity", {"action_id": life.plan.action_id})
-			result["cancelled"] = bool(result.get("ok", false)) and life.plan.is_empty()
+			if not bool(result.get("ok", false)):
+				result["cancelled"] = false
+				return result
+			if isle_kernel.has_method("cancel_resident_activity"):
+				isle_kernel.call("cancel_resident_activity", cid, reason)
+			result["cancelled"] = life.plan.is_empty()
 			return result
+		var bare_cancelled := false
+		if isle_kernel.has_method("cancel_resident_activity"):
+			var mv_bare: Dictionary = isle_kernel.call("cancel_resident_activity", cid, reason)
+			bare_cancelled = bool(mv_bare.get("cancelled", false))
 		# Being indoors or resting blocks dispatch but is not an agent plan.
-		return {"ok": true, "cancelled": false}
+		return {"ok": true, "cancelled": bare_cancelled}
+	## Partner / non-manager: unified per-resident mover route.
+	if isle_kernel != null and isle_kernel.has_method("cancel_resident_activity"):
+		var mv_r: Dictionary = isle_kernel.call("cancel_resident_activity", cid, reason)
+		if bool(mv_r.get("cancelled", false)):
+			return {"ok": true, "cancelled": true}
 	return super._cancel_resident_activity(cid, reason)
 
 
@@ -731,6 +781,8 @@ func _needs_action_busy(k: Node, verb: String, args: Dictionary) -> bool:
 
 
 func _is_resident_busy_for_queue(cid_l: String) -> bool:
+	if isle_kernel != null and isle_kernel.has_method("is_resident_moving") and bool(isle_kernel.call("is_resident_moving", cid_l)):
+		return true
 	if cid_l == "clover" and isle_kernel != null and isle_kernel.get("villagers") != null and bool(isle_kernel.villagers.get("manager_only")):
 		var queue: Array = _agent_queues.get(cid_l, [])
 		var head: Dictionary = queue.front() if not queue.is_empty() else {}
@@ -836,6 +888,13 @@ func _record_receipt(cid_l: String, req_epoch: int, req_id: String, method: Stri
 
 
 func _find_actor(cid_l: String) -> ValleyResidentActor:
+	## R6-02: resolve the resident's live authoritative visual actor (including indoor home_visit /
+	## cabin cameos when active) so presentation verbs (say, react, emote, ...) always target the
+	## visible body rather than a hidden outdoor actor.
+	if isle_kernel != null and isle_kernel.has_method("get_resident_actor"):
+		var live_a: Variant = isle_kernel.call("get_resident_actor", cid_l)
+		if live_a is ValleyResidentActor and is_instance_valid(live_a):
+			return live_a as ValleyResidentActor
 	if cid_l == "clover" and isle_kernel != null and isle_kernel.villagers != null and isle_kernel.villagers.manager_only:
 		return isle_kernel.player_actor
 	if isle_kernel != null and isle_kernel.get("world_props") != null:
@@ -850,6 +909,12 @@ func _find_actor(cid_l: String) -> ValleyResidentActor:
 func _snapshot_resident_activity(cid_l: String) -> Dictionary:
 	if cid_l == "clover" and isle_kernel != null and isle_kernel.hero_life != null and not isle_kernel.hero_life.plan.is_empty():
 		return isle_kernel.hero_life.status().current
+	## Unified mover-driven walk activity: a partner / hero route has a real `self.activity`
+	## representation while it walks (and is cancellable through action.cancel).
+	if isle_kernel != null and isle_kernel.has_method("get_resident_walk_activity"):
+		var wa: Variant = isle_kernel.call("get_resident_walk_activity", cid_l)
+		if wa is Dictionary and not (wa as Dictionary).is_empty():
+			return wa as Dictionary
 	return super._snapshot_resident_activity(cid_l)
 
 
@@ -992,6 +1057,20 @@ func _handle_activity(bound_cid: String) -> Dictionary:
 	if _visiting() and bound_cid != "clover":
 		return {"ok":false,"reason":"resident_at_home"}
 	var result := super._handle_activity(bound_cid)
+	## Lift the unified mover walk fields to the top level so `self.activity` is self-describing.
+	var act_rec: Dictionary = result.get("activity", {}) as Dictionary if (result.get("activity", null) is Dictionary) else {}
+	if String(act_rec.get("kind", "")) == "walk":
+		result["execution_id"] = int(act_rec.get("execution_id", 0))
+		result["destination_cell"] = act_rec.get("destination_cell", [])
+	## R2-U: the unified mover's terminal outcomes are part of the activity contract for BOTH
+	## residents, so a Partner Agent can wait on / verify `done` / `cancelled` / `aborted`.
+	if isle_kernel != null and isle_kernel.has_method("get_resident_runtime"):
+		var rt_a: Dictionary = isle_kernel.call("get_resident_runtime", bound_cid) as Dictionary
+		result["walk_state"] = String(rt_a.get("walk_state", "idle"))
+		result["walk_execution_id"] = int(rt_a.get("walk_execution_id", 0))
+		result["recent_outcomes"] = (rt_a.get("recent_outcomes", []) as Array).duplicate(true)
+		if int(result.get("execution_id", 0)) <= 0:
+			result["execution_id"] = int(rt_a.get("active_execution_id", 0))
 	if bound_cid == "clover" and isle_kernel != null and isle_kernel.villagers.manager_only:
 		result["isle_activity"] = isle_kernel.hero_life.status()
 	return result
@@ -1004,6 +1083,8 @@ func _handle_observe(bound_cid: String) -> Dictionary:
 	if not bool(base.get("ok", false)) or isle_kernel == null:
 		return base
 	var cid := bound_cid.strip_edges().to_lower()
+	base["control_gen"] = _get_resident_control_gen(cid)
+	base["control_owner"] = _get_resident_control_owner(cid)
 	var vil: Variant = isle_kernel.get("villagers")
 	var clk: Variant = isle_kernel.get("clock")
 	var ugc: Variant = isle_kernel.get("ugc_registry")
@@ -1076,10 +1157,15 @@ func _handle_observe(bound_cid: String) -> Dictionary:
 	}
 	var t_open := (tlr != null and int(tlr.get("stage")) >= IsleTailorScript.STAGE_OPEN and IsleTailorScript.is_open_at_hour(hr_o, th))
 	var actor_cell_o := Vector2i(56, 48)
-	var act_o := _find_actor(cid)
-	var cell_tm_o: Variant = (isle_kernel.call("_active_outdoor_map") if isle_kernel.has_method("_active_outdoor_map") else tm_o) if clover_on_harbor else tm_o
-	if act_o != null and cell_tm_o != null and cell_tm_o.has_method("world_to_cell"):
-		actor_cell_o = cell_tm_o.call("world_to_cell", act_o.position.x, act_o.position.z) as Vector2i
+	if cid == "starter_uchi":
+		actor_cell_o = Navigation._resident_here_cell(isle_kernel, cid)
+	else:
+		var act_o := _find_actor(cid)
+		var cell_tm_o: Variant = isle_kernel.call("_active_outdoor_map_for", cid) if isle_kernel.has_method("_active_outdoor_map_for") else tm_o
+		if cell_tm_o == null:
+			cell_tm_o = (isle_kernel.call("_active_outdoor_map") if isle_kernel.has_method("_active_outdoor_map") else tm_o) if clover_on_harbor else tm_o
+		if act_o != null and cell_tm_o != null and cell_tm_o.has_method("world_to_cell"):
+			actor_cell_o = cell_tm_o.call("world_to_cell", act_o.position.x, act_o.position.z) as Vector2i
 	var cafe_open_o := bool(cf_o != null and bool(cf_o.get("is_open")))
 	var cafe_bc: Vector2i = cf_o.get("building_cell") as Vector2i if cafe_open_o else Vector2i(-1, -1)
 	var is_mgr_only := (vil != null and bool(vil.get("manager_only")))
@@ -1171,13 +1257,13 @@ func _handle_observe(bound_cid: String) -> Dictionary:
 			isle_obs.names[id] = isle_kernel.db.get_item_name(id)
 			isle_obs.prices[id] = int(isle_kernel.db.get_item(id).get("buy_price", 0))
 		if cid == "starter_uchi":
-			var in_cab := bool(aut_o != null and aut_o.is_partner_in_cabin(cid))
-			if in_cab and tm_o != null:
-				var p_cell := IsleVillagerAutonomyScript.resolve_cabin_porch_cell(vil, tm_o, isle_kernel.get("tile_nav"), cid)
-				if p_cell.x >= 0:
-					actor_cell_o = p_cell
+			var on_tour_o := bool(tour != null and bool(tour.get("is_active")))
+			var in_cab := (not on_tour_o) and bool(aut_o != null and aut_o.is_partner_in_cabin(cid))
+			var in_home_visit := (not on_tour_o) and bool(aut_o != null and aut_o.has_method("is_partner_visiting_home") and bool(aut_o.call("is_partner_visiting_home", cid)))
+			actor_cell_o = Navigation._resident_here_cell(isle_kernel, cid)
 			isle_obs["cell"] = [actor_cell_o.x, actor_cell_o.y]
 			isle_obs["in_cabin"] = in_cab
+			isle_obs["visiting_home"] = in_home_visit
 			isle_obs["shop"] = vil.cabin.manager_view()
 			isle_obs.shop["names"] = isle_obs.names
 		if cid == "clover":
@@ -1267,6 +1353,22 @@ func _handle_observe(bound_cid: String) -> Dictionary:
 				"speech_gen":harbor_wake_throttler.get_speech_gen(),"earshot_recent":harbor_wake_throttler.get_heard_ring(16)}
 	isle_obs["tabletop"] = _build_tabletop_observe_summary(cid)
 	isle_obs["companion_permissions"] = get_companion_permissions(cid)
+	isle_obs["control_gen"] = _get_resident_control_gen(cid)
+	isle_obs["control_owner"] = _get_resident_control_owner(cid)
+	## R2-U.1: the Partner's unified mover walk is OBSERVABLE (`moving`, `execution_id`,
+	## `walk_activity`) - a partner walk must never be invisible to its own Agent.
+	var walk_act_o: Dictionary = {}
+	if isle_kernel.has_method("get_resident_walk_activity"):
+		var wa_v: Variant = isle_kernel.call("get_resident_walk_activity", cid)
+		if wa_v is Dictionary:
+			walk_act_o = wa_v as Dictionary
+	isle_obs["moving"] = isle_kernel.has_method("is_resident_moving") and bool(isle_kernel.call("is_resident_moving", cid))
+	isle_obs["execution_id"] = int(walk_act_o.get("execution_id", 0))
+	isle_obs["walk_activity"] = walk_act_o
+	if isle_kernel.has_method("get_resident_runtime"):
+		var rt_o: Dictionary = isle_kernel.call("get_resident_runtime", cid) as Dictionary
+		isle_obs["walk_state"] = String(rt_o.get("walk_state", "idle"))
+		isle_obs["recent_outcomes"] = (rt_o.get("recent_outcomes", []) as Array).duplicate(true)
 	if is_mgr_only and cid in ["clover", "starter_uchi"]:
 		isle_obs["yards"] = Yards.observe(isle_kernel.tile_map)
 		if cid == "starter_uchi":
@@ -1671,37 +1773,52 @@ func _execute_resident_verb(bound_cid: String, verb: String, args: Dictionary) -
 				act.show_dialogue_bubble(txt.left(18), 3.0)
 			return {"ok": true, "text": txt}
 		"walk", "move_to":
+			## R3-09: THIS resident's own active outdoor map / nav (on a Mystery Tour the partner
+			## walks the TOUR map, never the main island grid behind it).
+			var tm: Variant = isle_kernel.call("_active_outdoor_map_for", cid) if isle_kernel.has_method("_active_outdoor_map_for") else isle_kernel.get("tile_map")
+			var nav_m: Variant = isle_kernel.call("_active_outdoor_nav_for", cid) if isle_kernel.has_method("_active_outdoor_nav_for") else isle_kernel.get("tile_nav")
+			if tm == null:
+				return {"ok": false, "reason": "resident_not_in_scene"}
 			var rx_w: Variant = args.get("cx", args.get("x", null))
 			var rz_w: Variant = args.get("cz", args.get("z", null))
-			if not _is_int_like(rx_w) or not _is_int_like(rz_w):
-				return {"ok": false, "reason": "invalid_target_cell"}
-			var tx := int(rx_w)
-			var tz := int(rz_w)
-			var tm: Variant = isle_kernel.get("tile_map")
-			var nav_m: Variant = isle_kernel.get("tile_nav")
-			var walkable_ok: bool = (tm != null and bool(tm.call("in_bounds", tx, tz)) and (bool(nav_m.call("is_walkable", tx, tz)) if nav_m != null else bool(tm.call("get_walkable_land", tx, tz))))
-			if walkable_ok:
-				var in_cab_w: bool = (aut != null and aut.has_method("is_partner_in_cabin") and bool(aut.call("is_partner_in_cabin", cid)))
-				var act := _find_actor(cid)
-				if act == null:
-					return {"ok": false, "reason": "resident_not_in_scene"}
-				if nav_m != null:
-					var start_c: Vector2i = tm.call("world_to_cell", act.position.x, act.position.z) as Vector2i
-					if in_cab_w:
-						var porch_c := IsleVillagerAutonomyScript.resolve_cabin_porch_cell(isle_kernel.get("villagers"), tm, nav_m, cid)
-						if porch_c.x >= 0:
-							start_c = porch_c
-					if bool(nav_m.call("is_walkable", start_c.x, start_c.y)):
-						var p_chk: Dictionary = nav_m.call("find_path_cells", start_c, Vector2i(tx, tz)) as Dictionary
-						if not bool(p_chk.get("ok", false)):
-							return {"ok": false, "reason": "unreachable", "cell": [tx, tz]}
-				if in_cab_w:
-					aut.call("emerge_partner_from_cabin", cid, isle_kernel.get("world_props"), 45.0)
-				var wp: Vector3 = tm.call("cell_center_world", tx, tz) as Vector3
-				act.current_anchor_pos = wp
-				act.position = wp
-				return {"ok": true, "cell": [tx, tz]}
-			return {"ok": false, "reason": "invalid_target_cell"}
+			var tx := -1
+			var tz := -1
+			if rx_w != null or rz_w != null:
+				if not _is_int_like(rx_w) or not _is_int_like(rz_w):
+					return {"ok": false, "reason": "invalid_target_cell"}
+				tx = int(rx_w)
+				tz = int(rz_w)
+			else:
+				# Semantic targets (destination / pid / ...) resolve through the shared navigation helper.
+				var target_w := Navigation.destination(isle_kernel, args, _parse_optional_cell_coords(args, tm), cid)
+				if not bool(target_w.get("ok", false)):
+					return {"ok": false, "reason": "invalid_target_cell"}
+				var tc_w: Vector2i = target_w.get("cell", Vector2i(-1, -1)) as Vector2i
+				tx = tc_w.x
+				tz = tc_w.y
+			var walkable_ok: bool = (bool(tm.call("in_bounds", tx, tz)) and (bool(nav_m.call("is_walkable", tx, tz)) if nav_m != null else bool(tm.call("get_walkable_land", tx, tz))))
+			if not walkable_ok:
+				return {"ok": false, "reason": "invalid_target_cell", "cell": [tx, tz]}
+			var on_tour_w := isle_kernel.get("mystery_tour") != null and bool(isle_kernel.mystery_tour.is_active)
+			var in_cab_w: bool = (not on_tour_w) and (aut != null and aut.has_method("is_partner_in_cabin") and bool(aut.call("is_partner_in_cabin", cid)))
+			var in_home_visit_w: bool = (not on_tour_w) and (aut != null and aut.has_method("is_partner_visiting_home") and bool(aut.call("is_partner_visiting_home", cid)))
+			var act := _find_actor(cid)
+			if act == null:
+				return {"ok": false, "reason": "resident_not_in_scene"}
+			var start_c: Vector2i = Navigation._resident_here_cell(isle_kernel, cid)
+			if nav_m != null:
+				if bool(nav_m.call("is_walkable", start_c.x, start_c.y)):
+					var p_chk: Dictionary = nav_m.call("find_path_cells", start_c, Vector2i(tx, tz)) as Dictionary
+					if not bool(p_chk.get("ok", false)):
+						return {"ok": false, "reason": "unreachable", "cell": [tx, tz]}
+			# Unified frame-by-frame A* pathing: NO same-frame teleport.
+			var wp: Vector3 = tm.call("cell_center_world", tx, tz) as Vector3
+			var start_w: Vector3 = (tm.call("cell_center_world", start_c.x, start_c.y) as Vector3) if (in_cab_w or in_home_visit_w) else act.current_anchor_pos
+			var run_fast_w := Vector2(wp.x - start_w.x, wp.z - start_w.z).length() >= 9.0
+			var walk_r: Dictionary = isle_kernel.command_resident_walk(cid, wp, run_fast_w, "agent")
+			if not bool(walk_r.get("ok", false)):
+				return {"ok": false, "reason": String(walk_r.get("reason", "unreachable")), "cell": [tx, tz]}
+			return {"ok": true, "cell": [tx, tz], "destination_cell": [tx, tz], "state": String(walk_r.get("state", "running")), "execution_id": int(walk_r.get("execution_id", 0))}
 		"fish":
 			var vil_f: Variant = isle_kernel.get("villagers")
 			var sess_f: Variant = isle_kernel.get("session")
@@ -1903,9 +2020,7 @@ func _execute_resident_verb(bound_cid: String, verb: String, args: Dictionary) -
 			if vil_t == null or tm_t == null or sess_t == null or not (vil_t.get("roster") as Dictionary).has(cid):
 				return {"ok": false, "reason": "not_resident"}
 			var act_t := _find_actor(cid)
-			var my_cell_t := Vector2i(56, 48)
-			if act_t != null:
-				my_cell_t = tm_t.call("world_to_cell", act_t.position.x, act_t.position.z) as Vector2i
+			var my_cell_t := Navigation._resident_here_cell(isle_kernel, cid) if cid == "starter_uchi" else (tm_t.call("world_to_cell", act_t.position.x, act_t.position.z) as Vector2i if act_t != null else Vector2i(56, 48))
 			var target_tpid := ""
 			var pls_t: Dictionary = tm_t.get("placements") as Dictionary
 			if String(coord_t.get("mode", "auto")) == "explicit":

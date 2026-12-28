@@ -21,6 +21,10 @@
 - [MaiBot 1.x 伴随插件说明](../tools/maibot_plugin/maivalley_companion/README.md) — 通过只读观察与受控短租约将 MaiBot 接入岛上实况与行动。
 - [脚步与划水录音说明](../godot/assets/footsteps/README.md) — 15 个 CC0 1.0 WAV 银行（13 材质 + 水膜/拂叶）的切片规范与 27 份 Freesound 来源。
 
+## 改造提案
+
+- [多角色与独立操控](plans/multi-resident.md) — 从现有双人存档出发，分步支持玩家切换、多个 Agent 同时行动、自由合住和独立结算。附代码入口和验收场景。
+
 ## 二、历史归档（`valley/docs/archive/`）
 
 - [acnh_master_design.md](archive/acnh_master_design.md) — M0–M9 总体架构、D1–D13 决策与演进接缝。

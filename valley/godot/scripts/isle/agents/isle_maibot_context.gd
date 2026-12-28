@@ -120,7 +120,12 @@ static func _describe_location(k: Node, cid: String) -> String:
 				return "%s·水岸沙滩" % island_nm
 		return "%s·户外" % island_nm
 	# Partner starter_uchi
+	var tour_p: Variant = k.get("mystery_tour")
+	if tour_p != null and bool(tour_p.get("is_active")):
+		return "素材离岛"
 	var aut: Variant = k.get("autonomy")
+	if aut != null and aut.has_method("is_partner_visiting_home") and bool(aut.call("is_partner_visiting_home", cid)):
+		return "%s·家中（主屋）" % island_nm
 	if aut != null and aut.has_method("is_partner_in_cabin") and bool(aut.call("is_partner_in_cabin", cid)):
 		var pr := String(aut.call("get_partner_cabin_room", cid)) if aut.has_method("get_partner_cabin_room") else "main"
 		return "%s·搭档小屋（%s）" % [island_nm, String(IsleCabinScript.TITLES.get(pr, "前厅"))]

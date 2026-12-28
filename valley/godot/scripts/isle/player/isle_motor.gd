@@ -420,9 +420,102 @@ func _accept_solid_move(w3d: World3D, cur_solid_ok: bool, cur_clear_r: float, ou
 	return _clear_solid_radius(w3d, out_p) > cur_clear_r + 0.01
 
 
+func _is_center_walkable_from(tile_map: IsleTileMapScript, from_cell: Vector2i, wx: float, wz: float) -> bool:
+	var min_x := IsleTileMapScript.ORIGIN_X + 0.4
+	var max_x := IsleTileMapScript.ORIGIN_X + float(IsleTileMapScript.WIDTH) * IsleTileMapScript.TILE_SIZE_M - 0.4
+	var min_z := IsleTileMapScript.ORIGIN_Z + 0.4
+	var max_z := IsleTileMapScript.ORIGIN_Z + float(IsleTileMapScript.HEIGHT) * IsleTileMapScript.TILE_SIZE_M - 0.4
+	if wx < min_x or wx > max_x or wz < min_z or wz > max_z:
+		return false
+	var c := IsleTileMapScript.world_to_cell(wx, wz)
+	if not tile_map.get_walkable_land(c.x, c.y):
+		return false
+	if c == from_cell:
+		return true
+	var step_v := c - from_cell
+	if absi(step_v.x) > 1 or absi(step_v.y) > 1:
+		return false
+	if step_v.x == 0 or step_v.y == 0:
+		return not String(IsleTileNavScript.can_step_between_cells(tile_map, from_cell, c, false)).is_empty()
+	var mid_x := Vector2i(c.x, from_cell.y)
+	var mid_z := Vector2i(from_cell.x, c.y)
+	var ok_a := tile_map.get_walkable_land(mid_x.x, mid_x.y) and not String(IsleTileNavScript.can_step_between_cells(tile_map, from_cell, mid_x, false)).is_empty() and not String(IsleTileNavScript.can_step_between_cells(tile_map, mid_x, c, false)).is_empty()
+	var ok_b := tile_map.get_walkable_land(mid_z.x, mid_z.y) and not String(IsleTileNavScript.can_step_between_cells(tile_map, from_cell, mid_z, false)).is_empty() and not String(IsleTileNavScript.can_step_between_cells(tile_map, mid_z, c, false)).is_empty()
+	## R5-03: diagonal margin-recovery must NEVER cut across ANY blocked orthogonal corner (river,
+	## 2-tier cliff, ramp cheek wall, or runtime unwalkable cell): require BOTH intermediates valid!
+	return ok_a and ok_b
+
+
+func _outdoor_tile_margin_escape(tile_map: IsleTileMapScript, cell: Vector2i, wx: float, wz: float) -> Dictionary:
+	## Continuous distance from `(wx, wz)` to the nearest non-step-walkable cardinal neighbor
+	## boundary of `cell`, plus the unit outward escape vector away from any breached `ACTOR_RADIUS_M` margin.
+	var x0 := IsleTileMapScript.ORIGIN_X + float(cell.x) * IsleTileMapScript.TILE_SIZE_M
+	var x1 := x0 + IsleTileMapScript.TILE_SIZE_M
+	var z0 := IsleTileMapScript.ORIGIN_Z + float(cell.y) * IsleTileMapScript.TILE_SIZE_M
+	var z1 := z0 + IsleTileMapScript.TILE_SIZE_M
+	var min_clear := ACTOR_RADIUS_M + 1.0
+	var esc := Vector2.ZERO
+	var dirs: Array[Vector2i] = [Vector2i(-1, 0), Vector2i(1, 0), Vector2i(0, -1), Vector2i(0, 1)]
+	for d in dirs:
+		var nb := cell + d
+		var nb_ok := tile_map.in_bounds(nb.x, nb.y) and tile_map.get_walkable_land(nb.x, nb.y) and not String(IsleTileNavScript.can_step_between_cells(tile_map, cell, nb, false)).is_empty()
+		if nb_ok:
+			continue
+		var dist_e := ACTOR_RADIUS_M + 1.0
+		if d.x == -1:
+			dist_e = wx - x0
+		elif d.x == 1:
+			dist_e = x1 - wx
+		elif d.y == -1:
+			dist_e = wz - z0
+		else:
+			dist_e = z1 - wz
+		min_clear = minf(min_clear, dist_e)
+		if dist_e < ACTOR_RADIUS_M:
+			esc -= Vector2(float(d.x), float(d.y)) * (ACTOR_RADIUS_M - dist_e)
+	var esc_dir := esc.normalized() if esc.length_squared() > 0.00001 else Vector2.ZERO
+	return {"min_clear": min_clear, "escape_dir": esc_dir}
+
+
+func _accept_tile_move(
+	tile_map: IsleTileMapScript,
+	from_cell: Vector2i,
+	cur_tile_ok: bool,
+	cur_min_clear: float,
+	cur_escape_dir: Vector2,
+	cand_xz: Vector2,
+	tx: float,
+	tz: float
+) -> bool:
+	if _is_point_walkable_from(tile_map, from_cell, tx, tz):
+		return true
+	if cur_tile_ok:
+		return false
+	# Margin recovery (e.g., dismounting an outdoor bench whose stand_front_pos sits < ACTOR_RADIUS_M
+	# from the bench cell): keep the center strictly on walkable land and ONLY allow steps that
+	# move strictly out of the breached margin (never deeper toward the blocked tile!).
+	if not _is_center_walkable_from(tile_map, from_cell, tx, tz):
+		return false
+	var cand_cell := IsleTileMapScript.world_to_cell(tx, tz)
+	var ci := _outdoor_tile_margin_escape(tile_map, cand_cell, tx, tz)
+	var cand_clear := float(ci["min_clear"])
+	if cand_clear > cur_min_clear + 0.0005:
+		return true
+	if cur_escape_dir.length_squared() > 0.0001 and cand_xz.dot(cur_escape_dir) > 0.0005 and cand_clear >= cur_min_clear - 0.0005:
+		return true
+	return false
+
+
 func _resolve_tile_safe_move(actor: ValleyResidentActor, tile_map: IsleTileMapScript, cur_pos: Vector3, step_xz: Vector2, other_actors: Array = []) -> Vector3:
 	# Fast-path direct move before allocating slide/overhang fallback candidates!
 	var cur_cell := IsleTileMapScript.world_to_cell(cur_pos.x, cur_pos.z)
+	var cur_tile_ok := _is_point_walkable_from(tile_map, cur_cell, cur_pos.x, cur_pos.z)
+	var cur_min_clear := ACTOR_RADIUS_M
+	var cur_escape_dir := Vector2.ZERO
+	if not cur_tile_ok:
+		var tinfo := _outdoor_tile_margin_escape(tile_map, cur_cell, cur_pos.x, cur_pos.z)
+		cur_min_clear = float(tinfo["min_clear"])
+		cur_escape_dir = tinfo["escape_dir"] as Vector2
 	var w3d := actor.get_world_3d() if actor.is_inside_tree() else null
 	var cur_solid_ok := _is_solid_clear_at(w3d, cur_pos, ACTOR_RADIUS_M)
 	var cur_clear_r := ACTOR_RADIUS_M if cur_solid_ok else _clear_solid_radius(w3d, cur_pos)
@@ -442,7 +535,7 @@ func _resolve_tile_safe_move(actor: ValleyResidentActor, tile_map: IsleTileMapSc
 	var blk: ValleyResidentActor = null
 	if not other_actors.is_empty():
 		blk = find_blocking_actor(actor, cur_pos, full_p, other_actors, ACTOR_SEP_OUTDOOR_M, ACTOR_SEP_OUTDOOR_SEATED_M)
-	if blk == null and _is_point_walkable_from(tile_map, cur_cell, full_x, full_z):
+	if blk == null and _accept_tile_move(tile_map, cur_cell, cur_tile_ok, cur_min_clear, cur_escape_dir, step_xz, full_x, full_z):
 		if _accept_solid_move(w3d, cur_solid_ok, cur_clear_r, out_normal_xz, step_xz, full_p):
 			return full_p
 
@@ -457,6 +550,12 @@ func _resolve_tile_safe_move(actor: ValleyResidentActor, tile_map: IsleTileMapSc
 	cands.append(step_xz.rotated(-0.58) * 0.90)
 	cands.append(step_xz.rotated(1.08) * 0.78)
 	cands.append(step_xz.rotated(-1.08) * 0.78)
+	if not cur_tile_ok and cur_escape_dir.length_squared() > 0.0001:
+		var slen := maxf(step_xz.length(), 0.08)
+		var glide := (step_xz.normalized() * 0.55 + cur_escape_dir * 0.85)
+		if glide.length_squared() > 0.001:
+			cands.append(glide.normalized() * slen)
+		cands.append(cur_escape_dir * minf(slen, 0.24))
 	if not cur_solid_ok and out_normal_xz.length_squared() > 0.0001:
 		cands.append(out_normal_xz * minf(maxf(step_xz.length(), 0.08), 0.24))
 	for cand_xz: Vector2 in cands:
@@ -464,7 +563,7 @@ func _resolve_tile_safe_move(actor: ValleyResidentActor, tile_map: IsleTileMapSc
 			continue
 		var test_x: float = cur_pos.x + cand_xz.x
 		var test_z: float = cur_pos.z + cand_xz.y
-		if not _is_point_walkable_from(tile_map, cur_cell, test_x, test_z):
+		if not _accept_tile_move(tile_map, cur_cell, cur_tile_ok, cur_min_clear, cur_escape_dir, cand_xz, test_x, test_z):
 			continue
 		var target_y: float = tile_map.world_surface_y(test_x, test_z)
 		var out_p := Vector3(test_x, target_y, test_z)

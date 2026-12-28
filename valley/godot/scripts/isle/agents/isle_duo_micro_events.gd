@@ -275,7 +275,7 @@ static func find_prioritized_showcase_target(k: Node) -> Dictionary:
 	var best_ks := {}
 	var best_ugc := {}
 	var stg_f: Variant = k.get("_interior_stage")
-	if stg_f != null and bool(stg_f.get("is_active")) and String(stg_f.get("site_id", "")) == "home:player":
+	if stg_f != null and bool(stg_f.get("is_active")) and String(stg_f.get("site_id")) == "home:player":
 		for it_v in (stg_f.call("get_room_items") as Array):
 			if not (it_v is Dictionary):
 				continue

@@ -130,6 +130,8 @@ static func enter(k: Node) -> void:
 		k._sync_player_handheld_prop()
 		if k.has_method("_sync_cabin_indoor_partner"):
 			k.call("_sync_cabin_indoor_partner")
+		if k.has_method("_sync_resident_bindings_after_actor_change"):
+			k.call("_sync_resident_bindings_after_actor_change", true)
 		if k.ui_root != null:
 			k.ui_root.pulse_room_reveal()
 
@@ -319,6 +321,11 @@ static func open_cabinet(k: Node, department: String) -> void:
 		anchor_ui,
 		wallet_total,
 		func(entry: Dictionary) -> void:
+			## R3-06: a direct shelf purchase is a HERO-PERSONAL player UI mutation (it spends
+			## Clover's wallet / pockets). Agent gateway calls and already-started world arrival
+			## settlements are NOT gated here - only the player UI entry point is.
+			if not _hero_control_ok(k):
+				return
 			if not bool(entry.get("sold", false)):
 				trade(k, entry)
 	)
@@ -388,14 +395,30 @@ static func _counter_data(k: Node) -> Dictionary:
 	}
 
 
+static func _hero_control_ok(k: Node) -> bool:
+	## R2-F: the direct CABIN UI callbacks are HERO-PERSONAL player mutations. Agent gateway
+	## calls and already-started world arrival settlements are NOT blocked here - only the
+	## player UI entry points are gated.
+	if k == null:
+		return false
+	if k.has_method("_require_hero_control"):
+		return bool(k.call("_require_hero_control"))
+	var ctl: Variant = k.get("controlled_cid")
+	return ctl == null or String(ctl) == "clover"
+
+
 static func _counter_callbacks(k: Node) -> Dictionary:
 	var visiting := k.has_method("is_visiting_home") and bool(k.is_visiting_home())
 	var cbs := {
 		"on_sell": func(entries_arr: Array) -> void:
+			if not _hero_control_ok(k):
+				return
 			sell_batch(k, entries_arr),
 	}
 	if not visiting:
 		cbs["on_catalog_buy"] = func(entry: Dictionary) -> void:
+			if not _hero_control_ok(k):
+				return
 			trade(k, entry)
 	return cbs
 
@@ -497,11 +520,20 @@ static func confirm(k: Node, entry: Dictionary) -> void:
 	]}], func(cid: String) -> void:
 		if cid != "yes":
 			return
+		## R2-F: re-check hero authority at the moment the confirmation is accepted.
+		if not _hero_control_ok(k):
+			return
 		trade(k, entry)
 	)
 
 
-static func trade(k: Node, entry: Dictionary) -> void:
+static func trade(k: Node, entry: Dictionary, p_allow_settlement: bool = false) -> void:
+	## R3-06: the MUTATION SITE of a cabin shelf / counter purchase spends CLOVER'S wallet and
+	## pockets. Every direct player UI callback is gated here; only an ALREADY-STARTED world
+	## arrival settlement (the kernel's `cabin_buy` arrival, `p_allow_settlement == true`) and the
+	## Agent gateway are exempt.
+	if not p_allow_settlement and not _hero_control_ok(k):
+		return
 	var selling := entry.has("slot")
 	var order: bool = not selling and entry.get("uid", "") == ""
 	var disp_wp := Vector3.ZERO

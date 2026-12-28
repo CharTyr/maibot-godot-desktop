@@ -236,9 +236,13 @@ func _run() -> void:
 	k.hero_life.tick(k, k.hero_life.routine.quiet + 1)
 	check(k.hero_life.walking, "next opportunity after quiet time")
 	var hero := login("clover", 1)
-	check(not k.hero_life.walking and not k.player_controller.is_moving(), "agent interrupts local walk")
+	## A lease only changes who may issue SUBSEQUENT commands: an in-flight local route keeps
+	## walking (no interrupted route, no orphaned pending action, no stuck busy state).
+	check(k.hero_life.walking and k.player_controller.is_moving(), "agent lease preserves the in-flight local walk")
 	k.hero_life.tick(k, 46.0)
-	check(not k.hero_life.walking and k.wallet.pocket_bells == 0, "no double control")
+	check(k.hero_life.walking and k.player_controller.is_moving() and k.wallet.pocket_bells == 0, "no double control while the lease is held")
+	k.hero_life.interrupt(k)
+	check(not k.hero_life.walking and not k.player_controller.is_moving() and not k.player_controller.is_busy_with_action(), "explicit interrupt stops the local walk without an orphan pending action")
 	var gw := k.resident_gateway
 	var obs = gw._handle_observe("clover")
 	check(not obs.isle.moving and obs.isle.cell == [k.get_player_cell().x, k.get_player_cell().y], "agent can verify arrival")
@@ -556,6 +560,34 @@ func _run() -> void:
 	check(reloaded.rooms == current_rooms and reloaded.inbound.has(sale_id) and reloaded.boat_free() == shipping - 1, "same-day handoff orders missing unit without rerolling")
 	await _check_watering()
 	_check_step1_pipelines()
+	## R2-N: an unplanned micro-excursion that is ALREADY UNDER WAY keeps its execution intent when
+	## an Agent lease arrives mid-walk: it drains to natural completion (arriving as
+	## `micro_stroll`) and the loser of the handoff never starts a NEW autonomous walk afterwards.
+	if k.is_interior_active():
+		k.hero_life.interrupt(k)
+		k.exit_interior()
+	k._stand_up_if_seated(true)
+	k.player_controller.cancel_click_walk(true)
+	k.resident_gateway.revoke_resident("clover")
+	k.resident_gateway.revoke_resident("starter_uchi")
+	k.hero_life.interrupt(k)
+	var micro_started := k.hero_life.try_start_outdoor_micro_excursion(k)
+	check(micro_started and k.hero_life.walking and k.player_controller.is_moving(), "an unplanned micro-excursion starts locally", k.hero_life.activity)
+	if micro_started:
+		var hero_r2n := login("clover", 9)
+		check(k.autonomy.get_owner("clover") == "agent", "agent owns clover during the preserved micro-excursion")
+		check(k.hero_life.walking and k.player_controller.is_moving(), "agent lease preserves the in-flight micro-excursion walk")
+		var r2n_drain := 0
+		while k.player_controller.is_moving() and r2n_drain < 6000:
+			k.player_controller._process(1.0 / 60.0)
+			r2n_drain += 1
+		check(not k.player_controller.is_moving(), "preserved micro-excursion drains to natural completion under an Agent lease", r2n_drain)
+		check(k.hero_life.activity == "micro_stroll", "micro-excursion arrival is preserved across the Agent lease", k.hero_life.activity)
+		check(not k.hero_life.walking, "a preserved micro-excursion does not restart under an Agent lease")
+		k.hero_life.tick(k, 255.0)
+		check(not k.hero_life.walking and not k.player_controller.is_moving(), "no new autonomous walk starts while the Agent lease is held")
+		k.hero_life.interrupt(k)
+		check(not k.player_controller.is_busy_with_action(), "no orphaned pending action after the preserved arrival")
 	k.queue_free()
 	await process_frame
 	print("[SUMMARY] household passed=%d failed=%d" % [passed, failed])

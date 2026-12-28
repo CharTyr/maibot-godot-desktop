@@ -43,6 +43,8 @@ var plan := {}
 var outcomes := []
 var pending := {}
 var travel_phase := "walking"
+var _active_local_excursion := false
+var _active_local_rest := false
 # Pure-runtime Nintendo micro-theatre state (never serialized, never consumes routine.rng!)
 var micro_prop := ""
 var _micro_rng: RandomNumberGenerator = null
@@ -128,13 +130,15 @@ func _end_plan(state: String, reason := "") -> void:
 
 
 func _continuing(k: Node) -> bool:
-	return not plan.is_empty() or local(k)
+	return not plan.is_empty() or _active_local_excursion or _active_local_rest or local(k)
 
 
 func direct(k: Node, verb: String, args: Dictionary) -> Dictionary:
 	if not k.villagers.manager_only or k.session.read_only or k.session.commit_unknown_locked:
 		return {"ok": false, "reason": "unavailable"}
-	if blocked(k) or (k.fishing.cast_state != "idle" and not (angling and verb == "cancel_activity")) or k.villagers.life.mode != "awake" or (k.player_controller.is_moving() and not walking):
+	var is_cancel_or_finish := verb in ["cancel_activity", "finish_activity"]
+	var ui_blk := interrupts(k) if is_cancel_or_finish else blocked(k)
+	if ui_blk or (k.fishing.cast_state != "idle" and not (angling and verb == "cancel_activity")) or k.villagers.life.mode != "awake" or (k.player_controller.is_moving() and not walking):
 		return {"ok": false, "reason": "player_priority_active"}
 	if args.get("action_id", "") != plan.get("action_id", ""):
 		return {"ok": false, "reason": "activity_changed", "current": status().current}
@@ -198,6 +202,8 @@ func local(k: Node) -> bool:
 
 func interrupt(k: Node, player := false) -> void:
 	_end_plan("interrupted")
+	_active_local_excursion = false
+	_active_local_rest = false
 	_clear_micro_runtime(k)
 	if not activity.is_empty() or not book_source.is_empty():
 		_finish_activity(k, true)
@@ -227,6 +233,14 @@ func blocked(k: Node, waking := false) -> bool:
 	var ui_blk: bool = k.ui_root == null or (bool(k.ui_root.call("is_autonomy_blocked")) if k.ui_root.has_method("is_autonomy_blocked") else bool(k.ui_root.is_input_blocked()))
 	var on_harbor: bool = k.has_method("is_on_harbor") and bool(k.call("is_on_harbor"))
 	return k.onboarding.phase != "active" or ui_blk \
+		or k.mystery_tour.is_active or on_harbor or k.swim_state.is_in_water() or k.terraforming.helmet_on \
+		or (not waking and k.player_actor.is_seated_or_seating() and activity not in ["read", "sit", "stroll", "vignette", "micro_stroll"]) or player_hold > 0.0
+
+
+func interrupts(k: Node, waking := false) -> bool:
+	var ui_intr: bool = k.ui_root == null or (bool(k.ui_root.call("is_autonomy_interrupting")) if k.ui_root.has_method("is_autonomy_interrupting") else (bool(k.ui_root.call("is_autonomy_blocked")) if k.ui_root.has_method("is_autonomy_blocked") else bool(k.ui_root.is_input_blocked())))
+	var on_harbor: bool = k.has_method("is_on_harbor") and bool(k.call("is_on_harbor"))
+	return k.onboarding.phase != "active" or ui_intr \
 		or k.mystery_tour.is_active or on_harbor or k.swim_state.is_in_water() or k.terraforming.helmet_on \
 		or (not waking and k.player_actor.is_seated_or_seating() and activity not in ["read", "sit", "stroll", "vignette", "micro_stroll"]) or player_hold > 0.0
 
@@ -355,14 +369,15 @@ func tick(k: Node, delta: float) -> void:
 	if not pending.is_empty():
 		var option := pending
 		pending = {}
-		if blocked(k) or not _launch(k, option):
+		var pend_blk := interrupts(k) if not plan.is_empty() else blocked(k)
+		if pend_blk or not _launch(k, option):
 			_end_plan("failed")
 		return
 	if angling:
 		_tick_cast(k, delta)
 		return
 	if not activity.is_empty():
-		if not _continuing(k) or blocked(k) or k.player_controller.is_moving():
+		if not _continuing(k) or interrupts(k) or k.player_controller.is_moving():
 			interrupt(k)
 			return
 		# Short, unscheduled pauses are still free time. Finish the gesture before deciding.
@@ -393,15 +408,27 @@ func tick(k: Node, delta: float) -> void:
 			k.exit_interior()
 			in_act_t = false
 	if walking_to_bed or indoors:
-		if blocked(k) or not _continuing(k) or not in_act_t or not k.player_controller.is_moving():
+		if interrupts(k) or not _continuing(k) or not in_act_t or not k.player_controller.is_moving():
 			interrupt(k)
 		return
 	# An idle resident left at home or in the shop can still eat and rest.
 	var inside: bool = in_act_t and stg_t.site_id in ["home:player", Cabin.SITE]
-	if busy(k, inside):
+	var intr_now: bool = interrupts(k) or (not inside and k.is_interior_active()) or k.fishing.cast_state != "idle" or k.villagers.life.mode != "awake"
+	if intr_now:
 		if walking:
 			interrupt(k)
 		idle = 0.0
+		return
+	if busy(k, inside):
+		# Pure observation modals (NookPhone, Partner Panel, Daily Book) pause starting NEW
+		# autonomous work without interrupting an already-started Agent or local walk.
+		if walking and k.player_controller.is_moving():
+			if plan.get("destination") == "manager" and Living.can_talk(k):
+				k.player_controller.cancel_click_walk()
+				_finish_approach(k)
+				return
+			if not plan.is_empty():
+				idle = 0.0
 		return
 	if k.player_controller.is_moving():
 		if walking and plan.get("destination") == "manager" and Living.can_talk(k):
@@ -419,6 +446,7 @@ func tick(k: Node, delta: float) -> void:
 			_finish_approach(k)
 			return
 		_end_plan("failed", "path_stopped")
+		_active_local_excursion = false
 	walking = false
 	if not local(k):
 		idle = 0.0
@@ -508,10 +536,17 @@ func advance(k: Node) -> void:
 func _walk(k: Node, stand: Vector3, face: Vector3, action: Dictionary) -> bool:
 	action.kind = "local_work"
 	action.generation = generation
+	var started_local_exc: bool = local(k) and plan.is_empty() and (action.has("micro_excursion") or action.has("spot_vignette") or action.has("pause") or action.has("bench_seat"))
+	var is_rest_step: bool = plan.is_empty() and (action.has("rest") or action.has("bedroom") or action.has("bed"))
+	var keep_local_rest: bool = is_rest_step and (local(k) or _active_local_rest)
 	walking = true
+	_active_local_excursion = started_local_exc
+	_active_local_rest = keep_local_rest
 	if k.player_controller.walk_and_interact(stand, face, action):
 		return true
 	walking = false
+	_active_local_excursion = false
+	_active_local_rest = false
 	return false
 
 
@@ -537,7 +572,7 @@ func walk_to(k: Node, target: Dictionary) -> Dictionary:
 	generation += 1
 	travel_phase = "walking"
 	plan = {"kind": "walk", "state": "running", "action_id": id, "destination_cell": [cell.x, cell.y]}
-	if target.has("face"):
+	if target.has("face") and not bool(target.get("manager_in_cabin", false)):
 		plan.destination = "manager"
 	if target.has("water"):
 		plan.water = target.water
@@ -905,6 +940,8 @@ func _finish_activity(k: Node, interrupted := false) -> void:
 	var return_book: bool = not interrupted and activity == "read" and not book_source.is_empty() and k._indoor_seated
 	activity = ""
 	remaining = 0
+	_active_local_excursion = false
+	_active_local_rest = false
 	if interrupted or was_auto_visit or finished_kind not in ["micro_stroll", "vignette"]:
 		idle = 0.0
 	micro_prop = ""
@@ -946,7 +983,7 @@ func _go_home(k: Node, mode: String) -> void:
 func on_rest_path_blocked(k: Node, action: Dictionary) -> void:
 	if not walking or action.get("generation") != generation or not plan.is_empty():
 		return
-	if not local(k) or busy(k, true) or k.player_controller.is_moving() or k.session.read_only or k.session.commit_unknown_locked:
+	if not _continuing(k) or interrupts(k) or k.player_controller.is_moving() or k.session.read_only or k.session.commit_unknown_locked:
 		return
 	# The dock's solid props can block a direct return from a fishing spot.
 	# Try its boarding aisle once, then use the usual unreachable-home fallback.
@@ -959,6 +996,7 @@ func on_rest_path_blocked(k: Node, action: Dictionary) -> void:
 					return
 	walking = false
 	walking_to_bed = false
+	_active_local_rest = false
 	idle = 0.0
 	request_rest(k, action.rest, true)
 
@@ -997,6 +1035,7 @@ func _find_bed(k: Node, mode: String) -> void:
 			if _walk(k, stage.walk.clamp_to_nearest_walkable(point), point, {"bedroom": link.target_room, "entry": link.entry, "rest": mode}):
 				return
 	walking_to_bed = false
+	_active_local_rest = false
 	request_rest(k, mode, true)
 
 
@@ -1154,11 +1193,13 @@ func arrive(k: Node, action: Dictionary) -> void:
 				_finish_approach(k)
 				return
 			var retries: int = action.get("retarget", 0)
-			if retries < 2:
+			if retries < 8:
 				var target := Navigation.destination(k, {"destination":"manager"}, {"ok":true, "mode":"none"})
 				if target.ok:
 					var cell: Vector2i = target.cell
 					plan.destination_cell = [cell.x, cell.y]
+					if bool(target.get("manager_in_cabin", false)):
+						plan.erase("destination")
 					var stand: Vector3 = k.tile_map.cell_center_world(cell.x, cell.y)
 					if _walk(k, stand, stand, {"destination":cell, "retarget":retries + 1}):
 						return
@@ -1173,52 +1214,60 @@ func arrive(k: Node, action: Dictionary) -> void:
 		return
 	if action.has("depart"):
 		indoors = false
-		if blocked(k) or k.interior_stage.site_id != action.site or k.interior_stage.room_id != "main" or not k.exit_interior().ok:
+		if interrupts(k) or k.interior_stage.site_id != action.site or k.interior_stage.room_id != "main" or not k.exit_interior().ok:
 			_end_plan("failed", "exit_blocked")
 		elif not _launch(k, action.depart):
 			_end_plan("failed", "unreachable")
 		return
 	if action.has("browse"):
 		indoors = false
-		if not blocked(k) and k.interior_stage.site_id == action.site and k.switch_interior_room(action.room, action.entry).ok:
+		if not interrupts(k) and k.interior_stage.site_id == action.site and k.switch_interior_room(action.room, action.entry).ok:
 			_browse(k, action.browse)
 		else:
 			_end_plan("failed", "door_blocked")
 			leave_home = true
 		return
 	if action.has("micro_excursion"):
-		if local(k) and not blocked(k) and not k.is_interior_active():
+		if (_active_local_excursion or local(k)) and not interrupts(k) and not k.is_interior_active():
 			_begin_outdoor_micro_excursion_at(k, action.micro_excursion as Dictionary)
 		else:
 			_finish_activity(k, true)
 		return
 	if action.has("spot_vignette"):
 		indoors = false
-		if _continuing(k) and not blocked(k) and k.is_interior_active() and k.interior_stage.site_id == "home:player":
+		if _continuing(k) and not interrupts(k) and k.is_interior_active() and k.interior_stage.site_id == "home:player":
 			_begin_spot_vignette_at(k, action.spot_vignette as Dictionary)
 		else:
 			_finish_activity(k, true)
 		return
 	if action.has("inside"):
 		indoors = false
-		if _continuing(k) and not blocked(k) and k.is_interior_active():
+		if _continuing(k) and not interrupts(k) and k.is_interior_active():
 			_at_furniture(k, action.inside)
 		else:
 			_finish_activity(k, true)
 		return
 	if action.has("bedroom") or action.has("bed"):
 		walking_to_bed = false
-		if not blocked(k) and local(k) and k.is_interior_active() and k.interior_stage.site_id == "home:player":
+		if not interrupts(k) and _continuing(k) and k.is_interior_active() and k.interior_stage.site_id == "home:player":
 			if action.has("bedroom"):
 				if k.switch_interior_room(action.bedroom, action.entry).ok:
 					_find_bed(k, action.rest)
 				else:
+					_active_local_rest = false
 					leave_home = true
-			elif not request_rest(k, action.rest, true, action.bed).ok:
-				leave_home = true
+			else:
+				_active_local_rest = false
+				if not request_rest(k, action.rest, true, action.bed).ok:
+					leave_home = true
+		else:
+			_active_local_rest = false
 		return
-	if busy(k) or not _continuing(k):
+	var intr_fin: bool = interrupts(k) or k.is_interior_active() or k.fishing.cast_state != "idle" or k.villagers.life.mode != "awake"
+	if intr_fin or not _continuing(k):
 		_end_plan("interrupted")
+		_active_local_excursion = false
+		_active_local_rest = false
 		return
 	if action.has("visit"):
 		_enter(k, action.visit)
@@ -1233,21 +1282,22 @@ func arrive(k: Node, action: Dictionary) -> void:
 	if action.has("rest"):
 		if action.get("dock_step") == "aisle":
 			if not _visit_home(k, {"rest": action.rest, "dock_step": "return"}):
+				_active_local_rest = false
 				request_rest(k, action.rest, true)
 		elif k.enter_player_home().ok:
 			_find_bed(k, action.rest)
 		else:
+			_active_local_rest = false
 			request_rest(k, action.rest, true)
 		return
 	if action.has("pause"):
 		if action.has("stroll_context"):
 			_stroll_context = String(action["stroll_context"])
 			_stroll_focus = action.get("stroll_focus", Vector3.INF) as Vector3
-		if action.has("bench_seat") and local(k):
-			var bseat: Dictionary = action["bench_seat"] as Dictionary
-			var b_sock := String(bseat.get("socket_uid", ""))
-			if not b_sock.is_empty() and (k.autonomy == null or not k.autonomy.is_socket_occupied(b_sock)):
-				k._take_seat(bseat, false)
+		if action.has("bench_seat") and (_active_local_excursion or local(k)):
+			var live_bseat: Dictionary = _resolve_live_hero_bench_seat(k, action, action["bench_seat"] as Dictionary)
+			if not live_bseat.is_empty():
+				k._take_seat(live_bseat, false)
 				var hr_b := int(k.clock.get_datetime().get("hour", 14))
 				micro_prop = "tea_cup" if (hr_b >= 16 or hr_b < 9) else "coffee_cup"
 		_pause(k, action.pause)
@@ -2689,12 +2739,57 @@ func _refresh_excursion_focus(k: Node) -> bool:
 		_:
 			if _watch_uid.is_empty():
 				return true
+			if _watch_uid in ["plaza_garden_bench", "plaza_bench"] and not k.tile_map.placements.has(_watch_uid):
+				if k.world_props == null or not k.world_props.has_method("get_plaza_bench_info"):
+					return false
+				var pb_f: Dictionary = k.world_props.call("get_plaza_bench_info") as Dictionary
+				if pb_f.is_empty():
+					return false
+				_stroll_focus = pb_f.get("world_pos", _stroll_focus) as Vector3
+				return k.player_actor.current_anchor_pos.distance_squared_to(_stroll_focus) <= max_distance * max_distance
 			var placement: Dictionary = k.tile_map.placements.get(_watch_uid, {})
 			if placement.is_empty():
 				return false
 			var cell := TileMapData.world_to_cell(_stroll_focus.x, _stroll_focus.z)
 			return Rect2i(placement.cx, placement.cz, placement.get("w", 1), placement.get("h", 1)).has_point(cell)
 	return k.player_actor.current_anchor_pos.distance_squared_to(_stroll_focus) <= max_distance * max_distance
+
+
+func _resolve_live_hero_bench_seat(k: Node, spec: Dictionary, orig_seat: Dictionary) -> Dictionary:
+	if k == null or k.player_actor == null or k.autonomy == null or orig_seat.is_empty():
+		return {}
+	var b_sock := String(spec.get("socket_uid", orig_seat.get("socket_uid", "")))
+	if b_sock.is_empty():
+		return {}
+	var pid := String(spec.get("pid", ""))
+	if pid.is_empty():
+		pid = b_sock.get_slice(":", 0)
+	var cat_ref: ValleyCatalog = k.world_props.catalog if (k.world_props != null) else null
+	var live_seat: Dictionary = {}
+	if k.tile_map != null and k.tile_map.placements.has(pid):
+		var bp: Dictionary = k.tile_map.placements[pid] as Dictionary
+		live_seat = k.autonomy.resolve_free_outdoor_seat(k.db, cat_ref, k.tile_map, bp, k.player_actor.current_anchor_pos, "clover")
+	elif pid in ["plaza_garden_bench", "plaza_bench"]:
+		if k.world_props == null or not k.world_props.has_method("get_plaza_bench_info"):
+			return {}
+		var pb: Dictionary = k.world_props.call("get_plaza_bench_info") as Dictionary
+		if pb.is_empty():
+			return {}
+		live_seat = k.autonomy.resolve_free_plaza_bench_seat(cat_ref, pb, k.player_actor.current_anchor_pos, "clover")
+	else:
+		return {}
+	if live_seat.is_empty():
+		return {}
+	var live_sock := String(live_seat.get("socket_uid", ""))
+	if live_sock.is_empty() or k.autonomy.is_socket_occupied(live_sock, "clover"):
+		return {}
+	var live_stand: Vector3 = live_seat.get("stand_front_pos", live_seat.get("anchor_pos", Vector3.ZERO)) as Vector3
+	var orig_stand: Vector3 = orig_seat.get("stand_front_pos", orig_seat.get("anchor_pos", live_stand)) as Vector3
+	var d_actor := Vector2(live_stand.x - k.player_actor.current_anchor_pos.x, live_stand.z - k.player_actor.current_anchor_pos.z).length()
+	var d_moved := Vector2(live_stand.x - orig_stand.x, live_stand.z - orig_stand.z).length()
+	if d_actor > 2.8 or d_moved > 1.5:
+		return {}
+	return live_seat
 
 
 func _begin_outdoor_micro_excursion_at(k: Node, spec: Dictionary) -> void:
@@ -2707,10 +2802,9 @@ func _begin_outdoor_micro_excursion_at(k: Node, spec: Dictionary) -> void:
 		_clear_micro_runtime(k)
 		return
 	micro_prop = ""
-	if spec.has("bench_seat") and local(k):
-		var bseat: Dictionary = spec["bench_seat"] as Dictionary
-		var b_sock := String(bseat.get("socket_uid", ""))
-		if b_sock.is_empty() or k.autonomy.is_socket_occupied(b_sock):
+	if spec.has("bench_seat") and (_active_local_excursion or local(k)):
+		var bseat: Dictionary = _resolve_live_hero_bench_seat(k, spec, spec["bench_seat"] as Dictionary)
+		if bseat.is_empty():
 			_clear_micro_runtime(k)
 			return
 		k._take_seat(bseat, false)

@@ -1509,8 +1509,30 @@ func _gui_input(event: InputEvent) -> void:
 				return
 
 
+func _hero_control_ok() -> bool:
+	## R2-F: renovation payments / materials / procurement / escrow are HERO-PERSONAL player UI
+	## mutations. The kernel ops themselves stay open for the Agent gateway; only this player UI
+	## entry point is gated.
+	if kernel == null or not is_instance_valid(kernel):
+		return false
+	if kernel.has_method("_require_hero_control"):
+		return bool(kernel.call("_require_hero_control"))
+	var ctl: Variant = kernel.get("controlled_cid")
+	return ctl == null or String(ctl) == "clover"
+
+
+const MUTATING_ACTIONS: Array[String] = [
+	"save_draft", "apply_cosmetic", "create_project", "draft_approve", "draft_review", "draft_delete",
+	"deposit_g", "deposit_g_all", "supply_mat", "procure_confirm", "retry_delivery", "cancel_project",
+	"start_construction", "pay_loan", "pay_loan_all", "upgrade_storage", "withdraw_escrow",
+]
+
+
 func _handle_button(action: String, payload: Variant) -> void:
 	if kernel == null or action == "noop":
+		return
+	if action in MUTATING_ACTIONS and not _hero_control_ok():
+		_set_banner("请先切回操控主角")
 		return
 	var home: Variant = kernel.home
 	var ren: Variant = home.renovation

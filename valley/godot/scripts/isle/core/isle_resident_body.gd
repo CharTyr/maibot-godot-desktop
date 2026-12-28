@@ -96,6 +96,21 @@ func change_rest(
 	return {"ok": true, "mode": mode}
 
 
+func _clear_non_hero_rest_visuals(k: Node, actor_cid: String) -> void:
+	if k == null or actor_cid.is_empty() or actor_cid == "clover":
+		return
+	if k.has_method("clear_resident_rest_visuals"):
+		k.call("clear_resident_rest_visuals", actor_cid)
+	elif k.has_method("get_resident_actor"):
+		var act_v: Variant = k.call("get_resident_actor", actor_cid)
+		if act_v != null and is_instance_valid(act_v):
+			if String(act_v.get("active_activity_posture")) == "napping" and act_v.has_method("clear_activity_posture"):
+				act_v.call("clear_activity_posture")
+			var bi_v: Variant = act_v.get("active_bubble_info")
+			if bi_v is Dictionary and String((bi_v as Dictionary).get("emote", "")) == "sleep" and act_v.has_method("clear_pixel_bubble"):
+				act_v.call("clear_pixel_bubble")
+
+
 func _advance_non_hero(k: Node, seconds: float, loading: bool, actor_cid: String) -> Dictionary:
 	## Advances and recovers a non-hero resident's physical body (e.g. Partner) smoothly with
 	## simulation time so effort(3) during pickups recovers naturally instead of draining to 0.
@@ -111,6 +126,7 @@ func _advance_non_hero(k: Node, seconds: float, loading: bool, actor_cid: String
 			sleep_at = 0
 			home_rest = false
 			bed = {}
+			_clear_non_hero_rest_visuals(k, actor_cid)
 		return {"ok": true, "mode": mode}
 	var dt := maxf(0.0, seconds)
 	if loading:
@@ -123,10 +139,13 @@ func _advance_non_hero(k: Node, seconds: float, loading: bool, actor_cid: String
 		return {"ok": true, "mode": mode}
 
 	var is_moving := false
+	var is_swimming := false
 	var in_cabin := false
 	var is_seated := false
 	var is_sleep_hour := false
 	if k != null:
+		if k.has_method("is_resident_swimming"):
+			is_swimming = bool(k.call("is_resident_swimming", actor_cid))
 		var pc: Variant = k.get("player_controller")
 		if pc != null and pc.has_method("is_resident_moving"):
 			is_moving = bool(pc.call("is_resident_moving", actor_cid))
@@ -150,11 +169,12 @@ func _advance_non_hero(k: Node, seconds: float, loading: bool, actor_cid: String
 			mode = "awake"
 			home_rest = false
 			bed = {}
+			_clear_non_hero_rest_visuals(k, actor_cid)
 	else:
 		if is_moving:
 			fullness = maxf(0.0, fullness - dt / 540.0)
 			energy = maxf(0.0, energy - dt / 480.0)
-			if energy <= TIRED:
+			if energy <= TIRED and not is_swimming:
 				mode = "rest"
 				home_rest = in_cabin
 				bed = {}

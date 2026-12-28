@@ -108,6 +108,7 @@ const COMPACT_NAME_OVERRIDES: Dictionary = {
 
 var db: IsleContentDBScript = null
 var pockets: IslePocketsScript = null
+var _default_pockets: IslePocketsScript = null
 var diy: IsleDiyScript = null
 var catalog: ValleyCatalog = null
 var thumb_baker: Variant = null
@@ -116,6 +117,11 @@ var ugc_registry_ref: Variant = null
 var designs_ref: Variant = null
 
 var is_open: bool = false
+var bound_cid: String = "clover"
+var bound_control_seq: int = -1
+var resident_name: String = ""
+var bound_home: Variant = null
+var _has_explicit_bound_home: bool = false
 var at_workbench: bool = true
 var station_mode: String = "workbench" # "workbench" | "stove" | "book"
 var _cat_filter: String = "all"
@@ -126,6 +132,8 @@ var _page: int = 0
 var _craft_anim_t: float = -1.0
 var _pending_craft_id: String = ""
 var _pending_craft_qty: int = 1
+var _pending_craft_cid: String = ""
+var _pending_craft_seq: int = -1
 
 var _panel_rect: Rect2 = Rect2()
 var _close_rect: Rect2 = Rect2()
@@ -243,6 +251,7 @@ func _on_resized() -> void:
 func setup(p_db: IsleContentDBScript, p_pockets: IslePocketsScript, p_diy: IsleDiyScript, p_baker: Variant = null, p_catalog: ValleyCatalog = null) -> void:
 	db = p_db
 	pockets = p_pockets
+	_default_pockets = p_pockets
 	_pockets_has_peek = -1
 	diy = p_diy
 	thumb_baker = p_baker
@@ -282,6 +291,43 @@ func _invalidate_recipe_cache() -> void:
 	_layout_dirty = true
 
 
+func _effective_home() -> Variant:
+	if _has_explicit_bound_home:
+		return bound_home
+	return diy.workbench_home if diy != null else null
+
+
+func open_modal_for(
+	cid: String,
+	p_pockets: IslePocketsScript,
+	p_name: String = "",
+	p_control_seq: int = -1,
+	p_home: Variant = null,
+	p_at_workbench: bool = true,
+	initial_tab: String = "",
+	p_station_mode: String = ""
+) -> void:
+	bound_cid = cid.strip_edges().to_lower() if not cid.strip_edges().is_empty() else "clover"
+	bound_control_seq = p_control_seq
+	_pending_craft_cid = ""
+	_pending_craft_seq = -1
+	resident_name = p_name.strip_edges()
+	bound_home = p_home
+	_has_explicit_bound_home = true
+	if p_pockets != null:
+		pockets = p_pockets
+		_pockets_has_peek = -1
+	open_modal(p_at_workbench, initial_tab, p_station_mode)
+
+
+func get_bound_context() -> Dictionary:
+	return {
+		"bound_cid": _pending_craft_cid if not _pending_craft_cid.is_empty() else bound_cid,
+		"bound_control_seq": _pending_craft_seq if _pending_craft_seq >= 0 else bound_control_seq,
+		"resident_name": resident_name,
+	}
+
+
 func _rebuild_recipe_cache() -> void:
 	_recipe_cache_dirty = false
 	_cached_filtered_recipes.clear()
@@ -301,8 +347,9 @@ func _rebuild_recipe_cache() -> void:
 					_cached_unlocked_counts[iid] = int(_cached_unlocked_counts.get(iid, 0)) + q
 	if db == null or diy == null:
 		return
+	var eff_home: Variant = _effective_home()
 	if station_mode != "stove":
-		diy.add_storage_counts(diy.workbench_home, _cached_unlocked_counts, _cached_pocket_counts)
+		diy.add_storage_counts(eff_home, _cached_unlocked_counts, _cached_pocket_counts)
 	var cur_st := "cooking" if station_mode == "stove" else "craft"
 	for rid in diy.learned_recipes:
 		var r := db.get_recipe(rid)
@@ -320,7 +367,7 @@ func _rebuild_recipe_cache() -> void:
 		var check_st := cur_st if at_workbench else rec_st
 		var ok_mk := false
 		if pockets != null:
-			ok_mk = bool(diy.can_craft_on(rid, pockets, check_st, 1, {}, {}, diy.workbench_home).get("ok", false))
+			ok_mk = bool(diy.can_craft_on(rid, pockets, check_st, 1, {}, {}, eff_home).get("ok", false))
 		_cached_can_craft[rid] = ok_mk
 		if _only_craftable and not ok_mk:
 			continue
@@ -337,6 +384,8 @@ func setup_custom_studio(p_onboarding: Variant, p_ugc_registry: Variant, p_catal
 
 
 func open_modal(p_at_workbench: bool = true, initial_tab: String = "", p_station_mode: String = "") -> void:
+	if bound_cid.strip_edges().is_empty():
+		bound_cid = "clover"
 	at_workbench = p_at_workbench
 	if not p_station_mode.is_empty():
 		station_mode = p_station_mode
@@ -377,6 +426,18 @@ func close_modal() -> void:
 		return
 	is_open = false
 	_craft_anim_t = -1.0
+	_pending_craft_id = ""
+	_pending_craft_cid = ""
+	_pending_craft_seq = -1
+	_has_explicit_bound_home = false
+	bound_cid = "clover"
+	resident_name = ""
+	bound_home = null
+	bound_control_seq = -1
+	if _default_pockets != null:
+		pockets = _default_pockets
+		_pockets_has_peek = -1
+		_recipe_cache_dirty = true
 	set_process(false)
 	_card_rects.clear()
 	_batch_rects.clear()
@@ -443,9 +504,10 @@ func get_max_craftable(recipe_id: String = "") -> int:
 		return 0
 	var rec_st := String(srec.get("workbench_kind", "craft"))
 	var check_st := ("cooking" if station_mode == "stove" else "craft") if at_workbench else rec_st
+	var eff_home_mc: Variant = _effective_home()
 	var best := 0
 	for q in range(1, MAX_BATCH_QTY + 1):
-		if bool(diy.can_craft_on(rid, pockets, check_st, q, {}, {}, diy.workbench_home).get("ok", false)):
+		if bool(diy.can_craft_on(rid, pockets, check_st, q, {}, {}, eff_home_mc).get("ok", false)):
 			best = q
 		else:
 			break
@@ -547,7 +609,7 @@ func _empty_state_copy() -> Dictionary:
 			var rid := String(r.get("id", ""))
 			var is_cook := (String(r.get("workbench_kind", "craft")) == "cooking")
 			var check_st := cur_st if at_workbench else ("cooking" if is_cook else "craft")
-			var rsn := String(diy.can_craft_on(rid, pockets, check_st, 1, {}, {}, diy.workbench_home).get("reason", ""))
+			var rsn := String(diy.can_craft_on(rid, pockets, check_st, 1, {}, {}, _effective_home()).get("reason", ""))
 			match rsn:
 				"wrong_station": n_wrong_station += 1
 				"materials_locked": n_locked += 1
@@ -683,7 +745,7 @@ func _can_craft_selected_now() -> bool:
 	if not at_workbench or _selected_recipe_id.is_empty() or diy == null or pockets == null:
 		return false
 	var st_k := "cooking" if station_mode == "stove" else "craft"
-	return bool(diy.can_craft_on(_selected_recipe_id, pockets, st_k, _batch_qty, {}, {}, diy.workbench_home).get("ok", false))
+	return bool(diy.can_craft_on(_selected_recipe_id, pockets, st_k, _batch_qty, {}, {}, _effective_home()).get("ok", false))
 
 
 func _collect_hit_rects() -> Dictionary:
@@ -869,9 +931,11 @@ func _gui_input(event: InputEvent) -> void:
 			return
 		if at_workbench and _craft_btn_rect.has_point(mp) and _craft_anim_t < 0.0 and not _selected_recipe_id.is_empty():
 			var st_k := "cooking" if station_mode == "stove" else "craft"
-			if bool(diy.can_craft_on(_selected_recipe_id, pockets, st_k, _batch_qty, {}, {}, diy.workbench_home).get("ok", false)):
+			if bool(diy.can_craft_on(_selected_recipe_id, pockets, st_k, _batch_qty, {}, {}, _effective_home()).get("ok", false)):
 				_pending_craft_id = _selected_recipe_id
 				_pending_craft_qty = _batch_qty
+				_pending_craft_cid = bound_cid
+				_pending_craft_seq = bound_control_seq
 				_craft_anim_t = 0.0
 				set_process(true)
 				ValleyPocketUiTheme.play_sfx("confirm", self)
@@ -1060,7 +1124,7 @@ func _draw() -> void:
 		M.draw_text(self, f, Vector2(_craft_btn_rect.position.x, _craft_btn_rect.position.y - 4.0), "烹饪中..." if is_cook_rec else "制作中...", HORIZONTAL_ALIGNMENT_CENTER, _craft_btn_rect.size.x, 12, M.COL_ACCENT_TEXT)
 	else:
 		var cur_st2 := "cooking" if station_mode == "stove" else "craft"
-		var chk := diy.can_craft_on(_selected_recipe_id, pockets, cur_st2, _batch_qty, {}, {}, diy.workbench_home)
+		var chk := diy.can_craft_on(_selected_recipe_id, pockets, cur_st2, _batch_qty, {}, {}, _effective_home())
 		var can_now := at_workbench and bool(chk.get("ok", false))
 		var base_verb := "烹饪" if is_cook_rec else "制作"
 		var blbl := ("%s ×%d" % [base_verb, _batch_qty]) if _batch_qty > 1 else base_verb

@@ -1973,7 +1973,7 @@ func begin_isle_player(
 		_choices = Closet.studio_choices(_unlocked_ids, original)
 	_load_book_from_recipe(recipe, "clover")
 	if confirm != null:
-		confirm.display_label = "确认形象" if _source_tag == "onboarding" else "保存应用"
+		confirm.display_label = "创建居民" if _source_tag == "create_resident" else ("确认形象" if _source_tag == "onboarding" else "保存应用")
 	copy_button.visible = false
 	cohab_button.visible = false
 	_set_tab(0)

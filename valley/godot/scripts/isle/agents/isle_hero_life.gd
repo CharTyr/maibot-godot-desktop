@@ -1609,7 +1609,8 @@ func _tick_cast(k: Node, delta: float) -> void:
 		else:
 			_end_plan("failed", result.get("reason", "reel_failed"))
 	if result.ok:
-		k.player_actor.set_fishing_motion_phase("landed", result.catch_pos)
+		var land_pos: Vector3 = k.fishing.decode_vec3(result.get("catch_pos", null), k.player_actor.current_anchor_pos)
+		k.player_actor.set_fishing_motion_phase("landed", land_pos)
 		k.player_actor.trigger_greet_hop()
 		if k.world_props != null:
 			k.world_props.sync_living_critters_and_sky(k.fishing, k.bugs, null, k.player_actor)

@@ -411,8 +411,27 @@ func _open_slot_popover(slot_idx: int) -> void:
 	var qty := int(sd.get("qty", 1))
 	_popover_actions.clear()
 	if bound_cid != "clover":
-		if cat == "bells_bag":
+		if iid == "wetsuit_stripe" or iid == "wetsuit_leaf":
+			_popover_actions.append({"id": "wear_wetsuit", "label": "穿上", "primary": true})
+		elif not String(db.get_item(iid).get("wearable_slot", "")).is_empty():
+			var w_slot_r := String(db.get_item(iid).get("wearable_slot", ""))
+			_popover_actions.append({"id": "wear_garment", "label": "背上" if w_slot_r == "back" else ("穿上" if w_slot_r in ["outfit", "bottom", "shoes"] else "戴上"), "primary": true})
+		elif cat == "tool":
+			if pockets.equipped_slot == slot_idx:
+				_popover_actions.append({"id": "unequip", "label": "收起"})
+			else:
+				_popover_actions.append({"id": "equip", "label": "装备", "primary": true})
+		elif cat == "bells_bag":
 			_popover_actions.append({"id": "open_bag", "label": "收入钱包", "primary": true})
+		elif iid == "cafe_takeout_coffee":
+			var sips_r := int((sd.get("meta", {}) as Dictionary).get("sips_left", 3)) if (sd.get("meta") is Dictionary) else 3
+			_popover_actions.append({"id": "eat", "label": "喝一口 (%d)" % clampi(sips_r, 1, 3), "primary": true})
+			if pockets.equipped_slot == slot_idx:
+				_popover_actions.append({"id": "unequip", "label": "收起"})
+			else:
+				_popover_actions.append({"id": "equip", "label": "拿在手上"})
+		elif db.get_edible_stamina(iid) > 0:
+			_popover_actions.append({"id": "eat", "label": "享用", "primary": true})
 		if qty == 2:
 			_popover_actions.append({"id": "split_one", "label": "分出 1"})
 		elif qty > 2:

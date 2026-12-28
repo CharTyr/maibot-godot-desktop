@@ -502,6 +502,12 @@ func set_swim_context(p_sea_field: IsleSeaFieldScript, p_swim_motor: IsleSwimMot
 	_clover().set_swim_context(p_sea_field, p_swim_motor, p_swim_state)
 
 
+func set_resident_swim_context(cid: String, p_sea_field: IsleSeaFieldScript, p_swim_motor: IsleSwimMotorScript, p_swim_state: IsleSwimStateScript) -> void:
+	var mv := get_mover(cid)
+	if mv != null:
+		mv.set_swim_context(p_sea_field, p_swim_motor, p_swim_state)
+
+
 func walk_to_world_point(world_pt: Vector3, run_fast: bool = false, clear_pending: bool = true, p_player_commanded: bool = false, p_source: String = "player", p_meta: Dictionary = {}) -> bool:
 	var mv := _clover()
 	_push_context_to_mover(mv)

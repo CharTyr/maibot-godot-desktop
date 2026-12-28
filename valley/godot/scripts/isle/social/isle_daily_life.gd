@@ -91,14 +91,34 @@ func recent(cid: String, limit := HISTORY) -> Array:
 	return out
 
 
+static func is_valid_participant_id(raw: Variant) -> bool:
+	if not (raw is String):
+		return false
+	var s := String(raw)
+	if s.is_empty() or s.length() > 64 or s != s.strip_edges():
+		return false
+	for i in range(s.length()):
+		var cp := s.unicode_at(i)
+		var ok_ch := (cp >= 0x30 and cp <= 0x39) or (cp >= 0x41 and cp <= 0x5A) or (cp >= 0x61 and cp <= 0x7A) or cp == 0x5F or cp == 0x2D
+		if not ok_ch:
+			return false
+	return true
+
+
 func record(k: Node, kind: String, summary: String, details := {}, participants := [HERO]) -> void:
 	_bind_eco_from_kernel(k)
 	if not k.villagers.manager_only:
 		return
+	var res_store: Variant = k.get("residents") if k != null else null
 	var clean_parts: Array = []
 	for p_v in participants:
-		var ps := String(p_v)
-		if ps in [HERO, MANAGER] and not clean_parts.has(ps):
+		var ps := String(p_v).strip_edges().to_lower()
+		var allowed := false
+		if res_store != null and res_store.has_method("has_resident"):
+			allowed = bool(res_store.call("has_resident", ps))
+		else:
+			allowed = ps in [HERO, MANAGER]
+		if allowed and not clean_parts.has(ps):
 			clean_parts.append(ps)
 	if clean_parts.is_empty():
 		clean_parts.append(HERO)
@@ -143,42 +163,55 @@ static func _normalize_eat_snapshot(d: Dictionary) -> Dictionary:
 	return norm
 
 
-func eat(k: Node, slot: int, expected: Dictionary, automatic: bool) -> Dictionary:
+func eat(k: Node, slot: int, expected: Dictionary, automatic: bool = false, cid: String = HERO) -> Dictionary:
 	_bind_eco_from_kernel(k)
-	var item: Dictionary = k.pockets.get_slot(slot)
+	var key := cid.strip_edges().to_lower()
+	if key.is_empty():
+		key = HERO
+	var pk: Variant = k.call("get_resident_pockets", key) if k.has_method("get_resident_pockets") else (k.pockets if key == HERO else null)
+	var st: Variant = k.call("get_resident_stamina", key) if k.has_method("get_resident_stamina") else (k.stamina if key == HERO else null)
+	var bd: IsleResidentBodyScript = (k.call("get_resident_body", key) as IsleResidentBodyScript) if k.has_method("get_resident_body") else (_hero_body if key == HERO else null)
+	if bd == null and key == HERO:
+		bd = _hero_body
+	if pk == null or st == null or bd == null:
+		return {"ok": false, "reason": "not_resident"}
+	var item: Dictionary = pk.get_slot(slot)
 	if item.is_empty() or _normalize_eat_snapshot(item) != _normalize_eat_snapshot(expected):
 		return {"ok": false, "reason": "item_changed"}
 	var id: String = item.id
 	var is_takeout_coffee := (id == "cafe_takeout_coffee")
-	if automatic and (protected(item) or (slot == k.pockets.equipped_slot and not is_takeout_coffee)):
+	if automatic and (protected(item) or (slot == pk.equipped_slot and not is_takeout_coffee)):
 		return {"ok": false, "reason": "protected"}
 	var points: int = k.db.get_edible_stamina(id)
-	if points <= 0 or mode != "awake":
+	if points <= 0 or bd.mode != "awake":
 		return {"ok": false, "reason": "cannot_eat"}
-	# Daily meals must never arm the player's rock-smashing power.
+	# Daily meals must never arm the resident's rock-smashing power.
 	var res: Dictionary
 	if automatic:
 		if is_takeout_coffee:
-			res = k.trees.eat_from_pocket(slot, true)
+			res = k.trees.eat_from_pocket(slot, true, pk, st, key)
 		else:
-			if fullness >= 100 or k.db.get_item(id).get("max_sips", 0) > 1:
+			if bd.fullness >= 100.0 or k.db.get_item(id).get("max_sips", 0) > 1:
 				return {"ok": false, "reason": "not_meal"}
-			res = k.pockets.remove_slot(slot, 1)
+			res = pk.remove_slot(slot, 1)
 	else:
-		res = k.trees.eat_from_pocket(slot, fullness < 100)
+		res = k.trees.eat_from_pocket(slot, bd.fullness < 100.0, pk, st, key)
 	if res.ok:
-		if automatic and not is_takeout_coffee and k.nook_miles != null:
+		if key == HERO and automatic and not is_takeout_coffee and k.nook_miles != null:
 			k.nook_miles.record_stat("fruit_eaten", 1)
-		if food_ecology != null and food_ecology.has_method("apply_eat_buff"):
+		if key == HERO and food_ecology != null and food_ecology.has_method("apply_eat_buff"):
 			var is_rain := bool(k.call("is_currently_raining")) if k.has_method("is_currently_raining") else false
 			var w_id := String(k.call("_resolve_live_weather_id")) if k.has_method("_resolve_live_weather_id") else ""
 			food_ecology.call("apply_eat_buff", id, item, k.db, w_id, is_rain)
-		fullness = minf(100, fullness + 24 + 8 * points)
-		energy = minf(100, energy + 3 * points)
+		bd.fullness = minf(100.0, bd.fullness + 24.0 + 8.0 * float(points))
+		bd.energy = minf(100.0, bd.energy + 3.0 * float(points))
 		var verb := "喝了一口" if k.db.get_item(id).get("max_sips", 0) > 1 else "吃了"
-		record(k, "eat", verb + k.db.get_item_name(id), {"item_id": id})
+		record(k, "eat", verb + k.db.get_item_name(id), {"item_id": id}, [key])
 		res["item_id"] = id
-		if is_takeout_coffee and k.has_method("_sync_player_handheld_prop"):
+		res["actor_cid"] = key
+		res["fullness"] = bd.fullness
+		res["energy"] = bd.energy
+		if key == HERO and is_takeout_coffee and k.has_method("_sync_player_handheld_prop"):
 			k.call("_sync_player_handheld_prop")
 	return res
 
@@ -213,7 +246,7 @@ func restore(data: Variant) -> bool:
 		if not (ed.get("participants") is Array) or (ed["participants"] as Array).is_empty() or not (ed.get("details") is Dictionary):
 			return false
 		for cid in (ed["participants"] as Array):
-			if cid not in [HERO, MANAGER]:
+			if not is_valid_participant_id(cid):
 				return false
 		for key in ["summary", "stamp", "kind"]:
 			if not (ed.get(key) is String) or String(ed[key]).is_empty():

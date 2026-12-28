@@ -1893,6 +1893,145 @@ class TestMcpAndPackagerAndLinter(unittest.TestCase):
         self.assertEqual(done["walk_state"], "done")
         self.assertTrue(done["terminal"])
 
+    def test_mcp_n_resident_tools_validation_and_both_isolation(self) -> None:
+        """Phase 3A: N-resident MCP accepts arbitrary safe resident IDs (e.g. res_000001),
+        exposes everyday verbs + unified wait_action while excluding hero/manager-only ops,
+        and keeps `both` strictly scoped to ('clover', 'starter_uchi')."""
+        self.assertTrue(mcp.is_valid_resident_id("res_000001"))
+        self.assertTrue(mcp.is_valid_resident_id("clover"))
+        self.assertFalse(mcp.is_valid_resident_id(""))
+        self.assertFalse(mcp.is_valid_resident_id("../evil"))
+        self.assertFalse(mcp.is_valid_resident_id("bad id"))
+
+        res_verbs = set(mcp._verbs_for("res_000001"))
+        uchi_verbs = set(mcp._verbs_for("starter_uchi"))
+        clover_verbs = set(mcp._verbs_for("clover"))
+        phase3b_shared = (
+            "walk", "pickup", "buy_display", "sell_pocket", "talk", "gift", "edit_document", "manage_pocket",
+            "chop_tree", "hit_rock", "craft_diy", "wear", "wear_design", "clear_design",
+            "eat_meal", "set_rest", "cast_line", "enter_water", "exit_water", "dive",
+        )
+        for expected in phase3b_shared:
+            self.assertIn(expected, res_verbs)
+            self.assertIn(expected, uchi_verbs)
+            self.assertIn(expected, clover_verbs)
+        for forbidden in ("order_display", "arrange_display", "place_partner_cabin", "start_activity", "set_light", "fish", "decorate"):
+            self.assertNotIn(forbidden, res_verbs)
+        self.assertNotIn("fish", uchi_verbs)
+
+        res_tools = mcp.tools_for("res_000001")
+        uchi_tools = mcp.tools_for("starter_uchi")
+        self.assertIn("wait_action", res_tools)
+        self.assertNotIn("try_on", res_tools)
+        self.assertIn("execution_id", res_tools["wait_action"]["inputSchema"]["properties"])
+        self.assertEqual(res_tools["wait_action"]["inputSchema"]["required"], [])
+        self.assertNotIn("fish {}", res_tools["act"]["description"])
+        self.assertNotIn("fish {}", uchi_tools["act"]["description"])
+        self.assertNotIn("decorate", res_tools["act"]["description"])
+
+        # Manager-only, hero-only, & hero_or_manager-only ops rejected locally for created resident
+        self.assertEqual(
+            mcp.validate_verb_args("res_000001", "curate_space", {"op": "set_cabin_theme", "payload": {}}),
+            {"ok": False, "reason": "wrong_role"},
+        )
+        self.assertEqual(
+            mcp.validate_verb_args("res_000001", "curate_space", {"op": "advise_renovation", "payload": {}}),
+            {"ok": False, "reason": "wrong_role"},
+        )
+        self.assertEqual(
+            mcp.validate_verb_args("res_000001", "curate_space", {"op": "propose_yard_layout", "payload": {"ops": []}}),
+            {"ok": False, "reason": "wrong_role"},
+        )
+        self.assertIsNone(
+            mcp.validate_verb_args("clover", "curate_space", {"op": "propose_yard_layout", "payload": {"ops": []}})
+        )
+        self.assertIsNone(
+            mcp.validate_verb_args("starter_uchi", "curate_space", {"op": "propose_yard_layout", "payload": {"ops": []}})
+        )
+        self.assertEqual(
+            mcp.validate_verb_args("res_000001", "social_cue", {"op": "respond", "accept": True}),
+            {"ok": False, "reason": "wrong_role"},
+        )
+        self.assertEqual(
+            mcp.validate_verb_args("clover", "social_cue", {"op": "respond", "accept": True}),
+            {"ok": False, "reason": "wrong_role"},
+        )
+        self.assertIsNone(
+            mcp.validate_verb_args("starter_uchi", "social_cue", {"op": "respond", "accept": True})
+        )
+        self.assertEqual(
+            mcp.validate_verb_args("res_000001", "sketch_studio", {"op": "craft", "sketch_id": "sk_1"}),
+            {"ok": False, "reason": "wrong_role"},
+        )
+
+        # `both` mode MUST stay strictly ('clover', 'starter_uchi')
+        both_tools = mcp.tools_for("both")
+        self.assertEqual(
+            both_tools["observe"]["inputSchema"]["properties"]["resident"]["enum"],
+            ["clover", "starter_uchi"],
+        )
+        with mock.patch.dict(os.environ, {"MAIVALLEY_RESIDENT": "both"}, clear=False):
+            r_both = mcp.Resident()
+            try:
+                self.assertEqual(tuple(r_both.slots.keys()), ("clover", "starter_uchi"))
+            finally:
+                r_both.stop.set()
+                r_both.worker.join(timeout=2)
+
+        with mock.patch.dict(os.environ, {"MAIVALLEY_RESIDENT": "res_000001"}, clear=False):
+            r_third = mcp.Resident()
+            try:
+                self.assertEqual(tuple(r_third.slots.keys()), ("res_000001",))
+                slot3 = r_third.slots["res_000001"]
+                self.assertIsNone(slot3.validate_wait_action_args({"execution_id": 7}))
+                self.assertEqual(slot3.validate_wait_action_args({"execution_id": -1})["reason"], "invalid_params")
+                self.assertEqual(slot3.call("try_on", {"item_id": "x", "stock_id": "y"})["reason"], "wrong_role")
+                self.assertEqual(slot3.call("act", {"verb": "order_display", "args": {}})["reason"], "wrong_role")
+            finally:
+                r_third.stop.set()
+                r_third.worker.join(timeout=2)
+
+    def test_sdk_talk_and_gift_explicit_target_payloads(self) -> None:
+        """Phase 3A: SDK `talk(..., target=...)`, `gift(..., target=...)`, and `gift_player(...)`
+        emit exact wire arguments and keep parallel client instances completely isolated."""
+        c1 = MaiValleyResidentClient(port=19780)
+        c2 = MaiValleyResidentClient(port=19780)
+        c1.char_id, c1.lease_id = "starter_uchi", "lease_b"
+        c2.char_id, c2.lease_id = "res_000001", "lease_c"
+        sent: list[tuple[str, str, dict]] = []
+
+        def _capture(tag: str):
+            def _fn(verb: str, args=None, **kw):
+                sent.append((tag, verb, dict(args or {})))
+                return {"ok": True}
+            return _fn
+
+        c1.action_submit = _capture("b")  # type: ignore[method-assign]
+        c2.action_submit = _capture("c")  # type: ignore[method-assign]
+
+        c1.talk("你好呀", target="res_000001", request_id="t1")
+        c2.gift("fruit_apple", target="clover", note="送你苹果", request_id="g1")
+        c2.gift_player("fruit_apple", request_id="g2")
+        c1.chop_tree(pid="tree_1", request_id="ct1")
+        c2.hit_rock(cx=12, cz=14, request_id="hr1")
+        c2.enter_water(cx=5, cz=90, request_id="ew1")
+        c2.dive(request_id="dv1")
+        c2.exit_water(cx=5, cz=89, request_id="ex1")
+
+        self.assertEqual(
+            sent,
+            [
+                ("b", "talk", {"text": "你好呀", "target": "res_000001"}),
+                ("c", "gift", {"item_id": "fruit_apple", "target": "clover", "note": "送你苹果"}),
+                ("c", "gift_player", {"item_id": "fruit_apple"}),
+                ("b", "chop_tree", {"pid": "tree_1"}),
+                ("c", "hit_rock", {"cx": 12, "cz": 14}),
+                ("c", "enter_water", {"cx": 5, "cz": 90}),
+                ("c", "dive", {}),
+                ("c", "exit_water", {"cx": 5, "cz": 89}),
+            ],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -508,15 +508,19 @@ func give_gift(
 	native_fruit: String,
 	world_seed: int,
 	mailbox: IsleMailboxScript = null,
-	nook_miles: IsleNookMilesScript = null
+	nook_miles: IsleNookMilesScript = null,
+	target_pockets_override: IslePocketsScript = null
 ) -> Dictionary:
 	## Authentic ACNH daily gift transaction:
 	##   - Unlocks at friendship >= 30, max 1 counted gift/villager/day
 	##   - Optional one-click wrapping paper (+1 friendship, stacks sell price together!)
 	##   - Sell value < 250 -> thank-you only; 250..749 -> return gift; >= 750 & pts >= 150 -> Framed Photo RNG!
-	if not roster.has(vid) or pockets == null or db == null:
+	var has_roster_v := roster.has(vid)
+	if pockets == null or db == null:
 		return {"ok": false, "reason": "missing_dep"}
-	var v := roster[vid] as Dictionary
+	if not has_roster_v and not (manager_only and target_pockets_override != null):
+		return {"ok": false, "reason": "missing_dep"}
+	var v: Dictionary = (roster[vid] as Dictionary) if has_roster_v else {}
 	var pts_now := int(v.get("friendship", FRIENDSHIP_START))
 	if not manager_only and pts_now < FRIENDSHIP_GIFT_UNLOCK:
 		return {"ok": false, "reason": "friendship_too_low"}
@@ -527,10 +531,12 @@ func give_gift(
 	var sd := pockets.get_slot(slot_idx)
 	if sd.is_empty():
 		return {"ok": false, "reason": "empty_slot"}
-	if pockets.is_slot_protected(slot_idx, true):
+	var sd_meta_chk: Dictionary = (sd.get("meta", {}) as Dictionary) if (sd.get("meta") is Dictionary) else {}
+	var sd_is_prot: bool = pockets.is_slot_protected(slot_idx, true) or bool(sd_meta_chk.get("protected", false)) or sd_meta_chk.has("gift_from") or bool(sd_meta_chk.get("locked", false)) or bool(sd_meta_chk.get("keepsake", false))
+	if sd_is_prot:
 		return {"ok": false, "reason": "protected"}
 	var iid := String(sd.get("id", ""))
-	if iid in ["camp_tent_kit", "partner_cabin_kit", "wrapping_paper", "harbor_pass"] or iid.begins_with("bells_bag_"):
+	if is_ungiftable_item_id(iid, db):
 		return {"ok": false, "reason": "ungiftable_item"}
 
 	var already_wrapped := bool((sd.get("meta", {}) as Dictionary).get("wrapped", false))
@@ -545,7 +551,7 @@ func give_gift(
 	# Authentic ACNH rule: wrapped stack gives whole stack value (e.g. 2 foreign fruits = 1000 Bells!), unwrapped gives 1!
 	var give_qty := int(sd.get("qty", 1)) if use_wrap else 1
 	if manager_only:
-		var pp := get_partner_pockets() if vid == MANAGER_ID else null
+		var pp: IslePocketsScript = target_pockets_override if target_pockets_override != null else (get_partner_pockets() if vid == MANAGER_ID else null)
 		if pp != null:
 			var pre_meta: Dictionary = (sd.get("meta", {}) as Dictionary).duplicate(true) if (sd.get("meta") is Dictionary) else {}
 			pre_meta.erase("wrapped")
@@ -596,22 +602,23 @@ func give_gift(
 				gift_u["meta"] = unit_meta
 				inv.append(gift_u)
 			v["inventory"] = inv
-		var first_gift_today := day_key > int(v.get("last_gift_day", -1)) and (gift_min_d < 0 or day_key >= gift_min_d) and not gift_days.has(str(day_key))
-		if first_gift_today:
-			v["last_gift_day"] = maxi(day_key, int(v.get("last_gift_day", -1)))
-			gift_days[str(day_key)] = true
-			if gift_days.size() > 64:
-				var gks_m := gift_days.keys()
-				gks_m.sort_custom(func(a, b) -> bool: return int(a) < int(b))
-				while gift_days.size() > 64 and not gks_m.is_empty():
-					var dropped_gm := int(gks_m.pop_front())
-					gift_days.erase(str(dropped_gm))
-					gift_min_d = maxi(gift_min_d, dropped_gm + 1)
-			v["gift_min_day"] = gift_min_d
-			v["gift_days"] = gift_days
-		roster[vid] = v
-		if first_gift_today and nook_miles != null:
-			nook_miles.record_stat("gifts_given", 1)
+		if has_roster_v:
+			var first_gift_today := day_key > int(v.get("last_gift_day", -1)) and (gift_min_d < 0 or day_key >= gift_min_d) and not gift_days.has(str(day_key))
+			if first_gift_today:
+				v["last_gift_day"] = maxi(day_key, int(v.get("last_gift_day", -1)))
+				gift_days[str(day_key)] = true
+				if gift_days.size() > 64:
+					var gks_m := gift_days.keys()
+					gks_m.sort_custom(func(a, b) -> bool: return int(a) < int(b))
+					while gift_days.size() > 64 and not gks_m.is_empty():
+						var dropped_gm := int(gks_m.pop_front())
+						gift_days.erase(str(dropped_gm))
+						gift_min_d = maxi(gift_min_d, dropped_gm + 1)
+				v["gift_min_day"] = gift_min_d
+				v["gift_days"] = gift_days
+			roster[vid] = v
+			if first_gift_today and nook_miles != null:
+				nook_miles.record_stat("gifts_given", 1)
 		return {"ok": true, "vid": vid, "item_id": iid, "qty": give_qty}
 
 	var unit_sell := IsleShopScript.quote_single_unit_sell(sd, db, native_fruit)
@@ -729,23 +736,29 @@ func give_gift(
 
 
 func add_item_to_villager_inventory(vid: String, item_id: String, is_ugc: bool = false, variant: String = "", meta: Dictionary = {}) -> Dictionary:
-	if not roster.has(vid):
+	var has_in_roster := roster.has(vid)
+	var pp: IslePocketsScript = null
+	if vid == MANAGER_ID:
+		pp = get_partner_pockets()
+	elif vid != "clover" and _residents_store != null and _residents_store.has_method("get_pockets"):
+		pp = _residents_store.call("get_pockets", vid) as IslePocketsScript
+	if not has_in_roster and pp == null:
 		return {"ok": false, "reason": "not_resident"}
-	var v := roster[vid] as Dictionary
-	var pp := get_partner_pockets() if vid == MANAGER_ID else null
 	if pp != null:
 		if not pp.can_add(item_id, 1, variant, meta):
 			return {"ok": false, "reason": "villager_inventory_full"}
 		var ar := pp.add_item(item_id, 1, -1, variant, meta)
 		if not bool(ar.get("ok", false)):
 			return {"ok": false, "reason": "villager_inventory_full"}
-		if is_ugc:
-			var ulist_p: Array = v.get("ugc_crafted", []) as Array
+		if is_ugc and has_in_roster:
+			var v_m := roster[vid] as Dictionary
+			var ulist_p: Array = v_m.get("ugc_crafted", []) as Array
 			if not ulist_p.has(item_id):
 				ulist_p.append(item_id)
-			v["ugc_crafted"] = ulist_p
-			roster[vid] = v
+			v_m["ugc_crafted"] = ulist_p
+			roster[vid] = v_m
 		return {"ok": true, "inventory_size": pp.count_used_slots()}
+	var v := roster[vid] as Dictionary
 	var inv: Array = v.get("inventory", []) as Array
 	if inv.size() >= MAX_VILLAGER_INVENTORY:
 		return {"ok": false, "reason": "villager_inventory_full"}
@@ -761,9 +774,14 @@ func add_item_to_villager_inventory(vid: String, item_id: String, is_ugc: bool =
 
 
 func remove_item_from_villager_inventory(vid: String, item_id: String) -> Dictionary:
-	if not roster.has(vid):
+	var has_in_roster := roster.has(vid)
+	var pp: IslePocketsScript = null
+	if vid == MANAGER_ID:
+		pp = get_partner_pockets()
+	elif vid != "clover" and _residents_store != null and _residents_store.has_method("get_pockets"):
+		pp = _residents_store.call("get_pockets", vid) as IslePocketsScript
+	if not has_in_roster and pp == null:
 		return {"ok": false, "reason": "not_resident"}
-	var pp := get_partner_pockets() if vid == MANAGER_ID else null
 	if pp != null:
 		var found_protected := false
 		for i in range(pp.slots.size()):
@@ -797,10 +815,29 @@ func remove_item_from_villager_inventory(vid: String, item_id: String) -> Dictio
 	return {"ok": false, "reason": "item_not_in_inventory"}
 
 
+const UNGIFTABLE_ITEM_IDS: Array[String] = [
+	"camp_tent_kit",
+	"partner_cabin_kit",
+	"wrapping_paper",
+	"harbor_pass",
+	"nook_miles_ticket",
+	"tailor_kit",
+]
+
+
+static func is_ungiftable_item_id(iid: String, db: IsleContentDBScript = null) -> bool:
+	var clean := iid.strip_edges()
+	if clean.is_empty():
+		return true
+	if (clean in UNGIFTABLE_ITEM_IDS) or clean.begins_with("bells_bag_"):
+		return true
+	if db != null and db.is_key_item(clean):
+		return true
+	return false
+
+
 static func _is_partner_displayable_gift(iid: String, meta: Dictionary, db: IsleContentDBScript = null) -> bool:
-	if iid.is_empty() or iid in TRASH_ITEMS or iid == "spoiled_food" or iid.begins_with("bells_bag_"):
-		return false
-	if iid in ["camp_tent_kit", "partner_cabin_kit", "tailor_kit", "wrapping_paper", "nook_miles_ticket", "harbor_pass"]:
+	if iid.is_empty() or iid in TRASH_ITEMS or iid == "spoiled_food" or is_ungiftable_item_id(iid, db):
 		return false
 	if db != null and db.has_item(iid):
 		var cat := db.get_item_category(iid)
@@ -1184,17 +1221,21 @@ func document(cid: String) -> Dictionary:
 
 
 func write_document(cid: String, text: String, expected: int) -> Dictionary:
-	if not manager_only or cid not in ["clover", MANAGER_ID] or text.length() > DOCUMENT_LIMIT:
+	var key := cid.strip_edges().to_lower()
+	var valid_cid := key in ["clover", MANAGER_ID]
+	if not valid_cid and _residents_store != null and _residents_store.has_method("has_resident"):
+		valid_cid = bool(_residents_store.call("has_resident", key))
+	if not manager_only or not valid_cid or text.length() > DOCUMENT_LIMIT:
 		return {"ok": false, "reason": "invalid_document"}
-	if int(document(cid).revision) != expected:
+	if int(document(key).revision) != expected:
 		return {"ok": false, "reason": "document_changed"}
 	var next_doc := {"text": text, "revision": expected + 1}
 	if _residents_store != null and _residents_store.has_method("get_resident"):
-		var st: Variant = _residents_store.call("get_resident", cid)
+		var st: Variant = _residents_store.call("get_resident", key)
 		if st != null:
 			st.document = next_doc
 			return {"ok": true, "revision": expected + 1}
-	documents[cid] = next_doc
+	documents[key] = next_doc
 	return {"ok": true, "revision": expected + 1}
 
 

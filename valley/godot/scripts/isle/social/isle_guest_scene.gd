@@ -32,6 +32,8 @@ func install(k, data: Dictionary) -> bool:
 	## (mid cliff-hop / river-vault / forced input / motor velocity) BEFORE anything is swapped.
 	if k != null and k.has_method("_cancel_all_resident_executions"):
 		k.call("_cancel_all_resident_executions", "home_visit_enter")
+	if k != null and k.has_method("force_land_all_non_hero_swims"):
+		k.call("force_land_all_non_hero_swims")
 	var interior: Dictionary = data.interiors_and_shop_chunk
 	if not interior.get("home") is Dictionary or not interior.get("cabin") is Dictionary or not interior.get("town_hall") is Dictionary:
 		return false

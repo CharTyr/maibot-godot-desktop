@@ -46,6 +46,7 @@ var _closing: bool = false
 var _cached_full_i: int = -1
 var _cached_ener_i: int = -1
 var _cached_mode: String = ""
+var _cached_nh_mode: String = ""
 var _cached_scope: String = ""
 var _cached_focus_active: bool = false
 var _cached_focus_rem: int = -1
@@ -77,14 +78,18 @@ func _ready() -> void:
 	scope_btn.pressed.connect(_cycle_scope)
 	co_focus_btn.pressed.connect(_toggle_focus_co_presence)
 	nap.pressed.connect(func() -> void:
-		if not is_open or _closing or _current_scope() == "starter_uchi":
+		if not is_open or _closing:
+			return
+		var sc_p := _current_scope()
+		if _is_non_hero_scope(sc_p):
+			_wake_non_hero(sc_p)
 			return
 		if kernel == null or kernel.villagers == null or kernel.villagers.life == null:
 			return
 		_rest("rest" if kernel.villagers.life.mode == "awake" else "awake")
 	)
 	sleep.pressed.connect(func() -> void:
-		if not is_open or _closing or _current_scope() == "starter_uchi":
+		if not is_open or _closing or _is_non_hero_scope(_current_scope()):
 			return
 		_rest("sleep")
 	)
@@ -135,6 +140,35 @@ func _rest(mode: String) -> void:
 		kernel.ui_root.show_toast("现在不方便休息")
 
 
+func _resident_body_mode(cid: String) -> String:
+	if not _is_non_hero_scope(cid):
+		return String(cached.get("mode", "awake"))
+	if kernel != null and is_instance_valid(kernel) and kernel.has_method("get_resident_body"):
+		var bd: Variant = kernel.call("get_resident_body", cid)
+		if bd != null:
+			return String(bd.get("mode"))
+	return "awake"
+
+
+func _wake_non_hero(cid: String) -> void:
+	if kernel == null or not is_instance_valid(kernel) or not _is_non_hero_scope(cid):
+		return
+	if _resident_body_mode(cid) == "awake":
+		_refresh(false)
+		return
+	var res: Dictionary = {}
+	if kernel.has_method("wake_resident"):
+		res = kernel.call("wake_resident", cid, "player") as Dictionary
+	if bool(res.get("ok", false)):
+		ValleyPocketUiTheme.play_sfx("confirm", self)
+		if kernel.get("ui_root") != null:
+			kernel.ui_root.show_toast("已唤醒%s" % _resident_name_for(cid))
+		_refresh(true)
+		close_immediate()
+	elif kernel.get("ui_root") != null:
+		kernel.ui_root.show_toast("现在不方便唤醒")
+
+
 func _toggle_focus_co_presence() -> void:
 	if not is_open or _closing or kernel == null or kernel.get("nook_miles") == null:
 		return
@@ -166,22 +200,60 @@ func _process(_delta: float) -> void:
 	var full_i := clampi(roundi(float(life.fullness)), 0, 100)
 	var ener_i := clampi(roundi(float(life.energy)), 0, 100)
 	var mode_s := String(life.mode)
+	var nh_mode_s := _resident_body_mode(_current_scope())
 	var nm: Variant = kernel.get("nook_miles")
 	var f_act := nm != null and bool(nm.get("focus_active"))
 	var f_rem := int(nm.call("get_focus_remaining_sec")) if (nm != null and nm.has_method("get_focus_remaining_sec")) else 0
 	var f_cp := bool(nm.get("focus_co_presence")) if nm != null else true
 	if cur_serial != last_serial:
 		_refresh(true)
-	elif full_i != _cached_full_i or ener_i != _cached_ener_i or mode_s != _cached_mode or f_act != _cached_focus_active or f_rem != _cached_focus_rem or f_cp != _cached_co_presence:
+	elif full_i != _cached_full_i or ener_i != _cached_ener_i or mode_s != _cached_mode or nh_mode_s != _cached_nh_mode or f_act != _cached_focus_active or f_rem != _cached_focus_rem or f_cp != _cached_co_presence:
 		_refresh(false)
 
 
+func _scope_modes() -> Array[String]:
+	var out: Array[String] = []
+	if kernel != null and is_instance_valid(kernel) and kernel.has_method("list_resident_ids"):
+		for v in kernel.call("list_resident_ids"):
+			var s := String(v).strip_edges().to_lower()
+			if not s.is_empty() and not out.has(s):
+				out.append(s)
+	if out.is_empty():
+		out = ["clover", "starter_uchi"]
+	out.append("all")
+	return out
+
+
+func _is_non_hero_scope(sc: String) -> bool:
+	return sc != "clover" and sc != "all"
+
+
+func _is_manager_scope(sc: String) -> bool:
+	if kernel != null and is_instance_valid(kernel) and kernel.has_method("is_shop_manager"):
+		return bool(kernel.call("is_shop_manager", sc))
+	return sc == "starter_uchi"
+
+
+func _resident_name_for(cid: String) -> String:
+	if kernel != null and is_instance_valid(kernel) and kernel.has_method("get_resident_display_name"):
+		var knm := String(kernel.call("get_resident_display_name", cid)).strip_edges()
+		if not knm.is_empty():
+			return knm
+	if cid == "clover":
+		var pn: String = String(kernel.onboarding.player_name).strip_edges() if (kernel != null and kernel.onboarding != null) else ""
+		return pn if not pn.is_empty() else "主角"
+	var pnm: String = String(kernel.db.get_npc_name(cid)).strip_edges() if (kernel != null and kernel.get("db") != null) else ""
+	return pnm if not pnm.is_empty() else ("搭档" if cid == "starter_uchi" else cid)
+
+
 func _current_scope() -> String:
-	return SCOPE_MODES[posmod(scope_idx, SCOPE_MODES.size())]
+	var modes := _scope_modes()
+	return modes[posmod(scope_idx, modes.size())]
 
 
 func _cycle_scope() -> void:
-	scope_idx = posmod(scope_idx + 1, SCOPE_MODES.size())
+	var modes := _scope_modes()
+	scope_idx = posmod(scope_idx + 1, modes.size())
 	page = 0
 	ValleyPocketUiTheme.play_sfx("tab", self)
 	_refresh(true)
@@ -199,6 +271,7 @@ func _refresh(reload_records: bool = true) -> void:
 	_cached_full_i = clampi(roundi(float(life.fullness)), 0, 100)
 	_cached_ener_i = clampi(roundi(float(life.energy)), 0, 100)
 	_cached_mode = String(life.mode)
+	_cached_nh_mode = _resident_body_mode(sc)
 	var nm_r: Variant = kernel.get("nook_miles")
 	_cached_focus_active = nm_r != null and bool(nm_r.get("focus_active"))
 	_cached_focus_rem = int(nm_r.call("get_focus_remaining_sec")) if (nm_r != null and nm_r.has_method("get_focus_remaining_sec")) else 0
@@ -234,7 +307,7 @@ func _layout() -> void:
 	var kpi_y := roundf(card.position.y + _header_h + M.SP_8)
 	_kpi_rect = Rect2(roundf(card.position.x + pad), kpi_y, roundf(card.size.x - pad * 2.0), kpi_h)
 	var sc_now := _current_scope()
-	var show_focus_strip := (sc_now != "starter_uchi") and (kernel != null and kernel.get("nook_miles") != null)
+	var show_focus_strip := (not _is_non_hero_scope(sc_now)) and (kernel != null and kernel.get("nook_miles") != null)
 	var focus_h := (32.0 if is_desk else 28.0) if show_focus_strip else 0.0
 	if show_focus_strip:
 		_focus_rect = Rect2(roundf(card.position.x + pad), roundf(_kpi_rect.end.y + M.SP_8), roundf(card.size.x - pad * 2.0), focus_h)
@@ -277,28 +350,47 @@ func _layout() -> void:
 	prev.disabled = page <= 0
 	next.disabled = (page + 1) * per_page >= records.size()
 
-	# Footer Group B: Scope Filter ([主角/搭档/全部]), separated by 12/16px inter-group gap from Pagination!
-	var sc_w := 76.0 if is_desk else 68.0
-	scope_btn.set_key_size(Vector2(sc_w, footer_h))
-	scope_btn.position = Vector2(roundf(next.position.x + nav_w + (M.SP_16 if is_desk else M.SP_12)), footer_y)
-	scope_btn.display_label = String(SCOPE_LABELS.get(sc_now, "主角"))
-	scope_btn.queue_redraw()
-
-	# Footer Group C: Hero Rest Actions ([休息] 8px [睡觉]) anchored right (hidden on Partner tab!)
+	# Footer Group C: Hero Rest Actions ([休息] 8px [睡觉]) OR Non-Hero Wake Action ([唤醒]) anchored right
 	var cur_mode := String(cached.get("mode", "awake"))
-	var show_hero_rest := (sc_now != "starter_uchi")
+	var is_nh_now := _is_non_hero_scope(sc_now)
+	var nh_mode_now := _resident_body_mode(sc_now) if is_nh_now else "awake"
+	var show_hero_rest := not is_nh_now
+	var show_nh_wake := is_nh_now and nh_mode_now != "awake"
 	var act_w := 84.0 if is_desk else 76.0
 	sleep.visible = show_hero_rest and cur_mode == "awake"
-	nap.visible = show_hero_rest
+	nap.visible = show_hero_rest or show_nh_wake
 	sleep.set_key_size(Vector2(act_w, footer_h))
 	nap.set_key_size(Vector2(act_w, footer_h))
 	sleep.position = Vector2(roundf(card.end.x - pad - act_w), footer_y)
 	nap.position = Vector2(roundf(sleep.position.x - (act_w + M.SP_8 if sleep.visible else 0.0)), footer_y)
-	nap.display_label = String({"awake": "休息", "rest": "起身", "sleep": "唤醒"}.get(cur_mode, "休息"))
-	nap.icon_name = "tea" if sleep.visible else "sun"
-	nap.hover_label = nap.display_label
+	if show_nh_wake:
+		nap.display_label = "唤醒"
+		nap.icon_name = "sun"
+		nap.tone = "mint"
+		nap.hover_label = "唤醒%s" % _resident_name_for(sc_now)
+	else:
+		nap.display_label = String({"awake": "休息", "rest": "起身", "sleep": "唤醒"}.get(cur_mode, "休息"))
+		nap.icon_name = "tea" if sleep.visible else "sun"
+		nap.tone = "mint"
+		nap.hover_label = nap.display_label
 	nap.queue_redraw()
 	sleep.queue_redraw()
+
+	# Footer Group B: Scope Filter ([主角/搭档/居民/全部]), dynamically sized to fit resident names at >= 12px!
+	var sc_x := roundf(next.position.x + nav_w + (M.SP_16 if is_desk else M.SP_12))
+	var sc_right_limit := (nap.position.x - (M.SP_12 if is_desk else M.SP_8)) if nap.visible else (card.end.x - pad)
+	var min_sc_w := 76.0 if is_desk else 68.0
+	var max_sc_w := maxf(min_sc_w, floorf(sc_right_limit - sc_x))
+	var raw_sc_lbl: String = String(SCOPE_LABELS.get(sc_now, ""))
+	if raw_sc_lbl.is_empty():
+		raw_sc_lbl = _resident_name_for(sc_now)
+	# IsleMillenniumButton face_w = sc_w - 2, icon+gap = 16, horizontal padding = 8 => text budget = sc_w - 26.
+	var needed_sc_w := ceilf(M.measure_text_px(raw_sc_lbl, 12)) + 30.0
+	var sc_w := clampf(maxf(min_sc_w, needed_sc_w), min_sc_w, max_sc_w)
+	scope_btn.set_key_size(Vector2(sc_w, footer_h))
+	scope_btn.position = Vector2(sc_x, footer_y)
+	scope_btn.display_label = M.fit_text_px(raw_sc_lbl, maxf(8.0, sc_w - 26.0), 12)
+	scope_btn.queue_redraw()
 	prev.queue_redraw()
 	next.queue_redraw()
 	close.queue_redraw()
@@ -339,21 +431,33 @@ func _unhandled_input(event: InputEvent) -> void:
 				vp.set_input_as_handled()
 
 
-func _partner_ai_online() -> bool:
+func _resident_ai_online(cid: String) -> bool:
 	var gw: Variant = kernel.get("_resident_gateway") if kernel != null else null
 	if gw != null and is_instance_valid(gw) and gw.has_method("is_resident_ai_online"):
-		return bool(gw.call("is_resident_ai_online", "starter_uchi"))
+		return bool(gw.call("is_resident_ai_online", cid))
 	return false
 
 
-func _partner_activity_label() -> String:
-	if _partner_ai_online():
+func _resident_activity_label(cid: String) -> String:
+	if _resident_ai_online(cid):
 		return "在线协作"
+	if kernel != null and kernel.has_method("get_resident_activity_label"):
+		var ks := String(kernel.call("get_resident_activity_label", cid))
+		if not ks.is_empty():
+			return ks.replace("海岛", "家园")
 	if kernel != null and kernel.get("autonomy") != null and kernel.autonomy.has_method("get_activity_label"):
-		var s := String(kernel.autonomy.call("get_activity_label", "starter_uchi", false))
+		var s := String(kernel.autonomy.call("get_activity_label", cid, false))
 		if not s.is_empty():
 			return s.replace("海岛", "家园")
 	return "家园漫步"
+
+
+func _partner_ai_online() -> bool:
+	return _resident_ai_online("starter_uchi")
+
+
+func _partner_activity_label() -> String:
+	return _resident_activity_label("starter_uchi")
 
 
 func _draw() -> void:
@@ -369,19 +473,24 @@ func _draw() -> void:
 	var is_desk := (_ui_tier == M.TIER_DESKTOP)
 	var pad := M.SP_16 if is_desk else M.SP_12
 	var sc_draw := _current_scope()
-	var is_partner_tab := (sc_draw == "starter_uchi")
+	var is_non_hero_tab := _is_non_hero_scope(sc_draw)
+	var is_manager_tab := is_non_hero_tab and _is_manager_scope(sc_draw)
 	var cur_mode := String(cached.get("mode", "awake"))
+	var nh_draw_mode := _resident_body_mode(sc_draw) if is_non_hero_tab else "awake"
 	var meta: Dictionary
-	if is_partner_tab:
-		var p_on := _partner_ai_online()
-		meta = {
-			"label": "在线协作" if p_on else "自主生活",
-			"bg": Color("#EDF6EE") if p_on else Color("#FAF3DF"),
-			"bd": Color("#88C499") if p_on else Color("#DFB553"),
-			"fg": Color("#26754B") if p_on else Color("#7A591E"),
-			"led": Color("#4FD07A") if p_on else Color("#E6B84C"),
-			"hi": Color("#D8FFE4") if p_on else Color("#FFF7CC"),
-		}
+	if is_non_hero_tab:
+		if nh_draw_mode != "awake":
+			meta = MODE_META.get(nh_draw_mode, MODE_META["rest"]) as Dictionary
+		else:
+			var p_on := _resident_ai_online(sc_draw)
+			meta = {
+				"label": "在线协作" if p_on else "自主生活",
+				"bg": Color("#EDF6EE") if p_on else Color("#FAF3DF"),
+				"bd": Color("#88C499") if p_on else Color("#DFB553"),
+				"fg": Color("#26754B") if p_on else Color("#7A591E"),
+				"led": Color("#4FD07A") if p_on else Color("#E6B84C"),
+				"hi": Color("#D8FFE4") if p_on else Color("#FFF7CC"),
+			}
 	else:
 		meta = MODE_META.get(cur_mode, MODE_META["awake"]) as Dictionary
 	var st_lbl := String(meta["label"])
@@ -399,13 +508,7 @@ func _draw() -> void:
 	if b_ic != null:
 		draw_texture(b_ic, Vector2(hx, roundf(y_mid - 6.0)))
 		hx += 17.0
-	var pname: String = String(kernel.onboarding.player_name).strip_edges() if (kernel != null and kernel.onboarding != null) else ""
-	if pname.is_empty():
-		pname = "主角"
-	var partner_nm: String = String(kernel.db.get_npc_name("starter_uchi")).strip_edges() if (kernel != null and kernel.get("db") != null) else ""
-	if partner_nm.is_empty():
-		partner_nm = "搭档"
-	var title := "%s的状态" % pname if sc_draw == "clover" else ("%s的状态" % partner_nm if is_partner_tab else "共同状态")
+	var title := "共同状态" if sc_draw == "all" else ("%s的状态" % _resident_name_for(sc_draw))
 	var title_w := maxf(48.0, st_r.position.x - hx - 8.0)
 	M.draw_text(self, f, Vector2(hx, M.text_baseline_y(card.position.y, _header_h, 12)), M.fit_text_px(title, title_w, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
 
@@ -415,20 +518,24 @@ func _draw() -> void:
 	M.draw_text(self, f, Vector2(st_r.position.x + 17.0, M.text_baseline_y(st_r.position.y, st_h, 12)), st_lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, meta["fg"] as Color)
 	M.draw_engraved_groove(self, card.position.x + pad, roundf(card.position.y + _header_h), card.size.x - pad * 2.0)
 
-	# Two Cozy Hardware Vital/Status KPI Cards (Partner real status vs Hero vitals!)
+	# Two Cozy Hardware Vital/Status KPI Cards (Non-hero real status vs Hero vitals!)
 	var k_gap := M.SP_12 if is_desk else M.SP_8
 	var half_w := floorf((_kpi_rect.size.x - k_gap) * 0.5)
-	if is_partner_tab:
-		var act_lbl := _partner_activity_label()
-		var cabin_stat := "已记 %d 条" % records.size()
-		if kernel != null and kernel.villagers != null and kernel.villagers.cabin != null:
+	if is_non_hero_tab:
+		var act_lbl := "正在睡觉" if nh_draw_mode == "sleep" else ("正在休息" if nh_draw_mode == "rest" else _resident_activity_label(sc_draw))
+		var sec_ic := "book"
+		var sec_lbl := "日记"
+		var sec_val := "已记 %d 条" % records.size()
+		if is_manager_tab and kernel != null and kernel.villagers != null and kernel.villagers.cabin != null:
+			sec_ic = "shop"
+			sec_lbl = "小屋"
 			var cab: Variant = kernel.villagers.cabin
 			var stock_n := (cab.stock as Dictionary).size() if cab.get("stock") is Dictionary else 0
 			var wh_n := (cab.warehouse as Dictionary).size() if cab.get("warehouse") is Dictionary else 0
-			cabin_stat = "在架 %d · 仓库 %d" % [stock_n, wh_n]
+			sec_val = "在架 %d · 仓库 %d" % [stock_n, wh_n]
 		var p_cards := [
 			{"ic": "sun", "lbl": "当前", "val": act_lbl},
-			{"ic": "shop", "lbl": "小屋", "val": cabin_stat},
+			{"ic": sec_ic, "lbl": sec_lbl, "val": sec_val},
 		]
 		for i in range(2):
 			var kr := Rect2(roundf(_kpi_rect.position.x + float(i) * (half_w + k_gap)), _kpi_rect.position.y, half_w, _kpi_rect.size.y)
@@ -519,10 +626,8 @@ func _draw() -> void:
 			var sum_txt := String(e.get("summary", ""))
 			if sc_draw == "all":
 				var parts: Array = e.get("participants", []) as Array if e.get("participants") is Array else []
-				if "starter_uchi" in parts and not ("clover" in parts):
-					sum_txt = "%s · %s" % [partner_nm, sum_txt]
-				elif "clover" in parts and not ("starter_uchi" in parts):
-					sum_txt = "%s · %s" % [pname, sum_txt]
+				if parts.size() == 1:
+					sum_txt = "%s · %s" % [_resident_name_for(String(parts[0])), sum_txt]
 			M.draw_text(self, f, Vector2(sum_x, base_y), M.fit_text_px(sum_txt, sum_w, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
 
 	# Unified Recessed LCD Page Indicator between Prev & Next keycaps
@@ -533,5 +638,17 @@ func _draw() -> void:
 	var hint_right := nap.position.x if nap.visible else (card.end.x - pad)
 	var hint_w := hint_right - hint_x - 10.0
 	if hint_w >= 64.0:
-		var rest_hint := ("搭档自主安排日常" if is_partner_tab else ("实时恢复精力" if cur_mode == "awake" else "恢复中 · 顶部可随时唤醒"))
-		M.draw_text(self, f, Vector2(hint_x, M.text_baseline_y(_page_lcd_rect.position.y, _page_lcd_rect.size.y, 12)), M.fit_text_px(rest_hint, hint_w, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+		var rest_hint := ""
+		if is_non_hero_tab:
+			if nh_draw_mode != "awake":
+				rest_hint = "睡梦中 · 右侧可唤醒" if nh_draw_mode == "sleep" else "休息中 · 右侧可唤醒"
+				if M.measure_text_px(rest_hint, 12) > hint_w:
+					rest_hint = "右侧可唤醒"
+			else:
+				rest_hint = "搭档自主安排日常" if is_manager_tab else "居民自主安排日常"
+				if M.measure_text_px(rest_hint, 12) > hint_w:
+					rest_hint = "自主安排日常"
+		else:
+			rest_hint = "实时恢复精力" if cur_mode == "awake" else "恢复中 · 顶部可随时唤醒"
+		if M.measure_text_px(rest_hint, 12) <= hint_w:
+			M.draw_text(self, f, Vector2(hint_x, M.text_baseline_y(_page_lcd_rect.position.y, _page_lcd_rect.size.y, 12)), rest_hint, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)

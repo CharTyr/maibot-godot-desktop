@@ -10,13 +10,23 @@ const IsleStaminaScript = preload("res://scripts/isle/player/isle_stamina.gd")
 const IsleClosetScript = preload("res://scripts/isle/player/isle_closet.gd")
 const IsleToolRingScript = preload("res://scripts/isle/player/isle_tool_ring.gd")
 const IsleResidentBodyScript = preload("res://scripts/isle/core/isle_resident_body.gd")
+const ValleyCharacterMakerScript = preload("res://scripts/valley_character_maker.gd")
 
 const VALID_ROLES := ["hero", "manager", "resident"]
+const RESERVED_RESIDENT_IDS := ["clover", "starter_uchi", "all", "both"]
+const MAX_CHAR_ID_LEN := 64
 const DOCUMENT_LIMIT := 8192
+const MAX_DISPLAY_NAME_LEN := 24
+const MAX_PRESET_LEN := 64
 
 var char_id: String = ""
 var role: String = "resident"
 var home_id: String = ""
+## Single source of truth for created residents (role == "resident").
+## NEVER persisted for hero/manager (zero dual-write: clover lives in onboarding, starter_uchi in villagers).
+var display_name: String = ""
+var preset: String = ""
+var recipe: Dictionary = {}
 
 var wallet: IsleWalletScript
 var pockets: IslePocketsScript
@@ -53,6 +63,9 @@ func setup(
 
 
 func reset_fresh(_seed: int = 0) -> void:
+	display_name = ""
+	preset = ""
+	recipe = {}
 	wallet.reset_fresh(0)
 	pockets.setup(_db, 20)
 	stamina.reset_fresh(0)
@@ -63,8 +76,54 @@ func reset_fresh(_seed: int = 0) -> void:
 	_import_errors.clear()
 
 
+static func is_valid_char_id(raw: Variant) -> bool:
+	if not (raw is String):
+		return false
+	var s := String(raw)
+	if s.is_empty() or s.length() > MAX_CHAR_ID_LEN:
+		return false
+	for i in range(s.length()):
+		var cp := s.unicode_at(i)
+		var is_lower := cp >= 0x61 and cp <= 0x7A
+		var is_digit := cp >= 0x30 and cp <= 0x39
+		if not (is_lower or is_digit or cp == 0x5F or cp == 0x2D):
+			return false
+	return true
+
+
+static func is_reserved_resident_id(raw: String) -> bool:
+	return raw.strip_edges().to_lower() in RESERVED_RESIDENT_IDS
+
+
+static func has_forbidden_control_chars(raw: String) -> bool:
+	for i in range(raw.length()):
+		var cp := raw.unicode_at(i)
+		if cp < 0x20 or cp == 0x7F:
+			return true
+	return false
+
+
+static func is_valid_display_name(raw: Variant) -> bool:
+	if not (raw is String):
+		return false
+	var s := String(raw)
+	if has_forbidden_control_chars(s):
+		return false
+	var clean := s.strip_edges()
+	return not clean.is_empty() and clean.length() <= MAX_DISPLAY_NAME_LEN
+
+
+static func is_valid_preset_id(raw: Variant) -> bool:
+	if not (raw is String):
+		return false
+	var s := String(raw)
+	if has_forbidden_control_chars(s):
+		return false
+	return s.strip_edges().length() <= MAX_PRESET_LEN
+
+
 func export_state() -> Dictionary:
-	return {
+	var out := {
 		"char_id": char_id,
 		"role": role,
 		"home_id": home_id,
@@ -76,6 +135,11 @@ func export_state() -> Dictionary:
 		"body": body.to_dict(),
 		"document": document.duplicate(true),
 	}
+	if role == "resident":
+		out["display_name"] = display_name
+		out["preset"] = preset
+		out["recipe"] = recipe.duplicate(true)
+	return out
 
 
 func to_dict() -> Dictionary:
@@ -120,10 +184,10 @@ func import_state(d: Dictionary) -> void:
 		return
 	if not d.has("char_id"):
 		_import_errors.append("missing_char_id")
-	elif not (d["char_id"] is String) or String(d["char_id"]).strip_edges().is_empty():
+	elif not is_valid_char_id(d["char_id"]):
 		_import_errors.append("invalid_char_id")
 	else:
-		char_id = String(d["char_id"]).strip_edges()
+		char_id = String(d["char_id"])
 
 	if not d.has("role"):
 		_import_errors.append("missing_role")
@@ -140,6 +204,31 @@ func import_state(d: Dictionary) -> void:
 		home_id = String(d["home_id"]).strip_edges()
 	else:
 		_import_errors.append("invalid_home_id")
+
+	if role == "resident":
+		if not char_id.is_empty() and is_reserved_resident_id(char_id):
+			_import_errors.append("reserved_resident_char_id")
+		if home_id.is_empty():
+			_import_errors.append("missing_resident_home_id")
+		if not d.has("display_name") or not is_valid_display_name(d["display_name"]):
+			_import_errors.append("invalid_display_name")
+		else:
+			display_name = String(d["display_name"]).strip_edges()
+		if not d.has("preset") or not is_valid_preset_id(d["preset"]):
+			_import_errors.append("invalid_preset")
+		else:
+			preset = String(d["preset"]).strip_edges()
+		if not d.has("recipe") or not (d["recipe"] is Dictionary) or (d["recipe"] as Dictionary).is_empty():
+			_import_errors.append("invalid_recipe")
+		else:
+			var clean_rec := ValleyCharacterMakerScript.read_recipe(d["recipe"] as Dictionary)
+			if clean_rec.is_empty():
+				_import_errors.append("invalid_recipe")
+			else:
+				recipe = clean_rec.duplicate(true)
+	elif role in ["hero", "manager"]:
+		if d.has("display_name") or d.has("preset") or d.has("recipe"):
+			_import_errors.append("unexpected_profile_dual_write")
 
 	if not d.has("wallet"):
 		_import_errors.append("missing_wallet")
@@ -253,8 +342,33 @@ func validate_state() -> Array[String]:
 		errs.append("%s:%s" % [prefix, ie])
 	if char_id.is_empty():
 		errs.append("empty_resident_char_id")
+	elif not is_valid_char_id(char_id):
+		errs.append("%s:invalid_char_id" % prefix)
 	if not (role in VALID_ROLES):
 		errs.append("%s:invalid_role" % prefix)
+	elif char_id == "clover" and role != "hero":
+		errs.append("%s:invalid_hero_role" % prefix)
+	elif char_id == "starter_uchi" and role != "manager":
+		errs.append("%s:invalid_manager_role" % prefix)
+	elif not char_id.is_empty():
+		var cid_lc := char_id.to_lower()
+		if role == "hero" and cid_lc != "clover":
+			errs.append("%s:invalid_hero_char_id" % prefix)
+		elif role == "manager" and cid_lc != "starter_uchi":
+			errs.append("%s:invalid_manager_char_id" % prefix)
+		elif role == "resident" and is_reserved_resident_id(cid_lc):
+			errs.append("%s:reserved_resident_char_id" % prefix)
+		elif cid_lc != "clover" and cid_lc != "starter_uchi" and role != "resident":
+			errs.append("%s:invalid_resident_role" % prefix)
+	if role == "resident":
+		if not is_valid_display_name(display_name):
+			errs.append("%s:invalid_display_name" % prefix)
+		if not is_valid_preset_id(preset):
+			errs.append("%s:invalid_preset" % prefix)
+		if home_id.is_empty():
+			errs.append("%s:missing_home_id" % prefix)
+		if recipe.is_empty() or ValleyCharacterMakerScript.read_recipe(recipe).is_empty():
+			errs.append("%s:invalid_recipe" % prefix)
 	if not document.is_empty():
 		var txt_v: Variant = document.get("text")
 		var rev_i := _parse_strict_positive_int(document.get("revision"))

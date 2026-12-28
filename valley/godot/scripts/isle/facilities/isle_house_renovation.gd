@@ -1963,7 +1963,7 @@ func _record_contribution(actor: String, kind: String, item_id: String, qty: int
 	active_project["contributions"] = arr
 
 
-func build_observation_summary(home: Variant, clock: IsleClockScript) -> Dictionary:
+func build_observation_summary(home: Variant, clock: IsleClockScript, include_private: bool = true) -> Dictionary:
 	var h_stage := int(home.get("stage")) if home != null else 0
 	var h_roof := String(home.get("roof_color")) if home != null else "terracotta"
 	var eff_bp := get_effective_blueprint(h_stage, h_roof)
@@ -2004,32 +2004,35 @@ func build_observation_summary(home: Variant, clock: IsleClockScript) -> Diction
 			"title": String(active_project.get("title", "")),
 			"status": String(active_project.get("status", "")),
 			"author": String(active_project.get("author", "player")),
-			"fee_bells": int(active_project.get("fee_bells", 0)),
-			"reserve_bells": int(active_project.get("reserve_bells", 0)),
-			"remaining_bells": maxi(0, int(active_project.get("fee_bells", 0)) - int(active_project.get("reserve_bells", 0))),
-			"min_loan_down_payment": int(active_project.get("min_loan_down_payment", 0)),
 			"required_materials": req_m.duplicate(true),
-			"reserve_materials": res_m.duplicate(true),
 			"missing_materials": missing_m,
-			"procurement_orders": (active_project.get("procurement_orders", []) as Array).duplicate(true),
 			"quote_hash": String(active_project.get("quote_hash", "")),
 			"duration_sec": int(active_project.get("duration_sec", 0)),
 			"remaining_sec": get_remaining_construction_sec(clock),
 		}
-	var cur_cap := int(home.call("get_storage_capacity")) if home != null else 0
-	return {
+		if include_private:
+			proj_sum["fee_bells"] = int(active_project.get("fee_bells", 0))
+			proj_sum["reserve_bells"] = int(active_project.get("reserve_bells", 0))
+			proj_sum["remaining_bells"] = maxi(0, int(active_project.get("fee_bells", 0)) - int(active_project.get("reserve_bells", 0)))
+			proj_sum["min_loan_down_payment"] = int(active_project.get("min_loan_down_payment", 0))
+			proj_sum["reserve_materials"] = res_m.duplicate(true)
+			proj_sum["procurement_orders"] = (active_project.get("procurement_orders", []) as Array).duplicate(true)
+	var out := {
 		"blueprint_rev": blueprint_rev,
 		"current_blueprint": eff_bp,
 		"drafts": d_list,
-		"room_drafts": rd_list,
 		"active_project": proj_sum,
-		"owned_building_materials": owned_building_materials.duplicate(true),
-		"temp_escrow_count": temp_escrow_items.size(),
-		"loan_balance": int(home.get("loan_balance")) if home != null else 0,
-		"storage_capacity": cur_cap,
-		"storage_used": int(home.call("get_storage_used_count")) if home != null else 0,
-		"next_storage_tier": BlueprintScript.get_next_storage_tier(cur_cap),
 	}
+	if include_private:
+		var cur_cap := int(home.call("get_storage_capacity")) if home != null else 0
+		out["room_drafts"] = rd_list
+		out["owned_building_materials"] = owned_building_materials.duplicate(true)
+		out["temp_escrow_count"] = temp_escrow_items.size()
+		out["loan_balance"] = int(home.get("loan_balance")) if home != null else 0
+		out["storage_capacity"] = cur_cap
+		out["storage_used"] = int(home.call("get_storage_used_count")) if home != null else 0
+		out["next_storage_tier"] = BlueprintScript.get_next_storage_tier(cur_cap)
+	return out
 
 
 # =============================================================================

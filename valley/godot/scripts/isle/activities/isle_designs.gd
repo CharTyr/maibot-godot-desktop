@@ -254,9 +254,9 @@ func save_slot(design_id: String, kind: String, design_name: String, pixels: Pac
 	return {"ok": true, "id": new_id, "kind": k, "rev": 1}
 
 
-func delete_slot(design_id: String, closet: IsleClosetScript = null, tile_map: IsleTileMapScript = null, ugc_registry: Variant = null) -> Dictionary:
+func delete_slot(design_id: String, closet: IsleClosetScript = null, tile_map: IsleTileMapScript = null, ugc_registry: Variant = null, residents: Variant = null) -> Dictionary:
 	## Deletes a design slot and cascades cleanup across `ground` tiles, CUSTOM path tiles, `closet.worn_design`
-	## AND `ugc_registry.exhibition["plaza_easel"]` (plus emits `slot_deleted`)!
+	## (and all resident closets when `residents` is provided) AND `ugc_registry.exhibition["plaza_easel"]` (plus emits `slot_deleted`)!
 	var clean_id := design_id.strip_edges()
 	var idx := -1
 	for i in range(slots.size()):
@@ -286,6 +286,11 @@ func delete_slot(design_id: String, closet: IsleClosetScript = null, tile_map: I
 				if tile_map.in_bounds(gcx, gcz) and tile_map.get_path(gcx, gcz) == IsleTileMapScript.PathKind.CUSTOM:
 					tile_map.set_path(gcx, gcz, IsleTileMapScript.PathKind.NONE)
 	var cleared_closet := closet.clear_design_references(clean_id) if closet != null else 0
+	if residents != null and residents.has_method("list_resident_ids"):
+		for rcid in residents.call("list_resident_ids"):
+			var rcl: Variant = residents.call("get_closet", String(rcid))
+			if rcl != null and rcl != closet and rcl.has_method("clear_design_references"):
+				cleared_closet += int(rcl.call("clear_design_references", clean_id))
 	var cleared_exhibition := 0
 	var reg_use: Variant = ugc_registry if ugc_registry != null else _ugc_registry_ref
 	if reg_use != null:

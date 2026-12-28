@@ -23,9 +23,48 @@ static func remaining(k: Node, pid: String, task: String) -> int:
 	return k.rocks_dig.remaining_rock_hits(pid)
 
 
-static func tool_slot(k: Node, task: String) -> int:
-	for i in k.pockets.capacity:
-		var item: Dictionary = k.pockets.slots[i]
+static func _resident_pockets(k: Node, cid: String = "clover") -> Variant:
+	var key := cid.strip_edges().to_lower()
+	if key.is_empty():
+		key = "clover"
+	if k.has_method("get_resident_pockets"):
+		return k.call("get_resident_pockets", key)
+	return k.pockets if key == "clover" else null
+
+
+static func _resident_wallet(k: Node, cid: String = "clover") -> Variant:
+	var key := cid.strip_edges().to_lower()
+	if key.is_empty():
+		key = "clover"
+	if k.has_method("get_resident_wallet"):
+		return k.call("get_resident_wallet", key)
+	return k.wallet if key == "clover" else null
+
+
+static func _resident_stamina(k: Node, cid: String = "clover") -> Variant:
+	var key := cid.strip_edges().to_lower()
+	if key.is_empty():
+		key = "clover"
+	if k.has_method("get_resident_stamina"):
+		return k.call("get_resident_stamina", key)
+	return k.stamina if key == "clover" else null
+
+
+static func _resident_body(k: Node, cid: String = "clover") -> Variant:
+	var key := cid.strip_edges().to_lower()
+	if key.is_empty():
+		key = "clover"
+	if k.has_method("get_resident_body"):
+		return k.call("get_resident_body", key)
+	return null
+
+
+static func tool_slot(k: Node, task: String, cid: String = "clover") -> int:
+	var pk: Variant = _resident_pockets(k, cid)
+	if pk == null:
+		return -1
+	for i in pk.capacity:
+		var item: Dictionary = pk.slots[i]
 		if item.is_empty() or House.Life.protected(item):
 			continue
 		var data: Dictionary = k.db.get_item(item.id)
@@ -39,81 +78,137 @@ static func tool_slot(k: Node, task: String) -> int:
 
 # Keep a few supplies for everyday use, or gather towards an approved shortfall.
 # No local deposits, orders, loans or construction.
-static func local_need(k: Node, task: String) -> bool:
-	var missing := tool_slot(k, task) < 0
-	var need_tool_id := SHOVEL if task == "hit_rock" else AXE
-	if k.pockets.count_free_slots() < 3 + 1 + int(missing):
+static func local_need(k: Node, task: String, cid: String = "clover") -> bool:
+	var key := cid.strip_edges().to_lower()
+	if key.is_empty():
+		key = "clover"
+	var pk: Variant = _resident_pockets(k, key)
+	var wl: Variant = _resident_wallet(k, key)
+	if pk == null or wl == null:
 		return false
-	if missing and (not k.villagers.cabin.stock.has(need_tool_id) or House.funds(k) < House.CASH_BUFFER + int(k.db.get_item(need_tool_id).buy_price)):
+	var missing := tool_slot(k, task, key) < 0
+	var need_tool_id := SHOVEL if task == "hit_rock" else AXE
+	if pk.count_free_slots() < 3 + 1 + int(missing):
+		return false
+	var avail_funds: int = int(wl.pocket_bells) + int(wl.abd_bells)
+	if missing and (not k.villagers.cabin.stock.has(need_tool_id) or avail_funds < House.CASH_BUFFER + int(k.db.get_item(need_tool_id).buy_price)):
 		return false
 	var ren = k.home.renovation
 	var ids := WOOD if task == "chop_tree" else MINERALS
 	var total := 0
 	var counts := {}
 	for id in ids:
-		counts[id] = int(ren.owned_building_materials.get(id, 0))
-	for items in [k.pockets.slots, k.home.storage_items]:
+		counts[id] = int(ren.owned_building_materials.get(id, 0)) if key == "clover" else 0
+	var sources := [pk.slots]
+	var home_id: String = String(k.call("get_resident_home_id", key)) if k.has_method("get_resident_home_id") else ("home_clover" if key == "clover" else "")
+	if home_id == "home_clover" and k.home != null:
+		sources.append(k.home.storage_items)
+	for items in sources:
 		for item in items:
 			if item.get("id") in ids and not House.Life.protected(item):
 				counts[item.id] += int(item.qty)
 	for id in ids:
-		if ren.is_preparing():
+		if key == "clover" and ren.is_preparing():
 			var required := int(ren.active_project.required_materials.get(id, 0))
 			var supplied := int(ren.active_project.reserve_materials.get(id, 0)) + int(ren.get_pending_procurement_qty(id))
 			if required > supplied + counts[id]:
 				return true
 		total += counts[id]
-	return not ren.is_preparing() and total < 3
+	return (key != "clover" or not ren.is_preparing()) and total < 3
 
 
-static func strike(k: Node, p: Dictionary, task: String, automatic: bool) -> Dictionary:
-	if task != task_for(k, p):
+static func strike(k: Node, p: Dictionary, task: String, automatic: bool, cid: String = "clover") -> Dictionary:
+	var key := cid.strip_edges().to_lower()
+	if key.is_empty():
+		key = "clover"
+	var pk: Variant = _resident_pockets(k, key)
+	var st: Variant = _resident_stamina(k, key)
+	var wl: Variant = _resident_wallet(k, key)
+	var bd: Variant = _resident_body(k, key)
+	if pk == null or wl == null:
+		return {"ok": false, "reason": "not_resident"}
+	var is_money_rock: bool = (String(p.get("kind", "")) == "rock") and (String(p.get("id", "")) == String(k.rocks_dig.money_rock_id) or bool(p.get("money_rock", false)))
+	if task == "hit_rock" and is_money_rock:
+		if automatic:
+			return {"ok": false, "reason": "money_rock_protected"}
+	elif task != task_for(k, p):
 		return {"ok": false, "reason": "target_changed"}
 	var mining := task == "hit_rock"
-	if mining and k.stamina.current > 0:
+	if mining and st != null and st.current > 0:
 		return {"ok": false, "reason": "would_smash_rock"}
 	if remaining(k, p.id, task) == 0:
 		return {"ok": false, "reason": "rock_exhausted" if mining else "tree_wood_exhausted"}
-	if automatic and (not k.hero_life.local(k) or not local_need(k, task) or (mining and remaining(k, p.id, task) < 8)):
+	if automatic and (key != "clover" or not k.hero_life.local(k) or not local_need(k, task, key) or (mining and remaining(k, p.id, task) < 8)):
 		return {"ok": false, "reason": "plan_changed"}
-	if k.trees.find_free_drop_cells(p.cx, p.cz, 1).is_empty():
+	if not is_money_rock and k.trees.find_free_drop_cells(p.cx, p.cz, 1).is_empty():
 		return {"ok": false, "reason": "surrounding_blocked"}
-	var slot := tool_slot(k, task)
+	var slot := tool_slot(k, task, key)
 	var cost := 0
 	if slot < 0 and automatic:
 		var buy_tool_id := SHOVEL if mining else AXE
-		var purchase: Dictionary = k.villagers.cabin.buy(k, buy_tool_id, k.villagers.cabin.stock.get(buy_tool_id, ""))
+		var purchase: Dictionary = k.villagers.cabin.buy(k, buy_tool_id, k.villagers.cabin.stock.get(buy_tool_id, ""), false, false, key, pk, wl)
 		if not purchase.ok:
 			return purchase
 		cost = purchase.price
-		slot = tool_slot(k, task)
+		slot = tool_slot(k, task, key)
 	if slot < 0:
 		return {"ok": false, "reason": "need_shovel" if mining else "need_non_felling_axe"}
-	var prev: int = k.pockets.equipped_slot
-	if not k.pockets.equip_slot(slot):
+	var tool_id := String(pk.get_slot(slot).get("id", ""))
+	var prev: int = pk.equipped_slot
+	if not pk.equip_slot(slot):
 		return {"ok": false, "reason": "tool_changed"}
+	var miles: Variant = k.nook_miles if key == "clover" else null
 	var hit: Dictionary
 	if mining:
-		hit = k.rocks_dig.hit_rock(p.id, k.tile_map, k.pockets, k.stamina, k.trees, k.wallet, k.db, k.nook_miles, Time.get_ticks_msec(), k.session.world_seed)
+		hit = k.rocks_dig.hit_rock(p.id, k.tile_map, pk, st, k.trees, wl, k.db, miles, Time.get_ticks_msec(), k.session.world_seed)
 	else:
-		hit = k.rocks_dig.chop_tree(p.id, k.tile_map, k.pockets, k.trees, k.db, k.nook_miles, k.session.world_seed)
-	k.pockets.equip_slot(prev)
+		hit = k.rocks_dig.chop_tree(p.id, k.tile_map, pk, k.trees, k.db, miles, k.session.world_seed)
+	pk.equip_slot(prev)
 	if not hit.ok:
 		return hit
 	if hit.get("expired", false):
 		return {"ok": false, "reason": "rock_exhausted"}
+	if mining and bool(hit.get("is_money_rock", false)):
+		var bells_amt := int(hit.get("bells", 0))
+		var drop_m: Vector2i = hit.get("drop_cell", Vector2i(-1, -1)) as Vector2i
+		if drop_m.x >= 0:
+			var picked_m: Dictionary = k.trees.pickup_at(drop_m.x, drop_m.y, pk, wl, key)
+			if not bool(picked_m.get("ok", false)):
+				return picked_m
+		k.villagers.life.record(k, task, "敲出 %d G" % bells_amt, {"pid": p.id, "bells": bells_amt, "is_money_rock": true, "tool": tool_id}, [key])
+		if key == "clover":
+			k.villagers.life.effort(3)
+		elif bd != null:
+			bd.effort(3)
+		return {
+			"ok": true,
+			"actor_cid": key,
+			"task": task,
+			"pid": p.id,
+			"is_money_rock": true,
+			"bells": bells_amt,
+			"item_id": "bells_bag_1000",
+			"qty": 1,
+			"kept": 1,
+			"remaining": remaining(k, p.id, task),
+			"spent": cost,
+			"verb": "敲得",
+		}
 	var id: String = hit.item_id if mining else hit.wood_id
 	var drop: Vector2i = hit.drop_cell
 	if id.is_empty() or drop.x < 0:
 		return {"ok": false, "reason": "drop_failed"}
-	var picked: Dictionary = k.trees.pickup_at(drop.x, drop.y)
+	var picked: Dictionary = k.trees.pickup_at(drop.x, drop.y, pk, wl, key)
 	if not picked.ok:
 		return picked
 	if picked.item_id != id or picked.qty != 1:
 		return {"ok": false, "reason": "drop_changed"}
 	var verb := "敲得" if mining else "采得"
-	var details := {"pid": p.id, "item_id": id, "qty": 1, "tool": k.pockets.get_slot(slot).id}
-	k.villagers.life.record(k, task, "%s%s ×1" % [verb, k.db.get_item_name(id)], details)
-	k.villagers.life.effort(3)
-	return {"ok": true, "task": task, "pid": p.id, "item_id": id, "qty": 1, "kept": 1,
+	var details := {"pid": p.id, "item_id": id, "qty": 1, "tool": tool_id}
+	k.villagers.life.record(k, task, "%s%s ×1" % [verb, k.db.get_item_name(id)], details, [key])
+	if key == "clover":
+		k.villagers.life.effort(3)
+	elif bd != null:
+		bd.effort(3)
+	return {"ok": true, "actor_cid": key, "task": task, "pid": p.id, "item_id": id, "qty": 1, "kept": 1,
 		"remaining": remaining(k, p.id, task), "spent": cost, "verb": verb}

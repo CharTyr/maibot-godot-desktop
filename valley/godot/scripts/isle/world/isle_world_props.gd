@@ -90,6 +90,7 @@ var _bobber_node: Node3D
 var _fishing_line_mi: MeshInstance3D
 var _splash_ring_a: MeshInstance3D
 var _splash_ring_b: MeshInstance3D
+var _extra_bobbers: Dictionary = {} # cid -> {bobber, line, ring_a, ring_b, last_state}
 var _fish_aim_ring: MeshInstance3D = null
 var _fish_aim_dots: Array[MeshInstance3D] = []
 var _fish_aim_mat_ok: StandardMaterial3D = null
@@ -121,6 +122,8 @@ var _acre_flora_nodes: Dictionary = {} # Vector2i acre -> Node3D
 var _cleared_ambient_flora_ref: Dictionary = {}
 var _cleared_flora_by_acre: Dictionary = {}
 var _npc_actors: Dictionary = {} # npc_id -> ValleyResidentActor
+var _residents_ref: Variant = null
+var _homes_ref: Variant = null
 var _fish_nodes: Dictionary = {} # shadow_uid -> Node3D
 var _bug_nodes: Dictionary = {} # bug_uid -> Node3D
 var _shake_anims: Dictionary = {} # placement_id -> float remaining_sec
@@ -422,6 +425,7 @@ func _exit_tree() -> void:
 	_m8_fw_design_tex_cache.clear()
 	_design_mat_cache.clear()
 	_design_mm_nodes.clear()
+	_extra_bobbers.clear()
 	IslePlant3D.clear_cache()
 	IsleTree3D.clear_cache()
 	IsleCritterBug3D.clear_cache()
@@ -2662,7 +2666,18 @@ func _build_lakeside_boathouse_and_ferry() -> void:
 			var ls := ls_v as Dictionary
 			var tx := at.x + int(ls["dx"])
 			var tz := at.y + int(ls["dz"])
-			if tile_map.in_bounds(tx, tz) and not tile_map.is_water_cell(tx, tz) and tile_map.get_any_placement_at(tx, tz).is_empty():
+			if not tile_map.in_bounds(tx, tz):
+				continue
+			var lg := tile_map.get_ground(tx, tz)
+			if lg != IsleTileMapScript.Ground.GRASS and lg != IsleTileMapScript.Ground.ROCK_SHORE:
+				continue
+			if tile_map.get_path(tx, tz) != IsleTileMapScript.PathKind.NONE or tile_map.is_gatehouse_cell(tx, tz):
+				continue
+			if tile_map.is_bridge_or_abutment_cell(tx, tz) or tile_map.is_ramp_or_approach_cell(tx, tz):
+				continue
+			if tile_map.is_plaza_landmark_cell(tx, tz) or tile_map.is_plaza_curb_clearance_cell(tx, tz):
+				continue
+			if tile_map.get_any_placement_at(tx, tz).is_empty():
 				var cw := tile_map.cell_center_world(tx, tz) - wp
 				_add_catalog_piece(root, String(ls["id"]), cw, float(ls["rot"]), Vector3.ONE * float(ls["sc"]), String(ls["var"]))
 		# Mossy shallow lake rocks peeking above calm water east of boathouse
@@ -3208,7 +3223,25 @@ func _ensure_unique_npc_record(reg: ValleyCharacterRegistry, npc_id: String, dis
 	return reg.get_character_record("clover", true)
 
 
+func _resolve_residents_store() -> Variant:
+	if _residents_ref != null:
+		return _residents_ref
+	if _villagers_ref != null:
+		var rs: Variant = _villagers_ref.get("_residents_store")
+		if rs != null:
+			return rs
+	return null
+
+
 func _resolve_npc_display_name(nid: String) -> String:
+	var key := nid.strip_edges().to_lower()
+	var res_store: Variant = _resolve_residents_store()
+	if res_store != null and res_store.has_method("get_resident"):
+		var st: Variant = res_store.call("get_resident", key)
+		if st != null and String(st.get("role")) == "resident":
+			var rnm := String(st.get("display_name")).strip_edges()
+			if not rnm.is_empty():
+				return rnm
 	var disp := db.get_npc_name(nid) if db != null else nid
 	if nid == "starter_uchi" and _villagers_ref != null:
 		var custom_nm := String(_villagers_ref.manager_name).strip_edges()
@@ -3217,13 +3250,46 @@ func _resolve_npc_display_name(nid: String) -> String:
 	return disp
 
 
-func sync_npcs(onboarding: IsleOnboardingScript, _museum: Variant = null, villagers: Variant = null, town_hall: Variant = null, tour_recruit_vid: String = "", is_tour_island: bool = false, visitors_today: Array = []) -> void:
+func _resolve_non_overlapping_resident_cell(preferred: Vector2i, fallback_anchor: Vector2i, used_cells: Dictionary) -> Vector2i:
+	if tile_map == null:
+		return preferred
+	var cands: Array[Vector2i] = [preferred]
+	for r in range(1, 9):
+		for dz in range(-r, r + 1):
+			for dx in range(-r, r + 1):
+				if absi(dx) != r and absi(dz) != r:
+					continue
+				cands.append(preferred + Vector2i(dx, dz))
+	for c in cands:
+		if used_cells.has(c):
+			continue
+		if tile_map.in_bounds(c.x, c.y) and tile_map.get_walkable_land(c.x, c.y) and not tile_map.is_water_cell(c.x, c.y) and tile_map.get_placement_at(c.x, c.y).is_empty():
+			return c
+	var fb := _resolve_safe_npc_dry_cell(fallback_anchor, fallback_anchor)
+	if not used_cells.has(fb):
+		return fb
+	for r2 in range(1, 9):
+		for dz2 in range(-r2, r2 + 1):
+			for dx2 in range(-r2, r2 + 1):
+				if absi(dx2) != r2 and absi(dz2) != r2:
+					continue
+				var c2 := fallback_anchor + Vector2i(dx2, dz2)
+				if not used_cells.has(c2) and tile_map.in_bounds(c2.x, c2.y) and tile_map.get_walkable_land(c2.x, c2.y) and not tile_map.is_water_cell(c2.x, c2.y) and tile_map.get_placement_at(c2.x, c2.y).is_empty():
+					return c2
+	return fb
+
+
+func sync_npcs(onboarding: IsleOnboardingScript, _museum: Variant = null, villagers: Variant = null, town_hall: Variant = null, tour_recruit_vid: String = "", is_tour_island: bool = false, visitors_today: Array = [], residents: Variant = null, homes: Variant = null) -> void:
 	if tile_map == null or db == null:
 		return
 	if villagers != null:
 		_villagers_ref = villagers
 	if town_hall != null:
 		_town_hall_ref = town_hall
+	if residents != null:
+		_residents_ref = residents
+	if homes != null:
+		_homes_ref = homes
 	if not is_tour_island:
 		_visitors_today_cache.clear()
 		for vv in visitors_today:
@@ -3330,6 +3396,48 @@ func sync_npcs(onboarding: IsleOnboardingScript, _museum: Variant = null, villag
 					if onboarding.villager_tent_cells.has(sid):
 						var tc: Vector2i = onboarding.villager_tent_cells[sid] as Vector2i
 						layout_spots[sid] = Vector2i(tc.x + 1, tc.y + 4)
+		# Multi-resident Phase 3A: spawn every created playable resident (role == "resident")
+		# on a clean walkable dry cell near their assigned home's porch (or plaza fallback), never overlapping existing actors.
+		var res_store_sp: Variant = _resolve_residents_store()
+		if res_store_sp != null and res_store_sp.has_method("list_resident_ids"):
+			var used_res_cells: Dictionary = {}
+			for ev_c in layout_spots.values():
+				used_res_cells[ev_c] = true
+			for ex_id in _npc_actors.keys():
+				var ex_a: Variant = _npc_actors[ex_id]
+				if is_instance_valid(ex_a) and ex_a is ValleyResidentActor:
+					used_res_cells[IsleTileMapScript.world_to_cell((ex_a as ValleyResidentActor).current_anchor_pos.x, (ex_a as ValleyResidentActor).current_anchor_pos.z)] = true
+			var r_ids: Array = res_store_sp.call("list_resident_ids") as Array
+			var r_slot_idx := 0
+			for rcid_v in r_ids:
+				var rcid := String(rcid_v).strip_edges().to_lower()
+				if rcid.is_empty() or rcid == "clover" or layout_spots.has(rcid):
+					continue
+				var rst: Variant = res_store_sp.call("get_resident", rcid)
+				if rst == null or String(rst.get("role")) != "resident":
+					continue
+				var pref_c := Vector2i(po.x + 3 + (r_slot_idx % 3), po.y + 5 + int(r_slot_idx / 3))
+				var hid := String(rst.get("home_id")).strip_edges()
+				var home_anchor := Vector2i(-1, -1)
+				if _homes_ref != null and not hid.is_empty() and _homes_ref.has_method("get_home_entry"):
+					var hent: Dictionary = _homes_ref.call("get_home_entry", hid) as Dictionary
+					var hpid := String(hent.get("placement_id", ""))
+					if not hpid.is_empty() and tile_map.placements.has(hpid):
+						var hpd := tile_map.placements[hpid] as Dictionary
+						var hbw := maxi(2, int(hpd.get("w", 3)))
+						var hbh := maxi(2, int(hpd.get("h", 3)))
+						home_anchor = Vector2i(int(hpd.get("cx", 0)) + int(hbw / 2) + (r_slot_idx % 2), int(hpd.get("cz", 0)) + hbh + 1)
+				if home_anchor.x < 0 and onboarding != null and onboarding.player_tent_cell.x >= 0:
+					var tp_h := tile_map.get_placement_at(onboarding.player_tent_cell.x, onboarding.player_tent_cell.y)
+					var t_w := maxi(3, int(tp_h.get("w", 3)))
+					var t_h := maxi(3, int(tp_h.get("h", 3)))
+					home_anchor = Vector2i(onboarding.player_tent_cell.x + int(t_w / 2) + (r_slot_idx % 2), onboarding.player_tent_cell.y + t_h + 1)
+				if home_anchor.x >= 0:
+					pref_c = home_anchor
+				var chosen_c := _resolve_non_overlapping_resident_cell(pref_c, Vector2i(po.x + 3, po.y + 5), used_res_cells)
+				used_res_cells[chosen_c] = true
+				layout_spots[rcid] = chosen_c
+				r_slot_idx += 1
 
 	var reg: ValleyCharacterRegistry = ValleyCharacterRegistry.get_shared(catalog)
 	# Remove stale NPCs not in layout_spots (e.g. switching into/out of Mystery Island!)
@@ -3345,20 +3453,39 @@ func sync_npcs(onboarding: IsleOnboardingScript, _museum: Variant = null, villag
 
 	var tour_switched := (tour_mode != _was_tour_island_npcs)
 	_was_tour_island_npcs = tour_mode
+	var res_store_b: Variant = _resolve_residents_store()
 	for nid in layout_spots.keys():
+		var nid_s := String(nid)
 		var cell: Vector2i = layout_spots[nid] as Vector2i
 		var wp := tile_map.cell_center_world(cell.x, cell.y)
-		var disp := _resolve_npc_display_name(String(nid))
-		var is_live_partner: bool = (nid == "starter_uchi" and _villagers_ref != null and not (_villagers_ref.manager_recipe as Dictionary).is_empty())
-		var partner_sig: String = ("%s|%s" % [disp, JSON.stringify(_villagers_ref.manager_recipe)]) if is_live_partner else ""
+		var disp := _resolve_npc_display_name(nid_s)
+		var is_live_partner: bool = (nid_s == "starter_uchi" and _villagers_ref != null and not (_villagers_ref.manager_recipe as Dictionary).is_empty())
+		var live_res_st: Variant = res_store_b.call("get_resident", nid_s) if (res_store_b != null and res_store_b.has_method("get_resident")) else null
+		var p_cl_live: IsleClosetScript = (live_res_st.get("closet") as IsleClosetScript) if (is_live_partner and live_res_st != null) else null
+		var p_cl_use: IsleClosetScript = p_cl_live if (p_cl_live != null and p_cl_live.bootstrapped) else null
+		var partner_sig: String = ""
+		if is_live_partner:
+			partner_sig = build_resident_appearance_sig(disp, _villagers_ref.manager_recipe, p_cl_use, _designs_ref)
+		var is_created_resident: bool = (live_res_st != null and String(live_res_st.get("role")) == "resident")
+		var res_sig: String = ""
+		if is_created_resident:
+			var r_cl: IsleClosetScript = live_res_st.get("closet") as IsleClosetScript
+			var r_rec: Dictionary = live_res_st.get("recipe") as Dictionary
+			res_sig = build_resident_appearance_sig(disp, r_rec, r_cl, _designs_ref)
 		if _npc_actors.has(nid) and is_instance_valid(_npc_actors[nid]):
 			var existing: ValleyResidentActor = _npc_actors[nid] as ValleyResidentActor
-			if is_live_partner and String(existing.get_meta("manager_sig", "")) != partner_sig:
-				var baked_upd := IsleClosetScript.bake_live_player_record(_villagers_ref.manager_recipe, null, null, reg, disp, "isle_manager_live")
+			if is_live_partner and (partner_sig.is_empty() or String(existing.get_meta("manager_sig", "")) != partner_sig):
+				var baked_upd := IsleClosetScript.bake_live_player_record(_villagers_ref.manager_recipe, p_cl_use, _designs_ref, reg, disp, "isle_manager_live")
 				if not baked_upd.is_empty():
 					existing.apply_character_record(baked_upd, true)
 				existing.set_meta("manager_sig", partner_sig)
-			if tour_mode or tour_switched or (is_live_partner and onboarding != null and onboarding.phase == IsleOnboardingScript.PHASE_LANDED_DOCK) or nid in ["pilot_haiyan", "steward_mai", "twin_lizi", "twin_songguo", "secretary_kui"]:
+			elif is_created_resident and (res_sig.is_empty() or String(existing.get_meta("resident_sig", "")) != res_sig):
+				var r_cl_u: IsleClosetScript = live_res_st.get("closet") as IsleClosetScript
+				var baked_res_u := IsleClosetScript.bake_live_player_record(live_res_st.get("recipe") as Dictionary, r_cl_u, _designs_ref, reg, disp, "isle_resident_" + nid_s)
+				if not baked_res_u.is_empty():
+					existing.apply_character_record(baked_res_u, true)
+				existing.set_meta("resident_sig", res_sig)
+			if tour_mode or tour_switched or (is_live_partner and onboarding != null and onboarding.phase == IsleOnboardingScript.PHASE_LANDED_DOCK) or nid_s in ["pilot_haiyan", "steward_mai", "twin_lizi", "twin_songguo", "secretary_kui"]:
 				existing.end_driven_control()
 				if existing.is_seated_or_seating():
 					existing.stand_up_to(wp, true)
@@ -3369,14 +3496,18 @@ func sync_npcs(onboarding: IsleOnboardingScript, _museum: Variant = null, villag
 					existing.face_towards_world_pos(wp + Vector3(1.2, 0.0, 1.4))
 			continue
 		var actor := ValleyResidentActor.new()
-		actor.name = "Npc_%s" % nid
+		actor.name = "Npc_%s" % nid_s
 		_npcs_root.add_child(actor)
 		var rec: Dictionary
 		if is_live_partner:
-			rec = IsleClosetScript.bake_live_player_record(_villagers_ref.manager_recipe, null, null, reg, disp, "isle_manager_live")
+			rec = IsleClosetScript.bake_live_player_record(_villagers_ref.manager_recipe, p_cl_use, _designs_ref, reg, disp, "isle_manager_live")
 			actor.set_meta("manager_sig", partner_sig)
+		elif is_created_resident:
+			var r_cl_b: IsleClosetScript = live_res_st.get("closet") as IsleClosetScript
+			rec = IsleClosetScript.bake_live_player_record(live_res_st.get("recipe") as Dictionary, r_cl_b, _designs_ref, reg, disp, "isle_resident_" + nid_s)
+			actor.set_meta("resident_sig", res_sig)
 		else:
-			rec = _ensure_unique_npc_record(reg, String(nid), disp)
+			rec = _ensure_unique_npc_record(reg, nid_s, disp)
 		if not rec.is_empty():
 			actor.setup_resident_from_record(rec, wp, {}, _last_cam_pitch, _last_cam_yaw, false)
 		else:
@@ -3387,6 +3518,37 @@ func sync_npcs(onboarding: IsleOnboardingScript, _museum: Variant = null, villag
 		_npc_actors[nid] = actor
 		if String(nid) == "musician_xian" and catalog != null:
 			actor.equip_handheld_prop(catalog, "acoustic_guitar")
+
+
+static func build_resident_appearance_sig(
+	disp_name: String,
+	base_recipe: Dictionary,
+	closet: IsleClosetScript,
+	designs_ref: Variant = null
+) -> String:
+	var use_cl := closet != null and closet.bootstrapped
+	var wd_dict: Dictionary = closet.worn_design if use_cl else {}
+	var design_sig := ""
+	if not wd_dict.is_empty():
+		if designs_ref == null:
+			return ""
+		var d_parts: Array[String] = []
+		var d_keys := wd_dict.keys()
+		d_keys.sort()
+		for dk in d_keys:
+			var wd_e: Variant = wd_dict[dk]
+			var did := String((wd_e as Dictionary).get("design_id", "")) if (wd_e is Dictionary) else String(wd_e)
+			var d_slot: Dictionary = designs_ref.call("get_slot_by_id", did) as Dictionary if (not did.is_empty() and designs_ref.has_method("get_slot_by_id")) else {}
+			d_parts.append("%s=%s:%s" % [String(dk), did, str(d_slot.hash())])
+		design_sig = ",".join(d_parts)
+	return "%s|%s|%s|%s|%s|%s" % [
+		disp_name,
+		JSON.stringify(base_recipe),
+		JSON.stringify(closet.equipped if use_cl else {}),
+		JSON.stringify(closet.equipped_variant if use_cl else {}),
+		JSON.stringify(wd_dict),
+		design_sig,
+	]
 
 
 func _resolve_safe_npc_dry_cell(preferred: Vector2i, fallback_anchor: Vector2i) -> Vector2i:
@@ -3450,6 +3612,13 @@ func get_nearby_npcs(world_pos: Vector3, max_dist_m: float = 3.2) -> Array[Dicti
 
 func clear_dynamic_props() -> void:
 	_cancel_camera_stream()
+	for ek in _extra_bobbers.keys():
+		var erig: Dictionary = _extra_bobbers[ek] as Dictionary
+		for rk in ["bobber", "line", "ring_a", "ring_b"]:
+			var rn: Variant = erig.get(rk, null)
+			if rn is Node and is_instance_valid(rn):
+				(rn as Node).queue_free()
+	_extra_bobbers.clear()
 	for pid_k in _prop_nodes.keys():
 		var n: Node3D = _prop_nodes[pid_k] as Node3D
 		if n != null and is_instance_valid(n):
@@ -6824,6 +6993,100 @@ func sync_living_critters_and_sky(fishing: Variant, bugs: Variant, sky_gifts: Va
 			if _fishing_line_mi != null and is_instance_valid(_fishing_line_mi): _fishing_line_mi.visible = false
 			if _splash_ring_a != null and is_instance_valid(_splash_ring_a): _splash_ring_a.visible = false
 			if _splash_ring_b != null and is_instance_valid(_splash_ring_b): _splash_ring_b.visible = false
+
+		# Per-resident bobber, splash rings & fishing line visuals for all non-hero casting residents!
+		var want_extra_casts: Dictionary = {}
+		if fishing.has_method("get_active_cast_cids"):
+			for ecid_v in (fishing.call("get_active_cast_cids") as Array):
+				var ecid := String(ecid_v)
+				if ecid == "clover":
+					continue
+				var ecs: Dictionary = fishing.call("get_cast_state", ecid) as Dictionary
+				var ecstate := String(ecs.get("cast_state", "idle"))
+				if ecstate == "idle":
+					continue
+				want_extra_casts[ecid] = true
+				var rig: Dictionary = _extra_bobbers.get(ecid, {}) as Dictionary
+				if rig.is_empty() or not is_instance_valid(rig.get("bobber", null)):
+					var eb := Node3D.new()
+					var etop := _make_box_mesh(Vector3(0.22, 0.14, 0.22), Color("#EE895C"), true)
+					etop.position = Vector3(0.0, 0.11, 0.0)
+					eb.add_child(etop)
+					var ebot := _make_box_mesh(Vector3(0.22, 0.11, 0.22), Color("#FAF4E6"))
+					eb.add_child(ebot)
+					_critters_root.add_child(eb)
+					var era := _make_ring_mesh(0.32, 0.05)
+					era.material_override = _mat_splash
+					_critters_root.add_child(era)
+					var erb := _make_ring_mesh(0.52, 0.05)
+					erb.material_override = _mat_splash
+					_critters_root.add_child(erb)
+					var eline := MeshInstance3D.new()
+					var elm := BoxMesh.new()
+					elm.size = Vector3(0.025, 0.025, 1.0)
+					eline.mesh = elm
+					eline.material_override = _mat_line
+					_critters_root.add_child(eline)
+					rig = {"bobber": eb, "line": eline, "ring_a": era, "ring_b": erb, "last_state": ""}
+					_extra_bobbers[ecid] = rig
+				var eb_node := rig["bobber"] as Node3D
+				var eline_mi := rig["line"] as MeshInstance3D
+				var era_mi := rig["ring_a"] as MeshInstance3D
+				var erb_mi := rig["ring_b"] as MeshInstance3D
+				var ebpos: Vector3 = ecs.get("cast_bobber_pos", Vector3.ZERO) as Vector3
+				var eb_live: Vector3 = ebpos if ecstate == "casting_flight" else Vector3(
+					ebpos.x,
+					ebpos.y + (0.04 if ecstate == "biting" else (0.14 if ecstate == "nibbling" else (0.24 + sin(_time_acc * 3.8 + float(ecid.hash() % 11)) * 0.025))),
+					ebpos.z
+				)
+				eb_node.visible = true
+				eb_node.position = eb_live
+				var erip := (ecstate in ["noticing", "nibbling", "biting"])
+				era_mi.visible = erip
+				erb_mi.visible = (ecstate == "biting")
+				if erip:
+					var espd := 3.4 if ecstate == "biting" else 2.2
+					var ep1 := fmod(_time_acc * espd, 1.0)
+					era_mi.position = Vector3(ebpos.x, ebpos.y + 0.11, ebpos.z)
+					era_mi.scale = Vector3.ONE * (0.55 + ep1 * (1.85 if ecstate == "biting" else 1.15))
+					var ep2 := fmod(_time_acc * espd + 0.5, 1.0)
+					erb_mi.position = Vector3(ebpos.x, ebpos.y + 0.11, ebpos.z)
+					erb_mi.scale = Vector3.ONE * (0.75 + ep2 * 2.35)
+				var eact := get_npc_actor(ecid)
+				var etip := eb_live + Vector3(0.0, 1.8, 1.2)
+				if eact != null and is_instance_valid(eact):
+					var etip_node := eact.find_child("RodTipAnchor", true, false) as Node3D
+					etip = etip_node.global_position if (etip_node != null and etip_node.is_inside_tree()) else (eact.current_anchor_pos + Vector3(0.0, 1.85, 0.0))
+					if eact.has_method("set_fishing_motion_phase") and ecstate != String(rig.get("last_state", "")):
+						var eph := ""
+						if ecstate == "casting_flight":
+							eph = "casting"
+						elif ecstate in ["floating", "noticing", "approaching", "waiting"]:
+							eph = "casting" if String(rig.get("last_state", "")) in ["", "idle"] else "waiting"
+						elif ecstate == "nibbling":
+							eph = "nibbling"
+						elif ecstate == "biting":
+							eph = "biting"
+						rig["last_state"] = ecstate
+						eact.call("set_fishing_motion_phase", eph, ebpos)
+				var edv := eb_live - etip
+				var edist := edv.length()
+				if edist > 0.05:
+					eline_mi.visible = true
+					eline_mi.position = (etip + eb_live) * 0.5
+					var eup := Vector3.UP if absf(edv.normalized().dot(Vector3.UP)) < 0.96 else Vector3.RIGHT
+					eline_mi.look_at(eb_live, eup)
+					eline_mi.scale = Vector3(1.0, 1.0, edist)
+				else:
+					eline_mi.visible = false
+		for old_ecid in _extra_bobbers.keys():
+			if not want_extra_casts.has(old_ecid):
+				var old_rig: Dictionary = _extra_bobbers[old_ecid] as Dictionary
+				for rk in ["bobber", "line", "ring_a", "ring_b"]:
+					var rn: Variant = old_rig.get(rk, null)
+					if rn is Node and is_instance_valid(rn):
+						(rn as Node).queue_free()
+				_extra_bobbers.erase(old_ecid)
 
 	for old_f in _fish_nodes.keys():
 		if not want_fish.has(old_f):

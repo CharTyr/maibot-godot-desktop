@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import deque
 import json
 import os
+import re
 import sys
 import threading
 import time
@@ -17,21 +18,31 @@ LEASE_TTL_MS = 60000
 COMPANION_LEASE_TTL_MS = 15000
 MAX_RETAINED_NOTIFICATIONS = 24
 RETAINED_NOTIFICATION_PREFIXES = ("tabletop_", "table_", "harbor_")
+RESIDENT_ID_RE = re.compile(r"^[a-z0-9_-]{1,64}$")
 SHARED_VERBS = (
-    "edit_document", "talk", "create_ugc_item", "react", "post_letter",
+    "edit_document", "talk", "gift", "create_ugc_item", "react", "post_letter",
     "social_cue", "sketch_studio", "curate_space", "tabletop", "decorate",
     "pickup", "buy_display", "sell_pocket",
+    "chop_tree", "hit_rock", "craft_diy",
+    "wear", "wear_design", "clear_design",
+    "eat_meal", "set_rest", "cast_line",
+    "enter_water", "exit_water", "dive",
 )
 HERO = (
-    "wear", "wear_design", "clear_design", "set_light",
-    "start_activity", "finish_activity", "cancel_activity", "walk", "eat_meal",
-    "set_rest", "tend", "share_meal", "cast_line",
-    "place_partner_cabin", "craft_diy", "store_item", "manage_pocket", "claim_mail",
+    "set_light",
+    "start_activity", "finish_activity", "cancel_activity", "walk",
+    "tend", "share_meal",
+    "place_partner_cabin", "store_item", "manage_pocket", "claim_mail",
     "preview_renovation", "propose_renovation", "contribute_renovation",
 )
 MANAGER = (
-    "order_display", "arrange_display", "walk", "fish", "water_flower",
-    "water_crop", "shake_tree", "place_item", "gift_player", "celebrate_event",
+    "order_display", "arrange_display", "walk", "water_flower",
+    "water_crop", "shake_tree", "place_item", "manage_pocket", "gift_player",
+    "celebrate_event", "say",
+)
+RESIDENT_VERBS = (
+    "walk", "water_flower", "water_crop", "shake_tree",
+    "manage_pocket", "gift_player", "celebrate_event", "say",
 )
 VERB_SCHEMAS = {
     "tend": {
@@ -53,7 +64,7 @@ VERB_SCHEMAS = {
         "ops": ["show", "invite", "respond", "frame_photo"],
         "required": ["op"],
         "fields": ["op", "ref_uid", "accept", "note", "wall_mount"],
-        "role_by_op": {"frame_photo": "hero"},
+        "role_by_op": {"frame_photo": "hero", "respond": "manager"},
     },
     "sketch_studio": {
         "role": "shared",
@@ -71,7 +82,7 @@ VERB_SCHEMAS = {
             "set_cabin_theme": "manager",
             "advise_renovation": "manager",
             "propose_room_layout": "hero",
-            "propose_yard_layout": "shared",
+            "propose_yard_layout": "hero_or_manager",
             "curate_exhibit": "shared",
             "admire_exhibit": "shared",
         },
@@ -142,6 +153,10 @@ def tool(name, description, properties=None, required=()):
     }}
 
 
+def is_valid_resident_id(cid: str) -> bool:
+    return isinstance(cid, str) and bool(RESIDENT_ID_RE.match(cid))
+
+
 def _verbs_for(cid: str) -> tuple[str, ...]:
     if cid == "both":
         seen = []
@@ -149,7 +164,16 @@ def _verbs_for(cid: str) -> tuple[str, ...]:
             if v not in seen:
                 seen.append(v)
         return tuple(seen)
-    return SHARED_VERBS + (HERO if cid == "clover" else MANAGER)
+    if cid == "clover":
+        return SHARED_VERBS + HERO
+    if cid == "starter_uchi":
+        return SHARED_VERBS + MANAGER
+    # Created N-resident (`role == "resident"`, e.g. res_000001): everyday verbs only (no hero/shop-manager ops).
+    seen_r = []
+    for v in tuple(v for v in SHARED_VERBS if v != "decorate") + RESIDENT_VERBS:
+        if v not in seen_r:
+            seen_r.append(v)
+    return tuple(seen_r)
 
 
 def tools_for(cid: str):
@@ -170,30 +194,47 @@ def tools_for(cid: str):
     )
     mgr_desc = (
         "order_display {item_id,quantity} 预订次日晨船补货，arrange_display {department,slot,expected_uid,stock_id} 调整店内陈列；"
-        "户外生活：walk {cx,cz} 可达格步行，fish {} 垂钓，water_flower / water_crop {cx?,cz?} 浇花浇菜，shake_tree {cx?,cz?} 摇树（每棵每日上限3次），"
+        "户外生活：walk {cx,cz} 可达格步行，cast_line {cx,cz} 真实抛竿垂钓，water_flower / water_crop {cx?,cz?} 浇花浇菜，shake_tree {cx?,cz?} 摇树（每棵每日上限3次），"
         "place_item {item_id,cx,cz,rot?} 仅限本人庭院，gift_player {item_id,note?} 送礼给主角，celebrate_event {style?} 节庆欢呼。"
     )
-    shared_desc = (
-        "pickup {cx,cz} 或 {pid} 拾取脚边地面物品进自己口袋；buy_display {item_id,stock_id} / sell_pocket {slot,item} 使用自己的钱包与口袋在搭档小屋买卖；"
+    resident_desc = (
+        "居民日常：walk {cx,cz} / {destination} / {pid} 步行，pickup {cx,cz} 或 {pid} 拾取地面物品，"
+        "buy_display {item_id,stock_id} / sell_pocket {slot,item} 在搭档小屋买卖，"
+        "manage_pocket {op:lock/split/move/sort, slot?, to_slot?, qty?} 管理自己的口袋，"
+        "cast_line {cx,cz} 真实抛竿垂钓，water_flower / water_crop {cx?,cz?} 浇花浇菜，shake_tree {cx?,cz?} 摇树，"
+        "say {text} 发言，celebrate_event {style?} 节庆欢呼，gift {item_id,target?,note?} 或 gift_player {item_id,note?} 送礼。"
+    )
+    yard_desc = (
         "本人庭院 decorate {room:yard:hero/yard:partner,kind:place/move/stow/plant,source?:pocket/storage,slot?,item?,uid?,cx?,cz?,rot?,host_pid?,surface_slot?}，搭档室内限 upstairs (x2,z2)。"
         "observe.isle.yards 查看范围与锁；propose_yard_layout 的 payload={ops:[1..24 条 place/move],note?}，待玩家采纳。"
+    )
+    shared_desc = (
+        "pickup {cx,cz} 或 {pid} 拾取脚边地面物品进自己口袋；chop_tree / hit_rock {pid} 或 {cx,cz} 砍木头/敲岩石；"
+        "craft_diy {recipe_id, qty?} 在工作台/炉灶旁制作；"
+        "wear {slot,item} 或 {part,garment_id,dye} 换装，wear_design {design_id,garment_id?,slot?} / clear_design {slot} 穿脱自制图案；"
+        "eat_meal {slot,item} 进食，set_rest {mode:sleep/rest/awake} 休息与起床；"
+        "cast_line {cx,cz} 真实抛竿垂钓；enter_water / exit_water {cx?,cz?} 与 dive {} 穿潜水服下海游泳和潜捕；"
+        "buy_display {item_id,stock_id} / sell_pocket {slot,item} 使用自己的钱包与口袋在搭档小屋买卖；"
+        "gift {item_id, target?, note?} 将自己口袋中未锁定的物品送给指定居民（多位居民时建议传 target）；"
         "create_ugc_item {name,place,fp,tags,blueprint,dry_run?} 程序化创造 3D 家具（每日配额3件）；"
         "tabletop {op:list_boxes/inspect_box/create_box/update_box/copy_box/remix_box/simulate_playtest/list_tables/open_table/invite/respond_invite/join_table/start_match/leave_table/observe_table/act, ...} "
-        "UGC 桌游全链路自治（主角与搭档共享）：创作/试玩/授权（list_boxes/inspect_box/create_box/update_box 仅原作者/copy_box/remix_box 强制继承 allow_remix 与署名链/simulate_playtest 沙箱试玩不改原作）、"
+        "UGC 桌游全链路自治（居民共享）：创作/试玩/授权（list_boxes/inspect_box/create_box/update_box 仅原作者/copy_box/remix_box 强制继承 allow_remix 与署名链/simulate_playtest 沙箱试玩不改原作）、"
         "社交开桌与围观（list_tables/open_table 自动适配家园或海港咖啡馆口袋，绝不自动出海/invite/respond_invite/join_table 支持 role:seat|spectator/start_match/leave_table）、"
         "同源视角游玩（observe_table 返回说明书、私有手牌、实时骰子概率与 legal_actions；act 强制传 table_id、req_id、expected_rev、control_gen 与 action）；"
-        "social_cue {op:show/invite/respond/frame_photo, ref_uid?, accept?, note?, wall_mount?}（show/invite/respond 纯运行时零存档；frame_photo 仅主角装裱 0G 纪念相框）；"
+        "social_cue {op:show/invite/respond/frame_photo, ref_uid?, accept?, note?, wall_mount?}（show/invite/respond 纯运行时零存档；respond 仅搭档；frame_photo 仅主角装裱 0G 纪念相框）；"
         "sketch_studio {op:inspect/comment/revise/craft, sketch_id, expected_rev?, note?, delta?}（inspect 只读物理遥测；comment/revise 带 rev 乐观锁；craft 仅主角且需在工作台旁并消耗真实材料）；"
-        "curate_space {op:curate_exhibit/admire_exhibit/propose_room_layout/propose_yard_layout/advise_renovation/set_cabin_theme, payload}（set_cabin_theme/advise_renovation 仅搭档；propose_room_layout 仅主角；展台仅写入 ugc_registry.exhibition）；"
+        "curate_space {op:curate_exhibit/admire_exhibit/propose_room_layout/propose_yard_layout/advise_renovation/set_cabin_theme, payload}（set_cabin_theme/advise_renovation 仅搭档；propose_room_layout 仅主角；propose_yard_layout 仅主角/搭档；展台仅写入 ugc_registry.exhibition）；"
         "react {reaction} 气泡表情，post_letter {body,title?} 投递信件；"
-        "当 can_talk 为真，talk {text} 和身边的另一位常住角色当面说话（最多100字）；edit_document {text,revision} 更新自己的角色文档。重试同一请求沿用 request_id。"
+        "当 can_talk 为真，talk {text, target?} 和身边的常住居民当面说话（最多100字，附近多人时传 target）；edit_document {text,revision} 更新自己的角色文档。重试同一请求沿用 request_id。"
     )
     if cid == "clover":
-        description = hero_desc + shared_desc
+        description = hero_desc + yard_desc + shared_desc
     elif cid == "starter_uchi":
-        description = mgr_desc + shared_desc
+        description = mgr_desc + yard_desc + shared_desc
+    elif cid == "both":
+        description = "【主角 clover】" + hero_desc + "【搭档 starter_uchi】" + mgr_desc + yard_desc + shared_desc
     else:
-        description = "【主角 clover】" + hero_desc + "【搭档 starter_uchi】" + mgr_desc + shared_desc
+        description = resident_desc + shared_desc
     result = [
         tool("observe", "连接角色并观察当前生活。isle.bulletin_notes 是过滤后的公告，isle.home_visit 提供串门区域和发言代次；出行只限玩家手动操作。首次观察含离开期间的经历。已有活动可直接接续。", dict(opt_res)),
         tool("look", "按需看一眼角色周围的游戏画面。返回 PNG 和人物、家具编号的像素位置，原点在左上。", dict(opt_res)),
@@ -208,13 +249,13 @@ def tools_for(cid: str):
         hero_opt_res = {"resident": {"type": "string", "enum": ["clover"]}} if cid == "both" else {}
         result.append(tool("try_on", f"在服装间按 offers 试穿，返回三视图，不消费。{role_note}",
                            {"item_id": STRING, "stock_id": STRING, **hero_opt_res}, ("item_id", "stock_id")))
-    ## R2-U.2: wait_action is available for the Partner too - it tracks the unified mover walk
-    ## execution (and its terminal done / cancelled / aborted outcome), never a `wrong_role`.
-    if cid == "starter_uchi":
-        result.append(tool("wait_action", "等到搭档的行走执行结束（done / cancelled / aborted）。超时返回当前进度，行走继续。",
-                           {"seconds": {"type": "integer", "minimum": 0, "maximum": 60, "default": 15},
-                            ## R3-08 / R3-14: an optional PINNED execution id (wait for THAT execution).
-                            "execution_id": {"type": "integer", "minimum": 0, "maximum": 2147483647}}, ()))
+    ## R2-U.2 / Phase 3A: wait_action is available for ALL non-hero residents (starter_uchi, res_*, ...)
+    ## tracking their unified mover walk execution & terminal outcome (`done` / `cancelled` / `aborted` / `replaced`).
+    if cid == "clover":
+        result.append(tool("wait_action", "等到活动结束或进入指定阶段。超时返回当前进度，活动继续。",
+                           {"action_id": STRING, "phase": STRING,
+                            "seconds": {"type": "integer", "minimum": 0, "maximum": 60, "default": 15}},
+                           ("action_id",)))
     elif cid == "both":
         result.append(tool("wait_action", "等到活动结束或进入指定阶段（仅主角 clover 支持 hero_life 阶段；搭档按行走执行结算）。超时返回当前进度，活动继续。",
                            {"action_id": STRING, "phase": STRING,
@@ -224,10 +265,10 @@ def tools_for(cid: str):
                             "resident": {"type": "string", "enum": ["clover", "starter_uchi"]}},
                            ()))
     else:
-        result.append(tool("wait_action", "等到活动结束或进入指定阶段。超时返回当前进度，活动继续。",
-                           {"action_id": STRING, "phase": STRING,
-                            "seconds": {"type": "integer", "minimum": 0, "maximum": 60, "default": 15}},
-                           ("action_id",)))
+        result.append(tool("wait_action", "等到角色的行走执行结束（done / cancelled / aborted / replaced）。超时返回当前进度，行走继续。",
+                           {"seconds": {"type": "integer", "minimum": 0, "maximum": 60, "default": 15},
+                            ## R3-08 / R3-14: an optional PINNED execution id (wait for THAT execution).
+                            "execution_id": {"type": "integer", "minimum": 0, "maximum": 2147483647}}, ()))
     return {t["name"]: t for t in result}
 
 
@@ -312,6 +353,8 @@ def validate_verb_args(cid: str, verb: str, args: dict):
     if op_role == "hero" and cid != "clover":
         return error("wrong_role")
     if op_role == "manager" and cid != "starter_uchi":
+        return error("wrong_role")
+    if op_role == "hero_or_manager" and cid not in ("clover", "starter_uchi"):
         return error("wrong_role")
 
     if verb == "share_meal":
@@ -741,11 +784,11 @@ class _SingleSlot:
             return {"ok": True, **{k: world[k] for k in ("displays", "prices", "inbound", "catalog", "shop", "names", "sales_rooms") if k in world}}
         view = {"ok": True, "char_id": self.cid, **world["scene"]}
         for key in (
-            "name", "role", "region", "cabin_pending", "tent_pending", "in_cabin", "cell",
+            "name", "role", "home_id", "region", "cabin_pending", "tent_pending", "in_cabin", "cell",
             "inventory", "ugc_remaining_today", "ugc_crafted", "known_recipes",
             "cooking_unlocked", "mailbox", "unwatered_flowers_count", "unwatered_crops_count",
             "nearest_unwatered_flora", "document", "wallet", "body", "targets", "fishing_spots",
-            "fishing_state", "renovation", "environment", "exhibition", "sketches",
+            "fishing_state", "swimming", "renovation", "environment", "exhibition", "sketches",
             "life_marks", "active_event", "day_key", "visitors_today", "starry_night", "player_away",
             "tabletop",
             ## R2-U.2: ownership generation / owner and the partner's mover walk must be visible.
@@ -820,10 +863,11 @@ class _SingleSlot:
 class Resident:
     def __init__(self):
         self.mode = os.environ.get("MAIVALLEY_RESIDENT", "clover").strip().lower()
-        if self.mode not in ("clover", "starter_uchi", "both"):
-            raise SystemExit("MAIVALLEY_RESIDENT must be clover, starter_uchi, or both")
+        if self.mode != "both" and not is_valid_resident_id(self.mode):
+            raise SystemExit("MAIVALLEY_RESIDENT must be a valid resident id (^[a-z0-9_-]{1,64}$) or both")
         self.companion_mode = os.environ.get("MAIVALLEY_COMPANION_MODE", "").strip().lower() in ("1", "true", "yes", "on")
         self.tools = tools_for(self.mode)
+        # `both` stays strictly the legacy dual pair ("clover", "starter_uchi") for full backwards compatibility.
         cids = ("clover", "starter_uchi") if self.mode == "both" else (self.mode,)
         self.slots = {c: _SingleSlot(c, self.mode != "both", companion_mode=self.companion_mode) for c in cids}
         self.stop = threading.Event()

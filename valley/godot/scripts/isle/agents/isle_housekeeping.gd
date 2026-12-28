@@ -12,11 +12,17 @@ static func funds(k: Node) -> int:
 	return k.wallet.pocket_bells + k.wallet.abd_bells
 
 
-static func excluded(k: Node) -> Dictionary:
+static func excluded(k: Node, cid: String = "clover") -> Dictionary:
+	var key := cid.strip_edges().to_lower()
+	if key.is_empty():
+		key = "clover"
+	var pk: Variant = k.call("get_resident_pockets", key) if k.has_method("get_resident_pockets") else (k.pockets if key == "clover" else null)
+	if pk == null:
+		return {}
 	var result := {}
-	for i in k.pockets.capacity:
-		var item: Dictionary = k.pockets.slots[i]
-		if i == k.pockets.equipped_slot or Life.protected(item) or item.get("meta", {}).get("is_rare_variant", false):
+	for i in pk.capacity:
+		var item: Dictionary = pk.slots[i]
+		if i == pk.equipped_slot or Life.protected(item) or item.get("meta", {}).get("is_rare_variant", false):
 			result[i] = true
 	return result
 

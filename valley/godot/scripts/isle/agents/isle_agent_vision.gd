@@ -67,7 +67,8 @@ func _ensure_pooled_viewport(k: Node, cid: String, source: Camera3D) -> Dictiona
 func look(k: Node, cid: String, lease: String, params: Dictionary) -> Dictionary:
 	if k == null or k.game == null or DisplayServer.get_name() == "headless":
 		return {"ok": false, "reason": "render_unavailable"}
-	if not k.villagers.manager_only or k.onboarding.phase != "active" or cid not in ["clover", "starter_uchi"]:
+	var playable_ok: bool = bool(k.call("is_playable_resident", cid)) if k.has_method("is_playable_resident") else (cid in ["clover", "starter_uchi"])
+	if not k.villagers.manager_only or k.onboarding.phase != "active" or not playable_ok:
 		return {"ok": false, "reason": "not_resident"}
 	var stage = k.interior_stage
 	var stage_active: bool = stage != null and stage.is_active
@@ -172,8 +173,9 @@ func look(k: Node, cid: String, lease: String, params: Dictionary) -> Dictionary
 			for other in k.world_props._npc_actors.keys() + ["clover"]:
 				var person: Node3D = k.player_actor if other == "clover" else k.world_props.get_npc_actor(other)
 				if cid != other and is_instance_valid(person) and person.is_visible_in_tree():
+					var other_nm: String = String(k.call("get_resident_display_name", other)) if k.has_method("get_resident_display_name") else (k.onboarding.player_name if other == "clover" else k.db.get_npc_name(other))
 					_mark(cam, markers, person.global_position + Vector3.UP, other,
-						{"name": k.onboarding.player_name if other == "clover" else k.db.get_npc_name(other)})
+						{"name": other_nm})
 	job.viewport = viewport
 	job.markers = markers
 	RenderingServer.frame_post_draw.connect(func(): job.ready = true, CONNECT_ONE_SHOT)

@@ -733,6 +733,8 @@ func finish(reason := "已结束串门") -> void:
 		## R3-01: a Home Visit EXIT restores the home scene: hard-stop EVERY resident body first.
 		if k.has_method("_cancel_all_resident_executions"):
 			k.call("_cancel_all_resident_executions", "home_visit_exit")
+		if k.has_method("force_land_all_non_hero_swims"):
+			k.call("force_land_all_non_hero_swims")
 		k.swim_state.reset_on_tour_return()
 		if k.diving != null:
 			k.diving.reset_runtime()

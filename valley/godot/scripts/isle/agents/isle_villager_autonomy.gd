@@ -104,6 +104,13 @@ var on_life_event: Callable = Callable()
 ## Set by IsleKernel: returns true while this resident's IsleResidentMover is actively driving them,
 ## so autonomy.tick never overwrites a unified frame-by-frame route.
 var is_mover_active: Callable = Callable()
+## Set by IsleKernel: (cid) -> bool. True while a non-hero resident is swimming, sleeping/resting
+## (`body.mode != "awake"`), or actively casting a fishing rod (`is_resident_casting`), so
+## autonomy.tick never interrupts them with a new wander/seat/cabin walk.
+var is_resident_busy_state: Callable = Callable()
+## Set by IsleKernel: (cid) -> void. Defensively clears any active swim state before relocating
+## a non-hero resident indoors or onto a porch so dry-land swim softlock is impossible.
+var force_land_resident_swim: Callable = Callable()
 ## Set by IsleKernel: (cid, world_pos, run_fast) -> bool. Routes outdoor autonomous walking through
 ## the ONE unified mover so a takeover / release never freezes or snaps an in-flight route.
 ## Unbound (standalone unit tests) cleanly falls back to the legacy in-autonomy stepper.
@@ -1113,6 +1120,8 @@ func place_partner_in_cabin(
 		control[cid] = {"owner": "autonomy", "prio": PRIO_AUTONOMY, "gen": 1, "player_gen": -1, "agent_leases": {}, "player_holds": {}}
 	if get_owner(cid) != "autonomy":
 		return
+	if force_land_resident_swim.is_valid():
+		force_land_resident_swim.call(cid)
 	var wp: Variant = world_props if world_props != null else _last_world_props
 	var porch_cell := resolve_cabin_porch_cell(villagers, tile_map, null, cid)
 	if porch_cell.x < 0:
@@ -1229,6 +1238,8 @@ func set_partner_visiting_home(vid: String, active: bool, world_props: Variant =
 	if wp != null and wp.has_method("get_npc_actor"):
 		actor = wp.call("get_npc_actor", cid) as ValleyResidentActor
 	if active:
+		if force_land_resident_swim.is_valid():
+			force_land_resident_swim.call(cid)
 		_visiting_home_cids[cid] = true
 		_seat_exec_id.erase(cid)
 		_release_seat_booking_for(cid, false, wp, _last_tile_map)
@@ -1530,6 +1541,25 @@ func on_agent_lease_ended(vid: String, clock_hour: int, day_key: int, world_seed
 	return was_released
 
 
+func _collect_autonomy_resident_ids(vil: Variant) -> Array[String]:
+	var out: Array[String] = []
+	if vil == null:
+		return out
+	var ros_v: Variant = vil.get("roster")
+	if ros_v is Dictionary:
+		for vid_k in (ros_v as Dictionary).keys():
+			var cid := String(vid_k).strip_edges().to_lower()
+			if not cid.is_empty() and cid != "clover" and not out.has(cid):
+				out.append(cid)
+	var rs: Variant = vil.get("_residents_store")
+	if rs != null and rs.has_method("list_resident_ids"):
+		for rcid_v in (rs.call("list_resident_ids") as Array):
+			var rcid := String(rcid_v).strip_edges().to_lower()
+			if not rcid.is_empty() and rcid != "clover" and not out.has(rcid):
+				out.append(rcid)
+	return out
+
+
 func sync_weather_and_time_props(
 	is_raining: bool,
 	hour_f: float,
@@ -1547,9 +1577,7 @@ func sync_weather_and_time_props(
 	var vil: Variant = villagers if villagers != null else _last_villagers
 	if wp == null or vil == null or not wp.has_method("get_npc_actor"):
 		return
-	var ros: Dictionary = vil.get("roster") as Dictionary
-	for vid_k in ros.keys():
-		var cid := String(vid_k).strip_edges().to_lower()
+	for cid in _collect_autonomy_resident_ids(vil):
 		if get_owner(cid) != "autonomy":
 			continue
 		if wp.has_method("is_concert_spectator") and bool(wp.call("is_concert_spectator", cid)):
@@ -2302,7 +2330,7 @@ func tick(
 
 	_decrement_cooldowns(delta)
 
-	var ros: Dictionary = villagers.get("roster") as Dictionary
+	var aut_cids := _collect_autonomy_resident_ids(villagers)
 	var active_social_actors: Array[Dictionary] = [] # [{cid, actor, p}]
 
 	# Collect visible solid outdoor actors ONCE per tick (eliminating O(N^2) scans per villager!)
@@ -2313,16 +2341,17 @@ func tick(
 		var npc_map_f: Variant = world_props.get("_npc_actors")
 		if npc_map_f is Dictionary:
 			for nv_f in (npc_map_f as Dictionary).values():
-				if nv_f is ValleyResidentActor and is_instance_valid(nv_f) and (nv_f as ValleyResidentActor).visible:
+				if is_instance_valid(nv_f) and nv_f is ValleyResidentActor and (nv_f as ValleyResidentActor).visible:
 					frame_visible_actors.append(nv_f)
 
-	for vid_k in ros.keys():
-		var cid := String(vid_k).strip_edges().to_lower()
+	for cid in aut_cids:
 		if not control.has(cid):
 			control[cid] = {"owner": "autonomy", "prio": PRIO_AUTONOMY, "gen": 1, "player_gen": -1, "agent_leases": {}, "player_holds": {}}
 		## R5-01: a resident currently visiting inside `home:player` is NOT outdoors — skip ALL
 		## outdoor movement, seat picking, and legacy stepper fallback so no dual-actor activity occurs.
 		if is_partner_visiting_home(cid):
+			continue
+		if is_resident_busy_state.is_valid() and bool(is_resident_busy_state.call(cid)):
 			continue
 		# A unified IsleResidentMover already drives this resident frame-by-frame; autonomy must never
 		# overwrite their position until they arrive. The plan is kept and re-pathed on handback.

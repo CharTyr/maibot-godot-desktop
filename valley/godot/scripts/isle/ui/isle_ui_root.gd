@@ -1208,7 +1208,7 @@ func _wire_modal_signals(key: String, m: Variant) -> void:
 			m.closed.connect(_sync_hud_modal_flags)
 		"villager_modal":
 			m.gift_villager_requested.connect(func(vid: String) -> void:
-				var nm: String = m.db.get_npc_name(vid) if m.db != null else vid
+				var nm: String = String(m.call("_resident_display_name", vid)) if m.has_method("_resident_display_name") else (m.db.get_npc_name(vid) if m.db != null else vid)
 				open_gift_picker(vid, nm)
 			)
 			m.recruit_camper_requested.connect(func(vid: String) -> void: villager_recruit_requested.emit(vid))
@@ -1216,6 +1216,7 @@ func _wire_modal_signals(key: String, m: Variant) -> void:
 			m.companion_settings_requested.connect(func() -> void: companion_settings_requested.emit())
 			m.follow_resident_requested.connect(func(vid: String, p_follow: bool) -> void: resident_follow_requested.emit(vid, p_follow))
 			m.control_resident_requested.connect(func(vid: String, p_take: bool) -> void: resident_control_requested.emit(vid, p_take))
+			m.create_resident_requested.connect(func() -> void: studio_open_requested.emit("create_resident"))
 			m.closed.connect(_sync_hud_modal_flags)
 		"gift_picker_modal":
 			m.gift_confirmed.connect(func(vid: String, sl: int, aw: bool) -> void: villager_gift_requested.emit(vid, sl, aw))
@@ -1464,7 +1465,7 @@ func _apply_modal_setup(key: String, m: Variant) -> void:
 				m.call("set_harbor_context", _ctx.get("nook_stop"), _resolve_ctx_lazy("harbor_excursion", "harbor_excursion"), _ctx.get("home"))
 		"settings_modal":
 			if _ctx.has("villagers"):
-				m.setup(_resolve_ctx_lazy("gateway", "resident_gateway"), _ctx.get("villagers"), _ctx.get("db"), hud.onboarding if hud != null else _ctx.get("onboarding"), _resolve_ctx_lazy("maibot_companion", "maibot_companion"))
+				m.setup(_resolve_ctx_lazy("gateway", "resident_gateway"), _ctx.get("villagers"), _ctx.get("db"), hud.onboarding if hud != null else _ctx.get("onboarding"), _resolve_ctx_lazy("maibot_companion", "maibot_companion"), _ctx.get("kernel"))
 			elif _resolve_ctx_lazy("maibot_companion", "maibot_companion") != null and m.has_method("set_maibot_companion"):
 				m.call("set_maibot_companion", _ctx.get("maibot_companion"))
 			if _ctx.has("dev_free_wardrobe") and m.has_method("sync_free_wardrobe_state"):
@@ -2250,12 +2251,42 @@ func toggle_tool_ring(instant_close_only: bool = false) -> void:
 
 
 func open_diy(at_workbench: bool = true, initial_tab: String = "", station_mode: String = "") -> void:
+	var k_ref: Variant = _ctx.get("kernel", null)
+	var ctl := "clover"
+	if k_ref != null and is_instance_valid(k_ref):
+		ctl = String(k_ref.get("controlled_cid")).strip_edges().to_lower()
+		if ctl.is_empty():
+			return
+		var diy_blk := ""
+		if k_ref.has_method("get_resident_diy_block_reason"):
+			diy_blk = String(k_ref.call("get_resident_diy_block_reason", ctl))
+		elif ctl == "clover" and _is_player_resting():
+			diy_blk = "需先起身"
+		if not diy_blk.is_empty():
+			show_toast(diy_blk)
+			ValleyPocketUiTheme.play_sfx("deny", self)
+			return
 	var eff_st := station_mode if not station_mode.is_empty() else ("workbench" if at_workbench else "book")
-	if initial_tab.strip_edges() in ["custom", "customize", "woodcraft"] and eff_st != "stove":
+	if ctl == "clover" and initial_tab.strip_edges() in ["custom", "customize", "woodcraft"] and eff_st != "stove":
 		open_woodcraft_studio(at_workbench, eff_st)
 		return
 	close_all_modals(true)
-	diy_modal.open_modal(at_workbench, initial_tab, station_mode)
+	var pk_bind: Variant = k_ref.call("get_resident_pockets", ctl) if (k_ref != null and is_instance_valid(k_ref) and k_ref.has_method("get_resident_pockets")) else _ctx.get("pockets", null)
+	var r_name := ""
+	var ctl_seq := -1
+	var h_bind: Variant = _ctx.get("home", null)
+	if k_ref != null and is_instance_valid(k_ref):
+		if k_ref.get("control_switch_seq") != null:
+			ctl_seq = int(k_ref.get("control_switch_seq"))
+		if k_ref.has_method("get_resident_display_name"):
+			r_name = String(k_ref.call("get_resident_display_name", ctl))
+		if k_ref.has_method("get_resident_home_id"):
+			var hid := String(k_ref.call("get_resident_home_id", ctl))
+			h_bind = k_ref.get("home") if hid == "home_clover" else null
+	if pk_bind != null and diy_modal.has_method("open_modal_for"):
+		diy_modal.open_modal_for(ctl, pk_bind, r_name, ctl_seq, h_bind, at_workbench, initial_tab, station_mode)
+	else:
+		diy_modal.open_modal(at_workbench, initial_tab, station_mode)
 	_animate_modal_open_if_idle(diy_modal)
 	_sync_hud_modal_flags()
 

@@ -10,18 +10,43 @@ const Map = preload("res://scripts/isle/world/isle_tile_map.gd")
 const TALK_DISTANCE := 2.5 * Map.TILE_SIZE_M
 
 
-static func _manager_actor(k: Node) -> Variant:
+static func _resident_actor_in_scene(k: Node, cid: String) -> Variant:
+	var key := cid.strip_edges().to_lower()
+	if key == HERO:
+		return k.player_actor
 	if k.is_interior_active():
-		return k.interior_stage._indoor_npc_actors.get(MANAGER, null)
-	return k.world_props.get_npc_actor(MANAGER) if k.world_props != null else null
+		return k.interior_stage._indoor_npc_actors.get(key, null)
+	return k.world_props.get_npc_actor(key) if k.world_props != null else null
 
 
-static func can_talk(k: Node) -> bool:
-	if k.mystery_tour.is_active or (k.has_method("is_on_harbor") and bool(k.call("is_on_harbor"))):
-		return false
-	var actor = _manager_actor(k)
-	return is_instance_valid(actor) and actor.is_visible_in_tree() and k.player_actor.is_visible_in_tree() \
-		and actor.global_position.distance_to(k.player_actor.global_position) <= TALK_DISTANCE
+static func _manager_actor(k: Node) -> Variant:
+	return _resident_actor_in_scene(k, MANAGER)
+
+
+static func earshot_candidates(k: Node, cid: String = HERO) -> Array[String]:
+	var out: Array[String] = []
+	if k == null or k.mystery_tour.is_active or (k.has_method("is_on_harbor") and bool(k.call("is_on_harbor"))):
+		return out
+	var key := cid.strip_edges().to_lower()
+	if key.is_empty():
+		key = HERO
+	var self_actor = _resident_actor_in_scene(k, key)
+	if not is_instance_valid(self_actor) or not self_actor.is_visible_in_tree():
+		return out
+	var all_ids: Array = k.call("list_resident_ids") if k.has_method("list_resident_ids") else [HERO, MANAGER]
+	for raw_other in all_ids:
+		var other := String(raw_other).strip_edges().to_lower()
+		if other.is_empty() or other == key:
+			continue
+		var other_actor = _resident_actor_in_scene(k, other)
+		if is_instance_valid(other_actor) and other_actor.is_visible_in_tree() \
+			and other_actor.global_position.distance_to(self_actor.global_position) <= TALK_DISTANCE:
+			out.append(other)
+	return out
+
+
+static func can_talk(k: Node, cid: String = HERO) -> bool:
+	return not earshot_candidates(k, cid).is_empty()
 
 
 static func _new_arrivals(k: Node, text: String) -> String:
@@ -106,27 +131,44 @@ static func talk(k: Node, cid: String, args: Dictionary) -> Dictionary:
 	var text: String = args.text.strip_edges()
 	if text.is_empty() or text.length() > 100 or _has_forbidden_control_chars(text):
 		return {"ok": false, "reason": "invalid_text"}
-	if not can_talk(k):
-		return {"ok": false, "reason": "not_in_earshot"}
-	if k.autonomy.get_owner(MANAGER) == "player":
+	var cands := earshot_candidates(k, cid)
+	var raw_target: Variant = args.get("target", args.get("target_cid", args.get("listener", null)))
+	var target_id := ""
+	if raw_target != null:
+		if not (raw_target is String):
+			return {"ok": false, "reason": "invalid_params"}
+		target_id = String(raw_target).strip_edges().to_lower()
+	if not target_id.is_empty():
+		var valid_target: bool = (k.call("is_playable_resident", target_id) if k.has_method("is_playable_resident") else (target_id in [HERO, MANAGER]))
+		if target_id == cid or not valid_target:
+			return {"ok": false, "reason": "unknown_target"}
+		if not cands.has(target_id):
+			return {"ok": false, "reason": "not_in_earshot"}
+	else:
+		if cands.is_empty():
+			return {"ok": false, "reason": "not_in_earshot"}
+		if cands.size() > 1:
+			return {"ok": false, "reason": "ambiguous_target", "candidates": cands}
+		target_id = cands[0]
+	if target_id != HERO and k.autonomy.get_owner(target_id) == "player":
 		return {"ok": false, "reason": "player_priority_active"}
-	var result: Dictionary = k.villagers.talk_to_villager(MANAGER, k.clock.get_current_day_key(), k.db, k.session.world_seed, k.nook_miles)
-	if not result.ok:
-		return result
-	var other := MANAGER if cid == HERO else HERO
-	var online: bool = k.is_resident_ai_online_fast(other)
-	var turn := {"speaker": cid, "text": text, "listener": other, "listener_online": online}
+	if (cid == HERO and target_id == MANAGER) or (cid == MANAGER and target_id == HERO):
+		var result: Dictionary = k.villagers.talk_to_villager(MANAGER, k.clock.get_current_day_key(), k.db, k.session.world_seed, k.nook_miles)
+		if not result.ok:
+			return result
+	var online: bool = k.is_resident_ai_online_fast(target_id)
+	var turn := {"speaker": cid, "text": text, "listener": target_id, "target": target_id, "listener_online": online}
 	if not online:
 		turn.reply_emote = _reaction(text)
-	var name: String = k.onboarding.player_name if cid == HERO else k.db.get_npc_name(MANAGER)
-	k.villagers.life.record(k, "talk", name + "说「" + text.left(22) + "」", turn, [HERO, MANAGER])
+	var name: String = String(k.call("get_resident_display_name", cid)) if k.has_method("get_resident_display_name") else (k.onboarding.player_name if cid == HERO else k.db.get_npc_name(cid))
+	k.villagers.life.record(k, "talk", name + "说「" + text.left(22) + "」", turn, [cid, target_id])
 	return {"ok": true, "turn_id": k.villagers.life.serial}.merged(turn)
 
 
 static func show_turn(k: Node, result: Dictionary) -> void:
-	var manager = _manager_actor(k)
 	var speaker_id := String(result.get("speaker", ""))
-	var speaker = k.player_actor if speaker_id == HERO else manager
+	var listener_id := String(result.get("listener", result.get("target", "")))
+	var speaker = _resident_actor_in_scene(k, speaker_id)
 	if not is_instance_valid(speaker):
 		return
 	var speaker_online: bool = k.is_resident_ai_online_fast(speaker_id)
@@ -136,28 +178,31 @@ static func show_turn(k: Node, result: Dictionary) -> void:
 		speaker.show_pixel_bubble("happy", "", 2.4)
 	if result.listener_online:
 		return
-	var listener = manager if result.listener == MANAGER else k.player_actor
+	var listener = _resident_actor_in_scene(k, listener_id)
 	if not is_instance_valid(listener):
 		return
-	if result.listener == MANAGER and not k.is_interior_active():
-		k.autonomy.pause_for_conversation(MANAGER, manager, k.player_actor)
-	var generation: int = k.autonomy.control.get(result.listener, {}).get("gen", -1)
+	if listener_id != HERO and not k.is_interior_active():
+		k.autonomy.pause_for_conversation(listener_id, listener, speaker)
+	var generation: int = k.autonomy.control.get(listener_id, {}).get("gen", -1)
 	k.get_tree().create_timer(1.5).timeout.connect(func():
-		if not is_instance_valid(k) or not is_instance_valid(listener) or not can_talk(k):
+		if not is_instance_valid(k) or not is_instance_valid(listener) or not earshot_candidates(k, speaker_id).has(listener_id):
 			return
-		if not k.autonomy.is_gen_current(result.listener, generation) or k.is_resident_ai_online_fast(result.listener):
+		if not k.autonomy.is_gen_current(listener_id, generation) or k.is_resident_ai_online_fast(listener_id):
 			return
 		if k.villagers.life.serial != result.turn_id:
 			return
-		if k.autonomy.get_owner(MANAGER) == "player" or k.hero_life.blocked(k):
+		if (listener_id != HERO and k.autonomy.get_owner(listener_id) == "player") or (listener_id == HERO and k.hero_life.blocked(k)):
 			return
 		listener.show_pixel_bubble(String(result.get("reply_emote", "happy")), "", 2.4)
 	, CONNECT_ONE_SHOT)
 
 
-static func preview(k: Node, args: Dictionary) -> Dictionary:
+static func preview(k: Node, args: Dictionary, cid: String = HERO) -> Dictionary:
+	var key := cid.strip_edges().to_lower()
+	if key.is_empty():
+		key = HERO
 	var stage = k.interior_stage
-	if not stage.is_active or stage.site_id != k.Cabin.SITE or stage.room_id != "clothes":
+	if key == HERO and (not stage.is_active or stage.site_id != k.Cabin.SITE or stage.room_id != "clothes"):
 		return {"ok": false, "reason": "wrong_shop_room", "required_room": "clothes"}
 	if not args.get("item_id") is String or not args.get("stock_id") is String:
 		return {"ok": false, "reason": "invalid_params"}
@@ -168,7 +213,8 @@ static func preview(k: Node, args: Dictionary) -> Dictionary:
 	var slot := Closet.slot_for_garment(id)
 	if slot.is_empty() or cabin.sales_room(id) != "clothes":
 		return {"ok": false, "reason": "not_wearable"}
-	var recipe: Dictionary = k.CabinUi._try_on(k, id)
+	var cl: Variant = k.call("get_resident_closet", key) if k.has_method("get_resident_closet") else (k.closet if key == HERO else null)
+	var recipe: Dictionary = k.CabinUi._try_on(k, id, 0, key)
 	var maker := Closet.Maker.new()
 	var image := Image.create(168, 60, false, Image.FORMAT_RGBA8)
 	image.fill(Color("#fff1d8"))
@@ -176,8 +222,8 @@ static func preview(k: Node, args: Dictionary) -> Dictionary:
 		var sprite := maker.render(recipe, [0, 2, 3][i])
 		image.blend_rect(sprite, Rect2i(Vector2i.ZERO, sprite.get_size()), Vector2i(28 + 56 * i, 30) - sprite.get_size() / 2)
 	image.resize(672, 240, Image.INTERPOLATE_NEAREST)
-	return {"ok": true, "item_id": id, "stock_id": args.stock_id, "slot": slot, "name": k.db.get_item_name(id),
-		"owned": k.closet.owns(id, 0), "price": k.db.get_item(id).buy_price, "mimeType": "image/png",
+	return {"ok": true, "char_id": key, "item_id": id, "stock_id": args.stock_id, "slot": slot, "name": k.db.get_item_name(id),
+		"owned": cl != null and cl.owns(id, 0), "price": k.db.get_item(id).buy_price, "mimeType": "image/png",
 		"data": Marshalls.raw_to_base64(image.save_png_to_buffer())}
 
 
@@ -188,14 +234,20 @@ static func _norm_item_snapshot(it: Dictionary) -> Dictionary:
 	return JSON.parse_string(JSON.stringify(copy)) as Dictionary
 
 
-static func _source(k: Node, args: Dictionary, storage: bool) -> Dictionary:
+static func _source(k: Node, args: Dictionary, storage: bool, cid: String = HERO) -> Dictionary:
 	if not k.resident_gateway._is_int_like(args.get("slot")) or not args.get("item") is Dictionary:
 		return {}
-	var index := int(args.slot)
-	if index < 0 or index >= (k.home.storage_items.size() if storage else k.pockets.capacity):
+	var key := cid.strip_edges().to_lower()
+	if key.is_empty():
+		key = HERO
+	var pk: Variant = k.call("get_resident_pockets", key) if k.has_method("get_resident_pockets") else (k.pockets if key == HERO else null)
+	if not storage and pk == null:
 		return {}
-	var item: Dictionary = k.home.storage_items[index] if storage else k.pockets.get_slot(index)
-	if item.is_empty() or Life.protected(item) or (not storage and k.pockets.equipped_slot == index):
+	var index := int(args.slot)
+	if index < 0 or index >= (k.home.storage_items.size() if storage else pk.capacity):
+		return {}
+	var item: Dictionary = k.home.storage_items[index] if storage else pk.get_slot(index)
+	if item.is_empty() or Life.protected(item) or (not storage and pk.equipped_slot == index):
 		return {}
 	if item != args.item and JSON.parse_string(JSON.stringify(item)) != args.item:
 		if _norm_item_snapshot(item) != _norm_item_snapshot(args.item as Dictionary):
@@ -203,20 +255,37 @@ static func _source(k: Node, args: Dictionary, storage: bool) -> Dictionary:
 	return item
 
 
-static func wear(k: Node, args: Dictionary) -> Dictionary:
+static func wear(k: Node, args: Dictionary, cid: String = HERO) -> Dictionary:
+	var key := cid.strip_edges().to_lower()
+	if key.is_empty():
+		key = HERO
+	var is_swim: bool = bool(k.call("is_resident_swimming", key)) if k.has_method("is_resident_swimming") else (key == HERO and k.swim_state != null and bool(k.swim_state.is_in_water()))
+	if is_swim:
+		return {"ok": false, "reason": "in_water"}
+	var cl: Variant = k.call("get_resident_closet", key) if k.has_method("get_resident_closet") else (k.closet if key == HERO else null)
+	if cl == null:
+		return {"ok": false, "reason": "not_resident"}
+	if not cl.bootstrapped:
+		var base_r: Dictionary = k.call("get_resident_recipe", key) if k.has_method("get_resident_recipe") else {}
+		cl.bootstrap_from_recipe(base_r, true)
+		cl.ensure_equipped_owned()
 	var result: Dictionary
 	if args.has("slot"):
-		if args.has("garment_id") or _source(k, args, false).is_empty():
+		if args.has("garment_id") or _source(k, args, false, key).is_empty():
 			return {"ok": false, "reason": "item_changed"}
-		result = k.wear_pocket_garment(int(args.slot))
+		result = k.wear_pocket_garment(int(args.slot), key)
 	else:
 		var dye = args.get("dye", 0)
 		if not args.get("garment_id") is String or not args.get("part") is String or not k.resident_gateway._is_int_like(dye) or dye < 0 or dye >= Closet.Maker.DYES.size():
 			return {"ok": false, "reason": "invalid_params"}
-		result = k.closet.equip_garment(args.part, args.garment_id, int(dye))
+		var gid_s := String(args.garment_id)
+		if k.tile_map != null and k.tile_map.is_lake() and gid_s in Closet.WETSUIT_IDS:
+			return {"ok": false, "reason": "lake_no_diving"}
+		result = cl.equip_garment(args.part, gid_s, int(dye))
 	if result.ok:
 		var id: String = result.garment_id
-		k.villagers.life.record(k, "wear", "换了装扮" if id.is_empty() else "换上了" + k.db.get_item_name(id), result)
+		result["actor_cid"] = key
+		k.villagers.life.record(k, "wear", "换了装扮" if id.is_empty() else "换上了" + k.db.get_item_name(id), result, [key])
 	return result
 
 

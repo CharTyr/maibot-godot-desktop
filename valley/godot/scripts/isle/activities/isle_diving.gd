@@ -209,7 +209,8 @@ func refresh_nearby_spawns(
 	month: int,
 	hour: int,
 	keep_cell: Vector2i = Vector2i(-1, -1),
-	caught_scope: String = ""
+	caught_scope: String = "",
+	extra_keep_cells: Array = []
 ) -> void:
 	if sea_field == null or sea_field.tile_map == null or db == null:
 		return
@@ -217,19 +218,64 @@ func refresh_nearby_spawns(
 	if hr_key != _last_spawn_hour_key:
 		_last_spawn_hour_key = hr_key
 		_next_serial = 0
-	# Prune spawns far away (>18 cells from BOTH player & camera) or from another hour/day
+	# Prune spawns far away (>18 cells from player, camera, AND any swimming residents) or from another hour/day
 	var prefix := "%s:" % hr_key
 	for sid in active_spawns.keys():
 		var sd := active_spawns[sid] as Dictionary
 		var sc: Vector2i = sd.get("cell", Vector2i(-99, -99)) as Vector2i
 		var far_p := Vector2(sc - player_cell).length() > 18.0
 		var far_c := (keep_cell.x < 0) or (Vector2(sc - keep_cell).length() > 18.0)
-		if not String(sid).begins_with(prefix) or caught.has(caught_key(String(sid), caught_scope)) or (far_p and far_c):
+		var far_e := true
+		for ek_v in extra_keep_cells:
+			if ek_v is Vector2i and Vector2(sc - (ek_v as Vector2i)).length() <= 18.0:
+				far_e = false
+				break
+		if not String(sid).begins_with(prefix) or caught.has(caught_key(String(sid), caught_scope)) or (far_p and far_c and far_e):
 			active_spawns.erase(sid)
-	if active_spawns.size() >= MAX_ACTIVE_SHADOWS:
-		return
 	if sea_field._sea_to_exit.is_empty():
 		return
+	var evict_far_sid := ""
+	if active_spawns.size() >= MAX_ACTIVE_SHADOWS:
+		var near_player := 0
+		var peer_anchors: Array[Vector2i] = []
+		if keep_cell.x >= 0 and Vector2(keep_cell - player_cell).length() > 15.0:
+			peer_anchors.append(keep_cell)
+		for ek_v in extra_keep_cells:
+			if ek_v is Vector2i:
+				var ec: Vector2i = ek_v as Vector2i
+				if Vector2(ec - player_cell).length() > 15.0 and not peer_anchors.has(ec):
+					peer_anchors.append(ec)
+		var peer_counts: Array[int] = []
+		peer_counts.resize(peer_anchors.size())
+		peer_counts.fill(0)
+		for sid in active_spawns.keys():
+			var sd := active_spawns[sid] as Dictionary
+			var sc: Vector2i = sd.get("cell", Vector2i(-99, -99)) as Vector2i
+			if Vector2(sc - player_cell).length() <= 15.0:
+				near_player += 1
+			for pi in range(peer_anchors.size()):
+				if Vector2(sc - peer_anchors[pi]).length() <= 15.0:
+					peer_counts[pi] += 1
+		if near_player > 0:
+			return
+		var best_support := -1
+		var best_dp := -1.0
+		for sid in active_spawns.keys():
+			var sd := active_spawns[sid] as Dictionary
+			var sc: Vector2i = sd.get("cell", Vector2i(-99, -99)) as Vector2i
+			var dp := Vector2(sc - player_cell).length()
+			if dp <= 18.0:
+				continue
+			var min_peer := 999
+			for pi in range(peer_anchors.size()):
+				if Vector2(sc - peer_anchors[pi]).length() <= 15.0:
+					min_peer = mini(min_peer, peer_counts[pi])
+			if min_peer > best_support or (min_peer == best_support and dp > best_dp):
+				best_support = min_peer
+				best_dp = dp
+				evict_far_sid = String(sid)
+		if evict_far_sid.is_empty():
+			return
 	var candidates: Array[Vector2i] = []
 	for dz in range(-12, 13):
 		for dx in range(-12, 13):
@@ -239,6 +285,8 @@ func refresh_nearby_spawns(
 				candidates.append(c)
 	if candidates.is_empty():
 		return
+	if not evict_far_sid.is_empty():
+		active_spawns.erase(evict_far_sid)
 	var rng := IsleRngScript.for_stream(world_seed, "sea_place", gate_dk, "%d_%d_%d" % [hour, _next_serial, active_spawns.size()])
 	rng.shuffle(candidates)
 	var ci := 0
@@ -313,11 +361,15 @@ static func _pick_swimmable_dir(base_dir: Vector2, wp: Vector3, step_m: float, s
 
 
 func tick_shadows(delta: float, player_pos: Vector3, player_fast: bool, player_diving: bool, sea_field: IsleSeaFieldScript) -> void:
-	## Authentic ACNH shadow ethology & flee radii per Opus §2 table:
+	tick_shadows_multi(delta, [{"pos": player_pos, "fast": player_fast, "diving": player_diving}], sea_field)
+
+
+func tick_shadows_multi(delta: float, swimmers: Array, sea_field: IsleSeaFieldScript) -> void:
+	## Authentic ACNH shadow ethology & flee radii per Opus §2 table across ALL swimming residents:
 	##   speed 0: sessile (never flees)
 	##   speed 1: flees at 1.5m when fast, never when slow
 	##   speed 2: flees at 3.0m fast / 1.5m slow
-	##   speed 3: flees at 4.5m fast / 2.5m slow — EXCEPT when player dives directly overhead (<=0.9m) so ACNH creep-dive works!
+	##   speed 3: flees at 4.5m fast / 2.5m slow — EXCEPT when swimmer dives directly overhead (<=0.92m) so ACNH creep-dive works!
 	## Species-distinct locomotion: jet_burst (octopus/squid/scallop/clam), scuttle_zig (crabs/shrimp/lobster), float_drift (jellyfish)
 	## plus smooth tangent boundary steering so fleeing shadows skirt the ocean fence instead of pinning against shore!
 	if sea_field == null:
@@ -330,15 +382,32 @@ func tick_shadows(delta: float, player_pos: Vector3, player_fast: bool, player_d
 		if spd_tier <= 0:
 			continue
 		var wp: Vector3 = sd["world_pos"] as Vector3
-		var away := Vector2(wp.x - player_pos.x, wp.z - player_pos.z)
-		var dist := away.length()
+		var best_dist := 999999.0
+		var best_away := Vector2.ZERO
+		var best_fast := false
+		var best_diving := false
+		for sw_v in swimmers:
+			if not (sw_v is Dictionary):
+				continue
+			var sw_d := sw_v as Dictionary
+			var sw_pos: Vector3 = sw_d.get("pos", Vector3.ZERO) as Vector3
+			var aw := Vector2(wp.x - sw_pos.x, wp.z - sw_pos.z)
+			var dd := aw.length()
+			if dd < best_dist:
+				best_dist = dd
+				best_away = aw
+				best_fast = bool(sw_d.get("fast", false))
+				best_diving = bool(sw_d.get("diving", false))
+		var away := best_away
+		var dist := best_dist
 		var flee_r := 0.0
-		match spd_tier:
-			1: flee_r = 1.5 if player_fast else 0.0
-			2: flee_r = 3.0 if player_fast else 1.5
-			3: flee_r = 4.5 if player_fast else 2.5
+		if not swimmers.is_empty():
+			match spd_tier:
+				1: flee_r = 1.5 if best_fast else 0.0
+				2: flee_r = 3.0 if best_fast else 1.5
+				3: flee_r = 4.5 if best_fast else 2.5
 		# ACNH fast-shadow creep-dive rule: diving overhead within 0.92m suppresses sudden flee!
-		var suppress_flee := player_diving and dist <= 0.92
+		var suppress_flee := (not swimmers.is_empty()) and best_diving and dist <= 0.92
 		var iid := String(sd.get("item_id", ""))
 		var gait := String(sd.get("gait", ""))
 		if gait.is_empty():

@@ -75,14 +75,21 @@ func _run() -> void:
 	var sv := IsleSaveScript.new(tmp_root)
 	_assert(IsleSaveScript.CURRENT_VERSION >= 6, "IsleSave.CURRENT_VERSION >= 6")
 	for src_ver in [1, 3, 4, 5]:
+		var sample_mods := {
+			"tile_map": {}, "clock": {"high_water_day_key": 20600}, "wallet": {}, "stamina": {},
+			"pockets": {}, "trees": {}, "nook_miles": {}, "onboarding": {"phone_unlocked": true, "unlocked_apps": ["camera", "diy"]},
+		}
+		if src_ver >= 2:
+			sample_mods["tool_ring"] = {"_v": 1, "ring_slots": ["", "", "", "", "", "", "", ""]}
+		if src_ver >= 3:
+			sample_mods["home"] = {}
+		if src_ver >= 5:
+			sample_mods["closet"] = {"owned": {}, "equipped": {}, "equipped_variant": {}, "worn_design": {}, "bootstrapped": false}
 		var sample := {
 			"schema": IsleSaveScript.SCHEMA,
 			"version": src_ver,
 			"world_seed": 20260601,
-			"modules": {
-				"tile_map": {}, "clock": {"high_water_day_key": 20600}, "wallet": {}, "stamina": {},
-				"pockets": {}, "trees": {}, "nook_miles": {}, "onboarding": {"phone_unlocked": true, "unlocked_apps": ["camera", "diy"]},
-			},
+			"modules": sample_mods,
 		}
 		var mres: Dictionary = sv.run_migrations(sample, src_ver)
 		_assert(bool(mres.get("ok", false)) and int(mres.get("version", 0)) == IsleSaveScript.CURRENT_VERSION, "Migration v%d -> current succeeds" % src_ver)

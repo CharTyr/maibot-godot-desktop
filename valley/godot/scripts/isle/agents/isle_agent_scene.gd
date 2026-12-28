@@ -40,9 +40,16 @@ static func _layout(k: Node, stage) -> Dictionary:
 		"legend": "右为正 x2，下为正 z2。家具坐标取左上角。点是地面，# 留空，另避开人物和现有家具。"}
 
 
+static func _resident_name(k: Node, cid: String) -> String:
+	if k.has_method("get_resident_display_name"):
+		return String(k.call("get_resident_display_name", cid))
+	return k.onboarding.player_name if cid == "clover" else k.db.get_npc_name(cid)
+
+
 static func snapshot(k: Node, cid: String, weather: Dictionary, dt: Dictionary) -> Dictionary:
 	var life = k.villagers.life
 	var hero: bool = cid == "clover"
+	var is_manager: bool = bool(k.call("is_shop_manager", cid)) if k.has_method("is_shop_manager") else (cid == "starter_uchi")
 	var on_harbor_global: bool = k.has_method("is_on_harbor") and bool(k.call("is_on_harbor"))
 	var hero_on_harbor: bool = hero and on_harbor_global
 	var eff_dt: Dictionary = dt
@@ -58,7 +65,7 @@ static func snapshot(k: Node, cid: String, weather: Dictionary, dt: Dictionary) 
 		"weather": w_precip_s if (w_is_precip and not w_precip_s.is_empty()) else w_sky_s,
 		"people": [], "furniture": [],
 	}
-	scene.can_talk = Living.can_talk(k)
+	scene.can_talk = Living.can_talk(k, cid)
 	scene.conversation = []
 	for entry in life.recent(cid):
 		if entry.kind == "talk":
@@ -68,11 +75,11 @@ static func snapshot(k: Node, cid: String, weather: Dictionary, dt: Dictionary) 
 	var stage = k.interior_stage
 	var inside: bool = stage != null and stage.is_active
 	var on_tour_global: bool = k.get("mystery_tour") != null and bool(k.mystery_tour.is_active)
-	var partner_in_cabin: bool = (not hero) and (not on_tour_global) and k.autonomy != null and k.autonomy.is_partner_in_cabin(cid)
-	var partner_visiting_home: bool = (not hero) and (not on_tour_global) and k.autonomy != null and k.autonomy.has_method("is_partner_visiting_home") and bool(k.autonomy.call("is_partner_visiting_home", cid))
+	var partner_in_cabin: bool = is_manager and (not on_tour_global) and k.autonomy != null and k.autonomy.is_partner_in_cabin(cid)
+	var partner_visiting_home: bool = is_manager and (not on_tour_global) and k.autonomy != null and k.autonomy.has_method("is_partner_visiting_home") and bool(k.autonomy.call("is_partner_visiting_home", cid))
 	var partner_room: String = k.autonomy.get_partner_cabin_room(cid) if partner_in_cabin else ""
-	var manager = k.world_props.get_npc_actor("starter_uchi") if (k.world_props != null and not on_harbor_global) else null
-	var self_actor = k.player_actor if hero else manager
+	var npc_self = k.world_props.get_npc_actor(cid) if ((not hero) and k.world_props != null and not on_harbor_global) else null
+	var self_actor = k.player_actor if hero else npc_self
 	scene.site = "harbor" if hero_on_harbor else ("mystery_tour" if (on_tour_global and self_actor != null) else ("outdoors" if self_actor != null else "unknown"))
 	if hero and inside:
 		scene.site = stage.site_id
@@ -90,7 +97,7 @@ static func snapshot(k: Node, cid: String, weather: Dictionary, dt: Dictionary) 
 			var actor = stage._indoor_npc_actors[other]
 			if is_instance_valid(actor) and actor.is_visible_in_tree():
 				var distance: float = actor.position.distance_to(self_actor.position)
-				scene.people.append({"char_id": other, "name": k.db.get_npc_name(other), "distance_m": snappedf(distance, 0.1)})
+				scene.people.append({"char_id": other, "name": _resident_name(k, other), "distance_m": snappedf(distance, 0.1)})
 		for item in stage.get_room_items():
 			var entry: Dictionary = stage.get_furniture_entry(item.uid)
 			if not entry.has("world_pos"):
@@ -143,7 +150,7 @@ static func snapshot(k: Node, cid: String, weather: Dictionary, dt: Dictionary) 
 				var in_act = stage._indoor_npc_actors[other_in]
 				if is_instance_valid(in_act) and in_act.is_visible_in_tree():
 					var o_dist: float = in_act.position.distance_to(ref_pos) if is_instance_valid(indoor_self) else 0.0
-					scene.people.append({"char_id": other_in, "name": k.db.get_npc_name(other_in), "distance_m": snappedf(o_dist, 0.1)})
+					scene.people.append({"char_id": other_in, "name": _resident_name(k, other_in), "distance_m": snappedf(o_dist, 0.1)})
 	elif self_actor != null:
 		var active_tm = k._active_outdoor_map_for(cid) if k.has_method("_active_outdoor_map_for") else ((k._active_outdoor_map() if k.has_method("_active_outdoor_map") else k.tile_map) if hero_on_harbor else k.tile_map)
 		if active_tm == null:
@@ -153,8 +160,19 @@ static func snapshot(k: Node, cid: String, weather: Dictionary, dt: Dictionary) 
 		if not hero_on_harbor:
 			scene.map = Navigation.describe(k, cell)
 		if k.world_props != null:
-			var outdoor_ids: Array = k.world_props._npc_actors.keys()
-			if not inside:
+			var outdoor_ids: Array = []
+			if k.has_method("list_resident_ids"):
+				for rid in k.call("list_resident_ids"):
+					var rs := String(rid)
+					if rs == "clover" and inside:
+						continue
+					if not outdoor_ids.has(rs):
+						outdoor_ids.append(rs)
+			for npc_k in k.world_props._npc_actors.keys():
+				var ns := String(npc_k)
+				if not outdoor_ids.has(ns):
+					outdoor_ids.append(ns)
+			if not inside and not outdoor_ids.has("clover"):
 				outdoor_ids.append("clover")
 			for other in outdoor_ids:
 				var actor = k.player_actor if other == "clover" else k.world_props.get_npc_actor(other)
@@ -162,13 +180,14 @@ static func snapshot(k: Node, cid: String, weather: Dictionary, dt: Dictionary) 
 					continue
 				var distance: float = actor.position.distance_to(self_actor.position)
 				if distance <= VIEW_HEIGHT * 1.6:
-					scene.people.append({"char_id": other, "name": k.onboarding.player_name if other == "clover" else k.db.get_npc_name(other), "distance_m": snappedf(distance, 0.1)})
+					scene.people.append({"char_id": other, "name": _resident_name(k, other), "distance_m": snappedf(distance, 0.1)})
 	if not hero:
-		scene.in_cabin = partner_in_cabin
-		scene.cabin_pending = bool(k.villagers.get("cabin_pending"))
-		if scene.in_cabin:
-			scene.site = k.Cabin.SITE
-			scene.room = partner_room
+		if is_manager:
+			scene.in_cabin = partner_in_cabin
+			scene.cabin_pending = bool(k.villagers.get("cabin_pending"))
+			if scene.in_cabin:
+				scene.site = k.Cabin.SITE
+				scene.room = partner_room
 		scene.activity = k.autonomy.get_activity_label(cid) if (k.autonomy != null and k.autonomy.plans.has(cid)) else ""
 		return scene
 	var design_summaries := []

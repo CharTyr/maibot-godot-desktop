@@ -148,6 +148,22 @@ func _resolve_slot_name() -> String:
 	return String(sess.get("slot_name")).strip_edges().to_lower()
 
 
+func _is_valid_resident_id(rid: String) -> bool:
+	var clean := rid.strip_edges().to_lower()
+	if clean.is_empty() or clean.length() > 64:
+		return false
+	for i in range(clean.length()):
+		var c := clean.unicode_at(i)
+		var ok := (c >= 97 and c <= 122) or (c >= 48 and c <= 57) or c == 95 or c == 45
+		if not ok:
+			return false
+	if clean in ["clover", "starter_uchi"]:
+		return true
+	if kernel != null and is_instance_valid(kernel) and kernel.has_method("is_playable_resident"):
+		return bool(kernel.call("is_playable_resident", clean))
+	return false
+
+
 func _storage_path_for(rid: String) -> String:
 	if kernel == null or not is_instance_valid(kernel):
 		return ""
@@ -161,7 +177,7 @@ func _storage_path_for(rid: String) -> String:
 	if store == null or not store.has_method("slot_dir"):
 		return ""
 	var clean_r := rid.strip_edges().to_lower()
-	if not (clean_r in ["clover", "starter_uchi"]):
+	if not _is_valid_resident_id(clean_r):
 		return ""
 	return "%s/maibot_companion_%s.json" % [String(store.call("slot_dir", sn)), clean_r]
 
@@ -179,7 +195,7 @@ func _storage_read_path_for(rid: String) -> String:
 	if store == null or not store.has_method("slot_dir"):
 		return ""
 	var clean_r := rid.strip_edges().to_lower()
-	if not (clean_r in ["clover", "starter_uchi"]):
+	if not _is_valid_resident_id(clean_r):
 		return ""
 	return "%s/maibot_companion_%s.json" % [String(store.call("slot_dir", sn)), clean_r]
 
@@ -256,7 +272,8 @@ func _save_resident_profile() -> Error:
 
 
 func _load_resident_profile(rid: String) -> void:
-	bound_resident_id = rid if rid in ["clover", "starter_uchi"] else "clover"
+	var clean_rid := rid.strip_edges().to_lower()
+	bound_resident_id = clean_rid if _is_valid_resident_id(clean_rid) else "clover"
 	host_address = ClientScript.DEFAULT_HOST_ADDRESS
 	selected_bot_id = ""
 	client_id = ""
@@ -481,10 +498,19 @@ func _sync_gateway_permissions() -> void:
 		return
 	var gw: Variant = kernel.get("resident_gateway")
 	if gw != null and gw.has_method("set_companion_permissions"):
-		var inactive := "starter_uchi" if bound_resident_id == "clover" else "clover"
-		gw.call("set_companion_permissions", inactive, {
-			"allow_observe": false, "allow_game_actions": false, "proactive_enabled": false,
-		})
+		var all_ids: Array[String] = ["clover", "starter_uchi"]
+		if kernel.has_method("list_resident_ids"):
+			var live_ids: Array = kernel.call("list_resident_ids") as Array
+			for rid_v in live_ids:
+				var rs := String(rid_v).strip_edges().to_lower()
+				if not rs.is_empty() and not all_ids.has(rs):
+					all_ids.append(rs)
+		for rid_i in all_ids:
+			if rid_i == bound_resident_id:
+				continue
+			gw.call("set_companion_permissions", rid_i, {
+				"allow_observe": false, "allow_game_actions": false, "proactive_enabled": false,
+			})
 		gw.call("set_companion_permissions", bound_resident_id, {
 			"allow_observe": share_game_facts,
 			"allow_game_actions": allow_game_actions,
@@ -495,6 +521,10 @@ func _sync_gateway_permissions() -> void:
 func get_bound_resident_name() -> String:
 	if kernel == null or not is_instance_valid(kernel):
 		return "麦麦" if bound_resident_id == "clover" else "搭档"
+	if kernel.has_method("get_resident_display_name"):
+		var dn := String(kernel.call("get_resident_display_name", bound_resident_id)).strip_edges()
+		if not dn.is_empty():
+			return dn
 	if bound_resident_id == "clover":
 		var onb: Variant = kernel.get("onboarding")
 		var pn := String(onb.get("player_name")).strip_edges() if onb != null else ""
@@ -522,7 +552,7 @@ func get_bound_actor() -> ValleyResidentActor:
 
 func set_bound_resident(rid: String) -> void:
 	var clean := rid.strip_edges().to_lower()
-	if not (clean in ["clover", "starter_uchi"]) or clean == bound_resident_id:
+	if not _is_valid_resident_id(clean) or clean == bound_resident_id:
 		return
 	if _save_resident_profile() != OK:
 		return

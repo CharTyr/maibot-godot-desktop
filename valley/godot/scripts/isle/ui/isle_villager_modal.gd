@@ -19,6 +19,7 @@ signal companion_chat_requested()
 signal companion_settings_requested()
 signal follow_resident_requested(vid: String, follow: bool)
 signal control_resident_requested(vid: String, take: bool)
+signal create_resident_requested()
 signal closed()
 
 const PERSONALITY_ZH := {
@@ -65,6 +66,10 @@ var _chat_rect: Rect2 = Rect2()
 var _cfg_rect: Rect2 = Rect2()
 var _follow_rect: Rect2 = Rect2()
 var _control_rect: Rect2 = Rect2()
+var _add_resident_rect: Rect2 = Rect2()
+var _page_prev_rect: Rect2 = Rect2()
+var _page_next_rect: Rect2 = Rect2()
+var _list_page: int = 0
 var _tile_hits: Array[Dictionary] = []
 var _kstate: M.KeycapState = M.KeycapState.new()
 var _maker: Maker = null
@@ -72,6 +77,7 @@ var _manager_tex_key: String = ""
 var _manager_body_tex: ImageTexture = null
 var _hero_tex_key: String = ""
 var _hero_body_tex: ImageTexture = null
+var _resident_tex_cache: Dictionary = {} # vid -> {"key": String, "tex": ImageTexture}
 var _layout_dirty: bool = true
 var _layout_vp_size: Vector2 = Vector2(-1.0, -1.0)
 
@@ -103,21 +109,70 @@ func setup(p_db: IsleContentDBScript, p_vil: IsleVillagersScript, p_clock: IsleC
 
 
 func _dual_resident_ids() -> Array[String]:
+	if kernel != null and is_instance_valid(kernel) and kernel.has_method("list_resident_ids"):
+		var raw_ids: Array = kernel.call("list_resident_ids")
+		var out: Array[String] = []
+		for v in raw_ids:
+			var s := String(v).strip_edges().to_lower()
+			if not s.is_empty() and not out.has(s):
+				out.append(s)
+		if not out.is_empty():
+			return out
+	if villagers != null and villagers.get("_residents_store") != null:
+		var rs: Variant = villagers.get("_residents_store")
+		if rs.has_method("list_resident_ids"):
+			var raw_rs: Array = rs.call("list_resident_ids")
+			var out_rs: Array[String] = []
+			for v in raw_rs:
+				var s := String(v).strip_edges().to_lower()
+				if not s.is_empty() and not out_rs.has(s):
+					out_rs.append(s)
+			if not out_rs.is_empty():
+				return out_rs
 	return ["clover", "starter_uchi"]
 
 
+func _can_create_resident() -> bool:
+	if not _is_dual_resident_mode():
+		return false
+	if onboarding != null and String(onboarding.get("phase")) != "active":
+		return false
+	if kernel != null and is_instance_valid(kernel):
+		var sess: Variant = kernel.get("session")
+		if sess != null and (bool(sess.get("read_only")) or bool(sess.get("commit_unknown_locked"))):
+			return false
+	var max_res := 8
+	if kernel != null and is_instance_valid(kernel) and kernel.get("MAX_PLAYABLE_RESIDENTS") != null:
+		max_res = int(kernel.get("MAX_PLAYABLE_RESIDENTS"))
+	return _dual_resident_ids().size() < max_res
+
+
 func _resident_display_name(vid: String) -> String:
+	if kernel != null and is_instance_valid(kernel) and kernel.has_method("get_resident_display_name"):
+		var knm := String(kernel.call("get_resident_display_name", vid)).strip_edges()
+		if not knm.is_empty():
+			return knm
 	if vid == "clover":
 		if onboarding != null:
 			var nm := String(onboarding.get("player_name")).strip_edges()
 			if not nm.is_empty():
 				return nm
 		return "麦麦"
+	if villagers != null and villagers.get("_residents_store") != null:
+		var st: Variant = villagers.get("_residents_store").call("get_resident", vid)
+		if st != null and String(st.get("role")) == "resident":
+			var rnm := String(st.get("display_name")).strip_edges()
+			if not rnm.is_empty():
+				return rnm
 	return db.get_npc_name(vid) if db != null else vid
 
 
 func _resident_role_label(vid: String) -> String:
-	return "主角" if vid == "clover" else "搭档"
+	if vid == "clover":
+		return "主角"
+	if kernel != null and is_instance_valid(kernel) and kernel.has_method("is_shop_manager"):
+		return "搭档" if bool(kernel.call("is_shop_manager", vid)) else "居民"
+	return "搭档" if vid == "starter_uchi" else "居民"
 
 
 func _resident_owner(vid: String) -> String:
@@ -139,11 +194,11 @@ func _resident_control_badge(vid: String) -> String:
 	return "自主生活"
 
 
-func _fit_font_px(txt: String, avail_w: float, base_px: float = 12.0, min_px: float = 9.0) -> float:
-	## R2-I / R2-X: the honest authority labels ("玩家操控" / "AI 在线" / "自主生活") must never
-	## be TRUNCATED on a compact panel; shrink by whole pixels until the string fits instead.
-	var fs := base_px
-	while fs > min_px and M.measure_text_px(txt, fs) > avail_w:
+func _fit_font_px(txt: String, avail_w: float, base_px: float = 12.0, min_px: float = 12.0) -> float:
+	## Strict Zpix pixel-font floor: NEVER shrink below 12px.
+	var floor_px := maxf(12.0, min_px)
+	var fs := maxf(floor_px, base_px)
+	while fs > floor_px and M.measure_text_px(txt, fs) > avail_w:
 		fs -= 1.0
 	return fs
 
@@ -198,6 +253,10 @@ func open_modal(focus_vid: String = "") -> void:
 		_selected_vid = ids[0]
 	else:
 		_selected_vid = ""
+	_list_page = 0
+	var sel_i := ids.find(_selected_vid)
+	if sel_i >= 4:
+		_list_page = sel_i / 4
 	_selected_ugc_slot = 0
 	_layout_dirty = true
 	_compute_layout()
@@ -275,7 +334,31 @@ func _get_full_body_tex(reg: ValleyCharacterRegistry, vid: String) -> Texture2D:
 			if _hero_body_tex != null:
 				return _hero_body_tex
 		return ValleyPocketUiTheme.get_character_face_icon(reg, "isle_player_live")
-	var partner_live := _is_dual_resident_mode() and villagers != null and not villagers.manager_recipe.is_empty()
+	if vid != "starter_uchi":
+		if reg != null:
+			var res_rec: Dictionary = reg.get_character_record("isle_resident_%s" % vid, true)
+			var res_texs: Variant = res_rec.get("textures", null)
+			if res_texs is Dictionary and (res_texs as Dictionary).get("front", null) is Texture2D:
+				return (res_texs as Dictionary)["front"] as Texture2D
+		var r_recipe: Dictionary = {}
+		if kernel != null and is_instance_valid(kernel) and kernel.has_method("get_resident_recipe"):
+			var rr: Variant = kernel.call("get_resident_recipe", vid)
+			if rr is Dictionary:
+				r_recipe = rr as Dictionary
+		if not r_recipe.is_empty():
+			var rkey := "%s_%d" % [vid, hash(r_recipe)]
+			var cached_e: Dictionary = _resident_tex_cache.get(vid, {}) as Dictionary
+			if String(cached_e.get("key", "")) != rkey or cached_e.get("tex", null) == null:
+				if _maker == null:
+					_maker = Maker.new()
+				var rim: Image = _maker.render(r_recipe, 0)
+				if rim != null and not rim.is_empty():
+					var rtex := ImageTexture.create_from_image(rim)
+					_resident_tex_cache[vid] = {"key": rkey, "tex": rtex}
+					return rtex
+			else:
+				return cached_e["tex"] as Texture2D
+	var partner_live := _is_dual_resident_mode() and vid == "starter_uchi" and villagers != null and not villagers.manager_recipe.is_empty()
 	if reg != null:
 		var cid := "isle_manager_live" if partner_live else ("isle_npc_%s" % vid)
 		var rec: Dictionary = reg.get_character_record(cid, true)
@@ -320,9 +403,14 @@ func _compute_layout() -> void:
 
 	var pw: float
 	var ph: float
+	var multi_n := dual and _dual_resident_ids().size() > 2
 	if dual:
-		pw = minf(vs.x - 16.0, 412.0 if is_tiny else (436.0 if not is_desk else 456.0))
-		ph = minf(vs.y - 16.0, 232.0 if not is_desk else 258.0)
+		if multi_n:
+			pw = minf(vs.x - 16.0, 496.0 if is_tiny else (508.0 if not is_desk else 536.0))
+			ph = minf(vs.y - 16.0, 324.0 if is_tiny else (336.0 if not is_desk else 356.0))
+		else:
+			pw = minf(vs.x - 16.0, 412.0 if is_tiny else (436.0 if not is_desk else 468.0))
+			ph = minf(vs.y - 16.0, 232.0 if not is_desk else 258.0)
 	else:
 		pw = minf(vs.x - 16.0, 516.0 if is_tiny else (596.0 if not is_desk else (760.0 if vs.x >= 800.0 else 616.0)))
 		ph = minf(vs.y - 16.0, 336.0 if not is_desk else (456.0 if vs.y >= 490.0 else 380.0))
@@ -335,11 +423,19 @@ func _compute_layout() -> void:
 	var cw := 26.0 if not is_desk else 28.0
 	var ch := 24.0 if not is_desk else 26.0
 	_close_rect = Rect2(roundf(px + pw - pad - cw), roundf(py + (hdr_h - ch) * 0.5), cw, ch)
+	if dual and _can_create_resident():
+		var add_w := 92.0 if is_desk else 86.0
+		var add_h := ch
+		_add_resident_rect = Rect2(roundf(_close_rect.position.x - 8.0 - add_w), roundf(py + (hdr_h - add_h) * 0.5), add_w, add_h)
+	else:
+		_add_resident_rect = Rect2()
+	_page_prev_rect = Rect2()
+	_page_next_rect = Rect2()
 	_lcd_rect = Rect2(roundf(px + pad), roundf(py + hdr_h + 8.0), roundf(pw - pad * 2.0), roundf(ph - hdr_h - pad - 8.0))
 
 	if dual:
-		## R2-I / R2-X: the honest 4-character authority labels must fit the tile at EVERY tier.
-		_left_w = 164.0 if not is_desk else 180.0
+		## R2-I / R2-X / P2-05 / R2-P2-03: 3-8 resident single-column wide rows fit 10 pure CJK chars + 4-char badge + follow LED at >= 12px.
+		_left_w = (230.0 if multi_n else 164.0) if not is_desk else (244.0 if multi_n else 180.0)
 	else:
 		_left_w = minf(224.0 if vs.x >= 800.0 else 174.0, roundf(_lcd_rect.size.x * 0.34))
 
@@ -392,6 +488,12 @@ func _collect_hit_rects() -> Dictionary:
 		hits["follow"] = _follow_rect
 	if _control_rect.has_area():
 		hits["control"] = _control_rect
+	if _add_resident_rect.has_area():
+		hits["add_res"] = _add_resident_rect
+	if _page_prev_rect.has_area():
+		hits["page_prev"] = _page_prev_rect
+	if _page_next_rect.has_area():
+		hits["page_next"] = _page_next_rect
 	return hits
 
 
@@ -401,6 +503,14 @@ func _gui_input(event: InputEvent) -> void:
 	_kstate.update(self, event, _collect_hit_rects())
 	if event is InputEventMouseButton and (event as InputEventMouseButton).pressed:
 		var mb := event as InputEventMouseButton
+		if mb.button_index == MOUSE_BUTTON_WHEEL_DOWN or mb.button_index == MOUSE_BUTTON_WHEEL_UP:
+			var ids_w := _dual_resident_ids()
+			if _is_dual_resident_mode() and ids_w.size() > 4:
+				var pages_w := ceili(float(ids_w.size()) / 4.0)
+				_list_page = clampi(_list_page + (1 if mb.button_index == MOUSE_BUTTON_WHEEL_DOWN else -1), 0, maxi(0, pages_w - 1))
+				queue_redraw()
+				accept_event()
+				return
 		if mb.button_index == MOUSE_BUTTON_RIGHT:
 			ValleyPocketUiTheme.play_sfx("close", self)
 			close_modal()
@@ -412,6 +522,25 @@ func _gui_input(event: InputEvent) -> void:
 		if _close_rect.has_point(mp) or not _panel_rect.has_point(mp):
 			ValleyPocketUiTheme.play_sfx("close", self)
 			close_modal()
+			accept_event()
+			return
+		if _add_resident_rect.has_area() and _add_resident_rect.has_point(mp):
+			ValleyPocketUiTheme.play_sfx("confirm", self)
+			close_modal(true)
+			create_resident_requested.emit()
+			accept_event()
+			return
+		if _page_prev_rect.has_area() and _page_prev_rect.has_point(mp):
+			_list_page = maxi(0, _list_page - 1)
+			ValleyPocketUiTheme.play_sfx("tab", self)
+			queue_redraw()
+			accept_event()
+			return
+		if _page_next_rect.has_area() and _page_next_rect.has_point(mp):
+			var pages_n := ceili(float(_dual_resident_ids().size()) / 4.0)
+			_list_page = mini(maxi(0, pages_n - 1), _list_page + 1)
+			ValleyPocketUiTheme.play_sfx("tab", self)
+			queue_redraw()
 			accept_event()
 			return
 		for th in _tile_hits:
@@ -454,7 +583,7 @@ func _gui_input(event: InputEvent) -> void:
 			accept_event()
 			return
 		if not _selected_vid.is_empty():
-			var is_camper := (villagers != null and not villagers.roster.has(_selected_vid))
+			var is_camper := (not _is_dual_resident_mode()) and (villagers != null and not villagers.roster.has(_selected_vid))
 			var self_gift_blocked := _is_dual_resident_mode() and _selected_vid == "clover"
 			if _cta_rect.has_area() and _cta_rect.has_point(mp) and not self_gift_blocked:
 				ValleyPocketUiTheme.play_sfx("confirm", self)
@@ -498,8 +627,14 @@ func _draw() -> void:
 	hx += ew + 7.0
 	M.draw_text(self, f, Vector2(hx, M.text_baseline_y(_panel_rect.position.y, hdr_h, 12)), hdr, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
 	if is_desk:
-		M.draw_vent_louvers(self, _close_rect.position.x - 10.0, roundf(y_mid - 5.0), 5, 10.0)
+		var vent_anchor_x := _add_resident_rect.position.x if _add_resident_rect.has_area() else _close_rect.position.x
+		M.draw_vent_louvers(self, vent_anchor_x - 10.0, roundf(y_mid - 5.0), 5, 10.0)
 	M.draw_engraved_groove(self, _panel_rect.position.x + 10.0, roundf(_panel_rect.position.y + hdr_h), _panel_rect.size.x - 20.0)
+	if _add_resident_rect.has_area():
+		var face_add := M.draw_keycap(self, _add_resident_rect, "mint", _kstate.is_pressed("add_res"), _kstate.is_hovered("add_res"))
+		var add_lbl := "+ 新增居民"
+		var add_fs := 12
+		M.draw_text(self, f, Vector2(face_add.position.x, M.text_baseline_y(face_add.position.y, face_add.size.y, add_fs)), M.fit_text_px(add_lbl, face_add.size.x - 4.0, add_fs), HORIZONTAL_ALIGNMENT_CENTER, face_add.size.x, add_fs, M.COL_ON_INK)
 	M.draw_icon_keycap(self, _close_rect, "close", "", "normal", _kstate.is_pressed("close"), _kstate.is_hovered("close"))
 
 	# Single Recessed LCD split by 1px vertical hairline
@@ -525,36 +660,87 @@ func _draw_dual_resident_card(f: Font, reg: ValleyCharacterRegistry, div_x: floa
 	var loc_lbl := "在线协作" if ai_live else _resident_activity_label(_selected_vid)
 	loc_lbl = loc_lbl.replace("海岛", "家园")
 
-	# Left Showcase Bay: two compact resident tiles (pure view switch, NEVER a control claim) + full-body sprite
-	var lx0 := _lcd_rect.position.x + 10.0
-	var lw := _left_w - 20.0
-	var tile_h := 56.0 if is_desk else 50.0
+	# Left Showcase Bay: resident tiles (pure view switch, NEVER a control claim) + full-body sprite
+	var ids := _dual_resident_ids()
+	var multi_n := ids.size() > 2
+	var lx0 := _lcd_rect.position.x + (8.0 if multi_n else 10.0)
+	var lw := _left_w - (16.0 if multi_n else 20.0)
 	var tile_gap := 6.0
 	var tw := floorf((lw - tile_gap) * 0.5)
-	var ty := _lcd_rect.position.y + 8.0
-	var ids := _dual_resident_ids()
-	for ti in range(ids.size()):
-		var vid := ids[ti]
-		var tr := Rect2(roundf(lx0 + float(ti) * (tw + tile_gap)), roundf(ty), tw, tile_h)
-		var is_sel := (vid == _selected_vid)
-		var tk := "tile_%d" % ti
-		var face_t := M.draw_keycap(self, tr, "mint" if is_sel else "normal", _kstate.is_pressed(tk), _kstate.is_hovered(tk) or is_sel)
-		if is_sel:
-			M.draw_focus_brackets(self, tr, 0.0, M.COL_HOT)
-		var tx := face_t.position.x + 4.0
-		var avail_w := face_t.size.x - 8.0
-		var nm_s := _resident_display_name(vid)
-		var nm_fs := _fit_font_px(nm_s, avail_w, 12.0)
-		M.draw_text(self, f, Vector2(tx, M.text_baseline_y(face_t.position.y + 3.0, 14.0, nm_fs)), M.fit_text_px(nm_s, avail_w, nm_fs), HORIZONTAL_ALIGNMENT_LEFT, -1, nm_fs, M.COL_ON_INK if is_sel else M.COL_INK_DEEP)
-		var bd_s := _resident_control_badge(vid)
-		var bd_fs := _fit_font_px(bd_s, avail_w, 12.0)
-		M.draw_text(self, f, Vector2(tx, M.text_baseline_y(face_t.position.y + 17.0, 14.0, bd_fs)), M.fit_text_px(bd_s, avail_w, bd_fs), HORIZONTAL_ALIGNMENT_LEFT, -1, bd_fs, M.COL_INK_DEEP if is_sel else M.COL_SCREEN_DIM)
-		var follow_lbl := "跟随中" if is_camera_following_resident(vid) else "未跟随"
-		var fl_fs := _fit_font_px(follow_lbl, avail_w, 12.0)
-		M.draw_text(self, f, Vector2(tx, M.text_baseline_y(face_t.position.y + 31.0, 14.0, fl_fs)), M.fit_text_px(follow_lbl, avail_w, fl_fs), HORIZONTAL_ALIGNMENT_LEFT, -1, fl_fs, M.COL_ACCENT_TEXT if is_camera_following_resident(vid) else M.COL_SCREEN_DIM)
-		_tile_hits.append({"rect": tr, "vid": vid})
+	var ty := _lcd_rect.position.y + (6.0 if multi_n else 8.0)
+	var tiles_bottom := ty
+	_page_prev_rect = Rect2()
+	_page_next_rect = Rect2()
+	if not multi_n:
+		var tile_h := 56.0 if is_desk else 50.0
+		for ti in range(ids.size()):
+			var vid := ids[ti]
+			var tr := Rect2(roundf(lx0 + float(ti) * (tw + tile_gap)), roundf(ty), tw, tile_h)
+			var is_sel := (vid == _selected_vid)
+			var tk := "tile_%d" % ti
+			var face_t := M.draw_keycap(self, tr, "mint" if is_sel else "normal", _kstate.is_pressed(tk), _kstate.is_hovered(tk) or is_sel)
+			if is_sel:
+				M.draw_focus_brackets(self, tr, 0.0, M.COL_HOT)
+			var tx := face_t.position.x + 4.0
+			var avail_w := face_t.size.x - 8.0
+			var nm_s := _resident_display_name(vid)
+			var nm_fs := _fit_font_px(nm_s, avail_w, 12.0, 12.0)
+			M.draw_text(self, f, Vector2(tx, M.text_baseline_y(face_t.position.y + 3.0, 14.0, nm_fs)), M.fit_text_px(nm_s, avail_w, nm_fs), HORIZONTAL_ALIGNMENT_LEFT, -1, nm_fs, M.COL_ON_INK if is_sel else M.COL_INK_DEEP)
+			var bd_s := _resident_control_badge(vid)
+			var bd_fs := _fit_font_px(bd_s, avail_w, 12.0, 12.0)
+			M.draw_text(self, f, Vector2(tx, M.text_baseline_y(face_t.position.y + 17.0, 14.0, bd_fs)), M.fit_text_px(bd_s, avail_w, bd_fs), HORIZONTAL_ALIGNMENT_LEFT, -1, bd_fs, M.COL_INK_DEEP if is_sel else M.COL_SCREEN_DIM)
+			var follow_lbl := "跟随中" if is_camera_following_resident(vid) else "未跟随"
+			var fl_fs := _fit_font_px(follow_lbl, avail_w, 12.0, 12.0)
+			M.draw_text(self, f, Vector2(tx, M.text_baseline_y(face_t.position.y + 31.0, 14.0, fl_fs)), M.fit_text_px(follow_lbl, avail_w, fl_fs), HORIZONTAL_ALIGNMENT_LEFT, -1, fl_fs, M.COL_ACCENT_TEXT if is_camera_following_resident(vid) else M.COL_SCREEN_DIM)
+			_tile_hits.append({"rect": tr, "vid": vid})
+		tiles_bottom = ty + tile_h
+	else:
+		# P2-05: single-column wide row list (4 rows/page) at strict >= 12px Zpix font floor
+		# so 10-char names + 4-char authority badges NEVER truncate or overlap at 1320x828 or 540x360!
+		var per_pg := 4
+		var pages := maxi(1, ceili(float(ids.size()) / float(per_pg)))
+		_list_page = clampi(_list_page, 0, pages - 1)
+		var start_idx := _list_page * per_pg
+		var end_idx := mini(ids.size(), start_idx + per_pg)
+		var tile_h := 28.0 if is_desk else 26.0
+		var row_gap := 5.0 if is_desk else 4.0
+		for slot_i in range(end_idx - start_idx):
+			var vid := ids[start_idx + slot_i]
+			var tr := Rect2(roundf(lx0), roundf(ty + float(slot_i) * (tile_h + row_gap)), lw, tile_h)
+			var is_sel := (vid == _selected_vid)
+			var tk := "tile_%d" % slot_i
+			var face_t := M.draw_keycap(self, tr, "mint" if is_sel else "normal", _kstate.is_pressed(tk), _kstate.is_hovered(tk) or is_sel)
+			if is_sel:
+				M.draw_focus_brackets(self, tr, 0.0, M.COL_HOT)
+			var tx := face_t.position.x + 5.0
+			var is_fol_t := is_camera_following_resident(vid)
+			var led_space := 10.0 if is_fol_t else 0.0
+			var bd_s := _resident_control_badge(vid)
+			var bd_px := M.measure_text_px(bd_s, 12)
+			var bd_x := roundf(face_t.end.x - 5.0 - led_space - bd_px)
+			var nm_avail_w := maxf(24.0, bd_x - tx - 6.0)
+			var nm_s := _resident_display_name(vid)
+			var row_by := M.text_baseline_y(face_t.position.y, face_t.size.y, 12)
+			M.draw_text(self, f, Vector2(tx, row_by), M.fit_text_px(nm_s, nm_avail_w, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ON_INK if is_sel else M.COL_INK_DEEP)
+			M.draw_text(self, f, Vector2(bd_x, row_by), bd_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP if is_sel else M.COL_SCREEN_DIM)
+			if is_fol_t:
+				M.draw_led(self, Vector2(face_t.end.x - 9.0, roundf(face_t.position.y + (face_t.size.y - 6.0) * 0.5)), true)
+			_tile_hits.append({"rect": tr, "vid": vid})
+		var rows_drawn := end_idx - start_idx
+		tiles_bottom = ty + float(rows_drawn) * tile_h + float(maxi(0, rows_drawn - 1)) * row_gap
+		if pages > 1:
+			var pg_y := tiles_bottom + (5.0 if is_desk else 4.0)
+			var pg_h := 22.0 if is_desk else 20.0
+			var nav_w := 24.0
+			_page_prev_rect = Rect2(roundf(lx0), roundf(pg_y), nav_w, pg_h)
+			_page_next_rect = Rect2(roundf(lx0 + lw - nav_w), roundf(pg_y), nav_w, pg_h)
+			M.draw_icon_keycap(self, _page_prev_rect, "chevron_left", "", "normal", _kstate.is_pressed("page_prev"), _kstate.is_hovered("page_prev"))
+			M.draw_icon_keycap(self, _page_next_rect, "chevron_right", "", "normal", _kstate.is_pressed("page_next"), _kstate.is_hovered("page_next"))
+			var pg_lbl := "%d/%d" % [_list_page + 1, pages]
+			M.draw_text(self, f, Vector2(lx0 + nav_w, M.text_baseline_y(pg_y, pg_h, 12)), pg_lbl, HORIZONTAL_ALIGNMENT_CENTER, lw - nav_w * 2.0, 12, M.COL_SCREEN_DIM)
+			tiles_bottom = pg_y + pg_h
 
-	var port_top := ty + tile_h + 8.0
+	var port_top := tiles_bottom + (6.0 if multi_n else 8.0)
 	var port_h := _lcd_rect.end.y - port_top - 8.0
 	var port_sz := maxf(24.0, minf(lw, port_h))
 	var port_r := Rect2(roundf(lx0 + (lw - port_sz) * 0.5), roundf(port_top + (port_h - port_sz) * 0.5), port_sz, port_sz)
@@ -573,11 +759,12 @@ func _draw_dual_resident_card(f: Font, reg: ValleyCharacterRegistry, div_x: floa
 	var ry := _lcd_rect.position.y + (10.0 if is_desk else 8.0)
 
 	var ctl_raw := _resident_control_badge(_selected_vid)
-	var ctl_fs := _fit_font_px(ctl_raw, 64.0, 12.0)
+	var ctl_fs := 12
 	var ctl_badge := M.fit_text_px(ctl_raw, 64.0, ctl_fs)
-	M.draw_text(self, f, Vector2(rx, M.text_baseline_y(ry, 18.0, 12)), M.fit_text_px(disp_name, rw - 68.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
+	var ctl_px := M.measure_text_px(ctl_badge, ctl_fs)
+	M.draw_text(self, f, Vector2(rx, M.text_baseline_y(ry, 18.0, 12)), M.fit_text_px(disp_name, rw - ctl_px - 8.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
 	M.draw_text(self, f, Vector2(rx, M.text_baseline_y(ry + 20.0, 14.0, 12)), _resident_role_label(_selected_vid), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
-	var ctl_badge_x := rx + rw - M.measure_text_px(ctl_badge, ctl_fs)
+	var ctl_badge_x := rx + rw - ctl_px
 	M.draw_text(self, f, Vector2(ctl_badge_x, M.text_baseline_y(ry, 18.0, ctl_fs)), ctl_badge, HORIZONTAL_ALIGNMENT_LEFT, -1, ctl_fs, M.COL_ACCENT_TEXT)
 
 	var y_loc := ry + (40.0 if is_desk else 36.0)

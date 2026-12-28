@@ -373,17 +373,29 @@ func pickup_at(
 	return {"ok": true, "item_id": item_id, "qty": qty, "removed_pid": pid}
 
 
-func eat_from_pocket(slot_idx: int, hungry := false) -> Dictionary:
-	if pockets == null or stamina == null or db == null:
+func eat_from_pocket(
+	slot_idx: int,
+	hungry := false,
+	actor_pockets: IslePocketsScript = null,
+	actor_stamina: IsleStaminaScript = null,
+	actor_cid: String = "clover"
+) -> Dictionary:
+	var pk := actor_pockets if actor_pockets != null else pockets
+	var st := actor_stamina if actor_stamina != null else stamina
+	var key := actor_cid.strip_edges().to_lower()
+	if key.is_empty():
+		key = "clover"
+	var miles: IsleNookMilesScript = nook_miles if key == "clover" else null
+	if pk == null or st == null or db == null:
 		return {"ok": false, "reason": "not_ready"}
-	var sd := pockets.get_slot(slot_idx)
+	var sd := pk.get_slot(slot_idx)
 	if sd.is_empty():
 		return {"ok": false, "reason": "empty_slot"}
 	var iid := String(sd.get("id", ""))
 	var pts := db.get_edible_stamina(iid)
 	if pts <= 0:
 		return {"ok": false, "reason": "not_edible"}
-	if not hungry and stamina.current >= IsleStaminaScript.MAX_STAMINA:
+	if not hungry and st.current >= IsleStaminaScript.MAX_STAMINA:
 		return {"ok": false, "reason": "stamina_full"}
 
 	# M7 Takeout Coffee 3-sip mechanic: decrements meta.sips_left (3 -> 2 -> 1 -> remove cup)
@@ -392,28 +404,28 @@ func eat_from_pocket(slot_idx: int, hungry := false) -> Dictionary:
 	if max_sips > 1:
 		var md: Dictionary = (sd.get("meta", {}) as Dictionary).duplicate(true) if (sd.get("meta") is Dictionary) else {}
 		var left := clampi(int(md.get("sips_left", max_sips)), 1, max_sips)
-		var gained_sip := stamina.eat(pts)
+		var gained_sip := st.eat(pts)
 		if left > 1:
 			md["sips_left"] = left - 1
 			sd["meta"] = md
-			pockets.edit_slots()[slot_idx] = sd
-			if nook_miles != null:
-				nook_miles.record_stat("coffee_sipped", 1)
-			return {"ok": true, "item_id": iid, "gained": gained_sip, "stamina": stamina.current, "sips_left": left - 1}
-		var rm_c := pockets.remove_slot(slot_idx, 1)
+			pk.edit_slots()[slot_idx] = sd
+			if miles != null:
+				miles.record_stat("coffee_sipped", 1)
+			return {"ok": true, "item_id": iid, "gained": gained_sip, "stamina": st.current, "sips_left": left - 1}
+		var rm_c := pk.remove_slot(slot_idx, 1)
 		if not bool(rm_c.get("ok", false)):
 			return rm_c
-		if nook_miles != null:
-			nook_miles.record_stat("coffee_sipped", 1)
-		return {"ok": true, "item_id": iid, "gained": gained_sip, "stamina": stamina.current, "sips_left": 0}
+		if miles != null:
+			miles.record_stat("coffee_sipped", 1)
+		return {"ok": true, "item_id": iid, "gained": gained_sip, "stamina": st.current, "sips_left": 0}
 
-	var rm := pockets.remove_slot(slot_idx, 1)
+	var rm := pk.remove_slot(slot_idx, 1)
 	if not bool(rm.get("ok", false)):
 		return rm
-	var gained := stamina.eat(pts)
-	if nook_miles != null:
-		nook_miles.record_stat("fruit_eaten", 1)
-	return {"ok": true, "item_id": iid, "gained": gained, "stamina": stamina.current}
+	var gained := st.eat(pts)
+	if miles != null:
+		miles.record_stat("fruit_eaten", 1)
+	return {"ok": true, "item_id": iid, "gained": gained, "stamina": st.current}
 
 
 func drop_from_pocket(slot_idx: int, player_cell: Vector2i, facing_dir: Vector2i, actor_pockets: IslePocketsScript = null) -> Dictionary:

@@ -167,11 +167,16 @@ func _on_resized() -> void:
 		queue_redraw()
 
 
-func setup(p_gateway: Variant = null, p_villagers: Variant = null, p_db: Variant = null, p_onboarding: Variant = null, p_companion: Variant = null) -> void:
+var kernel: Variant = null
+
+
+func setup(p_gateway: Variant = null, p_villagers: Variant = null, p_db: Variant = null, p_onboarding: Variant = null, p_companion: Variant = null, p_kernel: Variant = null) -> void:
 	resident_gateway = p_gateway
 	villagers = p_villagers
 	db = p_db
 	onboarding = p_onboarding
+	if p_kernel != null:
+		kernel = p_kernel
 	if p_companion != null:
 		set_maibot_companion(p_companion)
 	if is_open:
@@ -593,16 +598,27 @@ func _set_reduced_motion(enabled: bool) -> void:
 
 func _resident_ids() -> Array[String]:
 	var out: Array[String] = []
-	if villagers != null:
-		if bool(villagers.get("manager_only")):
+	if villagers != null and bool(villagers.get("manager_only")):
+		if kernel != null and is_instance_valid(kernel) and kernel.has_method("list_resident_ids"):
+			for k_v in kernel.call("list_resident_ids"):
+				var ks := String(k_v).strip_edges().to_lower()
+				if not ks.is_empty() and not out.has(ks):
+					out.append(ks)
+		elif villagers.get("_residents_store") != null and villagers.get("_residents_store").has_method("list_resident_ids"):
+			for k_v in villagers.get("_residents_store").call("list_resident_ids"):
+				var ks := String(k_v).strip_edges().to_lower()
+				if not ks.is_empty() and not out.has(ks):
+					out.append(ks)
+		if out.is_empty():
 			out = ["clover", "starter_uchi"]
-			var ros_m: Variant = villagers.get("roster")
-			if ros_m is Dictionary:
-				for k in (ros_m as Dictionary).keys():
-					var ks := String(k)
-					if not ks.is_empty() and not out.has(ks):
-						out.append(ks)
-			return out
+		var ros_m: Variant = villagers.get("roster")
+		if ros_m is Dictionary:
+			for k in (ros_m as Dictionary).keys():
+				var ks := String(k)
+				if not ks.is_empty() and not out.has(ks):
+					out.append(ks)
+		return out
+	if villagers != null:
 		var ros: Variant = villagers.get("roster")
 		if ros is Dictionary:
 			for k in (ros as Dictionary).keys():
@@ -624,9 +640,19 @@ func _selected_resident_id() -> String:
 
 
 func _resident_display_name(rid: String) -> String:
+	if kernel != null and is_instance_valid(kernel) and kernel.has_method("get_resident_display_name"):
+		var knm := String(kernel.call("get_resident_display_name", rid)).strip_edges()
+		if not knm.is_empty():
+			return knm
 	if rid == "clover":
 		var pn := String(onboarding.player_name).strip_edges() if onboarding != null else ""
 		return pn if not pn.is_empty() else "主角"
+	if villagers != null and villagers.get("_residents_store") != null:
+		var st: Variant = villagers.get("_residents_store").call("get_resident", rid)
+		if st != null and String(st.get("role")) == "resident":
+			var rnm := String(st.get("display_name")).strip_edges()
+			if not rnm.is_empty():
+				return rnm
 	if db != null and db.has_method("get_npc_name"):
 		var nm := String(db.call("get_npc_name", rid))
 		if not nm.is_empty():
@@ -862,8 +888,12 @@ func _cycle_maibot_bot(step: int) -> void:
 func _toggle_maibot_bind_resident() -> void:
 	if maibot_companion == null:
 		return
-	var cur_r := String(maibot_companion.get("bound_resident_id"))
-	var next_r := "starter_uchi" if cur_r == "clover" else "clover"
+	var ids := _resident_ids()
+	if ids.is_empty():
+		return
+	var cur_r := String(maibot_companion.get("bound_resident_id")).strip_edges().to_lower()
+	var cur_i := ids.find(cur_r)
+	var next_r := ids[posmod(cur_i + 1, ids.size())]
 	maibot_companion.call("set_bound_resident", next_r)
 	if _host_edit != null:
 		_host_edit.text = String(maibot_companion.get("host_address"))

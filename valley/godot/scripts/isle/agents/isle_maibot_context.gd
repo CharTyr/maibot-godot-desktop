@@ -119,14 +119,15 @@ static func _describe_location(k: Node, cid: String) -> String:
 			if g == 2: # BEACH
 				return "%s·水岸沙滩" % island_nm
 		return "%s·户外" % island_nm
-	# Partner starter_uchi
+	# Non-hero resident (Partner manager or created resident)
 	var tour_p: Variant = k.get("mystery_tour")
 	if tour_p != null and bool(tour_p.get("is_active")):
 		return "素材离岛"
+	var is_mgr_loc: bool = bool(k.call("is_shop_manager", cid)) if k.has_method("is_shop_manager") else (cid == "starter_uchi")
 	var aut: Variant = k.get("autonomy")
-	if aut != null and aut.has_method("is_partner_visiting_home") and bool(aut.call("is_partner_visiting_home", cid)):
+	if is_mgr_loc and aut != null and aut.has_method("is_partner_visiting_home") and bool(aut.call("is_partner_visiting_home", cid)):
 		return "%s·家中（主屋）" % island_nm
-	if aut != null and aut.has_method("is_partner_in_cabin") and bool(aut.call("is_partner_in_cabin", cid)):
+	if is_mgr_loc and aut != null and aut.has_method("is_partner_in_cabin") and bool(aut.call("is_partner_in_cabin", cid)):
 		var pr := String(aut.call("get_partner_cabin_room", cid)) if aut.has_method("get_partner_cabin_room") else "main"
 		return "%s·搭档小屋（%s）" % [island_nm, String(IsleCabinScript.TITLES.get(pr, "前厅"))]
 	return "%s·户外" % island_nm
@@ -174,7 +175,8 @@ static func _describe_activity(k: Node, cid: String) -> String:
 		var lbl := String(aut.call("get_activity_label", cid, false)).strip_edges()
 		if not lbl.is_empty():
 			return lbl.replace("海岛", "家园")
-	return "在搭档小屋照看店面"
+	var is_mgr_act: bool = bool(k.call("is_shop_manager", cid)) if k.has_method("is_shop_manager") else (cid == "starter_uchi")
+	return "在搭档小屋照看店面" if is_mgr_act else "悠闲漫步中"
 
 
 static func _collect_pocket_highlights(k: Node, cid: String, max_items: int = 5) -> Array[String]:
@@ -245,7 +247,11 @@ static func build_snapshot(k: Node, resident_id: String = "clover") -> Dictionar
 	var act_zh := _describe_activity(k, cid)
 
 	var resident_name := "麦麦"
-	if cid == "clover":
+	if k.has_method("get_resident_display_name"):
+		resident_name = String(k.call("get_resident_display_name", cid)).strip_edges()
+		if resident_name.is_empty():
+			resident_name = "麦麦" if cid == "clover" else cid
+	elif cid == "clover":
 		var pn := String(onb.get("player_name")).strip_edges() if onb != null else ""
 		resident_name = pn if not pn.is_empty() else "麦麦"
 	elif db != null and db.has_method("get_npc_name"):
@@ -283,7 +289,7 @@ static func build_snapshot(k: Node, resident_id: String = "clover") -> Dictionar
 
 	var pocket_hl := _collect_pocket_highlights(k, cid, 5)
 	var partner_nm := String(db.call("get_npc_name", "starter_uchi")) if (db != null and db.has_method("get_npc_name")) else "搭档"
-	var can_talk_partner := bool(IsleAgentLivingScript.can_talk(k)) if (vil != null and bool(vil.get("manager_only"))) else false
+	var can_talk_partner := bool(IsleAgentLivingScript.can_talk(k, cid)) if (vil != null and bool(vil.get("manager_only"))) else false
 	var bells_n := int(wl.get("pocket_bells")) if (cid == "clover" and wl != null) else 0
 	var miles_n := int(wl.get("miles")) if (cid == "clover" and wl != null) else 0
 

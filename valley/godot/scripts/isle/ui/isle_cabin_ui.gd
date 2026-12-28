@@ -162,15 +162,23 @@ static func actions(room: String, item: Dictionary, name: String, stand: Vector3
 		"icon": "shirt" if room == "clothes" else "shop", "stand_pos": stand, "face_pos": face}]
 
 
-static func _try_on(k: Node, id: String, dye: int = 0) -> Dictionary:
+static func _try_on(k: Node, id: String, dye: int = 0, cid: String = "clover") -> Dictionary:
+	var key := cid.strip_edges().to_lower()
+	if key.is_empty():
+		key = "clover"
+	var src_cl: Variant = k.call("get_resident_closet", key) if k.has_method("get_resident_closet") else k.closet
+	var base_rec: Dictionary = k._get_player_base_recipe() if key == "clover" else (k.call("get_resident_recipe", key) as Dictionary if k.has_method("get_resident_recipe") else {})
+	if base_rec.is_empty():
+		base_rec = k._get_player_base_recipe()
 	var preview := Closet.new()
-	preview.owned = k.closet.owned.duplicate(true)
-	preview.equipped = k.closet.equipped.duplicate()
-	preview.equipped_variant = k.closet.equipped_variant.duplicate()
-	preview.worn_design = k.closet.worn_design.duplicate()
+	if src_cl != null:
+		preview.owned = src_cl.owned.duplicate(true)
+		preview.equipped = src_cl.equipped.duplicate()
+		preview.equipped_variant = src_cl.equipped_variant.duplicate()
+		preview.worn_design = src_cl.worn_design.duplicate()
 	preview.grant_garment(id, dye)
 	preview.equip_garment_smart(Closet.slot_for_garment(id), id, dye)
-	return preview.apply_to_recipe(k._get_player_base_recipe(), k.designs)
+	return preview.apply_to_recipe(base_rec, k.designs)
 
 
 static func _quote(k: Node, act: Dictionary) -> Dictionary:

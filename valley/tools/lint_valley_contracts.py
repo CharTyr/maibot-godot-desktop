@@ -1418,7 +1418,7 @@ def check_m4_catalog_capability_rpc_sdk_parity(valley_root: Path) -> List[str]:
             unknown_mcp = sorted(mcp_verbs - server_verbs)
             if unknown_mcp:
                 errors.append(f"M4b resident_verb_parity: mai_valley_mcp.py exposes unknown server verbs {unknown_mcp}")
-            mcp_legacy_only = {"donate_project"}
+            mcp_legacy_only = {"donate_project", "fish"}
             missing_mcp = sorted((isle_verbs - mcp_legacy_only) - mcp_verbs)
             if missing_mcp:
                 errors.append(f"M4b resident_verb_parity: mai_valley_mcp.py missing live ISLE_VERBS {missing_mcp}")

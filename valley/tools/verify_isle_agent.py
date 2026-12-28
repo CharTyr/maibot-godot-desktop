@@ -51,7 +51,8 @@ def mcp(root, fixture, cid="clover", token_for=None):
             return
         assert select.select([process.stdout], [], [], 70)[0], "stdio timeout"
         line = process.stdout.readline()
-        assert not any(fixture[role] in line for role in ("clover", "starter_uchi"))
+        secret_tokens = [fixture[k] for k in ("clover", "starter_uchi", "res_token") if fixture.get(k)]
+        assert not any(tok in line for tok in secret_tokens)
         reply = json.loads(line)
         assert reply["id"] == seq and "result" in reply, reply
         return reply["result"]
@@ -73,10 +74,10 @@ def mcp(root, fixture, cid="clover", token_for=None):
         assert rpc("initialize", {"protocolVersion": "2025-11-25"})["capabilities"] == {"tools": {}}
         rpc("notifications/initialized", {}, True)
         tools = {tool["name"] for tool in rpc("tools/list", {})["tools"]}
-        ## R2-U.2: `wait_action` is exposed for BOTH residents (the Partner tracks its unified
+        ## R2-U.2: `wait_action` is exposed for ALL residents (non-hero tracks its unified
         ## mover walk execution / terminal outcome); `try_on` stays hero-only.
         assert "wait_action" in tools
-        assert ("try_on" in tools) == (cid != "starter_uchi")
+        assert ("try_on" in tools) == (cid == "clover")
         yield call
     finally:
         process.stdin.close()
@@ -503,6 +504,209 @@ def exercise(root, fixture, rendered, captures):
     exercise_both(root, fixture)
 
 
+def exercise_three_resident_tcp_persistence(godot, rendered):
+    """Phase 3A real multi-process TCP E2E:
+    1) Boot persistent temp slot -> create 3rd resident -> parallel OS TCP/MCP sessions for B & C
+       (parallel walks, identical request_id isolation, spoofed char_id rejection, wrong_role,
+       disconnecting B leaves C uninterrupted).
+    2) Full Godot shutdown -> reboot same temp slot -> C reconnects with its EXACT original token!"""
+    with tempfile.TemporaryDirectory(prefix="mv-p3-tcp-") as folder:
+        root = Path(folder)
+        with ZipFile(build(root / "agent.zip")) as archive:
+            archive.extractall(root)
+        sys.path.insert(0, str(root / "MaiValley-Agent"))
+        from mai_valley_resident_sdk import MaiValleyResidentClient
+
+        slot_name = "p3_tcp_persist"
+        display = ["--max-fps", "45"] if rendered else ["--headless"]
+
+        def launch_persist(ready_name):
+            ready_p = root / ready_name
+            log_p = root / (ready_name + ".log")
+            port = _free_port()
+            env = _isolated_godot_env(
+                root,
+                {
+                    "MV_TEST_READY": str(ready_p),
+                    "MV_TEST_PORT": str(port),
+                    "MV_TEST_PERSIST_SLOT": slot_name,
+                },
+            )
+            log_f = log_p.open("w+", encoding="utf-8", errors="replace")
+            proc = subprocess.Popen(
+                [
+                    godot, *display, "--audio-driver", "Dummy",
+                    "--path", str(GODOT_DIR), "-s", "tools/isle_agent_live.gd", "--",
+                    f"--isle-slot={slot_name}", f"--resident-port={port}",
+                    "--isle-seed=20260404", "--isle-sim-utc=1781488800",
+                ],
+                env=env, stdout=log_f, stderr=subprocess.STDOUT,
+            )
+            deadline = time.monotonic() + 240
+            while not ready_p.exists() and time.monotonic() < deadline:
+                cur_log = log_p.read_text(encoding="utf-8", errors="replace") if log_p.is_file() else ""
+                if proc.poll() is not None or any(m in cur_log for m in GODOT_ERROR_MARKERS):
+                    log_f.close()
+                    raise RuntimeError(f"Phase 3A persist boot failed (rc={proc.poll()}):\n{cur_log[-4000:]}")
+                time.sleep(0.25)
+            fx = _wait_ready_json(ready_p, 2, proc=proc, log_path=log_p)
+            return proc, ready_p, log_f, fx
+
+        def stop_persist(proc, ready_p, log_f, primary_exc):
+            ready_p.with_suffix(".json.stop").touch()
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=4)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait()
+            log_f.flush()
+            log_f.seek(0)
+            out = log_f.read()
+            log_f.close()
+            err_hits = [m for m in GODOT_ERROR_MARKERS if m in out]
+            if err_hits or proc.returncode != 0:
+                print(out[-4000:])
+                if primary_exc is None:
+                    raise RuntimeError(f"Phase 3A persist fixture failed (rc={proc.returncode}, errors={err_hits})")
+
+        # --- Boot #1: create 3rd resident + parallel TCP/MCP sessions ---
+        proc1, ready1, log1, fx1 = launch_persist("ready1.json")
+        primary_exc1 = None
+        cid3 = fx1["res_id"]
+        orig_res_token = fx1["res_token"]
+        persisted_c_bells = None
+        persisted_c_bought_id = None
+        try:
+            assert not fx1["reopened"] and cid3.startswith("res_") and cid3 in fx1["residents"], fx1
+            (root / "clover").write_text(fx1["clover"], encoding="utf-8")
+            (root / "starter_uchi").write_text(fx1["starter_uchi"], encoding="utf-8")
+            (root / cid3).write_text(orig_res_token, encoding="utf-8")
+
+            # Parallel real OS TCP clients for Partner B and Resident C!
+            cli_b = MaiValleyResidentClient(host="127.0.0.1", port=int(fx1["port"]))
+            cli_c = MaiValleyResidentClient(host="127.0.0.1", port=int(fx1["port"]))
+            try:
+                assert cli_b.authenticate(fx1["starter_uchi"], char_id="starter_uchi").get("ok")
+                assert cli_c.authenticate(orig_res_token, char_id=cid3).get("ok")
+                obs_b = cli_b.observe()
+                obs_c_raw = cli_c.observe()
+                assert obs_b.get("ok") and obs_c_raw.get("ok"), (obs_b, obs_c_raw)
+                isle_c = obs_c_raw["isle"]
+                assert isle_c["name"] == "小满三号" and isle_c["role"] == "resident" and isle_c["home_id"] == "home_clover", isle_c
+                for priv in ("home", "wardrobe", "shop", "in_cabin", "upstairs"):
+                    assert priv not in isle_c, (priv, isle_c)
+
+                # Role guard over raw TCP gateway (wrong_role)
+                bad_role = cli_c.action_submit("order_display", {"item_id": "furn_wooden_chair"}, request_id="p3_tcp_bad_role")
+                assert not bad_role.get("ok") and bad_role.get("reason") == "wrong_role", bad_role
+
+                # Parallel TCP walks to ground items near Cabin porch
+                b_pick = fx1["b_pick"]
+                c_pick = fx1["c_pick"]
+                wb = cli_b.action_submit("walk", {"cx": int(b_pick[0]), "cz": int(b_pick[1])}, request_id="p3_tcp_walk_b")
+                wc = cli_c.action_submit("walk", {"cx": int(c_pick[0]), "cz": int(c_pick[1])}, request_id="p3_tcp_walk_c")
+                assert wb.get("ok") and wc.get("ok"), (wb, wc)
+                deadline_w = time.monotonic() + 55
+                while time.monotonic() < deadline_w:
+                    ob_now = cli_b.observe()["isle"]
+                    oc_now = cli_c.observe()["isle"]
+                    if not ob_now.get("moving") and not oc_now.get("moving"):
+                        break
+                    time.sleep(0.15)
+                assert not cli_b.observe()["isle"].get("moving") and not cli_c.observe()["isle"].get("moving")
+
+                # Parallel pickup with IDENTICAL request_id -> zero collision + idempotent replay!
+                pk_b = cli_b.action_submit("pickup", {"cx": int(b_pick[0]), "cz": int(b_pick[1])}, request_id="p3_shared_pick")
+                pk_c = cli_c.action_submit("pickup", {"cx": int(c_pick[0]), "cz": int(c_pick[1])}, request_id="p3_shared_pick")
+                assert pk_b.get("ok") and pk_c.get("ok") and not pk_c.get("replayed"), (pk_b, pk_c)
+                pk_c_rep = cli_c.action_submit("pickup", {"cx": int(c_pick[0]), "cz": int(c_pick[1])}, request_id="p3_shared_pick")
+                assert pk_c_rep.get("ok") and pk_c_rep.get("replayed"), pk_c_rep
+
+                # Parallel sell_pocket with IDENTICAL request_id!
+                inv_b = cli_b.observe()["isle"]["inventory"]
+                inv_c = cli_c.observe()["isle"]["inventory"]
+                slot_b = next(i for i, s in enumerate(inv_b) if isinstance(s, dict) and s.get("id") == "shell_conch")
+                slot_c = next(i for i, s in enumerate(inv_c) if isinstance(s, dict) and s.get("id") == "shell_coral")
+                sb = cli_b.action_submit("sell_pocket", {"slot": slot_b, "item": inv_b[slot_b]}, request_id="p3_shared_sell")
+                sc = cli_c.action_submit("sell_pocket", {"slot": slot_c, "item": inv_c[slot_c]}, request_id="p3_shared_sell")
+                assert sb.get("ok") and sc.get("ok") and not sc.get("replayed"), (sb, sc)
+                sc_rep = cli_c.action_submit("sell_pocket", {"slot": slot_c, "item": inv_c[slot_c]}, request_id="p3_shared_sell")
+                assert sc_rep.get("ok") and sc_rep.get("replayed"), sc_rep
+
+                # Parallel buy_display with IDENTICAL request_id!
+                offers = fx1["shop_offers"]
+                assert len(offers) >= 2, offers
+                bb = cli_b.action_submit("buy_display", {"item_id": offers[0]["item_id"], "stock_id": offers[0]["stock_id"]}, request_id="p3_shared_buy")
+                bc = cli_c.action_submit("buy_display", {"item_id": offers[1]["item_id"], "stock_id": offers[1]["stock_id"]}, request_id="p3_shared_buy")
+                assert bb.get("ok") and bc.get("ok") and not bc.get("replayed"), (bb, bc)
+                persisted_c_bought_id = offers[1]["item_id"]
+
+                # Disconnect B's TCP socket cleanly -> C stays completely uninterrupted!
+                cli_b.release(reason="p3_b_disconnect")
+                cli_b.close()
+                cli_b = None
+                doc_c_rev = int(cli_c.observe()["isle"]["document"]["revision"])
+                ed_c = cli_c.action_submit("edit_document", {"text": "三号跨进程持久手帐", "revision": doc_c_rev}, request_id="p3_c_after_b_drop")
+                assert ed_c.get("ok"), ed_c
+                obs_c_end = cli_c.observe()["isle"]
+                persisted_c_bells = int(obs_c_end["wallet"]["pocket_bells"])
+                cli_c.release(reason="p3_c_handoff_to_mcp")
+                cli_c.close()
+                cli_c = None
+
+                # Also exercise real MCP stdio server for created resident C (walk + wait_action + observe)
+                with mcp(root, fx1, cid3, cid3) as res_c:
+                    obs_mcp = res_c("observe")
+                    assert obs_mcp["ok"] and obs_mcp["name"] == "小满三号" and int(obs_mcp["wallet"]["pocket_bells"]) == persisted_c_bells, obs_mcp
+                    plaza_c = obs_mcp["map"]["landmarks"]["plaza"]
+                    w_mcp = res_c("act", verb="walk", args={"cx": int(plaza_c[0]), "cz": int(plaza_c[1])}, request_id="p3_mcp_walk_c")
+                    assert w_mcp["ok"], w_mcp
+                    if w_mcp.get("state") == "running":
+                        done_c = res_c("wait_action", seconds=55, execution_id=int(w_mcp["execution_id"]))
+                        assert done_c["ok"] and done_c["walk_state"] == "done", done_c
+                print("PASS Phase 3A multi-process 3-resident parallel TCP/MCP move/pickup/sell/buy + disconnect isolation", flush=True)
+            finally:
+                if cli_b is not None:
+                    cli_b.close()
+                if cli_c is not None:
+                    cli_c.close()
+        except BaseException as exc:
+            primary_exc1 = exc
+            raise
+        finally:
+            stop_persist(proc1, ready1, log1, primary_exc1)
+
+        # --- Boot #2: Full restart from disk -> C reconnects with EXACT SAME ORIGINAL TOKEN! ---
+        proc2, ready2, log2, fx2 = launch_persist("ready2.json")
+        primary_exc2 = None
+        try:
+            assert fx2["reopened"] and cid3 in fx2["residents"], fx2
+            fx2_with_secret = dict(fx2, res_token=orig_res_token)
+            with mcp(root, fx2_with_secret, cid3, cid3) as res_c_re:
+                obs_re = res_c_re("observe")
+                assert obs_re["ok"] and obs_re["name"] == "小满三号" and obs_re["home_id"] == "home_clover", obs_re
+                assert int(obs_re["wallet"]["pocket_bells"]) == persisted_c_bells, (obs_re["wallet"], persisted_c_bells)
+                assert any(isinstance(s, dict) and s.get("id") == persisted_c_bought_id for s in obs_re["inventory"]), (persisted_c_bought_id, obs_re["inventory"])
+                assert obs_re["document"]["text"] == "三号跨进程持久手帐", obs_re["document"]
+                res_c_re("release")
+            spoof_cli = MaiValleyResidentClient(host="127.0.0.1", port=int(fx2["port"]))
+            try:
+                bad_auth = spoof_cli.authenticate(orig_res_token, char_id="clover")
+                assert not bad_auth.get("ok") and bad_auth.get("reason") == "identity_mismatch", bad_auth
+            finally:
+                spoof_cli.close()
+            print("PASS Phase 3A save/close/reopen + original token TCP reconnect for %s (bells=%d)" % (cid3, persisted_c_bells), flush=True)
+        except BaseException as exc:
+            primary_exc2 = exc
+            raise
+        finally:
+            stop_persist(proc2, ready2, log2, primary_exc2)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--rendered", action="store_true", help="Launch the full game with a real graphics device")
@@ -565,6 +769,7 @@ def main():
                         raise RuntimeError(
                             f"Godot fixture failed (rc={proc.returncode}, error_markers={err_hits})"
                         )
+    exercise_three_resident_tcp_persistence(godot, args.rendered)
 
 
 if __name__ == "__main__":

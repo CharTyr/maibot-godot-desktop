@@ -228,7 +228,8 @@ static func _resident_here_cell(k: Node, cid: String) -> Vector2i:
 	var on_tour := k.get("mystery_tour") != null and bool(k.mystery_tour.is_active)
 	var tm: Variant = _resident_map(k, key)
 	var nav: Variant = _resident_nav(k, key)
-	if (not on_tour) and aut != null:
+	var is_manager: bool = bool(k.call("is_shop_manager", key)) if k.has_method("is_shop_manager") else (key == "starter_uchi")
+	if is_manager and (not on_tour) and aut != null:
 		if aut.has_method("is_partner_in_cabin") and bool(aut.call("is_partner_in_cabin", key)) and aut.has_method("resolve_cabin_porch_cell") and tm != null:
 			var porch: Vector2i = aut.call("resolve_cabin_porch_cell", k.get("villagers"), tm, nav, key)
 			if porch.x >= 0:

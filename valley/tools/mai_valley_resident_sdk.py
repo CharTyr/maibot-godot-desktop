@@ -164,7 +164,7 @@ class MaiValleyResidentClient:
             "ops": ["show", "invite", "respond", "frame_photo"],
             "required": ["op"],
             "fields": ["op", "ref_uid", "accept", "note", "wall_mount"],
-            "role_by_op": {"frame_photo": "hero"},
+            "role_by_op": {"frame_photo": "hero", "respond": "manager"},
         },
         "sketch_studio": {
             "role": "shared",
@@ -182,7 +182,7 @@ class MaiValleyResidentClient:
                 "set_cabin_theme": "manager",
                 "advise_renovation": "manager",
                 "propose_room_layout": "hero",
-                "propose_yard_layout": "shared",
+                "propose_yard_layout": "hero_or_manager",
                 "curate_exhibit": "shared",
                 "admire_exhibit": "shared",
             },
@@ -813,6 +813,95 @@ class MaiValleyResidentClient:
             "pickup", args, request_id=request_id, epoch=epoch, lease_id=lease_id
         )
 
+    def chop_tree(
+        self,
+        *,
+        pid: str = "",
+        cx: Optional[int] = None,
+        cz: Optional[int] = None,
+        request_id: Optional[str] = None,
+        epoch: Optional[int] = None,
+        lease_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        args: Dict[str, Any] = {}
+        if pid:
+            args["pid"] = str(pid)
+        if cx is not None:
+            args["cx"] = int(cx)
+        if cz is not None:
+            args["cz"] = int(cz)
+        return self.action_submit(
+            "chop_tree", args, request_id=request_id, epoch=epoch, lease_id=lease_id
+        )
+
+    def hit_rock(
+        self,
+        *,
+        pid: str = "",
+        cx: Optional[int] = None,
+        cz: Optional[int] = None,
+        request_id: Optional[str] = None,
+        epoch: Optional[int] = None,
+        lease_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        args: Dict[str, Any] = {}
+        if pid:
+            args["pid"] = str(pid)
+        if cx is not None:
+            args["cx"] = int(cx)
+        if cz is not None:
+            args["cz"] = int(cz)
+        return self.action_submit(
+            "hit_rock", args, request_id=request_id, epoch=epoch, lease_id=lease_id
+        )
+
+    def enter_water(
+        self,
+        *,
+        cx: Optional[int] = None,
+        cz: Optional[int] = None,
+        request_id: Optional[str] = None,
+        epoch: Optional[int] = None,
+        lease_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        args: Dict[str, Any] = {}
+        if cx is not None:
+            args["cx"] = int(cx)
+        if cz is not None:
+            args["cz"] = int(cz)
+        return self.action_submit(
+            "enter_water", args, request_id=request_id, epoch=epoch, lease_id=lease_id
+        )
+
+    def exit_water(
+        self,
+        *,
+        cx: Optional[int] = None,
+        cz: Optional[int] = None,
+        request_id: Optional[str] = None,
+        epoch: Optional[int] = None,
+        lease_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        args: Dict[str, Any] = {}
+        if cx is not None:
+            args["cx"] = int(cx)
+        if cz is not None:
+            args["cz"] = int(cz)
+        return self.action_submit(
+            "exit_water", args, request_id=request_id, epoch=epoch, lease_id=lease_id
+        )
+
+    def dive(
+        self,
+        *,
+        request_id: Optional[str] = None,
+        epoch: Optional[int] = None,
+        lease_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        return self.action_submit(
+            "dive", {}, request_id=request_id, epoch=epoch, lease_id=lease_id
+        )
+
     # ---- Events ----
     def events_read(
         self,
@@ -1107,12 +1196,16 @@ class MaiValleyResidentClient:
         self,
         text: str,
         *,
+        target: Optional[str] = None,
         request_id: str,
         epoch: Optional[int] = None,
         lease_id: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """Speak to the other resident in earshot. Observe scene.conversation for answers."""
-        return self.action_submit("talk", {"text": text}, request_id=request_id, epoch=epoch, lease_id=lease_id)
+        """Speak to a resident in earshot (optional explicit `target` cid when 2+ are nearby)."""
+        args: Dict[str, Any] = {"text": text}
+        if target is not None and str(target).strip():
+            args["target"] = str(target).strip().lower()
+        return self.action_submit("talk", args, request_id=request_id, epoch=epoch, lease_id=lease_id)
 
     def wear(
         self,
@@ -1725,8 +1818,37 @@ class MaiValleyResidentClient:
     def donate_project(self, bells: int = 500, *, request_id: str, epoch: Optional[int] = None, lease_id: Optional[str] = None) -> Dict[str, Any]:
         return self.action_submit("donate_project", {"bells": int(bells)}, request_id=request_id, epoch=epoch, lease_id=lease_id, queue_mode="replace")
 
-    def gift_player(self, item_id: str, *, note: str = "", request_id: str, epoch: Optional[int] = None, lease_id: Optional[str] = None) -> Dict[str, Any]:
+    def gift(
+        self,
+        item_id: str,
+        *,
+        target: Optional[str] = None,
+        note: str = "",
+        request_id: str,
+        epoch: Optional[int] = None,
+        lease_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Symmetric N-resident gifting verb (transfers from own unlocked pockets to `target`)."""
         args: Dict[str, Any] = {"item_id": str(item_id)}
+        if target is not None and str(target).strip():
+            args["target"] = str(target).strip().lower()
+        if note:
+            args["note"] = str(note)
+        return self.action_submit("gift", args, request_id=request_id, epoch=epoch, lease_id=lease_id, queue_mode="replace")
+
+    def gift_player(
+        self,
+        item_id: str,
+        *,
+        target: Optional[str] = None,
+        note: str = "",
+        request_id: str,
+        epoch: Optional[int] = None,
+        lease_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        args: Dict[str, Any] = {"item_id": str(item_id)}
+        if target is not None and str(target).strip():
+            args["target"] = str(target).strip().lower()
         if note:
             args["note"] = str(note)
         return self.action_submit("gift_player", args, request_id=request_id, epoch=epoch, lease_id=lease_id, queue_mode="replace")

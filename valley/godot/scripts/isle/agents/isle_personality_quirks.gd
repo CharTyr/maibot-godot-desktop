@@ -67,13 +67,20 @@ static func resolve_temperament(villagers: Variant, cid: String) -> String:
 	var raw_text := ""
 	var preset := ""
 	if villagers != null:
-		if villagers.has_method("document") and clean_id in ["clover", "starter_uchi"]:
+		var rs_q: Variant = villagers.get("_residents_store")
+		var is_res_q: bool = clean_id in ["clover", "starter_uchi"] or (rs_q != null and rs_q.has_method("has_resident") and bool(rs_q.call("has_resident", clean_id)))
+		if villagers.has_method("document") and is_res_q:
 			var doc_v: Variant = villagers.call("document", clean_id)
 			if doc_v is Dictionary:
 				raw_text = String((doc_v as Dictionary).get("text", ""))
-		var p_v: Variant = villagers.get("partner_preset")
-		if p_v is String:
-			preset = String(p_v).strip_edges().to_lower()
+		if rs_q != null and rs_q.has_method("get_resident"):
+			var st_q: Variant = rs_q.call("get_resident", clean_id)
+			if st_q != null and String(st_q.get("role")) == "resident":
+				preset = String(st_q.get("preset")).strip_edges().to_lower()
+		if preset.is_empty():
+			var p_v: Variant = villagers.get("partner_preset")
+			if p_v is String:
+				preset = String(p_v).strip_edges().to_lower()
 
 	# Scope strictly to "## 性格与喜好" so "## 近况" / "## 关系与打算" never pollute temperament.
 	var body := _extract_personality_section(raw_text)

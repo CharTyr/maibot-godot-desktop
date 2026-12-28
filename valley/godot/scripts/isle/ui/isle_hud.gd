@@ -210,14 +210,21 @@ func _sync_recenter_btn_state() -> void:
 
 
 func _camera_follow_hover_label() -> String:
-	## The label can NEVER disagree with view_cid: hero / partner only when that resident is the
-	## viewed one AND the camera actually follows them.
+	## The label can NEVER disagree with view_cid: hero / partner / resident only when that resident
+	## is the viewed one AND the camera actually follows them.
 	if not camera_following:
 		return "定位并跟随"
 	if view_resident_cid == "clover":
 		return "跟随主角中"
 	if view_resident_cid == "starter_uchi":
 		return "跟随搭档中"
+	if not view_resident_cid.is_empty():
+		var disp := view_resident_cid
+		if villagers != null and villagers.get("_residents_store") != null:
+			var st: Variant = villagers.get("_residents_store").call("get_resident", view_resident_cid)
+			if st != null and not String(st.get("display_name")).strip_edges().is_empty():
+				disp = String(st.get("display_name")).strip_edges()
+		return "跟随%s中" % disp
 	return "定位并跟随"
 
 

@@ -46,6 +46,7 @@ const ISLE_VERBS: PackedStringArray = [
 	"claim_mail",
 	"buy_display",
 	"sell_pocket",
+	"pickup",
 	"order_display",
 	"arrange_display",
 	"tend",
@@ -880,6 +881,10 @@ func _commit_req_id_for(cid: String, ctx: Dictionary) -> String:
 
 
 func _record_receipt(cid_l: String, req_epoch: int, req_id: String, method: String, fingerprint: String, result: Dictionary) -> void:
+	# Never poison gateway receipts with a rolled-back save failure: retrying the same
+	# request_id after the disk fault clears MUST execute cleanly!
+	if String(result.get("status", "")) == "rolled_back" or bool(result.get("rolled_back", false)):
+		return
 	# Opus §1.5: strip heavy `preview` payload before storing in persisted gateway receipts without deep-cloning it!
 	var compact := result.duplicate(false)
 	if compact.has("preview"):
@@ -1266,6 +1271,15 @@ func _handle_observe(bound_cid: String) -> Dictionary:
 			isle_obs["visiting_home"] = in_home_visit
 			isle_obs["shop"] = vil.cabin.manager_view()
 			isle_obs.shop["names"] = isle_obs.names
+			var p_wl: Variant = isle_kernel.call("get_resident_wallet", cid) if isle_kernel.has_method("get_resident_wallet") else null
+			if p_wl != null:
+				isle_obs["wallet"] = p_wl.to_dict()
+			var p_bd: Variant = isle_kernel.call("get_resident_body", cid) if isle_kernel.has_method("get_resident_body") else null
+			if p_bd != null:
+				isle_obs["body"] = p_bd.body()
+			var p_pk: Variant = isle_kernel.call("get_resident_pockets", cid) if isle_kernel.has_method("get_resident_pockets") else null
+			if p_pk != null:
+				isle_obs["inventory"] = p_pk.slots.duplicate(true)
 		if cid == "clover":
 			var cell: Vector2i = isle_kernel.get_player_cell()
 			isle_obs["cell"] = [cell.x, cell.y]
@@ -1434,7 +1448,7 @@ func _household_verb(cid: String, verb: String, args: Dictionary) -> Dictionary:
 	if verb == "propose_renovation" and (k.mystery_tour.is_active or (k.harbor_excursion != null and k.harbor_excursion.is_active)):
 		return {"ok": false, "reason": "player_priority_active"}
 	if verb not in ["edit_document", "propose_renovation"]:
-		if verb not in ["talk", "decorate"] and (verb in ["order_display", "arrange_display"]) != (cid == "starter_uchi"):
+		if verb not in ["talk", "decorate", "buy_display", "sell_pocket"] and (verb in ["order_display", "arrange_display"]) != (cid == "starter_uchi"):
 			return {"ok": false, "reason": "wrong_role"}
 		var busy: bool = k.hero_life.busy(k)
 		if verb == "contribute_renovation":
@@ -1463,8 +1477,25 @@ func _household_verb(cid: String, verb: String, args: Dictionary) -> Dictionary:
 				required = k.villagers.cabin.sales_room(args.item_id)
 				if required.is_empty():
 					return {"ok": false, "reason": "unknown_item"}
-			if not k.interior_stage.is_active or k.interior_stage.site_id != k.Cabin.SITE or k.interior_stage.room_id != required:
-				return {"ok": false, "reason": "wrong_shop_room", "required_room": required}
+			if cid == "clover":
+				if not k.interior_stage.is_active or k.interior_stage.site_id != k.Cabin.SITE or k.interior_stage.room_id != required:
+					return {"ok": false, "reason": "wrong_shop_room", "required_room": required}
+			else:
+				if k.villagers.cabin_pending:
+					return {"ok": false, "reason": "cabin_not_placed"}
+				var in_cab_p: bool = k.autonomy != null and k.autonomy.is_partner_in_cabin(cid)
+				if not in_cab_p:
+					var near_cab := false
+					var ros_c: Dictionary = k.villagers.roster
+					if ros_c.has(cid):
+						var hc_v: Variant = (ros_c[cid] as Dictionary).get("house_cell", [-1, -1])
+						if hc_v is Array and (hc_v as Array).size() >= 2 and int((hc_v as Array)[0]) >= 0:
+							var cab_c := Vector2i(int((hc_v as Array)[0]), int((hc_v as Array)[1]))
+							var p_cell_c := Navigation._resident_here_cell(k, cid)
+							if p_cell_c.x >= 0 and absi(p_cell_c.x - (cab_c.x + 1)) <= 4 and absi(p_cell_c.y - (cab_c.y + 2)) <= 4:
+								near_cab = true
+					if not near_cab:
+						return {"ok": false, "reason": "wrong_shop_room", "required_room": required}
 		if verb == "arrange_display" and k.interior_stage.is_active and k.interior_stage.site_id == k.Cabin.SITE:
 			return {"ok": false, "reason": "shop_occupied"}
 		k._guard_clock_before_economic_op()
@@ -1534,9 +1565,12 @@ func _household_verb(cid: String, verb: String, args: Dictionary) -> Dictionary:
 				return out_c
 			"buy_display":
 				if args.get("item_id") is String and args.get("stock_id") is String:
+					var b_pk: Variant = k.call("get_resident_pockets", cid) if k.has_method("get_resident_pockets") else k.pockets
+					var b_wl: Variant = k.call("get_resident_wallet", cid) if k.has_method("get_resident_wallet") else k.wallet
+					var b_cl: Variant = k.call("get_resident_closet", cid) if k.has_method("get_resident_closet") else k.closet
 					if bool(args.get("to_closet", false)):
-						return k.villagers.cabin.buy_wearable_to_closet(k, args.item_id, args.stock_id, int(args.get("dye", 0)), bool(args.get("wear_now", false)))
-					return k.villagers.cabin.buy(k, args.item_id, args.stock_id)
+						return k.villagers.cabin.buy_wearable_to_closet(k, args.item_id, args.stock_id, int(args.get("dye", 0)), bool(args.get("wear_now", false)), false, false, cid, b_cl, b_wl)
+					return k.villagers.cabin.buy(k, args.item_id, args.stock_id, false, false, cid, b_pk, b_wl)
 			"order_display":
 				var qty: Variant = args.get("quantity", 1)
 				if args.get("item_id") is String and _is_int_like(qty) and qty >= 1 and qty <= k.Cabin.BOAT_CAPACITY:
@@ -1553,7 +1587,16 @@ func _household_verb(cid: String, verb: String, args: Dictionary) -> Dictionary:
 					return arranged
 			"sell_pocket":
 				if _is_int_like(args.get("slot")) and args.get("item") is Dictionary:
-					return k.Cabin.sell(k, int(args.slot), args.item, true)
+					var s_qty := 1
+					if args.has("qty") and args["qty"] != null:
+						if not _is_int_like(args["qty"]):
+							return {"ok": false, "reason": "invalid_qty"}
+						s_qty = int(args["qty"])
+						if s_qty <= 0:
+							return {"ok": false, "reason": "invalid_qty"}
+					var s_pk: Variant = k.call("get_resident_pockets", cid) if k.has_method("get_resident_pockets") else k.pockets
+					var s_wl: Variant = k.call("get_resident_wallet", cid) if k.has_method("get_resident_wallet") else k.wallet
+					return k.Cabin.sell(k, int(args.slot), args.item, true, false, s_qty, cid, s_pk, s_wl)
 			"eat_meal":
 				if _is_int_like(args.get("slot")) and args.get("item") is Dictionary:
 					return k.villagers.life.eat(k, int(args.slot), args.item, true)
@@ -1669,7 +1712,7 @@ func _execute_resident_verb(bound_cid: String, verb: String, args: Dictionary) -
 		"preview_renovation", "propose_renovation", "contribute_renovation",
 		"place_partner_cabin", "place_item", "wear_design", "clear_design", "craft_diy",
 		"store_item", "manage_pocket", "claim_mail", "create_ugc_item", "post_letter",
-		"buy_display", "sell_pocket", "order_display", "arrange_display",
+		"buy_display", "sell_pocket", "pickup", "order_display", "arrange_display",
 		"tend", "share_meal", "social_cue", "sketch_studio", "curate_space", "tabletop",
 		"eat_meal", "set_rest", "cast_line",
 	]
@@ -1677,7 +1720,7 @@ func _execute_resident_verb(bound_cid: String, verb: String, args: Dictionary) -
 	var self_guarded_verbs := [
 		"start_activity",
 		"talk", "wear", "decorate", "set_light", "edit_document", "preview_renovation",
-		"propose_renovation", "contribute_renovation", "buy_display", "sell_pocket",
+		"propose_renovation", "contribute_renovation", "buy_display", "sell_pocket", "pickup",
 		"order_display", "arrange_display", "tend", "share_meal", "social_cue",
 		"sketch_studio", "curate_space", "tabletop", "eat_meal", "set_rest", "cast_line",
 		"place_partner_cabin", "wear_design", "clear_design", "craft_diy", "store_item",
@@ -1717,6 +1760,8 @@ func _execute_resident_verb(bound_cid: String, verb: String, args: Dictionary) -
 			return isle_kernel.hero_life.direct(isle_kernel, verb, args)
 		"talk", "wear", "decorate", "set_light", "edit_document", "preview_renovation", "propose_renovation", "contribute_renovation", "buy_display", "sell_pocket", "order_display", "arrange_display", "eat_meal", "set_rest", "cast_line":
 			return _household_verb(cid, verb, args)
+		"pickup":
+			return _exec_pickup(cid, args)
 		"tend":
 			return _exec_tend(cid, args)
 		"share_meal":
@@ -2271,9 +2316,14 @@ func _exec_create_ugc_item(cid: String, args: Dictionary) -> Dictionary:
 		if p_free <= 0 and s_free <= 0:
 			return {"ok": false, "reason": "pocket_full"}
 	else:
-		var vr_pre: Dictionary = (vil.get("roster") as Dictionary)[cid] as Dictionary
-		if (vr_pre.get("inventory", []) as Array).size() >= 8:
-			return {"ok": false, "reason": "villager_inventory_full"}
+		var partner_pk_u: Variant = vil.call("get_partner_pockets") if vil.has_method("get_partner_pockets") else null
+		if partner_pk_u != null:
+			if int(partner_pk_u.call("count_free_slots")) <= 0:
+				return {"ok": false, "reason": "villager_inventory_full"}
+		else:
+			var vr_pre: Dictionary = (vil.get("roster") as Dictionary)[cid] as Dictionary
+			if (vr_pre.get("inventory", []) as Array).size() >= 8:
+				return {"ok": false, "reason": "villager_inventory_full"}
 	var ugc_defs: Dictionary = ugc.get("defs") as Dictionary
 	var already_defined := ugc_defs.has(pre_iid)
 	if already_defined:
@@ -2290,9 +2340,10 @@ func _exec_create_ugc_item(cid: String, args: Dictionary) -> Dictionary:
 		if not bool(reg_r.get("ok", false)):
 			return reg_r
 		var iid := String(reg_r["item_id"])
+		# Publish runtime item to ContentDB BEFORE pocket space/insert checks for BOTH Clover and Partner!
+		ugc.call("publish_runtime_item", iid)
 		var delivered_to := "villager_inventory"
 		if is_hero_creator:
-			ugc.call("publish_runtime_item", iid)
 			if pock_u != null and int(pock_u.call("count_free_slots")) > 0:
 				var add_hr: Dictionary = pock_u.call("add_item", iid, 1) as Dictionary
 				if not bool(add_hr.get("ok", false)):
@@ -2317,6 +2368,8 @@ func _exec_create_ugc_item(cid: String, args: Dictionary) -> Dictionary:
 	, commit_req_id, req_u) as Dictionary
 
 	if not bool(c_res.get("ok", false)):
+		if not already_defined and ugc.has_method("_revoke_stale_runtime_items"):
+			ugc.call("_revoke_stale_runtime_items", ugc.get("defs"))
 		return c_res
 	var item_id := String(c_res["item_id"])
 	ugc.call("publish_runtime_item", item_id)
@@ -2436,6 +2489,48 @@ func _require_hero_ready(cid: String, allow_indoor: bool = true) -> Dictionary:
 	return {"ok": true}
 
 
+func _exec_pickup(cid: String, args: Dictionary) -> Dictionary:
+	## Symmetric ground pickup verb for BOTH "clover" and "starter_uchi".
+	## Checks persisted IsleSession receipt BEFORE mutable guards, enforces live reach &
+	## expected_pid, and commits atomically via IsleKernel.execute_resident_pickup.
+	var k := isle_kernel
+	if k == null or not k.villagers.manager_only or cid not in ["clover", "starter_uchi"] or k.onboarding.phase != "active":
+		return {"ok": false, "reason": "not_resident"}
+	var ctx := _extract_req_ctx(args)
+	var payload := args.duplicate(true)
+	payload.erase("__req_ctx")
+	var prior := _precheck_persisted_receipt(k.session, cid, "pickup_item", ctx, payload)
+	if bool(prior.get("found", false)):
+		return prior.get("result", {"ok": false, "reason": "request_id_conflict"})
+	var guard := _guard_state_for_verb(cid, "pickup")
+	if not bool(guard.get("ok", false)):
+		return guard
+	if k.mystery_tour.is_active or (k.harbor_excursion != null and k.harbor_excursion.is_active):
+		return {"ok": false, "reason": "player_priority_active"}
+	if cid == "clover" and (k.hero_life.busy(k) or k.player_controller.is_moving()):
+		return {"ok": false, "reason": "player_priority_active"}
+	if cid != "clover" and k.player_controller != null and k.player_controller.is_resident_moving(cid):
+		return {"ok": false, "reason": "resident_moving"}
+	var amap: Variant = k.tile_map
+	if amap == null:
+		return {"ok": false, "reason": "not_ready"}
+	var cell := Vector2i(-1, -1)
+	var expected_pid := String(args.get("expected_pid", "")).strip_edges()
+	var pid_arg := String(args.get("pid", "")).strip_edges()
+	if not pid_arg.is_empty():
+		var p_d: Dictionary = amap.placements.get(pid_arg, {}) as Dictionary
+		if p_d.is_empty():
+			return {"ok": false, "reason": "nothing_here"}
+		cell = Vector2i(int(p_d.get("cx", -1)), int(p_d.get("cz", -1)))
+		expected_pid = pid_arg
+	else:
+		var parsed := _parse_optional_cell_coords(args, amap)
+		if not bool(parsed.get("ok", false)) or String(parsed.get("mode", "")) != "explicit":
+			return {"ok": false, "reason": "invalid_params"}
+		cell = Vector2i(int(parsed["cx"]), int(parsed["cz"]))
+	return k.execute_resident_pickup(cid, cell, expected_pid, _commit_req_id_for(cid, ctx), payload, true)
+
+
 func _exec_place_partner_cabin(cid: String, args: Dictionary) -> Dictionary:
 	var k := isle_kernel
 	var ctx := _extract_req_ctx(args)
@@ -2472,6 +2567,8 @@ func _exec_place_partner_cabin(cid: String, args: Dictionary) -> Dictionary:
 	var res: Dictionary = k.session.commit_op(cid, "agent_place_partner_cabin", func() -> Dictionary:
 		var pr: Dictionary = k.villagers.place_partner_cabin(k.tile_map, k.pockets, site.x, site.y, is_relocate)
 		if bool(pr.get("ok", false)):
+			if k.has_method("_sync_residents_and_homes_metadata"):
+				k.call("_sync_residents_and_homes_metadata")
 			k.villagers.life.record(k, "partner_cabin", "安放了搭档小屋", {"cell": [site.x, site.y], "relocated": is_relocate}, ["clover", "starter_uchi"])
 		return pr
 	, _commit_req_id_for(cid, ctx), payload)
@@ -4016,12 +4113,13 @@ func _exec_curate_space(cid: String, args: Dictionary) -> Dictionary:
 			var season_id_e: String = String(k.clock.call("get_season_id")) if (k.get("clock") != null and k.clock.has_method("get_season_id")) else "spring"
 			var season_key_e := IsleUgcRegistryScript.compute_season_key(int(dt_e.get("year", 2026)), season_id_e)
 			var offline_partner := (cid == "starter_uchi") and not is_resident_ai_online("starter_uchi")
+			var exhibit_wl: Variant = k.call("get_resident_wallet", cid) if k.has_method("get_resident_wallet") else k.get("wallet")
 			var design_id_e := String(pay.get("design_id", "")).strip_edges()
 			if not design_id_e.is_empty():
 				var de_res: Dictionary = k.session.commit_op(cid, "agent_curate_space", func() -> Dictionary:
 					var dr: Dictionary = ugc_e.call(
 						"curate_exhibit_design", slot_id, cid, design_id_e, k.get("designs"),
-						title_e, note_e, dk, season_key_e, offline_partner, k.get("nook_miles"), k.get("wallet")
+						title_e, note_e, dk, season_key_e, offline_partner, k.get("nook_miles"), exhibit_wl
 					) as Dictionary
 					if bool(dr.get("ok", false)):
 						dr["op"] = "curate_exhibit"
@@ -4039,12 +4137,12 @@ func _exec_curate_space(cid: String, args: Dictionary) -> Dictionary:
 			if not _is_int_like(raw_sref):
 				return {"ok": false, "reason": "invalid_params"}
 			var sref_i := int(raw_sref)
-			# Respect Life.protected & equipped slot before escrow move!
+			# Respect Life.protected & pockets.is_slot_protected before escrow move for BOTH Clover and Partner!
 			if src_e == "pocket":
 				if k.get("pockets") == null:
 					return {"ok": false, "reason": "missing_pockets"}
 				var pk_it: Dictionary = k.pockets.get_slot(sref_i)
-				if not pk_it.is_empty() and (Living.Life.protected(pk_it) or sref_i == k.pockets.equipped_slot):
+				if not pk_it.is_empty() and (Living.Life.protected(pk_it) or k.pockets.is_slot_protected(sref_i)):
 					return {"ok": false, "reason": "protected"}
 			elif src_e == "storage":
 				if k.get("home") == null or not (k.home.get("storage_items") is Array):
@@ -4054,17 +4152,23 @@ func _exec_curate_space(cid: String, args: Dictionary) -> Dictionary:
 					if Living.Life.protected(st_a[sref_i] as Dictionary):
 						return {"ok": false, "reason": "protected"}
 			elif src_e == "villager_inv":
-				var ros_e: Dictionary = k.villagers.get("roster") as Dictionary
-				if ros_e.has("starter_uchi") and ros_e["starter_uchi"] is Dictionary:
-					var v_inv: Array = (ros_e["starter_uchi"] as Dictionary).get("inventory", []) as Array
-					if sref_i >= 0 and sref_i < v_inv.size() and v_inv[sref_i] is Dictionary:
-						if Living.Life.protected(v_inv[sref_i] as Dictionary):
-							return {"ok": false, "reason": "protected"}
+				var p_pk_e: Variant = k.call("get_resident_pockets", cid) if k.has_method("get_resident_pockets") else (k.villagers.call("get_partner_pockets") if k.villagers.has_method("get_partner_pockets") else null)
+				if p_pk_e != null:
+					var p_it: Dictionary = p_pk_e.call("get_slot", sref_i) as Dictionary
+					if not p_it.is_empty() and (Living.Life.protected(p_it) or bool(p_pk_e.call("is_slot_protected", sref_i))):
+						return {"ok": false, "reason": "protected"}
+				else:
+					var ros_e: Dictionary = k.villagers.get("roster") as Dictionary
+					if ros_e.has("starter_uchi") and ros_e["starter_uchi"] is Dictionary:
+						var v_inv: Array = (ros_e["starter_uchi"] as Dictionary).get("inventory", []) as Array
+						if sref_i >= 0 and sref_i < v_inv.size() and v_inv[sref_i] is Dictionary:
+							if Living.Life.protected(v_inv[sref_i] as Dictionary):
+								return {"ok": false, "reason": "protected"}
 
 			var ce_res: Dictionary = k.session.commit_op(cid, "agent_curate_space", func() -> Dictionary:
 				var cr: Dictionary = ugc_e.call(
 					"curate_exhibit_item", slot_id, cid, src_e, sref_i, containers,
-					title_e, note_e, dk, season_key_e, offline_partner, k.get("nook_miles"), k.get("wallet")
+					title_e, note_e, dk, season_key_e, offline_partner, k.get("nook_miles"), exhibit_wl
 				) as Dictionary
 				if bool(cr.get("ok", false)):
 					cr["op"] = "curate_exhibit"

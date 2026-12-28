@@ -52,6 +52,7 @@ var unlocked_reactions: Array[String] = []
 var equipped_reactions: Array[String] = []
 var last_rollover_day: int = -1
 var next_join_seq: int = 1
+var _residents_store: Variant = null # Runtime binding to IsleResidentsStore (zero dual-write in v9)
 var _import_errors: Array[String] = []
 
 
@@ -59,11 +60,32 @@ func _init() -> void:
 	reset_fresh(0)
 
 
+func bind_residents(p_residents: Variant) -> void:
+	_residents_store = p_residents
+	if life != null and _residents_store != null and _residents_store.has_method("get_body"):
+		var hero_b: Variant = _residents_store.call("get_body", "clover")
+		if hero_b != null:
+			life.bind_hero_body(hero_b)
+
+
+func get_partner_pockets() -> IslePocketsScript:
+	if not manager_only or _residents_store == null or not _residents_store.has_method("get_pockets"):
+		return null
+	return _residents_store.call("get_pockets", MANAGER_ID) as IslePocketsScript
+
+
 func reset_fresh(_seed: int = 0) -> void:
+	var prev_eco: Variant = life.food_ecology if life != null else null
 	manager_only = false
 	cabin_pending = false
 	cabin = Cabin.new()
 	life = DailyLife.new()
+	if prev_eco != null:
+		life.bind_food_ecology(prev_eco)
+	if _residents_store != null and _residents_store.has_method("get_body"):
+		var hero_b: Variant = _residents_store.call("get_body", "clover")
+		if hero_b != null:
+			life.bind_hero_body(hero_b)
 	documents.clear()
 	manager_recipe.clear()
 	manager_name = ""
@@ -523,30 +545,58 @@ func give_gift(
 	# Authentic ACNH rule: wrapped stack gives whole stack value (e.g. 2 foreign fruits = 1000 Bells!), unwrapped gives 1!
 	var give_qty := int(sd.get("qty", 1)) if use_wrap else 1
 	if manager_only:
-		# The resident inventory stores one entry per item, including wrapped stacks.
-		var inv := (v.get("inventory", []) as Array).duplicate(true)
-		if inv.size() + give_qty > MAX_VILLAGER_INVENTORY:
-			return {"ok": false, "reason": "villager_inventory_full"}
-		var removed := pockets.remove_slot(slot_idx, give_qty)
-		if not bool(removed.get("ok", false)):
-			return removed
-		if consume_paper:
-			pockets.consume_items({"wrapping_paper": 1})
+		var pp := get_partner_pockets() if vid == MANAGER_ID else null
+		if pp != null:
+			var pre_meta: Dictionary = (sd.get("meta", {}) as Dictionary).duplicate(true) if (sd.get("meta") is Dictionary) else {}
+			pre_meta.erase("wrapped")
+			pre_meta["gift_from"] = "clover"
+			pre_meta["protected"] = true
+			if not pp.can_add(iid, give_qty, String(sd.get("variant", "")), pre_meta):
+				return {"ok": false, "reason": "villager_inventory_full"}
+			var removed_p := pockets.remove_slot(slot_idx, give_qty)
+			if not bool(removed_p.get("ok", false)):
+				return removed_p
+			if consume_paper:
+				pockets.consume_items({"wrapping_paper": 1})
+			var rem_stack_p := (removed_p.get("removed", sd) as Dictionary).duplicate(true)
+			var rem_meta_p: Dictionary = (rem_stack_p.get("meta", {}) as Dictionary).duplicate(true) if (rem_stack_p.get("meta") is Dictionary) else {}
+			rem_meta_p.erase("wrapped")
+			rem_meta_p["gift_from"] = "clover"
+			rem_meta_p["protected"] = true
+			var add_pp := pp.add_item(
+				iid,
+				give_qty,
+				int(rem_stack_p.get("durability", -1)),
+				String(rem_stack_p.get("variant", "")),
+				rem_meta_p
+			)
+			if not bool(add_pp.get("ok", false)):
+				return {"ok": false, "reason": "villager_inventory_full"}
+		else:
+			# Standalone unbound fallback: legacy roster inventory array (up to 8 entries).
+			var inv := (v.get("inventory", []) as Array).duplicate(true)
+			if inv.size() + give_qty > MAX_VILLAGER_INVENTORY:
+				return {"ok": false, "reason": "villager_inventory_full"}
+			var removed := pockets.remove_slot(slot_idx, give_qty)
+			if not bool(removed.get("ok", false)):
+				return removed
+			if consume_paper:
+				pockets.consume_items({"wrapping_paper": 1})
+			var rem_stack := (removed.get("removed", sd) as Dictionary).duplicate(true)
+			var rem_meta: Dictionary = (rem_stack.get("meta", {}) as Dictionary).duplicate(true) if (rem_stack.get("meta") is Dictionary) else {}
+			for i in range(give_qty):
+				var sp_u := IsleFoodEcologyScript.pop_fifo_fresh_meta(iid, rem_meta, give_qty - i, 1, db)
+				var unit_meta: Dictionary = (sp_u["taken_meta"] as Dictionary).duplicate(true)
+				rem_meta = sp_u["remain_meta"] as Dictionary
+				unit_meta.erase("wrapped")
+				unit_meta["gift_from"] = "clover"
+				unit_meta["protected"] = true
+				var gift_u := rem_stack.duplicate(true)
+				gift_u["qty"] = 1
+				gift_u["meta"] = unit_meta
+				inv.append(gift_u)
+			v["inventory"] = inv
 		var first_gift_today := day_key > int(v.get("last_gift_day", -1)) and (gift_min_d < 0 or day_key >= gift_min_d) and not gift_days.has(str(day_key))
-		var rem_stack := (removed.get("removed", sd) as Dictionary).duplicate(true)
-		var rem_meta: Dictionary = (rem_stack.get("meta", {}) as Dictionary).duplicate(true) if (rem_stack.get("meta") is Dictionary) else {}
-		for i in range(give_qty):
-			var sp_u := IsleFoodEcologyScript.pop_fifo_fresh_meta(iid, rem_meta, give_qty - i, 1, db)
-			var unit_meta: Dictionary = (sp_u["taken_meta"] as Dictionary).duplicate(true)
-			rem_meta = sp_u["remain_meta"] as Dictionary
-			unit_meta.erase("wrapped")
-			unit_meta["gift_from"] = "clover"
-			unit_meta["protected"] = true
-			var gift_u := rem_stack.duplicate(true)
-			gift_u["qty"] = 1
-			gift_u["meta"] = unit_meta
-			inv.append(gift_u)
-		v["inventory"] = inv
 		if first_gift_today:
 			v["last_gift_day"] = maxi(day_key, int(v.get("last_gift_day", -1)))
 			gift_days[str(day_key)] = true
@@ -682,6 +732,20 @@ func add_item_to_villager_inventory(vid: String, item_id: String, is_ugc: bool =
 	if not roster.has(vid):
 		return {"ok": false, "reason": "not_resident"}
 	var v := roster[vid] as Dictionary
+	var pp := get_partner_pockets() if vid == MANAGER_ID else null
+	if pp != null:
+		if not pp.can_add(item_id, 1, variant, meta):
+			return {"ok": false, "reason": "villager_inventory_full"}
+		var ar := pp.add_item(item_id, 1, -1, variant, meta)
+		if not bool(ar.get("ok", false)):
+			return {"ok": false, "reason": "villager_inventory_full"}
+		if is_ugc:
+			var ulist_p: Array = v.get("ugc_crafted", []) as Array
+			if not ulist_p.has(item_id):
+				ulist_p.append(item_id)
+			v["ugc_crafted"] = ulist_p
+			roster[vid] = v
+		return {"ok": true, "inventory_size": pp.count_used_slots()}
 	var inv: Array = v.get("inventory", []) as Array
 	if inv.size() >= MAX_VILLAGER_INVENTORY:
 		return {"ok": false, "reason": "villager_inventory_full"}
@@ -699,15 +763,37 @@ func add_item_to_villager_inventory(vid: String, item_id: String, is_ugc: bool =
 func remove_item_from_villager_inventory(vid: String, item_id: String) -> Dictionary:
 	if not roster.has(vid):
 		return {"ok": false, "reason": "not_resident"}
+	var pp := get_partner_pockets() if vid == MANAGER_ID else null
+	if pp != null:
+		var found_protected := false
+		for i in range(pp.slots.size()):
+			var sd := pp.slots[i] as Dictionary
+			if not sd.is_empty() and String(sd.get("id", "")) == item_id:
+				if pp.is_slot_protected(i) or DailyLife.protected(sd):
+					found_protected = true
+					continue
+				var rm := pp.remove_slot(i, 1)
+				if bool(rm.get("ok", false)):
+					return {"ok": true, "item": rm.get("removed", {})}
+				return rm
+		if found_protected:
+			return {"ok": false, "reason": "protected"}
+		return {"ok": false, "reason": "item_not_in_inventory"}
 	var v := roster[vid] as Dictionary
 	var inv: Array = v.get("inventory", []) as Array
+	var found_leg_protected := false
 	for i in range(inv.size()):
 		var it := inv[i] as Dictionary
 		if String(it.get("id", "")) == item_id:
+			if DailyLife.protected(it):
+				found_leg_protected = true
+				continue
 			inv.remove_at(i)
 			v["inventory"] = inv
 			roster[vid] = v
 			return {"ok": true, "item": it}
+	if found_leg_protected:
+		return {"ok": false, "reason": "protected"}
 	return {"ok": false, "reason": "item_not_in_inventory"}
 
 
@@ -779,7 +865,8 @@ func get_partner_gift_display_items(
 	var v_rec: Variant = roster.get(vid, {})
 	if not (v_rec is Dictionary):
 		return out
-	var inv_v: Variant = (v_rec as Dictionary).get("inventory", [])
+	var pp := get_partner_pockets() if vid == MANAGER_ID else null
+	var inv_v: Variant = pp.slots if pp != null else (v_rec as Dictionary).get("inventory", [])
 	if not (inv_v is Array):
 		return out
 
@@ -830,7 +917,8 @@ func get_partner_cozy_handheld_preferences(db: IsleContentDBScript = null, vid: 
 	var v_rec: Variant = roster.get(vid, {})
 	if not (v_rec is Dictionary):
 		return prefs
-	var inv_v: Variant = (v_rec as Dictionary).get("inventory", [])
+	var pp_c := get_partner_pockets() if vid == MANAGER_ID else null
+	var inv_v: Variant = pp_c.slots if pp_c != null else (v_rec as Dictionary).get("inventory", [])
 	if not (inv_v is Array):
 		return prefs
 	var inv := inv_v as Array
@@ -1085,6 +1173,13 @@ func _read_strict_int_val(raw: Variant, field_name: String, default_val: int) ->
 
 
 func document(cid: String) -> Dictionary:
+	if _residents_store != null and _residents_store.has_method("get_resident"):
+		var st: Variant = _residents_store.call("get_resident", cid)
+		if st != null:
+			var doc_v: Variant = st.get("document")
+			if doc_v is Dictionary and not (doc_v as Dictionary).is_empty():
+				return (doc_v as Dictionary).duplicate(true)
+			return {"text": EMPTY_DOCUMENT, "revision": 0}
 	return documents.get(cid, {"text": EMPTY_DOCUMENT, "revision": 0}).duplicate(true)
 
 
@@ -1093,21 +1188,30 @@ func write_document(cid: String, text: String, expected: int) -> Dictionary:
 		return {"ok": false, "reason": "invalid_document"}
 	if int(document(cid).revision) != expected:
 		return {"ok": false, "reason": "document_changed"}
-	documents[cid] = {"text": text, "revision": expected + 1}
+	var next_doc := {"text": text, "revision": expected + 1}
+	if _residents_store != null and _residents_store.has_method("get_resident"):
+		var st: Variant = _residents_store.call("get_resident", cid)
+		if st != null:
+			st.document = next_doc
+			return {"ok": true, "revision": expected + 1}
+	documents[cid] = next_doc
 	return {"ok": true, "revision": expected + 1}
 
 
 func to_dict() -> Dictionary:
+	var life_out: Dictionary = {}
+	if manager_only:
+		life_out = life.to_journal_dict() if _residents_store != null else life.to_dict()
 	return {
 		"_v": 1,
 		"manager_only": manager_only,
 		"cabin_pending": cabin_pending,
-		"documents": documents.duplicate(true),
+		"documents": {} if _residents_store != null else documents.duplicate(true),
 		"manager_recipe": manager_recipe.duplicate(true),
 		"manager_name": manager_name,
 		"partner_preset": partner_preset,
 		"cabin": cabin.to_dict() if manager_only else {},
-		"life": life.to_dict() if manager_only else {},
+		"life": life_out,
 		"roster": roster.duplicate(true),
 		"plots": plots.duplicate(true),
 		"campsite": campsite.duplicate(true),
@@ -1134,8 +1238,14 @@ func from_dict(d: Dictionary) -> void:
 				documents = (d["documents"] as Dictionary).duplicate(true)
 			else:
 				_import_errors.append("invalid_documents_type")
-		if d.has("life") and not life.restore(d.life):
-			_import_errors.append("invalid_daily_life")
+		if d.has("life"):
+			var life_in: Variant = d["life"]
+			if _residents_store != null and life_in is Dictionary:
+				var ld := life_in as Dictionary
+				if ld.has("fullness") or ld.has("energy") or ld.has("mode") or ld.has("sleep_at") or ld.has("home_rest") or ld.has("bed"):
+					_import_errors.append("legacy_life_body_in_v9")
+			if not life.restore(life_in):
+				_import_errors.append("invalid_daily_life")
 		if d.has("cabin"):
 			cabin.from_dict(d.cabin if d.cabin is Dictionary else {})
 	var max_seq := 0
@@ -1249,6 +1359,13 @@ func validate_state(clock_ref: Variant = null, tile_map_ref: Variant = null) -> 
 	if manager_only:
 		if not cabin.valid():
 			errs.append("invalid_cabin")
+		if _residents_store != null:
+			if not documents.is_empty():
+				errs.append("legacy_documents_in_v9")
+			if roster.has(MANAGER_ID) and roster[MANAGER_ID] is Dictionary:
+				var p_inv_v: Variant = (roster[MANAGER_ID] as Dictionary).get("inventory", [])
+				if not (p_inv_v is Array) or not (p_inv_v as Array).is_empty():
+					errs.append("legacy_partner_inventory_in_v9")
 		for cid in documents:
 			var doc: Variant = documents[cid]
 			if cid not in ["clover", MANAGER_ID] or not doc is Dictionary or not doc.get("text") is String or doc.text.length() > DOCUMENT_LIMIT or int(doc.get("revision", 0)) < 1:

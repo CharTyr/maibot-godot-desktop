@@ -10,6 +10,10 @@ const IsleEventBusScript = preload("res://scripts/isle/core/isle_event_bus.gd")
 const IsleContentDBScript = preload("res://scripts/isle/core/isle_content_db.gd")
 const IsleSaveScript = preload("res://scripts/isle/core/isle_save.gd")
 const IsleSessionScript = preload("res://scripts/isle/core/isle_session.gd")
+const IsleResidentBodyScript = preload("res://scripts/isle/core/isle_resident_body.gd")
+const IsleResidentStateScript = preload("res://scripts/isle/core/isle_resident_state.gd")
+const IsleResidentsStoreScript = preload("res://scripts/isle/core/isle_residents_store.gd")
+const IsleHomesStoreScript = preload("res://scripts/isle/core/isle_homes_store.gd")
 const IsleClockScript = preload("res://scripts/isle/world/isle_clock.gd")
 const IsleDayRolloverScript = preload("res://scripts/isle/world/isle_day_rollover.gd")
 const IsleTileMapScript = preload("res://scripts/isle/world/isle_tile_map.gd")
@@ -159,6 +163,8 @@ var db: IsleContentDBScript
 var event_bus: IsleEventBusScript
 var save_store: IsleSaveScript
 var session: IsleSessionScript
+var residents: IsleResidentsStoreScript
+var homes: IsleHomesStoreScript
 var clock: IsleClockScript
 var tile_map: IsleTileMapScript
 var terrain_chunks: IsleTerrainChunksScript
@@ -290,11 +296,15 @@ var camera_rig: IsleCameraRigScript
 var player_controller: IslePlayerControllerScript
 var player_actor: ValleyResidentActor = null
 
-# --- Multi-resident Phase 1 runtime state (NEVER persisted in the v8 save) ---
+# --- Multi-resident Phase 1/2 runtime state (NEVER persisted in the v9 save) ---
 ## Who the camera/HUD is currently framing. "" = free camera, nobody followed.
 var view_cid: String = "clover"
 ## Who the player is currently controlling. "" = hands-off; world clicks never move anyone.
 var controlled_cid: String = "clover"
+## Monotonic counter incremented on every take_player_control / release_player_control change
+## so switching away and switching back STILL invalidates stale delayed UI callbacks!
+var control_switch_seq: int = 0
+var _non_hero_body_last_utc: int = -1
 ## cid -> {char_id, location, active_execution_id, execution_seq, seat_uid, walk_*, recent_outcomes}
 var _resident_runtimes: Dictionary = {}
 ## Monotonic scene epoch bumped on every outdoor map switch (main / Mystery Tour / Harbor / Home Visit).
@@ -797,11 +807,14 @@ func boot(p_game: Node, args: PackedStringArray = PackedStringArray(), p_custom_
 	_partner_life_last_sig = ""
 	_partner_life_clock_base_utc = -1
 	tile_map = IsleTileMapScript.new()
-	wallet = IsleWalletScript.new()
-	stamina = IsleStaminaScript.new()
-	pockets = IslePocketsScript.new()
-	pockets.setup(db, 20)
-	tool_ring = IsleToolRingScript.new()
+	residents = IsleResidentsStoreScript.new()
+	residents.setup(db)
+	homes = IsleHomesStoreScript.new()
+	homes.setup(db)
+	wallet = residents.get_wallet("clover")
+	stamina = residents.get_stamina("clover")
+	pockets = residents.get_pockets("clover")
+	tool_ring = residents.get_tool_ring("clover")
 	nook_miles = IsleNookMilesScript.new()
 	nook_miles.setup(db)
 	ugc_registry.bind_blob_lifetime(session, nook_miles)
@@ -814,13 +827,14 @@ func boot(p_game: Node, args: PackedStringArray = PackedStringArray(), p_custom_
 	critterpedia = IsleCritterpediaScript.new()
 	mailbox = IsleMailboxScript.new()
 	onboarding = IsleOnboardingScript.new()
-	home = IsleHomeScript.new()
+	home = homes.get_hero_home()
 	diy.workbench_home = home
 	shop = IsleShopScript.new()
 	nook_stop = IsleNookStopScript.new()
 	fishing = IsleFishingScript.new()
 	bugs = IsleBugsScript.new()
 	villagers = IsleVillagersScript.new()
+	villagers.bind_residents(residents)
 	if villagers != null and villagers.life != null and villagers.life.has_method("bind_food_ecology"):
 		villagers.life.call("bind_food_ecology", food_ecology)
 	town_hall = IsleTownHallScript.new()
@@ -829,7 +843,7 @@ func boot(p_game: Node, args: PackedStringArray = PackedStringArray(), p_custom_
 	mystery_tour = IsleMysteryTourScript.new()
 	harbor_identity = nook_miles.harbor_identity
 	home_visit.setup(self)
-	closet = IsleClosetScript.new()
+	closet = residents.get_closet("clover")
 	tailor = IsleTailorScript.new()
 	designs = IsleDesignsScript.new()
 	if designs.has_method("bind_ugc_registry"):
@@ -850,35 +864,32 @@ func boot(p_game: Node, args: PackedStringArray = PackedStringArray(), p_custom_
 	swim_state = IsleSwimStateScript.new()
 	swim_motor = IsleSwimMotorScript.new()
 	autonomy = IsleVillagerAutonomyScript.new()
-	# Pure-runtime companion & emergent duo coordinators (0 save modules; IsleSave v8 intact!)
+	# Pure-runtime companion & emergent duo coordinators (0 save modules)
 	companion_moment = IsleCompanionMomentScript.new()
 	duo_micro_events = IsleDuoMicroEventsScript.new()
 	_gateway_module_proxy = _DeferredGatewayModule.new(self)
+	_rebind_resident_and_home_aliases()
 
-	# Opus G4 CRITICAL: Register ugc_registry FIRST before tile_map/pockets/home!
+	# Opus G4 CRITICAL: Register ugc_registry FIRST before tile_map/residents/homes!
 	session.register_module("ugc_registry", _wrap_module(ugc_registry))
 	session.register_module("tile_map", tile_map)
 	session.register_module("clock", _wrap_module(clock))
-	session.register_module("wallet", _wrap_module(wallet))
-	session.register_module("stamina", _wrap_module(stamina))
-	session.register_module("pockets", _wrap_module(pockets))
+	session.register_module("residents", _wrap_module(residents))
+	session.register_module("homes", _wrap_module(homes))
 	session.register_module("trees", _wrap_module(trees))
 	session.register_module("nook_miles", _wrap_module(nook_miles))
 	session.register_module("onboarding", _wrap_module(onboarding))
-	session.register_module("tool_ring", _wrap_module(tool_ring))
 	session.register_module("diy", _wrap_module(diy))
 	session.register_module("sky_gifts", _wrap_module(sky_gifts))
 	session.register_module("rocks_dig", _wrap_module(rocks_dig))
 	session.register_module("critterpedia", _wrap_module(critterpedia))
 	session.register_module("mailbox", _wrap_module(mailbox))
-	session.register_module("home", _wrap_module(home))
 	session.register_module("shop", _wrap_module(shop))
 	session.register_module("nook_stop", _wrap_module(nook_stop))
 	session.register_module("villagers", _wrap_module(villagers, clock, tile_map))
 	session.register_module("town_hall", _wrap_module(town_hall))
 	session.register_module("construction", _wrap_module(construction))
 	session.register_module("mystery_tour", _wrap_module(mystery_tour))
-	session.register_module("closet", _wrap_module(closet))
 	session.register_module("tailor", _wrap_module(tailor))
 	session.register_module("designs", _wrap_module(designs))
 	session.register_module("diving", _wrap_module(diving))
@@ -909,6 +920,7 @@ func boot(p_game: Node, args: PackedStringArray = PackedStringArray(), p_custom_
 	var open_res := session.open_or_create(slot, seed_v)
 	if not bool(open_res.get("ok", false)):
 		return open_res
+	_rebind_resident_and_home_aliases()
 	_fishing_quota_world_id = session.world_id
 	if fishing != null and clock != null and critterpedia != null:
 		fishing.sync_daily_quota(clock.get_current_day_key(), critterpedia.daily_fish_spawn_day_key, critterpedia.daily_fish_spawn_count)
@@ -961,9 +973,12 @@ func boot(p_game: Node, args: PackedStringArray = PackedStringArray(), p_custom_
 				onboarding.wake_up_day2(wallet)
 				wallet.add_pocket_bells(2500, false)
 				villagers.ensure_m4_bootstrap(db, tile_map)
+				_sync_residents_and_homes_metadata()
 				IsleDayRolloverScript.ensure_m5_bootstrap(clock, db, session.world_seed, _m3_bundle(), tile_map, _get_player_base_recipe("clover"))
 				IsleDayRolloverScript.ensure_m6_bootstrap(db, _m3_bundle(), tile_map)
 				IsleDayRolloverScript.ensure_m7_bootstrap(clock, db, _m3_bundle(), tile_map, _get_initial_spawn_cell())
+			else:
+				_sync_residents_and_homes_metadata()
 			return {"ok": true}
 		)
 		if not bool(gen_res.get("ok", false)):
@@ -1014,6 +1029,7 @@ func boot(p_game: Node, args: PackedStringArray = PackedStringArray(), p_custom_
 			if not villagers.manager_only and (villagers.roster.is_empty() or not bool(villagers.campsite.get("built", false))):
 				session.commit_op("system", "m4_bootstrap", func() -> Dictionary:
 					var booted4 := villagers.ensure_m4_bootstrap(db, tile_map)
+					_sync_residents_and_homes_metadata()
 					return {"ok": true, "bootstrapped": booted4}
 				)
 			if not IsleDayRolloverScript.pending_m5_bootstrap(bundle).is_empty():
@@ -1053,6 +1069,7 @@ func boot(p_game: Node, args: PackedStringArray = PackedStringArray(), p_custom_
 					if nook_miles != null:
 						nook_miles.record_stat("homestead_projects_built", 1)
 					var ref_r := _reconcile_persisted_home_refs_after_delivery()
+					_sync_residents_and_homes_metadata()
 					d_res["woke_bed"] = bool(ref_r.get("woke_bed", false))
 				return {"ok": bool(d_res.get("delivered", false)), "delivery": d_res}
 			)
@@ -1252,7 +1269,385 @@ func _mount_world_and_ui(focus_slot_arg: String, visuals: Dictionary, startup_ui
 			ui_root.save_manager_modal._emit_selected_biome_preview()
 
 
+func _rebind_resident_and_home_aliases() -> void:
+	## Single source of truth invariant: k.wallet / pockets / stamina / closet / tool_ring / home
+	## MUST point directly to residents("clover") and homes("home_clover") live objects (zero dual-write!).
+	if residents == null or homes == null:
+		return
+	var clover_st := residents.get_resident("clover")
+	if clover_st == null:
+		clover_st = residents.ensure_resident("clover", "hero", IsleHomesStoreScript.HERO_HOME_ID)
+	wallet = clover_st.wallet
+	stamina = clover_st.stamina
+	pockets = clover_st.pockets
+	if pockets != null:
+		pockets.db = db
+	closet = clover_st.closet
+	tool_ring = clover_st.tool_ring
+	home = homes.get_hero_home()
+	if trees != null:
+		trees.pockets = pockets
+		trees.wallet = wallet
+		trees.stamina = stamina
+	if diy != null:
+		diy.workbench_home = home
+	if _interior_stage != null and is_instance_valid(_interior_stage):
+		_interior_stage.set("home", home)
+	if villagers != null:
+		villagers.bind_residents(residents)
+		if villagers.life != null:
+			villagers.life.bind_hero_body(clover_st.body)
+			if villagers.life.has_method("bind_food_ecology"):
+				villagers.life.call("bind_food_ecology", food_ecology)
+	if ui_root != null:
+		ui_root._ctx["wallet"] = wallet
+		ui_root._ctx["pockets"] = pockets
+		ui_root._ctx["stamina"] = stamina
+		ui_root._ctx["closet"] = closet
+		ui_root._ctx["tool_ring"] = tool_ring
+		ui_root._ctx["home"] = home
+		_sync_hud_controlled_resident()
+
+
+func _sync_residents_and_homes_metadata() -> void:
+	if residents == null or homes == null:
+		return
+	residents.ensure_resident("clover", "hero", IsleHomesStoreScript.HERO_HOME_ID)
+	if villagers != null and villagers.manager_only:
+		residents.ensure_resident(
+			IsleVillagersScript.MANAGER_ID,
+			"manager",
+			IsleHomesStoreScript.PARTNER_CABIN_ID
+		)
+	homes.sync_placements_from_world(tile_map, villagers)
+	_rebind_resident_and_home_aliases()
+
+
+func get_resident_display_name(cid: String) -> String:
+	## Single source of truth for resident display name (zero dual-write in residents store!).
+	var key := cid.strip_edges().to_lower()
+	if key == "clover":
+		if onboarding != null and not onboarding.player_name.strip_edges().is_empty():
+			return onboarding.player_name.strip_edges()
+		return "麦麦"
+	if key == IsleVillagersScript.MANAGER_ID:
+		if villagers != null and villagers.manager_only and not villagers.manager_name.strip_edges().is_empty():
+			return villagers.manager_name.strip_edges()
+		if db != null and db.has_method("get_npc_name"):
+			var nm := String(db.call("get_npc_name", key)).strip_edges()
+			if not nm.is_empty():
+				return nm
+		return "搭档"
+	if db != null and db.has_method("get_npc_name"):
+		return String(db.call("get_npc_name", key)).strip_edges()
+	return key
+
+
+func get_resident_preset(cid: String) -> String:
+	## Single source of truth for resident appearance preset (zero dual-write in residents store!).
+	var key := cid.strip_edges().to_lower()
+	if key == "clover":
+		return onboarding.player_preset if onboarding != null else "clover"
+	if key == IsleVillagersScript.MANAGER_ID:
+		return villagers.partner_preset if villagers != null else ""
+	return ""
+
+
+func get_resident_recipe(cid: String) -> Dictionary:
+	## Single source of truth for resident character recipe (zero dual-write in residents store!).
+	var key := cid.strip_edges().to_lower()
+	if key == "clover":
+		return onboarding.player_recipe.duplicate(true) if onboarding != null else {}
+	if key == IsleVillagersScript.MANAGER_ID:
+		return villagers.manager_recipe.duplicate(true) if villagers != null else {}
+	return {}
+
+
+func advance_non_hero_bodies(seconds: float, loading: bool = false) -> Dictionary:
+	## Advances & recovers all non-hero residents' IsleResidentBody alongside simulation time.
+	if residents == null:
+		return {"ok": true, "advanced": 0}
+	var eff_sec := maxf(0.0, seconds)
+	if clock != null:
+		var now_utc := int(clock.get_effective_utc_sec())
+		if _non_hero_body_last_utc > 0 and now_utc > _non_hero_body_last_utc:
+			var clk_dt := float(now_utc - _non_hero_body_last_utc)
+			if clk_dt > eff_sec and clk_dt <= 86400.0:
+				eff_sec = clk_dt
+		_non_hero_body_last_utc = now_utc
+	var advanced := 0
+	for rcid in residents.list_resident_ids():
+		if rcid == "clover":
+			continue
+		var rb := residents.get_body(rcid)
+		if rb != null:
+			rb.advance(self, eff_sec, loading, rcid)
+			advanced += 1
+	return {"ok": true, "advanced": advanced, "seconds": eff_sec}
+
+
+func get_resident_state(cid: String) -> IsleResidentStateScript:
+	if residents == null:
+		return null
+	return residents.get_resident(cid.strip_edges().to_lower())
+
+
+func get_resident_pockets(cid: String) -> IslePocketsScript:
+	if residents == null:
+		return pockets if cid == "clover" else null
+	return residents.get_pockets(cid.strip_edges().to_lower())
+
+
+func get_resident_wallet(cid: String) -> IsleWalletScript:
+	if residents == null:
+		return wallet if cid == "clover" else null
+	return residents.get_wallet(cid.strip_edges().to_lower())
+
+
+func get_resident_closet(cid: String) -> IsleClosetScript:
+	if residents == null:
+		return closet if cid == "clover" else null
+	return residents.get_closet(cid.strip_edges().to_lower())
+
+
+func get_resident_tool_ring(cid: String) -> IsleToolRingScript:
+	if residents == null:
+		return tool_ring if cid == "clover" else null
+	return residents.get_tool_ring(cid.strip_edges().to_lower())
+
+
+func get_resident_stamina(cid: String) -> IsleStaminaScript:
+	if residents == null:
+		return stamina if cid == "clover" else null
+	return residents.get_stamina(cid.strip_edges().to_lower())
+
+
+func get_resident_body(cid: String) -> IsleResidentBodyScript:
+	if residents == null:
+		return null
+	return residents.get_body(cid.strip_edges().to_lower())
+
+
+func get_resident_home_id(cid: String) -> String:
+	if residents == null:
+		return IsleHomesStoreScript.HERO_HOME_ID if cid == "clover" else ""
+	return residents.get_home_id(cid.strip_edges().to_lower())
+
+
+func get_home(home_id: String) -> IsleHomeScript:
+	if homes == null:
+		return home if home_id == IsleHomesStoreScript.HERO_HOME_ID else null
+	return homes.get_home(home_id.strip_edges())
+
+
+func get_resident_home(cid: String) -> IsleHomeScript:
+	return get_home(get_resident_home_id(cid))
+
+
+func _get_resident_outdoor_cell(cid: String) -> Vector2i:
+	var key := cid.strip_edges().to_lower()
+	if key == "clover":
+		return get_player_cell()
+	var act := _outdoor_resident_actor(key)
+	var amap := _active_outdoor_map_for(key)
+	if act != null and is_instance_valid(act) and amap != null:
+		return IsleTileMapScript.world_to_cell(act.current_anchor_pos.x, act.current_anchor_pos.z)
+	return Vector2i(-1, -1)
+
+
+func execute_resident_pickup(
+	cid: String,
+	cell: Vector2i,
+	expected_pid: String = "",
+	request_id: String = "",
+	request_args: Dictionary = {},
+	check_reach: bool = true
+) -> Dictionary:
+	## Explicit-executor atomic ground pickup (NO global pointer swapping!).
+	## Works symmetrically for BOTH "clover" and "starter_uchi", runs inside a full-snapshot
+	## IsleSession transaction so disk failure rolls back ground, BOTH pockets, BOTH wallets,
+	## shared journal, and receipts atomically.
+	var key := cid.strip_edges().to_lower()
+	if key.is_empty():
+		return {"ok": false, "reason": "unknown_resident"}
+	var pk := get_resident_pockets(key)
+	var wl := get_resident_wallet(key)
+	if pk == null or wl == null or session == null or trees == null:
+		return {"ok": false, "reason": "unknown_resident"}
+	if key != "clover" and is_resident_control_unsupported_here(key):
+		return {"ok": false, "reason": "resident_control_unsupported_here"}
+	if key == "clover" and is_interior_active():
+		return {"ok": false, "reason": "resident_indoors"}
+	if key != "clover" and autonomy != null and (autonomy.is_partner_in_cabin(key) or autonomy.is_partner_visiting_home(key)):
+		return {"ok": false, "reason": "resident_indoors"}
+	var amap := _active_outdoor_map_for(key)
+	if amap == null or not amap.in_bounds(cell.x, cell.y):
+		return {"ok": false, "reason": "out_of_bounds"}
+	if is_on_harbor() and key == "clover":
+		return {"ok": false, "reason": "harbor_protected"}
+	if amap.is_harbor_bay():
+		return {"ok": false, "reason": "harbor_protected"}
+	var act := player_actor if key == "clover" else _outdoor_resident_actor(key)
+	if check_reach:
+		if act == null or not is_instance_valid(act) or not act.visible:
+			return {"ok": false, "reason": "resident_not_in_scene"}
+		var target_w := amap.cell_center_world(cell.x, cell.y)
+		var dist_xz := Vector2(act.current_anchor_pos.x - target_w.x, act.current_anchor_pos.z - target_w.z).length()
+		var act_cell := IsleTileMapScript.world_to_cell(act.current_anchor_pos.x, act.current_anchor_pos.z)
+		var adjacent := absi(act_cell.x - cell.x) <= 1 and absi(act_cell.y - cell.y) <= 1
+		if dist_xz > 2.8 and not adjacent:
+			return {"ok": false, "reason": "too_far"}
+	var pre_gp: Dictionary = amap.get_ground_placement_at(cell.x, cell.y)
+	if pre_gp.is_empty():
+		return {"ok": false, "reason": "nothing_here"}
+	if _is_harbor_builtin_placement(pre_gp):
+		return {"ok": false, "reason": "harbor_protected"}
+	if not expected_pid.is_empty() and String(pre_gp.get("id", "")) != expected_pid:
+		return {"ok": false, "reason": "target_changed"}
+	var pre_gkind := String(pre_gp.get("kind", ""))
+	var pre_var := String(pre_gp.get("variant", ""))
+	var pk_wp := amap.cell_center_world(cell.x, cell.y) + Vector3(0.0, 0.14, 0.0)
+	var prev_tm := trees.tile_map
+	var res := session.commit_op(key, "pickup_item", func() -> Dictionary:
+		trees.tile_map = amap
+		var pickup := trees.pickup_at(cell.x, cell.y, pk, wl, key, expected_pid)
+		trees.tile_map = prev_tm
+		if bool(pickup.get("ok", false)) and villagers != null and villagers.manager_only:
+			var pk_iid_t := String(pickup.get("item_id", ""))
+			var pk_qty_t := maxi(1, int(pickup.get("qty", 1)))
+			if int(pickup.get("bells", 0)) > 0:
+				var bamt_t := int(pickup.get("bells", 0))
+				villagers.life.record(self, "pickup", "拾取了 %d G" % bamt_t, {"bells": bamt_t, "cell": [cell.x, cell.y]}, [key])
+			elif not pk_iid_t.is_empty():
+				var q_suf := (" ×%d" % pk_qty_t) if pk_qty_t > 1 else ""
+				villagers.life.record(self, "pickup", "拾取%s%s" % [db.get_item_name(pk_iid_t), q_suf], {"item_id": pk_iid_t, "qty": pk_qty_t, "cell": [cell.x, cell.y]}, [key])
+			if key == "clover":
+				villagers.life.effort(3)
+			else:
+				var pb := get_resident_body(key)
+				if pb != null:
+					pb.effort(3)
+			pickup["actor_cid"] = key
+		return pickup
+	, request_id, request_args, false)
+	trees.tile_map = prev_tm
+	if bool(res.get("ok", false)) and not bool(res.get("replayed", false)) and String(res.get("status", "")) != "rolled_back" and not bool(res.get("rolled_back", false)):
+		var pk_iid := String(res.get("item_id", ""))
+		var is_pluck := (pk_iid == "weed" or pk_iid == "weed_clump" or pk_iid.begins_with("flower_") or pre_gkind in ["weed", "flower"])
+		var live_act := get_resident_actor(key)
+		if live_act != null and is_instance_valid(live_act):
+			play_actor_interaction(live_act, "pluck_harvest" if is_pluck else "pickup_ground", pk_wp, pk_iid, pre_var, "pickup")
+		if pk_iid == "weed" or pk_iid == "weed_clump" or pk_iid.begins_with("flower_") or pk_iid.begins_with("fruit_") or pk_iid.begins_with("shell_") or pk_iid == "tree_branch":
+			_play_harvest_pluck_combo()
+		ValleyPocketUiTheme.play_sfx("confirm", self)
+		if world_props != null:
+			world_props.sync_active_props(IsleTileMapScript.cell_to_acre(cell.x, cell.y), 1, true)
+		if ui_root != null:
+			ui_root.refresh_all_views()
+	return res
+
+
+func execute_resident_sell(
+	cid: String,
+	slot: int,
+	expected: Dictionary,
+	qty: int = 1,
+	automatic: bool = false,
+	request_id: String = "",
+	request_args: Dictionary = {}
+) -> Dictionary:
+	## Explicit-executor atomic cabin sale for ANY resident (Clover or Partner).
+	var key := cid.strip_edges().to_lower()
+	var pk := get_resident_pockets(key)
+	var wl := get_resident_wallet(key)
+	if pk == null or wl == null or session == null:
+		return {"ok": false, "reason": "unknown_resident"}
+	_guard_clock_before_economic_op()
+	var res := session.commit_op(key, "sell_pocket", func() -> Dictionary:
+		return Cabin.sell(self, slot, expected, automatic, false, qty, key, pk, wl)
+	, request_id, request_args, false)
+	if bool(res.get("ok", false)) and not bool(res.get("replayed", false)) and String(res.get("status", "")) != "rolled_back" and not bool(res.get("rolled_back", false)):
+		if key == "clover":
+			_sync_player_handheld_prop()
+		CabinUi.refresh(self)
+		if ui_root != null:
+			ui_root.refresh_all_views()
+	return res
+
+
+func execute_resident_buy(
+	cid: String,
+	item_id: String,
+	stock_id: String,
+	customer_order: bool = false,
+	from_catalog: bool = false,
+	request_id: String = "",
+	request_args: Dictionary = {},
+	to_closet: bool = false,
+	dye: int = 0,
+	wear_now: bool = false
+) -> Dictionary:
+	## Explicit-executor atomic cabin purchase for ANY resident (Clover or Partner).
+	var key := cid.strip_edges().to_lower()
+	var pk := get_resident_pockets(key)
+	var wl := get_resident_wallet(key)
+	var cl := get_resident_closet(key)
+	if pk == null or wl == null or cl == null or session == null or villagers == null or villagers.cabin == null:
+		return {"ok": false, "reason": "unknown_resident"}
+	_guard_clock_before_economic_op()
+	var res := session.commit_op(key, "buy_display", func() -> Dictionary:
+		if to_closet:
+			return villagers.cabin.buy_wearable_to_closet(self, item_id, stock_id, dye, wear_now, customer_order, from_catalog, key, cl, wl)
+		return villagers.cabin.buy(self, item_id, stock_id, customer_order, from_catalog, key, pk, wl)
+	, request_id, request_args, false)
+	if bool(res.get("ok", false)) and not bool(res.get("replayed", false)) and String(res.get("status", "")) != "rolled_back" and not bool(res.get("rolled_back", false)):
+		if bool(res.get("to_closet", false)) and key == "clover":
+			_refresh_player_closet_appearance()
+		if key == "clover":
+			_sync_player_handheld_prop()
+		CabinUi.refresh(self)
+		if ui_root != null:
+			ui_root.refresh_all_views()
+	return res
+
+
 func _validate_cross_module_consistency() -> String:
+	## 100% PURE / READ-ONLY cross-module invariant check (NEVER mutates residents/homes/stores!).
+	if residents != null:
+		var r_errs := residents.validate_state()
+		if not r_errs.is_empty():
+			return "corrupt_residents_%s" % r_errs[0]
+		var hero_count := 0
+		for rcid in residents.list_resident_ids():
+			var rst := residents.get_resident(rcid)
+			if rst == null:
+				return "corrupt_null_resident_%s" % rcid
+			if not (rst.role in IsleResidentStateScript.VALID_ROLES):
+				return "corrupt_invalid_resident_role_%s" % rcid
+			if rst.role == "hero":
+				hero_count += 1
+				if rcid != "clover":
+					return "corrupt_non_clover_hero_role_%s" % rcid
+			elif rcid == "clover":
+				return "corrupt_clover_not_hero_role"
+			if homes != null and not rst.home_id.is_empty() and not homes.has_home(rst.home_id):
+				return "corrupt_dangling_resident_home_id_%s" % rcid
+		if hero_count != 1:
+			return "corrupt_hero_role_count_%d" % hero_count
+	if homes != null:
+		var h_errs := homes.validate_state()
+		if not h_errs.is_empty():
+			return "corrupt_homes_%s" % h_errs[0]
+		for hid in homes.order:
+			var hent := homes.get_home_entry(hid)
+			var hpid := String(hent.get("placement_id", ""))
+			if not hpid.is_empty() and not tile_map.placements.has(hpid):
+				return "corrupt_dangling_home_placement_%s" % hid
+	if villagers != null and villagers.manager_only:
+		if residents != null and not residents.has_resident(IsleVillagersScript.MANAGER_ID):
+			return "corrupt_missing_partner_resident"
+		if homes != null and not homes.has_home(IsleHomesStoreScript.PARTNER_CABIN_ID):
+			return "corrupt_missing_partner_cabin_home"
 	if tile_map.landmarks.is_empty():
 		return "corrupt_existing_save_missing_landmarks"
 	var tent_placement: Dictionary = {}
@@ -1370,6 +1765,8 @@ var _fishing_quota_world_id: String = ""
 
 
 func _on_session_world_imported() -> void:
+	_rebind_resident_and_home_aliases()
+	_non_hero_body_last_utc = int(clock.get_effective_utc_sec()) if clock != null else -1
 	_terraform_cells.clear()
 	_terraform_acres.clear()
 	_cancel_fell_tree_sequence()
@@ -1421,6 +1818,7 @@ func _on_session_world_imported() -> void:
 
 
 func _on_session_world_rolled_back() -> void:
+	_rebind_resident_and_home_aliases()
 	_cancel_fell_tree_sequence()
 	if sky_gifts != null:
 		sky_gifts.balloon_active = false
@@ -2375,6 +2773,25 @@ func get_controlled_cid() -> String:
 	return controlled_cid
 
 
+func get_control_switch_seq() -> int:
+	return control_switch_seq
+
+
+func _sync_hud_controlled_resident() -> void:
+	if ui_root == null or ui_root.hud == null or not ui_root.hud.has_method("bind_controlled_resident"):
+		return
+	var ctl := controlled_cid.strip_edges().to_lower()
+	if ctl.is_empty():
+		ui_root.hud.bind_controlled_resident("", null, null, null)
+	else:
+		ui_root.hud.bind_controlled_resident(
+			ctl,
+			get_resident_pockets(ctl),
+			get_resident_wallet(ctl),
+			get_resident_stamina(ctl)
+		)
+
+
 func _sync_view_target_and_hud(_p_force: bool = true) -> void:
 	## `view_cid`, `camera_rig.target_actor` and the HUD label can NEVER desync: an explicit free
 	## camera (`view_cid == ""`) always clears the rig target and the HUD reference.
@@ -2388,6 +2805,7 @@ func _sync_view_target_and_hud(_p_force: bool = true) -> void:
 		ui_root.hud.player_actor_ref = act if ok_act else null
 		ui_root.hud.view_resident_cid = view_cid
 		ui_root.hud._sync_recenter_btn_state()
+		_sync_hud_controlled_resident()
 
 
 func set_view_resident(cid: String, follow: bool = true) -> Dictionary:
@@ -2485,6 +2903,8 @@ func take_player_control(cid: String) -> Dictionary:
 	else:
 		gen = int(_player_control_claims[key])
 	controlled_cid = key
+	if prev != key:
+		control_switch_seq += 1
 	_ensure_resident_runtime(key)
 	## R4-02 / R5-01: taking control must NEVER cancel an already-valid active execution OR destroy
 	## a live home-visiting indoor partner. Wait for an explicit replacement command to change location.
@@ -2513,6 +2933,7 @@ func release_player_control() -> Dictionary:
 	var dk := clock.get_current_day_key() if clock != null else 0
 	autonomy.release(prev, "player", gen, hr, dk, session.world_seed, tile_map, "", PLAYER_CONTROL_HOLD_ID)
 	controlled_cid = ""
+	control_switch_seq += 1
 	_sync_view_target_and_hud()
 	if ui_root != null:
 		ui_root.refresh_all_views()
@@ -2603,13 +3024,16 @@ static func _close_modal_safely(m: Variant) -> bool:
 	return true
 
 
-func _close_hero_personal_panels() -> void:
-	## Hero-personal operation panels are closed (never submitted) when control leaves Clover.
+func _close_resident_bound_panels() -> void:
+	## Resident-bound operation panels & confirmation dialogues are closed (never submitted)
+	## whenever control switches or is released so a delayed confirm can NEVER mutate another resident!
 	if ui_root == null:
 		return
+	if ui_root.dialogue != null and ui_root.dialogue.is_open:
+		ui_root.dialogue.close_dialogue()
 	if ui_root.is_modal_open("gift_picker_modal"):
 		_close_modal_safely(ui_root.peek_modal("gift_picker_modal"))
-	for key in ["pocket_modal", "tool_ring_ui", "diy_modal", "tailor_modal", "home_modal"]:
+	for key in ["pocket_modal", "cabin_ledger_modal", "cabin_shelf_tray", "tool_ring_ui", "diy_modal", "tailor_modal", "home_modal"]:
 		if not ui_root.is_modal_open(key):
 			continue
 		var m = ui_root.peek_modal(key)
@@ -2617,6 +3041,8 @@ func _close_hero_personal_panels() -> void:
 			continue
 		if key == "tool_ring_ui" and m.has_method("close_ring"):
 			m.call("close_ring")
+		elif key == "cabin_shelf_tray" and m.has_method("close_tray"):
+			m.call("close_tray")
 		else:
 			_close_modal_safely(m)
 	## R2-P: an open gift picker holds a scoped "gift" claim on the target villager. Control
@@ -2627,6 +3053,10 @@ func _close_hero_personal_panels() -> void:
 		_on_gift_picker_closed("")
 	if ui_root != null:
 		ui_root.refresh_all_views()
+
+
+func _close_hero_personal_panels() -> void:
+	_close_resident_bound_panels()
 
 
 func _require_hero_control() -> bool:
@@ -3289,9 +3719,15 @@ func _on_partner_world_clicked(screen_pos: Vector2, hit: Dictionary) -> void:
 	if partner_act == null or not is_instance_valid(partner_act):
 		return
 	# Clicking Clover walks the partner up to greet / face Clover without ever taking Clover's control.
+	# If the clicked cell directly holds a pickable ground item and the click isn't directly on Clover's body,
+	# prioritize the ground pickup so adjacent items can always be picked up cleanly.
+	var hit_cell_p: Vector2i = hit.get("cell", IsleTileMapScript.world_to_cell(dst.x, dst.z)) as Vector2i
+	var hit_gp_p: Dictionary = amap.get_ground_placement_at(hit_cell_p.x, hit_cell_p.y) if amap.in_bounds(hit_cell_p.x, hit_cell_p.y) else {}
+	var hit_has_pickable := (not hit_gp_p.is_empty()) and (String(hit_gp_p.get("kind", "")) in ["weed", "ground_item", "shell", "lake_forage", "star_shard"])
 	if player_actor != null and is_instance_valid(player_actor) and player_actor.visible and not is_interior_active():
 		var d_cl := Vector2(dst.x - player_actor.current_anchor_pos.x, dst.z - player_actor.current_anchor_pos.z).length()
-		if d_cl <= 1.35:
+		var greet_r := 0.65 if hit_has_pickable else 1.35
+		if d_cl <= greet_r:
 			var stand_c := _find_outdoor_talk_stand_pos(amap, player_actor.current_anchor_pos, player_actor, partner_act.current_anchor_pos)
 			var res_g := command_resident_walk("starter_uchi", stand_c, false, "player", {"kind": "_partner_greet", "stand_pos": stand_c, "face_pos": player_actor.current_anchor_pos, "reach_m": 0.85})
 			if not bool(res_g.get("ok", false)) and ui_root != null:
@@ -3310,6 +3746,24 @@ func _on_partner_world_clicked(screen_pos: Vector2, hit: Dictionary) -> void:
 		if not bool(res_w.get("ok", false)) and ui_root != null:
 			ui_root.show_toast("走不过去")
 		return
+	if k0 == "pickup":
+		var wp_pk: Vector3 = act0.get("stand_pos", dst) as Vector3
+		var run_pk := Vector2(wp_pk.x - partner_act.current_anchor_pos.x, wp_pk.z - partner_act.current_anchor_pos.z).length() >= 9.0
+		var pk_act := act0.duplicate(true)
+		pk_act["actor_cid"] = "starter_uchi"
+		var res_pk := command_resident_walk("starter_uchi", wp_pk, run_pk, "player", pk_act)
+		if not bool(res_pk.get("ok", false)) and ui_root != null:
+			ui_root.show_toast("走不过去")
+		return
+	if k0 == "partner_cabin_counter":
+		var wp_cb: Vector3 = act0.get("stand_pos", dst) as Vector3
+		var run_cb := Vector2(wp_cb.x - partner_act.current_anchor_pos.x, wp_cb.z - partner_act.current_anchor_pos.z).length() >= 9.0
+		var cb_act := act0.duplicate(true)
+		cb_act["actor_cid"] = "starter_uchi"
+		var res_cb := command_resident_walk("starter_uchi", wp_cb, run_cb, "player", cb_act)
+		if not bool(res_cb.get("ok", false)) and ui_root != null:
+			ui_root.show_toast("走不过去")
+		return
 	if k0 == "plaza_bench_sit" or k0 == "outdoor_sit":
 		var res_s := _command_partner_sit(act0, amap)
 		if not bool(res_s.get("ok", false)) and ui_root != null:
@@ -3320,7 +3774,7 @@ func _on_partner_world_clicked(screen_pos: Vector2, hit: Dictionary) -> void:
 
 
 func _resolve_partner_world_actions(hit: Dictionary) -> Array[Dictionary]:
-	## Partner-only world resolution. Deliberately minimal: walk / plaza bench / outdoor seat.
+	## Partner-only world resolution: pickup ground items, partner cabin counter, seats, walk.
 	## Clover's fishing (`reel_fish`), swimming, diving, tool and hero-personal branches are NEVER reached.
 	var actions: Array[Dictionary] = []
 	if not bool(hit.get("ok", false)) or bool(hit.get("indoor", false)):
@@ -3331,6 +3785,44 @@ func _resolve_partner_world_actions(hit: Dictionary) -> Array[Dictionary]:
 	var wp: Vector3 = hit.get("pos", Vector3.ZERO) as Vector3
 	var cell: Vector2i = hit.get("cell", IsleTileMapScript.world_to_cell(wp.x, wp.z)) as Vector2i
 	if not amap.in_bounds(cell.x, cell.y):
+		return actions
+	# Ground pickable items (weed, ground_item, shell, lake_forage, star_shard).
+	var gp: Dictionary = amap.get_ground_placement_at(cell.x, cell.y)
+	if not gp.is_empty() and not amap.is_harbor_bay() and not _is_harbor_builtin_placement(gp):
+		var gk := String(gp.get("kind", ""))
+		if gk in ["weed", "ground_item", "shell", "lake_forage", "star_shard"]:
+			var gpos := amap.cell_center_world(cell.x, cell.y)
+			var g_lbl := "拔草" if gk == "weed" else ("拾·%s" % (db.get_item_name(String(gp.get("item_id", ""))) if db != null else String(gp.get("item_id", ""))))
+			actions.append({
+				"kind": "pickup",
+				"actor_cid": "starter_uchi",
+				"cell": cell,
+				"expected_pid": String(gp.get("id", "")),
+				"label": g_lbl,
+				"icon": "leaf" if gk in ["weed", "lake_forage"] else "hand",
+				"stand_pos": gpos,
+				"face_pos": gpos,
+				"reach_m": 0.95,
+			})
+			return actions
+	# Partner Cabin counter (sell / catalog for Partner's own pockets & wallet).
+	var bp_cab: Dictionary = amap.get_placement_at(cell.x, cell.y)
+	if not bp_cab.is_empty() and String(bp_cab.get("kind", "")) in ["villager_house", "villager_tent"] and String(bp_cab.get("npc_id", "")) == IsleVillagersScript.MANAGER_ID and villagers != null and villagers.manager_only and not villagers.cabin_pending:
+		var bcx := int(bp_cab.get("cx", cell.x))
+		var bcz := int(bp_cab.get("cz", cell.y))
+		var bw_c := maxi(2, int(bp_cab.get("w", 3)))
+		var bh_c := maxi(2, int(bp_cab.get("h", 3)))
+		var porch_c := _find_building_front_door_pos(amap, bcx, bcz, bw_c, bh_c)
+		var door_c := amap.cell_center_world(bcx + int(bw_c / 2), bcz + bh_c - 1)
+		actions.append({
+			"kind": "partner_cabin_counter",
+			"actor_cid": "starter_uchi",
+			"label": "搭档小屋柜台",
+			"icon": "shop",
+			"stand_pos": porch_c,
+			"face_pos": door_c,
+			"reach_m": 1.25,
+		})
 		return actions
 	# Plaza bench (live-queried so a removed bench never resolves).
 	if world_props != null:
@@ -3404,6 +3896,21 @@ func _execute_partner_world_action(cid: String, act: Dictionary) -> void:
 		## R2-C.4: porch arrival; cabin entry only under the strict autonomy conditions.
 		if autonomy.has_method("on_mover_cabin_arrival"):
 			autonomy.call("on_mover_cabin_arrival", cid, act)
+		return
+	if k == "pickup":
+		var exec_cid := String(act.get("actor_cid", cid)).strip_edges().to_lower()
+		var cell_pk: Vector2i = act.get("cell", Vector2i(-1, -1)) as Vector2i
+		var exp_pid := String(act.get("expected_pid", ""))
+		var pk_r := execute_resident_pickup(exec_cid, cell_pk, exp_pid, "", {}, true)
+		if not bool(pk_r.get("ok", false)) and ui_root != null and controlled_cid == exec_cid:
+			var pr_r := String(pk_r.get("reason", ""))
+			if pr_r == "pocket_full":
+				ui_root.show_toast("口袋已满")
+		return
+	if k == "partner_cabin_counter":
+		var exec_cb := String(act.get("actor_cid", cid)).strip_edges().to_lower()
+		if controlled_cid == exec_cb and ui_root != null:
+			CabinUi.list_items(self, true, 0, exec_cb)
 		return
 	if k == "_partner_sit":
 		## Arrival safety: the furniture may have been removed / taken / MOVED mid-walk. Re-verify
@@ -5468,7 +5975,7 @@ func _build_outdoor_ground_actions(amap: IsleTileMapScript, gp: Dictionary, cell
 	if gk == "message_bottle":
 		actions.append({"kind": "pickup_bottle", "pid": String(gp["id"]), "label": "漂流瓶", "icon": "gift", "stand_pos": gpos, "face_pos": gpos})
 	elif gk == "weed":
-		actions.append({"kind": "pickup", "cell": cell, "label": "拔草", "icon": "leaf", "stand_pos": gpos, "face_pos": gpos})
+		actions.append({"kind": "pickup", "actor_cid": "clover", "expected_pid": String(gp.get("id", "")), "cell": cell, "label": "拔草", "icon": "leaf", "stand_pos": gpos, "face_pos": gpos})
 	elif gk == "flower":
 		var has_wc_fl := _is_tool_equipped("watering_can")
 		var has_sh_fl := _is_tool_equipped("shovel")
@@ -5511,7 +6018,7 @@ func _build_outdoor_ground_actions(amap: IsleTileMapScript, gp: Dictionary, cell
 	elif gk == "ground_item" or gk == "shell" or gk == "lake_forage" or gk == "star_shard":
 		var nm := db.get_item_name(String(gp.get("item_id", "")))
 		var pick_pfx := "采" if gk == "lake_forage" else "拾"
-		actions.append({"kind": "pickup", "cell": cell, "label": "%s·%s" % [pick_pfx, nm], "icon": "meteor" if gk == "star_shard" else ("leaf" if gk == "lake_forage" else "hand"), "stand_pos": gpos, "face_pos": gpos})
+		actions.append({"kind": "pickup", "actor_cid": "clover", "expected_pid": String(gp.get("id", "")), "cell": cell, "label": "%s·%s" % [pick_pfx, nm], "icon": "meteor" if gk == "star_shard" else ("leaf" if gk == "lake_forage" else "hand"), "stand_pos": gpos, "face_pos": gpos})
 	elif gk == "comm_part":
 		if _is_tool_equipped("shovel"):
 			var adj_cp := _find_adjacent_walkable_cell(cell, player_actor.current_anchor_pos)
@@ -8711,29 +9218,10 @@ func _execute_context_target_action(ctx_target: Dictionary) -> void:
 			ui_root.refresh_all_views()
 	elif k == "pickup":
 		var cc: Vector2i = _last_context_target["cell"] as Vector2i
-		var amap_pk := _active_outdoor_map()
-		var pre_gp: Dictionary = amap_pk.get_ground_placement_at(cc.x, cc.y) if amap_pk != null else {}
-		if is_on_harbor() or (amap_pk != null and amap_pk.is_harbor_bay()) or _is_harbor_builtin_placement(pre_gp):
-			return
-		var pre_gkind := String(pre_gp.get("kind", ""))
-		var pre_var := String(pre_gp.get("variant", ""))
-		var pk_wp := (amap_pk.cell_center_world(cc.x, cc.y) if amap_pk != null else tile_map.cell_center_world(cc.x, cc.y)) + Vector3(0.0, 0.14, 0.0)
-		var res := session.commit_op("player", "pickup_item", func() -> Dictionary:
-			var pickup := trees.pickup_at(cc.x, cc.y)
-			if pickup.ok and villagers.manager_only and pickup.get("item_id", "") != "":
-				hero_life.record_harvest(self, pickup.item_id, pickup.get("qty", 1), "拾取")
-			return pickup
-		, "", {}, true)
-		if bool(res.get("ok", false)):
-			var pk_iid := String(res.get("item_id", ""))
-			var is_pluck := (pk_iid == "weed" or pk_iid.begins_with("flower_") or pre_gkind in ["weed", "flower"])
-			play_actor_interaction(player_actor, "pluck_harvest" if is_pluck else "pickup_ground", pk_wp, pk_iid, pre_var, "pickup")
-			if pk_iid == "weed" or pk_iid.begins_with("flower_") or pk_iid.begins_with("fruit_") or pk_iid.begins_with("shell_") or pk_iid == "tree_branch":
-				_play_harvest_pluck_combo()
-			ValleyPocketUiTheme.play_sfx("confirm", self)
-			world_props.sync_active_props(IsleTileMapScript.cell_to_acre(cc.x, cc.y), 1, true)
-			ui_root.refresh_all_views()
-		elif String(res.get("reason", "")) == "pocket_full":
+		var pk_cid := String(_last_context_target.get("actor_cid", "clover")).strip_edges().to_lower()
+		var pk_exp := String(_last_context_target.get("expected_pid", ""))
+		var res := execute_resident_pickup(pk_cid, cc, pk_exp, "", {}, false)
+		if not bool(res.get("ok", false)) and String(res.get("reason", "")) == "pocket_full" and ui_root != null:
 			ui_root.show_toast("口袋已满")
 	elif k == "tree":
 		var cc: Vector2i = _last_context_target["cell"] as Vector2i
@@ -8901,6 +9389,8 @@ func _on_checkin_completed(p_name: String, preset_id: String, hemi: String, layo
 		var chk_res := onboarding.complete_checkin(p_name, preset_id, hemi, layout_idx, clock.get_date_key_string(), nat_fruit, bm, bd, c_rec, p_preset_id, chk_access)
 		if bool(chk_res.get("ok", false)) and is_free_wardrobe_enabled() and not onboarding.player_recipe.is_empty():
 			closet.bootstrap_from_recipe(onboarding.player_recipe, true)
+		if bool(chk_res.get("ok", false)):
+			_sync_residents_and_homes_metadata()
 		return chk_res
 	)
 	if not bool(res.get("ok", false)):
@@ -10234,6 +10724,7 @@ func _do_place_partner_cabin(site: Vector2i, is_relocate: bool = false) -> Dicti
 		var result := villagers.place_partner_cabin(tile_map, pockets, site.x, site.y, is_relocate)
 		if result.ok:
 			result.yard = Yard.finish(tile_map, home, before, villagers)
+			_sync_residents_and_homes_metadata()
 		return result
 	)
 	if not bool(res.get("ok", false)):
@@ -10303,7 +10794,10 @@ func _find_pitch_tent_site_near_player() -> Vector2i:
 
 func _do_pitch_tent(tc: Vector2i) -> bool:
 	var res := session.commit_op("player", "pitch_tent", func() -> Dictionary:
-		return onboarding.pitch_player_tent(tile_map, pockets, nook_miles, tc.x, tc.y)
+		var pr := onboarding.pitch_player_tent(tile_map, pockets, nook_miles, tc.x, tc.y)
+		if bool(pr.get("ok", false)):
+			_sync_residents_and_homes_metadata()
+		return pr
 	)
 	if not bool(res.get("ok", false)):
 		var rr := String(res.get("reason", ""))
@@ -10365,6 +10859,7 @@ func _do_sleep_into_day2() -> void:
 		IsleDayRolloverScript.apply_rollover_days(clock, tile_map, trees, nook_miles, db, session.world_seed, ev, rocks_dig, sky_gifts, diy, _m3_bundle())
 		var w_r := onboarding.wake_up_day2(wallet)
 		villagers.ensure_m4_bootstrap(db, tile_map)
+		_sync_residents_and_homes_metadata()
 		IsleDayRolloverScript.ensure_m5_bootstrap(clock, db, session.world_seed, _m3_bundle(), tile_map, _get_player_base_recipe(onboarding.player_preset))
 		IsleDayRolloverScript.ensure_m6_bootstrap(db, _m3_bundle(), tile_map)
 		IsleDayRolloverScript.ensure_m7_bootstrap(clock, db, _m3_bundle(), tile_map, get_player_cell())
@@ -10410,13 +10905,128 @@ func wear_pocket_garment(slot_idx: int) -> Dictionary:
 	return {"ok": true, "item_id": wg_iid, "garment_id": gid, "slot": wslot, "dye": dye}
 
 
+func _on_partner_pocket_action(
+	cid: String,
+	pk: IslePocketsScript,
+	wl: IsleWalletScript,
+	action: String,
+	slot_idx: int,
+	extra: Dictionary
+) -> void:
+	## Resident-scoped pocket actions for Partner ("starter_uchi"): mutates ONLY Partner's own
+	## pockets & wallet inside an atomic commit_op, NEVER touching Clover's state!
+	if is_resident_control_unsupported_here(cid):
+		return
+	var p_cell := _get_resident_outdoor_cell(cid)
+	var p_act := get_resident_actor(cid)
+	var p_dir := Vector2i(0, 1)
+	if action == "drop":
+		if pk.is_slot_locked(slot_idx):
+			ValleyPocketUiTheme.play_sfx("deny", self)
+			if ui_root != null:
+				ui_root.show_toast("已锁定的物品不可丢弃")
+			return
+		if String(pk.get_slot(slot_idx).get("id", "")) in ["camp_tent_kit", "partner_cabin_kit", "harbor_pass"]:
+			if ui_root != null:
+				ui_root.show_toast("重要通行物品不可丢弃")
+			return
+		if autonomy != null and (autonomy.is_partner_in_cabin(cid) or autonomy.is_partner_visiting_home(cid)):
+			if ui_root != null:
+				ui_root.show_toast("需到户外使用")
+			return
+	var pre_sd := pk.get_slot(slot_idx) if slot_idx >= 0 else {}
+	var res := session.commit_op(cid, "pocket_%s" % action, func() -> Dictionary:
+		match action:
+			"toggle_lock":
+				var item := pk.get_slot(slot_idx)
+				if item.is_empty() or not villagers.manager_only:
+					return {"ok": false, "reason": "empty_slot"}
+				var meta: Dictionary = item.get("meta", {}) if (item.get("meta") is Dictionary) else {}
+				if bool(meta.get("locked", false)):
+					meta.erase("locked")
+				else:
+					meta["locked"] = true
+				item["meta"] = meta
+				pk.edit_slots()[slot_idx] = item
+				return {"ok": true}
+			"sort":
+				pk.sort_pockets()
+				return {"ok": true}
+			"split_one":
+				return pk.split_one(slot_idx)
+			"split_slot":
+				return pk.split_slot(slot_idx, int(extra.get("qty", 1)), int(extra.get("target_slot", -1)))
+			"move_slot":
+				return pk.move_or_merge_slot(slot_idx, int(extra.get("target_slot", -1)))
+			"open_bag":
+				return pk.open_bells_bag(slot_idx, wl)
+			"split_bells":
+				return pk.split_bells_bag(int(extra.get("amount", 1000)), wl)
+			"drop":
+				if p_cell.x < 0:
+					return {"ok": false, "reason": "resident_not_in_scene"}
+				return trees.drop_from_pocket(slot_idx, p_cell, p_dir, pk)
+			_:
+				return {"ok": false, "reason": "unsupported_partner_pocket_action"}
+	)
+	if bool(res.get("ok", false)) and String(res.get("status", "")) != "rolled_back" and not bool(res.get("rolled_back", false)):
+		if action == "drop":
+			var dc: Vector2i = res.get("cell", p_cell) as Vector2i
+			if p_act != null and is_instance_valid(p_act) and tile_map != null and tile_map.in_bounds(dc.x, dc.y):
+				play_actor_interaction(p_act, "drop_item", tile_map.cell_center_world(dc.x, dc.y) + Vector3(0.0, 0.16, 0.0), String(pre_sd.get("id", "")), String(pre_sd.get("variant", "")), "drop")
+			if world_props != null and dc.x >= 0:
+				world_props.sync_active_props(IsleTileMapScript.cell_to_acre(dc.x, dc.y), 1, true)
+		ValleyPocketUiTheme.play_sfx("confirm", self)
+		if ui_root != null:
+			ui_root.refresh_all_views()
+	else:
+		ValleyPocketUiTheme.play_sfx("deny", self)
+
+
+static func _normalize_pocket_expected_slot(d: Dictionary) -> Dictionary:
+	if d.is_empty():
+		return {}
+	var norm: Variant = JSON.parse_string(JSON.stringify(d))
+	var out: Dictionary = (norm as Dictionary) if (norm is Dictionary) else d.duplicate(true)
+	if out.get("meta") is Dictionary:
+		var m := (out["meta"] as Dictionary).duplicate(true)
+		# Tolerate volatile 15s freshness seconds tick while strictly checking id, qty, variant, durability, fresh_state & all flags!
+		m.erase("fresh_u")
+		out["meta"] = m
+	return out
+
+
 func _on_pocket_action(action: String, slot_idx: int, extra: Dictionary) -> void:
-	if not _require_hero_control():
+	var bound_cid := String(extra.get("bound_cid", "clover")).strip_edges().to_lower()
+	if bound_cid.is_empty():
+		bound_cid = "clover"
+	var bound_seq := int(extra.get("bound_control_seq", -1))
+	# Strict resident binding & control-switch generation check:
+	# delayed actions after control switch (even away + switch back!) or release are ALWAYS rejected!
+	if controlled_cid != bound_cid or (bound_seq >= 0 and bound_seq != control_switch_seq):
+		if ui_root != null:
+			ui_root.show_toast("请先切回操控对应居民" if bound_cid != "clover" else "请先切回操控主角")
+		ValleyPocketUiTheme.play_sfx("deny", self)
 		return
 	if action == "drop_blocked_toast":
 		var b_msg := String(extra.get("toast", "")).strip_edges()
 		if not b_msg.is_empty() and ui_root != null:
 			ui_root.show_toast(b_msg)
+		return
+	var target_pk := get_resident_pockets(bound_cid)
+	var target_wl := get_resident_wallet(bound_cid)
+	if target_pk == null or target_wl == null:
+		return
+	if extra.has("expected") and extra["expected"] is Dictionary and slot_idx >= 0:
+		var exp_d := extra["expected"] as Dictionary
+		var live_d := target_pk.get_slot(slot_idx)
+		if live_d != exp_d and _normalize_pocket_expected_slot(live_d) != _normalize_pocket_expected_slot(exp_d):
+			if ui_root != null:
+				ui_root.show_toast("物品已变动")
+			ValleyPocketUiTheme.play_sfx("deny", self)
+			return
+	if bound_cid != "clover":
+		_on_partner_pocket_action(bound_cid, target_pk, target_wl, action, slot_idx, extra)
 		return
 	var is_indoor := is_interior_active()
 	var is_swim := swim_state != null and swim_state.is_in_water()
@@ -13052,7 +13662,14 @@ func _on_home_fridge_withdraw(fridge_idx: int) -> void:
 func _has_any_perishable_food() -> bool:
 	if db == null:
 		return false
-	return IsleFoodEcologyScript.has_any_perishable_world(pockets, home, db, tile_map)
+	if residents != null:
+		for rcid in residents.list_resident_ids():
+			var r_pk := residents.get_pockets(rcid)
+			if r_pk != null and IsleFoodEcologyScript.has_any_perishable(r_pk.slots as Array, db):
+				return true
+	elif pockets != null and IsleFoodEcologyScript.has_any_perishable(pockets.slots as Array, db):
+		return true
+	return IsleFoodEcologyScript.has_any_perishable_world(null, home, db, tile_map)
 
 
 func _tick_running_food_freshness(delta: float) -> void:
@@ -13075,17 +13692,25 @@ func _tick_running_food_freshness(delta: float) -> void:
 	_freshness_tick_acc = 0.0
 	if not _has_any_perishable_food():
 		return
+	var other_pockets: Array = []
+	if residents != null:
+		for rcid in residents.list_resident_ids():
+			if rcid == "clover":
+				continue
+			var r_pk := residents.get_pockets(rcid)
+			if r_pk != null:
+				other_pockets.append(r_pk)
 	var chilled := home != null and home.has_placed_fridge(db, tile_map)
 	var max_slots: int = home.get_storage_capacity() if home != null else IsleHomeScript.TENT_CHEST_STORAGE_CAPACITY
 	var fr_box := {"spoiled_count": 0, "state_changed": false}
 	var tx := session.commit_op("system", "tick_food_freshness", func() -> Dictionary:
-		var fr := food_ecology.advance_running_freshness(step_s, pockets, home, db, chilled, max_slots, tile_map)
+		var fr := food_ecology.advance_running_freshness(step_s, pockets, home, db, chilled, max_slots, tile_map, other_pockets)
 		if not bool(fr.get("changed", false)):
 			return {"ok": false, "reason": "no_freshness_change"}
 		fr_box["spoiled_count"] = int(fr.get("spoiled_count", 0))
 		fr_box["state_changed"] = bool(fr.get("state_changed", false))
 		return {"ok": true, "spoiled_count": fr_box["spoiled_count"], "state_changed": fr_box["state_changed"]}
-	, "", {}, true)
+	, "", {}, true, PackedStringArray(["residents", "homes", "tile_map"]))
 	if not bool(tx.get("ok", false)):
 		return
 	if int(fr_box["spoiled_count"]) > 0:
@@ -13134,7 +13759,7 @@ func _tick_active_habitats(delta: float) -> void:
 				if not _stage_habitat_tick(item, rid, seconds, changes):
 					return
 		if not changes.is_empty():
-			touched.append("home")
+			touched.append("homes")
 	if tile_map != null and not tile_map.write_fence:
 		var indoor_count := changes.size()
 		for item in tile_map.placements.values():
@@ -19869,6 +20494,7 @@ func _on_studio_applied(new_recipe: Dictionary, new_name: String) -> void:
 		var changed := session.commit_op("player", "manager_appearance", func() -> Dictionary:
 			villagers.manager_recipe = clean_rec.duplicate(true)
 			villagers.manager_name = clean_nm.left(12) if not clean_nm.is_empty() else db.get_npc_name(vid)
+			_sync_residents_and_homes_metadata()
 			return {"ok": true}
 		)
 		if not changed.ok:
@@ -19926,6 +20552,7 @@ func _on_studio_applied(new_recipe: Dictionary, new_name: String) -> void:
 		onboarding.player_recipe = clean_rec.duplicate(true)
 		if not clean_nm.is_empty():
 			onboarding.player_name = clean_nm.substr(0, 12)
+		_sync_residents_and_homes_metadata()
 		return {"ok": true}
 	)
 	if bool(res.get("ok", false)):
@@ -21594,11 +22221,12 @@ func _find_first_exhibitable_pocket_slot() -> int:
 		var sd := pockets.get_slot(i)
 		if sd.is_empty():
 			continue
+		if pockets.is_slot_protected(i) or IsleVillagersScript.DailyLife.protected(sd):
+			continue
 		var iid := String(sd.get("id", ""))
 		if db.is_key_item(iid):
 			continue
-		var md: Dictionary = sd.get("meta", {}) as Dictionary if (sd.get("meta") is Dictionary) else {}
-		if bool(md.get("keepsake", false)) or iid.begins_with("ugc_"):
+		if iid.begins_with("ugc_"):
 			return i
 		if fallback < 0 and db.is_decoratable_item(iid):
 			fallback = i

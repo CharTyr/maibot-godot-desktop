@@ -86,8 +86,8 @@ func _run() -> void:
 		await process_frame
 	k.ui_root.close_all_modals(true)
 	k._startup_select_mode = false
-	_assert(IsleSaveScript.CURRENT_VERSION == 8, "0.2 IsleSave.CURRENT_VERSION remains 8", IsleSaveScript.CURRENT_VERSION)
-	_assert(k.session._modules.size() == 38, "0.3 IsleSession persisted modules count remains 38", k.session._modules.size())
+	_assert(IsleSaveScript.CURRENT_VERSION == 9, "0.2 IsleSave.CURRENT_VERSION == 9", IsleSaveScript.CURRENT_VERSION)
+	_assert(k.session._modules.size() == 34, "0.3 IsleSession persisted modules count is 34 (v9 residents+homes)", k.session._modules.size())
 
 	await _test_item_10_agent_silence(k)
 	_test_item_11_ornamental_and_auto_farming(k)

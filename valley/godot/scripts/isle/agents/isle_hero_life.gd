@@ -255,8 +255,11 @@ func resume(k: Node) -> void:
 	var life: Life = k.villagers.life
 	if life.mode == "sleep":
 		var recovery: Dictionary = k.session.commit_op("system", "sleep_recovery", func() -> Dictionary:
-			return life.advance(k, 0.0, true)
-		, "", {}, false, PackedStringArray(["villagers"]))
+			var r_rec := life.advance(k, 0.0, true)
+			if k.has_method("advance_non_hero_bodies"):
+				k.call("advance_non_hero_bodies", 0.0, true)
+			return r_rec
+		, "", {}, false, PackedStringArray(["residents", "villagers"]))
 		if not recovery.ok:
 			push_warning("sleep_recovery slot=%s result=%s" % [k.session.slot_name, recovery])
 			return
@@ -524,8 +527,11 @@ func advance(k: Node) -> void:
 	var seconds := elapsed
 	elapsed = 0.0
 	var result: Dictionary = k.session.commit_op("system", "daily_needs", func() -> Dictionary:
-		return k.villagers.life.advance(k, seconds)
-	, "", {}, true, PackedStringArray(["villagers"]))
+		var h_adv: Dictionary = k.villagers.life.advance(k, seconds)
+		if k.has_method("advance_non_hero_bodies"):
+			k.call("advance_non_hero_bodies", seconds, false)
+		return h_adv
+	, "", {}, true, PackedStringArray(["residents", "villagers"]))
 	if not result.ok:
 		push_warning("daily_needs slot=%s result=%s" % [k.session.slot_name, result])
 		return

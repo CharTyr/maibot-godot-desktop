@@ -90,7 +90,7 @@ func _test_g10_exhibition_escrow_and_design_cascade(catalog: ValleyCatalogScript
 		"id": "starter_uchi",
 		"name": "小满搭档",
 		"inventory": [
-			{"id": "furn_tea_set", "qty": 1, "durability": 0, "variant": "sage", "meta": {"keepsake": true, "gift_from": "clover"}},
+			{"id": "furn_tea_set", "qty": 1, "durability": 0, "variant": "sage", "meta": {"craft_series": "celadon", "edition": "autumn_tea"}},
 		],
 	}
 	var wallet := IsleWalletScript.new()
@@ -105,7 +105,7 @@ func _test_g10_exhibition_escrow_and_design_cascade(catalog: ValleyCatalogScript
 	_assert(IsleUgcRegistryScript.get_exhibition_slot_owner("exhibit_plinth_0") == "clover" and IsleUgcRegistryScript.get_exhibition_slot_owner("exhibit_plinth_1") == "starter_uchi" and IsleUgcRegistryScript.get_exhibition_slot_owner("plaza_easel") == "clover", "1.2 Exhibition slot ownership mapping matches contract")
 
 	# 1.2 Atomic escrow of Hero item preserving full meta + seasonal +200 miles stamp (0 G)
-	var vase_meta := {"keepsake": true, "author_name": "麦麦", "edition": "autumn_01"}
+	var vase_meta := {"craft_series": "atelier", "author_name": "麦麦", "edition": "autumn_01"}
 	pockets.add_item("furn_ceramic_vase", 1, -1, "amber", vase_meta)
 
 	var wrong_owner := ugc.curate_exhibit_item("exhibit_plinth_0", "starter_uchi", "pocket", 0, {"pockets": pockets}, "越权展品", "", 10, "2026_autumn", false, nook_miles, wallet)

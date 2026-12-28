@@ -11,7 +11,7 @@ const SCHEMA := "mai_valley_isle"
 const BUNDLE_SCHEMA := "mai_valley_save_bundle"
 const BUNDLE_VERSION := 1
 const INDEX_FILENAME := "_save_index.json"
-const CURRENT_VERSION := 8
+const CURRENT_VERSION := 9
 const MIN_SUPPORTED_VERSION := 1
 const DEFAULT_ROOT_DIR := "user://isles"
 const DEFAULT_RECOVERY_DIR := "user://recovered_isles"
@@ -40,7 +40,7 @@ func _init(p_root_dir: String = DEFAULT_ROOT_DIR, p_recovery_dir: String = DEFAU
 			var mods: Dictionary = out["modules"] as Dictionary
 			for k in ["tool_ring", "diy", "sky_gifts", "rocks_dig", "critterpedia"]:
 				if not mods.has(k):
-					mods[k] = {}
+					mods[k] = {"_v": 1, "ring_slots": ["", "", "", "", "", "", "", ""]} if k == "tool_ring" else {}
 			# Normalize early-M1 v1 pre-checkin saves that recorded days_visited=1 / legacy default name before pre-checkin rollover pause.
 			var ob_v: Variant = mods.get("onboarding", null)
 			var wl_v: Variant = mods.get("wallet", null)
@@ -67,7 +67,26 @@ func _init(p_root_dir: String = DEFAULT_ROOT_DIR, p_recovery_dir: String = DEFAU
 			var mods: Dictionary = out["modules"] as Dictionary
 			for k in ["mailbox", "home", "shop", "nook_stop"]:
 				if not mods.has(k):
-					mods[k] = {}
+					if k == "home":
+						mods[k] = {
+							"_v": 2,
+							"stage": 0,
+							"loan_balance": 0,
+							"storage_upgrade_tier": 0,
+							"independent_storage_capacity": 0,
+							"pending_upgrade_stage": -1,
+							"roof_color": "terracotta",
+							"siding_style": "cream_wood",
+							"door_style": "arched_oak",
+							"furn_seq": 0,
+							"storage_items": [],
+							"fridge_items": [],
+							"migration_overflow": [],
+							"rooms": {},
+							"renovation": {},
+						}
+					else:
+						mods[k] = {}
 			out["modules"] = mods
 		return out
 	)
@@ -99,7 +118,10 @@ func _init(p_root_dir: String = DEFAULT_ROOT_DIR, p_recovery_dir: String = DEFAU
 			var mods: Dictionary = out["modules"] as Dictionary
 			for k in ["closet", "tailor", "designs", "diving", "visitors", "starlight"]:
 				if not mods.has(k):
-					mods[k] = {}
+					if k == "closet":
+						mods[k] = {"owned": {}, "equipped": {}, "equipped_variant": {}, "worn_design": {}, "bootstrapped": false}
+					else:
+						mods[k] = {}
 			var sh_raw: Variant = mods.get("shop", {})
 			var sh: Dictionary = (sh_raw as Dictionary) if (sh_raw is Dictionary) else {}
 			var ck_raw: Variant = mods.get("clock", {})
@@ -154,6 +176,295 @@ func _init(p_root_dir: String = DEFAULT_ROOT_DIR, p_recovery_dir: String = DEFAU
 			out["modules"] = mods
 		return out
 	)
+	# Built-in v8 -> v9 migration: Per-resident persistent state ("residents") & per-home registry ("homes") with zero dual-write!
+	register_migration(8, func(w: Dictionary) -> Dictionary:
+		var out := w
+		if not (out.get("modules") is Dictionary):
+			return {"__migration_error__": "corrupt_missing_modules_container"}
+		var mods: Dictionary = out["modules"] as Dictionary
+		var already_v9 := (
+			mods.has("residents") and (mods["residents"] is Dictionary)
+			and mods.has("homes") and (mods["homes"] is Dictionary)
+			and not mods.has("wallet") and not mods.has("pockets")
+			and not mods.has("stamina") and not mods.has("closet")
+			and not mods.has("tool_ring") and not mods.has("home")
+		)
+		if already_v9:
+			out["modules"] = mods
+			return out
+
+		# Fail closed: NEVER launder a corrupt v8 save missing any retired top-level module!
+		for req_k in ["wallet", "pockets", "stamina", "closet", "tool_ring", "home"]:
+			if not mods.has(req_k) or not (mods[req_k] is Dictionary):
+				return {"__migration_error__": "corrupt_missing_module", "module": req_k}
+
+		if mods.has("villagers") and not (mods["villagers"] is Dictionary):
+			return {"__migration_error__": "corrupt_missing_module", "module": "villagers"}
+		var vl: Dictionary = mods.get("villagers", {}) as Dictionary if (mods.get("villagers") is Dictionary) else {}
+		var tm: Dictionary = mods.get("tile_map", {}) as Dictionary if (mods.get("tile_map") is Dictionary) else {}
+		var wl_raw: Dictionary = (mods["wallet"] as Dictionary).duplicate(true)
+		var pk_raw: Dictionary = (mods["pockets"] as Dictionary).duplicate(true)
+		var st_raw: Dictionary = (mods["stamina"] as Dictionary).duplicate(true)
+		var cl_raw: Dictionary = (mods["closet"] as Dictionary).duplicate(true)
+		var tr_raw: Dictionary = (mods["tool_ring"] as Dictionary).duplicate(true)
+		var hm_raw: Dictionary = (mods["home"] as Dictionary).duplicate(true)
+
+		var is_mgr_only := bool(vl.get("manager_only", false))
+		var ros: Dictionary = vl.get("roster", {}) as Dictionary if (vl.get("roster") is Dictionary) else {}
+		var docs_raw: Dictionary = {}
+		if vl.has("documents"):
+			var docs_v: Variant = vl["documents"]
+			if not (docs_v is Dictionary):
+				return {"__migration_error__": "corrupt_documents"}
+			docs_raw = docs_v as Dictionary
+			if is_mgr_only or not docs_raw.is_empty():
+				for dk_raw in docs_raw.keys():
+					if not (dk_raw is String) or not (String(dk_raw) in ["clover", "starter_uchi"]):
+						return {"__migration_error__": "corrupt_documents"}
+					var doc_entry_v: Variant = docs_raw[dk_raw]
+					if not (doc_entry_v is Dictionary):
+						return {"__migration_error__": "corrupt_documents"}
+					var doc_entry := doc_entry_v as Dictionary
+					var dt_v: Variant = doc_entry.get("text", null)
+					var dr_i := _v8_parse_whole_int(doc_entry.get("revision", null))
+					if doc_entry.size() != 2 or not doc_entry.has("text") or not doc_entry.has("revision") \
+						or not (dt_v is String) or String(dt_v).length() > 8192 or dr_i < 1:
+						return {"__migration_error__": "corrupt_documents"}
+
+		# Extract Clover's physical body out of villagers.life and keep villagers.life journal-only!
+		# Fail closed (corrupt_life_body) on ANY malformed or out-of-range body/journal field — NEVER lossily coerce!
+		var hero_body := {
+			"fullness": 75.0,
+			"energy": 90.0,
+			"mode": "awake",
+			"sleep_at": 0,
+			"home_rest": false,
+			"bed": {},
+		}
+		if vl.has("life"):
+			var life_v: Variant = vl["life"]
+			if not (life_v is Dictionary):
+				return {"__migration_error__": "corrupt_life_body"}
+			var life_d := life_v as Dictionary
+			var has_body_keys := (
+				life_d.has("fullness") or life_d.has("energy") or life_d.has("mode")
+				or life_d.has("sleep_at") or life_d.has("home_rest") or life_d.has("bed")
+			)
+			if is_mgr_only and life_d.is_empty():
+				return {"__migration_error__": "corrupt_life_body"}
+			if has_body_keys or is_mgr_only:
+				if not life_d.has("fullness") or not _v8_is_valid_percent(life_d["fullness"]):
+					return {"__migration_error__": "corrupt_life_body"}
+				if not life_d.has("energy") or not _v8_is_valid_percent(life_d["energy"]):
+					return {"__migration_error__": "corrupt_life_body"}
+				var m_v: Variant = life_d.get("mode", null)
+				if not (m_v is String) or not (String(m_v) in ["awake", "sleep", "rest"]):
+					return {"__migration_error__": "corrupt_life_body"}
+				var m_str := String(m_v)
+				var sa_i := _v8_parse_whole_int(life_d.get("sleep_at", null))
+				if sa_i < 0:
+					return {"__migration_error__": "corrupt_life_body"}
+				var hr_v: Variant = life_d.get("home_rest", null)
+				if not (hr_v is bool):
+					return {"__migration_error__": "corrupt_life_body"}
+				var hr_b := bool(hr_v)
+				if (m_str == "sleep") != (sa_i > 0) or (m_str == "awake" and hr_b):
+					return {"__migration_error__": "corrupt_life_body"}
+				var bed_v: Variant = life_d.get("bed", {})
+				if not (bed_v is Dictionary):
+					return {"__migration_error__": "corrupt_life_body"}
+				var bed_out := (bed_v as Dictionary).duplicate(true)
+				if not bed_out.is_empty():
+					var slot_i := _v8_parse_whole_int(bed_out.get("slot", null))
+					if not hr_b or slot_i < 0:
+						return {"__migration_error__": "corrupt_life_body"}
+					for bkey in ["room", "uid"]:
+						var bkv: Variant = bed_out.get(bkey, null)
+						if not (bkv is String) or String(bkv).is_empty():
+							return {"__migration_error__": "corrupt_life_body"}
+					bed_out["slot"] = slot_i
+				hero_body = {
+					"fullness": float(life_d["fullness"]),
+					"energy": float(life_d["energy"]),
+					"mode": m_str,
+					"sleep_at": sa_i,
+					"home_rest": hr_b,
+					"bed": bed_out,
+				}
+				if is_mgr_only:
+					var ser_i := _v8_parse_whole_int(life_d.get("serial", null))
+					var ent_v: Variant = life_d.get("entries", null)
+					if ser_i < 0 or not (ent_v is Array):
+						return {"__migration_error__": "corrupt_life_body"}
+					vl["life"] = {
+						"serial": ser_i,
+						"entries": (ent_v as Array).duplicate(true),
+					}
+
+		var clover_doc: Dictionary = {}
+		if docs_raw.has("clover"):
+			var cd := docs_raw["clover"] as Dictionary
+			clover_doc = {"text": String(cd["text"]), "revision": _v8_parse_whole_int(cd["revision"])}
+
+		var res_order: Array = ["clover"]
+		var res_by_id: Dictionary = {
+			"clover": {
+				"char_id": "clover",
+				"role": "hero",
+				"home_id": "home_clover",
+				"wallet": wl_raw,
+				"pockets": pk_raw,
+				"stamina": st_raw,
+				"closet": cl_raw,
+				"tool_ring": tr_raw,
+				"body": hero_body,
+				"document": clover_doc,
+			},
+		}
+
+		# Derive actual home placement IDs strictly from tile_map.placements (NEVER fabricate placed buildings!)
+		var hero_pid := ""
+		var partner_pid := ""
+		var tm_pl_v: Variant = tm.get("placements", null)
+		if tm_pl_v is Dictionary:
+			for pk_k in (tm_pl_v as Dictionary).keys():
+				var pv: Variant = (tm_pl_v as Dictionary)[pk_k]
+				if not (pv is Dictionary):
+					continue
+				var pd := pv as Dictionary
+				var pkind := String(pd.get("kind", ""))
+				if pkind == "player_tent" or pkind == "player_house":
+					hero_pid = String(pd.get("id", pk_k))
+				elif (pkind == "villager_house" or pkind == "villager_tent") and String(pd.get("npc_id", "")) == "starter_uchi":
+					partner_pid = String(pd.get("id", pk_k))
+
+		var homes_order: Array = ["home_clover"]
+		var homes_by_id: Dictionary = {
+			"home_clover": {
+				"id": "home_clover",
+				"kind": "player_home",
+				"placement_id": hero_pid,
+				"home": hm_raw,
+			},
+		}
+
+		# Only manager_only saves own a v9 Partner resident & home_partner_cabin;
+		# legacy non-manager_only community saves NEVER fabricate a phantom manager or cabin!
+		if is_mgr_only:
+			var partner_slots: Array = []
+			for _si in range(20):
+				partner_slots.append({})
+			if ros.has("starter_uchi") and ros["starter_uchi"] is Dictionary:
+				var p_vr := ros["starter_uchi"] as Dictionary
+				var leg_inv_v: Variant = p_vr.get("inventory", [])
+				if leg_inv_v is Array:
+					var dst_i := 0
+					for li_v in (leg_inv_v as Array):
+						if dst_i >= 20 or not (li_v is Dictionary):
+							continue
+						var li := li_v as Dictionary
+						var li_id := String(li.get("id", "")).strip_edges()
+						if li_id.is_empty():
+							continue
+						var li_meta: Dictionary = (li.get("meta", {}) as Dictionary).duplicate(true) if (li.get("meta") is Dictionary) else {}
+						# Preserve top-level legacy gift/harbor fields if ever stored outside meta
+						for extra_k in ["gift_from", "harbor_gift", "sell_price_override", "gift_from_fp", "gift_from_name", "gift_from_home"]:
+							if li.has(extra_k) and not li_meta.has(extra_k):
+								li_meta[extra_k] = li[extra_k]
+						partner_slots[dst_i] = {
+							"id": li_id,
+							"qty": maxi(1, int(li.get("qty", 1))),
+							"durability": maxi(0, int(li.get("durability", 0))),
+							"variant": String(li.get("variant", "")),
+							"meta": li_meta,
+						}
+						dst_i += 1
+				# Clear legacy partner roster inventory in manager_only mode so items are NEVER double-counted!
+				p_vr["inventory"] = []
+				ros["starter_uchi"] = p_vr
+				vl["roster"] = ros
+
+			var partner_doc: Dictionary = {}
+			if docs_raw.has("starter_uchi"):
+				var pd_doc := docs_raw["starter_uchi"] as Dictionary
+				partner_doc = {"text": String(pd_doc["text"]), "revision": _v8_parse_whole_int(pd_doc["revision"])}
+
+			res_order.append("starter_uchi")
+			res_by_id["starter_uchi"] = {
+				"char_id": "starter_uchi",
+				"role": "manager",
+				"home_id": "home_partner_cabin",
+				"wallet": {
+					"pocket_bells": 0,
+					"abd_bells": 0,
+					"miles": 0,
+					"total_bells_earned": 0,
+					"total_miles_earned": 0,
+					"total_miles_spent": 0,
+				},
+				"pockets": {
+					"capacity": 20,
+					"equipped_slot": -1,
+					"slots": partner_slots,
+				},
+				"stamina": {"current": 0},
+				"closet": {"owned": {}, "equipped": {}, "equipped_variant": {}, "worn_design": {}, "bootstrapped": false},
+				"tool_ring": {"_v": 1, "ring_slots": ["", "", "", "", "", "", "", ""]},
+				"body": {
+					"fullness": 75.0,
+					"energy": 90.0,
+					"mode": "awake",
+					"sleep_at": 0,
+					"home_rest": false,
+					"bed": {},
+				},
+				"document": partner_doc,
+			}
+			var cab_pend := bool(vl.get("cabin_pending", false))
+			homes_order.append("home_partner_cabin")
+			homes_by_id["home_partner_cabin"] = {
+				"id": "home_partner_cabin",
+				"kind": "partner_cabin",
+				"placement_id": "" if cab_pend else partner_pid,
+				"cabin_pending": cab_pend,
+			}
+			vl["documents"] = {}
+
+		if mods.has("villagers"):
+			mods["villagers"] = vl
+
+		mods["residents"] = {
+			"_v": 1,
+			"order": res_order,
+			"by_id": res_by_id,
+		}
+		mods["homes"] = {
+			"_v": 1,
+			"order": homes_order,
+			"by_id": homes_by_id,
+		}
+		for retired_k in ["wallet", "pockets", "stamina", "closet", "tool_ring", "home"]:
+			mods.erase(retired_k)
+		out["modules"] = mods
+		return out
+	)
+
+
+static func _v8_parse_whole_int(raw: Variant) -> int:
+	if raw is int:
+		return int(raw) if int(raw) >= 0 else -1
+	if raw is float:
+		var fv := float(raw)
+		if is_finite(fv) and fv >= 0.0 and fv == floor(fv):
+			return int(fv)
+	return -1
+
+
+static func _v8_is_valid_percent(raw: Variant) -> bool:
+	if raw is int or raw is float:
+		var fv := float(raw)
+		return is_finite(fv) and fv >= 0.0 and fv <= 100.0
+	return false
 
 
 func register_migration(from_version: int, fn: Callable) -> void:
@@ -565,7 +876,17 @@ func run_migrations(world_dict: Dictionary, from_version: int) -> Dictionary:
 		var next_v: Variant = fn.call(cur_world)
 		if not (next_v is Dictionary):
 			return {"ok": false, "reason": "migration_failed", "from_version": cur_ver}
-		cur_world = next_v as Dictionary
+		var next_d := next_v as Dictionary
+		if next_d.has("__migration_error__"):
+			var err_out := {
+				"ok": false,
+				"reason": String(next_d["__migration_error__"]),
+				"from_version": cur_ver,
+			}
+			if next_d.has("module"):
+				err_out["module"] = String(next_d["module"])
+			return err_out
+		cur_world = next_d
 		cur_ver += 1
 	return {"ok": true, "version": cur_ver, "world": cur_world}
 
@@ -588,32 +909,34 @@ func open_slot(slot_name: String) -> Dictionary:
 
 	var p_bytes := FileAccess.get_file_as_bytes(p_path) if p_exists else PackedByteArray()
 	var p_res: Dictionary = _parse_and_validate_bytes(p_bytes) if p_exists else {"ok": false, "reason": "missing"}
+	var p_mig_err_mod := ""
 	if bool(p_res.get("ok", false)):
-		_slot_primary_cache[slot_key] = {
-			"gen": int(p_res["generation"]),
-			"size": p_bytes.size(),
-			"raw_sha256": _sha256_bytes(p_bytes),
-		}
 		var mig: Dictionary = run_migrations(p_res["world"] as Dictionary, int(p_res["version"]))
-		if not bool(mig.get("ok", false)):
-			return {"ok": false, "read_only": true, "reason": String(mig.get("reason", "migration_failed"))}
-		return {
-			"ok": true,
-			"is_new": false,
-			"read_only": false,
-			"recovered_from_backup": false,
-			"migrated_from": int(p_res["version"]),
-			"generation": int(p_res["generation"]),
-			"saved_at_unix": int(p_res.get("saved_at_unix", 0)),
-			"world": mig["world"],
-		}
+		if bool(mig.get("ok", false)):
+			_slot_primary_cache[slot_key] = {
+				"gen": int(p_res["generation"]),
+				"size": p_bytes.size(),
+				"raw_sha256": _sha256_bytes(p_bytes),
+			}
+			return {
+				"ok": true,
+				"is_new": false,
+				"read_only": false,
+				"recovered_from_backup": false,
+				"migrated_from": int(p_res["version"]),
+				"generation": int(p_res["generation"]),
+				"saved_at_unix": int(p_res.get("saved_at_unix", 0)),
+				"world": mig["world"],
+			}
+		p_mig_err_mod = String(mig.get("module", ""))
+		p_res = {"ok": false, "reason": String(mig.get("reason", "migration_failed"))}
 	_slot_primary_cache.erase(slot_key)
 
 	var p_reason: String = String(p_res.get("reason", "corrupt"))
 	if p_reason in ["future_version", "foreign_schema", "unsupported_version"]:
 		return {"ok": false, "read_only": true, "reason": p_reason, "detail": p_res}
 
-	# Primary is missing or corrupt: inspect backup in strict READ-ONLY mode!
+	# Primary is missing or corrupt (including failed migration): inspect backup in strict READ-ONLY mode!
 	if b_exists:
 		var b_res: Dictionary = parse_and_validate_file(b_path)
 		if bool(b_res.get("ok", false)):
@@ -630,12 +953,15 @@ func open_slot(slot_name: String) -> Dictionary:
 					"world": mig_b["world"],
 				}
 
-	return {
+	var fail_res := {
 		"ok": false,
 		"read_only": true,
 		"reason": p_reason,
 		"backup_checked": b_exists,
 	}
+	if not p_mig_err_mod.is_empty():
+		fail_res["module"] = p_mig_err_mod
+	return fail_res
 
 
 static func _slot_owner_alive(pid: int) -> bool:
@@ -985,11 +1311,18 @@ static func summarize_world_dict(world_d: Dictionary, saved_at_unix: int = 0) ->
 	var mods: Dictionary = world_d.get("modules", {}) as Dictionary if (world_d.get("modules") is Dictionary) else {}
 	var ob: Dictionary = mods.get("onboarding", {}) as Dictionary if (mods.get("onboarding") is Dictionary) else {}
 	var tm: Dictionary = mods.get("tile_map", {}) as Dictionary if (mods.get("tile_map") is Dictionary) else {}
-	var wl: Dictionary = mods.get("wallet", {}) as Dictionary if (mods.get("wallet") is Dictionary) else {}
+	var res_m: Dictionary = mods.get("residents", {}) as Dictionary if (mods.get("residents") is Dictionary) else {}
+	var res_by: Dictionary = res_m.get("by_id", {}) as Dictionary if (res_m.get("by_id") is Dictionary) else {}
+	var clover_m: Dictionary = res_by.get("clover", {}) as Dictionary if (res_by.get("clover") is Dictionary) else {}
+	var homes_m: Dictionary = mods.get("homes", {}) as Dictionary if (mods.get("homes") is Dictionary) else {}
+	var homes_by: Dictionary = homes_m.get("by_id", {}) as Dictionary if (homes_m.get("by_id") is Dictionary) else {}
+	var hero_home_entry: Dictionary = homes_by.get("home_clover", {}) as Dictionary if (homes_by.get("home_clover") is Dictionary) else {}
+
+	var wl: Dictionary = clover_m.get("wallet", {}) as Dictionary if (clover_m.get("wallet") is Dictionary and not (clover_m.get("wallet") as Dictionary).is_empty()) else (mods.get("wallet", {}) as Dictionary if (mods.get("wallet") is Dictionary) else {})
 	var ck: Dictionary = mods.get("clock", {}) as Dictionary if (mods.get("clock") is Dictionary) else {}
 	var nm: Dictionary = mods.get("nook_miles", {}) as Dictionary if (mods.get("nook_miles") is Dictionary) else {}
-	var hm: Dictionary = mods.get("home", {}) as Dictionary if (mods.get("home") is Dictionary) else {}
-	var cl: Dictionary = mods.get("closet", {}) as Dictionary if (mods.get("closet") is Dictionary) else {}
+	var hm: Dictionary = hero_home_entry.get("home", {}) as Dictionary if (hero_home_entry.get("home") is Dictionary and not (hero_home_entry.get("home") as Dictionary).is_empty()) else (mods.get("home", {}) as Dictionary if (mods.get("home") is Dictionary) else {})
+	var cl: Dictionary = clover_m.get("closet", {}) as Dictionary if (clover_m.get("closet") is Dictionary and not (clover_m.get("closet") as Dictionary).is_empty()) else (mods.get("closet", {}) as Dictionary if (mods.get("closet") is Dictionary) else {})
 	var ds: Dictionary = mods.get("designs", {}) as Dictionary if (mods.get("designs") is Dictionary) else {}
 	var ug: Dictionary = mods.get("ugc_registry", {}) as Dictionary if (mods.get("ugc_registry") is Dictionary) else {}
 	var vl: Dictionary = mods.get("villagers", {}) as Dictionary if (mods.get("villagers") is Dictionary) else {}

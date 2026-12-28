@@ -164,7 +164,7 @@ func _run() -> void:
 	root.add_child(k_mig)
 	var b_mig := k_mig.boot(null, PackedStringArray(["--isle", "--isle-slot=mig_v7", "--isle-sim-utc=%d" % boot_start_utc, "--no-resident-gateway"]), tmp_root)
 	_assert(bool(b_mig.get("ok", false)) and not k_mig.session.read_only, "Real disk v7 save migrates cleanly to v8 read-write")
-	_assert(int(b_mig.get("migrated_from", 0)) == 7 and IsleSaveScript.CURRENT_VERSION == 8, "Migration reports migrated_from=7 -> CURRENT_VERSION=8")
+	_assert(int(b_mig.get("migrated_from", 0)) == 7 and IsleSaveScript.CURRENT_VERSION == 9, "Migration reports migrated_from=7 -> CURRENT_VERSION=9")
 	_assert(k_mig._validate_cross_module_consistency() == "", "Migrated v7 -> v8 save passes cross-module consistency")
 	_dispose_kernel(k_mig)
 

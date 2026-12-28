@@ -20,11 +20,12 @@ RETAINED_NOTIFICATION_PREFIXES = ("tabletop_", "table_", "harbor_")
 SHARED_VERBS = (
     "edit_document", "talk", "create_ugc_item", "react", "post_letter",
     "social_cue", "sketch_studio", "curate_space", "tabletop", "decorate",
+    "pickup", "buy_display", "sell_pocket",
 )
 HERO = (
     "wear", "wear_design", "clear_design", "set_light",
     "start_activity", "finish_activity", "cancel_activity", "walk", "eat_meal",
-    "set_rest", "buy_display", "sell_pocket", "tend", "share_meal", "cast_line",
+    "set_rest", "tend", "share_meal", "cast_line",
     "place_partner_cabin", "craft_diy", "store_item", "manage_pocket", "claim_mail",
     "preview_renovation", "propose_renovation", "contribute_renovation",
 )
@@ -173,6 +174,7 @@ def tools_for(cid: str):
         "place_item {item_id,cx,cz,rot?} 仅限本人庭院，gift_player {item_id,note?} 送礼给主角，celebrate_event {style?} 节庆欢呼。"
     )
     shared_desc = (
+        "pickup {cx,cz} 或 {pid} 拾取脚边地面物品进自己口袋；buy_display {item_id,stock_id} / sell_pocket {slot,item} 使用自己的钱包与口袋在搭档小屋买卖；"
         "本人庭院 decorate {room:yard:hero/yard:partner,kind:place/move/stow/plant,source?:pocket/storage,slot?,item?,uid?,cx?,cz?,rot?,host_pid?,surface_slot?}，搭档室内限 upstairs (x2,z2)。"
         "observe.isle.yards 查看范围与锁；propose_yard_layout 的 payload={ops:[1..24 条 place/move],note?}，待玩家采纳。"
         "create_ugc_item {name,place,fp,tags,blueprint,dry_run?} 程序化创造 3D 家具（每日配额3件）；"
@@ -742,7 +744,7 @@ class _SingleSlot:
             "name", "role", "region", "cabin_pending", "tent_pending", "in_cabin", "cell",
             "inventory", "ugc_remaining_today", "ugc_crafted", "known_recipes",
             "cooking_unlocked", "mailbox", "unwatered_flowers_count", "unwatered_crops_count",
-            "nearest_unwatered_flora", "document", "wallet", "targets", "fishing_spots",
+            "nearest_unwatered_flora", "document", "wallet", "body", "targets", "fishing_spots",
             "fishing_state", "renovation", "environment", "exhibition", "sketches",
             "life_marks", "active_event", "day_key", "visitors_today", "starry_night", "player_away",
             "tabletop",

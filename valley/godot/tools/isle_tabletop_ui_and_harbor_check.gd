@@ -106,7 +106,7 @@ func _test_contract_invariants() -> void:
 	print("-- 0. Contract Red Lines (MODAL_DEFS=34, APPS=16, IsleSave v8) --")
 	_assert(IsleUiRootScript.MODAL_DEFS.size() == 34, "0.1 IsleUiRoot.MODAL_DEFS stays strictly 34", IsleUiRootScript.MODAL_DEFS.size())
 	_assert(IsleNookPhoneScript.APPS.size() == 16, "0.2 IsleNookPhone.APPS stays strictly 16", IsleNookPhoneScript.APPS.size())
-	_assert(IsleSaveScript.CURRENT_VERSION == 8, "0.3 IsleSave.CURRENT_VERSION remains 8", IsleSaveScript.CURRENT_VERSION)
+	_assert(IsleSaveScript.CURRENT_VERSION == 9, "0.3 IsleSave.CURRENT_VERSION == 9", IsleSaveScript.CURRENT_VERSION)
 
 
 # ==============================================================================
@@ -420,7 +420,7 @@ func _test_kernel_home_duo_and_pet_eviction() -> void:
 	var k := IsleKernelScript.new()
 	root.add_child(k)
 	var boot_r: Dictionary = k.boot(null, PackedStringArray(["--isle-slot=slot_1", "--isle-seed=20260701", "--no-resident-gateway"]), tmp_root)
-	_assert(bool(boot_r.get("ok", false)) and k.session._module_order.size() == 38, "3.1 Kernel boots cleanly with exact 38 persistent modules", k.session._module_order.size())
+	_assert(bool(boot_r.get("ok", false)) and k.session._module_order.size() == 34, "3.1 Kernel boots cleanly with exact 34 persistent modules (v9 residents+homes)", k.session._module_order.size())
 	_assert(k.tabletop_bridge != null, "3.2 Kernel mounts IsleTabletopWorldBridge subsystem")
 	k.set_process(false)
 	if k.player_controller != null:

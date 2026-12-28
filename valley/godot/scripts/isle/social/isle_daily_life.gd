@@ -3,32 +3,82 @@ extends RefCounted
 const HERO := "clover"
 const MANAGER := "starter_uchi"
 const IsleFoodEcologyScript = preload("res://scripts/isle/activities/isle_food_ecology.gd")
+const IsleResidentBodyScript = preload("res://scripts/isle/core/isle_resident_body.gd")
 const HISTORY := 160
 const HUNGRY := 36.0
 const TIRED := 28.0
 const SLEEP_RATE := 1.5
-var fullness := 75.0
-var energy := 90.0
-var mode := "awake"
-var sleep_at := 0
-var home_rest := false
-var bed := {}
+
+var _hero_body: IsleResidentBodyScript = IsleResidentBodyScript.new()
+var _body_external: bool = false
+
+var fullness: float:
+	get:
+		return _hero_body.fullness
+	set(v):
+		_hero_body.fullness = v
+
+var energy: float:
+	get:
+		return _hero_body.energy
+	set(v):
+		_hero_body.energy = v
+
+var mode: String:
+	get:
+		return _hero_body.mode
+	set(v):
+		_hero_body.mode = v
+
+var sleep_at: int:
+	get:
+		return _hero_body.sleep_at
+	set(v):
+		_hero_body.sleep_at = v
+
+var home_rest: bool:
+	get:
+		return _hero_body.home_rest
+	set(v):
+		_hero_body.home_rest = v
+
+var bed: Dictionary:
+	get:
+		return _hero_body.bed
+	set(v):
+		_hero_body.bed = v
+
 var serial := 0
 var entries: Array = []
 var food_ecology: Variant = null # Runtime-only binding for G6 effort multiplier (never persisted)
 
 
+func bind_hero_body(p_body: IsleResidentBodyScript) -> void:
+	if p_body != null:
+		_hero_body = p_body
+		_body_external = true
+		if food_ecology != null:
+			_hero_body.bind_food_ecology(food_ecology)
+	else:
+		_hero_body = IsleResidentBodyScript.new()
+		_body_external = false
+		if food_ecology != null:
+			_hero_body.bind_food_ecology(food_ecology)
+
+
 func bind_food_ecology(p_food_ecology: Variant) -> void:
 	food_ecology = p_food_ecology
+	if _hero_body != null:
+		_hero_body.bind_food_ecology(p_food_ecology)
 
 
 func _bind_eco_from_kernel(k: Node) -> void:
 	if food_ecology == null and k != null and k.get("food_ecology") != null:
-		food_ecology = k.get("food_ecology")
+		bind_food_ecology(k.get("food_ecology"))
 
 
 func body() -> Dictionary:
-	return {"fullness": fullness, "energy": energy, "mode": mode, "home_rest": home_rest}
+	return _hero_body.body()
 
 
 func recent(cid: String, limit := HISTORY) -> Array:
@@ -62,60 +112,17 @@ func record(k: Node, kind: String, summary: String, details := {}, participants 
 
 
 func effort(cost: float, food_eco_override: Variant = null) -> void:
-	var eco: Variant = food_eco_override if food_eco_override != null else food_ecology
-	var mult := 1.0
-	if eco != null and eco.has_method("get_effort_multiplier"):
-		mult = clampf(float(eco.call("get_effort_multiplier")), 0.5, 1.0)
-	var eff_cost := maxf(0.0, cost) * mult
-	energy = maxf(0.0, energy - eff_cost)
-	fullness = maxf(0.0, fullness - eff_cost * 0.15)
+	_hero_body.effort(cost, food_eco_override if food_eco_override != null else food_ecology)
 
 
-func change_rest(k: Node, next: String, at_home := false, bed_location := {}) -> Dictionary:
+func change_rest(k: Node, next: String, at_home := false, bed_location := {}, actor_cid := HERO) -> Dictionary:
 	_bind_eco_from_kernel(k)
-	if next not in ["sleep", "rest", "awake"] or next == mode:
-		return {"ok": false, "reason": "invalid_rest"}
-	var label := "醒来了" if mode == "sleep" else "结束休息"
-	if next != "awake":
-		label = ("回家" if at_home else "") + ("睡觉" if next == "sleep" else "休息")
-	mode = next
-	home_rest = next != "awake" and at_home
-	if not home_rest:
-		bed = {}
-	elif not bed_location.is_empty():
-		bed = bed_location.duplicate()
-	sleep_at = k.clock.get_effective_utc_sec() if mode == "sleep" else 0
-	record(k, mode, label)
-	if mode == "sleep" and k != null:
-		if k.has_method("auto_archive_life_marks_in_tx"):
-			k.call("auto_archive_life_marks_in_tx", "sleep")
-		elif k.get("nook_miles") != null and k.get("wallet") != null:
-			var dt_s: Dictionary = k.clock.get_datetime() if k.get("clock") != null else {"month": 1, "day": 1}
-			var dshort_s := "%d/%d" % [int(dt_s.get("month", 1)), int(dt_s.get("day", 1))]
-			var arch_s: Dictionary = k.nook_miles.auto_archive_unclaimed(k.wallet, dshort_s)
-			if int(arch_s.get("archived_count", 0)) > 0:
-				record(k, "life_marks", "睡前顺手收好了 %d 处生活印记（+%d 印记）" % [int(arch_s["archived_count"]), int(arch_s["total_reward"])], {"count": int(arch_s["archived_count"]), "reward": int(arch_s["total_reward"])})
-	return {"ok": true, "mode": mode}
+	return _hero_body.change_rest(k, next, at_home, bed_location, actor_cid)
 
 
-func advance(k: Node, seconds: float, loading := false) -> Dictionary:
+func advance(k: Node, seconds: float, loading := false, actor_cid := HERO) -> Dictionary:
 	_bind_eco_from_kernel(k)
-	if mode == "sleep":
-		var now: int = k.clock.get_effective_utc_sec()
-		var elapsed := maxf(0.0, now - sleep_at) if loading else seconds
-		sleep_at = maxi(sleep_at, now)
-		energy = minf(100, energy + elapsed * SLEEP_RATE)
-		if energy >= 100:
-			return change_rest(k, "awake")
-	elif not loading:
-		fullness = maxf(0, fullness - seconds / 540.0)
-		if mode == "rest":
-			energy = minf(100, energy + seconds * (0.75 if home_rest else 0.50))
-			if energy >= 88 or fullness < 12:
-				return change_rest(k, "awake")
-		else:
-			energy = maxf(0, energy - seconds / 480.0)
-	return {"ok": true, "mode": mode}
+	return _hero_body.advance(k, seconds, loading, actor_cid)
 
 
 static func protected(item: Dictionary) -> bool:
@@ -176,6 +183,10 @@ func eat(k: Node, slot: int, expected: Dictionary, automatic: bool) -> Dictionar
 	return res
 
 
+func to_journal_dict() -> Dictionary:
+	return {"serial": serial, "entries": entries.duplicate(true)}
+
+
 func to_dict() -> Dictionary:
 	var data := body()
 	data.merge({"bed": bed.duplicate(), "serial": serial, "sleep_at": sleep_at, "entries": entries.duplicate(true)})
@@ -183,55 +194,51 @@ func to_dict() -> Dictionary:
 
 
 static func _whole(v: Variant) -> bool:
-	return (v is int or v is float) and v >= 0 and v == int(v)
+	return (v is int or v is float) and is_finite(float(v)) and float(v) >= 0.0 and float(v) == floor(float(v))
 
 
 func restore(data: Variant) -> bool:
-	if not data is Dictionary or not _whole(data.get("serial")) or not _whole(data.get("sleep_at")):
+	if not (data is Dictionary):
 		return false
-	if data.get("mode") not in ["awake", "sleep", "rest"] or not data.get("home_rest") is bool:
+	var d := data as Dictionary
+	if not _whole(d.get("serial")):
 		return false
-	if (data.mode == "sleep") != (data.sleep_at > 0) or (data.mode == "awake" and data.home_rest):
-		return false
-	var location: Variant = data.get("bed", {})
-	if not location is Dictionary:
-		return false
-	if not location.is_empty():
-		if not data.home_rest or not _whole(location.get("slot")):
-			return false
-		for key in ["room", "uid"]:
-			if not location.get(key) is String or location[key].is_empty():
-				return false
-	for key in ["fullness", "energy"]:
-		var v: Variant = data.get(key)
-		if not (v is float or v is int) or not is_finite(v) or v < 0 or v > 100:
-			return false
-	if not data.get("entries") is Array or data.entries.size() > HISTORY:
+	if not (d.get("entries") is Array) or (d["entries"] as Array).size() > HISTORY:
 		return false
 	var previous := 0
-	for e in data.entries:
-		if not e is Dictionary or not _whole(e.get("id")) or e.id <= previous or e.id > data.serial or not _whole(e.get("time")):
+	for e in (d["entries"] as Array):
+		if not (e is Dictionary) or not _whole((e as Dictionary).get("id")) or int((e as Dictionary)["id"]) <= previous or int((e as Dictionary)["id"]) > int(d["serial"]) or not _whole((e as Dictionary).get("time")):
 			return false
-		if not e.get("participants") is Array or e.participants.is_empty() or not e.get("details") is Dictionary:
+		var ed := e as Dictionary
+		if not (ed.get("participants") is Array) or (ed["participants"] as Array).is_empty() or not (ed.get("details") is Dictionary):
 			return false
-		for cid in e.participants:
+		for cid in (ed["participants"] as Array):
 			if cid not in [HERO, MANAGER]:
 				return false
 		for key in ["summary", "stamp", "kind"]:
-			if not e.get(key) is String or e[key].is_empty():
+			if not (ed.get(key) is String) or String(ed[key]).is_empty():
 				return false
-		previous = int(e.id)
-	mode = data.mode
-	sleep_at = int(data.sleep_at)
-	home_rest = data.home_rest
-	bed = location.duplicate()
-	if not bed.is_empty():
-		bed.slot = int(bed.slot)
-	fullness = float(data.fullness)
-	energy = float(data.energy)
-	serial = int(data.serial)
+		previous = int(ed["id"])
+
+	var has_body := d.has("fullness") or d.has("energy") or d.has("mode") or d.has("sleep_at") or d.has("home_rest") or d.has("bed")
+	if has_body:
+		if _body_external:
+			# In v9 (bound to IsleResidentsStore), hero body belongs strictly to residents.clover.body;
+			# NEVER overwrite _hero_body from legacy villagers.life fields — fail validation cleanly!
+			return false
+		var candidate := IsleResidentBodyScript.new()
+		if not candidate.restore(d):
+			return false
+		_hero_body.restore(d)
+	else:
+		# Journal-only payloads must contain strictly {"serial", "entries"}.
+		for k_in in d.keys():
+			if String(k_in) not in ["serial", "entries"]:
+				return false
+
+	serial = int(d["serial"])
 	entries = []
-	for e_v in (data.entries as Array):
+	for e_v in (d["entries"] as Array):
 		var ec := (e_v as Dictionary).duplicate(true)
 		ec["id"] = int(ec["id"])
 		ec["time"] = int(ec["time"])

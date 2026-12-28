@@ -113,6 +113,11 @@ func open_or_create(p_slot: String, p_seed: int = 20260501) -> Dictionary:
 		if not mods_d.has(k) or not (mods_d[k] is Dictionary):
 			read_only = true
 			return {"ok": false, "read_only": true, "reason": "corrupt_missing_module", "module": k}
+	for retired_k in ["wallet", "pockets", "stamina", "closet", "tool_ring", "home"]:
+		if not _modules.has(retired_k) and mods_d.has(retired_k):
+			read_only = true
+			primary_error_reason = "corrupt_retired_module"
+			return {"ok": false, "read_only": true, "reason": "corrupt_retired_module", "module": retired_k}
 
 	read_only = bool(res.get("read_only", false))
 	recovered_from_backup = bool(res.get("recovered_from_backup", false))

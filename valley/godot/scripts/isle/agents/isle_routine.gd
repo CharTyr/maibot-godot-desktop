@@ -150,6 +150,8 @@ func options(k: Node, targets: Array) -> Array:
 		var fk := String(fact.kind)
 		if fk == "cooking":
 			fk = "cook"
+		elif fk == "pickup":
+			last["harvest"] = maxi(last.get("harvest", 0), fact.time)
 		last[fk] = maxi(last.get(fk, 0), fact.time)
 	var profile: String = k.villagers.document("clover").text
 	var result := []

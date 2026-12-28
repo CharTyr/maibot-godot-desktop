@@ -789,6 +789,30 @@ class MaiValleyResidentClient:
             "contribute_renovation", args, request_id=request_id, epoch=epoch, lease_id=lease_id
         )
 
+    def pickup(
+        self,
+        *,
+        cx: Optional[int] = None,
+        cz: Optional[int] = None,
+        pid: str = "",
+        expected_pid: str = "",
+        request_id: Optional[str] = None,
+        epoch: Optional[int] = None,
+        lease_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        args: Dict[str, Any] = {}
+        if pid:
+            args["pid"] = str(pid)
+        if cx is not None:
+            args["cx"] = int(cx)
+        if cz is not None:
+            args["cz"] = int(cz)
+        if expected_pid:
+            args["expected_pid"] = str(expected_pid)
+        return self.action_submit(
+            "pickup", args, request_id=request_id, epoch=epoch, lease_id=lease_id
+        )
+
     # ---- Events ----
     def events_read(
         self,
@@ -1203,11 +1227,15 @@ class MaiValleyResidentClient:
 
     def sell_pocket(
         self, slot: int, item: Dict[str, Any], *, request_id: str,
+        qty: Optional[int] = None,
         epoch: Optional[int] = None, lease_id: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """Sell one unit from the observed slot if its contents have not changed."""
+        """Sell `qty` (default 1) units from the observed slot if its contents have not changed."""
+        args: Dict[str, Any] = {"slot": slot, "item": item}
+        if qty is not None:
+            args["qty"] = qty
         return self.action_submit(
-            "sell_pocket", {"slot": slot, "item": item},
+            "sell_pocket", args,
             request_id=request_id, epoch=epoch, lease_id=lease_id,
         )
 

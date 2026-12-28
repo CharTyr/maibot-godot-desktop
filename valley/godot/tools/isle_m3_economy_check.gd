@@ -205,7 +205,7 @@ func _run_all() -> void:
 	var v1_w := {"world_id": "v1_test", "world_seed": 7, "modules": {"tile_map": {}, "clock": {}, "wallet": {}, "stamina": {}, "pockets": {}, "trees": {}, "nook_miles": {}, "onboarding": {}}}
 	var m_out := mig_s.run_migrations(v1_w, 1)
 	var mm := (m_out.get("world", {}) as Dictionary).get("modules", {}) as Dictionary
-	_check(bool(m_out.get("ok", false)) and int(m_out.get("version", 0)) == IsleSaveScript.CURRENT_VERSION and mm.has("home") and mm.has("shop") and mm.has("nook_stop") and not mm.has("turnips") and mm.has("mailbox"), "m3_save_v1_to_v3_chain_migration_ok")
+	_check(bool(m_out.get("ok", false)) and int(m_out.get("version", 0)) == IsleSaveScript.CURRENT_VERSION and mm.has("homes") and mm.has("residents") and mm.has("shop") and mm.has("nook_stop") and not mm.has("turnips") and mm.has("mailbox"), "m3_save_v1_to_v3_chain_migration_ok")
 
 	# === 7. Live Kernel Boot + Dual-Res M3 UI Zero-Overflow Bounds (1320x828 & 540x360) ===
 	var k := IsleKernelScript.new()

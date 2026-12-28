@@ -25,6 +25,8 @@ var db: IsleContentDBScript = null
 var thumb_baker: Variant = null
 
 var is_open: bool = false
+var bound_cid: String = "clover"
+var bound_control_seq: int = -1
 var active_tab: String = "sell"
 var _visitor_only: bool = false
 var _visible_tabs: Array[Dictionary] = []
@@ -227,6 +229,11 @@ func refresh_data(data: Dictionary) -> void:
 
 
 func _apply_data(data: Dictionary) -> void:
+	bound_cid = String(data.get("bound_cid", bound_cid)).strip_edges().to_lower()
+	if bound_cid.is_empty():
+		bound_cid = "clover"
+	if data.has("bound_control_seq"):
+		bound_control_seq = int(data["bound_control_seq"])
 	_visitor_only = bool(data.get("visitor_only", false))
 	_sync_visible_tabs()
 	if _visitor_only:

@@ -254,7 +254,7 @@ func _kernel_tick() -> void:
 		k._tick_m7_outdoor_runtime(pc, false)
 		check(toolbar._stock != before and toolbar._stock == _reference("cliff_up", 0, 0), "pending debit")
 		return {"ok": false, "reason": "test_failure"}
-	, "", {}, true, PackedStringArray(["pockets", "home"]))
+	, "", {}, true, PackedStringArray(["residents", "homes"]))
 	k._tick_m7_outdoor_runtime(pc, false)
 	check(rejected.status == "rolled_back" and toolbar._stock == before, "transaction rollback")
 

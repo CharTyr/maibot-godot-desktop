@@ -17,6 +17,7 @@ const IsleStaminaScript = preload("res://scripts/isle/player/isle_stamina.gd")
 const IsleNookMilesScript = preload("res://scripts/isle/meta/isle_nook_miles.gd")
 const IsleOnboardingScript = preload("res://scripts/isle/facilities/isle_onboarding.gd")
 const IslePocketsScript = preload("res://scripts/isle/player/isle_pockets.gd")
+const IsleWalletScript = preload("res://scripts/isle/player/isle_wallet.gd")
 const IsleContentDBScript = preload("res://scripts/isle/core/isle_content_db.gd")
 
 signal phone_pressed()
@@ -45,6 +46,8 @@ var stamina: IsleStaminaScript
 var nook_miles: IsleNookMilesScript
 var onboarding: IsleOnboardingScript
 var pockets: IslePocketsScript
+var wallet: IsleWalletScript
+var controlled_resident_cid: String = "clover"
 var villagers: Variant = null
 var seasonal_events: Variant = null
 var _derby_pill_rect: Rect2 = Rect2()
@@ -653,6 +656,17 @@ func setup(p_db: IsleContentDBScript, p_map: IsleTileMapScript, p_clock: IsleClo
 	_layout_controls()
 
 
+func bind_controlled_resident(cid: String, p_pockets: IslePocketsScript, p_wallet: IsleWalletScript, p_stamina: IsleStaminaScript) -> void:
+	controlled_resident_cid = cid.strip_edges().to_lower()
+	pockets = p_pockets
+	wallet = p_wallet
+	stamina = p_stamina
+	_banners_dirty = true
+	_last_draw_sig = -1
+	_compute_top_banners()
+	queue_redraw()
+
+
 func rebuild_minimap_texture(force: bool = false, cells: Array = [], before := Vector3i(-1, -1, -1)) -> void:
 	if tile_map == null:
 		return
@@ -1147,6 +1161,9 @@ func set_fishing_charge_state(active: bool, ratio: float = 0.0, valid_water: boo
 
 
 func _get_rest_state() -> Dictionary:
+	# Clover-only sleep/rest prompt MUST be hidden when controlling Partner or in hands-off mode!
+	if not _is_hero_control_active():
+		return {}
 	if villagers == null or not bool(villagers.get("manager_only")):
 		return {}
 	var life: Variant = villagers.get("life")

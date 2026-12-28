@@ -361,5 +361,5 @@ func _test_g9_duo_micro_events() -> void:
 	var _ev_list: Array = duo.evaluate_candidates(null, {"hour": 20, "is_raining_liquid": true})
 	duo.tick(null, 10.0, {"hour": 20})
 	_assert(routine.rng.state == rng_state_before, "5.2 IsleDuoMicroEvents produces strictly 0 routine.rng drift", [rng_state_before, routine.rng.state])
-	_assert(IsleSaveScript.CURRENT_VERSION == 8, "5.3 IsleDuoMicroEvents adds 0 save fields (IsleSave v8 intact)")
+	_assert(IsleSaveScript.CURRENT_VERSION == 9, "5.3 IsleDuoMicroEvents adds 0 save fields (IsleSave v9)")
 	_sections_done += 1

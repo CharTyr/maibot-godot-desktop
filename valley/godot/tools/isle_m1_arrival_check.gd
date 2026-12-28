@@ -957,8 +957,9 @@ func _test_manager_arrival() -> void:
 	var gift_idx := int(sent["touched_slots"][0])
 	k._on_villager_gift("starter_uchi", gift_idx, false)
 	var manager_record: Dictionary = k.villagers.roster["starter_uchi"]
-	var inv: Array = manager_record["inventory"]
-	_check(not manager_record.has("friendship") and k.pockets.get_slot(gift_idx).is_empty() and inv.size() == 1 and inv[0]["meta"]["origin"] == "orchard" and inv[0]["meta"]["gift_from"] == "clover", "manager_receives_original_gift_without_score")
+	var partner_pk := k.get_resident_pockets("starter_uchi")
+	var gift_slot_p := partner_pk.get_slot(0) if partner_pk != null else {}
+	_check(not manager_record.has("friendship") and k.pockets.get_slot(gift_idx).is_empty() and (manager_record["inventory"] as Array).is_empty() and partner_pk != null and partner_pk.count_used_slots() == 1 and gift_slot_p["meta"]["origin"] == "orchard" and gift_slot_p["meta"]["gift_from"] == "clover", "manager_receives_original_gift_without_score")
 	var site := Vector2i(-1, -1)
 	var po := k.tile_map.get_plaza_origin()
 	for dx in range(-12, 12):
@@ -1029,7 +1030,9 @@ func _test_manager_arrival() -> void:
 	_check(bool(boot.get("ok", false)) and k.onboarding.player_tent_cell == site and k.villagers.roster.size() == 1 and k.onboarding.phase == "active", "manager_reload_after_pitch", str(boot))
 	if bool(boot.get("ok", false)):
 		var restored: Dictionary = k.villagers.roster["starter_uchi"]
-		_check(not restored.has("friendship") and restored.inventory.size() == 1 and restored.inventory[0].meta.get("protected", false), "manager_gift_persists_without_score")
+		var restored_pk := k.get_resident_pockets("starter_uchi")
+		var restored_gift := restored_pk.get_slot(0) if restored_pk != null else {}
+		_check(not restored.has("friendship") and (restored.inventory as Array).is_empty() and restored_pk != null and restored_pk.count_used_slots() == 1 and restored_gift.get("meta", {}).get("protected", false), "manager_gift_persists_without_score")
 		var expanded := k.home.request_house_upgrade(k.onboarding, true, k.tile_map, k.nook_miles)
 		_check(expanded.get("ok", false) and k.home.stage == 1, "manager_first_home_no_relocation_payment", str(expanded))
 		_check(k.nook_miles.get_stat("gifts_given") == 1 and k.nook_miles.get_stat("partner_chats") >= 1 and k.nook_miles.get_stat("homestead_projects_built") >= 1, "manager_life_marks_stats_recorded")

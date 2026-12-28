@@ -994,7 +994,7 @@ func _test_world_bridge_lifecycle() -> void:
 func _test_save_gift_sweep_recovery_export_import() -> void:
 	print("-- 6. Save lifecycle: v8/38 invariant, cross-slot gift, sweep, backup recovery & .mvsave.json --")
 	# 6.0 Verify IsleSave v8 invariant and empty tabletop_boxes zero-diff
-	_assert(IsleSaveScript.CURRENT_VERSION == 8, "6.0 IsleSave.CURRENT_VERSION remains 8", IsleSaveScript.CURRENT_VERSION)
+	_assert(IsleSaveScript.CURRENT_VERSION == 9, "6.0 IsleSave.CURRENT_VERSION == 9", IsleSaveScript.CURRENT_VERSION)
 	var empty_reg := IsleUgcRegistryScript.new()
 	_assert(not empty_reg.to_dict().has("tabletop_boxes"), "6.1 Empty IsleUgcRegistry.to_dict() omits tabletop_boxes for zero old-save diff")
 
@@ -1005,7 +1005,7 @@ func _test_save_gift_sweep_recovery_export_import() -> void:
 	var k_a := IsleKernelScript.new()
 	root.add_child(k_a)
 	var boot_a: Dictionary = k_a.boot(null, PackedStringArray(["--isle-slot=slot_1", "--isle-seed=20260601", "--no-resident-gateway"]), root_main)
-	_assert(bool(boot_a.get("ok", false)) and k_a.session._module_order.size() == 38, "6.2 Kernel Slot A boots with exact 38 persistent modules", k_a.session._module_order.size())
+	_assert(bool(boot_a.get("ok", false)) and k_a.session._module_order.size() == 34, "6.2 Kernel Slot A boots with exact 34 persistent modules (v9 residents+homes)", k_a.session._module_order.size())
 	k_a.set_process(false)
 	k_a.player_controller.set_process(false)
 	var ens_a: Dictionary = k_a.session.commit_op("player", "install_tidebridge", func() -> Dictionary:

@@ -90,7 +90,7 @@ func grant_equipped_from_recipe(recipe: Dictionary) -> void:
 			var dp := _parse_strict_int_val(recipe[dk])
 			if bool(dp["ok"]):
 				dye = clampi(int(dp["val"]), 0, Maker.DYES.size() - 1)
-		grant_garment(gid, dye)
+		_grant_garment_raw(gid, dye)
 
 
 func bootstrap_from_recipe(base_recipe: Dictionary, grant_equipped: bool = false) -> void:
@@ -99,9 +99,9 @@ func bootstrap_from_recipe(base_recipe: Dictionary, grant_equipped: bool = false
 	if bootstrapped:
 		return
 	for gid in STARTER_GARMENTS:
-		grant_garment(gid, 0)
+		_grant_garment_raw(gid, 0)
 	for cgid in CANVAS_GARMENTS:
-		grant_garment(cgid, 0)
+		_grant_garment_raw(cgid, 0)
 	if not base_recipe.is_empty():
 		if grant_equipped:
 			grant_equipped_from_recipe(base_recipe)
@@ -531,7 +531,7 @@ func owns_any_variant(garment_id: String) -> bool:
 	return not arr.is_empty()
 
 
-func grant_garment(garment_id: String, dye_idx: int = 0) -> bool:
+func _grant_garment_raw(garment_id: String, dye_idx: int = 0) -> bool:
 	var slot := slot_for_garment(garment_id)
 	if slot.is_empty():
 		return false
@@ -542,6 +542,37 @@ func grant_garment(garment_id: String, dye_idx: int = 0) -> bool:
 		arr.sort()
 		owned[garment_id] = arr
 	return true
+
+
+func ensure_equipped_owned() -> void:
+	## Grants all non-empty equipped garments (e.g. default base_daily / shoes_boots) into owned
+	## and marks the closet bootstrapped so validate_state() always holds after first purchase.
+	for sk in VALID_SLOTS:
+		var egid := String(equipped.get(sk, ""))
+		if egid.is_empty() or slot_for_garment(egid) != sk:
+			continue
+		var edye := clampi(int(equipped_variant.get(sk, 0)), 0, Maker.DYES.size() - 1)
+		if not owns(egid, edye):
+			_grant_garment_raw(egid, edye)
+	bootstrapped = true
+
+
+func grant_garment(garment_id: String, dye_idx: int = 0) -> bool:
+	if slot_for_garment(garment_id).is_empty():
+		return false
+	if not bootstrapped:
+		var need_eq_seed := owned.is_empty()
+		if not need_eq_seed:
+			for sk in VALID_SLOTS:
+				var egid := String(equipped.get(sk, ""))
+				if not egid.is_empty() and slot_for_garment(egid) == sk:
+					var edye := clampi(int(equipped_variant.get(sk, 0)), 0, Maker.DYES.size() - 1)
+					if not owns(egid, edye):
+						need_eq_seed = true
+						break
+		if need_eq_seed:
+			ensure_equipped_owned()
+	return _grant_garment_raw(garment_id, dye_idx)
 
 
 func equip_garment(slot: String, garment_id: String, dye_idx: int = 0) -> Dictionary:
@@ -784,7 +815,7 @@ func from_dict(d: Dictionary) -> void:
 					if not bool(dv_p["ok"]) or int(dv_p["val"]) < 0 or int(dv_p["val"]) >= Maker.DYES.size():
 						_import_errors.append("bad_owned_dye_%s" % gid)
 						continue
-					grant_garment(gid, int(dv_p["val"]))
+					_grant_garment_raw(gid, int(dv_p["val"]))
 	if d.has("equipped"):
 		var eq_raw: Variant = d["equipped"]
 		if not (eq_raw is Dictionary):
@@ -840,8 +871,8 @@ func from_dict(d: Dictionary) -> void:
 			bootstrapped = not owned.is_empty()
 	else:
 		bootstrapped = not owned.is_empty()
-	# Seamless forward migration for existing v5..v8 saves predating newer starter silhouettes
-	if bootstrapped:
+	# Seamless forward migration for existing v5..v8 starter-bootstrapped saves predating newer starter silhouettes
+	if bootstrapped and owns_any_variant("tee_stripe") and owns_any_variant("hoodie_casual") and owns_any_variant("beret_clover") and owns_any_variant("pin_daisy"):
 		for sg in [
 			"shoes_boots", "shoes_canvas", "shoes_barefoot", "back_bow", "back_cape", "back_backpack",
 			"top_poncho", "dress_overalls", "top_scarf_knit", "top_apron_shirt", "top_cropped_jacket",
@@ -852,10 +883,11 @@ func from_dict(d: Dictionary) -> void:
 			"back_satchel", "back_bunny_tail",
 		]:
 			if not owns_any_variant(sg):
-				grant_garment(sg, 0)
+				_grant_garment_raw(sg, 0)
 		for cgid in CANVAS_GARMENTS:
 			if not owns_any_variant(cgid):
-				grant_garment(cgid, 0)
+				_grant_garment_raw(cgid, 0)
+	if bootstrapped:
 		if String(equipped.get("shoes", "")).is_empty():
 			equipped["shoes"] = "shoes_boots"
 			equipped_variant["shoes"] = 0

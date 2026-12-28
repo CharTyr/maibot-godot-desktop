@@ -1823,6 +1823,14 @@ func _sync_pocket_modal_context(pm: Variant) -> void:
 	pm.in_interior = is_in
 	pm.is_swimming = is_sw
 	pm.in_harbor_interior = (bool(_ctx.get("in_harbor_interior", false)) or is_in) and pm.on_harbor_mode
+	if k_ref != null and is_instance_valid(k_ref) and k_ref.has_method("get_resident_pockets") and k_ref.has_method("get_resident_wallet"):
+		var bcid := String(pm.get("bound_cid")) if not String(pm.get("bound_cid")).is_empty() else "clover"
+		var bpk: Variant = k_ref.call("get_resident_pockets", bcid)
+		var bwl: Variant = k_ref.call("get_resident_wallet", bcid)
+		if bpk != null:
+			pm.pockets = bpk
+		if bwl != null:
+			pm.wallet = bwl
 
 
 func set_harbor_interior_active(active: bool) -> void:
@@ -1896,9 +1904,18 @@ func _animate_modal_open_if_idle(ctrl: Control, duration_s: float = IsleMotionSc
 	IsleMotionScript.animate_modal_open(ctrl, duration_s)
 
 
-func open_cabin_shelf_tray(p_title: String, p_department: String, p_entries: Array[Dictionary], p_anchor_ui: Vector2, p_wallet_total: int, p_on_buy: Callable = Callable()) -> void:
+func open_cabin_shelf_tray(
+	p_title: String,
+	p_department: String,
+	p_entries: Array[Dictionary],
+	p_anchor_ui: Vector2,
+	p_wallet_total: int,
+	p_on_buy: Callable = Callable(),
+	p_bound_cid: String = "clover",
+	p_bound_control_seq: int = -1
+) -> void:
 	close_all_modals(true)
-	cabin_shelf_tray.open_tray(p_title, p_department, p_entries, p_anchor_ui, p_wallet_total, p_on_buy)
+	cabin_shelf_tray.open_tray(p_title, p_department, p_entries, p_anchor_ui, p_wallet_total, p_on_buy, p_bound_cid, p_bound_control_seq)
 	_sync_hud_modal_flags()
 
 
@@ -2264,9 +2281,33 @@ func toggle_pockets() -> void:
 	if is_modal_open("pocket_modal"):
 		pocket_modal.close_modal()
 	else:
+		var k_ref: Variant = _ctx.get("kernel", null)
+		var ctl := "clover"
+		if k_ref != null and is_instance_valid(k_ref):
+			ctl = String(k_ref.get("controlled_cid")).strip_edges().to_lower()
+			if ctl.is_empty():
+				return
 		close_all_modals(true)
-		_sync_pocket_modal_context(pocket_modal)
-		pocket_modal.open_modal()
+		var pk_bind: Variant = k_ref.call("get_resident_pockets", ctl) if (k_ref != null and is_instance_valid(k_ref) and k_ref.has_method("get_resident_pockets")) else _ctx.get("pockets", null)
+		var wl_bind: Variant = k_ref.call("get_resident_wallet", ctl) if (k_ref != null and is_instance_valid(k_ref) and k_ref.has_method("get_resident_wallet")) else _ctx.get("wallet", null)
+		var r_name := ""
+		var ctl_seq := -1
+		if k_ref != null and is_instance_valid(k_ref):
+			if k_ref.get("control_switch_seq") != null:
+				ctl_seq = int(k_ref.get("control_switch_seq"))
+			if k_ref.has_method("get_resident_display_name"):
+				r_name = String(k_ref.call("get_resident_display_name", ctl))
+			elif ctl == "clover" and k_ref.get("onboarding") != null:
+				r_name = String(k_ref.onboarding.player_name)
+			elif k_ref.get("db") != null and k_ref.db.has_method("get_npc_name"):
+				r_name = String(k_ref.db.call("get_npc_name", ctl))
+		if pk_bind != null and wl_bind != null and pocket_modal.has_method("open_modal_for"):
+			pocket_modal.bound_cid = ctl
+			_sync_pocket_modal_context(pocket_modal)
+			pocket_modal.open_modal_for(ctl, pk_bind, wl_bind, r_name, ctl_seq)
+		else:
+			_sync_pocket_modal_context(pocket_modal)
+			pocket_modal.open_modal()
 		_animate_modal_open_if_idle(pocket_modal, IsleMotionScript.MODAL_COMPACT_OPEN_DUR_S)
 	_sync_hud_modal_flags()
 

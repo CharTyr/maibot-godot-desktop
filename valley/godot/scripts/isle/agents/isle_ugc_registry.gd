@@ -500,6 +500,31 @@ func _maybe_award_season_stamp(season_key: String, wallet: Variant, nook_miles: 
 	return {"stamp_awarded": true, "miles_awarded": EXHIBITION_SEASON_STAMP_MILES, "bells_awarded": 0}
 
 
+static func _is_exhibit_item_protected(item: Dictionary) -> bool:
+	if item.is_empty():
+		return false
+	var meta_v: Variant = item.get("meta", {})
+	if not (meta_v is Dictionary):
+		return false
+	var md := meta_v as Dictionary
+	return bool(md.get("locked", false)) \
+		or bool(md.get("protected", false)) \
+		or bool(md.get("keepsake", false)) \
+		or md.has("gift_from")
+
+
+static func _is_pocket_slot_protected(pockets_obj: Variant, idx: int, slot_dict: Dictionary) -> bool:
+	if _is_exhibit_item_protected(slot_dict):
+		return true
+	if pockets_obj != null:
+		if pockets_obj.has_method("is_slot_protected") and bool(pockets_obj.call("is_slot_protected", idx)):
+			return true
+		var eq_v: Variant = pockets_obj.get("equipped_slot")
+		if (eq_v is int or eq_v is float) and int(eq_v) == idx:
+			return true
+	return false
+
+
 func curate_exhibit_item(
 	slot_id: String,
 	actor: String,
@@ -539,6 +564,8 @@ func curate_exhibit_item(
 			var peek_d: Dictionary = (pockets.call("peek_slot", sidx) as Dictionary) if pockets.has_method("peek_slot") else (pockets.call("get_slot", sidx) as Dictionary)
 			if peek_d.is_empty():
 				return {"ok": false, "reason": "empty_slot"}
+			if _is_pocket_slot_protected(pockets, sidx, peek_d):
+				return {"ok": false, "reason": "protected"}
 			var piid := String(peek_d.get("id", ""))
 			if not _is_exhibitable_item(piid):
 				return {"ok": false, "reason": "item_not_exhibitable"}
@@ -557,6 +584,8 @@ func curate_exhibit_item(
 			if hidx < 0 or hidx >= st_arr.size() or not (st_arr[hidx] is Dictionary):
 				return {"ok": false, "reason": "invalid_storage_index"}
 			var st_d := (st_arr[hidx] as Dictionary).duplicate(true)
+			if _is_exhibit_item_protected(st_d):
+				return {"ok": false, "reason": "protected"}
 			var siid := String(st_d.get("id", ""))
 			if not _is_exhibitable_item(siid):
 				return {"ok": false, "reason": "item_not_exhibitable"}
@@ -584,28 +613,46 @@ func curate_exhibit_item(
 			var villagers: Variant = containers.get("villagers", null)
 			if villagers == null or not (villagers.get("roster") is Dictionary):
 				return {"ok": false, "reason": "missing_villagers"}
-			var roster_d: Dictionary = villagers.get("roster") as Dictionary
-			if not roster_d.has("starter_uchi") or not (roster_d["starter_uchi"] is Dictionary):
-				return {"ok": false, "reason": "missing_partner"}
-			var p_rec := (roster_d["starter_uchi"] as Dictionary).duplicate(true)
-			var inv_arr: Array = (p_rec.get("inventory", []) as Array).duplicate(true)
+			var partner_pk: Variant = villagers.call("get_partner_pockets") if villagers.has_method("get_partner_pockets") else null
 			var vidx := int(source_ref)
-			if vidx < 0 or vidx >= inv_arr.size() or not (inv_arr[vidx] is Dictionary):
-				return {"ok": false, "reason": "invalid_villager_inv_index"}
-			var vi_d := (inv_arr[vidx] as Dictionary).duplicate(true)
-			var viid := String(vi_d.get("id", ""))
-			if not _is_exhibitable_item(viid):
-				return {"ok": false, "reason": "item_not_exhibitable"}
-			var vq := maxi(1, int(vi_d.get("qty", 1)))
-			extracted = vi_d.duplicate(true)
-			extracted["qty"] = 1
-			if vq <= 1:
-				inv_arr.remove_at(vidx)
+			if partner_pk != null:
+				var p_slot: Dictionary = partner_pk.call("get_slot", vidx) as Dictionary
+				if p_slot.is_empty():
+					return {"ok": false, "reason": "invalid_villager_inv_index"}
+				if _is_pocket_slot_protected(partner_pk, vidx, p_slot):
+					return {"ok": false, "reason": "protected"}
+				var p_iid := String(p_slot.get("id", ""))
+				if not _is_exhibitable_item(p_iid):
+					return {"ok": false, "reason": "item_not_exhibitable"}
+				var rm_p: Dictionary = partner_pk.call("remove_slot", vidx, 1) as Dictionary
+				if not bool(rm_p.get("ok", false)):
+					return rm_p
+				extracted = (rm_p.get("removed", p_slot) as Dictionary).duplicate(true)
+				extracted["qty"] = 1
 			else:
-				vi_d["qty"] = vq - 1
-				inv_arr[vidx] = vi_d
-			p_rec["inventory"] = inv_arr
-			roster_d["starter_uchi"] = p_rec
+				var roster_d: Dictionary = villagers.get("roster") as Dictionary
+				if not roster_d.has("starter_uchi") or not (roster_d["starter_uchi"] is Dictionary):
+					return {"ok": false, "reason": "missing_partner"}
+				var p_rec := (roster_d["starter_uchi"] as Dictionary).duplicate(true)
+				var inv_arr: Array = (p_rec.get("inventory", []) as Array).duplicate(true)
+				if vidx < 0 or vidx >= inv_arr.size() or not (inv_arr[vidx] is Dictionary):
+					return {"ok": false, "reason": "invalid_villager_inv_index"}
+				var vi_d := (inv_arr[vidx] as Dictionary).duplicate(true)
+				if _is_exhibit_item_protected(vi_d):
+					return {"ok": false, "reason": "protected"}
+				var viid := String(vi_d.get("id", ""))
+				if not _is_exhibitable_item(viid):
+					return {"ok": false, "reason": "item_not_exhibitable"}
+				var vq := maxi(1, int(vi_d.get("qty", 1)))
+				extracted = vi_d.duplicate(true)
+				extracted["qty"] = 1
+				if vq <= 1:
+					inv_arr.remove_at(vidx)
+				else:
+					vi_d["qty"] = vq - 1
+					inv_arr[vidx] = vi_d
+				p_rec["inventory"] = inv_arr
+				roster_d["starter_uchi"] = p_rec
 		"direct_entry":
 			if not (source_ref is Dictionary):
 				return {"ok": false, "reason": "invalid_item_entry"}
@@ -764,24 +811,33 @@ func reclaim_exhibit(
 		var villagers: Variant = containers.get("villagers", null)
 		if villagers == null or not (villagers.get("roster") is Dictionary):
 			return {"ok": false, "reason": "missing_destination_container"}
-		var roster_d: Dictionary = villagers.get("roster") as Dictionary
-		if not roster_d.has("starter_uchi") or not (roster_d["starter_uchi"] is Dictionary):
-			return {"ok": false, "reason": "missing_partner"}
-		var p_rec := (roster_d["starter_uchi"] as Dictionary).duplicate(true)
-		var inv_arr: Array = (p_rec.get("inventory", []) as Array).duplicate(true)
-		var inv_cap := int(villagers.get("MAX_VILLAGER_INVENTORY")) if villagers.get("MAX_VILLAGER_INVENTORY") != null else 8
-		if inv_arr.size() >= inv_cap:
-			return {"ok": false, "reason": "villager_inventory_full"}
-		inv_arr.append({
-			"id": iid,
-			"qty": 1,
-			"durability": dur,
-			"variant": var_s,
-			"meta": meta_d,
-		})
-		p_rec["inventory"] = inv_arr
-		roster_d["starter_uchi"] = p_rec
-		dest = "villager_inv"
+		var partner_pk_r: Variant = villagers.call("get_partner_pockets") if villagers.has_method("get_partner_pockets") else null
+		if partner_pk_r != null:
+			if not bool(partner_pk_r.call("can_add", iid, 1, var_s, meta_d)):
+				return {"ok": false, "reason": "villager_inventory_full"}
+			var add_pr: Dictionary = partner_pk_r.call("add_item", iid, 1, dur if dur > 0 else -1, var_s, meta_d) as Dictionary
+			if not bool(add_pr.get("ok", false)):
+				return {"ok": false, "reason": "villager_inventory_full"}
+			dest = "villager_inv"
+		else:
+			var roster_d: Dictionary = villagers.get("roster") as Dictionary
+			if not roster_d.has("starter_uchi") or not (roster_d["starter_uchi"] is Dictionary):
+				return {"ok": false, "reason": "missing_partner"}
+			var p_rec := (roster_d["starter_uchi"] as Dictionary).duplicate(true)
+			var inv_arr: Array = (p_rec.get("inventory", []) as Array).duplicate(true)
+			var inv_cap := int(villagers.get("MAX_VILLAGER_INVENTORY")) if villagers.get("MAX_VILLAGER_INVENTORY") != null else 8
+			if inv_arr.size() >= inv_cap:
+				return {"ok": false, "reason": "villager_inventory_full"}
+			inv_arr.append({
+				"id": iid,
+				"qty": 1,
+				"durability": dur,
+				"variant": var_s,
+				"meta": meta_d,
+			})
+			p_rec["inventory"] = inv_arr
+			roster_d["starter_uchi"] = p_rec
+			dest = "villager_inv"
 	else:
 		var pockets: Variant = containers.get("pockets", null)
 		var home: Variant = containers.get("home", null)

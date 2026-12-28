@@ -5,7 +5,7 @@ const TF = preload("res://scripts/isle/activities/isle_terraforming.gd")
 const Ledger = preload("res://scripts/isle/activities/isle_build_materials.gd")
 const MAX_TERRAFORM_UNDO := 64
 const ROAD := {Map.PathKind.STONE: "stone", Map.PathKind.BRICK: "clay", Map.PathKind.TERRACOTTA: "clay", Map.PathKind.WOOD: "wood_soft"}
-const MODULES := ["tile_map", "terraforming", "designs", "home", "pockets"]
+const MODULES := ["tile_map", "terraforming", "designs", "homes", "residents"]
 
 var undo: Array = []
 var redo: Array = []

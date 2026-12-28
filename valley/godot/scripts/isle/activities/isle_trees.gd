@@ -296,8 +296,17 @@ func shake_tree_at(cx: int, cz: int, day_key: int, world_seed: int) -> Dictionar
 	return {"ok": true, "outcome": "branch" if drop_iid == "tree_branch" else "forage", "tree_id": pid, "item_id": drop_iid, "spawned": spawned, "shakes": shakes_br, "remaining_shakes": remaining_tree_shakes(pid)}
 
 
-func pickup_at(cx: int, cz: int) -> Dictionary:
-	if tile_map == null or pockets == null:
+func pickup_at(
+	cx: int,
+	cz: int,
+	actor_pockets: IslePocketsScript = null,
+	actor_wallet: IsleWalletScript = null,
+	actor_cid: String = "clover",
+	expected_pid: String = ""
+) -> Dictionary:
+	var pk := actor_pockets if actor_pockets != null else pockets
+	var wl := actor_wallet if actor_wallet != null else wallet
+	if tile_map == null or pk == null:
 		return {"ok": false, "reason": "not_ready"}
 	if tile_map.write_fence:
 		return {"ok": false, "reason": "map_write_fenced"}
@@ -308,6 +317,8 @@ func pickup_at(cx: int, cz: int) -> Dictionary:
 		return {"ok": false, "reason": "harbor_protected"}
 	var kind := String(gp.get("kind", ""))
 	var pid := String(gp.get("id", ""))
+	if not expected_pid.is_empty() and pid != expected_pid:
+		return {"ok": false, "reason": "target_changed"}
 	var item_id := ""
 	var qty := 1
 	if kind == "weed":
@@ -324,33 +335,33 @@ func pickup_at(cx: int, cz: int) -> Dictionary:
 	# World weeds carry visual growth-stage metadata ("stage": 1|2); never leak it into inventory stacks!
 	var raw_gp_meta: Variant = gp.get("meta", {})
 	var gp_meta: Dictionary = {} if (kind == "weed" or not (raw_gp_meta is Dictionary)) else preserve_harbor_gift_meta(raw_gp_meta as Dictionary, (raw_gp_meta as Dictionary).duplicate(true))
-	if gp.has("bells_amount") and wallet != null:
+	if gp.has("bells_amount") and wl != null:
 		var bamt := int(gp.get("bells_amount", 0))
 		if bamt > 0:
-			if not wallet.can_credit_bells(bamt):
+			if not wl.can_credit_bells(bamt):
 				return {"ok": false, "reason": "wallet_and_abd_full"}
 			var removed_b := tile_map.remove_placement(pid)
 			if removed_b.is_empty():
 				return {"ok": false, "reason": "map_write_fenced"}
-			var cr := wallet.credit_bells(bamt, true)
+			var cr := wl.credit_bells(bamt, true)
 			if not bool(cr.get("ok", false)):
 				tile_map.add_placement(removed_b)
 				return {"ok": false, "reason": "wallet_and_abd_full"}
-			if nook_miles != null and not bool(gp.get("player_dropped", false)):
+			if actor_cid == "clover" and nook_miles != null and not bool(gp.get("player_dropped", false)):
 				nook_miles.record_stat("bells_earned", bamt)
 			return {"ok": true, "item_id": item_id, "qty": 1, "bells": bamt, "removed_pid": pid}
-	if not pockets.can_add(item_id, qty, gp_var, gp_meta):
+	if not pk.can_add(item_id, qty, gp_var, gp_meta):
 		return {"ok": false, "reason": "pocket_full"}
 	var removed := tile_map.remove_placement(pid)
 	if removed.is_empty():
 		return {"ok": false, "reason": "map_write_fenced"}
-	var added := pockets.add_item(item_id, qty, int(gp.get("durability", -1)), gp_var, gp_meta)
+	var added := pk.add_item(item_id, qty, int(gp.get("durability", -1)), gp_var, gp_meta)
 	if not bool(added.get("ok", false)):
 		tile_map.add_placement(removed)
 		return added
 
-	# Only credit gathering Miles stats for natural world items (prevent drop->pickup farming exploit!)
-	if nook_miles != null and not bool(gp.get("player_dropped", false)):
+	# Only credit gathering Miles stats for Clover's natural world items (prevent drop->pickup farming exploit!)
+	if actor_cid == "clover" and nook_miles != null and not bool(gp.get("player_dropped", false)):
 		if item_id == "weed_clump":
 			nook_miles.record_stat("weeds_picked", qty)
 		elif item_id == "tree_branch":
@@ -405,19 +416,20 @@ func eat_from_pocket(slot_idx: int, hungry := false) -> Dictionary:
 	return {"ok": true, "item_id": iid, "gained": gained, "stamina": stamina.current}
 
 
-func drop_from_pocket(slot_idx: int, player_cell: Vector2i, facing_dir: Vector2i) -> Dictionary:
-	if pockets == null or tile_map == null:
+func drop_from_pocket(slot_idx: int, player_cell: Vector2i, facing_dir: Vector2i, actor_pockets: IslePocketsScript = null) -> Dictionary:
+	var pk := actor_pockets if actor_pockets != null else pockets
+	if pk == null or tile_map == null:
 		return {"ok": false, "reason": "not_ready"}
 	if tile_map.write_fence:
 		return {"ok": false, "reason": "map_write_fenced"}
 	if tile_map.is_harbor_bay():
 		return {"ok": false, "reason": "harbor_drop_disabled"}
-	var sd := pockets.get_slot(slot_idx)
+	var sd := pk.get_slot(slot_idx)
 	if sd.is_empty():
 		return {"ok": false, "reason": "empty_slot"}
 	if String(sd.get("id", "")) in ["camp_tent_kit", "partner_cabin_kit", "harbor_pass"]:
 		return {"ok": false, "reason": "item_undroppable"}
-	if pockets.is_slot_locked(slot_idx):
+	if pk.is_slot_locked(slot_idx):
 		return {"ok": false, "reason": "item_protected"}
 	var target := player_cell + facing_dir
 	var drop_cell := Vector2i(-1, -1)
@@ -439,7 +451,7 @@ func drop_from_pocket(slot_idx: int, player_cell: Vector2i, facing_dir: Vector2i
 	})
 	if entry.is_empty():
 		return {"ok": false, "reason": "drop_placement_failed"}
-	var rm := pockets.remove_slot(slot_idx, int(sd.get("qty", 1)))
+	var rm := pk.remove_slot(slot_idx, int(sd.get("qty", 1)))
 	if not bool(rm.get("ok", false)):
 		tile_map.remove_placement(String(entry.get("id", "")))
 		return rm

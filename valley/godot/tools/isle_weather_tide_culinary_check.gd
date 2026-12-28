@@ -147,7 +147,7 @@ func _test_g8_weather_lunar_tide_and_shader() -> void:
 	for fi in range(3):
 		var fe: Dictionary = fc_probe[fi]
 		_assert(int(fe.get("day_offset", -1)) == fi and not String(fe.get("date", "")).is_empty() and fe.has("moon_phase") and fe.has("sky"), "1.16.%d forecast_3d entry %d contains day_offset/date/sky/moon_phase" % [fi, fi], fe)
-	_assert(IsleSaveScript.CURRENT_VERSION == 8, "1.17 IsleSave remains v8 (0 weather save fields)", IsleSaveScript.CURRENT_VERSION)
+	_assert(IsleSaveScript.CURRENT_VERSION == 9, "1.17 IsleSave version == 9 (0 weather save fields)", IsleSaveScript.CURRENT_VERSION)
 
 	# 1.7 acnh_water.gdshader contract check: tide_level & moon_glow_mix declared, instance uniform count == 0
 	var shader_src := FileAccess.get_file_as_string("res://shaders/acnh_water.gdshader")

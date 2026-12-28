@@ -291,7 +291,9 @@ def exercise(root, fixture, rendered, captures):
         assert view["ok"] and view["home"] and view["body"]["energy"] == "精力充足", view
         assert view["recap"]["scope"] == "recent"
         admin = manager("observe")
-        assert admin["ok"] and "wallet" not in admin and "body" not in admin, admin
+        assert admin["ok"] and isinstance(admin.get("wallet"), dict) and int(admin["wallet"].get("pocket_bells", -1)) == 0, admin
+        assert isinstance(admin.get("body"), dict) and admin["body"].get("mode") == "awake", admin
+        assert "home" not in admin, admin
         ## R2-U: the Partner's unified mover walk is observable and waitable.
         assert "moving" in admin and "execution_id" in admin and "walk_activity" in admin, admin
         assert "fixtures" in manager("shop")["shop"]

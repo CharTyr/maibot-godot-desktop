@@ -775,9 +775,27 @@ func manage(day: int, seed_value: int, shop_occupied: bool = false) -> Dictionar
 	return {"ok": true}
 
 
-func buy(k: Node, id: String, uid: String, customer_order: bool = false, from_catalog: bool = false) -> Dictionary:
+func buy(
+	k: Node,
+	id: String,
+	uid: String,
+	customer_order: bool = false,
+	from_catalog: bool = false,
+	actor_cid: String = "clover",
+	actor_pockets: Variant = null,
+	actor_wallet: Variant = null
+) -> Dictionary:
 	if k.has_method("is_visiting_home") and k.is_visiting_home():
-		return {"ok":false,"reason":"requires_host_receipt"}
+		return {"ok": false, "reason": "requires_host_receipt"}
+	var cid := actor_cid.strip_edges().to_lower()
+	if cid.is_empty():
+		cid = "clover"
+	if customer_order and cid != "clover":
+		return {"ok": false, "reason": "wrong_role"}
+	var pk: Variant = actor_pockets if actor_pockets != null else (k.call("get_resident_pockets", cid) if k.has_method("get_resident_pockets") else k.pockets)
+	var wl: Variant = actor_wallet if actor_wallet != null else (k.call("get_resident_wallet", cid) if k.has_method("get_resident_wallet") else k.wallet)
+	if pk == null or wl == null:
+		return {"ok": false, "reason": "unknown_resident"}
 	var day := maxi(k.clock.high_water_day_key, k.clock.get_current_day_key())
 	var price := int(k.db.get_item(id).get("buy_price", 0))
 	if price <= 0:
@@ -791,17 +809,17 @@ func buy(k: Node, id: String, uid: String, customer_order: bool = false, from_ca
 	else:
 		if uid.is_empty() or (stock.get(id) != uid and not stored):
 			return {"ok": false, "reason": "sold"}
-		if not k.pockets.can_add(id, 1, "", {"stock_id": uid}):
+		if not pk.can_add(id, 1, "", {"stock_id": uid}):
 			return {"ok": false, "reason": "pocket_full"}
-	if not k.wallet.spend_any(price):
+	if not wl.spend_any(price):
 		return {"ok": false, "reason": "insufficient_funds"}
 	if customer_order:
 		uid = _issue()
 		orders.append({"id": id, "uid": uid, "due": day + 1})
 	else:
-		var added: Dictionary = k.pockets.add_item(id, 1, -1, "", {"stock_id": uid})
+		var added: Dictionary = pk.add_item(id, 1, -1, "", {"stock_id": uid})
 		if not bool(added.get("ok", false)):
-			k.wallet.credit_bells(price, false)
+			wl.credit_bells(price, false)
 			return added
 		if stored:
 			warehouse.erase(uid)
@@ -813,14 +831,14 @@ func buy(k: Node, id: String, uid: String, customer_order: bool = false, from_ca
 			request_stock(id, day)
 		elif not stored and not pending_sales.has(id):
 			pending_sales.append(id)
-	if k.nook_miles != null:
+	if cid == "clover" and k.nook_miles != null:
 		k.nook_miles.record_stat("bells_spent", price)
 		if not customer_order and (k.db.get_item_category(id) == "tool" or id.begins_with("tool_")):
 			k.nook_miles.record_stat("tools_acquired", 1)
 	var verb := "订购" if customer_order else "买下"
 	k.villagers.life.record(k, "order" if customer_order else "buy", verb + k.db.get_item_name(id) + "  -%d G" % price,
-		{"item_id": id, "stock_id": uid, "cost": price})
-	return {"ok": true, "item_id": id, "stock_id": uid, "price": price, "ordered": customer_order}
+		{"item_id": id, "stock_id": uid, "cost": price}, [cid])
+	return {"ok": true, "item_id": id, "stock_id": uid, "price": price, "ordered": customer_order, "actor_cid": cid}
 
 
 static func legal_dyes_for_item(db: Variant, id: String) -> Array[int]:
@@ -844,16 +862,28 @@ func buy_wearable_to_closet(
 	dye_idx: int = 0,
 	wear_now: bool = false,
 	customer_order: bool = false,
-	from_catalog: bool = false
+	from_catalog: bool = false,
+	actor_cid: String = "clover",
+	actor_closet: Variant = null,
+	actor_wallet: Variant = null
 ) -> Dictionary:
+	var cid := actor_cid.strip_edges().to_lower()
+	if cid.is_empty():
+		cid = "clover"
+	if customer_order and cid != "clover":
+		return {"ok": false, "reason": "wrong_role"}
+	var cl: Variant = actor_closet if actor_closet != null else (k.call("get_resident_closet", cid) if k.has_method("get_resident_closet") else k.closet)
+	var wl: Variant = actor_wallet if actor_wallet != null else (k.call("get_resident_wallet", cid) if k.has_method("get_resident_wallet") else k.wallet)
+	if cl == null or wl == null:
+		return {"ok": false, "reason": "unknown_resident"}
 	var visiting := k.has_method("is_visiting_home") and bool(k.is_visiting_home())
 	if visiting and (customer_order or from_catalog):
 		return {"ok": false, "reason": "forbidden"}
 	if visiting and (k.multiplayer_zone() != "cabin:clothes" or not k.home_visit.ops.store_open()):
-		return {"ok":false,"reason":"shop_closed"}
+		return {"ok": false, "reason": "shop_closed"}
 	var slot := Closet.slot_for_garment(id)
 	if slot.is_empty():
-		return buy(k, id, uid, customer_order, from_catalog)
+		return buy(k, id, uid, customer_order, from_catalog, cid, null, wl)
 	if is_lake and id == "wetsuit_stripe":
 		return {"ok": false, "reason": "invalid_supply"}
 	var legal := legal_dyes_for_item(k.db, id)
@@ -861,12 +891,12 @@ func buy_wearable_to_closet(
 	if not legal.has(dv):
 		return {"ok": false, "reason": "illegal_dye"}
 	# Catalog entries without an explicit dye picker pass dye_idx=0; auto-advance to first unowned legal dye instead of deadlocking.
-	if from_catalog and dye_idx == 0 and k.closet.owns(id, dv):
+	if from_catalog and dye_idx == 0 and cl.owns(id, dv):
 		for cand_d in legal:
-			if not k.closet.owns(id, cand_d):
+			if not cl.owns(id, cand_d):
 				dv = cand_d
 				break
-	if k.closet.owns(id, dv):
+	if cl.owns(id, dv):
 		return {"ok": false, "reason": "already_owned"}
 	var day := maxi(k.clock.high_water_day_key, k.clock.get_current_day_key())
 	var price := int(k.db.get_item(id).get("buy_price", 0))
@@ -877,19 +907,19 @@ func buy_wearable_to_closet(
 			return {"ok": false, "reason": "catalog_changed"}
 		if boat_free() <= 0:
 			return {"ok": false, "reason": "boat_full"}
-		if not k.wallet.spend_any(price):
+		if not wl.spend_any(price):
 			return {"ok": false, "reason": "insufficient_funds"}
 		var order_uid := _issue()
 		orders.append({"id": id, "uid": order_uid, "due": day + 1, "dye": dv})
-		if k.nook_miles != null:
+		if cid == "clover" and k.nook_miles != null:
 			k.nook_miles.record_stat("bells_spent", price)
 		k.villagers.life.record(k, "order", "订购" + k.db.get_item_name(id) + "  -%d G" % price,
-			{"item_id": id, "stock_id": order_uid, "dye": dv, "cost": price, "to_closet": true})
-		return {"ok": true, "item_id": id, "stock_id": order_uid, "dye": dv, "price": price, "ordered": true, "to_closet": true}
+			{"item_id": id, "stock_id": order_uid, "dye": dv, "cost": price, "to_closet": true}, [cid])
+		return {"ok": true, "item_id": id, "stock_id": order_uid, "dye": dv, "price": price, "ordered": true, "to_closet": true, "actor_cid": cid}
 	var stored: bool = from_catalog and known.has(id) and warehouse.get(uid) == id
 	if uid.is_empty() or (stock.get(id) != uid and not stored):
 		return {"ok": false, "reason": "sold"}
-	if not k.wallet.spend_any(price):
+	if not wl.spend_any(price):
 		return {"ok": false, "reason": "insufficient_funds"}
 	if not visiting:
 		if stored:
@@ -902,17 +932,19 @@ func buy_wearable_to_closet(
 			request_stock(id, day)
 		elif not stored and not pending_sales.has(id):
 			pending_sales.append(id)
-	k.closet.grant_garment(id, dv)
+	if not bool(cl.bootstrapped) and cl.has_method("ensure_equipped_owned"):
+		cl.ensure_equipped_owned()
+	cl.grant_garment(id, dv)
 	var did_wear := false
-	if wear_now and (k.swim_state == null or not k.swim_state.is_in_water()):
-		if not (k.closet.is_wearing_wetsuit() and id not in Closet.WETSUIT_IDS):
-			did_wear = bool(k.closet.equip_garment_smart(slot, id, dv).get("ok", false))
-	if k.nook_miles != null:
+	if wear_now and (cid != "clover" or k.swim_state == null or not k.swim_state.is_in_water()):
+		if not (cl.is_wearing_wetsuit() and id not in Closet.WETSUIT_IDS):
+			did_wear = bool(cl.equip_garment_smart(slot, id, dv).get("ok", false))
+	if cid == "clover" and k.nook_miles != null:
 		k.nook_miles.record_stat("bells_spent", price)
 	if not visiting:
 		k.villagers.life.record(k, "buy", "买下" + k.db.get_item_name(id) + "  -%d G" % price,
-			{"item_id": id, "stock_id": uid, "dye": dv, "cost": price, "to_closet": true})
-	return {"ok": true, "item_id": id, "stock_id": uid, "dye": dv, "price": price, "wore": did_wear, "to_closet": true}
+			{"item_id": id, "stock_id": uid, "dye": dv, "cost": price, "to_closet": true}, [cid])
+	return {"ok": true, "item_id": id, "stock_id": uid, "dye": dv, "price": price, "wore": did_wear, "to_closet": true, "actor_cid": cid}
 
 
 func buy_fitting_room_cart(
@@ -1069,34 +1101,55 @@ static func sell_quote(k: Node, item: Dictionary) -> int:
 	return k.town_hall.apply_sell_unit_price(Shop.quote_single_unit_sell(item,k.db,k.tile_map.native_fruit))
 
 
-static func sell(k: Node, slot: int, expected: Dictionary, automatic: bool, harvest := false, qty: int = 1) -> Dictionary:
-	var item: Dictionary = k.pockets.get_slot(slot)
+static func sell(
+	k: Node,
+	slot: int,
+	expected: Dictionary,
+	automatic: bool,
+	harvest := false,
+	qty: int = 1,
+	actor_cid: String = "clover",
+	actor_pockets: Variant = null,
+	actor_wallet: Variant = null
+) -> Dictionary:
+	var cid := actor_cid.strip_edges().to_lower()
+	if cid.is_empty():
+		cid = "clover"
+	var pk: Variant = actor_pockets if actor_pockets != null else (k.call("get_resident_pockets", cid) if k.has_method("get_resident_pockets") else k.pockets)
+	var wl: Variant = actor_wallet if actor_wallet != null else (k.call("get_resident_wallet", cid) if k.has_method("get_resident_wallet") else k.wallet)
+	if pk == null or wl == null:
+		return {"ok": false, "reason": "unknown_resident"}
+	var item: Dictionary = pk.get_slot(slot)
 	# JSON-RPC turns integer quantities into floats; also tolerate volatile fresh_u timer ticks on the exact same slot item.
 	if item.is_empty() or (item != expected and _normalize_sell_snapshot(item) != _normalize_sell_snapshot(expected)):
 		return {"ok": false, "reason": "item_changed"}
 	var meta: Dictionary = item.get("meta", {}) if (item.get("meta") is Dictionary) else {}
 	var is_locked_meta := bool(meta.get("protected", false)) or bool(meta.get("locked", false)) or bool(meta.get("keepsake", false))
-	if slot == k.pockets.equipped_slot or is_locked_meta or (automatic and meta.has("gift_from")):
+	if slot == pk.equipped_slot or is_locked_meta or (automatic and meta.has("gift_from")):
 		return {"ok": false, "reason": "protected"}
-	var unit_price := sell_quote(k,item)
-	var sell_qty := clampi(qty, 1, maxi(1, int(item.get("qty", 1))))
+	var unit_price := sell_quote(k, item)
+	var have_qty := maxi(1, int(item.get("qty", 1)))
+	if qty <= 0 or qty > have_qty:
+		return {"ok": false, "reason": "invalid_qty"}
+	var sell_qty := qty
 	var price := unit_price * sell_qty
-	if unit_price <= 0 or price <= 0 or not k.wallet.can_credit_bells(price):
+	if unit_price <= 0 or price <= 0 or not wl.can_credit_bells(price):
 		return {"ok": false, "reason": "cannot_sell"}
-	var removed: Dictionary = k.pockets.remove_slot(slot, sell_qty)
+	var removed: Dictionary = pk.remove_slot(slot, sell_qty)
 	if not removed.ok:
 		return removed
-	var payment: Dictionary = k.wallet.credit_bells(price)
+	var payment: Dictionary = wl.credit_bells(price)
 	if payment.ok:
-		if k.nook_miles != null:
+		if cid == "clover" and k.nook_miles != null:
 			k.nook_miles.record_stat("bells_earned", price)
 		var visiting := k.has_method("is_visiting_home") and bool(k.is_visiting_home())
 		if not visiting and not harvest:
 			var qty_suffix := (" ×%d" % sell_qty) if sell_qty > 1 else ""
 			k.villagers.life.record(k, "sell", "卖出%s%s  +%d G" % [k.db.get_item_name(item.id), qty_suffix, price],
-				{"item_id": item.id, "qty": sell_qty, "earned": price, "stock_id": meta.get("stock_id", "")})
+				{"item_id": item.id, "qty": sell_qty, "earned": price, "stock_id": meta.get("stock_id", "")}, [cid])
 	payment["price"] = price
 	payment["qty"] = sell_qty
+	payment["actor_cid"] = cid
 	return payment
 
 

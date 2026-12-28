@@ -312,8 +312,8 @@ func _test_live_kernel_harbor_lifecycle(db: IsleContentDBScript) -> void:
 		return
 
 	# Check hard v8 + persistent module count + modal/app budget contracts
-	_assert(IsleSaveScript.CURRENT_VERSION == 8, "4.2 IsleSave.CURRENT_VERSION == 8", IsleSaveScript.CURRENT_VERSION)
-	_assert(k.session._modules.size() == 38, "4.3 exact 38 persistent modules in IsleSession (zero new top-level save modules)", k.session._modules.size())
+	_assert(IsleSaveScript.CURRENT_VERSION == 9, "4.2 IsleSave.CURRENT_VERSION == 9", IsleSaveScript.CURRENT_VERSION)
+	_assert(k.session._modules.size() == 34, "4.3 exact 34 persistent modules in IsleSession (v9 residents+homes)", k.session._modules.size())
 	_assert(k.ui_root.MODAL_DEFS.size() <= 34, "4.4 MODAL_DEFS <= 34", k.ui_root.MODAL_DEFS.size())
 
 	# Complete Day-1 check-in & place partner cabin + tent so travel is unlocked

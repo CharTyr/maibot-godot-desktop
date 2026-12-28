@@ -27,6 +27,9 @@ var onboarding: IsleOnboardingScript
 var thumb_baker: Variant = null
 
 var is_open: bool = false
+var bound_cid: String = "clover"
+var bound_control_seq: int = -1
+var resident_name: String = ""
 var allow_lock := false
 var on_harbor_mode: bool = false
 var in_harbor_interior: bool = false
@@ -35,6 +38,7 @@ var is_swimming: bool = false
 var _selected_slot: int = -1
 var _hover_slot: int = -1
 var _popover_open: bool = false
+var _popover_item_snap: Dictionary = {}
 var _popover_actions: Array = [] # [{id, label, primary}]
 var _popover_rect: Rect2 = Rect2()
 var _popover_btn_rects: Array[Rect2] = []
@@ -43,6 +47,7 @@ var _bells_pop_rect: Rect2 = Rect2()
 var _bells_btn_rects: Array[Dictionary] = []
 var _split_pop_open: bool = false
 var _split_slot: int = -1
+var _split_item_snap: Dictionary = {}
 var _split_qty: int = 1
 var _split_max: int = 1
 var _split_pop_rect: Rect2 = Rect2()
@@ -52,6 +57,7 @@ var _split_btn_rects: Dictionary = {} # minus, plus, q_one, q_half, q_keep1, can
 var _drag_press_slot: int = -1
 var _drag_press_pos: Vector2 = Vector2.ZERO
 var _drag_press_sig: String = ""
+var _drag_press_snap: Dictionary = {}
 var _drag_active: bool = false
 var _drag_pos: Vector2 = Vector2.ZERO
 var _drag_target_slot: int = -1
@@ -89,7 +95,7 @@ func _ready() -> void:
 	_sort_btn = MBtn.new("sort", "整理口袋", "normal", Vector2(32, 30), true, "")
 	_sort_btn.pressed.connect(func() -> void:
 		_close_popovers()
-		action_requested.emit("sort", -1, {})
+		action_requested.emit("sort", -1, {"bound_cid": bound_cid, "bound_control_seq": bound_control_seq})
 	)
 	add_child(_sort_btn)
 
@@ -125,6 +131,67 @@ func _peek_slot(idx: int) -> Dictionary:
 	if _pockets_has_peek == 1:
 		return pockets.call("peek_slot", idx) as Dictionary
 	return pockets.get_slot(idx)
+
+
+func open_modal_for(
+	cid: String,
+	p_pockets: IslePocketsScript,
+	p_wallet: IsleWalletScript,
+	p_name: String = "",
+	p_control_seq: int = -1
+) -> void:
+	bound_cid = cid.strip_edges().to_lower() if not cid.strip_edges().is_empty() else "clover"
+	bound_control_seq = p_control_seq
+	resident_name = p_name.strip_edges()
+	pockets = p_pockets
+	_pockets_has_peek = -1
+	wallet = p_wallet
+	open_modal()
+
+
+func get_header_title() -> String:
+	if not resident_name.is_empty():
+		return "%s的口袋" % resident_name
+	if bound_cid == "starter_uchi":
+		return "搭档的口袋"
+	return "随身口袋"
+
+
+func get_header_layout_audit() -> Dictionary:
+	## Pure geometry audit for header title + buttons at any resolution (1320x828 / 540x360).
+	_compute_layout()
+	var is_large := (_tier == M.TIER_DESKTOP and size.x >= 840.0 and size.y >= 500.0)
+	var hx := roundf(_panel_rect.position.x + _pad)
+	var hy := roundf(_panel_rect.position.y + ((_top_h - 24.0) * 0.5 if not is_large else 11.0))
+	var ew := 20.0 if not is_large else 26.0
+	hx += ew + (6.0 if not is_large else 10.0)
+	var bub_h := 24.0 if not is_large else 34.0
+	var max_w := maxf(24.0, _sort_btn.position.x - hx - 8.0)
+	var raw_title := get_header_title()
+	var fit_title := M.fit_text_px(raw_title, max_w, 12)
+	var title_w := M.measure_text_px(fit_title, 12)
+	var title_r := Rect2(hx, hy, title_w, bub_h)
+	var sort_r := Rect2(_sort_btn.position, _sort_btn.size)
+	var close_r := Rect2(_close_btn.position, _close_btn.size)
+	var overlaps := 0
+	if title_r.intersects(sort_r) or title_r.intersects(close_r) or sort_r.intersects(close_r):
+		overlaps += 1
+	var overflow := 0
+	if _panel_rect.position.x < 0.0 or _panel_rect.position.y < 0.0 or _panel_rect.end.x > size.x or _panel_rect.end.y > size.y:
+		overflow += 1
+	if title_r.end.x > sort_r.position.x - 4.0:
+		overflow += 1
+	return {
+		"title": raw_title,
+		"rendered_title": fit_title,
+		"truncated": fit_title != raw_title,
+		"overlaps": overlaps,
+		"overflow": overflow,
+		"title_rect": title_r,
+		"sort_rect": sort_r,
+		"close_rect": close_r,
+		"panel_rect": _panel_rect,
+	}
 
 
 func open_modal() -> void:
@@ -183,6 +250,7 @@ static func _slot_drag_sig(sd: Dictionary) -> String:
 func _reset_drag() -> void:
 	_drag_press_slot = -1
 	_drag_press_sig = ""
+	_drag_press_snap = {}
 	_drag_active = false
 	_drag_target_slot = -1
 
@@ -190,12 +258,14 @@ func _reset_drag() -> void:
 func _close_popovers() -> void:
 	_kstate.reset(self)
 	_popover_open = false
+	_popover_item_snap = {}
 	_popover_actions.clear()
 	_popover_btn_rects.clear()
 	_bells_pop_open = false
 	_bells_btn_rects.clear()
 	_split_pop_open = false
 	_split_slot = -1
+	_split_item_snap = {}
 	_split_btn_rects.clear()
 	_hit_rects_dirty = true
 	_pop_animating = false
@@ -334,11 +404,25 @@ func _open_slot_popover(slot_idx: int) -> void:
 		return
 	_bells_pop_open = false
 	_selected_slot = slot_idx
+	# Capture item snapshot at popover OPEN time (never at submit time!) for strict TOCTOU rejection.
+	_popover_item_snap = sd.duplicate(true)
 	var iid := String(sd.get("id", ""))
 	var cat := db.get_item_category(iid)
 	var qty := int(sd.get("qty", 1))
 	_popover_actions.clear()
-	if iid == "camp_tent_kit":
+	if bound_cid != "clover":
+		if cat == "bells_bag":
+			_popover_actions.append({"id": "open_bag", "label": "收入钱包", "primary": true})
+		if qty == 2:
+			_popover_actions.append({"id": "split_one", "label": "分出 1"})
+		elif qty > 2:
+			_popover_actions.append({"id": "split_pick", "label": "拆分数量..."})
+		if allow_lock:
+			var is_p_locked := bool((sd.get("meta", {}) as Dictionary).get("locked", false)) if (sd.get("meta") is Dictionary) else false
+			_popover_actions.append({"id": "toggle_lock", "label": "解除锁定" if is_p_locked else "锁定", "icon": "unlock" if is_p_locked else "lock"})
+		if not on_harbor_mode and iid not in ["camp_tent_kit", "partner_cabin_kit", "harbor_pass"]:
+			_popover_actions.append({"id": "drop", "label": "放下"})
+	elif iid == "camp_tent_kit":
 		if not on_harbor_mode:
 			_popover_actions.append({"id": "pitch_tent", "label": "搭帐篷", "primary": true})
 	elif iid == "partner_cabin_kit":
@@ -400,37 +484,38 @@ func _open_slot_popover(slot_idx: int) -> void:
 		_popover_actions.append({"id": "eat", "label": "享用", "primary": true})
 		if not on_harbor_mode and (cat == "fruit" or iid.begins_with("crop_pumpkin_")):
 			_popover_actions.append({"id": "plant", "label": "栽种"})
-	var is_music_rec := db.item_has_tag(iid, "music_record")
-	var raw_m_tt: Dictionary = sd.get("meta", {}) as Dictionary if (sd.get("meta") is Dictionary) else {}
-	var is_tabletop_box := (not String(raw_m_tt.get("tabletop_box_id", "")).strip_edges().is_empty()) or db.item_has_tag(iid, "tabletop_box")
-	if is_tabletop_box:
-		_popover_actions.append({"id": "tabletop_play", "label": "开桌游玩", "icon": "book", "primary": true})
-		_popover_actions.append({"id": "tabletop_inspect", "label": "查看与编辑", "icon": "diy_card"})
-	if is_music_rec:
-		_popover_actions.append({"id": "register_record", "label": "收录曲目", "icon": "music", "primary": true})
-	if cat == "furniture" or cat == "fence":
-		if not on_harbor_mode:
-			_popover_actions.append({"id": "place_3d", "label": "摆放", "icon": "sofa", "primary": (not is_music_rec) and (not is_tabletop_box)})
-	elif bool(IsleFoodEcologyScript.can_prep_live_critter(iid, db).get("ok", false)):
-		_popover_actions.append({"id": "prep_fresh", "label": "处理成生鲜"})
-	if on_harbor_mode and not in_harbor_interior:
-		if bool(IsleHarborSharedItemsScript.can_place_in_harbor(sd, db).get("ok", false)):
-			_popover_actions.append({"id": "harbor_place", "label": "在海港摆放", "icon": "sofa", "primary": (not is_music_rec) and (not is_tabletop_box)})
-		if bool(IsleHarborSharedItemsScript.can_drop_in_harbor(sd, slot_idx, pockets, db).get("ok", false)):
-			_popover_actions.append({"id": "harbor_drop", "label": "赠送桌游盒" if is_tabletop_box else "放在地上", "icon": "gift"})
-	if qty == 2:
-		_popover_actions.append({"id": "split_one", "label": "分出 1"})
-	elif qty > 2:
-		_popover_actions.append({"id": "split_pick", "label": "拆分数量..."})
-	if iid not in ["camp_tent_kit", "partner_cabin_kit", "harbor_pass"]:
-		if allow_lock:
-			var is_item_locked := bool((sd.get("meta", {}) as Dictionary).get("locked", false)) if (sd.get("meta") is Dictionary) else false
-			_popover_actions.append({"id": "toggle_lock", "label": "解除锁定" if is_item_locked else "锁定", "icon": "unlock" if is_item_locked else "lock"})
-		if not on_harbor_mode:
-			_popover_actions.append({"id": "drop", "label": "放下"})
-	elif iid == "harbor_pass" and allow_lock:
-		var is_hp_locked := bool((sd.get("meta", {}) as Dictionary).get("locked", false)) if (sd.get("meta") is Dictionary) else false
-		_popover_actions.append({"id": "toggle_lock", "label": "解除锁定" if is_hp_locked else "锁定", "icon": "unlock" if is_hp_locked else "lock"})
+	if bound_cid == "clover":
+		var is_music_rec := db.item_has_tag(iid, "music_record")
+		var raw_m_tt: Dictionary = sd.get("meta", {}) as Dictionary if (sd.get("meta") is Dictionary) else {}
+		var is_tabletop_box := (not String(raw_m_tt.get("tabletop_box_id", "")).strip_edges().is_empty()) or db.item_has_tag(iid, "tabletop_box")
+		if is_tabletop_box:
+			_popover_actions.append({"id": "tabletop_play", "label": "开桌游玩", "icon": "book", "primary": true})
+			_popover_actions.append({"id": "tabletop_inspect", "label": "查看与编辑", "icon": "diy_card"})
+		if is_music_rec:
+			_popover_actions.append({"id": "register_record", "label": "收录曲目", "icon": "music", "primary": true})
+		if cat == "furniture" or cat == "fence":
+			if not on_harbor_mode:
+				_popover_actions.append({"id": "place_3d", "label": "摆放", "icon": "sofa", "primary": (not is_music_rec) and (not is_tabletop_box)})
+		elif bool(IsleFoodEcologyScript.can_prep_live_critter(iid, db).get("ok", false)):
+			_popover_actions.append({"id": "prep_fresh", "label": "处理成生鲜"})
+		if on_harbor_mode and not in_harbor_interior:
+			if bool(IsleHarborSharedItemsScript.can_place_in_harbor(sd, db).get("ok", false)):
+				_popover_actions.append({"id": "harbor_place", "label": "在海港摆放", "icon": "sofa", "primary": (not is_music_rec) and (not is_tabletop_box)})
+			if bool(IsleHarborSharedItemsScript.can_drop_in_harbor(sd, slot_idx, pockets, db).get("ok", false)):
+				_popover_actions.append({"id": "harbor_drop", "label": "赠送桌游盒" if is_tabletop_box else "放在地上", "icon": "gift"})
+		if qty == 2:
+			_popover_actions.append({"id": "split_one", "label": "分出 1"})
+		elif qty > 2:
+			_popover_actions.append({"id": "split_pick", "label": "拆分数量..."})
+		if iid not in ["camp_tent_kit", "partner_cabin_kit", "harbor_pass"]:
+			if allow_lock:
+				var is_item_locked := bool((sd.get("meta", {}) as Dictionary).get("locked", false)) if (sd.get("meta") is Dictionary) else false
+				_popover_actions.append({"id": "toggle_lock", "label": "解除锁定" if is_item_locked else "锁定", "icon": "unlock" if is_item_locked else "lock"})
+			if not on_harbor_mode:
+				_popover_actions.append({"id": "drop", "label": "放下"})
+		elif iid == "harbor_pass" and allow_lock:
+			var is_hp_locked := bool((sd.get("meta", {}) as Dictionary).get("locked", false)) if (sd.get("meta") is Dictionary) else false
+			_popover_actions.append({"id": "toggle_lock", "label": "解除锁定" if is_hp_locked else "锁定", "icon": "unlock" if is_hp_locked else "lock"})
 
 	var sr: Rect2 = _slot_rects[slot_idx]
 	var pop_w := 128.0 if _is_compact else 144.0
@@ -451,7 +536,7 @@ func _open_slot_popover(slot_idx: int) -> void:
 	queue_redraw()
 
 
-func _open_split_popover(slot_idx: int) -> void:
+func _open_split_popover(slot_idx: int, initial_snap: Dictionary = {}) -> void:
 	if pockets == null or slot_idx < 0 or slot_idx >= _slot_rects.size():
 		return
 	var sd := _peek_slot(slot_idx)
@@ -459,10 +544,13 @@ func _open_split_popover(slot_idx: int) -> void:
 	if sd.is_empty() or qty <= 1:
 		_close_popovers()
 		return
+	var captured_snap := initial_snap.duplicate(true) if not initial_snap.is_empty() else sd.duplicate(true)
 	_popover_open = false
+	_popover_item_snap = {}
 	_bells_pop_open = false
 	_split_pop_open = true
 	_split_slot = slot_idx
+	_split_item_snap = captured_snap
 	_selected_slot = slot_idx
 	_split_max = qty - 1
 	_split_qty = clampi(qty / 2, 1, _split_max)
@@ -512,9 +600,11 @@ func _confirm_split_popover() -> void:
 		return
 	var sidx := _split_slot
 	var q := clampi(_split_qty, 1, maxi(1, _split_max))
+	# Pass the snapshot captured when the split popover OPENED (NOT the live mutated slot!).
+	var snap := _split_item_snap.duplicate(true)
 	_close_popovers()
 	ValleyPocketUiTheme.play_sfx("confirm", self)
-	action_requested.emit("split_slot", sidx, {"qty": q})
+	action_requested.emit("split_slot", sidx, {"qty": q, "bound_cid": bound_cid, "bound_control_seq": bound_control_seq, "expected": snap})
 	queue_redraw()
 
 
@@ -730,6 +820,7 @@ func _gui_input(event: InputEvent) -> void:
 			if mb.button_index == MOUSE_BUTTON_LEFT and _drag_press_slot >= 0:
 				var src_s := _drag_press_slot
 				var expected_sig := _drag_press_sig
+				var drag_snap := _drag_press_snap.duplicate(true)
 				var was_drag := _drag_active
 				var cur_sig := _slot_drag_sig(_peek_slot(src_s))
 				var sig_valid := (not expected_sig.is_empty()) and (cur_sig == expected_sig)
@@ -741,20 +832,20 @@ func _gui_input(event: InputEvent) -> void:
 						var mode := _drag_drop_mode(src_s, dst_s)
 						ValleyPocketUiTheme.play_sfx("confirm" if mode == "merge" else "tab", self)
 						_selected_slot = dst_s
-						action_requested.emit("move_slot", src_s, {"target_slot": dst_s})
+						action_requested.emit("move_slot", src_s, {"target_slot": dst_s, "bound_cid": bound_cid, "bound_control_seq": bound_control_seq, "expected": drag_snap})
 					elif sig_valid and not outside_drop.is_empty():
 						var od_mode := String(outside_drop.get("mode", ""))
 						if od_mode == "drop":
 							ValleyPocketUiTheme.play_sfx("confirm", self)
-							action_requested.emit("drop", src_s, {"keep_open": true})
+							action_requested.emit("drop", src_s, {"keep_open": true, "bound_cid": bound_cid, "bound_control_seq": bound_control_seq, "expected": drag_snap})
 						elif od_mode == "harbor_drop":
 							ValleyPocketUiTheme.play_sfx("confirm", self)
-							action_requested.emit("harbor_drop", src_s, {"keep_open": true})
+							action_requested.emit("harbor_drop", src_s, {"keep_open": true, "bound_cid": bound_cid, "bound_control_seq": bound_control_seq, "expected": drag_snap})
 						elif od_mode == "blocked":
 							ValleyPocketUiTheme.play_sfx("deny", self)
 							var od_toast := String(outside_drop.get("toast", ""))
 							if not od_toast.is_empty():
-								action_requested.emit("drop_blocked_toast", src_s, {"toast": od_toast})
+								action_requested.emit("drop_blocked_toast", src_s, {"toast": od_toast, "bound_cid": bound_cid, "bound_control_seq": bound_control_seq})
 				elif sig_valid and dst_s == src_s:
 					ValleyPocketUiTheme.play_sfx("press", self)
 					_open_slot_popover(src_s)
@@ -801,13 +892,14 @@ func _gui_input(event: InputEvent) -> void:
 				if _popover_btn_rects[i].has_point(mb.position):
 					var aid := String((_popover_actions[i] as Dictionary).get("id", "cancel"))
 					var sidx := _selected_slot
+					var snap_pop := _popover_item_snap.duplicate(true)
 					if aid == "split_pick":
-						_open_split_popover(sidx)
+						_open_split_popover(sidx, snap_pop)
 						accept_event()
 						return
 					_close_popovers()
 					if aid != "cancel":
-						action_requested.emit(aid, sidx, {})
+						action_requested.emit(aid, sidx, {"bound_cid": bound_cid, "bound_control_seq": bound_control_seq, "expected": snap_pop})
 					queue_redraw()
 					accept_event()
 					return
@@ -824,7 +916,7 @@ func _gui_input(event: InputEvent) -> void:
 						accept_event()
 						return
 					_close_popovers()
-					action_requested.emit("split_bells", -1, {"amount": amt})
+					action_requested.emit("split_bells", -1, {"amount": amt, "bound_cid": bound_cid, "bound_control_seq": bound_control_seq})
 					queue_redraw()
 					accept_event()
 					return
@@ -843,6 +935,7 @@ func _gui_input(event: InputEvent) -> void:
 				_drag_press_slot = hit_i
 				_drag_press_pos = mb.position
 				_drag_press_sig = _slot_drag_sig(sd)
+				_drag_press_snap = sd.duplicate(true)
 				_drag_pos = mb.position
 				_drag_active = false
 				_drag_target_slot = hit_i
@@ -945,15 +1038,29 @@ func _draw() -> void:
 
 	var bub_h := 24.0 if not is_large else 34.0
 	var right_lim := _sort_btn.position.x - (8.0 if not is_large else 46.0)
+	var hdr_title := get_header_title()
 	if focus_iid.is_empty():
 		var fsz := 12
 		var ty_h := M.text_baseline_y(hy, bub_h, fsz)
-		M.draw_text(self, f, Vector2(hx, ty_h), "随身口袋", HORIZONTAL_ALIGNMENT_LEFT, -1, fsz, M.COL_INK_DEEP, true)
-		if not _is_compact and _sort_btn.position.x - (hx + 110.0) >= 34.0:
+		var max_title_w := maxf(24.0, _sort_btn.position.x - hx - 8.0)
+		var fit_title := M.fit_text_px(hdr_title, max_title_w, fsz)
+		var title_w := M.measure_text_px(fit_title, fsz)
+		M.draw_text(self, f, Vector2(hx, ty_h), fit_title, HORIZONTAL_ALIGNMENT_LEFT, -1, fsz, M.COL_INK_DEEP, true)
+		if not _is_compact and _sort_btn.position.x - (hx + title_w + 16.0) >= 34.0:
 			M.draw_vent_louvers(self, _sort_btn.position.x - 8.0, roundf(hy + (bub_h - 12.0) * 0.5), 6, 12.0)
 	else:
-		var bub_w := minf(maxf(132.0, right_lim - hx), 340.0 if is_large else (right_lim - hx))
-		var bub_r := Rect2(hx, hy, bub_w, bub_h)
+		var inspect_x := hx
+		if not resident_name.is_empty():
+			var tag_max_w := 76.0 if _is_compact else 96.0
+			var tag_fit := M.fit_text_px(resident_name, tag_max_w - 12.0, 12)
+			var tag_w := clampf(M.measure_text_px(tag_fit, 12) + 12.0, 32.0, tag_max_w)
+			if right_lim - (hx + tag_w + 6.0) >= 132.0:
+				var tag_r := Rect2(hx, roundf(hy + (bub_h - 20.0) * 0.5), tag_w, 20.0)
+				M._draw_round_box(self, tag_r, Color("#EDF6EE") if bound_cid != "clover" else Color("#F3EFE2"), Color("#A9D2B2") if bound_cid != "clover" else M.COL_RULE, 1, 5)
+				M.draw_text(self, f, Vector2(tag_r.position.x, M.text_baseline_y(tag_r.position.y, tag_r.size.y, 12)), tag_fit, HORIZONTAL_ALIGNMENT_CENTER, tag_r.size.x, 12, M.COL_ACCENT_TEXT if bound_cid != "clover" else M.COL_INK_DEEP)
+				inspect_x = roundf(tag_r.end.x + 6.0)
+		var bub_w := minf(maxf(132.0, right_lim - inspect_x), 340.0 if is_large else (right_lim - inspect_x))
+		var bub_r := Rect2(inspect_x, hy, bub_w, bub_h)
 		M.draw_lcd_screen(self, bub_r, false, false)
 		var tx_start := bub_r.position.x + 8.0
 		var ft := _get_item_thumb(focus_iid, focus_var)

@@ -24,6 +24,8 @@ var db: IsleContentDBScript = null
 var thumb_baker: Variant = null
 
 var is_open: bool = false
+var bound_cid: String = "clover"
+var bound_control_seq: int = -1
 var title: String = ""
 var department: String = ""
 var entries: Array[Dictionary] = []
@@ -140,8 +142,12 @@ func open_tray(
 	p_entries: Array,
 	p_anchor_ui: Vector2,
 	p_wallet_total: int,
-	p_on_buy: Callable = Callable()
+	p_on_buy: Callable = Callable(),
+	p_bound_cid: String = "clover",
+	p_bound_control_seq: int = -1
 ) -> void:
+	bound_cid = p_bound_cid.strip_edges().to_lower() if not p_bound_cid.strip_edges().is_empty() else "clover"
+	bound_control_seq = p_bound_control_seq
 	title = p_title
 	department = p_department
 	entries.clear()

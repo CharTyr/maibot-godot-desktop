@@ -1122,7 +1122,8 @@ func advance_running_freshness(
 	db: IsleContentDBScript,
 	has_powered_fridge: bool,
 	max_slots: int = 40,
-	tile_map: Variant = null
+	tile_map: Variant = null,
+	extra_pockets: Array = []
 ) -> Dictionary:
 	## Advances shelf life ONLY during active gameplay runtime (NEVER called for offline catchup!).
 	## Covers pockets, storage, fridge, and active-runtime served tabletop & picnic dishes (non-keepsake, served_portions > 0).
@@ -1209,6 +1210,22 @@ func advance_running_freshness(
 				spoiled_names.append(nm_p)
 		any_changed = any_changed or bool(r_p["changed"])
 		any_state_changed = any_state_changed or bool(r_p["state_changed"])
+
+	if amb_step > 0 and not extra_pockets.is_empty():
+		for epk in extra_pockets:
+			if epk == null or epk == pockets:
+				continue
+			var ep_slots: Variant = epk.get("slots")
+			if ep_slots is Array and has_any_perishable(ep_slots as Array, db):
+				# Non-hero pockets decay identically without spilling spoiled items into Clover's private home storage.
+				var r_ep := _decay_pocket_slots(epk, amb_step, db, null, 0, null)
+				total_spoiled += int(r_ep["spoiled_count"])
+				total_overflow += int(r_ep.get("overflow_count", 0))
+				for nm_ep: String in (r_ep["spoiled_names"] as Array[String]):
+					if not spoiled_names.has(nm_ep):
+						spoiled_names.append(nm_ep)
+				any_changed = any_changed or bool(r_ep["changed"])
+				any_state_changed = any_state_changed or bool(r_ep["state_changed"])
 
 	if amb_step > 0 and has_any_perishable_tabletop(home, tile_map, db):
 		var r_tb := _decay_tabletop_and_picnic_dishes(home, tile_map, amb_step, db, st_arr_ref, st_cap_resolved, overflow_arr_ref)

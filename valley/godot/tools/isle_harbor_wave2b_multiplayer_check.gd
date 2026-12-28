@@ -176,8 +176,8 @@ func _test_offline_overlay_focus_and_pet(cat: ValleyCatalog) -> void:
 		return
 
 	# Hard v8/M8 invariants
-	_assert(IsleSaveScript.CURRENT_VERSION == 8, "1.1 IsleSave.CURRENT_VERSION == 8", IsleSaveScript.CURRENT_VERSION)
-	_assert(k.session._modules.size() == 38, "1.2 IsleSession persistent modules == 38", k.session._modules.size())
+	_assert(IsleSaveScript.CURRENT_VERSION == 9, "1.1 IsleSave.CURRENT_VERSION == 9", IsleSaveScript.CURRENT_VERSION)
+	_assert(k.session._modules.size() == 34, "1.2 IsleSession persistent modules == 34 (v9 residents+homes)", k.session._modules.size())
 	_assert(k.ui_root.MODAL_DEFS.size() == 34, "1.3 IsleUiRoot.MODAL_DEFS == 34 (overlay is non-modal)", k.ui_root.MODAL_DEFS.size())
 	_assert(not k.nook_miles.to_dict().has("harbor_escrow"), "1.4 empty harbor_escrow omitted from save dict (zero diff)")
 

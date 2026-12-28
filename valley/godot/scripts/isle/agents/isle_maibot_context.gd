@@ -182,22 +182,21 @@ static func _collect_pocket_highlights(k: Node, cid: String, max_items: int = 5)
 	var out: Array[String] = []
 	var counts: Dictionary = {}
 	var order: Array[String] = []
-	if cid == "clover":
-		var pk: Variant = k.get("pockets")
-		if pk != null and pk.get("slots") is Array:
-			for sv in (pk.slots as Array):
-				if not (sv is Dictionary) or (sv as Dictionary).is_empty():
-					continue
-				var sd := sv as Dictionary
-				var iid := String(sd.get("id", ""))
-				if iid.is_empty() or iid.begins_with("tool_"):
-					continue
-				var nm := String(db.call("get_item_name", iid)) if (db != null and db.has_method("get_item_name")) else iid
-				var qty := maxi(1, int(sd.get("qty", 1)))
-				if not counts.has(nm):
-					order.append(nm)
-					counts[nm] = 0
-				counts[nm] = int(counts[nm]) + qty
+	var pk: Variant = k.call("get_resident_pockets", cid) if k.has_method("get_resident_pockets") else (k.get("pockets") if cid == "clover" else null)
+	if pk != null and pk.get("slots") is Array:
+		for sv in (pk.slots as Array):
+			if not (sv is Dictionary) or (sv as Dictionary).is_empty():
+				continue
+			var sd := sv as Dictionary
+			var iid := String(sd.get("id", ""))
+			if iid.is_empty() or iid.begins_with("tool_"):
+				continue
+			var nm := String(db.call("get_item_name", iid)) if (db != null and db.has_method("get_item_name")) else iid
+			var qty := maxi(1, int(sd.get("qty", 1)))
+			if not counts.has(nm):
+				order.append(nm)
+				counts[nm] = 0
+			counts[nm] = int(counts[nm]) + qty
 	else:
 		var vil: Variant = k.get("villagers")
 		if vil != null and vil.get("roster") is Dictionary and (vil.roster as Dictionary).has(cid):
@@ -278,7 +277,7 @@ static func build_snapshot(k: Node, resident_id: String = "clover") -> Dictionar
 			var kind := String(ev.get("kind", ""))
 			if not sm.is_empty() and recent_events.size() < 4:
 				recent_events.append(sm)
-			if String(ev.get("stamp", "")).begins_with(today_stamp) and kind in ["fish", "catch", "harvest", "diy", "cooking", "ugc_create", "gift", "buy"]:
+			if String(ev.get("stamp", "")).begins_with(today_stamp) and kind in ["fish", "catch", "harvest", "pickup", "diy", "cooking", "ugc_create", "gift", "buy"]:
 				if today_harvest.size() < 4:
 					today_harvest.append(sm)
 

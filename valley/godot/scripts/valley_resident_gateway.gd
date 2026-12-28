@@ -2657,7 +2657,7 @@ func _handle_action_submit(cd: Dictionary, bound_cid: String, params: Dictionary
 	exec_res["verb"] = verb
 	if not exec_res.has("replayed"):
 		exec_res["replayed"] = false
-	if String(exec_res.get("reason", "")) != "request_id_conflict" and not bool(exec_res.get("dry_run", false)):
+	if String(exec_res.get("reason", "")) != "request_id_conflict" and not bool(exec_res.get("dry_run", false)) and String(exec_res.get("status", "")) != "rolled_back" and not bool(exec_res.get("rolled_back", false)):
 		_record_receipt(bound_cid, req_epoch, req_id, "action.submit", fingerprint, exec_res)
 	resident_action_dispatched.emit(bound_cid, verb, args, exec_res.duplicate(true))
 

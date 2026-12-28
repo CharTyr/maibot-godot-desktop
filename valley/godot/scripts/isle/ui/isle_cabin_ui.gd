@@ -308,12 +308,39 @@ static func _project_cabinet_anchor_ui(k: Node, department: String) -> Vector2:
 	return fallback
 
 
-static func open_cabinet(k: Node, department: String) -> void:
+static func _resolve_open_cid(k: Node, explicit_cid: String = "") -> String:
+	## Used ONLY when OPENING a new UI surface to bind it to the currently controlled resident.
+	var c := explicit_cid.strip_edges().to_lower()
+	if not c.is_empty():
+		return c
+	if k != null:
+		var ctl := String(k.get("controlled_cid")).strip_edges().to_lower()
+		if not ctl.is_empty():
+			return ctl
+	return "clover"
+
+
+static func _resolve_bound_cid(explicit_cid: String = "clover") -> String:
+	## Used at MUTATION / CONFIRMATION sites: NEVER reads mutable global `controlled_cid`!
+	var c := explicit_cid.strip_edges().to_lower()
+	return c if not c.is_empty() else "clover"
+
+
+static func _capture_control_seq(k: Node) -> int:
+	if k != null and k.get("control_switch_seq") != null:
+		return int(k.get("control_switch_seq"))
+	return -1
+
+
+static func open_cabinet(k: Node, department: String, actor_cid: String = "") -> void:
 	if not k.interior_stage.is_active or k.interior_stage.site_id != Cabin.SITE or not Cabin.CABINETS.has(department):
 		return
+	var bound_cid := _resolve_open_cid(k, actor_cid)
+	var bound_seq := _capture_control_seq(k)
+	var wl: Variant = k.call("get_resident_wallet", bound_cid) if k.has_method("get_resident_wallet") else k.wallet
 	var entries := _cabinet_entries(k, department)
 	var anchor_ui := _project_cabinet_anchor_ui(k, department)
-	var wallet_total: int = k.wallet.pocket_bells + k.wallet.abd_bells
+	var wallet_total: int = (int(wl.pocket_bells) + int(wl.abd_bells)) if wl != null else 0
 	k.ui_root.open_cabin_shelf_tray(
 		Cabin.CABINETS[department],
 		department,
@@ -321,37 +348,40 @@ static func open_cabinet(k: Node, department: String) -> void:
 		anchor_ui,
 		wallet_total,
 		func(entry: Dictionary) -> void:
-			## R3-06: a direct shelf purchase is a HERO-PERSONAL player UI mutation (it spends
-			## Clover's wallet / pockets). Agent gateway calls and already-started world arrival
-			## settlements are NOT gated here - only the player UI entry point is.
-			if not _hero_control_ok(k):
+			if not _resident_control_ok(k, bound_cid, bound_seq):
 				return
 			if not bool(entry.get("sold", false)):
-				trade(k, entry)
+				trade(k, entry, false, bound_cid, bound_seq),
+		bound_cid,
+		bound_seq
 	)
 
 
-static func _counter_data(k: Node) -> Dictionary:
+static func _counter_data(k: Node, actor_cid: String = "") -> Dictionary:
+	var cid := _resolve_open_cid(k, actor_cid)
+	var pk: Variant = k.call("get_resident_pockets", cid) if k.has_method("get_resident_pockets") else k.pockets
+	var wl: Variant = k.call("get_resident_wallet", cid) if k.has_method("get_resident_wallet") else k.wallet
 	var visiting := k.has_method("is_visiting_home") and bool(k.is_visiting_home())
 	var cabin: Cabin = k.villagers.cabin
 	var sell_list: Array[Dictionary] = []
-	var has_peek: bool = k.pockets.has_method("peek_slot")
-	for slot in k.pockets.capacity:
-		if slot == k.pockets.equipped_slot:
-			continue
-		var item: Dictionary = (k.pockets.call("peek_slot", slot) as Dictionary) if has_peek else k.pockets.get_slot(slot)
-		var unit_price := Cabin.sell_quote(k,item)
-		if unit_price > 0 and String(item.get("id", "")) not in ["camp_tent_kit", "partner_cabin_kit"]:
-			var q := maxi(1, int(item.get("qty", 1)))
-			sell_list.append({
-				"slot": slot,
-				"item": item.duplicate(true),
-				"id": item.id,
-				"qty": q,
-				"unit_price": unit_price,
-				"price": unit_price * q,
-				"locked": Pockets.is_slot_dict_locked(item),
-			})
+	if pk != null:
+		var has_peek: bool = pk.has_method("peek_slot")
+		for slot in pk.capacity:
+			if slot == pk.equipped_slot:
+				continue
+			var item: Dictionary = (pk.call("peek_slot", slot) as Dictionary) if has_peek else pk.get_slot(slot)
+			var unit_price := Cabin.sell_quote(k, item)
+			if unit_price > 0 and String(item.get("id", "")) not in ["camp_tent_kit", "partner_cabin_kit"]:
+				var q := maxi(1, int(item.get("qty", 1)))
+				sell_list.append({
+					"slot": slot,
+					"item": item.duplicate(true),
+					"id": item.id,
+					"qty": q,
+					"unit_price": unit_price,
+					"price": unit_price * q,
+					"locked": Pockets.is_slot_dict_locked(item),
+				})
 	var cat_list: Array[Dictionary] = []
 	var led_list: Array[Dictionary] = []
 	var wh_total := 0
@@ -383,8 +413,10 @@ static func _counter_data(k: Node) -> Dictionary:
 					"incoming": incoming,
 				})
 	return {
+		"bound_cid": cid,
+		"bound_control_seq": _capture_control_seq(k),
 		"visitor_only": visiting,
-		"wallet_total": k.wallet.pocket_bells + k.wallet.abd_bells,
+		"wallet_total": (int(wl.pocket_bells) + int(wl.abd_bells)) if wl != null else 0,
 		"sell_entries": sell_list,
 		"catalog_entries": cat_list,
 		"ledger_entries": led_list,
@@ -395,39 +427,66 @@ static func _counter_data(k: Node) -> Dictionary:
 	}
 
 
-static func _hero_control_ok(k: Node) -> bool:
-	## R2-F: the direct CABIN UI callbacks are HERO-PERSONAL player mutations. Agent gateway
-	## calls and already-started world arrival settlements are NOT blocked here - only the
-	## player UI entry points are gated.
+static func _resident_control_ok(k: Node, bound_cid: String = "clover", bound_control_seq: int = -1) -> bool:
+	## Verifies that the player STILL controls the exact resident bound when this UI panel/confirm opened,
+	## AND that control has not switched away and switched back (bound_control_seq == control_switch_seq).
+	## Delayed confirmation callbacks after switching/releasing control are strictly rejected!
 	if k == null:
 		return false
-	if k.has_method("_require_hero_control"):
+	var want := bound_cid.strip_edges().to_lower()
+	if want.is_empty():
+		want = "clover"
+	var ctl := String(k.get("controlled_cid")).strip_edges().to_lower()
+	var cur_seq := _capture_control_seq(k)
+	if bound_control_seq >= 0 and cur_seq >= 0 and bound_control_seq != cur_seq:
+		if k.get("ui_root") != null:
+			k.ui_root.show_toast("操作已失效，请重新打开")
+		ValleyPocketUiTheme.play_sfx("deny", k)
+		return false
+	if ctl == want:
+		return true
+	if want == "clover" and k.has_method("_require_hero_control"):
 		return bool(k.call("_require_hero_control"))
-	var ctl: Variant = k.get("controlled_cid")
-	return ctl == null or String(ctl) == "clover"
+	if k.get("ui_root") != null:
+		k.ui_root.show_toast("请先切回操控对应居民")
+	ValleyPocketUiTheme.play_sfx("deny", k)
+	return false
 
 
-static func _counter_callbacks(k: Node) -> Dictionary:
+static func _hero_control_ok(k: Node) -> bool:
+	return _resident_control_ok(k, "clover")
+
+
+static func _counter_callbacks(k: Node, actor_cid: String = "") -> Dictionary:
+	var bound_cid := _resolve_open_cid(k, actor_cid)
+	var bound_seq := _capture_control_seq(k)
 	var visiting := k.has_method("is_visiting_home") and bool(k.is_visiting_home())
 	var cbs := {
 		"on_sell": func(entries_arr: Array) -> void:
-			if not _hero_control_ok(k):
+			if not _resident_control_ok(k, bound_cid, bound_seq):
 				return
-			sell_batch(k, entries_arr),
+			sell_batch(k, entries_arr, bound_cid, bound_seq),
 	}
 	if not visiting:
 		cbs["on_catalog_buy"] = func(entry: Dictionary) -> void:
-			if not _hero_control_ok(k):
+			if not _resident_control_ok(k, bound_cid, bound_seq):
 				return
-			trade(k, entry)
+			trade(k, entry, false, bound_cid, bound_seq)
 	return cbs
 
 
-static func sell_batch(k: Node, entries_arr: Array) -> void:
+static func sell_batch(k: Node, entries_arr: Array, actor_cid: String = "clover", bound_control_seq: int = -1) -> void:
 	if entries_arr.is_empty():
 		return
+	var bound_cid := _resolve_bound_cid(actor_cid)
+	if not _resident_control_ok(k, bound_cid, bound_control_seq):
+		return
+	var pk: Variant = k.call("get_resident_pockets", bound_cid) if k.has_method("get_resident_pockets") else k.pockets
+	var wl: Variant = k.call("get_resident_wallet", bound_cid) if k.has_method("get_resident_wallet") else k.wallet
+	if pk == null or wl == null:
+		return
 	k._guard_clock_before_economic_op()
-	var result: Dictionary = k.session.commit_op("player", "cabin_sell_batch", func() -> Dictionary:
+	var result: Dictionary = k.session.commit_op(bound_cid, "cabin_sell_batch", func() -> Dictionary:
 		var total_earned := 0
 		var total_qty := 0
 		var sold_slots := 0
@@ -438,7 +497,7 @@ static func sell_batch(k: Node, entries_arr: Array) -> void:
 			var ed := ev as Dictionary
 			var sl := int(ed.get("slot", -1))
 			var want_qty := maxi(1, int(ed.get("qty", int((ed.get("item", {}) as Dictionary).get("qty", 1)))))
-			var r: Dictionary = Cabin.sell(k, sl, ed.get("item", {}) as Dictionary, false, false, want_qty)
+			var r: Dictionary = Cabin.sell(k, sl, ed.get("item", {}) as Dictionary, false, false, want_qty, bound_cid, pk, wl)
 			if bool(r.get("ok", false)):
 				total_earned += int(r.get("price", 0))
 				total_qty += int(r.get("qty", want_qty))
@@ -447,14 +506,15 @@ static func sell_batch(k: Node, entries_arr: Array) -> void:
 				last_reason = String(r.get("reason", ""))
 		if sold_slots <= 0:
 			return {"ok": false, "reason": last_reason if not last_reason.is_empty() else "cannot_sell"}
-		return {"ok": true, "earned": total_earned, "qty": total_qty, "slots": sold_slots}
+		return {"ok": true, "earned": total_earned, "qty": total_qty, "slots": sold_slots, "actor_cid": bound_cid}
 	)
 	var ledger_m: Variant = k.ui_root.cabin_ledger_modal if (k.ui_root != null and k.ui_root.has_modal_built("cabin_ledger_modal")) else null
 	if bool(result.get("ok", false)) and String(result.get("status", "")) != "rolled_back" and not bool(result.get("rolled_back", false)):
 		if k.has_method("is_visiting_home") and bool(k.is_visiting_home()) and k.get("home_visit") != null:
 			k.home_visit.facts["购物"] = true
 		refresh(k)
-		k._sync_player_handheld_prop()
+		if bound_cid == "clover":
+			k._sync_player_handheld_prop()
 		k.ui_root.refresh_all_views()
 		ValleyPocketUiTheme.play_sfx("confirm", k)
 		var msg_ok := "已售出 %d 件 · +%s G" % [int(result.get("qty", 1)), Wallet.format_number(int(result.get("earned", 0)))]
@@ -471,14 +531,15 @@ static func sell_batch(k: Node, entries_arr: Array) -> void:
 			k.ui_root.show_toast(err_msg)
 
 
-static func open_ledger(k: Node) -> void:
+static func open_ledger(k: Node, actor_cid: String = "") -> void:
 	if k.has_method("is_visiting_home") and bool(k.is_visiting_home()):
 		if k.ui_root != null:
 			k.ui_root.show_toast("做客期间不能进行这项操作")
 		return
+	var bound_cid := _resolve_open_cid(k, actor_cid)
 	var stg_l: Variant = k.get("_interior_stage")
 	if stg_l != null and stg_l.is_active and stg_l.site_id == Cabin.SITE:
-		k.ui_root.open_cabin_ledger("ledger", _counter_data(k), _counter_callbacks(k))
+		k.ui_root.open_cabin_ledger("ledger", _counter_data(k, bound_cid), _counter_callbacks(k, bound_cid))
 
 
 static func refresh(k: Node) -> void:
@@ -492,47 +553,57 @@ static func refresh(k: Node) -> void:
 				menu.update_quote(_quote(k, act))
 		var tray: Variant = k.ui_root.cabin_shelf_tray
 		if tray != null and tray.is_open and Cabin.CABINETS.has(String(tray.department)):
-			tray.refresh_entries(_cabinet_entries(k, String(tray.department)), k.wallet.pocket_bells + k.wallet.abd_bells)
+			var t_cid := String(tray.get("bound_cid")) if tray.get("bound_cid") != null else "clover"
+			var t_wl: Variant = k.call("get_resident_wallet", t_cid) if k.has_method("get_resident_wallet") else k.wallet
+			var t_bal: int = (int(t_wl.pocket_bells) + int(t_wl.abd_bells)) if t_wl != null else 0
+			tray.refresh_entries(_cabinet_entries(k, String(tray.department)), t_bal)
 	if k.ui_root != null and k.ui_root.has_modal_built("cabin_ledger_modal"):
 		var ledger_m: Variant = k.ui_root.cabin_ledger_modal
 		if ledger_m != null and ledger_m.is_open:
-			ledger_m.refresh_data(_counter_data(k))
+			var l_cid := String(ledger_m.get("bound_cid"))
+			ledger_m.refresh_data(_counter_data(k, l_cid))
 
 
-static func list_items(k: Node, selling: bool, _offset := 0) -> void:
+static func list_items(k: Node, selling: bool, _offset := 0, actor_cid: String = "") -> void:
 	if k.ui_root == null:
 		return
 	var visiting := k.has_method("is_visiting_home") and bool(k.is_visiting_home())
 	if visiting and not selling:
 		k.ui_root.show_toast("做客期间不能进行这项操作")
 		return
-	var data := _counter_data(k)
-	k.ui_root.open_cabin_ledger("sell" if (selling or visiting) else "catalog", data, _counter_callbacks(k))
+	var bound_cid := _resolve_open_cid(k, actor_cid)
+	var data := _counter_data(k, bound_cid)
+	k.ui_root.open_cabin_ledger("sell" if (selling or visiting) else "catalog", data, _counter_callbacks(k, bound_cid))
 
 
-static func confirm(k: Node, entry: Dictionary) -> void:
-	var selling := entry.has("slot")
-	var order: bool = not selling and entry.get("uid", "") == ""
+static func confirm(k: Node, entry: Dictionary, actor_cid: String = "clover") -> void:
+	var bound_cid := _resolve_bound_cid(actor_cid)
+	var bound_seq := _capture_control_seq(k)
+	var entry_snap := entry.duplicate(true)
+	var selling := entry_snap.has("slot")
+	var order: bool = not selling and entry_snap.get("uid", "") == ""
 	var action := "出售一件" if selling else ("订购 · 明早送达" if order else "购买")
-	var text := "%s   %d G" % [k.db.get_item_name(entry.id), entry.price]
+	var text := "%s   %d G" % [k.db.get_item_name(entry_snap.id), entry_snap.price]
 	k.ui_root.open_dialogue([{"speaker_id": "", "speaker_name": "搭档小屋", "text": text, "choices": [
 		{"id": "yes", "label": action}, {"id": "cancel", "label": "再看看"},
 	]}], func(cid: String) -> void:
 		if cid != "yes":
 			return
-		## R2-F: re-check hero authority at the moment the confirmation is accepted.
-		if not _hero_control_ok(k):
+		# Strictly re-verify that control is STILL on the bound resident & generation at confirm time!
+		if not _resident_control_ok(k, bound_cid, bound_seq):
 			return
-		trade(k, entry)
+		trade(k, entry_snap, false, bound_cid, bound_seq)
 	)
 
 
-static func trade(k: Node, entry: Dictionary, p_allow_settlement: bool = false) -> void:
-	## R3-06: the MUTATION SITE of a cabin shelf / counter purchase spends CLOVER'S wallet and
-	## pockets. Every direct player UI callback is gated here; only an ALREADY-STARTED world
-	## arrival settlement (the kernel's `cabin_buy` arrival, `p_allow_settlement == true`) and the
-	## Agent gateway are exempt.
-	if not p_allow_settlement and not _hero_control_ok(k):
+static func trade(k: Node, entry: Dictionary, p_allow_settlement: bool = false, actor_cid: String = "clover", bound_control_seq: int = -1) -> void:
+	var bound_cid := _resolve_bound_cid(actor_cid)
+	if not p_allow_settlement and not _resident_control_ok(k, bound_cid, bound_control_seq):
+		return
+	var pk: Variant = k.call("get_resident_pockets", bound_cid) if k.has_method("get_resident_pockets") else k.pockets
+	var wl: Variant = k.call("get_resident_wallet", bound_cid) if k.has_method("get_resident_wallet") else k.wallet
+	var cl: Variant = k.call("get_resident_closet", bound_cid) if k.has_method("get_resident_closet") else k.closet
+	if pk == null or wl == null or cl == null:
 		return
 	var selling := entry.has("slot")
 	var order: bool = not selling and entry.get("uid", "") == ""
@@ -545,38 +616,40 @@ static func trade(k: Node, entry: Dictionary, p_allow_settlement: bool = false) 
 	var iid_t := String(entry.get("id", ""))
 	if k.is_visiting_home() and bool(entry.get("catalog", false)):
 		return
-	var is_wearable_buy := (not selling) and (not order) and (not Closet.slot_for_garment(iid_t).is_empty())
+	var is_wearable_buy := (not selling) and (not order) and (not Closet.slot_for_garment(iid_t).is_empty()) and bound_cid == "clover"
 	if k.is_visiting_home() and not selling and not is_wearable_buy:
-		var order_result: Dictionary = k.home_visit.ops.buy(iid_t,String(entry.get("uid","")))
+		var order_result: Dictionary = k.home_visit.ops.buy(iid_t, String(entry.get("uid", "")))
 		k.ui_root.show_toast("已预扣，等待店主确认" if order_result.ok else "请检查营业时间、余额和口袋空间")
 		return
 	var buy_dye := int(entry.get("dye", _default_shop_dye(k, iid_t))) if is_wearable_buy else int(entry.get("dye", 0))
 	var wear_now := bool(entry.get("wear_now", true))
-	var result: Dictionary = k.session.commit_op("player", "cabin_trade", func() -> Dictionary:
+	var result: Dictionary = k.session.commit_op(bound_cid, "cabin_trade", func() -> Dictionary:
 		if selling:
-			return Cabin.sell(k, entry.slot, entry.item, false)
+			return Cabin.sell(k, entry.slot, entry.item, false, false, int(entry.get("qty", 1)), bound_cid, pk, wl)
 		if is_wearable_buy:
-			return k.villagers.cabin.buy_wearable_to_closet(k, entry.id, entry.uid, buy_dye, wear_now, false, entry.get("catalog", false))
-		return k.villagers.cabin.buy(k, entry.id, entry.uid, order, entry.get("catalog", false))
+			return k.villagers.cabin.buy_wearable_to_closet(k, entry.id, entry.uid, buy_dye, wear_now, false, entry.get("catalog", false), bound_cid, cl, wl)
+		return k.villagers.cabin.buy(k, entry.id, entry.uid, order, entry.get("catalog", false), bound_cid, pk, wl)
 	)
 	if bool(result.get("ok", false)) and String(result.get("status", "")) != "rolled_back" and not bool(result.get("rolled_back", false)):
 		if k.has_method("is_visiting_home") and bool(k.is_visiting_home()) and k.get("home_visit") != null:
 			k.home_visit.facts["购物"] = true
-		if bool(result.get("to_closet", false)):
+		if bool(result.get("to_closet", false)) and bound_cid == "clover":
 			k._refresh_player_closet_appearance()
 			if bool(result.get("wore", false)) and k.player_actor != null and k.player_actor.get("voxel_rig") != null:
 				k.player_actor.voxel_rig.trigger_fitting_reaction("confirm")
 		if k.has_method("play_actor_interaction") and not bool(result.get("wore", false)):
+			var act_tr: Variant = k.call("get_resident_actor", bound_cid) if k.has_method("get_resident_actor") else k.player_actor
 			var p_act: Variant = stg_t._indoor_npc_actors.get("starter_uchi", null) if (stg_t != null and stg_t.is_active) else null
 			var p_wp: Vector3 = p_act.current_anchor_pos if p_act != null else Vector3(-0.25, 0.0, -2.75)
 			if selling or order or bool(entry.get("catalog", false)):
-				k.play_actor_interaction(k.player_actor, "present_item", p_wp)
-				if p_act != null:
+				k.play_actor_interaction(act_tr, "present_item", p_wp)
+				if p_act != null and bound_cid == "clover":
 					k.play_actor_interaction(p_act, "present_item", k.player_actor.current_anchor_pos if k.player_actor != null else Vector3.ZERO)
 			else:
-				k.play_actor_interaction(k.player_actor, "pickup_surface", disp_wp + Vector3(0.0, 0.45, 0.0), String(entry.get("id", "")), "", "pickup")
+				k.play_actor_interaction(act_tr, "pickup_surface", disp_wp + Vector3(0.0, 0.45, 0.0), String(entry.get("id", "")), "", "pickup")
 		refresh(k)
-		k._sync_player_handheld_prop()
+		if bound_cid == "clover":
+			k._sync_player_handheld_prop()
 		k.ui_root.refresh_all_views()
 		if not selling and k.ui_root != null:
 			var bought_nm: String = String(k.db.get_item_name(String(entry.get("id", ""))))

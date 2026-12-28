@@ -412,7 +412,7 @@ func _test_g5_habitats_decor_and_v8_roundtrip(k: IsleKernelScript, save_root: St
 	_assert(not bool(stow_blocked.get("ok", true)) and String(stow_blocked.get("reason", "")) == "habitat_not_empty", "2.17 Stowing populated habitat rejected with reason='habitat_not_empty'", stow_blocked)
 
 	# 2.6 IsleSave.CURRENT_VERSION == 8 disk save/reload roundtrip preserves embedded habitat meta!
-	_assert(IsleSaveScript.CURRENT_VERSION == 8, "2.18 IsleSave.CURRENT_VERSION == 8", IsleSaveScript.CURRENT_VERSION)
+	_assert(IsleSaveScript.CURRENT_VERSION == 9, "2.18 IsleSave.CURRENT_VERSION == 9", IsleSaveScript.CURRENT_VERSION)
 	var save_op: Dictionary = k.session.commit_op("player", "habitat_roundtrip_save", func() -> Dictionary: return {"ok": true}, "", {}, false)
 	_assert(bool(save_op.get("ok", false)), "2.19 Committed populated habitat to v8 save on disk", save_op)
 

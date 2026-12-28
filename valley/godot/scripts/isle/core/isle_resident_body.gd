@@ -1,0 +1,290 @@
+extends RefCounted
+class_name IsleResidentBody
+## Per-resident physical state (fullness, energy, rest/sleep mode, bed occupancy).
+## Separated from IsleDailyLife so each resident owns independent physical state
+## while sharing one island-wide factual journal.
+
+const SLEEP_RATE := 1.5
+const HUNGRY := 36.0
+const TIRED := 28.0
+const VALID_MODES := ["awake", "sleep", "rest"]
+
+var fullness: float = 75.0
+var energy: float = 90.0
+var mode: String = "awake"
+var sleep_at: int = 0
+var home_rest: bool = false
+var bed: Dictionary = {}
+var food_ecology: Variant = null # Runtime-only binding for effort multiplier (never persisted)
+var _import_errors: Array[String] = []
+
+
+func reset_fresh(_seed: int = 0) -> void:
+	fullness = 75.0
+	energy = 90.0
+	mode = "awake"
+	sleep_at = 0
+	home_rest = false
+	bed = {}
+	_import_errors.clear()
+
+
+func bind_food_ecology(p_food_ecology: Variant) -> void:
+	food_ecology = p_food_ecology
+
+
+func _bind_eco_from_kernel(k: Node) -> void:
+	if food_ecology == null and k != null and k.get("food_ecology") != null:
+		food_ecology = k.get("food_ecology")
+
+
+func body() -> Dictionary:
+	return {"fullness": fullness, "energy": energy, "mode": mode, "home_rest": home_rest}
+
+
+func effort(cost: float, food_eco_override: Variant = null) -> void:
+	var eco: Variant = food_eco_override if food_eco_override != null else food_ecology
+	var mult := 1.0
+	if eco != null and eco.has_method("get_effort_multiplier"):
+		mult = clampf(float(eco.call("get_effort_multiplier")), 0.5, 1.0)
+	var eff_cost := maxf(0.0, cost) * mult
+	energy = maxf(0.0, energy - eff_cost)
+	fullness = maxf(0.0, fullness - eff_cost * 0.15)
+
+
+func change_rest(
+	k: Node,
+	next: String,
+	at_home: bool = false,
+	bed_location: Dictionary = {},
+	actor_cid: String = "clover"
+) -> Dictionary:
+	_bind_eco_from_kernel(k)
+	if next not in VALID_MODES or next == mode:
+		return {"ok": false, "reason": "invalid_rest"}
+	var label := "醒来了" if mode == "sleep" else "结束休息"
+	if next != "awake":
+		label = ("回家" if at_home else "") + ("睡觉" if next == "sleep" else "休息")
+	mode = next
+	home_rest = next != "awake" and at_home
+	if not home_rest:
+		bed = {}
+	elif not bed_location.is_empty():
+		bed = bed_location.duplicate()
+	var eff_utc := int(k.clock.get_effective_utc_sec()) if (k != null and k.get("clock") != null) else 0
+	sleep_at = eff_utc if mode == "sleep" else 0
+	var vil: Variant = k.get("villagers") if k != null else null
+	var life_ref: Variant = vil.get("life") if vil != null else null
+	if life_ref != null and life_ref.has_method("record"):
+		life_ref.call("record", k, mode, label, {}, [actor_cid])
+	if mode == "sleep" and k != null and actor_cid == "clover":
+		if k.has_method("auto_archive_life_marks_in_tx"):
+			k.call("auto_archive_life_marks_in_tx", "sleep")
+		elif k.get("nook_miles") != null and k.get("wallet") != null:
+			var dt_s: Dictionary = k.clock.get_datetime() if k.get("clock") != null else {"month": 1, "day": 1}
+			var dshort_s := "%d/%d" % [int(dt_s.get("month", 1)), int(dt_s.get("day", 1))]
+			var arch_s: Dictionary = k.nook_miles.auto_archive_unclaimed(k.wallet, dshort_s)
+			if int(arch_s.get("archived_count", 0)) > 0 and life_ref != null and life_ref.has_method("record"):
+				life_ref.call(
+					"record",
+					k,
+					"life_marks",
+					"睡前顺手收好了 %d 处生活印记（+%d 印记）" % [int(arch_s["archived_count"]), int(arch_s["total_reward"])],
+					{"count": int(arch_s["archived_count"]), "reward": int(arch_s["total_reward"])},
+					[actor_cid]
+				)
+	return {"ok": true, "mode": mode}
+
+
+func _advance_non_hero(k: Node, seconds: float, loading: bool, actor_cid: String) -> Dictionary:
+	## Advances and recovers a non-hero resident's physical body (e.g. Partner) smoothly with
+	## simulation time so effort(3) during pickups recovers naturally instead of draining to 0.
+	if mode == "sleep":
+		var now: int = int(k.clock.get_effective_utc_sec()) if (k != null and k.get("clock") != null) else sleep_at
+		var elapsed := maxf(0.0, float(now - sleep_at)) if loading else maxf(0.0, seconds)
+		sleep_at = maxi(sleep_at, now)
+		energy = minf(100.0, energy + elapsed * SLEEP_RATE)
+		if fullness < 85.0:
+			fullness = minf(85.0, fullness + elapsed * 0.25)
+		if energy >= 100.0:
+			mode = "awake"
+			sleep_at = 0
+			home_rest = false
+			bed = {}
+		return {"ok": true, "mode": mode}
+	var dt := maxf(0.0, seconds)
+	if loading:
+		if dt > 0.0:
+			energy = minf(100.0, energy + dt * 0.25)
+			if fullness < 75.0:
+				fullness = minf(75.0, fullness + dt * 0.15)
+		return {"ok": true, "mode": mode}
+	if dt <= 0.0:
+		return {"ok": true, "mode": mode}
+
+	var is_moving := false
+	var in_cabin := false
+	var is_seated := false
+	var is_sleep_hour := false
+	if k != null:
+		var pc: Variant = k.get("player_controller")
+		if pc != null and pc.has_method("is_resident_moving"):
+			is_moving = bool(pc.call("is_resident_moving", actor_cid))
+		var aut: Variant = k.get("autonomy")
+		if aut != null:
+			if aut.has_method("is_partner_in_cabin"):
+				in_cabin = bool(aut.call("is_partner_in_cabin", actor_cid))
+			var vseat_v: Variant = aut.get("_villager_seat")
+			if vseat_v is Dictionary and (vseat_v as Dictionary).has(actor_cid):
+				is_seated = true
+		var clk: Variant = k.get("clock")
+		if clk != null and clk.has_method("get_datetime"):
+			var hr := posmod(int((clk.call("get_datetime") as Dictionary).get("hour", 10)), 24)
+			is_sleep_hour = (hr >= 23 or hr < 7)
+
+	if mode == "rest":
+		energy = minf(100.0, energy + dt * (0.75 if home_rest else 0.50))
+		if fullness < 80.0:
+			fullness = minf(80.0, fullness + dt * 0.20)
+		if energy >= 88.0:
+			mode = "awake"
+			home_rest = false
+			bed = {}
+	else:
+		if is_moving:
+			fullness = maxf(0.0, fullness - dt / 540.0)
+			energy = maxf(0.0, energy - dt / 480.0)
+			if energy <= TIRED:
+				mode = "rest"
+				home_rest = in_cabin
+				bed = {}
+		elif in_cabin or is_sleep_hour or is_seated:
+			energy = minf(100.0, energy + dt * 0.50)
+			if fullness < 90.0:
+				fullness = minf(90.0, fullness + dt * 0.25)
+		else:
+			energy = minf(100.0, energy + dt * 0.25)
+			if fullness < 80.0:
+				fullness = minf(80.0, fullness + dt * 0.12)
+	return {"ok": true, "mode": mode}
+
+
+func advance(k: Node, seconds: float, loading: bool = false, actor_cid: String = "clover") -> Dictionary:
+	_bind_eco_from_kernel(k)
+	if actor_cid != "clover":
+		return _advance_non_hero(k, seconds, loading, actor_cid)
+	if mode == "sleep":
+		var now: int = int(k.clock.get_effective_utc_sec()) if (k != null and k.get("clock") != null) else sleep_at
+		var elapsed := maxf(0.0, float(now - sleep_at)) if loading else seconds
+		sleep_at = maxi(sleep_at, now)
+		energy = minf(100.0, energy + elapsed * SLEEP_RATE)
+		if energy >= 100.0:
+			return change_rest(k, "awake", false, {}, actor_cid)
+	elif not loading:
+		fullness = maxf(0.0, fullness - seconds / 540.0)
+		if mode == "rest":
+			energy = minf(100.0, energy + seconds * (0.75 if home_rest else 0.50))
+			if energy >= 88.0 or fullness < 12.0:
+				return change_rest(k, "awake", false, {}, actor_cid)
+		else:
+			energy = maxf(0.0, energy - seconds / 480.0)
+	return {"ok": true, "mode": mode}
+
+
+func to_dict() -> Dictionary:
+	return {
+		"fullness": fullness,
+		"energy": energy,
+		"mode": mode,
+		"sleep_at": sleep_at,
+		"home_rest": home_rest,
+		"bed": bed.duplicate(true),
+	}
+
+
+static func _whole(v: Variant) -> bool:
+	if v is int:
+		return int(v) >= 0
+	if v is float:
+		var fv := float(v)
+		return is_finite(fv) and fv >= 0.0 and fv == floor(fv)
+	return false
+
+
+func restore(data: Variant) -> bool:
+	if not (data is Dictionary):
+		return false
+	var d := data as Dictionary
+	if not _whole(d.get("sleep_at")):
+		return false
+	var m_v: Variant = d.get("mode")
+	if not (m_v is String) or not (String(m_v) in VALID_MODES):
+		return false
+	var m_str := String(m_v)
+	var hr_v: Variant = d.get("home_rest")
+	if not (hr_v is bool):
+		return false
+	var hr_b := bool(hr_v)
+	var sa_i := int(d["sleep_at"])
+	if (m_str == "sleep") != (sa_i > 0) or (m_str == "awake" and hr_b):
+		return false
+	var location: Variant = d.get("bed", {})
+	if not (location is Dictionary):
+		return false
+	var loc_d := location as Dictionary
+	if not loc_d.is_empty():
+		if not hr_b or not _whole(loc_d.get("slot")):
+			return false
+		for key in ["room", "uid"]:
+			var kv: Variant = loc_d.get(key)
+			if not (kv is String) or String(kv).is_empty():
+				return false
+	for key in ["fullness", "energy"]:
+		var v: Variant = d.get(key)
+		if not (v is float or v is int):
+			return false
+		var fv := float(v)
+		if not is_finite(fv) or fv < 0.0 or fv > 100.0:
+			return false
+	mode = m_str
+	sleep_at = sa_i
+	home_rest = hr_b
+	bed = loc_d.duplicate(true)
+	if not bed.is_empty():
+		bed["slot"] = int(bed["slot"])
+	fullness = float(d["fullness"])
+	energy = float(d["energy"])
+	_import_errors.clear()
+	return true
+
+
+func from_dict(d: Dictionary) -> void:
+	reset_fresh(0)
+	if d.is_empty():
+		return
+	if not restore(d):
+		_import_errors.append("invalid_resident_body")
+
+
+func validate_state() -> Array[String]:
+	var errs: Array[String] = _import_errors.duplicate()
+	if not (mode in VALID_MODES):
+		errs.append("invalid_body_mode")
+	if (mode == "sleep") != (sleep_at > 0):
+		errs.append("invalid_body_sleep_at")
+	if mode == "awake" and home_rest:
+		errs.append("invalid_body_awake_home_rest")
+	if not is_finite(fullness) or fullness < 0.0 or fullness > 100.0:
+		errs.append("invalid_body_fullness")
+	if not is_finite(energy) or energy < 0.0 or energy > 100.0:
+		errs.append("invalid_body_energy")
+	if not bed.is_empty():
+		if not home_rest or not _whole(bed.get("slot")):
+			errs.append("invalid_body_bed")
+		else:
+			for key in ["room", "uid"]:
+				var kv: Variant = bed.get(key)
+				if not (kv is String) or String(kv).is_empty():
+					errs.append("invalid_body_bed")
+					break
+	return errs

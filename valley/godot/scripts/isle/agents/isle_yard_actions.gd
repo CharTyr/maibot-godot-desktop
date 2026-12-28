@@ -49,6 +49,9 @@ static func inventory(k, cid: String, source: String) -> Array:
 	if cid == "clover":
 		return k.home.storage_items if source == "storage" else k.pockets.slots
 	if source == "pocket":
+		var pk: Variant = k.call("get_resident_pockets", cid) if k.has_method("get_resident_pockets") else null
+		if pk != null:
+			return pk.slots
 		return k.villagers.roster[cid].inventory
 	var stock: Dictionary = k.villagers.cabin.warehouse
 	return stock.keys().map(func(uid): return {"id": stock[uid], "uid": uid, "qty": 1})
@@ -63,7 +66,10 @@ static func reserve(k, cid: String, op: Dictionary, debits: Dictionary) -> Dicti
 	if i < 0 or i >= slots.size() or not slots[i] is Dictionary or slots[i].is_empty():
 		return fail("item_changed")
 	var it: Dictionary = slots[i]
-	if locked(it) or (cid == "clover" and src == "pocket" and k.pockets.is_slot_protected(i)):
+	var pk_r: Variant = null
+	if src == "pocket":
+		pk_r = k.call("get_resident_pockets", cid) if k.has_method("get_resident_pockets") else (k.pockets if cid == "clover" else null)
+	if locked(it) or (pk_r != null and pk_r.is_slot_protected(i)):
 		return fail("item_locked")
 	var req_it: Variant = op.get("item")
 	var id_match: bool = (req_it is String and String(req_it) == String(it.get("id", "")))
@@ -86,10 +92,13 @@ static func debit(k, cid: String, debits: Dictionary) -> bool:
 	var rows := debits.values()
 	rows.sort_custom(func(a, b): return a.slot > b.slot)
 	for d in rows:
-		if cid == "clover" and d.source == "pocket":
-			if not k.pockets.remove_slot(d.slot, d.qty).ok:
-				return false
-		elif cid == "starter_uchi" and d.source == "storage":
+		if d.source == "pocket":
+			var pk_d: Variant = k.call("get_resident_pockets", cid) if k.has_method("get_resident_pockets") else (k.pockets if cid == "clover" else null)
+			if pk_d != null:
+				if not pk_d.remove_slot(d.slot, d.qty).ok:
+					return false
+				continue
+		if cid == "starter_uchi" and d.source == "storage":
 			if not k.villagers.cabin.warehouse.erase(d.item.uid):
 				return false
 		else:

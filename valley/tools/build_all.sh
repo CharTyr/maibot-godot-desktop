@@ -216,6 +216,7 @@ CORE_ISLE_CHECKS=(
   isle_m9_heritage_polish_check
   isle_household_check
   isle_multi_resident_phase1_check
+  isle_multi_resident_phase2_check
   isle_nintendo_pathfinding_check
   isle_nintendo_autonomy_check
   isle_autonomy_pacing_check

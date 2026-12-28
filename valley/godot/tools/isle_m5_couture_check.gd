@@ -45,15 +45,20 @@ func _run() -> void:
 			"tile_map": {}, "clock": {"high_water_day_key": 20500}, "wallet": {}, "stamina": {},
 			"pockets": {}, "trees": {}, "nook_miles": {}, "onboarding": {"phone_unlocked": true, "unlocked_apps": ["camera", "diy"]},
 		}
+		if src_ver >= 2:
+			sample_mods["tool_ring"] = {}
 		if src_ver >= 3:
+			sample_mods["home"] = {}
 			sample_mods["shop"] = {"stage": 1, "building_cell": [40, 40]}
 		var sample := {"schema": IsleSaveScript.SCHEMA, "version": src_ver, "world_seed": 20260501, "modules": sample_mods}
 		var mres: Dictionary = sv.run_migrations(sample, src_ver)
 		_assert(bool(mres.get("ok", false)) and int(mres.get("version", 0)) == IsleSaveScript.CURRENT_VERSION, "Migration v%d -> current succeeds" % src_ver)
 		var mw: Dictionary = mres.get("world", {}) as Dictionary
 		var mmods: Dictionary = mw.get("modules", {}) as Dictionary
-		for rk in ["closet", "tailor", "designs", "diving", "visitors", "starlight"]:
-			_assert(mmods.has(rk), "v%d -> v5 includes required module key '%s'" % [src_ver, rk])
+		for rk in ["residents", "homes", "tailor", "designs", "diving", "visitors", "starlight"]:
+			_assert(mmods.has(rk), "v%d -> current includes required module key '%s'" % [src_ver, rk])
+		var clover_res: Dictionary = ((mmods.get("residents", {}) as Dictionary).get("by_id", {}) as Dictionary).get("clover", {}) as Dictionary
+		_assert(clover_res.has("closet"), "v%d -> current migrates hero closet into residents.clover" % src_ver)
 		var ob_m: Dictionary = mmods.get("onboarding", {}) as Dictionary
 		_assert((ob_m.get("unlocked_apps", []) as Array).has("designs"), "v%d -> v5 unlocks 'designs' phone app on migrated saves" % src_ver)
 		if src_ver >= 3:

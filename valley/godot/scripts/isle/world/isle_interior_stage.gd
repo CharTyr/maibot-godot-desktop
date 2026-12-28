@@ -894,7 +894,7 @@ func toggle_window_curtain(win_idx: int, session: Variant = null) -> Dictionary:
 		var saved: Dictionary = sess.commit_op("player", "toggle_window_curtain", func() -> Dictionary:
 			home.set_window_curtain(rid, win_idx, next_closed)
 			return {"ok": true}
-		, "", {}, true, PackedStringArray(["home"]))
+		, "", {}, true, PackedStringArray(["homes"]))
 		if not saved.ok:
 			return saved
 	return apply_window_curtain_visual(win_idx, next_closed, true)
@@ -1020,7 +1020,7 @@ func toggle_ceiling_light(session: Variant = null) -> Dictionary:
 	var saved: Dictionary = sess.commit_op("player", "toggle_ceiling_light", func() -> Dictionary:
 		home.set_ceiling_light_on(rid, next_on)
 		return {"ok": true, "room_id": rid, "ceiling_light_on": next_on}
-	, "", {}, true, PackedStringArray(["home"]))
+	, "", {}, true, PackedStringArray(["homes"]))
 	if not saved.ok:
 		return saved
 	apply_ceiling_light_visual(true)

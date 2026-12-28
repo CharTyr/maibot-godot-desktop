@@ -7,7 +7,7 @@ const IsleMotionScript = preload("res://scripts/isle/ui/isle_motion.gd")
 
 const ICONS := {
 	"water": "water", "water_flower": "water", "water_crop": "water",
-	"harvest": "leaf", "fish": "fish", "sell": "coin", "buy": "bag",
+	"harvest": "leaf", "pickup": "leaf", "fish": "fish", "sell": "coin", "buy": "bag",
 	"order": "package", "eat": "apple", "gift": "gift", "rest": "tea", "sleep": "moon",
 	"awake": "sun", "craft": "hammer", "ugc_create": "hammer", "cooking": "cooking_pot",
 	"manage": "shop", "partner_cabin": "shop", "store": "bag", "mail": "package",

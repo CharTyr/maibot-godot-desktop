@@ -375,11 +375,13 @@ func _compute_layout() -> void:
 	_panel_rect = Rect2(px, py, pw, ph)
 
 	var pad := 10.0 if _is_compact else (14.0 if not is_large else 16.0)
+	var mod_hdr_h := 36.0 if not is_large else M.SP_48
 	var cw := 26.0 if not is_large else 32.0
 	var ch := 24.0 if not is_large else 30.0
-	_close_rect = Rect2(px + pw - pad - cw, py + (8.0 if not is_large else 10.0), cw, ch)
+	_close_rect = Rect2(px + pw - pad - cw, roundf(py + (mod_hdr_h - ch) * 0.5), cw, ch)
 
-	var top_y := py + (40.0 if _is_compact else (42.0 if not is_large else 54.0))
+	var groove_clear := 6.0 if _tier != M.TIER_DESKTOP else 8.0
+	var top_y := py + mod_hdr_h + 2.0 + groove_clear
 	var foot_h := 28.0 if not is_large else 34.0
 	var foot_y := py + ph - pad - foot_h
 	_lcd_rect = Rect2(px + pad, top_y, pw - pad * 2.0, foot_y - top_y - (8.0 if not is_large else 12.0))

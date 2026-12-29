@@ -1830,7 +1830,7 @@ func _draw() -> void:
 		var ft_tone := "mint" if freeform_mode else "gold"
 		M.draw_icon_keycap(self, _freeform_toggle_rect, "diy_card" if freeform_mode else "cooking_pot", ft_lbl, ft_tone, _kstate.is_pressed("toggle_freeform"), _kstate.is_hovered("toggle_freeform"))
 	if _studio_btn_rect.has_area():
-		M.draw_icon_keycap(self, _studio_btn_rect, "cube_plus", "木雕" if is_tiny else "自由木雕", "coral" if at_workbench else "gold", _kstate.is_pressed("open_woodcraft"), _kstate.is_hovered("open_woodcraft"))
+		M.draw_icon_keycap(self, _studio_btn_rect, "cube_plus", "木雕" if is_tiny else "自由木雕", "gold", _kstate.is_pressed("open_woodcraft"), _kstate.is_hovered("open_woodcraft"))
 	if _tabletop_btn_rect.has_area():
 		M.draw_icon_keycap(self, _tabletop_btn_rect, "book", "桌游", "mint", _kstate.is_pressed("open_tabletop"), _kstate.is_hovered("open_tabletop"))
 
@@ -2010,7 +2010,11 @@ func _draw() -> void:
 	if _craft_anim_t >= 0.0:
 		var frac := clampf(_craft_anim_t / 0.55, 0.0, 1.0)
 		M.draw_segmented_meter(self, _craft_btn_rect, frac, 10)
-		M.draw_text(self, f, Vector2(_craft_btn_rect.position.x, _craft_btn_rect.position.y - 4.0), "烹饪中..." if is_cook_rec else "制作中...", HORIZONTAL_ALIGNMENT_CENTER, _craft_btn_rect.size.x, 12, M.COL_ACCENT_TEXT)
+		var prog_lbl := "烹饪中" if is_cook_rec else "制作中"
+		var prog_w := M.measure_text_px(prog_lbl, 12) + 12.0
+		var prog_r := Rect2(roundf(_craft_btn_rect.get_center().x - prog_w * 0.5), roundf(_craft_btn_rect.get_center().y - 8.0), prog_w, 16.0)
+		M._draw_round_box(self, prog_r, Color("#FCF9F1", 0.92), M.COL_RULE, 1, 4)
+		M.draw_text(self, f, Vector2(prog_r.position.x, M.text_baseline_y(prog_r.position.y, prog_r.size.y, 12)), prog_lbl, HORIZONTAL_ALIGNMENT_CENTER, prog_r.size.x, 12, M.COL_ACCENT_TEXT)
 	else:
 		var cur_st2 := "cooking" if station_mode == "stove" else "craft"
 		var chk := diy.can_craft_on(_selected_recipe_id, pockets, cur_st2, _batch_qty, {}, {}, _effective_home())
@@ -2186,7 +2190,7 @@ func _draw_freeform_composer(f: Font, left_r: Rect2, _right_r: Rect2, pag_r: Rec
 			M.draw_text(self, f, Vector2(ic_r.end.x + 2.0, ty_p), q_str, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_HOT_SIDE, true)
 			if _kstate.is_hovered(pk):
 				_fg_hover_rect = sr
-				_fg_hover_text = "%s ×%d · 点击取出" % [db.get_item_name(piid), pq]
+				_fg_hover_text = "%s ×%d" % [db.get_item_name(piid), pq]
 		else:
 			var hi_drop := _drag_active
 			M._draw_round_box(self, sr, Color("#F3EFE2") if not hi_drop else Color("#EDF7EE"), M.COL_RULE if not hi_drop else M.COL_ON_SIDE, 1, 4)
@@ -2300,11 +2304,6 @@ func _draw_fg_overlay() -> void:
 					M._draw_round_box(_fg_overlay, br, badge_bg, badge_bd, 1, 4)
 					M.draw_text(_fg_overlay, f, Vector2(br.position.x, M.text_baseline_y(br.position.y, br.size.y, 12)), badge_lbl, HORIZONTAL_ALIGNMENT_CENTER, br.size.x, 12, badge_fg)
 
-			if _free_stage_rect.size.y >= 88.0 and not drop_hot:
-				var spin_hint := "⇄ 旋看" if _free_stage_rect.size.x < 240.0 else "⇄ 拖拽旋看"
-				var sh_w := M.measure_text_px(spin_hint, 12)
-				M.draw_text(_fg_overlay, f, Vector2(roundf(_free_stage_rect.end.x - sh_w - 7.0), roundf(_free_stage_rect.end.y - 6.0)), spin_hint, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color(0.36, 0.33, 0.28, 0.76))
-
 	# Pot Splash / Aroma Puffs
 	for pf_v in _pot_puffs:
 		var pf := pf_v as Dictionary
@@ -2396,10 +2395,9 @@ static func _format_freeform_stat_line(ev: Dictionary, max_px: float) -> String:
 		cands.append("体力+%d · %d份 · %d G" % [stam, port, price])
 		cands.append("体力+%d·%d份·%dG" % [stam, port, price])
 	else:
-		cands.append("点选左侧食材投入锅中（1～4种）")
-		cands.append("点选左侧食材入锅（1-4种）")
-		cands.append("点选左侧食材入锅")
-		cands.append("点选食材入锅")
+		cands.append("可选 1～4 种食材入锅")
+		cands.append("可选 1-4 种食材")
+		cands.append("可选 1-4 种")
 	for c in cands:
 		if M.measure_text_px(c, 12) <= max_px:
 			return c

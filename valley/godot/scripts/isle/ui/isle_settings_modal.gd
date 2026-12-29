@@ -280,8 +280,9 @@ func _is_startup_preview_mode() -> bool:
 
 
 func _sync_maibot_input_visibility() -> void:
+	var is_web := OS.has_feature("web")
 	var show_inputs := is_open and _active_tab == 1
-	var can_edit := (not _is_startup_preview_mode()) and (maibot_companion != null)
+	var can_edit := (not is_web) and (not _is_startup_preview_mode()) and (maibot_companion != null)
 	if can_edit and maibot_companion != null:
 		var logging := bool(maibot_companion.get("logging_in"))
 		var cli: Variant = maibot_companion.get("client")
@@ -880,6 +881,11 @@ func _revoke_token_for_selected() -> void:
 
 
 func _trigger_maibot_login() -> void:
+	if OS.has_feature("web"):
+		_feedback_text = "仅桌面端支持连接"
+		ValleyPocketUiTheme.play_sfx("tab", self)
+		queue_redraw()
+		return
 	if _is_startup_preview_mode() or maibot_companion == null or _host_edit == null or _pass_edit == null:
 		if _is_startup_preview_mode():
 			_feedback_text = "请先进入家园存档后连接麦麦"
@@ -938,6 +944,11 @@ func _toggle_maibot_bind_resident() -> void:
 
 
 func _toggle_maibot_connection() -> void:
+	if OS.has_feature("web"):
+		_feedback_text = "仅桌面端支持连接"
+		ValleyPocketUiTheme.play_sfx("tab", self)
+		queue_redraw()
+		return
 	if maibot_companion == null:
 		return
 	var cli: Variant = maibot_companion.get("client")
@@ -1589,7 +1600,7 @@ func _draw() -> void:
 	var mask_r := Rect2(ix, _issue_rect.position.y, maxf(64.0, mask_w), _issue_rect.size.y - 3.0)
 	var default_tok_s := "进入家园存档后可管理居民令牌" if startup_guard else ("••••••••" if has_cred else "未签发")
 	var status_s := _feedback_text if not _feedback_text.is_empty() else default_tok_s
-	M.draw_badge_pill(self, mask_r, "key_token" if has_cred else "terminal", status_s, Color("#EDF6EE") if (not startup_guard and (not _feedback_text.is_empty() or has_cred)) else Color("#F3EFE2"), Color("#A9D2B2") if (not startup_guard and has_cred) else M.COL_RULE, M.COL_ACCENT_TEXT if (not startup_guard and (not _feedback_text.is_empty() or has_cred)) else M.COL_SCREEN_DIM, false)
+	M.draw_badge_pill(self, mask_r, "key_token", status_s, Color("#EDF6EE") if (not startup_guard and (not _feedback_text.is_empty() or has_cred)) else Color("#F3EFE2"), Color("#A9D2B2") if (not startup_guard and has_cred) else M.COL_RULE, M.COL_ACCENT_TEXT if (not startup_guard and (not _feedback_text.is_empty() or has_cred)) else M.COL_SCREEN_DIM, false)
 
 	var can_issue := (not startup_guard) and resident_gateway != null
 	M.draw_icon_keycap(self, _issue_rect, "copy", "签发令牌", "coral" if can_issue else "locked", can_issue and _kstate.is_pressed("issue"), can_issue and _kstate.is_hovered("issue"))
@@ -1661,18 +1672,19 @@ func _draw_mb_key(key: String, r: Rect2, icon: String, caption: String, tone: St
 
 func _draw_maibot_tab(f: Font, ix: float, iw: float, is_large: bool) -> void:
 	_mb_disabled.clear()
+	var is_web := OS.has_feature("web")
 	var startup_guard := _is_startup_preview_mode()
-	var mc: Variant = null if startup_guard else maibot_companion
+	var mc: Variant = null if (startup_guard or is_web) else maibot_companion
 	var signed := mc != null and bool(mc.get("signed_in"))
 	var logging := mc != null and bool(mc.get("logging_in"))
 	var cli: Variant = mc.get("client") if mc != null else null
 	var active_conn := cli != null and bool(cli.call("is_connecting_or_active"))
 	var ready := mc != null and bool(mc.call("is_ready"))
 	var can_conn := mc != null and bool(mc.call("can_connect"))
-	var st_lbl := "进入家园后连接" if startup_guard else (String(mc.call("get_status_label")) if (mc != null and mc.has_method("get_status_label")) else "未连接")
+	var st_lbl := "仅限桌面端" if is_web else ("进入家园后连接" if startup_guard else (String(mc.call("get_status_label")) if (mc != null and mc.has_method("get_status_label")) else "未连接"))
 
 	# Row 1: Login button + Status Pill (LineEdits sit over _mb_host_rect & _mb_pass_rect)
-	var can_login := mc != null and not logging and not active_conn
+	var can_login := (not is_web) and mc != null and not logging and not active_conn
 	_draw_mb_key("mb_login", _mb_login_rect, "", "登录中" if logging else "登录", ("normal" if can_conn else "coral") if can_login else "locked")
 	M._draw_round_box(self, _mb_status_rect, Color("#EDF6EE") if ready else Color("#F3EFE2"), Color("#A9D2B2") if ready else M.COL_RULE, 1, 8)
 	M.draw_led(self, Vector2(_mb_status_rect.position.x + 7.0, roundf(_mb_status_rect.position.y + (_mb_status_rect.size.y - 6.0) * 0.5)), ready)
@@ -1733,14 +1745,14 @@ func _draw_maibot_tab(f: Font, ix: float, iw: float, is_large: bool) -> void:
 	_draw_mb_key("mb_confirm_toggle", _mb_confirm_toggle_rect, "", "发前确认:" + ("开" if cf_on else "关"), "locked" if startup_guard else ("mint" if cf_on else "normal"))
 	var has_perm_jump := bool(caps.get("permission_settings_supported", false))
 	if has_perm_jump:
-		_draw_mb_key("mb_perm_helper", _mb_perm_helper_rect, "gear", "录屏权限", "locked" if startup_guard else "normal")
+		_draw_mb_key("mb_perm_helper", _mb_perm_helper_rect, "gear", "录屏权限", "locked" if (startup_guard or is_web) else "normal")
 	else:
 		var can_share_apps := ready and p_app and mc != null and not bool(mc.get("sending"))
-		_draw_mb_key("mb_perm_helper", _mb_perm_helper_rect, "terminal", "分享应用", "normal" if can_share_apps else "locked")
+		_draw_mb_key("mb_perm_helper", _mb_perm_helper_rect, "app_window", "分享应用", "normal" if can_share_apps else "locked")
 
 	# Platform capability note & feedback line
 	var info_y := _mb_info_rect.position.y
-	var cap_txt := "请先进入家园存档后连接麦麦" if startup_guard else ("%s · %s" % [String(caps.get("screen_capture_note", "不支持截屏")), String(caps.get("applications_note", "不支持应用读取"))])
+	var cap_txt := "仅桌面端支持连接" if is_web else ("请先进入家园存档后连接麦麦" if startup_guard else ("%s · %s" % [String(caps.get("screen_capture_note", "不支持截屏")), String(caps.get("applications_note", "不支持应用读取"))]))
 	var fb_txt := _feedback_text if not _feedback_text.is_empty() else (String(mc.get("last_error")) if mc != null else "")
 	# On a single line the result of the last action takes priority.
 	if fb_txt.is_empty() or _mb_info_rect.size.y >= 34.0:
@@ -1750,8 +1762,8 @@ func _draw_maibot_tab(f: Font, ix: float, iw: float, is_large: bool) -> void:
 		M.draw_text(self, f, Vector2(ix, M.text_baseline_y(info_y, 16.0, 12)), M.fit_text_px(fb_txt, iw, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT if ("成功" in fb_txt or "已复制" in fb_txt or "已请求复制" in fb_txt or "已存本地" in fb_txt or "已吊销" in fb_txt or "已撤回" in fb_txt or "已授权" in fb_txt or "已允许" in fb_txt or "已发送" in fb_txt or "已切换" in fb_txt or "已开启" in fb_txt or "已关闭" in fb_txt or "已打开" in fb_txt or "已分享" in fb_txt or "请预览" in fb_txt or "请确认" in fb_txt or "正在准备" in fb_txt or "正在读取" in fb_txt) else M.COL_DANGER)
 
 	# Row 5: Quick actions
-	_draw_mb_key("mb_open_chat", _mb_open_chat_rect, "chat", "岛内聊天", "locked" if startup_guard else "mint")
-	_draw_mb_key("mb_open_pet", _mb_open_pet_rect, "desktop_pet", "进入桌宠", "locked" if startup_guard else "normal")
+	_draw_mb_key("mb_open_chat", _mb_open_chat_rect, "chat", "岛内聊天", "locked" if (startup_guard or is_web) else "mint")
+	_draw_mb_key("mb_open_pet", _mb_open_pet_rect, "desktop_pet", "进入桌宠", "locked" if (startup_guard or is_web) else "normal")
 	var can_rd_scr := ready and p_scr and mc != null and bool(mc.get("remote_screen_enabled")) and not bool(mc.get("reading_screen"))
 	_draw_mb_key("mb_read_screen", _mb_read_screen_rect, "camera", "查看屏幕", "normal" if can_rd_scr else "locked")
 	_draw_mb_key("mb_token", _mb_token_rect, "copy", "伴侣令牌", "normal" if (not startup_guard and resident_gateway != null) else "locked")

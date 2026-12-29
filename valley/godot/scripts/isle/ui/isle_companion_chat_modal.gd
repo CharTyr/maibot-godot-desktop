@@ -568,7 +568,7 @@ func _draw() -> void:
 		M.draw_icon_keycap(self, _screen_rect, "camera", "看屏", "normal" if can_scr else "locked", can_scr and _kstate.is_pressed("screen"), can_scr and _kstate.is_hovered("screen"))
 	if _apps_rect.has_area():
 		var can_apps := ready and companion != null and not bool(companion.get("sending"))
-		M.draw_icon_keycap(self, _apps_rect, "terminal", "应用", "normal" if can_apps else "locked", can_apps and _kstate.is_pressed("apps"), can_apps and _kstate.is_hovered("apps"))
+		M.draw_icon_keycap(self, _apps_rect, "app_window", "应用", "normal" if can_apps else "locked", can_apps and _kstate.is_pressed("apps"), can_apps and _kstate.is_hovered("apps"))
 	var can_send := ready and _composer != null and not _composer.text.strip_edges().is_empty() and not (companion != null and bool(companion.get("sending")))
 	M.draw_icon_keycap(self, _send_rect, "", "发送", "coral" if can_send else "locked", can_send and _kstate.is_pressed("send"), can_send and _kstate.is_hovered("send"))
 
@@ -591,7 +591,7 @@ func _draw_message_log(f: Font, ready: bool) -> void:
 	var line_h := _log_layout.line_height
 
 	if blocks.is_empty():
-		var empty_sub := "在下方输入一句话开始聊天" if ready else "点右上角齿轮，登录并连接 Bot"
+		var empty_sub := "" if ready else ("仅桌面端支持连接" if OS.has_feature("web") else "未连接麦麦")
 		M.draw_empty_state(self, view, "chat", "还没有聊天记录", empty_sub)
 	else:
 		for blk_v in blocks:

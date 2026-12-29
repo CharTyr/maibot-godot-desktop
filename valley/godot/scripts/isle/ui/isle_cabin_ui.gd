@@ -334,7 +334,8 @@ static func _cabinet_entries(k: Node, department: String, cid: String = "") -> A
 static func _project_cabinet_anchor_ui(k: Node, department: String) -> Vector2:
 	var ui_sz: Vector2 = k.ui_root.ui_viewport_size if k.ui_root != null else Vector2(660.0, 414.0)
 	var fallback := Vector2(ui_sz.x * 0.5, ui_sz.y * 0.52)
-	if k.interior_stage == null or not k.interior_stage.has_method("get_room_items"):
+	var stg_p: Variant = k.get("_interior_stage")
+	if stg_p == null or not is_instance_valid(stg_p) or not stg_p.has_method("get_room_items"):
 		return fallback
 	var game_c: Node = k.get("game") as Node
 	if game_c == null:
@@ -342,7 +343,7 @@ static func _project_cabinet_anchor_ui(k: Node, department: String) -> Vector2:
 	var cam: Camera3D = game_c.get("pixel_cam") as Camera3D
 	if cam == null:
 		return fallback
-	for item_v in k.interior_stage.get_room_items():
+	for item_v in stg_p.get_room_items():
 		if item_v is Dictionary and String((item_v as Dictionary).get("department", "")) == department:
 			var wp: Vector3 = (item_v as Dictionary).get("world_pos", Vector3.ZERO) as Vector3
 			var vp_pt := cam.unproject_position(wp + Vector3(0.0, 0.8, 0.0))
@@ -379,7 +380,7 @@ static func _capture_control_seq(k: Node) -> int:
 
 
 static func open_cabinet(k: Node, department: String, actor_cid: String = "") -> void:
-	if not k.interior_stage.is_active or k.interior_stage.site_id != Cabin.SITE or not Cabin.CABINETS.has(department):
+	if not k.is_interior_active() or k._interior_stage.site_id != Cabin.SITE or not Cabin.CABINETS.has(department):
 		return
 	var bound_cid := _resolve_open_cid(k, actor_cid)
 	var bound_seq := _capture_control_seq(k)

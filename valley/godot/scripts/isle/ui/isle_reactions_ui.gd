@@ -450,7 +450,7 @@ func _unhandled_input(event: InputEvent) -> void:
 
 
 func _draw() -> void:
-	if not is_open:
+	if not is_open and not IsleMotionScript.is_closing(self):
 		return
 	if _slot_rects.is_empty() or _layout_vp_size != size:
 		_compute_layout()

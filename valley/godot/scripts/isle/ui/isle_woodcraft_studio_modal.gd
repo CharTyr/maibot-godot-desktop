@@ -2425,10 +2425,6 @@ func _draw_center_3d_stage(f: Font, is_tiny: bool) -> void:
 		else:
 			draw_texture_rect(vp_tex, _stage_rect, false)
 
-	if IsleCustomWoodcraftScript.count_filled_cells(_grid) <= 0 and not _sketchbook_open:
-		var hint_s := "左键在木格盘放置积木 · 右键拖拽旋转视角"
-		M.draw_text(self, f, Vector2(_stage_rect.position.x + 6.0, _stage_rect.position.y + 18.0), M.fit_text_px(hint_s, _stage_rect.size.x - 12.0, 12), HORIZONTAL_ALIGNMENT_CENTER, _stage_rect.size.x - 12.0, 12, M.COL_SCREEN_DIM)
-
 	# Projected 2D Front Compass Pill ("正面") anchored to +Z turntable edge
 	if not _sketchbook_open:
 		var cm := IsleCustomWoodcraftScript.studio_cell_m(_dim)
@@ -2603,9 +2599,9 @@ func _draw_right_material_and_craft_deck(f: Font, is_tiny: bool) -> void:
 		}
 		var chk := IsleCustomWoodcraftScript.can_craft_custom(draft_pl, pockets, ugc_registry_ref, at_workbench, station_mode)
 		var can_mk := bool(chk.get("ok", false))
-		var cta_lbl := "打造 · %s造" % _resolve_author_name().substr(0, 3)
-		if is_tiny:
-			cta_lbl = "打造家具"
+		var cta_avail := maxf(40.0, _craft_btn_rect.size.x - 30.0)
+		var full_cta := "打造 · %s造" % _resolve_author_name()
+		var cta_lbl := "打造家具" if (is_tiny or M.measure_text_px(full_cta, 12) > cta_avail) else M.fit_text_px(full_cta, cta_avail, 12)
 		if not can_mk:
 			var rsn := String(chk.get("reason", ""))
 			if rsn == "voxel_empty":
@@ -2634,13 +2630,13 @@ func _draw_sketchbook_drawer(f: Font, _is_tiny: bool) -> void:
 	M.draw_icon_keycap(self, _drawer_close_rect, "close", "", "normal", _kstate.is_pressed("drw_close"), _kstate.is_hovered("drw_close"))
 
 	if _sketch_tab == "saved":
-		M.draw_icon_keycap(self, _drawer_save_new_rect, "save_card", "存为新图纸", "coral", _kstate.is_pressed("drw_save_new"), _kstate.is_hovered("drw_save_new"))
+		M.draw_icon_keycap(self, _drawer_save_new_rect, "save_card", "存为新图纸", "gold", _kstate.is_pressed("drw_save_new"), _kstate.is_hovered("drw_save_new"))
 		var can_ov := not _selected_saved_sketch_id.is_empty()
-		M.draw_icon_keycap(self, _drawer_overwrite_rect, "copy", "覆盖选中图纸", "gold" if can_ov else "locked", can_ov and _kstate.is_pressed("drw_overwrite"), can_ov and _kstate.is_hovered("drw_overwrite"))
+		M.draw_icon_keycap(self, _drawer_overwrite_rect, "copy", "覆盖选中图纸", "normal" if can_ov else "locked", can_ov and _kstate.is_pressed("drw_overwrite"), can_ov and _kstate.is_hovered("drw_overwrite"))
 
 	if _drawer_item_rects.is_empty() and _sketch_tab == "saved":
 		var empty_r := Rect2(_drawer_rect.position.x + 12.0, _drawer_save_new_rect.end.y + 12.0, _drawer_rect.size.x - 24.0, _drawer_rect.end.y - _drawer_save_new_rect.end.y - 44.0)
-		M.draw_empty_state(self, empty_r, "book", "尚无自存图纸", "点击上方存为新图纸即可随时复刻或改色")
+		M.draw_empty_state(self, empty_r, "book", "尚无自存图纸", "")
 	else:
 		for idx_i in range(_drawer_item_rects.size()):
 			var item_d := _drawer_item_rects[idx_i]

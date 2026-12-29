@@ -190,6 +190,8 @@ class _MillenniumPopupMenu extends Control:
 	var _item_rects: Array[Dictionary] = [] # [{idx, rect, label, is_cur}]
 	var _sep_ys: Array[float] = []
 	var _kstate: M.KeycapState = M.KeycapState.new()
+	var _pop_elapsed: float = 1.0
+	var _pop_origin_off: Vector2 = Vector2.ZERO
 
 	func _init() -> void:
 		visible = false
@@ -198,6 +200,12 @@ class _MillenniumPopupMenu extends Control:
 		mouse_filter = Control.MOUSE_FILTER_STOP
 		texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 		set_anchors_preset(Control.PRESET_FULL_RECT)
+		set_process(false)
+		visibility_changed.connect(func() -> void:
+			if not visible:
+				set_process(false)
+				modulate.a = 1.0
+		)
 
 	func open_at(gpos: Vector2, items: Array, cur_idx: int) -> void:
 		_items = items.duplicate()
@@ -253,9 +261,32 @@ class _MillenniumPopupMenu extends Control:
 				if i + 1 < _items.size() and String(_items[i + 1]) != "---":
 					y_cur += row_gap
 
+		var dv := gpos - _menu_rect.get_center()
+		_pop_origin_off = (dv.normalized() * 4.0).round() if dv.length_squared() > 1.0 else Vector2(0.0, -4.0)
 		visible = true
+		if DisplayServer.get_name() == "headless" or not is_inside_tree():
+			_pop_elapsed = IsleMotionScript.POPOVER_DUR_S
+			modulate.a = 1.0
+			set_process(false)
+		else:
+			_pop_elapsed = 0.0
+			modulate.a = 0.0
+			set_process(true)
 		UI.play_sfx("tab", self)
 		queue_redraw()
+
+	func _process(delta: float) -> void:
+		if not visible:
+			modulate.a = 1.0
+			set_process(false)
+			return
+		_pop_elapsed = minf(IsleMotionScript.POPOVER_DUR_S, _pop_elapsed + delta)
+		var u := clampf(_pop_elapsed / IsleMotionScript.POPOVER_DUR_S, 0.0, 1.0)
+		modulate.a = IsleMotionScript.ease_out_ui(u)
+		queue_redraw()
+		if _pop_elapsed >= IsleMotionScript.POPOVER_DUR_S:
+			modulate.a = 1.0
+			set_process(false)
 
 	func _collect_hits() -> Dictionary:
 		var hits: Dictionary = {}
@@ -296,6 +327,12 @@ class _MillenniumPopupMenu extends Control:
 		var f := M.get_body_font()
 		if f == null:
 			return
+		var pop_off := Vector2.ZERO
+		if not IsleMotionScript.is_reduced_motion() and DisplayServer.get_name() != "headless" and _pop_elapsed < IsleMotionScript.POPOVER_DUR_S:
+			var k := IsleMotionScript.ease_out_ui(clampf(_pop_elapsed / IsleMotionScript.POPOVER_DUR_S, 0.0, 1.0))
+			pop_off = (_pop_origin_off * (1.0 - k)).round()
+		if pop_off != Vector2.ZERO:
+			draw_set_transform(pop_off, 0.0, Vector2.ONE)
 		# Subtle drop shadow + molded Millennium chassis
 		M._draw_round_box(self, Rect2(_menu_rect.position + Vector2(2.0, 4.0), _menu_rect.size), M.COL_FLOAT_SHADOW, Color(0, 0, 0, 0), 0, 10)
 		M.draw_chassis(self, _menu_rect, true, M.COL_PANEL)
@@ -317,6 +354,8 @@ class _MillenniumPopupMenu extends Control:
 				tx = cf.position.x + 20.0
 			var ink := M.COL_ON_INK if (is_cur or hov) else M.COL_INK_DEEP
 			M.draw_text(self, f, Vector2(tx, M.text_baseline_y(cf.position.y, cf.size.y, 12)), M.fit_text_px(String(it["label"]), cf.end.x - tx - 6.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, ink)
+		if pop_off != Vector2.ZERO:
+			draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 
 
 # =============================================================================
@@ -1661,7 +1700,7 @@ func _build_ui() -> void:
 	_btn_turn_l = MBtn.new("chevron_left", "向左转", "normal", Vector2(24, 24), true, "")
 	_btn_turn_l.pressed.connect(_rotate_step.bind(-1))
 	_turn_row.add_child(_btn_turn_l)
-	_btn_turn = MBtn.new("", "点击回正正面", "normal", Vector2(44, 24), false, HEADINGS[0])
+	_btn_turn = MBtn.new("", "回正正面", "normal", Vector2(44, 24), false, HEADINGS[0])
 	_btn_turn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_btn_turn.pressed.connect(_front_view)
 	_turn_row.add_child(_btn_turn)
@@ -2810,7 +2849,7 @@ func _randomize_look() -> void:
 	_update_camera()
 	ValleyPocketUiTheme.play_sfx("confirm", self)
 	if message != null:
-		message.text = "换了一套新灵感！"
+		message.text = "已随机搭配"
 
 
 func _cycle_random_name() -> void:

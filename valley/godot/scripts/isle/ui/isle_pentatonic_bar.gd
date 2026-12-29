@@ -114,12 +114,27 @@ func _sync_root_from_sequencer() -> void:
 			current_root_hz = clampf(hz2, 82.0, 1046.5)
 
 
+func _has_active_flash() -> bool:
+	if _beat_flash > 0.0:
+		return true
+	for i in range(_key_flash.size()):
+		if _key_flash[i] > 0.0:
+			return true
+	return false
+
+
+func _wake_flash_process() -> void:
+	if is_active and visible and DisplayServer.get_name() != "headless" and _has_active_flash():
+		set_process(true)
+
+
 func _on_sequencer_step_16_pulsed(step_idx: int, root_hz: float) -> void:
 	_last_step_16 = step_idx
 	if is_finite(root_hz) and root_hz > 20.0:
 		current_root_hz = clampf(root_hz, 82.0, 1046.5)
 	if posmod(step_idx, 4) == 0:
 		_beat_flash = 1.0
+		_wake_flash_process()
 	if is_active and quantize_timing and not _queued_keys.is_empty():
 		var pending := _queued_keys.duplicate()
 		_queued_keys.clear()
@@ -168,7 +183,7 @@ func open_for_instrument(
 	var was_active := is_active
 	is_active = true
 	visible = true
-	set_process(true)
+	set_process(_has_active_flash() and DisplayServer.get_name() != "headless")
 	_compute_layout()
 	if not was_active:
 		IsleMotionScript.animate_modal_open(self, IsleMotionScript.TERRAFORM_BAR_IN_DUR_S)
@@ -216,6 +231,7 @@ func play_key(key_idx: int) -> float:
 		if not _queued_keys.has(idx):
 			_queued_keys.append(idx)
 		_key_flash[idx] = maxf(_key_flash[idx], 0.55)
+		_wake_flash_process()
 		queue_redraw()
 		return get_key_hz(idx)
 	return _trigger_key_now(idx)
@@ -234,6 +250,7 @@ func _trigger_key_now(idx: int) -> float:
 		"Music"
 	)
 	_key_flash[idx] = 1.0
+	_wake_flash_process()
 	if is_active and visible:
 		queue_redraw()
 	note_played.emit(hz, actor_world_pos)
@@ -242,6 +259,7 @@ func _trigger_key_now(idx: int) -> float:
 
 func _process(delta: float) -> void:
 	if not is_active or not visible:
+		set_process(false)
 		return
 	var dirty := false
 	if _beat_flash > 0.0:
@@ -253,6 +271,8 @@ func _process(delta: float) -> void:
 			dirty = true
 	if dirty:
 		queue_redraw()
+	if not _has_active_flash():
+		set_process(false)
 
 
 func _resolve_ui_root() -> Node:

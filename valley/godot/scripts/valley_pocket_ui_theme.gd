@@ -7,13 +7,15 @@ class_name ValleyPocketUiTheme
 ##   3. 程序化掌机微音效: 纯内存合成 16-bit PCM 木质/塑料键帽 tick/clack、页签滑音、抽屉滑入、双段机械快门与双音确认木琴音。
 ##   4. 严格 pure_black_px == 0: 最深暖墨色为 #231918 (RGB 35, 25, 24)，全链路绝不出现 #000000。
 
+const IsleMotionScript = preload("res://scripts/isle/ui/isle_motion.gd")
+
 # --- 暖墨与公共色板 (严格 r8>=35, g8>=25, b8>=24) ---
 const COL_INK: Color = Color("#422A2D")
-const COL_INK_DEEP: Color = Color("#231918")
+const COL_INK_DEEP: Color = Color("#2F2B25")
 const COL_BACKDROP: Color = Color(0.14, 0.10, 0.10, 0.44)
 
 # --- 日常 / 串门 浅色外壳 (Millennium Light Shell) ---
-const COL_LIGHT_SHELL: Color = Color("#ECE5D5")
+const COL_LIGHT_SHELL: Color = Color("#F5EFE0")
 const COL_LIGHT_SHELL_HI: Color = Color("#F9F5EB")
 const COL_LIGHT_SHELL_LO: Color = Color("#C2B8A1")
 const COL_LIGHT_DROP: Color = Color(0.22, 0.15, 0.15, 0.28)
@@ -49,13 +51,13 @@ const COL_DARK_KEY_HI: Color = Color("#686056")
 const COL_DARK_KEY_SIDE: Color = Color("#282521")
 
 # --- 功能强调键帽色 (每屏至多 1 个 Coral 主行动点) ---
-const COL_MINT: Color = Color("#94D6A4")
+const COL_MINT: Color = Color("#86D69D")
 const COL_MINT_HOVER: Color = Color("#A5E2B4")
 const COL_MINT_HI: Color = Color("#CAF4D3")
 const COL_MINT_SIDE: Color = Color("#5DA571")
 const COL_MINT_INK: Color = Color("#253426")
 
-const COL_CORAL: Color = Color("#EE895C")
+const COL_CORAL: Color = Color("#F2885A")
 const COL_CORAL_HOVER: Color = Color("#F5996F")
 const COL_CORAL_HI: Color = Color("#FAB99B")
 const COL_CORAL_SIDE: Color = Color("#B65C36")
@@ -2885,6 +2887,12 @@ class PocketLcdPanel extends PanelContainer:
 class PocketKeyButton extends Button:
 	var icon_name: String = "cube"
 	var display_label: String = ""
+	var hover_label: String = "":
+		set(value):
+			hover_label = value
+			accessibility_description = value
+			if not hover_label.is_empty():
+				tooltip_text = ""
 	var icon_only: bool = true
 	var is_dark: bool = false
 	var tone: String = "normal" # "normal" | "mint" | "coral" | "teal" | "danger"
@@ -2912,7 +2920,8 @@ class PocketKeyButton extends Button:
 		p_display_label: String = ""
 	) -> void:
 		icon_name = p_icon
-		tooltip_text = p_tip
+		tooltip_text = "" if _is_touch_emulated() else p_tip
+		accessibility_description = p_tip
 		is_dark = p_dark
 		tone = p_tone
 		icon_only = p_icon_only
@@ -2940,6 +2949,27 @@ class PocketKeyButton extends Button:
 		mouse_exited.connect(_on_mouse_exited)
 		button_down.connect(_on_button_down)
 		button_up.connect(_on_button_up)
+		visibility_changed.connect(_on_visibility_changed)
+
+	func _is_touch_emulated() -> bool:
+		return Input.is_emulating_touch_from_mouse() or OS.has_feature("mobile") or OS.has_feature("web_android") or OS.has_feature("web_ios")
+
+	func _should_skip_motion() -> bool:
+		return DisplayServer.get_name() == "headless" or not is_inside_tree() or IsleMotionScript.is_reduced_motion()
+
+	func _kill_motion_tweens() -> void:
+		if is_instance_valid(_hover_tw):
+			_hover_tw.kill()
+		_hover_tw = null
+		if is_instance_valid(_press_tw):
+			_press_tw.kill()
+		_press_tw = null
+
+	func _on_visibility_changed() -> void:
+		if not is_visible_in_tree():
+			_kill_motion_tweens()
+			_hover_t = 0.0
+			_press_t = 0.0
 
 	func _get_minimum_size() -> Vector2:
 		if icon_only or display_label.is_empty():
@@ -2960,7 +2990,12 @@ class PocketKeyButton extends Button:
 	func set_icon_and_tip(new_icon: String, new_tip: String = "") -> void:
 		icon_name = new_icon
 		if not new_tip.is_empty():
-			tooltip_text = new_tip
+			accessibility_description = new_tip
+			if not hover_label.is_empty():
+				hover_label = new_tip
+				tooltip_text = ""
+			else:
+				tooltip_text = "" if _is_touch_emulated() else new_tip
 		queue_redraw()
 
 	func flash_checkmark(duration_s: float = 1.25) -> void:
@@ -2971,6 +3006,10 @@ class PocketKeyButton extends Button:
 		_flash_icon = "check"
 		_flash_tone = "mint"
 		queue_redraw()
+		if DisplayServer.get_name() == "headless" or not is_inside_tree():
+			_flash_icon = ""
+			_flash_tone = ""
+			return
 		_flash_tw = create_tween()
 		_flash_tw.tween_interval(duration_s)
 		_flash_tw.tween_callback(func() -> void:
@@ -2988,18 +3027,24 @@ class PocketKeyButton extends Button:
 		queue_redraw()
 
 	func _on_mouse_entered() -> void:
-		if disabled:
+		if disabled or _is_touch_emulated():
 			return
 		if is_instance_valid(_hover_tw):
 			_hover_tw.kill()
-		_hover_tw = create_tween().set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
-		_hover_tw.tween_method(_set_hover_t, _hover_t, 1.0, 0.13)
+		if _should_skip_motion():
+			_set_hover_t(1.0)
+			return
+		_hover_tw = create_tween().set_trans(Tween.TRANS_QUINT).set_ease(Tween.EASE_OUT)
+		_hover_tw.tween_method(_set_hover_t, _hover_t, 1.0, 0.11)
 
 	func _on_mouse_exited() -> void:
 		if is_instance_valid(_hover_tw):
 			_hover_tw.kill()
-		_hover_tw = create_tween().set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
-		_hover_tw.tween_method(_set_hover_t, _hover_t, 0.0, 0.11)
+		if _should_skip_motion() or _is_touch_emulated():
+			_set_hover_t(0.0)
+			return
+		_hover_tw = create_tween().set_trans(Tween.TRANS_QUINT).set_ease(Tween.EASE_OUT)
+		_hover_tw.tween_method(_set_hover_t, _hover_t, 0.0, 0.10)
 
 	func _on_button_down() -> void:
 		if disabled:
@@ -3008,14 +3053,20 @@ class PocketKeyButton extends Button:
 			ValleyPocketUiTheme.play_sfx("press", self)
 		if is_instance_valid(_press_tw):
 			_press_tw.kill()
-		_press_tw = create_tween().set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
-		_press_tw.tween_method(_set_press_t, _press_t, 1.0, 0.07)
+		if _should_skip_motion():
+			_set_press_t(1.0)
+			return
+		_press_tw = create_tween().set_trans(Tween.TRANS_QUINT).set_ease(Tween.EASE_OUT)
+		_press_tw.tween_method(_set_press_t, _press_t, 1.0, 0.055)
 
 	func _on_button_up() -> void:
 		if is_instance_valid(_press_tw):
 			_press_tw.kill()
-		_press_tw = create_tween().set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
-		_press_tw.tween_method(_set_press_t, _press_t, 0.0, 0.11)
+		if _should_skip_motion():
+			_set_press_t(0.0)
+			return
+		_press_tw = create_tween().set_trans(Tween.TRANS_QUINT).set_ease(Tween.EASE_OUT)
+		_press_tw.tween_method(_set_press_t, _press_t, 0.0, 0.095)
 
 	func _resolve_palette(eff_tone: String) -> Dictionary:
 		match eff_tone:
@@ -3080,12 +3131,20 @@ class PocketKeyButton extends Button:
 			draw_rect(Rect2(x + 4.0, y + 2.0, w - 8.0, 2.0), Color(hi_c.r, hi_c.g, hi_c.b, 0.82), true)
 
 	func _draw() -> void:
+		if disabled and (_hover_t > 0.0 or _press_t > 0.0):
+			_kill_motion_tweens()
+			_hover_t = 0.0
+			_press_t = 0.0
+		var want_cursor := Control.CURSOR_ARROW if disabled else Control.CURSOR_POINTING_HAND
+		if mouse_default_cursor_shape != want_cursor:
+			mouse_default_cursor_shape = want_cursor
 		var eff_tone := _flash_tone if not _flash_tone.is_empty() else tone
 		var eff_icon := _flash_icon if not _flash_icon.is_empty() else icon_name
 		var pal := _resolve_palette(eff_tone)
 
 		var side_h := 3.0
-		var y_shift := roundf(lerpf(0.0, -2.0, _hover_t) + lerpf(0.0, 2.0, _press_t))
+		var RM := IsleMotionScript.is_reduced_motion()
+		var y_shift := roundf(0.0 if RM else (lerpf(0.0, -1.0, _hover_t) + lerpf(0.0, 2.0, _press_t)))
 		var cap_h := maxf(16.0, roundf(size.y - side_h))
 		var side_c: Color = pal["side"]
 		var top_c: Color = pal["top"]

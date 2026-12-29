@@ -16,6 +16,7 @@ const IconAtlas = preload("res://scripts/isle/ui/isle_pixel_icon_atlas.gd")
 
 const COL_SHELL := Color("#DDD4BF")
 const COL_PANEL := Color("#EBE4D2")
+const COL_CHASSIS_CREAM := Color("#F5EFE0")
 const COL_HI := Color("#F6F1E3")
 const COL_LO := Color("#BDB39C")
 const COL_DROP := Color("#9C927B")
@@ -62,6 +63,47 @@ const COL_BACKDROP := Color(0.18, 0.16, 0.14, 0.44)
 const COL_SPECK := Color(0.35, 0.33, 0.29, 0.085)
 
 const RAINBOW_STRIPES := [Color("#E45B49"), Color("#E6B84C"), Color("#6BC484"), Color("#4A7BA8")]
+
+## Canonical Semantic Status Pill Triples (`aesthetic-foundation.md` §2.3)
+const STATUS_OK_BG := Color("#EAF6ED")
+const STATUS_OK_BORDER := Color("#98C9A4")
+const STATUS_OK_FG := Color("#246E44")
+
+const STATUS_WARN_BG := Color("#FFF2DE")
+const STATUS_WARN_BORDER := Color("#E2B678")
+const STATUS_WARN_FG := Color("#8C4D16")
+
+const STATUS_DANGER_BG := Color("#FCE8E4")
+const STATUS_DANGER_BORDER := Color("#DF9E92")
+const STATUS_DANGER_FG := Color("#9B2E1E")
+
+const STATUS_INFO_BG := Color("#EAF2FA")
+const STATUS_INFO_BORDER := Color("#ACC8E2")
+const STATUS_INFO_FG := Color("#2E5C84")
+
+
+static func get_status_pill_colors(kind: String) -> Dictionary:
+	match kind:
+		"ok", "mint", "ready":
+			return {"bg": STATUS_OK_BG, "border": STATUS_OK_BORDER, "fg": STATUS_OK_FG}
+		"warn", "amber":
+			return {"bg": STATUS_WARN_BG, "border": STATUS_WARN_BORDER, "fg": STATUS_WARN_FG}
+		"danger", "error":
+			return {"bg": STATUS_DANGER_BG, "border": STATUS_DANGER_BORDER, "fg": STATUS_DANGER_FG}
+		_:
+			return {"bg": STATUS_INFO_BG, "border": STATUS_INFO_BORDER, "fg": STATUS_INFO_FG}
+
+
+static func draw_status_pill(
+	ci: CanvasItem,
+	r: Rect2,
+	icon_name: String,
+	text: String,
+	kind: String = "info",
+	centered: bool = true
+) -> void:
+	var pal := get_status_pill_colors(kind)
+	draw_badge_pill(ci, r, icon_name, text, pal["bg"] as Color, pal["border"] as Color, pal["fg"] as Color, centered)
 
 ## Unified 3-tier integer pixel viewport classification (replaces broken `vs.x <= 760` checks!):
 ##   - TIER_TINY (0): 540x360 (1x small window)
@@ -190,7 +232,7 @@ const ICON_DUOTONE := {
 	"star_rating": [Color("#B58632"), Color("#FFE47A")],
 	"guitar": [Color("#7D513B"), Color("#E6B84C")],
 	"trophy": [Color("#946834"), Color("#F8D668")],
-	"flower_bell": [Color("#3E7A4E"), Color("#FAF4E6")],
+	"flower_bell": [Color("#3E7A4E"), Color("#E2A83B")],
 	"vinyl": [Color("#3A3235"), Color("#F08A5D")],
 	"palette": [Color("#6E4B3A"), Color("#F08A5D")],
 	"sofa": [Color("#7A4F38"), Color("#8FD6A0")],
@@ -226,7 +268,7 @@ const ICON_DUOTONE := {
 	"chamfer_corner": [Color("#3F764E"), Color("#94D89E")],
 	"crop_wheat": [Color("#8C6232"), Color("#F8D464")],
 	"cooking_pot": [Color("#4E4644"), Color("#F08A5D")],
-	"coffee_cup": [Color("#6A4638"), Color("#F6DEC0")],
+	"coffee_cup": [Color("#6A4638"), Color("#C98B56")],
 	"coffee_to_go": [Color("#5E4438"), Color("#8FD6A0")],
 	"gyroid": [Color("#8E5A42"), Color("#F2C45A")],
 	"gear": [Color("#4E473E"), Color("#78A8C8")],
@@ -239,7 +281,7 @@ const ICON_DUOTONE := {
 	"curtain": [Color("#7A4A58"), Color("#F4B8A8")],
 	"owl": [Color("#6E4F3A"), Color("#F2C45A")],
 	"wax_seal": [Color("#C84E44"), Color("#F8A894")],
-	"lifebuoy": [Color("#C84E3B"), Color("#F6EFE0")],
+	"lifebuoy": [Color("#C84E3B"), Color("#4C7396")],
 	"shoes": [Color("#7A4F38"), Color("#F2C45A")],
 	"water": [Color("#357BAE"), Color("#A6E2FA")],
 	"crown": [Color("#B88022"), Color("#FFE57A")],
@@ -248,15 +290,28 @@ const ICON_DUOTONE := {
 	"save_card": [Color("#35627A"), Color("#F2C45A")],
 	"glasses": [Color("#4A443A"), Color("#86C8E8")],
 	"bells": [Color("#C88E28"), Color("#F8D668")],
-	"coffee": [Color("#6A4638"), Color("#F6DEC0")],
+	"coffee": [Color("#6A4638"), Color("#C98B56")],
 	"flower": [Color("#C95C76"), Color("#F9BFD0")],
 	"chair": [Color("#7A4F38"), Color("#8FD6A0")],
 	"soup": [Color("#4E4644"), Color("#F08A5D")],
 	"seat": [Color("#7A4F38"), Color("#8FD6A0")],
 	"lock": [Color("#7A5224"), Color("#F2C44E")],
 	"unlock": [Color("#4E5B52"), Color("#8FD6A0")],
-	"status_heart": [Color("#D8525C"), Color("#FFE8D6")],
+	"status_heart": [Color("#D8525C"), Color("#F4978E")],
 	"desktop_pet": [Color("#35627A"), Color("#8FD6A0")],
+	"compass": [Color("#385A82"), Color("#F2885A")],
+	"piece": [Color("#6B4E35"), Color("#E69A58")],
+	"focus_timer": [Color("#C84E3B"), Color("#6BC484")],
+	"app_window": [Color("#385A82"), Color("#8FD6A0")],
+	"nook_stop": [Color("#36645B"), Color("#8FD6A0")],
+	"paint_brush": [Color("#6E4B3A"), Color("#F2885A")],
+	"paint_line": [Color("#385A82"), Color("#78C4E4")],
+	"paint_eraser": [Color("#7C3B54"), Color("#F4A4B4")],
+	"paint_fill": [Color("#36645B"), Color("#86D69D")],
+	"paint_pick": [Color("#4A5C6E"), Color("#F2C45A")],
+	"save": [Color("#35627A"), Color("#F2C45A")],
+	"cycle": [Color("#4A6478"), Color("#6BC484")],
+	"dice": [Color("#6B4E35"), Color("#F2885A")],
 }
 
 ## Additional 12x12 duotone pixel UI icons ('#' primary, '+' accent, '.' transparent)
@@ -296,11 +351,11 @@ const EXTRA_PIXEL_ICONS_12 := {
 		".##########.",
 		".........#..",
 		"........#...",
-		"...#........",
-		"..#.........",
-		".##########.",
-		"..#.........",
-		"...#........",
+		"...+........",
+		"..+.........",
+		".++++++++++.",
+		"..+.........",
+		"...+........",
 		"............",
 	],
 	"wear_back": [
@@ -1165,16 +1220,12 @@ static func get_duotone_icon(icon_name: String, size_px: int = 12, muted: bool =
 	img.fill(Color(0.2, 0.2, 0.2, 0.0))
 	var safe_p := Color(maxf(p_col.r, 0.16), maxf(p_col.g, 0.12), maxf(p_col.b, 0.12), 1.0)
 	var safe_a := Color(maxf(a_col.r, 0.18), maxf(a_col.g, 0.14), maxf(a_col.b, 0.14), 1.0)
-	var third_dot := Color("#F08A5D") if not muted else Color("#A49E92")
-	var has_plus := false
 	var min_x := 999
 	var min_y := 999
 	var max_x := -1
 	var max_y := -1
 	for gy in range(mini(12, grid.size())):
 		var r_s := String(grid[gy])
-		if "+" in r_s:
-			has_plus = true
 		for gx in range(mini(12, r_s.length())):
 			if r_s.substr(gx, 1) != ".":
 				min_x = mini(min_x, gx)
@@ -1196,33 +1247,7 @@ static func get_duotone_icon(icon_name: String, size_px: int = 12, muted: bool =
 			var ch := row_str.substr(x, 1)
 			if ch == ".":
 				continue
-			var col := safe_p
-			if ch == "+":
-				col = safe_a
-			elif not has_plus:
-				if icon_name == "sliders" and (y == 0 or y == 2 or y == 4 or y == 6 or y == 8 or y == 10):
-					col = safe_a if y <= 3 else (third_dot if y <= 7 else Color("#E6B84C"))
-				elif icon_name == "tool_ring" and (x >= 4 and x <= 7 and y >= 4 and y <= 7):
-					col = safe_a
-				elif icon_name == "users" and x >= 6:
-					col = safe_a
-				elif icon_name == "close" and (x >= 4 and x <= 7 and y >= 4 and y <= 7):
-					col = safe_a
-				elif icon_name == "music" and y <= 2:
-					col = safe_a
-				elif icon_name == "star" and (x >= 4 and x <= 7 and y >= 3 and y <= 6):
-					col = safe_a
-			if not muted:
-				if icon_name == "apple" and y <= 1:
-					col = safe_a
-				elif icon_name == "phone" and y == 9 and x >= 5 and x <= 6:
-					col = third_dot
-				elif icon_name == "camera" and y == 3 and x >= 9 and x <= 10:
-					col = third_dot
-				elif icon_name == "map" and y <= 2 and x >= 4 and x <= 7:
-					col = third_dot
-				elif icon_name == "bag" and y >= 4 and y <= 5 and x >= 5 and x <= 6:
-					col = safe_a
+			var col := safe_a if ch == "+" else safe_p
 			for dy in range(scale_i):
 				for dx in range(scale_i):
 					var tx := x * scale_i + dx + ox
@@ -1275,7 +1300,7 @@ static func draw_chassis(ci: CanvasItem, r: Rect2, floating: bool = true, bg_col
 	var h := roundf(r.size.y)
 	if w < 10.0 or h < 10.0:
 		return
-	var shell_col := Color("#F5EFE0") if bg_col == COL_PANEL else bg_col
+	var shell_col := COL_CHASSIS_CREAM if bg_col == COL_PANEL else bg_col
 	var rim_col := Color("#5E5448")
 	var rad := 14 if minf(w, h) >= 64.0 else 9
 	var lip_h := 2.0
@@ -1384,8 +1409,8 @@ static func draw_keycap(ci: CanvasItem, r: Rect2, tone: String = "normal", press
 	var depth := 1.0 if pressed else 2.0
 	var y_off := 1.0 if pressed else 0.0
 	var bh := maxf(8.0, h - y_off - depth)
-	var rad := 9 if minf(w, bh) >= 24.0 else 5
-	# Pixel-stepped 3D extruded lower skirt
+	var rad := 6
+	# Pixel-stepped 3D extruded lower skirt (2 uipx concentric keycap corner inside 3 uipx LCD / 4 uipx chassis)
 	_draw_round_box(ci, Rect2(x, y + y_off + depth, w, bh), side, rim, 1, rad)
 	# Main tactile pixel-stepped button face
 	_draw_round_box(ci, Rect2(x, y + y_off, w, bh), face, rim, 1, rad)
@@ -1414,7 +1439,7 @@ static func draw_tinted_keycap(ci: CanvasItem, r: Rect2, base_face: Color, press
 	var depth := 1.0 if pressed else 2.0
 	var y_off := 1.0 if pressed else 0.0
 	var bh := maxf(8.0, h - y_off - depth)
-	var rad := 9 if minf(w, bh) >= 24.0 else 5
+	var rad := 6
 	_draw_round_box(ci, Rect2(x, y + y_off + depth, w, bh), side, rim, 1, rad)
 	_draw_round_box(ci, Rect2(x, y + y_off, w, bh), face, rim, 1, rad)
 	var p_rad := _pixel_radius_from_legacy(rad, int(w), int(bh))
@@ -2007,15 +2032,15 @@ static func draw_stat_tile(
 	value_col: Color = COL_INK_DEEP,
 	compact: bool = false
 ) -> void:
-	## Cozy rounded soft parchment KPI cushion card (zero sharp admin grid feel!).
+	## Cozy rounded soft parchment KPI cushion card (concentric 3 uipx / 2 uipx corners, strict 12/24px integer font).
 	var x := roundf(r.position.x)
 	var y := roundf(r.position.y)
 	var w := roundf(r.size.x)
 	var h := roundf(r.size.y)
-	_draw_round_box(ci, Rect2(x, y, w, h), Color("#F6F1E4"), Color("#DFD5BE"), 1, 10)
+	var tight := compact or h < 48.0
+	_draw_round_box(ci, Rect2(x, y, w, h), Color("#F6F1E4"), Color("#DFD5BE"), 1, 6 if tight else 9)
 	var pad_x := 8.0 if compact else 12.0
 	var lx := x + pad_x
-	var tight := compact or h < 48.0
 	if not icon_name.is_empty():
 		var ic := get_duotone_icon(icon_name, 12, false)
 		if ic != null:
@@ -2024,9 +2049,12 @@ static func draw_stat_tile(
 	var f := get_body_font()
 	var lbl_sz := 12
 	draw_text(ci, f, Vector2(lx, y + (14.0 if tight else 18.0)), fit_text_px(label, w - (lx - x) - 6.0, lbl_sz), HORIZONTAL_ALIGNMENT_LEFT, -1.0, lbl_sz, COL_SCREEN_DIM)
-	var val_sz := 13 if tight else (16 if h < 58.0 else 20)
-	var bf := get_bold_font()
-	draw_text(ci, bf, Vector2(x + pad_x, y + h - (5.0 if tight else 8.0)), fit_text_px(value_text, w - pad_x * 2.0, val_sz), HORIZONTAL_ALIGNMENT_LEFT, -1.0, val_sz, value_col)
+	var avail_val_w := maxf(16.0, w - pad_x * 2.0)
+	var val_sz := 24 if ((not tight) and h >= 58.0 and measure_text_px(value_text, 24) <= avail_val_w) else 12
+	var val_top := y + (18.0 if tight else 24.0)
+	var val_h := maxf(14.0, h - (val_top - y) - (3.0 if tight else 6.0))
+	var bf := get_bold_font() if val_sz >= 24 else f
+	draw_text(ci, bf, Vector2(x + pad_x, text_baseline_y(val_top, val_h, val_sz)), fit_text_px(value_text, avail_val_w, val_sz), HORIZONTAL_ALIGNMENT_LEFT, -1.0, val_sz, value_col)
 
 
 static func draw_cozy_card(
@@ -2238,7 +2266,8 @@ static func draw_badge_pill(
 	var y := roundf(r.position.y)
 	var w := roundf(r.size.x)
 	var h := roundf(r.size.y)
-	_draw_round_box(ci, Rect2(x, y, w, h), bg_col, border_col, 1, int(roundf(h * 0.48)))
+	var pill_rad := 4 if h <= 20.0 else 6
+	_draw_round_box(ci, Rect2(x, y, w, h), bg_col, border_col, 1, pill_rad)
 	var ic: ImageTexture = get_duotone_icon(icon_name, 12, false) if not icon_name.is_empty() else null
 	var gap_px := SP_4
 	var ic_gap := (12.0 + gap_px) if ic != null else 0.0
@@ -2364,7 +2393,7 @@ static func draw_empty_state(ci: CanvasItem, r: Rect2, icon_name: String, title:
 	var cx := roundf(r.position.x + r.size.x * 0.5)
 	var y0 := roundf(r.position.y + (r.size.y - block_h) * 0.5)
 	var med_r := Rect2(cx - badge_sz * 0.5, y0, badge_sz, badge_sz)
-	_draw_round_box(ci, med_r, Color("#F3EDE0"), Color("#DDD4BF"), 1, 14)
+	_draw_round_box(ci, med_r, Color("#F3EDE0"), Color("#DDD4BF"), 1, 6)
 	if not icon_name.is_empty():
 		var ic := get_duotone_icon(icon_name, 24, true)
 		if ic != null:

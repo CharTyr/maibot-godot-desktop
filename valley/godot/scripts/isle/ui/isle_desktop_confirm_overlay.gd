@@ -312,7 +312,7 @@ func _draw() -> void:
 			y_cur += line_h
 			shown += 1
 		if shown == 0:
-			M.draw_empty_state(self, inner, "terminal", "暂无可展示的应用", "")
+			M.draw_empty_state(self, inner, "app_window", "暂无可展示的应用", "")
 		var tot := int(_pending.get("total_count", entries.size()))
 		var app_hint := "共检测到 %d 个进程，仅发送上方摘要列表" % tot
 		var hint_y2 := _preview_rect.end.y + 3.0

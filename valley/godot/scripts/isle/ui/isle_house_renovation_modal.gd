@@ -1113,7 +1113,7 @@ func _compute_layout_and_buttons() -> void:
 	_move_home_rect = Rect2(px + pad + 120.0, py + pad, 94.0, hdr_h) if (not is_street_mode() and _can_mutate_bound_home()) else Rect2()
 	_close_rect = Rect2(px + pw - pad - 24.0, py + pad, 24.0, hdr_h)
 
-	var content_y := py + pad + hdr_h + 9.0
+	var content_y := py + pad + hdr_h + (11.0 if _is_compact else 14.0)
 	var content_h := py + ph - pad - content_y
 	var left_w := 196.0 if _is_compact else 238.0
 	var gap := 8.0 if _is_compact else 10.0
@@ -2488,7 +2488,7 @@ func _draw() -> void:
 		var s_ttl := "街坊风貌 · %s" % sk_lbl
 		var ttl_x := px + pad + emb_w + 8.0
 		var ttl_w := maxf(80.0, _close_rect.position.x - ttl_x - 8.0)
-		M.draw_text(self, f, Vector2(ttl_x, M.text_baseline_y(py + pad, hdr_h, 12 if _is_compact else 14)), M.fit_text_px(s_ttl, ttl_w, 12 if _is_compact else 14), HORIZONTAL_ALIGNMENT_LEFT, ttl_w, 12 if _is_compact else 14, M.COL_INK_DEEP, true)
+		M.draw_text(self, f, Vector2(ttl_x, M.text_baseline_y(py + pad, hdr_h, 12)), M.fit_text_px(s_ttl, ttl_w, 12), HORIZONTAL_ALIGNMENT_LEFT, ttl_w, 12, M.COL_INK_DEEP, true)
 		M.draw_icon_keycap(self, _close_rect, "close", "", "normal", _kstate.is_pressed("close"), _kstate.is_hovered("close"))
 		M.draw_engraved_groove(self, px + pad, py + pad + hdr_h + 4.0, _panel_rect.size.x - pad * 2.0)
 
@@ -2501,7 +2501,7 @@ func _draw() -> void:
 		var s_bw := clampf(M.measure_text_px(s_badge, 12) + 46.0, 74.0, _preview_rect.size.x - 38.0)
 		M.draw_badge_pill(self, Rect2(_preview_rect.position.x + 5.0, _preview_rect.position.y + 5.0, s_bw, 19.0), "home", s_badge)
 
-		var s_content_y := py + pad + hdr_h + 9.0
+		var s_content_y := py + pad + hdr_h + (11.0 if _is_compact else 14.0)
 		var s_content_h := py + _panel_rect.size.y - pad - s_content_y
 		var s_right_x := _preview_rect.end.x + (8.0 if _is_compact else 10.0)
 		var s_right_w := _panel_rect.end.x - pad - s_right_x
@@ -2517,7 +2517,7 @@ func _draw() -> void:
 			M.draw_badge_pill(self, sr_s, "sparkle", _status_banner, Color("#FFF7E4"), M.COL_GOLD, M.COL_INK_DEEP)
 		return
 
-	M.draw_text(self, f, Vector2(px + pad + emb_w + 8.0, M.text_baseline_y(py + pad, hdr_h, 12 if _is_compact else 14)), "住宅改建", HORIZONTAL_ALIGNMENT_LEFT, 100.0, 12 if _is_compact else 14, M.COL_INK_DEEP, true)
+	M.draw_text(self, f, Vector2(px + pad + emb_w + 8.0, M.text_baseline_y(py + pad, hdr_h, 12)), "住宅改建", HORIZONTAL_ALIGNMENT_LEFT, 100.0, 12, M.COL_INK_DEEP, true)
 
 	var hdr_cid := _active_actor_cid()
 	var w_hdr: Variant = kernel.call("get_resident_wallet", hdr_cid) if (not hdr_cid.is_empty() and kernel.has_method("get_resident_wallet")) else kernel.wallet

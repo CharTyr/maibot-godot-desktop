@@ -1000,7 +1000,7 @@ func _on_board_piece_clicked(piece_uid: String) -> void:
 		return
 	_selected_piece_uid = "" if _selected_piece_uid == piece_uid else piece_uid
 	_pending_action_kind = "free_move_piece" if String(_active_view.get("play_mode", "rules")) == "free" else "move_piece"
-	_status_banner = "点击高亮落子位移动棋子" if not _selected_piece_uid.is_empty() else ""
+	_status_banner = "选择目标落子格" if not _selected_piece_uid.is_empty() else ""
 	_sync_board_highlights()
 	queue_redraw()
 
@@ -1173,7 +1173,7 @@ func _layout_lobby_screen(is_tiny: bool) -> void:
 	var close_w := 56.0 if is_tiny else 66.0
 	_register_hit("close_modal", Rect2(px + pw - pad - close_w, py + pad, close_w, hdr_h))
 
-	var body_y := py + pad + hdr_h + M.SP_8
+	var body_y := py + pad + hdr_h + (11.0 if is_tiny else 14.0)
 	var body_h := maxf(80.0, py + ph - pad - body_y)
 	var split_g := M.SP_8 if is_tiny else M.SP_12
 	var inner_w := pw - pad * 2.0
@@ -1315,7 +1315,7 @@ func _layout_play_screen(is_tiny: bool) -> void:
 	_register_hit("hide_window", hide_r)
 	_register_hit("toggle_manual", man_r)
 
-	var body_y := py + pad + hdr_h + M.SP_8
+	var body_y := py + pad + hdr_h + (11.0 if is_tiny else 14.0)
 	var body_h := maxf(80.0, py + ph - pad - body_y)
 	var split_g := M.SP_8 if is_tiny else M.SP_12
 	var inner_w := pw - pad * 2.0
@@ -1371,7 +1371,7 @@ func _layout_play_screen(is_tiny: bool) -> void:
 		_manual_rect = Rect2(roundf(_panel_rect.get_center().x - mw_s * 0.5), roundf(_panel_rect.get_center().y - mh_s * 0.5), mw_s, mh_s)
 		_register_hit("close_manual", Rect2(_manual_rect.end.x - 58.0, _manual_rect.position.y + 8.0, 50.0, 22.0))
 		var m_body := _get_manual_body_rect()
-		var manual_s := String(_active_view.get("manual", "在棋盘上点选棋子与高亮格位即可游玩。"))
+		var manual_s := String(_active_view.get("manual", "轮流行动，率先达成目标获胜。"))
 		var m_lines := M.wrap_text_px(manual_s, maxf(40.0, m_body.size.x - 22.0), 12)
 		var m_vis_h := maxf(24.0, m_body.size.y - 12.0)
 		var m_content_h := float(m_lines.size()) * 18.0 + 6.0
@@ -1488,7 +1488,7 @@ func _layout_play_dock_items(is_tiny: bool) -> void:
 			{"id": "free_reveal", "label": "亮出首张手牌"},
 			{"id": "free_shuffle", "label": "洗牌"},
 			{"id": "free_roll", "label": "自由掷骰"},
-			{"id": "free_tag", "label": "点击格位切换涨潮标记"},
+			{"id": "free_tag", "label": "格位涨潮标记"},
 			{"id": "free_score_plus", "label": "本席位计分 +1"},
 			{"id": "free_score_minus", "label": "本席位计分 -1"},
 			{"id": "free_next", "label": "切换到下一席位"},
@@ -1525,8 +1525,8 @@ func _layout_studio_screen(is_tiny: bool) -> void:
 	_register_hit("close_modal", Rect2(px + pw - pad - close_w, py + pad, close_w, hdr_h))
 	_register_hit("studio_back", Rect2(px + pw - pad - close_w - M.SP_4 - back_w, py + pad, back_w, hdr_h))
 
-	# 4 Studio tabs
-	var tab_y := py + pad + hdr_h + M.SP_4
+	# 4 Studio tabs (>=5px compact / >=8px desktop breathing clearance below 2px engraved groove at hdr_h + 4..6)
+	var tab_y := py + pad + hdr_h + (11.0 if is_tiny else 14.0)
 	var inner_w := pw - pad * 2.0
 	var tw := floorf((inner_w - M.SP_4 * 3.0) / 4.0)
 	for ti in range(STUDIO_TABS.size()):
@@ -1638,11 +1638,12 @@ func _layout_studio_screen(is_tiny: bool) -> void:
 
 	elif _studio_tab == "kit":
 		var sw3 := floorf((bw - M.SP_4 * 2.0) / 3.0)
+		var kit_sub_gap := M.SP_4 if _studio_body_rect.size.y < 165.0 else M.SP_8
 		_register_studio_hit("kit_sub_piece", Rect2(bx, cy, sw3, row_h))
 		_register_studio_hit("kit_sub_card", Rect2(bx + sw3 + M.SP_4, cy, sw3, row_h))
 		_register_studio_hit("kit_sub_dice", Rect2(bx + (sw3 + M.SP_4) * 2.0, cy, bw - (sw3 + M.SP_4) * 2.0, row_h))
-		cy += row_h + M.SP_8
-		total_h += row_h + M.SP_8
+		cy += row_h + kit_sub_gap
+		total_h += row_h + kit_sub_gap
 
 		var kit: Dictionary = _draft_box.get("shared_kit", {}) as Dictionary if _draft_box.get("shared_kit") is Dictionary else {}
 		if _studio_kit_subtab == "dice":
@@ -1792,11 +1793,12 @@ func _studio_row_visible(y: float, height: float) -> bool:
 
 
 func _studio_dice_bar_metrics() -> Dictionary:
+	var ultra_tight := _studio_body_rect.size.y < 165.0
 	var tight := _studio_body_rect.size.y < 190.0
 	return {
-		"hdr_h": 15.0 if tight else 18.0,
-		"bar_h": 16.0 if tight else 20.0,
-		"bar_gap": 5.0 if tight else 8.0,
+		"hdr_h": 14.0 if ultra_tight else (15.0 if tight else 18.0),
+		"bar_h": 14.0 if ultra_tight else (16.0 if tight else 20.0),
+		"bar_gap": 3.0 if ultra_tight else (5.0 if tight else 8.0),
 	}
 
 
@@ -2826,7 +2828,7 @@ func _handle_dynamic_hit(hit_key: String, payload: Dictionary) -> void:
 					_dispatch_game_action({"op": "free_roll_dice", "die_id": String(dm.keys()[0])})
 			"free_tag":
 				_pending_action_kind = "free_toggle_tag"
-				_status_banner = "在棋盘上点击任意格位切换涨潮标记"
+				_status_banner = "选择格位切换涨潮标记"
 				_sync_board_highlights()
 				queue_redraw()
 			"free_score_plus":
@@ -3146,7 +3148,7 @@ func _draw_lobby_screen(f: Font) -> void:
 	var dy := _lobby_detail_rect.position.y + M.SP_8
 	var dw := _lobby_detail_rect.size.x - M.SP_16
 	if _selected_box_assembled.is_empty():
-		M.draw_empty_state(self, _lobby_detail_rect, "book", "选择或新建桌游盒", "从左侧选择一个桌游盒，或点击新建")
+		M.draw_empty_state(self, _lobby_detail_rect, "book", "选择或新建桌游盒", "")
 		return
 
 	var b_title := String(_selected_box_assembled.get("title", "桌游盒"))
@@ -3304,7 +3306,7 @@ func _draw_play_dock_content(f: Font) -> void:
 			var hand: Array = _active_view.get("my_hand", []) as Array if _active_view.get("my_hand") is Array else []
 			var card_h := 38.0 if _is_compact else 44.0
 			if hand.is_empty() and sk_i == 0:
-				M.draw_text(self, f, Vector2(cr.position.x + 4.0, cr.position.y + 18.0), "暂无手牌，可点下方摸牌或点棋盘移子", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+				M.draw_text(self, f, Vector2(cr.position.x + 4.0, cr.position.y + 18.0), "当前无手牌", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
 			for hi in range(hand.size()):
 				var hk := "hand_card_%d" % hi
 				if _hit_rects.has(hk):
@@ -3392,7 +3394,7 @@ func _draw_manual_overlay(f: Font) -> void:
 	_draw_btn("close_manual", "关闭", "normal")
 	var body_r := _get_manual_body_rect()
 	M.draw_lcd_screen(self, body_r, false, false)
-	var manual_s := String(_active_view.get("manual", "在棋盘上点选棋子与高亮格位即可游玩。"))
+	var manual_s := String(_active_view.get("manual", "轮流行动，率先达成目标获胜。"))
 	var lines := M.wrap_text_px(manual_s, maxf(40.0, body_r.size.x - 22.0), 12)
 	var line_h := 18.0
 	var top_y := body_r.position.y + 6.0

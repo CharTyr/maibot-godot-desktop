@@ -347,11 +347,6 @@ func get_hub_display_lines() -> Dictionary:
 	if not preview_id.is_empty():
 		var is_eq := (preview_slot == pockets.equipped_slot)
 		var sub := "当前手持" if is_eq else ""
-		var sdata := _peek_pocket_slot(preview_slot) if preview_slot >= 0 else {}
-		var dur_i := int(sdata.get("durability", -1))
-		var max_d := int(db.get_item(preview_id).get("durability", 0))
-		if dur_i >= 0 and max_d > 0:
-			sub = "耐久 %d/%d" % [dur_i, max_d]
 		return {"title": db.get_item_name(preview_id), "subtitle": sub, "equipped": is_eq, "has_any_tool": has_any_tool}
 	if not has_any_tool:
 		return {"title": "暂无工具", "subtitle": "工作台制作", "equipped": false, "has_any_tool": false}
@@ -359,7 +354,8 @@ func get_hub_display_lines() -> Dictionary:
 
 
 func _draw() -> void:
-	if not is_open or tool_ring == null or pockets == null or db == null:
+	var closing_active := IsleMotionScript.is_closing(self)
+	if (not is_open and not closing_active) or tool_ring == null or pockets == null or db == null:
 		return
 	if _slot_rects.is_empty() or _layout_vp_size != size:
 		_compute_layout()
@@ -429,10 +425,7 @@ func _draw() -> void:
 				M.draw_led(self, Vector2(face.end.x - 8.0, face.position.y + 2.0), true)
 
 			var sdict := _peek_pocket_slot(pslot)
-			var dur := int(sdict.get("durability", -1))
-			var max_dur := int(db.get_item(iid).get("durability", 0))
-			var has_dur := (dur >= 0 and max_dur > 0)
-			var thumb_box := Rect2(face.position.x + 2.0, face.position.y + 1.0, face.size.x - 4.0, face.size.y - (8.0 if has_dur else 2.0))
+			var thumb_box := Rect2(face.position.x + 2.0, face.position.y + 1.0, face.size.x - 4.0, face.size.y - 2.0)
 			var slot_var := String(sdict.get("variant", ""))
 			var thumb: Texture2D = thumb_baker.get_thumb(iid, slot_var) if (thumb_baker != null and thumb_baker.has_method("get_thumb")) else null
 			if thumb != null:
@@ -442,18 +435,6 @@ func _draw() -> void:
 				var tex := M.get_duotone_icon(icon_n, 24)
 				if tex != null:
 					draw_texture(tex, Vector2(roundf(thumb_box.position.x + (thumb_box.size.x - 24.0) * 0.5), roundf(thumb_box.position.y + (thumb_box.size.y - 24.0) * 0.5)))
-
-			# Crisp pixel durability bar along bottom rim of tool keycap
-			if has_dur:
-				var frac := clampf(float(dur) / float(max_dur), 0.0, 1.0)
-				var bar_w := face.size.x - 10.0
-				var bar_r := Rect2(roundf(face.position.x + 5.0), roundf(face.end.y - 6.0), bar_w, 4.0)
-				draw_rect(bar_r, Color("#686054"), true)
-				draw_rect(bar_r.grow(-1.0), M.COL_METER_TRACK, true)
-				var fill_w := maxf(1.0, roundf((bar_w - 2.0) * frac)) if dur > 0 else 0.0
-				if fill_w > 0.0:
-					var d_col := M.COL_METER if frac > 0.45 else (M.COL_GOLD if frac > 0.2 else M.COL_DANGER)
-					draw_rect(Rect2(bar_r.position.x + 1.0, bar_r.position.y + 1.0, fill_w, 2.0), d_col, true)
 		else:
 			M.draw_slot_keytile(self, sr, false, false, is_hov, false)
 

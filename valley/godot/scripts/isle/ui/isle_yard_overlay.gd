@@ -35,7 +35,7 @@ func _process(_delta: float) -> void:
 		if toggle.display_label != label:
 			toggle.display_label = label
 			toggle.queue_redraw()
-	lines.visible = Actions.busy(k) and not k.interior_stage.is_active and not k.is_away_from_main_island()
+	lines.visible = Actions.busy(k) and not k.is_interior_active() and not k.is_away_from_main_island()
 	if not lines.visible:
 		return
 	var tm: Yard.Map = k.tile_map

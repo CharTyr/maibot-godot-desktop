@@ -243,10 +243,10 @@ func _draw() -> void:
 	# Recessed hardware LCD surround behind TextEdit
 	M.draw_lcd_screen(self, _editor_bezel, false, false)
 
-	# Center footer helper text (biome-neutral, concise)
+	# Center footer state warning (only drawn when actionable warning/error exists)
 	var mid_x0 := cancel.position.x + cancel.size.x + 10.0
 	var mid_w := apply.position.x - 10.0 - mid_x0
 	if mid_w >= 88.0:
-		var hint := "字数已超出上限，请精简后再保存" if over_lim else (_save_err_hint if not _save_err_hint.is_empty() else ("有未保存修改 · 再点一次放弃" if _discard_armed else "支持 Markdown 分段，与伙伴同步查阅"))
-		var h_col := M.COL_DANGER if (over_lim or _discard_armed or not _save_err_hint.is_empty()) else M.COL_SCREEN_DIM
-		M.draw_text(self, f, Vector2(mid_x0, M.text_baseline_y(cancel.position.y, cancel.size.y, 12)), M.fit_text_px(hint, mid_w, 12), HORIZONTAL_ALIGNMENT_CENTER, mid_w, 12, h_col)
+		var hint := "字数已超出上限，请精简后再保存" if over_lim else (_save_err_hint if not _save_err_hint.is_empty() else ("有未保存修改 · 再点一次放弃" if _discard_armed else ""))
+		if not hint.is_empty():
+			M.draw_text(self, f, Vector2(mid_x0, M.text_baseline_y(cancel.position.y, cancel.size.y, 12)), M.fit_text_px(hint, mid_w, 12), HORIZONTAL_ALIGNMENT_CENTER, mid_w, 12, M.COL_DANGER)

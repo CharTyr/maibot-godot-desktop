@@ -66,6 +66,7 @@ var _flag_tex_dirty: bool = true
 var _flag_img: Image = null
 var _flag_tex: ImageTexture = null
 var _flag_preset_cursor: int = 0
+var _tune_preset_cursor: int = -1
 var _flag_dragging: bool = false
 var _tune_dragging: bool = false
 var _tune_playing: bool = false
@@ -275,12 +276,14 @@ func _compute_layout() -> void:
 	var py := roundf((vs.y - ph) * 0.5)
 	_panel_rect = Rect2(px, py, pw, ph)
 	var pad := 10.0 if not is_large else 16.0
+	var hdr_h := 36.0 if not is_large else M.SP_48
 	var cw := 26.0 if is_tiny else (32.0 if is_large else 28.0)
 	var ch := 24.0 if not is_large else 30.0
-	_close_rect = Rect2(px + pw - pad - cw, py + (8.0 if not is_large else 10.0), cw, ch)
+	_close_rect = Rect2(px + pw - pad - cw, roundf(py + (hdr_h - ch) * 0.5), cw, ch)
 
 	_tab_rects.clear()
-	var tab_y := py + (42.0 if not is_large else 58.0)
+	var groove_clear := 6.0 if _is_compact else 8.0
+	var tab_y := py + hdr_h + 2.0 + groove_clear
 	var tab_h := 22.0 if _tier != M.TIER_DESKTOP else (28.0 if is_large else 24.0)
 	var tab_gap := 5.0 if is_tiny else (8.0 if is_large else 6.0)
 	var inner_w := pw - pad * 2.0
@@ -430,6 +433,16 @@ func _handle_hit(kind: String, val: Variant) -> void:
 				_stop_tune_audio()
 			set_process(_tune_playing and is_open)
 			queue_redraw()
+		"tune_preset_cycle":
+			var presets_c := db.town_hall_data.get("tune_presets", []) as Array if db != null else []
+			if not presets_c.is_empty():
+				_tune_preset_cursor = (_tune_preset_cursor + 1) % presets_c.size()
+				var p_arr_c: Array = (presets_c[_tune_preset_cursor] as Dictionary).get("notes", []) as Array
+				if p_arr_c.size() == 16:
+					_edit_tune.clear()
+					for n_vc in p_arr_c:
+						_edit_tune.append(clampi(int(n_vc), 0, 15))
+					queue_redraw()
 		"tune_preset":
 			var p_arr: Array = val as Array
 			if p_arr.size() == 16:
@@ -604,7 +617,8 @@ func _draw() -> void:
 	var bal_txt := "%s G" % IsleWalletScript.format_number(total_b)
 	var bal_w := maxf(104.0, M.measure_text_px(bal_txt, 12) + 46.0)
 	var bal_r := Rect2(_close_rect.position.x - bal_w - 8.0, _close_rect.position.y + 1.0, bal_w, _close_rect.size.y - 2.0)
-	M.draw_module_header(self, _panel_rect, title_s, f, size.x < 860.0, bal_r.position.x - 8.0, true, false)
+	var is_large_hdr := (_tier == M.TIER_DESKTOP and size.x >= 860.0 and size.y >= 540.0)
+	M.draw_module_header(self, _panel_rect, title_s, f, not is_large_hdr, bal_r.position.x - 8.0, true, false)
 
 	M.draw_badge_pill(self, bal_r, "bell_bag", bal_txt, Color("#FAF3DF"), M.COL_GOLD, M.COL_INK_DEEP)
 	M.draw_icon_keycap(self, _close_rect, "close", "", "normal", _kstate.is_pressed("close"), _kstate.is_hovered("close"))
@@ -687,19 +701,16 @@ func _draw_tune_tab(f: Font) -> void:
 	_hit_boxes.append({"rect": play_r, "kind": "tune_play", "val": true, "hit_key": "tune_play"})
 
 	var presets := db.town_hall_data.get("tune_presets", []) as Array if db != null else []
-	var px_p := play_r.end.x + 8.0
-	var max_p_end := _body_rect.end.x - pad - 82.0
-	for pi in range(mini(3, presets.size())):
-		var pd := presets[pi] as Dictionary
-		var p_nm := String(pd.get("name", "预设"))
-		var pw := roundf(maxf(68.0 if is_tiny else 82.0, M.measure_text_px(p_nm, 12) + 20.0))
-		if px_p + pw > max_p_end:
-			pw = maxf(54.0, max_p_end - px_p)
-		var pr := Rect2(px_p, y0, pw, top_h)
-		var pk := "tune_preset_%d" % pi
-		M.draw_icon_keycap(self, pr, "", p_nm, "normal", _kstate.is_pressed(pk), _kstate.is_hovered(pk))
-		_hit_boxes.append({"rect": pr, "kind": "tune_preset", "val": pd.get("notes", []), "hit_key": pk})
-		px_p += pw + 6.0
+	if not presets.is_empty():
+		var cur_p_lbl := "预设"
+		if _tune_preset_cursor >= 0 and _tune_preset_cursor < presets.size():
+			var p_nm := String((presets[_tune_preset_cursor] as Dictionary).get("name", "预设"))
+			cur_p_lbl = p_nm if is_tiny else ("预设·%s" % p_nm)
+		var max_pw := maxf(76.0, _body_rect.end.x - pad - 112.0 - (play_r.end.x + 8.0))
+		var pw := clampf(roundf(M.measure_text_px(cur_p_lbl, 12) + 34.0), 76.0 if is_tiny else 88.0, minf(148.0, max_pw))
+		var pr := Rect2(play_r.end.x + 8.0, y0, pw, top_h)
+		M.draw_icon_keycap(self, pr, "cycle", cur_p_lbl, "normal", _kstate.is_pressed("tune_preset_cycle"), _kstate.is_hovered("tune_preset_cycle"))
+		_hit_boxes.append({"rect": pr, "kind": "tune_preset_cycle", "val": true, "hit_key": "tune_preset_cycle"})
 
 	var nv_cur := _edit_tune[_sel_tune_col] if _sel_tune_col < _edit_tune.size() else 7
 	var note_lbl := IsleTownHallScript.NOTE_LABELS[clampi(nv_cur, 0, 15)]
@@ -813,9 +824,6 @@ func _draw_flag_tab(f: Font) -> void:
 	if _flag_tex != null:
 		var flag_d_sz := floorf(minf(prev_r.size.x - 20.0, prev_r.size.y - 12.0))
 		draw_texture_rect(_flag_tex, Rect2(prev_r.position.x + 13.0, prev_r.position.y + 6.0, flag_d_sz, flag_d_sz), false)
-	var hint_x := prev_r.end.x + 8.0
-	if _body_rect.end.x - hint_x >= 72.0:
-		M.draw_text(self, f, Vector2(hint_x, M.text_baseline_y(prev_r.position.y, prev_r.size.y, 12)), "右键吸色", HORIZONTAL_ALIGNMENT_LEFT, _body_rect.end.x - hint_x - 8.0, 12, M.COL_SCREEN_DIM)
 
 	if tip_index >= 0:
 		M.draw_key_hint(self, Rect2(rx + float(tip_index) * (tw + tg), ty, tw, th), tools[tip_index][2])

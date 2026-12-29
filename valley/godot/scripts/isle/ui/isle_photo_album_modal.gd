@@ -860,7 +860,7 @@ func _compute_layout() -> void:
 
 	var is_c := (_ui_tier == M.TIER_TINY)
 	var pad := 8.0 if is_c else (10.0 if not is_large else 16.0)
-	var hdr_h := 34.0 if not is_large else 48.0
+	var hdr_h := 36.0 if not is_large else 48.0
 	var hdr_mid_y := roundf(py + hdr_h * 0.5)
 	var close_w := 28.0 if not is_large else 32.0
 	var close_h := 24.0 if not is_large else 30.0
@@ -871,7 +871,8 @@ func _compute_layout() -> void:
 	var cnt_h := 22.0 if not is_large else 26.0
 	_count_pill_rect = Rect2(roundf(_close_rect.position.x - cnt_w - 8.0), roundf(hdr_mid_y - cnt_h * 0.5), cnt_w, cnt_h)
 
-	var cork_y := roundf(py + hdr_h + (6.0 if not is_large else 10.0))
+	var groove_clear := 6.0 if _ui_tier != M.TIER_DESKTOP else 8.0
+	var cork_y := roundf(py + hdr_h + 2.0 + groove_clear)
 	var cork_h := roundf(py + ph - pad - cork_y)
 	_cork_rect = Rect2(roundf(px + pad), cork_y, roundf(pw - pad * 2.0), cork_h)
 
@@ -1306,7 +1307,7 @@ func _draw() -> void:
 		var eh := 92.0 if is_c else 112.0
 		var er := Rect2(roundf(_cork_rect.position.x + (_cork_rect.size.x - ew) * 0.5), roundf(_cork_rect.position.y + (_cork_rect.size.y - eh) * 0.5), ew, eh)
 		M.draw_cozy_card(self, er, Color("#FAF5E8", 0.92), Color("#A4845E"), Color("#9C7850", 0.35), 4.0)
-		var fsz_e := 12 if is_c else 15
+		var fsz_e := 12
 		var blk_h := 24.0 + (10.0 if is_c else 12.0) + 18.0
 		var ic_y := roundf(er.position.y + (eh - blk_h) * 0.5)
 		var ic_c := M.get_duotone_icon("camera", 24, false)

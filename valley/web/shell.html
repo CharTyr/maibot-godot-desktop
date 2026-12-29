@@ -2,8 +2,10 @@
 <html lang="zh-CN">
 <head>
 	<meta charset="utf-8">
-	<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+	<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content">
+	<meta name="color-scheme" content="light">
 	<meta name="theme-color" content="#EDE4D3">
+	<meta name="mobile-web-app-capable" content="yes">
 	<meta name="apple-mobile-web-app-capable" content="yes">
 	<title>麦麦谷 · MaiValley</title>
 	<style>
@@ -94,11 +96,17 @@
 			-webkit-tap-highlight-color: transparent;
 		}
 
+		html {
+			-webkit-text-size-adjust: 100%;
+			text-size-adjust: 100%;
+		}
+
 		html, body {
 			margin: 0;
 			padding: 0;
 			width: 100%;
 			height: 100%;
+			height: 100dvh;
 			overflow: hidden;
 			background-color: var(--mv-linen);
 			color: var(--mv-ink-deep);
@@ -109,9 +117,6 @@
 			text-rendering: optimizeSpeed;
 			letter-spacing: 1px;
 			overscroll-behavior: none;
-			touch-action: none;
-			user-select: none;
-			-webkit-user-select: none;
 		}
 
 		#canvas {
@@ -123,7 +128,18 @@
 			border: 0;
 			background-color: var(--mv-linen);
 			touch-action: none;
+			user-select: none;
+			-webkit-user-select: none;
+			-webkit-touch-callout: none;
 			image-rendering: pixelated;
+		}
+
+		.mv-header,
+		.mv-lcd-main,
+		.mv-drop-banner {
+			user-select: none;
+			-webkit-user-select: none;
+			-webkit-touch-callout: none;
 		}
 
 		#canvas:focus {
@@ -139,17 +155,17 @@
 			align-items: center;
 			justify-content: center;
 			padding:
-				max(16px, env(safe-area-inset-top))
-				max(16px, env(safe-area-inset-right))
-				max(16px, env(safe-area-inset-bottom))
-				max(16px, env(safe-area-inset-left));
+				max(16px, env(safe-area-inset-top, 0px))
+				max(16px, env(safe-area-inset-right, 0px))
+				max(16px, env(safe-area-inset-bottom, 0px))
+				max(16px, env(safe-area-inset-left, 0px));
 			background-color: var(--mv-linen);
 			background-image:
 				radial-gradient(rgba(94, 84, 72, 0.055) 1px, transparent 0),
 				radial-gradient(rgba(255, 253, 247, 0.35) 1px, transparent 0);
 			background-size: 20px 20px;
 			background-position: 0 0, 10px 10px;
-			transition: opacity 200ms var(--mv-ease-out), visibility 200ms var(--mv-ease-out);
+			transition: opacity 180ms var(--mv-ease-out), visibility 0s linear;
 		}
 
 		#mv-loader.is-error {
@@ -160,6 +176,7 @@
 			opacity: 0;
 			visibility: hidden;
 			pointer-events: none;
+			transition: opacity 180ms var(--mv-ease-out), visibility 0s linear 180ms;
 		}
 
 		/* Grounded 2-step warm pixel contact shadow + extruded lower lip (ZERO blurry CSS shadow) */
@@ -272,8 +289,6 @@
 			color: var(--mv-ink-deep);
 			text-shadow: 0 2px 0 rgba(246, 241, 227, 0.85);
 			white-space: nowrap;
-			overflow: hidden;
-			text-overflow: ellipsis;
 		}
 
 		.mv-hw-cluster {
@@ -371,9 +386,10 @@
 
 		.mv-status-row {
 			display: flex;
+			flex-wrap: wrap;
 			align-items: baseline;
 			justify-content: space-between;
-			gap: 8px;
+			gap: 4px 8px;
 			margin-bottom: 10px;
 		}
 
@@ -381,9 +397,7 @@
 			font-size: 24px;
 			line-height: 24px;
 			color: var(--mv-screen-ink);
-			white-space: nowrap;
-			overflow: hidden;
-			text-overflow: ellipsis;
+			overflow-wrap: break-word;
 		}
 
 		#mv-status-bytes {
@@ -474,7 +488,7 @@
 			to { translate: 100cqi; }
 		}
 
-		/* Error Notice Inset Box */
+		/* Error Notice Inset Box (content text kept selectable for easy diagnostic copy) */
 		#mv-notice {
 			display: none;
 			margin-top: 14px;
@@ -485,8 +499,13 @@
 			color: var(--mv-danger-ink);
 			font-size: 12px;
 			line-height: 18px;
+			overflow-wrap: break-word;
 			word-break: break-word;
 			white-space: pre-line;
+			user-select: text;
+			-webkit-user-select: text;
+			touch-action: pan-y;
+			cursor: text;
 		}
 
 		#mv-notice.is-visible {
@@ -527,6 +546,7 @@
 			position: relative;
 			display: block;
 			width: 100%;
+			min-height: 40px;
 			height: 40px;
 			padding: 0 16px;
 			border: 0;
@@ -538,6 +558,11 @@
 			line-height: 36px;
 			letter-spacing: 1px;
 			color: var(--mv-coral-ink);
+			touch-action: manipulation;
+			user-select: none;
+			-webkit-user-select: none;
+			-webkit-touch-callout: none;
+			transition: transform 110ms var(--mv-ease-out);
 		}
 
 		#mv-retry-btn::before {
@@ -547,6 +572,7 @@
 			background: var(--mv-coral);
 			clip-path: var(--mv-step-sm);
 			box-shadow: inset 0 2px 0 var(--mv-coral-hi);
+			transition: background-color 120ms ease, box-shadow 110ms var(--mv-ease-out);
 			z-index: 0;
 		}
 
@@ -579,20 +605,35 @@
 			position: fixed;
 			inset: 0;
 			z-index: 20;
-			display: none;
+			display: flex;
 			align-items: center;
 			justify-content: center;
-			padding: 16px;
+			padding:
+				max(16px, env(safe-area-inset-top, 0px))
+				max(16px, env(safe-area-inset-right, 0px))
+				max(16px, env(safe-area-inset-bottom, 0px))
+				max(16px, env(safe-area-inset-left, 0px));
 			background: var(--mv-backdrop);
 			pointer-events: none;
+			opacity: 0;
+			visibility: hidden;
+			transition: opacity 120ms var(--mv-ease-out), visibility 0s linear 120ms;
 		}
 
 		.mv-drop-banner.is-active {
-			display: flex;
+			opacity: 1;
+			visibility: visible;
+			transition: opacity 130ms var(--mv-ease-out), visibility 0s linear;
 		}
 
 		.mv-drop-card {
 			width: min(440px, 100%);
+			transform: translateY(6px);
+			transition: transform 130ms var(--mv-ease-out);
+		}
+
+		.mv-drop-banner.is-active .mv-drop-card {
+			transform: translateY(0);
 		}
 
 		.mv-drop-row {
@@ -646,15 +687,82 @@
 				height: 36px;
 			}
 			#mv-retry-btn {
+				min-height: 34px;
 				height: 34px;
 				font-size: 12px;
 				line-height: 30px;
+			}
+			.mv-drop-copy strong {
+				font-size: 12px;
+				line-height: 18px;
+			}
+		}
+
+		/* Narrow Portrait Phones (320px..374px): 12px integer pixel title step-down so headings never clip */
+		@media (max-width: 374px) {
+			.mv-overlay-stage,
+			.mv-drop-banner {
+				padding:
+					max(10px, env(safe-area-inset-top, 0px))
+					max(10px, env(safe-area-inset-right, 0px))
+					max(10px, env(safe-area-inset-bottom, 0px))
+					max(10px, env(safe-area-inset-left, 0px));
+			}
+			.mv-chassis {
+				padding: 12px;
+			}
+			.mv-screen {
+				padding: 10px 12px;
+			}
+			.mv-header {
+				min-height: 20px;
+			}
+			.mv-brand {
+				gap: 8px;
+			}
+			.mv-rainbow {
+				width: 20px;
+				height: 16px;
+			}
+			.mv-title {
+				font-size: 12px;
+				line-height: 16px;
+			}
+			.mv-lcd-main {
+				gap: 10px;
+			}
+			.mv-emblem-icon {
+				width: 24px;
+				height: 24px;
+			}
+		}
+
+		/* Coarse Touch Targets (WCAG 2.5.5 >= 44x44 CSS px for recovery CTA) */
+		@media (pointer: coarse) {
+			#mv-retry-btn {
+				min-height: 44px;
+				height: 44px;
+				line-height: 40px;
 			}
 		}
 
 		@media (prefers-reduced-motion: reduce) {
 			.mv-overlay-stage {
-				transition: opacity 160ms linear, visibility 160ms linear;
+				transition: opacity 140ms ease-out, visibility 0s linear;
+			}
+			#mv-loader.is-hidden {
+				transition: opacity 140ms ease-out, visibility 0s linear 140ms;
+			}
+			.mv-drop-banner {
+				transition: opacity 110ms ease-out, visibility 0s linear 110ms;
+			}
+			.mv-drop-banner.is-active {
+				transition: opacity 120ms ease-out, visibility 0s linear;
+			}
+			.mv-drop-card,
+			.mv-drop-banner.is-active .mv-drop-card {
+				transform: none;
+				transition: none;
 			}
 			progress.mv-progress {
 				--progress-bar-indeterminate-animation-duration: 9s;
@@ -663,6 +771,10 @@
 				transition: none;
 			}
 			progress.mv-progress::-moz-progress-bar {
+				transition: none;
+			}
+			#mv-retry-btn,
+			#mv-retry-btn::before {
 				transition: none;
 			}
 			#mv-retry-btn:active {
@@ -775,7 +887,7 @@
 									src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAwAAAAMCAYAAABWdVznAAAAQUlEQVR42mNgAALTpKr/+DADMiCkGEMTTODTkSgMjFUTMRpgbMpsINofMM7/v99xYpwasJmKVwNFNhDUQFLkkQIAl7cm+IchA3wAAAAASUVORK5CYII="
 								>
 								<div class="mv-drop-copy">
-									<strong>松开鼠标导入存档</strong>
+									<strong>松开导入家园存档</strong>
 									支持 .mvsave.json 家园存档包
 								</div>
 							</div>

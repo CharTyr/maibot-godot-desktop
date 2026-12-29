@@ -3,6 +3,7 @@ extends SceneTree
 
 const MainScript = preload("res://scripts/main_valley_v3.gd")
 const M = preload("res://scripts/isle/ui/isle_millennium_theme.gd")
+const IconAtlas = preload("res://scripts/isle/ui/isle_pixel_icon_atlas.gd")
 const MakerScript = preload("res://scripts/valley_character_maker.gd")
 
 var _passed: int = 0
@@ -121,6 +122,61 @@ func _run() -> void:
 	for icon in ["paint_brush", "paint_line", "paint_fill", "paint_pick", "paint_mirror", "paint_eraser", "wear_back", "hair_bow"]:
 		var rows: Array = M.EXTRA_PIXEL_ICONS_12[icon]
 		_check(rows.size() == 12 and rows.all(func(row): return row.length() == 12) and M.get_duotone_icon(icon, 12) != null, "Pixel icon fits 12x12 " + icon)
+	for new_icon in ["compass", "piece", "focus_timer", "app_window", "nook_stop", "key_token", "terminal"]:
+		_check(
+			(IconAtlas.ICONS_12.has(new_icon) or M.EXTRA_PIXEL_ICONS_12.has(new_icon))
+			and IconAtlas.has_icon_20(new_icon)
+			and M.get_duotone_icon(new_icon, 12) != null
+			and M.get_duotone_icon(new_icon, 24) != null,
+			"Wave-2a dedicated pixel icon 12x12 + 20x20 + duotone " + new_icon
+		)
+	var bad_i20: Array[String] = []
+	for id20 in IconAtlas.ICONS_20.keys():
+		var rows20: Array = IconAtlas.ICONS_20[id20]
+		if rows20.size() != 20 or IconAtlas.render_native_24(String(id20)) == null:
+			bad_i20.append(String(id20))
+		else:
+			for r20 in rows20:
+				var sr20 := String(r20)
+				if sr20.length() != 20:
+					bad_i20.append(String(id20))
+					break
+				var bad_ch20 := false
+				for ci20 in range(sr20.length()):
+					var ch20 := sr20.substr(ci20, 1)
+					if ch20 != "." and not IconAtlas.PALETTE.has(ch20):
+						bad_ch20 = true
+						break
+				if bad_ch20:
+					bad_i20.append(String(id20))
+					break
+	_check(bad_i20.is_empty(), "All ICONS_20 sprites are valid 20x20 palette grids", str(bad_i20))
+	var bad_i12: Array[String] = []
+	for id12 in IconAtlas.ICONS_12.keys():
+		var rows12: Array = IconAtlas.ICONS_12[id12]
+		var has_p := false
+		var has_s := false
+		var ok12 := rows12.size() == 12 and M.get_duotone_icon(String(id12), 12) != null
+		for r12 in rows12:
+			var sr := String(r12)
+			if sr.length() != 12:
+				ok12 = false
+			for ci12 in range(sr.length()):
+				var ch12 := sr.substr(ci12, 1)
+				if ch12 == "#":
+					has_p = true
+				elif ch12 == "+":
+					has_s = true
+				elif ch12 != ".":
+					ok12 = false
+		if not ok12 or not has_p or not has_s:
+			bad_i12.append(String(id12))
+	_check(bad_i12.is_empty(), "All ICONS_12 sprites are valid 12x12 true two-tone (# and +) grids", str(bad_i12))
+	var missing_24_native: Array[String] = []
+	for e_icon in ["package", "chat", "fish", "status_heart", "gift", "mail", "envelope_open", "tent", "hammer", "home", "tool_ring", "pin", "overhead_view", "roof_cutaway", "logout", "folder", "shirt"]:
+		if not IconAtlas.has_icon_20(e_icon):
+			missing_24_native.append(e_icon)
+	_check(missing_24_native.is_empty(), "All 24px empty-state & HUD icons resolve via native 20x20 sprites (zero 2x2 fat mixels)", str(missing_24_native))
 	# 1. Core fit_text_px invariant: fitted string NEVER exceeds max_px (catches spacing_glyph +1px bug)
 	var samples := [
 		"hat_straw_ribbon",
@@ -337,6 +393,134 @@ func _run() -> void:
 		var lm_bounds_ok: bool = lm != null and lm.get_visible_tab_ids() == ["sell"] and Rect2(Vector2.ZERO, luisz).encloses(lm._panel_rect) and lm._panel_rect.encloses(lm._tab_rects[0]) and lm._panel_rect.encloses(lm._cta_rect)
 		ui.close_all_modals(true)
 		_check(lm_hits.is_empty() and lm_bounds_ok, "%s CabinLedgerModal visitor single-tab zero truncation & clean bounds" % lpname, str(lm_hits.slice(0, 3)))
+
+	# Module header engraved groove breathing space (>=5px compact / >=8px desktop below 2px groove)
+	for gprof in [
+		{"name": "1320x828", "win": Vector2i(1320, 828), "ui": Vector2(660, 414)},
+		{"name": "540x360", "win": Vector2i(540, 360), "ui": Vector2(540, 360)},
+	]:
+		var gpname := String(gprof["name"])
+		var gwin := gprof["win"] as Vector2i
+		var guisz := gprof["ui"] as Vector2
+		await _set_res(ui, gwin, guisz)
+
+		var req_gap := 8.0 if M.ui_tier(guisz) == M.TIER_DESKTOP else 5.0
+
+		var sm = ui.save_manager_modal
+		sm.size = guisz
+		sm.setup(k.save_store)
+		sm.open_ingame(k.session.slot_name, false, false, Callable(), k.session.volatile_mode)
+		sm._compute_layout()
+		var sm_hdr_h := 48.0 if (M.ui_tier(guisz) == M.TIER_DESKTOP and guisz.x >= 760.0 and guisz.y >= 460.0) else 36.0
+		var sm_groove_end: float = (sm._panel_rect as Rect2).position.y + sm_hdr_h + 2.0
+		var sm_gap: float = (sm._lcd_rect as Rect2).position.y - sm_groove_end
+		sm.close_modal()
+		_check(sm_gap >= req_gap - 0.01, "%s SaveManager header groove clearance >= %.0fpx" % [gpname, req_gap], "gap=%.1f" % sm_gap)
+
+		var hm = ui.home_modal
+		hm.size = guisz
+		hm.open_modal("storage")
+		hm._compute_layout()
+		var hm_hdr_h := 48.0 if (M.ui_tier(guisz) == M.TIER_DESKTOP and guisz.x >= 860.0 and guisz.y >= 530.0) else 36.0
+		var hm_groove_end: float = (hm._panel_rect as Rect2).position.y + hm_hdr_h + 2.0
+		var hm_gap: float = (hm._tab_rects[0] as Rect2).position.y - hm_groove_end
+		hm.close_modal()
+		_check(hm_gap >= req_gap - 0.01, "%s HomeModal header groove clearance >= %.0fpx" % [gpname, req_gap], "gap=%.1f" % hm_gap)
+
+		var pam = ui.photo_album_modal
+		pam.size = guisz
+		pam._compute_layout()
+		var pam_hdr_h := 48.0 if (String(pam._tier) == "desktop" and guisz.x >= 860.0 and guisz.y >= 530.0) else 36.0
+		var pam_groove_end: float = (pam._panel_rect as Rect2).position.y + pam_hdr_h + 2.0
+		var pam_gap: float = (pam._cork_rect as Rect2).position.y - pam_groove_end
+		_check(pam_gap >= req_gap - 0.01, "%s PhotoAlbumModal header groove clearance >= %.0fpx" % [gpname, req_gap], "gap=%.1f" % pam_gap)
+
+		var apm = ui.airport_modal
+		apm.size = guisz
+		apm.open_modal()
+		apm._compute_layout()
+		var apm_hdr_h := 48.0 if (M.ui_tier(guisz) == M.TIER_DESKTOP and guisz.x >= 860.0 and guisz.y >= 520.0) else 36.0
+		var apm_groove_end: float = (apm._panel_rect as Rect2).position.y + apm_hdr_h + 2.0
+		var apm_gap: float = (apm._lcd_rect as Rect2).position.y - apm_groove_end
+		apm.close_modal()
+		_check(apm_gap >= req_gap - 0.01, "%s AirportModal header groove clearance >= %.0fpx" % [gpname, req_gap], "gap=%.1f" % apm_gap)
+
+		var gpm = ui.gift_picker_modal
+		gpm.size = guisz
+		gpm._compute_layout()
+		var gpm_hdr_h := 48.0 if (M.ui_tier(guisz) == M.TIER_DESKTOP and guisz.x >= 760.0 and guisz.y >= 460.0) else 36.0
+		var gpm_groove_end: float = (gpm._panel_rect as Rect2).position.y + gpm_hdr_h + 2.0
+		var gpm_gap: float = (gpm._lcd_rect as Rect2).position.y - gpm_groove_end
+		_check(gpm_gap >= req_gap - 0.01, "%s GiftPickerModal header groove clearance >= %.0fpx" % [gpname, req_gap], "gap=%.1f" % gpm_gap)
+
+	# Break-UI worst-case currency (999,999 G + 99,999 印记) & 12-char CJK resident/island names
+	var orig_pbells := int(k.wallet.pocket_bells)
+	var orig_wmiles := int(k.wallet.miles)
+	var orig_pname := String(k.onboarding.player_name)
+	var orig_iname := String(k.onboarding.island_name)
+	var orig_tm_iname := String(k.tile_map.island_name) if k.tile_map != null else ""
+	k.wallet.pocket_bells = 999999
+	k.wallet.miles = 99999
+	var np = ui.nook_phone
+	_check(np != null and np.APPS.size() == 16 and String(np.APPS[14]["icon"]) == "focus_timer", "NookPhone keeps 16 apps with dedicated focus_timer icon")
+	for bprof in [
+		{"name": "1320x828", "win": Vector2i(1320, 828), "ui": Vector2(660, 414)},
+		{"name": "540x360", "win": Vector2i(540, 360), "ui": Vector2(540, 360)},
+		{"name": "440x276", "win": Vector2i(440, 276), "ui": Vector2(440, 276)},
+	]:
+		var bpname := String(bprof["name"])
+		var bwin := bprof["win"] as Vector2i
+		var buisz := bprof["ui"] as Vector2
+		await _set_res(ui, bwin, buisz)
+
+		k.onboarding.island_name = "风铃麦浪群岛"
+		if k.tile_map != null:
+			k.tile_map.island_name = "风铃麦浪群岛"
+		np.open_phone()
+		var np_hits: Array[Dictionary] = []
+		np.set("_page", 0)
+		np.set("_focus_idx", 1)
+		np_hits.append_array(await _audit_screen(bpname + "/NookPhone_p0_worst", np, buisz))
+		np.set("_page", 1)
+		np.set("_focus_idx", 14)
+		np_hits.append_array(await _audit_screen(bpname + "/NookPhone_p1_worst", np, buisz))
+		np.close_phone()
+		_check(np_hits.is_empty(), "%s NookPhone worst-case 999,999G + 99,999印记 zero truncation" % bpname, str(np_hits.slice(0, 3)))
+
+	k.onboarding.player_name = "麦谷远航晨风星野花影青禾"
+	k.onboarding.island_name = "风铃琥珀麦浪星光海湾群岛"
+	if k.tile_map != null:
+		k.tile_map.island_name = "风铃琥珀麦浪星光海湾群岛"
+	ui.open_passport()
+	var ppm = ui.passport_modal
+	for bprof2 in [
+		{"name": "1320x828", "win": Vector2i(1320, 828), "ui": Vector2(660, 414)},
+		{"name": "540x360", "win": Vector2i(540, 360), "ui": Vector2(540, 360)},
+		{"name": "440x276", "win": Vector2i(440, 276), "ui": Vector2(440, 276)},
+	]:
+		var bpname2 := String(bprof2["name"])
+		var bwin2 := bprof2["win"] as Vector2i
+		var buisz2 := bprof2["ui"] as Vector2
+		await _set_res(ui, bwin2, buisz2)
+		var ppm_hits := await _audit_screen(bpname2 + "/Passport_worst", ppm, buisz2)
+		var ppm_bad: Array[Dictionary] = []
+		for ph in ppm_hits:
+			if ":clip" in String(ph.get("tag", "")) or "999,999" in String(ph.get("orig", "")):
+				ppm_bad.append(ph)
+		var ppm_la: Dictionary = ppm.get_layout_audit() if (ppm != null and ppm.has_method("get_layout_audit")) else {"overflow": 1, "internal_overlaps": 1}
+		_check(
+			ppm_bad.is_empty() and int(ppm_la.get("overflow", 1)) == 0 and int(ppm_la.get("internal_overlaps", 1)) == 0,
+			"%s PassportModal worst-case 12-char CJK + currency zero clip/currency-truncation & layout audit" % bpname2,
+			"bad=%s la=%s" % [str(ppm_bad), str(ppm_la)]
+		)
+	ui.close_all_modals(true)
+
+	k.wallet.pocket_bells = orig_pbells
+	k.wallet.miles = orig_wmiles
+	k.onboarding.player_name = orig_pname
+	k.onboarding.island_name = orig_iname
+	if k.tile_map != null:
+		k.tile_map.island_name = orig_tm_iname
 
 	print("[SUMMARY] isle_ui_text_truncation_check passed=%d failed=%d" % [_passed, _failed])
 	quit(0 if _failed == 0 else 1)

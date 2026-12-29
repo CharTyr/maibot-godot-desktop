@@ -264,7 +264,7 @@ func _needs_active_process() -> bool:
 		return true
 	if _odo_pop_t > 0.0 or _bump_t > 0.0 or not _fx_stars.is_empty():
 		return true
-	if active_tab == "stamps" and _cached_claimable_stamps > 0:
+	if active_tab == "stamps" and _cached_claimable_stamps > 0 and not IsleMotionScript.is_reduced_motion():
 		return true
 	if active_tab == "today" and nook_miles != null and nook_miles.focus_active:
 		return true
@@ -342,11 +342,14 @@ func _process(delta: float) -> void:
 			idx -= 1
 		dirty = true
 
-	if active_tab == "stamps" and _cached_claimable_stamps > 0:
+	if active_tab == "stamps" and _cached_claimable_stamps > 0 and not IsleMotionScript.is_reduced_motion():
 		var bob_y := roundf(sin(float(Time.get_ticks_msec()) * 0.006) * 1.5)
 		if bob_y != _last_bob_y:
 			_last_bob_y = bob_y
 			dirty = true
+	elif _last_bob_y != 0.0:
+		_last_bob_y = 0.0
+		dirty = true
 
 	if active_tab == "today" and nook_miles != null and nook_miles.focus_active:
 		var cur_rem := nook_miles.get_focus_remaining_sec()
@@ -576,7 +579,7 @@ func _compute_layout() -> void:
 		_tab_rects.append(tr)
 		tab_x += tr.size.x + M.SP_4
 
-	var body_y := roundf(py + top_h + M.SP_8)
+	var body_y := roundf(py + top_h + (7.0 if tight_head else 10.0))
 	_spread_rect = Rect2(roundf(px + pad), body_y, roundf(pw - pad * 2.0), roundf(py + ph - pad - body_y))
 
 	if _split_two_pages:
@@ -836,7 +839,7 @@ func _draw() -> void:
 	var tight_head := (_is_compact or _is_short_vp)
 	var use_narrow_head := (_is_compact or _panel_rect.size.x < 560.0)
 	var pad := M.SP_8 if tight_head else M.SP_12
-	var top_h := 34.0 if tight_head else 38.0
+	var top_h := 36.0 if tight_head else 40.0
 	var hx := roundf(_panel_rect.position.x + pad)
 	var hy_mid := roundf(_panel_rect.position.y + top_h * 0.5)
 	var eh := 10.0 if tight_head else 11.0
@@ -1178,7 +1181,7 @@ func _draw_stamp_rally_clipped(f: Font, w: float, h: float) -> void:
 	var content_h := float(rows) * ch + float(maxi(0, rows - 1)) * gap + 4.0
 	_max_scroll = maxf(0.0, content_h - h)
 	_scroll_y = clampf(_scroll_y, 0.0, _max_scroll)
-	var bob_y := roundf(sin(float(Time.get_ticks_msec()) * 0.006) * 1.5) if _cached_claimable_stamps > 0 else 0.0
+	var bob_y := roundf(sin(float(Time.get_ticks_msec()) * 0.006) * 1.5) if (_cached_claimable_stamps > 0 and not IsleMotionScript.is_reduced_motion()) else 0.0
 	_last_bob_y = bob_y
 
 	for idx in range(stamps.size()):

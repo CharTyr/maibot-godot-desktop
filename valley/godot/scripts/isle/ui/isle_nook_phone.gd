@@ -48,7 +48,7 @@ const APPS := [
 	{"id": "saves", "short": "存档", "title": "家园存档", "desc": "保存、切换或备份家园", "icon": "save_card", "bg": "#E2F1F5"},
 	{"id": "settings", "short": "设置", "title": "系统设置", "desc": "调整音量、画质和伙伴接入", "icon": "gear", "bg": "#EAE6DE"},
 	{"id": "rescue", "short": "救援", "title": "紧急返家", "desc": "安全返回家门前", "icon": "lifebuoy", "bg": "#E2EFF8"},
-	{"id": "focus", "short": "专注", "title": "番茄专注", "desc": "完成专注计时，获得印记", "icon": "clock", "bg": "#E7F4EC"},
+	{"id": "focus", "short": "专注", "title": "番茄专注", "desc": "完成专注计时，获得印记", "icon": "focus_timer", "bg": "#E7F4EC"},
 	{"id": "desktop_pet", "short": "桌宠", "title": "桌面陪伴", "desc": "让主角到桌面陪伴你", "icon": "desktop_pet", "bg": "#E1F2EE"},
 ]
 
@@ -609,7 +609,7 @@ func _unhandled_input(event: InputEvent) -> void:
 
 
 func _draw() -> void:
-	if not is_open:
+	if not is_open and not IsleMotionScript.is_closing(self):
 		return
 	if _app_rects.is_empty() or _layout_vp_size != size:
 		_compute_layout()
@@ -707,7 +707,11 @@ func _draw() -> void:
 	draw_rect(Rect2(hinge_r.position.x + 29.0, hinge_r.position.y + 2.0, 1.0, hinge_r.size.y - 4.0), Color("#F6F1E3", 0.72), true)
 	draw_rect(Rect2(hinge_r.end.x - 30.0, hinge_r.position.y + 2.0, 1.0, hinge_r.size.y - 4.0), M.COL_LINE, true)
 	draw_rect(Rect2(hinge_r.end.x - 29.0, hinge_r.position.y + 2.0, 1.0, hinge_r.size.y - 4.0), Color("#F6F1E3", 0.72), true)
-	draw_rect(Rect2(roundf(hinge_r.position.x + hinge_r.size.x * 0.5 - 2.0), roundf(hinge_r.position.y + hinge_r.size.y * 0.5 - 1.0), 4.0, 2.0), M.COL_LINE, true)
+	var seam_x := roundf(hinge_r.position.x + (hinge_r.size.x - 18.0) * 0.5)
+	var seam_y := roundf(hinge_r.position.y + hinge_r.size.y * 0.5 - 1.0)
+	draw_rect(Rect2(seam_x, seam_y, 18.0, 1.0), M.COL_LINE, true)
+	draw_rect(Rect2(seam_x, seam_y + 1.0, 18.0, 1.0), Color("#F6F1E3", 0.78), true)
+	draw_rect(Rect2(seam_x + 2.0, seam_y + 2.0, 14.0, 1.0), Color("#B8AE98", 0.65), true)
 	var led_pos := Vector2(hinge_r.end.x - 20.0, roundf(hinge_r.position.y + (hinge_r.size.y - 6.0) * 0.5))
 	if not rm and t > 0.14 and t < 0.48:
 		var halo_u := sin(clampf((t - 0.14) / 0.34, 0.0, 1.0) * PI)
@@ -911,20 +915,25 @@ func _draw_top_screen_content(f: Font) -> void:
 	var coin_ic := M.get_duotone_icon("coin", 12, false)
 	var mile_ic := M.get_duotone_icon("nook_stamp", 12, false)
 
-	# Unified Lush 1:1 Dual-Column Nintendo DS Upper Display at ALL resolutions!
-	var show_sz := clampf(floorf(minf(body.size.y - 4.0, body.size.x * 0.38)), 68.0, 128.0)
-	var preview_box := Rect2(roundf(body.position.x), roundf(body.position.y + (body.size.y - show_sz) * 0.5), show_sz, show_sz)
-	var tx := roundf(preview_box.end.x + (11.0 if _is_compact else 14.0))
+	# Unified 1:1 Upper Display with full-width bottom wallet strip (zero 7-digit Bell / 6-digit Miles truncation)
+	# and integer <=2x (48x48 uipx) emblem inside a sculpted 60x60 hardware medallion bezel!
+	var wal_h := 20.0 if body.size.y < 96.0 else 22.0
+	var wal_gap := 4.0 if _is_compact else 6.0
+	var wal_y := roundf(body.end.y - wal_h)
+	var top_pane_h := maxf(48.0, wal_y - wal_gap - body.position.y)
+	var show_sz := clampf(floorf(minf(top_pane_h, body.size.x * 0.34)), 52.0, 92.0)
+	var preview_box := Rect2(roundf(body.position.x), roundf(body.position.y + (top_pane_h - show_sz) * 0.5), show_sz, show_sz)
+	var tx := roundf(preview_box.end.x + (10.0 if _is_compact else 14.0))
 	var max_rw := maxf(48.0, body.end.x - tx - 2.0)
 
 	if aid == "map" and _ensure_mini_map_tex() != null:
-		M._draw_round_box(self, preview_box, Color("#607E8E"), Color("#686054"), 1, 7)
+		M._draw_round_box(self, preview_box, Color("#607E8E"), Color("#686054"), 1, 9)
 		var map_pad := 3.0
 		var map_h := minf(preview_box.size.y - map_pad * 2.0, (preview_box.size.x - map_pad * 2.0) * 96.0 / 112.0)
 		var map_w := roundf(map_h * 112.0 / 96.0)
 		draw_texture_rect(_mini_map_tex, Rect2(roundf(preview_box.position.x + (show_sz - map_w) * 0.5), roundf(preview_box.position.y + (show_sz - map_h) * 0.5), map_w, map_h), false)
 	elif aid == "passport":
-		M.draw_cozy_card(self, preview_box, Color("#FAF6EA"), Color("#CFC4AE"), Color(0, 0, 0, 0), 3.0)
+		M.draw_cozy_card(self, preview_box, Color("#FAF6EA"), Color("#CFC4AE"), Color(0, 0, 0, 0), 3.5)
 		var face_tex: Texture2D = live_portrait_tex
 		if face_tex == null:
 			var preset := onboarding.player_preset if onboarding != null else "clover"
@@ -941,50 +950,56 @@ func _draw_top_screen_content(f: Font) -> void:
 			draw_texture_rect(face_tex, Rect2(roundf(preview_box.position.x + (show_sz - dw_p) * 0.5), roundf(preview_box.position.y + (show_sz - dh_p) * 0.5), dw_p, dh_p), false)
 	else:
 		var card_bg := Color.html(String(ad.get("bg", "#F3EEE1"))) if unlocked else Color("#E8E2D4")
-		M.draw_cozy_card(self, preview_box, card_bg, card_bg.darkened(0.24), Color(0, 0, 0, 0), 3.0)
-		# Keep the artwork on an integer pixel grid, without repeating the app
-		# name under the preview and again in the title and launcher.
+		M.draw_cozy_card(self, preview_box, card_bg, card_bg.darkened(0.24), Color(0, 0, 0, 0), 3.5)
+		var lg_p := M.get_lcd_grid_texture()
+		if lg_p != null and show_sz >= 56.0:
+			draw_texture_rect(lg_p, preview_box.grow(-3.0), true, Color(1.0, 1.0, 1.0, 0.30))
+		var med_sz := minf(60.0, maxf(48.0, floorf((show_sz - 6.0) * 0.5) * 2.0))
+		var med_r := Rect2((preview_box.get_center() - Vector2.ONE * med_sz * 0.5).round(), Vector2.ONE * med_sz)
+		M._draw_round_box(self, med_r, Color("#FCF9F1", 0.90) if unlocked else Color("#EFE9DC"), card_bg.darkened(0.20), 1, 6)
+		draw_rect(Rect2(med_r.position.x + 2.0, med_r.position.y + 1.0, med_r.size.x - 4.0, 1.0), Color("#FFFDF8", 0.85), true)
 		var ic := M.get_duotone_icon(String(ad["icon"]), 24, not unlocked)
 		if ic != null:
-			var art_size := 72.0 if show_sz >= 96.0 else 48.0
-			var art_pos := (preview_box.get_center() - Vector2.ONE * art_size * 0.5).round()
+			var art_size := 48.0 if med_sz >= 50.0 else 24.0
+			var art_pos := (med_r.get_center() - Vector2.ONE * art_size * 0.5).round()
 			draw_texture_rect(ic, Rect2(art_pos, Vector2.ONE * art_size), false)
 
-	# Right Column: Title + Status Badge + Hairline + 2-Line Description + Framed Wallet Strip
-	var row_top := preview_box.position.y + 2.0
-	var title_h := 18.0
+	# Right Column: Title + Status Badge + Hairline + Wrapped Description
+	var row_top := body.position.y + 1.0
+	var title_h := 16.0 if top_pane_h < 64.0 else 18.0
 	_top_companion_cfg_rect = Rect2()
 	var badge_s := ""
-	var badge_bg := Color("#FDF3E7")
-	var badge_bd := Color("#E6B08E")
-	var badge_fg := M.COL_HOT_SIDE
+	var badge_bg := M.STATUS_WARN_BG
+	var badge_bd := M.STATUS_WARN_BORDER
+	var badge_fg := M.STATUS_WARN_FG
 	if not unlocked:
 		badge_s = "未解锁"
 		badge_bg = Color("#EDE7DA")
 		badge_bd = M.COL_RULE
 		badge_fg = M.COL_SCREEN_DIM
 	elif aid == "desktop_pet":
+		var pet_ok := (maibot_companion != null and bool(maibot_companion.call("is_ready")))
 		badge_s = "陪伴设置"
-		badge_bg = Color("#EAF6ED") if (maibot_companion != null and bool(maibot_companion.call("is_ready"))) else Color("#FDF3E7")
-		badge_bd = Color("#98C9A4") if (maibot_companion != null and bool(maibot_companion.call("is_ready"))) else Color("#E6B08E")
-		badge_fg = Color("#246E44") if (maibot_companion != null and bool(maibot_companion.call("is_ready"))) else M.COL_HOT_SIDE
+		badge_bg = M.STATUS_OK_BG if pet_ok else M.STATUS_WARN_BG
+		badge_bd = M.STATUS_OK_BORDER if pet_ok else M.STATUS_WARN_BORDER
+		badge_fg = M.STATUS_OK_FG if pet_ok else M.STATUS_WARN_FG
 	elif aid == "focus":
 		if nook_miles != null and nook_miles.focus_active:
 			badge_s = "专注中 %s" % nook_miles.format_focus_mm_ss()
-			badge_bg = Color("#EAF6ED")
-			badge_bd = Color("#98C9A4")
-			badge_fg = Color("#246E44")
+			badge_bg = M.STATUS_OK_BG
+			badge_bd = M.STATUS_OK_BORDER
+			badge_fg = M.STATUS_OK_FG
 		elif nook_miles != null:
 			badge_s = "%d 分钟" % nook_miles.preferred_focus_minutes
-			badge_bg = Color("#EAF6ED")
-			badge_bd = Color("#98C9A4")
-			badge_fg = Color("#246E44")
+			badge_bg = M.STATUS_OK_BG
+			badge_bd = M.STATUS_OK_BORDER
+			badge_fg = M.STATUS_OK_FG
 	elif aid == "nook_miles" and claim_n > 0:
 		badge_s = "可盖章 ×%d" % claim_n
-		badge_bg = Color("#EAF6ED")
-		badge_bd = Color("#98C9A4")
-		badge_fg = Color("#246E44")
-	var badge_w := roundf(M.measure_text_px(badge_s, 12) + 18.0) if not badge_s.is_empty() else 0.0
+		badge_bg = M.STATUS_OK_BG
+		badge_bd = M.STATUS_OK_BORDER
+		badge_fg = M.STATUS_OK_FG
+	var badge_w := roundf(M.measure_text_px(badge_s, 12) + 16.0) if not badge_s.is_empty() else 0.0
 	var title_avail := max_rw - (badge_w + 6.0 if badge_w > 0.0 else 0.0)
 	M.draw_text(self, f, Vector2(tx, M.text_baseline_y(row_top, title_h, 12)), M.fit_text_px(app_nm, title_avail, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP if unlocked else M.COL_SCREEN_DIM)
 	if badge_w > 0.0:
@@ -993,37 +1008,42 @@ func _draw_top_screen_content(f: Font) -> void:
 			_top_companion_cfg_rect = br.grow_individual(0.0, 2.0, 0.0, 2.0)
 			br = M.draw_tinted_keycap(self, _top_companion_cfg_rect, badge_bg, _kstate.is_pressed("top_companion_cfg"), _kstate.is_hovered("top_companion_cfg"))
 		else:
-			M._draw_round_box(self, br, badge_bg, badge_bd, 1, 6)
+			M._draw_round_box(self, br, badge_bg, badge_bd, 1, 4)
 		M.draw_text(self, f, Vector2(br.position.x, M.text_baseline_y(br.position.y, br.size.y, 12)), badge_s, HORIZONTAL_ALIGNMENT_CENTER, br.size.x, 12, badge_fg)
 
-	var div_y := roundf(row_top + title_h + 5.0)
+	var div_gap := 3.0 if top_pane_h < 64.0 else 5.0
+	var div_y := roundf(row_top + title_h + div_gap)
 	M.draw_hairline(self, tx, div_y, max_rw)
 
-	var wal_h := 22.0
-	var wal_y := roundf(preview_box.end.y - wal_h)
-	var mid_h := wal_y - (div_y + 5.0)
-	if mid_h >= 16.0 and not app_desc.is_empty():
+	var desc_top := div_y + div_gap
+	var mid_h := (body.position.y + top_pane_h) - desc_top
+	if mid_h >= 14.0 and not app_desc.is_empty():
 		var desc_lines := M.wrap_text_px(app_desc, max_rw, 12)
-		var max_dl := 2 if mid_h >= 34.0 else 1
-		var dl_sp := 16.0
-		var dl_y0 := roundf(div_y + 5.0 + maxf(0.0, (mid_h - float(mini(max_dl, desc_lines.size())) * dl_sp) * 0.5))
-		for li in range(mini(max_dl, desc_lines.size())):
-			var ln := desc_lines[li] if (li < max_dl - 1 or desc_lines.size() <= max_dl) else M.fit_text_px(desc_lines[li] + "..", max_rw, 12)
+		var dl_sp := 15.0 if mid_h < 32.0 else 16.0
+		var max_dl := 2 if mid_h >= 29.0 else 1
+		var shown_n := mini(max_dl, desc_lines.size())
+		var dl_y0 := roundf(desc_top + maxf(0.0, (mid_h - float(shown_n) * dl_sp) * 0.5))
+		for li in range(shown_n):
+			var ln := desc_lines[li] if (li < max_dl - 1 or desc_lines.size() <= max_dl) else M.fit_text_px(desc_lines[li] + " " + desc_lines[li + 1], max_rw, 12)
 			M.draw_text(self, f, Vector2(tx, M.text_baseline_y(dl_y0 + float(li) * dl_sp, dl_sp, 12)), ln, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
 
-	# Bottom Crisp Framed Dual Wallet Strip (G + 印记)
-	var wal_r := Rect2(tx, wal_y, max_rw, wal_h)
+	# Full-Width Bottom Framed Dual Wallet Strip (G + 印记 — fits 9,999,999 G + 999,999 印记 untruncated at all tiers!)
+	var wal_r := Rect2(body.position.x, wal_y, body.size.x, wal_h)
 	M._draw_round_box(self, wal_r, Color("#F6F1E3"), Color("#DED5BE"), 1, 6)
-	var bx_c := tx + 7.0
+	var b_s := "%s G" % IsleWalletScript.format_number(bells_n)
+	var m_s := "%s 印记" % IsleWalletScript.format_number(miles_n)
+	var bx_c := wal_r.position.x + 8.0
 	if coin_ic != null:
 		draw_texture(coin_ic, Vector2(bx_c, roundf(wal_y + (wal_h - 12.0) * 0.5)))
 		bx_c += 15.0
-	var b_s := "%s G" % IsleWalletScript.format_number(bells_n)
-	M.draw_text(self, f, Vector2(bx_c, M.text_baseline_y(wal_y, wal_h, 12)), b_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_INK)
-	var mx_c := bx_c + M.measure_text_px(b_s, 12) + 12.0
-	if mx_c + 34.0 <= wal_r.end.x - 4.0:
+	M.draw_text(self, f, Vector2(bx_c, M.text_baseline_y(wal_y, wal_h, 12)), M.fit_text_px(b_s, maxf(48.0, wal_r.size.x * 0.52 - 22.0), 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_INK)
+	var m_tot_w := (15.0 if mile_ic != null else 0.0) + M.measure_text_px(m_s, 12)
+	var min_mx := bx_c + M.measure_text_px(b_s, 12) + 12.0
+	var mx_c := roundf(maxf(min_mx, wal_r.end.x - 8.0 - m_tot_w))
+	if mx_c + 24.0 <= wal_r.end.x - 4.0:
+		var div_wx := roundf((bx_c + M.measure_text_px(b_s, 12) + mx_c) * 0.5)
+		M.draw_hairline(self, div_wx, wal_y + 4.0, wal_h - 8.0, true, Color("#DED5BE"))
 		if mile_ic != null:
 			draw_texture(mile_ic, Vector2(mx_c, roundf(wal_y + (wal_h - 12.0) * 0.5)))
 			mx_c += 15.0
-		var m_s := "%s 印记" % IsleWalletScript.format_number(miles_n)
 		M.draw_text(self, f, Vector2(mx_c, M.text_baseline_y(wal_y, wal_h, 12)), M.fit_text_px(m_s, wal_r.end.x - mx_c - 4.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT)

@@ -10,6 +10,7 @@ signal color_confirmed(color: Color)
 signal color_canceled(initial_color: Color)
 
 const M = preload("res://scripts/isle/ui/isle_millennium_theme.gd")
+const IsleMotionScript = preload("res://scripts/isle/ui/isle_motion.gd")
 const Atlas = preload("res://scripts/voxel_character/voxel_clover_atlas.gd")
 
 const SV_RES := 28
@@ -34,6 +35,7 @@ var _s: float = 0.5
 var _v: float = 0.8
 
 var _card_rect: Rect2 = Rect2()
+var _lcd_rect: Rect2 = Rect2()
 var _sv_rect: Rect2 = Rect2()
 var _hue_rect: Rect2 = Rect2()
 var _old_chip_rect: Rect2 = Rect2()
@@ -57,6 +59,8 @@ var _hex_input: LineEdit = null
 var _hex_syncing: bool = false
 var _layout_dirty: bool = true
 var _last_layout_key: String = ""
+var _pop_elapsed: float = 1.0
+var _pop_origin_off: Vector2 = Vector2.ZERO
 
 
 func _init() -> void:
@@ -64,6 +68,7 @@ func _init() -> void:
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	set_anchors_preset(Control.PRESET_FULL_RECT)
+	set_process(false)
 	_build_textures()
 	_build_hex_input()
 	resized.connect(func() -> void:
@@ -137,7 +142,48 @@ func open_picker(p_slot_kind: String, p_title: String, p_color: Color, p_anchor_
 	is_open = true
 	visible = true
 	_recompute_layout()
+	_pop_origin_off = Vector2(0.0, 4.0)
+	if _anchor_node != null and is_instance_valid(_anchor_node) and _anchor_node.size.x <= 80.0:
+		var anc_c := (_anchor_node.global_position - global_position) + _anchor_node.size * 0.5
+		var dv := anc_c - _card_rect.get_center()
+		if dv.length_squared() > 1.0:
+			_pop_origin_off = (dv.normalized() * 4.0).round()
+	if DisplayServer.get_name() == "headless" or not is_inside_tree():
+		_pop_elapsed = IsleMotionScript.POPOVER_DUR_S
+		modulate.a = 1.0
+		set_process(false)
+	else:
+		_pop_elapsed = 0.0
+		modulate.a = 0.0
+		set_process(true)
+	if _hex_input != null:
+		_hex_input.position = _hex_box_rect.position + _current_pop_offset()
 	queue_redraw()
+
+
+func _current_pop_offset() -> Vector2:
+	if IsleMotionScript.is_reduced_motion() or DisplayServer.get_name() == "headless" or _pop_elapsed >= IsleMotionScript.POPOVER_DUR_S:
+		return Vector2.ZERO
+	var k := IsleMotionScript.ease_out_ui(clampf(_pop_elapsed / IsleMotionScript.POPOVER_DUR_S, 0.0, 1.0))
+	return (_pop_origin_off * (1.0 - k)).round()
+
+
+func _process(delta: float) -> void:
+	if not is_open or not visible:
+		modulate.a = 1.0
+		set_process(false)
+		return
+	_pop_elapsed = minf(IsleMotionScript.POPOVER_DUR_S, _pop_elapsed + delta)
+	var u := clampf(_pop_elapsed / IsleMotionScript.POPOVER_DUR_S, 0.0, 1.0)
+	modulate.a = IsleMotionScript.ease_out_ui(u)
+	if _hex_input != null:
+		_hex_input.position = _hex_box_rect.position + _current_pop_offset()
+	queue_redraw()
+	if _pop_elapsed >= IsleMotionScript.POPOVER_DUR_S:
+		modulate.a = 1.0
+		if _hex_input != null:
+			_hex_input.position = _hex_box_rect.position
+		set_process(false)
 
 
 func _resolved_anchor_rect() -> Rect2:
@@ -152,6 +198,8 @@ func close_confirm() -> void:
 	var chosen := current_color
 	is_open = false
 	visible = false
+	modulate.a = 1.0
+	set_process(false)
 	_dragging = ""
 	_kstate.reset(self)
 	if _hex_input != null and _hex_input.has_focus():
@@ -165,6 +213,8 @@ func close_cancel() -> void:
 	var orig := initial_color
 	is_open = false
 	visible = false
+	modulate.a = 1.0
+	set_process(false)
 	_dragging = ""
 	_kstate.reset(self)
 	if _hex_input != null and _hex_input.has_focus():
@@ -234,7 +284,7 @@ func _recompute_layout() -> void:
 		return
 	var compact := size.x < 560.0 or size.y < 365.0
 	var cw := 234.0 if compact else 264.0
-	var ch := 198.0 if compact else 218.0
+	var ch := 204.0 if compact else 226.0
 	cw = minf(cw, size.x - 16.0)
 	ch = minf(ch, size.y - 16.0)
 
@@ -256,11 +306,14 @@ func _recompute_layout() -> void:
 	var hdr_h := 20.0 if compact else 22.0
 	_btn_close_rect = Rect2(_card_rect.end.x - pad - 20.0, _card_rect.position.y + pad, 20.0, hdr_h)
 
-	var lcd_y := _card_rect.position.y + pad + hdr_h + 6.0
+	var groove_y := roundf(_card_rect.position.y + pad + hdr_h + 2.0)
+	var groove_clearance := 6.0 if compact else 9.0
+	var lcd_y := groove_y + 2.0 + groove_clearance
 	var foot_h := 22.0 if compact else 24.0
 	var foot_y := _card_rect.end.y - pad - foot_h
 	var lcd_h := maxf(86.0, foot_y - lcd_y - 6.0)
 	var lcd_r := Rect2(_card_rect.position.x + pad, lcd_y, cw - pad * 2.0, lcd_h)
+	_lcd_rect = lcd_r
 
 	var in_p := 6.0
 	var hue_w := 16.0 if compact else 18.0
@@ -299,7 +352,7 @@ func _recompute_layout() -> void:
 	var hex_w := maxf(68.0, _btn_cancel_rect.position.x - (_card_rect.position.x + pad) - 6.0)
 	_hex_box_rect = Rect2(_card_rect.position.x + pad, foot_y, hex_w, foot_h)
 	if _hex_input != null:
-		_hex_input.position = _hex_box_rect.position
+		_hex_input.position = _hex_box_rect.position + _current_pop_offset()
 		_hex_input.size = _hex_box_rect.size
 
 	_hit_map.clear()
@@ -330,6 +383,10 @@ func _draw() -> void:
 	var veil_r := anchor_r if anchor_r.has_area() else Rect2(Vector2.ZERO, size)
 	M._draw_round_box(self, veil_r, Color(0.18, 0.14, 0.12, 0.22), Color(0, 0, 0, 0), 0, 6)
 
+	var pop_off := _current_pop_offset()
+	if pop_off != Vector2.ZERO:
+		draw_set_transform(pop_off, 0.0, Vector2.ONE)
+
 	M.draw_chassis(self, _card_rect, true, M.COL_PANEL)
 	var f := M.get_body_font()
 	var compact := _card_rect.size.x < 248.0
@@ -343,9 +400,8 @@ func _draw() -> void:
 	M.draw_icon_keycap(self, _btn_close_rect, "close", "", "normal", _kstate.is_pressed("close"), _kstate.is_hovered("close"))
 	M.draw_engraved_groove(self, _card_rect.position.x + pad, roundf(hy + hdr_h + 2.0), _card_rect.size.x - pad * 2.0)
 
-	# Recessed LCD Workspace
-	var lcd_r := Rect2(_card_rect.position.x + pad, hy + hdr_h + 6.0, _card_rect.size.x - pad * 2.0, (_btn_ok_rect.position.y - 6.0) - (hy + hdr_h + 6.0))
-	M.draw_lcd_screen(self, lcd_r, false, true)
+	# Recessed LCD Workspace (>= 6px compact / >= 9px desktop breathing clearance below header groove!)
+	M.draw_lcd_screen(self, _lcd_rect, false, true)
 
 	# SV Spectrum Square + Pixel Crosshair
 	M._draw_round_box(self, _sv_rect.grow(1.0), Color("#E6DFD0"), M.COL_LINE, 1, 3)
@@ -389,6 +445,8 @@ func _draw() -> void:
 	# Footer Action Keycaps
 	M.draw_icon_keycap(self, _btn_cancel_rect, "", "取消", "normal", _kstate.is_pressed("cancel"), _kstate.is_hovered("cancel"))
 	M.draw_icon_keycap(self, _btn_ok_rect, "", "确定", "coral", _kstate.is_pressed("ok"), _kstate.is_hovered("ok"))
+	if pop_off != Vector2.ZERO:
+		draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 
 
 func _update_sv_from_pos(pos: Vector2) -> void:

@@ -456,7 +456,8 @@ func close_modal() -> void:
 
 
 func _process(delta: float) -> void:
-	if not is_open or not _preview_walking or not _mannequin_rect.has_area():
+	if not is_open or not _preview_walking or not _mannequin_rect.has_area() or DisplayServer.get_name() == "headless":
+		set_process(false)
 		return
 	_walk_accum += delta
 	if _walk_accum >= 0.095:
@@ -793,10 +794,9 @@ func _compute_layout() -> void:
 	# Left pane: exact-integer canvas (320 / 224 / 192 — all divisible by BOTH 16 & 32!)
 	var left_w := 198.0 if is_tiny else (202.0 if _tier == M.TIER_WIDE_SHORT else (340.0 if is_large else 232.0))
 	var c_sz := 192.0 if _tier != M.TIER_DESKTOP else (320.0 if is_large else 224.0)
-	var hint_reserve := 20.0 if is_large else 0.0
 	_canvas_rect = Rect2(
 		_body_rect.position.x + floorf((left_w - c_sz) * 0.5),
-		body_y + floorf((body_h - hint_reserve - c_sz) * 0.5),
+		body_y + floorf((body_h - c_sz) * 0.5),
 		c_sz,
 		c_sz
 	)
@@ -1210,6 +1210,7 @@ func _gui_input(event: InputEvent) -> void:
 							_update_mannequin_frame()
 						else:
 							_preview_walking = not _preview_walking
+							set_process(_preview_walking and DisplayServer.get_name() != "headless")
 							_update_mannequin_frame()
 						ValleyPocketUiTheme.play_sfx("tab", self)
 						queue_redraw()
@@ -1455,9 +1456,6 @@ func _draw() -> void:
 			var mhr := Rect2(_canvas_rect.position.x + float(mx_c) * cell_px, hr.position.y, hr_w, hr_h)
 			draw_rect(mhr, Color("#D85B49", 0.60), false, 1.0)
 	draw_rect(_canvas_rect, M.COL_LINE, false, 2.0)
-	if is_large:
-		var hint_y := _canvas_rect.end.y + 15.0
-		M.draw_text(self, f, Vector2(_body_rect.position.x + 6.0, hint_y), "左键绘制 · 右键吸色 · 拖拽3D人偶可自由旋转", HORIZONTAL_ALIGNMENT_CENTER, left_w - 12.0, 12, M.COL_SCREEN_DIM)
 
 	# 16 Warm Colors Palette
 	for pi in range(_pal_rects.size()):

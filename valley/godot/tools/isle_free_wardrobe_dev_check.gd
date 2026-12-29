@@ -483,7 +483,7 @@ func _run() -> void:
 		check(bool(aud_on_pre.get("ok", false)) and int(aud_on_pre.get("overflow_count", -1)) == 0 and int(aud_on_pre.get("internal_overlaps", -1)) == 0, "Settings layout audit clean (ON, pre-checkin) at %dx%d" % [res.x, res.y], aud_on_pre)
 	sm.close_modal()
 
-	# Onboarding UI toggle sync & layout audit across 1320x828 / 800x500 / 540x360 + P1-2 Step 3 at 440x276 (ON & OFF)
+	# Onboarding UI toggle sync & 1.0 header-chip layout audit across 1320x828 / 800x500 / 540x360 + 440x276 (ON & OFF)
 	var ob_ui: IsleOnboardingUiScript = k.ui_root.onboarding_ui as IsleOnboardingUiScript
 	ob_ui.open_checkin()
 	for res in UI_TRI_RES:
@@ -491,27 +491,45 @@ func _run() -> void:
 		for st_i in range(IsleOnboardingUiScript.CHECKIN_STEP_COUNT):
 			ob_ui.step = st_i
 			var oa: Dictionary = ob_ui.get_layout_audit()
-			check(int(oa.get("overflow", -1)) == 0 and int(oa.get("internal_overlaps", -1)) == 0 and ob_ui._dev_wardrobe_rect.has_area(), "Onboarding step %d audit clean with dev toggle at %dx%d" % [st_i, res.x, res.y], oa)
+			var want_chip: bool = (st_i in [0, 1])
+			check(
+				int(oa.get("overflow", -1)) == 0
+				and int(oa.get("internal_overlaps", -1)) == 0
+				and (ob_ui._dev_wardrobe_rect.has_area() == want_chip),
+				"Onboarding step %d audit clean with 1.0 header-chip contract at %dx%d" % [st_i, res.x, res.y],
+				oa
+			)
 
-	# [P1-2] Regression: Step 3 across all 4 resolutions (incl. 440x276) with dev_free_wardrobe OFF & ON
+	# [P1-2 / 1.0 §4.2] Regression across all 4 resolutions (incl. 440x276) with dev_free_wardrobe OFF & ON:
+	# Steps 0-1 place _dev_wardrobe_rect inside the appearance section above the footer; Steps >= 2 omit it completely.
 	for res4 in AUDIT_RES:
 		_set_ctrl_size(ob_ui, res4)
-		ob_ui.step = 3
-		for fw_state in [false, true]:
-			ob_ui.set_free_wardrobe_enabled(fw_state)
-			var oa3: Dictionary = ob_ui.get_layout_audit()
-			var reg_end_x := ob_ui._region_btn.position.x + ob_ui._region_btn.size.x
-			var dev_r: Rect2 = ob_ui._dev_wardrobe_rect
-			var next_x := ob_ui._next_btn.position.x
-			check(
-				int(oa3.get("overflow", -1)) == 0
-				and int(oa3.get("internal_overlaps", -1)) == 0
-				and dev_r.has_area()
-				and reg_end_x <= dev_r.position.x - 1.0
-				and dev_r.end.x <= next_x - 1.0,
-				"[P1-2] Onboarding Step 3 (%s) zero overflow & zero overlap at %dx%d" % ["ON" if fw_state else "OFF", res4.x, res4.y],
-				{"audit": oa3, "reg_end_x": reg_end_x, "dev_r": dev_r, "next_x": next_x}
-			)
+		for st_chk in [0, 1, 3]:
+			ob_ui.step = st_chk
+			for fw_state in [false, true]:
+				ob_ui.set_free_wardrobe_enabled(fw_state)
+				var oa3: Dictionary = ob_ui.get_layout_audit()
+				var dev_r: Rect2 = ob_ui._dev_wardrobe_rect
+				var next_pos: Vector2 = ob_ui._next_btn.position
+				if st_chk in [0, 1]:
+					check(
+						int(oa3.get("overflow", -1)) == 0
+						and int(oa3.get("internal_overlaps", -1)) == 0
+						and dev_r.has_area()
+						and dev_r.end.y <= next_pos.y - 4.0,
+						"[1.0 §4.2] Onboarding Step %d (%s) header chip clean & above footer at %dx%d" % [st_chk, "ON" if fw_state else "OFF", res4.x, res4.y],
+						{"audit": oa3, "dev_r": dev_r, "next_pos": next_pos}
+					)
+				else:
+					var reg_end_x := ob_ui._region_btn.position.x + ob_ui._region_btn.size.x
+					check(
+						int(oa3.get("overflow", -1)) == 0
+						and int(oa3.get("internal_overlaps", -1)) == 0
+						and not dev_r.has_area()
+						and reg_end_x <= next_pos.x - 1.0,
+						"[P1-2] Onboarding Step 3 (%s) pure primary footer zero overflow & zero overlap at %dx%d" % ["ON" if fw_state else "OFF", res4.x, res4.y],
+						{"audit": oa3, "reg_end_x": reg_end_x, "dev_r": dev_r, "next_x": next_pos.x}
+					)
 	ob_ui.set_free_wardrobe_enabled(true)
 
 	# Verify onboarding footer toggle flips state & persists cleanly

@@ -897,14 +897,21 @@ func _on_background_web_persist_confirmed(p_root_dir: String, _slot_id: String) 
 			save_preview_slot_changed.emit(pref_d)
 
 
-func _bind_idle_process_gate(ci_m: CanvasItem) -> void:
+func _bind_idle_process_gate(ci_m: CanvasItem, wake_on_show: bool = false) -> void:
 	if ci_m == null:
 		return
 	ci_m.visibility_changed.connect(func() -> void:
-		if is_instance_valid(ci_m):
-			ci_m.set_process(ci_m.visible)
+		if not is_instance_valid(ci_m):
+			return
+		if not ci_m.visible:
+			ci_m.set_process(false)
+		elif wake_on_show and not _desktop_pet_suspended:
+			ci_m.set_process(true)
 	)
-	ci_m.set_process(ci_m.visible)
+	if not ci_m.visible:
+		ci_m.set_process(false)
+	elif wake_on_show and not _desktop_pet_suspended:
+		ci_m.set_process(true)
 
 
 func _ensure_built() -> void:
@@ -945,7 +952,7 @@ func _ensure_built() -> void:
 	hud = IsleHudScript.new()
 	hud.name = "IsleHud"
 	ui_sub_viewport.add_child(hud)
-	_bind_idle_process_gate(hud)
+	_bind_idle_process_gate(hud, true)
 
 	# Lightweight non-modal floating instrument overlay (NEVER registered in MODAL_DEFS!)
 	pentatonic_bar = IslePentatonicBarScript.new()
@@ -1444,20 +1451,31 @@ func _wire_modal_signals(key: String, m: Variant) -> void:
 			m.free_wardrobe_toggled.connect(func(en: bool) -> void: free_wardrobe_toggled.emit(en))
 
 
+func _ctx_valid_obj(ctx_key: String) -> Variant:
+	var v: Variant = _ctx.get(ctx_key, null)
+	if v == null:
+		return null
+	if v is Object and not is_instance_valid(v):
+		_ctx[ctx_key] = null
+		return null
+	return v
+
+
 func _resolve_ctx_lazy(ctx_key: String, kernel_prop: String) -> Variant:
-	var cur: Variant = _ctx.get(ctx_key, null)
+	var cur: Variant = _ctx_valid_obj(ctx_key)
 	if cur != null:
 		return cur
-	var k_ref: Variant = _ctx.get("kernel", null)
-	if k_ref != null and is_instance_valid(k_ref):
+	var k_ref: Variant = _ctx_valid_obj("kernel")
+	if k_ref != null and not bool(k_ref.get("_shutdown_done")) and not (k_ref is Node and (k_ref as Node).is_queued_for_deletion()):
 		cur = k_ref.get(kernel_prop)
-		if cur != null:
+		if cur != null and (not (cur is Object) or is_instance_valid(cur)):
 			_ctx[ctx_key] = cur
-	return cur
+			return cur
+	return null
 
 
 func _apply_modal_setup(key: String, m: Variant) -> void:
-	if m == null:
+	if m == null or not is_instance_valid(m):
 		return
 	match key:
 		"cabin_shelf_tray", "cabin_ledger_modal":
@@ -1475,8 +1493,8 @@ func _apply_modal_setup(key: String, m: Variant) -> void:
 			if _ctx.get("live_portrait_tex") != null and m.has_method("set_live_portrait"):
 				m.call("set_live_portrait", _ctx.get("live_portrait_tex"))
 			if _ctx.has("maibot_companion"):
-				m.maibot_companion = _ctx.get("maibot_companion")
-			m.kernel_ref = _ctx.get("kernel", null)
+				m.maibot_companion = _ctx_valid_obj("maibot_companion")
+			m.kernel_ref = _ctx_valid_obj("kernel")
 			m.harbor_excursion = _ctx.get("harbor_excursion", null)
 		"miles_modal":
 			if _ctx.has("db"):
@@ -1504,7 +1522,7 @@ func _apply_modal_setup(key: String, m: Variant) -> void:
 			if _ctx.has("db"):
 				m.setup(_ctx.get("db"), _ctx.get("onboarding"), _ctx.get("nook_miles"), _ctx.get("wallet"))
 			if m.has_method("setup_extended"):
-				m.call("setup_extended", _ctx.get("tile_map"), _ctx.get("clock"), _ctx.get("town_hall"), _ctx.get("villagers"), _ctx.get("actor"), _ctx.get("thumb_baker"))
+				m.call("setup_extended", _ctx.get("tile_map"), _ctx.get("clock"), _ctx.get("town_hall"), _ctx.get("villagers"), _ctx_valid_obj("actor"), _ctx.get("thumb_baker"))
 			if _ctx.get("live_portrait_tex") != null and m.has_method("set_live_portrait_texture"):
 				m.call("set_live_portrait_texture", _ctx.get("live_portrait_tex"))
 		"onboarding_ui":
@@ -1553,10 +1571,13 @@ func _apply_modal_setup(key: String, m: Variant) -> void:
 				m.setup(_ctx.get("db"), _ctx.get("villagers"))
 		"villager_modal":
 			if _ctx.has("villagers"):
-				var gw_v: Variant = _ctx.get("gateway", null)
-				if gw_v == null and _ctx.get("kernel") != null and is_instance_valid(_ctx.get("kernel")):
-					gw_v = _ctx.get("kernel").get("_resident_gateway")
-				m.setup(_ctx.get("db"), _ctx.get("villagers"), _ctx.get("clock"), _ctx.get("autonomy"), gw_v, _ctx.get("thumb_baker"), _ctx.get("catalog"), _ctx.get("onboarding"), _ctx.get("kernel"))
+				var k_vm: Variant = _ctx_valid_obj("kernel")
+				var gw_v: Variant = _ctx_valid_obj("gateway")
+				if gw_v == null and k_vm != null:
+					var raw_gw: Variant = k_vm.get("_resident_gateway")
+					if raw_gw != null and is_instance_valid(raw_gw):
+						gw_v = raw_gw
+				m.setup(_ctx.get("db"), _ctx.get("villagers"), _ctx.get("clock"), _ctx.get("autonomy"), gw_v, _ctx.get("thumb_baker"), _ctx.get("catalog"), _ctx.get("onboarding"), k_vm)
 		"gift_picker_modal":
 			if _ctx.has("pockets") and _ctx.has("db"):
 				m.setup(_ctx.get("db"), _ctx.get("pockets"), _ctx.get("thumb_baker"))
@@ -1566,8 +1587,8 @@ func _apply_modal_setup(key: String, m: Variant) -> void:
 			if m.has_method("set_harbor_context"):
 				m.call("set_harbor_context", _ctx.get("nook_stop"), _resolve_ctx_lazy("harbor_excursion", "harbor_excursion"), _ctx.get("home"))
 		"settings_modal":
-			var k_ref_s: Variant = _ctx.get("kernel", null)
-			var in_startup_s: bool = startup_mode or (k_ref_s != null and is_instance_valid(k_ref_s) and bool(k_ref_s.get("_startup_select_mode"))) or is_title_screen_open()
+			var k_ref_s: Variant = _ctx_valid_obj("kernel")
+			var in_startup_s: bool = startup_mode or (k_ref_s != null and bool(k_ref_s.get("_startup_select_mode"))) or is_title_screen_open()
 			if m.has_method("set_startup_preview_mode"):
 				m.call("set_startup_preview_mode", in_startup_s)
 			if in_startup_s:
@@ -1575,7 +1596,7 @@ func _apply_modal_setup(key: String, m: Variant) -> void:
 			elif _ctx.has("villagers"):
 				m.setup(_resolve_ctx_lazy("gateway", "resident_gateway"), _ctx.get("villagers"), _ctx.get("db"), hud.onboarding if hud != null else _ctx.get("onboarding"), _resolve_ctx_lazy("maibot_companion", "maibot_companion"), k_ref_s)
 			elif _resolve_ctx_lazy("maibot_companion", "maibot_companion") != null and m.has_method("set_maibot_companion"):
-				m.call("set_maibot_companion", _ctx.get("maibot_companion"))
+				m.call("set_maibot_companion", _ctx_valid_obj("maibot_companion"))
 			if _ctx.has("dev_free_wardrobe") and m.has_method("sync_free_wardrobe_state"):
 				m.call("sync_free_wardrobe_state", bool(_ctx["dev_free_wardrobe"]))
 		"companion_chat_modal":
@@ -1600,39 +1621,47 @@ func _apply_modal_setup(key: String, m: Variant) -> void:
 				m.setup(_ctx.get("db"), _ctx.get("seasonal_events"), _ctx.get("clock"), _ctx.get("wallet"), _ctx.get("pockets"), _ctx.get("designs"), _ctx.get("villagers"), _ctx.get("thumb_baker"))
 		"decor_ui":
 			var stg_du: Variant = _resolve_ctx_lazy("stage", "interior_stage")
-			if stg_du != null:
-				m.setup(_ctx.get("game"), _ctx.get("catalog"), _ctx.get("db"), _ctx.get("pockets"), _ctx.get("home"), stg_du, _ctx.get("ctrl"), _ctx.get("actor"), _ctx.get("thumb_baker"))
+			var game_du: Variant = _ctx_valid_obj("game")
+			var ctrl_du: Variant = _ctx_valid_obj("ctrl")
+			var actor_du: Variant = _ctx_valid_obj("actor")
+			if stg_du != null and is_instance_valid(stg_du) and actor_du != null and is_instance_valid(actor_du):
+				m.setup(game_du, _ctx.get("catalog"), _ctx.get("db"), _ctx.get("pockets"), _ctx.get("home"), stg_du, ctrl_du, actor_du, _ctx.get("thumb_baker"))
 		"outdoor_decor_ui":
-			if _ctx.has("kernel") and not m.has_node("YardDraftBar"):
+			var k_od: Variant = _ctx_valid_obj("kernel")
+			if k_od != null and not m.has_node("YardDraftBar"):
 				var bar := preload("res://scripts/isle/ui/isle_yard_draft_bar.gd").new()
 				bar.name = "YardDraftBar"
 				m.add_child(bar)
-				bar.setup(_ctx.kernel)
-			if _ctx.has("outdoor_root"):
-				m.kernel = _ctx.get("kernel")
+				bar.setup(k_od)
+			var oroot_od: Variant = _ctx_valid_obj("outdoor_root")
+			var actor_od: Variant = _ctx_valid_obj("actor")
+			if oroot_od != null and actor_od != null:
+				m.kernel = k_od
 				m.home = _ctx.get("home")
-				m.setup(_ctx.get("game"), _ctx.get("catalog"), _ctx.get("db"), _ctx.get("tile_map"), _ctx.get("outdoor_root"), _ctx.get("ctrl"), _ctx.get("actor"), _ctx.get("autonomy"), _ctx.get("pockets"), _ctx.get("thumb_baker"), _ctx.get("world_props"))
+				m.setup(_ctx_valid_obj("game"), _ctx.get("catalog"), _ctx.get("db"), _ctx.get("tile_map"), oroot_od, _ctx_valid_obj("ctrl"), actor_od, _ctx.get("autonomy"), _ctx.get("pockets"), _ctx.get("thumb_baker"), _ctx_valid_obj("world_props"))
 				_bind_outdoor_decor_context(m)
 		"camera_mode":
-			if _ctx.has("cam_rig"):
-				m.setup(_ctx.get("cam_rig"), _ctx.get("onboarding"), _ctx.get("clock"), hud)
-			m.kernel_ref = _ctx.get("kernel", null)
+			var cam_cm: Variant = _ctx_valid_obj("cam_rig")
+			if cam_cm != null and hud != null and is_instance_valid(hud):
+				m.setup(cam_cm, _ctx.get("onboarding"), _ctx.get("clock"), hud)
+			m.kernel_ref = _ctx_valid_obj("kernel")
 			m.harbor_excursion = _ctx.get("harbor_excursion", null)
 			if m.has_method("bind_scene_refs"):
-				m.call("bind_scene_refs", _ctx.get("actor"), _ctx.get("world_props"), _ctx.get("stage"))
+				m.call("bind_scene_refs", _ctx_valid_obj("actor"), _ctx_valid_obj("world_props"), _ctx_valid_obj("stage"))
 			if _ctx.has("camera_capture_ctx_fn") and m.has_method("bind_capture_context"):
 				var ccb: Variant = _ctx.get("camera_capture_ctx_fn")
 				if ccb is Callable and (ccb as Callable).is_valid():
 					m.call("bind_capture_context", ccb)
 		"renovation_modal":
-			if _ctx.has("kernel"):
-				m.setup(_ctx.get("kernel"), _ctx.get("catalog"))
+			var k_rm: Variant = _ctx_valid_obj("kernel")
+			if k_rm != null:
+				m.setup(k_rm, _ctx.get("catalog"))
 
 
 func _refresh_built_modal_setup(keys: Array[String]) -> void:
 	for k in keys:
 		var m = _peek_modal(k)
-		if m != null:
+		if m != null and is_instance_valid(m):
 			_apply_modal_setup(k, m)
 
 
@@ -1964,7 +1993,7 @@ func _sync_pocket_modal_context(pm: Variant) -> void:
 	var is_sw := false
 	if k_ref != null and is_instance_valid(k_ref):
 		var stg: Variant = k_ref.get("_interior_stage")
-		is_in = (stg != null and bool(stg.get("is_active")))
+		is_in = (stg != null and is_instance_valid(stg) and bool(stg.get("is_active")))
 		var sws: Variant = k_ref.get("swim_state")
 		is_sw = (sws != null and sws.has_method("is_in_water") and bool(sws.call("is_in_water")))
 	pm.in_interior = is_in
@@ -2046,8 +2075,14 @@ func close_all_modals(immediate: bool = false) -> void:
 func _animate_modal_open_if_idle(ctrl: Control, duration_s: float = IsleMotionScript.MODAL_OPEN_DUR_S) -> void:
 	if ctrl == null or not is_instance_valid(ctrl):
 		return
-	if IsleMotionScript.is_opening(ctrl):
+	if IsleMotionScript.force_immediate_open:
+		IsleMotionScript.cancel_motion(ctrl, true, false)
 		return
+	if IsleMotionScript.is_opening(ctrl):
+		var cur_dur := float(ctrl.get_meta("_isle_motion_dur", IsleMotionScript.MODAL_OPEN_DUR_S))
+		if is_equal_approx(cur_dur, duration_s):
+			return
+		IsleMotionScript.cancel_motion(ctrl, true, false)
 	IsleMotionScript.animate_modal_open(ctrl, duration_s)
 
 
@@ -2237,9 +2272,10 @@ func _bind_outdoor_decor_context(target_odu: Variant = null) -> void:
 
 
 func open_outdoor_workbench() -> void:
-	var kernel = _ctx.get("kernel")
+	var kernel = _ctx_valid_obj("kernel")
 	var guest_full: bool = kernel != null and kernel.has_method("is_visiting_home") and bool(kernel.call("is_visiting_home")) and kernel.home_visit != null and String(kernel.home_visit.tier) == "full" and bool(kernel.home_visit.ready)
-	if kernel == null or (kernel.is_away_from_main_island() and not guest_full) or _is_player_resting() or (kernel.interior_stage != null and kernel.interior_stage.is_active):
+	var in_interior: bool = kernel != null and kernel.has_method("is_interior_active") and bool(kernel.call("is_interior_active"))
+	if kernel == null or (kernel.is_away_from_main_island() and not guest_full) or _is_player_resting() or in_interior:
 		return
 	close_all_modals(true)
 	_bind_outdoor_decor_context()
@@ -2670,11 +2706,15 @@ func open_critterpedia(tab_id: String = "fish") -> void:
 	_sync_hud_modal_flags()
 
 
-func toggle_pockets() -> void:
+func toggle_pockets(via_keyboard: bool = false) -> void:
 	if is_modal_open("onboarding_ui") or dialogue.is_open:
 		return
 	if is_modal_open("pocket_modal"):
+		var prev_imm_c := IsleMotionScript.force_immediate_close
+		if via_keyboard:
+			IsleMotionScript.force_immediate_close = true
 		pocket_modal.close_modal()
+		IsleMotionScript.force_immediate_close = prev_imm_c
 	else:
 		var k_ref: Variant = _ctx.get("kernel", null)
 		var ctl := "clover"
@@ -2696,6 +2736,9 @@ func toggle_pockets() -> void:
 				r_name = String(k_ref.onboarding.player_name)
 			elif k_ref.get("db") != null and k_ref.db.has_method("get_npc_name"):
 				r_name = String(k_ref.db.call("get_npc_name", ctl))
+		var prev_imm_o := IsleMotionScript.force_immediate_open
+		if via_keyboard:
+			IsleMotionScript.force_immediate_open = true
 		if pk_bind != null and wl_bind != null and pocket_modal.has_method("open_modal_for"):
 			pocket_modal.bound_cid = ctl
 			_sync_pocket_modal_context(pocket_modal)
@@ -2704,6 +2747,7 @@ func toggle_pockets() -> void:
 			_sync_pocket_modal_context(pocket_modal)
 			pocket_modal.open_modal()
 		_animate_modal_open_if_idle(pocket_modal, IsleMotionScript.MODAL_COMPACT_OPEN_DUR_S)
+		IsleMotionScript.force_immediate_open = prev_imm_o
 	_sync_hud_modal_flags()
 
 
@@ -2725,7 +2769,7 @@ func open_miles(initial_tab: String = "") -> void:
 	_sync_hud_modal_flags()
 
 
-func open_map() -> void:
+func open_map(via_keyboard: bool = false) -> void:
 	if not is_modal_open("outdoor_decor_ui"):
 		close_all_modals(true)
 	map_modal.kernel_ref = _ctx.get("kernel")
@@ -2734,8 +2778,12 @@ func open_map() -> void:
 	if active_tm != null and map_modal.has_method("set_active_map"):
 		map_modal.call("set_active_map", active_tm, bool(_ctx.get("is_tour_map", false)), String(_ctx.get("tour_island_name", "")))
 	var pc: Vector2i = _player_cell_getter.call() if _player_cell_getter.is_valid() else Vector2i(56, 60)
+	var prev_imm_o := IsleMotionScript.force_immediate_open
+	if via_keyboard:
+		IsleMotionScript.force_immediate_open = true
 	map_modal.open_modal(pc)
 	_animate_modal_open_if_idle(map_modal)
+	IsleMotionScript.force_immediate_open = prev_imm_o
 	_sync_hud_modal_flags()
 
 
@@ -3009,20 +3057,23 @@ func _unhandled_input(event: InputEvent) -> void:
 	if focus_ctrl is LineEdit or focus_ctrl is TextEdit:
 		if ke.keycode == KEY_ESCAPE and (is_modal_open("companion_chat_modal") or is_modal_open("settings_modal")):
 			focus_ctrl.release_focus()
-			close_all_modals()
+			close_all_modals(true)
 			_play_close_sfx()
 			get_viewport().set_input_as_handled()
 		return
 	if is_modal_open("onboarding_ui") or (dialogue != null and dialogue.is_open) or (_character_studio != null and _character_studio.visible) or is_modal_open("save_manager_modal"):
 		if ke.keycode == KEY_ESCAPE and _character_studio != null and _character_studio.visible:
-			close_character_studio()
+			close_character_studio(true)
 			get_viewport().set_input_as_handled()
 		return
 	if is_modal_open("outdoor_decor_ui") and ke.keycode in [KEY_M, KEY_ESCAPE] and (ke.keycode == KEY_M or is_modal_open("map_modal")):
 		if is_modal_open("map_modal"):
+			var prev_imm_od := IsleMotionScript.force_immediate_close
+			IsleMotionScript.force_immediate_close = true
 			map_modal.close_modal()
+			IsleMotionScript.force_immediate_close = prev_imm_od
 		else:
-			open_map()
+			open_map(true)
 		get_viewport().set_input_as_handled()
 		return
 	var decor_blocking := is_modal_open("decor_ui") or is_modal_open("outdoor_decor_ui") or is_modal_open("camera_mode")
@@ -3039,7 +3090,7 @@ func _unhandled_input(event: InputEvent) -> void:
 		KEY_ESCAPE:
 			if any_modal:
 				var modal_plays_close := is_modal_open("settings_modal")
-				close_all_modals()
+				close_all_modals(true)
 				if not modal_plays_close:
 					_play_close_sfx()
 				get_viewport().set_input_as_handled()
@@ -3073,7 +3124,7 @@ func _unhandled_input(event: InputEvent) -> void:
 				get_viewport().set_input_as_handled()
 				return
 			if not any_modal or is_modal_open("pocket_modal"):
-				toggle_pockets()
+				toggle_pockets(true)
 				get_viewport().set_input_as_handled()
 		KEY_P:
 			if (not any_modal or is_modal_open("nook_phone")) and (hud.onboarding == null or hud.onboarding.phone_unlocked):
@@ -3082,9 +3133,12 @@ func _unhandled_input(event: InputEvent) -> void:
 		KEY_M:
 			if (not any_modal or is_modal_open("map_modal")) and (hud.onboarding == null or hud.onboarding.phone_unlocked):
 				if is_modal_open("map_modal"):
+					var prev_imm_m := IsleMotionScript.force_immediate_close
+					IsleMotionScript.force_immediate_close = true
 					map_modal.close_modal()
+					IsleMotionScript.force_immediate_close = prev_imm_m
 				else:
-					open_map()
+					open_map(true)
 				get_viewport().set_input_as_handled()
 		KEY_T, KEY_R:
 			if ke.keycode == KEY_R and not any_modal and is_modal_open("terraforming_bar"):
@@ -3162,7 +3216,7 @@ func _ensure_character_studio() -> Control:
 	if ui_sub_viewport != null:
 		ui_sub_viewport.add_child(_character_studio)
 		_reorder_ui_layers()
-	_bind_idle_process_gate(_character_studio)
+	_bind_idle_process_gate(_character_studio, true)
 	_character_studio.canceled.connect(func() -> void: close_character_studio())
 	_character_studio.applied.connect(func(rec_d: Dictionary, disp_nm: String, _mk_copy: bool) -> void:
 		close_character_studio()

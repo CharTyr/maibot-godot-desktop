@@ -1166,8 +1166,13 @@ func _compute_layout() -> void:
 		_route_channel_rects.clear()
 		var rp_w := clampf(228.0 if is_compact else 264.0, 196.0, vs.x - m * 2.0)
 		var rp_x := roundf(clampf(_route_pill_rect.get_center().x - rp_w * 0.5, m, maxf(m, vs.x - m - rp_w)))
+		if right_block_start - left_block_end >= rp_w:
+			rp_x = roundf(clampf(rp_x, left_block_end, right_block_start - rp_w))
 		var rp_anchor_bot := maxf(_route_pill_rect.end.y, _photo_cd_pill_rect.end.y) if _photo_cd_pill_rect.has_area() else _route_pill_rect.end.y
 		var rp_y := roundf(rp_anchor_bot + 6.0)
+		for ob_rp in hud_obs:
+			if ob_rp.position.y < vs.y * 0.45 and Rect2(rp_x, rp_y, rp_w, 40.0).intersects(ob_rp.grow(2.0)):
+				rp_y = maxf(rp_y, roundf(ob_rp.end.y + 6.0))
 		var ch_rows := _build_display_channels()
 		var row_btn_h := 20.0 if (vs.y < 320.0) else 22.0
 		var header_h := 20.0 if (vs.y < 320.0) else 22.0
@@ -1322,7 +1327,7 @@ func _draw() -> void:
 		M._draw_round_box(self, _photo_cd_pill_rect, COL_PILL_HI, COL_PILL_BD, 2, 10)
 		var badge_r := Rect2(_photo_cd_pill_rect.position.x + 6.0, _photo_cd_pill_rect.position.y + 4.0, 22.0, _photo_cd_pill_rect.size.y - 8.0)
 		M._draw_round_box(self, badge_r, Color("#E5785B"), COL_INK_WINE, 1, 7)
-		M.draw_text(self, f, Vector2(badge_r.position.x, M.text_baseline_y(badge_r.position.y, badge_r.size.y, 14)), str(photo_cd_number), HORIZONTAL_ALIGNMENT_CENTER, badge_r.size.x, 14, COL_PILL_HI, true)
+		M.draw_text(self, f, Vector2(badge_r.position.x, M.text_baseline_y(badge_r.position.y, badge_r.size.y, 12)), str(photo_cd_number), HORIZONTAL_ALIGNMENT_CENTER, badge_r.size.x, 12, COL_PILL_HI, true)
 		var cd_title := "%s 发起合影" % (photo_cd_from_name if not photo_cd_from_name.is_empty() else "旅人")
 		M.draw_text(self, f, Vector2(badge_r.end.x + 7.0, M.text_baseline_y(_photo_cd_pill_rect.position.y, _photo_cd_pill_rect.size.y, 12)), M.fit_text_px(cd_title, _photo_cd_pill_rect.size.x - 40.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, COL_INK_WINE, true)
 

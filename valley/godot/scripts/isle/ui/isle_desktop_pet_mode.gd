@@ -546,8 +546,8 @@ func _resolve_pet_source_actor(force_rebake: bool = false) -> ValleyResidentActo
 		return pa
 
 	var iw: Variant = kernel.get("indoor_world")
-	var stage: Variant = kernel.get("interior_stage")
-	var stage_active := stage != null and bool(stage.get("is_active"))
+	var stage: Variant = kernel.get("_interior_stage")
+	var stage_active := stage != null and is_instance_valid(stage) and bool(stage.get("is_active"))
 	if iw != null and bool(iw.call("is_indoors", cid)):
 		if not is_away and stage_active:
 			var s_site := String(stage.get("site_id"))
@@ -904,8 +904,8 @@ func enter_mode(target_cid: String = "") -> Dictionary:
 	var wprops: Variant = kernel.get("world_props")
 	if wprops != null and wprops.has_method("set_desktop_pet_paused"):
 		wprops.call("set_desktop_pet_paused", true)
-	var istage_ent: Variant = kernel.get("interior_stage")
-	if istage_ent != null:
+	var istage_ent: Variant = kernel.get("_interior_stage")
+	if istage_ent != null and is_instance_valid(istage_ent):
 		var chem_ent: Variant = istage_ent.get("_context_chemistry")
 		if chem_ent != null and is_instance_valid(chem_ent) and chem_ent is Node:
 			(chem_ent as Node).set_process(false)
@@ -1133,8 +1133,8 @@ func exit_mode(immediate: bool = false) -> Dictionary:
 		var wprops_ex: Variant = kernel.get("world_props")
 		if wprops_ex != null and wprops_ex.has_method("set_desktop_pet_paused"):
 			wprops_ex.call("set_desktop_pet_paused", false)
-		var istage_ex: Variant = kernel.get("interior_stage")
-		if istage_ex != null:
+		var istage_ex: Variant = kernel.get("_interior_stage")
+		if istage_ex != null and is_instance_valid(istage_ex):
 			var chem_ex: Variant = istage_ex.get("_context_chemistry")
 			if chem_ex != null and is_instance_valid(chem_ex) and chem_ex is Node:
 				(chem_ex as Node).set_process(true)
@@ -1144,8 +1144,8 @@ func exit_mode(immediate: bool = false) -> Dictionary:
 				cam_rig.call("resume_from_desktop_pet")
 			else:
 				cam_rig.set("desktop_pet_paused", false)
-			var istage: Variant = kernel.get("interior_stage")
-			if (istage == null or not bool(istage.get("is_active"))) and kernel.has_method("_on_camera_moved_acre"):
+			var istage: Variant = kernel.get("_interior_stage")
+			if (istage == null or not is_instance_valid(istage) or not bool(istage.get("is_active"))) and kernel.has_method("_on_camera_moved_acre"):
 				kernel.call("_on_camera_moved_acre", cam_rig.get("current_cam_acre"))
 		var uir: Variant = kernel.get("ui_root")
 		if uir != null:
@@ -1658,7 +1658,7 @@ func _compute_control_layout() -> void:
 			var dx_ch := 0.0 if IsleMotionScript.is_reduced_motion() else roundf((1.0 - k_ch) * -6.0)
 			_chat_composer.position = Vector2(roundf(_chat_composer_base_pos.x + dx_ch * _ui_scale_f), _chat_composer_base_pos.y)
 			_chat_composer.size = _chat_composer_rect_ui.size * _ui_scale_f
-			_chat_composer.add_theme_font_size_override("font_size", int(roundf(12.0 * _ui_scale_f)))
+			_chat_composer.add_theme_font_size_override("font_size", M.snap_font_size(int(roundf(12.0 * _ui_scale_f))))
 			_chat_composer.visible = is_active and not has_confirm
 			_chat_composer.modulate = Color(1.0, 1.0, 1.0, k_ch if (is_active and not has_confirm) else 1.0)
 	else:
@@ -3120,7 +3120,7 @@ func _draw_desktop_chat_drawer(ci: Control, font: Font) -> void:
 		M._draw_round_box(ci, _chat_sb_thumb_ui, sb_col, M.COL_LINE, 1, 2)
 
 	if blocks.is_empty():
-		var empty_txt := "还没有对话，给%s打个招呼吧" % rname if ready_now else "尚未连接 MaiBot，点右上角「设置」接入"
+		var empty_txt := "还没有聊天记录" if ready_now else "未连接麦麦"
 		var elines := M.wrap_text_px(empty_txt, inner.size.x - 8.0, fsize)
 		var ey := inner.position.y + maxf(14.0, (inner.size.y - float(elines.size()) * line_h) * 0.44)
 		for ln in elines:

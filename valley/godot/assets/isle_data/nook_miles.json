@@ -324,7 +324,7 @@
       "name": "树冠听风帖",
       "icon": "maple",
       "stat": "trees_shaken",
-      "desc": "点击树木执行「摇树」，收集掉落的树枝、果子或意外家具。",
+      "desc": "摇晃树木，收集掉落的树枝、果子或意外家具。",
       "tiers": [
         {"target": 5, "reward": 300, "prefix": "好奇的", "suffix": "摇树人"},
         {"target": 25, "reward": 500, "prefix": "幸运的", "suffix": "寻宝客"},
@@ -414,7 +414,7 @@
       "name": "微景生态相伴帖",
       "icon": "fish",
       "stat": "living_habitat_moments",
-      "desc": "点击已摆放的鱼缸/虫缸进行照料，或在桌上与搭档共享料理。",
+      "desc": "照料已摆放的鱼缸或生态缸，或在桌上与伙伴共享料理。",
       "tiers": [
         {"target": 1, "reward": 200, "prefix": "细心照料的", "suffix": "造景人"},
         {"target": 5, "reward": 400, "prefix": "亲近自然的", "suffix": "生态客"},
@@ -435,11 +435,11 @@
     }
   ],
   "miles_plus_pool": [
-    {"id": "mp_focus_1", "title": "在掌机完成 1 次番茄专注", "place": "掌机·专注", "stat": "focus_sessions_completed", "target": 1, "reward": 200, "icon": "clock", "pip_icon": "clock", "pips_max": 1, "biome": "any", "weather_pref": "rain"},
+    {"id": "mp_focus_1", "title": "在掌机完成 1 次番茄专注", "place": "掌机·专注", "stat": "focus_sessions_completed", "target": 1, "reward": 200, "icon": "focus_timer", "pip_icon": "focus_timer", "pips_max": 1, "biome": "any", "weather_pref": "rain"},
     {"id": "mp_weeds_5", "title": "在户外拔除 3 丛地面杂草", "place": "草地", "stat": "weeds_picked", "target": 3, "reward": 200, "icon": "leaf_item", "pip_icon": "leaf_item", "pips_max": 3, "biome": "any", "weather_pref": "clear"},
     {"id": "mp_branches_5", "title": "在树下捡起 3 根掉落的树枝", "place": "树林", "stat": "branches_picked", "target": 3, "reward": 200, "icon": "leaf_item", "pip_icon": "leaf_item", "pips_max": 3, "biome": "any", "weather_pref": "any"},
     {"id": "mp_fruit_3", "title": "摇晃果树并捡起 2 颗水果", "place": "果树", "stat": "fruit_picked", "target": 2, "reward": 200, "icon": "apple", "pip_icon": "apple", "pips_max": 2, "biome": "any", "weather_pref": "clear"},
-    {"id": "mp_shake_3", "title": "点击树木选择「摇树」2 次", "place": "树林", "stat": "trees_shaken", "target": 2, "reward": 200, "icon": "maple", "pip_icon": "leaf", "pips_max": 2, "biome": "any", "weather_pref": "clear"},
+    {"id": "mp_shake_3", "title": "在树林里摇晃树木 2 次", "place": "树林", "stat": "trees_shaken", "target": 2, "reward": 200, "icon": "maple", "pip_icon": "leaf", "pips_max": 2, "biome": "any", "weather_pref": "clear"},
     {"id": "mp_shells_3", "title": "在沙滩边捡起 2 枚海滩贝壳", "place": "沙滩", "stat": "shells_picked", "target": 2, "reward": 200, "icon": "sparkle", "pip_icon": "sparkle", "pips_max": 2, "biome": "island", "weather_pref": "any"},
     {"id": "mp_eat_1", "title": "从口袋吃 1 份水果或料理", "place": "口袋", "stat": "fruit_eaten", "target": 1, "reward": 200, "icon": "tea", "pip_icon": "apple", "pips_max": 1, "biome": "any", "weather_pref": "rain"},
     {"id": "mp_greet_2", "title": "找家园里的伙伴对话闲聊 1 次", "place": "伙伴", "stat": "partner_chats", "target": 1, "reward": 200, "icon": "chat", "pip_icon": "chat", "pips_max": 1, "biome": "any", "weather_pref": "any"},
@@ -454,7 +454,7 @@
     {"id": "mp_water_3", "title": "持浇水壶给花或菜浇水 2 格", "place": "花草/菜地", "stat": "flowers_watered", "target": 2, "reward": 200, "icon": "water", "pip_icon": "water", "pips_max": 2, "biome": "any", "requires_tool": "can", "weather_pref": "clear"},
     {"id": "mp_cook_1", "title": "使用料理灶台烹饪 1 道菜肴", "place": "灶台", "stat": "dishes_cooked", "target": 1, "reward": 200, "icon": "cooking_pot", "pip_icon": "cooking_pot", "pips_max": 1, "biome": "any", "requires_cooking": true, "weather_pref": "rain"},
     {"id": "mp_chop_3", "title": "装备斧头对树木「取木」2 次", "place": "树林", "stat": "wood_chopped", "target": 2, "reward": 200, "icon": "diy_card", "pip_icon": "diy_card", "pips_max": 2, "biome": "any", "requires_tool": "axe", "weather_pref": "clear"},
-    {"id": "mp_habitat_care_1", "title": "点击鱼缸或生态缸照料 1 次", "place": "鱼缸/虫缸", "stat": "habitat_care_actions", "target": 1, "reward": 200, "icon": "fish", "pip_icon": "fish", "pips_max": 1, "biome": "any", "weather_pref": "rain"},
+    {"id": "mp_habitat_care_1", "title": "照料鱼缸或生态缸 1 次", "place": "鱼缸/虫缸", "stat": "habitat_care_actions", "target": 1, "reward": 200, "icon": "fish", "pip_icon": "fish", "pips_max": 1, "biome": "any", "weather_pref": "rain"},
     {"id": "mp_pollinate_flora_1", "title": "为花丛浇水引来蝶蜂授粉 1 次", "place": "花丛", "stat": "pollinated_flowers", "target": 1, "reward": 200, "icon": "butterfly", "pip_icon": "sparkle", "pips_max": 1, "biome": "any", "requires_tool": "can", "weather_pref": "clear"},
     {"id": "mp_share_meal_1", "title": "品尝桌上料理或共餐 1 次", "place": "餐桌料理", "stat": "shared_meals", "target": 1, "reward": 200, "icon": "cooking_pot", "pip_icon": "cooking_pot", "pips_max": 1, "biome": "any", "requires_cooking": true, "weather_pref": "rain"},
     {"id": "mp_acoustic_jam_1", "title": "弹奏乐器或调节陶俑 1 次", "place": "乐器/陶俑", "stat": "acoustic_jams", "target": 1, "reward": 200, "icon": "music", "pip_icon": "music", "pips_max": 1, "biome": "any", "weather_pref": "any"}

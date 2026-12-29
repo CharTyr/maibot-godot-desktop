@@ -247,7 +247,7 @@ func select_cell(at: Vector2, double_click: bool) -> void:
 	selection = Vector2i((at - r.position) / r.size * Vector2(IsleTileMapScript.WIDTH, IsleTileMapScript.HEIGHT))
 	queue_redraw()
 	var k := kernel_ref
-	if k == null or k.interior_stage.is_active or k.ui_root.dialogue.is_open or k.ui_root._room_wipe_active or k._startup_select_mode or k._checkin_vista_active:
+	if k == null or k.is_interior_active() or k.ui_root.dialogue.is_open or k.ui_root._room_wipe_active or k._startup_select_mode or k._checkin_vista_active:
 		return
 	if not double_click and not (k.terraforming.helmet_on or k.is_building_place_mode() or k.ui_root.is_modal_open("outdoor_decor_ui")):
 		return

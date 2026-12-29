@@ -100,8 +100,16 @@ var _cached_focus_active: bool = false
 var _cached_focus_rem_sec: int = 0
 var _wake_btn: MBtn
 var _place_cancel_btn: MBtn
+const HOVER_CHIP_COLD_DELAY_S: float = 0.200
+const HOVER_CHIP_WARM_WINDOW_MS: int = 150
+
 var _hovered_icon_btn: MBtn = null
 var _hover_chip_layer: Control = null
+var _hover_chip_ready: bool = false
+var _hover_chip_last_hide_ms: int = -10000
+var _hover_chip_delay_tw: Tween = null
+var _minimap_ping_layer: Control = null
+var _last_minimap_ping_sig: int = -1
 
 var _minimap_tex: ImageTexture = null
 var _minimap_img: Image = null
@@ -377,8 +385,7 @@ func set_mouse_outside_window(outside: bool) -> void:
 		_idle_sec = maxf(_idle_sec, 0.0)
 		_offscreen_hovered = false
 		if _hovered_icon_btn != null:
-			_hovered_icon_btn = null
-			_redraw_hover_chip()
+			_set_hovered_icon_btn(null)
 		if _offscreen_touch_idx < 0:
 			_offscreen_pressed = false
 	else:
@@ -517,6 +524,37 @@ func get_top_left_layout_audit() -> Dictionary:
 	return {"compact": _is_compact, "count": rects.size(), "overlaps": overlaps, "overflows": overflows, "stamina_rect": _compute_stamina_rect()}
 
 
+func _set_hovered_icon_btn(next_btn: MBtn) -> void:
+	if next_btn == _hovered_icon_btn:
+		return
+	if _hover_chip_delay_tw != null and _hover_chip_delay_tw.is_valid():
+		_hover_chip_delay_tw.kill()
+	_hover_chip_delay_tw = null
+	var was_showing := (_hovered_icon_btn != null and _hover_chip_ready)
+	_hovered_icon_btn = next_btn
+	if next_btn == null:
+		if was_showing:
+			_hover_chip_last_hide_ms = Time.get_ticks_msec()
+		_hover_chip_ready = false
+		_redraw_hover_chip()
+		return
+	var now_ms := Time.get_ticks_msec()
+	var is_warm := was_showing or (now_ms - _hover_chip_last_hide_ms <= HOVER_CHIP_WARM_WINDOW_MS)
+	if DisplayServer.get_name() == "headless" or not is_inside_tree() or is_warm:
+		_hover_chip_ready = true
+		_redraw_hover_chip()
+		return
+	_hover_chip_ready = false
+	_redraw_hover_chip()
+	_hover_chip_delay_tw = create_tween()
+	_hover_chip_delay_tw.tween_interval(HOVER_CHIP_COLD_DELAY_S)
+	_hover_chip_delay_tw.tween_callback(func() -> void:
+		if _hovered_icon_btn == next_btn and next_btn != null and is_instance_valid(next_btn):
+			_hover_chip_ready = true
+			_redraw_hover_chip()
+	)
+
+
 func _bind_hud_button_hover(btn: MBtn, label: String) -> void:
 	if btn == null:
 		return
@@ -524,23 +562,23 @@ func _bind_hud_button_hover(btn: MBtn, label: String) -> void:
 	btn.hover_label = label
 	btn.mouse_entered.connect(func() -> void:
 		if _hovered_icon_btn != btn:
-			_hovered_icon_btn = btn
-			_redraw_hover_chip()
+			_set_hovered_icon_btn(btn)
 	)
 	btn.mouse_exited.connect(func() -> void:
 		if _hovered_icon_btn == btn:
-			_hovered_icon_btn = null
-			_redraw_hover_chip()
+			_set_hovered_icon_btn(null)
+	)
+	btn.button_down.connect(func() -> void:
+		if _hovered_icon_btn == btn:
+			_set_hovered_icon_btn(null)
 	)
 	btn.visibility_changed.connect(func() -> void:
 		if not btn.visible and _hovered_icon_btn == btn:
-			_hovered_icon_btn = null
-			_redraw_hover_chip()
+			_set_hovered_icon_btn(null)
 	)
 
 
 func _redraw_hover_chip() -> void:
-	queue_redraw()
 	if _hover_chip_layer != null and is_instance_valid(_hover_chip_layer):
 		_hover_chip_layer.queue_redraw()
 
@@ -550,7 +588,7 @@ func _get_hover_chip_buttons() -> Array[MBtn]:
 
 
 func get_active_hover_label_info() -> Dictionary:
-	if modal_blocking or dialogue_open or not visible or _chrome_alpha <= 0.15:
+	if not _hover_chip_ready or modal_blocking or dialogue_open or not visible or _chrome_alpha <= 0.15:
 		return {}
 	var b := _hovered_icon_btn
 	if b == null or not is_instance_valid(b) or not b.visible or not b.icon_only:
@@ -695,6 +733,14 @@ func _ready() -> void:
 	_place_cancel_btn.hide()
 	_place_cancel_btn.pressed.connect(func() -> void: cancel_building_place_requested.emit())
 	add_child(_place_cancel_btn)
+
+	_minimap_ping_layer = Control.new()
+	_minimap_ping_layer.name = "MinimapPingLayer"
+	_minimap_ping_layer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_minimap_ping_layer.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_minimap_ping_layer.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	_minimap_ping_layer.draw.connect(_draw_minimap_ping_layer)
+	add_child(_minimap_ping_layer)
 
 	_catch_proxy = Control.new()
 	_catch_proxy.name = "CatchCardProxy"
@@ -1830,8 +1876,7 @@ func _process(delta: float) -> void:
 	_chrome_alpha = IsleMotionScript.ease_out_ui(_chrome_vis_t)
 	_phone_btn.led_active = false
 	if (modal_blocking or dialogue_open or _chrome_alpha <= 0.15) and _hovered_icon_btn != null:
-		_hovered_icon_btn = null
-		_redraw_hover_chip()
+		_set_hovered_icon_btn(null)
 	var cur_f_act := (nook_miles != null and nook_miles.focus_active)
 	var cur_f_rem := nook_miles.get_focus_remaining_sec() if cur_f_act else 0
 	if cur_f_act != _cached_focus_active or cur_f_rem != _cached_focus_rem_sec:
@@ -1911,7 +1956,8 @@ func _process(delta: float) -> void:
 			_sync_overhead_btn_state()
 	_update_offscreen_indicator(delta)
 
-	# Include clock minute, season/band, room light, minimap ping, autosave LED, derby, fishing charge & posture in dirty sig!
+	# Include clock minute, season/band, room light, autosave LED, derby, fishing charge & posture in dirty sig!
+	# (480ms minimap ping_bit is isolated onto _minimap_ping_layer so stationary IsleHud never repaints its full canvas 2x/sec!)
 	var now_ms := Time.get_ticks_msec()
 	var clock_sig: int = 0
 	if clock != null and not dialogue_open:
@@ -1920,7 +1966,24 @@ func _process(delta: float) -> void:
 		var s_id_c: String = String(snap_c.get("season_id", "summer"))
 		var b_c: String = String(snap_c.get("time_band", "day"))
 		clock_sig = (int(dt_c.get("month", 1)) * 44640 + int(dt_c.get("day", 1)) * 1440 + int(dt_c.get("hour", 0)) * 60 + int(dt_c.get("minute", 0))) ^ (s_id_c.hash() * 3) ^ (b_c.hash() * 5)
-	var ping_bit: int = ((int(now_ms / 480) & 1) * 131071) if (cur_mm_drawn and _chrome_alpha > 0.05) else 0
+	var mm_ping_vis: bool = (not modal_blocking) and cur_mm_drawn and (_chrome_alpha > 0.05)
+	var ping_bit: int = ((int(now_ms / 480) & 1) * 131071) if mm_ping_vis else 0
+	var mm_ping_sig: int = (
+		(1 if mm_ping_vis else 0)
+		^ ping_bit
+		^ (player_cell.x * 1543)
+		^ (player_cell.y * 3079)
+		^ (int(roundf(_minimap_rect.position.x)) * 17)
+		^ (int(roundf(_minimap_rect.position.y)) * 29)
+		^ (int(roundf(_minimap_rect.size.x)) * 43)
+		^ (int(roundf(_minimap_rect.size.y)) * 59)
+		^ (128 if _is_pixel_desktop() else 0)
+	)
+	if mm_ping_sig != _last_minimap_ping_sig:
+		_last_minimap_ping_sig = mm_ping_sig
+		if _minimap_ping_layer != null and is_instance_valid(_minimap_ping_layer):
+			_minimap_ping_layer.visible = mm_ping_vis
+			_minimap_ping_layer.queue_redraw()
 	var autosave_led_bit: int = ((int(now_ms / 220) & 1) * 262143) if (_autosave_vis_t > 0.02 and not dialogue_open) else 0
 	var derby_sig: int = 0
 	if seasonal_events != null and bool(seasonal_events.get("derby_active")) and not modal_blocking:
@@ -1948,7 +2011,7 @@ func _process(delta: float) -> void:
 		)
 	var anim_active: bool = offscreen_anim or (_autosave_vis_t > 0.001 and _autosave_vis_t < 0.999) or (_toast_vis_t > 0.001 and _toast_vis_t < 0.999) or (_catch_vis_t > 0.001 and _catch_vis_t < 0.999) or (_catch_celebrate_t < 0.999 and _catch_vis_t > 0.02) or not is_equal_approx(_chrome_vis_t, target_a)
 	var sig: int = (
-		(stam_cur * 31) ^ hint_h ^ rst_h ^ offscreen_h ^ clock_sig ^ ping_bit ^ autosave_led_bit ^ derby_sig ^ fish_sig
+		(stam_cur * 31) ^ hint_h ^ rst_h ^ offscreen_h ^ clock_sig ^ autosave_led_bit ^ derby_sig ^ fish_sig
 		^ (int(roundf(_chrome_alpha * 100.0)) * 97)
 		^ (int(roundf(_autosave_vis_t * 100.0)) * 193)
 		^ (int(roundf(_toast_vis_t * 100.0)) * 389)
@@ -2102,8 +2165,7 @@ func _input(event: InputEvent) -> void:
 				next_hov_btn = hb
 				break
 		if next_hov_btn != _hovered_icon_btn:
-			_hovered_icon_btn = next_hov_btn
-			_redraw_hover_chip()
+			_set_hovered_icon_btn(next_hov_btn)
 		if _is_offscreen_pill_interactive():
 			var next_hov := _hit_test_offscreen_indicator(mm.position)
 			if next_hov != _offscreen_hovered:
@@ -2287,20 +2349,17 @@ func _draw() -> void:
 			M.draw_led(self, Vector2(roundf(sc.end.x - 18.0), roundf(sc.end.y - 16.0)), true)
 
 	# 4. Bottom-right Live Clickable Pixel Minimap in Millennium Hardware Bezel (desktop!)
-	if _should_draw_minimap() and _chrome_alpha > 0.05:
+	var show_mm_now := _should_draw_minimap() and _chrome_alpha > 0.05 and _minimap_rect.has_area()
+	if show_mm_now:
 		M.draw_chassis(self, _minimap_rect, false, M.COL_PANEL)
 		var inset_m := 4.0 if _is_pixel_desktop() else 6.0
 		var screen_r := Rect2(_minimap_rect.position + Vector2(inset_m, inset_m), _minimap_rect.size - Vector2(inset_m * 2.0, inset_m * 2.0))
 		M._draw_round_box(self, screen_r, Color("#607E8E"), Color("#686054"), 1, 5)
 		var inner := _minimap_inner_rect(_minimap_rect, inset_m)
 		draw_texture_rect(_minimap_tex, inner, false)
-		var px := roundf(inner.position.x + (float(player_cell.x) / float(IsleTileMapScript.WIDTH)) * inner.size.x)
-		var py := roundf(inner.position.y + (float(player_cell.y) / float(IsleTileMapScript.HEIGHT)) * inner.size.y)
-		var ping := (int(Time.get_ticks_msec() / 480) % 2) == 0
-		if ping:
-			draw_rect(Rect2(px - 3.0, py - 3.0, 6.0, 6.0), Color("#FFFDF4", 0.85), true)
-		draw_rect(Rect2(px - 2.0, py - 2.0, 4.0, 4.0), M.COL_LINE, true)
-		draw_rect(Rect2(px - 1.0, py - 1.0, 2.0, 2.0), M.COL_HOT, true)
+	if _minimap_ping_layer != null and is_instance_valid(_minimap_ping_layer):
+		_minimap_ping_layer.visible = show_mm_now
+		_minimap_ping_layer.queue_redraw()
 
 	# 5. M8 Compact Top-Center Dark Oscilloscope Derby Timer Pill (ONLY while Fishing Tourney / Bug-Off derby runs!)
 	if _banners_dirty:
@@ -2408,6 +2467,22 @@ func _draw() -> void:
 	# 8. Restrained Off-Screen Hero Direction Indicator Pill ($animate 140ms ease-out / 100ms exit, zero text clutter!)
 	if _offscreen_vis_t > 0.001 and _can_show_offscreen_indicator():
 		_draw_offscreen_hero_indicator()
+
+
+func _draw_minimap_ping_layer() -> void:
+	if _minimap_ping_layer == null or not is_instance_valid(_minimap_ping_layer):
+		return
+	if modal_blocking or not _should_draw_minimap() or _chrome_alpha <= 0.05 or not _minimap_rect.has_area():
+		return
+	var inset_m := 4.0 if _is_pixel_desktop() else 6.0
+	var inner := _minimap_inner_rect(_minimap_rect, inset_m)
+	var px := roundf(inner.position.x + (float(player_cell.x) / float(IsleTileMapScript.WIDTH)) * inner.size.x)
+	var py := roundf(inner.position.y + (float(player_cell.y) / float(IsleTileMapScript.HEIGHT)) * inner.size.y)
+	var ping := (int(Time.get_ticks_msec() / 480) % 2) == 0
+	if ping:
+		_minimap_ping_layer.draw_rect(Rect2(px - 3.0, py - 3.0, 6.0, 6.0), Color("#FFFDF4", 0.85), true)
+	_minimap_ping_layer.draw_rect(Rect2(px - 2.0, py - 2.0, 4.0, 4.0), M.COL_LINE, true)
+	_minimap_ping_layer.draw_rect(Rect2(px - 1.0, py - 1.0, 2.0, 2.0), M.COL_HOT, true)
 
 
 func _draw_catch_proxy() -> void:

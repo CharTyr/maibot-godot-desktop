@@ -15,7 +15,7 @@ const manifest = {version: 3, files: {'index.pck': entry}};
 async function boot({config = {requiredChunkFiles: ['index.pck']}, files = manifest,
     response, part = new Response('pck'), start,
     locks = {request: async (name, opts, run) => run({name})}} = {}) {
-    const calls = [], elements = {}, timers = [];
+    const calls = [], elements = {}, timers = [], listeners = {};
     class Classes extends Set { remove(name) { this.delete(name); } }
     const document = {body: {appendChild(el) { el.isConnected = true; }}, getElementById(id) {
         return elements[id] ??= {classList: new Classes(), hasAttribute: () => true,
@@ -25,7 +25,7 @@ async function boot({config = {requiredChunkFiles: ['index.pck']}, files = manif
     }};
     const window = {
         MAIVALLEY_CONFIG: config, location: {href: 'https://site.test/game/', reload() { calls.push('reload'); }},
-        addEventListener() {}, setTimeout(cb) { timers.push(cb); },
+        addEventListener(name, cb) { (listeners[name] ??= []).push(cb); }, setTimeout(cb) { timers.push(cb); },
         async fetch(input) {
             const key = new URL(input, this.location.href).pathname.slice('/game/'.length);
             calls.push(key);
@@ -43,7 +43,7 @@ async function boot({config = {requiredChunkFiles: ['index.pck']}, files = manif
     }
     launch(window, document, {locks}, Engine, {}, false, {warn() {}, error() {}});
     await tick();
-    return {window, document, calls, elements, timers};
+    return {window, document, calls, elements, timers, listeners};
 }
 
 function failed(page, reason) {
@@ -54,6 +54,21 @@ function failed(page, reason) {
 }
 
 async function check() {
+    // Static mobile-native, accessibility, reduced-motion & anti-truncation CSS contracts.
+    assert.match(shell, /<meta name="viewport"[^>]*viewport-fit=cover/);
+    assert.match(shell, /<meta name="viewport"[^>]*interactive-widget=resizes-content/);
+    assert.doesNotMatch(shell, /user-scalable\s*=\s*no/i);
+    assert.doesNotMatch(shell, /maximum-scale\s*=\s*1(\.0)?\b/i);
+    assert.match(shell, /height:\s*100dvh;/);
+    assert.match(shell, /-webkit-text-size-adjust:\s*100%;/);
+    assert.match(shell, /@media\s*\(hover:\s*hover\)\s*and\s*\(pointer:\s*fine\)/);
+    assert.match(shell, /@media\s*\(pointer:\s*coarse\)[\s\S]*?#mv-retry-btn[\s\S]*?min-height:\s*44px;/);
+    assert.match(shell, /@media\s*\(prefers-reduced-motion:\s*reduce\)/);
+    assert.match(shell, /#mv-notice\s*\{[^}]*user-select:\s*text;/);
+    assert.match(shell, /#mv-retry-btn\s*\{[^}]*touch-action:\s*manipulation;/);
+    assert.doesNotMatch(shell, /\.mv-title\s*\{[^}]*text-overflow:\s*ellipsis;/);
+    assert.match(shell, /<strong>松开导入家园存档<\/strong>/);
+
     const busy = await boot({locks: {request: async (name, opts, run) => {
         assert.equal(name, 'mai-valley-idbfs');
         assert.equal(opts.ifAvailable, true);
@@ -108,8 +123,38 @@ async function check() {
     assert.equal(valid.elements['mv-loader'].isConnected, false);
 
     // The selector is usable before the background island finishes booting.
+    const emitDrag = (type) => {
+        const dt = {dropEffect: 'uninitialized'};
+        let prevented = false;
+        for (const cb of (valid.listeners[type] || [])) {
+            cb({dataTransfer: dt, preventDefault() { prevented = true; }});
+        }
+        return {dt, prevented};
+    };
+    const blockedOver = emitDrag('dragover');
+    assert.equal(blockedOver.prevented, true);
+    assert.equal(blockedOver.dt.dropEffect, 'none');
+    assert.ok(!valid.elements['mv-drop-banner'].classList.has('is-active'));
+
     slow._mvSetSaveDropEnabled(true);
+    emitDrag('dragenter');
+    assert.ok(valid.elements['mv-drop-banner'].classList.has('is-active'));
+    emitDrag('dragenter');
+    emitDrag('dragleave');
+    assert.ok(valid.elements['mv-drop-banner'].classList.has('is-active'));
+    const activeOver = emitDrag('dragover');
+    assert.equal(activeOver.dt.dropEffect, 'copy');
+    emitDrag('dragleave');
+    assert.ok(!valid.elements['mv-drop-banner'].classList.has('is-active'));
+    emitDrag('dragenter');
+    assert.ok(valid.elements['mv-drop-banner'].classList.has('is-active'));
+    emitDrag('drop');
+    assert.ok(!valid.elements['mv-drop-banner'].classList.has('is-active'));
+
+    emitDrag('dragenter');
+    assert.ok(valid.elements['mv-drop-banner'].classList.has('is-active'));
     slow._mvBootFailed('preview_failed');
+    assert.ok(!valid.elements['mv-drop-banner'].classList.has('is-active'));
     valid.timers.forEach(cb => cb());
     slow._mvNotifyInputReady();
     slow._mvBootFailed('stale_error');

@@ -166,7 +166,9 @@ func _compute_layout() -> void:
 	var rows := clampi(int(ceil(float(cap) / 10.0)), 2, 4)
 	var pw: float = minf(vs.x - 16.0, 504.0 if _is_compact else (556.0 if not is_large else 612.0))
 	var pad := 10.0 if not is_large else 16.0
-	var top_h := 42.0 if not is_large else 58.0
+	var mod_hdr_h := 36.0 if not is_large else M.SP_48
+	var groove_clear := 6.0 if _tier != M.TIER_DESKTOP else 8.0
+	var top_h := mod_hdr_h + 2.0 + groove_clear
 	var foot_h := 26.0 if not is_large else 34.0
 	var sw := 42.0 if _is_compact else (46.0 if not is_large else 48.0)
 	var sh := 39.0 if _is_compact else (44.0 if not is_large else 48.0)
@@ -178,7 +180,7 @@ func _compute_layout() -> void:
 	_panel_rect = Rect2(px, py, pw, ph)
 	var cw := 26.0 if _is_compact else (28.0 if not is_large else 32.0)
 	var ch := 24.0 if not is_large else 30.0
-	_close_rect = Rect2(px + pw - pad - cw, py + (8.0 if not is_large else 10.0), cw, ch)
+	_close_rect = Rect2(px + pw - pad - cw, roundf(py + (mod_hdr_h - ch) * 0.5), cw, ch)
 
 	var top_y := py + top_h
 	var foot_y := py + ph - pad - foot_h
@@ -323,7 +325,7 @@ func _draw() -> void:
 			any_occ = true
 			break
 	if not any_occ:
-		M.draw_empty_state(self, _lcd_rect, "gift", "暂无可赠送的物品", "口袋里放入小物、水果或服饰即可赠礼")
+		M.draw_empty_state(self, _lcd_rect, "gift", "暂无可赠送的物品", "口袋暂无可赠物品")
 	else:
 		for i in range(_slot_rects.size()):
 			var sr := _slot_rects[i]

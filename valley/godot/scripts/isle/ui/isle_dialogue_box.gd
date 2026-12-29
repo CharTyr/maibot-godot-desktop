@@ -52,6 +52,7 @@ func _ready() -> void:
 	visible = false
 	set_anchors_preset(Control.PRESET_FULL_RECT)
 	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	set_process(false)
 	resized.connect(func() -> void:
 		if is_open:
 			_cached_wrap_key = ""
@@ -81,6 +82,7 @@ func close_dialogue(choice_id: String = "") -> void:
 	if not is_open:
 		return
 	is_open = false
+	set_process(false)
 	IsleMotionScript.cancel_motion(self, true)
 	_kstate.reset(self)
 	_pages.clear()
@@ -124,12 +126,13 @@ func _load_current_page() -> void:
 	_choice_scroll = 0
 	_pan_accum = 0.0
 	_choice_pop_started = _text_done and not _choices.is_empty()
-	_choice_pop_t = 1.0 if DisplayServer.get_name() == "headless" else 0.0
+	_choice_pop_t = 1.0 if (DisplayServer.get_name() == "headless" or IsleMotionScript.is_reduced_motion()) else 0.0
 	_cached_wrap_key = ""
 	_cached_rich_lines.clear()
 	_last_bob_px = -999
 	_last_nudge_px = -999
 	_kstate.reset(self)
+	set_process(DisplayServer.get_name() != "headless" and not (_text_done and IsleMotionScript.is_reduced_motion()))
 	compute_choice_layout()
 	queue_redraw()
 
@@ -164,7 +167,8 @@ func finish_reveal_immediately() -> void:
 
 
 func _process(delta: float) -> void:
-	if not is_open:
+	if not is_open or not visible:
+		set_process(false)
 		return
 	_bob_t += delta
 	var dirty := false
@@ -180,6 +184,16 @@ func _process(delta: float) -> void:
 			_text_done = true
 			compute_choice_layout()
 			dirty = true
+	if _text_done and IsleMotionScript.is_reduced_motion():
+		_choice_pop_started = not _choices.is_empty()
+		_choice_pop_t = 1.0
+		_last_bob_px = 0
+		_last_nudge_px = 0
+		if dirty:
+			compute_choice_layout()
+			queue_redraw()
+		set_process(false)
+		return
 	if _text_done and not _choices.is_empty():
 		if not _choice_pop_started:
 			_choice_pop_started = true
@@ -234,7 +248,7 @@ func compute_choice_layout() -> void:
 	_ensure_choice_idx_visible()
 	var row_h := clampf(floorf((max_avail_ch - 16.0 - bar_pad * 2.0) / float(maxi(1, _choice_vis_cap))), min_row_h, pref_row_h)
 	var ch := float(_choice_vis_cap) * row_h + 16.0 + bar_pad * 2.0
-	var pop_k := 1.0 if DisplayServer.get_name() == "headless" else IsleMotionScript.ease_out_ui(_choice_pop_t)
+	var pop_k := 1.0 if (DisplayServer.get_name() == "headless" or IsleMotionScript.is_reduced_motion()) else IsleMotionScript.ease_out_ui(_choice_pop_t)
 	var pop_dy := roundf((1.0 - pop_k) * 6.0)
 	var cx := roundf(bx + bw - cw - 6.0)
 	var cy := maxf(8.0, roundf(by - ch - 8.0 + pop_dy))
@@ -437,7 +451,7 @@ func _draw() -> void:
 		M.draw_text(self, f, Vector2(pg_x, lcd_r.end.y - 6.0), pg_s, HORIZONTAL_ALIGNMENT_RIGHT, 28.0, 12, M.COL_SCREEN_DIM)
 
 	if _text_done and _choices.is_empty():
-		var bob := roundf(sin(_bob_t * TAU * 2.8) * 2.0)
+		var bob := 0.0 if IsleMotionScript.is_reduced_motion() else roundf(sin(_bob_t * TAU * 2.8) * 2.0)
 		var tx := roundf(lcd_r.end.x - 18.0)
 		var ty := roundf(lcd_r.end.y - 13.0 + bob)
 		draw_rect(Rect2(tx - 1.0, ty - 1.0, 12.0, 3.0), M.COL_LINE, true)
@@ -476,7 +490,7 @@ func _draw() -> void:
 			var is_prs := _kstate.is_pressed(ck)
 			var face := M.draw_keycap(self, rr, "mint" if sel else "normal", is_prs, is_hov or sel)
 			if sel:
-				var nudge := roundf(sin(_bob_t * TAU * 3.0) * 1.0)
+				var nudge := 0.0 if IsleMotionScript.is_reduced_motion() else roundf(sin(_bob_t * TAU * 3.0) * 1.0)
 				var ax := roundf(face.position.x + 6.0 + nudge)
 				var ay := roundf(face.position.y + (face.size.y - 8.0) * 0.5)
 				draw_rect(Rect2(ax, ay, 2.0, 8.0), M.COL_HOT, true)

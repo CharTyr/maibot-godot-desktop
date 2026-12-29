@@ -43,10 +43,180 @@ var seasonal_events: Variant = null
 var onboarding: Variant = null
 var world_seed: int = 20260501
 
+class BulletinNotesList extends Control:
+	## Custom Millennium LCD bulletin note list (zero raw Godot ItemList, zero OS native tooltip,
+	## full multi-line wrapped note legibility with IsleScrollbarDrag).
+	signal item_selected(index: int)
+	signal empty_clicked(at_position: Vector2, mouse_button_index: int)
+
+	var item_count: int = 0
+	var _items: Array[Dictionary] = []
+	var _selected_idx: int = -1
+	var _scroll_y: float = 0.0
+	var _max_scroll: float = 0.0
+	var _row_boxes: Array[Rect2] = []
+	var _scrollbar: IsleScrollbarDragScript = IsleScrollbarDragScript.new()
+	var _kstate: M.KeycapState = M.KeycapState.new()
+
+	func _init() -> void:
+		clip_contents = true
+		mouse_filter = Control.MOUSE_FILTER_STOP
+		texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+		resized.connect(func() -> void:
+			_rebuild_metrics()
+			queue_redraw()
+		)
+
+	func clear() -> void:
+		_items.clear()
+		item_count = 0
+		_selected_idx = -1
+		_scroll_y = 0.0
+		_max_scroll = 0.0
+		_row_boxes.clear()
+		_scrollbar.reset()
+		_kstate.reset(self)
+		queue_redraw()
+
+	func add_item(p_text: String) -> int:
+		var idx := _items.size()
+		_items.append({"text": p_text, "meta": null, "lines": PackedStringArray()})
+		item_count = _items.size()
+		_rebuild_metrics()
+		queue_redraw()
+		return idx
+
+	func set_item_metadata(idx: int, meta: Variant) -> void:
+		if idx >= 0 and idx < _items.size():
+			_items[idx]["meta"] = meta
+
+	func get_item_metadata(idx: int) -> Variant:
+		if idx >= 0 and idx < _items.size():
+			return _items[idx].get("meta", null)
+		return null
+
+	func select(idx: int) -> void:
+		if idx >= 0 and idx < _items.size():
+			_selected_idx = idx
+		else:
+			_selected_idx = -1
+		queue_redraw()
+
+	func deselect_all() -> void:
+		if _selected_idx != -1:
+			_selected_idx = -1
+			queue_redraw()
+
+	func get_selected_items() -> PackedInt32Array:
+		var out := PackedInt32Array()
+		if _selected_idx >= 0 and _selected_idx < _items.size():
+			out.append(_selected_idx)
+		return out
+
+	func _rebuild_metrics() -> void:
+		_row_boxes.clear()
+		if _items.is_empty() or size.x < 24.0 or size.y < 24.0:
+			_max_scroll = 0.0
+			_scroll_y = 0.0
+			_scrollbar.clear_geometry()
+			return
+		var pad := 6.0
+		var inner_w := maxf(48.0, size.x - pad * 2.0 - 8.0)
+		var text_w := maxf(36.0, inner_w - 30.0)
+		var cy := pad
+		for i in range(_items.size()):
+			var lines := M.wrap_text_px(String(_items[i].get("text", "")), text_w, 12)
+			if lines.is_empty():
+				lines = PackedStringArray([""])
+			_items[i]["lines"] = lines
+			var rh := maxf(28.0, float(lines.size()) * 15.0 + 10.0)
+			_row_boxes.append(Rect2(pad, cy, inner_w, rh))
+			cy += rh + 4.0
+		var content_h := maxf(0.0, cy - 4.0 + pad)
+		_max_scroll = maxf(0.0, content_h - size.y)
+		_scroll_y = clampf(_scroll_y, 0.0, _max_scroll)
+		if _max_scroll > 0.5:
+			var track_r := Rect2(roundf(size.x - 7.0), 4.0, 4.0, maxf(8.0, size.y - 8.0))
+			_scrollbar.configure(track_r, content_h, size.y, _scroll_y, _max_scroll, 18.0, 6.0)
+		else:
+			_scrollbar.clear_geometry()
+
+	func _gui_input(event: InputEvent) -> void:
+		if _max_scroll > 0.5:
+			var sres := _scrollbar.handle_event(event, Vector2.ZERO, _scroll_y, _max_scroll)
+			if bool(sres.get("changed", false)):
+				_scroll_y = clampf(float(sres["scroll"]), 0.0, _max_scroll)
+			if bool(sres.get("changed", false)) or bool(sres.get("redraw", false)):
+				queue_redraw()
+			if bool(sres.get("consumed", false)):
+				IsleScrollbarDragScript.apply_cursor(self, [_scrollbar])
+				accept_event()
+				return
+		var hits: Dictionary = {}
+		for i in range(_row_boxes.size()):
+			var vr := Rect2(_row_boxes[i].position - Vector2(0.0, _scroll_y), _row_boxes[i].size)
+			if vr.end.y >= 0.0 and vr.position.y <= size.y:
+				hits["n_%d" % i] = vr
+		_kstate.update(self, event, hits)
+		IsleScrollbarDragScript.apply_cursor(self, [_scrollbar])
+		if event is InputEventMouseButton and (event as InputEventMouseButton).pressed:
+			var mb := event as InputEventMouseButton
+			if mb.button_index == MOUSE_BUTTON_WHEEL_UP and _max_scroll > 0.0:
+				_scroll_y = maxf(0.0, _scroll_y - 28.0)
+				_rebuild_metrics()
+				queue_redraw()
+				accept_event()
+				return
+			if mb.button_index == MOUSE_BUTTON_WHEEL_DOWN and _max_scroll > 0.0:
+				_scroll_y = minf(_max_scroll, _scroll_y + 28.0)
+				_rebuild_metrics()
+				queue_redraw()
+				accept_event()
+				return
+			if mb.button_index == MOUSE_BUTTON_LEFT:
+				for i in range(_row_boxes.size()):
+					var vr := Rect2(_row_boxes[i].position - Vector2(0.0, _scroll_y), _row_boxes[i].size)
+					if vr.has_point(mb.position):
+						_selected_idx = i
+						ValleyPocketUiTheme.play_sfx("select", self)
+						item_selected.emit(i)
+						queue_redraw()
+						accept_event()
+						return
+				deselect_all()
+				empty_clicked.emit(mb.position, mb.button_index)
+				accept_event()
+
+	func _draw() -> void:
+		M.draw_lcd_screen(self, Rect2(Vector2.ZERO, size), false, true)
+		if _items.is_empty():
+			return
+		if _row_boxes.size() != _items.size():
+			_rebuild_metrics()
+		var f := M.get_body_font()
+		for i in range(_row_boxes.size()):
+			var vr := Rect2(_row_boxes[i].position.x, roundf(_row_boxes[i].position.y - _scroll_y), _row_boxes[i].size.x, _row_boxes[i].size.y)
+			if vr.end.y < 2.0 or vr.position.y > size.y - 2.0:
+				continue
+			var is_sel := (i == _selected_idx)
+			var rk := "n_%d" % i
+			var face := M.draw_keycap(self, vr, "mint" if is_sel else "normal", _kstate.is_pressed(rk), _kstate.is_hovered(rk))
+			var pin_ic := M.get_duotone_icon("pin", 12, false)
+			if pin_ic != null:
+				draw_texture(pin_ic, Vector2(face.position.x + 6.0, roundf(face.position.y + 5.0)))
+			var lines: PackedStringArray = _items[i].get("lines", PackedStringArray()) as PackedStringArray
+			var ty0 := roundf(face.position.y + maxf(2.0, (face.size.y - float(lines.size()) * 15.0) * 0.5))
+			var ink := M.COL_ON_INK if is_sel else M.COL_INK_DEEP
+			for li in range(lines.size()):
+				M.draw_text(self, f, Vector2(face.position.x + 22.0, M.text_baseline_y(ty0 + float(li) * 15.0, 15.0, 12)), lines[li], HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, ink)
+		if _max_scroll > 0.5:
+			_scrollbar.draw(self, Color("#E3D9C3"), M.COL_HOT, Color("#D96C42"), M.COL_HOT_SIDE)
+
+
 var is_open: bool = false
 var _visit: Variant
 var _board := VBoxContainer.new()
-var _notes := ItemList.new()
+var _notes := BulletinNotesList.new()
 var _board_empty: Control = null
 var _text := LineEdit.new()
 var _post_btn: MBtn = null
@@ -87,15 +257,7 @@ func _ready() -> void:
 	add_child(_board)
 	_board.hide()
 	_notes.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	_notes.auto_height = false
-	_notes.max_columns = 1
-	_notes.add_theme_stylebox_override("panel", M.make_pixel_input_style())
-	_notes.add_theme_color_override("font_color", M.COL_INK_DEEP)
-	_notes.add_theme_font_override("font", M.get_body_font())
-	_notes.add_theme_font_size_override("font_size", 12)
-	_notes.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	_notes.item_selected.connect(func(_idx: int) -> void: _sync_board_buttons())
-	_notes.multi_selected.connect(func(_idx: int, _sel: bool) -> void: _sync_board_buttons())
 	_notes.empty_clicked.connect(func(_at: Vector2, _btn: int) -> void:
 		_notes.deselect_all()
 		_sync_board_buttons()
@@ -191,7 +353,7 @@ func _draw_board_empty() -> void:
 		Rect2(Vector2.ZERO, _board_empty.size),
 		"newspaper",
 		"还没有留言",
-		"在下方写一句贴到公告板上"
+		""
 	)
 
 
@@ -275,7 +437,6 @@ func refresh_notes() -> void:
 		var line := "%s · %s / %s　%s" % [n.game_date_label,n.author_home,n.author_name,n.text]
 		var idx := _notes.add_item(line)
 		_notes.set_item_metadata(idx,n.note_id)
-		_notes.set_item_tooltip(idx,line)
 		_note_can_delete.append(_can_delete_note(n))
 	_sync_board_buttons()
 
@@ -292,7 +453,7 @@ func open_modal(initial_tab: int = 0, visit = null) -> void:
 	_body_scroll_line = 0
 	_body_scroll_f = 0.0
 	_body_scrollbar.reset()
-	_tab_anim_elapsed = 0.0
+	_tab_anim_elapsed = IsleMotionScript.TAB_SWITCH_DUR_S
 	_wrapped_cache_key = ""
 	_almanac_cache_key = ""
 	_kstate.reset(self)
@@ -303,7 +464,7 @@ func open_modal(initial_tab: int = 0, visit = null) -> void:
 	else:
 		_selected_id = ""
 	_compute_layout()
-	set_process(DisplayServer.get_name() != "headless")
+	set_process(false)
 	IsleMotionScript.animate_modal_open(self)
 	ValleyPocketUiTheme.play_sfx("open", self)
 	queue_redraw()
@@ -354,7 +515,8 @@ func _switch_tab(tab_idx: int) -> void:
 	_active_tab = next_t
 	_board.visible = _active_tab == 2
 	refresh_notes()
-	_tab_anim_elapsed = 0.0
+	var anim_tabs := DisplayServer.get_name() != "headless" and not IsleMotionScript.is_reduced_motion()
+	_tab_anim_elapsed = 0.0 if anim_tabs else IsleMotionScript.TAB_SWITCH_DUR_S
 	_body_scroll_f = float(_body_scroll_line)
 	_body_scrollbar.reset()
 	_row_rects.clear()
@@ -369,7 +531,7 @@ func _switch_tab(tab_idx: int) -> void:
 			if String(l.get("id", "")) == _selected_id and not bool(l.get("read", false)):
 				mark_read_requested.emit(_selected_id)
 				break
-	if DisplayServer.get_name() != "headless":
+	if anim_tabs:
 		set_process(true)
 	ValleyPocketUiTheme.play_sfx("tab", self)
 	_compute_layout()

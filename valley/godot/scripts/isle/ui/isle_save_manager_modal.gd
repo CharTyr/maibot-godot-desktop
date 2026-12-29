@@ -463,7 +463,7 @@ func open_ingame(p_active_slot: String, p_read_only: bool = false, p_recovered_b
 	_feedback_text = ""
 	_feedback_is_error = false
 	if active_recovered_backup:
-		_feedback_text = "当前为备份只读预览，点右下「另存为可写档」即可恢复正常保存"
+		_feedback_text = "备份只读预览 ·「另存可写档」可恢复保存"
 	elif active_read_only and not active_volatile:
 		_feedback_text = "当前会话处于只读保护模式"
 	_tab_anim_s = 1.0
@@ -665,17 +665,23 @@ func _process(delta: float) -> void:
 		set_process(false)
 		return
 	var dirty := false
+	var rm := IsleMotionScript.is_reduced_motion()
 	if _tab_anim_s < IsleMotionScript.TAB_SWITCH_DUR_S:
-		_tab_anim_s = minf(IsleMotionScript.TAB_SWITCH_DUR_S, _tab_anim_s + delta)
+		_tab_anim_s = IsleMotionScript.TAB_SWITCH_DUR_S if rm else minf(IsleMotionScript.TAB_SWITCH_DUR_S, _tab_anim_s + delta)
 		dirty = true
-	if DisplayServer.get_name() != "headless":
+	if DisplayServer.get_name() != "headless" and not rm:
 		var prev_pulse := sin(_cursor_phase_s * TAU * 2.1) > 0.15
 		_cursor_phase_s += delta
 		var next_pulse := sin(_cursor_phase_s * TAU * 2.1) > 0.15
 		if prev_pulse != next_pulse:
 			dirty = true
+	elif _cursor_phase_s != 0.0:
+		_cursor_phase_s = 0.0
+		dirty = true
 	if dirty:
 		queue_redraw()
+	if (DisplayServer.get_name() == "headless" or rm) and _tab_anim_s >= IsleMotionScript.TAB_SWITCH_DUR_S:
+		set_process(false)
 
 
 func _refresh_portrait_cache() -> void:
@@ -792,7 +798,7 @@ func _compute_layout() -> void:
 	_panel_rect = Rect2(roundf((vp.x - pw) * 0.5), roundf((vp.y - ph) * 0.5), roundf(pw), roundf(ph))
 
 	var pad := M.SP_12 if _is_compact else M.SP_16
-	var header_h := 36.0 if _is_compact else 44.0
+	var header_h := 36.0 if _is_compact else M.SP_48
 	var h_btn_h := M.H_KEY_SM if _is_compact else M.H_KEY_MD
 	var hy := roundf(_panel_rect.position.y + (header_h - h_btn_h) * 0.5)
 
@@ -812,7 +818,7 @@ func _compute_layout() -> void:
 	var footer_h := M.H_KEY_MD if _is_compact else M.SP_32
 	var footer_y := roundf(_panel_rect.end.y - pad - footer_h)
 	var fb_strip_h := 20.0 if not _feedback_text.is_empty() else 0.0
-	var lcd_top := groove_y + M.SP_8
+	var lcd_top := groove_y + (M.SP_8 if _is_compact else 10.0)
 	var lcd_bot := footer_y - M.SP_8 - (fb_strip_h + M.SP_4 if fb_strip_h > 0.0 else 0.0)
 	_lcd_rect = Rect2(roundf(_panel_rect.position.x + pad), lcd_top, roundf(_panel_rect.size.x - pad * 2.0), maxf(80.0, roundf(lcd_bot - lcd_top)))
 
@@ -1907,11 +1913,11 @@ func _draw() -> void:
 		right_lim = pill_right - pill_w_hdr - 8.0
 	elif _close_rect.size.x > 0.0:
 		right_lim = _close_rect.position.x - 6.0
-	M.draw_module_header(self, _panel_rect, header_title, f, true, right_lim, true, mode == "ingame" and not _is_compact and _header_save_rect.size.x <= 0.0)
+	M.draw_module_header(self, _panel_rect, header_title, f, _is_compact, right_lim, true, mode == "ingame" and not _is_compact and _header_save_rect.size.x <= 0.0)
 
 	# Top-right controls / startup counter pill
 	if mode == "startup":
-		var header_h := 36.0 if _is_compact else 44.0
+		var header_h := 36.0 if _is_compact else M.SP_48
 		var pill_right_x := (_close_rect.position.x - M.SP_8) if _close_rect.size.x > 0.0 else (_panel_rect.end.x - 14.0)
 		var pill_r := Rect2(roundf(pill_right_x - pill_w_hdr), roundf(_panel_rect.position.y + (header_h - 22.0) * 0.5), pill_w_hdr, 22.0)
 		M.draw_badge_pill(self, pill_r, "save_card", cnt_txt_hdr, Color("#EFE8D6"), Color("#CFC5AE"), M.COL_INK_DEEP)
@@ -2202,7 +2208,7 @@ func _draw_slots_lcd(f: Font, y_off: float) -> void:
 			_lcd_rect,
 			"save_card",
 			"暂无家园存档",
-			"点击下方按钮开启新家园"
+			""
 		)
 		return
 
@@ -2382,7 +2388,7 @@ func _draw_import_lcd(f: Font, y_off: float) -> void:
 	if _bundles.is_empty():
 		var emp_r := Rect2(_lcd_rect.position.x, note_y + 18.0, _lcd_rect.size.x, _lcd_rect.size.y - 24.0)
 		var emp_title := "拖入或选择 .mvsave.json 存档包" if is_web_ui else "备份目录中暂无 .mvsave.json 存档包"
-		var emp_sub := "点击下方「选择存档文件」或直接拖入浏览器窗口" if is_web_ui else "可点击下方「选择文件」从电脑任意位置选择存档包导入"
+		var emp_sub := "支持 .mvsave.json 家园存档包"
 		M.draw_empty_state(
 			self,
 			emp_r,

@@ -1600,7 +1600,7 @@ func _draw() -> void:
 				M._draw_round_box(self, cd_r, Color("#F7F0DF"), Color("#6E5D4F"), 2, 12)
 				var num_r := Rect2(cd_r.position.x + 6.0, cd_r.position.y + 4.0, 24.0, cd_h - 8.0)
 				M._draw_round_box(self, num_r, Color("#E5785B"), Color("#422A2D"), 1, 8)
-				M.draw_text(self, f, Vector2(num_r.position.x, M.text_baseline_y(num_r.position.y, num_r.size.y, 14)), str(photo_cd_number), HORIZONTAL_ALIGNMENT_CENTER, num_r.size.x, 14, Color("#FFFDF6"), true)
+				M.draw_text(self, f, Vector2(num_r.position.x, M.text_baseline_y(num_r.position.y, num_r.size.y, 12)), str(photo_cd_number), HORIZONTAL_ALIGNMENT_CENTER, num_r.size.x, 12, Color("#FFFDF6"), true)
 				var cd_msg := "%s 发起合影" % (photo_cd_from_name if not photo_cd_from_name.is_empty() else "旅人")
 				M.draw_text(self, f, Vector2(num_r.end.x + 8.0, M.text_baseline_y(cd_r.position.y, cd_r.size.y, 12)), M.fit_text_px(cd_msg, cd_r.size.x - 44.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, Color("#422A2D"), true)
 

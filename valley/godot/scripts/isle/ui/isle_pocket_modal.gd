@@ -436,7 +436,7 @@ func _open_slot_popover(slot_idx: int) -> void:
 		if qty == 2:
 			_popover_actions.append({"id": "split_one", "label": "分出 1"})
 		elif qty > 2:
-			_popover_actions.append({"id": "split_pick", "label": "拆分数量..."})
+			_popover_actions.append({"id": "split_pick", "label": "拆分"})
 		if allow_lock:
 			var is_p_locked := bool((sd.get("meta", {}) as Dictionary).get("locked", false)) if (sd.get("meta") is Dictionary) else false
 			_popover_actions.append({"id": "toggle_lock", "label": "解除锁定" if is_p_locked else "锁定", "icon": "unlock" if is_p_locked else "lock"})
@@ -526,7 +526,7 @@ func _open_slot_popover(slot_idx: int) -> void:
 		if qty == 2:
 			_popover_actions.append({"id": "split_one", "label": "分出 1"})
 		elif qty > 2:
-			_popover_actions.append({"id": "split_pick", "label": "拆分数量..."})
+			_popover_actions.append({"id": "split_pick", "label": "拆分"})
 		if iid not in ["camp_tent_kit", "partner_cabin_kit", "harbor_pass"]:
 			if allow_lock:
 				var is_item_locked := bool((sd.get("meta", {}) as Dictionary).get("locked", false)) if (sd.get("meta") is Dictionary) else false
@@ -981,7 +981,7 @@ func _get_item_thumb(iid: String, var_s: String = "") -> Texture2D:
 
 
 func _draw() -> void:
-	if not is_open:
+	if not is_open and not IsleMotionScript.is_closing(self):
 		return
 	var cur_cap := pockets.capacity if pockets != null else 20
 	if _layout_dirty or _layout_vp_size != size or _layout_cap != cur_cap:
@@ -1202,9 +1202,16 @@ func _draw() -> void:
 	# Move each menu as one surface, keeping the grid out of the gaps between keys.
 	if _popover_open or _bells_pop_open:
 		var menu := (_popover_rect if _popover_open else _bells_pop_rect).grow(M.SP_4)
-		var progress := clampf(_pop_elapsed / IsleMotionScript.POPOVER_DUR_S, 0.0, 1.0)
-		var dy := 0.0 if IsleMotionScript.is_reduced_motion() else roundf(M.SP_4 * (1.0 - IsleMotionScript.ease_out_ui(progress)))
-		draw_set_transform(Vector2(0, dy), 0.0, Vector2.ONE)
+		var progress := 1.0 if not _pop_animating else clampf(_pop_elapsed / IsleMotionScript.POPOVER_DUR_S, 0.0, 1.0)
+		var ease_k := IsleMotionScript.ease_out_ui(progress)
+		var pop_off := Vector2.ZERO
+		if not IsleMotionScript.is_reduced_motion():
+			if _popover_open:
+				var dir_x := -1.0 if (_popover_rect.get_center().x >= _pop_anchor.x) else 1.0
+				pop_off = Vector2(roundf(dir_x * 6.0 * (1.0 - ease_k)), 0.0)
+			else:
+				pop_off = Vector2(0.0, roundf(6.0 * (1.0 - ease_k)))
+		draw_set_transform(pop_off, 0.0, Vector2.ONE)
 		M._draw_round_box(self, Rect2(menu.position + Vector2(2, 3), menu.size), M.COL_FLOAT_SHADOW, Color.TRANSPARENT, 0, 6)
 		M.draw_cozy_card(self, menu, M.COL_PANEL, M.COL_LINE, M.COL_LO, 4.0)
 	if _popover_open:

@@ -97,7 +97,6 @@ static func resolve_handheld_prop_id(item_id: String, db: IsleContentDBScript = 
 		"tool_watering_can": return "watering_can"
 		"tool_golden_watering_can": return "watering_can_golden"
 		"tool_vault_pole": return "vault_pole"
-		"tool_ladder": return "ladder"
 		"tool_star_wand": return "star_wand"
 		"item_spring_lantern_hand": return "spring_lantern_hand"
 		"item_glow_lightstick": return "glow_lightstick"

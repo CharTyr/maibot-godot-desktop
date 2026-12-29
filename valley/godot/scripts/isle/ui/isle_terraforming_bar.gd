@@ -256,7 +256,7 @@ func _process(delta: float) -> void:
 		_sync_swatch_proxy()
 		set_process(false)
 		return
-	var dur := 0.190 if _swatch_open else 0.115
+	var dur := IsleMotionScript.SWATCH_POPOVER_DUR_S if _swatch_open else 0.105
 	_swatch_vis_t = move_toward(_swatch_vis_t, target_t, delta / dur)
 	if is_equal_approx(_swatch_vis_t, target_t):
 		_swatch_vis_t = target_t
@@ -1259,10 +1259,14 @@ func _draw_swatch_proxy() -> void:
 	if f == null:
 		return
 	var p := _swatch_proxy
-	var k_pos := _toybox_pop(_swatch_vis_t, 1.85) if _swatch_open else IsleMotionScript.ease_out_ui(_swatch_vis_t)
-	var dy := 0.0 if IsleMotionScript.is_reduced_motion() else roundf((1.0 - k_pos) * 22.0)
+	var k_pos := IsleMotionScript.ease_out_gentle_back(_swatch_vis_t) if _swatch_open else IsleMotionScript.ease_out_ui(_swatch_vis_t)
+	var off := Vector2.ZERO
+	if not IsleMotionScript.is_reduced_motion():
+		var origin_dx := clampf((_btn_mat.get_center().x - _swatch_pop_rect.get_center().x) * 0.25, -14.0, 14.0) if _btn_mat.has_area() else 0.0
+		var origin_dy := clampf(_btn_mat.get_center().y - _swatch_pop_rect.end.y + 8.0, 8.0, 14.0) if _btn_mat.has_area() else 12.0
+		off = Vector2(roundf(origin_dx * (1.0 - k_pos)), roundf(origin_dy * (1.0 - k_pos)))
 	var sel_pk := _selected_path_kind()
-	p.draw_set_transform(Vector2(0.0, dy), 0.0, Vector2.ONE)
+	p.draw_set_transform(off, 0.0, Vector2.ONE)
 
 	# Conditional 9-path swatch popover anchored cleanly above!
 	M.draw_chassis(p, _swatch_pop_rect, true, M.COL_PANEL)

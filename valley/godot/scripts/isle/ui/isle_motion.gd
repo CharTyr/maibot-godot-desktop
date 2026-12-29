@@ -17,6 +17,7 @@ const TERRAFORM_BAR_IN_DUR_S: float = 0.175
 const TERRAFORM_BAR_OUT_DUR_S: float = 0.130
 const SWATCH_POPOVER_DUR_S: float = 0.145
 
+static var force_immediate_open: bool = false
 static var force_immediate_close: bool = false
 static var reduced_motion: bool = false
 static var _system_reduced_motion_override_for_test: int = -1 # -1=auto, 0=false, 1=true
@@ -70,8 +71,8 @@ static func ease_out_toybox_pop(t: float) -> float:
 	return 1.0 + c3 * x * x * x + c1 * x * x
 
 
-static func calc_tab_switch_offset_y(elapsed_s: float, duration_s: float = TAB_SWITCH_DUR_S, max_px: float = 7.0) -> float:
-	## Crisp tab/page content micro-settle (7px -> 0px); zero offset in headless or reduced-motion mode.
+static func calc_tab_switch_offset_y(elapsed_s: float, duration_s: float = TAB_SWITCH_DUR_S, max_px: float = 4.0) -> float:
+	## Crisp tab/page content micro-settle (4px -> 0px); zero offset in headless or reduced-motion mode.
 	if is_reduced_motion() or DisplayServer.get_name() == "headless" or duration_s <= 0.001 or elapsed_s >= duration_s:
 		return 0.0
 	var k := ease_out_ui(clampf(elapsed_s / duration_s, 0.0, 1.0))
@@ -79,8 +80,8 @@ static func calc_tab_switch_offset_y(elapsed_s: float, duration_s: float = TAB_S
 
 
 static func calc_tab_switch_alpha(elapsed_s: float, duration_s: float = TAB_SWITCH_DUR_S) -> float:
-	## Smooth 120ms tab/page content fade-in (0.35 -> 1.0); instant 1.0 in headless mode.
-	if DisplayServer.get_name() == "headless" or duration_s <= 0.001 or elapsed_s >= duration_s:
+	## Smooth tab/page content fade-in (0.35 -> 1.0); instant 1.0 in headless or reduced-motion mode.
+	if is_reduced_motion() or DisplayServer.get_name() == "headless" or duration_s <= 0.001 or elapsed_s >= duration_s:
 		return 1.0
 	var k := ease_out_ui(clampf(elapsed_s / duration_s, 0.0, 1.0))
 	return lerpf(0.35, 1.0, k)
@@ -104,6 +105,15 @@ static func is_opening(ctrl: Control) -> bool:
 	return (tw_v is Tween and (tw_v as Tween).is_valid() and (tw_v as Tween).is_running() and String(ctrl.get_meta("_isle_motion_dir", "")) == "open")
 
 
+static func is_closing(ctrl: Control) -> bool:
+	if ctrl == null or not is_instance_valid(ctrl):
+		return false
+	if not ctrl.has_meta("_isle_motion_tw"):
+		return false
+	var tw_v: Variant = ctrl.get_meta("_isle_motion_tw")
+	return (tw_v is Tween and (tw_v as Tween).is_valid() and (tw_v as Tween).is_running() and String(ctrl.get_meta("_isle_motion_dir", "")) == "close")
+
+
 static func cancel_motion(ctrl: Control, reset_visuals: bool = true, flush_close_cb: bool = true) -> void:
 	## Cleanly cancels any active open/close motion tween, optionally flushes pending close callbacks,
 	## restores mouse_filter, and cleans up transient motion metadata.
@@ -116,6 +126,8 @@ static func cancel_motion(ctrl: Control, reset_visuals: bool = true, flush_close
 			(old_tw as Tween).kill()
 	if ctrl.has_meta("_isle_motion_dir"):
 		ctrl.remove_meta("_isle_motion_dir")
+	if ctrl.has_meta("_isle_motion_dur"):
+		ctrl.remove_meta("_isle_motion_dur")
 	if ctrl.has_meta("_isle_motion_prev_mf"):
 		ctrl.mouse_filter = int(ctrl.get_meta("_isle_motion_prev_mf")) as Control.MouseFilter
 		ctrl.remove_meta("_isle_motion_prev_mf")
@@ -147,7 +159,7 @@ static func animate_modal_open(ctrl: Control, duration_s: float = MODAL_OPEN_DUR
 	var cur_a := ctrl.modulate.a
 	var cur_y := ctrl.position.y
 	cancel_motion(ctrl, false, not was_closing)
-	if DisplayServer.get_name() == "headless" and not _allow_tween_in_headless_for_test:
+	if force_immediate_open or (DisplayServer.get_name() == "headless" and not _allow_tween_in_headless_for_test):
 		ctrl.scale = Vector2.ONE
 		ctrl.modulate.a = 1.0
 		ctrl.position.y = base_y
@@ -166,6 +178,7 @@ static func animate_modal_open(ctrl: Control, duration_s: float = MODAL_OPEN_DUR
 		eff_dur = clampf(duration_s * (1.0 - start_a * 0.5), 0.085, duration_s)
 	ctrl.set_meta("_isle_motion_base_y", base_y)
 	ctrl.set_meta("_isle_motion_dir", "open")
+	ctrl.set_meta("_isle_motion_dur", duration_s)
 	ctrl.scale = Vector2.ONE
 	ctrl.modulate.a = start_a
 	var tw := ctrl.create_tween()
@@ -199,6 +212,75 @@ static func animate_modal_open(ctrl: Control, duration_s: float = MODAL_OPEN_DUR
 				ctrl.remove_meta("_isle_motion_tw")
 				if ctrl.has_meta("_isle_motion_dir"):
 					ctrl.remove_meta("_isle_motion_dir")
+				if ctrl.has_meta("_isle_motion_dur"):
+					ctrl.remove_meta("_isle_motion_dur")
+			if ctrl.has_meta("_isle_motion_base_y"):
+				ctrl.remove_meta("_isle_motion_base_y")
+			ctrl.position.y = base_y
+			ctrl.scale = Vector2.ONE
+			ctrl.modulate.a = 1.0
+	)
+	ctrl.set_meta("_isle_motion_tw", tw)
+
+
+static func animate_anchored_open(ctrl: Control, opened_below: bool, duration_s: float = MODAL_COMPACT_OPEN_DUR_S, travel_px: float = 8.0) -> void:
+	## Flip-aware pixel-locked entrance for anchored trays (e.g. IsleCabinShelfTray):
+	## emerges away from its anchor (-travel_px -> 0 when below anchor, +travel_px -> 0 when flipped above)
+	## with scale locked to Vector2.ONE throughout.
+	if ctrl == null or not is_instance_valid(ctrl) or not ctrl.is_inside_tree():
+		return
+	var has_base := ctrl.has_meta("_isle_motion_base_y")
+	var base_y: float = float(ctrl.get_meta("_isle_motion_base_y")) if has_base else ctrl.position.y
+	var was_closing := String(ctrl.get_meta("_isle_motion_dir", "")) == "close"
+	var cur_a := ctrl.modulate.a
+	var cur_y := ctrl.position.y
+	cancel_motion(ctrl, false, not was_closing)
+	if force_immediate_open or (DisplayServer.get_name() == "headless" and not _allow_tween_in_headless_for_test):
+		ctrl.scale = Vector2.ONE
+		ctrl.modulate.a = 1.0
+		ctrl.position.y = base_y
+		return
+	var sz := ctrl.size
+	if sz.x < 16.0 or sz.y < 16.0:
+		ctrl.scale = Vector2.ONE
+		ctrl.modulate.a = 1.0
+		ctrl.position.y = base_y
+		return
+	var retargeting := was_closing and cur_a > 0.02
+	var start_a: float = clampf(cur_a, 0.0, 0.99) if retargeting else 0.0
+	var eff_dur: float = clampf(duration_s * (1.0 - start_a * 0.5), 0.075, duration_s) if retargeting else duration_s
+	ctrl.set_meta("_isle_motion_base_y", base_y)
+	ctrl.set_meta("_isle_motion_dir", "open")
+	ctrl.set_meta("_isle_motion_dur", duration_s)
+	ctrl.scale = Vector2.ONE
+	ctrl.modulate.a = start_a
+	var tw := ctrl.create_tween()
+	if is_reduced_motion():
+		ctrl.position.y = base_y
+		tw.set_trans(Tween.TRANS_SINE)
+		tw.set_ease(Tween.EASE_OUT)
+		tw.tween_property(ctrl, "modulate:a", 1.0, minf(eff_dur, 0.12))
+	else:
+		var dir_y := -1.0 if opened_below else 1.0
+		var start_y: float = roundf(cur_y) if retargeting else roundf(base_y + dir_y * absf(travel_px))
+		ctrl.position.y = start_y
+		tw.set_parallel(true)
+		tw.set_trans(Tween.TRANS_QUINT)
+		tw.set_ease(Tween.EASE_OUT)
+		tw.tween_property(ctrl, "modulate:a", 1.0, maxf(0.06, eff_dur * 0.55))
+		tw.tween_method(func(v: float) -> void:
+			if is_instance_valid(ctrl):
+				ctrl.position.y = roundf(v)
+		, start_y, base_y, eff_dur)
+	var motion_id := tw.get_instance_id()
+	tw.finished.connect(func() -> void:
+		if is_instance_valid(ctrl):
+			if ctrl.has_meta("_isle_motion_tw") and ctrl.get_meta("_isle_motion_tw").get_instance_id() == motion_id:
+				ctrl.remove_meta("_isle_motion_tw")
+				if ctrl.has_meta("_isle_motion_dir"):
+					ctrl.remove_meta("_isle_motion_dir")
+				if ctrl.has_meta("_isle_motion_dur"):
+					ctrl.remove_meta("_isle_motion_dur")
 			if ctrl.has_meta("_isle_motion_base_y"):
 				ctrl.remove_meta("_isle_motion_base_y")
 			ctrl.position.y = base_y
@@ -210,6 +292,7 @@ static func animate_modal_open(ctrl: Control, duration_s: float = MODAL_OPEN_DUR
 
 static func animate_modal_close(ctrl: Control, on_done: Callable = Callable(), duration_s: float = EXIT_DUR_S) -> void:
 	## Crisp pixel-locked exit (+10px integer tuck + fade-out over 120ms, scale locked to Vector2.ONE);
+	## scales remaining exit duration proportionally if interrupting a mid-open entrance;
 	## degrades to gentle opacity-only fade (scale = Vector2.ONE, 0px drop) when reduced_motion is active;
 	## ALWAYS completes immediately/synchronously in headless mode or when outside scene tree!
 	if ctrl == null or not is_instance_valid(ctrl):
@@ -218,6 +301,11 @@ static func animate_modal_close(ctrl: Control, on_done: Callable = Callable(), d
 		return
 	var has_base := ctrl.has_meta("_isle_motion_base_y")
 	var base_y: float = float(ctrl.get_meta("_isle_motion_base_y")) if has_base else ctrl.position.y
+	var was_opening := String(ctrl.get_meta("_isle_motion_dir", "")) == "open"
+	var cur_a := clampf(ctrl.modulate.a, 0.0, 1.0)
+	var eff_dur := duration_s
+	if was_opening and cur_a < 0.99:
+		eff_dur = clampf(duration_s * maxf(0.35, cur_a), 0.055, duration_s)
 	cancel_motion(ctrl, false)
 	if force_immediate_close or (DisplayServer.get_name() == "headless" and not _allow_tween_in_headless_for_test) or not ctrl.is_inside_tree() or ctrl.size.x < 16.0:
 		ctrl.visible = false
@@ -229,6 +317,7 @@ static func animate_modal_close(ctrl: Control, on_done: Callable = Callable(), d
 		return
 	ctrl.set_meta("_isle_motion_base_y", base_y)
 	ctrl.set_meta("_isle_motion_dir", "close")
+	ctrl.set_meta("_isle_motion_dur", eff_dur)
 	ctrl.set_meta("_isle_motion_prev_mf", int(ctrl.mouse_filter))
 	if on_done.is_valid():
 		ctrl.set_meta("_isle_motion_close_cb", on_done)
@@ -239,7 +328,7 @@ static func animate_modal_close(ctrl: Control, on_done: Callable = Callable(), d
 		ctrl.position.y = base_y
 		tw.set_trans(Tween.TRANS_SINE)
 		tw.set_ease(Tween.EASE_OUT)
-		tw.tween_property(ctrl, "modulate:a", 0.0, minf(duration_s, 0.10))
+		tw.tween_property(ctrl, "modulate:a", 0.0, minf(eff_dur, 0.10))
 	else:
 		tw.set_parallel(true)
 		tw.set_trans(Tween.TRANS_QUINT)
@@ -247,8 +336,8 @@ static func animate_modal_close(ctrl: Control, on_done: Callable = Callable(), d
 		tw.tween_method(func(v: float) -> void:
 			if is_instance_valid(ctrl):
 				ctrl.position.y = roundf(v)
-		, ctrl.position.y, base_y + 10.0, duration_s)
-		tw.tween_property(ctrl, "modulate:a", 0.0, duration_s)
+		, ctrl.position.y, base_y + 10.0, eff_dur)
+		tw.tween_property(ctrl, "modulate:a", 0.0, eff_dur)
 	var motion_id := tw.get_instance_id()
 	tw.finished.connect(func() -> void:
 		if is_instance_valid(ctrl):
@@ -256,6 +345,8 @@ static func animate_modal_close(ctrl: Control, on_done: Callable = Callable(), d
 				ctrl.remove_meta("_isle_motion_tw")
 				if ctrl.has_meta("_isle_motion_dir"):
 					ctrl.remove_meta("_isle_motion_dir")
+				if ctrl.has_meta("_isle_motion_dur"):
+					ctrl.remove_meta("_isle_motion_dur")
 			if ctrl.has_meta("_isle_motion_base_y"):
 				ctrl.remove_meta("_isle_motion_base_y")
 			if ctrl.has_meta("_isle_motion_prev_mf"):

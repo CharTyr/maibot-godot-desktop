@@ -130,7 +130,8 @@ var _close_btn: MBtn
 var _profile_btn: MBtn
 var _say_to_btn: MBtn
 var home_visit: Variant
-var _tiers := HBoxContainer.new()
+var _tier_cycle_btn: MBtn = null
+var _kick_guest_btn: MBtn = null
 var _block_btn: MBtn
 
 var _remote_peer_mode: bool = false
@@ -207,13 +208,18 @@ func _ready() -> void:
 	_block_btn.pressed.connect(_on_block_toggle_pressed)
 	_block_btn.mouse_entered.connect(_clear_info_hover)
 	add_child(_block_btn)
-	_tiers.hide()
-	add_child(_tiers)
-	for value in ["default","assist","full","kick"]:
-		var label: String = {"default":"默认","assist":"协助","full":"完全","kick":"请离"}[value]
-		var btn := MBtn.new("", "", "coral" if value == "kick" else "normal", Vector2(48, 24), false, label)
-		btn.pressed.connect(_change_tier.bind(value))
-		_tiers.add_child(btn)
+
+	_tier_cycle_btn = MBtn.new("cycle", "切换访客协助权限", "normal", Vector2(92, 24), false, "权限·默认")
+	_tier_cycle_btn.visible = false
+	_tier_cycle_btn.pressed.connect(_cycle_guest_tier)
+	_tier_cycle_btn.mouse_entered.connect(_clear_info_hover)
+	add_child(_tier_cycle_btn)
+
+	_kick_guest_btn = MBtn.new("logout", "请这位访客离开家园", "danger", Vector2(56, 24), false, "请离")
+	_kick_guest_btn.visible = false
+	_kick_guest_btn.pressed.connect(_change_tier.bind("kick"))
+	_kick_guest_btn.mouse_entered.connect(_clear_info_hover)
+	add_child(_kick_guest_btn)
 
 	resized.connect(_on_resized)
 	set_process(false)
@@ -563,19 +569,44 @@ func _normalize_remote_peer_info(peer_info: Dictionary, base: Dictionary = {}) -
 	}
 
 
+func _cycle_guest_tier() -> void:
+	if not _remote_peer_mode or home_visit == null or home_visit.mode != "HOST_HOME":
+		return
+	var order := ["default", "assist", "full"]
+	var cur := String(home_visit.tiers.get(get_remote_peer_fp(), "default"))
+	var idx := order.find(cur)
+	var nxt: String = order[(idx + 1) % order.size()]
+	if home_visit.set_tier(get_remote_peer_fp(), nxt):
+		ValleyPocketUiTheme.play_sfx("tab", self)
+		_sync_remote_buttons()
+		_compute_layout()
+		queue_redraw()
+
+
 func _change_tier(value: String) -> void:
-	if _remote_peer_mode and home_visit != null and home_visit.set_tier(get_remote_peer_fp(),value):
-		close_modal()
+	if _remote_peer_mode and home_visit != null and home_visit.set_tier(get_remote_peer_fp(), value):
+		if value == "kick":
+			close_modal()
+		else:
+			_sync_remote_buttons()
+			_compute_layout()
+			queue_redraw()
 
 
 func _sync_remote_buttons() -> void:
-	_tiers.visible = _remote_peer_mode and home_visit != null and home_visit.mode == "HOST_HOME"
-	if _tiers.visible:
-		var current: String = home_visit.tiers.get(get_remote_peer_fp(), "default")
-		for i in 3:
-			var key := _tiers.get_child(i) as MBtn
-			key.tone = "mint" if current == ["default", "assist", "full"][i] else "normal"
-			key.queue_redraw()
+	var show_host_controls: bool = _remote_peer_mode and home_visit != null and String(home_visit.mode) == "HOST_HOME"
+	if _tier_cycle_btn != null:
+		_tier_cycle_btn.visible = show_host_controls
+	if _kick_guest_btn != null:
+		_kick_guest_btn.visible = show_host_controls
+	if show_host_controls and _tier_cycle_btn != null:
+		var current := String(home_visit.tiers.get(get_remote_peer_fp(), "default"))
+		var tier_zh: String = {"default": "默认", "assist": "协助", "full": "完全"}.get(current, "默认")
+		_tier_cycle_btn.display_label = tier_zh if _is_compact else ("权限·%s" % tier_zh)
+		_tier_cycle_btn.tone = "mint" if current != "default" else "normal"
+		_tier_cycle_btn.queue_redraw()
+		if _kick_guest_btn != null:
+			_kick_guest_btn.queue_redraw()
 	if _profile_btn != null:
 		_profile_btn.visible = not _remote_peer_mode
 	if _say_to_btn == null or _block_btn == null:
@@ -808,6 +839,10 @@ func get_layout_audit() -> Dictionary:
 		btn_rects.append(Rect2(_say_to_btn.position, _say_to_btn.size))
 	if _block_btn != null and _block_btn.visible:
 		btn_rects.append(Rect2(_block_btn.position, _block_btn.size))
+	if _tier_cycle_btn != null and _tier_cycle_btn.visible:
+		btn_rects.append(Rect2(_tier_cycle_btn.position, _tier_cycle_btn.size))
+	if _kick_guest_btn != null and _kick_guest_btn.visible:
+		btn_rects.append(Rect2(_kick_guest_btn.position, _kick_guest_btn.size))
 
 	var content_rects: Array[Rect2] = [
 		_left_hdr_rect,
@@ -961,7 +996,18 @@ func _compute_layout() -> void:
 	_close_btn.set_key_size(Vector2(close_w, close_h))
 	_close_btn.position = Vector2(roundf(px + pw - cover_pad - close_w), roundf(py + (header_h - close_h) * 0.5))
 
-	_tiers.position = Vector2(_close_btn.position.x - _tiers.get_combined_minimum_size().x - 8,_close_btn.position.y)
+	if _kick_guest_btn != null and _tier_cycle_btn != null:
+		var q_gap := M.SP_8 if _is_compact else M.SP_12
+		var kick_w := 48.0 if _is_compact else 58.0
+		_kick_guest_btn.icon_name = "" if _is_compact else "logout"
+		_kick_guest_btn.set_key_size(Vector2(kick_w, close_h))
+		_kick_guest_btn.position = Vector2(roundf(_close_btn.position.x - q_gap - kick_w), _close_btn.position.y)
+		var cur_t := String(home_visit.tiers.get(get_remote_peer_fp(), "default")) if (home_visit != null and _remote_peer_mode) else "default"
+		var tier_zh_l: String = {"default": "默认", "assist": "协助", "full": "完全"}.get(cur_t, "默认")
+		_tier_cycle_btn.display_label = tier_zh_l if _is_compact else ("权限·%s" % tier_zh_l)
+		var tc_w := 64.0 if _is_compact else 98.0
+		_tier_cycle_btn.set_key_size(Vector2(tc_w, close_h))
+		_tier_cycle_btn.position = Vector2(roundf(_kick_guest_btn.position.x - M.SP_8 - tc_w), _close_btn.position.y)
 	var prof_w := 68.0 if _is_compact else (88.0 if not is_large else 96.0)
 	_profile_btn.display_label = "档案" if _is_compact else "个人档案"
 	_profile_btn.set_key_size(Vector2(prof_w, close_h))
@@ -1624,8 +1670,8 @@ func _draw_leather_passport_cover(f: Font, is_large: bool, ct: Dictionary) -> vo
 	var days_n := _get_days_settled()
 	var sub_s := ("%s旅人" if _is_compact else "%s旅人·公开名片") % biome_word if _remote_peer_mode else ("%s卷·定居第 %d 天" % [biome_word, days_n])
 	var right_lim := (_close_btn.position.x - 10.0) if _remote_peer_mode else (_profile_btn.position.x - 10.0)
-	if _tiers.visible:
-		right_lim = _tiers.position.x - 8.0
+	if _tier_cycle_btn != null and _tier_cycle_btn.visible:
+		right_lim = _tier_cycle_btn.position.x - 8.0
 	var filigree_start_x := tx
 	if right_lim - tx >= 72.0:
 		var pill_txt := M.fit_text_px(sub_s, right_lim - tx - 16.0, 12)

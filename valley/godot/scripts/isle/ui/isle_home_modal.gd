@@ -272,13 +272,15 @@ func _compute_layout() -> void:
 	_panel_rect = Rect2(px, py, pw, ph)
 
 	var pad := 10.0 if not is_large else 16.0
+	var mod_hdr_h := 36.0 if not is_large else M.SP_48
 	var hdr_h := 24.0 if not is_large else 30.0
 	var close_w := 26.0 if _is_compact else (32.0 if is_large else 28.0)
-	_close_rect = Rect2(px + pw - pad - close_w, py + (7.0 if not is_large else 10.0), close_w, hdr_h)
+	_close_rect = Rect2(px + pw - pad - close_w, roundf(py + (mod_hdr_h - hdr_h) * 0.5), close_w, hdr_h)
 
 	_tab_rects.clear()
 	var tx := px + pad
-	var ty := py + pad + hdr_h + (5.0 if not is_large else 8.0)
+	var groove_clear := 6.0 if _tier != M.TIER_DESKTOP else 8.0
+	var ty := py + mod_hdr_h + 2.0 + groove_clear
 	var tw := 58.0 if _is_compact else (62.0 if not is_large else 74.0)
 	var th := 22.0 if not is_large else 26.0
 	var t_gap := 4.0 if not is_large else 6.0
@@ -611,12 +613,12 @@ func _draw() -> void:
 		M.draw_lcd_screen(self, lr, false, true)
 		M.draw_lcd_screen(self, rr, false, true)
 		var fridge_on := is_fr_draw and home.has_placed_fridge(db, tile_map)
-		var left_hdr := ("冰箱 · 保鲜中" if fridge_on else "冰箱 · 常温(摆冰箱保鲜)") if is_fr_draw else "仓库"
+		var left_hdr := ("保鲜储藏" if fridge_on else "常温储藏") if is_fr_draw else "家中储藏"
 		M.draw_text(self, f, Vector2(lr.position.x + 10.0, lr.position.y + 16.0), M.fit_text_px(left_hdr, lr.size.x - 20.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT if fridge_on else M.COL_SCREEN_DIM)
-		M.draw_text(self, f, Vector2(rr.position.x + 10.0, rr.position.y + 16.0), "口袋食材" if is_fr_draw else "口袋", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+		M.draw_text(self, f, Vector2(rr.position.x + 10.0, rr.position.y + 16.0), "随身食材" if is_fr_draw else "随身口袋", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
 
 		if _storage_cards.is_empty():
-			M.draw_empty_state(self, Rect2(lr.position.x, lr.position.y + 20.0, lr.size.x, lr.size.y - 24.0), "cooking_pot" if is_fr_draw else "package", "冰箱空空的" if is_fr_draw else "仓库空空的", "点击右侧口袋物品即可收纳")
+			M.draw_empty_state(self, Rect2(lr.position.x, lr.position.y + 20.0, lr.size.x, lr.size.y - 24.0), "cooking_pot" if is_fr_draw else "package", "冰箱空空的" if is_fr_draw else "仓库空空的", "")
 		for si in range(_storage_cards.size()):
 			var sc := _storage_cards[si]
 			var r := sc["rect"] as Rect2

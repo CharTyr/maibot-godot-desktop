@@ -169,7 +169,7 @@ func open_tray(
 	is_open = true
 	visible = true
 	_compute_layout()
-	IsleMotionScript.animate_modal_open(self, IsleMotionScript.MODAL_COMPACT_OPEN_DUR_S)
+	IsleMotionScript.animate_anchored_open(self, _panel_rect.get_center().y >= _anchor_ui.y, IsleMotionScript.MODAL_COMPACT_OPEN_DUR_S)
 	ValleyPocketUiTheme.play_sfx("open", self)
 	_request_visible_thumbs()
 	queue_redraw()
@@ -212,15 +212,16 @@ func close_tray() -> void:
 	if not is_open:
 		return
 	is_open = false
-	_cubby_rects.clear()
-	_dye_rects.clear()
-	_fitting_rect = Rect2()
-	_prev_rect = Rect2()
-	_next_rect = Rect2()
-	_store_cta_rect = Rect2()
-	_cta_rect = Rect2()
 	_kstate.reset(self)
 	IsleMotionScript.animate_modal_close(self, func() -> void:
+		if not is_open:
+			_cubby_rects.clear()
+			_dye_rects.clear()
+			_fitting_rect = Rect2()
+			_prev_rect = Rect2()
+			_next_rect = Rect2()
+			_store_cta_rect = Rect2()
+			_cta_rect = Rect2()
 		closed.emit()
 	)
 
@@ -562,7 +563,7 @@ static func _dye_swatch_color(dv: int) -> Color:
 
 
 func _draw() -> void:
-	if not is_open:
+	if not is_open and not IsleMotionScript.is_closing(self):
 		return
 	if _layout_dirty or _layout_vp_size != size:
 		_compute_layout()

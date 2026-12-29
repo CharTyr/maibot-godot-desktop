@@ -744,4 +744,4 @@ func _draw() -> void:
 		M.draw_icon_keycap(self, _cta_rect, "nook_stamp", "付 %s 印记" % IsleWalletScript.format_number(onboarding.relocation_debt_miles), "coral" if can_mi else "locked", can_mi and _kstate.is_pressed("cta"), can_mi and _kstate.is_hovered("cta"))
 	else:
 		var ok_r := Rect2(ix, sec_y + 4.0, iw, clampf(_body_rect.end.y - sec_y - 12.0, 24.0, 32.0))
-		M.draw_badge_pill(self, ok_r, "check", "账户状态正常 · 月度利息自动寄达信箱", Color("#EDF6EE"), Color("#A9D2B2"), M.COL_ACCENT_TEXT)
+		M.draw_badge_pill(self, ok_r, "nook_stop", "当前无待还房贷", Color("#EDF6EE"), Color("#A9D2B2"), M.COL_ACCENT_TEXT)

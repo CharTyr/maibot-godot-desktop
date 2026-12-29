@@ -354,7 +354,11 @@ def _download_custom_template_zip(
         os.replace(tmp_path, dst_path)
         return True, ""
     except urllib.error.HTTPError as exc:
-        exc.close()
+        if getattr(exc, "fp", None) is not None:
+            try:
+                exc.close()
+            except Exception:
+                pass
         return False, f"HTTP {exc.code}"
     except urllib.error.URLError as exc:
         return False, f"{exc.reason}"

@@ -1023,7 +1023,12 @@ func _sync_controls_right_docked(vs: Vector2, is_tiny: bool, is_ultra: bool, is_
 		_bday_rects["d_plus"] = Rect2(dx + step_w + lbl_w, bday_y, step_w, row_h)
 
 		var st_h := 24.0 if is_ultra else (28.0 if _is_compact else 30.0)
-		var st_y := roundf(minf(rbot - st_h, bday_y + row_h + (12.0 if is_ultra else 28.0)))
+		var st_y := roundf(minf(rbot - st_h, bday_y + row_h + (30.0 if is_ultra else 38.0)))
+		var chip_h0 := 20.0 if is_ultra else 22.0
+		var chip_y0 := roundf(maxf(bday_y + row_h + 4.0, st_y - chip_h0 - (4.0 if is_ultra else 6.0)))
+		var dw_w0 := minf(rw * 0.54, 74.0 if is_ultra else (88.0 if _is_compact else 98.0))
+		if chip_y0 + chip_h0 <= st_y - 2.0 and dw_w0 >= 56.0:
+			_dev_wardrobe_rect = Rect2(roundf(rx + rw - dw_w0), chip_y0, roundf(dw_w0), chip_h0)
 		var has_custom0 := (not custom_player_recipe.is_empty()) or (custom_player_preview_tex != null)
 		if has_custom0:
 			var rst_w := 74.0 if is_ultra else 92.0
@@ -1052,7 +1057,12 @@ func _sync_controls_right_docked(vs: Vector2, is_tiny: bool, is_ultra: bool, is_
 		else:
 			_partner_studio_rect = Rect2(rx, p_btn_y, minf(rw, 148.0 if not is_ultra else rw), st_h1)
 
-		var grid_top1 := roundf(p_edit_y + edit_h1 + (18.0 if is_ultra else 22.0))
+		var chip_h1 := 20.0 if is_ultra else 22.0
+		var chip_y1 := roundf(p_edit_y + edit_h1 + (4.0 if is_ultra else 6.0))
+		var dw_w1 := minf(rw * 0.54, 74.0 if is_ultra else (88.0 if _is_compact else 98.0))
+		_dev_wardrobe_rect = Rect2(roundf(rx + rw - dw_w1), chip_y1, roundf(dw_w1), chip_h1)
+
+		var grid_top1 := roundf(chip_y1 + chip_h1 + (4.0 if is_ultra else 6.0))
 		var grid_bot1 := roundf(p_btn_y - (6.0 if is_ultra else 8.0))
 		var g_gap := 4.0 if is_ultra else 6.0
 		var tw := floorf((rw - g_gap * 3.0) / 4.0)
@@ -1114,21 +1124,12 @@ func _sync_controls_right_docked(vs: Vector2, is_tiny: bool, is_ultra: bool, is_
 		var st_h4 := 24.0 if is_ultra else 28.0
 		_studio_rect = Rect2(rx, roundf(rbot - st_h4), minf(rw, 136.0 if not is_ultra else rw), st_h4)
 
-	# Footer inside right-docked card
+	# Footer inside right-docked card: pure [上一步] [下一步/开始新生活] without dev toggle clutter!
 	_region_btn.visible = (step == 3)
 	_sync_region_button_label()
-	var f_gap := 4.0 if is_ultra else 6.0
 	var has_back := (step > 0 or can_return_to_saves)
 	var back_w := (58.0 if is_ultra else (72.0 if is_tiny else 78.0)) if has_back else 0.0
 	var next_w := 76.0 if is_ultra else (96.0 if is_tiny else 108.0)
-	var mid_left := cx + pad + (back_w + f_gap if has_back else 0.0)
-	var mid_right := _card_rect.end.x - pad - next_w - f_gap
-	var mid_avail := maxf(0.0, mid_right - mid_left)
-	var dev_w := minf(mid_avail, 68.0 if is_ultra else 84.0)
-	if dev_w >= 54.0:
-		_dev_wardrobe_rect = Rect2(roundf(mid_left + maxf(0.0, (mid_avail - dev_w) * 0.5)), btn_y, dev_w, btn_h)
-	else:
-		_dev_wardrobe_rect = Rect2()
 	_back_btn.visible = has_back
 	if step == 0 and can_return_to_saves:
 		_back_btn.display_label = "返回" if back_w < 68.0 else "返回存档"
@@ -1253,6 +1254,8 @@ func _sync_controls() -> void:
 			if not custom_player_recipe.is_empty() or custom_player_preview_tex != null:
 				var rst_w := 108.0 if is_desk else 100.0
 				_reset_avatar_rect = Rect2(rx, _studio_rect.position.y, rst_w, st_h)
+			var dw_wc0 := 108.0 if is_desk else 96.0
+			_dev_wardrobe_rect = Rect2(roundf(cx + cw - pad - dw_wc0), _studio_rect.position.y, dw_wc0, st_h)
 		elif step == 1:
 			var body_top1 := roundf(stub_y + (12.0 if is_desk else 8.0))
 			var body_bot1 := roundf(btn_y - (10.0 if is_desk else 8.0))
@@ -1290,7 +1293,10 @@ func _sync_controls() -> void:
 			var col_gap := 14.0 if is_wide_raw else (12.0 if is_desk else 10.0)
 			var rx1 := roundf(lx + left_w + col_gap)
 			var rw1 := roundf(cx + cw - pad - rx1)
-			var grid_top := roundf(body_top1 + 17.0)
+			var chip_hc1 := 20.0
+			var dw_wc1 := minf(rw1 * 0.5, 108.0 if is_desk else 96.0)
+			_dev_wardrobe_rect = Rect2(roundf(rx1 + rw1 - dw_wc1), body_top1, roundf(dw_wc1), chip_hc1)
+			var grid_top := roundf(body_top1 + chip_hc1 + 4.0)
 			var grid_avail_h := maxf(80.0, body_bot1 - grid_top)
 			var g_gap := 8.0 if is_desk else 6.0
 			var tw := floorf((rw1 - g_gap * 3.0) / 4.0)
@@ -1363,22 +1369,12 @@ func _sync_controls() -> void:
 	var next_w := 106.0 if is_desk else (84.0 if is_tight_footer else 96.0)
 	var reg_w := 118.0 if is_desk else (92.0 if is_tight_footer else 112.0)
 	_region_btn.visible = mode == "checkin" and step == 3
-	if mode == "checkin":
-		var dev_w := 148.0 if is_desk else (112.0 if is_tight_footer else 130.0)
-		if step == 3:
-			reg_w = _params[0].size.x
-			_region_btn.position = Vector2(cx + pad, _params[0].position.y)
-			_dev_wardrobe_rect = Rect2(roundf(cx + (cw - dev_w) * 0.5), btn_y, dev_w, btn_h)
-		else:
-			var has_back := (step > 0 or can_return_to_saves)
-			var mid_left_o := cx + pad + (back_w + f_gap if has_back else 0.0)
-			var mid_right_o := cx + cw - pad - next_w - f_gap
-			var mid_avail_o := maxf(0.0, mid_right_o - mid_left_o)
-			dev_w = minf(dev_w, floorf(mid_avail_o))
-			_region_btn.position = Vector2(roundf(cx + (cw - reg_w) * 0.5), btn_y)
-			_dev_wardrobe_rect = Rect2(roundf(mid_left_o + maxf(0.0, (mid_avail_o - dev_w) * 0.5)), btn_y, dev_w, btn_h)
+	if mode == "checkin" and step == 3:
+		reg_w = _params[0].size.x
+		_region_btn.position = Vector2(cx + pad, _params[0].position.y)
 	else:
 		_region_btn.position = Vector2(roundf(cx + (cw - reg_w) * 0.5), btn_y)
+	if mode != "checkin" or step >= 2:
 		_dev_wardrobe_rect = Rect2()
 	_region_btn.set_key_size(Vector2(reg_w, 24))
 	_sync_region_button_label()
@@ -1603,8 +1599,8 @@ func _draw() -> void:
 	if _lcd_rect.has_area():
 		M.draw_lcd_screen(self, _lcd_rect, false, true)
 
-	if mode == "checkin" and _dev_wardrobe_rect.has_area():
-		var dw_lbl := ("开发：全服饰 开启" if dev_free_wardrobe else "开发：全服饰 关闭") if _dev_wardrobe_rect.size.x >= 144.0 else (("全服饰 开启" if dev_free_wardrobe else "全服饰 关闭") if _dev_wardrobe_rect.size.x >= 96.0 else ("全服饰开" if dev_free_wardrobe else "全服饰关"))
+	if mode == "checkin" and step in [0, 1] and _dev_wardrobe_rect.has_area():
+		var dw_lbl := ("全服饰：开启" if dev_free_wardrobe else "全服饰：关闭") if _dev_wardrobe_rect.size.x >= 96.0 else (("全服饰：开" if dev_free_wardrobe else "全服饰：关") if _dev_wardrobe_rect.size.x >= 82.0 else ("全服饰开" if dev_free_wardrobe else "全服饰关"))
 		M.draw_icon_keycap(
 			self,
 			_dev_wardrobe_rect,
@@ -1647,12 +1643,11 @@ func _draw() -> void:
 			M.draw_text(self, f, Vector2(d_min.end.x, bday_base_y), "%d日" % chosen_birth_day, HORIZONTAL_ALIGNMENT_CENTER, d_pls.position.x - d_min.end.x, 12, M.COL_INK_DEEP)
 			_draw_stepper_key(f, d_pls, "+", "bday_d_plus")
 
-			if is_right_docked and _studio_rect.position.y - m_min.end.y >= 24.0:
-				var div_y0 := roundf(m_min.end.y + 8.0)
-				draw_rect(Rect2(rx, div_y0, _name_edit.size.x, 1.0), Color("#E2DBC9"), true)
-				if _studio_rect.position.y - div_y0 >= 18.0:
-					var hint0 := "外观装扮（左侧码头实时预览）" if _name_edit.size.x >= 200.0 else "外观装扮"
-					M.draw_text(self, f, Vector2(rx, roundf(_studio_rect.position.y - 5.0)), M.fit_text_px(hint0, _name_edit.size.x, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+			if is_right_docked and _studio_rect.position.y - m_min.end.y >= 20.0:
+				var lbl_band_y := _dev_wardrobe_rect.position.y if _dev_wardrobe_rect.has_area() else roundf(_studio_rect.position.y - 18.0)
+				var lbl_band_h := _dev_wardrobe_rect.size.y if _dev_wardrobe_rect.has_area() else 16.0
+				var lbl_max_w := maxf(48.0, (_dev_wardrobe_rect.position.x - rx - 6.0) if _dev_wardrobe_rect.has_area() else _name_edit.size.x)
+				M.draw_text(self, f, Vector2(rx, M.text_baseline_y(lbl_band_y, lbl_band_h, 12)), M.fit_text_px("外观装扮", lbl_max_w, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
 
 		M.draw_icon_keycap(
 			self,
@@ -1693,8 +1688,11 @@ func _draw() -> void:
 
 		var p_list := _get_partner_presets()
 		if not _item_rects.is_empty():
-			var pl_lbl := "选择搭档外形" if not is_right_docked or _lcd_rect.size.x < 250.0 else "选择搭档外形（点击切换）"
-			M.draw_text(self, f, Vector2(_item_rects[0].position.x, roundf(_item_rects[0].position.y - 5.0)), M.fit_text_px(pl_lbl, maxf(60.0, _lcd_rect.size.x - 24.0), 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+			var pl_x := _item_rects[0].position.x
+			var pl_band_y := _dev_wardrobe_rect.position.y if _dev_wardrobe_rect.has_area() else roundf(_item_rects[0].position.y - 18.0)
+			var pl_band_h := _dev_wardrobe_rect.size.y if _dev_wardrobe_rect.has_area() else 16.0
+			var pl_avail := maxf(48.0, (_dev_wardrobe_rect.position.x - pl_x - 6.0) if _dev_wardrobe_rect.has_area() else (_lcd_rect.size.x - 24.0))
+			M.draw_text(self, f, Vector2(pl_x, M.text_baseline_y(pl_band_y, pl_band_h, 12)), M.fit_text_px("搭档外形", pl_avail, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
 		for i in range(mini(p_list.size(), _item_rects.size())):
 			var pd := p_list[i]
 			var pid := String(pd.get("id", ""))

@@ -853,7 +853,7 @@ func _move_picker_per_page() -> int:
 
 func _draw_dual_resident_card(f: Font, reg: ValleyCharacterRegistry, div_x: float, is_desk: bool) -> void:
 	if _selected_vid.is_empty():
-		M.draw_empty_state(self, _lcd_rect, "users", "暂无同行伙伴", "前往搭档小屋即可结识伙伴")
+		M.draw_empty_state(self, _lcd_rect, "users", "暂无同行伙伴", "")
 		return
 
 	var vdef := db.get_villager_def(_selected_vid) if db != null else {}

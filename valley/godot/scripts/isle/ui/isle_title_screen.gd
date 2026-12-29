@@ -354,7 +354,7 @@ func set_overlay_covered(covered: bool) -> void:
 		queue_redraw()
 
 
-func begin_transition(msg: String = "正在进入家园...") -> bool:
+func begin_transition(msg: String = "正在进入家园") -> bool:
 	if _transition_pending or not is_open:
 		return false
 	_transition_pending = true
@@ -1152,12 +1152,12 @@ func _draw_terminal_contents(f: Font, scr_r: Rect2) -> void:
 		var txt_w := maxf(40.0, (ix + iw) - txt_x)
 		M.draw_text(self, f, Vector2(txt_x, M.text_baseline_y(dr.position.y, dr.size.y, 12)), M.fit_text_px(diag_lines[i], txt_w, 12), HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, COL_CRT_TEXT)
 
-	# Bottom section: "> 正在显影像素场景..." + 12-segment pixel progress bar + "点击跳过"
+	# Bottom section: "正在显影像素场景" + 12-segment pixel progress bar + "点击跳过"
 	var prompt_r: Rect2 = tl["prompt_r"] as Rect2
 	var bar_r: Rect2 = tl["bar_r"] as Rect2
 	var skip_r: Rect2 = tl["skip_r"] as Rect2
 	var skip_txt: String = String(tl["skip_txt"])
-	var prompt_s := "> 正在显影像素场景..."
+	var prompt_s := "正在显影像素场景"
 	var prompt_avail := maxf(80.0, iw - 14.0)
 	var fitted_prompt := M.fit_text_px(prompt_s, prompt_avail, 12)
 	M.draw_text(self, f, Vector2(ix, M.text_baseline_y(prompt_r.position.y, prompt_r.size.y, 12)), fitted_prompt, HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, COL_CRT_MINT)

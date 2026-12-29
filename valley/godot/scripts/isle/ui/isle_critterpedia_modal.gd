@@ -101,11 +101,11 @@ static func _calc_pag_rects(r: Rect2, total_pages: int, compact: bool) -> Dictio
 func _needs_active_process() -> bool:
 	if not is_open or not visible or DisplayServer.get_name() == "headless":
 		return false
-	if _tab_anim_elapsed < IsleMotionScript.TAB_SWITCH_DUR_S:
+	if _tab_anim_elapsed < IsleMotionScript.TAB_SWITCH_DUR_S and not IsleMotionScript.is_reduced_motion():
 		return true
 	if not _pending_sprites.is_empty():
 		return true
-	if critterpedia != null and not _selected_id.is_empty() and critterpedia.has_caught(_selected_id):
+	if not IsleMotionScript.is_reduced_motion() and critterpedia != null and not _selected_id.is_empty() and critterpedia.has_caught(_selected_id):
 		return true
 	return false
 
@@ -158,7 +158,7 @@ func open_modal(initial_tab: String = "fish") -> void:
 	_only_now = false
 	_preview_morph_idx = 0
 	_anim_t = 0.0
-	_tab_anim_elapsed = 0.0
+	_tab_anim_elapsed = IsleMotionScript.TAB_SWITCH_DUR_S
 	_kstate.reset(self)
 	_ensure_selection()
 	_layout_dirty = true
@@ -174,12 +174,13 @@ func close_modal() -> void:
 		return
 	is_open = false
 	set_process(false)
-	_cell_rects.clear()
-	_morph_rects.clear()
-	_pag_rects.clear()
 	_pending_sprites.clear()
 	_kstate.reset(self)
 	IsleMotionScript.animate_modal_close(self, func() -> void:
+		if not is_open:
+			_cell_rects.clear()
+			_morph_rects.clear()
+			_pag_rects.clear()
 		closed.emit()
 	)
 
@@ -207,7 +208,7 @@ func _process(delta: float) -> void:
 				_sprite_cache[cid] = t
 				baked_any = true
 		bake_budget -= 1
-	if _tab_anim_elapsed < IsleMotionScript.TAB_SWITCH_DUR_S:
+	if _tab_anim_elapsed < IsleMotionScript.TAB_SWITCH_DUR_S and not IsleMotionScript.is_reduced_motion():
 		_tab_anim_elapsed += delta
 		_idle_redraw_acc = 0.0
 		queue_redraw()
@@ -217,7 +218,7 @@ func _process(delta: float) -> void:
 		if not _needs_active_process():
 			set_process(false)
 		return
-	if critterpedia != null and not _selected_id.is_empty() and critterpedia.has_caught(_selected_id):
+	if not IsleMotionScript.is_reduced_motion() and critterpedia != null and not _selected_id.is_empty() and critterpedia.has_caught(_selected_id):
 		_idle_redraw_acc += delta
 		if _idle_redraw_acc >= 0.0416:
 			_idle_redraw_acc = 0.0
@@ -450,7 +451,7 @@ func _has_morph(collected: Array, keys: Array) -> bool:
 
 
 func _draw() -> void:
-	if not is_open or db == null or critterpedia == null:
+	if (not is_open and not IsleMotionScript.is_closing(self)) or db == null or critterpedia == null:
 		return
 	if _layout_dirty or _layout_vp_size != size:
 		_compute_layout()
@@ -720,21 +721,23 @@ func _draw_living_specimen_window(win_r: Rect2, cid: String, caught_sel: bool, m
 
 	var pad_i := 5.0 if _tier != M.TIER_DESKTOP else 8.0
 	var inner_win := Rect2(win_r.position + Vector2(pad_i, pad_i), win_r.size - Vector2(pad_i * 2.0, pad_i * 2.0))
+	var reduced := IsleMotionScript.is_reduced_motion()
+	var eff_t := 0.0 if reduced else _anim_t
 	if is_aqua:
 		# Subtle aqua water bands + 3 slow rising translucent pixel bubbles!
 		draw_rect(Rect2(win_r.position.x + 3.0, win_r.position.y + 4.0, win_r.size.x - 6.0, 4.0), Color(0.95, 0.99, 1.0, 0.45), true)
-		var bub_phases := [0.0, 0.36, 0.71]
+		var bub_phases := [0.18, 0.48, 0.76]
 		var bub_xs := [0.22, 0.74, 0.48]
 		for bi in range(3):
-			var u := fposmod(_anim_t * 0.34 + float(bub_phases[bi]), 1.0)
-			var bx := roundf(win_r.position.x + win_r.size.x * float(bub_xs[bi]) + sin(_anim_t * 2.4 + float(bi) * 2.1) * 2.2)
+			var u := fposmod(eff_t * 0.34 + float(bub_phases[bi]), 1.0)
+			var bx := roundf(win_r.position.x + win_r.size.x * float(bub_xs[bi]) + (0.0 if reduced else sin(eff_t * 2.4 + float(bi) * 2.1) * 2.2))
 			var by := roundf(win_r.end.y - 6.0 - u * (win_r.size.y - 12.0))
 			var bsz := 3.0 if bi == 0 else 2.0
 			var ba := clampf(sin(u * PI) * 0.72, 0.15, 0.72)
 			draw_rect(Rect2(bx, by, bsz, bsz), Color(0.96, 0.99, 1.0, ba), true)
 
-		var swim_y := sin(_anim_t * 2.6) * 2.5
-		var swim_x := cos(_anim_t * 1.4) * 1.4
+		var swim_y := 0.0 if reduced else sin(eff_t * 2.6) * 2.5
+		var swim_x := 0.0 if reduced else cos(eff_t * 1.4) * 1.4
 		var spr: Texture2D = null
 		if _tab_id == "sea" and thumb_baker != null and thumb_baker.has_method("get_thumb"):
 			spr = thumb_baker.get_thumb(cid)
@@ -744,10 +747,10 @@ func _draw_living_specimen_window(win_r: Rect2, cid: String, caught_sel: bool, m
 			M.draw_pixel_thumb(self, spr, Rect2(inner_win.position + Vector2(roundf(swim_x), roundf(swim_y)), inner_win.size))
 	else:
 		# Caught 3D Bug specimen thumbnail with lively gentle hover bob!
-		var hover_y := sin(_anim_t * 4.2) * 2.2
+		var hover_y := 0.0 if reduced else sin(eff_t * 4.2) * 2.2
 		var b_spr: Texture2D = thumb_baker.get_thumb(cid) if (thumb_baker != null and thumb_baker.has_method("get_thumb")) else null
 		if b_spr == null:
-			var flap_frame := int(floor(_anim_t * 4.5)) % 2
+			var flap_frame := 0 if reduced else (int(floor(eff_t * 4.5)) % 2)
 			b_spr = IsleCritterSpriteForgeScript.build_critter_texture(cid, db, "", {}, flap_frame)
 		if b_spr != null:
 			M.draw_pixel_thumb(self, b_spr, Rect2(inner_win.position + Vector2(0.0, roundf(hover_y)), inner_win.size))

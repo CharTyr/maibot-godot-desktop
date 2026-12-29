@@ -748,9 +748,12 @@ func _draw_ticket(f: Font) -> void:
 	var y := r.position.y
 	var t := clampf(_pop_elapsed / POP_ITEM_DUR_S, 0.0, 1.0)
 	var ease_k := IsleMotionScript.ease_out_ui(t)
-	var pop_dir := -1.0 if (_panel_rect.get_center().y >= _anchor_pos.y) else 1.0
-	var dy_pop := 0.0 if IsleMotionScript.is_reduced_motion() else roundf(pop_dir * 6.0 * (1.0 - ease_k))
-	draw_set_transform(Vector2(0.0, dy_pop), 0.0)
+	var pop_off := Vector2.ZERO
+	if not IsleMotionScript.is_reduced_motion():
+		var to_anchor := _anchor_pos - r.get_center()
+		var dir := to_anchor.normalized() if to_anchor.length_squared() > 1.0 else Vector2(0.0, 1.0)
+		pop_off = (dir * (6.0 * (1.0 - ease_k))).round()
+	draw_set_transform(pop_off, 0.0)
 
 	# Layer 1: Molded Millennium Hardware Chassis
 	M.draw_chassis(self, r, true, M.COL_PANEL)
@@ -821,9 +824,11 @@ func _draw_ticket(f: Font) -> void:
 		var info_x := grid_area.end.x + 12.0
 		var info_w := maxf(40.0, well.end.x - info_x - 8.0)
 		var dim_s := String(_ticket.get("dimensions", ""))
-		M.draw_text(self, f, Vector2(info_x, well.position.y + 22.0), M.fit_text_px(dim_s, info_w, 12), HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, M.COL_INK_DEEP)
-		var sub_s := "已售罄 · 明日补货" if status == "已售罄" else "实物现购 · 即刻收入口袋"
-		M.draw_text(self, f, Vector2(info_x, well.position.y + 40.0), M.fit_text_px(sub_s, info_w, 12), HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, M.COL_DANGER if status == "已售罄" else M.COL_SCREEN_DIM)
+		if status == "已售罄":
+			M.draw_text(self, f, Vector2(info_x, well.position.y + 22.0), M.fit_text_px(dim_s, info_w, 12), HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, M.COL_INK_DEEP)
+			M.draw_text(self, f, Vector2(info_x, well.position.y + 40.0), M.fit_text_px("已售罄 · 明日补货", info_w, 12), HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, M.COL_DANGER)
+		else:
+			M.draw_text(self, f, Vector2(info_x, M.text_baseline_y(well.position.y, well.size.y, 12)), M.fit_text_px(dim_s, info_w, 12), HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, M.COL_INK_DEEP)
 
 	# Optional Dye Swatch Beans for Wearable Mannequins
 	if not _ticket_dye_rects.is_empty():
@@ -849,14 +854,20 @@ func _draw_ticket(f: Font) -> void:
 	var left_btn := _ticket_fit_rect if _ticket_fit_rect.has_area() else (_row_rects[1] if _row_rects.size() >= 2 else button)
 	if _ticket_fit_rect.has_area():
 		M.draw_icon_keycap(self, _ticket_fit_rect, "", "混搭", "normal", _kstate.is_pressed("fit_jump"), _kstate.is_hovered("fit_jump"))
-	var bal_raw := String(_ticket.get("balance", ""))
-	var bal_text := "展品已被买走" if status == "已售罄" else ("已收入衣柜" if status == "已拥有" else bal_raw)
+	var bal_raw := String(_ticket.get("balance", "")).strip_edges()
+	var bal_norm := bal_raw
+	for pref in ["买后余 ", "当前余额 ", "持有 ", "余额 "]:
+		if bal_norm.begins_with(pref):
+			bal_norm = "余 " + bal_norm.substr(pref.length()).strip_edges()
+			break
+	var bal_text := "已售罄" if status == "已售罄" else ("已收入衣柜" if status == "已拥有" else bal_norm)
 	var bal_w := maxf(40.0, left_btn.position.x - (x + 10.0) - 6.0)
 	var bal_r := Rect2(x + 10.0, button.position.y + 2.0, bal_w, button.size.y - 4.0)
+	var show_bal_ic := M.measure_text_px(bal_text, 12) + 26.0 <= bal_r.size.x
 	if enabled:
-		M.draw_badge_pill(self, bal_r, "coin", bal_text, Color("#EDF6EE"), Color("#A9D2B2"), M.COL_ACCENT_TEXT, false)
+		M.draw_badge_pill(self, bal_r, "coin" if show_bal_ic else "", bal_text, Color("#EDF6EE"), Color("#A9D2B2"), M.COL_ACCENT_TEXT, false)
 	else:
-		M.draw_badge_pill(self, bal_r, "alert", bal_text, Color("#FCECE8"), Color("#DDA092"), M.COL_DANGER, false)
+		M.draw_badge_pill(self, bal_r, "alert" if show_bal_ic else "", bal_text, Color("#FCECE8"), Color("#DDA092"), M.COL_DANGER, false)
 	if _row_rects.size() >= 2:
 		var sec_r := _row_rects[1]
 		var sec_prs := enabled and _kstate.is_pressed("row_1")

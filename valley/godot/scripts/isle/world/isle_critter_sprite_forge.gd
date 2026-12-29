@@ -477,7 +477,6 @@ static func build_critter_texture(
 				"tool_watering_can": pid = "watering_can"
 				"tool_golden_watering_can": pid = "watering_can_golden"
 				"tool_vault_pole": pid = "vault_pole"
-				"tool_ladder": pid = "ladder"
 				"tool_star_wand": pid = "star_wand"
 				"item_spring_lantern_hand": pid = "spring_lantern_hand"
 				"item_glow_lightstick": pid = "glow_lightstick"

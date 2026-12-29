@@ -236,7 +236,7 @@ static func lake_plan(p: Dictionary, phase: float) -> LakePlan:
 		plan.plaza = Vector2i(50, 52)
 		plan.dock = Vector2i(55, 86)
 		plan.yards = [Rect2i(50, 59, 3, 4), Rect2i(58, 59, 3, 4)]
-		plan.meadow = Rect2i() if plan.split else LEGACY_VALLEY_MEADOW
+		plan.meadow = Rect2i(50, 45, 8, 5) if plan.split else LEGACY_VALLEY_MEADOW
 		plan.street = Rect2i(52, 57, 7, 29)
 		plan.spur = Vector2i(32, 53) if plan.split else Vector2i(67, 69)
 		return plan
@@ -1207,7 +1207,36 @@ static func _stamp_island_pier(tm: Map) -> void:
 			tm.set_height(x, y, 0)
 
 
-static func ensure_starters(tm: Map, budget: Budget, plan: LakePlan) -> void:
+const NEIGHBOR_RING := [Vector2i.UP, Vector2i(1, -1), Vector2i.RIGHT, Vector2i.ONE,
+	Vector2i.DOWN, Vector2i(-1, 1), Vector2i.LEFT, Vector2i(-1, -1)]
+
+
+static func keeps_passage(tm: Map, c: Vector2i) -> bool:
+	# One contiguous arc of walkable neighbors leaves a detour around a trunk
+	# or rock. A second arc could be the only way into another valley.
+	var level := maxi(1, tm.get_height(c.x, c.y))
+	var last := false
+	var first := false
+	var runs := 0
+	for d: Vector2i in NEIGHBOR_RING:
+		var n := c + d
+		var open := maxi(1, tm.get_height(n.x, n.y)) == level and tm.get_walkable_land(n.x, n.y) and tm.get_ramp_at(n.x, n.y).is_empty()
+		if d == Vector2i.UP:
+			first = open
+		if open and not last:
+			runs += 1
+		last = open
+	if first and last:
+		runs -= 1
+	return runs <= 1
+
+
+static func island_yards(po: Vector2i) -> Array[Rect2i]:
+	# Include the entrance row south of each 3x3 home.
+	return [Rect2i(50, po.y + 7, 3, 4), Rect2i(58, po.y + 7, 3, 4)]
+
+
+static func ensure_starters(tm: Map, budget: Budget, plan: LakePlan, components: PackedInt32Array) -> void:
 	# The two lawns and the approach are kept empty even after the random scatter.
 	var po := tm.get_plaza_origin()
 	var plots: Array[Rect2i]
@@ -1217,14 +1246,11 @@ static func ensure_starters(tm: Map, budget: Budget, plan: LakePlan) -> void:
 		if plan.peninsula:
 			approach = Rect2i(54, po.y + 5, 3, 81 - po.y)
 	else:
-		plots = [Rect2i(50, po.y + 7, 3, 3), Rect2i(58, po.y + 7, 3, 3)]
+		plots = island_yards(po)
 		approach = Rect2i(54, po.y + 5, 3, 81 - po.y)
 	var split: bool = tm.layout_id == 4 or tm.landmarks.gen_params.land_scale in ["mini", "small"]
 	var crossings := [Rect2i(33, 52, 12, 1), Rect2i(67, 52, 11, 1), Rect2i(54, 36, 1, 12)]
 	var minimum := {"rock": 2, "fruit_tree": 5}
-	var components := await IsleTileNav.walking_components(tm, budget)
-	if budget != null and not await budget.checkpoint():
-		return
 	var dock := tm.get_airport_tile()
 	var mainland := components[Map.idx(dock.x, dock.y)]
 	if plan != null:
@@ -1240,7 +1266,8 @@ static func ensure_starters(tm: Map, budget: Budget, plan: LakePlan) -> void:
 		if totals.has(k):
 			totals[k] += 1
 		var landing: bool = split and (crossings[0].has_point(c) or crossings[1].has_point(c) or crossings[2].has_point(c))
-		if plots[0].has_point(c) or plots[1].has_point(c) or ((landing or approach.has_point(c)) and entry.get("blocking", true)):
+		var remote_starter := plan == null and String(entry.id).begins_with("starter_") and components[Map.idx(c.x, c.y)] != mainland
+		if remote_starter or plots[0].has_point(c) or plots[1].has_point(c) or ((landing or approach.has_point(c)) and entry.get("blocking", true)):
 			relocate.append(entry)
 		elif minimum.has(k):
 			# Count gatherable resources, not arbitrary proximity to the plaza.
@@ -1282,6 +1309,8 @@ static func ensure_starters(tm: Map, budget: Budget, plan: LakePlan) -> void:
 		var moved := entry.duplicate(true)
 		while not spots.is_empty():
 			var dest: Vector2i = spots.pop_at(spots.size() / 2)
+			if entry.get("blocking", true) and not keeps_passage(tm, dest):
+				continue
 			moved.cx = dest.x
 			moved.cz = dest.y
 			var ok := tm.update_placement(entry.id, moved) if tm.placements.has(entry.id) else tm.add_placement(moved)

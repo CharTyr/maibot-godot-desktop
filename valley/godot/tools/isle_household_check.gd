@@ -5,6 +5,9 @@ const Map = preload("res://scripts/isle/world/isle_tile_map.gd")
 const Generator = preload("res://scripts/isle/world/isle_island_gen.gd")
 const Fishing = preload("res://scripts/isle/activities/isle_fishing.gd")
 const Nav = preload("res://scripts/isle/world/isle_tile_nav.gd")
+const Daily = preload("res://scripts/isle/world/isle_day_rollover.gd")
+const SkyGifts = preload("res://scripts/isle/activities/isle_sky_gifts.gd")
+const Trees = preload("res://scripts/isle/activities/isle_trees.gd")
 const CabinUi = preload("res://scripts/isle/ui/isle_cabin_ui.gd")
 var passed := 0
 var failed := 0
@@ -694,7 +697,133 @@ func _check_shop_days() -> void:
 	check(not clone.valid(), "reject partial shipment units")
 
 
+func _check_lake_refresh() -> void:
+	# Settle the same day as check-in, including ground drops and the glow spot.
+	var fresh := Map.new()
+	Generator.generate_island(fresh, 20261228, 0, "north", "松湖", true)
+	var clock := Daily.IsleClockScript.new()
+	clock.initialize_fresh("north", 1781488800)
+	var day := clock.get_current_day_key()
+	var opening := {"current_day_key": day, "delta_days": 0, "sim_day_keys": [day]}
+	var flora := Trees.new()
+	flora.setup(k.db, fresh, null, null, null, null)
+	var summary := Daily.apply_rollover_days(clock, fresh, flora, null, k.db, 20261228, opening, IsleRocksAndDig.new(), SkyGifts.new(), k.diy)
+	check(summary.branches_added > 0 and fresh.placements.has("glow_d%d" % day), "settle first-day branches and glow spot")
+	check(fresh.can_place_footprint(33, 35, 8, 8) and fresh.can_place_footprint(53, 30, 8, 8) and fresh.can_place_footprint(43, 17, 16, 12), "first-day lake settlement keeps both yards and meadow clear")
+
+	var tm := Map.new()
+	Generator.generate_island(tm, 20261221, 0, "north", "松湖", true, {"land_scale": "small", "relief": "flat"})
+	var cache := Daily._build_rollover_cache(tm)
+	var low_glade := false
+	for c: Vector2i in cache.glade_cells:
+		if tm.get_height(c.x, c.y) == 1 and not cache.shore_cells.has(c):
+			low_glade = true
+			break
+	check(low_glade, "flat inland grass can grow wild berries")
+	var outside := false
+	for c: Vector2i in cache.shore_cells:
+		if c.x < 12 or c.x >= 100 or c.y < 18:
+			outside = true
+			break
+	check(outside, "include outer coves and northern island shores")
+	var copy := Map.new()
+	copy.import_state(tm.export_state())
+	for m: Map in [tm, copy]:
+		var trees := Trees.new()
+		trees.setup(k.db, m, null, null, null, null)
+		Daily._replenish_lake_forage(m, trees, k.db, 20261221, 20602, false, "summer", cache if m == tm else {})
+	check(tm.placements == copy.placements, "cached and direct lake replenishment agree")
+
+	# Recreate a full quota stranded on isolated shores in an older save.
+	var lake := Map.new()
+	Generator.generate_island(lake, 20261221, 0, "north", "松湖", true, {"land_scale": "mini", "relief": "flat"})
+	var nav := Nav.new()
+	nav.setup(lake)
+	var dock := lake.get_airport_tile()
+	var drops := Trees.new()
+	drops.setup(k.db, lake, null, null, null, null)
+	for p: Dictionary in lake.placements.values():
+		if p.kind == "lake_forage":
+			lake.remove_placement(p.id)
+	var old_ids := []
+	var player_drop := {}
+	for c: Vector2i in Daily._build_rollover_cache(lake).shore_cells:
+		if nav.are_cells_connected(dock, c, true) or not lake.get_any_placement_at(c.x, c.y).is_empty():
+			continue
+		if player_drop.is_empty():
+			player_drop = drops.spawn_ground_item(c.x, c.y, "forage_driftwood").duplicate(true)
+			continue
+		var old := drops.spawn_ground_item(c.x, c.y, "forage_driftwood", 1, "lake_forage")
+		if not old.is_empty():
+			old_ids.append(old.id)
+		if old_ids.size() == Daily.MAX_LAKE_FORAGE_RAIN:
+			break
+	check(old_ids.size() == Daily.MAX_LAKE_FORAGE_RAIN and not player_drop.is_empty(), "reproduce full unreachable lake quota")
+	for harvest_day in 5:
+		Daily._replenish_lake_forage(lake, drops, k.db, 20261221, 20602 + harvest_day, true)
+		var reachable := 0
+		for p: Dictionary in lake.placements.values():
+			if p.kind != "lake_forage":
+				continue
+			if nav.find_path_cells(dock, Vector2i(p.cx, p.cz), true, false, Map.WIDTH * Map.HEIGHT).ok:
+				reachable += 1
+			if harvest_day == 0:
+				check(old_ids.has(p.id) and p.item_id == "forage_driftwood", "preserve old forage identity")
+			lake.remove_placement(p.id)
+		check(reachable == Daily.MAX_LAKE_FORAGE_RAIN, "reachable lake harvest day %d" % harvest_day, reachable)
+	check(lake.placements.get(player_drop.get("id", "")) == player_drop, "leave player drops untouched")
+
+
+func _check_island_refresh() -> void:
+	var tm := Map.new()
+	Generator.generate_island(tm, 18, 3, "north", "星洲", false, {"land_scale": "mini"})
+	var clock := Daily.IsleClockScript.new()
+	clock.initialize_fresh("north", 1781488800)
+	var day := clock.get_current_day_key()
+	var flora := Trees.new()
+	flora.setup(k.db, tm, null, null, null, null)
+	var sky := SkyGifts.new()
+	var opening := {"current_day_key": day, "delta_days": 0, "sim_day_keys": [day]}
+	var summary := Daily.apply_rollover_days(clock, tm, flora, null, k.db, 18, opening, IsleRocksAndDig.new(), sky, k.diy)
+	for x in [50, 58]:
+		check(Onboarding.can_pitch_tent_at(tm, x, tm.get_plaza_origin().y + 7), "keep island plots clear at check-in")
+	var nav := Nav.new()
+	nav.setup(tm)
+	var dock := tm.get_airport_tile()
+	check(summary.shells_added == Daily.MAX_BEACH_SHELLS, "full first island shell quota")
+	for p: Dictionary in tm.placements.values():
+		if p.kind == "shell":
+			check(nav.are_cells_connected(dock, Vector2i(p.cx, p.cz)), "walk to first-day shell")
+	for offset in 7:
+		var result := sky.spawn_daily_bottle(tm, k.diy, k.db, 18, day + offset)
+		var bottle: Dictionary = tm.placements.get(sky.bottle_placement_id, {})
+		check(result.ok and not bottle.is_empty() and nav.find_path_cells(dock, Vector2i(bottle.cx, bottle.cz)).ok, "walk to island bottle %d" % offset)
+
+	# Isolate one shell on a sandbar while the quota is full. The neighboring
+	# player drop must remain there when natural shells return to accessible sand.
+	tm.set_ground(10, 10, Map.Ground.BEACH)
+	tm.set_ground(11, 10, Map.Ground.BEACH)
+	var lost := {}
+	for p: Dictionary in tm.placements.values():
+		if p.kind == "shell":
+			lost = p.duplicate()
+			break
+	if lost.is_empty():
+		check(false, "shell available for sandbar test")
+		return
+	lost.cx = 10
+	lost.cz = 10
+	var dropped := flora.spawn_ground_item(11, 10, lost.item_id)
+	check(tm.update_placement(lost.id, lost) and not dropped.is_empty() and not nav.are_cells_connected(dock, Vector2i(10, 10), true, true), "isolate shell and player drop")
+	var added := Daily._replenish_shells(tm, flora, k.db, 18, day + 7)
+	var recovered: Dictionary = tm.placements[lost.id]
+	check(added == 0 and recovered.item_id == lost.item_id and nav.are_cells_connected(dock, Vector2i(recovered.cx, recovered.cz), true, true), "recover natural shell without exceeding quota")
+	check(tm.get_ground_placement_at(11, 10).get("id") == dropped.get("id"), "preserve player shell drop")
+
+
 func _check_step1_pipelines() -> void:
+	_check_island_refresh()
+	_check_lake_refresh()
 	# 1. Lake District daily recipe bottle spawns on walkable shore across all six lake layouts
 	for li in 6:
 		var lmap := Map.new()
@@ -705,6 +834,10 @@ func _check_step1_pipelines() -> void:
 		var bcell: Vector2i = bres.get("cell", Vector2i(-1, -1))
 		var bpath := lnav.find_path_cells(lmap.get_plaza_origin() + Vector2i(2, 4), bcell)
 		check(bool(bres.get("ok", false)) and bpath.ok, "lake %d daily recipe bottle walkable" % li, bres)
+		var plaza := lmap.get_plaza_origin() + Vector2i(2, 4)
+		check(lmap.add_placement({"id": "lamp", "kind": "furniture", "item_id": "furn_wood_streetlamp", "cx": plaza.x, "cz": plaza.y, "blocking": true}), "furnish plaza %d" % li)
+		var next := SkyGifts.new().spawn_daily_bottle(lmap, k.diy, k.db, 20261221 + li, 400 + li)
+		check(next.ok and lnav.find_path_cells(lmap.get_airport_tile(), next.cell).ok, "lake %d bottle with furnished plaza" % li, next)
 	# 2. Vinyl record registration & home jukebox track switching
 	var rec_add := k.pockets.add_item("music_song_01", 1)
 	var rec_slot := -1

@@ -32,31 +32,53 @@ static func generate_island(tile_map: IsleTileMapScript, world_seed: int, layout
 	return tile_map.landmarks
 
 
+static func _roll_layout(world_seed: int, params: Dictionary) -> Dictionary:
+	var rng := IsleRngScript.stream(world_seed, "island_gen", params.layout_idx)
+	var fruit: String = FRUITS[rng.randi_range(0, FRUITS.size() - 1)]
+	var flower: String = FLOWERS[rng.randi_range(0, FLOWERS.size() - 1)]
+	var plan := Landform.lake_plan(params, rng.randf_range(0.0, TAU)) if params.region == "lake" else null
+	return {"rng": rng, "fruit": fruit, "flower": flower, "plan": plan}
+
+
+static func checkin_clearings(world_seed: int, tm: IsleTileMapScript) -> Dictionary:
+	# The preview holds only serialized tiles. Replay the same opening rolls
+	# at check-in without persisting any extra building restrictions in saves.
+	var clearings := Landform.island_yards(tm.get_plaza_origin())
+	if tm.is_lake():
+		var plan: Landform.LakePlan = _roll_layout(world_seed, tm.landmarks.gen_params).plan
+		clearings = [plan.yards[0], plan.yards[1], plan.meadow]
+	var cells := {}
+	for rect in clearings:
+		for z in range(rect.position.y, rect.end.y):
+			for x in range(rect.position.x, rect.end.x):
+				cells[Vector2i(x, z)] = true
+	return cells
+
+
 static func generate_into(tile_map: IsleTileMapScript, world_seed: int, layout_idx: int, hemisphere: String, island_name: String, lake: bool, gen_params: Dictionary, budget: Budget) -> void:
 	tile_map.clear()
 	var clean_layout := layout_idx if layout_idx in range(6) else 0
 	var params := Landform.normalize(gen_params, lake, clean_layout)
 	var custom: bool = lake or clean_layout >= 4 or params.land_scale != "medium" or params.relief != "balanced" or params.water_density != "balanced"
-	var rng: RandomNumberGenerator = IsleRngScript.stream(world_seed, "island_gen", clean_layout)
+	var opening := _roll_layout(world_seed, params)
 	tile_map.layout_id = clean_layout
 	tile_map.island_name = island_name
 	tile_map.hemisphere = hemisphere if (hemisphere in ["north", "south"]) else "north"
-	tile_map.native_fruit = FRUITS[rng.randi_range(0, FRUITS.size() - 1)]
-	tile_map.native_flower = FLOWERS[rng.randi_range(0, FLOWERS.size() - 1)]
+	tile_map.native_fruit = opening.fruit
+	tile_map.native_flower = opening.flower
 
 	tile_map.begin_bulk_edit()
-	await _populate_map(tile_map, clean_layout, params, custom, lake, rng, budget)
+	await _populate_map(tile_map, clean_layout, params, custom, opening.plan, opening.rng, budget)
 	tile_map.end_bulk_edit()
 
 
-static func _populate_map(tile_map: IsleTileMapScript, clean_layout: int, params: Dictionary, custom: bool, lake: bool, rng: RandomNumberGenerator, budget: Budget) -> void:
+static func _populate_map(tile_map: IsleTileMapScript, clean_layout: int, params: Dictionary, custom: bool, plan: Landform.LakePlan, rng: RandomNumberGenerator, budget: Budget) -> void:
 	var plaza_cx := 53 if clean_layout % 2 == 0 else 50
 	var plaza_cz := 58 - (4 if clean_layout == 3 else 0)
-	var plan: Landform.LakePlan
+	var lake := plan != null
 	# Keep lake geometry local to this generation, including while the preview yields.
 	if custom:
 		if lake:
-			plan = Landform.lake_plan(params, rng.randf_range(0.0, TAU))
 			plaza_cx = plan.plaza.x
 			plaza_cz = plan.plaza.y
 			_lake_landmarks(tile_map, clean_layout, plan)
@@ -84,7 +106,12 @@ static func _populate_map(tile_map: IsleTileMapScript, clean_layout: int, params
 	await _populate_starter_nature(tile_map, rng, plaza_cx, plaza_cz, plan, budget)
 	if budget != null and not await budget.checkpoint():
 		return
-	await Landform.ensure_starters(tile_map, budget, plan)
+	var components := await IsleTileNav.walking_components(tile_map, budget)
+	if budget != null and not await budget.checkpoint():
+		return
+	await Landform.ensure_starters(tile_map, budget, plan, components)
+	if lake and (budget == null or not budget.cancelled):
+		await _place_lake_forage(tile_map, plan, components, rng, budget)
 
 
 static func _generate_island_terrain(tile_map: IsleTileMapScript, clean_layout: int, plaza_cx: int, plaza_cz: int, budget: Budget) -> void:
@@ -248,6 +275,10 @@ static func _place_lake_infrastructure(tm: IsleTileMapScript, plan: Landform.Lak
 			if comp[i - w] == 0 or comp[i - w] == comp[i] or comp[i + w] != comp[i]:
 				continue
 			if tm.height_arr[i] < 1 or tm.height_arr[i - w] != tm.height_arr[i] + 1 or tm.height_arr[i + w] != tm.height_arr[i]:
+				continue
+			# A north ramp closes both side edges. Leave a way around its foot
+			# from each existing side path, even on a one-tile-wide terrace.
+			if (comp[i - 1] == comp[i] and comp[i + w - 1] != comp[i]) or (comp[i + 1] == comp[i] and comp[i + w + 1] != comp[i]):
 				continue
 			var c := Vector2i(x, z)
 			if plan.street.has_point(c) or plan.yards[0].grow(1).has_point(c) or plan.yards[1].grow(1).has_point(c) or (plan.meadow.has_area() and plan.meadow.grow(1).has_point(c)) or tm.is_bridge_or_abutment_cell(x, z):
@@ -568,7 +599,51 @@ static func _clear_tree_site(tm: IsleTileMapScript, x: int, z: int) -> bool:
 		for nz in range(z - 1, z + 2):
 			if not tm.get_any_placement_at(nx, nz).is_empty() or tm.is_water_cell(nx, nz):
 				return false
-	return true
+	return Landform.keeps_passage(tm, Vector2i(x, z))
+
+
+const LAKE_STARTER_FORAGE := [
+	"forage_pine_mushroom", "forage_chanterelle", "forage_moss_cap",
+	"forage_pinecone", "forage_acorn", "forage_wild_berry",
+	"forage_river_pebble", "forage_driftwood",
+]
+
+
+static func _place_lake_forage(tm: IsleTileMapScript, plan: Landform.LakePlan, components: PackedInt32Array, rng: RandomNumberGenerator, budget: Budget) -> void:
+	# Sample the actual walkable shore and woods without replacement. Resource
+	# relocation can free cells or occupy them, so check occupancy at pick time.
+	var mainland := components[IsleTileMapScript.idx(plan.dock.x, plan.dock.y)]
+	var grass: Array[Vector2i] = []
+	var shore: Array[Vector2i] = []
+	var plaza := Rect2i(plan.plaza - Vector2i(1, 2), Vector2i(9, 9))
+	var inner := IsleTileMapScript.INNER_CELLS
+	for z in range(inner.position.y, inner.end.y):
+		if budget != null and not await budget.checkpoint():
+			return
+		for x in range(inner.position.x, inner.end.x):
+			var i := IsleTileMapScript.idx(x, z)
+			if components[i] != mainland:
+				continue
+			if tm.ground_arr[i] == IsleTileMapScript.Ground.ROCK_SHORE and tm.is_low_shore(x, z):
+				shore.append(Vector2i(x, z))
+			elif tm.ground_arr[i] == IsleTileMapScript.Ground.GRASS and not plaza.has_point(Vector2i(x, z)):
+				grass.append(Vector2i(x, z))
+	for n in LAKE_STARTER_FORAGE.size():
+		var item: String = LAKE_STARTER_FORAGE[n]
+		var spots := shore if item in ["forage_river_pebble", "forage_driftwood"] else grass
+		while not spots.is_empty():
+			var pick := rng.randi_range(0, spots.size() - 1)
+			var c := spots[pick]
+			spots[pick] = spots.back()
+			spots.pop_back()
+			if _lake_reserved(tm, plan, c.x, c.y) or not tm.get_any_placement_at(c.x, c.y).is_empty():
+				continue
+			if tm.add_placement({
+				"id": "lake_forage_init_%02d" % (n + 1), "kind": "lake_forage",
+				"item_id": item, "qty": 1, "cx": c.x, "cz": c.y,
+				"w": 1, "h": 1, "blocking": false,
+			}):
+				break
 
 
 static func _populate_starter_nature(tile_map: IsleTileMapScript, rng: RandomNumberGenerator, plaza_cx: int, plaza_cz: int, plan: Landform.LakePlan, budget: Budget) -> void:
@@ -736,6 +811,7 @@ static func _populate_starter_nature(tile_map: IsleTileMapScript, rng: RandomNum
 	else:
 		# 2c. Ocean Island coastal beach coconut palms (defines unmistakable tropical beach silhouette vs Lake District!)
 		var dock_c := tile_map.get_airport_tile()
+		var pier: Array = tile_map.landmarks.pier_tile
 		var palms_placed := 0
 		var palm_tries := 0
 		var palm_spots: Array[Vector2i] = []
@@ -746,6 +822,9 @@ static func _populate_starter_nature(tile_map: IsleTileMapScript, rng: RandomNum
 			var px := rng.randi_range(8, 103)
 			var pz := rng.randi_range(11, 87)
 			if tile_map.get_ground(px, pz) != IsleTileMapScript.Ground.BEACH:
+				continue
+			# A palm on the only land tile beside the fishing pier seals it off.
+			if pz == pier[1] and absi(px - int(pier[0])) == 1:
 				continue
 			if absi(px - dock_c.x) <= 7 and absi(pz - dock_c.y) <= 7:
 				continue
@@ -786,48 +865,6 @@ static func _populate_starter_nature(tile_map: IsleTileMapScript, rng: RandomNum
 					"shaken_today": false,
 					"growth_stage": 4,
 				},
-			})
-	if lake:
-		# Day-1 Lake District starter foraging scatter so lakeside woods feel alive from arrival!
-		var starter_forage_ids := [
-			"forage_pine_mushroom", "forage_chanterelle", "forage_moss_cap",
-			"forage_pinecone", "forage_acorn", "forage_wild_berry",
-			"forage_river_pebble", "forage_driftwood",
-		]
-		var forage_placed := 0
-		var f_tries := 0
-		while forage_placed < starter_forage_ids.size() and f_tries < 360:
-			if budget != null and f_tries % 16 == 0 and not await budget.checkpoint():
-				return
-			f_tries += 1
-			var iid_f: String = starter_forage_ids[forage_placed]
-			var is_shore_f := iid_f in ["forage_river_pebble", "forage_driftwood"]
-			var fx := rng.randi_range(16, 94)
-			var fz := rng.randi_range(38, 86) if is_shore_f else rng.randi_range(24, 78)
-			if abs(fx - (plaza_cx + 3)) < 5 and abs(fz - (plaza_cz + 2)) < 5:
-				continue
-			if _lake_reserved(tile_map, plan, fx, fz):
-				continue
-			var fg := tile_map.get_ground(fx, fz)
-			if is_shore_f:
-				if fg != IsleTileMapScript.Ground.ROCK_SHORE:
-					continue
-			else:
-				if fg != IsleTileMapScript.Ground.GRASS:
-					continue
-			if not tile_map.get_any_placement_at(fx, fz).is_empty():
-				continue
-			forage_placed += 1
-			tile_map.add_placement({
-				"id": "lake_forage_init_%02d" % forage_placed,
-				"kind": "lake_forage",
-				"item_id": iid_f,
-				"qty": 1,
-				"cx": fx,
-				"cz": fz,
-				"w": 1,
-				"h": 1,
-				"blocking": false,
 			})
 
 	# 3. Place 36 non-blocking starter weeds & 48 native wildflowers on open grass

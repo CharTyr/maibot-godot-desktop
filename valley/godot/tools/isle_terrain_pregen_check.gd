@@ -754,8 +754,10 @@ func _check_large_viewports(boot_args: PackedStringArray, save_root: String) -> 
 	var kernel: IsleKernelScript = game.isle_kernel
 	var chunks := kernel.terrain_chunks
 	var cam := kernel.camera_rig
-	var north := Vector2i(3, 1)
-	_assert(chunks.is_chunk_ready(north) and chunks._chunks[north].root.visible
+	# The quick-start tent can shift the initial camera across an acre boundary.
+	var north := cam.current_cam_acre + Vector2i.UP * 2
+	_assert(chunks._active_center_acre == cam.current_cam_acre and chunks._active_radius == 2
+		and chunks.is_chunk_ready(north) and chunks._chunks[north].root.visible and _chunk_has_visual_mesh(chunks, north)
 		and kernel.world_props._camera_view_radius == 2, "1080p starts with terrain and props covering the first pan",
 		"focus=%s terrain=%d props=%d" % [cam.locked_target_pos, chunks._active_radius, kernel.world_props._camera_view_radius])
 

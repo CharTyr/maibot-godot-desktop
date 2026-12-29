@@ -215,12 +215,17 @@ func _check_materials(hero: Dictionary) -> void:
 
 
 func _check_handhelds() -> void:
-	var bank := Vector2i(49, 53)
-	for dz_c in range(-1, 2):
-		for dx_c in range(-1, 2):
-			var gp_c := k.tile_map.get_ground_placement_at(bank.x + dx_c, bank.y + dz_c)
-			if not gp_c.is_empty():
-				k.tile_map.remove_placement(String(gp_c["id"]))
+	var bank := Vector2i(-1, -1)
+	for z in range(30, 70):
+		for x in range(30, 80):
+			if k.tile_map.can_place_footprint(x - 1, z - 1, 3, 3):
+				bank = Vector2i(x, z)
+				break
+		if bank.x >= 0:
+			break
+	check(bank.x >= 0, "find clear ground for handheld actions")
+	if bank.x < 0:
+		return
 	k.teleport_player_to_cell(bank)
 	k.player_controller.motor.facing_xz = Vector2.DOWN
 	var gestures := {
@@ -260,9 +265,22 @@ func _check_handhelds() -> void:
 	_frames(45)
 	k.pockets.add_item("tool_vault_pole", 1)
 	k._on_pocket_action("equip", k.pockets.find_first_tool_slot("tool_vault_pole"), {})
-	k._on_pending_action_arrived({"kind": "vault_river", "require_tool": "vault_pole", "target_cell": bank + Vector2i(2, 0)})
-	check(k.player_actor.get_tool_action_kind() == "vault_river" and k.player_actor._tool_action_delta_world.length() > 1.0, "vault river animates parabolic travel")
-	_frames(40)
+	var vault := {}
+	for z in range(8, k.tile_map.HEIGHT - 8):
+		for x in range(8, k.tile_map.WIDTH - 8):
+			var takeoff := Vector2i(x, z)
+			vault = IsleRocksAndDig.try_vault_river(takeoff, Vector2i.RIGHT, k.tile_map, k.pockets, k.db, true)
+			if vault.ok:
+				k.teleport_player_to_cell(takeoff)
+				break
+		if vault.ok:
+			break
+	check(vault.ok, "find a legal river crossing")
+	if vault.ok:
+		k._on_pending_action_arrived({"kind": "vault_river", "require_tool": "vault_pole", "target_cell": vault.target_cell})
+		check(k.player_actor.get_tool_action_kind() == "vault_river" and k.player_actor._tool_action_delta_world.length() > 1.0, "vault river animates parabolic travel")
+		_frames(40)
+		check(k.get_player_cell() == vault.target_cell, "vault lands on opposite bank")
 	k._on_pocket_action("equip", k.pockets.find_first_tool_slot("toy_pinwheel"), {})
 	var mgr_actor: Node3D = k.world_props._npc_actors.get("starter_uchi", null)
 	check(mgr_actor != null, "starter_uchi npc actor present for holiday handheld priority check")

@@ -10,7 +10,6 @@ const IsleDiyScript = preload("res://scripts/isle/activities/isle_diy.gd")
 const IsleContentDBScript = preload("res://scripts/isle/core/isle_content_db.gd")
 const IsleRngScript = preload("res://scripts/isle/core/isle_rng.gd")
 
-const DIRS_4: Array[Vector2i] = [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]
 
 var bottle_day: int = -1
 var bottle_collected: bool = false
@@ -55,7 +54,7 @@ static func _is_valid_bottle_spot(tile_map: IsleTileMapScript, cx: int, cz: int)
 	return true
 
 
-func spawn_daily_bottle(tile_map: IsleTileMapScript, diy: IsleDiyScript, db: IsleContentDBScript, world_seed: int, day_key: int, seasonal_events: Variant = null, clock: Variant = null) -> Dictionary:
+func spawn_daily_bottle(tile_map: IsleTileMapScript, diy: IsleDiyScript, db: IsleContentDBScript, world_seed: int, day_key: int, seasonal_events: Variant = null, clock: Variant = null, checkin_clearings: Dictionary = {}, nav: Nav = null) -> Dictionary:
 	if tile_map == null or db == null:
 		return {"ok": false, "reason": "missing_dep"}
 	if tile_map.write_fence:
@@ -63,33 +62,28 @@ func spawn_daily_bottle(tile_map: IsleTileMapScript, diy: IsleDiyScript, db: Isl
 	if bottle_day == day_key:
 		return {"ok": true, "already_spawned": true}
 
-	var beach_cells: Array[Vector2i] = []
-	for cz in range(12, IsleTileMapScript.HEIGHT - 6):
-		for cx in range(6, IsleTileMapScript.WIDTH - 6):
-			if tile_map.get_ground(cx, cz) == IsleTileMapScript.Ground.BEACH and _is_valid_bottle_spot(tile_map, cx, cz):
-				beach_cells.append(Vector2i(cx, cz))
-	if beach_cells.is_empty():
-		# A one-tier cliff still needs a ramp. Use the same bridges, slopes
-		# and blocking objects as the player's walking path.
-		var nav := Nav.new()
+	# The pier is protected. Furnishing the plaza must not disable bottles.
+	if nav == null:
+		nav = Nav.new()
 		nav.setup(tile_map)
-		var seed_c := tile_map.get_plaza_origin() + Vector2i(2, 4)
-		for cz in range(6, IsleTileMapScript.HEIGHT - 3):
-			for cx in range(12, IsleTileMapScript.WIDTH - 12):
-				var g := tile_map.get_ground(cx, cz)
-				if g != IsleTileMapScript.Ground.ROCK_SHORE and g != IsleTileMapScript.Ground.GRASS:
-					continue
-				if tile_map.get_height(cx, cz) > 1 or not tile_map.get_walkable_land(cx, cz) or not _is_valid_bottle_spot(tile_map, cx, cz):
-					continue
-				var touches_lake := false
-				for d4 in DIRS_4:
-					var nbx := cx + d4.x
-					var nbz := cz + d4.y
-					if tile_map.in_bounds(nbx, nbz) and tile_map.get_ground(nbx, nbz) == IsleTileMapScript.Ground.SEA:
-						touches_lake = true
-						break
-				if touches_lake and nav.are_cells_connected(seed_c, Vector2i(cx, cz)):
+	var start := tile_map.get_airport_tile()
+	if not nav.is_walkable(start.x, start.y):
+		start = tile_map.get_plaza_origin() + Vector2i(2, 4)
+	var beach_cells: Array[Vector2i] = []
+	if not tile_map.is_lake():
+		for cz in range(6, IsleTileMapScript.HEIGHT - 6):
+			for cx in range(6, IsleTileMapScript.WIDTH - 6):
+				if tile_map.get_ground(cx, cz) == IsleTileMapScript.Ground.BEACH and _is_valid_bottle_spot(tile_map, cx, cz) and nav.are_cells_connected(start, Vector2i(cx, cz)):
 					beach_cells.append(Vector2i(cx, cz))
+	if beach_cells.is_empty():
+		var inner := IsleTileMapScript.INNER_CELLS
+		for cz in range(inner.position.y, inner.end.y):
+			for cx in range(inner.position.x, inner.end.x):
+				if not tile_map.is_low_shore(cx, cz) or not _is_valid_bottle_spot(tile_map, cx, cz):
+					continue
+				var c := Vector2i(cx, cz)
+				if not checkin_clearings.has(c) and nav.are_cells_connected(start, c):
+					beach_cells.append(c)
 	if beach_cells.is_empty():
 		return {"ok": false, "reason": "no_beach_spot"}
 

@@ -6,6 +6,8 @@ class_name IsleDayRollover
 
 const IsleClockScript = preload("res://scripts/isle/world/isle_clock.gd")
 const IsleTileMapScript = preload("res://scripts/isle/world/isle_tile_map.gd")
+const Nav = preload("res://scripts/isle/world/isle_tile_nav.gd")
+const Gen = preload("res://scripts/isle/world/isle_island_gen.gd")
 const IsleTreesScript = preload("res://scripts/isle/activities/isle_trees.gd")
 const IsleNookMilesScript = preload("res://scripts/isle/meta/isle_nook_miles.gd")
 const IsleContentDBScript = preload("res://scripts/isle/core/isle_content_db.gd")
@@ -263,6 +265,10 @@ static func apply_rollover_days(
 
 	# Prebuild terrain & placement pools ONCE outside the 30-day loop (30x-100x faster offline rollover!)
 	var ro_cache: Dictionary = _build_rollover_cache(tile_map) if (tile_map != null and not sim_days.is_empty()) else {}
+	# Fresh registration settles the current day once, with no elapsed days.
+	# Later rollovers can repopulate unbuilt lawns normally.
+	if delta_days == 0 and sim_days.size() == 1 and not rolled_back and tile_map != null and tile_map.landmarks.has("gen_params"):
+		ro_cache.checkin_clearings = Gen.checkin_clearings(world_seed, tile_map)
 
 	for dk_v in sim_days:
 		var dk := int(dk_v)
@@ -337,13 +343,13 @@ static func apply_rollover_days(
 			summary["shells_added"] = int(summary["shells_added"]) + _replenish_shells(tile_map, trees, db, world_seed, dk, ro_cache)
 			summary["lake_forage_added"] = int(summary.get("lake_forage_added", 0)) + _replenish_lake_forage(tile_map, trees, db, world_seed, dk, rained_yesterday, day_season, ro_cache)
 			if rocks_dig != null and rocks_dig.has_method("on_day_rollover"):
-				var r_sum: Dictionary = rocks_dig.call("on_day_rollover", tile_map, world_seed, dk)
+				var r_sum: Dictionary = rocks_dig.call("on_day_rollover", tile_map, world_seed, dk, ro_cache.get("checkin_clearings", {}))
 				var r_added := int(r_sum.get("rocks_respawned", 0))
 				summary["rocks_respawned"] = int(summary.get("rocks_respawned", 0)) + r_added
 				if r_added > 0 and not ro_cache.is_empty():
 					_refresh_cache_rocks(tile_map, ro_cache)
 			if sky_gifts != null and sky_gifts.has_method("spawn_daily_bottle"):
-				sky_gifts.call("spawn_daily_bottle", tile_map, diy, db, world_seed, dk, m8_seasonal, clock)
+				sky_gifts.call("spawn_daily_bottle", tile_map, diy, db, world_seed, dk, m8_seasonal, clock, ro_cache.get("checkin_clearings", {}), ro_cache.get("shore_nav"))
 		if m3_home != null and m3_home.has_method("complete_pending_upgrade"):
 			m3_home.call("complete_pending_upgrade", tile_map, nook_miles)
 		if m4_villagers != null and m4_villagers.has_method("on_day_rollover"):
@@ -478,8 +484,8 @@ static func _build_rollover_cache(tile_map: IsleTileMapScript) -> Dictionary:
 	var weeds := 0
 	var branches := 0
 	var stones := 0
-	var shells := 0
-	var lake_forage := 0
+	var shell_ids: Array[String] = []
+	var forage_ids: Array[String] = []
 	var tree_cells: Array[Vector2i] = []
 	var rock_cells: Array[Vector2i] = []
 	var cedar_cells: Array[Vector2i] = []
@@ -490,9 +496,9 @@ static func _build_rollover_cache(tile_map: IsleTileMapScript) -> Dictionary:
 		if pk == "weed":
 			weeds += 1
 		elif pk == "shell":
-			shells += 1
+			shell_ids.append(p.id)
 		elif pk == "lake_forage":
-			lake_forage += 1
+			forage_ids.append(p.id)
 		elif pk == "ground_item":
 			var iid := String(p.get("item_id", ""))
 			if iid == "tree_branch":
@@ -515,23 +521,19 @@ static func _build_rollover_cache(tile_map: IsleTileMapScript) -> Dictionary:
 	var shore_cells: Array[Vector2i] = []
 	var glade_cells: Array[Vector2i] = []
 	if tile_map.is_lake():
-		for cz in range(18, IsleTileMapScript.HEIGHT - 6):
-			for cx in range(12, IsleTileMapScript.WIDTH - 12):
+		var inner := IsleTileMapScript.INNER_CELLS
+		for cz in range(inner.position.y, inner.end.y):
+			for cx in range(inner.position.x, inner.end.x):
+				var shore := tile_map.is_low_shore(cx, cz)
+				if not shore and ((cx * 37 + cz * 17) % 19 != 0 or tile_map.get_ground(cx, cz) != IsleTileMapScript.Ground.GRASS):
+					continue
 				if tile_map.is_gatehouse_cell(cx, cz) or tile_map.get_path(cx, cz) != IsleTileMapScript.PathKind.NONE:
 					continue
-				var g := tile_map.get_ground(cx, cz)
-				if g == IsleTileMapScript.Ground.ROCK_SHORE:
+				if tile_map.is_bridge_or_abutment_cell(cx, cz) or tile_map.is_ramp_or_approach_cell(cx, cz):
+					continue
+				if shore:
 					shore_cells.append(Vector2i(cx, cz))
-				elif g == IsleTileMapScript.Ground.GRASS and tile_map.get_height(cx, cz) <= 1:
-					var adj_lake := (
-						(IsleTileMapScript.in_bounds(cx, cz + 1) and tile_map.get_ground(cx, cz + 1) == IsleTileMapScript.Ground.SEA)
-						or (IsleTileMapScript.in_bounds(cx, cz - 1) and tile_map.get_ground(cx, cz - 1) == IsleTileMapScript.Ground.SEA)
-						or (IsleTileMapScript.in_bounds(cx + 1, cz) and tile_map.get_ground(cx + 1, cz) == IsleTileMapScript.Ground.SEA)
-						or (IsleTileMapScript.in_bounds(cx - 1, cz) and tile_map.get_ground(cx - 1, cz) == IsleTileMapScript.Ground.SEA)
-					)
-					if adj_lake:
-						shore_cells.append(Vector2i(cx, cz))
-				elif g == IsleTileMapScript.Ground.GRASS and ((cx * 37 + cz * 17) % 19 == 0):
+				else:
 					glade_cells.append(Vector2i(cx, cz))
 	else:
 		for cz in range(4, IsleTileMapScript.HEIGHT - 4):
@@ -558,8 +560,8 @@ static func _build_rollover_cache(tile_map: IsleTileMapScript) -> Dictionary:
 		"weeds": weeds,
 		"branches": branches,
 		"stones": stones,
-		"shells": shells,
-		"lake_forage": lake_forage,
+		"shell_ids": shell_ids,
+		"forage_ids": forage_ids,
 		"tree_cells": tree_cells,
 		"rock_cells": rock_cells,
 		"cedar_cells": cedar_cells,
@@ -602,6 +604,8 @@ static func _spawn_weeds(tile_map: IsleTileMapScript, world_seed: int, dk: int, 
 			break
 		var cx := rng.randi_range(12, IsleTileMapScript.WIDTH - 13)
 		var cz := rng.randi_range(12, IsleTileMapScript.HEIGHT - 14)
+		if ro_cache.has("checkin_clearings") and ro_cache.checkin_clearings.has(Vector2i(cx, cz)):
+			continue
 		if tile_map.get_ground(cx, cz) != IsleTileMapScript.Ground.GRASS:
 			continue
 		if tile_map.get_path(cx, cz) != IsleTileMapScript.PathKind.NONE:
@@ -640,6 +644,8 @@ static func _replenish_branches(tile_map: IsleTileMapScript, trees: IsleTreesScr
 		if added >= want:
 			break
 		var spots := trees.find_free_drop_cells(tc.x, tc.y, 1)
+		if not spots.is_empty() and ro_cache.has("checkin_clearings") and ro_cache.checkin_clearings.has(spots[0]):
+			continue
 		if not spots.is_empty():
 			var g := trees.spawn_ground_item(spots[0].x, spots[0].y, "tree_branch", 1)
 			if not g.is_empty():
@@ -675,6 +681,8 @@ static func _replenish_stones(tile_map: IsleTileMapScript, trees: IsleTreesScrip
 		if added >= want:
 			break
 		var spots := trees.find_free_drop_cells(rc.x, rc.y, 1)
+		if not spots.is_empty() and ro_cache.has("checkin_clearings") and ro_cache.checkin_clearings.has(spots[0]):
+			continue
 		if not spots.is_empty() and tile_map.get_path(spots[0].x, spots[0].y) == IsleTileMapScript.PathKind.NONE:
 			var g := trees.spawn_ground_item(spots[0].x, spots[0].y, "stone", 1)
 			if not g.is_empty():
@@ -683,6 +691,8 @@ static func _replenish_stones(tile_map: IsleTileMapScript, trees: IsleTreesScrip
 		var candidates: Array[Vector2i] = []
 		if ro_cache.has("plaza_stone_cells"):
 			for pc_c: Vector2i in (ro_cache["plaza_stone_cells"] as Array[Vector2i]):
+				if ro_cache.has("checkin_clearings") and ro_cache.checkin_clearings.has(pc_c):
+					continue
 				if tile_map.get_any_placement_at(pc_c.x, pc_c.y).is_empty():
 					candidates.append(pc_c)
 		else:
@@ -713,42 +723,59 @@ static func _replenish_stones(tile_map: IsleTileMapScript, trees: IsleTreesScrip
 	return added
 
 
+static func _shore_nav(tile_map: IsleTileMapScript, pools: Dictionary) -> Nav:
+	if not pools.has("shore_nav"):
+		pools.shore_nav = Nav.new()
+		pools.shore_nav.setup(tile_map)
+	return pools.shore_nav
+
+
 static func _replenish_shells(tile_map: IsleTileMapScript, trees: IsleTreesScript, db: IsleContentDBScript, world_seed: int, dk: int, ro_cache: Dictionary = {}) -> int:
 	if trees == null or db == null:
 		return 0
 	if tile_map.is_lake():
 		return 0
-	var cur := int(ro_cache["shells"]) if ro_cache.has("shells") else _count_kind(tile_map, "shell")
-	var want := maxi(0, MAX_BEACH_SHELLS - cur)
-	if want <= 0:
+	var pools := ro_cache if ro_cache.has("beach_cells") else _build_rollover_cache(tile_map)
+	var nav := _shore_nav(tile_map, pools)
+	var dock := tile_map.get_airport_tile()
+	# After arrival residents can explore beyond the beach on foot using
+	# one-tier hops and cross channels with the pole.
+	var explore := not pools.has("checkin_clearings")
+	var stranded: Array[Dictionary] = []
+	for pid: String in pools.shell_ids:
+		var p: Dictionary = tile_map.placements[pid]
+		if not nav.are_cells_connected(dock, Vector2i(p.cx, p.cz), explore, explore):
+			stranded.append(p)
+	var want := maxi(0, MAX_BEACH_SHELLS - pools.shell_ids.size())
+	if want == 0 and stranded.is_empty():
 		return 0
 	var pool := db.get_shell_pool()
 	if pool.is_empty():
 		return 0
 	var beach_cells: Array[Vector2i] = []
-	if ro_cache.has("beach_cells"):
-		for bc0: Vector2i in (ro_cache["beach_cells"] as Array[Vector2i]):
-			if tile_map.get_any_placement_at(bc0.x, bc0.y).is_empty():
-				beach_cells.append(bc0)
-	else:
-		for cz in range(4, IsleTileMapScript.HEIGHT - 4):
-			for cx in range(4, IsleTileMapScript.WIDTH - 4):
-				if tile_map.get_ground(cx, cz) == IsleTileMapScript.Ground.BEACH and tile_map.get_any_placement_at(cx, cz).is_empty():
-					beach_cells.append(Vector2i(cx, cz))
-	if beach_cells.is_empty():
-		return 0
+	for c: Vector2i in pools.beach_cells:
+		if not tile_map.is_gatehouse_cell(c.x, c.y) and tile_map.get_any_placement_at(c.x, c.y).is_empty():
+			beach_cells.append(c)
 	var rng := IsleRngScript.for_stream(world_seed, "daily_shells", dk)
 	rng.shuffle(beach_cells)
 	var added := 0
 	for bc in beach_cells:
-		if added >= want:
+		if added >= want and stranded.is_empty():
 			break
+		if not nav.are_cells_connected(dock, bc, explore, explore):
+			continue
+		if not stranded.is_empty():
+			var moved: Dictionary = stranded.back().duplicate()
+			moved.cx = bc.x
+			moved.cz = bc.y
+			if tile_map.update_placement(moved.id, moved):
+				stranded.pop_back()
+			continue
 		var sid := pool[rng.randi_range(0, pool.size() - 1)]
 		var g := trees.spawn_ground_item(bc.x, bc.y, sid, 1, "shell")
 		if not g.is_empty():
+			pools.shell_ids.append(g.id)
 			added += 1
-	if ro_cache.has("shells"):
-		ro_cache["shells"] = cur + added
 	return added
 
 
@@ -757,7 +784,8 @@ static func _take_next_tree_drop(
 	trees: IsleTreesScript,
 	tree_list: Array[Vector2i],
 	cursor_box: Array[int],
-	used: Dictionary
+	used: Dictionary,
+	reachable: Callable
 ) -> Vector2i:
 	## Lazily pops a free, non-path, deduplicated drop cell around the shuffled tree pool.
 	var idx := cursor_box[0]
@@ -767,7 +795,7 @@ static func _take_next_tree_drop(
 		idx += 1
 		var sp := trees.find_free_drop_cells(tc.x, tc.y, 2)
 		for cand in sp:
-			if used.has(cand):
+			if used.has(cand) or not reachable.call(cand):
 				continue
 			if tile_map.get_path(cand.x, cand.y) != IsleTileMapScript.PathKind.NONE:
 				continue
@@ -781,14 +809,15 @@ static func _take_next_free_cell(
 	tile_map: IsleTileMapScript,
 	cell_list: Array[Vector2i],
 	cursor_box: Array[int],
-	used: Dictionary
+	used: Dictionary,
+	reachable: Callable
 ) -> Vector2i:
 	var idx := cursor_box[0]
 	var n := cell_list.size()
 	while idx < n:
 		var c := cell_list[idx]
 		idx += 1
-		if used.has(c):
+		if used.has(c) or not reachable.call(c):
 			continue
 		if not tile_map.get_any_placement_at(c.x, c.y).is_empty():
 			continue
@@ -813,53 +842,31 @@ static func _replenish_lake_forage(
 	if trees == null or db == null or tile_map == null or not tile_map.is_lake():
 		return 0
 	var cap := MAX_LAKE_FORAGE_RAIN if rained_yesterday else MAX_LAKE_FORAGE
-	var cur := int(ro_cache["lake_forage"]) if ro_cache.has("lake_forage") else _count_kind(tile_map, "lake_forage")
-	var want := maxi(0, cap - cur)
-	if want <= 0:
+	var pools := ro_cache if ro_cache.has("cedar_cells") else _build_rollover_cache(tile_map)
+	var nav := _shore_nav(tile_map, pools)
+	var dock := tile_map.get_airport_tile()
+	var allow_vault := not pools.has("checkin_clearings")
+	var reachable := func(c: Vector2i) -> bool:
+		return nav.are_cells_connected(dock, c, allow_vault)
+	var stranded: Array[Dictionary] = []
+	for pid: String in pools.forage_ids:
+		var p: Dictionary = tile_map.placements[pid]
+		if not reachable.call(Vector2i(p.cx, p.cz)):
+			stranded.append(p)
+	var want := maxi(0, cap - pools.forage_ids.size())
+	if want == 0 and stranded.is_empty():
 		return 0
 
-	var cedar_trees: Array[Vector2i] = []
-	var hardwood_trees: Array[Vector2i] = []
+	var cedar_trees := (pools["cedar_cells"] as Array[Vector2i]).duplicate()
+	var hardwood_trees := (pools["hardwood_cells"] as Array[Vector2i]).duplicate()
 	var shore_spots: Array[Vector2i] = []
 	var glade_spots: Array[Vector2i] = []
-
-	if ro_cache.has("cedar_cells"):
-		cedar_trees = (ro_cache["cedar_cells"] as Array[Vector2i]).duplicate()
-		hardwood_trees = (ro_cache["hardwood_cells"] as Array[Vector2i]).duplicate()
-		for sc0: Vector2i in (ro_cache["shore_cells"] as Array[Vector2i]):
-			if tile_map.get_any_placement_at(sc0.x, sc0.y).is_empty():
-				shore_spots.append(sc0)
-		for gc0: Vector2i in (ro_cache["glade_cells"] as Array[Vector2i]):
-			if tile_map.get_any_placement_at(gc0.x, gc0.y).is_empty():
-				glade_spots.append(gc0)
-	else:
-		for p_v in tile_map.placements.values():
-			var p := p_v as Dictionary
-			var pk := String(p.get("kind", ""))
-			if pk == "cedar_tree":
-				cedar_trees.append(Vector2i(int(p.get("cx", 0)), int(p.get("cz", 0))))
-			elif pk == "stump" or pk == "hardwood_tree":
-				hardwood_trees.append(Vector2i(int(p.get("cx", 0)), int(p.get("cz", 0))))
-		for cz in range(18, IsleTileMapScript.HEIGHT - 6):
-			for cx in range(12, IsleTileMapScript.WIDTH - 12):
-				if tile_map.is_gatehouse_cell(cx, cz) or tile_map.get_path(cx, cz) != IsleTileMapScript.PathKind.NONE:
-					continue
-				if not tile_map.get_any_placement_at(cx, cz).is_empty():
-					continue
-				var g := tile_map.get_ground(cx, cz)
-				if g == IsleTileMapScript.Ground.ROCK_SHORE:
-					shore_spots.append(Vector2i(cx, cz))
-				elif g == IsleTileMapScript.Ground.GRASS and tile_map.get_height(cx, cz) <= 1:
-					var adj_lake := (
-						(IsleTileMapScript.in_bounds(cx, cz + 1) and tile_map.get_ground(cx, cz + 1) == IsleTileMapScript.Ground.SEA)
-						or (IsleTileMapScript.in_bounds(cx, cz - 1) and tile_map.get_ground(cx, cz - 1) == IsleTileMapScript.Ground.SEA)
-						or (IsleTileMapScript.in_bounds(cx + 1, cz) and tile_map.get_ground(cx + 1, cz) == IsleTileMapScript.Ground.SEA)
-						or (IsleTileMapScript.in_bounds(cx - 1, cz) and tile_map.get_ground(cx - 1, cz) == IsleTileMapScript.Ground.SEA)
-					)
-					if adj_lake:
-						shore_spots.append(Vector2i(cx, cz))
-				elif g == IsleTileMapScript.Ground.GRASS and ((cx * 37 + cz * 17) % 19 == 0):
-					glade_spots.append(Vector2i(cx, cz))
+	for c: Vector2i in pools.shore_cells:
+		if tile_map.get_any_placement_at(c.x, c.y).is_empty():
+			shore_spots.append(c)
+	for c: Vector2i in pools.glade_cells:
+		if tile_map.get_any_placement_at(c.x, c.y).is_empty():
+			glade_spots.append(c)
 
 	var rng := IsleRngScript.for_stream(world_seed, "daily_lake_forage", dk)
 	rng.shuffle(cedar_trees)
@@ -872,7 +879,26 @@ static func _replenish_lake_forage(
 	var shore_cur: Array[int] = [0]
 	var glade_cur: Array[int] = [0]
 	var added := 0
-	var used: Dictionary = {}
+	var used: Dictionary = ro_cache.get("checkin_clearings", {}).duplicate()
+
+	# Older saves can have the entire quota on isolated islands. Move only
+	# natural forage, preserving its identity and leaving player drops alone.
+	for p in stranded:
+		var dst := Vector2i(-1, -1)
+		match p.item_id:
+			"forage_driftwood", "forage_river_pebble":
+				dst = _take_next_free_cell(tile_map, shore_spots, shore_cur, used, reachable)
+			"forage_pinecone", "forage_pine_mushroom":
+				dst = _take_next_tree_drop(tile_map, trees, cedar_trees, pine_cur, used, reachable)
+			"forage_chanterelle", "forage_acorn", "forage_moss_cap":
+				dst = _take_next_tree_drop(tile_map, trees, hardwood_trees, hw_cur, used, reachable)
+		if dst.x < 0:
+			dst = _take_next_free_cell(tile_map, glade_spots, glade_cur, used, reachable)
+		if dst.x >= 0:
+			var moved := p.duplicate()
+			moved.cx = dst.x
+			moved.cz = dst.y
+			tile_map.update_placement(p.id, moved)
 
 	# Normalized cumulative cutoffs so wild berries remain reachable even after rain ([0.56, 0.74, 0.90, 1.00])!
 	var mush_cut := 0.56 if rained_yesterday else 0.36
@@ -890,54 +916,54 @@ static func _replenish_lake_forage(
 				pine_chance = minf(0.45, pine_chance * 1.5)
 			var m_roll := rng.randf()
 			if m_roll < pine_chance:
-				chosen_cell = _take_next_tree_drop(tile_map, trees, cedar_trees, pine_cur, used)
+				chosen_cell = _take_next_tree_drop(tile_map, trees, cedar_trees, pine_cur, used, reachable)
 				if chosen_cell.x >= 0:
 					chosen_id = "forage_pine_mushroom"
 			if chosen_cell.x < 0 and m_roll < pine_chance + 0.38:
-				chosen_cell = _take_next_tree_drop(tile_map, trees, hardwood_trees, hw_cur, used)
+				chosen_cell = _take_next_tree_drop(tile_map, trees, hardwood_trees, hw_cur, used, reachable)
 				if chosen_cell.x >= 0:
 					chosen_id = "forage_chanterelle"
 			if chosen_cell.x < 0:
-				chosen_cell = _take_next_tree_drop(tile_map, trees, hardwood_trees, hw_cur, used)
+				chosen_cell = _take_next_tree_drop(tile_map, trees, hardwood_trees, hw_cur, used, reachable)
 				if chosen_cell.x >= 0:
 					chosen_id = "forage_moss_cap"
 			if chosen_cell.x < 0:
-				chosen_cell = _take_next_tree_drop(tile_map, trees, cedar_trees, pine_cur, used)
+				chosen_cell = _take_next_tree_drop(tile_map, trees, cedar_trees, pine_cur, used, reachable)
 				if chosen_cell.x >= 0:
 					chosen_id = "forage_moss_cap"
 		elif roll < cone_cut:
 			if rng.randf() < 0.55:
-				chosen_cell = _take_next_tree_drop(tile_map, trees, cedar_trees, pine_cur, used)
+				chosen_cell = _take_next_tree_drop(tile_map, trees, cedar_trees, pine_cur, used, reachable)
 				if chosen_cell.x >= 0:
 					chosen_id = "forage_pinecone"
 			if chosen_cell.x < 0:
-				chosen_cell = _take_next_tree_drop(tile_map, trees, hardwood_trees, hw_cur, used)
+				chosen_cell = _take_next_tree_drop(tile_map, trees, hardwood_trees, hw_cur, used, reachable)
 				if chosen_cell.x >= 0:
 					chosen_id = "forage_acorn"
 		elif roll < shore_cut:
-			chosen_cell = _take_next_free_cell(tile_map, shore_spots, shore_cur, used)
+			chosen_cell = _take_next_free_cell(tile_map, shore_spots, shore_cur, used, reachable)
 			if chosen_cell.x >= 0:
 				chosen_id = "forage_driftwood" if (rng.randf() < (0.48 if rained_yesterday else 0.36)) else "forage_river_pebble"
 		elif season_id != "winter":
-			chosen_cell = _take_next_free_cell(tile_map, glade_spots, glade_cur, used)
+			chosen_cell = _take_next_free_cell(tile_map, glade_spots, glade_cur, used, reachable)
 			if chosen_cell.x >= 0:
 				chosen_id = "forage_wild_berry"
 
 		# Fallback to any remaining bucket so budget is filled cleanly
 		if chosen_cell.x < 0:
-			chosen_cell = _take_next_free_cell(tile_map, shore_spots, shore_cur, used)
+			chosen_cell = _take_next_free_cell(tile_map, shore_spots, shore_cur, used, reachable)
 			if chosen_cell.x >= 0:
 				chosen_id = "forage_river_pebble"
 		if chosen_cell.x < 0:
-			chosen_cell = _take_next_tree_drop(tile_map, trees, cedar_trees, pine_cur, used)
+			chosen_cell = _take_next_tree_drop(tile_map, trees, cedar_trees, pine_cur, used, reachable)
 			if chosen_cell.x >= 0:
 				chosen_id = "forage_pinecone"
 		if chosen_cell.x < 0:
-			chosen_cell = _take_next_tree_drop(tile_map, trees, hardwood_trees, hw_cur, used)
+			chosen_cell = _take_next_tree_drop(tile_map, trees, hardwood_trees, hw_cur, used, reachable)
 			if chosen_cell.x >= 0:
 				chosen_id = "forage_acorn"
 		if chosen_cell.x < 0:
-			chosen_cell = _take_next_free_cell(tile_map, glade_spots, glade_cur, used)
+			chosen_cell = _take_next_free_cell(tile_map, glade_spots, glade_cur, used, reachable)
 			if chosen_cell.x >= 0:
 				chosen_id = "forage_wild_berry" if season_id != "winter" else "forage_pinecone"
 		if chosen_cell.x < 0:
@@ -948,6 +974,5 @@ static func _replenish_lake_forage(
 		var spawned := trees.spawn_ground_item(chosen_cell.x, chosen_cell.y, chosen_id, 1, "lake_forage")
 		if not spawned.is_empty():
 			added += 1
-	if ro_cache.has("lake_forage"):
-		ro_cache["lake_forage"] = cur + added
+			pools.forage_ids.append(spawned.id)
 	return added

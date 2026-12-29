@@ -52,7 +52,7 @@ func reset_fresh(_seed: int = 0) -> void:
 	ambient_flora_revision = 0
 
 
-func on_day_rollover(tile_map: IsleTileMapScript, world_seed: int, day_key: int) -> Dictionary:
+func on_day_rollover(tile_map: IsleTileMapScript, world_seed: int, day_key: int, checkin_clearings: Dictionary = {}) -> Dictionary:
 	var summary := {"rocks_respawned": 0, "clams_added": 0, "glow_spawned": false, "money_trees_grown": 0, "trees_regrown": 0}
 	if tile_map == null or tile_map.write_fence:
 		return summary
@@ -152,7 +152,7 @@ func on_day_rollover(tile_map: IsleTileMapScript, world_seed: int, day_key: int)
 
 	# 2. Respawn at most 1 smashed rock per day up to TARGET_ROCKS (6)
 	if rock_ids.size() < TARGET_ROCKS:
-		var spot := _find_clear_grass_spot(tile_map, world_seed, day_key, "rock_respawn", true)
+		var spot := _find_clear_grass_spot(tile_map, world_seed, day_key, "rock_respawn", true, checkin_clearings)
 		if spot.x >= 0:
 			var rpid := "rock_d%d_%d_%d" % [day_key, spot.x, spot.y]
 			if tile_map.add_placement({"id": rpid, "kind": "rock", "cx": spot.x, "cz": spot.y, "w": 1, "h": 1, "blocking": true}):
@@ -170,7 +170,7 @@ func on_day_rollover(tile_map: IsleTileMapScript, world_seed: int, day_key: int)
 	# 4. Daily Glowing Spot (replace stale un-dug glow spot from previous day; avoid ID collision w/ matured trees!)
 	for og in old_glows:
 		tile_map.remove_placement(og)
-	var gspot := _find_clear_grass_spot(tile_map, world_seed, day_key, "glow_spot", false)
+	var gspot := _find_clear_grass_spot(tile_map, world_seed, day_key, "glow_spot", false, checkin_clearings)
 	if gspot.x >= 0:
 		var gl_pid := "glow_d%d" % day_key
 		if tile_map.placements.has(gl_pid):
@@ -1369,7 +1369,7 @@ static func _reserved_house_construction_rect(tile_map: IsleTileMapScript) -> Re
 	return Rect2i()
 
 
-func _find_clear_grass_spot(tile_map: IsleTileMapScript, world_seed: int, salt: int, tag: String, need_3x3_clear: bool) -> Vector2i:
+func _find_clear_grass_spot(tile_map: IsleTileMapScript, world_seed: int, salt: int, tag: String, need_3x3_clear: bool, checkin_clearings: Dictionary = {}) -> Vector2i:
 	var rng := IsleRngScript.for_stream(world_seed, tag, salt)
 	var reserved_rect := _reserved_house_construction_rect(tile_map)
 	var fallback: Array = []
@@ -1381,7 +1381,7 @@ func _find_clear_grass_spot(tile_map: IsleTileMapScript, world_seed: int, salt: 
 		var cz := rng.randi_range(12, IsleTileMapScript.HEIGHT - 16) if attempt < 160 else floori(float(fallback[attempt - 160]) / IsleTileMapScript.WIDTH)
 		if need_3x3_clear and (tile_map.is_boundary_ridge(cx, cz) or tile_map.is_building_doorway_or_apron_cell(cx, cz) or tile_map.is_plaza_landmark_cell(cx, cz)):
 			continue
-		if reserved_rect.has_area() and reserved_rect.has_point(Vector2i(cx, cz)):
+		if checkin_clearings.has(Vector2i(cx, cz)) or reserved_rect.has_point(Vector2i(cx, cz)):
 			continue
 		if tile_map.get_ground(cx, cz) != IsleTileMapScript.Ground.GRASS:
 			continue

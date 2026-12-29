@@ -49,6 +49,19 @@ func _check_generation_slices() -> void:
 
 func _run() -> void:
 	_check_generation_slices()
+	for sample in [[20261228, 0, "flat", "sparse"], [20261228, 4, "flat", "sparse"], [20261228, 3, "alpine", "abundant"]]:
+		var island := Map.new()
+		Gen.generate_island(island, sample[0], sample[1], "north", "Test", false, {"land_scale": "mini", "relief": sample[2], "water_density": sample[3]})
+		var island_nav := Nav.new()
+		island_nav.setup(island)
+		_check_island_access(island, island_nav, str(sample))
+	# These seeds used to seal narrow hillside approaches with trees or ramps.
+	for sample in [[4, 3, "small", "sparse"], [18, 1, "medium", "abundant"]]:
+		var lake_map := Map.new()
+		Gen.generate_island(lake_map, sample[0], sample[1], "north", "Test", true, {"land_scale": sample[2], "relief": "alpine", "water_density": sample[3]})
+		var lake_nav := Nav.new()
+		lake_nav.setup(lake_map)
+		_check_lake_access(lake_map, lake_nav, str(sample))
 	for lake in [false, true]:
 		for scale_name in ["mini", "small", "medium", "large"]:
 			for sample in range(54 if "--matrix" in OS.get_cmdline_user_args() else 6):
@@ -74,6 +87,7 @@ func _run() -> void:
 					check(area >= limits[0] * 8400 and area <= limits[1] * 8400, "area " + label)
 				if lake:
 					check(not tm.bridges.is_empty() and not tm.ramps.is_empty(), "lake infrastructure " + label)
+					_check_lake_access(tm, nav, label)
 					_check_lake_ring_mountains(tm, label)
 					if layout == 3:
 						_check_lake_peninsula(tm, nav, label)
@@ -83,6 +97,7 @@ func _run() -> void:
 				var native := 0
 				var starts := {"tree_branch": 0, "stone": 0, "weed": 0}
 				if not lake:
+					_check_island_access(tm, nav, label)
 					for x in [50, 58]:
 						for dx in range(3):
 							for dz in range(3):
@@ -108,12 +123,43 @@ func _run() -> void:
 				check(starts.tree_branch == 6 and starts.stone == 5 and starts.weed == 4, "starter scatter %s %s" % [starts, label])
 				if layout == 4 or scale_name in ["mini", "small"]:
 					for c: Vector2i in [Vector2i(33, 52), Vector2i(77, 52), Vector2i(54, 36)]:
-						check(nav.are_cells_connected(start, c, true, true), "pole access %s %s" % [c, label])
+						check(nav.are_cells_connected(start, c, true, not lake), "pole access %s %s" % [c, label])
 				check(counts.get("rock", 0) == 6 and counts.get("fruit_tree", 0) >= 14 and counts.get("cedar_tree", 0) + counts.get("hardwood_tree", 0) >= 24, "resources " + label)
 	_check_vault()
 	await _check_construction()
 	print("ISLE_ARCHIPELAGO_RECLAMATION failures: ", failures)
 	quit(1 if failures else 0)
+
+
+func _check_island_access(tm: Map, nav: Nav, label: String) -> void:
+	var dock := tm.get_airport_tile()
+	var pier: Array = tm.landmarks.pier_tile
+	check(nav.are_cells_connected(dock, Vector2i(pier[0], pier[1]), true, true), "reach fishing pier " + label)
+	for x in [50, 58]:
+		var z := tm.get_plaza_origin().y + 7
+		check(Onboarding.can_pitch_tent_at(tm, x, z) and Villagers.can_place_partner_cabin_at(tm, x, z).ok, "open island doorstep " + label)
+	for p: Dictionary in tm.placements.values():
+		if p.id.begins_with("starter_"):
+			check(nav.are_cells_connected(dock, Vector2i(p.cx, p.cz)), "walk to %s %s" % [p.id, label])
+
+
+func _check_lake_access(tm: Map, nav: Nav, label: String) -> void:
+	var dock := tm.get_airport_tile()
+	for r: Dictionary in tm.ramps.values():
+		var c := Vector2i(r.cx, r.cz)
+		check(nav.are_cells_connected(dock, c), "walk to natural ramp %s %s" % [c, label])
+	for b: Dictionary in tm.bridges.values():
+		check(nav.are_cells_connected(dock, Vector2i(b.cx, b.cz)), "walk to starter bridge " + label)
+	var forage := {}
+	for e: Dictionary in tm.placements.values():
+		if e.kind != "lake_forage":
+			continue
+		var c := Vector2i(e.cx, e.cz)
+		var shore: bool = e.item_id in ["forage_river_pebble", "forage_driftwood"]
+		check(tm.get_ground(c.x, c.y) == (G.ROCK_SHORE if shore else G.GRASS) and tm.get_path(c.x, c.y) == Map.PathKind.NONE, "forage habitat %s %s" % [c, label])
+		check(nav.are_cells_connected(dock, c), "walk to %s %s %s" % [e.item_id, c, label])
+		forage[e.item_id] = true
+	check(forage.size() == 8 and forage.has("forage_river_pebble") and forage.has("forage_driftwood"), "eight starter forage types " + label)
 
 
 func _check_lake_waterfront(tm: Map, nav: Nav, label: String) -> void:
@@ -196,6 +242,7 @@ func _check_lake_peninsula(tm: Map, nav: Nav, label: String) -> void:
 	check(nav.are_cells_connected(dock, Vector2i(jt[0], jt[1])), "peninsula walk to fishing jetty " + label)
 	if split:
 		check(nav.are_cells_connected(dock, Vector2i(54, 36)), "peninsula north island on foot " + label)
+		check(tm.can_place_footprint(50, 45, 8, 5) and tm.get_height(50, 45) == 1 and nav.are_cells_connected(dock, Vector2i(50, 45)), "compact peninsula meadow " + label)
 		return
 	var open := tm.can_place_footprint(49, 39, 10, 10)
 	for z in range(39, 49):

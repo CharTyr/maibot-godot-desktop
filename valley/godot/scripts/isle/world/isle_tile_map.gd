@@ -6,6 +6,7 @@ class_name IsleTileMap
 
 const WIDTH: int = 112
 const HEIGHT: int = 96
+const INNER_CELLS := Rect2i(6, 6, WIDTH - 12, HEIGHT - 12)
 const ACRE_SIZE: int = 16
 const ACRES_X: int = 7
 const ACRES_Z: int = 6
@@ -365,6 +366,15 @@ static func _is_water_ground(g: int) -> bool:
 func is_freshwater_cell(cx: int, cz: int) -> bool:
 	var g := get_ground(cx, cz)
 	return g == Ground.RIVER or g == Ground.POND or g == Ground.WATERFALL
+
+
+func is_low_shore(cx: int, cz: int) -> bool:
+	if cx < 1 or cz < 1 or cx >= WIDTH - 1 or cz >= HEIGHT - 1:
+		return false
+	var i := idx(cx, cz)
+	if height_arr[i] > 1 or (ground_arr[i] != Ground.GRASS and ground_arr[i] != Ground.ROCK_SHORE):
+		return false
+	return ground_arr[i - 1] == Ground.SEA or ground_arr[i + 1] == Ground.SEA or ground_arr[i - WIDTH] == Ground.SEA or ground_arr[i + WIDTH] == Ground.SEA
 
 
 func is_bridge_cell(cx: int, cz: int) -> bool:
@@ -1144,7 +1154,7 @@ func get_plaza_origin() -> Vector2i:
 
 
 func get_airport_tile() -> Vector2i:
-	var p: Variant = landmarks.get("airport_tile", [56, 86])
+	var p: Variant = landmarks.get("airport_tile")
 	if p is Array and (p as Array).size() >= 2:
 		return Vector2i(int((p as Array)[0]), int((p as Array)[1]))
 	if p is Vector2i:

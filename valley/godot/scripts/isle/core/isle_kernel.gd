@@ -857,6 +857,12 @@ func boot(p_game: Node, args: PackedStringArray = PackedStringArray(), p_custom_
 	designs = IsleDesignsScript.new()
 	if designs.has_method("bind_ugc_registry"):
 		designs.call("bind_ugc_registry", ugc_registry)
+	if designs.has_signal("slot_deleted"):
+		designs.connect("slot_deleted", func(did: String) -> void:
+			var dirty_plq := IsleVoxelBlocksScript.on_design_deleted(tile_map, did)
+			if not dirty_plq.is_empty() and world_props != null:
+				world_props.rebuild_voxel_chunks(dirty_plq)
+		)
 	diving = IsleDivingScript.new()
 	visitors = IsleVisitorsScript.new()
 	starlight = IsleStarlightScript.new()
@@ -5024,7 +5030,10 @@ func _mount_ui(startup_ui: IsleUiRootScript = null) -> void:
 		camera_rig.auto_follow_suppressed_checker = Callable(self, "is_camera_auto_follow_suppressed")
 		if not camera_rig.follow_actor_changed.is_connected(ui_root.hud.set_camera_following):
 			camera_rig.follow_actor_changed.connect(ui_root.hud.set_camera_following)
+		if not camera_rig.overhead_view_changed.is_connected(ui_root.hud.set_overhead_view_active):
+			camera_rig.overhead_view_changed.connect(ui_root.hud.set_overhead_view_active)
 		ui_root.hud.set_camera_following(camera_rig.follow_actor)
+		ui_root.hud.set_overhead_view_active(camera_rig.overhead_view_active)
 	ui_root.hud.book_pressed.connect(func() -> void:
 		if villagers.manager_only and not ui_root.is_input_blocked():
 			ui_root.daily_book.open(self)
@@ -5064,6 +5073,11 @@ func _mount_ui(startup_ui: IsleUiRootScript = null) -> void:
 				ValleyPocketUiTheme.play_sfx("confirm", self)
 			elif not camera_rig.follow_actor and was_following:
 				ValleyPocketUiTheme.play_sfx("select", self)
+	)
+	ui_root.overhead_view_requested.connect(func() -> void:
+		if camera_rig != null:
+			var now_ov := camera_rig.toggle_overhead_view(false)
+			ValleyPocketUiTheme.play_sfx("confirm" if now_ov else "select", self)
 	)
 	ui_root.offscreen_indicator_requested.connect(func() -> void:
 		recenter_camera_on_resident(false, true)
@@ -7696,6 +7710,47 @@ func resolve_world_actions(hit: Dictionary, for_hover: bool = false, for_cid: St
 					actions.append({"kind": "tour_crate_withdraw", "label": "从木箱取出", "icon": "package", "stand_pos": sp_cr, "face_pos": crate_wp})
 				return actions
 
+	# 5e. Phase 3A Functional 1m Voxel Blocks (Door Bolt Toggle, Bench Sit, Plaque Design Cycle)
+	if not away_from_home:
+		var vcol: Variant = hit.get("collider", null)
+		if vcol != null and is_instance_valid(vcol) and vcol.has_meta("voxel_coord"):
+			var vpos_i := vcol.get_meta("voxel_coord") as Vector3i
+			var vpk_i := IsleVoxelBlocksScript.get_block_v(amap, vpos_i)
+			if vpk_i > 0:
+				var vsh_i := (vpk_i >> 5) & 0x0F
+				var vwc_i := IsleVoxelBlocksScript.voxel_world_center(amap, vpos_i.x, vpos_i.y, vpos_i.z)
+				if vsh_i == IsleVoxelBlocksScript.SHAPE_DOOR:
+					var is_b := IsleVoxelBlocksScript.is_door_bolted(amap, vpos_i)
+					actions.append({
+						"kind": "voxel_door_bolt",
+						"vpos": vpos_i,
+						"label": "解除门闩" if is_b else "插闩上锁",
+						"icon": "unlock" if is_b else "lock",
+						"immediate": true,
+					})
+					return actions
+				elif vsh_i == IsleVoxelBlocksScript.SHAPE_BENCH:
+					var vseat := IsleVoxelBlocksScript.resolve_voxel_seat_at(amap, vpos_i)
+					if not vseat.is_empty():
+						actions.append({
+							"kind": "voxel_bench_sit",
+							"vpos": vpos_i,
+							"label": "坐下小憩",
+							"icon": "chair",
+							"stand_pos": vseat["stand_front_pos"] as Vector3,
+							"face_pos": vwc_i,
+						})
+						return actions
+				elif vsh_i == IsleVoxelBlocksScript.SHAPE_PLAQUE:
+					actions.append({
+						"kind": "voxel_plaque_cycle",
+						"vpos": vpos_i,
+						"label": "切换匾额图案",
+						"icon": "palette",
+						"immediate": true,
+					})
+					return actions
+
 	# 6. Live Bugs & Buzzing Wasp Swarms (exact 3D hit FIRST, fallback to 2.1m ground radius! Only active while holding a net!)
 	if bugs != null and _is_tool_equipped("net") and (vol_type.is_empty() or vol_type == "bug"):
 		var bug_list: Array = [vol_hit["bd"]] if vol_type == "bug" else bugs.active_bugs.values()
@@ -7872,6 +7927,31 @@ func _update_brush(hit: Dictionary, pressed: bool) -> void:
 
 
 func _update_voxel_brush(hit: Dictionary, pressed: bool) -> void:
+	if terraforming.voxel_subtab == "stamp":
+		var is_sampling := bool(terraforming.voxel_stamp_sampling)
+		var vt_st := IsleVoxelBlocksScript.compute_face_target(tile_map, hit, is_sampling)
+		_voxel_hover_removing = false
+		if bool(vt_st.get("ok", false)):
+			_voxel_hover_vpos = vt_st["vpos"] as Vector3i
+		else:
+			_voxel_hover_vpos = Vector3i(-1, -1, -1)
+		if pressed and _voxel_hover_vpos.x >= 0:
+			if is_sampling:
+				if terraforming.voxel_stamp_anchor_a.x < 0:
+					terraforming.voxel_stamp_anchor_a = _voxel_hover_vpos
+					if ui_root != null:
+						ui_root.show_toast("已定起点，再点对角块完成采样")
+					ValleyPocketUiTheme.play_sfx("select", self)
+				else:
+					var sres := voxel_sample_stamp_op(terraforming.voxel_stamp_anchor_a, _voxel_hover_vpos, terraforming.voxel_stamp_slot)
+					terraforming.set_voxel_stamp_sampling(false)
+					if not bool(sres.get("ok", false)):
+						_terraform_error(sres)
+					if ui_root != null and ui_root.has_modal_built("terraforming_bar"):
+						ui_root.terraforming_bar.queue_redraw()
+			else:
+				voxel_apply_stamp_op(_voxel_hover_vpos, terraforming.voxel_stamp_slot, terraforming.voxel_stamp_rot)
+		return
 	var quick_rm := Input.is_key_pressed(KEY_ALT) or Input.is_key_pressed(KEY_SHIFT)
 	var is_rm := bool(terraforming.voxel_remove_mode) or quick_rm
 	var vt := IsleVoxelBlocksScript.compute_face_target(tile_map, hit, is_rm)
@@ -8745,6 +8825,9 @@ func _execute_world_action(act: Dictionary) -> void:
 		return
 	if k in ["outdoor_sit", "plaza_bench_sit", "outdoor_toggle_light", "outdoor_music", "outdoor_pulse_gyroid"]:
 		_handle_outdoor_furniture_interact(act)
+		return
+	if k in ["voxel_door_bolt", "voxel_bench_sit", "voxel_plaque_cycle"]:
+		_handle_voxel_block_interact(act)
 		return
 	# Route all remaining world interactions cleanly through _execute_context_target_action()!
 	_last_context_target = act.duplicate(true)
@@ -19550,6 +19633,9 @@ func _on_design_saved(design_id: String, kind: String, design_name: String, pixe
 		ValleyPocketUiTheme.play_sfx("success", self)
 		_refresh_player_closet_appearance()
 		if world_props != null:
+			var dirty_plq := IsleVoxelBlocksScript.find_chunks_for_design(tile_map, design_id)
+			if not dirty_plq.is_empty():
+				world_props.rebuild_voxel_chunks(dirty_plq)
 			world_props.sync_m5_world_effects(diving, designs)
 		if ui_root != null:
 			ui_root.design_modal.set_status("图案已保存")
@@ -20293,8 +20379,6 @@ func _tick_m7_outdoor_runtime(pc: Vector2i, on_tour_live: bool) -> void:
 	terraforming.designer_unlocked_cached = des_live
 	if terraforming.active_mode == "voxel":
 		world_props.update_terraform_cursor(false, Vector2i(-1, -1), "build", 0)
-		var is_rm := bool(terraforming.voxel_remove_mode) or Input.is_key_pressed(KEY_ALT) or Input.is_key_pressed(KEY_SHIFT)
-		_voxel_hover_removing = is_rm
 		var vpos := _voxel_hover_vpos
 		if vpos.x < 0:
 			var fc_v := pc + _get_facing_cell_dir()
@@ -20303,7 +20387,25 @@ func _tick_m7_outdoor_runtime(pc: Vector2i, on_tour_live: bool) -> void:
 		var all_actors_v := _collect_active_npc_cells()
 		if not all_actors_v.has(pc):
 			all_actors_v.append(pc)
-		var vchk := IsleVoxelBlocksScript.can_remove_block(tile_map, vpos) if is_rm else IsleVoxelBlocksScript.can_place_block(tile_map, vpos, all_actors_v, homes)
+		if terraforming.voxel_subtab == "stamp":
+			var st_d := IsleVoxelBlocksScript.get_stamp(tile_map, terraforming.voxel_stamp_slot)
+			if terraforming.voxel_stamp_sampling or st_d.is_empty():
+				world_props.update_voxel_ghost(vpos.x >= 0 and terraforming.voxel_stamp_sampling, vpos, IsleVoxelBlocksScript.MAT_BLUESTONE, IsleVoxelBlocksScript.SHAPE_FULL, 0, vpos.x >= 0, true)
+				if ui_root != null:
+					ui_root.sync_terraforming_bar(true, true)
+					var tip_st := "框选起点/对角块采样" if terraforming.voxel_stamp_sampling else "空槽位：点[采样]收录结构"
+					ui_root.terraforming_bar.set_stock(tip_st)
+			else:
+				var plan_st := IsleVoxelBlocksScript.plan_stamp_placement(tile_map, st_d, vpos, terraforming.voxel_stamp_rot, all_actors_v, homes)
+				var ok_st := bool(plan_st.get("ok", false))
+				world_props.update_voxel_stamp_ghost(vpos.x >= 0, vpos, plan_st.get("rotated_stamp", {}) as Dictionary, ok_st)
+				if ui_root != null:
+					ui_root.sync_terraforming_bar(true, ok_st)
+					ui_root.terraforming_bar.sync_stock_dict(pockets, home, plan_st.get("cost", {}) as Dictionary, "印章")
+			return
+		var is_rm := bool(terraforming.voxel_remove_mode) or Input.is_key_pressed(KEY_ALT) or Input.is_key_pressed(KEY_SHIFT)
+		_voxel_hover_removing = is_rm
+		var vchk := IsleVoxelBlocksScript.can_remove_block(tile_map, vpos) if is_rm else IsleVoxelBlocksScript.can_place_block(tile_map, vpos, all_actors_v, homes, terraforming.voxel_shape_id)
 		var ok_v := bool(vchk.get("ok", false))
 		world_props.update_voxel_ghost(vpos.x >= 0, vpos, terraforming.voxel_mat_id, terraforming.voxel_shape_id, terraforming.voxel_rot_q, ok_v, is_rm)
 		if ui_root != null:
@@ -20553,6 +20655,8 @@ func terraform_apply_op(target_cell: Vector2i = Vector2i(-1, -1), cliff_raise: b
 		and (onboarding == null or onboarding.is_app_unlocked("designer"))
 	terraforming.designer_unlocked_cached = des_live
 	if terraforming.active_mode == "voxel":
+		if terraforming.voxel_subtab == "stamp":
+			return voxel_apply_stamp_op(_voxel_hover_vpos, terraforming.voxel_stamp_slot, terraforming.voxel_stamp_rot)
 		return voxel_apply_op(_voxel_hover_vpos, _voxel_hover_removing)
 	var pc := get_player_cell()
 	var tc := target_cell if target_cell.x >= 0 else (_terraform_hover_cell if (_terraform_hover_cell.x >= 0 and tile_map.in_bounds(_terraform_hover_cell.x, _terraform_hover_cell.y)) else (pc + _get_facing_cell_dir()))
@@ -20593,6 +20697,11 @@ func _terraform_error(res: Dictionary) -> void:
 		elif rr == "occupied_by_placement": ui_root.show_toast("请先清理地上物品")
 		elif rr == "supporting_placement": ui_root.show_toast("请先收起台面上的家具")
 		elif rr == "occupied_by_surface_item": ui_root.show_toast("上方已有摆件，请先收起")
+		elif rr == "door_headroom_blocked": ui_root.show_toast("门扉上方需预留 1 米净高")
+		elif rr == "blocks_door_head": ui_root.show_toast("不可压住门扉上半扇")
+		elif rr == "empty_stamp": ui_root.show_toast("请先框选采样结构印章")
+		elif rr == "empty_region": ui_root.show_toast("所选区域内没有砌筑方块")
+		elif rr == "stamp_over_size": ui_root.show_toast("结构印章最大支持 6×6×6 米")
 		elif rr == "has_voxel_blocks": ui_root.show_toast("请先拆除格上砌筑方块")
 		elif rr == "blocks_building_door": ui_root.show_toast("不可封挡建筑门口")
 		elif rr == "water_forbidden": ui_root.show_toast("水面不可砌筑")
@@ -21594,6 +21703,9 @@ func delete_design_slot_op(design_id: String) -> Dictionary:
 			var view_ac := _get_visual_view_acre(IsleTileMapScript.cell_to_acre(get_player_cell().x, get_player_cell().y))
 			terrain_chunks.set_active_window(view_ac, _get_stream_radius(), true)
 		if world_props != null:
+			var dirty_plq := IsleVoxelBlocksScript.on_design_deleted(tile_map, design_id)
+			if not dirty_plq.is_empty():
+				world_props.rebuild_voxel_chunks(dirty_plq)
 			world_props.sync_m5_world_effects(diving, designs)
 			if world_props.has_method("sync_plaza_easel"):
 				world_props.call("sync_plaza_easel", ugc_registry, designs)
@@ -22804,6 +22916,133 @@ func _on_outdoor_stow_committed(pid: String) -> void:
 				ui_root.show_toast("请先取出生态缸里的生物")
 			else:
 				ui_root.show_toast("口袋已满" if rsn in ["pocket_full", "pockets_full"] else String(res.get("label", "无法收起")))
+
+
+func voxel_sample_stamp_op(v_a: Vector3i, v_b: Vector3i, slot_idx: int = -1) -> Dictionary:
+	var use_slot := slot_idx if slot_idx >= 0 else (terraforming.voxel_stamp_slot if terraforming != null else 0)
+	var sampled := IsleVoxelBlocksScript.sample_stamp_from_region(tile_map, v_a, v_b, "印章%d" % (use_slot + 1))
+	if not bool(sampled.get("ok", false)):
+		return sampled
+	var saved := session.commit_op("player", "voxel_build", func() -> Dictionary:
+		return IsleVoxelBlocksScript.save_stamp(tile_map, use_slot, sampled["stamp"] as Dictionary)
+	)
+	if bool(saved.get("ok", false)):
+		ValleyPocketUiTheme.play_sfx("confirm", self)
+		if ui_root != null:
+			ui_root.show_toast("已收录 %d 块结构" % int(saved.get("count", 0)))
+	return saved
+
+
+func voxel_apply_stamp_op(origin_vpos: Vector3i = Vector3i(-1, -1, -1), slot_idx: int = -1, rot_steps: int = -1) -> Dictionary:
+	if _is_player_resting() or _is_player_seated():
+		return {"ok": false, "reason": "player_resting"}
+	var lm := _require_land_mode(false, false)
+	if not bool(lm.get("ok", false)):
+		return lm
+	var use_slot := slot_idx if slot_idx >= 0 else (terraforming.voxel_stamp_slot if terraforming != null else 0)
+	var use_rot := (rot_steps & 3) if rot_steps >= 0 else (terraforming.voxel_stamp_rot if terraforming != null else 0)
+	var st_d := IsleVoxelBlocksScript.get_stamp(tile_map, use_slot)
+	if st_d.is_empty():
+		var err_e := {"ok": false, "reason": "empty_stamp"}
+		_terraform_error(err_e)
+		return err_e
+	var orig := origin_vpos
+	if orig.x < 0:
+		orig = _voxel_hover_vpos
+	var res := terraform_strokes.apply_voxel_stamp(self, orig, st_d, use_rot)
+	if bool(res.get("ok", false)):
+		if tile_nav != null:
+			tile_nav._ensure_synced()
+		if sea_field != null and not tile_map.is_lake() and bool(res.get("bridge_changed", false)):
+			sea_field.rebuild(tile_map, tile_nav)
+		var vac_v: Variant = res.get("voxel_acres", [])
+		if vac_v is Array and world_props != null:
+			var vac_arr: Array[Vector2i] = []
+			for av in (vac_v as Array):
+				if av is Vector2i:
+					vac_arr.append(av as Vector2i)
+			if not vac_arr.is_empty():
+				world_props.rebuild_voxel_chunks(vac_arr)
+		_play_world_foley("wood_tap")
+		ValleyPocketUiTheme.play_sfx("confirm", self)
+	elif String(res.get("reason", "")) != "unchanged":
+		_terraform_error(res)
+	return res
+
+
+func voxel_toggle_door_bolt_op(vpos: Vector3i) -> Dictionary:
+	var res := session.commit_op("player", "voxel_build", func() -> Dictionary:
+		return IsleVoxelBlocksScript.toggle_door_bolt(tile_map, vpos)
+	)
+	if bool(res.get("ok", false)):
+		if tile_nav != null:
+			tile_nav._ensure_synced()
+		var vac_v: Variant = res.get("dirty_acres", [])
+		if vac_v is Array and world_props != null:
+			var vac_arr: Array[Vector2i] = []
+			for av in (vac_v as Array):
+				if av is Vector2i:
+					vac_arr.append(av as Vector2i)
+			if not vac_arr.is_empty():
+				world_props.rebuild_voxel_chunks(vac_arr)
+		ValleyPocketUiTheme.play_sfx("confirm", self)
+		if ui_root != null:
+			ui_root.show_toast("已插闩上锁" if bool(res.get("bolted", false)) else "已解除门闩")
+	return res
+
+
+func voxel_cycle_plaque_design_op(vpos: Vector3i, explicit_design_id: String = "") -> Dictionary:
+	if designs == null or designs.slots.is_empty():
+		return {"ok": false, "reason": "no_designs"}
+	var next_id := explicit_design_id.strip_edges()
+	var next_name := "金色麦穗"
+	if next_id.is_empty():
+		var cur_id := IsleVoxelBlocksScript.get_plaque_design_id(tile_map, vpos)
+		var cur_idx := -1
+		for i in range(designs.slots.size()):
+			if String((designs.slots[i] as Dictionary).get("id", "")) == cur_id:
+				cur_idx = i
+				break
+		var next_slot: Dictionary = designs.slots[(cur_idx + 1) % designs.slots.size()] as Dictionary
+		next_id = String(next_slot.get("id", "des_preset_0"))
+		next_name = String(next_slot.get("name", "自制图案"))
+	else:
+		var sd: Dictionary = designs.get_slot_by_id(next_id)
+		if sd.is_empty():
+			return {"ok": false, "reason": "design_not_found"}
+		next_name = String(sd.get("name", "自制图案"))
+	var res := session.commit_op("player", "voxel_build", func() -> Dictionary:
+		return IsleVoxelBlocksScript.set_plaque_design_id(tile_map, vpos, next_id)
+	)
+	if bool(res.get("ok", false)):
+		var vac_v: Variant = res.get("dirty_acres", [])
+		if vac_v is Array and world_props != null:
+			var vac_arr: Array[Vector2i] = []
+			for av in (vac_v as Array):
+				if av is Vector2i:
+					vac_arr.append(av as Vector2i)
+			if not vac_arr.is_empty():
+				world_props.rebuild_voxel_chunks(vac_arr)
+		ValleyPocketUiTheme.play_sfx("confirm", self)
+		if ui_root != null:
+			ui_root.show_toast("匾额已更换：%s" % next_name)
+	res["design_name"] = next_name
+	return res
+
+
+func _handle_voxel_block_interact(act: Dictionary) -> void:
+	var k := String(act.get("kind", ""))
+	var vpos := act.get("vpos", Vector3i(-1, -1, -1)) as Vector3i
+	if vpos.x < 0:
+		return
+	if k == "voxel_door_bolt":
+		voxel_toggle_door_bolt_op(vpos)
+	elif k == "voxel_plaque_cycle":
+		voxel_cycle_plaque_design_op(vpos)
+	elif k == "voxel_bench_sit":
+		var seat := IsleVoxelBlocksScript.resolve_voxel_seat_at(tile_map, vpos)
+		if not seat.is_empty():
+			_take_seat(seat, false, false)
 
 
 func _handle_outdoor_furniture_interact(act: Dictionary) -> void:

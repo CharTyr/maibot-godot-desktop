@@ -836,6 +836,10 @@ func _unhandled_input(event: InputEvent) -> void:
 					KEY_PERIOD:
 						camera_rig.step_peek_yaw(1, false)
 						_mark_input_handled()
+					KEY_V:
+						if not ke.is_command_or_control_pressed():
+							camera_rig.toggle_overhead_view(false)
+							_mark_input_handled()
 					KEY_HOME:
 						camera_rig.step_peek_yaw(0)
 						## Home resolves one valid visible resident (adopting it into view_cid).

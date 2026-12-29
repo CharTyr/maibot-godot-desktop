@@ -1487,6 +1487,12 @@ func _unhandled_input(event: InputEvent) -> void:
 				if camera_rig != null:
 					camera_rig.call("step_peek_yaw", 0)
 				queue_redraw(); get_viewport().set_input_as_handled()
+			KEY_V:
+				if not (event as InputEventKey).is_command_or_control_pressed() and camera_rig != null:
+					camera_rig.call("toggle_overhead_view", false)
+					ValleyPocketUiTheme.play_sfx("tab", self)
+					queue_redraw()
+					get_viewport().set_input_as_handled()
 
 
 static func _ease_out_cubic(t: float) -> float:

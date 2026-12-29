@@ -3991,11 +3991,15 @@ func get_voxel_blocks() -> IsleVoxelBlocksScript:
 
 func sync_voxel_blocks(force: bool = false) -> void:
 	if _voxel_blocks != null and is_instance_valid(_voxel_blocks):
+		_voxel_blocks.set_designs_ref(_designs_ref)
+		_voxel_blocks.set_tracked_actors(hero, _npc_actors)
 		_voxel_blocks.sync_all_chunks(tile_map, catalog, _homes_ref, force)
 
 
 func rebuild_voxel_chunks(acres: Array[Vector2i]) -> int:
 	if _voxel_blocks != null and is_instance_valid(_voxel_blocks):
+		_voxel_blocks.set_designs_ref(_designs_ref)
+		_voxel_blocks.set_tracked_actors(hero, _npc_actors)
 		return _voxel_blocks.rebuild_dirty_chunks(acres, _homes_ref)
 	return 0
 
@@ -4003,6 +4007,11 @@ func rebuild_voxel_chunks(acres: Array[Vector2i]) -> int:
 func update_voxel_ghost(vis: bool, vpos: Vector3i, mat_id: int, shape_id: int, rot_q: int, valid: bool, removing: bool = false) -> void:
 	if _voxel_blocks != null and is_instance_valid(_voxel_blocks):
 		_voxel_blocks.update_ghost(vis, vpos, mat_id, shape_id, rot_q, valid, removing, _homes_ref)
+
+
+func update_voxel_stamp_ghost(vis: bool, origin_vpos: Vector3i, rotated_stamp: Dictionary, valid: bool) -> void:
+	if _voxel_blocks != null and is_instance_valid(_voxel_blocks):
+		_voxel_blocks.update_stamp_ghost(vis, origin_vpos, rotated_stamp, valid, _homes_ref)
 
 
 func _camera_stream_version() -> Array:
@@ -4981,6 +4990,8 @@ func _process(delta: float) -> void:
 	if _desktop_pet_paused or not is_visible_in_tree():
 		return
 	_time_acc += delta
+	if _voxel_blocks != null and is_instance_valid(_voxel_blocks):
+		_voxel_blocks.set_tracked_actors(hero, _npc_actors)
 	if _seaplane_node != null and is_instance_valid(_seaplane_node):
 		_seaplane_node.position.y = -0.14 + sin(_time_acc * 1.9) * 0.055
 		_seaplane_node.rotation.z = sin(_time_acc * 1.3) * 0.025

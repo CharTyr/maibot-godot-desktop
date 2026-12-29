@@ -75,12 +75,17 @@ var _btn_chamfer: Rect2 = Rect2()
 var _btn_voxel: Rect2 = Rect2()
 var _btn_apply: Rect2 = Rect2()
 var _btn_exit: Rect2 = Rect2()
+var _vox_tab_panel: Rect2 = Rect2()
+var _vox_tab_rects: Array[Dictionary] = []
 var _vox_shape_panel: Rect2 = Rect2()
 var _vox_mat_panel: Rect2 = Rect2()
 var _vox_shape_rects: Array[Dictionary] = []
 var _vox_mat_rects: Array[Dictionary] = []
+var _vox_stamp_rects: Array[Dictionary] = []
 var _btn_vox_mode: Rect2 = Rect2()
 var _btn_vox_rot: Rect2 = Rect2()
+var _btn_vox_stamp_sample: Rect2 = Rect2()
+var _btn_vox_stamp_apply: Rect2 = Rect2()
 var _hover_vox_tip: String = ""
 var _swatch_pop_rect: Rect2 = Rect2()
 var _swatch_rects: Array[Dictionary] = []
@@ -147,6 +152,20 @@ func sync_stock(pockets: IslePockets, home: IsleHome, op: String, ground: int, p
 	set_stock("口袋+仓  " + "   ".join(labels) if not labels.is_empty() else "")
 
 
+func sync_stock_dict(pockets: IslePockets, home: IsleHome, costs: Dictionary, prefix: String = "") -> void:
+	if not is_active:
+		return
+	if costs.is_empty():
+		set_stock(prefix)
+		return
+	var p_cnt := Strokes.Ledger.count_available(pockets.slots, costs, pockets.equipped_slot)
+	var s_cnt := Strokes.Ledger.count_available(home.storage_items, costs)
+	var labels := PackedStringArray()
+	for id: String in costs:
+		labels.append("%s ×%d/%d" % [pockets.db.get_item_name(id), int(costs[id]), int(p_cnt.get(id, 0)) + int(s_cnt.get(id, 0))])
+	set_stock((prefix + " " if not prefix.is_empty() else "") + "  ".join(labels))
+
+
 func set_stock(label: String) -> void:
 	if label != _stock:
 		_stock = label
@@ -162,7 +181,9 @@ func _draw_chip() -> void:
 		return
 	var btn: Rect2 = _collect_hit_rects()[key]
 	var y := _bar_rect.position.y - 26 if _tools.is_empty() else _bar_rect.position.y - 56
-	if _active_mode() == "voxel" and _vox_mat_panel.has_area():
+	if _active_mode() == "voxel" and _vox_tab_panel.has_area():
+		y = _vox_tab_panel.position.y - 26
+	elif _active_mode() == "voxel" and _vox_mat_panel.has_area():
 		y = _vox_mat_panel.position.y - 26
 	M.draw_badge_pill(_hover_chip_layer, Rect2(clampf(btn.get_center().x - 38, 2, size.x - 78), y, 76, 21), "", tip, M.COL_PANEL, M.COL_LINE, M.COL_INK_DEEP)
 
@@ -278,14 +299,22 @@ func _collect_hit_rects() -> Dictionary:
 	hits.merge(_extra)
 	hits.merge(_tools)
 	if _active_mode() == "voxel":
+		for i in range(_vox_tab_rects.size()):
+			hits["vt_%d" % i] = _vox_tab_rects[i]["rect"] as Rect2
 		for i in range(_vox_shape_rects.size()):
 			hits["vs_%d" % i] = _vox_shape_rects[i]["rect"] as Rect2
 		for i in range(_vox_mat_rects.size()):
 			hits["vm_%d" % i] = _vox_mat_rects[i]["rect"] as Rect2
+		for i in range(_vox_stamp_rects.size()):
+			hits["vst_%d" % i] = _vox_stamp_rects[i]["rect"] as Rect2
 		if _btn_vox_mode.has_area():
 			hits["vox_mode"] = _btn_vox_mode
 		if _btn_vox_rot.has_area():
 			hits["vox_rot"] = _btn_vox_rot
+		if _btn_vox_stamp_sample.has_area():
+			hits["vox_stamp_sample"] = _btn_vox_stamp_sample
+		if _btn_vox_stamp_apply.has_area():
+			hits["vox_stamp_apply"] = _btn_vox_stamp_apply
 	if _swatch_open:
 		if _btn_design_prev.has_area():
 			hits["d_prev"] = _btn_design_prev
@@ -404,6 +433,8 @@ func get_obstacle_rects() -> Array[Rect2]:
 			out.append(_vox_shape_panel)
 		if _vox_mat_panel.has_area():
 			out.append(_vox_mat_panel)
+		if _vox_tab_panel.has_area():
+			out.append(_vox_tab_panel)
 	if _swatch_open and _swatch_pop_rect.has_area():
 		out.append(_swatch_pop_rect)
 		if not _hover_swatch_name.is_empty():
@@ -429,8 +460,20 @@ func get_button_rect(btn_id: String) -> Rect2:
 		"exit": return _btn_exit
 		"vox_mode": return _btn_vox_mode
 		"vox_rot": return _btn_vox_rot
+		"vox_stamp_sample": return _btn_vox_stamp_sample
+		"vox_stamp_apply": return _btn_vox_stamp_apply
 		"design_prev": return _btn_design_prev
 		"design_next": return _btn_design_next
+	if btn_id.begins_with("vox_tab_"):
+		var tid := btn_id.trim_prefix("vox_tab_")
+		for vt_d in _vox_tab_rects:
+			if String(vt_d["id"]) == tid:
+				return vt_d["rect"] as Rect2
+	if btn_id.begins_with("vox_stamp_"):
+		var st_i := int(btn_id.trim_prefix("vox_stamp_"))
+		for vst_d in _vox_stamp_rects:
+			if int(vst_d["slot"]) == st_i:
+				return vst_d["rect"] as Rect2
 	if btn_id.begins_with("vox_shape_"):
 		var s_id := int(btn_id.trim_prefix("vox_shape_"))
 		for vs_d in _vox_shape_rects:
@@ -461,14 +504,28 @@ func get_layout_audit() -> Dictionary:
 	for er: Rect2 in _extra.values():
 		rects.append(er)
 	if _active_mode() == "voxel":
-		rects.append(_vox_shape_panel)
-		rects.append(_vox_mat_panel)
-		rects.append(_btn_vox_mode)
-		rects.append(_btn_vox_rot)
+		if _vox_tab_panel.has_area():
+			rects.append(_vox_tab_panel)
+		for vt_d in _vox_tab_rects:
+			rects.append(vt_d["rect"] as Rect2)
+		if _vox_shape_panel.has_area():
+			rects.append(_vox_shape_panel)
+		if _vox_mat_panel.has_area():
+			rects.append(_vox_mat_panel)
+		if _btn_vox_mode.has_area():
+			rects.append(_btn_vox_mode)
+		if _btn_vox_rot.has_area():
+			rects.append(_btn_vox_rot)
+		if _btn_vox_stamp_sample.has_area():
+			rects.append(_btn_vox_stamp_sample)
+		if _btn_vox_stamp_apply.has_area():
+			rects.append(_btn_vox_stamp_apply)
 		for vs_d in _vox_shape_rects:
 			rects.append(vs_d["rect"] as Rect2)
 		for vm_d in _vox_mat_rects:
 			rects.append(vm_d["rect"] as Rect2)
+		for vst_d in _vox_stamp_rects:
+			rects.append(vst_d["rect"] as Rect2)
 	if _swatch_open:
 		rects.append(_swatch_pop_rect)
 		for sw in _swatch_rects:
@@ -501,7 +558,7 @@ func hit_test_point(pt: Vector2) -> bool:
 		if rect.has_point(pt):
 			return true
 	if _active_mode() == "voxel":
-		if _vox_shape_panel.has_point(pt) or _vox_mat_panel.has_point(pt):
+		if _vox_shape_panel.has_point(pt) or _vox_mat_panel.has_point(pt) or _vox_tab_panel.has_point(pt):
 			return true
 	if _bar_rect.has_point(pt):
 		return true
@@ -538,6 +595,37 @@ func handle_click(mp: Vector2) -> bool:
 			queue_redraw()
 			return true
 	if _active_mode() == "voxel":
+		for vt_d in _vox_tab_rects:
+			if (vt_d["rect"] as Rect2).has_point(mp):
+				if terraforming != null:
+					terraforming.set_voxel_subtab(String(vt_d["id"]))
+				_layout_sig = ""
+				voxel_options_changed.emit()
+				ValleyPocketUiTheme.play_sfx("tab", self)
+				queue_redraw()
+				return true
+		for vst_d in _vox_stamp_rects:
+			if (vst_d["rect"] as Rect2).has_point(mp):
+				if terraforming != null:
+					terraforming.set_voxel_stamp_slot(int(vst_d["slot"]))
+				voxel_options_changed.emit()
+				ValleyPocketUiTheme.play_sfx("tab", self)
+				queue_redraw()
+				return true
+		if _btn_vox_stamp_sample.has_area() and _btn_vox_stamp_sample.has_point(mp):
+			if terraforming != null:
+				terraforming.set_voxel_stamp_sampling(not bool(terraforming.get("voxel_stamp_sampling")))
+			voxel_options_changed.emit()
+			ValleyPocketUiTheme.play_sfx("tab", self)
+			queue_redraw()
+			return true
+		if _btn_vox_stamp_apply.has_area() and _btn_vox_stamp_apply.has_point(mp):
+			if terraforming != null:
+				terraforming.set_voxel_stamp_sampling(false)
+			voxel_options_changed.emit()
+			ValleyPocketUiTheme.play_sfx("tab", self)
+			queue_redraw()
+			return true
 		for vs_d in _vox_shape_rects:
 			if (vs_d["rect"] as Rect2).has_point(mp):
 				if terraforming != null:
@@ -554,14 +642,14 @@ func handle_click(mp: Vector2) -> bool:
 				ValleyPocketUiTheme.play_sfx("confirm", self)
 				queue_redraw()
 				return true
-		if _btn_vox_mode.has_point(mp):
+		if _btn_vox_mode.has_area() and _btn_vox_mode.has_point(mp):
 			if terraforming != null:
 				terraforming.set_voxel_remove_mode(not bool(terraforming.get("voxel_remove_mode")))
 			voxel_options_changed.emit()
 			ValleyPocketUiTheme.play_sfx("tab", self)
 			queue_redraw()
 			return true
-		if _btn_vox_rot.has_point(mp):
+		if _btn_vox_rot.has_area() and _btn_vox_rot.has_point(mp):
 			if terraforming != null:
 				terraforming.rotate_voxel(1)
 			voxel_options_changed.emit()
@@ -717,11 +805,30 @@ func _voxel_shape_id() -> int:
 
 
 func _voxel_rot_q() -> int:
-	return (int(terraforming.get("voxel_rot_q")) & 3) if terraforming != null else 0
+	if terraforming == null:
+		return 0
+	if _voxel_subtab() == "stamp":
+		return int(terraforming.get("voxel_stamp_rot")) & 3
+	return int(terraforming.get("voxel_rot_q")) & 3
 
 
 func _voxel_remove_mode() -> bool:
 	return bool(terraforming.get("voxel_remove_mode")) if terraforming != null else false
+
+
+func _voxel_subtab() -> String:
+	if terraforming == null:
+		return "basic"
+	var st := String(terraforming.get("voxel_subtab"))
+	return st if st in ["basic", "func", "stamp"] else "basic"
+
+
+func _voxel_stamp_slot() -> int:
+	return clampi(int(terraforming.get("voxel_stamp_slot")), 0, VoxelBlocks.MAX_STAMP_SLOTS - 1) if terraforming != null else 0
+
+
+func _voxel_stamp_sampling() -> bool:
+	return bool(terraforming.get("voxel_stamp_sampling")) if terraforming != null else false
 
 
 func _has_permit(pid: String) -> bool:
@@ -768,7 +875,7 @@ func _compute_layout() -> void:
 	var slots_arr := _get_design_slots()
 	var show_custom_row := _has_permit("permit_path_custom") and (_selected_path_kind() == IsleTileMapScript.PathKind.CUSTOM) and not slots_arr.is_empty()
 	var next_sig := "%d|%d|%d|%d|%d" % [int(vs.x), int(vs.y), 1 if show_custom_row else 0, _design_page, slots_arr.size()]
-	next_sig += _active_mode()
+	next_sig += _active_mode() + "|" + _voxel_subtab()
 	if next_sig == _layout_sig and _bar_rect.has_area():
 		return
 	_layout_sig = next_sig
@@ -852,58 +959,106 @@ func _compute_layout() -> void:
 	_btn_apply = key_rects["apply"]
 	_btn_exit = key_rects["exit"]
 	_tools.clear()
+	_vox_tab_rects.clear()
 	_vox_shape_rects.clear()
 	_vox_mat_rects.clear()
+	_vox_stamp_rects.clear()
+	_vox_tab_panel = Rect2()
 	_vox_shape_panel = Rect2()
 	_vox_mat_panel = Rect2()
 	_btn_vox_mode = Rect2()
 	_btn_vox_rot = Rect2()
+	_btn_vox_stamp_sample = Rect2()
+	_btn_vox_stamp_apply = Rect2()
 	if _active_mode() == "voxel":
-		# Row 1: 6 1m shapes + [放置/拆除] + [旋R] (376px at 660x414 -> clears BOTH clock & minimap with 0 truncation!)
+		var subtab := _voxel_subtab()
 		var wide_sub := vs.x >= 760.0
 		var s_gap := 3.0 if wide_sub else 2.0
-		var s_w := 48.0 if wide_sub else 44.0
 		var s_h := 24.0
-		var sp_w := 10.0 + float(VoxelBlocks.SHAPE_COUNT + 2) * s_w + float(VoxelBlocks.SHAPE_COUNT + 1) * s_gap
-		var sp_h := s_h + 6.0
-		var sp_x := clampf(roundf(bx + (bw - sp_w) * 0.5), 6.0, vs.x - sp_w - 6.0)
-		var sp_y := by - sp_h - 4.0
-		_vox_shape_panel = Rect2(sp_x, sp_y, sp_w, sp_h)
-		var sx := sp_x + 5.0
-		for si in range(VoxelBlocks.SHAPE_COUNT):
-			var sh_d := VoxelBlocks.SHAPES[si]
-			_vox_shape_rects.append({
-				"id": int(sh_d["id"]),
-				"short": String(sh_d["short"]),
-				"name": String(sh_d["name"]),
-				"rect": Rect2(sx, sp_y + 3.0, s_w, s_h),
-			})
+		var top_y_ref := by
+		if subtab == "stamp":
+			# Row 1 (Stamp subtab): [印1][印2][印3] + [采样] + [盖印] + [旋R]
+			var st_w := 50.0 if wide_sub else 46.0
+			var st_cnt := VoxelBlocks.MAX_STAMP_SLOTS + 3
+			var sp_w := 10.0 + float(st_cnt) * st_w + float(st_cnt - 1) * s_gap
+			var sp_h := s_h + 6.0
+			var sp_x := clampf(roundf(bx + (bw - sp_w) * 0.5), 6.0, vs.x - sp_w - 6.0)
+			var sp_y := by - sp_h - 4.0
+			_vox_shape_panel = Rect2(sp_x, sp_y, sp_w, sp_h)
+			var sx := sp_x + 5.0
+			for si in range(VoxelBlocks.MAX_STAMP_SLOTS):
+				_vox_stamp_rects.append({"slot": si, "short": "印%d" % (si + 1), "name": "印章槽 %d" % (si + 1), "rect": Rect2(sx, sp_y + 3.0, st_w, s_h)})
+				sx += st_w + s_gap
+			_btn_vox_stamp_sample = Rect2(sx, sp_y + 3.0, st_w, s_h)
+			sx += st_w + s_gap
+			_btn_vox_stamp_apply = Rect2(sx, sp_y + 3.0, st_w, s_h)
+			sx += st_w + s_gap
+			_btn_vox_rot = Rect2(sx, sp_y + 3.0, st_w, s_h)
+			top_y_ref = sp_y
+		else:
+			# Row 1 (Basic or Func shapes) + [放置/拆除] + [旋R]
+			var vis_shapes: Array[Dictionary] = []
+			for sh_d in VoxelBlocks.SHAPES:
+				if String(sh_d.get("group", "basic")) == subtab:
+					vis_shapes.append(sh_d)
+			var s_w := 48.0 if wide_sub else (44.0 if vis_shapes.size() >= 6 else 48.0)
+			var sp_w := 10.0 + float(vis_shapes.size() + 2) * s_w + float(vis_shapes.size() + 1) * s_gap
+			var sp_h := s_h + 6.0
+			var sp_x := clampf(roundf(bx + (bw - sp_w) * 0.5), 6.0, vs.x - sp_w - 6.0)
+			var sp_y := by - sp_h - 4.0
+			_vox_shape_panel = Rect2(sp_x, sp_y, sp_w, sp_h)
+			var sx := sp_x + 5.0
+			for sh_d in vis_shapes:
+				_vox_shape_rects.append({
+					"id": int(sh_d["id"]),
+					"short": String(sh_d["short"]),
+					"name": String(sh_d["name"]),
+					"rect": Rect2(sx, sp_y + 3.0, s_w, s_h),
+				})
+				sx += s_w + s_gap
+			_btn_vox_mode = Rect2(sx, sp_y + 3.0, s_w, s_h)
 			sx += s_w + s_gap
-		_btn_vox_mode = Rect2(sx, sp_y + 3.0, s_w, s_h)
-		sx += s_w + s_gap
-		_btn_vox_rot = Rect2(sx, sp_y + 3.0, s_w, s_h)
-		# Row 2: 8 Base Material Swatches (matched 376px width at 660x414 -> zero minimap overlap & zero truncation!)
-		var show_mat_lbl := vs.x >= 600.0
-		var m_gap := 3.0 if (wide_sub or not show_mat_lbl) else 2.0
-		var m_w := 50.0 if wide_sub else (44.0 if show_mat_lbl else 32.0)
-		var m_h := 24.0
-		var mp_w := 10.0 + float(VoxelBlocks.MAT_COUNT) * m_w + float(VoxelBlocks.MAT_COUNT - 1) * m_gap
-		var mp_h := m_h + 6.0
-		var mp_x := clampf(roundf(bx + (bw - mp_w) * 0.5), 6.0, vs.x - mp_w - 6.0)
-		var mp_y := sp_y - mp_h - 4.0
-		_vox_mat_panel = Rect2(mp_x, mp_y, mp_w, mp_h)
-		var mx := mp_x + 5.0
-		for mi in range(VoxelBlocks.MAT_COUNT):
-			var md := VoxelBlocks.MATERIALS[mi]
-			_vox_mat_rects.append({
-				"id": int(md["id"]),
-				"short": String(md["short"]),
-				"name": String(md["name"]),
-				"c1": String(md["c1"]),
-				"c2": String(md["c2"]),
-				"rect": Rect2(mx, mp_y + 3.0, m_w, m_h),
-			})
-			mx += m_w + m_gap
+			_btn_vox_rot = Rect2(sx, sp_y + 3.0, s_w, s_h)
+			# Row 2: 9 Base Material Swatches (40px labeled at 600..759 -> 386px; 30px swatch-only at <600 -> 296px!)
+			var show_mat_lbl := vs.x >= 600.0
+			var m_gap := 2.0
+			var m_w := 46.0 if wide_sub else (40.0 if show_mat_lbl else 30.0)
+			var m_h := 24.0
+			var mp_w := 10.0 + float(VoxelBlocks.MAT_COUNT) * m_w + float(VoxelBlocks.MAT_COUNT - 1) * m_gap
+			var mp_h := m_h + 6.0
+			var mp_x := clampf(roundf(bx + (bw - mp_w) * 0.5), 6.0, vs.x - mp_w - 6.0)
+			var mp_y := sp_y - mp_h - 4.0
+			_vox_mat_panel = Rect2(mp_x, mp_y, mp_w, mp_h)
+			var mx := mp_x + 5.0
+			for mi in range(VoxelBlocks.MAT_COUNT):
+				var md := VoxelBlocks.MATERIALS[mi]
+				_vox_mat_rects.append({
+					"id": int(md["id"]),
+					"short": String(md["short"]),
+					"name": String(md["name"]),
+					"c1": String(md["c1"]),
+					"c2": String(md["c2"]),
+					"rect": Rect2(mx, mp_y + 3.0, m_w, m_h),
+				})
+				mx += m_w + m_gap
+			top_y_ref = mp_y
+		# Compact 3-tab selector strip [基础][功能][印章] centered cleanly above active voxel sub-panel!
+		var t_w := 46.0 if wide_sub else 42.0
+		var t_h := 22.0
+		var t_gap := 3.0
+		var tp_w := 10.0 + 3.0 * t_w + 2.0 * t_gap
+		var tp_h := t_h + 6.0
+		var tp_x := clampf(roundf(bx + (bw - tp_w) * 0.5), 6.0, vs.x - tp_w - 6.0)
+		var tp_y := top_y_ref - tp_h - 4.0
+		_vox_tab_panel = Rect2(tp_x, tp_y, tp_w, tp_h)
+		var tx := tp_x + 5.0
+		for td in [
+			{"id": "basic", "short": "基础", "name": "基础结构块"},
+			{"id": "func", "short": "功能", "name": "生活功能块"},
+			{"id": "stamp", "short": "印章", "name": "结构蓝图印章"},
+		]:
+			_vox_tab_rects.append({"id": String(td["id"]), "short": String(td["short"]), "name": String(td["name"]), "rect": Rect2(tx, tp_y + 3.0, t_w, t_h)})
+			tx += t_w + t_gap
 	else:
 		var labels := WATER_TOOLS if _active_mode() == "water" else (["筑高 +1", "削平 -1"] if _active_mode() == "cliff" else [])
 		for i in range(labels.size()):
@@ -1002,51 +1157,70 @@ func _draw() -> void:
 		var selected := _tools.keys().find(label) == _tool_index()
 		M.draw_icon_keycap(self, _tools[label], "", label, "mint" if selected else "normal", selected, _kstate.is_hovered(label))
 
-	# Voxel 1m Masonry floating sub-panels (Row 1: 6 Shapes + Place/Remove + Rotate; Row 2: 8 Materials)
-	if mode == "voxel" and _vox_shape_panel.has_area() and _vox_mat_panel.has_area():
+	# Voxel 1m Masonry floating sub-panels (3-Tab Strip + Row 1 Shapes/Stamps + Row 2 9 Materials)
+	if mode == "voxel" and _vox_shape_panel.has_area():
+		var subtab := _voxel_subtab()
 		var sel_shape := _voxel_shape_id()
 		var sel_mat := _voxel_mat_id()
 		var is_rm := _voxel_remove_mode()
 		var rot_q := _voxel_rot_q()
-		M.draw_chassis(self, _vox_shape_panel, true, M.COL_PANEL)
-		for si in range(_vox_shape_rects.size()):
-			var sd := _vox_shape_rects[si]
-			var sr := sd["rect"] as Rect2
-			var is_sel_s := int(sd["id"]) == sel_shape
-			M.draw_icon_keycap(self, sr, "", String(sd["short"]), "mint" if is_sel_s else "normal", is_sel_s or _kstate.is_pressed("vs_%d" % si), _kstate.is_hovered("vs_%d" % si))
-		M.draw_icon_keycap(self, _btn_vox_mode, "", "拆除" if is_rm else "放置", "coral" if is_rm else "mint", _kstate.is_pressed("vox_mode"), _kstate.is_hovered("vox_mode"))
 		var rot_lbl := "旋%d" % ((rot_q & 3) * 90)
-		M.draw_icon_keycap(self, _btn_vox_rot, "", "旋R" if rot_q == 0 else rot_lbl, "normal", _kstate.is_pressed("vox_rot"), _kstate.is_hovered("vox_rot"))
+		if _vox_tab_panel.has_area():
+			M.draw_chassis(self, _vox_tab_panel, true, M.COL_PANEL)
+			for ti in range(_vox_tab_rects.size()):
+				var td := _vox_tab_rects[ti]
+				var is_sel_t := String(td["id"]) == subtab
+				M.draw_icon_keycap(self, td["rect"] as Rect2, "", String(td["short"]), "mint" if is_sel_t else "normal", is_sel_t or _kstate.is_pressed("vt_%d" % ti), _kstate.is_hovered("vt_%d" % ti))
+		M.draw_chassis(self, _vox_shape_panel, true, M.COL_PANEL)
+		if subtab == "stamp":
+			var sel_slot := _voxel_stamp_slot()
+			var is_samp := _voxel_stamp_sampling()
+			for si in range(_vox_stamp_rects.size()):
+				var std := _vox_stamp_rects[si]
+				var is_sel_st := int(std["slot"]) == sel_slot
+				M.draw_icon_keycap(self, std["rect"] as Rect2, "", String(std["short"]), "mint" if is_sel_st else "normal", is_sel_st or _kstate.is_pressed("vst_%d" % si), _kstate.is_hovered("vst_%d" % si))
+			M.draw_icon_keycap(self, _btn_vox_stamp_sample, "", "采样", "coral" if is_samp else "normal", is_samp or _kstate.is_pressed("vox_stamp_sample"), _kstate.is_hovered("vox_stamp_sample"))
+			M.draw_icon_keycap(self, _btn_vox_stamp_apply, "", "盖印", "mint" if not is_samp else "normal", (not is_samp) or _kstate.is_pressed("vox_stamp_apply"), _kstate.is_hovered("vox_stamp_apply"))
+			M.draw_icon_keycap(self, _btn_vox_rot, "", "旋R" if rot_q == 0 else rot_lbl, "normal", _kstate.is_pressed("vox_rot"), _kstate.is_hovered("vox_rot"))
+		else:
+			for si in range(_vox_shape_rects.size()):
+				var sd := _vox_shape_rects[si]
+				var sr := sd["rect"] as Rect2
+				var is_sel_s := int(sd["id"]) == sel_shape
+				M.draw_icon_keycap(self, sr, "", String(sd["short"]), "mint" if is_sel_s else "normal", is_sel_s or _kstate.is_pressed("vs_%d" % si), _kstate.is_hovered("vs_%d" % si))
+			M.draw_icon_keycap(self, _btn_vox_mode, "", "拆除" if is_rm else "放置", "coral" if is_rm else "mint", _kstate.is_pressed("vox_mode"), _kstate.is_hovered("vox_mode"))
+			M.draw_icon_keycap(self, _btn_vox_rot, "", "旋R" if rot_q == 0 else rot_lbl, "normal", _kstate.is_pressed("vox_rot"), _kstate.is_hovered("vox_rot"))
+			if _vox_mat_panel.has_area():
+				M.draw_chassis(self, _vox_mat_panel, true, M.COL_PANEL)
+				var show_mat_lbl := size.x >= 600.0
+				for mi in range(_vox_mat_rects.size()):
+					var md := _vox_mat_rects[mi]
+					var mr := md["rect"] as Rect2
+					var is_sel_m := int(md["id"]) == sel_mat
+					var mk := "vm_%d" % mi
+					var mf2 := M.draw_keycap(self, mr, "mint" if is_sel_m else "normal", is_sel_m or _kstate.is_pressed(mk), _kstate.is_hovered(mk))
+					if is_sel_m:
+						M.draw_focus_brackets(self, mr, 0.0, M.COL_HOT)
+					var cs_sz := 7.0 if (show_mat_lbl and size.x < 760.0) else (9.0 if show_mat_lbl else 14.0)
+					var cs_x := roundf(mf2.position.x + (2.0 if (show_mat_lbl and size.x < 760.0) else (3.0 if show_mat_lbl else (mf2.size.x - cs_sz) * 0.5)))
+					var cs_y := roundf(mf2.position.y + (mf2.size.y - cs_sz) * 0.5)
+					var c1 := Color(String(md["c1"]))
+					var c2 := Color(String(md["c2"]))
+					draw_rect(Rect2(cs_x, cs_y, cs_sz, cs_sz), c1, true)
+					draw_rect(Rect2(cs_x, cs_y, floorf(cs_sz * 0.5), cs_sz), c2, true)
+					draw_rect(Rect2(cs_x, cs_y, cs_sz, cs_sz), M.COL_LINE, false, 1.0)
+					if show_mat_lbl:
+						var mlbl := M.fit_text_px(String(md["short"]), maxf(10.0, mf2.end.x - (cs_x + cs_sz + 2.0)), 12)
+						M.draw_text(self, f, Vector2(cs_x + cs_sz + 2.0, M.text_baseline_y(mf2.position.y, mf2.size.y, 12)), mlbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ON_INK if is_sel_m else M.COL_INK_DEEP)
 
-		M.draw_chassis(self, _vox_mat_panel, true, M.COL_PANEL)
-		var show_mat_lbl := size.x >= 600.0
-		for mi in range(_vox_mat_rects.size()):
-			var md := _vox_mat_rects[mi]
-			var mr := md["rect"] as Rect2
-			var is_sel_m := int(md["id"]) == sel_mat
-			var mk := "vm_%d" % mi
-			var mf2 := M.draw_keycap(self, mr, "mint" if is_sel_m else "normal", is_sel_m or _kstate.is_pressed(mk), _kstate.is_hovered(mk))
-			if is_sel_m:
-				M.draw_focus_brackets(self, mr, 0.0, M.COL_HOT)
-			var cs_sz := 8.0 if (show_mat_lbl and size.x < 760.0) else (10.0 if show_mat_lbl else 14.0)
-			var cs_x := roundf(mf2.position.x + (2.0 if (show_mat_lbl and size.x < 760.0) else (3.0 if show_mat_lbl else (mf2.size.x - cs_sz) * 0.5)))
-			var cs_y := roundf(mf2.position.y + (mf2.size.y - cs_sz) * 0.5)
-			var c1 := Color(String(md["c1"]))
-			var c2 := Color(String(md["c2"]))
-			draw_rect(Rect2(cs_x, cs_y, cs_sz, cs_sz), c1, true)
-			draw_rect(Rect2(cs_x, cs_y, floorf(cs_sz * 0.5), cs_sz), c2, true)
-			draw_rect(Rect2(cs_x, cs_y, cs_sz, cs_sz), M.COL_LINE, false, 1.0)
-			if show_mat_lbl:
-				var mlbl := M.fit_text_px(String(md["short"]), maxf(10.0, mf2.end.x - (cs_x + cs_sz + 2.0)), 12)
-				M.draw_text(self, f, Vector2(cs_x + cs_sz + 2.0, M.text_baseline_y(mf2.position.y, mf2.size.y, 12)), mlbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ON_INK if is_sel_m else M.COL_INK_DEEP)
-
+	var vox_top_y := _vox_tab_panel.position.y if _vox_tab_panel.has_area() else (_vox_mat_panel.position.y if _vox_mat_panel.has_area() else _vox_shape_panel.position.y)
 	if not _stock.is_empty():
-		var sy := _swatch_pop_rect.position.y if _swatch_open else (_vox_mat_panel.position.y if (mode == "voxel" and _vox_mat_panel.has_area()) else _bar_rect.position.y - (30 if not _tools.is_empty() else 0))
+		var sy := _swatch_pop_rect.position.y if _swatch_open else (vox_top_y if (mode == "voxel" and _vox_shape_panel.has_area()) else _bar_rect.position.y - (30 if not _tools.is_empty() else 0))
 		var width := M.measure_text_px(_stock, 12) + 28
-		M.draw_badge_pill(self, Rect2(_bar_rect.get_center().x - width * 0.5, sy - 24, width, 21), "", _stock, M.COL_PANEL, M.COL_LINE, M.COL_INK_DEEP)
-	elif mode == "voxel" and not _hover_vox_tip.is_empty() and _vox_mat_panel.has_area():
+		M.draw_badge_pill(self, Rect2(clampf(_bar_rect.get_center().x - width * 0.5, 4.0, maxf(4.0, size.x - width - 4.0)), sy - 24, width, 21), "", _stock, M.COL_PANEL, M.COL_LINE, M.COL_INK_DEEP)
+	elif mode == "voxel" and not _hover_vox_tip.is_empty() and _vox_shape_panel.has_area():
 		var vtw := roundf(M.measure_text_px(_hover_vox_tip, 12) + 22.0)
-		var vtr := Rect2(roundf(_vox_mat_panel.get_center().x - vtw * 0.5), _vox_mat_panel.position.y - 24.0, vtw, 20.0)
+		var vtr := Rect2(roundf(_vox_shape_panel.get_center().x - vtw * 0.5), vox_top_y - 24.0, vtw, 20.0)
 		M.draw_lcd_screen(self, vtr, true, false)
 		M.draw_text(self, f, Vector2(vtr.position.x, M.text_baseline_y(vtr.position.y, vtr.size.y, 12)), _hover_vox_tip, HORIZONTAL_ALIGNMENT_CENTER, vtr.size.x, 12, M.COL_SCOPE_INK)
 

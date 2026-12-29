@@ -80,6 +80,7 @@ signal context_exhibition_action_selected(action_id: String, payload: Dictionary
 signal pentatonic_note_played(hz: float, actor_pos: Vector3)
 signal pentatonic_bar_closed()
 signal recenter_camera_requested()
+signal overhead_view_requested()
 signal offscreen_indicator_requested()
 signal resident_follow_requested(vid: String, follow: bool)
 signal resident_control_requested(vid: String, take: bool)
@@ -990,6 +991,7 @@ func _ensure_built() -> void:
 	hud.room_light_toggle_pressed.connect(func() -> void: room_ceiling_light_toggle_requested.emit())
 	hud.exit_interior_pressed.connect(func() -> void: exit_interior_requested.emit())
 	hud.recenter_camera_pressed.connect(func() -> void: recenter_camera_requested.emit())
+	hud.overhead_view_pressed.connect(func() -> void: overhead_view_requested.emit())
 	hud.offscreen_indicator_pressed.connect(func() -> void: offscreen_indicator_requested.emit())
 	hud.settings_pressed.connect(func() -> void: open_settings())
 	hud.saves_pressed.connect(func() -> void: save_open_requested.emit())
@@ -2691,6 +2693,10 @@ func _unhandled_input(event: InputEvent) -> void:
 		KEY_B:
 			if not any_modal and not hud.in_interior and not ke.is_command_or_control_pressed():
 				build_command.emit("toggle")
+				get_viewport().set_input_as_handled()
+		KEY_V:
+			if not any_modal and not ke.is_command_or_control_pressed():
+				overhead_view_requested.emit()
 				get_viewport().set_input_as_handled()
 		KEY_TAB, KEY_I:
 			if ke.keycode == KEY_TAB and is_modal_open("terraforming_bar") and not any_modal:

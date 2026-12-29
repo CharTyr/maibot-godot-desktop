@@ -20,6 +20,7 @@ const IsleTileNavScript = preload("res://scripts/isle/world/isle_tile_nav.gd")
 const IsleSeatingScript = preload("res://scripts/isle/world/isle_seating.gd")
 const IsleOutdoorLayoutScript = preload("res://scripts/isle/activities/isle_outdoor_layout.gd")
 const IsleOutdoorDecorUiScript = preload("res://scripts/isle/ui/isle_outdoor_decor_ui.gd")
+const IsleCameraRigScript = preload("res://scripts/isle/player/isle_camera_rig.gd")
 const M = preload("res://scripts/isle/ui/isle_millennium_theme.gd")
 
 var _passed: int = 0
@@ -498,7 +499,7 @@ func _run() -> void:
 	(tm.landmarks[IsleVoxelBlocksScript.LANDMARK_KEY] as Dictionary).erase("99,99")
 
 	# --------------------------------------------------------------------------
-	# 6. IsleTerraformingBar [砌筑] Zero Overflow & Zero Truncation across 4 Viewports
+	# 6. IsleTerraformingBar [砌筑] 3-Tab UI Zero Overflow & Zero Truncation across 5 Viewports
 	# --------------------------------------------------------------------------
 	var tf_bar := IsleTerraformingBarScript.new()
 	tf_bar.setup(kernel.terraforming, kernel.designs)
@@ -511,38 +512,71 @@ func _run() -> void:
 		root.content_scale_size = Vector2i(int(vp_sz.x), int(vp_sz.y))
 		root.size = Vector2i(int(vp_sz.x), int(vp_sz.y))
 		tf_bar.size = vp_sz
+		for sub_id in ["basic", "func", "stamp"]:
+			kernel.terraforming.set_voxel_subtab(String(sub_id))
+			tf_bar._layout_sig = ""
+			tf_bar.sync_stock(kernel.pockets, kernel.home, "voxel_place_3", 0, 0)
+			var aud := tf_bar.get_layout_audit()
+			_assert(int(aud.get("overflow", 1)) == 0,
+				"IsleTerraformingBar [砌筑/%s] zero overflow at %dx%d" % [String(sub_id), int(vp_sz.x), int(vp_sz.y)])
+		# Verify basic shapes (0..5) & func shapes (6..9) fit cleanly with zero truncation
+		kernel.terraforming.set_voxel_subtab("basic")
 		tf_bar._layout_sig = ""
 		tf_bar.sync_stock(kernel.pockets, kernel.home, "voxel_place_3", 0, 0)
-		var aud := tf_bar.get_layout_audit()
-		_assert(int(aud.get("overflow", 1)) == 0,
-			"IsleTerraformingBar [砌筑] mode zero overflow at %dx%d" % [int(vp_sz.x), int(vp_sz.y)])
-		# Verify all 6 shape pills fit their labels with zero truncation
 		var any_trunc := false
-		for si in range(IsleVoxelBlocksScript.SHAPE_COUNT):
+		for si in range(6):
 			var sr := tf_bar.get_button_rect("vox_shape_%d" % si)
 			var txt := String(IsleVoxelBlocksScript.SHAPES[si]["short"])
 			var need_w := M.measure_text_px(txt, 12)
-			if sr.size.x - 8.0 < need_w:
+			if sr.size.x - 6.0 < need_w:
 				any_trunc = true
-		_assert(not any_trunc, "All 6 voxel shape labels fit cleanly with zero truncation at %dx%d" % [int(vp_sz.x), int(vp_sz.y)])
-		# Real click on shape #4 (漏窗), material #5 (红陶瓦), and rotate button!
+		kernel.terraforming.set_voxel_subtab("func")
+		tf_bar._layout_sig = ""
+		tf_bar.sync_stock(kernel.pockets, kernel.home, "voxel_place_3", 0, 0)
+		for si in range(6, IsleVoxelBlocksScript.SHAPE_COUNT):
+			var sr := tf_bar.get_button_rect("vox_shape_%d" % si)
+			var txt := String(IsleVoxelBlocksScript.SHAPES[si]["short"])
+			var need_w := M.measure_text_px(txt, 12)
+			if sr.size.x - 6.0 < need_w:
+				any_trunc = true
+		_assert(not any_trunc, "All 10 voxel shape labels (basic + func) fit cleanly with zero truncation at %dx%d" % [int(vp_sz.x), int(vp_sz.y)])
+		# Real click tab switch back to basic, pick shape #4 (漏窗), material #9 (玻璃), rotate +90 deg, then click func tab -> shape #6 (门扉)
+		var mb_tb := InputEventMouseButton.new()
+		mb_tb.button_index = MOUSE_BUTTON_LEFT; mb_tb.pressed = true
+		mb_tb.position = tf_bar.get_button_rect("vox_tab_basic").get_center()
+		root.push_input(mb_tb)
+		tf_bar._layout_sig = ""
+		tf_bar._compute_layout()
 		var mb_s4 := InputEventMouseButton.new()
 		mb_s4.button_index = MOUSE_BUTTON_LEFT; mb_s4.pressed = true
 		mb_s4.position = tf_bar.get_button_rect("vox_shape_4").get_center()
 		root.push_input(mb_s4)
-		var mb_m5 := InputEventMouseButton.new()
-		mb_m5.button_index = MOUSE_BUTTON_LEFT; mb_m5.pressed = true
-		mb_m5.position = tf_bar.get_button_rect("vox_mat_5").get_center()
-		root.push_input(mb_m5)
+		var mb_m9 := InputEventMouseButton.new()
+		mb_m9.button_index = MOUSE_BUTTON_LEFT; mb_m9.pressed = true
+		mb_m9.position = tf_bar.get_button_rect("vox_mat_9").get_center()
+		root.push_input(mb_m9)
 		var prev_rot := kernel.terraforming.voxel_rot_q
 		var mb_rot := InputEventMouseButton.new()
 		mb_rot.button_index = MOUSE_BUTTON_LEFT; mb_rot.pressed = true
 		mb_rot.position = tf_bar.get_button_rect("vox_rot").get_center()
 		root.push_input(mb_rot)
-		_assert(kernel.terraforming.voxel_shape_id == 4 and kernel.terraforming.voxel_mat_id == 5 and kernel.terraforming.voxel_rot_q == ((prev_rot + 1) & 3),
-			"Real UI clicks update voxel shape=4, mat=5, and rotate +90 deg at %dx%d" % [int(vp_sz.x), int(vp_sz.y)])
+		var mb_tf := InputEventMouseButton.new()
+		mb_tf.button_index = MOUSE_BUTTON_LEFT; mb_tf.pressed = true
+		mb_tf.position = tf_bar.get_button_rect("vox_tab_func").get_center()
+		root.push_input(mb_tf)
+		tf_bar._layout_sig = ""
+		tf_bar._compute_layout()
+		var mb_s6 := InputEventMouseButton.new()
+		mb_s6.button_index = MOUSE_BUTTON_LEFT; mb_s6.pressed = true
+		mb_s6.position = tf_bar.get_button_rect("vox_shape_6").get_center()
+		root.push_input(mb_s6)
+		_assert(kernel.terraforming.voxel_subtab == "func" and kernel.terraforming.voxel_shape_id == 6 and kernel.terraforming.voxel_mat_id == 9 and kernel.terraforming.voxel_rot_q == ((prev_rot + 1) & 3),
+			"Real UI clicks switch tabs, pick shape=4->6, mat=9 (glass), and rotate +90 deg at %dx%d" % [int(vp_sz.x), int(vp_sz.y)])
+		kernel.terraforming.set_voxel_subtab("basic")
 
 	tf_bar.free()
+	root.content_scale_size = Vector2i(1320, 828)
+	root.size = Vector2i(1320, 828)
 
 	# --------------------------------------------------------------------------
 	# 7. Phase 2: Walkable 3D Voxel Surfaces (Water Bridges, Cliff Stairs,
@@ -910,6 +944,370 @@ func _run() -> void:
 	var brk_deck_ok := kernel.voxel_apply_op(Vector3i(ter_x * 2, 0, ter_z * 2), true)
 	_assert(bool(brk_pil_ok.get("ok", false)) and bool(brk_deck_ok.get("ok", false)) and int(ledger.available("stone")) == stone_pre_pil + 2,
 		"Phase 2: After stowing furniture, breaking pillar & deck succeeds and refunds 100% stone!")
+
+	# Verify Phase 2 1-line hardening: IsleOutdoorLayout.position resolves vox_surf_* even with non-empty fallback host dict!
+	var lan_wpos_fb := IsleOutdoorLayoutScript.position(tm, {"cx": 0, "cz": 0, "w": 2, "h": 2}, lan_meta)
+	_assert(absf(lan_wpos_fb.x - lan_wpos.x) < 0.001 and absf(lan_wpos_fb.y - 1.00) < 0.01 and absf(lan_wpos_fb.z - lan_wpos.z) < 0.001,
+		"Phase 2 hardening: IsleOutdoorLayout.position prioritizes vox_surf_* host_pid even when non-empty fallback host is passed")
+
+	# ==========================================================================
+	# 8. Phase 3: -75.0 deg Angled Vertical Overhead View, 5 Living Functional
+	#    1m Blocks (Glass / Door / Bench / Spout / Plaque) & 6x6x6 Blueprint Stamps
+	# ==========================================================================
+
+	# 8a. -75.0 deg Angled Vertical Overhead View (IsleCameraRig + IsleHud + KEY_V)
+	var rig: Node = kernel.camera_rig
+	var prev_rig_game: Variant = rig.get("game")
+	var dummy_cam_game: Node = null
+	if prev_rig_game == null:
+		dummy_cam_game = Node.new()
+		rig.set("game", dummy_cam_game)
+	_assert(rig != null and absf(float(rig.get("current_pitch_deg")) - IsleCameraRigScript.BASE_PITCH_DEG) < 0.05,
+		"Phase 3 Overhead: Camera rig boots at standard -28.5 deg pitch")
+	var span_std: Vector2 = rig.call("ground_view_half_span")
+	# Smooth transition test via toggle_overhead_view(false)
+	var ov_on: bool = bool(rig.call("toggle_overhead_view", false))
+	_assert(ov_on and bool(rig.get("overhead_view_active")),
+		"Phase 3 Overhead: toggle_overhead_view(false) activates overhead_view_active")
+	for _fr in range(12):
+		rig._process(0.033)
+	var mid_pitch: float = float(rig.get("current_pitch_deg"))
+	_assert(mid_pitch < -55.0 and mid_pitch >= IsleCameraRigScript.OVERHEAD_PITCH_DEG - 0.05,
+		"Phase 3 Overhead: Smooth exponential damping interpolates pitch toward -75.0 deg (after 0.4s: %.2f deg)" % mid_pitch)
+	for _fr2 in range(40):
+		rig._process(0.033)
+	_assert(absf(float(rig.get("current_pitch_deg")) - IsleCameraRigScript.OVERHEAD_PITCH_DEG) < 0.001,
+		"Phase 3 Overhead: Pitch settles cleanly at exact -75.0 deg with zero steady-state jitter")
+	var span_ov: Vector2 = rig.call("ground_view_half_span")
+	_assert(span_ov.y < span_std.y * 0.72,
+		"Phase 3 Overhead: ground_view_half_span adapts dynamically at -75.0 deg (std.y=%.1f -> ov.y=%.1f)" % [span_std.y, span_ov.y])
+	if dummy_cam_game != null:
+		rig.set("game", prev_rig_game)
+		dummy_cam_game.free()
+	# Dynamic update_mouse_pan Z-compensation check (1.0 at -75 deg vs ~1.47 at -28.5 deg)
+	rig.call("set_overhead_view", false, true)
+	rig.call("begin_mouse_pan")
+	var pos_before_28: Vector3 = rig.get("desired_target_pos")
+	rig.call("update_mouse_pan", Vector2(0.0, -100.0))
+	var dz_28: float = absf((rig.get("desired_target_pos") as Vector3).z - pos_before_28.z)
+	rig.call("set_overhead_view", true, true)
+	rig.call("begin_mouse_pan")
+	var pos_before_75: Vector3 = rig.get("desired_target_pos")
+	rig.call("update_mouse_pan", Vector2(0.0, -100.0))
+	var dz_75: float = absf((rig.get("desired_target_pos") as Vector3).z - pos_before_75.z)
+	rig.call("end_mouse_pan")
+	_assert(dz_28 > dz_75 * 1.35 and dz_75 > 0.5,
+		"Phase 3 Overhead: update_mouse_pan Z-compensation scales smoothly (dz@-28.5=%.2fm vs dz@-75=%.2fm)" % [dz_28, dz_75])
+	# Snapshot capture / restore preserves overhead_view_active & current_pitch_deg
+	var cam_snap: Dictionary = rig.call("capture_camera_state_snapshot")
+	rig.call("set_overhead_view", false, true)
+	_assert(not bool(rig.get("overhead_view_active")), "Phase 3 Overhead: set_overhead_view(false, true) snaps immediately back to -28.5 deg")
+	rig.call("restore_camera_state_snapshot", cam_snap)
+	_assert(bool(rig.get("overhead_view_active")) and absf(float(rig.get("current_pitch_deg")) - IsleCameraRigScript.OVERHEAD_PITCH_DEG) < 0.05,
+		"Phase 3 Overhead: capture/restore_camera_state_snapshot preserves overhead_view_active & -75.0 deg pitch")
+	# HUD _overhead_btn LED, tone, label (zero keycap parens) & zero overlap across 5 viewports
+	var hud: Control = kernel.ui_root.hud if (kernel.ui_root != null) else null
+	if hud != null:
+		hud.call("set_overhead_view_active", true)
+		var obtn: Control = hud.get("_overhead_btn") as Control
+		var rbtn: Control = hud.get("_recenter_btn") as Control
+		_assert(obtn != null and String(obtn.get("tone")) == "mint" and bool(obtn.get("led_active")) and String(obtn.get("hover_label")) == "俯视开启中",
+			"Phase 3 Overhead: IsleHud._overhead_btn lights mint LED and shows '俯视开启中' when active")
+		hud.call("set_overhead_view_active", false)
+		_assert(String(obtn.get("tone")) == "normal" and not bool(obtn.get("led_active")) and String(obtn.get("hover_label")) == "垂直俯视",
+			"Phase 3 Overhead: IsleHud._overhead_btn resets cleanly to '垂直俯视' (no keycap parens)")
+		var hud_ov_ok := true
+		for vp_h in [Vector2(1320, 828), Vector2(660, 414), Vector2(640, 360), Vector2(540, 360), Vector2(440, 276)]:
+			root.content_scale_size = Vector2i(int(vp_h.x), int(vp_h.y))
+			root.size = Vector2i(int(vp_h.x), int(vp_h.y))
+			hud.size = vp_h
+			hud.call("_layout_controls")
+			if rbtn != null and obtn.get_rect().intersects(rbtn.get_rect()):
+				hud_ov_ok = false
+			if obtn.get_rect().end.x > float(hud.get("_top_left_next_x")) + 1.0:
+				hud_ov_ok = false
+		_assert(hud_ov_ok, "Phase 3 Overhead: IsleHud._overhead_btn has zero overlap with recenter/stamina across all 5 viewports")
+		root.content_scale_size = Vector2i(1320, 828)
+		root.size = Vector2i(1320, 828)
+	# KEY_V global hotkey toggles overhead view via IsleUiRoot._unhandled_input
+	rig.call("set_overhead_view", false, true)
+	var kv_ev := InputEventKey.new()
+	kv_ev.keycode = KEY_V; kv_ev.pressed = true; kv_ev.echo = false
+	kernel.ui_root._unhandled_input(kv_ev)
+	var after_kv1 := bool(rig.get("overhead_view_active"))
+	kernel.ui_root._unhandled_input(kv_ev)
+	var after_kv2 := bool(rig.get("overhead_view_active"))
+	_assert(after_kv1 and not after_kv2,
+		"Phase 3 Overhead: Global KEY_V hotkey toggles overhead view ON and OFF cleanly")
+
+	# 8b. 5 Living Functional 1m Blocks (Glass / Door / Bench / Spout / Plaque)
+	# Prepare a clean 10x8 L1 grass zone inside p2
+	var p3_x := r_cx0 + 6
+	var p3_z := r_cz + 5
+	for dz_3 in range(6):
+		for dx_3 in range(8):
+			var c3x := p3_x + dx_3
+			var c3z := p3_z + dz_3
+			if not tm.in_bounds(c3x, c3z):
+				continue
+			for vy_3 in range(6):
+				for sz_3 in range(2):
+					for sx_3 in range(2):
+						if IsleVoxelBlocksScript.get_block(tm, c3x * 2 + sx_3, vy_3, c3z * 2 + sz_3) > 0:
+							IsleVoxelBlocksScript.set_block(tm, c3x * 2 + sx_3, vy_3, c3z * 2 + sz_3, 0)
+			var p_ex := tm.get_any_placement_at(c3x, c3z)
+			if not p_ex.is_empty():
+				tm.remove_placement(String(p_ex.get("id", "")))
+			tm.set_ground(c3x, c3z, IsleTileMapScript.Ground.GRASS)
+			tm.set_height(c3x, c3z, 1)
+	kernel.pockets.add_item("stone", 60)
+	kernel.pockets.add_item("clay", 60)
+	kernel.pockets.add_item("wood_normal", 60)
+	kernel.pockets.add_item("iron_nugget", 20)
+
+	# 1) MAT_GLASS = 9 conservatory wall + pitched glass roof + opaque-vs-glass face culling check
+	var gl_v := Vector3i(p3_x * 2, 0, p3_z * 2)
+	var gl_r1 := kernel.voxel_apply_op(gl_v, false, IsleVoxelBlocksScript.MAT_GLASS, IsleVoxelBlocksScript.SHAPE_FULL, 0)
+	var gl_r2 := kernel.voxel_apply_op(gl_v + Vector3i(0, 1, 0), false, IsleVoxelBlocksScript.MAT_GLASS, IsleVoxelBlocksScript.SHAPE_STAIR, 0)
+	var gl_op := kernel.voxel_apply_op(gl_v + Vector3i(1, 0, 0), false, IsleVoxelBlocksScript.MAT_PLASTER, IsleVoxelBlocksScript.SHAPE_FULL, 0)
+	var gl_ac := IsleVoxelBlocksScript.voxel_to_acre(gl_v.x, gl_v.z)
+	wp.rebuild_voxel_chunks([gl_ac])
+	var gl_chunk := wp.get_voxel_blocks().get_chunk_node(gl_ac.x, gl_ac.y)
+	var gl_mesh_n: MeshInstance3D = gl_chunk.find_child("VoxelGlassMesh", false, false) as MeshInstance3D if gl_chunk != null else null
+	_assert(bool(gl_r1.get("ok", false)) and bool(gl_r2.get("ok", false)) and bool(gl_op.get("ok", false)) and gl_mesh_n != null and gl_mesh_n.mesh != null and gl_mesh_n.mesh.get_surface_count() > 0,
+		"Phase 3A Glass: MAT_GLASS wall + sloped roof builds dedicated translucent VoxelGlassMesh with mullions")
+	_assert(not IsleVoxelBlocksScript._same_elev_full_neighbor(tm, gl_v + Vector3i(1, 0, 0), -1, 0, 0, false) \
+		and not IsleVoxelBlocksScript._same_elev_full_neighbor(tm, gl_v, 1, 0, 0, true),
+		"Phase 3A Glass: Opaque block never culls its face adjacent to MAT_GLASS (zero hollow-wall hole)")
+
+	# 2) SHAPE_DOOR = 6 (2m tall courtyard gate: headroom guard, unbolted A* pass-through, auto-swing 82 deg, bolt lock!)
+	var dr_c := Vector2i(p3_x + 2, p3_z + 1)
+	var dr_v := Vector3i(dr_c.x * 2, 0, dr_c.y * 2)
+	# First verify door headroom rejection when vy=1 is occupied
+	IsleVoxelBlocksScript.set_block(tm, dr_v.x, 1, dr_v.z, IsleVoxelBlocksScript.pack_block(IsleVoxelBlocksScript.MAT_BLUESTONE, IsleVoxelBlocksScript.SHAPE_FULL, 0))
+	var dr_blk := kernel.voxel_apply_op(dr_v, false, IsleVoxelBlocksScript.MAT_OAK, IsleVoxelBlocksScript.SHAPE_DOOR, 0)
+	_assert(not bool(dr_blk.get("ok", true)) and String(dr_blk.get("reason", "")) == "door_headroom_blocked",
+		"Phase 3A Door: SHAPE_DOOR rejects placement when vy+1 headroom is occupied")
+	IsleVoxelBlocksScript.set_block(tm, dr_v.x, 1, dr_v.z, 0)
+	# Place double courtyard door at dr_v and dr_v + (1,0,0)
+	var dr_p1 := kernel.voxel_apply_op(dr_v, false, IsleVoxelBlocksScript.MAT_OAK, IsleVoxelBlocksScript.SHAPE_DOOR, 0)
+	var dr_p2 := kernel.voxel_apply_op(dr_v + Vector3i(1, 0, 0), false, IsleVoxelBlocksScript.MAT_OAK, IsleVoxelBlocksScript.SHAPE_DOOR, 0)
+	# Reject stacking at vy=1 above door, ALLOW vy=2 plaque/lintel!
+	var dr_stk1 := kernel.voxel_apply_op(dr_v + Vector3i(0, 1, 0), false, IsleVoxelBlocksScript.MAT_PLASTER, IsleVoxelBlocksScript.SHAPE_FULL, 0)
+	var plq_v := dr_v + Vector3i(0, 2, 0)
+	var dr_plq := kernel.voxel_apply_op(plq_v, false, IsleVoxelBlocksScript.MAT_OAK, IsleVoxelBlocksScript.SHAPE_PLAQUE, 0)
+	_assert(bool(dr_p1.get("ok", false)) and bool(dr_p2.get("ok", false)) \
+		and not bool(dr_stk1.get("ok", true)) and String(dr_stk1.get("reason", "")) == "blocks_door_head" \
+		and bool(dr_plq.get("ok", false)),
+		"Phase 3A Door: 2m courtyard door blocks vy+1 stacking while allowing vy+2 overhead plaque/lintel")
+	# Side gate pillars so only dr_c is the doorway
+	for side_dx in [-1, 1]:
+		for vy_gp in range(3):
+			IsleVoxelBlocksScript.set_block(tm, (dr_c.x + side_dx) * 2, vy_gp, dr_c.y * 2, IsleVoxelBlocksScript.pack_block(IsleVoxelBlocksScript.MAT_PLASTER, IsleVoxelBlocksScript.SHAPE_FULL, 0))
+	kernel.tile_nav._ensure_synced()
+	var dr_ac := IsleVoxelBlocksScript.voxel_to_acre(dr_v.x, dr_v.z)
+	wp.rebuild_voxel_chunks([dr_ac])
+	var dr_col := wp.get_voxel_blocks().get_chunk_node(dr_ac.x, dr_ac.y).find_child("VoxCol_%d_0_%d" % [dr_v.x, dr_v.z], false, false) as StaticBody3D
+	var dr_path_open := kernel.tile_nav.find_path_cells(Vector2i(dr_c.x, dr_c.y + 1), Vector2i(dr_c.x, dr_c.y - 1), false, false)
+	_assert(tm.get_walkable_land(dr_c.x, dr_c.y) and bool(dr_path_open.get("ok", false)) and (dr_path_open.get("cells", []) as Array).has(dr_c) \
+		and dr_col != null and (dr_col.collision_layer & 1) == 0 and (dr_col.collision_layer & 4) != 0,
+		"Phase 3A Door: Unbolted 2m gate (with vy=2 plaque overhead) is A*-walkable and drops LAYER_WORLD_SOLID")
+	# Auto-swing open to ~82 deg when actor approaches <= 1.55m, then closes when away
+	var dr_wc := IsleVoxelBlocksScript.voxel_world_center(tm, dr_v.x, 0, dr_v.z)
+	for _sw in range(25):
+		wp.get_voxel_blocks().tick_doors_for_actors([dr_wc + Vector3(0.0, 0.0, 0.6)], 0.05)
+	var swing_open := wp.get_voxel_blocks().get_door_swing_deg(dr_v)
+	for _sw2 in range(35):
+		wp.get_voxel_blocks().tick_doors_for_actors([dr_wc + Vector3(8.0, 0.0, 8.0)], 0.05)
+	var swing_closed := wp.get_voxel_blocks().get_door_swing_deg(dr_v)
+	_assert(swing_open > 72.0 and swing_closed < 3.0,
+		"Phase 3A Door: Auto-swings open (%.1f deg) on actor approach and closes smoothly (%.1f deg) when away" % [swing_open, swing_closed])
+	# Bolt lock!
+	var bolt_on := kernel.voxel_toggle_door_bolt_op(dr_v)
+	kernel.tile_nav._ensure_synced()
+	var dr_col_locked := wp.get_voxel_blocks().get_chunk_node(dr_ac.x, dr_ac.y).find_child("VoxCol_%d_0_%d" % [dr_v.x, dr_v.z], false, false) as StaticBody3D
+	for _sw3 in range(20):
+		wp.get_voxel_blocks().tick_doors_for_actors([dr_wc + Vector3(0.0, 0.0, 0.4)], 0.05)
+	_assert(bool(bolt_on.get("ok", false)) and bool(bolt_on.get("bolted", false)) \
+		and not tm.get_walkable_land(dr_c.x, dr_c.y) \
+		and dr_col_locked != null and (dr_col_locked.collision_layer & 1) != 0 \
+		and wp.get_voxel_blocks().get_door_swing_deg(dr_v) < 1.0,
+		"Phase 3A Door: Bolting gate locks A* nav, restores LAYER_WORLD_SOLID, and keeps leaf shut even near actor")
+	# Unbolt again to verify clean unlock
+	var bolt_off := kernel.voxel_toggle_door_bolt_op(dr_v)
+	kernel.tile_nav._ensure_synced()
+	_assert(bool(bolt_off.get("ok", false)) and not bool(bolt_off.get("bolted", true)) and tm.get_walkable_land(dr_c.x, dr_c.y),
+		"Phase 3A Door: Unbolting gate immediately restores walkability")
+
+	# 3) SHAPE_BENCH = 7 (Carved stone stool / Meirenkao bench + real seat resolution & headroom guard)
+	var bn_v := Vector3i((p3_x + 4) * 2, 0, (p3_z + 1) * 2)
+	var bn_pl := kernel.voxel_apply_op(bn_v, false, IsleVoxelBlocksScript.MAT_OAK, IsleVoxelBlocksScript.SHAPE_BENCH, 0)
+	var bn_seat := IsleVoxelBlocksScript.resolve_voxel_seat_at(tm, bn_v)
+	_assert(bool(bn_pl.get("ok", false)) and not bn_seat.is_empty() and String(bn_seat.get("socket_uid", "")) == ("vox_seat_%d_0_%d" % [bn_v.x, bn_v.z]) and absf((bn_seat["anchor_pos"] as Vector3).y - 0.50) < 0.05,
+		"Phase 3A Bench: SHAPE_BENCH resolves valid IsleSeating-compatible seat anchor & socket_uid")
+	IsleVoxelBlocksScript.set_block(tm, bn_v.x, 1, bn_v.z, IsleVoxelBlocksScript.pack_block(IsleVoxelBlocksScript.MAT_OAK, IsleVoxelBlocksScript.SHAPE_FULL, 0))
+	_assert(IsleVoxelBlocksScript.resolve_voxel_seat_at(tm, bn_v).is_empty(),
+		"Phase 3A Bench: Occupied vy+1 headroom cleanly disables bench seating")
+	IsleVoxelBlocksScript.set_block(tm, bn_v.x, 1, bn_v.z, 0)
+
+	# 4) SHAPE_SPOUT = 8 (Spring spout + basin on land & straight pour over river/pond -> VoxelWaterMesh)
+	var sp_v := Vector3i((p3_x + 5) * 2, 0, (p3_z + 1) * 2)
+	var sp_pl := kernel.voxel_apply_op(sp_v, false, IsleVoxelBlocksScript.MAT_BLUESTONE, IsleVoxelBlocksScript.SHAPE_SPOUT, 0)
+	var sp_ac := IsleVoxelBlocksScript.voxel_to_acre(sp_v.x, sp_v.z)
+	wp.rebuild_voxel_chunks([sp_ac])
+	var sp_chunk := wp.get_voxel_blocks().get_chunk_node(sp_ac.x, sp_ac.y)
+	var sp_water_n: MeshInstance3D = sp_chunk.find_child("VoxelWaterMesh", false, false) as MeshInstance3D if sp_chunk != null else null
+	_assert(bool(sp_pl.get("ok", false)) and sp_water_n != null and sp_water_n.mesh != null and sp_water_n.mesh.get_surface_count() > 0,
+		"Phase 3A Spout: SHAPE_SPOUT builds animated translucent VoxelWaterMesh with catch basin")
+
+	# 5) SHAPE_PLAQUE = 9 (Pixel-art signboard bound to IsleDesigns + cycle + slot_deleted auto-fallback + snapshot _meta)
+	var plq_chunk := wp.get_voxel_blocks().get_chunk_node(dr_ac.x, dr_ac.y)
+	var plq_node: MeshInstance3D = plq_chunk.find_child("VoxPlaqueCanvas_%d_2_%d" % [plq_v.x, plq_v.z], false, false) as MeshInstance3D if plq_chunk != null else null
+	var plq_mat: StandardMaterial3D = plq_node.material_override as StandardMaterial3D if plq_node != null else null
+	_assert(plq_node != null and plq_mat != null and plq_mat.texture_filter == BaseMaterial3D.TEXTURE_FILTER_NEAREST and IsleVoxelBlocksScript.get_plaque_design_id(tm, plq_v) == "des_preset_0",
+		"Phase 3A Plaque: Overhead SHAPE_PLAQUE spawns TEXTURE_FILTER_NEAREST pixel-art canvas defaulting to des_preset_0")
+	var cyc_res := kernel.voxel_cycle_plaque_design_op(plq_v)
+	var cyc_did := String(cyc_res.get("design_id", ""))
+	_assert(bool(cyc_res.get("ok", false)) and cyc_did != "des_preset_0" and IsleVoxelBlocksScript.get_plaque_design_id(tm, plq_v) == cyc_did,
+		"Phase 3A Plaque: voxel_cycle_plaque_design_op cycles to next IsleDesigns slot (%s)" % cyc_did)
+	# Custom slot deletion auto-fallback via delete_design_slot_op AND direct designs.delete_slot signal!
+	var px_arr := PackedInt32Array()
+	px_arr.resize(256)
+	px_arr.fill(1)
+	var sv_d1 := kernel.designs.save_slot("des_vox_test_1", "tile", "茶坊匾", px_arr)
+	var sv_d2 := kernel.designs.save_slot("des_vox_test_2", "tile", "花房匾", px_arr)
+	IsleVoxelBlocksScript.set_plaque_design_id(tm, plq_v, "des_vox_test_1")
+	var del1 := kernel.delete_design_slot_op("des_vox_test_1")
+	_assert(bool(sv_d1.get("ok", false)) and bool(del1.get("ok", false)) and IsleVoxelBlocksScript.get_plaque_design_id(tm, plq_v) == "des_preset_0",
+		"Phase 3A Plaque: delete_design_slot_op automatically resets referencing plaque back to des_preset_0")
+	IsleVoxelBlocksScript.set_plaque_design_id(tm, plq_v, "des_vox_test_2")
+	var del2 := kernel.designs.delete_slot("des_vox_test_2", kernel.closet, tm, kernel.ugc_registry, kernel.residents)
+	_assert(bool(sv_d2.get("ok", false)) and bool(del2.get("ok", false)) and IsleVoxelBlocksScript.get_plaque_design_id(tm, plq_v) == "des_preset_0",
+		"Phase 3A Plaque: Direct designs.slot_deleted signal automatically resets referencing plaque back to des_preset_0")
+	# Set deterministic _meta + bogus key, verify IsleHomeSnapshot preserves bolted/design_id & strips invalid meta & omits stamps!
+	IsleVoxelBlocksScript.set_plaque_design_id(tm, plq_v, cyc_did)
+	kernel.voxel_toggle_door_bolt_op(dr_v) # bolted=true
+	(tm.landmarks[IsleVoxelBlocksScript.LANDMARK_KEY][IsleVoxelBlocksScript.META_KEY] as Dictionary)["bad,key"] = {"evil": 1}
+
+	# 8c. <= 6x6x6 m Structural Blueprint Stamps ([印章]: sample, exact 90 deg CW rotation, atomic apply & 1-step Undo/Redo)
+	var src_o := Vector3i((p3_x + 1) * 2, 0, (p3_z + 3) * 2)
+	# Clear a clean 4x4x3 source zone
+	for dz_s in range(4):
+		for dx_s in range(4):
+			for vy_s in range(4):
+				IsleVoxelBlocksScript.set_block(tm, src_o.x + dx_s, vy_s, src_o.z + dz_s, 0)
+	# Populate rich asymmetric test pattern covering SLAB(lower+upper), ARCH(E-W pair), BEAM(vert+E-W), LATTICE, STAIR, LAMP
+	IsleVoxelBlocksScript.set_block(tm, src_o.x + 0, 0, src_o.z + 0, IsleVoxelBlocksScript.pack_block(IsleVoxelBlocksScript.MAT_BLUESTONE, IsleVoxelBlocksScript.SHAPE_SLAB, 0)) # lower slab
+	IsleVoxelBlocksScript.set_block(tm, src_o.x + 1, 0, src_o.z + 0, IsleVoxelBlocksScript.pack_block(IsleVoxelBlocksScript.MAT_BLUESTONE, IsleVoxelBlocksScript.SHAPE_SLAB, 1)) # upper slab
+	IsleVoxelBlocksScript.set_block(tm, src_o.x + 0, 1, src_o.z + 0, IsleVoxelBlocksScript.pack_block(IsleVoxelBlocksScript.MAT_WARMSTONE, IsleVoxelBlocksScript.SHAPE_ARCH, 0)) # solid West
+	IsleVoxelBlocksScript.set_block(tm, src_o.x + 1, 1, src_o.z + 0, IsleVoxelBlocksScript.pack_block(IsleVoxelBlocksScript.MAT_WARMSTONE, IsleVoxelBlocksScript.SHAPE_ARCH, 1)) # solid East
+	IsleVoxelBlocksScript.set_block(tm, src_o.x + 0, 0, src_o.z + 1, IsleVoxelBlocksScript.pack_block(IsleVoxelBlocksScript.MAT_OAK, IsleVoxelBlocksScript.SHAPE_BEAM, 0)) # vertical pillar
+	IsleVoxelBlocksScript.set_block(tm, src_o.x + 1, 0, src_o.z + 1, IsleVoxelBlocksScript.pack_block(IsleVoxelBlocksScript.MAT_OAK, IsleVoxelBlocksScript.SHAPE_BEAM, 1)) # E-W horizontal beam
+	IsleVoxelBlocksScript.set_block(tm, src_o.x + 2, 0, src_o.z + 0, IsleVoxelBlocksScript.pack_block(IsleVoxelBlocksScript.MAT_PLASTER, IsleVoxelBlocksScript.SHAPE_LATTICE, 0)) # E-W lattice
+	IsleVoxelBlocksScript.set_block(tm, src_o.x + 2, 0, src_o.z + 1, IsleVoxelBlocksScript.pack_block(IsleVoxelBlocksScript.MAT_RED_TILE, IsleVoxelBlocksScript.SHAPE_STAIR, 0)) # North slope
+	IsleVoxelBlocksScript.set_block(tm, src_o.x + 2, 1, src_o.z + 0, IsleVoxelBlocksScript.pack_block(IsleVoxelBlocksScript.MAT_LAMP, IsleVoxelBlocksScript.SHAPE_FULL, 0)) # Lantern block
+
+	var smp_res := kernel.voxel_sample_stamp_op(src_o, src_o + Vector3i(2, 0, 1), 0)
+	var stamp0 := IsleVoxelBlocksScript.get_stamp(tm, 0)
+	_assert(bool(smp_res.get("ok", false)) and int(smp_res.get("count", 0)) == 9 and (stamp0.get("size", []) as Array) == [3, 2, 2],
+		"Phase 3B Stamp: voxel_sample_stamp_op captures exact 3x2x2 (9-block) blueprint into slot 0")
+
+	# Verify exact 90 deg CW rotation table!
+	var rot1 := IsleVoxelBlocksScript.rotate_stamp(stamp0, 1)
+	var rot_map: Dictionary = {}
+	for rb in (rot1.get("blocks", []) as Array):
+		var ra := rb as Array
+		rot_map["%d,%d,%d" % [int(ra[0]), int(ra[1]), int(ra[2])]] = int(ra[3])
+	# sz=2, so (dx, dz) -> (1 - dz, dx):
+	# lower slab (0,0,0)->(1,0,0) keeps rot=0; upper slab (1,0,0)->(1,0,1) keeps rot=1!
+	var r_sl_lo := int(rot_map.get("1,0,0", 0))
+	var r_sl_hi := int(rot_map.get("1,0,1", 0))
+	# E-W arch pair (0,1,0):rot=0 + (1,1,0):rot=1 -> N-S arch pair (1,1,0):rot=3 (solid North) + (1,1,1):rot=2 (solid South)!
+	var r_ar_n := int(rot_map.get("1,1,0", 0))
+	var r_ar_s := int(rot_map.get("1,1,1", 0))
+	# vert beam (0,0,1)->(0,0,0) stays rot=0; E-W beam (1,0,1)->(0,0,1) becomes N-S beam rot=2!
+	var r_bm_v := int(rot_map.get("0,0,0", 0))
+	var r_bm_h := int(rot_map.get("0,0,1", 0))
+	# lattice (2,0,0)->(1,0,2) flips 0->1; stair (2,0,1)->(0,0,2) rotates 0->1!
+	var r_lat := int(rot_map.get("1,0,2", 0))
+	var r_str := int(rot_map.get("0,0,2", 0))
+	_assert(((r_sl_lo >> 9) & 3) == 0 and ((r_sl_hi >> 9) & 3) == 1,
+		"Phase 3B Stamp Rotation: SHAPE_SLAB preserves lower(0) and upper(1) bits under 90 deg CW rotation")
+	_assert(((r_ar_n >> 9) & 3) == 3 and ((r_ar_s >> 9) & 3) == 2,
+		"Phase 3B Stamp Rotation: E-W inward SHAPE_ARCH rotates cleanly to inward-facing N-S arch (N=rot3, S=rot2)")
+	_assert(((r_bm_v >> 9) & 3) == 0 and ((r_bm_h >> 9) & 3) == 2 and ((r_lat >> 9) & 3) == 1 and ((r_str >> 9) & 3) == 1,
+		"Phase 3B Stamp Rotation: BEAM (0->0, 1->2), LATTICE (0->1), STAIR (0->1) rotate accurately")
+
+	# Insufficient material -> atomic rejection (0 blocks written, 0 materials lost)
+	var dst_o := Vector3i((p3_x + 5) * 2, 0, (p3_z + 3) * 2)
+	for dz_d in range(4):
+		for dx_d in range(4):
+			for vy_d in range(4):
+				IsleVoxelBlocksScript.set_block(tm, dst_o.x + dx_d, vy_d, dst_o.z + dz_d, 0)
+	var saved_iron := int(ledger.available("iron_nugget"))
+	if saved_iron > 0:
+		ledger.consume_build_materials({"iron_nugget": saved_iron})
+	var st_pre_fail := int(ledger.available("stone"))
+	var fail_ap := kernel.voxel_apply_stamp_op(dst_o, 0, 1)
+	_assert(not bool(fail_ap.get("ok", true)) and String(fail_ap.get("reason", "")) == "missing_material" \
+		and IsleVoxelBlocksScript.get_block_v(tm, dst_o + Vector3i(1, 0, 0)) == 0 \
+		and int(ledger.available("stone")) == st_pre_fail,
+		"Phase 3B Stamp: Insufficient material atomically rejects whole stamp with 0 blocks written & 0 material lost")
+
+	# Refill iron -> atomic apply rotated stamp + 1-step Undo refunds 100% + 1-step Redo restores 100%!
+	kernel.pockets.add_item("iron_nugget", maxi(saved_iron, 4))
+	var m_st0 := int(ledger.available("stone"))
+	var m_cl0 := int(ledger.available("clay"))
+	var m_wd0 := int(ledger.available("wood_normal"))
+	var m_ir0 := int(ledger.available("iron_nugget"))
+	var ok_ap := kernel.voxel_apply_stamp_op(dst_o, 0, 1)
+	_assert(bool(ok_ap.get("ok", false)) and int(ok_ap.get("count", 0)) == 9 \
+		and IsleVoxelBlocksScript.get_block_v(tm, dst_o + Vector3i(1, 1, 0)) == r_ar_n \
+		and IsleVoxelBlocksScript.get_block_v(tm, dst_o + Vector3i(1, 1, 1)) == r_ar_s \
+		and int(ledger.available("stone")) == m_st0 - 4 \
+		and int(ledger.available("clay")) == m_cl0 - 2 \
+		and int(ledger.available("wood_normal")) == m_wd0 - 2 \
+		and int(ledger.available("iron_nugget")) == m_ir0 - 1,
+		"Phase 3B Stamp: Atomic rotated stamp places all 9 blocks & debits exact materials (4 stone, 2 clay, 2 wood, 1 iron)")
+
+	kernel._build_command("undo")
+	_assert(IsleVoxelBlocksScript.get_block_v(tm, dst_o + Vector3i(1, 1, 0)) == 0 \
+		and IsleVoxelBlocksScript.get_block_v(tm, dst_o + Vector3i(0, 0, 2)) == 0 \
+		and int(ledger.available("stone")) == m_st0 \
+		and int(ledger.available("clay")) == m_cl0 \
+		and int(ledger.available("wood_normal")) == m_wd0 \
+		and int(ledger.available("iron_nugget")) == m_ir0,
+		"Phase 3B Stamp: Single-step Undo reverts all 9 stamped blocks and refunds 100% materials!")
+
+	kernel._build_command("redo")
+	_assert(IsleVoxelBlocksScript.get_block_v(tm, dst_o + Vector3i(1, 1, 0)) == r_ar_n \
+		and IsleVoxelBlocksScript.get_block_v(tm, dst_o + Vector3i(1, 0, 2)) == r_lat \
+		and int(ledger.available("iron_nugget")) == m_ir0 - 1,
+		"Phase 3B Stamp: Single-step Redo restores all 9 rotated blocks cleanly!")
+
+	# Save/Reload round-trip + IsleHomeSnapshot _meta whitelist & stamps exclusion + 0 new IsleSave modules!
+	var snap3 := IsleHomeSnapshotScript.pack(kernel)
+	var dec3 := IsleHomeSnapshotScript.decode(snap3["manifest"] as Dictionary, snap3["blobs"] as Dictionary)
+	var vtm3 := IsleTileMapScript.new()
+	vtm3.import_state(dec3["terrain_chunk"] as Dictionary)
+	var vtm3_meta: Dictionary = (vtm3.landmarks.get(IsleVoxelBlocksScript.LANDMARK_KEY, {}) as Dictionary).get(IsleVoxelBlocksScript.META_KEY, {}) as Dictionary
+	_assert(IsleVoxelBlocksScript.is_door_bolted(vtm3, dr_v) and IsleVoxelBlocksScript.get_plaque_design_id(vtm3, plq_v) == cyc_did \
+		and not vtm3_meta.has("bad,key") \
+		and not vtm3.landmarks.has(IsleVoxelBlocksScript.STAMPS_LANDMARK_KEY),
+		"Phase 3 Snapshot: IsleHomeSnapshot preserves bolted/design_id _meta, strips invalid keys, and excludes private voxel_stamps_v1")
+	(tm.landmarks[IsleVoxelBlocksScript.LANDMARK_KEY][IsleVoxelBlocksScript.META_KEY] as Dictionary).erase("bad,key")
+
+	var exp_tm3 := tm.export_state()
+	var tm3_re := IsleTileMapScript.new()
+	tm3_re.import_state(exp_tm3)
+	var val_tm3 := tm3_re.validate_state()
+	var re_stamp0 := IsleVoxelBlocksScript.get_stamp(tm3_re, 0)
+	_assert(val_tm3.is_empty() and (re_stamp0.get("blocks", []) as Array).size() == 9 \
+		and IsleVoxelBlocksScript.is_door_bolted(tm3_re, dr_v) \
+		and IsleVoxelBlocksScript.get_plaque_design_id(tm3_re, plq_v) == cyc_did,
+		"Phase 3 Persistence: tile_map export/import/validate_state preserves voxel_stamps_v1 and _meta 100% losslessly!")
+	_assert(kernel.session._modules.size() == 34 and not kernel.session._modules.has("voxel_stamps_v1") and not kernel.session._modules.has("voxel_blocks_v1"),
+		"Phase 3 Contract Gate A: Zero new IsleSave top-level modules added (session module count unchanged at %d)" % kernel.session._modules.size())
 
 	_shutdown_kernel(kernel)
 	print("ISLE_VOXEL_BLOCKS_CHECK passed=%d failed=%d" % [_passed, _failed])

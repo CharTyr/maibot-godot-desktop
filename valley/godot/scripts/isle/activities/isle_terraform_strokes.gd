@@ -130,7 +130,7 @@ func apply_voxel(k: Variant, vpos: Vector3i, mat_id: int, shape_id: int, rot_q: 
 				net[item_id] = -int(base_c[item_id])
 			next_packed = 0
 		else:
-			var chk_p := VoxelBlocks.can_place_block(tm, vpos, all_actors, homes_ref)
+			var chk_p := VoxelBlocks.can_place_block(tm, vpos, all_actors, homes_ref, shape_id)
 			if not bool(chk_p.get("ok", false)):
 				return chk_p
 			next_packed = VoxelBlocks.pack_block(mat_id, shape_id, rot_q)
@@ -166,6 +166,74 @@ func apply_voxel(k: Variant, vpos: Vector3i, mat_id: int, shape_id: int, rot_q: 
 		redo.clear()
 		if not voxel_drawing:
 			finish()
+	return res
+
+
+func apply_voxel_stamp(k: Variant, origin_vpos: Vector3i, stamp: Dictionary, rot_steps: int) -> Dictionary:
+	## Atomic multi-block blueprint stamp placement: checks all target slots, debits total base
+	## materials in one transaction, writes all blocks, and pushes ONE single undoable record!
+	finish()
+	var tm: Map = k.tile_map
+	var pc: Vector2i = k.get_player_cell()
+	var actors: Array[Vector2i] = k._collect_active_npc_cells()
+	var all_actors: Array[Vector2i] = actors.duplicate()
+	if not all_actors.has(pc):
+		all_actors.append(pc)
+	var homes_ref: Variant = k.get("homes")
+	var res: Dictionary = k.session.commit_op("player", "voxel_build", func() -> Dictionary:
+		var plan := VoxelBlocks.plan_stamp_placement(tm, stamp, origin_vpos, rot_steps, all_actors, homes_ref)
+		if not bool(plan.get("ok", false)):
+			return {"ok": false, "reason": String(plan.get("reason", "stamp_blocked"))}
+		var to_place: Array = plan["blocks_to_place"] as Array
+		var total_cost: Dictionary = plan["cost"] as Dictionary
+		var payment := Ledger.new(k.pockets, k.home).consume_build_materials(total_cost)
+		if not payment.ok:
+			return payment
+		var entries: Array[Dictionary] = []
+		var dirty_acres: Array[Vector2i] = []
+		var touched_cells: Array[Vector2i] = []
+		var bridge_any := false
+		for item_v in to_place:
+			var item := item_v as Dictionary
+			var vp := item["vpos"] as Vector3i
+			var pk := int(item["packed"])
+			var prev_pk := VoxelBlocks.get_block_v(tm, vp)
+			var wr := VoxelBlocks.set_block(tm, vp.x, vp.y, vp.z, pk)
+			if not bool(wr.get("ok", false)):
+				continue
+			if bool(wr.get("bridge_changed", false)):
+				bridge_any = true
+			var bc := wr["cell"] as Vector2i
+			if not touched_cells.has(bc):
+				touched_cells.append(bc)
+			for dac in (wr["dirty_acres"] as Array):
+				var dac_v := dac as Vector2i
+				if not dirty_acres.has(dac_v):
+					dirty_acres.append(dac_v)
+			entries.append({"vx": vp.x, "vy": vp.y, "vz": vp.z, "before_packed": prev_pk, "after_packed": pk})
+		if entries.is_empty():
+			return {"ok": false, "reason": "unchanged"}
+		return {
+			"ok": true,
+			"op": "voxel_stamp",
+			"count": entries.size(),
+			"cells": touched_cells,
+			"voxel_acres": dirty_acres,
+			"bridge_changed": bridge_any,
+			"sea_changed": bridge_any,
+			"record": {
+				"kind": "voxel_stamp",
+				"blocks": entries,
+				"net_materials_spent": total_cost,
+				"receipt": payment.receipt,
+				"op": "voxel_stamp",
+			},
+		}
+	, "", {}, true, PackedStringArray(MODULES))
+	if bool(res.get("ok", false)):
+		_pending.append(res.record)
+		redo.clear()
+		finish()
 	return res
 
 
@@ -243,6 +311,57 @@ func replay(k: Variant, forward: bool) -> Dictionary:
 			all_actors.append(pc_rep)
 		var homes_ref: Variant = k.get("homes")
 		for rec: Dictionary in batch:
+			if String(rec.get("kind", "")) == "voxel_stamp":
+				var blk_list: Array = rec.get("blocks", []) as Array
+				if blk_list.is_empty():
+					continue
+				# Validate entire stamp batch before mutating any block or ledger!
+				var stamp_ok := true
+				for be_v in blk_list:
+					var be := be_v as Dictionary
+					var vp_s := Vector3i(int(be["vx"]), int(be["vy"]), int(be["vz"]))
+					var dest_s := int(be["after_packed"] if forward else be["before_packed"])
+					var prev_s := int(be["before_packed"] if forward else be["after_packed"])
+					if VoxelBlocks.get_block_v(tm, vp_s) != prev_s:
+						skipped = {"ok": false, "reason": "cell_changed"}
+						stamp_ok = false
+						break
+					if dest_s > 0:
+						var sh_s := (dest_s >> 5) & 0x0F
+						var sg := VoxelBlocks.can_place_block(tm, vp_s, all_actors, homes_ref, sh_s)
+						if not bool(sg.get("ok", false)):
+							skipped = sg
+							stamp_ok = false
+							break
+					else:
+						var sr := VoxelBlocks.can_remove_block(tm, vp_s)
+						if not bool(sr.get("ok", false)):
+							skipped = sr
+							stamp_ok = false
+							break
+				if not stamp_ok:
+					continue
+				var snet := {}
+				for id in rec.net_materials_spent:
+					snet[id] = int(rec.net_materials_spent[id]) * (1 if forward else -1)
+				var spay := ledger.consume_build_materials(snet, rec.receipt)
+				if not spay.ok:
+					skipped = spay
+					continue
+				rec.receipt = spay.receipt
+				for be_v in blk_list:
+					var be := be_v as Dictionary
+					var vp_s := Vector3i(int(be["vx"]), int(be["vy"]), int(be["vz"]))
+					var dest_s := int(be["after_packed"] if forward else be["before_packed"])
+					var wr_s := VoxelBlocks.set_block(tm, vp_s.x, vp_s.y, vp_s.z, dest_s)
+					if bool(wr_s.get("bridge_changed", false)):
+						sea = true
+					cells.append(VoxelBlocks.voxel_to_big_cell(vp_s.x, vp_s.z))
+					for vac_s in VoxelBlocks.dirty_acres_for_voxel(vp_s.x, vp_s.z):
+						if not voxel_acres.has(vac_s):
+							voxel_acres.append(vac_s)
+				moved.append(rec)
+				continue
 			if String(rec.get("kind", "")) == "voxel":
 				var vpos := Vector3i(int(rec["vx"]), int(rec["vy"]), int(rec["vz"]))
 				var dest_p := int(rec["after_packed"] if forward else rec["before_packed"])
@@ -251,7 +370,7 @@ func replay(k: Variant, forward: bool) -> Dictionary:
 					skipped = {"ok": false, "reason": "cell_changed"}
 					continue
 				if dest_p > 0:
-					var vg := VoxelBlocks.can_place_block(tm, vpos, all_actors, homes_ref)
+					var vg := VoxelBlocks.can_place_block(tm, vpos, all_actors, homes_ref, (dest_p >> 5) & 0x0F)
 					if not bool(vg.get("ok", false)):
 						skipped = vg
 						continue

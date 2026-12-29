@@ -51,6 +51,11 @@ var voxel_mat_id: int = IsleVoxelBlocksScript.MAT_BLUESTONE
 var voxel_shape_id: int = IsleVoxelBlocksScript.SHAPE_FULL
 var voxel_rot_q: int = 0
 var voxel_remove_mode: bool = false
+var voxel_subtab: String = "basic" # "basic" | "func" | "stamp"
+var voxel_stamp_slot: int = 0 # 0..2
+var voxel_stamp_sampling: bool = false
+var voxel_stamp_anchor_a: Vector3i = Vector3i(-1, -1, -1)
+var voxel_stamp_rot: int = 0 # 0..3
 var designer_unlocked_cached: bool = true
 var edits_count: int = 0
 var _import_errors: Array[String] = []
@@ -66,6 +71,11 @@ func reset_fresh() -> void:
 	voxel_shape_id = IsleVoxelBlocksScript.SHAPE_FULL
 	voxel_rot_q = 0
 	voxel_remove_mode = false
+	voxel_subtab = "basic"
+	voxel_stamp_slot = 0
+	voxel_stamp_sampling = false
+	voxel_stamp_anchor_a = Vector3i(-1, -1, -1)
+	voxel_stamp_rot = 0
 	designer_unlocked_cached = true
 	edits_count = 0
 	_import_errors.clear()
@@ -107,10 +117,41 @@ func set_voxel_material(mat_id: int) -> Dictionary:
 
 func set_voxel_shape(shape_id: int) -> Dictionary:
 	voxel_shape_id = clampi(shape_id, 0, IsleVoxelBlocksScript.SHAPE_COUNT - 1)
+	if voxel_shape_id >= IsleVoxelBlocksScript.SHAPE_DOOR:
+		voxel_subtab = "func"
+	elif voxel_subtab == "stamp":
+		voxel_subtab = "basic"
 	return {"ok": true, "shape_id": voxel_shape_id}
 
 
+func set_voxel_subtab(tab_id: String) -> Dictionary:
+	if tab_id not in ["basic", "func", "stamp"]:
+		return {"ok": false, "reason": "invalid_subtab"}
+	voxel_subtab = tab_id
+	if tab_id == "basic" and voxel_shape_id >= IsleVoxelBlocksScript.SHAPE_DOOR:
+		voxel_shape_id = IsleVoxelBlocksScript.SHAPE_FULL
+	elif tab_id == "func" and voxel_shape_id < IsleVoxelBlocksScript.SHAPE_DOOR:
+		voxel_shape_id = IsleVoxelBlocksScript.SHAPE_DOOR
+	if tab_id != "stamp":
+		voxel_stamp_sampling = false
+		voxel_stamp_anchor_a = Vector3i(-1, -1, -1)
+	return {"ok": true, "subtab": voxel_subtab}
+
+
+func set_voxel_stamp_slot(slot_idx: int) -> void:
+	voxel_stamp_slot = clampi(slot_idx, 0, IsleVoxelBlocksScript.MAX_STAMP_SLOTS - 1)
+
+
+func set_voxel_stamp_sampling(active: bool) -> void:
+	voxel_stamp_sampling = active
+	if not active:
+		voxel_stamp_anchor_a = Vector3i(-1, -1, -1)
+
+
 func rotate_voxel(delta: int = 1) -> int:
+	if voxel_subtab == "stamp":
+		voxel_stamp_rot = (voxel_stamp_rot + delta) & 3
+		return voxel_stamp_rot
 	voxel_rot_q = (voxel_rot_q + delta) & 3
 	return voxel_rot_q
 

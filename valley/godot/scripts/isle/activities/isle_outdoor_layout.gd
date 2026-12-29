@@ -41,7 +41,7 @@ static func clear_surface(md: Dictionary) -> void:
 static func position(tm, host: Dictionary, md: Dictionary) -> Vector3:
 	var o: Array = md.local_offset
 	var hp_id := String(md.get("host_pid", ""))
-	if host.is_empty() and tm != null and tm.is_voxel_surface_host(hp_id):
+	if tm != null and tm.is_voxel_surface_host(hp_id):
 		var vc: Vector2i = tm.parse_voxel_surface_host(hp_id)
 		if vc.x >= 0:
 			var xz: Vector2 = tm.cell_center_xz(vc.x, vc.y)

@@ -203,6 +203,7 @@ const ICON_DUOTONE := {
 	"cup": [Color("#6E4B3A"), Color("#E6B84C")],
 	"fence_yard": [Color("#7A5A3E"), Color("#8FD6A0")],
 	"cube_plus": [Color("#4A6478"), Color("#6BC484")],
+	"overhead_view": [Color("#4A443A"), Color("#6BC484")],
 	"pin": [Color("#4A443A"), Color("#F08A5D")],
 	"hand": [Color("#7A5844"), Color("#F08A5D")],
 	"chevron_left": [Color("#4A443A"), Color("#6E6559")],
@@ -259,6 +260,20 @@ const ICON_DUOTONE := {
 
 ## Additional 12x12 duotone pixel UI icons ('#' primary, '+' accent, '.' transparent)
 const EXTRA_PIXEL_ICONS_12 := {
+	"overhead_view": [
+		".....##.....",
+		".....++.....",
+		"...#.++.#...",
+		"....####....",
+		".....##.....",
+		".##########.",
+		".#+++##+++#.",
+		".#+++##+++#.",
+		".##########.",
+		".#+++##+++#.",
+		".##########.",
+		"............",
+	],
 	"cycle": [
 		"............",
 		"........#...",

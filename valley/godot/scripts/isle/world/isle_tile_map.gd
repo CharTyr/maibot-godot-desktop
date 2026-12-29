@@ -1596,6 +1596,55 @@ func _derive_voxel_surface_for_cell(cx: int, cz: int) -> Dictionary:
 	return {}
 
 
+func is_voxel_low_nav_blocker_at(cx: int, cz: int) -> bool:
+	## Nav walkability blocker check for vy ∈ {0, 1, 2}:
+	## Unbolted `SHAPE_DOOR` (shape=6) does NOT block walking, and vy==2 lintels directly above an
+	## unbolted `vy==0` courtyard door keep the 2m gateway 100% pass-through!
+	if not in_bounds(cx, cz):
+		return false
+	var store_v: Variant = landmarks.get("voxel_blocks_v1", null)
+	if not (store_v is Dictionary):
+		return false
+	var store := store_v as Dictionary
+	if store.is_empty():
+		return false
+	var ac := cell_to_acre(cx, cz)
+	var ch_v: Variant = store.get("%d,%d" % [ac.x, ac.y], null)
+	if not (ch_v is Dictionary):
+		return false
+	var ch := ch_v as Dictionary
+	if ch.is_empty():
+		return false
+	var meta_v: Variant = store.get("_meta", null)
+	var meta_d: Dictionary = meta_v as Dictionary if (meta_v is Dictionary) else {}
+	var base_lvx := (cx % ACRE_SIZE) * 2
+	var base_lvz := (cz % ACRE_SIZE) * 2
+	var has_open_door_in_cell := false
+	for sz in range(2):
+		for sx in range(2):
+			var pk0 := int(ch.get("%d,0,%d" % [base_lvx + sx, base_lvz + sz], 0))
+			if pk0 > 0 and ((pk0 >> 5) & 0x0F) == 6:
+				var mrec0: Variant = meta_d.get("%d,0,%d" % [cx * 2 + sx, cz * 2 + sz], null)
+				if not (mrec0 is Dictionary and bool((mrec0 as Dictionary).get("bolted", false))):
+					has_open_door_in_cell = true
+	for vy in range(3):
+		for sz in range(2):
+			for sx in range(2):
+				var pk := int(ch.get("%d,%d,%d" % [base_lvx + sx, vy, base_lvz + sz], 0))
+				if pk <= 0:
+					continue
+				var sh := (pk >> 5) & 0x0F
+				if sh == 6:
+					var mrec: Variant = meta_d.get("%d,%d,%d" % [cx * 2 + sx, vy, cz * 2 + sz], null)
+					if mrec is Dictionary and bool((mrec as Dictionary).get("bolted", false)):
+						return true
+					continue
+				if vy == 2 and has_open_door_in_cell:
+					continue
+				return true
+	return false
+
+
 func sync_voxel_cell(cx: int, cz: int) -> Dictionary:
 	## Incrementally updates walkable voxel surface, bridge flag & nav blocker for big cell (cx, cz).
 	if not in_bounds(cx, cz):
@@ -1617,7 +1666,7 @@ func sync_voxel_cell(cx: int, cz: int) -> Dictionary:
 	else:
 		_voxel_surface_by_idx.erase(ci)
 		_voxel_bridge_cells.erase(ci)
-		if has_low_voxel_block_in_cell(cx, cz):
+		if is_voxel_low_nav_blocker_at(cx, cz):
 			_runtime_blocked_cells[vkey] = Vector2i(cx, cz)
 			next_rt = true
 		else:
@@ -1658,6 +1707,8 @@ func sync_voxel_runtime_blocks_from_landmarks() -> void:
 	if store_v is Dictionary:
 		var store := store_v as Dictionary
 		for ck_v in store.keys():
+			if String(ck_v) == "_meta":
+				continue
 			var parts := String(ck_v).split(",")
 			if parts.size() != 2:
 				continue
@@ -1688,7 +1739,7 @@ func sync_voxel_runtime_blocks_from_landmarks() -> void:
 			_voxel_surface_by_idx[ci] = surf
 			if bool(surf.get("is_water", false)) and String(surf.get("kind", "")) == "deck":
 				_voxel_bridge_cells[ci] = true
-		else:
+		elif is_voxel_low_nav_blocker_at(c.x, c.y):
 			_runtime_blocked_cells["vox_%d_%d" % [c.x, c.y]] = c
 	_rebuild_runtime_blocked_index()
 	_mark_all_nav_dirty()
@@ -1842,10 +1893,38 @@ func validate_state() -> Array[String]:
 			var vb_total := 0
 			for ck_v in (vb_v as Dictionary).keys():
 				var ch_v: Variant = (vb_v as Dictionary)[ck_v]
+				if String(ck_v) == "_meta":
+					if not (ch_v is Dictionary):
+						errs.append("invalid_voxel_meta_type")
+						break
+					continue
 				if not (ch_v is Dictionary):
 					errs.append("invalid_voxel_chunk_type")
 					break
 				vb_total += (ch_v as Dictionary).size()
 			if vb_total > 24576:
 				errs.append("voxel_blocks_over_limit")
+	if landmarks.has("voxel_stamps_v1"):
+		var vs_v: Variant = landmarks.get("voxel_stamps_v1", null)
+		if not (vs_v is Dictionary):
+			errs.append("invalid_voxel_stamps_type")
+		else:
+			var vs_d := vs_v as Dictionary
+			if vs_d.size() > 3:
+				errs.append("voxel_stamps_over_limit")
+			for sk_v in vs_d.keys():
+				var sv: Variant = vs_d[sk_v]
+				if not (sv is Dictionary):
+					errs.append("invalid_voxel_stamp_entry")
+					break
+				var sd := sv as Dictionary
+				var sz_v: Variant = sd.get("size", null)
+				var bl_v: Variant = sd.get("blocks", null)
+				if not (sz_v is Array) or (sz_v as Array).size() != 3 or not (bl_v is Array):
+					errs.append("invalid_voxel_stamp_schema")
+					break
+				var sza := sz_v as Array
+				if int(sza[0]) < 1 or int(sza[0]) > 6 or int(sza[1]) < 1 or int(sza[1]) > 6 or int(sza[2]) < 1 or int(sza[2]) > 6 or (bl_v as Array).size() > 216:
+					errs.append("voxel_stamp_bounds_invalid")
+					break
 	return errs

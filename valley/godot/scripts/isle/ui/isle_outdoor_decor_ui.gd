@@ -1588,6 +1588,10 @@ func _unhandled_input(event: InputEvent) -> void:
 				if player_controller != null and player_controller.get("camera_rig") != null:
 					player_controller.get("camera_rig").call("step_peek_yaw", 1, true)
 					get_viewport().set_input_as_handled()
+			KEY_V:
+				if not ke.is_command_or_control_pressed() and player_controller != null and player_controller.get("camera_rig") != null:
+					player_controller.get("camera_rig").call("toggle_overhead_view", false)
+					get_viewport().set_input_as_handled()
 			KEY_X, KEY_BACKSPACE:
 				if _mode != "none":
 					_try_stow_or_cancel()

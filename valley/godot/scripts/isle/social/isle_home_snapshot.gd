@@ -107,6 +107,8 @@ static func _sanitize_voxel_blocks(raw: Variant) -> Dictionary:
 	var total := 0
 	for ck_v in src.keys():
 		var ck := String(ck_v)
+		if ck == VoxelBlocks.META_KEY:
+			continue
 		var cp := ck.split(",")
 		if cp.size() != 2 or not cp[0].is_valid_int() or not cp[1].is_valid_int():
 			continue
@@ -145,6 +147,34 @@ static func _sanitize_voxel_blocks(raw: Variant) -> Dictionary:
 			clean["%d,%d" % [ax, az]] = ch_clean
 		if total >= VoxelBlocks.MAX_ISLAND_VOXEL_BLOCKS:
 			break
+	var raw_meta: Variant = src.get(VoxelBlocks.META_KEY, null)
+	if raw_meta is Dictionary:
+		var clean_meta: Dictionary = {}
+		for mk_v in (raw_meta as Dictionary).keys():
+			var mk := String(mk_v)
+			var mp := mk.split(",")
+			if mp.size() != 3 or not mp[0].is_valid_int() or not mp[1].is_valid_int() or not mp[2].is_valid_int():
+				continue
+			var mvx := int(mp[0])
+			var mvy := int(mp[1])
+			var mvz := int(mp[2])
+			if not VoxelBlocks.in_bounds(mvx, mvy, mvz):
+				continue
+			var rec_v: Variant = (raw_meta as Dictionary)[mk_v]
+			if not (rec_v is Dictionary):
+				continue
+			var rec := rec_v as Dictionary
+			var cm: Dictionary = {}
+			if rec.has("bolted") and rec["bolted"] is bool:
+				cm["bolted"] = bool(rec["bolted"])
+			if rec.has("design_id") and rec["design_id"] is String:
+				var did := String(rec["design_id"]).strip_edges()
+				if not did.is_empty() and did.length() <= 64:
+					cm["design_id"] = did
+			if not cm.is_empty():
+				clean_meta["%d,%d,%d" % [mvx, mvy, mvz]] = cm
+		if not clean_meta.is_empty():
+			clean[VoxelBlocks.META_KEY] = clean_meta
 	return clean
 
 

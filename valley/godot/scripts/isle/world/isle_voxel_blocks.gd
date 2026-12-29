@@ -10,6 +10,8 @@ class_name IsleVoxelBlocks
 const IsleTileMapScript = preload("res://scripts/isle/world/isle_tile_map.gd")
 const IsleBuildingSitesScript = preload("res://scripts/isle/facilities/isle_building_sites.gd")
 const IsleHouseBlueprintScript = preload("res://scripts/isle/facilities/isle_house_blueprint.gd")
+const IsleDesignsScript = preload("res://scripts/isle/activities/isle_designs.gd")
+const IsleTownHallScript = preload("res://scripts/isle/facilities/isle_town_hall.gd")
 const ValleyPhysicsContractScript = preload("res://scripts/valley_physics_contract.gd")
 
 const GRID_W: int = IsleTileMapScript.WIDTH * 2   # 224
@@ -19,6 +21,11 @@ const CHUNK_VOXELS: int = IsleTileMapScript.ACRE_SIZE * 2 # 32x32x12 per Acre
 const VOXEL_SIZE_M: float = 1.0
 const MAX_ISLAND_VOXEL_BLOCKS: int = 24576
 const LANDMARK_KEY: String = "voxel_blocks_v1"
+const META_KEY: String = "_meta"
+const STAMPS_LANDMARK_KEY: String = "voxel_stamps_v1"
+const MAX_STAMP_SLOTS: int = 3
+const MAX_STAMP_DIM: int = 6
+const MAX_STAMP_BLOCKS: int = 216
 const BORDER_MARGIN_CELLS: int = 4
 
 const SHAPE_FULL: int = 0
@@ -27,7 +34,11 @@ const SHAPE_STAIR: int = 2
 const SHAPE_BEAM: int = 3
 const SHAPE_LATTICE: int = 4
 const SHAPE_ARCH: int = 5
-const SHAPE_COUNT: int = 6
+const SHAPE_DOOR: int = 6
+const SHAPE_BENCH: int = 7
+const SHAPE_SPOUT: int = 8
+const SHAPE_PLAQUE: int = 9
+const SHAPE_COUNT: int = 10
 
 const MAT_BLUESTONE: int = 1
 const MAT_WARMSTONE: int = 2
@@ -37,27 +48,33 @@ const MAT_RED_TILE: int = 5
 const MAT_SLATE_TILE: int = 6
 const MAT_OAK: int = 7
 const MAT_LAMP: int = 8
-const MAT_COUNT: int = 8
+const MAT_GLASS: int = 9
+const MAT_COUNT: int = 9
 
-## 8 base materials mapped strictly to existing ValleyCatalog toon_palette.gdshader ramps (zero #000000!).
+## 9 base materials mapped strictly to existing ValleyCatalog toon_palette.gdshader ramps (zero #000000!).
 const MATERIALS: Array[Dictionary] = [
-	{"id": 1, "name": "青石", "short": "青石", "ramp": "stone_field", "trim": "stone_slate", "item_id": "stone", "qty": 1, "c1": "#8E9398", "c2": "#6F7880", "roof_tile": false, "plinth": false, "emissive": false},
-	{"id": 2, "name": "暖石", "short": "暖石", "ramp": "stone_warm", "trim": "stone_field", "item_id": "stone", "qty": 1, "c1": "#CBBCA4", "c2": "#A89880", "roof_tile": false, "plinth": false, "emissive": false},
-	{"id": 3, "name": "白灰墙", "short": "白墙", "ramp": "wall_cream", "trim": "stone_field", "item_id": "clay", "qty": 1, "c1": "#EFE4CE", "c2": "#D8C9AF", "roof_tile": false, "plinth": true, "emissive": false},
-	{"id": 4, "name": "红窑砖", "short": "红砖", "ramp": "terracotta_pot", "trim": "stone_warm", "item_id": "clay", "qty": 1, "c1": "#B8644C", "c2": "#984E3A", "roof_tile": false, "plinth": false, "emissive": false},
-	{"id": 5, "name": "红陶瓦", "short": "红瓦", "ramp": "roof_terracotta", "trim": "wood_dark", "item_id": "clay", "qty": 1, "c1": "#C66444", "c2": "#9F4C32", "roof_tile": true, "plinth": false, "emissive": false},
-	{"id": 6, "name": "青石瓦", "short": "青瓦", "ramp": "roof_slate_blue", "trim": "stone_slate", "item_id": "stone", "qty": 1, "c1": "#586E82", "c2": "#425568", "roof_tile": true, "plinth": false, "emissive": false},
-	{"id": 7, "name": "暖橡木", "short": "橡木", "ramp": "wood_oak", "trim": "wood_dark", "item_id": "wood_normal", "qty": 1, "c1": "#BA8852", "c2": "#8E6236", "roof_tile": false, "plinth": false, "emissive": false},
-	{"id": 8, "name": "暖光灯", "short": "暖灯", "ramp": "window_night", "trim": "wood_dark", "item_id": "iron_nugget", "qty": 1, "c1": "#FFCF72", "c2": "#6A4B34", "roof_tile": false, "plinth": false, "emissive": true},
+	{"id": 1, "name": "青石", "short": "青石", "ramp": "stone_field", "trim": "stone_slate", "item_id": "stone", "qty": 1, "c1": "#8E9398", "c2": "#6F7880", "roof_tile": false, "plinth": false, "emissive": false, "glass": false},
+	{"id": 2, "name": "暖石", "short": "暖石", "ramp": "stone_warm", "trim": "stone_field", "item_id": "stone", "qty": 1, "c1": "#CBBCA4", "c2": "#A89880", "roof_tile": false, "plinth": false, "emissive": false, "glass": false},
+	{"id": 3, "name": "白灰墙", "short": "白墙", "ramp": "wall_cream", "trim": "stone_field", "item_id": "clay", "qty": 1, "c1": "#EFE4CE", "c2": "#D8C9AF", "roof_tile": false, "plinth": true, "emissive": false, "glass": false},
+	{"id": 4, "name": "红窑砖", "short": "红砖", "ramp": "terracotta_pot", "trim": "stone_warm", "item_id": "clay", "qty": 1, "c1": "#B8644C", "c2": "#984E3A", "roof_tile": false, "plinth": false, "emissive": false, "glass": false},
+	{"id": 5, "name": "红陶瓦", "short": "红瓦", "ramp": "roof_terracotta", "trim": "wood_dark", "item_id": "clay", "qty": 1, "c1": "#C66444", "c2": "#9F4C32", "roof_tile": true, "plinth": false, "emissive": false, "glass": false},
+	{"id": 6, "name": "青石瓦", "short": "青瓦", "ramp": "roof_slate_blue", "trim": "stone_slate", "item_id": "stone", "qty": 1, "c1": "#586E82", "c2": "#425568", "roof_tile": true, "plinth": false, "emissive": false, "glass": false},
+	{"id": 7, "name": "暖橡木", "short": "橡木", "ramp": "wood_oak", "trim": "wood_dark", "item_id": "wood_normal", "qty": 1, "c1": "#BA8852", "c2": "#8E6236", "roof_tile": false, "plinth": false, "emissive": false, "glass": false},
+	{"id": 8, "name": "暖光灯", "short": "暖灯", "ramp": "window_night", "trim": "wood_dark", "item_id": "iron_nugget", "qty": 1, "c1": "#FFCF72", "c2": "#6A4B34", "roof_tile": false, "plinth": false, "emissive": true, "glass": false},
+	{"id": 9, "name": "清透玻璃", "short": "玻璃", "ramp": "stone_slate", "trim": "wood_dark", "item_id": "stone", "qty": 1, "c1": "#B8E4EA", "c2": "#6EAEC0", "roof_tile": false, "plinth": false, "emissive": false, "glass": true},
 ]
 
 const SHAPES: Array[Dictionary] = [
-	{"id": 0, "short": "整块", "name": "实心整块"},
-	{"id": 1, "short": "半砖", "name": "半砖压顶"},
-	{"id": 2, "short": "坡檐", "name": "阶梯坡檐"},
-	{"id": 3, "short": "梁柱", "name": "立柱横梁"},
-	{"id": 4, "short": "漏窗", "name": "花格漏窗"},
-	{"id": 5, "short": "拱角", "name": "半圆拱角"},
+	{"id": 0, "short": "整块", "name": "实心整块", "group": "basic"},
+	{"id": 1, "short": "半砖", "name": "半砖压顶", "group": "basic"},
+	{"id": 2, "short": "坡檐", "name": "阶梯坡檐", "group": "basic"},
+	{"id": 3, "short": "梁柱", "name": "立柱横梁", "group": "basic"},
+	{"id": 4, "short": "漏窗", "name": "花格漏窗", "group": "basic"},
+	{"id": 5, "short": "拱角", "name": "半圆拱角", "group": "basic"},
+	{"id": 6, "short": "门扉", "name": "院门门扉", "group": "func"},
+	{"id": 7, "short": "石凳", "name": "坐槛石凳", "group": "func"},
+	{"id": 8, "short": "水口", "name": "涌泉水口", "group": "func"},
+	{"id": 9, "short": "匾额", "name": "像素匾额", "group": "func"},
 ]
 
 const CARDINAL_DIRS: Array[Vector2i] = [
@@ -79,13 +96,22 @@ const NON_SOLID_SNAP_KINDS: Dictionary = {
 var _tile_map: IsleTileMapScript = null
 var _catalog: ValleyCatalog = null
 var _homes_ref: Variant = null
+var _designs_ref: Variant = null
 var _mat_palette: ShaderMaterial = null
 var _mat_emissive: ShaderMaterial = null
 var _mat_fallback_solid: StandardMaterial3D = null
 var _mat_fallback_emissive: StandardMaterial3D = null
+var _mat_glass: StandardMaterial3D = null
+var _mat_water: StandardMaterial3D = null
 var _chunks_root: Node3D = null
 var _chunks: Dictionary = {} # "ax,az" -> Node3D
 var _chunk_sigs: Dictionary = {} # "ax,az" -> String
+var _door_entries: Dictionary = {} # "ax,az" -> Array[Dictionary] {node, vpos, world_pos, base_yaw, cur_angle, bolted, rot_q}
+var _spout_meshes: Dictionary = {} # "ax,az" -> MeshInstance3D
+var _plaque_tex_cache: Dictionary = {} # "did|rev" -> ImageTexture
+var _water_time: float = 0.0
+var _tracked_hero: Variant = null
+var _tracked_npcs_ref: Dictionary = {}
 var _bound_map_id: int = 0
 var _bound_reset_epoch: int = -1
 var _ghost_node: Node3D = null
@@ -225,10 +251,434 @@ static func get_block_v(tile_map: IsleTileMapScript, vpos: Vector3i) -> int:
 static func count_blocks(tile_map: IsleTileMapScript) -> int:
 	var store := _get_store_readonly(tile_map)
 	var total := 0
-	for ch_v in store.values():
+	for ck_v in store.keys():
+		if String(ck_v) == META_KEY:
+			continue
+		var ch_v: Variant = store[ck_v]
 		if ch_v is Dictionary:
 			total += (ch_v as Dictionary).size()
 	return total
+
+
+static func _meta_key(vpos: Vector3i) -> String:
+	return "%d,%d,%d" % [vpos.x, vpos.y, vpos.z]
+
+
+static func get_block_meta(tile_map: IsleTileMapScript, vpos: Vector3i) -> Dictionary:
+	if tile_map == null or not in_bounds_v(vpos):
+		return {}
+	var store := _get_store_readonly(tile_map)
+	var mv: Variant = store.get(META_KEY, null)
+	if not (mv is Dictionary):
+		return {}
+	var rec: Variant = (mv as Dictionary).get(_meta_key(vpos), null)
+	return (rec as Dictionary).duplicate(true) if (rec is Dictionary) else {}
+
+
+static func set_block_meta(tile_map: IsleTileMapScript, vpos: Vector3i, meta_d: Dictionary) -> Dictionary:
+	if tile_map == null or not in_bounds_v(vpos):
+		return {"ok": false, "reason": "out_of_bounds"}
+	if tile_map.write_fence:
+		return {"ok": false, "reason": "write_fenced"}
+	if get_block_v(tile_map, vpos) <= 0:
+		return {"ok": false, "reason": "empty_voxel"}
+	var clean: Dictionary = {}
+	if meta_d.has("bolted"):
+		clean["bolted"] = bool(meta_d["bolted"])
+	if meta_d.has("design_id"):
+		var did := String(meta_d["design_id"]).strip_edges()
+		if not did.is_empty() and did.length() <= 64:
+			clean["design_id"] = did
+	var mk := _meta_key(vpos)
+	var store := _ensure_store(tile_map)
+	if clean.is_empty():
+		if store.has(META_KEY) and store[META_KEY] is Dictionary:
+			(store[META_KEY] as Dictionary).erase(mk)
+			if (store[META_KEY] as Dictionary).is_empty():
+				store.erase(META_KEY)
+	else:
+		if not store.has(META_KEY) or not (store[META_KEY] is Dictionary):
+			store[META_KEY] = {}
+		(store[META_KEY] as Dictionary)[mk] = clean
+	var bc := voxel_to_big_cell(vpos.x, vpos.z)
+	sync_nav_block_for_big_cell(tile_map, bc.x, bc.y)
+	return {"ok": true, "meta": clean, "dirty_acres": dirty_acres_for_voxel(vpos.x, vpos.z)}
+
+
+static func is_door_bolted(tile_map: IsleTileMapScript, vpos: Vector3i) -> bool:
+	return bool(get_block_meta(tile_map, vpos).get("bolted", false))
+
+
+static func toggle_door_bolt(tile_map: IsleTileMapScript, vpos: Vector3i) -> Dictionary:
+	var pk := get_block_v(tile_map, vpos)
+	if pk <= 0 or ((pk >> 5) & 0x0F) != SHAPE_DOOR:
+		return {"ok": false, "reason": "not_door"}
+	var next_b := not is_door_bolted(tile_map, vpos)
+	var md := get_block_meta(tile_map, vpos)
+	if next_b:
+		md["bolted"] = true
+	else:
+		md.erase("bolted")
+	var res := set_block_meta(tile_map, vpos, md)
+	res["bolted"] = next_b
+	return res
+
+
+static func get_plaque_design_id(tile_map: IsleTileMapScript, vpos: Vector3i) -> String:
+	var did := String(get_block_meta(tile_map, vpos).get("design_id", "")).strip_edges()
+	return did if not did.is_empty() else "des_preset_0"
+
+
+static func set_plaque_design_id(tile_map: IsleTileMapScript, vpos: Vector3i, design_id: String) -> Dictionary:
+	var pk := get_block_v(tile_map, vpos)
+	if pk <= 0 or ((pk >> 5) & 0x0F) != SHAPE_PLAQUE:
+		return {"ok": false, "reason": "not_plaque"}
+	var did := design_id.strip_edges()
+	if did.is_empty():
+		did = "des_preset_0"
+	var md := get_block_meta(tile_map, vpos)
+	md["design_id"] = did
+	var res := set_block_meta(tile_map, vpos, md)
+	res["design_id"] = did
+	return res
+
+
+static func on_design_deleted(tile_map: IsleTileMapScript, design_id: String) -> Array[Vector2i]:
+	var dirty: Array[Vector2i] = []
+	if tile_map == null or design_id.is_empty():
+		return dirty
+	var store := _get_store_readonly(tile_map)
+	var mv: Variant = store.get(META_KEY, null)
+	if not (mv is Dictionary):
+		return dirty
+	var mdict := mv as Dictionary
+	var seen: Dictionary = {}
+	for mk_v in mdict.keys():
+		var rec_v: Variant = mdict[mk_v]
+		if not (rec_v is Dictionary):
+			continue
+		var rec := rec_v as Dictionary
+		if String(rec.get("design_id", "")) == design_id:
+			rec["design_id"] = "des_preset_0"
+			var pp := String(mk_v).split(",")
+			if pp.size() == 3:
+				var ac := voxel_to_acre(int(pp[0]), int(pp[2]))
+				if not seen.has(ac):
+					seen[ac] = true
+					dirty.append(ac)
+	return dirty
+
+
+static func find_chunks_for_design(tile_map: IsleTileMapScript, design_id: String) -> Array[Vector2i]:
+	var dirty: Array[Vector2i] = []
+	if tile_map == null or design_id.is_empty():
+		return dirty
+	var store := _get_store_readonly(tile_map)
+	var mv: Variant = store.get(META_KEY, null)
+	if not (mv is Dictionary):
+		return dirty
+	var mdict := mv as Dictionary
+	var seen: Dictionary = {}
+	for mk_v in mdict.keys():
+		var rec_v: Variant = mdict[mk_v]
+		if not (rec_v is Dictionary):
+			continue
+		if String((rec_v as Dictionary).get("design_id", "")) == design_id:
+			var pp := String(mk_v).split(",")
+			if pp.size() == 3:
+				var ac := voxel_to_acre(int(pp[0]), int(pp[2]))
+				if not seen.has(ac):
+					seen[ac] = true
+					dirty.append(ac)
+	return dirty
+
+
+static func resolve_voxel_seat_at(tile_map: IsleTileMapScript, vpos: Vector3i) -> Dictionary:
+	## Resolves an IsleSeating-compatible seat anchor for a `SHAPE_BENCH` 1m block.
+	if tile_map == null or not in_bounds_v(vpos):
+		return {}
+	var pk := get_block_v(tile_map, vpos)
+	if pk <= 0 or ((pk >> 5) & 0x0F) != SHAPE_BENCH:
+		return {}
+	# Require 2m vertical seated headroom above bench
+	if vpos.y + 1 < MAX_VY and get_block(tile_map, vpos.x, vpos.y + 1, vpos.z) > 0:
+		return {}
+	if vpos.y + 2 < MAX_VY and get_block(tile_map, vpos.x, vpos.y + 2, vpos.z) > 0:
+		return {}
+	var rq := (pk >> 9) & 0x03
+	var f_vec := _rot_xz(Vector3(0.0, 0.0, 1.0), rq)
+	var facing_deg := 0.0
+	match rq:
+		1: facing_deg = 270.0
+		2: facing_deg = 180.0
+		3: facing_deg = 90.0
+		_: facing_deg = 0.0
+	var wc := voxel_world_center(tile_map, vpos.x, vpos.y, vpos.z)
+	var base_y := wc.y - 0.5
+	var origin := Vector3(wc.x, base_y, wc.z)
+	var anchor := Vector3(wc.x + f_vec.x * 0.06, base_y + 0.50, wc.z + f_vec.z * 0.06)
+	var stand_xz := Vector2(wc.x + f_vec.x * 0.88, wc.z + f_vec.z * 0.88)
+	var stand_y := tile_map.world_surface_y(stand_xz.x, stand_xz.y)
+	return {
+		"slot": 0,
+		"vpos": vpos,
+		"anchor_pos": anchor,
+		"socket_uid": "vox_seat_%d_%d_%d" % [vpos.x, vpos.y, vpos.z],
+		"facing_deg": facing_deg,
+		"origin": origin,
+		"front_reach": 0.96,
+		"stand_front_pos": Vector3(stand_xz.x, stand_y, stand_xz.y),
+		"torso_z_bias": 0.14,
+		"leg_z_advance": 0.52,
+	}
+
+
+# ==============================================================================
+# Phase 3B: <= 6x6x6m Structural Blueprint Stamps (`tile_map.landmarks["voxel_stamps_v1"]`)
+# ==============================================================================
+
+static func rotate_packed_cw(packed: int, steps: int = 1) -> int:
+	## Exact 90-degree clockwise horizontal rotation matching `(dx, dz) -> (sz - 1 - dz, dx)`!
+	## Preserves SLAB upper/lower bit; maps SHAPE_ARCH via verified CW bijection 0->3->1->2->0!
+	if packed <= 0:
+		return 0
+	var s := posmod(steps, 4)
+	if s == 0:
+		return packed
+	var mat_id := packed & 0x1F
+	var shape_id := (packed >> 5) & 0x0F
+	var rq := (packed >> 9) & 0x03
+	for _i in range(s):
+		match shape_id:
+			SHAPE_FULL, SHAPE_SLAB:
+				pass
+			SHAPE_LATTICE:
+				rq = (rq ^ 1) & 1
+			SHAPE_BEAM:
+				if rq == 1:
+					rq = 2
+				elif rq == 2:
+					rq = 1
+			SHAPE_ARCH:
+				const ARCH_CW: Array[int] = [3, 2, 0, 1]
+				rq = ARCH_CW[rq & 3]
+			_:
+				rq = (rq + 1) & 3
+	return pack_block(mat_id, shape_id, rq)
+
+
+static func rotate_stamp(stamp: Dictionary, steps: int) -> Dictionary:
+	if stamp.is_empty():
+		return {}
+	var sz_a: Array = stamp.get("size", [1, 1, 1]) as Array
+	var sx := clampi(int(sz_a[0]) if sz_a.size() >= 1 else 1, 1, MAX_STAMP_DIM)
+	var sy := clampi(int(sz_a[1]) if sz_a.size() >= 2 else 1, 1, MAX_STAMP_DIM)
+	var sz := clampi(int(sz_a[2]) if sz_a.size() >= 3 else 1, 1, MAX_STAMP_DIM)
+	var cur_blocks: Array = []
+	for bv in (stamp.get("blocks", []) as Array):
+		if bv is Array and (bv as Array).size() >= 4:
+			var ba := bv as Array
+			cur_blocks.append([int(ba[0]), int(ba[1]), int(ba[2]), int(ba[3])])
+	var n_steps := posmod(steps, 4)
+	for _r in range(n_steps):
+		var next_blocks: Array = []
+		for b in cur_blocks:
+			var dx := int(b[0])
+			var dy := int(b[1])
+			var dz := int(b[2])
+			var pk := int(b[3])
+			next_blocks.append([sz - 1 - dz, dy, dx, rotate_packed_cw(pk, 1)])
+		var tmp := sx
+		sx = sz
+		sz = tmp
+		cur_blocks = next_blocks
+	return {
+		"name": String(stamp.get("name", "结构印章")),
+		"size": [sx, sy, sz],
+		"blocks": cur_blocks,
+	}
+
+
+static func get_stamp(tile_map: IsleTileMapScript, slot_idx: int) -> Dictionary:
+	if tile_map == null or slot_idx < 0 or slot_idx >= MAX_STAMP_SLOTS:
+		return {}
+	var raw: Variant = tile_map.landmarks.get(STAMPS_LANDMARK_KEY, null)
+	if not (raw is Dictionary):
+		return {}
+	var rec: Variant = (raw as Dictionary).get(str(slot_idx), null)
+	return (rec as Dictionary).duplicate(true) if (rec is Dictionary) else {}
+
+
+static func save_stamp(tile_map: IsleTileMapScript, slot_idx: int, stamp: Dictionary) -> Dictionary:
+	if tile_map == null or slot_idx < 0 or slot_idx >= MAX_STAMP_SLOTS:
+		return {"ok": false, "reason": "invalid_stamp_slot"}
+	if tile_map.write_fence:
+		return {"ok": false, "reason": "write_fenced"}
+	var sz_a: Array = stamp.get("size", [0, 0, 0]) as Array
+	if sz_a.size() != 3:
+		return {"ok": false, "reason": "invalid_stamp_size"}
+	var sx := int(sz_a[0])
+	var sy := int(sz_a[1])
+	var sz := int(sz_a[2])
+	if sx < 1 or sx > MAX_STAMP_DIM or sy < 1 or sy > MAX_STAMP_DIM or sz < 1 or sz > MAX_STAMP_DIM:
+		return {"ok": false, "reason": "stamp_over_size"}
+	var raw_blocks: Array = stamp.get("blocks", []) as Array
+	if raw_blocks.is_empty() or raw_blocks.size() > MAX_STAMP_BLOCKS:
+		return {"ok": false, "reason": "invalid_stamp_blocks"}
+	var clean_blocks: Array = []
+	for bv in raw_blocks:
+		if not (bv is Array) or (bv as Array).size() < 4:
+			continue
+		var ba := bv as Array
+		var dx := int(ba[0])
+		var dy := int(ba[1])
+		var dz := int(ba[2])
+		var pk := int(ba[3])
+		if dx < 0 or dx >= sx or dy < 0 or dy >= sy or dz < 0 or dz >= sz or pk <= 0:
+			continue
+		clean_blocks.append([dx, dy, dz, pk])
+	if clean_blocks.is_empty():
+		return {"ok": false, "reason": "empty_stamp"}
+	var st_name := String(stamp.get("name", "印章%d" % (slot_idx + 1))).strip_edges()
+	if st_name.is_empty():
+		st_name = "印章%d" % (slot_idx + 1)
+	if not tile_map.landmarks.has(STAMPS_LANDMARK_KEY) or not (tile_map.landmarks[STAMPS_LANDMARK_KEY] is Dictionary):
+		tile_map.landmarks[STAMPS_LANDMARK_KEY] = {}
+	var stored := {"name": st_name.left(24), "size": [sx, sy, sz], "blocks": clean_blocks}
+	(tile_map.landmarks[STAMPS_LANDMARK_KEY] as Dictionary)[str(slot_idx)] = stored
+	return {"ok": true, "slot": slot_idx, "count": clean_blocks.size(), "stamp": stored}
+
+
+static func clear_stamp(tile_map: IsleTileMapScript, slot_idx: int) -> bool:
+	if tile_map == null or tile_map.write_fence or slot_idx < 0 or slot_idx >= MAX_STAMP_SLOTS:
+		return false
+	var raw: Variant = tile_map.landmarks.get(STAMPS_LANDMARK_KEY, null)
+	if not (raw is Dictionary):
+		return false
+	var d := raw as Dictionary
+	var erased := d.erase(str(slot_idx))
+	if d.is_empty():
+		tile_map.landmarks.erase(STAMPS_LANDMARK_KEY)
+	return erased
+
+
+static func sample_stamp_from_region(tile_map: IsleTileMapScript, v_a: Vector3i, v_b: Vector3i, stamp_name: String = "") -> Dictionary:
+	## Captures all non-empty 1m voxels inside the clamped <= 6x6x6m box spanned from anchor `v_a` toward `v_b`.
+	if tile_map == null or not in_bounds_v(v_a) or not in_bounds_v(v_b):
+		return {"ok": false, "reason": "out_of_bounds"}
+	var x_hi := clampi(v_b.x, v_a.x - (MAX_STAMP_DIM - 1), v_a.x + (MAX_STAMP_DIM - 1))
+	var z_hi := clampi(v_b.z, v_a.z - (MAX_STAMP_DIM - 1), v_a.z + (MAX_STAMP_DIM - 1))
+	var min_x := mini(v_a.x, x_hi)
+	var max_x := maxi(v_a.x, x_hi)
+	var min_z := mini(v_a.z, z_hi)
+	var max_z := maxi(v_a.z, z_hi)
+	var min_y := mini(v_a.y, v_b.y)
+	var scan_max_y := mini(MAX_VY - 1, min_y + MAX_STAMP_DIM - 1)
+	var raw_pts: Array = []
+	var actual_min_x := max_x
+	var actual_max_x := min_x
+	var actual_min_y := scan_max_y
+	var actual_max_y := min_y
+	var actual_min_z := max_z
+	var actual_max_z := min_z
+	for vy in range(min_y, scan_max_y + 1):
+		for vz in range(min_z, max_z + 1):
+			for vx in range(min_x, max_x + 1):
+				var pk := get_block(tile_map, vx, vy, vz)
+				if pk <= 0:
+					continue
+				raw_pts.append([vx, vy, vz, pk])
+				actual_min_x = mini(actual_min_x, vx)
+				actual_max_x = maxi(actual_max_x, vx)
+				actual_min_y = mini(actual_min_y, vy)
+				actual_max_y = maxi(actual_max_y, vy)
+				actual_min_z = mini(actual_min_z, vz)
+				actual_max_z = maxi(actual_max_z, vz)
+	if raw_pts.is_empty():
+		return {"ok": false, "reason": "empty_region"}
+	var sx := actual_max_x - actual_min_x + 1
+	var sy := actual_max_y - actual_min_y + 1
+	var sz := actual_max_z - actual_min_z + 1
+	var blocks: Array = []
+	for pt in raw_pts:
+		blocks.append([int(pt[0]) - actual_min_x, int(pt[1]) - actual_min_y, int(pt[2]) - actual_min_z, int(pt[3])])
+	return {
+		"ok": true,
+		"count": blocks.size(),
+		"stamp": {
+			"name": stamp_name if not stamp_name.is_empty() else "结构印章",
+			"size": [sx, sy, sz],
+			"blocks": blocks,
+		},
+	}
+
+
+static func plan_stamp_placement(
+	tile_map: IsleTileMapScript,
+	stamp: Dictionary,
+	origin_vpos: Vector3i,
+	rot_steps: int,
+	actor_cells: Array[Vector2i] = [],
+	homes_store: Variant = null
+) -> Dictionary:
+	## Computes rotated targets, skips already-identical blocks, checks placement guards & tallies total base materials.
+	if tile_map == null or stamp.is_empty():
+		return {"ok": false, "reason": "empty_stamp", "blocks_to_place": [], "cost": {}, "valid_count": 0, "blocked_count": 0}
+	var r_stamp := rotate_stamp(stamp, rot_steps)
+	var to_place: Array[Dictionary] = []
+	var total_cost: Dictionary = {}
+	var blocked_count := 0
+	var first_block_reason := ""
+	var door_heads_in_stamp: Dictionary = {}
+	var occupied_in_stamp: Dictionary = {}
+	for bv in (r_stamp.get("blocks", []) as Array):
+		var ba := bv as Array
+		var tv := origin_vpos + Vector3i(int(ba[0]), int(ba[1]), int(ba[2]))
+		var pk := int(ba[3])
+		occupied_in_stamp[tv] = pk
+		if ((pk >> 5) & 0x0F) == SHAPE_DOOR:
+			door_heads_in_stamp[tv + Vector3i(0, 1, 0)] = true
+	for bv in (r_stamp.get("blocks", []) as Array):
+		var ba := bv as Array
+		var tv := origin_vpos + Vector3i(int(ba[0]), int(ba[1]), int(ba[2]))
+		var pk := int(ba[3])
+		var existing := get_block_v(tile_map, tv)
+		if existing == pk:
+			continue
+		var info := unpack_block(pk)
+		var sh := int(info["shape_id"])
+		var mid := int(info["mat_id"])
+		var rq := int(info["rot_q"])
+		var chk := can_place_block(tile_map, tv, actor_cells, homes_store, sh)
+		if bool(chk.get("ok", false)) and door_heads_in_stamp.has(tv):
+			chk = {"ok": false, "reason": "blocks_door_head"}
+		if bool(chk.get("ok", false)) and sh == SHAPE_DOOR and occupied_in_stamp.has(tv + Vector3i(0, 1, 0)):
+			chk = {"ok": false, "reason": "door_headroom_blocked"}
+		if not bool(chk.get("ok", false)):
+			blocked_count += 1
+			if first_block_reason.is_empty():
+				first_block_reason = String(chk.get("reason", "blocked"))
+			continue
+		to_place.append({"vpos": tv, "packed": pk, "mat_id": mid, "shape_id": sh, "rot_q": rq})
+		var mc := material_cost(mid)
+		for iid in mc.keys():
+			total_cost[iid] = int(total_cost.get(iid, 0)) + int(mc[iid])
+	var ok_all := not to_place.is_empty() and blocked_count == 0
+	var reason := ""
+	if to_place.is_empty():
+		reason = first_block_reason if not first_block_reason.is_empty() else "unchanged"
+	elif blocked_count > 0:
+		reason = first_block_reason
+	return {
+		"ok": ok_all,
+		"can_partial": not to_place.is_empty(),
+		"reason": reason,
+		"valid_count": to_place.size(),
+		"blocked_count": blocked_count,
+		"blocks_to_place": to_place,
+		"cost": total_cost,
+		"rotated_stamp": r_stamp,
+	}
 
 
 static func has_any_in_big_cell(tile_map: IsleTileMapScript, cx: int, cz: int) -> bool:
@@ -334,6 +784,11 @@ static func set_block(tile_map: IsleTileMapScript, vx: int, vy: int, vz: int, pa
 			ch.erase(lk)
 			if ch.is_empty():
 				store.erase(ck)
+		if store.has(META_KEY) and store[META_KEY] is Dictionary:
+			var md_s := store[META_KEY] as Dictionary
+			md_s.erase(_meta_key(Vector3i(vx, vy, vz)))
+			if md_s.is_empty():
+				store.erase(META_KEY)
 		if store.is_empty():
 			tile_map.landmarks.erase(LANDMARK_KEY)
 	var bc := voxel_to_big_cell(vx, vz)
@@ -392,7 +847,8 @@ static func can_place_block(
 	tile_map: IsleTileMapScript,
 	vpos: Vector3i,
 	actor_cells: Array[Vector2i] = [],
-	homes_store: Variant = null
+	homes_store: Variant = null,
+	shape_id: int = -1
 ) -> Dictionary:
 	if tile_map == null:
 		return {"ok": false, "reason": "missing_map"}
@@ -402,6 +858,13 @@ static func can_place_block(
 		return {"ok": false, "reason": "out_of_bounds"}
 	if get_block_v(tile_map, vpos) > 0:
 		return {"ok": false, "reason": "voxel_occupied"}
+	if shape_id == SHAPE_DOOR:
+		if vpos.y + 1 >= MAX_VY or get_block(tile_map, vpos.x, vpos.y + 1, vpos.z) > 0:
+			return {"ok": false, "reason": "door_headroom_blocked"}
+	if vpos.y > 0:
+		var below_pk := get_block(tile_map, vpos.x, vpos.y - 1, vpos.z)
+		if below_pk > 0 and ((below_pk >> 5) & 0x0F) == SHAPE_DOOR:
+			return {"ok": false, "reason": "blocks_door_head"}
 	if count_blocks(tile_map) >= MAX_ISLAND_VOXEL_BLOCKS:
 		return {"ok": false, "reason": "voxel_limit_reached"}
 
@@ -706,6 +1169,15 @@ func set_homes_ref(p_homes_ref: Variant) -> void:
 	_homes_ref = p_homes_ref
 
 
+func set_designs_ref(p_designs_ref: Variant) -> void:
+	_designs_ref = p_designs_ref
+
+
+func set_tracked_actors(p_hero: Variant, p_npcs: Dictionary) -> void:
+	_tracked_hero = p_hero
+	_tracked_npcs_ref = p_npcs
+
+
 func _refresh_materials() -> void:
 	if _catalog != null:
 		_mat_palette = _catalog.get_surface_material("palette", "warm", {}, false)
@@ -720,6 +1192,80 @@ func _refresh_materials() -> void:
 		_mat_fallback_emissive.emission_enabled = true
 		_mat_fallback_emissive.emission = Color("#FFBE5E")
 		_mat_fallback_emissive.emission_energy_multiplier = 1.45
+	if _mat_glass == null:
+		_mat_glass = StandardMaterial3D.new()
+		_mat_glass.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		_mat_glass.albedo_color = Color("#C4EEF4", 0.42)
+		_mat_glass.emission_enabled = true
+		_mat_glass.emission = Color("#A8DCE6")
+		_mat_glass.emission_energy_multiplier = 0.14
+		_mat_glass.roughness = 0.10
+		_mat_glass.metallic = 0.06
+		_mat_glass.cull_mode = BaseMaterial3D.CULL_DISABLED
+		_mat_glass.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_OPAQUE_ONLY
+	if _mat_water == null:
+		_mat_water = StandardMaterial3D.new()
+		_mat_water.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		_mat_water.albedo_color = Color("#74D2E4", 0.74)
+		_mat_water.roughness = 0.16
+		_mat_water.cull_mode = BaseMaterial3D.CULL_DISABLED
+
+
+func _process(delta: float) -> void:
+	if _door_entries.is_empty() and _spout_meshes.is_empty():
+		return
+	var dt := minf(maxf(0.0, delta), 0.1)
+	if not _spout_meshes.is_empty():
+		_water_time += dt
+		if _mat_water != null:
+			_mat_water.uv1_offset.y = fmod(_water_time * 0.95, 1.0)
+			var pulse := 0.70 + sin(_water_time * 4.2) * 0.08
+			_mat_water.albedo_color = Color("#74D2E4", pulse)
+	if not _door_entries.is_empty():
+		var pts: Array[Vector3] = []
+		if _tracked_hero != null and is_instance_valid(_tracked_hero):
+			pts.append(_tracked_hero.get("current_anchor_pos") as Vector3)
+		for nv in _tracked_npcs_ref.values():
+			if nv != null and is_instance_valid(nv) and bool(nv.get("visible")):
+				pts.append(nv.get("current_anchor_pos") as Vector3)
+		tick_doors_for_actors(pts, dt)
+
+
+func tick_doors_for_actors(actor_positions: Array[Vector3], delta: float) -> void:
+	## Smoothly swings unbolted `SHAPE_DOOR` leaves open to 82 deg when any actor approaches <= 1.55m!
+	var k := 1.0 - exp(-10.5 * maxf(0.001, delta))
+	for ck_k in _door_entries.keys():
+		var arr: Array = _door_entries[ck_k] as Array
+		for rec_v in arr:
+			var rec := rec_v as Dictionary
+			var leaf_n: Node3D = rec.get("node", null) as Node3D
+			if leaf_n == null or not is_instance_valid(leaf_n):
+				continue
+			var wp := rec["world_pos"] as Vector3
+			var bolted := bool(rec.get("bolted", false))
+			var target_a := 0.0
+			if not bolted:
+				for ap in actor_positions:
+					var d_xz := Vector2(ap.x - wp.x, ap.z - wp.z).length()
+					if d_xz <= 1.55 and absf(ap.y - (wp.y - 0.5)) <= 1.65:
+						target_a = deg_to_rad(82.0)
+						break
+			var cur_a := float(rec.get("cur_angle", 0.0))
+			if absf(cur_a - target_a) > 0.002:
+				cur_a = lerpf(cur_a, target_a, k)
+				if absf(cur_a - target_a) <= 0.004:
+					cur_a = target_a
+				rec["cur_angle"] = cur_a
+				leaf_n.rotation.y = float(rec["base_yaw"]) + cur_a
+
+
+func get_door_swing_deg(vpos: Vector3i) -> float:
+	for arr_v in _door_entries.values():
+		for rec_v in (arr_v as Array):
+			var rec := rec_v as Dictionary
+			if (rec.get("vpos", Vector3i(-1, -1, -1)) as Vector3i) == vpos:
+				return rad_to_deg(float(rec.get("cur_angle", 0.0)))
+	return 0.0
 
 
 func clear_all_chunks() -> void:
@@ -729,6 +1275,8 @@ func clear_all_chunks() -> void:
 			cn.queue_free()
 	_chunks.clear()
 	_chunk_sigs.clear()
+	_door_entries.clear()
+	_spout_meshes.clear()
 	_bound_map_id = 0
 	_bound_reset_epoch = -1
 	hide_ghost()
@@ -771,6 +1319,8 @@ func sync_all_chunks(p_tile_map: IsleTileMapScript = null, p_catalog: ValleyCata
 	# Rebuild any missing or dirty chunks
 	for ck_k in store.keys():
 		var ck := String(ck_k)
+		if ck == META_KEY:
+			continue
 		var parts := ck.split(",")
 		if parts.size() != 2:
 			continue
@@ -859,6 +1409,8 @@ func rebuild_chunk(ax: int, az: int) -> void:
 			prev_n.queue_free()
 		_chunks.erase(ck)
 		_chunk_sigs.erase(ck)
+	_door_entries.erase(ck)
+	_spout_meshes.erase(ck)
 
 	var store := _get_store_readonly(_tile_map)
 	if not store.has(ck) or not (store[ck] is Dictionary):
@@ -875,7 +1427,14 @@ func rebuild_chunk(ax: int, az: int) -> void:
 	var st_emit := SurfaceTool.new()
 	st_emit.begin(Mesh.PRIMITIVE_TRIANGLES)
 	var emit_verts := 0
+	var st_glass := SurfaceTool.new()
+	st_glass.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var glass_verts := 0
+	var st_water := SurfaceTool.new()
+	st_water.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var water_verts := 0
 	var lamp_positions: Array[Vector3] = []
+	var door_list: Array[Dictionary] = []
 	var base_vx := ax * CHUNK_VOXELS
 	var base_vz := az * CHUNK_VOXELS
 
@@ -899,11 +1458,19 @@ func rebuild_chunk(ax: int, az: int) -> void:
 		var w_center := voxel_world_center(_tile_map, vx, vy, vz)
 		var origin := Vector3(w_center.x, w_center.y - 0.5, w_center.z) # Bottom-center of 1m voxel
 		var snaps := compute_wall_snap_reaches(_tile_map, vpos, shape_id, _homes_ref)
-		var res_v := _emit_voxel_geometry(st_solid, st_emit, _tile_map, vpos, origin, mat_id, shape_id, rot_q, snaps, true)
+		var res_v := _emit_voxel_geometry(st_solid, st_emit, _tile_map, vpos, origin, mat_id, shape_id, rot_q, snaps, true, st_glass, st_water)
 		solid_verts += int(res_v.x)
 		emit_verts += int(res_v.y)
+		glass_verts += int(res_v.z)
+		water_verts += int(res_v.w)
 		if mat_id == MAT_LAMP:
 			lamp_positions.append(w_center)
+		if shape_id == SHAPE_DOOR:
+			var drec := _build_door_leaf_node(chunk_node, vpos, origin, mat_id, rot_q)
+			if not drec.is_empty():
+				door_list.append(drec)
+		elif shape_id == SHAPE_PLAQUE:
+			_build_plaque_canvas_node(chunk_node, vpos, origin, rot_q)
 		_add_voxel_collider(chunk_node, vpos, origin, shape_id, rot_q, snaps)
 
 	if solid_verts > 0:
@@ -922,6 +1489,25 @@ func rebuild_chunk(ax: int, az: int) -> void:
 		mi_e.material_override = _mat_fallback_emissive
 		mi_e.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		chunk_node.add_child(mi_e)
+	if glass_verts > 0:
+		st_glass.index()
+		var mi_g := MeshInstance3D.new()
+		mi_g.name = "VoxelGlassMesh"
+		mi_g.mesh = st_glass.commit()
+		mi_g.material_override = _mat_glass
+		mi_g.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		chunk_node.add_child(mi_g)
+	if water_verts > 0:
+		st_water.index()
+		var mi_w := MeshInstance3D.new()
+		mi_w.name = "VoxelWaterMesh"
+		mi_w.mesh = st_water.commit()
+		mi_w.material_override = _mat_water
+		mi_w.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		chunk_node.add_child(mi_w)
+		_spout_meshes[ck] = mi_w
+	if not door_list.is_empty():
+		_door_entries[ck] = door_list
 
 	# Cluster warm lantern OmniLight3D nodes (at most 4 per chunk so forward+ light count stays lean!)
 	if not lamp_positions.is_empty():
@@ -962,7 +1548,8 @@ func _add_voxel_collider(parent: Node3D, vpos: Vector3i, origin: Vector3, shape_
 		var vs := _tile_map.get_voxel_surface(bc.x, bc.y)
 		if vpos.y <= int(vs.get("top_vy", -1)):
 			is_walk_support = true
-	if is_walk_support:
+	var is_open_door := (shape_id == SHAPE_DOOR and _tile_map != null and not is_door_bolted(_tile_map, vpos))
+	if is_walk_support or is_open_door:
 		sb.collision_layer = ValleyPhysicsContractScript.LAYER_WALKABLE_SURFACE
 	else:
 		sb.collision_layer = ValleyPhysicsContractScript.LAYER_WORLD_SOLID | ValleyPhysicsContractScript.LAYER_WALKABLE_SURFACE
@@ -1025,6 +1612,34 @@ func _add_voxel_collider(parent: Node3D, vpos: Vector3i, origin: Vector3, shape_
 		bs.size = Vector3(0.96, 0.96, 0.96)
 		cs.shape = bs
 		cs.position = Vector3(0.0, 0.50, 0.0)
+		sb.add_child(cs)
+	elif shape_id == SHAPE_DOOR:
+		var cs := CollisionShape3D.new()
+		var bs := BoxShape3D.new()
+		bs.size = Vector3(0.96, 1.98, 0.34) if (rot_q & 1) == 0 else Vector3(0.34, 1.98, 0.96)
+		cs.shape = bs
+		cs.position = Vector3(0.0, 0.99, 0.0)
+		sb.add_child(cs)
+	elif shape_id == SHAPE_BENCH:
+		var cs := CollisionShape3D.new()
+		var bs := BoxShape3D.new()
+		bs.size = Vector3(0.86, 0.72, 0.86)
+		cs.shape = bs
+		cs.position = Vector3(0.0, 0.36, 0.0)
+		sb.add_child(cs)
+	elif shape_id == SHAPE_SPOUT:
+		var cs := CollisionShape3D.new()
+		var bs := BoxShape3D.new()
+		bs.size = Vector3(0.82, 0.86, 0.82)
+		cs.shape = bs
+		cs.position = Vector3(0.0, 0.43, 0.0)
+		sb.add_child(cs)
+	elif shape_id == SHAPE_PLAQUE:
+		var cs := CollisionShape3D.new()
+		var bs := BoxShape3D.new()
+		bs.size = Vector3(0.92, 0.96, 0.34) if (rot_q & 1) == 0 else Vector3(0.34, 0.96, 0.92)
+		cs.shape = bs
+		cs.position = Vector3(0.0, 0.48, 0.0)
 		sb.add_child(cs)
 	else:
 		# SHAPE_FULL or SHAPE_LATTICE
@@ -1100,7 +1715,13 @@ func update_ghost(
 		if removing:
 			_emit_box_raw(st_s, Vector3(-0.52, -0.02, -0.52), Vector3(0.52, 1.02, 0.52), Vector2.ZERO, Color.WHITE, 63)
 		else:
-			_emit_voxel_geometry(st_s, st_e, _tile_map, vpos, Vector3.ZERO, mat_id, shape_id, rot_q, snaps, false)
+			var st_g := SurfaceTool.new()
+			st_g.begin(Mesh.PRIMITIVE_TRIANGLES)
+			var st_w := SurfaceTool.new()
+			st_w.begin(Mesh.PRIMITIVE_TRIANGLES)
+			_emit_voxel_geometry(st_s, st_e, _tile_map, vpos, Vector3.ZERO, mat_id, shape_id, rot_q, snaps, false, st_g, st_w)
+			if shape_id == SHAPE_DOOR:
+				_emit_rot_box(st_s, Vector3.ZERO, rot_q, Vector3(-0.42, 0.08, -0.06), Vector3(0.42, 1.88, 0.06), Vector2.ZERO, Color.WHITE)
 		st_s.index()
 		var mi := MeshInstance3D.new()
 		mi.mesh = st_s.commit()
@@ -1113,6 +1734,75 @@ func update_ghost(
 		add_child(_ghost_node)
 		_ghost_sig = sig
 	_ghost_node.position = Vector3(w_center.x, w_center.y - 0.5, w_center.z)
+	_ghost_node.visible = true
+
+
+func update_stamp_ghost(
+	vis: bool,
+	origin_vpos: Vector3i,
+	rotated_stamp: Dictionary,
+	valid: bool,
+	p_homes_ref: Variant = null
+) -> void:
+	if p_homes_ref != null:
+		_homes_ref = p_homes_ref
+	if not vis or _tile_map == null or not in_bounds_v(origin_vpos) or rotated_stamp.is_empty():
+		hide_ghost()
+		return
+	if _ghost_mat_ok == null:
+		_ghost_mat_ok = StandardMaterial3D.new()
+		_ghost_mat_ok.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		_ghost_mat_ok.albedo_color = Color("#7BE0A0", 0.52)
+		_ghost_mat_ok.roughness = 0.85
+		_ghost_mat_ok.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		_ghost_mat_bad = StandardMaterial3D.new()
+		_ghost_mat_bad.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		_ghost_mat_bad.albedo_color = Color("#E06454", 0.56)
+		_ghost_mat_bad.roughness = 0.85
+		_ghost_mat_bad.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		_ghost_mat_del = StandardMaterial3D.new()
+		_ghost_mat_del.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		_ghost_mat_del.albedo_color = Color("#F59B56", 0.48)
+		_ghost_mat_del.roughness = 0.85
+		_ghost_mat_del.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	var blocks: Array = rotated_stamp.get("blocks", []) as Array
+	if blocks.is_empty():
+		hide_ghost()
+		return
+	var sig := "stamp|%d|%s|%s" % [blocks.size(), str(rotated_stamp.get("size", [])), "ok" if valid else "bad"]
+	sig += "|%d" % (JSON.stringify(blocks).hash())
+	if _ghost_node == null or not is_instance_valid(_ghost_node) or sig != _ghost_sig:
+		if _ghost_node != null and is_instance_valid(_ghost_node):
+			_ghost_node.queue_free()
+		_ghost_node = Node3D.new()
+		_ghost_node.name = "VoxelStampGhost"
+		var st_s := SurfaceTool.new()
+		st_s.begin(Mesh.PRIMITIVE_TRIANGLES)
+		var st_e := SurfaceTool.new()
+		st_e.begin(Mesh.PRIMITIVE_TRIANGLES)
+		var st_g := SurfaceTool.new()
+		st_g.begin(Mesh.PRIMITIVE_TRIANGLES)
+		var st_w := SurfaceTool.new()
+		st_w.begin(Mesh.PRIMITIVE_TRIANGLES)
+		for bv in blocks:
+			var ba := bv as Array
+			var off := Vector3(float(int(ba[0])), float(int(ba[1])), float(int(ba[2])))
+			var info := unpack_block(int(ba[3]))
+			var sh := int(info["shape_id"])
+			var rq := int(info["rot_q"])
+			_emit_voxel_geometry(st_s, st_e, _tile_map, origin_vpos + Vector3i(int(ba[0]), int(ba[1]), int(ba[2])), off, int(info["mat_id"]), sh, rq, {}, false, st_g, st_w)
+			if sh == SHAPE_DOOR:
+				_emit_rot_box(st_s, off, rq, Vector3(-0.42, 0.08, -0.06), Vector3(0.42, 1.88, 0.06), Vector2.ZERO, Color.WHITE)
+		st_s.index()
+		var mi := MeshInstance3D.new()
+		mi.mesh = st_s.commit()
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		mi.material_override = _ghost_mat_ok if valid else _ghost_mat_bad
+		_ghost_node.add_child(mi)
+		add_child(_ghost_node)
+		_ghost_sig = sig
+	var wc := voxel_world_center(_tile_map, origin_vpos.x, origin_vpos.y, origin_vpos.z)
+	_ghost_node.position = Vector3(wc.x, wc.y - 0.5, wc.z)
 	_ghost_node.visible = true
 
 
@@ -1142,7 +1832,7 @@ static func _rot_xz(p: Vector3, rot_q: int) -> Vector3:
 		_: return p
 
 
-static func _same_elev_full_neighbor(tile_map: IsleTileMapScript, vpos: Vector3i, dx: int, dy: int, dz: int) -> bool:
+static func _same_elev_full_neighbor(tile_map: IsleTileMapScript, vpos: Vector3i, dx: int, dy: int, dz: int, self_is_glass: bool = false) -> bool:
 	var nx := vpos.x + dx
 	var ny := vpos.y + dy
 	var nz := vpos.z + dz
@@ -1153,6 +1843,9 @@ static func _same_elev_full_neighbor(tile_map: IsleTileMapScript, vpos: Vector3i
 		return false
 	var nb_shape := (nb_p >> 5) & 0x0F
 	if nb_shape != SHAPE_FULL:
+		return false
+	var nb_glass := ((nb_p & 0x1F) == MAT_GLASS)
+	if nb_glass != self_is_glass:
 		return false
 	if absf(voxel_base_y(tile_map, vpos.x, vpos.z) - voxel_base_y(tile_map, nx, nz)) > 0.02:
 		return false
@@ -1178,6 +1871,126 @@ static func _same_elev_slab_neighbor(tile_map: IsleTileMapScript, vpos: Vector3i
 	return false
 
 
+func _build_door_leaf_node(parent: Node3D, vpos: Vector3i, origin: Vector3, mat_id: int, rot_q: int) -> Dictionary:
+	## Builds a hinged 1m x 2m courtyard door leaf (wood timber or wrought-iron gate) pivoted at its left jamb.
+	var bolted := is_door_bolted(_tile_map, vpos)
+	var is_iron := mat_id in [MAT_BLUESTONE, MAT_BRICK, MAT_RED_TILE, MAT_SLATE_TILE, MAT_LAMP, MAT_GLASS]
+	var hinge_local := _rot_xz(Vector3(-0.42, 0.0, 0.0), rot_q)
+	var pivot := Node3D.new()
+	pivot.name = "VoxDoorLeaf_%d_%d_%d" % [vpos.x, vpos.y, vpos.z]
+	pivot.position = origin + hinge_local
+	var base_yaw := -float(rot_q & 3) * (PI * 0.5)
+	pivot.rotation.y = base_yaw
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var mi := get_material_info(mat_id)
+	var mc := _uv_and_col(String(mi["ramp"]), 2)
+	var dark_c := _uv_and_col("wood_dark", 2)
+	var oak_c := _uv_and_col("wood_oak", 2)
+	var brass_c := _uv_and_col("roof_terracotta", 4)
+	var slate_c := _uv_and_col("stone_slate", 1)
+	if is_iron:
+		# Ornamental wrought-iron courtyard gate leaf (open pickets + top/mid/bottom rails + brass latch)
+		_emit_box_raw(st, Vector3(0.0, 0.14, -0.04), Vector3(0.84, 0.24, 0.04), slate_c["uv"], slate_c["col"], 63)
+		_emit_box_raw(st, Vector3(0.0, 0.92, -0.04), Vector3(0.84, 1.00, 0.04), slate_c["uv"], slate_c["col"], 63)
+		_emit_box_raw(st, Vector3(0.0, 1.72, -0.04), Vector3(0.84, 1.82, 0.04), slate_c["uv"], slate_c["col"], 63)
+		for pi in range(5):
+			var px := 0.06 + float(pi) * 0.18
+			_emit_box_raw(st, Vector3(px - 0.025, 0.14, -0.03), Vector3(px + 0.025, 1.82, 0.03), slate_c["uv"], slate_c["col"], 63)
+		# Brass ring handle
+		_emit_box_raw(st, Vector3(0.68, 0.88, -0.075), Vector3(0.78, 1.04, 0.075), brass_c["uv"], Color("#E8BC58"), 63)
+	else:
+		# Warm vertical-plank timber courtyard door with bevel rails & brass ring knocker
+		var body_c := oak_c if mat_id == MAT_PLASTER else mc
+		_emit_box_raw(st, Vector3(0.0, 0.08, -0.055), Vector3(0.84, 1.84, 0.055), body_c["uv"], body_c["col"], 63)
+		# Top, middle & bottom horizontal timber battens
+		for by_r in [0.18, 0.94, 1.64]:
+			_emit_box_raw(st, Vector3(0.02, float(by_r), -0.078), Vector3(0.82, float(by_r) + 0.11, 0.078), dark_c["uv"], dark_c["col"], 63)
+		# Brass ring handle + latch plate (turns red-coral indicator when bolted!)
+		var latch_col := Color("#E06454") if bolted else Color("#E8BC58")
+		_emit_box_raw(st, Vector3(0.64, 0.86, -0.10), Vector3(0.76, 1.02, 0.10), brass_c["uv"], latch_col, 63)
+	st.index()
+	var leaf_mi := MeshInstance3D.new()
+	leaf_mi.mesh = st.commit()
+	leaf_mi.material_override = _mat_palette if _mat_palette != null else _mat_fallback_solid
+	leaf_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+	pivot.add_child(leaf_mi)
+	parent.add_child(pivot)
+	return {
+		"node": pivot,
+		"vpos": vpos,
+		"world_pos": origin + Vector3(0.0, 0.5, 0.0),
+		"base_yaw": base_yaw,
+		"cur_angle": 0.0,
+		"bolted": bolted,
+		"rot_q": rot_q,
+	}
+
+
+func build_plaque_texture(design_id: String) -> ImageTexture:
+	var did := design_id if not design_id.is_empty() else "des_preset_0"
+	var sd: Dictionary = {}
+	if _designs_ref != null and _designs_ref.has_method("get_slot_by_id"):
+		sd = _designs_ref.call("get_slot_by_id", did) as Dictionary
+		if sd.is_empty():
+			sd = _designs_ref.call("get_slot_by_id", "des_preset_0") as Dictionary
+	var rev := int(sd.get("rev", 0))
+	var ck := "%s|%d" % [String(sd.get("id", did)), rev]
+	if _plaque_tex_cache.has(ck):
+		return _plaque_tex_cache[ck] as ImageTexture
+	var kind_s := String(sd.get("kind", "s16"))
+	var dim := 32 if kind_s == "p32" else 16
+	var px_hex := String(sd.get("px", ""))
+	var img := Image.create(dim, dim, false, Image.FORMAT_RGBA8)
+	var pal := IsleTownHallScript.FLAG_PALETTE_HEX
+	if not px_hex.is_empty():
+		var px_arr := IsleDesignsScript.hex_to_px_arr(px_hex, dim)
+		for y in range(dim):
+			for x in range(dim):
+				var ci := clampi(int(px_arr[y * dim + x]) if (y * dim + x) < px_arr.size() else 0, 0, 15)
+				img.set_pixel(x, y, Color(pal[ci]))
+	else:
+		# Warm golden wheat crest fallback (zero pure black!)
+		img.fill(Color("#EFE4CE"))
+		for y in range(2, dim - 2):
+			for x in range(2, dim - 2):
+				if x == 2 or x == dim - 3 or y == 2 or y == dim - 3:
+					img.set_pixel(x, y, Color("#8E6236"))
+				elif absi(x - dim / 2) <= 2 and y >= 4 and y <= dim - 5:
+					img.set_pixel(x, y, Color("#E6B84C"))
+	var tex := ImageTexture.create_from_image(img)
+	if _plaque_tex_cache.size() >= 64:
+		_plaque_tex_cache.clear()
+	_plaque_tex_cache[ck] = tex
+	return tex
+
+
+func _build_plaque_canvas_node(parent: Node3D, vpos: Vector3i, origin: Vector3, rot_q: int) -> void:
+	var did := get_plaque_design_id(_tile_map, vpos)
+	var tex := build_plaque_texture(did)
+	var back_v := _rot_xz(Vector3(0.0, 0.0, -1.0), rot_q)
+	var has_back := get_block(_tile_map, vpos.x + int(roundf(back_v.x)), vpos.y, vpos.z + int(roundf(back_v.z))) > 0
+	var is_stand := (vpos.y == 0 and not has_back)
+	var is_gate_lintel := (vpos.y >= 1 and not has_back)
+	var y_center := 0.66 if is_stand else (0.50 if is_gate_lintel else 0.52)
+	var z_face := 0.10 if is_stand else (0.31 if is_gate_lintel else -0.34)
+	var qm := QuadMesh.new()
+	qm.size = Vector2(0.72, 0.46)
+	var mat := StandardMaterial3D.new()
+	mat.albedo_texture = tex
+	mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST
+	mat.roughness = 0.82
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_PER_PIXEL
+	var mi := MeshInstance3D.new()
+	mi.name = "VoxPlaqueCanvas_%d_%d_%d" % [vpos.x, vpos.y, vpos.z]
+	mi.mesh = qm
+	mi.material_override = mat
+	mi.position = origin + _rot_xz(Vector3(0.0, y_center, z_face), rot_q)
+	mi.rotation.y = -float(rot_q & 3) * (PI * 0.5)
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	parent.add_child(mi)
+
+
 func _emit_voxel_geometry(
 	st_s: SurfaceTool,
 	st_e: SurfaceTool,
@@ -1188,19 +2001,23 @@ func _emit_voxel_geometry(
 	shape_id: int,
 	rot_q: int,
 	snaps: Dictionary,
-	do_cull: bool
-) -> Vector2i:
+	do_cull: bool,
+	st_g: SurfaceTool = null,
+	st_w: SurfaceTool = null
+) -> Vector4i:
 	var mi := get_material_info(mat_id)
 	var main_ramp := String(mi["ramp"])
 	var trim_ramp := String(mi["trim"])
 	var is_plinth := bool(mi.get("plinth", false))
 	var is_roof := bool(mi.get("roof_tile", false))
 	var is_lamp := bool(mi.get("emissive", false))
+	var is_glass := bool(mi.get("glass", false))
 	var mc := _uv_and_col(main_ramp, 2)
 	var tc := _uv_and_col(trim_ramp, 2)
 	var dark_c := _uv_and_col("wood_dark", 2)
 	var oak_c := _uv_and_col("wood_oak", 2)
 	var stone_c := _uv_and_col("stone_field", 2)
+	var warm_c := _uv_and_col("stone_warm", 2)
 
 	var ext_n := float(snaps.get(0, 0.0))
 	var ext_e := float(snaps.get(1, 0.0))
@@ -1213,6 +2030,8 @@ func _emit_voxel_geometry(
 
 	var sv := 0
 	var ev := 0
+	var gv := 0
+	var wv := 0
 	var in_water_base := (vpos.y == 0 and tile_map != null and tile_map.is_water_cell(vpos.x >> 1, vpos.z >> 1))
 	var pier_c := dark_c if mat_id == MAT_OAK else stone_c
 
@@ -1220,6 +2039,37 @@ func _emit_voxel_geometry(
 		if in_water_base:
 			# Submerged bridge pier footing reaching down to riverbed/seabed (-0.48m) so piers never float!
 			sv += _emit_box_raw(st_s, origin + Vector3(x0, -0.48, z0), origin + Vector3(x1, 0.0, z1), pier_c["uv"], pier_c["col"], 62)
+		if is_glass:
+			var gmask := 63
+			if do_cull and tile_map != null:
+				if _same_elev_full_neighbor(tile_map, vpos, 0, 1, 0, true): gmask &= ~1
+				if _same_elev_full_neighbor(tile_map, vpos, 0, -1, 0, true): gmask &= ~2
+				if ext_s <= 0.001 and _same_elev_full_neighbor(tile_map, vpos, 0, 0, 1, true): gmask &= ~4
+				if ext_n <= 0.001 and _same_elev_full_neighbor(tile_map, vpos, 0, 0, -1, true): gmask &= ~8
+				if ext_e <= 0.001 and _same_elev_full_neighbor(tile_map, vpos, 1, 0, 0, true): gmask &= ~16
+				if ext_w <= 0.001 and _same_elev_full_neighbor(tile_map, vpos, -1, 0, 0, true): gmask &= ~32
+			# Crisp 0.045m dark timber/iron conservatory frame mullions on outer corners & sills!
+			var fr := 0.045
+			for fx in [x0, x1 - fr]:
+				for fz in [z0, z1 - fr]:
+					sv += _emit_box_raw(st_s, origin + Vector3(fx, 0.0, fz), origin + Vector3(fx + fr, 1.0, fz + fr), tc["uv"], tc["col"], 63)
+			if (gmask & 1) != 0:
+				sv += _emit_box_raw(st_s, origin + Vector3(x0, 1.0 - fr, z0), origin + Vector3(x1, 1.0, z0 + fr), tc["uv"], tc["col"], 63)
+				sv += _emit_box_raw(st_s, origin + Vector3(x0, 1.0 - fr, z1 - fr), origin + Vector3(x1, 1.0, z1), tc["uv"], tc["col"], 63)
+				sv += _emit_box_raw(st_s, origin + Vector3(x0, 1.0 - fr, z0), origin + Vector3(x0 + fr, 1.0, z1), tc["uv"], tc["col"], 63)
+				sv += _emit_box_raw(st_s, origin + Vector3(x1 - fr, 1.0 - fr, z0), origin + Vector3(x1, 1.0, z1), tc["uv"], tc["col"], 63)
+			if (gmask & 2) != 0:
+				sv += _emit_box_raw(st_s, origin + Vector3(x0, 0.0, z0), origin + Vector3(x1, fr, z0 + fr), tc["uv"], tc["col"], 63)
+				sv += _emit_box_raw(st_s, origin + Vector3(x0, 0.0, z1 - fr), origin + Vector3(x1, fr, z1), tc["uv"], tc["col"], 63)
+				sv += _emit_box_raw(st_s, origin + Vector3(x0, 0.0, z0), origin + Vector3(x0 + fr, fr, z1), tc["uv"], tc["col"], 63)
+				sv += _emit_box_raw(st_s, origin + Vector3(x1 - fr, 0.0, z0), origin + Vector3(x1, fr, z1), tc["uv"], tc["col"], 63)
+			var g_target := st_g if st_g != null else st_s
+			var g_added := _emit_box_raw(g_target, origin + Vector3(x0 + 0.02, 0.02, z0 + 0.02), origin + Vector3(x1 - 0.02, 0.98, z1 - 0.02), Vector2(0.5, 0.5), Color("#B8E4EA"), gmask)
+			if st_g != null:
+				gv += g_added
+			else:
+				sv += g_added
+			return Vector4i(sv, ev, gv, wv)
 		if is_lamp:
 			# Lantern block: warm dark timber/iron architectural frame + rich glowing amber glass core!
 			var warm_core := _uv_and_col("window_night", 4)
@@ -1230,17 +2080,17 @@ func _emit_voxel_geometry(
 					sv += _emit_box_raw(st_s, origin + Vector3(sx_p - 0.08, 0.14, sz_p - 0.08), origin + Vector3(sx_p + 0.08, 0.86, sz_p + 0.08), tc["uv"], tc["col"], 63)
 			sv += _emit_box_raw(st_s, origin + Vector3(-0.46, 0.47, -0.46), origin + Vector3(0.46, 0.53, 0.46), tc["uv"], tc["col"], 63)
 			ev += _emit_box_raw(st_e, origin + Vector3(-0.37, 0.14, -0.37), origin + Vector3(0.37, 0.86, 0.37), warm_core["uv"], Color("#FFD274"), 63)
-			return Vector2i(sv, ev)
+			return Vector4i(sv, ev, gv, wv)
 
 		# Coplanar internal face culling mask: bit0=+Y, bit1=-Y, bit2=+Z, bit3=-Z, bit4=+X, bit5=-X
 		var fmask := 63
 		if do_cull and tile_map != null:
-			if _same_elev_full_neighbor(tile_map, vpos, 0, 1, 0): fmask &= ~1
-			if _same_elev_full_neighbor(tile_map, vpos, 0, -1, 0): fmask &= ~2
-			if ext_s <= 0.001 and _same_elev_full_neighbor(tile_map, vpos, 0, 0, 1): fmask &= ~4
-			if ext_n <= 0.001 and _same_elev_full_neighbor(tile_map, vpos, 0, 0, -1): fmask &= ~8
-			if ext_e <= 0.001 and _same_elev_full_neighbor(tile_map, vpos, 1, 0, 0): fmask &= ~16
-			if ext_w <= 0.001 and _same_elev_full_neighbor(tile_map, vpos, -1, 0, 0): fmask &= ~32
+			if _same_elev_full_neighbor(tile_map, vpos, 0, 1, 0, false): fmask &= ~1
+			if _same_elev_full_neighbor(tile_map, vpos, 0, -1, 0, false): fmask &= ~2
+			if ext_s <= 0.001 and _same_elev_full_neighbor(tile_map, vpos, 0, 0, 1, false): fmask &= ~4
+			if ext_n <= 0.001 and _same_elev_full_neighbor(tile_map, vpos, 0, 0, -1, false): fmask &= ~8
+			if ext_e <= 0.001 and _same_elev_full_neighbor(tile_map, vpos, 1, 0, 0, false): fmask &= ~16
+			if ext_w <= 0.001 and _same_elev_full_neighbor(tile_map, vpos, -1, 0, 0, false): fmask &= ~32
 		if is_plinth and vpos.y == 0:
 			# Ground-level cream plaster wall automatically gets a crisp 0.18m bluestone plinth skirt!
 			var pmask := fmask & (~1)
@@ -1260,7 +2110,7 @@ func _emit_voxel_geometry(
 			sv += _emit_box_raw(st_s, origin + Vector3(x0, 0.14, z0), origin + Vector3(x1, 1.0, z1), mc["uv"], mc["col"], fmask & (~2))
 		else:
 			sv += _emit_box_raw(st_s, origin + Vector3(x0, 0.0, z0), origin + Vector3(x1, 1.0, z1), mc["uv"], mc["col"], fmask)
-		return Vector2i(sv, ev)
+		return Vector4i(sv, ev, gv, wv)
 
 	if shape_id == SHAPE_SLAB:
 		var is_upper := (rot_q & 1) == 1
@@ -1274,7 +2124,24 @@ func _emit_voxel_geometry(
 			if ext_n <= 0.001 and _same_elev_slab_neighbor(tile_map, vpos, 0, -1, is_upper): fmask &= ~8
 			if ext_e <= 0.001 and _same_elev_slab_neighbor(tile_map, vpos, 1, 0, is_upper): fmask &= ~16
 			if ext_w <= 0.001 and _same_elev_slab_neighbor(tile_map, vpos, -1, 0, is_upper): fmask &= ~32
-		if is_lamp:
+		if is_glass:
+			# Crystal-clear glass skylight / waterfront parapet with hollow slim 4-sided perimeter glazing frame!
+			var fr_w := 0.045
+			var fr_h := 0.07
+			var fr_y0 := y1 - fr_h if is_upper else y0
+			var fr_y1 := y1 if is_upper else y0 + fr_h
+			sv += _emit_box_raw(st_s, origin + Vector3(x0, fr_y0, z0), origin + Vector3(x1, fr_y1, z0 + fr_w), tc["uv"], tc["col"], 63)
+			sv += _emit_box_raw(st_s, origin + Vector3(x0, fr_y0, z1 - fr_w), origin + Vector3(x1, fr_y1, z1), tc["uv"], tc["col"], 63)
+			sv += _emit_box_raw(st_s, origin + Vector3(x0, fr_y0, z0 + fr_w), origin + Vector3(x0 + fr_w, fr_y1, z1 - fr_w), tc["uv"], tc["col"], 63)
+			sv += _emit_box_raw(st_s, origin + Vector3(x1 - fr_w, fr_y0, z0 + fr_w), origin + Vector3(x1, fr_y1, z1 - fr_w), tc["uv"], tc["col"], 63)
+			var g_target := st_g if st_g != null else st_s
+			var pane_y := (fr_y0 + fr_y1) * 0.5
+			var ga := _emit_box_raw(g_target, origin + Vector3(x0 + fr_w, pane_y - 0.02, z0 + fr_w), origin + Vector3(x1 - fr_w, pane_y + 0.02, z1 - fr_w), Vector2(0.5, 0.5), Color("#C4EEF4"), 63)
+			if st_g != null:
+				gv += ga
+			else:
+				sv += ga
+		elif is_lamp:
 			sv += _emit_box_raw(st_s, origin + Vector3(x0, y0, z0), origin + Vector3(x1, y0 + 0.10, z1), tc["uv"], tc["col"], 63)
 			sv += _emit_box_raw(st_s, origin + Vector3(x0, y1 - 0.10, z0), origin + Vector3(x1, y1, z1), tc["uv"], tc["col"], 63)
 			ev += _emit_box_raw(st_e, origin + Vector3(-0.38, y0 + 0.10, -0.38), origin + Vector3(0.38, y1 - 0.10, 0.38), mc["uv"], Color("#FFE096"), 63)
@@ -1288,9 +2155,30 @@ func _emit_voxel_geometry(
 			var cz1 := z1 + (cap_ov if (fmask & 4) != 0 else 0.0)
 			var cap_c := tc if (mat_id in [MAT_PLASTER, MAT_BRICK, MAT_BLUESTONE]) else mc
 			sv += _emit_box_raw(st_s, origin + Vector3(cx0, y1 - 0.09, cz0), origin + Vector3(cx1, y1, cz1), cap_c["uv"], cap_c["col"], fmask | 1)
-		return Vector2i(sv, ev)
+		return Vector4i(sv, ev, gv, wv)
 
 	if shape_id == SHAPE_STAIR:
+		if is_glass:
+			# Sunlit pitched conservatory glass skylight roof: two slim edge glazing mullions + crisp sloped glass pane!
+			for rx_g in [-0.475, 0.475]:
+				var r_lo := origin + _rot_xz(Vector3(float(rx_g), 0.14, 0.48), rot_q)
+				var r_hi := origin + _rot_xz(Vector3(float(rx_g), 0.96, -0.48), rot_q)
+				var r_n := _rot_xz(Vector3(0.0, 0.707, 0.707), rot_q)
+				var r_r := _rot_xz(Vector3(0.024, 0.0, 0.0), rot_q)
+				sv += _emit_quad_oriented(st_s, r_hi - r_r, r_hi + r_r, r_lo + r_r, r_lo - r_r, r_n, tc["uv"], tc["col"])
+			sv += _emit_rot_box(st_s, origin, rot_q, Vector3(-0.50, 0.93, -0.50), Vector3(0.50, 0.99, -0.45), tc["uv"], tc["col"])
+			sv += _emit_rot_box(st_s, origin, rot_q, Vector3(-0.50, 0.12, 0.45), Vector3(0.50, 0.18, 0.50), tc["uv"], tc["col"])
+			var g_target := st_g if st_g != null else st_s
+			var t00 := origin + _rot_xz(Vector3(-0.46, 0.95, -0.46), rot_q)
+			var t10 := origin + _rot_xz(Vector3(0.46, 0.95, -0.46), rot_q)
+			var p01 := origin + _rot_xz(Vector3(-0.46, 0.15, 0.46), rot_q)
+			var p11 := origin + _rot_xz(Vector3(0.46, 0.15, 0.46), rot_q)
+			var ga := _emit_quad_oriented(g_target, t00, t10, p11, p01, _rot_xz(Vector3(0.0, 0.707, 0.707), rot_q), Vector2(0.5, 0.5), Color("#C4EEF4"))
+			if st_g != null:
+				gv += ga
+			else:
+				sv += ga
+			return Vector4i(sv, ev, gv, wv)
 		if is_roof:
 			# Pitched Chinese/Mediterranean tile roof eave with dark timber backing, 4 stepped tile courses
 			# and 0.08m drip eave overhang along the low side!
@@ -1311,7 +2199,7 @@ func _emit_voxel_geometry(
 					sv += _emit_rot_box(st_s, origin, rot_q, Vector3(rx - 0.055, y_top - 0.02, z_hi + 0.01), Vector3(rx + 0.055, y_top + 0.045, z_lo + 0.01), mc["uv"], mc["col"])
 			# Subtle top ridge trim roll
 			sv += _emit_rot_box(st_s, origin, rot_q, Vector3(-0.505, 0.94, -0.51), Vector3(0.505, 1.03, -0.35), tc["uv"], tc["col"])
-			return Vector2i(sv, ev)
+			return Vector4i(sv, ev, gv, wv)
 		# Architectural walkable stone/brick/oak stairs with subtle tread nosings.
 		# When 4 subcells form a 1-layer 2m staircase (`top_vy == 0`), seamlessly merge into
 		# 4 continuous ascending treads (0 -> 0.25 -> 0.50 -> 0.75 -> 1.00m, or 0 -> 1.32m at a cliff)!
@@ -1341,7 +2229,7 @@ func _emit_voxel_geometry(
 			sv += _emit_rot_box(st_s, origin, rot_q, Vector3(-0.50, 0.44, -0.50), Vector3(0.50, 0.50, 0.52), tc["uv"], tc["col"])
 			sv += _emit_rot_box(st_s, origin, rot_q, Vector3(-0.50, 0.50, -0.50), Vector3(0.50, 0.94, 0.0), mc["uv"], mc["col"])
 			sv += _emit_rot_box(st_s, origin, rot_q, Vector3(-0.50, 0.94, -0.50), Vector3(0.50, 1.00, 0.02), tc["uv"], tc["col"])
-		return Vector2i(sv, ev)
+		return Vector4i(sv, ev, gv, wv)
 
 	if shape_id == SHAPE_BEAM:
 		var mode := rot_q & 3
@@ -1372,7 +2260,7 @@ func _emit_voxel_geometry(
 			sv += _emit_box_raw(st_s, origin + Vector3(-0.50, 0.62, -0.17), origin + Vector3(0.50, 0.96, 0.17), mc["uv"], mc["col"], 63)
 			sv += _emit_box_raw(st_s, origin + Vector3(-0.17, 0.62, -0.50), origin + Vector3(0.17, 0.96, 0.50), mc["uv"], mc["col"], 63)
 			sv += _emit_box_raw(st_s, origin + Vector3(-0.22, 0.56, -0.22), origin + Vector3(0.22, 1.00, 0.22), tc["uv"], tc["col"], 63)
-		return Vector2i(sv, ev)
+		return Vector4i(sv, ev, gv, wv)
 
 	if shape_id == SHAPE_LATTICE:
 		# True 3D pierced begonia-cross garden lattice window!
@@ -1408,14 +2296,9 @@ func _emit_voxel_geometry(
 		sv += _emit_rot_box(st_s, origin, rq, Vector3(-0.19, 0.635, gz0), Vector3(0.19, 0.68, gz1), dark_c["uv"], dark_c["col"])
 		sv += _emit_rot_box(st_s, origin, rq, Vector3(-0.19, 0.365, gz0), Vector3(-0.145, 0.635, gz1), dark_c["uv"], dark_c["col"])
 		sv += _emit_rot_box(st_s, origin, rq, Vector3(0.145, 0.365, gz0), Vector3(0.19, 0.635, gz1), dark_c["uv"], dark_c["col"])
-		return Vector2i(sv, ev)
+		return Vector4i(sv, ev, gv, wv)
 
 	if shape_id == SHAPE_ARCH:
-		# Sculptural 1m Quarter-Arch Spandrel Bracket (5 smooth circular segments + archivolt trim)
-		# rot_q = 0: solid corner at West-Top (-X, +Y), arch opens toward East-Bottom (+X, -Y) [Left half of E-W arch]
-		# rot_q = 1: solid corner at East-Top (+X, +Y), arch opens toward West-Bottom (-X, -Y) [Right half of E-W arch]
-		# rot_q = 2: solid corner at North-Top (-Z, +Y), arch opens toward South-Bottom (+Z, -Y) [North half of N-S arch]
-		# rot_q = 3: solid corner at South-Top (+Z, +Y), arch opens toward North-Bottom (-Z, -Y) [South half of N-S arch]
 		var arch_rq := 0
 		var flip_x := false
 		match rot_q & 3:
@@ -1424,9 +2307,108 @@ func _emit_voxel_geometry(
 			2: arch_rq = 3; flip_x = false
 			_: arch_rq = 3; flip_x = true
 		sv += _emit_quarter_arch(st_s, origin, arch_rq, flip_x, mc["uv"], mc["col"], tc["uv"], tc["col"], in_water_base, pier_c["uv"], pier_c["col"])
-		return Vector2i(sv, ev)
+		return Vector4i(sv, ev, gv, wv)
 
-	return Vector2i(sv, ev)
+	if shape_id == SHAPE_DOOR:
+		# Static 2m door frame: stone threshold sill + left/right timber/stone jambs + lintel header
+		sv += _emit_rot_box(st_s, origin, rot_q, Vector3(-0.50, 0.0, -0.14), Vector3(0.50, 0.08, 0.14), stone_c["uv"], stone_c["col"])
+		sv += _emit_rot_box(st_s, origin, rot_q, Vector3(-0.50, 0.08, -0.11), Vector3(-0.42, 1.90, 0.11), tc["uv"], tc["col"])
+		sv += _emit_rot_box(st_s, origin, rot_q, Vector3(0.42, 0.08, -0.11), Vector3(0.50, 1.90, 0.11), tc["uv"], tc["col"])
+		sv += _emit_rot_box(st_s, origin, rot_q, Vector3(-0.50, 1.88, -0.14), Vector3(0.50, 2.00, 0.14), tc["uv"], tc["col"])
+		return Vector4i(sv, ev, gv, wv)
+
+	if shape_id == SHAPE_BENCH:
+		# Sittable stone drum stool OR Jiangnan Meirenkao wooden gallery bench with backrest!
+		var is_wood_bench := mat_id in [MAT_OAK, MAT_PLASTER, MAT_BRICK]
+		if is_wood_bench:
+			# Stone/timber legs + seat plank (y=0.38..0.48) + graceful angled backrest balustrade on -Z
+			sv += _emit_rot_box(st_s, origin, rot_q, Vector3(-0.42, 0.0, -0.34), Vector3(-0.28, 0.40, 0.34), dark_c["uv"], dark_c["col"])
+			sv += _emit_rot_box(st_s, origin, rot_q, Vector3(0.28, 0.0, -0.34), Vector3(0.42, 0.40, 0.34), dark_c["uv"], dark_c["col"])
+			sv += _emit_rot_box(st_s, origin, rot_q, Vector3(-0.48, 0.38, -0.38), Vector3(0.48, 0.49, 0.38), oak_c["uv"], oak_c["col"])
+			# Meirenkao back uprights + sloped top armrest rail + vertical balusters
+			for bx_p in [-0.44, -0.16, 0.16, 0.44]:
+				sv += _emit_rot_box(st_s, origin, rot_q, Vector3(float(bx_p) - 0.04, 0.49, -0.40), Vector3(float(bx_p) + 0.04, 0.94, -0.31), dark_c["uv"], dark_c["col"])
+			sv += _emit_rot_box(st_s, origin, rot_q, Vector3(-0.48, 0.90, -0.44), Vector3(0.48, 1.02, -0.26), mc["uv"], mc["col"])
+			sv += _emit_rot_box(st_s, origin, rot_q, Vector3(-0.46, 0.66, -0.39), Vector3(0.46, 0.73, -0.32), oak_c["uv"], oak_c["col"])
+		else:
+			# Carved garden stone drum stool with plinth foot, waist groove & beveled top cushion
+			sv += _emit_rot_box(st_s, origin, rot_q, Vector3(-0.34, 0.0, -0.34), Vector3(0.34, 0.12, 0.34), tc["uv"], tc["col"])
+			sv += _emit_rot_box(st_s, origin, rot_q, Vector3(-0.28, 0.12, -0.28), Vector3(0.28, 0.38, 0.28), mc["uv"], mc["col"])
+			sv += _emit_rot_box(st_s, origin, rot_q, Vector3(-0.40, 0.38, -0.40), Vector3(0.40, 0.50, 0.40), warm_c["uv"], warm_c["col"])
+		return Vector4i(sv, ev, gv, wv)
+
+	if shape_id == SHAPE_SPOUT:
+		# Spring bamboo / carved stone-beast wall spout + catch basin + animated flowing water arc!
+		var is_bamboo := (mat_id == MAT_OAK)
+		var over_water := false
+		if tile_map != null:
+			var f_dir := _rot_xz(Vector3(0.0, 0.0, 1.0), rot_q)
+			var front_vx := vpos.x + int(roundf(f_dir.x))
+			var front_vz := vpos.z + int(roundf(f_dir.z))
+			over_water = tile_map.is_water_cell(vpos.x >> 1, vpos.z >> 1) or (in_bounds(front_vx, 0, front_vz) and tile_map.is_water_cell(front_vx >> 1, front_vz >> 1))
+		if is_bamboo:
+			# Timber cross-brace + bamboo spring chute sloping forward toward +Z
+			sv += _emit_rot_box(st_s, origin, rot_q, Vector3(-0.30, 0.0, -0.36), Vector3(-0.18, 0.78, -0.22), dark_c["uv"], dark_c["col"])
+			sv += _emit_rot_box(st_s, origin, rot_q, Vector3(0.18, 0.0, -0.36), Vector3(0.30, 0.78, -0.22), dark_c["uv"], dark_c["col"])
+			sv += _emit_rot_box(st_s, origin, rot_q, Vector3(-0.34, 0.60, -0.34), Vector3(0.34, 0.70, -0.24), dark_c["uv"], dark_c["col"])
+			sv += _emit_rot_box(st_s, origin, rot_q, Vector3(-0.09, 0.66, -0.46), Vector3(0.09, 0.82, 0.06), oak_c["uv"], oak_c["col"])
+			sv += _emit_rot_box(st_s, origin, rot_q, Vector3(-0.08, 0.58, 0.02), Vector3(0.08, 0.73, 0.36), oak_c["uv"], oak_c["col"])
+		else:
+			# Carved bluestone/warmstone wall backing medallion + beast-head spout projecting to +Z
+			sv += _emit_rot_box(st_s, origin, rot_q, Vector3(-0.38, 0.36, -0.50), Vector3(0.38, 0.94, -0.24), mc["uv"], mc["col"])
+			sv += _emit_rot_box(st_s, origin, rot_q, Vector3(-0.22, 0.52, -0.26), Vector3(0.22, 0.84, 0.08), tc["uv"], tc["col"])
+			sv += _emit_rot_box(st_s, origin, rot_q, Vector3(-0.12, 0.56, 0.04), Vector3(0.12, 0.72, 0.30), stone_c["uv"], stone_c["col"])
+		var basin_y := 0.22
+		if not over_water:
+			# Carved semicircular stone catch basin at y = 0.0..0.32m
+			sv += _emit_rot_box(st_s, origin, rot_q, Vector3(-0.42, 0.0, -0.22), Vector3(0.42, 0.14, 0.44), stone_c["uv"], stone_c["col"])
+			sv += _emit_rot_box(st_s, origin, rot_q, Vector3(-0.42, 0.14, -0.22), Vector3(-0.32, 0.32, 0.44), tc["uv"], tc["col"])
+			sv += _emit_rot_box(st_s, origin, rot_q, Vector3(0.32, 0.14, -0.22), Vector3(0.42, 0.32, 0.44), tc["uv"], tc["col"])
+			sv += _emit_rot_box(st_s, origin, rot_q, Vector3(-0.32, 0.14, 0.34), Vector3(0.32, 0.32, 0.44), tc["uv"], tc["col"])
+		else:
+			basin_y = -0.22
+		# Sparkling flowing water arc + basin pool surface!
+		var w_target := st_w if st_w != null else st_s
+		var wa := 0
+		wa += _emit_rot_box(w_target, origin, rot_q, Vector3(-0.055, basin_y, 0.24), Vector3(0.055, 0.62, 0.36), Vector2(0.5, 0.5), Color("#74D2E4"))
+		wa += _emit_rot_box(w_target, origin, rot_q, Vector3(-0.06, 0.54, 0.16), Vector3(0.06, 0.64, 0.32), Vector2(0.5, 0.5), Color("#9CE4F0"))
+		if not over_water:
+			wa += _emit_rot_box(w_target, origin, rot_q, Vector3(-0.32, 0.20, -0.16), Vector3(0.32, 0.27, 0.34), Vector2(0.5, 0.5), Color("#74D2E4"))
+		if st_w != null:
+			wv += wa
+		else:
+			sv += wa
+		return Vector4i(sv, ev, gv, wv)
+
+	if shape_id == SHAPE_PLAQUE:
+		# Framed pixel-art signboard: freestanding timber/stone stand at vy=0 without backing wall,
+		# or crisp hanging courtyard gate plaque when mounted on a wall or vy >= 1!
+		var back_v := _rot_xz(Vector3(0.0, 0.0, -1.0), rot_q)
+		var has_back := tile_map != null and get_block(tile_map, vpos.x + int(roundf(back_v.x)), vpos.y, vpos.z + int(roundf(back_v.z))) > 0
+		var is_stand := (vpos.y == 0 and not has_back)
+		if is_stand:
+			# Dual stone feet + upright timber posts + framed board (y=0.38..0.94, z=-0.06..0.08)
+			sv += _emit_rot_box(st_s, origin, rot_q, Vector3(-0.40, 0.0, -0.14), Vector3(-0.24, 0.14, 0.14), stone_c["uv"], stone_c["col"])
+			sv += _emit_rot_box(st_s, origin, rot_q, Vector3(0.24, 0.0, -0.14), Vector3(0.40, 0.14, 0.14), stone_c["uv"], stone_c["col"])
+			sv += _emit_rot_box(st_s, origin, rot_q, Vector3(-0.36, 0.14, -0.05), Vector3(-0.28, 0.94, 0.05), dark_c["uv"], dark_c["col"])
+			sv += _emit_rot_box(st_s, origin, rot_q, Vector3(0.28, 0.14, -0.05), Vector3(0.36, 0.94, 0.05), dark_c["uv"], dark_c["col"])
+			sv += _emit_rot_box(st_s, origin, rot_q, Vector3(-0.44, 0.38, -0.06), Vector3(0.44, 0.94, 0.08), tc["uv"], tc["col"])
+			sv += _emit_rot_box(st_s, origin, rot_q, Vector3(-0.48, 0.92, -0.12), Vector3(0.48, 1.00, 0.14), mc["uv"], mc["col"])
+		elif vpos.y >= 1 and not has_back:
+			# Hanging courtyard gate lintel signboard mounted proudly at front (+Z) with twin suspension chains
+			sv += _emit_rot_box(st_s, origin, rot_q, Vector3(-0.30, 0.80, 0.18), Vector3(-0.24, 1.00, 0.24), dark_c["uv"], dark_c["col"])
+			sv += _emit_rot_box(st_s, origin, rot_q, Vector3(0.24, 0.80, 0.18), Vector3(0.30, 1.00, 0.24), dark_c["uv"], dark_c["col"])
+			sv += _emit_rot_box(st_s, origin, rot_q, Vector3(-0.44, 0.20, 0.15), Vector3(0.44, 0.80, 0.29), tc["uv"], tc["col"])
+			sv += _emit_rot_box(st_s, origin, rot_q, Vector3(-0.48, 0.76, 0.13), Vector3(0.48, 0.84, 0.32), mc["uv"], mc["col"])
+			sv += _emit_rot_box(st_s, origin, rot_q, Vector3(-0.48, 0.16, 0.13), Vector3(0.48, 0.24, 0.32), mc["uv"], mc["col"])
+		else:
+			# Wall-mounted courtyard plaque frame flush against -Z face
+			sv += _emit_rot_box(st_s, origin, rot_q, Vector3(-0.44, 0.22, -0.49), Vector3(0.44, 0.82, -0.36), tc["uv"], tc["col"])
+			sv += _emit_rot_box(st_s, origin, rot_q, Vector3(-0.48, 0.78, -0.50), Vector3(0.48, 0.86, -0.32), mc["uv"], mc["col"])
+			sv += _emit_rot_box(st_s, origin, rot_q, Vector3(-0.48, 0.18, -0.50), Vector3(0.48, 0.26, -0.32), mc["uv"], mc["col"])
+		return Vector4i(sv, ev, gv, wv)
+
+	return Vector4i(sv, ev, gv, wv)
 
 
 func _emit_quarter_arch(

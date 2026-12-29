@@ -784,22 +784,21 @@ func _layout_slots_subview(footer_y: float, footer_h: float, pad: float) -> void
 	var total_pages := maxi(1, int(ceilf(float(slots.size()) / float(CARDS_PER_PAGE))))
 	page = clampi(page, 0, total_pages - 1)
 	var pag_h := 22.0 if total_pages > 1 else 0.0
-	var inner_pad := M.SP_8
-	var avail_h := _lcd_rect.size.y - inner_pad * 2.0 - (pag_h + M.SP_4 if pag_h > 0.0 else 0.0)
-	var gap_y := M.SP_8
-	var card_h := floorf((avail_h - gap_y * float(CARDS_PER_PAGE - 1)) / float(CARDS_PER_PAGE))
-	card_h = clampf(card_h, 48.0, 108.0)
+	var inner_pad_x := 8.0 if _tier == M.TIER_TINY else 12.0
+	var inner_pad_y := 6.0 if _is_compact else 8.0
+	var gap_x := 8.0 if _tier == M.TIER_TINY else 12.0
+	var bay_h := maxf(88.0, roundf(_lcd_rect.size.y - inner_pad_y * 2.0 - (pag_h + M.SP_4 if pag_h > 0.0 else 0.0)))
+	var bay_w := floorf((_lcd_rect.size.x - inner_pad_x * 2.0 - gap_x * float(CARDS_PER_PAGE - 1)) / float(CARDS_PER_PAGE))
 	var start_idx := page * CARDS_PER_PAGE
 	var end_idx := mini(slots.size(), start_idx + CARDS_PER_PAGE)
-	var cx := roundf(_lcd_rect.position.x + inner_pad)
-	var cw := roundf(_lcd_rect.size.x - inner_pad * 2.0)
-	var cy := roundf(_lcd_rect.position.y + inner_pad)
+	var bx := roundf(_lcd_rect.position.x + inner_pad_x)
+	var by := roundf(_lcd_rect.position.y + inner_pad_y)
 	for idx in range(start_idx, end_idx):
-		_card_rects.append({"rect": Rect2(cx, cy, cw, card_h), "index": idx})
-		cy = roundf(cy + card_h + gap_y)
+		_card_rects.append({"rect": Rect2(bx, by, bay_w, bay_h), "index": idx})
+		bx = roundf(bx + bay_w + gap_x)
 
 	if total_pages > 1:
-		var pag_y := roundf(_lcd_rect.end.y - inner_pad - pag_h)
+		var pag_y := roundf(_lcd_rect.end.y - inner_pad_y - pag_h)
 		var btn_w := 24.0 if _is_compact else 28.0
 		var mid_w := 48.0 if _is_compact else 56.0
 		var tot_w := btn_w * 2.0 + mid_w + 8.0
@@ -829,7 +828,7 @@ func _layout_slots_subview(footer_y: float, footer_h: float, pad: float) -> void
 	var has_pri := not sel.is_empty() and bool(sel.get("exists", false))
 	var need_w := new_w + left_gap + imp_w + M.SP_8 + (del_w + del_detent + exp_w if not sel.is_empty() else 0.0) + (M.SP_8 + pri_w if has_pri else 0.0)
 	if need_w > right_x - left_x:
-		# Narrow windows: the 5-key footer overlapped (删除 covered 导入存档). Tighten keys before anything collides.
+		# Narrow windows: tighten footer keycaps so the 5-key footer never overlaps.
 		new_w = 78.0
 		imp_w = 78.0
 		pri_w = 100.0
@@ -837,6 +836,15 @@ func _layout_slots_subview(footer_y: float, footer_h: float, pad: float) -> void
 		del_w = 54.0
 		left_gap = 6.0
 		del_detent = M.SP_8
+		var need_w2 := new_w + left_gap + imp_w + 6.0 + (del_w + del_detent + exp_w if not sel.is_empty() else 0.0) + (6.0 + pri_w if has_pri else 0.0)
+		if need_w2 > right_x - left_x:
+			new_w = 70.0
+			imp_w = 70.0
+			pri_w = 92.0
+			exp_w = 46.0
+			del_w = 46.0
+			left_gap = 4.0
+			del_detent = 6.0
 	_btn_new_rect = Rect2(left_x, footer_y, new_w, footer_h)
 	_btn_import_rect = Rect2(roundf(_btn_new_rect.end.x + left_gap), footer_y, imp_w, footer_h)
 
@@ -846,9 +854,9 @@ func _layout_slots_subview(footer_y: float, footer_h: float, pad: float) -> void
 		# single `新建家园` keycap on the left as the one primary action (never two `新建家园` buttons).
 		if bool(sel.get("exists", false)):
 			_btn_primary_rect = Rect2(roundf(right_cursor - pri_w), footer_y, pri_w, footer_h)
-			right_cursor = _btn_primary_rect.position.x - M.SP_8
+			right_cursor = _btn_primary_rect.position.x - (6.0 if new_w <= 72.0 else M.SP_8)
 		_btn_export_rect = Rect2(roundf(right_cursor - exp_w), footer_y, exp_w, footer_h)
-		# Nintendo Destructive Action Quarantine: 12px spatial detent separating [删除] from [导出 / 继续游戏]
+		# Destructive Action Quarantine: spatial detent separating [删除] from [导出 / 继续游戏]
 		_btn_delete_rect = Rect2(roundf(_btn_export_rect.position.x - del_detent - del_w), footer_y, del_w, footer_h)
 
 
@@ -1552,7 +1560,7 @@ func _unhandled_input(event: InputEvent) -> void:
 			elif mode == "ingame" or can_return_to_title:
 				close_modal()
 				get_viewport().set_input_as_handled()
-		KEY_UP:
+		KEY_LEFT, KEY_UP:
 			if _sub_mode == "slots" and slots.size() > 1:
 				selected_index = maxi(0, selected_index - 1)
 				page = selected_index / CARDS_PER_PAGE
@@ -1569,7 +1577,7 @@ func _unhandled_input(event: InputEvent) -> void:
 				_compute_layout()
 				queue_redraw()
 				get_viewport().set_input_as_handled()
-		KEY_DOWN:
+		KEY_RIGHT, KEY_DOWN:
 			if _sub_mode == "slots" and slots.size() > 1:
 				selected_index = mini(slots.size() - 1, selected_index + 1)
 				page = selected_index / CARDS_PER_PAGE
@@ -1689,8 +1697,11 @@ func _draw() -> void:
 				_kstate.is_hovered("close")
 			)
 
-	# Layer 2: Main Recessed Dot-Matrix LCD Screen (strictly <= 2 nested containers!)
-	M.draw_lcd_screen(self, _lcd_rect, false, true)
+	# Layer 2: Warm Molded Putty 3-Bay Cartridge Deck (slots) or Recessed Cream LCD (import)
+	if _sub_mode == "slots":
+		_draw_warm_bay_deck(_lcd_rect)
+	else:
+		M.draw_lcd_screen(self, _lcd_rect, false, true)
 
 	var y_off := IsleMotionScript.calc_tab_switch_offset_y(_tab_anim_s)
 	if _sub_mode == "slots":
@@ -1717,6 +1728,209 @@ func _draw() -> void:
 		M.draw_key_hint(self, _header_save_rect, "立即保存")
 
 
+func _draw_warm_bay_deck(r: Rect2) -> void:
+	## Warm molded putty recessed hardware deck well (#DDD4BF) with subtle molded ribs — zero dark slab!
+	var x := roundf(r.position.x)
+	var y := roundf(r.position.y)
+	var w := roundf(r.size.x)
+	var h := roundf(r.size.y)
+	draw_rect(Rect2(x + 1.0, y, w - 2.0, h), Color("#8E8571"), true)
+	draw_rect(Rect2(x, y + 1.0, w, h - 2.0), Color("#8E8571"), true)
+	draw_rect(Rect2(x + 1.0, y + 1.0, w - 2.0, h - 2.0), Color("#DDD4BF"), true)
+	var ry := y + 26.0
+	while ry < y + h - 8.0:
+		draw_rect(Rect2(x + 4.0, ry, w - 8.0, 1.0), Color("#D2C8B2"), true)
+		ry += 12.0
+	draw_rect(Rect2(x + 1.0, y + 1.0, w - 2.0, 2.0), Color("#C4B9A2"), true)
+	draw_rect(Rect2(x + 1.0, y + h - 1.0, w - 2.0, 1.0), Color("#F6F1E3"), true)
+
+
+func _draw_empty_cartridge_socket(f: Font, r: Rect2, is_sel: bool, is_hov: bool) -> void:
+	var sx := roundf(r.position.x)
+	var sy := roundf(r.position.y + 3.0)
+	var cw := roundf(r.size.x)
+	var ch := maxf(56.0, roundf(r.size.y - 5.0))
+	var cavity := Color("#D8D0BC") if (is_sel or is_hov) else Color("#CFC6B0")
+	draw_rect(Rect2(sx, sy, cw, ch), Color("#B5AA92"), true)
+	draw_rect(Rect2(sx + 2.0, sy + 2.0, cw - 4.0, ch - 4.0), cavity, true)
+	draw_rect(Rect2(sx + 2.0, sy + 2.0, cw - 4.0, 2.0), Color("#BEB49D"), true)
+	# Side vertical guide rails
+	draw_rect(Rect2(sx + 4.0, sy + 8.0, 3.0, maxf(16.0, ch - 24.0)), Color("#BDB39C"), true)
+	draw_rect(Rect2(sx + cw - 7.0, sy + 8.0, 3.0, maxf(16.0, ch - 24.0)), Color("#BDB39C"), true)
+	# Bottom warm brass connector socket
+	var sock_w := maxf(24.0, cw - 28.0)
+	var sock_x := roundf(sx + (cw - sock_w) * 0.5)
+	var sock_y := roundf(sy + ch - 12.0)
+	draw_rect(Rect2(sock_x, sock_y, sock_w, 8.0), Color("#8F8572"), true)
+	var px := sock_x + 5.0
+	while px + 3.0 <= sock_x + sock_w - 5.0:
+		draw_rect(Rect2(px, sock_y + 2.0, 3.0, 4.0), Color("#C9A65B"), true)
+		px += 7.0
+
+	var text_w := maxf(40.0, cw - 16.0)
+	var mid_y := roundf(sy + (ch - 14.0) * 0.5)
+	M.draw_text(self, f, Vector2(sx + 8.0, M.text_baseline_y(mid_y - 16.0, 16.0, 12)), M.fit_text_px("空存档位", text_w, 12), HORIZONTAL_ALIGNMENT_CENTER, text_w, 12, Color("#4A443A"))
+	M.draw_text(self, f, Vector2(sx + 8.0, M.text_baseline_y(mid_y + 2.0, 16.0, 12)), M.fit_text_px("可新建或导入", text_w, 12), HORIZONTAL_ALIGNMENT_CENTER, text_w, 12, Color("#6E6658"))
+	if is_sel or is_hov:
+		M.draw_focus_brackets(self, Rect2(sx, sy, cw, ch), _cursor_phase_s, M.COL_HOT)
+
+
+func _draw_warm_cartridge(f: Font, r: Rect2, s: Dictionary, is_sel: bool, is_hov: bool, is_active_live: bool) -> void:
+	var x := roundf(r.position.x)
+	var y := roundf(r.position.y)
+	var w := roundf(r.size.x)
+	var h := roundf(r.size.y)
+	var cy := y + (3.0 if is_sel else 0.0)
+	var st := String(s.get("status", "ok"))
+	var is_lk := bool(s.get("is_lake", false))
+
+	# Warm recessed hardware socket mouth at bottom
+	draw_rect(Rect2(x - 2.0, y + h - 13.0, w + 4.0, 13.0), Color("#A89E87"), true)
+	draw_rect(Rect2(x - 1.0, y + h - 12.0, w + 2.0, 11.0), Color("#7A715F"), true)
+
+	# Molded plastic cartridge shell with top-right Poka-Yoke chamfer
+	var shell := Color("#F8F3E6") if is_sel else (Color("#F2EBDA") if is_hov else Color("#EAE2CF"))
+	if st == "corrupt":
+		shell = Color("#F8ECE8") if is_sel else Color("#EFE1DC")
+	var shell_hi := Color("#FFFDF8")
+	var bd := M.COL_DANGER if (st == "corrupt" and is_sel) else Color("#5A544A")
+	var body_h := maxf(54.0, h - 6.0)
+
+	draw_rect(Rect2(x + 2.0, cy, w - 8.0, body_h), bd, true)
+	draw_rect(Rect2(x, cy + 2.0, w - 2.0, body_h - 2.0), bd, true)
+	draw_rect(Rect2(x + w - 6.0, cy + 4.0, 6.0, body_h - 4.0), bd, true)
+	draw_rect(Rect2(x + 2.0, cy + 2.0, w - 9.0, body_h - 3.0), shell, true)
+	draw_rect(Rect2(x + w - 7.0, cy + 5.0, 5.0, body_h - 6.0), shell, true)
+	draw_rect(Rect2(x + 3.0, cy + 2.0, maxf(10.0, w - 11.0), 2.0), shell_hi, true)
+	draw_rect(Rect2(x + 2.0, cy + 3.0, 2.0, maxf(10.0, body_h - 6.0)), shell_hi, true)
+	draw_rect(Rect2(x + 3.0, cy + body_h - 3.0, w - 6.0, 2.0), Color("#C2B8A1"), true)
+
+	# Top horizontal thumb-grip ridges + tactile status slider
+	var grip_w := maxf(16.0, w - 36.0)
+	for g in range(3):
+		draw_rect(Rect2(x + 9.0, cy + 5.0 + float(g) * 4.0, grip_w, 1.0), Color("#C5BBA4"), true)
+		draw_rect(Rect2(x + 9.0, cy + 6.0 + float(g) * 4.0, grip_w, 1.0), shell_hi, true)
+	draw_rect(Rect2(x + w - 21.0, cy + 6.0, 10.0, 7.0), Color("#5A544A"), true)
+	var tab_c := Color("#C94B38") if st == "corrupt" else (Color("#4FD07A") if (is_active_live or bool(s.get("is_last_active", false))) else Color("#F2885A"))
+	draw_rect(Rect2(x + w - 20.0, cy + 7.0, 5.0, 5.0), tab_c, true)
+
+	# Bottom brass connector pins seated into socket mouth
+	var pin_w := maxf(24.0, w - 24.0)
+	var pin_x := roundf(x + (w - pin_w) * 0.5)
+	var pin_y := roundf(cy + body_h - 1.0)
+	draw_rect(Rect2(pin_x, pin_y, pin_w, 5.0), Color("#574E42"), true)
+	var pxi := pin_x + 4.0
+	while pxi + 3.0 <= pin_x + pin_w - 4.0:
+		draw_rect(Rect2(pxi, pin_y + 1.0, 3.0, 3.0), Color("#DFB553"), true)
+		pxi += 6.0
+
+	# Crisp White Sticker Label on Cartridge Belly
+	var lx := x + 7.0
+	var ly := cy + 20.0
+	var lw := maxf(54.0, w - 14.0)
+	var lh := maxf(40.0, body_h - 27.0)
+	draw_rect(Rect2(lx - 1.0, ly - 1.0, lw + 2.0, lh + 2.0), Color("#B7AD96"), true)
+	draw_rect(Rect2(lx, ly, lw, lh), Color("#FFFDF8"), true)
+
+	# Top Season & Biome pastel band
+	var band_h := 16.0 if lh < 102.0 else 18.0
+	var band_bg := Color("#ECF6EC")
+	var band_bd := Color("#AED4B2")
+	var band_fg := Color("#286B3E")
+	var band_txt := ""
+	if st == "corrupt":
+		band_bg = Color("#FCE8E4"); band_bd = Color("#DF9E92"); band_fg = Color("#9B2E1E")
+		band_txt = "存档损坏"
+	elif st == "backup_recoverable":
+		band_bg = Color("#FFF2DE"); band_bd = Color("#E2B678"); band_fg = Color("#8C4D16")
+		band_txt = "备份可恢复"
+	elif String(s.get("phase", "")) == "checkin":
+		band_bg = Color("#EAF2FA"); band_bd = Color("#ACC8E2"); band_fg = Color("#2E5C84")
+		band_txt = "登记中 · %s" % ("湖区" if is_lk else "海岛")
+	else:
+		var s_meta: Dictionary = SEASON_META.get(String(s.get("season_id", "summer")), SEASON_META["summer"]) as Dictionary
+		band_bg = Color(String(s_meta.get("bg", "#ECF6EC")))
+		band_bd = Color(String(s_meta.get("bd", "#AED4B2")))
+		band_fg = Color(String(s_meta.get("fg", "#286B3E")))
+		band_txt = "%s · %s" % [String(s_meta.get("label", "夏季")), "湖区" if is_lk else "海岛"]
+
+	draw_rect(Rect2(lx, ly, lw, band_h), band_bg, true)
+	draw_rect(Rect2(lx, ly + band_h, lw, 1.0), band_bd, true)
+	M.draw_text(self, f, Vector2(lx + 5.0, M.text_baseline_y(ly, band_h, 12)), M.fit_text_px(band_txt, lw - 10.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, band_fg)
+
+	# Clothed 3D Voxel Resident Portrait Well + Island & Player Names
+	var p_sz := 38.0 if (lw >= 140.0 and lh >= 116.0) else (32.0 if (lw >= 122.0 and lh >= 96.0) else 26.0)
+	var px0 := roundf(lx + 5.0)
+	var py0 := roundf(ly + band_h + (5.0 if lh >= 98.0 else 4.0))
+	var port_r := Rect2(px0, py0, p_sz, p_sz)
+	var port_bg := Color("#EFE3DF") if st == "corrupt" else (Color("#E8F3EE") if is_lk else Color("#F3EEE1"))
+	var port_bd := Color("#CFA89E") if st == "corrupt" else Color("#CFC5AE")
+	draw_rect(port_r, port_bd, true)
+	draw_rect(port_r.grow(-1.0), port_bg, true)
+	if st == "corrupt":
+		var err_ic := M.get_duotone_icon("alert", 12, false)
+		if err_ic != null:
+			draw_texture(err_ic, Vector2(roundf(port_r.position.x + (p_sz - 12.0) * 0.5), roundf(port_r.position.y + (p_sz - 12.0) * 0.5)))
+	else:
+		var p_tex := _get_slot_portrait(s)
+		if p_tex != null:
+			draw_texture_rect(p_tex, port_r.grow(-2.0), false)
+
+	var tx := roundf(port_r.end.x + 6.0)
+	var tw := maxf(32.0, roundf(lx + lw - 5.0 - tx))
+	var isl_nm := String(s.get("island_name", "MaiValley")).strip_edges()
+	if isl_nm.is_empty():
+		isl_nm = "MaiValley"
+	var ply_nm := String(s.get("player_name", "麦麦")).strip_edges()
+	if ply_nm.is_empty():
+		ply_nm = "麦麦"
+	var top_line_h := roundf(p_sz * 0.5)
+	M.draw_text(self, f, Vector2(tx, M.text_baseline_y(py0, top_line_h, 12)), M.fit_text_px(isl_nm, tw, 12), HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, M.COL_INK_DEEP, true)
+	M.draw_text(self, f, Vector2(tx, M.text_baseline_y(py0 + top_line_h, top_line_h, 12)), M.fit_text_px(ply_nm, tw, 12), HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, M.COL_SCREEN_DIM)
+
+	# Bottom Metadata Area inside Sticker Label
+	var div_y := roundf(port_r.end.y + (5.0 if lh >= 104.0 else 3.0))
+	var rem_h := (ly + lh) - (div_y + 2.0)
+	if rem_h >= 14.0:
+		draw_rect(Rect2(lx + 5.0, div_y, lw - 10.0, 1.0), Color("#E5DEC9"), true)
+		var meta_w := maxf(40.0, lw - 10.0)
+		var row_a_y := div_y + (3.0 if rem_h >= 34.0 else 1.0)
+		var row_a_txt := ""
+		var row_b_txt := ""
+		if st == "corrupt":
+			row_a_txt = "主档异常已保留"
+			row_b_txt = "无可用自动备份"
+		else:
+			var res_arr: Variant = s.get("preview_residents", [])
+			var res_n := (res_arr as Array).size() if (res_arr is Array) else 0
+			var days_n := int(s.get("days_played", 0))
+			var day_s := "启程前" if days_n <= 0 else ("第 %d 天" % days_n)
+			if res_n > 0:
+				if meta_w >= 126.0:
+					row_a_txt = "常驻居民 %d 位" % res_n
+					row_b_txt = "%s · %s" % [day_s, _format_bells(int(s.get("total_bells", 0)))]
+				elif meta_w >= 106.0:
+					row_a_txt = "居民 %d 位 · %s" % [res_n, "启程前" if days_n <= 0 else ("第%d天" % days_n)]
+					row_b_txt = _format_bells(int(s.get("total_bells", 0)))
+				else:
+					row_a_txt = "%d位 · %s" % [res_n, "启程前" if days_n <= 0 else ("第%d天" % days_n)]
+					row_b_txt = _format_bells(int(s.get("total_bells", 0)))
+			else:
+				row_a_txt = day_s
+				row_b_txt = _format_bells(int(s.get("total_bells", 0)))
+		M.draw_text(self, f, Vector2(lx + 5.0, M.text_baseline_y(row_a_y, 15.0, 12)), M.fit_text_px(row_a_txt, meta_w, 12), HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, M.COL_DANGER if st == "corrupt" else Color("#4A443A"))
+		if rem_h >= 33.0:
+			var row_b_y := row_a_y + 16.0
+			M.draw_text(self, f, Vector2(lx + 5.0, M.text_baseline_y(row_b_y, 15.0, 12)), M.fit_text_px(row_b_txt, meta_w, 12), HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, Color("#7B7263"))
+		if rem_h >= 52.0 and st != "corrupt":
+			var row_c_y := row_a_y + 32.0
+			var ts_s := _format_saved_time(int(s.get("saved_at_unix", 0)))
+			M.draw_text(self, f, Vector2(lx + 5.0, M.text_baseline_y(row_c_y, 15.0, 12)), M.fit_text_px(ts_s, meta_w, 12), HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, Color("#8D8474"))
+
+	if is_sel:
+		M.draw_focus_brackets(self, Rect2(x, cy, w, maxf(54.0, h - 4.0)), _cursor_phase_s, M.COL_HOT)
+
+
 func _draw_slots_lcd(f: Font, y_off: float) -> void:
 	if slots.is_empty():
 		M.draw_empty_state(
@@ -1728,6 +1942,7 @@ func _draw_slots_lcd(f: Font, y_off: float) -> void:
 		)
 		return
 
+	var rail_h := 16.0 if _is_compact else 18.0
 	for c_entry in _card_rects:
 		var idx: int = int(c_entry["index"])
 		if idx < 0 or idx >= slots.size():
@@ -1740,204 +1955,38 @@ func _draw_slots_lcd(f: Font, y_off: float) -> void:
 		var is_hov := _kstate.is_hovered(hit_id)
 		var sid := String(s.get("slot_id", ""))
 		var st := String(s.get("status", "ok"))
+		var exists := bool(s.get("exists", false))
 		var is_active_live := (mode == "ingame" and not active_volatile and sid == active_slot_id)
-		if not bool(s.get("exists", false)):
-			var empty_fill := Color("#FFFDF7") if (is_sel or is_hov) else Color("#F7F2E8")
-			var empty_bd := M.COL_HOT if is_sel else (Color("#D8A684") if is_hov else Color("#D6CCB8"))
-			M._draw_round_box(self, r, empty_fill, empty_bd, 1, 9)
-			if is_sel or is_hov:
-				M.draw_focus_brackets(self, r, _cursor_phase_s, M.COL_HOT)
-			var empty_tx := roundf(r.position.x + 16.0)
-			var badge_reserve := 0.0
-			if r.size.x >= 260.0:
-				var pill_lbl := "开启新家园"
-				var pill_w := roundf(maxf(112.0, M.measure_text_px(pill_lbl, 12) + 50.0))
-				var pill_h := 22.0 if r.size.y >= 60.0 else 20.0
-				var pill_r := Rect2(roundf(r.end.x - 14.0 - pill_w), roundf(r.position.y + (r.size.y - pill_h) * 0.5), pill_w, pill_h)
-				var pill_bg := Color("#FDF2EA") if (is_sel or is_hov) else Color("#EFE9DC")
-				var pill_bd := Color("#E3B398") if (is_sel or is_hov) else Color("#D6CCB8")
-				var pill_fg := M.COL_HOT_SIDE if (is_sel or is_hov) else M.COL_SCREEN_DIM
-				M.draw_badge_pill(self, pill_r, "sparkle", pill_lbl, pill_bg, pill_bd, pill_fg, false)
-				badge_reserve = pill_w + 22.0
-			var empty_title := "存档 %d · 空存档槽" % (idx + 1)
-			var empty_avail := maxf(48.0, r.end.x - 16.0 - badge_reserve - empty_tx)
-			M.draw_text(self, f, Vector2(empty_tx, M.text_baseline_y(r.position.y, r.size.y, 14)), M.fit_text_px(empty_title, empty_avail, 14), HORIZONTAL_ALIGNMENT_LEFT, -1, 14, M.COL_INK_DEEP, true)
-			continue
+		var is_recent := exists and bool(s.get("is_last_active", false))
 
-		var fill_c := Color("#FFFDF7") if is_sel else (Color("#FBF7EC") if is_hov else Color("#F5EFE1"))
-		var bd_c := M.COL_HOT if is_sel else (Color("#69B983") if is_active_live else Color("#D6CCB8"))
-		if st == "corrupt":
-			fill_c = Color("#F9ECE9") if is_sel else Color("#F4E6E2")
-			bd_c = M.COL_DANGER if is_sel else Color("#D8A69C")
-		M._draw_round_box(self, r, fill_c, bd_c, 1, 9)
-		if is_sel:
-			M.draw_focus_brackets(self, r, _cursor_phase_s, M.COL_HOT)
+		# Bay Top Rail: LED + "存档 N" + optional status marker
+		M.draw_led(self, Vector2(r.position.x + 2.0, roundf(r.position.y + (rail_h - 6.0) * 0.5)), is_sel or is_active_live or is_recent)
+		var tag_txt := ""
+		var tag_col := Color("#26754B")
+		if exists:
+			if is_active_live:
+				tag_txt = "当前"
+			elif st == "corrupt":
+				tag_txt = "损坏"
+				tag_col = M.COL_DANGER
+			elif st == "backup_recoverable":
+				tag_txt = "可恢复"
+				tag_col = Color("#8C4D16")
+			elif is_recent:
+				tag_txt = "最近"
+		var tag_w := M.measure_text_px(tag_txt, 12) if not tag_txt.is_empty() else 0.0
+		var slot_lbl := "存档 %d" % (idx + 1)
+		var slot_lbl_x := roundf(r.position.x + 13.0)
+		var slot_lbl_avail := maxf(36.0, r.end.x - 4.0 - (tag_w + 6.0 if tag_w > 0.0 else 0.0) - slot_lbl_x)
+		M.draw_text(self, f, Vector2(slot_lbl_x, M.text_baseline_y(r.position.y, rail_h, 12)), M.fit_text_px(slot_lbl, slot_lbl_avail, 12), HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, M.COL_INK_DEEP if is_sel else Color("#5F5849"))
+		if not tag_txt.is_empty():
+			M.draw_text(self, f, Vector2(roundf(r.end.x - 3.0 - tag_w), M.text_baseline_y(r.position.y, rail_h, 12)), tag_txt, HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, tag_col)
 
-		# Left Clothed 3D Voxel Portrait Well
-		var p_pad := 7.0 if r.size.y < 84.0 else 9.0
-		var p_sz := roundf(clampf(r.size.y - p_pad * 2.0, 50.0, 76.0))
-		var port_r := Rect2(roundf(r.position.x + p_pad), roundf(r.position.y + (r.size.y - p_sz) * 0.5), p_sz, p_sz)
-		var is_lk := bool(s.get("is_lake", false))
-		var port_bg := Color("#E5F2EE") if is_lk else Color("#E7F1F8")
-		var port_bd := Color("#A8CCC2") if is_lk else Color("#AFC8DC")
-		if st == "corrupt":
-			port_bg = Color("#EFE3DF")
-			port_bd = Color("#CFA89E")
-		M._draw_round_box(self, port_r, port_bg, port_bd, 1, 8)
-		if st == "corrupt":
-			var err_ic := M.get_duotone_icon("alert", 24, false)
-			if err_ic != null:
-				draw_texture(err_ic, Vector2(roundf(port_r.position.x + (p_sz - 24.0) * 0.5), roundf(port_r.position.y + (p_sz - 24.0) * 0.5)))
+		var cart_r := Rect2(r.position.x, roundf(r.position.y + rail_h + 2.0), r.size.x, maxf(64.0, r.size.y - rail_h - 2.0))
+		if not exists:
+			_draw_empty_cartridge_socket(f, cart_r, is_sel, is_hov)
 		else:
-			var p_tex := _get_slot_portrait(s)
-			if p_tex != null:
-				var inset := 2.0
-				draw_texture_rect(p_tex, Rect2(port_r.position.x + inset, port_r.position.y + inset, p_sz - inset * 2.0, p_sz - inset * 2.0), false)
-
-		# Right 3-Row Editorial Metadata Readout
-		var tx0 := roundf(port_r.end.x + 10.0)
-		var right_end := roundf(r.end.x - 10.0)
-		var avail_w := maxf(80.0, right_end - tx0)
-		var compact_card := (r.size.y < 82.0)
-		# Below ~66px three stacked rows overlap (pills sat on the title); fold into two text rows.
-		var two_row := (r.size.y < 66.0)
-
-		# Row 1: Player · Homestead Title + Right Status Badge
-		var status_txt := ""
-		var status_ic := ""
-		var status_bg := Color("#EAF6ED")
-		var status_bd := Color("#9ED2AE")
-		var status_fg := Color("#21653A")
-		if st == "backup_recoverable":
-			status_txt = "备份可恢复"
-			status_ic = "lifebuoy"
-			status_bg = Color("#FFF2DE")
-			status_bd = Color("#E2B678")
-			status_fg = Color("#8C4D16")
-		elif st == "corrupt":
-			status_txt = "主档已损坏"
-			status_ic = "alert"
-			status_bg = Color("#FCE8E4")
-			status_bd = Color("#DF9E92")
-			status_fg = Color("#9B2E1E")
-		elif is_active_live:
-			status_txt = "当前家园"
-			status_ic = "sparkle"
-		elif String(s.get("phase", "")) == "checkin":
-			status_txt = "待登记船票"
-			status_ic = "ticket"
-			status_bg = Color("#EAF2FA")
-			status_bd = Color("#ACC8E2")
-			status_fg = Color("#2E5C84")
-		elif bool(s.get("is_last_active", false)):
-			status_txt = "最近游玩"
-			status_ic = "star"
-			status_bg = Color("#FCF4DE")
-			status_bd = Color("#DFC178")
-			status_fg = Color("#7E5A16")
-
-		var badge_w := 0.0
-		var row1_y := roundf(r.position.y + (5.0 if compact_card else 8.0))
-		if two_row:
-			row1_y = roundf(r.position.y + r.size.y * 0.5 - 19.0)
-		if not status_txt.is_empty():
-			badge_w = roundf(M.measure_text_px(status_txt, 12) + 42.0)
-			var br := Rect2(roundf(right_end - badge_w), row1_y, badge_w, 18.0)
-			M.draw_badge_pill(self, br, status_ic, status_txt, status_bg, status_bd, status_fg)
-
-		var title_s := "%s · %s" % [String(s.get("player_name", "麦麦")), String(s.get("island_name", "MaiValley"))]
-		var title_max := maxf(48.0, avail_w - (badge_w + 8.0 if badge_w > 0.0 else 0.0))
-		M.draw_text(
-			self,
-			f,
-			Vector2(tx0, M.text_baseline_y(row1_y, 18.0, 12)),
-			M.fit_text_px(title_s, title_max, 12),
-			HORIZONTAL_ALIGNMENT_LEFT,
-			-1,
-			12,
-			M.COL_INK_DEEP,
-			true
-		)
-
-		# Row 2: Biome Pill + Season Pill + Days & Home Stage
-		var row2_y := roundf(r.position.y + (r.size.y - 18.0) * 0.5)
-		if two_row:
-			row2_y = roundf(r.position.y + r.size.y * 0.5 + 1.0)
-			var ts_short := "保存于 %s" % _format_saved_time(int(s.get("saved_at_unix", 0)))
-			var ts_short_w := M.measure_text_px(ts_short, 12)
-			var line2 := ""
-			if st == "corrupt":
-				line2 = "主档已损坏"
-			else:
-				var s_meta2: Dictionary = SEASON_META.get(String(s.get("season_id", "summer")), SEASON_META["summer"]) as Dictionary
-				var days2 := int(s.get("days_played", 0))
-				line2 = "%s·%s·%s · %s" % ["湖区" if is_lk else "海岛", String(s_meta2.get("label", "夏季")), "启程前" if days2 <= 0 else ("第%d天" % days2), _format_bells(int(s.get("total_bells", 0)))]
-			var l2_w := maxf(30.0, right_end - tx0 - ts_short_w - 8.0)
-			M.draw_text(self, f, Vector2(tx0, M.text_baseline_y(row2_y, 18.0, 12)), M.fit_text_px(line2, l2_w, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_DANGER if st == "corrupt" else M.COL_SCREEN_INK)
-			M.draw_text(self, f, Vector2(roundf(right_end - ts_short_w), M.text_baseline_y(row2_y, 18.0, 12)), ts_short, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
-		elif st == "corrupt":
-			var err_msg := "错误原因：%s（为保护现场未覆盖原文件）" % String(s.get("primary_error", "corrupt"))
-			M.draw_text(self, f, Vector2(tx0, M.text_baseline_y(row2_y, 18.0, 12)), M.fit_text_px(err_msg, avail_w, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_DANGER)
-		else:
-			var biome_lbl := "湖区" if is_lk else "海岛"
-			var biome_ic := "water" if is_lk else "sun"
-			var biome_bg := Color("#E5F4EF") if is_lk else Color("#FFF4DE")
-			var biome_bd := Color("#A3CFC2") if is_lk else Color("#E4C482")
-			var biome_fg := Color("#236354") if is_lk else Color("#865818")
-			var bw_p := 64.0
-			M.draw_badge_pill(self, Rect2(tx0, row2_y, bw_p, 18.0), biome_ic, biome_lbl, biome_bg, biome_bd, biome_fg)
-
-			var s_id := String(s.get("season_id", "summer"))
-			var s_meta: Dictionary = SEASON_META.get(s_id, SEASON_META["summer"]) as Dictionary
-			var sw_p := 64.0
-			M.draw_badge_pill(
-				self,
-				Rect2(tx0 + bw_p + 5.0, row2_y, sw_p, 18.0),
-				String(s_meta.get("icon", "leaf")),
-				String(s_meta.get("label", "夏季")),
-				Color(String(s_meta.get("bg", "#ECF6EC"))),
-				Color(String(s_meta.get("bd", "#AED4B2"))),
-				Color(String(s_meta.get("fg", "#286B3E")))
-			)
-
-			var days_n := int(s.get("days_played", 0))
-			var day_str := "启程前" if days_n <= 0 else ("第 %d 天" % days_n)
-			var ugc_n := int(s.get("ugc_count", 0))
-			var meta_line := day_str
-			if ugc_n > 0:
-				meta_line += " · 自制 %d" % ugc_n
-			var mx := tx0 + bw_p + 5.0 + sw_p + 8.0
-			M.draw_text(
-				self,
-				f,
-				Vector2(mx, M.text_baseline_y(row2_y, 18.0, 12)),
-				M.fit_text_px(meta_line, maxf(30.0, right_end - mx), 12),
-				HORIZONTAL_ALIGNMENT_LEFT,
-				-1,
-				12,
-				M.COL_SCREEN_INK
-			)
-
-		# Row 3: Total Funds Tag + Saved Timestamp
-		var row3_y := roundf(r.end.y - (22.0 if compact_card else 25.0))
-		if two_row:
-			continue
-		if st != "corrupt":
-			var bells_str := _format_bells(int(s.get("total_bells", 0)))
-			var tag_w := clampf(roundf(M.measure_text_px(bells_str, 12) + 28.0), 74.0, 138.0)
-			M.draw_price_tag(self, Rect2(tx0, row3_y, tag_w, 18.0), bells_str, true, true, true)
-		var ts_txt := "保存于 %s" % _format_saved_time(int(s.get("saved_at_unix", 0)))
-		var ts_w := M.measure_text_px(ts_txt, 12)
-		M.draw_text(
-			self,
-			f,
-			Vector2(roundf(maxf(tx0, right_end - ts_w)), M.text_baseline_y(row3_y, 18.0, 12)),
-			ts_txt,
-			HORIZONTAL_ALIGNMENT_LEFT,
-			-1,
-			12,
-			M.COL_SCREEN_DIM
-		)
+			_draw_warm_cartridge(f, cart_r, s, is_sel, is_hov, is_active_live)
 
 	var total_pages := maxi(1, int(ceilf(float(slots.size()) / float(CARDS_PER_PAGE))))
 	if total_pages > 1:
@@ -2038,7 +2087,7 @@ func _draw_slots_footer(f: Font) -> void:
 			M.draw_icon_keycap(
 				self,
 				_btn_primary_rect,
-				String(cta.get("icon", "home")),
+				"" if _btn_primary_rect.size.x < 104.0 else String(cta.get("icon", "home")),
 				String(cta.get("label", "继续游戏")),
 				String(cta.get("tone", "coral")),
 				cta_ok and _kstate.is_pressed("primary_cta"),

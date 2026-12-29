@@ -1084,8 +1084,8 @@ static func _normalize_songbird_id(raw_id: String) -> String:
 	return "ambient_songbird_sparrow"
 
 
-static func _build_songbird_spec(bird_id: String, cat: ValleyCatalog) -> Dictionary:
-	## Plump charming 3D Ghibli-cozy Songbird (Robin / Bluebird / Sparrow / Owl) with articulated 3D wings!
+static func _build_songbird_spec(bird_id: String, cat: ValleyCatalog, force_standalone: bool = false) -> Dictionary:
+	## Plump charming 3D Ghibli-cozy Songbird (Robin / Bluebird / Sparrow / Owl) with articulated HeadPivot & 3D wings!
 	var norm_id := _normalize_songbird_id(bird_id)
 	var back_r := "wood_cedar"
 	var wing_r := "wood_dark"
@@ -1099,7 +1099,7 @@ static func _build_songbird_spec(bird_id: String, cat: ValleyCatalog) -> Diction
 	elif norm_id == "ambient_songbird_owl":
 		back_r = "wood_drift"; wing_r = "wood_dark"; breast_r = "wall_cream"; belly_r = "stone_warm"; head_r = "wood_drift"
 
-	var bctx := S.SculptCtx.new(cat)
+	var bctx := S.SculptCtx.new(cat, force_standalone)
 	# Dainty perched legs grounded at y=0
 	for side in [-1.0, 1.0]:
 		S.add_tube_path(bctx, [Vector3(side * 0.075, 0.16, 0.0), Vector3(side * 0.075, 0.015, 0.02)], [0.020, 0.015], "fabric_ochre", 5)
@@ -1112,25 +1112,32 @@ static func _build_songbird_spec(bird_id: String, cat: ValleyCatalog) -> Diction
 	S.add_wing_plate(bctx, [
 		Vector2(-0.06, 0.0), Vector2(0.06, 0.0), Vector2(0.13, -0.30), Vector2(0.0, -0.34), Vector2(-0.13, -0.30)
 	], 0.026, wing_r, Transform3D(Basis.from_euler(Vector3(deg_to_rad(18.0), 0.0, 0.0)), Vector3(0.0, 0.25, -0.22)), 0.01)
-	# Round cute head + expressive twin eyes + crisp golden conical beak!
-	S.add_ellipsoid(bctx, Vector3(0.0, 0.45, 0.16), Vector3(0.145, 0.14, 0.145), head_r, Vector3.ZERO, 8, 12)
-	S.add_tube_path(bctx, [Vector3(0.0, 0.44, 0.28), Vector3(0.0, 0.42, 0.39)], [0.045, 0.008], "fabric_ochre", 6)
+
+	# Articulated HeadPivot at neck base: round head + robin coral cheek mask + golden conical beak + twin expressive eyes!
+	var hpiv := Vector3(0.0, 0.38, 0.12)
+	var hctx := S.SculptCtx.new(cat, force_standalone)
+	S.add_ellipsoid(hctx, Vector3(0.0, 0.45, 0.16) - hpiv, Vector3(0.145, 0.14, 0.145), head_r, Vector3.ZERO, 8, 12)
+	if norm_id == "ambient_songbird_robin":
+		S.add_ellipsoid(hctx, Vector3(0.0, 0.425, 0.21) - hpiv, Vector3(0.118, 0.092, 0.112), breast_r, Vector3.ZERO, 6, 10)
+	S.add_tube_path(hctx, _shift_pts([Vector3(0.0, 0.44, 0.28), Vector3(0.0, 0.42, 0.39)], hpiv), [0.045, 0.008], "fabric_ochre", 6)
 	if norm_id in ["ambient_songbird_sparrow", "ambient_songbird_owl"]:
-		S.add_spot_dome(bctx, Vector3(0.115, 0.41, 0.20), Vector3(0.8, 0.0, 0.5), 0.044, 0.016, "wall_cream")
-		S.add_spot_dome(bctx, Vector3(-0.115, 0.41, 0.20), Vector3(-0.8, 0.0, 0.5), 0.044, 0.016, "wall_cream")
-	S.add_eye(bctx, Vector3(0.105, 0.48, 0.24), 0.036, Vector3(0.6, 0.2, 0.8), "fabric_cream", "outline", false)
-	S.add_eye(bctx, Vector3(-0.105, 0.48, 0.24), 0.036, Vector3(-0.6, 0.2, 0.8), "fabric_cream", "outline", false)
+		S.add_spot_dome(hctx, Vector3(0.115, 0.41, 0.20) - hpiv, Vector3(0.8, 0.0, 0.5), 0.044, 0.016, "wall_cream")
+		S.add_spot_dome(hctx, Vector3(-0.115, 0.41, 0.20) - hpiv, Vector3(-0.8, 0.0, 0.5), 0.044, 0.016, "wall_cream")
+	S.add_eye(hctx, Vector3(0.105, 0.48, 0.24) - hpiv, 0.036, Vector3(0.6, 0.2, 0.8), "fabric_cream", "outline", false)
+	S.add_eye(hctx, Vector3(-0.105, 0.48, 0.24) - hpiv, 0.036, Vector3(-0.6, 0.2, 0.8), "fabric_cream", "outline", false)
 
 	# Smooth sculpted 3D songbird wings (plump teardrop feathers — hug snugly along flanks when perched,
 	# and sweep smoothly outward along ±X to flap in mid-air flight!)
 	var build_bw := func(sign_x: float) -> ArrayMesh:
-		var wctx := S.SculptCtx.new(cat)
+		var wctx := S.SculptCtx.new(cat, force_standalone)
 		S.add_ellipsoid(wctx, Vector3(sign_x * 0.18, 0.0, -0.02), Vector3(0.20, 0.036, 0.115), wing_r, Vector3(0.0, sign_x * -14.0, 0.0), 6, 10)
 		S.add_ellipsoid(wctx, Vector3(sign_x * 0.15, 0.022, 0.01), Vector3(0.12, 0.022, 0.042), belly_r, Vector3(0.0, sign_x * -14.0, 0.0), 4, 8)
 		return wctx.commit_mesh()
 
 	return {
 		"body": bctx.commit_mesh(),
+		"head": hctx.commit_mesh(),
+		"head_pos": hpiv,
 		"wing_l": build_bw.call(1.0),
 		"wing_r": build_bw.call(-1.0),
 		"wing_l_pos": Vector3(0.13, 0.30, 0.04),
@@ -1320,6 +1327,93 @@ static func build_songbird_node(bird_id: String, catalog: ValleyCatalog = null, 
 	return build_bug_node(_normalize_songbird_id(bird_id), {}, catalog, cast_shadow)
 
 
+static func _make_standalone_outline_mat() -> StandardMaterial3D:
+	var om := StandardMaterial3D.new()
+	om.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	om.cull_mode = BaseMaterial3D.CULL_FRONT
+	om.albedo_color = Color("#2D251E")
+	om.grow = true
+	om.grow_amount = 0.024
+	return om
+
+
+static func _attach_standalone_part(parent: Node3D, mesh: ArrayMesh, part_name: String, outline_mat: StandardMaterial3D) -> void:
+	if mesh == null:
+		return
+	var mi := MeshInstance3D.new()
+	mi.name = part_name
+	mi.mesh = mesh
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	parent.add_child(mi)
+	if outline_mat != null:
+		var om := MeshInstance3D.new()
+		om.name = part_name + "Outline"
+		om.mesh = mesh
+		om.material_override = outline_mat
+		om.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		parent.add_child(om)
+
+
+static func build_standalone_songbird_node(bird_id: String = "ambient_songbird_robin", include_outline: bool = true) -> Node3D:
+	## Builds a self-contained articulated 3D songbird rig for transparent UI SubViewports
+	## (zero dependency on ValleyCatalog/time-of-day shaders, with crisp #2D251E inverted-hull pixel outline).
+	var norm_id := _normalize_songbird_id(bird_id)
+	var ckey := "%s|standalone" % norm_id
+	var spec: Dictionary
+	if _rig_cache.has(ckey):
+		spec = _rig_cache[ckey] as Dictionary
+	else:
+		spec = _build_songbird_spec(norm_id, null, true)
+		if _rig_cache.size() >= MAX_RIG_CACHE:
+			_rig_cache.erase(_rig_cache.keys()[0])
+		_rig_cache[ckey] = spec
+
+	var root := Node3D.new()
+	root.name = "StandaloneSongbird_%s" % norm_id
+	var rig := Node3D.new()
+	rig.name = "RigScale"
+	var sc := float(spec.get("scale", 0.40))
+	rig.scale = Vector3.ONE * sc
+	root.add_child(rig)
+
+	var omat := _make_standalone_outline_mat() if include_outline else null
+	_attach_standalone_part(rig, spec.get("body", null) as ArrayMesh, "BodyMesh", omat)
+
+	var def_w := deg_to_rad(float(spec.get("default_wing_deg", -10.0)))
+	var def_wy := deg_to_rad(float(spec.get("default_wing_yaw_deg", 82.0)))
+	if spec.has("wing_l"):
+		var wl_piv := Node3D.new()
+		wl_piv.name = "LeftWingPivot"
+		wl_piv.position = spec["wing_l_pos"] as Vector3
+		wl_piv.rotation = Vector3(0.0, def_wy, def_w)
+		_attach_standalone_part(wl_piv, spec["wing_l"] as ArrayMesh, "LeftWingMesh", omat)
+		rig.add_child(wl_piv)
+		root.set_meta("wing_l_piv", wl_piv)
+	if spec.has("wing_r"):
+		var wr_piv := Node3D.new()
+		wr_piv.name = "RightWingPivot"
+		wr_piv.position = spec["wing_r_pos"] as Vector3
+		wr_piv.rotation = Vector3(0.0, -def_wy, -def_w)
+		_attach_standalone_part(wr_piv, spec["wing_r"] as ArrayMesh, "RightWingMesh", omat)
+		rig.add_child(wr_piv)
+		root.set_meta("wing_r_piv", wr_piv)
+	if spec.has("head"):
+		var h_piv := Node3D.new()
+		h_piv.name = "HeadPivot"
+		h_piv.position = spec["head_pos"] as Vector3
+		h_piv.set_meta("base_pos", h_piv.position)
+		_attach_standalone_part(h_piv, spec["head"] as ArrayMesh, "HeadMesh", omat)
+		rig.add_child(h_piv)
+		root.set_meta("head_piv", h_piv)
+
+	root.set_meta("critter_3d", true)
+	root.set_meta("critter_id", norm_id)
+	root.set_meta("critter_kind", "songbird")
+	root.set_meta("rig_scale", rig)
+	root.set_meta("base_scale", sc)
+	return root
+
+
 static func _drive_tripod_legs(la: Node3D, lb: Node3D, u: float, freq: float, amp_x: float, lift_y: float, roll_z: float = 0.04) -> void:
 	var s := sin(u * freq)
 	if la != null:
@@ -1399,10 +1493,13 @@ static func animate_bug_3d(node: Node3D, t: float, phase: float, heading_yaw: fl
 			var fl := sin(u * 19.0) * 0.72 + 0.14
 			if wl != null: wl.rotation = Vector3(0.0, 0.0, fl)
 			if wr != null: wr.rotation = Vector3(0.0, 0.0, -fl)
+			if hp != null: hp.rotation = Vector3(-0.08, 0.0, 0.0)
 			if rig != null: rig.rotation = Vector3(0.12, 0.0, 0.0)
 		else:
 			if wl != null: wl.rotation = Vector3(0.0, 1.42, -0.18)
 			if wr != null: wr.rotation = Vector3(0.0, -1.42, 0.18)
+			if hp != null:
+				hp.rotation = Vector3(sin(u * 2.1) * 0.10, sin(u * 1.4) * 0.24, sin(u * 0.9) * 0.08)
 			if rig != null:
 				rig.rotation = Vector3(maxf(0.0, sin(u * 2.8) - 0.55) * 0.36, sin(u * 1.4) * 0.16, 0.0)
 	elif kind == "cicada":

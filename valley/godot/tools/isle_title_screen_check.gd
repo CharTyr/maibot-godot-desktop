@@ -7,6 +7,7 @@ const M = preload("res://scripts/isle/ui/isle_millennium_theme.gd")
 const IsleMotionScript = preload("res://scripts/isle/ui/isle_motion.gd")
 const IsleTitleScreenScript = preload("res://scripts/isle/ui/isle_title_screen.gd")
 const IsleBootAudioScript = preload("res://scripts/isle/ui/isle_boot_audio.gd")
+const IsleCritterBug3DScript = preload("res://scripts/isle/world/isle_critter_bug_3d.gd")
 const IsleOnboardingScript = preload("res://scripts/isle/facilities/isle_onboarding.gd")
 const IsleSaveScript = preload("res://scripts/isle/core/isle_save.gd")
 
@@ -133,6 +134,63 @@ func _run_all() -> void:
 	_assert(not k.ui_root.save_manager_modal.is_open and not k.ui_root.hud.visible and not k.ui_root.world_bubble_overlay.visible, "1.3 HUD, world bubbles, and SaveManager are hidden on Title Screen")
 	_assert(ts.stage == IsleTitleScreenScript.STAGE_SETTLED and not ts.is_processing(), "1.4 Headless boot auto-settles to STAGE_SETTLED with set_process(false)")
 	_assert(not ResourceLoader.has_cached("res://scripts/isle/agents/isle_resident_gateway.gd"), "1.5 Resident gateway stays uncached on startup Title Screen")
+
+	# 1.5b Frameless Wordmark B + Articulated 3D Perched Robin on `i`
+	var standalone_robin: Node3D = IsleCritterBug3DScript.build_standalone_songbird_node("ambient_songbird_robin", true)
+	var has_head_p: bool = standalone_robin != null and standalone_robin.has_meta("head_piv") and standalone_robin.has_meta("wing_l_piv") and standalone_robin.has_meta("wing_r_piv")
+	var outline_meshes: int = 0
+	if standalone_robin != null:
+		for ch_m in standalone_robin.find_children("*Outline", "MeshInstance3D", true, false):
+			outline_meshes += 1
+		standalone_robin.free()
+	_assert(has_head_p and outline_meshes >= 4, "1.5b Standalone 3D Robin builds HeadPivot, WingPivots & #2D251E outline meshes", [has_head_p, outline_meshes])
+
+	var pr_node = ts._perch_robin
+	_assert(pr_node != null and not pr_node.is_processing() and not ts.is_processing(), "1.5c Perched Robin is mounted and keeps set_process(false) in headless mode")
+	var la_t0: Dictionary = ts.get_layout_audit()
+	var wm_r0: Rect2 = la_t0.get("wordmark_rect", Rect2()) as Rect2
+	var perch_p0: Vector2 = la_t0.get("perch_anchor_px", Vector2.ZERO) as Vector2
+	_assert(wm_r0.has_area() and perch_p0.x > wm_r0.position.x and perch_p0.x < wm_r0.end.x, "1.5d Frameless Wordmark B computes valid perch anchor on dotless i", [wm_r0, perch_p0])
+
+	# Deterministic pointer tracking left (dock) vs right (menu), idle saccade & click hop!
+	pr_node.set_pointer_screen_pos(Vector2(perch_p0.x - 180.0, perch_p0.y + 90.0))
+	for _s1 in range(12):
+		pr_node.step_motion(0.04)
+	var pose_left: Dictionary = pr_node.get_pose_state()
+	pr_node.set_pointer_screen_pos(Vector2(perch_p0.x + 160.0, perch_p0.y - 60.0))
+	for _s2 in range(14):
+		pr_node.step_motion(0.04)
+	var pose_right: Dictionary = pr_node.get_pose_state()
+	_assert(float(pose_left["head_yaw"]) < -0.25 and float(pose_right["head_yaw"]) > 0.20 and float(pose_left["head_pitch"]) > 0.08, "1.5e Perched Robin smoothly tracks mouse cursor left/right/down", [pose_left, pose_right])
+
+	# Idle curiosity saccade triggers after >1.6s of no mouse movement
+	var yaw_before_idle: float = float(pose_right["head_yaw"])
+	for _si in range(60):
+		pr_node.step_motion(0.04)
+	var pose_idle: Dictionary = pr_node.get_pose_state()
+	_assert(absf(float(pose_idle["head_yaw"]) - yaw_before_idle) > 0.08, "1.5f Autonomous curiosity saccade fires after >1.6s cursor idle", [yaw_before_idle, pose_idle])
+
+	# Click easter egg on Robin hit rect triggers hop + wing flutter + robin_clicked signal without firing CTA
+	var robin_sig_hits := [0]
+	var cta_robin_hits := [0]
+	var on_robin_cb := func() -> void: robin_sig_hits[0] += 1
+	var on_cta_probe := func() -> void: cta_robin_hits[0] += 1
+	ts.robin_clicked.connect(on_robin_cb)
+	ts.new_homestead_requested.connect(on_cta_probe)
+	var r_down := InputEventMouseButton.new()
+	r_down.button_index = MOUSE_BUTTON_LEFT
+	r_down.pressed = true
+	r_down.position = ts._icon_well_rect.get_center()
+	ts._gui_input(r_down)
+	var r_up := InputEventMouseButton.new()
+	r_up.button_index = MOUSE_BUTTON_LEFT
+	r_up.pressed = false
+	r_up.position = ts._icon_well_rect.get_center()
+	ts._gui_input(r_up)
+	var pose_hop: Dictionary = pr_node.get_pose_state()
+	_assert(robin_sig_hits[0] == 1 and cta_robin_hits[0] == 0 and float(pose_hop["hop_t"]) > 0.5 and float(pose_hop["flutter_t"]) > 0.5, "1.5g Clicking perched Robin triggers hop, wing flutter & robin_clicked signal without firing CTA", [robin_sig_hits[0], cta_robin_hits[0], pose_hop])
+	ts.robin_clicked.disconnect(on_robin_cb)
+	ts.new_homestead_requested.disconnect(on_cta_probe)
 
 	# Verify 0-save dock has ZERO visible characters!
 	_assert(k.get_startup_dock_preview_actors().is_empty(), "1.6 0-save Title Screen spawns 0 dock preview residents", k.get_startup_dock_preview_actors().size())
@@ -371,25 +429,73 @@ func _run_all() -> void:
 			ts.set_boot_time_for_preview(3.0)
 			var a3 := await _audit_title_screen("0save_%s_s3_%dx%d" % [mode_tag, int(vp_sz.x), int(vp_sz.y)], ts, vp_sz)
 			var plaque_r: Rect2 = a3.get("plaque_rect", Rect2()) as Rect2
-			_assert(int(a3["overflow"]) == 0 and int(a3["internal_overlaps"]) == 0 and plaque_r.size.y <= 66.0 and (a3["trunc_hits"] as Array).is_empty(), "3.2 0-save Stage 3 compact nameplate clean at %s %dx%d" % [mode_tag, int(vp_sz.x), int(vp_sz.y)], a3)
+			var wm_r3: Rect2 = a3.get("wordmark_rect", Rect2()) as Rect2
+			_assert(int(a3["overflow"]) == 0 and int(a3["internal_overlaps"]) == 0 and wm_r3.has_area() and plaque_r.size.y <= 82.0 and not bool(a3["is_processing"]) and (a3["trunc_hits"] as Array).is_empty(), "3.2 0-save Stage 3 frameless Wordmark B + Robin clean at %s %dx%d" % [mode_tag, int(vp_sz.x), int(vp_sz.y)], a3)
 			_assert(bool(a3["show_quit"]) == (not web_mode), "3.3 Quit button visibility matches platform (%s)" % mode_tag)
 	ts.force_web_ui_for_test = false
 
 	# =========================================================================
-	# 4. New Homestead -> Cancel Boarding Pass Step 0 -> Clean Return to Title
+	# 4. New Homestead (Option 2 Pier Stage) -> Live Pier Actors & Multi-Res Audit -> Cancel Step 0
 	# =========================================================================
 	ts._activate_hit("primary")
 	await process_frame
 	await process_frame
 	k = game.isle_kernel
-	_assert(not k._startup_select_mode and k.onboarding.phase == "checkin" and k.ui_root.onboarding_ui.visible and k.ui_root.onboarding_ui.can_return_to_saves, "4.1 Clicking '开启新家园' enters Boarding Pass Step 0")
+	var ob0 = k.ui_root.onboarding_ui
+	_assert(not k._startup_select_mode and k.onboarding.phase == "checkin" and ob0.visible and ob0.can_return_to_saves, "4.1 Clicking '开启新家园' enters Option 2 Onboarding Step 0")
+	_assert(k.get_checkin_pier_preview_actors().size() == 1, "4.1b Onboarding Step 0 stages 1 live Hero actor on the 3D pier", k.get_checkin_pier_preview_actors().size())
+	_assert(ob0._fitting_stage == null or not ob0._fitting_stage.visible, "4.1c Redundant in-card fitting stage stays hidden when live 3D pier backdrop is active")
+
+	# Advancing Step 0 -> Step 1 stages Hero + Partner duo on the pier, and `↺ 转身` rotates them!
+	var yaw0: float = float(k._checkin_pier_preview_yaw_deg)
+	var yaw1: float = ob0.cycle_preview_yaw(1)
+	_assert(absf(yaw1 - 45.0) < 0.1 and absf(float(k._checkin_pier_preview_yaw_deg) - 45.0) < 0.1 and absf(yaw1 - yaw0) > 10.0, "4.1d Clicking ↺ 转身 rotates live pier preview actors across 8 angles", [yaw0, yaw1, k._checkin_pier_preview_yaw_deg])
+	ob0._on_next()
+	await process_frame
+	_assert(ob0.step == 1 and k.get_checkin_pier_preview_actors().size() == 2, "4.1e Onboarding Step 1 stages Hero + Partner duo (2 actors) on the 3D pier", k.get_checkin_pier_preview_actors().size())
+	ob0.select_partner_preset("scholar")
+	await process_frame
+	_assert(k.get_checkin_pier_preview_actors().size() == 2, "4.1f Switching partner preset refreshes live 3D pier duo cleanly")
+
+	# Multi-resolution layout + truncation audit across ALL 5 steps & ALL 4 viewport tiers in Option 2 right-docked mode!
+	for ob_step in range(5):
+		ob0.step = ob_step
+		ob0._layout_dirty = true
+		for ob_vp0 in [Vector2(660, 414), Vector2(640, 360), Vector2(540, 360), Vector2(440, 276)]:
+			ob0.size = ob_vp0
+			ob0._layout_dirty = true
+			ob0._sync_controls()
+			M.truncation_audit_hits.clear()
+			M.truncation_audit_tag = "onboard_s%d_%dx%d" % [ob_step, int(ob_vp0.x), int(ob_vp0.y)]
+			M.truncation_audit_enabled = true
+			_force_draw_tree(ob0)
+			await process_frame
+			M.truncation_audit_enabled = false
+			var t_hits: Array = M.truncation_audit_hits.duplicate()
+			M.truncation_audit_hits.clear()
+			var ola: Dictionary = ob0.get_layout_audit()
+			var cr_o: Rect2 = ola.get("card_rect", Rect2()) as Rect2
+			var docked_right: bool = cr_o.position.x >= ob_vp0.x * 0.42
+			_assert(int(ola["overflow"]) == 0 and int(ola["internal_overlaps"]) == 0 and docked_right and t_hits.is_empty(), "4.1g Onboarding Option 2 Step %d clean right-docked at %dx%d" % [ob_step, int(ob_vp0.x), int(ob_vp0.y)], [ola, t_hits])
+	ob0.step = 0
+	ob0._sync_controls()
+	ob0.step_changed.emit(0)
+	await process_frame
+	_assert(k.get_checkin_pier_preview_actors().size() == 1, "4.1h Returning to Step 0 restores solo Hero actor on the 3D pier")
+	var pier_reg_ids: Array[String] = k._checkin_pier_preview_reg_ids.duplicate()
+	var shared_reg0 := ValleyCharacterRegistry.get_shared(game.catalog)
+
 	k.ui_root.onboarding_ui._on_back()
 	await process_frame
 	await process_frame
 	k = game.isle_kernel
 	ts = k.ui_root.title_screen
-	_assert(k._startup_select_mode and k._startup_title_mode and ts.is_open and ts.stage == IsleTitleScreenScript.STAGE_SETTLED, "4.2 Cancelling Boarding Pass Step 0 returns directly to settled Title Screen")
-	_assert(k.save_store.list_slots().is_empty() and k.get_startup_dock_preview_actors().is_empty(), "4.3 Cancelled draft leaves 0 orphan slots and 0 dock actors")
+	var pier_leaks: Array[String] = []
+	for prid in pier_reg_ids:
+		if shared_reg0.has_character(prid):
+			pier_leaks.append(prid)
+	_assert(k._startup_select_mode and k._startup_title_mode and ts.is_open and ts.stage == IsleTitleScreenScript.STAGE_SETTLED, "4.2 Cancelling Onboarding Step 0 returns directly to settled Title Screen")
+	_assert(k.save_store.list_slots().is_empty() and k.get_startup_dock_preview_actors().is_empty() and k.get_checkin_pier_preview_actors().is_empty() and pier_leaks.is_empty(), "4.3 Cancelled draft leaves 0 orphan slots, 0 dock/pier actors, and 0 leaked preview registry IDs", pier_leaks)
 
 	# P2-5: If delete_unstarted_slot fails (e.g. draft_changed), cancelling Step 0 surfaces an error and does NOT silently jump back!
 	ts._activate_hit("primary")
@@ -413,6 +519,8 @@ func _run_all() -> void:
 		var ob_la: Dictionary = ob_ui.get_layout_audit()
 		var fb_r: Rect2 = ob_la.get("feedback_rect", Rect2()) as Rect2
 		var card_r: Rect2 = ob_la.get("card_rect", Rect2()) as Rect2
+		var lcd_r: Rect2 = ob_la.get("lcd_rect", Rect2()) as Rect2
+		var turn_r: Rect2 = ob_la.get("turn_btn_rect", Rect2()) as Rect2
 		var back_r: Rect2 = Rect2(ob_ui._back_btn.position, ob_ui._back_btn.size)
 		var next_r: Rect2 = Rect2(ob_ui._next_btn.position, ob_ui._next_btn.size)
 		var dw_r: Rect2 = ob_ui._dev_wardrobe_rect
@@ -422,17 +530,19 @@ func _run_all() -> void:
 		var no_hit: bool = (
 			fb_r.has_area()
 			and card_r.encloses(fb_r)
-			and not fb_r.intersects(dw_r)
+			and (not lcd_r.has_area() or not fb_r.intersects(lcd_r))
+			and (not turn_r.has_area() or not turn_r.intersects(card_r))
+			and (not dw_r.has_area() or not fb_r.intersects(dw_r))
 			and not fb_r.intersects(back_r)
 			and not fb_r.intersects(next_r)
 			and not fb_r.intersects(st_r)
 			and st_r.end.y <= fb_r.position.y - 4.0
 			and (not rst_r.has_area() or not fb_r.intersects(rst_r))
-			and not fb_r.intersects(pt_r)
+			and (not pt_r.has_area() or not fb_r.intersects(pt_r))
 			and int(ob_la["overflow"]) == 0
 			and int(ob_la["internal_overlaps"]) == 0
 		)
-		_assert(no_hit, "4.5c Onboarding feedback banner zero-overlap at %dx%d" % [int(ob_vp.x), int(ob_vp.y)], [fb_r, dw_r, back_r, next_r, st_r, ob_la])
+		_assert(no_hit, "4.5c Onboarding feedback banner zero-overlap at %dx%d" % [int(ob_vp.x), int(ob_vp.y)], [fb_r, lcd_r, dw_r, back_r, next_r, st_r, ob_la])
 
 	# Also verify unified Step 0 cancel failure behavior in --isle-save-select mode (non-title)!
 	var prev_bwt: bool = game._booted_with_title
@@ -571,6 +681,45 @@ func _run_all() -> void:
 	ts._activate_hit("saves")
 	await process_frame
 	sm = k.ui_root.save_manager_modal
+
+	# 6.10b 3-Bay Horizontal Cartridge Deck geometry + KEY_LEFT/KEY_RIGHT navigation + 4-tier layout & truncation audit
+	for sm_vp in [Vector2(660, 414), Vector2(640, 360), Vector2(540, 360), Vector2(440, 276)]:
+		sm.size = sm_vp
+		sm._layout_dirty = true
+		sm._compute_layout()
+		M.truncation_audit_hits.clear()
+		M.truncation_audit_tag = "cartridge_saves_%dx%d" % [int(sm_vp.x), int(sm_vp.y)]
+		M.truncation_audit_enabled = true
+		_force_draw_tree(sm)
+		await process_frame
+		M.truncation_audit_enabled = false
+		var sm_thits: Array = M.truncation_audit_hits.duplicate()
+		M.truncation_audit_hits.clear()
+		var sm_la: Dictionary = sm.get_layout_audit()
+		var crs: Array = sm._card_rects
+		var horiz_ok: bool = (
+			crs.size() == 3
+			and (crs[0]["rect"] as Rect2).position.x < (crs[1]["rect"] as Rect2).position.x
+			and (crs[1]["rect"] as Rect2).position.x < (crs[2]["rect"] as Rect2).position.x
+			and absf((crs[0]["rect"] as Rect2).position.y - (crs[1]["rect"] as Rect2).position.y) < 1.0
+		)
+		_assert(horiz_ok and int(sm_la["overflow"]) == 0 and int(sm_la["internal_overlaps"]) == 0 and sm_thits.is_empty(), "6.10b 3-bay horizontal cartridge deck clean at %dx%d" % [int(sm_vp.x), int(sm_vp.y)], [sm_la, sm_thits])
+	sm.size = Vector2(660, 414)
+	sm._layout_dirty = true
+	sm._compute_layout()
+	sm.select_slot_by_id("slot_1")
+	var k_right := InputEventKey.new()
+	k_right.keycode = KEY_RIGHT
+	k_right.pressed = true
+	sm._unhandled_input(k_right)
+	var after_right: int = sm.selected_index
+	var k_left := InputEventKey.new()
+	k_left.keycode = KEY_LEFT
+	k_left.pressed = true
+	sm._unhandled_input(k_left)
+	_assert(after_right == 1 and sm.selected_index == 0, "6.10c KEY_RIGHT / KEY_LEFT navigate horizontally across 3 cartridge bays", [after_right, sm.selected_index])
+	sm.select_slot_by_id(slot_lake)
+	await process_frame
 	var regen_before_isl: int = int(k._startup_preview_regen_count)
 	sm.select_slot_by_id(slot_island)
 	await process_frame

@@ -14,8 +14,12 @@ const M = preload("res://scripts/isle/ui/isle_millennium_theme.gd")
 const IsleMotionScript = preload("res://scripts/isle/ui/isle_motion.gd")
 const IsleBootAudioScript = preload("res://scripts/isle/ui/isle_boot_audio.gd")
 const IsleSaveManagerModalScript = preload("res://scripts/isle/ui/isle_save_manager_modal.gd")
+const PerchRobinScript = preload("res://scripts/isle/ui/isle_title_perch_robin.gd")
 const RevealShader = preload("res://shaders/title_crt_reveal.gdshader")
-const RobinMarkTex = preload("res://assets/ui/maivalley_robin_mark.png")
+const TitleWordmarkTex = preload("res://assets/ui/maivalley_title_wordmark.png")
+
+const WORDMARK_PERCH_DX: float = 72.0
+const WORDMARK_PERCH_DY: float = 12.0
 
 signal continue_slot_requested(slot_id: String)
 signal recover_slot_requested(slot_id: String)
@@ -23,6 +27,7 @@ signal new_homestead_requested()
 signal open_saves_requested(focus_slot_id: String, initial_sub_mode: String)
 signal open_settings_requested()
 signal quit_requested()
+signal robin_clicked()
 signal boot_settled()
 
 const STAGE_TERMINAL: int = 0
@@ -67,6 +72,7 @@ var _layout_vp_size: Vector2 = Vector2(-1.0, -1.0)
 var _reveal_rect: ColorRect = null
 var _reveal_mat: ShaderMaterial = null
 var _settled_layer: Control = null
+var _perch_robin: PerchRobinScript = null
 var _boot_audio: IsleBootAudioScript = null
 
 
@@ -81,7 +87,9 @@ class _SettledTitleLayer extends Control:
 var _monitor_rect: Rect2 = Rect2()
 var _screen_rect: Rect2 = Rect2()
 var _plaque_rect: Rect2 = Rect2()
+var _wordmark_rect: Rect2 = Rect2()
 var _icon_well_rect: Rect2 = Rect2()
+var _perch_anchor_px: Vector2 = Vector2.ZERO
 var _menu_rect: Rect2 = Rect2()
 var _btn_primary_rect: Rect2 = Rect2()
 var _btn_saves_rect: Rect2 = Rect2()
@@ -134,6 +142,10 @@ func _ensure_reveal_overlay() -> void:
 		sl.visible = false
 		_settled_layer = sl
 		add_child(_settled_layer)
+	if _perch_robin == null or not is_instance_valid(_perch_robin):
+		_perch_robin = PerchRobinScript.new()
+		_perch_robin.name = "TitlePerchRobin"
+		_settled_layer.add_child(_perch_robin)
 
 
 func _on_resized() -> void:
@@ -217,6 +229,8 @@ func close_title() -> void:
 		_reveal_rect.visible = false
 	if _settled_layer != null and is_instance_valid(_settled_layer):
 		_settled_layer.visible = false
+	if _perch_robin != null and is_instance_valid(_perch_robin):
+		_perch_robin.set_tracking_active(false)
 
 
 func sync_slots(p_slots: Array, p_focus_slot_id: String = "") -> void:
@@ -273,6 +287,8 @@ func set_overlay_covered(covered: bool) -> void:
 	_overlay_covered = covered
 	if covered:
 		_kstate.reset(self)
+	if _perch_robin != null and is_instance_valid(_perch_robin):
+		_perch_robin.set_tracking_active(is_open and stage == STAGE_SETTLED and not _overlay_covered and not _transition_pending)
 	if is_open:
 		if _settled_layer != null and is_instance_valid(_settled_layer):
 			_settled_layer.queue_redraw()
@@ -285,6 +301,8 @@ func begin_transition(msg: String = "正在进入家园...") -> bool:
 	_transition_pending = true
 	_transition_msg = msg
 	_kstate.reset(self)
+	if _perch_robin != null and is_instance_valid(_perch_robin):
+		_perch_robin.set_tracking_active(false)
 	if _settled_layer != null and is_instance_valid(_settled_layer):
 		_settled_layer.queue_redraw()
 	queue_redraw()
@@ -297,6 +315,8 @@ func finish_transition(result: Dictionary) -> void:
 	_transition_pending = false
 	if not bool(result.get("ok", false)):
 		_transition_msg = ""
+		if _perch_robin != null and is_instance_valid(_perch_robin):
+			_perch_robin.set_tracking_active(is_open and stage == STAGE_SETTLED and not _overlay_covered)
 		if _settled_layer != null and is_instance_valid(_settled_layer):
 			_settled_layer.queue_redraw()
 		queue_redraw()
@@ -404,6 +424,10 @@ func _sync_reveal_overlay() -> void:
 				_settled_layer.visible = false
 		else:
 			_settled_layer.visible = false
+	if _perch_robin != null and is_instance_valid(_perch_robin):
+		var robin_box := Vector2(52.0, 52.0) if (size.x <= 460.0 or size.y <= 290.0) else Vector2(64.0, 64.0)
+		_perch_robin.set_perch_anchor_in_parent(_perch_anchor_px, robin_box)
+		_perch_robin.set_tracking_active(is_open and stage == STAGE_SETTLED and not _overlay_covered and not _transition_pending)
 	if _reveal_rect == null or not is_instance_valid(_reveal_rect):
 		return
 	if not is_open or stage != STAGE_REVEAL:
@@ -457,19 +481,39 @@ func _compute_layout() -> void:
 	col_w = minf(col_w, vp.x - margin_x * 2.0)
 	var col_x := roundf(vp.x - margin_x - col_w)
 
-	# Top-Right Compact Single-Row Millennium Nameplate: centered [Transparent Robin Silhouette] + [4-stripe Emblem] + [24px MaiValley]
-	var p_pad := 6.0 if (is_ultra or is_tiny or is_wide_short) else 8.0
-	var icon_sz := 36.0 if is_ultra else 48.0
-	var plaque_h := roundf(p_pad + icon_sz + p_pad)
-	_plaque_rect = Rect2(col_x, margin_y, col_w, plaque_h)
-	var robin_gap := 8.0 if (is_ultra or is_tiny) else 10.0
-	var emb_w := 14.0
-	var emb_gap := 6.0 if is_ultra else 7.0
-	var max_brand_w := maxf(40.0, col_w - p_pad * 2.0 - icon_sz - robin_gap - emb_w - emb_gap)
-	var brand_w := M.measure_text_px(M.fit_text_px("MaiValley", max_brand_w, 24), 24)
-	var lockup_w := icon_sz + robin_gap + emb_w + emb_gap + brand_w
-	var lockup_x := roundf(_plaque_rect.position.x + maxf(p_pad, (_plaque_rect.size.x - lockup_w) * 0.5))
-	_icon_well_rect = Rect2(lockup_x, roundf(_plaque_rect.position.y + (_plaque_rect.size.y - icon_sz) * 0.5), icon_sz, icon_sz)
+	# Top-Right Frameless Floating Monumental Wordmark B + Headroom for Perched 3D Robin on `i`
+	var wm_nat := Vector2(222.0, 51.0)
+	if TitleWordmarkTex != null:
+		wm_nat = Vector2(TitleWordmarkTex.get_width(), TitleWordmarkTex.get_height())
+	var wm_scale := minf(1.0, col_w / maxf(1.0, wm_nat.x))
+	var wm_w := roundf(wm_nat.x * wm_scale)
+	var wm_h := roundf(wm_nat.y * wm_scale)
+	var robin_headroom := 20.0 if is_ultra else (24.0 if (is_tiny or is_wide_short) else 26.0)
+	var wm_x := roundf(col_x + (col_w - wm_w) * 0.5)
+	var wm_y := roundf(margin_y + robin_headroom)
+	_wordmark_rect = Rect2(wm_x, wm_y, wm_w, wm_h)
+	_perch_anchor_px = Vector2(
+		roundf(wm_x + WORDMARK_PERCH_DX * wm_scale),
+		roundf(wm_y + WORDMARK_PERCH_DY * wm_scale)
+	)
+	var hit_w := 34.0 if is_ultra else 42.0
+	var hit_h := 32.0 if is_ultra else 38.0
+	_icon_well_rect = Rect2(
+		roundf(clampf(_perch_anchor_px.x - hit_w * 0.5, 4.0, vp.x - hit_w - 4.0)),
+		roundf(clampf(_perch_anchor_px.y - hit_h + 4.0, 4.0, vp.y - hit_h - 4.0)),
+		hit_w,
+		hit_h
+	)
+	var top_y := minf(_wordmark_rect.position.y, _icon_well_rect.position.y)
+	_plaque_rect = Rect2(
+		roundf(minf(_wordmark_rect.position.x, _icon_well_rect.position.x)),
+		roundf(top_y),
+		roundf(maxf(_wordmark_rect.end.x, _icon_well_rect.end.x) - minf(_wordmark_rect.position.x, _icon_well_rect.position.x)),
+		roundf(_wordmark_rect.end.y - top_y)
+	)
+	if _perch_robin != null and is_instance_valid(_perch_robin):
+		var robin_box2 := Vector2(52.0, 52.0) if is_ultra else Vector2(64.0, 64.0)
+		_perch_robin.set_perch_anchor_in_parent(_perch_anchor_px, robin_box2)
 
 	# Bottom-Right Tactile Keycap Menu Panel
 	var m_pad := 8.0 if is_ultra else (10.0 if (is_tiny or is_wide_short) else 12.0)
@@ -543,6 +587,8 @@ func _collect_hit_rects() -> Dictionary:
 	}
 	if _btn_quit_rect.has_area():
 		out["quit"] = _btn_quit_rect
+	if _icon_well_rect.has_area():
+		out["robin"] = _icon_well_rect
 	return out
 
 
@@ -550,6 +596,11 @@ func _activate_hit(hit_id: String) -> void:
 	if _transition_pending or _overlay_covered or stage != STAGE_SETTLED:
 		return
 	match hit_id:
+		"robin":
+			if _perch_robin != null and is_instance_valid(_perch_robin):
+				_perch_robin.trigger_click_hop()
+			ValleyPocketUiTheme.play_sfx("cursor", self)
+			robin_clicked.emit()
 		"primary":
 			var spec := _primary_cta_spec()
 			var act := String(spec.get("action", "new"))
@@ -601,6 +652,9 @@ func _gui_input(event: InputEvent) -> void:
 	if _transition_pending:
 		accept_event()
 		return
+
+	if event is InputEventMouseMotion and _perch_robin != null and is_instance_valid(_perch_robin):
+		_perch_robin.set_pointer_screen_pos((event as InputEventMouseMotion).position)
 
 	var hits := _collect_hit_rects()
 	var prev_h := _kstate.hover_id
@@ -711,11 +765,13 @@ func _compute_terminal_layout(scr_r: Rect2) -> Dictionary:
 func get_layout_audit() -> Dictionary:
 	_compute_layout()
 	var vp := Rect2(Vector2.ZERO, size)
-	var all_r: Array[Rect2] = [_monitor_rect, _screen_rect, _plaque_rect, _icon_well_rect, _menu_rect, _btn_primary_rect, _btn_saves_rect, _btn_settings_rect]
+	var all_r: Array[Rect2] = [_monitor_rect, _screen_rect, _plaque_rect, _wordmark_rect, _icon_well_rect, _menu_rect, _btn_primary_rect, _btn_saves_rect, _btn_settings_rect]
 	var interactive: Array[Rect2] = [_btn_primary_rect, _btn_saves_rect, _btn_settings_rect]
 	if _btn_quit_rect.has_area():
 		all_r.append(_btn_quit_rect)
 		interactive.append(_btn_quit_rect)
+	if _icon_well_rect.has_area():
+		interactive.append(_icon_well_rect)
 	var overflow := 0
 	for r in all_r:
 		if r.position.x < -0.5 or r.position.y < -0.5 or r.end.x > vp.end.x + 0.5 or r.end.y > vp.end.y + 0.5:
@@ -761,6 +817,9 @@ func get_layout_audit() -> Dictionary:
 		"show_quit": _show_quit_button(),
 		"primary_label": String(_primary_cta_spec().get("label", "")),
 		"plaque_rect": _plaque_rect,
+		"wordmark_rect": _wordmark_rect,
+		"robin_hit_rect": _icon_well_rect,
+		"perch_anchor_px": _perch_anchor_px,
 		"menu_rect": _menu_rect,
 	}
 
@@ -1071,29 +1130,9 @@ func _draw_settled_on_canvas(ci: CanvasItem) -> void:
 	if f == null:
 		return
 
-	var is_ultra := (size.x <= 460.0 or size.y <= 290.0)
-
-	# 1. Top-Right Compact Single-Row Millennium Nameplate: [Transparent Robin Mark] + [4-stripe Emblem] + [24px Bold MaiValley]
-	var pr := _plaque_rect
-	M.draw_chassis(ci, pr, true, M.COL_PANEL)
-
-	var ir := _icon_well_rect
-	if RobinMarkTex != null:
-		ci.draw_texture_rect(RobinMarkTex, ir, false)
-
-	var p_pad := 6.0 if (is_ultra or _tier != M.TIER_DESKTOP) else 8.0
-	var robin_gap := 8.0 if (is_ultra or _tier == M.TIER_TINY) else 10.0
-	var emb_h := 12.0 if is_ultra else 14.0
-	var emb_w := 14.0
-	var emb_gap := 6.0 if is_ultra else 7.0
-	var gx := roundf(ir.end.x + robin_gap)
-	var brand_txt := "MaiValley"
-	var bold_f := M.get_bold_font()
-	var brand_avail := maxf(40.0, roundf(pr.end.x - p_pad - (gx + emb_w + emb_gap)))
-	var fitted_brand := M.fit_text_px(brand_txt, brand_avail, 24)
-	var emb_y := roundf(pr.position.y + (pr.size.y - (emb_h + 2.0)) * 0.5)
-	M.draw_rainbow_emblem(ci, Vector2(gx, emb_y), emb_h)
-	M.draw_text(ci, bold_f, Vector2(roundf(gx + emb_w + emb_gap), M.text_baseline_y(pr.position.y, pr.size.y, 24)), fitted_brand, HORIZONTAL_ALIGNMENT_LEFT, -1.0, 24, M.COL_INK_DEEP, true)
+	# 1. Top-Right Frameless Floating Monumental Wordmark B (zero chassis/plaque box; 3D Robin perches on `i`)
+	if TitleWordmarkTex != null and _wordmark_rect.has_area():
+		ci.draw_texture_rect(TitleWordmarkTex, _wordmark_rect, false)
 
 	# 2. Bottom-Right Tactile Keycap Menu Panel (strictly ONE Coral primary CTA!)
 	var mn := _menu_rect

@@ -112,6 +112,9 @@ signal checkin_opened()
 signal checkin_closed()
 signal checkin_hemisphere_changed(hemisphere: String)
 signal checkin_region_changed(is_lake: bool, layout_idx: int)
+signal checkin_step_changed(new_step: int)
+signal checkin_preview_appearance_changed()
+signal checkin_preview_yaw_changed(yaw_deg: float)
 signal island_named(chosen_name: String)
 signal tool_ring_slot_chosen(ring_idx: int)
 signal tool_unequip_requested()
@@ -1367,6 +1370,12 @@ func _wire_modal_signals(key: String, m: Variant) -> void:
 			m.naming_opened.connect(func() -> void: _sync_hud_modal_flags())
 			m.hemisphere_preview_changed.connect(func(hm: String) -> void: checkin_hemisphere_changed.emit(hm))
 			m.region_preview_changed.connect(func(is_lk: bool, l_idx: int) -> void: checkin_region_changed.emit(is_lk, l_idx))
+			if m.has_signal("step_changed"):
+				m.step_changed.connect(func(st_i: int) -> void: checkin_step_changed.emit(st_i))
+			if m.has_signal("preview_appearance_changed"):
+				m.preview_appearance_changed.connect(func() -> void: checkin_preview_appearance_changed.emit())
+			if m.has_signal("preview_yaw_changed"):
+				m.preview_yaw_changed.connect(func(deg: float) -> void: checkin_preview_yaw_changed.emit(deg))
 			m.island_named.connect(func(nm: String) -> void:
 				_sync_hud_modal_flags()
 				island_named.emit(nm)

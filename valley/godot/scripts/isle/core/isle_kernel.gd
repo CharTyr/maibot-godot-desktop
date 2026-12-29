@@ -440,6 +440,11 @@ var _startup_dock_preview_root: Node3D = null
 var _startup_dock_preview_actors: Array[ValleyResidentActor] = []
 var _startup_dock_preview_reg_ids: Array[String] = []
 var _startup_dock_preview_sig: String = ""
+var _checkin_pier_preview_root: Node3D = null
+var _checkin_pier_preview_actors: Array[ValleyResidentActor] = []
+var _checkin_pier_preview_reg_ids: Array[String] = []
+var _checkin_pier_preview_sig: String = ""
+var _checkin_pier_preview_yaw_deg: float = 0.0
 var _startup_preview_regen_count: int = 0
 var _created_from_save_select: bool = false
 var _startup_preview_hemi: String = "north"
@@ -5177,6 +5182,9 @@ func _mount_ui(startup_ui: IsleUiRootScript = null) -> void:
 	ui_root.checkin_closed.connect(func() -> void: _restore_from_checkin_vista())
 	ui_root.checkin_hemisphere_changed.connect(func(hm: String) -> void: _apply_checkin_hemisphere_preview(hm))
 	ui_root.checkin_region_changed.connect(func(is_lk: bool, l_idx: int) -> void: _apply_checkin_region_preview(is_lk, l_idx))
+	ui_root.checkin_step_changed.connect(func(_st_i: int) -> void: _sync_checkin_pier_preview_actors())
+	ui_root.checkin_preview_appearance_changed.connect(func() -> void: _sync_checkin_pier_preview_actors())
+	ui_root.checkin_preview_yaw_changed.connect(func(deg: float) -> void: _set_checkin_pier_preview_yaw(deg))
 	ui_root.island_named.connect(_on_island_named)
 	ui_root.tool_ring_slot_chosen.connect(_on_tool_ring_chosen)
 	ui_root.tool_unequip_requested.connect(_on_tool_unequip)
@@ -16325,6 +16333,8 @@ func shutdown_kernel() -> void:
 		home_visit.finish()
 	_shutdown_done = true
 	_cancel_checkin_preview()
+	_clear_startup_dock_preview_residents()
+	_clear_checkin_pier_preview_actors()
 	if _desktop_pet_mode != null and is_instance_valid(_desktop_pet_mode) and bool(_desktop_pet_mode.get("is_active")):
 		_desktop_pet_mode.call("exit_mode", true)
 	if _is_booted and not _startup_select_mode and session != null and not session.read_only and not session.volatile_mode and not session.is_ephemeral_scene:
@@ -21602,29 +21612,39 @@ func _get_checkin_harbor_vista_anchor(time_s: float, candidate: IsleTileMapScrip
 	var at := terrain.get_airport_tile()
 	var wp := terrain.cell_center_world(at.x, at.y)
 	var drift := Vector3(sin(time_s * 0.28) * 0.42, 0.0, cos(time_s * 0.22) * 0.20)
+	var world_w := 30.0
+	if game != null:
+		var pcam := game.get("pixel_cam") as Camera3D
+		var sub_vp := game.get("sub_viewport") as SubViewport
+		if pcam != null and sub_vp != null and sub_vp.size.x > 16 and sub_vp.size.y > 16:
+			world_w = pcam.size * (float(sub_vp.size.x) / float(sub_vp.size.y))
 	if _startup_select_mode:
-		var world_w := 30.0
-		if game != null:
-			var pcam := game.get("pixel_cam") as Camera3D
-			var sub_vp := game.get("sub_viewport") as SubViewport
-			if pcam != null and sub_vp != null and sub_vp.size.x > 16 and sub_vp.size.y > 16:
-				world_w = pcam.size * (float(sub_vp.size.x) / float(sub_vp.size.y))
 		var span_t := clampf((world_w - 12.0) / (30.0 - 12.0), 0.0, 1.0)
 		var x_off := clampf(world_w * 0.22, 2.20, 7.10)
 		var z_off := lerpf(1.45, -1.45, span_t)
 		return wp + Vector3(x_off, 0.0, z_off) + drift
-	if terrain.is_lake():
-		# Crescent bays place the ferry on either side of the arc; face the walk.
-		# Peninsula layouts keep the south-center ferry and use the harbor vista.
-		var plaza := terrain.get_plaza_origin() + Vector2i(3, 5)
-		if absi(plaza.x - at.x) >= 8:
-			return wp.lerp(terrain.cell_center_world(plaza.x, plaza.y), 0.46) + drift
-	return wp + Vector3(9.35, 0.0, -3.35) + drift
+	# Onboarding Option 2: right-docked panel leaves unobstructed left ~50% framing the wooden pier & live characters!
+	var pier_base := terrain.airport_base_world()
+	var ob_x_off := clampf(world_w * 0.23, 2.10, 5.40)
+	var ob_drift := Vector3(sin(time_s * 0.24) * 0.16, 0.0, cos(time_s * 0.19) * 0.10)
+	return pier_base + Vector3(ob_x_off, 0.0, 2.15) + ob_drift
+
+
+func _resolve_onboarding_pier_zoom_ref() -> float:
+	if camera_rig == null:
+		return IsleCameraRigScript.DEFAULT_OUTDOOR_ZOOM_REF
+	var win_sz := Vector2(1320.0, 828.0)
+	if game != null and game.has_method("_get_active_window_size"):
+		var ws: Variant = game.call("_get_active_window_size")
+		if ws is Vector2 and (ws as Vector2).x > 64.0:
+			win_sz = ws as Vector2
+	var target_step := clampi(int(roundf(win_sz.x / (19.5 * 16.0))), 2, 4)
+	return float(camera_rig._get_base_scale()) / float(target_step)
 
 
 func frame_checkin_harbor_vista(immediate: bool = true, stream_props: bool = false) -> void:
 	## Frames the live 3D HD-2D Southern Harbor Gatehouse, Timber Pier, Seaplane, Ocean Waves & Beach
-	## cleanly around the Boarding Pass card whenever IsleOnboardingUi opens in checkin mode.
+	## for Startup Title/Save Selection or zoomed-in Option 2 Onboarding Pier Stage.
 	if tile_map == null or camera_rig == null:
 		return
 	if is_interior_active():
@@ -21646,6 +21666,9 @@ func frame_checkin_harbor_vista(immediate: bool = true, stream_props: bool = fal
 		player_actor.visible = false
 	var hm: String = String(ui_root.onboarding_ui.chosen_hemisphere) if (ui_root != null and ui_root.has_modal_built("onboarding_ui")) else _startup_preview_hemi
 	_apply_checkin_hemisphere_preview(hm)
+	camera_rig.follow_actor = false
+	var target_zoom := IsleCameraRigScript.DEFAULT_OUTDOOR_ZOOM_REF if _startup_select_mode else _resolve_onboarding_pier_zoom_ref()
+	camera_rig.set_zoom_target(target_zoom, immediate)
 	var vista_anchor := _get_checkin_harbor_vista_anchor(_live_time_s)
 	var vista_cell := IsleTileMapScript.world_to_cell(vista_anchor.x, vista_anchor.z)
 	var vista_acre := IsleTileMapScript.cell_to_acre(vista_cell.x, vista_cell.y)
@@ -21671,9 +21694,7 @@ func frame_checkin_harbor_vista(immediate: bool = true, stream_props: bool = fal
 			_refresh_fauna_and_water_anchors(vista_acre)
 	elif world_props != null and terrain_chunks != null and terrain_chunks.mat_ground != null:
 		world_props.sync_ground_building_rects(terrain_chunks.mat_ground, vista_anchor)
-	camera_rig.follow_actor = false
-	camera_rig.set_zoom_target(IsleCameraRigScript.DEFAULT_OUTDOOR_ZOOM_REF, immediate)
-	var yaw_off := -3.2 + sin(_live_time_s * 0.34) * 1.8
+	var yaw_off := (-3.2 + sin(_live_time_s * 0.34) * 1.8) if _startup_select_mode else (-1.8 + sin(_live_time_s * 0.28) * 1.0)
 	if immediate:
 		camera_rig.snap_immediate(vista_anchor)
 		camera_rig.set_peek_yaw_immediate(yaw_off)
@@ -21685,6 +21706,8 @@ func frame_checkin_harbor_vista(immediate: bool = true, stream_props: bool = fal
 		var wp := tile_map.cell_center_world(at.x, at.y)
 		terrain_chunks.push_water_ripple(Vector2(wp.x - 1.65, wp.z + 8.95), 1.05)
 		terrain_chunks.push_water_ripple(Vector2(wp.x + 0.05, wp.z + 9.05), 0.90)
+	if not _startup_select_mode:
+		_sync_checkin_pier_preview_actors()
 
 
 func _apply_checkin_hemisphere_preview(_hemi: String) -> void:
@@ -22063,9 +22086,137 @@ func _apply_startup_save_preview(is_lake: bool, hemi: String) -> void:
 	_sync_startup_dock_preview_residents()
 
 
+func _clear_checkin_pier_preview_actors() -> void:
+	_checkin_pier_preview_actors.clear()
+	_checkin_pier_preview_sig = ""
+	if not _checkin_pier_preview_reg_ids.is_empty():
+		var cat_c: ValleyCatalog = game.get("catalog") as ValleyCatalog if game != null else null
+		var reg_c := ValleyCharacterRegistry.get_shared(cat_c)
+		if reg_c != null:
+			for rid in _checkin_pier_preview_reg_ids:
+				reg_c.unregister_runtime_character(rid)
+		_checkin_pier_preview_reg_ids.clear()
+	if _checkin_pier_preview_root != null and is_instance_valid(_checkin_pier_preview_root):
+		if _checkin_pier_preview_root.get_parent() != null:
+			_checkin_pier_preview_root.get_parent().remove_child(_checkin_pier_preview_root)
+		_checkin_pier_preview_root.queue_free()
+	_checkin_pier_preview_root = null
+
+
+func get_checkin_pier_preview_actors() -> Array[ValleyResidentActor]:
+	var alive: Array[ValleyResidentActor] = []
+	for a in _checkin_pier_preview_actors:
+		if a != null and is_instance_valid(a) and a.visible:
+			alive.append(a)
+	return alive
+
+
+func _apply_checkin_pier_preview_orientation() -> void:
+	var rad := deg_to_rad(_checkin_pier_preview_yaw_deg)
+	var look_dir := Vector3(sin(rad), 0.0, cos(rad))
+	for actor in _checkin_pier_preview_actors:
+		if actor != null and is_instance_valid(actor):
+			actor.face_towards_world_pos(actor.global_position + look_dir)
+
+
+func _set_checkin_pier_preview_yaw(yaw_deg: float) -> void:
+	_checkin_pier_preview_yaw_deg = yaw_deg
+	_apply_checkin_pier_preview_orientation()
+
+
+func _sync_checkin_pier_preview_actors() -> void:
+	if _startup_select_mode or tile_map == null or _outdoor_root == null or ui_root == null or not ui_root.has_modal_built("onboarding_ui"):
+		_clear_checkin_pier_preview_actors()
+		return
+	var ob = ui_root.onboarding_ui
+	if ob == null or not ob.visible or ob.mode != "checkin":
+		_clear_checkin_pier_preview_actors()
+		return
+	if world_props != null:
+		world_props.clear_all_npcs()
+
+	var show_partner: bool = (int(ob.step) >= 1)
+	var hero_rec: Dictionary = ob.get_chosen_player_recipe()
+	var partner_rec: Dictionary = ob.get_chosen_partner_recipe() if show_partner else {}
+	var base := tile_map.airport_base_world()
+	var deck := tile_map.airport_deck_bounds()
+	var deck_y := base.y + deck.end.y
+	var sig := JSON.stringify({
+		"tile_epoch": tile_map.reset_epoch,
+		"lake": tile_map.is_lake(),
+		"layout": tile_map.layout_id,
+		"step_duo": show_partner,
+		"hero": hero_rec,
+		"partner": partner_rec,
+		"base": [snappedf(base.x, 0.01), snappedf(deck_y, 0.01), snappedf(base.z, 0.01)],
+	})
+	if sig == _checkin_pier_preview_sig and _checkin_pier_preview_root != null and is_instance_valid(_checkin_pier_preview_root):
+		_apply_checkin_pier_preview_orientation()
+		return
+	_clear_checkin_pier_preview_actors()
+	_checkin_pier_preview_sig = sig
+
+	var cat: ValleyCatalog = game.get("catalog") as ValleyCatalog if game != null else null
+	var reg := ValleyCharacterRegistry.get_shared(cat)
+	if reg == null:
+		return
+
+	_checkin_pier_preview_root = Node3D.new()
+	_checkin_pier_preview_root.name = "IsleCheckinPierPreviewActors"
+	_outdoor_root.add_child(_checkin_pier_preview_root)
+
+	var pitch_d := float(game.get("cam_pitch_deg")) if game != null else -28.5
+	var yaw_d := float(game.get("cam_yaw_deg")) if game != null else 0.0
+
+	var specs: Array[Dictionary] = []
+	if show_partner:
+		specs.append({
+			"cid": "isle_checkin_pier_hero",
+			"name": String(ob.chosen_name),
+			"recipe": hero_rec,
+			"pos": Vector3(base.x - 0.72, deck_y, base.z + 2.55),
+		})
+		specs.append({
+			"cid": "isle_checkin_pier_partner",
+			"name": String(ob.chosen_partner_name),
+			"recipe": partner_rec,
+			"pos": Vector3(base.x + 0.76, deck_y, base.z + 2.05),
+		})
+	else:
+		specs.append({
+			"cid": "isle_checkin_pier_hero",
+			"name": String(ob.chosen_name),
+			"recipe": hero_rec,
+			"pos": Vector3(base.x + 0.04, deck_y, base.z + 2.35),
+		})
+
+	for sp in specs:
+		var reg_cid := String(sp["cid"])
+		var disp := String(sp["name"]).strip_edges()
+		if disp.is_empty():
+			disp = "麦麦"
+		var baked := IsleClosetScript.bake_live_player_record(sp["recipe"] as Dictionary, null, null, reg, disp, reg_cid)
+		if baked.is_empty():
+			continue
+		_checkin_pier_preview_reg_ids.append(reg_cid)
+		var wp: Vector3 = sp["pos"] as Vector3
+		var actor := ValleyResidentActor.new()
+		actor.name = "CheckinActor_%s" % reg_cid
+		actor.symbol_only_reactions = true
+		_checkin_pier_preview_root.add_child(actor)
+		actor.setup_resident_from_record(baked, wp, {}, pitch_d, yaw_d, false)
+		actor.set_occlusion_hint(false)
+		actor.set_meta("checkin_preview_id", reg_cid)
+		_checkin_pier_preview_actors.append(actor)
+
+	_checkin_pier_preview_yaw_deg = float(ob.get_preview_yaw_deg())
+	_apply_checkin_pier_preview_orientation()
+
+
 func _restore_from_checkin_vista() -> void:
 	_cancel_checkin_preview()
 	_clear_startup_dock_preview_residents()
+	_clear_checkin_pier_preview_actors()
 	if not _checkin_vista_active:
 		return
 	_checkin_vista_active = false

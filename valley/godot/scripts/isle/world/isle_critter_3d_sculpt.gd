@@ -68,8 +68,8 @@ class SculptCtx extends RefCounted:
 	var fb_sts: Dictionary = {}
 	var fb_counts: Dictionary = {"palette": 0, "glass": 0, "foliage": 0}
 
-	func _init(p_cat: ValleyCatalog = null) -> void:
-		catalog = IsleCritter3DSculpt.resolve_catalog(p_cat)
+	func _init(p_cat: ValleyCatalog = null, force_standalone: bool = false) -> void:
+		catalog = null if force_standalone else IsleCritter3DSculpt.resolve_catalog(p_cat)
 		if catalog != null:
 			ugc_ctx = UgcBuilder.BuildCtx.new(catalog)
 		else:
@@ -123,13 +123,15 @@ class SculptCtx extends RefCounted:
 			if IsleCritter3DSculpt._fallback_mat_palette == null:
 				var mp := StandardMaterial3D.new()
 				mp.vertex_color_use_as_albedo = true
+				mp.vertex_color_is_srgb = true
 				mp.diffuse_mode = BaseMaterial3D.DIFFUSE_TOON
-				mp.roughness = 0.88
+				mp.roughness = 0.90
 				mp.specular_mode = BaseMaterial3D.SPECULAR_DISABLED
 				IsleCritter3DSculpt._fallback_mat_palette = mp
 			if IsleCritter3DSculpt._fallback_mat_glass == null:
 				var mg := StandardMaterial3D.new()
 				mg.vertex_color_use_as_albedo = true
+				mg.vertex_color_is_srgb = true
 				mg.diffuse_mode = BaseMaterial3D.DIFFUSE_TOON
 				mg.emission_enabled = true
 				mg.emission = Color("#FFE69A")

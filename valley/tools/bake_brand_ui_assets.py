@@ -28,6 +28,7 @@ FONT_TTF_PATH = GODOT_DIR / "assets" / "fonts" / "fusion-pixel-12px-zh_hans.ttf"
 UI_ASSETS_DIR = GODOT_DIR / "assets" / "ui"
 ICON_PNG_PATH = UI_ASSETS_DIR / "maivalley_icon.png"
 ROBIN_MARK_PNG_PATH = UI_ASSETS_DIR / "maivalley_robin_mark.png"
+TITLE_WORDMARK_PNG_PATH = UI_ASSETS_DIR / "maivalley_title_wordmark.png"
 SPLASH_PNG_PATH = UI_ASSETS_DIR / "maivalley_boot_splash.png"
 ROOT_ICON_SVG_PATH = REPO_ROOT / "icon.svg"
 SHELL_HTML_PATH = REPO_ROOT / "valley" / "web" / "shell.html"
@@ -941,6 +942,500 @@ def build_robin_mark_48() -> PixelCanvas:
     return cv
 
 
+HERO_WORDMARK_GLYPHS: Dict[str, List[str]] = {
+    "M": [
+        ".........................",
+        ".........................",
+        "..######.........######..",
+        ".########.......########.",
+        "#########.......#########",
+        "##########.....##########",
+        "##########.....##########",
+        "###########...###########",
+        "#######.####.####.#######",
+        "#######.#########.#######",
+        "#######..#######..#######",
+        "#######..#######..#######",
+        "#######...#####...#######",
+        "#######...#####...#######",
+        "#######....###....#######",
+        "#######....###....#######",
+        "#######...........#######",
+        "#######...........#######",
+        "#######...........#######",
+        "#######...........#######",
+        "#######...........#######",
+        "#######...........#######",
+        "#######...........#######",
+        "#######...........#######",
+        "#######...........#######",
+        "#######...........#######",
+        "#######...........#######",
+        ".#####.............#####.",
+        ".........................",
+        ".........................",
+        ".........................",
+        ".........................",
+        ".........................",
+        ".........................",
+        ".........................",
+        ".........................",
+    ],
+    "a": [
+        "..................",
+        "..................",
+        "..................",
+        "..................",
+        "..................",
+        "..................",
+        "..................",
+        "..................",
+        "..................",
+        "...###########....",
+        "..##############..",
+        ".################.",
+        ".#####......######",
+        ".####.......######",
+        "............######",
+        "....##############",
+        "..################",
+        ".#################",
+        "######......######",
+        "#####.......######",
+        "#####.......######",
+        "#####.......######",
+        "#####.......######",
+        "######.....#######",
+        ".#################",
+        "..##########.#####",
+        "...########..#####",
+        "....######....###.",
+        "..................",
+        "..................",
+        "..................",
+        "..................",
+        "..................",
+        "..................",
+        "..................",
+        "..................",
+    ],
+    "i": [
+        "........",
+        "..####..",
+        ".######.",
+        ".######.",
+        ".######.",
+        "..####..",
+        "........",
+        "........",
+        "........",
+        ".######.",
+        ".######.",
+        ".######.",
+        ".######.",
+        ".######.",
+        ".######.",
+        ".######.",
+        ".######.",
+        ".######.",
+        ".######.",
+        ".######.",
+        ".######.",
+        ".######.",
+        ".######.",
+        ".######.",
+        ".######.",
+        ".######.",
+        ".######.",
+        "..####..",
+        "........",
+        "........",
+        "........",
+        "........",
+        "........",
+        "........",
+        "........",
+        "........",
+    ],
+    "V": [
+        ".....................",
+        ".....................",
+        ".#####.........#####.",
+        "#######.......#######",
+        "#######.......#######",
+        "#######.......#######",
+        "#######.......#######",
+        "#######.......#######",
+        ".#######.....#######.",
+        ".#######.....#######.",
+        ".#######.....#######.",
+        "..#######...#######..",
+        "..#######...#######..",
+        "..#######...#######..",
+        "...#######.#######...",
+        "...#######.#######...",
+        "...#######.#######...",
+        "....#############....",
+        "....#############....",
+        ".....###########.....",
+        ".....###########.....",
+        "......#########......",
+        "......#########......",
+        ".......#######.......",
+        ".......#######.......",
+        "........#####........",
+        "........#####........",
+        ".........###.........",
+        ".....................",
+        ".....................",
+        ".....................",
+        ".....................",
+        ".....................",
+        ".....................",
+        ".....................",
+        ".....................",
+    ],
+    "l": [
+        "........",
+        "........",
+        ".######.",
+        "########",
+        "..######",
+        "..######",
+        "..######",
+        "..######",
+        "..######",
+        "..######",
+        "..######",
+        "..######",
+        "..######",
+        "..######",
+        "..######",
+        "..######",
+        "..######",
+        "..######",
+        "..######",
+        "..######",
+        "..######",
+        "..######",
+        "..######",
+        "..######",
+        "..######",
+        "..######",
+        "..######",
+        "...#####",
+        "........",
+        "........",
+        "........",
+        "........",
+        "........",
+        "........",
+        "........",
+        "........",
+    ],
+    "e": [
+        "..................",
+        "..................",
+        "..................",
+        "..................",
+        "..................",
+        "..................",
+        "..................",
+        "..................",
+        "..................",
+        "...############...",
+        "..##############..",
+        ".################.",
+        "######......######",
+        "#####........#####",
+        "#####........#####",
+        "##################",
+        "##################",
+        "##################",
+        "#####.............",
+        "#####.............",
+        "#####.............",
+        "#####.............",
+        "######......#####.",
+        ".################.",
+        ".################.",
+        "..##############..",
+        "...############...",
+        ".....########.....",
+        "..................",
+        "..................",
+        "..................",
+        "..................",
+        "..................",
+        "..................",
+        "..................",
+        "..................",
+    ],
+    "y": [
+        "..................",
+        "..................",
+        "..................",
+        "..................",
+        "..................",
+        "..................",
+        "..................",
+        "..................",
+        "..................",
+        ".#####......#####.",
+        "######......######",
+        "######......######",
+        "######......######",
+        "######......######",
+        "######......######",
+        "######......######",
+        "######......######",
+        ".######....######.",
+        ".################.",
+        "..###############.",
+        "...##############.",
+        "....#######.#####.",
+        "............#####.",
+        "............#####.",
+        "............#####.",
+        "...........######.",
+        "..###############.",
+        ".################.",
+        ".###############..",
+        "..#############...",
+        "...##########.....",
+        "..................",
+        "..................",
+        "..................",
+        "..................",
+        "..................",
+    ],
+}
+
+
+def _resample_glyph_mask(rows: Sequence[str], sx: float, sy: float) -> List[str]:
+    sh = len(rows)
+    sw = len(rows[0])
+    dh = max(1, round(sh * sy))
+    dw = max(1, round(sw * sx))
+    out: List[str] = []
+    for y in range(dh):
+        src_y = min(sh - 1, int((y + 0.5) / sy))
+        out.append("".join(rows[src_y][min(sw - 1, int((x + 0.5) / sx))] for x in range(dw)))
+    return out
+
+
+def build_title_wordmark_b(scale: float = 1.44, extra_iv_gap: int = 5) -> Tuple[PixelCanvas, int, int]:
+    """Builds the frameless Wordmark B (`MaiValley`, dotless `i` crowned with twin spring sprout leaves,
+    sculpted 3D extrusion & 4-color Millennium underline ribbon). Returns `(canvas, perch_dx, perch_dy)`."""
+    scaled_map: Dict[str, List[str]] = {
+        k: _resample_glyph_mask(v, scale, scale) for k, v in HERO_WORDMARK_GLYPHS.items()
+    }
+    i_rows = list(scaled_map["i"])
+    dot_cutoff = round(8 * scale)
+    for ry in range(min(dot_cutoff, len(i_rows))):
+        i_rows[ry] = "." * len(i_rows[ry])
+    first_stem_row = next(ry for ry, r in enumerate(i_rows) if "#" in r)
+    scaled_map["i"] = i_rows
+
+    word = "MaiValley"
+    spacings = [1, 2, extra_iv_gap, -1, 1, 1, 1, 1]
+    pad_x = 8
+    pad_top = 12
+    gh0 = len(scaled_map["M"])
+    h = pad_top + gh0 + 10
+    cur_x = pad_x
+    placements: List[Tuple[int, int, str]] = []
+    for idx, ch in enumerate(word):
+        gw = len(scaled_map[ch][0])
+        placements.append((cur_x, pad_top, ch))
+        cur_x += gw + (spacings[idx] if idx < len(spacings) else 0)
+    w = cur_x + pad_x + 4
+    grid = [[-1 for _ in range(w)] for _ in range(h)]
+    for idx, (ox, oy, ch) in enumerate(placements):
+        g = scaled_map[ch]
+        for gy, row in enumerate(g):
+            for gx, c in enumerate(row):
+                if c == "#":
+                    grid[oy + gy][ox + gx] = idx
+
+    ix0, iy0, _ = placements[2]
+    i_stem_row = iy0 + first_stem_row
+    i_xs = [x for x in range(ix0, ix0 + len(scaled_map["i"][0])) if grid[i_stem_row + 2][x] == 2]
+    icx = round(sum(i_xs) / max(1, len(i_xs)))
+    isy = i_stem_row
+
+    cv = PixelCanvas(w, h)
+    outline_col = hex_rgba("#2D251E")
+    shadow_col = hex_rgba("#4D3E32")
+    shadow_deep = hex_rgba("#3D3127")
+    soft_drop = hex_rgba("#2A221B", 92)
+
+    def has_fill(x: int, y: int) -> bool:
+        return 0 <= x < w and 0 <= y < h and grid[y][x] >= 0
+
+    def is_interior_counter(x: int, y: int) -> bool:
+        above = -1
+        for dy in range(1, 13):
+            if y - dy >= 0 and grid[y - dy][x] >= 0:
+                above = grid[y - dy][x]
+                break
+        if above < 0:
+            return False
+        for dy in range(1, 13):
+            if y + dy < h and grid[y + dy][x] == above:
+                return True
+        return False
+
+    def raw_set(x: int, y: int, col: Tuple[int, int, int, int]) -> None:
+        if 0 <= x < w and 0 <= y < h:
+            cv.pixels[y * w + x] = col
+
+    for y in range(h):
+        for x in range(w):
+            if not has_fill(x, y) and not is_interior_counter(x, y) and (
+                has_fill(x - 1, y - 5) or has_fill(x - 2, y - 5)
+            ):
+                raw_set(x, y, soft_drop)
+
+    extrude_depth = [[0] * w for _ in range(h)]
+    for y in range(h):
+        for x in range(w):
+            if has_fill(x, y) or is_interior_counter(x, y):
+                continue
+            for d in (1, 2, 3, 4):
+                if has_fill(x, y - d):
+                    clear = True
+                    for k in range(1, d):
+                        if has_fill(x, y - k) or is_interior_counter(x, y - k):
+                            clear = False
+                            break
+                    if clear:
+                        extrude_depth[y][x] = d
+                        break
+
+    for y in range(h):
+        for x in range(w):
+            if has_fill(x, y):
+                continue
+            near4 = has_fill(x - 1, y) or has_fill(x + 1, y) or has_fill(x, y - 1) or has_fill(x, y + 1)
+            near8 = (
+                near4
+                or has_fill(x - 1, y - 1)
+                or has_fill(x + 1, y - 1)
+                or has_fill(x - 1, y + 1)
+                or has_fill(x + 1, y + 1)
+            )
+            ed = extrude_depth[y][x]
+            if ed > 0:
+                if ed == 4 or not (y + 1 < h and extrude_depth[y + 1][x] > 0):
+                    raw_set(x, y, outline_col)
+                elif ed >= 2:
+                    raw_set(x, y, shadow_deep)
+                else:
+                    raw_set(x, y, shadow_col)
+                if x - 1 >= 0 and not has_fill(x - 1, y) and extrude_depth[y][x - 1] == 0:
+                    raw_set(x - 1, y, outline_col)
+                if x + 1 < w and not has_fill(x + 1, y) and extrude_depth[y][x + 1] == 0:
+                    raw_set(x + 1, y, outline_col)
+            elif near4 or (near8 and not is_interior_counter(x, y)):
+                raw_set(x, y, outline_col)
+
+    y_mid1 = pad_top + round(14 * scale)
+    y_mid2 = pad_top + round(23 * scale)
+    for y in range(h):
+        for x in range(w):
+            cidx = grid[y][x]
+            if cidx < 0:
+                continue
+            top_edge = not has_fill(x, y - 1)
+            top2_edge = not has_fill(x, y - 2)
+            left_edge = not has_fill(x - 1, y)
+            bot_edge = not has_fill(x, y + 1)
+            if cidx <= 2:
+                if top_edge:
+                    col = hex_rgba("#FFD5BE")
+                elif bot_edge:
+                    col = hex_rgba("#BE4E31")
+                elif top2_edge and left_edge:
+                    col = hex_rgba("#FFB896")
+                elif y <= y_mid1:
+                    col = hex_rgba("#F68B66") if left_edge else hex_rgba("#F27E59")
+                elif y <= y_mid2:
+                    col = hex_rgba("#E86E4A")
+                else:
+                    col = hex_rgba("#D85D3B")
+            else:
+                if top_edge:
+                    col = hex_rgba("#FFFDF9")
+                elif bot_edge:
+                    col = hex_rgba("#C2AB84")
+                elif top2_edge and left_edge:
+                    col = hex_rgba("#FFF9EC")
+                elif y <= y_mid1:
+                    col = hex_rgba("#FBF3E1")
+                elif y <= y_mid2:
+                    col = hex_rgba("#F2E4C8")
+                else:
+                    col = hex_rgba("#E5D3B1")
+            raw_set(x, y, col)
+
+    mx0 = placements[0][0] + 1
+    yx0 = placements[8][0]
+    bar_x0, bar_x1 = mx0, yx0
+    bar_y = pad_top + round(32 * scale)
+    span = max(4, bar_x1 - bar_x0)
+    stripes = [
+        ("#E45B49", "#F58B7B"),
+        ("#E6B84C", "#F6D47E"),
+        ("#6BC484", "#9BE0AE"),
+        ("#4A7BA8", "#76A5CF"),
+    ]
+    for bx in range(bar_x0 - 1, bar_x1 + 1):
+        for by in range(bar_y - 1, bar_y + 5):
+            if bx in (bar_x0 - 1, bar_x1) or by in (bar_y - 1, bar_y + 4):
+                if cv.pixels[by * w + bx][3] == 0 or cv.pixels[by * w + bx] == soft_drop:
+                    raw_set(bx, by, outline_col)
+    for bx in range(bar_x0, bar_x1):
+        si = min(3, int((bx - bar_x0) * 4 / span))
+        base_c, hi_c = stripes[si]
+        raw_set(bx, bar_y, hex_rgba(hi_c))
+        raw_set(bx, bar_y + 1, hex_rgba(base_c))
+        raw_set(bx, bar_y + 2, hex_rgba(base_c))
+        raw_set(bx, bar_y + 3, hex_rgba(base_c))
+
+    # Twin dainty spring sprout leaves crowning the dotless `i` perch post!
+    leaf_px = [
+        (-7, -1, "#2D251E"), (-6, -2, "#2D251E"), (-5, -2, "#2D251E"), (-4, -2, "#2D251E"),
+        (-8, 0, "#2D251E"), (-7, 1, "#2D251E"), (-6, 1, "#2D251E"), (-5, 1, "#2D251E"),
+        (-6, -1, "#A9F0B1"), (-5, -1, "#A9F0B1"), (-4, -1, "#67C280"),
+        (-7, 0, "#67C280"), (-6, 0, "#67C280"), (-5, 0, "#4A9E64"), (-4, 0, "#4A9E64"),
+        (4, -2, "#2D251E"), (5, -2, "#2D251E"), (6, -2, "#2D251E"), (7, -1, "#2D251E"),
+        (8, 0, "#2D251E"), (5, 1, "#2D251E"), (6, 1, "#2D251E"), (7, 1, "#2D251E"),
+        (4, -1, "#67C280"), (5, -1, "#A9F0B1"), (6, -1, "#A9F0B1"),
+        (4, 0, "#4A9E64"), (5, 0, "#4A9E64"), (6, 0, "#67C280"), (7, 0, "#67C280"),
+    ]
+    for dx, dy, hc in leaf_px:
+        raw_set(icx + dx, isy + dy, hex_rgba(hc))
+
+    min_x, min_y = cv.width, cv.height
+    max_x, max_y = -1, -1
+    for y in range(cv.height):
+        off = y * cv.width
+        for x in range(cv.width):
+            if cv.pixels[off + x][3] > 0:
+                min_x = min(min_x, x)
+                min_y = min(min_y, y)
+                max_x = max(max_x, x)
+                max_y = max(max_y, y)
+    x0, y0 = max(0, min_x - 1), max(0, min_y - 1)
+    x1, y1 = min(cv.width, max_x + 2), min(cv.height, max_y + 2)
+    out = PixelCanvas(x1 - x0, y1 - y0)
+    for y in range(y0, y1):
+        for x in range(x0, x1):
+            out.pixels[(y - y0) * out.width + (x - x0)] = cv.pixels[y * cv.width + x]
+    return out, icx - x0, isy - y0
+
+
 def build_icon_64(robin_48: PixelCanvas) -> PixelCanvas:
     """Builds the 64x64 master pixel-art icon: Millennium rounded hardware tile + centered 48x48 Spring Twig Robin."""
     cv = PixelCanvas(64, 64, (0, 0, 0, 0))
@@ -1113,6 +1608,9 @@ def main() -> int:
     robin_bytes = robin_48.to_png_bytes()
     ROBIN_MARK_PNG_PATH.write_bytes(robin_bytes)
 
+    wordmark_b, perch_dx, perch_dy = build_title_wordmark_b()
+    TITLE_WORDMARK_PNG_PATH.write_bytes(wordmark_b.to_png_bytes())
+
     icon_64 = build_icon_64(robin_48)
     icon_256 = icon_64.upscale_nearest(4)
     ICON_PNG_PATH.write_bytes(icon_256.to_png_bytes())
@@ -1124,6 +1622,11 @@ def main() -> int:
     print(
         f"[Bake] Wrote {ROBIN_MARK_PNG_PATH.relative_to(REPO_ROOT)} "
         f"({robin_48.width}x{robin_48.height}, {ROBIN_MARK_PNG_PATH.stat().st_size} B, pure_black={robin_48.count_pure_black()})"
+    )
+    print(
+        f"[Bake] Wrote {TITLE_WORDMARK_PNG_PATH.relative_to(REPO_ROOT)} "
+        f"({wordmark_b.width}x{wordmark_b.height}, perch=({perch_dx},{perch_dy}), "
+        f"{TITLE_WORDMARK_PNG_PATH.stat().st_size} B, pure_black={wordmark_b.count_pure_black()})"
     )
     print(
         f"[Bake] Wrote {ICON_PNG_PATH.relative_to(REPO_ROOT)} "

@@ -125,7 +125,7 @@ func check_displays(expected: int) -> void:
 
 
 func _maps() -> void:
-	for i in 4:
+	for i in 6:
 		var lake := Map.new()
 		var island := Map.new()
 		Generator.generate_island(lake, 20260404, i, "north", "湖畔", true)
@@ -134,7 +134,8 @@ func _maps() -> void:
 		var nav := Nav.new()
 		nav.setup(lake)
 		var path := nav.find_path_cells(lake.get_airport_tile(), lake.get_plaza_origin() + Vector2i(2, 4))
-		check(path.ok and lake.get_walkable_land(55, 84), "lake %d pier approach open and walkable" % i)
+		var dock := lake.get_airport_tile()
+		check(path.ok and lake.get_walkable_land(dock.x, dock.y - 2), "lake %d pier approach open and walkable" % i)
 		check(path.ok and lake.validate_state().is_empty(), "lake %d dock to plaza" % i, path)
 		check(lake.placements.values().filter(trees).size() > island.placements.values().filter(trees).size(), "lake %d forest" % i)
 		check(lake.get_height(0, 46) == 3 and lake.get_height(54, 0) == 3 and lake.get_height(111, 46) == 3, "lake %d ridges" % i)
@@ -183,6 +184,13 @@ func _run() -> void:
 			break
 		ui._process(0.016)
 	check(k._checkin_stage != null and not k.tile_map.is_lake() and not previous_ground.is_queued_for_deletion(), "staging keeps the live map and collision window intact")
+	var candidate := k._checkin_stage.tile_map
+	var anchor := k._get_checkin_harbor_vista_anchor(k._live_time_s, candidate)
+	var view := Map.world_to_cell(anchor.x, anchor.z)
+	check(k._checkin_stage._active_center_acre == Map.cell_to_acre(view.x, view.y), "preload the selected bay before publishing")
+	var ferry := candidate.get_airport_tile()
+	var square := candidate.get_plaza_origin() + Vector2i(3, 5)
+	check(view.x > mini(ferry.x, square.x) and view.x < maxi(ferry.x, square.x), "frame the ferry and lakeside walk together")
 	var steps := 0
 	while k._checkin_stage != null and steps < 1024:
 		k._step_checkin_preview()
@@ -687,8 +695,8 @@ func _check_shop_days() -> void:
 
 
 func _check_step1_pipelines() -> void:
-	# 1. Lake District daily recipe bottle spawns on walkable shore across all 4 lake layouts
-	for li in 4:
+	# 1. Lake District daily recipe bottle spawns on walkable shore across all six lake layouts
+	for li in 6:
 		var lmap := Map.new()
 		Generator.generate_island(lmap, 20261221 + li, li, "north", "松湖", true)
 		var lnav := Nav.new()

@@ -21470,9 +21470,11 @@ func _get_checkin_harbor_vista_anchor(time_s: float, candidate: IsleTileMapScrip
 	var wp := terrain.cell_center_world(at.x, at.y)
 	var drift := Vector3(sin(time_s * 0.28) * 0.42, 0.0, cos(time_s * 0.22) * 0.20)
 	if terrain.is_lake():
-		# The ferry can be on either side of the bay. Face the village walk.
+		# Crescent bays place the ferry on either side of the arc; face the walk.
+		# Peninsula layouts keep the south-center ferry and use the harbor vista.
 		var plaza := terrain.get_plaza_origin() + Vector2i(3, 5)
-		return wp.lerp(terrain.cell_center_world(plaza.x, plaza.y), 0.46) + drift
+		if absi(plaza.x - at.x) >= 8:
+			return wp.lerp(terrain.cell_center_world(plaza.x, plaza.y), 0.46) + drift
 	return wp + Vector3(9.35, 0.0, -3.35) + drift
 
 

@@ -3,6 +3,7 @@ class_name IsleSkyGifts
 ## ACNH Daily Beach Message Bottle (unlearned DIY recipe card) & Wrapped Present Opener.
 
 const IsleTileMapScript = preload("res://scripts/isle/world/isle_tile_map.gd")
+const Nav = preload("res://scripts/isle/world/isle_tile_nav.gd")
 const IslePocketsScript = preload("res://scripts/isle/player/isle_pockets.gd")
 const IsleWalletScript = preload("res://scripts/isle/player/isle_wallet.gd")
 const IsleDiyScript = preload("res://scripts/isle/activities/isle_diy.gd")
@@ -68,33 +69,12 @@ func spawn_daily_bottle(tile_map: IsleTileMapScript, diy: IsleDiyScript, db: Isl
 			if tile_map.get_ground(cx, cz) == IsleTileMapScript.Ground.BEACH and _is_valid_bottle_spot(tile_map, cx, cz):
 				beach_cells.append(Vector2i(cx, cz))
 	if beach_cells.is_empty():
-		# Lake District fallback: wash ashore along southern lakefront pebble/grass banks reachable on foot from plaza
-		var reachable_vis := PackedByteArray()
-		reachable_vis.resize(IsleTileMapScript.CELL_COUNT)
-		reachable_vis.fill(0)
-		var has_reach := false
+		# A one-tier cliff still needs a ramp. Use the same bridges, slopes
+		# and blocking objects as the player's walking path.
+		var nav := Nav.new()
+		nav.setup(tile_map)
 		var seed_c := tile_map.get_plaza_origin() + Vector2i(2, 4)
-		if tile_map.in_bounds(seed_c.x, seed_c.y) and tile_map.get_walkable_land(seed_c.x, seed_c.y):
-			has_reach = true
-			var q: Array[Vector2i] = [seed_c]
-			reachable_vis[IsleTileMapScript.idx(seed_c.x, seed_c.y)] = 1
-			var qi := 0
-			while qi < q.size():
-				var cur := q[qi]
-				qi += 1
-				var cur_h := tile_map.get_height(cur.x, cur.y)
-				for d4 in DIRS_4:
-					var nxt: Vector2i = cur + d4
-					if not tile_map.in_bounds(nxt.x, nxt.y):
-						continue
-					var nci := IsleTileMapScript.idx(nxt.x, nxt.y)
-					if int(reachable_vis[nci]) != 0:
-						continue
-					if tile_map.get_walkable_land(nxt.x, nxt.y) and absi(tile_map.get_height(nxt.x, nxt.y) - cur_h) <= 1:
-						reachable_vis[nci] = 1
-						q.append(nxt)
-		var all_shore: Array[Vector2i] = []
-		for cz in range(66, IsleTileMapScript.HEIGHT - 3):
+		for cz in range(6, IsleTileMapScript.HEIGHT - 3):
 			for cx in range(12, IsleTileMapScript.WIDTH - 12):
 				var g := tile_map.get_ground(cx, cz)
 				if g != IsleTileMapScript.Ground.ROCK_SHORE and g != IsleTileMapScript.Ground.GRASS:
@@ -108,13 +88,8 @@ func spawn_daily_bottle(tile_map: IsleTileMapScript, diy: IsleDiyScript, db: Isl
 					if tile_map.in_bounds(nbx, nbz) and tile_map.get_ground(nbx, nbz) == IsleTileMapScript.Ground.SEA:
 						touches_lake = true
 						break
-				if touches_lake:
-					var cell_v := Vector2i(cx, cz)
-					all_shore.append(cell_v)
-					if not has_reach or int(reachable_vis[IsleTileMapScript.idx(cx, cz)]) != 0:
-						beach_cells.append(cell_v)
-		if beach_cells.is_empty():
-			beach_cells = all_shore
+				if touches_lake and nav.are_cells_connected(seed_c, Vector2i(cx, cz)):
+					beach_cells.append(Vector2i(cx, cz))
 	if beach_cells.is_empty():
 		return {"ok": false, "reason": "no_beach_spot"}
 

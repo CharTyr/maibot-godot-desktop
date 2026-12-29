@@ -8,6 +8,8 @@ const TF = preload("res://scripts/isle/activities/isle_terraforming.gd")
 const Kernel = preload("res://scripts/isle/core/isle_kernel.gd")
 const Ledger = preload("res://scripts/isle/activities/isle_build_materials.gd")
 const Dig = preload("res://scripts/isle/activities/isle_rocks_and_dig.gd")
+const Onboarding = preload("res://scripts/isle/facilities/isle_onboarding.gd")
+const Villagers = preload("res://scripts/isle/social/isle_villagers.gd")
 const G = Map.Ground
 var failures := 0
 
@@ -67,20 +69,25 @@ func _run() -> void:
 						if not tm.is_water_cell(x, z):
 							area += 1
 				var limits: Array = {"mini": [0.24, 0.30], "small": [0.38, 0.45], "medium": [0.56, 0.64], "large": [0.72, 0.78]}[scale_name]
-				var custom: bool = not (scale_name == "medium" and layout < 4 and params.relief == "balanced" and params.water_density == "balanced")
+				var custom: bool = lake or not (scale_name == "medium" and layout < 4 and params.relief == "balanced" and params.water_density == "balanced")
 				if custom:
 					check(area >= limits[0] * 8400 and area <= limits[1] * 8400, "area " + label)
 				if lake:
 					check(not tm.bridges.is_empty() and not tm.ramps.is_empty(), "lake infrastructure " + label)
-					_check_lake_ring_mountains(tm, custom, label)
+					_check_lake_ring_mountains(tm, label)
+					if layout == 3:
+						_check_lake_peninsula(tm, nav, label)
+					else:
+						_check_lake_waterfront(tm, nav, label)
 				var rocks := 0
 				var native := 0
 				var starts := {"tree_branch": 0, "stone": 0, "weed": 0}
-				for x in [50, 58]:
-					for dx in range(3):
-						for dz in range(3):
-							var c := Vector2i(x + dx, po.y + 7 + dz)
-							check(tm.get_ground(c.x, c.y) == G.GRASS and tm.get_height(c.x, c.y) == 1 and tm.get_any_placement_at(c.x, c.y).is_empty() and nav.are_cells_connected(start, c), "lawn %s %s" % [c, label])
+				if not lake:
+					for x in [50, 58]:
+						for dx in range(3):
+							for dz in range(3):
+								var c := Vector2i(x + dx, po.y + 7 + dz)
+								check(tm.get_ground(c.x, c.y) == G.GRASS and tm.get_height(c.x, c.y) == 1 and tm.get_any_placement_at(c.x, c.y).is_empty() and nav.are_cells_connected(start, c), "lawn %s %s" % [c, label])
 				var counts := {}
 				for entry: Dictionary in tm.placements.values():
 					var k := String(entry.kind)
@@ -109,7 +116,102 @@ func _run() -> void:
 	quit(1 if failures else 0)
 
 
-func _check_lake_ring_mountains(tm: Map, custom: bool, label: String) -> void:
+func _check_lake_waterfront(tm: Map, nav: Nav, label: String) -> void:
+	var p: Dictionary = tm.landmarks.gen_params
+	var dock := tm.get_airport_tile()
+	var po := tm.get_plaza_origin()
+	var split: bool = tm.layout_id == 4 or p.land_scale in ["mini", "small"]
+	# Read the edge from the finished map, including the dock cutouts. Do not
+	# replay the seed or assume the bay center when checking the two lots.
+	var left := Map.WIDTH
+	var right := -1
+	var banks := {}
+	for x in range(6, 106):
+		var z := 89
+		while z > 0 and tm.get_ground(x, z) in [G.SEA, G.AIRPORT_DOCK]:
+			z -= 1
+		banks[x] = z
+		if tm.get_path(x, z - 2) == Map.PathKind.DIRT:
+			left = mini(x, left)
+			right = maxi(x, right)
+	check(absi(po.x + 2 - dock.x) >= 10 and tm.is_gatehouse_cell(dock.x, dock.y - 2), "offset ferry and approach " + label)
+	for x in range(dock.x - 3, dock.x + 4):
+		for z in range(dock.y, Map.HEIGHT):
+			check(tm.get_ground(x, z) == (G.AIRPORT_DOCK if absi(x - dock.x) <= 1 and z < dock.y + 4 else G.SEA), "ferry lane " + label)
+	check(right - left >= (24 if split else 36), "long waterfront walk " + label)
+	if right < left:
+		return
+	for x in range(left, right + 1):
+		for row in [banks[x] - 2, banks[x] - 3]:
+			check(tm.get_path(x, row) == Map.PathKind.DIRT and nav.are_cells_connected(dock, Vector2i(x, row)), "waterfront walk %d,%d " % [x, row] + label)
+	if tm.layout_id == 0 and not split:
+		check(mini(banks[16], banks[96]) >= banks[56] + 15, "crescent bay " + label)
+	var width := 5 if split else 8
+	var depth := 6 if split else 8
+	var back := po.y
+	for x: int in [left if dock.x > po.x else po.x - width - 2, po.x + 9 if dock.x > po.x else right - width + 1]:
+		var bank := 90
+		for dx in width:
+			bank = mini(bank, banks[x + dx])
+		var z := bank - depth - 3
+		back = mini(back, z)
+		check(tm.can_place_footprint(x, z, width, depth) and tm.get_height(x, z) == 1 and nav.are_cells_connected(dock, Vector2i(x, z)), "clear waterfront yard %d,%d " % [x, z] + label)
+		for origin: int in [x, x + width - 3]:
+			check(Onboarding.can_pitch_tent_at(tm, origin, z + 2) and Villagers.can_place_partner_cabin_at(tm, origin, z + 2).ok, "tent and cabin sites " + label)
+	var jt: Array = tm.landmarks.get("lake_jetty_tile", [-1, -1])
+	check(nav.are_cells_connected(dock, Vector2i(jt[0], jt[1])), "walk to fishing jetty " + label)
+	var meadow := Rect2i((left + right) / 2 - 8, back - 13, 16, 12)
+	if split:
+		meadow = Rect2i(49, 45, 12, 5)
+		check(nav.are_cells_connected(dock, Vector2i(54, 36)), "north island on foot " + label)
+	var m := meadow.position
+	check(tm.can_place_footprint(m.x, m.y, meadow.size.x, meadow.size.y) and tm.get_height(m.x, m.y) == 1 and nav.are_cells_connected(dock, m), "open valley meadow " + label)
+	if split:
+		return
+	check(not tm.landmarks.river_mouths.is_empty(), "creek reaches lake " + label)
+	if tm.layout_id == 0 and p.water_density != "sparse":
+		check(tm.landmarks.river_mouths.size() >= 2, "two pine lake coves " + label)
+	if p.relief != "flat":
+		var pines := 0
+		for entry: Dictionary in tm.placements.values():
+			if entry.kind == "cedar_tree" and entry.cz > po.y and tm.get_height(entry.cx, entry.cz) >= 2:
+				pines += 1
+		check(pines >= 5, "wooded lakeside spur " + label)
+
+
+func _check_lake_peninsula(tm: Map, nav: Nav, label: String) -> void:
+	var p: Dictionary = tm.landmarks.gen_params
+	var dock := tm.get_airport_tile()
+	var po := tm.get_plaza_origin()
+	var split: bool = p.land_scale in ["mini", "small"]
+	check(dock == Vector2i(55, 86) and tm.is_gatehouse_cell(dock.x, dock.y - 2), "peninsula south dock " + label)
+	for x in range(dock.x - 3, dock.x + 4):
+		for z in range(dock.y, Map.HEIGHT):
+			check(tm.get_ground(x, z) == (G.AIRPORT_DOCK if absi(x - dock.x) <= 1 and z < dock.y + 4 else G.SEA), "peninsula ferry lane " + label)
+	for x: int in [50, 58]:
+		var z := po.y + 7
+		check(tm.can_place_footprint(x, z, 3, 3) and tm.get_height(x, z) == 1 and nav.are_cells_connected(dock, Vector2i(x, z)), "peninsula lawn %d,%d " % [x, z] + label)
+		check(Onboarding.can_pitch_tent_at(tm, x, z) and Villagers.can_place_partner_cabin_at(tm, x, z).ok, "peninsula tent and cabin %d,%d " % [x, z] + label)
+	var jt: Array = tm.landmarks.get("lake_jetty_tile", [-1, -1])
+	check(nav.are_cells_connected(dock, Vector2i(jt[0], jt[1])), "peninsula walk to fishing jetty " + label)
+	if split:
+		check(nav.are_cells_connected(dock, Vector2i(54, 36)), "peninsula north island on foot " + label)
+		return
+	var open := tm.can_place_footprint(49, 39, 10, 10)
+	for z in range(39, 49):
+		for x in range(49, 59):
+			open = open and tm.get_ground(x, z) == G.GRASS and tm.get_height(x, z) == 1 and tm.get_any_placement_at(x, z).is_empty()
+	check(open and nav.are_cells_connected(dock, Vector2i(54, 44)), "peninsula valley meadow " + label)
+	check(not tm.landmarks.river_mouths.is_empty(), "peninsula creek reaches lake " + label)
+	if p.relief != "flat":
+		var pines := 0
+		for entry: Dictionary in tm.placements.values():
+			if entry.kind == "cedar_tree" and entry.cz >= 60 and absi(entry.cx - 55) < 20 and tm.get_height(entry.cx, entry.cz) >= 2:
+				pines += 1
+		check(pines >= 5, "peninsula wooded lakeside spur " + label)
+
+
+func _check_lake_ring_mountains(tm: Map, label: String) -> void:
 	var w := Map.WIDTH
 	var h := Map.HEIGHT
 	var sheer := 0
@@ -122,11 +224,10 @@ func _check_lake_ring_mountains(tm: Map, custom: bool, label: String) -> void:
 		for x in range(w):
 			var lv := tm.get_height(x, z)
 			var g := tm.get_ground(x, z)
-			if custom:
-				if x + 1 < w and absi(lv - tm.get_height(x + 1, z)) >= 2:
-					sheer += 1
-				if z + 1 < h and absi(lv - tm.get_height(x, z + 1)) >= 2:
-					sheer += 1
+			if x + 1 < w and absi(lv - tm.get_height(x + 1, z)) >= 2:
+				sheer += 1
+			if z + 1 < h and absi(lv - tm.get_height(x, z + 1)) >= 2:
+				sheer += 1
 			if mini(z, mini(x, w - 1 - x)) < 6 and tm.is_water_cell(x, z):
 				check(not tm.is_boundary_ridge(x, z), "lake border water not ridge %s (%d,%d)" % [label, x, z])
 			if z >= 89 and (x < 6 or x >= w - 6) and g != G.SEA:
@@ -148,46 +249,45 @@ func _check_lake_ring_mountains(tm: Map, custom: bool, label: String) -> void:
 	check(south_ridge_land == 0, "lake south border water %d %s" % [south_ridge_land, label])
 	check(seam_sea == 0, "lake ring no moat %d %s" % [seam_sea, label])
 	check(west_l23 >= 65 and east_l23 >= 65 and north_l23 >= 95, "lake 3-sided mountain ring (%d,%d,%d) %s" % [west_l23, east_l23, north_l23, label])
-	if custom:
-		check(sheer == 0, "lake zero sheer drops %d %s" % [sheer, label])
-		var pond_seen := {}
-		var pond_bad := 0
-		var wf_bad := 0
-		for z in range(h):
-			for x in range(w):
-				var g := tm.get_ground(x, z)
-				var lv := tm.get_height(x, z)
-				if g == G.POND:
-					for d: Vector2i in TF.DIRS_4:
-						if Map.in_bounds(x + d.x, z + d.y) and (tm.get_ground(x + d.x, z + d.y) == G.SEA or tm.get_height(x + d.x, z + d.y) < lv):
-							pond_bad += 1
-					var sc := Vector2i(x, z)
-					if not pond_seen.has(sc):
-						var q: Array[Vector2i] = [sc]
-						pond_seen[sc] = true
-						var qi := 0
-						while qi < q.size():
-							var cur := q[qi]
-							qi += 1
-							for d: Vector2i in TF.DIRS_4:
-								var nb := cur + d
-								if Map.in_bounds(nb.x, nb.y) and not pond_seen.has(nb) and tm.get_ground(nb.x, nb.y) == G.POND:
-									pond_seen[nb] = true
-									q.append(nb)
-						if q.size() < 6:
-							pond_bad += 1
-				elif g == G.RIVER and lv >= 2:
-					for d: Vector2i in TF.DIRS_4:
-						if Map.in_bounds(x + d.x, z + d.y) and tm.get_height(x + d.x, z + d.y) < lv:
-							wf_bad += 1
-				elif g == G.WATERFALL:
-					var drops := false
-					for d: Vector2i in TF.DIRS_4:
-						if Map.in_bounds(x + d.x, z + d.y) and tm.get_height(x + d.x, z + d.y) < lv:
-							drops = true
-					if lv < 2 or not drops:
+	check(sheer == 0, "lake zero sheer drops %d %s" % [sheer, label])
+	var pond_seen := {}
+	var pond_bad := 0
+	var wf_bad := 0
+	for z in range(h):
+		for x in range(w):
+			var g := tm.get_ground(x, z)
+			var lv := tm.get_height(x, z)
+			if g == G.POND:
+				for d: Vector2i in TF.DIRS_4:
+					if Map.in_bounds(x + d.x, z + d.y) and (tm.get_ground(x + d.x, z + d.y) == G.SEA or tm.get_height(x + d.x, z + d.y) < lv):
+						pond_bad += 1
+				var sc := Vector2i(x, z)
+				if not pond_seen.has(sc):
+					var q: Array[Vector2i] = [sc]
+					pond_seen[sc] = true
+					var qi := 0
+					while qi < q.size():
+						var cur := q[qi]
+						qi += 1
+						for d: Vector2i in TF.DIRS_4:
+							var nb := cur + d
+							if Map.in_bounds(nb.x, nb.y) and not pond_seen.has(nb) and tm.get_ground(nb.x, nb.y) == G.POND:
+								pond_seen[nb] = true
+								q.append(nb)
+					if q.size() < 6:
+						pond_bad += 1
+			elif g == G.RIVER and lv >= 2:
+				for d: Vector2i in TF.DIRS_4:
+					if Map.in_bounds(x + d.x, z + d.y) and tm.get_height(x + d.x, z + d.y) < lv:
 						wf_bad += 1
-		check(pond_bad == 0 and wf_bad == 0, "lake pond/waterfall topology (%d,%d) %s" % [pond_bad, wf_bad, label])
+			elif g == G.WATERFALL:
+				var drops := false
+				for d: Vector2i in TF.DIRS_4:
+					if Map.in_bounds(x + d.x, z + d.y) and tm.get_height(x + d.x, z + d.y) < lv:
+						drops = true
+				if lv < 2 or not drops:
+					wf_bad += 1
+	check(pond_bad == 0 and wf_bad == 0, "lake pond/waterfall topology (%d,%d) %s" % [pond_bad, wf_bad, label])
 	if tm.landmarks.has("lake_jetty_tile"):
 		var jt: Array = tm.landmarks["lake_jetty_tile"]
 		check(not tm.is_water_cell(int(jt[0]), int(jt[1]) - 1), "lake jetty anchored %s" % label)

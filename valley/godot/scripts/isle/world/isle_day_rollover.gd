@@ -522,9 +522,10 @@ static func _build_rollover_cache(tile_map: IsleTileMapScript) -> Dictionary:
 				var g := tile_map.get_ground(cx, cz)
 				if g == IsleTileMapScript.Ground.ROCK_SHORE:
 					shore_cells.append(Vector2i(cx, cz))
-				elif g == IsleTileMapScript.Ground.GRASS and cz >= 68:
+				elif g == IsleTileMapScript.Ground.GRASS and tile_map.get_height(cx, cz) <= 1:
 					var adj_lake := (
 						(IsleTileMapScript.in_bounds(cx, cz + 1) and tile_map.get_ground(cx, cz + 1) == IsleTileMapScript.Ground.SEA)
+						or (IsleTileMapScript.in_bounds(cx, cz - 1) and tile_map.get_ground(cx, cz - 1) == IsleTileMapScript.Ground.SEA)
 						or (IsleTileMapScript.in_bounds(cx + 1, cz) and tile_map.get_ground(cx + 1, cz) == IsleTileMapScript.Ground.SEA)
 						or (IsleTileMapScript.in_bounds(cx - 1, cz) and tile_map.get_ground(cx - 1, cz) == IsleTileMapScript.Ground.SEA)
 					)
@@ -848,9 +849,10 @@ static func _replenish_lake_forage(
 				var g := tile_map.get_ground(cx, cz)
 				if g == IsleTileMapScript.Ground.ROCK_SHORE:
 					shore_spots.append(Vector2i(cx, cz))
-				elif g == IsleTileMapScript.Ground.GRASS and cz >= 68:
+				elif g == IsleTileMapScript.Ground.GRASS and tile_map.get_height(cx, cz) <= 1:
 					var adj_lake := (
 						(IsleTileMapScript.in_bounds(cx, cz + 1) and tile_map.get_ground(cx, cz + 1) == IsleTileMapScript.Ground.SEA)
+						or (IsleTileMapScript.in_bounds(cx, cz - 1) and tile_map.get_ground(cx, cz - 1) == IsleTileMapScript.Ground.SEA)
 						or (IsleTileMapScript.in_bounds(cx + 1, cz) and tile_map.get_ground(cx + 1, cz) == IsleTileMapScript.Ground.SEA)
 						or (IsleTileMapScript.in_bounds(cx - 1, cz) and tile_map.get_ground(cx - 1, cz) == IsleTileMapScript.Ground.SEA)
 					)

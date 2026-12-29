@@ -19,9 +19,9 @@ static func normalize(params: Dictionary, lake: bool, layout: int) -> Dictionary
 	}
 
 
-static func shape(tm: Map, p: Dictionary, budget: Budget) -> void:
+static func shape(tm: Map, p: Dictionary, budget: Budget, plan: LakePlan) -> void:
 	if tm.is_lake():
-		await _shape_lake(tm, p, budget)
+		await _shape_lake(tm, p, budget, plan)
 		return
 	await _shape_island(tm, p, budget)
 
@@ -171,36 +171,220 @@ static func _is_lake_seam_apron(x: int, z: int, sz_w: int, sz_e: int) -> bool:
 	return false
 
 
-static func _shape_lake(tm: Map, p: Dictionary, budget: Budget) -> void:
-	## True 3-sided ring-mountain (环山) Lake District generator for custom gen_params and layouts 4–5.
-	## - W/N/E borders seamlessly step L3 -> L2 -> L1 into the basin (zero moat, zero sheer border drops).
-	## - Southern lake expands northward organically as land_scale shrinks (large -> medium -> small -> mini).
-	## - All 6 archetypes retain distinct headlands, bays, fjords, highlands, and pine lake islands.
+const LEGACY_PENINSULA_LAYOUT := 3
+const LEGACY_VALLEY_MEADOW := Rect2i(49, 39, 10, 10)
+const LEGACY_PENINSULA_PROFILE := [18, 3, -11, -3, 14, 29, 26, -9, -14, 4, 17]
+
+# South-facing shoreline samples from west to east, ten tiles apart. The
+# village sits on the inside of the arc, between the two creek corridors.
+const LAKE_PROFILES := [
+	[81, 75, 62, 54, 46, 44, 54, 62, 66, 70, 80], # 松岚湖
+	[80, 64, 66, 55, 51, 49, 52, 54, 62, 75, 81], # 双溪湖
+	[81, 75, 71, 57, 52, 51, 54, 49, 54, 67, 80], # 枫林湖
+	[80, 76, 64, 51, 45, 43, 45, 53, 68, 78, 80], # 月湾湖 (unused; layout 3 uses peninsula preset)
+	[], # 千岛松汀
+	[79, 68, 54, 45, 59, 56, 62, 48, 52, 68, 80], # 叠翠半岛
+]
+
+
+class LakePlan:
+	# Transient geometry shared by terrain, trails and scatter. Saves keep the
+	# resulting tiles and landmarks, never a second copy of the building rules.
+	var split: bool
+	var peninsula: bool
+	var shore := PackedInt32Array()
+	var plaza: Vector2i
+	var dock: Vector2i
+	var meadow: Rect2i
+	var yards: Array[Rect2i] = []
+	var street: Rect2i
+	var channel: int
+	var spur: Vector2i
+
+	func in_clearing(c: Vector2i) -> bool:
+		return meadow.has_point(c) or yards[0].has_point(c) or yards[1].has_point(c)
+
+	func lowest_bank(x: int, width: int) -> int:
+		var bank := 90
+		for i in range(x, x + width):
+			bank = mini(bank, shore[i])
+		return bank
+
+
+static func _legacy_peninsula_profile(x: int) -> float:
+	var section := (x - 6) / 10
+	var t := float((x - 6) % 10) * 0.1
+	return lerpf(LEGACY_PENINSULA_PROFILE[section], LEGACY_PENINSULA_PROFILE[section + 1], smoothstep(0.0, 1.0, t))
+
+
+static func _shore_sample(profile: Array, x: int) -> float:
+	# A smooth tangent through each sample keeps headlands round without
+	# flattening a run of shore at every control point.
+	var k := (x - 6) / 10
+	var t := float((x - 6) % 10) / 10.0
+	return cubic_interpolate(profile[k], profile[k + 1], profile[maxi(0, k - 1)], profile[mini(10, k + 2)], t)
+
+
+static func lake_plan(p: Dictionary, phase: float) -> LakePlan:
+	var plan := LakePlan.new()
+	var layout := int(p.layout_idx)
+	var density := WATER.find(p.water_density)
+	plan.channel = 2 + density
+	plan.split = layout == 4 or p.land_scale in ["mini", "small"]
+	plan.peninsula = layout == LEGACY_PENINSULA_LAYOUT
+	if plan.peninsula:
+		plan.plaza = Vector2i(50, 52)
+		plan.dock = Vector2i(55, 86)
+		plan.yards = [Rect2i(50, 59, 3, 4), Rect2i(58, 59, 3, 4)]
+		plan.meadow = Rect2i() if plan.split else LEGACY_VALLEY_MEADOW
+		plan.street = Rect2i(52, 57, 7, 29)
+		plan.spur = Vector2i(32, 53) if plan.split else Vector2i(67, 69)
+		return plan
+	var center := 55 if plan.split else int([51, 56, 45, 56, 55, 54][layout])
+	var side := 1 if layout in [0, 2, 4] else -1
+	var half := 12 if plan.split else 18
+	var dock_x := center + side * (9 if plan.split else 14)
+	plan.shore.resize(Map.WIDTH)
+	var island_bank := float({"mini": 62, "small": 65, "medium": 69, "large": 74}[p.land_scale])
+	var profile := PackedFloat32Array()
+	var total := 0.0
+	for x in range(6, 106):
+		var z: float
+		if plan.split:
+			var u := float(x - center) / 11.0
+			z = island_bank + 5.0 * u * u + side * u
+		else:
+			z = _shore_sample(LAKE_PROFILES[layout], x)
+		# Broad variations for the walk, smaller folds at the wooded tips.
+		var wild := smoothstep(12.0, 30.0, absf(x - center))
+		z += sin(x * 0.22 + phase) * 1.15 + wild * (1.6 * sin(x * 0.43 + layout) + 0.8 * cos(x * 0.72 + phase))
+		profile.append(z)
+		total += z - 5.0
+	# Offset the whole bay to compensate for the streams without changing its curvature.
+	var target := 8400.0 * float(AREA[p.land_scale]) + 140.0 + 90.0 * density + (45.0 if layout == 1 else 0.0)
+	var shift := 0.0 if plan.split else (target - total) / 100.0
+	for x in range(6, 106):
+		var z := roundi(profile[x - 6] + shift)
+		plan.shore[x] = mini(z, 87 - roundi(1.5 * (1.0 + sin(x * 0.31 + phase))))
+	# Two-tile trail follows a continuous edge. Ease into a level ferry landing.
+	var landing := mini(plan.shore[dock_x], 84)
+	for dir: int in [-1, 1]:
+		var last := landing
+		for i in range(half + absi(center - dock_x) + 2):
+			var x := dock_x + i * dir
+			if absi(x - center) > half + 1:
+				break
+			last = landing if i <= 3 else clampi(plan.shore[x], last - 1, last + 1)
+			plan.shore[x] = last
+	plan.dock = Vector2i(dock_x, landing + 1)
+	var ridge_x := int([16, 87, 23, 87, 32, 23][layout])
+	plan.spur = Vector2i(32, 53) if plan.split else Vector2i(ridge_x, mini(65, plan.shore[ridge_x] - 5))
+	# Leave the two-tile plaza buffer and the wider south-facing house apron free.
+	var px := center + (-1 if side < 0 else -5)
+	if not plan.split:
+		px = center + (2 if side < 0 else -7)
+	plan.plaza = Vector2i(px, plan.lowest_bank(px, 6) - 9)
+	var width := 5 if plan.split else 8
+	var depth := 6 if plan.split else 8
+	var west := center - half if side > 0 else px - width - 2
+	var east := px + 9 if side > 0 else center + half - width + 1
+	for x: int in [west, east]:
+		var top := plan.lowest_bank(x, width) - depth - 3
+		plan.yards.append(Rect2i(x, top, width, depth))
+	var back := mini(plan.plaza.y, mini(plan.yards[0].position.y, plan.yards[1].position.y))
+	if plan.split:
+		plan.meadow = Rect2i(49, 45, 12, mini(10, back - 46))
+	else:
+		plan.meadow = Rect2i(center - 8, back - 13, 16, 12)
+	plan.street = Rect2i(center - half, back - 1, 2 * half + 1, 90 - back)
+	return plan
+
+
+static func _shape_lake(tm: Map, p: Dictionary, budget: Budget, plan: LakePlan) -> void:
+	if plan.peninsula:
+		await _shape_lake_peninsula(tm, p, budget, plan)
+		return
+	var layout := tm.layout_id
+	var hill := RELIEF.find(p.relief)
+	var tips := _lake_border_tips(layout)
+	var compact: bool = p.land_scale in ["mini", "small"]
+	var scores := PackedFloat32Array()
+	var cutoff := 0.0
+	if plan.split:
+		scores = await _islet_scores(p, plan, tips, budget)
+		if budget != null and budget.cancelled:
+			return
+		var sorted := scores.duplicate()
+		sorted.sort()
+		var streams := 25 if p.land_scale == "mini" else (85 if compact else 160)
+		cutoff = sorted[int(float(AREA[p.land_scale]) * scores.size()) + streams]
+	for z in Map.HEIGHT:
+		if budget != null and not await budget.checkpoint():
+			return
+		for x in Map.WIDTH:
+			if x < 6 or x >= 106 or z < 6 or z >= 90:
+				var bc := _lake_border_cell(x, z, tips.x, tips.y)
+				tm.set_ground(x, z, bc.x)
+				tm.set_height(x, z, bc.y)
+				continue
+			var land := z <= plan.shore[x] or _is_lake_seam_apron(x, z, tips.x, tips.y)
+			if plan.split:
+				land = scores[(z - 6) * 100 + x - 6] <= cutoff
+			if not land:
+				tm.set_ground(x, z, G.SEA)
+				continue
+			tm.set_ground(x, z, G.GRASS)
+			tm.set_height(x, z, _lake_elevation(x, z, layout, hill, compact, tips, plan))
+
+	for z in range(6, 90):
+		if budget != null and not await budget.checkpoint():
+			return
+		for x in range(6, 106):
+			if tm.get_ground(x, z) != G.GRASS or _is_lake_seam_apron(x, z, tips.x, tips.y):
+				continue
+			# A side channel can touch the back garden on a narrow islet.
+			if plan.in_clearing(Vector2i(x, z)) or (plan.split and x in [54, 55] and z in [39, 40 + plan.channel]):
+				continue
+			for d: Vector2i in DIRS:
+				if tm.get_ground(x + d.x, z + d.y) != G.SEA:
+					continue
+				var rock := sin(x * 0.26 + z * 0.14 + layout * 1.9) + 0.55 * cos(x * 0.11 - z * 0.09) > -0.2
+				tm.set_ground(x, z, G.ROCK_SHORE if rock else G.GRASS)
+				tm.set_height(x, z, 0 if rock else 1)
+				break
+	_stamp_waterfront(tm, plan)
+
+
+static func _shape_lake_peninsula(tm: Map, p: Dictionary, budget: Budget, plan: LakePlan) -> void:
+	## Preserved south-jutting peninsula & pine-spur Lake District preset (layout 3: 月湾湖).
 	var W := Map.WIDTH
 	var H := Map.HEIGHT
 	var layout := tm.layout_id
 	var scale_name := String(p.land_scale)
 	var density := WATER.find(p.water_density)
-	var channel := density + 2
-	var split: bool = layout == 4 or scale_name in ["mini", "small"]
+	var channel := plan.channel
+	var split := plan.split
 	var hill := RELIEF.find(p.relief)
 	var tips := _lake_border_tips(layout)
 	var sz_w := tips.x
 	var sz_e := tips.y
-	var po := tm.get_plaza_origin()
+	var po := plan.plaza
 	var compact_scale := scale_name in ["mini", "small"]
 	var scores := PackedFloat32Array()
 	scores.resize(8400)
 
-	# Crossing bank/strait bounds when archipelago split is active (channel in {2, 3, 4}).
 	var w_strait_x0 := 39
-	var w_strait_x1 := w_strait_x0 + channel - 1 # max 42 (east bank 43, west bank 38)
+	var w_strait_x1 := w_strait_x0 + channel - 1
 	var e_strait_x0 := 69
-	var e_strait_x1 := e_strait_x0 + channel - 1 # max 72 (west bank 68, east bank 73)
+	var e_strait_x1 := e_strait_x0 + channel - 1
 	var n_strait_z0 := 40
-	var n_strait_z1 := n_strait_z0 + channel - 1 # max 43 (north bank 39, south bank 44)
+	var n_strait_z1 := n_strait_z0 + channel - 1
 
-	# 1. Build continuous organic Lake Basin score field over inner [6..105] x [6..89].
+	var profile := PackedFloat32Array()
+	if not split:
+		for x in range(6, 106):
+			profile.append(_legacy_peninsula_profile(x))
+
 	for z in range(6, 90):
 		if budget != null and not await budget.checkpoint():
 			return
@@ -216,20 +400,29 @@ static func _shape_lake(tm: Map, p: Dictionary, budget: Budget) -> void:
 			var d_e := 105.0 - fx
 			var idx_s := row_off + (x - 6)
 
-			# Hard mandatory land pins: seamless W/N/E mountain seam apron + core ferry/plaza/lawn peninsula + ramp shelf.
 			var in_plaza_core := (z >= po.y - 2 and z <= po.y + 10 and x >= 49 and x <= 61)
 			var in_approach_core := (z > po.y + 10 and z <= 85 and absi(x - 55) <= maxi(3, 6 - int((z - po.y - 10) * 0.16)))
+			if z >= po.y + 7 and z <= 82 and not split:
+				# Buildable strip at the foot of the wooded eastern headland.
+				var offset := x - 55
+				if offset >= -6 and offset <= 17 and z <= 83 - roundi(0.029 * offset * offset):
+					scores[idx_s] = -100.0
+					continue
 			var in_ramp_core := (z >= 27 and z <= 34 and x >= 50 and x <= 57) if split else (z >= 14 and z <= 27 and x >= 49 and x <= 58)
 			if _is_lake_seam_apron(x, z, sz_w, sz_e) or in_plaza_core or in_approach_core or in_ramp_core:
 				scores[idx_s] = -100.0
 				continue
 
-			# Hard mandatory open water pins: ferry dock flanking channels + southern lake edge z >= 88.
 			if z >= 88 or (z >= 86 and absi(x - 55) <= 3):
 				scores[idx_s] = 100.0
 				continue
 
-			# Base horseshoe ring-mountain amphitheater opening to the south lake (with organic craggy fjord capes!).
+			if not split:
+				var bend := 1.8 * sin(fx * 0.25 + fz * 0.14 + layout) + 1.1 * cos(fx * 0.44 - fz * 0.21)
+				var shoulder := 3.2 * sin(fx * 0.12 - fz * 0.13 + layout)
+				scores[idx_s] = (fz - profile[x - 6] + bend + shoulder) / 84.0
+				continue
+
 			var cape_w := 1.0 + 0.35 * sin(fz * 0.17 + float(layout) * 1.3) + 0.20 * cos(fz * 0.29)
 			var cape_e := 1.0 + 0.35 * cos(fz * 0.16 + float(layout) * 1.1) + 0.20 * sin(fz * 0.27)
 			var ring_w := (0.72 if compact_scale else 0.98) * exp(-d_w / ((7.5 if compact_scale else 14.5) * cape_w)) * arm_w
@@ -240,123 +433,79 @@ static func _shape_lake(tm: Map, p: Dictionary, budget: Budget) -> void:
 			score += 0.065 * cos(fz * 0.16 - fx * 0.075 + float(layout) * 2.3)
 			score += 0.040 * sin(fx * 0.28 + fz * 0.22 + float(layout) * 0.9)
 
-			# Central ferry peninsula gently cradling plaza, lawns & lakeside approach (rounded headland, never a sharp spear).
 			var penin_w := 11.8 if compact_scale else 14.5
 			score -= (0.95 if compact_scale else 0.62) * exp(-pow((fx - 55.0) / penin_w, 2.0) - pow((fz - 59.0) / 16.5, 2.0))
 			score -= 0.42 * exp(-pow((fx - 55.0) / 7.5, 2.0) - pow((fz - 79.0) / 8.5, 2.0))
+			score += 0.78 * exp(-pow((fx - 32.0) / 11.5, 2.0) - pow((fz - 70.0) / 18.0, 2.0))
+			score += 0.78 * exp(-pow((fx - 80.0) / 11.5, 2.0) - pow((fz - 70.0) / 18.0, 2.0))
+			score -= 0.34 * exp(-pow((fx - 55.0) / 11.0, 2.0)) * clampf((84.0 - fz) / 24.0, 0.0, 1.0)
 
-			# Layout-specific Lake District geography (all 6 archetypes unmistakably distinct).
-			match layout:
-				0: # 松岚湖: Twin forested pine headlands (x~29, x~83) embracing a tranquil central bay
-					var s_w := clampf((84.0 - fz) / 22.0, 0.0, 1.0)
-					score -= 0.48 * exp(-pow((fx - 29.0) / 11.5, 2.0)) * s_w
-					score -= 0.48 * exp(-pow((fx - 83.0) / 11.5, 2.0)) * s_w
-					score += 0.34 * exp(-pow((fx - 56.0) / 18.0, 2.0)) * clampf((fz - 56.0) / 24.0, 0.0, 1.0)
-				1: # 双溪湖: Broad serene central delta flanked by twin gentle creek-mouth indentations
-					score += 0.44 * exp(-pow((fx - 31.0) / 8.5, 2.0)) * clampf((fz - 48.0) / 26.0, 0.0, 1.0)
-					score += 0.44 * exp(-pow((fx - 81.0) / 8.5, 2.0)) * clampf((fz - 48.0) / 26.0, 0.0, 1.0)
-					score -= 0.30 * exp(-pow((fx - 56.0) / 17.0, 2.0)) * clampf((82.0 - fz) / 24.0, 0.0, 1.0)
-				2: # 枫林湖: Bold western alpine headland bluff paired with a wide sheltered eastern maple cove
-					score -= 0.54 * exp(-pow((fx - 31.0) / 14.5, 2.0)) * clampf((84.0 - fz) / 22.0, 0.0, 1.0)
-					score += 0.58 * exp(-pow((fx - 79.0) / 14.5, 2.0)) * clampf((fz - 42.0) / 30.0, 0.0, 1.0)
-				3: # 月湾湖: Deep twin crescent lake bays sweeping northward on both sides of the central peninsula
-					score += 0.78 * exp(-pow((fx - 32.0) / 11.5, 2.0) - pow((fz - 70.0) / 18.0, 2.0))
-					score += 0.78 * exp(-pow((fx - 80.0) / 11.5, 2.0) - pow((fz - 70.0) / 18.0, 2.0))
-					score -= 0.34 * exp(-pow((fx - 55.0) / 11.0, 2.0)) * clampf((84.0 - fz) / 24.0, 0.0, 1.0)
-				4: # 千岛松汀: Broad inland emerald lake cradling 4 organic pine-forested lake islands & shoals
-					score += 0.92 * exp(-pow((fx - 55.5) / 36.0, 2.0) - pow((fz - 54.0) / 27.0, 2.0))
-					# Sculpt 4 plump organic rounded pine islets floating inside the mountain-ringed lake
-					score -= 1.35 * exp(-pow((fx - 30.5) / 9.5, 2.0) - pow((fz - 52.5) / 11.5, 2.0))
-					score -= 1.35 * exp(-pow((fx - 80.5) / 9.5, 2.0) - pow((fz - 52.5) / 11.5, 2.0))
-					score -= 1.25 * exp(-pow((fx - 55.0) / 12.0, 2.0) - pow((fz - 32.0) / 8.5, 2.0))
-					score -= 1.15 * exp(-pow((fx - 55.0) / 12.5, 2.0) - pow((fz - 59.0) / 14.0, 2.0))
-				_: # 叠翠半岛: Deep curved western & eastern fjords framing a lush terraced central peninsula (三面环湖水)
-					var fjord_w := exp(-pow((fx - (29.0 + sin(fz * 0.08) * 3.0)) / 9.5, 2.0)) * clampf((fz - 24.0) / 22.0, 0.0, 1.0)
-					var fjord_e := exp(-pow((fx - (82.0 - sin(fz * 0.08) * 3.0)) / 9.5, 2.0)) * clampf((fz - 24.0) / 22.0, 0.0, 1.0)
-					score += 1.35 * fjord_w + 1.35 * fjord_e
-					score -= 0.65 * exp(-pow((fx - 55.5) / 12.5, 2.0)) * clampf((84.0 - fz) / 22.0, 0.0, 1.0)
+			var west_islet := Vector2((fx - 32.5) / 7.8, (fz - 52.0) / 9.2).length_squared()
+			var east_islet := Vector2((fx - 78.5) / 7.8, (fz - 52.0) / 9.2).length_squared()
+			var north_islet := Vector2((fx - 54.5) / 9.5, (fz - 33.5) / 6.8).length_squared()
+			var center_island := Vector2((fx - 55.0) / 12.5, (fz - 56.5) / 11.5).length_squared()
+			score -= 1.55 * exp(-west_islet) + 1.55 * exp(-east_islet) + 1.45 * exp(-north_islet) + 1.35 * exp(-center_island)
 
-			# Archipelago lake-island topology for 千岛松汀 (layout 4) and mini/small scales.
-			if split:
-				# Plump organic pine islands around (33, 52), (77, 52), (54, 36) + central peninsula so banks meet naturally (zero 1-tile sticks!).
-				var west_islet := Vector2((fx - 32.5) / 7.8, (fz - 52.0) / 9.2).length_squared()
-				var east_islet := Vector2((fx - 78.5) / 7.8, (fz - 52.0) / 9.2).length_squared()
-				var north_islet := Vector2((fx - 54.5) / 9.5, (fz - 33.5) / 6.8).length_squared()
-				var center_island := Vector2((fx - 55.0) / 12.5, (fz - 56.5) / 11.5).length_squared()
-				score -= 1.55 * exp(-west_islet) + 1.55 * exp(-east_islet) + 1.45 * exp(-north_islet) + 1.35 * exp(-center_island)
+			var w_core := Vector2((fx - 34.5) / 4.2, (fz - 52.0) / 3.8).length_squared() <= 1.0 and x < w_strait_x0
+			var e_core := Vector2((fx - 76.5) / 4.2, (fz - 52.0) / 3.8).length_squared() <= 1.0 and x > e_strait_x1
+			var n_core := Vector2((fx - 54.5) / 4.8, (fz - 34.5) / 4.8).length_squared() <= 1.0 and z < n_strait_z0
+			var c_w_head := Vector2((fx - 46.0) / 3.5, (fz - 53.0) / 4.5).length_squared() <= 1.0 and x > w_strait_x1
+			var c_e_head := Vector2((fx - 65.0) / 3.5, (fz - 53.0) / 4.5).length_squared() <= 1.0 and x < e_strait_x0
+			var c_n_head := Vector2((fx - 54.5) / 4.5, (fz - 48.0) / 4.5).length_squared() <= 1.0 and z > n_strait_z1
+			if w_core or e_core or n_core or c_w_head or c_e_head or c_n_head:
+				scores[idx_s] = -80.0
+				continue
 
-				# Pin ONLY compact rounded islet cores & natural rounded crossing headlands (never thin 1-tile lines!).
-				var w_core := Vector2((fx - 34.5) / 4.2, (fz - 52.0) / 3.8).length_squared() <= 1.0 and x < w_strait_x0
-				var e_core := Vector2((fx - 76.5) / 4.2, (fz - 52.0) / 3.8).length_squared() <= 1.0 and x > e_strait_x1
-				var n_core := Vector2((fx - 54.5) / 4.8, (fz - 34.5) / 4.8).length_squared() <= 1.0 and z < n_strait_z0
-				var c_w_head := Vector2((fx - 46.0) / 3.5, (fz - 53.0) / 4.5).length_squared() <= 1.0 and x > w_strait_x1
-				var c_e_head := Vector2((fx - 65.0) / 3.5, (fz - 53.0) / 4.5).length_squared() <= 1.0 and x < e_strait_x0
-				var c_n_head := Vector2((fx - 54.5) / 4.5, (fz - 48.0) / 4.5).length_squared() <= 1.0 and z > n_strait_z1
-				if w_core or e_core or n_core or c_w_head or c_e_head or c_n_head:
-					scores[idx_s] = -80.0
-					continue
+			var in_w_strait := (z >= 50 and z <= 54 and x >= w_strait_x0 and x <= w_strait_x1)
+			var in_e_strait := (z >= 50 and z <= 54 and x >= e_strait_x0 and x <= e_strait_x1)
+			var in_n_strait := (x >= 52 and x <= 56 and z >= n_strait_z0 and z <= n_strait_z1)
+			if in_w_strait or in_e_strait or in_n_strait:
+				scores[idx_s] = 90.0
+				continue
 
-				# Pin the exact 2..4 tile straits at the 3 natural narrows.
-				var in_w_strait := (z >= 50 and z <= 54 and x >= w_strait_x0 and x <= w_strait_x1)
-				var in_e_strait := (z >= 50 and z <= 54 and x >= e_strait_x0 and x <= e_strait_x1)
-				var in_n_strait := (x >= 52 and x <= 56 and z >= n_strait_z0 and z <= n_strait_z1)
-				if in_w_strait or in_e_strait or in_n_strait:
-					scores[idx_s] = 90.0
-					continue
-
-				# Organic meandering lake channels widening into coves away from the 3 crossing narrows (stopping well inside the mountain ring).
-				var ch := _lake_channel_centers(x, z, layout)
-				var widen_w := 1.0 + 0.65 * clampf(absf(fz - 52.0) / 18.0, 0.0, 1.0)
-				var widen_n := 1.0 + 0.55 * clampf(absf(fx - 54.0) / 14.0, 0.0, 1.0)
-				var half_ch_w := float(channel) * 0.5 * widen_w + 0.15
-				var half_ch_n := float(channel) * 0.5 * widen_n + 0.15
-				var in_w_ch := (z >= 26 and z <= 84 and absf(fx - ch.x) <= half_ch_w)
-				var in_e_ch := (z >= 26 and z <= 84 and absf(fx - ch.y) <= half_ch_w)
-				var in_n_ch := (x >= int(ch.x) - 1 and x <= int(ch.y) + 1 and absf(fz - ch.z) <= half_ch_n)
-				if in_w_ch or in_e_ch or in_n_ch:
-					score = maxf(score, 6.0)
-
+			var ch := _lake_channel_centers(x, z, layout)
+			var widen_w := 1.0 + 0.65 * clampf(absf(fz - 52.0) / 18.0, 0.0, 1.0)
+			var widen_n := 1.0 + 0.55 * clampf(absf(fx - 54.0) / 14.0, 0.0, 1.0)
+			var half_ch_w := float(channel) * 0.5 * widen_w + 0.15
+			var half_ch_n := float(channel) * 0.5 * widen_n + 0.15
+			var in_w_ch := (z >= 26 and z <= 84 and absf(fx - ch.x) <= half_ch_w)
+			var in_e_ch := (z >= 26 and z <= 84 and absf(fx - ch.y) <= half_ch_w)
+			var in_n_ch := (x >= int(ch.x) - 1 and x <= int(ch.y) + 1 and absf(fz - ch.z) <= half_ch_n)
+			if in_w_ch or in_e_ch or in_n_ch:
+				score = maxf(score, 6.0)
 			scores[idx_s] = score
 
-	# 2. Quantile threshold compensating for streams & woodland tarns carved afterward (scaled by land_scale).
 	var sorted := scores.duplicate()
 	sorted.sort()
 	var pad_scale := 0.20 if scale_name == "mini" else (0.50 if scale_name == "small" else (0.85 if scale_name == "medium" else 1.0))
-	var stream_pad := roundi(float(105 + density * 90 + (35 if layout == 1 else 0)) * pad_scale)
+	var stream_pad := roundi(float(105 + density * 90) * pad_scale)
 	var cut_idx := clampi(int(float(AREA[scale_name]) * float(scores.size())) + stream_pad, 0, scores.size() - 1)
 	var cutoff := sorted[cut_idx]
 
-	# 3. Assign ground & 3-sided stepped ring-mountain (环山) elevations across full 112x96 grid.
 	for z in range(H):
 		if budget != null and not await budget.checkpoint():
 			return
 		for x in range(W):
 			tm.set_path(x, z, Map.PathKind.NONE)
-			# Outer 6-tile frame: smooth W/N/E alpine mountain border stepping cleanly down into the south lake.
 			if x < 6 or x >= W - 6 or z < 6 or z >= 90:
 				var bc := _lake_border_cell(x, z, sz_w, sz_e)
 				tm.set_ground(x, z, bc.x)
 				tm.set_height(x, z, bc.y)
 				continue
-
-			var land := scores[(z - 6) * 100 + (x - 6)] <= cutoff
-			if not land:
+			if scores[(z - 6) * 100 + (x - 6)] > cutoff:
 				tm.set_ground(x, z, G.SEA)
 				tm.set_height(x, z, 0)
 				continue
-
-			var h := _lake_elevation(x, z, layout, hill, compact_scale, split, sz_w, sz_e, po)
 			tm.set_ground(x, z, G.GRASS)
-			tm.set_height(x, z, h)
+			tm.set_height(x, z, _lake_peninsula_elevation(x, z, layout, hill, compact_scale, split, sz_w, sz_e, po))
 
-	# 4. Mossy rocky shoreline along lake edges (strictly keeping the 2-tile outer mountain seam & vault landings safe).
 	for z in range(6, 90):
 		if budget != null and not await budget.checkpoint():
 			return
 		for x in range(6, 106):
-			if tm.get_ground(x, z) != G.GRASS:
+			if tm.get_ground(x, z) != G.GRASS or _is_lake_seam_apron(x, z, sz_w, sz_e):
 				continue
-			if _is_lake_seam_apron(x, z, sz_w, sz_e):
+			if split and x in [54, 55] and z in [39, 40 + channel]:
 				continue
 			var touches_sea := false
 			for d: Vector2i in DIRS:
@@ -365,7 +514,6 @@ static func _shape_lake(tm: Map, p: Dictionary, budget: Budget) -> void:
 					break
 			if not touches_sea:
 				continue
-			# Natural lakefront rhythm: mossy stone banks alternating softly with grassy lakeside edges (always ROCK_SHORE on narrow crossings & ferry landing).
 			var bank_n := sin(float(x) * 0.26 + float(z) * 0.14 + float(layout) * 1.9) + cos(float(x) * 0.11 - float(z) * 0.09) * 0.55
 			var near_ferry := absi(x - 55) <= 6 and z >= 82
 			var on_crossing := split and ((z == 52 and ((x >= 36 and x <= 45) or (x >= 66 and x <= 75))) or (x == 54 and z >= 38 and z <= 46))
@@ -375,12 +523,15 @@ static func _shape_lake(tm: Map, p: Dictionary, budget: Budget) -> void:
 			else:
 				tm.set_height(x, z, 1)
 
-	# 5. Stamp central Lakeside Town Plaza, two guaranteed L1 lawns, and welcoming path to ferry dock.
 	for z in range(po.y - 2, 86):
+		var bend := 0
+		if not split and z > po.y + 10 and z < 82:
+			var t := float(z - po.y - 10) / float(82 - (po.y + 10))
+			bend = -roundi(1.8 * sin(PI * t))
 		var half_w := 6 if z <= po.y + 10 else maxi(3, 6 - int((z - po.y - 10) * 0.16))
 		for x in range(55 - half_w, 56 + half_w):
 			var in_plaza := Rect2i(po, Vector2i(6, 5)).has_point(Vector2i(x, z))
-			var in_lawns := Rect2i(50, po.y + 7, 3, 3).has_point(Vector2i(x, z)) or Rect2i(58, po.y + 7, 3, 3).has_point(Vector2i(x, z))
+			var in_lawns := plan.yards[0].has_point(Vector2i(x, z)) or plan.yards[1].has_point(Vector2i(x, z))
 			var shore := z >= 84
 			if in_plaza:
 				tm.set_ground(x, z, G.PLAZA)
@@ -398,10 +549,9 @@ static func _shape_lake(tm: Map, p: Dictionary, budget: Budget) -> void:
 			else:
 				tm.set_ground(x, z, G.GRASS)
 				tm.set_height(x, z, 1)
-				if x in [54, 55] and z >= po.y + 5:
+				if x - bend in [54, 55] and z >= po.y + 5:
 					tm.set_path(x, z, Map.PathKind.DIRT)
 
-	# 6. Stamp Lakeside Ferry Pier at (55, 86..89) with open water channel flanking it.
 	for x in range(52, 59):
 		for z in range(86, 90):
 			var dock := absi(x - 55) <= 1
@@ -410,41 +560,30 @@ static func _shape_lake(tm: Map, p: Dictionary, budget: Budget) -> void:
 			if dock:
 				tm.set_path(x, z, Map.PathKind.WOOD)
 
-	# 7. Guarantee clean vault landings on split crossing targets (height <= 1, walkable land).
 	if split:
 		for c: Vector2i in [Vector2i(33, 52), Vector2i(77, 52), Vector2i(54, 36)]:
 			if tm.get_ground(c.x, c.y) != G.GRASS:
 				tm.set_ground(c.x, c.y, G.GRASS)
 			tm.set_height(c.x, c.y, 1)
 		for x in range(33, 49):
-			if x < w_strait_x0 or x > w_strait_x1:
-				if tm.get_ground(x, 52) == G.GRASS and tm.get_height(x, 52) > 1:
-					tm.set_height(x, 52, 1)
+			if (x < w_strait_x0 or x > w_strait_x1) and tm.get_ground(x, 52) == G.GRASS and tm.get_height(x, 52) > 1:
+				tm.set_height(x, 52, 1)
 		for x in range(61, 78):
-			if x < e_strait_x0 or x > e_strait_x1:
-				if tm.get_ground(x, 52) == G.GRASS and tm.get_height(x, 52) > 1:
-					tm.set_height(x, 52, 1)
+			if (x < e_strait_x0 or x > e_strait_x1) and tm.get_ground(x, 52) == G.GRASS and tm.get_height(x, 52) > 1:
+				tm.set_height(x, 52, 1)
 		for z in range(35, po.y + 1):
-			if z < n_strait_z0 or z > n_strait_z1:
-				if tm.get_ground(54, z) == G.GRASS and tm.get_height(54, z) > 1:
-					tm.set_height(54, z, 1)
+			if (z < n_strait_z0 or z > n_strait_z1) and tm.get_ground(54, z) == G.GRASS and tm.get_height(54, z) > 1:
+				tm.set_height(54, z, 1)
 
 
-static func _lake_elevation(x: int, z: int, layout: int, hill: int, compact_scale: bool, split: bool, sz_w: int, sz_e: int, po: Vector2i) -> int:
-	## Computes 3-sided ring-mountain (环山) stepped elevation (1..3) with organic alpine spurs & layout terraces.
+static func _lake_peninsula_elevation(x: int, z: int, layout: int, hill: int, compact_scale: bool, split: bool, sz_w: int, sz_e: int, po: Vector2i) -> int:
 	var W := Map.WIDTH
 	var fx := float(x)
 	var fz := float(z)
-	var edge_n := z
-	var edge_w := x
-	var edge_e := W - 1 - x
-	var edge := mini(edge_n, mini(edge_w, edge_e))
+	var edge := mini(z, mini(x, W - 1 - x))
 	var sz_side := sz_w if x < W / 2 else sz_e
-
-	# Guarantee smooth L3(border) -> L2(edge==6) -> L1(edge==7) transition with zero sheer cliff drops!
 	var on_l3_wall := (z == 6) or (x == 6 and z <= sz_w - 4) or (x == W - 7 and z <= sz_e - 4)
 	if on_l3_wall:
-		# Allow organic L3 spurs to spill onto edge==6 in balanced/alpine modes, otherwise cleanly L2.
 		if hill >= 1 and z < sz_side - 6:
 			var spur0 := sin(fx * 0.16 + fz * 0.17 + float(layout) * 1.3) + cos(fx * 0.09 - fz * 0.11) * 0.7
 			if spur0 > (0.15 if compact_scale else -0.35):
@@ -456,31 +595,19 @@ static func _lake_elevation(x: int, z: int, layout: int, hill: int, compact_scal
 		var spur1 := sin(fx * 0.15 + fz * 0.17 + float(layout) * 1.4) + cos(fx * 0.08 - fz * 0.11) * 0.65
 		if hill == 2 and z < sz_side - 7 and spur1 > -0.25:
 			return 3
-		if z < sz_side - 5:
-			return 2
+		return 2 if z < sz_side - 5 else 1
+
+	if z >= po.y - 3 and z <= po.y + 10 and x >= mini(po.x - 4, 49) and x <= maxi(po.x + 10, 61):
+		return 1
+	if not split and LEGACY_VALLEY_MEADOW.has_point(Vector2i(x, z)):
+		return 1
+	if z >= 84 or (z > po.y + 10 and absi(x - 55) <= 3):
 		return 1
 
-	# Keep plaza basin, lawns, and ferry approach cleanly on L1.
-	if z >= po.y - 3 and x >= po.x - 4 and x <= po.x + 10:
-		return 1
-	if z >= sz_side - 4:
-		return 1
-
-	# Organic mountain-ring spurs wrapping West, North, and East.
 	var spur := sin(fx * 0.15 + fz * 0.17 + float(layout) * 1.4) * 2.2 + cos(fx * 0.08 - fz * 0.11 + float(layout) * 0.5) * 1.35
 	var step_n := sin(fx * 0.11 - fz * 0.13 + float(layout)) * 1.4
-	var l3_base := 6.0
-	var l2_base := 8.5
-	if hill == 0: # flat: crisp, restrained 3-sided mountain framing + broad buildable L1 interior
-		l3_base = 6.0
-		l2_base = 7.5 if compact_scale else 8.8
-	elif hill == 1: # balanced: lush classic stepped 环山 amphitheater
-		l3_base = 7.8 if compact_scale else 9.8
-		l2_base = 11.5 if compact_scale else 15.2
-	else: # alpine: grand towering highland ridges & dramatic cascades
-		l3_base = 9.8 if compact_scale else 12.8
-		l2_base = 15.0 if compact_scale else 20.5
-
+	var l3_base := 6.0 if hill == 0 else ((7.8 if compact_scale else 9.8) if hill == 1 else (9.8 if compact_scale else 12.8))
+	var l2_base := (7.5 if compact_scale else 8.8) if hill == 0 else ((11.5 if compact_scale else 15.2) if hill == 1 else (15.0 if compact_scale else 20.5))
 	var l3_lim := roundi(l3_base + spur * (0.45 if hill == 0 else (0.75 if compact_scale else 1.0)))
 	var l2_lim := roundi(l2_base + spur * (0.45 if hill == 0 else (0.75 if compact_scale else 1.0)) + step_n * (0.4 if hill == 0 else 1.0))
 
@@ -490,76 +617,205 @@ static func _lake_elevation(x: int, z: int, layout: int, hill: int, compact_scal
 	elif edge < l2_lim and z < sz_side - 5:
 		h = 2
 
-	# Guaranteed scenic northern highland spur/terrace so the starter L1->L2 ramp ALWAYS lands naturally (even on flat/mini).
+	if hill > 0 and z >= 34:
+		var across := 110.0 - fx
+		var ridge_x := (43.0 if not split else 32.0) + 2.1 * sin(fz * 0.16 + layout)
+		var ridge_z := 69.0 if not split else 53.0
+		var width := (8.5 if not split else 4.6) + (hill - 1) * 1.5
+		var dist := Vector2((across - ridge_x) / width, (fz - ridge_z) / (11.0 if not split else 6.8)).length_squared()
+		if dist < 1.0:
+			h = maxi(h, 3 if dist < 0.39 else 2)
+		var shelf_edge := 82.0 + 2.5 * sin(fz * 0.19 + layout) - (hill - 1) * 3.0
+		if not split and across > shelf_edge and z < 55 + roundi(3.0 * sin(fx * 0.17)):
+			h = maxi(h, 2)
+
 	if split:
 		var ramp_knoll_r := Vector2((fx - 54.5) / (7.0 if hill == 0 else 9.5), (fz - 28.0) / (3.8 if hill == 0 else 4.8)).length()
 		if ramp_knoll_r <= 1.0 and z <= 31:
 			h = maxi(h, 2)
 	else:
-		# Connected organically to the northern mountain foothill (zero floating detached bump in flat mode!).
 		var spur_depth := 25.0 - absf(fx - 54.0) * 0.55 + sin(fx * 0.22 + float(layout)) * 1.4
 		if z <= roundi(spur_depth) and x >= 40 and x <= 68:
 			h = maxi(h, 2)
 
-	# Layout-specific inner alpine terraces (scaled gracefully by relief).
-	if hill >= 1 and z >= 12 and z <= 44 and x >= 12 and x <= 99:
+	if hill >= 1 and z >= 12 and z <= 44 and x >= 12 and x <= 99 and not (compact_scale and z > 33):
 		var boost := 4 if hill == 2 else 0
-		var r_l2 := false
-		var r_l3 := false
-		match layout:
-			0: # 松岚湖: Broad NE & NW forested amphitheater hills overlooking the central bay
-				if z <= 32 + boost - int(absf(fx - 56.0) * 0.14):
-					r_l2 = true
-				if z <= 20 + boost and (x <= 44 or x >= 68):
-					r_l3 = true
-			1: # 双溪湖: Twin flanking highland ridges framing a wide central valley
-				if z <= 36 + boost and (x <= 40 or x >= 72):
-					r_l2 = true
-				elif z <= 26 + boost:
-					r_l2 = true
-				if z <= 22 + boost and (x <= 35 or x >= 77):
-					r_l3 = true
-			2: # 枫林湖: Central terraced maple plateau (L2) for the alpine tarn + high L3 wings
-				if z <= 35 + boost and x >= 22 and x <= 90:
-					r_l2 = true
-				if z <= 21 + boost and (x <= 42 or x >= 70):
-					r_l3 = true
-			3: # 月湾湖: Steep northern lookout crescent cradling the twin crescent bays
-				var dc := Vector2((fx - 56.0) * 0.68, fz - 22.0).length()
-				if dc < 20.0 + float(boost) or z <= 25 + boost:
-					r_l2 = true
-				if dc < 10.5 + float(boost) * 0.6 and z <= 21 + boost:
-					r_l3 = true
-			4: # 千岛松汀: Stepped northern amphitheater + gentle alpine knoll on the northern island
-				if z <= 24 + boost:
-					r_l2 = true
-				if Vector2((fx - 55.0) / 10.5, (fz - 28.0) / 4.5).length() <= 1.0:
-					r_l2 = true
-				if z <= 17 + boost and (x <= 40 or x >= 72):
-					r_l3 = true
-			_: # 叠翠半岛: Three-tier cascading northern ridge stepping down onto the central peninsula
-				if z <= 34 + boost and x >= 38 and x <= 74:
-					r_l2 = true
-				if z <= 26 + boost:
-					r_l2 = true
-				if z <= 21 + boost and x >= 42 and x <= 70:
-					r_l3 = true
-		if compact_scale:
-			# Keep compact lake islands & straits airy while preserving the northern mountain silhouette.
-			if z > 33:
-				r_l2 = false
-				r_l3 = false
-		if r_l3:
+		var contour_x := x + roundi(step_n + sin(fz * 0.42 + layout))
+		var contour_z := z + roundi(1.9 * sin(fx * 0.24 + layout) + 0.95 * cos(fx * 0.46 + fz * 0.11))
+		var dc := Vector2((contour_x - 56.0) * 0.68, contour_z - 22.0).length()
+		if dc < 10.5 + float(boost) * 0.6 and contour_z <= 21 + boost:
 			h = maxi(h, 3)
-		elif r_l2:
+		elif dc < 20.0 + float(boost) or z <= 25 + boost:
 			h = maxi(h, 2)
-
 	return h
 
 
-static func streams(tm: Map, p: Dictionary, budget: Budget = null) -> void:
+static func _has_lake_bridge_crossing(tm: Map, po: Vector2i, budget: Budget) -> bool:
+	for span: int in [4, 5]:
+		for cz in range(maxi(18, po.y - 14), mini(Map.HEIGHT - 14, po.y + 22)):
+			if budget != null and not await budget.checkpoint():
+				return false
+			for cx in range(16, Map.WIDTH - 16 - span):
+				if not _is_l1_freshwater(tm, cx + 1, cz):
+					continue
+				if not (_is_l1_bank(tm, cx, cz) and _is_l1_bank(tm, cx, cz + 1)):
+					continue
+				var ex := cx + span - 1
+				if not (_is_l1_bank(tm, ex, cz) and _is_l1_bank(tm, ex, cz + 1)):
+					continue
+				var ok := true
+				for wi in range(1, span - 1):
+					if not (_is_l1_freshwater(tm, cx + wi, cz) and _is_l1_freshwater(tm, cx + wi, cz + 1)):
+						ok = false
+						break
+				if ok:
+					return true
+	return false
+
+
+static func _is_l1_bank(tm: Map, cx: int, cz: int) -> bool:
+	if not Map.in_bounds(cx, cz):
+		return false
+	if tm.is_boundary_ridge(cx, cz) or tm.is_gatehouse_cell(cx, cz) or tm.is_plaza_landmark_cell(cx, cz) or tm.is_plaza_curb_clearance_cell(cx, cz):
+		return false
+	return tm.get_ground(cx, cz) == G.GRASS and tm.get_height(cx, cz) == 1
+
+
+static func _is_l1_freshwater(tm: Map, cx: int, cz: int) -> bool:
+	if not Map.in_bounds(cx, cz) or tm.is_boundary_ridge(cx, cz):
+		return false
+	var g := tm.get_ground(cx, cz)
+	return (g == G.RIVER or g == G.POND) and tm.get_height(cx, cz) == 1
+
+
+static func _islet_scores(p: Dictionary, plan: LakePlan, tips: Vector2i, budget: Budget) -> PackedFloat32Array:
+	# Keep the three narrows fixed and grow the northern forest and flanking
+	# islands with land scale. The main island has its own small crescent bay.
+	var scores := PackedFloat32Array()
+	scores.resize(8400)
+	var layout := int(p.layout_idx)
+	var width := plan.channel
+	for z in range(6, 90):
+		if budget != null and not await budget.checkpoint():
+			return scores
+		for x in range(6, 106):
+			var idx := (z - 6) * 100 + x - 6
+			if _is_lake_seam_apron(x, z, tips.x, tips.y):
+				scores[idx] = -100.0
+				continue
+			var ch := _lake_channel_centers(x, z, layout)
+			var west := roundi(ch.x - 0.5)
+			var east := roundi(ch.y - 0.5)
+			var north := roundi(ch.z - 0.5)
+			if z >= 50 and z <= 54:
+				west = 39
+				east = 69
+			if absi(x - 54) <= 3:
+				north = 40
+			if z >= 44 and x >= 43 and x <= 67:
+				scores[idx] = -90.0 if z <= plan.shore[x] else 90.0
+				continue
+			if x >= west + width and x < east and z >= north + width:
+				var end := plan.shore[clampi(x, 43, 67)] - 4 * maxi(0, absi(x - 55) - 12)
+				scores[idx] = -80.0 if z <= end else 90.0
+				continue
+			if z >= 26 and ((x >= west and x < west + width) or (x >= east and x < east + width) or (x >= west and x <= east and z >= north)):
+				scores[idx] = 90.0
+				continue
+			if (z >= 50 and z <= 54 and x >= 32 and x <= 78) or (x >= 51 and x <= 57 and z >= 29 and z < 40):
+				scores[idx] = -80.0
+				continue
+			var rim := minf(z - 6.0, minf(x - 6.0, 105.0 - x) * 1.8 + z * 0.14)
+			var side := 32.0 if x < 55 else 79.0
+			var islet := Vector2(x - side, (z - 52) * 0.82).length() + 0.5
+			var knoll := Vector2((x - 54) * 0.87, z - 32).length()
+			var fold := 2.0 * sin(x * 0.18 + z * 0.13 + layout) + 1.25 * cos(x * 0.28 - z * 0.23)
+			scores[idx] = minf(rim, minf(islet, knoll)) + fold if z < 85 else 90.0
+	return scores
+
+
+static func _stamp_waterfront(tm: Map, plan: LakePlan) -> void:
+	var po := plan.plaza
+	for x in range(po.x, po.x + 6):
+		for z in range(po.y, po.y + 5):
+			tm.set_ground(x, z, G.PLAZA)
+			tm.set_path(x, z, Map.PathKind.STONE)
+	# A two-wide walk between the houses and the water. Its inside edge
+	# opens into the plaza, its outside edge meets the ferry on the bend.
+	var dock := plan.dock
+	for x in range(plan.street.position.x, plan.street.end.x):
+		var start := po.y + 5 if x in [po.x + 2, po.x + 3] else plan.shore[x] - 3
+		for z in range(start, plan.shore[x] - 1):
+			tm.set_path(x, z, Map.PathKind.DIRT)
+	for x in range(dock.x - 2, dock.x + 3):
+		for z in range(dock.y - 2, dock.y):
+			tm.set_ground(x, z, G.ROCK_SHORE)
+			tm.set_height(x, z, 0)
+			if x in [dock.x - 1, dock.x]:
+				tm.set_path(x, z, Map.PathKind.STONE)
+	for x in range(dock.x - 1, dock.x + 2):
+		for z in range(dock.y, dock.y + 4):
+			tm.set_ground(x, z, G.AIRPORT_DOCK)
+			tm.set_path(x, z, Map.PathKind.WOOD)
+
+
+static func _lake_elevation(x: int, z: int, layout: int, hill: int, compact: bool, tips: Vector2i, plan: LakePlan) -> int:
+	var edge := mini(x, 111 - x)
+	var tip := tips.x if x < 56 else tips.y
+	if z >= tip - 3:
+		return 2 if edge == 6 and z == tip - 3 else 1
+	if edge == 6 or z == 6:
+		return 2 if hill == 0 or z >= tip - 6 else 3
+	var c := Vector2i(x, z)
+	if plan.street.has_point(c) or plan.meadow.has_point(c):
+		return 1
+	if plan.split:
+		if (z == 52 and x >= 32 and x <= 78) or (x >= 51 and x <= 57 and z >= 35):
+			return 1
+		if (not compact and absi(x - 54) <= 6 and z >= 16 and z <= 28) or Vector2((x - 54.0) / 9.0, (z - 28.0) / 5.0).length_squared() <= 1.0:
+			return 2
+	# Long folded ridges with broad, continuous benches. A low saddle
+	# above the village connects its back gardens to the valley floor.
+	var fold := 1.8 * sin(0.17 * x + 0.1 * z + layout) + 1.1 * cos(0.29 * x - 0.18 * z)
+	var wall := float(edge) + 2.3 * sin(0.18 * z + layout) + fold * 0.6
+	var north := float(z) + fold
+	var center := plan.street.get_center().x
+	var saddle := absf(x - center + 2.0 * sin(z * 0.23 + layout))
+	var depth := 10.0 if hill == 0 else (22.0 if hill == 1 else 28.0)
+	if compact:
+		depth *= 0.66
+	elif not plan.split:
+		depth += 5.0 * sin(x * 0.105 + layout) + 2.0 * sin(x * 0.25)
+		depth = minf(depth, plan.meadow.position.y - 2.0 + maxf(0.0, saddle - 8.0) * 0.8)
+	var h := 1
+	if north < depth or wall < 8.0 + hill * (4.0 if compact else 6.0):
+		h = 2
+	if hill > 0 and (north < depth - 9.0 or wall < 6.0 + 3.5 * hill):
+		h = 3
+	if hill > 0:
+		# The spurs run along the outside of the bay, stepping down before the water.
+		var axis := plan.spur.x
+		var end := plan.spur.y
+		var width := 5.0 if plan.split else 9.0 + hill
+		var dist := Vector2((x - axis + fold) / width, (z - end) / (6.0 if plan.split else 15.0)).length_squared()
+		if dist < 1.0:
+			h = maxi(h, 3 if dist < 0.37 else 2)
+		if not plan.split:
+			# Bring the pine woods down behind each garden, leaving the
+			# saddle and the two valleys beside the village open for water.
+			var toe := plan.street.position.y - 2.5 + 0.65 * fold
+			var rise := Vector2((saddle - 14.0) / 5.4, (z - toe) / 6.6).length_squared()
+			if rise < 1.0:
+				h = maxi(h, 3 if rise < 0.33 else 2)
+			# Keep the outlet of the woodland pond below the pine bluff.
+			if layout == 0 and x >= 21 and x <= 29 and z >= 34:
+				h = 1
+	return h
+
+
+static func streams(tm: Map, p: Dictionary, budget: Budget, plan: LakePlan) -> void:
 	if tm.is_lake():
-		await _lake_streams(tm, p, budget)
+		await _lake_streams(tm, p, budget, plan)
 		return
 	# Island stream routing: downhill from northern spring to first shore.
 	var density := WATER.find(p.water_density)
@@ -599,7 +855,6 @@ static func _carve_lake_creek(tm: Map, p0: Vector2, p1: Vector2, half_w: float, 
 			if Vector2(dx, dz).length() <= half_w:
 				brush.append(Vector2i(dx, dz))
 	var prev := Vector2i(-1, -1)
-	var hit_sea := false
 	for i in range(steps + 1):
 		var t := float(i) / float(steps)
 		var bend := sin(t * PI * 2.0) * meander_amp * sin(t * PI)
@@ -612,7 +867,6 @@ static func _carve_lake_creek(tm: Map, p0: Vector2, p1: Vector2, half_w: float, 
 			continue
 		if tm.get_ground(center.x, center.y) == G.SEA:
 			if i > 4:
-				hit_sea = true
 				break
 			continue
 		for d in brush:
@@ -647,8 +901,6 @@ static func _carve_lake_creek(tm: Map, p0: Vector2, p1: Vector2, half_w: float, 
 			tm.set_ground(tx, tz, G.WATERFALL if is_drop else G.RIVER)
 			if is_drop:
 				tm.set_chamfer(tx, tz, 0)
-		if hit_sea:
-			break
 
 
 static func _carve_lake_tarn(tm: Map, cx: int, cz: int, rx: float, rz: float, target_h: int, protected: Array[Rect2i], tips: Vector2i) -> void:
@@ -716,81 +968,48 @@ static func _carve_lake_tarn(tm: Map, cx: int, cz: int, rx: float, rz: float, ta
 				tm.set_ground(p_c.x, p_c.y, G.POND)
 
 
-static func _has_lake_bridge_crossing(tm: Map, po: Vector2i, budget: Budget = null) -> bool:
-	## Mirrors IsleIslandGen._place_starter_bridge scan so every Lake map is guaranteed a scenic bridge site.
-	for span: int in [4, 5]:
-		for cz in range(maxi(18, po.y - 14), mini(Map.HEIGHT - 14, po.y + 22)):
-			if budget != null and not await budget.checkpoint():
-				return false
-			for cx in range(16, Map.WIDTH - 16 - span):
-				if not _is_l1_freshwater(tm, cx + 1, cz):
-					continue
-				if not (_is_l1_bank(tm, cx, cz) and _is_l1_bank(tm, cx, cz + 1)):
-					continue
-				var ex := cx + span - 1
-				if not (_is_l1_bank(tm, ex, cz) and _is_l1_bank(tm, ex, cz + 1)):
-					continue
-				var ok := true
-				for wi in range(1, span - 1):
-					if not (_is_l1_freshwater(tm, cx + wi, cz) and _is_l1_freshwater(tm, cx + wi, cz + 1)):
-						ok = false
-						break
-				if ok:
-					return true
-	return false
-
-
-static func _is_l1_bank(tm: Map, cx: int, cz: int) -> bool:
-	if not Map.in_bounds(cx, cz):
-		return false
-	if tm.is_boundary_ridge(cx, cz) or tm.is_gatehouse_cell(cx, cz) or tm.is_plaza_landmark_cell(cx, cz) or tm.is_plaza_curb_clearance_cell(cx, cz):
-		return false
-	return tm.get_ground(cx, cz) == G.GRASS and tm.get_height(cx, cz) == 1
-
-
-static func _is_l1_freshwater(tm: Map, cx: int, cz: int) -> bool:
-	if not Map.in_bounds(cx, cz) or tm.is_boundary_ridge(cx, cz):
-		return false
-	var g := tm.get_ground(cx, cz)
-	return (g == G.RIVER or g == G.POND) and tm.get_height(cx, cz) == 1
-
-
-static func _lake_streams(tm: Map, p: Dictionary, budget: Budget = null) -> void:
+static func _lake_streams(tm: Map, p: Dictionary, budget: Budget, plan: LakePlan) -> void:
 	var layout := tm.layout_id
 	var density := WATER.find(p.water_density)
-	var scale_name := String(p.land_scale)
-	var split: bool = layout == 4 or scale_name in ["mini", "small"]
-	var po := tm.get_plaza_origin()
 	var tips := _lake_border_tips(layout)
-	var protected: Array[Rect2i] = [
-		Rect2i(po.x - 1, po.y - 1, 8, 7),
-		Rect2i(50, po.y + 7, 3, 3),
-		Rect2i(58, po.y + 7, 3, 3),
-		Rect2i(52, po.y + 4, 7, 86 - po.y),
-		Rect2i(50, 29, 8, 5), # Keep northern starter ramp corridor crisp and dry!
-	]
-	if split:
+	var protected: Array[Rect2i] = [plan.street.grow(1)]
+	if plan.peninsula:
+		var po := plan.plaza
+		protected = [
+			Rect2i(po.x - 1, po.y - 1, 8, 7),
+			plan.yards[0],
+			plan.yards[1],
+			Rect2i(52, po.y + 4, 7, 86 - po.y),
+			Rect2i(50, 29, 8, 5),
+		]
+	if plan.split:
 		protected.append(Rect2i(32, 51, 13, 3))
 		protected.append(Rect2i(66, 51, 13, 3))
-		protected.append(Rect2i(53, 35, 3, 13))
+		protected.append(Rect2i(51, 28, 7, 21))
+		if plan.meadow.has_area():
+			protected.append(plan.meadow)
+	else:
+		protected.append(plan.meadow.grow(1))
 
 	var hw := 1.05 if density == 0 else (1.15 if density == 1 else 1.25)
 	if budget != null and not await budget.checkpoint():
 		return
 	match layout:
-		0: # 松岚湖: Eastern alpine creek entering east cove + secluded woodland tarn in west glade
-			_carve_lake_creek(tm, Vector2(76, 17), Vector2(74, 48), hw, protected, tips)
+		0: # 松岚湖: mountain tarn and western woodland pond drain into separate coves.
+			_carve_lake_creek(tm, Vector2(69, 26), Vector2(73, 48), hw, protected, tips)
+			_carve_lake_tarn(tm, 67, 24, 5.0, 3.2, 0, protected, tips)
 			if budget != null and not await budget.checkpoint():
 				return
-			_carve_lake_creek(tm, Vector2(74, 48), Vector2(80, 84), hw + 0.08, protected, tips)
+			_carve_lake_creek(tm, Vector2(73, 48), Vector2(75, 87), hw + 0.08, protected, tips)
 			if density >= 1:
 				if budget != null and not await budget.checkpoint():
 					return
-				_carve_lake_tarn(tm, 29, 59, 4.0, 2.8, 1, protected, tips)
+				_carve_lake_creek(tm, Vector2(27, 39), Vector2(24, 84), hw, protected, tips)
+				_carve_lake_tarn(tm, 27, 37, 4.5, 3.5, 1, protected, tips)
 			if density >= 2:
 				if budget != null and not await budget.checkpoint():
 					return
-				_carve_lake_creek(tm, Vector2(30, 18), Vector2(32, 52), hw, protected, tips)
+				_carve_lake_creek(tm, Vector2(30, 18), Vector2(27, 34), hw, protected, tips)
 				if budget != null and not await budget.checkpoint():
 					return
 				_carve_lake_tarn(tm, 79, 36, 3.2, 2.2, 0, protected, tips)
@@ -809,15 +1028,20 @@ static func _lake_streams(tm: Map, p: Dictionary, budget: Budget = null) -> void
 			if density >= 2:
 				if budget != null and not await budget.checkpoint():
 					return
-				_carve_lake_creek(tm, Vector2(34, 46), Vector2(78, 46), 1.05, protected, tips)
+				if plan.split:
+					_carve_lake_tarn(tm, 24, 44, 3.1, 2.4, 1, protected, tips)
+				else:
+					# Tributaries drain outwards, leaving the meadow open to the plaza.
+					_carve_lake_creek(tm, Vector2(41, 24), Vector2(34, 35), hw, protected, tips)
+					_carve_lake_creek(tm, Vector2(70, 26), Vector2(78, 35), hw, protected, tips)
 				if budget != null and not await budget.checkpoint():
 					return
 				_carve_lake_tarn(tm, 67, 66, 3.4, 2.4, 1, protected, tips)
 		2: # 枫林湖: High alpine tarn cascading down the central cliff into the eastern lake cove
-			_carve_lake_tarn(tm, 60, 26, 4.6, 2.8, 0, protected, tips)
+			_carve_lake_creek(tm, Vector2(63, 26), Vector2(68, 48), hw, protected, tips)
 			if budget != null and not await budget.checkpoint():
 				return
-			_carve_lake_creek(tm, Vector2(60, 28), Vector2(68, 48), hw, protected, tips)
+			_carve_lake_tarn(tm, 63, 25, 4.6, 2.8, 0, protected, tips)
 			if budget != null and not await budget.checkpoint():
 				return
 			_carve_lake_creek(tm, Vector2(68, 48), Vector2(74, 82), hw + 0.08, protected, tips)
@@ -828,7 +1052,7 @@ static func _lake_streams(tm: Map, p: Dictionary, budget: Budget = null) -> void
 			if density >= 2:
 				if budget != null and not await budget.checkpoint():
 					return
-				_carve_lake_creek(tm, Vector2(34, 18), Vector2(36, 62), hw, protected, tips)
+				_carve_lake_creek(tm, Vector2(23, 18), Vector2(21, 85), hw, protected, tips)
 		3: # 月湾湖: Western mountain brook pouring into the deep western crescent bay + eastern woodland spring
 			_carve_lake_creek(tm, Vector2(35, 18), Vector2(34, 48), hw, protected, tips)
 			if budget != null and not await budget.checkpoint():
@@ -842,6 +1066,31 @@ static func _lake_streams(tm: Map, p: Dictionary, budget: Budget = null) -> void
 				if budget != null and not await budget.checkpoint():
 					return
 				_carve_lake_tarn(tm, 86 if density >= 2 else 78, 50, 3.8, 2.5, 1, protected, tips)
+			if not plan.split and not await _has_lake_bridge_crossing(tm, plan.plaza, budget):
+				if budget != null and budget.cancelled:
+					return
+				var bx := 46
+				var start_z := plan.plaza.y + 1
+				var end_z := mini(74, plan.plaza.y + 14)
+				for z in range(start_z, end_z + 1):
+					var reach_sea := false
+					for dx in range(-1, 3):
+						var tx := bx + dx
+						var c := Vector2i(tx, z)
+						if protected.any(func(pr: Rect2i) -> bool: return pr.has_point(c)):
+							continue
+						if tm.get_ground(tx, z) == G.SEA:
+							if z >= start_z + 4 and dx in [0, 1]:
+								reach_sea = true
+							continue
+						if dx in [0, 1]:
+							tm.set_ground(tx, z, G.RIVER)
+							tm.set_height(tx, z, 1)
+						elif tm.get_ground(tx, z) != G.PLAZA:
+							tm.set_ground(tx, z, G.GRASS)
+							tm.set_height(tx, z, 1)
+					if reach_sea:
+						break
 		4: # 千岛松汀: Northern alpine spring pouring into the lake + scenic pine-island brook
 			_carve_lake_creek(tm, Vector2(64, 16), Vector2(64, 44), hw, protected, tips)
 			if density >= 1:
@@ -856,119 +1105,80 @@ static func _lake_streams(tm: Map, p: Dictionary, budget: Budget = null) -> void
 					return
 				_carve_lake_tarn(tm, 83, 56, 3.2, 2.2, 1, protected, tips)
 		_: # 叠翠半岛: Cascading 3-tier mountain brook running down the spine of the central peninsula
-			_carve_lake_creek(tm, Vector2(62, 16), Vector2(64, 46), hw, protected, tips)
+			_carve_lake_creek(tm, Vector2(68, 16), Vector2(76, 39), hw, protected, tips)
 			if budget != null and not await budget.checkpoint():
 				return
-			_carve_lake_creek(tm, Vector2(64, 46), Vector2(66, 76), hw + 0.05, protected, tips)
+			_carve_lake_creek(tm, Vector2(76, 39), Vector2(78, 87), hw + 0.05, protected, tips)
 			if density >= 1:
 				if budget != null and not await budget.checkpoint():
 					return
-				_carve_lake_creek(tm, Vector2(45, 18), Vector2(44, 48), hw, protected, tips)
+				_carve_lake_creek(tm, Vector2(30, 18), Vector2(33, 80), hw, protected, tips)
 			if density >= 2:
 				if budget != null and not await budget.checkpoint():
 					return
 				_carve_lake_tarn(tm, 56, 23, 3.5, 2.2, 0, protected, tips)
 
-	# Guarantee every Lake map (including compact mini/archipelago scales) has a genuine scenic L1 creek crossing for the starter bridge.
-	var has_bridge := await _has_lake_bridge_crossing(tm, po, budget)
-	if budget != null and budget.cancelled:
-		return
-	if not has_bridge:
-		if budget != null and not await budget.checkpoint():
-			return
-		# Pick the side of the central plaza island with open grass and carve a short scenic outlet brook into the lake!
-		var bx := 62 if (layout in [0, 2, 5]) else 46
-		if po.x <= 50 and bx == 46:
-			bx = 62
-		var start_z := po.y + 1
-		var end_z := mini(74, po.y + 14)
-		for z in range(start_z, end_z + 1):
-			var reach_sea := false
-			for dx in range(-1, 3):
-				var tx := bx + dx
-				var c := Vector2i(tx, z)
-				var blocked := false
-				for pr in protected:
-					if pr.has_point(c):
-						blocked = true
-						break
-				if blocked:
-					continue
-				if tm.get_ground(tx, z) == G.SEA:
-					if z >= start_z + 4 and dx in [0, 1]:
-						reach_sea = true
-					continue
-				if dx in [0, 1]:
-					tm.set_ground(tx, z, G.RIVER)
-					tm.set_height(tx, z, 1)
-				elif tm.get_ground(tx, z) != G.PLAZA:
-					tm.set_ground(tx, z, G.GRASS)
-					tm.set_height(tx, z, 1)
-			if reach_sea:
-				break
-		# If a narrow mini island shoreline started closer than 4 rows, gently ensure the 4x3 creek mouth banks stay dry L1 grass.
-		var has_bridge_after := await _has_lake_bridge_crossing(tm, po, budget)
-		if budget != null and budget.cancelled:
-			return
-		if not has_bridge_after:
-			for z in range(po.y + 1, po.y + 5):
-				for dx in range(-1, 3):
-					var tx := bx + dx
-					if tm.get_ground(tx, z) == G.PLAZA:
-						continue
-					tm.set_ground(tx, z, G.RIVER if dx in [0, 1] else G.GRASS)
-					tm.set_height(tx, z, 1)
 
-	await _stamp_lake_jetty(tm, budget)
-
-
-static func _stamp_lake_jetty(tm: Map, budget: Budget = null) -> void:
-	## Places the lakeside cedar fishing jetty anchored cleanly onto a real lakeside bank, clear of creeks & ferry channel.
-	var layout := tm.layout_id
-	var po := tm.get_plaza_origin()
-	var candidates: Array[int] = [74, 65, 81, 44, 36]
-	if layout % 2 != 0:
-		candidates = [37, 44, 65, 74, 81]
-	var chosen := Vector2i(-1, -1)
-	for cx in candidates:
-		if budget != null and not await budget.checkpoint():
-			return
-		if absi(cx - 55) <= 5:
-			continue
-		for sz in range(84, maxi(48, po.y), -1):
-			var g_bank := tm.get_ground(cx, sz)
-			if not (g_bank == G.GRASS or g_bank == G.ROCK_SHORE) or tm.get_height(cx, sz) > 1:
+static func _stamp_lake_jetty(tm: Map, plan: LakePlan, components: PackedInt32Array, mainland: int) -> void:
+	if plan.peninsula:
+		var po := plan.plaza
+		var chosen := Vector2i(-1, -1)
+		for cx: int in [37, 44, 65, 74, 81]:
+			if absi(cx - 55) <= 5:
 				continue
-			if tm.get_ground(cx, sz + 1) != G.SEA or tm.get_ground(cx, sz + 2) != G.SEA or tm.get_ground(cx, sz + 3) != G.SEA:
-				continue
-			var river_hit := false
-			for fz in range(maxi(0, sz - 1), mini(Map.HEIGHT, sz + 3)):
-				for fx in range(maxi(0, cx - 2), mini(Map.WIDTH, cx + 3)):
-					if tm.is_freshwater_cell(fx, fz):
-						river_hit = true
+			for sz in range(84, maxi(48, po.y), -1):
+				if components[Map.idx(cx, sz)] != mainland or tm.get_height(cx, sz) > 1:
+					continue
+				if not tm.get_any_placement_at(cx, sz).is_empty():
+					continue
+				if tm.get_ground(cx, sz + 1) != G.SEA or tm.get_ground(cx, sz + 2) != G.SEA or tm.get_ground(cx, sz + 3) != G.SEA:
+					continue
+				var river_hit := false
+				for fz in range(maxi(0, sz - 1), mini(Map.HEIGHT, sz + 3)):
+					for fx in range(maxi(0, cx - 2), mini(Map.WIDTH, cx + 3)):
+						if tm.is_freshwater_cell(fx, fz):
+							river_hit = true
+							break
+					if river_hit:
 						break
 				if river_hit:
+					continue
+				chosen = Vector2i(cx, sz + 1)
+				break
+			if chosen.x >= 0:
+				break
+		if chosen.x < 0:
+			for fx: int in [60, 50, 61, 49, 59, 51]:
+				for sz in range(85, po.y + 8, -1):
+					if components[Map.idx(fx, sz)] == mainland and tm.get_height(fx, sz) <= 1 and tm.get_ground(fx, sz + 1) == G.SEA:
+						chosen = Vector2i(fx, sz + 1)
+						break
+				if chosen.x >= 0:
 					break
-			if river_hit:
-				continue
-			chosen = Vector2i(cx, sz + 1)
-			break
 		if chosen.x >= 0:
-			break
-	if chosen.x < 0:
-		# Guaranteed fallback right off the southeastern shore of the ferry peninsula.
-		var fx := 60
-		var fz := po.y + 10
-		while fz < 85 and tm.get_ground(fx, fz) != G.SEA:
-			fz += 1
-		chosen = Vector2i(fx, clampi(fz, po.y + 10, 85))
-	tm.landmarks["lake_jetty_tile"] = [chosen.x, chosen.y]
-	for i in range(3):
-		var tz := chosen.y + i
-		if Map.in_bounds(chosen.x, tz) and tz < 89:
-			tm.set_ground(chosen.x, tz, G.AIRPORT_DOCK)
-			tm.set_height(chosen.x, tz, 0)
-			tm.set_path(chosen.x, tz, Map.PathKind.WOOD)
+			tm.landmarks["lake_jetty_tile"] = [chosen.x, chosen.y]
+			for i in range(3):
+				var tz := chosen.y + i
+				if Map.in_bounds(chosen.x, tz) and tz < 89:
+					tm.set_ground(chosen.x, tz, G.AIRPORT_DOCK)
+					tm.set_height(chosen.x, tz, 0)
+					tm.set_path(chosen.x, tz, Map.PathKind.WOOD)
+		return
+	# Fish from the other end of the waterfront, within walking distance.
+	var side := 1 if plan.dock.x < plan.plaza.x else -1
+	var center := plan.street.get_center().x
+	for offset in range(plan.street.size.x / 2 - 1, -1, -1):
+		var x := center + side * offset
+		var z := plan.shore[x]
+		if components[Map.idx(x, z)] != mainland or tm.get_height(x, z) > 1:
+			continue
+		if not tm.get_any_placement_at(x, z).is_empty() or tm.get_ground(x, z + 1) != G.SEA:
+			continue
+		tm.landmarks["lake_jetty_tile"] = [x, z + 1]
+		for dz in range(1, 4):
+			tm.set_ground(x, z + dz, G.AIRPORT_DOCK)
+			tm.set_path(x, z + dz, Map.PathKind.WOOD)
+		return
 
 
 static func _stamp_island_pier(tm: Map) -> void:
@@ -997,19 +1207,28 @@ static func _stamp_island_pier(tm: Map) -> void:
 			tm.set_height(x, y, 0)
 
 
-static func ensure_starters(tm: Map, budget: Budget) -> void:
+static func ensure_starters(tm: Map, budget: Budget, plan: LakePlan) -> void:
 	# The two lawns and the approach are kept empty even after the random scatter.
 	var po := tm.get_plaza_origin()
-	var plots := [Rect2i(50, po.y + 7, 3, 3), Rect2i(58, po.y + 7, 3, 3)]
+	var plots: Array[Rect2i]
+	var approach := Rect2i()
+	if plan != null:
+		plots = plan.yards
+		if plan.peninsula:
+			approach = Rect2i(54, po.y + 5, 3, 81 - po.y)
+	else:
+		plots = [Rect2i(50, po.y + 7, 3, 3), Rect2i(58, po.y + 7, 3, 3)]
+		approach = Rect2i(54, po.y + 5, 3, 81 - po.y)
 	var split: bool = tm.layout_id == 4 or tm.landmarks.gen_params.land_scale in ["mini", "small"]
 	var crossings := [Rect2i(33, 52, 12, 1), Rect2i(67, 52, 11, 1), Rect2i(54, 36, 1, 12)]
-	var approach := Rect2i(54, po.y + 5, 3, 81 - po.y)
 	var minimum := {"rock": 2, "fruit_tree": 5}
 	var components := await IsleTileNav.walking_components(tm, budget)
 	if budget != null and not await budget.checkpoint():
 		return
 	var dock := tm.get_airport_tile()
 	var mainland := components[Map.idx(dock.x, dock.y)]
+	if plan != null:
+		_stamp_lake_jetty(tm, plan, components, mainland)
 	var totals := {"rock": 0, "fruit_tree": 0, "timber": 0}
 	var relocate: Array[Dictionary] = []
 	var remote: Array[Dictionary] = []
@@ -1054,6 +1273,8 @@ static func ensure_starters(tm: Map, budget: Budget) -> void:
 			if split and (crossings[0].has_point(c) or crossings[1].has_point(c) or crossings[2].has_point(c)):
 				continue
 			if tm.is_bridge_or_abutment_cell(x, z) or tm.is_ramp_or_approach_cell(x, z):
+				continue
+			if plan != null and (tm.get_path(x, z) != Map.PathKind.NONE or plan.in_clearing(c) or tm.is_gatehouse_cell(x, z)):
 				continue
 			if tm.get_ground(x, z) == G.GRASS and tm.get_height(x, z) == 1 and tm.get_any_placement_at(x, z).is_empty() and mainland != 0 and components[Map.idx(x, z)] == mainland:
 				spots.append(c)

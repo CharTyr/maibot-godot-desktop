@@ -1073,7 +1073,7 @@ func is_vault_water(cx: int, cz: int) -> bool:
 
 
 func is_gatehouse_cell(cx: int, cz: int) -> bool:
-	if cz < HEIGHT - 13 or not landmarks.has("layout_name"):
+	if not landmarks.has("layout_name"):
 		return false
 	# Keep the open 3x3 pier approach apron free of trees, rocks, weeds, and placed buildings.
 	var dock := get_airport_tile()

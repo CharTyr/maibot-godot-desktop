@@ -36,7 +36,7 @@ static func generate_into(tile_map: IsleTileMapScript, world_seed: int, layout_i
 	tile_map.clear()
 	var clean_layout := layout_idx if layout_idx in range(6) else 0
 	var params := Landform.normalize(gen_params, lake, clean_layout)
-	var custom: bool = clean_layout >= 4 or params.land_scale != "medium" or params.relief != "balanced" or params.water_density != "balanced"
+	var custom: bool = lake or clean_layout >= 4 or params.land_scale != "medium" or params.relief != "balanced" or params.water_density != "balanced"
 	var rng: RandomNumberGenerator = IsleRngScript.stream(world_seed, "island_gen", clean_layout)
 	tile_map.layout_id = clean_layout
 	tile_map.island_name = island_name
@@ -51,39 +51,40 @@ static func generate_into(tile_map: IsleTileMapScript, world_seed: int, layout_i
 
 static func _populate_map(tile_map: IsleTileMapScript, clean_layout: int, params: Dictionary, custom: bool, lake: bool, rng: RandomNumberGenerator, budget: Budget) -> void:
 	var plaza_cx := 53 if clean_layout % 2 == 0 else 50
-	var plaza_cz := (56 if lake else 58) - (4 if clean_layout == 3 else 0)
-	# Custom landforms overwrite every ground, height and path cell, including both piers.
-	# Only the plaza and region metadata feed shape(). No random draws precede nature.
+	var plaza_cz := 58 - (4 if clean_layout == 3 else 0)
+	var plan: Landform.LakePlan
+	# Keep lake geometry local to this generation, including while the preview yields.
 	if custom:
 		if lake:
-			_lake_landmarks(tile_map, clean_layout, plaza_cx, plaza_cz, 0, 0, [])
+			plan = Landform.lake_plan(params, rng.randf_range(0.0, TAU))
+			plaza_cx = plan.plaza.x
+			plaza_cz = plan.plaza.y
+			_lake_landmarks(tile_map, clean_layout, plan)
 		else:
 			_island_landmarks(tile_map, clean_layout, plaza_cx, plaza_cz, [])
-		await Landform.shape(tile_map, params, budget)
+		await Landform.shape(tile_map, params, budget, plan)
 		if budget != null and not await budget.checkpoint():
 			return
 		await _smooth_cliff_tiers(tile_map, lake, budget)
 		if budget != null and not await budget.checkpoint():
 			return
-		await Landform.streams(tile_map, params, budget)
+		await Landform.streams(tile_map, params, budget, plan)
 		if budget != null and not await budget.checkpoint():
 			return
 		tile_map.landmarks["river_mouths"] = _detect_river_mouths(tile_map, [])
-	elif lake:
-		await _generate_lake_district(tile_map, clean_layout, plaza_cx, plaza_cz, budget)
 	else:
 		await _generate_island_terrain(tile_map, clean_layout, plaza_cx, plaza_cz, budget)
 	if budget != null and not await budget.checkpoint():
 		return
 	tile_map.landmarks["gen_params"] = params
 	if lake:
-		await _place_lake_infrastructure(tile_map, plaza_cx, plaza_cz, budget)
+		await _place_lake_infrastructure(tile_map, plan, budget)
 		if budget != null and not await budget.checkpoint():
 			return
-	await _populate_starter_nature(tile_map, rng, plaza_cx, plaza_cz, lake, budget)
+	await _populate_starter_nature(tile_map, rng, plaza_cx, plaza_cz, plan, budget)
 	if budget != null and not await budget.checkpoint():
 		return
-	await Landform.ensure_starters(tile_map, budget)
+	await Landform.ensure_starters(tile_map, budget, plan)
 
 
 static func _generate_island_terrain(tile_map: IsleTileMapScript, clean_layout: int, plaza_cx: int, plaza_cz: int, budget: Budget) -> void:
@@ -207,292 +208,72 @@ static func _island_landmarks(tile_map: IsleTileMapScript, clean_layout: int, pl
 	}
 
 
-static func _lake_shore_z(cx: int, clean_layout: int) -> int:
-	## Computes organic southern lake shoreline Z for each of the 4 distinct Lake District archetypes.
-	var fx := float(cx)
-	var base_z := 84.0
-	match clean_layout:
-		0: # 松岚湖: Twin rocky pine headlands (x~28, x~82) embracing a calm central bay
-			var headland_w := exp(-pow((fx - 29.0) / 8.5, 2.0)) * 3.4
-			var headland_e := exp(-pow((fx - 83.0) / 8.5, 2.0)) * 3.2
-			var mid_cove := -exp(-pow((fx - 56.0) / 14.0, 2.0)) * 1.4
-			base_z = 83.5 + headland_w + headland_e + mid_cove + sin(fx * 0.17) * 1.1
-		1: # 双溪湖: Broad serene delta lakefront with gentle creek-mouth indentations
-			var mouth_w := -exp(-pow((fx - 32.0) / 6.0, 2.0)) * 2.2
-			var mouth_e := -exp(-pow((fx - 80.0) / 6.0, 2.0)) * 2.2
-			base_z = 84.5 + mouth_w + mouth_e + cos(fx * 0.14 + 0.8) * 1.3
-		2: # 枫林湖: Undulating alpine valley bay with dramatic western bluff & eastern cove
-			var bluff_w := exp(-pow((fx - 34.0) / 11.0, 2.0)) * 2.8
-			var cove_e := -exp(-pow((fx - 76.0) / 10.5, 2.0)) * 2.8
-			base_z = 84.0 + bluff_w + cove_e + sin(fx * 0.19 + 1.5) * 1.2
-		_: # 月湾湖: Deep crescent inland bays wrapping northward on BOTH flanks of the boathouse peninsula!
-			var bay_w := -exp(-pow((fx - 33.0) / 10.5, 2.0)) * 9.5
-			var bay_e := -exp(-pow((fx - 79.0) / 10.5, 2.0)) * 8.8
-			var penin := exp(-pow((fx - 55.0) / 7.2, 2.0)) * 2.2
-			base_z = 83.0 + bay_w + bay_e + penin + sin(fx * 0.15) * 0.9
-	# Keep central boathouse landing zone (x=49..61) cleanly aligned with airport_cz=86
-	var dock_blend := exp(-pow((fx - 55.0) / 6.0, 2.0))
-	var z_out := lerpf(base_z, 85.0, dock_blend * 0.88)
-	return clampi(int(round(z_out)), 73, 87)
-
-
-static func _generate_lake_district(tile_map: IsleTileMapScript, clean_layout: int, plaza_cx: int, plaza_cz: int, budget: Budget) -> void:
-	## Dedicated Lake District generator (v2):
-	## - Three organic stepped pine-mountain ridges (W/N/E, strictly L3 on borders)
-	## - Four unmistakable southern lake bays (mossy ROCK_SHORE + grassy waterfronts, zero tropical sand strip)
-	## - Distinct alpine creeks, waterfalls, woodland tarns, scenic cedar fishing jetty & mossy forest stumps.
-	var W: int = IsleTileMapScript.WIDTH  # 112
-	var H: int = IsleTileMapScript.HEIGHT # 96
-
-	# 1. Base lake expanse + organic shoreline + stepped W/N/E mountain valley ridges
-	var shoreline := PackedInt32Array()
-	for cx in W:
-		shoreline.append(_lake_shore_z(cx, clean_layout))
-	for cz in range(H):
-		if budget != null and not await budget.checkpoint():
-			return
-		for cx in range(W):
-			var sz := shoreline[cx]
-			# Ensure southern lake open water (and contract cells (50,93)/(50,94)) always stay calm Ground.SEA
-			if cz > sz or cz >= 89:
-				tile_map.set_ground(cx, cz, IsleTileMapScript.Ground.SEA)
-				tile_map.set_height(cx, cz, 0)
-				continue
-
-			var edge := mini(cz, mini(cx, W - 1 - cx))
-			var ridge_spur := int(round(sin(float(cx) * 0.15 + float(cz) * 0.17 + float(clean_layout) * 1.4) * 2.3 + cos(float(cx) * 0.08 - float(cz) * 0.11) * 1.4))
-			var l3_lim := maxi(7, 10 + ridge_spur)
-			var l2_lim := l3_lim + 5 + int(round(sin(float(cx) * 0.11 - float(cz) * 0.13 + float(clean_layout)) * 1.5))
-
-			if edge < l3_lim and cz < sz - 2:
-				tile_map.set_ground(cx, cz, IsleTileMapScript.Ground.GRASS)
-				tile_map.set_height(cx, cz, 3)
-			elif edge < l2_lim and cz < sz - 1:
-				tile_map.set_ground(cx, cz, IsleTileMapScript.Ground.GRASS)
-				tile_map.set_height(cx, cz, 2)
-			elif cz >= sz - 1:
-				# Mossy pebble/stone bank alternating naturally with grassy lakeside slopes (zero tropical beach!)
-				var bank_n := sin(float(cx) * 0.27 + float(clean_layout) * 1.9) + cos(float(cx) * 0.11) * 0.6
-				var near_boathouse := absi(cx - 55) <= 6
-				if near_boathouse or bank_n > -0.25 or cz == sz:
-					tile_map.set_ground(cx, cz, IsleTileMapScript.Ground.ROCK_SHORE)
-					tile_map.set_height(cx, cz, 0)
-				else:
-					tile_map.set_ground(cx, cz, IsleTileMapScript.Ground.GRASS)
-					tile_map.set_height(cx, cz, 1)
-			else:
-				tile_map.set_ground(cx, cz, IsleTileMapScript.Ground.GRASS)
-				tile_map.set_height(cx, cz, 1)
-
-	# Guarantee outer boundary shoulders cleanly meet the southern lake with mossy rocky cliffs
-	for cx in range(W):
-		var edge_x := mini(cx, W - 1 - cx)
-		if edge_x < 12:
-			var sz_e := _lake_shore_z(cx, clean_layout)
-			for cz in range(maxi(0, sz_e - 3), mini(H, sz_e + 1)):
-				if tile_map.get_ground(cx, cz) != IsleTileMapScript.Ground.SEA:
-					tile_map.set_ground(cx, cz, IsleTileMapScript.Ground.ROCK_SHORE if cz >= sz_e - 1 else IsleTileMapScript.Ground.GRASS)
-					tile_map.set_height(cx, cz, 0 if cz >= sz_e - 1 else (2 if edge_x < 9 else 1))
-
-	# 2. Layout-specific inner alpine plateaus & terraces, smoothed before water carving
-	_carve_lake_terraces(tile_map, clean_layout)
-	await _smooth_cliff_tiers(tile_map, true, budget)
-	if budget != null and not await budget.checkpoint():
-		return
-
-	# 3. Layout-specific mountain creeks, waterfalls & woodland tarns
-	var mouths: Array = _carve_lake_waters(tile_map, clean_layout)
-
-	# 4. Stamp central Lakeside Town Plaza (6x5 tiles on flat L1)
-	for dz in range(5):
-		for dx in range(6):
-			var tx := plaza_cx + dx
-			var tz := plaza_cz + dz
-			tile_map.set_ground(tx, tz, IsleTileMapScript.Ground.PLAZA)
-			tile_map.set_height(tx, tz, 1)
-			tile_map.set_path(tx, tz, IsleTileMapScript.PathKind.STONE)
-
-	# 5. Stamp Lakeside Ferry Pier at (55, 86) — 3 tiles wide (4.2m) flush with cedar boardwalk!
-	var airport_cx: int = 55
-	var airport_cz: int = H - 10 # 86
-	# Organic tapered pebble landing apron meeting the forest path cleanly (no boxy boathouse slab!)
-	for tz in range(82, airport_cz):
-		var half_w := 3 if tz >= 84 else 2
-		for tx in range(airport_cx - half_w, airport_cx + half_w + 1):
-			if IsleTileMapScript.in_bounds(tx, tz):
-				if tz >= 84:
-					tile_map.set_ground(tx, tz, IsleTileMapScript.Ground.ROCK_SHORE)
-					tile_map.set_height(tx, tz, 0)
-				else:
-					tile_map.set_ground(tx, tz, IsleTileMapScript.Ground.GRASS)
-					tile_map.set_height(tx, tz, 1)
-	for dz in range(4):
-		for dx in range(-1, 2):
-			var tx := airport_cx + dx
-			var tz := airport_cz + dz
-			if IsleTileMapScript.in_bounds(tx, tz):
-				tile_map.set_ground(tx, tz, IsleTileMapScript.Ground.AIRPORT_DOCK)
-				tile_map.set_height(tx, tz, 0)
-				tile_map.set_path(tx, tz, IsleTileMapScript.PathKind.WOOD)
-
-	# Welcoming forest dirt/stone trail smoothly reaching the lakeside pier threshold
-	for tz in range(plaza_cz + 5, airport_cz):
-		for dx in range(0, 2):
-			var tx := airport_cx + dx - 1
-			var tg_p := tile_map.get_ground(tx, tz)
-			if tg_p == IsleTileMapScript.Ground.GRASS:
-				tile_map.set_path(tx, tz, IsleTileMapScript.PathKind.DIRT)
-			elif tg_p == IsleTileMapScript.Ground.ROCK_SHORE and tz >= 84:
-				tile_map.set_path(tx, tz, IsleTileMapScript.PathKind.STONE)
-
-	# Scenic Lakeside Cedar Fishing Jetty jutting into the calm bay (pick column clear of river mouths!)
-	var jetty_candidates: Array[int] = [75, 81, 67, 37]
-	if clean_layout % 2 != 0:
-		jetty_candidates = [37, 41, 67, 75]
-	var jetty_cx: int = jetty_candidates[0]
-	var jetty_sz: int = _lake_shore_z(jetty_cx, clean_layout)
-	for cand_x in jetty_candidates:
-		var c_sz := _lake_shore_z(cand_x, clean_layout)
-		if not tile_map.get_walkable_land(cand_x, c_sz) or not tile_map.get_walkable_land(cand_x, c_sz - 1):
-			continue
-		var has_river_conflict := false
-		for fz in range(maxi(0, c_sz - 1), mini(H, c_sz + 2)):
-			for fx in range(maxi(0, cand_x - 2), mini(W, cand_x + 3)):
-				if tile_map.is_freshwater_cell(fx, fz):
-					has_river_conflict = true
-					break
-			if has_river_conflict:
-				break
-		if not has_river_conflict:
-			jetty_cx = cand_x
-			jetty_sz = c_sz
-			break
-	var jetty_cz: int = jetty_sz + 1
-	for dz in range(3):
-		var tz := jetty_cz + dz
-		if IsleTileMapScript.in_bounds(jetty_cx, tz) and tz < 89:
-			tile_map.set_ground(jetty_cx, tz, IsleTileMapScript.Ground.AIRPORT_DOCK)
-			tile_map.set_height(jetty_cx, tz, 0)
-			tile_map.set_path(jetty_cx, tz, IsleTileMapScript.PathKind.WOOD)
-
-	_lake_landmarks(tile_map, clean_layout, plaza_cx, plaza_cz, jetty_cx, jetty_cz, mouths)
-
-
-static func _lake_landmarks(tile_map: IsleTileMapScript, clean_layout: int, plaza_cx: int, plaza_cz: int, jetty_cx: int, jetty_cz: int, mouths: Array) -> void:
-	var spawn_tile := Vector2i(plaza_cx + 2, plaza_cz + 5)
+static func _lake_landmarks(tile_map: IsleTileMapScript, clean_layout: int, plan: Landform.LakePlan) -> void:
+	var spawn := plan.plaza + Vector2i(2, 5)
 	tile_map.landmarks = {
 		"region": "lake",
 		"lake_gen_v2": true,
 		"layout_name": LAKE_NAMES[clean_layout],
-		"plaza_origin": [plaza_cx, plaza_cz],
+		"plaza_origin": [plan.plaza.x, plan.plaza.y],
 		"plaza_size": [6, 5],
-		"airport_tile": [55, IsleTileMapScript.HEIGHT - 10],
-		"lake_jetty_tile": [jetty_cx, jetty_cz],
-		"river_mouths": mouths,
-		"spawn_tile": [spawn_tile.x, spawn_tile.y],
+		"airport_tile": [plan.dock.x, plan.dock.y],
+		"spawn_tile": [spawn.x, spawn.y],
 	}
 
 
-static func _place_lake_infrastructure(tile_map: IsleTileMapScript, plaza_cx: int, plaza_cz: int, budget: Budget) -> void:
-	# 6. Place 1 natural mountain trail ramp connecting L1 -> L2
-	var ramp_placed := false
-	for scan_x in range(42, 74):
-		for scan_z in range(24, 48):
-			if tile_map.get_height(scan_x, scan_z) == 1 and tile_map.get_height(scan_x, scan_z - 1) == 2:
-				if not tile_map.is_water_cell(scan_x, scan_z) and not tile_map.is_water_cell(scan_x, scan_z - 1):
-					if not tile_map.is_water_cell(scan_x, scan_z + 1) and tile_map.get_height(scan_x, scan_z + 1) == 1:
-						tile_map.set_ramp(scan_x, scan_z, "north", "natural_ramp")
-						ramp_placed = true
-						break
-		if ramp_placed:
-			break
-
-	# 7. Place starter log bridge over a lake inflow creek near plaza
-	await _place_starter_bridge(tile_map, plaza_cx, plaza_cz, budget)
-
-
-static func _carve_lake_terraces(tile_map: IsleTileMapScript, layout_idx: int) -> void:
-	for cz in range(14, 48):
-		for cx in range(16, 96):
-			if tile_map.get_ground(cx, cz) != IsleTileMapScript.Ground.GRASS:
+static func _place_lake_infrastructure(tm: IsleTileMapScript, plan: Landform.LakePlan, budget: Budget) -> void:
+	if plan.split:
+		# Cross the north strait itself instead of digging a dead-end ditch in town.
+		tm.add_bridge("bridge_starter_01", 54, 40, "south", plan.channel, "log_bridge")
+	else:
+		await _place_starter_bridge(tm, plan.plaza + Vector2i(3, 2) if plan.peninsula else plan.dock, budget)
+	if budget != null and not await budget.checkpoint():
+		return
+	# Connect the largest terraces first. One flood fill suffices because each
+	# slope joins two components and has a flat approach at either end.
+	var comp := await IsleTileNav.walking_components(tm, budget)
+	if budget != null and budget.cancelled:
+		return
+	var sizes := {}
+	var links: Array[Vector2i] = []
+	var w := IsleTileMapScript.WIDTH
+	for z in range(6, 90):
+		if budget != null and not await budget.checkpoint():
+			return
+		for x in range(6, 106):
+			var i := z * w + x
+			if comp[i] == 0:
 				continue
-			var cur_h := tile_map.get_height(cx, cz)
-			var raise_l2 := false
-			var raise_l3 := false
-			match layout_idx:
-				0: # 松岚湖: Broad NE & NW forested amphitheater hills overlooking the pine bay
-					if cz <= 36 - int(abs(cx - 56) * 0.12):
-						raise_l2 = true
-					if cz <= 22 and (cx <= 44 or cx >= 68):
-						raise_l3 = true
-				1: # 双溪湖: Twin flanking highland ridges framing a wide central valley
-					if cz <= 40 and (cx <= 40 or cx >= 72):
-						raise_l2 = true
-					elif cz <= 28:
-						raise_l2 = true
-					if cz <= 24 and (cx <= 34 or cx >= 78):
-						raise_l3 = true
-				2: # 枫林湖: Central terraced maple plateau (L2) for the alpine tarn + high L3 wings
-					if cz <= 38 and cx >= 24 and cx <= 88:
-						raise_l2 = true
-					if cz <= 23 and (cx <= 42 or cx >= 70):
-						raise_l3 = true
-				_: # 月湾湖: Steep northern lookout crescent cradling the inland crescent bay
-					var dist_c := Vector2(float(cx - 56) * 0.68, float(cz - 22)).length()
-					if dist_c < 22.0 or cz <= 27:
-						raise_l2 = true
-					if dist_c < 11.0 and cz <= 22:
-						raise_l3 = true
-			if raise_l3 and cur_h < 3:
-				tile_map.set_height(cx, cz, 3)
-			elif raise_l2 and cur_h < 2:
-				tile_map.set_height(cx, cz, 2)
-
-
-static func _carve_lake_waters(tile_map: IsleTileMapScript, layout_idx: int) -> Array:
-	var mouths: Array = []
-	match layout_idx:
-		0: # 松岚湖: Eastern alpine creek entering east cove + secluded woodland tarn in west glade
-			_carve_river_segment(tile_map, Vector2(78, 22), Vector2(76, 48), 1.15)
-			_carve_river_segment(tile_map, Vector2(76, 48), Vector2(82, 87), 1.25)
-			mouths = [[82, 86]]
-			for dz in range(-3, 4):
-				for dx in range(-4, 5):
-					if (float(dx * dx) / 14.0 + float(dz * dz) / 7.5) <= 1.0:
-						var tx := 29 + dx
-						var tz := 62 + dz
-						if tile_map.get_ground(tx, tz) == IsleTileMapScript.Ground.GRASS and tile_map.get_height(tx, tz) == 1:
-							tile_map.set_ground(tx, tz, IsleTileMapScript.Ground.POND)
-		1: # 双溪湖: Twin winding mountain streams + central cross-brook framing a lush forest delta
-			_carve_river_segment(tile_map, Vector2(31, 20), Vector2(34, 48), 1.15)
-			_carve_river_segment(tile_map, Vector2(34, 48), Vector2(32, 86), 1.25)
-			_carve_river_segment(tile_map, Vector2(81, 20), Vector2(78, 48), 1.15)
-			_carve_river_segment(tile_map, Vector2(78, 48), Vector2(80, 86), 1.25)
-			_carve_river_segment(tile_map, Vector2(34, 45), Vector2(78, 45), 1.10)
-			mouths = [[32, 85], [80, 85]]
-		2: # 枫林湖: High L2 alpine tarn cascading via waterfall down the central cliff into east lake cove
-			for dz in range(-3, 4):
-				for dx in range(-5, 6):
-					if (float(dx * dx) / 22.0 + float(dz * dz) / 8.5) <= 1.0:
-						var tx := 56 + dx
-						var tz := 28 + dz
-						if tile_map.get_ground(tx, tz) == IsleTileMapScript.Ground.GRASS and tile_map.get_height(tx, tz) == 2:
-							tile_map.set_ground(tx, tz, IsleTileMapScript.Ground.POND)
-			_carve_river_segment(tile_map, Vector2(56, 31), Vector2(68, 46), 1.15)
-			_carve_river_segment(tile_map, Vector2(68, 46), Vector2(74, 85), 1.25)
-			mouths = [[74, 84]]
-		_: # 月湾湖: Western mountain brook pouring into the deep western crescent bay + eastern woodland spring
-			_carve_river_segment(tile_map, Vector2(36, 22), Vector2(34, 48), 1.15)
-			_carve_river_segment(tile_map, Vector2(34, 48), Vector2(33, 76), 1.25)
-			mouths = [[33, 75]]
-			for dz in range(-2, 3):
-				for dx in range(-4, 5):
-					if (float(dx * dx) / 13.0 + float(dz * dz) / 5.5) <= 1.0:
-						var tx := 78 + dx
-						var tz := 54 + dz
-						if tile_map.get_ground(tx, tz) == IsleTileMapScript.Ground.GRASS and tile_map.get_height(tx, tz) == 1:
-							tile_map.set_ground(tx, tz, IsleTileMapScript.Ground.POND)
-	return _detect_river_mouths(tile_map, mouths)
+			sizes[comp[i]] = sizes.get(comp[i], 0) + 1
+			if comp[i - w] == 0 or comp[i - w] == comp[i] or comp[i + w] != comp[i]:
+				continue
+			if tm.height_arr[i] < 1 or tm.height_arr[i - w] != tm.height_arr[i] + 1 or tm.height_arr[i + w] != tm.height_arr[i]:
+				continue
+			var c := Vector2i(x, z)
+			if plan.street.has_point(c) or plan.yards[0].grow(1).has_point(c) or plan.yards[1].grow(1).has_point(c) or (plan.meadow.has_area() and plan.meadow.grow(1).has_point(c)) or tm.is_bridge_or_abutment_cell(x, z):
+				continue
+			links.append(c)
+	var reached := {comp[IsleTileMapScript.idx(plan.dock.x, plan.dock.y)]: true}
+	for n in 4:
+		var best := Vector2i(-1, -1)
+		var best_score := -INF
+		var next := 0
+		for c in links:
+			var i := IsleTileMapScript.idx(c.x, c.y)
+			if reached.has(comp[i]) == reached.has(comp[i - w]):
+				continue
+			var other := comp[i - w] if reached.has(comp[i]) else comp[i]
+			if n > 0 and sizes[other] < 75:
+				continue
+			var score := float(sizes[other]) - c.distance_to(plan.plaza)
+			if score > best_score and not tm.is_ramp_or_approach_cell(c.x, c.y):
+				best = c
+				best_score = score
+				next = other
+		if next == 0:
+			break
+		tm.set_ramp(best.x, best.y, "north", "natural_ramp")
+		reached[next] = true
 
 
 static func _smooth_cliff_tiers(tile_map: IsleTileMapScript, preserve_lake_border: bool, budget: Budget) -> void:
@@ -698,10 +479,11 @@ static func _is_starter_bridge_water(tile_map: IsleTileMapScript, cx: int, cz: i
 	return (g == IsleTileMapScript.Ground.RIVER or g == IsleTileMapScript.Ground.POND) and tile_map.get_height(cx, cz) == 1
 
 
-static func _place_starter_bridge(tile_map: IsleTileMapScript, plaza_cx: int, plaza_cz: int, budget: Budget) -> void:
-	## Finds the closest clean 2- or 3-tile freshwater crossing (span 4 or 5) near the plaza,
-	## validating both bank rows and supporting vertical "south" crossings as fallback!
-	var target := Vector2(float(plaza_cx + 3), float(plaza_cz + 2))
+static func _place_starter_bridge(tile_map: IsleTileMapScript, dock: Vector2i, budget: Budget) -> void:
+	# Prefer the crossing nearest the ferry so the first trip to the opposite
+	# bank doesn't require walking upstream to the headwaters.
+	var plaza_cz := tile_map.get_plaza_origin().y
+	var target := Vector2(dock.x, dock.y - 4)
 	var best_found := false
 	var best_dir := "east"
 	var best_span := 4
@@ -773,8 +555,25 @@ static func _place_starter_bridge(tile_map: IsleTileMapScript, plaza_cx: int, pl
 		tile_map.add_bridge("bridge_starter_01", best_cx, best_cz, best_dir, best_span, "log_bridge")
 
 
-static func _populate_starter_nature(tile_map: IsleTileMapScript, rng: RandomNumberGenerator, plaza_cx: int, plaza_cz: int, lake: bool, budget: Budget) -> void:
+static func _lake_reserved(tm: IsleTileMapScript, plan: Landform.LakePlan, x: int, z: int) -> bool:
+	if plan == null:
+		return false
+	return plan.in_clearing(Vector2i(x, z)) or tm.get_path(x, z) != IsleTileMapScript.PathKind.NONE or tm.is_gatehouse_cell(x, z) or tm.is_ramp_or_approach_cell(x, z) or tm.is_bridge_or_abutment_cell(x, z)
+
+
+static func _clear_tree_site(tm: IsleTileMapScript, x: int, z: int) -> bool:
+	if not tm.can_place_footprint(x, z, 1, 1):
+		return false
+	for nx in range(x - 1, x + 2):
+		for nz in range(z - 1, z + 2):
+			if not tm.get_any_placement_at(nx, nz).is_empty() or tm.is_water_cell(nx, nz):
+				return false
+	return true
+
+
+static func _populate_starter_nature(tile_map: IsleTileMapScript, rng: RandomNumberGenerator, plaza_cx: int, plaza_cz: int, plan: Landform.LakePlan, budget: Budget) -> void:
 	# 1. Place 6 natural mineral rocks spread cleanly across L1/L2 grass
+	var lake := plan != null
 	var rocks_placed := 0
 	var attempts := 0
 	while rocks_placed < 6 and attempts < 400:
@@ -783,6 +582,8 @@ static func _populate_starter_nature(tile_map: IsleTileMapScript, rng: RandomNum
 		attempts += 1
 		var cx := rng.randi_range(18, 92)
 		var cz := rng.randi_range(22, 76)
+		if _lake_reserved(tile_map, plan, cx, cz):
+			continue
 		if abs(cx - plaza_cx) < 8 and abs(cz - plaza_cz) < 8:
 			continue
 		if not tile_map.can_place_footprint(cx - 1, cz - 1, 3, 3, false, false):
@@ -805,10 +606,11 @@ static func _populate_starter_nature(tile_map: IsleTileMapScript, rng: RandomNum
 	# 2. Place lush starter trees (layered pine-heavy alpine woods in Lake District vs balanced orchard on Island)
 	var tree_seq := 0
 	var tree_specs := [
-		{"kind": "fruit_tree", "def_id": "tree_" + tile_map.native_fruit, "count": 34 if lake else 38, "z_min": 42, "z_max": 78},
+		{"kind": "fruit_tree", "def_id": "tree_" + tile_map.native_fruit, "count": 34 if lake else 38, "z_min": 26 if lake else 42, "z_max": 78},
 		{"kind": "hardwood_tree", "def_id": "tree_hardwood", "count": 56 if lake else 36, "z_min": 28 if lake else 36, "z_max": 79},
 		{"kind": "cedar_tree", "def_id": "tree_cedar", "count": 96 if lake else 26, "z_min": 10 if lake else 14, "z_max": 76 if lake else 42},
 	]
+	var forested_spur: bool = lake and not plan.split and tile_map.landmarks.gen_params.relief != "flat"
 	for spec in tree_specs:
 		var placed := 0
 		var tries := 0
@@ -817,14 +619,61 @@ static func _populate_starter_nature(tile_map: IsleTileMapScript, rng: RandomNum
 			if budget != null and tries % 16 == 0 and not await budget.checkpoint():
 				return
 			tries += 1
-			var cx := rng.randi_range(10 if lake else 14, 100 if lake else 96)
-			var cz := rng.randi_range(int(spec["z_min"]), int(spec["z_max"]))
-			# Keep generous clear lawn around the 6x5 Plaza (no trees blocking Plaza view, Cabin or starter lawn!)
-			if cx >= plaza_cx - 6 and cx <= plaza_cx + 11 and cz >= plaza_cz - 5 and cz <= plaza_cz + 10:
+			var penin: bool = lake and plan.peninsula
+			var ridge_cedar: bool = forested_spur and spec.kind == "cedar_tree" and tries <= (110 if penin else 210)
+			var garden_tree: bool = lake and not penin and spec.kind == "hardwood_tree" and tries <= 45
+			var orchard: bool = lake and spec.kind == "fruit_tree" and placed < 3 and tries <= 48
+			var cx: int
+			var cz: int
+			if orchard:
+				if penin:
+					cx = rng.randi_range(44, 66)
+					cz = rng.randi_range(64, 76)
+				else:
+					# Keep the first harvest on this bank, close to the ferry walk.
+					cx = plan.dock.x + rng.randi_range(-5, 5)
+					cz = plan.shore[cx] - rng.randi_range(6, 10)
+					if not plan.street.has_point(Vector2i(cx, cz)):
+						continue
+			elif garden_tree:
+				# Small groves at the rear corners frame the view from the lake.
+				var yard := plan.yards[tries % 2]
+				cx = yard.position.x + rng.randi_range(-1, yard.size.x)
+				cz = yard.position.y - rng.randi_range(1, 4)
+			elif ridge_cedar and penin:
+				# Wooded eastern headland framing the ferry approach.
+				cx = rng.randi_range(61, 72)
+				cz = rng.randi_range(61, 77)
+			elif ridge_cedar and tries <= 110:
+				var side := -1 if tries % 2 else 1
+				cx = plan.street.get_center().x + side * 14 + rng.randi_range(-5, 5)
+				cz = plan.street.position.y - rng.randi_range(1, 11)
+			elif ridge_cedar:
+				cx = plan.spur.x + rng.randi_range(-8, 8)
+				cz = plan.spur.y + rng.randi_range(-10, 9)
+			else:
+				cx = rng.randi_range(10 if lake else 14, 100 if lake else 96)
+				cz = rng.randi_range(int(spec["z_min"]), int(spec["z_max"]))
+			if not garden_tree and not orchard and cx >= plaza_cx - 6 and cx <= plaza_cx + 11 and cz >= plaza_cz - 5 and cz <= plaza_cz + 10:
 				continue
-			if lake and abs(cx - 55) <= 6 and cz >= 78:
-				continue
-			if not tile_map.can_place_footprint(cx - 1, cz - 1, 3, 3, false, false):
+			if lake:
+				if _lake_reserved(tile_map, plan, cx, cz) or Rect2i(plan.plaza, Vector2i(6, 5)).grow(1).has_point(Vector2i(cx, cz)):
+					continue
+				if penin:
+					if absi(cx - 55) <= 6 and cz >= 78:
+						continue
+				elif plan.street.has_point(Vector2i(cx, cz)) and cz >= plan.shore[cx] - 4:
+					continue
+				# Leave the valley floor open. Give the high shelves and shore spurs
+				# first pick of the conifers, then relax on compact islands.
+				if tries < want_cnt * 6 and spec.kind == "cedar_tree" and tile_map.get_height(cx, cz) < 2:
+					continue
+			if ridge_cedar or garden_tree:
+				# A trunk only requires its own level cell. Keep one cell of
+				# separation from other props even across the shoulder of a cliff.
+				if not _clear_tree_site(tile_map, cx, cz):
+					continue
+			elif not tile_map.can_place_footprint(cx - 1, cz - 1, 3, 3, false, false):
 				continue
 			tree_seq += 1
 			var is_fruit := String(spec["kind"]) == "fruit_tree"
@@ -858,9 +707,14 @@ static func _populate_starter_nature(tile_map: IsleTileMapScript, rng: RandomNum
 			st_tries += 1
 			var sx := rng.randi_range(16, 94)
 			var sz := rng.randi_range(24, 78)
+			if _lake_reserved(tile_map, plan, sx, sz):
+				continue
 			if sx >= plaza_cx - 6 and sx <= plaza_cx + 11 and sz >= plaza_cz - 5 and sz <= plaza_cz + 10:
 				continue
-			if abs(sx - 55) <= 6 and sz >= 78:
+			if plan.peninsula:
+				if absi(sx - 55) <= 6 and sz >= 78:
+					continue
+			elif plan.street.has_point(Vector2i(sx, sz)) and sz >= plan.shore[sx] - 4:
 				continue
 			if tile_map.get_ground(sx, sz) != IsleTileMapScript.Ground.GRASS:
 				continue
@@ -949,10 +803,10 @@ static func _populate_starter_nature(tile_map: IsleTileMapScript, rng: RandomNum
 			var iid_f: String = starter_forage_ids[forage_placed]
 			var is_shore_f := iid_f in ["forage_river_pebble", "forage_driftwood"]
 			var fx := rng.randi_range(16, 94)
-			var fz := rng.randi_range(76, 86) if is_shore_f else rng.randi_range(24, 78)
+			var fz := rng.randi_range(38, 86) if is_shore_f else rng.randi_range(24, 78)
 			if abs(fx - (plaza_cx + 3)) < 5 and abs(fz - (plaza_cz + 2)) < 5:
 				continue
-			if tile_map.is_gatehouse_cell(fx, fz) or tile_map.get_path(fx, fz) != IsleTileMapScript.PathKind.NONE:
+			if _lake_reserved(tile_map, plan, fx, fz):
 				continue
 			var fg := tile_map.get_ground(fx, fz)
 			if is_shore_f:
@@ -980,6 +834,8 @@ static func _populate_starter_nature(tile_map: IsleTileMapScript, rng: RandomNum
 	for wi in range(36):
 		var cx := rng.randi_range(14, 96)
 		var cz := rng.randi_range(16, 80)
+		if _lake_reserved(tile_map, plan, cx, cz):
+			continue
 		if tile_map.get_ground(cx, cz) == IsleTileMapScript.Ground.GRASS \
 			and tile_map.get_path(cx, cz) == IsleTileMapScript.PathKind.NONE \
 			and not tile_map.is_boundary_ridge(cx, cz) \
@@ -1002,6 +858,8 @@ static func _populate_starter_nature(tile_map: IsleTileMapScript, rng: RandomNum
 	for fi in range(48):
 		var cx := rng.randi_range(16, 94)
 		var cz := rng.randi_range(18, 78)
+		if _lake_reserved(tile_map, plan, cx, cz):
+			continue
 		if tile_map.get_ground(cx, cz) == IsleTileMapScript.Ground.GRASS \
 			and tile_map.get_path(cx, cz) == IsleTileMapScript.PathKind.NONE \
 			and not tile_map.is_boundary_ridge(cx, cz) \
@@ -1033,6 +891,8 @@ static func _populate_starter_nature(tile_map: IsleTileMapScript, rng: RandomNum
 			var tx := p_mid_x + dx
 			var tz := p_mid_z + dz
 			if not IsleTileMapScript.in_bounds(tx, tz):
+				continue
+			if _lake_reserved(tile_map, plan, tx, tz):
 				continue
 			if tx >= plaza_cx - 1 and tx <= plaza_cx + 6 and tz >= plaza_cz - 1 and tz <= plaza_cz + 5:
 				continue
@@ -1112,6 +972,8 @@ static func _populate_starter_nature(tile_map: IsleTileMapScript, rng: RandomNum
 		for off_r: Vector2i in [Vector2i(1, 1), Vector2i(-1, 1), Vector2i(1, 0), Vector2i(0, 1)]:
 			var sx: int = rx + off_r.x
 			var sz: int = rz + off_r.y
+			if _lake_reserved(tile_map, plan, sx, sz):
+				continue
 			if IsleTileMapScript.in_bounds(sx, sz) and tile_map.get_walkable_land(sx, sz) and tile_map.get_any_placement_at(sx, sz).is_empty():
 				rock_stone_seq += 1
 				tile_map.add_placement({

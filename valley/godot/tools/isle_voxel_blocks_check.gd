@@ -1309,6 +1309,374 @@ func _run() -> void:
 	_assert(kernel.session._modules.size() == 34 and not kernel.session._modules.has("voxel_stamps_v1") and not kernel.session._modules.has("voxel_blocks_v1"),
 		"Phase 3 Contract Gate A: Zero new IsleSave top-level modules added (session module count unchanged at %d)" % kernel.session._modules.size())
 
+	# -------------------------------------------------------------------------
+	# 9. Batch A (Items 1 + 2 + 3): Roof Cutaway + 5th-Facade Roof/Skylight +
+	#    Walkable flat_parapet Rooftops (Multi-layer Stairs / Merged / Hatch /
+	#    Furniture / Rooftop Voxels / Anti-Floating Guard) + Setback 1m Snap
+	# -------------------------------------------------------------------------
+	var LayoutSc = load("res://scripts/isle/activities/isle_outdoor_layout.gd")
+	var BuilderSc = load("res://scripts/outdoor_building_builder.gd")
+	var test_cat: ValleyCatalog = wp.catalog if wp.catalog != null else ValleyCatalog.new()
+	if wp.catalog == null:
+		test_cat.load_all()
+		wp.catalog = test_cat
+
+	# 9a. Item 1 — O(1) Auto & Manual Roof Cutaway + Multi-viewport HUD/Bar Audit
+	var cut_cx := p3_x + 1
+	var cut_cz := p3_z + 1
+	# Clear 3x3 big-cell area (6x6 1m voxels) on flat L1 grass
+	for dz_c in range(3):
+		for dx_c in range(3):
+			var c_t := Vector2i(cut_cx + dx_c, cut_cz + dz_c)
+			tm.set_ground(c_t.x, c_t.y, IsleTileMapScript.Ground.GRASS)
+			tm.set_height(c_t.x, c_t.y, 1)
+			for sz_c in range(2):
+				for sx_c in range(2):
+					for vy_c in range(8):
+						IsleVoxelBlocksScript.set_block(tm, c_t.x * 2 + sx_c, vy_c, c_t.y * 2 + sz_c, 0)
+	# Build sealed 1m teahouse: perimeter walls at outer ring vy=0..2, solid slate roof at vy=3..4 over interior (cut_cx+1, cut_cz+1)
+	var mid_cx := cut_cx + 1
+	var mid_cz := cut_cz + 1
+	for dz_r in range(6):
+		for dx_r in range(6):
+			var vx_r := cut_cx * 2 + dx_r
+			var vz_r := cut_cz * 2 + dz_r
+			var is_edge := (dx_r == 0 or dx_r == 5 or dz_r == 0 or dz_r == 5)
+			if is_edge and not (dz_r == 5 and (dx_r == 2 or dx_r == 3)):
+				for vy_w in range(3):
+					IsleVoxelBlocksScript.set_block(tm, vx_r, vy_w, vz_r, IsleVoxelBlocksScript.pack_block(IsleVoxelBlocksScript.MAT_PLASTER, IsleVoxelBlocksScript.SHAPE_FULL, 0))
+			IsleVoxelBlocksScript.set_block(tm, vx_r, 3, vz_r, IsleVoxelBlocksScript.pack_block(IsleVoxelBlocksScript.MAT_OAK, IsleVoxelBlocksScript.SHAPE_SLAB, 1))
+			if dx_r >= 1 and dx_r <= 4 and dz_r >= 1 and dz_r <= 4:
+				IsleVoxelBlocksScript.set_block(tm, vx_r, 4, vz_r, IsleVoxelBlocksScript.pack_block(IsleVoxelBlocksScript.MAT_SLATE_TILE, IsleVoxelBlocksScript.SHAPE_FULL, 0))
+	var cut_ac := IsleVoxelBlocksScript.voxel_to_acre(mid_cx * 2, mid_cz * 2)
+	wp.rebuild_voxel_chunks([cut_ac])
+	var vb_inst := wp.get_voxel_blocks()
+	var cut_chunk := vb_inst.get_chunk_node(cut_ac.x, cut_ac.y)
+	var upper_grp: Node3D = cut_chunk.find_child("VoxelUpperRoofGroup", false, false) as Node3D if cut_chunk != null else null
+	var roof_col: StaticBody3D = upper_grp.find_child("VoxCol_%d_3_%d" % [mid_cx * 2, mid_cz * 2], false, false) as StaticBody3D if upper_grp != null else null
+	_assert(upper_grp != null and upper_grp.visible and roof_col != null and bool(roof_col.get_meta("is_upper_cutaway", false)) and (roof_col.collision_layer & 4) != 0,
+		"Batch A-1 Cutaway: vy>=3 sealed roof builds under VoxelUpperRoofGroup with LAYER_WALKABLE_SURFACE enabled by default")
+	var inside_wpos := tm.cell_center_world(mid_cx, mid_cz)
+	var outside_wpos := tm.cell_center_world(cut_cx - 2, cut_cz - 2)
+	wp.update_voxel_roof_cutaway(inside_wpos, false)
+	_assert(vb_inst.is_auto_cutaway_active() and not upper_grp.visible and (roof_col.collision_layer & 4) == 0,
+		"Batch A-1 Auto Cutaway: Walking under sealed roof hides VoxelUpperRoofGroup and clears LAYER_WALKABLE_SURFACE for interior clicks")
+	wp.update_voxel_roof_cutaway(outside_wpos, false)
+	_assert(not vb_inst.is_auto_cutaway_active() and upper_grp.visible and (roof_col.collision_layer & 4) != 0,
+		"Batch A-1 Auto Cutaway: Leaving roof restores VoxelUpperRoofGroup visibility and collider raycast layer")
+	# Manual toggle syncs HUD & TerraformingBar cleanly
+	kernel.set_roof_cutaway_op(false)
+	var tog_on := kernel.toggle_roof_cutaway_op()
+	var hud_cut_btn: Variant = kernel.ui_root.hud.get("_cutaway_btn")
+	_assert(tog_on and vb_inst.is_manual_roof_cutaway() and not upper_grp.visible \
+		and kernel.ui_root.hud.roof_cutaway_active and hud_cut_btn != null and bool(hud_cut_btn.get("led_active")) \
+		and String(hud_cut_btn.get("hover_label")) == "揭顶开启中",
+		"Batch A-1 Manual Cutaway: Toggle hides all vy>=3 roofs and lights HUD cutaway button (揭顶开启中)")
+	var tog_off := kernel.toggle_roof_cutaway_op()
+	_assert(not tog_off and not vb_inst.is_manual_roof_cutaway() and upper_grp.visible \
+		and not kernel.ui_root.hud.roof_cutaway_active and String(hud_cut_btn.get("hover_label")) == "揭顶透视",
+		"Batch A-1 Manual Cutaway: Second toggle restores full roofs and HUD label (揭顶透视)")
+	# 5-viewport zero-overlap HUD + [砌筑] bar layout audit with new [揭顶] controls
+	var hud_cut_ok := true
+	for vp_sz_c in [Vector2(1320, 828), Vector2(660, 414), Vector2(640, 360), Vector2(540, 360), Vector2(440, 276)]:
+		kernel.ui_root.hud.size = vp_sz_c
+		var ha_c := kernel.ui_root.hud.get_top_left_layout_audit()
+		kernel.ui_root.terraforming_bar.size = vp_sz_c
+		var ba_c: Dictionary = kernel.ui_root.terraforming_bar.get_layout_audit() as Dictionary
+		if int(ha_c.get("overlaps", 1)) != 0 or int(ha_c.get("overflows", 1)) != 0 or int(ba_c.get("overflow", 1)) != 0:
+			hud_cut_ok = false
+			print("  [DEBUG] Cutaway UI audit failed at ", vp_sz_c, " hud=", ha_c, " bar=", ba_c)
+	_assert(hud_cut_ok,
+		"Batch A-1 Cutaway UI: Zero overlap/overflow across all 5 viewports (1320x828..440x276) with HUD & [砌筑] 揭顶 toggle")
+
+	# 9b. Item 1 — Main House 5th-Facade Pitched Roof & Sunlit Glass Skylight (`skylight_glass`)
+	var bp_sky: Dictionary = IsleHouseBlueprintScript.default_blueprint_for_stage(2)
+	bp_sky["exterior"]["roof_type"] = "gable_wide"
+	bp_sky["exterior"]["crown_style"] = "skylight_glass"
+	var bp_sky_n := IsleHouseBlueprintScript.normalize_blueprint(bp_sky)
+	var sky_plan := IsleHouseBlueprintScript.build_outdoor_render_plan(bp_sky_n, {})
+	var sky_cr: Dictionary = BuilderSc.compute_crown_placement(sky_plan["b_spec"] as Dictionary, "roof_skylight_glass") as Dictionary
+	var sky_prev := IsleHouseBlueprintScript.build_exterior_preview_node(bp_sky_n, wp.catalog, {})
+	var sky_node: Node3D = sky_prev.find_child("RoofSkylightGlass", true, false) as Node3D if sky_prev != null else null
+	var sky_pane: Node3D = sky_node.find_child("SkylightGlassPane", true, false) as Node3D if sky_node != null else null
+	_assert(String(bp_sky_n["exterior"]["crown_style"]) == "skylight_glass" \
+		and absf(float(sky_cr.get("pitch_x_deg", 0.0))) > 10.0 \
+		and sky_node != null and sky_pane != null,
+		"Batch A-1 Skylight: skylight_glass normalizes, computes slope-matched pitch (%.1f deg), and spawns translucent RoofSkylightGlass preview" % float(sky_cr.get("pitch_x_deg", 0.0)))
+	if sky_prev != null:
+		sky_prev.free()
+	# Verify 5th-facade pitched roof respects connect_left party wall (no vertices leaking past left boundary!)
+	var bp_row_g: Dictionary = IsleHouseBlueprintScript.default_blueprint_for_stage(2)
+	bp_row_g["exterior"]["roof_type"] = "gable_wide"
+	bp_row_g["exterior"]["rowhouse_join"] = true
+	var adj_cl := {"connect_left": true, "connect_right": false, "close_left": true, "close_right": false, "sig": "test_cl"}
+	var plan_cl := IsleHouseBlueprintScript.build_outdoor_render_plan(bp_row_g, adj_cl)
+	var bspec_cl := (plan_cl["b_spec"] as Dictionary).duplicate(true)
+	bspec_cl["connect_left"] = true
+	bspec_cl["connect_right"] = false
+	var goff_cl: Vector3 = plan_cl["group_offset"] as Vector3
+	var house_cl: Node3D = BuilderSc.build_building_node(bspec_cl, wp.catalog, false, false) as Node3D
+	var max_left_leak := 0.0
+	for ch_cl in house_cl.get_children():
+		if ch_cl is MeshInstance3D and (ch_cl as MeshInstance3D).mesh != null:
+			var aabb_cl := (ch_cl as MeshInstance3D).mesh.get_aabb()
+			var min_x_plot := goff_cl.x + aabb_cl.position.x
+			max_left_leak = minf(max_left_leak, min_x_plot - (-float(int(plan_cl["footprint_w"])) * 1.0))
+	_assert(max_left_leak >= -0.04,
+		"Batch A-1 5th-Facade Roof: Pitched gable_wide tile courses & ridge stay strictly inside party-wall boundary (leak=%.3fm)" % max_left_leak)
+	house_cl.free()
+
+	# 9c. Item 2 — Walkable flat_parapet Rooftops, Multi-Layer 1m Stairs, Merged Rowhouse Terrace, Hatch, Furniture & Anti-Floating Guard
+	# Pick a clean 16x6 L1 flat arena well away from plaza/beach/existing houses
+	var rt_x := -1
+	var rt_z := -1
+	for tz_r in range(18, 72):
+		for tx_r in range(16, 86):
+			var ok_r := true
+			for dz_f in range(6):
+				for dx_f in range(16):
+					var cx_f := tx_r + dx_f
+					var cz_f := tz_r + dz_f
+					if not tm.in_bounds(cx_f, cz_f) or tm.get_ground(cx_f, cz_f) != IsleTileMapScript.Ground.GRASS or tm.get_height(cx_f, cz_f) != 1:
+						ok_r = false
+						break
+					if not tm.get_any_placement_at(cx_f, cz_f).is_empty() or tm.is_building_terraform_locked_cell(cx_f, cz_f):
+						ok_r = false
+						break
+				if not ok_r:
+					break
+			if ok_r:
+				rt_x = tx_r
+				rt_z = tz_r
+				break
+		if rt_x >= 0:
+			break
+	if rt_x < 0:
+		# Fallback: flatten a clear 16x6 patch away from plaza and rebuild its terrain_chunks colliders!
+		rt_x = 18
+		rt_z = 44
+		var rt_acres_fl: Dictionary = {}
+		for dz_f2 in range(6):
+			for dx_f2 in range(16):
+				var c_fl := Vector2i(rt_x + dx_f2, rt_z + dz_f2)
+				tm.set_ground(c_fl.x, c_fl.y, IsleTileMapScript.Ground.GRASS)
+				tm.set_height(c_fl.x, c_fl.y, 1)
+				rt_acres_fl[IsleTileMapScript.cell_to_acre(c_fl.x, c_fl.y)] = true
+				var ex_p := tm.get_any_placement_at(c_fl.x, c_fl.y)
+				if not ex_p.is_empty() and String(ex_p.get("kind", "")) not in ["player_house", "player_tent", "villager_house"]:
+					tm.remove_placement(String(ex_p.get("id", "")))
+		for ac_fl in rt_acres_fl.keys():
+			if kernel.terrain_chunks != null:
+				kernel.terrain_chunks.rebuild_acre((ac_fl as Vector2i).x, (ac_fl as Vector2i).y)
+	# Clear voxels in arena
+	for dz_cv in range(6):
+		for dx_cv in range(16):
+			for sz_cv in range(2):
+				for sx_cv in range(2):
+					for vy_cv in range(10):
+						IsleVoxelBlocksScript.set_block(tm, (rt_x + dx_cv) * 2 + sx_cv, vy_cv, (rt_z + dz_cv) * 2 + sz_cv, 0)
+
+	var hA_x := rt_x + 6
+	var hA_z := rt_z + 1
+	var hB_x := rt_x + 10
+	var hB_z := rt_z + 1
+	var bp_flat: Dictionary = IsleHouseBlueprintScript.default_blueprint_for_stage(4)
+	bp_flat["floors"] = 1
+	bp_flat["exterior"]["wing_mode"] = "none"
+	bp_flat["exterior"]["roof_type"] = "flat_parapet"
+	bp_flat["exterior"]["rowhouse_join"] = true
+	bp_flat = IsleHouseBlueprintScript.normalize_blueprint(bp_flat)
+	var hA_pid := "batch_a_flat_a"
+	var hB_pid := "batch_a_flat_b"
+	tm.add_placement({"id": hA_pid, "kind": "player_house", "home_id": "home_batch_a", "cx": hA_x, "cz": hA_z, "w": 4, "h": 3, "stage": 2, "blueprint": bp_flat.duplicate(true)})
+	tm.add_placement({"id": hB_pid, "kind": "player_house", "home_id": "home_batch_b", "cx": hB_x, "cz": hB_z, "w": 4, "h": 3, "stage": 2, "blueprint": bp_flat.duplicate(true)})
+	tm.rebuild_rooftop_surfaces(kernel.homes)
+	wp.sync_active_props(IsleTileMapScript.cell_to_acre(hA_x, hA_z), 2, true)
+	kernel.tile_nav._ensure_synced()
+
+	var rsA := tm.get_rooftop_surface(hA_x + 1, hA_z + 1)
+	var rsB := tm.get_rooftop_surface(hB_x + 1, hB_z + 1)
+	var expect_rty := IsleTileMapScript.tier_y(1) + 4.88
+	_assert(not rsA.is_empty() and not rsB.is_empty() and absf(float(rsA["top_y"]) - expect_rty) < 0.03 and absf(tm.cell_surface_y(hA_x + 1, hA_z + 1) - expect_rty) < 0.03,
+		"Batch A-2 Rooftop: flat_parapet houses register walkable rooftop surfaces at y=%.2fm" % float(rsA.get("top_y", -1.0)))
+
+	var adjA := IsleHouseBlueprintScript.compute_building_adjacency(tm, hA_pid, hA_x, hA_z, 4, 3, bp_flat, kernel.homes)
+	var adjB := IsleHouseBlueprintScript.compute_building_adjacency(tm, hB_pid, hB_x, hB_z, 4, 3, bp_flat, kernel.homes)
+	var nodeA: Node3D = wp.get("_prop_nodes").get(hA_pid) as Node3D
+	var nodeB: Node3D = wp.get("_prop_nodes").get(hB_pid) as Node3D
+	_assert(bool(adjA.get("merge_roof_right", false)) and bool(adjB.get("merge_roof_left", false)) \
+		and nodeA != null and nodeA.find_child("ParapetRight", true, false) == null \
+		and nodeB != null and nodeB.find_child("ParapetLeft", true, false) == null,
+		"Batch A-2 Merged Terrace: Adjacent rowhouse_join flat_parapet houses merge rooftops & drop dividing parapet colliders")
+
+	# Strict ground-floor wall protection (no stairs -> blocked; south parapet edge dz=bh-2->dz=bh-1 -> blocked!)
+	_assert(kernel.tile_nav.can_step_between_cells(tm, Vector2i(hA_x - 1, hA_z + 1), Vector2i(hA_x, hA_z + 1), false) == "" \
+		and kernel.tile_nav.can_step_between_cells(tm, Vector2i(hA_x + 1, hA_z + 1), Vector2i(hA_x + 1, hA_z + 2), false) == "" \
+		and not tm.has_rooftop_surface(hA_x + 1, hA_z + 2),
+		"Batch A-2 Guard: Ground-to-rooftop without stairs, south parapet edge, and front overhang row are strictly non-walkable")
+
+	# Build 5-tier 1m bluestone exterior staircase climbing East (rot_q=1) from (hA_x - 5, hA_z + 1) up to (hA_x - 1, hA_z + 1) at vy=4!
+	var stair_z := hA_z + 1
+	for step_i in range(5):
+		var scx := hA_x - 5 + step_i
+		for sz_s in range(2):
+			for sx_s in range(2):
+				var vx_s := scx * 2 + sx_s
+				var vz_s := stair_z * 2 + sz_s
+				for vy_p in range(step_i):
+					IsleVoxelBlocksScript.set_block(tm, vx_s, vy_p, vz_s, IsleVoxelBlocksScript.pack_block(IsleVoxelBlocksScript.MAT_BLUESTONE, IsleVoxelBlocksScript.SHAPE_FULL, 0))
+				IsleVoxelBlocksScript.set_block(tm, vx_s, step_i, vz_s, IsleVoxelBlocksScript.pack_block(IsleVoxelBlocksScript.MAT_BLUESTONE, IsleVoxelBlocksScript.SHAPE_STAIR, 1))
+	wp.refresh_adjacent_buildings(Rect2i(hA_x - 1, stair_z, 1, 1), 1)
+	wp.rebuild_voxel_chunks([IsleVoxelBlocksScript.voxel_to_acre((hA_x - 1) * 2, stair_z * 2), IsleVoxelBlocksScript.voxel_to_acre((hA_x - 5) * 2, stair_z * 2)])
+	kernel.tile_nav._ensure_synced()
+
+	var top_stair_surf := tm.get_voxel_surface(hA_x - 1, stair_z)
+	var adjA_open := IsleHouseBlueprintScript.compute_building_adjacency(tm, hA_pid, hA_x, hA_z, 4, 3, bp_flat, kernel.homes)
+	var left_ops_a: Array = (adjA_open.get("rooftop_openings", {}) as Dictionary).get("left", []) as Array
+	var nodeA_open: Node3D = wp.get("_prop_nodes").get(hA_pid) as Node3D
+	var split_par_l := nodeA_open != null and (nodeA_open.find_child("ParapetLeft_0", true, false) != null or nodeA_open.find_child("ParapetLeft_1", true, false) != null)
+	_assert(String(top_stair_surf.get("kind", "")) == "stair" and String(top_stair_surf.get("dir", "")) == "east" \
+		and absf(float(top_stair_surf.get("high_y", 0.0)) - expect_rty) < 0.03 \
+		and not left_ops_a.is_empty() and split_par_l,
+		"Batch A-2 Multi-Layer Stair & Portal: vy=4 stair snaps high_y=%.2fm to rooftop and auto-splits west parapet collider" % float(top_stair_surf.get("high_y", 0.0)))
+
+	# A* pathfinding + Real IsleMotor physical walk from ground -> stairs -> house A rooftop -> merged house B rooftop!
+	var rt_path := kernel.tile_nav.find_path_cells(Vector2i(hA_x - 6, stair_z), Vector2i(hB_x + 2, stair_z), false, false)
+	var rt_cells: Array = rt_path.get("cells", []) as Array
+	_assert(bool(rt_path.get("ok", false)) and rt_cells.has(Vector2i(hA_x - 1, stair_z)) and rt_cells.has(Vector2i(hA_x + 1, stair_z)) and rt_cells.has(Vector2i(hB_x + 2, stair_z)),
+		"Batch A-2 A* Nav: Routes continuously from ground up 5-tier 1m stairs across merged house A+B rooftops")
+
+	await physics_frame
+	await physics_frame
+	var start_wp_rt := tm.cell_center_world(hA_x - 6, stair_z)
+	var goal_wp_rt := tm.cell_center_world(hB_x + 2, stair_z)
+	kernel.player_actor.current_anchor_pos = start_wp_rt
+	kernel.player_actor.position = start_wp_rt
+	kernel.player_controller.cancel_click_walk(true)
+	kernel.player_controller.motor.reset()
+	for _s_rt in range(280):
+		kernel.player_controller.motor.step(kernel.player_actor, tm, Vector2(1.0, 0.0), false, 0.033)
+		if kernel.player_actor.current_anchor_pos.x >= goal_wp_rt.x - 0.15:
+			break
+	var end_p_rt := kernel.player_actor.current_anchor_pos
+	_assert(Vector2(end_p_rt.x - goal_wp_rt.x, end_p_rt.z - goal_wp_rt.z).length() < 0.65 and end_p_rt.y >= expect_rty - 0.12,
+		"Batch A-2 IsleMotor Physics: Hero physically walked up 5-tier 1m stairs & crossed merged rooftops to (%.2f, %.2f) zero snag!" % [end_p_rt.x, end_p_rt.y])
+
+	# Rooftop Hatch ascend / descend op
+	var desc_res := kernel.descend_from_rooftop_op(hA_pid)
+	var asc_res := kernel.ascend_to_rooftop_op(hA_pid)
+	var hatch_c_a := tm.get_rooftop_hatch_cell(hA_pid)
+	_assert(bool(desc_res.get("ok", false)) and float((desc_res["pos"] as Vector3).y) < 0.25 \
+		and bool(asc_res.get("ok", false)) and absf(kernel.player_actor.current_anchor_pos.y - expect_rty) < 0.08 \
+		and hatch_c_a.x >= hA_x and hatch_c_a.y == hA_z,
+		"Batch A-2 Rooftop Hatch: ascend_to_rooftop_op & descend_from_rooftop_op teleport cleanly between door and %.2fm hatch" % expect_rty)
+	kernel.descend_from_rooftop_op(hA_pid)
+
+	# Rooftop Furniture + Tabletop Snap + Seating + Hatch Protection + Rooftop 1m Voxel Sunroom + Anti-Floating Guard
+	var rt_tbl_c := Vector2i(hA_x + 1, hA_z + 1)
+	var rt_chr_c := Vector2i(hA_x + 2, hA_z + 1)
+	_assert(not tm.can_place_footprint(hatch_c_a.x, hatch_c_a.y, 1, 1, true) \
+		and tm.can_place_footprint(rt_tbl_c.x, rt_tbl_c.y, 1, 1, true) \
+		and not tm.can_place_footprint(rt_tbl_c.x, rt_tbl_c.y, 1, 1, false),
+		"Batch A-2 Rooftop Placement: Protects rooftop hatch & blocks wild spawns while allowing outdoor furniture on open rooftop tiles")
+	var rt_tbl_pid := "rt_tbl_test"
+	var rt_chr_pid := "rt_chr_test"
+	var rt_tea_pid := "rt_tea_test"
+	tm.add_placement({"id": rt_tbl_pid, "kind": "furniture", "item_id": "furn_wooden_table", "cx": rt_tbl_c.x, "cz": rt_tbl_c.y, "w": 1, "h": 1, "rot": 0, "meta": {"on_rooftop_pid": hA_pid}})
+	tm.add_placement({"id": rt_chr_pid, "kind": "furniture", "item_id": "furn_wooden_chair", "cx": rt_chr_c.x, "cz": rt_chr_c.y, "w": 1, "h": 1, "rot": 0, "meta": {"on_rooftop_pid": hA_pid}})
+	var snap_tea: Dictionary = LayoutSc.snap(tm, kernel.db, wp.catalog, "furn_tea_set", rt_tbl_c) as Dictionary
+	tm.add_placement({"id": rt_tea_pid, "kind": "furniture", "item_id": "furn_tea_set", "cx": rt_tbl_c.x, "cz": rt_tbl_c.y, "w": 1, "h": 1, "rot": 0, "meta": snap_tea})
+	var tea_wpos: Vector3 = LayoutSc.position(tm, tm.placements[rt_tbl_pid], snap_tea) as Vector3
+	var chr_wpos := tm.cell_center_world(rt_chr_c.x, rt_chr_c.y)
+	var chr_seat: Dictionary = IsleSeatingScript.outdoor(kernel.db, wp.catalog, tm, tm.placements[rt_chr_pid], chr_wpos) as Dictionary
+	_assert(String(snap_tea.get("host_pid", "")) == rt_tbl_pid and tea_wpos.y > expect_rty + 0.45 \
+		and not chr_seat.is_empty() and (chr_seat["anchor_pos"] as Vector3).y > expect_rty + 0.15 \
+		and String(tm.get_placement_at(rt_tbl_c.x, rt_tbl_c.y).get("id", "")) == hA_pid \
+		and String(tm.get_rooftop_placement_at(rt_tbl_c.x, rt_tbl_c.y).get("id", "")) == rt_tbl_pid,
+		"Batch A-2 Rooftop Living: Rooftop table+tea_set snap (y=%.2fm) & chair seat (y=%.2fm) preserve house occupancy!" % [tea_wpos.y, (chr_seat.get("anchor_pos", Vector3.ZERO) as Vector3).y])
+
+	# Rooftop 1m voxel sunroom on hB (vy=5 aligns bottom flush to rooftop_y, hatch cell blocked!)
+	var hatch_c_b := tm.get_rooftop_hatch_cell(hB_pid)
+	var v_hatch_chk := IsleVoxelBlocksScript.can_place_block(tm, Vector3i(hatch_c_b.x * 2, 5, hatch_c_b.y * 2), [], kernel.homes, IsleVoxelBlocksScript.SHAPE_FULL)
+	var v_sun_pos := Vector3i((hB_x + 2) * 2, 5, (hB_z + 1) * 2)
+	var v_sun_chk := IsleVoxelBlocksScript.can_place_block(tm, v_sun_pos, [], kernel.homes, IsleVoxelBlocksScript.SHAPE_FULL)
+	IsleVoxelBlocksScript.set_block(tm, v_sun_pos.x, v_sun_pos.y, v_sun_pos.z, IsleVoxelBlocksScript.pack_block(IsleVoxelBlocksScript.MAT_GLASS, IsleVoxelBlocksScript.SHAPE_FULL, 0))
+	var v_sun_wc := IsleVoxelBlocksScript.voxel_world_center(tm, v_sun_pos.x, v_sun_pos.y, v_sun_pos.z)
+	_assert(not bool(v_hatch_chk.get("ok", true)) and String(v_hatch_chk.get("reason", "")) == "blocks_rooftop_hatch" \
+		and bool(v_sun_chk.get("ok", false)) and absf(v_sun_wc.y - (expect_rty + 0.5)) < 0.03,
+		"Batch A-2 Rooftop Sunroom: Allows vy=5 glass voxels aligned flush to rooftop (center y=%.2fm) and guards hatch" % v_sun_wc.y)
+
+	# Rooftop Anti-Floating Guard on renovation & relocation!
+	var bp_to_gable: Dictionary = bp_flat.duplicate(true)
+	bp_to_gable["exterior"]["roof_type"] = "gable"
+	var guard_site_a := IsleHouseBlueprintScript.check_outdoor_footprint_site(tm, hA_x, hA_z, hA_x, hA_z, 4, 3, 4, 3, true, bp_to_gable, hA_pid, kernel.homes)
+	var guard_move_b := IsleHouseBlueprintScript.check_outdoor_footprint_site(tm, hB_x + 1, hB_z, hB_x, hB_z, 4, 3, 4, 3, true, bp_flat, hB_pid, kernel.homes)
+	var has_code_a := false
+	for cf_a in (guard_site_a.get("conflicts", []) as Array):
+		if cf_a is Dictionary and String((cf_a as Dictionary).get("code", "")) == "rooftop_has_occupants":
+			has_code_a = true
+	var has_code_b := false
+	for cf_b in (guard_move_b.get("conflicts", []) as Array):
+		if cf_b is Dictionary and String((cf_b as Dictionary).get("code", "")) == "rooftop_has_occupants":
+			has_code_b = true
+	_assert(not bool(guard_site_a.get("ok", true)) and has_code_a \
+		and not bool(guard_move_b.get("ok", true)) and has_code_b,
+		"Batch A-2 Anti-Floating Guard: Blocks switching flat_parapet to pitched roof or relocating while rooftop furniture/voxels exist")
+
+	# IsleHomeSnapshot preserves on_rooftop_pid on rooftop furniture!
+	var snap_rt := IsleHomeSnapshotScript.pack(kernel)
+	var dec_rt := IsleHomeSnapshotScript.decode(snap_rt["manifest"] as Dictionary, snap_rt["blobs"] as Dictionary)
+	var rt_meta_ok := false
+	var owc_rt: Dictionary = dec_rt.get("outdoor_world_chunk", {}) as Dictionary
+	var rt_snap_d: Variant = owc_rt.get(rt_tbl_pid, null)
+	if rt_snap_d is Dictionary and String(((rt_snap_d as Dictionary).get("meta", {}) as Dictionary).get("on_rooftop_pid", "")) == hA_pid:
+		rt_meta_ok = true
+	_assert(rt_meta_ok,
+		"Batch A-2 Snapshot: IsleHomeSnapshot preserves on_rooftop_pid metadata for visitor multiplayer sync")
+
+	# Clean up rooftop occupants -> renovation guard clears!
+	tm.remove_placement(rt_tea_pid)
+	tm.remove_placement(rt_tbl_pid)
+	tm.remove_placement(rt_chr_pid)
+	IsleVoxelBlocksScript.set_block(tm, v_sun_pos.x, v_sun_pos.y, v_sun_pos.z, 0)
+	var guard_cleared := IsleHouseBlueprintScript.check_outdoor_footprint_site(tm, hA_x, hA_z, hA_x, hA_z, 4, 3, 4, 3, true, bp_to_gable, hA_pid, kernel.homes)
+	_assert(bool(guard_cleared.get("ok", false)),
+		"Batch A-2 Anti-Floating Guard: Clearing rooftop furniture & voxels immediately re-enables roof renovation")
+
+	# 9d. Item 3 — 1m Sub-Cell Setback Micro-Extension Inside Building Plots + vy>=3 Front-Door Canopy
+	# Remove hA/hB and place a standalone 4x3 pitched house with rowhouse_join=false so front/side setback ring is open
+	tm.remove_placement(hA_pid)
+	tm.remove_placement(hB_pid)
+	var hC_pid := "batch_a_setback_c"
+	var bp_sb: Dictionary = IsleHouseBlueprintScript.default_blueprint_for_stage(2)
+	bp_sb["exterior"]["roof_type"] = "gable_wide"
+	bp_sb["exterior"]["rowhouse_join"] = false
+	tm.add_placement({"id": hC_pid, "kind": "player_house", "home_id": "home_batch_c", "cx": hA_x, "cz": hA_z, "w": 4, "h": 3, "stage": 2, "blueprint": bp_sb})
+	tm.rebuild_rooftop_surfaces(kernel.homes)
+	# Solid interior subcell (center of house plot) -> blocked by building_footprint_locked
+	var v_in_wall := Vector3i(hA_x * 2 + 3, 0, hA_z * 2 + 2)
+	var chk_in_wall := IsleVoxelBlocksScript.can_place_block(tm, v_in_wall, [], kernel.homes, IsleVoxelBlocksScript.SHAPE_FULL)
+	# Front-south setback subcell OUTSIDE solid wall AABB (off center door axis, sx=1, sz=5) + West setback subcell (sx=0, sz=2) -> ALLOWED + snaps flush to wall!
+	var v_front_sb := Vector3i(hA_x * 2 + 1, 0, hA_z * 2 + 5)
+	var chk_front_sb := IsleVoxelBlocksScript.can_place_block(tm, v_front_sb, [], kernel.homes, IsleVoxelBlocksScript.SHAPE_FULL)
+	var snap_front_sb := IsleVoxelBlocksScript.compute_wall_snap_reaches(tm, v_front_sb, IsleVoxelBlocksScript.SHAPE_FULL, kernel.homes)
+	var v_west_sb := Vector3i(hA_x * 2 + 0, 0, hA_z * 2 + 2)
+	var chk_west_sb := IsleVoxelBlocksScript.can_place_block(tm, v_west_sb, [], kernel.homes, IsleVoxelBlocksScript.SHAPE_FULL)
+	var snap_west_sb := IsleVoxelBlocksScript.compute_wall_snap_reaches(tm, v_west_sb, IsleVoxelBlocksScript.SHAPE_FULL, kernel.homes)
+	# Front doorway axis center subcell (sx=3, sz=5): vy=0 BLOCKED by blocks_building_door, vy=3 ALLOWED for self-built front canopy!
+	var v_door_lo := Vector3i(hA_x * 2 + 3, 0, hA_z * 2 + 5)
+	var v_door_hi := Vector3i(hA_x * 2 + 3, 3, hA_z * 2 + 5)
+	var chk_door_lo := IsleVoxelBlocksScript.can_place_block(tm, v_door_lo, [], kernel.homes, IsleVoxelBlocksScript.SHAPE_FULL)
+	var chk_door_hi := IsleVoxelBlocksScript.can_place_block(tm, v_door_hi, [], kernel.homes, IsleVoxelBlocksScript.SHAPE_SLAB)
+	_assert(not bool(chk_in_wall.get("ok", true)) and String(chk_in_wall.get("reason", "")) == "building_footprint_locked",
+		"Batch A-3 Setback: Real 3D solid wall interior remains strictly protected (building_footprint_locked)")
+	_assert(bool(chk_front_sb.get("ok", false)) and snap_front_sb.has(0) and float(snap_front_sb[0]) > 0.01 \
+		and bool(chk_west_sb.get("ok", false)) and snap_west_sb.has(1) and float(snap_west_sb[1]) > 0.01,
+		"Batch A-3 Setback: Plot setback subcells outside real 3D walls allow 1m placement & snap flush (N=%.2fm, E=%.2fm)" % [float(snap_front_sb.get(0, 0.0)), float(snap_west_sb.get(1, 0.0))])
+	_assert(not bool(chk_door_lo.get("ok", true)) and String(chk_door_lo.get("reason", "")) == "blocks_building_door" \
+		and bool(chk_door_hi.get("ok", false)),
+		"Batch A-3 Setback Canopy: Front doorway axis blocks vy=0..2 (blocks_building_door) while allowing vy>=3 entry canopy!")
+
 	_shutdown_kernel(kernel)
 	print("ISLE_VOXEL_BLOCKS_CHECK passed=%d failed=%d" % [_passed, _failed])
 	quit(1 if _failed > 0 else 0)

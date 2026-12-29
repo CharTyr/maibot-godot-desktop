@@ -81,6 +81,7 @@ signal pentatonic_note_played(hz: float, actor_pos: Vector3)
 signal pentatonic_bar_closed()
 signal recenter_camera_requested()
 signal overhead_view_requested()
+signal roof_cutaway_requested()
 signal offscreen_indicator_requested()
 signal resident_follow_requested(vid: String, follow: bool)
 signal resident_control_requested(vid: String, take: bool)
@@ -992,6 +993,7 @@ func _ensure_built() -> void:
 	hud.exit_interior_pressed.connect(func() -> void: exit_interior_requested.emit())
 	hud.recenter_camera_pressed.connect(func() -> void: recenter_camera_requested.emit())
 	hud.overhead_view_pressed.connect(func() -> void: overhead_view_requested.emit())
+	hud.roof_cutaway_pressed.connect(func() -> void: roof_cutaway_requested.emit())
 	hud.offscreen_indicator_pressed.connect(func() -> void: offscreen_indicator_requested.emit())
 	hud.settings_pressed.connect(func() -> void: open_settings())
 	hud.saves_pressed.connect(func() -> void: save_open_requested.emit())
@@ -1250,6 +1252,7 @@ func _wire_modal_signals(key: String, m: Variant) -> void:
 			m.mode_selected.connect(func(md: String) -> void: terraform_mode_selected.emit(md))
 			m.path_kind_selected.connect(func(pk: int, ds: int) -> void: terraform_path_selected.emit(pk, ds))
 			m.voxel_options_changed.connect(func() -> void: build_command.emit("voxel_options"))
+			m.roof_cutaway_toggled.connect(func() -> void: roof_cutaway_requested.emit())
 			m.apply_requested.connect(func() -> void: terraform_apply_requested.emit())
 			m.exit_requested.connect(func() -> void: terraform_exit_requested.emit())
 			m.permit_locked_clicked.connect(func(lbl: String) -> void: terraform_permit_locked.emit(lbl))
@@ -2060,6 +2063,8 @@ func sync_terraforming_bar(active: bool, target_ok: bool = true) -> void:
 	if not active and not has_modal_built("terraforming_bar"):
 		return
 	var want_active := active and not is_any_modal_open() and (dialogue == null or not dialogue.is_open)
+	if hud != null:
+		terraforming_bar.set_roof_cutaway_active(hud.roof_cutaway_active)
 	terraforming_bar.set_bar_state(want_active, target_ok)
 
 
@@ -2697,6 +2702,10 @@ func _unhandled_input(event: InputEvent) -> void:
 		KEY_V:
 			if not any_modal and not ke.is_command_or_control_pressed():
 				overhead_view_requested.emit()
+				get_viewport().set_input_as_handled()
+		KEY_U:
+			if not any_modal and not hud.in_interior and not ke.is_command_or_control_pressed():
+				roof_cutaway_requested.emit()
 				get_viewport().set_input_as_handled()
 		KEY_TAB, KEY_I:
 			if ke.keycode == KEY_TAB and is_modal_open("terraforming_bar") and not any_modal:

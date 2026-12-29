@@ -3981,12 +3981,31 @@ func sync_active_props(center_acre: Vector2i, radius: int = 1, force: bool = fal
 	if _stream_pending:
 		_drain_camera_stream(0)
 	if _voxel_blocks != null and is_instance_valid(_voxel_blocks) and tile_map != null:
+		if force:
+			tile_map.rebuild_rooftop_surfaces(_homes_ref)
 		if force or _voxel_blocks._bound_map_id != tile_map.get_instance_id() or _voxel_blocks._bound_reset_epoch != tile_map.reset_epoch:
 			_voxel_blocks.sync_all_chunks(tile_map, catalog, _homes_ref, false)
 
 
 func get_voxel_blocks() -> IsleVoxelBlocksScript:
 	return _voxel_blocks
+
+
+func set_voxel_roof_cutaway(enabled: bool) -> void:
+	if _voxel_blocks != null and is_instance_valid(_voxel_blocks):
+		_voxel_blocks.set_manual_roof_cutaway(enabled)
+
+
+func is_voxel_roof_cutaway() -> bool:
+	if _voxel_blocks != null and is_instance_valid(_voxel_blocks):
+		return _voxel_blocks.is_manual_roof_cutaway()
+	return false
+
+
+func update_voxel_roof_cutaway(focus_world_pos: Vector3, is_voxel_building: bool = false) -> bool:
+	if _voxel_blocks != null and is_instance_valid(_voxel_blocks):
+		return _voxel_blocks.update_roof_cutaway(focus_world_pos, is_voxel_building)
+	return false
 
 
 func sync_voxel_blocks(force: bool = false) -> void:
@@ -4181,6 +4200,8 @@ func _remove_prop(pid: String) -> void:
 	_prop_nodes.erase(pid)
 	_unregister_prop_hotlists(pid)
 	if was_bldg and prev_rect.has_area() and not _refreshing_adj_buildings:
+		if tile_map != null:
+			tile_map.rebuild_rooftop_surfaces(_homes_ref)
 		refresh_adjacent_buildings(prev_rect, prev_lv, pid)
 
 
@@ -4435,6 +4456,8 @@ func _sync_one_prop(pid: String) -> void:
 			_register_prop_hotlists(pid, node)
 			_register_subtree_outdoor_lights(node, pid)
 			if is_bldg_now and not _refreshing_adj_buildings:
+				if pk_now == "player_house" and tile_map != null:
+					tile_map.rebuild_rooftop_surfaces(_homes_ref)
 				if prev_bldg_rect.has_area() and (prev_bldg_rect != cur_bldg_rect or prev_bldg_lv != cur_bldg_lv):
 					refresh_adjacent_buildings(prev_bldg_rect, prev_bldg_lv, pid)
 				refresh_adjacent_buildings(cur_bldg_rect, cur_bldg_lv, pid)
@@ -4779,7 +4802,9 @@ func show_home_ghost(cell: Vector2i, bp: Dictionary, valid: bool, ignore_pid: St
 		base.position.y = 0.12
 		_home_ghost.add_child(base)
 		add_child(_home_ghost)
-	_home_ghost.position = tile_map.cell_center_world(cell.x, cell.y) + Vector3(float(fw - 1), 0.0, float(fh - 1))
+	var gh_xz := IsleTileMapScript.cell_center_xz(cell.x, cell.y)
+	var gh_y := IsleTileMapScript.tier_y(tile_map.get_height(cell.x, cell.y))
+	_home_ghost.position = Vector3(gh_xz.x + float(fw - 1), gh_y, gh_xz.y + float(fh - 1))
 	var mat := _home_ghost.get_node("Footprint").material_override as StandardMaterial3D
 	mat.albedo_color = Color("#A4D687") if valid else Color("#E86D59")
 
@@ -5454,7 +5479,7 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 	var h := maxi(1, int(p.get("h", 1)))
 	var wx := IsleTileMapScript.ORIGIN_X + (float(cx) + float(w) * 0.5) * IsleTileMapScript.TILE_SIZE_M
 	var wz := IsleTileMapScript.ORIGIN_Z + (float(cz) + float(h) * 0.5) * IsleTileMapScript.TILE_SIZE_M
-	var wy := tile_map.world_surface_y(wx, wz)
+	var wy := IsleTileMapScript.tier_y(tile_map.get_height(cx, cz)) if IsleBuildingSitesScript.BUILDING_KIND_SET.has(kind) else tile_map.world_surface_y(wx, wz)
 
 	var root := Node3D.new()
 	root.position = Vector3(wx, wy, wz)
@@ -5615,8 +5640,20 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 				if has_plinth and ground_solid_bids.has(bid) and p_pos.y <= 0.02:
 					p_pos.y += plinth_lift_y
 				var p_ry := float(pc.get("rot_y", 0.0))
+				var p_px := float(pc.get("pitch_x_deg", 0.0))
+				var p_rz := float(pc.get("rot_z_deg", 0.0))
 				var p_sc: Vector3 = pc.get("scale", Vector3.ONE) as Vector3
-				var p_inst := _add_catalog_piece(hpiv, bid, p_pos, p_ry, p_sc, var_s)
+				var p_inst: Node3D = null
+				if bid == "roof_skylight_glass":
+					p_inst = IsleHouseBlueprintScript.build_skylight_glass_node(catalog, false)
+					p_inst.position = p_pos
+					p_inst.rotation_degrees = Vector3(p_px, p_ry, p_rz)
+					p_inst.scale = p_sc
+					hpiv.add_child(p_inst)
+				else:
+					p_inst = _add_catalog_piece(hpiv, bid, p_pos, p_ry, p_sc, var_s)
+					if p_inst != null and (absf(p_px) > 0.01 or absf(p_rz) > 0.01):
+						p_inst.rotation_degrees = Vector3(p_px, p_ry, p_rz)
 				if p_inst != null and ground_solid_bids.has(bid):
 					if bid == "lantern_pole_wood":
 						_add_solid_box_collider(hpiv, "HouseLampSolid_%d" % piece_idx, Vector3(0.36, 2.05, 0.36), Vector3(p_pos.x, p_pos.y + 1.02, p_pos.z))

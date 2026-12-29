@@ -2844,6 +2844,8 @@ func mount_scene_landmarks() -> Dictionary:
 	_outdoor_root.add_child(world_props)
 	world_props.setup(tile_map, cat, db, init_season, init_sakura)
 	world_props._homes_ref = homes
+	if tile_map != null:
+		tile_map.rebuild_rooftop_surfaces(homes)
 	world_props.camera_anchors_ready.connect(_apply_fauna_and_water_anchors)
 	world_props.hero = player_actor
 	_apply_season_visuals()
@@ -5078,6 +5080,9 @@ func _mount_ui(startup_ui: IsleUiRootScript = null) -> void:
 		if camera_rig != null:
 			var now_ov := camera_rig.toggle_overhead_view(false)
 			ValleyPocketUiTheme.play_sfx("confirm" if now_ov else "select", self)
+	)
+	ui_root.roof_cutaway_requested.connect(func() -> void:
+		toggle_roof_cutaway_op()
 	)
 	ui_root.offscreen_indicator_requested.connect(func() -> void:
 		recenter_camera_on_resident(false, true)
@@ -7591,6 +7596,40 @@ func resolve_world_actions(hit: Dictionary, for_hover: bool = false, for_cid: St
 				if (e_c.x >= 0 and cell == e_c) or (e_wp.is_finite() and Vector2(wp.x - e_wp.x, wp.z - e_wp.z).length() <= 1.2):
 					return _build_exhibition_slot_actions("plaza_easel", e_wp if e_wp.is_finite() else amap.cell_center_world(cell.x, cell.y), for_hover)
 
+		# 3c. Walkable flat_parapet Rooftop Hatch, Rooftop Furniture & On-Rooftop Navigation
+		var hit_col_rt: Variant = hit.get("collider", null)
+		if hit_col_rt != null and is_instance_valid(hit_col_rt) and hit_col_rt.has_meta("is_rooftop_hatch"):
+			var hatch_pid := String(hit_col_rt.get_meta("rooftop_hatch_pid", ""))
+			var h_rs := amap.get_rooftop_surface(cell.x, cell.y)
+			var h_top_y := float(h_rs.get("top_y", 4.88))
+			var on_roof_now := player_actor != null and player_actor.current_anchor_pos.y >= h_top_y - 0.70
+			if on_roof_now:
+				actions.append({"kind": "rooftop_descend", "pid": hatch_pid, "label": "下楼回地", "icon": "home", "immediate": true})
+			else:
+				actions.append({"kind": "rooftop_ascend", "pid": hatch_pid, "label": "登上天台", "icon": "roof", "immediate": true})
+			return actions
+		if amap.has_rooftop_surface(cell.x, cell.y):
+			var rs_cell := amap.get_rooftop_surface(cell.x, cell.y)
+			var rs_top_y := float(rs_cell.get("top_y", 4.88))
+			var rs_pid := String(rs_cell.get("pid", ""))
+			var on_roof_here := player_actor != null and player_actor.current_anchor_pos.y >= rs_top_y - 0.70
+			var hit_on_roof := wp.y >= rs_top_y - 0.45
+			var rt_furn := amap.get_rooftop_placement_at(cell.x, cell.y)
+			if not rt_furn.is_empty() and (on_roof_here or hit_on_roof):
+				var rt_acts := _build_outdoor_placement_actions(amap, rt_furn, cell, away_from_home, vol_hit.get("pos", wp), for_hover)
+				if not rt_acts.is_empty():
+					return rt_acts
+			if on_roof_here and hit_on_roof:
+				if amap.is_rooftop_hatch_cell(cell.x, cell.y):
+					actions.append({"kind": "rooftop_descend", "pid": rs_pid, "label": "下楼回地", "icon": "home", "immediate": true})
+					return actions
+				var active_nav_rt: IsleTileNavScript = _active_outdoor_nav()
+				var cpos_rt := amap.cell_center_world(cell.x, cell.y)
+				var wpos_rt := active_nav_rt.clamp_subtile_safe(wp, cell) if active_nav_rt != null else cpos_rt
+				wpos_rt.y = rs_top_y
+				actions.append({"kind": "walk", "label": "走到这里", "icon": "pin", "stand_pos": wpos_rt, "face_pos": wp})
+				return actions
+
 		# 4. Player Tent / House & Mailbox (ALWAYS approaches SOUTH front doorway!)
 		if onboarding.player_tent_cell.x >= 0:
 			var tc := onboarding.player_tent_cell
@@ -7617,8 +7656,17 @@ func resolve_world_actions(hit: Dictionary, for_hover: bool = false, for_cid: St
 					if home.stage >= 1:
 						actions.append({"kind": "open_home_storage", "label": "仓库", "icon": "package", "stand_pos": door_w, "face_pos": face_h})
 						actions.append({"kind": "open_home_upgrade", "label": "改建", "icon": "roof", "stand_pos": door_w, "face_pos": face_h})
+						if amap.has_rooftop_surface(tc.x, tc.y):
+							var rt_h_pid := String(amap.get_rooftop_surface(tc.x, tc.y).get("pid", String(pt_pl.get("id", ""))))
+							actions.append({"kind": "rooftop_ascend", "pid": rt_h_pid, "label": "登上天台", "icon": "roof", "immediate": true})
 						actions.append({"kind": "mailbox", "label": "信箱", "icon": "mail", "stand_pos": mb_stand, "face_pos": amap.cell_center_world(mb_c.x, mb_c.y)})
 				return actions
+		# 4b. Secondary player_house rooftop hatch access (multi-home forward compatibility)
+		if amap.has_rooftop_surface(cell.x, cell.y):
+			var rs_other := amap.get_rooftop_surface(cell.x, cell.y)
+			var rs_opid := String(rs_other.get("pid", ""))
+			actions.append({"kind": "rooftop_ascend", "pid": rs_opid, "label": "登上天台", "icon": "roof", "immediate": true})
+			return actions
 
 		# 5. General Store T1 / T2 & Legacy Tailor (disabled in 2-resident core mode; pure-UI shop actions stripped!)
 		if not villagers.manager_only and shop != null and shop.stage >= IsleShopScript.STAGE_T2 and shop.building_cell.x >= 0:
@@ -8829,6 +8877,12 @@ func _execute_world_action(act: Dictionary) -> void:
 	if k in ["voxel_door_bolt", "voxel_bench_sit", "voxel_plaque_cycle"]:
 		_handle_voxel_block_interact(act)
 		return
+	if k == "rooftop_ascend":
+		ascend_to_rooftop_op(String(act.get("pid", "")))
+		return
+	if k == "rooftop_descend":
+		descend_from_rooftop_op(String(act.get("pid", "")))
+		return
 	# Route all remaining world interactions cleanly through _execute_context_target_action()!
 	_last_context_target = act.duplicate(true)
 	_execute_context_target_action(_last_context_target)
@@ -9383,8 +9437,21 @@ func _update_context_prompt(pc: Vector2i, delta_s: float = 0.016, eq_cached: Dic
 						if home.stage >= 1:
 							h_acts.append({"kind": "open_home_storage", "label": "仓库", "icon": "package", "stand_pos": door_w, "face_pos": face_h})
 							h_acts.append({"kind": "open_home_upgrade", "label": "改建", "icon": "roof", "stand_pos": door_w, "face_pos": face_h})
+							if amap.has_rooftop_surface(hcx, hcz):
+								h_acts.append({"kind": "rooftop_ascend", "pid": String(amap.get_rooftop_surface(hcx, hcz).get("pid", "")), "label": "登上天台", "icon": "roof", "immediate": true})
 							h_acts.append({"kind": "mailbox", "label": "信箱", "icon": "mail", "stand_pos": mb_stand, "face_pos": mb_w})
 						entries.append(_make_nearby_entry("player_home", "我的家" if home.stage >= 1 else "露营帐篷", h_acts, d_hm, 18, "home", "进入：露营帐篷", {"kind": "home_hub"}))
+			# Rooftop hatch nearby descend prompt when standing on a walkable flat_parapet rooftop!
+			var cur_rt_cell := IsleTileMapScript.world_to_cell(p.x, p.z)
+			if amap.has_rooftop_surface(cur_rt_cell.x, cur_rt_cell.y):
+				var cur_rt := amap.get_rooftop_surface(cur_rt_cell.x, cur_rt_cell.y)
+				if p.y >= float(cur_rt.get("top_y", 4.88)) - 0.70:
+					var rt_pid_nb := String(cur_rt.get("pid", ""))
+					var hcell_nb := amap.get_rooftop_hatch_cell(rt_pid_nb)
+					var d_hatch := Vector2(p.x - amap.cell_center_world(hcell_nb.x, hcell_nb.y).x, p.z - amap.cell_center_world(hcell_nb.x, hcell_nb.y).z).length() if hcell_nb.x >= 0 else 0.0
+					if d_hatch <= 3.6:
+						var desc_a := {"kind": "rooftop_descend", "pid": rt_pid_nb, "label": "下楼回地", "icon": "home", "immediate": true}
+						entries.append(_make_nearby_entry("rooftop_hatch", "下楼回地", [desc_a], d_hatch, 17, "home", "下楼回地", desc_a))
 
 			# Legacy fixed Plaza facilities (only when plaza props are not yet movable placements)
 			if not bool(amap.landmarks.get("plaza_props_movable", false)):
@@ -14536,6 +14603,8 @@ func _reconcile_runtime_home_refs_after_delivery(woke_bed: bool) -> void:
 
 
 func _refresh_after_house_visual_change(rebuild_nav: bool = false, woke_bed: bool = false) -> void:
+	if tile_map != null:
+		tile_map.rebuild_rooftop_surfaces(homes)
 	if rebuild_nav and tile_nav != null and tile_map != null:
 		tile_nav.setup(tile_map)
 		if sea_field != null:
@@ -20367,6 +20436,10 @@ func _tick_m7_outdoor_runtime(pc: Vector2i, on_tour_live: bool) -> void:
 		world_props.sync_active_props(IsleTileMapScript.cell_to_acre(pc.x, pc.y), 1, true)
 	var show_tf := terraforming.helmet_on and (ui_root == null or not ui_root.is_modal_open("outdoor_decor_ui")) and (not on_tour_live) and (swim_state == null or not swim_state.is_in_water())
 	var decor := ui_root != null and ui_root.is_modal_open("outdoor_decor_ui")
+	var cut_focus := player_actor.current_anchor_pos if player_actor != null else Vector3.ZERO
+	if camera_rig != null and camera_rig.target_actor != null and is_instance_valid(camera_rig.target_actor):
+		cut_focus = camera_rig.target_actor.current_anchor_pos
+	world_props.update_voxel_roof_cutaway(cut_focus, show_tf and terraforming.active_mode == "voxel")
 	_set_build_grid(show_tf or decor, ui_root.outdoor_decor_ui._cand_cell if decor else _terraform_hover_cell)
 	if not show_tf:
 		world_props.update_terraform_cursor(false, Vector2i(-1, -1), "build", 0)
@@ -20533,6 +20606,11 @@ func _sync_terraform(res: Dictionary, before: Vector3i) -> void:
 				vac_arr.append(av as Vector2i)
 		if not vac_arr.is_empty():
 			world_props.rebuild_voxel_chunks(vac_arr)
+		if bool(res.get("surface_changed", false)):
+			for cell_sv in (res.get("cells", []) as Array):
+				if cell_sv is Vector2i:
+					var c_sv := cell_sv as Vector2i
+					world_props.refresh_adjacent_buildings(Rect2i(c_sv.x, c_sv.y, 1, 1), tile_map.get_height(c_sv.x, c_sv.y))
 	if sea_field != null and not tile_map.is_lake() and res.get("sea_changed", false):
 		sea_field.rebuild(tile_map, tile_nav)
 	var t_acres_v: Variant = res.get("dirty_acres", [])
@@ -20634,6 +20712,9 @@ func voxel_apply_op(
 					vac_arr.append(av as Vector2i)
 			if not vac_arr.is_empty():
 				world_props.rebuild_voxel_chunks(vac_arr)
+			if bool(res.get("surface_changed", false)):
+				var vbc := res.get("cell", IsleVoxelBlocksScript.voxel_to_big_cell(vpos.x, vpos.z)) as Vector2i
+				world_props.refresh_adjacent_buildings(Rect2i(vbc.x, vbc.y, 1, 1), tile_map.get_height(vbc.x, vbc.y))
 		if world_props != null:
 			world_props.spawn_terraform_puff(IsleVoxelBlocksScript.voxel_world_center(tile_map, vpos.x, vpos.y, vpos.z), false)
 		_play_world_foley("wood_tap")
@@ -20704,6 +20785,7 @@ func _terraform_error(res: Dictionary) -> void:
 		elif rr == "stamp_over_size": ui_root.show_toast("结构印章最大支持 6×6×6 米")
 		elif rr == "has_voxel_blocks": ui_root.show_toast("请先拆除格上砌筑方块")
 		elif rr == "blocks_building_door": ui_root.show_toast("不可封挡建筑门口")
+		elif rr == "blocks_rooftop_hatch": ui_root.show_toast("不可封堵天台出入舱口")
 		elif rr == "water_forbidden": ui_root.show_toast("水面不可砌筑")
 		elif rr == "voxel_occupied": ui_root.show_toast("该位置已有方块")
 		elif rr == "voxel_limit_reached": ui_root.show_toast("全岛砌筑数量已达上限")
@@ -22963,6 +23045,11 @@ func voxel_apply_stamp_op(origin_vpos: Vector3i = Vector3i(-1, -1, -1), slot_idx
 					vac_arr.append(av as Vector2i)
 			if not vac_arr.is_empty():
 				world_props.rebuild_voxel_chunks(vac_arr)
+			if bool(res.get("surface_changed", false)):
+				for cs_v in (res.get("cells", []) as Array):
+					if cs_v is Vector2i:
+						var c_st := cs_v as Vector2i
+						world_props.refresh_adjacent_buildings(Rect2i(c_st.x, c_st.y, 1, 1), tile_map.get_height(c_st.x, c_st.y))
 		_play_world_foley("wood_tap")
 		ValleyPocketUiTheme.play_sfx("confirm", self)
 	elif String(res.get("reason", "")) != "unchanged":
@@ -23043,6 +23130,96 @@ func _handle_voxel_block_interact(act: Dictionary) -> void:
 		var seat := IsleVoxelBlocksScript.resolve_voxel_seat_at(tile_map, vpos)
 		if not seat.is_empty():
 			_take_seat(seat, false, false)
+
+
+func set_roof_cutaway_op(enabled: bool) -> bool:
+	if world_props != null:
+		world_props.set_voxel_roof_cutaway(enabled)
+		var focus_p := player_actor.current_anchor_pos if player_actor != null else Vector3.ZERO
+		if camera_rig != null and camera_rig.target_actor != null and is_instance_valid(camera_rig.target_actor):
+			focus_p = camera_rig.target_actor.current_anchor_pos
+		var building_now := terraforming != null and terraforming.helmet_on and terraforming.active_mode == "voxel"
+		world_props.update_voxel_roof_cutaway(focus_p, building_now)
+	if ui_root != null:
+		if ui_root.hud != null:
+			ui_root.hud.set_roof_cutaway_active(enabled)
+		if ui_root.has_modal_built("terraforming_bar"):
+			ui_root.terraforming_bar.set_roof_cutaway_active(enabled)
+	return enabled
+
+
+func toggle_roof_cutaway_op() -> bool:
+	var cur := world_props.is_voxel_roof_cutaway() if world_props != null else false
+	var nxt := set_roof_cutaway_op(not cur)
+	ValleyPocketUiTheme.play_sfx("confirm" if nxt else "select", self)
+	if ui_root != null:
+		ui_root.show_toast("已开启揭顶透视" if nxt else "已恢复完整屋顶", 1.8)
+	return nxt
+
+
+func ascend_to_rooftop_op(house_pid: String = "") -> Dictionary:
+	if tile_map == null or player_actor == null or is_interior_active() or is_away_from_main_island():
+		return {"ok": false, "reason": "invalid_context"}
+	tile_map.rebuild_rooftop_surfaces(homes)
+	var pid := house_pid.strip_edges()
+	if pid.is_empty() and onboarding != null and onboarding.player_tent_cell.x >= 0:
+		var hp := tile_map.get_placement_at(onboarding.player_tent_cell.x, onboarding.player_tent_cell.y)
+		pid = String(hp.get("id", ""))
+	if pid.is_empty() or not tile_map.placements.has(pid):
+		return {"ok": false, "reason": "house_not_found"}
+	var hatch_c := tile_map.get_rooftop_hatch_cell(pid)
+	if hatch_c.x < 0:
+		return {"ok": false, "reason": "no_flat_rooftop"}
+	var rs := tile_map.get_rooftop_surface(hatch_c.x, hatch_c.y)
+	if rs.is_empty():
+		return {"ok": false, "reason": "no_flat_rooftop"}
+	var dest := tile_map.cell_center_world(hatch_c.x, hatch_c.y)
+	dest.y = float(rs.get("top_y", dest.y))
+	if _outdoor_seated:
+		_stand_up_if_seated(true)
+	if player_controller != null:
+		player_controller.cancel_click_walk(true)
+	player_actor.current_anchor_pos = dest
+	player_actor.position = dest
+	if player_controller != null and player_controller.motor != null:
+		player_controller.motor.reset()
+	ValleyPocketUiTheme.play_sfx("confirm", self)
+	if ui_root != null:
+		ui_root.show_toast("已登上平顶天台", 1.8)
+	return {"ok": true, "pid": pid, "cell": hatch_c, "pos": dest}
+
+
+func descend_from_rooftop_op(house_pid: String = "") -> Dictionary:
+	if tile_map == null or player_actor == null or is_interior_active() or is_away_from_main_island():
+		return {"ok": false, "reason": "invalid_context"}
+	var pid := house_pid.strip_edges()
+	if pid.is_empty():
+		var pc := get_player_cell()
+		var rs := tile_map.get_rooftop_surface(pc.x, pc.y)
+		pid = String(rs.get("pid", ""))
+	if pid.is_empty() and onboarding != null and onboarding.player_tent_cell.x >= 0:
+		var hp := tile_map.get_placement_at(onboarding.player_tent_cell.x, onboarding.player_tent_cell.y)
+		pid = String(hp.get("id", ""))
+	if pid.is_empty() or not tile_map.placements.has(pid):
+		return {"ok": false, "reason": "house_not_found"}
+	var p := tile_map.placements[pid] as Dictionary
+	var bx := int(p.get("cx", 0))
+	var bz := int(p.get("cz", 0))
+	var bw := maxi(3, int(p.get("w", 4)))
+	var bh := maxi(3, int(p.get("h", 3)))
+	var door_pos := _find_building_front_door_pos(tile_map, bx, bz, bw, bh)
+	if _outdoor_seated:
+		_stand_up_if_seated(true)
+	if player_controller != null:
+		player_controller.cancel_click_walk(true)
+	player_actor.current_anchor_pos = door_pos
+	player_actor.position = door_pos
+	if player_controller != null and player_controller.motor != null:
+		player_controller.motor.reset()
+	ValleyPocketUiTheme.play_sfx("select", self)
+	if ui_root != null:
+		ui_root.show_toast("已回到一楼门前", 1.8)
+	return {"ok": true, "pid": pid, "pos": door_pos}
 
 
 func _handle_outdoor_furniture_interact(act: Dictionary) -> void:

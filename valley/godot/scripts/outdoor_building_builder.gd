@@ -377,7 +377,39 @@ static func compute_crown_placement(spec: Dictionary, crown_block: String, scale
 			for oz in [-half_fp, half_fp]:
 				min_corner_y = minf(min_corner_y, compute_roof_surface_y(spec, cx + ox, cz + oz))
 		var cy: float = maxf(eave_y - 0.18, min_corner_y - 0.06)
-		return {"pos": Vector3(cx, cy, cz), "rot_y": 0.0}
+		return {"pos": Vector3(cx, cy, cz), "rot_y": 0.0, "pitch_x_deg": 0.0, "rot_z_deg": 0.0}
+
+	if crown_block == "roof_skylight_glass":
+		var roof_h_s: float = clampf(float(spec.get("roof_height_m", 1.88)), 0.45, 3.4)
+		if roof_type == "flat_parapet" or roof_type == "dome_kasbah":
+			return {"pos": Vector3(top_cx, eave_y + 0.11, top_d * 0.14), "rot_y": 0.0, "pitch_x_deg": 0.0, "rot_z_deg": 0.0}
+		if roof_type == "mansard":
+			return {"pos": Vector3(top_cx, eave_y + roof_h_s * 0.86 + 0.15, 0.0), "rot_y": 0.0, "pitch_x_deg": 0.0, "rot_z_deg": 0.0}
+		if roof_type == "shed":
+			var sh_h: float = roof_h_s * 0.72
+			var sz_sh: float = top_d * 0.06
+			var sy_sh: float = compute_roof_surface_y(spec, top_cx, sz_sh) + 0.08
+			var ang_sh: float = rad_to_deg(atan2(sh_h, top_d + 0.62))
+			return {"pos": Vector3(top_cx, sy_sh, sz_sh), "rot_y": 0.0, "pitch_x_deg": ang_sh, "rot_z_deg": 0.0}
+		if roof_type == "gable" or roof_type == "gambrel":
+			var on_west: bool = conn_r and not conn_l
+			var s_sign: float = -1.0 if on_west else 1.0
+			var sx_g: float = top_cx + s_sign * minf(top_w * 0.24, maxf(0.55, top_w * 0.5 - 0.88))
+			if conn_l:
+				sx_g = maxf(sx_g, tb.x + 0.82)
+			if conn_r:
+				sx_g = minf(sx_g, tb.y - 0.82)
+			var sy_g: float = compute_roof_surface_y(spec, sx_g, 0.10) + 0.08
+			var ang_g: float = rad_to_deg(atan2(roof_h_s, top_w * 0.5 + 0.34))
+			if roof_type == "gambrel":
+				ang_g = rad_to_deg(atan2(roof_h_s * 1.06 * 0.40, top_w * 0.33))
+			return {"pos": Vector3(sx_g, sy_g, 0.10), "rot_y": -90.0 if on_west else 90.0, "pitch_x_deg": ang_g, "rot_z_deg": 0.0}
+		# gable_wide or hip_pavilion: mount cleanly onto the front (+Z) roof slope!
+		var sz_f: float = top_d * 0.23
+		var sy_f: float = compute_roof_surface_y(spec, top_cx, sz_f) + 0.08
+		var eff_rh_f: float = roof_h_s * (0.96 if roof_type == "hip_pavilion" else 1.0)
+		var ang_f: float = rad_to_deg(atan2(eff_rh_f, top_d * 0.5 + 0.34))
+		return {"pos": Vector3(top_cx, sy_f, sz_f), "rot_y": 0.0, "pitch_x_deg": ang_f, "rot_z_deg": 0.0}
 
 	if crown_block == "roof_dormer_gable":
 		var roof_h_c: float = clampf(float(spec.get("roof_height_m", 1.88)), 0.45, 3.4)
@@ -387,20 +419,20 @@ static func compute_crown_placement(spec: Dictionary, crown_block: String, scale
 			var dy_s: float = clampf(minf(eave_y + 0.08, max_dy_s), eave_y - 0.24, eave_y + 0.12)
 			if conn_l and not conn_r:
 				var dx_r: float = tb.y - 0.80 * scale_f
-				return {"pos": Vector3(dx_r, dy_s, dz_s), "rot_y": 90.0}
+				return {"pos": Vector3(dx_r, dy_s, dz_s), "rot_y": 90.0, "pitch_x_deg": 0.0, "rot_z_deg": 0.0}
 			var dx_s: float = tb.x + (0.98 if conn_l else 0.80) * scale_f
-			return {"pos": Vector3(dx_s, dy_s, dz_s), "rot_y": -90.0}
+			return {"pos": Vector3(dx_s, dy_s, dz_s), "rot_y": -90.0, "pitch_x_deg": 0.0, "rot_z_deg": 0.0}
 		# Ridge runs along X or 4-sided mansard -> mount dormer protruding cleanly out of front (+Z) slope!
 		var dz_f: float = top_d * 0.5 - 0.62 * scale_f
 		var dy_f: float = eave_y + 0.10
-		return {"pos": Vector3(top_cx, dy_f, dz_f), "rot_y": 0.0}
+		return {"pos": Vector3(top_cx, dy_f, dz_f), "rot_y": 0.0, "pitch_x_deg": 0.0, "rot_z_deg": 0.0}
 
 	# Default: roof_weathervane_spire
 	var sz_sp: float = 0.0
 	if roof_type == "shed":
 		sz_sp = -top_d * 0.30
 	var sy_sp: float = compute_roof_surface_y(spec, top_cx, sz_sp) - 0.02
-	return {"pos": Vector3(top_cx, sy_sp, sz_sp), "rot_y": 0.0}
+	return {"pos": Vector3(top_cx, sy_sp, sz_sp), "rot_y": 0.0, "pitch_x_deg": 0.0, "rot_z_deg": 0.0}
 
 
 static func build_building_node(spec: Dictionary, catalog: ValleyCatalog, is_selected: bool = false, is_ghost: bool = false) -> Node3D:
@@ -653,7 +685,11 @@ static func build_building_node(spec: Dictionary, catalog: ValleyCatalog, is_sel
 
 			cur_y += floor_h
 
-	# 3. 雕塑级立体屋顶 (8 种风格; 共墙侧挑檐精准内收截断 + 分户封火墙压顶!)
+	# 3. 雕塑级立体屋顶 (8 种风格; 共墙侧挑檐精准内收截断 + 分户封火墙压顶 + 平顶贯通与女墙开洞!)
+	var merge_roof_left: bool = (roof_type == "flat_parapet") and connect_left and bool(spec.get("merge_roof_left", false))
+	var merge_roof_right: bool = (roof_type == "flat_parapet") and connect_right and bool(spec.get("merge_roof_right", false))
+	var rooftop_openings: Dictionary = spec.get("rooftop_openings", {}) as Dictionary if (spec.get("rooftop_openings") is Dictionary) else {}
+	var rooftop_hatch_pid: String = String(spec.get("rooftop_hatch_pid", ""))
 	var roof_top_y: float = cur_y + roof_h
 	var roof_walk_y: float = cur_y + (roof_top_y - cur_y) * 0.55
 	match roof_type:
@@ -685,7 +721,7 @@ static func build_building_node(spec: Dictionary, catalog: ValleyCatalog, is_sel
 			var par_h: float = clampf(roof_h * 0.42, 0.52, 0.95)
 			roof_top_y = cur_y + par_h
 			roof_walk_y = cur_y + 0.08
-			_build_flat_parapet_roof(st, top_w, top_d, cur_y, par_h, uv_wall, uv_trim, uv_roof, uv_roof_alt, top_cx, connect_left, connect_right)
+			_build_flat_parapet_roof(st, top_w, top_d, cur_y, par_h, uv_wall, uv_trim, uv_roof, uv_roof_alt, top_cx, connect_left, connect_right, merge_roof_left, merge_roof_right, rooftop_openings, not rooftop_hatch_pid.is_empty() or bool(spec.get("show_rooftop_hatch", false)))
 		"dome_kasbah":
 			var dom_h: float = roof_h * 1.12
 			roof_top_y = cur_y + dom_h
@@ -695,7 +731,7 @@ static func build_building_node(spec: Dictionary, catalog: ValleyCatalog, is_sel
 	if not open_pavilion and (connect_left or connect_right):
 		_build_party_wall_parapet(
 			st, spec, top_x0, top_x1, top_d, plinth_h, floor_h, floors, cur_y, roof_type, roof_h,
-			connect_left, connect_right, uv_plinth_a, uv_plinth_b
+			connect_left, connect_right, uv_plinth_a, uv_plinth_b, merge_roof_left, merge_roof_right
 		)
 
 	if is_selected and not ghost_mode:
@@ -741,7 +777,9 @@ static func build_building_node(spec: Dictionary, catalog: ValleyCatalog, is_sel
 		# 仅平顶露台与穹顶露台挂 Layer 4 可行走屋面；斜坡屋顶改挂 Layer 1 | 32 防止悬空可行走面!
 		var is_walkable_roof: bool = roof_type in ["flat_parapet", "dome_kasbah"]
 		var roof_layer_bits: int = 4 if is_walkable_roof else solid_mask
-		_add_bldg_collider(root, "RoofSurface", Vector3(top_w * 0.90, 0.24, top_d * 0.90), Vector3(top_cx, roof_walk_y - 0.10, 0.0), roof_layer_bits, bldg_id, "roof", "")
+		var roof_col_w: float = top_w if roof_type == "flat_parapet" else (top_w * 0.90)
+		var roof_col_d: float = top_d if roof_type == "flat_parapet" else (top_d * 0.90)
+		_add_bldg_collider(root, "RoofSurface", Vector3(roof_col_w, 0.24, roof_col_d), Vector3(top_cx, roof_walk_y - 0.10, 0.0), roof_layer_bits, bldg_id, "roof", "")
 		if is_walkable_roof:
 			var par_col_h: float = 0.58 if roof_type == "dome_kasbah" else clampf(roof_h * 0.42, 0.52, 0.95)
 			var par_x0: float = top_x0 if connect_left else (top_x0 - 0.08)
@@ -752,11 +790,27 @@ static func build_building_node(spec: Dictionary, catalog: ValleyCatalog, is_sel
 			var par_t: float = 0.22
 			var par_cy: float = cur_y + par_col_h * 0.5
 			_add_bldg_collider(root, "ParapetFront", Vector3(par_w, par_col_h, par_t), Vector3(par_cx, par_cy, par_hz - par_t * 0.5), solid_mask, bldg_id, "parapet", "")
-			_add_bldg_collider(root, "ParapetBack", Vector3(par_w, par_col_h, par_t), Vector3(par_cx, par_cy, -par_hz + par_t * 0.5), solid_mask, bldg_id, "parapet", "")
-			if not (has_ext_stair and stair_on_left and roof_type == "flat_parapet" and floors == 1):
-				_add_bldg_collider(root, "ParapetLeft", Vector3(par_t, par_col_h, top_d + 0.16), Vector3(par_x0 + par_t * 0.5, par_cy, 0.0), solid_mask, bldg_id, "parapet", "")
-			if not (has_ext_stair and (not stair_on_left) and roof_type == "flat_parapet" and floors == 1):
-				_add_bldg_collider(root, "ParapetRight", Vector3(par_t, par_col_h, top_d + 0.16), Vector3(par_x1 - par_t * 0.5, par_cy, 0.0), solid_mask, bldg_id, "parapet", "")
+			var back_ops: Array = rooftop_openings.get("back", []) as Array if roof_type == "flat_parapet" else []
+			var back_segs: Array[Vector2] = _split_span_by_openings(par_x0, par_x1, back_ops, 0.92)
+			for bsi in range(back_segs.size()):
+				var bs_v: Vector2 = back_segs[bsi]
+				_add_bldg_collider(root, "ParapetBack_%d" % bsi if back_segs.size() > 1 else "ParapetBack", Vector3(bs_v.y - bs_v.x, par_col_h, par_t), Vector3((bs_v.x + bs_v.y) * 0.5, par_cy, -par_hz + par_t * 0.5), solid_mask, bldg_id, "parapet", "")
+			if not merge_roof_left and not (has_ext_stair and stair_on_left and roof_type == "flat_parapet" and floors == 1):
+				var left_ops: Array = rooftop_openings.get("left", []) as Array if roof_type == "flat_parapet" else []
+				var left_segs: Array[Vector2] = _split_span_by_openings(-par_hz, par_hz, left_ops, 0.92)
+				for lsi in range(left_segs.size()):
+					var ls_v: Vector2 = left_segs[lsi]
+					_add_bldg_collider(root, "ParapetLeft_%d" % lsi if left_segs.size() > 1 else "ParapetLeft", Vector3(par_t, par_col_h, ls_v.y - ls_v.x), Vector3(par_x0 + par_t * 0.5, par_cy, (ls_v.x + ls_v.y) * 0.5), solid_mask, bldg_id, "parapet", "")
+			if not merge_roof_right and not (has_ext_stair and (not stair_on_left) and roof_type == "flat_parapet" and floors == 1):
+				var right_ops: Array = rooftop_openings.get("right", []) as Array if roof_type == "flat_parapet" else []
+				var right_segs: Array[Vector2] = _split_span_by_openings(-par_hz, par_hz, right_ops, 0.92)
+				for rsi in range(right_segs.size()):
+					var rs_v: Vector2 = right_segs[rsi]
+					_add_bldg_collider(root, "ParapetRight_%d" % rsi if right_segs.size() > 1 else "ParapetRight", Vector3(par_t, par_col_h, rs_v.y - rs_v.x), Vector3(par_x1 - par_t * 0.5, par_cy, (rs_v.x + rs_v.y) * 0.5), solid_mask, bldg_id, "parapet", "")
+			if roof_type == "flat_parapet" and (not rooftop_hatch_pid.is_empty() or bool(spec.get("show_rooftop_hatch", false))):
+				var hatch_col := _add_bldg_collider(root, "RooftopHatchPick", Vector3(1.18, 0.34, 1.18), Vector3(top_cx, cur_y + 0.26, -top_d * 0.5 + 0.72), 4 | 32, bldg_id, "rooftop_hatch", "")
+				hatch_col.set_meta("is_rooftop_hatch", true)
+				hatch_col.set_meta("rooftop_hatch_pid", rooftop_hatch_pid if not rooftop_hatch_pid.is_empty() else bldg_id)
 			if roof_type == "dome_kasbah":
 				var dom_h_c: float = roof_h * 1.12
 				var dom_w_c: float = minf(top_w, top_d) * 0.72
@@ -879,6 +933,30 @@ static func _build_kasbah_relief(
 		_add_box(st, Vector3(nw - 0.02, 0.09, 0.11), Vector3(bx, ny + 0.06, hz + 0.065), uv_trim)
 
 
+static func _split_span_by_openings(span_a: float, span_b: float, openings: Array, half_w: float = 0.90) -> Array[Vector2]:
+	var segs: Array[Vector2] = [Vector2(span_a, span_b)]
+	if openings.is_empty() or span_b <= span_a + 0.05:
+		return segs
+	var sorted_ops: Array[float] = []
+	for ov in openings:
+		sorted_ops.append(float(ov))
+	sorted_ops.sort()
+	for o_pos in sorted_ops:
+		var cut_a: float = o_pos - half_w
+		var cut_b: float = o_pos + half_w
+		var next_segs: Array[Vector2] = []
+		for sg in segs:
+			if cut_b <= sg.x + 0.04 or cut_a >= sg.y - 0.04:
+				next_segs.append(sg)
+			else:
+				if cut_a > sg.x + 0.12:
+					next_segs.append(Vector2(sg.x, cut_a))
+				if cut_b < sg.y - 0.12:
+					next_segs.append(Vector2(cut_b, sg.y))
+		segs = next_segs
+	return segs
+
+
 static func _build_flat_parapet_roof(
 	st: SurfaceTool,
 	fw: float,
@@ -891,7 +969,11 @@ static func _build_flat_parapet_roof(
 	uv_roof_alt: Vector2,
 	cx_off: float = 0.0,
 	connect_left: bool = false,
-	connect_right: bool = false
+	connect_right: bool = false,
+	merge_roof_left: bool = false,
+	merge_roof_right: bool = false,
+	rooftop_openings: Dictionary = {},
+	show_hatch: bool = false
 ) -> void:
 	var tx0: float = cx_off - fw * 0.5
 	var tx1: float = cx_off + fw * 0.5
@@ -902,30 +984,84 @@ static func _build_flat_parapet_roof(
 	var hz: float = fd * 0.5 + 0.08
 	var wall_t: float = 0.22
 	var outer_d: float = fd + 0.16
-	# 屋面铺砖层内缩于四周女墙内侧，避免与外立面檐带及女墙外平面产生共面重叠
-	_add_box(st, Vector3(maxf(0.4, outer_w - wall_t * 2.0 + 0.02), 0.14, maxf(0.4, outer_d - wall_t * 2.0 + 0.02)), Vector3(outer_cx, y0 + 0.05, 0.0), uv_roof)
-	# 四周女墙围栏 + 红陶压顶条 + 阶梯雉堞垛口
-	_add_box(st, Vector3(outer_w, ph, wall_t), Vector3(outer_cx, y0 + ph * 0.5, hz - wall_t * 0.5), uv_wall)
-	_add_box(st, Vector3(outer_w, ph, wall_t), Vector3(outer_cx, y0 + ph * 0.5, -hz + wall_t * 0.5), uv_wall)
-	if not connect_left:
-		_add_box(st, Vector3(wall_t, ph, outer_d), Vector3(hx0 + wall_t * 0.5, y0 + ph * 0.5, 0.0), uv_wall)
-	if not connect_right:
-		_add_box(st, Vector3(wall_t, ph, outer_d), Vector3(hx1 - wall_t * 0.5, y0 + ph * 0.5, 0.0), uv_wall)
+	# 屋面铺砖层：联排平顶贯通侧无缝延展至地块分界线 (y_top = y0 + 0.12m)
+	var deck_x0: float = tx0 if merge_roof_left else (hx0 + wall_t - 0.01)
+	var deck_x1: float = tx1 if merge_roof_right else (hx1 - wall_t + 0.01)
+	_add_box(st, Vector3(maxf(0.4, deck_x1 - deck_x0), 0.14, maxf(0.4, outer_d - wall_t * 2.0 + 0.02)), Vector3((deck_x0 + deck_x1) * 0.5, y0 + 0.05, 0.0), uv_roof)
+	# Subtle stone deck joint grid for crisp 5th-facade detail from -75 deg overhead!
+	var n_dx: int = maxi(2, int(round((deck_x1 - deck_x0) / 1.8)))
+	for di in range(1, n_dx):
+		var dx_p: float = lerpf(deck_x0, deck_x1, float(di) / float(n_dx))
+		_add_box(st, Vector3(0.06, 0.02, maxf(0.4, outer_d - wall_t * 2.0 - 0.12)), Vector3(dx_p, y0 + 0.125, 0.0), uv_roof_alt)
+	if merge_roof_left:
+		_add_box(st, Vector3(0.18, 0.025, maxf(0.4, outer_d - wall_t * 2.0)), Vector3(tx0 + 0.09, y0 + 0.128, 0.0), uv_trim)
+	if merge_roof_right:
+		_add_box(st, Vector3(0.18, 0.025, maxf(0.4, outer_d - wall_t * 2.0)), Vector3(tx1 - 0.09, y0 + 0.128, 0.0), uv_trim)
 
+	# 南侧正立面女墙 + 压顶条（始终连续，防前坠）
 	var cop_sp: Vector2 = _clamp_x_span(tx0 - 0.11, tx1 + 0.11, tx0 + 0.01, tx1 - 0.01, connect_left, connect_right)
+	_add_box(st, Vector3(outer_w, ph, wall_t), Vector3(outer_cx, y0 + ph * 0.5, hz - wall_t * 0.5), uv_wall)
 	_add_box(st, Vector3(cop_sp.y, 0.09, wall_t + 0.06), Vector3(cop_sp.x, y0 + ph + 0.04, hz - wall_t * 0.5), uv_roof_alt)
-	_add_box(st, Vector3(cop_sp.y, 0.09, wall_t + 0.06), Vector3(cop_sp.x, y0 + ph + 0.04, -hz + wall_t * 0.5), uv_roof_alt)
-	if not connect_left:
-		_add_box(st, Vector3(wall_t + 0.06, 0.09, fd + 0.22), Vector3(hx0 + wall_t * 0.5, y0 + ph + 0.04, 0.0), uv_roof_alt)
-	if not connect_right:
-		_add_box(st, Vector3(wall_t + 0.06, 0.09, fd + 0.22), Vector3(hx1 - wall_t * 0.5, y0 + ph + 0.04, 0.0), uv_roof_alt)
 
+	# 北侧女墙（支持自动开 1.8m 石框天台入口！）
+	var back_ops: Array = rooftop_openings.get("back", []) as Array
+	var back_segs: Array[Vector2] = _split_span_by_openings(hx0, hx1, back_ops, 0.90)
+	for bs in back_segs:
+		var bw_s: float = bs.y - bs.x
+		var bcx_s: float = (bs.x + bs.y) * 0.5
+		_add_box(st, Vector3(bw_s, ph, wall_t), Vector3(bcx_s, y0 + ph * 0.5, -hz + wall_t * 0.5), uv_wall)
+		_add_box(st, Vector3(bw_s + 0.04, 0.09, wall_t + 0.06), Vector3(bcx_s, y0 + ph + 0.04, -hz + wall_t * 0.5), uv_roof_alt)
+	for bop in back_ops:
+		var bx_o: float = float(bop)
+		for side_p in [-1.0, 1.0]:
+			var px_p: float = clampf(bx_o + side_p * 0.96, hx0 + 0.14, hx1 - 0.14)
+			_add_box(st, Vector3(0.28, ph + 0.22, 0.30), Vector3(px_p, y0 + (ph + 0.22) * 0.5, -hz + wall_t * 0.5), uv_trim)
+
+	# 西侧女墙（非共墙且非天台贯通时，支持自动开 1.8m 阶梯门洞）
+	if not connect_left:
+		var left_ops: Array = rooftop_openings.get("left", []) as Array
+		var left_segs: Array[Vector2] = _split_span_by_openings(-hz, hz, left_ops, 0.90)
+		for ls in left_segs:
+			var ld_s: float = ls.y - ls.x
+			var lcz_s: float = (ls.x + ls.y) * 0.5
+			_add_box(st, Vector3(wall_t, ph, ld_s), Vector3(hx0 + wall_t * 0.5, y0 + ph * 0.5, lcz_s), uv_wall)
+			_add_box(st, Vector3(wall_t + 0.06, 0.09, ld_s + 0.04), Vector3(hx0 + wall_t * 0.5, y0 + ph + 0.04, lcz_s), uv_roof_alt)
+		for lop in left_ops:
+			var lz_o: float = float(lop)
+			for side_p in [-1.0, 1.0]:
+				var pz_p: float = clampf(lz_o + side_p * 0.96, -hz + 0.14, hz - 0.14)
+				_add_box(st, Vector3(0.30, ph + 0.22, 0.28), Vector3(hx0 + wall_t * 0.5, y0 + (ph + 0.22) * 0.5, pz_p), uv_trim)
+
+	# 东侧女墙（非共墙且非天台贯通时，支持自动开 1.8m 阶梯门洞）
+	if not connect_right:
+		var right_ops: Array = rooftop_openings.get("right", []) as Array
+		var right_segs: Array[Vector2] = _split_span_by_openings(-hz, hz, right_ops, 0.90)
+		for rs in right_segs:
+			var rd_s: float = rs.y - rs.x
+			var rcz_s: float = (rs.x + rs.y) * 0.5
+			_add_box(st, Vector3(wall_t, ph, rd_s), Vector3(hx1 - wall_t * 0.5, y0 + ph * 0.5, rcz_s), uv_wall)
+			_add_box(st, Vector3(wall_t + 0.06, 0.09, rd_s + 0.04), Vector3(hx1 - wall_t * 0.5, y0 + ph + 0.04, rcz_s), uv_roof_alt)
+		for rop in right_ops:
+			var rz_o: float = float(rop)
+			for side_p in [-1.0, 1.0]:
+				var pz_p: float = clampf(rz_o + side_p * 0.96, -hz + 0.14, hz - 0.14)
+				_add_box(st, Vector3(0.30, ph + 0.22, 0.28), Vector3(hx1 - wall_t * 0.5, y0 + (ph + 0.22) * 0.5, pz_p), uv_trim)
+
+	# 四角立柱垛口（非共墙角）
 	for sx in [-1.0, 1.0]:
 		if (sx < 0.0 and connect_left) or (sx > 0.0 and connect_right):
 			continue
 		var px_c: float = (hx0 + 0.12) if sx < 0.0 else (hx1 - 0.12)
 		for sz in [-1.0, 1.0]:
 			_add_box(st, Vector3(0.36, ph + 0.28, 0.36), Vector3(px_c, y0 + (ph + 0.28) * 0.5, sz * (hz - 0.12)), uv_trim)
+
+	# 精致石木天台出入舱口 (Rooftop Access Hatch, 位于北侧中段，低矮不遮挡视线且支持直接点击上下楼!)
+	if show_hatch:
+		var h_cz: float = -fd * 0.5 + 0.72
+		_add_box(st, Vector3(1.12, 0.18, 1.12), Vector3(cx_off, y0 + 0.20, h_cz), uv_wall)
+		_add_box(st, Vector3(1.18, 0.07, 1.18), Vector3(cx_off, y0 + 0.30, h_cz), uv_trim)
+		_add_tilted_box(st, Vector3(0.96, 0.07, 0.96), Vector3(cx_off, y0 + 0.35, h_cz), Vector3(0.10, 0.0, 0.0), uv_roof_alt)
+		_add_box(st, Vector3(0.24, 0.05, 0.07), Vector3(cx_off, y0 + 0.37, h_cz + 0.36), uv_trim)
 
 
 static func _build_dome_kasbah_roof(
@@ -1092,6 +1228,14 @@ static func _build_gable_roof_z(st: SurfaceTool, fw: float, fd: float, y0: float
 		var fasc_mid_f: float = (frac_min + 1.0) * 0.5
 		for fz_s in [-1.0, 1.0]:
 			_add_tilted_box(st, Vector3(eff_slope_len + (0.0 if side_conn else 0.06), 0.18, 0.14), Vector3(cx_off + s * span_half * (1.0 - fasc_mid_f), y0 + rh * fasc_mid_f + 0.08, fz_s * (roof_d * 0.5 - 0.04)), Vector3(0.0, 0.0, -s * ang), uv_trim)
+		# 5th-facade standing-seam tile batten ribs + stepped course shadow bands (strictly inside side_conn!)
+		var n_ribs_z: int = maxi(4, int(round(roof_d / 1.05)))
+		for rbi in range(n_ribs_z):
+			var rbz: float = -roof_d * 0.43 + float(rbi) * (roof_d * 0.86 / float(maxi(1, n_ribs_z - 1)))
+			_add_tilted_box(st, Vector3(eff_slope_len * 0.94, 0.055, 0.09), Vector3(cx_off + s * span_half * (1.0 - fasc_mid_f), y0 + rh * fasc_mid_f + 0.155, rbz) + n_sl * 0.06, Vector3(0.0, 0.0, -s * ang), uv_roof_alt)
+		for cbi in [1, 2, 3]:
+			var cbf: float = lerpf(frac_min, 1.0, float(cbi) / 4.2)
+			_add_tilted_box(st, Vector3(0.11, 0.045, roof_d - 0.10), Vector3(cx_off + s * span_half * (1.0 - cbf), y0 + rh * cbf + 0.145, 0.0) + n_sl * 0.055, Vector3(0.0, 0.0, -s * ang), uv_roof_alt)
 
 	for gz_s in [-1.0, 1.0]:
 		var gz: float = gz_s * (fd * 0.5 + 0.05)
@@ -1109,7 +1253,9 @@ static func _build_gable_roof_z(st: SurfaceTool, fw: float, fd: float, y0: float
 	_add_box(st, Vector3(0.26, 0.22, roof_d + 0.08), Vector3(cx_off, y0 + rh + 0.15, 0.0), uv_roof_alt)
 	for rti in range(n_raf):
 		var rtz: float = -roof_d * 0.44 + float(rti) * (roof_d * 0.88 / float(maxi(1, n_raf - 1)))
-		_add_box(st, Vector3(0.32, 0.10, 0.22), Vector3(cx_off, y0 + rh + 0.27, rtz), uv_roof)
+		_add_box(st, Vector3(0.34, 0.11, 0.24), Vector3(cx_off, y0 + rh + 0.28, rtz), uv_roof)
+	for fin_z in [-1.0, 1.0]:
+		_add_box(st, Vector3(0.32, 0.18, 0.24), Vector3(cx_off, y0 + rh + 0.30, fin_z * (roof_d * 0.5 - 0.06)), uv_trim)
 
 
 static func _build_gable_roof_x(st: SurfaceTool, fw: float, fd: float, y0: float, rh: float, uv_wall: Vector2, uv_trim: Vector2, uv_roof: Vector2, uv_roof_alt: Vector2, cx_off: float = 0.0, connect_left: bool = false, connect_right: bool = false) -> void:
@@ -1149,9 +1295,26 @@ static func _build_gable_roof_x(st: SurfaceTool, fw: float, fd: float, y0: float
 		var rx_p: float = lerpf(raf_x0, raf_x1, float(rxi) / float(maxi(1, n_raf_x - 1)))
 		for rz_s in [-1.0, 1.0]:
 			_add_box(st, Vector3(0.10, 0.10, 0.26), Vector3(rx_p, y0 - 0.02, rz_s * (span_half - 0.04)), uv_trim)
-		_add_box(st, Vector3(0.22, 0.10, 0.32), Vector3(rx_p, y0 + rh + 0.27, 0.0), uv_roof)
+		_add_box(st, Vector3(0.24, 0.11, 0.34), Vector3(rx_p, y0 + rh + 0.28, 0.0), uv_roof)
+	# 5th-facade standing-seam barrel tile ribs + horizontal stepped tile courses (strictly inside party walls!)
+	var n_ribs_x: int = maxi(4, int(round((raf_x1 - raf_x0) / 1.05)))
+	for side_i2 in [-1, 1]:
+		var s2: float = float(side_i2)
+		var n_sl2: Vector3 = Vector3(0.0, cos(ang), s2 * sin(ang))
+		for rbi2 in range(n_ribs_x):
+			var rbx: float = lerpf(raf_x0, raf_x1, float(rbi2) / float(maxi(1, n_ribs_x - 1)))
+			_add_tilted_box(st, Vector3(0.09, 0.055, slope_len * 0.94), Vector3(rbx, y0 + rh * 0.5 + 0.145, s2 * span_half * 0.5) + n_sl2 * 0.06, Vector3(s2 * ang, 0.0, 0.0), uv_roof_alt)
+		for cbi2 in [1, 2, 3]:
+			var fm_c: float = float(cbi2) / 4.2
+			var c_sp: Vector2 = _clamp_x_span(rx0 + 0.06, rx1 - 0.06, tx0 + 0.08, tx1 - 0.08, connect_left, connect_right)
+			_add_tilted_box(st, Vector3(c_sp.y, 0.045, 0.11), Vector3(c_sp.x, y0 + rh * fm_c + 0.145, s2 * span_half * (1.0 - fm_c)) + n_sl2 * 0.055, Vector3(s2 * ang, 0.0, 0.0), uv_roof_alt)
 	var ridge_sp: Vector2 = _clamp_x_span(rx0 - 0.06, rx1 + 0.06, tx0 + 0.06, tx1 - 0.06, connect_left, connect_right)
-	_add_box(st, Vector3(ridge_sp.y, 0.20, 0.24), Vector3(ridge_sp.x, y0 + rh + 0.15, 0.0), uv_roof_alt)
+	_add_box(st, Vector3(ridge_sp.y, 0.22, 0.26), Vector3(ridge_sp.x, y0 + rh + 0.16, 0.0), uv_roof_alt)
+	for fin_x in [-1.0, 1.0]:
+		if (fin_x < 0.0 and connect_left) or (fin_x > 0.0 and connect_right):
+			continue
+		var fx_fin: float = (rx0 + 0.06) if fin_x < 0.0 else (rx1 - 0.06)
+		_add_box(st, Vector3(0.24, 0.18, 0.34), Vector3(fx_fin, y0 + rh + 0.30, 0.0), uv_trim)
 
 
 static func _build_shed_roof(st: SurfaceTool, fw: float, fd: float, y0: float, rh: float, uv_wall: Vector2, uv_trim: Vector2, uv_roof: Vector2, uv_roof_alt: Vector2, cx_off: float = 0.0, connect_left: bool = false, connect_right: bool = false) -> void:
@@ -1180,8 +1343,15 @@ static func _build_shed_roof(st: SurfaceTool, fw: float, fd: float, y0: float, r
 			continue
 		_add_tilted_box(st, Vector3(0.14, 0.18, slope_len + 0.06), Vector3(roof_cx + sx * (roof_w * 0.5 + 0.02), y0 + rh * 0.5 + 0.12, 0.0), Vector3(ang, 0.0, 0.0), uv_trim)
 	var eave_sp: Vector2 = _clamp_x_span(rx0 - 0.07, rx1 + 0.07, tx0 + 0.05, tx1 - 0.05, connect_left, connect_right)
+	# 5th-facade standing-seam ribs along shed slope
+	var sh_x0: float = (rx0 + 0.24) if connect_left else (roof_cx - roof_w * 0.44)
+	var sh_x1: float = (rx1 - 0.24) if connect_right else (roof_cx + roof_w * 0.44)
+	var n_sh_ribs: int = maxi(4, int(round((sh_x1 - sh_x0) / 1.05)))
+	for sri in range(n_sh_ribs):
+		var srx: float = lerpf(sh_x0, sh_x1, float(sri) / float(maxi(1, n_sh_ribs - 1)))
+		_add_tilted_box(st, Vector3(0.09, 0.055, slope_len * 0.94), Vector3(srx, y0 + rh * 0.5 + 0.16, 0.0) + n_sl * 0.06, Vector3(ang, 0.0, 0.0), uv_roof_alt)
 	_add_box(st, Vector3(eave_sp.y, 0.12, 0.12), Vector3(eave_sp.x, y0 + 0.04, roof_d * 0.5 + 0.02), uv_trim)
-	_add_box(st, Vector3(eave_sp.y, 0.14, 0.12), Vector3(eave_sp.x, y0 + rh + 0.15, -roof_d * 0.5 - 0.02), uv_trim)
+	_add_box(st, Vector3(eave_sp.y, 0.18, 0.22), Vector3(eave_sp.x, y0 + rh + 0.18, -roof_d * 0.5 - 0.02), uv_roof_alt)
 
 
 static func _build_mansard_roof(st: SurfaceTool, fw: float, fd: float, y0: float, rh: float, uv_trim: Vector2, uv_accent: Vector2, uv_roof: Vector2, uv_roof_alt: Vector2, cx_off: float = 0.0, connect_left: bool = false, connect_right: bool = false) -> void:
@@ -1214,6 +1384,13 @@ static func _build_mansard_roof(st: SurfaceTool, fw: float, fd: float, y0: float
 	var pad_r: float = 0.0 if connect_right else 0.015
 	_add_asym_frustum_box(st, bx0 - pad_l, bx1 + pad_r, base_d + 0.03, mx0 - pad_l, mx1 + pad_r, mid_d + 0.03, y_bot, y_mid, uv_roof_alt, uv_roof_alt)
 	_add_asym_frustum_box(st, mx0, mx1, mid_d, cx0, cx1, cap_d, y_mid - 0.015, y0 + rh, uv_roof, uv_roof)
+	# 5th-facade mansard stepped slate course bands (clamped strictly inside party walls!)
+	for mb_t in [0.56, 0.78]:
+		var mb_x0: float = lerpf(bx0, cx0, float(mb_t))
+		var mb_x1: float = lerpf(bx1, cx1, float(mb_t))
+		var mb_d: float = lerpf(base_d, cap_d, float(mb_t)) + 0.06
+		var mb_sp: Vector2 = _clamp_x_span(mb_x0 - 0.03, mb_x1 + 0.03, tx0 + 0.05, tx1 - 0.05, connect_left, connect_right)
+		_add_box(st, Vector3(mb_sp.y, 0.06, mb_d), Vector3(mb_sp.x, lerpf(y_bot, y0 + rh, float(mb_t)), 0.0), uv_roof_alt)
 	# Upper mansard deck cornice, slate flat deck, and cresting rail (suppressed on party-wall edges)
 	var ucorn_sp: Vector2 = _clamp_x_span(cx0 - 0.11, cx1 + 0.11, tx0 + 0.06, tx1 - 0.06, connect_left, connect_right)
 	var udeck_sp: Vector2 = _clamp_x_span(cx0 - 0.03, cx1 + 0.03, tx0 + 0.06, tx1 - 0.06, connect_left, connect_right)
@@ -1288,7 +1465,16 @@ static func _build_gambrel_roof_z(st: SurfaceTool, fw: float, fd: float, y0: flo
 			_add_tilted_box(st, Vector3(eff_len_low + (0.0 if side_conn else 0.04), 0.21, 0.16), Vector3(cx_off + s * lerpf(hx_base, hx_knee, low_mid_t), lerpf(y0, y_knee, low_mid_t) + 0.08, fz_low), Vector3(0.0, 0.0, -s * ang_low), uv_trim)
 			_add_tilted_box(st, Vector3(len_up + 0.04, 0.21, 0.16), Vector3(cx_off + s * hx_knee * 0.5, (y_knee + y_peak) * 0.5 + 0.09, fz_up), Vector3(0.0, 0.0, -s * ang_up), uv_trim)
 
-	_add_box(st, Vector3(0.28, 0.20, roof_d + 0.10), Vector3(cx_off, y_peak + 0.14, 0.0), uv_roof_alt)
+	_add_box(st, Vector3(0.28, 0.22, roof_d + 0.10), Vector3(cx_off, y_peak + 0.15, 0.0), uv_roof_alt)
+	var n_grib: int = maxi(4, int(round(roof_d / 1.05)))
+	for gri in range(n_grib):
+		var grz: float = -roof_d * 0.43 + float(gri) * (roof_d * 0.86 / float(maxi(1, n_grib - 1)))
+		_add_box(st, Vector3(0.34, 0.10, 0.22), Vector3(cx_off, y_peak + 0.27, grz), uv_roof)
+		for side_g in [-1.0, 1.0]:
+			var n_ug: Vector3 = Vector3(side_g * sin(ang_up), cos(ang_up), 0.0)
+			_add_tilted_box(st, Vector3(len_up * 0.92, 0.05, 0.09), Vector3(cx_off + side_g * hx_knee * 0.5, (y_knee + y_peak) * 0.5 + 0.14, grz) + n_ug * 0.05, Vector3(0.0, 0.0, -side_g * ang_up), uv_roof_alt)
+	for gfin in [-1.0, 1.0]:
+		_add_box(st, Vector3(0.32, 0.18, 0.24), Vector3(cx_off, y_peak + 0.29, gfin * (roof_d * 0.5 - 0.04)), uv_trim)
 
 
 static func _build_hip_pavilion_roof(st: SurfaceTool, fw: float, fd: float, y0: float, rh: float, uv_trim: Vector2, uv_brass: Vector2, uv_roof: Vector2, uv_roof_alt: Vector2, cx_off: float = 0.0, connect_left: bool = false, connect_right: bool = false) -> void:
@@ -1302,7 +1488,7 @@ static func _build_hip_pavilion_roof(st: SurfaceTool, fw: float, fd: float, y0: 
 		var tw: float = maxf(0.55, (fw + 0.72) * flare)
 		var td: float = maxf(0.55, (fd + 0.72) * flare)
 		var sp_t: Vector2 = _clamp_x_span(cx_off - tw * 0.5, cx_off + tw * 0.5, tx0 + 0.06, tx1 - 0.06, connect_left, connect_right)
-		var r_uv: Vector2 = uv_roof_alt if (ti == 0) else uv_roof
+		var r_uv: Vector2 = uv_roof_alt if (ti == 0 or ti == 2 or ti == 4) else uv_roof
 		_add_box(st, Vector3(sp_t.y, step_h * 1.15, td), Vector3(sp_t.x, y0 + (float(ti) + 0.45) * step_h, 0.0), r_uv)
 		if ti == 0:
 			var sp_tr: Vector2 = _clamp_x_span(cx_off - (tw + 0.12) * 0.5, cx_off + (tw + 0.12) * 0.5, tx0 + 0.05, tx1 - 0.05, connect_left, connect_right)
@@ -1327,7 +1513,9 @@ static func _build_party_wall_parapet(
 	connect_left: bool,
 	connect_right: bool,
 	uv_stone_a: Vector2,
-	uv_stone_b: Vector2
+	uv_stone_b: Vector2,
+	merge_roof_left: bool = false,
+	merge_roof_right: bool = false
 ) -> void:
 	## Builds a half-width (0.214m) masonry party-wall pilaster & profile-matched roof firewall coping
 	## strictly inside each connected boundary (x = edge_x - sign_x * 0.11). Two joined townhouses combine
@@ -1385,6 +1573,9 @@ static func _build_party_wall_parapet(
 					var zm_c: float = zs_m * (cap_d * 0.5 + 0.09 + slope_dz * 0.5)
 					_add_tilted_box(st, Vector3(wall_t, 0.10, ms_len), Vector3(px, eave_y + 0.06 + slope_dy * 0.5, zm_c), Vector3(zs_m * ms_ang, 0.0, 0.0), uv_stone_b)
 			"flat_parapet", "dome_kasbah":
+				if roof_type == "flat_parapet" and ((side_s < 0.0 and merge_roof_left) or (side_s > 0.0 and merge_roof_right)):
+					# Merged contiguous flat-parapet rooftops drop the dividing firewall above eave_y!
+					continue
 				var fp_h: float = (0.58 if roof_type == "dome_kasbah" else clampf(roof_h * 0.42, 0.52, 0.95)) + 0.18
 				_add_box(st, Vector3(wall_t, fp_h + 0.08, top_d + 0.16), Vector3(px, eave_y + fp_h * 0.5 - 0.04, 0.0), uv_stone_a)
 				_add_box(st, Vector3(wall_t, 0.10, top_d + 0.22), Vector3(px, eave_y + fp_h + 0.05, 0.0), uv_stone_b)

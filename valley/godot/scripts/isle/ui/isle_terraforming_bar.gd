@@ -20,6 +20,7 @@ signal build_command(command: String)
 signal mode_selected(mode_id: String)
 signal path_kind_selected(path_kind: int, design_slot: int)
 signal voxel_options_changed()
+signal roof_cutaway_toggled()
 signal apply_requested()
 signal exit_requested()
 signal permit_locked_clicked(label: String)
@@ -86,6 +87,8 @@ var _btn_vox_mode: Rect2 = Rect2()
 var _btn_vox_rot: Rect2 = Rect2()
 var _btn_vox_stamp_sample: Rect2 = Rect2()
 var _btn_vox_stamp_apply: Rect2 = Rect2()
+var _btn_vox_cutaway: Rect2 = Rect2()
+var roof_cutaway_active: bool = false
 var _hover_vox_tip: String = ""
 var _swatch_pop_rect: Rect2 = Rect2()
 var _swatch_rects: Array[Dictionary] = []
@@ -169,6 +172,12 @@ func sync_stock_dict(pockets: IslePockets, home: IsleHome, costs: Dictionary, pr
 func set_stock(label: String) -> void:
 	if label != _stock:
 		_stock = label
+		queue_redraw()
+
+
+func set_roof_cutaway_active(active: bool) -> void:
+	if roof_cutaway_active != active:
+		roof_cutaway_active = active
 		queue_redraw()
 
 
@@ -315,6 +324,8 @@ func _collect_hit_rects() -> Dictionary:
 			hits["vox_stamp_sample"] = _btn_vox_stamp_sample
 		if _btn_vox_stamp_apply.has_area():
 			hits["vox_stamp_apply"] = _btn_vox_stamp_apply
+		if _btn_vox_cutaway.has_area():
+			hits["vox_cutaway"] = _btn_vox_cutaway
 	if _swatch_open:
 		if _btn_design_prev.has_area():
 			hits["d_prev"] = _btn_design_prev
@@ -462,6 +473,7 @@ func get_button_rect(btn_id: String) -> Rect2:
 		"vox_rot": return _btn_vox_rot
 		"vox_stamp_sample": return _btn_vox_stamp_sample
 		"vox_stamp_apply": return _btn_vox_stamp_apply
+		"vox_cutaway": return _btn_vox_cutaway
 		"design_prev": return _btn_design_prev
 		"design_next": return _btn_design_next
 	if btn_id.begins_with("vox_tab_"):
@@ -520,6 +532,8 @@ func get_layout_audit() -> Dictionary:
 			rects.append(_btn_vox_stamp_sample)
 		if _btn_vox_stamp_apply.has_area():
 			rects.append(_btn_vox_stamp_apply)
+		if _btn_vox_cutaway.has_area():
+			rects.append(_btn_vox_cutaway)
 		for vs_d in _vox_shape_rects:
 			rects.append(vs_d["rect"] as Rect2)
 		for vm_d in _vox_mat_rects:
@@ -595,6 +609,11 @@ func handle_click(mp: Vector2) -> bool:
 			queue_redraw()
 			return true
 	if _active_mode() == "voxel":
+		if _btn_vox_cutaway.has_area() and _btn_vox_cutaway.has_point(mp):
+			roof_cutaway_toggled.emit()
+			ValleyPocketUiTheme.play_sfx("tab", self)
+			queue_redraw()
+			return true
 		for vt_d in _vox_tab_rects:
 			if (vt_d["rect"] as Rect2).has_point(mp):
 				if terraforming != null:
@@ -970,6 +989,7 @@ func _compute_layout() -> void:
 	_btn_vox_rot = Rect2()
 	_btn_vox_stamp_sample = Rect2()
 	_btn_vox_stamp_apply = Rect2()
+	_btn_vox_cutaway = Rect2()
 	if _active_mode() == "voxel":
 		var subtab := _voxel_subtab()
 		var wide_sub := vs.x >= 760.0
@@ -1042,11 +1062,11 @@ func _compute_layout() -> void:
 				})
 				mx += m_w + m_gap
 			top_y_ref = mp_y
-		# Compact 3-tab selector strip [基础][功能][印章] centered cleanly above active voxel sub-panel!
+		# Compact 3-tab selector strip + [揭顶] cutaway toggle centered cleanly above active voxel sub-panel!
 		var t_w := 46.0 if wide_sub else 42.0
 		var t_h := 22.0
 		var t_gap := 3.0
-		var tp_w := 10.0 + 3.0 * t_w + 2.0 * t_gap
+		var tp_w := 10.0 + 4.0 * t_w + 3.0 * t_gap
 		var tp_h := t_h + 6.0
 		var tp_x := clampf(roundf(bx + (bw - tp_w) * 0.5), 6.0, vs.x - tp_w - 6.0)
 		var tp_y := top_y_ref - tp_h - 4.0
@@ -1059,6 +1079,7 @@ func _compute_layout() -> void:
 		]:
 			_vox_tab_rects.append({"id": String(td["id"]), "short": String(td["short"]), "name": String(td["name"]), "rect": Rect2(tx, tp_y + 3.0, t_w, t_h)})
 			tx += t_w + t_gap
+		_btn_vox_cutaway = Rect2(tx, tp_y + 3.0, t_w, t_h)
 	else:
 		var labels := WATER_TOOLS if _active_mode() == "water" else (["筑高 +1", "削平 -1"] if _active_mode() == "cliff" else [])
 		for i in range(labels.size()):
@@ -1171,6 +1192,8 @@ func _draw() -> void:
 				var td := _vox_tab_rects[ti]
 				var is_sel_t := String(td["id"]) == subtab
 				M.draw_icon_keycap(self, td["rect"] as Rect2, "", String(td["short"]), "mint" if is_sel_t else "normal", is_sel_t or _kstate.is_pressed("vt_%d" % ti), _kstate.is_hovered("vt_%d" % ti))
+			if _btn_vox_cutaway.has_area():
+				M.draw_icon_keycap(self, _btn_vox_cutaway, "", "揭顶", "mint" if roof_cutaway_active else "normal", roof_cutaway_active or _kstate.is_pressed("vox_cutaway"), _kstate.is_hovered("vox_cutaway"))
 		M.draw_chassis(self, _vox_shape_panel, true, M.COL_PANEL)
 		if subtab == "stamp":
 			var sel_slot := _voxel_stamp_slot()

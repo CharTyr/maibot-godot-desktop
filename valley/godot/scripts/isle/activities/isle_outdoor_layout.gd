@@ -59,7 +59,7 @@ static func blocks(iid: String, def: Dictionary, meta: Dictionary) -> bool:
 static func snap(tm, db, catalog, iid: String, cell: Vector2i, ignore := "", preferred_slot := -1) -> Dictionary:
 	if db == null or db.get_item(iid).get("place") != "surface":
 		return {}
-	var host: Dictionary = tm.get_any_placement_at(cell.x, cell.y)
+	var host: Dictionary = tm.get_rooftop_placement_at(cell.x, cell.y) if tm.has_rooftop_surface(cell.x, cell.y) else tm.get_any_placement_at(cell.x, cell.y)
 	if host.is_empty():
 		# Fallback to 1m voxel block/pillar tabletop slots (`vox_surf_cx_cz`) when no furniture host occupies the cell.
 		var vslots: Array[Dictionary] = tm.get_voxel_surface_slots(cell.x, cell.y)

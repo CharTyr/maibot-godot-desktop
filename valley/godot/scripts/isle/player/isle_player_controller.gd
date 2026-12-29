@@ -840,6 +840,12 @@ func _unhandled_input(event: InputEvent) -> void:
 						if not ke.is_command_or_control_pressed():
 							camera_rig.toggle_overhead_view(false)
 							_mark_input_handled()
+					KEY_U:
+						if not ke.is_command_or_control_pressed():
+							var uk: Variant = _resolve_kernel()
+							if uk != null and uk.has_method("toggle_roof_cutaway_op"):
+								uk.call("toggle_roof_cutaway_op")
+								_mark_input_handled()
 					KEY_HOME:
 						camera_rig.step_peek_yaw(0)
 						## Home resolves one valid visible resident (adopting it into view_cid).

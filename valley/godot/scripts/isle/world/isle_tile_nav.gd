@@ -308,6 +308,17 @@ func _fill_walkable_rect(x0: int, z0: int, x1: int, z1: int) -> void:
 				if vox_br.has(vci):
 					br_bits[vci] = 1
 
+	# 3c. Walkable flat_parapet house rooftop terraces (walkable unless blocked by rooftop furniture or rooftop voxels!)
+	var rt_surfs := tile_map._rooftop_surface_by_idx
+	if not rt_surfs.is_empty():
+		var rt_occ := tile_map._rooftop_occ_by_cell
+		for ci_v in rt_surfs:
+			var rci: int = int(ci_v)
+			var rcz: int = rci / w
+			var rcx: int = rci - rcz * w
+			if rcx >= x0 and rcx < x1 and rcz >= z0 and rcz < z1:
+				w_bits[rci] = 0 if (rt_occ.has(rci) or rt_blocked.has(rci)) else 1
+
 	# 4. Landmark & lake-ridge border exclusions (exact precedence match)
 	if has_po and not bool(tile_map.landmarks.get("plaza_props_movable", false)):
 		var po := tile_map.get_plaza_origin()
@@ -646,20 +657,23 @@ static func _can_step_ramp_codes(dx: int, dz: int, h0: int, h1: int, r0: int, r1
 static func _voxel_edge_info(tm: IsleTileMapScript, cx: int, cz: int, dx: int, dz: int) -> Dictionary:
 	## Returns shared-edge contact height and cheek-wall status when exiting cell (cx, cz) in direction (dx, dz).
 	var ci := cz * IsleTileMapScript.WIDTH + cx
+	if tm._rooftop_surface_by_idx.has(ci):
+		var rs: Dictionary = tm._rooftop_surface_by_idx[ci] as Dictionary
+		return {"ok": true, "side": false, "y": float(rs.get("top_y", 4.88)), "is_deck": true, "is_stair": false, "is_rooftop": true, "surf": rs}
 	if tm._voxel_surface_by_idx.has(ci):
 		var vs: Dictionary = tm._voxel_surface_by_idx[ci] as Dictionary
 		if String(vs.get("kind", "")) == "deck":
-			return {"ok": true, "side": false, "y": float(vs.get("top_y", 0.0)), "is_deck": true, "is_stair": false, "surf": vs}
+			return {"ok": true, "side": false, "y": float(vs.get("top_y", 0.0)), "is_deck": true, "is_stair": false, "is_rooftop": false, "surf": vs}
 		var dir_s := String(vs.get("dir", "north"))
 		var ax := 1 if dir_s == "east" else (-1 if dir_s == "west" else 0)
 		var az := -1 if dir_s == "north" else (1 if dir_s == "south" else 0)
 		var lo_y := float(vs.get("low_y", 0.0))
 		var hi_y := float(vs.get("high_y", 1.0))
 		if dx == ax and dz == az:
-			return {"ok": true, "side": false, "y": hi_y, "is_deck": false, "is_stair": true, "surf": vs}
+			return {"ok": true, "side": false, "y": hi_y, "is_deck": false, "is_stair": true, "is_rooftop": false, "surf": vs}
 		if dx == -ax and dz == -az:
-			return {"ok": true, "side": false, "y": lo_y, "is_deck": false, "is_stair": true, "surf": vs}
-		return {"ok": false, "side": true, "y": 0.5 * (lo_y + hi_y), "is_deck": false, "is_stair": true, "surf": vs}
+			return {"ok": true, "side": false, "y": lo_y, "is_deck": false, "is_stair": true, "is_rooftop": false, "surf": vs}
+		return {"ok": false, "side": true, "y": 0.5 * (lo_y + hi_y), "is_deck": false, "is_stair": true, "is_rooftop": false, "surf": vs}
 	var rd := tm.get_ramp_at(cx, cz)
 	if not rd.is_empty():
 		var rc := _encode_ramp_dir(String(rd.get("dir", "")))
@@ -669,17 +683,40 @@ static func _voxel_edge_info(tm: IsleTileMapScript, cx: int, cz: int, dx: int, d
 		var rlo := IsleTileMapScript.tier_y(rlv)
 		var rhi := IsleTileMapScript.tier_y(rlv + 1)
 		if dx == rax and dz == raz:
-			return {"ok": true, "side": false, "y": rhi, "is_deck": false, "is_stair": false, "surf": {}}
+			return {"ok": true, "side": false, "y": rhi, "is_deck": false, "is_stair": false, "is_rooftop": false, "surf": {}}
 		if dx == -rax and dz == -raz:
-			return {"ok": true, "side": false, "y": rlo, "is_deck": false, "is_stair": false, "surf": {}}
-		return {"ok": false, "side": true, "y": 0.5 * (rlo + rhi), "is_deck": false, "is_stair": false, "surf": {}}
-	return {"ok": true, "side": false, "y": tm.cell_surface_y(cx, cz), "is_deck": false, "is_stair": false, "surf": {}}
+			return {"ok": true, "side": false, "y": rlo, "is_deck": false, "is_stair": false, "is_rooftop": false, "surf": {}}
+		return {"ok": false, "side": true, "y": 0.5 * (rlo + rhi), "is_deck": false, "is_stair": false, "is_rooftop": false, "surf": {}}
+	return {"ok": true, "side": false, "y": tm.cell_surface_y(cx, cz), "is_deck": false, "is_stair": false, "is_rooftop": false, "surf": {}}
 
 
 static func _can_step_voxel_cells(tm: IsleTileMapScript, from_c: Vector2i, to_c: Vector2i, dx: int, dz: int) -> int:
-	## Symmetric edge-contact height step rule (<= 0.58m) + strict cheek-wall guard for voxel decks, bridges & stairs.
+	## Symmetric edge-contact height step rule (<= 0.58m) + strict cheek-wall & rooftop parapet guard.
 	var ef := _voxel_edge_info(tm, from_c.x, from_c.y, dx, dz)
 	var et := _voxel_edge_info(tm, to_c.x, to_c.y, -dx, -dz)
+	var rt_f := bool(ef.get("is_rooftop", false))
+	var rt_t := bool(et.get("is_rooftop", false))
+	if rt_f and rt_t:
+		var sf_r: Dictionary = ef["surf"] as Dictionary
+		var st_r: Dictionary = et["surf"] as Dictionary
+		if String(sf_r.get("pid", "")) == String(st_r.get("pid", "")):
+			return EDGE_WALK
+		# Different flat_parapet houses: walkable across shared boundary ONLY when merged rowhouse rooftops!
+		if absf(float(ef["y"]) - float(et["y"])) > 0.58:
+			return -1
+		if dx == 1 and bool(sf_r.get("merge_r", false)) and bool(st_r.get("merge_l", false)):
+			return EDGE_WALK
+		if dx == -1 and bool(sf_r.get("merge_l", false)) and bool(st_r.get("merge_r", false)):
+			return EDGE_WALK
+		return -1
+	if rt_f and not rt_t:
+		# Never walk off the south front parapet edge of a rooftop!
+		if dz == 1:
+			return -1
+	if rt_t and not rt_f:
+		# Never walk onto a rooftop over its south front parapet edge!
+		if dz == -1:
+			return -1
 	var f_side := bool(ef["side"])
 	var t_side := bool(et["side"])
 	if f_side and t_side:
@@ -714,10 +751,10 @@ static func can_step_between_cells(tm: IsleTileMapScript, from_c: Vector2i, to_c
 	var step := to_c - from_c
 	if absi(step.x) + absi(step.y) != 1:
 		return ""
-	if not tm._voxel_surface_by_idx.is_empty():
+	if not tm._voxel_surface_by_idx.is_empty() or not tm._rooftop_surface_by_idx.is_empty():
 		var fi := from_c.y * IsleTileMapScript.WIDTH + from_c.x
 		var ti := to_c.y * IsleTileMapScript.WIDTH + to_c.x
-		if tm._voxel_surface_by_idx.has(fi) or tm._voxel_surface_by_idx.has(ti):
+		if tm._voxel_surface_by_idx.has(fi) or tm._voxel_surface_by_idx.has(ti) or tm._rooftop_surface_by_idx.has(fi) or tm._rooftop_surface_by_idx.has(ti):
 			return "walk" if _can_step_voxel_cells(tm, from_c, to_c, step.x, step.y) == EDGE_WALK else ""
 	var h0 := tm.walk_height(from_c.x, from_c.y)
 	var h1 := tm.walk_height(to_c.x, to_c.y)
@@ -738,8 +775,8 @@ static func can_step_between_cells(tm: IsleTileMapScript, from_c: Vector2i, to_c
 
 func _can_step_fast_idx(from_idx: int, to_idx: int, dx: int, dz: int, h_arr: PackedByteArray, allow_ladder: bool) -> int:
 	## Returns -1 (blocked), EDGE_WALK (0), or EDGE_LADDER (1). Exact integer mirror of can_step_between_cells.
-	if not tile_map._voxel_surface_by_idx.is_empty():
-		if tile_map._voxel_surface_by_idx.has(from_idx) or tile_map._voxel_surface_by_idx.has(to_idx):
+	if not tile_map._voxel_surface_by_idx.is_empty() or not tile_map._rooftop_surface_by_idx.is_empty():
+		if tile_map._voxel_surface_by_idx.has(from_idx) or tile_map._voxel_surface_by_idx.has(to_idx) or tile_map._rooftop_surface_by_idx.has(from_idx) or tile_map._rooftop_surface_by_idx.has(to_idx):
 			var w_v := IsleTileMapScript.WIDTH
 			return _can_step_voxel_cells(tile_map, Vector2i(from_idx % w_v, from_idx / w_v), Vector2i(to_idx % w_v, to_idx / w_v), dx, dz)
 	var h0 := h_arr[from_idx]

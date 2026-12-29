@@ -193,6 +193,7 @@ func apply_voxel_stamp(k: Variant, origin_vpos: Vector3i, stamp: Dictionary, rot
 		var dirty_acres: Array[Vector2i] = []
 		var touched_cells: Array[Vector2i] = []
 		var bridge_any := false
+		var surface_any := false
 		for item_v in to_place:
 			var item := item_v as Dictionary
 			var vp := item["vpos"] as Vector3i
@@ -203,6 +204,8 @@ func apply_voxel_stamp(k: Variant, origin_vpos: Vector3i, stamp: Dictionary, rot
 				continue
 			if bool(wr.get("bridge_changed", false)):
 				bridge_any = true
+			if bool(wr.get("surface_changed", false)):
+				surface_any = true
 			var bc := wr["cell"] as Vector2i
 			if not touched_cells.has(bc):
 				touched_cells.append(bc)
@@ -220,6 +223,7 @@ func apply_voxel_stamp(k: Variant, origin_vpos: Vector3i, stamp: Dictionary, rot
 			"cells": touched_cells,
 			"voxel_acres": dirty_acres,
 			"bridge_changed": bridge_any,
+			"surface_changed": surface_any,
 			"sea_changed": bridge_any,
 			"record": {
 				"kind": "voxel_stamp",
@@ -304,6 +308,7 @@ func replay(k: Variant, forward: bool) -> Dictionary:
 		var voxel_acres: Array[Vector2i] = []
 		var water := []
 		var sea := false
+		var vox_surface_changed := false
 		var skipped := {}
 		var pc_rep: Vector2i = k.get_player_cell()
 		var all_actors: Array[Vector2i] = actors.duplicate()
@@ -356,6 +361,8 @@ func replay(k: Variant, forward: bool) -> Dictionary:
 					var wr_s := VoxelBlocks.set_block(tm, vp_s.x, vp_s.y, vp_s.z, dest_s)
 					if bool(wr_s.get("bridge_changed", false)):
 						sea = true
+					if bool(wr_s.get("surface_changed", false)):
+						vox_surface_changed = true
 					cells.append(VoxelBlocks.voxel_to_big_cell(vp_s.x, vp_s.z))
 					for vac_s in VoxelBlocks.dirty_acres_for_voxel(vp_s.x, vp_s.z):
 						if not voxel_acres.has(vac_s):
@@ -393,6 +400,8 @@ func replay(k: Variant, forward: bool) -> Dictionary:
 					continue
 				if bool(wr.get("bridge_changed", false)):
 					sea = true
+				if bool(wr.get("surface_changed", false)):
+					vox_surface_changed = true
 				var bc := VoxelBlocks.voxel_to_big_cell(vpos.x, vpos.z)
 				cells.append(bc)
 				for vac in VoxelBlocks.dirty_acres_for_voxel(vpos.x, vpos.z):
@@ -442,7 +451,7 @@ func replay(k: Variant, forward: bool) -> Dictionary:
 			return skipped
 		if not water.is_empty():
 			TF.refresh_water(tm, water, acres)
-		return {"ok": true, "dirty_acres": acres, "voxel_acres": voxel_acres, "cells": cells, "sea_changed": sea, "skipped": skipped}
+		return {"ok": true, "dirty_acres": acres, "voxel_acres": voxel_acres, "cells": cells, "sea_changed": sea, "surface_changed": vox_surface_changed, "skipped": skipped}
 	, "", {}, true, PackedStringArray(MODULES))
 	if result.ok:
 		source.pop_back()

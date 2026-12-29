@@ -106,6 +106,11 @@ var _mat_water: StandardMaterial3D = null
 var _chunks_root: Node3D = null
 var _chunks: Dictionary = {} # "ax,az" -> Node3D
 var _chunk_sigs: Dictionary = {} # "ax,az" -> String
+var _chunk_upper_groups: Dictionary = {} # "ax,az" -> Node3D (VoxelUpperRoofGroup for O(1) cutaway)
+var _chunk_cutaway_state: Dictionary = {} # "ax,az" -> int (bit0=hidden, bit1=ray_passthrough)
+var manual_roof_cutaway: bool = false
+var _auto_cutaway_chunks: Dictionary = {} # "ax,az" -> true
+var _voxel_building_active: bool = false
 var _door_entries: Dictionary = {} # "ax,az" -> Array[Dictionary] {node, vpos, world_pos, base_yaw, cur_angle, bolted, rot_q}
 var _spout_meshes: Dictionary = {} # "ax,az" -> MeshInstance3D
 var _plaque_tex_cache: Dictionary = {} # "did|rev" -> ImageTexture
@@ -166,8 +171,33 @@ static func voxel_base_y(tile_map: IsleTileMapScript, vx: int, vz: int) -> float
 static func voxel_world_center(tile_map: IsleTileMapScript, vx: int, vy: int, vz: int) -> Vector3:
 	var wx := IsleTileMapScript.ORIGIN_X + (float(vx) + 0.5) * VOXEL_SIZE_M
 	var wz := IsleTileMapScript.ORIGIN_Z + (float(vz) + 0.5) * VOXEL_SIZE_M
+	if tile_map != null:
+		var bc := voxel_to_big_cell(vx, vz)
+		if tile_map.has_rooftop_surface(bc.x, bc.y):
+			var rs := tile_map.get_rooftop_surface(bc.x, bc.y)
+			var rt_vy := 5 if int(rs.get("floors", 1)) == 1 else 9
+			if vy >= rt_vy:
+				return Vector3(wx, float(rs.get("top_y", 4.88)) + float(vy - rt_vy) + 0.5, wz)
 	var wy := voxel_base_y(tile_map, vx, vz) + float(vy) + 0.5
 	return Vector3(wx, wy, wz)
+
+
+static func is_upper_cutaway_voxel(tile_map: IsleTileMapScript, vpos: Vector3i) -> bool:
+	## Identifies ceiling/roof voxel blocks eligible for O(1) Roof Cutaway (never cuts away walkable stairs/decks!).
+	if tile_map == null or not in_bounds_v(vpos):
+		return false
+	var bc := voxel_to_big_cell(vpos.x, vpos.z)
+	var base_vy := 0
+	if tile_map.has_rooftop_surface(bc.x, bc.y):
+		var rs := tile_map.get_rooftop_surface(bc.x, bc.y)
+		base_vy = 5 if int(rs.get("floors", 1)) == 1 else 9
+	if vpos.y < base_vy + 3:
+		return false
+	if tile_map.has_voxel_surface(bc.x, bc.y):
+		var vs := tile_map.get_voxel_surface(bc.x, bc.y)
+		if vpos.y <= int(vs.get("top_vy", -1)):
+			return false
+	return true
 
 
 static func pack_block(mat_id: int, shape_id: int, rot_q: int) -> int:
@@ -899,7 +929,12 @@ static func can_place_block(
 		if vpos.y >= deck_top_vy + 1 and vpos.y <= deck_top_vy + 2:
 			return {"ok": false, "reason": "occupied_by_placement"}
 
-	# Building footprints & doorway exit guards
+	# Building footprints, 1m sub-cell setback micro-extensions, rooftop stacking & doorway exit guards!
+	var v_wx := IsleTileMapScript.ORIGIN_X + (float(vpos.x) + 0.5) * VOXEL_SIZE_M
+	var v_wz := IsleTileMapScript.ORIGIN_Z + (float(vpos.z) + 0.5) * VOXEL_SIZE_M
+	var v_rect := Rect2(v_wx - 0.46, v_wz - 0.46, 0.92, 0.92)
+	var in_setback_or_rooftop := false
+	var bldg_at_cell_pid := ""
 	for pv in tile_map.placements.values():
 		if not (pv is Dictionary):
 			continue
@@ -912,8 +947,49 @@ static func can_place_block(
 		var bz := int(pd.get("cz", 0))
 		var bw := maxi(1, int(pd.get("w", 1)))
 		var bh := maxi(1, int(pd.get("h", 1)))
-		if cx >= bx and cx < bx + bw and cz >= bz and cz < bz + bh:
-			return {"ok": false, "reason": "building_footprint_locked"}
+		var in_fp := (cx >= bx and cx < bx + bw and cz >= bz and cz < bz + bh)
+		var is_solid_bldg := IsleBuildingSitesScript.BUILDING_KIND_SET.has(pk) and not NON_SOLID_SNAP_KINDS.has(pk) and not bool(pd.get("on_plaza", false))
+		if in_fp:
+			if not is_solid_bldg:
+				return {"ok": false, "reason": "building_footprint_locked"}
+			var winfo := _building_solid_wall_rects_world(tile_map, pd, homes_store)
+			# Case A: Rooftop voxel construction above a walkable flat_parapet house (vy >= 5 for 1F, vy >= 9 for 2F)
+			if pk == "player_house" and bool(winfo.get("is_flat", false)):
+				var rt_vy := 5 if int(winfo.get("floors", 1)) == 1 else 9
+				if vpos.y >= rt_vy:
+					if vpos.y <= rt_vy + 2 and tile_map.is_rooftop_hatch_cell(cx, cz):
+						return {"ok": false, "reason": "blocks_rooftop_hatch"}
+					if vpos.y <= rt_vy + 2 and not tile_map.get_rooftop_placement_at(cx, cz).is_empty():
+						return {"ok": false, "reason": "occupied_by_placement"}
+					in_setback_or_rooftop = true
+					bldg_at_cell_pid = String(pd.get("id", ""))
+					continue
+			# Case B: Exact 1m sub-cell check against real 3D solid wall AABBs (with 5cm inward tolerance!)
+			var hit_wall := false
+			for wr_v in (winfo.get("rects", []) as Array):
+				var wr := (wr_v as Rect2).grow(-0.05)
+				if wr.has_area() and v_rect.intersects(wr):
+					hit_wall = true
+					break
+			if hit_wall:
+				return {"ok": false, "reason": "building_footprint_locked"}
+			# Case C: Clear setback sub-cell outside actual 3D walls! Guard front doorway & open garden_door ONLY at vy <= 2
+			var main_r: Rect2 = winfo.get("main_rect", Rect2()) as Rect2
+			var door_wx := float(winfo.get("door_wx", main_r.get_center().x))
+			if vpos.y <= 2 and absf(v_wx - door_wx) < 1.05 and v_wz >= main_r.end.y - 0.10:
+				return {"ok": false, "reason": "blocks_building_door"}
+			if vpos.y <= 2 and pk == "player_house":
+				var bp_s := IsleHouseBlueprintScript._get_placement_blueprint(pd, homes_store)
+				var rooms_s: Dictionary = bp_s.get("rooms", {}) as Dictionary
+				var mid_zs := bz + bh / 2
+				if cz == mid_zs:
+					if v_wx <= main_r.position.x + 0.05 and bool((rooms_s.get("left", {}) as Dictionary).get("garden_door", false)):
+						return {"ok": false, "reason": "blocks_building_door"}
+					if v_wx >= main_r.end.x - 0.05 and bool((rooms_s.get("right", {}) as Dictionary).get("garden_door", false)):
+						return {"ok": false, "reason": "blocks_building_door"}
+			in_setback_or_rooftop = true
+			bldg_at_cell_pid = String(pd.get("id", ""))
+			continue
 		if vpos.y <= 2 and cz == bz + bh and _building_door_columns(bx, bw).has(cx):
 			return {"ok": false, "reason": "blocks_building_door"}
 		# Guard open garden_door side exit cells on player_house
@@ -928,7 +1004,9 @@ static func can_place_block(
 					return {"ok": false, "reason": "blocks_building_door"}
 
 	if vpos.y <= 2 and tile_map.is_cell_blocked_by_placement(cx, cz):
-		if not (tile_map.has_voxel_deck(cx, cz) and vpos.y > int(tile_map.get_voxel_surface(cx, cz).get("top_vy", 0)) + 2):
+		var occ_p := tile_map.get_placement_at(cx, cz)
+		var is_own_bldg := in_setback_or_rooftop and not bldg_at_cell_pid.is_empty() and String(occ_p.get("id", "")) == bldg_at_cell_pid
+		if not is_own_bldg and not (tile_map.has_voxel_deck(cx, cz) and vpos.y > int(tile_map.get_voxel_surface(cx, cz).get("top_vy", 0)) + 2):
 			return {"ok": false, "reason": "occupied_by_placement"}
 	if vpos.y <= 2 and actor_cells.has(bc):
 		return {"ok": false, "reason": "actor_standing_on_cell"}
@@ -987,6 +1065,14 @@ static func compute_face_target(tile_map: IsleTileMapScript, hit: Dictionary, re
 			if get_block(tile_map, vxz.x, vy, vxz.y) > 0:
 				return {"ok": true, "vpos": Vector3i(vxz.x, vy, vxz.y), "hit_voxel": Vector3i(vxz.x, vy, vxz.y), "normal": Vector3i(0, 1, 0), "on_voxel": false}
 		return {"ok": false, "vpos": Vector3i(vxz.x, 0, vxz.y), "hit_voxel": Vector3i(-1, -1, -1), "normal": Vector3i(0, 1, 0), "on_voxel": false}
+	# Snap directly onto flat_parapet rooftop surface (vy=5 for 1F, vy=9 for 2F) when clicking RoofSurface!
+	var bc_hit := voxel_to_big_cell(vxz.x, vxz.y)
+	if tile_map.has_rooftop_surface(bc_hit.x, bc_hit.y):
+		var rs_h := tile_map.get_rooftop_surface(bc_hit.x, bc_hit.y)
+		var is_roof_col: bool = col != null and is_instance_valid(col) and col.has_meta("bldg_face") and String(col.get_meta("bldg_face")) == "roof"
+		if is_roof_col or hp.y >= float(rs_h.get("top_y", 4.88)) - 0.35:
+			var rt_vy := 5 if int(rs_h.get("floors", 1)) == 1 else 9
+			return {"ok": true, "vpos": Vector3i(vxz.x, rt_vy, vxz.y), "hit_voxel": Vector3i(-1, -1, -1), "normal": Vector3i(0, 1, 0), "on_voxel": false}
 	return {"ok": true, "vpos": Vector3i(vxz.x, 0, vxz.y), "hit_voxel": Vector3i(-1, -1, -1), "normal": Vector3i(0, 1, 0), "on_voxel": false}
 
 
@@ -1073,15 +1159,82 @@ static func _building_wall_insets(tile_map: IsleTileMapScript, pd: Dictionary, h
 	}
 
 
+static func _building_solid_wall_rects_world(tile_map: IsleTileMapScript, pd: Dictionary, homes_store: Variant) -> Dictionary:
+	## Computes exact world-space XZ wall rectangles (main body + optional L/rear wing) for a solid building.
+	var pk := String(pd.get("kind", ""))
+	var bx := int(pd.get("cx", 0))
+	var bz := int(pd.get("cz", 0))
+	var bw := maxi(1, int(pd.get("w", 1)))
+	var bh := maxi(1, int(pd.get("h", 1)))
+	var plot_x0 := IsleTileMapScript.ORIGIN_X + float(bx) * IsleTileMapScript.TILE_SIZE_M
+	var plot_z0 := IsleTileMapScript.ORIGIN_Z + float(bz) * IsleTileMapScript.TILE_SIZE_M
+	var plot_w := float(bw) * IsleTileMapScript.TILE_SIZE_M
+	var plot_d := float(bh) * IsleTileMapScript.TILE_SIZE_M
+	var plot_cx := plot_x0 + plot_w * 0.5
+	var plot_cz := plot_z0 + plot_d * 0.5
+	var b_w := plot_w - 0.96
+	var b_d := plot_d - 0.96
+	var off_x := 0.0
+	var off_z := 0.0
+	var floors := 1
+	var is_flat := false
+	var rects: Array[Rect2] = []
+	if pk == "player_house":
+		var pid := String(pd.get("id", ""))
+		var bp := IsleHouseBlueprintScript._get_placement_blueprint(pd, homes_store)
+		if bp.is_empty():
+			bp = IsleHouseBlueprintScript.default_blueprint_for_stage(clampi(int(pd.get("house_stage", 1)), 1, 7), String(pd.get("roof_color", "terracotta")))
+		var adj := IsleHouseBlueprintScript.compute_building_adjacency(tile_map, pid, bx, bz, bw, bh, bp, homes_store)
+		var plan := IsleHouseBlueprintScript.build_outdoor_render_plan(bp, adj)
+		var b_spec: Dictionary = plan.get("b_spec", {}) as Dictionary
+		var goff: Vector3 = plan.get("group_offset", Vector3.ZERO) as Vector3
+		b_w = float(b_spec.get("width_m", b_w))
+		b_d = float(b_spec.get("depth_m", b_d))
+		off_x = goff.x
+		off_z = goff.z
+		floors = maxi(1, int(b_spec.get("floors", 1)))
+		is_flat = String(b_spec.get("roof_type", "gable")) == "flat_parapet"
+		var w_info := OutdoorBuildingBuilder.compute_wing_layout(b_spec)
+		if bool(w_info.get("active", false)):
+			var w_w := float(w_info["width_m"])
+			var w_d := float(w_info["depth_m"])
+			var w_cx := plot_cx + off_x + float(w_info["cx"])
+			var w_cz := plot_cz + off_z + float(w_info["cz"])
+			rects.append(Rect2(w_cx - w_w * 0.5, w_cz - w_d * 0.5, w_w, w_d))
+	elif pk == "villager_house":
+		b_w = 5.24; b_d = 3.80; off_x = 0.0; off_z = -0.48
+	elif pk == "shop_t1":
+		b_w = 6.60; b_d = 4.10; off_x = 0.0; off_z = -0.58
+	elif pk == "shop_t2":
+		b_w = 6.85; b_d = 4.20; off_x = 0.0; off_z = -0.58
+	elif pk == "tailor_shop":
+		b_w = 6.50; b_d = 4.00; off_x = 0.0; off_z = -0.42
+	elif pk == "cafe_cabin":
+		b_w = 6.60; b_d = 3.90; off_x = 0.0; off_z = -0.66
+	var main_rect := Rect2(plot_cx + off_x - b_w * 0.5, plot_cz + off_z - b_d * 0.5, b_w, b_d)
+	rects.insert(0, main_rect)
+	return {
+		"rects": rects,
+		"main_rect": main_rect,
+		"plot_rect": Rect2(plot_x0, plot_z0, plot_w, plot_d),
+		"door_wx": plot_cx + off_x,
+		"goff_x": off_x,
+		"goff_z": off_z,
+		"floors": floors,
+		"is_flat": is_flat,
+	}
+
+
 static func compute_wall_snap_reaches(
 	tile_map: IsleTileMapScript,
 	vpos: Vector3i,
 	shape_id: int,
 	homes_store: Variant = null
 ) -> Dictionary:
-	## Wall-to-Building Flush Snap: for vy <= 3 and shapes {FULL, SLAB, LATTICE}, detects adjacent
-	## same-elevation solid buildings across a big-cell boundary and returns `{dir_idx: ext_m}`
-	## (skipping building south door center columns & open garden_door side exits!).
+	## Wall-to-Building Flush Snap (supports BOTH adjacent big cells AND 1m sub-cell setback micro-extensions!):
+	## For vy <= 3 and shapes {FULL, SLAB, LATTICE}, measures exact world distance from each voxel face to any
+	## nearby same-elevation solid building wall face (<= 1.40m) and extends flush into the exterior wall (+5cm),
+	## while strictly skipping front doorway axis and open garden_door exits at vy <= 2!
 	var out: Dictionary = {}
 	if tile_map == null or vpos.y > 3:
 		return out
@@ -1089,45 +1242,78 @@ static func compute_wall_snap_reaches(
 		return out
 	var bc := voxel_to_big_cell(vpos.x, vpos.z)
 	var my_lv := tile_map.get_height(bc.x, bc.y)
-	for dir_i in range(4):
-		var d := CARDINAL_DIRS[dir_i]
-		var nvx := vpos.x + d.x
-		var nvz := vpos.z + d.y
-		if nvx < 0 or nvx >= GRID_W or nvz < 0 or nvz >= GRID_H:
+	var v_wx := IsleTileMapScript.ORIGIN_X + (float(vpos.x) + 0.5) * VOXEL_SIZE_M
+	var v_wz := IsleTileMapScript.ORIGIN_Z + (float(vpos.z) + 0.5) * VOXEL_SIZE_M
+	var vx0 := v_wx - 0.5
+	var vx1 := v_wx + 0.5
+	var vz0 := v_wz - 0.5
+	var vz1 := v_wz + 0.5
+
+	for pv in tile_map.placements.values():
+		if not (pv is Dictionary):
 			continue
-		var nbc := voxel_to_big_cell(nvx, nvz)
-		if nbc == bc:
+		var pd := pv as Dictionary
+		var pk := String(pd.get("kind", ""))
+		if not IsleBuildingSitesScript.BUILDING_KIND_SET.has(pk):
 			continue
-		if tile_map.get_height(nbc.x, nbc.y) != my_lv:
+		if NON_SOLID_SNAP_KINDS.has(pk) or bool(pd.get("on_plaza", false)):
 			continue
-		var hit_pd := _find_solid_building_at(tile_map, nbc.x, nbc.y)
-		if hit_pd.is_empty():
+		var bx := int(pd.get("cx", 0))
+		var bz := int(pd.get("cz", 0))
+		var bw := maxi(1, int(pd.get("w", 1)))
+		var bh := maxi(1, int(pd.get("h", 1)))
+		if bc.x < bx - 1 or bc.x > bx + bw or bc.y < bz - 1 or bc.y > bz + bh:
 			continue
-		var pk := String(hit_pd.get("kind", ""))
-		var bx := int(hit_pd.get("cx", 0))
-		var bz := int(hit_pd.get("cz", 0))
-		var bw := maxi(1, int(hit_pd.get("w", 1)))
-		var bh := maxi(1, int(hit_pd.get("h", 1)))
-		# Guard south doorway center columns when snapping North (dir_i == 0)
-		if dir_i == 0 and bc.y == bz + bh and _building_door_columns(bx, bw).has(bc.x):
+		if tile_map.get_height(bx, bz) != my_lv:
 			continue
-		# Guard open garden_door side exits on player_house
+		var winfo := _building_solid_wall_rects_world(tile_map, pd, homes_store)
+		var main_r: Rect2 = winfo["main_rect"] as Rect2
+		var door_wx := float(winfo["door_wx"])
+		var has_gdoor_l := false
+		var has_gdoor_r := false
+		var mid_z := bz + bh / 2
 		if pk == "player_house":
-			var bp := IsleHouseBlueprintScript._get_placement_blueprint(hit_pd, homes_store)
+			var bp := IsleHouseBlueprintScript._get_placement_blueprint(pd, homes_store)
 			var rooms: Dictionary = bp.get("rooms", {}) as Dictionary
-			var mid_z := bz + bh / 2
-			if dir_i == 1 and bc.y == mid_z and bool((rooms.get("left", {}) as Dictionary).get("garden_door", false)):
-				continue
-			if dir_i == 3 and bc.y == mid_z and bool((rooms.get("right", {}) as Dictionary).get("garden_door", false)):
-				continue
-		var insets := _building_wall_insets(tile_map, hit_pd, homes_store)
-		var inset_m := 0.48
-		match dir_i:
-			0: inset_m = float(insets.get("s", 0.48)) # Voxel is south, reaching north into building's south wall
-			1: inset_m = float(insets.get("w", 0.48)) # Voxel is west, reaching east into building's west wall
-			2: inset_m = float(insets.get("n", 0.48)) # Voxel is north, reaching south into building's north wall
-			3: inset_m = float(insets.get("e", 0.48)) # Voxel is east, reaching west into building's east wall
-		out[dir_i] = clampf(inset_m + 0.05, 0.05, 1.45)
+			has_gdoor_l = bool((rooms.get("left", {}) as Dictionary).get("garden_door", false))
+			has_gdoor_r = bool((rooms.get("right", {}) as Dictionary).get("garden_door", false))
+
+		for wr_v in (winfo["rects"] as Array):
+			var wr := wr_v as Rect2
+			var ov_x := minf(vx1, wr.end.x) - maxf(vx0, wr.position.x)
+			var ov_z := minf(vz1, wr.end.y) - maxf(vz0, wr.position.y)
+			# 0: North (-Z) reaching into building's south face (wr.end.y)
+			if ov_x >= 0.22:
+				var dn := vz0 - wr.end.y
+				if dn >= -0.04 and dn <= 1.40:
+					var skip_n := (vpos.y <= 2 and ((bc.y == bz + bh and _building_door_columns(bx, bw).has(bc.x)) or absf(v_wx - door_wx) < 1.05))
+					if not skip_n:
+						var ext_n := clampf(maxf(0.0, dn) + 0.05, 0.05, 1.45)
+						if not out.has(0) or ext_n < float(out[0]):
+							out[0] = ext_n
+				# 2: South (+Z) reaching into building's north face (wr.position.y)
+				var ds := wr.position.y - vz1
+				if ds >= -0.04 and ds <= 1.40:
+					var ext_s := clampf(maxf(0.0, ds) + 0.05, 0.05, 1.45)
+					if not out.has(2) or ext_s < float(out[2]):
+						out[2] = ext_s
+			# 1: East (+X) reaching into building's west face (wr.position.x)
+			if ov_z >= 0.22:
+				var de := wr.position.x - vx1
+				if de >= -0.04 and de <= 1.40:
+					var skip_e := (vpos.y <= 2 and has_gdoor_l and bc.y == mid_z)
+					if not skip_e:
+						var ext_e := clampf(maxf(0.0, de) + 0.05, 0.05, 1.45)
+						if not out.has(1) or ext_e < float(out[1]):
+							out[1] = ext_e
+				# 3: West (-X) reaching into building's east face (wr.end.x)
+				var dw := vx0 - wr.end.x
+				if dw >= -0.04 and dw <= 1.40:
+					var skip_w := (vpos.y <= 2 and has_gdoor_r and bc.y == mid_z)
+					if not skip_w:
+						var ext_w := clampf(maxf(0.0, dw) + 0.05, 0.05, 1.45)
+						if not out.has(3) or ext_w < float(out[3]):
+							out[3] = ext_w
 	return out
 
 
@@ -1195,10 +1381,10 @@ func _refresh_materials() -> void:
 	if _mat_glass == null:
 		_mat_glass = StandardMaterial3D.new()
 		_mat_glass.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-		_mat_glass.albedo_color = Color("#C4EEF4", 0.42)
+		_mat_glass.albedo_color = Color("#A8E6F2", 0.50)
 		_mat_glass.emission_enabled = true
-		_mat_glass.emission = Color("#A8DCE6")
-		_mat_glass.emission_energy_multiplier = 0.14
+		_mat_glass.emission = Color("#9ADBE8")
+		_mat_glass.emission_energy_multiplier = 0.16
 		_mat_glass.roughness = 0.10
 		_mat_glass.metallic = 0.06
 		_mat_glass.cull_mode = BaseMaterial3D.CULL_DISABLED
@@ -1275,11 +1461,100 @@ func clear_all_chunks() -> void:
 			cn.queue_free()
 	_chunks.clear()
 	_chunk_sigs.clear()
+	_chunk_upper_groups.clear()
+	_chunk_cutaway_state.clear()
+	_auto_cutaway_chunks.clear()
 	_door_entries.clear()
 	_spout_meshes.clear()
 	_bound_map_id = 0
 	_bound_reset_epoch = -1
 	hide_ghost()
+
+
+func set_manual_roof_cutaway(enabled: bool) -> void:
+	if manual_roof_cutaway == enabled:
+		return
+	manual_roof_cutaway = enabled
+	_apply_all_chunk_cutaway()
+
+
+func is_manual_roof_cutaway() -> bool:
+	return manual_roof_cutaway
+
+
+func is_auto_cutaway_active() -> bool:
+	return not _auto_cutaway_chunks.is_empty()
+
+
+func is_chunk_cutaway(ax: int, az: int) -> bool:
+	var ck := _chunk_key(ax, az)
+	return (int(_chunk_cutaway_state.get(ck, 0)) & 1) != 0
+
+
+func update_roof_cutaway(focus_world_pos: Vector3, is_voxel_building: bool = false) -> bool:
+	## O(1) per-frame Roof Cutaway check: hides upper ceiling/roof groups (`VoxelUpperRoofGroup`) when the
+	## focused actor walks beneath a self-built voxel roof OR when manual cutaway is toggled ON, and removes
+	## LAYER_WALKABLE_SURFACE from hidden roof colliders so mouse clicks pass cleanly to interior furniture!
+	_voxel_building_active = is_voxel_building
+	var next_auto: Dictionary = {}
+	if _tile_map != null and not _chunk_upper_groups.is_empty() and focus_world_pos.is_finite():
+		var vxz := world_to_voxel_xz(focus_world_pos.x, focus_world_pos.z)
+		var base_y := voxel_base_y(_tile_map, vxz.x, vxz.y)
+		var actor_vy := int(floorf(maxf(0.0, focus_world_pos.y - base_y)))
+		var min_roof_vy := maxi(3, actor_vy + 2)
+		var found_overhead := false
+		for dz in range(-1, 2):
+			for dx in range(-1, 2):
+				var nx := vxz.x + dx
+				var nz := vxz.y + dz
+				if nx < 0 or nx >= GRID_W or nz < 0 or nz >= GRID_H:
+					continue
+				for vy in range(min_roof_vy, MAX_VY):
+					if get_block(_tile_map, nx, vy, nz) > 0 and is_upper_cutaway_voxel(_tile_map, Vector3i(nx, vy, nz)):
+						found_overhead = true
+						var ac := voxel_to_acre(nx, nz)
+						next_auto[_chunk_key(ac.x, ac.y)] = true
+						break
+		if found_overhead:
+			# Also include immediate neighboring chunks if the same self-built roof spans an acre boundary!
+			for dcz in range(-2, 3):
+				for dcx in range(-2, 3):
+					var rx := clampi(vxz.x + dcx * 2, 0, GRID_W - 1)
+					var rz := clampi(vxz.y + dcz * 2, 0, GRID_H - 1)
+					var rac := voxel_to_acre(rx, rz)
+					var rck := _chunk_key(rac.x, rac.y)
+					if _chunk_upper_groups.has(rck):
+						next_auto[rck] = true
+	_auto_cutaway_chunks = next_auto
+	_apply_all_chunk_cutaway()
+	return manual_roof_cutaway or not _auto_cutaway_chunks.is_empty()
+
+
+func _apply_all_chunk_cutaway() -> void:
+	for ck_k in _chunk_upper_groups.keys():
+		_apply_chunk_cutaway(String(ck_k))
+
+
+func _apply_chunk_cutaway(ck: String) -> void:
+	var grp_v: Variant = _chunk_upper_groups.get(ck, null)
+	if not (grp_v is Node3D) or not is_instance_valid(grp_v):
+		return
+	var grp := grp_v as Node3D
+	var hide_roof := manual_roof_cutaway or _auto_cutaway_chunks.has(ck)
+	var ray_pass := hide_roof and (manual_roof_cutaway or not _voxel_building_active)
+	var state_bits := (1 if hide_roof else 0) | (2 if ray_pass else 0)
+	if int(_chunk_cutaway_state.get(ck, -1)) == state_bits:
+		return
+	_chunk_cutaway_state[ck] = state_bits
+	grp.visible = not hide_roof
+	for ch in grp.get_children():
+		if ch is StaticBody3D and ch.has_meta("is_upper_cutaway"):
+			var sb := ch as StaticBody3D
+			var base_bits := int(sb.get_meta("base_collision_layer", sb.collision_layer))
+			if ray_pass:
+				sb.collision_layer = base_bits & (~ValleyPhysicsContractScript.LAYER_WALKABLE_SURFACE)
+			else:
+				sb.collision_layer = base_bits
 
 
 func sync_all_chunks(p_tile_map: IsleTileMapScript = null, p_catalog: ValleyCatalog = null, p_homes_ref: Variant = null, force: bool = false) -> void:
@@ -1409,6 +1684,8 @@ func rebuild_chunk(ax: int, az: int) -> void:
 			prev_n.queue_free()
 		_chunks.erase(ck)
 		_chunk_sigs.erase(ck)
+	_chunk_upper_groups.erase(ck)
+	_chunk_cutaway_state.erase(ck)
 	_door_entries.erase(ck)
 	_spout_meshes.erase(ck)
 
@@ -1421,6 +1698,8 @@ func rebuild_chunk(ax: int, az: int) -> void:
 
 	var chunk_node := Node3D.new()
 	chunk_node.name = "VoxelChunk_%d_%d" % [ax, az]
+	var upper_group := Node3D.new()
+	upper_group.name = "VoxelUpperRoofGroup"
 	var st_solid := SurfaceTool.new()
 	st_solid.begin(Mesh.PRIMITIVE_TRIANGLES)
 	var solid_verts := 0
@@ -1433,6 +1712,19 @@ func rebuild_chunk(ax: int, az: int) -> void:
 	var st_water := SurfaceTool.new()
 	st_water.begin(Mesh.PRIMITIVE_TRIANGLES)
 	var water_verts := 0
+	var st_u_solid := SurfaceTool.new()
+	st_u_solid.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var u_solid_verts := 0
+	var st_u_emit := SurfaceTool.new()
+	st_u_emit.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var u_emit_verts := 0
+	var st_u_glass := SurfaceTool.new()
+	st_u_glass.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var u_glass_verts := 0
+	var st_u_water := SurfaceTool.new()
+	st_u_water.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var u_water_verts := 0
+	var has_upper_any := false
 	var lamp_positions: Array[Vector3] = []
 	var door_list: Array[Dictionary] = []
 	var base_vx := ax * CHUNK_VOXELS
@@ -1458,20 +1750,30 @@ func rebuild_chunk(ax: int, az: int) -> void:
 		var w_center := voxel_world_center(_tile_map, vx, vy, vz)
 		var origin := Vector3(w_center.x, w_center.y - 0.5, w_center.z) # Bottom-center of 1m voxel
 		var snaps := compute_wall_snap_reaches(_tile_map, vpos, shape_id, _homes_ref)
-		var res_v := _emit_voxel_geometry(st_solid, st_emit, _tile_map, vpos, origin, mat_id, shape_id, rot_q, snaps, true, st_glass, st_water)
-		solid_verts += int(res_v.x)
-		emit_verts += int(res_v.y)
-		glass_verts += int(res_v.z)
-		water_verts += int(res_v.w)
+		var is_upper := is_upper_cutaway_voxel(_tile_map, vpos)
+		if is_upper:
+			has_upper_any = true
+			var res_uv := _emit_voxel_geometry(st_u_solid, st_u_emit, _tile_map, vpos, origin, mat_id, shape_id, rot_q, snaps, true, st_u_glass, st_u_water)
+			u_solid_verts += int(res_uv.x)
+			u_emit_verts += int(res_uv.y)
+			u_glass_verts += int(res_uv.z)
+			u_water_verts += int(res_uv.w)
+		else:
+			var res_v := _emit_voxel_geometry(st_solid, st_emit, _tile_map, vpos, origin, mat_id, shape_id, rot_q, snaps, true, st_glass, st_water)
+			solid_verts += int(res_v.x)
+			emit_verts += int(res_v.y)
+			glass_verts += int(res_v.z)
+			water_verts += int(res_v.w)
 		if mat_id == MAT_LAMP:
 			lamp_positions.append(w_center)
+		var node_parent: Node3D = upper_group if is_upper else chunk_node
 		if shape_id == SHAPE_DOOR:
-			var drec := _build_door_leaf_node(chunk_node, vpos, origin, mat_id, rot_q)
+			var drec := _build_door_leaf_node(node_parent, vpos, origin, mat_id, rot_q)
 			if not drec.is_empty():
 				door_list.append(drec)
 		elif shape_id == SHAPE_PLAQUE:
-			_build_plaque_canvas_node(chunk_node, vpos, origin, rot_q)
-		_add_voxel_collider(chunk_node, vpos, origin, shape_id, rot_q, snaps)
+			_build_plaque_canvas_node(node_parent, vpos, origin, rot_q)
+		_add_voxel_collider(node_parent, vpos, origin, shape_id, rot_q, snaps, is_upper)
 
 	if solid_verts > 0:
 		st_solid.index()
@@ -1506,6 +1808,43 @@ func rebuild_chunk(ax: int, az: int) -> void:
 		mi_w.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		chunk_node.add_child(mi_w)
 		_spout_meshes[ck] = mi_w
+	if has_upper_any:
+		if u_solid_verts > 0:
+			st_u_solid.index()
+			var mi_us := MeshInstance3D.new()
+			mi_us.name = "VoxelUpperSolidMesh"
+			mi_us.mesh = st_u_solid.commit()
+			mi_us.material_override = _mat_palette if _mat_palette != null else _mat_fallback_solid
+			mi_us.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+			upper_group.add_child(mi_us)
+		if u_emit_verts > 0:
+			st_u_emit.index()
+			var mi_ue := MeshInstance3D.new()
+			mi_ue.name = "VoxelUpperLampMesh"
+			mi_ue.mesh = st_u_emit.commit()
+			mi_ue.material_override = _mat_fallback_emissive
+			mi_ue.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			upper_group.add_child(mi_ue)
+		if u_glass_verts > 0:
+			st_u_glass.index()
+			var mi_ug := MeshInstance3D.new()
+			mi_ug.name = "VoxelUpperGlassMesh"
+			mi_ug.mesh = st_u_glass.commit()
+			mi_ug.material_override = _mat_glass
+			mi_ug.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			upper_group.add_child(mi_ug)
+		if u_water_verts > 0:
+			st_u_water.index()
+			var mi_uw := MeshInstance3D.new()
+			mi_uw.name = "VoxelUpperWaterMesh"
+			mi_uw.mesh = st_u_water.commit()
+			mi_uw.material_override = _mat_water
+			mi_uw.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			upper_group.add_child(mi_uw)
+		chunk_node.add_child(upper_group)
+		_chunk_upper_groups[ck] = upper_group
+	else:
+		upper_group.free()
 	if not door_list.is_empty():
 		_door_entries[ck] = door_list
 
@@ -1535,9 +1874,11 @@ func rebuild_chunk(ax: int, az: int) -> void:
 	_chunks_root.add_child(chunk_node)
 	_chunks[ck] = chunk_node
 	_chunk_sigs[ck] = "%d" % ch_dict.size()
+	if _chunk_upper_groups.has(ck):
+		_apply_chunk_cutaway(ck)
 
 
-func _add_voxel_collider(parent: Node3D, vpos: Vector3i, origin: Vector3, shape_id: int, rot_q: int, snaps: Dictionary) -> void:
+func _add_voxel_collider(parent: Node3D, vpos: Vector3i, origin: Vector3, shape_id: int, rot_q: int, snaps: Dictionary, is_upper_cut: bool = false) -> void:
 	var sb := StaticBody3D.new()
 	sb.name = "VoxCol_%d_%d_%d" % [vpos.x, vpos.y, vpos.z]
 	# Physics Capsule Guard: supporting blocks inside a walkable voxel "deck" or "stair" drop LAYER_WORLD_SOLID
@@ -1556,6 +1897,9 @@ func _add_voxel_collider(parent: Node3D, vpos: Vector3i, origin: Vector3, shape_
 	sb.collision_mask = 0
 	sb.set_meta("voxel_coord", vpos)
 	sb.set_meta("voxel_shape", shape_id)
+	sb.set_meta("base_collision_layer", sb.collision_layer)
+	if is_upper_cut:
+		sb.set_meta("is_upper_cutaway", true)
 	sb.position = origin
 
 	var ext_n := float(snaps.get(0, 0.0))

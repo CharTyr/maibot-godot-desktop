@@ -286,6 +286,7 @@ const CROWN_OPTIONS: Array[Dictionary] = [
 	{"id": "dormer_lav", "block": "roof_dormer_gable", "var": "lavender", "label": "紫藤老虎窗"},
 	{"id": "spire_teal", "block": "roof_weathervane_spire", "var": "verdigris_teal", "label": "铜绿风向标"},
 	{"id": "spire_terra", "block": "roof_weathervane_spire", "var": "terracotta_cupola", "label": "红陶风向标"},
+	{"id": "skylight_glass", "block": "roof_skylight_glass", "var": "default", "label": "阳光天窗"},
 ]
 
 const LANTERN_OPTIONS: Array[Dictionary] = [
@@ -1237,6 +1238,10 @@ static func compute_building_adjacency(
 		"has_crafted_street": false,
 		"has_shared_plinth": false,
 		"seam_shrub_right": false,
+		"self_pid": placement_id,
+		"merge_roof_left": false,
+		"merge_roof_right": false,
+		"rooftop_openings": {"left": [], "right": [], "back": []},
 		"sig": "",
 	}
 	if tile_map == null or cx < 0 or cz < 0:
@@ -1245,6 +1250,8 @@ static func compute_building_adjacency(
 	var self_is_tent := bool(bp.get("is_tent", false))
 	var ext_self: Dictionary = bp.get("exterior", {}) as Dictionary if bp.get("exterior") is Dictionary else {}
 	var want_join := (not self_is_tent) and bool(ext_self.get("rowhouse_join", false))
+	var self_is_flat := (not self_is_tent) and String(ext_self.get("roof_type", "gable")) == "flat_parapet"
+	var self_floors := maxi(1, int(bp.get("floors", 1)))
 
 	for pv in tile_map.placements.values():
 		if not (pv is Dictionary):
@@ -1274,6 +1281,8 @@ static func compute_building_adjacency(
 		var nb_bp := _get_placement_blueprint(pd, homes_store)
 		var nb_ext: Dictionary = nb_bp.get("exterior", {}) as Dictionary if nb_bp.get("exterior") is Dictionary else {}
 		var nb_rowhouse := (not nb_is_tent) and bool(nb_ext.get("rowhouse_join", false))
+		var nb_is_flat := (not nb_is_tent) and nb_kind == "player_house" and String(nb_ext.get("roof_type", "gable")) == "flat_parapet"
+		var nb_floors := maxi(1, int(nb_bp.get("floors", 1)))
 
 		var gap_l := cx - (nb_cx + nb_w)
 		if gap_l == 0 or (gap_l == 1 and not bool(out["touch_left"])):
@@ -1288,6 +1297,8 @@ static func compute_building_adjacency(
 				out["touch_left"] = true
 				if want_join and not nb_is_tent:
 					out["connect_left"] = true
+					if self_is_flat and nb_is_flat and nb_rowhouse and self_floors == nb_floors:
+						out["merge_roof_left"] = true
 
 		var gap_r := nb_cx - (cx + fw)
 		if gap_r == 0 or (gap_r == 1 and not bool(out["touch_right"])):
@@ -1302,6 +1313,29 @@ static func compute_building_adjacency(
 				out["touch_right"] = true
 				if want_join and not nb_is_tent:
 					out["connect_right"] = true
+					if self_is_flat and nb_is_flat and nb_rowhouse and self_floors == nb_floors:
+						out["merge_roof_right"] = true
+
+	if self_is_flat:
+		var roof_y := IsleTileMapScript.tier_y(lv) + (4.88 if self_floors == 1 else 8.16)
+		var plot_cx_w := IsleTileMapScript.ORIGIN_X + (float(cx) + float(fw) * 0.5) * IsleTileMapScript.TILE_SIZE_M
+		var plot_cz_w := IsleTileMapScript.ORIGIN_Z + (float(cz) + float(fh) * 0.5) * IsleTileMapScript.TILE_SIZE_M
+		var goff_z := -0.52 if fh <= 3 else -0.36
+		var op_l: Array[float] = []
+		var op_r: Array[float] = []
+		var op_b: Array[float] = []
+		for dz_o in range(fh):
+			var c_l := Vector2i(cx - 1, cz + dz_o)
+			if not bool(out["merge_roof_left"]) and _voxel_edge_matches_rooftop(tile_map, c_l, "east", roof_y):
+				op_l.append(IsleTileMapScript.cell_center_xz(c_l.x, c_l.y).y - (plot_cz_w + goff_z))
+			var c_r := Vector2i(cx + fw, cz + dz_o)
+			if not bool(out["merge_roof_right"]) and _voxel_edge_matches_rooftop(tile_map, c_r, "west", roof_y):
+				op_r.append(IsleTileMapScript.cell_center_xz(c_r.x, c_r.y).y - (plot_cz_w + goff_z))
+		for dx_o in range(fw):
+			var c_b := Vector2i(cx + dx_o, cz - 1)
+			if _voxel_edge_matches_rooftop(tile_map, c_b, "south", roof_y):
+				op_b.append(IsleTileMapScript.cell_center_xz(c_b.x, c_b.y).x - plot_cx_w)
+		out["rooftop_openings"] = {"left": op_l, "right": op_r, "back": op_b}
 
 	for sx in range(cx, cx + fw):
 		if tile_map.get_path(sx, cz + fh) in CRAFTED_STREET_PATHS:
@@ -1314,7 +1348,7 @@ static func compute_building_adjacency(
 		and not bool(out["right_nb_is_tent"])
 		and not (bool(out["connect_right"]) and bool(out["right_nb_rowhouse"]))
 	)
-	out["sig"] = "%d%d|%d%d|%d%d|%d%d|%d%d|%s|%s" % [
+	out["sig"] = "%d%d|%d%d|%d%d|%d%d|%d%d|%d%d|%s|%s|%s" % [
 		1 if bool(out["connect_left"]) else 0,
 		1 if bool(out["connect_right"]) else 0,
 		1 if bool(out["touch_left"]) else 0,
@@ -1325,10 +1359,32 @@ static func compute_building_adjacency(
 		1 if bool(out["seam_shrub_right"]) else 0,
 		1 if bool(out["left_nb_rowhouse"]) else 0,
 		1 if bool(out["right_nb_rowhouse"]) else 0,
+		1 if bool(out["merge_roof_left"]) else 0,
+		1 if bool(out["merge_roof_right"]) else 0,
 		str(out["left_ov_z"]),
 		str(out["right_ov_z"]),
+		str(out["rooftop_openings"]),
 	]
 	return out
+
+
+static func _voxel_edge_matches_rooftop(tile_map: IsleTileMapScript, cell: Vector2i, toward_house_dir: String, rooftop_y: float) -> bool:
+	if tile_map == null or not IsleTileMapScript.in_bounds(cell.x, cell.y):
+		return false
+	if not tile_map.has_voxel_surface(cell.x, cell.y):
+		return false
+	var vs := tile_map.get_voxel_surface(cell.x, cell.y)
+	var k := String(vs.get("kind", ""))
+	if k == "deck":
+		return absf(float(vs.get("top_y", -99.0)) - rooftop_y) <= 0.58
+	if k == "stair":
+		var sd := String(vs.get("dir", ""))
+		if sd == toward_house_dir:
+			return absf(float(vs.get("high_y", -99.0)) - rooftop_y) <= 0.58
+		var opp := "west" if toward_house_dir == "east" else ("east" if toward_house_dir == "west" else ("north" if toward_house_dir == "south" else "south"))
+		if sd == opp:
+			return absf(float(vs.get("low_y", -99.0)) - rooftop_y) <= 0.58
+	return false
 
 
 static func check_building_adjacency_rules(
@@ -1497,6 +1553,11 @@ static func build_outdoor_render_plan(bp_raw: Dictionary, adj_ctx: Dictionary = 
 		"jetty_2f": jetty_2f,
 		"connect_left": connect_left,
 		"connect_right": connect_right,
+		"merge_roof_left": bool(adj_ctx.get("merge_roof_left", false)) and connect_left,
+		"merge_roof_right": bool(adj_ctx.get("merge_roof_right", false)) and connect_right,
+		"rooftop_openings": adj_ctx.get("rooftop_openings", {}) as Dictionary if (adj_ctx.get("rooftop_openings") is Dictionary) else {},
+		"show_rooftop_hatch": (roof_t == "flat_parapet"),
+		"rooftop_hatch_pid": String(adj_ctx.get("self_pid", "")),
 		"theme": String(ext["theme"]),
 		"roof_ramp": roof_color_to_ramp(String(ext["roof_color"])),
 		"skip_facade_windows": true,
@@ -1704,10 +1765,12 @@ static func build_outdoor_render_plan(bp_raw: Dictionary, adj_ctx: Dictionary = 
 	var chimney_pos := Vector3.ZERO
 	var has_chimney := false
 	if not crn_blk.is_empty():
-		var crn_sc := 1.08 if crn_blk == "chimney_stone" else (0.96 if crn_blk == "roof_dormer_gable" else 1.10)
+		var crn_sc := 1.08 if crn_blk == "chimney_stone" else (0.96 if crn_blk == "roof_dormer_gable" else (1.0 if crn_blk == "roof_skylight_glass" else 1.10))
 		var crn_place := OutdoorBuildingBuilder.compute_crown_placement(b_spec, crn_blk, crn_sc)
 		var crn_pos: Vector3 = crn_place["pos"] as Vector3
 		var crn_rot_y: float = float(crn_place["rot_y"])
+		var crn_pitch_x: float = float(crn_place.get("pitch_x_deg", 0.0))
+		var crn_rot_z: float = float(crn_place.get("rot_z_deg", 0.0))
 		if crn_blk == "chimney_stone":
 			chimney_pos = crn_pos
 			has_chimney = true
@@ -1717,6 +1780,8 @@ static func build_outdoor_render_plan(bp_raw: Dictionary, adj_ctx: Dictionary = 
 			"var": crn_var,
 			"pos": crn_pos,
 			"rot_y": crn_rot_y,
+			"pitch_x_deg": crn_pitch_x,
+			"rot_z_deg": crn_rot_z,
 			"scale": Vector3.ONE * crn_sc,
 		})
 
@@ -1836,10 +1901,10 @@ static func build_exterior_preview_node(bp_raw: Dictionary, catalog: ValleyCatal
 		var pc := pc_v as Dictionary
 		var bid := String(pc["block"])
 		var var_s := String(pc["var"])
-		var inst := _instantiate_preview_piece(catalog, bid, var_s)
+		var inst: Node3D = build_skylight_glass_node(catalog, false) if bid == "roof_skylight_glass" else _instantiate_preview_piece(catalog, bid, var_s)
 		if inst != null:
 			inst.position = pc["pos"] as Vector3
-			inst.rotation_degrees.y = float(pc["rot_y"])
+			inst.rotation_degrees = Vector3(float(pc.get("pitch_x_deg", 0.0)), float(pc["rot_y"]), float(pc.get("rot_z_deg", 0.0)))
 			inst.scale = pc["scale"] as Vector3
 			grp.add_child(inst)
 			if bool(pc.get("add_flowerbox", false)):
@@ -1847,6 +1912,72 @@ static func build_exterior_preview_node(bp_raw: Dictionary, catalog: ValleyCatal
 				fb.position = (pc["pos"] as Vector3) + Vector3(0.0, -0.78, 0.14)
 				grp.add_child(fb)
 	return root
+
+
+static func build_skylight_glass_node(catalog: ValleyCatalog, is_ghost: bool = false) -> Node3D:
+	## Procedural sunlit architectural roof skylight with dark timber/iron curb, cross mullions,
+	## translucent cyan skylight glass & subtle warm amber interior glow (zero #000000!).
+	var holder := Node3D.new()
+	holder.name = "RoofSkylightGlass"
+	if catalog == null:
+		return holder
+	var sw := 1.62
+	var sd := 1.14
+	var cur_h := 0.14
+	var ctx := UgcProceduralAssetBuilder.BuildCtx.new(catalog)
+	# Outer curb flashing & frame rails (hollow interior!)
+	ctx.add_box(Vector3(sw, cur_h, 0.12), Vector3(0.0, cur_h * 0.5, -sd * 0.5 + 0.06), "wood_dark")
+	ctx.add_box(Vector3(sw, cur_h, 0.12), Vector3(0.0, cur_h * 0.5, sd * 0.5 - 0.06), "wood_dark")
+	ctx.add_box(Vector3(0.12, cur_h, sd - 0.24), Vector3(-sw * 0.5 + 0.06, cur_h * 0.5, 0.0), "wood_dark")
+	ctx.add_box(Vector3(0.12, cur_h, sd - 0.24), Vector3(sw * 0.5 - 0.06, cur_h * 0.5, 0.0), "wood_dark")
+	# Slim cross mullions dividing into 6 sunlit panes
+	ctx.add_box(Vector3(0.06, cur_h * 0.85, sd - 0.20), Vector3(-sw * 0.16, cur_h * 0.52, 0.0), "wood_dark")
+	ctx.add_box(Vector3(0.06, cur_h * 0.85, sd - 0.20), Vector3(sw * 0.16, cur_h * 0.52, 0.0), "wood_dark")
+	ctx.add_box(Vector3(sw - 0.20, cur_h * 0.85, 0.06), Vector3(0.0, cur_h * 0.52, 0.0), "wood_dark")
+	var mi_f := MeshInstance3D.new()
+	mi_f.name = "SkylightFrame"
+	mi_f.mesh = ctx.sts.palette.commit()
+	mi_f.material_override = catalog.get_surface_material("palette", "warm", {}, is_ghost)
+	if is_ghost:
+		mi_f.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	holder.add_child(mi_f)
+
+	# Warm amber attic glow backing plate (soft evening interior radiance)
+	var warm_m := MeshInstance3D.new()
+	warm_m.name = "SkylightWarmBacking"
+	var wbox := BoxMesh.new()
+	wbox.size = Vector3(sw - 0.22, 0.03, sd - 0.22)
+	warm_m.mesh = wbox
+	warm_m.position = Vector3(0.0, 0.035, 0.0)
+	var wm := StandardMaterial3D.new()
+	wm.albedo_color = Color("#FFE2A4")
+	wm.emission_enabled = true
+	wm.emission = Color("#FFCA72")
+	wm.emission_energy_multiplier = 0.34
+	wm.roughness = 0.65
+	warm_m.material_override = wm
+	warm_m.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	holder.add_child(warm_m)
+
+	# Sparkling translucent sunlit glass pane
+	var glass_m := MeshInstance3D.new()
+	glass_m.name = "SkylightGlassPane"
+	var gbox := BoxMesh.new()
+	gbox.size = Vector3(sw - 0.18, 0.03, sd - 0.18)
+	glass_m.mesh = gbox
+	glass_m.position = Vector3(0.0, cur_h - 0.03, 0.0)
+	var gm := StandardMaterial3D.new()
+	gm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	gm.albedo_color = Color("#C4EEF4", 0.48)
+	gm.emission_enabled = true
+	gm.emission = Color("#A8DCE6")
+	gm.emission_energy_multiplier = 0.18
+	gm.roughness = 0.08
+	gm.metallic = 0.06
+	glass_m.material_override = gm
+	glass_m.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	holder.add_child(glass_m)
+	return holder
 
 
 static func _instantiate_preview_piece(catalog: ValleyCatalog, bid: String, variant: String) -> Node3D:
@@ -2084,6 +2215,22 @@ static func check_outdoor_footprint_site(
 	for ac in adj_confs:
 		conflicts.append(ac)
 
+	# Rooftop anti-floating guard on relocation / footprint / roof-type / floor change of an existing flat_parapet house
+	if cur_cx >= 0 and cur_w > 0 and cur_h > 0:
+		var was_flat_rt := tile_map.has_rooftop_surface(cur_cx, cur_cz)
+		var cur_rs_rt := tile_map.get_rooftop_surface(cur_cx, cur_cz) if was_flat_rt else {}
+		var tgt_ext_chk := blueprint.get("exterior", {}) as Dictionary if (blueprint.get("exterior") is Dictionary) else {}
+		var roof_chg_rt := (
+			origin_cx != cur_cx
+			or origin_cz != cur_cz
+			or tgt_w != cur_w
+			or tgt_h != cur_h
+			or (was_flat_rt and not tgt_ext_chk.is_empty() and String(tgt_ext_chk.get("roof_type", "flat_parapet")) != "flat_parapet")
+			or (was_flat_rt and int(blueprint.get("floors", int(cur_rs_rt.get("floors", 1)))) != int(cur_rs_rt.get("floors", 1)))
+		)
+		if roof_chg_rt and tile_map.has_rooftop_occupants(eff_exclude_pid, Vector2i(cur_cx, cur_cz), cur_w, cur_h):
+			conflicts.append({"kind": "rooftop_occupied", "code": "rooftop_has_occupants", "cell": [cur_cx, cur_cz], "label": "请先收起天台上的家具与砌块"})
+
 	var wild_cells: Array[Vector2i] = []
 
 	var rm := _compute_rear_wing_margin(tgt_w, tgt_h, blueprint)
@@ -2277,6 +2424,27 @@ static func validate_and_quote(
 			site_chk["ok"] = false
 			if not errs.has("rowhouse_party_wall_conflict"):
 				errs.append("rowhouse_party_wall_conflict")
+
+	# 2c. Rooftop anti-floating guard: changing roof away from flat_parapet, changing floors, or resizing/moving
+	#     a flat_parapet house while rooftop furniture or vy>=5 rooftop voxel blocks exist is cleanly blocked!
+	if tile_map != null and cur_origin.x >= 0 and not bool(cur["is_tent"]):
+		var cur_ext_rt := cur["exterior"] as Dictionary
+		var tgt_ext_rt := tgt["exterior"] as Dictionary
+		var was_flat := String(cur_ext_rt.get("roof_type", "gable")) == "flat_parapet"
+		var roof_altered := (
+			String(tgt_ext_rt.get("roof_type", "gable")) != "flat_parapet"
+			or int(tgt["floors"]) != int(cur["floors"])
+			or fw != cur_w
+			or fh != cur_h
+			or use_origin != cur_origin
+		)
+		if was_flat and roof_altered and tile_map.has_rooftop_occupants(exclude_placement_id, cur_origin, cur_w, cur_h):
+			var sc_rt: Array = (site_chk["conflicts"] as Array).duplicate(true)
+			sc_rt.append({"kind": "rooftop_occupied", "code": "rooftop_has_occupants", "cell": [cur_origin.x, cur_origin.y], "label": "请先收起天台上的家具与砌块"})
+			site_chk["conflicts"] = sc_rt
+			site_chk["ok"] = false
+			if not errs.has("rooftop_has_occupants"):
+				errs.append("rooftop_has_occupants")
 
 	# 3. Indoor furniture conflict preview (skip O(M^2) mask simulation on structurally unchanged rooms!)
 	var displaced_items: Array[Dictionary] = []

@@ -1307,6 +1307,18 @@ static func _season_for_unix_and_hemi(unix_sec: int, hemi: String) -> String:
 	return "summer" if south else "winter"
 
 
+static func _is_valid_resident_char_id(cid: String) -> bool:
+	if cid.is_empty() or cid.length() > 64:
+		return false
+	for idx in range(cid.length()):
+		var ch := cid.unicode_at(idx)
+		var is_lo := ch >= 97 and ch <= 122
+		var is_dig := ch >= 48 and ch <= 57
+		if not (is_lo or is_dig or ch == 95 or ch == 45):
+			return false
+	return true
+
+
 static func summarize_world_dict(world_d: Dictionary, saved_at_unix: int = 0) -> Dictionary:
 	var mods: Dictionary = world_d.get("modules", {}) as Dictionary if (world_d.get("modules") is Dictionary) else {}
 	var ob: Dictionary = mods.get("onboarding", {}) as Dictionary if (mods.get("onboarding") is Dictionary) else {}
@@ -1390,8 +1402,10 @@ static func summarize_world_dict(world_d: Dictionary, saved_at_unix: int = 0) ->
 		for cid_v in res_order:
 			if preview_residents.size() >= 8:
 				break
-			var cid := String(cid_v).strip_edges().to_lower()
-			if cid.is_empty() or seen_extra.has(cid):
+			if not (cid_v is String):
+				continue
+			var cid := String(cid_v)
+			if not _is_valid_resident_char_id(cid) or seen_extra.has(cid):
 				continue
 			seen_extra[cid] = true
 			var r_ent_v: Variant = res_by.get(cid, null)

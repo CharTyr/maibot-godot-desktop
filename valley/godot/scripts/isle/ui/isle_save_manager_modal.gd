@@ -594,22 +594,25 @@ func select_slot_by_id(slot_id: String) -> bool:
 	return false
 
 
+func get_effective_preview_slot() -> Dictionary:
+	var s := get_selected_slot()
+	if not s.is_empty() and bool(s.get("exists", false)) and String(s.get("status", "corrupt")) != "corrupt":
+		return s.duplicate(true)
+	var best := pick_preview_slot(slots)
+	if not best.is_empty() and String(best.get("status", "corrupt")) != "corrupt":
+		return best.duplicate(true)
+	return {}
+
+
 func _emit_selected_biome_preview() -> void:
 	if mode != "startup":
 		return
-	var s := get_selected_slot()
-	if s.is_empty():
-		preview_slot_changed.emit({})
-		return
-	preview_biome_changed.emit(bool(s.get("is_lake", false)), String(s.get("hemisphere", "north")))
-	if bool(s.get("exists", false)) and String(s.get("status", "corrupt")) != "corrupt":
-		preview_slot_changed.emit(s.duplicate(true))
+	var eff := get_effective_preview_slot()
+	preview_slot_changed.emit(eff)
+	if not eff.is_empty():
+		preview_biome_changed.emit(bool(eff.get("is_lake", false)), String(eff.get("hemisphere", "north")))
 	else:
-		var best := pick_preview_slot(slots)
-		if not best.is_empty() and String(best.get("status", "corrupt")) != "corrupt":
-			preview_slot_changed.emit(best.duplicate(true))
-		else:
-			preview_slot_changed.emit({})
+		preview_biome_changed.emit(false, "north")
 
 
 func _process(delta: float) -> void:

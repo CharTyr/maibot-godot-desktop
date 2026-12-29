@@ -190,6 +190,8 @@ func _start_with_selector(args: PackedStringArray) -> void:
 	add_child(_startup_ui)
 	_startup_ui.save_create_new_slot_requested.connect(_choose_new_slot)
 	_startup_ui.save_enter_slot_requested.connect(_choose_existing_slot)
+	_startup_ui.settings_quality_changed.connect(set_performance_tier)
+	_startup_ui.settings_audio_changed.connect(apply_live_audio_levels)
 	if staged_title:
 		_booted_with_title = true
 		_startup_ui.open_title_screen(store, focus_slot, skip_boot, [], false)
@@ -255,7 +257,12 @@ func _start_with_selector(args: PackedStringArray) -> void:
 			return
 		_startup_ui.save_create_new_slot_requested.disconnect(_choose_new_slot)
 		_startup_ui.save_enter_slot_requested.disconnect(_choose_existing_slot)
+		if _startup_ui.settings_quality_changed.is_connected(set_performance_tier):
+			_startup_ui.settings_quality_changed.disconnect(set_performance_tier)
+		if _startup_ui.settings_audio_changed.is_connected(apply_live_audio_levels):
+			_startup_ui.settings_audio_changed.disconnect(apply_live_audio_levels)
 		result = isle_kernel.finish_startup_preview(_startup_ui, visuals)
+		_apply_saved_audio_settings()
 		sync_viewport_aspect()
 	if not result.get("ok", false):
 		_report_boot_failure(result)
@@ -308,7 +315,7 @@ func _queue_startup_choice(choice: Callable) -> void:
 
 
 func _open_existing_slot(slot_id: String) -> Dictionary:
-	var st_ref: Variant = _startup_ui.save_manager_modal.save_store if _startup_ui.has_modal_built("save_manager_modal") else _startup_ui._ctx.get("title_save_store", null)
+	var st_ref: Variant = _startup_ui.get_startup_save_store() if (_startup_ui != null and _startup_ui.has_method("get_startup_save_store")) else null
 	if st_ref != null and not bool(st_ref.call("slot_exists", slot_id)):
 		return {"ok": false, "reason": "slot_no_longer_exists"}
 	return switch_isle_slot(slot_id)
@@ -821,12 +828,18 @@ func _apply_saved_audio_settings() -> void:
 				saved_tier = qm
 			if d.has("reduced_motion"):
 				IsleMotionScript.reduced_motion = bool(d.get("reduced_motion", false))
-	if nature != null:
-		nature.muted = amb_muted or (amb_lv == "off")
-	ValleyPocketUiTheme.sfx_muted = sfx_m or (sfx_lv == "off")
-	ValleyPocketUiTheme.apply_bus_volume_levels(amb_lv, sfx_lv)
-	if saved_tier in ["quality", "turbo"] and saved_tier != performance_tier:
+	apply_live_audio_levels("off" if amb_muted else amb_lv, "off" if sfx_m else sfx_lv)
+	if saved_tier in ["quality", "turbo"]:
 		set_performance_tier(saved_tier)
+
+
+func apply_live_audio_levels(amb_lv: String, sfx_lv: String) -> void:
+	var clean_amb := amb_lv.strip_edges().to_lower()
+	var clean_sfx := sfx_lv.strip_edges().to_lower()
+	if nature != null:
+		nature.muted = (clean_amb == "off")
+	ValleyPocketUiTheme.sfx_muted = (clean_sfx == "off")
+	ValleyPocketUiTheme.apply_bus_volume_levels(clean_amb, clean_sfx)
 
 
 class _MillenniumNoticeOverlay extends Control:

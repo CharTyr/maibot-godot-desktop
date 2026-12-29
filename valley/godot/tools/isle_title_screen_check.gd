@@ -7,6 +7,7 @@ const M = preload("res://scripts/isle/ui/isle_millennium_theme.gd")
 const IsleMotionScript = preload("res://scripts/isle/ui/isle_motion.gd")
 const IsleTitleScreenScript = preload("res://scripts/isle/ui/isle_title_screen.gd")
 const IsleOnboardingScript = preload("res://scripts/isle/facilities/isle_onboarding.gd")
+const IsleSaveScript = preload("res://scripts/isle/core/isle_save.gd")
 
 var _pass: int = 0
 var _fail: int = 0
@@ -205,11 +206,41 @@ func _run_all() -> void:
 	setm.set_active_tab(0)
 	setm._issue_token_for_selected()
 	_assert("进入家园存档" in setm._feedback_text, "2.7 Startup Settings Tab 0 token action shows friendly guard message", setm._feedback_text)
+	# P2-4: Live Ambience mute/unmute from "off" updates game.nature.muted immediately on Title Screen
+	var prev_amb: String = setm.ambience_level
+	setm._set_ambience_level("off", false)
+	_assert(game.nature != null and game.nature.muted, "2.7b Setting Ambience to 'off' mutes live nature audio")
+	setm._set_ambience_level("medium", false)
+	_assert(game.nature != null and not game.nature.muted, "2.7c Unmuting Ambience from 'off' unmutes live nature.muted immediately")
+	setm._set_ambience_level(prev_amb if prev_amb in ["off", "low", "medium", "high"] else "medium", false)
 	setm.set_active_tab(1)
 	await process_frame
 	setm.close_modal()
 	await process_frame
 	_assert(not setm.is_open and ts.is_open and not ts._overlay_covered, "2.8 Closing Settings returns cleanly to settled Title Screen")
+
+	# P2-2: Malformed non-String / traversal entries in v9 residents.order never error in summarize_world_dict
+	var malformed_world := {
+		"world_id": "malformed_test",
+		"world_seed": 12345,
+		"modules": {
+			"onboarding": {"phase": "active", "player_name": "测试", "island_name": "净岛"},
+			"residents": {
+				"order": ["clover", {"bad": 1}, ["nested"], 42, "../evil", "UPPER", "res_valid"],
+				"by_id": {
+					"clover": {"role": "hero"},
+					"res_valid": {"role": "resident", "display_name": "小青", "preset": "scholar"},
+					"../evil": {"role": "resident", "display_name": "坏人"},
+				},
+			},
+		},
+	}
+	var m_sum := IsleSaveScript.summarize_world_dict(malformed_world, 1781488800)
+	var m_res: Array = m_sum.get("preview_residents", []) as Array
+	var m_ids: Array[String] = []
+	for mr in m_res:
+		m_ids.append(String((mr as Dictionary).get("char_id", "")))
+	_assert(m_ids == ["clover", "res_valid"], "2.9 P2-2 summarize_world_dict skips non-String and invalid char_id entries cleanly", m_ids)
 
 	# =========================================================================
 	# 3. 0-Save Multi-Resolution Layout & Truncation Audit (Desktop & Web)
@@ -226,7 +257,10 @@ func _run_all() -> void:
 		for vp_sz in audit_resolutions:
 			ts.set_boot_time_for_preview(0.95)
 			var a0 := await _audit_title_screen("0save_%s_s0_%dx%d" % [mode_tag, int(vp_sz.x), int(vp_sz.y)], ts, vp_sz)
-			_assert(int(a0["overflow"]) == 0 and int(a0["internal_overlaps"]) == 0 and (a0["trunc_hits"] as Array).is_empty(), "3.1 0-save Stage 0 clean at %s %dx%d" % [mode_tag, int(vp_sz.x), int(vp_sz.y)], a0)
+			var a0_diags: Array = a0.get("terminal_diag_rects", []) as Array
+			var a0_prompt: Rect2 = a0.get("terminal_prompt_rect", Rect2()) as Rect2
+			var a0_diag_clear: bool = a0_diags.size() == 4 and (a0_diags[3] as Rect2).end.y <= a0_prompt.position.y - 4.0
+			_assert(int(a0["overflow"]) == 0 and int(a0["internal_overlaps"]) == 0 and int(a0["terminal_overlaps"]) == 0 and a0_diag_clear and (a0["trunc_hits"] as Array).is_empty(), "3.1 0-save Stage 0 clean & non-overlapping CRT rows at %s %dx%d" % [mode_tag, int(vp_sz.x), int(vp_sz.y)], a0)
 			ts.set_boot_time_for_preview(3.0)
 			var a3 := await _audit_title_screen("0save_%s_s3_%dx%d" % [mode_tag, int(vp_sz.x), int(vp_sz.y)], ts, vp_sz)
 			_assert(int(a3["overflow"]) == 0 and int(a3["internal_overlaps"]) == 0 and (a3["trunc_hits"] as Array).is_empty(), "3.2 0-save Stage 3 clean at %s %dx%d" % [mode_tag, int(vp_sz.x), int(vp_sz.y)], a3)
@@ -248,6 +282,24 @@ func _run_all() -> void:
 	ts = k.ui_root.title_screen
 	_assert(k._startup_select_mode and k._startup_title_mode and ts.is_open and ts.stage == IsleTitleScreenScript.STAGE_SETTLED, "4.2 Cancelling Boarding Pass Step 0 returns directly to settled Title Screen")
 	_assert(k.save_store.list_slots().is_empty() and k.get_startup_dock_preview_actors().is_empty(), "4.3 Cancelled draft leaves 0 orphan slots and 0 dock actors")
+
+	# P2-5: If delete_unstarted_slot fails (e.g. draft_changed), cancelling Step 0 surfaces an error and does NOT silently jump back!
+	ts._activate_hit("primary")
+	await process_frame
+	await process_frame
+	k = game.isle_kernel
+	var fail_slot := String(k.session.slot_name)
+	var bumped_save: Dictionary = k.save_store.save_slot_atomic(fail_slot, k.session.export_world_dict(), k.session.save_generation + 5, k.session.save_generation)
+	_assert(bool(bumped_save.get("ok", false)), "4.4 P2-5 bump draft generation to simulate draft_changed conflict", bumped_save)
+	k.ui_root.onboarding_ui._on_back()
+	await process_frame
+	await process_frame
+	_assert(game.isle_kernel == k and not k._startup_select_mode and k.onboarding.phase == "checkin", "4.5 P2-5 failed draft delete keeps user safely in Boarding Pass without silently jumping away")
+	_assert(game.isle_kernel.save_store.delete_slot(fail_slot).ok, "4.6 P2-5 clean up simulated conflict slot")
+	game.open_isle_startup_title("", _tmp_root, true)
+	await process_frame
+	k = game.isle_kernel
+	ts = k.ui_root.title_screen
 
 	# =========================================================================
 	# 5. Multi-Resident Island Save (3 Residents: clover + starter_uchi + res_3)
@@ -367,25 +419,37 @@ func _run_all() -> void:
 			_assert(int(b3["overflow"]) == 0 and int(b3["internal_overlaps"]) == 0 and (b3["trunc_hits"] as Array).is_empty(), "6.10 Saved Stage 3 clean at %s %dx%d" % [mtag2, int(vp_sz2.x), int(vp_sz2.y)], b3)
 	ts.force_web_ui_for_test = false
 
-	# Live switching preview slot inside Save Manager updates biome AND resident count dynamically!
+	# Live switching preview slot inside Save Manager updates biome AND resident count dynamically in a SINGLE regen!
 	ts._activate_hit("saves")
 	await process_frame
 	sm = k.ui_root.save_manager_modal
+	var regen_before_isl: int = int(k._startup_preview_regen_count)
 	sm.select_slot_by_id(slot_island)
 	await process_frame
 	_assert(not k.tile_map.is_lake() and k.get_startup_dock_preview_actors().size() == 3, "6.11 Selecting Island slot in SaveManager morphs live vista to Island + 3 dock residents", k.get_startup_dock_preview_actors().size())
+	_assert(int(k._startup_preview_regen_count) == regen_before_isl + 1, "6.11b P2-1 Switching Lake -> Island regenerates terrain AT MOST ONCE", [regen_before_isl, k._startup_preview_regen_count])
+	var regen_before_lk: int = int(k._startup_preview_regen_count)
 	sm.select_slot_by_id(slot_lake)
 	await process_frame
 	_assert(k.tile_map.is_lake() and k.get_startup_dock_preview_actors().size() == 4, "6.12 Selecting Lake slot in SaveManager morphs live vista to Lake + 4 dock residents", k.get_startup_dock_preview_actors().size())
+	_assert(int(k._startup_preview_regen_count) == regen_before_lk + 1, "6.12b P2-1 Switching Island -> Lake regenerates terrain AT MOST ONCE", [regen_before_lk, k._startup_preview_regen_count])
+	var prev_reg_ids: Array[String] = k._startup_dock_preview_reg_ids.duplicate()
+	var shared_reg := ValleyCharacterRegistry.get_shared(game.catalog)
+	_assert(prev_reg_ids.size() == 4 and shared_reg.has_character(prev_reg_ids[0]), "6.12c P2-6 Preview registry IDs are tracked while staged on dock", prev_reg_ids)
 	sm.close_modal()
 	await process_frame
 
-	# Clicking primary CTA enters Lake slot directly and tears down preview dock actors with 0 leaks
+	# Clicking primary CTA enters Lake slot directly and tears down preview dock actors & temporary registry entries with 0 leaks
 	ts._activate_hit("primary")
 	await process_frame
 	await process_frame
 	k = game.isle_kernel
 	_assert(not k._startup_select_mode and k.session.slot_name == slot_lake and k.get_startup_dock_preview_actors().is_empty(), "6.13 Clicking '继续家园 · 青禾' enters Lake slot and clears dock preview actors")
+	var leaked_reg_ids: Array[String] = []
+	for pid in prev_reg_ids:
+		if shared_reg.has_character(pid):
+			leaked_reg_ids.append(pid)
+	_assert(leaked_reg_ids.is_empty(), "6.13b P2-6 All temporary isle_title_prev_* records evicted from ValleyCharacterRegistry on exit", leaked_reg_ids)
 	_assert(_count_world_roots(game.sub_viewport) == 1, "6.14 Exactly 1 world root in SubViewport after entering Lake slot", _count_world_roots(game.sub_viewport))
 
 	# Clean up

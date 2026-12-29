@@ -611,6 +611,63 @@ static func _rects_overlap(a: Rect2, b: Rect2) -> bool:
 	return a.grow(-0.5).intersects(b.grow(-0.5))
 
 
+func _compute_terminal_layout(scr_r: Rect2) -> Dictionary:
+	var is_compact := scr_r.size.y < 230.0
+	var is_tight := scr_r.size.y < 210.0
+	var pad := 8.0 if is_tight else (10.0 if is_compact else 14.0)
+	var ix := roundf(scr_r.position.x + pad)
+	var iw := maxf(80.0, roundf(scr_r.size.x - pad * 2.0))
+
+	var hdr_h := 16.0 if is_tight else 18.0
+	var hdr_y := roundf(scr_r.position.y + pad)
+	var hdr_r := Rect2(ix, hdr_y, iw, hdr_h)
+	var sep_y := roundf(hdr_r.end.y + (4.0 if is_tight else 6.0))
+	var diag_top_y := roundf(sep_y + 1.0 + (6.0 if is_tight else 10.0))
+
+	# Reserve footer (progress bar + prompt) from bottom first so diagnostic rows never collide!
+	var bar_h := 14.0 if is_compact else 16.0
+	var bar_y := roundf(scr_r.end.y - pad - bar_h)
+	var skip_txt := "点击跳过"
+	var skip_w := M.measure_text_px(skip_txt, 12)
+	var bar_w := clampf(iw - skip_w - 16.0, 100.0, 240.0)
+	var bar_r := Rect2(ix, bar_y, bar_w, bar_h)
+	var skip_r := Rect2(roundf(ix + iw - skip_w), bar_y, skip_w, bar_h)
+
+	var prompt_h := 16.0
+	var prompt_gap := 3.0 if is_tight else 4.0
+	var prompt_y := roundf(bar_y - prompt_gap - prompt_h)
+	var prompt_r := Rect2(ix, prompt_y, iw, prompt_h)
+
+	var diag_bottom_limit := prompt_r.position.y - (5.0 if is_tight else 8.0)
+	var avail_h := maxf(64.0, diag_bottom_limit - diag_top_y)
+	var row_gap := 2.0 if avail_h < 92.0 else (4.0 if avail_h < 120.0 else 7.0)
+	var row_h := clampf(floorf((avail_h - 3.0 * row_gap) / 4.0), 15.0, 24.0)
+	var pill_w := 26.0
+	var pill_h := minf(16.0, row_h)
+
+	var diag_rects: Array[Rect2] = []
+	var cur_y := diag_top_y
+	for _i in range(4):
+		diag_rects.append(Rect2(ix, cur_y, iw, row_h))
+		cur_y += row_h + row_gap
+
+	return {
+		"pad": pad,
+		"ix": ix,
+		"iw": iw,
+		"hdr_r": hdr_r,
+		"sep_y": sep_y,
+		"diag_rects": diag_rects,
+		"row_h": row_h,
+		"pill_w": pill_w,
+		"pill_h": pill_h,
+		"prompt_r": prompt_r,
+		"bar_r": bar_r,
+		"skip_r": skip_r,
+		"skip_txt": skip_txt,
+	}
+
+
 func get_layout_audit() -> Dictionary:
 	_compute_layout()
 	var vp := Rect2(Vector2.ZERO, size)
@@ -630,11 +687,36 @@ func get_layout_audit() -> Dictionary:
 		for j in range(i + 1, interactive.size()):
 			if _rects_overlap(interactive[i], interactive[j]):
 				overlaps += 1
+
+	# Audit Stage 0 CRT terminal vertical rows for zero overflow & zero overlap against footer prompt/bar
+	var tl := _compute_terminal_layout(_screen_rect)
+	var term_rows: Array[Rect2] = [tl["hdr_r"] as Rect2]
+	for dr in (tl["diag_rects"] as Array):
+		term_rows.append(dr as Rect2)
+	term_rows.append(tl["prompt_r"] as Rect2)
+	term_rows.append(tl["bar_r"] as Rect2)
+	var term_overflow := 0
+	for tr in term_rows:
+		if not _screen_rect.grow(0.5).encloses(tr):
+			term_overflow += 1
+	var term_overlaps := 0
+	for i in range(term_rows.size()):
+		for j in range(i + 1, term_rows.size()):
+			if _rects_overlap(term_rows[i], term_rows[j]):
+				term_overlaps += 1
+	if _rects_overlap(tl["bar_r"] as Rect2, tl["skip_r"] as Rect2):
+		term_overlaps += 1
+
 	return {
 		"tier": _tier,
 		"stage": stage,
-		"overflow": overflow,
-		"internal_overlaps": overlaps,
+		"overflow": overflow + term_overflow,
+		"internal_overlaps": overlaps + term_overlaps,
+		"terminal_overflow": term_overflow,
+		"terminal_overlaps": term_overlaps,
+		"terminal_diag_rects": tl["diag_rects"],
+		"terminal_prompt_rect": tl["prompt_r"],
+		"terminal_bar_rect": tl["bar_r"],
 		"is_processing": is_processing(),
 		"show_quit": _show_quit_button(),
 		"primary_label": String(_primary_cta_spec().get("label", "")),
@@ -854,61 +936,55 @@ func _draw_terminal_contents(f: Font, scr_r: Rect2) -> void:
 	draw_rect(Rect2(scr_r.position.x, scr_r.position.y, scr_r.size.x, 2.0), COL_CRT_RIM_DARK, true)
 	draw_rect(Rect2(scr_r.position.x, scr_r.position.y, 2.0, scr_r.size.y), COL_CRT_RIM_DARK, true)
 
-	var pad := 10.0 if scr_r.size.y < 200.0 else 14.0
-	var ix := roundf(scr_r.position.x + pad)
-	var iw := roundf(scr_r.size.x - pad * 2.0)
-	var cur_y := roundf(scr_r.position.y + pad)
+	var tl := _compute_terminal_layout(scr_r)
+	var ix: float = float(tl["ix"])
+	var iw: float = float(tl["iw"])
+	var hdr_r: Rect2 = tl["hdr_r"] as Rect2
+	var sep_y: float = float(tl["sep_y"])
 
 	# Header Bar: 4-stripe mini emblem + "MAIVALLEY // CO-LIVING OS" + version tag
-	var hdr_h := 18.0
-	var ew := M.draw_rainbow_emblem(self, Vector2(ix, roundf(cur_y + (hdr_h - 12.0) * 0.5)), 10.0)
+	var ew := M.draw_rainbow_emblem(self, Vector2(ix, roundf(hdr_r.position.y + (hdr_r.size.y - 12.0) * 0.5)), 10.0)
 	var ver_s := "OS 3.0"
 	var ver_w := M.measure_text_px(ver_s, 12)
 	var os_title := "MAIVALLEY // CO-LIVING OS"
 	var os_avail := maxf(80.0, iw - ew - 10.0 - ver_w - 8.0)
-	M.draw_text(self, f, Vector2(ix + ew + 8.0, M.text_baseline_y(cur_y, hdr_h, 12)), M.fit_text_px(os_title, os_avail, 12), HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, COL_CRT_TEXT)
-	M.draw_text(self, f, Vector2(roundf(ix + iw - ver_w), M.text_baseline_y(cur_y, hdr_h, 12)), ver_s, HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, COL_CRT_MINT)
-	cur_y += hdr_h + 6.0
-	draw_rect(Rect2(ix, cur_y, iw, 1.0), COL_CRT_RIM_HI, true)
-	cur_y += 10.0
+	M.draw_text(self, f, Vector2(ix + ew + 8.0, M.text_baseline_y(hdr_r.position.y, hdr_r.size.y, 12)), M.fit_text_px(os_title, os_avail, 12), HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, COL_CRT_TEXT)
+	M.draw_text(self, f, Vector2(roundf(ix + iw - ver_w), M.text_baseline_y(hdr_r.position.y, hdr_r.size.y, 12)), ver_s, HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, COL_CRT_MINT)
+	draw_rect(Rect2(ix, sep_y, iw, 1.0), COL_CRT_RIM_HI, true)
 
 	# 4 staggered diagnostic lines with green "OK" status pill
 	var diag_lines := _build_terminal_lines()
+	var diag_rects: Array = tl["diag_rects"] as Array
 	var reveal_times := [0.08, 0.30, 0.54, 0.78]
-	var row_h := 20.0 if scr_r.size.y < 200.0 else 24.0
-	var row_gap := 4.0 if scr_r.size.y < 200.0 else 7.0
-	var pill_w := 26.0
-	var pill_h := 16.0
-	for i in range(diag_lines.size()):
+	var pill_w: float = float(tl["pill_w"])
+	var pill_h: float = float(tl["pill_h"])
+	for i in range(mini(diag_lines.size(), diag_rects.size())):
 		if boot_elapsed_s < float(reveal_times[i]):
 			continue
-		var pr := Rect2(ix, roundf(cur_y + (row_h - pill_h) * 0.5), pill_w, pill_h)
+		var dr: Rect2 = diag_rects[i] as Rect2
+		var pr := Rect2(ix, roundf(dr.position.y + (dr.size.y - pill_h) * 0.5), pill_w, pill_h)
 		M._draw_round_box(self, pr, COL_CRT_OK_BG, M.COL_LED, 1, 4)
 		M.draw_text(self, f, Vector2(pr.position.x, M.text_baseline_y(pr.position.y, pr.size.y, 12)), "OK", HORIZONTAL_ALIGNMENT_CENTER, pr.size.x, 12, COL_CRT_MINT)
 		var txt_x := roundf(pr.end.x + 8.0)
 		var txt_w := maxf(40.0, (ix + iw) - txt_x)
-		M.draw_text(self, f, Vector2(txt_x, M.text_baseline_y(cur_y, row_h, 12)), M.fit_text_px(diag_lines[i], txt_w, 12), HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, COL_CRT_TEXT)
-		cur_y += row_h + row_gap
+		M.draw_text(self, f, Vector2(txt_x, M.text_baseline_y(dr.position.y, dr.size.y, 12)), M.fit_text_px(diag_lines[i], txt_w, 12), HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, COL_CRT_TEXT)
 
 	# Bottom section: "> 正在显影像素场景..." + 12-segment pixel progress bar + "点击跳过"
-	var bar_h := 14.0 if scr_r.size.y < 200.0 else 16.0
-	var bar_y := roundf(scr_r.end.y - pad - bar_h)
-	var skip_txt := "点击跳过"
-	var skip_w := M.measure_text_px(skip_txt, 12)
-	var bar_w := clampf(iw - skip_w - 16.0, 110.0, 240.0)
-	var prompt_y := roundf(bar_y - 20.0)
+	var prompt_r: Rect2 = tl["prompt_r"] as Rect2
+	var bar_r: Rect2 = tl["bar_r"] as Rect2
+	var skip_r: Rect2 = tl["skip_r"] as Rect2
+	var skip_txt: String = String(tl["skip_txt"])
 	var prompt_s := "> 正在显影像素场景..."
 	var prompt_avail := maxf(80.0, iw - 14.0)
 	var fitted_prompt := M.fit_text_px(prompt_s, prompt_avail, 12)
-	M.draw_text(self, f, Vector2(ix, M.text_baseline_y(prompt_y, 16.0, 12)), fitted_prompt, HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, COL_CRT_MINT)
+	M.draw_text(self, f, Vector2(ix, M.text_baseline_y(prompt_r.position.y, prompt_r.size.y, 12)), fitted_prompt, HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, COL_CRT_MINT)
 	var blink_on := int(floorf(boot_elapsed_s * 5.0)) % 2 == 0
 	if blink_on:
 		var cx := roundf(ix + M.measure_text_px(fitted_prompt, 12) + 4.0)
 		if cx + 6.0 <= ix + iw:
-			draw_rect(Rect2(cx, prompt_y + 3.0, 6.0, 10.0), COL_CRT_MINT, true)
+			draw_rect(Rect2(cx, prompt_r.position.y + 3.0, 6.0, 10.0), COL_CRT_MINT, true)
 
 	# 12-segment green pixel progress bar
-	var bar_r := Rect2(ix, bar_y, bar_w, bar_h)
 	M._draw_round_box(self, bar_r, COL_CRT_RIM_DARK, COL_CRT_RIM_HI, 1, 3)
 	var seg_count := 12
 	var frac := clampf(boot_elapsed_s / maxf(0.01, T_TERMINAL_END), 0.0, 1.0)
@@ -930,7 +1006,7 @@ func _draw_terminal_contents(f: Font, scr_r: Rect2) -> void:
 			draw_rect(sr, COL_CRT_TRACK, true)
 
 	# Bottom-right skip prompt
-	M.draw_text(self, f, Vector2(roundf(ix + iw - skip_w), M.text_baseline_y(bar_y, bar_h, 12)), skip_txt, HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, COL_CRT_DIM)
+	M.draw_text(self, f, Vector2(skip_r.position.x, M.text_baseline_y(skip_r.position.y, skip_r.size.y, 12)), skip_txt, HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, COL_CRT_DIM)
 
 
 func _draw_settled_on_canvas(ci: CanvasItem) -> void:

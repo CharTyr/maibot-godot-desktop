@@ -80,6 +80,7 @@ var _issue_rect: Rect2 = Rect2()
 var _revoke_rect: Rect2 = Rect2()
 var _layout_dirty: bool = true
 var _layout_vp_size: Vector2 = Vector2(-1.0, -1.0)
+var _startup_preview_mode: bool = false
 
 # Tab 1: MaiBot Host login, Bot selector, resident binding & capability authorizations
 var _host_edit: LineEdit = null
@@ -265,8 +266,15 @@ func set_active_tab(tab_idx: int) -> void:
 	queue_redraw()
 
 
+func set_startup_preview_mode(enabled: bool) -> void:
+	_startup_preview_mode = enabled
+	if is_open:
+		_sync_maibot_input_visibility()
+		queue_redraw()
+
+
 func _is_startup_preview_mode() -> bool:
-	return kernel != null and is_instance_valid(kernel) and bool(kernel.get("_startup_select_mode"))
+	return _startup_preview_mode or (kernel != null and is_instance_valid(kernel) and bool(kernel.get("_startup_select_mode")))
 
 
 func _sync_maibot_input_visibility() -> void:

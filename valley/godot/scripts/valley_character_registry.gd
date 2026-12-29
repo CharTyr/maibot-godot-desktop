@@ -1205,6 +1205,19 @@ func _store_runtime_record(cid: String, rec: Dictionary) -> void:
 	_touch_runtime_lru(cid)
 
 
+func unregister_runtime_character(char_id: String) -> bool:
+	var cid: String = sanitize_char_id(char_id)
+	if cid.is_empty() or not _runtime_records.has(cid):
+		return false
+	_runtime_records.erase(cid)
+	var idx: int = _runtime_lru.find(cid)
+	if idx >= 0:
+		_runtime_lru.remove_at(idx)
+	if not _user_records.has(cid) and not _builtin_records.has(cid) and not _guest_records.has(cid):
+		ResidentStrideScript.unregister_character_rig(cid)
+	return true
+
+
 func _sync_all_rigs_to_stride() -> void:
 	for layer_d in [_builtin_records, _user_records, _runtime_records, _guest_records]:
 		for cid in layer_d.keys():

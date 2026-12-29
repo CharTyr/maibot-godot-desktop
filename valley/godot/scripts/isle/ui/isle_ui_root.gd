@@ -215,6 +215,7 @@ signal outdoor_stow_requested(pid: String)
 signal decor_session_closed()
 signal room_ceiling_light_toggle_requested()
 signal settings_quality_changed(mode_id: String)
+signal settings_audio_changed(ambience_level: String, sfx_level: String)
 signal free_wardrobe_toggled(enabled: bool)
 signal quick_wardrobe_requested()
 signal gateway_token_issued(resident_id: String)
@@ -1186,6 +1187,7 @@ func _wire_modal_signals(key: String, m: Variant) -> void:
 			m.mode_closed.connect(_sync_hud_modal_flags)
 		"settings_modal":
 			m.quality_mode_changed.connect(func(mid: String) -> void: settings_quality_changed.emit(mid))
+			m.audio_settings_changed.connect(func(amb: String, sfx: String) -> void: settings_audio_changed.emit(amb, sfx))
 			m.free_wardrobe_toggled.connect(func(en: bool) -> void: free_wardrobe_toggled.emit(en))
 			m.quick_wardrobe_requested.connect(func() -> void: quick_wardrobe_requested.emit())
 			m.gateway_token_issued.connect(func(rid: String) -> void: gateway_token_issued.emit(rid))
@@ -1495,7 +1497,9 @@ func _apply_modal_setup(key: String, m: Variant) -> void:
 				m.call("set_harbor_context", _ctx.get("nook_stop"), _resolve_ctx_lazy("harbor_excursion", "harbor_excursion"), _ctx.get("home"))
 		"settings_modal":
 			var k_ref_s: Variant = _ctx.get("kernel", null)
-			var in_startup_s: bool = (k_ref_s != null and is_instance_valid(k_ref_s) and bool(k_ref_s.get("_startup_select_mode"))) or is_title_screen_open()
+			var in_startup_s: bool = startup_mode or (k_ref_s != null and is_instance_valid(k_ref_s) and bool(k_ref_s.get("_startup_select_mode"))) or is_title_screen_open()
+			if m.has_method("set_startup_preview_mode"):
+				m.call("set_startup_preview_mode", in_startup_s)
 			if in_startup_s:
 				m.setup(null, _ctx.get("villagers"), _ctx.get("db"), hud.onboarding if hud != null else _ctx.get("onboarding"), null, k_ref_s)
 			elif _ctx.has("villagers"):
@@ -1723,11 +1727,42 @@ func setup_camera_mode(cam_rig: Variant, onboarding: Variant, clock: Variant) ->
 	_refresh_built_modal_setup(["camera_mode"])
 
 
+var startup_mode: bool = false
+
+
+func set_startup_mode(enabled: bool) -> void:
+	startup_mode = enabled
+	var sm = _peek_modal("settings_modal")
+	if sm != null and sm.has_method("set_startup_preview_mode"):
+		sm.call("set_startup_preview_mode", enabled)
+
+
+func set_startup_save_store(store: Variant) -> void:
+	if store == null:
+		return
+	_ctx["title_save_store"] = store
+	if has_modal_built("save_manager_modal"):
+		var sm_m = _peek_modal("save_manager_modal")
+		if sm_m != null and sm_m.save_store != store:
+			sm_m.setup(store)
+
+
+func get_startup_save_store() -> Variant:
+	var st_t: Variant = _ctx.get("title_save_store", null)
+	if st_t != null:
+		return st_t
+	if has_modal_built("save_manager_modal"):
+		var sm_m = _peek_modal("save_manager_modal")
+		if sm_m != null and sm_m.save_store != null:
+			return sm_m.save_store
+	return null
+
+
 func setup_renovation(p_kernel: Node, p_catalog: ValleyCatalog = null) -> void:
 	_ctx["kernel"] = p_kernel
 	if p_catalog != null:
 		_ctx["catalog"] = p_catalog
-	_refresh_built_modal_setup(["renovation_modal", "nook_phone", "camera_mode"])
+	_refresh_built_modal_setup(["renovation_modal", "nook_phone", "camera_mode", "settings_modal"])
 
 
 func is_tabletop_modal_open() -> bool:
@@ -2003,6 +2038,8 @@ func open_save_manager_startup(store: Variant, focus_slot_id: String = "", prelo
 	var ob = _peek_modal("onboarding_ui")
 	if ob != null and ob.visible:
 		ob.close_ui()
+	set_startup_mode(true)
+	set_startup_save_store(store)
 	if not can_return_to_title:
 		close_title_screen()
 	elif is_title_screen_open():
@@ -2018,7 +2055,8 @@ func open_title_screen(store: Variant, focus_slot_id: String = "", skip_boot: bo
 	var ob = _peek_modal("onboarding_ui")
 	if ob != null and ob.visible:
 		ob.close_ui()
-	_ctx["title_save_store"] = store
+	set_startup_mode(true)
+	set_startup_save_store(store)
 	var fixed_slots: Array = []
 	if not preloaded_slots.is_empty():
 		fixed_slots = preloaded_slots

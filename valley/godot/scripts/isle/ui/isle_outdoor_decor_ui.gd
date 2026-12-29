@@ -714,6 +714,7 @@ func _validate_cell(cell: Vector2i, rot_deg: int, npc_cells_override: Variant = 
 	if not tile_map.in_bounds(cell.x, cell.y):
 		return {"ok": false, "reason": "out_of_bounds", "label": "超出家园范围"}
 	var base_lv := tile_map.get_height(cell.x, cell.y)
+	var base_sy := tile_map.cell_surface_y(cell.x, cell.y)
 	for dz in range(fp.y):
 		for dx in range(fp.x):
 			var tx := cell.x + dx
@@ -724,22 +725,37 @@ func _validate_cell(cell: Vector2i, rot_deg: int, npc_cells_override: Variant = 
 				return {"ok": false, "reason": "boundary", "label": "此处不可摆放"}
 			if tile_map.is_plaza_curb_clearance_cell(tx, tz):
 				return {"ok": false, "reason": "plaza_curb", "label": "广场边缘不可摆放"}
-			if tile_map.is_building_doorway_or_apron_cell(tx, tz, _edit_pid):
+			var is_vox_deck := tile_map.has_voxel_deck(tx, tz)
+			var is_rooftop := tile_map.has_rooftop_surface(tx, tz)
+			if not is_rooftop and tile_map.is_building_doorway_or_apron_cell(tx, tz, _edit_pid):
 				return {"ok": false, "reason": "building_apron", "label": "不可挡住房屋门口/屋檐"}
 			var g := tile_map.get_ground(tx, tz)
-			if g == IsleTileMapScript.Ground.SEA or g == IsleTileMapScript.Ground.RIVER or g == IsleTileMapScript.Ground.POND or g == IsleTileMapScript.Ground.WATERFALL:
+			if g == IsleTileMapScript.Ground.WATERFALL or (not is_vox_deck and not is_rooftop and (g == IsleTileMapScript.Ground.SEA or g == IsleTileMapScript.Ground.RIVER or g == IsleTileMapScript.Ground.POND)):
 				return {"ok": false, "reason": "water", "label": "不能摆在水面"}
 			if g == IsleTileMapScript.Ground.AIRPORT_DOCK:
 				return {"ok": false, "reason": "dock", "label": "码头栈桥不可摆放"}
-			if tile_map.get_height(tx, tz) != base_lv:
+			if (not is_vox_deck and not is_rooftop and tile_map.get_height(tx, tz) != base_lv) or absf(tile_map.cell_surface_y(tx, tz) - base_sy) > 0.04:
 				return {"ok": false, "reason": "uneven", "label": "地面高低不平"}
-			if not tile_map.get_ramp_at(tx, tz).is_empty() or tile_map.is_bridge_cell(tx, tz):
+			if not tile_map.get_ramp_at(tx, tz).is_empty() or tile_map.is_bridge_cell(tx, tz) or tile_map.is_voxel_stair(tx, tz):
 				return {"ok": false, "reason": "infra", "label": "挡住桥坡通道"}
-			var occ := tile_map.get_any_placement_at(tx, tz)
-			if not occ.is_empty():
-				var opid := String(occ.get("id", ""))
-				if _edit_pid.is_empty() or opid != _edit_pid:
-					return {"ok": false, "reason": "blocked", "label": "此处已有物件"}
+			if is_rooftop:
+				if blocking and tile_map.is_rooftop_hatch_cell(tx, tz):
+					return {"ok": false, "reason": "rooftop_hatch", "label": "不可挡住天台出入舱口"}
+				if tile_map.is_runtime_blocked_cell(tx, tz):
+					return {"ok": false, "reason": "has_voxel_blocks", "label": "此处已有砌块"}
+				var rocc := tile_map.get_rooftop_placement_at(tx, tz)
+				if not rocc.is_empty():
+					var ropid := String(rocc.get("id", ""))
+					if _edit_pid.is_empty() or ropid != _edit_pid:
+						return {"ok": false, "reason": "blocked", "label": "此处已有物件"}
+			else:
+				if not is_vox_deck and tile_map.has_low_voxel_block_in_cell(tx, tz):
+					return {"ok": false, "reason": "has_voxel_blocks", "label": "此处已有砌块"}
+				var occ := tile_map.get_any_placement_at(tx, tz)
+				if not occ.is_empty():
+					var opid := String(occ.get("id", ""))
+					if _edit_pid.is_empty() or opid != _edit_pid:
+						return {"ok": false, "reason": "blocked", "label": "此处已有物件"}
 	return {"ok": true, "reason": "", "label": ""}
 
 
@@ -764,7 +780,7 @@ func _revalidate() -> void:
 func _footprint_world_center() -> Vector3:
 	var snap := Layout.snap(tile_map, db, catalog, _item_id, _cand_cell, _edit_pid)
 	if not snap.is_empty():
-		return Layout.position(tile_map, tile_map.placements[snap.host_pid], snap)
+		return Layout.position(tile_map, tile_map.placements.get(snap.host_pid, {}) as Dictionary, snap)
 	var fp := _get_tile_footprint(_rot_deg)
 	if not _infra_entry.is_empty():
 		var a := Vector2i(_infra_entry.cx, _infra_entry.cz)
@@ -1095,6 +1111,24 @@ func _pick_outdoor_furniture_at_world(wx: float, wz: float) -> String:
 		var k := String(occ.get("kind", ""))
 		if k in ["furniture", "fence", "flower"] or k in Infra.KINDS:
 			return pid
+	var vhost_id := IsleTileMapScript.voxel_surface_host_id(c.x, c.y)
+	if tile_map.surface_children.has(vhost_id):
+		var best_vpid := ""
+		var best_vd2 := INF
+		for vsub_v in (tile_map.surface_children[vhost_id] as Array):
+			var vsub_id := String(vsub_v)
+			if not tile_map.placements.has(vsub_id):
+				continue
+			if _is_guest_co_decor() and not kernel.home_visit.ops.can_guest_edit_outdoor_placement(vsub_id):
+				continue
+			var vp: Dictionary = tile_map.placements[vsub_id] as Dictionary
+			var vpos_w := Layout.position(tile_map, {}, vp.get("meta", {}) as Dictionary)
+			var vd2 := Vector2(vpos_w.x - wx, vpos_w.z - wz).length_squared()
+			if vd2 < best_vd2:
+				best_vd2 = vd2
+				best_vpid = vsub_id
+		if not best_vpid.is_empty():
+			return best_vpid
 	return ""
 
 
@@ -1565,6 +1599,19 @@ func _unhandled_input(event: InputEvent) -> void:
 			KEY_E:
 				if player_controller != null and player_controller.get("camera_rig") != null:
 					player_controller.get("camera_rig").call("step_peek_yaw", 1, true)
+					get_viewport().set_input_as_handled()
+			KEY_V:
+				if not ke.is_command_or_control_pressed() and player_controller != null and player_controller.get("camera_rig") != null:
+					player_controller.get("camera_rig").call("toggle_overhead_view", false)
+					get_viewport().set_input_as_handled()
+			KEY_U:
+				if not ke.is_command_or_control_pressed():
+					var par_u := get_parent()
+					while par_u != null:
+						if par_u.has_signal("roof_cutaway_requested"):
+							par_u.emit_signal("roof_cutaway_requested")
+							break
+						par_u = par_u.get_parent()
 					get_viewport().set_input_as_handled()
 			KEY_X, KEY_BACKSPACE:
 				if _mode != "none":

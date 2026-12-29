@@ -359,7 +359,7 @@ func find_room_path(from_room: String, to_room: String) -> Array[String]:
 	return rev
 
 
-func get_room_spec(room_id: String) -> Dictionary:
+func get_room_spec(room_id: String, party_walls: Dictionary = {}) -> Dictionary:
 	var unlocked: Array[String] = get_unlocked_rooms()
 	var rid := room_id if unlocked.has(room_id) else "main"
 	var bp := get_effective_blueprint()
@@ -369,6 +369,8 @@ func get_room_spec(room_id: String) -> Dictionary:
 		"blueprint": bp,
 		"rooms": rooms,
 		"unlocked_rooms": unlocked,
+		"party_wall_left": bool(party_walls.get("left", false)),
+		"party_wall_right": bool(party_walls.get("right", false)),
 		"title_zh": "我的露营帐篷" if bool(bp.get("is_tent", stage <= 0)) else ("我的家 · " + String(ROOM_NAMES_ZH.get(rid, rid))),
 	})
 

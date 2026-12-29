@@ -33,6 +33,8 @@ signal home_storage_pressed()
 signal room_light_toggle_pressed()
 signal exit_interior_pressed()
 signal recenter_camera_pressed()
+signal overhead_view_pressed()
+signal roof_cutaway_pressed()
 signal offscreen_indicator_pressed()
 signal settings_pressed()
 signal saves_pressed()
@@ -87,6 +89,8 @@ var _storage_btn: MBtn
 var _room_light_btn: MBtn
 var _exit_in_btn: MBtn
 var _recenter_btn: MBtn
+var _overhead_btn: MBtn
+var _cutaway_btn: MBtn
 var _settings_btn: MBtn
 var _saves_btn: MBtn
 var book_enabled := false
@@ -148,6 +152,12 @@ var kernel_ref: Node = null
 var camera_following: bool = false
 var _cached_camera_following: bool = false
 var _recenter_style_synced: bool = false
+var overhead_view_active: bool = false
+var _cached_overhead_view_active: bool = false
+var _overhead_style_synced: bool = false
+var roof_cutaway_active: bool = false
+var _cached_roof_cutaway_active: bool = false
+var _cutaway_style_synced: bool = false
 ## Which resident the HUD currently frames ("" = free camera). Pure view state; never claims control.
 var view_resident_cid: String = "clover"
 var _cached_view_resident_cid: String = "clover"
@@ -182,13 +192,59 @@ func setup_camera_follow(p_game: Node, p_ui_root: Node, p_actor: Node3D, p_cam_r
 	kernel_ref = p_kernel
 	if camera_rig_ref != null and is_instance_valid(camera_rig_ref):
 		set_camera_following(bool(camera_rig_ref.get("follow_actor")))
+		set_overhead_view_active(bool(camera_rig_ref.get("overhead_view_active")))
 	else:
 		_sync_recenter_btn_state()
+		_sync_overhead_btn_state()
 
 
 func set_camera_following(following: bool) -> void:
 	camera_following = following
 	_sync_recenter_btn_state()
+
+
+func set_overhead_view_active(active: bool) -> void:
+	overhead_view_active = active
+	_sync_overhead_btn_state()
+
+
+func set_roof_cutaway_active(active: bool) -> void:
+	roof_cutaway_active = active
+	_sync_cutaway_btn_state()
+
+
+func _sync_cutaway_btn_state() -> void:
+	if _cutaway_btn == null:
+		return
+	if _cutaway_style_synced and _cached_roof_cutaway_active == roof_cutaway_active:
+		return
+	_cutaway_style_synced = true
+	_cached_roof_cutaway_active = roof_cutaway_active
+	_cutaway_btn.show_led = true
+	_cutaway_btn.tone = "mint" if roof_cutaway_active else "normal"
+	_cutaway_btn.led_active = roof_cutaway_active
+	_cutaway_btn.hover_label = "揭顶开启中" if roof_cutaway_active else "揭顶透视"
+	_cutaway_btn.tooltip_text = ""
+	_cutaway_btn.queue_redraw()
+	if _hovered_icon_btn == _cutaway_btn:
+		_redraw_hover_chip()
+
+
+func _sync_overhead_btn_state() -> void:
+	if _overhead_btn == null:
+		return
+	if _overhead_style_synced and _cached_overhead_view_active == overhead_view_active:
+		return
+	_overhead_style_synced = true
+	_cached_overhead_view_active = overhead_view_active
+	_overhead_btn.show_led = true
+	_overhead_btn.tone = "mint" if overhead_view_active else "normal"
+	_overhead_btn.led_active = overhead_view_active
+	_overhead_btn.hover_label = "俯视开启中" if overhead_view_active else "垂直俯视"
+	_overhead_btn.tooltip_text = ""
+	_overhead_btn.queue_redraw()
+	if _hovered_icon_btn == _overhead_btn:
+		_redraw_hover_chip()
 
 
 func _sync_recenter_btn_state() -> void:
@@ -351,7 +407,7 @@ func get_catch_card_rect() -> Rect2:
 
 
 func _get_top_left_buttons() -> Array[MBtn]:
-	return [_phone_btn, book_btn, _focus_btn, _recenter_btn, _decor_btn, _storage_btn, _room_light_btn, _exit_in_btn, _settings_btn, _saves_btn]
+	return [_phone_btn, book_btn, _focus_btn, _recenter_btn, _overhead_btn, _cutaway_btn, _decor_btn, _storage_btn, _room_light_btn, _exit_in_btn, _settings_btn, _saves_btn]
 
 
 func _get_hud_clock_snapshot() -> Dictionary:
@@ -490,7 +546,7 @@ func _redraw_hover_chip() -> void:
 
 
 func _get_hover_chip_buttons() -> Array[MBtn]:
-	return [_phone_btn, _settings_btn, book_btn, _recenter_btn, _decor_btn, _storage_btn, _room_light_btn, _exit_in_btn, _pockets_btn, _tools_btn]
+	return [_phone_btn, _settings_btn, book_btn, _recenter_btn, _overhead_btn, _cutaway_btn, _decor_btn, _storage_btn, _room_light_btn, _exit_in_btn, _pockets_btn, _tools_btn]
 
 
 func get_active_hover_label_info() -> Dictionary:
@@ -589,6 +645,24 @@ func _ready() -> void:
 	add_child(_recenter_btn)
 	_bind_hud_button_hover(_recenter_btn, "定位并跟随")
 	_sync_recenter_btn_state()
+
+	_overhead_btn = MBtn.new("overhead_view", "", "normal", Vector2(36, 34), true, "")
+	_overhead_btn.show_led = true
+	_overhead_btn.led_active = false
+	_overhead_btn.visible = false
+	_overhead_btn.pressed.connect(func() -> void: overhead_view_pressed.emit())
+	add_child(_overhead_btn)
+	_bind_hud_button_hover(_overhead_btn, "垂直俯视")
+	_sync_overhead_btn_state()
+
+	_cutaway_btn = MBtn.new("roof_cutaway", "", "normal", Vector2(36, 34), true, "")
+	_cutaway_btn.show_led = true
+	_cutaway_btn.led_active = false
+	_cutaway_btn.visible = false
+	_cutaway_btn.pressed.connect(func() -> void: roof_cutaway_pressed.emit())
+	add_child(_cutaway_btn)
+	_bind_hud_button_hover(_cutaway_btn, "揭顶透视")
+	_sync_cutaway_btn_state()
 
 	_settings_btn = MBtn.new("gear", "", "normal", Vector2(36, 34), true, "")
 	_settings_btn.visible = false
@@ -1011,6 +1085,22 @@ func _layout_controls() -> void:
 		_recenter_btn.position = Vector2(roundf(in_x), in_y)
 		in_x = _recenter_btn.position.x + _recenter_btn.size.x + gap_intra
 		has_spatial_group = true
+	if _overhead_btn != null:
+		_overhead_btn.visible = _recenter_btn.visible
+		if _overhead_btn.visible:
+			_overhead_btn.icon_only = true
+			_overhead_btn.set_key_size(Vector2(sq_w, in_h))
+			_overhead_btn.position = Vector2(roundf(in_x), in_y)
+			in_x = _overhead_btn.position.x + _overhead_btn.size.x + gap_intra
+			has_spatial_group = true
+	if _cutaway_btn != null:
+		_cutaway_btn.visible = _recenter_btn.visible
+		if _cutaway_btn.visible:
+			_cutaway_btn.icon_only = true
+			_cutaway_btn.set_key_size(Vector2(sq_w, in_h))
+			_cutaway_btn.position = Vector2(roundf(in_x), in_y)
+			in_x = _cutaway_btn.position.x + _cutaway_btn.size.x + gap_intra
+			has_spatial_group = true
 	var has_room_edit := false
 	_decor_btn.visible = show_in and interior_editable
 	if _decor_btn.visible:
@@ -1424,7 +1514,7 @@ func _compute_fish_charge_rect() -> Rect2:
 func _collect_offscreen_obstacles() -> Array[Rect2]:
 	var obstacles: Array[Rect2] = []
 	if _chrome_alpha > 0.15:
-		for b in [_phone_btn, book_btn, _focus_btn, _recenter_btn, _settings_btn, _saves_btn, _pockets_btn, _tools_btn, _ctx_btn, _decor_btn, _storage_btn, _room_light_btn, _exit_in_btn]:
+		for b in [_phone_btn, book_btn, _focus_btn, _recenter_btn, _overhead_btn, _settings_btn, _saves_btn, _pockets_btn, _tools_btn, _ctx_btn, _decor_btn, _storage_btn, _room_light_btn, _exit_in_btn]:
 			if b != null and b.visible and b.size.x > 1.0 and b.size.y > 1.0:
 				obstacles.append(Rect2(b.position, b.size))
 		for nb in _nearby_btns:
@@ -1773,6 +1863,8 @@ func _process(delta: float) -> void:
 	var tl_changed := (
 		_phone_btn.visible != next_phone_vis
 		or _recenter_btn.visible != next_recenter_vis
+		or (_overhead_btn != null and _overhead_btn.visible != next_recenter_vis)
+		or (_cutaway_btn != null and _cutaway_btn.visible != next_recenter_vis)
 		or _settings_btn.visible != next_settings_vis
 		or _saves_btn.visible != next_saves_vis
 		or book_btn.visible != next_book_vis
@@ -1786,6 +1878,10 @@ func _process(delta: float) -> void:
 	_last_room_light_on = room_light_on
 	_phone_btn.visible = next_phone_vis
 	_recenter_btn.visible = next_recenter_vis
+	if _overhead_btn != null:
+		_overhead_btn.visible = next_recenter_vis
+	if _cutaway_btn != null:
+		_cutaway_btn.visible = next_recenter_vis
 	_settings_btn.visible = next_settings_vis
 	_saves_btn.visible = next_saves_vis
 	book_btn.visible = next_book_vis
@@ -1805,8 +1901,14 @@ func _process(delta: float) -> void:
 		var rig_follow := bool(camera_rig_ref.get("follow_actor"))
 		if rig_follow != camera_following or not _recenter_style_synced:
 			set_camera_following(rig_follow)
-	elif not _recenter_style_synced:
-		_sync_recenter_btn_state()
+		var rig_overhead := bool(camera_rig_ref.get("overhead_view_active"))
+		if rig_overhead != overhead_view_active or not _overhead_style_synced:
+			set_overhead_view_active(rig_overhead)
+	else:
+		if not _recenter_style_synced:
+			_sync_recenter_btn_state()
+		if not _overhead_style_synced:
+			_sync_overhead_btn_state()
 	_update_offscreen_indicator(delta)
 
 	# Include clock minute, season/band, room light, minimap ping, autosave LED, derby, fishing charge & posture in dirty sig!

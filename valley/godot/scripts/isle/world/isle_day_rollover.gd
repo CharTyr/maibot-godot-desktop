@@ -610,7 +610,7 @@ static func _spawn_weeds(tile_map: IsleTileMapScript, world_seed: int, dk: int, 
 			continue
 		if tile_map.get_path(cx, cz) != IsleTileMapScript.PathKind.NONE:
 			continue
-		if not tile_map.get_any_placement_at(cx, cz).is_empty():
+		if not tile_map.get_any_placement_at(cx, cz).is_empty() or tile_map.has_low_voxel_block_in_cell(cx, cz):
 			continue
 		var pid := "weed_d%d_%d_%d" % [dk, cx, cz]
 		if tile_map.add_placement({"id": pid, "kind": "weed", "cx": cx, "cz": cz, "w": 1, "h": 1, "blocking": false}):

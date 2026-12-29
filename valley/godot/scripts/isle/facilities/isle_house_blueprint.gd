@@ -18,6 +18,7 @@ const IsleContentDBScript = preload("res://scripts/isle/core/isle_content_db.gd"
 const IsleRngScript = preload("res://scripts/isle/core/isle_rng.gd")
 const ValleyRoomFinishesScript = preload("res://scripts/valley_room_finishes.gd")
 const IsleInteriorSpecsScript = preload("res://scripts/isle/world/isle_interior_specs.gd")
+const IsleVillagerHousesScript = preload("res://scripts/isle/social/isle_villager_houses.gd")
 static func _rsb() -> Script: return load("res://scripts/room_shell_builder.gd") as Script
 
 # =============================================================================
@@ -286,6 +287,7 @@ const CROWN_OPTIONS: Array[Dictionary] = [
 	{"id": "dormer_lav", "block": "roof_dormer_gable", "var": "lavender", "label": "紫藤老虎窗"},
 	{"id": "spire_teal", "block": "roof_weathervane_spire", "var": "verdigris_teal", "label": "铜绿风向标"},
 	{"id": "spire_terra", "block": "roof_weathervane_spire", "var": "terracotta_cupola", "label": "红陶风向标"},
+	{"id": "skylight_glass", "block": "roof_skylight_glass", "var": "default", "label": "阳光天窗"},
 ]
 
 const LANTERN_OPTIONS: Array[Dictionary] = [
@@ -403,11 +405,22 @@ const VALID_STYLE_FAMILY_IDS := {
 const COSMETIC_EXTERIOR_KEYS: Array[String] = [
 	"theme", "wall_ramp", "trim_ramp", "roof_type", "roof_color", "roof_alt_color",
 	"door_style", "window_style", "awning_style", "crown_style",
-	"lantern_style", "yard_decor", "flowerboxes",
+	"lantern_style", "yard_decor", "flowerboxes", "rowhouse_join",
 ]
 
 const STRUCTURAL_EXTERIOR_KEYS: Array[String] = [
 	"wing_mode", "recessed_porch", "jetty_2f",
+]
+
+const CRAFTED_STREET_PATHS: Array[int] = [
+	IsleTileMapScript.PathKind.STONE,
+	IsleTileMapScript.PathKind.BRICK,
+	IsleTileMapScript.PathKind.TERRACOTTA,
+	IsleTileMapScript.PathKind.WOOD,
+]
+
+const NON_SOLID_TENT_KINDS: Array[String] = [
+	"player_tent", "villager_tent", "campsite", "housing_plot", "villager_plot",
 ]
 
 
@@ -430,6 +443,233 @@ static func _find_opt(list: Array[Dictionary], opt_id: String) -> Dictionary:
 		if String(d["id"]) == opt_id:
 			return d
 	return list[0]
+
+
+const STREET_FACADE_LANDMARK_KEY: String = "street_facades_v1"
+const STREET_FACADE_KINDS := {
+	"villager_house": true,
+	"shop_t1": true,
+	"shop_t2": true,
+	"tailor_shop": true,
+	"cafe_cabin": true,
+}
+const RAMP_TO_ROOF_COLOR := {
+	"roof_terracotta": "terracotta",
+	"roof_moss_green": "moss_green",
+	"roof_slate_blue": "slate_blue",
+	"roof_berry_red": "berry_red",
+	"roof_honey_ochre": "honey_ochre",
+	"roof_honey_thatch": "honey_ochre",
+	"roof_lavender": "lavender",
+}
+
+
+static func get_crown_option(crown_id: String) -> Dictionary:
+	return _find_opt(CROWN_OPTIONS, crown_id)
+
+
+static func get_awning_option(awning_id: String) -> Dictionary:
+	return _find_opt(AWNING_OPTIONS, awning_id)
+
+
+static func _match_opt_id(list: Array[Dictionary], block_id: String, var_s: String, fallback_id: String) -> String:
+	if block_id.is_empty():
+		return "none"
+	for d in list:
+		if String(d["block"]) == block_id and String(d["var"]) == var_s:
+			return String(d["id"])
+	for d in list:
+		if String(d["block"]) == block_id:
+			return String(d["id"])
+	return fallback_id
+
+
+static func default_street_facade_config(pd: Dictionary) -> Dictionary:
+	## Authoritative default exterior facade config for non-player street buildings
+	## (`villager_house`, `shop_t1`, `shop_t2`, `tailor_shop`, `cafe_cabin`).
+	var kind := String(pd.get("kind", ""))
+	if kind == "villager_house":
+		var sidx := int(pd.get("house_style_idx", pd.get("style_idx", 0)))
+		var st := IsleVillagerHousesScript.get_exterior_style(sidx)
+		var r_col := String(RAMP_TO_ROOF_COLOR.get(String(st.get("roof_ramp", "roof_terracotta")), "terracotta"))
+		var crn_id := _match_opt_id(CROWN_OPTIONS, String(st.get("crown", "chimney_stone")), String(st.get("crown_var", "default")), "chimney_stone")
+		var awn_id := _match_opt_id(AWNING_OPTIONS, String(st.get("awning", "")), String(st.get("awning_var", "default")), "none")
+		var th_s := String(st.get("theme", "timber_cream"))
+		if not EXTERIOR_THEME_OPTIONS.has(th_s):
+			th_s = "timber_cream"
+		var rt_s := String(st.get("roof_type", "gable"))
+		if not ROOF_TYPE_OPTIONS.has(rt_s):
+			rt_s = "gable"
+		return {
+			"rowhouse_join": false,
+			"theme": th_s,
+			"roof_type": rt_s,
+			"roof_color": r_col,
+			"crown_style": crn_id,
+			"awning_style": awn_id,
+		}
+	if kind == "shop_t1":
+		return {
+			"rowhouse_join": false,
+			"theme": "butter_bakery",
+			"roof_type": "gable_wide",
+			"roof_color": "moss_green",
+			"crown_style": "spire_teal",
+			"awning_style": "cafe_teal",
+		}
+	if kind == "shop_t2":
+		return {
+			"rowhouse_join": false,
+			"theme": "butter_bakery",
+			"roof_type": "mansard",
+			"roof_color": "slate_blue",
+			"crown_style": "spire_teal",
+			"awning_style": "cafe_ochre",
+		}
+	if kind == "tailor_shop":
+		return {
+			"rowhouse_join": false,
+			"theme": "blush_townhouse",
+			"roof_type": "gambrel",
+			"roof_color": "berry_red",
+			"crown_style": "none",
+			"awning_style": "cafe_default",
+		}
+	if kind == "cafe_cabin":
+		return {
+			"rowhouse_join": false,
+			"theme": "butter_bakery",
+			"roof_type": "gable_wide",
+			"roof_color": "moss_green",
+			"crown_style": "chimney_brick",
+			"awning_style": "cafe_teal",
+		}
+	return {
+		"rowhouse_join": false,
+		"theme": "timber_cream",
+		"roof_type": "gable",
+		"roof_color": "terracotta",
+		"crown_style": "none",
+		"awning_style": "none",
+	}
+
+
+static func normalize_street_facade_config(raw: Variant, base_cfg: Dictionary) -> Dictionary:
+	var out := {
+		"rowhouse_join": bool(base_cfg.get("rowhouse_join", false)),
+		"theme": String(base_cfg.get("theme", "timber_cream")),
+		"roof_type": String(base_cfg.get("roof_type", "gable")),
+		"roof_color": String(base_cfg.get("roof_color", "terracotta")),
+		"crown_style": String(base_cfg.get("crown_style", "none")),
+		"awning_style": String(base_cfg.get("awning_style", "none")),
+	}
+	if not (raw is Dictionary):
+		return out
+	var d := raw as Dictionary
+	if d.has("rowhouse_join"):
+		out["rowhouse_join"] = bool(d["rowhouse_join"])
+	var th := String(d.get("theme", "")).strip_edges()
+	if not th.is_empty() and EXTERIOR_THEME_OPTIONS.has(th):
+		out["theme"] = th
+	var rt := String(d.get("roof_type", "")).strip_edges()
+	if not rt.is_empty() and ROOF_TYPE_OPTIONS.has(rt):
+		out["roof_type"] = rt
+	var rc := String(d.get("roof_color", "")).strip_edges()
+	if not rc.is_empty() and ROOF_COLOR_TO_RAMP.has(rc):
+		out["roof_color"] = rc
+	var crn := String(d.get("crown_style", "")).strip_edges()
+	if not crn.is_empty() and _has_opt(CROWN_OPTIONS, crn):
+		out["crown_style"] = crn
+	var awn := String(d.get("awning_style", "")).strip_edges()
+	if not awn.is_empty() and _has_opt(AWNING_OPTIONS, awn):
+		out["awning_style"] = awn
+	# Dormers cannot mount on shed / flat_parapet / hip_pavilion roofs
+	if String(out["roof_type"]) in ["shed", "flat_parapet", "hip_pavilion"] and String(out["crown_style"]).begins_with("dormer_"):
+		out["crown_style"] = "spire_teal"
+	return out
+
+
+static func _has_opt(list: Array[Dictionary], opt_id: String) -> bool:
+	for d in list:
+		if String(d["id"]) == opt_id:
+			return true
+	return false
+
+
+static func get_street_facade_config(tile_map: IsleTileMapScript, pd: Dictionary) -> Dictionary:
+	var base_cfg := default_street_facade_config(pd)
+	if tile_map == null or pd.is_empty():
+		return base_cfg
+	var pid := String(pd.get("id", ""))
+	if pid.is_empty():
+		return base_cfg
+	var store_v: Variant = tile_map.landmarks.get(STREET_FACADE_LANDMARK_KEY, null)
+	if not (store_v is Dictionary):
+		return base_cfg
+	var raw_ov: Variant = (store_v as Dictionary).get(pid, null)
+	if not (raw_ov is Dictionary):
+		return base_cfg
+	return normalize_street_facade_config(raw_ov, base_cfg)
+
+
+static func set_street_facade_override(tile_map: IsleTileMapScript, pid: String, cfg: Dictionary) -> Dictionary:
+	if tile_map == null or pid.is_empty() or not tile_map.placements.has(pid):
+		return {"ok": false, "reason": "building_not_found"}
+	var pd := tile_map.placements[pid] as Dictionary
+	if not STREET_FACADE_KINDS.has(String(pd.get("kind", ""))):
+		return {"ok": false, "reason": "not_street_building"}
+	var base_cfg := default_street_facade_config(pd)
+	var clean := normalize_street_facade_config(cfg, base_cfg)
+	var is_default := (
+		bool(clean["rowhouse_join"]) == bool(base_cfg["rowhouse_join"])
+		and String(clean["theme"]) == String(base_cfg["theme"])
+		and String(clean["roof_type"]) == String(base_cfg["roof_type"])
+		and String(clean["roof_color"]) == String(base_cfg["roof_color"])
+		and String(clean["crown_style"]) == String(base_cfg["crown_style"])
+		and String(clean["awning_style"]) == String(base_cfg["awning_style"])
+	)
+	var store_v: Variant = tile_map.landmarks.get(STREET_FACADE_LANDMARK_KEY, null)
+	var store: Dictionary = (store_v as Dictionary) if (store_v is Dictionary) else {}
+	if is_default:
+		store.erase(pid)
+		if store.is_empty():
+			tile_map.landmarks.erase(STREET_FACADE_LANDMARK_KEY)
+		else:
+			tile_map.landmarks[STREET_FACADE_LANDMARK_KEY] = store
+	else:
+		store[pid] = clean
+		tile_map.landmarks[STREET_FACADE_LANDMARK_KEY] = store
+	tile_map.placement_revision += 1
+	return {"ok": true, "pid": pid, "config": clean, "is_default": is_default}
+
+
+static func clear_street_facade_override(tile_map: IsleTileMapScript, pid: String) -> Dictionary:
+	if tile_map == null or pid.is_empty():
+		return {"ok": false, "reason": "building_not_found"}
+	var store_v: Variant = tile_map.landmarks.get(STREET_FACADE_LANDMARK_KEY, null)
+	if store_v is Dictionary:
+		var store := store_v as Dictionary
+		store.erase(pid)
+		if store.is_empty():
+			tile_map.landmarks.erase(STREET_FACADE_LANDMARK_KEY)
+	tile_map.placement_revision += 1
+	var pd: Dictionary = tile_map.placements.get(pid, {}) as Dictionary
+	return {"ok": true, "pid": pid, "config": default_street_facade_config(pd), "is_default": true}
+
+
+static func resolve_street_building_span(base_w: float, plot_w: float, connect_left: bool, connect_right: bool) -> Dictionary:
+	## Single source of truth for rowhouse lateral expansion on villager houses & commercial shops
+	## (shared by IsleWorldProps, IsleVoxelBlocks & IsleHouseRenovationModal!).
+	var x_min := -base_w * 0.5
+	var x_max := base_w * 0.5
+	if connect_left:
+		x_min = -plot_w * 0.5
+	if connect_right:
+		x_max = plot_w * 0.5
+	return {
+		"width_m": x_max - x_min,
+		"offset_x": (x_min + x_max) * 0.5,
+	}
 
 
 static func roof_color_to_ramp(rc: String) -> String:
@@ -529,6 +769,7 @@ static func default_blueprint_for_stage(stage: int, roof_color: String = "terrac
 			"lantern_style": "wall_iron",
 			"yard_decor": "flowerpots",
 			"flowerboxes": true,
+			"rowhouse_join": false,
 			"seed": 101,
 		},
 	}
@@ -971,6 +1212,7 @@ static func normalize_blueprint(raw: Dictionary) -> Dictionary:
 			"lantern_style": lan_s,
 			"yard_decor": yrd_s,
 			"flowerboxes": bool(ext_in.get("flowerboxes", true)),
+			"rowhouse_join": (not is_tent) and bool(ext_in.get("rowhouse_join", false)),
 			"seed": int(ext_in.get("seed", 101)),
 		},
 	}
@@ -1115,7 +1357,386 @@ static func _effective_roof_height(roof_type: String, roof_h: float) -> float:
 		_: return roof_h
 
 
-static func build_outdoor_render_plan(bp_raw: Dictionary) -> Dictionary:
+static func _get_placement_blueprint(pd: Dictionary, homes_store: Variant = null) -> Dictionary:
+	if pd.is_empty():
+		return {}
+	var pk := String(pd.get("kind", ""))
+	if pk == "player_house" and homes_store != null:
+		var hid := String(pd.get("home_id", "")).strip_edges()
+		if hid.is_empty() and homes_store.has_method("find_home_id_by_placement"):
+			hid = String(homes_store.call("find_home_id_by_placement", String(pd.get("id", "")))).strip_edges()
+		if not hid.is_empty() and homes_store.has_method("get_home"):
+			var h_obj: Variant = homes_store.call("get_home", hid)
+			if h_obj != null:
+				if h_obj.has_method("get_effective_blueprint_readonly"):
+					return normalize_blueprint(h_obj.call("get_effective_blueprint_readonly") as Dictionary)
+				if h_obj.has_method("get_effective_blueprint"):
+					return normalize_blueprint(h_obj.call("get_effective_blueprint") as Dictionary)
+	var bp_raw: Variant = pd.get("blueprint", null)
+	if bp_raw is Dictionary and not (bp_raw as Dictionary).is_empty():
+		return normalize_blueprint(bp_raw as Dictionary)
+	if pk == "player_house":
+		return default_blueprint_for_stage(clampi(int(pd.get("house_stage", 1)), 1, 7), String(pd.get("roof_color", "terracotta")))
+	return {}
+
+
+static func _compute_rear_wing_margin(tgt_w: int, tgt_h: int, blueprint: Dictionary) -> Dictionary:
+	if blueprint.is_empty() or bool(blueprint.get("is_tent", false)):
+		return {"depth": 0, "left": 0}
+	var ext_v: Variant = blueprint.get("exterior", {})
+	if not (ext_v is Dictionary) or String((ext_v as Dictionary).get("wing_mode", "none")) != "rear_t":
+		return {"depth": 0, "left": 0}
+	var plan := build_outdoor_render_plan(blueprint)
+	if bool(plan.get("is_tent", false)):
+		return {"depth": 0, "left": 0}
+	var wing := OutdoorBuildingBuilder.compute_wing_layout(plan["b_spec"] as Dictionary)
+	var north := float((plan["group_offset"] as Vector3).z) + float(wing["cz"]) - float(wing["depth_m"]) * 0.5
+	var rear_depth := maxi(0, ceili((-north - float(tgt_h)) / 2.0))
+	var rear_left := maxi(0, floori((float(tgt_w) - float(wing["width_m"]) * 0.5) * 0.5))
+	return {"depth": rear_depth, "left": rear_left}
+
+
+static func _rect_with_rear_wing(base_rect: Rect2i, blueprint: Dictionary) -> Rect2i:
+	var rm := _compute_rear_wing_margin(base_rect.size.x, base_rect.size.y, blueprint)
+	var rdepth := int(rm["depth"])
+	if rdepth <= 0:
+		return base_rect
+	return Rect2i(base_rect.position.x, base_rect.position.y - rdepth, base_rect.size.x, base_rect.size.y + rdepth)
+
+
+static func _has_side_garden_door(bp: Dictionary, side: String) -> bool:
+	if bp.is_empty() or bool(bp.get("is_tent", false)):
+		return false
+	var rms: Variant = bp.get("rooms", {})
+	if not (rms is Dictionary):
+		return false
+	var rd: Variant = (rms as Dictionary).get(side, {})
+	return (rd is Dictionary) and bool((rd as Dictionary).get("garden_door", false))
+
+
+static func _has_side_exterior_stair(bp: Dictionary, side: String) -> bool:
+	if bp.is_empty() or bool(bp.get("is_tent", false)):
+		return false
+	var ext: Variant = bp.get("exterior", {})
+	if not (ext is Dictionary) or not bool((ext as Dictionary).get("has_exterior_stair", false)):
+		return false
+	var wm := String((ext as Dictionary).get("wing_mode", "none"))
+	var on_left := false
+	if wm == "right_l":
+		on_left = true
+	elif wm == "left_l":
+		on_left = false
+	else:
+		on_left = (String(bp.get("stair_side", "right")) == "left")
+	return (side == "left" and on_left) or (side == "right" and not on_left)
+
+
+static func compute_building_adjacency(
+	tile_map: IsleTileMapScript,
+	placement_id: String,
+	cx: int,
+	cz: int,
+	fw: int,
+	fh: int,
+	bp: Dictionary = {},
+	homes_store: Variant = null
+) -> Dictionary:
+	## Scans same-elevation neighboring buildings (excluding on_plaza cabins & construction sites)
+	## to solve party-wall rowhouse connections, shared street plinths, eave-seam shrubs, and
+	## front-apron prop micro-insets.
+	var out := {
+		"connect_left": false,
+		"connect_right": false,
+		"touch_left": false,
+		"touch_right": false,
+		"close_left": false,
+		"close_right": false,
+		"gap_left": -1,
+		"gap_right": -1,
+		"left_nb_id": "",
+		"right_nb_id": "",
+		"left_nb_kind": "",
+		"right_nb_kind": "",
+		"left_nb_is_tent": false,
+		"right_nb_is_tent": false,
+		"left_nb_rowhouse": false,
+		"right_nb_rowhouse": false,
+		"left_ov_z": [],
+		"right_ov_z": [],
+		"has_crafted_street": false,
+		"has_shared_plinth": false,
+		"seam_shrub_right": false,
+		"self_pid": placement_id,
+		"merge_roof_left": false,
+		"merge_roof_right": false,
+		"rooftop_openings": {"left": [], "right": [], "back": []},
+		"sig": "",
+	}
+	if tile_map == null or cx < 0 or cz < 0:
+		return out
+	var lv := tile_map.get_height(cx, cz)
+	var self_pd: Dictionary = tile_map.placements.get(placement_id, {}) as Dictionary if (not placement_id.is_empty() and tile_map.placements.has(placement_id)) else {}
+	var self_kind := String(self_pd.get("kind", "player_house"))
+	var self_is_street := STREET_FACADE_KINDS.has(self_kind)
+	var self_is_player_house := (not self_is_street) and (self_kind == "player_house" or self_kind.is_empty())
+	var self_is_tent := bool(bp.get("is_tent", false)) or NON_SOLID_TENT_KINDS.has(self_kind)
+	var ext_self: Dictionary = bp.get("exterior", {}) as Dictionary if bp.get("exterior") is Dictionary else {}
+	var want_join := false
+	var self_is_flat := false
+	var self_floors := maxi(1, int(bp.get("floors", 1)))
+	if not self_is_tent:
+		if ext_self.has("rowhouse_join"):
+			want_join = bool(ext_self.get("rowhouse_join", false))
+			self_is_flat = self_is_player_house and String(ext_self.get("roof_type", "gable")) == "flat_parapet"
+		elif self_is_street:
+			var sf_self := get_street_facade_config(tile_map, self_pd)
+			want_join = bool(sf_self.get("rowhouse_join", false))
+			self_is_flat = false
+			self_floors = 2 if self_kind == "shop_t2" else 1
+		else:
+			want_join = bool(ext_self.get("rowhouse_join", false))
+			self_is_flat = self_is_player_house and String(ext_self.get("roof_type", "gable")) == "flat_parapet"
+	var self_roof_y := IsleTileMapScript.tier_y(lv) + (4.88 if self_floors == 1 else 8.16)
+
+	for pv in tile_map.placements.values():
+		if not (pv is Dictionary):
+			continue
+		var pd := pv as Dictionary
+		var nb_id := String(pd.get("id", ""))
+		if not placement_id.is_empty() and nb_id == placement_id:
+			continue
+		var nb_kind := String(pd.get("kind", ""))
+		if not IsleBuildingSitesScript.BUILDING_KIND_SET.has(nb_kind):
+			continue
+		if nb_kind == "construction_site" or bool(pd.get("on_plaza", false)):
+			continue
+		var nb_cx := int(pd.get("cx", 0))
+		var nb_cz := int(pd.get("cz", 0))
+		var nb_w := maxi(1, int(pd.get("w", 1)))
+		var nb_h := maxi(1, int(pd.get("h", 1)))
+		if placement_id.is_empty() and nb_cx == cx and nb_cz == cz and nb_w == fw and nb_h == fh:
+			continue
+		if tile_map.get_height(nb_cx, nb_cz) != lv:
+			continue
+		var ov_z0 := maxi(cz, nb_cz)
+		var ov_z1 := mini(cz + fh, nb_cz + nb_h)
+		if (ov_z1 - ov_z0) < 2:
+			continue
+		var nb_is_tent := NON_SOLID_TENT_KINDS.has(nb_kind)
+		var nb_rowhouse := false
+		var nb_is_flat := false
+		var nb_floors := 1
+		if not nb_is_tent:
+			if STREET_FACADE_KINDS.has(nb_kind):
+				var nb_sf := get_street_facade_config(tile_map, pd)
+				nb_rowhouse = bool(nb_sf.get("rowhouse_join", false))
+				nb_is_flat = false
+				nb_floors = 2 if nb_kind == "shop_t2" else 1
+			else:
+				var nb_bp := _get_placement_blueprint(pd, homes_store)
+				var nb_ext: Dictionary = nb_bp.get("exterior", {}) as Dictionary if nb_bp.get("exterior") is Dictionary else {}
+				nb_rowhouse = bool(nb_ext.get("rowhouse_join", false))
+				nb_is_flat = (nb_kind == "player_house") and String(nb_ext.get("roof_type", "gable")) == "flat_parapet"
+				nb_floors = maxi(1, int(nb_bp.get("floors", 1)))
+		var nb_roof_y := IsleTileMapScript.tier_y(lv) + (4.88 if nb_floors == 1 else 8.16)
+		var can_merge_roof := self_is_player_house and self_is_flat and nb_is_flat and nb_rowhouse and absf(self_roof_y - nb_roof_y) <= 0.25
+
+		var gap_l := cx - (nb_cx + nb_w)
+		if gap_l == 0 or (gap_l == 1 and not bool(out["touch_left"])):
+			out["close_left"] = true
+			out["gap_left"] = gap_l
+			out["left_nb_id"] = nb_id
+			out["left_nb_kind"] = nb_kind
+			out["left_nb_is_tent"] = nb_is_tent
+			out["left_nb_rowhouse"] = nb_rowhouse
+			out["left_ov_z"] = [ov_z0, ov_z1]
+			if gap_l == 0:
+				out["touch_left"] = true
+				if want_join and not nb_is_tent:
+					out["connect_left"] = true
+					if can_merge_roof:
+						out["merge_roof_left"] = true
+
+		var gap_r := nb_cx - (cx + fw)
+		if gap_r == 0 or (gap_r == 1 and not bool(out["touch_right"])):
+			out["close_right"] = true
+			out["gap_right"] = gap_r
+			out["right_nb_id"] = nb_id
+			out["right_nb_kind"] = nb_kind
+			out["right_nb_is_tent"] = nb_is_tent
+			out["right_nb_rowhouse"] = nb_rowhouse
+			out["right_ov_z"] = [ov_z0, ov_z1]
+			if gap_r == 0:
+				out["touch_right"] = true
+				if want_join and not nb_is_tent:
+					out["connect_right"] = true
+					if can_merge_roof:
+						out["merge_roof_right"] = true
+
+	if self_is_flat:
+		var roof_y := IsleTileMapScript.tier_y(lv) + (4.88 if self_floors == 1 else 8.16)
+		var plot_cx_w := IsleTileMapScript.ORIGIN_X + (float(cx) + float(fw) * 0.5) * IsleTileMapScript.TILE_SIZE_M
+		var plot_cz_w := IsleTileMapScript.ORIGIN_Z + (float(cz) + float(fh) * 0.5) * IsleTileMapScript.TILE_SIZE_M
+		var goff_z := -0.52 if fh <= 3 else -0.36
+		var op_l: Array[float] = []
+		var op_r: Array[float] = []
+		var op_b: Array[float] = []
+		for dz_o in range(fh):
+			var c_l := Vector2i(cx - 1, cz + dz_o)
+			if not bool(out["merge_roof_left"]) and _voxel_edge_matches_rooftop(tile_map, c_l, "east", roof_y):
+				op_l.append(IsleTileMapScript.cell_center_xz(c_l.x, c_l.y).y - (plot_cz_w + goff_z))
+			var c_r := Vector2i(cx + fw, cz + dz_o)
+			if not bool(out["merge_roof_right"]) and _voxel_edge_matches_rooftop(tile_map, c_r, "west", roof_y):
+				op_r.append(IsleTileMapScript.cell_center_xz(c_r.x, c_r.y).y - (plot_cz_w + goff_z))
+		for dx_o in range(fw):
+			var c_b := Vector2i(cx + dx_o, cz - 1)
+			if _voxel_edge_matches_rooftop(tile_map, c_b, "south", roof_y):
+				op_b.append(IsleTileMapScript.cell_center_xz(c_b.x, c_b.y).x - plot_cx_w)
+		out["rooftop_openings"] = {"left": op_l, "right": op_r, "back": op_b}
+
+	for sx in range(cx, cx + fw):
+		if tile_map.get_path(sx, cz + fh) in CRAFTED_STREET_PATHS:
+			out["has_crafted_street"] = true
+			break
+	out["has_shared_plinth"] = bool(out["close_left"]) or bool(out["close_right"]) or bool(out["has_crafted_street"])
+	out["seam_shrub_right"] = (
+		bool(out["touch_right"])
+		and not self_is_tent
+		and not bool(out["right_nb_is_tent"])
+		and not (bool(out["connect_right"]) and bool(out["right_nb_rowhouse"]))
+	)
+	out["sig"] = "%d%d|%d%d|%d%d|%d%d|%d%d|%d%d|%s|%s|%s" % [
+		1 if bool(out["connect_left"]) else 0,
+		1 if bool(out["connect_right"]) else 0,
+		1 if bool(out["touch_left"]) else 0,
+		1 if bool(out["touch_right"]) else 0,
+		1 if bool(out["close_left"]) else 0,
+		1 if bool(out["close_right"]) else 0,
+		1 if bool(out["has_shared_plinth"]) else 0,
+		1 if bool(out["seam_shrub_right"]) else 0,
+		1 if bool(out["left_nb_rowhouse"]) else 0,
+		1 if bool(out["right_nb_rowhouse"]) else 0,
+		1 if bool(out["merge_roof_left"]) else 0,
+		1 if bool(out["merge_roof_right"]) else 0,
+		str(out["left_ov_z"]),
+		str(out["right_ov_z"]),
+		str(out["rooftop_openings"]),
+	]
+	return out
+
+
+static func _voxel_edge_matches_rooftop(tile_map: IsleTileMapScript, cell: Vector2i, toward_house_dir: String, rooftop_y: float) -> bool:
+	if tile_map == null or not IsleTileMapScript.in_bounds(cell.x, cell.y):
+		return false
+	if not tile_map.has_voxel_surface(cell.x, cell.y):
+		return false
+	var vs := tile_map.get_voxel_surface(cell.x, cell.y)
+	var k := String(vs.get("kind", ""))
+	if k == "deck":
+		return absf(float(vs.get("top_y", -99.0)) - rooftop_y) <= 0.58
+	if k == "stair":
+		var sd := String(vs.get("dir", ""))
+		if sd == toward_house_dir:
+			return absf(float(vs.get("high_y", -99.0)) - rooftop_y) <= 0.58
+		var opp := "west" if toward_house_dir == "east" else ("east" if toward_house_dir == "west" else ("north" if toward_house_dir == "south" else "south"))
+		if sd == opp:
+			return absf(float(vs.get("low_y", -99.0)) - rooftop_y) <= 0.58
+	return false
+
+
+static func check_building_adjacency_rules(
+	tile_map: IsleTileMapScript,
+	tgt_rect: Rect2i,
+	base_el: int,
+	tgt_bp: Dictionary = {},
+	exclude_placement_id: String = "",
+	exclude_player_home: bool = false,
+	homes_store: Variant = null
+) -> Array[Dictionary]:
+	## Direction-sensitive neighborhood site validation shared by player houses, tents, and grass partner cabins:
+	##   - No footprint overlap (including rear_t north envelope)
+	##   - Bidirectional 1-tile south doorway porch protection
+	##   - East-West: 0-tile flush allowed when same elevation (if Z overlaps) and no touching side garden_door/stair
+	##   - North-South (-28.5° anti-occlusion, front-floors & elevation tier aware):
+	##       dlv <= 0: 3 tiles (1F front) / 4 tiles (2F front)
+	##       dlv == 1 (+1.32m): 2 tiles (1F front) / 3 tiles (2F front)
+	##       dlv >= 2 (+2.64m+): 1 tile (1F front) / 2 tiles (2F front)
+	var conflicts: Array[Dictionary] = []
+	if tile_map == null:
+		return conflicts
+	var tgt_env := _rect_with_rear_wing(tgt_rect, tgt_bp)
+	var tgt_porch := Rect2i(tgt_rect.position.x, tgt_rect.end.y, tgt_rect.size.x, 1)
+	var entries := IsleBuildingSitesScript.extract_building_entries(tile_map, exclude_player_home, exclude_placement_id)
+
+	for nb in entries:
+		var nb_rect: Rect2i = nb["rect"] as Rect2i
+		var nb_pd: Dictionary = nb["placement"] as Dictionary
+		var nb_bp := _get_placement_blueprint(nb_pd, homes_store)
+		var nb_env := _rect_with_rear_wing(nb_rect, nb_bp)
+		var nb_porch := Rect2i(nb_rect.position.x, nb_rect.end.y, nb_rect.size.x, 1)
+		var nb_cx := int(nb["cx"])
+		var nb_cz := int(nb["cz"])
+		var el_nb := tile_map.get_height(nb_cx, nb_cz)
+
+		if tgt_env.intersects(nb_env):
+			conflicts.append({"kind": "building", "code": "building_overlap", "cell": [nb_cx, nb_cz], "label": "与邻近建筑占地重叠"})
+			continue
+
+		if tgt_env.intersects(nb_porch) or nb_env.intersects(tgt_porch):
+			conflicts.append({"kind": "building_porch", "code": "building_porch", "cell": [nb_cx, nb_cz], "label": "不可阻挡邻屋或自身门前通道"})
+			continue
+
+		var x_overlap := maxi(tgt_env.position.x, nb_env.position.x) < mini(tgt_env.end.x, nb_env.end.x)
+		var z_overlap := maxi(tgt_env.position.y, nb_env.position.y) < mini(tgt_env.end.y, nb_env.end.y)
+
+		if not x_overlap:
+			var nb_on_east := tgt_env.end.x <= nb_env.position.x
+			var gap_x := (nb_env.position.x - tgt_env.end.x) if nb_on_east else (tgt_env.position.x - nb_env.end.x)
+			if gap_x == 0 and z_overlap:
+				if base_el != el_nb:
+					conflicts.append({"kind": "building_elevation", "code": "building_elevation", "cell": [nb_cx, nb_cz], "label": "紧邻建筑地势高低不一，需留 1 格退距"})
+					continue
+				if nb_on_east:
+					if _has_side_garden_door(tgt_bp, "right") or _has_side_exterior_stair(tgt_bp, "right"):
+						conflicts.append({"kind": "building_side_door", "code": "side_door_blocked", "cell": [nb_cx, nb_cz], "label": "侧院门需预留至少 1 格巷道"})
+						continue
+					if _has_side_garden_door(nb_bp, "left") or _has_side_exterior_stair(nb_bp, "left"):
+						conflicts.append({"kind": "building_side_door", "code": "neighbor_side_door_blocked", "cell": [nb_cx, nb_cz], "label": "不可封挡邻屋侧院门"})
+						continue
+				else:
+					if _has_side_garden_door(tgt_bp, "left") or _has_side_exterior_stair(tgt_bp, "left"):
+						conflicts.append({"kind": "building_side_door", "code": "side_door_blocked", "cell": [nb_cx, nb_cz], "label": "侧院门需预留至少 1 格巷道"})
+						continue
+					if _has_side_garden_door(nb_bp, "right") or _has_side_exterior_stair(nb_bp, "right"):
+						conflicts.append({"kind": "building_side_door", "code": "neighbor_side_door_blocked", "cell": [nb_cx, nb_cz], "label": "不可封挡邻屋侧院门"})
+						continue
+		else:
+			var tgt_is_front := tgt_env.position.y >= nb_env.end.y
+			var el_front := base_el if tgt_is_front else el_nb
+			var el_back := el_nb if tgt_is_front else base_el
+			var front_bp: Dictionary = tgt_bp if tgt_is_front else nb_bp
+			var front_floors := maxi(1, int(front_bp.get("floors", 1)))
+			var dlv := el_back - el_front
+			var gap_z := (tgt_env.position.y - nb_env.end.y) if tgt_is_front else (nb_env.position.y - tgt_env.end.y)
+			var min_gap_z: int
+			if dlv <= 0:
+				min_gap_z = 3 if front_floors <= 1 else 4
+			elif dlv == 1:
+				min_gap_z = 2 if front_floors <= 1 else 3
+			else:
+				min_gap_z = 1 if front_floors <= 1 else 2
+			if gap_z < min_gap_z:
+				conflicts.append({
+					"kind": "building_sightline",
+					"code": "building_sightline",
+					"cell": [nb_cx, nb_cz],
+					"label": "前后排视线需留 %d 格街巷（或抬高后排台地）" % min_gap_z,
+				})
+
+	return conflicts
+
+
+static func build_outdoor_render_plan(bp_raw: Dictionary, adj_ctx: Dictionary = {}) -> Dictionary:
 	## Computes exact, non-overlapping 3D geometry & attachment coordinates for OutdoorBuildingBuilder
 	## + .glb facade attachments so characters, windows, doors, awnings, chimneys & wings harmonize cleanly!
 	var bp := normalize_blueprint(bp_raw)
@@ -1143,6 +1764,21 @@ static func build_outdoor_render_plan(bp_raw: Dictionary) -> Dictionary:
 		group_offset_x = (wing_w * 0.48) if wing_m == "left_l" else (-wing_w * 0.48)
 	else:
 		b_w = minf(b_w, max_plot_w - 0.56)
+
+	var connect_left := bool(adj_ctx.get("connect_left", false)) and wing_m != "left_l"
+	var connect_right := bool(adj_ctx.get("connect_right", false)) and wing_m != "right_l"
+	var touch_left := bool(adj_ctx.get("touch_left", false)) or connect_left
+	var touch_right := bool(adj_ctx.get("touch_right", false)) or connect_right
+	if connect_left or connect_right:
+		var x_min := group_offset_x - b_w * 0.5
+		var x_max := group_offset_x + b_w * 0.5
+		if connect_left:
+			x_min = -max_plot_w * 0.5
+		if connect_right:
+			x_max = max_plot_w * 0.5
+		b_w = x_max - x_min
+		group_offset_x = (x_min + x_max) * 0.5
+
 	var group_offset_z := -0.52 if fh <= 3 else -0.36
 	var floor_h := 4.08 if floors == 1 else 3.68
 	var plinth_h := 0.72
@@ -1172,6 +1808,13 @@ static func build_outdoor_render_plan(bp_raw: Dictionary) -> Dictionary:
 		"porch_width_m": porch_w,
 		"porch_depth_m": porch_d,
 		"jetty_2f": jetty_2f,
+		"connect_left": connect_left,
+		"connect_right": connect_right,
+		"merge_roof_left": bool(adj_ctx.get("merge_roof_left", false)) and connect_left,
+		"merge_roof_right": bool(adj_ctx.get("merge_roof_right", false)) and connect_right,
+		"rooftop_openings": adj_ctx.get("rooftop_openings", {}) as Dictionary if (adj_ctx.get("rooftop_openings") is Dictionary) else {},
+		"show_rooftop_hatch": (roof_t == "flat_parapet"),
+		"rooftop_hatch_pid": String(adj_ctx.get("self_pid", "")),
 		"theme": String(ext["theme"]),
 		"roof_ramp": roof_color_to_ramp(String(ext["roof_color"])),
 		"skip_facade_windows": true,
@@ -1262,7 +1905,8 @@ static func build_outdoor_render_plan(bp_raw: Dictionary) -> Dictionary:
 	for w_i in range(win_xs_1f.size()):
 		var wx: float = win_xs_1f[w_i]
 		var avail_in: float = absf(wx) - half_door_clear
-		var avail_out: float = (b_w * 0.5 - 0.16) - absf(wx)
+		var side_conn := (wx < 0.0 and connect_left) or (wx > 0.0 and connect_right)
+		var avail_out: float = (b_w * 0.5 - (0.34 if side_conn else 0.16)) - absf(wx)
 		var max_hw: float = minf(avail_in, avail_out)
 		if win_xs_1f.size() >= 4:
 			var pair_gap: float = absf(win_xs_1f[1] - win_xs_1f[0]) * 0.46
@@ -1378,10 +2022,12 @@ static func build_outdoor_render_plan(bp_raw: Dictionary) -> Dictionary:
 	var chimney_pos := Vector3.ZERO
 	var has_chimney := false
 	if not crn_blk.is_empty():
-		var crn_sc := 1.08 if crn_blk == "chimney_stone" else (0.96 if crn_blk == "roof_dormer_gable" else 1.10)
+		var crn_sc := 1.08 if crn_blk == "chimney_stone" else (0.96 if crn_blk == "roof_dormer_gable" else (1.0 if crn_blk == "roof_skylight_glass" else 1.10))
 		var crn_place := OutdoorBuildingBuilder.compute_crown_placement(b_spec, crn_blk, crn_sc)
 		var crn_pos: Vector3 = crn_place["pos"] as Vector3
 		var crn_rot_y: float = float(crn_place["rot_y"])
+		var crn_pitch_x: float = float(crn_place.get("pitch_x_deg", 0.0))
+		var crn_rot_z: float = float(crn_place.get("rot_z_deg", 0.0))
 		if crn_blk == "chimney_stone":
 			chimney_pos = crn_pos
 			has_chimney = true
@@ -1391,6 +2037,8 @@ static func build_outdoor_render_plan(bp_raw: Dictionary) -> Dictionary:
 			"var": crn_var,
 			"pos": crn_pos,
 			"rot_y": crn_rot_y,
+			"pitch_x_deg": crn_pitch_x,
+			"rot_z_deg": crn_rot_z,
 			"scale": Vector3.ONE * crn_sc,
 		})
 
@@ -1414,6 +2062,8 @@ static func build_outdoor_render_plan(bp_raw: Dictionary) -> Dictionary:
 		light_pos = Vector3(lx, plinth_h + 2.04, lz + 0.44)
 	elif lan_blk == "lantern_pole_wood":
 		var plx := minf(b_w * 0.5 + 0.32, (max_plot_w * 0.5 - 0.38) - group_offset_x)
+		if touch_right:
+			plx = maxf(door_half_w + 0.42, plx - 0.24)
 		var plz := minf(fz0 + 0.68, (max_plot_d * 0.5 - 0.34) - group_offset_z)
 		pieces.append({
 			"role": "lantern",
@@ -1433,6 +2083,8 @@ static func build_outdoor_render_plan(bp_raw: Dictionary) -> Dictionary:
 		if wing_m == "right_l":
 			yx = -b_w * 0.5 + 0.42
 		yx = clampf(yx, -(max_plot_w * 0.5 - 0.52) - group_offset_x, (max_plot_w * 0.5 - 0.52) - group_offset_x)
+		if touch_right and yx > 0.0:
+			yx = maxf(door_half_w + 0.42, yx - 0.24)
 		var yz := minf(fz0 + (0.76 if yrd_blk in ["prop_garden_bench", "outdoor_cafe_bistro_set"] else 0.58), (max_plot_d * 0.5 - 0.45) - group_offset_z)
 		var ysc := 0.78 if yrd_blk == "outdoor_cafe_bistro_set" else (0.90 if yrd_blk == "prop_garden_bench" else 1.04)
 		pieces.append({
@@ -1448,6 +2100,8 @@ static func build_outdoor_render_plan(bp_raw: Dictionary) -> Dictionary:
 	if wing_m == "left_l":
 		mb_x = float(wing_info["cx"]) - float(wing_info["width_m"]) * 0.5 + 0.10
 	mb_x = clampf(mb_x, -(max_plot_w * 0.5 - 0.36) - group_offset_x, (max_plot_w * 0.5 - 0.36) - group_offset_x)
+	if touch_left:
+		mb_x = minf(-(door_half_w + 0.36), mb_x + 0.24)
 	var mb_z := minf(fz0 + 0.66, (max_plot_d * 0.5 - 0.36) - group_offset_z)
 	var mailbox_pos := Vector3(mb_x, 0.0, mb_z)
 
@@ -1467,12 +2121,12 @@ static func build_outdoor_render_plan(bp_raw: Dictionary) -> Dictionary:
 	}
 
 
-static func build_exterior_preview_node(bp_raw: Dictionary, catalog: ValleyCatalog) -> Node3D:
+static func build_exterior_preview_node(bp_raw: Dictionary, catalog: ValleyCatalog, adj_ctx: Dictionary = {}) -> Node3D:
 	## Builds a standalone live 3D house preview node using the EXACT same OutdoorBuildingBuilder +
 	## catalog piece layout as IsleWorldProps (guarantees Preview == Built == Reloaded!).
 	var root := Node3D.new()
 	root.name = "HouseExteriorPreview"
-	var plan := build_outdoor_render_plan(bp_raw)
+	var plan := build_outdoor_render_plan(bp_raw, adj_ctx)
 	if catalog == null:
 		return root
 	if bool(plan.get("is_tent", false)):
@@ -1504,10 +2158,10 @@ static func build_exterior_preview_node(bp_raw: Dictionary, catalog: ValleyCatal
 		var pc := pc_v as Dictionary
 		var bid := String(pc["block"])
 		var var_s := String(pc["var"])
-		var inst := _instantiate_preview_piece(catalog, bid, var_s)
+		var inst: Node3D = build_skylight_glass_node(catalog, false) if bid == "roof_skylight_glass" else _instantiate_preview_piece(catalog, bid, var_s)
 		if inst != null:
 			inst.position = pc["pos"] as Vector3
-			inst.rotation_degrees.y = float(pc["rot_y"])
+			inst.rotation_degrees = Vector3(float(pc.get("pitch_x_deg", 0.0)), float(pc["rot_y"]), float(pc.get("rot_z_deg", 0.0)))
 			inst.scale = pc["scale"] as Vector3
 			grp.add_child(inst)
 			if bool(pc.get("add_flowerbox", false)):
@@ -1515,6 +2169,72 @@ static func build_exterior_preview_node(bp_raw: Dictionary, catalog: ValleyCatal
 				fb.position = (pc["pos"] as Vector3) + Vector3(0.0, -0.78, 0.14)
 				grp.add_child(fb)
 	return root
+
+
+static func build_skylight_glass_node(catalog: ValleyCatalog, is_ghost: bool = false) -> Node3D:
+	## Procedural sunlit architectural roof skylight with dark timber/iron curb, cross mullions,
+	## translucent cyan skylight glass & subtle warm amber interior glow (zero #000000!).
+	var holder := Node3D.new()
+	holder.name = "RoofSkylightGlass"
+	if catalog == null:
+		return holder
+	var sw := 1.62
+	var sd := 1.14
+	var cur_h := 0.14
+	var ctx := UgcProceduralAssetBuilder.BuildCtx.new(catalog)
+	# Outer curb flashing & frame rails (hollow interior!)
+	ctx.add_box(Vector3(sw, cur_h, 0.12), Vector3(0.0, cur_h * 0.5, -sd * 0.5 + 0.06), "wood_dark")
+	ctx.add_box(Vector3(sw, cur_h, 0.12), Vector3(0.0, cur_h * 0.5, sd * 0.5 - 0.06), "wood_dark")
+	ctx.add_box(Vector3(0.12, cur_h, sd - 0.24), Vector3(-sw * 0.5 + 0.06, cur_h * 0.5, 0.0), "wood_dark")
+	ctx.add_box(Vector3(0.12, cur_h, sd - 0.24), Vector3(sw * 0.5 - 0.06, cur_h * 0.5, 0.0), "wood_dark")
+	# Slim cross mullions dividing into 6 sunlit panes
+	ctx.add_box(Vector3(0.06, cur_h * 0.85, sd - 0.20), Vector3(-sw * 0.16, cur_h * 0.52, 0.0), "wood_dark")
+	ctx.add_box(Vector3(0.06, cur_h * 0.85, sd - 0.20), Vector3(sw * 0.16, cur_h * 0.52, 0.0), "wood_dark")
+	ctx.add_box(Vector3(sw - 0.20, cur_h * 0.85, 0.06), Vector3(0.0, cur_h * 0.52, 0.0), "wood_dark")
+	var mi_f := MeshInstance3D.new()
+	mi_f.name = "SkylightFrame"
+	mi_f.mesh = ctx.sts.palette.commit()
+	mi_f.material_override = catalog.get_surface_material("palette", "warm", {}, is_ghost)
+	if is_ghost:
+		mi_f.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	holder.add_child(mi_f)
+
+	# Warm amber attic glow backing plate (soft evening interior radiance)
+	var warm_m := MeshInstance3D.new()
+	warm_m.name = "SkylightWarmBacking"
+	var wbox := BoxMesh.new()
+	wbox.size = Vector3(sw - 0.22, 0.03, sd - 0.22)
+	warm_m.mesh = wbox
+	warm_m.position = Vector3(0.0, 0.035, 0.0)
+	var wm := StandardMaterial3D.new()
+	wm.albedo_color = Color("#FFE2A4")
+	wm.emission_enabled = true
+	wm.emission = Color("#FFCA72")
+	wm.emission_energy_multiplier = 0.34
+	wm.roughness = 0.65
+	warm_m.material_override = wm
+	warm_m.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	holder.add_child(warm_m)
+
+	# Sparkling translucent sunlit glass pane
+	var glass_m := MeshInstance3D.new()
+	glass_m.name = "SkylightGlassPane"
+	var gbox := BoxMesh.new()
+	gbox.size = Vector3(sw - 0.18, 0.03, sd - 0.18)
+	glass_m.mesh = gbox
+	glass_m.position = Vector3(0.0, cur_h - 0.03, 0.0)
+	var gm := StandardMaterial3D.new()
+	gm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	gm.albedo_color = Color("#C4EEF4", 0.48)
+	gm.emission_enabled = true
+	gm.emission = Color("#A8DCE6")
+	gm.emission_energy_multiplier = 0.18
+	gm.roughness = 0.08
+	gm.metallic = 0.06
+	glass_m.material_override = gm
+	glass_m.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	holder.add_child(glass_m)
+	return holder
 
 
 static func _instantiate_preview_piece(catalog: ValleyCatalog, bid: String, variant: String) -> Node3D:
@@ -1704,12 +2424,13 @@ static func check_outdoor_footprint_site(
 	tgt_h: int,
 	allow_clear_wild: bool = true,
 	blueprint := {},
-	exclude_placement_id: String = ""
+	exclude_placement_id: String = "",
+	homes_store: Variant = null
 ) -> Dictionary:
 	## Validates whether a `tgt_w x tgt_h` house at `(origin_cx, origin_cz)` fits cleanly on tile_map,
 	## allowing overlap with the existing player home footprint `(cur_cx, cur_cz, cur_w, cur_h)` and
-	## verified wild clearable foliage ONLY — strictly protecting player-planted flora, crops, paths,
-	## water, cliffs, bridges, ramps, plaza, and other buildings!
+	## verified wild clearable foliage ONLY — strictly protecting player-planted flora, crops,
+	## water, cliffs, bridges, ramps, plaza, and direction-sensitive neighbor building rules!
 	var conflicts: Array[Dictionary] = []
 	if tile_map == null:
 		return {"ok": true, "origin": [origin_cx, origin_cz], "conflicts": [], "wild_clear_cells": []}
@@ -1725,25 +2446,53 @@ static func check_outdoor_footprint_site(
 	if plaza_apron.intersects(site_with_porch):
 		conflicts.append({"kind": "plaza", "cell": [po.x, po.y], "label": "与广场前庭重叠"})
 
-	# Check spacing against OTHER buildings (excluding ONLY this home's own placement when renovating/relocating!)
-	var pad_rect := Rect2i(origin_cx - 1, origin_cz - 1, tgt_w + 2, tgt_h + 3)
-	var ex_pid := exclude_placement_id.strip_edges()
-	var legacy_ex_player := ex_pid.is_empty() and cur_cx >= 0 and cur_w > 0 and cur_h > 0
-	for br in IsleBuildingSitesScript.extract_building_rects(tile_map, legacy_ex_player, ex_pid):
-		if pad_rect.intersects(br):
-			conflicts.append({"kind": "building", "cell": [br.position.x, br.position.y], "label": "与邻近建筑过近"})
-
 	var base_el := tile_map.get_height(origin_cx, origin_cz)
+
+	# P1-1 exact self-exclusion guard: only treat cur_rect as self when cur_cx >= 0 && cur_w/h > 0,
+	# and narrow legacy exclusion to the specific placement inside cur_rect so other player houses are NEVER ignored!
+	var legacy_ex_player := exclude_placement_id.is_empty() and cur_cx >= 0 and cur_w > 0 and cur_h > 0
+	var eff_exclude_pid := exclude_placement_id
+	if legacy_ex_player:
+		for pk_v in tile_map.placements.keys():
+			var pd_v: Variant = tile_map.placements[pk_v]
+			if not (pd_v is Dictionary):
+				continue
+			var pd_d := pd_v as Dictionary
+			var pdk := String(pd_d.get("kind", ""))
+			if pdk in ["player_tent", "player_house"]:
+				var pdr := Rect2i(int(pd_d.get("cx", 0)), int(pd_d.get("cz", 0)), maxi(1, int(pd_d.get("w", 1))), maxi(1, int(pd_d.get("h", 1))))
+				if cur_rect.intersects(pdr):
+					eff_exclude_pid = String(pd_d.get("id", pk_v))
+					break
+
+	# Direction-sensitive neighborhood adjacency, side-door mutual exclusion & -28.5° N/S terrace clearance
+	var adj_confs := check_building_adjacency_rules(
+		tile_map, tgt_rect, base_el, blueprint, eff_exclude_pid, false, homes_store
+	)
+	for ac in adj_confs:
+		conflicts.append(ac)
+
+	# Rooftop anti-floating guard on relocation / footprint / roof-type / floor change of an existing flat_parapet house
+	if cur_cx >= 0 and cur_w > 0 and cur_h > 0:
+		var was_flat_rt := tile_map.has_rooftop_surface(cur_cx, cur_cz)
+		var cur_rs_rt := tile_map.get_rooftop_surface(cur_cx, cur_cz) if was_flat_rt else {}
+		var tgt_ext_chk := blueprint.get("exterior", {}) as Dictionary if (blueprint.get("exterior") is Dictionary) else {}
+		var roof_chg_rt := (
+			origin_cx != cur_cx
+			or origin_cz != cur_cz
+			or tgt_w != cur_w
+			or tgt_h != cur_h
+			or (was_flat_rt and not tgt_ext_chk.is_empty() and String(tgt_ext_chk.get("roof_type", "flat_parapet")) != "flat_parapet")
+			or (was_flat_rt and int(blueprint.get("floors", int(cur_rs_rt.get("floors", 1)))) != int(cur_rs_rt.get("floors", 1)))
+		)
+		if roof_chg_rt and tile_map.has_rooftop_occupants(eff_exclude_pid, Vector2i(cur_cx, cur_cz), cur_w, cur_h):
+			conflicts.append({"kind": "rooftop_occupied", "code": "rooftop_has_occupants", "cell": [cur_cx, cur_cz], "label": "请先收起天台上的家具与砌块"})
+
 	var wild_cells: Array[Vector2i] = []
 
-	var rear_depth := 0
-	var rear_left := 0
-	if blueprint.get("exterior", {}).get("wing_mode") == "rear_t":
-		var plan := build_outdoor_render_plan(blueprint)
-		var wing := OutdoorBuildingBuilder.compute_wing_layout(plan.b_spec)
-		var north := float(plan.group_offset.z) + float(wing.cz) - float(wing.depth_m) * 0.5
-		rear_depth = maxi(0, ceili((-north - tgt_h) / 2.0))
-		rear_left = maxi(0, floori((tgt_w - float(wing.width_m) * 0.5) * 0.5))
+	var rm := _compute_rear_wing_margin(tgt_w, tgt_h, blueprint)
+	var rear_depth := int(rm["depth"])
+	var rear_left := int(rm["left"])
 	for dz in range(-rear_depth, tgt_h):
 		var inset := rear_left if dz < 0 else 0
 		for dx in range(inset, tgt_w - inset):
@@ -1759,6 +2508,9 @@ static func check_outdoor_footprint_site(
 			if tile_map.is_bridge_or_abutment_cell(tx, tz) or tile_map.is_ramp_or_approach_cell(tx, tz):
 				conflicts.append({"kind": "infra", "cell": [tx, tz], "label": "与桥梁或坡道冲突"})
 				continue
+			if tile_map.has_any_voxel_block_in_cell(tx, tz):
+				conflicts.append({"kind": "voxel", "cell": [tx, tz], "label": "此处已有砌筑方块，请先拆除"})
+				continue
 			if in_cur:
 				continue
 			if tile_map.is_gatehouse_cell(tx, tz) or tile_map.is_plaza_curb_clearance_cell(tx, tz):
@@ -1767,10 +2519,9 @@ static func check_outdoor_footprint_site(
 			var ex := tile_map.get_any_placement_at(tx, tz)
 			if not ex.is_empty():
 				var ek := String(ex.get("kind", ""))
-				var ex_id := String(ex.get("id", "")).strip_edges()
-				var is_own_home := (not ex_pid.is_empty() and ex_id == ex_pid) \
-					or (legacy_ex_player and ek in ["player_tent", "player_house"] and cur_rect.has_point(Vector2i(tx, tz)))
-				if is_own_home:
+				var is_self := (not eff_exclude_pid.is_empty() and String(ex.get("id", "")).strip_edges() == eff_exclude_pid.strip_edges()) \
+					or (legacy_ex_player and cur_rect.has_point(Vector2i(tx, tz)) and (ek in ["player_tent", "player_house"]))
+				if is_self:
 					continue
 				if dz >= 0 and allow_clear_wild and IsleBuildingSitesScript.is_clearable_wild(ex) and not ex.get("meta", {}).get("locked", false) and not ex.get("meta", {}).get("player_planted", false):
 					wild_cells.append(Vector2i(tx, tz))
@@ -1794,6 +2545,9 @@ static func check_outdoor_footprint_site(
 				conflicts.append({"kind": "doorway_furniture", "cell": [dtx, dtz], "label": "门前庭院有家具或围栏，请先移开"})
 		if dtx != mid_x:
 			continue
+		if tile_map.has_low_voxel_block_in_cell(dtx, dtz):
+			conflicts.append({"kind": "voxel", "cell": [dtx, dtz], "label": "此处已有砌筑方块，请先拆除"})
+			continue
 		if tile_map.is_bridge_cell(dtx, dtz) or not tile_map.get_ramp_at(dtx, dtz).is_empty():
 			continue
 		var ground := tile_map.get_ground(dtx, dtz)
@@ -1802,9 +2556,9 @@ static func check_outdoor_footprint_site(
 		var beach := ground == IsleTileMapScript.Ground.BEACH and base_el == 1 and height == 0
 		if not level_grass and not beach:
 			continue
-		var dex_is_own := (not ex_pid.is_empty() and String(dex.get("id", "")).strip_edges() == ex_pid) \
-			or (legacy_ex_player and String(dex.get("kind", "")) in ["player_tent", "player_house"] and cur_rect.has_point(Vector2i(dtx, dtz)))
-		if tile_map.get_walkable_land(dtx, dtz) or dex_is_own:
+		var dex_is_self := (not eff_exclude_pid.is_empty() and String(dex.get("id", "")).strip_edges() == eff_exclude_pid.strip_edges()) \
+			or (legacy_ex_player and cur_rect.has_point(Vector2i(dtx, dtz)) and String(dex.get("kind", "")) in ["player_tent", "player_house"])
+		if tile_map.get_walkable_land(dtx, dtz) or dex_is_self:
 			center_door_ok = true
 	if not center_door_ok:
 		conflicts.append({"kind": "doorway_blocked", "cell": [mid_x, origin_cz + tgt_h], "label": "正门出口无法通行"})
@@ -1829,7 +2583,8 @@ static func validate_and_quote(
 	cur_h: int,
 	db: IsleContentDBScript,
 	preferred_origin: Vector2i = Vector2i(-999, -999),
-	exclude_placement_id: String = ""
+	exclude_placement_id: String = "",
+	homes_store: Variant = null
 ) -> Dictionary:
 	## Complete validation + conflict analysis + suggested site adjustment + deterministic quote!
 	var cur := normalize_blueprint(current_bp_raw)
@@ -1882,21 +2637,86 @@ static func validate_and_quote(
 		tgt.exterior.wing_mode == "rear_t" or change_kind == "structural" or fw != cur_w or fh != cur_h or use_origin != cur_origin
 	)
 	if needs_site_check:
-		site_chk = check_outdoor_footprint_site(tile_map, use_origin.x, use_origin.y, cur_origin.x, cur_origin.y, cur_w, cur_h, fw, fh, true, tgt, exclude_placement_id)
+		site_chk = check_outdoor_footprint_site(tile_map, use_origin.x, use_origin.y, cur_origin.x, cur_origin.y, cur_w, cur_h, fw, fh, true, tgt, exclude_placement_id, homes_store)
 		if not bool(site_chk["ok"]):
-			# Search nearby 1-tile shifts to offer an actionable alternative
+			# Search nearby 1..3-tile shifts (preserving legacy priority order first) to offer an actionable alternative
 			var shift_cands: Array[Vector2i] = [
 				Vector2i(-1, 0), Vector2i(0, -1), Vector2i(-1, -1),
 				Vector2i(1, 0), Vector2i(0, 1), Vector2i(-2, 0), Vector2i(0, -2),
 			]
+			for radius in range(2, 5):
+				for sdz in range(-radius, radius + 1):
+					for sdx in range(-radius, radius + 1):
+						if maxi( absi(sdx), absi(sdz) ) > 3 or absi(sdx) + absi(sdz) != radius:
+							continue
+						var cand_v := Vector2i(sdx, sdz)
+						if not shift_cands.has(cand_v):
+							shift_cands.append(cand_v)
+			for sdz2 in range(-3, 4):
+				for sdx2 in range(-3, 4):
+					if sdx2 == 0 and sdz2 == 0:
+						continue
+					var cand_v2 := Vector2i(sdx2, sdz2)
+					if not shift_cands.has(cand_v2):
+						shift_cands.append(cand_v2)
 			for sh in shift_cands:
 				var sc := cur_origin + sh
-				var alt := check_outdoor_footprint_site(tile_map, sc.x, sc.y, cur_origin.x, cur_origin.y, cur_w, cur_h, fw, fh, true, tgt, exclude_placement_id)
+				var alt := check_outdoor_footprint_site(tile_map, sc.x, sc.y, cur_origin.x, cur_origin.y, cur_w, cur_h, fw, fh, true, tgt, exclude_placement_id, homes_store)
 				if bool(alt["ok"]):
 					suggested_origin = [sc.x, sc.y]
 					suggestions.append({"kind": "shift_origin", "origin": suggested_origin, "label": "可将宅基微调至 (%d, %d) 避开障碍" % [sc.x, sc.y]})
 					break
 			errs.append("outdoor_site_conflict")
+
+	# 2b. Party-wall rowhouse mutual exclusion: connected side cannot host garden_door or matching L-wing!
+	if tile_map != null and use_origin.x >= 0 and not bool(tgt["is_tent"]):
+		var adj_q := compute_building_adjacency(tile_map, exclude_placement_id, use_origin.x, use_origin.y, fw, fh, tgt, homes_store)
+		var tgt_ext := tgt["exterior"] as Dictionary
+		var wing_q := String(tgt_ext.get("wing_mode", "none"))
+		var pw_confs: Array[Dictionary] = []
+		if bool(adj_q.get("connect_left", false)):
+			if _has_side_garden_door(tgt, "left"):
+				pw_confs.append({"kind": "rowhouse_conflict", "cell": [use_origin.x, use_origin.y], "label": "左侧共墙不可开启左室侧院门"})
+				suggestions.append({"kind": "disable_garden_door", "room": "left", "label": "关闭左室侧院门或切换为独立挑檐"})
+			if wing_q == "left_l":
+				pw_confs.append({"kind": "rowhouse_conflict", "cell": [use_origin.x, use_origin.y], "label": "左侧共墙不可伸出左L副翼"})
+				suggestions.append({"kind": "clear_wing_mode", "label": "收起左L副翼或切换为独立挑檐"})
+		if bool(adj_q.get("connect_right", false)):
+			if _has_side_garden_door(tgt, "right"):
+				pw_confs.append({"kind": "rowhouse_conflict", "cell": [use_origin.x + fw - 1, use_origin.y], "label": "右侧共墙不可开启右室侧院门"})
+				suggestions.append({"kind": "disable_garden_door", "room": "right", "label": "关闭右室侧院门或切换为独立挑檐"})
+			if wing_q == "right_l":
+				pw_confs.append({"kind": "rowhouse_conflict", "cell": [use_origin.x + fw - 1, use_origin.y], "label": "右侧共墙不可伸出右L副翼"})
+				suggestions.append({"kind": "clear_wing_mode", "label": "收起右L副翼或切换为独立挑檐"})
+		if not pw_confs.is_empty():
+			var sc_arr: Array = (site_chk["conflicts"] as Array).duplicate(true)
+			for pwc in pw_confs:
+				sc_arr.append(pwc)
+			site_chk["conflicts"] = sc_arr
+			site_chk["ok"] = false
+			if not errs.has("rowhouse_party_wall_conflict"):
+				errs.append("rowhouse_party_wall_conflict")
+
+	# 2c. Rooftop anti-floating guard: changing roof away from flat_parapet, changing floors, or resizing/moving
+	#     a flat_parapet house while rooftop furniture or vy>=5 rooftop voxel blocks exist is cleanly blocked!
+	if tile_map != null and cur_origin.x >= 0 and not bool(cur["is_tent"]):
+		var cur_ext_rt := cur["exterior"] as Dictionary
+		var tgt_ext_rt := tgt["exterior"] as Dictionary
+		var was_flat := String(cur_ext_rt.get("roof_type", "gable")) == "flat_parapet"
+		var roof_altered := (
+			String(tgt_ext_rt.get("roof_type", "gable")) != "flat_parapet"
+			or int(tgt["floors"]) != int(cur["floors"])
+			or fw != cur_w
+			or fh != cur_h
+			or use_origin != cur_origin
+		)
+		if was_flat and roof_altered and tile_map.has_rooftop_occupants(exclude_placement_id, cur_origin, cur_w, cur_h):
+			var sc_rt: Array = (site_chk["conflicts"] as Array).duplicate(true)
+			sc_rt.append({"kind": "rooftop_occupied", "code": "rooftop_has_occupants", "cell": [cur_origin.x, cur_origin.y], "label": "请先收起天台上的家具与砌块"})
+			site_chk["conflicts"] = sc_rt
+			site_chk["ok"] = false
+			if not errs.has("rooftop_has_occupants"):
+				errs.append("rooftop_has_occupants")
 
 	# 3. Indoor furniture conflict preview (skip O(M^2) mask simulation on structurally unchanged rooms!)
 	var displaced_items: Array[Dictionary] = []

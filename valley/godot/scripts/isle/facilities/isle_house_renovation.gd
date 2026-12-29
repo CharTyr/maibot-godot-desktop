@@ -196,30 +196,30 @@ static func _house_placement_bounds(tile_map: IsleTileMapScript, onboarding: Isl
 	return {"origin": origin, "w": pw, "h": ph, "placement_id": pk_found}
 
 
-func relocation_site(home, tile_map: IsleTileMapScript, onboarding: IsleOnboardingScript, site: Vector2i) -> Dictionary:
+func relocation_site(home, tile_map: IsleTileMapScript, onboarding: IsleOnboardingScript, site: Vector2i, homes_store: Variant = null) -> Dictionary:
 	var bounds := _house_placement_bounds(tile_map, onboarding, home)
 	if bounds.placement_id.is_empty() or is_under_construction() or tile_map.is_harbor_bay():
 		return {"ok": false, "reason": "请在搭帐篷或扩建完工后迁移"}
 	var bp := get_effective_blueprint_readonly(home.stage, home.roof_color)
 	var chk := BlueprintScript.check_outdoor_footprint_site(tile_map, site.x, site.y, bounds.origin.x, bounds.origin.y,
-		bounds.w, bounds.h, bounds.w, bounds.h, true, bp, String(bounds.placement_id))
+		bounds.w, bounds.h, bounds.w, bounds.h, true, bp, String(bounds.placement_id), homes_store)
 	if not chk.ok:
 		chk.reason = chk.conflicts[0].label
 	chk.bounds = bounds
 	return chk
 
 
-func relocate_home(home, tile_map: IsleTileMapScript, onboarding: IsleOnboardingScript, site: Vector2i, move_yard := true) -> Dictionary:
+func relocate_home(home, tile_map: IsleTileMapScript, onboarding: IsleOnboardingScript, site: Vector2i, move_yard := true, homes_store: Variant = null) -> Dictionary:
 	if tile_map.write_fence:
 		return {"ok": false, "reason": "map_write_fenced"}
-	var chk := relocation_site(home, tile_map, onboarding, site)
+	var chk := relocation_site(home, tile_map, onboarding, site, homes_store)
 	if not chk.ok:
 		return chk
 	var pid := String(chk.bounds.placement_id)
 	var hid := _home_bound_id(home)
 	var yard_key := "hero" if hid == "home_clover" else hid
 	const Yard = preload("res://scripts/isle/world/isle_personal_yard.gd")
-	var before := Yard.capture(tile_map, yard_key, move_yard)
+	var before := Yard.capture(tile_map, yard_key, move_yard, homes_store)
 	var entry: Dictionary = tile_map.placements[pid].duplicate(true)
 	entry.cx = site.x
 	entry.cz = site.y
@@ -236,7 +236,7 @@ func relocate_home(home, tile_map: IsleTileMapScript, onboarding: IsleOnboarding
 		onboarding.player_tent_cell = site
 	if is_preparing():
 		active_project.target_origin = [site.x, site.y]
-	return {"ok": true, "entry": entry, "site": site, "yard": Yard.finish(tile_map, home, before)}
+	return {"ok": true, "entry": entry, "site": site, "yard": Yard.finish(tile_map, home, before, null, homes_store)}
 
 
 static func _room_items_snapshot(home: Variant) -> Dictionary:
@@ -260,7 +260,8 @@ func quote_blueprint(
 	tile_map: IsleTileMapScript,
 	onboarding: IsleOnboardingScript,
 	db: IsleContentDBScript,
-	preferred_origin: Vector2i = Vector2i(-999, -999)
+	preferred_origin: Vector2i = Vector2i(-999, -999),
+	homes_store: Variant = null
 ) -> Dictionary:
 	var h_stage := int(home.get("stage")) if home != null else 0
 	var h_roof := String(home.get("roof_color")) if home != null else "terracotta"
@@ -272,7 +273,7 @@ func quote_blueprint(
 	var items_snap := _room_items_snapshot(home)
 	return BlueprintScript.validate_and_quote(
 		cur_bp, target_bp_raw, blueprint_rev, items_snap,
-		tile_map, cur_origin, cur_w, cur_h, db, preferred_origin, String(bounds.get("placement_id", ""))
+		tile_map, cur_origin, cur_w, cur_h, db, preferred_origin, String(bounds.get("placement_id", "")), homes_store
 	)
 
 
@@ -290,13 +291,14 @@ func save_draft(
 	onboarding: IsleOnboardingScript,
 	db: IsleContentDBScript,
 	clock: IsleClockScript,
-	preferred_origin: Vector2i = Vector2i(-999, -999)
+	preferred_origin: Vector2i = Vector2i(-999, -999),
+	homes_store: Variant = null
 ) -> Dictionary:
 	if not is_valid_contributor_actor(author):
 		return {"ok": false, "reason": "unauthorized_author"}
 	if _is_hero_home(home) and onboarding != null and onboarding.tent_pending:
 		return {"ok": false, "reason": "home_site_missing"}
-	var quote := quote_blueprint(target_bp_raw, home, tile_map, onboarding, db, preferred_origin)
+	var quote := quote_blueprint(target_bp_raw, home, tile_map, onboarding, db, preferred_origin, homes_store)
 	var now_utc := clock.get_effective_utc_sec() if clock != null else int(Time.get_unix_time_from_system())
 	var clean_title := title.strip_edges().left(32)
 	if clean_title.is_empty():
@@ -902,7 +904,8 @@ func apply_cosmetic(
 	wallet: IsleWalletScript,
 	tile_map: IsleTileMapScript,
 	onboarding: IsleOnboardingScript,
-	db: IsleContentDBScript
+	db: IsleContentDBScript,
+	homes_store: Variant = null
 ) -> Dictionary:
 	if actor != "player":
 		return {"ok": false, "reason": "player_only"}
@@ -913,12 +916,14 @@ func apply_cosmetic(
 	if is_under_construction():
 		return {"ok": false, "reason": "project_under_construction"}
 
-	var quote := quote_blueprint(target_bp_raw, home, tile_map, onboarding, db)
+	var quote := quote_blueprint(target_bp_raw, home, tile_map, onboarding, db, Vector2i(-999, -999), homes_store)
 	var ch_kind := String(quote.get("change_kind", "none"))
 	if ch_kind == "none":
 		return {"ok": false, "reason": "no_changes"}
 	if ch_kind != "cosmetic":
 		return {"ok": false, "reason": "structural_change_requires_project", "quote": quote}
+	if not bool(quote.get("ok", false)):
+		return {"ok": false, "reason": "blueprint_invalid", "quote": quote}
 
 	var fee := int(quote.get("fee_bells", 0))
 	if fee > 0 and not wallet.spend_any(fee):
@@ -957,7 +962,8 @@ func approve_draft_to_project(
 	tile_map: IsleTileMapScript,
 	onboarding: IsleOnboardingScript,
 	db: IsleContentDBScript,
-	clock: IsleClockScript
+	clock: IsleClockScript,
+	homes_store: Variant = null
 ) -> Dictionary:
 	if actor != "player":
 		return {"ok": false, "reason": "player_only"}
@@ -969,7 +975,7 @@ func approve_draft_to_project(
 	var pref_v := Vector2i(int(pref_arr[0]), int(pref_arr[1])) if pref_arr.size() >= 2 else Vector2i(-999, -999)
 	var res := create_project_from_blueprint(
 		actor, String(d.get("title", "住宅改建")), d.get("blueprint", {}) as Dictionary,
-		home, tile_map, onboarding, db, clock, pref_v, draft_id, String(d.get("author", "player"))
+		home, tile_map, onboarding, db, clock, pref_v, draft_id, String(d.get("author", "player")), homes_store
 	)
 	if bool(res.get("ok", false)):
 		d["status"] = "approved"
@@ -1083,7 +1089,8 @@ func create_project_from_blueprint(
 	clock: IsleClockScript,
 	preferred_origin: Vector2i = Vector2i(-999, -999),
 	draft_id: String = "",
-	draft_author: String = "player"
+	draft_author: String = "player",
+	homes_store: Variant = null
 ) -> Dictionary:
 	if actor != "player":
 		return {"ok": false, "reason": "player_only"}
@@ -1094,7 +1101,7 @@ func create_project_from_blueprint(
 	if has_active_project():
 		return {"ok": false, "reason": "project_already_active"}
 
-	var quote := quote_blueprint(target_bp_raw, home, tile_map, onboarding, db, preferred_origin)
+	var quote := quote_blueprint(target_bp_raw, home, tile_map, onboarding, db, preferred_origin, homes_store)
 	var ch_kind := String(quote.get("change_kind", "none"))
 	if ch_kind != "structural":
 		return {"ok": false, "reason": "not_structural_change", "quote": quote}
@@ -1466,7 +1473,8 @@ func revise_active_project(
 	tile_map: IsleTileMapScript,
 	onboarding: IsleOnboardingScript,
 	db: IsleContentDBScript,
-	preferred_origin: Vector2i = Vector2i(-999, -999)
+	preferred_origin: Vector2i = Vector2i(-999, -999),
+	homes_store: Variant = null
 ) -> Dictionary:
 	## PLAYER ONLY (preparing stage): Revises blueprint & quote, refunds excess reserve G (proportionally
 	## via deterministic largest-remainder over refundable_bells_by_cid) and trims/refunds ONLY undelivered
@@ -1481,7 +1489,7 @@ func revise_active_project(
 	if wallet_or_resolver == null:
 		return {"ok": false, "reason": "missing_dep"}
 
-	var quote := quote_blueprint(new_bp_raw, home, tile_map, onboarding, db, preferred_origin)
+	var quote := quote_blueprint(new_bp_raw, home, tile_map, onboarding, db, preferred_origin, homes_store)
 	if String(quote.get("change_kind", "none")) != "structural":
 		return {"ok": false, "reason": "not_structural_change", "quote": quote}
 	if not bool(quote.get("ok", false)):
@@ -1716,7 +1724,8 @@ func start_construction(
 	onboarding: IsleOnboardingScript,
 	db: IsleContentDBScript,
 	clock: IsleClockScript,
-	payer_cid: String = "clover"
+	payer_or_homes: Variant = "clover",
+	homes_store: Variant = null
 ) -> Dictionary:
 	if actor != "player":
 		return {"ok": false, "reason": "player_only"}
@@ -1727,6 +1736,11 @@ func start_construction(
 	if clock.is_clock_rolled_back():
 		return {"ok": false, "reason": "clock_rolled_back"}
 
+	var payer_cid := "clover"
+	if payer_or_homes is String:
+		payer_cid = String(payer_or_homes)
+	elif payer_or_homes != null and homes_store == null:
+		homes_store = payer_or_homes
 	var eff_payer := normalize_actor_cid(payer_cid)
 	if eff_payer.is_empty():
 		eff_payer = "clover"
@@ -1734,7 +1748,7 @@ func start_construction(
 
 	var pref_arr: Array = active_project.get("target_origin", []) as Array if active_project.get("target_origin") is Array else []
 	var pref_v := Vector2i(int(pref_arr[0]), int(pref_arr[1])) if pref_arr.size() >= 2 else Vector2i(-999, -999)
-	var live_quote := quote_blueprint(active_project.get("blueprint", {}) as Dictionary, home, tile_map, onboarding, db, pref_v)
+	var live_quote := quote_blueprint(active_project.get("blueprint", {}) as Dictionary, home, tile_map, onboarding, db, pref_v, homes_store)
 	if String(live_quote.get("change_kind", "none")) != "structural" or not bool(live_quote.get("ok", false)):
 		return {"ok": false, "reason": "site_or_blueprint_invalid", "quote": live_quote}
 
@@ -1905,7 +1919,8 @@ func can_deliver_construction_now(
 	home: Variant,
 	tile_map: IsleTileMapScript,
 	onboarding: IsleOnboardingScript,
-	clock: IsleClockScript
+	clock: IsleClockScript,
+	homes_store: Variant = null
 ) -> Dictionary:
 	## Pure read-only precheck for construction delivery (zero mutations, zero save writes!).
 	## Strictly verifies the EXACT approved target_origin and footprint; NEVER redirects to an unapproved site.
@@ -1931,7 +1946,7 @@ func can_deliver_construction_now(
 	var fh := int(tgt_bp["footprint_h"])
 
 	if tile_map != null and ox >= 0:
-		var chk_fin := BlueprintScript.check_outdoor_footprint_site(tile_map, ox, oz, cur_origin.x, cur_origin.y, int(bounds["w"]), int(bounds["h"]), fw, fh, true, tgt_bp, String(bounds["placement_id"]))
+		var chk_fin := BlueprintScript.check_outdoor_footprint_site(tile_map, ox, oz, cur_origin.x, cur_origin.y, int(bounds["w"]), int(bounds["h"]), fw, fh, true, tgt_bp, String(bounds.get("placement_id", "")), homes_store)
 		if not bool(chk_fin["ok"]):
 			return {
 				"can_deliver": false,
@@ -1957,9 +1972,10 @@ func check_and_deliver_construction(
 	db: IsleContentDBScript,
 	clock: IsleClockScript,
 	mailbox: Variant = null,
-	island_eval: Variant = null
+	island_eval: Variant = null,
+	homes_store: Variant = null
 ) -> Dictionary:
-	var pre := can_deliver_construction_now(home, tile_map, onboarding, clock)
+	var pre := can_deliver_construction_now(home, tile_map, onboarding, clock, homes_store)
 	if not bool(pre.get("can_deliver", false)):
 		var r := String(pre.get("reason", "not_ready"))
 		if r == "already_settled":
@@ -2261,6 +2277,7 @@ func sync_tile_map_house_meta(tile_map: IsleTileMapScript, home_stage: int, home
 	else:
 		p.erase("construction_target_rect")
 	tile_map.placements[target_pk] = p
+	tile_map.placement_revision += 1
 
 
 func _record_contribution(actor: String, kind: String, item_id: String, qty: int, amount: int, clock: IsleClockScript) -> void:

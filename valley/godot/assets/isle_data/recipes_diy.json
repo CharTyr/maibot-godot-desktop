@@ -56,6 +56,7 @@
     {"id": "diy_fence_gate_iron", "output": "fence_gate_iron", "qty": 1, "category": "fences", "starter": false, "ingredients": {"iron_nugget": 3}},
     {"id": "diy_vine_wood_arch", "output": "furn_vine_wood_arch", "qty": 1, "category": "fences", "starter": true, "ingredients": {"wood_normal": 8, "weed_clump": 6}},
     {"id": "diy_stone_garden_arch", "output": "furn_stone_garden_arch", "qty": 1, "category": "fences", "starter": false, "ingredients": {"stone": 14, "clay": 4}},
+    {"id": "diy_arcade_breezeway", "output": "furn_arcade_breezeway", "qty": 1, "category": "fences", "starter": true, "ingredients": {"stone": 10, "wood_hard": 8, "clay": 4}},
     {"id": "diy_south_wood_gazebo", "output": "furn_south_wood_gazebo", "qty": 1, "category": "fences", "starter": false, "ingredients": {"wood_hard": 16, "wood_normal": 12, "iron_nugget": 4}},
     {"id": "diy_wisteria_pergola", "output": "furn_wisteria_pergola", "qty": 1, "category": "fences", "starter": false, "ingredients": {"wood_hard": 12, "wood_soft": 8, "weed_clump": 10}},
     {"id": "diy_plaza_stone_fountain", "output": "furn_plaza_stone_fountain", "qty": 1, "category": "fences", "starter": false, "ingredients": {"stone": 20, "iron_nugget": 4}},

@@ -127,15 +127,16 @@ func rebuild(p_tile_map: IsleTileMapScript, p_tile_nav: IsleTileNavScript = null
 
 	var g_arr := tile_map.ground_arr
 	var br_cells := tile_map._bridge_cells
+	var vbr_cells := tile_map._voxel_bridge_cells
 
-	# 1. Mark swimmable SEA cells (>=2 cells inside map border, excluding bridges, airport/seaplane berth, pier & 1-tile AIRPORT_DOCK halo)
+	# 1. Mark swimmable SEA cells (>=2 cells inside map border, excluding bridges, voxel bridges, airport/seaplane berth, pier & 1-tile AIRPORT_DOCK halo)
 	for cz in range(2, h - 2):
 		var row_off := cz * w
 		for cx in range(2, w - 2):
 			var ci := row_off + cx
 			if g_arr[ci] != IsleTileMapScript.Ground.SEA:
 				continue
-			if br_cells.has(ci):
+			if br_cells.has(ci) or vbr_cells.has(ci):
 				continue
 			if absi(cx - airport_c.x) <= 3 and cz >= airport_c.y - 3 and cz <= airport_c.y + 6:
 				continue

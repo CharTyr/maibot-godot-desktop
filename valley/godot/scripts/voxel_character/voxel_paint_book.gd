@@ -461,13 +461,21 @@ static func _sample_ugc_uv(part: String, side: int, dx: int, dy: int, rw: int, r
 					return Vector2(lerpf(u32_r, u32_l, u_raw), vh32)
 				return Vector2(lerpf(u32_l, u32_r, u_raw), vh32)
 			"右袖":
-				return Vector2(lerpf(0.00, 0.25, u_raw), lerpf(0.00, 0.50, v_raw))
+				var r_u0 := 0.00 if side == 3 else (0.125 if side == 0 else (0.125 if side == 1 else (0.25 if side == 2 else 0.00)))
+				var r_u1 := 0.125 if side == 3 else (0.25 if side == 0 else (0.00 if side == 1 else (0.125 if side == 2 else 0.25)))
+				return Vector2(lerpf(r_u0, r_u1, u_raw), lerpf(0.00, 0.50, v_raw))
 			"左袖":
-				return Vector2(lerpf(0.75, 1.00, u_raw), lerpf(0.00, 0.50, v_raw))
+				var l_u0 := 0.75 if side == 0 else (0.875 if side == 2 else (1.00 if side == 1 else (0.875 if side == 3 else 0.75)))
+				var l_u1 := 0.875 if side == 0 else (1.00 if side == 2 else (0.875 if side == 1 else (0.75 if side == 3 else 1.00)))
+				return Vector2(lerpf(l_u0, l_u1, u_raw), lerpf(0.00, 0.50, v_raw))
 			"右袖口":
-				return Vector2(lerpf(0.00, 0.25, u_raw), lerpf(0.50, 1.00, v_raw))
+				var rc_u0 := 0.00 if side == 3 else (0.125 if side == 0 else (0.125 if side == 1 else (0.25 if side == 2 else 0.00)))
+				var rc_u1 := 0.125 if side == 3 else (0.25 if side == 0 else (0.00 if side == 1 else (0.125 if side == 2 else 0.25)))
+				return Vector2(lerpf(rc_u0, rc_u1, u_raw), lerpf(0.50, 1.00, v_raw))
 			"左袖口":
-				return Vector2(lerpf(0.75, 1.00, u_raw), lerpf(0.50, 1.00, v_raw))
+				var lc_u0 := 0.75 if side == 0 else (0.875 if side == 2 else (1.00 if side == 1 else (0.875 if side == 3 else 0.75)))
+				var lc_u1 := 0.875 if side == 0 else (1.00 if side == 2 else (0.875 if side == 1 else (0.75 if side == 3 else 1.00)))
+				return Vector2(lerpf(lc_u0, lc_u1, u_raw), lerpf(0.50, 1.00, v_raw))
 			"领饰":
 				return Vector2(lerpf(0.34, 0.66, u_raw), lerpf(0.02, 0.16, v_raw))
 	match part:

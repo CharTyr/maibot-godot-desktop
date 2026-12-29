@@ -57,11 +57,65 @@ static func home_id_from_site_id(site_id: String) -> String:
 	return ""
 
 
+static func resolve_room_party_wall_sides(
+	site_id: String,
+	room_id: String,
+	bp_rooms: Dictionary,
+	party_left: bool,
+	party_right: bool
+) -> Array[String]:
+	## Maps building-level exterior party walls (`connect_left` / `connect_right`) to the exact
+	## interior room wall(s) that physically share that boundary wall (basement is underground -> []).
+	var out: Array[String] = []
+	if not party_left and not party_right:
+		return out
+	if is_player_home_site(site_id):
+		match room_id:
+			"basement", "back":
+				return out
+			"left", "upstairs_left":
+				if party_left:
+					out.append("left")
+			"right", "upstairs_right":
+				if party_right:
+					out.append("right")
+			"main":
+				if party_left and not bp_rooms.has("left"):
+					out.append("left")
+				if party_right and not bp_rooms.has("right"):
+					out.append("right")
+			"upstairs":
+				if party_left and not bp_rooms.has("upstairs_left"):
+					out.append("left")
+				if party_right and not bp_rooms.has("upstairs_right"):
+					out.append("right")
+		return out
+	if party_left:
+		out.append("left")
+	if party_right:
+		out.append("right")
+	return out
+
+
+static func _strip_party_wall_windows(raw_wins: Array, party_sides: Array[String]) -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	for wv in raw_wins:
+		if not (wv is Dictionary):
+			continue
+		var wd := (wv as Dictionary).duplicate(true)
+		var wall_s := String(wd.get("wall", "back")).strip_edges().to_lower()
+		if party_sides.has(wall_s):
+			continue
+		out.append(wd)
+	return out
+
+
 static func room_spec_from_blueprint(
 	bp_raw: Dictionary,
 	room_id: String,
 	room_runtime_data: Dictionary = {},
 	title_override: String = "",
+	party_walls: Dictionary = {},
 	site_id_override: String = "home:player"
 ) -> Dictionary:
 	## Authoritative blueprint -> RoomShellBuilder spec generator for Player Home.
@@ -216,7 +270,16 @@ static func room_spec_from_blueprint(
 					"door_box": AABB(center + Vector3(-1.3, 0.0, -0.2), Vector3(2.6, 3.7, 2.2)),
 				})
 
-	# Windows: omit any window that overlaps a back room_door or side room_door opening!
+	# Party-wall sides for this room: suppress exterior windows on shared walls & expose alcove hints!
+	var party_sides := resolve_room_party_wall_sides(
+		eff_site_id,
+		rid,
+		bp_rooms,
+		bool(party_walls.get("left", false)),
+		bool(party_walls.get("right", false))
+	)
+
+	# Windows: omit any window on an exterior party wall or overlapping a room_door opening!
 	var wins_clean: Array[Dictionary] = []
 	var raw_wins: Array = r_bp.get("windows", []) as Array if r_bp.get("windows") is Array else []
 	for wv in raw_wins:
@@ -224,6 +287,8 @@ static func room_spec_from_blueprint(
 			continue
 		var wd := (wv as Dictionary).duplicate(true)
 		var wall_s := String(wd.get("wall", "back")).strip_edges().to_lower()
+		if party_sides.has(wall_s):
+			continue
 		var off := float(wd.get("offset", 0.0))
 		if wall_s == "back" and used_door_sides.has("back") and absf(off) < 1.9:
 			continue
@@ -258,6 +323,8 @@ static func room_spec_from_blueprint(
 		spec["front_wing"] = front_wing
 	if not room_doors.is_empty():
 		spec["room_doors"] = room_doors
+	if not party_sides.is_empty():
+		spec["party_wall_sides"] = party_sides
 	if not finishes.is_empty():
 		spec["finishes"] = finishes
 	var part_v: Variant = r_bp.get("partition", {})
@@ -283,9 +350,12 @@ static func site_room_spec(site_id: String, room_id: String, ctx: Dictionary = {
 	var floor_pat := int(room_data.get("floor_pattern", -1))
 
 	# Blueprint-driven Player Home (supports custom room sizes, partitions, carved room_doors & 2F annexes!)
+	var pw_ctx: Dictionary = ctx.get("party_walls", {}) as Dictionary if ctx.get("party_walls") is Dictionary else {}
+	var party_l := bool(ctx.get("party_wall_left", pw_ctx.get("left", false)))
+	var party_r := bool(ctx.get("party_wall_right", pw_ctx.get("right", false)))
 	if is_player_home_site(site_id) and ctx.get("blueprint") is Dictionary and not (ctx["blueprint"] as Dictionary).is_empty():
 		var bp_dict := ctx["blueprint"] as Dictionary
-		return room_spec_from_blueprint(bp_dict, room_id, room_data, String(ctx.get("title_zh", "")), site_id)
+		return room_spec_from_blueprint(bp_dict, room_id, room_data, String(ctx.get("title_zh", "")), {"left": party_l, "right": party_r}, site_id)
 
 	# Player Camping Tent (Stage 0): Spacious A-Frame Canvas Interior comfortably scaled to 2.875m residents!
 	if is_player_home_site(site_id) and home_stage <= 0:
@@ -486,6 +556,11 @@ static func site_room_spec(site_id: String, room_id: String, ctx: Dictionary = {
 			windows = [] # Cozy candle-lit cellar!
 			links.append({"target_room": "main", "label": "主厅", "rect": Rect2(-w_m * 0.5 + 0.2, -d_m * 0.5, 1.8, 1.2), "entry": "basement"})
 
+		var leg_rooms_map := {}
+		for u_r in unlocked:
+			leg_rooms_map[String(u_r)] = true
+		var leg_party_sides := resolve_room_party_wall_sides(site_id, room_id, leg_rooms_map, party_l, party_r)
+		windows = _strip_party_wall_windows(windows, leg_party_sides)
 		var spec := {
 			"site_id": site_id,
 			"room_id": room_id,
@@ -504,6 +579,8 @@ static func site_room_spec(site_id: String, room_id: String, ctx: Dictionary = {
 			"windows": windows,
 			"links": links,
 		}
+		if not leg_party_sides.is_empty():
+			spec["party_wall_sides"] = leg_party_sides
 		if not front_wing.is_empty():
 			spec["front_wing"] = front_wing
 		if not side_doors.is_empty():
@@ -673,7 +750,10 @@ static func site_room_spec(site_id: String, room_id: String, ctx: Dictionary = {
 	# Generic Villager / Facility room fallback (spacious 12.4m x 9.0m x 5.5m!)
 	var fw_m := maxf(12.4, float(ctx.get("width_m", 12.4)))
 	var fd_m := maxf(9.0, float(ctx.get("depth_m", 9.0)))
-	return {
+	var gen_party_sides := resolve_room_party_wall_sides(site_id, room_id, {}, party_l, party_r)
+	var gen_wins_raw: Array = ctx.get("windows", [{"wall": "back", "offset": 0.0, "y": 2.82}]) as Array if ctx.get("windows") is Array else [{"wall": "back", "offset": 0.0, "y": 2.82}]
+	var gen_wins := _strip_party_wall_windows(gen_wins_raw, gen_party_sides)
+	var gen_spec := {
 		"site_id": site_id,
 		"room_id": room_id,
 		"style": "house_room",
@@ -688,9 +768,12 @@ static func site_room_spec(site_id: String, room_id: String, ctx: Dictionary = {
 		"camera_zoom": 1.0,
 		"camera_peek_limit": 14.0,
 		"editable": bool(ctx.get("editable", false)),
-		"windows": [{"wall": "back", "offset": 0.0, "y": 2.82}],
+		"windows": gen_wins,
 		"links": [],
 	}
+	if not gen_party_sides.is_empty():
+		gen_spec["party_wall_sides"] = gen_party_sides
+	return gen_spec
 
 
 static func build_mask_info(spec: Dictionary) -> Dictionary:

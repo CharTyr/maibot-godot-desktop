@@ -98,7 +98,8 @@ func plant_crop_at(
 		return {"ok": false, "reason": "path_blocks_planting"}
 	if tile_map.is_boundary_ridge(cell.x, cell.y) or tile_map.is_gatehouse_cell(cell.x, cell.y) \
 		or tile_map.is_plaza_curb_clearance_cell(cell.x, cell.y) or tile_map.is_building_doorway_or_apron_cell(cell.x, cell.y) \
-		or tile_map.is_bridge_cell(cell.x, cell.y) or not tile_map.get_ramp_at(cell.x, cell.y).is_empty():
+		or tile_map.is_bridge_cell(cell.x, cell.y) or not tile_map.get_ramp_at(cell.x, cell.y).is_empty() \
+		or tile_map.has_low_voxel_block_in_cell(cell.x, cell.y):
 		return {"ok": false, "reason": "protected_cell"}
 	if not tile_map.get_any_placement_at(cell.x, cell.y).is_empty():
 		return {"ok": false, "reason": "cell_occupied"}

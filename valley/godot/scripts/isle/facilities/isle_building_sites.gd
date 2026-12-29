@@ -69,32 +69,59 @@ static func is_clearable_wild(ex: Dictionary) -> bool:
 	return false
 
 
+static func extract_building_entries(
+	tile_map: IsleTileMapScript,
+	exclude_player_home: bool = false,
+	exclude_placement_id: String = ""
+) -> Array[Dictionary]:
+	## Single-pass O(P) pre-extraction of <= 15 building placements with full metadata.
+	## When exclude_placement_id is non-empty, only that exact placement id is excluded so
+	## multiple player_house instances still validate adjacency against one another.
+	var out: Array[Dictionary] = []
+	if tile_map == null:
+		return out
+	var ex_pid := exclude_placement_id.strip_edges()
+	for pk_key in tile_map.placements.keys():
+		var pv: Variant = tile_map.placements[pk_key]
+		if not (pv is Dictionary):
+			continue
+		var pd := pv as Dictionary
+		var pk_kind := String(pd.get("kind", ""))
+		if not BUILDING_KIND_SET.has(pk_kind):
+			continue
+		var pid := String(pd.get("id", pk_key)).strip_edges()
+		if not ex_pid.is_empty():
+			if pid == ex_pid:
+				continue
+		elif exclude_player_home and (pk_kind == "player_tent" or pk_kind == "player_house"):
+			continue
+		var cx := int(pd.get("cx", 0))
+		var cz := int(pd.get("cz", 0))
+		var bw := maxi(1, int(pd.get("w", 1)))
+		var bh := maxi(1, int(pd.get("h", 1)))
+		out.append({
+			"id": pid,
+			"kind": pk_kind,
+			"rect": Rect2i(cx, cz, bw, bh),
+			"cx": cx,
+			"cz": cz,
+			"w": bw,
+			"h": bh,
+			"on_plaza": bool(pd.get("on_plaza", false)),
+			"placement": pd,
+		})
+	return out
+
+
 static func extract_building_rects(
 	tile_map: IsleTileMapScript,
 	exclude_player_home: bool = false,
 	exclude_placement_id: String = ""
 ) -> Array[Rect2i]:
 	## Single-pass O(P) pre-extraction of <= 15 building rects for fast site scans (100x-500x speedup).
-	## When exclude_placement_id is provided, excludes ONLY that exact placement so sibling player homes
-	## continue to enforce neighbor spacing against each other!
 	var out: Array[Rect2i] = []
-	if tile_map == null:
-		return out
-	var ex_pid := exclude_placement_id.strip_edges()
-	for pk in tile_map.placements.keys():
-		var pv: Variant = tile_map.placements[pk]
-		if not (pv is Dictionary):
-			continue
-		var pd := pv as Dictionary
-		var pk_kind := String(pd.get("kind", ""))
-		var pid := String(pd.get("id", pk)).strip_edges()
-		if not ex_pid.is_empty():
-			if pid == ex_pid:
-				continue
-		elif exclude_player_home and (pk_kind == "player_tent" or pk_kind == "player_house"):
-			continue
-		if BUILDING_KIND_SET.has(pk_kind):
-			out.append(Rect2i(int(pd.get("cx", 0)), int(pd.get("cz", 0)), maxi(1, int(pd.get("w", 1))), maxi(1, int(pd.get("h", 1)))))
+	for entry in extract_building_entries(tile_map, exclude_player_home, exclude_placement_id):
+		out.append(entry["rect"] as Rect2i)
 	return out
 
 
@@ -144,6 +171,8 @@ static func _can_place_4x3_with_rects(
 				return false
 			if tile_map.is_gatehouse_cell(tx, tz) or tile_map.is_plaza_curb_clearance_cell(tx, tz):
 				return false
+			if tile_map.has_any_voxel_block_in_cell(tx, tz):
+				return false
 			var ex := tile_map.get_any_placement_at(tx, tz)
 			if not ex.is_empty():
 				if not allow_clear_foliage or not is_clearable_wild(ex):
@@ -155,7 +184,7 @@ static func _can_place_4x3_with_rects(
 			var tz: int = cz + int(dz)
 			if tile_map.is_bridge_cell(tx, tz) or not tile_map.get_ramp_at(tx, tz).is_empty():
 				return false
-			if tile_map.is_gatehouse_cell(tx, tz):
+			if tile_map.is_gatehouse_cell(tx, tz) or tile_map.has_low_voxel_block_in_cell(tx, tz):
 				return false
 			if tile_map.get_height(tx, tz) != el:
 				return false

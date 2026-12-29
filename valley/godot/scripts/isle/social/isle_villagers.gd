@@ -12,6 +12,7 @@ const IsleMailboxScript = preload("res://scripts/isle/meta/isle_mailbox.gd")
 const IsleShopScript = preload("res://scripts/isle/facilities/isle_shop.gd")
 const IsleRngScript = preload("res://scripts/isle/core/isle_rng.gd")
 const IsleFoodEcologyScript = preload("res://scripts/isle/activities/isle_food_ecology.gd")
+const IsleHouseBlueprintScript = preload("res://scripts/isle/facilities/isle_house_blueprint.gd")
 
 const MAX_VILLAGERS: int = 10
 const MAX_VILLAGER_INVENTORY: int = 8
@@ -1066,7 +1067,7 @@ static func is_plaza_cabin_spot(tile_map: IsleTileMapScript, cx: int, cz: int) -
 	return Vector2i(cx, cz) == tile_map.get_plaza_cabin_cell()
 
 
-static func can_place_partner_cabin_at(tile_map: IsleTileMapScript, cx: int, cz: int, ignore_pid: String = "") -> Dictionary:
+static func can_place_partner_cabin_at(tile_map: IsleTileMapScript, cx: int, cz: int, ignore_pid: String = "", homes_store: Variant = null) -> Dictionary:
 	if tile_map == null:
 		return {"ok": false, "reason": "missing_map"}
 	if is_plaza_cabin_spot(tile_map, cx, cz):
@@ -1085,16 +1086,29 @@ static func can_place_partner_cabin_at(tile_map: IsleTileMapScript, cx: int, cz:
 		if not tile_map.get_walkable_land(cx, cz + 2) and not tile_map.get_walkable_land(cx + 1, cz + 2):
 			return {"ok": false, "reason": "plaza_door_blocked"}
 		return {"ok": true, "on_plaza": true, "w": 2, "h": 2, "cell": Vector2i(cx, cz)}
-	for x in range(cx - 1, cx + 4):
-		for z in range(cz - 1, cz + 4):
-			if tile_map.is_building_terraform_locked_cell(x, z, false, ignore_pid):
-				return {"ok": false, "reason": "building_too_close"}
+	var base_el := tile_map.get_height(cx, cz)
+	var adj_conflicts := IsleHouseBlueprintScript.check_building_adjacency_rules(
+		tile_map, Rect2i(cx, cz, 3, 3), base_el, {}, ignore_pid, false, homes_store
+	)
+	if not adj_conflicts.is_empty():
+		var c0 := adj_conflicts[0] as Dictionary
+		return {
+			"ok": false,
+			"reason": String(c0.get("code", "building_too_close")),
+			"label": String(c0.get("label", "与邻近建筑过近")),
+		}
 	if not _can_place_house_at(tile_map, cx, cz, ignore_pid, true):
+		for vx_z in range(cz, cz + 3):
+			for vx_x in range(cx, cx + 3):
+				if tile_map.has_any_voxel_block_in_cell(vx_x, vx_z):
+					return {"ok": false, "reason": "has_voxel_blocks", "label": "此处已有砌筑方块，请先拆除"}
+		if tile_map.has_low_voxel_block_in_cell(cx + 1, cz + 3):
+			return {"ok": false, "reason": "has_voxel_blocks", "label": "此处已有砌筑方块，请先拆除"}
 		return {"ok": false, "reason": "invalid_grass_site"}
 	return {"ok": true, "on_plaza": false, "w": 3, "h": 3, "cell": Vector2i(cx, cz)}
 
 
-func place_partner_cabin(tile_map: IsleTileMapScript, pockets: Variant, cx: int, cz: int, is_relocate: bool = false) -> Dictionary:
+func place_partner_cabin(tile_map: IsleTileMapScript, pockets: Variant, cx: int, cz: int, is_relocate: bool = false, homes_store: Variant = null) -> Dictionary:
 	if not manager_only or tile_map == null or not roster.has(MANAGER_ID):
 		return {"ok": false, "reason": "not_manager_mode"}
 	if tile_map.write_fence:
@@ -1104,7 +1118,7 @@ func place_partner_cabin(tile_map: IsleTileMapScript, pockets: Variant, cx: int,
 	if not is_relocate and not cabin_pending:
 		return {"ok": false, "reason": "cabin_already_placed"}
 	var ignore_pid := house_placement_id(MANAGER_ID) if is_relocate else ""
-	var chk := can_place_partner_cabin_at(tile_map, cx, cz, ignore_pid)
+	var chk := can_place_partner_cabin_at(tile_map, cx, cz, ignore_pid, homes_store)
 	if not bool(chk.get("ok", false)):
 		return chk
 	if not is_relocate:
@@ -1142,7 +1156,7 @@ func place_partner_cabin(tile_map: IsleTileMapScript, pockets: Variant, cx: int,
 static func _can_place_house_at(tile_map: IsleTileMapScript, cx: int, cz: int, ignore_pid: String = "", clear_weeds := false) -> bool:
 	for x in range(cx, cx + 3):
 		for z in range(cz, cz + 3):
-			if tile_map.is_bridge_or_abutment_cell(x, z) or tile_map.is_ramp_or_approach_cell(x, z):
+			if tile_map.is_bridge_or_abutment_cell(x, z) or tile_map.is_ramp_or_approach_cell(x, z) or tile_map.has_any_voxel_block_in_cell(x, z):
 				return false
 			if clear_weeds:
 				var occ := tile_map.get_any_placement_at(x, z)

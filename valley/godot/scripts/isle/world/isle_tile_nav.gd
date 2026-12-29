@@ -294,6 +294,31 @@ func _fill_walkable_rect(x0: int, z0: int, x1: int, z1: int) -> void:
 					w_bits[bci] = 1
 					br_bits[bci] = 1
 
+	# 3b. Walkable 3D voxel decks/bridges/stairs (walkable unless blocked by furniture on the deck!)
+	var vox_surfs := tile_map._voxel_surface_by_idx
+	if not vox_surfs.is_empty():
+		var vox_br := tile_map._voxel_bridge_cells
+		for ci_v in vox_surfs:
+			var vci: int = int(ci_v)
+			var vcz: int = vci / w
+			var vcx: int = vci - vcz * w
+			if vcx >= x0 and vcx < x1 and vcz >= z0 and vcz < z1:
+				if not occ_cells.has(vci) and not rt_blocked.has(vci):
+					w_bits[vci] = 1
+				if vox_br.has(vci):
+					br_bits[vci] = 1
+
+	# 3c. Walkable flat_parapet house rooftop terraces (walkable unless blocked by rooftop furniture or rooftop voxels!)
+	var rt_surfs := tile_map._rooftop_surface_by_idx
+	if not rt_surfs.is_empty():
+		var rt_occ := tile_map._rooftop_occ_by_cell
+		for ci_v in rt_surfs:
+			var rci: int = int(ci_v)
+			var rcz: int = rci / w
+			var rcx: int = rci - rcz * w
+			if rcx >= x0 and rcx < x1 and rcz >= z0 and rcz < z1:
+				w_bits[rci] = 0 if (rt_occ.has(rci) or rt_blocked.has(rci)) else 1
+
 	# 4. Landmark & lake-ridge border exclusions (exact precedence match)
 	if has_po and not bool(tile_map.landmarks.get("plaza_props_movable", false)):
 		var po := tile_map.get_plaza_origin()
@@ -629,6 +654,93 @@ static func _can_step_ramp_codes(dx: int, dz: int, h0: int, h1: int, r0: int, r1
 	return -1
 
 
+static func _voxel_edge_info(tm: IsleTileMapScript, cx: int, cz: int, dx: int, dz: int) -> Dictionary:
+	## Returns shared-edge contact height and cheek-wall status when exiting cell (cx, cz) in direction (dx, dz).
+	var ci := cz * IsleTileMapScript.WIDTH + cx
+	if tm._rooftop_surface_by_idx.has(ci):
+		var rs: Dictionary = tm._rooftop_surface_by_idx[ci] as Dictionary
+		return {"ok": true, "side": false, "y": float(rs.get("top_y", 4.88)), "is_deck": true, "is_stair": false, "is_rooftop": true, "surf": rs}
+	if tm._voxel_surface_by_idx.has(ci):
+		var vs: Dictionary = tm._voxel_surface_by_idx[ci] as Dictionary
+		if String(vs.get("kind", "")) == "deck":
+			return {"ok": true, "side": false, "y": float(vs.get("top_y", 0.0)), "is_deck": true, "is_stair": false, "is_rooftop": false, "surf": vs}
+		var dir_s := String(vs.get("dir", "north"))
+		var ax := 1 if dir_s == "east" else (-1 if dir_s == "west" else 0)
+		var az := -1 if dir_s == "north" else (1 if dir_s == "south" else 0)
+		var lo_y := float(vs.get("low_y", 0.0))
+		var hi_y := float(vs.get("high_y", 1.0))
+		if dx == ax and dz == az:
+			return {"ok": true, "side": false, "y": hi_y, "is_deck": false, "is_stair": true, "is_rooftop": false, "surf": vs}
+		if dx == -ax and dz == -az:
+			return {"ok": true, "side": false, "y": lo_y, "is_deck": false, "is_stair": true, "is_rooftop": false, "surf": vs}
+		return {"ok": false, "side": true, "y": 0.5 * (lo_y + hi_y), "is_deck": false, "is_stair": true, "is_rooftop": false, "surf": vs}
+	var rd := tm.get_ramp_at(cx, cz)
+	if not rd.is_empty():
+		var rc := _encode_ramp_dir(String(rd.get("dir", "")))
+		var rax := _ramp_ascent_dx(rc)
+		var raz := _ramp_ascent_dz(rc)
+		var rlv := tm.get_height(cx, cz)
+		var rlo := IsleTileMapScript.tier_y(rlv)
+		var rhi := IsleTileMapScript.tier_y(rlv + 1)
+		if dx == rax and dz == raz:
+			return {"ok": true, "side": false, "y": rhi, "is_deck": false, "is_stair": false, "is_rooftop": false, "surf": {}}
+		if dx == -rax and dz == -raz:
+			return {"ok": true, "side": false, "y": rlo, "is_deck": false, "is_stair": false, "is_rooftop": false, "surf": {}}
+		return {"ok": false, "side": true, "y": 0.5 * (rlo + rhi), "is_deck": false, "is_stair": false, "is_rooftop": false, "surf": {}}
+	return {"ok": true, "side": false, "y": tm.cell_surface_y(cx, cz), "is_deck": false, "is_stair": false, "is_rooftop": false, "surf": {}}
+
+
+static func _can_step_voxel_cells(tm: IsleTileMapScript, from_c: Vector2i, to_c: Vector2i, dx: int, dz: int) -> int:
+	## Symmetric edge-contact height step rule (<= 0.58m) + strict cheek-wall & rooftop parapet guard.
+	var ef := _voxel_edge_info(tm, from_c.x, from_c.y, dx, dz)
+	var et := _voxel_edge_info(tm, to_c.x, to_c.y, -dx, -dz)
+	var rt_f := bool(ef.get("is_rooftop", false))
+	var rt_t := bool(et.get("is_rooftop", false))
+	if rt_f and rt_t:
+		var sf_r: Dictionary = ef["surf"] as Dictionary
+		var st_r: Dictionary = et["surf"] as Dictionary
+		if String(sf_r.get("pid", "")) == String(st_r.get("pid", "")):
+			return EDGE_WALK
+		# Different flat_parapet houses: walkable across shared boundary ONLY when merged rowhouse rooftops!
+		if absf(float(ef["y"]) - float(et["y"])) > 0.58:
+			return -1
+		if dx == 1 and bool(sf_r.get("merge_r", false)) and bool(st_r.get("merge_l", false)):
+			return EDGE_WALK
+		if dx == -1 and bool(sf_r.get("merge_l", false)) and bool(st_r.get("merge_r", false)):
+			return EDGE_WALK
+		return -1
+	if rt_f and not rt_t:
+		# Never walk off the south front parapet edge of a rooftop!
+		if dz == 1:
+			return -1
+	if rt_t and not rt_f:
+		# Never walk onto a rooftop over its south front parapet edge!
+		if dz == -1:
+			return -1
+	var f_side := bool(ef["side"])
+	var t_side := bool(et["side"])
+	if f_side and t_side:
+		if bool(ef["is_stair"]) and bool(et["is_stair"]):
+			var sf: Dictionary = ef["surf"] as Dictionary
+			var st: Dictionary = et["surf"] as Dictionary
+			if String(sf.get("dir", "")) == String(st.get("dir", "")) \
+				and absf(float(sf.get("low_y", 0.0)) - float(st.get("low_y", 0.0))) <= 0.15 \
+				and absf(float(sf.get("high_y", 0.0)) - float(st.get("high_y", 0.0))) <= 0.15:
+				return EDGE_WALK
+		return -1
+	if f_side:
+		if bool(ef["is_stair"]) and bool(et["is_deck"]) and absf(float(et["y"]) - float(ef["y"])) <= 0.35:
+			return EDGE_WALK
+		return -1
+	if t_side:
+		if bool(et["is_stair"]) and bool(ef["is_deck"]) and absf(float(ef["y"]) - float(et["y"])) <= 0.35:
+			return EDGE_WALK
+		return -1
+	if not bool(ef["ok"]) or not bool(et["ok"]):
+		return -1
+	return EDGE_WALK if absf(float(et["y"]) - float(ef["y"])) <= 0.58 else -1
+
+
 static func can_step_between_cells(tm: IsleTileMapScript, from_c: Vector2i, to_c: Vector2i, allow_ladder: bool = false) -> String:
 	## Single authoritative transition rule shared by BOTH A* (IsleTileNav) AND direct movement (IsleMotor)!
 	## Requires cardinal adjacency (abs(dx) + abs(dz) == 1) and enforces signed ramp climb vectors & cheek walls.
@@ -639,6 +751,11 @@ static func can_step_between_cells(tm: IsleTileMapScript, from_c: Vector2i, to_c
 	var step := to_c - from_c
 	if absi(step.x) + absi(step.y) != 1:
 		return ""
+	if not tm._voxel_surface_by_idx.is_empty() or not tm._rooftop_surface_by_idx.is_empty():
+		var fi := from_c.y * IsleTileMapScript.WIDTH + from_c.x
+		var ti := to_c.y * IsleTileMapScript.WIDTH + to_c.x
+		if tm._voxel_surface_by_idx.has(fi) or tm._voxel_surface_by_idx.has(ti) or tm._rooftop_surface_by_idx.has(fi) or tm._rooftop_surface_by_idx.has(ti):
+			return "walk" if _can_step_voxel_cells(tm, from_c, to_c, step.x, step.y) == EDGE_WALK else ""
 	var h0 := tm.walk_height(from_c.x, from_c.y)
 	var h1 := tm.walk_height(to_c.x, to_c.y)
 	if not tm.ramps.is_empty():
@@ -658,6 +775,10 @@ static func can_step_between_cells(tm: IsleTileMapScript, from_c: Vector2i, to_c
 
 func _can_step_fast_idx(from_idx: int, to_idx: int, dx: int, dz: int, h_arr: PackedByteArray, allow_ladder: bool) -> int:
 	## Returns -1 (blocked), EDGE_WALK (0), or EDGE_LADDER (1). Exact integer mirror of can_step_between_cells.
+	if not tile_map._voxel_surface_by_idx.is_empty() or not tile_map._rooftop_surface_by_idx.is_empty():
+		if tile_map._voxel_surface_by_idx.has(from_idx) or tile_map._voxel_surface_by_idx.has(to_idx) or tile_map._rooftop_surface_by_idx.has(from_idx) or tile_map._rooftop_surface_by_idx.has(to_idx):
+			var w_v := IsleTileMapScript.WIDTH
+			return _can_step_voxel_cells(tile_map, Vector2i(from_idx % w_v, from_idx / w_v), Vector2i(to_idx % w_v, to_idx / w_v), dx, dz)
 	var h0 := h_arr[from_idx]
 	var h1 := h_arr[to_idx]
 	if _bridge_bits[from_idx]:
@@ -804,7 +925,7 @@ func _build_comp_table(allow_vault: bool, allow_ladder: bool, mode_idx: int, bud
 						_bfs_queue[q_tail] = n_idx
 						q_tail += 1
 				elif allow_vault:
-					if _bridge_bits[cur_idx] == 0 and _ramp_bits[cur_idx] == RAMP_NONE:
+					if _bridge_bits[cur_idx] == 0 and _ramp_bits[cur_idx] == RAMP_NONE and not tile_map._voxel_surface_by_idx.has(cur_idx):
 
 						if tile_map.is_vault_water(cx + dx, cz + dz):
 							var cur_h: int = h_arr[cur_idx]
@@ -820,7 +941,7 @@ func _build_comp_table(allow_vault: bool, allow_ladder: bool, mode_idx: int, bud
 										continue
 									break
 								var lh: int = h_arr[l_idx]
-								if _bridge_bits[l_idx] == 0 and _ramp_bits[l_idx] == RAMP_NONE and cur_h <= 1 and lh <= 1:
+								if _bridge_bits[l_idx] == 0 and _ramp_bits[l_idx] == RAMP_NONE and not tile_map._voxel_surface_by_idx.has(l_idx) and cur_h <= 1 and lh <= 1:
 									if comp[l_idx] == 0:
 										comp[l_idx] = cid
 										_bfs_queue[q_tail] = l_idx
@@ -919,6 +1040,8 @@ func find_path_cells(start_c: Vector2i, goal_c: Vector2i, allow_vault: bool = fa
 		var cur_w_cost: float = c_buf[cur_idx]
 		var cur_h_c: int = h_arr[cur_idx]
 		var no_ramps: bool = not _has_any_ramps
+		var has_vox_surf: bool = not tile_map._voxel_surface_by_idx.is_empty()
+		var no_special: bool = no_ramps and not has_vox_surf
 
 		# 4 cardinal neighbors: (+1,0), (-1,0), (0,+1), (0,-1)
 		for dir_i in 4:
@@ -932,7 +1055,7 @@ func find_path_cells(start_c: Vector2i, goal_c: Vector2i, allow_vault: bool = fa
 			if _walkable_bits[n_idx] == 1:
 				if _closed_stamp[n_idx] == sid:
 					continue
-				var ek_code: int = EDGE_WALK if (no_ramps and cur_h_c == h_arr[n_idx]) else _can_step_fast_idx(cur_idx, n_idx, dx, dz, h_arr, allow_ladder)
+				var ek_code: int = EDGE_WALK if (no_special and cur_h_c == h_arr[n_idx]) else _can_step_fast_idx(cur_idx, n_idx, dx, dz, h_arr, allow_ladder)
 				if ek_code >= 0:
 					var step_cost: float = (0.5 * (cur_w_cost + c_buf[n_idx])) if ek_code == EDGE_WALK else 2.6
 					if has_temp:
@@ -949,7 +1072,7 @@ func find_path_cells(start_c: Vector2i, goal_c: Vector2i, allow_vault: bool = fa
 						_heap_push(cand_g + h_est, push_seq, n_idx)
 						push_seq += 1
 			elif allow_vault:
-				if _bridge_bits[cur_idx] == 0 and _ramp_bits[cur_idx] == RAMP_NONE:
+				if _bridge_bits[cur_idx] == 0 and _ramp_bits[cur_idx] == RAMP_NONE and (not has_vox_surf or not tile_map._voxel_surface_by_idx.has(cur_idx)):
 					if tile_map.is_vault_water(cx + dx, cz + dz):
 						var cur_h := h_arr[cur_idx]
 						for span: int in [2, 3, 4, 5]:
@@ -963,7 +1086,7 @@ func find_path_cells(start_c: Vector2i, goal_c: Vector2i, allow_vault: bool = fa
 									continue
 								break
 							var lh := h_arr[l_idx]
-							if _bridge_bits[l_idx] == 0 and _ramp_bits[l_idx] == RAMP_NONE and cur_h <= 1 and lh <= 1:
+							if _bridge_bits[l_idx] == 0 and _ramp_bits[l_idx] == RAMP_NONE and (not has_vox_surf or not tile_map._voxel_surface_by_idx.has(l_idx)) and cur_h <= 1 and lh <= 1:
 								if _closed_stamp[l_idx] != sid:
 									var cand_g := cur_g + float(span) + 1.8
 									if _seen_stamp[l_idx] != sid or cand_g < _g_buf[l_idx]:
@@ -993,8 +1116,10 @@ func find_path_cells(start_c: Vector2i, goal_c: Vector2i, allow_vault: bool = fa
 			var flb_idx := nz * w + cx
 			if _walkable_bits[fla_idx] != 1 or _walkable_bits[flb_idx] != 1:
 				continue
-			if not (no_ramps and cur_h_c == h_arr[n_idx] and cur_h_c == h_arr[fla_idx] and cur_h_c == h_arr[flb_idx]):
+			if not (no_special and cur_h_c == h_arr[n_idx] and cur_h_c == h_arr[fla_idx] and cur_h_c == h_arr[flb_idx]):
 				if not no_ramps and (_ramp_bits[cur_idx] != RAMP_NONE or _ramp_bits[n_idx] != RAMP_NONE or _ramp_bits[fla_idx] != RAMP_NONE or _ramp_bits[flb_idx] != RAMP_NONE):
+					continue
+				if has_vox_surf and (tile_map.is_voxel_stair(cx, cz) or tile_map.is_voxel_stair(nx, nz) or tile_map.is_voxel_stair(nx, cz) or tile_map.is_voxel_stair(cx, nz)):
 					continue
 				if _can_step_fast_idx(cur_idx, fla_idx, ddx, 0, h_arr, false) != EDGE_WALK or _can_step_fast_idx(cur_idx, flb_idx, 0, ddz, h_arr, false) != EDGE_WALK:
 					continue
@@ -1128,6 +1253,8 @@ func find_path_to_any_cell(start_c: Vector2i, candidates: Array, allow_vault: bo
 		var cur_w_cost: float = c_buf[cur_idx]
 		var cur_h_c: int = h_arr[cur_idx]
 		var no_ramps: bool = not _has_any_ramps
+		var has_vox_surf: bool = not tile_map._voxel_surface_by_idx.is_empty()
+		var no_special: bool = no_ramps and not has_vox_surf
 
 		for dir_i in 4:
 			var dx := 1 if dir_i == 0 else (-1 if dir_i == 1 else 0)
@@ -1140,7 +1267,7 @@ func find_path_to_any_cell(start_c: Vector2i, candidates: Array, allow_vault: bo
 			if _walkable_bits[n_idx] == 1:
 				if _closed_stamp[n_idx] == sid:
 					continue
-				var ek_code: int = EDGE_WALK if (no_ramps and cur_h_c == h_arr[n_idx]) else _can_step_fast_idx(cur_idx, n_idx, dx, dz, h_arr, allow_ladder)
+				var ek_code: int = EDGE_WALK if (no_special and cur_h_c == h_arr[n_idx]) else _can_step_fast_idx(cur_idx, n_idx, dx, dz, h_arr, allow_ladder)
 				if ek_code >= 0:
 					var step_cost: float = (0.5 * (cur_w_cost + c_buf[n_idx])) if ek_code == EDGE_WALK else 2.6
 					if has_temp:
@@ -1161,7 +1288,7 @@ func find_path_to_any_cell(start_c: Vector2i, candidates: Array, allow_vault: bo
 						_heap_push(cand_g + min_h, push_seq, n_idx)
 						push_seq += 1
 			elif allow_vault:
-				if _bridge_bits[cur_idx] == 0 and _ramp_bits[cur_idx] == RAMP_NONE:
+				if _bridge_bits[cur_idx] == 0 and _ramp_bits[cur_idx] == RAMP_NONE and (not has_vox_surf or not tile_map._voxel_surface_by_idx.has(cur_idx)):
 					if tile_map.is_vault_water(cx + dx, cz + dz):
 						var cur_h := h_arr[cur_idx]
 						for span: int in [2, 3, 4, 5]:
@@ -1175,7 +1302,7 @@ func find_path_to_any_cell(start_c: Vector2i, candidates: Array, allow_vault: bo
 									continue
 								break
 							var lh := h_arr[l_idx]
-							if _bridge_bits[l_idx] == 0 and _ramp_bits[l_idx] == RAMP_NONE and cur_h <= 1 and lh <= 1:
+							if _bridge_bits[l_idx] == 0 and _ramp_bits[l_idx] == RAMP_NONE and (not has_vox_surf or not tile_map._voxel_surface_by_idx.has(l_idx)) and cur_h <= 1 and lh <= 1:
 								if _closed_stamp[l_idx] != sid:
 									var cand_g := cur_g + float(span) + 1.8
 									if _seen_stamp[l_idx] != sid or cand_g < _g_buf[l_idx]:
@@ -1208,8 +1335,10 @@ func find_path_to_any_cell(start_c: Vector2i, candidates: Array, allow_vault: bo
 			var flb_idx := nz * w + cx
 			if _walkable_bits[fla_idx] != 1 or _walkable_bits[flb_idx] != 1:
 				continue
-			if not (no_ramps and cur_h_c == h_arr[n_idx] and cur_h_c == h_arr[fla_idx] and cur_h_c == h_arr[flb_idx]):
+			if not (no_special and cur_h_c == h_arr[n_idx] and cur_h_c == h_arr[fla_idx] and cur_h_c == h_arr[flb_idx]):
 				if not no_ramps and (_ramp_bits[cur_idx] != RAMP_NONE or _ramp_bits[n_idx] != RAMP_NONE or _ramp_bits[fla_idx] != RAMP_NONE or _ramp_bits[flb_idx] != RAMP_NONE):
+					continue
+				if has_vox_surf and (tile_map.is_voxel_stair(cx, cz) or tile_map.is_voxel_stair(nx, nz) or tile_map.is_voxel_stair(nx, cz) or tile_map.is_voxel_stair(cx, nz)):
 					continue
 				if _can_step_fast_idx(cur_idx, fla_idx, ddx, 0, h_arr, false) != EDGE_WALK or _can_step_fast_idx(cur_idx, flb_idx, 0, ddz, h_arr, false) != EDGE_WALK:
 					continue
@@ -1387,7 +1516,8 @@ func _probe_outdoor_corridor_pt(
 	if cx < 0 or cx >= w or cz < 0 or cz >= h:
 		return false
 	var c_idx := cz * w + cx
-	if _walkable_bits[c_idx] != 1 or h_arr[c_idx] != base_height or _ramp_bits[c_idx] != RAMP_NONE or _bridge_bits[c_idx] != 0:
+	var vox_surfs := tile_map._voxel_surface_by_idx
+	if _walkable_bits[c_idx] != 1 or h_arr[c_idx] != base_height or _ramp_bits[c_idx] != RAMP_NONE or _bridge_bits[c_idx] != 0 or vox_surfs.has(c_idx):
 		return false
 	if has_temp and _active_temp_penalty(c_idx, now_ms) > 0.0:
 		return false
@@ -1400,7 +1530,7 @@ func _probe_outdoor_corridor_pt(
 	if lx < 0 or lx >= w or lz < 0 or lz >= h:
 		return false
 	var l_idx := lz * w + lx
-	if _walkable_bits[l_idx] != 1 or h_arr[l_idx] != base_height or _ramp_bits[l_idx] != RAMP_NONE or _bridge_bits[l_idx] != 0:
+	if _walkable_bits[l_idx] != 1 or h_arr[l_idx] != base_height or _ramp_bits[l_idx] != RAMP_NONE or _bridge_bits[l_idx] != 0 or vox_surfs.has(l_idx):
 		return false
 	if has_temp and _active_temp_penalty(l_idx, now_ms) > 0.0:
 		return false
@@ -1409,7 +1539,7 @@ func _probe_outdoor_corridor_pt(
 	if rx < 0 or rx >= w or rz < 0 or rz >= h:
 		return false
 	var r_idx := rz * w + rx
-	if _walkable_bits[r_idx] != 1 or h_arr[r_idx] != base_height or _ramp_bits[r_idx] != RAMP_NONE or _bridge_bits[r_idx] != 0:
+	if _walkable_bits[r_idx] != 1 or h_arr[r_idx] != base_height or _ramp_bits[r_idx] != RAMP_NONE or _bridge_bits[r_idx] != 0 or vox_surfs.has(r_idx):
 		return false
 	if has_temp and _active_temp_penalty(r_idx, now_ms) > 0.0:
 		return false
@@ -1544,7 +1674,7 @@ func find_path_world(from_world: Vector3, to_world: Vector3, allow_vault: bool =
 	for i in range(n_cells):
 		var ci_v: Vector2i = cells[i] as Vector2i
 		var c_idx := ci_v.y * w + ci_v.x
-		if _ramp_bits[c_idx] != RAMP_NONE or tile_map.is_bridge_cell(ci_v.x, ci_v.y):
+		if _ramp_bits[c_idx] != RAMP_NONE or tile_map.is_bridge_cell(ci_v.x, ci_v.y) or tile_map.has_voxel_surface(ci_v.x, ci_v.y):
 			hard_anchor[i] = true
 			if i > 0:
 				hard_anchor[i - 1] = true
@@ -1590,7 +1720,7 @@ func find_path_world(from_world: Vector3, to_world: Vector3, allow_vault: bool =
 		var c_first: Vector2i = typed_cells[0]
 		var c_second: Vector2i = typed_cells[1]
 		var second_idx := c_second.y * w + c_second.x
-		if tile_map.is_bridge_cell(c_second.x, c_second.y) or _ramp_bits[second_idx] != RAMP_NONE:
+		if tile_map.is_bridge_cell(c_second.x, c_second.y) or _ramp_bits[second_idx] != RAMP_NONE or tile_map.has_voxel_surface(c_second.x, c_second.y):
 			var c0_center := tile_map.cell_center_world(c_first.x, c_first.y)
 			var c1_center := tile_map.cell_center_world(c_second.x, c_second.y)
 			var bridge_axis := Vector2(c1_center.x - c0_center.x, c1_center.z - c0_center.z).normalized()

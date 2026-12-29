@@ -50,12 +50,12 @@ static func contains(cells: Dictionary, area: Rect2i) -> bool:
 	return true
 
 
-static func _yard_tie_rank(key: String) -> int:
-	if key == "hero":
-		return 0
-	if key == "partner":
-		return 1
-	return 2
+static func _owner_priority_beats(a: String, b: String) -> bool:
+	var ra := 0 if a == "hero" else (1 if a == "partner" else 2)
+	var rb := 0 if b == "hero" else (1 if b == "partner" else 2)
+	if ra != rb:
+		return ra < rb
+	return a < b
 
 
 static func derive(tm: Map, homes_store: Variant = null) -> Dictionary:
@@ -65,12 +65,14 @@ static func derive(tm: Map, homes_store: Variant = null) -> Dictionary:
 	if tm == null:
 		return yards
 	for p in tm.placements.values():
+		if not (p is Dictionary):
+			continue
 		var who := ""
 		var pkind := String(p.get("kind", ""))
 		if pkind in ["player_house", "player_tent"]:
 			var hid := String(p.get("home_id", "")).strip_edges()
 			if hid.is_empty() and homes_store != null and homes_store.has_method("find_home_id_by_placement"):
-				hid = String(homes_store.call("find_home_id_by_placement", String(p.get("id", ""))))
+				hid = String(homes_store.call("find_home_id_by_placement", String(p.get("id", "")))).strip_edges()
 			who = "hero" if (hid.is_empty() or hid == "home_clover") else hid
 		elif String(p.get("id", "")) == "vhouse_starter_uchi" and not bool(p.get("on_plaza", false)) and rect(p).size == Vector2i(3, 3):
 			who = "partner"
@@ -95,46 +97,38 @@ static func derive(tm: Map, homes_store: Variant = null) -> Dictionary:
 					cells[c] = true
 		yards[who] = {"cells": cells, "bounds": area, "house": p, "door": door}
 
-	# Resolve overlapping yard cells across ALL homes by closest door Manhattan distance
-	# (deterministic tie-break: hero > partner > lexicographical home_id).
-	var cell_owners: Dictionary = {} # Vector2i -> Array[String]
-	var y_keys: Array = yards.keys()
-	y_keys.sort_custom(func(a_v: Variant, b_v: Variant) -> bool:
-		var a := String(a_v)
-		var b := String(b_v)
-		var ra := _yard_tie_rank(a)
-		var rb := _yard_tie_rank(b)
-		if ra != rb:
-			return ra < rb
-		return a < b
-	)
-	for yk_v in y_keys:
-		var yk := String(yk_v)
-		var y_cells: Dictionary = (yards[yk] as Dictionary).get("cells", {}) as Dictionary
-		for c_v in y_cells.keys():
-			if not cell_owners.has(c_v):
-				cell_owners[c_v] = [yk]
-			else:
-				(cell_owners[c_v] as Array).append(yk)
-	for c_v in cell_owners.keys():
-		var owners: Array = cell_owners[c_v] as Array
-		if owners.size() <= 1:
+	# Multi-home overlap partition: nearest Manhattan distance to each house door wins;
+	# ties resolve deterministically by hero > partner > lexicographical home_id.
+	var winners: Dictionary = {} # Vector2i -> {"who": String, "dist": int}
+	for who_k in yards.keys():
+		var who := String(who_k)
+		var y: Dictionary = yards[who] as Dictionary
+		var y_cells: Dictionary = y.cells
+		if y_cells.is_empty():
 			continue
-		var c := c_v as Vector2i
-		var winner := String(owners[0])
-		var best_dist := 999999
-		for ok_v in owners:
-			var ok := String(ok_v)
-			var door_o: Vector2i = (yards[ok] as Dictionary).get("door", Vector2i.ZERO) as Vector2i
-			var d_vec: Vector2i = (c - door_o).abs()
+		var y_door: Vector2i = y.door
+		for c_v in y_cells.keys():
+			var c: Vector2i = c_v as Vector2i
+			var d_vec: Vector2i = (c - y_door).abs()
 			var dist := d_vec.x + d_vec.y
-			if dist < best_dist:
-				best_dist = dist
-				winner = ok
-		for ok_v in owners:
-			var ok := String(ok_v)
-			if ok != winner:
-				((yards[ok] as Dictionary)["cells"] as Dictionary).erase(c)
+			if not winners.has(c):
+				winners[c] = {"who": who, "dist": dist}
+			else:
+				var cur_w: Dictionary = winners[c] as Dictionary
+				var cur_dist := int(cur_w["dist"])
+				var cur_who := String(cur_w["who"])
+				if dist < cur_dist or (dist == cur_dist and _owner_priority_beats(who, cur_who)):
+					winners[c] = {"who": who, "dist": dist}
+	for who_k in yards.keys():
+		var who := String(who_k)
+		var y: Dictionary = yards[who] as Dictionary
+		var y_cells: Dictionary = y.cells
+		if y_cells.is_empty():
+			continue
+		for c_v in y_cells.keys():
+			var c: Vector2i = c_v as Vector2i
+			if winners.has(c) and String((winners[c] as Dictionary)["who"]) != who:
+				y_cells.erase(c)
 	return yards
 
 

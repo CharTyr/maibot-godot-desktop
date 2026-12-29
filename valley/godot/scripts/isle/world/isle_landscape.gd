@@ -169,6 +169,63 @@ func build(iid: String, physics := false) -> void:
 					var pos := Vector3(i * 0.25, -0.014 * i*i, 0.32)
 					box(pivot, pos, Vector3(0.36, 0.29, 0.26), LEAF)
 					box(pivot, pos + Vector3(0, -0.21, 0.09), Vector3.ONE * 0.17, "#FAC4A7")
+		"furn_arcade_breezeway":
+			# Cross-alley covered timber & bluestone breezeway bridge (depth <= 1.34m, clear headroom >= 2.55m,
+			# compound 3-part pier+lintel collision so characters & IsleTileNav walk straight through!)
+			const CLEAR_H := 3.04
+			const DARK_WOOD := "#6A4833"
+			const STONE_BASE := "#7F868C"
+			const STONE_CAP := "#A8A59A"
+			const ROOF_TILE := "#B96248"
+			const ROOF_RIDGE := "#8F4734"
+			if physics:
+				arch_collision(self, 1.68, 1.24, CLEAR_H - 0.04)
+			# Twin bluestone plinth piers + dark timber columns + angled knee braces
+			for s_v in [-1, 1]:
+				var sf: float = float(s_v)
+				var px: float = sf * 1.44
+				box(self, Vector3(px, 0.39, 0.0), Vector3(0.54, 0.78, 0.72), STONE_BASE)
+				box(self, Vector3(px, 0.81, 0.0), Vector3(0.62, 0.10, 0.80), STONE_CAP)
+				box(self, Vector3(px, 0.86 + (CLEAR_H - 0.86) * 0.5, 0.0), Vector3(0.32, CLEAR_H - 0.86, 0.36), DARK_WOOD)
+				box(self, Vector3(px, CLEAR_H - 0.06, 0.0), Vector3(0.44, 0.16, 0.52), TRIM)
+				# Curved knee-brace corbel & bluestone springer arch brackets
+				var br := box(self, Vector3(px - sf * 0.32, CLEAR_H - 0.36, 0.0), Vector3(0.14, 0.76, 0.20), WOOD)
+				br.rotation.z = -sf * 0.72
+				box(self, Vector3(px - sf * 0.24, CLEAR_H - 0.18, 0.0), Vector3(0.28, 0.26, 0.44), STONE_CAP)
+			# Heavy lintel beams & covered gallery bridge deck + carved side balustrades
+			box(self, Vector3(0.0, CLEAR_H + 0.10, 0.0), Vector3(3.72, 0.22, 0.94), DARK_WOOD)
+			box(self, Vector3(0.0, CLEAR_H + 0.24, 0.0), Vector3(3.80, 0.10, 1.02), TRIM)
+			for fz_v in [-1.0, 1.0]:
+				var fz: float = float(fz_v)
+				box(self, Vector3(0.0, CLEAR_H + 0.74, fz * 0.45), Vector3(3.64, 0.11, 0.11), DARK_WOOD)
+				box(self, Vector3(0.0, CLEAR_H + 0.36, fz * 0.45), Vector3(3.64, 0.09, 0.10), WOOD)
+				for bi in range(-5, 6):
+					box(self, Vector3(float(bi) * 0.33, CLEAR_H + 0.55, fz * 0.45), Vector3(0.09, 0.38, 0.08), TRIM)
+				# Pitched small-tile terracotta eave slopes (total depth strictly <= 1.34m!)
+				var r_sl := box(self, Vector3(0.0, CLEAR_H + 1.04, fz * 0.29), Vector3(3.86, 0.13, 0.66), ROOF_TILE)
+				r_sl.rotation.x = fz * 0.40
+				box(self, Vector3(0.0, CLEAR_H + 0.88, fz * 0.59), Vector3(3.90, 0.09, 0.09), DARK_WOOD)
+			# Ridge cap beam & terracotta finial tiles
+			box(self, Vector3(0.0, CLEAR_H + 1.20, 0.0), Vector3(3.92, 0.16, 0.20), ROOF_RIDGE)
+			for ri in range(-4, 5):
+				box(self, Vector3(float(ri) * 0.44, CLEAR_H + 1.30, 0.0), Vector3(0.18, 0.08, 0.24), STONE_CAP)
+			# Suspended warm amber hanging lantern under arch center (bottom at y=2.62m >= 2.55m clearance!)
+			box(self, Vector3(0.0, CLEAR_H - 0.06, 0.0), Vector3(0.05, 0.16, 0.05), "#545C66")
+			box(self, Vector3(0.0, CLEAR_H - 0.16, 0.0), Vector3(0.24, 0.06, 0.24), DARK_WOOD)
+			var core_mi := box(self, Vector3(0.0, CLEAR_H - 0.28, 0.0), Vector3(0.18, 0.20, 0.18), "#FFCA7C")
+			if core_mi.material_override is StandardMaterial3D:
+				var lm := core_mi.material_override as StandardMaterial3D
+				lm.emission_enabled = true
+				lm.emission = Color("#FFBA62")
+				lm.emission_energy_multiplier = 1.25
+			box(self, Vector3(0.0, CLEAR_H - 0.39, 0.0), Vector3(0.22, 0.05, 0.22), DARK_WOOD)
+			var b_lamp := OmniLight3D.new()
+			b_lamp.position = Vector3(0.0, CLEAR_H - 0.34, 0.0)
+			b_lamp.light_color = Color("#FFBB68")
+			b_lamp.light_energy = 0.44
+			b_lamp.omni_range = 3.8
+			b_lamp.omni_attenuation = 1.75
+			add_child(b_lamp)
 		"furn_south_wood_gazebo":
 			for s in [-1, 1]:
 				box(self, Vector3(s * 2.15, 1.51, -1.3), Vector3(0.28, 3.02, 0.28), WOOD)
@@ -242,7 +299,7 @@ func build(iid: String, physics := false) -> void:
 				effect = "spout"
 				box(self, Vector3(-0.28, 0.77, 0), Vector3(0.13, 0.89, 0.16), WOOD)
 				pivot = box(self, Vector3(-0.16, 1.14, 0), Vector3(1.12, 0.18, 0.19), "#A9AE5F")
-	if physics and iid not in ["furn_south_wood_gazebo", "furn_wisteria_pergola"] and not iid.ends_with("_arch"):
+	if physics and iid not in ["furn_south_wood_gazebo", "furn_wisteria_pergola", "furn_arcade_breezeway"] and not iid.ends_with("_arch"):
 		var width := 3.5 if iid.contains("fountain") or iid.contains("market") else (2.35 if iid.contains("well") else 1.25)
 		solid(self, Vector3.UP * 0.53, Vector3(width, 1.06, width if not iid.contains("market") else 1.46))
 

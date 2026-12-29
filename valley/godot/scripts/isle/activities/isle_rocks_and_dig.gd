@@ -720,7 +720,8 @@ func shovel_interact(
 		return {"ok": false, "reason": "cannot_dig_path"}
 	if tile_map.is_bridge_cell(cell.x, cell.y) or not tile_map.get_ramp_at(cell.x, cell.y).is_empty() \
 		or tile_map.is_boundary_ridge(cell.x, cell.y) or tile_map.is_gatehouse_cell(cell.x, cell.y) \
-		or tile_map.is_plaza_curb_clearance_cell(cell.x, cell.y) or tile_map.is_building_doorway_or_apron_cell(cell.x, cell.y):
+		or tile_map.is_plaza_curb_clearance_cell(cell.x, cell.y) or tile_map.is_building_doorway_or_apron_cell(cell.x, cell.y) \
+		or tile_map.has_low_voxel_block_in_cell(cell.x, cell.y):
 		return {"ok": false, "reason": "cannot_dig_here"}
 	var hpid := "hole_%d_%d" % [cell.x, cell.y]
 	if not tile_map.add_placement({"id": hpid, "kind": "hole", "cx": cell.x, "cz": cell.y, "w": 1, "h": 1, "blocking": false}):
@@ -795,6 +796,10 @@ func plant_from_pocket(
 		or tile_map.is_boundary_ridge(cell.x, cell.y) or tile_map.is_gatehouse_cell(cell.x, cell.y) \
 		or tile_map.is_plaza_curb_clearance_cell(cell.x, cell.y) or tile_map.is_building_doorway_or_apron_cell(cell.x, cell.y):
 		return {"ok": false, "reason": "blocked"}
+	if (is_tree_item and not shrub) and tile_map.has_any_voxel_block_in_cell(cell.x, cell.y):
+		return {"ok": false, "reason": "has_voxel_blocks", "label": "此处已有砌筑方块，请先拆除"}
+	if tile_map.has_low_voxel_block_in_cell(cell.x, cell.y):
+		return {"ok": false, "reason": "has_voxel_blocks", "label": "此处已有砌筑方块，请先拆除"}
 
 	var existing := tile_map.get_any_placement_at(cell.x, cell.y)
 	var removed_hole: Dictionary = {}
@@ -1387,7 +1392,7 @@ func _find_clear_grass_spot(tile_map: IsleTileMapScript, world_seed: int, salt: 
 			continue
 		if tile_map.get_path(cx, cz) != IsleTileMapScript.PathKind.NONE:
 			continue
-		if not tile_map.get_any_placement_at(cx, cz).is_empty():
+		if not tile_map.get_any_placement_at(cx, cz).is_empty() or tile_map.has_low_voxel_block_in_cell(cx, cz):
 			continue
 		if need_3x3_clear:
 			var ok3 := true
@@ -1397,7 +1402,7 @@ func _find_clear_grass_spot(tile_map: IsleTileMapScript, world_seed: int, salt: 
 					if tile_map.get_ground(cx + dx, cz + dz) != IsleTileMapScript.Ground.GRASS or tile_map.get_height(cx + dx, cz + dz) != el:
 						ok3 = false
 						break
-					if not tile_map.get_any_placement_at(cx + dx, cz + dz).is_empty() or not tile_map.get_ramp_at(cx + dx, cz + dz).is_empty() or tile_map.get_path(cx + dx, cz + dz) != IsleTileMapScript.PathKind.NONE:
+					if not tile_map.get_any_placement_at(cx + dx, cz + dz).is_empty() or not tile_map.get_ramp_at(cx + dx, cz + dz).is_empty() or tile_map.get_path(cx + dx, cz + dz) != IsleTileMapScript.PathKind.NONE or tile_map.has_low_voxel_block_in_cell(cx + dx, cz + dz):
 						ok3 = false
 						break
 				if not ok3:
@@ -1412,7 +1417,7 @@ func _find_clear_beach_spot(tile_map: IsleTileMapScript, rng: Variant) -> Vector
 	for _a in range(120):
 		var cx: int = int(rng.randi_range(6, IsleTileMapScript.WIDTH - 7))
 		var cz: int = int(rng.randi_range(12, IsleTileMapScript.HEIGHT - 6))
-		if tile_map.get_ground(cx, cz) == IsleTileMapScript.Ground.BEACH and tile_map.get_any_placement_at(cx, cz).is_empty():
+		if tile_map.get_ground(cx, cz) == IsleTileMapScript.Ground.BEACH and tile_map.get_any_placement_at(cx, cz).is_empty() and not tile_map.has_low_voxel_block_in_cell(cx, cz):
 			return Vector2i(cx, cz)
 	return Vector2i(-1, -1)
 

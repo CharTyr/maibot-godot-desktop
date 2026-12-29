@@ -3372,7 +3372,7 @@ func _apply_decoded_import_image(decoded: Image, finalize_ui: bool) -> String:
 	if k == "mc_skin":
 		# Sync _choices so starter/owned basic cuts chosen by MC importer pass sync_studio_outfit cleanly
 		if _starter_only:
-			for slot_pair in [["outfit", "top"], ["bottom", "bottom"], ["shoes", "shoes"]]:
+			for slot_pair in [["outfit", "top"], ["bottom", "bottom"], ["shoes", "shoes"], ["hat", "hat"], ["back", "back"]]:
 				var sl_k: String = slot_pair[0]
 				var lay_k: String = slot_pair[1]
 				var st_entry: Variant = book.ugc_styles.get(sl_k, null)
@@ -3381,6 +3381,13 @@ func _apply_decoded_import_image(decoded: Image, finalize_ui: bool) -> String:
 					want_gid = "shoes_barefoot"
 				if not want_gid.is_empty() and not (_unlocked_ids.get(want_gid, []) as Array).is_empty() and _choices.has(lay_k):
 					(_choices[lay_k] as Dictionary)[int(book.settings.get(lay_k, 0))] = want_gid
+			if _choices.has("pin") and _choices["pin"] is Dictionary:
+				var pin_ch := _choices["pin"] as Dictionary
+				if not book.clip_id.is_empty() and not (_unlocked_ids.get(book.clip_id, []) as Array).is_empty():
+					pin_ch[1] = book.clip_id
+					pin_ch[3] = book.clip_id
+				if not book.glasses_id.is_empty() and not (_unlocked_ids.get(book.glasses_id, []) as Array).is_empty():
+					pin_ch[2] = book.glasses_id
 		_keep_owned_layers(previous)
 		book.past.append(previous)
 		if book.past.size() > Book.MAX_HISTORY:

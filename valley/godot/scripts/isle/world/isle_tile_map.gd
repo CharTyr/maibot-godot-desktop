@@ -75,6 +75,12 @@ var _building_footprint_cells: Dictionary = {} # cell_idx -> Array[String] of bu
 var _building_porch2_cells: Dictionary = {} # cell_idx -> Array[String] of building pids (footprint + 2-tile south porch)
 var _runtime_blocked_cells: Dictionary = {} # key (String) -> Vector2i; pure runtime obstacle cells (never serialized)
 var _runtime_blocked_by_idx: Dictionary = {} # cell_idx (int) -> true; O(1) lookup for get_walkable_land & IsleTileNav
+var _voxel_surface_by_idx: Dictionary = {} # cell_idx -> {kind:"deck"|"stair", top_vy, top_y, low_y, high_y, dir, is_cliff_stair, is_water}
+var _voxel_bridge_cells: Dictionary = {} # cell_idx -> true (walkable voxel deck over water)
+var _rooftop_surface_by_idx: Dictionary = {} # cell_idx -> {pid, top_y, floors, hatch, bx, bz, bw, bh, merge_l, merge_r}
+var _rooftop_occ_by_cell: Dictionary = {} # cell_idx -> blocking rooftop placement pid (never overwrites house _occ_by_cell!)
+var _rooftop_ground_by_cell: Dictionary = {} # cell_idx -> non-blocking rooftop rug/decor pid
+var _rooftop_homes_ref: Variant = null
 var tour_uses_ferry: bool = false # Transport on a tour follows the home island, independent of the destination biome.
 var terrain_revision: int = 0
 var nav_revision: int = 0 # Monotonic across clear(); bumped on terrain/blocking placement/ramp/bridge edits
@@ -148,6 +154,11 @@ func clear() -> void:
 	_building_porch2_cells.clear()
 	_runtime_blocked_cells.clear()
 	_runtime_blocked_by_idx.clear()
+	_voxel_surface_by_idx.clear()
+	_voxel_bridge_cells.clear()
+	_rooftop_surface_by_idx.clear()
+	_rooftop_occ_by_cell.clear()
+	_rooftop_ground_by_cell.clear()
 	reset_epoch += 1
 	terrain_revision = 0
 	nav_revision += 1
@@ -187,7 +198,10 @@ func end_bulk_edit() -> void:
 	if _bulk_nav_dirty or _bulk_sem_dirty:
 		terrain_revision += 1
 		if _bulk_nav_dirty:
-			_mark_all_nav_dirty()
+			if landmarks.has("voxel_blocks_v1"):
+				sync_voxel_runtime_blocks_from_landmarks()
+			else:
+				_mark_all_nav_dirty()
 		elif _bulk_sem_dirty:
 			semantic_revision += 1
 			if _acre_sem_revs.size() != ACRES_X * ACRES_Z:
@@ -288,6 +302,8 @@ func set_ground(cx: int, cz: int, g: int) -> void:
 			return
 		terrain_revision += 1
 		_mark_nav_dirty_rect(cx, cz, cx, cz)
+		if landmarks.has("voxel_blocks_v1"):
+			_resync_voxel_cell_and_neighbors(cx, cz)
 
 
 func get_height(cx: int, cz: int) -> int:
@@ -309,6 +325,8 @@ func set_height(cx: int, cz: int, h: int) -> void:
 			return
 		terrain_revision += 1
 		_mark_nav_dirty_rect(cx, cz, cx, cz)
+		if landmarks.has("voxel_blocks_v1"):
+			_resync_voxel_cell_and_neighbors(cx, cz)
 
 
 func get_path(cx: int, cz: int) -> int:
@@ -555,6 +573,30 @@ func airport_deck_bounds() -> AABB:
 
 
 func cell_surface_y(cx: int, cz: int, xz: Vector2 = Vector2.INF) -> float:
+	if in_bounds(cx, cz):
+		var ci_s := idx(cx, cz)
+		if not _voxel_surface_by_idx.is_empty():
+			var vs_v: Variant = _voxel_surface_by_idx.get(ci_s, null)
+			if vs_v is Dictionary:
+				var vs := vs_v as Dictionary
+				if String(vs.get("kind", "")) == "deck":
+					return float(vs.get("top_y", tier_y(get_height(cx, cz))))
+				var p_xz := cell_center_xz(cx, cz) if xz == Vector2.INF else xz
+				var x0 := ORIGIN_X + float(cx) * TILE_SIZE_M
+				var z0 := ORIGIN_Z + float(cz) * TILE_SIZE_M
+				var u := clampf((p_xz.x - x0) / TILE_SIZE_M, 0.0, 1.0)
+				var v := clampf((p_xz.y - z0) / TILE_SIZE_M, 0.0, 1.0)
+				var t := 0.5
+				match String(vs.get("dir", "north")):
+					"north": t = 1.0 - v
+					"south": t = v
+					"east": t = u
+					"west": t = 1.0 - u
+				return lerpf(float(vs.get("low_y", 0.0)), float(vs.get("high_y", 1.0)), t)
+		if not _rooftop_surface_by_idx.is_empty():
+			var rs_v: Variant = _rooftop_surface_by_idx.get(ci_s, null)
+			if rs_v is Dictionary:
+				return float((rs_v as Dictionary).get("top_y", tier_y(get_height(cx, cz)) + 4.88))
 	if is_bridge_cell(cx, cz):
 		return tier_y(walk_height(cx, cz)) + 0.14
 	var lv := get_height(cx, cz)
@@ -763,33 +805,50 @@ func is_building_doorway_or_apron_cell(cx: int, cz: int, ignore_pid: String = ""
 
 func can_place_footprint(cx: int, cz: int, w: int, h: int, allow_beach: bool = false, allow_non_blocking: bool = false, ignore_pid: String = "", allow_plaza: bool = false) -> bool:
 	var base_lv := get_height(cx, cz)
+	var base_sy := cell_surface_y(cx, cz) if in_bounds(cx, cz) else 0.0
 	for dz in range(h):
 		for dx in range(w):
 			var tx := cx + dx
 			var tz := cz + dz
 			if not in_bounds(tx, tz) or is_boundary_ridge(tx, tz) or is_gatehouse_cell(tx, tz) or is_plaza_landmark_cell(tx, tz) or is_plaza_curb_clearance_cell(tx, tz):
 				return false
+			var is_vox_deck := allow_beach and has_voxel_deck(tx, tz)
+			var is_rooftop := allow_beach and has_rooftop_surface(tx, tz)
 			var g := get_ground(tx, tz)
-			if g == Ground.SEA or g == Ground.RIVER or g == Ground.POND or g == Ground.WATERFALL or g == Ground.AIRPORT_DOCK:
+			if g == Ground.WATERFALL or g == Ground.AIRPORT_DOCK:
+				return false
+			if not is_vox_deck and not is_rooftop and (g == Ground.SEA or g == Ground.RIVER or g == Ground.POND):
 				return false
 			if not allow_plaza and g == Ground.PLAZA:
 				return false
-			if not allow_beach and (g == Ground.BEACH or g == Ground.ROCK_SHORE):
+			if not is_vox_deck and not is_rooftop and not allow_beach and (g == Ground.BEACH or g == Ground.ROCK_SHORE):
 				return false
-			if get_height(tx, tz) != base_lv:
+			if not is_vox_deck and not is_rooftop and get_height(tx, tz) != base_lv:
 				return false
-			if not get_ramp_at(tx, tz).is_empty() or is_bridge_cell(tx, tz):
+			if absf(cell_surface_y(tx, tz) - base_sy) > 0.04:
+				return false
+			if not get_ramp_at(tx, tz).is_empty() or is_bridge_cell(tx, tz) or is_voxel_stair(tx, tz):
 				return false
 			if not allow_non_blocking:
 				var ci := idx(tx, tz)
-				if _occ_by_cell.has(ci) and (ignore_pid.is_empty() or String(_occ_by_cell[ci]) != ignore_pid):
-					return false
-				if _ground_by_cell.has(ci) and (ignore_pid.is_empty() or String(_ground_by_cell[ci]) != ignore_pid):
-					return false
-				if is_runtime_blocked_cell(tx, tz):
-					return false
-				if is_building_doorway_or_apron_cell(tx, tz, ignore_pid):
-					return false
+				if is_rooftop:
+					if is_rooftop_hatch_cell(tx, tz):
+						return false
+					if _rooftop_occ_by_cell.has(ci) and (ignore_pid.is_empty() or String(_rooftop_occ_by_cell[ci]) != ignore_pid):
+						return false
+					if _rooftop_ground_by_cell.has(ci) and (ignore_pid.is_empty() or String(_rooftop_ground_by_cell[ci]) != ignore_pid):
+						return false
+					if is_runtime_blocked_cell(tx, tz):
+						return false
+				else:
+					if _occ_by_cell.has(ci) and (ignore_pid.is_empty() or String(_occ_by_cell[ci]) != ignore_pid):
+						return false
+					if _ground_by_cell.has(ci) and (ignore_pid.is_empty() or String(_ground_by_cell[ci]) != ignore_pid):
+						return false
+					if is_runtime_blocked_cell(tx, tz) or (not is_vox_deck and has_low_voxel_block_in_cell(tx, tz)):
+						return false
+					if is_building_doorway_or_apron_cell(tx, tz, ignore_pid):
+						return false
 	return true
 
 
@@ -836,6 +895,29 @@ func add_placement(entry: Dictionary) -> bool:
 	var blocking: bool = bool(entry.get("blocking", true))
 	var host_id := String(entry.get("meta", {}).get("host_pid", ""))
 	if not host_id.is_empty():
+		if is_voxel_surface_host(host_id):
+			var vc := parse_voxel_surface_host(host_id)
+			if blocking or vc.x < 0 or vc != Vector2i(cx, cz) or String(entry.get("kind", "")) != "furniture":
+				return false
+			var vslot := int(entry.get("meta", {}).get("surface_slot", -1))
+			if vslot < 0 or vslot > 3:
+				return false
+			var slot_ok := false
+			for sl in get_voxel_surface_slots(vc.x, vc.y):
+				if int(sl.get("slot", -1)) == vslot:
+					slot_ok = true
+					break
+			if not slot_ok:
+				return false
+			if not surface_children.has(host_id):
+				surface_children[host_id] = []
+			for sibling in surface_children[host_id]:
+				if int(placements[sibling].meta.surface_slot) == vslot:
+					return false
+			surface_children[host_id].append(pid)
+			placements[pid] = entry.duplicate(true)
+			_index_placement_anchor(pid, cx, cz)
+			return true
 		var host: Dictionary = placements.get(host_id, {})
 		if blocking or host.get("meta", {}).has("host_pid") or host.get("kind") != "furniture" or entry.get("kind") != "furniture" or not Rect2i(host.cx, host.cz, host.w, host.h).has_point(Vector2i(cx, cz)):
 			return false
@@ -848,26 +930,76 @@ func add_placement(entry: Dictionary) -> bool:
 		placements[pid] = entry.duplicate(true)
 		_index_placement_anchor(pid, cx, cz)
 		return true
-	var allow_infra := String(entry.get("kind", "")) in ["construction_site", "bridge_furniture", "incline_furniture"]
-	for dz in range(h):
-		for dx in range(w):
-			if not in_bounds(cx + dx, cz + dz):
-				return false
-			if blocking and not allow_infra and (is_bridge_or_abutment_cell(cx + dx, cz + dz) or is_ramp_or_approach_cell(cx + dx, cz + dz)):
-				return false
-			# Opus G3: refuse placing regular items/buildings onto bridge or ramp cells!
-			if not allow_infra and (is_bridge_cell(cx + dx, cz + dz) or not get_ramp_at(cx + dx, cz + dz).is_empty()):
-				return false
-			var ci := idx(cx + dx, cz + dz)
-			if _occ_by_cell.has(ci) and String(_occ_by_cell[ci]) != pid:
-				return false
-			if _ground_by_cell.has(ci) and String(_ground_by_cell[ci]) != pid:
-				return false
+	var pk_add := String(entry.get("kind", ""))
+	var is_rooftop_item := false
+	var rooftop_host_pid := ""
+	if pk_add in ["furniture", "fence"] and has_rooftop_surface(cx, cz):
+		var rt_all := true
+		var rt_y0 := float(get_rooftop_surface(cx, cz).get("top_y", -99.0))
+		rooftop_host_pid = String(get_rooftop_surface(cx, cz).get("pid", ""))
+		for dz_r in range(h):
+			for dx_r in range(w):
+				var tx_r := cx + dx_r
+				var tz_r := cz + dz_r
+				if not has_rooftop_surface(tx_r, tz_r):
+					rt_all = false
+					break
+				var rsd := get_rooftop_surface(tx_r, tz_r)
+				if absf(float(rsd.get("top_y", -99.0)) - rt_y0) > 0.04:
+					rt_all = false
+					break
+				if blocking and is_rooftop_hatch_cell(tx_r, tz_r):
+					rt_all = false
+					break
+				var ci_r := idx(tx_r, tz_r)
+				if _rooftop_occ_by_cell.has(ci_r) and String(_rooftop_occ_by_cell[ci_r]) != pid:
+					rt_all = false
+					break
+				if _rooftop_ground_by_cell.has(ci_r) and String(_rooftop_ground_by_cell[ci_r]) != pid:
+					rt_all = false
+					break
+			if not rt_all:
+				break
+		if rt_all:
+			is_rooftop_item = true
+
+	var allow_infra := pk_add in ["construction_site", "bridge_furniture", "incline_furniture"]
+	if not is_rooftop_item:
+		for dz in range(h):
+			for dx in range(w):
+				if not in_bounds(cx + dx, cz + dz):
+					return false
+				if blocking and not allow_infra and (is_bridge_or_abutment_cell(cx + dx, cz + dz) or is_ramp_or_approach_cell(cx + dx, cz + dz)):
+					return false
+				# Opus G3: refuse placing regular items/buildings onto bridge or ramp cells!
+				if not allow_infra and (is_bridge_cell(cx + dx, cz + dz) or not get_ramp_at(cx + dx, cz + dz).is_empty()):
+					return false
+				var ci := idx(cx + dx, cz + dz)
+				if _occ_by_cell.has(ci) and String(_occ_by_cell[ci]) != pid:
+					return false
+				if _ground_by_cell.has(ci) and String(_ground_by_cell[ci]) != pid:
+					return false
 	var stored := entry.duplicate(true)
 	stored["w"] = w
 	stored["h"] = h
+	if is_rooftop_item:
+		var smeta: Dictionary = (stored.get("meta", {}) as Dictionary).duplicate(true) if (stored.get("meta") is Dictionary) else {}
+		smeta["on_rooftop_pid"] = rooftop_host_pid
+		stored["meta"] = smeta
 	placements[pid] = stored
 	_index_placement_anchor(pid, cx, cz)
+	if is_rooftop_item:
+		for dz in range(h):
+			for dx in range(w):
+				if blocking:
+					_rooftop_occ_by_cell[idx(cx + dx, cz + dz)] = pid
+				else:
+					_rooftop_ground_by_cell[idx(cx + dx, cz + dz)] = pid
+		if _bulk_edit_depth > 0:
+			_bulk_nav_dirty = true
+		else:
+			_mark_nav_dirty_rect(cx, cz, cx + w - 1, cz + h - 1)
+		return true
 	_update_building_apron_index(pid, stored, true)
 	if blocking:
 		for dz in range(h):
@@ -890,6 +1022,9 @@ func add_placement(entry: Dictionary) -> bool:
 			_bulk_sem_dirty = true
 		else:
 			_mark_sem_dirty_rect(cx, cz, cx + w - 1, cz + h - 1)
+	if pk_add == "player_house":
+		rebuild_rooftop_surfaces(_rooftop_homes_ref)
+		_resync_voxel_around_rect(cx, cz, w, h)
 	return true
 
 
@@ -939,6 +1074,9 @@ func update_placement(pid: String, updated: Dictionary) -> bool:
 	placement_revision += 1
 	if not bool(copy.get("blocking", true)) and (old_def != String(copy.get("def_id", "")) or old_item != String(copy.get("item_id", ""))):
 		_mark_sem_dirty_rect(cx, cz, cx + w - 1, cz + h - 1)
+	if String(copy.get("kind", "")) == "player_house" or String(old.get("kind", "")) == "player_house":
+		rebuild_rooftop_surfaces(_rooftop_homes_ref)
+		_resync_voxel_around_rect(cx, cz, w, h)
 	return true
 
 
@@ -970,10 +1108,23 @@ func remove_placement(pid: String) -> Dictionary:
 					_occ_by_cell.erase(ci)
 				if String(_ground_by_cell.get(ci, "")) == pid:
 					_ground_by_cell.erase(ci)
+				if String(_rooftop_occ_by_cell.get(ci, "")) == pid:
+					_rooftop_occ_by_cell.erase(ci)
+				if String(_rooftop_ground_by_cell.get(ci, "")) == pid:
+					_rooftop_ground_by_cell.erase(ci)
 	if bool(old.get("blocking", true)) or old.get("item_id") == "furn_south_wood_gazebo":
 		_mark_nav_dirty_rect(cx, cz, cx + w - 1, cz + h - 1)
 	else:
 		_mark_sem_dirty_rect(cx, cz, cx + w - 1, cz + h - 1)
+	if String(old.get("kind", "")) == "player_house":
+		rebuild_rooftop_surfaces(_rooftop_homes_ref)
+		_resync_voxel_around_rect(cx, cz, w, h)
+	if landmarks.has("street_facades_v1"):
+		var sf_v: Variant = landmarks.get("street_facades_v1", null)
+		if sf_v is Dictionary and (sf_v as Dictionary).has(pid):
+			(sf_v as Dictionary).erase(pid)
+			if (sf_v as Dictionary).is_empty():
+				landmarks.erase("street_facades_v1")
 	return old
 
 
@@ -1032,10 +1183,13 @@ func rebuild_placement_indices() -> void:
 	_clear_placement_buckets()
 	_occ_by_cell.clear()
 	_ground_by_cell.clear()
+	_rooftop_occ_by_cell.clear()
+	_rooftop_ground_by_cell.clear()
 	surface_children.clear()
 	_building_apron_cells.clear()
 	_building_footprint_cells.clear()
 	_building_porch2_cells.clear()
+	var deferred_rooftop: Array[String] = []
 	for pid_k in placements.keys():
 		var p: Dictionary = placements[pid_k] as Dictionary
 		var cx := int(p.get("cx", 0))
@@ -1046,11 +1200,15 @@ func rebuild_placement_indices() -> void:
 		p["h"] = h
 		placements[pid_k] = p
 		_index_placement_anchor(String(pid_k), cx, cz)
-		if p.get("meta", {}).has("host_pid"):
-			var host_id := String(p.meta.host_pid)
+		var pmeta: Dictionary = p.get("meta", {}) as Dictionary if (p.get("meta") is Dictionary) else {}
+		if pmeta.has("host_pid"):
+			var host_id := String(pmeta["host_pid"])
 			if not surface_children.has(host_id):
 				surface_children[host_id] = []
 			surface_children[host_id].append(pid_k)
+			continue
+		if not String(pmeta.get("on_rooftop_pid", "")).is_empty():
+			deferred_rooftop.append(String(pid_k))
 			continue
 		_update_building_apron_index(String(pid_k), p, true)
 		if bool(p.get("blocking", true)):
@@ -1066,6 +1224,23 @@ func rebuild_placement_indices() -> void:
 							_occ_by_cell[idx(cx + dx, cz + dz)] = String(pid_k)
 						elif p.get("item_id") != "furn_wisteria_pergola" or dx == 0:
 							_ground_by_cell[idx(cx + dx, cz + dz)] = String(pid_k)
+	for rpid in deferred_rooftop:
+		var rp: Dictionary = placements.get(rpid, {}) as Dictionary
+		if rp.is_empty():
+			continue
+		var rcx := int(rp.get("cx", 0))
+		var rcz := int(rp.get("cz", 0))
+		var rw := clampi(int(rp.get("w", 1)), 1, 16)
+		var rh := clampi(int(rp.get("h", 1)), 1, 16)
+		var rblk := bool(rp.get("blocking", true))
+		for dz in range(rh):
+			for dx in range(rw):
+				if in_bounds(rcx + dx, rcz + dz):
+					if rblk:
+						_rooftop_occ_by_cell[idx(rcx + dx, rcz + dz)] = rpid
+					else:
+						_rooftop_ground_by_cell[idx(rcx + dx, rcz + dz)] = rpid
+	rebuild_rooftop_surfaces(_rooftop_homes_ref)
 
 
 func is_cell_blocked_by_placement(cx: int, cz: int) -> bool:
@@ -1105,7 +1280,7 @@ func in_airport_channel(cx: int, cz: int) -> bool:
 
 func is_vault_water(cx: int, cz: int) -> bool:
 	return in_bounds(cx, cz) and get_ground(cx, cz) in [Ground.RIVER, Ground.POND, Ground.SEA] \
-		and not is_bridge_cell(cx, cz) and not in_airport_channel(cx, cz)
+		and not is_bridge_cell(cx, cz) and not is_voxel_bridge_cell(cx, cz) and not in_airport_channel(cx, cz)
 
 
 func is_gatehouse_cell(cx: int, cz: int) -> bool:
@@ -1163,11 +1338,228 @@ func get_walkable_land(cx: int, cz: int) -> bool:
 		return false
 	if is_bridge_cell(cx, cz):
 		return true
+	if has_rooftop_surface(cx, cz):
+		var ci_r := idx(cx, cz)
+		if _rooftop_occ_by_cell.has(ci_r) or is_runtime_blocked_cell(cx, cz):
+			return false
+		return true
+	if has_voxel_surface(cx, cz):
+		if is_cell_blocked_by_placement(cx, cz) or is_runtime_blocked_cell(cx, cz):
+			return false
+		return true
 	if is_water_cell(cx, cz):
 		return false
 	if is_cell_blocked_by_placement(cx, cz) or is_runtime_blocked_cell(cx, cz):
 		return false
 	return true
+
+
+func has_rooftop_surface(cx: int, cz: int) -> bool:
+	if _rooftop_surface_by_idx.is_empty() or not in_bounds(cx, cz):
+		return false
+	return _rooftop_surface_by_idx.has(idx(cx, cz))
+
+
+func get_rooftop_surface(cx: int, cz: int) -> Dictionary:
+	if _rooftop_surface_by_idx.is_empty() or not in_bounds(cx, cz):
+		return {}
+	return _rooftop_surface_by_idx.get(idx(cx, cz), {}) as Dictionary
+
+
+func is_rooftop_hatch_cell(cx: int, cz: int) -> bool:
+	if _rooftop_surface_by_idx.is_empty() or not in_bounds(cx, cz):
+		return false
+	var rs_v: Variant = _rooftop_surface_by_idx.get(idx(cx, cz), null)
+	return rs_v is Dictionary and bool((rs_v as Dictionary).get("hatch", false))
+
+
+func get_rooftop_hatch_cell(house_pid: String) -> Vector2i:
+	if house_pid.is_empty() or not placements.has(house_pid):
+		return Vector2i(-1, -1)
+	var pd: Dictionary = placements[house_pid] as Dictionary
+	var bx := int(pd.get("cx", -1))
+	var bz := int(pd.get("cz", -1))
+	var bw := maxi(1, int(pd.get("w", 1)))
+	if bx < 0 or bz < 0:
+		return Vector2i(-1, -1)
+	var hc := Vector2i(bx + bw / 2, bz)
+	return hc if has_rooftop_surface(hc.x, hc.y) else Vector2i(-1, -1)
+
+
+func get_rooftop_placement_at(cx: int, cz: int) -> Dictionary:
+	if not in_bounds(cx, cz):
+		return {}
+	var ci := idx(cx, cz)
+	var pid := String(_rooftop_occ_by_cell.get(ci, ""))
+	if pid.is_empty():
+		pid = String(_rooftop_ground_by_cell.get(ci, ""))
+	if pid.is_empty():
+		return {}
+	return placements.get(pid, {}) as Dictionary
+
+
+func has_rooftop_occupants(house_pid: String, origin: Vector2i, w: int, h: int) -> bool:
+	## Anti-floating guard: returns true if ANY rooftop furniture/fence or vy>=5 rooftop voxel sits on this house.
+	if origin.x < 0 or w <= 0 or h <= 0:
+		return false
+	for dz in range(h):
+		for dx in range(w):
+			var tx := origin.x + dx
+			var tz := origin.y + dz
+			if not in_bounds(tx, tz):
+				continue
+			var ci := idx(tx, tz)
+			if _rooftop_occ_by_cell.has(ci) or _rooftop_ground_by_cell.has(ci):
+				return true
+			if _has_voxel_in_vy_range(tx, tz, 5, 11):
+				return true
+	if not house_pid.is_empty():
+		for pv in placements.values():
+			if not (pv is Dictionary):
+				continue
+			var pd := pv as Dictionary
+			var md: Dictionary = pd.get("meta", {}) as Dictionary if (pd.get("meta") is Dictionary) else {}
+			if String(md.get("on_rooftop_pid", "")) == house_pid:
+				return true
+	return false
+
+
+func _has_voxel_in_vy_range(cx: int, cz: int, vy_min: int, vy_max: int) -> bool:
+	var store_v: Variant = landmarks.get("voxel_blocks_v1", null)
+	if not (store_v is Dictionary):
+		return false
+	var store := store_v as Dictionary
+	var ac := cell_to_acre(cx, cz)
+	var ch_v: Variant = store.get("%d,%d" % [ac.x, ac.y], null)
+	if not (ch_v is Dictionary):
+		return false
+	var ch := ch_v as Dictionary
+	var base_lvx := (cx % ACRE_SIZE) * 2
+	var base_lvz := (cz % ACRE_SIZE) * 2
+	for vy in range(maxi(0, vy_min), mini(12, vy_max + 1)):
+		for sz in range(2):
+			for sx in range(2):
+				if int(ch.get("%d,%d,%d" % [base_lvx + sx, vy, base_lvz + sz], 0)) > 0:
+					return true
+	return false
+
+
+func _resolve_house_blueprint_light(pd: Dictionary, homes_store: Variant) -> Dictionary:
+	if homes_store != null and homes_store.has_method("get_home"):
+		var hid := String(pd.get("home_id", ""))
+		if hid.is_empty() and homes_store.has_method("find_home_id_by_placement"):
+			hid = String(homes_store.call("find_home_id_by_placement", String(pd.get("id", ""))))
+		if not hid.is_empty():
+			var h_obj: Variant = homes_store.call("get_home", hid)
+			if h_obj != null:
+				if h_obj.has_method("get_effective_blueprint_readonly"):
+					return h_obj.call("get_effective_blueprint_readonly") as Dictionary
+				if h_obj.has_method("get_effective_blueprint"):
+					return h_obj.call("get_effective_blueprint") as Dictionary
+	var bp_v: Variant = pd.get("blueprint", null)
+	return bp_v as Dictionary if (bp_v is Dictionary) else {}
+
+
+func rebuild_rooftop_surfaces(homes_store: Variant = null) -> void:
+	## Indexes walkable `flat_parapet` player-house rooftop surfaces & merged rowhouse terrace edges.
+	if homes_store != null:
+		_rooftop_homes_ref = homes_store
+	var hs: Variant = homes_store if homes_store != null else _rooftop_homes_ref
+	var prev_count := _rooftop_surface_by_idx.size()
+	var prev_keys := _rooftop_surface_by_idx.keys()
+	_rooftop_surface_by_idx.clear()
+	var flat_houses: Array[Dictionary] = []
+	for pid_k in placements.keys():
+		var pd_v: Variant = placements[pid_k]
+		if not (pd_v is Dictionary):
+			continue
+		var pd := pd_v as Dictionary
+		if String(pd.get("kind", "")) != "player_house":
+			continue
+		var bp := _resolve_house_blueprint_light(pd, hs)
+		var ext: Dictionary = bp.get("exterior", {}) as Dictionary if (bp.get("exterior") is Dictionary) else {}
+		if String(ext.get("roof_type", "gable")) != "flat_parapet":
+			continue
+		var bx := int(pd.get("cx", -1))
+		var bz := int(pd.get("cz", -1))
+		var bw := maxi(1, int(pd.get("w", 1)))
+		var bh := maxi(1, int(pd.get("h", 1)))
+		if bx < 0 or bz < 0:
+			continue
+		var floors := maxi(1, int(bp.get("floors", 1)))
+		var lv := get_height(bx, bz)
+		var top_y := tier_y(lv) + (4.88 if floors == 1 else 8.16)
+		flat_houses.append({
+			"pid": String(pid_k),
+			"bx": bx,
+			"bz": bz,
+			"bw": bw,
+			"bh": bh,
+			"lv": lv,
+			"floors": floors,
+			"top_y": top_y,
+			"rowhouse": bool(ext.get("rowhouse_join", false)),
+		})
+	for fh_d in flat_houses:
+		var bx := int(fh_d["bx"])
+		var bz := int(fh_d["bz"])
+		var bw := int(fh_d["bw"])
+		var bh := int(fh_d["bh"])
+		var lv := int(fh_d["lv"])
+		var fl := int(fh_d["floors"])
+		var top_y := float(fh_d["top_y"])
+		var pid := String(fh_d["pid"])
+		var rj := bool(fh_d["rowhouse"])
+		var merge_l := false
+		var merge_r := false
+		if rj:
+			for nb_d in flat_houses:
+				if String(nb_d["pid"]) == pid or not bool(nb_d["rowhouse"]):
+					continue
+				if int(nb_d["lv"]) != lv or int(nb_d["floors"]) != fl:
+					continue
+				var nbx := int(nb_d["bx"])
+				var nbz := int(nb_d["bz"])
+				var nbw := int(nb_d["bw"])
+				var nbh := int(nb_d["bh"])
+				var ov_z := mini(bz + bh, nbz + nbh) - maxi(bz, nbz)
+				if ov_z < 2:
+					continue
+				if nbx + nbw == bx:
+					merge_l = true
+				elif bx + bw == nbx:
+					merge_r = true
+		var roof_h_cells := maxi(1, bh - 1) if bh >= 3 else bh
+		var hatch_x := bx + bw / 2
+		var hatch_z := bz
+		for dz in range(roof_h_cells):
+			for dx in range(bw):
+				var tx := bx + dx
+				var tz := bz + dz
+				if in_bounds(tx, tz):
+					_rooftop_surface_by_idx[idx(tx, tz)] = {
+						"pid": pid,
+						"top_y": top_y,
+						"floors": fl,
+						"hatch": (tx == hatch_x and tz == hatch_z),
+						"bx": bx,
+						"bz": bz,
+						"bw": bw,
+						"bh": roof_h_cells,
+						"merge_l": merge_l,
+						"merge_r": merge_r,
+					}
+	if prev_count != _rooftop_surface_by_idx.size() or prev_keys != _rooftop_surface_by_idx.keys():
+		_mark_all_nav_dirty()
+
+
+func _resync_voxel_around_rect(bx: int, bz: int, bw: int, bh: int) -> void:
+	if not landmarks.has("voxel_blocks_v1"):
+		return
+	for tz in range(bz - 1, bz + bh + 1):
+		for tx in range(bx - 1, bx + bw + 1):
+			if in_bounds(tx, tz) and (_voxel_surface_by_idx.has(idx(tx, tz)) or has_any_voxel_block_in_cell(tx, tz)):
+				sync_voxel_cell(tx, tz)
 
 
 func get_plaza_origin() -> Vector2i:
@@ -1186,6 +1578,574 @@ func get_airport_tile() -> Vector2i:
 	if p is Vector2i:
 		return p as Vector2i
 	return Vector2i(56, 86)
+
+
+func has_any_voxel_block_in_cell(cx: int, cz: int) -> bool:
+	## Returns true if big cell (cx, cz) contains ANY 1m voxel block across vy ∈ 0..11.
+	## Used to prevent tall buildings, bridges, inclines & trees from clipping through voxel structures!
+	if not in_bounds(cx, cz):
+		return false
+	var store_v: Variant = landmarks.get("voxel_blocks_v1", null)
+	if not (store_v is Dictionary):
+		return false
+	var store := store_v as Dictionary
+	if store.is_empty():
+		return false
+	var ac := cell_to_acre(cx, cz)
+	var ch_v: Variant = store.get("%d,%d" % [ac.x, ac.y], null)
+	if not (ch_v is Dictionary):
+		return false
+	var ch := ch_v as Dictionary
+	if ch.is_empty():
+		return false
+	var base_lvx := (cx % ACRE_SIZE) * 2
+	var base_lvz := (cz % ACRE_SIZE) * 2
+	for vy in range(12):
+		for sz in range(2):
+			for sx in range(2):
+				if int(ch.get("%d,%d,%d" % [base_lvx + sx, vy, base_lvz + sz], 0)) > 0:
+					return true
+	return false
+
+
+func has_low_voxel_block_in_cell(cx: int, cz: int) -> bool:
+	## Returns true if big cell (cx, cz) contains a low 1m voxel block in vy ∈ {0, 1, 2} (0..3m).
+	## Overhead roofs/beams strictly at vy >= 3 return false so furniture, rugs & walking pass underneath!
+	if not in_bounds(cx, cz):
+		return false
+	var store_v: Variant = landmarks.get("voxel_blocks_v1", null)
+	if not (store_v is Dictionary):
+		return false
+	var store := store_v as Dictionary
+	if store.is_empty():
+		return false
+	var ac := cell_to_acre(cx, cz)
+	var ch_v: Variant = store.get("%d,%d" % [ac.x, ac.y], null)
+	if not (ch_v is Dictionary):
+		return false
+	var ch := ch_v as Dictionary
+	if ch.is_empty():
+		return false
+	var base_lvx := (cx % ACRE_SIZE) * 2
+	var base_lvz := (cz % ACRE_SIZE) * 2
+	for vy in range(3):
+		for sz in range(2):
+			for sx in range(2):
+				if int(ch.get("%d,%d,%d" % [base_lvx + sx, vy, base_lvz + sz], 0)) > 0:
+					return true
+	return false
+
+
+static func voxel_surface_host_id(cx: int, cz: int) -> String:
+	return "vox_surf_%d_%d" % [cx, cz]
+
+
+static func is_voxel_surface_host(host_id: String) -> bool:
+	return host_id.begins_with("vox_surf_")
+
+
+static func parse_voxel_surface_host(host_id: String) -> Vector2i:
+	if not host_id.begins_with("vox_surf_"):
+		return Vector2i(-1, -1)
+	var parts := host_id.trim_prefix("vox_surf_").split("_")
+	if parts.size() != 2 or not parts[0].is_valid_int() or not parts[1].is_valid_int():
+		return Vector2i(-1, -1)
+	var cx := int(parts[0])
+	var cz := int(parts[1])
+	return Vector2i(cx, cz) if in_bounds(cx, cz) else Vector2i(-1, -1)
+
+
+func has_voxel_surface(cx: int, cz: int) -> bool:
+	if _voxel_surface_by_idx.is_empty() or not in_bounds(cx, cz):
+		return false
+	return _voxel_surface_by_idx.has(idx(cx, cz))
+
+
+func get_voxel_surface(cx: int, cz: int) -> Dictionary:
+	if _voxel_surface_by_idx.is_empty() or not in_bounds(cx, cz):
+		return {}
+	return _voxel_surface_by_idx.get(idx(cx, cz), {}) as Dictionary
+
+
+func has_voxel_deck(cx: int, cz: int) -> bool:
+	if _voxel_surface_by_idx.is_empty() or not in_bounds(cx, cz):
+		return false
+	var vs_v: Variant = _voxel_surface_by_idx.get(idx(cx, cz), null)
+	return vs_v is Dictionary and String((vs_v as Dictionary).get("kind", "")) == "deck"
+
+
+func is_voxel_stair(cx: int, cz: int) -> bool:
+	if _voxel_surface_by_idx.is_empty() or not in_bounds(cx, cz):
+		return false
+	var vs_v: Variant = _voxel_surface_by_idx.get(idx(cx, cz), null)
+	return vs_v is Dictionary and String((vs_v as Dictionary).get("kind", "")) == "stair"
+
+
+func is_voxel_bridge_cell(cx: int, cz: int) -> bool:
+	if _voxel_bridge_cells.is_empty() or not in_bounds(cx, cz):
+		return false
+	return _voxel_bridge_cells.has(idx(cx, cz))
+
+
+func get_voxel_surface_slots(cx: int, cz: int) -> Array[Dictionary]:
+	## Exposes up to 4 subcell tabletop slots (slot = sz * 2 + sx) on flat-topped 1m voxel blocks/pillars in vy ∈ {0, 1}.
+	var out: Array[Dictionary] = []
+	if not in_bounds(cx, cz):
+		return out
+	var store_v: Variant = landmarks.get("voxel_blocks_v1", null)
+	if not (store_v is Dictionary):
+		return out
+	var store := store_v as Dictionary
+	if store.is_empty():
+		return out
+	var ac := cell_to_acre(cx, cz)
+	var ch_v: Variant = store.get("%d,%d" % [ac.x, ac.y], null)
+	if not (ch_v is Dictionary):
+		return out
+	var ch := ch_v as Dictionary
+	if ch.is_empty():
+		return out
+	var base_lvx := (cx % ACRE_SIZE) * 2
+	var base_lvz := (cz % ACRE_SIZE) * 2
+	var xz := cell_center_xz(cx, cz)
+	var base_y := tier_y(get_height(cx, cz))
+	for sz in range(2):
+		for sx in range(2):
+			var slot_i := sz * 2 + sx
+			for vy in [1, 0]:
+				var pk := int(ch.get("%d,%d,%d" % [base_lvx + sx, vy, base_lvz + sz], 0))
+				if pk <= 0:
+					continue
+				if int(ch.get("%d,%d,%d" % [base_lvx + sx, vy + 1, base_lvz + sz], 0)) > 0:
+					break
+				var shape := (pk >> 5) & 0x0F
+				var rot := (pk >> 9) & 0x03
+				var local_top_h := -1.0
+				if shape == 0 or shape == 5: # FULL or ARCH lintel
+					local_top_h = 1.0
+				elif shape == 1: # SLAB
+					local_top_h = 0.5 if (rot & 1) == 0 else 1.0
+				elif shape == 3 and rot == 0: # Vertical BEAM pillar
+					local_top_h = 1.0
+				if local_top_h > 0.0:
+					var lx := (float(sx) - 0.5) * 1.0
+					var ly := float(vy) + local_top_h
+					var lz := (float(sz) - 0.5) * 1.0
+					out.append({
+						"slot": slot_i,
+						"sx": sx,
+						"sz": sz,
+						"vy": vy,
+						"local_offset": [lx, ly, lz],
+						"world_pos": Vector3(xz.x + lx, base_y + ly, xz.y + lz),
+					})
+				break
+	return out
+
+
+func _derive_voxel_surface_for_cell(cx: int, cz: int) -> Dictionary:
+	## Derives walkable 3D voxel deck/bridge or multi-layer staircase surface (vy ∈ 0..5) for big cell (cx, cz).
+	if not in_bounds(cx, cz) or is_boundary_ridge(cx, cz) or is_plaza_landmark_cell(cx, cz):
+		return {}
+	# Do not convert ground setback blocks inside a building footprint into a separate walkable surface!
+	var ci_self := idx(cx, cz)
+	if _building_footprint_cells.has(ci_self) or _rooftop_surface_by_idx.has(ci_self):
+		return {}
+	var g := get_ground(cx, cz)
+	if g == Ground.WATERFALL or g == Ground.AIRPORT_DOCK:
+		return {}
+	var store_v: Variant = landmarks.get("voxel_blocks_v1", null)
+	if not (store_v is Dictionary):
+		return {}
+	var store := store_v as Dictionary
+	if store.is_empty():
+		return {}
+	var ac := cell_to_acre(cx, cz)
+	var ch_v: Variant = store.get("%d,%d" % [ac.x, ac.y], null)
+	if not (ch_v is Dictionary):
+		return {}
+	var ch := ch_v as Dictionary
+	if ch.is_empty():
+		return {}
+	var base_lvx := (cx % ACRE_SIZE) * 2
+	var base_lvz := (cz % ACRE_SIZE) * 2
+	var grid: Array[PackedInt32Array] = []
+	var has_any_surf_cand := false
+	for si in range(4):
+		var sx := si & 1
+		var sz := si >> 1
+		var col := PackedInt32Array()
+		col.resize(8)
+		for vy in range(8):
+			var pk := int(ch.get("%d,%d,%d" % [base_lvx + sx, vy, base_lvz + sz], 0))
+			col[vy] = pk
+			if pk > 0 and vy <= 5:
+				has_any_surf_cand = true
+		grid.append(col)
+	if not has_any_surf_cand:
+		return {}
+
+	if has_rooftop_surface(cx, cz):
+		return {}
+	var lv := get_height(cx, cz)
+	var base_y := tier_y(lv)
+	var is_water := _is_water_ground(g)
+	var ground_headroom_empty := not is_water
+	if ground_headroom_empty:
+		for si_h in range(4):
+			if grid[si_h][0] > 0 or grid[si_h][1] > 0 or grid[si_h][2] > 0:
+				ground_headroom_empty = false
+				break
+
+	# Type A: Flat walkable deck / self-built bridge / elevated skywalk (top_vy ∈ 5..0, all 4 subcells uniform flat top, 2 clear headroom layers)
+	for top_vy in [5, 4, 3, 2, 1, 0]:
+		var head_ok := true
+		for si in range(4):
+			if grid[si][top_vy + 1] > 0 or grid[si][top_vy + 2] > 0:
+				head_ok = false
+				break
+		if not head_ok:
+			continue
+		var all_flat := true
+		var has_roof_tile := false
+		var ref_h := -1.0
+		for si in range(4):
+			var pk := grid[si][top_vy]
+			if pk <= 0:
+				all_flat = false
+				break
+			var mat := pk & 0x1F
+			if mat == 5 or mat == 6:
+				has_roof_tile = true
+			var sh := (pk >> 5) & 0x0F
+			var rq := (pk >> 9) & 0x03
+			var lh := -1.0
+			if sh == 0 or sh == 5: # FULL or ARCH
+				lh = 1.0
+			elif sh == 1: # SLAB
+				lh = 0.5 if (rq & 1) == 0 else 1.0
+			if lh < 0.0:
+				all_flat = false
+				break
+			if ref_h < 0.0:
+				ref_h = lh
+			elif absf(lh - ref_h) > 0.03:
+				all_flat = false
+				break
+		if all_flat and ref_h > 0.0:
+			if top_vy >= 2 and has_roof_tile:
+				continue
+			var top_y := base_y + float(top_vy) + ref_h
+			if top_vy >= 3 and ground_headroom_empty:
+				# Preserve 3m walk-under headroom for teahouses/pavilions/canopies unless directly bridging a flat_parapet rooftop!
+				var touches_rooftop := false
+				for nb_o in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
+					if has_rooftop_surface(cx + nb_o.x, cz + nb_o.y):
+						var rty_nb := float(get_rooftop_surface(cx + nb_o.x, cz + nb_o.y).get("top_y", -99.0))
+						if absf(top_y - rty_nb) <= 0.58:
+							touches_rooftop = true
+							break
+				if not touches_rooftop:
+					continue
+			return {
+				"kind": "deck",
+				"top_vy": top_vy,
+				"top_y": top_y,
+				"low_y": top_y,
+				"high_y": top_y,
+				"dir": "",
+				"is_cliff_stair": false,
+				"is_water": is_water,
+			}
+
+	# Type B: Walkable voxel staircase / multi-story rooftop stair / cliff stair (land only, non-roof materials)
+	if is_water:
+		return {}
+	const DIRS_S: Array[String] = ["north", "east", "south", "west"]
+	const DIR_VECS: Array[Vector2i] = [Vector2i(0, -1), Vector2i(1, 0), Vector2i(0, 1), Vector2i(-1, 0)]
+	const FRONT_PAIRS: Array = [[2, 3], [0, 2], [0, 1], [1, 3]]
+	const BACK_PAIRS: Array = [[0, 1], [1, 3], [2, 3], [0, 2]]
+
+	# B1: Two-layer cliff stair (lv -> lv + 1): front vy=0 lower-slab/stair, back vy=0 support + vy=1 lower-slab/stair
+	for di in range(4):
+		var dv: Vector2i = DIR_VECS[di]
+		var nx := cx + dv.x
+		var nz := cz + dv.y
+		if not in_bounds(nx, nz) or _is_water_ground(get_ground(nx, nz)) or get_height(nx, nz) != lv + 1:
+			continue
+		var fp: Array = FRONT_PAIRS[di] as Array
+		var bp: Array = BACK_PAIRS[di] as Array
+		var b1_ok := true
+		for fsi_v in fp:
+			var fsi := int(fsi_v)
+			if grid[fsi][1] > 0 or grid[fsi][2] > 0:
+				b1_ok = false
+				break
+			var fpk := grid[fsi][0]
+			var fmat := fpk & 0x1F
+			var fsh := (fpk >> 5) & 0x0F
+			var frq := (fpk >> 9) & 0x03
+			var is_step_f := (fsh == 1 and (frq & 1) == 0) or (fsh == 2 and frq == di and fmat != 5 and fmat != 6 and fmat != 9)
+			if fpk <= 0 or not is_step_f:
+				b1_ok = false
+				break
+		if not b1_ok:
+			continue
+		for bsi_v in bp:
+			var bsi := int(bsi_v)
+			if grid[bsi][2] > 0 or grid[bsi][3] > 0:
+				b1_ok = false
+				break
+			var bpk0 := grid[bsi][0]
+			var bpk1 := grid[bsi][1]
+			if bpk0 <= 0 or bpk1 <= 0:
+				b1_ok = false
+				break
+			var bmat1 := bpk1 & 0x1F
+			var bsh1 := (bpk1 >> 5) & 0x0F
+			var brq1 := (bpk1 >> 9) & 0x03
+			var is_step_b := (bsh1 == 1 and (brq1 & 1) == 0) or (bsh1 == 2 and brq1 == di and bmat1 != 5 and bmat1 != 6 and bmat1 != 9)
+			if not is_step_b:
+				b1_ok = false
+				break
+		if b1_ok:
+			var hi_y := tier_y(lv + 1)
+			return {
+				"kind": "stair",
+				"top_vy": 1,
+				"top_y": 0.5 * (base_y + hi_y),
+				"low_y": base_y,
+				"high_y": hi_y,
+				"dir": DIRS_S[di],
+				"is_cliff_stair": true,
+				"is_water": false,
+			}
+
+	# B2: Multi-layer 1m stair (base_vy ∈ 5..0, base_vy+1..base_vy+2 clear across all 4 subcells!)
+	for base_vy in [5, 4, 3, 2, 1, 0]:
+		var head_k_ok := true
+		for si in range(4):
+			if grid[si][base_vy + 1] > 0 or grid[si][base_vy + 2] > 0:
+				head_k_ok = false
+				break
+		if not head_k_ok:
+			continue
+		for di in range(4):
+			var all_stairs := true
+			for si in range(4):
+				var pk := grid[si][base_vy]
+				var mat := pk & 0x1F
+				var sh := (pk >> 5) & 0x0F
+				var rq := (pk >> 9) & 0x03
+				if pk <= 0 or sh != 2 or rq != di or mat == 5 or mat == 6 or mat == 9:
+					all_stairs = false
+					break
+			var stepped_ok := false
+			if not all_stairs:
+				var fp2: Array = FRONT_PAIRS[di] as Array
+				var bp2: Array = BACK_PAIRS[di] as Array
+				stepped_ok = true
+				for fsi_v in fp2:
+					var fpk := grid[int(fsi_v)][base_vy]
+					var fsh := (fpk >> 5) & 0x0F
+					var frq := (fpk >> 9) & 0x03
+					if fpk <= 0 or fsh != 1 or (frq & 1) != 0:
+						stepped_ok = false
+						break
+				if stepped_ok:
+					for bsi_v in bp2:
+						var bpk := grid[int(bsi_v)][base_vy]
+						var bmat := bpk & 0x1F
+						var bsh := (bpk >> 5) & 0x0F
+						var brq := (bpk >> 9) & 0x03
+						var back_valid := (bsh == 0) or (bsh == 1 and (brq & 1) == 1) or (bsh == 2 and brq == di and bmat != 5 and bmat != 6 and bmat != 9)
+						if bpk <= 0 or not back_valid:
+							stepped_ok = false
+							break
+			if all_stairs or stepped_ok:
+				var dv2: Vector2i = DIR_VECS[di]
+				var nx2 := cx + dv2.x
+				var nz2 := cz + dv2.y
+				var lo_y2 := base_y + float(base_vy)
+				var is_cliff: bool = (base_vy == 0) and in_bounds(nx2, nz2) and not _is_water_ground(get_ground(nx2, nz2)) and get_height(nx2, nz2) == lv + 1
+				var hi_y2 := tier_y(lv + 1) if is_cliff else (lo_y2 + 1.0)
+				if not is_cliff and has_rooftop_surface(nx2, nz2):
+					var rt_y := float(get_rooftop_surface(nx2, nz2).get("top_y", -99.0))
+					if rt_y >= lo_y2 + 0.45 and rt_y <= lo_y2 + 1.45:
+						hi_y2 = rt_y
+				return {
+					"kind": "stair",
+					"top_vy": base_vy,
+					"top_y": 0.5 * (lo_y2 + hi_y2),
+					"low_y": lo_y2,
+					"high_y": hi_y2,
+					"dir": DIRS_S[di],
+					"is_cliff_stair": is_cliff,
+					"is_water": false,
+				}
+	return {}
+
+
+func is_voxel_low_nav_blocker_at(cx: int, cz: int) -> bool:
+	## Nav walkability blocker check:
+	## - On normal ground: vy ∈ {0, 1, 2} (unbolted SHAPE_DOOR & vy==2 lintel above it pass through).
+	## - On walkable `flat_parapet` rooftop: vy ∈ {rooftop_vy .. rooftop_vy+2} (ground setback blocks NEVER block rooftop!).
+	if not in_bounds(cx, cz):
+		return false
+	var ci_b := idx(cx, cz)
+	if _building_footprint_cells.has(ci_b) and not _rooftop_surface_by_idx.has(ci_b):
+		return false
+	var store_v: Variant = landmarks.get("voxel_blocks_v1", null)
+	if not (store_v is Dictionary):
+		return false
+	var store := store_v as Dictionary
+	if store.is_empty():
+		return false
+	var ac := cell_to_acre(cx, cz)
+	var ch_v: Variant = store.get("%d,%d" % [ac.x, ac.y], null)
+	if not (ch_v is Dictionary):
+		return false
+	var ch := ch_v as Dictionary
+	if ch.is_empty():
+		return false
+	var meta_v: Variant = store.get("_meta", null)
+	var meta_d: Dictionary = meta_v as Dictionary if (meta_v is Dictionary) else {}
+	var base_lvx := (cx % ACRE_SIZE) * 2
+	var base_lvz := (cz % ACRE_SIZE) * 2
+	var vy_base := 0
+	if _rooftop_surface_by_idx.has(ci_b):
+		var fl_r := int((_rooftop_surface_by_idx[ci_b] as Dictionary).get("floors", 1))
+		vy_base = 5 if fl_r == 1 else 9
+	var has_open_door_in_cell := false
+	for sz in range(2):
+		for sx in range(2):
+			var pk0 := int(ch.get("%d,%d,%d" % [base_lvx + sx, vy_base, base_lvz + sz], 0))
+			if pk0 > 0 and ((pk0 >> 5) & 0x0F) == 6:
+				var mrec0: Variant = meta_d.get("%d,%d,%d" % [cx * 2 + sx, vy_base, cz * 2 + sz], null)
+				if not (mrec0 is Dictionary and bool((mrec0 as Dictionary).get("bolted", false))):
+					has_open_door_in_cell = true
+	for dv in range(3):
+		var vy := vy_base + dv
+		if vy >= 12:
+			break
+		for sz in range(2):
+			for sx in range(2):
+				var pk := int(ch.get("%d,%d,%d" % [base_lvx + sx, vy, base_lvz + sz], 0))
+				if pk <= 0:
+					continue
+				var sh := (pk >> 5) & 0x0F
+				if sh == 6:
+					var mrec: Variant = meta_d.get("%d,%d,%d" % [cx * 2 + sx, vy, cz * 2 + sz], null)
+					if mrec is Dictionary and bool((mrec as Dictionary).get("bolted", false)):
+						return true
+					continue
+				if dv == 2 and has_open_door_in_cell:
+					continue
+				return true
+	return false
+
+
+func sync_voxel_cell(cx: int, cz: int) -> Dictionary:
+	## Incrementally updates walkable voxel surface, bridge flag & nav blocker for big cell (cx, cz).
+	if not in_bounds(cx, cz):
+		return {"surface_changed": false, "bridge_changed": false}
+	var ci := idx(cx, cz)
+	var old_surf: Dictionary = _voxel_surface_by_idx.get(ci, {}) as Dictionary
+	var had_bridge := _voxel_bridge_cells.has(ci)
+	var new_surf := _derive_voxel_surface_for_cell(cx, cz)
+	var vkey := "vox_%d_%d" % [cx, cz]
+	var had_rt := _runtime_blocked_cells.has(vkey)
+	var next_rt := false
+	if not new_surf.is_empty():
+		_voxel_surface_by_idx[ci] = new_surf
+		if bool(new_surf.get("is_water", false)) and String(new_surf.get("kind", "")) == "deck":
+			_voxel_bridge_cells[ci] = true
+		else:
+			_voxel_bridge_cells.erase(ci)
+		_runtime_blocked_cells.erase(vkey)
+	else:
+		_voxel_surface_by_idx.erase(ci)
+		_voxel_bridge_cells.erase(ci)
+		if is_voxel_low_nav_blocker_at(cx, cz):
+			_runtime_blocked_cells[vkey] = Vector2i(cx, cz)
+			next_rt = true
+		else:
+			_runtime_blocked_cells.erase(vkey)
+	var surface_changed := old_surf != new_surf
+	var bridge_changed := had_bridge != _voxel_bridge_cells.has(ci)
+	var rt_changed := had_rt != next_rt
+	if rt_changed:
+		_rebuild_runtime_blocked_index()
+	if surface_changed or bridge_changed or rt_changed:
+		if surface_changed or bridge_changed:
+			terrain_revision += 1
+		_mark_nav_dirty_rect(cx, cz, cx, cz)
+	return {"surface_changed": surface_changed, "bridge_changed": bridge_changed}
+
+
+func _resync_voxel_cell_and_neighbors(cx: int, cz: int) -> void:
+	for d in [Vector2i.ZERO, Vector2i(0, -1), Vector2i(1, 0), Vector2i(0, 1), Vector2i(-1, 0)]:
+		var nx := cx + (d as Vector2i).x
+		var nz := cz + (d as Vector2i).y
+		if in_bounds(nx, nz) and (_voxel_surface_by_idx.has(idx(nx, nz)) or has_any_voxel_block_in_cell(nx, nz)):
+			sync_voxel_cell(nx, nz)
+
+
+func sync_voxel_runtime_blocks_from_landmarks() -> void:
+	## Synchronizes walkable voxel surfaces (bridges/decks/stairs) and pure-runtime nav blockers for vy ∈ {0, 1, 2}.
+	## Walkable voxel decks/stairs do NOT register as nav blockers; overhead blocks at vy >= 3 leave cells walkable!
+	var stale_keys: Array[String] = []
+	for k in _runtime_blocked_cells.keys():
+		if String(k).begins_with("vox_"):
+			stale_keys.append(String(k))
+	for sk in stale_keys:
+		_runtime_blocked_cells.erase(sk)
+	_voxel_surface_by_idx.clear()
+	_voxel_bridge_cells.clear()
+	_rooftop_surface_by_idx.clear()
+	_rooftop_occ_by_cell.clear()
+	_rooftop_ground_by_cell.clear()
+	var touched_cells: Dictionary = {}
+	var store_v: Variant = landmarks.get("voxel_blocks_v1", null)
+	if store_v is Dictionary:
+		var store := store_v as Dictionary
+		for ck_v in store.keys():
+			if String(ck_v) == "_meta":
+				continue
+			var parts := String(ck_v).split(",")
+			if parts.size() != 2:
+				continue
+			var ax := int(parts[0])
+			var az := int(parts[1])
+			var ch_v: Variant = store[ck_v]
+			if not (ch_v is Dictionary):
+				continue
+			var ch := ch_v as Dictionary
+			for lk_v in ch.keys():
+				if int(ch[lk_v]) <= 0:
+					continue
+				var lp := String(lk_v).split(",")
+				if lp.size() != 3:
+					continue
+				var vy := int(lp[1])
+				if vy < 0 or vy > 11:
+					continue
+				var cx := ax * ACRE_SIZE + (int(lp[0]) >> 1)
+				var cz := az * ACRE_SIZE + (int(lp[2]) >> 1)
+				if in_bounds(cx, cz):
+					touched_cells[Vector2i(cx, cz)] = true
+	for cv in touched_cells.keys():
+		var c := cv as Vector2i
+		var surf := _derive_voxel_surface_for_cell(c.x, c.y)
+		if not surf.is_empty():
+			var ci := idx(c.x, c.y)
+			_voxel_surface_by_idx[ci] = surf
+			if bool(surf.get("is_water", false)) and String(surf.get("kind", "")) == "deck":
+				_voxel_bridge_cells[ci] = true
+		elif is_voxel_low_nav_blocker_at(c.x, c.y):
+			_runtime_blocked_cells["vox_%d_%d" % [c.x, c.y]] = c
+	_rebuild_runtime_blocked_index()
+	_mark_all_nav_dirty()
 
 
 func _rebuild_occupancy_index() -> void:
@@ -1294,6 +2254,7 @@ func import_state(d: Dictionary) -> void:
 	_rebuild_ramp_index()
 	_rebuild_bridge_index()
 	_rebuild_occupancy_index()
+	sync_voxel_runtime_blocks_from_landmarks()
 	ramp_revision += 1
 	_mark_all_nav_dirty()
 
@@ -1327,4 +2288,72 @@ func validate_state() -> Array[String]:
 		if pw < 1 or pw > 16 or ph < 1 or ph > 16:
 			errs.append("invalid_placement_footprint")
 			break
+	if landmarks.has("voxel_blocks_v1"):
+		var vb_v: Variant = landmarks.get("voxel_blocks_v1", null)
+		if not (vb_v is Dictionary):
+			errs.append("invalid_voxel_blocks_type")
+		else:
+			var vb_total := 0
+			for ck_v in (vb_v as Dictionary).keys():
+				var ch_v: Variant = (vb_v as Dictionary)[ck_v]
+				if String(ck_v) == "_meta":
+					if not (ch_v is Dictionary):
+						errs.append("invalid_voxel_meta_type")
+						break
+					continue
+				if not (ch_v is Dictionary):
+					errs.append("invalid_voxel_chunk_type")
+					break
+				vb_total += (ch_v as Dictionary).size()
+			if vb_total > 24576:
+				errs.append("voxel_blocks_over_limit")
+	if landmarks.has("voxel_stamps_v1"):
+		var vs_v: Variant = landmarks.get("voxel_stamps_v1", null)
+		if not (vs_v is Dictionary):
+			errs.append("invalid_voxel_stamps_type")
+		else:
+			var vs_d := vs_v as Dictionary
+			if vs_d.size() > 3:
+				errs.append("voxel_stamps_over_limit")
+			for sk_v in vs_d.keys():
+				var sv: Variant = vs_d[sk_v]
+				if not (sv is Dictionary):
+					errs.append("invalid_voxel_stamp_entry")
+					break
+				var sd := sv as Dictionary
+				var sz_v: Variant = sd.get("size", null)
+				var bl_v: Variant = sd.get("blocks", null)
+				if not (sz_v is Array) or (sz_v as Array).size() != 3 or not (bl_v is Array):
+					errs.append("invalid_voxel_stamp_schema")
+					break
+				var sza := sz_v as Array
+				if int(sza[0]) < 1 or int(sza[0]) > 6 or int(sza[1]) < 1 or int(sza[1]) > 6 or int(sza[2]) < 1 or int(sza[2]) > 6 or (bl_v as Array).size() > 216:
+					errs.append("voxel_stamp_bounds_invalid")
+					break
+	if landmarks.has("street_facades_v1"):
+		var sf_val: Variant = landmarks.get("street_facades_v1", null)
+		if not (sf_val is Dictionary):
+			errs.append("invalid_street_facades_type")
+		else:
+			var sf_dict := sf_val as Dictionary
+			if sf_dict.size() > 64:
+				errs.append("street_facades_over_limit")
+			for sf_k in sf_dict.keys():
+				var sf_ent: Variant = sf_dict[sf_k]
+				if not (sf_ent is Dictionary):
+					errs.append("invalid_street_facade_entry")
+					break
+				var sf_ed := sf_ent as Dictionary
+				for fkey in sf_ed.keys():
+					if not (String(fkey) in ["rowhouse_join", "theme", "roof_type", "roof_color", "crown_style", "awning_style"]):
+						errs.append("invalid_street_facade_field")
+						break
+					var fval: Variant = sf_ed[fkey]
+					if String(fkey) == "rowhouse_join":
+						if not (fval is bool):
+							errs.append("invalid_street_facade_bool")
+							break
+					elif not (fval is String) or String(fval).length() > 48:
+						errs.append("invalid_street_facade_str")
+						break
 	return errs

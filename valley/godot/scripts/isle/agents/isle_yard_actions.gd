@@ -9,6 +9,7 @@ const Life = preload("res://scripts/isle/social/isle_daily_life.gd")
 const Layout = preload("res://scripts/isle/world/isle_room_layout.gd")
 const Specs = preload("res://scripts/isle/world/isle_interior_specs.gd")
 const Farming = preload("res://scripts/isle/activities/isle_farming.gd")
+const HouseBlueprint = preload("res://scripts/isle/facilities/isle_house_blueprint.gd")
 const OWNERS := {"clover": "hero", "starter_uchi": "partner"}
 ## Persisted undo buffer for a discarded yard draft (kept in tile_map.landmarks, i.e. inside the save).
 const DISMISSED_LANDMARK := "yard_drafts_dismissed"
@@ -276,10 +277,28 @@ static func plan(k, cid: String, ops: Array, draft := false) -> Dictionary:
 				return fail("outside_personal_yard")
 			if _host_home_mp(k) and k.home_visit.ops.is_outdoor_rect_in_use_for_host(live, c, fp, "" if group.is_empty() else String(op.uid)):
 				return fail("occupied")
+			var owner_house: Dictionary = yards[who].house
+			var has_shared_street_guard := false
+			var owner_h_rect := Rect2i()
+			if bool(p.blocking) and not owner_house.is_empty():
+				owner_h_rect = Yard.rect(owner_house)
+				var owner_adj := HouseBlueprint.compute_building_adjacency(
+					live,
+					String(owner_house.get("id", "")),
+					owner_h_rect.position.x,
+					owner_h_rect.position.y,
+					owner_h_rect.size.x,
+					owner_h_rect.size.y,
+					{},
+					k.get("homes")
+				)
+				has_shared_street_guard = bool(owner_adj.get("close_left", false)) or bool(owner_adj.get("close_right", false))
 			for x in range(c.x, c.x + fp.x):
 				for z in range(c.y, c.y + fp.y):
 					if tm.is_building_doorway_or_apron_cell(x, z):
 						return fail("blocks_doorway")
+					if has_shared_street_guard and z >= owner_h_rect.end.y + 1 and live.get_path(x, z) in HouseBlueprint.CRAFTED_STREET_PATHS:
+						return fail("blocks_shared_street")
 					if locked(tm.get_any_placement_at(x, z)):
 						return fail("item_locked")
 					if live.is_runtime_blocked_cell(x, z) or tm.is_bridge_or_abutment_cell(x, z) or tm.is_ramp_or_approach_cell(x, z):

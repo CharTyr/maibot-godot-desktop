@@ -1725,10 +1725,18 @@ func import_mc_skin_image(raw: Image) -> bool:
 	_active_kind = String(res["kind"])
 	_active_pixels = (res["pixels"] as PackedInt32Array).duplicate()
 	var lbl := String(res.get("label", "MC图案"))
-	if _active_name.begins_with("新图案") or _active_name == "自制图案":
+	# Never silently clobber one of the 4 built-in presets ("des_preset_0..3") when empty slots remain!
+	if _selected_design_id.begins_with("des_preset_") and designs != null:
+		var cap := designs.get_max_p32_slots() if _active_kind == "p32" else IsleDesignsScript.MAX_S16_SLOTS
+		if designs.count_by_kind(_active_kind) < cap:
+			_selected_slot_idx = designs.slots.size()
+			_selected_design_id = ""
+			_slot_page = _selected_slot_idx / 8
+			_active_name = lbl
+	if _active_name.begins_with("新图案") or _active_name == "自制图案" or _selected_design_id.is_empty():
 		_active_name = lbl
-		if _name_edit != null:
-			_name_edit.text = _active_name
+	if _name_edit != null:
+		_name_edit.text = _active_name
 	var rec_gid := String(res.get("garment_id", ""))
 	if not rec_gid.is_empty():
 		for i in range(_garment_choices.size()):

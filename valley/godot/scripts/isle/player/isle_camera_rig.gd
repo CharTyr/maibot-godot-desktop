@@ -13,9 +13,11 @@ const IsleTileMapScript = preload("res://scripts/isle/world/isle_tile_map.gd")
 signal camera_moved_acre(acre: Vector2i)
 signal camera_zoom_changed(pixel_scale_step: int, zoom_scale: float)
 signal follow_actor_changed(following: bool)
+signal overhead_view_changed(active: bool)
 
 const TEXEL_STEP_M: float = 1.0 / 16.0
 const BASE_PITCH_DEG: float = -28.5
+const OVERHEAD_PITCH_DEG: float = -75.0
 const MAX_PEEK_YAW_DEG: float = 18.0
 const HARBOR_GROUP_PHOTO_MIN_W_M: float = 26.5
 const HARBOR_GROUP_PHOTO_MIN_H_M: float = 17.2
@@ -74,6 +76,8 @@ var max_peek_limit_deg: float = MAX_PEEK_YAW_DEG
 var follow_bounds_rect: Rect2 = Rect2()
 var outdoor_bounds_rect: Rect2 = Rect2()
 var pitch_override_deg: float = BASE_PITCH_DEG
+var overhead_view_active: bool = false
+var current_pitch_deg: float = BASE_PITCH_DEG
 var indoor_mode: bool = false
 var harbor_group_photo_framing: bool = false
 var shop_framing := false
@@ -128,6 +132,8 @@ func setup(p_game: Node, p_actor: ValleyResidentActor, p_world_props: Node = nul
 	latched_yaw_offset_deg = 0.0
 	drag_yaw_offset_deg = 0.0
 	current_yaw_offset_deg = 0.0
+	overhead_view_active = false
+	current_pitch_deg = BASE_PITCH_DEG
 	_desired_zoom_ref = DEFAULT_OUTDOOR_ZOOM_REF
 	pixel_scale_step = _resolve_step_for_zoom(_desired_zoom_ref)
 	_sync_zoom_scale_from_step()
@@ -337,7 +343,8 @@ func update_mouse_pan(rel_px: Vector2) -> void:
 	var scale_m := 0.024 * clampf(zoom_scale, 0.45, 1.38)
 	if indoor_mode:
 		scale_m *= 0.72
-	var delta_xz := right_v * (-rel_px.x * scale_m) + fwd_v * (-rel_px.y * scale_m * 1.45)
+	var z_comp := clampf(0.70 / maxf(sin(absf(deg_to_rad(current_pitch_deg))), 0.35), 1.0, 1.50)
+	var delta_xz := right_v * (-rel_px.x * scale_m) + fwd_v * (-rel_px.y * scale_m * z_comp)
 	desired_target_pos.x += delta_xz.x
 	desired_target_pos.z += delta_xz.y
 	desired_target_pos = _clamp_camera_target(desired_target_pos)
@@ -544,6 +551,34 @@ func get_current_yaw_deg() -> float:
 	return base_yaw_deg + current_yaw_offset_deg
 
 
+func get_target_pitch_deg() -> float:
+	if harbor_group_photo_framing and not indoor_mode:
+		return HARBOR_GROUP_PHOTO_PITCH_DEG
+	if indoor_mode:
+		if shop_framing:
+			return pitch_override_deg
+		return OVERHEAD_PITCH_DEG if overhead_view_active else pitch_override_deg
+	return OVERHEAD_PITCH_DEG if overhead_view_active else BASE_PITCH_DEG
+
+
+func set_overhead_view(enabled: bool, immediate: bool = false) -> void:
+	if enabled and harbor_group_photo_framing:
+		harbor_group_photo_framing = false
+	idle_free_cam_sec = 0.0
+	var changed := (overhead_view_active != enabled)
+	overhead_view_active = enabled
+	if immediate:
+		current_pitch_deg = get_target_pitch_deg()
+		_push_to_game(true, 0.016, true)
+	if changed:
+		overhead_view_changed.emit(overhead_view_active)
+
+
+func toggle_overhead_view(immediate: bool = false) -> bool:
+	set_overhead_view(not overhead_view_active, immediate)
+	return overhead_view_active
+
+
 func compute_harbor_group_photo_pixel_scale(win_sz_override: Vector2 = Vector2.ZERO) -> int:
 	## Picks the tightest integer pixel_scale_step strictly fitting >= 26.5m x 17.2m:
 	##   - 1320x828 -> 3 (covers 27.5m x 17.25m active)
@@ -562,6 +597,8 @@ func capture_camera_state_snapshot() -> Dictionary:
 		"locked_target_pos": locked_target_pos,
 		"base_yaw_deg": base_yaw_deg,
 		"pitch_override_deg": pitch_override_deg,
+		"overhead_view_active": overhead_view_active,
+		"current_pitch_deg": current_pitch_deg,
 		"latched_yaw_offset_deg": latched_yaw_offset_deg,
 		"drag_yaw_offset_deg": drag_yaw_offset_deg,
 		"current_yaw_offset_deg": current_yaw_offset_deg,
@@ -584,6 +621,14 @@ func restore_camera_state_snapshot(snap: Dictionary, immediate: bool = false) ->
 		base_yaw_deg = float(snap["base_yaw_deg"])
 	if snap.has("pitch_override_deg"):
 		pitch_override_deg = float(snap["pitch_override_deg"])
+	if snap.has("overhead_view_active"):
+		var next_ov := bool(snap["overhead_view_active"])
+		var ov_changed := (overhead_view_active != next_ov)
+		overhead_view_active = next_ov
+		if ov_changed:
+			overhead_view_changed.emit(overhead_view_active)
+	if snap.has("current_pitch_deg"):
+		current_pitch_deg = float(snap["current_pitch_deg"])
 	latched_yaw_offset_deg = clampf(float(snap.get("latched_yaw_offset_deg", 0.0)), -max_peek_limit_deg, max_peek_limit_deg)
 	drag_yaw_offset_deg = 0.0
 	if snap.get("desired_target_pos") is Vector3:
@@ -785,6 +830,11 @@ func _process(delta: float) -> void:
 	current_yaw_offset_deg = lerpf(current_yaw_offset_deg, want_yaw_off, 1.0 - exp(-12.0 * delta))
 	if absf(current_yaw_offset_deg - want_yaw_off) <= 0.04:
 		current_yaw_offset_deg = want_yaw_off
+	var want_pitch := get_target_pitch_deg()
+	if absf(current_pitch_deg - want_pitch) > 0.001:
+		current_pitch_deg = lerpf(current_pitch_deg, want_pitch, 1.0 - exp(-11.0 * delta))
+		if absf(current_pitch_deg - want_pitch) <= 0.03:
+			current_pitch_deg = want_pitch
 	var win_now := _active_window_size()
 	var cur_base_s := _get_base_scale(win_now)
 	var cur_win_sz := Vector2i(int(roundf(win_now.x)), int(roundf(win_now.y)))
@@ -848,7 +898,7 @@ func _check_camera_acre_change() -> void:
 func ground_view_half_span() -> Vector2:
 	# Orthographic ground projection including cliff relief and the subpixel viewport border.
 	var half_size := _active_window_size() * (TEXEL_STEP_M * 0.5 / pixel_scale_step) + Vector2.ONE * TEXEL_STEP_M
-	var pitch := absf(deg_to_rad(BASE_PITCH_DEG))
+	var pitch := maxf(0.35, absf(deg_to_rad(current_pitch_deg)))
 	var depth := half_size.y / sin(pitch) + (IsleTileMapScript.LAYER_HEIGHT_M * 2.0 / tan(pitch))
 	var yaw := deg_to_rad(get_current_yaw_deg())
 	var x_axis := Vector2(cos(yaw), sin(yaw)).abs()
@@ -858,8 +908,10 @@ func ground_view_half_span() -> Vector2:
 func _push_to_game(_immediate: bool, _delta: float = 0.016, snap: bool = false) -> void:
 	if game == null:
 		return
+	if snap:
+		current_pitch_deg = get_target_pitch_deg()
 	var eff_yaw := base_yaw_deg + current_yaw_offset_deg
-	var eff_pitch := pitch_override_deg if indoor_mode else BASE_PITCH_DEG
+	var eff_pitch := current_pitch_deg
 	if (
 		not _immediate
 		and locked_target_pos.distance_squared_to(_last_pushed_pos) <= 0.00000001
@@ -910,6 +962,13 @@ func _push_to_game(_immediate: bool, _delta: float = 0.016, snap: bool = false) 
 		var ws: Variant = game.get("weather_system")
 		if ws != null and ws.has_method("set_camera_angles"):
 			ws.call("set_camera_angles", eff_pitch, eff_yaw)
+		var fn: Variant = game.get("fauna")
+		if fn != null and fn.has_method("set_camera_angles"):
+			fn.call("set_camera_angles", eff_pitch, eff_yaw)
+		var ik_hp: Variant = game.get("isle_kernel")
+		var hp_obj: Variant = ik_hp.get("_harbor_peers") if ik_hp != null else null
+		if hp_obj != null and hp_obj.has_method("sync_camera_angles"):
+			hp_obj.call("sync_camera_angles", eff_pitch, eff_yaw)
 
 	if game.has_method("_snap_camera_to_texel_grid"):
 		game.call("_snap_camera_to_texel_grid")

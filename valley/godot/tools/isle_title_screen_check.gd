@@ -139,6 +139,10 @@ func _run_all() -> void:
 	_assert(k.player_actor == null or not k.player_actor.visible, "1.8 0-save Title Screen hides player_actor")
 	_assert(String(ts.get_layout_audit().get("primary_label", "")) == "开启新家园", "1.9 0-save primary CTA is '开启新家园'", ts.get_layout_audit())
 	_assert(ts._saves_btn_label() == "导入存档", "1.10 0-save secondary saves button is '导入存档'")
+	_assert(IsleTitleScreenScript._resolve_release_version_label() == "" and IsleTitleScreenScript._resolve_release_version_label("r33.0-nintendo") == "", "1.10b Pre-release dev version hides terminal version label")
+	_assert(IsleTitleScreenScript._resolve_release_version_label("0.9.0") == "v0.9.0" and IsleTitleScreenScript._resolve_release_version_label("v0.9.0") == "v0.9.0" and IsleTitleScreenScript._resolve_release_version_label("1.0") == "v1.0", "1.10c Clean semantic release version formats with leading 'v'")
+	var empty_lines: Array[String] = ts._build_terminal_lines()
+	_assert(empty_lines == ["像素视口与光影管线已就绪", "四季天象与环境音景已校准", "本地存档 · 空闲槽位已就绪", "海湾航站 · 实时潮汐已同步"], "1.10d 0-save terminal lines match Option 2 copy", empty_lines)
 
 	# Verify Scheme B 4-stage state transitions + mouse/key skip consumes event without firing CTA
 	var cta_fired := [false]
@@ -281,7 +285,8 @@ func _run_all() -> void:
 			_assert(int(a0["overflow"]) == 0 and int(a0["internal_overlaps"]) == 0 and int(a0["terminal_overlaps"]) == 0 and a0_diag_clear and (a0["trunc_hits"] as Array).is_empty(), "3.1 0-save Stage 0 clean & non-overlapping CRT rows at %s %dx%d" % [mode_tag, int(vp_sz.x), int(vp_sz.y)], a0)
 			ts.set_boot_time_for_preview(3.0)
 			var a3 := await _audit_title_screen("0save_%s_s3_%dx%d" % [mode_tag, int(vp_sz.x), int(vp_sz.y)], ts, vp_sz)
-			_assert(int(a3["overflow"]) == 0 and int(a3["internal_overlaps"]) == 0 and (a3["trunc_hits"] as Array).is_empty(), "3.2 0-save Stage 3 clean at %s %dx%d" % [mode_tag, int(vp_sz.x), int(vp_sz.y)], a3)
+			var plaque_r: Rect2 = a3.get("plaque_rect", Rect2()) as Rect2
+			_assert(int(a3["overflow"]) == 0 and int(a3["internal_overlaps"]) == 0 and plaque_r.size.y <= 66.0 and (a3["trunc_hits"] as Array).is_empty(), "3.2 0-save Stage 3 compact nameplate clean at %s %dx%d" % [mode_tag, int(vp_sz.x), int(vp_sz.y)], a3)
 			_assert(bool(a3["show_quit"]) == (not web_mode), "3.3 Quit button visibility matches platform (%s)" % mode_tag)
 	ts.force_web_ui_for_test = false
 
@@ -417,7 +422,7 @@ func _run_all() -> void:
 	_assert(bool(isl_spacing["ok"]), "5.7 All 3 Island dock residents are grounded above water & spaced >= 1.10m", isl_spacing)
 	_assert(String(ts.get_layout_audit().get("primary_label", "")) == "继续家园 · 小满", "5.8 Primary CTA shows '继续家园 · 小满'", ts.get_layout_audit())
 	_assert(ts._saves_btn_label() == "存档 1/3", "5.9 Secondary saves button shows '存档 1/3'")
-	_assert("海风岛" in isl_lines[2] and "3 位常驻居民" in isl_lines[2] and "海岛航站" in isl_lines[3], "5.10 Terminal diagnostics dynamically report Island name, 3 residents, and biome", isl_lines)
+	_assert(isl_lines[0] == "像素视口与光影管线已就绪" and isl_lines[1] == "四季天象与环境音景已校准" and isl_lines[2] == "本地存档 · 海风岛" and isl_lines[3] == "海岛航站 · 实时潮汐已同步", "5.10 Terminal diagnostics match Option 2 copy for Island save", isl_lines)
 	_assert(_count_world_roots(game.sub_viewport) == 1, "5.11 Exactly 1 world root in SubViewport after return to Title", _count_world_roots(game.sub_viewport))
 
 	# =========================================================================
@@ -462,7 +467,7 @@ func _run_all() -> void:
 	_assert(bool(lake_spacing["ok"]), "6.5 All 4 Lake dock residents are grounded above water & spaced >= 1.10m", lake_spacing)
 	_assert(String(ts.get_layout_audit().get("primary_label", "")) == "继续家园 · 青禾", "6.6 Primary CTA shows '继续家园 · 青禾'")
 	_assert(ts._saves_btn_label() == "存档 2/3", "6.7 Secondary saves button shows '存档 2/3'")
-	_assert("松烟湖" in lake_lines[2] and "4 位常驻居民" in lake_lines[2] and "湖区航站" in lake_lines[3], "6.8 Terminal diagnostics dynamically report Lake name, 4 residents, and biome", lake_lines)
+	_assert(lake_lines[1] == "四季天象与环境音景已校准" and lake_lines[2] == "本地存档 · 松烟湖" and lake_lines[3] == "湖区航站 · 实时潮汐已同步", "6.8 Terminal diagnostics match Option 2 copy for Lake save", lake_lines)
 
 	# Multi-resolution audit with existing saves (both Stage 0 & Stage 3, Desktop & Web)
 	for web_mode2 in [false, true]:

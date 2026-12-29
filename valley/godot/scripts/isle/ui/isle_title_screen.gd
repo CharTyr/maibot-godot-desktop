@@ -79,7 +79,6 @@ var _monitor_rect: Rect2 = Rect2()
 var _screen_rect: Rect2 = Rect2()
 var _plaque_rect: Rect2 = Rect2()
 var _icon_well_rect: Rect2 = Rect2()
-var _mini_term_rect: Rect2 = Rect2()
 var _menu_rect: Rect2 = Rect2()
 var _btn_primary_rect: Rect2 = Rect2()
 var _btn_saves_rect: Rect2 = Rect2()
@@ -420,16 +419,12 @@ func _compute_layout() -> void:
 	col_w = minf(col_w, vp.x - margin_x * 2.0)
 	var col_x := roundf(vp.x - margin_x - col_w)
 
-	# Top-Right Millennium Title Plaque
+	# Top-Right Compact Single-Row Millennium Nameplate: [LCD Icon Well] + [4-stripe Emblem] + [24px MaiValley]
 	var p_pad := 8.0 if is_ultra else (10.0 if (is_tiny or is_wide_short) else 12.0)
-	var icon_sz := 38.0 if is_ultra else (46.0 if (is_tiny or is_wide_short) else 52.0)
-	var mini_h := 22.0 if is_ultra else (24.0 if (is_tiny or is_wide_short) else 26.0)
-	var plaque_gap := 6.0 if is_ultra else (8.0 if (is_tiny or is_wide_short) else 10.0)
-	var top_block_h := maxf(icon_sz, 40.0 if is_ultra else (50.0 if (is_tiny or is_wide_short) else 54.0))
-	var plaque_h := roundf(p_pad + top_block_h + plaque_gap + mini_h + p_pad)
+	var icon_sz := 34.0 if is_ultra else (36.0 if (is_tiny or is_wide_short) else 40.0)
+	var plaque_h := roundf(p_pad + icon_sz + p_pad)
 	_plaque_rect = Rect2(col_x, margin_y, col_w, plaque_h)
-	_icon_well_rect = Rect2(roundf(_plaque_rect.position.x + p_pad), roundf(_plaque_rect.position.y + p_pad + (top_block_h - icon_sz) * 0.5), icon_sz, icon_sz)
-	_mini_term_rect = Rect2(roundf(_plaque_rect.position.x + p_pad), roundf(_plaque_rect.end.y - p_pad - mini_h), roundf(col_w - p_pad * 2.0), mini_h)
+	_icon_well_rect = Rect2(roundf(_plaque_rect.position.x + p_pad), roundf(_plaque_rect.position.y + p_pad), icon_sz, icon_sz)
 
 	# Bottom-Right Tactile Keycap Menu Panel
 	var m_pad := 8.0 if is_ultra else (10.0 if (is_tiny or is_wide_short) else 12.0)
@@ -671,7 +666,7 @@ func _compute_terminal_layout(scr_r: Rect2) -> Dictionary:
 func get_layout_audit() -> Dictionary:
 	_compute_layout()
 	var vp := Rect2(Vector2.ZERO, size)
-	var all_r: Array[Rect2] = [_monitor_rect, _screen_rect, _plaque_rect, _icon_well_rect, _mini_term_rect, _menu_rect, _btn_primary_rect, _btn_saves_rect, _btn_settings_rect]
+	var all_r: Array[Rect2] = [_monitor_rect, _screen_rect, _plaque_rect, _icon_well_rect, _menu_rect, _btn_primary_rect, _btn_saves_rect, _btn_settings_rect]
 	var interactive: Array[Rect2] = [_btn_primary_rect, _btn_saves_rect, _btn_settings_rect]
 	if _btn_quit_rect.has_area():
 		all_r.append(_btn_quit_rect)
@@ -903,25 +898,38 @@ func _draw_monitor_bezel(mon_r: Rect2, scr_r: Rect2, alpha: float, fill_screen: 
 func _build_terminal_lines() -> Array[String]:
 	var pref := get_preferred_slot()
 	var has_valid := not pref.is_empty() and String(pref.get("status", "corrupt")) != "corrupt"
-	var line3 := "家园档案检测 · 暂无存档记录"
+	var line3 := "本地存档 · 空闲槽位已就绪"
 	var line4 := "海湾航站 · 实时潮汐已同步"
 	if has_valid:
 		var isl_nm := String(pref.get("island_name", "MaiValley")).strip_edges()
 		if isl_nm.is_empty():
 			isl_nm = "MaiValley"
-		var prev_res: Variant = pref.get("preview_residents", [])
-		var r_cnt := (prev_res as Array).size() if (prev_res is Array) else 0
-		if r_cnt > 0:
-			line3 = "最近家园 · %s（%d 位常驻居民）" % [isl_nm, r_cnt]
-		else:
-			line3 = "最近家园 · %s" % isl_nm
+		line3 = "本地存档 · %s" % isl_nm
 		line4 = "%s航站 · 实时潮汐已同步" % ("湖区" if bool(pref.get("is_lake", false)) else "海岛")
 	return [
 		"像素视口与光影管线已就绪",
-		"人类与智能体共居通道已就绪",
+		"四季天象与环境音景已校准",
 		line3,
 		line4,
 	]
+
+
+static var _semver_rx: RegEx = null
+
+
+static func _resolve_release_version_label(raw_override: String = "__PROJECT__") -> String:
+	var raw := raw_override
+	if raw == "__PROJECT__":
+		raw = String(ProjectSettings.get_setting("application/config/version", ""))
+	raw = raw.strip_edges()
+	if raw.is_empty():
+		return ""
+	if _semver_rx == null:
+		_semver_rx = RegEx.new()
+		_semver_rx.compile("^v?\\d+\\.\\d+(?:\\.\\d+)?$")
+	if _semver_rx.search(raw) == null:
+		return ""
+	return "v" + raw.trim_prefix("v")
 
 
 func _draw_terminal_contents(f: Font, scr_r: Rect2) -> void:
@@ -942,14 +950,15 @@ func _draw_terminal_contents(f: Font, scr_r: Rect2) -> void:
 	var hdr_r: Rect2 = tl["hdr_r"] as Rect2
 	var sep_y: float = float(tl["sep_y"])
 
-	# Header Bar: 4-stripe mini emblem + "MAIVALLEY // CO-LIVING OS" + version tag
+	# Header Bar: 4-stripe mini emblem + "MAIVALLEY" + optional semver release tag
 	var ew := M.draw_rainbow_emblem(self, Vector2(ix, roundf(hdr_r.position.y + (hdr_r.size.y - 12.0) * 0.5)), 10.0)
-	var ver_s := "OS 3.0"
-	var ver_w := M.measure_text_px(ver_s, 12)
-	var os_title := "MAIVALLEY // CO-LIVING OS"
-	var os_avail := maxf(80.0, iw - ew - 10.0 - ver_w - 8.0)
+	var ver_s := _resolve_release_version_label()
+	var ver_w := M.measure_text_px(ver_s, 12) if not ver_s.is_empty() else 0.0
+	var os_title := "MAIVALLEY"
+	var os_avail := maxf(80.0, iw - ew - 10.0 - (ver_w + 8.0 if ver_w > 0.0 else 0.0))
 	M.draw_text(self, f, Vector2(ix + ew + 8.0, M.text_baseline_y(hdr_r.position.y, hdr_r.size.y, 12)), M.fit_text_px(os_title, os_avail, 12), HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, COL_CRT_TEXT)
-	M.draw_text(self, f, Vector2(roundf(ix + iw - ver_w), M.text_baseline_y(hdr_r.position.y, hdr_r.size.y, 12)), ver_s, HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, COL_CRT_MINT)
+	if not ver_s.is_empty():
+		M.draw_text(self, f, Vector2(roundf(ix + iw - ver_w), M.text_baseline_y(hdr_r.position.y, hdr_r.size.y, 12)), ver_s, HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, COL_CRT_MINT)
 	draw_rect(Rect2(ix, sep_y, iw, 1.0), COL_CRT_RIM_HI, true)
 
 	# 4 staggered diagnostic lines with green "OK" status pill
@@ -1020,7 +1029,7 @@ func _draw_settled_on_canvas(ci: CanvasItem) -> void:
 
 	var is_ultra := (size.x <= 460.0 or size.y <= 290.0)
 
-	# 1. Top-Right Millennium Title Plaque (Layer 1: Chassis -> Layer 2: Recessed Icon Well & Dark Mini Terminal)
+	# 1. Top-Right Compact Single-Row Millennium Nameplate: [LCD Icon Well] + [4-stripe Emblem] + [24px Bold MaiValley]
 	var pr := _plaque_rect
 	M.draw_chassis(ci, pr, true, M.COL_PANEL)
 
@@ -1031,32 +1040,22 @@ func _draw_settled_on_canvas(ci: CanvasItem) -> void:
 		var icon_r := Rect2(roundf(ir.position.x + inset), roundf(ir.position.y + inset), roundf(ir.size.x - inset * 2.0), roundf(ir.size.y - inset * 2.0))
 		ci.draw_texture_rect(AppIconTex, icon_r, false)
 
-	var tx := roundf(ir.end.x + (8.0 if is_ultra else 10.0))
-	var tr_pad := 8.0 if is_ultra else 12.0
-	var tw_avail := maxf(60.0, pr.end.x - tr_pad - tx)
-
-	# Display Title: 麦麦谷 (24px crisp bold pixel font)
-	var title_y := roundf(ir.position.y - (2.0 if is_ultra else 1.0))
-	M.draw_text(ci, M.get_bold_font(), Vector2(tx, M.text_baseline_y(title_y, 24.0, 24)), "麦麦谷", HORIZONTAL_ALIGNMENT_LEFT, -1.0, 24, M.COL_INK_DEEP, true)
-
-	# Brand sub-row: 4-stripe retro emblem + "MaiValley"
-	var brand_y := roundf(title_y + (24.0 if is_ultra else 27.0))
-	var ew := M.draw_rainbow_emblem(ci, Vector2(tx, roundf(brand_y + 2.0)), 8.0)
+	var p_pad := 8.0 if is_ultra else (10.0 if _tier != M.TIER_DESKTOP else 12.0)
+	var area_x0 := roundf(ir.end.x + (7.0 if is_ultra else 9.0))
+	var area_w := maxf(60.0, roundf(pr.end.x - p_pad - area_x0))
+	var emb_h := 12.0 if is_ultra else 14.0
+	var emb_w := 14.0
+	var emb_gap := 6.0 if is_ultra else 7.0
 	var brand_txt := "MaiValley"
-	M.draw_text(ci, f, Vector2(tx + ew + 5.0, M.text_baseline_y(brand_y, 14.0, 12)), M.fit_text_px(brand_txt, maxf(40.0, tw_avail - ew - 5.0), 12), HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, M.COL_PRINT)
-
-	# Subtitle row (hidden on ultra-tiny 440x276 only if no vertical room, otherwise crisp 12px)
-	if not is_ultra:
-		var sub_y := roundf(brand_y + 16.0)
-		M.draw_text(ci, f, Vector2(tx, M.text_baseline_y(sub_y, 14.0, 12)), M.fit_text_px("人机共居像素世界", tw_avail, 12), HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, M.COL_SCREEN_DIM)
-
-	# Recessed dark-charcoal mini terminal strip (#2D2924 + #4FD07A LED + "人机共居网关已就绪")
-	var mr := _mini_term_rect
-	M._draw_round_box(ci, mr, COL_CRT_BG, Color("#5D574F"), 1, 5)
-	ci.draw_rect(Rect2(mr.position.x + 2.0, mr.position.y + 1.0, mr.size.x - 4.0, 1.0), COL_CRT_RIM_DARK, true)
-	M.draw_led(ci, Vector2(mr.position.x + 8.0, roundf(mr.position.y + (mr.size.y - 6.0) * 0.5)), true)
-	var strip_txt := _transition_msg if (_transition_pending and not _transition_msg.is_empty()) else "人机共居网关已就绪"
-	M.draw_text(ci, f, Vector2(mr.position.x + 20.0, M.text_baseline_y(mr.position.y, mr.size.y, 12)), M.fit_text_px(strip_txt, mr.size.x - 26.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, COL_CRT_MINT)
+	var bold_f := M.get_bold_font()
+	var brand_avail := maxf(40.0, area_w - emb_w - emb_gap)
+	var fitted_brand := M.fit_text_px(brand_txt, brand_avail, 24)
+	var brand_w := M.measure_text_px(fitted_brand, 24)
+	var group_w := emb_w + emb_gap + brand_w
+	var gx := roundf(area_x0 + maxf(0.0, (area_w - group_w) * 0.5))
+	var emb_y := roundf(pr.position.y + (pr.size.y - (emb_h + 2.0)) * 0.5)
+	M.draw_rainbow_emblem(ci, Vector2(gx, emb_y), emb_h)
+	M.draw_text(ci, bold_f, Vector2(roundf(gx + emb_w + emb_gap), M.text_baseline_y(pr.position.y, pr.size.y, 24)), fitted_brand, HORIZONTAL_ALIGNMENT_LEFT, -1.0, 24, M.COL_INK_DEEP, true)
 
 	# 2. Bottom-Right Tactile Keycap Menu Panel (strictly ONE Coral primary CTA!)
 	var mn := _menu_rect
@@ -1064,7 +1063,7 @@ func _draw_settled_on_canvas(ci: CanvasItem) -> void:
 
 	var pri_spec := _primary_cta_spec()
 	var pri_r := _btn_primary_rect
-	var pri_lbl := String(pri_spec.get("label", "开启新家园"))
+	var pri_lbl := _transition_msg if (_transition_pending and not _transition_msg.is_empty()) else String(pri_spec.get("label", "开启新家园"))
 	var pri_ic := String(pri_spec.get("icon", "sparkle"))
 	var can_act := not _transition_pending and not _overlay_covered
 	M.draw_icon_keycap(

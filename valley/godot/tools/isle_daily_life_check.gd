@@ -156,11 +156,18 @@ func _check_idle_tent() -> void:
 func _check_fishing() -> void:
 	var spot := Vector2i(-1, -1)
 	var shore := Vector2i(-1, -1)
-	for z in range(90, 110):
-		for x in range(10, 98):
-			if k.tile_nav.is_walkable(x, z - 1) and Fishing.detect_water_habitat(k.tile_map, Vector2i(x, z)) == "pond":
-				spot = Vector2i(x, z)
-				shore = Vector2i(x, z - 1)
+	var spawn_c := k.get_player_cell()
+	for z in range(52, k.tile_map.HEIGHT):
+		for x in range(8, k.tile_map.WIDTH - 8):
+			if Fishing.detect_water_habitat(k.tile_map, Vector2i(x, z)) != "pond":
+				continue
+			for d: Vector2i in [Vector2i(0, -1), Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1)]:
+				var cand := Vector2i(x, z) + d
+				if k.tile_nav.is_walkable(cand.x, cand.y) and k.tile_nav.are_cells_connected(spawn_c, cand, false, false):
+					spot = Vector2i(x, z)
+					shore = cand
+					break
+			if shore.x >= 0:
 				break
 		if shore.x >= 0:
 			break

@@ -147,7 +147,7 @@ static func tidy(k: Node) -> Dictionary:
 
 
 static func _improvise_freeform_dna(k: Node, skip: Dictionary) -> String:
-	var counts: Dictionary = {}
+	var pocket_counts: Dictionary = {}
 	for i in k.pockets.capacity:
 		if skip.has(i):
 			continue
@@ -156,7 +156,13 @@ static func _improvise_freeform_dna(k: Node, skip: Dictionary) -> String:
 			continue
 		var iid := String(sd.get("id", ""))
 		if ProceduralCooking.is_culinary_ingredient(iid, k.db):
-			counts[iid] = int(counts.get(iid, 0)) + int(sd.get("qty", 1))
+			pocket_counts[iid] = int(pocket_counts.get(iid, 0)) + int(sd.get("qty", 1))
+	var counts: Dictionary = {}
+	for pid_k in pocket_counts.keys():
+		var pid_s := String(pid_k)
+		var surplus := maxi(0, int(pocket_counts[pid_s]) - 2)
+		if surplus > 0:
+			counts[pid_s] = surplus
 	if k.home != null and k.home.fridge_items is Array:
 		for fst in (k.home.fridge_items as Array):
 			if fst is Dictionary and not (fst as Dictionary).is_empty() and not Life.protected(fst as Dictionary):
@@ -180,9 +186,14 @@ static func _improvise_freeform_dna(k: Node, skip: Dictionary) -> String:
 		return a < b
 	)
 	var pick_ing: Dictionary = {}
+	var total_pick_qty: int = 0
 	for ci in range(mini(2, cands.size())):
 		var cid_i := cands[ci]
-		pick_ing[cid_i] = mini(2, int(counts[cid_i]))
+		var q_i := mini(2, int(counts[cid_i]))
+		pick_ing[cid_i] = q_i
+		total_pick_qty += q_i
+	if total_pick_qty < 2:
+		return ""
 	var raining := bool(k.is_currently_raining()) if k.has_method("is_currently_raining") else false
 	var method_id := "stew" if raining else "sear"
 	var glaze_id := "terra" if raining else "cream"

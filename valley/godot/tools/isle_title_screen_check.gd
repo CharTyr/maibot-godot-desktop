@@ -314,9 +314,9 @@ func _run_all() -> void:
 	await process_frame
 	_assert(game.isle_kernel == k and not k._startup_select_mode and k.onboarding.phase == "checkin", "4.5 P2-5 failed draft delete keeps user safely in Boarding Pass without silently jumping away")
 	_assert(k.ui_root.onboarding_ui.feedback_is_error and "未能删除登记草稿" in k.ui_root.onboarding_ui.feedback_text, "4.5b P2-5 failed draft delete shows visible error feedback directly on Boarding Pass UI", k.ui_root.onboarding_ui.feedback_text)
-	# Verify feedback banner on onboarding_ui has ZERO overlap against footer buttons, _dev_wardrobe_rect, portrait, and studio button at both 660x414 and 540x360!
+	# Verify feedback banner on onboarding_ui has ZERO overlap against footer buttons, _dev_wardrobe_rect, portrait, studio, and reset button across all 4 tiers!
 	var ob_ui = k.ui_root.onboarding_ui
-	for ob_vp in [Vector2(660, 414), Vector2(540, 360)]:
+	for ob_vp in [Vector2(660, 414), Vector2(640, 360), Vector2(540, 360), Vector2(440, 276)]:
 		ob_ui.size = ob_vp
 		ob_ui._layout_dirty = true
 		ob_ui._sync_controls()
@@ -327,6 +327,7 @@ func _run_all() -> void:
 		var next_r: Rect2 = Rect2(ob_ui._next_btn.position, ob_ui._next_btn.size)
 		var dw_r: Rect2 = ob_ui._dev_wardrobe_rect
 		var st_r: Rect2 = ob_ui._studio_rect
+		var rst_r: Rect2 = ob_ui._reset_avatar_rect
 		var pt_r: Rect2 = ob_ui._step0_port_rect
 		var no_hit: bool = (
 			fb_r.has_area()
@@ -335,6 +336,8 @@ func _run_all() -> void:
 			and not fb_r.intersects(back_r)
 			and not fb_r.intersects(next_r)
 			and not fb_r.intersects(st_r)
+			and st_r.end.y <= fb_r.position.y - 4.0
+			and (not rst_r.has_area() or not fb_r.intersects(rst_r))
 			and not fb_r.intersects(pt_r)
 			and int(ob_la["overflow"]) == 0
 			and int(ob_la["internal_overlaps"]) == 0

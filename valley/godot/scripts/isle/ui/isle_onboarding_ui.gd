@@ -888,7 +888,7 @@ func _sync_controls() -> void:
 	var btn_h := 32.0 if is_wide_raw else (30.0 if is_desk else 28.0)
 	var btn_y := roundf(cy + ch - pad - btn_h)
 	var fb_reserve := 0.0
-	if not feedback_text.is_empty():
+	if mode == "checkin" and step == 0 and not feedback_text.is_empty():
 		var fb_h := 20.0 if is_tiny else 22.0
 		var fb_gap := 5.0 if is_tiny else 6.0
 		_feedback_rect = Rect2(roundf(cx + pad), roundf(btn_y - fb_gap - fb_h), roundf(cw - pad * 2.0), fb_h)
@@ -896,7 +896,7 @@ func _sync_controls() -> void:
 
 	if mode == "naming":
 		var edit_h := 32.0
-		var edit_y := roundf(stub_y + (btn_y - fb_reserve - stub_y - edit_h) * 0.5 + 4.0)
+		var edit_y := roundf(stub_y + (btn_y - stub_y - edit_h) * 0.5 + 4.0)
 		_name_edit.position = Vector2(roundf(cx + pad), edit_y)
 		_name_edit.size = Vector2(roundf(cw - pad * 2.0), edit_h)
 	elif mode == "checkin":
@@ -906,6 +906,8 @@ func _sync_controls() -> void:
 			var port_sz := 142.0 if is_wide_raw else (124.0 if is_desk else 112.0)
 			var st_h := 30.0 if is_desk else 28.0
 			var st_gap := 10.0 if is_desk else 8.0
+			var max_port_sz := maxf(72.0, body_bot - body_top - st_gap - st_h)
+			port_sz = roundf(minf(port_sz, max_port_sz))
 			var left_total_h := port_sz + st_gap + st_h
 			var left_y0 := roundf(body_top + maxf(0.0, (body_bot - body_top - left_total_h) * 0.5))
 			_step0_port_rect = Rect2(roundf(cx + pad), left_y0, port_sz, port_sz)
@@ -917,7 +919,7 @@ func _sync_controls() -> void:
 			var lbl_gap := 18.0
 			var sec_gap := 16.0 if is_desk else 12.0
 			var form_h := lbl_gap + row_h + sec_gap + lbl_gap + row_h
-			var form_y0 := roundf(_step0_port_rect.position.y + (_step0_port_rect.size.y - form_h) * 0.5)
+			var form_y0 := clampf(roundf(_step0_port_rect.position.y + (_step0_port_rect.size.y - form_h) * 0.5), body_top, maxf(body_top, body_bot - form_h))
 
 			var name_y := roundf(form_y0 + lbl_gap)
 			_name_edit.position = Vector2(rx, name_y)

@@ -16609,34 +16609,25 @@ func _on_onboarding_return_to_saves() -> void:
 		and draft_generation <= 2
 		and not cur_slot.is_empty()
 	)
+	if should_discard and save_store != null:
+		var disc := save_store.delete_unstarted_slot(cur_slot, draft_generation)
+		if not bool(disc.get("ok", false)):
+			var err_msg := "未能删除登记草稿，%s" % String(disc.get("reason", "unknown"))
+			if ui_root != null:
+				if ui_root.has_modal_built("onboarding_ui") and ui_root.onboarding_ui.visible:
+					ui_root.onboarding_ui.set_feedback(err_msg, true)
+				ui_root.show_toast(err_msg)
+			return
 	var use_title := game != null and bool(game.get("_booted_with_title")) and game.has_method("open_isle_startup_title")
 	if use_title:
-		var store_ref_t := save_store
-		if should_discard and store_ref_t != null:
-			var disc_t := store_ref_t.delete_unstarted_slot(cur_slot, draft_generation)
-			if not bool(disc_t.get("ok", false)):
-				var err_msg := "未能删除登记草稿，%s" % String(disc_t.get("reason", "unknown"))
-				if ui_root != null:
-					if ui_root.has_modal_built("onboarding_ui") and ui_root.onboarding_ui.visible:
-						ui_root.onboarding_ui.set_feedback(err_msg, true)
-					ui_root.show_toast(err_msg)
-				return
 		var res_t := game.call("open_isle_startup_title", "", _custom_save_root, true) as Dictionary
 		if not res_t.get("ok", false):
 			game.call("_report_boot_failure", res_t)
 		return
 	if game != null and game.has_method("open_isle_startup_save_select"):
-		var store_ref := save_store
 		var result := game.call("open_isle_startup_save_select", "", _custom_save_root) as Dictionary
 		if not result.get("ok", false):
 			game.call("_report_boot_failure", result)
-			return
-		if should_discard and store_ref != null:
-			var discarded := store_ref.delete_unstarted_slot(cur_slot, draft_generation)
-			var modal: IsleSaveManagerModal = game.isle_kernel.ui_root.save_manager_modal
-			modal.refresh_slots()
-			if not discarded.get("ok", false):
-				modal.set_feedback("未能删除登记草稿，%s" % discarded.get("reason"), true)
 
 
 func _do_upgrade_town_hall(immediate: bool = true) -> void:

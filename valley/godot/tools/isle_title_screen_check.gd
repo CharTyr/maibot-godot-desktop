@@ -314,6 +314,42 @@ func _run_all() -> void:
 	await process_frame
 	_assert(game.isle_kernel == k and not k._startup_select_mode and k.onboarding.phase == "checkin", "4.5 P2-5 failed draft delete keeps user safely in Boarding Pass without silently jumping away")
 	_assert(k.ui_root.onboarding_ui.feedback_is_error and "未能删除登记草稿" in k.ui_root.onboarding_ui.feedback_text, "4.5b P2-5 failed draft delete shows visible error feedback directly on Boarding Pass UI", k.ui_root.onboarding_ui.feedback_text)
+	# Verify feedback banner on onboarding_ui has ZERO overlap against footer buttons, _dev_wardrobe_rect, portrait, and studio button at both 660x414 and 540x360!
+	var ob_ui = k.ui_root.onboarding_ui
+	for ob_vp in [Vector2(660, 414), Vector2(540, 360)]:
+		ob_ui.size = ob_vp
+		ob_ui._layout_dirty = true
+		ob_ui._sync_controls()
+		var ob_la: Dictionary = ob_ui.get_layout_audit()
+		var fb_r: Rect2 = ob_la.get("feedback_rect", Rect2()) as Rect2
+		var card_r: Rect2 = ob_la.get("card_rect", Rect2()) as Rect2
+		var back_r: Rect2 = Rect2(ob_ui._back_btn.position, ob_ui._back_btn.size)
+		var next_r: Rect2 = Rect2(ob_ui._next_btn.position, ob_ui._next_btn.size)
+		var dw_r: Rect2 = ob_ui._dev_wardrobe_rect
+		var st_r: Rect2 = ob_ui._studio_rect
+		var pt_r: Rect2 = ob_ui._step0_port_rect
+		var no_hit: bool = (
+			fb_r.has_area()
+			and card_r.encloses(fb_r)
+			and not fb_r.intersects(dw_r)
+			and not fb_r.intersects(back_r)
+			and not fb_r.intersects(next_r)
+			and not fb_r.intersects(st_r)
+			and not fb_r.intersects(pt_r)
+			and int(ob_la["overflow"]) == 0
+			and int(ob_la["internal_overlaps"]) == 0
+		)
+		_assert(no_hit, "4.5c Onboarding feedback banner zero-overlap at %dx%d" % [int(ob_vp.x), int(ob_vp.y)], [fb_r, dw_r, back_r, next_r, st_r, ob_la])
+
+	# Also verify unified Step 0 cancel failure behavior in --isle-save-select mode (non-title)!
+	var prev_bwt: bool = game._booted_with_title
+	game._booted_with_title = false
+	ob_ui.set_feedback("", false)
+	ob_ui._on_back()
+	await process_frame
+	await process_frame
+	_assert(game.isle_kernel == k and k.onboarding.phase == "checkin" and ob_ui.feedback_is_error and "未能删除登记草稿" in ob_ui.feedback_text, "4.5d Unified Step 0 cancel failure also keeps user safely on Step 0 with visible error in --isle-save-select mode")
+	game._booted_with_title = prev_bwt
 	_assert(game.isle_kernel.save_store.delete_slot(fail_slot).ok, "4.6 P2-5 clean up simulated conflict slot")
 	game.open_isle_startup_title("", _tmp_root, true)
 	await process_frame
@@ -461,6 +497,13 @@ func _run_all() -> void:
 	sm.select_slot_by_id("slot_3")
 	await process_frame
 	_assert(not k.tile_map.is_lake() and k.tile_map.hemisphere == "north" and k.get_startup_dock_preview_actors().is_empty(), "6.12d P2-1 Selecting empty slot_3 in SaveManager resets vista to North Island + 0 dock actors", [k.tile_map.is_lake(), k.tile_map.hemisphere, k.get_startup_dock_preview_actors().size()])
+	# Also verify failed empty-slot transition in finish_slot_transition() syncs background vista to the selected empty slot!
+	sm.select_slot_by_id(slot_lake)
+	await process_frame
+	sm.selected_index = 2 # empty slot_3 without emitting preview yet (mirrors direct card_2 click)
+	sm.finish_slot_transition({"ok": false, "reason": "simulated_slot_unavailable"})
+	await process_frame
+	_assert(not k.tile_map.is_lake() and k.tile_map.hemisphere == "north" and k.get_startup_dock_preview_actors().is_empty(), "6.12f Failed empty-slot transition in finish_slot_transition syncs vista to selected empty slot")
 	sm.close_modal()
 	await process_frame
 	_assert(k.tile_map.is_lake() and k.tile_map.hemisphere == "south" and k.get_startup_dock_preview_actors().size() == 4, "6.12e P2-1 Closing SaveManager back to TitleScreen restores South Lake slot + 4 dock actors", [k.tile_map.is_lake(), k.tile_map.hemisphere, k.get_startup_dock_preview_actors().size()])

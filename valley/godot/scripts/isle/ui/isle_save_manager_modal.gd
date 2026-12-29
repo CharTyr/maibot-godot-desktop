@@ -1288,6 +1288,7 @@ func finish_slot_transition(result: Dictionary) -> void:
 		var reason := String(result.get("reason", "slot_transition_failed"))
 		push_warning("Slot transition stopped reason=%s" % reason)
 		refresh_slots(get_selected_slot_id())
+		_emit_selected_biome_preview()
 		set_feedback("切换家园失败，%s" % reason, true)
 
 

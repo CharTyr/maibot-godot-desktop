@@ -99,6 +99,7 @@ var _partner_port_rect: Rect2 = Rect2()
 var _partner_studio_rect: Rect2 = Rect2()
 var _reset_partner_rect: Rect2 = Rect2()
 var _dev_wardrobe_rect: Rect2 = Rect2()
+var _feedback_rect: Rect2 = Rect2()
 var _ui_tier: int = M.TIER_DESKTOP
 var _is_compact: bool = false
 var _anim_t: float = 0.0
@@ -594,6 +595,8 @@ func _sync_fitting_stage() -> void:
 func set_feedback(msg: String, is_err: bool = false) -> void:
 	feedback_text = msg.strip_edges()
 	feedback_is_error = is_err
+	_layout_dirty = true
+	_sync_controls()
 	queue_redraw()
 
 
@@ -810,6 +813,9 @@ func get_layout_audit() -> Dictionary:
 	if _dev_wardrobe_rect.size.x > 0.0:
 		rects.append(_dev_wardrobe_rect)
 		interactive.append(_dev_wardrobe_rect)
+	if _feedback_rect.size.x > 0.0:
+		rects.append(_feedback_rect)
+		interactive.append(_feedback_rect)
 	for bk in _bday_rects.keys():
 		var bkr := _bday_rects[bk] as Rect2
 		rects.append(bkr)
@@ -835,6 +841,7 @@ func get_layout_audit() -> Dictionary:
 		"overflow": overflow,
 		"internal_overlaps": internal_overlaps,
 		"card_rect": _card_rect,
+		"feedback_rect": _feedback_rect,
 	}
 
 
@@ -873,22 +880,29 @@ func _sync_controls() -> void:
 	_partner_studio_rect = Rect2()
 	_reset_partner_rect = Rect2()
 	_dev_wardrobe_rect = Rect2()
+	_feedback_rect = Rect2()
 	_item_rects.clear()
 
 	var hdr_h := 46.0 if is_wide_raw else (42.0 if is_desk else 38.0)
 	var stub_y := cy + hdr_h
 	var btn_h := 32.0 if is_wide_raw else (30.0 if is_desk else 28.0)
 	var btn_y := roundf(cy + ch - pad - btn_h)
+	var fb_reserve := 0.0
+	if not feedback_text.is_empty():
+		var fb_h := 20.0 if is_tiny else 22.0
+		var fb_gap := 5.0 if is_tiny else 6.0
+		_feedback_rect = Rect2(roundf(cx + pad), roundf(btn_y - fb_gap - fb_h), roundf(cw - pad * 2.0), fb_h)
+		fb_reserve = fb_h + fb_gap
 
 	if mode == "naming":
 		var edit_h := 32.0
-		var edit_y := roundf(stub_y + (btn_y - stub_y - edit_h) * 0.5 + 4.0)
+		var edit_y := roundf(stub_y + (btn_y - fb_reserve - stub_y - edit_h) * 0.5 + 4.0)
 		_name_edit.position = Vector2(roundf(cx + pad), edit_y)
 		_name_edit.size = Vector2(roundf(cw - pad * 2.0), edit_h)
 	elif mode == "checkin":
 		if step == 0:
 			var body_top := roundf(stub_y + (14.0 if is_desk else 10.0))
-			var body_bot := roundf(btn_y - (12.0 if is_desk else 10.0))
+			var body_bot := roundf(btn_y - fb_reserve - (12.0 if is_desk else 8.0))
 			var port_sz := 142.0 if is_wide_raw else (124.0 if is_desk else 112.0)
 			var st_h := 30.0 if is_desk else 28.0
 			var st_gap := 10.0 if is_desk else 8.0
@@ -1504,24 +1518,13 @@ func _draw() -> void:
 			if i < summary_rows.size() - 1:
 				M.draw_hairline(self, stub_box.position.x + 10.0, ry + rh, stub_box.size.x - 20.0, false, Color("#E3DCC9"))
 
-	if not feedback_text.is_empty():
+	if not feedback_text.is_empty() and _feedback_rect.has_area():
 		var fb_bg := Color("#FBE8E2") if feedback_is_error else Color("#EAF5EA")
 		var fb_bd := Color("#D46A4E") if feedback_is_error else Color("#6FA87A")
 		var fb_fg := Color("#8C2F1C") if feedback_is_error else M.COL_INK_DEEP
-		var fb_h := 22.0
-		var left_lim := (_back_btn.position.x + _back_btn.size.x + 8.0) if (_back_btn != null and _back_btn.visible) else (cx + pad)
-		var right_lim := (_next_btn.position.x - 8.0) if (_next_btn != null and _next_btn.visible) else (cx + cw - pad)
-		var gap_w := right_lim - left_lim
-		var fb_r: Rect2
-		if gap_w >= 132.0 and _next_btn != null:
-			fb_r = Rect2(roundf(left_lim), roundf(_next_btn.position.y + (_next_btn.size.y - fb_h) * 0.5), roundf(gap_w), fb_h)
-		else:
-			var fb_w := roundf(cw - pad * 2.0)
-			var fb_y := roundf((_next_btn.position.y - fb_h - 4.0) if _next_btn != null else (_card_rect.end.y - pad - fb_h))
-			fb_r = Rect2(roundf(cx + pad), fb_y, fb_w, fb_h)
-		M._draw_round_box(self, fb_r, fb_bg, fb_bd, 1, 5)
-		var fitted_fb := M.fit_text_px(feedback_text, maxf(40.0, fb_r.size.x - 14.0), 12)
-		M.draw_text(self, f, Vector2(fb_r.position.x + 7.0, M.text_baseline_y(fb_r.position.y, fb_r.size.y, 12)), fitted_fb, HORIZONTAL_ALIGNMENT_CENTER, fb_r.size.x - 14.0, 12, fb_fg)
+		M._draw_round_box(self, _feedback_rect, fb_bg, fb_bd, 1, 5)
+		var fitted_fb := M.fit_text_px(feedback_text, maxf(40.0, _feedback_rect.size.x - 14.0), 12)
+		M.draw_text(self, f, Vector2(_feedback_rect.position.x + 7.0, M.text_baseline_y(_feedback_rect.position.y, _feedback_rect.size.y, 12)), fitted_fb, HORIZONTAL_ALIGNMENT_CENTER, _feedback_rect.size.x - 14.0, 12, fb_fg)
 
 
 func _draw_stepper_key(f: Font, r: Rect2, glyph: String, tag: String) -> void:

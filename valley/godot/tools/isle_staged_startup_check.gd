@@ -187,24 +187,32 @@ func _run() -> void:
 	var audio_cfg_path := "user://audio_settings.json"
 	var had_audio_cfg := FileAccess.file_exists(audio_cfg_path)
 	var orig_audio_bytes: PackedByteArray = FileAccess.get_file_as_bytes(audio_cfg_path) if had_audio_cfg else PackedByteArray()
+	var restore_audio_cfg := func() -> bool:
+		if had_audio_cfg:
+			var wf_s := FileAccess.open(audio_cfg_path, FileAccess.WRITE)
+			if wf_s == null:
+				return false
+			wf_s.store_buffer(orig_audio_bytes)
+			wf_s.close()
+			return FileAccess.file_exists(audio_cfg_path) and FileAccess.get_file_as_bytes(audio_cfg_path) == orig_audio_bytes
+		if FileAccess.file_exists(audio_cfg_path):
+			DirAccess.remove_absolute(ProjectSettings.globalize_path(audio_cfg_path))
+		return not FileAccess.file_exists(audio_cfg_path)
 	var prev_quality_mode: String = early_setm.quality_mode
 	early_setm._set_quality_mode("turbo")
 	early_setm.close_modal()
-	_check(await _wait_for_boot(thost), "P1-1: Staged --isle-title background preview mounts cleanly")
-	_check(thost.isle_kernel.save_store != null and thost.isle_kernel.save_store == thost._startup_ui.get_startup_save_store(), "P1-1: Kernel adopts authoritative startup save_store when SaveManager was never opened")
-	_check(thost.performance_tier == "turbo" and thost.sun_light != null and not thost.sun_light.shadow_enabled and early_setm.kernel == thost.isle_kernel, "P2-3: Early quality toggle and Settings kernel setup survive staged handoff")
+	var thost_booted := await _wait_for_boot(thost)
+	_check(thost_booted, "P1-1: Staged --isle-title background preview mounts cleanly")
+	if thost_booted and thost.isle_kernel != null:
+		_check(thost.isle_kernel.save_store != null and thost.isle_kernel.save_store == thost._startup_ui.get_startup_save_store(), "P1-1: Kernel adopts authoritative startup save_store when SaveManager was never opened")
+		_check(thost.performance_tier == "turbo" and thost.sun_light != null and not thost.sun_light.shadow_enabled and early_setm.kernel == thost.isle_kernel, "P2-3: Early quality toggle and Settings kernel setup survive staged handoff")
 	early_setm._set_quality_mode(prev_quality_mode if prev_quality_mode in ["quality", "turbo"] else "quality")
-	if had_audio_cfg:
-		var wf_s := FileAccess.open(audio_cfg_path, FileAccess.WRITE)
-		if wf_s != null:
-			wf_s.store_buffer(orig_audio_bytes)
-			wf_s.close()
-	else:
-		DirAccess.remove_absolute(ProjectSettings.globalize_path(audio_cfg_path))
-	ts_early._activate_hit("primary")
-	await process_frame
-	await process_frame
-	_check(thost.isle_kernel != null and not thost.isle_kernel._startup_select_mode and thost.isle_kernel.session.slot_name == "slot_1", "P1-1: Clicking '继续家园' after staged preview enters slot_1 without hanging")
+	_check(bool(restore_audio_cfg.call()), "P2-3: user://audio_settings.json restored byte-for-byte after staged quality test")
+	if thost_booted and thost.isle_kernel != null:
+		ts_early._activate_hit("primary")
+		await process_frame
+		await process_frame
+		_check(thost.isle_kernel != null and not thost.isle_kernel._startup_select_mode and thost.isle_kernel.session.slot_name == "slot_1", "P1-1: Clicking '继续家园' after staged preview enters slot_1 without hanging")
 	thost.free()
 	await process_frame
 

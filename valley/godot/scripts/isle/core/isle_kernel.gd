@@ -313,6 +313,13 @@ var player_actor: ValleyResidentActor = null
 var view_cid: String = "clover"
 ## Who the player is currently controlling. "" = hands-off; world clicks never move anyone.
 var controlled_cid: String = "clover"
+## Phase 5B: pinned traveling resident during Harbor / Guest Island Visit ("" on main island). Pure runtime.
+var traveling_cid: String = ""
+var _pending_travel_return_cid: String = ""
+var _saved_main_clover_pos: Vector3 = Vector3.INF
+var _saved_stay_behind_positions: Dictionary = {} # cid -> Vector3
+var _stay_behind_actors_root: Node3D = null
+var _stay_behind_actors: Dictionary = {} # cid -> ValleyResidentActor (hidden main-island simulation anchors)
 ## Monotonic counter incremented on every take_player_control / release_player_control change
 ## so switching away and switching back STILL invalidates stale delayed UI callbacks!
 var control_switch_seq: int = 0
@@ -529,7 +536,19 @@ func _has_saved_maibot_config(slot_id: String) -> bool:
 	var sdir := String(save_store.slot_dir(slot_id))
 	if sdir.is_empty():
 		return false
-	return FileAccess.file_exists("%s/maibot_companion_clover.json" % sdir) or FileAccess.file_exists("%s/maibot_companion_starter_uchi.json" % sdir)
+	if FileAccess.file_exists("%s/maibot_companion_clover.json" % sdir) or FileAccess.file_exists("%s/maibot_companion_starter_uchi.json" % sdir):
+		return true
+	var d := DirAccess.open(sdir)
+	if d != null:
+		d.list_dir_begin()
+		var fn := d.get_next()
+		while not fn.is_empty():
+			if not d.current_is_dir() and fn.begins_with("maibot_companion_") and fn.ends_with(".json"):
+				d.list_dir_end()
+				return true
+			fn = d.get_next()
+		d.list_dir_end()
+	return false
 
 
 func _ensure_resident_gateway() -> Node:
@@ -632,9 +651,9 @@ func _ensure_interior_stage() -> Node:
 		st.call("bind_stage_context", villagers, ugc_registry, designs)
 	st.connect("exit_requested", func() -> void:
 		# The route callback exits once and continues towards the next destination.
-		if hero_life.indoors and hero_life.travel_phase == "exit":
+		if not is_visiting_home() and not is_on_harbor() and hero_life.indoors and hero_life.travel_phase == "exit":
 			return
-		if is_interior_active() and interior_stage != null and IsleIndoorWorldScript.is_player_home_site(String(interior_stage.site_id)) and not IsleIndoorWorldScript.stage_follows_resident(self, "clover"):
+		if not is_visiting_home() and is_interior_active() and interior_stage != null and IsleIndoorWorldScript.is_player_home_site(String(interior_stage.site_id)) and not IsleIndoorWorldScript.stage_follows_resident(self, "clover"):
 			if indoor_world != null and indoor_world.is_indoors("clover"):
 				exit_interior_for_clover()
 			return
@@ -645,9 +664,9 @@ func _ensure_interior_stage() -> Node:
 	)
 	st.connect("room_switch_requested", func(tr: String, ent: String) -> void:
 		# A routed visit switches rooms once, on reaching the doorway waypoint.
-		if hero_life.indoors and hero_life.travel_phase == "door":
+		if not is_visiting_home() and not is_on_harbor() and hero_life.indoors and hero_life.travel_phase == "door":
 			return
-		if is_interior_active() and interior_stage != null and IsleIndoorWorldScript.is_player_home_site(String(interior_stage.site_id)) and not IsleIndoorWorldScript.stage_follows_resident(self, "clover"):
+		if not is_visiting_home() and is_interior_active() and interior_stage != null and IsleIndoorWorldScript.is_player_home_site(String(interior_stage.site_id)) and not IsleIndoorWorldScript.stage_follows_resident(self, "clover"):
 			if indoor_world != null and indoor_world.is_indoors("clover"):
 				indoor_world.switch_room_for(self, "clover", tr, ent)
 			return
@@ -1454,6 +1473,10 @@ func list_resident_ids() -> Array[String]:
 	return RESIDENT_CIDS.duplicate()
 
 
+func list_playable_residents() -> Array[String]:
+	return list_resident_ids()
+
+
 func is_playable_resident(cid: String) -> bool:
 	var key := cid.strip_edges().to_lower()
 	if key.is_empty():
@@ -1637,8 +1660,11 @@ func advance_non_hero_bodies(seconds: float, loading: bool = false) -> Dictionar
 	if residents == null:
 		return {"ok": true, "advanced": 0}
 	var eff_sec := maxf(0.0, seconds)
-	if clock != null:
-		var now_utc := int(clock.get_effective_utc_sec())
+	var main_clk: Variant = get_main_module("clock")
+	if main_clk == null:
+		main_clk = clock
+	if main_clk != null:
+		var now_utc := int(main_clk.get_effective_utc_sec())
 		if _non_hero_body_last_utc > 0 and now_utc > _non_hero_body_last_utc:
 			var clk_dt := float(now_utc - _non_hero_body_last_utc)
 			if clk_dt > eff_sec and clk_dt <= 86400.0:
@@ -1801,6 +1827,8 @@ func get_active_stage_home_id() -> String:
 
 
 func get_active_stage_home() -> IsleHomeScript:
+	if is_visiting_home():
+		return home
 	var hid := get_active_stage_home_id()
 	var h := get_home_by_id(hid)
 	return h if h != null else home
@@ -1815,6 +1843,8 @@ func is_clover_physically_indoors() -> bool:
 func is_clover_on_active_stage() -> bool:
 	if not is_interior_active() or interior_stage == null:
 		return false
+	if is_on_harbor() or is_visiting_home():
+		return is_traveling_resident("clover") and bool(interior_stage.player_actor_placed)
 	var stg_site := String(interior_stage.site_id)
 	if IsleIndoorWorldScript.is_player_home_site(stg_site):
 		if indoor_world == null or not indoor_world.is_indoors("clover"):
@@ -1823,10 +1853,18 @@ func is_clover_on_active_stage() -> bool:
 	return bool(interior_stage.player_actor_placed)
 
 
+func is_active_actor_on_stage() -> bool:
+	if is_on_harbor() or is_visiting_home():
+		return is_interior_active() and interior_stage != null and bool(interior_stage.player_actor_placed)
+	return is_clover_on_active_stage()
+
+
 func is_resident_on_active_stage(cid: String) -> bool:
 	var key := cid.strip_edges().to_lower()
 	if key.is_empty() or not is_interior_active() or interior_stage == null:
 		return false
+	if is_on_harbor() or is_visiting_home():
+		return is_traveling_resident(key) and bool(interior_stage.player_actor_placed)
 	if key == "clover":
 		return is_clover_on_active_stage()
 	var stg_site := String(interior_stage.site_id)
@@ -1929,9 +1967,217 @@ func get_home_residents(home_id: String) -> Array[String]:
 
 
 func get_home_door_cell(home_id: String) -> Vector2i:
-	if homes == null or tile_map == null:
+	var tm_m := get_main_tile_map()
+	if homes == null or tm_m == null:
 		return Vector2i(-1, -1)
-	return homes.get_home_door_cell(home_id.strip_edges(), tile_map)
+	return homes.get_home_door_cell(home_id.strip_edges(), tm_m)
+
+
+func get_traveler_cid() -> String:
+	if (is_on_harbor() or is_visiting_home()) and not traveling_cid.is_empty() and is_playable_resident(traveling_cid):
+		return traveling_cid
+	return "clover"
+
+
+func is_traveling_resident(cid: String) -> bool:
+	if not (is_on_harbor() or is_visiting_home()):
+		return false
+	return cid.strip_edges().to_lower() == get_traveler_cid()
+
+
+func get_stay_behind_actor(cid: String) -> ValleyResidentActor:
+	var key := cid.strip_edges().to_lower()
+	if not _stay_behind_actors.has(key):
+		return null
+	var act: Variant = _stay_behind_actors[key]
+	if act is ValleyResidentActor and is_instance_valid(act):
+		return act as ValleyResidentActor
+	return null
+
+
+func get_main_session() -> IsleSessionScript:
+	if is_visiting_home() and home_visit != null and home_visit.scene != null and home_visit.scene.original.has("session"):
+		return home_visit.scene.original["session"] as IsleSessionScript
+	return session
+
+
+func get_main_tile_map() -> IsleTileMapScript:
+	if is_visiting_home() and home_visit != null and home_visit.scene != null and home_visit.scene.original.has("tile_map"):
+		return home_visit.scene.original["tile_map"] as IsleTileMapScript
+	return tile_map
+
+
+func get_main_tile_nav() -> IsleTileNavScript:
+	if is_visiting_home() and home_visit != null and home_visit.scene != null and home_visit.scene.original.has("tile_nav"):
+		return home_visit.scene.original["tile_nav"] as IsleTileNavScript
+	return tile_nav
+
+
+func get_main_module(mod_name: String) -> Variant:
+	if is_visiting_home() and home_visit != null and home_visit.scene != null and home_visit.scene.original.has(mod_name):
+		return home_visit.scene.original[mod_name]
+	return get(mod_name)
+
+
+func _capture_stay_behind_positions() -> void:
+	_saved_stay_behind_positions.clear()
+	if player_actor != null and is_instance_valid(player_actor) and (indoor_world == null or not indoor_world.is_indoors("clover")):
+		_saved_main_clover_pos = player_actor.current_anchor_pos
+	for rcid in list_playable_residents():
+		if rcid == "clover":
+			continue
+		var oa := _outdoor_resident_actor(rcid)
+		if oa != null and is_instance_valid(oa):
+			_saved_stay_behind_positions[rcid] = oa.current_anchor_pos
+
+
+func _sync_stay_behind_actors() -> void:
+	if not (is_on_harbor() or is_visiting_home()):
+		_clear_stay_behind_actors()
+		return
+	var tr := get_traveler_cid()
+	var main_tm := get_main_tile_map()
+	if main_tm == null:
+		return
+	if _stay_behind_actors_root == null or not is_instance_valid(_stay_behind_actors_root):
+		_stay_behind_actors_root = Node3D.new()
+		_stay_behind_actors_root.name = "StayBehindActorsRoot"
+		_stay_behind_actors_root.visible = false
+		add_child(_stay_behind_actors_root)
+	else:
+		_stay_behind_actors_root.visible = false
+	var live_ids := list_playable_residents()
+	for old_k in _stay_behind_actors.keys():
+		var ks := String(old_k)
+		if ks == tr or not live_ids.has(ks):
+			var old_a: Variant = _stay_behind_actors[old_k]
+			_stay_behind_actors.erase(old_k)
+			if old_a != null and is_instance_valid(old_a):
+				if old_a.get_parent() != null:
+					old_a.get_parent().remove_child(old_a)
+				old_a.free()
+	var default_c := _find_nearest_walkable_dry_cell(main_tm, main_tm.get_plaza_origin() + Vector2i(3, 5))
+	var default_w := main_tm.cell_center_world(default_c.x, default_c.y)
+	for rcid in live_ids:
+		if rcid == tr:
+			continue
+		var sb: ValleyResidentActor = get_stay_behind_actor(rcid)
+		if sb == null:
+			sb = ValleyResidentActor.new()
+			sb.name = "StayBehind_%s" % rcid
+			sb.char_id = rcid
+			sb.visible = false
+			sb.set_meta("stay_behind_main_island", true)
+			_stay_behind_actors_root.add_child(sb)
+			bake_resident_appearance_onto_actor(sb, rcid)
+			sb.begin_driven_control()
+			var start_w := default_w
+			if rcid == "clover":
+				if _saved_main_clover_pos.is_finite():
+					start_w = _saved_main_clover_pos
+			elif _saved_stay_behind_positions.has(rcid):
+				var cap_w: Vector3 = _saved_stay_behind_positions[rcid] as Vector3
+				if cap_w.is_finite():
+					start_w = cap_w
+			else:
+				var hid := get_resident_home_id(rcid)
+				var dc := get_home_door_cell(hid) if not hid.is_empty() else Vector2i(-1, -1)
+				if dc.x >= 0:
+					start_w = main_tm.cell_center_world(dc.x, dc.y)
+			sb.current_anchor_pos = start_w
+			sb.position = start_w
+			_stay_behind_actors[rcid] = sb
+
+
+func _apply_stay_behind_positions_back_to_main(returning_cid: String) -> void:
+	var ret_key := returning_cid.strip_edges().to_lower()
+	if ret_key != "clover" and player_actor != null and is_instance_valid(player_actor):
+		var sb_cl := get_stay_behind_actor("clover")
+		var cl_in := indoor_world != null and indoor_world.is_indoors("clover")
+		if cl_in:
+			player_actor.visible = false
+		elif sb_cl != null:
+			var cp := sb_cl.current_anchor_pos
+			if cp.is_finite():
+				player_actor.current_anchor_pos = cp
+				player_actor.position = cp
+				player_actor.visible = true
+		elif _saved_main_clover_pos.is_finite():
+			player_actor.current_anchor_pos = _saved_main_clover_pos
+			player_actor.position = _saved_main_clover_pos
+			player_actor.visible = true
+	for rcid in list_playable_residents():
+		if rcid == "clover" or rcid == ret_key:
+			continue
+		if indoor_world != null and indoor_world.is_indoors(rcid):
+			continue
+		var sb_r := get_stay_behind_actor(rcid)
+		var out_r := _outdoor_resident_actor(rcid)
+		if sb_r != null and out_r != null and is_instance_valid(out_r) and sb_r.current_anchor_pos.is_finite():
+			out_r.current_anchor_pos = sb_r.current_anchor_pos
+			out_r.position = sb_r.current_anchor_pos
+
+
+func _clear_stay_behind_actors() -> void:
+	for k_sb in _stay_behind_actors.keys():
+		var a_sb: Variant = _stay_behind_actors[k_sb]
+		if a_sb != null and is_instance_valid(a_sb):
+			if a_sb.get_parent() != null:
+				a_sb.get_parent().remove_child(a_sb)
+			a_sb.free()
+	_stay_behind_actors.clear()
+	if _stay_behind_actors_root != null and is_instance_valid(_stay_behind_actors_root):
+		if _stay_behind_actors_root.get_parent() != null:
+			_stay_behind_actors_root.get_parent().remove_child(_stay_behind_actors_root)
+		_stay_behind_actors_root.free()
+	_stay_behind_actors_root = null
+	_saved_stay_behind_positions.clear()
+	_saved_main_clover_pos = Vector3.INF
+
+
+func _finish_travel_return_placement(spawn_c: Vector2i) -> void:
+	var ret_cid := _pending_travel_return_cid.strip_edges().to_lower()
+	if ret_cid.is_empty() or not is_playable_resident(ret_cid):
+		ret_cid = "clover"
+	_apply_stay_behind_positions_back_to_main(ret_cid)
+	_clear_stay_behind_actors()
+	if ret_cid == "clover":
+		teleport_player_to_cell(spawn_c)
+	else:
+		var ret_act := _outdoor_resident_actor(ret_cid)
+		var wp := tile_map.cell_center_world(spawn_c.x, spawn_c.y)
+		if ret_act != null and is_instance_valid(ret_act):
+			ret_act.visible = true
+			ret_act.current_anchor_pos = wp
+			ret_act.position = wp
+			ret_act.apply_driven_motion(wp, Vector2(0.0, 1.0), 0.0, 0.0)
+		controlled_cid = ret_cid
+		view_cid = ret_cid
+		if camera_rig != null and ret_act != null and is_instance_valid(ret_act):
+			camera_rig.target_actor = ret_act
+			camera_rig.snap_immediate(wp)
+	_rebind_resident_movers(true)
+	_sync_player_handheld_prop()
+
+
+func _prepare_resident_for_island_departure(depart_cid: String) -> void:
+	var key := depart_cid.strip_edges().to_lower()
+	if key.is_empty() or key == "clover":
+		_prepare_clover_for_island_departure()
+		return
+	if indoor_world != null and indoor_world.is_indoors(key):
+		indoor_world.exit_home_for(self, key, true)
+	if is_shop_manager(key) and autonomy != null and autonomy.is_partner_in_cabin(key):
+		autonomy.emerge_partner_from_cabin(key, world_props, 0.0)
+	if is_interior_active():
+		if interior_stage != null and bool(interior_stage.player_actor_placed) and not (indoor_world != null and indoor_world.is_indoors("clover")):
+			exit_interior()
+		else:
+			_unmount_stage_for_outdoor_view()
+	if _outdoor_root != null and is_instance_valid(_outdoor_root):
+		_outdoor_root.visible = true
+	if player_actor != null and is_instance_valid(player_actor):
+		player_actor.visible = true
 
 
 func get_home_display_name(home_id: String) -> String:
@@ -2193,6 +2439,14 @@ func begin_new_home_placement(move_resident_cid: String = "", initial_stage: int
 
 func get_resident_swim_state(cid: String) -> IsleSwimStateScript:
 	var key := cid.strip_edges().to_lower()
+	if is_on_harbor() or is_visiting_home():
+		if is_traveling_resident(key):
+			return swim_state
+		if key.is_empty():
+			key = "clover"
+		if not _swim_states_by_cid.has(key):
+			_swim_states_by_cid[key] = IsleSwimStateScript.new()
+		return _swim_states_by_cid[key] as IsleSwimStateScript
 	if key.is_empty() or key == "clover":
 		return swim_state
 	if not _swim_states_by_cid.has(key):
@@ -2211,6 +2465,10 @@ func get_resident_swim_motor(cid: String) -> IsleSwimMotorScript:
 
 func is_resident_swimming(cid: String) -> bool:
 	var key := cid.strip_edges().to_lower()
+	if is_on_harbor() or is_visiting_home():
+		if is_traveling_resident(key):
+			return swim_state != null and swim_state.is_in_water()
+		return false
 	if key.is_empty() or key == "clover":
 		return swim_state != null and swim_state.is_in_water()
 	if not _swim_states_by_cid.has(key):
@@ -2327,15 +2585,32 @@ func cancel_resident_cast(cid: String) -> void:
 			var r_slot := int(ang.get("restore_slot", -1))
 			var pk_r := get_resident_pockets(key)
 			if pk_r != null:
-				session.commit_op("system", "stow_borrowed_rod", func() -> Dictionary:
+				var stow_actor := key if is_traveling_resident(key) else "system"
+				session.commit_op(stow_actor, "stow_borrowed_rod", func() -> Dictionary:
 					pk_r.equip_slot(r_slot)
 					return {"ok": true}
 				, "", {}, true)
 		var act := get_resident_actor(key)
 		if act != null and is_instance_valid(act):
 			act.clear_activity_posture()
-		if world_props != null:
-			world_props.sync_living_critters_and_sky(fishing, bugs, null, player_actor)
+	elif player_actor != null and is_instance_valid(player_actor):
+		if player_actor.active_activity_posture == "fishing":
+			player_actor.clear_activity_posture()
+	if world_props != null:
+		world_props.sync_living_critters_and_sky(fishing, bugs, null, player_actor)
+
+
+func _cancel_active_player_cast_if_any() -> void:
+	var act_c := get_traveler_cid()
+	if fishing == null or not fishing.is_resident_casting(act_c):
+		return
+	var bpos_c: Vector3 = fishing.get_cast_state(act_c).get("cast_bobber_pos", player_actor.current_anchor_pos if player_actor != null else Vector3.ZERO) as Vector3
+	cancel_resident_cast(act_c)
+	if player_actor != null and is_instance_valid(player_actor):
+		player_actor.set_fishing_motion_phase("ended")
+	if is_multiplayer_active() and _harbor_net != null:
+		var wg_c = _harbor_peers_script().world_to_grid(bpos_c)
+		harbor_net.send_fish("cancel", wg_c.x, wg_c.y)
 
 
 func execute_resident_cast_line(
@@ -2353,11 +2628,12 @@ func execute_resident_cast_line(
 	var pk := get_resident_pockets(key)
 	if pk == null or session == null or fishing == null or db == null or clock == null:
 		return {"ok": false, "reason": "unknown_resident"}
-	if key != "clover" and is_resident_control_unsupported_here(key):
+	var is_trav := is_traveling_resident(key)
+	if key != "clover" and not is_trav and is_resident_control_unsupported_here(key):
 		return {"ok": false, "reason": "resident_control_unsupported_here"}
-	if key == "clover" and is_interior_active():
+	if (key == "clover" or is_trav) and is_interior_active():
 		return {"ok": false, "reason": "resident_indoors"}
-	if key != "clover" and autonomy != null and (autonomy.is_partner_in_cabin(key) or autonomy.is_partner_visiting_home(key)):
+	if key != "clover" and not is_trav and ((indoor_world != null and indoor_world.is_indoors(key)) or (autonomy != null and (autonomy.is_partner_in_cabin(key) or autonomy.is_partner_visiting_home(key)))):
 		return {"ok": false, "reason": "resident_indoors"}
 	if is_resident_swimming(key):
 		return {"ok": false, "reason": "in_water"}
@@ -2366,10 +2642,13 @@ func execute_resident_cast_line(
 	var bd_pk := get_resident_body(key)
 	if key != "clover" and bd_pk != null and bd_pk.mode != "awake":
 		return {"ok": false, "reason": "sleeping"}
-	if key == "clover" and villagers != null and villagers.manager_only and villagers.life != null and villagers.life.mode != "awake":
+	var main_vil_cl: Variant = get_main_module("villagers")
+	if main_vil_cl == null:
+		main_vil_cl = villagers
+	if key == "clover" and main_vil_cl != null and main_vil_cl.manager_only and main_vil_cl.life != null and main_vil_cl.life.mode != "awake":
 		return {"ok": false, "reason": "sleeping"}
 	var amap := _active_outdoor_map_for(key)
-	var act := player_actor if key == "clover" else _outdoor_resident_actor(key)
+	var act := player_actor if (key == "clover" or is_trav) else _outdoor_resident_actor(key)
 	if amap == null or act == null or not is_instance_valid(act) or not act.visible:
 		return {"ok": false, "reason": "resident_not_in_scene"}
 	var here := IsleTileMapScript.world_to_cell(act.current_anchor_pos.x, act.current_anchor_pos.z)
@@ -2378,19 +2657,21 @@ func execute_resident_cast_line(
 		return {"ok": false, "reason": "invalid_fishing_spot"}
 	if pk.count_free_slots() < 1:
 		return {"ok": false, "reason": "pocket_full"}
-	if seasonal_events != null and seasonal_events.is_derby_running_for("fish") and key == "clover":
+	if seasonal_events != null and seasonal_events.is_derby_running_for("fish") and key == "clover" and not is_trav:
 		return {"ok": false, "reason": "cannot_fish"}
 	var rod_slot := _find_tool_slot_by_kind_in(pk, "rod", true)
 	if rod_slot < 0:
 		return {"ok": false, "reason": "need_rod"}
 	var prev_eq: int = pk.equipped_slot
-	var dt: Dictionary = clock.get_datetime()
+	var on_harbor_cl := is_on_harbor() and is_trav
+	var dt: Dictionary = harbor_excursion.get_harbor_datetime() if on_harbor_cl else clock.get_datetime()
+	var hemi_cl := HARBOR_HEMISPHERE_CONST if on_harbor_cl else clock.hemisphere
 	var action_id := Crypto.new().generate_random_bytes(12).hex_encode()
 	var res := session.commit_op(key, "cast_line", func() -> Dictionary:
 		if not pk.equip_slot(rod_slot):
 			return {"ok": false, "reason": "need_rod"}
 		var cr := fishing.cast_rod_for(
-			key, here, dir, amap, pk, db, clock.hemisphere,
+			key, here, dir, amap, pk, db, hemi_cl,
 			int(dt.get("month", 6)), int(dt.get("hour", 10)),
 			is_currently_raining(), session.world_seed, water,
 			Vector3.INF, Vector3.INF, p_player_owned
@@ -2436,14 +2717,19 @@ func execute_resident_cast_line(
 			"auto_reel": auto_reel,
 			"last_outcome": {},
 		}
-		if key != "clover" and autonomy != null:
+		if key != "clover" and not is_trav and autonomy != null:
 			autonomy.stand_up_resident_if_seated(key, act, world_props, amap)
+		if is_trav:
+			_sync_player_handheld_prop()
 		act.face_towards_world_pos(bpos, 3.0)
 		act.set_activity_posture("fishing", bpos)
 		act.set_fishing_motion_phase("casting", bpos)
 		_play_world_foley("water_plop", -1.0, bpos, -3.0)
 		if terrain_chunks != null:
 			terrain_chunks.push_water_ripple(Vector2(bpos.x, bpos.z), 1.35)
+		if is_trav and is_multiplayer_active() and _harbor_net != null:
+			var wg_cl = _harbor_peers_script().world_to_grid(bpos)
+			harbor_net.send_fish("cast", wg_cl.x, wg_cl.y)
 		if world_props != null:
 			world_props.sync_living_critters_and_sky(fishing, bugs, null, player_actor)
 		if ui_root != null:
@@ -2466,6 +2752,14 @@ func execute_resident_reel_in(
 	var bd := get_resident_body(key)
 	if pk == null or session == null or fishing == null or db == null or clock == null:
 		return {"ok": false, "reason": "unknown_resident"}
+	var is_trav_r := is_traveling_resident(key)
+	var on_harbor_r := is_on_harbor() and is_trav_r
+	var main_clk_r: Variant = get_main_module("clock")
+	if main_clk_r == null:
+		main_clk_r = clock
+	var main_vil_r: Variant = get_main_module("villagers")
+	if main_vil_r == null:
+		main_vil_r = villagers
 	var ang: Dictionary = _resident_angling.get(key, {}) as Dictionary
 	var restore_on_reel := bool(ang.get("borrowed_rod", false))
 	var restore_slot_reel := int(ang.get("restore_slot", -1))
@@ -2475,9 +2769,9 @@ func execute_resident_reel_in(
 			key,
 			pk,
 			db,
-			critterpedia if key == "clover" else null,
-			nook_miles if key == "clover" else null,
-			clock.get_date_key_string(),
+			critterpedia if (key == "clover" or is_trav_r) else null,
+			nook_miles if (key == "clover" or is_trav_r) else null,
+			main_clk_r.get_date_key_string(),
 			session.world_seed,
 			false
 		)
@@ -2486,23 +2780,26 @@ func execute_resident_reel_in(
 			critterpedia.daily_fish_spawn_count = fishing.daily_spawn_count
 		if restore_on_reel:
 			pk.equip_slot(restore_slot_reel)
-		if bool(f_out.get("ok", false)) and villagers != null and villagers.manager_only:
-			if key == "clover":
-				hero_life.record_fish(self, f_out)
-			else:
-				villagers.life.record(
-					self,
-					"fish",
-					"钓到%s  %d 毫米" % [String(f_out.get("name", "")), int(f_out.get("length_mm", 0))],
-					{
-						"item_id": String(f_out.get("fish_id", "")),
-						"length_mm": int(f_out.get("length_mm", 0)),
-						"kept": bool(f_out.get("kept_in_pocket", false)),
-					},
-					[key]
-				)
-				if bd != null:
-					bd.effort(4)
+		if bool(f_out.get("ok", false)):
+			if on_harbor_r and harbor_excursion != null:
+				harbor_excursion.record_harbor_catch(String(f_out.get("fish_id", "")), String(f_out.get("name", "")), float(f_out.get("cm", 0.0)))
+			elif main_vil_r != null and main_vil_r.manager_only:
+				if key == "clover":
+					hero_life.record_fish(self, f_out)
+				else:
+					main_vil_r.life.record(
+						self,
+						"fish",
+						"钓到%s  %d 毫米" % [String(f_out.get("name", "")), int(f_out.get("length_mm", 0))],
+						{
+							"item_id": String(f_out.get("fish_id", "")),
+							"length_mm": int(f_out.get("length_mm", 0)),
+							"kept": bool(f_out.get("kept_in_pocket", false)),
+						},
+						[key]
+					)
+					if bd != null:
+						bd.effort(4)
 		var cp_v: Variant = f_out.get("catch_pos", null)
 		if cp_v is Vector3:
 			var cp3 := cp_v as Vector3
@@ -2515,6 +2812,8 @@ func execute_resident_reel_in(
 	if live_act != null and is_instance_valid(live_act):
 		live_act.clear_activity_posture()
 	if bool(res.get("ok", false)) and not bool(res.get("replayed", false)) and String(res.get("status", "")) != "rolled_back" and not bool(res.get("rolled_back", false)):
+		if is_home_multiplayer() and is_trav_r:
+			home_visit.facts["钓鱼"] = true
 		var cpos: Vector3 = IsleFishingScript.decode_vec3(
 			res.get("catch_pos", null),
 			live_act.current_anchor_pos if (live_act != null and is_instance_valid(live_act)) else Vector3.ZERO
@@ -2528,8 +2827,11 @@ func execute_resident_reel_in(
 				world_props.play_fish_catch_arc(String(res.get("fish_id", "")), cpos, live_act.current_anchor_pos, String(res.get("variant", "normal")), res.get("fish_meta", {}) as Dictionary)
 		if terrain_chunks != null:
 			terrain_chunks.push_water_ripple(Vector2(cpos.x, cpos.z), 1.65)
-		if key == "clover":
+		if key == "clover" or is_trav_r:
 			_sync_player_handheld_prop()
+		if is_trav_r and is_multiplayer_active() and _harbor_net != null:
+			var wg_rr = _harbor_peers_script().world_to_grid(cpos)
+			harbor_net.send_fish("catch", wg_rr.x, wg_rr.y, String(res.get("fish_id", "")), float(res.get("cm", 0.0)))
 		if controlled_cid == key and ui_root != null and ui_root.hud != null:
 			ValleyPocketUiTheme.play_sfx("success", self)
 			var v_id := String(res.get("variant", "normal"))
@@ -2568,7 +2870,7 @@ func tick_all_fishing_casts(delta: float, amap_tick: Variant = null, skip_hero: 
 			_play_world_foley("fish_escape")
 	var ev_by_cid := fishing.tick_casts(delta, amap_eff, session.world_seed, -1.0, skip_hero)
 	# 1. Clover feedback (preserves exact existing audio/ripple/harbor/HUD behavior)
-	if not skip_hero:
+	if not skip_hero and get_traveler_cid() == "clover":
 		var cl_ev: Dictionary = ev_by_cid.get("clover", {"event": "none"}) as Dictionary
 		var evk := String(cl_ev.get("event", "none"))
 		if evk == "landed_splash":
@@ -2605,7 +2907,9 @@ func tick_all_fishing_casts(delta: float, amap_tick: Variant = null, skip_hero: 
 			if is_multiplayer_active() and _harbor_net != null:
 				var wg_e = _harbor_peers_script().world_to_grid(fishing.cast_bobber_pos)
 				harbor_net.send_fish("cancel", wg_e.x, wg_e.y)
-	# 2. Non-hero resident casts (visuals, auto-reel on bite for gateway casts, timeout cleanup)
+		if player_controller != null and player_controller.is_moving() and fishing.is_resident_casting("clover") and not _resident_angling.has("clover") and not (hero_life != null and hero_life.angling):
+			_cancel_active_player_cast_if_any()
+	# 2. Non-hero resident casts (visuals, harbor net sync for active traveler, auto-reel on bite for gateway casts, timeout cleanup)
 	var active_keys: Array[String] = []
 	for ek in ev_by_cid.keys():
 		var k_s := String(ek)
@@ -2620,40 +2924,64 @@ func tick_all_fishing_casts(delta: float, amap_tick: Variant = null, skip_hero: 
 		var r_evk := String(r_ev.get("event", "none"))
 		var cst := fishing.get_cast_state(rcid)
 		var bpos_r: Vector3 = cst.get("cast_bobber_pos", Vector3.ZERO) as Vector3
+		var is_trav_r := is_traveling_resident(rcid)
 		var r_act := get_resident_actor(rcid)
 		if r_evk == "landed_splash":
-			_play_world_foley("water_plop", -1.0, bpos_r, -3.0)
+			if is_trav_r:
+				_play_world_foley("water_plop")
+			else:
+				_play_world_foley("water_plop", -1.0, bpos_r, -3.0)
 			if terrain_chunks != null:
-				terrain_chunks.push_water_ripple(Vector2(bpos_r.x, bpos_r.z), 1.25)
+				terrain_chunks.push_water_ripple(Vector2(bpos_r.x, bpos_r.z), 1.40 if is_trav_r else 1.25)
 		elif r_evk == "notice":
+			if is_trav_r:
+				_play_world_foley("fish_notice")
 			if terrain_chunks != null:
-				terrain_chunks.push_water_ripple(Vector2(bpos_r.x, bpos_r.z), 0.85)
+				terrain_chunks.push_water_ripple(Vector2(bpos_r.x, bpos_r.z), 0.90 if is_trav_r else 0.85)
 		elif r_evk == "nibble":
 			if r_act != null and is_instance_valid(r_act):
 				r_act.set_fishing_motion_phase("nibble_pulse", bpos_r)
+			if is_trav_r:
+				_play_world_foley("fish_nibble")
 			if terrain_chunks != null:
-				terrain_chunks.push_water_ripple(Vector2(bpos_r.x, bpos_r.z), 1.0)
+				terrain_chunks.push_water_ripple(Vector2(bpos_r.x, bpos_r.z), 1.05 if is_trav_r else 1.0)
 		elif r_evk == "bite":
 			if r_act != null and is_instance_valid(r_act):
 				r_act.set_fishing_motion_phase("biting", bpos_r)
 				r_act.show_pixel_bubble("alert", "", 1.2)
-			_play_world_foley("fish_bite", -1.0, bpos_r, -2.0)
+			if is_trav_r:
+				_play_world_foley("fish_bite")
+			else:
+				_play_world_foley("fish_bite", -1.0, bpos_r, -2.0)
 			if terrain_chunks != null:
-				terrain_chunks.push_water_ripple(Vector2(bpos_r.x, bpos_r.z), 1.45)
+				terrain_chunks.push_water_ripple(Vector2(bpos_r.x, bpos_r.z), 1.55 if is_trav_r else 1.45)
+			if is_trav_r and is_multiplayer_active() and _harbor_net != null:
+				var wg_br = _harbor_peers_script().world_to_grid(bpos_r)
+				harbor_net.send_fish("hook", wg_br.x, wg_br.y)
 		elif r_evk == "escaped":
 			if not on_tour_f and critterpedia != null and fishing.daily_spawn_day_key >= 0:
 				critterpedia.daily_fish_spawn_day_key = fishing.daily_spawn_day_key
 				critterpedia.daily_fish_spawn_count = fishing.daily_spawn_count
 			if r_act != null and is_instance_valid(r_act):
 				r_act.set_fishing_motion_phase("escaped", bpos_r)
+			if is_trav_r:
+				_play_world_foley("fish_escape")
+				if is_multiplayer_active() and _harbor_net != null:
+					var wg_er = _harbor_peers_script().world_to_grid(bpos_r)
+					harbor_net.send_fish("cancel", wg_er.x, wg_er.y)
 		if _resident_angling.has(rcid):
 			var ang: Dictionary = _resident_angling[rcid] as Dictionary
 			ang["cast_time"] = float(ang.get("cast_time", 0.0)) + delta
-			var moved_away := player_controller != null and player_controller.is_resident_moving(rcid)
+			var moved_away := player_controller != null and (player_controller.is_moving() if is_trav_r else player_controller.is_resident_moving(rcid))
 			if moved_away or not fishing.is_resident_casting(rcid) or float(ang.get("cast_time", 0.0)) > 25.0:
-				cancel_resident_cast(rcid)
+				if is_trav_r and fishing.is_resident_casting(rcid):
+					_cancel_active_player_cast_if_any()
+				else:
+					cancel_resident_cast(rcid)
 			elif String(cst.get("cast_state", "idle")) == "biting" and bool(ang.get("auto_reel", false)):
 				execute_resident_reel_in(rcid)
+		elif is_trav_r and player_controller != null and player_controller.is_moving() and fishing.is_resident_casting(rcid):
+			_cancel_active_player_cast_if_any()
 	return ev_by_cid
 
 
@@ -3615,7 +3943,11 @@ func _sync_world_visual_hooks() -> void:
 # A resident can borrow a tool for one motion without changing the player's equipped slot.
 func _sync_player_handheld_prop(temporary_slot: int = -1) -> void:
 	_temporary_tool_visible = false
-	if player_actor == null or pockets == null:
+	var act_cid := get_traveler_cid() if (is_on_harbor() or is_visiting_home()) else "clover"
+	var act_pk := get_resident_pockets(act_cid)
+	if act_pk == null:
+		act_pk = pockets
+	if player_actor == null or act_pk == null:
 		return
 	var cat: ValleyCatalog = game.get("catalog") as ValleyCatalog if game != null else null
 	if cat == null and _interior_stage != null:
@@ -3624,19 +3956,23 @@ func _sync_player_handheld_prop(temporary_slot: int = -1) -> void:
 		cat = world_props.catalog
 	if cat == null:
 		return
-	if hero_life.activity == "read" or not hero_life.book_source.is_empty():
-		if player_actor.equipped_prop_id != "book":
-			player_actor.equip_handheld_prop(cat, "book")
-		return
-	if hero_life.local(self) and not hero_life.micro_prop.is_empty() and (not hero_life.activity.is_empty() or _outdoor_seated) and (villagers == null or not villagers.manager_only or villagers.life.mode == "awake"):
-		if player_actor.equipped_prop_id != hero_life.micro_prop:
-			player_actor.equip_handheld_prop(cat, hero_life.micro_prop)
-		return
+	if act_cid == "clover":
+		if hero_life.activity == "read" or not hero_life.book_source.is_empty():
+			if player_actor.equipped_prop_id != "book":
+				player_actor.equip_handheld_prop(cat, "book")
+			return
+		if hero_life.local(self) and not hero_life.micro_prop.is_empty() and (not hero_life.activity.is_empty() or _outdoor_seated) and (villagers == null or not villagers.manager_only or villagers.life.mode == "awake"):
+			if player_actor.equipped_prop_id != hero_life.micro_prop:
+				player_actor.equip_handheld_prop(cat, hero_life.micro_prop)
+			return
 	var in_water_now := swim_state != null and swim_state.is_in_water()
-	var awake_now := not (villagers.manager_only and villagers.life.mode != "awake")
-	var in_cafe_now = is_interior_active() and interior_stage.site_id == "cafe_shop"
-	var clover_indoors_now := is_clover_physically_indoors()
-	var eq := pockets.get_slot(temporary_slot) if temporary_slot >= 0 else pockets.get_equipped_item()
+	var awake_now := not (act_cid == "clover" and villagers.manager_only and villagers.life.mode != "awake")
+	if act_cid != "clover":
+		var r_bd := get_resident_body(act_cid)
+		awake_now = (r_bd == null or String(r_bd.mode) == "awake")
+	var in_cafe_now: bool = is_interior_active() and interior_stage.site_id == "cafe_shop"
+	var actor_indoors_now: bool = is_clover_physically_indoors() if act_cid == "clover" else (is_interior_active() and not in_cafe_now)
+	var eq := act_pk.get_slot(temporary_slot) if temporary_slot >= 0 else act_pk.get_equipped_item()
 	var eq_prop := IsleItemModelForgeScript.resolve_handheld_prop_id_for_slot(eq, db) if not eq.is_empty() else ""
 	if not in_water_now and awake_now:
 		if in_cafe_now and not _active_cafe_dine_in_prop.is_empty():
@@ -3644,18 +3980,18 @@ func _sync_player_handheld_prop(temporary_slot: int = -1) -> void:
 				player_actor.equip_handheld_prop(cat, _active_cafe_dine_in_prop)
 			_sync_harbor_held_state()
 			return
-		if IsleItemModelForgeScript.is_cafe_cup_prop(eq_prop) and (in_cafe_now or (not clover_indoors_now)):
+		if IsleItemModelForgeScript.is_cafe_cup_prop(eq_prop) and (in_cafe_now or (not actor_indoors_now)):
 			if player_actor.equipped_prop_id != eq_prop:
 				player_actor.equip_handheld_prop(cat, eq_prop)
 			_sync_harbor_held_state()
 			return
-	if _outdoor_seated or clover_indoors_now or in_water_now or not awake_now:
+	if _outdoor_seated or actor_indoors_now or in_water_now or not awake_now:
 		player_actor.equip_handheld_prop(cat, "")
 		_sync_harbor_held_state()
 		return
 	if eq.is_empty():
 		var ambient_prop := ""
-		if temporary_slot < 0 and villagers != null and villagers.manager_only and onboarding != null and onboarding.phase == "active" and hero_life.local(self) and hero_life.player_hold <= 0.0 and not hero_life.angling:
+		if act_cid == "clover" and temporary_slot < 0 and villagers != null and villagers.manager_only and onboarding != null and onboarding.phase == "active" and hero_life.local(self) and hero_life.player_hold <= 0.0 and not hero_life.angling:
 			if is_currently_raining():
 				ambient_prop = "umbrella"
 			else:
@@ -3670,7 +4006,7 @@ func _sync_player_handheld_prop(temporary_slot: int = -1) -> void:
 		return
 	var paint_r := IsleItemModelForgeScript.tool_paint_ramp_for_variant(String(eq.get("variant", "")))
 	player_actor.equip_handheld_prop(cat, eq_prop, 0, paint_r)
-	_temporary_tool_visible = temporary_slot >= 0 and temporary_slot != pockets.equipped_slot
+	_temporary_tool_visible = temporary_slot >= 0 and temporary_slot != act_pk.equipped_slot
 	_sync_harbor_held_state()
 
 
@@ -3944,11 +4280,21 @@ func _collect_other_actors_for_resident(cid: String) -> Array:
 
 func _bind_mover_map_for(cid: String) -> void:
 	## Binds ONE resident's mover to the map that resident actually lives on.
-	## R2-K: Mystery Tour carries the partner along (tour map / nav / chunks); Harbor and Home
-	## Visit leave the partner at home with NO active outdoor map.
+	## Phase 5B: during Harbor / Home Visit, the pinned traveler rides the travel scene map while
+	## EVERY stay-behind resident (including Clover when another resident travels!) stays bound to
+	## the real main-island map (`get_main_tile_map()` / `get_main_tile_nav()`).
 	if player_controller == null:
 		return
 	var key := cid.strip_edges().to_lower()
+	if is_on_harbor() or is_visiting_home():
+		if key == get_traveler_cid():
+			var t_map := _active_outdoor_map()
+			var t_nav := _active_outdoor_nav()
+			var t_chunks: IsleTerrainChunksScript = terrain_chunks if (terrain_chunks != null and t_map != null and terrain_chunks.tile_map == t_map) else null
+			player_controller.bind_resident_map(key, t_map, t_nav, t_chunks, "harbor" if is_on_harbor() else "visit_home", _scene_map_epoch)
+		else:
+			player_controller.bind_resident_map(key, get_main_tile_map(), get_main_tile_nav(), null, "main_stay_behind", _scene_map_epoch)
+		return
 	if key == "clover":
 		var c_map := _active_outdoor_map()
 		var c_nav := _active_outdoor_nav()
@@ -3957,12 +4303,9 @@ func _bind_mover_map_for(cid: String) -> void:
 		return
 	var p_map := _active_outdoor_map_for(key)
 	if p_map == null:
-		## Partner stays home while the hero is on Harbor / Home Visit: any live route is retired.
 		player_controller.bind_resident_map(key, null, null, null, "home_only", _scene_map_epoch)
 		return
-	var p_nav: IsleTileNavScript = tile_nav
-	if p_map != tile_map and mystery_tour != null and mystery_tour.tour_nav != null:
-		p_nav = mystery_tour.tour_nav
+	var p_nav: IsleTileNavScript = _active_outdoor_nav_for(key)
 	var p_chunks: IsleTerrainChunksScript = terrain_chunks if (terrain_chunks != null and terrain_chunks.tile_map == p_map) else null
 	player_controller.bind_resident_map(key, p_map, p_nav, p_chunks, "main" if p_map == tile_map else "tour", _scene_map_epoch)
 
@@ -3989,6 +4332,7 @@ func _rebind_resident_movers(p_resync_view: bool = true) -> void:
 	if player_controller == null:
 		return
 	_scene_map_epoch += 1
+	player_controller.active_hero_cid = get_traveler_cid() if (is_on_harbor() or is_visiting_home()) else "clover"
 	var live_ids := list_resident_ids()
 	for old_cid in player_controller.get_resident_cids():
 		if not live_ids.has(old_cid):
@@ -4098,6 +4442,10 @@ func _sync_partner_indoor_presence_if_changed() -> void:
 
 func get_resident_actor(cid: String) -> ValleyResidentActor:
 	var key := cid.strip_edges().to_lower()
+	if is_on_harbor() or is_visiting_home():
+		if key == get_traveler_cid():
+			return player_actor
+		return get_stay_behind_actor(key)
 	if key == "clover":
 		return player_actor
 	var out_act := _outdoor_resident_actor(key)
@@ -4247,6 +4595,23 @@ func _unmount_stage_for_outdoor_view() -> void:
 	## resident currently living indoors in `indoor_world`!
 	if not is_interior_active() or interior_stage == null:
 		return
+	if is_on_harbor() or is_visiting_home():
+		_indoor_seated = false
+		_indoor_seat_room = ""
+		_indoor_seat_uid = ""
+		interior_stage.exit(view_cid.is_empty(), false)
+		if player_actor != null and is_instance_valid(player_actor):
+			player_actor.visible = true
+		var tr_um := get_traveler_cid()
+		view_cid = tr_um
+		controlled_cid = tr_um
+		_rebind_resident_movers(false)
+		_sync_view_target_and_hud(false)
+		if camera_rig != null and player_actor != null and is_instance_valid(player_actor) and camera_rig.has_method("snap_immediate"):
+			camera_rig.call("snap_immediate", player_actor.current_anchor_pos)
+		_apply_season_visuals()
+		_sync_world_visual_hooks()
+		return
 	if IsleIndoorWorldScript.is_player_home_site(String(interior_stage.site_id)):
 		indoor_world.sync_clover_from_stage(self)
 	var clover_stays_in := indoor_world.is_indoors("clover")
@@ -4289,6 +4654,10 @@ func set_view_resident(cid: String, follow: bool = true) -> Dictionary:
 		return {"ok": true, "view_cid": "", "follow": false}
 	if not _resident_exists(key):
 		return {"ok": false, "reason": "unknown_resident", "cid": key}
+	if (is_on_harbor() or is_visiting_home()) and key != get_traveler_cid():
+		if ui_root != null:
+			ui_root.show_toast("外出期间暂不可切到留守居民视角")
+		return {"ok": false, "reason": "resident_control_unsupported_here", "cid": key}
 	# Phase 4B: smoothly switch interior stage to the viewed resident's room (or back to outdoors)
 	# WITHOUT interrupting or evicting anyone!
 	var decor_open := ui_root != null and ui_root.is_modal_open("decor_ui")
@@ -4365,8 +4734,10 @@ func take_player_control(cid: String) -> Dictionary:
 		return {"ok": false, "reason": "unknown_resident", "cid": key}
 	if key == "starter_uchi" and (villagers == null or not villagers.manager_only):
 		return {"ok": false, "reason": "resident_unavailable", "cid": key}
-	## R2-K.3: Partner control is explicitly unsupported while the hero is on Harbor / Home Visit.
+	## R2-K.3 / Phase 5B: Stay-behind control is explicitly unsupported while a travel scene is mounted.
 	if is_resident_control_unsupported_here(key):
+		if ui_root != null:
+			ui_root.show_toast("外出期间暂不可切到留守居民操控")
 		return {"ok": false, "reason": "resident_control_unsupported_here", "cid": key}
 	if player_controller == null or autonomy == null:
 		return {"ok": false, "reason": "not_ready"}
@@ -4570,10 +4941,9 @@ func _close_hero_personal_panels() -> void:
 
 
 func _require_hero_control() -> bool:
-	## Phase 1 hard guard: hero-personal mutations (pockets, wallet, tool ring, wardrobe, home
-	## storage / fridge, vouchers, DIY, gifts, phone rescue) are refused unless the player actually
-	## controls Clover. Hands-off and partner-controlled sessions must never mutate her.
-	if controlled_cid == "clover":
+	## Phase 1 / Phase 5B hard guard: active personal mutations are allowed for Clover on the main
+	## island AND for the pinned traveling resident while on Harbor / Guest Island.
+	if controlled_cid == "clover" or is_traveling_resident(controlled_cid):
 		return true
 	if ui_root != null:
 		ui_root.show_toast("请先切回操控主角")
@@ -4588,14 +4958,15 @@ func command_resident_walk(cid: String, world_pt: Vector3, run_fast: bool = fals
 		return {"ok": false, "reason": "unknown_resident", "cid": key}
 	if player_controller == null:
 		return {"ok": false, "reason": "not_ready"}
-	## R2-K.3: an unsupported Partner scene rejects explicitly instead of running against the wrong map.
-	if is_resident_control_unsupported_here(key):
+	var src := String(source).strip_edges().to_lower()
+	## R2-K.3 / Phase 5B: Player UI cannot control stay-behind residents during travel, while
+	## Agent & autonomy commands continue running cleanly on the real main-island map!
+	if src == "player" and is_resident_control_unsupported_here(key):
 		return {"ok": false, "reason": "resident_control_unsupported_here", "cid": key}
 	if key != "clover":
 		var bd_w := get_resident_body(key)
 		if bd_w != null and bd_w.mode != "awake":
 			return {"ok": false, "reason": "sleeping" if bd_w.mode == "sleep" else "resting", "cid": key}
-	var src := String(source).strip_edges().to_lower()
 	var has_action := not action.is_empty()
 	var stand_target: Vector3 = action.get("stand_pos", world_pt) as Vector3 if has_action else world_pt
 	var face_target: Vector3 = action.get("face_pos", stand_target) as Vector3 if has_action else stand_target
@@ -4965,26 +5336,26 @@ func _is_resident_indoors(cid: String) -> bool:
 
 
 func _active_outdoor_map_for(cid: String) -> IsleTileMapScript:
-	## The map THIS resident actually lives on right now (R2-K).
-	## - Clover follows the hero's active outdoor map (main / Harbor / Mystery Tour).
-	## - The partner rides along on Mystery Tour (`mystery_tour.tour_map`).
-	## - On Harbor / Home Visit the partner stays home: there is NO active outdoor map for them.
+	## The map THIS resident actually lives on right now (R2-K / Phase 5B).
+	## - During Harbor / Home Visit: the traveling resident uses the travel outdoor map; every
+	##   stay-behind resident stays on the real main-island map (`get_main_tile_map()`).
 	var key := cid.strip_edges().to_lower()
+	if is_on_harbor() or is_visiting_home():
+		if key == get_traveler_cid():
+			return _active_outdoor_map()
+		return get_main_tile_map()
 	if key == "clover":
 		return _active_outdoor_map()
 	if mystery_tour != null and mystery_tour.is_active and mystery_tour.tour_map != null:
 		return mystery_tour.tour_map
-	if is_on_harbor() or is_visiting_home():
-		return null
 	return tile_map
 
 
 func is_resident_control_unsupported_here(cid: String) -> bool:
-	## R2-K.3: Partner control is NOT supported while the hero is on Harbor / Home Visit.
-	var key := cid.strip_edges().to_lower()
-	if key == "clover":
-		return false
-	return is_on_harbor() or is_visiting_home()
+	## Phase 5B: While Harbor / Home Visit is mounted, player UI control is pinned to `get_traveler_cid()`.
+	if is_on_harbor() or is_visiting_home():
+		return cid.strip_edges().to_lower() != get_traveler_cid()
+	return false
 
 
 func _on_resident_action_started(cid: String, execution_id: int) -> void:
@@ -5247,7 +5618,7 @@ func get_resident_activity_label(cid: String) -> String:
 			return "在家中"
 		if player_controller != null and player_controller.is_resident_moving("clover"):
 			return "正在走动"
-		if fishing != null and String(fishing.cast_state) != "idle":
+		if fishing != null and fishing.is_resident_casting("clover"):
 			return "正在钓鱼"
 		return "家园广场附近"
 	var bd_nh := get_resident_body(key)
@@ -5265,6 +5636,8 @@ func get_resident_activity_label(cid: String) -> String:
 		if indoor_world.is_resident_walking_indoors(key) or act_nh == "walk":
 			return "在屋里走动"
 		return "在家中"
+	if fishing != null and fishing.is_resident_casting(key):
+		return "正在钓鱼"
 	if player_controller != null and player_controller.is_resident_moving(key):
 		return "正在走动"
 	if autonomy != null and autonomy.has_method("get_activity_label"):
@@ -6888,18 +7261,16 @@ func _active_outdoor_nav() -> IsleTileNavScript:
 
 
 func _active_outdoor_nav_for(cid: String) -> IsleTileNavScript:
-	## R3-09: the navigation grid THIS resident actually walks on right now (mirrors
-	## `_active_outdoor_map_for` / `_bind_mover_map_for` exactly).
-	## - Clover follows the hero's active outdoor nav (main / Harbor / Mystery Tour).
-	## - The partner rides along on Mystery Tour (`mystery_tour.tour_nav`).
-	## - On Harbor / Home Visit the partner stays home: there is NO active outdoor nav.
+	## R3-09 / Phase 5B: the navigation grid THIS resident actually walks on right now.
 	var key := cid.strip_edges().to_lower()
+	if is_on_harbor() or is_visiting_home():
+		if key == get_traveler_cid():
+			return _active_outdoor_nav()
+		return get_main_tile_nav()
 	if key == "clover":
 		return _active_outdoor_nav()
 	if mystery_tour != null and mystery_tour.is_active and mystery_tour.tour_nav != null:
 		return mystery_tour.tour_nav
-	if is_on_harbor() or is_visiting_home():
-		return null
 	return tile_nav
 
 
@@ -7260,10 +7631,18 @@ func _sync_nook_miles_context(allow_sanitize_commit: bool = false) -> void:
 			)
 
 
-func _is_tool_equipped(kind: String) -> bool:
-	if pockets == null or db == null or kind.is_empty():
+func _is_tool_equipped_for(cid: String, kind: String) -> bool:
+	if db == null or kind.is_empty():
 		return false
-	return String(IsleToolRingScript.get_equipped_tool_info(pockets, db).get("tool_kind", "")) == kind
+	var pk := get_resident_pockets(cid)
+	if pk == null:
+		return false
+	return String(IsleToolRingScript.get_equipped_tool_info(pk, db).get("tool_kind", "")) == kind
+
+
+func _is_tool_equipped(kind: String) -> bool:
+	var act_cid := get_traveler_cid() if (is_on_harbor() or is_visiting_home()) else "clover"
+	return _is_tool_equipped_for(act_cid, kind)
 
 
 func _tool_kind_name_zh(kind: String) -> String:
@@ -8565,7 +8944,7 @@ func resolve_world_actions(hit: Dictionary, for_hover: bool = false, for_cid: St
 	var fcid_l := for_cid.strip_edges().to_lower()
 	if fcid_l.is_empty() and not controlled_cid.is_empty() and controlled_cid != "clover":
 		fcid_l = controlled_cid.strip_edges().to_lower()
-	if not fcid_l.is_empty() and fcid_l != "clover":
+	if not fcid_l.is_empty() and fcid_l != "clover" and not is_traveling_resident(fcid_l):
 		return _resolve_partner_world_actions(hit, fcid_l)
 	if terraforming != null and terraforming.helmet_on and not hit.get("indoor", false) and hit.has("cell") and not is_away_from_main_island():
 		actions.append({"kind": "terraform_cell", "cell": hit.cell, "cliff_raise": terraforming.cliff_raise, "label": "施工", "icon": "hardhat", "immediate": true})
@@ -8577,7 +8956,7 @@ func resolve_world_actions(hit: Dictionary, for_hover: bool = false, for_cid: St
 
 	# === A. 3D Interior Click Resolution ===
 	if bool(hit.get("indoor", false)) or (is_interior_active()):
-		if not is_interior_active() or not is_clover_on_active_stage():
+		if not is_interior_active() or not is_active_actor_on_stage():
 			return actions
 		if for_cid.is_empty() and controlled_cid.is_empty():
 			return actions
@@ -8710,8 +9089,10 @@ func resolve_world_actions(hit: Dictionary, for_hover: bool = false, for_cid: St
 		return actions
 
 	# 0b. Active fishing bobber takes instant priority on any left click!
-	if fishing != null and fishing.cast_state != "idle":
-		actions.append({"kind": "reel_fish", "label": "立即收杆" if fishing.cast_state == "biting" else "拉回鱼线", "icon": "fish", "immediate": true})
+	var act_cid_f := get_traveler_cid() if (is_on_harbor() or is_visiting_home()) else "clover"
+	var cast_st_now := String(fishing.get_cast_state(act_cid_f).get("cast_state", "idle")) if fishing != null else "idle"
+	if fishing != null and cast_st_now != "idle":
+		actions.append({"kind": "reel_fish", "label": "立即收杆" if cast_st_now == "biting" else "拉回鱼线", "icon": "fish", "immediate": true})
 		return actions
 
 	# 1. Pitching tent during onboarding
@@ -9098,7 +9479,14 @@ func resolve_world_actions(hit: Dictionary, for_hover: bool = false, for_cid: St
 	# 7. Water / Fish Shadow / Ocean Swimming (River, Sea, Pond) — Waterscaping helmet takes priority on freshwater!
 	var g := amap.get_ground(cell.x, cell.y)
 	if g in [IsleTileMapScript.Ground.RIVER, IsleTileMapScript.Ground.SEA, IsleTileMapScript.Ground.POND, IsleTileMapScript.Ground.WATERFALL]:
-		var eq_water_kind := String(IsleToolRingScript.get_equipped_tool_info(pockets, db).get("tool_kind", ""))
+		var act_cid_w := get_traveler_cid() if (is_on_harbor() or is_visiting_home()) else "clover"
+		var act_pk_w := get_resident_pockets(act_cid_w)
+		if act_pk_w == null:
+			act_pk_w = pockets
+		var act_cl_w := get_resident_closet(act_cid_w)
+		if act_cl_w == null:
+			act_cl_w = closet
+		var eq_water_kind := String(IsleToolRingScript.get_equipped_tool_info(act_pk_w, db).get("tool_kind", ""))
 		if eq_water_kind == "vault_pole" and amap.is_vault_water(cell.x, cell.y):
 			var vc := IsleRocksAndDigScript.find_vault_for_water_click(cell, player_actor.current_anchor_pos, amap)
 			if bool(vc.get("ok", false)):
@@ -9113,8 +9501,8 @@ func resolve_world_actions(hit: Dictionary, for_hover: bool = false, for_cid: St
 					"stand_pos": amap.cell_center_world(sc_v.x, sc_v.y),
 					"face_pos": amap.cell_center_world(tc_v.x, tc_v.y),
 				})
-		var allow_tour_swim: bool = on_tour and mystery_tour != null and mystery_tour.allow_current_tour_swim()
-		var wearing_ws: bool = swim_state != null and swim_state.is_wearing_effective_wetsuit(closet != null and closet.is_wearing_wetsuit(), on_tour, allow_tour_swim, amap)
+		var allow_tour_swim: bool = (is_visiting_home() and not amap.is_lake()) or (on_tour and mystery_tour != null and mystery_tour.allow_current_tour_swim())
+		var wearing_ws: bool = swim_state != null and swim_state.is_wearing_effective_wetsuit(act_cl_w != null and act_cl_w.is_wearing_wetsuit(), on_tour, allow_tour_swim, amap)
 		if (not away_from_home or allow_tour_swim) and g == IsleTileMapScript.Ground.SEA and wearing_ws and sea_field != null and sea_field.is_swimmable(cell.x, cell.y):
 			var entry_c := sea_field.find_nearest_entry_cell(cell, 6)
 			if entry_c.x >= 0:
@@ -9122,7 +9510,7 @@ func resolve_world_actions(hit: Dictionary, for_hover: bool = false, for_cid: St
 				if adj_sea_c.x >= 0:
 					actions.append({"kind": "enter_water", "sea_cell": adj_sea_c, "label": "下海潜水", "icon": "snorkel", "stand_pos": amap.cell_center_world(entry_c.x, entry_c.y), "face_pos": amap.cell_center_world(adj_sea_c.x, adj_sea_c.y)})
 		# Fishing now uses tactile hold-to-charge casting while holding a rod (no click-to-walk 1-tile shore gate!).
-		if pockets.count_item("fish_bait") > 0 and g != IsleTileMapScript.Ground.WATERFALL:
+		if act_pk_w.count_item("fish_bait") > 0 and g != IsleTileMapScript.Ground.WATERFALL:
 			var shore_b := _find_nearby_shore_cell(amap, cell, player_actor.current_anchor_pos, 3)
 			if shore_b.x >= 0:
 				var shore_w := amap.cell_center_world(shore_b.x, shore_b.y)
@@ -9210,7 +9598,7 @@ func _on_world_hovered(screen_pos: Vector2, hit: Dictionary) -> void:
 		return
 	var acts := resolve_world_actions(hit, true, ctl_hov)
 	if acts.is_empty() or String(acts[0].get("kind", "")) == "walk":
-		if ctl_hov == "clover" and _can_hold_charge_fishing_rod() and bool(hit.get("ok", false)) and not bool(hit.get("indoor", false)) and hit.has("cell"):
+		if (ctl_hov == "clover" or is_traveling_resident(ctl_hov)) and _can_hold_charge_fishing_rod() and bool(hit.get("ok", false)) and not bool(hit.get("indoor", false)) and hit.has("cell"):
 			var hc_f := hit["cell"] as Vector2i
 			var amap_f := _active_outdoor_map()
 			if amap_f != null and amap_f.in_bounds(hc_f.x, hc_f.y) and amap_f.get_ground(hc_f.x, hc_f.y) in [IsleTileMapScript.Ground.RIVER, IsleTileMapScript.Ground.SEA, IsleTileMapScript.Ground.POND]:
@@ -9333,18 +9721,18 @@ func _on_world_left_clicked(screen_pos: Vector2, hit: Dictionary) -> void:
 		if ui_root != null:
 			ui_root.close_context_menu()
 		return
-	if controlled_cid != "clover":
-		## Player controls the partner: Clover is never moved and `hero_life` is never interrupted.
+	if controlled_cid != "clover" and not is_traveling_resident(controlled_cid):
+		## Player controls the partner on main island: Clover is never moved and `hero_life` is never interrupted.
 		if ui_root != null:
 			ui_root.close_context_menu()
 		_on_partner_world_clicked(screen_pos, hit)
 		return
-	if _is_player_resting():
+	if _is_resident_resting(controlled_cid):
 		if ui_root != null:
 			ui_root.close_context_menu()
 			ui_root.show_toast("需先起身")
 		return
-	if villagers == null or not villagers.manager_only or villagers.life.mode == "awake":
+	if controlled_cid == "clover" and (villagers == null or not villagers.manager_only or villagers.life.mode == "awake"):
 		hero_life.interrupt(self, true)
 	if ui_root != null and ui_root.is_terraforming_bar_hit(screen_pos):
 		ui_root.terraforming_bar.handle_click(screen_pos)
@@ -9405,11 +9793,11 @@ func _on_world_right_clicked(screen_pos: Vector2, hit: Dictionary) -> void:
 		## Hands-off: a right-click never opens a menu that could silently dispatch to Clover.
 		ui_root.close_context_menu()
 		return
-	if controlled_cid != "clover":
+	if controlled_cid != "clover" and not is_traveling_resident(controlled_cid):
 		ui_root.close_context_menu()
 		_on_partner_world_clicked(screen_pos, hit)
 		return
-	if _is_player_resting():
+	if _is_resident_resting(controlled_cid):
 		ui_root.close_context_menu()
 		return
 	if terraforming != null and terraforming.helmet_on:
@@ -9449,7 +9837,7 @@ func _dispatch_rimworld_action(act: Dictionary) -> void:
 			ui_root.show_toast("当前无人受控")
 		ValleyPocketUiTheme.play_sfx("deny", self)
 		return
-	if controlled_cid != "clover":
+	if controlled_cid != "clover" and not is_traveling_resident(controlled_cid):
 		var ctl_d := controlled_cid.strip_edges().to_lower()
 		var k_d := String(act.get("kind", ""))
 		var in_kind_d := k_d in [
@@ -9491,23 +9879,28 @@ func _dispatch_rimworld_action(act: Dictionary) -> void:
 		"open_decor_mode", "toggle_window_curtain", "cabin_buy", "cabin_sell",
 		"cabin_catalog", "cabin_ledger", "cafe_barista_order", "cafe_cameo_chat",
 	]
-	if (is_indoor_act or is_interior_active()) and not is_clover_on_active_stage():
+	if (is_indoor_act or is_interior_active()) and not is_active_actor_on_stage():
 		if ui_root != null:
 			ui_root.show_toast("当前仅在观望他人房间")
 		ValleyPocketUiTheme.play_sfx("deny", self)
 		return
 	if k == "wake_from_rest":
-		if villagers != null and villagers.manager_only and hero_life != null:
+		if controlled_cid != "clover":
+			wake_resident(controlled_cid, "player")
+			if ui_root != null:
+				ui_root.refresh_all_views()
+		elif villagers != null and villagers.manager_only and hero_life != null:
 			hero_life.request_rest(self, "awake")
 			if ui_root != null:
 				ui_root.refresh_all_views()
 		return
-	if _is_player_resting():
+	if _is_resident_resting(controlled_cid):
 		if ui_root != null:
 			ui_root.show_toast("需先起身")
 		return
-	hero_life.interrupt(self, true)
-	if is_clover_on_active_stage() and indoor_world != null and indoor_world.is_indoors("clover"):
+	if controlled_cid == "clover" and not is_visiting_home():
+		hero_life.interrupt(self, true)
+	if controlled_cid == "clover" and not is_visiting_home() and is_clover_on_active_stage() and indoor_world != null and indoor_world.is_indoors("clover"):
 		var crec_act: Dictionary = indoor_world._presence["clover"] as Dictionary
 		if String(crec_act.get("activity", "")) == "read" or not String(crec_act.get("book_source", "")).is_empty() or (player_actor != null and (player_actor.active_activity_posture == "reading" or String(player_actor.equipped_prop_id) == "book")):
 			crec_act["activity"] = ""
@@ -9522,6 +9915,7 @@ func _dispatch_rimworld_action(act: Dictionary) -> void:
 					player_actor.unequip_handheld_prop(false)
 			_sync_player_handheld_prop()
 	if k == "walk" or k == "swim_to":
+		_cancel_active_player_cast_if_any()
 		_stand_up_if_seated(false)
 		var dst: Vector3 = act.get("stand_pos", Vector3.ZERO) as Vector3
 		var run_f := Vector2(dst.x - player_actor.current_anchor_pos.x, dst.z - player_actor.current_anchor_pos.z).length() >= 9.0
@@ -9616,7 +10010,11 @@ func _find_nearby_shore_cell(amap: IsleTileMapScript, water_cell: Vector2i, ref_
 
 
 func _can_hold_charge_fishing_rod() -> bool:
-	if _startup_select_mode or player_actor == null or pockets == null or db == null or fishing == null:
+	var act_cid := get_traveler_cid() if (is_on_harbor() or is_visiting_home()) else "clover"
+	var act_pk := get_resident_pockets(act_cid)
+	if act_pk == null:
+		act_pk = pockets
+	if _startup_select_mode or player_actor == null or act_pk == null or db == null or fishing == null:
 		return false
 	if is_interior_active():
 		return false
@@ -9628,15 +10026,15 @@ func _can_hold_charge_fishing_rod() -> bool:
 		return false
 	if _outdoor_seated or player_actor.is_seated_or_seating() or player_actor.is_getting_up():
 		return false
-	if _is_player_resting() or (hero_life != null and hero_life.angling):
+	if _is_resident_resting(act_cid) or (act_cid == "clover" and hero_life != null and hero_life.angling):
 		return false
 	if ui_root != null and ui_root.is_input_blocked():
 		return false
 	if onboarding == null or onboarding.phase != IsleOnboardingScript.PHASE_ACTIVE:
 		return false
-	if fishing.cast_state != "idle":
+	if fishing.is_resident_casting(act_cid):
 		return false
-	return String(IsleToolRingScript.get_equipped_tool_info(pockets, db).get("tool_kind", "")) == "rod"
+	return String(IsleToolRingScript.get_equipped_tool_info(act_pk, db).get("tool_kind", "")) == "rod"
 
 
 func _get_rod_tip_world_pos() -> Vector3:
@@ -9697,7 +10095,8 @@ func _on_rod_charge_started(_screen_pos: Vector2, hit: Dictionary) -> void:
 		if player_controller != null:
 			player_controller.cancel_rod_charge(false)
 		return
-	if villagers == null or not villagers.manager_only or villagers.life.mode == "awake":
+	var rc_cid := get_traveler_cid() if (is_on_harbor() or is_visiting_home()) else "clover"
+	if rc_cid == "clover" and not is_visiting_home() and (villagers == null or not villagers.manager_only or villagers.life.mode == "awake"):
 		hero_life.interrupt(self, true)
 	if player_controller != null:
 		player_controller.cancel_click_walk(true)
@@ -9780,13 +10179,23 @@ func _on_rod_charge_released(_screen_pos: Vector2, hit: Dictionary) -> void:
 	var dt = harbor_excursion.get_harbor_datetime() if on_harbor_cast else clock.get_datetime()
 	var hemi_cast := HARBOR_HEMISPHERE_CONST if on_harbor_cast else clock.hemisphere
 	var tip_w := _get_rod_tip_world_pos()
+	var cast_cid := get_traveler_cid() if (on_harbor_cast or is_visiting_home()) else "clover"
+	var cast_pk := get_resident_pockets(cast_cid)
+	if cast_pk == null:
+		cast_pk = pockets
 	_play_world_foley("rod_cast")
-	var cr := fishing.cast_rod(pc, fdir, amap, pockets, db, hemi_cast, int(dt.get("month", 6)), int(dt.get("hour", 10)), is_currently_raining(), session.world_seed, wc, target_w, tip_w, true)
+	var cr := fishing.cast_rod_for(cast_cid, pc, fdir, amap, cast_pk, db, hemi_cast, int(dt.get("month", 6)), int(dt.get("hour", 10)), is_currently_raining(), session.world_seed, wc, target_w, tip_w, true)
 	if bool(cr.get("ok", false)):
-		player_actor.set_fishing_motion_phase("casting", target_w)
+		if player_controller != null:
+			player_controller.cancel_click_walk(true)
+		var cs_rc := fishing.get_cast_state(cast_cid)
+		var bpos_rc: Vector3 = cs_rc.get("cast_flight_target", target_w) as Vector3 if String(cs_rc.get("cast_state", "")) == "casting_flight" else (cs_rc.get("cast_bobber_pos", target_w) as Vector3)
+		player_actor.set_fishing_motion_phase("casting", bpos_rc)
 		if is_multiplayer_active() and _harbor_net != null:
-			var wg_c = _harbor_peers_script().world_to_grid(target_w)
+			var wg_c = _harbor_peers_script().world_to_grid(bpos_rc)
 			harbor_net.send_fish("cast", wg_c.x, wg_c.y)
+		if world_props != null:
+			world_props.sync_living_critters_and_sky(fishing, bugs, null, player_actor)
 	else:
 		player_actor.set_fishing_motion_phase("ended")
 
@@ -9816,13 +10225,17 @@ func _execute_world_action(act: Dictionary) -> void:
 		"open_decor_mode", "toggle_window_curtain", "cabin_buy", "cabin_sell",
 		"cabin_catalog", "cabin_ledger", "cafe_barista_order", "cafe_cameo_chat",
 	]
-	if is_indoor_act and not is_clover_on_active_stage():
+	if is_indoor_act and not is_active_actor_on_stage():
 		if ui_root != null:
 			ui_root.show_toast("当前仅在观望他人房间")
 		ValleyPocketUiTheme.play_sfx("deny", self)
 		return
 	if k == "wake_from_rest":
-		if villagers != null and villagers.manager_only and hero_life != null:
+		if controlled_cid != "clover":
+			wake_resident(controlled_cid, "player")
+			if ui_root != null:
+				ui_root.refresh_all_views()
+		elif villagers != null and villagers.manager_only and hero_life != null:
 			hero_life.request_rest(self, "awake")
 			if ui_root != null:
 				ui_root.refresh_all_views()
@@ -9993,7 +10406,8 @@ func _execute_world_action(act: Dictionary) -> void:
 		if interior_stage.is_active and interior_stage.site_id == Cabin.SITE:
 			## R3-06: an ALREADY-STARTED `cabin_buy` arrival settles even if control changed
 			## mid-walk (only the direct player UI callback is gated).
-			CabinUi.trade(self, {"id": act.id, "uid": act.uid, "dye": int(act.get("dye", 0)), "wear_now": bool(act.get("wear_now", true)), "price": db.get_item(act.id).buy_price}, true)
+			var buy_cid := get_traveler_cid() if (is_on_harbor() or is_visiting_home()) else (controlled_cid if is_playable_resident(controlled_cid) else "clover")
+			CabinUi.trade(self, {"id": act.id, "uid": act.uid, "dye": int(act.get("dye", 0)), "wear_now": bool(act.get("wear_now", true)), "price": db.get_item(act.id).buy_price}, true, buy_cid)
 		return
 	if k == "shop" and villagers.manager_only:
 		CabinUi.open(self)
@@ -10149,12 +10563,12 @@ func _execute_world_action(act: Dictionary) -> void:
 			ui_root.show_toast("请站到坑旁" if String(b_res.get("reason", "")) == "cannot_bury_on_player" else "需要 1,000 G")
 		return
 	if k == "open_decor_mode":
-		if not is_clover_on_active_stage():
+		if not is_active_actor_on_stage():
 			return
 		ui_root.open_decor_mode()
 		return
 	if k == "open_home_storage":
-		if is_interior_active() and not is_clover_on_active_stage():
+		if is_interior_active() and not is_active_actor_on_stage():
 			return
 		play_actor_interaction(player_actor, "interact_touch", act.get("face_pos", Vector3.ZERO) as Vector3)
 		ui_root.open_home("storage", String(act.get("home_id", "")))
@@ -10163,22 +10577,22 @@ func _execute_world_action(act: Dictionary) -> void:
 		ui_root.open_renovation("structure", String(act.get("home_id", "")))
 		return
 	if k == "switch_room":
-		if not is_clover_on_active_stage():
+		if not is_active_actor_on_stage():
 			return
 		switch_interior_room(String(act.get("target_room", "main")), String(act.get("entry", "front")))
 		return
 	if k == "indoor_stow_uid":
-		if not is_clover_on_active_stage():
+		if not is_active_actor_on_stage():
 			return
 		_on_interior_op({"kind": "stow", "room_id": interior_stage.room_id, "uid": String(act.get("uid", ""))})
 		return
 	if k == "indoor_furniture":
-		if not is_clover_on_active_stage():
+		if not is_active_actor_on_stage():
 			return
 		_handle_indoor_furniture_interact(act)
 		return
 	if k == "toggle_window_curtain":
-		if not is_clover_on_active_stage():
+		if not is_active_actor_on_stage():
 			return
 		_on_toggle_window_curtain(int(act.get("win_idx", 0)))
 		return
@@ -10325,11 +10739,13 @@ func _process(delta: float) -> void:
 	_tick_pomodoro_focus(delta)
 	ui_root.hud.book_enabled = villagers.manager_only and onboarding.phase == "active"
 	_manage_cabin()
-	if not is_visiting_home():
+	if not is_visiting_home() and not (is_on_harbor() and get_traveler_cid() != "clover"):
 		hero_life.tick(self, delta)
 	if not _startup_select_mode and onboarding != null and onboarding.phase == IsleOnboardingScript.PHASE_ACTIVE:
-		if not is_away_from_main_island():
-			indoor_world.tick(self, delta)
+		# Phase 5B: keep main-island indoor simulation & stay-behind resident bodies advancing during travel!
+		indoor_world.tick(self, delta)
+		if is_on_harbor() or is_visiting_home():
+			advance_non_hero_bodies(delta, false)
 		if companion_moment != null:
 			companion_moment.tick(self, delta)
 		if duo_micro_events != null:
@@ -10390,17 +10806,17 @@ func _process(delta: float) -> void:
 			ui_root.hud.player_cell = pc
 			ui_root.hud.player_moving = player_controller != null and player_controller.is_moving()
 			var amap_tick := _active_outdoor_map()
-			var eq_frame: Dictionary = IsleToolRingScript.get_equipped_tool_info(pockets, db) if (pockets != null and db != null) else {}
+			var active_hero_pk := get_resident_pockets(get_traveler_cid()) if (is_on_harbor() or is_visiting_home()) else pockets
+			var eq_frame: Dictionary = IsleToolRingScript.get_equipped_tool_info(active_hero_pk, db) if (active_hero_pk != null and db != null) else {}
 			var eq_frame_kind: String = String(eq_frame.get("tool_kind", ""))
 			if player_controller != null:
-				# Only the hero's own handlers may charge a rod or vault rivers; a partner-controlled
-				# or hands-off player never accidentally acts on Clover.
-				var hero_controlled := controlled_cid == "clover"
+				# Only the hero (or pinned traveler during Harbor/Home Visit) may charge a rod or vault rivers.
+				var hero_controlled := (controlled_cid == "clover") or is_traveling_resident(controlled_cid)
 				player_controller.rod_hold_enabled = hero_controlled and not terraforming.helmet_on and (not pet_active) and _can_hold_charge_fishing_rod()
 				player_controller.allow_vault_nav = (
 					hero_controlled
 					and not _startup_select_mode
-					and not _is_player_resting()
+					and not _is_resident_resting(controlled_cid)
 					and (swim_state == null or not swim_state.is_in_water())
 					and eq_frame_kind == "vault_pole"
 				)
@@ -10602,7 +11018,7 @@ func _on_nearby_entry_selected(index: int, anchor_screen_pos: Vector2) -> void:
 		return
 	if controlled_cid.is_empty():
 		return
-	if controlled_cid != "clover" and not is_controlled_resident_on_active_stage():
+	if controlled_cid != "clover" and not is_traveling_resident(controlled_cid) and not is_controlled_resident_on_active_stage():
 		if is_interior_active():
 			if ui_root != null:
 				ui_root.close_context_menu()
@@ -10636,7 +11052,7 @@ func _on_nearby_entry_selected(index: int, anchor_screen_pos: Vector2) -> void:
 	if ui_root != null:
 		ui_root.close_context_menu()
 	var act0 := acts[0]
-	if controlled_cid == "clover" and bool(act0.get("direct_context", false)):
+	if (controlled_cid == "clover" or is_traveling_resident(controlled_cid)) and bool(act0.get("direct_context", false)):
 		_last_context_target = act0.duplicate(true)
 		_on_world_interact()
 	else:
@@ -10655,10 +11071,11 @@ func _update_context_prompt(pc: Vector2i, delta_s: float = 0.016, eq_cached: Dic
 			_ctx_prompt_refresh_acc = 0.0
 			_push_nearby_entries([])
 		return
-	var ctl_is_indoors := is_clover_physically_indoors() if prompt_cid == "clover" else (
+	var prompt_is_trav := is_traveling_resident(prompt_cid)
+	var ctl_is_indoors := is_interior_active() if prompt_is_trav else (is_clover_physically_indoors() if prompt_cid == "clover" else (
 		(indoor_world != null and indoor_world.is_indoors(prompt_cid))
 		or (autonomy != null and (autonomy.is_partner_in_cabin(prompt_cid) or autonomy.is_partner_visiting_home(prompt_cid)))
-	)
+	))
 	if ctl_is_indoors:
 		var in_sig_c := "__ctl_indoors__|" + prompt_cid
 		if _ctx_prompt_sig != in_sig_c:
@@ -10666,7 +11083,7 @@ func _update_context_prompt(pc: Vector2i, delta_s: float = 0.016, eq_cached: Dic
 			_ctx_prompt_refresh_acc = 0.0
 			_push_nearby_entries([])
 		return
-	if prompt_cid != "clover":
+	if prompt_cid != "clover" and not prompt_is_trav:
 		var act_p := _outdoor_resident_actor(prompt_cid)
 		if act_p == null or not is_instance_valid(act_p) or not act_p.visible:
 			var hide_sig := "__ctl_hidden__|" + prompt_cid
@@ -10743,13 +11160,20 @@ func _update_context_prompt(pc: Vector2i, delta_s: float = 0.016, eq_cached: Dic
 		_push_nearby_entries(nh_entries)
 		return
 	var p := player_actor.current_anchor_pos
-	var rest_mode := String(villagers.life.mode) if (villagers != null and villagers.life != null) else "awake"
+	var prompt_pk := get_resident_pockets(prompt_cid)
+	if prompt_pk == null:
+		prompt_pk = pockets
+	var prompt_stam := get_resident_stamina(prompt_cid)
+	if prompt_stam == null:
+		prompt_stam = stamina
+	var prompt_bd := get_resident_body(prompt_cid)
+	var rest_mode := String(villagers.life.mode) if (prompt_cid == "clover" and not prompt_is_trav and villagers != null and villagers.life != null) else (String(prompt_bd.mode) if prompt_bd != null else "awake")
 	var swim_m := int(swim_state.mode) if swim_state != null else 0
-	var cast_st := String(fishing.cast_state) if fishing != null else "idle"
+	var cast_st := String(fishing.get_cast_state(prompt_cid).get("cast_state", "idle")) if fishing != null else "idle"
 	var fdir_chk := _get_facing_cell_dir()
 	var w_rev := int(session.world_revision) if session != null else 0
-	var eq_slot := int(pockets.equipped_slot) if pockets != null else -1
-	var stam_c := int(stamina.current) if stamina != null else 0
+	var eq_slot := int(prompt_pk.equipped_slot) if prompt_pk != null else -1
+	var stam_c := int(prompt_stam.current) if prompt_stam != null else 0
 	var on_tour_k := 1 if (mystery_tour != null and mystery_tour.is_active) else (2 if is_on_harbor() else 0)
 	var tf_on := 1 if (terraforming != null and terraforming.helmet_on) else 0
 	var dlg_on := 1 if (ui_root != null and ui_root.dialogue != null and ui_root.dialogue.is_open) else 0
@@ -10765,8 +11189,8 @@ func _update_context_prompt(pc: Vector2i, delta_s: float = 0.016, eq_cached: Dic
 		return
 	_ctx_prompt_sig = ctx_sig
 	_ctx_prompt_refresh_acc = 0.0
-	if _is_player_resting():
-		var wk_lbl := "唤醒" if String(villagers.life.mode) == "sleep" else "起身"
+	if _is_resident_resting(prompt_cid):
+		var wk_lbl := "唤醒" if rest_mode == "sleep" else "起身"
 		var wk_act := {"kind": "wake_from_rest", "label": wk_lbl, "icon": "sun", "immediate": true}
 		_push_nearby_entries([_make_nearby_entry("wake_from_rest", wk_lbl, [wk_act], 0.0, 0, "sun", wk_lbl, wk_act)])
 		return
@@ -10804,8 +11228,8 @@ func _update_context_prompt(pc: Vector2i, delta_s: float = 0.016, eq_cached: Dic
 		return
 
 	# 0. Active fishing bobber takes highest priority (instant reel-in on bite!)
-	if fishing != null and fishing.cast_state != "idle":
-		var rf_lbl := "立即收杆！" if fishing.cast_state == "biting" else "拉回鱼线"
+	if fishing != null and cast_st != "idle":
+		var rf_lbl := "立即收杆！" if cast_st == "biting" else "拉回鱼线"
 		var rf_act := {"kind": "reel_fish", "label": rf_lbl, "icon": "fish", "direct_context": true}
 		_push_nearby_entries([_make_nearby_entry("reel_fish", rf_lbl, [rf_act], 0.0, 0, "fish", rf_lbl, {"kind": "reel_fish"})])
 		return
@@ -10814,7 +11238,7 @@ func _update_context_prompt(pc: Vector2i, delta_s: float = 0.016, eq_cached: Dic
 	var on_tour := (mystery_tour != null and mystery_tour.is_active)
 	var on_harbor := is_on_harbor()
 	var away_ctx := on_tour or on_harbor
-	var eq := eq_cached if not eq_cached.is_empty() else IsleToolRingScript.get_equipped_tool_info(pockets, db)
+	var eq := eq_cached if not eq_cached.is_empty() else IsleToolRingScript.get_equipped_tool_info(prompt_pk, db)
 	var eq_kind := String(eq.get("tool_kind", ""))
 	var fdir := _get_facing_cell_dir()
 	var p_h := amap.get_height(pc.x, pc.y) if (amap != null and amap.in_bounds(pc.x, pc.y)) else 0
@@ -10823,7 +11247,7 @@ func _update_context_prompt(pc: Vector2i, delta_s: float = 0.016, eq_cached: Dic
 	if _active_meteor_idx >= 0 and eq.is_empty() and not away_ctx:
 		var w_act := {"kind": "wish_meteor", "label": "空手许愿", "icon": "meteor", "direct_context": true}
 		entries.append(_make_nearby_entry("meteor", "许愿", [w_act], 0.0, 4, "meteor", "空手许愿", {"kind": "wish_meteor"}))
-	if companion_moment != null and companion_moment.is_moment_active() and not on_harbor:
+	if companion_moment != null and companion_moment.is_moment_active() and not on_harbor and not is_visiting_home() and prompt_cid == "clover":
 		var m_pills := IsleContextMenuScript.build_show_and_tell_pills(companion_moment.get_active_moment())
 		var ent_m := _make_nearby_entry("companion_moment", "展示小物", m_pills, 0.0, 6, "sparkle")
 		if not ent_m.is_empty():
@@ -11265,12 +11689,12 @@ func _on_world_interact() -> void:
 	if controlled_cid.is_empty():
 		## Hands-off: a no-op that does not touch Clover at all.
 		return
-	if controlled_cid != "clover":
+	if controlled_cid != "clover" and not is_traveling_resident(controlled_cid):
 		## Partner-controlled: Clover is never interrupted, woken or acted upon.
 		if ui_root != null:
 			ui_root.show_toast("暂不可由搭档执行")
 		return
-	if villagers.manager_only and (hero_life.angling or villagers.life.mode != "awake"):
+	if controlled_cid == "clover" and not is_visiting_home() and villagers.manager_only and (hero_life.angling or villagers.life.mode != "awake"):
 		hero_life.interrupt(self, true)
 		return
 	if _last_context_target.is_empty():
@@ -11289,7 +11713,11 @@ func _execute_context_target_action(ctx_target: Dictionary) -> void:
 	var pc := get_player_cell()
 	var fdir := _get_facing_cell_dir()
 	if k == "use_handheld":
-		var eq := IsleToolRingScript.get_equipped_tool_info(pockets, db)
+		var uh_cid := get_traveler_cid() if (is_on_harbor() or is_visiting_home()) else "clover"
+		var uh_pk := get_resident_pockets(uh_cid)
+		if uh_pk == null:
+			uh_pk = pockets
+		var eq := IsleToolRingScript.get_equipped_tool_info(uh_pk, db)
 		var prop := player_actor.equipped_prop_id
 		if prop != IsleItemModelForgeScript.resolve_handheld_prop_id(eq.get("item_id", ""), db):
 			return
@@ -11436,22 +11864,50 @@ func _execute_context_target_action(ctx_target: Dictionary) -> void:
 		var dt = harbor_excursion.get_harbor_datetime() if on_harbor_c else clock.get_datetime()
 		var hemi_c := HARBOR_HEMISPHERE_CONST if on_harbor_c else clock.hemisphere
 		var wc_opt: Vector2i = _last_context_target.get("water_cell", Vector2i(-1, -1)) as Vector2i
+		var cr_cid := get_traveler_cid() if (on_harbor_c or is_visiting_home()) else "clover"
+		var cr_pk := get_resident_pockets(cr_cid)
+		if cr_pk == null:
+			cr_pk = pockets
 		_play_world_foley("rod_cast")
-		var cr := fishing.cast_rod(pc, fdir, _active_outdoor_map(), pockets, db, hemi_c, int(dt.get("month", 6)), int(dt.get("hour", 10)), is_currently_raining(), session.world_seed, wc_opt, Vector3.INF, Vector3.INF, true)
+		var cr := fishing.cast_rod_for(cr_cid, pc, fdir, _active_outdoor_map(), cr_pk, db, hemi_c, int(dt.get("month", 6)), int(dt.get("hour", 10)), is_currently_raining(), session.world_seed, wc_opt, Vector3.INF, Vector3.INF, true)
 		if bool(cr.get("ok", false)):
-			player_actor.set_fishing_motion_phase("casting", fishing.cast_bobber_pos)
+			if player_controller != null:
+				player_controller.cancel_click_walk(true)
+			var cs_cr := fishing.get_cast_state(cr_cid)
+			var bpos_cr: Vector3 = cs_cr.get("cast_bobber_pos", Vector3.ZERO) as Vector3
+			player_actor.set_fishing_motion_phase("casting", bpos_cr)
 			_play_world_foley("water_plop")
 			if terrain_chunks != null:
-				terrain_chunks.push_water_ripple(Vector2(fishing.cast_bobber_pos.x, fishing.cast_bobber_pos.z), 1.35)
+				terrain_chunks.push_water_ripple(Vector2(bpos_cr.x, bpos_cr.z), 1.35)
 			if is_multiplayer_active() and _harbor_net != null:
-				var wg_c2 = _harbor_peers_script().world_to_grid(fishing.cast_bobber_pos)
+				var wg_c2 = _harbor_peers_script().world_to_grid(bpos_cr)
 				harbor_net.send_fish("cast", wg_c2.x, wg_c2.y)
+			if world_props != null:
+				world_props.sync_living_critters_and_sky(fishing, bugs, null, player_actor)
 	elif k == "reel_fish":
 		var on_harbor_rf := is_on_harbor()
-		var r_res := session.commit_op("player", "reel_fish", func() -> Dictionary:
+		var rf_cid := get_traveler_cid() if (on_harbor_rf or is_visiting_home()) else "clover"
+		if rf_cid != "clover" and _resident_angling.has(rf_cid):
+			execute_resident_reel_in(rf_cid)
+			return
+		var pre_bpos_rf: Vector3 = fishing.get_cast_state(rf_cid).get("cast_bobber_pos", player_actor.current_anchor_pos) as Vector3
+		var rf_pk := get_resident_pockets(rf_cid)
+		if rf_pk == null:
+			rf_pk = pockets
+		var main_vil_rf: Variant = get_main_module("villagers")
+		if main_vil_rf == null:
+			main_vil_rf = villagers
+		var main_clk_rf: Variant = get_main_module("clock")
+		if main_clk_rf == null:
+			main_clk_rf = clock
+		var main_sess_rf: Variant = get_main_session()
+		if main_sess_rf == null:
+			main_sess_rf = session
+		var rf_bd := get_resident_body(rf_cid)
+		var r_res := session.commit_op("player" if rf_cid == "clover" else rf_cid, "reel_fish", func() -> Dictionary:
 			var main_outdoor := _is_main_island_outdoor()
 			var can_box := main_outdoor and seasonal_events != null and seasonal_events.can_box_derby_catch("fish")
-			var f_out := fishing.reel_in(pockets, db, critterpedia, nook_miles, clock.get_date_key_string(), session.world_seed, can_box)
+			var f_out := fishing.reel_in_for(rf_cid, rf_pk, db, critterpedia, nook_miles, main_clk_rf.get_date_key_string(), main_sess_rf.world_seed, can_box)
 			if not (mystery_tour != null and mystery_tour.is_active) and critterpedia != null and fishing.daily_spawn_day_key >= 0:
 				critterpedia.daily_fish_spawn_day_key = fishing.daily_spawn_day_key
 				critterpedia.daily_fish_spawn_count = fishing.daily_spawn_count
@@ -11475,8 +11931,23 @@ func _execute_context_target_action(ctx_target: Dictionary) -> void:
 					f_out["derby_box_full_overflow"] = true
 			if f_out.ok and on_harbor_rf and harbor_excursion != null:
 				harbor_excursion.record_harbor_catch(String(f_out.get("fish_id", "")), String(f_out.get("name", "")), float(f_out.get("cm", 0.0)))
-			elif f_out.ok and villagers.manager_only:
-				hero_life.record_fish(self, f_out)
+			elif f_out.ok and main_vil_rf != null and main_vil_rf.manager_only:
+				if rf_cid == "clover":
+					hero_life.record_fish(self, f_out)
+				else:
+					main_vil_rf.life.record(
+						self,
+						"fish",
+						"钓到%s  %d 毫米" % [String(f_out.get("name", "")), int(f_out.get("length_mm", 0))],
+						{
+							"item_id": String(f_out.get("fish_id", "")),
+							"length_mm": int(f_out.get("length_mm", 0)),
+							"kept": bool(f_out.get("kept_in_pocket", false)),
+						},
+						[rf_cid]
+					)
+					if rf_bd != null:
+						rf_bd.effort(4)
 			return f_out
 		)
 		if bool(r_res.get("ok", false)):
@@ -11510,7 +11981,7 @@ func _execute_context_target_action(ctx_target: Dictionary) -> void:
 				v_badge,
 				v_id
 			)
-			if bool(r_res.get("is_new", false)):
+			if bool(r_res.get("is_new", false)) and rf_cid == "clover" and not on_harbor_rf and not is_visiting_home():
 				var f_iid_m := String(r_res.get("fish_id", ""))
 				if companion_moment != null:
 					companion_moment.trigger_show_and_tell(self, "first_catch", {"item_id": f_iid_m, "slot_idx": _find_first_pocket_slot_of(f_iid_m)})
@@ -11528,7 +11999,7 @@ func _execute_context_target_action(ctx_target: Dictionary) -> void:
 			_play_world_foley("fish_escape" if r_res.get("escaped", false) else "water_plop")
 			player_actor.set_fishing_motion_phase("escaped" if r_res.get("escaped", false) else "ended")
 			if is_multiplayer_active() and _harbor_net != null:
-				var wg_rc = _harbor_peers_script().world_to_grid(fishing.cast_bobber_pos)
+				var wg_rc = _harbor_peers_script().world_to_grid(pre_bpos_rf)
 				harbor_net.send_fish("cancel", wg_rc.x, wg_rc.y)
 		if world_props != null:
 			world_props.sync_living_critters_and_sky(fishing, bugs, null, player_actor)
@@ -11536,10 +12007,17 @@ func _execute_context_target_action(ctx_target: Dictionary) -> void:
 		player_actor.play_tool_action(k)
 		_play_world_foley("tool_whoosh")
 		var fxz := Vector2(float(fdir.x), float(fdir.y))
-		var b_res := session.commit_op("player", "catch_bug", func() -> Dictionary:
+		var cb_cid := get_traveler_cid() if (is_on_harbor() or is_visiting_home()) else "clover"
+		var cb_pk := get_resident_pockets(cb_cid)
+		if cb_pk == null:
+			cb_pk = pockets
+		var main_clk_b: Variant = get_main_module("clock")
+		if main_clk_b == null:
+			main_clk_b = clock
+		var b_res := session.commit_op("player" if cb_cid == "clover" else cb_cid, "catch_bug", func() -> Dictionary:
 			var main_outdoor_b := _is_main_island_outdoor()
 			var can_box_b := main_outdoor_b and seasonal_events != null and seasonal_events.can_box_derby_catch("bug")
-			var b_out := bugs.swing_net(player_actor.current_anchor_pos, fxz, pockets, db, critterpedia, nook_miles, clock.get_date_key_string(), session.world_seed, can_box_b)
+			var b_out := bugs.swing_net(player_actor.current_anchor_pos, fxz, cb_pk, db, critterpedia, nook_miles, main_clk_b.get_date_key_string(), session.world_seed, can_box_b)
 			# MV-16: First-time Critterpedia discovery is a memorable experience -> Life Diary (inside the tx!).
 			_record_first_catch_in_tx("bug", "首次捕获", b_out)
 			if main_outdoor_b and bool(b_out.get("ok", false)) and seasonal_events != null and seasonal_events.is_derby_running_for("bug"):
@@ -11590,7 +12068,7 @@ func _execute_context_target_action(ctx_target: Dictionary) -> void:
 				thumb_baker,
 				bool(b_res.get("full_pocket", false))
 			)
-			if bool(b_res.get("is_new", false)):
+			if bool(b_res.get("is_new", false)) and cb_cid == "clover" and not is_on_harbor() and not is_visiting_home():
 				var b_iid_m := String(b_res.get("bug_id", ""))
 				var b_pos_m: Vector3 = b_res.get("catch_pos", player_actor.current_anchor_pos) as Vector3
 				if companion_moment != null:
@@ -12083,8 +12561,11 @@ func _on_checkin_completed(p_name: String, preset_id: String, hemi: String, layo
 		camera_rig.set_peek_yaw_immediate(0.0)
 		camera_rig.clear_outdoor_bounds()
 	if _maibot_companion != null and is_instance_valid(_maibot_companion):
-		_maibot_companion._seed_life_serial_cursor()
-		_maibot_companion._sync_gateway_permissions()
+		_maibot_companion.call("setup", self)
+	if _desktop_pet_mode != null and is_instance_valid(_desktop_pet_mode):
+		var cur_pet_id := String(_desktop_pet_mode.get("pet_resident_id")).strip_edges().to_lower()
+		if cur_pet_id.is_empty() or not is_playable_resident(cur_pet_id):
+			_desktop_pet_mode.set("pet_resident_id", "clover")
 	var rad_after := _get_stream_radius()
 	if rad_after != rad_r:
 		terrain_chunks.set_active_window(acre, rad_after, not terrain_reusable)
@@ -12369,24 +12850,37 @@ func _record_tour_life_event(summary: String, details: Dictionary, participants:
 		session.mark_dirty()
 
 
-func _record_harbor_life_event(summary: String, details: Dictionary) -> void:
-	## Harbor Phase 1: Records ONE concise objective fact entry into IsleDailyLife on returning home.
+func _record_harbor_life_event(summary: String, details: Dictionary = {}, actor_cid: String = "clover") -> void:
+	## Harbor Phase 1 / Phase 5: Records ONE concise objective fact entry into IsleDailyLife on returning home.
 	## NEVER mutates villagers.documents!
-	if villagers == null or villagers.life == null or clock == null:
+	var main_vil: Variant = get_main_module("villagers")
+	if main_vil == null:
+		main_vil = villagers
+	var main_clk: Variant = get_main_module("clock")
+	if main_clk == null:
+		main_clk = clock
+	var main_sess: Variant = get_main_session()
+	if main_sess == null:
+		main_sess = session
+	if main_vil == null or main_vil.life == null or main_clk == null:
 		return
-	if session != null and (session.read_only or session.is_ephemeral_scene):
+	if main_sess != null and (main_sess.read_only or main_sess.is_ephemeral_scene):
 		return
 	if summary.strip_edges().is_empty():
 		return
-	if session != null and not session.commit_unknown_locked:
-		session.commit_op("player", "harbor_return_summary", func() -> Dictionary:
-			villagers.life.record(self, "harbor", summary, details, ["clover"])
+	var eff_cid := actor_cid.strip_edges().to_lower()
+	if eff_cid.is_empty() or not is_playable_resident(eff_cid):
+		eff_cid = "clover"
+	var commit_actor := "player" if eff_cid == "clover" else eff_cid
+	if main_sess != null and not main_sess.commit_unknown_locked:
+		main_sess.commit_op(commit_actor, "harbor_return_summary", func() -> Dictionary:
+			main_vil.life.record(self, "harbor", summary, details, [eff_cid])
 			return {"ok": true}
 		)
 	else:
-		villagers.life.record(self, "harbor", summary, details, ["clover"])
-		if session != null:
-			session.mark_dirty()
+		main_vil.life.record(self, "harbor", summary, details, [eff_cid])
+		if main_sess != null:
+			main_sess.mark_dirty()
 
 
 func _try_open_airport() -> bool:
@@ -13062,7 +13556,8 @@ func is_camera_auto_follow_suppressed() -> bool:
 		return true
 	if _fish_charge_active:
 		return true
-	if fishing != null and String(fishing.cast_state) != "idle" and fishing.player_owned_cast:
+	var cam_f_cid := get_traveler_cid()
+	if fishing != null and fishing.is_resident_casting(cam_f_cid) and bool(fishing.get_cast_state(cam_f_cid).get("player_owned_cast", false)):
 		return true
 	## Explicit free camera (`view_cid == ""`), a null / hidden / cabin resident and a
 	## player-commanded route of ANY resident all suppress idle auto-follow.
@@ -13903,12 +14398,14 @@ func _on_pocket_action(action: String, slot_idx: int, extra: Dictionary) -> void
 				ui_root.show_toast("物品已变动")
 			ValleyPocketUiTheme.play_sfx("deny", self)
 			return
-	if bound_cid != "clover":
+	if bound_cid != "clover" and not is_traveling_resident(bound_cid):
 		_on_partner_pocket_action(bound_cid, target_pk, target_wl, action, slot_idx, extra)
 		return
+	var target_cl := get_resident_closet(bound_cid)
+	var commit_actor := "player" if bound_cid == "clover" else bound_cid
 	var is_indoor := is_interior_active()
 	var is_swim := swim_state != null and swim_state.is_in_water()
-	var is_rest := _is_player_resting()
+	var is_rest := _is_resident_resting(bound_cid)
 	var is_seated := _is_player_seated()
 	if is_rest and action in ["equip", "unequip", "eat", "drop", "place", "place_3d", "scatter_bait", "bury_bells", "plant", "pitch_tent", "place_partner_cabin", "wear_wetsuit", "wear_garment", "place_tailor_kit", "apply_compost", "open_airport", "use_medicine"]:
 		ui_root.show_toast("需先起身")
@@ -13926,7 +14423,7 @@ func _on_pocket_action(action: String, slot_idx: int, extra: Dictionary) -> void
 			_try_open_airport()
 		return
 	if action in ["tabletop_play", "tabletop_inspect"]:
-		var tt_sd := pockets.get_slot(slot_idx)
+		var tt_sd := target_pk.get_slot(slot_idx)
 		var tt_meta: Dictionary = tt_sd.get("meta", {}) as Dictionary if (tt_sd.get("meta") is Dictionary) else {}
 		var tt_bid := _resolve_tabletop_box_id_from_placement(String(tt_sd.get("id", "")), tt_meta)
 		if ui_root != null and ui_root.has_modal_built("pocket_modal") and ui_root.pocket_modal.is_open:
@@ -13957,7 +14454,7 @@ func _on_pocket_action(action: String, slot_idx: int, extra: Dictionary) -> void
 		return
 	if is_on_harbor() and action == "harbor_place":
 		if _harbor_shared_items != null:
-			var hp_r: Dictionary = harbor_shared_items.place_furniture_from_pocket(slot_idx, get_player_cell(), _get_facing_cell_dir())
+			var hp_r: Dictionary = harbor_shared_items.place_furniture_from_pocket(slot_idx, get_player_cell(), _get_facing_cell_dir(), Vector2i(-99999, -99999), 0, bound_cid)
 			if bool(hp_r.get("ok", false)):
 				ValleyPocketUiTheme.play_sfx("confirm", self)
 				if ui_root != null:
@@ -13972,7 +14469,7 @@ func _on_pocket_action(action: String, slot_idx: int, extra: Dictionary) -> void
 		return
 	if is_multiplayer_active() and (action == "harbor_drop" or (is_home_multiplayer() and action == "drop")):
 		if _harbor_shared_items != null:
-			var hd_r: Dictionary = harbor_shared_items.drop_gift_from_pocket(slot_idx, get_player_cell(), _get_facing_cell_dir())
+			var hd_r: Dictionary = harbor_shared_items.drop_gift_from_pocket(slot_idx, get_player_cell(), _get_facing_cell_dir(), Vector2i(-99999, -99999), bound_cid)
 			if bool(hd_r.get("ok", false)):
 				ValleyPocketUiTheme.play_sfx("confirm", self)
 				_sync_player_handheld_prop()
@@ -13990,22 +14487,22 @@ func _on_pocket_action(action: String, slot_idx: int, extra: Dictionary) -> void
 		if ui_root != null:
 			ui_root.show_toast("海港暂不支持摆放、栽种或丢弃物品")
 		return
-	if action == "drop" and pockets.is_slot_locked(slot_idx):
+	if action == "drop" and target_pk.is_slot_locked(slot_idx):
 		ValleyPocketUiTheme.play_sfx("deny", self)
 		if ui_root != null:
 			ui_root.show_toast("已锁定的物品不可丢弃")
 		return
-	if action == "drop" and String(pockets.get_slot(slot_idx).get("id", "")) in ["camp_tent_kit", "partner_cabin_kit", "harbor_pass"]:
+	if action == "drop" and String(target_pk.get_slot(slot_idx).get("id", "")) in ["camp_tent_kit", "partner_cabin_kit", "harbor_pass"]:
 		if ui_root != null:
 			ui_root.show_toast("重要通行物品不可丢弃")
 		return
 	if action == "place_partner_cabin" and villagers.manager_only and villagers.cabin_pending:
-		if String(pockets.get_slot(slot_idx).get("id", "")) != "partner_cabin_kit":
+		if String(target_pk.get_slot(slot_idx).get("id", "")) != "partner_cabin_kit":
 			return
 		_open_partner_cabin_placement(false, false)
 		return
 	if action == "pitch_tent" and onboarding.tent_pending:
-		if String(pockets.get_slot(slot_idx).get("id", "")) != "camp_tent_kit":
+		if String(target_pk.get_slot(slot_idx).get("id", "")) != "camp_tent_kit":
 			return
 		_begin_building_place_mode("player_tent", false, false, slot_idx)
 		return
@@ -14016,7 +14513,7 @@ func _on_pocket_action(action: String, slot_idx: int, extra: Dictionary) -> void
 					ui_root.show_toast("该物品受保护或不支持做客摆放")
 				ValleyPocketUiTheme.play_sfx("deny", self)
 				return
-			var selected := pockets.get_slot(slot_idx)
+			var selected := target_pk.get_slot(slot_idx)
 			ui_root.open_outdoor_decor_place(slot_idx,String(selected.get("id","")),String(selected.get("variant","")))
 		else:
 			ui_root.show_toast("需要主人开放共同布置")
@@ -14025,23 +14522,23 @@ func _on_pocket_action(action: String, slot_idx: int, extra: Dictionary) -> void
 		if is_away_from_main_island():
 			action = "place"
 		else:
-			var p3_sd := pockets.get_slot(slot_idx)
+			var p3_sd := target_pk.get_slot(slot_idx)
 			if not p3_sd.is_empty() and ui_root != null:
 				ui_root.open_outdoor_decor_place(slot_idx, String(p3_sd.get("id", "")), String(p3_sd.get("variant", "")))
 			return
 	var pc := get_player_cell()
 	var fdir := _get_facing_cell_dir()
-	var pre_act_slot := pockets.get_slot(slot_idx)
+	var pre_act_slot := target_pk.get_slot(slot_idx)
 	var pre_eat_slot := pre_act_slot if action == "eat" else {}
 	var defer_pocket_io: bool = action in ["toggle_lock", "sort", "equip", "unequip", "split_one", "split_slot", "move_slot", "drop", "place", "scatter_bait"]
-	var res := session.commit_op("player", "pocket_%s" % action, func() -> Dictionary:
+	var res := session.commit_op(commit_actor, "pocket_%s" % action, func() -> Dictionary:
 		if is_swim and action in ["equip", "unequip", "drop", "place", "place_3d", "scatter_bait", "bury_bells", "plant", "pitch_tent", "wear_wetsuit", "wear_garment", "place_tailor_kit", "apply_compost"]:
 			return {"ok": false, "reason": "player_swimming"}
 		if is_indoor and action in ["drop", "place", "place_3d", "scatter_bait", "bury_bells", "plant", "pitch_tent", "place_tailor_kit", "apply_compost"]:
 			return {"ok": false, "reason": "outdoor_only_action"}
 		match action:
 			"toggle_lock":
-				var item := pockets.get_slot(slot_idx)
+				var item := target_pk.get_slot(slot_idx)
 				if item.is_empty() or not villagers.manager_only:
 					return {"ok": false, "reason": "empty_slot"}
 				var meta: Dictionary = item.get("meta", {})
@@ -14050,32 +14547,37 @@ func _on_pocket_action(action: String, slot_idx: int, extra: Dictionary) -> void
 				else:
 					meta["locked"] = true
 				item["meta"] = meta
-				pockets.edit_slots()[slot_idx] = item
+				target_pk.edit_slots()[slot_idx] = item
 				return {"ok": true}
 			"sort":
-				pockets.sort_pockets()
+				target_pk.sort_pockets()
 				return {"ok": true}
 			"equip":
 				_active_cafe_dine_in_prop = ""
 				_active_cafe_dine_in_timer = 0.0
-				return {"ok": pockets.equip_slot(slot_idx)}
+				return {"ok": target_pk.equip_slot(slot_idx)}
 			"unequip":
 				_active_cafe_dine_in_prop = ""
 				_active_cafe_dine_in_timer = 0.0
-				pockets.unequip()
+				target_pk.unequip()
 				return {"ok": true}
 			"eat":
 				_active_cafe_dine_in_prop = ""
 				_active_cafe_dine_in_timer = 0.0
+				if bound_cid != "clover":
+					var r_bd_e := get_resident_body(bound_cid)
+					if r_bd_e == null:
+						return {"ok": false, "reason": "not_resident"}
+					return r_bd_e.eat(self, slot_idx, target_pk.get_slot(slot_idx), false, bound_cid)
 				if villagers.manager_only:
-					return villagers.life.eat(self, slot_idx, pockets.get_slot(slot_idx), false)
+					return villagers.life.eat(self, slot_idx, target_pk.get_slot(slot_idx), false)
 				return trees.eat_from_pocket(slot_idx)
 			"split_one":
-				return pockets.split_one(slot_idx)
+				return target_pk.split_one(slot_idx)
 			"split_slot":
-				return pockets.split_slot(slot_idx, int(extra.get("qty", 1)), int(extra.get("target_slot", -1)))
+				return target_pk.split_slot(slot_idx, int(extra.get("qty", 1)), int(extra.get("target_slot", -1)))
 			"move_slot":
-				return pockets.move_or_merge_slot(slot_idx, int(extra.get("target_slot", -1)))
+				return target_pk.move_or_merge_slot(slot_idx, int(extra.get("target_slot", -1)))
 			"drop":
 				return trees.drop_from_pocket(slot_idx, pc, fdir)
 			"place":
@@ -14167,18 +14669,20 @@ func _on_pocket_action(action: String, slot_idx: int, extra: Dictionary) -> void
 			"wear_wetsuit":
 				if tile_map != null and tile_map.is_lake():
 					return {"ok": false, "reason": "lake_no_diving"}
-				var ws_sd := pockets.get_slot(slot_idx)
+				var ws_sd := target_pk.get_slot(slot_idx)
 				var ws_id := String(ws_sd.get("id", ""))
 				if not (ws_id in IsleClosetScript.WETSUIT_IDS):
 					return {"ok": false, "reason": "not_wetsuit"}
-				closet.grant_garment(ws_id, 0)
-				var eq_w := closet.equip_garment("outfit", ws_id, 0)
+				if target_cl == null:
+					return {"ok": false, "reason": "not_resident"}
+				target_cl.grant_garment(ws_id, 0)
+				var eq_w := target_cl.equip_garment("outfit", ws_id, 0)
 				if not bool(eq_w.get("ok", false)):
 					return eq_w
-				pockets.remove_slot(slot_idx, 1)
+				target_pk.remove_slot(slot_idx, 1)
 				return {"ok": true, "wetsuit_id": ws_id}
 			"wear_garment":
-				return wear_pocket_garment(slot_idx)
+				return wear_pocket_garment(slot_idx, bound_cid)
 			"place_tailor_kit":
 				if is_away_from_main_island():
 					return {"ok": false, "reason": "on_mystery_tour"}
@@ -14258,7 +14762,7 @@ func _on_pocket_action(action: String, slot_idx: int, extra: Dictionary) -> void
 				sea_field.rebuild(tile_map, tile_nav)
 		elif action == "wear_garment":
 			ValleyPocketUiTheme.play_sfx("confirm", self)
-			_refresh_player_closet_appearance()
+			refresh_resident_closet_appearance(bound_cid)
 		elif action == "plant":
 			var pl_c: Vector2i = res.get("cell", front_c) as Vector2i
 			var pl_wp := (amap_pa.cell_center_world(pl_c.x, pl_c.y) if (amap_pa != null and amap_pa.in_bounds(pl_c.x, pl_c.y)) else front_wp) + Vector3(0.0, 0.14, 0.0)
@@ -14277,7 +14781,7 @@ func _on_pocket_action(action: String, slot_idx: int, extra: Dictionary) -> void
 				sea_field.rebuild(tile_map, tile_nav)
 		elif action == "wear_wetsuit":
 			ValleyPocketUiTheme.play_sfx("confirm", self)
-			_refresh_player_closet_appearance()
+			refresh_resident_closet_appearance(bound_cid)
 		elif action == "place_tailor_kit":
 			ValleyPocketUiTheme.play_sfx("success", self)
 			tile_nav.setup(tile_map)
@@ -14605,15 +15109,21 @@ func _on_title_changed(pref: String, suff: String) -> void:
 func _on_tool_ring_chosen(ring_idx: int) -> void:
 	if not _require_hero_control():
 		return
-	if _is_player_resting():
+	var act_cid := get_traveler_cid() if (is_on_harbor() or is_visiting_home()) else "clover"
+	var act_pk := get_resident_pockets(act_cid)
+	var act_ring := get_resident_tool_ring(act_cid)
+	if act_pk == null or act_ring == null:
+		return
+	if _is_resident_resting(act_cid):
 		if ui_root != null:
 			ui_root.show_toast("需先起身")
 		return
-	var res := session.commit_op("player", "equip_tool_ring", func() -> Dictionary:
+	var commit_actor := "player" if act_cid == "clover" else act_cid
+	var res := session.commit_op(commit_actor, "equip_tool_ring", func() -> Dictionary:
 		var lm := _require_land_mode(true, true)
 		if not bool(lm.get("ok", false)):
 			return lm
-		return tool_ring.equip_from_ring(ring_idx, pockets)
+		return act_ring.equip_from_ring(ring_idx, act_pk)
 	, "", {}, true)
 	if bool(res.get("ok", false)):
 		ValleyPocketUiTheme.play_sfx("confirm", self)
@@ -14632,15 +15142,20 @@ func _on_tool_ring_chosen(ring_idx: int) -> void:
 func _on_tool_unequip() -> void:
 	if not _require_hero_control():
 		return
-	if _is_player_resting():
+	var act_cid := get_traveler_cid() if (is_on_harbor() or is_visiting_home()) else "clover"
+	var act_pk := get_resident_pockets(act_cid)
+	if act_pk == null:
+		return
+	if _is_resident_resting(act_cid):
 		if ui_root != null:
 			ui_root.show_toast("需先起身")
 		return
-	var res := session.commit_op("player", "unequip_tool", func() -> Dictionary:
+	var commit_actor := "player" if act_cid == "clover" else act_cid
+	var res := session.commit_op(commit_actor, "unequip_tool", func() -> Dictionary:
 		var lm := _require_land_mode(true, true)
 		if not bool(lm.get("ok", false)):
 			return lm
-		pockets.unequip()
+		act_pk.unequip()
 		return {"ok": true}
 	, "", {}, true)
 	if not bool(res.get("ok", false)):
@@ -15149,6 +15664,35 @@ func _do_donate_shop_t1() -> void:
 
 func enter_player_home(room_id: String = "main", target_home_id: String = "") -> Dictionary:
 	_rebind_resident_movers()
+	if is_visiting_home():
+		if not home_visit.can_enter("home:player", room_id):
+			return {"ok": false, "reason": "private_room"}
+		var lm_v := _require_land_mode(true, false)
+		if not bool(lm_v.get("ok", false)):
+			return lm_v
+		var stg_v := _ensure_interior_stage()
+		if stg_v == null:
+			return {"ok": false, "reason": "no_interior_stage"}
+		_deactivate_terraforming_helmet()
+		ui_root.close_all_modals()
+		if ui_root != null and ui_root.hud != null:
+			ui_root.hud.clear_toast()
+		var tr_eh := get_traveler_cid()
+		_cancel_active_player_cast_if_any()
+		_stand_up_if_seated(true, tr_eh)
+		var res_v: Dictionary = interior_stage.enter("home:player", room_id, "front")
+		if bool(res_v.get("ok", false)):
+			play_actor_interaction(player_actor, "interact_touch")
+			_play_world_foley("door_step")
+			ValleyPocketUiTheme.play_sfx("open", self)
+			_apply_season_visuals()
+			_sync_player_handheld_prop()
+			view_cid = tr_eh
+			controlled_cid = tr_eh
+			_sync_resident_bindings_after_actor_change(true)
+			if ui_root != null:
+				ui_root.pulse_room_reveal()
+		return res_v
 	var hid := target_home_id.strip_edges()
 	if hid.is_empty():
 		hid = IsleHomesStoreScript.HERO_HOME_ID
@@ -15174,6 +15718,7 @@ func enter_player_home(room_id: String = "main", target_home_id: String = "") ->
 	if ui_root != null and ui_root.hud != null:
 		ui_root.hud.clear_toast()
 	var prev_out_pos := player_actor.current_anchor_pos if (player_actor != null and not is_interior_active()) else Vector3.INF
+	_cancel_active_player_cast_if_any()
 	_stand_up_if_seated()
 	var home_pid := _get_player_house_placement_id(hid)
 	interior_stage.set_home_party_walls(_compute_building_party_walls(home_pid))
@@ -15216,7 +15761,8 @@ func _bake_resident_indoor_record(vid: String, reg_p: ValleyCharacterRegistry) -
 			p_cl.ensure_equipped_owned()
 			p_cl_use = p_cl
 		var cache_tag := "isle_manager_live" if key == IsleVillagersScript.MANAGER_ID else ("isle_res_live_" + key)
-		rec = IsleClosetScript.bake_live_player_record(base_rec_p, p_cl_use, designs, reg_p, disp, cache_tag)
+		var main_designs: Variant = get_main_module("designs")
+		rec = IsleClosetScript.bake_live_player_record(base_rec_p, p_cl_use, main_designs if main_designs != null else designs, reg_p, disp, cache_tag)
 	if rec.is_empty() and world_props != null and reg_p != null:
 		rec = world_props._ensure_unique_npc_record(reg_p, key, disp)
 	if rec.is_empty():
@@ -15691,6 +16237,19 @@ func _tick_partner_fourth_wall_camera(delta: float, is_indoor: bool) -> void:
 func switch_interior_room(target_room: String, entry: String = "front") -> Dictionary:
 	if not is_interior_active():
 		return {"ok": false, "reason": "not_in_interior"}
+	if is_visiting_home():
+		var tr_sw := get_traveler_cid()
+		_stand_up_if_seated(true, tr_sw)
+		var res_sw = interior_stage.switch_room(target_room, entry)
+		if bool(res_sw.get("ok", false)):
+			play_actor_interaction(player_actor, "interact_touch")
+			view_cid = tr_sw
+			controlled_cid = tr_sw
+			_sync_resident_bindings_after_actor_change(true)
+			ValleyPocketUiTheme.play_sfx("tab", self)
+			ui_root.refresh_all_views()
+			ui_root.pulse_room_reveal()
+		return res_sw
 	var cur_site := String(interior_stage.site_id)
 	var is_ph := IsleIndoorWorldScript.is_player_home_site(cur_site)
 	var cur_hid := IsleIndoorWorldScript.home_id_from_site_id(cur_site) if is_ph else ""
@@ -15761,6 +16320,64 @@ func exit_interior() -> Dictionary:
 	_rebind_resident_movers()
 	if not is_interior_active():
 		return {"ok": false, "reason": "not_in_interior"}
+	if is_visiting_home():
+		var tr_ex := get_traveler_cid()
+		var prev_site_v := String(interior_stage.site_id)
+		var is_ph_v := IsleIndoorWorldScript.is_player_home_site(prev_site_v)
+		if player_actor != null and is_instance_valid(player_actor):
+			if String(player_actor.active_activity_posture) in ["sitting", "reading", "napping"]:
+				player_actor.clear_activity_posture()
+			if String(player_actor.equipped_prop_id) == "book":
+				player_actor.unequip_handheld_prop(false)
+		_stand_up_if_seated(true, tr_ex)
+		_active_cafe_dine_in_prop = ""
+		_active_cafe_dine_in_timer = 0.0
+		if ui_root != null and ui_root.is_modal_open("decor_ui"):
+			ui_root.decor_ui.close_mode()
+		if harbor_peers != null:
+			harbor_peers.detach_indoor_peers_before_interior_exit()
+		var custom_return_v := Vector3.INF
+		if is_ph_v and tile_map != null:
+			var ret_pos_v: Vector3 = interior_stage._outdoor_return_pos as Vector3
+			var ret_cell_v := IsleTileMapScript.world_to_cell(ret_pos_v.x, ret_pos_v.z) if ret_pos_v.is_finite() else Vector2i(-1, -1)
+			var ret_ok_v: bool = (
+				ret_pos_v.is_finite()
+				and tile_map.in_bounds(ret_cell_v.x, ret_cell_v.y)
+				and tile_map.get_walkable_land(ret_cell_v.x, ret_cell_v.y)
+				and (tile_nav == null or tile_nav.is_walkable(ret_cell_v.x, ret_cell_v.y))
+			)
+			if not ret_ok_v:
+				for gp_v in tile_map.placements.values():
+					if gp_v is Dictionary and String((gp_v as Dictionary).get("kind", "")) in ["player_house", "player_tent"]:
+						var gpl := gp_v as Dictionary
+						var gcx := int(gpl.get("cx", -1))
+						var gcz := int(gpl.get("cz", -1))
+						if gcx >= 0:
+							custom_return_v = _find_building_front_door_pos(tile_map, gcx, gcz, maxi(3, int(gpl.get("w", 4))), maxi(3, int(gpl.get("h", 3))))
+							break
+		var res_v = interior_stage.exit(view_cid.is_empty(), true, custom_return_v)
+		if bool(res_v.get("ok", false)):
+			if player_actor != null and is_instance_valid(player_actor):
+				player_actor.visible = true
+			view_cid = tr_ex
+			controlled_cid = tr_ex
+			_rebind_resident_movers(true)
+			_sync_view_target_and_hud(false)
+			if camera_rig != null and player_actor != null and is_instance_valid(player_actor) and camera_rig.has_method("snap_immediate"):
+				camera_rig.call("snap_immediate", player_actor.current_anchor_pos)
+			play_actor_interaction(player_actor, "interact_touch")
+			_play_world_foley("door_step")
+			ValleyPocketUiTheme.play_sfx("open", self)
+			_apply_season_visuals()
+			_sync_world_visual_hooks()
+			_sync_player_handheld_prop()
+			var out_cell_v := get_player_cell()
+			var out_acre_v := IsleTileMapScript.cell_to_acre(out_cell_v.x, out_cell_v.y)
+			_refresh_fauna_and_water_anchors(out_acre_v)
+			_sync_isle_atmosphere(true)
+			if ui_root != null:
+				ui_root.pulse_room_reveal()
+		return res_v
 	var prev_site := String(interior_stage.site_id)
 	var prev_room := String(interior_stage.room_id)
 	var is_ph := IsleIndoorWorldScript.is_player_home_site(prev_site)
@@ -15780,12 +16397,13 @@ func exit_interior() -> Dictionary:
 		return {"ok": true, "view_unmounted": true}
 
 	var was_harbor_cafe := is_in_harbor_cafe()
+	var exit_is_clover := (not was_harbor_cafe) or get_traveler_cid() == "clover"
 	var clover_entry_door := Vector2i(-1, -1)
 	if is_ph and indoor_world != null:
 		var c_pres_ex: Dictionary = indoor_world.get_presence("clover")
 		if c_pres_ex.get("entry_door_cell") is Vector2i:
 			clover_entry_door = c_pres_ex["entry_door_cell"] as Vector2i
-	if hero_life.indoors or not hero_life.activity.is_empty() or not hero_life.book_source.is_empty():
+	if exit_is_clover and (hero_life.indoors or not hero_life.activity.is_empty() or not hero_life.book_source.is_empty()):
 		hero_life.interrupt(self, true)
 		hero_life.book_source = ""
 	if player_actor != null and is_instance_valid(player_actor):
@@ -15793,10 +16411,10 @@ func exit_interior() -> Dictionary:
 			player_actor.clear_activity_posture()
 		if String(player_actor.equipped_prop_id) == "book":
 			player_actor.unequip_handheld_prop(false)
-	if villagers.manager_only and villagers.life.mode != "awake":
+	if exit_is_clover and villagers.manager_only and villagers.life.mode != "awake":
 		if not hero_life.request_rest(self, "awake").ok:
 			return {"ok": false, "reason": "wake_failed"}
-	_stand_up_if_seated()
+	_stand_up_if_seated(true, get_traveler_cid() if was_harbor_cafe else "clover")
 	if is_ph:
 		indoor_world.unregister_clover(self)
 	_active_cafe_dine_in_prop = ""
@@ -15828,12 +16446,13 @@ func exit_interior() -> Dictionary:
 	var res = interior_stage.exit(view_cid.is_empty(), true, custom_return_w)
 	if bool(res.get("ok", false)):
 		## Phase 4B STRICT INVARIANT: keep outdoor actors hidden for EVERY resident still living indoors!
-		for in_cid in indoor_world.list_all_indoor_residents():
-			if in_cid == "clover":
-				continue
-			var oa_in := _outdoor_resident_actor(in_cid)
-			if oa_in != null and is_instance_valid(oa_in):
-				oa_in.visible = false
+		if not was_harbor_cafe:
+			for in_cid in indoor_world.list_all_indoor_residents():
+				if in_cid == "clover":
+					continue
+				var oa_in := _outdoor_resident_actor(in_cid)
+				if oa_in != null and is_instance_valid(oa_in):
+					oa_in.visible = false
 		## R7-P2-03: if an outdoor resident (e.g. Partner who already left `home_visit` via an Agent
 		## command) is standing on Clover's door landing spot, shift exiting Clover to a free adjacent
 		## porch cell while keeping the already-outdoors resident's position intact.
@@ -15857,7 +16476,7 @@ func exit_interior() -> Dictionary:
 						camera_rig.call("snap_immediate", safe_clover_w)
 		## R5-01 / R6-04: leaving `home:player` cleanly ends ONLY Partner's legacy follow-player
 		## `home_visit` (NEVER evicting a Partner or any resident independently living in `indoor_world`!).
-		if autonomy != null and autonomy.is_partner_visiting_home(IsleVillagersScript.MANAGER_ID) and not indoor_world.is_indoors(IsleVillagersScript.MANAGER_ID):
+		if not was_harbor_cafe and autonomy != null and autonomy.is_partner_visiting_home(IsleVillagersScript.MANAGER_ID) and not indoor_world.is_indoors(IsleVillagersScript.MANAGER_ID):
 			var avoid_c := player_actor.current_anchor_pos if (player_actor != null and is_instance_valid(player_actor)) else Vector3.INF
 			_end_partner_home_visit_to_porch(IsleVillagersScript.MANAGER_ID, avoid_c)
 		## R3-13: the interior nodes (indoor NPC cameos) are destroyed by now, so EVERY resident
@@ -15948,7 +16567,8 @@ func _update_indoor_context_prompt(delta_s: float = 0.016) -> void:
 	var p := ctl_act.current_anchor_pos
 	var ctl_bd := get_resident_body(ctl_in)
 	var rest_in := String(ctl_bd.mode) if ctl_bd != null else "awake"
-	var seated_in := _indoor_seated if ctl_in == "clover" else (indoor_world != null and not (indoor_world.get_presence(ctl_in).get("seat", {}) as Dictionary).is_empty())
+	var act_is_stage_hero := (ctl_in == "clover") or is_traveling_resident(ctl_in)
+	var seated_in := _indoor_seated if act_is_stage_hero else (indoor_world != null and not (indoor_world.get_presence(ctl_in).get("seat", {}) as Dictionary).is_empty())
 	var w_rev_in := int(session.world_revision) if session != null else 0
 	var in_sig := "%s|%d:%d|%s|%s|%d|%d|%s|%d" % [
 		ctl_in, int(roundf(p.x * 6.0)), int(roundf(p.z * 6.0)),
@@ -15967,12 +16587,12 @@ func _update_indoor_context_prompt(delta_s: float = 0.016) -> void:
 		return
 	var p2 := Vector2(p.x, p.z)
 	var entries: Array[Dictionary] = []
-	if ctl_in == "clover" and companion_moment != null and companion_moment.is_moment_active():
+	if ctl_in == "clover" and not is_visiting_home() and companion_moment != null and companion_moment.is_moment_active():
 		var in_m_pills := IsleContextMenuScript.build_show_and_tell_pills(companion_moment.get_active_moment())
 		var ent_im := _make_nearby_entry("companion_moment", "展示小物", in_m_pills, 0.0, 6, "sparkle")
 		if not ent_im.is_empty():
 			entries.append(ent_im)
-	if ctl_in == "clover" and interior_stage.site_id == Cabin.SITE and interior_stage.room_id == "main" and interior_stage.has_method("get_exhibition_plinth_node"):
+	if ctl_in == "clover" and not is_visiting_home() and interior_stage.site_id == Cabin.SITE and interior_stage.room_id == "main" and interior_stage.has_method("get_exhibition_plinth_node"):
 		for slot_id in ["exhibit_plinth_0", "exhibit_plinth_1"]:
 			var pnode: Node3D = interior_stage.call("get_exhibition_plinth_node", slot_id) as Node3D
 			if pnode != null and is_instance_valid(pnode):
@@ -15986,7 +16606,7 @@ func _update_indoor_context_prompt(delta_s: float = 0.016) -> void:
 						entries.append(ent_ep)
 
 	# 1. Nearby indoor NPCs (Partner in Partner Cabin lobby/upstairs or visiting player home, cafe guests)
-	if ctl_in == "clover" and (interior_stage.site_id in ["cafe_shop", Cabin.SITE] or IsleIndoorWorldScript.is_player_home_site(String(interior_stage.site_id))):
+	if act_is_stage_hero and (interior_stage.site_id in ["cafe_shop", Cabin.SITE] or IsleIndoorWorldScript.is_player_home_site(String(interior_stage.site_id))):
 		var npc_near_r := 4.85 if (interior_stage.site_id == Cabin.SITE and interior_stage.room_id == "main") else (4.20 if interior_stage.site_id == "cafe_shop" else 3.05)
 		for in_npc in interior_stage.get_nearby_indoor_npcs(p, npc_near_r):
 			var nid := String(in_npc.get("npc_id", ""))
@@ -16037,7 +16657,7 @@ func _update_indoor_context_prompt(delta_s: float = 0.016) -> void:
 		if edge_d > 1.38:
 			continue
 		var fpos: Vector3 = fent["world_pos"] as Vector3
-		var f_acts := _build_indoor_furniture_actions(fent, fpos, true) if ctl_in == "clover" else _build_partner_indoor_furniture_actions(ctl_in, fent, fpos, true)
+		var f_acts := _build_indoor_furniture_actions(fent, fpos, true) if act_is_stage_hero else _build_partner_indoor_furniture_actions(ctl_in, fent, fpos, true)
 		if f_acts.is_empty():
 			continue
 		var fiid := String(fent.get("id", ""))
@@ -18289,7 +18909,7 @@ func _faint_player_home(toast_msg: String) -> void:
 	if bugs != null:
 		bugs.clear_hostile_pursuits()
 	if fishing != null:
-		fishing.cancel_cast()
+		_cancel_active_player_cast_if_any()
 	var dst := Vector2i(56, 68)
 	if is_on_harbor() and harbor_excursion.harbor_map != null:
 		dst = harbor_excursion.harbor_info.get("spawn_cell", _harbor_gen_script().SPAWN_CELL) as Vector2i
@@ -18308,9 +18928,13 @@ func _faint_player_home(toast_msg: String) -> void:
 		ui_root.show_toast(toast_msg)
 
 
-func _stand_up_if_seated(instant := true) -> void:
+func _stand_up_if_seated(instant := true, for_cid: String = "") -> void:
 	if player_actor == null:
 		return
+	var active_actor_cid := for_cid.strip_edges().to_lower()
+	if active_actor_cid.is_empty():
+		active_actor_cid = get_traveler_cid() if (is_on_harbor() or is_visiting_home()) else "clover"
+	var touch_clover_indoor := (active_actor_cid == "clover") and not _suppress_indoor_world_stand_up and not is_visiting_home() and not is_on_harbor()
 	if _harbor_on_photo_stage:
 		leave_harbor_photo_stage(instant, true)
 		return
@@ -18320,8 +18944,8 @@ func _stand_up_if_seated(instant := true) -> void:
 			player_actor.begin_driven_control()
 		return
 	if not (_indoor_seated or _outdoor_seated):
-		var hl_carrying_book := hero_life != null and (hero_life.activity == "read" or not hero_life.book_source.is_empty())
-		if not _suppress_indoor_world_stand_up and not hl_carrying_book and indoor_world != null and indoor_world.is_indoors("clover"):
+		var hl_carrying_book := (active_actor_cid == "clover") and hero_life != null and (hero_life.activity == "read" or not hero_life.book_source.is_empty())
+		if touch_clover_indoor and not hl_carrying_book and indoor_world != null and indoor_world.is_indoors("clover"):
 			var crec_st: Dictionary = indoor_world._presence["clover"] as Dictionary
 			if String(crec_st.get("activity", "")) in ["sit", "read", "sleep", "rest"] or not String(crec_st.get("book_source", "")).is_empty():
 				crec_st["activity"] = ""
@@ -18356,7 +18980,7 @@ func _stand_up_if_seated(instant := true) -> void:
 	if was_harbor_seat and is_multiplayer_active() and harbor_net != null:
 		_sync_harbor_local_move(floor_pos, false)
 		harbor_net.send_state({"seat_uid": ""})
-	if not _suppress_indoor_world_stand_up:
+	if touch_clover_indoor:
 		indoor_world.release_slots_for(self, "clover")
 		if indoor_world.is_indoors("clover"):
 			var crec: Dictionary = indoor_world._presence["clover"] as Dictionary
@@ -18399,7 +19023,7 @@ func _take_seat(seat: Dictionary, indoor: bool, instant := false) -> void:
 		if is_home_multiplayer():
 			_harbor_active_seat_uid = "%s:%s:%d" % [multiplayer_zone(),_indoor_seat_uid,int(seat.get("slot",0))]
 			harbor_net.send_state({"zone":multiplayer_zone(),"seat_uid":_harbor_active_seat_uid})
-		if is_interior_active() and interior_stage != null and IsleIndoorWorldScript.is_player_home_site(String(interior_stage.site_id)) and not _indoor_seat_room.is_empty() and not _indoor_seat_uid.is_empty():
+		if not is_visiting_home() and not is_on_harbor() and is_interior_active() and interior_stage != null and IsleIndoorWorldScript.is_player_home_site(String(interior_stage.site_id)) and not _indoor_seat_room.is_empty() and not _indoor_seat_uid.is_empty():
 			var sl_i := int(seat.get("slot", 0))
 			indoor_world.claim_slot(self, "clover", stage_hid, _indoor_seat_room, _indoor_seat_uid, sl_i)
 			if indoor_world.is_in_room("clover", stage_hid, _indoor_seat_room):
@@ -18452,7 +19076,7 @@ func _resolve_free_indoor_seat(entry: Dictionary, hint: Vector3, preferred_slot:
 	if entry.is_empty() or interior_stage == null:
 		return {}
 	var f_uid := String(entry.get("uid", ""))
-	var is_ph := IsleIndoorWorldScript.is_player_home_site(String(interior_stage.site_id))
+	var is_ph := (not is_visiting_home()) and IsleIndoorWorldScript.is_player_home_site(String(interior_stage.site_id))
 	var stage_hid := get_active_stage_home_id()
 	var stage_rid := String(interior_stage.room_id)
 	var pref := _indoor_seat(entry, hint, preferred_slot)
@@ -18515,7 +19139,7 @@ func _resolve_free_indoor_bed_seat(entry: Dictionary, hint: Vector3, preferred_s
 	var f_uid := String(entry.get("uid", ""))
 	if f_uid.is_empty():
 		return {"ok": false, "reason": "missing_bed"}
-	var is_ph := IsleIndoorWorldScript.is_player_home_site(String(interior_stage.site_id))
+	var is_ph := (not is_visiting_home()) and IsleIndoorWorldScript.is_player_home_site(String(interior_stage.site_id))
 	if is_ph and indoor_world != null:
 		var stage_hid := get_active_stage_home_id()
 		var stage_rid := String(interior_stage.room_id)
@@ -18567,7 +19191,7 @@ func _restore_bed(bed: Dictionary) -> void:
 
 
 func _handle_indoor_furniture_interact(act: Dictionary) -> void:
-	if not is_interior_active() or player_actor == null or not is_clover_on_active_stage():
+	if not is_interior_active() or player_actor == null or not is_active_actor_on_stage():
 		return
 	var fuid := String(act.get("uid", ""))
 	var sub := String(act.get("sub", "admire"))
@@ -18577,7 +19201,7 @@ func _handle_indoor_furniture_interact(act: Dictionary) -> void:
 
 	var active_h_in := get_active_stage_home()
 	var is_ph_in := IsleIndoorWorldScript.is_player_home_site(String(interior_stage.site_id))
-	if sub == "sign" and db.item_has_tag(fiid, "sign") and is_ph_in and not designs.slots.is_empty():
+	if sub == "sign" and db.item_has_tag(fiid, "sign") and is_ph_in and not is_visiting_home() and not designs.slots.is_empty():
 		var room: String = interior_stage.room_id
 		var md: Dictionary = active_h_in.find_room_item(room, fuid).get("meta", {}).duplicate(true)
 		md.design_id = _next_sign_design(md.get("design_id", ""))
@@ -18587,7 +19211,7 @@ func _handle_indoor_furniture_interact(act: Dictionary) -> void:
 		if result.ok:
 			IsleWorldPropsScript.Landscape.sign_face(interior_stage.get_furniture_node(fuid), fiid, md, designs, db.get_item(fiid))
 		return
-	if sub == "read" and fiid == "furn_bookshelf" and is_ph_in and villagers.manager_only:
+	if sub == "read" and fiid == "furn_bookshelf" and is_ph_in and not is_visiting_home() and villagers.manager_only:
 		hero_life.player_hold = 0.0
 		hero_life.leave_home = false
 		hero_life.start(self, {"kind": "read", "uid": fuid})
@@ -18672,7 +19296,7 @@ func _handle_indoor_furniture_interact(act: Dictionary) -> void:
 			_do_sleep_into_day2()
 			return
 		var hint: Vector3 = act.get("seat_hint", player_actor.current_anchor_pos)
-		if villagers.manager_only and is_ph_in:
+		if villagers.manager_only and is_ph_in and not is_visiting_home():
 			hero_life.request_rest(self, act.get("mode", "rest"), false, fuid, hint)
 			return
 		var free_b_leg := _resolve_free_indoor_bed_seat(fent, hint)
@@ -18853,11 +19477,11 @@ func is_desktop_pet_active() -> bool:
 	return _desktop_pet_mode != null and is_instance_valid(_desktop_pet_mode) and bool(_desktop_pet_mode.get("is_active"))
 
 
-func enter_desktop_pet_mode() -> Dictionary:
+func enter_desktop_pet_mode(target_cid: String = "") -> Dictionary:
 	var dpm := _ensure_desktop_pet_mode()
 	if dpm == null or not is_instance_valid(dpm):
 		return {"ok": false, "reason": "desktop_pet_unmounted"}
-	return dpm.call("enter_mode") as Dictionary
+	return dpm.call("enter_mode", target_cid) as Dictionary
 
 
 func exit_desktop_pet_mode(immediate: bool = false) -> Dictionary:
@@ -18950,6 +19574,7 @@ func shutdown_kernel() -> void:
 		var cat_sd: Variant = game.get("catalog")
 		if cat_sd != null and cat_sd.has_method("clear_indoor_daylight_field"):
 			cat_sd.call("clear_indoor_daylight_field")
+	_clear_stay_behind_actors()
 	if _world_root != null and is_instance_valid(_world_root):
 		_clear_startup_dock_preview_residents()
 		if _world_root.get_parent() != null:
@@ -19577,7 +20202,7 @@ func depart_mystery_tour(force_archetype: String = "", force_biome: String = "",
 		return plan_res
 	_prepare_clover_for_island_departure()
 	_deactivate_terraforming_helmet()
-	_stand_up_if_seated(true)
+	_stand_up_if_seated(true, "clover")
 	if hero_life != null:
 		hero_life.interrupt(self, false)
 	if player_controller != null:
@@ -19805,15 +20430,28 @@ func _sync_fishing_quota_to_critterpedia() -> void:
 		critterpedia.daily_fish_spawn_count = fishing.daily_spawn_count
 
 
-func depart_to_harbor(manual_player_ui: bool = false) -> Dictionary:
+func depart_to_harbor(manual_player_ui: bool = false, explicit_cid: String = "") -> Dictionary:
 	if is_home_multiplayer():
 		return {"ok":false,"reason":"home_session_active"}
-	## Public Harbor ("海港") Solo Excursion Departure (Phase 1).
+	## Public Harbor ("海港") Solo Excursion Departure (Phase 1 / Phase 5B).
 	## Strict Agency Guard: ONLY manual player UI interaction can depart (`manual_player_ui == true`)!
 	if not manual_player_ui:
 		return {"ok": false, "reason": "manual_player_ui_only"}
-	if swim_state != null and swim_state.is_in_water():
+	var depart_cid := "clover"
+	var clean_exp := explicit_cid.strip_edges().to_lower()
+	if not clean_exp.is_empty():
+		if not is_playable_resident(clean_exp):
+			return {"ok": false, "reason": "unknown_resident"}
+		depart_cid = clean_exp
+	else:
+		var cur_ctl := controlled_cid.strip_edges().to_lower()
+		depart_cid = cur_ctl if is_playable_resident(cur_ctl) else "clover"
+	if is_resident_swimming(depart_cid):
 		return {"ok": false, "reason": "player_swimming"}
+	if _is_resident_resting(depart_cid):
+		return {"ok": false, "reason": "resident_sleeping"}
+	if fishing != null and fishing.has_method("is_resident_casting") and bool(fishing.call("is_resident_casting", depart_cid)):
+		return {"ok": false, "reason": "resident_fishing"}
 	if mystery_tour != null and mystery_tour.is_active:
 		return {"ok": false, "reason": "on_mystery_tour"}
 	if is_on_harbor():
@@ -19824,11 +20462,22 @@ func depart_to_harbor(manual_player_ui: bool = false) -> Dictionary:
 		if ui_root != null:
 			ui_root.show_toast("先安顿好营地再前往海港吧")
 		return {"ok": false, "reason": "day1_setup_pending"}
-	if not _harbor_excursion_script().is_harbor_pass_unlocked(nook_stop, pockets, home):
+	var depart_pk := get_resident_pockets(depart_cid)
+	var depart_home := get_resident_home(depart_cid)
+	var pass_pk := depart_pk
+	var pass_home := depart_home
+	var pass_ok: bool = _harbor_excursion_script().is_harbor_pass_unlocked(nook_stop, depart_pk, depart_home)
+	if not pass_ok:
+		pass_ok = _harbor_excursion_script().is_harbor_pass_unlocked(nook_stop, pockets, home)
+		if pass_ok:
+			pass_pk = pockets
+			pass_home = home
+	if not pass_ok:
 		if ui_root != null:
 			ui_root.show_toast("需在印记目录兑换海港航线通行证")
 		return {"ok": false, "reason": "harbor_pass_required"}
-	_prepare_clover_for_island_departure()
+	_prepare_resident_for_island_departure(depart_cid)
+	_capture_stay_behind_positions()
 	# Lazily generate & persist save-bound RSA-2048 Harbor identity (inside existing v8 nook_miles module)
 	# and turn off terraforming helmet BEFORE fencing main_tile_map!
 	var need_id_commit := harbor_identity != null and not harbor_identity.has_identity()
@@ -19846,8 +20495,8 @@ func depart_to_harbor(manual_player_ui: bool = false) -> Dictionary:
 	elif need_id_commit:
 		harbor_identity.ensure_identity()
 	_deactivate_terraforming_helmet()
-	_stand_up_if_seated(true)
-	if hero_life != null:
+	_stand_up_if_seated(true, depart_cid)
+	if depart_cid == "clover" and hero_life != null:
 		hero_life.interrupt(self, false)
 	if player_controller != null:
 		player_controller.abort_cliff_hop()
@@ -19859,9 +20508,15 @@ func depart_to_harbor(manual_player_ui: bool = false) -> Dictionary:
 		ui_root.close_all_modals()
 	_sync_fishing_quota_to_critterpedia()
 
-	var res = harbor_excursion.depart(tile_map, db, nook_stop, pockets, home, manual_player_ui)
+	var res = harbor_excursion.depart(tile_map, db, nook_stop, pass_pk, pass_home, manual_player_ui)
 	if not bool(res.get("ok", false)):
 		return res
+	traveling_cid = depart_cid
+	controlled_cid = depart_cid
+	view_cid = depart_cid
+	if traveling_cid != "clover" and player_actor != null:
+		bake_resident_appearance_onto_actor(player_actor, traveling_cid)
+		_sync_player_handheld_prop()
 
 	_clear_outdoor_critter_runtime()
 	if fishing != null and critterpedia != null and clock != null:
@@ -19892,11 +20547,11 @@ func depart_to_harbor(manual_player_ui: bool = false) -> Dictionary:
 		world_props.set_season_state(hb_season, false, false)
 		_sync_world_props_ambient_flora_state()
 		world_props.sync_m6_concert_stage(false, false, null)
-		# Harbor spawns ONLY pilot_haiyan on the twin-berth pier (starter_uchi stays home!)
+		# Harbor spawns ONLY pilot_haiyan on the twin-berth pier (stay-behind residents remain on main island!)
 		world_props.rebuild_landmarks(onboarding, null, null, false, -1)
 		world_props.sync_npcs(onboarding, null, null, null, "", false, [])
-		_rebind_resident_movers()
 		world_props.set_camera_view_acre(acre, rad_hb, true)
+	_sync_stay_behind_actors()
 	_refresh_fauna_and_water_anchors(acre)
 	if ui_root != null:
 		ui_root.set_active_world_map(hmap, true, String(res.get("island_name", _harbor_gen_script().HARBOR_DISPLAY_NAME)))
@@ -19942,12 +20597,14 @@ func depart_to_harbor(manual_player_ui: bool = false) -> Dictionary:
 			String(init_nye.get("phase", "")) == "celebration"
 		)
 	res["fp_id"] = harbor_identity.fp_id if harbor_identity != null else ""
+	res["traveling_cid"] = traveling_cid
 	return res
 
 
 func return_from_harbor() -> Dictionary:
 	if not is_on_harbor():
 		return {"ok": false, "reason": "not_at_harbor"}
+	var returning_cid := get_traveler_cid()
 	if ui_root != null and ui_root.has_modal_built("camera_mode"):
 		ui_root.camera_mode.cancel_pending_auto_capture(false)
 	if is_in_harbor_cafe():
@@ -19961,7 +20618,8 @@ func return_from_harbor() -> Dictionary:
 			_sync_m5_shaders(false)
 		swim_state.reset_on_tour_return()
 		swim_state.set_active_outdoor_map(tile_map)
-	_stand_up_if_seated(true)
+	_cancel_active_player_cast_if_any()
+	_stand_up_if_seated(true, returning_cid)
 	_reset_harbor_phase6_runtime()
 	_stop_harbor_multiplayer_session()
 	if player_controller != null:
@@ -19974,11 +20632,15 @@ func return_from_harbor() -> Dictionary:
 	_clear_outdoor_critter_runtime()
 
 	var ret = harbor_excursion.return_to_main_island()
+	traveling_cid = ""
+	if returning_cid != "clover":
+		_refresh_player_closet_appearance()
 	if bool(ret.get("ok", false)):
 		var lsum: Dictionary = ret.get("life_summary", {}) as Dictionary
 		_record_harbor_life_event(
 			String(lsum.get("summary", "去海港逛了一圈平安返航")),
-			lsum.get("details", {}) as Dictionary
+			lsum.get("details", {}) as Dictionary,
+			returning_cid
 		)
 	if fishing != null and critterpedia != null and clock != null:
 		fishing.sync_daily_quota(clock.get_current_day_key(), critterpedia.daily_fish_spawn_day_key, critterpedia.daily_fish_spawn_count)
@@ -20009,7 +20671,7 @@ func return_from_harbor() -> Dictionary:
 		if indoor_world != null and indoor_world.is_indoors(IsleVillagersScript.MANAGER_ID):
 			_ensure_resident_runtime("starter_uchi")["location"] = "indoors"
 		else:
-			if autonomy != null:
+			if autonomy != null and returning_cid != "starter_uchi":
 				var dt_ret := clock.get_datetime() if clock != null else {}
 				autonomy.leave_mystery_tour("starter_uchi", villagers, tile_map, world_props, clock.get_current_day_key() if clock != null else 0, int(dt_ret.get("hour", 10)))
 			_ensure_resident_runtime("starter_uchi")["location"] = "outdoors"
@@ -20025,14 +20687,15 @@ func return_from_harbor() -> Dictionary:
 	if player_controller != null:
 		player_controller.tile_map = tile_map
 		player_controller.tile_nav = tile_nav
-	_rebind_resident_movers()
 	if trees != null:
 		trees.tile_map = tile_map
 	if sea_field != null:
 		sea_field.rebuild(tile_map, tile_nav)
 	if camera_rig != null:
 		camera_rig.clear_outdoor_bounds()
-	teleport_player_to_cell(spawn_c)
+	_pending_travel_return_cid = returning_cid
+	_finish_travel_return_placement(spawn_c)
+	_pending_travel_return_cid = ""
 	_apply_season_visuals()
 	_sync_world_visual_hooks()
 	_critter_refresh_acc = 16.5
@@ -20040,6 +20703,7 @@ func return_from_harbor() -> Dictionary:
 		world_props.sync_living_critters_and_sky(fishing, bugs, null, player_actor)
 	var ro_res := check_and_apply_day_rollover()
 	ret["day_rollover"] = ro_res
+	ret["returning_cid"] = returning_cid
 	if ui_root != null:
 		ui_root.refresh_all_views()
 		ui_root.show_toast("已平安返航回家", 2.2)
@@ -20171,14 +20835,21 @@ func _build_harbor_live_pose_ctx() -> Dictionary:
 
 
 func _build_harbor_self_profile() -> Dictionary:
-	var p_nm := onboarding.player_name.strip_edges() if (onboarding != null and not onboarding.player_name.strip_edges().is_empty()) else "麦麦"
-	var h_nm := onboarding.island_name.strip_edges() if (onboarding != null and not onboarding.island_name.strip_edges().is_empty()) else "麦谷"
+	var tr_cid := get_traveler_cid()
+	var p_nm := get_resident_display_name(tr_cid).strip_edges()
+	if p_nm.is_empty():
+		p_nm = "麦麦"
+	var main_onb: Variant = get_main_module("onboarding")
+	var h_nm := String(main_onb.get("island_name")).strip_edges() if main_onb != null else ""
+	if h_nm.is_empty():
+		h_nm = "麦谷"
 	var title_s := ""
 	if nook_miles != null and nook_miles.has_method("get_full_title"):
 		title_s = String(nook_miles.call("get_full_title"))
-	elif onboarding != null and onboarding.has_method("get_full_title"):
-		title_s = String(onboarding.call("get_full_title"))
-	var is_lk := tile_map != null and tile_map.is_lake()
+	elif main_onb != null and main_onb.has_method("get_full_title"):
+		title_s = String(main_onb.call("get_full_title"))
+	var main_tm := get_main_tile_map()
+	var is_lk := main_tm != null and main_tm.is_lake()
 	var pb_dict: Dictionary = {}
 	if player_actor != null and is_instance_valid(player_actor) and player_actor.voxel_book != null and player_actor.voxel_book.has_method("to_voxel_dict"):
 		pb_dict = player_actor.voxel_book.call("to_voxel_dict", false) as Dictionary
@@ -20334,6 +21005,7 @@ func switch_harbor_route(mode: String, channel_id: int = 0, passcode: String = "
 		ui_root.camera_mode.cancel_pending_auto_capture(false)
 	if is_in_harbor_cafe():
 		exit_interior()
+	_cancel_active_player_cast_if_any()
 	_stand_up_if_seated(true)
 	_reset_gateway_harbor_session()
 	if _harbor_peers != null:
@@ -21124,11 +21796,19 @@ func _get_player_base_recipe(preset_id: String = "") -> Dictionary:
 
 
 func _refresh_player_closet_appearance() -> void:
+	if (is_on_harbor() or is_visiting_home()) and get_traveler_cid() != "clover":
+		var sb_cl := get_stay_behind_actor("clover")
+		if sb_cl != null and is_instance_valid(sb_cl):
+			bake_resident_appearance_onto_actor(sb_cl, "clover")
+		return
 	if player_actor == null:
 		return
 	var base := _get_player_base_recipe()
 	if base.is_empty():
 		return
+	var main_des: Variant = get_main_module("designs")
+	if main_des == null:
+		main_des = designs
 	var cat: ValleyCatalog = game.get("catalog") as ValleyCatalog if game != null else null
 	if cat == null and world_props != null and world_props.catalog != null:
 		cat = world_props.catalog
@@ -21138,30 +21818,90 @@ func _refresh_player_closet_appearance() -> void:
 	var baked := IsleClosetScript.bake_live_player_record(
 		base,
 		closet if (closet != null and closet.bootstrapped) else null,
-		designs,
+		main_des,
 		reg,
 		disp_nm,
 		"isle_player_live"
 	)
 	if not baked.is_empty():
 		var p_rec := baked.duplicate(false)
-		p_rec["id"] = player_actor.char_id if not player_actor.char_id.is_empty() else "clover"
+		p_rec["id"] = "clover"
 		p_rec["name"] = disp_nm
 		player_actor.apply_character_record(p_rec, true)
 		player_actor.set_occlusion_hint(true)
 	_sync_player_portraits_to_ui()
+	if is_multiplayer_active():
+		_sync_harbor_self_appearance()
+
+
+func bake_resident_appearance_onto_actor(actor: ValleyResidentActor, cid: String) -> bool:
+	## Bakes `cid`'s true appearance, closet outfit & worn custom design onto `actor` WITHOUT swapping global pointers.
+	if actor == null or not is_instance_valid(actor):
+		return false
+	var key := cid.strip_edges().to_lower()
+	if key.is_empty():
+		key = "clover"
+	if not is_playable_resident(key):
+		return false
+	var base: Dictionary = _get_player_base_recipe() if key == "clover" else get_resident_recipe(key)
+	if base.is_empty():
+		return false
+	var cl := get_resident_closet(key)
+	var des: Variant = call("get_main_module", "designs") if has_method("get_main_module") else designs
+	if des == null:
+		des = designs
+	var cat: ValleyCatalog = game.get("catalog") as ValleyCatalog if game != null else null
+	if cat == null and world_props != null and world_props.catalog != null:
+		cat = world_props.catalog
+	var loader: ValleySceneLoader = game.get("scene_loader") as ValleySceneLoader if game != null else null
+	var reg: ValleyCharacterRegistry = loader.character_registry if (loader != null and loader.character_registry != null) else ValleyCharacterRegistry.get_shared(cat)
+	var disp_nm := get_resident_display_name(key)
+	var live_key := "isle_player_live" if key == "clover" else ("isle_manager_live" if is_shop_manager(key) else ("isle_resident_" + key))
+	var baked := IsleClosetScript.bake_live_player_record(
+		base,
+		cl if (cl != null and cl.bootstrapped) else null,
+		des,
+		reg,
+		disp_nm,
+		live_key
+	)
+	if baked.is_empty():
+		return false
+	var r_rec := baked.duplicate(false)
+	r_rec["id"] = key
+	r_rec["name"] = disp_nm
+	actor.apply_character_record(r_rec, true)
+	actor.set_occlusion_hint(true)
+	return true
 
 
 func refresh_resident_closet_appearance(cid: String = "clover") -> void:
 	## Re-bakes ONLY `cid`'s live 3D actor from `cid`'s own closet & recipe (NEVER swaps global closet/player_actor!).
 	var key := cid.strip_edges().to_lower()
-	if key.is_empty() or key == "clover":
+	if key.is_empty():
+		key = "clover"
+	if is_on_harbor() or is_visiting_home():
+		if is_traveling_resident(key):
+			if player_actor != null and is_instance_valid(player_actor):
+				bake_resident_appearance_onto_actor(player_actor, key)
+			if key == "clover":
+				_sync_player_portraits_to_ui()
+			_sync_harbor_self_appearance()
+		else:
+			var sb_act := get_stay_behind_actor(key)
+			if sb_act != null and is_instance_valid(sb_act):
+				bake_resident_appearance_onto_actor(sb_act, key)
+		return
+	if key == "clover":
 		_refresh_player_closet_appearance()
 		return
 	var cl := get_resident_closet(key)
 	var base := get_resident_recipe(key)
 	if base.is_empty():
 		return
+	var main_des: Variant = get_main_module("designs")
+	if main_des == null:
+		main_des = designs
 	var cat: ValleyCatalog = game.get("catalog") as ValleyCatalog if game != null else null
 	if cat == null and world_props != null and world_props.catalog != null:
 		cat = world_props.catalog
@@ -21172,7 +21912,7 @@ func refresh_resident_closet_appearance(cid: String = "clover") -> void:
 	var baked := IsleClosetScript.bake_live_player_record(
 		base,
 		cl if (cl != null and cl.bootstrapped) else null,
-		designs,
+		main_des,
 		reg,
 		disp_nm,
 		live_key
@@ -21191,7 +21931,7 @@ func refresh_resident_closet_appearance(cid: String = "clover") -> void:
 		act_out.apply_character_record(r_rec, true)
 		act_out.set_occlusion_hint(true)
 	if world_props != null and act_out != null and is_instance_valid(act_out):
-		var full_sig := IsleWorldPropsScript.build_resident_appearance_sig(disp_nm, base, cl, designs)
+		var full_sig := IsleWorldPropsScript.build_resident_appearance_sig(disp_nm, base, cl, main_des)
 		if is_shop_manager(key):
 			act_out.set_meta("manager_sig", full_sig)
 		else:
@@ -21340,7 +22080,8 @@ func _tick_m5_outdoor_runtime(delta: float, pc: Vector2i, dt_live: Dictionary, o
 					thumb_baker,
 					false
 				)
-				if bool(catch_r.get("is_new", false)) and companion_moment != null:
+				var act_dive_cid := get_traveler_cid() if (is_on_harbor() or is_visiting_home()) else "clover"
+				if bool(catch_r.get("is_new", false)) and act_dive_cid == "clover" and not is_on_harbor() and not is_visiting_home() and companion_moment != null:
 					var d_iid := String(catch_r.get("item_id", ""))
 					companion_moment.trigger_show_and_tell(self, "first_catch", {"item_id": d_iid, "slot_idx": _find_first_pocket_slot_of(d_iid)})
 				if bool(catch_r.get("summoned_otter", false)):
@@ -21480,12 +22221,17 @@ func enter_water(sea_cell: Vector2i = Vector2i(-1, -1)) -> Dictionary:
 	swim_state.set_active_outdoor_map(amap)
 	var pc := get_player_cell()
 	var on_entry := sea_field.is_entry_cell(pc) and anav.is_walkable(pc.x, pc.y)
-	var in_int := is_clover_physically_indoors()
+	var is_trav_away := is_on_harbor() or is_visiting_home()
+	var act_cid := get_traveler_cid() if is_trav_away else "clover"
+	var act_cl := get_resident_closet(act_cid)
+	if act_cl == null:
+		act_cl = closet
+	var in_int := is_interior_active() if is_trav_away else is_clover_physically_indoors()
 	var on_t := is_away_from_main_island()
 	var on_mystery_ocean := mystery_tour != null and mystery_tour.is_active and mystery_tour.allow_current_tour_swim()
 	var allow_tour_swim := (is_visiting_home() and not amap.is_lake()) or on_mystery_ocean
 	var ui_blk := ui_root != null and ui_root.is_any_modal_open()
-	var chk := swim_state.can_enter(closet != null and closet.is_wearing_wetsuit(), on_entry, in_int, on_t, ui_blk, allow_tour_swim)
+	var chk := swim_state.can_enter(act_cl != null and act_cl.is_wearing_wetsuit(), on_entry, in_int, on_t, ui_blk, allow_tour_swim)
 	if not bool(chk.get("ok", false)):
 		if ui_root != null and String(chk.get("reason", "")) == "need_wetsuit":
 			ui_root.show_toast("请先在岸边潜具架借用潜水服哦" if on_mystery_ocean else "请先穿上潜水服再下海潜水哦")
@@ -21551,8 +22297,12 @@ func resolve_dive_catch_op() -> Dictionary:
 	var d_str := pclock.get_date_key_string(maxi(p_cur_dk, p_hw_dk))
 	var caught_scope := _diving_caught_scope()
 	var ppos := player_actor.current_anchor_pos
-	var res := session.commit_op("player", "dive_catch", func() -> Dictionary:
-		var d_out: Dictionary = diving.resolve_dive_catch(canon_sid, true, clock.get_current_day_key(), clock.high_water_day_key, session.world_seed, clock.hemisphere, m_now, pockets, db, critterpedia, nook_miles, d_str, ppos, sea_field, hr_now, p_cur_dk, p_hw_dk, caught_scope)
+	var dc_cid := get_traveler_cid() if (is_on_harbor() or is_visiting_home()) else "clover"
+	var dc_pk := get_resident_pockets(dc_cid)
+	if dc_pk == null:
+		dc_pk = pockets
+	var res := session.commit_op("player" if dc_cid == "clover" else dc_cid, "dive_catch", func() -> Dictionary:
+		var d_out: Dictionary = diving.resolve_dive_catch(canon_sid, true, clock.get_current_day_key(), clock.high_water_day_key, session.world_seed, clock.hemisphere, m_now, dc_pk, db, critterpedia, nook_miles, d_str, ppos, sea_field, hr_now, p_cur_dk, p_hw_dk, caught_scope)
 		# MV-16: First-time Critterpedia discovery is a memorable experience -> Life Diary (inside the tx!).
 		_record_first_catch_in_tx("sea", "首次潜获", d_out)
 		return d_out
@@ -21581,8 +22331,9 @@ func exit_water(exit_cell: Vector2i = Vector2i(-1, -1)) -> Dictionary:
 		return {"ok": false, "reason": "exit_cell_blocked"}
 	if not swim_state.begin_exit(lc):
 		return {"ok": false, "reason": "exit_failed"}
-	if villagers != null and villagers.life != null and villagers.life.mode != "awake":
-		wake_resident("clover", "player")
+	var act_cid_ex := get_traveler_cid() if (is_on_harbor() or is_visiting_home()) else "clover"
+	if _is_resident_resting(act_cid_ex):
+		wake_resident(act_cid_ex, "player")
 	return {"ok": true, "exit_cell": lc}
 
 
@@ -21661,7 +22412,7 @@ func force_land_all_non_hero_swims() -> void:
 func enter_water_for(cid: String, sea_cell: Vector2i = Vector2i(-1, -1)) -> Dictionary:
 	## Explicit-executor ocean entry for ANY playable resident (NEVER swaps global swim_state or closet!).
 	var key := cid.strip_edges().to_lower()
-	if key.is_empty() or key == "clover":
+	if key.is_empty() or key == "clover" or is_traveling_resident(key):
 		return enter_water(sea_cell)
 	if not _resident_exists(key):
 		return {"ok": false, "reason": "unknown_resident"}
@@ -21733,7 +22484,7 @@ func swim_to_for(cid: String, target_cell: Vector2i, fast: bool = false, source_
 
 func start_dive_for(cid: String) -> Dictionary:
 	var key := cid.strip_edges().to_lower()
-	if key.is_empty() or key == "clover":
+	if key.is_empty() or key == "clover" or is_traveling_resident(key):
 		return start_dive()
 	var ss := get_resident_swim_state(key)
 	if ss == null or not ss.is_surface():
@@ -21755,7 +22506,7 @@ func resolve_dive_catch_for(cid: String, request_id: String = "", request_args: 
 	## Enforces strict single-settlement: a spawn_id caught by one resident is erased from active_spawns
 	## and recorded in diving.caught before awarding to `cid`'s own pockets.
 	var key := cid.strip_edges().to_lower()
-	if key.is_empty() or key == "clover":
+	if key.is_empty() or key == "clover" or is_traveling_resident(key):
 		return resolve_dive_catch_op()
 	var ss := get_resident_swim_state(key)
 	var act := _outdoor_resident_actor(key)
@@ -21810,7 +22561,7 @@ func resolve_dive_catch_for(cid: String, request_id: String = "", request_args: 
 
 func exit_water_for(cid: String, exit_cell: Vector2i = Vector2i(-1, -1)) -> Dictionary:
 	var key := cid.strip_edges().to_lower()
-	if key.is_empty() or key == "clover":
+	if key.is_empty() or key == "clover" or is_traveling_resident(key):
 		return exit_water(exit_cell)
 	var ss := get_resident_swim_state(key)
 	var act := _outdoor_resident_actor(key)
@@ -22026,8 +22777,12 @@ func trade_with_otter() -> Dictionary:
 	_guard_clock_before_economic_op()
 	var pclock := _personal_diving_clock()
 	var p_seed: int = int(home_visit.scene.original["session"].world_seed) if (is_visiting_home() and home_visit != null and home_visit.scene != null and home_visit.scene.original.has("session")) else session.world_seed
-	var res := session.commit_op("player", "otter_trade", func() -> Dictionary:
-		return diving.trade_scallop_with_otter(pclock.get_current_day_key(), pclock.high_water_day_key, p_seed, pockets, diy, db)
+	var ot_cid := get_traveler_cid() if (is_on_harbor() or is_visiting_home()) else "clover"
+	var ot_pk := get_resident_pockets(ot_cid)
+	if ot_pk == null:
+		ot_pk = pockets
+	var res := session.commit_op("player" if ot_cid == "clover" else ot_cid, "otter_trade", func() -> Dictionary:
+		return diving.trade_scallop_with_otter(pclock.get_current_day_key(), pclock.high_water_day_key, p_seed, ot_pk, diy, db)
 	)
 	if bool(res.get("ok", false)) and ui_root != null:
 		ValleyPocketUiTheme.play_sfx("success", self)
@@ -23612,7 +24367,8 @@ func enter_cafe_shop() -> Dictionary:
 	if _ensure_interior_stage() == null:
 		return {"ok": false, "reason": "no_interior_stage"}
 	_deactivate_terraforming_helmet()
-	_stand_up_if_seated(true)
+	_cancel_active_player_cast_if_any()
+	_stand_up_if_seated(true, get_traveler_cid() if on_harbor_now else "clover")
 	var room_title := "潮音咖啡馆" if on_harbor_now else "潮音咖啡角"
 	var room_dict := _build_harbor_cafe_room_dict() if on_harbor_now else {
 		"theme": "walnut_cafe",
@@ -23802,12 +24558,27 @@ func cafe_order_dine_in_op(
 	if not is_interior_active() or interior_stage.site_id != "cafe_shop":
 		return {"ok": false, "reason": "not_in_cafe"}
 	_guard_clock_before_economic_op()
+	var eff_cid := get_traveler_cid() if (is_on_harbor() or is_visiting_home()) else (
+		actor_id.strip_edges().to_lower() if is_playable_resident(actor_id) else (
+			controlled_cid.strip_edges().to_lower() if is_playable_resident(controlled_cid) else "clover"
+		)
+	)
+	var eff_wl := get_resident_wallet(eff_cid)
+	if eff_wl == null:
+		eff_wl = wallet
+	var eff_st := get_resident_stamina(eff_cid)
+	if eff_st == null:
+		eff_st = stamina
+	var eff_pk := get_resident_pockets(eff_cid)
+	if eff_pk == null:
+		eff_pk = pockets
+	var commit_actor := "player" if (actor_id == "player" and eff_cid == "clover") else eff_cid
 	var cur_dk := clock.get_current_day_key()
 	var hw_dk := clock.high_water_day_key
 	var rb := clock.is_clock_rolled_back()
 	var allow_harbor := is_on_harbor()
-	var res := session.commit_op(actor_id, op_name, func() -> Dictionary:
-		return cafe.order_dine_in_coffee(brew_id, wallet, stamina, pockets, diy, mailbox, cur_dk, hw_dk, rb, nook_miles, allow_harbor)
+	var res := session.commit_op(commit_actor, op_name, func() -> Dictionary:
+		return cafe.order_dine_in_coffee(brew_id, eff_wl, eff_st, eff_pk, diy, mailbox, cur_dk, hw_dk, rb, nook_miles, allow_harbor)
 	, request_id, request_args)
 	if bool(res.get("replayed", false)):
 		return res
@@ -23853,16 +24624,28 @@ func cafe_order_takeout_op(
 	if not is_interior_active() or interior_stage.site_id != "cafe_shop":
 		return {"ok": false, "reason": "not_in_cafe"}
 	_guard_clock_before_economic_op()
+	var eff_cid := get_traveler_cid() if (is_on_harbor() or is_visiting_home()) else (
+		actor_id.strip_edges().to_lower() if is_playable_resident(actor_id) else (
+			controlled_cid.strip_edges().to_lower() if is_playable_resident(controlled_cid) else "clover"
+		)
+	)
+	var eff_wl := get_resident_wallet(eff_cid)
+	if eff_wl == null:
+		eff_wl = wallet
+	var eff_pk := get_resident_pockets(eff_cid)
+	if eff_pk == null:
+		eff_pk = pockets
+	var commit_actor := "player" if (actor_id == "player" and eff_cid == "clover") else eff_cid
 	var cur_dk := clock.get_current_day_key()
 	var hw_dk := clock.high_water_day_key
 	var rb := clock.is_clock_rolled_back()
 	var allow_harbor := is_on_harbor()
-	var res := session.commit_op(actor_id, op_name, func() -> Dictionary:
-		var out_r := cafe.order_takeout_coffee(brew_id, wallet, pockets, cur_dk, hw_dk, rb, allow_harbor, diy, mailbox, nook_miles)
+	var res := session.commit_op(commit_actor, op_name, func() -> Dictionary:
+		var out_r := cafe.order_takeout_coffee(brew_id, eff_wl, eff_pk, cur_dk, hw_dk, rb, allow_harbor, diy, mailbox, nook_miles)
 		if bool(out_r.get("ok", false)):
 			var s_idx := int(out_r.get("slot_idx", -1))
-			if s_idx >= 0 and pockets != null:
-				pockets.equip_slot(s_idx)
+			if s_idx >= 0 and eff_pk != null:
+				eff_pk.equip_slot(s_idx)
 		return out_r
 	, request_id, request_args)
 	if bool(res.get("replayed", false)):
@@ -27842,9 +28625,24 @@ func _get_local_tabletop_player_id() -> String:
 
 
 func _get_local_tabletop_display_name() -> String:
+	if is_on_harbor() or is_visiting_home():
+		var tr_nm := get_resident_display_name(get_traveler_cid()).strip_edges()
+		if not tr_nm.is_empty():
+			return tr_nm
+	elif is_playable_resident(controlled_cid):
+		var ctl_nm := get_resident_display_name(controlled_cid).strip_edges()
+		if not ctl_nm.is_empty():
+			return ctl_nm
 	if onboarding != null and not onboarding.player_name.strip_edges().is_empty():
 		return onboarding.player_name.strip_edges()
 	return "麦麦"
+
+
+func _resolve_active_tabletop_actor_cid() -> String:
+	if is_on_harbor() or is_visiting_home():
+		return get_traveler_cid()
+	var ctl := controlled_cid.strip_edges().to_lower()
+	return ctl if is_playable_resident(ctl) else "clover"
 
 
 func _sync_tabletop_identity_to_bridge() -> void:
@@ -27881,8 +28679,17 @@ func ensure_starter_tabletop_box_available() -> Dictionary:
 	return session.commit_op("system", "ensure_starter_tabletop_box", install_op) as Dictionary if session != null else install_op.call()
 
 
-func _locate_tabletop_box_entities(box_id: String) -> Dictionary:
+func _locate_tabletop_box_entities(box_id: String, actor_cid: String = "") -> Dictionary:
 	var clean_id := box_id.strip_edges()
+	var eff_cid := actor_cid.strip_edges().to_lower()
+	if eff_cid.is_empty():
+		eff_cid = _resolve_active_tabletop_actor_cid()
+	var pk_loc := get_resident_pockets(eff_cid)
+	if pk_loc == null:
+		pk_loc = pockets
+	var h_loc := get_resident_home(eff_cid)
+	if h_loc == null:
+		h_loc = home
 	var out := {
 		"pocket_slots": [] as Array[int],
 		"storage_indices": [] as Array[int],
@@ -27895,18 +28702,18 @@ func _locate_tabletop_box_entities(box_id: String) -> Dictionary:
 	if clean_id.is_empty():
 		return out
 	var expected_iid := IsleUgcRegistryScript.tabletop_box_item_id(clean_id)
-	if pockets != null:
-		for si in range(pockets.capacity):
-			var sd := pockets.get_slot(si)
+	if pk_loc != null:
+		for si in range(pk_loc.capacity):
+			var sd := pk_loc.get_slot(si)
 			if sd.is_empty():
 				continue
 			var iid_s := String(sd.get("id", ""))
 			var m_d: Dictionary = sd.get("meta", {}) as Dictionary if sd.get("meta") is Dictionary else {}
 			if iid_s == expected_iid or _resolve_tabletop_box_id_from_placement(iid_s, m_d) == clean_id:
 				(out["pocket_slots"] as Array[int]).append(si)
-	if home != null:
-		if home.get("storage_items") is Array:
-			var st_arr: Array = home.get("storage_items") as Array
+	if h_loc != null:
+		if h_loc.get("storage_items") is Array:
+			var st_arr: Array = h_loc.get("storage_items") as Array
 			for idx in range(st_arr.size()):
 				if not (st_arr[idx] is Dictionary):
 					continue
@@ -27915,8 +28722,8 @@ func _locate_tabletop_box_entities(box_id: String) -> Dictionary:
 				var m_st: Dictionary = std.get("meta", {}) as Dictionary if std.get("meta") is Dictionary else {}
 				if iid_st == expected_iid or _resolve_tabletop_box_id_from_placement(iid_st, m_st) == clean_id:
 					(out["storage_indices"] as Array[int]).append(idx)
-		if home.get("migration_overflow") is Array:
-			var mo_arr: Array = home.get("migration_overflow") as Array
+		if h_loc.get("migration_overflow") is Array:
+			var mo_arr: Array = h_loc.get("migration_overflow") as Array
 			for idx2 in range(mo_arr.size()):
 				if not (mo_arr[idx2] is Dictionary):
 					continue
@@ -27925,8 +28732,8 @@ func _locate_tabletop_box_entities(box_id: String) -> Dictionary:
 				var m_mo: Dictionary = mod.get("meta", {}) as Dictionary if mod.get("meta") is Dictionary else {}
 				if iid_mo == expected_iid or _resolve_tabletop_box_id_from_placement(iid_mo, m_mo) == clean_id:
 					(out["overflow_indices"] as Array[int]).append(idx2)
-		if home.get("rooms") is Dictionary:
-			var rooms_d := home.get("rooms") as Dictionary
+		if h_loc.get("rooms") is Dictionary:
+			var rooms_d := h_loc.get("rooms") as Dictionary
 			for rk in rooms_d.keys():
 				var rv: Variant = rooms_d[rk]
 				if rv is Dictionary and (rv as Dictionary).get("items") is Array:
@@ -27937,9 +28744,10 @@ func _locate_tabletop_box_entities(box_id: String) -> Dictionary:
 						var rm: Dictionary = (r_it as Dictionary).get("meta", {}) as Dictionary if (r_it as Dictionary).get("meta") is Dictionary else {}
 						if rid == expected_iid or _resolve_tabletop_box_id_from_placement(rid, rm) == clean_id:
 							out["placed_indoor_count"] = int(out["placed_indoor_count"]) + 1
-	if tile_map != null and tile_map.get("placements") is Dictionary:
-		for pk in (tile_map.placements as Dictionary).keys():
-			var pv: Variant = tile_map.placements[pk]
+	var tm_loc := get_main_tile_map()
+	if tm_loc != null and tm_loc.get("placements") is Dictionary:
+		for pk in (tm_loc.placements as Dictionary).keys():
+			var pv: Variant = tm_loc.placements[pk]
 			if not (pv is Dictionary):
 				continue
 			var pd := pv as Dictionary
@@ -27967,17 +28775,23 @@ func _locate_tabletop_box_entities(box_id: String) -> Dictionary:
 	return out
 
 
-func check_tabletop_box_take_pocket(box_id: String) -> Dictionary:
+func check_tabletop_box_take_pocket(box_id: String, actor_cid: String = "") -> Dictionary:
 	## Determines whether "收入口袋" is allowed for `box_id` and whether it retrieves an existing
 	## physical entity (storage/overflow move) or materializes a copy (strictly forbidden for play_only gifts!).
-	if ugc_registry == null or pockets == null:
+	var eff_cid := actor_cid.strip_edges().to_lower()
+	if eff_cid.is_empty():
+		eff_cid = _resolve_active_tabletop_actor_cid()
+	var pk_chk := get_resident_pockets(eff_cid)
+	if pk_chk == null:
+		pk_chk = pockets
+	if ugc_registry == null or pk_chk == null:
 		return {"can_take": false, "mode": "blocked", "reason": "not_ready", "label": "收入口袋", "toast": "口袋尚未就绪"}
 	var meta := ugc_registry.get_tabletop_box_meta(box_id)
 	if meta.is_empty():
 		if box_id == TIDEBRIDGE_BOX_ID_CONST:
 			return {"can_take": true, "mode": "mint", "reason": "", "label": "收入口袋", "toast": ""}
 		return {"can_take": false, "mode": "blocked", "reason": "box_not_found", "label": "收入口袋", "toast": "未找到该桌游盒"}
-	var loc := _locate_tabletop_box_entities(box_id)
+	var loc := _locate_tabletop_box_entities(box_id, eff_cid)
 	if not (loc["pocket_slots"] as Array[int]).is_empty():
 		return {"can_take": false, "mode": "already_in_pocket", "reason": "already_in_pocket", "label": "已在口袋", "toast": "该桌游盒已在口袋中"}
 	if not (loc["storage_indices"] as Array[int]).is_empty():
@@ -28004,15 +28818,26 @@ func check_tabletop_box_take_pocket(box_id: String) -> Dictionary:
 	return {"can_take": true, "mode": "mint", "reason": "", "label": "收入口袋", "toast": "", "preserve_gift": (ownership == "gifted")}
 
 
-func grant_tabletop_box_to_pocket(box_id: String) -> Dictionary:
-	if ugc_registry == null or pockets == null:
+func grant_tabletop_box_to_pocket(box_id: String, actor_cid: String = "") -> Dictionary:
+	var eff_cid := actor_cid.strip_edges().to_lower()
+	if eff_cid.is_empty():
+		eff_cid = _resolve_active_tabletop_actor_cid()
+	var pk_gr := get_resident_pockets(eff_cid)
+	if pk_gr == null:
+		pk_gr = pockets
+	var h_gr := get_resident_home(eff_cid)
+	if h_gr == null:
+		h_gr = home
+	var commit_actor := "player" if eff_cid == "clover" else eff_cid
+	var main_sess := get_main_session()
+	if ugc_registry == null or pk_gr == null:
 		return {"ok": false, "reason": "not_ready", "toast": "口袋尚未就绪"}
 	if box_id == TIDEBRIDGE_BOX_ID_CONST:
 		ensure_starter_tabletop_box_available()
 	var meta := ugc_registry.get_tabletop_box_meta(box_id)
 	if meta.is_empty():
 		return {"ok": false, "reason": "box_not_found", "toast": "未找到该桌游盒"}
-	var chk := check_tabletop_box_take_pocket(box_id)
+	var chk := check_tabletop_box_take_pocket(box_id, eff_cid)
 	if not bool(chk.get("can_take", false)):
 		return {"ok": false, "reason": String(chk.get("reason", "forbidden")), "toast": String(chk.get("toast", "当前无法收入口袋"))}
 
@@ -28022,11 +28847,11 @@ func grant_tabletop_box_to_pocket(box_id: String) -> Dictionary:
 		return {"ok": false, "reason": "runtime_item_failed", "toast": "无法准备桌游盒物品"}
 
 	# Mode 1: Move physical original from Home Storage -> Pockets (100% preserves harbor_gift & 0G!)
-	if mode == "withdraw_storage" and home != null:
+	if mode == "withdraw_storage" and h_gr != null:
 		var st_idx := int(chk.get("storage_idx", -1))
 		var wd_op := func() -> Dictionary:
-			return home.withdraw_to_pocket(st_idx, 1, pockets, db)
-		var wd_r: Dictionary = session.commit_op("player", "withdraw_tabletop_box_pocket", wd_op) as Dictionary if session != null else wd_op.call()
+			return h_gr.withdraw_to_pocket(st_idx, 1, pk_gr, db)
+		var wd_r: Dictionary = main_sess.commit_op(commit_actor, "withdraw_tabletop_box_pocket", wd_op) as Dictionary if main_sess != null else wd_op.call()
 		if bool(wd_r.get("ok", false)):
 			wd_r["toast"] = "已从家中储物取出桌游盒原件"
 			wd_r["moved_original"] = true
@@ -28035,23 +28860,23 @@ func grant_tabletop_box_to_pocket(box_id: String) -> Dictionary:
 		return wd_r
 
 	# Mode 2: Move physical original from migration_overflow -> Pockets (100% preserves harbor_gift & 0G!)
-	if mode == "withdraw_overflow" and home != null and home.get("migration_overflow") is Array:
+	if mode == "withdraw_overflow" and h_gr != null and h_gr.get("migration_overflow") is Array:
 		var ov_idx := int(chk.get("overflow_idx", -1))
 		var ov_op := func() -> Dictionary:
-			var mo: Array = home.get("migration_overflow") as Array
+			var mo: Array = h_gr.get("migration_overflow") as Array
 			if ov_idx < 0 or ov_idx >= mo.size() or not (mo[ov_idx] is Dictionary):
 				return {"ok": false, "reason": "overflow_missing"}
 			var entry := (mo[ov_idx] as Dictionary).duplicate(true)
 			var e_iid := String(entry.get("id", iid))
 			var e_var := String(entry.get("variant", ""))
 			var e_meta: Dictionary = (entry.get("meta", {}) as Dictionary).duplicate(true) if entry.get("meta") is Dictionary else {}
-			if not pockets.can_add(e_iid, 1, e_var, e_meta):
+			if not pk_gr.can_add(e_iid, 1, e_var, e_meta):
 				return {"ok": false, "reason": "pocket_full"}
-			var add_r := pockets.add_item(e_iid, 1, int(entry.get("durability", -1)), e_var, e_meta)
+			var add_r := pk_gr.add_item(e_iid, 1, int(entry.get("durability", -1)), e_var, e_meta)
 			if bool(add_r.get("ok", false)):
 				mo.remove_at(ov_idx)
 			return add_r
-		var ov_r: Dictionary = session.commit_op("player", "withdraw_tabletop_box_overflow", ov_op) as Dictionary if session != null else ov_op.call()
+		var ov_r: Dictionary = main_sess.commit_op(commit_actor, "withdraw_tabletop_box_overflow", ov_op) as Dictionary if main_sess != null else ov_op.call()
 		if bool(ov_r.get("ok", false)):
 			ov_r["toast"] = "已取回桌游盒原件"
 			ov_r["moved_original"] = true
@@ -28071,11 +28896,11 @@ func grant_tabletop_box_to_pocket(box_id: String) -> Dictionary:
 			item_meta["gift_from_fp"] = String(meta.get("gifted_by_fp", ""))
 		if not String(meta.get("gifted_by_name", "")).is_empty():
 			item_meta["gift_from_name"] = String(meta.get("gifted_by_name", ""))
-	if not pockets.can_add(iid, 1, "", item_meta):
+	if not pk_gr.can_add(iid, 1, "", item_meta):
 		return {"ok": false, "reason": "pocket_full", "toast": "口袋已满，请先腾出空位"}
 	var add_op := func() -> Dictionary:
-		return pockets.add_item(iid, 1, -1, "", item_meta)
-	return session.commit_op("player", "grant_tabletop_box_pocket", add_op) as Dictionary if session != null else add_op.call()
+		return pk_gr.add_item(iid, 1, -1, "", item_meta)
+	return main_sess.commit_op(commit_actor, "grant_tabletop_box_pocket", add_op) as Dictionary if main_sess != null else add_op.call()
 
 
 func _resolve_tabletop_box_id_from_placement(item_id: String, meta: Dictionary) -> String:
@@ -28190,8 +29015,17 @@ func _collect_invitable_tabletop_peers() -> Array[Dictionary]:
 				seen[fp] = true
 				out.append({"id": fp, "name": String(pd.get("name", "旅人")), "kind": "harbor_peer"})
 	elif not is_multiplayer_active():
-		var partner_nm := db.get_npc_name("starter_uchi") if db != null else "搭档"
-		out.append({"id": "starter_uchi", "name": partner_nm, "kind": "home_partner"})
+		var local_cid := controlled_cid.strip_edges().to_lower()
+		if not is_playable_resident(local_cid):
+			local_cid = "clover"
+		for r_cid in list_playable_residents():
+			if r_cid == local_cid:
+				continue
+			out.append({
+				"id": r_cid,
+				"name": get_resident_display_name(r_cid),
+				"kind": "home_partner" if is_shop_manager(r_cid) else "home_resident",
+			})
 	return out
 
 

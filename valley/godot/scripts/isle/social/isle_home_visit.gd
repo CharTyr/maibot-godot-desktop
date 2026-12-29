@@ -90,12 +90,34 @@ func toast(label: String) -> void:
 		k.ui_root.show_toast(label)
 
 
-func start(host: bool, code := "", manual := false) -> Dictionary:
+func start(host: bool, code := "", manual := false, explicit_cid: String = "") -> Dictionary:
 	if not manual:
 		return {"ok":false,"reason":"manual_player_ui_only"}
-	if _recovering != "" or mode != "" or k.harbor_net.net_state != k._harbor_net_script().STATE_OFFLINE or k.is_away_from_main_island() or k.swim_state.is_in_water() or k.onboarding.phase != "active" or k.onboarding.tent_pending or k.villagers.cabin_pending or (k.interior_stage != null and k.interior_stage.is_active):
+	var depart_cid := "clover"
+	if not host:
+		var clean_exp := explicit_cid.strip_edges().to_lower()
+		if not clean_exp.is_empty():
+			if not k.is_playable_resident(clean_exp):
+				return {"ok":false,"reason":"unknown_resident"}
+			depart_cid = clean_exp
+		else:
+			var cur_ctl := String(k.get("controlled_cid")).strip_edges().to_lower()
+			depart_cid = cur_ctl if k.is_playable_resident(cur_ctl) else "clover"
+	var stage_busy: bool = (k.interior_stage != null and bool(k.interior_stage.is_active))
+	var depart_swim: bool = bool(k.is_resident_swimming(depart_cid)) if (not host and k.has_method("is_resident_swimming")) else bool(k.swim_state.is_in_water())
+	if _recovering != "" or mode != "" or k.harbor_net.net_state != k._harbor_net_script().STATE_OFFLINE or k.is_away_from_main_island() or k.onboarding.phase != "active" or k.onboarding.tent_pending or k.villagers.cabin_pending or stage_busy:
 		return {"ok":false,"reason":"home_unavailable"}
-	if not k._harbor_excursion_script().is_harbor_pass_unlocked(k.nook_stop,k.pockets,k.home):
+	if depart_swim:
+		return {"ok":false,"reason":"home_unavailable" if (host or depart_cid == "clover") else "player_swimming"}
+	if not host:
+		if k.has_method("_is_resident_resting") and bool(k.call("_is_resident_resting", depart_cid)):
+			return {"ok":false,"reason":"resident_sleeping"}
+		if k.fishing != null and k.fishing.has_method("is_resident_casting") and bool(k.fishing.call("is_resident_casting", depart_cid)):
+			return {"ok":false,"reason":"resident_fishing"}
+	var pass_ok: bool = k._harbor_excursion_script().is_harbor_pass_unlocked(k.nook_stop,k.pockets,k.home)
+	if not pass_ok and not host:
+		pass_ok = k._harbor_excursion_script().is_harbor_pass_unlocked(k.nook_stop, k.get_resident_pockets(depart_cid), k.get_resident_home(depart_cid))
+	if not pass_ok:
 		return {"ok":false,"reason":"harbor_pass_required"}
 	code = code.strip_edges().to_upper()
 	if not host and (code.length() < 6 or code.length() > 8):
@@ -111,10 +133,23 @@ func start(host: bool, code := "", manual := false) -> Dictionary:
 	if not prep.ok:
 		return prep
 	k._deactivate_terraforming_helmet()
-	k._stand_up_if_seated(true)
+	k._stand_up_if_seated(true, "clover" if host else depart_cid)
 	if k.ui_root != null:
 		k.ui_root.close_all_modals()
-	if k.hero_life != null:
+	if not host:
+		if depart_cid == "clover" and k.hero_life != null:
+			k.hero_life.interrupt(k,false)
+		if k.has_method("_prepare_resident_for_island_departure"):
+			k.call("_prepare_resident_for_island_departure", depart_cid)
+		if k.has_method("_capture_stay_behind_positions"):
+			k.call("_capture_stay_behind_positions")
+		k.traveling_cid = depart_cid
+		k.controlled_cid = depart_cid
+		k.view_cid = depart_cid
+		if depart_cid != "clover" and k.player_actor != null:
+			k.bake_resident_appearance_onto_actor(k.player_actor, depart_cid)
+			k._sync_player_handheld_prop()
+	elif k.hero_life != null:
 		k.hero_life.interrupt(k,false)
 	mode = HOST if host else VISIT
 	k.session.hosting_home = host
@@ -126,7 +161,7 @@ func start(host: bool, code := "", manual := false) -> Dictionary:
 		_publish(true)
 	else:
 		k.harbor_net.connect_harbor(k._build_harbor_self_profile(),"home",0,code)
-	return {"ok":mode != "","reason":"connecting" if mode != "" else "connection_failed"}
+	return {"ok":mode != "","reason":"connecting" if mode != "" else "connection_failed","traveling_cid":("" if host else depart_cid)}
 
 
 func _defer_publish(wait_ms := 0) -> void:
@@ -716,6 +751,7 @@ func finish(reason := "已结束串门") -> void:
 		_remove_plaque(key)
 	_epoch += 1
 	var hosted := mode == HOST
+	var returning_cid := String(k.call("get_traveler_cid")) if (not hosted and k.has_method("get_traveler_cid")) else "clover"
 	var was_ready := ready
 	var island: String = k.tile_map.island_name
 	if hosted:
@@ -726,7 +762,7 @@ func finish(reason := "已结束串门") -> void:
 	if swapped:
 		if k.interior_stage != null and k.interior_stage.is_active:
 			k.exit_interior()
-		k._stand_up_if_seated(true)
+		k._stand_up_if_seated(true, returning_cid)
 		if k.player_controller != null:
 			k.player_controller.cancel_click_walk(true)
 			k.player_controller.set_swim_context(null,null,null)
@@ -741,12 +777,18 @@ func finish(reason := "已结束串门") -> void:
 		k._clear_outdoor_critter_runtime()
 		scene.restore(k)
 	mode = ""
+	if not hosted:
+		k._pending_travel_return_cid = returning_cid
+		k.traveling_cid = ""
+		if returning_cid != "clover" and k.has_method("_refresh_player_closet_appearance"):
+			k._refresh_player_closet_appearance()
 	_recover_after = Time.get_ticks_msec() + 3000
 	ready = false
 	k.session.hosting_home = false
 	k._stop_harbor_multiplayer_session()
 	if not hosted and swapped:
 		Scene.bind_scene(k,false,true)
+		k._pending_travel_return_cid = ""
 		k.check_and_apply_day_rollover()
 		if k.diving != null:
 			if k.tile_map != null and not k.tile_map.is_lake() and k.sea_field != null:
@@ -758,13 +800,28 @@ func finish(reason := "已结束串门") -> void:
 			if k.world_props != null:
 				k.world_props.sync_m5_world_effects(k.diving, k.designs)
 	elif not hosted:
+		if k.has_method("_clear_stay_behind_actors"):
+			k.call("_clear_stay_behind_actors")
+		k._pending_travel_return_cid = ""
+		if k.player_actor != null and is_instance_valid(k.player_actor):
+			var cl_in_early: bool = k.get("indoor_world") != null and bool(k.indoor_world.is_indoors("clover"))
+			k.player_actor.visible = not cl_in_early
+			if not cl_in_early and k.get("_saved_main_clover_pos") is Vector3 and (k._saved_main_clover_pos as Vector3).is_finite():
+				k.player_actor.current_anchor_pos = k._saved_main_clover_pos
+				k.player_actor.position = k._saved_main_clover_pos
+		if returning_cid != "clover":
+			k._sync_player_handheld_prop()
+		if k.has_method("_rebind_resident_movers"):
+			k.call("_rebind_resident_movers", true)
+		if k.has_method("_sync_view_target_and_hud"):
+			k.call("_sync_view_target_and_hud", true)
 		k.check_and_apply_day_rollover()
 	if was_ready:
 		var names := "、".join(people.values())
 		var summary := ("开门迎客：" + (names if names != "" else "暂无来客")) if hosted else ("前往" + island + "做客" + ("，见到" + names if names != "" else ""))
 		if not facts.is_empty():
 			summary += " · " + "、".join(facts.keys())
-		k._record_harbor_life_event(summary,{"home_visit":true,"people":people.values(),"facts":facts.duplicate()})
+		k._record_harbor_life_event(summary,{"home_visit":true,"people":people.values(),"facts":facts.duplicate()},"clover" if hosted else returning_cid)
 	manifest_hash = ""
 	host_fp = ""
 	host_online = false

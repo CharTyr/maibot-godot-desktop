@@ -184,7 +184,11 @@ func flush_pending_gift_bp_claims() -> int:
 			var meta_d: Dictionary = (cl.get("meta", {}) as Dictionary).duplicate(true) if (cl.get("meta") is Dictionary) else {}
 			meta_d["harbor_gift"] = true
 			meta_d["sell_price_override"] = 0
-			_commit_received_harbor_gift(FALLBACK_FURN_ITEM_ID, clampi(int(cl.get("qty", 1)), 1, 99), String(cl.get("variant", "")), meta_d, String(cl.get("drop_uid", "")))
+			var duid_fl := String(cl.get("drop_uid", ""))
+			var ocid_fl := String(cl.get("owner_cid", ""))
+			if ocid_fl.is_empty() and nook_miles != null:
+				ocid_fl = String(nook_miles.gift_owner_cids.get(duid_fl, ""))
+			_commit_received_harbor_gift(FALLBACK_FURN_ITEM_ID, clampi(int(cl.get("qty", 1)), 1, 99), String(cl.get("variant", "")), meta_d, duid_fl, ocid_fl)
 			count += 1
 	return count
 
@@ -328,9 +332,57 @@ func _flush_furniture() -> void:
 
 
 # =============================================================================
+# Phase 5B: Per-Resident Ownership & Single-Settlement Helpers
+# =============================================================================
+func _resolve_active_actor_cid(explicit_cid: String = "") -> String:
+	var clean := explicit_cid.strip_edges().to_lower()
+	if not clean.is_empty():
+		return clean
+	if kernel != null and is_instance_valid(kernel):
+		if (kernel.has_method("is_on_harbor") and bool(kernel.call("is_on_harbor"))) or (kernel.has_method("is_visiting_home") and bool(kernel.call("is_visiting_home"))):
+			if kernel.has_method("get_traveler_cid"):
+				var tr := String(kernel.call("get_traveler_cid")).strip_edges().to_lower()
+				if not tr.is_empty():
+					return tr
+		if kernel.has_method("is_home_multiplayer") and bool(kernel.call("is_home_multiplayer")):
+			var ctl := String(kernel.get("controlled_cid")).strip_edges().to_lower()
+			if kernel.has_method("is_playable_resident") and bool(kernel.call("is_playable_resident", ctl)):
+				return ctl
+	return "clover"
+
+
+func _get_main_session() -> Variant:
+	if kernel != null and is_instance_valid(kernel) and kernel.has_method("get_main_session"):
+		var ms: Variant = kernel.call("get_main_session")
+		if ms != null:
+			return ms
+	return session
+
+
+func _get_pockets_for(cid: String) -> Variant:
+	if kernel != null and is_instance_valid(kernel) and kernel.has_method("get_resident_pockets"):
+		var pk: Variant = kernel.call("get_resident_pockets", cid)
+		if pk != null:
+			return pk
+	return pockets
+
+
+func _get_home_for(cid: String) -> Variant:
+	if kernel != null and is_instance_valid(kernel) and kernel.has_method("get_resident_home"):
+		var rh: Variant = kernel.call("get_resident_home", cid)
+		if rh != null:
+			return rh
+	if kernel != null and is_instance_valid(kernel) and kernel.has_method("get_home"):
+		var hh: Variant = kernel.call("get_home", "home_clover")
+		if hh != null:
+			return hh
+	return home
+
+
+# =============================================================================
 # Crash-Safe Escrow Reconciliation
 # =============================================================================
-func _deliver_snapshot_to_pockets_or_storage(snap: Dictionary) -> Dictionary:
+func _deliver_snapshot_to_pockets_or_storage(snap: Dictionary, target_cid: String = "") -> Dictionary:
 	var iid := String(snap.get("id", "")).strip_edges()
 	var qty := maxi(1, int(snap.get("qty", 1)))
 	var dur := int(snap.get("durability", -1))
@@ -342,16 +394,21 @@ func _deliver_snapshot_to_pockets_or_storage(snap: Dictionary) -> Dictionary:
 		return {"ok": false, "reason": "empty_item"}
 	if db != null and not db.has_item(iid):
 		return {"ok": false, "reason": "unknown_item"}
-	if pockets != null and pockets.can_add(iid, qty, var_s, meta_d):
-		var add_r: Dictionary = pockets.add_item(iid, qty, dur, var_s, meta_d) as Dictionary
+	var eff_cid := target_cid.strip_edges().to_lower()
+	if eff_cid.is_empty() or (kernel != null and is_instance_valid(kernel) and kernel.has_method("is_playable_resident") and not bool(kernel.call("is_playable_resident", eff_cid))):
+		eff_cid = _resolve_active_actor_cid() if target_cid.strip_edges().is_empty() else "clover"
+	var dst_pockets: Variant = _get_pockets_for(eff_cid)
+	var dst_home: Variant = _get_home_for(eff_cid)
+	if dst_pockets != null and dst_pockets.can_add(iid, qty, var_s, meta_d):
+		var add_r: Dictionary = dst_pockets.add_item(iid, qty, dur, var_s, meta_d) as Dictionary
 		if bool(add_r.get("ok", false)):
-			return {"ok": true, "dest": "pockets", "item_id": iid, "qty": qty}
-	if home != null and home.has_method("can_store_item") and bool(home.call("can_store_item", iid, qty, var_s, meta_d, db)):
-		home.call("_append_or_merge_storage", iid, qty, maxi(0, dur), var_s, meta_d, db)
-		return {"ok": true, "dest": "storage", "item_id": iid, "qty": qty}
+			return {"ok": true, "dest": "pockets", "item_id": iid, "qty": qty, "owner_cid": eff_cid}
+	if dst_home != null and dst_home.has_method("can_store_item") and bool(dst_home.call("can_store_item", iid, qty, var_s, meta_d, db)):
+		dst_home.call("_append_or_merge_storage", iid, qty, maxi(0, dur), var_s, meta_d, db)
+		return {"ok": true, "dest": "storage", "item_id": iid, "qty": qty, "owner_cid": eff_cid}
 	# P0-1: Both pockets and home.storage are full (or house stage == 0 tent) -> safe migration_overflow fallback (0 rollback, 0 item loss!)
-	if home != null and home.get("migration_overflow") is Array:
-		var mo: Array = home.get("migration_overflow") as Array
+	if dst_home != null and dst_home.get("migration_overflow") is Array:
+		var mo: Array = dst_home.get("migration_overflow") as Array
 		mo.append({
 			"id": iid,
 			"qty": qty,
@@ -359,16 +416,17 @@ func _deliver_snapshot_to_pockets_or_storage(snap: Dictionary) -> Dictionary:
 			"variant": var_s,
 			"meta": meta_d.duplicate(true),
 		})
-		return {"ok": true, "dest": "migration_overflow", "item_id": iid, "qty": qty}
+		return {"ok": true, "dest": "migration_overflow", "item_id": iid, "qty": qty, "owner_cid": eff_cid}
 	return {"ok": false, "reason": "no_destination"}
 
 
 func reconcile_harbor_escrow(show_toast_on_overflow: bool = true) -> Dictionary:
 	## Atomically restores ALL unclaimed Harbor escrow items (placed furniture + unclaimed ground drops)
-	## back to pockets, overflowing safely to home.storage or home.migration_overflow if full!
+	## back to each entry's recorded `owner_cid` pockets/storage/overflow!
 	if nook_miles == null or nook_miles.harbor_escrow.is_empty():
 		return {"ok": true, "returned_count": 0, "to_pockets": 0, "to_storage": 0, "to_overflow": 0}
-	if session != null and (bool(session.get("read_only")) or bool(session.get("commit_unknown_locked"))):
+	var main_sess: Variant = _get_main_session()
+	if main_sess != null and (bool(main_sess.get("read_only")) or bool(main_sess.get("commit_unknown_locked"))):
 		return {"ok": false, "reason": "session_read_only"}
 
 	var do_reconcile := func() -> Dictionary:
@@ -383,7 +441,8 @@ func reconcile_harbor_escrow(show_toast_on_overflow: bool = true) -> Dictionary:
 				nook_miles.add_harbor_escrow(entry)
 				continue
 			var snap: Dictionary = entry.get("slot_snapshot", {}) as Dictionary
-			var dr := _deliver_snapshot_to_pockets_or_storage(snap)
+			var owner_cid := String(entry.get("owner_cid", "clover"))
+			var dr := _deliver_snapshot_to_pockets_or_storage(snap, owner_cid)
 			if bool(dr.get("ok", false)):
 				var dst := String(dr.get("dest", ""))
 				if dst == "storage":
@@ -406,8 +465,8 @@ func reconcile_harbor_escrow(show_toast_on_overflow: bool = true) -> Dictionary:
 		}
 
 	var res: Dictionary
-	if session != null:
-		res = session.commit_op("system", "reconcile_harbor_escrow", do_reconcile) as Dictionary
+	if main_sess != null:
+		res = main_sess.commit_op("system", "reconcile_harbor_escrow", do_reconcile) as Dictionary
 	else:
 		res = do_reconcile.call()
 
@@ -420,12 +479,9 @@ func reconcile_harbor_escrow(show_toast_on_overflow: bool = true) -> Dictionary:
 
 func reconcile_against_welcome(resumed: bool, server_furn: Array, server_drops: Array, receipts: Array = []) -> Dictionary:
 	## P0-2: Authoritative escrow reconciliation against `welcome` room snapshot!
-	## - `placed`: kept only if `furn_uid` still exists on server; otherwise refunded (expired/resumed=false).
-	## - `drop`: kept if still present on server; if `resumed == true` & previously landed (`drop_uid != ""`) & absent ->
-	##   claimed by another traveler during grace disconnect -> permanently CONSUMED (ZERO 1->2 dupe!);
-	##   if `resumed == false` or never landed -> refunded safely!
 	var room_key := _gift_room()
-	if nook_miles != null and not room_key.is_empty() and not (session != null and session.read_only):
+	var main_sess: Variant = _get_main_session()
+	if nook_miles != null and not room_key.is_empty() and not (main_sess != null and bool(main_sess.get("read_only"))):
 		var outstanding := {}
 		for receipt in receipts:
 			if receipt is Dictionary:
@@ -434,9 +490,10 @@ func reconcile_against_welcome(resumed: bool, server_furn: Array, server_drops: 
 			for uid in records.keys():
 				if records[uid] == room_key and not outstanding.has(uid) and not nook_miles.pending_tabletop_gifts.has(uid):
 					records.erase(uid)
+					nook_miles.gift_owner_cids.erase(uid)
 	if nook_miles == null or nook_miles.harbor_escrow.is_empty():
 		return {"ok": true, "kept": 0, "refunded": 0, "consumed": 0}
-	if session != null and (bool(session.get("read_only")) or bool(session.get("commit_unknown_locked"))):
+	if main_sess != null and (bool(main_sess.get("read_only")) or bool(main_sess.get("commit_unknown_locked"))):
 		return {"ok": false, "reason": "session_read_only"}
 
 	var my_fp := _my_fp_id()
@@ -469,13 +526,14 @@ func reconcile_against_welcome(resumed: bool, server_furn: Array, server_drops: 
 		var to_overflow := 0
 		for entry in entries:
 			var ekind := String(entry.get("kind", ""))
+			var owner_cid := String(entry.get("owner_cid", "clover"))
 			if ekind == "placed":
 				var fuid := String(entry.get("furn_uid", "")).strip_edges()
 				if not fuid.is_empty() and live_furn_uids.has(fuid):
 					nook_miles.add_harbor_escrow(entry)
 					kept += 1
 				else:
-					var dr := _deliver_snapshot_to_pockets_or_storage(entry.get("slot_snapshot", {}) as Dictionary)
+					var dr := _deliver_snapshot_to_pockets_or_storage(entry.get("slot_snapshot", {}) as Dictionary, owner_cid)
 					if bool(dr.get("ok", false)):
 						refunded += 1
 						if String(dr.get("dest", "")) in ["storage", "migration_overflow"]:
@@ -495,7 +553,7 @@ func reconcile_against_welcome(resumed: bool, server_furn: Array, server_drops: 
 					# Claimed by someone else during <50s grace window -> consume permanently (ZERO dupe!)
 					consumed += 1
 				else:
-					var dr2 := _deliver_snapshot_to_pockets_or_storage(entry.get("slot_snapshot", {}) as Dictionary)
+					var dr2 := _deliver_snapshot_to_pockets_or_storage(entry.get("slot_snapshot", {}) as Dictionary, owner_cid)
 					if bool(dr2.get("ok", false)):
 						refunded += 1
 						if String(dr2.get("dest", "")) in ["storage", "migration_overflow"]:
@@ -505,7 +563,7 @@ func reconcile_against_welcome(resumed: bool, server_furn: Array, server_drops: 
 						kept += 1
 		return {"ok": true, "kept": kept, "refunded": refunded, "consumed": consumed, "to_overflow": to_overflow}
 
-	var res: Dictionary = session.commit_op("system", "reconcile_harbor_welcome", do_op) as Dictionary if session != null else do_op.call()
+	var res: Dictionary = main_sess.commit_op("system", "reconcile_harbor_welcome", do_op) as Dictionary if main_sess != null else do_op.call()
 	if (int(res.get("refunded", 0)) > 0 or int(res.get("consumed", 0)) > 0) and kernel != null and kernel.get("ui_root") != null:
 		kernel.get("ui_root").call("refresh_all_views")
 	_hydrate_pending_tabletop_gifts_from_save()
@@ -516,13 +574,10 @@ func reconcile_against_welcome(resumed: bool, server_furn: Array, server_drops: 
 
 func reconcile_against_bye_ack(msg: Dictionary) -> Dictionary:
 	## P0-3: Strictly reconciles escrow against authoritative `bye_ack.returned_drop_ids` on room switch!
-	## - `placed`: always refunded.
-	## - `drop`: if `returned_drop_ids` present -> refund ONLY if `client_drop_id` is in `returned_drop_ids` (or never landed on server);
-	##   otherwise consume (someone claimed it right before `bye` arrived -> ZERO 1->2 dupe!).
-	##   If `returned_drop_ids` absent (timeout/close-frame race) -> refund only if still present in `_ground_drops` right now.
 	if nook_miles == null or nook_miles.harbor_escrow.is_empty():
 		return {"ok": true, "refunded": 0, "consumed": 0}
-	if session != null and (bool(session.get("read_only")) or bool(session.get("commit_unknown_locked"))):
+	var main_sess: Variant = _get_main_session()
+	if main_sess != null and (bool(main_sess.get("read_only")) or bool(main_sess.get("commit_unknown_locked"))):
 		return {"ok": false, "reason": "session_read_only"}
 
 	var has_ret_list := msg.has("returned_drop_ids") and msg["returned_drop_ids"] is Array
@@ -540,8 +595,9 @@ func reconcile_against_bye_ack(msg: Dictionary) -> Dictionary:
 		var to_overflow := 0
 		for entry in entries:
 			var ekind := String(entry.get("kind", ""))
+			var owner_cid := String(entry.get("owner_cid", "clover"))
 			if ekind == "placed":
-				var dr := _deliver_snapshot_to_pockets_or_storage(entry.get("slot_snapshot", {}) as Dictionary)
+				var dr := _deliver_snapshot_to_pockets_or_storage(entry.get("slot_snapshot", {}) as Dictionary, owner_cid)
 				if bool(dr.get("ok", false)):
 					refunded += 1
 					if String(dr.get("dest", "")) in ["storage", "migration_overflow"]:
@@ -564,7 +620,7 @@ func reconcile_against_bye_ack(msg: Dictionary) -> Dictionary:
 				else:
 					should_refund = _ground_drops.has(duid)
 				if should_refund:
-					var dr2 := _deliver_snapshot_to_pockets_or_storage(entry.get("slot_snapshot", {}) as Dictionary)
+					var dr2 := _deliver_snapshot_to_pockets_or_storage(entry.get("slot_snapshot", {}) as Dictionary, owner_cid)
 					if bool(dr2.get("ok", false)):
 						refunded += 1
 						if String(dr2.get("dest", "")) in ["storage", "migration_overflow"]:
@@ -575,7 +631,7 @@ func reconcile_against_bye_ack(msg: Dictionary) -> Dictionary:
 					consumed += 1
 		return {"ok": true, "refunded": refunded, "consumed": consumed, "to_overflow": to_overflow}
 
-	var res: Dictionary = session.commit_op("system", "reconcile_harbor_bye_ack", do_op) as Dictionary if session != null else do_op.call()
+	var res: Dictionary = main_sess.commit_op("system", "reconcile_harbor_bye_ack", do_op) as Dictionary if main_sess != null else do_op.call()
 	if int(res.get("to_overflow", 0)) > 0 and kernel != null and kernel.get("ui_root") != null:
 		kernel.get("ui_root").call("show_toast", "口袋已满，海港携回物品已妥善存入家中储物寄存")
 	if kernel != null and kernel.get("ui_root") != null:
@@ -797,18 +853,20 @@ static func convert_to_claimed_gift(slot_dict: Dictionary, owner_fp: String = ""
 	return out
 
 
-func request_place_from_pocket(slot_idx: int, player_cell: Vector2i, facing_dir: Vector2i, explicit_cell: Vector2i = Vector2i(-99999, -99999), rot_idx: int = 0) -> Dictionary:
-	return place_furniture_from_pocket(slot_idx, player_cell, facing_dir, explicit_cell, rot_idx)
+func request_place_from_pocket(slot_idx: int, player_cell: Vector2i, facing_dir: Vector2i, explicit_cell: Vector2i = Vector2i(-99999, -99999), rot_idx: int = 0, actor_cid: String = "") -> Dictionary:
+	return place_furniture_from_pocket(slot_idx, player_cell, facing_dir, explicit_cell, rot_idx, actor_cid)
 
 
-func place_furniture_from_pocket(slot_idx: int, player_cell: Vector2i, facing_dir: Vector2i, explicit_cell: Vector2i = Vector2i(-99999, -99999), rot_idx: int = 0) -> Dictionary:
+func place_furniture_from_pocket(slot_idx: int, player_cell: Vector2i, facing_dir: Vector2i, explicit_cell: Vector2i = Vector2i(-99999, -99999), rot_idx: int = 0, actor_cid: String = "") -> Dictionary:
 	if harbor_excursion == null or not bool(harbor_excursion.get("is_active")):
 		return {"ok": false, "reason": "not_at_harbor"}
 	if is_in_harbor_interior():
 		return {"ok": false, "reason": "indoor_no_place", "toast": "请到户外空地赠礼"}
-	if pockets == null or nook_miles == null or db == null:
+	var owner_cid := _resolve_active_actor_cid(actor_cid)
+	var act_pk: Variant = _get_pockets_for(owner_cid)
+	if act_pk == null or nook_miles == null or db == null:
 		return {"ok": false, "reason": "not_ready"}
-	var sd: Dictionary = pockets.get_slot(slot_idx) as Dictionary
+	var sd: Dictionary = act_pk.get_slot(slot_idx) as Dictionary
 	var elig := can_place_in_harbor(sd, db)
 	if not bool(elig.get("ok", false)):
 		return elig
@@ -841,7 +899,7 @@ func place_furniture_from_pocket(slot_idx: int, player_cell: Vector2i, facing_di
 	snap["qty"] = 1
 
 	var escrow_op := func() -> Dictionary:
-		var rm: Dictionary = pockets.remove_slot(slot_idx, 1) as Dictionary
+		var rm: Dictionary = act_pk.remove_slot(slot_idx, 1) as Dictionary
 		if not bool(rm.get("ok", false)):
 			return rm
 		nook_miles.add_harbor_escrow({
@@ -850,11 +908,14 @@ func place_furniture_from_pocket(slot_idx: int, player_cell: Vector2i, facing_di
 			"furn_uid": "",
 			"drop_uid": "",
 			"client_drop_id": "",
+			"owner_cid": owner_cid,
 			"slot_snapshot": snap,
 		})
 		return {"ok": true}
 
-	var tx_r: Dictionary = session.commit_op("player", "harbor_furn_place_escrow", escrow_op) as Dictionary if session != null else escrow_op.call()
+	var main_sess: Variant = _get_main_session()
+	var commit_actor := "player" if owner_cid == "clover" else owner_cid
+	var tx_r: Dictionary = main_sess.commit_op(commit_actor, "harbor_furn_place_escrow", escrow_op) as Dictionary if main_sess != null else escrow_op.call()
 	if not bool(tx_r.get("ok", false)):
 		return tx_r
 
@@ -872,13 +933,15 @@ func place_furniture_from_pocket(slot_idx: int, player_cell: Vector2i, facing_di
 			"client_drop_id": "",
 		})
 		net_client.call("send_furn_place", iid, bp_hash, var_s, fp_w, fp_d, target_cell.x, target_cell.y, norm_rot)
-		return {"ok": true, "pending": true, "escrow_id": escrow_id, "cell": target_cell}
+		return {"ok": true, "pending": true, "escrow_id": escrow_id, "cell": target_cell, "owner_cid": owner_cid}
 
 	# Offline solo stroll: directly render locally with temporary UID (still backed by harbor_escrow!)
 	var offline_uid := "offline_f_%d" % _seq
 	nook_miles.update_harbor_escrow(escrow_id, {"furn_uid": offline_uid})
 	var owner_nm := "旅人"
-	if kernel != null and kernel.get("onboarding") != null:
+	if kernel != null and kernel.has_method("get_resident_display_name"):
+		owner_nm = String(kernel.call("get_resident_display_name", owner_cid))
+	elif kernel != null and kernel.get("onboarding") != null:
 		owner_nm = String(kernel.get("onboarding").get("player_name"))
 	on_furn_placed({
 		"uid": offline_uid,
@@ -894,7 +957,7 @@ func place_furniture_from_pocket(slot_idx: int, player_cell: Vector2i, facing_di
 		"rot": norm_rot,
 		"placed_ms": int(Time.get_unix_time_from_system() * 1000.0),
 	})
-	return {"ok": true, "offline": true, "uid": offline_uid, "escrow_id": escrow_id, "cell": target_cell}
+	return {"ok": true, "offline": true, "uid": offline_uid, "escrow_id": escrow_id, "cell": target_cell, "owner_cid": owner_cid}
 
 
 func sync_initial_placed_furniture(list: Array) -> void:
@@ -1089,18 +1152,20 @@ func on_furn_stowed(furn_uid: String, owner_fp: String) -> void:
 	if kernel != null and kernel.has_method("_on_harbor_furniture_removed"):
 		kernel.call("_on_harbor_furniture_removed", uid)
 
-	# Restore owner's item from harbor_escrow back to pockets!
+	# Restore owner's item from harbor_escrow back to the recorded owner_cid!
 	if owner_fp.strip_edges().to_lower() == _my_fp_id() and nook_miles != null:
 		var restore_op := func() -> Dictionary:
 			var entry: Dictionary = nook_miles.remove_harbor_escrow_by_furn(uid)
 			if entry.is_empty():
 				return {"ok": false, "reason": "escrow_not_found"}
-			var dr := _deliver_snapshot_to_pockets_or_storage(entry.get("slot_snapshot", {}) as Dictionary)
+			var owner_cid := String(entry.get("owner_cid", "clover"))
+			var dr := _deliver_snapshot_to_pockets_or_storage(entry.get("slot_snapshot", {}) as Dictionary, owner_cid)
 			if not bool(dr.get("ok", false)):
 				nook_miles.add_harbor_escrow(entry)
 				return dr
 			return dr
-		var r_st: Dictionary = session.commit_op("player", "harbor_furn_stow_restore", restore_op) as Dictionary if session != null else restore_op.call()
+		var main_sess_st: Variant = _get_main_session()
+		var r_st: Dictionary = main_sess_st.commit_op("player", "harbor_furn_stow_restore", restore_op) as Dictionary if main_sess_st != null else restore_op.call()
 		if bool(r_st.get("ok", false)) and kernel != null and kernel.get("ui_root") != null:
 			var uir: Variant = kernel.get("ui_root")
 			if String(r_st.get("dest", "")) in ["storage", "migration_overflow"]:
@@ -1234,17 +1299,19 @@ func request_drop_from_pocket(slot_idx: int, player_cell: Vector2i, facing_dir: 
 	return drop_gift_from_pocket(slot_idx, player_cell, facing_dir, explicit_cell)
 
 
-func drop_gift_from_pocket(slot_idx: int, player_cell: Vector2i, facing_dir: Vector2i, explicit_cell: Vector2i = Vector2i(-99999, -99999)) -> Dictionary:
+func drop_gift_from_pocket(slot_idx: int, player_cell: Vector2i, facing_dir: Vector2i, explicit_cell: Vector2i = Vector2i(-99999, -99999), actor_cid: String = "") -> Dictionary:
 	if (harbor_excursion == null or not bool(harbor_excursion.get("is_active"))) and not (kernel != null and kernel.has_method("is_home_multiplayer") and kernel.is_home_multiplayer()):
 		return {"ok": false, "reason": "not_at_harbor"}
 	if is_in_harbor_interior():
 		return {"ok": false, "reason": "indoor_no_place", "toast": "咖啡馆室内不能摆放或丢放私人物品，请到户外空地操作"}
 	if not _is_net_online_for_drop():
 		return {"ok": false, "reason": "offline_no_drop", "toast": "连入海港在线航线后，才可将礼物放在地上赠予其他旅人"}
-	if pockets == null or nook_miles == null or db == null:
+	var owner_cid := _resolve_active_actor_cid(actor_cid)
+	var act_pk: Variant = _get_pockets_for(owner_cid)
+	if act_pk == null or nook_miles == null or db == null:
 		return {"ok": false, "reason": "not_ready"}
-	var sd: Dictionary = pockets.get_slot(slot_idx) as Dictionary
-	var elig := can_drop_in_harbor(sd, slot_idx, pockets, db)
+	var sd: Dictionary = act_pk.get_slot(slot_idx) as Dictionary
+	var elig := can_drop_in_harbor(sd, slot_idx, act_pk, db)
 	if not bool(elig.get("ok", false)):
 		return {"ok": false, "reason": String(elig.get("reason", "banned_drop_item")), "toast": "该物品不可放在海港地面赠人"}
 
@@ -1306,7 +1373,7 @@ func drop_gift_from_pocket(slot_idx: int, player_cell: Vector2i, facing_dir: Vec
 	snap["qty"] = drop_qty
 
 	var escrow_op := func() -> Dictionary:
-		var rm: Dictionary = pockets.remove_slot(slot_idx, drop_qty) as Dictionary
+		var rm: Dictionary = act_pk.remove_slot(slot_idx, drop_qty) as Dictionary
 		if not bool(rm.get("ok", false)):
 			return rm
 		nook_miles.add_harbor_escrow({
@@ -1316,11 +1383,14 @@ func drop_gift_from_pocket(slot_idx: int, player_cell: Vector2i, facing_dir: Vec
 			"drop_uid": "",
 			"client_drop_id": client_drop_id,
 			"gift_room": _gift_room(),
+			"owner_cid": owner_cid,
 			"slot_snapshot": snap,
 		})
 		return {"ok": true}
 
-	var tx_r: Dictionary = session.commit_op("player", "harbor_drop_escrow", escrow_op) as Dictionary if session != null else escrow_op.call()
+	var main_sess_dr: Variant = _get_main_session()
+	var commit_actor_dr := "player" if owner_cid == "clover" else owner_cid
+	var tx_r: Dictionary = main_sess_dr.commit_op(commit_actor_dr, "harbor_drop_escrow", escrow_op) as Dictionary if main_sess_dr != null else escrow_op.call()
 	if not bool(tx_r.get("ok", false)):
 		return tx_r
 
@@ -1344,7 +1414,7 @@ func drop_gift_from_pocket(slot_idx: int, player_cell: Vector2i, facing_dir: Vec
 		wire_item["meta"] = wire_meta
 
 	# A browser crash before escrow reaches IndexedDB must not leave a live server drop.
-	var result := {"ok": true, "pending": true, "client_drop_id": client_drop_id, "cell": target_cell}
+	var result := {"ok": true, "pending": true, "client_drop_id": client_drop_id, "cell": target_cell, "owner_cid": owner_cid}
 	var epoch := _scene_epoch
 	_uploading_drops[client_drop_id] = true
 	var publish := func(res: Dictionary) -> void:
@@ -1376,7 +1446,7 @@ func drop_gift_from_pocket(slot_idx: int, player_cell: Vector2i, facing_dir: Vec
 		else:
 			result["awaiting_blob_upload"] = true
 			net_client.call("ensure_blobs_uploaded", tabletop_blobs, publish)
-	if OS.has_feature("web") and session != null and not session.volatile_mode:
+	if OS.has_feature("web") and main_sess_dr != null and not bool(main_sess_dr.get("volatile_mode")):
 		_web_drop_sends[client_drop_id] = start
 		IsleSaveScript.sync_web_idbfs("gift_escrow")
 	else:
@@ -1524,18 +1594,27 @@ func _reserved_gift_slots() -> int:
 
 func _release_claim(uid: String) -> void:
 	_reserved_claims.erase(uid)
-	if nook_miles == null or not nook_miles.gift_reservations.has(uid):
+	if nook_miles == null:
+		return
+	var had_res: bool = nook_miles.gift_reservations.has(uid)
+	var had_own: bool = nook_miles.gift_owner_cids.has(uid)
+	if not had_res and not had_own:
+		return
+	if not had_res:
+		nook_miles.gift_owner_cids.erase(uid)
 		return
 	var release := func() -> Dictionary:
 		nook_miles.gift_reservations.erase(uid)
+		nook_miles.gift_owner_cids.erase(uid)
 		return {"ok": true}
-	if session == null:
+	var main_sess_rc: Variant = _get_main_session()
+	if main_sess_rc == null:
 		release.call()
 	else:
-		session.commit_op("system", "release_tabletop_claim", release)
+		main_sess_rc.commit_op("system", "release_tabletop_claim", release)
 
 
-func claim_ground_drop(drop_uid: String, player_cell: Vector2i) -> Dictionary:
+func claim_ground_drop(drop_uid: String, player_cell: Vector2i, actor_cid: String = "") -> Dictionary:
 	var uid := drop_uid.strip_edges()
 	if not _ground_drops.has(uid):
 		return {"ok": false, "reason": "already_claimed"}
@@ -1551,6 +1630,8 @@ func claim_ground_drop(drop_uid: String, player_cell: Vector2i) -> Dictionary:
 	# Pre-check local pocket space BEFORE sending item_claim!
 	if _reserved_claims.has(uid) or (nook_miles != null and nook_miles.gift_reservations.has(uid)):
 		return {"ok": false, "reason": "claim_pending"}
+	var owner_cid := _resolve_active_actor_cid(actor_cid)
+	var act_pk: Variant = _get_pockets_for(owner_cid)
 	var item: Variant = rec.get("item")
 	var meta: Variant = item.get("meta") if item is Dictionary else null
 	var box_claim: bool = rec.get("owner_fp") != _my_fp_id() and meta is Dictionary and meta.get("tabletop_box_ref") is Dictionary
@@ -1564,12 +1645,12 @@ func claim_ground_drop(drop_uid: String, player_cell: Vector2i) -> Dictionary:
 			return {"ok": false, "reason": "not_ready"}
 		if not ugc_registry.has_free_tabletop_slot() or _reserved_gift_slots() >= nook_miles.MAX_PENDING_TABLETOP_GIFTS:
 			return {"ok": false, "reason": "tabletop_box_cap_reached", "toast": "桌游盒收藏已满"}
-	if pockets != null and int(pockets.call("count_free_slots")) <= 0:
+	if act_pk != null and int(act_pk.call("count_free_slots")) <= 0:
 		var item_d: Dictionary = rec.get("item", {}) as Dictionary
 		var iid := String(item_d.get("id", ""))
 		var qty := maxi(1, int(item_d.get("qty", 1)))
 		var var_s := String(item_d.get("variant", ""))
-		if db == null or not bool(db.call("has_item", iid)) or not bool(pockets.call("can_add", iid, qty, var_s, {})):
+		if db == null or not bool(db.call("has_item", iid)) or not bool(act_pk.call("can_add", iid, qty, var_s, {})):
 			return {"ok": false, "reason": "pocket_full", "toast": "口袋已满，请先腾出空位再拾取海港礼物"}
 
 	# Flush live position before item_claim so server proximity check agrees
@@ -1579,25 +1660,32 @@ func claim_ground_drop(drop_uid: String, player_cell: Vector2i) -> Dictionary:
 		net_client.call("send_move", pcx, pcz, pcx, pcz, [], "outdoors")
 
 	var room := _gift_room()
-	if box_claim and not room.is_empty() and session != null:
-		var reserved: Dictionary = session.commit_op("player", "reserve_tabletop_claim", func() -> Dictionary:
+	var main_sess_cl: Variant = _get_main_session()
+	var commit_actor_cl := "player" if owner_cid == "clover" else owner_cid
+	if nook_miles != null and rec.get("owner_fp") != _my_fp_id():
+		nook_miles.gift_owner_cids[uid] = owner_cid
+	if box_claim and not room.is_empty() and main_sess_cl != null:
+		var reserved: Dictionary = main_sess_cl.commit_op(commit_actor_cl, "reserve_tabletop_claim", func() -> Dictionary:
 			nook_miles.gift_reservations[uid] = room
+			nook_miles.gift_owner_cids[uid] = owner_cid
 			return {"ok": true}
 		)
 		if not reserved.ok:
+			if nook_miles != null:
+				nook_miles.gift_owner_cids.erase(uid)
 			return reserved
-		if OS.has_feature("web") and not session.volatile_mode:
+		if OS.has_feature("web") and not bool(main_sess_cl.get("volatile_mode")):
 			_web_drop_sends[uid] = func(saved: bool) -> void:
 				if not saved or room != _gift_room() or not _ground_drops.has(uid) or not net_client.call("send_item_claim", uid):
 					_release_claim(uid)
 			IsleSaveScript.sync_web_idbfs("gift_claim")
-			return {"ok": true, "pending": true, "drop_uid": uid}
+			return {"ok": true, "pending": true, "drop_uid": uid, "owner_cid": owner_cid}
 	if box_claim:
 		_reserved_claims[uid] = true
 	if not net_client.call("send_item_claim", uid):
 		_release_claim(uid)
 		return {"ok": false, "reason": "send_failed"}
-	return {"ok": true, "pending": true, "drop_uid": uid}
+	return {"ok": true, "pending": true, "drop_uid": uid, "owner_cid": owner_cid}
 
 
 func on_drop_claimed(msg: Dictionary) -> void:
@@ -1616,6 +1704,7 @@ func on_drop_claimed(msg: Dictionary) -> void:
 		_release_claim(drop_uid)
 
 	# Case 1: My drop was claimed by SOMEONE ELSE -> permanently clear from harbor_escrow!
+	var main_sess_dc: Variant = _get_main_session()
 	if owner_fp == my_fp and claimer_fp != my_fp:
 		if nook_miles != null:
 			var clear_op := func() -> Dictionary:
@@ -1627,8 +1716,8 @@ func on_drop_claimed(msg: Dictionary) -> void:
 						if not gifted_bid.is_empty():
 							ugc_registry.call("mark_tabletop_box_gifted_out", gifted_bid)
 				return {"ok": true}
-			if session != null:
-				if session.commit_op("player", "harbor_gift_given_settled", clear_op).get("ok", false):
+			if main_sess_dc != null:
+				if main_sess_dc.commit_op("player", "harbor_gift_given_settled", clear_op).get("ok", false):
 					_ack_gift(drop_uid)
 			else:
 				clear_op.call()
@@ -1637,20 +1726,21 @@ func on_drop_claimed(msg: Dictionary) -> void:
 			kernel.get("ui_root").call("refresh_all_views")
 		return
 
-	# Case 2: I reclaimed my OWN unclaimed drop -> restore exact original slot_snapshot from harbor_escrow!
+	# Case 2: I reclaimed my OWN unclaimed drop -> restore exact original slot_snapshot to recorded owner_cid!
 	if owner_fp == my_fp and claimer_fp == my_fp and reclaimed:
 		if nook_miles != null:
 			var reclaim_op := func() -> Dictionary:
 				var entry: Dictionary = nook_miles.remove_harbor_escrow_by_drop(client_drop_id, drop_uid)
 				if entry.is_empty():
 					return {"ok": false, "reason": "escrow_missing"}
-				var dr := _deliver_snapshot_to_pockets_or_storage(entry.get("slot_snapshot", {}) as Dictionary)
+				var owner_cid := String(entry.get("owner_cid", "clover"))
+				var dr := _deliver_snapshot_to_pockets_or_storage(entry.get("slot_snapshot", {}) as Dictionary, owner_cid)
 				if not bool(dr.get("ok", false)):
 					nook_miles.add_harbor_escrow(entry)
 					return dr
 				return dr
-			if session != null:
-				var result: Dictionary = session.commit_op("player", "harbor_gift_reclaimed", reclaim_op)
+			if main_sess_dc != null:
+				var result: Dictionary = main_sess_dc.commit_op("player", "harbor_gift_reclaimed", reclaim_op)
 				if result.get("ok", false) or result.get("reason") == "escrow_missing":
 					_ack_gift(drop_uid)
 			else:
@@ -1665,6 +1755,11 @@ func on_drop_claimed(msg: Dictionary) -> void:
 		if nook_miles != null and nook_miles.has_delivered_tabletop_drop_uid(drop_uid):
 			_ack_gift(drop_uid)
 			return
+		var winner_cid := ""
+		if nook_miles != null:
+			winner_cid = String(nook_miles.gift_owner_cids.get(drop_uid, "")).strip_edges().to_lower()
+		if winner_cid.is_empty():
+			winner_cid = _resolve_active_actor_cid()
 		if msg.has("private_rules"):
 			# Only the authenticated winner gets the playable rules. Seal them locally
 			# before recording the pending gift, never fetch the original from public CAS.
@@ -1681,12 +1776,17 @@ func on_drop_claimed(msg: Dictionary) -> void:
 				return
 			ref.manifest_hash = hash_id
 			ref.box_version_hash = hash_id
-		_accept_won_harbor_gift(granted_item, drop_uid)
+		_accept_won_harbor_gift(granted_item, drop_uid, winner_cid)
 
 
-func _accept_won_harbor_gift(granted_item: Dictionary, drop_uid: String = "") -> void:
+func _accept_won_harbor_gift(granted_item: Dictionary, drop_uid: String = "", owner_cid: String = "") -> void:
 	if granted_item.is_empty():
 		return
+	var winner_cid := owner_cid.strip_edges().to_lower()
+	if winner_cid.is_empty() and nook_miles != null:
+		winner_cid = String(nook_miles.gift_owner_cids.get(drop_uid, "")).strip_edges().to_lower()
+	if winner_cid.is_empty():
+		winner_cid = _resolve_active_actor_cid()
 	var iid := String(granted_item.get("id", "")).strip_edges()
 	var qty := clampi(int(granted_item.get("qty", 1)), 1, 99)
 	var var_s := String(granted_item.get("variant", "")).strip_edges()
@@ -1702,7 +1802,7 @@ func _accept_won_harbor_gift(granted_item: Dictionary, drop_uid: String = "") ->
 		var box_ref := (meta_d["tabletop_box_ref"] as Dictionary).duplicate(true)
 		var mh := String(box_ref.get("manifest_hash", "")).strip_edges().to_lower()
 		if IsleSaveScript._is_sha256_hex(mh):
-			_begin_tabletop_gift_recovery(granted_item, box_ref, meta_d, qty, var_s, drop_uid)
+			_begin_tabletop_gift_recovery(granted_item, box_ref, meta_d, qty, var_s, drop_uid, winner_cid)
 			return
 
 	# If gift is a custom UGC item with bp_hash not yet registered permanently in local ugc_registry:
@@ -1717,6 +1817,7 @@ func _accept_won_harbor_gift(granted_item: Dictionary, drop_uid: String = "") ->
 			pending_list.append({
 				"tracked": not _gift_room().is_empty(),
 				"drop_uid": drop_uid,
+				"owner_cid": winner_cid,
 				"item_id": iid,
 				"qty": qty,
 				"variant": var_s,
@@ -1730,7 +1831,7 @@ func _accept_won_harbor_gift(granted_item: Dictionary, drop_uid: String = "") ->
 
 	if iid == FALLBACK_FURN_ITEM_ID and not bp_hash.is_empty() and not _gift_room().is_empty():
 		return
-	_commit_received_harbor_gift(iid, qty, var_s, meta_d, drop_uid)
+	_commit_received_harbor_gift(iid, qty, var_s, meta_d, drop_uid, winner_cid)
 
 
 func _register_permanent_gifted_ugc(bp_hash: String, blob_dict: Dictionary, gift_meta: Dictionary) -> String:
@@ -1756,19 +1857,25 @@ func _register_permanent_gifted_ugc(bp_hash: String, blob_dict: Dictionary, gift
 	var dk := int(kernel.clock.get_current_day_key()) if (kernel != null and kernel.get("clock") != null) else 0
 	var reg_op := func() -> Dictionary:
 		return ugc_registry.register_validated_creation(val_res, "harbor_gift", dk, true)
-	var rr: Dictionary = session.commit_op("player", "harbor_gift_register_ugc", reg_op) as Dictionary if session != null else reg_op.call()
+	var main_sess_ug: Variant = _get_main_session()
+	var rr: Dictionary = main_sess_ug.commit_op("player", "harbor_gift_register_ugc", reg_op) as Dictionary if main_sess_ug != null else reg_op.call()
 	if bool(rr.get("ok", false)):
 		ugc_registry.publish_runtime_item(out_iid)
 		return out_iid
 	return FALLBACK_FURN_ITEM_ID
 
 
-func _commit_received_harbor_gift(iid: String, qty: int, var_s: String, meta_d: Dictionary, drop_uid: String = "") -> void:
+func _commit_received_harbor_gift(iid: String, qty: int, var_s: String, meta_d: Dictionary, drop_uid: String = "", owner_cid: String = "") -> void:
 	var final_iid := iid
 	if db != null and not bool(db.call("has_item", final_iid)):
 		if final_iid.begins_with("ugc_") and not _gift_room().is_empty():
 			return
 		final_iid = FALLBACK_FURN_ITEM_ID
+	var winner_cid := owner_cid.strip_edges().to_lower()
+	if winner_cid.is_empty() and nook_miles != null and not drop_uid.is_empty():
+		winner_cid = String(nook_miles.gift_owner_cids.get(drop_uid, "")).strip_edges().to_lower()
+	if winner_cid.is_empty():
+		winner_cid = _resolve_active_actor_cid()
 	var snap := {
 		"id": final_iid,
 		"qty": qty,
@@ -1781,8 +1888,10 @@ func _commit_received_harbor_gift(iid: String, qty: int, var_s: String, meta_d: 
 			if nook_miles.has_delivered_tabletop_drop_uid(drop_uid):
 				return {"ok": true, "already_delivered": true}
 			nook_miles.mark_tabletop_drop_uid_delivered(drop_uid, _gift_room())
-		return _deliver_snapshot_to_pockets_or_storage(snap)
-	var res: Dictionary = session.commit_op("player", "harbor_gift_received", grant_op) as Dictionary if session != null else grant_op.call()
+		return _deliver_snapshot_to_pockets_or_storage(snap, winner_cid)
+	var main_sess_rg: Variant = _get_main_session()
+	var commit_actor_rg := "player" if winner_cid == "clover" else winner_cid
+	var res: Dictionary = main_sess_rg.commit_op(commit_actor_rg, "harbor_gift_received", grant_op) as Dictionary if main_sess_rg != null else grant_op.call()
 	if bool(res.get("ok", false)):
 		_ack_gift(drop_uid)
 	if bool(res.get("ok", false)) and kernel != null and kernel.get("ui_root") != null:
@@ -1830,7 +1939,7 @@ func on_blob_ready(blob_hash: String, data: Dictionary) -> void:
 			var perm_iid := _register_permanent_gifted_ugc(h, data, cl.get("meta", {}) as Dictionary)
 			if perm_iid == FALLBACK_FURN_ITEM_ID and cl.get("tracked", false):
 				continue
-			_commit_received_harbor_gift(perm_iid, int(cl.get("qty", 1)), String(cl.get("variant", "")), cl.get("meta", {}) as Dictionary, String(cl.get("drop_uid", "")))
+			_commit_received_harbor_gift(perm_iid, int(cl.get("qty", 1)), String(cl.get("variant", "")), cl.get("meta", {}) as Dictionary, String(cl.get("drop_uid", "")), String(cl.get("owner_cid", "")))
 	_on_tabletop_gift_blob_ready(h, data)
 
 
@@ -1845,7 +1954,7 @@ func on_blob_failed(blob_hash: String, reason: String) -> void:
 			var cl := cl_v as Dictionary
 			if cl.get("tracked", false):
 				continue
-			_commit_received_harbor_gift(FALLBACK_FURN_ITEM_ID, int(cl.get("qty", 1)), String(cl.get("variant", "")), cl.get("meta", {}) as Dictionary, String(cl.get("drop_uid", "")))
+			_commit_received_harbor_gift(FALLBACK_FURN_ITEM_ID, int(cl.get("qty", 1)), String(cl.get("variant", "")), cl.get("meta", {}) as Dictionary, String(cl.get("drop_uid", "")), String(cl.get("owner_cid", "")))
 	_on_tabletop_gift_blob_failed(h, reason)
 
 
@@ -1891,6 +2000,7 @@ func _build_runtime_tabletop_gift_rec(drop_uid: String, persisted: Dictionary) -
 	return {
 		"recovery_id": drop_uid,
 		"drop_uid": drop_uid,
+		"owner_cid": String(persisted.get("owner_cid", "clover")).strip_edges().to_lower(),
 		"box_ref": box_ref,
 		"manifest_hash": mh,
 		"required_hashes": req_hashes,
@@ -1936,7 +2046,7 @@ func _persist_pending_tabletop_gift_status(drop_uid: String, status_s: String, e
 	nook_miles.upsert_pending_tabletop_gift(drop_uid, cur)
 
 
-func _begin_tabletop_gift_recovery(granted_item: Dictionary, box_ref: Dictionary, meta_d: Dictionary, qty: int, var_s: String, drop_uid: String = "") -> void:
+func _begin_tabletop_gift_recovery(granted_item: Dictionary, box_ref: Dictionary, meta_d: Dictionary, qty: int, var_s: String, drop_uid: String = "", owner_cid: String = "") -> void:
 	var mh := String(box_ref.get("manifest_hash", "")).strip_edges().to_lower()
 	var clean_uid := drop_uid.strip_edges()
 	if clean_uid.is_empty():
@@ -1950,8 +2060,15 @@ func _begin_tabletop_gift_recovery(granted_item: Dictionary, box_ref: Dictionary
 		_pending_tabletop_gift_downloads.erase(clean_uid)
 		return
 
+	var winner_cid := owner_cid.strip_edges().to_lower()
+	if winner_cid.is_empty() and nook_miles != null:
+		winner_cid = String(nook_miles.gift_owner_cids.get(clean_uid, "")).strip_edges().to_lower()
+	if winner_cid.is_empty():
+		winner_cid = _resolve_active_actor_cid()
+
 	var persist_rec := {
 		"drop_uid": clean_uid,
+		"owner_cid": winner_cid,
 		"box_ref": box_ref.duplicate(true),
 		"granted_item": granted_item.duplicate(true),
 		"meta": meta_d.duplicate(true),
@@ -1961,15 +2078,17 @@ func _begin_tabletop_gift_recovery(granted_item: Dictionary, box_ref: Dictionary
 		"status": "downloading",
 		"last_error": "",
 	}
-	# Crash-safe persistence FIRST: commit pending recovery entry to v8 save BEFORE downloading blobs!
+	# Crash-safe persistence FIRST: commit pending recovery entry to save BEFORE downloading blobs!
 	if nook_miles != null:
 		var persist_op := func() -> Dictionary:
 			if nook_miles.has_delivered_tabletop_drop_uid(clean_uid):
 				return {"ok": true, "already_delivered": true}
 			nook_miles.upsert_pending_tabletop_gift(clean_uid, persist_rec)
 			return {"ok": true, "drop_uid": clean_uid}
-		if session != null and not bool(session.get("read_only")) and not bool(session.get("commit_unknown_locked")):
-			session.commit_op("player", "harbor_gift_tabletop_pending", persist_op)
+		var main_sess_bg: Variant = _get_main_session()
+		var commit_actor_bg := "player" if winner_cid == "clover" else winner_cid
+		if main_sess_bg != null and not bool(main_sess_bg.get("read_only")) and not bool(main_sess_bg.get("commit_unknown_locked")):
+			main_sess_bg.commit_op(commit_actor_bg, "harbor_gift_tabletop_pending", persist_op)
 		else:
 			persist_op.call()
 
@@ -2063,8 +2182,13 @@ func _finalize_tabletop_gift_recovery(rec_id: String) -> Dictionary:
 	var dk := int(kernel.clock.get_current_day_key()) if (kernel != null and kernel.get("clock") != null) else 0
 	var qty_i := clampi(int(rec.get("qty", 1)), 1, 99)
 	var var_s := String(rec.get("variant", ""))
+	var winner_cid := String(rec.get("owner_cid", "")).strip_edges().to_lower()
+	if winner_cid.is_empty() and nook_miles != null:
+		winner_cid = String(nook_miles.gift_owner_cids.get(rec_id, "")).strip_edges().to_lower()
+	if winner_cid.is_empty():
+		winner_cid = "clover"
 
-	# Atomic delivery commit: register gifted box + deliver item + remove pending + record delivered drop_uid!
+	# Atomic delivery commit: register gifted box + deliver item to recorded owner_cid + remove pending + record delivered drop_uid!
 	var deliver_op := func() -> Dictionary:
 		if nook_miles != null and nook_miles.has_delivered_tabletop_drop_uid(rec_id):
 			nook_miles.remove_pending_tabletop_gift(rec_id)
@@ -2087,7 +2211,7 @@ func _finalize_tabletop_gift_recovery(rec_id: String) -> Dictionary:
 			"variant": var_s,
 			"meta": final_meta,
 		}
-		var dr := _deliver_snapshot_to_pockets_or_storage(snap)
+		var dr := _deliver_snapshot_to_pockets_or_storage(snap, winner_cid)
 		if not bool(dr.get("ok", false)):
 			return dr
 		if nook_miles != null:
@@ -2098,11 +2222,14 @@ func _finalize_tabletop_gift_recovery(rec_id: String) -> Dictionary:
 			"box_id": local_box_id,
 			"item_id": item_id,
 			"can_edit": false,
+			"owner_cid": winner_cid,
 			"dest": String(dr.get("dest", "pockets")),
 			"meta": final_meta,
 		}
 
-	var res: Dictionary = session.commit_op("player", "harbor_gift_deliver_tabletop", deliver_op) as Dictionary if session != null else deliver_op.call()
+	var main_sess_ft: Variant = _get_main_session()
+	var commit_actor_ft := "player" if winner_cid == "clover" else winner_cid
+	var res: Dictionary = main_sess_ft.commit_op(commit_actor_ft, "harbor_gift_deliver_tabletop", deliver_op) as Dictionary if main_sess_ft != null else deliver_op.call()
 	if not bool(res.get("ok", false)):
 		var rsn := String(res.get("reason", "deliver_failed"))
 		rec["status"] = "retry_needed"
@@ -2280,8 +2407,10 @@ func _refund_single_escrow_id(escrow_id: String) -> void:
 		var entry: Dictionary = nook_miles.remove_harbor_escrow(escrow_id)
 		if entry.is_empty():
 			return {"ok": false, "reason": "escrow_not_found"}
-		return _deliver_snapshot_to_pockets_or_storage(entry.get("slot_snapshot", {}) as Dictionary)
-	if session != null:
-		session.commit_op("player", "harbor_escrow_refund", refund_op)
+		var owner_cid := String(entry.get("owner_cid", "clover"))
+		return _deliver_snapshot_to_pockets_or_storage(entry.get("slot_snapshot", {}) as Dictionary, owner_cid)
+	var main_sess_rf: Variant = _get_main_session()
+	if main_sess_rf != null:
+		main_sess_rf.commit_op("player", "harbor_escrow_refund", refund_op)
 	else:
 		refund_op.call()

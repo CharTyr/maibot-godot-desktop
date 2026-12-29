@@ -19,6 +19,7 @@ const PetStateScript = preload("res://scripts/valley_pet_state.gd")
 const PetPresenterScript = preload("res://scripts/valley_pet_presenter.gd")
 const ChatLayout = preload("res://scripts/isle/ui/isle_companion_chat_layout.gd")
 const IsleScrollbarDragScript = preload("res://scripts/isle/ui/isle_scrollbar_drag.gd")
+const IsleItemModelForgeScript = preload("res://scripts/isle/world/isle_item_model_forge.gd")
 
 signal mode_entered()
 signal mode_exited()
@@ -58,6 +59,7 @@ const KINSOKU_TAIL_FORBIDDEN: String = "「『（【《“‘([{"
 var kernel: Node = null
 var game: Node = null
 var is_active: bool = false
+var pet_resident_id: String = "clover"
 var allow_headless_sim_for_test: bool = false
 var pixelation_enabled: bool = true
 var outline_enabled: bool = true
@@ -91,6 +93,8 @@ var _pet_post_quad: MeshInstance3D = null
 var _pet_post_mat: ShaderMaterial = null
 var _pet_sun: DirectionalLight3D = null
 var _mirror_actor: ValleyResidentActor = null
+var _standby_source_actor: ValleyResidentActor = null
+var _standby_bake_sig: String = ""
 var _stage_rect: TextureRect = null
 var _stage_mat: ShaderMaterial = null
 var _pet_trim_uv: Vector2 = Vector2.ZERO
@@ -154,6 +158,7 @@ var _chat_composer: LineEdit = null
 var _chat_rect_ui: Rect2 = Rect2()
 var _chat_close_rect_ui: Rect2 = Rect2()
 var _chat_settings_rect_ui: Rect2 = Rect2()
+var _chat_bind_rect_ui: Rect2 = Rect2()
 var _chat_log_rect_ui: Rect2 = Rect2()
 var _chat_composer_rect_ui: Rect2 = Rect2()
 var _chat_screen_rect_ui: Rect2 = Rect2()
@@ -242,6 +247,7 @@ func _clear_chat_layout_rects() -> void:
 	_chat_rect_ui = Rect2()
 	_chat_close_rect_ui = Rect2()
 	_chat_settings_rect_ui = Rect2()
+	_chat_bind_rect_ui = Rect2()
 	_chat_log_rect_ui = Rect2()
 	_chat_composer_rect_ui = Rect2()
 	_chat_screen_rect_ui = Rect2()
@@ -251,6 +257,343 @@ func _clear_chat_layout_rects() -> void:
 	_chat_sb_thumb_ui = Rect2()
 	_chat_sb_dragging = false
 	_chat_sb_drag.clear_geometry()
+
+
+func _free_standby_source_actor() -> void:
+	if _standby_source_actor != null and is_instance_valid(_standby_source_actor):
+		var pn: Node3D = _standby_source_actor.equipped_prop_node
+		_standby_source_actor.equipped_prop_node = null
+		if pn != null and is_instance_valid(pn):
+			if pn.get_parent() != null:
+				pn.get_parent().remove_child(pn)
+			if pn.is_inside_tree():
+				pn.queue_free()
+			else:
+				pn.free()
+		if _standby_source_actor.get_parent() != null:
+			_standby_source_actor.get_parent().remove_child(_standby_source_actor)
+		if _standby_source_actor.is_inside_tree():
+			_standby_source_actor.queue_free()
+		else:
+			_standby_source_actor.free()
+	_standby_source_actor = null
+	_standby_bake_sig = ""
+
+
+func _exit_tree() -> void:
+	_free_standby_source_actor()
+
+
+func _playable_resident_ids() -> Array[String]:
+	var out: Array[String] = []
+	if kernel != null and is_instance_valid(kernel):
+		var raw: Variant = null
+		if kernel.has_method("list_playable_residents"):
+			raw = kernel.call("list_playable_residents")
+		elif kernel.has_method("list_resident_ids"):
+			raw = kernel.call("list_resident_ids")
+		if raw is Array:
+			for v in (raw as Array):
+				var s := String(v).strip_edges().to_lower()
+				if not s.is_empty() and not out.has(s):
+					out.append(s)
+	if out.is_empty():
+		out.append("clover")
+	return out
+
+
+func _is_playable_resident(cid: String) -> bool:
+	var clean := cid.strip_edges().to_lower()
+	if clean.is_empty():
+		return false
+	if kernel != null and is_instance_valid(kernel) and kernel.has_method("is_playable_resident"):
+		return bool(kernel.call("is_playable_resident", clean))
+	return _playable_resident_ids().has(clean)
+
+
+func get_pet_resident_name() -> String:
+	var clean := pet_resident_id.strip_edges().to_lower()
+	if clean.is_empty():
+		clean = "clover"
+	if kernel != null and is_instance_valid(kernel) and kernel.has_method("get_resident_display_name"):
+		var dn := String(kernel.call("get_resident_display_name", clean)).strip_edges()
+		if not dn.is_empty():
+			return dn
+	var onb: Variant = kernel.get("onboarding") if (kernel != null and is_instance_valid(kernel)) else null
+	if clean == "clover" and onb != null:
+		var pn := String(onb.get("player_name")).strip_edges()
+		if not pn.is_empty():
+			return pn
+	return "麦麦" if clean == "clover" else clean
+
+
+func _is_companion_bound_to_pet() -> bool:
+	var comp: Variant = _get_companion()
+	if comp == null:
+		return false
+	return String(comp.get("bound_resident_id")).strip_edges().to_lower() == pet_resident_id
+
+
+func _cycle_companion_bound_resident() -> Dictionary:
+	var comp: Variant = _get_companion()
+	if comp == null or not comp.has_method("set_bound_resident"):
+		return {"ok": false, "reason": "no_companion"}
+	var ids := _playable_resident_ids()
+	if ids.size() <= 1:
+		return {"ok": false, "reason": "single_resident"}
+	var cur := String(comp.get("bound_resident_id")).strip_edges().to_lower()
+	var idx := ids.find(cur)
+	var next_cid := ids[posmod((idx if idx >= 0 else 0) + 1, ids.size())]
+	comp.call("set_bound_resident", next_cid)
+	_chat_feedback_text = ""
+	_chat_layout.invalidate()
+	_chat_stick_to_bottom = true
+	_chat_scroll_offset = 1e9
+	_compute_control_layout()
+	ValleyPocketUiTheme.play_sfx("tab", self)
+	_queue_overlay_redraw()
+	return {"ok": true, "bound_resident_id": String(comp.get("bound_resident_id"))}
+
+
+func set_pet_resident(cid: String) -> Dictionary:
+	## Switches ONLY who Desktop Pet visually mirrors — NEVER mutates `controlled_cid` or `maibot_companion.bound_resident_id`!
+	var clean := cid.strip_edges().to_lower()
+	if not _is_playable_resident(clean):
+		return {"ok": false, "reason": "unknown_resident"}
+	pet_resident_id = clean
+	_standby_bake_sig = ""
+	_last_bubble_sig = ""
+	_local_bubble_emote = ""
+	_local_bubble_ttl = 0.0
+	_local_hop_timer = 0.0
+	if is_active:
+		var root_win := _get_root_window()
+		if root_win != null:
+			root_win.title = "%s · 桌面陪伴" % get_pet_resident_name()
+		var src := _resolve_pet_source_actor(true)
+		var cat: ValleyCatalog = game.get("catalog") as ValleyCatalog if game != null else null
+		if _mirror_actor != null and is_instance_valid(_mirror_actor):
+			_mirror_actor.char_id = pet_resident_id
+			_mirror_actor._mirrored_appearance_rev = -1
+			if src != null and is_instance_valid(src):
+				_mirror_actor.sync_desktop_pet_mirror_from(
+					src, 0.0, cat,
+					PetStateScript.State.DRAGGING if _drag_weight > 0.001 else PetStateScript.State.IDLE,
+					_drag_weight, _drag_clock, _local_hop_timer, _local_hop_dur,
+					_local_blink_timer > 0.0, _cam_cur_pitch, true, pixelation_enabled
+				)
+		_update_pet_camera(0.0, true)
+		_request_passthrough_refresh(2)
+		_queue_overlay_redraw()
+	return {"ok": true, "pet_resident_id": pet_resident_id, "pet_resident_name": get_pet_resident_name()}
+
+
+func cycle_pet_resident(step: int = 1) -> Dictionary:
+	var ids := _playable_resident_ids()
+	if ids.is_empty():
+		return {"ok": false, "reason": "no_residents"}
+	var cur_i := ids.find(pet_resident_id)
+	var next_cid := ids[posmod((cur_i if cur_i >= 0 else 0) + step, ids.size())]
+	return set_pet_resident(next_cid)
+
+
+func _tool_prop_id_for_resident(cid: String) -> String:
+	if kernel == null or not is_instance_valid(kernel):
+		return ""
+	var pk: Variant = kernel.call("get_resident_pockets", cid) if kernel.has_method("get_resident_pockets") else (kernel.get("pockets") if cid == "clover" else null)
+	if pk == null:
+		return ""
+	var eq_slot := int(pk.get("equipped_slot"))
+	if eq_slot < 0 or not pk.has_method("get_slot"):
+		return ""
+	var slot_d: Dictionary = pk.call("get_slot", eq_slot) as Dictionary
+	if slot_d.is_empty():
+		return ""
+	var db_v: Variant = kernel.get("db")
+	return IsleItemModelForgeScript.resolve_handheld_prop_id_for_slot(slot_d, db_v)
+
+
+func _sync_standby_source_actor(force_rebake: bool = false) -> ValleyResidentActor:
+	if _standby_source_actor == null or not is_instance_valid(_standby_source_actor):
+		_standby_source_actor = ActorScript.new()
+		_standby_source_actor.name = "DesktopPetStandbySource"
+		_standby_bake_sig = ""
+	var cid := pet_resident_id
+	_standby_source_actor.char_id = cid
+	var cl: Variant = kernel.call("get_resident_closet", cid) if (kernel != null and kernel.has_method("get_resident_closet")) else null
+	var des: Variant = kernel.call("get_main_module", "designs") if (kernel != null and kernel.has_method("get_main_module")) else (kernel.get("designs") if kernel != null else null)
+	var base: Dictionary = (kernel.call("_get_player_base_recipe") as Dictionary) if (cid == "clover" and kernel != null and kernel.has_method("_get_player_base_recipe")) else (kernel.call("get_resident_recipe", cid) as Dictionary if (kernel != null and kernel.has_method("get_resident_recipe")) else {})
+	var disp_nm := get_pet_resident_name()
+	var cl_sig := JSON.stringify(cl.to_dict()) if (cl != null and cl.has_method("to_dict")) else ""
+	var des_rev := int(des.get("revision")) if (des != null and des.get("revision") != null) else 0
+	var bsig := "%s|%s|%s|%s|%d" % [cid, disp_nm, JSON.stringify(base), cl_sig, des_rev]
+	if force_rebake or bsig != _standby_bake_sig:
+		if kernel != null and kernel.has_method("bake_resident_appearance_onto_actor"):
+			if bool(kernel.call("bake_resident_appearance_onto_actor", _standby_source_actor, cid)):
+				_standby_bake_sig = bsig
+
+	var iw: Variant = kernel.get("indoor_world") if kernel != null else null
+	var in_iw := iw != null and bool(iw.call("is_indoors", cid))
+	var aut: Variant = kernel.get("autonomy") if kernel != null else null
+	var body: Variant = kernel.call("get_resident_body", cid) if (kernel != null and kernel.has_method("get_resident_body")) else null
+	var vil: Variant = kernel.call("get_main_module", "villagers") if (kernel != null and kernel.has_method("get_main_module")) else (kernel.get("villagers") if kernel != null else null)
+	var body_mode := String(body.get("mode")) if body != null else (String(vil.life.mode) if (cid == "clover" and vil != null and vil.get("life") != null) else "awake")
+	var next_state: int = ActorScript.State.STANDING
+	var next_posture := ""
+	var resting_bed := false
+	var next_prop := ""
+	var next_hand_side: int = -1 if int(_standby_source_actor.character_spec.get("hand_side", 1)) < 0 else 1
+	var next_paint_ramp := ""
+	var next_bubble: Dictionary = {}
+
+	if in_iw:
+		var prec: Dictionary = iw.call("get_presence", cid) as Dictionary
+		var act_s := String(prec.get("activity", "")).strip_edges().to_lower()
+		var seat_v: Variant = prec.get("seat", {})
+		var seat_d: Dictionary = (seat_v as Dictionary) if (seat_v is Dictionary) else {}
+		var wpath_v: Variant = prec.get("walk_path", [])
+		var is_walking := (wpath_v is Array) and not (wpath_v as Array).is_empty()
+		var seat_is_bed := String(seat_d.get("kind", "")).to_lower() == "bed" or String(seat_d.get("furniture_kind", "")).to_lower() == "bed"
+		resting_bed = (act_s in ["sleep", "rest"]) or (body_mode in ["sleep", "rest"]) or seat_is_bed
+		var is_reading := (act_s == "read") or (act_s == "reading")
+		var is_seated := resting_bed or (not seat_d.is_empty()) or (act_s in ["sit", "sitting", "read", "reading"])
+		if is_seated:
+			next_state = ActorScript.State.SITTING
+		elif is_walking:
+			next_state = ActorScript.State.WALKING
+		else:
+			next_state = ActorScript.State.STANDING
+		if resting_bed:
+			next_posture = "napping"
+		elif is_reading:
+			next_posture = "reading"
+		next_prop = "book" if is_reading else ""
+		var bub_v: Variant = prec.get("bubble", {})
+		if bub_v is Dictionary and not (bub_v as Dictionary).is_empty():
+			next_bubble = (bub_v as Dictionary).duplicate(true)
+	else:
+		var cabin_sleep: bool = aut != null and aut.has_method("is_partner_sleeping_in_cabin") and bool(aut.call("is_partner_sleeping_in_cabin", cid))
+		var in_cabin: bool = aut != null and aut.has_method("is_partner_in_cabin") and bool(aut.call("is_partner_in_cabin", cid))
+		if cabin_sleep or body_mode in ["sleep", "rest"]:
+			next_state = ActorScript.State.SITTING
+			next_posture = "napping"
+			resting_bed = true
+			next_prop = ""
+		elif in_cabin:
+			next_state = ActorScript.State.STANDING
+			next_prop = ""
+		else:
+			var pc_v: Variant = kernel.get("player_controller") if kernel != null else null
+			var moving_out: bool = pc_v != null and pc_v.has_method("is_resident_moving") and bool(pc_v.call("is_resident_moving", cid))
+			var sb_act: ValleyResidentActor = null
+			if kernel != null and kernel.has_method("get_stay_behind_actor"):
+				var sb_raw: Variant = kernel.call("get_stay_behind_actor", cid)
+				if sb_raw is ValleyResidentActor and is_instance_valid(sb_raw):
+					sb_act = sb_raw as ValleyResidentActor
+			next_prop = _tool_prop_id_for_resident(cid)
+			if sb_act != null:
+				moving_out = moving_out or sb_act.state == ActorScript.State.WALKING or sb_act._driven_moving or sb_act._voxel_moving_now
+				_standby_source_actor._voxel_stride_phase = sb_act._voxel_stride_phase
+				_standby_source_actor._voxel_run_ratio = sb_act._voxel_run_ratio
+				_standby_source_actor._heading = sb_act._heading
+				_standby_source_actor._walk_facing_back = sb_act._walk_facing_back
+				if sb_act.prop_hand_side != 0:
+					next_hand_side = 1 if sb_act.prop_hand_side > 0 else -1
+				if sb_act.equipped_prop_id == next_prop:
+					next_paint_ramp = sb_act.equipped_prop_paint_ramp
+				if not sb_act.active_bubble_info.is_empty():
+					next_bubble = sb_act.active_bubble_info.duplicate(true)
+			next_state = ActorScript.State.WALKING if moving_out else ActorScript.State.STANDING
+
+	_standby_source_actor.state = next_state
+	_standby_source_actor._driven_moving = (next_state == ActorScript.State.WALKING)
+	_standby_source_actor._voxel_moving_now = (next_state == ActorScript.State.WALKING)
+	_standby_source_actor.active_activity_posture = next_posture
+	_standby_source_actor.set_meta("resting_on_bed", resting_bed)
+	# Never build 3D prop nodes on the off-tree standby actor (prop_socket == null);
+	# _mirror_actor.sync_desktop_pet_mirror_from() only reads equipped_prop_id, prop_hand_side & equipped_prop_paint_ramp.
+	if _standby_source_actor.equipped_prop_node != null and is_instance_valid(_standby_source_actor.equipped_prop_node):
+		var old_pn := _standby_source_actor.equipped_prop_node
+		_standby_source_actor.equipped_prop_node = null
+		if old_pn.get_parent() != null:
+			old_pn.get_parent().remove_child(old_pn)
+		if old_pn.is_inside_tree():
+			old_pn.queue_free()
+		else:
+			old_pn.free()
+	_standby_source_actor.equipped_prop_id = next_prop
+	_standby_source_actor.held_item_id = ""
+	_standby_source_actor.prop_hand_side = next_hand_side
+	_standby_source_actor.equipped_prop_paint_ramp = next_paint_ramp
+	_standby_source_actor.active_bubble_info = next_bubble
+	return _standby_source_actor
+
+
+func _resolve_pet_source_actor(force_rebake: bool = false) -> ValleyResidentActor:
+	if kernel == null or not is_instance_valid(kernel):
+		_free_standby_source_actor()
+		return null
+	var cid := pet_resident_id.strip_edges().to_lower()
+	if cid.is_empty() or not _is_playable_resident(cid):
+		cid = "clover"
+		pet_resident_id = "clover"
+
+	var is_away: bool = (kernel.has_method("is_on_harbor") and bool(kernel.call("is_on_harbor"))) or (kernel.has_method("is_visiting_home") and bool(kernel.call("is_visiting_home")))
+	var is_traveler: bool = is_away and (kernel.has_method("is_traveling_resident") and bool(kernel.call("is_traveling_resident", cid)))
+	var pa: ValleyResidentActor = kernel.get("player_actor") as ValleyResidentActor
+	if is_traveler and pa != null and is_instance_valid(pa):
+		_free_standby_source_actor()
+		return pa
+
+	var iw: Variant = kernel.get("indoor_world")
+	var stage: Variant = kernel.get("interior_stage")
+	var stage_active := stage != null and bool(stage.get("is_active"))
+	if iw != null and bool(iw.call("is_indoors", cid)):
+		if not is_away and stage_active:
+			var s_site := String(stage.get("site_id"))
+			var s_room := String(stage.get("room_id"))
+			var iw_hid := String(iw.call("get_home_id", cid))
+			var iw_rid := String(iw.call("get_room_id", cid))
+			var s_hid := "home_clover" if s_site == "home:player" else (s_site.substr(5) if s_site.begins_with("home:") else "")
+			if s_hid == iw_hid and s_room == iw_rid:
+				if cid == "clover" and kernel.has_method("is_clover_on_active_stage") and bool(kernel.call("is_clover_on_active_stage")) and pa != null and is_instance_valid(pa):
+					_free_standby_source_actor()
+					return pa
+				var st_npcs: Variant = stage.get("_indoor_npc_actors")
+				if st_npcs is Dictionary and (st_npcs as Dictionary).has(cid):
+					var st_act: Variant = (st_npcs as Dictionary)[cid]
+					if st_act is ValleyResidentActor and is_instance_valid(st_act):
+						_free_standby_source_actor()
+						return st_act as ValleyResidentActor
+		return _sync_standby_source_actor(force_rebake)
+
+	var aut: Variant = kernel.get("autonomy")
+	if not is_away and stage_active:
+		var st_npcs2: Variant = stage.get("_indoor_npc_actors")
+		if st_npcs2 is Dictionary and (st_npcs2 as Dictionary).has(cid):
+			var st_act2: Variant = (st_npcs2 as Dictionary)[cid]
+			if st_act2 is ValleyResidentActor and is_instance_valid(st_act2):
+				_free_standby_source_actor()
+				return st_act2 as ValleyResidentActor
+	if aut != null and aut.has_method("is_partner_in_cabin") and bool(aut.call("is_partner_in_cabin", cid)):
+		return _sync_standby_source_actor(force_rebake)
+
+	if is_away:
+		return _sync_standby_source_actor(force_rebake)
+
+	if cid == "clover":
+		if pa != null and is_instance_valid(pa) and (not stage_active or (kernel.has_method("is_clover_on_active_stage") and bool(kernel.call("is_clover_on_active_stage")))):
+			_free_standby_source_actor()
+			return pa
+		return _sync_standby_source_actor(force_rebake)
+
+	var wp: Variant = kernel.get("world_props")
+	if wp != null and wp.has_method("get_npc_actor"):
+		var np_v: Variant = wp.call("get_npc_actor", cid)
+		if np_v is ValleyResidentActor and is_instance_valid(np_v) and bool((np_v as ValleyResidentActor).visible):
+			_free_standby_source_actor()
+			return np_v as ValleyResidentActor
+	return _sync_standby_source_actor(force_rebake)
 
 
 func _ready() -> void:
@@ -403,7 +746,7 @@ func _ensure_stage_built() -> void:
 
 
 func _get_root_window() -> Window:
-	if get_tree() != null:
+	if is_inside_tree() and get_tree() != null:
 		return get_tree().root
 	return null
 
@@ -471,14 +814,25 @@ func _get_game_unfocused_bg_fps() -> int:
 	return 30
 
 
-func enter_mode() -> Dictionary:
+func enter_mode(target_cid: String = "") -> Dictionary:
+	var clean_target := target_cid.strip_edges().to_lower()
+	if not clean_target.is_empty():
+		if kernel == null or not is_instance_valid(kernel):
+			return {"ok": false, "reason": "no_kernel"}
+		if not _is_playable_resident(clean_target):
+			return {"ok": false, "reason": "unknown_resident"}
+		pet_resident_id = clean_target
+	elif kernel != null and is_instance_valid(kernel) and not _is_playable_resident(pet_resident_id):
+		pet_resident_id = "clover"
 	if is_active:
-		return {"ok": true, "already_active": true}
+		if not clean_target.is_empty():
+			set_pet_resident(clean_target)
+		return {"ok": true, "already_active": true, "pet_resident_id": pet_resident_id, "pet_resident_name": get_pet_resident_name()}
 	if _transitioning:
 		return {"ok": false, "reason": "transition_in_progress"}
 	if kernel == null or not is_instance_valid(kernel):
 		return {"ok": false, "reason": "no_kernel"}
-	var pa: ValleyResidentActor = kernel.get("player_actor") as ValleyResidentActor
+	var pa: ValleyResidentActor = _resolve_pet_source_actor(true)
 	if pa == null or not is_instance_valid(pa):
 		return {"ok": false, "reason": "no_player_actor"}
 	var onb: Variant = kernel.get("onboarding")
@@ -582,11 +936,9 @@ func enter_mode() -> Dictionary:
 		var margin := Vector2i(48 * _screen_scale_i, 36 * _screen_scale_i)
 		target_pos = _clamp_window_pos_to_screen(usable.end - pet_sz - margin, pet_sz)
 
-	var hero_nm := String(onb.get("player_name")).strip_edges() if onb != null else ""
-	if hero_nm.is_empty():
-		hero_nm = "麦麦"
+	var pet_nm := get_pet_resident_name()
 
-	root_win.title = "%s · 桌面陪伴" % hero_nm
+	root_win.title = "%s · 桌面陪伴" % pet_nm
 	root_win.content_scale_size = Vector2i.ZERO
 	root_win.content_scale_mode = Window.CONTENT_SCALE_MODE_DISABLED
 	root_win.content_scale_factor = 1.0
@@ -644,9 +996,12 @@ func enter_mode() -> Dictionary:
 	_pet_presenter.reset()
 
 	var cat: ValleyCatalog = game.get("catalog") as ValleyCatalog if game != null else null
+	var src_ent := _resolve_pet_source_actor(true)
+	_mirror_actor.char_id = pet_resident_id
 	_mirror_actor._mirrored_appearance_rev = -1
 	_mirror_actor.configure_as_desktop_pet_mirror(_cam_cur_pitch, pixelation_enabled)
-	_mirror_actor.sync_desktop_pet_mirror_from(pa, 0.0, cat, PetStateScript.State.IDLE, 0.0, 0.0, 0.0, _local_hop_dur, false, _cam_cur_pitch, true, pixelation_enabled)
+	if src_ent != null and is_instance_valid(src_ent):
+		_mirror_actor.sync_desktop_pet_mirror_from(src_ent, 0.0, cat, PetStateScript.State.IDLE, 0.0, 0.0, 0.0, _local_hop_dur, false, _cam_cur_pitch, true, pixelation_enabled)
 	_sync_pixel_pipeline_materials()
 	_update_pet_camera(0.0, true)
 
@@ -663,7 +1018,7 @@ func enter_mode() -> Dictionary:
 	_request_passthrough_refresh(3)
 	_queue_overlay_redraw()
 	mode_entered.emit()
-	return {"ok": true, "size": pet_sz, "position": target_pos, "zoom_index": zoom_index}
+	return {"ok": true, "size": pet_sz, "position": target_pos, "zoom_index": zoom_index, "pet_resident_id": pet_resident_id, "pet_resident_name": pet_nm}
 
 
 func _apply_pet_window_flags(root_win: Window, pet_sz: Vector2i, target_pos: Vector2i) -> void:
@@ -681,6 +1036,7 @@ func _apply_pet_window_flags(root_win: Window, pet_sz: Vector2i, target_pos: Vec
 
 func exit_mode(immediate: bool = false) -> Dictionary:
 	if not is_active and not _transitioning:
+		_free_standby_source_actor()
 		return {"ok": true, "already_inactive": true}
 	var root_win := _get_root_window()
 	if is_active and _is_graphical_host() and root_win != null and not _pending_fullscreen_apply:
@@ -719,6 +1075,7 @@ func exit_mode(immediate: bool = false) -> Dictionary:
 	_confirm_tex = null
 	_confirm_sig = ""
 	_pet_presenter.reset()
+	_free_standby_source_actor()
 	visible = false
 	if _pet_viewport != null and is_instance_valid(_pet_viewport):
 		_pet_viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED
@@ -1061,7 +1418,7 @@ func set_pixelation_enabled(enabled: bool) -> void:
 	else:
 		_sync_pixel_pipeline_materials()
 	if is_active and kernel != null and is_instance_valid(kernel):
-		var pa: ValleyResidentActor = kernel.get("player_actor") as ValleyResidentActor
+		var pa: ValleyResidentActor = _resolve_pet_source_actor(false)
 		var cat: ValleyCatalog = game.get("catalog") as ValleyCatalog if game != null else null
 		if _mirror_actor != null and pa != null:
 			_mirror_actor.sync_desktop_pet_mirror_from(
@@ -1259,6 +1616,11 @@ func _compute_control_layout() -> void:
 		_chat_close_rect_ui = Rect2(cx + cw - pad - close_w, cy + pad, close_w, hdr_h)
 		var set_w := 44.0
 		_chat_settings_rect_ui = Rect2(_chat_close_rect_ui.position.x - 4.0 - set_w, cy + pad, set_w, hdr_h)
+		if _playable_resident_ids().size() > 1:
+			var bind_w := 40.0
+			_chat_bind_rect_ui = Rect2(_chat_settings_rect_ui.position.x - 4.0 - bind_w, cy + pad, bind_w, hdr_h)
+		else:
+			_chat_bind_rect_ui = Rect2()
 		var foot_h := 26.0
 		var foot_y := cy + ch - pad - foot_h
 		var send_w := 44.0
@@ -1285,6 +1647,12 @@ func _compute_control_layout() -> void:
 		var log_h := maxf(80.0, foot_y - 6.0 - log_y)
 		_chat_log_rect_ui = Rect2(cx + pad, log_y, cw - pad * 2.0, log_h)
 		if _chat_composer != null:
+			var rname_ph := String(comp.call("get_bound_resident_name")).strip_edges() if (comp != null and comp.has_method("get_bound_resident_name")) else "麦麦"
+			if rname_ph.is_empty():
+				rname_ph = "麦麦"
+			var want_ph := M.fit_text_px("和%s聊点什么" % rname_ph, maxf(48.0, _chat_composer_rect_ui.size.x - 16.0), 12)
+			if _chat_composer.placeholder_text != want_ph:
+				_chat_composer.placeholder_text = want_ph
 			_chat_composer_base_pos = Vector2(roundf(_chat_composer_rect_ui.position.x * _ui_scale_f), roundf(_chat_composer_rect_ui.position.y * _ui_scale_f))
 			var k_ch := clampf(IsleMotionScript.ease_out_ui(_chat_vis_t), 0.0, 1.0)
 			var dx_ch := 0.0 if IsleMotionScript.is_reduced_motion() else roundf((1.0 - k_ch) * -6.0)
@@ -1317,26 +1685,56 @@ func _build_context_menu_layout() -> void:
 	var defs: Array[Dictionary] = [
 		{"id": "toggle_chat", "label": "收起聊天" if _chat_open else "聊天", "icon": "chat", "enabled": true, "tone": "mint"},
 	]
+	if _playable_resident_ids().size() > 1:
+		defs.append({"id": "cycle_pet_resident", "label": "桌宠:%s" % get_pet_resident_name(), "icon": "users", "enabled": true, "tone": "normal"})
 	if can_read_scr:
 		defs.append({"id": "read_screen", "label": "看一眼屏幕", "icon": "", "enabled": not bool(comp.get("reading_screen")), "tone": "normal"})
 	if can_share_apps:
 		defs.append({"id": "share_apps", "label": "看看我在用什么", "icon": "", "enabled": not bool(comp.get("sending")), "tone": "normal"})
 	defs.append({"id": "open_companion_settings", "label": "陪伴设置", "icon": "", "enabled": true, "tone": "normal"})
 	defs.append({"id": "return_isle", "label": "返回小岛", "icon": "home", "enabled": true, "tone": "normal"})
-	defs.append({"id": "zoom_in", "label": "+ 放大", "icon": "", "enabled": zoom_index < BASE_SIZES.size() - 1, "tone": "normal"})
-	defs.append({"id": "zoom_out", "label": "- 缩小", "icon": "", "enabled": zoom_index > 0, "tone": "normal"})
-	var mw := 124.0
+	var zoom_out_def := {"id": "zoom_out", "label": "- 缩小", "icon": "", "enabled": zoom_index > 0, "tone": "normal"}
+	var zoom_in_def := {"id": "zoom_in", "label": "+ 放大", "icon": "", "enabled": zoom_index < BASE_SIZES.size() - 1, "tone": "normal"}
+	var max_label_w := 0.0
+	for df in defs:
+		var extra_ic := 18.0 if not String(df.get("icon", "")).is_empty() else 0.0
+		max_label_w = maxf(max_label_w, ceilf(M.measure_text_px(String(df.get("label", "")), 12)) + extra_ic)
+	var zoom_pair_w := ceilf(M.measure_text_px(String(zoom_out_def["label"]), 12)) + ceilf(M.measure_text_px(String(zoom_in_def["label"]), 12)) + 28.0
+	var mw := clampf(maxf(max_label_w + 34.0, zoom_pair_w), 124.0, minf(196.0, maxf(124.0, vs.x - 16.0)))
+	var row_count := defs.size() + 1
 	var row_h := 24.0
 	var pad := 6.0
 	var gap := 4.0
-	var mh := pad * 2.0 + float(defs.size()) * row_h + float(maxi(0, defs.size() - 1)) * gap
+	var mh := pad * 2.0 + float(row_count) * row_h + float(maxi(0, row_count - 1)) * gap
+	var margin_y := 8.0
+	if mh > vs.y - margin_y * 2.0:
+		margin_y = 4.0
+		pad = 4.0
+		gap = 2.0
+		var avail_h := maxf(64.0, vs.y - margin_y * 2.0)
+		row_h = clampf(floorf((avail_h - pad * 2.0 - float(maxi(0, row_count - 1)) * gap) / float(maxi(1, row_count))), 18.0, 24.0)
+		mh = pad * 2.0 + float(row_count) * row_h + float(maxi(0, row_count - 1)) * gap
 	var mx := clampf(roundf(_menu_anchor_ui.x - mw * 0.5), 8.0, maxf(8.0, vs.x - mw - 8.0))
-	var my := clampf(roundf(_menu_anchor_ui.y - mh * 0.5), 8.0, maxf(8.0, vs.y - mh - 8.0))
+	var my := clampf(roundf(_menu_anchor_ui.y - mh * 0.5), margin_y, maxf(margin_y, vs.y - mh - margin_y))
 	_menu_rect_ui = Rect2(mx, my, mw, mh)
+	var item_w := mw - pad * 2.0
 	for i in range(defs.size()):
 		var item := defs[i]
-		item["rect"] = Rect2(mx + pad, my + pad + float(i) * (row_h + gap), mw - pad * 2.0, row_h)
+		var has_ic := not String(item.get("icon", "")).is_empty()
+		var max_tw := maxf(36.0, item_w - (28.0 if has_ic else 12.0))
+		item["label"] = M.fit_text_px(String(item.get("label", "")), max_tw, 12)
+		item["rect"] = Rect2(mx + pad, my + pad + float(i) * (row_h + gap), item_w, row_h)
 		_menu_items_ui.append(item)
+	var split_gap := 4.0
+	var half_w := floorf((item_w - split_gap) * 0.5)
+	var right_w := item_w - half_w - split_gap
+	var zoom_y := my + pad + float(defs.size()) * (row_h + gap)
+	zoom_out_def["label"] = M.fit_text_px(String(zoom_out_def["label"]), maxf(24.0, half_w - 8.0), 12)
+	zoom_out_def["rect"] = Rect2(mx + pad, zoom_y, half_w, row_h)
+	_menu_items_ui.append(zoom_out_def)
+	zoom_in_def["label"] = M.fit_text_px(String(zoom_in_def["label"]), maxf(24.0, right_w - 8.0), 12)
+	zoom_in_def["rect"] = Rect2(mx + pad + half_w + split_gap, zoom_y, right_w, row_h)
+	_menu_items_ui.append(zoom_in_def)
 
 
 func _collect_hit_rects() -> Dictionary:
@@ -1354,6 +1752,8 @@ func _collect_hit_rects() -> Dictionary:
 	elif _chat_open:
 		hits["chat_close"] = _chat_close_rect_ui
 		hits["chat_settings"] = _chat_settings_rect_ui
+		if _chat_bind_rect_ui.has_area():
+			hits["chat_bind"] = _chat_bind_rect_ui
 		hits["chat_send"] = _chat_send_rect_ui
 		if _chat_screen_rect_ui.has_area():
 			hits["chat_screen"] = _chat_screen_rect_ui
@@ -1380,7 +1780,7 @@ func trigger_desktop_click_feedback() -> Dictionary:
 		_local_click_combo = 1
 	_local_last_click_ms = now_ms
 
-	var pa: ValleyResidentActor = kernel.get("player_actor") as ValleyResidentActor if kernel != null else null
+	var pa: ValleyResidentActor = _resolve_pet_source_actor(false)
 	var is_sleeping := false
 	var is_seated := false
 	var is_fishing := false
@@ -1416,19 +1816,19 @@ func trigger_desktop_click_feedback() -> Dictionary:
 	last_click_emote = emote
 	last_click_feedback_count += 1
 	_wake_pet_fps()
-	ToyboxSfx.play_resident_chirp("clover", self)
+	ToyboxSfx.play_resident_chirp(pet_resident_id, self)
 	var comp: Variant = _get_companion()
-	if comp != null and comp.has_method("notify_pet_clicked"):
+	if _is_companion_bound_to_pet() and comp != null and comp.has_method("notify_pet_clicked"):
 		comp.call("notify_pet_clicked", is_sleeping)
 	_queue_overlay_redraw()
-	return {"ok": true, "emote": emote, "combo": _local_click_combo, "sleeping": is_sleeping}
+	return {"ok": true, "emote": emote, "combo": _local_click_combo, "sleeping": is_sleeping, "pet_resident_id": pet_resident_id}
 
 
 func set_dragging_for_test(active: bool) -> void:
 	_dragging = active
 	_pet_presenter.set_dragging(active)
 	if _mirror_actor != null and kernel != null:
-		var pa: ValleyResidentActor = kernel.get("player_actor") as ValleyResidentActor
+		var pa: ValleyResidentActor = _resolve_pet_source_actor(false)
 		var cat: ValleyCatalog = game.get("catalog") as ValleyCatalog if game != null else null
 		if active:
 			_drag_weight = 1.0
@@ -1722,6 +2122,10 @@ func _on_overlay_gui_input(event: InputEvent) -> void:
 						_open_companion_settings_from_pet()
 						_overlay_ctrl.accept_event()
 						return
+					if _chat_bind_rect_ui.has_area() and _chat_bind_rect_ui.has_point(mp):
+						_cycle_companion_bound_resident()
+						_overlay_ctrl.accept_event()
+						return
 					if _chat_send_rect_ui.has_point(mp):
 						_submit_desktop_chat()
 						_overlay_ctrl.accept_event()
@@ -1779,6 +2183,9 @@ func _execute_menu_action(act_id: String) -> void:
 	match act_id:
 		"toggle_chat":
 			toggle_chat_drawer()
+		"cycle_pet_resident":
+			cycle_pet_resident(1)
+			ValleyPocketUiTheme.play_sfx("tab", self)
 		"read_screen":
 			_trigger_desktop_screen_read()
 		"share_apps":
@@ -1954,7 +2361,7 @@ func _process(delta: float) -> void:
 	if kernel == null or not is_instance_valid(kernel):
 		exit_mode(true)
 		return
-	var pa: ValleyResidentActor = kernel.get("player_actor") as ValleyResidentActor
+	var pa: ValleyResidentActor = _resolve_pet_source_actor(false)
 	if pa == null or not is_instance_valid(pa):
 		return
 
@@ -2093,15 +2500,16 @@ func _process(delta: float) -> void:
 	_sync_pet_dynamic_fps(delta, pa)
 
 
-	# 3. Mirror authoritative protagonist appearance, props, actions & poses every frame
+	# 3. Mirror authoritative pet resident appearance, props, actions & poses every frame
 	var cat: ValleyCatalog = game.get("catalog") as ValleyCatalog if game != null else null
 	var drag_st := PetStateScript.State.DRAGGING if _drag_weight > 0.001 else PetStateScript.State.IDLE
-	if drag_st == PetStateScript.State.IDLE:
+	if drag_st == PetStateScript.State.IDLE and _is_companion_bound_to_pet():
 		var comp_st: Variant = _get_companion()
 		if comp_st != null and comp_st.has_method("has_live_agent_connection") and bool(comp_st.call("has_live_agent_connection")) and comp_st.get("presenter") != null and comp_st.presenter.get("machine") != null:
 			var pst := int(comp_st.presenter.machine.state)
 			if pst in [PetStateScript.State.THINKING, PetStateScript.State.TALKING]:
 				drag_st = pst
+	_mirror_actor.char_id = pet_resident_id
 	_mirror_actor.sync_desktop_pet_mirror_from(
 		pa,
 		delta,
@@ -2307,7 +2715,7 @@ func _resolve_active_bubble_info(pa: ValleyResidentActor) -> Dictionary:
 		return pa.active_bubble_info
 	var is_sleeping := pa != null and is_instance_valid(pa) and (bool(pa.get_meta("resting_on_bed", false)) or pa.active_activity_posture == "napping")
 	var comp: Variant = _get_companion()
-	var comp_live: bool = comp != null and comp.has_method("has_live_agent_connection") and bool(comp.call("has_live_agent_connection"))
+	var comp_live: bool = _is_companion_bound_to_pet() and comp != null and comp.has_method("has_live_agent_connection") and bool(comp.call("has_live_agent_connection"))
 	if not is_sleeping and comp_live and bool(comp.get("is_thinking")):
 		var cap_v: Variant = comp.get("activity_caption")
 		var cap := String(cap_v).strip_edges() if cap_v != null else ""
@@ -2440,7 +2848,7 @@ func _draw_overlay() -> void:
 
 	# 1. Synchronized overhead speech / emote / wish bubble (hidden while dragging)
 	_last_bubble_rect_ui = Rect2()
-	var pa: ValleyResidentActor = kernel.get("player_actor") as ValleyResidentActor if kernel != null else null
+	var pa: ValleyResidentActor = _resolve_pet_source_actor(false)
 	var binfo := _resolve_active_bubble_info(pa)
 	if not binfo.is_empty() and not _dragging:
 		_draw_pet_bubble(ci, f, binfo)
@@ -2691,8 +3099,11 @@ func _draw_desktop_chat_drawer(ci: Control, font: Font) -> void:
 	var dot_col: Color = M.COL_LED if ready_now else M.COL_HOT_SIDE
 	M._draw_round_box(ci, Rect2(hx, hy + 8.0, 7.0, 7.0), dot_col, M.COL_LINE, 1, 3)
 	var title_txt := "%s · %s" % [rname, st_lbl]
-	var max_tw := maxf(40.0, _chat_settings_rect_ui.position.x - (hx + 12.0) - 4.0)
-	M.draw_text(ci, font, Vector2(hx + 12.0, hy + 16.0), M.fit_text_px(title_txt, max_tw, 11), HORIZONTAL_ALIGNMENT_LEFT, -1.0, 11, M.COL_INK_DEEP)
+	var right_lim := _chat_bind_rect_ui.position.x if _chat_bind_rect_ui.has_area() else _chat_settings_rect_ui.position.x
+	var max_tw := maxf(40.0, right_lim - (hx + 12.0) - 4.0)
+	M.draw_text(ci, font, Vector2(hx + 12.0, M.text_baseline_y(hy, 24.0, 12)), M.fit_text_px(title_txt, max_tw, 12), HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, M.COL_INK_DEEP)
+	if _chat_bind_rect_ui.has_area():
+		M.draw_icon_keycap(ci, _chat_bind_rect_ui, "", "切换", "normal", _kstate.is_pressed("chat_bind"), _kstate.is_hovered("chat_bind"))
 	M.draw_icon_keycap(ci, _chat_settings_rect_ui, "", "设置", "normal", _kstate.is_pressed("chat_settings"), _kstate.is_hovered("chat_settings"))
 	M.draw_icon_keycap(ci, _chat_close_rect_ui, "", "×", "normal", _kstate.is_pressed("chat_close"), _kstate.is_hovered("chat_close"))
 
@@ -2753,9 +3164,9 @@ func _draw_desktop_chat_drawer(ci: Control, font: Font) -> void:
 
 	var fb_s := String(layout_c["feedback"])
 	if not fb_s.is_empty():
-		var fb_r := Rect2(_chat_log_rect_ui.position.x + 4.0, _chat_log_rect_ui.end.y - 17.0, _chat_log_rect_ui.size.x - 8.0, 15.0)
+		var fb_r := Rect2(_chat_log_rect_ui.position.x + 4.0, _chat_log_rect_ui.end.y - 19.0, _chat_log_rect_ui.size.x - 8.0, 17.0)
 		M._draw_round_box(ci, fb_r, Color("#FDF2EC"), Color("#DCA38A"), 1, 4)
-		M.draw_text(ci, font, Vector2(fb_r.position.x + 5.0, fb_r.position.y + 11.0), M.fit_text_px(fb_s, fb_r.size.x - 10.0, 10), HORIZONTAL_ALIGNMENT_LEFT, -1.0, 10, M.COL_HOT_SIDE)
+		M.draw_text(ci, font, Vector2(fb_r.position.x + 5.0, M.text_baseline_y(fb_r.position.y, fb_r.size.y, 12)), M.fit_text_px(fb_s, fb_r.size.x - 10.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, M.COL_HOT_SIDE)
 
 	# Footer buttons
 	if _chat_screen_rect_ui.has_area():
@@ -2781,7 +3192,7 @@ func _draw_desktop_confirm_card(ci: Control, font: Font) -> void:
 	if rem_s >= 0.0:
 		title_s += " · %d秒" % maxi(1, int(ceilf(rem_s)))
 	var max_tw := maxf(48.0, _confirm_close_rect_ui.position.x - hx - 4.0)
-	M.draw_text(ci, font, Vector2(hx, hy + 16.0), M.fit_text_px(title_s, max_tw, 11), HORIZONTAL_ALIGNMENT_LEFT, -1.0, 11, M.COL_INK_DEEP)
+	M.draw_text(ci, font, Vector2(hx, M.text_baseline_y(hy, 24.0, 12)), M.fit_text_px(title_s, max_tw, 12), HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, M.COL_INK_DEEP)
 	M.draw_icon_keycap(ci, _confirm_close_rect_ui, "", "×", "normal", _kstate.is_pressed("confirm_close"), _kstate.is_hovered("confirm_close"))
 
 	M._draw_round_box(ci, _confirm_preview_rect_ui, M.COL_SCREEN, M.COL_LINE, 1, 8)
@@ -2800,28 +3211,78 @@ func _draw_desktop_confirm_card(ci: Control, font: Font) -> void:
 		var sw := int(pending.get("width", 0))
 		var sh := int(pending.get("height", 0))
 		var meta := "%s · %d×%d" % [slbl, sw, sh] if (sw > 0 and sh > 0) else slbl
-		M.draw_text(ci, font, Vector2(_confirm_preview_rect_ui.position.x + 2.0, _confirm_preview_rect_ui.end.y + 14.0), M.fit_text_px(meta, _confirm_preview_rect_ui.size.x - 4.0, 10), HORIZONTAL_ALIGNMENT_LEFT, -1.0, 10, M.COL_SCREEN_DIM)
+		M.draw_text(ci, font, Vector2(_confirm_preview_rect_ui.position.x + 2.0, _confirm_preview_rect_ui.end.y + 15.0), M.fit_text_px(meta, _confirm_preview_rect_ui.size.x - 4.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, M.COL_SCREEN_DIM)
 	else:
 		var entries: Array = pending.get("entries", []) as Array
-		var line_h := 14.0
-		var ly := inner.position.y + 11.0
+		var line_h := 16.0
+		var ly := inner.position.y + 13.0
 		for i in range(entries.size()):
 			if ly > inner.end.y:
 				break
 			var txt := "%d. %s" % [i + 1, String(entries[i])]
-			M.draw_text(ci, font, Vector2(inner.position.x + 2.0, ly), M.fit_text_px(txt, inner.size.x - 4.0, 10), HORIZONTAL_ALIGNMENT_LEFT, -1.0, 10, M.COL_INK_DEEP)
+			M.draw_text(ci, font, Vector2(inner.position.x + 2.0, ly), M.fit_text_px(txt, inner.size.x - 4.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, M.COL_INK_DEEP)
 			ly += line_h
 		var meta_a := "共 %d 个进程，仅发摘要" % int(pending.get("total_count", entries.size()))
-		M.draw_text(ci, font, Vector2(_confirm_preview_rect_ui.position.x + 2.0, _confirm_preview_rect_ui.end.y + 14.0), M.fit_text_px(meta_a, _confirm_preview_rect_ui.size.x - 4.0, 10), HORIZONTAL_ALIGNMENT_LEFT, -1.0, 10, M.COL_SCREEN_DIM)
+		M.draw_text(ci, font, Vector2(_confirm_preview_rect_ui.position.x + 2.0, _confirm_preview_rect_ui.end.y + 15.0), M.fit_text_px(meta_a, _confirm_preview_rect_ui.size.x - 4.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, M.COL_SCREEN_DIM)
 
 	M.draw_icon_keycap(ci, _confirm_cancel_rect_ui, "", "取消", "normal", _kstate.is_pressed("confirm_cancel"), _kstate.is_hovered("confirm_cancel"))
 	M.draw_icon_keycap(ci, _confirm_approve_rect_ui, "", "确认发送", "coral", _kstate.is_pressed("confirm_approve"), _kstate.is_hovered("confirm_approve"))
+
+
+func get_layout_audit() -> Dictionary:
+	_compute_control_layout()
+	_build_context_menu_layout()
+	var issues: Array[String] = []
+	var ov := 0
+	var vs := _get_overlay_size()
+	var bounds := Rect2(Vector2.ZERO, vs)
+	if _menu_open and _menu_rect_ui.has_area():
+		if not bounds.grow(0.5).encloses(_menu_rect_ui):
+			issues.append("menu_overflow")
+		for i in range(_menu_items_ui.size()):
+			var ri := _menu_items_ui[i]["rect"] as Rect2
+			if not _menu_rect_ui.grow(0.5).encloses(ri):
+				issues.append("menu_item_overflow_%d" % i)
+			for j in range(i + 1, _menu_items_ui.size()):
+				var rj := _menu_items_ui[j]["rect"] as Rect2
+				if ri.grow(-0.5).intersects(rj.grow(-0.5)):
+					ov += 1
+	if _chat_open and _chat_rect_ui.has_area():
+		if not bounds.grow(0.5).encloses(_chat_rect_ui):
+			issues.append("chat_overflow")
+		var crects: Array[Rect2] = [_chat_close_rect_ui, _chat_settings_rect_ui, _chat_log_rect_ui, _chat_composer_rect_ui, _chat_send_rect_ui]
+		if _chat_bind_rect_ui.has_area():
+			crects.append(_chat_bind_rect_ui)
+		if _chat_screen_rect_ui.has_area():
+			crects.append(_chat_screen_rect_ui)
+		if _chat_apps_rect_ui.has_area():
+			crects.append(_chat_apps_rect_ui)
+		for i in range(crects.size()):
+			var rc := crects[i]
+			if not rc.has_area():
+				continue
+			if not _chat_rect_ui.grow(0.5).encloses(rc):
+				issues.append("chat_child_overflow_%d" % i)
+			for j in range(i + 1, crects.size()):
+				if crects[j].has_area() and rc.grow(-0.5).intersects(crects[j].grow(-0.5)):
+					ov += 1
+	return {
+		"ok": issues.is_empty() and ov == 0,
+		"overflow": issues.size(),
+		"internal_overlaps": ov,
+		"issues": issues,
+		"menu_rect": _menu_rect_ui,
+		"chat_rect": _chat_rect_ui,
+		"chat_bind_rect": _chat_bind_rect_ui,
+	}
 
 
 func get_debug_snapshot() -> Dictionary:
 	var root_win := _get_root_window()
 	return {
 		"is_active": is_active,
+		"pet_resident_id": pet_resident_id,
+		"pet_resident_name": get_pet_resident_name(),
 		"pixelation_enabled": pixelation_enabled,
 		"outline_enabled": outline_enabled,
 		"pet_pixel_scale": pet_pixel_scale,

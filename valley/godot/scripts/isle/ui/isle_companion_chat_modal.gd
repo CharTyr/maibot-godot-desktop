@@ -25,6 +25,7 @@ var _close_rect: Rect2 = Rect2()
 var _settings_rect: Rect2 = Rect2()
 var _pet_rect: Rect2 = Rect2()
 var _status_rect: Rect2 = Rect2()
+var _bind_rect: Rect2 = Rect2()
 var _log_rect: Rect2 = Rect2()
 var _footer_rect: Rect2 = Rect2()
 var _pat_rect: Rect2 = Rect2()
@@ -199,6 +200,43 @@ func _send_current_text() -> void:
 	queue_redraw()
 
 
+func _playable_resident_ids() -> Array[String]:
+	var out: Array[String] = []
+	if companion != null:
+		var k: Variant = companion.get("kernel")
+		if k != null and is_instance_valid(k):
+			var raw: Variant = null
+			if k.has_method("list_playable_residents"):
+				raw = k.call("list_playable_residents")
+			elif k.has_method("list_resident_ids"):
+				raw = k.call("list_resident_ids")
+			if raw is Array:
+				for rv in (raw as Array):
+					var s := String(rv).strip_edges().to_lower()
+					if not s.is_empty() and not out.has(s):
+						out.append(s)
+	return out
+
+
+func _cycle_bound_resident() -> void:
+	if companion == null or not companion.has_method("set_bound_resident"):
+		return
+	var ids := _playable_resident_ids()
+	if ids.size() <= 1:
+		return
+	var cur := String(companion.get("bound_resident_id")).strip_edges().to_lower()
+	var idx := ids.find(cur)
+	var next_cid := ids[posmod((idx if idx >= 0 else 0) + 1, ids.size())]
+	companion.call("set_bound_resident", next_cid)
+	_feedback_text = ""
+	_log_layout.invalidate()
+	_stick_to_bottom = true
+	_scroll_offset = 1e9
+	_sync_composer_state()
+	ValleyPocketUiTheme.play_sfx("tab", self)
+	queue_redraw()
+
+
 func get_panel_rect() -> Rect2:
 	_compute_layout()
 	return _panel_rect
@@ -210,7 +248,9 @@ func get_layout_audit() -> Dictionary:
 	var vp := size
 	if _panel_rect.position.x < -0.5 or _panel_rect.position.y < -0.5 or _panel_rect.end.x > vp.x + 0.5 or _panel_rect.end.y > vp.y + 0.5:
 		issues.append("panel_overflow")
-	var rects: Array[Rect2] = [_close_rect, _settings_rect, _pet_rect, _log_rect, _pat_rect, _composer_rect, _send_rect]
+	var rects: Array[Rect2] = [_close_rect, _settings_rect, _pet_rect, _status_rect, _log_rect, _pat_rect, _composer_rect, _send_rect]
+	if _bind_rect.has_area():
+		rects.append(_bind_rect)
 	if _screen_rect.has_area():
 		rects.append(_screen_rect)
 	if _apps_rect.has_area():
@@ -260,6 +300,12 @@ func _compute_layout() -> void:
 
 	var st_w := 68.0 if not is_desk else 76.0
 	_status_rect = Rect2(_pet_rect.position.x - M.SP_8 - st_w, hdr_y + 2.0, st_w, hdr_h - 4.0)
+
+	if _playable_resident_ids().size() > 1:
+		var bind_w := 44.0 if not is_desk else 52.0
+		_bind_rect = Rect2(_status_rect.position.x - M.SP_4 - bind_w, hdr_y, bind_w, hdr_h)
+	else:
+		_bind_rect = Rect2()
 
 	var foot_h := M.H_KEY_MD
 	var foot_y := py + ph - pad - foot_h
@@ -341,6 +387,8 @@ func _collect_hit_rects() -> Dictionary:
 		"pat": _pat_rect,
 		"send": _send_rect,
 	}
+	if _bind_rect.has_area():
+		hits["bind"] = _bind_rect
 	if _screen_rect.has_area():
 		hits["screen"] = _screen_rect
 	if _apps_rect.has_area():
@@ -424,6 +472,10 @@ func _gui_input(event: InputEvent) -> void:
 			enter_desktop_pet_requested.emit()
 			accept_event()
 			return
+		if _bind_rect.has_area() and _bind_rect.has_point(mp):
+			_cycle_bound_resident()
+			accept_event()
+			return
 		if _pat_rect.has_point(mp):
 			if companion != null and companion.has_method("notify_pet_clicked"):
 				companion.call("notify_pet_clicked", false)
@@ -487,8 +539,12 @@ func _draw() -> void:
 	var ew := M.draw_rainbow_emblem(self, Vector2(hx, roundf(hdr_y + (hdr_h - 12.0) * 0.5)), 10.0)
 	hx += ew + M.SP_8
 	var rname := String(companion.call("get_bound_resident_name")) if (companion != null and companion.has_method("get_bound_resident_name")) else "麦麦"
-	var title_w := maxf(48.0, _status_rect.position.x - hx - M.SP_8)
+	var title_right := _bind_rect.position.x if _bind_rect.has_area() else _status_rect.position.x
+	var title_w := maxf(48.0, title_right - hx - M.SP_8)
 	M.draw_text(self, f, Vector2(hx, M.text_baseline_y(hdr_y, hdr_h, 12)), M.fit_text_px("%s · 对话" % rname, title_w, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
+
+	if _bind_rect.has_area():
+		M.draw_icon_keycap(self, _bind_rect, "", "切换", "normal", _kstate.is_pressed("bind"), _kstate.is_hovered("bind"))
 
 	# Status badge pill
 	var ready := companion != null and bool(companion.call("is_ready"))

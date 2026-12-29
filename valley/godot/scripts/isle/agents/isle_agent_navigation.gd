@@ -20,10 +20,40 @@ static func _active_nav(k: Node):
 	return k.get("tile_nav")
 
 
-static func terrain(k: Node, c: Vector2i) -> String:
+static func _is_stay_behind(k: Node, cid: String) -> bool:
+	if k == null:
+		return false
+	var away := (k.has_method("is_on_harbor") and bool(k.call("is_on_harbor"))) or (k.has_method("is_visiting_home") and bool(k.call("is_visiting_home")))
+	if not away:
+		return false
+	var key := cid.strip_edges().to_lower()
+	if key.is_empty():
+		key = "clover"
+	return not (k.has_method("is_traveling_resident") and bool(k.call("is_traveling_resident", key)))
+
+
+static func _is_traveler_on_harbor(k: Node, cid: String) -> bool:
+	if k == null or not (k.has_method("is_on_harbor") and bool(k.call("is_on_harbor"))):
+		return false
+	var key := cid.strip_edges().to_lower()
+	if key.is_empty():
+		key = "clover"
+	return bool(k.call("is_traveling_resident", key)) if k.has_method("is_traveling_resident") else (key == "clover")
+
+
+static func _is_traveler_visiting_home(k: Node, cid: String) -> bool:
+	if k == null or not (k.has_method("is_visiting_home") and bool(k.call("is_visiting_home"))):
+		return false
+	var key := cid.strip_edges().to_lower()
+	if key.is_empty():
+		key = "clover"
+	return bool(k.call("is_traveling_resident", key)) if k.has_method("is_traveling_resident") else (key == "clover")
+
+
+static func terrain(k: Node, c: Vector2i, cid: String = "clover") -> String:
 	if not Map.in_bounds(c.x, c.y):
 		return "outside"
-	var tm = _active_map(k)
+	var tm = _resident_map(k, cid)
 	if tm == null:
 		return "outside"
 	if tm.is_boundary_ridge(c.x, c.y):
@@ -40,27 +70,34 @@ static func terrain(k: Node, c: Vector2i) -> String:
 	return "land" if tm.get_walkable_land(c.x, c.y) else "blocked"
 
 
-static func _has_placed_partner_cabin(k: Node) -> bool:
-	if k == null or k.villagers == null or bool(k.villagers.get("cabin_pending")):
+static func _has_placed_partner_cabin(k: Node, cid: String = "clover") -> bool:
+	if k == null:
 		return false
-	if not k.villagers.roster.has("starter_uchi"):
+	var vil: Variant = k.call("get_main_module", "villagers") if (_is_stay_behind(k, cid) and k.has_method("get_main_module")) else k.villagers
+	if vil == null or bool(vil.get("cabin_pending")):
 		return false
-	var house: Array = k.villagers.roster.starter_uchi.get("house_cell", [-1, -1])
+	if not vil.roster.has("starter_uchi"):
+		return false
+	var house: Array = vil.roster.starter_uchi.get("house_cell", [-1, -1])
 	return house.size() >= 2 and int(house[0]) >= 0 and int(house[1]) >= 0
 
 
-static func shop_door(k: Node) -> Vector3:
-	if not _has_placed_partner_cabin(k):
-		var po: Vector2i = k.tile_map.get_plaza_origin()
-		return k.tile_map.cell_center_world(po.x + 2, po.y + 3)
-	var house: Array = k.villagers.roster.starter_uchi.house_cell
-	var building: Dictionary = k.tile_map.get_placement_at(int(house[0]), int(house[1]))
-	return k._find_building_front_door_pos(k.tile_map, int(house[0]), int(house[1]), int(building.get("w", 3)), int(building.get("h", 3)))
+static func shop_door(k: Node, cid: String = "clover") -> Vector3:
+	var tm: Variant = _resident_map(k, cid)
+	if tm == null:
+		tm = k.tile_map
+	var vil: Variant = k.call("get_main_module", "villagers") if (_is_stay_behind(k, cid) and k.has_method("get_main_module")) else k.villagers
+	if not _has_placed_partner_cabin(k, cid):
+		var po: Vector2i = tm.get_plaza_origin()
+		return tm.cell_center_world(po.x + 2, po.y + 3)
+	var house: Array = vil.roster.starter_uchi.house_cell
+	var building: Dictionary = tm.get_placement_at(int(house[0]), int(house[1]))
+	return k._find_building_front_door_pos(tm, int(house[0]), int(house[1]), int(building.get("w", 3)), int(building.get("h", 3)))
 
 
 static func landmarks(k: Node, cid: String = "clover") -> Dictionary:
 	var out := {}
-	if k != null and k.has_method("is_on_harbor") and bool(k.call("is_on_harbor")):
+	if _is_traveler_on_harbor(k, cid):
 		var amap = _active_map(k)
 		var anav = _active_nav(k)
 		if amap == null or anav == null:
@@ -121,41 +158,53 @@ static func landmarks(k: Node, cid: String = "clover") -> Dictionary:
 				out["plaza"] = [pcell.x, pcell.y]
 				break
 		return out
-	var plaza: Vector2i = k.tile_map.get_plaza_origin() + Vector2i(3, 3)
-	var dock: Vector2i = k.tile_map.get_airport_tile()
+	var tm_l: Variant = _resident_map(k, cid)
+	var nav_l: Variant = _resident_nav(k, cid)
+	if tm_l == null or nav_l == null:
+		return out
+	var plaza: Vector2i = tm_l.get_plaza_origin() + Vector2i(3, 3)
+	var dock: Vector2i = tm_l.get_airport_tile()
 	for key in ["plaza", "dock"]:
 		var goal: Vector2i = plaza if key == "plaza" else dock
 		for i in 7:
 			var cell := goal + (Vector2i.UP if key == "dock" else Vector2i.DOWN) * i
-			if k.tile_nav.is_walkable(cell.x, cell.y):
+			if nav_l.is_walkable(cell.x, cell.y):
 				out[key] = [cell.x, cell.y]
 				break
-	if _has_placed_partner_cabin(k):
-		var front := shop_door(k)
+	if _has_placed_partner_cabin(k, cid):
+		var front := shop_door(k, cid)
 		var door := Map.world_to_cell(front.x, front.z)
 		out.shop = [door.x, door.y]
 		out.partner_cabin = [door.x, door.y]
 	else:
-		var pcab: Vector2i = k.tile_map.get_plaza_cabin_cell()
+		var pcab: Vector2i = tm_l.get_plaza_cabin_cell()
 		for dz in range(3, 7):
 			var stand_c := Vector2i(pcab.x + 1, pcab.y + dz)
-			if k.tile_nav.is_walkable(stand_c.x, stand_c.y):
+			if nav_l.is_walkable(stand_c.x, stand_c.y):
 				out.partner_cabin_plaza = [stand_c.x, stand_c.y]
 				break
-	var po_wb: Vector2i = k.tile_map.get_plaza_origin() + Vector2i(5, 2)
-	if k.tile_nav.is_walkable(po_wb.x, po_wb.y):
+	var po_wb: Vector2i = tm_l.get_plaza_origin() + Vector2i(5, 2)
+	if nav_l.is_walkable(po_wb.x, po_wb.y):
 		out.diy_workbench = [po_wb.x, po_wb.y]
 	var eff_cid := cid.strip_edges().to_lower()
 	if eff_cid.is_empty():
 		eff_cid = "clover"
 	var hdoor := Vector2i(-1, -1)
-	if k != null and k.has_method("get_resident_home_id") and k.has_method("get_home_door_cell"):
+	if _is_traveler_visiting_home(k, eff_cid):
+		for pv in tm_l.placements.values():
+			if pv is Dictionary and String((pv as Dictionary).get("kind", "")) in ["player_house", "player_tent"]:
+				var pd := pv as Dictionary
+				var hc_g := Vector2i(int(pd.get("cx", 0)) + int(pd.get("w", 3)) / 2, int(pd.get("cz", 0)) + int(pd.get("h", 3)))
+				if nav_l.is_walkable(hc_g.x, hc_g.y):
+					hdoor = hc_g
+					break
+	elif k != null and k.has_method("get_resident_home_id") and k.has_method("get_home_door_cell"):
 		var own_hid := String(k.call("get_resident_home_id", eff_cid)).strip_edges()
 		if not own_hid.is_empty():
 			hdoor = k.call("get_home_door_cell", own_hid) as Vector2i
 	if hdoor.x >= 0:
 		out.home = [hdoor.x, hdoor.y]
-	else:
+	elif not _is_traveler_visiting_home(k, eff_cid):
 		var home: Vector2i = k.onboarding.player_tent_cell
 		if home.x >= 0:
 			var porch: Vector3 = k.hero_life.home_door(k)
@@ -171,7 +220,7 @@ static func describe(k: Node, here: Vector2i, cid: String = "clover") -> Diction
 	for z in range(-6, 7):
 		var line := ""
 		for x in range(-6, 7):
-			line += "@" if x == 0 and z == 0 else symbols[terrain(k, here + Vector2i(x, z))]
+			line += "@" if x == 0 and z == 0 else symbols[terrain(k, here + Vector2i(x, z), cid)]
 		rows.append(line)
 	return {"cell_m": Map.TILE_SIZE_M, "bounds": [0, 0, Map.WIDTH - 1, Map.HEIGHT - 1], "landmarks": landmarks(k, cid),
 		"origin": [here.x - 6, here.y - 6], "rows": rows,
@@ -234,14 +283,36 @@ static func _resident_here_cell(k: Node, cid: String) -> Vector2i:
 	## - Partner visiting `home:player` -> player's home door cell
 	## - Otherwise -> resident's outdoor body on THIS resident's active outdoor map
 	var key := String(cid).strip_edges().to_lower()
+	if key.is_empty():
+		key = "clover"
 	var on_tour := k.get("mystery_tour") != null and bool(k.mystery_tour.is_active)
-	if not on_tour and k.get("indoor_world") != null and bool(k.indoor_world.is_indoors(key if not key.is_empty() else "clover")):
-		var hid: String = String(k.indoor_world.get_home_id(key if not key.is_empty() else "clover"))
+	var is_away := (k.has_method("is_on_harbor") and bool(k.call("is_on_harbor"))) or (k.has_method("is_visiting_home") and bool(k.call("is_visiting_home")))
+	var is_traveler := is_away and (bool(k.call("is_traveling_resident", key)) if k.has_method("is_traveling_resident") else (key == "clover"))
+	if is_traveler:
+		return k.get_player_cell()
+	var stay_behind := is_away and not is_traveler
+	if not on_tour and k.get("indoor_world") != null and bool(k.indoor_world.is_indoors(key)):
+		var hid: String = String(k.indoor_world.get_home_id(key))
 		if k.has_method("get_home_door_cell"):
 			var h_dc: Vector2i = k.call("get_home_door_cell", hid) as Vector2i
 			if h_dc.x >= 0:
 				return h_dc
-	if key.is_empty() or key == "clover" or not k.has_method("get_resident_actor"):
+	if stay_behind:
+		var aut_sb: Variant = k.get("autonomy")
+		var tm_sb: Variant = _resident_map(k, key)
+		var nav_sb: Variant = _resident_nav(k, key)
+		var vil_sb: Variant = k.call("get_main_module", "villagers") if k.has_method("get_main_module") else k.get("villagers")
+		var is_mgr_sb: bool = bool(k.call("is_shop_manager", key)) if k.has_method("is_shop_manager") else (key == "starter_uchi")
+		if is_mgr_sb and aut_sb != null:
+			if aut_sb.has_method("is_partner_in_cabin") and bool(aut_sb.call("is_partner_in_cabin", key)) and aut_sb.has_method("resolve_cabin_porch_cell") and tm_sb != null:
+				var porch_sb: Vector2i = aut_sb.call("resolve_cabin_porch_cell", vil_sb, tm_sb, nav_sb, key)
+				if porch_sb.x >= 0:
+					return porch_sb
+		var sb_v: Variant = k.call("get_stay_behind_actor", key) if k.has_method("get_stay_behind_actor") else null
+		if sb_v is ValleyResidentActor and is_instance_valid(sb_v):
+			var sba := sb_v as ValleyResidentActor
+			return Map.world_to_cell(sba.current_anchor_pos.x, sba.current_anchor_pos.z)
+	if key == "clover" or not k.has_method("get_resident_actor"):
 		return k.get_player_cell()
 	var aut: Variant = k.get("autonomy")
 	var tm: Variant = _resident_map(k, key)
@@ -323,19 +394,21 @@ static func _resident_pid_target(k: Node, cid: String, pid_s: String, here: Vect
 
 static func destination(k: Node, args: Dictionary, coords: Dictionary, cid: String = "clover") -> Dictionary:
 	var key := String(cid).strip_edges().to_lower()
-	var is_partner := key != "" and key != "clover"
-	var here: Vector2i = _resident_here_cell(k, key if is_partner else "clover")
-	var on_harbor := (not is_partner) and k != null and k.has_method("is_on_harbor") and bool(k.call("is_on_harbor"))
-	var anav = _resident_nav(k, key if is_partner else "clover")
+	if key.is_empty():
+		key = "clover"
+	var is_partner := key != "clover"
+	var here: Vector2i = _resident_here_cell(k, key)
+	var on_harbor := _is_traveler_on_harbor(k, key)
+	var stay_behind := _is_stay_behind(k, key)
+	var anav = _resident_nav(k, key)
 	var name = args.get("destination", "")
 	if not name is String or not args.get("pid", "") is String or not coords.ok:
 		return {"ok": false, "reason": "invalid_params"}
 	if int(not name.is_empty()) + int(args.has("pid")) + int(coords.mode == "explicit") != 1:
 		return {"ok": false, "reason": "choose_one_destination"}
-	if is_partner and not coords.mode == "explicit":
-		## R2-T.3: never a hero-only semantic target (fishing_spot / manager) for the partner.
+	if (is_partner or stay_behind) and not coords.mode == "explicit":
+		## R2-T.3 / Phase 5B: never resolve a partner or stay-behind resident through hero_life.targets(k).
 		if args.has("pid"):
-			## R3-17: resolve `pid` from THIS resident's own active map / nav / cell.
 			return _resident_pid_target(k, key, String(args.get("pid", "")), here)
 		var nm := String(name)
 		if nm in ["manager", "fishing_spot", "shore"]:
@@ -343,13 +416,18 @@ static func destination(k: Node, args: Dictionary, coords: Dictionary, cid: Stri
 	if coords.mode == "explicit":
 		var cell := Vector2i(coords.cx, coords.cz)
 		if anav == null or not anav.is_walkable(cell.x, cell.y):
-			return {"ok": false, "reason": "invalid_target_cell", "terrain": terrain(k, cell)}
+			return {"ok": false, "reason": "invalid_target_cell", "terrain": terrain(k, cell, key)}
 		return {"ok": true, "cell": cell}
 	if on_harbor:
 		var eff_name := "plaza" if String(name) == "outdoors" else String(name)
-		var h_doors := landmarks(k)
+		var h_doors := landmarks(k, key)
 		if h_doors.has(eff_name):
 			return {"ok": true, "cell": Vector2i(h_doors[eff_name][0], h_doors[eff_name][1])}
+		return {"ok": false, "reason": "unknown_destination"}
+	if stay_behind:
+		var sb_doors := landmarks(k, key)
+		if sb_doors.has(String(name)):
+			return {"ok": true, "cell": Vector2i(sb_doors[String(name)][0], sb_doors[String(name)][1])}
 		return {"ok": false, "reason": "unknown_destination"}
 	if args.has("pid"):
 		for target in k.hero_life.targets(k):

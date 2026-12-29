@@ -3822,13 +3822,13 @@ func _check_14_round4_adversarial_regressions() -> void:
 	)
 	k.return_from_mystery_tour()
 
-	# Same P5C for depart_to_harbor(true)
+	# Same P5C for depart_to_harbor(true, "clover") (Phase 5B defaults empty explicit_cid to controlled_cid!)
 	k.take_player_control("clover")
 	k.set_view_resident("clover", true)
 	k.enter_player_home("main", hid2)
 	k.take_player_control(cid3)
 	k.set_view_resident(cid3, true)
-	var dep_p5c_h := k.depart_to_harbor(true)
+	var dep_p5c_h := k.depart_to_harbor(true, "clover")
 	check(
 		bool(dep_p5c_h.get("ok", false))
 		and k.is_on_harbor()
@@ -3869,7 +3869,7 @@ func _check_14_round4_adversarial_regressions() -> void:
 	k.take_player_control(cid3)
 	k.set_view_resident(cid3, true)
 	k.indoor_world.enter_home_for(k, "clover", "home_clover", "main", "front", false)
-	var dep_p5d_h := k.depart_to_harbor(true)
+	var dep_p5d_h := k.depart_to_harbor(true, "clover")
 	check(
 		bool(dep_p5d_h.get("ok", false))
 		and k.is_on_harbor()

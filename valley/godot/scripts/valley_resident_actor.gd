@@ -358,7 +358,7 @@ func apply_character_record(rec: Dictionary, refresh_visuals_now: bool = true) -
 	_stride.has_dedicated_side = has_dedicated_side
 	_stride.has_dedicated_diag = has_dedicated_diag
 	_stride.clear_cache()
-	if not _is_2d_sprite_hidden():
+	if not _is_2d_sprite_hidden() and sprite_mi != null:
 		_stride.set_local_rig(rec.get("rig_vecs", {}) as Dictionary if rec.get("rig_vecs") is Dictionary else {})
 		_stride.set_parts(rec.get("parts", {}) as Dictionary if rec.get("parts") is Dictionary else {})
 		_stride.set_part_recipe(rec.get("part_recipe", {}) as Dictionary if rec.get("part_recipe") is Dictionary else {})
@@ -385,7 +385,7 @@ func apply_character_record(rec: Dictionary, refresh_visuals_now: bool = true) -
 	appearance_revision += 1
 
 	if refresh_visuals_now and sprite_mi != null:
-		if not _is_2d_sprite_hidden():
+		if not _is_2d_sprite_hidden() and sprite_mi != null:
 			sprite_mi.mesh = _sit_mesh if state == State.SITTING else _stand_mesh
 		_sync_attachments_transform(0.0)
 		_refresh_sprite_texture()
@@ -1699,7 +1699,12 @@ func equip_held_item(catalog: ValleyCatalog, p_item_id: String, prop_id: String,
 
 func unequip_handheld_prop(emit_ev: bool = true) -> void:
 	if equipped_prop_node != null and is_instance_valid(equipped_prop_node):
-		equipped_prop_node.queue_free()
+		if equipped_prop_node.is_inside_tree():
+			equipped_prop_node.queue_free()
+		else:
+			if equipped_prop_node.get_parent() != null:
+				equipped_prop_node.get_parent().remove_child(equipped_prop_node)
+			equipped_prop_node.free()
 	equipped_prop_node = null
 	var had_prop: bool = not equipped_prop_id.is_empty() or not held_item_id.is_empty()
 	equipped_prop_id = ""
@@ -2062,7 +2067,7 @@ func _enter_standing_immediate(pos: Vector3, preserve_facing: Vector2 = Vector2.
 	position = pos
 	_voxel_squash_scale = Vector3.ONE
 	_rebuild_stand_mesh_for(tex_front)
-	if not _is_2d_sprite_hidden():
+	if not _is_2d_sprite_hidden() and sprite_mi != null:
 		sprite_mi.mesh = _stand_mesh
 	sprite_mi.position = Vector3.ZERO
 	sprite_mi.scale = Vector3.ONE
@@ -2087,7 +2092,7 @@ func _enter_sitting_immediate(anchor_pos: Vector3) -> void:
 	current_anchor_pos = anchor_pos
 	position = anchor_pos
 	_voxel_squash_scale = Vector3.ONE
-	if not _is_2d_sprite_hidden():
+	if not _is_2d_sprite_hidden() and sprite_mi != null:
 		if _sit_mesh == null:
 			_rebuild_sit_mesh()
 		sprite_mi.mesh = _sit_mesh
@@ -2409,7 +2414,7 @@ func set_occlusion_hint(enabled: bool) -> void:
 	var floor_y: float = _compute_occlusion_floor_y()
 	var changed: bool = (_voxel_occlusion_enabled != enabled)
 	_voxel_occlusion_enabled = enabled
-	if not _is_2d_sprite_hidden():
+	if not _is_2d_sprite_hidden() and sprite_mi != null:
 		if enabled and _occlusion_mat == null and ResourceLoader.exists("res://shaders/resident_occlusion.gdshader"):
 			var occ_sh: Shader = load("res://shaders/resident_occlusion.gdshader") as Shader
 			if occ_sh != null:
@@ -2524,7 +2529,8 @@ func apply_driven_motion(new_anchor: Vector3, facing_xz: Vector2, moved_m: float
 		else:
 			_footstep_phase_rad = PI * 0.56
 		# Keep sprite centered on snapped texel grid so 46px pixel rows NEVER shimmer or blur while moving!
-		sprite_mi.position = Vector3.ZERO
+		if sprite_mi != null:
+			sprite_mi.position = Vector3.ZERO
 	else:
 		_driven_moving = false
 		_voxel_moving_now = false
@@ -2533,11 +2539,13 @@ func apply_driven_motion(new_anchor: Vector3, facing_xz: Vector2, moved_m: float
 			_footstep_phase_rad = PI * 0.56
 		_stride.reset()
 		_update_standing_facing_from_world()
-		sprite_mi.position = Vector3.ZERO
+		if sprite_mi != null:
+			sprite_mi.position = Vector3.ZERO
 	# Keep actor transform smooth; resident_sprite3d.gdshader snaps the billboard quad directly to integer SubViewport
 	# pixels so follow-camera walking never beats world-space 1/16m Z quantization against -28.5° camera subpixel compensation!
 	position = current_anchor_pos
-	shadow_mi.position.y = 0.022
+	if shadow_mi != null:
+		shadow_mi.position.y = 0.022
 	if shadow_mat != null:
 		shadow_mat.set_shader_parameter("opacity_scale", 1.0)
 	_voxel_squash_scale = Vector3.ONE

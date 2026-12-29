@@ -131,6 +131,34 @@ func _ensure_client() -> void:
 
 func setup(p_kernel: Node) -> void:
 	_ensure_client()
+	# Tear down any prior slot/session connection, drafts, login state & desktop permissions cleanly before rebinding!
+	_drain_bg_jobs_on_shutdown()
+	_clear_preapproved_screen()
+	_clear_pending_desktop_confirm("切换存档槽位")
+	if client != null:
+		client.shutdown()
+	signed_in = false
+	logging_in = false
+	sending = false
+	reading_screen = false
+	_reading_screen_started_sec = -1.0
+	bots.clear()
+	desktop_screen_read = false
+	desktop_app_read = false
+	_screen_read_target = ""
+	_app_read_target = ""
+	_pending_drafts.clear()
+	_messages.clear()
+	_seen_message_ids.clear()
+	_evicted_message_ids.clear()
+	_profile_dirty = false
+	unread_count = 0
+	last_preview_text = ""
+	last_error = ""
+	is_thinking = false
+	activity_caption = ""
+	presenter.reset()
+
 	kernel = p_kernel
 	slot_name = _resolve_slot_name()
 	bound_resident_id = "clover"
@@ -139,10 +167,30 @@ func setup(p_kernel: Node) -> void:
 	_sync_gateway_permissions()
 
 
+func _main_session() -> Variant:
+	if kernel == null or not is_instance_valid(kernel):
+		return null
+	if kernel.has_method("get_main_session"):
+		var ms: Variant = kernel.call("get_main_session")
+		if ms != null:
+			return ms
+	return kernel.get("session")
+
+
+func _main_villagers() -> Variant:
+	if kernel == null or not is_instance_valid(kernel):
+		return null
+	if kernel.has_method("get_main_module"):
+		var mv: Variant = kernel.call("get_main_module", "villagers")
+		if mv != null:
+			return mv
+	return kernel.get("villagers")
+
+
 func _resolve_slot_name() -> String:
 	if kernel == null or not is_instance_valid(kernel):
 		return ""
-	var sess: Variant = kernel.get("session")
+	var sess: Variant = _main_session()
 	if sess == null or bool(sess.get("volatile_mode")):
 		return ""
 	return String(sess.get("slot_name")).strip_edges().to_lower()
@@ -157,17 +205,17 @@ func _is_valid_resident_id(rid: String) -> bool:
 		var ok := (c >= 97 and c <= 122) or (c >= 48 and c <= 57) or c == 95 or c == 45
 		if not ok:
 			return false
-	if clean in ["clover", "starter_uchi"]:
-		return true
 	if kernel != null and is_instance_valid(kernel) and kernel.has_method("is_playable_resident"):
 		return bool(kernel.call("is_playable_resident", clean))
+	if clean in ["clover", "starter_uchi"]:
+		return true
 	return false
 
 
 func _storage_path_for(rid: String) -> String:
 	if kernel == null or not is_instance_valid(kernel):
 		return ""
-	var sess: Variant = kernel.get("session")
+	var sess: Variant = _main_session()
 	if sess == null or bool(sess.get("volatile_mode")) or bool(sess.get("read_only")) or bool(sess.get("is_ephemeral_scene")):
 		return ""
 	var sn := String(sess.get("slot_name")).strip_edges().to_lower()
@@ -185,7 +233,7 @@ func _storage_path_for(rid: String) -> String:
 func _storage_read_path_for(rid: String) -> String:
 	if kernel == null or not is_instance_valid(kernel):
 		return ""
-	var sess: Variant = kernel.get("session")
+	var sess: Variant = _main_session()
 	if sess == null or bool(sess.get("volatile_mode")):
 		return ""
 	var sn := String(sess.get("slot_name")).strip_edges().to_lower()
@@ -353,7 +401,7 @@ func _load_resident_profile(rid: String) -> void:
 func _seed_life_serial_cursor() -> void:
 	_last_seen_life_serial = -1
 	if kernel != null and is_instance_valid(kernel):
-		var vil: Variant = kernel.get("villagers")
+		var vil: Variant = _main_villagers()
 		if vil != null and vil.get("life") != null:
 			_last_seen_life_serial = int(vil.life.serial)
 
@@ -499,9 +547,13 @@ func _sync_gateway_permissions() -> void:
 	var gw: Variant = kernel.get("resident_gateway")
 	if gw != null and gw.has_method("set_companion_permissions"):
 		var all_ids: Array[String] = ["clover", "starter_uchi"]
-		if kernel.has_method("list_resident_ids"):
-			var live_ids: Array = kernel.call("list_resident_ids") as Array
-			for rid_v in live_ids:
+		var live_v: Variant = null
+		if kernel.has_method("list_playable_residents"):
+			live_v = kernel.call("list_playable_residents")
+		elif kernel.has_method("list_resident_ids"):
+			live_v = kernel.call("list_resident_ids")
+		if live_v is Array:
+			for rid_v in (live_v as Array):
 				var rs := String(rid_v).strip_edges().to_lower()
 				if not rs.is_empty() and not all_ids.has(rs):
 					all_ids.append(rs)
@@ -540,6 +592,10 @@ func get_bound_resident_name() -> String:
 func get_bound_actor() -> ValleyResidentActor:
 	if kernel == null or not is_instance_valid(kernel):
 		return null
+	if kernel.has_method("get_resident_actor"):
+		var ra: Variant = kernel.call("get_resident_actor", bound_resident_id)
+		if ra is ValleyResidentActor and is_instance_valid(ra):
+			return ra as ValleyResidentActor
 	if bound_resident_id == "clover":
 		return kernel.get("player_actor") as ValleyResidentActor
 	var wp: Variant = kernel.get("world_props")
@@ -1374,7 +1430,7 @@ func _poll_real_island_moments() -> void:
 	var onb: Variant = kernel.get("onboarding")
 	if bool(kernel.get("_startup_select_mode")) or onb == null or String(onb.get("phase")) != "active":
 		return
-	var vil: Variant = kernel.get("villagers")
+	var vil: Variant = _main_villagers()
 	if vil == null or not bool(vil.get("manager_only")) or vil.get("life") == null:
 		return
 	var life: Variant = vil.life
@@ -1393,6 +1449,14 @@ func _poll_real_island_moments() -> void:
 		return
 	# Low-intrusion suppression: never interrupt active thinking/talking, recent chat, or deep sleep
 	var is_sleeping := (bound_resident_id == "clover" and String(life.mode) != "awake")
+	if not is_sleeping and kernel.has_method("get_resident_body"):
+		var r_body: Variant = kernel.call("get_resident_body", bound_resident_id)
+		if r_body != null and String(r_body.get("mode")) != "awake":
+			is_sleeping = true
+	if not is_sleeping:
+		var aut_m: Variant = kernel.get("autonomy")
+		if aut_m != null and aut_m.has_method("is_partner_sleeping_in_cabin") and bool(aut_m.call("is_partner_sleeping_in_cabin", bound_resident_id)):
+			is_sleeping = true
 	if is_thinking or sending or presenter.machine.state in [PetStateScript.State.THINKING, PetStateScript.State.TALKING]:
 		return
 	if (_runtime_sec - _last_chat_activity_sec) < proactive_after_chat_quiet_sec:

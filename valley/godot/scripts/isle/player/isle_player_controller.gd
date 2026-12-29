@@ -61,6 +61,7 @@ var camera_framing_only: bool = false # True during Camera Studio so WASD/Q/E/RM
 
 # Per-resident locomotion deep modules (cid -> IsleResidentMover).
 var _movers: Dictionary = {}
+var active_hero_cid: String = HERO_CID
 
 # --- Backward-compatible hero ("clover") view over its own mover ---
 var actor: ValleyResidentActor:
@@ -173,9 +174,10 @@ var _suppress_touch_click_until_ms: int = 0
 # Multi-resident mover registry
 # =============================================================================
 func _clover() -> IsleResidentMoverScript:
-	if not _movers.has(HERO_CID):
-		register_resident_mover(HERO_CID, null, true, false)
-	return _movers[HERO_CID] as IsleResidentMoverScript
+	var key := active_hero_cid.strip_edges().to_lower() if not active_hero_cid.strip_edges().is_empty() else HERO_CID
+	if not _movers.has(key):
+		register_resident_mover(key, null, true, false)
+	return _movers[key] as IsleResidentMoverScript
 
 
 func register_resident_mover(cid: String, p_actor: ValleyResidentActor, p_allow_ladder: bool = false, p_allow_vault: bool = false) -> IsleResidentMoverScript:
@@ -196,7 +198,7 @@ func register_resident_mover(cid: String, p_actor: ValleyResidentActor, p_allow_
 	mv.route_terminated.connect(func(reason: String) -> void: resident_route_terminated.emit(key, reason))
 	mv.execution_finished.connect(func(p_cid: String, eid: int, state: String, act: Dictionary, reason: String) -> void: resident_execution_finished.emit(p_cid, eid, state, act, reason))
 	mv.stage_step_off_requested.connect(func() -> void:
-		if key == HERO_CID:
+		if key == active_hero_cid:
 			stage_step_off_requested.emit()
 	)
 	_push_context_to_mover(mv)
@@ -245,7 +247,7 @@ func _other_actors_for(cid: String) -> Array:
 		var r: Variant = resident_obstacles_getter.call(cid)
 		if r is Array:
 			return r as Array
-	if cid == HERO_CID and actor_obstacles_getter.is_valid():
+	if cid == active_hero_cid and actor_obstacles_getter.is_valid():
 		var r2: Variant = actor_obstacles_getter.call()
 		if r2 is Array:
 			return r2 as Array
@@ -253,13 +255,13 @@ func _other_actors_for(cid: String) -> Array:
 
 
 func _on_mover_action_arrived(cid: String, act: Dictionary) -> void:
-	if cid == HERO_CID:
+	if cid == active_hero_cid:
 		pending_action_arrived.emit(act)
 	resident_action_arrived.emit(cid, act)
 
 
 func _on_mover_action_aborted(cid: String, act: Dictionary, reason: String) -> void:
-	if cid == HERO_CID:
+	if cid == active_hero_cid:
 		pending_action_aborted.emit(act, reason)
 	resident_action_aborted.emit(cid, act, reason)
 
@@ -389,7 +391,7 @@ func is_hero_key_interaction_allowed() -> bool:
 	var ctl: Variant = ik.get("controlled_cid")
 	if ctl == null:
 		return true
-	return String(ctl) == HERO_CID
+	return String(ctl).strip_edges().to_lower() == active_hero_cid
 
 
 func _ready() -> void:

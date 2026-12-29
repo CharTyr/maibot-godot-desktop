@@ -707,9 +707,40 @@ func _find_non_overlapping_indoor_spawn(walk_obj: IsleInteriorWalkScript, home_i
 # =============================================================================
 # Indoor Lifecycle Operations (All Playable Residents, On-Stage & Off-Stage)
 # =============================================================================
-static func _stage_follows_resident(k: Node, cid: String) -> bool:
-	## R3-P0-2 / R3-P1-1: Single symmetric stage-following rule for ALL residents (including `"clover"`).
+static func _is_travel_away(k: Node) -> bool:
 	if k == null:
+		return false
+	return (k.has_method("is_on_harbor") and bool(k.call("is_on_harbor"))) or (k.has_method("is_visiting_home") and bool(k.call("is_visiting_home")))
+
+
+static func _is_stay_behind(k: Node, cid: String) -> bool:
+	if not _is_travel_away(k):
+		return false
+	if k.has_method("is_traveling_resident"):
+		return not bool(k.call("is_traveling_resident", cid))
+	return cid.strip_edges().to_lower() != "clover"
+
+
+static func _main_tile_map(k: Node) -> Variant:
+	if k == null:
+		return null
+	if k.has_method("get_main_tile_map"):
+		return k.call("get_main_tile_map")
+	return k.get("tile_map")
+
+
+static func _main_session(k: Node) -> Variant:
+	if k == null:
+		return null
+	if k.has_method("get_main_session"):
+		return k.call("get_main_session")
+	return k.get("session")
+
+
+static func _stage_follows_resident(k: Node, cid: String) -> bool:
+	## R3-P0-2 / R3-P1-1 / Phase 5B: Single symmetric stage-following rule for ALL residents (including `"clover"`).
+	## NEVER mounts or unmounts the travel scene's stage while Harbor / Home Visit is active!
+	if k == null or _is_travel_away(k):
 		return false
 	var key := cid.strip_edges().to_lower()
 	if key.is_empty():
@@ -824,8 +855,14 @@ func enter_home_for(
 			if k.autonomy.has_method("set_partner_visiting_home") and bool(k.autonomy.is_partner_visiting_home(key)):
 				k.autonomy.set_partner_visiting_home(key, false, k.world_props)
 
-	var out_return: Vector3 = k.tile_map.cell_center_world(door_c.x, door_c.y) if k.tile_map != null else Vector3.ZERO
-	if key == "clover":
+	var stay_behind := _is_stay_behind(k, key)
+	var main_tm: Variant = _main_tile_map(k)
+	var out_return: Vector3 = main_tm.cell_center_world(door_c.x, door_c.y) if main_tm != null else Vector3.ZERO
+	if stay_behind:
+		var sb_act: Variant = k.call("get_stay_behind_actor", key) if k.has_method("get_stay_behind_actor") else null
+		if sb_act != null and is_instance_valid(sb_act):
+			out_return = sb_act.current_anchor_pos
+	elif key == "clover":
 		if k.player_actor != null and is_instance_valid(k.player_actor):
 			out_return = k.player_actor.current_anchor_pos
 			if not (k.is_interior_active() and is_player_home_site(String(k.interior_stage.site_id)) and home_id_from_site_id(String(k.interior_stage.site_id)) == hid and String(k.interior_stage.room_id) == rid):
@@ -866,7 +903,7 @@ func enter_home_for(
 	}
 	if k.has_method("_ensure_resident_runtime"):
 		k.call("_ensure_resident_runtime", key)["location"] = "indoors"
-	if key == "clover":
+	if key == "clover" and not stay_behind:
 		if k.get("hero_life") != null and not String(k.hero_life.book_source).is_empty():
 			k.hero_life.book_source = ""
 		if k.player_actor != null and is_instance_valid(k.player_actor) and String(k.player_actor.equipped_prop_id) == "book":
@@ -1035,11 +1072,13 @@ func exit_home_for(k: Node, cid: String, skip_stage_exit: bool = false) -> Dicti
 		k.call("_ensure_resident_runtime", key)["location"] = "outdoors"
 
 	# Resolve outdoor landing spot at THIS specific home's front porch (with stagger so residents never stack!)
+	var stay_behind_ex := _is_stay_behind(k, key)
+	var main_tm_ex: Variant = _main_tile_map(k)
 	var door_c: Vector2i = k.call("get_home_door_cell", hid) as Vector2i if (k != null and k.has_method("get_home_door_cell")) else Vector2i(-1, -1)
 	var exit_w: Vector3 = rec.get("outdoor_return_pos", Vector3.ZERO) as Vector3
-	if door_c.x >= 0 and k != null and k.tile_map != null:
-		exit_w = k.tile_map.cell_center_world(door_c.x, door_c.y)
-	if k != null and k.has_method("_resolve_non_overlapping_outdoor_exit_pos"):
+	if door_c.x >= 0 and main_tm_ex != null:
+		exit_w = main_tm_ex.cell_center_world(door_c.x, door_c.y)
+	if not stay_behind_ex and k != null and k.has_method("_resolve_non_overlapping_outdoor_exit_pos"):
 		var avoid: Array[Vector3] = []
 		if key != "clover" and k.player_actor != null and is_instance_valid(k.player_actor) and not is_indoors("clover"):
 			avoid.append(k.player_actor.current_anchor_pos)
@@ -1054,6 +1093,23 @@ func exit_home_for(k: Node, cid: String, skip_stage_exit: bool = false) -> Dicti
 		var safe_w: Vector3 = k.call("_resolve_non_overlapping_outdoor_exit_pos", exit_w, avoid, key) as Vector3
 		if safe_w.is_finite():
 			exit_w = safe_w
+
+	if stay_behind_ex:
+		var sb_ex: Variant = k.call("get_stay_behind_actor", key) if (k != null and k.has_method("get_stay_behind_actor")) else null
+		if sb_ex != null and is_instance_valid(sb_ex):
+			sb_ex.current_anchor_pos = exit_w
+			sb_ex.position = exit_w
+			sb_ex.clear_activity_posture()
+			sb_ex.clear_pixel_bubble()
+			sb_ex.occupied_socket_uid = ""
+			sb_ex.set_meta("resting_on_bed", false)
+		return {
+			"ok": true,
+			"char_id": key,
+			"home_id": hid,
+			"room_id": rid,
+			"return_pos": exit_w,
+		}
 
 	if key == "clover":
 		if k != null and k.get("hero_life") != null:
@@ -1153,8 +1209,9 @@ func rest_for(k: Node, cid: String, mode: String = "rest", furn_uid: String = ""
 		"slot": int(sit_r.get("slot", 0)),
 	}
 	var commit_r: Dictionary = {}
-	if k.get("session") != null and not k.session.read_only and not k.session.commit_unknown_locked:
-		commit_r = k.session.commit_op(actor_tag if not actor_tag.is_empty() else key, "rest", func() -> Dictionary:
+	var main_sess: Variant = _main_session(k)
+	if main_sess != null and not bool(main_sess.get("read_only")) and not bool(main_sess.get("commit_unknown_locked")):
+		commit_r = main_sess.commit_op(actor_tag if not actor_tag.is_empty() else key, "rest", func() -> Dictionary:
 			return bd.change_rest(k, mode_req, true, bed_loc, key)
 		)
 	else:
@@ -1162,9 +1219,10 @@ func rest_for(k: Node, cid: String, mode: String = "rest", furn_uid: String = ""
 	if not bool(commit_r.get("ok", false)):
 		stand_up_for(k, key, true)
 		return commit_r
-	var stg: Variant = k.get("interior_stage")
-	if k.has_method("is_interior_active") and bool(k.call("is_interior_active")) and stg != null and String(stg.site_id) == canonical_home_site_id(String(bed_loc["home_id"])) and String(stg.room_id) == String(bed_loc["room"]):
-		sync_stage_residents(k)
+	if not _is_travel_away(k):
+		var stg: Variant = k.get("interior_stage")
+		if k.has_method("is_interior_active") and bool(k.call("is_interior_active")) and stg != null and String(stg.site_id) == canonical_home_site_id(String(bed_loc["home_id"])) and String(stg.room_id) == String(bed_loc["room"]):
+			sync_stage_residents(k)
 	commit_r["bed"] = bed_loc
 	return commit_r
 
@@ -1481,7 +1539,7 @@ func stand_up_for(k: Node, cid: String, clear_actor_visuals: bool = true) -> voi
 	rec["book_source"] = ""
 	_presence[key] = rec
 
-	if not clear_actor_visuals or k == null:
+	if not clear_actor_visuals or k == null or _is_stay_behind(k, key):
 		return
 	var stg: Variant = k.get("interior_stage")
 	var on_stage := k.has_method("is_interior_active") and bool(k.call("is_interior_active")) and stg != null and String(stg.site_id) == canonical_home_site_id(hid) and String(stg.room_id) == rid
@@ -1536,9 +1594,11 @@ func stand_up_for(k: Node, cid: String, clear_actor_visuals: bool = true) -> voi
 func tick(k: Node, delta: float) -> void:
 	if k == null or delta <= 0.0:
 		return
-	sync_clover_from_stage(k)
+	var away_tick := _is_travel_away(k)
+	if not away_tick:
+		sync_clover_from_stage(k)
 	var stg: Variant = k.get("interior_stage")
-	var stage_active := k.has_method("is_interior_active") and bool(k.call("is_interior_active")) and stg != null and is_player_home_site(String(stg.site_id))
+	var stage_active := (not away_tick) and k.has_method("is_interior_active") and bool(k.call("is_interior_active")) and stg != null and is_player_home_site(String(stg.site_id))
 	var stage_hid := home_id_from_site_id(String(stg.site_id)) if stage_active else ""
 	var stage_rid := String(stg.room_id) if stage_active else ""
 

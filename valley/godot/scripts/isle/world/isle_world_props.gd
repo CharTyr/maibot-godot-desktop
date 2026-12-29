@@ -127,6 +127,11 @@ var _cleared_flora_by_acre: Dictionary = {}
 var _npc_actors: Dictionary = {} # npc_id -> ValleyResidentActor
 var _residents_ref: Variant = null
 var _homes_ref: Variant = null
+var _guest_hero_home_ref: Variant = null
+
+
+func set_guest_hero_home(h: Variant) -> void:
+	_guest_hero_home_ref = h
 var _fish_nodes: Dictionary = {} # shadow_uid -> Node3D
 var _bug_nodes: Dictionary = {} # bug_uid -> Node3D
 var _shake_anims: Dictionary = {} # placement_id -> float remaining_sec
@@ -268,6 +273,7 @@ var prewarm_last_acre: Vector2i = Vector2i(-1, -1)
 var prewarm_teleport_resets: int = 0
 var prewarm_budget_guard_skips: int = 0
 var _last_player_cast_state: String = ""
+var _last_primary_cast_cid: String = "clover"
 var _ember_shared_mesh: BoxMesh = null
 var _ember_mat_hi: StandardMaterial3D = null
 var _ember_mat_lo: StandardMaterial3D = null
@@ -3410,7 +3416,7 @@ func sync_npcs(onboarding: IsleOnboardingScript, _museum: Variant = null, villag
 		# Multi-resident Phase 3A: spawn every created playable resident (role == "resident")
 		# on a clean walkable dry cell near their assigned home's porch (or plaza fallback), never overlapping existing actors.
 		var res_store_sp: Variant = _resolve_residents_store()
-		if res_store_sp != null and res_store_sp.has_method("list_resident_ids"):
+		if _guest_hero_home_ref == null and res_store_sp != null and res_store_sp.has_method("list_resident_ids"):
 			var used_res_cells: Dictionary = {}
 			for ev_c in layout_spots.values():
 				used_res_cells[ev_c] = true
@@ -4248,12 +4254,19 @@ func refresh_adjacent_buildings(anchor_rect: Rect2i, lv: int = -1, exclude_pid: 
 func _resolve_home_for_placement(p: Dictionary) -> Dictionary:
 	var pid := String(p.get("id", "")).strip_edges()
 	var phid := String(p.get("home_id", "")).strip_edges()
-	if phid.is_empty() and _homes_ref != null and _homes_ref.has_method("find_home_id_by_placement"):
+	if _homes_ref == null:
+		# Guest Visit mode (no local IsleHomesStore bound): ONLY bind primary main house to host's k.home!
+		# Secondary player_house_* placements render purely from their public snapshot exterior fields.
+		var is_primary := (pid in ["player_tent", "player_house_main", "player_tent_main"]) or (pid.is_empty() and (phid.is_empty() or phid == "home_clover"))
+		if is_primary:
+			return {"home_id": "home_clover", "is_hero": true, "home": _guest_hero_home_ref}
+		return {"home_id": phid if not phid.is_empty() else pid, "is_hero": false, "home": null}
+	if phid.is_empty() and _homes_ref.has_method("find_home_id_by_placement"):
 		phid = String(_homes_ref.call("find_home_id_by_placement", pid)).strip_edges()
 	if phid.is_empty():
 		phid = "home_clover"
 	var h_obj: Variant = null
-	if _homes_ref != null and _homes_ref.has_method("get_home") and _homes_ref.has_method("get_home_entry"):
+	if _homes_ref.has_method("get_home") and _homes_ref.has_method("get_home_entry"):
 		var hent: Dictionary = _homes_ref.call("get_home_entry", phid) as Dictionary
 		var hpid := String(hent.get("placement_id", "")).strip_edges()
 		if not hent.is_empty() and (hpid == pid or (phid == "home_clover" and hpid.is_empty())):
@@ -4266,12 +4279,28 @@ func _resolve_player_house_blueprint(p: Dictionary) -> Dictionary:
 	var h_obj: Variant = h_info["home"]
 	if h_obj != null and h_obj.has_method("get_effective_blueprint_readonly"):
 		return (h_obj.call("get_effective_blueprint_readonly") as Dictionary).duplicate(true)
-	var resolved := IsleHouseBlueprintScript._get_placement_blueprint(p, _homes_ref)
-	if not resolved.is_empty():
-		return resolved
+	if _homes_ref != null:
+		var resolved := IsleHouseBlueprintScript._get_placement_blueprint(p, _homes_ref)
+		if not resolved.is_empty():
+			return resolved
+	var bp_raw: Variant = p.get("blueprint", {})
+	if bp_raw is Dictionary and not (bp_raw as Dictionary).is_empty():
+		return IsleHouseBlueprintScript.normalize_blueprint(bp_raw as Dictionary)
 	var hs := clampi(int(p.get("house_stage", 1)), 1, 7)
 	var rc := String(p.get("roof_color", "terracotta"))
-	return IsleHouseBlueprintScript.default_blueprint_for_stage(hs, rc)
+	var bp := IsleHouseBlueprintScript.default_blueprint_for_stage(hs, rc)
+	if bp.get("exterior") is Dictionary:
+		var ext_pub: Dictionary = bp["exterior"] as Dictionary
+		var p_side := String(p.get("siding_style", "")).strip_edges()
+		if not p_side.is_empty() and IsleHouseBlueprintScript.EXTERIOR_THEME_OPTIONS.has(p_side):
+			ext_pub["theme"] = p_side
+		var p_door := String(p.get("door_style", "")).strip_edges()
+		if not p_door.is_empty():
+			for dopt in IsleHouseBlueprintScript.DOOR_OPTIONS:
+				if String(dopt.get("id", "")) == p_door:
+					ext_pub["door_style"] = p_door
+					break
+	return bp
 
 
 func _compute_prop_building_adjacency(p: Dictionary) -> Dictionary:
@@ -7483,9 +7512,19 @@ func sync_living_critters_and_sky(fishing: Variant, bugs: Variant, sky_gifts: Va
 				if tp_ff != null:
 					tp_ff.rotation.y = sin(_time_acc * 26.0 + float(sh_sz_hash(fuid))) * 0.56
 
-		var cstate := String(fishing.get("cast_state"))
+		var primary_cid := "clover"
+		if player_actor != null and is_instance_valid(player_actor):
+			var pa_cid := String(player_actor.char_id).strip_edges().to_lower()
+			if not pa_cid.is_empty():
+				primary_cid = pa_cid
+		if primary_cid != _last_primary_cast_cid:
+			_last_primary_cast_cid = primary_cid
+			_last_player_cast_state = ""
+		var primary_cs: Dictionary = fishing.call("get_cast_state", primary_cid) as Dictionary if fishing.has_method("get_cast_state") else {}
+		var cstate := String(primary_cs.get("cast_state", fishing.get("cast_state"))) if not primary_cs.is_empty() else String(fishing.get("cast_state"))
+		var primary_bpos: Vector3 = (primary_cs.get("cast_bobber_pos", fishing.get("cast_bobber_pos")) as Vector3) if not primary_cs.is_empty() else (fishing.get("cast_bobber_pos") as Vector3)
 		if player_actor != null and is_instance_valid(player_actor) and player_actor.has_method("set_fishing_motion_phase"):
-			var bpos_sync: Vector3 = fishing.get("cast_bobber_pos") as Vector3
+			var bpos_sync: Vector3 = primary_bpos
 			var cur_actor_ph: String = String(player_actor.get("_fishing_phase"))
 			if cstate != _last_player_cast_state:
 				var actor_phase := ""
@@ -7525,7 +7564,7 @@ func sync_living_critters_and_sky(fishing: Variant, bugs: Variant, sky_gifts: Va
 				_critters_root.add_child(_fishing_line_mi)
 
 			_bobber_node.visible = true
-			var bpos: Vector3 = fishing.get("cast_bobber_pos") as Vector3
+			var bpos: Vector3 = primary_bpos
 			var b_live: Vector3
 			if cstate == "casting_flight":
 				b_live = bpos
@@ -7584,7 +7623,7 @@ func sync_living_critters_and_sky(fishing: Variant, bugs: Variant, sky_gifts: Va
 		if fishing.has_method("get_active_cast_cids"):
 			for ecid_v in (fishing.call("get_active_cast_cids") as Array):
 				var ecid := String(ecid_v)
-				if ecid == "clover":
+				if ecid == primary_cid:
 					continue
 				var ecs: Dictionary = fishing.call("get_cast_state", ecid) as Dictionary
 				var ecstate := String(ecs.get("cast_state", "idle"))
@@ -7638,6 +7677,8 @@ func sync_living_critters_and_sky(fishing: Variant, bugs: Variant, sky_gifts: Va
 					erb_mi.position = Vector3(ebpos.x, ebpos.y + 0.11, ebpos.z)
 					erb_mi.scale = Vector3.ONE * (0.75 + ep2 * 2.35)
 				var eact := get_npc_actor(ecid)
+				if eact == null and player_actor != null and is_instance_valid(player_actor) and String(player_actor.char_id).strip_edges().to_lower() == ecid:
+					eact = player_actor
 				var etip := eb_live + Vector3(0.0, 1.8, 1.2)
 				if eact != null and is_instance_valid(eact):
 					var etip_node := eact.find_child("RodTipAnchor", true, false) as Node3D

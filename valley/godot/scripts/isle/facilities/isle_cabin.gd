@@ -952,14 +952,26 @@ func buy_fitting_room_cart(
 	cart: Array,
 	draft_eq: Dictionary,
 	draft_var: Dictionary,
-	wear_now: bool = true
+	wear_now: bool = true,
+	actor_cid: String = ""
 ) -> Dictionary:
 	var visiting := k.has_method("is_visiting_home") and bool(k.is_visiting_home())
 	if visiting and (k.multiplayer_zone() != "cabin:clothes" or not k.home_visit.ops.store_open()):
 		return {"ok":false,"reason":"shop_closed"}
-	if k.swim_state != null and k.swim_state.is_in_water():
+	var cid := actor_cid.strip_edges().to_lower()
+	if cid.is_empty():
+		if visiting and k.has_method("get_traveler_cid"):
+			cid = String(k.call("get_traveler_cid")).strip_edges().to_lower()
+		else:
+			cid = "clover"
+	var cl: Variant = k.call("get_resident_closet", cid) if k.has_method("get_resident_closet") else k.closet
+	var wl: Variant = k.call("get_resident_wallet", cid) if k.has_method("get_resident_wallet") else k.wallet
+	if cl == null or wl == null:
+		return {"ok": false, "reason": "not_resident"}
+	var is_swim: bool = bool(k.call("is_resident_swimming", cid)) if k.has_method("is_resident_swimming") else (k.swim_state != null and k.swim_state.is_in_water())
+	if is_swim:
 		return {"ok": false, "reason": "swimming_forbidden"}
-	if k.closet.is_wearing_wetsuit():
+	if cl.is_wearing_wetsuit():
 		return {"ok": false, "reason": "wetsuit_forbidden"}
 	if cart.is_empty():
 		return {"ok": false, "reason": "empty_cart"}
@@ -985,7 +997,7 @@ func buy_fitting_room_cart(
 			return {"ok": false, "reason": "sold", "garment_id": gid}
 		if not legal_dyes_for_item(k.db, gid).has(dv):
 			return {"ok": false, "reason": "illegal_dye", "garment_id": gid}
-		if k.closet.owns(gid, dv):
+		if cl.owns(gid, dv):
 			return {"ok": false, "reason": "already_owned", "garment_id": gid}
 		var price := int(k.db.get_item(gid).get("buy_price", 0))
 		if price <= 0:
@@ -995,7 +1007,7 @@ func buy_fitting_room_cart(
 		validated.append({"id": gid, "uid": uid, "dye": dv, "slot": slot, "price": price})
 	if validated.is_empty():
 		return {"ok": false, "reason": "empty_cart"}
-	if not k.wallet.spend_any(total_cost):
+	if not wl.spend_any(total_cost):
 		return {"ok": false, "reason": "insufficient_funds", "required": total_cost}
 	for it in validated:
 		var gid := String(it["id"])
@@ -1010,16 +1022,16 @@ func buy_fitting_room_cart(
 				request_stock(gid, day)
 			elif not pending_sales.has(gid):
 				pending_sales.append(gid)
-		k.closet.grant_garment(gid, dv)
+		cl.grant_garment(gid, dv)
 		if not visiting:
 			k.villagers.life.record(k, "buy", "试衣间买下" + k.db.get_item_name(gid) + "  -%d G" % pr,
-				{"item_id": gid, "stock_id": uid, "dye": dv, "cost": pr, "to_closet": true})
+				{"item_id": gid, "stock_id": uid, "dye": dv, "cost": pr, "to_closet": true}, [cid])
 	if wear_now:
 		# Equip "bottom" BEFORE "outfit" via equip_garment_smart, skip bottom when wearing a full dress,
 		# and forbid equipping wetsuits inside the fitting room.
 		var raw_outfit := String(draft_eq.get("outfit", ""))
 		var next_is_wetsuit := raw_outfit in Closet.WETSUIT_IDS
-		var eff_outfit := String(k.closet.equipped.get("outfit", "")) if (raw_outfit.is_empty() or next_is_wetsuit) else raw_outfit
+		var eff_outfit := String(cl.equipped.get("outfit", "")) if (raw_outfit.is_empty() or next_is_wetsuit) else raw_outfit
 		var next_is_dress := Closet.is_full_dress(eff_outfit)
 		const WEAR_ORDER: Array[String] = ["bottom", "outfit", "shoes", "hat", "glasses", "clip", "back"]
 		for sk in WEAR_ORDER:
@@ -1031,11 +1043,11 @@ func buy_fitting_room_cart(
 			var edv := int(draft_var.get(sk, 0))
 			if sk == "outfit" and eg in Closet.WETSUIT_IDS:
 				continue
-			if k.closet.owns(eg, edv):
-				k.closet.equip_garment_smart(sk, eg, edv)
+			if cl.owns(eg, edv):
+				cl.equip_garment_smart(sk, eg, edv)
 	if k.nook_miles != null:
 		k.nook_miles.record_stat("bells_spent", total_cost)
-	return {"ok": true, "count": validated.size(), "total_cost": total_cost, "wear_now": wear_now}
+	return {"ok": true, "count": validated.size(), "total_cost": total_cost, "wear_now": wear_now, "actor_cid": cid}
 
 
 func deliver(day: int, mailbox, db) -> void:

@@ -363,7 +363,7 @@ func resolve_overlap_outdoors(actor: ValleyResidentActor, tile_map: IsleTileMapS
 	var away: Vector2 = ov["away_xz"] as Vector2
 	var cur_pos := actor.current_anchor_pos
 	var cur_cell := IsleTileMapScript.world_to_cell(cur_pos.x, cur_pos.z)
-	var w3d := actor.get_world_3d() if actor.is_inside_tree() else null
+	var w3d: World3D = null if bool(actor.get_meta("stay_behind_main_island", false)) else (actor.get_world_3d() if actor.is_inside_tree() else null)
 	for ang_deg in [0.0, 45.0, -45.0, 90.0, -90.0, 135.0, -135.0]:
 		var d := away.rotated(deg_to_rad(ang_deg))
 		var tx := cur_pos.x + d.x * step_len
@@ -516,7 +516,7 @@ func _resolve_tile_safe_move(actor: ValleyResidentActor, tile_map: IsleTileMapSc
 		var tinfo := _outdoor_tile_margin_escape(tile_map, cur_cell, cur_pos.x, cur_pos.z)
 		cur_min_clear = float(tinfo["min_clear"])
 		cur_escape_dir = tinfo["escape_dir"] as Vector2
-	var w3d := actor.get_world_3d() if actor.is_inside_tree() else null
+	var w3d: World3D = null if bool(actor.get_meta("stay_behind_main_island", false)) else (actor.get_world_3d() if actor.is_inside_tree() else null)
 	var cur_solid_ok := _is_solid_clear_at(w3d, cur_pos, ACTOR_RADIUS_M)
 	var cur_clear_r := ACTOR_RADIUS_M if cur_solid_ok else _clear_solid_radius(w3d, cur_pos)
 	var out_normal_xz := Vector2.ZERO

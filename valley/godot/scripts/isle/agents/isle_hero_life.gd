@@ -345,7 +345,20 @@ func resume(k: Node) -> void:
 		_show_rest(k)
 
 
+static func _clover_is_stay_behind(k: Node) -> bool:
+	if k == null:
+		return false
+	var away: bool = (k.has_method("is_on_harbor") and bool(k.call("is_on_harbor"))) or (k.has_method("is_visiting_home") and bool(k.call("is_visiting_home")))
+	if not away:
+		return false
+	if k.has_method("is_traveling_resident"):
+		return not bool(k.call("is_traveling_resident", "clover"))
+	return false
+
+
 func _show_rest(k: Node) -> void:
+	if _clover_is_stay_behind(k):
+		return
 	var mode: String = k.villagers.life.mode
 	var was_napping: bool = String(k.player_actor.active_activity_posture) == "napping" or bool(k.player_actor.get_meta("resting_on_bed", false))
 	var on_bed: bool = mode != "awake" and k._indoor_seated and k.villagers.life.home_rest
@@ -437,6 +450,8 @@ func request_rest(k: Node, mode: String, auto_home := false, bed_uid := "", hint
 
 
 func tick(k: Node, delta: float) -> void:
+	if _clover_is_stay_behind(k):
+		return
 	if k._temporary_tool_visible and not k.player_actor.is_tool_action_active():
 		k._sync_player_handheld_prop()
 	player_hold = maxf(0.0, player_hold - delta)
@@ -1970,6 +1985,8 @@ func _clear_micro_runtime(k: Node) -> void:
 
 
 func _refresh_rest_dream_bubble(k: Node) -> void:
+	if _clover_is_stay_behind(k):
+		return
 	var on_bed: bool = k.villagers.life.mode != "awake" and k._indoor_seated and k.villagers.life.home_rest
 	k.player_actor.set_meta("resting_on_bed", on_bed)
 	k.player_actor.set_activity_posture("napping")

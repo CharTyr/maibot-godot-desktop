@@ -561,7 +561,7 @@ func _can_cliff_hop_between(from_c: Vector2i, to_c: Vector2i) -> bool:
 		if not r0.is_empty() or not r1.is_empty():
 			return false
 	# Ensure destination cell center is not blocked by a solid building/prop collider.
-	if actor != null and actor.is_inside_tree():
+	if actor != null and actor.is_inside_tree() and not bool(actor.get_meta("stay_behind_main_island", false)):
 		var w3d := actor.get_world_3d()
 		if w3d != null and w3d.direct_space_state != null:
 			var dst_w := tile_map.cell_center_world(to_c.x, to_c.y)

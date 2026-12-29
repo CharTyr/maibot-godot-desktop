@@ -38,6 +38,26 @@ func _bind_eco_from_kernel(k: Node) -> void:
 		food_ecology = k.get("food_ecology")
 
 
+static func _main_clock(k: Node) -> Variant:
+	if k == null:
+		return null
+	if k.has_method("get_main_module"):
+		var mc: Variant = k.call("get_main_module", "clock")
+		if mc != null:
+			return mc
+	return k.get("clock")
+
+
+static func _main_villagers(k: Node) -> Variant:
+	if k == null:
+		return null
+	if k.has_method("get_main_module"):
+		var mv: Variant = k.call("get_main_module", "villagers")
+		if mv != null:
+			return mv
+	return k.get("villagers")
+
+
 func body() -> Dictionary:
 	return {"fullness": fullness, "energy": energy, "mode": mode, "home_rest": home_rest}
 
@@ -71,9 +91,10 @@ func change_rest(
 		bed = {}
 	elif not bed_location.is_empty():
 		bed = bed_location.duplicate()
-	var eff_utc := int(k.clock.get_effective_utc_sec()) if (k != null and k.get("clock") != null) else 0
+	var clk_cr: Variant = _main_clock(k)
+	var eff_utc := int(clk_cr.get_effective_utc_sec()) if clk_cr != null else 0
 	sleep_at = eff_utc if mode == "sleep" else 0
-	var vil: Variant = k.get("villagers") if k != null else null
+	var vil: Variant = _main_villagers(k)
 	var life_ref: Variant = vil.get("life") if vil != null else null
 	if life_ref != null and life_ref.has_method("record"):
 		life_ref.call("record", k, mode, label, {}, [actor_cid])
@@ -81,7 +102,7 @@ func change_rest(
 		if k.has_method("auto_archive_life_marks_in_tx"):
 			k.call("auto_archive_life_marks_in_tx", "sleep")
 		elif k.get("nook_miles") != null and k.get("wallet") != null:
-			var dt_s: Dictionary = k.clock.get_datetime() if k.get("clock") != null else {"month": 1, "day": 1}
+			var dt_s: Dictionary = clk_cr.get_datetime() if clk_cr != null else {"month": 1, "day": 1}
 			var dshort_s := "%d/%d" % [int(dt_s.get("month", 1)), int(dt_s.get("day", 1))]
 			var arch_s: Dictionary = k.nook_miles.auto_archive_unclaimed(k.wallet, dshort_s)
 			if int(arch_s.get("archived_count", 0)) > 0 and life_ref != null and life_ref.has_method("record"):
@@ -115,7 +136,8 @@ func _advance_non_hero(k: Node, seconds: float, loading: bool, actor_cid: String
 	## Advances and recovers a non-hero resident's physical body (e.g. Partner) smoothly with
 	## simulation time so effort(3) during pickups recovers naturally instead of draining to 0.
 	if mode == "sleep":
-		var now: int = int(k.clock.get_effective_utc_sec()) if (k != null and k.get("clock") != null) else sleep_at
+		var clk_sl: Variant = _main_clock(k)
+		var now: int = int(clk_sl.get_effective_utc_sec()) if clk_sl != null else sleep_at
 		var elapsed := maxf(0.0, float(now - sleep_at)) if loading else maxf(0.0, seconds)
 		sleep_at = maxi(sleep_at, now)
 		energy = minf(100.0, energy + elapsed * SLEEP_RATE)
@@ -158,7 +180,7 @@ func _advance_non_hero(k: Node, seconds: float, loading: bool, actor_cid: String
 			var vseat_v: Variant = aut.get("_villager_seat")
 			if vseat_v is Dictionary and (vseat_v as Dictionary).has(actor_cid):
 				is_seated = true
-		var clk: Variant = k.get("clock")
+		var clk: Variant = _main_clock(k)
 		if clk != null and clk.has_method("get_datetime"):
 			var hr := posmod(int((clk.call("get_datetime") as Dictionary).get("hour", 10)), 24)
 			is_sleep_hour = (hr >= 23 or hr < 7)
@@ -198,7 +220,8 @@ func advance(k: Node, seconds: float, loading: bool = false, actor_cid: String =
 	if actor_cid != "clover":
 		return _advance_non_hero(k, seconds, loading, actor_cid)
 	if mode == "sleep":
-		var now: int = int(k.clock.get_effective_utc_sec()) if (k != null and k.get("clock") != null) else sleep_at
+		var clk_sl: Variant = _main_clock(k)
+		var now: int = int(clk_sl.get_effective_utc_sec()) if clk_sl != null else sleep_at
 		var elapsed := maxf(0.0, float(now - sleep_at)) if loading else seconds
 		sleep_at = maxi(sleep_at, now)
 		energy = minf(100.0, energy + elapsed * SLEEP_RATE)

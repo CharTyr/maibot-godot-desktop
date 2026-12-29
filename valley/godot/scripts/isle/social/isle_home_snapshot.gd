@@ -11,7 +11,7 @@ const MAX_BLOB_BYTES := 24576
 const ROOMS := ["main","left","right","back","upstairs","basement"]
 const SECTIONS := ["terrain_chunk", "outdoor_world_chunk", "interiors_and_shop_chunk", "assets"]
 const META := "dir style bridge_id incline_id span locked protected keepsake host_pid host_uid on_rooftop_pid slot surface_slot surface_x surface_z surface_y slot_idx open gate_open gate_mode is_open light_on lit on variant design_id pattern_id box_id tabletop_box_id bp_hash crop_type produce_id stage watered_today watered_days wet wilted dry_days yield_count flower_id color species genes gold_rose sterile sterile_gold growth_locked gyroid_id family_id buried playing volume placed_by"
-const FIELDS := "id uid def_id item_id npc_id kind cx cz x2 z2 w h bw bh rot variant blocks blocking growth_stage growth_locked fruit_count fruit_id tree_type species stage color watered_today flower_id wall wall_side wall_u wall_v mount host_uid surface_slot"
+const FIELDS := "id uid def_id item_id npc_id kind cx cz x2 z2 w h bw bh rot variant blocks blocking growth_stage growth_locked fruit_count fruit_id tree_type species stage color watered_today flower_id wall wall_side wall_u wall_v mount host_uid surface_slot house_stage roof_color siding_style door_style"
 
 
 static var _placement_fields := FIELDS.split(" ")
@@ -344,7 +344,22 @@ static func _public_fields(k) -> Dictionary:
 	for id in tm.placements:
 		if tm.placements[id].get("kind") in ["ground_item","buried_item","money_spot"]:
 			continue
-		var p := placement(tm.placements[id])
+		var raw_p: Dictionary = tm.placements[id]
+		var p := placement(raw_p)
+		if String(p.get("kind", "")) in ["player_house", "player_tent"]:
+			# Phase 5B: export ONLY public visible exterior appearance keys from k.homes (NEVER private homes/storage/residents/renovation state!)
+			var h_ext: Variant = null
+			if k.get("homes") != null and k.homes.has_method("get_home"):
+				var phid := String(raw_p.get("home_id", "")).strip_edges()
+				if phid.is_empty() and k.homes.has_method("find_home_id_by_placement"):
+					phid = String(k.homes.call("find_home_id_by_placement", id))
+				if not phid.is_empty():
+					h_ext = k.homes.call("get_home", phid)
+			if h_ext != null:
+				p["house_stage"] = clampi(int(h_ext.get("stage")), 0, 7)
+				p["roof_color"] = String(h_ext.get("roof_color"))
+				p["siding_style"] = String(h_ext.get("siding_style"))
+				p["door_style"] = String(h_ext.get("door_style"))
 		var out_iid := String(p.get("item_id", p.get("def_id", "")))
 		if not out_iid.is_empty() and k.db != null and k.db.has_item(out_iid) and String(p.get("kind", "")) in ["furniture", "fence"]:
 			var base_out: Vector2i = Trees.compute_outdoor_tile_footprint(out_iid, k.db, 0)
@@ -355,7 +370,9 @@ static func _public_fields(k) -> Dictionary:
 			index.bulletin = true
 		var door := String({"player_house":"home","player_tent":"home","villager_house":"cabin","villager_tent":"cabin","cafe_cabin":"cafe_shop"}.get(p.get("kind"),""))
 		if door != "":
-			root.doors[door] = {"cx":int(p.cx) + int(p.get("w",1)) / 2,"cz":int(p.cz) + int(p.get("h",1))}
+			var is_primary_home: bool = (door != "home") or (id in ["player_tent", "player_house_main", "player_tent_main"]) or (not root.doors.has("home"))
+			if is_primary_home:
+				root.doors[door] = {"cx":int(p.cx) + int(p.get("w",1)) / 2,"cz":int(p.cz) + int(p.get("h",1))}
 		_reference(k,p,"outdoors",assets,index)
 	var home := {"stage":k.home.stage,"roof_color":k.home.roof_color,"siding_style":k.home.siding_style,"door_style":k.home.door_style,"rooms":{}}
 	var bp: Dictionary = k.home.get_effective_blueprint()
@@ -571,6 +588,11 @@ static func decode(root: Dictionary, cache: Dictionary, previous := {}) -> Dicti
 			var p = t.placements[pid]
 			if not p is Dictionary or not p.get("kind") is String or not p.get("meta") is Dictionary or p.get("id") != pid or not Map.in_bounds(int(p.get("cx",-1)),int(p.get("cz",-1))) or int(p.get("w",1)) not in range(1,25) or int(p.get("h",1)) not in range(1,25):
 				return {}
+			if p.has("house_stage") and (typeof(p["house_stage"]) not in [TYPE_INT, TYPE_FLOAT] or int(p["house_stage"]) < 0 or int(p["house_stage"]) > 7):
+				return {}
+			for ext_k in ["roof_color", "siding_style", "door_style"]:
+				if p.has(ext_k) and not (p[ext_k] is String):
+					return {}
 	if not t.get("landmarks") is Dictionary or not t.get("bridges") is Dictionary or not t.get("ramps") is Dictionary:
 		return {}
 	var dec_land: Dictionary = t["landmarks"] as Dictionary

@@ -1612,6 +1612,7 @@ func _apply_modal_setup(key: String, m: Variant) -> void:
 				m.kernel = _ctx.get("kernel")
 				m.home = _ctx.get("home")
 				m.setup(_ctx.get("game"), _ctx.get("catalog"), _ctx.get("db"), _ctx.get("tile_map"), _ctx.get("outdoor_root"), _ctx.get("ctrl"), _ctx.get("actor"), _ctx.get("autonomy"), _ctx.get("pockets"), _ctx.get("thumb_baker"), _ctx.get("world_props"))
+				_bind_outdoor_decor_context(m)
 		"camera_mode":
 			if _ctx.has("cam_rig"):
 				m.setup(_ctx.get("cam_rig"), _ctx.get("onboarding"), _ctx.get("clock"), hud)
@@ -2198,14 +2199,50 @@ func _is_player_resting() -> bool:
 	return hud != null and hud.villagers != null and bool(hud.villagers.get("manager_only")) and hud.villagers.life != null and String(hud.villagers.life.mode) != "awake"
 
 
+func _bind_outdoor_decor_context(target_odu: Variant = null) -> void:
+	var odu: Variant = target_odu if target_odu != null else outdoor_decor_ui
+	if odu == null:
+		return
+	var k_ref: Variant = _ctx.get("kernel", null)
+	odu.kernel = k_ref
+	if k_ref == null or not is_instance_valid(k_ref):
+		odu.home = _ctx.get("home")
+		return
+	var on_away: bool = (k_ref.has_method("is_on_harbor") and bool(k_ref.call("is_on_harbor"))) or (k_ref.has_method("is_visiting_home") and bool(k_ref.call("is_visiting_home")))
+	var visiting: bool = k_ref.has_method("is_visiting_home") and bool(k_ref.call("is_visiting_home"))
+	var eff_cid := "clover"
+	if on_away and k_ref.has_method("get_traveler_cid"):
+		eff_cid = String(k_ref.call("get_traveler_cid")).strip_edges().to_lower()
+	else:
+		var ctl_od := String(k_ref.get("controlled_cid")).strip_edges().to_lower()
+		if not ctl_od.is_empty() and k_ref.has_method("is_playable_resident") and bool(k_ref.call("is_playable_resident", ctl_od)):
+			eff_cid = ctl_od
+	if eff_cid.is_empty():
+		eff_cid = "clover"
+	if k_ref.has_method("get_resident_pockets"):
+		var pk_od: Variant = k_ref.call("get_resident_pockets", eff_cid)
+		if pk_od != null:
+			odu.pockets = pk_od
+	if visiting:
+		odu.home = k_ref.get("home")
+	elif k_ref.has_method("get_resident_home"):
+		var h_od: Variant = k_ref.call("get_resident_home", eff_cid)
+		odu.home = h_od if h_od != null else k_ref.get("home")
+	else:
+		odu.home = k_ref.get("home")
+	if k_ref.has_method("get_resident_actor"):
+		var act_od: Variant = k_ref.call("get_resident_actor", eff_cid)
+		if act_od != null and is_instance_valid(act_od):
+			odu.player_actor = act_od
+
+
 func open_outdoor_workbench() -> void:
 	var kernel = _ctx.get("kernel")
 	var guest_full: bool = kernel != null and kernel.has_method("is_visiting_home") and bool(kernel.call("is_visiting_home")) and kernel.home_visit != null and String(kernel.home_visit.tier) == "full" and bool(kernel.home_visit.ready)
 	if kernel == null or (kernel.is_away_from_main_island() and not guest_full) or _is_player_resting() or (kernel.interior_stage != null and kernel.interior_stage.is_active):
 		return
 	close_all_modals(true)
-	outdoor_decor_ui.kernel = kernel
-	outdoor_decor_ui.home = kernel.home
+	_bind_outdoor_decor_context()
 	outdoor_decor_ui.open_workbench()
 	_sync_hud_modal_flags()
 
@@ -2215,8 +2252,7 @@ func open_outdoor_decor_place(slot_idx: int, item_id: String, variant: String = 
 		show_toast("需先起身")
 		return
 	close_all_modals(true)
-	outdoor_decor_ui.kernel = _ctx.get("kernel")
-	outdoor_decor_ui.home = _ctx.get("home")
+	_bind_outdoor_decor_context()
 	outdoor_decor_ui.begin_place_from_pocket(slot_idx, item_id, variant)
 	_sync_hud_modal_flags()
 
@@ -2226,8 +2262,7 @@ func open_outdoor_decor_edit(pid: String) -> void:
 		show_toast("需先起身")
 		return
 	close_all_modals(true)
-	outdoor_decor_ui.kernel = _ctx.get("kernel")
-	outdoor_decor_ui.home = _ctx.get("home")
+	_bind_outdoor_decor_context()
 	outdoor_decor_ui.begin_edit_existing(pid)
 	_sync_hud_modal_flags()
 
@@ -2563,6 +2598,16 @@ func toggle_tool_ring(instant_close_only: bool = false) -> void:
 		tool_ring_ui.close_ring(instant_close_only)
 	else:
 		close_all_modals(true)
+		var ik: Variant = _ctx.get("kernel", null)
+		if ik != null and is_instance_valid(ik) and ik.has_method("get_resident_pockets") and ik.has_method("get_resident_tool_ring"):
+			var tr_cid := "clover"
+			if (ik.has_method("is_on_harbor") and bool(ik.call("is_on_harbor"))) or (ik.has_method("is_visiting_home") and bool(ik.call("is_visiting_home"))):
+				tr_cid = String(ik.call("get_traveler_cid")) if ik.has_method("get_traveler_cid") else "clover"
+			elif ik.has_method("is_playable_resident"):
+				var ctl_tr := String(ik.get("controlled_cid")).strip_edges().to_lower()
+				if bool(ik.call("is_playable_resident", ctl_tr)):
+					tr_cid = ctl_tr
+			tool_ring_ui.setup(_ctx.get("db"), ik.call("get_resident_pockets", tr_cid), ik.call("get_resident_tool_ring", tr_cid), _ctx.get("thumb_baker"))
 		tool_ring_ui.open_ring(false)
 	_sync_hud_modal_flags()
 

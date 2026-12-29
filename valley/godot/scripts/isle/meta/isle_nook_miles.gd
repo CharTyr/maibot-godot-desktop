@@ -11,6 +11,7 @@ const IsleContentDBScript = preload("res://scripts/isle/core/isle_content_db.gd"
 const IsleRngScript = preload("res://scripts/isle/core/isle_rng.gd")
 const IsleWalletScript = preload("res://scripts/isle/player/isle_wallet.gd")
 const IsleHarborIdentityScript = preload("res://scripts/isle/social/isle_harbor_identity.gd")
+const IsleResidentStateScript = preload("res://scripts/isle/core/isle_resident_state.gd")
 
 const DAILY_PLUS_CARD_COUNT: int = 3
 const PLUS_FULL_CLEAR_BONUS: int = 100
@@ -71,6 +72,7 @@ var home_pending: Dictionary = {}
 var home_receipts: Dictionary = {}
 var gift_reservations: Dictionary = {}
 var unsettled_deliveries: Dictionary = {}
+var gift_owner_cids: Dictionary = {} # drop_uid -> owner_cid for Harbor/Visit gift claims (omitted when empty!)
 var pending_tabletop_gifts: Dictionary = {} # drop_uid -> Dictionary persisted recipient tabletop gift recovery queue (omitted when empty!)
 var delivered_tabletop_drop_uids: Array[String] = [] # Bounded delivered drop_uid log preventing duplicate delivery on reconnect/reboot (omitted when empty!)
 var _miles_plus_by_id: Dictionary = {} # Cached template lookup by id
@@ -134,6 +136,7 @@ func reset_fresh(_seed: int = 0) -> void:
 	home_receipts.clear()
 	gift_reservations.clear()
 	unsettled_deliveries.clear()
+	gift_owner_cids.clear()
 	pending_tabletop_gifts.clear()
 	delivered_tabletop_drop_uids.clear()
 	_import_errors.clear()
@@ -1188,6 +1191,8 @@ func to_dict() -> Dictionary:
 		out["gift_reservations"] = gift_reservations.duplicate()
 	if not unsettled_deliveries.is_empty():
 		out["unsettled_deliveries"] = unsettled_deliveries.duplicate()
+	if not gift_owner_cids.is_empty():
+		out["gift_owner_cids"] = gift_owner_cids.duplicate()
 	if not pending_tabletop_gifts.is_empty():
 		out["pending_tabletop_gifts"] = pending_tabletop_gifts.duplicate(true)
 	if not delivered_tabletop_drop_uids.is_empty():
@@ -1332,12 +1337,15 @@ func mark_tabletop_drop_uid_delivered(drop_uid: String, room: String = "") -> vo
 		return
 	var origin := String(gift_reservations.get(uid, room))
 	gift_reservations.erase(uid)
+	gift_owner_cids.erase(uid)
 	if not origin.is_empty():
 		unsettled_deliveries[uid] = origin
 	if not delivered_tabletop_drop_uids.has(uid):
 		delivered_tabletop_drop_uids.append(uid)
 	while delivered_tabletop_drop_uids.size() > MAX_DELIVERED_TABLETOP_DROP_UIDS:
+		var evicted_uid := delivered_tabletop_drop_uids[0]
 		delivered_tabletop_drop_uids.remove_at(0)
+		gift_owner_cids.erase(evicted_uid)
 
 
 func _read_strict_int(d: Dictionary, key: String, default_val: int, err_tag: String) -> int:
@@ -1643,7 +1651,7 @@ func from_dict(d: Dictionary) -> void:
 					_import_errors.append("invalid_harbor_escrow_snapshot")
 					continue
 				seen_eids[eid] = true
-				harbor_escrow.append({
+				var he_entry := {
 					"escrow_id": eid,
 					"kind": ekind,
 					"furn_uid": String(ed.get("furn_uid", "")).strip_edges(),
@@ -1651,18 +1659,44 @@ func from_dict(d: Dictionary) -> void:
 					"client_drop_id": String(ed.get("client_drop_id", "")).strip_edges(),
 					"gift_room": String(ed.get("gift_room", "")),
 					"slot_snapshot": snap_d,
-				})
+				}
+				if ed.has("owner_cid"):
+					var raw_he_o: Variant = ed.get("owner_cid")
+					if not (raw_he_o is String):
+						_import_errors.append("invalid_harbor_escrow_owner_cid_type")
+						continue
+					var ocid := raw_he_o as String
+					if not IsleResidentStateScript.is_valid_char_id(ocid):
+						_import_errors.append("invalid_harbor_escrow_owner_cid")
+						continue
+					he_entry["owner_cid"] = ocid
+				harbor_escrow.append(he_entry)
 		else:
 			_import_errors.append("invalid_harbor_escrow_type")
 
 	gift_reservations.clear()
 	unsettled_deliveries.clear()
+	gift_owner_cids.clear()
 	trusted_guest_tiers.clear()
 	if d.get("trusted_guest_tiers") is Dictionary:
 		for fp in d.trusted_guest_tiers:
 			remember_guest(String(fp), String(d.trusted_guest_tiers[fp]))
 	for key in ["home_pending","home_receipts","home_recovery"]:
 		set(key, d[key].duplicate(true) if d.get(key) is Dictionary else {})
+	for hp_k in home_pending.keys():
+		var hp_v: Variant = home_pending[hp_k]
+		if hp_v is Dictionary and (hp_v as Dictionary).has("owner_cid"):
+			var raw_hp_o: Variant = (hp_v as Dictionary).get("owner_cid")
+			if not (raw_hp_o is String):
+				_import_errors.append("invalid_home_pending_owner_cid_type")
+				home_pending.erase(hp_k)
+				continue
+			var hp_ocid := raw_hp_o as String
+			if not IsleResidentStateScript.is_valid_char_id(hp_ocid):
+				_import_errors.append("invalid_home_pending_owner_cid")
+				home_pending.erase(hp_k)
+				continue
+			(hp_v as Dictionary)["owner_cid"] = hp_ocid
 	for field in ["gift_reservations", "unsettled_deliveries"]:
 		var values: Variant = d.get(field, {})
 		if not values is Dictionary:
@@ -1674,6 +1708,25 @@ func from_dict(d: Dictionary) -> void:
 				target[uid] = values[uid]
 			else:
 				_import_errors.append("invalid_" + field)
+	if d.has("gift_owner_cids"):
+		var raw_goc: Variant = d.get("gift_owner_cids")
+		if raw_goc is Dictionary:
+			for du_k in (raw_goc as Dictionary).keys():
+				if not (du_k is String):
+					_import_errors.append("invalid_gift_owner_cids")
+					continue
+				var du_s := (du_k as String).strip_edges()
+				var oc_v: Variant = (raw_goc as Dictionary)[du_k]
+				if not (oc_v is String):
+					_import_errors.append("invalid_gift_owner_cids")
+					continue
+				var oc_s := oc_v as String
+				if du_s.is_empty() or not IsleResidentStateScript.is_valid_char_id(oc_s):
+					_import_errors.append("invalid_gift_owner_cids")
+				else:
+					gift_owner_cids[du_s] = oc_s
+		else:
+			_import_errors.append("invalid_gift_owner_cids")
 	pending_tabletop_gifts.clear()
 	if d.has("pending_tabletop_gifts"):
 		var raw_ptg: Variant = d.get("pending_tabletop_gifts")
@@ -1697,6 +1750,16 @@ func from_dict(d: Dictionary) -> void:
 				rd["claimed_ms"] = maxi(0, int(rd.get("claimed_ms", 0)))
 				rd["status"] = String(rd.get("status", "retry_needed")).strip_edges()
 				rd["last_error"] = String(rd.get("last_error", "")).strip_edges()
+				if rd.has("owner_cid"):
+					var raw_ptg_o: Variant = rd.get("owner_cid")
+					if not (raw_ptg_o is String):
+						_import_errors.append("invalid_pending_tabletop_gift_owner_cid_type")
+						continue
+					var ptg_ocid := raw_ptg_o as String
+					if not IsleResidentStateScript.is_valid_char_id(ptg_ocid):
+						_import_errors.append("invalid_pending_tabletop_gift_owner_cid")
+						continue
+					rd["owner_cid"] = ptg_ocid
 				if not (rd.get("meta") is Dictionary):
 					rd["meta"] = {}
 				if not (rd.get("granted_item") is Dictionary):

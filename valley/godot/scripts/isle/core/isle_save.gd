@@ -22,6 +22,7 @@ var recovery_dir: String = DEFAULT_RECOVERY_DIR
 var migrations: Dictionary = {} # int from_ver -> Callable(world: Dictionary) -> Dictionary
 var _slot_primary_cache: Dictionary = {} # sanitized_slot -> {gen: int, size: int, raw_sha256: String}
 static var _canon_float_rx: RegEx = null
+static var _web_unconfirmed_slots: Dictionary = {} # normalized slot_dir -> {"slot_id", "origin", "source_slot"}
 
 ## Fault-injection hooks strictly for automated verification tests (all false in production)
 var _test_fail_before_rename: bool = false
@@ -1452,6 +1453,59 @@ static func summarize_world_dict(world_d: Dictionary, saved_at_unix: int = 0) ->
 	}
 
 
+func _web_unconfirmed_key(slot_name: String) -> String:
+	var clean := slot_name.strip_edges().to_lower()
+	if clean.is_empty() or _sanitize_slot(clean) != clean:
+		return ""
+	return ProjectSettings.globalize_path(slot_dir(clean)).trim_suffix("/")
+
+
+func mark_slot_web_unconfirmed(slot_name: String, origin: String, source_slot: String = "") -> void:
+	var k := _web_unconfirmed_key(slot_name)
+	if k.is_empty():
+		return
+	_web_unconfirmed_slots[k] = {
+		"slot_id": slot_name.strip_edges().to_lower(),
+		"origin": origin.strip_edges(),
+		"source_slot": source_slot.strip_edges().to_lower(),
+	}
+
+
+func is_slot_web_unconfirmed(slot_name: String) -> bool:
+	var k := _web_unconfirmed_key(slot_name)
+	return not k.is_empty() and _web_unconfirmed_slots.has(k)
+
+
+func clear_slot_web_unconfirmed(slot_name: String) -> void:
+	var k := _web_unconfirmed_key(slot_name)
+	if not k.is_empty():
+		_web_unconfirmed_slots.erase(k)
+
+
+func confirm_slot_web_persisted(slot_name: String) -> void:
+	var clean := slot_name.strip_edges().to_lower()
+	clear_slot_web_unconfirmed(clean)
+	if not clean.is_empty() and _sanitize_slot(clean) == clean and slot_exists(clean):
+		set_last_active_slot(clean)
+		sync_web_idbfs("confirm_slot")
+
+
+func find_unconfirmed_recovery_slot(source_slot: String) -> String:
+	var clean_src := source_slot.strip_edges().to_lower()
+	if clean_src.is_empty():
+		return ""
+	for fid in FIXED_SLOT_IDS:
+		var k := _web_unconfirmed_key(fid)
+		if k.is_empty() or not _web_unconfirmed_slots.has(k):
+			continue
+		var meta: Dictionary = _web_unconfirmed_slots[k] as Dictionary
+		if String(meta.get("origin", "")) == "recover_slot" and String(meta.get("source_slot", "")) == clean_src:
+			if slot_exists(fid) and bool(parse_and_validate_file(primary_path(fid)).get("ok", false)):
+				return fid
+			_web_unconfirmed_slots.erase(k)
+	return ""
+
+
 func inspect_slot_summary(slot_name: String) -> Dictionary:
 	var clean := slot_name.strip_edges().to_lower()
 	if clean.is_empty() or _sanitize_slot(clean) != clean:
@@ -1461,6 +1515,7 @@ func inspect_slot_summary(slot_name: String) -> Dictionary:
 	var p_exists := FileAccess.file_exists(p_path)
 	var b_exists := FileAccess.file_exists(b_path)
 	if not p_exists and not b_exists:
+		clear_slot_web_unconfirmed(clean)
 		return {"exists": false, "slot_id": clean, "status": "missing"}
 
 	var p_res: Dictionary = parse_and_validate_file(p_path) if p_exists else {"ok": false, "reason": "missing"}
@@ -1471,10 +1526,12 @@ func inspect_slot_summary(slot_name: String) -> Dictionary:
 			if saved_ts <= 0:
 				saved_ts = int(FileAccess.get_modified_time(p_path))
 			var summary := summarize_world_dict(mig["world"] as Dictionary, saved_ts)
+			var is_unconf := is_slot_web_unconfirmed(clean)
 			summary["exists"] = true
 			summary["slot_id"] = clean
-			summary["status"] = "ok"
-			summary["read_only"] = false
+			summary["web_unconfirmed"] = is_unconf
+			summary["status"] = "web_unconfirmed" if is_unconf else "ok"
+			summary["read_only"] = is_unconf
 			summary["has_backup"] = b_exists
 			summary["primary_error"] = ""
 			summary["saved_at_unix"] = saved_ts
@@ -1558,10 +1615,14 @@ func list_slots() -> Array[Dictionary]:
 	for sid in slot_ids:
 		var info := inspect_slot_summary(sid)
 		if bool(info.get("exists", false)):
-			info["is_last_active"] = (sid == last_active)
+			info["is_last_active"] = (sid == last_active) and not bool(info.get("web_unconfirmed", false))
 			out.append(info)
 
 	out.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		var a_conf := not bool(a.get("web_unconfirmed", false)) and String(a.get("status", "ok")) != "web_unconfirmed"
+		var b_conf := not bool(b.get("web_unconfirmed", false)) and String(b.get("status", "ok")) != "web_unconfirmed"
+		if a_conf != b_conf:
+			return a_conf
 		var a_last := bool(a.get("is_last_active", false))
 		var b_last := bool(b.get("is_last_active", false))
 		if a_last != b_last:
@@ -1590,7 +1651,7 @@ func list_fixed_slots() -> Array[Dictionary]:
 				"days_played": 0, "home_stage": 0, "ugc_count": 0, "player_recipe": {},
 				"closet": {}, "designs": {}, "preview_residents": [], "gen_params": {}, "is_last_active": false}
 		else:
-			info["is_last_active"] = sid == last_active
+			info["is_last_active"] = (sid == last_active) and not bool(info.get("web_unconfirmed", false))
 		out.append(info)
 	return out
 
@@ -1729,6 +1790,7 @@ func _delete_slot_locked(slot_name: String) -> Dictionary:
 	var rm_err := _remove_dir_recursive_within(dir_abs, root_abs)
 	var still_exists := DirAccess.dir_exists_absolute(dir_abs)
 	_slot_primary_cache.erase(raw_clean)
+	clear_slot_web_unconfirmed(raw_clean)
 
 	# Keep _save_index.json consistent whenever saves are gone (even if a locked OS file prevented rmdir)
 	if not still_exists or not slot_exists(raw_clean):
@@ -1738,7 +1800,12 @@ func _delete_slot_locked(slot_name: String) -> Dictionary:
 		idx["slot_order"] = ord
 		if String(idx.get("last_active_slot", "")) == raw_clean:
 			var remain := list_slots()
-			idx["last_active_slot"] = String(remain[0].get("slot_id", "")) if not remain.is_empty() else ""
+			var next_last := ""
+			for r_ent in remain:
+				if not bool(r_ent.get("web_unconfirmed", false)) and String(r_ent.get("status", "ok")) != "web_unconfirmed":
+					next_last = String(r_ent.get("slot_id", ""))
+					break
+			idx["last_active_slot"] = next_last
 		write_index(idx)
 
 	if rm_err != OK and still_exists:
@@ -1763,11 +1830,11 @@ static func _extract_world_ugc_hashes(world_d: Dictionary) -> Array[String]:
 
 # Import and recovery must claim the directory before writing even the first sidecar.
 # A failed claim or an ambiguous rename never gives us permission to delete a slot.
-func _publish_new_slot(dst: String, world: Dictionary, blobs: Dictionary, origin: String) -> Dictionary:
-	return _with_slot_lock(dst, _publish_new_slot_locked.bind(dst, world, blobs, origin))
+func _publish_new_slot(dst: String, world: Dictionary, blobs: Dictionary, origin: String, defer_web_confirm: bool = false, source_slot: String = "") -> Dictionary:
+	return _with_slot_lock(dst, _publish_new_slot_locked.bind(dst, world, blobs, origin, defer_web_confirm, source_slot))
 
 
-func _publish_new_slot_locked(dst: String, world: Dictionary, blobs: Dictionary, origin: String) -> Dictionary:
+func _publish_new_slot_locked(dst: String, world: Dictionary, blobs: Dictionary, origin: String, defer_web_confirm: bool = false, source_slot: String = "") -> Dictionary:
 	var root_abs := ProjectSettings.globalize_path(root_dir)
 	var dst_abs := ProjectSettings.globalize_path(slot_dir(dst))
 	if DirAccess.make_dir_recursive_absolute(root_abs) != OK:
@@ -1786,8 +1853,11 @@ func _publish_new_slot_locked(dst: String, world: Dictionary, blobs: Dictionary,
 		world["world_id"] = "isle_%s_%d" % [dst, int(world.get("world_seed", 20260501))]
 		result = _save_slot_locked(dst, world, 1, 0)
 	if result.ok:
-		set_last_active_slot(dst)
-		sync_web_idbfs(origin)
+		if defer_web_confirm:
+			mark_slot_web_unconfirmed(dst, origin, source_slot)
+		else:
+			set_last_active_slot(dst)
+			sync_web_idbfs(origin)
 		return result
 	result["slot"] = dst
 	result["operation"] = origin
@@ -1813,12 +1883,23 @@ func _publish_new_slot_locked(dst: String, world: Dictionary, blobs: Dictionary,
 	return result
 
 
-func recover_slot_from_backup(slot_name: String, target_slot: String = "") -> Dictionary:
+func recover_slot_from_backup(slot_name: String, target_slot: String = "", defer_web_confirm: bool = false) -> Dictionary:
 	## Promotes a backup-recoverable slot into a brand-new writable homestead slot WITHOUT touching or overwriting
 	## the corrupted primary file on disk (preserving forensic zero-overwrite safety + copying all UGC blueprints!).
 	var src := slot_name.strip_edges().to_lower()
 	if src.is_empty() or _sanitize_slot(src) != src:
 		return {"ok": false, "reason": "invalid_slot_name"}
+	if defer_web_confirm:
+		var existing_dst := find_unconfirmed_recovery_slot(src)
+		if not existing_dst.is_empty():
+			return {
+				"ok": true,
+				"reused_unconfirmed": true,
+				"source_slot": src,
+				"restored_slot": existing_dst,
+				"generation": 1,
+				"summary": inspect_slot_summary(existing_dst),
+			}
 	var b_path := backup_path(src)
 	if not FileAccess.file_exists(b_path):
 		return {"ok": false, "reason": "missing_backup"}
@@ -1858,7 +1939,7 @@ func recover_slot_from_backup(slot_name: String, target_slot: String = "") -> Di
 	if not archive.ok:
 		return {"ok": false, "reason": "recovery_archive_failed", "detail": archive}
 
-	var s_res := _publish_new_slot(dst, world_d, copied_blobs, "recover_slot")
+	var s_res := _publish_new_slot(dst, world_d, copied_blobs, "recover_slot", defer_web_confirm, src)
 	if not s_res.ok:
 		return s_res
 	return {
@@ -2041,7 +2122,7 @@ func inspect_bundle_file(src_path: String) -> Dictionary:
 	return inspect_bundle_text(raw, clean_p, abs_p)
 
 
-func _import_validated_bundle(chk: Dictionary, target_slot: String = "") -> Dictionary:
+func _import_validated_bundle(chk: Dictionary, target_slot: String = "", defer_web_confirm: bool = false) -> Dictionary:
 	if not bool(chk.get("ok", false)):
 		return chk
 	var dst := target_slot.strip_edges().to_lower()
@@ -2053,7 +2134,7 @@ func _import_validated_bundle(chk: Dictionary, target_slot: String = "") -> Dict
 
 	var blobs: Dictionary = chk["ugc_blobs"] as Dictionary
 	var world_d: Dictionary = (chk["world"] as Dictionary).duplicate(true)
-	var s_res := _publish_new_slot(dst, world_d, blobs, "import_slot")
+	var s_res := _publish_new_slot(dst, world_d, blobs, "import_slot", defer_web_confirm, "")
 	if not s_res.ok:
 		return s_res
 	return {
@@ -2065,15 +2146,15 @@ func _import_validated_bundle(chk: Dictionary, target_slot: String = "") -> Dict
 	}
 
 
-func import_slot_bundle(src_path: String, target_slot: String = "") -> Dictionary:
+func import_slot_bundle(src_path: String, target_slot: String = "", defer_web_confirm: bool = false) -> Dictionary:
 	## Verifies a .mvsave.json bundle (outer bundle checksum + inner world envelope checksum + all UGC SHA-256 blobs)
 	## and imports it into a fresh isolated writable homestead slot without overwriting any existing save!
-	return _import_validated_bundle(inspect_bundle_file(src_path), target_slot)
+	return _import_validated_bundle(inspect_bundle_file(src_path), target_slot, defer_web_confirm)
 
 
-func import_slot_bundle_json(raw_json: String, target_slot: String = "") -> Dictionary:
+func import_slot_bundle_json(raw_json: String, target_slot: String = "", defer_web_confirm: bool = false) -> Dictionary:
 	## Verifies & imports an in-memory .mvsave.json string directly without writing transient temp files into user://.
-	return _import_validated_bundle(inspect_bundle_text(raw_json, "memory://web_upload.mvsave.json", ""), target_slot)
+	return _import_validated_bundle(inspect_bundle_text(raw_json, "memory://web_upload.mvsave.json", ""), target_slot, defer_web_confirm)
 
 
 func prune_exported_bundles(keep_latest: int = 3, dir_path: String = "", force_non_web: bool = false) -> int:

@@ -317,6 +317,8 @@ func _queue_startup_choice(choice: Callable) -> void:
 
 func _open_existing_slot(slot_id: String) -> Dictionary:
 	var st_ref: Variant = _startup_ui.get_startup_save_store() if (_startup_ui != null and _startup_ui.has_method("get_startup_save_store")) else null
+	if st_ref != null and st_ref.has_method("is_slot_web_unconfirmed") and bool(st_ref.call("is_slot_web_unconfirmed", slot_id)):
+		return {"ok": false, "reason": "slot_persist_unconfirmed"}
 	if st_ref != null and not bool(st_ref.call("slot_exists", slot_id)):
 		return {"ok": false, "reason": "slot_no_longer_exists"}
 	return switch_isle_slot(slot_id)
@@ -329,7 +331,8 @@ func _commit_startup_choice() -> bool:
 	var was_title_screen: bool = (_startup_ui != null and not was_save_modal and bool(_startup_ui.is_title_screen_open()))
 	var result: Dictionary = _startup_choice.call()
 	_startup_choice = Callable()
-	if bool(result.get("ok", false)) and not bool(result.get("noop", false)):
+	var ok := bool(result.get("ok", false))
+	if ok and not bool(result.get("noop", false)):
 		var sfx_sc := load("res://scripts/isle/ui/isle_frontend_sfx.gd")
 		if sfx_sc != null:
 			if was_save_modal:
@@ -337,11 +340,15 @@ func _commit_startup_choice() -> bool:
 			elif was_title_screen:
 				sfx_sc.play_frontend_sfx("title_depart", self)
 	if _startup_ui == null:
+		if not ok:
+			ValleyPocketUiTheme.play_sfx("cancel", self)
 		return true
 	if _startup_ui.is_modal_open("save_manager_modal"):
 		_startup_ui.save_manager_modal.finish_slot_transition(result)
 	elif _startup_ui.is_title_screen_open():
 		_startup_ui.title_screen.finish_transition(result)
+	elif not ok:
+		ValleyPocketUiTheme.play_sfx("cancel", self)
 	return false
 
 

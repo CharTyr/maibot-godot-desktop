@@ -22,7 +22,7 @@ static var reduced_motion: bool = false
 
 
 static func is_reduced_motion() -> bool:
-	return reduced_motion
+	return reduced_motion or detect_system_reduced_motion()
 
 
 static func detect_system_reduced_motion() -> bool:
@@ -68,7 +68,7 @@ static func ease_out_toybox_pop(t: float) -> float:
 
 static func calc_tab_switch_offset_y(elapsed_s: float, duration_s: float = TAB_SWITCH_DUR_S, max_px: float = 7.0) -> float:
 	## Crisp tab/page content micro-settle (7px -> 0px); zero offset in headless or reduced-motion mode.
-	if reduced_motion or DisplayServer.get_name() == "headless" or duration_s <= 0.001 or elapsed_s >= duration_s:
+	if is_reduced_motion() or DisplayServer.get_name() == "headless" or duration_s <= 0.001 or elapsed_s >= duration_s:
 		return 0.0
 	var k := ease_out_ui(clampf(elapsed_s / duration_s, 0.0, 1.0))
 	return roundf(max_px * (1.0 - k))

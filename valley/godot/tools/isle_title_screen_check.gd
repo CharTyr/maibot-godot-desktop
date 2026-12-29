@@ -387,11 +387,14 @@ func _check_frontend_input() -> void:
 	await process_frame
 	_assert(ValleyPocketUiTheme._last_ui_sfx_kind == "cancel" and deck._feedback_is_error and "idbfs_bridge_unavailable" in deck._feedback_text, "P1-B Missing Web IDBFS bridge fails closed with cancel + error (never claims success)", [ValleyPocketUiTheme._last_ui_sfx_kind, deck._feedback_text])
 	deck.force_missing_web_bridge_for_test = false
-	# P1-A: trigger_recover_selected() on Web defers slot_recovered emission & seal until IDBFS confirms (and stays on slot on failure)
+	# P1-A: Web recovery failure must NOT leave an unconfirmed slot enterable or block retry with slots_full!
+	# Occupy slot_2 as well so ONLY 1 free slot (slot_3) remains when recovering slot_1.
 	var rec_events: Array = []
 	deck.slot_recovered.connect(func(src_s: String, dst_s: String) -> void: rec_events.append([src_s, dst_s]))
 	store.save_slot_atomic("slot_1", seed_world, 1, 0)
 	store.save_slot_atomic("slot_1", seed_world, 2, 1) # rotates gen 1 into valid .bak
+	store.save_slot_atomic("slot_2", seed_world, 1, 0) # fills 2nd slot so only slot_3 is free!
+	store.set_last_active_slot("slot_2")
 	var bad_pf := FileAccess.open(store.primary_path("slot_1"), FileAccess.WRITE)
 	if bad_pf != null:
 		bad_pf.store_string("{corrupt_primary")
@@ -400,21 +403,25 @@ func _check_frontend_input() -> void:
 	deck.open_startup("slot_1", [], true)
 	ValleyPocketUiTheme._last_ui_sfx_kind = ""
 	var rec_web_fail := deck.trigger_recover_selected()
-	_assert(bool(rec_web_fail.get("ok", false)) and deck._slot_transition_pending and deck.has_pending_web_persist() and rec_events.is_empty() and ValleyPocketUiTheme._last_ui_sfx_kind != "cart_write_seal", "P1-A Web recovery holds modal busy and defers slot_recovered + seal until IDBFS settles", [rec_web_fail, rec_events, ValleyPocketUiTheme._last_ui_sfx_kind])
+	var staged_rec_id := String(rec_web_fail.get("restored_slot", ""))
+	_assert(bool(rec_web_fail.get("ok", false)) and staged_rec_id == "slot_3" and deck._slot_transition_pending and deck.has_pending_web_persist() and rec_events.is_empty() and ValleyPocketUiTheme._last_ui_sfx_kind != "cart_write_seal", "P1-A Web recovery holds modal busy and defers slot_recovered + seal until IDBFS settles", [rec_web_fail, rec_events, ValleyPocketUiTheme._last_ui_sfx_kind])
 	deck.resolve_web_persist_for_test(false, "quota_exceeded")
 	_assert(not deck._slot_transition_pending and rec_events.is_empty() and ValleyPocketUiTheme._last_ui_sfx_kind == "cancel" and deck._feedback_is_error and deck.get_selected_slot_id() == "slot_1", "P1-A Failed Web recovery IDBFS sync stays on current slot, suppresses slot_recovered & plays cancel", [rec_events, ValleyPocketUiTheme._last_ui_sfx_kind, deck.get_selected_slot_id()])
-	var leaked_restored := String(rec_web_fail.get("restored_slot", ""))
-	if not leaked_restored.is_empty() and store.slot_exists(leaked_restored):
-		store.delete_slot(leaked_restored)
-	deck.open_startup("slot_1", [], true)
+	_assert(store.is_slot_web_unconfirmed(staged_rec_id) and store.get_last_active_slot() == "slot_2", "P1-A Failed Web recovery marks staged slot unconfirmed and preserves prior last_active_slot", [store.is_slot_web_unconfirmed(staged_rec_id), store.get_last_active_slot()])
+	# Selecting the unconfirmed slot MUST show locked/disabled primary CTA (cannot enter unpersisted slot!)
+	deck.select_slot_by_id(staged_rec_id)
+	var unconf_cta: Dictionary = deck._primary_cta_spec(deck.get_selected_slot())
+	_assert(not bool(unconf_cta.get("enabled", true)) and String(unconf_cta.get("action", "")) == "none", "P1-A Unconfirmed Web recovery slot disables entry CTA until IDBFS confirms", unconf_cta)
+	# Retry recovery directly on slot_1 WITHOUT deleting slot_3 -> MUST reuse slot_3 instead of hitting slots_full!
+	deck.select_slot_by_id("slot_1")
 	ValleyPocketUiTheme._last_ui_sfx_kind = ""
 	var rec_web_ok := deck.trigger_recover_selected()
-	_assert(bool(rec_web_ok.get("ok", false)) and rec_events.is_empty(), "P1-A Second Web recovery defers slot_recovered before confirm")
+	_assert(bool(rec_web_ok.get("ok", false)) and bool(rec_web_ok.get("reused_unconfirmed", false)) and String(rec_web_ok.get("restored_slot", "")) == staged_rec_id and rec_events.is_empty(), "P1-A Retrying Web recovery reuses unconfirmed slot_3 without hitting slots_full", rec_web_ok)
 	deck.resolve_web_persist_for_test(true)
-	_assert(not deck._slot_transition_pending and rec_events.size() == 1 and ValleyPocketUiTheme._last_ui_sfx_kind == "cart_write_seal", "P1-A Confirmed Web recovery emits slot_recovered and plays cart_write_seal", [rec_events, ValleyPocketUiTheme._last_ui_sfx_kind])
-	var ok_restored := String(rec_web_ok.get("restored_slot", ""))
-	if not ok_restored.is_empty() and store.slot_exists(ok_restored):
-		store.delete_slot(ok_restored)
+	_assert(not deck._slot_transition_pending and not store.is_slot_web_unconfirmed(staged_rec_id) and store.get_last_active_slot() == staged_rec_id and rec_events.size() == 1 and ValleyPocketUiTheme._last_ui_sfx_kind == "cart_write_seal", "P1-A Confirmed Web recovery promotes slot_3, emits slot_recovered and plays cart_write_seal", [store.is_slot_web_unconfirmed(staged_rec_id), store.get_last_active_slot(), rec_events, ValleyPocketUiTheme._last_ui_sfx_kind])
+	for cl_sid in ["slot_2", staged_rec_id]:
+		if not cl_sid.is_empty() and store.slot_exists(cl_sid):
+			store.delete_slot(cl_sid)
 	# Re-seed slot_1 & test desktop (non-Web) immediate delete eject + import seal
 	deck.simulate_web_persist_for_test = false
 	store.save_slot_atomic("slot_1", seed_world, 1, 0)
@@ -426,7 +433,7 @@ func _check_frontend_input() -> void:
 	_assert(ValleyPocketUiTheme._last_ui_sfx_kind != "cart_write_seal", "Failed import has no seal")
 	deck._finish_import_result({"ok": true, "slot_id": "slot_1"}, "")
 	_assert(ValleyPocketUiTheme._last_ui_sfx_kind == "cart_write_seal", "Desktop import completion seal")
-	# P2-1: 440x276 Import sub-mode with 5 bundles + feedback strip keeps all rows inside _lcd_rect above pagination across ALL _tab_anim_s & resyncs _bundle_page on resize
+	# P2-1: Across ALL 4 viewports with 5 bundles + empty/non-empty feedback, drawn cards + 3px focus halo stay >= 2px above pagination across real non-headless tab-switch curve!
 	deck._sub_mode = "import"
 	deck._bundles = []
 	for bi in range(5):
@@ -441,25 +448,27 @@ func _check_frontend_input() -> void:
 			"ugc_count": bi,
 			"exported_at_unix": 1781488800,
 		})
-	for imp_fb in ["", "已导出存档包：homestead_1.mvsave.json"]:
-		deck._feedback_text = imp_fb
-		deck.size = Vector2(440, 276)
-		deck._bundle_page = 0
-		deck._layout_dirty = true
-		deck._compute_layout()
-		var imp_audit: Dictionary = deck.get_layout_audit()
-		var all_enclosed := true
-		var pag_y: float = deck._pag_prev_rect.position.y
-		for ce in deck._card_rects:
-			var cr: Rect2 = ce["rect"] as Rect2
-			if cr.position.y < deck._lcd_rect.position.y or cr.end.y > deck._lcd_rect.end.y or (deck._pag_prev_rect.has_area() and cr.end.y > pag_y - 2.0):
-				all_enclosed = false
-		var anim_clear := true
-		for anim_s in [0.0, 0.03, 0.08, 0.5, 1.0]:
-			for dr in deck.get_import_drawn_card_rects(anim_s):
-				if deck._pag_prev_rect.has_area() and (dr.end.y > pag_y - 1.5 or dr.intersects(deck._pag_prev_rect)):
-					anim_clear = false
-		_assert(deck._effective_bundles_per_page() == 2 and deck._card_rects.size() == 2 and int(imp_audit["overflow"]) == 0 and int(imp_audit["internal_overlaps"]) == 0 and all_enclosed and anim_clear, "P2-1 Import 440x276 5-bundle layout & tab animation clean (fb=%s)" % ("on" if not imp_fb.is_empty() else "off"), [imp_audit, deck._card_rects, deck._lcd_rect, deck._pag_prev_rect])
+	for imp_vp in [Vector2(660, 414), Vector2(640, 360), Vector2(540, 360), Vector2(440, 276)]:
+		for imp_fb in ["", "已导出存档包：homestead_1.mvsave.json"]:
+			deck._feedback_text = imp_fb
+			deck.size = imp_vp
+			deck._bundle_page = 0
+			deck._layout_dirty = true
+			deck._compute_layout()
+			var imp_audit: Dictionary = deck.get_layout_audit()
+			var all_enclosed := true
+			var pag_y: float = deck._pag_prev_rect.position.y
+			for ce in deck._card_rects:
+				var cr: Rect2 = ce["rect"] as Rect2
+				if cr.position.y < deck._lcd_rect.position.y or cr.end.y > deck._lcd_rect.end.y or (deck._pag_prev_rect.has_area() and (cr.end.y + 3.0) > pag_y - 2.0):
+					all_enclosed = false
+			var anim_clear := true
+			for anim_s in [0.0, 0.03, 0.08, 0.5, 1.0]:
+				for dr in deck.get_import_drawn_card_rects(anim_s):
+					if deck._pag_prev_rect.has_area() and ((dr.end.y + 3.0) > pag_y - 2.0 or dr.grow(3.0).intersects(deck._pag_prev_rect)):
+						anim_clear = false
+			var exp_bpp := 2 if imp_vp.y < 300.0 else 3
+			_assert(deck._effective_bundles_per_page() == exp_bpp and deck._card_rects.size() == exp_bpp and int(imp_audit["overflow"]) == 0 and int(imp_audit["internal_overlaps"]) == 0 and all_enclosed and anim_clear, "P2-1 Import %dx%d 5-bundle +3px halo & tab animation clean (fb=%s)" % [int(imp_vp.x), int(imp_vp.y), "on" if not imp_fb.is_empty() else "off"], [imp_audit, deck._card_rects, deck._lcd_rect, deck._pag_prev_rect])
 	# Resize from 660x414 (per_page=3, selected=2 on page 0) -> 440x276 (per_page=2) must resync _bundle_page to 1 so selected=2 stays visible
 	deck.size = Vector2(660, 414)
 	deck._selected_bundle_idx = 2
@@ -1237,6 +1246,89 @@ func _run_all() -> void:
 	_assert(cold_host.saw_boot and cold_host.sfx_muted_at_boot and cold_host.sfx_level_at_boot == "off" and cold_host.nature_muted_at_boot, "6.27 P2-6 Desktop cold start applies persisted audio settings strictly BEFORE boot_isle_kernel()", [cold_host.saw_boot, cold_host.sfx_muted_at_boot, cold_host.sfx_level_at_boot, cold_host.nature_muted_at_boot])
 	cold_host.queue_free()
 	await process_frame
+
+	# P2-5: Separate explicit app reduced_motion from live system prefers-reduced-motion:
+	# With NO reduced_motion key in audio_settings.json, opening IsleSettingsModal & tweaking audio volume
+	# MUST NOT latch IsleMotion.reduced_motion or bake "reduced_motion" to disk, so flipping OS prefers-reduced-motion OFF wakes Robin!
+	var prev_rm_app := IsleMotionScript.reduced_motion
+	IsleMotionScript.reduced_motion = false
+	var p25_f := FileAccess.open(audio_cfg_path, FileAccess.WRITE)
+	if p25_f != null:
+		p25_f.store_string(JSON.stringify({"ambience_volume": "medium", "sfx_volume": "medium"}))
+		p25_f.close()
+	var p25_set := IsleSettingsModal.new()
+	root.add_child(p25_set)
+	p25_set.open_modal("", false)
+	p25_set._set_ambience_level("soft", false)
+	var saved_p25: Variant = JSON.parse_string(FileAccess.get_file_as_string(audio_cfg_path))
+	var baked_rm := (saved_p25 is Dictionary) and (saved_p25 as Dictionary).has("reduced_motion")
+	_assert(not IsleMotionScript.reduced_motion and not baked_rm, "6.27b P2-5 Settings load & volume edit never latch or bake transient system reduced_motion", [IsleMotionScript.reduced_motion, saved_p25])
+	p25_set.close_modal()
+	p25_set.queue_free()
+	var p25_ts := IsleTitleScreenScript.new()
+	p25_ts.size = Vector2(660, 414)
+	root.add_child(p25_ts)
+	p25_ts._perch_robin._allow_process_in_headless_for_test = true
+	p25_ts._web_rm_state_override_for_test = 1
+	p25_ts.open_title([], "", true)
+	_assert(bool(p25_ts._perch_robin.get_pose_state().get("reduced_motion", false)) and not p25_ts._perch_robin.is_processing(), "6.27c P2-5 System reduced-motion=1 pauses Robin without latching app override")
+	p25_ts._web_rm_state_override_for_test = 0
+	p25_ts.refresh_effective_reduced_motion()
+	_assert(not bool(p25_ts._perch_robin.get_pose_state().get("reduced_motion", true)) and p25_ts._perch_robin.is_processing(), "6.27d P2-5 Flipping system reduced-motion=0 after Settings open wakes Robin live")
+	p25_ts._perch_robin._allow_process_in_headless_for_test = false
+	p25_ts.queue_free()
+	IsleMotionScript.reduced_motion = prev_rm_app
+
+	# P1-A kernel guard + P2-7 mid-boot teardown failure plays cancel on surviving host!
+	k.save_store.mark_slot_web_unconfirmed("slot_3", "recover_slot", slot_island)
+	var unconf_sw: Dictionary = k.request_switch_to_slot("slot_3")
+	_assert(not bool(unconf_sw.get("ok", true)) and String(unconf_sw.get("reason", "")) == "slot_persist_unconfirmed", "6.27e P1-A IsleKernel.request_switch_to_slot blocks entering web_unconfirmed slot", unconf_sw)
+	k.save_store.clear_slot_web_unconfirmed("slot_3")
+	# Simulate Title Screen switching into a slot that exists on disk but fails mid-boot after tearing down old kernel/title!
+	game.open_isle_startup_title(slot_island, _tmp_root, true)
+	await process_frame
+	k = game.isle_kernel
+	var ts_fail = k.ui_root.title_screen
+	var corrupt_pf := FileAccess.open(k.save_store.primary_path(slot_island), FileAccess.WRITE)
+	if corrupt_pf != null:
+		corrupt_pf.store_string("{broken_mid_boot_json")
+		corrupt_pf.close()
+	var island_bak := String(k.save_store.backup_path(slot_island))
+	if FileAccess.file_exists(island_bak):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(island_bak))
+	var f_allowed := ValleyPocketUiTheme._sfx_audio_allowed
+	var f_muted := ValleyPocketUiTheme.sfx_muted
+	var f_level := ValleyPocketUiTheme.sfx_volume_level
+	ValleyPocketUiTheme._sfx_audio_allowed = 1
+	ValleyPocketUiTheme.sfx_muted = false
+	ValleyPocketUiTheme.sfx_volume_level = "medium"
+	ValleyPocketUiTheme._last_ui_sfx_kind = ""
+	ValleyPocketUiTheme._last_ui_sfx_ms = 0
+	ts_fail._activate_hit("primary")
+	await process_frame
+	await process_frame
+	_assert(ValleyPocketUiTheme._last_ui_sfx_kind == "cancel", "6.27f P2-7 Failed Title slot switch after kernel/UI teardown still plays cancel from surviving host", ValleyPocketUiTheme._last_ui_sfx_kind)
+	# Also verify SaveManagerModal mid-boot teardown failure plays cancel from surviving host!
+	k = game.isle_kernel
+	var sm_fail = k.ui_root.save_manager_modal
+	sm_fail.select_slot_by_id(slot_lake)
+	var corrupt_lake_pf := FileAccess.open(k.save_store.primary_path(slot_lake), FileAccess.WRITE)
+	if corrupt_lake_pf != null:
+		corrupt_lake_pf.store_string("{broken_lake_mid_boot")
+		corrupt_lake_pf.close()
+	var lake_bak := String(k.save_store.backup_path(slot_lake))
+	if FileAccess.file_exists(lake_bak):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(lake_bak))
+	ValleyPocketUiTheme._last_ui_sfx_kind = ""
+	ValleyPocketUiTheme._last_ui_sfx_ms = 0
+	sm_fail._activate_hit("primary_cta")
+	await process_frame
+	await process_frame
+	_assert(ValleyPocketUiTheme._last_ui_sfx_kind == "cancel", "6.27g P2-7 Failed SaveManager slot switch after kernel/UI teardown still plays cancel from surviving host", ValleyPocketUiTheme._last_ui_sfx_kind)
+	ValleyPocketUiTheme.sfx_muted = f_muted
+	ValleyPocketUiTheme.sfx_volume_level = f_level
+	ValleyPocketUiTheme._sfx_audio_allowed = f_allowed
+	k = game.isle_kernel
 	# Restore exact original user://audio_settings.json bytes (or absence)
 	if had_audio_cfg:
 		var rf_end := FileAccess.open(audio_cfg_path, FileAccess.WRITE)
@@ -1253,6 +1345,10 @@ func _run_all() -> void:
 	for sfx_p in ValleyPocketUiTheme._sfx_players:
 		if sfx_p != null and is_instance_valid(sfx_p):
 			sfx_p.stop()
+			sfx_p.stream = null
+			sfx_p.queue_free()
+	ValleyPocketUiTheme._sfx_players.clear()
+	ValleyPocketUiTheme._last_ui_sfx_player = null
 	if game.isle_kernel != null and game.isle_kernel.has_method("shutdown_kernel"):
 		game.isle_kernel.call("shutdown_kernel")
 	game.queue_free()

@@ -211,7 +211,7 @@ func set_perch_anchor_in_parent(perch_px: Vector2, box_size: Vector2 = Vector2(6
 
 
 func _is_reduced_motion_active() -> bool:
-	return _reduced_motion or IsleMotionScript.is_reduced_motion() or IsleMotionScript.detect_system_reduced_motion()
+	return _reduced_motion or IsleMotionScript.reduced_motion
 
 
 func _can_run_process() -> bool:

@@ -294,7 +294,7 @@ static func clear_staged_fixed_slots(store: IsleSaveScript) -> void:
 
 
 static func pick_preview_slot(slot_list: Array) -> Dictionary:
-	## Mirrors `IsleSave.list_slots()` priority (last_active -> newest saved_at_unix -> slot_id asc).
+	## Mirrors `IsleSave.list_slots()` priority (confirmed > unconfirmed -> last_active -> newest saved_at_unix -> slot_id asc).
 	var best: Dictionary = {}
 	for item_v in slot_list:
 		if not (item_v is Dictionary):
@@ -304,6 +304,12 @@ static func pick_preview_slot(slot_list: Array) -> Dictionary:
 			continue
 		if best.is_empty():
 			best = item
+			continue
+		var a_conf := not bool(item.get("web_unconfirmed", false)) and String(item.get("status", "ok")) != "web_unconfirmed"
+		var b_conf := not bool(best.get("web_unconfirmed", false)) and String(best.get("status", "ok")) != "web_unconfirmed"
+		if a_conf != b_conf:
+			if a_conf:
+				best = item
 			continue
 		var a_last := bool(item.get("is_last_active", false))
 		var b_last := bool(best.get("is_last_active", false))
@@ -894,7 +900,7 @@ func _effective_bundles_per_page() -> int:
 	var inner_pad := 6.0 if _is_compact else 9.0
 	var header_note_h := 18.0 if _is_compact else 20.0
 	var pag_h := 22.0 if _bundles.size() > 2 else 0.0
-	var avail_h := _lcd_rect.size.y - inner_pad * 2.0 - header_note_h - (pag_h + 6.0 if pag_h > 0.0 else 0.0)
+	var avail_h := _lcd_rect.size.y - inner_pad * 2.0 - header_note_h - (pag_h + 8.0 if pag_h > 0.0 else 0.0)
 	if avail_h < 132.0:
 		return 2
 	return BUNDLES_PER_PAGE
@@ -905,14 +911,20 @@ func _calc_import_y_off(raw_y_off: float) -> float:
 		var max_row_end_y := 0.0
 		for ce_lim in _card_rects:
 			max_row_end_y = maxf(max_row_end_y, (ce_lim["rect"] as Rect2).end.y)
-		var max_allowed := maxf(0.0, (_pag_prev_rect.position.y - 2.0) - max_row_end_y)
+		# Reserve +3px for pulsed focus-bracket halo + 2px visible gap above pagination.
+		var max_allowed := maxf(0.0, (_pag_prev_rect.position.y - 5.0) - max_row_end_y)
 		return minf(raw_y_off, max_allowed)
 	return raw_y_off
 
 
 func get_import_drawn_card_rects(tab_anim_s_override: float = -1.0) -> Array[Rect2]:
-	var anim_s := _tab_anim_s if tab_anim_s_override < 0.0 else tab_anim_s_override
-	var raw_off := IsleMotionScript.calc_tab_switch_offset_y(anim_s)
+	var raw_off := 0.0
+	if tab_anim_s_override >= 0.0:
+		if tab_anim_s_override < IsleMotionScript.TAB_SWITCH_DUR_S:
+			var k := IsleMotionScript.ease_out_ui(clampf(tab_anim_s_override / IsleMotionScript.TAB_SWITCH_DUR_S, 0.0, 1.0))
+			raw_off = roundf(7.0 * (1.0 - k))
+	else:
+		raw_off = IsleMotionScript.calc_tab_switch_offset_y(_tab_anim_s)
 	var eff_off := _calc_import_y_off(raw_off)
 	var out: Array[Rect2] = []
 	for c_entry in _card_rects:
@@ -933,7 +945,7 @@ func _layout_import_subview(footer_y: float, footer_h: float, pad: float, vp_cha
 	var pag_h := 22.0 if total_pages > 1 else 0.0
 	var inner_pad := 6.0 if _is_compact else 9.0
 	var header_note_h := 18.0 if _is_compact else 20.0
-	var pag_reserve := (pag_h + 6.0) if pag_h > 0.0 else 0.0
+	var pag_reserve := (pag_h + 8.0) if pag_h > 0.0 else 0.0
 	var avail_h := maxf(32.0, _lcd_rect.size.y - inner_pad * 2.0 - header_note_h - pag_reserve)
 	var gap_y := 4.0 if _is_compact else 5.0
 	var max_row_h := floorf((avail_h - gap_y * float(maxi(0, per_page - 1))) / float(per_page))
@@ -1027,12 +1039,15 @@ func _has_saved_slot() -> bool:
 
 
 func _preferred_slot_index() -> int:
-	## MV-06: default selection lands on a REAL save (last active first), so `继续` is the single
-	## primary CTA the moment any save exists; falls back to the first fixed slot when all are empty.
+	## MV-06: default selection lands on a REAL confirmed save (last active first), so `继续` is the single
+	## primary CTA the moment any confirmed save exists; falls back to first existing / first fixed slot.
 	if slots.is_empty():
 		return -1
 	for i in range(slots.size()):
-		if bool(slots[i].get("exists", false)) and bool(slots[i].get("is_last_active", false)):
+		if bool(slots[i].get("exists", false)) and bool(slots[i].get("is_last_active", false)) and not bool(slots[i].get("web_unconfirmed", false)) and String(slots[i].get("status", "ok")) != "web_unconfirmed":
+			return i
+	for i in range(slots.size()):
+		if bool(slots[i].get("exists", false)) and not bool(slots[i].get("web_unconfirmed", false)) and String(slots[i].get("status", "ok")) != "web_unconfirmed":
 			return i
 	for i in range(slots.size()):
 		if bool(slots[i].get("exists", false)):
@@ -1055,6 +1070,8 @@ func _primary_cta_spec(sel: Dictionary) -> Dictionary:
 		return {"label": "新建家园", "icon": "sparkle", "tone": "coral" if can_new else "locked", "enabled": can_new, "action": "create_slot"}
 	var st := String(sel.get("status", "ok"))
 	var sid := String(sel.get("slot_id", ""))
+	if st == "web_unconfirmed" or bool(sel.get("web_unconfirmed", false)):
+		return {"label": "待同步保存", "icon": "alert", "tone": "locked", "enabled": false, "action": "none"}
 	if st == "backup_recoverable":
 		return {"label": "一键恢复", "icon": "lifebuoy", "tone": "coral", "enabled": true, "action": "recover"}
 	if st == "corrupt":
@@ -1223,12 +1240,32 @@ func _finish_import_result(res: Dictionary, src_label: String) -> Dictionary:
 		var new_id := String(res.get("slot_id", ""))
 		_sub_mode = "slots"
 		_tab_anim_s = 0.0
-		refresh_slots(new_id, true)
 		var sum_d: Dictionary = res.get("summary", {}) as Dictionary
 		var ok_msg := "已导入「%s · %s」为独立新档" % [String(sum_d.get("player_name", "麦麦")), String(sum_d.get("island_name", new_id))]
-		_dispatch_persist_completion("cart_write_seal", "import_slot", ok_msg, "浏览器保存导入存档失败，请重试")
-		_emit_selected_biome_preview()
-		slot_imported.emit(new_id, src_label)
+		if _is_web_async_persist():
+			refresh_slots(new_id, true)
+			_dispatch_persist_completion(
+				"cart_write_seal",
+				"import_slot",
+				ok_msg,
+				"浏览器保存导入存档失败，请重试",
+				func() -> void:
+					if save_store != null:
+						save_store.confirm_slot_web_persisted(new_id)
+					invalidate_slot_cache()
+					refresh_slots(new_id, true)
+					_emit_selected_biome_preview()
+					slot_imported.emit(new_id, src_label),
+				func(_err_s: String) -> void:
+					invalidate_slot_cache()
+					refresh_slots(new_id, true)
+					_emit_selected_biome_preview()
+			)
+		else:
+			refresh_slots(new_id, true)
+			_dispatch_persist_completion("cart_write_seal", "import_slot", ok_msg, "浏览器保存导入存档失败，请重试")
+			_emit_selected_biome_preview()
+			slot_imported.emit(new_id, src_label)
 	else:
 		ValleyPocketUiTheme.play_sfx("cancel", self)
 		var imp_reason := String(res.get("reason", "invalid_bundle"))
@@ -1240,7 +1277,7 @@ func trigger_import_path(src_path: String) -> Dictionary:
 	if save_store == null:
 		save_store = IsleSaveScript.new()
 	invalidate_slot_cache()
-	var res := save_store.import_slot_bundle(src_path)
+	var res := save_store.import_slot_bundle(src_path, "", _is_web_async_persist())
 	return _finish_import_result(res, src_path)
 
 
@@ -1252,10 +1289,11 @@ func trigger_recover_selected() -> Dictionary:
 		return {"ok": false, "reason": "no_selection"}
 	invalidate_slot_cache()
 	var sid := String(sel.get("slot_id", ""))
-	var res := save_store.recover_slot_from_backup(sid)
+	var defer_web := _is_web_async_persist()
+	var res := save_store.recover_slot_from_backup(sid, "", defer_web)
 	if bool(res.get("ok", false)):
 		var new_id := String(res.get("restored_slot", ""))
-		if _is_web_async_persist():
+		if defer_web:
 			_slot_transition_pending = true
 			_kstate.reset(self)
 			_dispatch_persist_completion(
@@ -1265,11 +1303,15 @@ func trigger_recover_selected() -> Dictionary:
 				"浏览器保存恢复档失败，请重试",
 				func() -> void:
 					_slot_transition_pending = false
+					if save_store != null:
+						save_store.confirm_slot_web_persisted(new_id)
+					invalidate_slot_cache()
 					refresh_slots(new_id, true)
 					_emit_selected_biome_preview()
 					slot_recovered.emit(sid, new_id),
 				func(_err_s: String) -> void:
 					_slot_transition_pending = false
+					invalidate_slot_cache()
 					refresh_slots(sid, true)
 					_emit_selected_biome_preview()
 			)
@@ -1351,7 +1393,7 @@ func import_web_bundle_json(raw_json: String) -> Dictionary:
 	if save_store == null:
 		save_store = IsleSaveScript.new()
 	invalidate_slot_cache()
-	var res := save_store.import_slot_bundle_json(raw_json)
+	var res := save_store.import_slot_bundle_json(raw_json, "", _is_web_async_persist())
 	return _finish_import_result(res, "memory://web_upload.mvsave.json")
 
 
@@ -1471,11 +1513,15 @@ func _dispatch_slot_transition(request: Callable, generation: int, sfx_on_ok: St
 		return
 	var host_ctx: Node = get_tree().root if get_tree() != null else self
 	var result: Dictionary = request.call()
-	if bool(result.get("ok", false)) and not bool(result.get("noop", false)) and not sfx_on_ok.is_empty():
+	var ok := bool(result.get("ok", false))
+	if ok and not bool(result.get("noop", false)) and not sfx_on_ok.is_empty():
 		_pending_transition_sfx = ""
 		if host_ctx != null and is_instance_valid(host_ctx):
 			FrontendSfx.play_frontend_sfx(sfx_on_ok, host_ctx)
-	finish_slot_transition(result)
+	if is_inside_tree():
+		finish_slot_transition(result)
+	elif not ok and host_ctx != null and is_instance_valid(host_ctx):
+		ValleyPocketUiTheme.play_sfx("cancel", host_ctx)
 
 
 func finish_slot_transition(result: Dictionary) -> void:
@@ -2023,6 +2069,9 @@ func _draw_warm_cartridge(f: Font, r: Rect2, s: Dictionary, is_sel: bool, is_hov
 	if st == "corrupt":
 		band_bg = Color("#FCE8E4"); band_bd = Color("#DF9E92"); band_fg = Color("#9B2E1E")
 		band_txt = "存档损坏"
+	elif st == "web_unconfirmed" or bool(s.get("web_unconfirmed", false)):
+		band_bg = Color("#FFF2DE"); band_bd = Color("#E2B678"); band_fg = Color("#8C4D16")
+		band_txt = "待同步保存"
 	elif st == "backup_recoverable":
 		band_bg = Color("#FFF2DE"); band_bd = Color("#E2B678"); band_fg = Color("#8C4D16")
 		band_txt = "备份可恢复"
@@ -2151,6 +2200,9 @@ func _draw_slots_lcd(f: Font, y_off: float) -> void:
 			elif st == "corrupt":
 				tag_txt = "损坏"
 				tag_col = M.COL_DANGER
+			elif st == "web_unconfirmed" or bool(s.get("web_unconfirmed", false)):
+				tag_txt = "待同步"
+				tag_col = Color("#8C4D16")
 			elif st == "backup_recoverable":
 				tag_txt = "可恢复"
 				tag_col = Color("#8C4D16")

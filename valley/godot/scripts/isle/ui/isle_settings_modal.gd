@@ -46,6 +46,7 @@ var ambience_level: String = "medium"
 var sfx_level: String = "medium"
 var quality_mode: String = "quality"
 var reduced_motion: bool = false
+var _has_explicit_reduced_motion: bool = false
 var dev_free_wardrobe: bool = false
 var _persisted_dev_free_wardrobe: bool = false
 var _free_wardrobe_synced_externally: bool = false
@@ -500,12 +501,11 @@ func _load_saved_settings(apply_buses: bool = true) -> void:
 					if not _free_wardrobe_synced_externally:
 						dev_free_wardrobe = _persisted_dev_free_wardrobe
 	if has_saved_rm:
-		IsleMotionScript.reduced_motion = reduced_motion
-	elif apply_buses:
-		reduced_motion = IsleMotionScript.reduced_motion or IsleMotionScript.detect_system_reduced_motion()
+		_has_explicit_reduced_motion = true
 		IsleMotionScript.reduced_motion = reduced_motion
 	else:
-		reduced_motion = IsleMotionScript.reduced_motion
+		_has_explicit_reduced_motion = false
+		reduced_motion = IsleMotionScript.reduced_motion or IsleMotionScript.detect_system_reduced_motion()
 	if not has_saved_fw:
 		_persisted_dev_free_wardrobe = false
 		if apply_buses and not _free_wardrobe_synced_externally:
@@ -531,7 +531,8 @@ func _save_settings(write_free_wardrobe: bool = false) -> void:
 	payload["ambience_muted"] = ambience_level == "off"
 	payload["sfx_muted"] = sfx_level == "off"
 	payload["quality_mode"] = quality_mode
-	payload["reduced_motion"] = reduced_motion
+	if _has_explicit_reduced_motion:
+		payload["reduced_motion"] = reduced_motion
 	if write_free_wardrobe:
 		payload["dev_free_wardrobe"] = _persisted_dev_free_wardrobe
 	else:
@@ -601,6 +602,7 @@ func _set_quality_mode(mode_id: String) -> void:
 
 
 func _set_reduced_motion(enabled: bool) -> void:
+	_has_explicit_reduced_motion = true
 	reduced_motion = enabled
 	IsleMotionScript.reduced_motion = reduced_motion
 	_save_settings()

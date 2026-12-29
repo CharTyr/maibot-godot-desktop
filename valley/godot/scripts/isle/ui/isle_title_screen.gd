@@ -179,18 +179,18 @@ func _detect_effective_system_reduced_motion() -> bool:
 func _is_reduced_motion_preferred() -> bool:
 	if force_reduced_motion_for_test:
 		return true
-	if IsleMotionScript.is_reduced_motion():
-		return true
-	if _detect_effective_system_reduced_motion():
+	if IsleMotionScript.reduced_motion:
 		return true
 	if FileAccess.file_exists("user://audio_settings.json"):
 		var raw := FileAccess.get_file_as_string("user://audio_settings.json")
 		if not raw.is_empty():
 			var parsed: Variant = JSON.parse_string(raw)
-			if parsed is Dictionary and bool((parsed as Dictionary).get("reduced_motion", false)):
-				IsleMotionScript.reduced_motion = true
-				return true
-	return false
+			if parsed is Dictionary and (parsed as Dictionary).has("reduced_motion"):
+				var saved_rm := bool((parsed as Dictionary).get("reduced_motion", false))
+				IsleMotionScript.reduced_motion = saved_rm
+				if saved_rm:
+					return true
+	return _detect_effective_system_reduced_motion()
 
 
 func _attach_web_reduced_motion_listener() -> void:
@@ -305,7 +305,7 @@ func sync_slots(p_slots: Array, p_focus_slot_id: String = "") -> void:
 	if not chosen_id.is_empty():
 		var found := false
 		for s in slots:
-			if String(s.get("slot_id", "")) == chosen_id and bool(s.get("exists", false)):
+			if String(s.get("slot_id", "")) == chosen_id and bool(s.get("exists", false)) and not bool(s.get("web_unconfirmed", false)) and String(s.get("status", "ok")) != "web_unconfirmed":
 				found = true
 				break
 		if not found:
@@ -622,7 +622,7 @@ func _primary_cta_spec() -> Dictionary:
 	var pname := String(pref.get("player_name", "麦麦")).strip_edges()
 	if pname.is_empty():
 		pname = "麦麦"
-	if st == "corrupt":
+	if st == "corrupt" or st == "web_unconfirmed" or bool(pref.get("web_unconfirmed", false)):
 		return {"label": "查看存档管理", "icon": "save_card", "action": "saves", "slot_id": sid}
 	if st == "backup_recoverable":
 		return {"label": "恢复家园 · %s" % pname, "icon": "lifebuoy", "action": "recover", "slot_id": sid}

@@ -16552,6 +16552,8 @@ func request_switch_to_slot(slot_id: String, recovered: bool = false) -> Diction
 	var clean := slot_id.strip_edges().to_lower()
 	if clean.is_empty():
 		return {"ok": false, "reason": "empty_slot"}
+	if save_store != null and save_store.is_slot_web_unconfirmed(clean):
+		return {"ok": false, "reason": "slot_persist_unconfirmed"}
 	if not _startup_select_mode and session != null and not session.volatile_mode and clean == session.slot_name:
 		if ui_root != null and ui_root.is_modal_open("save_manager_modal"):
 			ui_root.save_manager_modal.close_modal()
@@ -16599,12 +16601,15 @@ func _dispatch_title_slot_transition(request: Callable) -> void:
 		return
 	var host_ctx: Node = get_tree().root if get_tree() != null else self
 	var res: Dictionary = request.call()
-	if bool(res.get("ok", false)) and not bool(res.get("noop", false)):
+	var ok := bool(res.get("ok", false))
+	if ok and not bool(res.get("noop", false)):
 		var sfx_sc := load("res://scripts/isle/ui/isle_frontend_sfx.gd")
 		if sfx_sc != null and host_ctx != null and is_instance_valid(host_ctx):
 			sfx_sc.play_frontend_sfx("title_depart", host_ctx)
 	if is_inside_tree() and ui_root != null and ui_root.is_title_screen_open():
 		ui_root.title_screen.finish_transition(res)
+	elif not ok and host_ctx != null and is_instance_valid(host_ctx):
+		ValleyPocketUiTheme.play_sfx("cancel", host_ctx)
 
 
 func _on_title_quit_requested() -> void:

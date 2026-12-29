@@ -229,6 +229,8 @@ signal save_manual_save_requested()
 signal save_return_to_startup_requested()
 signal save_slot_recovered(source_slot: String, restored_slot: String)
 signal save_preview_biome_changed(is_lake: bool, hemisphere: String)
+signal save_preview_slot_changed(slot_info: Dictionary)
+signal title_quit_requested()
 signal onboarding_return_to_saves_requested()
 
 var hud: IsleHudScript
@@ -326,6 +328,10 @@ var _tabletop_modal: Control = null
 var tabletop_modal: Control:
 	get:
 		return _ensure_tabletop_modal()
+var _title_screen: Control = null
+var title_screen: Control:
+	get:
+		return _ensure_title_screen()
 
 var ui_sub_viewport: SubViewport = null
 var ui_blit_rect: TextureRect = null
@@ -742,7 +748,7 @@ func _sync_viewport_sizes() -> void:
 	if ui_blit_rect != null:
 		ui_blit_rect.position = Vector2.ZERO
 		ui_blit_rect.size = Vector2(float(vp_w * ui_pixel_scale), float(vp_h * ui_pixel_scale))
-	for c in [world_bubble_overlay, hud, pentatonic_bar, harbor_overlay, context_menu, dialogue, desktop_confirm_overlay, room_wipe_rect]:
+	for c in [world_bubble_overlay, hud, _title_screen, pentatonic_bar, harbor_overlay, context_menu, dialogue, desktop_confirm_overlay, room_wipe_rect]:
 		_apply_ctrl_rect(c, vis_sz)
 	_sync_room_wipe_aspect()
 	for k in _modals.keys():
@@ -1005,6 +1011,8 @@ func _reorder_ui_layers() -> void:
 		ordered.append(world_bubble_overlay)
 	if hud != null and hud.get_parent() == ui_sub_viewport:
 		ordered.append(hud)
+	if _title_screen != null and is_instance_valid(_title_screen) and _title_screen.get_parent() == ui_sub_viewport:
+		ordered.append(_title_screen)
 	var tb = _peek_modal("terraforming_bar")
 	if tb != null and tb.get_parent() == ui_sub_viewport:
 		ordered.append(tb)
@@ -1184,7 +1192,11 @@ func _wire_modal_signals(key: String, m: Variant) -> void:
 			m.gateway_token_revoked.connect(func(rid: String) -> void: gateway_token_revoked.emit(rid))
 			m.companion_chat_requested.connect(func() -> void: companion_chat_requested.emit())
 			m.companion_desktop_pet_requested.connect(func() -> void: companion_desktop_pet_requested.emit())
-			m.closed.connect(_sync_hud_modal_flags)
+			m.closed.connect(func() -> void:
+				if is_title_screen_open():
+					_title_screen.call("set_overlay_covered", false)
+				_sync_hud_modal_flags()
+			)
 		"companion_chat_modal":
 			m.open_settings_requested.connect(func() -> void: companion_settings_requested.emit())
 			m.enter_desktop_pet_requested.connect(func() -> void: companion_desktop_pet_requested.emit())
@@ -1194,9 +1206,27 @@ func _wire_modal_signals(key: String, m: Variant) -> void:
 			m.create_new_slot_requested.connect(func() -> void: save_create_new_slot_requested.emit())
 			m.manual_save_requested.connect(func() -> void: save_manual_save_requested.emit())
 			m.return_to_startup_requested.connect(func() -> void: save_return_to_startup_requested.emit())
-			m.slot_recovered.connect(func(src: String, dst: String) -> void: save_slot_recovered.emit(src, dst))
+			m.slot_recovered.connect(func(src: String, dst: String) -> void:
+				if is_title_screen_open():
+					_title_screen.call("sync_slots", m.slots, m.get_selected_slot_id())
+				save_slot_recovered.emit(src, dst)
+			)
+			m.slot_imported.connect(func(_ns: String, _sp: String) -> void:
+				if is_title_screen_open():
+					_title_screen.call("sync_slots", m.slots, m.get_selected_slot_id())
+			)
+			m.slot_deleted.connect(func(_ds: String) -> void:
+				if is_title_screen_open():
+					_title_screen.call("sync_slots", m.slots, m.get_selected_slot_id())
+			)
 			m.preview_biome_changed.connect(func(lk: bool, hm: String) -> void: save_preview_biome_changed.emit(lk, hm))
-			m.closed.connect(_sync_hud_modal_flags)
+			m.preview_slot_changed.connect(func(s_info: Dictionary) -> void: save_preview_slot_changed.emit(s_info))
+			m.closed.connect(func() -> void:
+				if is_title_screen_open():
+					_title_screen.call("sync_slots", m.slots, m.get_selected_slot_id())
+					_title_screen.call("set_overlay_covered", false)
+				_sync_hud_modal_flags()
+			)
 		"town_hall_modal":
 			m.save_tune_requested.connect(func(n: Array) -> void: town_hall_save_tune_requested.emit(n))
 			m.save_flag_requested.connect(func(p: PackedInt32Array) -> void: town_hall_save_flag_requested.emit(p))
@@ -1464,8 +1494,12 @@ func _apply_modal_setup(key: String, m: Variant) -> void:
 			if m.has_method("set_harbor_context"):
 				m.call("set_harbor_context", _ctx.get("nook_stop"), _resolve_ctx_lazy("harbor_excursion", "harbor_excursion"), _ctx.get("home"))
 		"settings_modal":
-			if _ctx.has("villagers"):
-				m.setup(_resolve_ctx_lazy("gateway", "resident_gateway"), _ctx.get("villagers"), _ctx.get("db"), hud.onboarding if hud != null else _ctx.get("onboarding"), _resolve_ctx_lazy("maibot_companion", "maibot_companion"), _ctx.get("kernel"))
+			var k_ref_s: Variant = _ctx.get("kernel", null)
+			var in_startup_s: bool = (k_ref_s != null and is_instance_valid(k_ref_s) and bool(k_ref_s.get("_startup_select_mode"))) or is_title_screen_open()
+			if in_startup_s:
+				m.setup(null, _ctx.get("villagers"), _ctx.get("db"), hud.onboarding if hud != null else _ctx.get("onboarding"), null, k_ref_s)
+			elif _ctx.has("villagers"):
+				m.setup(_resolve_ctx_lazy("gateway", "resident_gateway"), _ctx.get("villagers"), _ctx.get("db"), hud.onboarding if hud != null else _ctx.get("onboarding"), _resolve_ctx_lazy("maibot_companion", "maibot_companion"), k_ref_s)
 			elif _resolve_ctx_lazy("maibot_companion", "maibot_companion") != null and m.has_method("set_maibot_companion"):
 				m.call("set_maibot_companion", _ctx.get("maibot_companion"))
 			if _ctx.has("dev_free_wardrobe") and m.has_method("sync_free_wardrobe_state"):
@@ -1700,7 +1734,13 @@ func is_tabletop_modal_open() -> bool:
 	return _tabletop_modal != null and is_instance_valid(_tabletop_modal) and bool(_tabletop_modal.get("is_open"))
 
 
+func is_title_screen_open() -> bool:
+	return _title_screen != null and is_instance_valid(_title_screen) and bool(_title_screen.get("is_open"))
+
+
 func is_any_modal_open() -> bool:
+	if is_title_screen_open():
+		return true
 	if _character_studio != null and _character_studio.visible:
 		return true
 	if is_tabletop_modal_open():
@@ -1884,7 +1924,7 @@ func close_all_modals(immediate: bool = false) -> void:
 			if m.is_open:
 				m.close_wheel()
 		elif k == "save_manager_modal":
-			if m.is_open and m.mode != "startup":
+			if m.is_open and (m.mode != "startup" or bool(m.can_return_to_title)):
 				m.close_modal()
 		else:
 			if m.is_open:
@@ -1958,14 +1998,79 @@ func open_companion_chat() -> void:
 	_sync_hud_modal_flags()
 
 
-func open_save_manager_startup(store: Variant, focus_slot_id: String = "") -> void:
+func open_save_manager_startup(store: Variant, focus_slot_id: String = "", preloaded_slots: Array = [], can_return_to_title: bool = false, initial_sub_mode: String = "slots") -> void:
 	close_all_modals(true)
 	var ob = _peek_modal("onboarding_ui")
 	if ob != null and ob.visible:
 		ob.close_ui()
+	if not can_return_to_title:
+		close_title_screen()
+	elif is_title_screen_open():
+		_title_screen.call("set_overlay_covered", true)
 	save_manager_modal.setup(store)
-	save_manager_modal.open_startup(focus_slot_id)
+	save_manager_modal.open_startup(focus_slot_id, preloaded_slots, can_return_to_title, initial_sub_mode)
 	_sync_hud_modal_flags()
+
+
+func open_title_screen(store: Variant, focus_slot_id: String = "", skip_boot: bool = false, preloaded_slots: Array = [], world_ready: bool = true) -> void:
+	_ensure_built()
+	close_all_modals(true)
+	var ob = _peek_modal("onboarding_ui")
+	if ob != null and ob.visible:
+		ob.close_ui()
+	_ctx["title_save_store"] = store
+	var fixed_slots: Array = []
+	if not preloaded_slots.is_empty():
+		fixed_slots = preloaded_slots
+	elif store != null and store.has_meta(&"_mv_staged_fixed_slots"):
+		var raw_st: Variant = store.get_meta(&"_mv_staged_fixed_slots")
+		store.remove_meta(&"_mv_staged_fixed_slots")
+		if raw_st is Array:
+			fixed_slots = raw_st as Array
+	if fixed_slots.is_empty() and store != null and store.has_method("list_fixed_slots"):
+		fixed_slots = store.call("list_fixed_slots") as Array
+	var ts := title_screen
+	if ts != null:
+		ts.call("open_title", fixed_slots, focus_slot_id, skip_boot, world_ready)
+	_sync_hud_modal_flags()
+
+
+func close_title_screen() -> void:
+	if _title_screen != null and is_instance_valid(_title_screen) and bool(_title_screen.get("is_open")):
+		_title_screen.call("close_title")
+	_sync_hud_modal_flags()
+
+
+func _ensure_title_screen() -> Control:
+	_ensure_built()
+	if _title_screen != null and is_instance_valid(_title_screen):
+		return _title_screen
+	var sc: Script = load("res://scripts/isle/ui/isle_title_screen.gd") as Script
+	if sc == null:
+		return null
+	_title_screen = sc.new() as Control
+	_title_screen.name = "IsleTitleScreen"
+	if ui_sub_viewport != null:
+		ui_sub_viewport.add_child(_title_screen)
+		_reorder_ui_layers()
+	_apply_ctrl_rect(_title_screen, ui_viewport_size)
+	_title_screen.continue_slot_requested.connect(func(sid: String) -> void: save_enter_slot_requested.emit(sid))
+	_title_screen.recover_slot_requested.connect(func(sid: String) -> void:
+		var st_ref: Variant = _ctx.get("title_save_store", null)
+		open_save_manager_startup(st_ref, sid, _title_screen.get("slots") as Array, true, "slots")
+	)
+	_title_screen.new_homestead_requested.connect(func() -> void: save_create_new_slot_requested.emit())
+	_title_screen.open_saves_requested.connect(func(focus_sid: String, init_sub: String) -> void:
+		var st_ref: Variant = _ctx.get("title_save_store", null)
+		open_save_manager_startup(st_ref, focus_sid, _title_screen.get("slots") as Array, true, init_sub)
+	)
+	_title_screen.open_settings_requested.connect(func() -> void:
+		if is_title_screen_open():
+			_title_screen.call("set_overlay_covered", true)
+		open_settings()
+	)
+	_title_screen.quit_requested.connect(func() -> void: title_quit_requested.emit())
+	return _title_screen
 
 
 func open_save_manager_ingame(store: Variant, active_slot: String, read_only: bool, recovered_backup: bool, live_world_getter: Callable = Callable(), is_volatile: bool = false) -> void:
@@ -2577,9 +2682,13 @@ func _sync_hud_modal_flags() -> void:
 	var cm_p = _peek_modal("camera_mode")
 	var cm_capturing := cm_p != null and bool(cm_p.get("_is_capturing"))
 	var cm_polaroid_reveal := cm_p != null and bool(cm_p.get("_polaroid_visible")) and bool(cm_p.get("_polaroid_only_mode"))
+	var title_active := is_title_screen_open()
+	var startup_sm := is_modal_open("save_manager_modal") and String(save_manager_modal.mode) == "startup"
 	hud.modal_blocking = is_any_modal_open()
 	hud.dialogue_open = dialogue != null and dialogue.is_open
-	hud.visible = (not cm_capturing) and (not is_modal_open("camera_mode")) and (not is_modal_open("decor_ui")) and (not is_modal_open("outdoor_decor_ui")) and (_character_studio == null or not _character_studio.visible)
+	hud.visible = (not title_active) and (not startup_sm) and (not cm_capturing) and (not is_modal_open("camera_mode")) and (not is_modal_open("decor_ui")) and (not is_modal_open("outdoor_decor_ui")) and (_character_studio == null or not _character_studio.visible)
+	if world_bubble_overlay != null:
+		world_bubble_overlay.visible = (not title_active) and (not startup_sm)
 	if harbor_overlay != null:
 		var sup_hb := cm_capturing or is_any_modal_open() or (dialogue != null and dialogue.is_open) or is_modal_open("camera_mode") or is_modal_open("decor_ui") or is_modal_open("outdoor_decor_ui") or (_character_studio != null and _character_studio.visible) or _desktop_pet_suspended
 		harbor_overlay.set_suppressed_by_ui(sup_hb)

@@ -1354,16 +1354,72 @@ static func summarize_world_dict(world_d: Dictionary, saved_at_unix: int = 0) ->
 	var season_id := _season_for_unix_and_hemi(local_sec if local_sec > 0 else saved_at_unix, hemi)
 	var ugc_defs: Dictionary = ug.get("defs", {}) as Dictionary if (ug.get("defs") is Dictionary) else {}
 	var p_rec: Dictionary = (ob.get("player_recipe", {}) as Dictionary).duplicate(true) if (ob.get("player_recipe") is Dictionary) else {}
+	var gen_params: Dictionary = (landmarks.get("gen_params", {}) as Dictionary).duplicate(true) if (landmarks.get("gen_params") is Dictionary) else {}
+	var partner_preset := String(vl.get("partner_preset", String(ob.get("partner_preset", ""))))
+	var partner_name := String(vl.get("manager_name", "")).strip_edges()
+	var preview_residents: Array[Dictionary] = []
+	if phase != "checkin":
+		preview_residents.append({
+			"char_id": "clover",
+			"role": "hero",
+			"display_name": player_name,
+			"preset": String(ob.get("player_preset", "clover")),
+			"recipe": p_rec.duplicate(true),
+			"closet": cl.duplicate(true),
+		})
+		var vl_roster: Dictionary = vl.get("roster", {}) as Dictionary if (vl.get("roster") is Dictionary) else {}
+		var has_partner := (
+			res_by.has("starter_uchi")
+			or bool(vl.get("manager_only", false))
+			or vl_roster.has("starter_uchi")
+		)
+		if has_partner:
+			var p_entry: Dictionary = res_by.get("starter_uchi", {}) as Dictionary if (res_by.get("starter_uchi") is Dictionary) else {}
+			var p_cl: Dictionary = p_entry.get("closet", {}) as Dictionary if (p_entry.get("closet") is Dictionary) else {}
+			var mgr_rec: Dictionary = (vl.get("manager_recipe", {}) as Dictionary).duplicate(true) if (vl.get("manager_recipe") is Dictionary) else {}
+			preview_residents.append({
+				"char_id": "starter_uchi",
+				"role": "manager",
+				"display_name": partner_name if not partner_name.is_empty() else "搭档",
+				"preset": partner_preset,
+				"recipe": mgr_rec,
+				"closet": p_cl.duplicate(true),
+			})
+		var res_order: Array = res_m.get("order", []) as Array if (res_m.get("order") is Array) else []
+		var seen_extra: Dictionary = {"clover": true, "starter_uchi": true}
+		for cid_v in res_order:
+			if preview_residents.size() >= 8:
+				break
+			var cid := String(cid_v).strip_edges().to_lower()
+			if cid.is_empty() or seen_extra.has(cid):
+				continue
+			seen_extra[cid] = true
+			var r_ent_v: Variant = res_by.get(cid, null)
+			if not (r_ent_v is Dictionary):
+				continue
+			var r_ent := r_ent_v as Dictionary
+			var r_rec: Dictionary = (r_ent.get("recipe", {}) as Dictionary).duplicate(true) if (r_ent.get("recipe") is Dictionary) else {}
+			var r_cl: Dictionary = (r_ent.get("closet", {}) as Dictionary).duplicate(true) if (r_ent.get("closet") is Dictionary) else {}
+			preview_residents.append({
+				"char_id": cid,
+				"role": String(r_ent.get("role", "resident")),
+				"display_name": String(r_ent.get("display_name", cid)).strip_edges(),
+				"preset": String(r_ent.get("preset", "")),
+				"recipe": r_rec,
+				"closet": r_cl,
+			})
 
 	return {
 		"phase": phase,
 		"player_name": player_name,
 		"player_preset": String(ob.get("player_preset", "clover")),
-		"partner_preset": String(vl.get("partner_preset", String(ob.get("partner_preset", "")))),
-		"partner_name": String(vl.get("manager_name", "")),
+		"partner_preset": partner_preset,
+		"partner_name": partner_name,
 		"player_recipe": p_rec,
 		"closet": cl.duplicate(true),
 		"designs": ds.duplicate(true),
+		"preview_residents": preview_residents,
+		"gen_params": gen_params,
 		"island_name": island_name,
 		"is_lake": is_lake,
 		"layout_id": layout_id,
@@ -1450,6 +1506,8 @@ func inspect_slot_summary(slot_name: String) -> Dictionary:
 		"player_recipe": {},
 		"closet": {},
 		"designs": {},
+		"preview_residents": [],
+		"gen_params": {},
 		"island_name": "损坏的存档 (%s)" % clean,
 		"is_lake": false,
 		"layout_id": 0,
@@ -1516,7 +1574,7 @@ func list_fixed_slots() -> Array[Dictionary]:
 				"hemisphere": "north", "season_id": "summer", "saved_at_unix": 0,
 				"generation": 0, "version": CURRENT_VERSION, "total_bells": 0,
 				"days_played": 0, "home_stage": 0, "ugc_count": 0, "player_recipe": {},
-				"closet": {}, "designs": {}, "is_last_active": false}
+				"closet": {}, "designs": {}, "preview_residents": [], "gen_params": {}, "is_last_active": false}
 		else:
 			info["is_last_active"] = sid == last_active
 		out.append(info)

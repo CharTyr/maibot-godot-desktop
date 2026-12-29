@@ -1,0 +1,400 @@
+extends SceneTree
+## End-to-End Automated Verification Suite for MaiValley Scheme-B Retro Millennium Monitor Boot,
+## Main Title Screen (`IsleTitleScreen`), and Dynamic All-Residents Dock Vista Staging.
+
+const MainValleyV3Script = preload("res://scripts/main_valley_v3.gd")
+const M = preload("res://scripts/isle/ui/isle_millennium_theme.gd")
+const IsleMotionScript = preload("res://scripts/isle/ui/isle_motion.gd")
+const IsleTitleScreenScript = preload("res://scripts/isle/ui/isle_title_screen.gd")
+const IsleOnboardingScript = preload("res://scripts/isle/facilities/isle_onboarding.gd")
+
+var _pass: int = 0
+var _fail: int = 0
+var _failures: Array[String] = []
+var _tmp_root: String = ""
+
+
+func _assert(cond: bool, label: String, detail: Variant = "") -> void:
+	if cond:
+		_pass += 1
+	else:
+		_fail += 1
+		var msg := "%s (%s)" % [label, str(detail)] if not str(detail).is_empty() else label
+		_failures.append(msg)
+		printerr("  [FAIL] %s" % msg)
+
+
+static func _rm_tree(abs_dir: String) -> void:
+	if abs_dir.is_empty() or not DirAccess.dir_exists_absolute(abs_dir):
+		return
+	var d := DirAccess.open(abs_dir)
+	if d != null:
+		d.list_dir_begin()
+		var fn := d.get_next()
+		while not fn.is_empty():
+			if fn != "." and fn != "..":
+				var child := "%s/%s" % [abs_dir.trim_suffix("/"), fn]
+				if d.current_is_dir():
+					_rm_tree(child)
+				else:
+					DirAccess.remove_absolute(child)
+			fn = d.get_next()
+		d.list_dir_end()
+	DirAccess.remove_absolute(abs_dir)
+
+
+static func _count_world_roots(sub_vp: SubViewport) -> int:
+	if sub_vp == null:
+		return 0
+	var cnt := 0
+	for ch in sub_vp.get_children():
+		if ch is Node3D and (String(ch.name).begins_with("IsleWorldRoot") or ch.find_child("IsleOutdoorRoot", true, false) != null):
+			cnt += 1
+	return cnt
+
+
+func _force_draw_tree(n: Node) -> void:
+	if n is CanvasItem and (n as CanvasItem).visible:
+		(n as CanvasItem).queue_redraw()
+	for ch in n.get_children():
+		_force_draw_tree(ch)
+
+
+func _audit_title_screen(tag: String, ts: Control, ui_sz: Vector2) -> Dictionary:
+	ts.size = ui_sz
+	ts.set("_layout_dirty", true)
+	ts.call("_compute_layout")
+	ts.call("_sync_reveal_overlay")
+	M.truncation_audit_hits.clear()
+	M.truncation_audit_tag = tag
+	M.truncation_audit_enabled = true
+	_force_draw_tree(ts)
+	await process_frame
+	await process_frame
+	M.truncation_audit_enabled = false
+	var hits: Array[Dictionary] = []
+	for h in M.truncation_audit_hits:
+		hits.append(h as Dictionary)
+	M.truncation_audit_hits.clear()
+	var la: Dictionary = ts.call("get_layout_audit") as Dictionary
+	la["trunc_hits"] = hits
+	return la
+
+
+func _check_pairwise_spacing(actors: Array, min_dist: float, min_y: float = -0.22) -> Dictionary:
+	var min_found := 999.0
+	var all_above_water := true
+	var min_y_found := 999.0
+	for i in range(actors.size()):
+		var ai: Node3D = actors[i] as Node3D
+		if ai == null:
+			all_above_water = false
+			continue
+		min_y_found = minf(min_y_found, ai.global_position.y)
+		if ai.global_position.y < min_y:
+			all_above_water = false
+		for j in range(i + 1, actors.size()):
+			var aj: Node3D = actors[j] as Node3D
+			var d := Vector2(ai.global_position.x, ai.global_position.z).distance_to(Vector2(aj.global_position.x, aj.global_position.z))
+			min_found = minf(min_found, d)
+	return {"ok": min_found >= min_dist and all_above_water, "min_dist": min_found, "min_y": min_y_found, "above_water": all_above_water}
+
+
+func _initialize() -> void:
+	call_deferred("_run_all")
+
+
+func _run_all() -> void:
+	var stamp := "%d_%d" % [int(Time.get_unix_time_from_system()), int(Time.get_ticks_usec() % 100000)]
+	_tmp_root = OS.get_user_data_dir().path_join("mv_title_chk_%s" % stamp)
+	DirAccess.make_dir_recursive_absolute(_tmp_root)
+
+	var test_port := 29890 + int(Time.get_ticks_usec() % 300)
+	var game := MainValleyV3Script.new()
+	game.name = "MainValleyTitleTestHost"
+	game._isle_custom_save_root = _tmp_root
+	root.add_child(game)
+	await process_frame
+
+	game._isle_base_args = PackedStringArray(["--resident-port=%d" % test_port, "--isle-sim-utc=1781488800"])
+
+	# =========================================================================
+	# 1. Cold `--isle-title` Boot, Scheme B Stages, Skip Behavior & 0-Save Dock
+	# =========================================================================
+	var boot0: Dictionary = game.open_isle_startup_title("", _tmp_root, false)
+	await process_frame
+	var k = game.isle_kernel
+	var ts = k.ui_root.title_screen
+
+	_assert(bool(boot0.get("ok", false)) and bool(boot0.get("startup_title", false)), "1.1 Cold --isle-title boots cleanly", boot0)
+	_assert(k._startup_select_mode and k._startup_title_mode and ts != null and ts.is_open, "1.2 IsleTitleScreen opens in startup title mode")
+	_assert(not k.ui_root.save_manager_modal.is_open and not k.ui_root.hud.visible and not k.ui_root.world_bubble_overlay.visible, "1.3 HUD, world bubbles, and SaveManager are hidden on Title Screen")
+	_assert(ts.stage == IsleTitleScreenScript.STAGE_SETTLED and not ts.is_processing(), "1.4 Headless boot auto-settles to STAGE_SETTLED with set_process(false)")
+	_assert(not ResourceLoader.has_cached("res://scripts/isle/agents/isle_resident_gateway.gd"), "1.5 Resident gateway stays uncached on startup Title Screen")
+
+	# Verify 0-save dock has ZERO visible characters!
+	_assert(k.get_startup_dock_preview_actors().is_empty(), "1.6 0-save Title Screen spawns 0 dock preview residents", k.get_startup_dock_preview_actors().size())
+	_assert(k.world_props._npc_actors.is_empty(), "1.7 0-save Title Screen clears all world prop NPCs on dock", k.world_props._npc_actors.size())
+	_assert(k.player_actor == null or not k.player_actor.visible, "1.8 0-save Title Screen hides player_actor")
+	_assert(String(ts.get_layout_audit().get("primary_label", "")) == "开启新家园", "1.9 0-save primary CTA is '开启新家园'", ts.get_layout_audit())
+	_assert(ts._saves_btn_label() == "导入存档", "1.10 0-save secondary saves button is '导入存档'")
+
+	# Verify Scheme B 4-stage state transitions + mouse/key skip consumes event without firing CTA
+	var cta_fired := [false]
+	var on_new_probe := func() -> void: cta_fired[0] = true
+	ts.new_homestead_requested.connect(on_new_probe)
+
+	ts.set_boot_time_for_preview(0.35)
+	_assert(ts.stage == IsleTitleScreenScript.STAGE_TERMINAL and not ts._reveal_rect.visible, "1.11 Stage 0 (0.35s) is TERMINAL with CRT reveal overlay hidden")
+	ts.set_boot_time_for_preview(1.65)
+	_assert(ts.stage == IsleTitleScreenScript.STAGE_REVEAL and ts._reveal_rect.visible, "1.12 Stage 1 (1.65s) is REVEAL with shader ColorRect visible")
+	ts.set_boot_time_for_preview(2.50)
+	_assert(ts.stage == IsleTitleScreenScript.STAGE_PUSH and not ts._reveal_rect.visible, "1.13 Stage 2 (2.50s) is PUSH with bezel zoom-out")
+
+	# Mouse press directly on primary CTA rect during Stage 0 skips to STAGE_SETTLED and does NOT trigger CTA!
+	ts.set_boot_time_for_preview(0.40)
+	var click_skip := InputEventMouseButton.new()
+	click_skip.button_index = MOUSE_BUTTON_LEFT
+	click_skip.pressed = true
+	click_skip.position = ts._btn_primary_rect.get_center()
+	ts._gui_input(click_skip)
+	_assert(ts.stage == IsleTitleScreenScript.STAGE_SETTLED and not ts.is_processing() and not cta_fired[0], "1.14 Left-click during boot skips to STAGE_SETTLED without triggering CTA")
+
+	# Modifier key does NOT skip; Space key DOES skip during Stage 1 without triggering CTA
+	ts.set_boot_time_for_preview(1.55)
+	var shift_ev := InputEventKey.new()
+	shift_ev.keycode = KEY_SHIFT
+	shift_ev.pressed = true
+	ts._unhandled_input(shift_ev)
+	_assert(ts.stage == IsleTitleScreenScript.STAGE_REVEAL, "1.15 Modifier key (Shift) does not skip boot")
+	var space_ev := InputEventKey.new()
+	space_ev.keycode = KEY_SPACE
+	space_ev.pressed = true
+	ts._unhandled_input(space_ev)
+	_assert(ts.stage == IsleTitleScreenScript.STAGE_SETTLED and not ts.is_processing() and not cta_fired[0], "1.16 Space key skips boot cleanly without triggering CTA")
+	ts.new_homestead_requested.disconnect(on_new_probe)
+
+	# Reduced motion flag skips immediately
+	var prev_rm := IsleMotionScript.reduced_motion
+	IsleMotionScript.reduced_motion = true
+	ts.open_title(ts.slots, "", false, true)
+	_assert(ts.stage == IsleTitleScreenScript.STAGE_SETTLED and not ts.is_processing(), "1.17 reduced_motion auto-skips straight to STAGE_SETTLED")
+	IsleMotionScript.reduced_motion = prev_rm
+
+	# =========================================================================
+	# 2. Title -> Save Manager (0 extra disk reads) & Title -> Settings Guards
+	# =========================================================================
+	var sm = k.ui_root.save_manager_modal
+	var cbefore: Dictionary = sm.get_slot_cache_stats()
+	ts._activate_hit("saves")
+	await process_frame
+	var cstats: Dictionary = sm.get_slot_cache_stats()
+	_assert(sm.is_open and sm.mode == "startup" and sm.can_return_to_title and sm._sub_mode == "import", "2.1 0-save '导入存档' opens SaveManager in startup import mode with return-to-title")
+	_assert(int(cstats.get("disk_reads", -1)) == int(cbefore.get("disk_reads", 0)) and int(cstats.get("cache_hits", 0)) >= int(cbefore.get("cache_hits", 0)) + 1, "2.2 Opening SaveManager from Title performs 0 extra disk reads", cstats)
+	_assert(ts._overlay_covered, "2.3 Title screen marks itself covered while SaveManager is open")
+	sm.close_modal()
+	await process_frame
+	_assert(not sm.is_open and ts.is_open and not ts._overlay_covered, "2.4 Closing SaveManager returns cleanly to settled Title Screen")
+
+	# Settings modal on Title Screen
+	ts._activate_hit("settings")
+	await process_frame
+	var setm = k.ui_root.settings_modal
+	_assert(setm != null and setm.is_open and ts._overlay_covered, "2.5 Settings button opens IsleSettingsModal over Title Screen")
+	_assert(not ResourceLoader.has_cached("res://scripts/isle/agents/isle_resident_gateway.gd"), "2.6 Opening Settings on Title Screen keeps resident gateway uncached")
+	setm.set_active_tab(0)
+	setm._issue_token_for_selected()
+	_assert("进入家园存档" in setm._feedback_text, "2.7 Startup Settings Tab 0 token action shows friendly guard message", setm._feedback_text)
+	setm.set_active_tab(1)
+	await process_frame
+	setm.close_modal()
+	await process_frame
+	_assert(not setm.is_open and ts.is_open and not ts._overlay_covered, "2.8 Closing Settings returns cleanly to settled Title Screen")
+
+	# =========================================================================
+	# 3. 0-Save Multi-Resolution Layout & Truncation Audit (Desktop & Web)
+	# =========================================================================
+	var audit_resolutions := [
+		Vector2(660, 414),
+		Vector2(640, 360),
+		Vector2(540, 360),
+		Vector2(440, 276),
+	]
+	for web_mode in [false, true]:
+		ts.force_web_ui_for_test = web_mode
+		var mode_tag := "web" if web_mode else "desk"
+		for vp_sz in audit_resolutions:
+			ts.set_boot_time_for_preview(0.95)
+			var a0 := await _audit_title_screen("0save_%s_s0_%dx%d" % [mode_tag, int(vp_sz.x), int(vp_sz.y)], ts, vp_sz)
+			_assert(int(a0["overflow"]) == 0 and int(a0["internal_overlaps"]) == 0 and (a0["trunc_hits"] as Array).is_empty(), "3.1 0-save Stage 0 clean at %s %dx%d" % [mode_tag, int(vp_sz.x), int(vp_sz.y)], a0)
+			ts.set_boot_time_for_preview(3.0)
+			var a3 := await _audit_title_screen("0save_%s_s3_%dx%d" % [mode_tag, int(vp_sz.x), int(vp_sz.y)], ts, vp_sz)
+			_assert(int(a3["overflow"]) == 0 and int(a3["internal_overlaps"]) == 0 and (a3["trunc_hits"] as Array).is_empty(), "3.2 0-save Stage 3 clean at %s %dx%d" % [mode_tag, int(vp_sz.x), int(vp_sz.y)], a3)
+			_assert(bool(a3["show_quit"]) == (not web_mode), "3.3 Quit button visibility matches platform (%s)" % mode_tag)
+	ts.force_web_ui_for_test = false
+
+	# =========================================================================
+	# 4. New Homestead -> Cancel Boarding Pass Step 0 -> Clean Return to Title
+	# =========================================================================
+	ts._activate_hit("primary")
+	await process_frame
+	await process_frame
+	k = game.isle_kernel
+	_assert(not k._startup_select_mode and k.onboarding.phase == "checkin" and k.ui_root.onboarding_ui.visible and k.ui_root.onboarding_ui.can_return_to_saves, "4.1 Clicking '开启新家园' enters Boarding Pass Step 0")
+	k.ui_root.onboarding_ui._on_back()
+	await process_frame
+	await process_frame
+	k = game.isle_kernel
+	ts = k.ui_root.title_screen
+	_assert(k._startup_select_mode and k._startup_title_mode and ts.is_open and ts.stage == IsleTitleScreenScript.STAGE_SETTLED, "4.2 Cancelling Boarding Pass Step 0 returns directly to settled Title Screen")
+	_assert(k.save_store.list_slots().is_empty() and k.get_startup_dock_preview_actors().is_empty(), "4.3 Cancelled draft leaves 0 orphan slots and 0 dock actors")
+
+	# =========================================================================
+	# 5. Multi-Resident Island Save (3 Residents: clover + starter_uchi + res_3)
+	# =========================================================================
+	ts._activate_hit("primary")
+	await process_frame
+	await process_frame
+	k = game.isle_kernel
+	var slot_island := String(k.session.slot_name)
+	k.ui_root.onboarding_ui.chosen_lake = false
+	k._on_checkin_completed("小满", "clover", "north", 0)
+	k.ui_root.dialogue.close_dialogue()
+
+	var setup_isl: Dictionary = k.session.commit_op("player", "setup_island_outfits", func() -> Dictionary:
+		k.onboarding.island_name = "海风岛"
+		k.tile_map.island_name = "海风岛"
+		k.closet.bootstrap_from_recipe(k._get_player_base_recipe())
+		k.closet.grant_garment("hoodie_casual", 2)
+		k.closet.equip_garment("outfit", "hoodie_casual", 2)
+		var partner_st = k.residents.get_resident("starter_uchi")
+		if partner_st != null:
+			partner_st.closet.bootstrap_from_recipe(IsleOnboardingScript.get_partner_preset_recipe(k.villagers.partner_preset))
+			partner_st.closet.grant_garment("top_sailor", 1)
+			partner_st.closet.equip_garment("top", "top_sailor", 1)
+		return {"ok": true}
+	)
+	_assert(bool(setup_isl.get("ok", false)), "5.1 Ocean Island hero + partner outfits committed", setup_isl)
+
+	var r3_rec := IsleOnboardingScript.get_partner_preset_recipe("scholar")
+	var cr3: Dictionary = k.create_resident("星野", r3_rec, "scholar")
+	_assert(bool(cr3.get("ok", false)), "5.2 Created 3rd permanent resident '星野' on Island save", cr3)
+	var r3_cid := String(cr3.get("char_id", ""))
+	if not r3_cid.is_empty():
+		k.session.commit_op("player", "dress_r3", func() -> Dictionary:
+			var r3_st = k.residents.get_resident(r3_cid)
+			if r3_st != null:
+				r3_st.closet.grant_garment("top_trench", 0)
+				r3_st.closet.equip_garment("top", "top_trench", 0)
+			return {"ok": true}
+		)
+	var save1: Dictionary = k.manual_save_now()
+	_assert(bool(save1.get("ok", false)), "5.3 Saved 3-resident Ocean Island slot", save1)
+
+	# Return from in-game to Title Screen (skip_boot = true)
+	k.request_return_to_startup()
+	await process_frame
+	await process_frame
+	k = game.isle_kernel
+	ts = k.ui_root.title_screen
+	var isl_actors: Array = k.get_startup_dock_preview_actors()
+	var isl_spacing := _check_pairwise_spacing(isl_actors, 1.10)
+	var isl_lines: Array[String] = ts._build_terminal_lines()
+
+	_assert(k._startup_select_mode and k._startup_title_mode and ts.is_open and ts.stage == IsleTitleScreenScript.STAGE_SETTLED, "5.4 In-game return lands on settled Title Screen (skip_boot)")
+	_assert(not k.tile_map.is_lake(), "5.5 Title preview generates Ocean Island landform for Island save")
+	_assert(isl_actors.size() == 3, "5.6 Ocean Island dock stages ALL 3 residents", isl_actors.size())
+	_assert(bool(isl_spacing["ok"]), "5.7 All 3 Island dock residents are grounded above water & spaced >= 1.10m", isl_spacing)
+	_assert(String(ts.get_layout_audit().get("primary_label", "")) == "继续家园 · 小满", "5.8 Primary CTA shows '继续家园 · 小满'", ts.get_layout_audit())
+	_assert(ts._saves_btn_label() == "存档 1/3", "5.9 Secondary saves button shows '存档 1/3'")
+	_assert("海风岛" in isl_lines[2] and "3 位常驻居民" in isl_lines[2] and "海岛航站" in isl_lines[3], "5.10 Terminal diagnostics dynamically report Island name, 3 residents, and biome", isl_lines)
+	_assert(_count_world_roots(game.sub_viewport) == 1, "5.11 Exactly 1 world root in SubViewport after return to Title", _count_world_roots(game.sub_viewport))
+
+	# =========================================================================
+	# 6. Multi-Resident Lake Save (4 Residents) + Live Save Manager Morphing
+	# =========================================================================
+	ts._activate_hit("saves")
+	await process_frame
+	k.request_create_new_slot()
+	await process_frame
+	await process_frame
+	k = game.isle_kernel
+	var slot_lake := String(k.session.slot_name)
+	k.ui_root.onboarding_ui.chosen_lake = true
+	k._on_checkin_completed("青禾", "yuzu", "south", 1)
+	k.ui_root.dialogue.close_dialogue()
+
+	k.session.commit_op("player", "setup_lake_island_name", func() -> Dictionary:
+		k.onboarding.island_name = "松烟湖"
+		k.tile_map.island_name = "松烟湖"
+		k.closet.bootstrap_from_recipe(k._get_player_base_recipe())
+		k.closet.grant_garment("dress_linen", 1)
+		k.closet.equip_garment("outfit", "dress_linen", 1)
+		return {"ok": true}
+	)
+	var cr_l3: Dictionary = k.create_resident("洛白", IsleOnboardingScript.get_partner_preset_recipe("night_wolf"), "night_wolf")
+	var cr_l4: Dictionary = k.create_resident("阿橘", IsleOnboardingScript.get_partner_preset_recipe("silver_rose"), "silver_rose")
+	_assert(bool(cr_l3.get("ok", false)) and bool(cr_l4.get("ok", false)), "6.1 Created 3rd & 4th residents on Lake District save")
+	var save2: Dictionary = k.manual_save_now()
+	_assert(bool(save2.get("ok", false)), "6.2 Saved 4-resident Lake District slot", save2)
+
+	k.request_return_to_startup()
+	await process_frame
+	await process_frame
+	k = game.isle_kernel
+	ts = k.ui_root.title_screen
+	var lake_actors: Array = k.get_startup_dock_preview_actors()
+	var lake_spacing := _check_pairwise_spacing(lake_actors, 1.10)
+	var lake_lines: Array[String] = ts._build_terminal_lines()
+
+	_assert(k.tile_map.is_lake(), "6.3 Title preview generates Lake District landform for Lake save")
+	_assert(lake_actors.size() == 4, "6.4 Lake District dock stages ALL 4 residents", lake_actors.size())
+	_assert(bool(lake_spacing["ok"]), "6.5 All 4 Lake dock residents are grounded above water & spaced >= 1.10m", lake_spacing)
+	_assert(String(ts.get_layout_audit().get("primary_label", "")) == "继续家园 · 青禾", "6.6 Primary CTA shows '继续家园 · 青禾'")
+	_assert(ts._saves_btn_label() == "存档 2/3", "6.7 Secondary saves button shows '存档 2/3'")
+	_assert("松烟湖" in lake_lines[2] and "4 位常驻居民" in lake_lines[2] and "湖区航站" in lake_lines[3], "6.8 Terminal diagnostics dynamically report Lake name, 4 residents, and biome", lake_lines)
+
+	# Multi-resolution audit with existing saves (both Stage 0 & Stage 3, Desktop & Web)
+	for web_mode2 in [false, true]:
+		ts.force_web_ui_for_test = web_mode2
+		var mtag2 := "web" if web_mode2 else "desk"
+		for vp_sz2 in audit_resolutions:
+			ts.set_boot_time_for_preview(0.95)
+			var b0 := await _audit_title_screen("saved_%s_s0_%dx%d" % [mtag2, int(vp_sz2.x), int(vp_sz2.y)], ts, vp_sz2)
+			_assert(int(b0["overflow"]) == 0 and int(b0["internal_overlaps"]) == 0 and (b0["trunc_hits"] as Array).is_empty(), "6.9 Saved Stage 0 clean at %s %dx%d" % [mtag2, int(vp_sz2.x), int(vp_sz2.y)], b0)
+			ts.set_boot_time_for_preview(3.0)
+			var b3 := await _audit_title_screen("saved_%s_s3_%dx%d" % [mtag2, int(vp_sz2.x), int(vp_sz2.y)], ts, vp_sz2)
+			_assert(int(b3["overflow"]) == 0 and int(b3["internal_overlaps"]) == 0 and (b3["trunc_hits"] as Array).is_empty(), "6.10 Saved Stage 3 clean at %s %dx%d" % [mtag2, int(vp_sz2.x), int(vp_sz2.y)], b3)
+	ts.force_web_ui_for_test = false
+
+	# Live switching preview slot inside Save Manager updates biome AND resident count dynamically!
+	ts._activate_hit("saves")
+	await process_frame
+	sm = k.ui_root.save_manager_modal
+	sm.select_slot_by_id(slot_island)
+	await process_frame
+	_assert(not k.tile_map.is_lake() and k.get_startup_dock_preview_actors().size() == 3, "6.11 Selecting Island slot in SaveManager morphs live vista to Island + 3 dock residents", k.get_startup_dock_preview_actors().size())
+	sm.select_slot_by_id(slot_lake)
+	await process_frame
+	_assert(k.tile_map.is_lake() and k.get_startup_dock_preview_actors().size() == 4, "6.12 Selecting Lake slot in SaveManager morphs live vista to Lake + 4 dock residents", k.get_startup_dock_preview_actors().size())
+	sm.close_modal()
+	await process_frame
+
+	# Clicking primary CTA enters Lake slot directly and tears down preview dock actors with 0 leaks
+	ts._activate_hit("primary")
+	await process_frame
+	await process_frame
+	k = game.isle_kernel
+	_assert(not k._startup_select_mode and k.session.slot_name == slot_lake and k.get_startup_dock_preview_actors().is_empty(), "6.13 Clicking '继续家园 · 青禾' enters Lake slot and clears dock preview actors")
+	_assert(_count_world_roots(game.sub_viewport) == 1, "6.14 Exactly 1 world root in SubViewport after entering Lake slot", _count_world_roots(game.sub_viewport))
+
+	# Clean up
+	game.queue_free()
+	await process_frame
+	_rm_tree(_tmp_root)
+
+	print("ISLE_TITLE_SCREEN_CHECK pass=%d fail=%d" % [_pass, _fail])
+	if _fail > 0:
+		for fmsg in _failures:
+			printerr("  FAILURE: %s" % fmsg)
+	quit(0 if _fail == 0 else 1)

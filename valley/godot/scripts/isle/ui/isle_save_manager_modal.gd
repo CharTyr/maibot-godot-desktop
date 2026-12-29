@@ -30,6 +30,7 @@ signal slot_imported(new_slot: String, src_path: String)
 signal slot_exported(slot_id: String, out_path: String)
 signal slot_deleted(slot_id: String)
 signal preview_biome_changed(is_lake: bool, hemisphere: String)
+signal preview_slot_changed(slot_info: Dictionary)
 signal closed()
 
 const CARDS_PER_PAGE: int = 3
@@ -48,6 +49,7 @@ const SEASON_META: Dictionary = {
 var save_store: IsleSaveScript = null
 var is_open: bool = false
 var mode: String = "startup" # "startup" | "ingame"
+var can_return_to_title: bool = false
 var active_slot_id: String = ""
 var active_read_only: bool = false
 var active_recovered_backup: bool = false
@@ -381,7 +383,7 @@ func _has_free_slot() -> bool:
 	return false
 
 
-func open_startup(focus_slot_id: String = "", preloaded_slots: Array = []) -> void:
+func open_startup(focus_slot_id: String = "", preloaded_slots: Array = [], p_can_return_to_title: bool = false, initial_sub_mode: String = "slots") -> void:
 	if save_store == null:
 		save_store = IsleSaveScript.new()
 	var seeded: Array[Dictionary] = []
@@ -395,12 +397,13 @@ func open_startup(focus_slot_id: String = "", preloaded_slots: Array = []) -> vo
 	if not seeded.is_empty():
 		_store_slot_cache(seeded)
 	mode = "startup"
+	can_return_to_title = p_can_return_to_title
 	active_slot_id = ""
 	active_read_only = false
 	active_recovered_backup = false
 	active_volatile = false
 	_live_world_getter = Callable()
-	_sub_mode = "slots"
+	_sub_mode = "import" if initial_sub_mode == "import" else "slots"
 	_confirm_delete_slot = ""
 	_feedback_text = ""
 	_feedback_is_error = false
@@ -409,6 +412,8 @@ func open_startup(focus_slot_id: String = "", preloaded_slots: Array = []) -> vo
 	visible = true
 	_kstate.reset(self)
 	refresh_slots(focus_slot_id, false)
+	if _sub_mode == "import":
+		refresh_bundles()
 	_layout_dirty = true
 	_compute_layout()
 	_enable_web_drop_zone()
@@ -431,6 +436,7 @@ func open_ingame(p_active_slot: String, p_read_only: bool = false, p_recovered_b
 	if not seeded.is_empty():
 		_store_slot_cache(seeded)
 	mode = "ingame"
+	can_return_to_title = false
 	active_slot_id = p_active_slot
 	active_read_only = p_read_only
 	active_recovered_backup = p_recovered_backup
@@ -461,9 +467,10 @@ func open_ingame(p_active_slot: String, p_read_only: bool = false, p_recovered_b
 func close_modal() -> void:
 	if not is_open:
 		return
-	if mode == "startup":
+	if mode == "startup" and not can_return_to_title:
 		return
 	is_open = false
+	can_return_to_title = false
 	set_process(false)
 	_confirm_delete_slot = ""
 	invalidate_slot_cache()
@@ -592,8 +599,17 @@ func _emit_selected_biome_preview() -> void:
 		return
 	var s := get_selected_slot()
 	if s.is_empty():
+		preview_slot_changed.emit({})
 		return
 	preview_biome_changed.emit(bool(s.get("is_lake", false)), String(s.get("hemisphere", "north")))
+	if bool(s.get("exists", false)) and String(s.get("status", "corrupt")) != "corrupt":
+		preview_slot_changed.emit(s.duplicate(true))
+	else:
+		var best := pick_preview_slot(slots)
+		if not best.is_empty() and String(best.get("status", "corrupt")) != "corrupt":
+			preview_slot_changed.emit(best.duplicate(true))
+		else:
+			preview_slot_changed.emit({})
 
 
 func _process(delta: float) -> void:
@@ -740,6 +756,9 @@ func _compute_layout() -> void:
 		if _sub_mode == "slots":
 			var sv_w := h_btn_h + M.SP_4
 			_header_save_rect = Rect2(roundf(_header_title_return_rect.position.x - M.SP_8 - sv_w), hy, sv_w, h_btn_h)
+	elif mode == "startup" and can_return_to_title:
+		var close_sz_st := M.H_KEY_SM if _is_compact else M.H_KEY_MD
+		_close_rect = Rect2(roundf(_panel_rect.end.x - pad - close_sz_st), roundf(_panel_rect.position.y + (header_h - close_sz_st) * 0.5), close_sz_st, close_sz_st)
 
 	var groove_y := roundf(_panel_rect.position.y + header_h)
 	var footer_h := M.H_KEY_MD if _is_compact else M.SP_32
@@ -1482,7 +1501,7 @@ func _gui_input(event: InputEvent) -> void:
 			return
 		var hid := _hit_id_at(mb.position)
 		if mb.pressed:
-			if mode == "ingame" and not _panel_rect.has_point(mb.position):
+			if (mode == "ingame" or can_return_to_title) and not _panel_rect.has_point(mb.position):
 				close_modal()
 				accept_event()
 				return
@@ -1525,7 +1544,7 @@ func _unhandled_input(event: InputEvent) -> void:
 			elif _sub_mode == "import":
 				_activate_hit("imp_back")
 				get_viewport().set_input_as_handled()
-			elif mode == "ingame":
+			elif mode == "ingame" or can_return_to_title:
 				close_modal()
 				get_viewport().set_input_as_handled()
 		KEY_UP:
@@ -1596,27 +1615,42 @@ func _draw() -> void:
 	M.draw_chassis(self, _panel_rect, true, M.COL_PANEL)
 
 	var header_title := "导入家园存档包" if _sub_mode == "import" else ("选择家园存档" if mode == "startup" else "家园存档管理")
+	var saved_count_hdr := 0
+	var cnt_txt_hdr := ""
+	var pill_w_hdr := 0.0
+	if mode == "startup":
+		for slot_info in slots:
+			saved_count_hdr += 1 if bool(slot_info.get("exists", false)) else 0
+		cnt_txt_hdr = "暂无存档" if saved_count_hdr == 0 else ("已保存 %d / 3" % saved_count_hdr)
+		pill_w_hdr = roundf(M.measure_text_px(cnt_txt_hdr, 12) + 42.0)
 	var right_lim := _panel_rect.end.x - 16.0
 	if _header_save_rect.size.x > 0.0:
 		right_lim = _header_save_rect.position.x - 6.0
 	elif _header_title_return_rect.size.x > 0.0:
 		right_lim = _header_title_return_rect.position.x - 6.0
+	elif mode == "startup":
+		var pill_right := (_close_rect.position.x - M.SP_8) if _close_rect.size.x > 0.0 else (_panel_rect.end.x - 14.0)
+		right_lim = pill_right - pill_w_hdr - 8.0
 	elif _close_rect.size.x > 0.0:
 		right_lim = _close_rect.position.x - 6.0
-	elif mode == "startup":
-		right_lim = _panel_rect.end.x - 118.0
 	M.draw_module_header(self, _panel_rect, header_title, f, true, right_lim, true, mode == "ingame" and not _is_compact and _header_save_rect.size.x <= 0.0)
 
 	# Top-right controls / startup counter pill
 	if mode == "startup":
-		var saved_count := 0
-		for slot_info in slots:
-			saved_count += 1 if bool(slot_info.get("exists", false)) else 0
-		var cnt_txt := "暂无存档" if saved_count == 0 else ("已保存 %d / 3" % saved_count)
-		var pw_c := roundf(M.measure_text_px(cnt_txt, 12) + 42.0)
 		var header_h := 36.0 if _is_compact else 44.0
-		var pill_r := Rect2(roundf(_panel_rect.end.x - 14.0 - pw_c), roundf(_panel_rect.position.y + (header_h - 22.0) * 0.5), pw_c, 22.0)
-		M.draw_badge_pill(self, pill_r, "save_card", cnt_txt, Color("#EFE8D6"), Color("#CFC5AE"), M.COL_INK_DEEP)
+		var pill_right_x := (_close_rect.position.x - M.SP_8) if _close_rect.size.x > 0.0 else (_panel_rect.end.x - 14.0)
+		var pill_r := Rect2(roundf(pill_right_x - pill_w_hdr), roundf(_panel_rect.position.y + (header_h - 22.0) * 0.5), pill_w_hdr, 22.0)
+		M.draw_badge_pill(self, pill_r, "save_card", cnt_txt_hdr, Color("#EFE8D6"), Color("#CFC5AE"), M.COL_INK_DEEP)
+		if _close_rect.size.x > 0.0:
+			M.draw_icon_keycap(
+				self,
+				_close_rect,
+				"close",
+				"",
+				"normal",
+				_kstate.is_pressed("close"),
+				_kstate.is_hovered("close")
+			)
 	else:
 		if _header_save_rect.size.x > 0.0:
 			var sv_ok := not active_read_only and not active_volatile
@@ -1634,7 +1668,7 @@ func _draw() -> void:
 				self,
 				_header_title_return_rect,
 				"logout",
-				"选档页",
+				"主界面",
 				"normal",
 				_kstate.is_pressed("hdr_return"),
 				_kstate.is_hovered("hdr_return")

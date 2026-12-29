@@ -3610,6 +3610,14 @@ func get_nearby_npcs(world_pos: Vector3, max_dist_m: float = 3.2) -> Array[Dicti
 	return out
 
 
+func clear_all_npcs() -> void:
+	for nid in _npc_actors.keys():
+		var a: Variant = _npc_actors[nid]
+		if a != null and is_instance_valid(a):
+			(a as Node).queue_free()
+	_npc_actors.clear()
+
+
 func clear_dynamic_props() -> void:
 	_cancel_camera_stream()
 	for ek in _extra_bobbers.keys():

@@ -58,6 +58,7 @@ var isle_mode_active: bool = true
 var isle_kernel: Node = null
 var _isle_base_args: PackedStringArray = PackedStringArray()
 var _isle_custom_save_root: String = ""
+var _booted_with_title: bool = false
 
 var last_mist_far: float = 0.0
 var last_mist_basin: float = 0.0
@@ -134,8 +135,14 @@ func _ready() -> void:
 	isle_mode_active = true
 	_isle_base_args = _extract_reusable_isle_args(u_args_init)
 	var launch_args := u_args_init.duplicate()
-	if _should_open_startup_save_select(u_args_init) and not ("--isle-save-select" in launch_args):
-		launch_args.append("--isle-save-select")
+	if _should_open_startup_save_select(u_args_init):
+		_booted_with_title = false
+		if not ("--isle-save-select" in launch_args):
+			launch_args.append("--isle-save-select")
+	elif ("--isle-title" in launch_args) or _should_open_startup_title(u_args_init):
+		_booted_with_title = true
+		if not ("--isle-title" in launch_args):
+			launch_args.append("--isle-title")
 	if _use_staged_selector(launch_args):
 		_start_with_selector(launch_args)
 		return
@@ -150,7 +157,7 @@ func _ready() -> void:
 
 
 func _use_staged_selector(args: PackedStringArray) -> bool:
-	if not OS.has_feature("web") or "--isle-save-select" not in args:
+	if not OS.has_feature("web") or (("--isle-save-select" not in args) and ("--isle-title" not in args)):
 		return false
 	for arg in args:
 		if arg.begins_with("--isle-slot=") or arg in ["--no-startup-save-select", "--isle-from-save-select"]:
@@ -159,7 +166,7 @@ func _use_staged_selector(args: PackedStringArray) -> bool:
 
 
 func _start_with_selector(args: PackedStringArray) -> void:
-	# Mount the actual save controls first. They keep their viewport, focus, import
+	# Mount the actual startup controls first. They keep their viewport, focus, import
 	# callbacks and validated summaries while the island is assembled behind them.
 	_sync_root_content_scale()
 	_apply_saved_audio_settings()
@@ -176,23 +183,33 @@ func _start_with_selector(args: PackedStringArray) -> void:
 	for arg in args:
 		if arg.begins_with("--isle-focus-slot="):
 			focus_slot = arg.trim_prefix("--isle-focus-slot=")
+	var staged_title := "--isle-title" in args
+	var skip_boot := "--isle-title-skip-boot" in args
 	_startup_ui = ui_sc.new()
 	_startup_ui.name = "IsleUiRoot"
 	add_child(_startup_ui)
 	_startup_ui.save_create_new_slot_requested.connect(_choose_new_slot)
 	_startup_ui.save_enter_slot_requested.connect(_choose_existing_slot)
-	_startup_ui.open_save_manager_startup(store, focus_slot)
-	_startup_ui.hud.hide()
-	if not _startup_ui.is_modal_open("save_manager_modal") or not _startup_ui.is_processing_input():
-		_report_boot_failure({"reason": "selector_input_unavailable"})
-		return
+	if staged_title:
+		_booted_with_title = true
+		_startup_ui.open_title_screen(store, focus_slot, skip_boot, [], false)
+		_startup_ui.hud.hide()
+		if not _startup_ui.is_title_screen_open() or not _startup_ui.is_processing_input():
+			_report_boot_failure({"reason": "title_input_unavailable"})
+			return
+	else:
+		_startup_ui.open_save_manager_startup(store, focus_slot)
+		_startup_ui.hud.hide()
+		if not _startup_ui.is_modal_open("save_manager_modal") or not _startup_ui.is_processing_input():
+			_report_boot_failure({"reason": "selector_input_unavailable"})
+			return
 	_schedule_web_first_frame_notify()
 	# Finish the opening animation before the first synchronous script load.
 	var tree := get_tree()
 	await tree.process_frame
 	while _startup_active() and (
 		RenderingServer.frame_post_draw.is_connected(_on_web_boot_frame_post_draw)
-		or IsleMotionScript.is_opening(_startup_ui.save_manager_modal)
+		or ((not staged_title) and IsleMotionScript.is_opening(_startup_ui.save_manager_modal))
 	):
 		await tree.process_frame
 	if not _startup_active():
@@ -244,6 +261,8 @@ func _start_with_selector(args: PackedStringArray) -> void:
 		_report_boot_failure(result)
 		return
 	upscaler_rect.show()
+	if staged_title and _startup_ui != null and _startup_ui.is_title_screen_open():
+		_startup_ui.title_screen.mark_world_vista_ready()
 	_mark_boot_stage("preview_ready")
 
 
@@ -266,7 +285,9 @@ func _next_startup_turn(tree: SceneTree) -> bool:
 
 
 func _choose_new_slot() -> void:
-	var target: String = _startup_ui.save_manager_modal.creation_target()
+	var target := ""
+	if _startup_ui.is_modal_open("save_manager_modal"):
+		target = _startup_ui.save_manager_modal.creation_target()
 	_queue_startup_choice(create_and_boot_new_isle_slot.bind(_isle_custom_save_root, target))
 
 
@@ -275,14 +296,20 @@ func _choose_existing_slot(slot_id: String) -> void:
 
 
 func _queue_startup_choice(choice: Callable) -> void:
-	if _startup_ui.save_manager_modal.begin_slot_transition():
+	var began := false
+	if _startup_ui.is_modal_open("save_manager_modal"):
+		began = _startup_ui.save_manager_modal.begin_slot_transition()
+	elif _startup_ui.is_title_screen_open():
+		began = _startup_ui.title_screen.begin_transition()
+	if began:
 		_mark_boot_stage("selector_choice")
 		_choice_needs_draw = true
 		_startup_choice = choice
 
 
 func _open_existing_slot(slot_id: String) -> Dictionary:
-	if not _startup_ui.save_manager_modal.save_store.slot_exists(slot_id):
+	var st_ref: Variant = _startup_ui.save_manager_modal.save_store if _startup_ui.has_modal_built("save_manager_modal") else _startup_ui._ctx.get("title_save_store", null)
+	if st_ref != null and not bool(st_ref.call("slot_exists", slot_id)):
 		return {"ok": false, "reason": "slot_no_longer_exists"}
 	return switch_isle_slot(slot_id)
 
@@ -294,7 +321,10 @@ func _commit_startup_choice() -> bool:
 	_startup_choice = Callable()
 	if _startup_ui == null:
 		return true
-	_startup_ui.save_manager_modal.finish_slot_transition(result)
+	if _startup_ui.is_modal_open("save_manager_modal"):
+		_startup_ui.save_manager_modal.finish_slot_transition(result)
+	elif _startup_ui.is_title_screen_open():
+		_startup_ui.title_screen.finish_transition(result)
 	return false
 
 
@@ -357,12 +387,21 @@ func _should_open_startup_save_select(u_args: PackedStringArray) -> bool:
 	for ua in u_args:
 		if ua == "--isle-save-select":
 			return true
+	return false
+
+
+func _should_open_startup_title(u_args: PackedStringArray) -> bool:
+	for ua in u_args:
+		if ua == "--isle-save-select":
+			return false
+		if ua == "--isle-title":
+			return true
 	var engine_args := OS.get_cmdline_args()
 	for ea in engine_args:
 		if ea == "-s" or ea == "--script" or ea.begins_with("--script="):
 			return false
 	for ua in u_args:
-		if ua in ["--volatile-world", "--isle-skip-onboarding", "--no-startup-save-select"] \
+		if ua in ["--volatile-world", "--isle-skip-onboarding", "--no-startup-save-select", "--isle-from-save-select"] \
 				or ua.begins_with("--isle-slot=") or ua.begins_with("--isle-layout="):
 			return false
 	return true
@@ -442,8 +481,20 @@ func boot_isle_kernel(p_args: PackedStringArray, p_custom_save_root: String = ""
 
 
 func open_isle_startup_save_select(focus_slot_id: String = "", p_custom_save_root: String = "") -> Dictionary:
+	_booted_with_title = false
 	var args := _isle_base_args.duplicate()
 	args.append("--isle-save-select")
+	if not focus_slot_id.is_empty():
+		args.append("--isle-focus-slot=%s" % focus_slot_id)
+	return boot_isle_kernel(args, p_custom_save_root if not p_custom_save_root.is_empty() else _isle_custom_save_root)
+
+
+func open_isle_startup_title(focus_slot_id: String = "", p_custom_save_root: String = "", skip_boot: bool = false) -> Dictionary:
+	_booted_with_title = true
+	var args := _isle_base_args.duplicate()
+	args.append("--isle-title")
+	if skip_boot:
+		args.append("--isle-title-skip-boot")
 	if not focus_slot_id.is_empty():
 		args.append("--isle-focus-slot=%s" % focus_slot_id)
 	return boot_isle_kernel(args, p_custom_save_root if not p_custom_save_root.is_empty() else _isle_custom_save_root)
@@ -461,11 +512,23 @@ func switch_isle_slot(slot_id: String, extra_args: PackedStringArray = PackedStr
 		if result.has("module"):
 			reason += " (%s)" % result.module
 		push_warning("Slot boot failed slot=%s reason=%s" % [slot_id, reason])
-		var recovery := open_isle_startup_save_select(slot_id)
-		if recovery.get("ok", false):
-			isle_kernel.ui_root.save_manager_modal.set_feedback("打开家园失败，%s" % reason, true)
+		if _booted_with_title:
+			var rec_t := open_isle_startup_title(slot_id, "", true)
+			if rec_t.get("ok", false):
+				var ts = isle_kernel.ui_root.title_screen
+				var pre_slots: Array[Dictionary] = []
+				if ts != null and ts.slots is Array:
+					pre_slots = ts.slots
+				isle_kernel.ui_root.open_save_manager_startup(isle_kernel.save_store, slot_id, pre_slots, true, "slots")
+				isle_kernel.ui_root.save_manager_modal.set_feedback("打开家园失败，%s" % reason, true)
+			else:
+				_report_boot_failure(rec_t)
 		else:
-			_report_boot_failure(recovery)
+			var recovery := open_isle_startup_save_select(slot_id)
+			if recovery.get("ok", false):
+				isle_kernel.ui_root.save_manager_modal.set_feedback("打开家园失败，%s" % reason, true)
+			else:
+				_report_boot_failure(recovery)
 	else:
 		_mark_boot_stage("slot_ready")
 	return result
@@ -756,6 +819,8 @@ func _apply_saved_audio_settings() -> void:
 			var qm := String(d.get("quality_mode", "")).strip_edges().to_lower()
 			if qm in ["quality", "turbo"]:
 				saved_tier = qm
+			if d.has("reduced_motion"):
+				IsleMotionScript.reduced_motion = bool(d.get("reduced_motion", false))
 	if nature != null:
 		nature.muted = amb_muted or (amb_lv == "off")
 	ValleyPocketUiTheme.sfx_muted = sfx_m or (sfx_lv == "off")

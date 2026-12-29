@@ -432,6 +432,13 @@ var _checkin_saved_cam: Dictionary = {}
 var _checkin_ripple_acc: float = 0.0
 var _checkin_ripple_idx: int = 0
 var _startup_select_mode: bool = false
+var _startup_title_mode: bool = false
+var _startup_title_skip_boot: bool = false
+var _startup_preview_slot: Dictionary = {}
+var _startup_preview_slots_list: Array[Dictionary] = []
+var _startup_dock_preview_root: Node3D = null
+var _startup_dock_preview_actors: Array[ValleyResidentActor] = []
+var _startup_dock_preview_sig: String = ""
 var _created_from_save_select: bool = false
 var _startup_preview_hemi: String = "north"
 var _custom_save_root: String = ""
@@ -746,6 +753,8 @@ func boot(p_game: Node, args: PackedStringArray = PackedStringArray(), p_custom_
 	# Slot switches and the explicit gameplay flags below opt out of it.
 	var startup_select := true
 	var explicit_startup_select := false
+	var startup_title := false
+	var startup_title_skip_boot := false
 	var from_save_select := false
 	var focus_slot_arg := ""
 	var resident_port := -1
@@ -760,6 +769,13 @@ func boot(p_game: Node, args: PackedStringArray = PackedStringArray(), p_custom_
 		elif a == "--isle-save-select":
 			startup_select = true
 			explicit_startup_select = true
+			startup_title = false
+		elif a == "--isle-title":
+			startup_select = true
+			explicit_startup_select = true
+			startup_title = true
+		elif a == "--isle-title-skip-boot":
+			startup_title_skip_boot = true
 		elif a == "--isle-from-save-select":
 			from_save_select = true
 			startup_select = false
@@ -789,6 +805,11 @@ func boot(p_game: Node, args: PackedStringArray = PackedStringArray(), p_custom_
 		elif a.begins_with("--isle-sim-utc="):
 			sim_utc_arg = int(a.substr("--isle-sim-utc=".length()))
 	_startup_select_mode = startup_select
+	_startup_title_mode = startup_select and startup_title
+	_startup_title_skip_boot = startup_title_skip_boot
+	_startup_preview_slot = {}
+	_startup_preview_slots_list = []
+	_startup_dock_preview_sig = ""
 	_created_from_save_select = from_save_select
 	var target_port := resident_port if resident_port > 0 else RESIDENT_GATEWAY_DEFAULT_PORT
 	_deferred_gateway_port = target_port
@@ -951,20 +972,49 @@ func boot(p_game: Node, args: PackedStringArray = PackedStringArray(), p_custom_
 		var gen_res := session.commit_op("system", "init_new_isle", func() -> Dictionary:
 			var init_lake := false
 			var init_hemi := hemi
+			var init_layout := layout_idx
+			var init_seed := session.world_seed
+			var init_name := "MaiValley"
+			var init_gen_params: Dictionary = {}
 			if _startup_select_mode:
-				var preview_slot: Dictionary
+				var preview_slot: Dictionary = {}
 				if startup_ui != null:
-					preview_slot = startup_ui.save_manager_modal.get_selected_slot()
+					if startup_ui.is_title_screen_open():
+						preview_slot = startup_ui.title_screen.get_preferred_slot()
+						_startup_preview_slots_list.clear()
+						for s_v in startup_ui.title_screen.slots:
+							if s_v is Dictionary:
+								_startup_preview_slots_list.append((s_v as Dictionary).duplicate(true))
+					else:
+						preview_slot = startup_ui.save_manager_modal.get_selected_slot()
 				else:
 					var fixed_slots := save_store.list_fixed_slots()
-					IsleSaveManagerModal.stage_preloaded_fixed_slots(save_store, fixed_slots)
-					preview_slot = IsleSaveManagerModal.pick_preview_slot(fixed_slots)
-				if not preview_slot.is_empty():
+					_startup_preview_slots_list = fixed_slots
+					if not _startup_title_mode:
+						IsleSaveManagerModal.stage_preloaded_fixed_slots(save_store, fixed_slots)
+					if not focus_slot_arg.is_empty():
+						for fs in fixed_slots:
+							if String(fs.get("slot_id", "")) == focus_slot_arg and bool(fs.get("exists", false)):
+								preview_slot = fs
+								break
+					if preview_slot.is_empty():
+						preview_slot = IsleSaveManagerModal.pick_preview_slot(fixed_slots)
+				if not preview_slot.is_empty() and bool(preview_slot.get("exists", false)) and String(preview_slot.get("status", "corrupt")) != "corrupt":
+					_startup_preview_slot = preview_slot.duplicate(true)
 					init_lake = bool(preview_slot.get("is_lake", false))
 					init_hemi = String(preview_slot.get("hemisphere", hemi))
+					init_layout = clampi(int(preview_slot.get("layout_id", 0)), 0, 5)
+					init_seed = int(preview_slot.get("world_seed", session.world_seed))
+					var pn := String(preview_slot.get("island_name", "")).strip_edges()
+					if not pn.is_empty():
+						init_name = pn
+					if preview_slot.get("gen_params") is Dictionary:
+						init_gen_params = (preview_slot.get("gen_params") as Dictionary).duplicate(true)
+				else:
+					_startup_preview_slot = {}
 			_startup_preview_hemi = init_hemi
 			clock.initialize_fresh(init_hemi, sim_utc_arg)
-			IsleIslandGenScript.generate_island(tile_map, session.world_seed, layout_idx, init_hemi, "MaiValley", init_lake)
+			IsleIslandGenScript.generate_island(tile_map, init_seed, init_layout, init_hemi, init_name, init_lake, init_gen_params)
 			Infra.backfill(tile_map, db)
 			trees.native_fruit = nat_fruit
 			_tag_fruit_trees(nat_fruit)
@@ -1183,7 +1233,13 @@ func finish_startup_preview(startup_ui: IsleUiRootScript, visuals: Dictionary) -
 
 
 func _startup_result() -> Dictionary:
-	return {"ok": true, "slot": "", "startup_save_select": true, "slot_count": ui_root.save_manager_modal.slots.size()}
+	var sc := 0
+	if ui_root != null:
+		if _startup_title_mode and ui_root.is_title_screen_open():
+			sc = (ui_root.title_screen.get("slots") as Array).size()
+		elif ui_root.has_modal_built("save_manager_modal"):
+			sc = ui_root.save_manager_modal.slots.size()
+	return {"ok": true, "slot": "", "startup_save_select": true, "startup_title": _startup_title_mode, "slot_count": sc}
 
 
 # WebGL2 links programs on first draw. Keep the StandardMaterial variants
@@ -1274,10 +1330,17 @@ func _mount_world_and_ui(focus_slot_arg: String, visuals: Dictionary, startup_ui
 	if _startup_select_mode:
 		_is_booted = true
 		frame_checkin_harbor_vista(true)
-		if startup_ui == null:
-			ui_root.open_save_manager_startup(save_store, focus_slot_arg)
+		_sync_startup_dock_preview_residents()
+		if _startup_title_mode:
+			if startup_ui == null:
+				ui_root.open_title_screen(save_store, focus_slot_arg, _startup_title_skip_boot, _startup_preview_slots_list, true)
+			else:
+				ui_root.title_screen.mark_world_vista_ready()
 		else:
-			ui_root.save_manager_modal._emit_selected_biome_preview()
+			if startup_ui == null:
+				ui_root.open_save_manager_startup(save_store, focus_slot_arg)
+			else:
+				ui_root.save_manager_modal._emit_selected_biome_preview()
 
 
 func _rebind_resident_and_home_aliases() -> void:
@@ -2855,6 +2918,8 @@ func _mount_scene_objects(init_vis: Dictionary) -> void:
 	var spawn_c := _get_initial_spawn_cell()
 	var spawn_w := tile_map.cell_center_world(spawn_c.x, spawn_c.y)
 	player_actor = _spawn_player_avatar(spawn_w, cat, loader, onboarding.player_preset)
+	if _startup_select_mode and player_actor != null:
+		player_actor.visible = false
 	if autonomy != null:
 		autonomy.bind_world_context(tile_nav, player_actor, db, cat)
 
@@ -5220,11 +5285,21 @@ func _mount_ui(startup_ui: IsleUiRootScript = null) -> void:
 	)
 	ui_root.save_open_requested.connect(func() -> void: open_save_manager())
 	ui_root.save_enter_slot_requested.connect(func(sid: String) -> void:
-		ui_root.save_manager_modal.queue_slot_transition(request_switch_to_slot.bind(sid))
+		if ui_root.is_modal_open("save_manager_modal"):
+			ui_root.save_manager_modal.queue_slot_transition(request_switch_to_slot.bind(sid))
+		elif ui_root.is_title_screen_open():
+			_queue_title_slot_transition(request_switch_to_slot.bind(sid))
+		else:
+			request_switch_to_slot(sid)
 	)
 	ui_root.save_create_new_slot_requested.connect(func() -> void:
-		var modal: IsleSaveManagerModal = ui_root.save_manager_modal
-		modal.queue_slot_transition(request_create_new_slot.bind(modal.creation_target()))
+		if ui_root.is_modal_open("save_manager_modal"):
+			var modal: IsleSaveManagerModal = ui_root.save_manager_modal
+			modal.queue_slot_transition(request_create_new_slot.bind(modal.creation_target()))
+		elif ui_root.is_title_screen_open():
+			_queue_title_slot_transition(request_create_new_slot.bind(""))
+		else:
+			request_create_new_slot("")
 	)
 	ui_root.save_manual_save_requested.connect(func() -> void: manual_save_now())
 	ui_root.save_return_to_startup_requested.connect(func() -> void:
@@ -5235,6 +5310,8 @@ func _mount_ui(startup_ui: IsleUiRootScript = null) -> void:
 			ui_root.save_manager_modal.queue_slot_transition(request_switch_to_slot.bind(dst, true))
 	)
 	ui_root.save_preview_biome_changed.connect(func(lk: bool, hm: String) -> void: _apply_startup_save_preview(lk, hm))
+	ui_root.save_preview_slot_changed.connect(_apply_startup_save_preview_slot)
+	ui_root.title_quit_requested.connect(_on_title_quit_requested)
 	ui_root.onboarding_return_to_saves_requested.connect(_on_onboarding_return_to_saves, CONNECT_DEFERRED)
 
 	ui_root.camera_photo_saved.connect(_on_camera_photo_saved)
@@ -16305,6 +16382,7 @@ func shutdown_kernel() -> void:
 		if cat_sd != null and cat_sd.has_method("clear_indoor_daylight_field"):
 			cat_sd.call("clear_indoor_daylight_field")
 	if _world_root != null and is_instance_valid(_world_root):
+		_clear_startup_dock_preview_residents()
 		if _world_root.get_parent() != null:
 			_world_root.get_parent().remove_child(_world_root)
 		_world_root.free()
@@ -16449,7 +16527,7 @@ func request_switch_to_slot(slot_id: String, recovered: bool = false) -> Diction
 
 
 func request_create_new_slot(requested: String = "") -> Dictionary:
-	if requested.is_empty() and ui_root != null and ui_root.save_manager_modal != null:
+	if requested.is_empty() and ui_root != null and ui_root.is_modal_open("save_manager_modal"):
 		requested = ui_root.save_manager_modal.creation_target()
 	var guard := _save_before_leaving()
 	if not bool(guard.get("ok", false)):
@@ -16459,11 +16537,43 @@ func request_create_new_slot(requested: String = "") -> Dictionary:
 	return {"ok": false, "reason": "host_create_unavailable"}
 
 
+func _queue_title_slot_transition(request: Callable) -> void:
+	if ui_root == null or not ui_root.is_title_screen_open():
+		request.call()
+		return
+	var ts := ui_root.title_screen
+	if ts != null and ts.begin_transition():
+		_dispatch_title_slot_transition.call_deferred(request)
+
+
+func _dispatch_title_slot_transition(request: Callable) -> void:
+	if OS.has_feature("web"):
+		await RenderingServer.frame_post_draw
+		if not is_inside_tree():
+			return
+		await get_tree().process_frame
+	if _shutdown_done or not is_inside_tree():
+		return
+	var res: Dictionary = request.call()
+	if is_inside_tree() and ui_root != null and ui_root.is_title_screen_open():
+		ui_root.title_screen.finish_transition(res)
+
+
+func _on_title_quit_requested() -> void:
+	if _shutdown_done:
+		return
+	shutdown_kernel()
+	if get_tree() != null and DisplayServer.get_name() != "headless":
+		get_tree().quit(0)
+
+
 func request_return_to_startup() -> Dictionary:
 	var focus_s := session.slot_name if (session != null and not session.volatile_mode and not _startup_select_mode) else ""
 	var guard := _save_before_leaving()
 	if not bool(guard.get("ok", false)):
 		return guard
+	if game != null and bool(game.get("_booted_with_title")) and game.has_method("open_isle_startup_title"):
+		return game.call("open_isle_startup_title", focus_s, _custom_save_root, true) as Dictionary
 	if game != null and game.has_method("open_isle_startup_save_select"):
 		return game.call("open_isle_startup_save_select", focus_s, _custom_save_root) as Dictionary
 	return {"ok": false, "reason": "host_startup_unavailable"}
@@ -16486,6 +16596,15 @@ func _on_onboarding_return_to_saves() -> void:
 		and draft_generation <= 2
 		and not cur_slot.is_empty()
 	)
+	var use_title := game != null and bool(game.get("_booted_with_title")) and game.has_method("open_isle_startup_title")
+	if use_title:
+		var store_ref_t := save_store
+		if should_discard and store_ref_t != null:
+			store_ref_t.delete_unstarted_slot(cur_slot, draft_generation)
+		var res_t := game.call("open_isle_startup_title", "", _custom_save_root, true) as Dictionary
+		if not res_t.get("ok", false):
+			game.call("_report_boot_failure", res_t)
+		return
 	if game != null and game.has_method("open_isle_startup_save_select"):
 		var store_ref := save_store
 		var result := game.call("open_isle_startup_save_select", "", _custom_save_root) as Dictionary
@@ -18468,6 +18587,9 @@ func _sync_main_island_npcs() -> void:
 		return
 	## Single authoritative main-island NPC sync so Town Hall upgrades, villager recruits & rollovers NEVER wipe today's visitors or Musician Xian!
 	if world_props == null:
+		return
+	if _startup_select_mode:
+		world_props.clear_all_npcs()
 		return
 	var vis_now := _get_visitors_today_ids()
 	_last_visitors_today_sig = ",".join(vis_now)
@@ -21469,6 +21591,17 @@ func _get_checkin_harbor_vista_anchor(time_s: float, candidate: IsleTileMapScrip
 	var at := terrain.get_airport_tile()
 	var wp := terrain.cell_center_world(at.x, at.y)
 	var drift := Vector3(sin(time_s * 0.28) * 0.42, 0.0, cos(time_s * 0.22) * 0.20)
+	if _startup_select_mode:
+		var world_w := 30.0
+		if game != null:
+			var pcam := game.get("pixel_cam") as Camera3D
+			var sub_vp := game.get("sub_viewport") as SubViewport
+			if pcam != null and sub_vp != null and sub_vp.size.x > 16 and sub_vp.size.y > 16:
+				world_w = pcam.size * (float(sub_vp.size.x) / float(sub_vp.size.y))
+		var span_t := clampf((world_w - 12.0) / (30.0 - 12.0), 0.0, 1.0)
+		var x_off := clampf(world_w * 0.22, 2.20, 7.10)
+		var z_off := lerpf(1.45, -1.45, span_t)
+		return wp + Vector3(x_off, 0.0, z_off) + drift
 	if terrain.is_lake():
 		# Crescent bays place the ferry on either side of the arc; face the walk.
 		# Peninsula layouts keep the south-center ferry and use the harbor vista.
@@ -21626,6 +21759,249 @@ func _step_checkin_preview() -> void:
 	frame_checkin_harbor_vista(true, true)
 
 
+func _clear_startup_dock_preview_residents() -> void:
+	_startup_dock_preview_actors.clear()
+	_startup_dock_preview_sig = ""
+	if _startup_dock_preview_root != null and is_instance_valid(_startup_dock_preview_root):
+		if _startup_dock_preview_root.get_parent() != null:
+			_startup_dock_preview_root.get_parent().remove_child(_startup_dock_preview_root)
+		_startup_dock_preview_root.queue_free()
+	_startup_dock_preview_root = null
+
+
+func get_startup_dock_preview_actors() -> Array[ValleyResidentActor]:
+	var alive: Array[ValleyResidentActor] = []
+	for a in _startup_dock_preview_actors:
+		if a != null and is_instance_valid(a) and a.visible:
+			alive.append(a)
+	return alive
+
+
+func _resolve_startup_dock_staging_spots(count: int) -> Array[Dictionary]:
+	## Returns up to `count` grounded, non-overlapping pier & shoreline staging spots around
+	## `tile_map.airport_base_world()` visible on the unobstructed left/center side of the title vista.
+	var out: Array[Dictionary] = []
+	if tile_map == null or count <= 0:
+		return out
+	var base := tile_map.airport_base_world()
+	var deck := tile_map.airport_deck_bounds()
+	var pier_specs: Array[Dictionary] = [
+		{"off": Vector3(0.05, 0.0, 3.85), "face": Vector3(-0.18, 0.0, 1.0)},
+		{"off": Vector3(-1.08, 0.0, 1.55), "face": Vector3(0.36, 0.0, 1.0)},
+		{"off": Vector3(1.25, 0.0, 1.05), "face": Vector3(-0.32, 0.0, 1.0)},
+		{"off": Vector3(0.10, 0.0, -0.75), "face": Vector3(0.08, 0.0, 1.0)},
+	]
+	var shore_specs: Array[Dictionary] = [
+		{"off": Vector3(2.65, 0.0, -1.75), "face": Vector3(-0.35, 0.0, 1.0)},
+		{"off": Vector3(-2.35, 0.0, -1.95), "face": Vector3(0.38, 0.0, 1.0)},
+		{"off": Vector3(1.35, 0.0, -2.75), "face": Vector3(-0.12, 0.0, 1.0)},
+		{"off": Vector3(-1.15, 0.0, -2.85), "face": Vector3(0.18, 0.0, 1.0)},
+	]
+	var placed_xz: Array[Vector2] = []
+	var min_sep := 1.15
+
+	for ps in pier_specs:
+		if out.size() >= count:
+			break
+		var off: Vector3 = ps["off"] as Vector3
+		var wx := base.x + off.x
+		var wz := base.z + off.z
+		var wy := (base.y + deck.end.y) if deck.has_point(Vector3(off.x, 0.02, off.z)) else tile_map.world_surface_y(wx, wz)
+		placed_xz.append(Vector2(wx, wz))
+		out.append({"pos": Vector3(wx, wy, wz), "face": ps["face"] as Vector3})
+
+	for ss in shore_specs:
+		if out.size() >= count:
+			break
+		var off_s: Vector3 = ss["off"] as Vector3
+		var wx_s := base.x + off_s.x
+		var wz_s := base.z + off_s.z
+		var cell_s := IsleTileMapScript.world_to_cell(wx_s, wz_s)
+		if tile_map.in_bounds(cell_s.x, cell_s.y) and tile_map.get_walkable_land(cell_s.x, cell_s.y) and not tile_map.is_water_cell(cell_s.x, cell_s.y):
+			var ok_sep := true
+			for prev_p in placed_xz:
+				if prev_p.distance_to(Vector2(wx_s, wz_s)) < min_sep:
+					ok_sep = false
+					break
+			if ok_sep:
+				var wy_s := tile_map.world_surface_y(wx_s, wz_s)
+				placed_xz.append(Vector2(wx_s, wz_s))
+				out.append({"pos": Vector3(wx_s, wy_s, wz_s), "face": ss["face"] as Vector3})
+
+	# Fallback spiral search on walkable shore cells near airport pier if >5 residents need extra space
+	if out.size() < count:
+		var at := tile_map.get_airport_tile()
+		for r in range(1, 6):
+			if out.size() >= count:
+				break
+			for dz in range(-r, 1):
+				if out.size() >= count:
+					break
+				for dx in range(-r, r + 1):
+					if out.size() >= count:
+						break
+					var cx := at.x + dx
+					var cz := at.y + dz - 1
+					if not tile_map.in_bounds(cx, cz) or not tile_map.get_walkable_land(cx, cz) or tile_map.is_water_cell(cx, cz):
+						continue
+					var cw := tile_map.cell_center_world(cx, cz)
+					var ok_fb := true
+					for prev_p2 in placed_xz:
+						if prev_p2.distance_to(Vector2(cw.x, cw.z)) < min_sep:
+							ok_fb = false
+							break
+					if ok_fb:
+						placed_xz.append(Vector2(cw.x, cw.z))
+						out.append({"pos": cw, "face": Vector3(-0.20 if dx > 0 else 0.20, 0.0, 1.0)})
+	return out
+
+
+func _sync_startup_dock_preview_residents() -> void:
+	if not _startup_select_mode or tile_map == null or _outdoor_root == null:
+		_clear_startup_dock_preview_residents()
+		return
+	if _startup_preview_slot.is_empty() or not bool(_startup_preview_slot.get("exists", false)) or String(_startup_preview_slot.get("status", "corrupt")) == "corrupt":
+		_clear_startup_dock_preview_residents()
+		return
+	var res_raw: Variant = _startup_preview_slot.get("preview_residents", [])
+	if not (res_raw is Array) or (res_raw as Array).is_empty():
+		_clear_startup_dock_preview_residents()
+		return
+	var res_list: Array = res_raw as Array
+	var sig := JSON.stringify({
+		"slot": String(_startup_preview_slot.get("slot_id", "")),
+		"seed": int(_startup_preview_slot.get("world_seed", 0)),
+		"layout": int(_startup_preview_slot.get("layout_id", 0)),
+		"lake": bool(_startup_preview_slot.get("is_lake", false)),
+		"res": res_list,
+		"designs": _startup_preview_slot.get("designs", {}),
+	})
+	if sig == _startup_dock_preview_sig and _startup_dock_preview_root != null and is_instance_valid(_startup_dock_preview_root):
+		return
+	_clear_startup_dock_preview_residents()
+	_startup_dock_preview_sig = sig
+
+	var cat: ValleyCatalog = game.get("catalog") as ValleyCatalog if game != null else null
+	var reg := ValleyCharacterRegistry.get_shared(cat)
+	if reg == null:
+		return
+
+	var ds_inst: IsleDesignsScript = null
+	var ds_v: Variant = _startup_preview_slot.get("designs", null)
+	if ds_v is Dictionary and not (ds_v as Dictionary).is_empty():
+		ds_inst = IsleDesignsScript.new()
+		ds_inst.from_dict(ds_v as Dictionary)
+
+	var spots := _resolve_startup_dock_staging_spots(mini(res_list.size(), 8))
+	if spots.is_empty():
+		return
+
+	_startup_dock_preview_root = Node3D.new()
+	_startup_dock_preview_root.name = "IsleStartupDockPreviewResidents"
+	_outdoor_root.add_child(_startup_dock_preview_root)
+
+	var pitch_d := float(game.get("cam_pitch_deg")) if game != null else -28.5
+	var yaw_d := float(game.get("cam_yaw_deg")) if game != null else 0.0
+	var maker_sc := load("res://scripts/valley_character_maker.gd")
+
+	for i in range(mini(res_list.size(), spots.size())):
+		var ent_v: Variant = res_list[i]
+		if not (ent_v is Dictionary):
+			continue
+		var ent := ent_v as Dictionary
+		var cid := String(ent.get("char_id", "res_%d" % i)).strip_edges().to_lower()
+		var role := String(ent.get("role", "resident"))
+		var disp := String(ent.get("display_name", cid)).strip_edges()
+		if disp.is_empty():
+			disp = cid
+		var base_rec: Dictionary = {}
+		var raw_rec_v: Variant = ent.get("recipe", null)
+		if raw_rec_v is Dictionary and not (raw_rec_v as Dictionary).is_empty() and maker_sc != null:
+			base_rec = maker_sc.call("read_recipe", raw_rec_v as Dictionary) as Dictionary
+		if base_rec.is_empty():
+			if cid == "clover" or role == "hero":
+				base_rec = IsleOnboardingScript.get_preset_base_recipe(String(ent.get("preset", "clover")))
+			elif cid == "starter_uchi" or role == "manager":
+				var p_pre := String(ent.get("preset", _startup_preview_slot.get("partner_preset", "")))
+				base_rec = IsleOnboardingScript.get_partner_preset_recipe(p_pre)
+			else:
+				base_rec = IsleOnboardingScript.get_preset_base_recipe("clover")
+
+		var cl_use: IsleClosetScript = null
+		var cl_v: Variant = ent.get("closet", null)
+		if cl_v is Dictionary and not (cl_v as Dictionary).is_empty():
+			var tmp_cl := IsleClosetScript.new()
+			tmp_cl.from_dict(cl_v as Dictionary)
+			if tmp_cl.bootstrapped:
+				cl_use = tmp_cl
+
+		var reg_cid := "isle_title_prev_%d_%s" % [i, cid]
+		var baked := IsleClosetScript.bake_live_player_record(base_rec, cl_use, ds_inst, reg, disp, reg_cid)
+		if baked.is_empty():
+			continue
+
+		var spot: Dictionary = spots[i]
+		var wp: Vector3 = spot["pos"] as Vector3
+		var face_v: Vector3 = spot["face"] as Vector3
+		var actor := ValleyResidentActor.new()
+		actor.name = "PreviewResident_%s" % cid
+		actor.symbol_only_reactions = true
+		_startup_dock_preview_root.add_child(actor)
+		actor.setup_resident_from_record(baked, wp, {}, pitch_d, yaw_d, false)
+		actor.set_occlusion_hint(false)
+		actor.face_towards_world_pos(wp + face_v)
+		actor.set_meta("preview_char_id", cid)
+		actor.set_meta("preview_display_name", disp)
+		_startup_dock_preview_actors.append(actor)
+
+
+func _apply_startup_save_preview_slot(slot_info: Dictionary) -> void:
+	if not _startup_select_mode or tile_map == null:
+		return
+	var valid_slot := not slot_info.is_empty() and bool(slot_info.get("exists", false)) and String(slot_info.get("status", "corrupt")) != "corrupt"
+	var prev_slot := _startup_preview_slot
+	_startup_preview_slot = slot_info.duplicate(true) if valid_slot else {}
+
+	var target_lake := bool(_startup_preview_slot.get("is_lake", false)) if valid_slot else false
+	var target_hemi := "south" if (valid_slot and String(_startup_preview_slot.get("hemisphere", "north")) == "south") else "north"
+	var target_layout := clampi(int(_startup_preview_slot.get("layout_id", 0)), 0, 5) if valid_slot else 0
+	var target_seed := int(_startup_preview_slot.get("world_seed", session.world_seed)) if valid_slot else session.world_seed
+	var target_params: Dictionary = (_startup_preview_slot.get("gen_params", {}) as Dictionary) if (valid_slot and _startup_preview_slot.get("gen_params") is Dictionary) else {}
+	var prev_seed := int(prev_slot.get("world_seed", session.world_seed)) if not prev_slot.is_empty() else session.world_seed
+	var prev_params: Dictionary = (prev_slot.get("gen_params", {}) as Dictionary) if (not prev_slot.is_empty() and prev_slot.get("gen_params") is Dictionary) else {}
+
+	_startup_preview_hemi = target_hemi
+	var vis := _resolve_visual_season_state()
+	var s_id := String(vis["season_id"])
+	var snow := float(vis["snow_cover"])
+	var sakura := bool(vis["sakura_tinted"])
+
+	var needs_regen := (
+		tile_map.is_lake() != target_lake
+		or tile_map.hemisphere != target_hemi
+		or tile_map.layout_id != target_layout
+		or prev_seed != target_seed
+		or prev_params != target_params
+	)
+	if needs_regen:
+		_last_vista_frame_sig = ""
+		_last_checkin_hemi_preview_sig = ""
+		var nm := String(_startup_preview_slot.get("island_name", "")) if valid_slot else ""
+		if nm.is_empty():
+			nm = String(IsleIslandGenScript.LAKE_NAMES[0]) if target_lake else "MaiValley"
+		IsleIslandGenScript.generate_island(tile_map, target_seed, target_layout, target_hemi, nm, target_lake, target_params)
+		if terrain_chunks != null:
+			terrain_chunks.clear_all_chunks()
+			terrain_chunks.apply_season_state(s_id, snow)
+			terrain_chunks.sync_grid_data_texture()
+		if world_props != null:
+			world_props.clear_dynamic_props()
+			world_props.set_season_state(s_id, sakura, false)
+			world_props.rebuild_landmarks(onboarding, town_hall, villagers)
+	frame_checkin_harbor_vista(true)
+	_sync_startup_dock_preview_residents()
+
+
 func _apply_startup_save_preview(is_lake: bool, hemi: String) -> void:
 	if not _startup_select_mode or tile_map == null:
 		return
@@ -21649,10 +22025,12 @@ func _apply_startup_save_preview(is_lake: bool, hemi: String) -> void:
 			world_props.set_season_state(s_id, sakura, false)
 			world_props.rebuild_landmarks(onboarding, town_hall, villagers)
 	frame_checkin_harbor_vista(true)
+	_sync_startup_dock_preview_residents()
 
 
 func _restore_from_checkin_vista() -> void:
 	_cancel_checkin_preview()
+	_clear_startup_dock_preview_residents()
 	if not _checkin_vista_active:
 		return
 	_checkin_vista_active = false

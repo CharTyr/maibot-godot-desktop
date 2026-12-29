@@ -267,13 +267,18 @@ func _run() -> void:
 	diy_m.setup(db, kernel.pockets, kernel.diy, null, null)
 	root.add_child(diy_m)
 	diy_m.set_anchors_preset(Control.PRESET_TOP_LEFT)
-	diy_m.open_modal_for("clover", kernel.pockets, "麦麦", 1, kernel.home, true, "freeform_cook", "stove")
-	for vp_sz in [Vector2(1320, 828), Vector2(540, 360)]:
+	# Opening stove defaults directly to playful freeform kitchen stage when cooking is unlocked!
+	diy_m.open_modal_for("clover", kernel.pockets, "麦麦", 1, kernel.home, true, "cooking", "stove")
+	_assert(diy_m.freeform_mode, "5.2b Opening stove defaults directly into freeform culinary stage")
+	diy_m._apply_chef_whim()
+	_assert(not diy_m._free_pot.is_empty(), "5.2c Chef's Whim ([随手配]) populates harmonious ingredients from pantry", diy_m._free_pot)
+	for vp_sz in [Vector2(1320, 828), Vector2(540, 360), Vector2(440, 276)]:
 		diy_m.size = vp_sz
 		diy_m._compute_layout()
 		var pr: Rect2 = diy_m.get_panel_rect()
 		_assert(pr.position.x >= 0.0 and pr.position.y >= 0.0 and pr.end.x <= vp_sz.x and pr.end.y <= vp_sz.y, "5.3 Freeform IsleDiyModal fits viewport at %dx%d" % [int(vp_sz.x), int(vp_sz.y)], pr)
-		_assert(diy_m._tab_rects.size() == 5 and diy_m._free_pot_rects.size() == 4, "5.4 Freeform IsleDiyModal builds 5 method tabs & 4 pot slots at %dx%d" % [int(vp_sz.x), int(vp_sz.y)])
+		_assert(diy_m._tab_rects.size() == 5 and diy_m._free_pot_rects.size() == 4 and diy_m._free_glaze_rects.size() == 4, "5.4 Freeform IsleDiyModal builds 5 method tabs, 4 glaze swatches & 4 pot tokens at %dx%d" % [int(vp_sz.x), int(vp_sz.y)])
+		_assert(diy_m._right_lcd_r.encloses(diy_m._free_stage_rect) and diy_m._free_stage_rect.has_area(), "5.4b 3D Culinary Stage fits strictly inside right LCD at %dx%d" % [int(vp_sz.x), int(vp_sz.y)], diy_m._free_stage_rect)
 		for tr in diy_m._tab_rects:
 			_assert(tr.position.x >= pr.position.x and tr.end.x <= pr.end.x, "5.5 Method tab fits inside panel at %dx%d" % [int(vp_sz.x), int(vp_sz.y)], tr)
 		for p_r in diy_m._free_pot_rects:

@@ -38,8 +38,6 @@ var _target_yaw_deg: float = DEFAULT_YAW_DEG
 var _yaw_animating: bool = false
 var _bounce_t: float = -1.0
 var _sizzle_t: float = -1.0
-var _live_steam_timer: float = 0.0
-var _has_hot_dish: bool = false
 
 
 func _init() -> void:
@@ -389,8 +387,6 @@ func _rebuild_if_needed() -> void:
 
 	_build_hearth_pedestal()
 	if not _dna.is_empty() and db != null:
-		var ev: Dictionary = IsleProceduralCookingScript.evaluate_dna(_dna, db)
-		_has_hot_dish = bool(ev.get("is_hot", true))
 		var dish_node: Node3D = IsleItemModelForgeScript.build_item_model(
 			IsleProceduralCookingScript.CUSTOM_DISH_ITEM_ID,
 			db,
@@ -401,7 +397,6 @@ func _rebuild_if_needed() -> void:
 		)
 		_dish_root.add_child(dish_node)
 	else:
-		_has_hot_dish = (_method != "chill")
 		_build_waiting_vessel()
 
 

@@ -11,6 +11,7 @@ const IsleContentDBScript = preload("res://scripts/isle/core/isle_content_db.gd"
 const IslePocketsScript = preload("res://scripts/isle/player/isle_pockets.gd")
 const IsleDiyScript = preload("res://scripts/isle/activities/isle_diy.gd")
 const IsleProceduralCookingScript = preload("res://scripts/isle/activities/isle_procedural_cooking.gd")
+const IsleCulinaryStageScript = preload("res://scripts/isle/ui/isle_culinary_stage.gd")
 
 signal craft_requested(recipe_id: String, batch_qty: int)
 signal customize_requested(pocket_slot: int, variant_id: String)
@@ -139,15 +140,33 @@ var _pending_freeform_payload: Dictionary = {}
 
 # Freeform Procedural Cooking Composer state
 var freeform_mode: bool = false
+var _stove_prefer_freeform: bool = true
 var _free_method: String = "stew"
 var _free_glaze_idx: int = 0
 var _free_seed: int = 0
 var _free_pot: Array[Dictionary] = [] # [{id, qty}] up to 4 distinct
 var _free_custom_name: String = ""
 var _free_save_recipe: bool = true
+var _whim_cycle_seed: int = 0
 var _name_edit: LineEdit = null
+var _culinary_stage: IsleCulinaryStageScript = null
+var _fg_overlay: Control = null
 var _syncing_name_edit: bool = false
 var _cached_free_ingredients: Array[Dictionary] = [] # [{id, have, used, rem}]
+
+# Interactive 3D Stage Spin, Drag-to-Toss & Parabolic Toss Arcs
+var _stage_spinning: bool = false
+var _stage_spin_last_x: float = 0.0
+var _drag_cand_idx: int = -1
+var _drag_press_pos: Vector2 = Vector2.ZERO
+var _drag_active: bool = false
+var _drag_item_id: String = ""
+var _drag_have_qty: int = 0
+var _drag_pos: Vector2 = Vector2.ZERO
+var _flying_tosses: Array[Dictionary] = []
+var _pot_puffs: Array[Dictionary] = []
+var _fg_hover_rect: Rect2 = Rect2()
+var _fg_hover_text: String = ""
 
 var _panel_rect: Rect2 = Rect2()
 var _close_rect: Rect2 = Rect2()
@@ -155,12 +174,16 @@ var _filter_rect: Rect2 = Rect2()
 var _studio_btn_rect: Rect2 = Rect2()
 var _tabletop_btn_rect: Rect2 = Rect2()
 var _freeform_toggle_rect: Rect2 = Rect2()
+var _free_whim_rect: Rect2 = Rect2()
 var _custom_rec_edit_rect: Rect2 = Rect2()
 var _custom_rec_del_rect: Rect2 = Rect2()
 var _free_name_rect: Rect2 = Rect2()
+var _free_stage_rect: Rect2 = Rect2()
 var _free_glaze_rect: Rect2 = Rect2()
+var _free_glaze_rects: Array[Rect2] = []
 var _free_seed_rect: Rect2 = Rect2()
 var _free_pot_rects: Array[Rect2] = []
+var _free_stat_y: float = 0.0
 var _free_save_rect: Rect2 = Rect2()
 var _free_clear_rect: Rect2 = Rect2()
 var _tab_rects: Array[Rect2] = []
@@ -195,8 +218,37 @@ func _ready() -> void:
 	set_anchors_preset(Control.PRESET_FULL_RECT)
 	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	set_process(false)
+	_build_culinary_stage()
 	_build_name_edit()
+	_build_fg_overlay()
 	resized.connect(_on_resized)
+
+
+func _build_culinary_stage() -> void:
+	if _culinary_stage != null:
+		return
+	_culinary_stage = IsleCulinaryStageScript.new()
+	_culinary_stage.name = "CulinaryStage3D"
+	_culinary_stage.visible = false
+	add_child(_culinary_stage)
+
+
+func _build_fg_overlay() -> void:
+	if _fg_overlay != null:
+		return
+	_fg_overlay = Control.new()
+	_fg_overlay.name = "CulinaryFgOverlay"
+	_fg_overlay.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_fg_overlay.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_fg_overlay.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	_fg_overlay.z_index = 2
+	_fg_overlay.draw.connect(_draw_fg_overlay)
+	add_child(_fg_overlay)
+
+
+func _request_fg_redraw() -> void:
+	if _fg_overlay != null and is_instance_valid(_fg_overlay):
+		_fg_overlay.queue_redraw()
 
 
 func _build_name_edit() -> void:
@@ -228,25 +280,36 @@ func _build_name_edit() -> void:
 
 
 func _sync_name_edit_visibility() -> void:
-	if _name_edit == null:
-		return
-	var show_le := is_open and visible and freeform_mode and _free_name_rect.has_area()
-	_name_edit.visible = show_le
-	if show_le:
-		_name_edit.position = _free_name_rect.position
-		_name_edit.size = _free_name_rect.size
-		var live_dna := _current_freeform_dna()
-		var def_nm := "自拟菜名"
-		if not live_dna.is_empty():
-			var ev := IsleProceduralCookingScript.evaluate_dna(live_dna, db)
-			def_nm = String(ev.get("default_name_zh", "私房料理"))
-		_name_edit.placeholder_text = def_nm
-		if _name_edit.text != _free_custom_name and not _name_edit.has_focus():
-			_syncing_name_edit = true
-			_name_edit.text = _free_custom_name
-			_syncing_name_edit = false
-	elif _name_edit.has_focus():
-		_name_edit.release_focus()
+	var show_free := is_open and visible and freeform_mode
+	var live_dna := _current_freeform_dna()
+	if _name_edit != null:
+		var show_le := show_free and _free_name_rect.has_area()
+		_name_edit.visible = show_le
+		if show_le:
+			_name_edit.position = _free_name_rect.position
+			_name_edit.size = _free_name_rect.size
+			var def_nm := "自拟菜名"
+			if not live_dna.is_empty():
+				var ev := IsleProceduralCookingScript.evaluate_dna(live_dna, db)
+				def_nm = String(ev.get("default_name_zh", "私房料理"))
+			_name_edit.placeholder_text = def_nm
+			if _name_edit.text != _free_custom_name and not _name_edit.has_focus():
+				_syncing_name_edit = true
+				_name_edit.text = _free_custom_name
+				_syncing_name_edit = false
+		elif _name_edit.has_focus():
+			_name_edit.release_focus()
+	if _culinary_stage != null and is_instance_valid(_culinary_stage):
+		var show_st := show_free and _free_stage_rect.size.x >= 24.0 and _free_stage_rect.size.y >= 24.0
+		_culinary_stage.visible = show_st
+		if show_st:
+			var inner_st := _free_stage_rect.grow(-2.0)
+			_culinary_stage.position = inner_st.position
+			_culinary_stage.size = inner_st.size
+			if _culinary_stage.db != db or _culinary_stage.catalog != catalog:
+				_culinary_stage.configure(db, catalog)
+			_culinary_stage.set_culinary_state(live_dna, _free_method, _current_freeform_glaze_id())
+	_request_fg_redraw()
 
 
 func _current_freeform_glaze_id() -> String:
@@ -318,6 +381,7 @@ func _load_recipe_into_freeform(rec: Dictionary) -> void:
 	if rec.is_empty():
 		return
 	freeform_mode = true
+	_stove_prefer_freeform = true
 	_free_method = String(rec.get("method", "stew"))
 	var g_id := String(rec.get("glaze", "cream"))
 	_free_glaze_idx = 0
@@ -340,6 +404,139 @@ func _load_recipe_into_freeform(rec: Dictionary) -> void:
 	_page = 0
 	_invalidate_recipe_cache()
 	_compute_layout()
+	if _culinary_stage != null and is_instance_valid(_culinary_stage):
+		_culinary_stage.trigger_spin_step(72.0)
+	_request_visible_thumbs()
+	queue_redraw()
+
+
+func _pot_stage_target_pos() -> Vector2:
+	if _free_stage_rect.has_area():
+		return Vector2(_free_stage_rect.get_center().x, _free_stage_rect.position.y + _free_stage_rect.size.y * 0.56)
+	return _right_lcd_r.get_center()
+
+
+func _spawn_pot_puffs(at_pos: Vector2, count: int = 5) -> void:
+	if DisplayServer.get_name() == "headless":
+		return
+	var cols: Array[Color] = [Color("#FFF8EA"), Color("#F8D466"), Color("#8FD6A0"), Color("#F29A68")]
+	for i in range(count):
+		var spread: float = (float(i) - float(count - 1) * 0.5) * 11.0
+		_pot_puffs.append({
+			"pos": at_pos + Vector2(spread * 0.45, -4.0),
+			"vel": Vector2(spread * 1.15, -36.0 - float(i % 3) * 12.0),
+			"t": 0.0,
+			"dur": 0.30 + float(i % 2) * 0.06,
+			"col": cols[i % cols.size()],
+			"sz": 4.0 if (i % 2 == 0) else 3.0,
+		})
+	set_process(true)
+	_request_fg_redraw()
+
+
+func _spawn_ingredient_toss(item_id: String, from_pos: Vector2, to_pos: Vector2, into_pot: bool = true, delay_s: float = 0.0) -> void:
+	if DisplayServer.get_name() == "headless":
+		return
+	_flying_tosses.append({
+		"item_id": item_id,
+		"from": from_pos,
+		"to": to_pos,
+		"t": -delay_s,
+		"dur": 0.19,
+		"into_pot": into_pot,
+	})
+	set_process(true)
+	_request_fg_redraw()
+
+
+func _try_toss_into_pot(item_id: String, max_have: int, from_pos: Vector2, immediate_drop: bool) -> bool:
+	if not _add_ingredient_to_pot(item_id, max_have):
+		return false
+	_sync_name_edit_visibility()
+	var target_p := _pot_stage_target_pos()
+	if immediate_drop:
+		if _culinary_stage != null and is_instance_valid(_culinary_stage):
+			_culinary_stage.trigger_toss_bounce()
+		_spawn_pot_puffs(target_p, 6)
+	else:
+		_spawn_ingredient_toss(item_id, from_pos, target_p, true, 0.0)
+	ValleyPocketUiTheme.play_sfx("press", self)
+	_request_visible_thumbs()
+	queue_redraw()
+	return true
+
+
+func _apply_chef_whim() -> void:
+	if _recipe_cache_dirty:
+		_rebuild_recipe_cache()
+	if _cached_free_ingredients.is_empty():
+		ValleyPocketUiTheme.play_sfx("deny", self)
+		return
+	_whim_cycle_seed += 1
+	var n_avail: int = _cached_free_ingredients.size()
+	var anchor_idx: int = posmod(_whim_cycle_seed * 3 - 2, n_avail)
+	var anchor_id := String(_cached_free_ingredients[anchor_idx]["id"])
+	var anchor_role := String(IsleProceduralCookingScript.classify_ingredient(anchor_id, db).get("role", "veggie"))
+	var savory_anchor: bool = anchor_role in ["fish", "seafood", "mushroom", "veggie"]
+
+	# Pick a fitting culinary method & glaze for fun variety
+	if anchor_role in ["fish", "seafood"]:
+		_free_method = "sear" if (_whim_cycle_seed % 2 == 0) else "stew"
+	elif anchor_role == "fruit":
+		var fruit_methods: Array[String] = ["chill", "bake", "brew"]
+		_free_method = fruit_methods[posmod(_whim_cycle_seed, fruit_methods.size())]
+	elif anchor_role == "floral":
+		_free_method = "brew"
+	else:
+		var all_m: Array[String] = ["stew", "sear", "bake", "chill"]
+		_free_method = all_m[posmod(_whim_cycle_seed, all_m.size())]
+
+	_free_glaze_idx = posmod(_free_glaze_idx + 1, IsleProceduralCookingScript.GLAZES.size())
+	_free_seed = posmod(_whim_cycle_seed, IsleProceduralCookingScript.MAX_PLATING_SEEDS)
+	_free_pot.clear()
+	_free_custom_name = ""
+	if _name_edit != null:
+		_syncing_name_edit = true
+		_name_edit.text = ""
+		_syncing_name_edit = false
+
+	var want_types: int = mini(n_avail, 2 + (_whim_cycle_seed % 2))
+	var chosen: Array[Dictionary] = [{"id": anchor_id, "have": int(_cached_free_ingredients[anchor_idx]["have"])}]
+	for step_i in range(1, n_avail):
+		if chosen.size() >= want_types:
+			break
+		var c_idx: int = posmod(anchor_idx + step_i * 2 - 1, n_avail)
+		var cid_i := String(_cached_free_ingredients[c_idx]["id"])
+		var dup := false
+		for ex in chosen:
+			if String(ex["id"]) == cid_i:
+				dup = true
+				break
+		if dup:
+			continue
+		var c_role := String(IsleProceduralCookingScript.classify_ingredient(cid_i, db).get("role", "veggie"))
+		if savory_anchor and c_role == "sweetener" and n_avail > 3:
+			continue
+		if not savory_anchor and c_role in ["fish", "seafood"] and n_avail > 3:
+			continue
+		chosen.append({"id": cid_i, "have": int(_cached_free_ingredients[c_idx]["have"])})
+
+	var target_p := _pot_stage_target_pos()
+	for ci_w in range(chosen.size()):
+		var wid := String(chosen[ci_w]["id"])
+		var whave := int(chosen[ci_w]["have"])
+		_add_ingredient_to_pot(wid, whave)
+		var src_p := _left_lcd_r.get_center()
+		for cd_r in _card_rects:
+			if String(cd_r.get("item_id", "")) == wid:
+				src_p = (cd_r["rect"] as Rect2).get_center()
+				break
+		_spawn_ingredient_toss(wid, src_p, target_p, true, float(ci_w) * 0.055)
+	if DisplayServer.get_name() == "headless" or _flying_tosses.is_empty():
+		if _culinary_stage != null and is_instance_valid(_culinary_stage):
+			_culinary_stage.trigger_toss_bounce()
+	_sync_name_edit_visibility()
+	ValleyPocketUiTheme.play_sfx("confirm", self)
 	_request_visible_thumbs()
 	queue_redraw()
 
@@ -598,12 +795,20 @@ func open_modal(p_at_workbench: bool = true, initial_tab: String = "", p_station
 		open_woodcraft_studio_requested.emit(at_workbench, station_mode)
 		return
 
-	freeform_mode = (want_tab == "freeform_cook")
+	if want_tab == "freeform_cook":
+		freeform_mode = true
+	elif want_tab == "cooking_book":
+		freeform_mode = false
+	elif station_mode == "stove" and at_workbench and diy != null and diy.cooking_unlocked and want_tab in ["", "cooking"]:
+		freeform_mode = _stove_prefer_freeform
+	else:
+		freeform_mode = false
+
 	if freeform_mode:
 		_cat_filter = "cooking"
-	elif not want_tab.is_empty() and not (want_tab in ["custom", "customize", "woodcraft"]):
+	elif not want_tab.is_empty() and not (want_tab in ["custom", "customize", "woodcraft", "cooking_book"]):
 		_cat_filter = want_tab
-	elif station_mode == "stove":
+	elif station_mode == "stove" or want_tab == "cooking_book":
 		_cat_filter = "cooking"
 	elif _cat_filter == "cooking" and station_mode != "stove":
 		_cat_filter = "all"
@@ -613,6 +818,13 @@ func open_modal(p_at_workbench: bool = true, initial_tab: String = "", p_station
 	_batch_qty = 1
 	_page = 0
 	_craft_anim_t = -1.0
+	_stage_spinning = false
+	_drag_cand_idx = -1
+	_drag_active = false
+	_flying_tosses.clear()
+	_pot_puffs.clear()
+	if _culinary_stage != null and is_instance_valid(_culinary_stage):
+		_culinary_stage.set_sizzle_progress(-1.0)
 	set_process(false)
 	_kstate.reset(self)
 	_invalidate_recipe_cache()
@@ -631,6 +843,13 @@ func close_modal() -> void:
 	is_open = false
 	freeform_mode = false
 	_craft_anim_t = -1.0
+	_stage_spinning = false
+	_drag_cand_idx = -1
+	_drag_active = false
+	_flying_tosses.clear()
+	_pot_puffs.clear()
+	if _culinary_stage != null and is_instance_valid(_culinary_stage):
+		_culinary_stage.set_sizzle_progress(-1.0)
 	_pending_craft_id = ""
 	_pending_freeform_payload.clear()
 	_pending_craft_cid = ""
@@ -754,30 +973,85 @@ func get_panel_rect() -> Rect2:
 
 
 func _process(delta: float) -> void:
-	if not is_open or _craft_anim_t < 0.0:
+	if not is_open:
 		set_process(false)
 		return
-	_craft_anim_t += delta
-	queue_redraw()
-	if _craft_anim_t >= 0.55:
-		_craft_anim_t = -1.0
-		set_process(false)
-		if not _pending_freeform_payload.is_empty():
-			var fpl := _pending_freeform_payload.duplicate(true)
-			_pending_freeform_payload.clear()
-			custom_craft_requested.emit(fpl)
-			_invalidate_recipe_cache()
-			_compute_layout()
-			_request_visible_thumbs()
-			queue_redraw()
-			return
-		var rid := _pending_craft_id
-		var bq := _pending_craft_qty
-		_pending_craft_id = ""
-		craft_requested.emit(rid, bq)
-		_invalidate_recipe_cache()
-		_clamp_batch_qty()
+	var keep_running := false
+
+	if not _flying_tosses.is_empty():
+		var fi: int = _flying_tosses.size() - 1
+		while fi >= 0:
+			var ft: Dictionary = _flying_tosses[fi]
+			var nt: float = float(ft.get("t", 0.0)) + delta
+			var dur: float = maxf(0.08, float(ft.get("dur", 0.19)))
+			ft["t"] = nt
+			if nt >= dur:
+				var landed_into_pot: bool = bool(ft.get("into_pot", true))
+				var landed_to: Vector2 = ft.get("to", Vector2.ZERO) as Vector2
+				_flying_tosses.remove_at(fi)
+				if landed_into_pot:
+					if _culinary_stage != null and is_instance_valid(_culinary_stage):
+						_culinary_stage.trigger_toss_bounce()
+					_spawn_pot_puffs(landed_to, 5)
+			else:
+				_flying_tosses[fi] = ft
+				keep_running = true
+			fi -= 1
+		_request_fg_redraw()
+
+	if not _pot_puffs.is_empty():
+		var pi_p: int = _pot_puffs.size() - 1
+		while pi_p >= 0:
+			var pf: Dictionary = _pot_puffs[pi_p]
+			var pt: float = float(pf.get("t", 0.0)) + delta
+			var pdur: float = maxf(0.10, float(pf.get("dur", 0.30)))
+			if pt >= pdur:
+				_pot_puffs.remove_at(pi_p)
+			else:
+				pf["t"] = pt
+				var ppos: Vector2 = pf.get("pos", Vector2.ZERO) as Vector2
+				var pvel: Vector2 = pf.get("vel", Vector2.ZERO) as Vector2
+				pf["pos"] = ppos + pvel * delta
+				pf["vel"] = pvel * maxf(0.0, 1.0 - delta * 4.5)
+				_pot_puffs[pi_p] = pf
+				keep_running = true
+			pi_p -= 1
+		_request_fg_redraw()
+
+	if _craft_anim_t >= 0.0:
+		_craft_anim_t += delta
+		var sizzle_frac: float = clampf(_craft_anim_t / 0.55, 0.0, 1.0)
+		if freeform_mode and _culinary_stage != null and is_instance_valid(_culinary_stage):
+			_culinary_stage.set_sizzle_progress(sizzle_frac)
 		queue_redraw()
+		if _craft_anim_t >= 0.55:
+			_craft_anim_t = -1.0
+			if _culinary_stage != null and is_instance_valid(_culinary_stage):
+				_culinary_stage.set_sizzle_progress(-1.0)
+			if not _pending_freeform_payload.is_empty():
+				var fpl := _pending_freeform_payload.duplicate(true)
+				_pending_freeform_payload.clear()
+				custom_craft_requested.emit(fpl)
+				_invalidate_recipe_cache()
+				_compute_layout()
+				_spawn_pot_puffs(_pot_stage_target_pos(), 7)
+				_request_visible_thumbs()
+				queue_redraw()
+				if _flying_tosses.is_empty() and _pot_puffs.is_empty():
+					set_process(false)
+				return
+			var rid := _pending_craft_id
+			var bq := _pending_craft_qty
+			_pending_craft_id = ""
+			craft_requested.emit(rid, bq)
+			_invalidate_recipe_cache()
+			_clamp_batch_qty()
+			queue_redraw()
+		else:
+			keep_running = true
+
+	if not keep_running:
+		set_process(false)
 
 
 func _category_recipes() -> Array[Dictionary]:
@@ -881,9 +1155,12 @@ func _compute_layout() -> void:
 	if freeform_mode:
 		_studio_btn_rect = Rect2()
 		_tabletop_btn_rect = Rect2()
-		var ft_w := 68.0 if is_tiny else 84.0
+		var ft_w := 64.0 if is_tiny else 84.0
 		_freeform_toggle_rect = Rect2(_close_rect.position.x - ft_w - M.SP_8, py + pad, ft_w, hdr_h)
+		var wh_w := 64.0 if is_tiny else 84.0
+		_free_whim_rect = Rect2(_freeform_toggle_rect.position.x - wh_w - M.SP_4, py + pad, wh_w, hdr_h)
 	elif station_mode != "stove":
+		_free_whim_rect = Rect2()
 		var st_w := 68.0 if is_tiny else 92.0
 		_studio_btn_rect = Rect2(_filter_rect.position.x - st_w - M.SP_8, py + pad, st_w, hdr_h)
 		var tt_w := 56.0 if is_tiny else 66.0
@@ -894,6 +1171,7 @@ func _compute_layout() -> void:
 		else:
 			_freeform_toggle_rect = Rect2()
 	else:
+		_free_whim_rect = Rect2()
 		_studio_btn_rect = Rect2()
 		_tabletop_btn_rect = Rect2()
 		if can_show_cook_toggle:
@@ -922,21 +1200,24 @@ func _compute_layout() -> void:
 	_card_rects.clear()
 	_batch_rects.clear()
 	_free_pot_rects.clear()
+	_free_glaze_rects.clear()
 	_custom_rec_edit_rect = Rect2()
 	_custom_rec_del_rect = Rect2()
 	_free_name_rect = Rect2()
+	_free_stage_rect = Rect2()
 	_free_glaze_rect = Rect2()
 	_free_seed_rect = Rect2()
 	_free_save_rect = Rect2()
 	_free_clear_rect = Rect2()
 
-	var left_w := minf(276.0, floorf((inner_w - split_gap) * 0.56)) if is_tiny else (334.0 if _tier == M.TIER_WIDE_SHORT else floorf((inner_w - split_gap) * 0.58))
+	var left_ratio: float = 0.50 if freeform_mode else 0.56
+	var left_w: float = floorf((inner_w - split_gap) * left_ratio) if freeform_mode else (minf(276.0, floorf((inner_w - split_gap) * 0.56)) if is_tiny else (334.0 if _tier == M.TIER_WIDE_SHORT else floorf((inner_w - split_gap) * 0.58)))
 	var right_x := px + pad + left_w + split_gap
 	var right_w := px + pw - pad - right_x
 	_left_lcd_r = Rect2(px + pad, body_y, left_w, body_h)
 	_right_lcd_r = Rect2(right_x, body_y, right_w, body_h)
 
-	var cols := 3 if (is_tiny or left_w < 380.0) else 4
+	var cols := 3 if (freeform_mode or is_tiny or left_w < 380.0) else 4
 	var rows_vis := 3
 	var per_page := cols * rows_vis
 	var gap := M.SP_4 if (_tier != M.TIER_DESKTOP or vs.x < 740.0) else M.SP_8
@@ -980,11 +1261,12 @@ func _compute_layout() -> void:
 	var pag_r := Rect2(px + pad + M.SP_8, body_y + body_h - pag_h - M.SP_4, left_w - M.SP_16, pag_h)
 	_pag_rects = _calc_pag_rects(pag_r, _total_pages, is_tiny)
 
-	var r_in_pad := M.SP_8 if is_tiny else M.SP_12
-	var cta_h := M.H_KEY_SM if _tier != M.TIER_DESKTOP else M.H_KEY_MD
-	_craft_btn_rect = Rect2(right_x + r_in_pad, body_y + body_h - cta_h - M.SP_8, right_w - r_in_pad * 2.0, cta_h)
+	var ultra_short := (vs.y < 310.0)
+	var r_in_pad := 6.0 if ultra_short else (M.SP_8 if is_tiny else 10.0)
+	var cta_h := 22.0 if ultra_short else (M.H_KEY_SM if _tier != M.TIER_DESKTOP else M.H_KEY_MD)
+	_craft_btn_rect = Rect2(right_x + r_in_pad, body_y + body_h - cta_h - (4.0 if ultra_short else M.SP_8), right_w - r_in_pad * 2.0, cta_h)
 
-	var bh := M.H_KEY_SM
+	var bh := 20.0 if ultra_short else M.H_KEY_SM
 	var by := _craft_btn_rect.position.y - bh - M.SP_4
 	var row_w := right_w - r_in_pad * 2.0
 	_batch_row_rect = Rect2(right_x + r_in_pad, by, row_w, bh)
@@ -993,31 +1275,49 @@ func _compute_layout() -> void:
 		_batch_dec_rect = Rect2()
 		_batch_inc_rect = Rect2()
 		_batch_val_rect = Rect2()
-		var clr_w := 46.0 if is_tiny else 56.0
+		var clr_w := 44.0 if is_tiny else 54.0
 		_free_clear_rect = Rect2(roundf(_batch_row_rect.end.x - clr_w), by, clr_w, bh)
-		_free_save_rect = Rect2(_batch_row_rect.position.x, by, maxf(68.0, _free_clear_rect.position.x - _batch_row_rect.position.x - M.SP_4), bh)
-		var pbox := 44.0 if _tier != M.TIER_DESKTOP else 56.0
+		_free_save_rect = Rect2(_batch_row_rect.position.x, by, maxf(64.0, _free_clear_rect.position.x - _batch_row_rect.position.x - M.SP_4), bh)
+
 		var rx0 := right_x + r_in_pad
 		var ry0 := body_y + r_in_pad
-		var ix0 := rx0 + pbox + 8.0
-		var iw0 := right_x + right_w - r_in_pad - ix0
-		var nm_h := 22.0 if _tier != M.TIER_DESKTOP else 24.0
-		_free_name_rect = Rect2(ix0, ry0, maxf(64.0, iw0), nm_h)
-		var ctl_y := ry0 + nm_h + 4.0
-		var ctl_h := 20.0 if _tier != M.TIER_DESKTOP else 24.0
-		var half_ctl := floorf((iw0 - 4.0) * 0.5)
-		_free_glaze_rect = Rect2(ix0, ctl_y, maxf(40.0, half_ctl), ctl_h)
-		_free_seed_rect = Rect2(ix0 + half_ctl + 4.0, ctl_y, maxf(40.0, iw0 - half_ctl - 4.0), ctl_h)
-		var pot_top := ry0 + maxf(pbox, nm_h + ctl_h + 4.0) + (22.0 if _tier != M.TIER_DESKTOP else 26.0)
-		var pot_bot := by - 6.0
-		var pot_avail_h := maxf(44.0, pot_bot - pot_top)
-		var slot_gap := 4.0 if is_tiny else 6.0
-		var slot_w := floorf((row_w - slot_gap) * 0.5)
-		var slot_h := clampf(floorf((pot_avail_h - slot_gap) * 0.5), 20.0, 38.0)
+		var nm_h := 20.0 if ultra_short else (22.0 if _tier != M.TIER_DESKTOP else 24.0)
+		var seed_w := 48.0 if is_tiny else 66.0
+		_free_seed_rect = Rect2(roundf(rx0 + row_w - seed_w), ry0, seed_w, nm_h)
+		_free_name_rect = Rect2(rx0, ry0, maxf(64.0, _free_seed_rect.position.x - rx0 - M.SP_4), nm_h)
+
+		var stat_band_h := 14.0 if ultra_short else 16.0
+		_free_stat_y = by - 5.0
+		var tok_h := 20.0 if ultra_short else (26.0 if is_tiny else 30.0)
+		var tok_y := by - stat_band_h - tok_h - 3.0
+		var tok_gap := 4.0
+		var tok_w := floorf((row_w - tok_gap * 3.0) / 4.0)
 		for pi in range(4):
-			var pc := pi % 2
-			var pr_idx := pi / 2
-			_free_pot_rects.append(Rect2(rx0 + float(pc) * (slot_w + slot_gap), pot_top + float(pr_idx) * (slot_h + slot_gap), slot_w, slot_h))
+			var cur_tw_p := tok_w if pi < 3 else (rx0 + row_w - (rx0 + float(pi) * (tok_w + tok_gap)))
+			_free_pot_rects.append(Rect2(rx0 + float(pi) * (tok_w + tok_gap), tok_y, cur_tw_p, tok_h))
+
+		var stg_top := ry0 + nm_h + (3.0 if ultra_short else 5.0)
+		var stg_bot := tok_y - (3.0 if ultra_short else 5.0)
+		var stg_h := maxf(28.0, stg_bot - stg_top)
+		_free_stage_rect = Rect2(rx0, stg_top, row_w, stg_h)
+
+		var sw_sz := 12.0 if stg_h < 68.0 else (15.0 if is_tiny else 17.0)
+		var sw_gap := 3.0
+		var sx0 := _free_stage_rect.position.x + 6.0
+		var sy0 := _free_stage_rect.position.y + 6.0
+		if stg_h >= sw_sz * 4.0 + sw_gap * 3.0 + 12.0:
+			for gi in range(IsleProceduralCookingScript.GLAZES.size()):
+				_free_glaze_rects.append(Rect2(sx0, sy0 + float(gi) * (sw_sz + sw_gap), sw_sz, sw_sz))
+		else:
+			for gi2 in range(IsleProceduralCookingScript.GLAZES.size()):
+				var gc := gi2 % 2
+				var gr := gi2 / 2
+				_free_glaze_rects.append(Rect2(sx0 + float(gc) * (sw_sz + sw_gap), sy0 + float(gr) * (sw_sz + sw_gap), sw_sz, sw_sz))
+		if not _free_glaze_rects.is_empty():
+			var u_r := _free_glaze_rects[0]
+			for gr_i in _free_glaze_rects:
+				u_r = u_r.merge(gr_i)
+			_free_glaze_rect = u_r
 	else:
 		var lbl_w := 30.0 if is_tiny else 36.0
 		var step_w := minf(row_w - lbl_w - M.SP_4, 152.0 if not is_tiny else 124.0)
@@ -1077,8 +1377,11 @@ func _collect_hit_rects() -> Dictionary:
 	if nr.has_area() and _page + 1 < _total_pages:
 		hits["pag_next"] = nr
 	if freeform_mode:
-		if _free_glaze_rect.has_area():
-			hits["free_glaze"] = _free_glaze_rect
+		if _free_whim_rect.has_area() and not _cached_free_ingredients.is_empty():
+			hits["free_whim"] = _free_whim_rect
+		for gi_h in range(_free_glaze_rects.size()):
+			if _free_glaze_rects[gi_h].has_area():
+				hits["glaze_%d" % gi_h] = _free_glaze_rects[gi_h]
 		if _free_seed_rect.has_area():
 			hits["free_seed"] = _free_seed_rect
 		for pi in range(_free_pot_rects.size()):
@@ -1148,8 +1451,82 @@ func _gui_input(event: InputEvent) -> void:
 			close_modal()
 			accept_event()
 			return
+
+	# Freeform 3D Stage Drag-to-Spin & Pantry Drag-and-Toss
+	if freeform_mode:
+		if event is InputEventMouseMotion:
+			var mm := event as InputEventMouseMotion
+			if _stage_spinning:
+				var dx_s: float = mm.position.x - _stage_spin_last_x
+				_stage_spin_last_x = mm.position.x
+				if _culinary_stage != null and is_instance_valid(_culinary_stage):
+					_culinary_stage.add_yaw(dx_s * 0.95)
+				accept_event()
+				return
+			if _drag_cand_idx >= 0:
+				_drag_pos = mm.position
+				if not _drag_active and _drag_pos.distance_to(_drag_press_pos) >= 6.0:
+					_drag_active = true
+					_kstate.reset(self)
+					queue_redraw()
+				if _drag_active:
+					_request_fg_redraw()
+					accept_event()
+					return
+		elif event is InputEventMouseButton and not (event as InputEventMouseButton).canceled:
+			var mb_f := event as InputEventMouseButton
+			if mb_f.button_index == MOUSE_BUTTON_LEFT:
+				var mp_f := mb_f.position
+				if mb_f.pressed:
+					var on_glaze := false
+					for gr_c in _free_glaze_rects:
+						if gr_c.has_point(mp_f):
+							on_glaze = true
+							break
+					if not on_glaze and _free_stage_rect.has_area() and _free_stage_rect.has_point(mp_f):
+						_stage_spinning = true
+						_stage_spin_last_x = mp_f.x
+						accept_event()
+						return
+					for ci_d in range(_card_rects.size()):
+						var cd_d := _card_rects[ci_d]
+						if (cd_d["rect"] as Rect2).has_point(mp_f):
+							var iid_d := String(cd_d.get("item_id", ""))
+							var have_d := int(cd_d.get("have", 0))
+							if have_d - _pot_used_count(iid_d) > 0:
+								_drag_cand_idx = ci_d
+								_drag_press_pos = mp_f
+								_drag_pos = mp_f
+								_drag_item_id = iid_d
+								_drag_have_qty = have_d
+							break
+				else:
+					if _stage_spinning:
+						_stage_spinning = false
+						accept_event()
+						return
+					if _drag_active:
+						var drop_ok := _free_stage_rect.grow(10.0).has_point(mp_f) or _right_lcd_r.has_point(mp_f)
+						var d_iid := _drag_item_id
+						var d_have := _drag_have_qty
+						_drag_active = false
+						_drag_cand_idx = -1
+						if drop_ok:
+							if not _try_toss_into_pot(d_iid, d_have, mp_f, true):
+								ValleyPocketUiTheme.play_sfx("deny", self)
+						else:
+							ValleyPocketUiTheme.play_sfx("cancel", self)
+						_request_fg_redraw()
+						queue_redraw()
+						accept_event()
+						return
+					_drag_cand_idx = -1
+
 	var hits := _collect_hit_rects()
+	var prev_hover: String = _kstate.hover_id
 	var clicked := _kstate.update_click(self, event, hits)
+	if freeform_mode and _kstate.hover_id != prev_hover:
+		_request_fg_redraw()
 	if event is InputEventMouseButton and not (event as InputEventMouseButton).canceled:
 		var mb := event as InputEventMouseButton
 		if mb.button_index != MOUSE_BUTTON_LEFT:
@@ -1169,6 +1546,8 @@ func _gui_input(event: InputEvent) -> void:
 			return
 		if _freeform_toggle_rect.has_area() and _freeform_toggle_rect.has_point(mp):
 			freeform_mode = not freeform_mode
+			if station_mode == "stove":
+				_stove_prefer_freeform = freeform_mode
 			if freeform_mode:
 				_cat_filter = "cooking"
 			_page = 0
@@ -1181,6 +1560,10 @@ func _gui_input(event: InputEvent) -> void:
 			ValleyPocketUiTheme.play_sfx("tab", self)
 			_request_visible_thumbs()
 			queue_redraw()
+			accept_event()
+			return
+		if freeform_mode and _free_whim_rect.has_area() and _free_whim_rect.has_point(mp):
+			_apply_chef_whim()
 			accept_event()
 			return
 		if _studio_btn_rect.has_area() and _studio_btn_rect.has_point(mp):
@@ -1255,27 +1638,31 @@ func _gui_input(event: InputEvent) -> void:
 
 		if freeform_mode:
 			for cd_f in _card_rects:
-				if (cd_f["rect"] as Rect2).has_point(mp):
+				var cr_f := cd_f["rect"] as Rect2
+				if cr_f.has_point(mp):
 					var f_iid := String(cd_f.get("item_id", ""))
 					var f_have := int(cd_f.get("have", 0))
-					if _add_ingredient_to_pot(f_iid, f_have):
-						_sync_name_edit_visibility()
-						ValleyPocketUiTheme.play_sfx("press", self)
-						_request_visible_thumbs()
-						queue_redraw()
-					else:
+					if not _try_toss_into_pot(f_iid, f_have, cr_f.get_center(), false):
 						ValleyPocketUiTheme.play_sfx("deny", self)
 					accept_event()
 					return
-			if _free_glaze_rect.has_area() and _free_glaze_rect.has_point(mp):
-				_free_glaze_idx = posmod(_free_glaze_idx + 1, IsleProceduralCookingScript.GLAZES.size())
-				ValleyPocketUiTheme.play_sfx("tab", self)
-				_request_visible_thumbs()
-				queue_redraw()
-				accept_event()
-				return
+			for gi_c in range(_free_glaze_rects.size()):
+				if _free_glaze_rects[gi_c].has_point(mp):
+					if _free_glaze_idx != gi_c:
+						_free_glaze_idx = gi_c
+						_sync_name_edit_visibility()
+						if _culinary_stage != null and is_instance_valid(_culinary_stage):
+							_culinary_stage.trigger_spin_step(28.0)
+						ValleyPocketUiTheme.play_sfx("tab", self)
+						_request_visible_thumbs()
+						queue_redraw()
+					accept_event()
+					return
 			if _free_seed_rect.has_area() and _free_seed_rect.has_point(mp):
 				_free_seed = posmod(_free_seed + 1, IsleProceduralCookingScript.MAX_PLATING_SEEDS)
+				_sync_name_edit_visibility()
+				if _culinary_stage != null and is_instance_valid(_culinary_stage):
+					_culinary_stage.trigger_spin_step(90.0)
 				ValleyPocketUiTheme.play_sfx("tab", self)
 				_request_visible_thumbs()
 				queue_redraw()
@@ -1283,8 +1670,12 @@ func _gui_input(event: InputEvent) -> void:
 				return
 			for pi in range(_free_pot_rects.size()):
 				if pi < _free_pot.size() and _free_pot_rects[pi].has_point(mp):
+					var rem_id := String(_free_pot[pi].get("id", ""))
 					if _remove_ingredient_from_pot(pi):
+						_spawn_ingredient_toss(rem_id, _free_pot_rects[pi].get_center(), _left_lcd_r.get_center(), false, 0.0)
 						_sync_name_edit_visibility()
+						if _culinary_stage != null and is_instance_valid(_culinary_stage):
+							_culinary_stage.trigger_spin_step(-24.0)
 						ValleyPocketUiTheme.play_sfx("cancel", self)
 						_request_visible_thumbs()
 						queue_redraw()
@@ -1299,6 +1690,8 @@ func _gui_input(event: InputEvent) -> void:
 			if _free_clear_rect.has_area() and _free_clear_rect.has_point(mp) and not _free_pot.is_empty():
 				_free_pot.clear()
 				_sync_name_edit_visibility()
+				if _culinary_stage != null and is_instance_valid(_culinary_stage):
+					_culinary_stage.trigger_spin_step(-45.0)
 				ValleyPocketUiTheme.play_sfx("cancel", self)
 				queue_redraw()
 				accept_event()
@@ -1312,6 +1705,8 @@ func _gui_input(event: InputEvent) -> void:
 				_pending_craft_cid = bound_cid
 				_pending_craft_seq = bound_control_seq
 				_craft_anim_t = 0.0
+				if _culinary_stage != null and is_instance_valid(_culinary_stage):
+					_culinary_stage.set_sizzle_progress(0.01)
 				set_process(true)
 				ValleyPocketUiTheme.play_sfx("confirm", self)
 				queue_redraw()
@@ -1406,9 +1801,12 @@ func _draw() -> void:
 	var title: String = "自由创菜" if freeform_mode else ("料理灶台" if station_mode == "stove" else ("工作台工坊" if at_workbench else "配方手帐"))
 	M.draw_text(self, f, Vector2(px + pad + 24.0, M.text_baseline_y(py + pad, _close_rect.size.y, 12)), title, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
 
+	if _free_whim_rect.has_area():
+		var can_whim := not _cached_free_ingredients.is_empty()
+		M.draw_icon_keycap(self, _free_whim_rect, "sparkle", "随配" if is_tiny else "随手配", "gold" if can_whim else "locked", can_whim and _kstate.is_pressed("free_whim"), can_whim and _kstate.is_hovered("free_whim"))
 	if _freeform_toggle_rect.has_area():
 		var ft_lbl := ("食谱" if is_tiny else "食谱簿") if freeform_mode else ("创菜" if is_tiny else "自由创菜")
-		var ft_tone := "mint" if freeform_mode else ("coral" if (at_workbench and station_mode == "stove") else "gold")
+		var ft_tone := "mint" if freeform_mode else "gold"
 		M.draw_icon_keycap(self, _freeform_toggle_rect, "diy_card" if freeform_mode else "cooking_pot", ft_lbl, ft_tone, _kstate.is_pressed("toggle_freeform"), _kstate.is_hovered("toggle_freeform"))
 	if _studio_btn_rect.has_area():
 		M.draw_icon_keycap(self, _studio_btn_rect, "cube_plus", "木雕" if is_tiny else "自由木雕", "coral" if at_workbench else "gold", _kstate.is_pressed("open_woodcraft"), _kstate.is_hovered("open_woodcraft"))
@@ -1687,7 +2085,10 @@ func _draw_ingredients_block(f: Font, rx: float, rw: float, ing_top: float, ing_
 			iy += row_h + 2.0
 
 
-func _draw_freeform_composer(f: Font, left_r: Rect2, right_r: Rect2, pag_r: Rect2, pag_h: float, is_tiny: bool) -> void:
+func _draw_freeform_composer(f: Font, left_r: Rect2, _right_r: Rect2, pag_r: Rect2, pag_h: float, is_tiny: bool) -> void:
+	_fg_hover_rect = Rect2()
+	_fg_hover_text = ""
+
 	if _cached_free_ingredients.is_empty():
 		M.draw_empty_state(self, Rect2(left_r.position.x, left_r.position.y, left_r.size.x, left_r.size.y - pag_h), "cooking_pot", "暂无可入锅食材", "采集果蔬、农作或鱼获后可自由搭配")
 	else:
@@ -1699,8 +2100,11 @@ func _draw_freeform_composer(f: Font, left_r: Rect2, right_r: Rect2, pag_r: Rect
 			var used_q := _pot_used_count(iid)
 			var rem_q := maxi(0, have_q - used_q)
 			var ck := "card_%d" % ci
+			var is_dragging_this := _drag_active and _drag_cand_idx == ci
 			var tone := "mint" if used_q > 0 else ("normal" if rem_q > 0 else "locked")
-			var cf := M.draw_keycap(self, cr, tone, _kstate.is_pressed(ck), _kstate.is_hovered(ck))
+			var cf := M.draw_keycap(self, cr, tone, (not is_dragging_this) and _kstate.is_pressed(ck), (not is_dragging_this) and _kstate.is_hovered(ck))
+			var role_col := _role_dot_color(String(IsleProceduralCookingScript.classify_ingredient(iid, db).get("role", "veggie")))
+			draw_rect(Rect2(cf.position.x + 3.0, cf.position.y + 3.0, 4.0, 4.0), role_col, true)
 			var ith: Texture2D = thumb_baker.get_thumb(iid) if (thumb_baker != null and thumb_baker.has_method("get_thumb")) else null
 			var lbl_w := cf.size.x - 4.0
 			var avail_h := maxf(18.0, cf.size.y - 16.0)
@@ -1711,42 +2115,31 @@ func _draw_freeform_composer(f: Font, left_r: Rect2, right_r: Rect2, pag_r: Rect
 				_draw_thumb_placeholder(th_r)
 			var badge_s := "×%d" % rem_q
 			M.draw_text(self, f, Vector2(cf.end.x - M.measure_text_px(badge_s, 12) - 3.0, cf.position.y + 12.0), badge_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT if rem_q > 0 else M.COL_SCREEN_DIM)
-			var short_nm := _compact_card_name(db.get_item_name(iid), lbl_w)
+			var full_card_nm := db.get_item_name(iid)
+			var short_nm := _compact_card_name(full_card_nm, lbl_w)
 			M.draw_text(self, f, Vector2(cf.position.x + 2.0, cf.end.y - 3.0), short_nm, HORIZONTAL_ALIGNMENT_CENTER, lbl_w, 12, M.COL_ON_INK if used_q > 0 else M.COL_INK_DEEP)
+			if short_nm != full_card_nm and _kstate.is_hovered(ck):
+				_fg_hover_rect = cr
+				_fg_hover_text = full_card_nm
 		M.draw_pagination_bar(self, pag_r, _page, _total_pages, is_tiny, _kstate)
 
-	var r_in_pad := M.SP_8 if is_tiny else M.SP_12
-	var rx := right_r.position.x + r_in_pad
-	var ry := right_r.position.y + r_in_pad
-	var rw := right_r.size.x - r_in_pad * 2.0
-	var pbox := 44.0 if _tier != M.TIER_DESKTOP else 56.0
-	M._draw_chamfer_rect(self, rx, ry, pbox, pbox, 2.0, M.COL_RULE)
-	draw_rect(Rect2(rx + 1.0, ry + 1.0, pbox - 2.0, pbox - 2.0), Color("#F3EFE2"), true)
-
-	var live_dna := _current_freeform_dna()
-	var ev := IsleProceduralCookingScript.evaluate_dna(live_dna, db) if not live_dna.is_empty() else {}
-	if not live_dna.is_empty():
-		var d_th: Texture2D = thumb_baker.get_thumb(IsleProceduralCookingScript.CUSTOM_DISH_ITEM_ID, live_dna) if (thumb_baker != null and thumb_baker.has_method("get_thumb")) else null
-		if d_th != null:
-			M.draw_pixel_thumb(self, d_th, Rect2(rx + 2.0, ry + 2.0, pbox - 4.0, pbox - 4.0))
-		else:
-			_draw_thumb_placeholder(Rect2(rx + 2.0, ry + 2.0, pbox - 4.0, pbox - 4.0))
-	else:
-		_draw_thumb_placeholder(Rect2(rx + 2.0, ry + 2.0, pbox - 4.0, pbox - 4.0))
-
-	var glaze_def := IsleProceduralCookingScript.get_glaze_def(_current_freeform_glaze_id())
-	var gl_lbl := String(glaze_def["label"]).substr(0, 2) if is_tiny else String(glaze_def["label"])
-	M.draw_icon_keycap(self, _free_glaze_rect, "", gl_lbl, "normal", _kstate.is_pressed("free_glaze"), _kstate.is_hovered("free_glaze"))
+	# Top-right Plating Spin Keycap (beside DishNameEdit)
 	var sd_lbl := ("盘%d" if is_tiny else "摆盘%d") % (_free_seed + 1)
 	M.draw_icon_keycap(self, _free_seed_rect, "", sd_lbl, "normal", _kstate.is_pressed("free_seed"), _kstate.is_hovered("free_seed"))
 
-	var stat_y := ry + maxf(pbox, _free_name_rect.size.y + _free_glaze_rect.size.y + 4.0) + 14.0
-	var stat_txt := _format_freeform_stat_line(ev, rw)
-	M.draw_text(self, f, Vector2(rx, stat_y), stat_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT if bool(ev.get("ok", false)) else M.COL_SCREEN_DIM)
-	M.draw_hairline(self, rx, stat_y + 4.0, rw)
+	# Center Hero: Recessed 3D Culinary Hearth & Dish Turntable Stage Bezel
+	if _free_stage_rect.has_area():
+		M._draw_round_box(self, _free_stage_rect, Color("#EAE1CF"), M.COL_LO, 2, 5)
+		if _culinary_stage == null or not _culinary_stage.visible or DisplayServer.get_name() == "headless":
+			var live_dna_fb := _current_freeform_dna()
+			if not live_dna_fb.is_empty():
+				var d_th: Texture2D = thumb_baker.get_thumb(IsleProceduralCookingScript.CUSTOM_DISH_ITEM_ID, live_dna_fb) if (thumb_baker != null and thumb_baker.has_method("get_thumb")) else null
+				var fb_sz := minf(_free_stage_rect.size.x, _free_stage_rect.size.y) - 8.0
+				var fb_r := Rect2(roundf(_free_stage_rect.get_center().x - fb_sz * 0.5), roundf(_free_stage_rect.get_center().y - fb_sz * 0.5), fb_sz, fb_sz)
+				if d_th != null:
+					M.draw_pixel_thumb(self, d_th, fb_r)
 
-	var pot_hover_rect := Rect2()
-	var pot_hover_text := ""
+	# 4 Tactile Pot Ingredient Tokens Strip (single cozy iconic row below the 3D Stage)
 	for pi in range(_free_pot_rects.size()):
 		var sr := _free_pot_rects[pi]
 		if pi < _free_pot.size():
@@ -1755,30 +2148,34 @@ func _draw_freeform_composer(f: Font, left_r: Rect2, right_r: Rect2, pag_r: Rect
 			var pq := int(pe["qty"])
 			var pk := "pot_%d" % pi
 			var scf := M.draw_keycap(self, sr, "normal", _kstate.is_pressed(pk), _kstate.is_hovered(pk))
-			var compact_slot := scf.size.x < 108.0
-			var ic_s := minf(14.0 if compact_slot else 18.0, scf.size.y - 4.0)
+			var ic_s := clampf(minf(scf.size.y - 4.0, scf.size.x * 0.42), 12.0, 20.0)
 			var pth: Texture2D = thumb_baker.get_thumb(piid) if (thumb_baker != null and thumb_baker.has_method("get_thumb")) else null
-			var ic_r := Rect2(scf.position.x + (2.0 if compact_slot else 3.0), roundf(scf.position.y + (scf.size.y - ic_s) * 0.5), ic_s, ic_s)
+			var q_str := "×%d" % pq
+			var qw := M.measure_text_px(q_str, 12)
+			var content_w := ic_s + 2.0 + qw
+			var sx_tok := roundf(scf.position.x + maxf(2.0, (scf.size.x - content_w) * 0.5))
+			var ic_r := Rect2(sx_tok, roundf(scf.position.y + (scf.size.y - ic_s) * 0.5), ic_s, ic_s)
 			if pth != null:
 				M.draw_pixel_thumb(self, pth, ic_r)
 			else:
 				_draw_thumb_placeholder(ic_r)
-			var q_str := "×%d" % pq
-			var qw := M.measure_text_px(q_str, 12) + (2.0 if compact_slot else 4.0)
-			var nm_x := ic_r.end.x + (2.0 if compact_slot else 3.0)
-			var q_right := scf.end.x - (1.0 if compact_slot else 2.0)
-			var nm_avail := maxf(20.0, q_right - qw - nm_x - 1.0)
 			var ty_p := M.text_baseline_y(scf.position.y, scf.size.y, 12)
-			var full_ing_nm := db.get_item_name(piid)
-			var disp_ing_nm := _compact_card_name(full_ing_nm, nm_avail)
-			M.draw_text(self, f, Vector2(nm_x, ty_p), disp_ing_nm, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
-			M.draw_text(self, f, Vector2(q_right - qw, ty_p), q_str, HORIZONTAL_ALIGNMENT_RIGHT, qw, 12, M.COL_HOT_SIDE)
-			if disp_ing_nm != full_ing_nm and _kstate.is_hovered(pk):
-				pot_hover_rect = sr
-				pot_hover_text = full_ing_nm
+			M.draw_text(self, f, Vector2(ic_r.end.x + 2.0, ty_p), q_str, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_HOT_SIDE, true)
+			if _kstate.is_hovered(pk):
+				_fg_hover_rect = sr
+				_fg_hover_text = "%s ×%d · 点击取出" % [db.get_item_name(piid), pq]
 		else:
-			M._draw_round_box(self, sr, Color("#F3EFE2"), M.COL_RULE, 1, 4)
-			M.draw_text(self, f, Vector2(sr.position.x, M.text_baseline_y(sr.position.y, sr.size.y, 12)), "空位 %d" % (pi + 1), HORIZONTAL_ALIGNMENT_CENTER, sr.size.x, 12, M.COL_SCREEN_DIM)
+			var hi_drop := _drag_active
+			M._draw_round_box(self, sr, Color("#F3EFE2") if not hi_drop else Color("#EDF7EE"), M.COL_RULE if not hi_drop else M.COL_ON_SIDE, 1, 4)
+			M.draw_text(self, f, Vector2(sr.position.x, M.text_baseline_y(sr.position.y, sr.size.y, 12)), "+", HORIZONTAL_ALIGNMENT_CENTER, sr.size.x, 12, M.COL_VENT if not hi_drop else M.COL_ACCENT_TEXT)
+
+	# Emergent Stats Summary Line
+	var live_dna := _current_freeform_dna()
+	var ev := IsleProceduralCookingScript.evaluate_dna(live_dna, db) if not live_dna.is_empty() else {}
+	var rx := _free_stage_rect.position.x
+	var rw := _free_stage_rect.size.x
+	var stat_txt := _format_freeform_stat_line(ev, rw)
+	M.draw_text(self, f, Vector2(rx, _free_stat_y), stat_txt, HORIZONTAL_ALIGNMENT_CENTER, rw, 12, M.COL_ACCENT_TEXT if bool(ev.get("ok", false)) else M.COL_SCREEN_DIM)
 
 	M.draw_icon_keycap(self, _free_save_rect, "check" if _free_save_recipe else "diy_card", "存私房谱" if is_tiny else "记入私房食谱", "mint" if _free_save_recipe else "normal", _kstate.is_pressed("free_save"), _kstate.is_hovered("free_save"))
 	var has_pot := not _free_pot.is_empty()
@@ -1787,7 +2184,6 @@ func _draw_freeform_composer(f: Font, left_r: Rect2, right_r: Rect2, pag_r: Rect
 	if _craft_anim_t >= 0.0:
 		var frac := clampf(_craft_anim_t / 0.55, 0.0, 1.0)
 		M.draw_segmented_meter(self, _craft_btn_rect, frac, 10)
-		M.draw_text(self, f, Vector2(_craft_btn_rect.position.x, _craft_btn_rect.position.y - 4.0), "烹饪中...", HORIZONTAL_ALIGNMENT_CENTER, _craft_btn_rect.size.x, 12, M.COL_ACCENT_TEXT)
 	else:
 		var can_go := _can_cook_freeform_now()
 		var cta_lbl := "开火烹饪"
@@ -1800,8 +2196,163 @@ func _draw_freeform_composer(f: Font, left_r: Rect2, right_r: Rect2, pag_r: Rect
 			var rsn_f := String(chk_f.get("reason", ""))
 			cta_lbl = "口袋已满" if rsn_f == "pocket_full" else ("未解锁" if rsn_f == "cooking_locked" else "材料不足")
 		M.draw_icon_keycap(self, _craft_btn_rect, "cooking_pot", cta_lbl, "coral" if can_go else "locked", can_go and _kstate.is_pressed("cta"), can_go and _kstate.is_hovered("cta"))
-	if not pot_hover_text.is_empty() and pot_hover_rect.has_area():
-		M.draw_key_hint(self, pot_hover_rect, pot_hover_text)
+
+	if _kstate.is_hovered("free_whim") and _free_whim_rect.has_area():
+		_fg_hover_rect = _free_whim_rect
+		_fg_hover_text = "从现有食材随手搭配一锅"
+	_request_fg_redraw()
+
+
+func _draw_fg_overlay() -> void:
+	if _fg_overlay == null or not is_open or not visible or not freeform_mode or db == null:
+		return
+	var f := M.get_body_font()
+	if f == null:
+		return
+
+	var cur_glaze_i := posmod(_free_glaze_idx, IsleProceduralCookingScript.GLAZES.size())
+	var hover_r := _fg_hover_rect
+	var hover_t := _fg_hover_text
+
+	if _free_stage_rect.has_area():
+		# Crisp inner bevel + active drag drop-zone highlight on top of the 3D SubViewport
+		var drop_hot := _drag_active
+		var border_c := M.COL_ON_SIDE if drop_hot else M.COL_LO
+		M._draw_round_box(_fg_overlay, _free_stage_rect, Color(0.0, 0.0, 0.0, 0.0), border_c, 2, 5)
+		if drop_hot:
+			var inner_glow := _free_stage_rect.grow(-2.0)
+			M._draw_round_box(_fg_overlay, inner_glow, Color(0.54, 0.84, 0.62, 0.12), M.COL_ON, 1, 4)
+
+		# 4 Tactile Ceramic Glaze Swatches nestled along the top-left stage margin
+		for gi in range(mini(_free_glaze_rects.size(), IsleProceduralCookingScript.GLAZES.size())):
+			var gr := _free_glaze_rects[gi]
+			var gd := IsleProceduralCookingScript.GLAZES[gi]
+			var vc := Color.html(String(gd.get("vessel_hex", "#FAF6EE")))
+			var rc := Color.html(String(gd.get("rim_hex", "#E8C058")))
+			var is_sel_g := (gi == cur_glaze_i)
+			var gk := "glaze_%d" % gi
+			if is_sel_g:
+				M._draw_round_box(_fg_overlay, gr.grow(2.0), Color("#FFFDF6"), M.COL_HOT, 2, 3)
+			M._draw_round_box(_fg_overlay, gr, vc, M.COL_LINE, 1, 2)
+			_fg_overlay.draw_rect(Rect2(gr.position.x + 2.0, gr.position.y + 2.0, maxf(2.0, gr.size.x - 6.0), 2.0), vc.lightened(0.22), true)
+			_fg_overlay.draw_rect(Rect2(gr.position.x + 2.0, gr.end.y - 4.0, maxf(2.0, gr.size.x - 4.0), 2.0), rc, true)
+			if _kstate.is_hovered(gk):
+				hover_r = gr
+				hover_t = "器皿釉色 · %s" % String(gd.get("label", ""))
+
+		# Top-right Emergent Chemistry Badge & Bottom-right Turntable Hint inside 3D Stage
+		var live_dna := _current_freeform_dna()
+		if _free_stage_rect.size.x >= 148.0 and _free_stage_rect.size.y >= 62.0:
+			var badge_lbl := ""
+			var badge_bg := Color(0.98, 0.96, 0.91, 0.88)
+			var badge_bd := Color("#D3C8B2")
+			var badge_fg := M.COL_SCREEN_DIM
+			if drop_hot:
+				badge_lbl = "松手投入锅中"
+				badge_bg = Color(0.91, 0.97, 0.92, 0.94)
+				badge_bd = M.COL_ON_SIDE
+				badge_fg = M.COL_ACCENT_TEXT
+			elif _craft_anim_t >= 0.0:
+				badge_lbl = "灶火收汁中"
+				badge_bg = Color(0.99, 0.94, 0.88, 0.94)
+				badge_bd = M.COL_HOT
+				badge_fg = M.COL_HOT_SIDE
+			elif not live_dna.is_empty():
+				var ev_b := IsleProceduralCookingScript.evaluate_dna(live_dna, db)
+				badge_lbl = _emergent_stage_badge(ev_b)
+				if bool(ev_b.get("shelf_stable", false)):
+					badge_bg = Color(0.99, 0.95, 0.86, 0.92)
+					badge_bd = Color("#DFB553")
+					badge_fg = Color("#7A5420")
+				else:
+					badge_bg = Color(0.94, 0.98, 0.94, 0.90)
+					badge_bd = Color("#9CCAA8")
+					badge_fg = M.COL_ACCENT_TEXT
+			else:
+				badge_lbl = "点选或拖入食材"
+			if not badge_lbl.is_empty():
+				var bw := M.measure_text_px(badge_lbl, 12) + 12.0
+				var br := Rect2(roundf(_free_stage_rect.end.x - bw - 6.0), _free_stage_rect.position.y + 6.0, bw, 18.0)
+				if br.position.x > _free_stage_rect.position.x + 30.0:
+					M._draw_round_box(_fg_overlay, br, badge_bg, badge_bd, 1, 4)
+					M.draw_text(_fg_overlay, f, Vector2(br.position.x, M.text_baseline_y(br.position.y, br.size.y, 12)), badge_lbl, HORIZONTAL_ALIGNMENT_CENTER, br.size.x, 12, badge_fg)
+
+			if _free_stage_rect.size.y >= 88.0 and not drop_hot:
+				var spin_hint := "⇄ 旋看" if _free_stage_rect.size.x < 240.0 else "⇄ 拖拽旋看"
+				var sh_w := M.measure_text_px(spin_hint, 12)
+				M.draw_text(_fg_overlay, f, Vector2(roundf(_free_stage_rect.end.x - sh_w - 7.0), roundf(_free_stage_rect.end.y - 6.0)), spin_hint, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color(0.37, 0.34, 0.29, 0.72))
+
+	# Pot Splash / Aroma Puffs
+	for pf_v in _pot_puffs:
+		var pf := pf_v as Dictionary
+		var pt := clampf(float(pf.get("t", 0.0)) / maxf(0.1, float(pf.get("dur", 0.3))), 0.0, 1.0)
+		var pcol: Color = pf.get("col", Color("#FFF8EA")) as Color
+		pcol.a = (1.0 - pt) * 0.92
+		var psz: float = float(pf.get("sz", 4.0))
+		var ppos: Vector2 = pf.get("pos", Vector2.ZERO) as Vector2
+		_fg_overlay.draw_rect(Rect2(roundf(ppos.x - psz * 0.5), roundf(ppos.y - psz * 0.5), psz, psz), pcol, true)
+
+	# Flying Parabolic Tossed Ingredients
+	for ft_v in _flying_tosses:
+		var ft := ft_v as Dictionary
+		var raw_t: float = float(ft.get("t", 0.0))
+		if raw_t < 0.0:
+			continue
+		var u: float = clampf(raw_t / maxf(0.08, float(ft.get("dur", 0.19))), 0.0, 1.0)
+		var ease_u: float = 1.0 - pow(1.0 - u, 2.2)
+		var fp0: Vector2 = ft.get("from", Vector2.ZERO) as Vector2
+		var fp1: Vector2 = ft.get("to", Vector2.ZERO) as Vector2
+		var arc_y: float = sin(u * PI) * 38.0
+		var cur_p: Vector2 = fp0.lerp(fp1, ease_u) - Vector2(0.0, arc_y)
+		var ic_sz: float = 22.0 if _tier == M.TIER_DESKTOP else 18.0
+		var sh_p: Vector2 = fp0.lerp(fp1, ease_u) + Vector2(0.0, 4.0)
+		_fg_overlay.draw_rect(Rect2(roundf(sh_p.x - ic_sz * 0.32), roundf(sh_p.y - 2.0), roundf(ic_sz * 0.64), 4.0), M.COL_FLOAT_SHADOW, true)
+		var f_iid := String(ft.get("item_id", ""))
+		var f_th: Texture2D = thumb_baker.get_thumb(f_iid) if (thumb_baker != null and thumb_baker.has_method("get_thumb")) else null
+		var f_r := Rect2(roundf(cur_p.x - ic_sz * 0.5), roundf(cur_p.y - ic_sz * 0.5), ic_sz, ic_sz)
+		if f_th != null:
+			M.draw_pixel_thumb(_fg_overlay, f_th, f_r)
+
+	# Live Floating Drag-to-Toss Ghost
+	if _drag_active and not _drag_item_id.is_empty():
+		var d_sz: float = 26.0 if _tier == M.TIER_DESKTOP else 22.0
+		_fg_overlay.draw_rect(Rect2(roundf(_drag_pos.x - d_sz * 0.35 + 2.0), roundf(_drag_pos.y + d_sz * 0.38), roundf(d_sz * 0.7), 5.0), M.COL_FLOAT_SHADOW, true)
+		var d_th_g: Texture2D = thumb_baker.get_thumb(_drag_item_id) if (thumb_baker != null and thumb_baker.has_method("get_thumb")) else null
+		var d_r := Rect2(roundf(_drag_pos.x - d_sz * 0.5), roundf(_drag_pos.y - d_sz * 0.5 - 3.0), d_sz, d_sz)
+		M._draw_round_box(_fg_overlay, d_r.grow(3.0), Color(0.99, 0.98, 0.94, 0.92), M.COL_ON_SIDE, 1, 4)
+		if d_th_g != null:
+			M.draw_pixel_thumb(_fg_overlay, d_th_g, d_r)
+
+	if not _drag_active and not hover_t.is_empty() and hover_r.has_area():
+		M.draw_key_hint(_fg_overlay, hover_r, hover_t)
+
+
+static func _role_dot_color(role: String) -> Color:
+	match role:
+		"fish", "seafood":
+			return Color("#4F9AC8")
+		"fruit":
+			return Color("#E66A5A")
+		"mushroom":
+			return Color("#D6923A")
+		"starch", "sweetener":
+			return Color("#DFB24C")
+		"floral":
+			return Color("#E27E9A")
+		_:
+			return Color("#62AA5C")
+
+
+static func _emergent_stage_badge(ev: Dictionary) -> String:
+	var fk := String(ev.get("form_kind", ""))
+	if bool(ev.get("shelf_stable", false)):
+		return "✦ 果酱耐储" if fk == "jam_jar" else "✦ 酥饼耐储"
+	var aff := String(ev.get("resonance_affinity", ""))
+	if aff == "rainy_cozy":
+		return "✦ 雨夜暖胃"
+	if aff == "breezy_pace":
+		return "✦ 晴风轻快"
+	return "✦ 家常浓香"
 
 
 static func _format_freeform_stat_line(ev: Dictionary, max_px: float) -> String:

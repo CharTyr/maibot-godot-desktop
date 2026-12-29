@@ -182,7 +182,7 @@ static func plan(k, cid: String, ops: Array, draft := false) -> Dictionary:
 	if live.write_fence or live.is_harbor_bay() or k.is_away_from_main_island():
 		return fail("read_only_session")
 	var who: String = OWNERS[cid]
-	var yards := Yard.derive(live)
+	var yards := Yard.derive(live, k.get("homes"))
 	var cells: Dictionary = yards[who].cells
 	var tm := Map.new()
 	tm.import_state(live.export_state())
@@ -284,7 +284,8 @@ static func plan(k, cid: String, ops: Array, draft := false) -> Dictionary:
 					owner_h_rect.position.y,
 					owner_h_rect.size.x,
 					owner_h_rect.size.y,
-					{}
+					{},
+					k.get("homes")
 				)
 				has_shared_street_guard = bool(owner_adj.get("close_left", false)) or bool(owner_adj.get("close_right", false))
 			for x in range(c.x, c.x + fp.x):

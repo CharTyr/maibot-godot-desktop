@@ -138,6 +138,7 @@ var _last_ground_sync_pos: Vector3 = Vector3(9999.0, 0.0, 9999.0)
 var _cabin_ghost_node: Node3D = null
 var _cabin_ghost_style_idx: int = -999
 var _home_ghost: Node3D
+var _home_ghost_sig: String = ""
 var _cabin_ghost_on_plaza: bool = false
 var _last_is_tour_island: bool = false
 var _mat_palette: ShaderMaterial
@@ -4173,6 +4174,27 @@ func refresh_adjacent_buildings(anchor_rect: Rect2i, lv: int = -1, exclude_pid: 
 	return refreshed
 
 
+func _resolve_home_for_placement(p: Dictionary) -> Dictionary:
+	var pid := String(p.get("id", ""))
+	var hid := String(p.get("home_id", "")).strip_edges()
+	if hid.is_empty() and _homes_ref != null and _homes_ref.has_method("find_home_id_by_placement"):
+		hid = String(_homes_ref.call("find_home_id_by_placement", pid)).strip_edges()
+	var is_hero := hid.is_empty() or hid == "home_clover"
+	var h_obj: Variant = null
+	if _homes_ref != null and not hid.is_empty() and _homes_ref.has_method("get_home"):
+		h_obj = _homes_ref.call("get_home", hid)
+	return {"home_id": hid, "home": h_obj, "is_hero": is_hero}
+
+
+func _resolve_player_house_blueprint(p: Dictionary) -> Dictionary:
+	var resolved := IsleHouseBlueprintScript._get_placement_blueprint(p, _homes_ref)
+	if not resolved.is_empty():
+		return resolved
+	var hs := clampi(int(p.get("house_stage", 1)), 1, 7)
+	var rc := String(p.get("roof_color", "terracotta"))
+	return IsleHouseBlueprintScript.default_blueprint_for_stage(hs, rc)
+
+
 func _compute_prop_building_adjacency(p: Dictionary) -> Dictionary:
 	var pk := String(p.get("kind", ""))
 	if tile_map == null or not IsleBuildingSitesScript.BUILDING_KIND_SET.has(pk) or pk == "construction_site" or bool(p.get("on_plaza", false)):
@@ -4182,8 +4204,8 @@ func _compute_prop_building_adjacency(p: Dictionary) -> Dictionary:
 	var cz := int(p.get("cz", 0))
 	var w := maxi(1, int(p.get("w", 1)))
 	var h := maxi(1, int(p.get("h", 1)))
-	var bp := IsleHouseBlueprintScript._get_placement_blueprint(p)
-	return IsleHouseBlueprintScript.compute_building_adjacency(tile_map, pid, cx, cz, w, h, bp)
+	var bp := IsleHouseBlueprintScript._get_placement_blueprint(p, _homes_ref)
+	return IsleHouseBlueprintScript.compute_building_adjacency(tile_map, pid, cx, cz, w, h, bp, _homes_ref)
 
 
 func _build_shared_street_plinth(fw: int, fh: int, cx: int, cz: int, adj: Dictionary) -> MeshInstance3D:
@@ -4280,12 +4302,21 @@ func _sync_one_prop(pid: String) -> void:
 	var hs_now := int(p.get("house_stage", 0))
 	var rc_now := String(p.get("roof_color", ""))
 	var bp_rev_now := int(p.get("blueprint_rev", 0))
+	var home_bp_sig := ""
+	if pk_now == "player_house":
+		var hinfo_s := _resolve_home_for_placement(p)
+		var h_obj_s: Variant = hinfo_s.get("home", null)
+		if h_obj_s != null:
+			var ren_s: Variant = h_obj_s.get("renovation")
+			if ren_s != null:
+				bp_rev_now = maxi(bp_rev_now, int(ren_s.get("blueprint_rev")))
+			home_bp_sig = str(_resolve_player_house_blueprint(p).hash())
 	var uc_now := 1 if bool(p.get("under_construction", false)) else 0
 	var hs_style_now := int(p.get("house_style_idx", p.get("style_idx", 0)))
 	var on_plaza_now := 1 if bool(p.get("on_plaza", false)) else 0
 	var adj_now := _compute_prop_building_adjacency(p)
 	var adj_sig := String(adj_now.get("sig", ""))
-	var bp_sig := "%d|%d|%d|%d|%d|%d|%d|%d|%s" % [bp_rev_now, uc_now, cx, cz, int(p.get("w", 1)), int(p.get("h", 1)), hs_style_now, on_plaza_now, adj_sig]
+	var bp_sig := "%d|%d|%d|%d|%d|%d|%d|%d|%s|%s" % [bp_rev_now, uc_now, cx, cz, int(p.get("w", 1)), int(p.get("h", 1)), hs_style_now, on_plaza_now, adj_sig, home_bp_sig]
 	var cs_vis := String((_villagers_ref.get("campsite") as Dictionary).get("visitor_id", "")) if (pk_now == "campsite" and _villagers_ref != null) else ""
 	var m_d: Dictionary = p.get("meta", {}) as Dictionary if (p.get("meta") is Dictionary) else {}
 	var pl_d: Dictionary = m_d.get("planted", {}) as Dictionary if (m_d.get("planted") is Dictionary) else {}
@@ -4684,21 +4715,29 @@ func play_tree_fall(pid: String, fall_dir_xz: Vector2 = Vector2(1.0, 0.25)) -> b
 	return true
 
 
-func show_home_ghost(cell: Vector2i, bp: Dictionary, valid: bool) -> void:
-	if bp.is_tent:
+func show_home_ghost(cell: Vector2i, bp: Dictionary, valid: bool, ignore_pid: String = "") -> void:
+	if bool(bp.get("is_tent", false)):
 		show_tent_ghost(cell, valid)
 		return
+	var fw := maxi(1, int(bp.get("footprint_w", 3)))
+	var fh := maxi(1, int(bp.get("footprint_h", 3)))
+	var adj := IsleHouseBlueprintScript.compute_building_adjacency(tile_map, ignore_pid, cell.x, cell.y, fw, fh, bp, _homes_ref) if tile_map != null else {}
+	var next_sig := "%s|%s" % [JSON.stringify(bp), String(adj.get("sig", ""))]
+	if is_instance_valid(_home_ghost) and _home_ghost_sig != next_sig:
+		_home_ghost.queue_free()
+		_home_ghost = null
 	if not is_instance_valid(_home_ghost):
-		_home_ghost = IsleHouseBlueprintScript.build_exterior_preview_node(bp, catalog)
+		_home_ghost = IsleHouseBlueprintScript.build_exterior_preview_node(bp, catalog, adj)
+		_home_ghost_sig = next_sig
 		for obj in _home_ghost.find_children("*", "CollisionObject3D", true, false):
 			obj.collision_layer = 0
 			obj.collision_mask = 0
-		var base := _make_box_mesh(Vector3(bp.footprint_w * 2, 0.1, bp.footprint_h * 2), Color("#A4D687"), true, true)
+		var base := _make_box_mesh(Vector3(float(fw) * 2.0, 0.1, float(fh) * 2.0), Color("#A4D687"), true, true)
 		base.name = "Footprint"
 		base.position.y = 0.12
 		_home_ghost.add_child(base)
 		add_child(_home_ghost)
-	_home_ghost.position = tile_map.cell_center_world(cell.x, cell.y) + Vector3(bp.footprint_w - 1, 0, bp.footprint_h - 1)
+	_home_ghost.position = tile_map.cell_center_world(cell.x, cell.y) + Vector3(float(fw - 1), 0.0, float(fh - 1))
 	var mat := _home_ghost.get_node("Footprint").material_override as StandardMaterial3D
 	mat.albedo_color = Color("#A4D687") if valid else Color("#E86D59")
 
@@ -4707,6 +4746,7 @@ func hide_home_ghost() -> void:
 	if is_instance_valid(_home_ghost):
 		_home_ghost.queue_free()
 		_home_ghost = null
+	_home_ghost_sig = ""
 
 
 func show_tent_ghost(cell: Vector2i, is_valid: bool) -> void:
@@ -5337,7 +5377,7 @@ func _process(delta: float) -> void:
 			cn.scale = Vector3.ONE * maxf(0.08, sin(u * PI) * float(cp.get("base_scale", 1.0)))
 
 
-func _mount_mailbox_with_flag(parent: Node3D, pos: Vector3, rot_y: float) -> void:
+func _mount_mailbox_with_flag(parent: Node3D, pos: Vector3, rot_y: float, bind_hero: bool = true) -> void:
 	var mb_holder := Node3D.new()
 	mb_holder.name = "PlayerMailboxRig"
 	mb_holder.position = pos
@@ -5350,15 +5390,16 @@ func _mount_mailbox_with_flag(parent: Node3D, pos: Vector3, rot_y: float) -> voi
 	var piv := Node3D.new()
 	piv.name = "MailboxFlagPivot"
 	piv.position = Vector3(0.28, 1.24, 0.06)
-	piv.rotation_degrees = Vector3(0.0, 0.0, -3.0) if _mailbox_flag_raised else Vector3(0.0, 0.0, 84.0)
+	piv.rotation_degrees = Vector3(0.0, 0.0, -3.0) if (bind_hero and _mailbox_flag_raised) else Vector3(0.0, 0.0, 84.0)
 	mb_holder.add_child(piv)
 	var stem := _make_box_mesh(Vector3(0.05, 0.34, 0.05), Color("#F4EDE0"))
 	stem.position = Vector3(0.0, 0.17, 0.0); piv.add_child(stem)
 	var pennant := _make_box_mesh(Vector3(0.22, 0.14, 0.04), Color("#E25A4E"), true)
 	pennant.position = Vector3(0.11, 0.28, 0.0); piv.add_child(pennant)
 	_add_solid_box_collider(mb_holder, "MailboxSolid", Vector3(0.46, 1.25, 0.46), Vector3(0.0, 0.62, 0.0))
-	_mailbox_holder = mb_holder
-	_mailbox_flag_pivot = piv
+	if bind_hero:
+		_mailbox_holder = mb_holder
+		_mailbox_flag_pivot = piv
 
 
 func _spawn_prop_node(p: Dictionary) -> Node3D:
@@ -5385,7 +5426,8 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 		if tpots != null:
 			_attach_model_solid_collider(root, tpots, "TentPotsSolid", 0.05, 1.15)
 		if kind == "player_tent":
-			_mount_mailbox_with_flag(root, Vector3(-2.30, 0.0, 2.52), 14.0)
+			var hinfo_t := _resolve_home_for_placement(p)
+			_mount_mailbox_with_flag(root, Vector3(-2.30, 0.0, 2.52), 14.0, bool(hinfo_t["is_hero"]))
 		return root
 
 	if kind == "villager_house":
@@ -5500,14 +5542,8 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 
 	if kind == "player_house":
 		# Unified Procedural Blueprint Outdoor House Builder (exact parity: Preview == Built == Reloaded!)
-		var hs := clampi(int(p.get("house_stage", 1)), 1, 7)
-		var rc := String(p.get("roof_color", "terracotta"))
-		var bp_raw: Variant = p.get("blueprint", {})
-		var bp: Dictionary
-		if bp_raw is Dictionary and not (bp_raw as Dictionary).is_empty():
-			bp = IsleHouseBlueprintScript.normalize_blueprint(bp_raw as Dictionary)
-		else:
-			bp = IsleHouseBlueprintScript.default_blueprint_for_stage(hs, rc)
+		var hinfo_h := _resolve_home_for_placement(p)
+		var bp := _resolve_player_house_blueprint(p)
 		var adj := _compute_prop_building_adjacency(p)
 		var plan := IsleHouseBlueprintScript.build_outdoor_render_plan(bp, adj)
 		if catalog != null and not bool(plan.get("is_tent", false)):
@@ -5552,7 +5588,7 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 			var mb_pos: Vector3 = plan.get("mailbox_pos", Vector3(-2.35, 0.0, fz + 0.62)) as Vector3
 			if has_plinth:
 				mb_pos.y += plinth_lift_y
-			_mount_mailbox_with_flag(hpiv, mb_pos, 16.0)
+			_mount_mailbox_with_flag(hpiv, mb_pos, 16.0, bool(hinfo_h["is_hero"]))
 			if bool(adj.get("seam_shrub_right", false)):
 				var seam_n := _build_eave_seam_joiner(w, h, cx, cz, grp_off.z + fz, adj)
 				if seam_n != null:

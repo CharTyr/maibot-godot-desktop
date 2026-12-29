@@ -627,7 +627,7 @@ func _refresh_deliver_pre_cache() -> void:
 		return
 	var ren: Variant = kernel.home.renovation
 	if ren.is_under_construction():
-		_cached_deliver_pre = ren.can_deliver_construction_now(kernel.home, kernel.tile_map, kernel.onboarding, kernel.clock)
+		_cached_deliver_pre = ren.can_deliver_construction_now(kernel.home, kernel.tile_map, kernel.onboarding, kernel.clock, kernel.get("homes"))
 
 
 func _sync_preview_vp_size() -> void:
@@ -763,7 +763,7 @@ func _compute_preview_adjacency(pbp: Dictionary) -> Dictionary:
 						orig = Vector2i(int(pd.get("cx", -1)), int(pd.get("cz", -1)))
 					break
 		if orig.x >= 0:
-			adj = Blueprint.compute_building_adjacency(tm, pid, orig.x, orig.y, int(pbp.get("footprint_w", 3)), int(pbp.get("footprint_h", 3)), pbp)
+			adj = Blueprint.compute_building_adjacency(tm, pid, orig.x, orig.y, int(pbp.get("footprint_w", 3)), int(pbp.get("footprint_h", 3)), pbp, kernel.get("homes"))
 	if want_join and not bool(adj.get("touch_left", false)) and not bool(adj.get("touch_right", false)):
 		adj["connect_left"] = (wing_m != "left_l")
 		adj["connect_right"] = (wing_m != "right_l")

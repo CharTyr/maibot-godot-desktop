@@ -1067,7 +1067,7 @@ static func is_plaza_cabin_spot(tile_map: IsleTileMapScript, cx: int, cz: int) -
 	return Vector2i(cx, cz) == tile_map.get_plaza_cabin_cell()
 
 
-static func can_place_partner_cabin_at(tile_map: IsleTileMapScript, cx: int, cz: int, ignore_pid: String = "") -> Dictionary:
+static func can_place_partner_cabin_at(tile_map: IsleTileMapScript, cx: int, cz: int, ignore_pid: String = "", homes_store: Variant = null) -> Dictionary:
 	if tile_map == null:
 		return {"ok": false, "reason": "missing_map"}
 	if is_plaza_cabin_spot(tile_map, cx, cz):
@@ -1088,7 +1088,7 @@ static func can_place_partner_cabin_at(tile_map: IsleTileMapScript, cx: int, cz:
 		return {"ok": true, "on_plaza": true, "w": 2, "h": 2, "cell": Vector2i(cx, cz)}
 	var base_el := tile_map.get_height(cx, cz)
 	var adj_conflicts := IsleHouseBlueprintScript.check_building_adjacency_rules(
-		tile_map, Rect2i(cx, cz, 3, 3), base_el, {}, ignore_pid, false
+		tile_map, Rect2i(cx, cz, 3, 3), base_el, {}, ignore_pid, false, homes_store
 	)
 	if not adj_conflicts.is_empty():
 		var c0 := adj_conflicts[0] as Dictionary
@@ -1102,7 +1102,7 @@ static func can_place_partner_cabin_at(tile_map: IsleTileMapScript, cx: int, cz:
 	return {"ok": true, "on_plaza": false, "w": 3, "h": 3, "cell": Vector2i(cx, cz)}
 
 
-func place_partner_cabin(tile_map: IsleTileMapScript, pockets: Variant, cx: int, cz: int, is_relocate: bool = false) -> Dictionary:
+func place_partner_cabin(tile_map: IsleTileMapScript, pockets: Variant, cx: int, cz: int, is_relocate: bool = false, homes_store: Variant = null) -> Dictionary:
 	if not manager_only or tile_map == null or not roster.has(MANAGER_ID):
 		return {"ok": false, "reason": "not_manager_mode"}
 	if tile_map.write_fence:
@@ -1112,7 +1112,7 @@ func place_partner_cabin(tile_map: IsleTileMapScript, pockets: Variant, cx: int,
 	if not is_relocate and not cabin_pending:
 		return {"ok": false, "reason": "cabin_already_placed"}
 	var ignore_pid := house_placement_id(MANAGER_ID) if is_relocate else ""
-	var chk := can_place_partner_cabin_at(tile_map, cx, cz, ignore_pid)
+	var chk := can_place_partner_cabin_at(tile_map, cx, cz, ignore_pid, homes_store)
 	if not bool(chk.get("ok", false)):
 		return chk
 	if not is_relocate:

@@ -1131,19 +1131,22 @@ static func _effective_roof_height(roof_type: String, roof_h: float) -> float:
 static func _get_placement_blueprint(pd: Dictionary, homes_store: Variant = null) -> Dictionary:
 	if pd.is_empty():
 		return {}
+	var pk := String(pd.get("kind", ""))
+	if pk == "player_house" and homes_store != null:
+		var hid := String(pd.get("home_id", "")).strip_edges()
+		if hid.is_empty() and homes_store.has_method("find_home_id_by_placement"):
+			hid = String(homes_store.call("find_home_id_by_placement", String(pd.get("id", "")))).strip_edges()
+		if not hid.is_empty() and homes_store.has_method("get_home"):
+			var h_obj: Variant = homes_store.call("get_home", hid)
+			if h_obj != null:
+				if h_obj.has_method("get_effective_blueprint_readonly"):
+					return normalize_blueprint(h_obj.call("get_effective_blueprint_readonly") as Dictionary)
+				if h_obj.has_method("get_effective_blueprint"):
+					return normalize_blueprint(h_obj.call("get_effective_blueprint") as Dictionary)
 	var bp_raw: Variant = pd.get("blueprint", null)
 	if bp_raw is Dictionary and not (bp_raw as Dictionary).is_empty():
 		return normalize_blueprint(bp_raw as Dictionary)
-	var pk := String(pd.get("kind", ""))
 	if pk == "player_house":
-		if homes_store != null:
-			var hid := String(pd.get("home_id", "")).strip_edges()
-			if hid.is_empty() and homes_store.has_method("find_home_id_by_placement"):
-				hid = String(homes_store.call("find_home_id_by_placement", String(pd.get("id", "")))).strip_edges()
-			if not hid.is_empty() and homes_store.has_method("get_home"):
-				var h_obj: Variant = homes_store.call("get_home", hid)
-				if h_obj != null and h_obj.has_method("get_effective_blueprint"):
-					return normalize_blueprint(h_obj.call("get_effective_blueprint") as Dictionary)
 		return default_blueprint_for_stage(clampi(int(pd.get("house_stage", 1)), 1, 7), String(pd.get("roof_color", "terracotta")))
 	return {}
 
@@ -1206,7 +1209,8 @@ static func compute_building_adjacency(
 	cz: int,
 	fw: int,
 	fh: int,
-	bp: Dictionary = {}
+	bp: Dictionary = {},
+	homes_store: Variant = null
 ) -> Dictionary:
 	## Scans same-elevation neighboring buildings (excluding on_plaza cabins & construction sites)
 	## to solve party-wall rowhouse connections, shared street plinths, eave-seam shrubs, and
@@ -1267,7 +1271,7 @@ static func compute_building_adjacency(
 		if (ov_z1 - ov_z0) < 2:
 			continue
 		var nb_is_tent := NON_SOLID_TENT_KINDS.has(nb_kind)
-		var nb_bp := _get_placement_blueprint(pd)
+		var nb_bp := _get_placement_blueprint(pd, homes_store)
 		var nb_ext: Dictionary = nb_bp.get("exterior", {}) as Dictionary if nb_bp.get("exterior") is Dictionary else {}
 		var nb_rowhouse := (not nb_is_tent) and bool(nb_ext.get("rowhouse_join", false))
 
@@ -1340,7 +1344,10 @@ static func check_building_adjacency_rules(
 	##   - No footprint overlap (including rear_t north envelope)
 	##   - Bidirectional 1-tile south doorway porch protection
 	##   - East-West: 0-tile flush allowed when same elevation (if Z overlaps) and no touching side garden_door/stair
-	##   - North-South (-28.5° anti-occlusion): same/lower back row requires >=3 tiles; terraced back row (el_back >= el_front+1) requires >=1 tile
+	##   - North-South (-28.5° anti-occlusion, front-floors & elevation tier aware):
+	##       dlv <= 0: 3 tiles (1F front) / 4 tiles (2F front)
+	##       dlv == 1 (+1.32m): 2 tiles (1F front) / 3 tiles (2F front)
+	##       dlv >= 2 (+2.64m+): 1 tile (1F front) / 2 tiles (2F front)
 	var conflicts: Array[Dictionary] = []
 	if tile_map == null:
 		return conflicts
@@ -1394,13 +1401,24 @@ static func check_building_adjacency_rules(
 			var tgt_is_front := tgt_env.position.y >= nb_env.end.y
 			var el_front := base_el if tgt_is_front else el_nb
 			var el_back := el_nb if tgt_is_front else base_el
+			var front_bp: Dictionary = tgt_bp if tgt_is_front else nb_bp
+			var front_floors := maxi(1, int(front_bp.get("floors", 1)))
+			var dlv := el_back - el_front
 			var gap_z := (tgt_env.position.y - nb_env.end.y) if tgt_is_front else (nb_env.position.y - tgt_env.end.y)
-			if el_back <= el_front:
-				if gap_z < 3:
-					conflicts.append({"kind": "building_sightline", "code": "building_sightline", "cell": [nb_cx, nb_cz], "label": "同层前后排需留 3 格阳光街巷（或将后排建在高一层台地）"})
+			var min_gap_z: int
+			if dlv <= 0:
+				min_gap_z = 3 if front_floors <= 1 else 4
+			elif dlv == 1:
+				min_gap_z = 2 if front_floors <= 1 else 3
 			else:
-				if gap_z < 1:
-					conflicts.append({"kind": "building_porch", "code": "building_porch", "cell": [nb_cx, nb_cz], "label": "退台前后排需留 1 格崖边门廊"})
+				min_gap_z = 1 if front_floors <= 1 else 2
+			if gap_z < min_gap_z:
+				conflicts.append({
+					"kind": "building_sightline",
+					"code": "building_sightline",
+					"cell": [nb_cx, nb_cz],
+					"label": "前后排视线需留 %d 格街巷（或抬高后排台地）" % min_gap_z,
+				})
 
 	return conflicts
 
@@ -2018,7 +2036,8 @@ static func check_outdoor_footprint_site(
 	tgt_h: int,
 	allow_clear_wild: bool = true,
 	blueprint := {},
-	exclude_placement_id: String = ""
+	exclude_placement_id: String = "",
+	homes_store: Variant = null
 ) -> Dictionary:
 	## Validates whether a `tgt_w x tgt_h` house at `(origin_cx, origin_cz)` fits cleanly on tile_map,
 	## allowing overlap with the existing player home footprint `(cur_cx, cur_cz, cur_w, cur_h)` and
@@ -2041,9 +2060,26 @@ static func check_outdoor_footprint_site(
 
 	var base_el := tile_map.get_height(origin_cx, origin_cz)
 
+	# P1-1 exact self-exclusion guard: only treat cur_rect as self when cur_cx >= 0 && cur_w/h > 0,
+	# and narrow legacy exclusion to the specific placement inside cur_rect so other player houses are NEVER ignored!
+	var legacy_ex_player := exclude_placement_id.is_empty() and cur_cx >= 0 and cur_w > 0 and cur_h > 0
+	var eff_exclude_pid := exclude_placement_id
+	if legacy_ex_player:
+		for pk_v in tile_map.placements.keys():
+			var pd_v: Variant = tile_map.placements[pk_v]
+			if not (pd_v is Dictionary):
+				continue
+			var pd_d := pd_v as Dictionary
+			var pdk := String(pd_d.get("kind", ""))
+			if pdk in ["player_tent", "player_house"]:
+				var pdr := Rect2i(int(pd_d.get("cx", 0)), int(pd_d.get("cz", 0)), maxi(1, int(pd_d.get("w", 1))), maxi(1, int(pd_d.get("h", 1))))
+				if cur_rect.intersects(pdr):
+					eff_exclude_pid = String(pd_d.get("id", pk_v))
+					break
+
 	# Direction-sensitive neighborhood adjacency, side-door mutual exclusion & -28.5° N/S terrace clearance
 	var adj_confs := check_building_adjacency_rules(
-		tile_map, tgt_rect, base_el, blueprint, exclude_placement_id, exclude_placement_id.is_empty()
+		tile_map, tgt_rect, base_el, blueprint, eff_exclude_pid, false, homes_store
 	)
 	for ac in adj_confs:
 		conflicts.append(ac)
@@ -2076,8 +2112,8 @@ static func check_outdoor_footprint_site(
 			var ex := tile_map.get_any_placement_at(tx, tz)
 			if not ex.is_empty():
 				var ek := String(ex.get("kind", ""))
-				var is_self := (not exclude_placement_id.is_empty() and String(ex.get("id", "")) == exclude_placement_id) \
-					or (exclude_placement_id.is_empty() and (ek in ["player_tent", "player_house"]))
+				var is_self := (not eff_exclude_pid.is_empty() and String(ex.get("id", "")) == eff_exclude_pid) \
+					or (legacy_ex_player and cur_rect.has_point(Vector2i(tx, tz)) and (ek in ["player_tent", "player_house"]))
 				if is_self:
 					continue
 				if dz >= 0 and allow_clear_wild and IsleBuildingSitesScript.is_clearable_wild(ex) and not ex.get("meta", {}).get("locked", false) and not ex.get("meta", {}).get("player_planted", false):
@@ -2110,8 +2146,8 @@ static func check_outdoor_footprint_site(
 		var beach := ground == IsleTileMapScript.Ground.BEACH and base_el == 1 and height == 0
 		if not level_grass and not beach:
 			continue
-		var dex_is_self := (not exclude_placement_id.is_empty() and String(dex.get("id", "")) == exclude_placement_id) \
-			or (exclude_placement_id.is_empty() and String(dex.get("kind", "")) in ["player_tent", "player_house"])
+		var dex_is_self := (not eff_exclude_pid.is_empty() and String(dex.get("id", "")) == eff_exclude_pid) \
+			or (legacy_ex_player and cur_rect.has_point(Vector2i(dtx, dtz)) and String(dex.get("kind", "")) in ["player_tent", "player_house"])
 		if tile_map.get_walkable_land(dtx, dtz) or dex_is_self:
 			center_door_ok = true
 	if not center_door_ok:
@@ -2137,7 +2173,8 @@ static func validate_and_quote(
 	cur_h: int,
 	db: IsleContentDBScript,
 	preferred_origin: Vector2i = Vector2i(-999, -999),
-	exclude_placement_id: String = ""
+	exclude_placement_id: String = "",
+	homes_store: Variant = null
 ) -> Dictionary:
 	## Complete validation + conflict analysis + suggested site adjustment + deterministic quote!
 	var cur := normalize_blueprint(current_bp_raw)
@@ -2190,7 +2227,7 @@ static func validate_and_quote(
 		tgt.exterior.wing_mode == "rear_t" or change_kind == "structural" or fw != cur_w or fh != cur_h or use_origin != cur_origin
 	)
 	if needs_site_check:
-		site_chk = check_outdoor_footprint_site(tile_map, use_origin.x, use_origin.y, cur_origin.x, cur_origin.y, cur_w, cur_h, fw, fh, true, tgt, exclude_placement_id)
+		site_chk = check_outdoor_footprint_site(tile_map, use_origin.x, use_origin.y, cur_origin.x, cur_origin.y, cur_w, cur_h, fw, fh, true, tgt, exclude_placement_id, homes_store)
 		if not bool(site_chk["ok"]):
 			# Search nearby 1-tile shifts to offer an actionable alternative
 			var shift_cands: Array[Vector2i] = [
@@ -2199,7 +2236,7 @@ static func validate_and_quote(
 			]
 			for sh in shift_cands:
 				var sc := cur_origin + sh
-				var alt := check_outdoor_footprint_site(tile_map, sc.x, sc.y, cur_origin.x, cur_origin.y, cur_w, cur_h, fw, fh, true, tgt, exclude_placement_id)
+				var alt := check_outdoor_footprint_site(tile_map, sc.x, sc.y, cur_origin.x, cur_origin.y, cur_w, cur_h, fw, fh, true, tgt, exclude_placement_id, homes_store)
 				if bool(alt["ok"]):
 					suggested_origin = [sc.x, sc.y]
 					suggestions.append({"kind": "shift_origin", "origin": suggested_origin, "label": "可将宅基微调至 (%d, %d) 避开障碍" % [sc.x, sc.y]})
@@ -2208,7 +2245,7 @@ static func validate_and_quote(
 
 	# 2b. Party-wall rowhouse mutual exclusion: connected side cannot host garden_door or matching L-wing!
 	if tile_map != null and use_origin.x >= 0 and not bool(tgt["is_tent"]):
-		var adj_q := compute_building_adjacency(tile_map, exclude_placement_id, use_origin.x, use_origin.y, fw, fh, tgt)
+		var adj_q := compute_building_adjacency(tile_map, exclude_placement_id, use_origin.x, use_origin.y, fw, fh, tgt, homes_store)
 		var tgt_ext := tgt["exterior"] as Dictionary
 		var wing_q := String(tgt_ext.get("wing_mode", "none"))
 		var pw_confs: Array[Dictionary] = []

@@ -1069,7 +1069,7 @@ func boot(p_game: Node, args: PackedStringArray = PackedStringArray(), p_custom_
 	var allow_ugc_sweep := (not session.read_only) and (not session.commit_unknown_locked) and (not bool(open_res.get("recovered_from_backup", false)))
 	if not session.read_only and not session.commit_unknown_locked and home != null and home.renovation != null:
 		# Settle any completed offline house renovation before mounting 3D scene & nav (prechecked: zero redundant writes if blocked!)
-		var boot_pre := home.renovation.can_deliver_construction_now(home, tile_map, onboarding, clock)
+		var boot_pre := home.renovation.can_deliver_construction_now(home, tile_map, onboarding, clock, homes)
 		if bool(boot_pre.get("can_deliver", false)):
 			session.commit_op("system", "house_renovation_boot_deliver", func() -> Dictionary:
 				var d_res := home.renovation.check_and_deliver_construction(home, tile_map, onboarding, db, clock, mailbox)
@@ -2834,6 +2834,7 @@ func mount_scene_landmarks() -> Dictionary:
 	world_props.name = "IsleWorldProps"
 	_outdoor_root.add_child(world_props)
 	world_props.setup(tile_map, cat, db, init_season, init_sakura)
+	world_props._homes_ref = homes
 	world_props.camera_anchors_ready.connect(_apply_fauna_and_water_anchors)
 	world_props.hero = player_actor
 	_apply_season_visuals()
@@ -11253,7 +11254,7 @@ func _find_partner_cabin_site_near_player(is_relocate: bool = false, search_radi
 	var ignore_pid := ("vhouse_%s" % IsleVillagersScript.MANAGER_ID) if is_relocate else ""
 	var pc := get_player_cell()
 	var preferred := pc - Vector2i(1, 3)
-	if not IsleVillagersScript.is_plaza_cabin_spot(tile_map, preferred.x, preferred.y) and bool(IsleVillagersScript.can_place_partner_cabin_at(tile_map, preferred.x, preferred.y, ignore_pid).get("ok", false)):
+	if not IsleVillagersScript.is_plaza_cabin_spot(tile_map, preferred.x, preferred.y) and bool(IsleVillagersScript.can_place_partner_cabin_at(tile_map, preferred.x, preferred.y, ignore_pid, homes).get("ok", false)):
 		return preferred
 	var fdir := _get_facing_cell_dir()
 	var focus_site := pc + fdir * 2 - Vector2i(1, 1)
@@ -11270,7 +11271,7 @@ func _find_partner_cabin_site_near_player(is_relocate: bool = false, search_radi
 				continue
 			if IsleVillagersScript.is_plaza_cabin_spot(tile_map, cand.x, cand.y):
 				continue
-			var chk := IsleVillagersScript.can_place_partner_cabin_at(tile_map, cand.x, cand.y, ignore_pid)
+			var chk := IsleVillagersScript.can_place_partner_cabin_at(tile_map, cand.x, cand.y, ignore_pid, homes)
 			if not bool(chk.get("ok", false)):
 				continue
 			var door := cand + Vector2i(1, int(chk.get("h", 3)))
@@ -11382,7 +11383,7 @@ func _explain_building_footprint_reason(
 			if dx_f == int(w / 2) or String(fp_f.get("kind", "")) in ["furniture", "fence"]:
 				return "门前有障碍物"
 	if check_house_upgrade:
-		var up_chk: Dictionary = IsleOnboardingScript.HouseBlueprint.check_outdoor_footprint_site(amap, site.x, site.y, site.x, site.y, w, h, w, h, false)
+		var up_chk: Dictionary = IsleOnboardingScript.HouseBlueprint.check_outdoor_footprint_site(amap, site.x, site.y, -1, -1, 0, 0, w, h, false, {}, ignore_pid, homes)
 		if not bool(up_chk.get("ok", true)):
 			var up_confs: Array = up_chk.get("conflicts", []) as Array
 			if not up_confs.is_empty() and up_confs[0] is Dictionary:
@@ -11409,7 +11410,7 @@ func _explain_partner_cabin_invalid_reason(amap: IsleTileMapScript, site: Vector
 		"building_elevation": return "紧邻建筑地势高低不一，需留 1 格退距"
 		"side_door_blocked": return "侧院门需预留至少 1 格巷道"
 		"neighbor_side_door_blocked": return "不可封挡邻屋侧院门"
-		"building_sightline": return "同层前后排需留 3 格阳光街巷（或将后排建在高一层台地）"
+		"building_sightline": return "前后排视线留距不足（或将后排建在高一层台地）"
 		_:
 			return _explain_building_footprint_reason(amap, site, 3, 3, ignore_pid, false, false, false, false)
 
@@ -11469,7 +11470,7 @@ func _update_building_place_hover(cell: Vector2i) -> void:
 		var is_reloc := bool(_building_place_mode.get("is_relocate", false))
 		var ignore_pid := ("vhouse_%s" % IsleVillagersScript.MANAGER_ID) if is_reloc else ""
 		var on_plaza := footprint.size.x == 2
-		var chk := IsleVillagersScript.can_place_partner_cabin_at(tile_map, site.x, site.y, ignore_pid)
+		var chk := IsleVillagersScript.can_place_partner_cabin_at(tile_map, site.x, site.y, ignore_pid, homes)
 		var ok := bool(chk.get("ok", false))
 		var reason := "" if ok else _explain_partner_cabin_invalid_reason(tile_map, site, String(chk.get("reason", "")), ignore_pid, String(chk.get("label", "")))
 		var style_idx := int(_building_place_mode.get("style_idx", 0))
@@ -11487,15 +11488,16 @@ func _update_building_place_hover(cell: Vector2i) -> void:
 			var banner_txt := "%s · %s  [左键]放置 [WASD]移镜头 [右键]取消" % [verb, spot_lbl] if ok else "%s · %s" % [verb, reason]
 			ui_root.hud.set_building_place_banner({"valid": ok, "text": banner_txt})
 	elif bkind == "move_home":
-		var chk := home.renovation.relocation_site(home, tile_map, onboarding, site)
+		var chk := home.renovation.relocation_site(home, tile_map, onboarding, site, homes)
 		var reason := String(chk.get("reason", ""))
 		_building_place_mode.merge({"site": site, "valid": chk.ok, "reason": reason}, true)
 		var bp := home.renovation.get_effective_blueprint_readonly(home.stage, home.roof_color)
-		world_props.show_home_ghost(site, bp, chk.ok)
+		var move_pid := String((chk.get("bounds", {}) as Dictionary).get("placement_id", ""))
+		world_props.show_home_ghost(site, bp, chk.ok, move_pid)
 		if ui_root != null and ui_root.hud != null:
 			ui_root.hud.set_building_place_banner({"valid": chk.ok, "text": "住宅迁移 · 免费  [左键]放置 [右键]取消" if chk.ok else reason})
 	elif bkind == "player_tent":
-		var ok := IsleOnboardingScript.can_pitch_tent_at(tile_map, site.x, site.y)
+		var ok := IsleOnboardingScript.can_pitch_tent_at(tile_map, site.x, site.y, homes)
 		var reason := "" if ok else _explain_tent_invalid_reason(tile_map, site)
 		_building_place_mode["site"] = site
 		_building_place_mode["on_plaza"] = false
@@ -11550,7 +11552,7 @@ func _begin_building_place_mode(kind: String, is_relocate: bool = false, prefer_
 	if kind == "partner_cabin":
 		var pslot := tile_map.get_plaza_cabin_cell()
 		var ignore_pid := ("vhouse_%s" % IsleVillagersScript.MANAGER_ID) if is_relocate else ""
-		var plaza_ok := bool(IsleVillagersScript.can_place_partner_cabin_at(tile_map, pslot.x, pslot.y, ignore_pid).get("ok", false))
+		var plaza_ok := bool(IsleVillagersScript.can_place_partner_cabin_at(tile_map, pslot.x, pslot.y, ignore_pid, homes).get("ok", false))
 		var pc := get_player_cell()
 		var near_plaza := Vector2(pc - (pslot + Vector2i(1, 2))).length() <= 6.5
 		if (prefer_plaza or near_plaza) and plaza_ok:
@@ -11601,7 +11603,7 @@ func _commit_building_place_at_cursor() -> Dictionary:
 		return res
 	if bkind == "move_home":
 		var res := session.commit_op("player", "relocate_home", func() -> Dictionary:
-			return home.renovation.relocate_home(home, tile_map, onboarding, site, _building_place_mode.get("move_yard", true))
+			return home.renovation.relocate_home(home, tile_map, onboarding, site, _building_place_mode.get("move_yard", true), homes)
 		)
 		if res.ok:
 			cancel_building_place_mode(true)
@@ -11644,7 +11646,7 @@ func _do_place_partner_cabin(site: Vector2i, is_relocate: bool = false) -> Dicti
 	var res := session.commit_op("player", "relocate_partner_cabin" if is_relocate else "place_partner_cabin", func() -> Dictionary:
 		const Yard = preload("res://scripts/isle/world/isle_personal_yard.gd")
 		var before := Yard.capture(tile_map, "partner", is_relocate and _building_place_mode.get("move_yard", true))
-		var result := villagers.place_partner_cabin(tile_map, pockets, site.x, site.y, is_relocate)
+		var result := villagers.place_partner_cabin(tile_map, pockets, site.x, site.y, is_relocate, homes)
 		if result.ok:
 			result.yard = Yard.finish(tile_map, home, before, villagers)
 			_sync_residents_and_homes_metadata()
@@ -14449,7 +14451,7 @@ func check_and_deliver_house_renovation() -> Dictionary:
 		return {"delivered": false, "reason": "read_only"}
 	_guard_clock_before_economic_op()
 	# Pure read-only precheck FIRST: avoid ANY repeated save commit writes while timer running or site blocked!
-	var pre := home.renovation.can_deliver_construction_now(home, tile_map, onboarding, clock)
+	var pre := home.renovation.can_deliver_construction_now(home, tile_map, onboarding, clock, homes)
 	if not bool(pre.get("can_deliver", false)):
 		return {
 			"delivered": false,
@@ -14458,7 +14460,7 @@ func check_and_deliver_house_renovation() -> Dictionary:
 			"conflicts": pre.get("conflicts", []),
 		}
 	var res := session.commit_op("system", "house_renovation_deliver", func() -> Dictionary:
-		var d := home.renovation.check_and_deliver_construction(home, tile_map, onboarding, db, clock, mailbox)
+		var d := home.renovation.check_and_deliver_construction(home, tile_map, onboarding, db, clock, mailbox, null, homes)
 		if bool(d.get("delivered", false)):
 			if home.stage >= 1 and onboarding != null and onboarding.phone_unlocked and island_eval != null:
 				island_eval.island_designer_unlocked = true
@@ -14478,12 +14480,12 @@ func check_and_deliver_house_renovation() -> Dictionary:
 func renovation_quote(bp: Dictionary, preferred_origin: Vector2i = Vector2i(-999, -999)) -> Dictionary:
 	if home == null or home.renovation == null:
 		return {"ok": false, "reason": "missing_home"}
-	return home.renovation.quote_blueprint(bp, home, tile_map, onboarding, db, preferred_origin)
+	return home.renovation.quote_blueprint(bp, home, tile_map, onboarding, db, preferred_origin, homes)
 
 
 func renovation_save_draft_op(draft_id: String, title: String, note: String, bp: Dictionary, preferred_origin: Vector2i = Vector2i(-999, -999)) -> Dictionary:
 	var res := session.commit_op("player", "renovation_save_draft", func() -> Dictionary:
-		return home.renovation.save_draft("player", draft_id, title, note, bp, home, tile_map, onboarding, db, clock, preferred_origin)
+		return home.renovation.save_draft("player", draft_id, title, note, bp, home, tile_map, onboarding, db, clock, preferred_origin, homes)
 	)
 	if bool(res.get("ok", false)) and ui_root != null:
 		ValleyPocketUiTheme.play_sfx("confirm", self)
@@ -14514,7 +14516,7 @@ func renovation_delete_draft_op(draft_id: String) -> Dictionary:
 func renovation_apply_cosmetic_op(bp: Dictionary) -> Dictionary:
 	_guard_clock_before_economic_op()
 	var res := session.commit_op("player", "renovation_apply_cosmetic", func() -> Dictionary:
-		return home.renovation.apply_cosmetic("player", bp, home, wallet, tile_map, onboarding, db)
+		return home.renovation.apply_cosmetic("player", bp, home, wallet, tile_map, onboarding, db, homes)
 	)
 	if bool(res.get("ok", false)):
 		ValleyPocketUiTheme.play_sfx("success", self)
@@ -14527,7 +14529,7 @@ func renovation_apply_cosmetic_op(bp: Dictionary) -> Dictionary:
 func renovation_approve_draft_op(draft_id: String, move_yard: Variant = null) -> Dictionary:
 	_guard_clock_before_economic_op()
 	var res := session.commit_op("player", "renovation_approve_draft", func() -> Dictionary:
-		var result := home.renovation.approve_draft_to_project("player", draft_id, home, tile_map, onboarding, db, clock)
+		var result := home.renovation.approve_draft_to_project("player", draft_id, home, tile_map, onboarding, db, clock, homes)
 		if result.ok and move_yard is bool:
 			home.renovation.active_project.move_yard = move_yard
 		return result
@@ -14541,7 +14543,7 @@ func renovation_approve_draft_op(draft_id: String, move_yard: Variant = null) ->
 func renovation_create_project_op(title: String, bp: Dictionary, preferred_origin: Vector2i = Vector2i(-999, -999), move_yard: Variant = null) -> Dictionary:
 	_guard_clock_before_economic_op()
 	var res := session.commit_op("player", "renovation_create_project", func() -> Dictionary:
-		var result := home.renovation.create_project_from_blueprint("player", title, bp, home, tile_map, onboarding, db, clock, preferred_origin)
+		var result := home.renovation.create_project_from_blueprint("player", title, bp, home, tile_map, onboarding, db, clock, preferred_origin, "", "player", homes)
 		if result.ok and move_yard is bool:
 			home.renovation.active_project.move_yard = move_yard
 		return result
@@ -14613,7 +14615,7 @@ func renovation_cancel_project_op() -> Dictionary:
 func renovation_start_construction_op(expected_quote_hash: String, use_loan: bool) -> Dictionary:
 	_guard_clock_before_economic_op()
 	var res := session.commit_op("player", "renovation_start", func() -> Dictionary:
-		return home.renovation.start_construction("player", expected_quote_hash, use_loan, home, wallet, tile_map, onboarding, db, clock)
+		return home.renovation.start_construction("player", expected_quote_hash, use_loan, home, wallet, tile_map, onboarding, db, clock, homes)
 	)
 	if bool(res.get("ok", false)):
 		ValleyPocketUiTheme.play_sfx("success", self)
@@ -20370,6 +20372,9 @@ func _flush_terraform_visuals() -> void:
 			terrain_chunks.rebuild_acre(ac.x, ac.y)
 			rebuilt += 1
 	if world_props != null:
+		for cell_v in cells:
+			var tc: Vector2i = cell_v as Vector2i
+			world_props.refresh_adjacent_buildings(Rect2i(tc.x, tc.y - 1, 1, 2))
 		world_props.sync_active_props(IsleTileMapScript.cell_to_acre(_terraform_last_cell.x, _terraform_last_cell.y), 1, true)
 		world_props.sync_m5_world_effects(diving, designs)
 	if ui_root != null and ui_root.hud != null:

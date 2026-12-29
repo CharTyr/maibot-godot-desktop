@@ -245,6 +245,13 @@ func _test_anisotropic_setbacks_and_terracing() -> void:
 
 	var chk_block_nb_sdoor := IsleHouseBlueprintScript.check_outdoor_footprint_site(tm, 23, 20, 23, 20, 3, 3, 3, 3, true, bp_east, "house_east")
 	_assert(not bool(chk_block_nb_sdoor.get("ok", false)) and String((chk_block_nb_sdoor["conflicts"] as Array)[0].get("label", "")).contains("邻屋侧院门"), "blocks 0-tile flush against neighbor open garden_door", chk_block_nb_sdoor)
+	# [P1-1] New tent / second house site check (cur_cx=-1, exclude_placement_id="") MUST NOT ignore existing player_house!
+	_assert(not IsleOnboardingScript.can_pitch_tent_at(tm, 20, 23), "[P1-1] can_pitch_tent_at rejects south porch of existing player_house")
+	_assert(not IsleOnboardingScript.can_pitch_tent_at(tm, 23, 20), "[P1-1] can_pitch_tent_at rejects 0-tile flush against existing player_house right garden_door")
+	var chk_new_porch := IsleHouseBlueprintScript.check_outdoor_footprint_site(tm, 20, 23, -1, -1, 0, 0, 3, 3, false)
+	var chk_new_sdoor := IsleHouseBlueprintScript.check_outdoor_footprint_site(tm, 23, 20, -1, -1, 0, 0, 3, 3, false)
+	_assert(not bool(chk_new_porch.get("ok", false)) and not bool(chk_new_sdoor.get("ok", false)), "[P1-1] new-home check (cur_cx=-1, exclude='') enforces porch & side-door against existing player_house", [chk_new_porch, chk_new_sdoor])
+	_assert(IsleOnboardingScript.can_pitch_tent_at(tm, 24, 20), "[P1-1] can_pitch_tent_at allows 1-tile alley next to existing player_house right garden_door")
 	var cab_block_sdoor := vil.can_place_partner_cabin_at(tm, 23, 20)
 	_assert(not bool(cab_block_sdoor.get("ok", false)) and String(cab_block_sdoor.get("reason", "")) == "neighbor_side_door_blocked", "partner cabin blocked at 0-tile flush against neighbor garden_door", cab_block_sdoor)
 	var chk_alley_1 := IsleHouseBlueprintScript.check_outdoor_footprint_site(tm, 24, 20, 24, 20, 3, 3, 3, 3, true, bp_east, "house_east")
@@ -309,30 +316,62 @@ func _test_anisotropic_setbacks_and_terracing() -> void:
 	_assert(not bool(res_cos.get("ok", false)) and String(res_cos.get("reason", "")) == "blueprint_invalid", "apply_cosmetic blocks enabling rowhouse_join when left_l wing conflicts with party wall", res_cos)
 	tm.remove_placement("house_east")
 
-	# 6. -28.5° N/S elevation anti-occlusion: same-level L1 requires >= 3 tiles; terraced L2 allows >= 1 tile!
-	# house_west is at cx=20..22, cz=20..22 (L1).
-	# Placing a back-row house north of house_west:
-	#   gap_z = 1 -> cz = 16 (end.y = 19, front.y = 20 => gap_z = 1)
-	#   gap_z = 2 -> cz = 15 (end.y = 18, front.y = 20 => gap_z = 2)
-	#   gap_z = 3 -> cz = 14 (end.y = 17, front.y = 20 => gap_z = 3)
-	var chk_ns_g1 := IsleHouseBlueprintScript.check_outdoor_footprint_site(tm, 20, 16, 20, 16, 3, 3, 3, 3, true, bp_east, "north_l1")
-	var chk_ns_g2 := IsleHouseBlueprintScript.check_outdoor_footprint_site(tm, 20, 15, 20, 15, 3, 3, 3, 3, true, bp_east, "north_l1")
-	var chk_ns_g3 := IsleHouseBlueprintScript.check_outdoor_footprint_site(tm, 20, 14, 20, 14, 3, 3, 3, 3, true, bp_east, "north_l1")
-	_assert(not bool(chk_ns_g1.get("ok", false)) and String((chk_ns_g1["conflicts"] as Array)[0].get("label", "")).contains("3 格阳光街巷"), "same-level L1 N/S gap_z=1 rejected", chk_ns_g1)
-	_assert(not bool(chk_ns_g2.get("ok", false)) and String((chk_ns_g2["conflicts"] as Array)[0].get("label", "")).contains("3 格阳光街巷"), "same-level L1 N/S gap_z=2 rejected", chk_ns_g2)
-	_assert(bool(chk_ns_g3.get("ok", false)), "same-level L1 N/S gap_z=3 allowed", chk_ns_g3)
-	var cab_ns_g2 := vil.can_place_partner_cabin_at(tm, 20, 15)
-	var cab_ns_g3 := vil.can_place_partner_cabin_at(tm, 20, 14)
-	_assert(not bool(cab_ns_g2.get("ok", false)) and bool(cab_ns_g3.get("ok", false)), "partner cabin enforces same-level L1 N/S >= 3 tiles")
+	# 6. [P1-3] -28.5° N/S 6-tier front_floors (1F/2F) x elevation diff (dlv = 0/1/2) sightline matrix!
+	# house_west is front-row at cx=20..22, cz=26..28 (L1). Back-row placed north at cz_back = 26 - 3 - gap_z = 23 - gap_z.
+	var tm_ns := _make_flat_tm(1)
+	var bp_front_1f := IsleHouseBlueprintScript.default_blueprint_for_stage(1, "terracotta")
+	var bp_front_2f := IsleHouseBlueprintScript.default_blueprint_for_stage(6, "slate_blue")
+	bp_front_2f["footprint_w"] = 3
+	bp_front_2f["footprint_h"] = 3
+	bp_front_2f["floors"] = 2
+	bp_front_2f["rooms"] = {"main": {}, "upstairs": {}}
+	bp_front_2f = IsleHouseBlueprintScript.normalize_blueprint(bp_front_2f)
+	tm_ns.add_placement({"id": "front_h", "kind": "player_house", "cx": 20, "cz": 26, "w": 3, "h": 3, "blocking": true, "blueprint": bp_front_1f})
 
-	# Raise back row (cz=16..19, including 1-tile L2 apron cz=19!) to L2 (el_back = 2, el_front = 1 => el_back >= el_front + 1)
-	for x in range(19, 24):
-		for z in range(15, 20):
-			tm.set_height(x, z, 2)
-	var chk_terrace_g1 := IsleHouseBlueprintScript.check_outdoor_footprint_site(tm, 20, 16, 20, 16, 3, 3, 3, 3, true, bp_east, "north_l2")
-	_assert(bool(chk_terrace_g1.get("ok", false)), "terraced L2 back row allows N/S gap_z=1 (el_back == el_front + 1)", chk_terrace_g1)
-	var cab_terrace_g1 := vil.can_place_partner_cabin_at(tm, 20, 16)
-	_assert(bool(cab_terrace_g1.get("ok", false)), "terraced L2 partner cabin allows N/S gap_z=1", cab_terrace_g1)
+	var ns_matrix := [
+		{"dlv": 0, "floors": 1, "min_gap": 3},
+		{"dlv": 0, "floors": 2, "min_gap": 4},
+		{"dlv": 1, "floors": 1, "min_gap": 2},
+		{"dlv": 1, "floors": 2, "min_gap": 3},
+		{"dlv": 2, "floors": 1, "min_gap": 1},
+		{"dlv": 2, "floors": 2, "min_gap": 2},
+	]
+	for mc in ns_matrix:
+		var dlv := int(mc["dlv"])
+		var fl := int(mc["floors"])
+		var mg := int(mc["min_gap"])
+		var pf := (tm_ns.placements["front_h"] as Dictionary).duplicate(true)
+		pf["blueprint"] = bp_front_1f if fl == 1 else bp_front_2f
+		tm_ns.update_placement("front_h", pf)
+		# Set back-row terrace [cz=14..25] to elevation 1 + dlv (front row at cz=26..28 stays L1!)
+		for x in range(18, 25):
+			for z in range(14, 26):
+				tm_ns.set_height(x, z, 1 + dlv)
+		var cz_ok := 23 - mg
+		var chk_pass := IsleHouseBlueprintScript.check_outdoor_footprint_site(tm_ns, 20, cz_ok, -1, -1, 0, 0, 3, 3, true, bp_east, "back_h")
+		_assert(bool(chk_pass.get("ok", false)), "[P1-3] N/S dlv=%d front=%dF allows gap_z=%d" % [dlv, fl, mg], chk_pass)
+		if mg > 1:
+			var cz_bad := 23 - (mg - 1)
+			var chk_fail := IsleHouseBlueprintScript.check_outdoor_footprint_site(tm_ns, 20, cz_bad, -1, -1, 0, 0, 3, 3, true, bp_east, "back_h")
+			var lbl_bad := String(((chk_fail.get("conflicts", []) as Array)[0] as Dictionary).get("label", "")) if not (chk_fail.get("conflicts", []) as Array).is_empty() else ""
+			_assert(not bool(chk_fail.get("ok", false)) and lbl_bad.contains("留 %d 格街巷" % mg), "[P1-3] N/S dlv=%d front=%dF rejects gap_z=%d (needs %d)" % [dlv, fl, mg - 1, mg], chk_fail)
+		else:
+			# dlv=2, 1F: gap_z=0 is still blocked by south porch protection!
+			var chk_porch0 := IsleHouseBlueprintScript.check_outdoor_footprint_site(tm_ns, 20, 23, -1, -1, 0, 0, 3, 3, true, bp_east, "back_h")
+			_assert(not bool(chk_porch0.get("ok", false)), "[P1-3] N/S dlv=2 front=1F still blocks gap_z=0 south porch", chk_porch0)
+
+	# Verify partner cabin enforces the same tiered terrace rules (dlv=1/1F -> gap_z=1 rejected, gap_z=2 allowed; dlv=2/1F -> gap_z=1 allowed)
+	var pf1 := (tm_ns.placements["front_h"] as Dictionary).duplicate(true)
+	pf1["blueprint"] = bp_front_1f
+	tm_ns.update_placement("front_h", pf1)
+	for x in range(18, 25):
+		for z in range(14, 26):
+			tm_ns.set_height(x, z, 2)
+	_assert(not bool(vil.can_place_partner_cabin_at(tm_ns, 20, 22).get("ok", false)) and bool(vil.can_place_partner_cabin_at(tm_ns, 20, 21).get("ok", false)), "[P1-3] partner cabin enforces L1->L2 1F front min_gap_z=2")
+	for x in range(18, 25):
+		for z in range(14, 26):
+			tm_ns.set_height(x, z, 3)
+	_assert(bool(vil.can_place_partner_cabin_at(tm_ns, 20, 22).get("ok", false)), "[P1-3] partner cabin allows L1->L3 1F front gap_z=1")
 
 
 func _test_party_wall_geometry_all_roofs() -> void:
@@ -487,6 +526,78 @@ func _test_world_props_plinth_seam_and_hot_refresh() -> void:
 	_assert(node_w3 != null and node_w3.get_node_or_null("SharedStreetPlinth") == null, "removing neighbor hot-refreshes west house and clears SharedStreetPlinth")
 	var bx_w3 := _measure_mesh_x_bounds(node_w3)
 	_assert(is_equal_approx(bx_w3.y, solo_bx.y), "removing neighbor restores exact independent standalone eave width", [bx_w3, solo_bx])
+
+	# Phase D [P2-1]: Painting / erasing crafted road in front immediately refreshes SharedStreetPlinth!
+	tm.set_path(21, 23, IsleTileMapScript.PathKind.STONE)
+	wp.refresh_adjacent_buildings(Rect2i(21, 22, 1, 2))
+	var node_w_road: Node3D = wp._prop_nodes.get("h_west", null)
+	_assert(node_w_road != null and node_w_road.get_node_or_null("SharedStreetPlinth") != null, "[P2-1] painting crafted road immediately spawns SharedStreetPlinth on same frame")
+	tm.set_path(21, 23, IsleTileMapScript.PathKind.NONE)
+	wp.refresh_adjacent_buildings(Rect2i(21, 22, 1, 2))
+	var node_w_clear: Node3D = wp._prop_nodes.get("h_west", null)
+	_assert(node_w_clear != null and node_w_clear.get_node_or_null("SharedStreetPlinth") == null, "[P2-1] erasing crafted road immediately clears SharedStreetPlinth on same frame")
+
+	# Phase E [P2-1]: show_home_ghost live party-wall snap preview as cursor enters/exits 0-tile flush!
+	wp.show_home_ghost(Vector2i(26, 20), bp_east_j, true, "h_ghost_self")
+	var sig_far := wp._home_ghost_sig
+	var bx_g_far := _measure_mesh_x_bounds(wp._home_ghost)
+	wp.show_home_ghost(Vector2i(23, 20), bp_east_j, true, "h_ghost_self")
+	var sig_snap := wp._home_ghost_sig
+	var bx_g_snap := _measure_mesh_x_bounds(wp._home_ghost)
+	_assert(sig_snap != sig_far and is_equal_approx(bx_g_snap.x, -3.0) and bx_g_far.x < -3.02, "[P2-1] show_home_ghost snaps flush party-wall geometry immediately on 0-tile hover", [bx_g_far, bx_g_snap])
+	wp.show_home_ghost(Vector2i(26, 20), bp_east_j, true, "h_ghost_self")
+	var bx_g_back := _measure_mesh_x_bounds(wp._home_ghost)
+	_assert(is_equal_approx(bx_g_back.x, bx_g_far.x), "[P2-1] show_home_ghost restores standalone eaves when moving away from neighbor", [bx_g_back, bx_g_far])
+	wp.hide_home_ghost()
+
+	# Phase F [P1-2]: IsleHomesStore authoritative blueprint passthrough & hero mailbox non-hijack!
+	var tm_mh := _make_flat_tm(1)
+	var store_mh := IsleHomesStoreScript.new()
+	store_mh.reset_fresh(0)
+	var hero_h := store_mh.get_hero_home()
+	hero_h.stage = 1
+	var bp_hero_j := IsleHouseBlueprintScript.default_blueprint_for_stage(1, "terracotta")
+	(bp_hero_j["exterior"] as Dictionary)["rowhouse_join"] = true
+	hero_h.renovation.current_blueprint = bp_hero_j
+	hero_h.renovation.blueprint_rev = 2
+	store_mh.set_home_placement("home_clover", "ph_hero")
+	store_mh.ensure_home("home_beta", "player_home", "ph_beta")
+	var beta_h := store_mh.get_home("home_beta")
+	beta_h.stage = 6
+	var bp_beta_auth := IsleHouseBlueprintScript.default_blueprint_for_stage(6, "slate_blue")
+	bp_beta_auth["footprint_w"] = 3
+	bp_beta_auth["footprint_h"] = 3
+	bp_beta_auth["floors"] = 2
+	bp_beta_auth["rooms"] = {"main": {}, "right": {"garden_door": true}, "upstairs": {}}
+	(bp_beta_auth["exterior"] as Dictionary)["rowhouse_join"] = true
+	bp_beta_auth = IsleHouseBlueprintScript.normalize_blueprint(bp_beta_auth)
+	beta_h.renovation.current_blueprint = bp_beta_auth
+	beta_h.renovation.blueprint_rev = 3
+	# Deliberately omit top-level "blueprint" on placements so ONLY IsleHomesStore is authoritative!
+	tm_mh.add_placement({"id": "ph_hero", "kind": "player_house", "home_id": "home_clover", "cx": 20, "cz": 20, "w": 3, "h": 3, "blocking": true})
+	tm_mh.add_placement({"id": "ph_beta", "kind": "player_house", "home_id": "home_beta", "cx": 23, "cz": 20, "w": 3, "h": 3, "blocking": true})
+
+	var adj_mh := IsleHouseBlueprintScript.compute_building_adjacency(tm_mh, "ph_hero", 20, 20, 3, 3, bp_hero_j, store_mh)
+	_assert(bool(adj_mh.get("right_nb_rowhouse", false)) and bool(adj_mh.get("connect_right", false)), "[P1-2] compute_building_adjacency reads neighbor rowhouse_join from IsleHomesStore", adj_mh)
+	var chk_mh_sdoor := IsleHouseBlueprintScript.check_outdoor_footprint_site(tm_mh, 26, 20, -1, -1, 0, 0, 3, 3, false, {}, "", store_mh)
+	_assert(not bool(chk_mh_sdoor.get("ok", false)) and String((chk_mh_sdoor["conflicts"] as Array)[0].get("label", "")).contains("邻屋侧院门"), "[P1-2] check_outdoor_footprint_site reads multi-home garden_door from IsleHomesStore", chk_mh_sdoor)
+	var chk_mh_2f := IsleHouseBlueprintScript.check_outdoor_footprint_site(tm_mh, 23, 14, -1, -1, 0, 0, 3, 3, false, {}, "", store_mh)
+	_assert(not bool(chk_mh_2f.get("ok", false)) and String((chk_mh_2f["conflicts"] as Array)[0].get("label", "")).contains("留 4 格街巷"), "[P1-2] N/S sightline reads multi-home 2F floor count from IsleHomesStore (gap_z=3 rejected)", chk_mh_2f)
+
+	var wp_mh := IsleWorldPropsScript.new()
+	root.add_child(wp_mh)
+	wp_mh.setup(tm_mh, catalog, db, "summer", false)
+	wp_mh._homes_ref = store_mh
+	wp_mh.sync_active_props(IsleTileMapScript.cell_to_acre(20, 20), 2, true)
+	var n_hero_mh: Node3D = wp_mh._prop_nodes.get("ph_hero", null)
+	var n_beta_mh: Node3D = wp_mh._prop_nodes.get("ph_beta", null)
+	_assert(n_hero_mh != null and n_beta_mh != null and n_hero_mh.get_node_or_null("EaveSeamJoiner") == null, "[P1-2] IsleWorldProps resolves authoritative IsleHomesStore blueprints for multi-home rendering")
+	var beta_piv: Node3D = n_beta_mh.get_node_or_null("HousePlotPivot") as Node3D
+	var bx_beta := _measure_mesh_x_bounds(beta_piv) + Vector2(beta_piv.position.x, beta_piv.position.x)
+	_assert(bx_beta.x <= -2.94 and bx_beta.x >= -3.02, "[P1-2] second player house renders rowhouse party wall from IsleHomesStore", bx_beta)
+	var hero_mb_node := n_hero_mh.find_child("PlayerMailboxRig", true, false)
+	_assert(wp_mh._mailbox_holder != null and wp_mh._mailbox_holder == hero_mb_node, "[P1-2] non-hero house does NOT hijack hero _mailbox_holder")
+	wp_mh.free()
 
 	wp.free()
 

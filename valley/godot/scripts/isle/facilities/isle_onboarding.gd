@@ -253,7 +253,7 @@ static func _has_no_paths_3x3(tile_map: IsleTileMapScript, cx: int, cz: int) -> 
 	return true
 
 
-static func find_starter_site(tile_map: IsleTileMapScript) -> Vector2i:
+static func find_starter_site(tile_map: IsleTileMapScript, homes_store: Variant = null) -> Vector2i:
 	if tile_map == null:
 		return Vector2i(-1, -1)
 	# Legacy quick starts prefer the original four unpaved grass sites, then look beyond neighbouring tents.
@@ -261,24 +261,25 @@ static func find_starter_site(tile_map: IsleTileMapScript) -> Vector2i:
 	for avoid_paths in [true, false]:
 		for off in [Vector2i(-5, 4), Vector2i(8, 4), Vector2i(-5, -3), Vector2i(8, -3)]:
 			var cand: Vector2i = po + off
-			if tile_map.in_bounds(cand.x, cand.y) and can_pitch_tent_at(tile_map, cand.x, cand.y):
+			if tile_map.in_bounds(cand.x, cand.y) and can_pitch_tent_at(tile_map, cand.x, cand.y, homes_store):
 				if not avoid_paths or _has_no_paths_3x3(tile_map, cand.x, cand.y):
 					return cand
 		for r in range(1, maxi(IsleTileMapScript.WIDTH, IsleTileMapScript.HEIGHT)):
 			for i in range(-r, r):
 				for off in [Vector2i(i, -r), Vector2i(r, i), Vector2i(-i, r), Vector2i(-r, -i)]:
 					var cand2: Vector2i = po + off
-					if tile_map.in_bounds(cand2.x, cand2.y) and can_pitch_tent_at(tile_map, cand2.x, cand2.y):
+					if tile_map.in_bounds(cand2.x, cand2.y) and can_pitch_tent_at(tile_map, cand2.x, cand2.y, homes_store):
 						if not avoid_paths or _has_no_paths_3x3(tile_map, cand2.x, cand2.y):
 							return cand2
 	return Vector2i(-1, -1)
 
 
-static func can_pitch_tent_at(tile_map: IsleTileMapScript, cx: int, cz: int) -> bool:
+static func can_pitch_tent_at(tile_map: IsleTileMapScript, cx: int, cz: int, homes_store: Variant = null) -> bool:
 	if not _tent_fits(tile_map, cx, cz):
 		return false
-	# The player must be able to build the first house in place without clearing a neighbour.
-	return HouseBlueprint.check_outdoor_footprint_site(tile_map, cx, cz, cx, cz, 3, 3, 3, 3, false).ok
+	# The player must be able to build the first house in place without clearing a neighbour
+	# (and NEVER exclude existing player houses on multi-home islands!).
+	return HouseBlueprint.check_outdoor_footprint_site(tile_map, cx, cz, -1, -1, 0, 0, 3, 3, false, {}, "", homes_store).ok
 
 
 static func _tent_fits(tile_map: IsleTileMapScript, cx: int, cz: int, avoid_paths: bool = false) -> bool:

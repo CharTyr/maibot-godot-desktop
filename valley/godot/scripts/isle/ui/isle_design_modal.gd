@@ -19,6 +19,7 @@ const Limbs = preload("res://scripts/valley_character_limbs.gd")
 const VoxelBridge = preload("res://scripts/voxel_character/voxel_recipe_bridge.gd")
 const VoxelBaker = preload("res://scripts/voxel_character/voxel_portrait_baker.gd")
 const VoxelPatterns = preload("res://scripts/voxel_character/voxel_patterns.gd")
+const McSkinImporter = preload("res://scripts/voxel_character/voxel_mc_skin_importer.gd")
 const FittingStage = preload("res://scripts/isle/ui/isle_voxel_fitting_stage.gd")
 
 signal design_saved(design_id: String, kind: String, design_name: String, pixels: PackedInt32Array)
@@ -198,7 +199,10 @@ var _wear_rect: Rect2 = Rect2()
 var _clear_wear_rect: Rect2 = Rect2()
 var _ground_rect: Rect2 = Rect2()
 var _flag_rect: Rect2 = Rect2()
+var _import_mc_rect: Rect2 = Rect2()
 var _save_rect: Rect2 = Rect2()
+var _file_dlg: FileDialog = null
+var _web_png_cb: Variant = null
 
 
 func _ready() -> void:
@@ -207,6 +211,8 @@ func _ready() -> void:
 	set_anchors_preset(Control.PRESET_FULL_RECT)
 	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	resized.connect(_on_resized)
+	if get_window() != null:
+		get_window().files_dropped.connect(_on_window_files_dropped)
 
 	_name_edit = LineEdit.new()
 	_name_edit.max_length = 14
@@ -481,6 +487,9 @@ func get_layout_audit() -> Dictionary:
 		_close_rect, _canvas_rect,
 		_ground_rect, _flag_rect, _save_rect,
 	]
+	if _import_mc_rect.has_area():
+		rects.append(_import_mc_rect)
+		interactive.append(_import_mc_rect)
 	if _name_rect.has_area():
 		rects.append(_name_rect)
 		interactive.append(_name_rect)
@@ -721,6 +730,8 @@ func _rebuild_mannequin_if_needed() -> void:
 	if is_headless or _fitting_stage == null:
 		_mannequin_book = VoxelBridge.book_from_recipe(r)
 		_update_mannequin_frame(r, pose_idx)
+	if _file_dlg != null and not is_open and _file_dlg.visible:
+		_file_dlg.hide()
 
 
 func _update_mannequin_frame(fallback_recipe: Dictionary = {}, p_pose: int = -1) -> void:
@@ -895,6 +906,12 @@ func _compute_layout() -> void:
 		_tool_rects["clear"] = Rect2(_flag_rect.end.x + ag, fy, 52.0, foot_h)
 	var save_w := 92.0 if is_tiny else (132.0 if is_large else 108.0)
 	_save_rect = Rect2(px + pw - pad - save_w, fy, save_w, foot_h)
+	var after_left_x := ((_tool_rects["clear"] as Rect2).end.x if clear_in_footer else _flag_rect.end.x) + ag
+	var imp_w := 56.0 if is_tiny else (96.0 if is_large else 78.0)
+	if _save_rect.position.x - after_left_x - ag >= imp_w:
+		_import_mc_rect = Rect2(after_left_x, fy, imp_w, foot_h)
+	else:
+		_import_mc_rect = Rect2()
 
 
 func _layout_key_row(keys: Array, x0: float, y: float, row_w: float, h: float, gap: float) -> void:
@@ -927,6 +944,8 @@ func _collect_hit_rects() -> Dictionary:
 		hits["cat_%d" % ci] = _cat_tab_rects[ci]
 	if _mannequin_rect.has_area():
 		hits["mannequin"] = _mannequin_rect
+	if _import_mc_rect.has_area():
+		hits["import_mc"] = _import_mc_rect
 	return hits
 
 
@@ -1346,6 +1365,9 @@ func _gui_input(event: InputEvent) -> void:
 				ValleyPocketUiTheme.play_sfx("deny", self)
 			queue_redraw()
 			accept_event(); return
+		if _import_mc_rect.has_area() and _import_mc_rect.has_point(mp):
+			_open_mc_import_dialog()
+			accept_event(); return
 		if _flag_rect.has_point(mp):
 			_slot_tex_cache.clear()
 			var sid_f := _current_slot_id()
@@ -1531,12 +1553,15 @@ func _draw() -> void:
 	var g_in := 1.0 if is_tiny else 3.0
 	M.draw_text(self, f, Vector2(_garment_label_rect.position.x + g_in, M.text_baseline_y(_garment_label_rect.position.y, _garment_label_rect.size.y, 12)), M.fit_text_px(g_lbl, _garment_label_rect.size.x - g_in * 2.0, 12), HORIZONTAL_ALIGNMENT_CENTER, _garment_label_rect.size.x - g_in * 2.0, 12, M.COL_INK_DEEP)
 
-	# Bottom Footer: Ground + Flag + Status + Primary Coral Save CTA
+	# Bottom Footer: Ground + Flag + Import MC + Status + Primary Coral Save CTA
 	M.draw_icon_keycap(self, _ground_rect, "roller", "铺地面" if not is_tiny else "铺地", "normal", _kstate.is_pressed("ground"), _kstate.is_hovered("ground"))
 	M.draw_icon_keycap(self, _flag_rect, "flag", "设旗帜" if not is_tiny else "设旗", "normal", _kstate.is_pressed("flag"), _kstate.is_hovered("flag"))
+	if _import_mc_rect.has_area():
+		M.draw_icon_keycap(self, _import_mc_rect, "folder", "导入MC" if not is_tiny else "导入", "normal", _kstate.is_pressed("import_mc"), _kstate.is_hovered("import_mc"))
 	if not _status_msg.is_empty():
 		var clear_rect: Rect2 = _tool_rects["clear"]
-		var sx := (clear_rect.end.x if clear_rect.position.y == _flag_rect.position.y else _flag_rect.end.x) + 6.0
+		var left_anchor_end := _import_mc_rect.end.x if _import_mc_rect.has_area() else (clear_rect.end.x if clear_rect.position.y == _flag_rect.position.y else _flag_rect.end.x)
+		var sx := left_anchor_end + 6.0
 		var sw_s := _save_rect.position.x - sx - 6.0
 		if sw_s > 30.0:
 			M.draw_text(self, f, Vector2(sx, M.text_baseline_y(_save_rect.position.y, _save_rect.size.y, 12)), M.fit_text_px(_status_msg, sw_s, 12), HORIZONTAL_ALIGNMENT_CENTER, sw_s, 12, M.COL_ACCENT_TEXT)
@@ -1608,6 +1633,115 @@ func _draw_template_uv_guides() -> void:
 		var inset_y := ch * 0.16
 		_draw_dashed_seg(Vector2(c0.x + inset_x, c0.y + inset_y), Vector2(c0.x + cw - inset_x, c0.y + inset_y), guide_col, hi_col)
 		_draw_dashed_seg(Vector2(c0.x + inset_x, c0.y + ch - inset_y), Vector2(c0.x + cw - inset_x, c0.y + ch - inset_y), guide_col, hi_col)
+
+
+func _open_mc_import_dialog() -> void:
+	if OS.has_feature("web") and DisplayServer.get_name() != "headless":
+		if _web_png_cb == null:
+			_web_png_cb = JavaScriptBridge.create_callback(_on_web_mc_png_uploaded)
+		var win := JavaScriptBridge.get_interface("window")
+		if win != null:
+			win._mvDesignMcPngCb = _web_png_cb
+			JavaScriptBridge.eval("""
+				(function(maxBytes){
+					var inp = document.getElementById('_mv_design_mc_png_input');
+					if (!inp && document.body) {
+						inp = document.createElement('input');
+						inp.id = '_mv_design_mc_png_input';
+						inp.type = 'file';
+						inp.accept = '.png,image/png';
+						inp.style.display = 'none';
+						inp.addEventListener('change', function(ev){
+							var f = ev.target && ev.target.files && ev.target.files[0];
+							if (!f || !window._mvDesignMcPngCb) return;
+							if (typeof f.size === 'number' && (f.size <= 0 || f.size > maxBytes)) {
+								window._mvDesignMcPngCb('');
+								return;
+							}
+							var r = new FileReader();
+							r.onload = function(){
+								var s = String(r.result || '');
+								var comma = s.indexOf(',');
+								if (window._mvDesignMcPngCb) window._mvDesignMcPngCb(comma >= 0 ? s.slice(comma + 1) : '');
+							};
+							r.onerror = function(){ if (window._mvDesignMcPngCb) window._mvDesignMcPngCb(''); };
+							r.readAsDataURL(f);
+						});
+						document.body.appendChild(inp);
+					}
+					if (inp) { inp.value = ''; inp.click(); }
+				})(%d);
+			""" % McSkinImporter.MAX_SKIN_FILE_BYTES, true)
+		return
+	if _file_dlg == null:
+		_file_dlg = FileDialog.new()
+		_file_dlg.access = FileDialog.ACCESS_FILESYSTEM
+		_file_dlg.file_mode = FileDialog.FILE_MODE_OPEN_FILE
+		_file_dlg.use_native_dialog = true
+		_file_dlg.filters = PackedStringArray(["*.png ; Minecraft Skin PNG"])
+		_file_dlg.file_selected.connect(func(p: String) -> void: _on_window_files_dropped(PackedStringArray([p])))
+		add_child(_file_dlg)
+	_file_dlg.popup_centered_ratio(0.65)
+
+
+func _on_web_mc_png_uploaded(args: Array) -> void:
+	if not is_open or not visible or args.is_empty():
+		return
+	var b64 := String(args[0]).strip_edges()
+	if b64.is_empty() or b64.length() > McSkinImporter.MAX_SKIN_FILE_BYTES * 2:
+		set_status("非有效 MC 皮肤 PNG")
+		ValleyPocketUiTheme.play_sfx("deny", self)
+		return
+	import_mc_skin_buffer(Marshalls.base64_to_raw(b64))
+
+
+func _on_window_files_dropped(paths: PackedStringArray) -> void:
+	if not is_open or not visible:
+		return
+	for p in paths:
+		var f := FileAccess.open(p, FileAccess.READ)
+		if f == null or f.get_length() > McSkinImporter.MAX_SKIN_FILE_BYTES:
+			continue
+		if import_mc_skin_buffer(f.get_buffer(f.get_length())):
+			return
+	set_status("请拖入 64×64 或 64×32 MC 皮肤")
+	ValleyPocketUiTheme.play_sfx("deny", self)
+
+
+func import_mc_skin_buffer(buf: PackedByteArray) -> bool:
+	var decoded := McSkinImporter.decode_png_buffer_safe(buf)
+	if decoded == null:
+		return false
+	return import_mc_skin_image(decoded)
+
+
+func import_mc_skin_image(raw: Image) -> bool:
+	var slot_k := get_wear_slot_id()
+	var prefer_k := "s16" if slot_k == "shoes" else "p32"
+	var res := McSkinImporter.extract_slot_design_from_mc_skin(raw, slot_k, prefer_k)
+	if not bool(res.get("ok", false)):
+		return false
+	_push_undo()
+	_active_kind = String(res["kind"])
+	_active_pixels = (res["pixels"] as PackedInt32Array).duplicate()
+	var lbl := String(res.get("label", "MC图案"))
+	if _active_name.begins_with("新图案") or _active_name == "自制图案":
+		_active_name = lbl
+		if _name_edit != null:
+			_name_edit.text = _active_name
+	var rec_gid := String(res.get("garment_id", ""))
+	if not rec_gid.is_empty():
+		for i in range(_garment_choices.size()):
+			if String(_garment_choices[i]["id"]) == rec_gid:
+				_garment_idx = i
+				break
+	_canvas_dirty = true
+	_mannequin_dirty = true
+	_pending_stage_reaction = slot_k
+	ValleyPocketUiTheme.play_sfx("confirm", self)
+	set_status("已提取%s图案" % lbl)
+	queue_redraw()
+	return true
 
 
 func _draw_dashed_seg(a: Vector2, b: Vector2, c_dark: Color, c_light: Color) -> void:

@@ -2,6 +2,7 @@ extends RefCounted
 ## Mai Valley Voxel Character · Layered Mutable Paint Book (Skin, Face, Hair, Garments, Overlays & Recipe Serialization).
 const P = preload("res://scripts/voxel_character/voxel_patterns.gd")
 const Atlas = preload("res://scripts/voxel_character/voxel_clover_atlas.gd")
+static func _mc_importer(): return load("res://scripts/voxel_character/voxel_mc_skin_importer.gd")
 
 const MAX_HISTORY := 90
 const MAX_INACTIVE := 16
@@ -27,6 +28,7 @@ var inactive: Dictionary = {}
 var settings: Dictionary = {}
 var dyes: Dictionary = {}
 var garment_ids: Dictionary = {}
+var ugc_styles: Dictionary = {} # slot ("outfit"|"bottom"|"shoes"|"hat"|"back") -> {garment_id, ugc, name}
 var clip_id := "pin_clover"
 var clip_dye := ""
 var glasses_id := "glasses_round"
@@ -45,6 +47,7 @@ func _init(rebuild_now: bool = true) -> void:
 	settings = P.DEFAULT.duplicate()
 	dyes = {}
 	garment_ids = {}
+	ugc_styles = {}
 	clip_id = "pin_clover"
 	clip_dye = ""
 	glasses_id = "glasses_round"
@@ -89,6 +92,7 @@ func snapshot() -> Dictionary:
 		"settings": settings.duplicate(),
 		"dyes": dyes.duplicate(),
 		"garment_ids": garment_ids.duplicate(),
+		"ugc_styles": ugc_styles.duplicate(true),
 		"clip_id": clip_id,
 		"clip_dye": clip_dye,
 		"glasses_id": glasses_id,
@@ -105,6 +109,7 @@ func restore(d: Dictionary) -> void:
 	settings = (d["settings"] as Dictionary).duplicate()
 	dyes = (d.get("dyes", {}) as Dictionary).duplicate()
 	garment_ids = (d.get("garment_ids", {}) as Dictionary).duplicate()
+	ugc_styles = (d.get("ugc_styles", {}) as Dictionary).duplicate(true) if d.get("ugc_styles") is Dictionary else {}
 	clip_id = String(d.get("clip_id", "pin_clover"))
 	clip_dye = String(d.get("clip_dye", ""))
 	glasses_id = String(d.get("glasses_id", "glasses_round"))
@@ -231,6 +236,7 @@ func style(key: String, idx: int) -> void:
 		dyes.erase(key)
 	var gid_slot := "outfit" if key == "top" else key
 	garment_ids.erase(gid_slot)
+	ugc_styles.erase(gid_slot)
 	var slot_name := "%s:%d" % [key, idx]
 	var legacy_name := key + str(idx)
 	var stored: Image = null
@@ -284,6 +290,7 @@ func apply_preset(idx: int) -> void:
 	dye = Color(String(preset["dye"]))
 	dyes.clear()
 	garment_ids.clear()
+	ugc_styles.clear()
 	for k: String in P.MATERIALS:
 		overlays[k] = P.blank(k)
 	rebuild()
@@ -426,11 +433,43 @@ func stroke(layer: String, box_r: Rect2i, pt: Vector2i, tool: String, color: Col
 	origin = pt
 
 
-static func _sample_ugc_uv(part: String, side: int, dx: int, dy: int, rw: int, rh: int, v_start: float, v_end: float) -> Vector2:
+static func _sample_ugc_uv(part: String, side: int, dx: int, dy: int, rw: int, rh: int, v_start: float, v_end: float, dim: int = 16) -> Vector2:
 	var u_raw := (float(dx) + 0.5) / float(maxi(1, rw))
 	var v_raw := (float(dy) + 0.5) / float(maxi(1, rh))
 	var v_span := maxf(0.01, v_end - v_start)
 	var v := v_start + v_raw * v_span
+	if dim >= 32:
+		match part:
+			"衣身":
+				if side == 0:
+					return Vector2(lerpf(0.25, 0.75, u_raw), v)
+				elif side == 1:
+					return Vector2(lerpf(0.75, 0.25, u_raw), v)
+				elif side == 2:
+					return Vector2(lerpf(0.25, 0.35, u_raw), v)
+				elif side == 3:
+					return Vector2(lerpf(0.65, 0.75, u_raw), v)
+				elif side == 4:
+					return Vector2(lerpf(0.25, 0.75, u_raw), v_start + 0.06 * v_span)
+				else:
+					return Vector2(lerpf(0.25, 0.75, u_raw), v_end - 0.06 * v_span)
+			"衣摆":
+				var vh32 := lerpf(maxf(v_start, 0.78), v_end, v_raw)
+				var u32_l := 0.25 if v_span > 0.70 else 0.0
+				var u32_r := 0.75 if v_span > 0.70 else 1.0
+				if side == 1:
+					return Vector2(lerpf(u32_r, u32_l, u_raw), vh32)
+				return Vector2(lerpf(u32_l, u32_r, u_raw), vh32)
+			"右袖":
+				return Vector2(lerpf(0.00, 0.25, u_raw), lerpf(0.00, 0.50, v_raw))
+			"左袖":
+				return Vector2(lerpf(0.75, 1.00, u_raw), lerpf(0.00, 0.50, v_raw))
+			"右袖口":
+				return Vector2(lerpf(0.00, 0.25, u_raw), lerpf(0.50, 1.00, v_raw))
+			"左袖口":
+				return Vector2(lerpf(0.75, 1.00, u_raw), lerpf(0.50, 1.00, v_raw))
+			"领饰":
+				return Vector2(lerpf(0.34, 0.66, u_raw), lerpf(0.02, 0.16, v_raw))
 	match part:
 		"衣身", "外裙", "下摆", "主体":
 			if side == 0:
@@ -543,7 +582,7 @@ func apply_ugc_design(layer: String, ugc_payload: Dictionary, palette_hex: Array
 					var base_c := base_im.get_pixelv(px_pt)
 					if base_c.a < 0.5:
 						continue
-					var uv := _sample_ugc_uv(part, side, dx, dy, r.size.x, r.size.y, v_start, v_end)
+					var uv := _sample_ugc_uv(part, side, dx, dy, r.size.x, r.size.y, v_start, v_end, dim)
 					var sx := clampi(int(floorf(uv.x * float(dim))), 0, dim - 1)
 					var sy := clampi(int(floorf(uv.y * float(dim))), 0, dim - 1)
 					var ch := px_str.substr(sy * dim + sx, 1)
@@ -633,6 +672,20 @@ static func _map_legacy_slot(slot: String, idx: int, ver: int) -> int:
 func load_layer(raw: Image, record := true) -> String:
 	if raw == null:
 		return ""
+	var mc_imp = _mc_importer()
+	if mc_imp != null and bool(mc_imp.is_minecraft_skin(raw)):
+		if record:
+			begin()
+			for slot: String in CACHED:
+				stash(slot)
+		var mc_res: Dictionary = mc_imp.apply_mc_skin_to_book_and_styles(self, raw, true)
+		if not bool(mc_res.get("ok", false)):
+			return ""
+		ugc_styles = (mc_res.get("ugc_by_slot", {}) as Dictionary).duplicate(true) if mc_res.get("ugc_by_slot") is Dictionary else {}
+		if record:
+			edited = true
+			commit()
+		return "mc_skin"
 	if raw.get_size() in [Vector2i(8, 8), Vector2i(16, 16)]:
 		if not record:
 			return ""
@@ -783,7 +836,10 @@ func import_file(path: String) -> String:
 	var f := FileAccess.open(path, FileAccess.READ)
 	if f == null or f.get_length() > 524288:
 		return ""
-	return load_layer(decode(f.get_buffer(f.get_length())))
+	var buf := f.get_buffer(f.get_length())
+	var mc_imp = _mc_importer()
+	var decoded: Image = mc_imp.decode_png_buffer_safe(buf) if mc_imp != null else decode(buf)
+	return load_layer(decoded)
 
 
 func to_voxel_dict(include_inactive := false) -> Dictionary:

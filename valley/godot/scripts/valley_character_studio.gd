@@ -25,6 +25,7 @@ const Actor = preload("res://scripts/voxel_character/voxel_actor_rig.gd")
 const Patch = preload("res://scripts/voxel_character/voxel_patch_mesh.gd")
 const Bridge = preload("res://scripts/voxel_character/voxel_recipe_bridge.gd")
 const StageCtrl = preload("res://scripts/voxel_character/voxel_studio_stage.gd")
+const McSkinImporter = preload("res://scripts/voxel_character/voxel_mc_skin_importer.gd")
 
 const PALETTE: Array[String] = [
 	"422932", "724336", "c07352", "f99852", "ffce85",
@@ -174,6 +175,7 @@ var _btn_close: MBtn = null
 var _selector: _MillenniumPopupMenu = null
 var _file_dlg: FileDialog = null
 var _menu_cb: Callable = Callable()
+var _web_png_cb: Variant = null
 
 
 # =============================================================================
@@ -1984,6 +1986,18 @@ func begin_isle_player(
 func _load_book_from_recipe(r: Dictionary, cid: String = "") -> void:
 	_end_input()
 	book = Bridge.book_from_recipe(r, cid)
+	book.ugc_styles.clear()
+	if r.get("styles") is Dictionary:
+		var styles_in := r["styles"] as Dictionary
+		for slot_k in ["outfit", "bottom", "shoes", "hat", "back"]:
+			var eq_gid := Closet.Wardrobe.item(r, slot_k)
+			if not eq_gid.is_empty() and styles_in.get(eq_gid) is Dictionary:
+				var st_in := styles_in[eq_gid] as Dictionary
+				if st_in.get("ugc") is Dictionary:
+					book.ugc_styles[slot_k] = {
+						"garment_id": eq_gid,
+						"ugc": (st_in["ugc"] as Dictionary).duplicate(true),
+					}
 	if _starter_only:
 		_keep_owned_layers(Book.new().snapshot())
 	_sync_recipe_from_book()
@@ -2009,9 +2023,9 @@ func _load_book_from_recipe(r: Dictionary, cid: String = "") -> void:
 
 func _sync_recipe_from_book() -> void:
 	recipe = Bridge.recipe_from_book(book, recipe)
-	if not _starter_only:
-		return
-	Closet.sync_studio_outfit(recipe, book, original, _choices, _unlocked_ids)
+	if _starter_only:
+		Closet.sync_studio_outfit(recipe, book, original, _choices, _unlocked_ids)
+	McSkinImporter.inject_mc_ugc_into_recipe_styles(recipe, book.ugc_styles)
 
 
 func _style_available(key: String, idx: int) -> bool:
@@ -2775,6 +2789,7 @@ func _randomize_look() -> void:
 				var pool := non_empty if (w_slot in ["top", "shoes"] and not non_empty.is_empty()) else avail
 				book.settings[w_slot] = pool[rng.randi_range(0, pool.size() - 1)]
 			book.dyes.erase(w_slot)
+			book.ugc_styles.erase("outfit" if w_slot == "top" else w_slot)
 			if book.overlays.has(w_slot):
 				book.overlays[w_slot] = P.blank(w_slot)
 	book.rebuild()
@@ -3245,7 +3260,7 @@ func _open_more_menu() -> void:
 		return
 	var gpos := _btn_more.global_position + Vector2(-42.0, _btn_more.size.y + 2.0)
 	var items := [
-		"导入画稿",
+		"导入画稿 / MC皮肤",
 		"导出当前图层",
 		"导出全部图层",
 		"---",
@@ -3270,47 +3285,142 @@ func _on_more_menu_choice(idx: int) -> void:
 
 func _open_import_file() -> void:
 	_end_input()
+	if OS.has_feature("web") and DisplayServer.get_name() != "headless":
+		_open_web_png_picker()
+		return
 	if _file_dlg == null:
 		_file_dlg = FileDialog.new()
 		_file_dlg.access = FileDialog.ACCESS_FILESYSTEM
 		_file_dlg.file_mode = FileDialog.FILE_MODE_OPEN_FILE
 		_file_dlg.use_native_dialog = true
-		_file_dlg.filters = PackedStringArray(["*.png ; PNG"])
+		_file_dlg.filters = PackedStringArray(["*.png ; PNG / Minecraft Skin"])
 		_file_dlg.file_selected.connect(func(p: String) -> void: _on_files_dropped(PackedStringArray([p])))
 		add_child(_file_dlg)
 	_file_dlg.popup_centered_ratio(0.65)
 
 
-func _on_files_dropped(paths: PackedStringArray) -> void:
-	if not visible:
+func _open_web_png_picker() -> void:
+	if not OS.has_feature("web"):
 		return
-	_end_input()
-	var loaded := ""
-	for p in paths:
-		var f := FileAccess.open(p, FileAccess.READ)
-		if f == null or f.get_length() > 524288:
-			continue
-		var decoded := Book.decode(f.get_buffer(f.get_length()))
-		if decoded == null:
-			continue
-		var previous := book.snapshot()
-		var k := book.load_layer(decoded, false)
-		if not k.is_empty():
-			if _is_hero_grooming_only() and k not in GROOMING_PAINT_LAYERS:
-				book.restore(previous)
-				continue
-			_keep_owned_layers(previous)
-			book.past.append(previous)
-			if book.past.size() > Book.MAX_HISTORY:
-				book.past.pop_front()
-			book.future.clear()
-			loaded = k
-	if loaded.is_empty():
+	if _web_png_cb == null:
+		_web_png_cb = JavaScriptBridge.create_callback(_on_web_png_uploaded)
+	var win := JavaScriptBridge.get_interface("window")
+	if win == null:
+		return
+	win._mvStudioPngCb = _web_png_cb
+	JavaScriptBridge.eval("""
+		(function(maxBytes){
+			var inp = document.getElementById('_mv_studio_png_input');
+			if (!inp && document.body) {
+				inp = document.createElement('input');
+				inp.id = '_mv_studio_png_input';
+				inp.type = 'file';
+				inp.accept = '.png,image/png';
+				inp.style.display = 'none';
+				inp.addEventListener('change', function(ev){
+					var f = ev.target && ev.target.files && ev.target.files[0];
+					if (!f || !window._mvStudioPngCb) return;
+					if (typeof f.size === 'number' && (f.size <= 0 || f.size > maxBytes)) {
+						window._mvStudioPngCb('');
+						return;
+					}
+					var r = new FileReader();
+					r.onload = function(){
+						var s = String(r.result || '');
+						var comma = s.indexOf(',');
+						if (window._mvStudioPngCb) window._mvStudioPngCb(comma >= 0 ? s.slice(comma + 1) : '');
+					};
+					r.onerror = function(){ if (window._mvStudioPngCb) window._mvStudioPngCb(''); };
+					r.readAsDataURL(f);
+				});
+				document.body.appendChild(inp);
+			}
+			if (inp) { inp.value = ''; inp.click(); }
+		})(%d);
+	""" % McSkinImporter.MAX_SKIN_FILE_BYTES, true)
+
+
+func _on_web_png_uploaded(args: Array) -> void:
+	if not visible or args.is_empty():
+		return
+	var b64 := String(args[0]).strip_edges()
+	if b64.is_empty() or b64.length() > McSkinImporter.MAX_SKIN_FILE_BYTES * 2:
 		if message != null:
 			message.text = "格式不匹配"
 		return
+	import_png_buffer(Marshalls.base64_to_raw(b64))
+
+
+func import_png_buffer(buf: PackedByteArray) -> String:
+	var decoded := McSkinImporter.decode_png_buffer_safe(buf)
+	if decoded == null:
+		return ""
+	return _apply_decoded_import_image(decoded, true)
+
+
+func import_mc_skin_image(raw: Image) -> bool:
+	return _apply_decoded_import_image(raw, true) == "mc_skin"
+
+
+func _apply_decoded_import_image(decoded: Image, finalize_ui: bool) -> String:
+	if decoded == null:
+		return ""
+	var previous := book.snapshot()
+	var k := book.load_layer(decoded, false)
+	if k.is_empty():
+		return ""
+	if k == "mc_skin":
+		# Sync _choices so starter/owned basic cuts chosen by MC importer pass sync_studio_outfit cleanly
+		if _starter_only:
+			for slot_pair in [["outfit", "top"], ["bottom", "bottom"], ["shoes", "shoes"]]:
+				var sl_k: String = slot_pair[0]
+				var lay_k: String = slot_pair[1]
+				var st_entry: Variant = book.ugc_styles.get(sl_k, null)
+				var want_gid := String((st_entry as Dictionary).get("garment_id", "")) if st_entry is Dictionary else String(book.garment_ids.get(sl_k, ""))
+				if sl_k == "shoes" and want_gid.is_empty() and int(book.settings.get("shoes", 0)) == 16:
+					want_gid = "shoes_barefoot"
+				if not want_gid.is_empty() and not (_unlocked_ids.get(want_gid, []) as Array).is_empty() and _choices.has(lay_k):
+					(_choices[lay_k] as Dictionary)[int(book.settings.get(lay_k, 0))] = want_gid
+		_keep_owned_layers(previous)
+		book.past.append(previous)
+		if book.past.size() > Book.MAX_HISTORY:
+			book.past.pop_front()
+		book.future.clear()
+		if finalize_ui:
+			_finalize_imported_layer("mc_skin")
+		return "mc_skin"
+	if _is_hero_grooming_only() and k not in GROOMING_PAINT_LAYERS:
+		book.restore(previous)
+		return ""
+	_keep_owned_layers(previous)
+	book.past.append(previous)
+	if book.past.size() > Book.MAX_HISTORY:
+		book.past.pop_front()
+	book.future.clear()
+	if finalize_ui:
+		_finalize_imported_layer(k)
+	return k
+
+
+func _finalize_imported_layer(loaded: String) -> void:
 	_sync_recipe_from_book()
 	actor.refresh()
+	if loaded == "mc_skin":
+		_layer = "face"
+		actor.set_expression(2)
+		_focus["face"] = ["睁眼", 0]
+		_part = "睁眼"
+		_side = 0
+		_ensure_visible_selection()
+		_solo = false
+		_update_grid()
+		_focus_camera_zone("full", DEFAULT_YAW_DEG, true)
+		_sync_all_ui()
+		_update_camera()
+		ValleyPocketUiTheme.play_sfx("confirm", self)
+		if message != null:
+			message.text = "已导入 MC 皮肤与服饰印花"
+		return
 	_layer = loaded
 	if _layer == "face":
 		actor.set_expression(2)
@@ -3322,6 +3432,26 @@ func _on_files_dropped(paths: PackedStringArray) -> void:
 	_change_region(true)
 	if message != null:
 		message.text = "已导入" + String(P.TITLES[_layer])
+
+
+func _on_files_dropped(paths: PackedStringArray) -> void:
+	if not visible:
+		return
+	_end_input()
+	var loaded := ""
+	for p in paths:
+		var f := FileAccess.open(p, FileAccess.READ)
+		if f == null or f.get_length() > McSkinImporter.MAX_SKIN_FILE_BYTES:
+			continue
+		var decoded := McSkinImporter.decode_png_buffer_safe(f.get_buffer(f.get_length()))
+		var k := _apply_decoded_import_image(decoded, false)
+		if not k.is_empty():
+			loaded = k
+	if loaded.is_empty():
+		if message != null:
+			message.text = "格式不匹配"
+		return
+	_finalize_imported_layer(loaded)
 
 
 func _export_by_idx(idx: int) -> void:

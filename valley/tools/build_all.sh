@@ -242,6 +242,7 @@ EXTRA_ISLE_CHECKS=(
   isle_resident_edges_check
   isle_agent_handoff_check
   isle_voxel_wardrobe_check
+  mc_skin_import_check
   isle_collision_overlap_check
   isle_pickup_interaction_anim_check
   isle_house_renovation_check

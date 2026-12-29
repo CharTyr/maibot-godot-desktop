@@ -18,6 +18,8 @@ const Budget = preload("res://scripts/isle/world/isle_generation_budget.gd")
 const IsleOnboardingScript = preload("res://scripts/isle/facilities/isle_onboarding.gd")
 const FittingStage = preload("res://scripts/isle/ui/isle_voxel_fitting_stage.gd")
 const Maker = preload("res://scripts/valley_character_maker.gd")
+const McSkinImporter = preload("res://scripts/voxel_character/voxel_mc_skin_importer.gd")
+const IsleClosetScript = preload("res://scripts/isle/player/isle_closet.gd")
 const WeatherModel = preload("res://scripts/valley_weather_model.gd")
 
 signal checkin_completed(player_name: String, preset_id: String, hemisphere: String, layout_idx: int)
@@ -115,6 +117,8 @@ var _pending_stage_reaction: String = ""
 
 func _ready() -> void:
 	_ensure_controls()
+	if get_window() != null:
+		get_window().files_dropped.connect(_on_window_files_dropped)
 
 
 func _ensure_controls() -> void:
@@ -512,6 +516,55 @@ func set_custom_partner_preview(tex: Texture2D, recipe: Dictionary = {}, partner
 	if visible:
 		_sync_controls()
 		queue_redraw()
+
+
+func _is_covered_by_overlay_modal() -> bool:
+	var par := get_parent()
+	if par == null:
+		return false
+	var my_idx := get_index()
+	for i in range(my_idx + 1, par.get_child_count()):
+		var sib := par.get_child(i) as Control
+		if sib != null and sib.visible and sib.mouse_filter == Control.MOUSE_FILTER_STOP:
+			return true
+	return false
+
+
+func import_mc_skin_for_checkin_step(raw: Image, for_partner: bool = false) -> bool:
+	if not McSkinImporter.is_minecraft_skin(raw):
+		return false
+	var book := Maker.VoxelBridge.PaintBook.new()
+	var mc_res := McSkinImporter.apply_mc_skin_to_book_and_styles(book, raw, true)
+	if not bool(mc_res.get("ok", false)):
+		return false
+	var rec := Maker.VoxelBridge.recipe_from_book(book)
+	McSkinImporter.inject_mc_ugc_into_recipe_styles(rec, mc_res.get("ugc_by_slot", {}) as Dictionary)
+	var clean_rec := Maker.read_recipe(rec)
+	if clean_rec.is_empty():
+		return false
+	if not for_partner and not dev_free_wardrobe:
+		if not IsleClosetScript.permits_studio_outfit(clean_rec, IsleClosetScript.starter_access()):
+			return false
+	var port_im := Maker.VoxelBaker.render_recipe_pose(clean_rec, 0)
+	var tex := ImageTexture.create_from_image(port_im)
+	if for_partner:
+		set_custom_partner_preview(tex, clean_rec)
+	else:
+		set_custom_player_preview(tex, clean_rec)
+	ValleyPocketUiTheme.play_sfx("confirm", self)
+	return true
+
+
+func _on_window_files_dropped(paths: PackedStringArray) -> void:
+	if not visible or mode != "checkin" or step not in [0, 1] or _is_covered_by_overlay_modal():
+		return
+	for p in paths:
+		var f := FileAccess.open(p, FileAccess.READ)
+		if f == null or f.get_length() > McSkinImporter.MAX_SKIN_FILE_BYTES:
+			continue
+		var decoded := McSkinImporter.decode_png_buffer_safe(f.get_buffer(f.get_length()))
+		if decoded != null and import_mc_skin_for_checkin_step(decoded, step == 1):
+			return
 
 
 func _hide_fitting_stage() -> void:

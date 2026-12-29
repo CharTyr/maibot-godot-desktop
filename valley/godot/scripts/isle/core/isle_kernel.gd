@@ -1508,6 +1508,10 @@ func create_resident(
 		var st := residents.create_resident(cid, clean_name, clean_rec, clean_preset, clean_home)
 		if st == null:
 			return {"ok": false, "reason": "create_resident_failed"}
+		st.closet.grant_equipped_from_recipe(st.recipe)
+		st.closet.ensure_equipped_owned()
+		st.closet.apply_studio_outfit(st.recipe)
+		_promote_recipe_ugc_to_designs_and_closet(st.recipe, st.closet, clean_name)
 		for gi in grant_list:
 			var ar := st.pockets.add_item(String(gi["id"]), int(gi["qty"]))
 			if not bool(ar.get("ok", false)):
@@ -11665,9 +11669,15 @@ func _on_checkin_completed(p_name: String, preset_id: String, hemi: String, layo
 			return {"ok": false, "reason": "manager_house_unavailable"}
 		var chk_access := IsleClosetScript.full_catalog_access(db) if is_free_wardrobe_enabled() else {}
 		var chk_res := onboarding.complete_checkin(p_name, preset_id, hemi, layout_idx, clock.get_date_key_string(), nat_fruit, bm, bd, c_rec, p_preset_id, chk_access)
-		if bool(chk_res.get("ok", false)) and is_free_wardrobe_enabled() and not onboarding.player_recipe.is_empty():
-			closet.bootstrap_from_recipe(onboarding.player_recipe, true)
 		if bool(chk_res.get("ok", false)):
+			var hero_has_ugc := _recipe_has_any_ugc_styles(onboarding.player_recipe)
+			if (is_free_wardrobe_enabled() or hero_has_ugc) and not onboarding.player_recipe.is_empty():
+				closet.bootstrap_from_recipe(onboarding.player_recipe, is_free_wardrobe_enabled())
+			if hero_has_ugc:
+				closet.apply_studio_outfit(onboarding.player_recipe)
+				_promote_recipe_ugc_to_designs_and_closet(onboarding.player_recipe, closet, onboarding.player_name)
+			if _recipe_has_any_ugc_styles(villagers.manager_recipe):
+				_promote_recipe_ugc_to_designs_and_closet(villagers.manager_recipe, null, villagers.manager_name)
 			_sync_residents_and_homes_metadata()
 		return chk_res
 	)
@@ -24308,6 +24318,8 @@ func _on_studio_applied(new_recipe: Dictionary, new_name: String) -> void:
 			st_live.display_name = final_nm
 			st_live.closet.grant_equipped_from_recipe(clean_rec)
 			st_live.closet.ensure_equipped_owned()
+			st_live.closet.apply_studio_outfit(st_live.recipe)
+			_promote_recipe_ugc_to_designs_and_closet(st_live.recipe, st_live.closet, final_nm)
 			return {"ok": true}
 		)
 		if not bool(ed_res.get("ok", false)):
@@ -24327,6 +24339,12 @@ func _on_studio_applied(new_recipe: Dictionary, new_name: String) -> void:
 			villagers.manager_recipe = clean_rec.duplicate(true)
 			villagers.manager_name = clean_nm.left(12) if not clean_nm.is_empty() else db.get_npc_name(vid)
 			_sync_residents_and_homes_metadata()
+			var mgr_cl := get_resident_closet(vid)
+			var mgr_cl_use: IsleClosetScript = mgr_cl if (mgr_cl != null and mgr_cl.bootstrapped) else null
+			if mgr_cl_use != null:
+				mgr_cl_use.grant_equipped_from_recipe(villagers.manager_recipe)
+				mgr_cl_use.apply_studio_outfit(villagers.manager_recipe)
+			_promote_recipe_ugc_to_designs_and_closet(villagers.manager_recipe, mgr_cl_use, villagers.manager_name)
 			return {"ok": true}
 		)
 		if not changed.ok:
@@ -24335,7 +24353,9 @@ func _on_studio_applied(new_recipe: Dictionary, new_name: String) -> void:
 		db.npcs[vid]["name"] = villagers.manager_name
 		var actor := world_props.get_npc_actor(vid)
 		if actor != null:
-			var baked := IsleClosetScript.bake_live_player_record(clean_rec, null, null, reg, villagers.manager_name, "isle_manager_live")
+			var mgr_cl_live := get_resident_closet(vid)
+			var mgr_cl_bake: IsleClosetScript = mgr_cl_live if (mgr_cl_live != null and mgr_cl_live.bootstrapped) else null
+			var baked := IsleClosetScript.bake_live_player_record(villagers.manager_recipe, mgr_cl_bake, designs, reg, villagers.manager_name, "isle_manager_live")
 			actor.apply_character_record(baked, true)
 		_sync_cabin_indoor_partner()
 		return
@@ -24373,7 +24393,8 @@ func _on_studio_applied(new_recipe: Dictionary, new_name: String) -> void:
 	if not _require_hero_control():
 		return
 	var res := session.commit_op("player", "apply_character_studio", func() -> Dictionary:
-		if free_mode and not closet.bootstrapped:
+		var has_ugc := _recipe_has_any_ugc_styles(clean_rec)
+		if (free_mode or has_ugc) and not closet.bootstrapped:
 			closet.bootstrap_from_recipe(_get_player_base_recipe(), false)
 		if closet.bootstrapped:
 			if free_mode:
@@ -24381,7 +24402,11 @@ func _on_studio_applied(new_recipe: Dictionary, new_name: String) -> void:
 			var worn := closet.apply_studio_outfit(clean_rec)
 			if not worn.ok:
 				return worn
-		onboarding.player_recipe = clean_rec.duplicate(true)
+		var persisted_rec := clean_rec.duplicate(true)
+		if has_ugc:
+			var eff_nm := clean_nm.substr(0, 12) if not clean_nm.is_empty() else onboarding.player_name
+			_promote_recipe_ugc_to_designs_and_closet(persisted_rec, closet if closet.bootstrapped else null, eff_nm)
+		onboarding.player_recipe = persisted_rec
 		if not clean_nm.is_empty():
 			onboarding.player_name = clean_nm.substr(0, 12)
 		_sync_residents_and_homes_metadata()
@@ -24395,6 +24420,104 @@ func _on_studio_applied(new_recipe: Dictionary, new_name: String) -> void:
 			ui_root.refresh_all_views()
 	else:
 		ui_root.show_toast("保存失败")
+
+
+static func _recipe_has_any_ugc_styles(rec: Dictionary) -> bool:
+	var styles_v: Variant = rec.get("styles", null)
+	if not (styles_v is Dictionary):
+		return false
+	for st_v in (styles_v as Dictionary).values():
+		if st_v is Dictionary and (st_v as Dictionary).get("ugc") is Dictionary:
+			return true
+	return false
+
+
+func _find_matching_design_slot_id(kind_s: String, px_s: String) -> String:
+	if designs == null:
+		return ""
+	var low_px := px_s.to_lower()
+	for sl in designs.slots:
+		if String(sl.get("kind", "s16")) == kind_s and String(sl.get("px", "")).to_lower() == low_px:
+			return String(sl.get("id", ""))
+	return ""
+
+
+func _promote_recipe_ugc_to_designs_and_closet(rec: Dictionary, target_closet: IsleClosetScript, owner_label: String = "") -> void:
+	if designs == null or not _recipe_has_any_ugc_styles(rec):
+		return
+	var styles_d: Dictionary = (rec.get("styles", {}) as Dictionary).duplicate(true)
+	var slot_titles := {
+		"outfit": "上装",
+		"bottom": "下装",
+		"shoes": "鞋袜",
+		"hat": "帽饰",
+		"back": "背饰",
+	}
+	var pfx := owner_label.strip_edges().left(6)
+	if pfx.is_empty():
+		pfx = "MC"
+	designs.ensure_presets()
+	for slot_k in IsleClosetScript.DESIGNABLE_SLOTS:
+		var gid := IsleClosetScript.Wardrobe.item(rec, slot_k)
+		if gid.is_empty() or not (styles_d.get(gid) is Dictionary):
+			continue
+		var st_entry := (styles_d[gid] as Dictionary).duplicate(true)
+		if not (st_entry.get("ugc") is Dictionary):
+			continue
+		var ugc_d := st_entry["ugc"] as Dictionary
+		var kind_s := "p32" if String(ugc_d.get("kind", "s16")) == "p32" else "s16"
+		var px_s := String(ugc_d.get("px", "")).to_lower()
+		var dim := 32 if kind_s == "p32" else 16
+		if px_s.length() != dim * dim:
+			continue
+		var chosen_did := ""
+		if target_closet != null:
+			var cur_did := String(target_closet.worn_design.get(slot_k, ""))
+			if not cur_did.is_empty():
+				var cur_sl := designs.get_slot_by_id(cur_did)
+				if not cur_sl.is_empty() and String(cur_sl.get("kind", "s16")) == kind_s and String(cur_sl.get("px", "")).to_lower() == px_s:
+					chosen_did = cur_did
+		if chosen_did.is_empty():
+			chosen_did = _find_matching_design_slot_id(kind_s, px_s)
+		if chosen_did.is_empty():
+			var d_name := "%s%s" % [pfx, String(slot_titles.get(slot_k, "图案"))]
+			var px_arr := IsleDesignsScript.hex_to_px_arr(px_s, dim)
+			var sv := designs.save_slot("", kind_s, d_name, px_arr)
+			if not bool(sv.get("ok", false)) and kind_s == "p32":
+				var px16 := IsleDesignsScript.downsample_32_to_16(px_arr)
+				var hex16 := IsleDesignsScript._px_arr_to_hex(px16, 16)
+				chosen_did = _find_matching_design_slot_id("s16", hex16)
+				if chosen_did.is_empty():
+					sv = designs.save_slot("", "s16", d_name, px16)
+			if chosen_did.is_empty() and bool(sv.get("ok", false)):
+				chosen_did = String(sv.get("id", ""))
+		if target_closet != null and not chosen_did.is_empty():
+			var wr := target_closet.set_worn_design(chosen_did, gid, slot_k)
+			if bool(wr.get("ok", false)):
+				st_entry.erase("ugc")
+				st_entry.erase("pixels")
+				if st_entry.is_empty():
+					styles_d.erase(gid)
+				else:
+					styles_d[gid] = st_entry
+				var layer_k := "top" if slot_k == "outfit" else slot_k
+				if rec.get("voxel") is Dictionary and (rec["voxel"] as Dictionary).get("overlays") is Dictionary:
+					((rec["voxel"] as Dictionary)["overlays"] as Dictionary).erase(layer_k)
+	if target_closet != null:
+		var equipped_gids: Array[String] = []
+		for sk_chk in IsleClosetScript.DESIGNABLE_SLOTS:
+			equipped_gids.append(IsleClosetScript.Wardrobe.item(rec, sk_chk))
+		for gid_k in styles_d.keys():
+			var g_str := String(gid_k)
+			if g_str not in equipped_gids and styles_d[gid_k] is Dictionary:
+				var st_o := (styles_d[gid_k] as Dictionary).duplicate(true)
+				st_o.erase("ugc")
+				st_o.erase("pixels")
+				if st_o.is_empty():
+					styles_d.erase(gid_k)
+				else:
+					styles_d[gid_k] = st_o
+	rec["styles"] = styles_d
 
 
 func _on_camera_lighting_preview(preset_idx: int) -> void:

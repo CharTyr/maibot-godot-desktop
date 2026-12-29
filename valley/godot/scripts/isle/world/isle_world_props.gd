@@ -40,6 +40,7 @@ const IsleClosetScript = preload("res://scripts/isle/player/isle_closet.gd")
 const IsleHabitatsScript = preload("res://scripts/isle/activities/isle_habitats.gd")
 const IsleFoodEcologyScript = preload("res://scripts/isle/activities/isle_food_ecology.gd")
 const IsleTerrainChunksScript = preload("res://scripts/isle/world/isle_terrain_chunks.gd")
+const IsleVoxelBlocksScript = preload("res://scripts/isle/world/isle_voxel_blocks.gd")
 const IslePhotoFrameTextureCacheScript = preload("res://scripts/isle/ui/isle_photo_frame_texture_cache.gd")
 const CharacterMakerScript = preload("res://scripts/valley_character_maker.gd")
 const ToyboxSfxScript = preload("res://scripts/valley_toybox_sfx.gd")
@@ -70,6 +71,7 @@ var _flora_root: Node3D
 var _npcs_root: Node3D
 var _critters_root: Node3D
 var _fx_root: Node3D
+var _voxel_blocks: IsleVoxelBlocksScript = null
 var _context_chemistry = null
 var _ghost_node: Node3D
 var _seaplane_node: Node3D
@@ -393,6 +395,10 @@ func setup(
 	_rock_pools_root = Node3D.new()
 	_rock_pools_root.name = "IsleLowTideRockPools"
 	add_child(_rock_pools_root)
+	_voxel_blocks = IsleVoxelBlocksScript.new()
+	_voxel_blocks.name = "IsleVoxelBlocks3D"
+	add_child(_voxel_blocks)
+	_voxel_blocks.setup(tile_map, catalog, _homes_ref)
 	_context_chemistry = null
 
 
@@ -412,6 +418,7 @@ func _exit_tree() -> void:
 	_plaza_easel_node = null
 	_plaza_easel_sig = ""
 	_plaza_easel_info.clear()
+	_voxel_blocks = null
 	_ugc_registry_ref = null
 	_designs_ref = null
 	_island_flag_rigs.clear()
@@ -950,6 +957,7 @@ func rebuild_landmarks(onboarding: IsleOnboardingScript, town_hall: Variant = nu
 			sync_plaza_easel(_ugc_registry_ref, _designs_ref)
 	_register_subtree_outdoor_lights(_landmarks_root, "")
 	sync_bridges()
+	sync_voxel_blocks(true)
 	_build_boundary_horizon_framing(is_tour_island)
 	_rebuild_building_footprint_cache()
 
@@ -3972,6 +3980,29 @@ func sync_active_props(center_acre: Vector2i, radius: int = 1, force: bool = fal
 	_queue_prop_window(eff_acre, eff_radius, force)
 	if _stream_pending:
 		_drain_camera_stream(0)
+	if _voxel_blocks != null and is_instance_valid(_voxel_blocks) and tile_map != null:
+		if force or _voxel_blocks._bound_map_id != tile_map.get_instance_id() or _voxel_blocks._bound_reset_epoch != tile_map.reset_epoch:
+			_voxel_blocks.sync_all_chunks(tile_map, catalog, _homes_ref, false)
+
+
+func get_voxel_blocks() -> IsleVoxelBlocksScript:
+	return _voxel_blocks
+
+
+func sync_voxel_blocks(force: bool = false) -> void:
+	if _voxel_blocks != null and is_instance_valid(_voxel_blocks):
+		_voxel_blocks.sync_all_chunks(tile_map, catalog, _homes_ref, force)
+
+
+func rebuild_voxel_chunks(acres: Array[Vector2i]) -> int:
+	if _voxel_blocks != null and is_instance_valid(_voxel_blocks):
+		return _voxel_blocks.rebuild_dirty_chunks(acres, _homes_ref)
+	return 0
+
+
+func update_voxel_ghost(vis: bool, vpos: Vector3i, mat_id: int, shape_id: int, rot_q: int, valid: bool, removing: bool = false) -> void:
+	if _voxel_blocks != null and is_instance_valid(_voxel_blocks):
+		_voxel_blocks.update_ghost(vis, vpos, mat_id, shape_id, rot_q, valid, removing, _homes_ref)
 
 
 func _camera_stream_version() -> Array:
@@ -4170,6 +4201,8 @@ func refresh_adjacent_buildings(anchor_rect: Rect2i, lv: int = -1, exclude_pid: 
 		if search_rect.intersects(nb_rect):
 			_sync_one_prop(nb_pid)
 			refreshed += 1
+	if _voxel_blocks != null and is_instance_valid(_voxel_blocks):
+		_voxel_blocks.rebuild_chunks_for_big_rect(anchor_rect, _homes_ref)
 	_refreshing_adj_buildings = false
 	return refreshed
 
@@ -9746,6 +9779,8 @@ func sync_outdoor_light_budget(focus_pos: Vector3, dusk_w: float, night_w: float
 	## Daytime lamp sleep + distance-prioritized cluster budget (Web/gl_compatibility <= 6+2=8 OmniLights, desktop <= 28).
 	## Uses compact _managed_outdoor_lights registry (0 find_children tree walks!) & respects placement_id manual toggle!
 	var glow_fac := clampf(maxf(night_w, maxf(dusk_w * 0.72, 0.34 if is_rain else 0.0)), 0.0, 1.0)
+	if _voxel_blocks != null and is_instance_valid(_voxel_blocks):
+		_voxel_blocks.update_lamp_light_energy(lerpf(0.35, 1.25, glow_fac))
 	var is_web_gl := OS.has_feature("web") or RenderingServer.get_current_rendering_method() == "gl_compatibility"
 	var max_lights := MAX_OUTDOOR_CLUSTER_LIGHTS_WEB if is_web_gl else MAX_OUTDOOR_CLUSTER_LIGHTS
 	_concert_stage_light_glow_scale = 0.0

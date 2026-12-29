@@ -1247,6 +1247,7 @@ func _wire_modal_signals(key: String, m: Variant) -> void:
 			m.build_command.connect(func(cmd: String) -> void: build_command.emit(cmd))
 			m.mode_selected.connect(func(md: String) -> void: terraform_mode_selected.emit(md))
 			m.path_kind_selected.connect(func(pk: int, ds: int) -> void: terraform_path_selected.emit(pk, ds))
+			m.voxel_options_changed.connect(func() -> void: build_command.emit("voxel_options"))
 			m.apply_requested.connect(func() -> void: terraform_apply_requested.emit())
 			m.exit_requested.connect(func() -> void: terraform_exit_requested.emit())
 			m.permit_locked_clicked.connect(func(lbl: String) -> void: terraform_permit_locked.emit(lbl))
@@ -2711,6 +2712,12 @@ func _unhandled_input(event: InputEvent) -> void:
 					open_map()
 				get_viewport().set_input_as_handled()
 		KEY_T, KEY_R:
+			if ke.keycode == KEY_R and not any_modal and is_modal_open("terraforming_bar"):
+				var tb_r: Variant = _peek_modal("terraforming_bar")
+				if tb_r != null and tb_r.get("terraforming") != null and String(tb_r.get("terraforming").get("active_mode")) == "voxel":
+					build_command.emit("voxel_rotate")
+					get_viewport().set_input_as_handled()
+					return
 			if not any_modal or is_modal_open("tool_ring_ui"):
 				toggle_tool_ring(true)
 				get_viewport().set_input_as_handled()

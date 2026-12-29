@@ -14,10 +14,12 @@ const IsleMotionScript = preload("res://scripts/isle/ui/isle_motion.gd")
 const IsleTileMapScript = preload("res://scripts/isle/world/isle_tile_map.gd")
 const IsleDesignsScript = preload("res://scripts/isle/activities/isle_designs.gd")
 const IsleTownHallScript = preload("res://scripts/isle/facilities/isle_town_hall.gd")
+const VoxelBlocks = preload("res://scripts/isle/world/isle_voxel_blocks.gd")
 
 signal build_command(command: String)
 signal mode_selected(mode_id: String)
 signal path_kind_selected(path_kind: int, design_slot: int)
+signal voxel_options_changed()
 signal apply_requested()
 signal exit_requested()
 signal permit_locked_clicked(label: String)
@@ -47,7 +49,7 @@ var _is_compact: bool = false
 var _show_labels: bool = true
 var _labeled_keys: Dictionary = {}
 const EXTRA := {"decor": ["sofa", "摆设"], "undo": ["undo", "撤销"], "redo": ["redo", "重做"]}
-const HINTS := {"road": "道路", "mat": "路面色板", "water": "水陆", "cliff": "悬崖", "chamfer": "圆角", "apply": "动工", "exit": "收工"}
+const HINTS := {"road": "道路", "mat": "材质色板", "water": "水陆", "cliff": "悬崖", "chamfer": "圆角", "voxel": "砌筑", "apply": "动工", "exit": "收工"}
 const WATER_TOOLS := ["挖河", "造陆", "沙岸", "石岸", "挖海湖"]
 const WATER_OPS := ["carve_freshwater", "reclaim_grass", "reclaim_shore", "reclaim_shore", "carve_sea"]
 var _extra := {}
@@ -70,8 +72,16 @@ var _btn_mat: Rect2 = Rect2()
 var _btn_water: Rect2 = Rect2()
 var _btn_cliff: Rect2 = Rect2()
 var _btn_chamfer: Rect2 = Rect2()
+var _btn_voxel: Rect2 = Rect2()
 var _btn_apply: Rect2 = Rect2()
 var _btn_exit: Rect2 = Rect2()
+var _vox_shape_panel: Rect2 = Rect2()
+var _vox_mat_panel: Rect2 = Rect2()
+var _vox_shape_rects: Array[Dictionary] = []
+var _vox_mat_rects: Array[Dictionary] = []
+var _btn_vox_mode: Rect2 = Rect2()
+var _btn_vox_rot: Rect2 = Rect2()
+var _hover_vox_tip: String = ""
 var _swatch_pop_rect: Rect2 = Rect2()
 var _swatch_rects: Array[Dictionary] = []
 var _custom_slot_rects: Array[Dictionary] = []
@@ -152,6 +162,8 @@ func _draw_chip() -> void:
 		return
 	var btn: Rect2 = _collect_hit_rects()[key]
 	var y := _bar_rect.position.y - 26 if _tools.is_empty() else _bar_rect.position.y - 56
+	if _active_mode() == "voxel" and _vox_mat_panel.has_area():
+		y = _vox_mat_panel.position.y - 26
 	M.draw_badge_pill(_hover_chip_layer, Rect2(clampf(btn.get_center().x - 38, 2, size.x - 78), y, 76, 21), "", tip, M.COL_PANEL, M.COL_LINE, M.COL_INK_DEEP)
 
 
@@ -259,11 +271,21 @@ func _collect_hit_rects() -> Dictionary:
 		"water": _btn_water,
 		"cliff": _btn_cliff,
 		"chamfer": _btn_chamfer,
+		"voxel": _btn_voxel,
 		"apply": _btn_apply,
 		"exit": _btn_exit,
 	}
 	hits.merge(_extra)
 	hits.merge(_tools)
+	if _active_mode() == "voxel":
+		for i in range(_vox_shape_rects.size()):
+			hits["vs_%d" % i] = _vox_shape_rects[i]["rect"] as Rect2
+		for i in range(_vox_mat_rects.size()):
+			hits["vm_%d" % i] = _vox_mat_rects[i]["rect"] as Rect2
+		if _btn_vox_mode.has_area():
+			hits["vox_mode"] = _btn_vox_mode
+		if _btn_vox_rot.has_area():
+			hits["vox_rot"] = _btn_vox_rot
 	if _swatch_open:
 		if _btn_design_prev.has_area():
 			hits["d_prev"] = _btn_design_prev
@@ -297,8 +319,20 @@ func _input(event: InputEvent) -> void:
 					if (ds["rect"] as Rect2).has_point(mp):
 						next_tip = String((ds["slot"] as Dictionary).get("name", "自制图案"))
 						break
-		if next_tip != _hover_swatch_name:
+		var next_vtip := ""
+		if _active_mode() == "voxel":
+			for vm in _vox_mat_rects:
+				if (vm["rect"] as Rect2).has_point(mp):
+					next_vtip = String(vm["name"])
+					break
+			if next_vtip.is_empty():
+				for vs_d in _vox_shape_rects:
+					if (vs_d["rect"] as Rect2).has_point(mp):
+						next_vtip = String(vs_d["name"])
+						break
+		if next_tip != _hover_swatch_name or next_vtip != _hover_vox_tip:
 			_hover_swatch_name = next_tip
+			_hover_vox_tip = next_vtip
 			_queue_redraw_all()
 		elif k_changed and _swatch_proxy != null and is_instance_valid(_swatch_proxy) and _swatch_proxy.visible:
 			_swatch_proxy.queue_redraw()
@@ -365,6 +399,11 @@ func get_obstacle_rects() -> Array[Rect2]:
 		out.append(_bar_rect)
 	for rect: Rect2 in _tools.values():
 		out.append(rect)
+	if _active_mode() == "voxel":
+		if _vox_shape_panel.has_area():
+			out.append(_vox_shape_panel)
+		if _vox_mat_panel.has_area():
+			out.append(_vox_mat_panel)
 	if _swatch_open and _swatch_pop_rect.has_area():
 		out.append(_swatch_pop_rect)
 		if not _hover_swatch_name.is_empty():
@@ -385,10 +424,23 @@ func get_button_rect(btn_id: String) -> Rect2:
 		"water": return _btn_water
 		"cliff": return _btn_cliff
 		"chamfer": return _btn_chamfer
+		"voxel": return _btn_voxel
 		"apply": return _btn_apply
 		"exit": return _btn_exit
+		"vox_mode": return _btn_vox_mode
+		"vox_rot": return _btn_vox_rot
 		"design_prev": return _btn_design_prev
 		"design_next": return _btn_design_next
+	if btn_id.begins_with("vox_shape_"):
+		var s_id := int(btn_id.trim_prefix("vox_shape_"))
+		for vs_d in _vox_shape_rects:
+			if int(vs_d["id"]) == s_id:
+				return vs_d["rect"] as Rect2
+	if btn_id.begins_with("vox_mat_"):
+		var m_id := int(btn_id.trim_prefix("vox_mat_"))
+		for vm_d in _vox_mat_rects:
+			if int(vm_d["id"]) == m_id:
+				return vm_d["rect"] as Rect2
 	if btn_id.begins_with("swatch_"):
 		var k_i := int(btn_id.trim_prefix("swatch_"))
 		for sw in _swatch_rects:
@@ -405,9 +457,18 @@ func get_button_rect(btn_id: String) -> Rect2:
 func get_layout_audit() -> Dictionary:
 	_compute_layout()
 	var vp := Rect2(Vector2.ZERO, size)
-	var rects: Array[Rect2] = [_bar_rect, _btn_road, _btn_mat, _btn_water, _btn_cliff, _btn_chamfer, _btn_apply, _btn_exit]
+	var rects: Array[Rect2] = [_bar_rect, _btn_road, _btn_mat, _btn_water, _btn_cliff, _btn_chamfer, _btn_voxel, _btn_apply, _btn_exit]
 	for er: Rect2 in _extra.values():
 		rects.append(er)
+	if _active_mode() == "voxel":
+		rects.append(_vox_shape_panel)
+		rects.append(_vox_mat_panel)
+		rects.append(_btn_vox_mode)
+		rects.append(_btn_vox_rot)
+		for vs_d in _vox_shape_rects:
+			rects.append(vs_d["rect"] as Rect2)
+		for vm_d in _vox_mat_rects:
+			rects.append(vm_d["rect"] as Rect2)
 	if _swatch_open:
 		rects.append(_swatch_pop_rect)
 		for sw in _swatch_rects:
@@ -438,6 +499,9 @@ func hit_test_point(pt: Vector2) -> bool:
 	_compute_layout()
 	for rect: Rect2 in _tools.values():
 		if rect.has_point(pt):
+			return true
+	if _active_mode() == "voxel":
+		if _vox_shape_panel.has_point(pt) or _vox_mat_panel.has_point(pt):
 			return true
 	if _bar_rect.has_point(pt):
 		return true
@@ -471,6 +535,37 @@ func handle_click(mp: Vector2) -> bool:
 			else:
 				terraforming.water_op = WATER_OPS[index]
 				terraforming.shore_kind = IsleTileMapScript.Ground.ROCK_SHORE if index == 3 else IsleTileMapScript.Ground.BEACH
+			queue_redraw()
+			return true
+	if _active_mode() == "voxel":
+		for vs_d in _vox_shape_rects:
+			if (vs_d["rect"] as Rect2).has_point(mp):
+				if terraforming != null:
+					terraforming.set_voxel_shape(int(vs_d["id"]))
+				voxel_options_changed.emit()
+				ValleyPocketUiTheme.play_sfx("tab", self)
+				queue_redraw()
+				return true
+		for vm_d in _vox_mat_rects:
+			if (vm_d["rect"] as Rect2).has_point(mp):
+				if terraforming != null:
+					terraforming.set_voxel_material(int(vm_d["id"]))
+				voxel_options_changed.emit()
+				ValleyPocketUiTheme.play_sfx("confirm", self)
+				queue_redraw()
+				return true
+		if _btn_vox_mode.has_point(mp):
+			if terraforming != null:
+				terraforming.set_voxel_remove_mode(not bool(terraforming.get("voxel_remove_mode")))
+			voxel_options_changed.emit()
+			ValleyPocketUiTheme.play_sfx("tab", self)
+			queue_redraw()
+			return true
+		if _btn_vox_rot.has_point(mp):
+			if terraforming != null:
+				terraforming.rotate_voxel(1)
+			voxel_options_changed.emit()
+			ValleyPocketUiTheme.play_sfx("tab", self)
 			queue_redraw()
 			return true
 	if _swatch_open:
@@ -524,17 +619,27 @@ func handle_click(mp: Vector2) -> bool:
 		exit_requested.emit()
 		return true
 	if _btn_road.has_point(mp):
-		mode_selected.emit("path")
-		ValleyPocketUiTheme.play_sfx("tab", self)
-		_queue_redraw_all()
+		if _designer_unlocked():
+			mode_selected.emit("path")
+			ValleyPocketUiTheme.play_sfx("tab", self)
+			_queue_redraw_all()
+		else:
+			ValleyPocketUiTheme.play_sfx("cancel", self)
+			permit_locked_clicked.emit("铺路改造")
 		return true
 	if _btn_mat.has_point(mp):
 		if _active_mode() == "path":
 			_set_swatch_open(not _swatch_open)
 			ValleyPocketUiTheme.play_sfx("tab", self)
+		elif _active_mode() == "voxel" and terraforming != null:
+			var next_m := (int(terraforming.get("voxel_mat_id")) % VoxelBlocks.MAT_COUNT) + 1
+			terraforming.set_voxel_material(next_m)
+			voxel_options_changed.emit()
+			ValleyPocketUiTheme.play_sfx("tab", self)
+			queue_redraw()
 		return true
 	if _btn_water.has_point(mp):
-		if _has_permit("permit_waterscaping"):
+		if _designer_unlocked() and _has_permit("permit_waterscaping"):
 			_set_swatch_open(false)
 			if terraforming.water_op == "water":
 				terraforming.water_op = "carve_freshwater"
@@ -545,7 +650,7 @@ func handle_click(mp: Vector2) -> bool:
 			permit_locked_clicked.emit("水域改造")
 		return true
 	if _btn_cliff.has_point(mp):
-		if _has_permit("permit_cliff"):
+		if _designer_unlocked() and _has_permit("permit_cliff"):
 			_set_swatch_open(false)
 			mode_selected.emit("cliff")
 			ValleyPocketUiTheme.play_sfx("tab", self)
@@ -554,13 +659,19 @@ func handle_click(mp: Vector2) -> bool:
 			permit_locked_clicked.emit("悬崖改造")
 		return true
 	if _btn_chamfer.has_point(mp):
-		if _has_permit("permit_cliff") or _has_permit("permit_waterscaping"):
+		if _designer_unlocked() and (_has_permit("permit_cliff") or _has_permit("permit_waterscaping")):
 			_set_swatch_open(false)
 			mode_selected.emit("chamfer")
 			ValleyPocketUiTheme.play_sfx("tab", self)
 		else:
 			ValleyPocketUiTheme.play_sfx("cancel", self)
 			permit_locked_clicked.emit("圆角修边")
+		return true
+	if _btn_voxel.has_point(mp):
+		_set_swatch_open(false)
+		mode_selected.emit("voxel")
+		ValleyPocketUiTheme.play_sfx("tab", self)
+		_queue_redraw_all()
 		return true
 	if _btn_apply.has_point(mp):
 		if target_valid:
@@ -589,6 +700,28 @@ func _get_design_slots() -> Array:
 		return []
 	var arr: Variant = designs.get("slots")
 	return arr as Array if (arr is Array) else []
+
+
+func _designer_unlocked() -> bool:
+	if terraforming == null:
+		return true
+	return bool(terraforming.get("designer_unlocked_cached"))
+
+
+func _voxel_mat_id() -> int:
+	return clampi(int(terraforming.get("voxel_mat_id")), 1, VoxelBlocks.MAT_COUNT) if terraforming != null else 1
+
+
+func _voxel_shape_id() -> int:
+	return clampi(int(terraforming.get("voxel_shape_id")), 0, VoxelBlocks.SHAPE_COUNT - 1) if terraforming != null else 0
+
+
+func _voxel_rot_q() -> int:
+	return (int(terraforming.get("voxel_rot_q")) & 3) if terraforming != null else 0
+
+
+func _voxel_remove_mode() -> bool:
+	return bool(terraforming.get("voxel_remove_mode")) if terraforming != null else false
 
 
 func _has_permit(pid: String) -> bool:
@@ -647,34 +780,35 @@ func _compute_layout() -> void:
 	_btn_design_prev = Rect2()
 	_btn_design_next = Rect2()
 	_design_total_pages = 1
-	var order: Array[String] = ["road", "mat", "water", "cliff", "chamfer", "decor", "undo", "redo", "apply", "exit"]
+	var order: Array[String] = ["road", "mat", "water", "cliff", "chamfer", "voxel", "decor", "undo", "redo", "apply", "exit"]
 	var bh := 32.0
-	var gap := 3.0
+	var gap := 2.0
 	var widths: Dictionary = {}
 	if _show_labels:
 		bh = 42.0
+		gap = 3.0
 		for id in order:
 			_labeled_keys[id] = true
-			widths[id] = 65.0
+			widths[id] = 60.0
 	elif vs.x >= 856.0:
 		bh = 34.0
 		gap = 2.0
-		for id in ["road", "water", "cliff", "chamfer", "decor", "apply"]:
+		for id in ["road", "water", "cliff", "voxel", "decor", "apply"]:
 			_labeled_keys[id] = true
 		for id in order:
-			widths[id] = 52.0 if _labeled_keys.has(id) else 25.0
+			widths[id] = 46.0 if _labeled_keys.has(id) else 26.0
 	elif vs.x >= 636.0:
 		bh = 32.0
-		gap = 3.0
+		gap = 2.0
 		for id in ["decor", "apply"]:
 			_labeled_keys[id] = true
 		for id in order:
-			widths[id] = 52.0 if _labeled_keys.has(id) else 26.0
+			widths[id] = 50.0 if _labeled_keys.has(id) else 25.0
 	else:
-		bh = 32.0
-		gap = 3.0
+		bh = 30.0
+		gap = 2.0
 		for id in order:
-			widths[id] = 26.0
+			widths[id] = 24.0
 	var bw := 10.0 + gap * float(order.size() - 1)
 	for id in order:
 		bw += float(widths[id])
@@ -683,12 +817,12 @@ func _compute_layout() -> void:
 	if _show_labels:
 		bx = roundf((vs.x - bw) * 0.5)
 	elif vs.x >= 856.0:
-		var left_clear := 234.0
+		var left_clear := 232.0
 		var right_clear := vs.x - 180.0
 		bx = roundf((left_clear + right_clear - bw) * 0.5)
 	elif vs.x >= 636.0:
-		var left_clear := 234.0 if vs.x > 760.0 else 140.0
-		var right_clear := vs.x - (180.0 if vs.x > 760.0 else 144.0)
+		var left_clear := 234.0 if vs.x > 760.0 else 138.0
+		var right_clear := vs.x - (180.0 if vs.x > 760.0 else 142.0)
 		bx = roundf((left_clear + right_clear - bw) * 0.5)
 		if bx < left_clear or bx + bw > right_clear:
 			by -= 42
@@ -712,14 +846,67 @@ func _compute_layout() -> void:
 	_btn_water = key_rects["water"]
 	_btn_cliff = key_rects["cliff"]
 	_btn_chamfer = key_rects["chamfer"]
+	_btn_voxel = key_rects["voxel"]
 	for cmd in EXTRA:
 		_extra[cmd] = key_rects[cmd]
 	_btn_apply = key_rects["apply"]
 	_btn_exit = key_rects["exit"]
 	_tools.clear()
-	var labels := WATER_TOOLS if _active_mode() == "water" else (["筑高 +1", "削平 -1"] if _active_mode() == "cliff" else [])
-	for i in range(labels.size()):
-		_tools[labels[i]] = Rect2(_bar_rect.get_center().x + (i - labels.size() * 0.5) * 60, by - 29, 57, 25)
+	_vox_shape_rects.clear()
+	_vox_mat_rects.clear()
+	_vox_shape_panel = Rect2()
+	_vox_mat_panel = Rect2()
+	_btn_vox_mode = Rect2()
+	_btn_vox_rot = Rect2()
+	if _active_mode() == "voxel":
+		# Row 1: 6 1m shapes + [放置/拆除] + [旋R] (fits cleanly down to 440x276 with 0 text truncation!)
+		var s_gap := 3.0 if vs.x >= 600.0 else 2.0
+		var s_w := 48.0 if vs.x >= 600.0 else 44.0
+		var s_h := 24.0
+		var sp_w := 10.0 + float(VoxelBlocks.SHAPE_COUNT + 2) * s_w + float(VoxelBlocks.SHAPE_COUNT + 1) * s_gap
+		var sp_h := s_h + 6.0
+		var sp_x := clampf(roundf(bx + (bw - sp_w) * 0.5), 6.0, vs.x - sp_w - 6.0)
+		var sp_y := by - sp_h - 4.0
+		_vox_shape_panel = Rect2(sp_x, sp_y, sp_w, sp_h)
+		var sx := sp_x + 5.0
+		for si in range(VoxelBlocks.SHAPE_COUNT):
+			var sh_d := VoxelBlocks.SHAPES[si]
+			_vox_shape_rects.append({
+				"id": int(sh_d["id"]),
+				"short": String(sh_d["short"]),
+				"name": String(sh_d["name"]),
+				"rect": Rect2(sx, sp_y + 3.0, s_w, s_h),
+			})
+			sx += s_w + s_gap
+		_btn_vox_mode = Rect2(sx, sp_y + 3.0, s_w, s_h)
+		sx += s_w + s_gap
+		_btn_vox_rot = Rect2(sx, sp_y + 3.0, s_w, s_h)
+		# Row 2: 8 Base Material Swatches
+		var show_mat_lbl := vs.x >= 600.0
+		var m_gap := 3.0
+		var m_w := 50.0 if show_mat_lbl else 32.0
+		var m_h := 24.0
+		var mp_w := 10.0 + float(VoxelBlocks.MAT_COUNT) * m_w + float(VoxelBlocks.MAT_COUNT - 1) * m_gap
+		var mp_h := m_h + 6.0
+		var mp_x := clampf(roundf(bx + (bw - mp_w) * 0.5), 6.0, vs.x - mp_w - 6.0)
+		var mp_y := sp_y - mp_h - 4.0
+		_vox_mat_panel = Rect2(mp_x, mp_y, mp_w, mp_h)
+		var mx := mp_x + 5.0
+		for mi in range(VoxelBlocks.MAT_COUNT):
+			var md := VoxelBlocks.MATERIALS[mi]
+			_vox_mat_rects.append({
+				"id": int(md["id"]),
+				"short": String(md["short"]),
+				"name": String(md["name"]),
+				"c1": String(md["c1"]),
+				"c2": String(md["c2"]),
+				"rect": Rect2(mx, mp_y + 3.0, m_w, m_h),
+			})
+			mx += m_w + m_gap
+	else:
+		var labels := WATER_TOOLS if _active_mode() == "water" else (["筑高 +1", "削平 -1"] if _active_mode() == "cliff" else [])
+		for i in range(labels.size()):
+			_tools[labels[i]] = Rect2(_bar_rect.get_center().x + (i - labels.size() * 0.5) * 60, by - 29, 57, 25)
 	var pop_w := 316.0
 	var pop_h := 38.0 + (32.0 if show_custom_row else 0.0)
 	var px := clampf(roundf(bx + (bw - pop_w) * 0.5), 8, vs.x - pop_w - 8)
@@ -777,35 +964,90 @@ func _draw() -> void:
 	M.draw_chassis(self, _bar_rect, true, M.COL_PANEL)
 
 	# Layer 2: Tool mode keycaps + single Coral Apply CTA + pure [close] icon keycap
-	M.draw_icon_keycap(self, _btn_road, "shovel_build", "铺路" if _labeled_keys.has("road") else "", "mint" if mode == "path" else "normal", mode == "path" or _kstate.is_pressed("road"), _kstate.is_hovered("road"))
+	var des_ok := _designer_unlocked()
+	M.draw_icon_keycap(self, _btn_road, "shovel_build", "铺路" if _labeled_keys.has("road") else "", "mint" if mode == "path" else ("normal" if des_ok else "locked"), mode == "path" or (des_ok and _kstate.is_pressed("road")), des_ok and _kstate.is_hovered("road"))
 
-	var mat_tone := "normal" if mode == "path" else "locked"
-	var mf := M.draw_keycap(self, _btn_mat, mat_tone, _swatch_open or _kstate.is_pressed("mat"), mode == "path" and _kstate.is_hovered("mat"))
+	var mat_active := (mode == "path" and des_ok) or mode == "voxel"
+	var mat_tone := "normal" if mat_active else "locked"
+	var mf := M.draw_keycap(self, _btn_mat, mat_tone, _swatch_open or (mat_active and _kstate.is_pressed("mat")), mat_active and _kstate.is_hovered("mat"))
 	var mat_labeled := _labeled_keys.has("mat")
 	var sw_sz := 12.0
 	var sw_x := roundf(mf.position.x + (5.0 if mat_labeled else (mf.size.x - sw_sz) * 0.5))
 	var sw_y := roundf(mf.position.y + (mf.size.y - sw_sz) * 0.5)
-	draw_rect(Rect2(sw_x, sw_y, sw_sz, sw_sz), Color(String(cur_sw["c1"])), true)
-	draw_rect(Rect2(sw_x, sw_y, sw_sz * 0.5, sw_sz * 0.5), Color(String(cur_sw["c2"])), true)
+	var disp_c1 := Color(String(cur_sw["c1"]))
+	var disp_c2 := Color(String(cur_sw["c2"]))
+	var disp_short := String(cur_sw["short"])
+	if mode == "voxel":
+		var vmd := VoxelBlocks.get_material_info(_voxel_mat_id())
+		disp_c1 = Color(String(vmd["c1"]))
+		disp_c2 = Color(String(vmd["c2"]))
+		disp_short = String(vmd["short"])
+	draw_rect(Rect2(sw_x, sw_y, sw_sz, sw_sz), disp_c1, true)
+	draw_rect(Rect2(sw_x, sw_y, sw_sz * 0.5, sw_sz * 0.5), disp_c2, true)
 	draw_rect(Rect2(sw_x, sw_y, sw_sz, sw_sz), M.COL_LINE, false, 1.0)
 	if mat_labeled:
-		M.draw_text(self, f, Vector2(sw_x + sw_sz + 5.0, M.text_baseline_y(mf.position.y, mf.size.y, 12)), M.fit_text_px(String(cur_sw["short"]), mf.end.x - (sw_x + sw_sz + 7.0), 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP if mode == "path" else M.COL_SCREEN_DIM)
+		M.draw_text(self, f, Vector2(sw_x + sw_sz + 5.0, M.text_baseline_y(mf.position.y, mf.size.y, 12)), M.fit_text_px(disp_short, mf.end.x - (sw_x + sw_sz + 7.0), 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP if mat_active else M.COL_SCREEN_DIM)
 
-	var has_w := _has_permit("permit_waterscaping")
-	var has_c := _has_permit("permit_cliff")
+	var has_w := des_ok and _has_permit("permit_waterscaping")
+	var has_c := des_ok and _has_permit("permit_cliff")
 	M.draw_icon_keycap(self, _btn_water, "waterfall", "水陆" if _labeled_keys.has("water") else "", "mint" if mode == "water" else ("normal" if has_w else "locked"), mode == "water" or (has_w and _kstate.is_pressed("water")), has_w and _kstate.is_hovered("water"))
 	M.draw_icon_keycap(self, _btn_cliff, "hardhat", "悬崖" if _labeled_keys.has("cliff") else "", "mint" if mode == "cliff" else ("normal" if has_c else "locked"), mode == "cliff" or (has_c and _kstate.is_pressed("cliff")), has_c and _kstate.is_hovered("cliff"))
 	M.draw_icon_keycap(self, _btn_chamfer, "chamfer_corner", "圆角" if _labeled_keys.has("chamfer") else "", "mint" if mode == "chamfer" else ("normal" if (has_w or has_c) else "locked"), mode == "chamfer" or ((has_w or has_c) and _kstate.is_pressed("chamfer")), (has_w or has_c) and _kstate.is_hovered("chamfer"))
+	M.draw_icon_keycap(self, _btn_voxel, "cube_plus", "砌筑" if _labeled_keys.has("voxel") else "", "mint" if mode == "voxel" else "normal", mode == "voxel" or _kstate.is_pressed("voxel"), _kstate.is_hovered("voxel"))
 
 	for cmd: String in EXTRA:
 		M.draw_icon_keycap(self, _extra[cmd], EXTRA[cmd][0], EXTRA[cmd][1] if _labeled_keys.has(cmd) else "", "normal", _kstate.is_pressed(cmd), _kstate.is_hovered(cmd))
 	for label: String in _tools:
 		var selected := _tools.keys().find(label) == _tool_index()
 		M.draw_icon_keycap(self, _tools[label], "", label, "mint" if selected else "normal", selected, _kstate.is_hovered(label))
+
+	# Voxel 1m Masonry floating sub-panels (Row 1: 6 Shapes + Place/Remove + Rotate; Row 2: 8 Materials)
+	if mode == "voxel" and _vox_shape_panel.has_area() and _vox_mat_panel.has_area():
+		var sel_shape := _voxel_shape_id()
+		var sel_mat := _voxel_mat_id()
+		var is_rm := _voxel_remove_mode()
+		var rot_q := _voxel_rot_q()
+		M.draw_chassis(self, _vox_shape_panel, true, M.COL_PANEL)
+		for si in range(_vox_shape_rects.size()):
+			var sd := _vox_shape_rects[si]
+			var sr := sd["rect"] as Rect2
+			var is_sel_s := int(sd["id"]) == sel_shape
+			M.draw_icon_keycap(self, sr, "", String(sd["short"]), "mint" if is_sel_s else "normal", is_sel_s or _kstate.is_pressed("vs_%d" % si), _kstate.is_hovered("vs_%d" % si))
+		M.draw_icon_keycap(self, _btn_vox_mode, "", "拆除" if is_rm else "放置", "coral" if is_rm else "mint", _kstate.is_pressed("vox_mode"), _kstate.is_hovered("vox_mode"))
+		var rot_lbl := "旋%d" % ((rot_q & 3) * 90)
+		M.draw_icon_keycap(self, _btn_vox_rot, "", "旋R" if rot_q == 0 else rot_lbl, "normal", _kstate.is_pressed("vox_rot"), _kstate.is_hovered("vox_rot"))
+
+		M.draw_chassis(self, _vox_mat_panel, true, M.COL_PANEL)
+		var show_mat_lbl := size.x >= 600.0
+		for mi in range(_vox_mat_rects.size()):
+			var md := _vox_mat_rects[mi]
+			var mr := md["rect"] as Rect2
+			var is_sel_m := int(md["id"]) == sel_mat
+			var mk := "vm_%d" % mi
+			var mf2 := M.draw_keycap(self, mr, "mint" if is_sel_m else "normal", is_sel_m or _kstate.is_pressed(mk), _kstate.is_hovered(mk))
+			if is_sel_m:
+				M.draw_focus_brackets(self, mr, 0.0, M.COL_HOT)
+			var cs_sz := 10.0 if show_mat_lbl else 14.0
+			var cs_x := roundf(mf2.position.x + (3.0 if show_mat_lbl else (mf2.size.x - cs_sz) * 0.5))
+			var cs_y := roundf(mf2.position.y + (mf2.size.y - cs_sz) * 0.5)
+			var c1 := Color(String(md["c1"]))
+			var c2 := Color(String(md["c2"]))
+			draw_rect(Rect2(cs_x, cs_y, cs_sz, cs_sz), c1, true)
+			draw_rect(Rect2(cs_x, cs_y, floorf(cs_sz * 0.5), cs_sz), c2, true)
+			draw_rect(Rect2(cs_x, cs_y, cs_sz, cs_sz), M.COL_LINE, false, 1.0)
+			if show_mat_lbl:
+				var mlbl := M.fit_text_px(String(md["short"]), maxf(10.0, mf2.end.x - (cs_x + cs_sz + 3.0)), 12)
+				M.draw_text(self, f, Vector2(cs_x + cs_sz + 3.0, M.text_baseline_y(mf2.position.y, mf2.size.y, 12)), mlbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ON_INK if is_sel_m else M.COL_INK_DEEP)
+
 	if not _stock.is_empty():
-		var sy := _swatch_pop_rect.position.y if _swatch_open else _bar_rect.position.y - (30 if not _tools.is_empty() else 0)
+		var sy := _swatch_pop_rect.position.y if _swatch_open else (_vox_mat_panel.position.y if (mode == "voxel" and _vox_mat_panel.has_area()) else _bar_rect.position.y - (30 if not _tools.is_empty() else 0))
 		var width := M.measure_text_px(_stock, 12) + 28
 		M.draw_badge_pill(self, Rect2(_bar_rect.get_center().x - width * 0.5, sy - 24, width, 21), "", _stock, M.COL_PANEL, M.COL_LINE, M.COL_INK_DEEP)
+	elif mode == "voxel" and not _hover_vox_tip.is_empty() and _vox_mat_panel.has_area():
+		var vtw := roundf(M.measure_text_px(_hover_vox_tip, 12) + 22.0)
+		var vtr := Rect2(roundf(_vox_mat_panel.get_center().x - vtw * 0.5), _vox_mat_panel.position.y - 24.0, vtw, 20.0)
+		M.draw_lcd_screen(self, vtr, true, false)
+		M.draw_text(self, f, Vector2(vtr.position.x, M.text_baseline_y(vtr.position.y, vtr.size.y, 12)), _hover_vox_tip, HORIZONTAL_ALIGNMENT_CENTER, vtr.size.x, 12, M.COL_SCOPE_INK)
 
 	M.draw_icon_keycap(self, _btn_apply, "hammer", "动工" if _labeled_keys.has("apply") else "", "coral" if target_valid else "locked", target_valid and _kstate.is_pressed("apply"), target_valid and _kstate.is_hovered("apply"))
 	M.draw_icon_keycap(self, _btn_exit, "close", "收工" if _labeled_keys.has("exit") else "", "normal", _kstate.is_pressed("exit"), _kstate.is_hovered("exit"))

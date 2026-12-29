@@ -5,9 +5,10 @@ class_name IsleTerraforming
 const Gen = preload("res://scripts/isle/world/isle_island_gen.gd")
 const IsleTileMapScript = preload("res://scripts/isle/world/isle_tile_map.gd")
 const IsleBuildingSitesScript = preload("res://scripts/isle/facilities/isle_building_sites.gd")
+const IsleVoxelBlocksScript = preload("res://scripts/isle/world/isle_voxel_blocks.gd")
 
 const G = IsleTileMapScript.Ground
-const VALID_MODES: Array[String] = ["path", "water", "cliff", "chamfer"]
+const VALID_MODES: Array[String] = ["path", "water", "cliff", "chamfer", "voxel"]
 const VALID_PERMIT_IDS: Array[String] = [
 	"permit_path_dirt",
 	"permit_path_dark_dirt",
@@ -43,9 +44,14 @@ var shore_kind := -1
 var cliff_raise := true
 var helmet_on: bool = false
 var unlocked_permits: Array[String] = []
-var active_mode: String = "path" # "path" | "water" | "cliff" | "chamfer"
+var active_mode: String = "path" # "path" | "water" | "cliff" | "chamfer" | "voxel"
 var selected_path_kind: int = IsleTileMapScript.PathKind.STONE
 var selected_design_slot: int = 0
+var voxel_mat_id: int = IsleVoxelBlocksScript.MAT_BLUESTONE
+var voxel_shape_id: int = IsleVoxelBlocksScript.SHAPE_FULL
+var voxel_rot_q: int = 0
+var voxel_remove_mode: bool = false
+var designer_unlocked_cached: bool = true
 var edits_count: int = 0
 var _import_errors: Array[String] = []
 
@@ -56,6 +62,11 @@ func reset_fresh() -> void:
 	active_mode = "path"
 	selected_path_kind = IsleTileMapScript.PathKind.STONE
 	selected_design_slot = 0
+	voxel_mat_id = IsleVoxelBlocksScript.MAT_BLUESTONE
+	voxel_shape_id = IsleVoxelBlocksScript.SHAPE_FULL
+	voxel_rot_q = 0
+	voxel_remove_mode = false
+	designer_unlocked_cached = true
 	edits_count = 0
 	_import_errors.clear()
 
@@ -89,13 +100,33 @@ func set_selected_path(path_kind: int, design_slot: int = -1) -> Dictionary:
 	return {"ok": true, "path_kind": selected_path_kind, "design_slot": selected_design_slot}
 
 
+func set_voxel_material(mat_id: int) -> Dictionary:
+	voxel_mat_id = clampi(mat_id, 1, IsleVoxelBlocksScript.MAT_COUNT)
+	return {"ok": true, "mat_id": voxel_mat_id}
+
+
+func set_voxel_shape(shape_id: int) -> Dictionary:
+	voxel_shape_id = clampi(shape_id, 0, IsleVoxelBlocksScript.SHAPE_COUNT - 1)
+	return {"ok": true, "shape_id": voxel_shape_id}
+
+
+func rotate_voxel(delta: int = 1) -> int:
+	voxel_rot_q = (voxel_rot_q + delta) & 3
+	return voxel_rot_q
+
+
+func set_voxel_remove_mode(rm: bool) -> void:
+	voxel_remove_mode = rm
+
+
 func toggle_helmet(
 	island_eval: Variant,
 	onboarding: Variant,
 	on_tour: bool,
 	is_indoor: bool,
 	is_swimming: bool,
-	force_state: int = -1 # -1 toggle, 0 off, 1 on
+	force_state: int = -1, # -1 toggle, 0 off, 1 on
+	allow_voxel_day1: bool = false
 ) -> Dictionary:
 	var want_on := (not helmet_on) if force_state < 0 else (force_state > 0)
 	if not want_on:
@@ -103,9 +134,16 @@ func toggle_helmet(
 		return {"ok": true, "helmet_on": false}
 	if on_tour or is_indoor or is_swimming:
 		return {"ok": false, "reason": "must_be_main_island_land"}
-	if island_eval == null or not bool(island_eval.get("island_designer_unlocked")):
-		return {"ok": false, "reason": "designer_locked"}
-	if onboarding != null and onboarding.has_method("is_app_unlocked") and not bool(onboarding.call("is_app_unlocked", "designer")):
+	var eval_ok: bool = island_eval != null and bool(island_eval.get("island_designer_unlocked"))
+	var app_ok: bool = onboarding == null or not onboarding.has_method("is_app_unlocked") or bool(onboarding.call("is_app_unlocked", "designer"))
+	designer_unlocked_cached = eval_ok and app_ok
+	if not designer_unlocked_cached:
+		if allow_voxel_day1 or active_mode == "voxel":
+			active_mode = "voxel"
+			helmet_on = true
+			return {"ok": true, "helmet_on": true, "voxel_only": true}
+		if not eval_ok:
+			return {"ok": false, "reason": "designer_locked"}
 		return {"ok": false, "reason": "designer_app_locked"}
 	helmet_on = true
 	return {"ok": true, "helmet_on": true}
@@ -316,10 +354,12 @@ static func can_terraform_cell(
 	elif (locks["b_porch"] as Dictionary).has(ci):
 		return {"ok": false, "reason": "building_footprint_locked"}
 
-	# Guard 9: Non-empty placement on cell
+	# Guard 9: Non-empty placement or 1m voxel masonry blocks on cell
 	var ex := tile_map.get_any_placement_at(cx, cz)
 	if not ex.is_empty():
 		return {"ok": false, "reason": "occupied_by_placement"}
+	if op != "path" and IsleVoxelBlocksScript.has_any_in_big_cell(tile_map, cx, cz):
+		return {"ok": false, "reason": "has_voxel_blocks"}
 
 	var target_c := Vector2i(cx, cz)
 	if target_c == actor_cell or npc_cells.has(target_c):

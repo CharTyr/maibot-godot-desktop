@@ -19,6 +19,7 @@ const IsleDayRolloverScript = preload("res://scripts/isle/world/isle_day_rollove
 const IsleTileMapScript = preload("res://scripts/isle/world/isle_tile_map.gd")
 const IsleIslandGenScript = preload("res://scripts/isle/world/isle_island_gen.gd")
 const IsleTerrainChunksScript = preload("res://scripts/isle/world/isle_terrain_chunks.gd")
+const IsleVoxelBlocksScript = preload("res://scripts/isle/world/isle_voxel_blocks.gd")
 const IsleTileNavScript = preload("res://scripts/isle/world/isle_tile_nav.gd")
 const IsleWorldPropsScript = preload("res://scripts/isle/world/isle_world_props.gd")
 const IsleWalletScript = preload("res://scripts/isle/player/isle_wallet.gd")
@@ -363,6 +364,8 @@ var _last_context_target: Dictionary = {}
 var _nearby_entries: Array[Dictionary] = []
 var terraform_strokes := Strokes.new()
 var _terraform_hover_cell: Vector2i = Vector2i(-1, -1)
+var _voxel_hover_vpos: Vector3i = Vector3i(-1, -1, -1)
+var _voxel_hover_removing: bool = false
 var _terraform_map_id := 0
 var _terraform_cells := {}
 var _terraform_acres := {}
@@ -7801,6 +7804,7 @@ func _on_world_hovered(screen_pos: Vector2, hit: Dictionary) -> void:
 		_terraform_hover_cell = hit["cell"] as Vector2i
 	else:
 		_terraform_hover_cell = Vector2i(-1, -1)
+		_voxel_hover_vpos = Vector3i(-1, -1, -1)
 	if ui_root == null:
 		return
 	if terraforming != null and terraforming.helmet_on:
@@ -7840,6 +7844,9 @@ func _finish_brush() -> void:
 func _update_brush(hit: Dictionary, pressed: bool) -> void:
 	if not hit.get("ok", false) or hit.get("indoor", false) or not hit.has("cell"):
 		return
+	if terraforming != null and terraforming.active_mode == "voxel":
+		_update_voxel_brush(hit, pressed)
+		return
 	var c: Vector2i = hit.cell
 	if not tile_map.in_bounds(c.x, c.y):
 		return
@@ -7852,6 +7859,45 @@ func _update_brush(hit: Dictionary, pressed: bool) -> void:
 	if terraform_strokes.drawing:
 		for point in terraform_strokes.line_to(c):
 			terraform_apply_op(point, terraforming.cliff_raise, terraform_strokes.corner)
+		if not Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT):
+			_finish_brush()
+
+
+func _update_voxel_brush(hit: Dictionary, pressed: bool) -> void:
+	var quick_rm := Input.is_key_pressed(KEY_ALT) or Input.is_key_pressed(KEY_SHIFT)
+	var is_rm := bool(terraforming.voxel_remove_mode) or quick_rm
+	var vt := IsleVoxelBlocksScript.compute_face_target(tile_map, hit, is_rm)
+	_voxel_hover_removing = is_rm
+	if bool(vt.get("ok", false)):
+		_voxel_hover_vpos = vt["vpos"] as Vector3i
+	else:
+		_voxel_hover_vpos = Vector3i(-1, -1, -1)
+	if pressed and _voxel_hover_vpos.x >= 0:
+		terraform_strokes.begin_voxel(_voxel_hover_vpos, is_rm)
+		for vp in terraform_strokes.voxel_line_to(Vector2i(_voxel_hover_vpos.x, _voxel_hover_vpos.z)):
+			voxel_apply_op(vp, is_rm)
+		if not Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT):
+			_finish_brush()
+		return
+	if terraform_strokes.voxel_drawing:
+		var locked_vy := terraform_strokes.voxel_stroke_vy
+		var drag_vxz := Vector2i(-1, -1)
+		if hit.has("ray_origin") and hit.has("ray_dir"):
+			var ro: Vector3 = hit["ray_origin"] as Vector3
+			var rd: Vector3 = hit["ray_dir"] as Vector3
+			var ref_v := terraform_strokes.voxel_last
+			var plane_y := IsleVoxelBlocksScript.voxel_base_y(tile_map, ref_v.x, ref_v.y) + float(locked_vy) + 0.5
+			var ph: Variant = Plane(Vector3.UP, plane_y).intersects_ray(ro, rd)
+			if ph != null:
+				var hp_l := ph as Vector3
+				drag_vxz = IsleVoxelBlocksScript.world_to_voxel_xz(hp_l.x, hp_l.z)
+		if drag_vxz.x < 0 and hit.has("pos"):
+			var hp_f: Vector3 = hit["pos"] as Vector3
+			drag_vxz = IsleVoxelBlocksScript.world_to_voxel_xz(hp_f.x, hp_f.z)
+		if drag_vxz.x >= 0:
+			_voxel_hover_vpos = Vector3i(drag_vxz.x, locked_vy, drag_vxz.y)
+			for vp in terraform_strokes.voxel_line_to(drag_vxz):
+				voxel_apply_op(vp, terraform_strokes.voxel_removing)
 		if not Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT):
 			_finish_brush()
 
@@ -20195,10 +20241,13 @@ func _deactivate_terraforming_helmet() -> void:
 	terraform_strokes = Strokes.new()
 	_set_build_grid(false, Vector2i(-1, -1))
 	_terraform_hover_cell = Vector2i(-1, -1)
+	_voxel_hover_vpos = Vector3i(-1, -1, -1)
+	_voxel_hover_removing = false
 	if terraforming != null and terraforming.helmet_on:
 		terraforming.force_helmet_off()
 	if world_props != null:
 		world_props.update_terraform_cursor(false, Vector2i(-1, -1), "build", 0)
+		world_props.update_voxel_ghost(false, Vector3i(-1, -1, -1), 1, 0, 0, false, false)
 	if ui_root != null:
 		ui_root.sync_terraforming_bar(false, false)
 
@@ -20227,9 +20276,31 @@ func _tick_m7_outdoor_runtime(pc: Vector2i, on_tour_live: bool) -> void:
 	_set_build_grid(show_tf or decor, ui_root.outdoor_decor_ui._cand_cell if decor else _terraform_hover_cell)
 	if not show_tf:
 		world_props.update_terraform_cursor(false, Vector2i(-1, -1), "build", 0)
+		world_props.update_voxel_ghost(false, Vector3i(-1, -1, -1), 1, 0, 0, false, false)
 		if ui_root != null:
 			ui_root.sync_terraforming_bar(false, false)
 		return
+	if terraforming.active_mode == "voxel":
+		world_props.update_terraform_cursor(false, Vector2i(-1, -1), "build", 0)
+		var is_rm := bool(terraforming.voxel_remove_mode) or Input.is_key_pressed(KEY_ALT) or Input.is_key_pressed(KEY_SHIFT)
+		_voxel_hover_removing = is_rm
+		var vpos := _voxel_hover_vpos
+		if vpos.x < 0:
+			var fc_v := pc + _get_facing_cell_dir()
+			if tile_map.in_bounds(fc_v.x, fc_v.y):
+				vpos = Vector3i(fc_v.x * 2, 0, fc_v.y * 2)
+		var all_actors_v := _collect_active_npc_cells()
+		if not all_actors_v.has(pc):
+			all_actors_v.append(pc)
+		var vchk := IsleVoxelBlocksScript.can_remove_block(tile_map, vpos) if is_rm else IsleVoxelBlocksScript.can_place_block(tile_map, vpos, all_actors_v, homes)
+		var ok_v := bool(vchk.get("ok", false))
+		world_props.update_voxel_ghost(vpos.x >= 0, vpos, terraforming.voxel_mat_id, terraforming.voxel_shape_id, terraforming.voxel_rot_q, ok_v, is_rm)
+		if ui_root != null:
+			ui_root.sync_terraforming_bar(true, ok_v)
+			var v_op := "voxel_remove" if is_rm else ("voxel_place_%d" % terraforming.voxel_mat_id)
+			ui_root.terraforming_bar.sync_stock(pockets, home, v_op, 0, 0)
+		return
+	world_props.update_voxel_ghost(false, Vector3i(-1, -1, -1), 1, 0, 0, false, false)
 	var tc := _terraform_hover_cell if (_terraform_hover_cell.x >= 0 and tile_map.in_bounds(_terraform_hover_cell.x, _terraform_hover_cell.y)) else (pc + _get_facing_cell_dir())
 	var op_chk := "path"
 	if terraforming.active_mode == "water":
@@ -20269,7 +20340,7 @@ func _on_terraform_path_selected(path_kind: int, design_slot: int = 0) -> void:
 		ui_root.terraforming_bar.queue_redraw()
 
 
-func toggle_terraforming_helmet_op(force_state: int = -1) -> Dictionary:
+func toggle_terraforming_helmet_op(force_state: int = -1, allow_voxel_day1: bool = false) -> Dictionary:
 	if terraforming == null or session == null:
 		return {"ok": false, "reason": "missing_dep"}
 	var want_enable := (force_state == 1) or (force_state == -1 and not terraforming.helmet_on)
@@ -20281,7 +20352,7 @@ func toggle_terraforming_helmet_op(force_state: int = -1) -> Dictionary:
 	var in_i := (is_interior_active())
 	var sw_n := (swim_state != null and swim_state.is_in_water())
 	var res := session.commit_op("player", "toggle_terraform_helmet", func() -> Dictionary:
-		return terraforming.toggle_helmet(island_eval, onboarding, on_t, in_i, sw_n, force_state)
+		return terraforming.toggle_helmet(island_eval, onboarding, on_t, in_i, sw_n, force_state, allow_voxel_day1)
 	)
 	if bool(res.get("ok", false)):
 		ValleyPocketUiTheme.play_sfx("confirm" if terraforming.helmet_on else "close", self)
@@ -20306,10 +20377,19 @@ func _build_command(command: String) -> void:
 	match command:
 		"toggle":
 			if not is_building_place_mode():
-				toggle_terraforming_helmet_op()
+				toggle_terraforming_helmet_op(-1, true)
 		"decor":
 			if terraforming.helmet_on and toggle_terraforming_helmet_op(0).ok:
 				ui_root.open_outdoor_workbench()
+		"voxel_rotate":
+			if terraforming != null and terraforming.helmet_on and terraforming.active_mode == "voxel":
+				terraforming.rotate_voxel(1)
+				ValleyPocketUiTheme.play_sfx("tab", self)
+				if ui_root != null and ui_root.has_modal_built("terraforming_bar"):
+					ui_root.terraforming_bar.queue_redraw()
+		"voxel_options":
+			if ui_root != null and ui_root.has_modal_built("terraforming_bar"):
+				ui_root.terraforming_bar.queue_redraw()
 		"undo", "redo":
 			if terraforming.helmet_on and _require_land_mode(false, false).ok:
 				var before := tile_map.get_terrain_revisions()
@@ -20325,6 +20405,17 @@ func _sync_terraform(res: Dictionary, before: Vector3i) -> void:
 	if tile_nav != null:
 		# 路面只影响通行成本。按地图的分区版本刷新，保留已有连通表。
 		tile_nav._ensure_synced()
+	var v_acres_v: Variant = res.get("voxel_acres", [])
+	if v_acres_v is Array and not (v_acres_v as Array).is_empty() and world_props != null:
+		var vac_arr: Array[Vector2i] = []
+		for av in (v_acres_v as Array):
+			if av is Vector2i:
+				vac_arr.append(av as Vector2i)
+		if not vac_arr.is_empty():
+			world_props.rebuild_voxel_chunks(vac_arr)
+	var t_acres_v: Variant = res.get("dirty_acres", [])
+	if (not (t_acres_v is Array) or (t_acres_v as Array).is_empty()) and v_acres_v is Array and not (v_acres_v as Array).is_empty():
+		return
 	if sea_field != null and not tile_map.is_lake() and res.get("sea_changed", false):
 		sea_field.rebuild(tile_map, tile_nav)
 	var drawing := terraform_strokes.drawing
@@ -20385,6 +20476,51 @@ func _flush_terraform_visuals() -> void:
 		"elapsed_us": Time.get_ticks_usec() - start}
 
 
+func voxel_apply_op(
+	target_vpos: Vector3i = Vector3i(-1, -1, -1),
+	removing: bool = false,
+	mat_id: int = -1,
+	shape_id: int = -1,
+	rot_q: int = -1
+) -> Dictionary:
+	if _is_player_resting() or _is_player_seated():
+		return {"ok": false, "reason": "player_resting"}
+	var lm := _require_land_mode(false, false)
+	if not bool(lm.get("ok", false)):
+		return lm
+	if terraforming == null or not terraforming.helmet_on:
+		return {"ok": false, "reason": "helmet_off"}
+	var vpos := target_vpos
+	if vpos.x < 0:
+		if _voxel_hover_vpos.x >= 0:
+			vpos = _voxel_hover_vpos
+		else:
+			var fc := get_player_cell() + _get_facing_cell_dir()
+			vpos = Vector3i(fc.x * 2, 0, fc.y * 2)
+	var use_mat := mat_id if mat_id > 0 else terraforming.voxel_mat_id
+	var use_shape := shape_id if shape_id >= 0 else terraforming.voxel_shape_id
+	var use_rot := (rot_q & 3) if rot_q >= 0 else terraforming.voxel_rot_q
+	var res := terraform_strokes.apply_voxel(self, vpos, use_mat, use_shape, use_rot, removing)
+	if bool(res.get("ok", false)):
+		if tile_nav != null:
+			tile_nav._ensure_synced()
+		var vac_v: Variant = res.get("voxel_acres", [])
+		if vac_v is Array and world_props != null:
+			var vac_arr: Array[Vector2i] = []
+			for av in (vac_v as Array):
+				if av is Vector2i:
+					vac_arr.append(av as Vector2i)
+			if not vac_arr.is_empty():
+				world_props.rebuild_voxel_chunks(vac_arr)
+		if world_props != null:
+			world_props.spawn_terraform_puff(IsleVoxelBlocksScript.voxel_world_center(tile_map, vpos.x, vpos.y, vpos.z), false)
+		_play_world_foley("wood_tap")
+		ValleyPocketUiTheme.play_sfx("confirm" if not removing else "close", self)
+	elif String(res.get("reason", "")) not in ["unchanged", "empty_voxel"]:
+		_terraform_error(res)
+	return res
+
+
 func terraform_apply_op(target_cell: Vector2i = Vector2i(-1, -1), cliff_raise: bool = true, chamfer_bit: int = 0) -> Dictionary:
 	if _is_player_resting() or _is_player_seated():
 		return {"ok": false, "reason": "player_resting"}
@@ -20393,6 +20529,8 @@ func terraform_apply_op(target_cell: Vector2i = Vector2i(-1, -1), cliff_raise: b
 		return lm
 	if terraforming == null or not terraforming.helmet_on:
 		return {"ok": false, "reason": "helmet_off"}
+	if terraforming.active_mode == "voxel":
+		return voxel_apply_op(_voxel_hover_vpos, _voxel_hover_removing)
 	var pc := get_player_cell()
 	var tc := target_cell if target_cell.x >= 0 else (_terraform_hover_cell if (_terraform_hover_cell.x >= 0 and tile_map.in_bounds(_terraform_hover_cell.x, _terraform_hover_cell.y)) else (pc + _get_facing_cell_dir()))
 	var before := tile_map.get_terrain_revisions()
@@ -20430,6 +20568,12 @@ func _terraform_error(res: Dictionary) -> void:
 		elif rr == "bridge_abutment_locked" or rr == "incline_access_locked": ui_root.show_toast("桥坡范围不可施工")
 		elif rr == "plaza_protected" or rr == "landmark_protected": ui_root.show_toast("地标范围不可改造")
 		elif rr == "occupied_by_placement": ui_root.show_toast("请先清理地上物品")
+		elif rr == "has_voxel_blocks": ui_root.show_toast("请先拆除格上砌筑方块")
+		elif rr == "blocks_building_door": ui_root.show_toast("不可封挡建筑门口")
+		elif rr == "water_forbidden": ui_root.show_toast("水面不可砌筑")
+		elif rr == "voxel_occupied": ui_root.show_toast("该位置已有方块")
+		elif rr == "voxel_limit_reached": ui_root.show_toast("全岛砌筑数量已达上限")
+		elif rr == "actor_standing_on_cell": ui_root.show_toast("请先让开脚下位置")
 		elif rr == "not_convex_corner": ui_root.show_toast("仅限凸角倒角")
 		else: ui_root.show_toast("此处无法施工")
 

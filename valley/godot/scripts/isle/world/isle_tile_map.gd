@@ -1162,6 +1162,45 @@ func get_airport_tile() -> Vector2i:
 	return Vector2i(56, 86)
 
 
+func sync_voxel_runtime_blocks_from_landmarks() -> void:
+	## Synchronizes pure-runtime nav blockers for 1m voxel masonry blocks in vy ∈ {0, 1, 2} (0..3m).
+	## Overhead voxel arches/beams at vy >= 3 leave their 2m big cell 100% walkable!
+	var stale_keys: Array[String] = []
+	for k in _runtime_blocked_cells.keys():
+		if String(k).begins_with("vox_"):
+			stale_keys.append(String(k))
+	for sk in stale_keys:
+		_runtime_blocked_cells.erase(sk)
+	var store_v: Variant = landmarks.get("voxel_blocks_v1", null)
+	if store_v is Dictionary:
+		var store := store_v as Dictionary
+		for ck_v in store.keys():
+			var parts := String(ck_v).split(",")
+			if parts.size() != 2:
+				continue
+			var ax := int(parts[0])
+			var az := int(parts[1])
+			var ch_v: Variant = store[ck_v]
+			if not (ch_v is Dictionary):
+				continue
+			var ch := ch_v as Dictionary
+			for lk_v in ch.keys():
+				if int(ch[lk_v]) <= 0:
+					continue
+				var lp := String(lk_v).split(",")
+				if lp.size() != 3:
+					continue
+				var vy := int(lp[1])
+				if vy < 0 or vy > 2:
+					continue
+				var cx := ax * ACRE_SIZE + (int(lp[0]) >> 1)
+				var cz := az * ACRE_SIZE + (int(lp[2]) >> 1)
+				if in_bounds(cx, cz):
+					_runtime_blocked_cells["vox_%d_%d" % [cx, cz]] = Vector2i(cx, cz)
+	_rebuild_runtime_blocked_index()
+	_mark_all_nav_dirty()
+
+
 func _rebuild_occupancy_index() -> void:
 	rebuild_placement_indices()
 
@@ -1268,6 +1307,7 @@ func import_state(d: Dictionary) -> void:
 	_rebuild_ramp_index()
 	_rebuild_bridge_index()
 	_rebuild_occupancy_index()
+	sync_voxel_runtime_blocks_from_landmarks()
 	ramp_revision += 1
 	_mark_all_nav_dirty()
 
@@ -1301,4 +1341,18 @@ func validate_state() -> Array[String]:
 		if pw < 1 or pw > 16 or ph < 1 or ph > 16:
 			errs.append("invalid_placement_footprint")
 			break
+	if landmarks.has("voxel_blocks_v1"):
+		var vb_v: Variant = landmarks.get("voxel_blocks_v1", null)
+		if not (vb_v is Dictionary):
+			errs.append("invalid_voxel_blocks_type")
+		else:
+			var vb_total := 0
+			for ck_v in (vb_v as Dictionary).keys():
+				var ch_v: Variant = (vb_v as Dictionary)[ck_v]
+				if not (ch_v is Dictionary):
+					errs.append("invalid_voxel_chunk_type")
+					break
+				vb_total += (ch_v as Dictionary).size()
+			if vb_total > 24576:
+				errs.append("voxel_blocks_over_limit")
 	return errs

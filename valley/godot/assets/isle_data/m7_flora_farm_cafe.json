@@ -4130,6 +4130,28 @@
         "light",
         "unsellable"
       ]
+    },
+    "dish_custom": {
+      "id": "dish_custom",
+      "name": "私房料理",
+      "category": "furniture",
+      "place": "surface",
+      "fp": [
+        2,
+        2
+      ],
+      "stack_limit": 1,
+      "sell_price": 800,
+      "buy_price": 0,
+      "edible_stamina": 5,
+      "icon": "cooking_pot",
+      "color": "#DF884A",
+      "tags": [
+        "furniture",
+        "dish",
+        "edible",
+        "custom_dish"
+      ]
     }
   }
 }

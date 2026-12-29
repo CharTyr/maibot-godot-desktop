@@ -262,7 +262,7 @@ def tools_for(cid: str):
         "找不到鱼影时先到岸边。步行和 cast_line {cx,cz} 返回 action_id，用 wait_action 等结果。摘果、农务、拾取用 tend {pid}；取木和采矿先 walk {pid}，到达后 tend {pid,task}；生态缸照料与陶俑调音用 tend {target_kind:crop/flower/habitat/gyroid, op:water/feed/clean/tune, target_uid, pattern_idx?:0..3, pitch_semi?:-5/-3/0/2/4/7, muted?:bool}。"
         "共餐仪式用 share_meal {op:serve/eat/invite, room, slot_or_uid}（遵守餐桌占用锁、W0-5 先进先出新鲜度与搭档作息）。"
         "eat_meal / sell_pocket {slot,item} 传观察原值（跳过 locked 或变质食物）；manage_pocket {op:lock/split/move/sort, slot?, to_slot?, qty?} 管理口袋（unlock 仅玩家手动）；"
-        "在家中可用 store_item {mode:deposit/withdraw/fridge_deposit/fridge_withdraw, slot, qty?} 存取家庭仓库或冰箱；工作台/炉灶旁可用 craft_diy {recipe_id, qty?} 制作与下厨；claim_mail {mail_id?} 领取信箱包裹。"
+        "在家中可用 store_item {mode:deposit/withdraw/fridge_deposit/fridge_withdraw, slot, qty?} 存取家庭仓库或冰箱；工作台/炉灶旁可用 craft_diy {recipe_id, qty?} 按配方/私房谱制作，或在炉灶旁直接传 {method:stew/sear/bake/chill/brew, ingredients:{item_id:qty}, glaze?:cream/terra/celadon/iron, seed?:0..3, dish_name?, save_recipe?:bool} 自由组合口袋与冰箱食材自创料理；claim_mail {mail_id?} 领取信箱包裹。"
         "wear {slot,item} 穿上背包衣物，或 {part,garment_id,dye} 换装；wear_design {design_id,garment_id?,slot?} / clear_design {slot} 穿脱自制图案。"
         "decorate {room,kind:place,source:pocket/storage,slot,item,x2,z2,rot}，move 改传 uid 和坐标角度，stow 只需 room,kind,uid。"
         "住宅改建：preview_renovation 只读预览报价；propose_renovation 提交草案；contribute_renovation {bells?/coins?,item_id?,qty?} 筹备期投入。"
@@ -285,7 +285,7 @@ def tools_for(cid: str):
     )
     shared_desc = (
         "pickup {cx,cz} 或 {pid} 拾取脚边地面物品进自己口袋；chop_tree / hit_rock {pid} 或 {cx,cz} 砍木头/敲岩石；"
-        "craft_diy {recipe_id, qty?} 在工作台/炉灶旁制作；"
+        "craft_diy {recipe_id, qty?} 在工作台/炉灶旁按谱制作，或在炉灶旁传 {method:stew/sear/bake/chill/brew, ingredients:{item_id:qty}, glaze?, seed?, dish_name?, save_recipe?} 自由组合食材自创料理（自动联动本人冰箱）；"
         "wear {slot,item} 或 {part,garment_id,dye} 换装，wear_design {design_id,garment_id?,slot?} / clear_design {slot} 穿脱自制图案；"
         "eat_meal {slot,item} 进食，set_rest {mode:sleep/rest/awake} 休息与起床；"
         "cast_line {cx,cz} 真实抛竿垂钓；enter_water / exit_water {cx?,cz?} 与 dive {} 穿潜水服下海游泳和潜捕；"
@@ -946,7 +946,7 @@ class _SingleSlot:
         view = {"ok": True, "char_id": self.cid, **world["scene"]}
         for key in (
             "name", "role", "home_id", "homes", "region", "cabin_pending", "tent_pending", "in_cabin", "cell",
-            "inventory", "ugc_remaining_today", "ugc_crafted", "known_recipes",
+            "inventory", "ugc_remaining_today", "ugc_crafted", "known_recipes", "custom_recipes",
             "cooking_unlocked", "mailbox", "unwatered_flowers_count", "unwatered_crops_count",
             "nearest_unwatered_flora", "document", "wallet", "body", "targets", "fishing_spots",
             "fishing_state", "swimming", "renovation", "environment", "exhibition", "sketches",

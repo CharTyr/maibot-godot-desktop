@@ -16,6 +16,7 @@ const IsleWalletScript = preload("res://scripts/isle/player/isle_wallet.gd")
 const IsleOnboardingScript = preload("res://scripts/isle/facilities/isle_onboarding.gd")
 const IsleFoodEcologyScript = preload("res://scripts/isle/activities/isle_food_ecology.gd")
 const IsleHarborSharedItemsScript = preload("res://scripts/isle/social/isle_harbor_shared_items.gd")
+const IsleShopScript = preload("res://scripts/isle/facilities/isle_shop.gd")
 
 signal action_requested(action: String, slot_idx: int, extra: Dictionary)
 signal closed()
@@ -1014,12 +1015,12 @@ func _draw() -> void:
 		if not sd.is_empty():
 			focus_iid = String(sd.get("id", ""))
 			focus_var = String(sd.get("variant", ""))
-			var nm := db.get_item_name(focus_iid) if db != null else focus_iid
+			var nm := db.get_slot_display_name(sd) if (db != null and db.has_method("get_slot_display_name")) else (db.get_item_name(focus_iid) if db != null else focus_iid)
 			var q := int(sd.get("qty", 1))
 			var nat_f := onboarding.native_fruit if onboarding != null else "fruit_apple"
 			var sd_meta: Dictionary = (sd.get("meta", {}) as Dictionary) if (sd.get("meta") is Dictionary) else {}
 			var is_hb_gift := bool(sd_meta.get("harbor_gift", false)) or (sd_meta.has("sell_price_override") and int(sd_meta.get("sell_price_override", -1)) == 0)
-			var sp := 0 if is_hb_gift else (db.get_sell_price(focus_iid, nat_f) if db != null else 0)
+			var sp := 0 if is_hb_gift else (IsleShopScript.quote_single_unit_sell(sd, db, nat_f) if db != null else 0)
 			var fi_b := IsleFoodEcologyScript.get_slot_freshness_info(sd, db)
 			var fresh_s := ""
 			if bool(fi_b.get("perishable", false)):
@@ -1244,7 +1245,7 @@ func _draw() -> void:
 		draw_set_transform(Vector2(sp_dx, 0.0), 0.0, Vector2.ONE)
 		var sp_sd := _peek_slot(_split_slot)
 		var sp_tot := int(sp_sd.get("qty", 1))
-		var sp_nm := db.get_item_name(String(sp_sd.get("id", ""))) if db != null else ""
+		var sp_nm := db.get_slot_display_name(sp_sd) if (db != null and db.has_method("get_slot_display_name")) else (db.get_item_name(String(sp_sd.get("id", ""))) if db != null else "")
 		M._draw_round_box(self, Rect2(_split_pop_rect.position + Vector2(2.0, 4.0), _split_pop_rect.size), M.COL_FLOAT_SHADOW, Color(0, 0, 0, 0), 0, 10)
 		M.draw_cozy_card(self, _split_pop_rect, M.COL_PANEL, M.COL_LINE, M.COL_LO, 4.0)
 		var sp_pad := 8.0 if _is_compact else 10.0

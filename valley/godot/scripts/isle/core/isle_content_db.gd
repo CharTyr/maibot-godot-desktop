@@ -739,6 +739,22 @@ func get_item_name(item_id: String) -> String:
 	return String(def.get("name", item_id))
 
 
+func get_slot_display_name(slot: Dictionary) -> String:
+	if slot.is_empty():
+		return ""
+	var iid := String(slot.get("id", slot.get("item_id", "")))
+	var md: Dictionary = (slot.get("meta", {}) as Dictionary) if (slot.get("meta") is Dictionary) else {}
+	var custom_nm := String(md.get("dish_name", "")).strip_edges()
+	if not custom_nm.is_empty():
+		return custom_nm
+	var var_s := String(slot.get("variant", ""))
+	if iid == "dish_custom" or var_s.begins_with("pc1|") or md.has("cook_dna"):
+		var proc_script = load("res://scripts/isle/activities/isle_procedural_cooking.gd")
+		if proc_script != null:
+			return String(proc_script.resolve_display_name(iid, var_s, md, self))
+	return get_item_name(iid)
+
+
 func get_stack_limit(item_id: String) -> int:
 	var def := get_item(item_id)
 	return maxi(1, int(def.get("stack_limit", 1)))
@@ -885,6 +901,19 @@ func get_bugs_for_biome(is_lake: bool) -> Array[Dictionary]:
 func get_edible_stamina(item_id: String) -> int:
 	var def := get_item(item_id)
 	return maxi(0, int(def.get("edible_stamina", 0)))
+
+
+func get_slot_edible_stamina(slot: Dictionary) -> int:
+	if slot.is_empty():
+		return 0
+	var iid := String(slot.get("id", slot.get("item_id", "")))
+	var var_s := String(slot.get("variant", ""))
+	var md: Dictionary = (slot.get("meta", {}) as Dictionary) if (slot.get("meta") is Dictionary) else {}
+	if iid == "dish_custom" or var_s.begins_with("pc1|") or md.has("cook_dna"):
+		var proc_script = load("res://scripts/isle/activities/isle_procedural_cooking.gd")
+		if proc_script != null:
+			return int(proc_script.get_slot_edible_stamina(slot, self))
+	return get_edible_stamina(iid)
 
 
 func get_item_category(item_id: String) -> String:

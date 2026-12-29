@@ -497,11 +497,13 @@ func serve_dish_on_home_table(k: Node, room_id: String, dish_uid: String, cooked
 				return {"ok": false, "reason": "not_dish"}
 			var upd := it.duplicate(true)
 			var base_m: Dictionary = (upd.get("meta", {}) as Dictionary) if (upd.get("meta") is Dictionary) else {}
-			upd["meta"] = FoodEcology.make_served_dish_meta(iid, base_m, cooked_by, FoodEcology.DEFAULT_SERVED_PORTIONS, k.get("db"))
+			var var_s := String(upd.get("variant", ""))
+			var served_meta := FoodEcology.make_served_dish_meta(iid, base_m, cooked_by, -1, k.get("db"), var_s)
+			upd["meta"] = served_meta
 			r_items[i] = upd
 			rd["items"] = r_items
 			k.home.rooms[room_id] = rd
-			return {"ok": true, "item_id": iid, "dish_uid": dish_uid, "served_portions": FoodEcology.DEFAULT_SERVED_PORTIONS}
+			return {"ok": true, "item_id": iid, "dish_uid": dish_uid, "served_portions": int(served_meta.get("served_portions", FoodEcology.DEFAULT_SERVED_PORTIONS))}
 		return {"ok": false, "reason": "dish_not_found"}
 
 	var res: Dictionary
@@ -679,10 +681,16 @@ func taste_served_dish(k: Node, target_info: Dictionary, eater_cid: String = HER
 		if eco == null:
 			eco = FoodEcology.new()
 		var eat_res: Dictionary = {}
+		var tasted_slot_snap: Dictionary = {}
 		if src_kind == "picnic":
 			if k.get("tile_map") == null or bool(k.tile_map.get("write_fence")) or not k.tile_map.placements.has(picnic_pid):
 				return {"ok": false, "reason": "picnic_missing"}
 			var basket: Dictionary = (k.tile_map.placements[picnic_pid] as Dictionary).duplicate(true)
+			var p_dishes := FoodEcology.get_picnic_dishes(basket)
+			if dish_idx >= 0 and dish_idx < p_dishes.size():
+				tasted_slot_snap = p_dishes[dish_idx].duplicate(true)
+			elif not p_dishes.is_empty():
+				tasted_slot_snap = p_dishes[0].duplicate(true)
 			eat_res = eco.taste_picnic_dish(basket, dish_idx, eater_cid, k.db, weather_id, is_rain)
 			if bool(eat_res.get("ok", false)):
 				k.tile_map.placements[picnic_pid] = basket
@@ -699,6 +707,7 @@ func taste_served_dish(k: Node, target_info: Dictionary, eater_cid: String = HER
 			if found_i < 0:
 				return {"ok": false, "reason": "dish_missing"}
 			var dish_rec: Dictionary = (r_items[found_i] as Dictionary).duplicate(true)
+			tasted_slot_snap = dish_rec.duplicate(true)
 			eat_res = eco.consume_served_dish_portion(dish_rec, eater_cid, k.db, weather_id, is_rain)
 			if bool(eat_res.get("ok", false)):
 				if bool(eat_res.get("depleted", false)):
@@ -712,10 +721,11 @@ func taste_served_dish(k: Node, target_info: Dictionary, eater_cid: String = HER
 		var iid := String(eat_res.get("item_id", ""))
 		if eater_cid == HERO and k.get("villagers") != null and k.villagers.get("life") != null and k.get("db") != null:
 			var life: Variant = k.villagers.life
-			var pts := maxi(1, int(k.db.get_edible_stamina(iid)))
+			var pts := maxi(1, int(k.db.get_slot_edible_stamina(tasted_slot_snap) if (not tasted_slot_snap.is_empty() and k.db.has_method("get_slot_edible_stamina")) else k.db.get_edible_stamina(iid)))
+			var tasted_nm := String(k.db.get_slot_display_name(tasted_slot_snap)) if (not tasted_slot_snap.is_empty() and k.db.has_method("get_slot_display_name")) else String(k.db.get_item_name(iid))
 			life.fullness = minf(100.0, float(life.fullness) + 24.0 + 8.0 * float(pts))
 			life.energy = minf(100.0, float(life.energy) + 3.0 * float(pts))
-			life.record(k, "dine", "品尝了" + String(k.db.get_item_name(iid)), {
+			life.record(k, "dine", "品尝了" + tasted_nm, {
 				"item_id": iid,
 				"shared": false,
 				"source_kind": src_kind,
@@ -757,11 +767,17 @@ func complete_shared_meal(k: Node, partner_joined: bool = true) -> Dictionary:
 		var hero_res: Dictionary = {}
 		var partner_res: Dictionary = {}
 		var eaten_iid := String(d_snap.get("item_id", ""))
+		var eaten_snap: Dictionary = {}
 		var rem_after := 0
 		if src_kind == "picnic":
 			if k.get("tile_map") == null or bool(k.tile_map.get("write_fence")) or not k.tile_map.placements.has(picnic_pid):
 				return {"ok": false, "reason": "picnic_missing"}
 			var basket: Dictionary = (k.tile_map.placements[picnic_pid] as Dictionary).duplicate(true)
+			var pd_arr := FoodEcology.get_picnic_dishes(basket)
+			if dish_idx >= 0 and dish_idx < pd_arr.size():
+				eaten_snap = pd_arr[dish_idx].duplicate(true)
+			elif not pd_arr.is_empty():
+				eaten_snap = pd_arr[0].duplicate(true)
 			hero_res = eco.taste_picnic_dish(basket, dish_idx, HERO, k.db, weather_id, is_rain)
 			if not bool(hero_res.get("ok", false)):
 				return hero_res
@@ -785,6 +801,7 @@ func complete_shared_meal(k: Node, partner_joined: bool = true) -> Dictionary:
 			if found_i < 0:
 				return {"ok": false, "reason": "dish_missing"}
 			var dish_rec: Dictionary = (r_items[found_i] as Dictionary).duplicate(true)
+			eaten_snap = dish_rec.duplicate(true)
 			hero_res = eco.consume_served_dish_portion(dish_rec, HERO, k.db, weather_id, is_rain)
 			if not bool(hero_res.get("ok", false)):
 				return hero_res
@@ -804,10 +821,10 @@ func complete_shared_meal(k: Node, partner_joined: bool = true) -> Dictionary:
 		# Gentle fullness & energy replenishment on Hero
 		if k.get("villagers") != null and k.villagers.get("life") != null and k.get("db") != null:
 			var life: Variant = k.villagers.life
-			var pts := maxi(1, int(k.db.get_edible_stamina(eaten_iid)))
+			var pts := maxi(1, int(k.db.get_slot_edible_stamina(eaten_snap) if (not eaten_snap.is_empty() and k.db.has_method("get_slot_edible_stamina")) else k.db.get_edible_stamina(eaten_iid)))
 			life.fullness = minf(100.0, float(life.fullness) + 24.0 + 8.0 * float(pts))
 			life.energy = minf(100.0, float(life.energy) + 3.0 * float(pts))
-			var dish_nm := String(k.db.get_item_name(eaten_iid))
+			var dish_nm := String(k.db.get_slot_display_name(eaten_snap)) if (not eaten_snap.is_empty() and k.db.has_method("get_slot_display_name")) else String(k.db.get_item_name(eaten_iid))
 			var parts: Array = [HERO, MANAGER] if partner_joined else [HERO]
 			var verb := "和搭档一起享用了" if partner_joined else "独自品尝了一份"
 			if src_kind == "picnic":

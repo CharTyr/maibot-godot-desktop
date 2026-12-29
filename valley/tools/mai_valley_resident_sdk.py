@@ -2211,16 +2211,73 @@ class MaiValleyResidentClient:
 
     def craft_diy(
         self,
-        recipe_id: str,
+        recipe_id: str = "",
         *,
+        qty: int = 1,
+        method: Optional[str] = None,
+        ingredients: Optional[Any] = None,
+        glaze: Optional[str] = None,
+        seed: Optional[int] = None,
+        dish_name: Optional[str] = None,
+        dish_note: Optional[str] = None,
+        save_recipe: Optional[bool] = None,
+        use_home_storage: Optional[bool] = None,
+        request_id: str,
+        epoch: Optional[int] = None,
+        lease_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        args: Dict[str, Any] = {"qty": int(qty)}
+        if recipe_id:
+            args["recipe_id"] = str(recipe_id)
+        if method is not None:
+            args["method"] = str(method)
+        if ingredients is not None:
+            args["ingredients"] = ingredients
+        if glaze is not None:
+            args["glaze"] = str(glaze)
+        if seed is not None:
+            args["seed"] = int(seed)
+        if dish_name is not None:
+            args["dish_name"] = str(dish_name)
+        if dish_note is not None:
+            args["dish_note"] = str(dish_note)
+        if save_recipe is not None:
+            args["save_recipe"] = bool(save_recipe)
+        if use_home_storage is not None:
+            args["use_home_storage"] = bool(use_home_storage)
+        return self.action_submit(
+            "craft_diy", args,
+            request_id=request_id, epoch=epoch, lease_id=lease_id,
+        )
+
+    def cook_freeform(
+        self,
+        ingredients: Any,
+        *,
+        method: str = "stew",
+        glaze: str = "cream",
+        seed: int = 0,
+        dish_name: str = "",
+        dish_note: str = "",
+        save_recipe: bool = False,
         qty: int = 1,
         request_id: str,
         epoch: Optional[int] = None,
         lease_id: Optional[str] = None,
     ) -> Dict[str, Any]:
-        return self.action_submit(
-            "craft_diy", {"recipe_id": str(recipe_id), "qty": int(qty)},
-            request_id=request_id, epoch=epoch, lease_id=lease_id,
+        return self.craft_diy(
+            "freeform_cook",
+            qty=qty,
+            method=method,
+            ingredients=ingredients,
+            glaze=glaze,
+            seed=seed,
+            dish_name=dish_name,
+            dish_note=dish_note,
+            save_recipe=save_recipe,
+            request_id=request_id,
+            epoch=epoch,
+            lease_id=lease_id,
         )
 
     def store_item(

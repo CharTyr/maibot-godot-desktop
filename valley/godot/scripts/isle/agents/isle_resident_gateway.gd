@@ -18,6 +18,7 @@ const IsleHousekeepingScript = preload("res://scripts/isle/agents/isle_housekeep
 const IsleHabitatsScript = preload("res://scripts/isle/activities/isle_habitats.gd")
 const IsleGyroidsScript = preload("res://scripts/isle/activities/isle_gyroids.gd")
 const IsleFoodEcologyScript = preload("res://scripts/isle/activities/isle_food_ecology.gd")
+const IsleProceduralCookingScript = preload("res://scripts/isle/activities/isle_procedural_cooking.gd")
 const IsleCustomWoodcraftScript = preload("res://scripts/isle/activities/isle_custom_woodcraft.gd")
 const IsleRoomLayoutScript = preload("res://scripts/isle/world/isle_room_layout.gd")
 const IsleCompanionMomentScript = preload("res://scripts/isle/agents/isle_companion_moment.gd")
@@ -1447,6 +1448,8 @@ func _handle_observe(bound_cid: String) -> Dictionary:
 			if isle_kernel.get("diy") != null:
 				isle_obs["known_recipes"] = isle_kernel.diy.learned_recipes.duplicate()
 				isle_obs["cooking_unlocked"] = bool(isle_kernel.diy.cooking_unlocked)
+				isle_obs["custom_recipes"] = isle_kernel.diy.get_custom_recipes()
+				isle_obs["cooking_methods"] = IsleProceduralCookingScript.VALID_METHODS.duplicate()
 			var ss_r_o: Variant = isle_kernel.call("get_resident_swim_state", cid) if isle_kernel.has_method("get_resident_swim_state") else null
 			isle_obs["swimming"] = {
 				"in_water": bool(ss_r_o.call("is_in_water")) if ss_r_o != null else false,
@@ -1478,6 +1481,8 @@ func _handle_observe(bound_cid: String) -> Dictionary:
 			if isle_kernel.get("diy") != null:
 				isle_obs["known_recipes"] = isle_kernel.diy.learned_recipes.duplicate()
 				isle_obs["cooking_unlocked"] = bool(isle_kernel.diy.cooking_unlocked)
+				isle_obs["custom_recipes"] = isle_kernel.diy.get_custom_recipes()
+				isle_obs["cooking_methods"] = IsleProceduralCookingScript.VALID_METHODS.duplicate()
 			if isle_kernel.get("mailbox") != null:
 				var mail_list := []
 				for lv in isle_kernel.mailbox.letters:
@@ -3342,18 +3347,46 @@ func _exec_craft_diy(cid: String, args: Dictionary) -> Dictionary:
 	if not _is_int_like(raw_qty):
 		return {"ok": false, "reason": "invalid_params"}
 	var batch_qty := clampi(int(raw_qty), 1, 5)
-	if recipe_id.is_empty():
+	var is_freeform_cook := args.has("ingredients") or args.has("variant") or recipe_id == "freeform_cook"
+	if not is_freeform_cook and recipe_id.is_empty():
 		return {"ok": false, "reason": "invalid_params"}
-	var st_kind: String = k.diy.get_recipe_station_kind(recipe_id)
+	var st_kind: String = "cooking" if is_freeform_cook else k.diy.get_recipe_station_kind(recipe_id)
 	if not _has_nearby_crafting_station(k, st_kind, cid):
 		return {"ok": false, "reason": "station_not_nearby", "required_station": "stove" if st_kind == "cooking" else "workbench"}
-	var use_home: Variant = k.get_resident_home(cid) if bool(args.get("use_home_storage", false)) else null
+	var pull_home_default := (st_kind == "cooking")
+	var use_home_flag := bool(args.get("use_home_storage", pull_home_default))
+	var use_home: Variant = k.get_resident_home(cid) if use_home_flag else null
 	var use_miles: Variant = k.nook_miles if cid == "clover" else null
+	var dt_ck: Dictionary = k.clock.get_datetime() if k.get("clock") != null else {"month": 6}
+	var cook_ctx := {
+		"season": k.clock.get_season_id() if k.get("clock") != null else "",
+		"month": int(dt_ck.get("month", 6)),
+		"hemisphere": k.clock.hemisphere if k.get("clock") != null else "north",
+		"is_lake": k.tile_map != null and k.tile_map.is_lake(),
+	} if st_kind == "cooking" else {}
+	var cur_dk: int = int(k.clock.get_current_day_key()) if k.get("clock") != null else 0
 	var res: Dictionary = k.session.commit_op(cid, "agent_craft_diy", func() -> Dictionary:
-		var cr: Dictionary = k.diy.craft_on(recipe_id, pk_c, st_kind, use_miles, batch_qty, IsleHousekeepingScript.excluded(k, cid), {}, use_home)
+		var cr: Dictionary
+		if is_freeform_cook:
+			var f_spec := {
+				"method": String(args.get("method", "stew")),
+				"glaze": String(args.get("glaze", "cream")),
+				"seed": int(args.get("seed", 0)) if _is_int_like(args.get("seed", 0)) else 0,
+				"ingredients": args.get("ingredients", []),
+				"variant": String(args.get("variant", "")),
+				"dish_name": String(args.get("dish_name", args.get("name", ""))),
+				"dish_note": String(args.get("dish_note", args.get("note", ""))),
+				"save_recipe": bool(args.get("save_recipe", false)),
+			}
+			cr = k.diy.cook_freeform(f_spec, pk_c, use_miles, batch_qty, IsleHousekeepingScript.excluded(k, cid), cook_ctx, use_home, cid, cur_dk)
+		else:
+			cr = k.diy.craft_on(recipe_id, pk_c, st_kind, use_miles, batch_qty, IsleHousekeepingScript.excluded(k, cid), cook_ctx, use_home)
 		if bool(cr.get("ok", false)):
 			var verb_zh := "做了" if st_kind == "cooking" else "制作"
-			k.villagers.life.record(k, st_kind, verb_zh + k.db.get_item_name(String(cr.get("output", ""))) + " ×%d" % int(cr.get("qty", 1)), {"item_id": String(cr.get("output", ""))}, [cid])
+			var out_nm := String(cr.get("dish_name", ""))
+			if out_nm.is_empty():
+				out_nm = k.db.get_item_name(String(cr.get("output", "")))
+			k.villagers.life.record(k, st_kind, verb_zh + out_nm + " ×%d" % int(cr.get("qty", 1)), {"item_id": String(cr.get("output", "")), "variant": String(cr.get("variant", ""))}, [cid])
 			if cid == "clover":
 				k.villagers.life.effort(2)
 			elif bd_c != null:
@@ -4521,10 +4554,12 @@ func _exec_share_meal(cid: String, args: Dictionary) -> Dictionary:
 				var ex_iid := String(existing_it.get("id", ""))
 				if ex_iid == "spoiled_food" or not IsleFoodEcologyScript.is_dish_item(ex_iid, k.db):
 					return {"ok": false, "reason": "not_dish"}
-				var served_m := IsleFoodEcologyScript.make_served_dish_meta(ex_iid, ex_meta, cid, IsleFoodEcologyScript.DEFAULT_SERVED_PORTIONS, k.db)
+				var ex_var := String(existing_it.get("variant", ""))
+				var served_m := IsleFoodEcologyScript.make_served_dish_meta(ex_iid, ex_meta, cid, -1, k.db, ex_var)
 				if not bool(k.home.update_room_item_meta(room_s, ref_s, served_m)):
 					return {"ok": false, "reason": "update_failed"}
-				k.villagers.life.record(k, "dine", "将" + k.db.get_item_name(ex_iid) + "端上了餐桌", {
+				var ex_disp_nm: String = String(k.db.get_slot_display_name(existing_it)) if k.db.has_method("get_slot_display_name") else String(k.db.get_item_name(ex_iid))
+				k.villagers.life.record(k, "dine", "将" + ex_disp_nm + "端上了餐桌", {
 					"op": "serve",
 					"room": room_s,
 					"dish_uid": ref_s,
@@ -4555,6 +4590,9 @@ func _exec_share_meal(cid: String, args: Dictionary) -> Dictionary:
 			var spot := _find_open_table_cell_for_dish(k, room_s, p_iid, args)
 			if not bool(spot.get("ok", false)):
 				return spot
+			var p_var := String(p_it.get("variant", ""))
+			var p_md_raw: Dictionary = (p_it.get("meta", {}) as Dictionary) if (p_it.get("meta") is Dictionary) else {}
+			var p_portions := IsleProceduralCookingScript.get_default_served_portions(p_iid, p_var, p_md_raw, k.db)
 			var op_place := {
 				"kind": "place",
 				"room_id": room_s,
@@ -4565,7 +4603,7 @@ func _exec_share_meal(cid: String, args: Dictionary) -> Dictionary:
 				"rot": int(spot["rot"]),
 				"occupied_uids": k._sync_runtime_occupied_uids_for_room(room_s),
 				"meta_patch": {
-					"served_portions": IsleFoodEcologyScript.DEFAULT_SERVED_PORTIONS,
+					"served_portions": p_portions,
 					"cooked_by": cid,
 				},
 			}
@@ -4579,7 +4617,8 @@ func _exec_share_meal(cid: String, args: Dictionary) -> Dictionary:
 			var placed_rec: Dictionary = pl_res.get("placed", {}) as Dictionary
 			var dish_uid := String(placed_rec.get("uid", ""))
 			var pl_meta: Dictionary = (placed_rec.get("meta", {}) as Dictionary) if placed_rec.get("meta") is Dictionary else {}
-			k.villagers.life.record(k, "dine", "将" + k.db.get_item_name(p_iid) + "端上了餐桌", {
+			var pl_disp_nm: String = String(k.db.get_slot_display_name(placed_rec)) if k.db.has_method("get_slot_display_name") else String(k.db.get_item_name(p_iid))
+			k.villagers.life.record(k, "dine", "将" + pl_disp_nm + "端上了餐桌", {
 				"op": "serve",
 				"room": room_s,
 				"dish_uid": dish_uid,
@@ -4592,7 +4631,7 @@ func _exec_share_meal(cid: String, args: Dictionary) -> Dictionary:
 				"room": room_s,
 				"dish_uid": dish_uid,
 				"item_id": p_iid,
-				"served_portions": IsleFoodEcologyScript.DEFAULT_SERVED_PORTIONS,
+				"served_portions": p_portions,
 				"fresh_u": (pl_meta.get("fresh_u", []) as Array).duplicate() if pl_meta.get("fresh_u") is Array else [],
 			}
 		, _commit_req_id_for(cid, ctx), payload)

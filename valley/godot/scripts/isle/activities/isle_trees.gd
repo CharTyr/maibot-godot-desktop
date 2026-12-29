@@ -392,7 +392,7 @@ func eat_from_pocket(
 	if sd.is_empty():
 		return {"ok": false, "reason": "empty_slot"}
 	var iid := String(sd.get("id", ""))
-	var pts := db.get_edible_stamina(iid)
+	var pts := db.get_slot_edible_stamina(sd) if db.has_method("get_slot_edible_stamina") else db.get_edible_stamina(iid)
 	if pts <= 0:
 		return {"ok": false, "reason": "not_edible"}
 	if not hungry and st.current >= IsleStaminaScript.MAX_STAMINA:

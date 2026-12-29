@@ -10,6 +10,7 @@ const IsleMotionScript = preload("res://scripts/isle/ui/isle_motion.gd")
 const IsleContentDBScript = preload("res://scripts/isle/core/isle_content_db.gd")
 const IslePocketsScript = preload("res://scripts/isle/player/isle_pockets.gd")
 const IsleDiyScript = preload("res://scripts/isle/activities/isle_diy.gd")
+const IsleProceduralCookingScript = preload("res://scripts/isle/activities/isle_procedural_cooking.gd")
 
 signal craft_requested(recipe_id: String, batch_qty: int)
 signal customize_requested(pocket_slot: int, variant_id: String)
@@ -134,12 +135,34 @@ var _pending_craft_id: String = ""
 var _pending_craft_qty: int = 1
 var _pending_craft_cid: String = ""
 var _pending_craft_seq: int = -1
+var _pending_freeform_payload: Dictionary = {}
+
+# Freeform Procedural Cooking Composer state
+var freeform_mode: bool = false
+var _free_method: String = "stew"
+var _free_glaze_idx: int = 0
+var _free_seed: int = 0
+var _free_pot: Array[Dictionary] = [] # [{id, qty}] up to 4 distinct
+var _free_custom_name: String = ""
+var _free_save_recipe: bool = true
+var _name_edit: LineEdit = null
+var _syncing_name_edit: bool = false
+var _cached_free_ingredients: Array[Dictionary] = [] # [{id, have, used, rem}]
 
 var _panel_rect: Rect2 = Rect2()
 var _close_rect: Rect2 = Rect2()
 var _filter_rect: Rect2 = Rect2()
 var _studio_btn_rect: Rect2 = Rect2()
 var _tabletop_btn_rect: Rect2 = Rect2()
+var _freeform_toggle_rect: Rect2 = Rect2()
+var _custom_rec_edit_rect: Rect2 = Rect2()
+var _custom_rec_del_rect: Rect2 = Rect2()
+var _free_name_rect: Rect2 = Rect2()
+var _free_glaze_rect: Rect2 = Rect2()
+var _free_seed_rect: Rect2 = Rect2()
+var _free_pot_rects: Array[Rect2] = []
+var _free_save_rect: Rect2 = Rect2()
+var _free_clear_rect: Rect2 = Rect2()
 var _tab_rects: Array[Rect2] = []
 var _card_rects: Array[Dictionary] = []
 var _batch_rects: Array[Rect2] = []
@@ -172,7 +195,153 @@ func _ready() -> void:
 	set_anchors_preset(Control.PRESET_FULL_RECT)
 	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	set_process(false)
+	_build_name_edit()
 	resized.connect(_on_resized)
+
+
+func _build_name_edit() -> void:
+	if _name_edit != null:
+		return
+	_name_edit = LineEdit.new()
+	_name_edit.name = "DishNameEdit"
+	_name_edit.max_length = IsleProceduralCookingScript.MAX_DISH_NAME_LEN
+	_name_edit.placeholder_text = "自拟菜名"
+	_name_edit.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	_name_edit.context_menu_enabled = false
+	_name_edit.visible = false
+	var f := M.get_body_font()
+	if f != null:
+		_name_edit.add_theme_font_override("font", f)
+	_name_edit.add_theme_font_size_override("font_size", 12)
+	_name_edit.add_theme_color_override("font_color", M.COL_INK_DEEP)
+	_name_edit.add_theme_color_override("font_placeholder_color", M.COL_SCREEN_DIM)
+	_name_edit.add_theme_color_override("caret_color", M.COL_HOT)
+	_name_edit.add_theme_stylebox_override("normal", M.make_pixel_input_style(false, Color("#FAF6EB"), 5, 2))
+	_name_edit.add_theme_stylebox_override("focus", M.make_pixel_input_style(true, Color("#FFFDF6"), 5, 2))
+	_name_edit.text_changed.connect(func(new_t: String) -> void:
+		if _syncing_name_edit:
+			return
+		_free_custom_name = IsleProceduralCookingScript.sanitize_text(new_t, IsleProceduralCookingScript.MAX_DISH_NAME_LEN)
+		queue_redraw()
+	)
+	add_child(_name_edit)
+
+
+func _sync_name_edit_visibility() -> void:
+	if _name_edit == null:
+		return
+	var show_le := is_open and visible and freeform_mode and _free_name_rect.has_area()
+	_name_edit.visible = show_le
+	if show_le:
+		_name_edit.position = _free_name_rect.position
+		_name_edit.size = _free_name_rect.size
+		var live_dna := _current_freeform_dna()
+		var def_nm := "自拟菜名"
+		if not live_dna.is_empty():
+			var ev := IsleProceduralCookingScript.evaluate_dna(live_dna, db)
+			def_nm = String(ev.get("default_name_zh", "私房料理"))
+		_name_edit.placeholder_text = def_nm
+		if _name_edit.text != _free_custom_name and not _name_edit.has_focus():
+			_syncing_name_edit = true
+			_name_edit.text = _free_custom_name
+			_syncing_name_edit = false
+	elif _name_edit.has_focus():
+		_name_edit.release_focus()
+
+
+func _current_freeform_glaze_id() -> String:
+	var idx := posmod(_free_glaze_idx, IsleProceduralCookingScript.GLAZES.size())
+	return String(IsleProceduralCookingScript.GLAZES[idx]["id"])
+
+
+func _current_freeform_dna() -> String:
+	if _free_pot.is_empty():
+		return ""
+	return IsleProceduralCookingScript.encode_dna(_free_method, _current_freeform_glaze_id(), _free_seed, _free_pot, db)
+
+
+func _build_freeform_spec() -> Dictionary:
+	return {
+		"method": _free_method,
+		"glaze": _current_freeform_glaze_id(),
+		"seed": _free_seed,
+		"ingredients": _free_pot.duplicate(true),
+		"dish_name": _free_custom_name,
+		"save_recipe": _free_save_recipe,
+	}
+
+
+func _pot_used_count(item_id: String) -> int:
+	for entry in _free_pot:
+		if String(entry.get("id", "")) == item_id:
+			return int(entry.get("qty", 0))
+	return 0
+
+
+func _pot_total_units() -> int:
+	var tot := 0
+	for entry in _free_pot:
+		tot += int(entry.get("qty", 0))
+	return tot
+
+
+func _add_ingredient_to_pot(item_id: String, max_have: int) -> bool:
+	if item_id.is_empty() or not IsleProceduralCookingScript.is_culinary_ingredient(item_id, db):
+		return false
+	if _pot_total_units() >= IsleProceduralCookingScript.MAX_TOTAL_UNITS:
+		return false
+	for i in range(_free_pot.size()):
+		if String(_free_pot[i].get("id", "")) == item_id:
+			var cur_q := int(_free_pot[i].get("qty", 0))
+			if cur_q >= IsleProceduralCookingScript.MAX_UNITS_PER_INGREDIENT or cur_q >= max_have:
+				return false
+			_free_pot[i]["qty"] = cur_q + 1
+			return true
+	if _free_pot.size() >= IsleProceduralCookingScript.MAX_DISTINCT_INGREDIENTS or max_have < 1:
+		return false
+	_free_pot.append({"id": item_id, "qty": 1})
+	return true
+
+
+func _remove_ingredient_from_pot(pot_slot: int) -> bool:
+	if pot_slot < 0 or pot_slot >= _free_pot.size():
+		return false
+	var cur_q := int(_free_pot[pot_slot].get("qty", 1))
+	if cur_q > 1:
+		_free_pot[pot_slot]["qty"] = cur_q - 1
+	else:
+		_free_pot.remove_at(pot_slot)
+	return true
+
+
+func _load_recipe_into_freeform(rec: Dictionary) -> void:
+	if rec.is_empty():
+		return
+	freeform_mode = true
+	_free_method = String(rec.get("method", "stew"))
+	var g_id := String(rec.get("glaze", "cream"))
+	_free_glaze_idx = 0
+	for gi in range(IsleProceduralCookingScript.GLAZES.size()):
+		if String(IsleProceduralCookingScript.GLAZES[gi]["id"]) == g_id:
+			_free_glaze_idx = gi
+			break
+	_free_seed = posmod(int(rec.get("seed", 0)), IsleProceduralCookingScript.MAX_PLATING_SEEDS)
+	_free_pot.clear()
+	var ing_d: Dictionary = rec.get("ingredients", {}) as Dictionary
+	for k in ing_d.keys():
+		var q := int(ing_d[k])
+		if q > 0 and _free_pot.size() < IsleProceduralCookingScript.MAX_DISTINCT_INGREDIENTS:
+			_free_pot.append({"id": String(k), "qty": clampi(q, 1, IsleProceduralCookingScript.MAX_UNITS_PER_INGREDIENT)})
+	_free_custom_name = String(rec.get("name", "")) if bool(rec.get("custom", false)) else ""
+	if _name_edit != null:
+		_syncing_name_edit = true
+		_name_edit.text = _free_custom_name
+		_syncing_name_edit = false
+	_page = 0
+	_invalidate_recipe_cache()
+	_compute_layout()
+	_request_visible_thumbs()
+	queue_redraw()
 
 
 func _exit_tree() -> void:
@@ -215,13 +384,22 @@ func _prewarm_visible_thumbs() -> void:
 	if not is_open or not visible or db == null or thumb_baker == null or not is_instance_valid(thumb_baker):
 		return
 	_bind_thumb_signal()
+	if freeform_mode:
+		for cd_f in _card_rects:
+			_request_thumb(String(cd_f.get("item_id", "")))
+		for pe in _free_pot:
+			_request_thumb(String(pe.get("id", "")))
+		var dna_live := _current_freeform_dna()
+		if not dna_live.is_empty():
+			_request_thumb(IsleProceduralCookingScript.CUSTOM_DISH_ITEM_ID, dna_live)
+		return
 	for cd in _card_rects:
-		var rec := db.get_recipe(String(cd.get("recipe_id", "")))
-		_request_thumb(String(rec.get("output", "")))
+		var rec := diy.get_any_recipe(String(cd.get("recipe_id", ""))) if diy != null else db.get_recipe(String(cd.get("recipe_id", "")))
+		_request_thumb(String(rec.get("output", "")), String(rec.get("variant", "")))
 	if _selected_recipe_id.is_empty():
 		return
-	var srec := db.get_recipe(_selected_recipe_id)
-	_request_thumb(String(srec.get("output", "")))
+	var srec := diy.get_any_recipe(_selected_recipe_id) if diy != null else db.get_recipe(_selected_recipe_id)
+	_request_thumb(String(srec.get("output", "")), String(srec.get("variant", "")))
 	var ingr := srec.get("ingredients", {}) as Dictionary
 	for k_var in ingr.keys():
 		_request_thumb(String(k_var))
@@ -348,13 +526,36 @@ func _rebuild_recipe_cache() -> void:
 	if db == null or diy == null:
 		return
 	var eff_home: Variant = _effective_home()
-	if station_mode != "stove":
+	if station_mode == "stove" or _cat_filter == "cooking" or freeform_mode:
+		diy.add_cooking_home_counts(eff_home, _cached_unlocked_counts, _cached_pocket_counts)
+	else:
 		diy.add_storage_counts(eff_home, _cached_unlocked_counts, _cached_pocket_counts)
+
+	_cached_free_ingredients.clear()
+	for iid_k in _cached_unlocked_counts.keys():
+		var iid_s := String(iid_k)
+		var have_q := int(_cached_unlocked_counts.get(iid_s, 0))
+		if have_q > 0 and IsleProceduralCookingScript.is_culinary_ingredient(iid_s, db):
+			_cached_free_ingredients.append({"id": iid_s, "have": have_q})
+	_cached_free_ingredients.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		var pa := int(IsleProceduralCookingScript.classify_ingredient(String(a["id"]), db).get("priority", 50))
+		var pb := int(IsleProceduralCookingScript.classify_ingredient(String(b["id"]), db).get("priority", 50))
+		if pa != pb:
+			return pa > pb
+		return String(a["id"]) < String(b["id"])
+	)
+
 	var cur_st := "cooking" if station_mode == "stove" else "craft"
+	var all_recs: Array[Dictionary] = []
 	for rid in diy.learned_recipes:
 		var r := db.get_recipe(rid)
-		if r.is_empty():
-			continue
+		if not r.is_empty():
+			all_recs.append(r)
+	for crec in diy.get_custom_recipes():
+		all_recs.append(crec)
+
+	for r in all_recs:
+		var rid := String(r.get("id", ""))
 		var rec_st := String(r.get("workbench_kind", "craft"))
 		var is_cook := (rec_st == "cooking")
 		if _cat_filter == "cooking":
@@ -397,7 +598,10 @@ func open_modal(p_at_workbench: bool = true, initial_tab: String = "", p_station
 		open_woodcraft_studio_requested.emit(at_workbench, station_mode)
 		return
 
-	if not want_tab.is_empty() and not (want_tab in ["custom", "customize", "woodcraft"]):
+	freeform_mode = (want_tab == "freeform_cook")
+	if freeform_mode:
+		_cat_filter = "cooking"
+	elif not want_tab.is_empty() and not (want_tab in ["custom", "customize", "woodcraft"]):
 		_cat_filter = want_tab
 	elif station_mode == "stove":
 		_cat_filter = "cooking"
@@ -425,10 +629,13 @@ func close_modal() -> void:
 	if not is_open:
 		return
 	is_open = false
+	freeform_mode = false
 	_craft_anim_t = -1.0
 	_pending_craft_id = ""
+	_pending_freeform_payload.clear()
 	_pending_craft_cid = ""
 	_pending_craft_seq = -1
+	_sync_name_edit_visibility()
 	_has_explicit_bound_home = false
 	bound_cid = "clover"
 	resident_name = ""
@@ -499,7 +706,7 @@ func get_max_craftable(recipe_id: String = "") -> int:
 	var rid := recipe_id if not recipe_id.is_empty() else _selected_recipe_id
 	if rid.is_empty() or db == null or diy == null or pockets == null:
 		return 0
-	var srec := db.get_recipe(rid)
+	var srec := diy.get_any_recipe(rid)
 	if srec.is_empty():
 		return 0
 	var rec_st := String(srec.get("workbench_kind", "craft"))
@@ -555,6 +762,15 @@ func _process(delta: float) -> void:
 	if _craft_anim_t >= 0.55:
 		_craft_anim_t = -1.0
 		set_process(false)
+		if not _pending_freeform_payload.is_empty():
+			var fpl := _pending_freeform_payload.duplicate(true)
+			_pending_freeform_payload.clear()
+			custom_craft_requested.emit(fpl)
+			_invalidate_recipe_cache()
+			_compute_layout()
+			_request_visible_thumbs()
+			queue_redraw()
+			return
 		var rid := _pending_craft_id
 		var bq := _pending_craft_qty
 		_pending_craft_id = ""
@@ -580,6 +796,9 @@ func _category_recipes() -> Array[Dictionary]:
 			if is_cook or String(r.get("category", "")) != _cat_filter:
 				continue
 		out.append(r)
+	if _cat_filter in ["all", "cooking"]:
+		for crec in diy.get_custom_recipes():
+			out.append(crec)
 	return out
 
 
@@ -655,24 +874,40 @@ func _compute_layout() -> void:
 	var hdr_h := M.H_KEY_SM if _tier != M.TIER_DESKTOP else M.H_KEY_MD
 	var close_w := 24.0 if is_tiny else 28.0
 	_close_rect = Rect2(px + pw - pad - close_w, py + pad, close_w, hdr_h)
-	var filt_w := 28.0 if is_tiny else 60.0
-	_filter_rect = Rect2(_close_rect.position.x - filt_w - M.SP_8, py + pad, filt_w, hdr_h)
+	var filt_w := 0.0 if freeform_mode else (28.0 if is_tiny else 60.0)
+	_filter_rect = Rect2() if freeform_mode else Rect2(_close_rect.position.x - filt_w - M.SP_8, py + pad, filt_w, hdr_h)
 
-	if station_mode != "stove":
+	var can_show_cook_toggle := (station_mode == "stove" or _cat_filter == "cooking" or freeform_mode) and (diy != null and diy.cooking_unlocked)
+	if freeform_mode:
+		_studio_btn_rect = Rect2()
+		_tabletop_btn_rect = Rect2()
+		var ft_w := 68.0 if is_tiny else 84.0
+		_freeform_toggle_rect = Rect2(_close_rect.position.x - ft_w - M.SP_8, py + pad, ft_w, hdr_h)
+	elif station_mode != "stove":
 		var st_w := 68.0 if is_tiny else 92.0
 		_studio_btn_rect = Rect2(_filter_rect.position.x - st_w - M.SP_8, py + pad, st_w, hdr_h)
 		var tt_w := 56.0 if is_tiny else 66.0
 		_tabletop_btn_rect = Rect2(_studio_btn_rect.position.x - tt_w - M.SP_4, py + pad, tt_w, hdr_h)
+		if can_show_cook_toggle:
+			var ck_w := 68.0 if is_tiny else 92.0
+			_freeform_toggle_rect = Rect2(_tabletop_btn_rect.position.x - ck_w - M.SP_4, py + pad, ck_w, hdr_h)
+		else:
+			_freeform_toggle_rect = Rect2()
 	else:
 		_studio_btn_rect = Rect2()
 		_tabletop_btn_rect = Rect2()
+		if can_show_cook_toggle:
+			var ck_w2 := 68.0 if is_tiny else 92.0
+			_freeform_toggle_rect = Rect2(_filter_rect.position.x - ck_w2 - M.SP_8, py + pad, ck_w2, hdr_h)
+		else:
+			_freeform_toggle_rect = Rect2()
 
 	_tab_rects.clear()
 	var ty := py + pad + hdr_h + M.SP_8
 	var th := M.H_KEY_SM
 	var tab_gap := M.SP_4
 	var inner_w := pw - pad * 2.0
-	var n_tabs := CAT_TABS.size()
+	var n_tabs := IsleProceduralCookingScript.METHODS.size() if freeform_mode else CAT_TABS.size()
 	var tw := floorf((inner_w - tab_gap * float(n_tabs - 1)) / float(n_tabs))
 	var tx := px + pad
 	for ti in range(n_tabs):
@@ -686,6 +921,14 @@ func _compute_layout() -> void:
 
 	_card_rects.clear()
 	_batch_rects.clear()
+	_free_pot_rects.clear()
+	_custom_rec_edit_rect = Rect2()
+	_custom_rec_del_rect = Rect2()
+	_free_name_rect = Rect2()
+	_free_glaze_rect = Rect2()
+	_free_seed_rect = Rect2()
+	_free_save_rect = Rect2()
+	_free_clear_rect = Rect2()
 
 	var left_w := minf(276.0, floorf((inner_w - split_gap) * 0.56)) if is_tiny else (334.0 if _tier == M.TIER_WIDE_SHORT else floorf((inner_w - split_gap) * 0.58))
 	var right_x := px + pad + left_w + split_gap
@@ -705,18 +948,35 @@ func _compute_layout() -> void:
 	var cw := floorf((grid_w - gap * float(cols - 1)) / float(cols))
 	var ch := floorf((body_h - inner_pad * 2.0 - pag_h - M.SP_8 - gap * float(rows_vis - 1)) / float(rows_vis))
 
-	var list := _filtered_recipes()
-	_total_pages = maxi(1, int(ceil(float(list.size()) / float(per_page))))
-	_page = clampi(_page, 0, _total_pages - 1)
-	var s0 := _page * per_page
-	for k in range(mini(per_page, list.size() - s0)):
-		var r_i := k / cols
-		var c_i := k % cols
-		var rec := list[s0 + k]
-		_card_rects.append({
-			"rect": Rect2(inner_x + float(c_i) * (cw + gap), inner_y + float(r_i) * (ch + gap), cw, ch),
-			"recipe_id": String(rec["id"]),
-		})
+	if _recipe_cache_dirty:
+		_rebuild_recipe_cache()
+
+	if freeform_mode:
+		_total_pages = maxi(1, int(ceil(float(_cached_free_ingredients.size()) / float(per_page))))
+		_page = clampi(_page, 0, _total_pages - 1)
+		var fs0 := _page * per_page
+		for fk in range(mini(per_page, _cached_free_ingredients.size() - fs0)):
+			var fr_i := fk / cols
+			var fc_i := fk % cols
+			var fentry := _cached_free_ingredients[fs0 + fk]
+			_card_rects.append({
+				"rect": Rect2(inner_x + float(fc_i) * (cw + gap), inner_y + float(fr_i) * (ch + gap), cw, ch),
+				"item_id": String(fentry["id"]),
+				"have": int(fentry["have"]),
+			})
+	else:
+		var list := _filtered_recipes()
+		_total_pages = maxi(1, int(ceil(float(list.size()) / float(per_page))))
+		_page = clampi(_page, 0, _total_pages - 1)
+		var s0 := _page * per_page
+		for k in range(mini(per_page, list.size() - s0)):
+			var r_i := k / cols
+			var c_i := k % cols
+			var rec := list[s0 + k]
+			_card_rects.append({
+				"rect": Rect2(inner_x + float(c_i) * (cw + gap), inner_y + float(r_i) * (ch + gap), cw, ch),
+				"recipe_id": String(rec["id"]),
+			})
 	var pag_r := Rect2(px + pad + M.SP_8, body_y + body_h - pag_h - M.SP_4, left_w - M.SP_16, pag_h)
 	_pag_rects = _calc_pag_rects(pag_r, _total_pages, is_tiny)
 
@@ -728,20 +988,66 @@ func _compute_layout() -> void:
 	var by := _craft_btn_rect.position.y - bh - M.SP_4
 	var row_w := right_w - r_in_pad * 2.0
 	_batch_row_rect = Rect2(right_x + r_in_pad, by, row_w, bh)
-	var lbl_w := 30.0 if is_tiny else 36.0
-	var step_w := minf(row_w - lbl_w - M.SP_4, 152.0 if not is_tiny else 124.0)
-	var btn_w := 24.0 if is_tiny else (26.0 if _tier != M.TIER_DESKTOP else 28.0)
-	var step_x := roundf(_batch_row_rect.end.x - step_w)
-	_batch_dec_rect = Rect2(step_x, by, btn_w, bh)
-	_batch_inc_rect = Rect2(roundf(_batch_row_rect.end.x - btn_w), by, btn_w, bh)
-	var val_x := _batch_dec_rect.end.x + M.SP_4
-	var val_w := maxf(32.0, _batch_inc_rect.position.x - M.SP_4 - val_x)
-	_batch_val_rect = Rect2(val_x, by, val_w, bh - 2.0)
+
+	if freeform_mode:
+		_batch_dec_rect = Rect2()
+		_batch_inc_rect = Rect2()
+		_batch_val_rect = Rect2()
+		var clr_w := 46.0 if is_tiny else 56.0
+		_free_clear_rect = Rect2(roundf(_batch_row_rect.end.x - clr_w), by, clr_w, bh)
+		_free_save_rect = Rect2(_batch_row_rect.position.x, by, maxf(68.0, _free_clear_rect.position.x - _batch_row_rect.position.x - M.SP_4), bh)
+		var pbox := 44.0 if _tier != M.TIER_DESKTOP else 56.0
+		var rx0 := right_x + r_in_pad
+		var ry0 := body_y + r_in_pad
+		var ix0 := rx0 + pbox + 8.0
+		var iw0 := right_x + right_w - r_in_pad - ix0
+		var nm_h := 22.0 if _tier != M.TIER_DESKTOP else 24.0
+		_free_name_rect = Rect2(ix0, ry0, maxf(64.0, iw0), nm_h)
+		var ctl_y := ry0 + nm_h + 4.0
+		var ctl_h := 20.0 if _tier != M.TIER_DESKTOP else 24.0
+		var half_ctl := floorf((iw0 - 4.0) * 0.5)
+		_free_glaze_rect = Rect2(ix0, ctl_y, maxf(40.0, half_ctl), ctl_h)
+		_free_seed_rect = Rect2(ix0 + half_ctl + 4.0, ctl_y, maxf(40.0, iw0 - half_ctl - 4.0), ctl_h)
+		var pot_top := ry0 + maxf(pbox, nm_h + ctl_h + 4.0) + (22.0 if _tier != M.TIER_DESKTOP else 26.0)
+		var pot_bot := by - 6.0
+		var pot_avail_h := maxf(44.0, pot_bot - pot_top)
+		var slot_gap := 4.0 if is_tiny else 6.0
+		var slot_w := floorf((row_w - slot_gap) * 0.5)
+		var slot_h := clampf(floorf((pot_avail_h - slot_gap) * 0.5), 20.0, 38.0)
+		for pi in range(4):
+			var pc := pi % 2
+			var pr_idx := pi / 2
+			_free_pot_rects.append(Rect2(rx0 + float(pc) * (slot_w + slot_gap), pot_top + float(pr_idx) * (slot_h + slot_gap), slot_w, slot_h))
+	else:
+		var lbl_w := 30.0 if is_tiny else 36.0
+		var step_w := minf(row_w - lbl_w - M.SP_4, 152.0 if not is_tiny else 124.0)
+		var btn_w := 24.0 if is_tiny else (26.0 if _tier != M.TIER_DESKTOP else 28.0)
+		var step_x := roundf(_batch_row_rect.end.x - step_w)
+		_batch_dec_rect = Rect2(step_x, by, btn_w, bh)
+		_batch_inc_rect = Rect2(roundf(_batch_row_rect.end.x - btn_w), by, btn_w, bh)
+		var val_x := _batch_dec_rect.end.x + M.SP_4
+		var val_w := maxf(32.0, _batch_inc_rect.position.x - M.SP_4 - val_x)
+		_batch_val_rect = Rect2(val_x, by, val_w, bh - 2.0)
+		if diy != null and diy.has_custom_recipe(_selected_recipe_id):
+			var act_y := body_y + (10.0 if is_tiny else 12.0) + (21.0 if not is_tiny else 18.0)
+			var act_w := 36.0 if is_tiny else 44.0
+			var rx_end := right_x + right_w - r_in_pad
+			_custom_rec_del_rect = Rect2(rx_end - act_w, act_y, act_w, 20.0)
+			_custom_rec_edit_rect = Rect2(_custom_rec_del_rect.position.x - act_w - 4.0, act_y, act_w, 20.0)
 	_layout_dirty = false
 	_layout_vp_size = vs
+	_sync_name_edit_visibility()
+
+
+func _can_cook_freeform_now() -> bool:
+	if not at_workbench or station_mode != "stove" or diy == null or pockets == null or _free_pot.is_empty():
+		return false
+	return bool(diy.can_cook_freeform(_build_freeform_spec(), pockets, 1, {}, {}, _effective_home()).get("ok", false))
 
 
 func _can_craft_selected_now() -> bool:
+	if freeform_mode:
+		return _can_cook_freeform_now()
 	if not at_workbench or _selected_recipe_id.is_empty() or diy == null or pockets == null:
 		return false
 	var st_k := "cooking" if station_mode == "stove" else "craft"
@@ -751,8 +1057,11 @@ func _can_craft_selected_now() -> bool:
 func _collect_hit_rects() -> Dictionary:
 	var hits: Dictionary = {
 		"close": _close_rect,
-		"filter": _filter_rect,
 	}
+	if _filter_rect.has_area():
+		hits["filter"] = _filter_rect
+	if _freeform_toggle_rect.has_area():
+		hits["toggle_freeform"] = _freeform_toggle_rect
 	if _studio_btn_rect.has_area():
 		hits["open_woodcraft"] = _studio_btn_rect
 	if _tabletop_btn_rect.has_area():
@@ -767,7 +1076,25 @@ func _collect_hit_rects() -> Dictionary:
 		hits["pag_prev"] = pr
 	if nr.has_area() and _page + 1 < _total_pages:
 		hits["pag_next"] = nr
-	if not _selected_recipe_id.is_empty():
+	if freeform_mode:
+		if _free_glaze_rect.has_area():
+			hits["free_glaze"] = _free_glaze_rect
+		if _free_seed_rect.has_area():
+			hits["free_seed"] = _free_seed_rect
+		for pi in range(_free_pot_rects.size()):
+			if pi < _free_pot.size() and _free_pot_rects[pi].has_area():
+				hits["pot_%d" % pi] = _free_pot_rects[pi]
+		if _free_save_rect.has_area():
+			hits["free_save"] = _free_save_rect
+		if _free_clear_rect.has_area() and not _free_pot.is_empty():
+			hits["free_clear"] = _free_clear_rect
+		if _craft_btn_rect.has_area() and _can_cook_freeform_now():
+			hits["cta"] = _craft_btn_rect
+	elif not _selected_recipe_id.is_empty():
+		if _custom_rec_edit_rect.has_area():
+			hits["crec_edit"] = _custom_rec_edit_rect
+		if _custom_rec_del_rect.has_area():
+			hits["crec_del"] = _custom_rec_del_rect
 		var max_c := get_max_craftable(_selected_recipe_id)
 		if _batch_dec_rect.has_area() and _batch_qty > 1:
 			hits["batch_dec"] = _batch_dec_rect
@@ -840,6 +1167,22 @@ func _gui_input(event: InputEvent) -> void:
 			close_modal()
 			accept_event()
 			return
+		if _freeform_toggle_rect.has_area() and _freeform_toggle_rect.has_point(mp):
+			freeform_mode = not freeform_mode
+			if freeform_mode:
+				_cat_filter = "cooking"
+			_page = 0
+			_card_rects.clear()
+			_pag_rects.clear()
+			_invalidate_recipe_cache()
+			if not freeform_mode:
+				_ensure_valid_selection()
+			_compute_layout()
+			ValleyPocketUiTheme.play_sfx("tab", self)
+			_request_visible_thumbs()
+			queue_redraw()
+			accept_event()
+			return
 		if _studio_btn_rect.has_area() and _studio_btn_rect.has_point(mp):
 			open_woodcraft_studio_requested.emit(at_workbench, station_mode)
 			accept_event()
@@ -849,7 +1192,7 @@ func _gui_input(event: InputEvent) -> void:
 			accept_event()
 			return
 
-		if _filter_rect.has_point(mp):
+		if _filter_rect.has_area() and _filter_rect.has_point(mp):
 			_only_craftable = not _only_craftable
 			_page = 0
 			_card_rects.clear()
@@ -865,18 +1208,27 @@ func _gui_input(event: InputEvent) -> void:
 
 		for ti in range(_tab_rects.size()):
 			if _tab_rects[ti].has_point(mp):
-				var next_tab := String(CAT_TABS[ti]["id"])
-				if next_tab != _cat_filter:
-					_cat_filter = next_tab
-					_page = 0
-					_card_rects.clear()
-					_pag_rects.clear()
-					_invalidate_recipe_cache()
-					_ensure_valid_selection()
-					_compute_layout()
-					ValleyPocketUiTheme.play_sfx("tab", self)
-					_request_visible_thumbs()
-					queue_redraw()
+				if freeform_mode:
+					var next_m := String(IsleProceduralCookingScript.METHODS[ti]["id"])
+					if next_m != _free_method:
+						_free_method = next_m
+						_sync_name_edit_visibility()
+						ValleyPocketUiTheme.play_sfx("tab", self)
+						_request_visible_thumbs()
+						queue_redraw()
+				else:
+					var next_tab := String(CAT_TABS[ti]["id"])
+					if next_tab != _cat_filter:
+						_cat_filter = next_tab
+						_page = 0
+						_card_rects.clear()
+						_pag_rects.clear()
+						_invalidate_recipe_cache()
+						_ensure_valid_selection()
+						_compute_layout()
+						ValleyPocketUiTheme.play_sfx("tab", self)
+						_request_visible_thumbs()
+						queue_redraw()
 				accept_event()
 				return
 
@@ -901,16 +1253,104 @@ func _gui_input(event: InputEvent) -> void:
 			accept_event()
 			return
 
+		if freeform_mode:
+			for cd_f in _card_rects:
+				if (cd_f["rect"] as Rect2).has_point(mp):
+					var f_iid := String(cd_f.get("item_id", ""))
+					var f_have := int(cd_f.get("have", 0))
+					if _add_ingredient_to_pot(f_iid, f_have):
+						_sync_name_edit_visibility()
+						ValleyPocketUiTheme.play_sfx("press", self)
+						_request_visible_thumbs()
+						queue_redraw()
+					else:
+						ValleyPocketUiTheme.play_sfx("deny", self)
+					accept_event()
+					return
+			if _free_glaze_rect.has_area() and _free_glaze_rect.has_point(mp):
+				_free_glaze_idx = posmod(_free_glaze_idx + 1, IsleProceduralCookingScript.GLAZES.size())
+				ValleyPocketUiTheme.play_sfx("tab", self)
+				_request_visible_thumbs()
+				queue_redraw()
+				accept_event()
+				return
+			if _free_seed_rect.has_area() and _free_seed_rect.has_point(mp):
+				_free_seed = posmod(_free_seed + 1, IsleProceduralCookingScript.MAX_PLATING_SEEDS)
+				ValleyPocketUiTheme.play_sfx("tab", self)
+				_request_visible_thumbs()
+				queue_redraw()
+				accept_event()
+				return
+			for pi in range(_free_pot_rects.size()):
+				if pi < _free_pot.size() and _free_pot_rects[pi].has_point(mp):
+					if _remove_ingredient_from_pot(pi):
+						_sync_name_edit_visibility()
+						ValleyPocketUiTheme.play_sfx("cancel", self)
+						_request_visible_thumbs()
+						queue_redraw()
+					accept_event()
+					return
+			if _free_save_rect.has_area() and _free_save_rect.has_point(mp):
+				_free_save_recipe = not _free_save_recipe
+				ValleyPocketUiTheme.play_sfx("press", self)
+				queue_redraw()
+				accept_event()
+				return
+			if _free_clear_rect.has_area() and _free_clear_rect.has_point(mp) and not _free_pot.is_empty():
+				_free_pot.clear()
+				_sync_name_edit_visibility()
+				ValleyPocketUiTheme.play_sfx("cancel", self)
+				queue_redraw()
+				accept_event()
+				return
+			if _craft_btn_rect.has_point(mp) and _craft_anim_t < 0.0 and _can_cook_freeform_now():
+				var pl := _build_freeform_spec()
+				pl["kind"] = "freeform_cook"
+				pl["bound_cid"] = bound_cid
+				pl["bound_control_seq"] = bound_control_seq
+				_pending_freeform_payload = pl
+				_pending_craft_cid = bound_cid
+				_pending_craft_seq = bound_control_seq
+				_craft_anim_t = 0.0
+				set_process(true)
+				ValleyPocketUiTheme.play_sfx("confirm", self)
+				queue_redraw()
+			accept_event()
+			return
+
 		for cd in _card_rects:
 			if (cd["rect"] as Rect2).has_point(mp):
 				_selected_recipe_id = String(cd["recipe_id"])
 				_batch_qty = 1
 				_clamp_batch_qty()
+				_compute_layout()
 				ValleyPocketUiTheme.play_sfx("press", self)
 				_request_visible_thumbs()
 				queue_redraw()
 				accept_event()
 				return
+
+		if _custom_rec_edit_rect.has_area() and _custom_rec_edit_rect.has_point(mp) and diy != null:
+			var crec_e := diy.get_any_recipe(_selected_recipe_id)
+			if not crec_e.is_empty():
+				ValleyPocketUiTheme.play_sfx("tab", self)
+				_load_recipe_into_freeform(crec_e)
+			accept_event()
+			return
+		if _custom_rec_del_rect.has_area() and _custom_rec_del_rect.has_point(mp) and diy != null and diy.has_custom_recipe(_selected_recipe_id):
+			ValleyPocketUiTheme.play_sfx("cancel", self)
+			custom_craft_requested.emit({
+				"kind": "delete_custom_recipe",
+				"recipe_id": _selected_recipe_id,
+				"bound_cid": bound_cid,
+				"bound_control_seq": bound_control_seq,
+			})
+			_invalidate_recipe_cache()
+			_ensure_valid_selection()
+			_compute_layout()
+			queue_redraw()
+			accept_event()
+			return
 
 		var max_c := get_max_craftable(_selected_recipe_id)
 		if _batch_dec_rect.has_area() and _batch_dec_rect.has_point(mp):
@@ -963,29 +1403,45 @@ func _draw() -> void:
 	var ph := _panel_rect.size.y
 
 	M.draw_rainbow_emblem(self, Vector2(px + pad, roundf(py + pad + (_close_rect.size.y - 14.0) * 0.5)), 10.0)
-	var title: String = "料理灶台" if station_mode == "stove" else ("工作台工坊" if at_workbench else "配方手帐")
+	var title: String = "自由创菜" if freeform_mode else ("料理灶台" if station_mode == "stove" else ("工作台工坊" if at_workbench else "配方手帐"))
 	M.draw_text(self, f, Vector2(px + pad + 24.0, M.text_baseline_y(py + pad, _close_rect.size.y, 12)), title, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
 
+	if _freeform_toggle_rect.has_area():
+		var ft_lbl := ("食谱" if is_tiny else "食谱簿") if freeform_mode else ("创菜" if is_tiny else "自由创菜")
+		var ft_tone := "mint" if freeform_mode else ("coral" if (at_workbench and station_mode == "stove") else "gold")
+		M.draw_icon_keycap(self, _freeform_toggle_rect, "diy_card" if freeform_mode else "cooking_pot", ft_lbl, ft_tone, _kstate.is_pressed("toggle_freeform"), _kstate.is_hovered("toggle_freeform"))
 	if _studio_btn_rect.has_area():
 		M.draw_icon_keycap(self, _studio_btn_rect, "cube_plus", "木雕" if is_tiny else "自由木雕", "coral" if at_workbench else "gold", _kstate.is_pressed("open_woodcraft"), _kstate.is_hovered("open_woodcraft"))
 	if _tabletop_btn_rect.has_area():
 		M.draw_icon_keycap(self, _tabletop_btn_rect, "book", "桌游", "mint", _kstate.is_pressed("open_tabletop"), _kstate.is_hovered("open_tabletop"))
 
-	var cnt_s := "%d/%d" % [diy.learned_recipes.size(), db.recipes.size()]
-	var cnt_w := clampf(M.measure_text_px(cnt_s, 12) + 44.0, 70.0, 112.0)
-	var cnt_right := (_tabletop_btn_rect.position.x if _tabletop_btn_rect.has_area() else (_studio_btn_rect.position.x if _studio_btn_rect.has_area() else _filter_rect.position.x)) - M.SP_8
-	if cnt_right - cnt_w >= px + pad + 108.0:
-		M.draw_badge_pill(self, Rect2(cnt_right - cnt_w, py + pad + 1.0, cnt_w, _close_rect.size.y - 2.0), "diy_card", cnt_s)
-	M.draw_icon_keycap(self, _filter_rect, "check", "" if is_tiny else "可制", "mint" if _only_craftable else "normal", _kstate.is_pressed("filter"), _kstate.is_hovered("filter"))
+	if not freeform_mode:
+		var cnt_s := "%d/%d" % [diy.learned_recipes.size() + diy.custom_recipes.size(), db.recipes.size() + diy.custom_recipes.size()]
+		var cnt_w := clampf(M.measure_text_px(cnt_s, 12) + 44.0, 70.0, 112.0)
+		var anchor_left := _close_rect.position.x
+		for cand_r in [_filter_rect, _studio_btn_rect, _tabletop_btn_rect, _freeform_toggle_rect]:
+			if cand_r.has_area():
+				anchor_left = minf(anchor_left, cand_r.position.x)
+		var cnt_right := anchor_left - M.SP_8
+		if cnt_right - cnt_w >= px + pad + 108.0:
+			M.draw_badge_pill(self, Rect2(cnt_right - cnt_w, py + pad + 1.0, cnt_w, _close_rect.size.y - 2.0), "diy_card", cnt_s)
+		M.draw_icon_keycap(self, _filter_rect, "check", "" if is_tiny else "可制", "mint" if _only_craftable else "normal", _kstate.is_pressed("filter"), _kstate.is_hovered("filter"))
 	M.draw_icon_keycap(self, _close_rect, "close", "", "normal", _kstate.is_pressed("close"), _kstate.is_hovered("close"))
 
-	for ti in range(CAT_TABS.size()):
-		var tid := String(CAT_TABS[ti]["id"])
-		var active := (tid == _cat_filter)
-		var tone := "mint" if active else ("gold" if (tid == "cooking" and station_mode == "stove") else "normal")
-		var tlbl := String(CAT_TABS[ti]["label"])
-		var tk := "tab_%d" % ti
-		M.draw_icon_keycap(self, _tab_rects[ti], String(CAT_TABS[ti]["icon"]), tlbl, tone, _kstate.is_pressed(tk), _kstate.is_hovered(tk))
+	if freeform_mode:
+		for ti_m in range(IsleProceduralCookingScript.METHODS.size()):
+			var md_m := IsleProceduralCookingScript.METHODS[ti_m]
+			var mid_m := String(md_m["id"])
+			var tk_m := "tab_%d" % ti_m
+			M.draw_icon_keycap(self, _tab_rects[ti_m], String(md_m["icon"]), String(md_m["label"]), "mint" if mid_m == _free_method else "normal", _kstate.is_pressed(tk_m), _kstate.is_hovered(tk_m))
+	else:
+		for ti in range(CAT_TABS.size()):
+			var tid := String(CAT_TABS[ti]["id"])
+			var active := (tid == _cat_filter)
+			var tone := "mint" if active else ("gold" if (tid == "cooking" and station_mode == "stove") else "normal")
+			var tlbl := String(CAT_TABS[ti]["label"])
+			var tk := "tab_%d" % ti
+			M.draw_icon_keycap(self, _tab_rects[ti], String(CAT_TABS[ti]["icon"]), tlbl, tone, _kstate.is_pressed(tk), _kstate.is_hovered(tk))
 
 	var left_r := _left_lcd_r
 	M.draw_lcd_screen(self, left_r, false, true)
@@ -995,22 +1451,28 @@ func _draw() -> void:
 	var pag_h := 20.0 if _tier != M.TIER_DESKTOP else M.H_KEY_SM
 	var pag_r := Rect2(left_r.position.x + M.SP_8, left_r.end.y - pag_h - M.SP_4, left_r.size.x - M.SP_16, pag_h)
 
+	if freeform_mode:
+		_draw_freeform_composer(f, left_r, right_r, pag_r, pag_h, is_tiny)
+		return
+
 	var hovered_hint_rect := Rect2()
 	var hovered_hint_text := ""
 	for ci in range(_card_rects.size()):
 		var cd := _card_rects[ci]
 		var cr := cd["rect"] as Rect2
 		var rid := String(cd["recipe_id"])
-		var rec := db.get_recipe(rid)
+		var rec := diy.get_any_recipe(rid)
 		var out_id := String(rec.get("output", ""))
+		var out_var := String(rec.get("variant", ""))
+		var is_custom_rec := bool(rec.get("custom", false))
 		var is_sel := (rid == _selected_recipe_id)
 		var can_mk := bool(_cached_can_craft.get(rid, false))
 		var ck := "card_%d" % ci
 		var cf := M.draw_keycap(self, cr, "mint" if is_sel else "normal", _kstate.is_pressed(ck), _kstate.is_hovered(ck))
 		if is_sel:
 			M.draw_focus_brackets(self, cr, 0.0, M.COL_HOT)
-		var thumb: Texture2D = thumb_baker.get_thumb(out_id) if (thumb_baker != null and thumb_baker.has_method("get_thumb")) else null
-		var full_nm := db.get_item_name(out_id)
+		var thumb: Texture2D = thumb_baker.get_thumb(out_id, out_var) if (thumb_baker != null and thumb_baker.has_method("get_thumb")) else null
+		var full_nm := String(rec.get("name", "")) if is_custom_rec else db.get_item_name(out_id)
 		var lbl_w := cf.size.x - 2.0
 		var wrap_two := cf.size.y >= 54.0 and M.measure_text_px(full_nm, 12) > lbl_w
 		var avail_h := maxf(20.0, cf.size.y - (28.0 if wrap_two else 16.0))
@@ -1057,8 +1519,11 @@ func _draw() -> void:
 
 	var max_c := get_max_craftable(_selected_recipe_id)
 	_batch_qty = clampi(_batch_qty, 1, maxi(1, max_c))
-	var srec := db.get_recipe(_selected_recipe_id)
+	var srec := diy.get_any_recipe(_selected_recipe_id)
 	var sout := String(srec.get("output", ""))
+	var svar := String(srec.get("variant", ""))
+	var s_is_custom := bool(srec.get("custom", false))
+	var s_disp_name := String(srec.get("name", "")) if s_is_custom else db.get_item_name(sout)
 	var out_qty := maxi(1, int(srec.get("qty", 1)))
 	var lpad := 10.0
 	var rx := right_r.position.x + lpad
@@ -1067,19 +1532,22 @@ func _draw() -> void:
 	var pbox := 48.0 if _tier != M.TIER_DESKTOP else 56.0
 	M._draw_chamfer_rect(self, rx, ry, pbox, pbox, 2.0, M.COL_RULE)
 	draw_rect(Rect2(rx + 1.0, ry + 1.0, pbox - 2.0, pbox - 2.0), Color("#F3EFE2"), true)
-	var thumb_big: Texture2D = thumb_baker.get_thumb(sout) if (thumb_baker != null and thumb_baker.has_method("get_thumb")) else null
+	var thumb_big: Texture2D = thumb_baker.get_thumb(sout, svar) if (thumb_baker != null and thumb_baker.has_method("get_thumb")) else null
 	if thumb_big != null:
 		M.draw_pixel_thumb(self, thumb_big, Rect2(rx + 2.0, ry + 2.0, pbox - 4.0, pbox - 4.0))
 	else:
 		_draw_thumb_placeholder(Rect2(rx + 2.0, ry + 2.0, pbox - 4.0, pbox - 4.0))
 	var ix0 := rx + pbox + 10.0
 	var tw_info := rx + rw - ix0
-	M.draw_text(self, f, Vector2(ix0, ry + 14.0), M.fit_text_px(db.get_item_name(sout), tw_info, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
+	M.draw_text(self, f, Vector2(ix0, ry + 14.0), M.fit_text_px(s_disp_name, tw_info, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
 	var qty_s := "×%d" % (out_qty * _batch_qty)
 	var qty_w := minf(tw_info, maxf(62.0, M.measure_text_px(qty_s, 12) + 42.0))
 	M.draw_badge_pill(self, Rect2(ix0, ry + 21.0, qty_w, 19.0), "cube_plus", qty_s, Color("#EDF6EE"), Color("#A9D2B2"), M.COL_ACCENT_TEXT)
-	var ed_pts := db.get_edible_stamina(sout)
-	if ed_pts > 0 and String(srec.get("workbench_kind", "craft")) == "cooking":
+	var ed_pts := int(srec.get("edible_stamina", db.get_edible_stamina(sout))) if s_is_custom else db.get_edible_stamina(sout)
+	if s_is_custom and _custom_rec_edit_rect.has_area() and _custom_rec_del_rect.has_area():
+		M.draw_icon_keycap(self, _custom_rec_edit_rect, "", "改版", "gold", _kstate.is_pressed("crec_edit"), _kstate.is_hovered("crec_edit"))
+		M.draw_icon_keycap(self, _custom_rec_del_rect, "", "删谱", "normal", _kstate.is_pressed("crec_del"), _kstate.is_hovered("crec_del"))
+	elif ed_pts > 0 and String(srec.get("workbench_kind", "craft")) == "cooking":
 		var ed_s := "体力+%d" % ed_pts
 		var ed_w := maxf(76.0, M.measure_text_px(ed_s, 12) + 42.0)
 		if ix0 + qty_w + 5.0 + ed_w <= rx + rw + 2.0:
@@ -1217,3 +1685,148 @@ func _draw_ingredients_block(f: Font, rx: float, rw: float, ing_top: float, ing_
 			M.draw_text(self, f, Vector2(rx + rw - 60.0, ty_r), "%d / %d" % [have, need], HORIZONTAL_ALIGNMENT_RIGHT, 60.0, 12, M.COL_ACCENT_TEXT if ok_i else M.COL_DANGER)
 			M.draw_hairline(self, rx, iy + row_h, rw)
 			iy += row_h + 2.0
+
+
+func _draw_freeform_composer(f: Font, left_r: Rect2, right_r: Rect2, pag_r: Rect2, pag_h: float, is_tiny: bool) -> void:
+	if _cached_free_ingredients.is_empty():
+		M.draw_empty_state(self, Rect2(left_r.position.x, left_r.position.y, left_r.size.x, left_r.size.y - pag_h), "cooking_pot", "暂无可入锅食材", "采集果蔬、农作或鱼获后可自由搭配")
+	else:
+		for ci in range(_card_rects.size()):
+			var cd := _card_rects[ci]
+			var cr := cd["rect"] as Rect2
+			var iid := String(cd.get("item_id", ""))
+			var have_q := int(cd.get("have", 0))
+			var used_q := _pot_used_count(iid)
+			var rem_q := maxi(0, have_q - used_q)
+			var ck := "card_%d" % ci
+			var tone := "mint" if used_q > 0 else ("normal" if rem_q > 0 else "locked")
+			var cf := M.draw_keycap(self, cr, tone, _kstate.is_pressed(ck), _kstate.is_hovered(ck))
+			var ith: Texture2D = thumb_baker.get_thumb(iid) if (thumb_baker != null and thumb_baker.has_method("get_thumb")) else null
+			var lbl_w := cf.size.x - 4.0
+			var avail_h := maxf(18.0, cf.size.y - 16.0)
+			var th_r := Rect2(cf.position.x + 2.0, cf.position.y + 1.0, cf.size.x - 4.0, avail_h)
+			if ith != null:
+				M.draw_pixel_thumb(self, ith, th_r)
+			else:
+				_draw_thumb_placeholder(th_r)
+			var badge_s := "×%d" % rem_q
+			M.draw_text(self, f, Vector2(cf.end.x - M.measure_text_px(badge_s, 12) - 3.0, cf.position.y + 12.0), badge_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT if rem_q > 0 else M.COL_SCREEN_DIM)
+			var short_nm := _compact_card_name(db.get_item_name(iid), lbl_w)
+			M.draw_text(self, f, Vector2(cf.position.x + 2.0, cf.end.y - 3.0), short_nm, HORIZONTAL_ALIGNMENT_CENTER, lbl_w, 12, M.COL_ON_INK if used_q > 0 else M.COL_INK_DEEP)
+		M.draw_pagination_bar(self, pag_r, _page, _total_pages, is_tiny, _kstate)
+
+	var r_in_pad := M.SP_8 if is_tiny else M.SP_12
+	var rx := right_r.position.x + r_in_pad
+	var ry := right_r.position.y + r_in_pad
+	var rw := right_r.size.x - r_in_pad * 2.0
+	var pbox := 44.0 if _tier != M.TIER_DESKTOP else 56.0
+	M._draw_chamfer_rect(self, rx, ry, pbox, pbox, 2.0, M.COL_RULE)
+	draw_rect(Rect2(rx + 1.0, ry + 1.0, pbox - 2.0, pbox - 2.0), Color("#F3EFE2"), true)
+
+	var live_dna := _current_freeform_dna()
+	var ev := IsleProceduralCookingScript.evaluate_dna(live_dna, db) if not live_dna.is_empty() else {}
+	if not live_dna.is_empty():
+		var d_th: Texture2D = thumb_baker.get_thumb(IsleProceduralCookingScript.CUSTOM_DISH_ITEM_ID, live_dna) if (thumb_baker != null and thumb_baker.has_method("get_thumb")) else null
+		if d_th != null:
+			M.draw_pixel_thumb(self, d_th, Rect2(rx + 2.0, ry + 2.0, pbox - 4.0, pbox - 4.0))
+		else:
+			_draw_thumb_placeholder(Rect2(rx + 2.0, ry + 2.0, pbox - 4.0, pbox - 4.0))
+	else:
+		_draw_thumb_placeholder(Rect2(rx + 2.0, ry + 2.0, pbox - 4.0, pbox - 4.0))
+
+	var glaze_def := IsleProceduralCookingScript.get_glaze_def(_current_freeform_glaze_id())
+	var gl_lbl := String(glaze_def["label"]).substr(0, 2) if is_tiny else String(glaze_def["label"])
+	M.draw_icon_keycap(self, _free_glaze_rect, "", gl_lbl, "normal", _kstate.is_pressed("free_glaze"), _kstate.is_hovered("free_glaze"))
+	var sd_lbl := ("盘%d" if is_tiny else "摆盘%d") % (_free_seed + 1)
+	M.draw_icon_keycap(self, _free_seed_rect, "", sd_lbl, "normal", _kstate.is_pressed("free_seed"), _kstate.is_hovered("free_seed"))
+
+	var stat_y := ry + maxf(pbox, _free_name_rect.size.y + _free_glaze_rect.size.y + 4.0) + 14.0
+	var stat_txt := _format_freeform_stat_line(ev, rw)
+	M.draw_text(self, f, Vector2(rx, stat_y), stat_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT if bool(ev.get("ok", false)) else M.COL_SCREEN_DIM)
+	M.draw_hairline(self, rx, stat_y + 4.0, rw)
+
+	var pot_hover_rect := Rect2()
+	var pot_hover_text := ""
+	for pi in range(_free_pot_rects.size()):
+		var sr := _free_pot_rects[pi]
+		if pi < _free_pot.size():
+			var pe := _free_pot[pi]
+			var piid := String(pe["id"])
+			var pq := int(pe["qty"])
+			var pk := "pot_%d" % pi
+			var scf := M.draw_keycap(self, sr, "normal", _kstate.is_pressed(pk), _kstate.is_hovered(pk))
+			var compact_slot := scf.size.x < 108.0
+			var ic_s := minf(14.0 if compact_slot else 18.0, scf.size.y - 4.0)
+			var pth: Texture2D = thumb_baker.get_thumb(piid) if (thumb_baker != null and thumb_baker.has_method("get_thumb")) else null
+			var ic_r := Rect2(scf.position.x + (2.0 if compact_slot else 3.0), roundf(scf.position.y + (scf.size.y - ic_s) * 0.5), ic_s, ic_s)
+			if pth != null:
+				M.draw_pixel_thumb(self, pth, ic_r)
+			else:
+				_draw_thumb_placeholder(ic_r)
+			var q_str := "×%d" % pq
+			var qw := M.measure_text_px(q_str, 12) + (2.0 if compact_slot else 4.0)
+			var nm_x := ic_r.end.x + (2.0 if compact_slot else 3.0)
+			var q_right := scf.end.x - (1.0 if compact_slot else 2.0)
+			var nm_avail := maxf(20.0, q_right - qw - nm_x - 1.0)
+			var ty_p := M.text_baseline_y(scf.position.y, scf.size.y, 12)
+			var full_ing_nm := db.get_item_name(piid)
+			var disp_ing_nm := _compact_card_name(full_ing_nm, nm_avail)
+			M.draw_text(self, f, Vector2(nm_x, ty_p), disp_ing_nm, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
+			M.draw_text(self, f, Vector2(q_right - qw, ty_p), q_str, HORIZONTAL_ALIGNMENT_RIGHT, qw, 12, M.COL_HOT_SIDE)
+			if disp_ing_nm != full_ing_nm and _kstate.is_hovered(pk):
+				pot_hover_rect = sr
+				pot_hover_text = full_ing_nm
+		else:
+			M._draw_round_box(self, sr, Color("#F3EFE2"), M.COL_RULE, 1, 4)
+			M.draw_text(self, f, Vector2(sr.position.x, M.text_baseline_y(sr.position.y, sr.size.y, 12)), "空位 %d" % (pi + 1), HORIZONTAL_ALIGNMENT_CENTER, sr.size.x, 12, M.COL_SCREEN_DIM)
+
+	M.draw_icon_keycap(self, _free_save_rect, "check" if _free_save_recipe else "diy_card", "存私房谱" if is_tiny else "记入私房食谱", "mint" if _free_save_recipe else "normal", _kstate.is_pressed("free_save"), _kstate.is_hovered("free_save"))
+	var has_pot := not _free_pot.is_empty()
+	M.draw_icon_keycap(self, _free_clear_rect, "", "清空", "normal" if has_pot else "locked", has_pot and _kstate.is_pressed("free_clear"), has_pot and _kstate.is_hovered("free_clear"))
+
+	if _craft_anim_t >= 0.0:
+		var frac := clampf(_craft_anim_t / 0.55, 0.0, 1.0)
+		M.draw_segmented_meter(self, _craft_btn_rect, frac, 10)
+		M.draw_text(self, f, Vector2(_craft_btn_rect.position.x, _craft_btn_rect.position.y - 4.0), "烹饪中...", HORIZONTAL_ALIGNMENT_CENTER, _craft_btn_rect.size.x, 12, M.COL_ACCENT_TEXT)
+	else:
+		var can_go := _can_cook_freeform_now()
+		var cta_lbl := "开火烹饪"
+		if not at_workbench or station_mode != "stove":
+			cta_lbl = "需在灶台"
+		elif _free_pot.is_empty():
+			cta_lbl = "请先投料"
+		elif not can_go:
+			var chk_f := diy.can_cook_freeform(_build_freeform_spec(), pockets, 1, {}, {}, _effective_home())
+			var rsn_f := String(chk_f.get("reason", ""))
+			cta_lbl = "口袋已满" if rsn_f == "pocket_full" else ("未解锁" if rsn_f == "cooking_locked" else "材料不足")
+		M.draw_icon_keycap(self, _craft_btn_rect, "cooking_pot", cta_lbl, "coral" if can_go else "locked", can_go and _kstate.is_pressed("cta"), can_go and _kstate.is_hovered("cta"))
+	if not pot_hover_text.is_empty() and pot_hover_rect.has_area():
+		M.draw_key_hint(self, pot_hover_rect, pot_hover_text)
+
+
+static func _format_freeform_stat_line(ev: Dictionary, max_px: float) -> String:
+	var cands: Array[String] = []
+	if bool(ev.get("ok", false)):
+		var stam := int(ev.get("edible_stamina", 5))
+		var port := int(ev.get("served_portions", 2))
+		var price := int(ev.get("sell_price", 800))
+		var tags_arr: Array = ev.get("flavor_tags_zh", []) as Array
+		var t2 := "·".join(PackedStringArray(tags_arr.slice(0, 2)))
+		var t1 := String(tags_arr[0]) if not tags_arr.is_empty() else ""
+		if not t2.is_empty():
+			cands.append("体力+%d · %d份 · %s · %d G" % [stam, port, t2, price])
+			cands.append("体力+%d·%d份·%s·%dG" % [stam, port, t2, price])
+		if not t1.is_empty():
+			cands.append("体力+%d · %d份 · %s · %d G" % [stam, port, t1, price])
+			cands.append("体力+%d·%d份·%s·%dG" % [stam, port, t1, price])
+		cands.append("体力+%d · %d份 · %d G" % [stam, port, price])
+		cands.append("体力+%d·%d份·%dG" % [stam, port, price])
+	else:
+		cands.append("点选左侧食材投入锅中（1～4种）")
+		cands.append("点选左侧食材入锅（1-4种）")
+		cands.append("点选左侧食材入锅")
+		cands.append("点选食材入锅")
+	for c in cands:
+		if M.measure_text_px(c, 12) <= max_px:
+			return c
+	return M.fit_text_px(cands[cands.size() - 1], max_px, 12)

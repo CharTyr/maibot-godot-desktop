@@ -696,7 +696,8 @@ func _draw() -> void:
 				elif is_sel:
 					M.draw_focus_brackets(self, r, 0.0, M.COL_HOT)
 					M.draw_led(self, Vector2(cf.end.x - 10.0, cf.position.y + 4.0), true)
-				var th: Texture2D = thumb_baker.get_thumb(iid) if (thumb_baker != null and thumb_baker.has_method("get_thumb")) else null
+				var item_rec: Dictionary = en.get("item", {}) as Dictionary
+				var th: Texture2D = thumb_baker.get_thumb(iid, String(item_rec.get("variant", ""))) if (thumb_baker != null and thumb_baker.has_method("get_thumb")) else null
 				var th_r := Rect2(cf.position.x + 2.0, cf.position.y + 2.0, cf.size.x - 4.0, maxf(24.0, cf.size.y - 30.0))
 				if th != null:
 					M.draw_pixel_thumb(self, th, th_r, Color(1.0, 1.0, 1.0, 0.45) if is_locked else Color.WHITE)
@@ -711,7 +712,7 @@ func _draw() -> void:
 						draw_texture(l_ic, Vector2(lbx + 1.0, lby + 1.0))
 				if qty > 1:
 					M.draw_text(self, f, Vector2(cf.position.x + 4.0, cf.position.y + 12.0), "×%d" % qty, HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, M.COL_SCREEN_DIM if is_locked else M.COL_INK_DEEP)
-				var nm := db.get_item_name(iid) if db != null else iid
+				var nm := (db.get_slot_display_name(item_rec) if db.has_method("get_slot_display_name") else db.get_item_name(iid)) if db != null else iid
 				M.draw_text(self, f, Vector2(cf.position.x + 2.0, cf.end.y - 16.0), M.fit_text_px(nm, cf.size.x - 4.0, 12), HORIZONTAL_ALIGNMENT_CENTER, cf.size.x - 4.0, 12, M.COL_SCREEN_DIM if is_locked else (M.COL_ON_INK if is_sel else M.COL_INK_DEEP))
 				if is_locked:
 					var lp_r := Rect2(cf.position.x + 3.0, cf.end.y - 14.0, cf.size.x - 6.0, 13.0)

@@ -15,6 +15,7 @@ const CritterSpriteForgeScript = preload("res://scripts/isle/world/isle_critter_
 const Bug3DScript = preload("res://scripts/isle/world/isle_critter_bug_3d.gd")
 const Sea3DScript = preload("res://scripts/isle/world/isle_critter_sea_3d.gd")
 const SeasonalForgeScript = preload("res://scripts/isle/world/isle_seasonal_model_forge.gd")
+const ProceduralCookingScript = preload("res://scripts/isle/activities/isle_procedural_cooking.gd")
 
 static var _procedural_mesh_cache: Dictionary = {}
 static var _steam_mat: ShaderMaterial = null
@@ -657,8 +658,11 @@ static func build_item_model(item_id: String, db: IsleContentDBScript, catalog: 
 		return root
 
 	# 2.9 Static (item_id, variant) cache for all pure-static procedural builders!
+	var eff_proc_var := variant_override.strip_edges()
+	if item_id == "dish_custom" and eff_proc_var.is_empty():
+		eff_proc_var = String(item_meta.get("cook_dna", "")).strip_edges()
 	var has_cat_tag := 1 if (catalog != null and item_id in ["customization_kit", "furn_ceramic_vase", "furn_mushroom_lamp", "furn_moss_stepping_stones"]) else 0
-	var pcache_key := "%s|%s|%d" % [item_id, variant_override.strip_edges().to_lower(), has_cat_tag]
+	var pcache_key := "%s|%s|%d" % [item_id, eff_proc_var.to_lower(), has_cat_tag]
 	if _procedural_mesh_cache.has(pcache_key):
 		_instantiate_cached_procedural(root, _procedural_mesh_cache[pcache_key] as Dictionary)
 		return root
@@ -791,6 +795,8 @@ static func build_item_model(item_id: String, db: IsleContentDBScript, catalog: 
 			pass
 		elif item_id.begins_with("rug_"):
 			_build_rug(root)
+		elif item_id == "dish_custom" or eff_proc_var.begins_with("pc1|"):
+			_build_procedural_custom_dish(root, eff_proc_var, db)
 		elif item_id.begins_with("dish_"):
 			_build_cooked_dish(root, item_id)
 		elif item_id.begins_with("cafe_") or item_id in ["furn_coffee_beans", "furn_bone_china_cup", "furn_siphon_brewer", "furn_cafe_curved_counter", "furn_cafe_siphon_rig", "furn_cafe_vintage_grinder", "furn_cafe_barstool", "furn_cafe_back_shelf", "furn_cafe_pendant_trio"]:
@@ -2326,6 +2332,262 @@ static func _build_cooked_dish(root: Node3D, item_id: String) -> void:
 				_add_m7_cyl(root, Vector3(cos(ca) * 0.09, 0.09 + float(ci % 2) * 0.04, sin(ca) * 0.09), 0.085, 0.085, 0.04, ck_c, Vector3.ZERO, 10)
 	if HOT_STEAM_DISH_IDS.has(item_id):
 		_attach_coffee_steam_quads(root, Vector3(0.0, 0.34, 0.0), 0.88)
+
+
+static func _build_procedural_custom_dish(root: Node3D, dna_variant: String, db: IsleContentDBScript = null) -> void:
+	## Procedural 3D Culinary Plating Grammar:
+	## Synthesizes vessel + glaze + anchor body + 2..5 distinct 3D ingredient motifs + steam wisps from Recipe DNA.
+	var ev := ProceduralCookingScript.evaluate_dna(dna_variant, db)
+	var glaze_d := ProceduralCookingScript.get_glaze_def(String(ev.get("glaze", "cream")))
+	var vessel_c := Color.html(String(glaze_d.get("vessel_hex", "#FAF6EE")))
+	var rim_c := Color.html(String(glaze_d.get("rim_hex", "#E8C058")))
+	var tray_c := Color.html(String(glaze_d.get("tray_hex", "#B88454")))
+	var base_hex := String(ev.get("base_hex", "#E6B86A"))
+	var base_c := Color.html(base_hex) if Color.html_is_valid(base_hex) else Color("#E6B86A")
+	var form_kind := String(ev.get("form_kind", "stew_pot"))
+	var seed_idx := posmod(int(ev.get("seed", 0)), 4)
+	var is_hot := bool(ev.get("is_hot", true))
+	var profiles: Array = ev.get("profiles", []) as Array
+	var cream_w := Color("#FAF6EE")
+	var herb_g := Color("#5CA654")
+
+	match form_kind:
+		"jam_jar":
+			_add_m7_cyl(root, Vector3(0.0, 0.17, 0.0), 0.165, 0.155, 0.31, base_c, Vector3.ZERO, 14)
+			_add_m7_cyl(root, Vector3(0.0, 0.345, 0.0), 0.176, 0.176, 0.058, rim_c, Vector3.ZERO, 14)
+			_add_m7_cyl(root, Vector3(0.0, 0.380, 0.0), 0.145, 0.145, 0.018, vessel_c, Vector3.ZERO, 12)
+			_add_m7_petal_box(root, Vector3(0.0, 0.175, 0.158), Vector3(0.15, 0.105, 0.022), cream_w)
+			if not profiles.is_empty():
+				_add_culinary_motif(root, profiles[0] as Dictionary, Vector3(0.19, 0.055, 0.11), 18.0 + float(seed_idx) * 24.0, 0.86)
+			return
+
+		"teapot_set":
+			_add_m7_petal_box(root, Vector3(0.0, 0.022, 0.0), Vector3(0.58, 0.042, 0.40), tray_c)
+			_add_m7_petal_box(root, Vector3(0.0, 0.044, 0.0), Vector3(0.52, 0.014, 0.34), tray_c.lightened(0.10))
+			_add_m7_sphere_scaled(root, Vector3(-0.11, 0.165, -0.02), 0.135, Vector3(1.06, 0.88, 1.06), vessel_c)
+			_add_m7_cyl(root, Vector3(-0.11, 0.275, -0.02), 0.072, 0.088, 0.042, cream_w, Vector3.ZERO, 12)
+			_add_m7_sphere_scaled(root, Vector3(-0.11, 0.312, -0.02), 0.030, Vector3.ONE, rim_c)
+			_add_m7_cyl(root, Vector3(0.035, 0.185, -0.02), 0.022, 0.036, 0.13, cream_w, Vector3(0.0, 0.0, -56.0), 8)
+			_add_m7_petal_box(root, Vector3(-0.265, 0.175, -0.02), Vector3(0.075, 0.125, 0.032), rim_c)
+			_add_m7_cyl(root, Vector3(0.16, 0.058, 0.05), 0.105, 0.078, 0.022, cream_w, Vector3.ZERO, 14)
+			_add_m7_cyl(root, Vector3(0.16, 0.115, 0.05), 0.078, 0.058, 0.095, vessel_c, Vector3.ZERO, 14)
+			_add_m7_cyl(root, Vector3(0.16, 0.158, 0.05), 0.068, 0.068, 0.016, base_c, Vector3.ZERO, 12)
+			_add_m7_cyl(root, Vector3(0.16, 0.166, 0.05), 0.080, 0.080, 0.010, rim_c, Vector3.ZERO, 12)
+			for ti in range(mini(2, profiles.size())):
+				var tpos := Vector3(0.13 + float(ti) * 0.07, 0.072, -0.10 + float(ti) * 0.03)
+				_add_culinary_motif(root, profiles[ti] as Dictionary, tpos, float(seed_idx * 35 + ti * 48), 0.76)
+			if is_hot:
+				_attach_coffee_steam_quads(root, Vector3(0.14, 0.31, 0.04), 0.78)
+			return
+
+		"parfait_goblet":
+			_add_m7_cyl(root, Vector3(0.0, 0.018, 0.0), 0.14, 0.14, 0.026, rim_c, Vector3.ZERO, 14)
+			_add_m7_cyl(root, Vector3(0.0, 0.075, 0.0), 0.036, 0.095, 0.10, Color("#DCEEF4"), Vector3.ZERO, 12)
+			_add_m7_cyl(root, Vector3(0.0, 0.165, 0.0), 0.112, 0.084, 0.095, Color("#C68E4E"), Vector3.ZERO, 14)
+			var mid_c := vessel_c if glaze_d["id"] != "iron" else cream_w
+			_add_m7_cyl(root, Vector3(0.0, 0.245, 0.0), 0.132, 0.112, 0.078, mid_c, Vector3.ZERO, 14)
+			_add_m7_cyl(root, Vector3(0.0, 0.312, 0.0), 0.145, 0.132, 0.065, base_c, Vector3.ZERO, 14)
+			_add_m7_sphere_scaled(root, Vector3(0.0, 0.375, 0.0), 0.125, Vector3(1.0, 0.72, 1.0), Color("#FFFDF6"))
+			_add_m7_sphere_scaled(root, Vector3(0.0, 0.445, 0.0), 0.072, Vector3(0.95, 0.85, 0.95), Color("#FFFDF6"))
+			_scatter_culinary_motifs(root, profiles, seed_idx, 0.415, 0.075, 0.78)
+			return
+
+		"cookie_plate":
+			_add_m7_cyl(root, Vector3(0.0, 0.030, 0.0), 0.28, 0.22, 0.052, vessel_c, Vector3.ZERO, 14)
+			_add_m7_cyl(root, Vector3(0.0, 0.056, 0.0), 0.24, 0.24, 0.012, rim_c, Vector3.ZERO, 14)
+			var biscuit_c := base_c.lerp(Color("#DFAD6A"), 0.52)
+			for ci in range(4):
+				var ca := float(ci) * TAU / 4.0 + float(seed_idx) * 0.42
+				var cpos := Vector3(cos(ca) * 0.088, 0.086 + float(ci % 2) * 0.036, sin(ca) * 0.088)
+				_add_m7_cyl(root, cpos, 0.084, 0.084, 0.038, biscuit_c, Vector3(float(ci % 2) * 8.0, 0.0, 0.0), 10)
+			if not profiles.is_empty():
+				_add_culinary_motif(root, profiles[0] as Dictionary, Vector3(0.0, 0.145, 0.0), float(seed_idx) * 40.0, 0.76)
+			return
+
+		"pancake_stack":
+			_add_m7_cyl(root, Vector3(0.0, 0.030, 0.0), 0.28, 0.22, 0.052, vessel_c, Vector3.ZERO, 14)
+			_add_m7_cyl(root, Vector3(0.0, 0.056, 0.0), 0.24, 0.24, 0.012, rim_c, Vector3.ZERO, 14)
+			for li in range(3):
+				_add_m7_cyl(root, Vector3(0.0, 0.082 + float(li) * 0.062, 0.0), 0.17, 0.17, 0.052, Color("#E8AC5E"), Vector3.ZERO, 14)
+			_add_m7_cyl(root, Vector3(0.0, 0.250, 0.0), 0.145, 0.145, 0.024, base_c.darkened(0.14), Vector3.ZERO, 12)
+			_add_m7_petal_box(root, Vector3(0.0, 0.282, 0.0), Vector3(0.078, 0.042, 0.078), Color("#FCE47C"), Vector3(0.0, float(seed_idx) * 22.0, 0.0))
+			if is_hot:
+				_attach_coffee_steam_quads(root, Vector3(0.0, 0.34, 0.0), 0.82)
+			return
+
+		"fruit_tart":
+			_add_m7_cyl(root, Vector3(0.0, 0.026, 0.0), 0.28, 0.22, 0.046, vessel_c, Vector3.ZERO, 14)
+			_add_m7_cyl(root, Vector3(0.0, 0.098, 0.0), 0.225, 0.195, 0.098, Color("#E2AD64"), Vector3.ZERO, 14)
+			_add_m7_cyl(root, Vector3(0.0, 0.148, 0.0), 0.195, 0.195, 0.028, Color("#FAF4E2"), Vector3.ZERO, 12)
+			_scatter_culinary_motifs(root, profiles, seed_idx, 0.186, 0.092, 0.92)
+			return
+
+		"pie_tart":
+			_add_m7_cyl(root, Vector3(0.0, 0.076, 0.0), 0.27, 0.21, 0.13, vessel_c, Vector3.ZERO, 16)
+			_add_m7_cyl(root, Vector3(0.0, 0.142, 0.0), 0.28, 0.272, 0.024, rim_c, Vector3.ZERO, 16)
+			_add_m7_cyl(root, Vector3(0.0, 0.145, 0.0), 0.24, 0.24, 0.024, base_c, Vector3.ZERO, 14)
+			_add_m7_sphere_scaled(root, Vector3(0.0, 0.160, 0.0), 0.23, Vector3(1.04, 0.26, 1.04), Color("#E2A44C"))
+			var lat_rot := float(seed_idx) * 22.5
+			for lx in [-0.09, 0.0, 0.09]:
+				_add_m7_petal_box(root, Vector3(lx, 0.194, 0.0), Vector3(0.034, 0.022, 0.37), Color("#F2C268"), Vector3(0.0, lat_rot, 0.0))
+				_add_m7_petal_box(root, Vector3(0.0, 0.200, lx), Vector3(0.37, 0.022, 0.034), Color("#EAB458"), Vector3(0.0, lat_rot, 0.0))
+			if not profiles.is_empty():
+				_add_culinary_motif(root, profiles[0] as Dictionary, Vector3(0.0, 0.224, 0.0), lat_rot, 0.88)
+			_add_m7_petal_box(root, Vector3(0.10, 0.215, 0.08), Vector3(0.072, 0.018, 0.040), herb_g, Vector3(0.0, 24.0, 8.0))
+			if is_hot:
+				_attach_coffee_steam_quads(root, Vector3(0.0, 0.36, 0.0), 0.86)
+			return
+
+		"salad_bowl":
+			_add_m7_cyl(root, Vector3(0.0, 0.055, 0.0), 0.27, 0.19, 0.095, vessel_c, Vector3.ZERO, 16)
+			_add_m7_cyl(root, Vector3(0.0, 0.102, 0.0), 0.276, 0.270, 0.020, rim_c, Vector3.ZERO, 16)
+			_add_m7_cyl(root, Vector3(0.0, 0.096, 0.0), 0.23, 0.23, 0.022, Color("#84C274"), Vector3.ZERO, 14)
+			_scatter_culinary_motifs(root, profiles, seed_idx, 0.142, 0.105, 0.96)
+			_add_m7_cyl(root, Vector3(0.24, 0.052, 0.17), 0.058, 0.046, 0.062, cream_w, Vector3.ZERO, 12)
+			_add_m7_cyl(root, Vector3(0.24, 0.084, 0.17), 0.046, 0.046, 0.014, base_c, Vector3.ZERO, 10)
+			return
+
+		"sear_plate":
+			_add_m7_cyl(root, Vector3(0.0, 0.030, 0.0), 0.29, 0.22, 0.054, vessel_c, Vector3.ZERO, 16)
+			_add_m7_cyl(root, Vector3(0.0, 0.056, 0.0), 0.245, 0.245, 0.013, rim_c, Vector3.ZERO, 16)
+			var has_starch_bed := false
+			for pf_s in profiles:
+				if String((pf_s as Dictionary).get("role", "")) == "starch":
+					has_starch_bed = true
+					break
+			if has_starch_bed and profiles.size() >= 2:
+				_add_m7_sphere_scaled(root, Vector3(0.0, 0.095, 0.0), 0.195, Vector3(1.05, 0.38, 1.05), base_c.lerp(Color("#F2D684"), 0.55))
+				_scatter_culinary_motifs(root, profiles, seed_idx, 0.155, 0.095, 0.98)
+			else:
+				_scatter_culinary_motifs(root, profiles, seed_idx, 0.115, 0.098, 1.08)
+			_add_m7_petal_box(root, Vector3(-0.11, 0.145, -0.07), Vector3(0.075, 0.020, 0.044), herb_g, Vector3(0.0, 26.0, 10.0))
+			if is_hot:
+				_attach_coffee_steam_quads(root, Vector3(0.0, 0.33, 0.0), 0.84)
+			return
+
+		_:
+			# "stew_pot": cozy trivet + glazed donabe / cast-iron pot + rich broth + floating motifs + steam!
+			_add_m7_cyl(root, Vector3(0.0, 0.018, 0.0), 0.235, 0.235, 0.030, tray_c, Vector3.ZERO, 14)
+			_add_m7_cyl(root, Vector3(0.0, 0.115, 0.0), 0.258, 0.218, 0.168, vessel_c, Vector3.ZERO, 16)
+			_add_m7_cyl(root, Vector3(0.0, 0.198, 0.0), 0.268, 0.258, 0.026, rim_c, Vector3.ZERO, 16)
+			for hx in [-0.275, 0.275]:
+				_add_m7_petal_box(root, Vector3(hx, 0.162, 0.0), Vector3(0.078, 0.040, 0.105), rim_c)
+			_add_m7_cyl(root, Vector3(0.0, 0.192, 0.0), 0.228, 0.228, 0.024, base_c, Vector3.ZERO, 14)
+			_add_m7_cyl(root, Vector3(-0.02, 0.205, 0.01), 0.105, 0.105, 0.010, base_c.lightened(0.22), Vector3.ZERO, 12)
+			_scatter_culinary_motifs(root, profiles, seed_idx, 0.216, 0.098, 0.96)
+			_add_m7_petal_box(root, Vector3(-0.05, 0.224, -0.09), Vector3(0.082, 0.018, 0.046), herb_g, Vector3(0.0, 28.0, 8.0))
+			if is_hot:
+				_attach_coffee_steam_quads(root, Vector3(0.0, 0.36, 0.0), 0.88)
+
+
+static func _scatter_culinary_motifs(
+	root: Node3D,
+	profiles: Array,
+	seed_idx: int,
+	base_y: float,
+	radius: float,
+	scale_mult: float = 1.0
+) -> void:
+	if profiles.is_empty():
+		return
+	var visual_profs: Array[Dictionary] = []
+	for pv in profiles:
+		var pd := pv as Dictionary
+		if String(pd.get("role", "")) == "sweetener" and profiles.size() > 1:
+			continue
+		visual_profs.append(pd)
+	if visual_profs.is_empty():
+		visual_profs.append(profiles[0] as Dictionary)
+
+	# Expand to 2..5 motif placements depending on ingredient count & quantities
+	var placements: Array[Dictionary] = []
+	for vp in visual_profs:
+		placements.append(vp)
+		if int(vp.get("qty", 1)) >= 2 and placements.size() < 5:
+			placements.append(vp)
+		if placements.size() >= 5:
+			break
+	if placements.size() == 1:
+		placements.append(visual_profs[0])
+
+	var n := placements.size()
+	var yaw_off := float(seed_idx) * 0.785398 # 45 deg per seed
+	for i in range(n):
+		var pf := placements[i]
+		var pos := Vector3(0.0, base_y, 0.0)
+		var rot_y := float(i * 52 + seed_idx * 37)
+		if seed_idx == 2 and i == 0 and n >= 3:
+			# Seed 2: Central crown hero motif surrounded by outer crescent
+			pos = Vector3(0.0, base_y + 0.014, -0.01)
+		elif seed_idx == 1:
+			# Seed 1: Gourmet diagonal arc
+			var t := (float(i) / float(maxi(1, n - 1))) - 0.5
+			pos = Vector3(t * radius * 2.05, base_y + float(i % 2) * 0.008, -t * radius * 1.35 + sin(float(i) * 2.1) * 0.03)
+		else:
+			var ang := yaw_off + float(i) * TAU / float(n)
+			var r_cur := radius * (0.76 if (seed_idx == 3 and i % 2 == 1) else 1.0)
+			pos = Vector3(cos(ang) * r_cur, base_y + float(i % 2) * 0.008, sin(ang) * r_cur)
+		_add_culinary_motif(root, pf, pos, rot_y, scale_mult)
+
+
+static func _add_culinary_motif(root: Node3D, prof: Dictionary, pos: Vector3, yaw_deg: float, sc: float = 1.0) -> void:
+	var motif := String(prof.get("motif", "veggie_chunk"))
+	var m_hex := String(prof.get("motif_hex", "#E68E3C"))
+	var a_hex := String(prof.get("accent_hex", "#5CA654"))
+	var col := Color.html(m_hex) if Color.html_is_valid(m_hex) else Color("#E68E3C")
+	var acc := Color.html(a_hex) if Color.html_is_valid(a_hex) else Color("#5CA654")
+
+	match motif:
+		"whole_fish":
+			_add_m7_sphere_scaled(root, pos, 0.088 * sc, Vector3(1.65, 0.54, 0.72), col, Vector3(0.0, yaw_deg, 0.0))
+			_add_m7_cyl(root, pos + Vector3(0.09 * sc, 0.012, 0.03 * sc), 0.042 * sc, 0.042 * sc, 0.016 * sc, acc, Vector3(12.0, yaw_deg, 14.0), 10)
+		"fish_fillet":
+			_add_m7_petal_box(root, pos, Vector3(0.18 * sc, 0.046 * sc, 0.095 * sc), col, Vector3(0.0, yaw_deg, 0.0))
+			_add_m7_cyl(root, pos + Vector3(0.06 * sc, 0.022 * sc, 0.02 * sc), 0.040 * sc, 0.040 * sc, 0.015 * sc, acc, Vector3(10.0, yaw_deg, 12.0), 10)
+		"clam_shell":
+			_add_m7_sphere_scaled(root, pos, 0.064 * sc, Vector3(1.14, 0.52, 0.82), col, Vector3(8.0, yaw_deg, 0.0))
+			_add_m7_sphere_scaled(root, pos + Vector3(0.0, 0.014 * sc, 0.0), 0.034 * sc, Vector3(1.0, 0.65, 0.9), Color("#FAF0DC"))
+		"prawn_curl":
+			_add_m7_sphere_scaled(root, pos, 0.056 * sc, Vector3(1.22, 0.58, 0.82), col, Vector3(0.0, yaw_deg, 10.0))
+			_add_m7_sphere_scaled(root, pos + Vector3(0.035 * sc, 0.008 * sc, 0.02 * sc), 0.036 * sc, Vector3.ONE, Color("#FAF4E6"))
+		"mushroom_cap":
+			_add_m7_cyl(root, pos, 0.056 * sc, 0.022 * sc, 0.062 * sc, col, Vector3(10.0, yaw_deg, 12.0), 10)
+			_add_m7_cyl(root, pos + Vector3(0.0, -0.020 * sc, 0.0), 0.020 * sc, 0.022 * sc, 0.036 * sc, Color("#EFE2C8"), Vector3.ZERO, 8)
+		"pumpkin_dice":
+			_add_m7_petal_box(root, pos, Vector3(0.072 * sc, 0.052 * sc, 0.072 * sc), col, Vector3(6.0, yaw_deg, -6.0))
+			_add_m7_petal_box(root, pos + Vector3(0.0, 0.030 * sc, 0.0), Vector3(0.032 * sc, 0.014 * sc, 0.022 * sc), acc, Vector3(0.0, yaw_deg + 25.0, 0.0))
+		"tomato_wedge":
+			_add_m7_sphere_scaled(root, pos, 0.052 * sc, Vector3(1.12, 0.76, 0.92), col, Vector3(0.0, yaw_deg, 8.0))
+		"carrot_coin":
+			_add_m7_cyl(root, pos, 0.048 * sc, 0.048 * sc, 0.024 * sc, col, Vector3(10.0, yaw_deg, -8.0), 10)
+		"potato_wedge":
+			_add_m7_sphere_scaled(root, pos, 0.060 * sc, Vector3(1.26, 0.72, 0.84), col, Vector3(0.0, yaw_deg, 6.0))
+			_add_m7_petal_box(root, pos + Vector3(0.0, 0.034 * sc, 0.0), Vector3(0.038 * sc, 0.020 * sc, 0.038 * sc), acc)
+		"berry_cluster":
+			_add_m7_sphere_scaled(root, pos, 0.044 * sc, Vector3.ONE, col)
+			_add_m7_sphere_scaled(root, pos + Vector3(0.032 * sc, -0.006 * sc, 0.022 * sc), 0.036 * sc, Vector3.ONE, col.darkened(0.14))
+		"fruit_slice":
+			_add_m7_sphere_scaled(root, pos, 0.054 * sc, Vector3(1.15, 0.72, 0.90), col, Vector3(8.0, yaw_deg, 0.0))
+		"coconut_shard":
+			_add_m7_petal_box(root, pos, Vector3(0.088 * sc, 0.064 * sc, 0.022 * sc), col, Vector3(-14.0, yaw_deg, -18.0))
+		"kelp_ribbon":
+			_add_m7_petal_box(root, pos, Vector3(0.14 * sc, 0.024 * sc, 0.078 * sc), col, Vector3(0.0, yaw_deg, 0.0))
+			_add_m7_petal_box(root, pos + Vector3(0.045 * sc, 0.016 * sc, 0.03 * sc), Vector3(0.054 * sc, 0.034 * sc, 0.054 * sc), Color("#FAF6EE"))
+		"sea_grapes":
+			for gi in range(3):
+				var ga := float(gi) * TAU / 3.0 + deg_to_rad(yaw_deg)
+				_add_m7_sphere_scaled(root, pos + Vector3(cos(ga) * 0.026 * sc, float(gi % 2) * 0.012 * sc, sin(ga) * 0.026 * sc), 0.036 * sc, Vector3.ONE, col)
+		"flower_blossom":
+			for pi in range(4):
+				var pa := float(pi) * TAU / 4.0 + deg_to_rad(yaw_deg)
+				_add_m7_sphere_scaled(root, pos + Vector3(cos(pa) * 0.026 * sc, 0.0, sin(pa) * 0.026 * sc), 0.028 * sc, Vector3(1.1, 0.55, 1.1), col)
+			_add_m7_sphere_scaled(root, pos + Vector3(0.0, 0.010 * sc, 0.0), 0.018 * sc, Vector3.ONE, Color("#F6D458"))
+		"acorn_nut":
+			_add_m7_sphere_scaled(root, pos, 0.044 * sc, Vector3(0.95, 1.12, 0.95), col)
+			_add_m7_cyl(root, pos + Vector3(0.0, 0.026 * sc, 0.0), 0.046 * sc, 0.042 * sc, 0.018 * sc, acc.darkened(0.22), Vector3.ZERO, 8)
+		_:
+			_add_m7_petal_box(root, pos, Vector3(0.068 * sc, 0.032 * sc, 0.068 * sc), col, Vector3(0.0, yaw_deg, 0.0))
+			_add_m7_petal_box(root, pos + Vector3(0.02 * sc, 0.020 * sc, 0.0), Vector3(0.062 * sc, 0.016 * sc, 0.038 * sc), acc, Vector3(0.0, yaw_deg + 28.0, 8.0))
 
 
 static func _build_gyroid_fragment(root: Node3D) -> void:

@@ -422,6 +422,10 @@ static func quote_single_unit_sell(sd: Dictionary, db: IsleContentDBScript, nati
 	var iid := String(sd.get("id", ""))
 	if db.item_has_tag(iid, "unsellable") or db.item_has_tag(iid, "ugc") or db.get_item_category(iid) == "bells_bag":
 		return 0
+	if iid == "dish_custom" or String(sd.get("variant", "")).begins_with("pc1|"):
+		var proc_cook = load("res://scripts/isle/activities/isle_procedural_cooking.gd")
+		if proc_cook != null:
+			return maxi(0, int(proc_cook.quote_procedural_unit_sell(sd, db, native_fruit)))
 	var unit := db.get_sell_price(iid, native_fruit)
 	if iid.begins_with("fish_") and unit > 0:
 		var fdef := db.get_fish(iid)

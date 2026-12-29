@@ -229,6 +229,7 @@ CORE_ISLE_CHECKS=(
   isle_keepsake_photo_check
   isle_habitat_ecology_check
   isle_weather_tide_culinary_check
+  isle_procedural_cooking_check
   isle_biome_expedition_check
   isle_cabin_theme_exhibition_check
   isle_creative_cocreation_check

@@ -107,7 +107,7 @@ Get-Clipboard | Set-Content -NoNewline "$HOME\.config\maivalley\clover.token"
   - `set_rest`: `{mode: "rest"|"sleep"|"awake"}` — 发起或结束休息。
   - `manage_pocket`: `{op: "sort"|"lock"|"unlock"|"split"|"move"|"swap", slot?, to_slot?, qty?: 1}`。
   - `store_item`: `{mode: "deposit"|"withdraw"|"fridge_deposit"|"fridge_withdraw", slot, qty?: 1}` — 须在家中 `home:player`。
-  - `craft_diy`: `{recipe_id, qty?: 1..5}` — 需靠近工作台/炉灶（广场工作台 5 格内、其他户外 4 格内，或室内含对应设施）。
+  - `craft_diy`: 需靠近工作台/炉灶（广场工作台 5 格内、其他户外 4 格内，或室内含对应设施；烹饪自动按「随身口袋 → 家用冰箱 → 家庭仓库」直取未锁定食材）。支持两种模式：① 按配方或私房食谱 `{recipe_id, qty?: 1..5}`（私房食谱 `custom_cook_*` 见 `observe.isle.custom_recipes` / MCP `observe.custom_recipes`）；② 灶台程序化自由创菜 `{method: "stew"|"sear"|"bake"|"chill"|"brew", ingredients: {item_id: qty}|[{id, qty}|"item_id", ...] (1..4 种), glaze?: "cream"|"terra"|"celadon"|"iron", seed?: 0..3, dish_name?: string, dish_note?: string, save_recipe?: bool, qty?: 1..5}`（Python SDK 亦提供 `cook_freeform(...)`），产出带规范视觉 DNA `variant`（`pc1|...`）的 `dish_custom`。
   - `claim_mail`: `{mail_id?}` — 省略时领取首封未领附件邮件。
 - **穿搭与图案**：
   - `wear`: `{slot, item}`（穿上背包衣物并收入衣橱）或 `{part, garment_id, dye}`（切换 `wardrobe.owned` 已有配色；空编号卸下配饰或回基础款）。

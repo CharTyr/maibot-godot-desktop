@@ -660,7 +660,7 @@ func _draw() -> void:
 		elif _selected_pocket_idx >= 0 and pockets != null:
 			sel_slot_d = _peek_slot(_selected_pocket_idx)
 		if not sel_slot_d.is_empty():
-			sel_desc = db.get_item_name(String(sel_slot_d.get("id", "")))
+			sel_desc = db.get_slot_display_name(sel_slot_d) if db.has_method("get_slot_display_name") else db.get_item_name(String(sel_slot_d.get("id", "")))
 			var fi := IsleFoodEcologyScript.get_slot_freshness_info(sel_slot_d, db)
 			if bool(fi.get("perishable", false)):
 				sel_desc += " · %s %d%%" % [String(fi.get("state_zh", "新鲜")), int(fi.get("min_pct", 100))]

@@ -14375,7 +14375,7 @@ func _on_diy_craft(recipe_id: String, batch_qty: int) -> void:
 		"hemisphere": clock.hemisphere if clock != null else "north",
 		"is_lake": tile_map != null and tile_map.is_lake(),
 	} if st_kind == "cooking" else {}
-	var use_home: IsleHomeScript = get_resident_home(bound_cid)
+	var use_home: IsleHomeScript = get_resident_home(bound_cid) if has_method("get_resident_home") else (home if get_resident_home_id(bound_cid) == IsleHomesStoreScript.HERO_HOME_ID else null)
 	var use_miles: IsleNookMilesScript = nook_miles if bound_cid == "clover" else null
 	var op_actor := "player" if bound_cid == "clover" else bound_cid
 	var res := session.commit_op(op_actor, "craft_diy", func() -> Dictionary:
@@ -14383,7 +14383,10 @@ func _on_diy_craft(recipe_id: String, batch_qty: int) -> void:
 		if bool(cr.get("ok", false)):
 			if villagers.manager_only:
 				var verb := "做了" if st_kind == "cooking" else "制作"
-				villagers.life.record(self, st_kind, verb + db.get_item_name(cr.output) + " ×%d" % cr.get("qty", 1), {"item_id": cr.output}, [bound_cid])
+				var out_label := String(cr.get("dish_name", ""))
+				if out_label.is_empty():
+					out_label = db.get_item_name(String(cr.output))
+				villagers.life.record(self, st_kind, verb + out_label + " ×%d" % cr.get("qty", 1), {"item_id": cr.output, "variant": String(cr.get("variant", ""))}, [bound_cid])
 				if bound_cid == "clover":
 					villagers.life.effort(2)
 				elif bd_c != null:
@@ -14396,6 +14399,7 @@ func _on_diy_craft(recipe_id: String, batch_qty: int) -> void:
 	if bool(res.get("ok", false)):
 		ValleyPocketUiTheme.play_sfx("success", self)
 		var out_iid := String(res.get("output", ""))
+		var out_var := String(res.get("variant", ""))
 		if act_c != null and is_instance_valid(act_c):
 			play_actor_interaction(act_c, "cook_stir" if st_kind == "cooking" else "craft_work", Vector3.ZERO, out_iid, "", "pickup")
 			act_c.show_pixel_bubble("sparkle", "", 1.6)
@@ -14406,7 +14410,7 @@ func _on_diy_craft(recipe_id: String, batch_qty: int) -> void:
 		if world_props != null and act_c != null and is_instance_valid(act_c) and (not (bound_cid == "clover" and is_interior_active())):
 			world_props.spawn_craft_puffs(act_c.current_anchor_pos)
 		if thumb_baker != null and thumb_baker.has_method("queue_bake_item"):
-			thumb_baker.call("queue_bake_item", out_iid, "")
+			thumb_baker.call("queue_bake_item", out_iid, out_var)
 		if ui_root != null:
 			ui_root.refresh_all_views()
 	else:
@@ -14427,7 +14431,102 @@ func _on_diy_customize(_pocket_slot: int, _variant_id: String) -> void:
 		ui_root.show_toast("改色功能暂未开放")
 
 
+func _handle_culinary_composer_payload(payload: Dictionary) -> void:
+	var ctl_now := controlled_cid.strip_edges().to_lower()
+	if ctl_now.is_empty():
+		ValleyPocketUiTheme.play_sfx("deny", self)
+		return
+	var bound_cid := String(payload.get("bound_cid", ctl_now)).strip_edges().to_lower()
+	if bound_cid.is_empty():
+		bound_cid = ctl_now
+	var bound_seq := int(payload.get("bound_control_seq", -1))
+	if bound_cid != ctl_now or (bound_seq >= 0 and bound_seq != control_switch_seq):
+		ValleyPocketUiTheme.play_sfx("deny", self)
+		return
+	var kind := String(payload.get("kind", ""))
+	var op_actor := "player" if bound_cid == "clover" else bound_cid
+	if kind == "delete_custom_recipe":
+		var del_rid := String(payload.get("recipe_id", ""))
+		var del_res := session.commit_op(op_actor, "delete_custom_recipe", func() -> Dictionary:
+			return diy.delete_custom_recipe(del_rid)
+		)
+		if bool(del_res.get("ok", false)) and ui_root != null:
+			ui_root.show_toast("已移除私房食谱")
+			ui_root.refresh_all_views()
+		return
+	if kind == "save_custom_recipe":
+		var cur_dk_s := clock.get_current_day_key() if clock != null else 0
+		var sv_res := session.commit_op(op_actor, "save_custom_recipe", func() -> Dictionary:
+			return diy.save_custom_recipe(payload, bound_cid, cur_dk_s)
+		)
+		if bool(sv_res.get("ok", false)) and ui_root != null:
+			ui_root.show_toast("已记入私房食谱")
+			ui_root.refresh_all_views()
+		return
+	var diy_blk := get_resident_diy_block_reason(bound_cid)
+	if not diy_blk.is_empty():
+		ValleyPocketUiTheme.play_sfx("deny", self)
+		if ui_root != null:
+			ui_root.show_toast(diy_blk)
+		return
+	if not _is_resident_near_craft_station(bound_cid, "cooking"):
+		ValleyPocketUiTheme.play_sfx("deny", self)
+		if ui_root != null:
+			ui_root.show_toast("需在炉灶旁烹饪")
+		return
+	var pk_c := get_resident_pockets(bound_cid)
+	var bd_c := get_resident_body(bound_cid)
+	var act_c := get_resident_actor(bound_cid)
+	if pk_c == null:
+		return
+	var dt_cook: Dictionary = clock.get_datetime() if clock != null else {"month": 6}
+	var cook_ctx := {
+		"season": clock.get_season_id() if clock != null else "",
+		"month": int(dt_cook.get("month", 6)),
+		"hemisphere": clock.hemisphere if clock != null else "north",
+		"is_lake": tile_map != null and tile_map.is_lake(),
+	}
+	var use_home: IsleHomeScript = get_resident_home(bound_cid) if has_method("get_resident_home") else (home if get_resident_home_id(bound_cid) == IsleHomesStoreScript.HERO_HOME_ID else null)
+	var use_miles: IsleNookMilesScript = nook_miles if bound_cid == "clover" else null
+	var cur_dk := clock.get_current_day_key() if clock != null else 0
+	var res := session.commit_op(op_actor, "cook_freeform", func() -> Dictionary:
+		var cr := diy.cook_freeform(payload, pk_c, use_miles, 1, {}, cook_ctx, use_home, bound_cid, cur_dk)
+		if bool(cr.get("ok", false)):
+			if villagers != null and villagers.manager_only:
+				var d_nm := String(cr.get("dish_name", "私房料理"))
+				villagers.life.record(self, "cooking", "做了%s ×%d" % [d_nm, int(cr.get("qty", 1))], {"item_id": cr.output, "variant": String(cr.get("variant", "")), "dish_name": d_nm}, [bound_cid])
+				if bound_cid == "clover":
+					villagers.life.effort(2)
+				elif bd_c != null:
+					bd_c.effort(2)
+			cr["actor_cid"] = bound_cid
+		return cr
+	)
+	if bool(res.get("ok", false)):
+		ValleyPocketUiTheme.play_sfx("success", self)
+		var out_iid := String(res.get("output", ""))
+		var out_var := String(res.get("variant", ""))
+		if act_c != null and is_instance_valid(act_c):
+			play_actor_interaction(act_c, "cook_stir", Vector3.ZERO, out_iid, "", "pickup")
+			act_c.show_pixel_bubble("sparkle", "", 1.6)
+		_play_world_foley("cook_chime")
+		if bound_cid == "clover" and companion_moment != null:
+			companion_moment.trigger_show_and_tell(self, "cooking", {"item_id": out_iid, "slot_idx": _find_first_pocket_slot_of(out_iid)})
+		if thumb_baker != null and thumb_baker.has_method("queue_bake_item"):
+			thumb_baker.call("queue_bake_item", out_iid, out_var)
+		if ui_root != null:
+			ui_root.refresh_all_views()
+	else:
+		ValleyPocketUiTheme.play_sfx("deny", self)
+		if ui_root != null:
+			var r_d := String(res.get("reason", ""))
+			ui_root.show_toast("口袋已满" if r_d == "pocket_full" else ("尚未解锁料理" if r_d == "cooking_locked" else "食材或空间不足"))
+
+
 func _on_diy_custom_craft(payload: Dictionary) -> void:
+	if String(payload.get("kind", "")) in ["freeform_cook", "save_custom_recipe", "delete_custom_recipe"]:
+		_handle_culinary_composer_payload(payload)
+		return
 	if not _require_hero_control():
 		return
 	var st_mode := "workbench"

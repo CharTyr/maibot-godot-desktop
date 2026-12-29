@@ -3,6 +3,7 @@ extends RefCounted
 const Life = preload("res://scripts/isle/social/isle_daily_life.gd")
 const Cabin = preload("res://scripts/isle/facilities/isle_cabin.gd")
 const Map = preload("res://scripts/isle/world/isle_tile_map.gd")
+const ProceduralCooking = preload("res://scripts/isle/activities/isle_procedural_cooking.gd")
 const CASH_BUFFER := 2400
 const FREE_SLOTS := 5
 const AUTO_GARDEN_OFFSETS: Array[Vector2i] = [Vector2i(5, 1), Vector2i(6, 1), Vector2i(5, 2), Vector2i(6, 2)]
@@ -51,7 +52,8 @@ static func food_count(k: Node) -> int:
 		if meta_d.get("fresh_u") is Array and not (meta_d["fresh_u"] as Array).is_empty():
 			if int((meta_d["fresh_u"] as Array)[0]) <= 0:
 				continue
-		if k.db.get_edible_stamina(iid) > 0 and k.db.get_item(iid).get("max_sips", 0) <= 1:
+		var ed_pts := int(k.db.get_slot_edible_stamina(item)) if k.db.has_method("get_slot_edible_stamina") else int(k.db.get_edible_stamina(iid))
+		if ed_pts > 0 and k.db.get_item(iid).get("max_sips", 0) <= 1:
 			total += int(item.qty)
 	return total
 
@@ -144,28 +146,98 @@ static func tidy(k: Node) -> Dictionary:
 	return {"ok": true, "earned": earned, "stored": stored}
 
 
+static func _improvise_freeform_dna(k: Node, skip: Dictionary) -> String:
+	var counts: Dictionary = {}
+	for i in k.pockets.capacity:
+		if skip.has(i):
+			continue
+		var sd: Dictionary = k.pockets.slots[i]
+		if sd.is_empty():
+			continue
+		var iid := String(sd.get("id", ""))
+		if ProceduralCooking.is_culinary_ingredient(iid, k.db):
+			counts[iid] = int(counts.get(iid, 0)) + int(sd.get("qty", 1))
+	if k.home != null and k.home.fridge_items is Array:
+		for fst in (k.home.fridge_items as Array):
+			if fst is Dictionary and not (fst as Dictionary).is_empty() and not Life.protected(fst as Dictionary):
+				var fiid := String((fst as Dictionary).get("id", ""))
+				if ProceduralCooking.is_culinary_ingredient(fiid, k.db):
+					counts[fiid] = int(counts.get(fiid, 0)) + int((fst as Dictionary).get("qty", 1))
+	if counts.is_empty():
+		return ""
+	var cands: Array[String] = []
+	for ik in counts.keys():
+		var iks := String(ik)
+		if int(counts[iks]) > 0 and not (iks in ["food_sugar", "food_brown_sugar", "weed_clump"]):
+			cands.append(iks)
+	if cands.is_empty():
+		return ""
+	cands.sort_custom(func(a: String, b: String) -> bool:
+		var qa := int(counts[a])
+		var qb := int(counts[b])
+		if qa != qb:
+			return qa > qb
+		return a < b
+	)
+	var pick_ing: Dictionary = {}
+	for ci in range(mini(2, cands.size())):
+		var cid_i := cands[ci]
+		pick_ing[cid_i] = mini(2, int(counts[cid_i]))
+	var raining := bool(k.is_currently_raining()) if k.has_method("is_currently_raining") else false
+	var method_id := "stew" if raining else "sear"
+	var glaze_id := "terra" if raining else "cream"
+	var dna := ProceduralCooking.encode_dna(method_id, glaze_id, 0, pick_ing, k.db)
+	if dna.is_empty():
+		return ""
+	if not bool(k.diy.can_cook_freeform({"variant": dna}, k.pockets, 1, skip, {}, k.home).get("ok", false)):
+		return ""
+	return "freeform:" + dna
+
+
 static func recipe(k: Node) -> String:
 	if not k.diy.cooking_unlocked:
 		return ""
 	var skip := excluded(k)
+	for crec in k.diy.get_custom_recipes():
+		var crid := String(crec.get("id", ""))
+		if not crid.is_empty() and k.diy.can_craft_on(crid, k.pockets, "cooking", 1, skip, {}, k.home).ok:
+			return crid
 	var prep := ""
 	for rid in k.diy.learned_recipes:
 		if k.diy.get_recipe_station_kind(rid) != "cooking":
 			continue
 		var data: Dictionary = k.db.get_recipe(rid)
-		if not k.diy.can_craft_on(rid, k.pockets, "cooking", 1, skip).ok:
+		if not k.diy.can_craft_on(rid, k.pockets, "cooking", 1, skip, {}, k.home).ok:
 			continue
 		if k.db.get_edible_stamina(data.output) > 0:
 			return rid
 		if data.get("cook_sub") == "prep" and k.pockets.count_item(data.output) == 0:
 			prep = rid
+	var free_dna := _improvise_freeform_dna(k, skip)
+	if not free_dna.is_empty():
+		return free_dna
 	return prep
 
 
 static func cook(k: Node, rid: String) -> Dictionary:
-	var result: Dictionary = k.diy.craft_on(rid, k.pockets, "cooking", k.nook_miles, 1, excluded(k))
+	var dt_c: Dictionary = k.clock.get_datetime() if k.get("clock") != null else {"month": 6}
+	var cook_ctx := {
+		"season": k.clock.get_season_id() if k.get("clock") != null else "",
+		"month": int(dt_c.get("month", 6)),
+		"hemisphere": k.clock.hemisphere if k.get("clock") != null else "north",
+		"is_lake": k.tile_map != null and k.tile_map.is_lake(),
+	}
+	var result: Dictionary
+	if rid.begins_with("freeform:"):
+		var dna := rid.trim_prefix("freeform:")
+		result = k.diy.cook_freeform({"variant": dna}, k.pockets, k.nook_miles, 1, excluded(k), cook_ctx, k.home, "clover")
+	else:
+		result = k.diy.craft_on(rid, k.pockets, "cooking", k.nook_miles, 1, excluded(k), cook_ctx, k.home)
 	if result.ok:
-		k.villagers.life.record(k, "cooking", "做了%s ×%d" % [k.db.get_item_name(result.output), result.qty], {"item_id": result.output, "qty": result.qty})
+		var dish_nm := String(result.get("dish_name", ""))
+		if dish_nm.is_empty():
+			dish_nm = k.db.get_item_name(result.output)
+		k.villagers.life.record(k, "cooking", "做了%s ×%d" % [dish_nm, result.qty], {"item_id": result.output, "variant": String(result.get("variant", "")), "qty": result.qty})
 		k.villagers.life.effort(2)
 	return result
 

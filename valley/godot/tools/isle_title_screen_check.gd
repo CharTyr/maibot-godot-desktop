@@ -516,10 +516,13 @@ func _check_frontend_input() -> void:
 	var r5_op2: int = r5_sm.get_last_pending_web_persist_op_id()
 	_assert(bool(r5_imp2.get("ok", false)) and String(r5_imp2.get("slot_id", "")) == "slot_2" and r5_store.is_slot_web_unconfirmed("slot_2"), "R5-P1-A Import into slot_2 staged as web_unconfirmed on IsleUiRoot")
 	# Simulate mid-close tween: close_modal sets is_open = false, IDBFS settles BEFORE m.closed fires!
+	var r5_preview_events: Array = []
+	r5_ui.save_preview_slot_changed.connect(func(d: Dictionary) -> void: r5_preview_events.append(d))
 	var prev_imm_close := IsleMotionScript.force_immediate_close
 	var prev_hl_tw := IsleMotionScript._allow_tween_in_headless_for_test
 	IsleMotionScript.force_immediate_close = false
 	IsleMotionScript._allow_tween_in_headless_for_test = true
+	r5_preview_events.clear()
 	r5_sm.close_modal()
 	_assert(not r5_sm.is_open and r5_ui.title_screen._overlay_covered, "R5-P1-A Modal is mid-close tween (is_open=false, closed signal not yet emitted)")
 	IsleSaveScript.resolve_next_web_persist_for_test(true, "", r5_op2)
@@ -532,7 +535,8 @@ func _check_frontend_input() -> void:
 		if String(ts_s.get("slot_id", "")) == "slot_2":
 			ts_slot2_r5a = ts_s
 			break
-	_assert(String(ts_slot2_r5a.get("status", "")) == "ok" and not bool(ts_slot2_r5a.get("web_unconfirmed", true)), "R5-P1-A m.closed after mid-close IDBFS settle keeps title_screen.slots fresh (slot_2=ok, never stale web_unconfirmed)", ts_slot2_r5a)
+	var r5a_emitted_sid := String((r5_preview_events.back() as Dictionary).get("slot_id", "")) if not r5_preview_events.is_empty() else ""
+	_assert(String(ts_slot2_r5a.get("status", "")) == "ok" and not bool(ts_slot2_r5a.get("web_unconfirmed", true)) and String(r5_ui.title_screen.focused_slot_id) == "slot_1" and r5_preview_events.size() == 1 and r5a_emitted_sid == "slot_1", "R5-P1-A/R6-P2 m.closed after mid-close IDBFS settle keeps slot_2 fresh AND preserves Title focus & dock preview on slot_1", [ts_slot2_r5a, r5_ui.title_screen.focused_slot_id, r5_preview_events])
 	# Reopening SaveManager from Title Screen must show slot_2 unlocked & enterable!
 	r5_ui.open_save_manager_startup(r5_store, "slot_2", r5_ui.title_screen.slots, true, "slots")
 	var r5_cta2: Dictionary = r5_sm._primary_cta_spec(r5_sm.get_selected_slot())
@@ -543,8 +547,6 @@ func _check_frontend_input() -> void:
 	r5_store.delete_slot("slot_2")
 	r5_store.set_last_active_slot("slot_1")
 	r5_ui.title_screen.sync_slots(r5_store.list_fixed_slots(), "slot_1")
-	var r5_preview_events: Array = []
-	r5_ui.save_preview_slot_changed.connect(func(d: Dictionary) -> void: r5_preview_events.append(d))
 	r5_ui.open_save_manager_startup(r5_store, "slot_1", r5_ui.title_screen.slots, true, "slots")
 	r5_sm.simulate_web_persist_for_test = true
 	IsleSaveScript.clear_pending_web_persist_ops_for_test()

@@ -63,6 +63,7 @@ var selected_index: int = 0
 var page: int = 0
 
 var _open_generation: int = 0
+var _closing_confirmed_slot_id: String = ""
 var _slot_transition_pending: bool = false
 var _pending_transition_sfx: String = ""
 var simulate_web_persist_for_test: bool = false
@@ -405,6 +406,7 @@ func open_startup(focus_slot_id: String = "", preloaded_slots: Array = [], p_can
 	else:
 		seeded = _consume_staged_fixed_slots()
 	_open_generation += 1
+	_closing_confirmed_slot_id = ""
 	_slot_transition_pending = false
 	invalidate_slot_cache()
 	if not seeded.is_empty():
@@ -444,6 +446,7 @@ func open_ingame(p_active_slot: String, p_read_only: bool = false, p_recovered_b
 	if not preloaded_slots.is_empty():
 		seeded = _clone_slot_summaries(preloaded_slots)
 	_open_generation += 1
+	_closing_confirmed_slot_id = ""
 	_slot_transition_pending = false
 	invalidate_slot_cache()
 	if not seeded.is_empty():
@@ -477,11 +480,20 @@ func open_ingame(p_active_slot: String, p_read_only: bool = false, p_recovered_b
 	queue_redraw()
 
 
+func get_closing_confirmed_slot_id() -> String:
+	return _closing_confirmed_slot_id
+
+
 func close_modal() -> void:
 	if not is_open:
 		return
 	if mode == "startup" and not can_return_to_title:
 		return
+	var sel_at_close := get_selected_slot()
+	if not sel_at_close.is_empty() and bool(sel_at_close.get("exists", false)) and not bool(sel_at_close.get("web_unconfirmed", false)) and String(sel_at_close.get("status", "ok")) != "web_unconfirmed":
+		_closing_confirmed_slot_id = String(sel_at_close.get("slot_id", ""))
+	else:
+		_closing_confirmed_slot_id = ""
 	is_open = false
 	_open_generation += 1
 	_slot_transition_pending = false

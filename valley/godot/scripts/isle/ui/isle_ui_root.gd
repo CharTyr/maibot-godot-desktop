@@ -1261,14 +1261,14 @@ func _wire_modal_signals(key: String, m: Variant) -> void:
 				if is_title_screen_open():
 					var fresh_slots: Array[Dictionary] = m.save_store.list_fixed_slots() if m.save_store != null else m.slots
 					var prev_focus := String(_title_screen.get("focused_slot_id"))
-					var sel_id := String(m.get_selected_slot_id())
-					var sel_confirmed := false
-					if not sel_id.is_empty():
+					var latched_id := String(m.call("get_closing_confirmed_slot_id")) if m.has_method("get_closing_confirmed_slot_id") else ""
+					var latched_confirmed := false
+					if not latched_id.is_empty():
 						for fs in fresh_slots:
-							if String(fs.get("slot_id", "")) == sel_id and bool(fs.get("exists", false)) and not bool(fs.get("web_unconfirmed", false)) and String(fs.get("status", "ok")) != "web_unconfirmed":
-								sel_confirmed = true
+							if String(fs.get("slot_id", "")) == latched_id and bool(fs.get("exists", false)) and not bool(fs.get("web_unconfirmed", false)) and String(fs.get("status", "ok")) != "web_unconfirmed":
+								latched_confirmed = true
 								break
-					var focus_for_title := sel_id if sel_confirmed else prev_focus
+					var focus_for_title := latched_id if latched_confirmed else prev_focus
 					_title_screen.call("sync_slots", fresh_slots, focus_for_title)
 					_title_screen.call("set_overlay_covered", false)
 					var pref_s: Variant = _title_screen.call("get_preferred_slot")

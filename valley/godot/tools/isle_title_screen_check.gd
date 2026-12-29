@@ -13,6 +13,20 @@ const IsleCritterBug3DScript = preload("res://scripts/isle/world/isle_critter_bu
 const IsleOnboardingScript = preload("res://scripts/isle/facilities/isle_onboarding.gd")
 const IsleSaveScript = preload("res://scripts/isle/core/isle_save.gd")
 
+
+class _P26AudioOrderHost extends MainValleyV3Script:
+	var saw_boot: bool = false
+	var sfx_muted_at_boot: bool = false
+	var sfx_level_at_boot: String = ""
+	var nature_muted_at_boot: bool = false
+
+	func boot_isle_kernel(_p_args: PackedStringArray, _p_custom_save_root: String = "", _startup_ui: Node = null) -> Dictionary:
+		saw_boot = true
+		sfx_muted_at_boot = ValleyPocketUiTheme.sfx_muted
+		sfx_level_at_boot = ValleyPocketUiTheme.sfx_volume_level
+		nature_muted_at_boot = (nature != null and nature.muted)
+		return {"ok": true}
+
 var _pass: int = 0
 var _fail: int = 0
 var _failures: Array[String] = []
@@ -227,19 +241,56 @@ func _check_frontend_input() -> void:
 	_assert(not title._settled_layer.visible, "Title settled layer hides cleanly when overlay_covered=true")
 	title.set_overlay_covered(false)
 	_assert(title._settled_layer.visible, "Title settled layer restores cleanly when overlay_covered=false")
+	# P2-5: Effective reduced motion preference propagates to 3D perched Robin
+	title.force_reduced_motion_for_test = true
+	title.open_title([], "", true)
+	_assert(bool(title._perch_robin.get_pose_state().get("reduced_motion", false)) and not title._perch_robin.is_processing(), "P2-5 Effective reduced-motion preference propagates to perched Robin")
+	title.force_reduced_motion_for_test = false
+	title.open_title([], "", true)
+	# P2-8: Teardown 3D SubViewport & meshes on close_title(), lazily rebuild on open_title()
+	title._perch_robin._allow_headless_scene_for_test = true
+	title._perch_robin.ensure_scene()
+	_assert(title._perch_robin.has_live_scene(), "P2-8 Perched Robin scene created when Title is open")
+	title.close_title()
+	_assert(not title._perch_robin.has_live_scene(), "P2-8 close_title() tears down perched Robin 3D SubViewport & meshes")
+	title.open_title([], "", true)
+	_assert(title._perch_robin.has_live_scene(), "P2-8 open_title() lazily rebuilds perched Robin 3D scene")
+	title._perch_robin.teardown_scene()
+	title._perch_robin._allow_headless_scene_for_test = false
 	title._activate_hit("settings")
 	_assert(ValleyPocketUiTheme._last_ui_sfx_kind == "title_panel_open", "Title panel latch")
 	title._activate_hit("primary")
-	title.free()
+	title.queue_free()
 	_assert(ValleyPocketUiTheme._last_ui_sfx_kind == "title_depart" and ValleyPocketUiTheme._last_ui_sfx_player.is_inside_tree(), "Departure survives title teardown")
 
 	var deck := IsleSaveManagerModal.new()
+	deck.set_anchors_preset(Control.PRESET_TOP_LEFT)
 	deck.size = Vector2(660, 414)
 	root.add_child(deck)
+	deck.set_anchors_preset(Control.PRESET_TOP_LEFT)
 	var store := IsleSaveScript.new(_tmp_root.path_join("sound_slots"), _tmp_root.path_join("sound_recovery"))
 	deck.setup(store)
-	DirAccess.make_dir_recursive_absolute(store.slot_dir("slot_1"))
-	deck.open_startup("slot_1", [{"slot_id": "slot_1", "exists": true, "status": "ok"}, {"slot_id": "slot_2", "exists": false}], true)
+	var seed_world := {
+		"version": IsleSaveScript.CURRENT_VERSION,
+		"world_id": "isle_sound_slot_1",
+		"world_seed": 20260501,
+		"modules": {
+			"onboarding": {"phase": "active", "player_name": "小满", "island_name": "海风岛", "player_preset": "clover"},
+			"tile_map": {"island_name": "海风岛", "hemisphere": "north", "layout_id": 0, "biome_kind": "island"},
+		},
+	}
+	store.save_slot_atomic("slot_1", seed_world, 1, 0)
+	var deck_enter_calls := [0]
+	var deck_create_calls := [0]
+	deck.create_new_slot_requested.connect(func() -> void:
+		deck_create_calls[0] = int(deck_create_calls[0]) + 1
+		deck.begin_slot_transition("cart_insert_enter")
+	)
+	deck.enter_slot_requested.connect(func(_sid: String) -> void:
+		deck_enter_calls[0] = int(deck_enter_calls[0]) + 1
+		deck.begin_slot_transition("cart_insert_enter")
+	)
+	deck.open_startup("slot_1", [], true)
 	_assert(ValleyPocketUiTheme._last_ui_sfx_kind == "save_deck_open", "Deck open")
 	_assert(deck._btn_primary_rect.has_area() and deck._btn_delete_rect.has_area() and deck._btn_export_rect.has_area(), "Occupied slot footer exposes primary, delete and export controls")
 	var key := InputEventKey.new()
@@ -254,28 +305,93 @@ func _check_frontend_input() -> void:
 	key.keycode = KEY_DOWN
 	deck._unhandled_input(key)
 	_assert(ValleyPocketUiTheme._last_ui_sfx_kind == "cart_focus_empty", "Arrow KEY_DOWN focus on empty bay")
+	# P2-7: Transition rejection MUST NOT play cart_insert_enter (plays cancel instead); acceptance plays cart_insert_enter
+	ValleyPocketUiTheme._last_ui_sfx_kind = ""
 	key.keycode = KEY_ENTER
 	deck._unhandled_input(key)
-	_assert(ValleyPocketUiTheme._last_ui_sfx_kind == "cart_insert_enter", "Enter on empty bay")
+	_assert(int(deck_create_calls[0]) == 1 and ValleyPocketUiTheme._last_ui_sfx_kind != "cart_insert_enter", "P2-7 Enter on empty bay does not prematurely play cart_insert_enter before validation", ValleyPocketUiTheme._last_ui_sfx_kind)
+	deck.finish_slot_transition({"ok": false, "reason": "simulated_reject"})
+	_assert(ValleyPocketUiTheme._last_ui_sfx_kind == "cancel", "P2-7 Rejected empty-bay transition plays cancel instead of cart_insert_enter", ValleyPocketUiTheme._last_ui_sfx_kind)
+	deck._unhandled_input(key)
+	deck.finish_slot_transition({"ok": true})
+	_assert(ValleyPocketUiTheme._last_ui_sfx_kind == "cart_insert_enter", "P2-7 Accepted empty-bay transition plays cart_insert_enter", ValleyPocketUiTheme._last_ui_sfx_kind)
 	click.position = (deck._card_rects[0].rect as Rect2).get_center()
 	click.pressed = true
 	deck._gui_input(click)
 	click.pressed = false
 	deck._gui_input(click)
 	_assert(ValleyPocketUiTheme._last_ui_sfx_kind == "cart_focus_occupied", "Mouse selects occupied cartridge")
+	ValleyPocketUiTheme._last_ui_sfx_kind = ""
 	deck._activate_hit("primary_cta")
-	_assert(ValleyPocketUiTheme._last_ui_sfx_kind == "cart_insert_enter", "Enter occupied slot")
+	_assert(int(deck_enter_calls[0]) == 1 and ValleyPocketUiTheme._last_ui_sfx_kind != "cart_insert_enter", "P2-7 Occupied slot entry does not prematurely play cart_insert_enter")
+	deck.finish_slot_transition({"ok": false, "reason": "slot_missing"})
+	_assert(ValleyPocketUiTheme._last_ui_sfx_kind == "cancel", "P2-7 Rejected occupied-slot transition plays cancel")
+	deck._activate_hit("primary_cta")
+	deck.finish_slot_transition({"ok": true})
+	_assert(ValleyPocketUiTheme._last_ui_sfx_kind == "cart_insert_enter", "P2-7 Accepted occupied-slot transition plays cart_insert_enter")
+	# P1: Web async IDBFS persist defers cart_delete_eject and cart_write_seal until sync settles
+	deck.simulate_web_persist_for_test = true
 	deck.request_delete_selected()
 	_assert(ValleyPocketUiTheme._last_ui_sfx_kind == "cart_delete_arm", "Delete arm")
+	var deletion_web := deck.confirm_delete_selected()
+	_assert(deletion_web.ok and deck.has_pending_web_persist() and ValleyPocketUiTheme._last_ui_sfx_kind != "cart_delete_eject", "P1 Web delete defers cart_delete_eject until IDBFS sync completes", ValleyPocketUiTheme._last_ui_sfx_kind)
+	deck.resolve_web_persist_for_test(false, "quota_exceeded")
+	_assert(not deck.has_pending_web_persist() and ValleyPocketUiTheme._last_ui_sfx_kind == "cancel" and deck._feedback_is_error, "P1 Failed Web delete IDBFS sync plays cancel and suppresses cart_delete_eject", ValleyPocketUiTheme._last_ui_sfx_kind)
+	# Web import pending -> success & failure
+	ValleyPocketUiTheme._last_ui_sfx_kind = ""
+	deck._finish_import_result({"ok": true, "slot_id": "slot_1", "summary": {"player_name": "小满", "island_name": "海风岛"}}, "")
+	_assert(deck.has_pending_web_persist() and ValleyPocketUiTheme._last_ui_sfx_kind != "cart_write_seal", "P1 Web import defers cart_write_seal until IDBFS sync completes", ValleyPocketUiTheme._last_ui_sfx_kind)
+	deck.resolve_web_persist_for_test(false, "idbfs_err")
+	_assert(ValleyPocketUiTheme._last_ui_sfx_kind == "cancel" and deck._feedback_is_error, "P1 Failed Web import IDBFS sync plays cancel and suppresses cart_write_seal", ValleyPocketUiTheme._last_ui_sfx_kind)
+	deck._finish_import_result({"ok": true, "slot_id": "slot_1", "summary": {"player_name": "小满", "island_name": "海风岛"}}, "")
+	deck.resolve_web_persist_for_test(true)
+	_assert(ValleyPocketUiTheme._last_ui_sfx_kind == "cart_write_seal" and not deck._feedback_is_error, "P1 Succeeded Web import IDBFS sync plays cart_write_seal", ValleyPocketUiTheme._last_ui_sfx_kind)
+	# Re-seed slot_1 & test desktop (non-Web) immediate delete eject + import seal
+	deck.simulate_web_persist_for_test = false
+	store.save_slot_atomic("slot_1", seed_world, 1, 0)
+	deck.open_startup("slot_1", [], true)
+	deck.request_delete_selected()
 	var deletion := deck.confirm_delete_selected()
-	_assert(deletion.ok and ValleyPocketUiTheme._last_ui_sfx_kind == "cart_delete_eject", "Successful deletion ejects")
+	_assert(deletion.ok and ValleyPocketUiTheme._last_ui_sfx_kind == "cart_delete_eject", "Successful desktop deletion ejects immediately")
 	deck._finish_import_result({"ok": false}, "")
 	_assert(ValleyPocketUiTheme._last_ui_sfx_kind != "cart_write_seal", "Failed import has no seal")
 	deck._finish_import_result({"ok": true, "slot_id": "slot_1"}, "")
-	_assert(ValleyPocketUiTheme._last_ui_sfx_kind == "cart_write_seal", "Import completion seal")
+	_assert(ValleyPocketUiTheme._last_ui_sfx_kind == "cart_write_seal", "Desktop import completion seal")
+	# P2-1: 440x276 Import sub-mode with 5 bundles + feedback strip keeps all rows inside _lcd_rect above pagination
+	deck._sub_mode = "import"
+	deck._bundles = []
+	for bi in range(5):
+		deck._bundles.append({
+			"filename": "homestead_%d.mvsave.json" % (bi + 1),
+			"abs_path": _tmp_root.path_join("homestead_%d.mvsave.json" % (bi + 1)),
+			"player_name": "小满%d" % (bi + 1),
+			"island_name": "海风岛%d" % (bi + 1),
+			"is_lake": (bi % 2 == 1),
+			"days_played": bi + 1,
+			"total_bells": 1200 * (bi + 1),
+			"ugc_count": bi,
+			"exported_at_unix": 1781488800,
+		})
+	for imp_fb in ["", "已导出存档包：homestead_1.mvsave.json"]:
+		deck._feedback_text = imp_fb
+		deck.size = Vector2(440, 276)
+		deck._bundle_page = 0
+		deck._layout_dirty = true
+		deck._compute_layout()
+		var imp_audit: Dictionary = deck.get_layout_audit()
+		var all_enclosed := true
+		var pag_y: float = deck._pag_prev_rect.position.y
+		for ce in deck._card_rects:
+			var cr: Rect2 = ce["rect"] as Rect2
+			if cr.position.y < deck._lcd_rect.position.y or cr.end.y > deck._lcd_rect.end.y or (deck._pag_prev_rect.has_area() and cr.end.y > pag_y - 2.0):
+				all_enclosed = false
+		_assert(deck._effective_bundles_per_page() == 2 and deck._card_rects.size() == 2 and int(imp_audit["overflow"]) == 0 and int(imp_audit["internal_overlaps"]) == 0 and all_enclosed, "P2-1 Import 440x276 5-bundle layout clean (fb=%s)" % ("on" if not imp_fb.is_empty() else "off"), [imp_audit, deck._card_rects, deck._lcd_rect, deck._pag_prev_rect])
+	deck._activate_hit("pag_next")
+	_assert(deck._bundle_page == 1 and deck._selected_bundle_idx == 2, "P2-1 Import pagination advances by effective bundles-per-page (2)")
+	deck._sub_mode = "slots"
 	deck.close_modal()
 	_assert(ValleyPocketUiTheme._last_ui_sfx_kind == "save_deck_close", "Deck close")
-	deck.free()
+	deck.queue_free()
 	for player in ValleyPocketUiTheme._sfx_players:
 		player.stop()
 	ValleyPocketUiTheme.sfx_muted = muted
@@ -938,10 +1054,86 @@ func _run_all() -> void:
 	sm.select_slot_by_id(slot_island)
 	var export_result: Dictionary = sm.trigger_export_selected(_tmp_root.path_join("audio_check.mvsave.json"))
 	_assert(export_result.ok and ValleyPocketUiTheme._last_ui_sfx_kind == "cart_write_seal", "6.16 Export success plays a seal", export_result)
+	# P2-3: In-game mode selecting empty slot_3 elevates 新建家园 to single Coral primary CTA
+	sm.select_slot_by_id(slot_lake)
+	_assert(not sm.is_new_slot_primary_cta(), "6.17 P2-3 In-game occupied slot keeps 新建家园 secondary")
+	sm.select_slot_by_id("slot_3")
+	_assert(sm.is_new_slot_primary_cta() and String(sm._primary_cta_spec(sm.get_selected_slot()).get("tone", "")) == "coral", "6.18 P2-3 In-game empty slot elevates 新建家园 to Coral primary CTA")
+	# P1: In-game manual save in Web async mode defers cart_write_seal until save_synced (and suppresses on save_sync_failed)
+	sm.select_slot_by_id(slot_lake)
+	sm.simulate_web_persist_for_test = true
+	ValleyPocketUiTheme._last_ui_sfx_kind = ""
+	sm._activate_hit("hdr_save")
+	_assert(k._pending_manual_save_seal and ValleyPocketUiTheme._last_ui_sfx_kind != "cart_write_seal", "6.19 P1 Web manual save defers cart_write_seal until save_synced", ValleyPocketUiTheme._last_ui_sfx_kind)
+	k._on_web_lifecycle_flush(["save_sync_failed"])
+	_assert(not k._pending_manual_save_seal and ValleyPocketUiTheme._last_ui_sfx_kind == "cancel", "6.20 P1 Web manual save_sync_failed plays cancel and suppresses seal", ValleyPocketUiTheme._last_ui_sfx_kind)
+	ValleyPocketUiTheme._last_ui_sfx_kind = ""
+	sm._activate_hit("hdr_save")
+	_assert(k._pending_manual_save_seal and ValleyPocketUiTheme._last_ui_sfx_kind != "cart_write_seal", "6.21 P1 Second Web manual save defers seal cleanly")
+	k._on_web_lifecycle_flush(["save_synced"])
+	_assert(not k._pending_manual_save_seal and ValleyPocketUiTheme._last_ui_sfx_kind == "cart_write_seal", "6.22 P1 Web manual save_synced plays cart_write_seal", ValleyPocketUiTheme._last_ui_sfx_kind)
+	sm.simulate_web_persist_for_test = false
 	sm.close_modal()
 	ValleyPocketUiTheme.sfx_muted = muted
 	ValleyPocketUiTheme.sfx_volume_level = level
 	ValleyPocketUiTheme._sfx_audio_allowed = allowed
+
+	# P2-2: Centered fallback (use_live_3d_backdrop == false) Step 1 & Step 4 layout clean at 440x276
+	var ob_fb := IsleOnboardingUi.new()
+	ob_fb.size = Vector2(440, 276)
+	root.add_child(ob_fb)
+	ob_fb.use_live_3d_backdrop = false
+	ob_fb.open_checkin()
+	ob_fb.use_live_3d_backdrop = false
+	ob_fb.step = 1
+	ob_fb._layout_dirty = true
+	ob_fb._sync_controls()
+	var fb_st1: Rect2 = ob_fb._partner_studio_rect
+	var fb_bk1 := Rect2(ob_fb._back_btn.position, ob_fb._back_btn.size)
+	_assert(fb_st1.end.y <= fb_bk1.position.y - 6.0 and not fb_st1.intersects(fb_bk1), "6.23 P2-2 Centered fallback Step 1 left column clears footer at 440x276", [fb_st1, fb_bk1])
+	ob_fb.step = 4
+	ob_fb._layout_dirty = true
+	ob_fb._sync_controls()
+	var fb_st4: Rect2 = ob_fb._studio_rect
+	var fb_bk4 := Rect2(ob_fb._back_btn.position, ob_fb._back_btn.size)
+	_assert(fb_st4.end.y <= fb_bk4.position.y - 6.0 and not fb_st4.intersects(fb_bk4), "6.24 P2-2 Centered fallback Step 4 left column clears footer at 440x276", [fb_st4, fb_bk4])
+	ob_fb.free()
+
+	# P2-4: Studio check-in preview records ('isle_checkin_preview' & 'isle_partner_checkin_preview') are evicted on check-in teardown
+	var reg_chk := ValleyCharacterRegistry.get_shared(game.catalog)
+	IsleCloset.bake_live_player_record(IsleOnboardingScript.get_preset_base_recipe("clover"), null, null, reg_chk, "麦麦", "isle_checkin_preview")
+	IsleCloset.bake_live_player_record(IsleOnboardingScript.get_partner_preset_recipe("scholar"), null, null, reg_chk, "搭档", "isle_partner_checkin_preview")
+	_assert(reg_chk.has_character("isle_checkin_preview") and reg_chk.has_character("isle_partner_checkin_preview"), "6.25 P2-4 Studio checkin preview records exist before teardown")
+	k._clear_checkin_pier_preview_actors()
+	_assert(not reg_chk.has_character("isle_checkin_preview") and not reg_chk.has_character("isle_partner_checkin_preview"), "6.26 P2-4 _clear_checkin_pier_preview_actors evicts both studio checkin preview records")
+
+	# P2-6: Desktop cold start applies persisted user://audio_settings.json BEFORE boot_isle_kernel() opens TitleScreen
+	var p26_f := FileAccess.open(audio_cfg_path, FileAccess.WRITE)
+	if p26_f != null:
+		p26_f.store_string(JSON.stringify({"sfx_muted": true, "sfx_volume": "off", "ambience_muted": true, "ambience_volume": "off"}))
+		p26_f.close()
+	ValleyPocketUiTheme.sfx_muted = false
+	ValleyPocketUiTheme.sfx_volume_level = "medium"
+	var cold_host := _P26AudioOrderHost.new()
+	cold_host.name = "ColdStartAudioOrderHost"
+	cold_host._isle_custom_save_root = _tmp_root.path_join("cold_p26")
+	DirAccess.make_dir_recursive_absolute(cold_host._isle_custom_save_root)
+	root.add_child(cold_host)
+	await process_frame
+	_assert(cold_host.saw_boot and cold_host.sfx_muted_at_boot and cold_host.sfx_level_at_boot == "off" and cold_host.nature_muted_at_boot, "6.27 P2-6 Desktop cold start applies persisted audio settings strictly BEFORE boot_isle_kernel()", [cold_host.saw_boot, cold_host.sfx_muted_at_boot, cold_host.sfx_level_at_boot, cold_host.nature_muted_at_boot])
+	cold_host.queue_free()
+	await process_frame
+	# Restore exact original user://audio_settings.json bytes (or absence)
+	if had_audio_cfg:
+		var rf_end := FileAccess.open(audio_cfg_path, FileAccess.WRITE)
+		if rf_end != null:
+			rf_end.store_buffer(orig_audio_bytes)
+			rf_end.close()
+	elif FileAccess.file_exists(audio_cfg_path):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(audio_cfg_path))
+	game._apply_saved_audio_settings()
+	var end_cfg_match := (FileAccess.file_exists(audio_cfg_path) == had_audio_cfg) and ((not had_audio_cfg) or FileAccess.get_file_as_bytes(audio_cfg_path) == orig_audio_bytes)
+	_assert(end_cfg_match, "6.28 Exact user://audio_settings.json state restored 1:1 after P2-6 cold-start check")
 
 	# Clean up
 	game.queue_free()

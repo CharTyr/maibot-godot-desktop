@@ -1201,7 +1201,7 @@ func _sync_controls() -> void:
 				var rst_w := 108.0 if is_desk else 100.0
 				_reset_avatar_rect = Rect2(rx, _studio_rect.position.y, rst_w, st_h)
 		elif step == 1:
-			var body_top1 := roundf(stub_y + (12.0 if is_desk else 9.0))
+			var body_top1 := roundf(stub_y + (12.0 if is_desk else 8.0))
 			var body_bot1 := roundf(btn_y - (10.0 if is_desk else 8.0))
 			var left_w := 148.0 if is_wide_raw else (136.0 if is_desk else 122.0)
 			var port_h := 134.0 if is_wide_raw else (120.0 if is_desk else 104.0)
@@ -1209,6 +1209,14 @@ func _sync_controls() -> void:
 			var edit_h1 := 28.0 if is_wide_raw else (26.0 if is_desk else 25.0)
 			var st_h1 := 28.0 if is_wide_raw else (26.0 if is_desk else 25.0)
 			var gap_sm := 8.0 if is_desk else 6.0
+			var avail_left_h := maxf(108.0, body_bot1 - body_top1)
+			if avail_left_h < 176.0:
+				lbl_h = 16.0
+				edit_h1 = 22.0
+				st_h1 = 22.0
+				gap_sm = 4.0
+			var max_port_h := maxf(48.0, avail_left_h - lbl_h - edit_h1 - gap_sm - st_h1)
+			port_h = roundf(minf(port_h, max_port_h))
 			var left_total := port_h + lbl_h + edit_h1 + gap_sm + st_h1
 			var ly0 := roundf(body_top1 + maxf(0.0, (body_bot1 - body_top1 - left_total) * 0.5))
 			var lx := roundf(cx + pad)
@@ -1287,8 +1295,10 @@ func _sync_controls() -> void:
 			var body_bot4 := roundf(btn_y - (12.0 if is_desk else 10.0))
 			var port_w4 := 152.0 if is_wide_raw else (136.0 if is_desk else 122.0)
 			var port_h4 := 140.0 if is_wide_raw else (122.0 if is_desk else 110.0)
-			var st_h := 30.0 if is_desk else 28.0
-			var st_gap := 10.0 if is_desk else 8.0
+			var st_h := 30.0 if is_desk else 26.0
+			var st_gap := 10.0 if is_desk else 6.0
+			var max_port_h4 := maxf(64.0, body_bot4 - body_top4 - st_gap - st_h)
+			port_h4 = roundf(minf(port_h4, max_port_h4))
 			var total_h4 := port_h4 + st_gap + st_h
 			var py0 := roundf(body_top4 + maxf(0.0, (body_bot4 - body_top4 - total_h4) * 0.5))
 			_step0_port_rect = Rect2(roundf(cx + pad), py0, port_w4, port_h4)

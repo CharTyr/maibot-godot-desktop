@@ -147,6 +147,7 @@ func _ready() -> void:
 		_start_with_selector(launch_args)
 		return
 	_build_world_host()
+	_apply_saved_audio_settings()
 	var boot_res := boot_isle_kernel(launch_args, _isle_custom_save_root)
 	if not bool(boot_res.get("ok", false)):
 		_report_boot_failure(boot_res)
@@ -305,7 +306,7 @@ func _choose_existing_slot(slot_id: String) -> void:
 func _queue_startup_choice(choice: Callable) -> void:
 	var began := false
 	if _startup_ui.is_modal_open("save_manager_modal"):
-		began = _startup_ui.save_manager_modal.begin_slot_transition()
+		began = _startup_ui.save_manager_modal.begin_slot_transition("cart_insert_enter")
 	elif _startup_ui.is_title_screen_open():
 		began = _startup_ui.title_screen.begin_transition()
 	if began:
@@ -324,8 +325,13 @@ func _open_existing_slot(slot_id: String) -> Dictionary:
 func _commit_startup_choice() -> bool:
 	if not _startup_choice.is_valid():
 		return false
+	var was_save_modal: bool = (_startup_ui != null and bool(_startup_ui.is_modal_open("save_manager_modal")))
 	var result: Dictionary = _startup_choice.call()
 	_startup_choice = Callable()
+	if bool(result.get("ok", false)) and not bool(result.get("noop", false)) and was_save_modal:
+		var sfx_sc := load("res://scripts/isle/ui/isle_frontend_sfx.gd")
+		if sfx_sc != null:
+			sfx_sc.play_frontend_sfx("cart_insert_enter", self)
 	if _startup_ui == null:
 		return true
 	if _startup_ui.is_modal_open("save_manager_modal"):

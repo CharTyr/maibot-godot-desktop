@@ -63,6 +63,10 @@ var page: int = 0
 
 var _open_generation: int = 0
 var _slot_transition_pending: bool = false
+var _pending_transition_sfx: String = ""
+var simulate_web_persist_for_test: bool = false
+var _web_persist_seq: int = 0
+var _pending_web_persist_ops: Array[Dictionary] = []
 var _cached_fixed_slots: Array[Dictionary] = []
 var _cached_fixed_slots_gen: int = -1
 var _cached_fixed_slots_store_id: int = 0
@@ -127,6 +131,7 @@ func _ready() -> void:
 func _exit_tree() -> void:
 	invalidate_slot_cache()
 	_cleanup_web_import()
+	_pending_web_persist_ops.clear()
 	_portrait_cache.clear()
 
 
@@ -876,17 +881,30 @@ func _layout_slots_subview(footer_y: float, footer_h: float, pad: float) -> void
 		_btn_delete_rect = Rect2(roundf(_btn_export_rect.position.x - del_detent - del_w), footer_y, del_w, footer_h)
 
 
+func _effective_bundles_per_page() -> int:
+	var inner_pad := 6.0 if _is_compact else 9.0
+	var header_note_h := 18.0 if _is_compact else 20.0
+	var pag_h := 22.0 if _bundles.size() > 2 else 0.0
+	var avail_h := _lcd_rect.size.y - inner_pad * 2.0 - header_note_h - (pag_h + 4.0 if pag_h > 0.0 else 0.0)
+	if avail_h < 132.0:
+		return 2
+	return BUNDLES_PER_PAGE
+
+
 func _layout_import_subview(footer_y: float, footer_h: float, pad: float) -> void:
-	var total_pages := maxi(1, int(ceilf(float(_bundles.size()) / float(BUNDLES_PER_PAGE))))
+	var per_page := _effective_bundles_per_page()
+	var total_pages := maxi(1, int(ceilf(float(_bundles.size()) / float(per_page))))
 	_bundle_page = clampi(_bundle_page, 0, total_pages - 1)
 	var pag_h := 22.0 if total_pages > 1 else 0.0
-	var inner_pad := 7.0 if _is_compact else 9.0
-	var header_note_h := 20.0
-	var avail_h := _lcd_rect.size.y - inner_pad * 2.0 - header_note_h - (pag_h + 4.0 if pag_h > 0.0 else 0.0)
-	var gap_y := 5.0
-	var row_h := clampf(floorf((avail_h - gap_y * float(BUNDLES_PER_PAGE - 1)) / float(BUNDLES_PER_PAGE)), 42.0, 60.0)
-	var start_idx := _bundle_page * BUNDLES_PER_PAGE
-	var end_idx := mini(_bundles.size(), start_idx + BUNDLES_PER_PAGE)
+	var inner_pad := 6.0 if _is_compact else 9.0
+	var header_note_h := 18.0 if _is_compact else 20.0
+	var pag_reserve := (pag_h + 4.0) if pag_h > 0.0 else 0.0
+	var avail_h := maxf(32.0, _lcd_rect.size.y - inner_pad * 2.0 - header_note_h - pag_reserve)
+	var gap_y := 4.0 if _is_compact else 5.0
+	var max_row_h := floorf((avail_h - gap_y * float(maxi(0, per_page - 1))) / float(per_page))
+	var row_h := clampf(max_row_h, 28.0, 60.0)
+	var start_idx := _bundle_page * per_page
+	var end_idx := mini(_bundles.size(), start_idx + per_page)
 	var cx := roundf(_lcd_rect.position.x + inner_pad)
 	var cw := roundf(_lcd_rect.size.x - inner_pad * 2.0)
 	var cy := roundf(_lcd_rect.position.y + inner_pad + header_note_h)
@@ -987,11 +1005,18 @@ func _preferred_slot_index() -> int:
 	return 0
 
 
+func is_new_slot_primary_cta() -> bool:
+	var can_create := _has_free_slot()
+	var sel := get_selected_slot()
+	var sel_exists := not sel.is_empty() and bool(sel.get("exists", false))
+	return can_create and (not _has_saved_slot() or not sel_exists)
+
+
 func _primary_cta_spec(sel: Dictionary) -> Dictionary:
 	if sel.is_empty():
 		return {"label": "进入家园", "icon": "check", "tone": "locked", "enabled": false, "action": "none"}
 	if not bool(sel.get("exists", false)):
-		var can_new := (mode == "startup")
+		var can_new := _has_free_slot()
 		return {"label": "新建家园", "icon": "sparkle", "tone": "coral" if can_new else "locked", "enabled": can_new, "action": "create_slot"}
 	var st := String(sel.get("status", "ok"))
 	var sid := String(sel.get("slot_id", ""))
@@ -1067,16 +1092,86 @@ func trigger_export_selected(dest_path: String = "") -> Dictionary:
 	return res
 
 
+func _is_web_async_persist() -> bool:
+	return OS.has_feature("web") or simulate_web_persist_for_test
+
+
+func has_pending_web_persist() -> bool:
+	return not _pending_web_persist_ops.is_empty()
+
+
+func _dispatch_persist_completion(cue: String, reason: String, ok_msg: String, fail_msg: String) -> void:
+	if not _is_web_async_persist():
+		FrontendSfx.play_frontend_sfx(cue, self)
+		set_feedback(ok_msg, false)
+		return
+	set_feedback("正在保存到浏览器…", false)
+	_web_persist_seq += 1
+	var op_id := _web_persist_seq
+	var entry: Dictionary = {
+		"id": op_id,
+		"cue": cue,
+		"reason": reason,
+		"ok_msg": ok_msg,
+		"fail_msg": fail_msg,
+		"js_cb": null,
+	}
+	_pending_web_persist_ops.append(entry)
+	if OS.has_feature("web"):
+		var win := JavaScriptBridge.get_interface("window")
+		if win != null and bool(JavaScriptBridge.eval("typeof window._mvSyncIdbfs === 'function'", true)):
+			var cb := JavaScriptBridge.create_callback(func(args: Array) -> void:
+				var ok_v := (not args.is_empty()) and bool(args[0])
+				var err_s := String(args[1]) if args.size() >= 2 and args[1] != null else ""
+				_settle_web_persist_op(op_id, ok_v, err_s)
+			)
+			entry["js_cb"] = cb
+			win._mvSyncIdbfs(reason, cb)
+		else:
+			_settle_web_persist_op.call_deferred(op_id, true, "")
+
+
+func _settle_web_persist_op(op_id: int, ok: bool, err_msg: String = "") -> void:
+	var found_idx := -1
+	for i in range(_pending_web_persist_ops.size()):
+		if int(_pending_web_persist_ops[i].get("id", -1)) == op_id:
+			found_idx = i
+			break
+	if found_idx < 0:
+		return
+	var entry: Dictionary = _pending_web_persist_ops[found_idx]
+	_pending_web_persist_ops.remove_at(found_idx)
+	if not is_inside_tree() or not is_open:
+		return
+	if ok:
+		FrontendSfx.play_frontend_sfx(String(entry.get("cue", "cart_write_seal")), self)
+		set_feedback(String(entry.get("ok_msg", "")), false)
+	else:
+		ValleyPocketUiTheme.play_sfx("cancel", self)
+		var fm := String(entry.get("fail_msg", "浏览器保存失败，请重试"))
+		if not err_msg.is_empty():
+			fm = "%s（%s）" % [fm, err_msg]
+		set_feedback(fm, true)
+
+
+func resolve_web_persist_for_test(ok: bool, err_msg: String = "") -> bool:
+	if _pending_web_persist_ops.is_empty():
+		return false
+	var op_id := int(_pending_web_persist_ops[0].get("id", -1))
+	_settle_web_persist_op(op_id, ok, err_msg)
+	return true
+
+
 func _finish_import_result(res: Dictionary, src_label: String) -> Dictionary:
 	invalidate_slot_cache()
 	if bool(res.get("ok", false)):
 		var new_id := String(res.get("slot_id", ""))
-		play_write_seal()
 		_sub_mode = "slots"
 		_tab_anim_s = 0.0
 		refresh_slots(new_id, true)
 		var sum_d: Dictionary = res.get("summary", {}) as Dictionary
-		set_feedback("已导入「%s · %s」为独立新档" % [String(sum_d.get("player_name", "麦麦")), String(sum_d.get("island_name", new_id))], false)
+		var ok_msg := "已导入「%s · %s」为独立新档" % [String(sum_d.get("player_name", "麦麦")), String(sum_d.get("island_name", new_id))]
+		_dispatch_persist_completion("cart_write_seal", "import_slot", ok_msg, "浏览器保存导入存档失败，请重试")
 		_emit_selected_biome_preview()
 		slot_imported.emit(new_id, src_label)
 	else:
@@ -1105,9 +1200,8 @@ func trigger_recover_selected() -> Dictionary:
 	var res := save_store.recover_slot_from_backup(sid)
 	if bool(res.get("ok", false)):
 		var new_id := String(res.get("restored_slot", ""))
-		play_write_seal()
 		refresh_slots(new_id, true)
-		set_feedback("已从备份恢复为可写新档（原异常档已保留未覆盖）", false)
+		_dispatch_persist_completion("cart_write_seal", "recover_slot", "已从备份恢复为可写新档（原异常档已保留未覆盖）", "浏览器保存恢复档失败，请重试")
 		_emit_selected_biome_preview()
 		slot_recovered.emit(sid, new_id)
 	else:
@@ -1152,12 +1246,12 @@ func confirm_delete_selected() -> Dictionary:
 	var res := save_store.delete_slot(sid)
 	_confirm_delete_slot = ""
 	if bool(res.get("ok", false)):
-		FrontendSfx.play_frontend_sfx("cart_delete_eject", self)
 		refresh_slots("", true)
-		set_feedback("已删除存档「%s」" % isl_nm, false)
+		_dispatch_persist_completion("cart_delete_eject", "delete_slot", "已删除存档「%s」" % isl_nm, "浏览器同步删除失败，请重试")
 		_emit_selected_biome_preview()
 		slot_deleted.emit(sid)
 	else:
+		ValleyPocketUiTheme.play_sfx("cancel", self)
 		set_feedback("删除失败：%s" % String(res.get("reason", "delete_failed")), true)
 	return res
 
@@ -1277,21 +1371,22 @@ func creation_target() -> String:
 	return ""
 
 
-func begin_slot_transition() -> bool:
+func begin_slot_transition(sfx_on_ok: String = "") -> bool:
 	if _slot_transition_pending or not is_open:
 		return false
 	_slot_transition_pending = true
+	_pending_transition_sfx = sfx_on_ok
 	_kstate.reset(self)
 	set_feedback("正在切换家园…")
 	return true
 
 
-func queue_slot_transition(request: Callable) -> void:
-	if begin_slot_transition():
-		_dispatch_slot_transition.call_deferred(request, _open_generation)
+func queue_slot_transition(request: Callable, sfx_on_ok: String = "") -> void:
+	if begin_slot_transition(sfx_on_ok):
+		_dispatch_slot_transition.call_deferred(request, _open_generation, sfx_on_ok)
 
 
-func _dispatch_slot_transition(request: Callable, generation: int) -> void:
+func _dispatch_slot_transition(request: Callable, generation: int, sfx_on_ok: String = "") -> void:
 	# Let the SubViewport finish dispatching input before removing the active scene.
 	if OS.has_feature("web"):
 		await RenderingServer.frame_post_draw
@@ -1300,20 +1395,31 @@ func _dispatch_slot_transition(request: Callable, generation: int) -> void:
 		await get_tree().process_frame
 	if not is_inside_tree() or not is_open or generation != _open_generation:
 		return
+	var host_ctx: Node = get_tree().root if get_tree() != null else self
 	var result: Dictionary = request.call()
+	if bool(result.get("ok", false)) and not bool(result.get("noop", false)) and not sfx_on_ok.is_empty():
+		_pending_transition_sfx = ""
+		if host_ctx != null and is_instance_valid(host_ctx):
+			FrontendSfx.play_frontend_sfx(sfx_on_ok, host_ctx)
 	finish_slot_transition(result)
 
 
 func finish_slot_transition(result: Dictionary) -> void:
+	var sfx_to_play := _pending_transition_sfx
+	_pending_transition_sfx = ""
 	if not is_inside_tree():
 		return
 	_slot_transition_pending = false
-	if not result.get("ok", false):
-		var reason := String(result.get("reason", "slot_transition_failed"))
-		push_warning("Slot transition stopped reason=%s" % reason)
-		refresh_slots(get_selected_slot_id())
-		_emit_selected_biome_preview()
-		set_feedback("切换家园失败，%s" % reason, true)
+	if bool(result.get("ok", false)):
+		if not bool(result.get("noop", false)) and not sfx_to_play.is_empty():
+			FrontendSfx.play_frontend_sfx(sfx_to_play, self)
+		return
+	var reason := String(result.get("reason", "slot_transition_failed"))
+	push_warning("Slot transition stopped reason=%s" % reason)
+	ValleyPocketUiTheme.play_sfx("cancel", self)
+	refresh_slots(get_selected_slot_id())
+	_emit_selected_biome_preview()
+	set_feedback("切换家园失败，%s" % reason, true)
 
 
 func _activate_hit(hit_id: String) -> void:
@@ -1330,7 +1436,6 @@ func _activate_hit(hit_id: String) -> void:
 					invalidate_slot_cache()
 					_compute_layout()
 					queue_redraw()
-					FrontendSfx.play_frontend_sfx("cart_insert_enter", self)
 					create_new_slot_requested.emit()
 					return
 				if changed:
@@ -1368,8 +1473,9 @@ func _activate_hit(hit_id: String) -> void:
 				_emit_selected_biome_preview()
 				queue_redraw()
 			elif _sub_mode == "import" and _bundle_page > 0:
+				var per_pb := _effective_bundles_per_page()
 				_bundle_page -= 1
-				_selected_bundle_idx = _bundle_page * BUNDLES_PER_PAGE
+				_selected_bundle_idx = _bundle_page * per_pb
 				ValleyPocketUiTheme.play_sfx("tab", self)
 				_compute_layout()
 				queue_redraw()
@@ -1385,10 +1491,11 @@ func _activate_hit(hit_id: String) -> void:
 					_emit_selected_biome_preview()
 					queue_redraw()
 			else:
-				var tpb := maxi(1, int(ceilf(float(_bundles.size()) / float(BUNDLES_PER_PAGE))))
+				var per_pn := _effective_bundles_per_page()
+				var tpb := maxi(1, int(ceilf(float(_bundles.size()) / float(per_pn))))
 				if _bundle_page + 1 < tpb:
 					_bundle_page += 1
-					_selected_bundle_idx = mini(_bundles.size() - 1, _bundle_page * BUNDLES_PER_PAGE)
+					_selected_bundle_idx = mini(_bundles.size() - 1, _bundle_page * per_pn)
 					ValleyPocketUiTheme.play_sfx("tab", self)
 					_compute_layout()
 					queue_redraw()
@@ -1398,7 +1505,6 @@ func _activate_hit(hit_id: String) -> void:
 				set_feedback("3 个存档槽已满，请先删除一个空位再新建", true)
 				return
 			invalidate_slot_cache()
-			FrontendSfx.play_frontend_sfx("cart_insert_enter", self)
 			create_new_slot_requested.emit()
 		"open_import":
 			_sub_mode = "import"
@@ -1432,11 +1538,9 @@ func _activate_hit(hit_id: String) -> void:
 				var sid := String(sel.get("slot_id", ""))
 				if not sid.is_empty():
 					invalidate_slot_cache()
-					FrontendSfx.play_frontend_sfx("cart_insert_enter", self)
 					enter_slot_requested.emit(sid)
 			elif act == "create_slot":
 				invalidate_slot_cache()
-				FrontendSfx.play_frontend_sfx("cart_insert_enter", self)
 				create_new_slot_requested.emit()
 		"imp_back":
 			_sub_mode = "slots"
@@ -1579,8 +1683,9 @@ func _unhandled_input(event: InputEvent) -> void:
 				_select_slot_index(maxi(0, selected_index - 1))
 				get_viewport().set_input_as_handled()
 			elif _sub_mode == "import" and _bundles.size() > 1:
+				var per_up := _effective_bundles_per_page()
 				_selected_bundle_idx = maxi(0, _selected_bundle_idx - 1)
-				_bundle_page = _selected_bundle_idx / BUNDLES_PER_PAGE
+				_bundle_page = _selected_bundle_idx / per_up
 				ValleyPocketUiTheme.play_sfx("cursor", self)
 				_compute_layout()
 				queue_redraw()
@@ -1590,8 +1695,9 @@ func _unhandled_input(event: InputEvent) -> void:
 				_select_slot_index(mini(slots.size() - 1, selected_index + 1))
 				get_viewport().set_input_as_handled()
 			elif _sub_mode == "import" and _bundles.size() > 1:
+				var per_dn := _effective_bundles_per_page()
 				_selected_bundle_idx = mini(_bundles.size() - 1, _selected_bundle_idx + 1)
-				_bundle_page = _selected_bundle_idx / BUNDLES_PER_PAGE
+				_bundle_page = _selected_bundle_idx / per_dn
 				ValleyPocketUiTheme.play_sfx("cursor", self)
 				_compute_layout()
 				queue_redraw()
@@ -2035,13 +2141,13 @@ func _draw_slots_footer(f: Font) -> void:
 		return
 
 	# MV-06: strictly ONE Coral primary CTA per view.
-	# - No saves at all, OR startup mode focused on an empty bay -> `新建家园` is the single Coral primary,
+	# - No saves at all, OR focused on an empty bay (startup or ingame) -> `新建家园` is the single Coral primary,
 	#   and Delete/Export are omitted since an empty slot has nothing to delete or export.
 	# - Occupied save selected -> `新建家园` drops to neutral secondary (locked when 3/3 full)
 	#   and the selected save's right-side CTA owns the Coral role.
 	var can_create := _has_free_slot()
 	var sel_exists := not sel.is_empty() and bool(sel.get("exists", false))
-	var create_is_primary := can_create and (not _has_saved_slot() or (mode == "startup" and not sel_exists))
+	var create_is_primary := is_new_slot_primary_cta()
 	M.draw_icon_keycap(
 		self,
 		_btn_new_rect,
@@ -2159,11 +2265,16 @@ func _draw_import_lcd(f: Font, y_off: float) -> void:
 			_format_bells(int(b.get("total_bells", 0))),
 			ugc_s,
 		]
-		M.draw_text(self, f, Vector2(tx, M.text_baseline_y(r.position.y + 4.0, 18.0, 12)), M.fit_text_px(top_s, right_x - tx, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
+		var top_y_off := 2.0 if r.size.y < 38.0 else 4.0
+		var top_box_h := 14.0 if r.size.y < 38.0 else 18.0
+		var sub_bot_off := 15.0 if r.size.y < 38.0 else 21.0
+		var sub_box_h := 14.0 if r.size.y < 38.0 else 16.0
+		M.draw_text(self, f, Vector2(tx, M.text_baseline_y(r.position.y + top_y_off, top_box_h, 12)), M.fit_text_px(top_s, right_x - tx, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
 		var sub_s := "%s · 导出于 %s" % [String(b.get("filename", "")), _format_saved_time(int(b.get("exported_at_unix", 0)))]
-		M.draw_text(self, f, Vector2(tx, M.text_baseline_y(r.end.y - 21.0, 16.0, 12)), M.fit_text_px(sub_s, right_x - tx, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+		M.draw_text(self, f, Vector2(tx, M.text_baseline_y(r.end.y - sub_bot_off, sub_box_h, 12)), M.fit_text_px(sub_s, right_x - tx, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
 
-	var total_pages := maxi(1, int(ceilf(float(_bundles.size()) / float(BUNDLES_PER_PAGE))))
+	var per_page_draw := _effective_bundles_per_page()
+	var total_pages := maxi(1, int(ceilf(float(_bundles.size()) / float(per_page_draw))))
 	if total_pages > 1:
 		var pag_r := Rect2(_lcd_rect.position.x, _pag_prev_rect.position.y, _lcd_rect.size.x, _pag_prev_rect.size.y)
 		M.draw_pagination_bar(self, pag_r, _bundle_page, total_pages, _is_compact, _kstate)

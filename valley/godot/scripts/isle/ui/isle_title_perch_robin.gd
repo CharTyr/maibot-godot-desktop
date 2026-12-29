@@ -37,6 +37,8 @@ var _wing_l_piv: Node3D = null
 var _wing_r_piv: Node3D = null
 
 var _is_headless: bool = false
+var _allow_headless_scene_for_test: bool = false
+var _reduced_motion: bool = false
 var _tracking_active: bool = false
 var _perch_parent_px: Vector2 = Vector2.ZERO
 
@@ -67,13 +69,24 @@ func _ready() -> void:
 	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	clip_contents = false
 	set_process(false)
-	_ensure_scene()
 	resized.connect(_on_resized)
-	_apply_pose_to_rig(true)
 
 
 func _exit_tree() -> void:
+	teardown_scene()
+
+
+func has_live_scene() -> bool:
+	return _view != null and is_instance_valid(_view) and _robin_root != null and is_instance_valid(_robin_root)
+
+
+func teardown_scene() -> void:
 	set_process(false)
+	_tracking_active = false
+	if _display != null and is_instance_valid(_display):
+		_display.texture = null
+		_display.queue_free()
+	_display = null
 	if _view != null and is_instance_valid(_view):
 		_view.queue_free()
 	_view = null
@@ -83,10 +96,17 @@ func _exit_tree() -> void:
 	_head_piv = null
 	_wing_l_piv = null
 	_wing_r_piv = null
+	_last_rendered_pose.clear()
+	_force_render_once = true
+
+
+func ensure_scene() -> void:
+	_ensure_scene()
+	_apply_pose_to_rig(true)
 
 
 func _ensure_scene() -> void:
-	if _is_headless:
+	if _is_headless and not _allow_headless_scene_for_test:
 		return
 	if _view != null and is_instance_valid(_view):
 		return
@@ -189,9 +209,21 @@ func set_perch_anchor_in_parent(perch_px: Vector2, box_size: Vector2 = Vector2(6
 			_apply_pose_to_rig(true)
 
 
+func _is_reduced_motion_active() -> bool:
+	return _reduced_motion or IsleMotionScript.is_reduced_motion() or IsleMotionScript.detect_system_reduced_motion()
+
+
+func set_reduced_motion(enabled: bool) -> void:
+	_reduced_motion = enabled
+	var should_tick := _tracking_active and not _is_headless and not _is_reduced_motion_active()
+	set_process(should_tick)
+
+
 func set_tracking_active(active: bool) -> void:
 	_tracking_active = active
-	var should_tick := active and not _is_headless and not IsleMotionScript.is_reduced_motion()
+	if active:
+		_ensure_scene()
+	var should_tick := active and not _is_headless and not _is_reduced_motion_active()
 	set_process(should_tick)
 	if active:
 		_force_render_once = true
@@ -256,7 +288,7 @@ func step_motion(delta: float) -> void:
 
 
 func _process(delta: float) -> void:
-	if not _tracking_active or not visible or _is_headless or IsleMotionScript.is_reduced_motion():
+	if not _tracking_active or not visible or _is_headless or _is_reduced_motion_active():
 		set_process(false)
 		return
 	step_motion(delta)
@@ -304,6 +336,8 @@ func get_pose_state() -> Dictionary:
 		"flutter_t": _flutter_t,
 		"is_processing": is_processing(),
 		"tracking_active": _tracking_active,
+		"reduced_motion": _is_reduced_motion_active(),
+		"has_live_scene": has_live_scene(),
 		"render_count": _render_count,
 		"foot_anchor_local": get_foot_anchor_local(),
 		"has_head_pivot": _head_piv != null and is_instance_valid(_head_piv),

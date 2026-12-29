@@ -61,6 +61,7 @@ var world_vista_ready: bool = true
 var slots: Array[Dictionary] = []
 var focused_slot_id: String = ""
 var force_web_ui_for_test: bool = false
+var force_reduced_motion_for_test: bool = false
 
 var _overlay_covered: bool = false
 var _transition_pending: bool = false
@@ -165,8 +166,8 @@ func _show_quit_button() -> bool:
 	return not _is_web_ui()
 
 
-func _should_skip_boot_automatically() -> bool:
-	if DisplayServer.get_name() == "headless":
+func _is_reduced_motion_preferred() -> bool:
+	if force_reduced_motion_for_test:
 		return true
 	if IsleMotionScript.is_reduced_motion():
 		return true
@@ -182,6 +183,18 @@ func _should_skip_boot_automatically() -> bool:
 	return false
 
 
+func _should_skip_boot_automatically() -> bool:
+	if DisplayServer.get_name() == "headless":
+		return true
+	return _is_reduced_motion_preferred()
+
+
+func set_reduced_motion(enabled: bool) -> void:
+	IsleMotionScript.reduced_motion = enabled
+	if _perch_robin != null and is_instance_valid(_perch_robin):
+		_perch_robin.set_reduced_motion(_is_reduced_motion_preferred())
+
+
 func open_title(p_slots: Array, p_focus_slot_id: String = "", skip_boot: bool = false, p_world_ready: bool = true, force_run_boot_for_test: bool = false) -> void:
 	_ensure_reveal_overlay()
 	_ensure_boot_audio()
@@ -192,6 +205,9 @@ func open_title(p_slots: Array, p_focus_slot_id: String = "", skip_boot: bool = 
 	_transition_msg = ""
 	world_vista_ready = p_world_ready
 	_kstate.reset(self)
+	if _perch_robin != null and is_instance_valid(_perch_robin):
+		_perch_robin.ensure_scene()
+		_perch_robin.set_reduced_motion(_is_reduced_motion_preferred())
 	sync_slots(p_slots, p_focus_slot_id)
 	_layout_dirty = true
 	_compute_layout()
@@ -217,6 +233,8 @@ func open_title(p_slots: Array, p_focus_slot_id: String = "", skip_boot: bool = 
 func close_title() -> void:
 	if _boot_audio != null:
 		_boot_audio.stop_and_release_ambience()
+	if _perch_robin != null and is_instance_valid(_perch_robin):
+		_perch_robin.teardown_scene()
 	if not is_open:
 		return
 	is_open = false
@@ -230,8 +248,6 @@ func close_title() -> void:
 		_reveal_rect.visible = false
 	if _settled_layer != null and is_instance_valid(_settled_layer):
 		_settled_layer.visible = false
-	if _perch_robin != null and is_instance_valid(_perch_robin):
-		_perch_robin.set_tracking_active(false)
 
 
 func sync_slots(p_slots: Array, p_focus_slot_id: String = "") -> void:
@@ -424,6 +440,7 @@ func _sync_reveal_overlay() -> void:
 	if _perch_robin != null and is_instance_valid(_perch_robin):
 		var robin_box := Vector2(52.0, 52.0) if (size.x <= 460.0 or size.y <= 290.0) else Vector2(64.0, 64.0)
 		_perch_robin.set_perch_anchor_in_parent(_perch_anchor_px, robin_box)
+		_perch_robin.set_reduced_motion(_is_reduced_motion_preferred())
 		_perch_robin.set_tracking_active(is_open and stage == STAGE_SETTLED and not _overlay_covered and not _transition_pending)
 	if _reveal_rect == null or not is_instance_valid(_reveal_rect):
 		return

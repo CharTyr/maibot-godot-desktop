@@ -5308,7 +5308,7 @@ func _mount_ui(startup_ui: IsleUiRootScript = null) -> void:
 	ui_root.save_open_requested.connect(func() -> void: open_save_manager())
 	ui_root.save_enter_slot_requested.connect(func(sid: String) -> void:
 		if ui_root.is_modal_open("save_manager_modal"):
-			ui_root.save_manager_modal.queue_slot_transition(request_switch_to_slot.bind(sid))
+			ui_root.save_manager_modal.queue_slot_transition(request_switch_to_slot.bind(sid), "cart_insert_enter")
 		elif ui_root.is_title_screen_open():
 			_queue_title_slot_transition(request_switch_to_slot.bind(sid))
 		else:
@@ -5317,7 +5317,7 @@ func _mount_ui(startup_ui: IsleUiRootScript = null) -> void:
 	ui_root.save_create_new_slot_requested.connect(func() -> void:
 		if ui_root.is_modal_open("save_manager_modal"):
 			var modal: IsleSaveManagerModal = ui_root.save_manager_modal
-			modal.queue_slot_transition(request_create_new_slot.bind(modal.creation_target()))
+			modal.queue_slot_transition(request_create_new_slot.bind(modal.creation_target()), "cart_insert_enter")
 		elif ui_root.is_title_screen_open():
 			_queue_title_slot_transition(request_create_new_slot.bind(""))
 		else:
@@ -16271,11 +16271,18 @@ func _on_web_lifecycle_flush(args: Array) -> void:
 	if tag == "storage_synced":
 		return
 	if tag in ["save_synced", "save_sync_failed"]:
+		var had_pending_seal := _pending_manual_save_seal
+		_pending_manual_save_seal = false
 		if ui_root != null:
 			var failed := tag == "save_sync_failed"
 			var msg := "浏览器保存失败，请重试或导出存档" if failed else "家园进度已保存"
 			ui_root.show_toast(msg)
 			if ui_root.is_modal_open("save_manager_modal"):
+				if failed:
+					if had_pending_seal:
+						ValleyPocketUiTheme.play_sfx("cancel", ui_root.save_manager_modal)
+				elif had_pending_seal:
+					ui_root.save_manager_modal.play_write_seal()
 				ui_root.save_manager_modal.set_feedback(msg, failed)
 		return
 	_tick_pomodoro_focus(0.0)
@@ -16301,6 +16308,7 @@ func _notification(what: int) -> void:
 
 
 var _shutdown_done: bool = false
+var _pending_manual_save_seal: bool = false
 
 
 func is_desktop_pet_active() -> bool:
@@ -16500,14 +16508,19 @@ func manual_save_now() -> Dictionary:
 		_last_autosave_hud_s = _live_time_s
 		save_store.set_last_active_slot(session.slot_name)
 		IsleSaveScript.sync_web_idbfs("manual_save")
+		var web_async_persist: bool = OS.has_feature("web") or (ui_root != null and ui_root.has_modal_built("save_manager_modal") and bool(ui_root.save_manager_modal.simulate_web_persist_for_test))
 		if ui_root != null:
 			if ui_root.hud != null:
-				ui_root.hud.pulse_autosave("正在保存" if OS.has_feature("web") else "已手动保存", 1.8)
-			ui_root.show_toast("正在保存到浏览器" if OS.has_feature("web") else "家园进度已立即保存")
+				ui_root.hud.pulse_autosave("正在保存" if web_async_persist else "已手动保存", 1.8)
+			ui_root.show_toast("正在保存到浏览器" if web_async_persist else "家园进度已立即保存")
 			if ui_root.is_modal_open("save_manager_modal"):
-				ui_root.save_manager_modal.play_write_seal()
+				if web_async_persist:
+					_pending_manual_save_seal = true
+				else:
+					_pending_manual_save_seal = false
+					ui_root.save_manager_modal.play_write_seal()
 				ui_root.save_manager_modal.refresh_slots(session.slot_name)
-				ui_root.save_manager_modal.set_feedback("正在保存到浏览器" if OS.has_feature("web") else "当前家园进度已立即保存", false)
+				ui_root.save_manager_modal.set_feedback("正在保存到浏览器" if web_async_persist else "当前家园进度已立即保存", false)
 	else:
 		if ui_root != null:
 			ui_root.show_toast("保存未成功：%s" % String(res.get("reason", "save_failed")))
@@ -22087,15 +22100,18 @@ func _apply_startup_save_preview(is_lake: bool, hemi: String) -> void:
 	_sync_startup_dock_preview_residents()
 
 
-func _clear_checkin_pier_preview_actors() -> void:
+func _clear_checkin_pier_preview_actors(evict_studio_previews: bool = true) -> void:
 	_checkin_pier_preview_actors.clear()
 	_checkin_pier_preview_sig = ""
-	if not _checkin_pier_preview_reg_ids.is_empty():
+	if not _checkin_pier_preview_reg_ids.is_empty() or evict_studio_previews:
 		var cat_c: ValleyCatalog = game.get("catalog") as ValleyCatalog if game != null else null
 		var reg_c := ValleyCharacterRegistry.get_shared(cat_c)
 		if reg_c != null:
 			for rid in _checkin_pier_preview_reg_ids:
 				reg_c.unregister_runtime_character(rid)
+			if evict_studio_previews:
+				reg_c.unregister_runtime_character("isle_checkin_preview")
+				reg_c.unregister_runtime_character("isle_partner_checkin_preview")
 		_checkin_pier_preview_reg_ids.clear()
 	if _checkin_pier_preview_root != null and is_instance_valid(_checkin_pier_preview_root):
 		if _checkin_pier_preview_root.get_parent() != null:
@@ -22154,7 +22170,7 @@ func _sync_checkin_pier_preview_actors() -> void:
 	if sig == _checkin_pier_preview_sig and _checkin_pier_preview_root != null and is_instance_valid(_checkin_pier_preview_root):
 		_apply_checkin_pier_preview_orientation()
 		return
-	_clear_checkin_pier_preview_actors()
+	_clear_checkin_pier_preview_actors(false)
 	_checkin_pier_preview_sig = sig
 
 	var cat: ValleyCatalog = game.get("catalog") as ValleyCatalog if game != null else null

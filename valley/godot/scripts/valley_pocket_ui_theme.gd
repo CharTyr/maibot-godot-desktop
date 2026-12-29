@@ -1945,6 +1945,7 @@ static var _target_coast_pan: float = 0.0
 static var _target_call_pan: float = 0.0
 static var _window_background_mode: bool = false
 static var _sfx_current_duck_db: float = 0.0
+static var _amb_boot_duck_db: float = 0.0
 
 
 static func _ensure_spatial_sub_bus(bus_name: String, send_bus: String = "Ambience", initial_pan: float = 0.0) -> AudioEffectPanner:
@@ -2163,6 +2164,23 @@ static func tick_audio_bus_smoothing(dt: float) -> void:
 		_sync_sfx_bus_db()
 
 
+static func _base_amb_bus_db() -> float:
+	return -4.0 if ambience_volume_level == "soft" else (1.5 if ambience_volume_level == "medium" else 6.0)
+
+
+static func set_boot_ambience_duck_db(duck_db: float) -> void:
+	ensure_audio_buses()
+	_amb_boot_duck_db = clampf(duck_db, -24.0, 0.0)
+	var amb_idx: int = AudioServer.get_bus_index("Ambience")
+	if amb_idx >= 0:
+		AudioServer.set_bus_mute(amb_idx, ambience_volume_level == "off")
+		AudioServer.set_bus_volume_db(amb_idx, _base_amb_bus_db() + _amb_boot_duck_db)
+
+
+static func get_boot_ambience_duck_db() -> float:
+	return _amb_boot_duck_db
+
+
 static func apply_bus_volume_levels(amb_level: String, sfx_level: String) -> void:
 	ambience_volume_level = amb_level if amb_level in ["off", "soft", "medium", "full"] else "medium"
 	sfx_volume_level = sfx_level if sfx_level in ["off", "soft", "medium", "full"] else "medium"
@@ -2170,8 +2188,7 @@ static func apply_bus_volume_levels(amb_level: String, sfx_level: String) -> voi
 	if amb_idx >= 0:
 		var amb_off: bool = (ambience_volume_level == "off")
 		AudioServer.set_bus_mute(amb_idx, amb_off)
-		var amb_db: float = -4.0 if ambience_volume_level == "soft" else (1.5 if ambience_volume_level == "medium" else 6.0)
-		AudioServer.set_bus_volume_db(amb_idx, amb_db)
+		AudioServer.set_bus_volume_db(amb_idx, _base_amb_bus_db() + _amb_boot_duck_db)
 	var mus_idx: int = AudioServer.get_bus_index("Music")
 	if mus_idx >= 0:
 		var mus_off: bool = (ambience_volume_level == "off")
@@ -2358,10 +2375,35 @@ static func play_slider_tick(norm: float, ctx: Node, at_edge: bool = false, volu
 
 
 static func play_sfx(kind: String, ctx: Node) -> void:
-	if ctx == null or not ctx.is_inside_tree() or not _is_audio_enabled(ctx):
+	var target_db := -12.0
+	match kind:
+		"bite":
+			target_db = -8.5
+		"shutter":
+			target_db = -9.5
+		"success", "coin", "fanfare":
+			target_db = -10.5
+		"confirm":
+			target_db = -11.0
+		"deny":
+			target_db = -11.5
+		"blip":
+			target_db = -15.0
+		"hover", "cursor":
+			target_db = -16.0
+		"select":
+			target_db = -13.5
+		"close", "drawer", "open", "pocket_open", "cancel":
+			target_db = -13.0
+		_:
+			target_db = -12.0
+	play_ui_stream(kind, ctx, _build_sfx_wav(kind), target_db)
+
+
+static func play_ui_stream(kind: String, ctx: Node, stream: AudioStreamWAV, target_db: float) -> void:
+	if stream == null or not is_instance_valid(ctx) or not ctx.is_inside_tree():
 		return
-	var stream := _build_sfx_wav(kind)
-	if stream == null:
+	if sfx_volume_level == "off" or not _is_audio_enabled(ctx):
 		return
 	var now_ms := Time.get_ticks_msec()
 	if kind == "hover":
@@ -2422,28 +2464,6 @@ static func play_sfx(kind: String, ctx: Node) -> void:
 		player.pitch_scale = float(blip_pitches[_sfx_ring_idx % blip_pitches.size()])
 	else:
 		player.pitch_scale = 1.0
-	var target_db := -12.0
-	match kind:
-		"bite":
-			target_db = -8.5
-		"shutter":
-			target_db = -9.5
-		"success", "coin", "fanfare":
-			target_db = -10.5
-		"confirm":
-			target_db = -11.0
-		"deny":
-			target_db = -11.5
-		"blip":
-			target_db = -15.0
-		"hover", "cursor":
-			target_db = -16.0
-		"select":
-			target_db = -13.5
-		"close", "drawer", "open", "pocket_open", "cancel":
-			target_db = -13.0
-		_:
-			target_db = -12.0
 	player.volume_db = target_db
 	if player.is_inside_tree():
 		player.play()
@@ -2471,7 +2491,7 @@ static func _deferred_sfx_play(player: AudioStreamPlayer, kind: String, target_d
 	if player == null or not is_instance_valid(player) or not player.is_inside_tree():
 		return
 	player.set_meta("sfx_attach_pending", false)
-	if sfx_muted or _sfx_audio_allowed == 0:
+	if sfx_muted or sfx_volume_level == "off" or _sfx_audio_allowed == 0:
 		return
 	var now := Time.get_ticks_msec()
 	if _last_ui_sfx_ms > 0 and (now - _last_ui_sfx_ms) < 55:

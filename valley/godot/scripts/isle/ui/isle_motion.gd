@@ -19,13 +19,17 @@ const SWATCH_POPOVER_DUR_S: float = 0.145
 
 static var force_immediate_close: bool = false
 static var reduced_motion: bool = false
+static var _system_reduced_motion_override_for_test: int = -1 # -1=auto, 0=false, 1=true
+static var _allow_tween_in_headless_for_test: bool = false
 
 
 static func is_reduced_motion() -> bool:
-	return reduced_motion
+	return reduced_motion or detect_system_reduced_motion()
 
 
 static func detect_system_reduced_motion() -> bool:
+	if _system_reduced_motion_override_for_test >= 0:
+		return _system_reduced_motion_override_for_test == 1
 	if OS.has_feature("web"):
 		var res: Variant = JavaScriptBridge.eval("Boolean(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches)", true)
 		return bool(res)
@@ -68,7 +72,7 @@ static func ease_out_toybox_pop(t: float) -> float:
 
 static func calc_tab_switch_offset_y(elapsed_s: float, duration_s: float = TAB_SWITCH_DUR_S, max_px: float = 7.0) -> float:
 	## Crisp tab/page content micro-settle (7px -> 0px); zero offset in headless or reduced-motion mode.
-	if reduced_motion or DisplayServer.get_name() == "headless" or duration_s <= 0.001 or elapsed_s >= duration_s:
+	if is_reduced_motion() or DisplayServer.get_name() == "headless" or duration_s <= 0.001 or elapsed_s >= duration_s:
 		return 0.0
 	var k := ease_out_ui(clampf(elapsed_s / duration_s, 0.0, 1.0))
 	return roundf(max_px * (1.0 - k))
@@ -143,7 +147,7 @@ static func animate_modal_open(ctrl: Control, duration_s: float = MODAL_OPEN_DUR
 	var cur_a := ctrl.modulate.a
 	var cur_y := ctrl.position.y
 	cancel_motion(ctrl, false, not was_closing)
-	if DisplayServer.get_name() == "headless":
+	if DisplayServer.get_name() == "headless" and not _allow_tween_in_headless_for_test:
 		ctrl.scale = Vector2.ONE
 		ctrl.modulate.a = 1.0
 		ctrl.position.y = base_y
@@ -165,7 +169,7 @@ static func animate_modal_open(ctrl: Control, duration_s: float = MODAL_OPEN_DUR
 	ctrl.scale = Vector2.ONE
 	ctrl.modulate.a = start_a
 	var tw := ctrl.create_tween()
-	if reduced_motion:
+	if is_reduced_motion():
 		ctrl.position.y = base_y
 		var rm_dur := minf(eff_dur, 0.14)
 		tw.set_trans(Tween.TRANS_SINE)
@@ -215,7 +219,7 @@ static func animate_modal_close(ctrl: Control, on_done: Callable = Callable(), d
 	var has_base := ctrl.has_meta("_isle_motion_base_y")
 	var base_y: float = float(ctrl.get_meta("_isle_motion_base_y")) if has_base else ctrl.position.y
 	cancel_motion(ctrl, false)
-	if force_immediate_close or DisplayServer.get_name() == "headless" or not ctrl.is_inside_tree() or ctrl.size.x < 16.0:
+	if force_immediate_close or (DisplayServer.get_name() == "headless" and not _allow_tween_in_headless_for_test) or not ctrl.is_inside_tree() or ctrl.size.x < 16.0:
 		ctrl.visible = false
 		ctrl.scale = Vector2.ONE
 		ctrl.modulate.a = 1.0
@@ -231,7 +235,7 @@ static func animate_modal_close(ctrl: Control, on_done: Callable = Callable(), d
 	ctrl.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	ctrl.scale = Vector2.ONE
 	var tw := ctrl.create_tween()
-	if reduced_motion:
+	if is_reduced_motion():
 		ctrl.position.y = base_y
 		tw.set_trans(Tween.TRANS_SINE)
 		tw.set_ease(Tween.EASE_OUT)

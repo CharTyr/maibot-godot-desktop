@@ -15,6 +15,11 @@ class StagedHost extends "res://scripts/main_valley_v3.gd":
 		return super.boot_isle_kernel(args, custom_root, startup_ui)
 
 
+class StagedTitleHost extends StagedHost:
+	func _should_open_startup_title(_args: PackedStringArray) -> bool:
+		return true
+
+
 class FailedHost extends "res://scripts/main_valley_v3.gd":
 	var failure := ""
 	var scheduled := false
@@ -143,7 +148,97 @@ func _run() -> void:
 	root.add_child(failed)
 	_check(failed.failure == "test_kernel_failure" and not failed.scheduled, "Failed boot never schedules first-frame success")
 	failed.free()
-	_check(store.delete_slot("slot_1").ok and store.delete_slot("slot_2").ok, "Fixture cleanup")
+	_check(store.delete_slot("slot_1").ok and store.delete_slot("slot_2").ok, "Fixture cleanup before title staged tests")
+	await process_frame
+
+	# Seed a genuine complete v9 Lake save into slot_1 so clicking '继续家园' passes full world validation!
+	var seeder = load("res://scripts/main_valley_v3.gd").new()
+	seeder._isle_custom_save_root = save_root
+	root.add_child(seeder)
+	await process_frame
+	seeder.boot_isle_kernel(PackedStringArray(["--isle-slot=slot_1", "--no-startup-save-select", "--no-resident-gateway", "--harbor-offline"]), save_root)
+	var sk = seeder.isle_kernel
+	sk.ui_root.onboarding_ui.chosen_lake = true
+	sk._on_checkin_completed("小满", "clover", "south", 1)
+	sk.ui_root.dialogue.close_dialogue()
+	_check(sk.tile_map.is_lake() and sk.manual_save_now().ok, "Seed complete v9 Lake save in slot_1 for staged title tests")
+	seeder.free()
+	await process_frame
+
+	# P1-1: Staged Web cold boot (--isle-title) adopts authoritative save_store even without opening SaveManager,
+	# and clicking primary CTA ('继续家园') enters slot_1 cleanly after background preview mounts.
+	var thost := StagedTitleHost.new()
+	thost._isle_custom_save_root = save_root
+	root.add_child(thost)
+	var ts_early = thost._startup_ui.title_screen
+	_check(ts_early.is_open and not thost._startup_ui.has_modal_built("save_manager_modal"), "P1-1: Staged --isle-title opens TitleScreen without eagerly building SaveManager")
+	# P2-3: Opening Settings BEFORE IsleKernel exists keeps startup guards active and hands off quality & kernel!
+	var early_chat_fired := [false]
+	var early_pet_fired := [false]
+	thost._startup_ui.companion_chat_requested.connect(func() -> void: early_chat_fired[0] = true)
+	thost._startup_ui.companion_desktop_pet_requested.connect(func() -> void: early_pet_fired[0] = true)
+	ts_early._activate_hit("settings")
+	var early_setm = thost._startup_ui.settings_modal
+	_check(early_setm.is_open and early_setm._is_startup_preview_mode(), "P2-3: Early Settings before kernel mount enforces startup preview mode")
+	early_setm.set_active_tab(1)
+	early_setm._handle_maibot_tab_click(early_setm._mb_open_chat_rect.get_center())
+	early_setm._handle_maibot_tab_click(early_setm._mb_open_pet_rect.get_center())
+	_check(not early_chat_fired[0] and not early_pet_fired[0] and "请先进入家园存档" in early_setm._feedback_text, "P2-3: Early Settings Tab 1 blocks chat/pet actions while kernel is null")
+	var audio_cfg_path := "user://audio_settings.json"
+	var had_audio_cfg := FileAccess.file_exists(audio_cfg_path)
+	var orig_audio_bytes: PackedByteArray = FileAccess.get_file_as_bytes(audio_cfg_path) if had_audio_cfg else PackedByteArray()
+	var restore_audio_cfg := func() -> bool:
+		if had_audio_cfg:
+			var wf_s := FileAccess.open(audio_cfg_path, FileAccess.WRITE)
+			if wf_s == null:
+				return false
+			wf_s.store_buffer(orig_audio_bytes)
+			wf_s.close()
+			return FileAccess.file_exists(audio_cfg_path) and FileAccess.get_file_as_bytes(audio_cfg_path) == orig_audio_bytes
+		if FileAccess.file_exists(audio_cfg_path):
+			DirAccess.remove_absolute(ProjectSettings.globalize_path(audio_cfg_path))
+		return not FileAccess.file_exists(audio_cfg_path)
+	var prev_quality_mode: String = early_setm.quality_mode
+	early_setm._set_quality_mode("turbo")
+	early_setm.close_modal()
+	var thost_booted := await _wait_for_boot(thost)
+	_check(thost_booted, "P1-1: Staged --isle-title background preview mounts cleanly")
+	if thost_booted and thost.isle_kernel != null:
+		_check(thost.isle_kernel.save_store != null and thost.isle_kernel.save_store == thost._startup_ui.get_startup_save_store(), "P1-1: Kernel adopts authoritative startup save_store when SaveManager was never opened")
+		_check(thost.performance_tier == "turbo" and thost.sun_light != null and not thost.sun_light.shadow_enabled and early_setm.kernel == thost.isle_kernel, "P2-3: Early quality toggle and Settings kernel setup survive staged handoff")
+	early_setm._set_quality_mode(prev_quality_mode if prev_quality_mode in ["quality", "turbo"] else "quality")
+	_check(bool(restore_audio_cfg.call()), "P2-3: user://audio_settings.json restored byte-for-byte after staged quality test")
+	if thost_booted and thost.isle_kernel != null:
+		ts_early._activate_hit("primary")
+		await process_frame
+		await process_frame
+		_check(thost.isle_kernel != null and not thost.isle_kernel._startup_select_mode and thost.isle_kernel.session.slot_name == "slot_1", "P1-1: Clicking '继续家园' after staged preview enters slot_1 without hanging")
+	thost.free()
+	await process_frame
+
+	# P1-2: Deleting the last save DURING staged boot frames (after boot() snapshotted slot_1, before finish_startup_preview)
+	# reconciles terrain & dock residents to 0-save Ocean Island state on handoff!
+	var thost2 := StagedTitleHost.new()
+	thost2._isle_custom_save_root = save_root
+	root.add_child(thost2)
+	for _f in range(40):
+		if thost2.isle_kernel != null and thost2.isle_kernel.tile_map != null and not thost2.isle_kernel._is_booted:
+			break
+		await process_frame
+	_check(thost2.isle_kernel != null and not thost2.isle_kernel._is_booted and thost2.isle_kernel.tile_map.is_lake(), "P1-2: Mid-boot snapshot captured Lake slot_1 before handoff")
+	thost2._startup_ui.title_screen._activate_hit("saves")
+	var sm_mid = thost2._startup_ui.save_manager_modal
+	sm_mid.select_slot_by_id("slot_1")
+	_check(sm_mid.save_store.delete_slot("slot_1").ok, "P1-2: Delete last save mid-handoff")
+	sm_mid.refresh_slots("", true)
+	sm_mid.close_modal()
+	_check(await _wait_for_boot(thost2), "P1-2: Background preview completes after mid-handoff delete")
+	_check(not thost2.isle_kernel.tile_map.is_lake() and thost2.isle_kernel.get_startup_dock_preview_actors().is_empty(), "P1-2: Handoff reconciles deleted slot to empty Ocean Island with 0 dock residents")
+	_check(String(thost2._startup_ui.title_screen.get_layout_audit().get("primary_label", "")) == "开启新家园", "P1-2: TitleScreen CTA matches empty save state after handoff")
+	thost2.free()
+	await process_frame
+
+	_check(not store.slot_exists("slot_1") and not store.slot_exists("slot_2"), "Final fixture cleanup")
 	await process_frame
 	print("ISLE_STAGED_STARTUP checks=%d failed=%d" % [checks, failures])
 	quit(0 if failures == 0 else 1)

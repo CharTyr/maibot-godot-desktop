@@ -22,6 +22,11 @@ var recovery_dir: String = DEFAULT_RECOVERY_DIR
 var migrations: Dictionary = {} # int from_ver -> Callable(world: Dictionary) -> Dictionary
 var _slot_primary_cache: Dictionary = {} # sanitized_slot -> {gen: int, size: int, raw_sha256: String}
 static var _canon_float_rx: RegEx = null
+static var _web_unconfirmed_slots: Dictionary = {} # normalized slot_dir -> {"slot_id", "origin", "source_slot", "token"}
+static var _web_unconfirmed_token_seq: int = 0
+static var _static_web_persist_ops: Dictionary = {} # op_id: int -> Dictionary (plain data + int IDs + in-flight js_cb)
+static var _static_web_persist_seq: int = 0
+static var _static_web_observer_ui_ids: Array[int] = [] # plain int instance IDs of live IsleUiRoot observers
 
 ## Fault-injection hooks strictly for automated verification tests (all false in production)
 var _test_fail_before_rename: bool = false
@@ -1307,6 +1312,18 @@ static func _season_for_unix_and_hemi(unix_sec: int, hemi: String) -> String:
 	return "summer" if south else "winter"
 
 
+static func _is_valid_resident_char_id(cid: String) -> bool:
+	if cid.is_empty() or cid.length() > 64:
+		return false
+	for idx in range(cid.length()):
+		var ch := cid.unicode_at(idx)
+		var is_lo := ch >= 97 and ch <= 122
+		var is_dig := ch >= 48 and ch <= 57
+		if not (is_lo or is_dig or ch == 95 or ch == 45):
+			return false
+	return true
+
+
 static func summarize_world_dict(world_d: Dictionary, saved_at_unix: int = 0) -> Dictionary:
 	var mods: Dictionary = world_d.get("modules", {}) as Dictionary if (world_d.get("modules") is Dictionary) else {}
 	var ob: Dictionary = mods.get("onboarding", {}) as Dictionary if (mods.get("onboarding") is Dictionary) else {}
@@ -1354,16 +1371,74 @@ static func summarize_world_dict(world_d: Dictionary, saved_at_unix: int = 0) ->
 	var season_id := _season_for_unix_and_hemi(local_sec if local_sec > 0 else saved_at_unix, hemi)
 	var ugc_defs: Dictionary = ug.get("defs", {}) as Dictionary if (ug.get("defs") is Dictionary) else {}
 	var p_rec: Dictionary = (ob.get("player_recipe", {}) as Dictionary).duplicate(true) if (ob.get("player_recipe") is Dictionary) else {}
+	var gen_params: Dictionary = (landmarks.get("gen_params", {}) as Dictionary).duplicate(true) if (landmarks.get("gen_params") is Dictionary) else {}
+	var partner_preset := String(vl.get("partner_preset", String(ob.get("partner_preset", ""))))
+	var partner_name := String(vl.get("manager_name", "")).strip_edges()
+	var preview_residents: Array[Dictionary] = []
+	if phase != "checkin":
+		preview_residents.append({
+			"char_id": "clover",
+			"role": "hero",
+			"display_name": player_name,
+			"preset": String(ob.get("player_preset", "clover")),
+			"recipe": p_rec.duplicate(true),
+			"closet": cl.duplicate(true),
+		})
+		var vl_roster: Dictionary = vl.get("roster", {}) as Dictionary if (vl.get("roster") is Dictionary) else {}
+		var has_partner := (
+			res_by.has("starter_uchi")
+			or bool(vl.get("manager_only", false))
+			or vl_roster.has("starter_uchi")
+		)
+		if has_partner:
+			var p_entry: Dictionary = res_by.get("starter_uchi", {}) as Dictionary if (res_by.get("starter_uchi") is Dictionary) else {}
+			var p_cl: Dictionary = p_entry.get("closet", {}) as Dictionary if (p_entry.get("closet") is Dictionary) else {}
+			var mgr_rec: Dictionary = (vl.get("manager_recipe", {}) as Dictionary).duplicate(true) if (vl.get("manager_recipe") is Dictionary) else {}
+			preview_residents.append({
+				"char_id": "starter_uchi",
+				"role": "manager",
+				"display_name": partner_name if not partner_name.is_empty() else "搭档",
+				"preset": partner_preset,
+				"recipe": mgr_rec,
+				"closet": p_cl.duplicate(true),
+			})
+		var res_order: Array = res_m.get("order", []) as Array if (res_m.get("order") is Array) else []
+		var seen_extra: Dictionary = {"clover": true, "starter_uchi": true}
+		for cid_v in res_order:
+			if preview_residents.size() >= 8:
+				break
+			if not (cid_v is String):
+				continue
+			var cid := String(cid_v)
+			if not _is_valid_resident_char_id(cid) or seen_extra.has(cid):
+				continue
+			seen_extra[cid] = true
+			var r_ent_v: Variant = res_by.get(cid, null)
+			if not (r_ent_v is Dictionary):
+				continue
+			var r_ent := r_ent_v as Dictionary
+			var r_rec: Dictionary = (r_ent.get("recipe", {}) as Dictionary).duplicate(true) if (r_ent.get("recipe") is Dictionary) else {}
+			var r_cl: Dictionary = (r_ent.get("closet", {}) as Dictionary).duplicate(true) if (r_ent.get("closet") is Dictionary) else {}
+			preview_residents.append({
+				"char_id": cid,
+				"role": String(r_ent.get("role", "resident")),
+				"display_name": String(r_ent.get("display_name", cid)).strip_edges(),
+				"preset": String(r_ent.get("preset", "")),
+				"recipe": r_rec,
+				"closet": r_cl,
+			})
 
 	return {
 		"phase": phase,
 		"player_name": player_name,
 		"player_preset": String(ob.get("player_preset", "clover")),
-		"partner_preset": String(vl.get("partner_preset", String(ob.get("partner_preset", "")))),
-		"partner_name": String(vl.get("manager_name", "")),
+		"partner_preset": partner_preset,
+		"partner_name": partner_name,
 		"player_recipe": p_rec,
 		"closet": cl.duplicate(true),
 		"designs": ds.duplicate(true),
+		"preview_residents": preview_residents,
+		"gen_params": gen_params,
 		"island_name": island_name,
 		"is_lake": is_lake,
 		"layout_id": layout_id,
@@ -1382,6 +1457,272 @@ static func summarize_world_dict(world_d: Dictionary, saved_at_unix: int = 0) ->
 	}
 
 
+func _web_unconfirmed_key(slot_name: String) -> String:
+	var clean := slot_name.strip_edges().to_lower()
+	if clean.is_empty() or _sanitize_slot(clean) != clean:
+		return ""
+	return ProjectSettings.globalize_path(slot_dir(clean)).trim_suffix("/")
+
+
+func mark_slot_web_unconfirmed(slot_name: String, origin: String, source_slot: String = "") -> int:
+	var k := _web_unconfirmed_key(slot_name)
+	if k.is_empty():
+		return -1
+	_web_unconfirmed_token_seq += 1
+	var tok := _web_unconfirmed_token_seq
+	_web_unconfirmed_slots[k] = {
+		"slot_id": slot_name.strip_edges().to_lower(),
+		"origin": origin.strip_edges(),
+		"source_slot": source_slot.strip_edges().to_lower(),
+		"token": tok,
+	}
+	return tok
+
+
+func rebind_slot_web_unconfirmed_token(slot_name: String) -> int:
+	var k := _web_unconfirmed_key(slot_name)
+	if k.is_empty() or not _web_unconfirmed_slots.has(k):
+		return -1
+	_web_unconfirmed_token_seq += 1
+	var tok := _web_unconfirmed_token_seq
+	var meta: Dictionary = (_web_unconfirmed_slots[k] as Dictionary).duplicate()
+	meta["token"] = tok
+	_web_unconfirmed_slots[k] = meta
+	return tok
+
+
+func is_slot_web_unconfirmed(slot_name: String) -> bool:
+	var k := _web_unconfirmed_key(slot_name)
+	return not k.is_empty() and _web_unconfirmed_slots.has(k)
+
+
+func clear_slot_web_unconfirmed(slot_name: String) -> void:
+	var k := _web_unconfirmed_key(slot_name)
+	if not k.is_empty():
+		_web_unconfirmed_slots.erase(k)
+
+
+func confirm_slot_web_persisted(slot_name: String, expected_token: int = -1, update_last_active: bool = true) -> bool:
+	var clean := slot_name.strip_edges().to_lower()
+	var k := _web_unconfirmed_key(clean)
+	if k.is_empty() or not _web_unconfirmed_slots.has(k):
+		return false
+	var meta: Dictionary = _web_unconfirmed_slots[k] as Dictionary
+	var cur_tok := int(meta.get("token", -1))
+	if expected_token > 0 and cur_tok != expected_token:
+		return false
+	_web_unconfirmed_slots.erase(k)
+	if _sanitize_slot(clean) != clean or not slot_exists(clean):
+		return false
+	if update_last_active:
+		set_last_active_slot(clean)
+	else:
+		var cur_last := get_last_active_slot()
+		if cur_last.is_empty() or not slot_exists(cur_last) or is_slot_web_unconfirmed(cur_last):
+			set_last_active_slot(clean)
+	sync_web_idbfs("confirm_slot")
+	return true
+
+
+static func register_web_persist_observer(ui_root_id: int) -> void:
+	if ui_root_id == 0:
+		return
+	if not _static_web_observer_ui_ids.has(ui_root_id):
+		_static_web_observer_ui_ids.append(ui_root_id)
+
+
+static func unregister_web_persist_observer(ui_root_id: int) -> void:
+	_static_web_observer_ui_ids.erase(ui_root_id)
+
+
+static func register_static_web_persist_op(spec: Dictionary, use_real_web_bridge: bool = false, force_missing_bridge: bool = false) -> int:
+	_static_web_persist_seq += 1
+	var op_id := _static_web_persist_seq
+	var entry: Dictionary = {
+		"id": op_id,
+		"root_dir": String(spec.get("root_dir", DEFAULT_ROOT_DIR)),
+		"recovery_dir": String(spec.get("recovery_dir", DEFAULT_RECOVERY_DIR)),
+		"storage_slot_id": String(spec.get("storage_slot_id", "")),
+		"write_token": int(spec.get("write_token", -1)),
+		"has_storage_confirm": bool(spec.get("has_storage_confirm", false)),
+		"modal_id": int(spec.get("modal_id", 0)),
+		"open_gen": int(spec.get("open_gen", -1)),
+		"cue": String(spec.get("cue", "cart_write_seal")),
+		"reason": String(spec.get("reason", "save")),
+		"ok_msg": String(spec.get("ok_msg", "")),
+		"fail_msg": String(spec.get("fail_msg", "浏览器保存失败，请重试")),
+		"on_ok": spec.get("on_ok", Callable()),
+		"on_err": spec.get("on_err", Callable()),
+		"js_cb": null,
+	}
+	_static_web_persist_ops[op_id] = entry
+	if use_real_web_bridge or force_missing_bridge:
+		var win: Variant = JavaScriptBridge.get_interface("window") if (use_real_web_bridge and OS.has_feature("web")) else null
+		var has_bridge := (not force_missing_bridge) and win != null and bool(JavaScriptBridge.eval("typeof window._mvSyncIdbfs === 'function'", true))
+		if has_bridge:
+			var cb := JavaScriptBridge.create_callback(func(args: Array) -> void:
+				var ok_v := (not args.is_empty()) and bool(args[0])
+				var err_s := String(args[1]) if args.size() >= 2 and args[1] != null else ""
+				_settle_static_web_persist_op(op_id, ok_v, err_s)
+			)
+			entry["js_cb"] = cb
+			win._mvSyncIdbfs(String(entry["reason"]), cb)
+		else:
+			_settle_static_web_persist_op.call_deferred(op_id, false, "idbfs_bridge_unavailable")
+	return op_id
+
+
+static func detach_modal_from_pending_web_ops(modal_id: int) -> void:
+	if modal_id == 0:
+		return
+	for k in _static_web_persist_ops.keys():
+		var entry: Dictionary = _static_web_persist_ops[k] as Dictionary
+		if int(entry.get("modal_id", 0)) == modal_id:
+			entry["modal_id"] = 0
+			entry["on_ok"] = Callable()
+			entry["on_err"] = Callable()
+
+
+static func has_pending_web_persist_ops(modal_id: int = 0) -> bool:
+	if modal_id == 0:
+		return not _static_web_persist_ops.is_empty()
+	for k in _static_web_persist_ops.keys():
+		var entry: Dictionary = _static_web_persist_ops[k] as Dictionary
+		if int(entry.get("modal_id", 0)) == modal_id:
+			return true
+	return false
+
+
+static func get_last_pending_web_persist_op_id(modal_id: int = 0) -> int:
+	var best := -1
+	for k in _static_web_persist_ops.keys():
+		var oid := int(k)
+		var entry: Dictionary = _static_web_persist_ops[k] as Dictionary
+		if modal_id != 0 and int(entry.get("modal_id", 0)) != modal_id:
+			continue
+		if oid > best:
+			best = oid
+	return best
+
+
+static func clear_pending_web_persist_ops_for_test(modal_id: int = 0) -> void:
+	var rm_ids: Array[int] = []
+	for k in _static_web_persist_ops.keys():
+		var entry: Dictionary = _static_web_persist_ops[k] as Dictionary
+		if modal_id != 0 and int(entry.get("modal_id", 0)) != modal_id:
+			continue
+		entry["js_cb"] = null
+		entry["on_ok"] = Callable()
+		entry["on_err"] = Callable()
+		rm_ids.append(int(k))
+	for oid in rm_ids:
+		_static_web_persist_ops.erase(oid)
+
+
+static func resolve_next_web_persist_for_test(ok: bool, err_msg: String = "", target_op_id: int = -1, modal_id: int = 0) -> bool:
+	if target_op_id > 0:
+		return _settle_static_web_persist_op(target_op_id, ok, err_msg)
+	var oldest := -1
+	for k in _static_web_persist_ops.keys():
+		var oid := int(k)
+		var entry: Dictionary = _static_web_persist_ops[k] as Dictionary
+		if modal_id != 0 and int(entry.get("modal_id", 0)) != modal_id:
+			continue
+		if oldest < 0 or oid < oldest:
+			oldest = oid
+	if oldest < 0:
+		return false
+	return _settle_static_web_persist_op(oldest, ok, err_msg)
+
+
+static func _notify_web_persist_observers(p_root_dir: String, slot_id: String) -> void:
+	var alive: Array[int] = []
+	for uid in _static_web_observer_ui_ids:
+		var obj: Object = instance_from_id(uid)
+		if obj != null and is_instance_valid(obj):
+			alive.append(uid)
+	_static_web_observer_ui_ids = alive
+	for uid in alive:
+		var obj: Object = instance_from_id(uid)
+		if obj != null and is_instance_valid(obj) and obj.has_method("_on_background_web_persist_confirmed"):
+			obj.call("_on_background_web_persist_confirmed", p_root_dir, slot_id)
+
+
+static func _settle_static_web_persist_op(op_id: int, ok: bool, err_msg: String = "") -> bool:
+	if not _static_web_persist_ops.has(op_id):
+		return false
+	var entry: Dictionary = _static_web_persist_ops[op_id] as Dictionary
+	_static_web_persist_ops.erase(op_id)
+	entry["js_cb"] = null
+
+	var modal_id := int(entry.get("modal_id", 0))
+	var modal_obj: Object = instance_from_id(modal_id) if modal_id != 0 else null
+	var modal_valid := modal_obj != null and is_instance_valid(modal_obj) and (modal_obj is Node)
+	var same_open_gen := modal_valid and (modal_obj as Node).is_inside_tree() and bool(modal_obj.get("is_open")) and int(entry.get("open_gen", -1)) == int(modal_obj.get("_open_generation"))
+
+	var slot_id := String(entry.get("storage_slot_id", ""))
+	var write_tok := int(entry.get("write_token", -1))
+	var has_storage_confirm := bool(entry.get("has_storage_confirm", false))
+	var root_d := String(entry.get("root_dir", DEFAULT_ROOT_DIR))
+	var rec_d := String(entry.get("recovery_dir", DEFAULT_RECOVERY_DIR))
+
+	var storage_applied := true
+	if ok and has_storage_confirm and not slot_id.is_empty():
+		var st := IsleSave.new(root_d, rec_d)
+		if write_tok > 0:
+			storage_applied = st.confirm_slot_web_persisted(slot_id, write_tok, same_open_gen)
+		elif st.is_slot_web_unconfirmed(slot_id):
+			storage_applied = st.confirm_slot_web_persisted(slot_id, -1, same_open_gen)
+		else:
+			storage_applied = true
+		if not storage_applied:
+			if modal_valid and String(entry.get("reason", "")) == "recover_slot" and not has_pending_web_persist_ops(modal_id):
+				modal_obj.set("_slot_transition_pending", false)
+			return true
+
+	if same_open_gen and modal_valid and modal_obj.has_method("_handle_foreground_web_persist_settled"):
+		modal_obj.call("_handle_foreground_web_persist_settled", entry, ok, err_msg)
+		return true
+
+	if ok and has_storage_confirm and storage_applied:
+		if modal_valid and modal_obj.has_method("_handle_background_web_persist_confirmed"):
+			modal_obj.call("_handle_background_web_persist_confirmed", slot_id)
+		_notify_web_persist_observers(root_d, slot_id)
+	return true
+
+
+func find_unconfirmed_recovery_slot(source_slot: String) -> String:
+	var clean_src := source_slot.strip_edges().to_lower()
+	if clean_src.is_empty():
+		return ""
+	for fid in FIXED_SLOT_IDS:
+		var k := _web_unconfirmed_key(fid)
+		if k.is_empty() or not _web_unconfirmed_slots.has(k):
+			continue
+		var meta: Dictionary = _web_unconfirmed_slots[k] as Dictionary
+		if String(meta.get("origin", "")) == "recover_slot" and String(meta.get("source_slot", "")) == clean_src:
+			if slot_exists(fid) and bool(parse_and_validate_file(primary_path(fid)).get("ok", false)):
+				return fid
+			_web_unconfirmed_slots.erase(k)
+	return ""
+
+
+func find_unconfirmed_import_slot(bundle_checksum: String) -> String:
+	var clean_cs := bundle_checksum.strip_edges().to_lower()
+	if clean_cs.is_empty():
+		return ""
+	for fid in FIXED_SLOT_IDS:
+		var k := _web_unconfirmed_key(fid)
+		if k.is_empty() or not _web_unconfirmed_slots.has(k):
+			continue
+		var meta: Dictionary = _web_unconfirmed_slots[k] as Dictionary
+		if String(meta.get("origin", "")) == "import_slot" and String(meta.get("source_slot", "")) == clean_cs:
+			if slot_exists(fid) and bool(parse_and_validate_file(primary_path(fid)).get("ok", false)):
+				return fid
+			_web_unconfirmed_slots.erase(k)
+	return ""
+
+
 func inspect_slot_summary(slot_name: String) -> Dictionary:
 	var clean := slot_name.strip_edges().to_lower()
 	if clean.is_empty() or _sanitize_slot(clean) != clean:
@@ -1391,6 +1732,7 @@ func inspect_slot_summary(slot_name: String) -> Dictionary:
 	var p_exists := FileAccess.file_exists(p_path)
 	var b_exists := FileAccess.file_exists(b_path)
 	if not p_exists and not b_exists:
+		clear_slot_web_unconfirmed(clean)
 		return {"exists": false, "slot_id": clean, "status": "missing"}
 
 	var p_res: Dictionary = parse_and_validate_file(p_path) if p_exists else {"ok": false, "reason": "missing"}
@@ -1401,10 +1743,12 @@ func inspect_slot_summary(slot_name: String) -> Dictionary:
 			if saved_ts <= 0:
 				saved_ts = int(FileAccess.get_modified_time(p_path))
 			var summary := summarize_world_dict(mig["world"] as Dictionary, saved_ts)
+			var is_unconf := is_slot_web_unconfirmed(clean)
 			summary["exists"] = true
 			summary["slot_id"] = clean
-			summary["status"] = "ok"
-			summary["read_only"] = false
+			summary["web_unconfirmed"] = is_unconf
+			summary["status"] = "web_unconfirmed" if is_unconf else "ok"
+			summary["read_only"] = is_unconf
 			summary["has_backup"] = b_exists
 			summary["primary_error"] = ""
 			summary["saved_at_unix"] = saved_ts
@@ -1450,6 +1794,8 @@ func inspect_slot_summary(slot_name: String) -> Dictionary:
 		"player_recipe": {},
 		"closet": {},
 		"designs": {},
+		"preview_residents": [],
+		"gen_params": {},
 		"island_name": "损坏的存档 (%s)" % clean,
 		"is_lake": false,
 		"layout_id": 0,
@@ -1486,10 +1832,14 @@ func list_slots() -> Array[Dictionary]:
 	for sid in slot_ids:
 		var info := inspect_slot_summary(sid)
 		if bool(info.get("exists", false)):
-			info["is_last_active"] = (sid == last_active)
+			info["is_last_active"] = (sid == last_active) and not bool(info.get("web_unconfirmed", false))
 			out.append(info)
 
 	out.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		var a_conf := not bool(a.get("web_unconfirmed", false)) and String(a.get("status", "ok")) != "web_unconfirmed"
+		var b_conf := not bool(b.get("web_unconfirmed", false)) and String(b.get("status", "ok")) != "web_unconfirmed"
+		if a_conf != b_conf:
+			return a_conf
 		var a_last := bool(a.get("is_last_active", false))
 		var b_last := bool(b.get("is_last_active", false))
 		if a_last != b_last:
@@ -1516,9 +1866,9 @@ func list_fixed_slots() -> Array[Dictionary]:
 				"hemisphere": "north", "season_id": "summer", "saved_at_unix": 0,
 				"generation": 0, "version": CURRENT_VERSION, "total_bells": 0,
 				"days_played": 0, "home_stage": 0, "ugc_count": 0, "player_recipe": {},
-				"closet": {}, "designs": {}, "is_last_active": false}
+				"closet": {}, "designs": {}, "preview_residents": [], "gen_params": {}, "is_last_active": false}
 		else:
-			info["is_last_active"] = sid == last_active
+			info["is_last_active"] = (sid == last_active) and not bool(info.get("web_unconfirmed", false))
 		out.append(info)
 	return out
 
@@ -1657,6 +2007,7 @@ func _delete_slot_locked(slot_name: String) -> Dictionary:
 	var rm_err := _remove_dir_recursive_within(dir_abs, root_abs)
 	var still_exists := DirAccess.dir_exists_absolute(dir_abs)
 	_slot_primary_cache.erase(raw_clean)
+	clear_slot_web_unconfirmed(raw_clean)
 
 	# Keep _save_index.json consistent whenever saves are gone (even if a locked OS file prevented rmdir)
 	if not still_exists or not slot_exists(raw_clean):
@@ -1666,7 +2017,12 @@ func _delete_slot_locked(slot_name: String) -> Dictionary:
 		idx["slot_order"] = ord
 		if String(idx.get("last_active_slot", "")) == raw_clean:
 			var remain := list_slots()
-			idx["last_active_slot"] = String(remain[0].get("slot_id", "")) if not remain.is_empty() else ""
+			var next_last := ""
+			for r_ent in remain:
+				if not bool(r_ent.get("web_unconfirmed", false)) and String(r_ent.get("status", "ok")) != "web_unconfirmed":
+					next_last = String(r_ent.get("slot_id", ""))
+					break
+			idx["last_active_slot"] = next_last
 		write_index(idx)
 
 	if rm_err != OK and still_exists:
@@ -1691,11 +2047,11 @@ static func _extract_world_ugc_hashes(world_d: Dictionary) -> Array[String]:
 
 # Import and recovery must claim the directory before writing even the first sidecar.
 # A failed claim or an ambiguous rename never gives us permission to delete a slot.
-func _publish_new_slot(dst: String, world: Dictionary, blobs: Dictionary, origin: String) -> Dictionary:
-	return _with_slot_lock(dst, _publish_new_slot_locked.bind(dst, world, blobs, origin))
+func _publish_new_slot(dst: String, world: Dictionary, blobs: Dictionary, origin: String, defer_web_confirm: bool = false, source_slot: String = "") -> Dictionary:
+	return _with_slot_lock(dst, _publish_new_slot_locked.bind(dst, world, blobs, origin, defer_web_confirm, source_slot))
 
 
-func _publish_new_slot_locked(dst: String, world: Dictionary, blobs: Dictionary, origin: String) -> Dictionary:
+func _publish_new_slot_locked(dst: String, world: Dictionary, blobs: Dictionary, origin: String, defer_web_confirm: bool = false, source_slot: String = "") -> Dictionary:
 	var root_abs := ProjectSettings.globalize_path(root_dir)
 	var dst_abs := ProjectSettings.globalize_path(slot_dir(dst))
 	if DirAccess.make_dir_recursive_absolute(root_abs) != OK:
@@ -1714,8 +2070,11 @@ func _publish_new_slot_locked(dst: String, world: Dictionary, blobs: Dictionary,
 		world["world_id"] = "isle_%s_%d" % [dst, int(world.get("world_seed", 20260501))]
 		result = _save_slot_locked(dst, world, 1, 0)
 	if result.ok:
-		set_last_active_slot(dst)
-		sync_web_idbfs(origin)
+		if defer_web_confirm:
+			result["web_confirm_token"] = mark_slot_web_unconfirmed(dst, origin, source_slot)
+		else:
+			set_last_active_slot(dst)
+			sync_web_idbfs(origin)
 		return result
 	result["slot"] = dst
 	result["operation"] = origin
@@ -1741,12 +2100,25 @@ func _publish_new_slot_locked(dst: String, world: Dictionary, blobs: Dictionary,
 	return result
 
 
-func recover_slot_from_backup(slot_name: String, target_slot: String = "") -> Dictionary:
+func recover_slot_from_backup(slot_name: String, target_slot: String = "", defer_web_confirm: bool = false) -> Dictionary:
 	## Promotes a backup-recoverable slot into a brand-new writable homestead slot WITHOUT touching or overwriting
 	## the corrupted primary file on disk (preserving forensic zero-overwrite safety + copying all UGC blueprints!).
 	var src := slot_name.strip_edges().to_lower()
 	if src.is_empty() or _sanitize_slot(src) != src:
 		return {"ok": false, "reason": "invalid_slot_name"}
+	if defer_web_confirm:
+		var existing_dst := find_unconfirmed_recovery_slot(src)
+		if not existing_dst.is_empty():
+			var reuse_tok := rebind_slot_web_unconfirmed_token(existing_dst)
+			return {
+				"ok": true,
+				"reused_unconfirmed": true,
+				"source_slot": src,
+				"restored_slot": existing_dst,
+				"web_confirm_token": reuse_tok,
+				"generation": 1,
+				"summary": inspect_slot_summary(existing_dst),
+			}
 	var b_path := backup_path(src)
 	if not FileAccess.file_exists(b_path):
 		return {"ok": false, "reason": "missing_backup"}
@@ -1786,13 +2158,14 @@ func recover_slot_from_backup(slot_name: String, target_slot: String = "") -> Di
 	if not archive.ok:
 		return {"ok": false, "reason": "recovery_archive_failed", "detail": archive}
 
-	var s_res := _publish_new_slot(dst, world_d, copied_blobs, "recover_slot")
+	var s_res := _publish_new_slot(dst, world_d, copied_blobs, "recover_slot", defer_web_confirm, src)
 	if not s_res.ok:
 		return s_res
 	return {
 		"ok": true,
 		"source_slot": src,
 		"restored_slot": dst,
+		"web_confirm_token": int(s_res.get("web_confirm_token", -1)),
 		"generation": 1,
 		"ugc_count": copied_blobs.size(),
 		"missing_ugc_hashes": missing_ugc_hashes,
@@ -1946,6 +2319,7 @@ func inspect_bundle_text(raw: String, clean_p: String = "", abs_p: String = "") 
 		"abs_path": abs_p,
 		"filename": abs_p.get_file() if not abs_p.is_empty() else "web_upload.mvsave.json",
 		"exported_at_unix": exp_ts,
+		"bundle_checksum": expected_bcs,
 		"source_slot": String(payload.get("source_slot", "imported")),
 		"world": world_d,
 		"ugc_blobs": blobs,
@@ -1969,10 +2343,25 @@ func inspect_bundle_file(src_path: String) -> Dictionary:
 	return inspect_bundle_text(raw, clean_p, abs_p)
 
 
-func _import_validated_bundle(chk: Dictionary, target_slot: String = "") -> Dictionary:
+func _import_validated_bundle(chk: Dictionary, target_slot: String = "", defer_web_confirm: bool = false) -> Dictionary:
 	if not bool(chk.get("ok", false)):
 		return chk
-	var dst := target_slot.strip_edges().to_lower()
+	var bundle_cs := String(chk.get("bundle_checksum", "")).strip_edges().to_lower()
+	var req_dst := target_slot.strip_edges().to_lower()
+	if defer_web_confirm and not bundle_cs.is_empty():
+		var existing_imp := find_unconfirmed_import_slot(bundle_cs)
+		if not existing_imp.is_empty() and (req_dst.is_empty() or req_dst == existing_imp):
+			var reuse_tok := rebind_slot_web_unconfirmed_token(existing_imp)
+			return {
+				"ok": true,
+				"reused_unconfirmed": true,
+				"slot_id": existing_imp,
+				"web_confirm_token": reuse_tok,
+				"ugc_count": (chk["ugc_blobs"] as Dictionary).size(),
+				"missing_ugc_hashes": chk.get("missing_ugc_hashes", []),
+				"summary": inspect_slot_summary(existing_imp),
+			}
+	var dst := req_dst
 	if dst.is_empty() or _sanitize_slot(dst) != dst or slot_exists(dst) or DirAccess.dir_exists_absolute(ProjectSettings.globalize_path(slot_dir(dst))):
 		var base_hint := _sanitize_slot(String(chk.get("source_slot", "imported")))
 		dst = alloc_new_slot_id(base_hint if not base_hint.is_empty() else "imported")
@@ -1981,27 +2370,28 @@ func _import_validated_bundle(chk: Dictionary, target_slot: String = "") -> Dict
 
 	var blobs: Dictionary = chk["ugc_blobs"] as Dictionary
 	var world_d: Dictionary = (chk["world"] as Dictionary).duplicate(true)
-	var s_res := _publish_new_slot(dst, world_d, blobs, "import_slot")
+	var s_res := _publish_new_slot(dst, world_d, blobs, "import_slot", defer_web_confirm, bundle_cs)
 	if not s_res.ok:
 		return s_res
 	return {
 		"ok": true,
 		"slot_id": dst,
+		"web_confirm_token": int(s_res.get("web_confirm_token", -1)),
 		"ugc_count": blobs.size(),
 		"missing_ugc_hashes": chk.get("missing_ugc_hashes", []),
 		"summary": inspect_slot_summary(dst),
 	}
 
 
-func import_slot_bundle(src_path: String, target_slot: String = "") -> Dictionary:
+func import_slot_bundle(src_path: String, target_slot: String = "", defer_web_confirm: bool = false) -> Dictionary:
 	## Verifies a .mvsave.json bundle (outer bundle checksum + inner world envelope checksum + all UGC SHA-256 blobs)
 	## and imports it into a fresh isolated writable homestead slot without overwriting any existing save!
-	return _import_validated_bundle(inspect_bundle_file(src_path), target_slot)
+	return _import_validated_bundle(inspect_bundle_file(src_path), target_slot, defer_web_confirm)
 
 
-func import_slot_bundle_json(raw_json: String, target_slot: String = "") -> Dictionary:
+func import_slot_bundle_json(raw_json: String, target_slot: String = "", defer_web_confirm: bool = false) -> Dictionary:
 	## Verifies & imports an in-memory .mvsave.json string directly without writing transient temp files into user://.
-	return _import_validated_bundle(inspect_bundle_text(raw_json, "memory://web_upload.mvsave.json", ""), target_slot)
+	return _import_validated_bundle(inspect_bundle_text(raw_json, "memory://web_upload.mvsave.json", ""), target_slot, defer_web_confirm)
 
 
 func prune_exported_bundles(keep_latest: int = 3, dir_path: String = "", force_non_web: bool = false) -> int:

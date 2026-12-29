@@ -649,7 +649,7 @@ func _verify_phase4_grounded_autonomy_optimizations() -> void:
 	k._partner_life_clock_base_utc = -1
 	k.autonomy._tick_accum = 10.0
 	var pbench_pid := "player_test_bench_%d" % Time.get_ticks_usec()
-	k.tile_map.placements[pbench_pid] = {"id": pbench_pid, "kind": "furniture", "item_id": "furn_garden_bench", "cx": 40, "cz": 40, "w": 2, "h": 1, "rot": 0, "blocking": true, "meta": {}}
+	k.tile_map.placements[pbench_pid] = {"id": pbench_pid, "kind": "furniture", "item_id": "furn_garden_bench", "cx": 40, "cz": 40, "w": 2, "h": 1, "rot": 0, "blocking": true, "meta": {"placed_by": "player"}}
 	var plaza_nm: String = k.autonomy._resolve_seat_display_name("plaza_bench", k.tile_map)
 	var player_nm: String = k.autonomy._resolve_seat_display_name(pbench_pid, k.tile_map)
 	check(plaza_nm == "广场长椅" and player_nm == "庭院木长椅", "plaza bench and player-placed bench use distinct display names", [plaza_nm, player_nm])
@@ -669,7 +669,63 @@ func _verify_phase4_grounded_autonomy_optimizations() -> void:
 	var second_e: Dictionary = k.villagers.life.entries.back()
 	check(k.villagers.life.entries.size() == diary_before + 3 and second_e.summary == "在庭院木长椅上坐了会儿" and not second_e.details.has("first_use"),
 		"simulated-clock cooldown expiry allows normal follow-up sit entry without repeating first-time copy", second_e)
+
+	# 7b. The diary keeps only 160 entries, so the first-time memory must NOT depend on the diary still holding it.
+	var kept_entries: Array = k.villagers.life.entries.duplicate(true)
+	k.villagers.life.entries.clear()
+	k.autonomy._tick_accum += 400.0
+	k._record_partner_life_event("starter_uchi", "sit", "在%s上坐了会儿" % player_nm, {"seat_pid": pbench_pid}, ["starter_uchi"], 180.0)
+	var window_e: Dictionary = k.villagers.life.entries.back() if not k.villagers.life.entries.is_empty() else {}
+	check(k.villagers.life.entries.size() == 1 and window_e.get("summary", "") == "在庭院木长椅上坐了会儿" and not (window_e.get("details", {}) as Dictionary).has("first_use"),
+		"first-time memory survives the diary window sliding past the entry", window_e)
+	k.villagers.life.entries = kept_entries
+
+	# 7c. Two same-named player seats must not produce two indistinguishable first-time lines.
+	var dup_pid := "player_dup_bench_%d" % Time.get_ticks_usec()
+	k.tile_map.placements[dup_pid] = {"id": dup_pid, "kind": "furniture", "item_id": "furn_garden_bench", "cx": 60, "cz": 40, "w": 2, "h": 1, "rot": 0, "blocking": true, "meta": {"placed_by": "player"}}
+	var phrase_a: String = String(k.autonomy.resolve_seat_label(pbench_pid, k.tile_map).get("phrase", ""))
+	var phrase_b: String = String(k.autonomy.resolve_seat_label(dup_pid, k.tile_map).get("phrase", ""))
+	check(phrase_a != phrase_b and phrase_a.contains("庭院木长椅") and phrase_b.contains("庭院木长椅"),
+		"same-named seats are disambiguated by position", [phrase_a, phrase_b])
+	k.autonomy._tick_accum += 400.0
+	var dup_before: int = k.villagers.life.entries.size()
+	k._record_partner_life_event("starter_uchi", "sit", "在%s上坐了会儿" % phrase_b, {"seat_pid": dup_pid}, ["starter_uchi"], 180.0)
+	var dup_e: Dictionary = k.villagers.life.entries.back()
+	check(k.villagers.life.entries.size() == dup_before + 1 and dup_e.summary == "第一次在%s上坐了会儿" % phrase_b and bool(dup_e.details.get("first_use", false)),
+		"a second same-named player seat earns its own qualified first-time memory", dup_e)
+	k.tile_map.placements.erase(dup_pid)
+
+	# 7d. Positive provenance: only seats the player placed may claim a first-time memory.
+	for prov_case in [["world", {}], ["guest", {"placed_by": "guest"}], ["partner", {"placed_by": "partner"}]]:
+		var prov_pid := "prov_%s_bench_%d" % [String(prov_case[0]), Time.get_ticks_usec()]
+		k.tile_map.placements[prov_pid] = {"id": prov_pid, "kind": "furniture", "item_id": "furn_garden_bench", "cx": 46, "cz": 52, "w": 2, "h": 1, "rot": 0, "blocking": true, "meta": (prov_case[1] as Dictionary).duplicate(true)}
+		k.autonomy._tick_accum += 400.0
+		var prov_before: int = k.villagers.life.entries.size()
+		k._record_partner_life_event("starter_uchi", "sit", "在%s上坐了会儿" % player_nm, {"seat_pid": prov_pid}, ["starter_uchi"], 180.0)
+		var prov_e: Dictionary = k.villagers.life.entries.back()
+		check(k.villagers.life.entries.size() == prov_before + 1 and not String(prov_e.get("summary", "")).begins_with("第一次") and not (prov_e.get("details", {}) as Dictionary).has("first_use"),
+			"%s-placed seat never claims a player first-time memory" % String(prov_case[0]), prov_e)
+		k.tile_map.placements.erase(prov_pid)
+
+	# 7e. Co-sitting on a player-placed seat counts too, so a later solo sit is not "the first time".
+	var cosit_pid := "player_cosit_bench_%d" % Time.get_ticks_usec()
+	k.tile_map.placements[cosit_pid] = {"id": cosit_pid, "kind": "furniture", "item_id": "furn_garden_bench", "cx": 48, "cz": 46, "w": 2, "h": 1, "rot": 0, "blocking": true, "meta": {"placed_by": "player"}}
+	k.autonomy._tick_accum += 400.0
+	var cosit_before: int = k.villagers.life.entries.size()
+	k._record_partner_life_event("starter_uchi", "sit", "和{player}一起坐在%s上待了会儿" % player_nm, {"seat_pid": cosit_pid, "co_sit": true}, ["clover", "starter_uchi"], 90.0)
+	var cosit_e: Dictionary = k.villagers.life.entries.back()
+	check(k.villagers.life.entries.size() == cosit_before + 1 and String(cosit_e.get("summary", "")).begins_with("第一次和") and bool(cosit_e.details.get("first_use", false)),
+		"co-sit on a player-placed seat logs the first-time memory", cosit_e)
+	k.autonomy._tick_accum += 400.0
+	var solo_before: int = k.villagers.life.entries.size()
+	k._record_partner_life_event("starter_uchi", "sit", "在%s上坐了会儿" % player_nm, {"seat_pid": cosit_pid}, ["starter_uchi"], 180.0)
+	var solo_e: Dictionary = k.villagers.life.entries.back()
+	check(k.villagers.life.entries.size() == solo_before + 1 and not String(solo_e.get("summary", "")).begins_with("第一次"),
+		"a solo sit after a co-sit on the same seat is not a second first time", solo_e)
+	k.tile_map.placements.erase(cosit_pid)
+
 	k.tile_map.placements.erase(pbench_pid)
+	k.tile_map.landmarks.erase(k.PARTNER_SEAT_FIRST_USE_LANDMARK)
 
 	# 8. Outdoor Talk Stand Position: lateral separation across smooth grass/beach shoreline & tight spaces!
 	var shore_tm := Kernel.IsleTileMapScript.new()

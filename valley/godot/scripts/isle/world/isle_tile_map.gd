@@ -1002,6 +1002,32 @@ func get_any_placement_at(cx: int, cz: int) -> Dictionary:
 	return get_ground_placement_at(cx, cz)
 
 
+static func placed_by_of(entry: Dictionary) -> String:
+	## Provenance of a placement: WHO put it there. Positive marker first, legacy inference second.
+	## Only "player" may ever be credited to the player, so world/gen/preset furniture, partner-placed
+	## yard items and guest-placed items can never be mis-remembered as the player's own.
+	var md_v: Variant = entry.get("meta", {})
+	var md: Dictionary = md_v as Dictionary if (md_v is Dictionary) else {}
+	var raw := String(md.get("placed_by", "")).strip_edges().to_lower()
+	if raw in ["player", "partner", "guest", "world"]:
+		return raw
+	if raw.begins_with("resident:") and raw.length() > 9:
+		return raw
+	var owner := String(md.get("yard_owner", "")).strip_edges().to_lower()
+	if owner == "clover":
+		return "player"
+	if owner == "starter_uchi":
+		return "partner"
+	if not owner.is_empty():
+		return "resident:" + owner
+	# Pre-marker saves: pf_/yard_ ids only ever came from the player/guest placement paths.
+	# Guest placements are indistinguishable from player ones there, so keep the old attribution.
+	var pid := String(entry.get("id", ""))
+	if pid.begins_with("pf_") or pid.begins_with("yard_"):
+		return "player"
+	return "unknown"
+
+
 func rebuild_placement_indices() -> void:
 	_clear_placement_buckets()
 	_occ_by_cell.clear()

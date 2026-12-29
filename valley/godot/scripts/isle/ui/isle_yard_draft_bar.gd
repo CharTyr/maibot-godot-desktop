@@ -2,6 +2,8 @@ extends HBoxContainer
 
 const Actions = preload("res://scripts/isle/agents/isle_yard_actions.gd")
 const ButtonKey = preload("res://scripts/isle/ui/isle_millennium_button.gd")
+## Discard stays one click; this fixed window is the only safety net for a multi-piece layout.
+const UNDO_SEC := 30.0
 var k: Node
 var bench: Control
 var ghosts: Node3D
@@ -11,6 +13,9 @@ var views := {}
 var adopt: ButtonKey
 var close_preview: ButtonKey
 var dismiss: ButtonKey
+var undo: ButtonKey
+var undo_timer: Timer
+var _undo := {}
 
 
 func setup(kernel: Node) -> void:
@@ -26,12 +31,20 @@ func setup(kernel: Node) -> void:
 	adopt = ButtonKey.new("check", "", "mint", Vector2(92, 26), false, "采纳落位")
 	close_preview = ButtonKey.new("close", "", "normal", Vector2(92, 26), false, "退出预览")
 	dismiss = ButtonKey.new("trash", "", "danger", Vector2(92, 26), false, "放弃草案")
+	undo = ButtonKey.new("", "", "normal", Vector2(92, 26), false, "撤销放弃")
+	undo_timer = Timer.new()
+	undo_timer.one_shot = true
+	undo_timer.wait_time = UNDO_SEC
 	add_child(adopt)
 	add_child(close_preview)
 	add_child(dismiss)
+	add_child(undo)
+	add_child(undo_timer)
 	adopt.pressed.connect(decide.bind(true))
 	close_preview.pressed.connect(reset)
 	dismiss.pressed.connect(decide.bind(false))
+	undo.pressed.connect(undo_discard)
+	undo_timer.timeout.connect(_on_undo_expired)
 	bench.visibility_changed.connect(reset)
 	reset()
 
@@ -53,13 +66,67 @@ func reset() -> void:
 	adopt.hide()
 	close_preview.hide()
 	dismiss.hide()
+	_sync_undo()
 	for cid in views:
 		views[cid].visible = (k == null or not k.has_method("is_visiting_home") or not bool(k.call("is_visiting_home"))) and k.tile_map.landmarks.get("yard_drafts", {}).has(Actions.OWNERS[cid])
+
+
+func _pending_cid() -> String:
+	var drafts: Dictionary = k.tile_map.landmarks.get("yard_drafts", {}) as Dictionary
+	for cid in Actions.OWNERS:
+		if drafts.has(Actions.OWNERS[cid]):
+			continue # a newer draft already occupies this yard; restore() would refuse anyway
+		if not Actions.dismissed(k, cid).is_empty():
+			return cid
+	return ""
+
+
+func _sync_undo() -> void:
+	## The buffer itself lives in the save; only the countdown is per-session, and it restarts
+	## after a reload so a quit-and-reopen still offers the undo.
+	var cid := "" if author != "" or k == null else _pending_cid()
+	if cid.is_empty() or (k.has_method("is_visiting_home") and bool(k.call("is_visiting_home"))):
+		_undo = {}
+		undo_timer.stop()
+		undo.visible = false
+		return
+	if String(_undo.get("cid", "")) != cid:
+		_undo = {"cid": cid}
+		undo_timer.start(UNDO_SEC)
+	undo.visible = true
+
+
+func _on_undo_expired() -> void:
+	## Expiry is final: the buffer leaves the save too, so it cannot come back after a reload.
+	var cid := String(_undo.get("cid", ""))
+	_undo = {}
+	if is_instance_valid(undo):
+		undo.visible = false
+	if not cid.is_empty():
+		Actions.drop_dismissed(k, cid)
+
+
+func undo_discard() -> void:
+	var cid := String(_undo.get("cid", ""))
+	_undo = {}
+	undo_timer.stop()
+	if cid.is_empty():
+		reset()
+		return
+	var result := Actions.restore(k, cid)
+	if not result.ok:
+		k.ui_root.show_toast("无法撤销：" + String(result.get("reason", "")))
+		reset()
+		return
+	k.ui_root.show_toast("已恢复该庭院草案")
+	reset()
+	preview(cid)
 
 
 func preview(cid: String) -> void:
 	reset()
 	author = cid
+	undo.hide()
 	current = k.tile_map.landmarks.get("yard_drafts", {}).get(Actions.OWNERS[cid], {}).duplicate(true)
 	var result := Actions.plan(k, cid, current.get("ops", []), true)
 	for btn in views.values():

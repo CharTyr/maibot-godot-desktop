@@ -534,7 +534,9 @@ func place_furniture_from_pocket(
 	rot_deg: int = 0,
 	target_cell: Vector2i = Vector2i(-99999, -99999),
 	occupied_npc_cells: Array = [],
-	home = null, catalog = null
+	home = null, catalog = null,
+	placed_by: String = "player",
+	placed_by_fp: String = ""
 ) -> Dictionary:
 	if pockets == null or tile_map == null or db == null:
 		return {"ok": false, "reason": "not_ready"}
@@ -587,6 +589,13 @@ func place_furniture_from_pocket(
 	var fm_meta: Dictionary = preserve_harbor_gift_meta(raw_fm_meta as Dictionary, (raw_fm_meta as Dictionary).duplicate(true)) if raw_fm_meta is Dictionary else {}
 	Layout.clear_surface(fm_meta)
 	fm_meta.merge(snap)
+	# Positive provenance marker: never inherit a stale one from the pocket item's meta.
+	var clean_by := placed_by.strip_edges().to_lower()
+	var valid_by := clean_by in ["player", "partner", "guest", "world"] or (clean_by.begins_with("resident:") and clean_by.length() > 9)
+	fm_meta["placed_by"] = clean_by if valid_by else "unknown"
+	fm_meta.erase("placed_by_fp")
+	if not placed_by_fp.is_empty():
+		fm_meta["placed_by_fp"] = placed_by_fp
 	var entry := {
 		"id": pid,
 		"kind": "fence" if cat == "fence" else "furniture",

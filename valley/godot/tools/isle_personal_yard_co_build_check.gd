@@ -82,6 +82,49 @@ func _run() -> void:
 		bar.preview("clover")
 		bar.dismiss.pressed.emit()
 		check(not bar.is_previewing() and not Actions.observe(tm).hero.has("draft") and k.pockets.count_item(chair) == 1, "explicit discard removes draft without debiting inventory")
+		# Discard stays one click; a fixed undo window is the only safety net for multi-piece layouts.
+		var buf := Actions.dismissed(k, "clover")
+		check(bar.undo.visible and bar.undo.display_label == "撤销放弃" and bar.undo_timer.one_shot
+			and is_equal_approx(bar.UNDO_SEC, 30.0) and is_equal_approx(bar.undo_timer.wait_time, 30.0)
+			and not buf.is_empty() and String(buf.get("note", "")) == "树下小坐" and (buf.get("ops", []) as Array).size() == 1,
+			"discard offers a fixed 30s undo affordance without a confirm dialog", [bar.undo_timer.wait_time, buf])
+		# The buffer rides inside the save payload, so a quit-and-reopen still offers the undo.
+		var reloaded := Map.new()
+		reloaded.import_state(tm.export_state())
+		var re_buf: Dictionary = (reloaded.landmarks.get(Actions.DISMISSED_LANDMARK, {}) as Dictionary).get("hero", {})
+		check(String(re_buf.get("cid", "")) == "clover" and String(re_buf.get("note", "")) == "树下小坐" and (re_buf.get("ops", []) as Array).size() == 1,
+			"discarded draft undo buffer survives a save round trip", re_buf)
+		bar._undo = {}
+		bar.undo_timer.stop()
+		bar.reset()
+		check(bar.undo.visible and is_equal_approx(bar.undo_timer.wait_time, 30.0),
+			"a fresh session re-arms the undo window from the save", [bar.undo_timer.wait_time])
+		bar.undo.pressed.emit()
+		check(Actions.observe(tm).hero.has("draft") and k.pockets.count_item(chair) == 1 and not bar.undo.visible and bar.is_previewing() and Actions.dismissed(k, "clover").is_empty(),
+			"undo restores the discarded draft non-destructively and reopens its preview")
+		bar.dismiss.pressed.emit()
+		check(not Actions.observe(tm).hero.has("draft") and bar.undo.visible, "a second discard is undoable again")
+		var newer := submit(hero, "curate_space", {"op":"propose_yard_layout", "payload":{"ops":[op], "note":"新方案"}}, "draft_newer")
+		check(newer.ok, "newer draft proposed while an undo is pending", newer)
+		bar.reset()
+		check(not bar.undo.visible, "a newer draft supersedes the pending undo")
+		var stale := Actions.restore(k, "clover")
+		check(String(stale.get("reason", "")) == "draft_exists" and String(Actions.observe(tm).hero.get("draft", {}).get("note", "")) == "新方案" and k.pockets.count_item(chair) == 1,
+			"stale undo never overwrites a newer draft", stale)
+		bar.reset()
+		bar.preview("clover")
+		bar.dismiss.pressed.emit()
+		check(not Actions.observe(tm).hero.has("draft") and bar.undo.visible, "discarding the newer draft is undoable too")
+		bar._on_undo_expired()
+		check(not bar.undo.visible and not Actions.observe(tm).hero.has("draft") and k.pockets.count_item(chair) == 1 and Actions.dismissed(k, "clover").is_empty(),
+			"expired undo drops the affordance and purges the buffer from the save")
+		var aged_store: Dictionary = tm.landmarks.get_or_add(Actions.DISMISSED_LANDMARK, {})
+		aged_store["hero"] = {"cid": "clover", "ops": [op], "note": "旧方案", "dismissed_unix": int(Time.get_unix_time_from_system()) - Actions.DISMISSED_MAX_AGE_SEC - 60}
+		var aged := Actions.dismissed(k, "clover")
+		var aged_restore := Actions.restore(k, "clover")
+		aged_store.erase("hero")
+		check(aged.is_empty() and String(aged_restore.get("reason", "")) == "nothing_to_undo" and not Actions.observe(tm).hero.has("draft"),
+			"an aged-out undo buffer is ignored instead of resurfacing", aged_restore)
 		var reproposed := submit(hero, "curate_space", {"op":"propose_yard_layout", "payload":{"ops":[op], "note":"树下小坐"}}, "draft2")
 		check(reproposed.ok and Actions.observe(tm).hero.has("draft"), "re-propose after discard", reproposed)
 		bar.reset()

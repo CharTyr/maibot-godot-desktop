@@ -46,6 +46,9 @@ func intercept(kind: String, act: Dictionary) -> bool:
 			pid = k.tile_map.get_ground_placement_at(cell.x,cell.y).get("id","")
 		if op == "move_flower":
 			cell = k.get_player_cell()
+		if op == "stow" and not can_guest_take_back_outdoor(pid):
+			v.toast("只能收回自己摆的家具")
+			return true
 		request(op,{"pid":pid,"cx":cell.x,"cz":cell.y})
 		return true
 	if kind == "home_hub":
@@ -235,6 +238,10 @@ func receive(ack: Dictionary) -> void:
 					var md := {}
 					if key == "tx_id":
 						md.stock_id = entry.wire.unit_id
+					elif entry.wire.op == "stow":
+						# Guest take-back: only the plain furniture a guest is allowed to place.
+						if not _soft(item.id):
+							return {"ok":false,"reason":"unexpected_item"}
 					elif not _valid_yield(entry.wire.op,item.id):
 						return {"ok":false,"reason":"unexpected_item"}
 					var delivered: Dictionary = k.harbor_shared_items._deliver_snapshot_to_pockets_or_storage({"id":item.id,"qty":int(item.qty),"meta":md})
@@ -480,6 +487,24 @@ func can_guest_edit_outdoor_placement(pid: String) -> bool:
 	return not _outdoor_group_blocked(k.tile_map, pid)
 
 
+func can_guest_take_back_outdoor(pid: String) -> bool:
+	## Guest-side view of ownership: the wire keeps `placed_by` but never the fingerprint, so the
+	## host still decides whose item it is (see _guest_owns).
+	if v == null or v.mode != v.VISIT or not v.ready or v.tier != "full" or k == null or k.tile_map == null:
+		return false
+	if pid.is_empty() or not k.tile_map.placements.has(pid):
+		return false
+	return _guest_owns(k.tile_map.placements[pid] as Dictionary, "")
+
+
+func can_guest_take_back_indoor(room_id: String, items: Array, idx: int) -> bool:
+	if v == null or v.mode != v.VISIT or not v.ready or v.tier != "full" or k == null or k.home == null:
+		return false
+	if idx < 0 or idx >= items.size() or not k.home.rooms.has(room_id):
+		return false
+	return _guest_owns(items[idx] as Dictionary, "")
+
+
 func _indoor_group_indices(items: Array, idx: int) -> Array[int]:
 	var out: Array[int] = []
 	if idx < 0 or idx >= items.size():
@@ -656,12 +681,22 @@ func _apply_inner(req: Dictionary, tool: String) -> Dictionary:
 				var builder := Trees.new()
 				builder.setup(k.db,tm,pk,null,null,null)
 				builder.ground_seq = k.trees.ground_seq
-				result = builder.place_furniture_from_pocket(0,actor,Vector2i.DOWN,int(a.get("rot",0))*90,target,occupied,null,catalog)
+				result = builder.place_furniture_from_pocket(0,actor,Vector2i.DOWN,int(a.get("rot",0))*90,target,occupied,null,catalog,"guest",String(req.get("guest_fp","")))
 				pid = String(result.get("entry",{}).get("id",""))
 				k.trees.ground_seq = builder.ground_seq
 			elif p.kind == "furniture" and _soft(p.item_id) and tm.surface_children.get(pid,[]).is_empty():
 				if op == "stow":
-					result = k.trees.pickup_placed_furniture(pid,tm,k.pockets,k.db,k.home)
+					# Ownership rule: a guest may only take back what that same guest placed, and the
+					# item returns to the GUEST's pocket. Host/world furniture is never stowable by a guest.
+					if not _guest_owns(p, req.get("guest_fp","")):
+						return {"ok":false,"reason":"not_yours"}
+					if Trees.Layout.locked(p):
+						return {"ok":false,"reason":"item_locked"}
+					var back_iid := String(p.get("item_id",""))
+					if tm.remove_placement(pid).is_empty():
+						return {"ok":false,"reason":"remove_failed"}
+					result = {"ok":true}
+					changes.items = [{"id":back_iid,"qty":1}]
 				else:
 					var rot := int(p.get("rot",0))+90 if op == "rotate" else int(a.get("rot",0))*90
 					result = k.trees.move_placed_furniture(pid,cell if op == "rotate" else target,rot,tm,k.db,actor,occupied,catalog)
@@ -680,6 +715,16 @@ func _apply_inner(req: Dictionary, tool: String) -> Dictionary:
 
 func _soft(iid: String) -> bool:
 	return k.db.get_item_category(iid) == "furniture" and not k.db.get_item(iid).has("infra_kind") and iid not in ["furn_bulletin_board","furn_nook_terminal","furn_island_flagpole"] and not iid.begins_with("ugc_")
+
+
+func _guest_owns(entry: Dictionary, fp: String) -> bool:
+	## True only for furniture this guest placed (explicit marker; a fingerprint when the host knows it).
+	var md_v: Variant = entry.get("meta", {})
+	var md: Dictionary = md_v as Dictionary if (md_v is Dictionary) else {}
+	if String(md.get("placed_by", "")).strip_edges().to_lower() != "guest":
+		return false
+	var owner_fp := String(md.get("placed_by_fp", "")).strip_edges()
+	return owner_fp.is_empty() or fp.is_empty() or owner_fp == fp
 
 
 func _indoor(req: Dictionary) -> Dictionary:
@@ -729,9 +774,35 @@ func _indoor(req: Dictionary) -> Dictionary:
 				var dh_idx: int = k.home._find_room_item_index(items,dest_host_uid)
 				if dh_idx >= 0 and _indoor_group_blocked(rid,items,dh_idx,op):
 					return {"ok":false,"reason":"protected"}
-	var res: Dictionary = k.home.rotate_room_furniture(rid,pid,k.db) if req.op == "rotate" else k.home.apply_interior_op(op,pk if req.op == "place" else k.pockets,k.db)
-	if not res.ok:
-		return res
+	var res: Dictionary
+	var take_back: Array = []
+	if req.op == "stow":
+		# Ownership rule: a guest may only take back what that same guest placed, and the item
+		# returns to the GUEST's pocket. Host furniture is never stowable by a guest.
+		var idx_s: int = k.home._find_room_item_index(items,pid)
+		if idx_s < 0 or not _guest_owns_group(items, idx_s, req.get("guest_fp","")):
+			return {"ok":false,"reason":"not_yours"}
+		var before_pk := JSON.stringify(k.pockets.slots)
+		var before_st := JSON.stringify(k.home.storage_items)
+		op["prefer_pocket"] = true
+		res = k.home.apply_interior_op(op, pk, k.db)
+		if not res.ok:
+			return res
+		if JSON.stringify(k.pockets.slots) != before_pk or JSON.stringify(k.home.storage_items) != before_st:
+			return {"ok":false,"reason":"take_back_unsafe"}
+		for s_v in pk.slots:
+			var s_d := s_v as Dictionary
+			if s_d.is_empty():
+				continue
+			take_back.append({"id":String(s_d.get("id","")),"qty":1})
+		if take_back.is_empty() or take_back.size() > 6:
+			return {"ok":false,"reason":"take_back_unsafe"}
+	else:
+		res = k.home.rotate_room_furniture(rid,pid,k.db) if req.op == "rotate" else k.home.apply_interior_op(op,pk if req.op == "place" else k.pockets,k.db)
+		if not res.ok:
+			return res
+		if req.op == "place":
+			_stamp_guest_room_item(k.home.rooms[rid].items, res.get("placed", {}), String(req.get("guest_fp","")))
 	var room_items_after: Array = k.home.rooms[rid].items
 	var pub_items: Array = room_items_after.map(Snapshot.placement)
 	for i in pub_items.size():
@@ -747,7 +818,38 @@ func _indoor(req: Dictionary) -> Dictionary:
 	var patch_data := {"room":rid,"items":pub_items}
 	if JSON.stringify(patch_data).to_utf8_buffer().size() > 6000:
 		patch_data = {"refresh_room":rid}
-	return {"ok":true,"patch":patch_data}
+	var out := {"ok":true,"patch":patch_data}
+	if not take_back.is_empty():
+		out["items"] = take_back
+	return out
+
+
+func _guest_owns_group(items: Array, idx: int, fp: String) -> bool:
+	## The stowed item AND everything stacked on it must belong to this guest, so a take-back can
+	## never carry a host-placed tabletop item away with the guest's table.
+	if not _guest_owns(items[idx] as Dictionary, fp):
+		return false
+	for ch_idx in k.home.surface_indices(items, idx, k.db):
+		if not _guest_owns(items[ch_idx] as Dictionary, fp):
+			return false
+	return true
+
+
+func _stamp_guest_room_item(items: Array, placed: Dictionary, fp: String) -> void:
+	var uid := String(placed.get("uid", ""))
+	if uid.is_empty():
+		return
+	for it_v in items:
+		var it := it_v as Dictionary
+		if String(it.get("uid", "")) != uid:
+			continue
+		var md_v: Variant = it.get("meta", {})
+		var md: Dictionary = (md_v as Dictionary).duplicate(true) if (md_v is Dictionary) else {}
+		md["placed_by"] = "guest"
+		if not fp.is_empty():
+			md["placed_by_fp"] = fp
+		it["meta"] = md
+		return
 
 
 func _note(req: Dictionary) -> Dictionary:

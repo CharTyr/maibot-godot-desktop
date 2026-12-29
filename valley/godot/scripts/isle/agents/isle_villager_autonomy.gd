@@ -1090,17 +1090,77 @@ func _emit_life_event(cid: String, kind: String, summary: String, details: Dicti
 	on_life_event.call(cid, kind, summary, details, parts, cooldown_s)
 
 
-func _resolve_seat_display_name(spid: String, tile_map: IsleTileMapScript) -> String:
+func _seat_base_label(spid: String, tile_map: IsleTileMapScript) -> Dictionary:
+	## {"name": String, "named": bool}. `named` is false when the seat's item name cannot be resolved,
+	## so callers never write a "first time" memory for an unnamed seat ("第一次在椅子上坐了会儿").
 	if spid in ["plaza_garden_bench", "plaza_bench"]:
-		return "广场长椅"
+		return {"name": "广场长椅", "named": true}
 	if tile_map != null and tile_map.placements.has(spid):
 		var bp: Dictionary = tile_map.placements[spid] as Dictionary
 		var iid := String(bp.get("item_id", ""))
 		if _bound_db != null and not iid.is_empty() and _bound_db.has_method("get_item_name"):
 			var nm := String(_bound_db.call("get_item_name", iid)).strip_edges()
 			if not nm.is_empty():
-				return nm
-	return "椅子"
+				return {"name": nm, "named": true}
+	return {"name": "椅子", "named": false}
+
+
+func _resolve_seat_display_name(spid: String, tile_map: IsleTileMapScript) -> String:
+	return String(_seat_base_label(spid, tile_map).get("name", "椅子"))
+
+
+func resolve_seat_label(spid: String, tile_map: IsleTileMapScript) -> Dictionary:
+	## {"name", "phrase", "named"}. `phrase` disambiguates same-named seats by position, so two
+	## identical chairs never produce two indistinguishable "第一次在X上坐了会儿" diary lines.
+	var base := _seat_base_label(spid, tile_map)
+	var nm := String(base.get("name", "椅子"))
+	return {"name": nm, "phrase": _seat_phrase_with_qualifier(spid, nm, tile_map), "named": bool(base.get("named", false))}
+
+
+func _seat_phrase_with_qualifier(spid: String, base: String, tile_map: IsleTileMapScript) -> String:
+	if tile_map == null or base.is_empty() or base == "椅子":
+		return base
+	var peers: Array = [] # [pid, cx, cz] of every seat placement sharing this display name
+	for pid_k in tile_map.placements.keys():
+		var pid := String(pid_k)
+		var entry: Dictionary = tile_map.placements[pid_k] as Dictionary
+		if not _is_outdoor_seat_placement(entry, _bound_db):
+			continue
+		if String(_seat_base_label(pid, tile_map).get("name", "")) != base:
+			continue
+		peers.append([pid, int(entry.get("cx", 0)), int(entry.get("cz", 0))])
+	if peers.size() < 2:
+		return base
+	var target: Array = []
+	for pr in peers:
+		if String(pr[0]) == spid:
+			target = pr
+	if target.is_empty():
+		return base
+	var min_x := 1 << 30
+	var max_x := -(1 << 30)
+	var min_z := 1 << 30
+	var max_z := -(1 << 30)
+	for pr in peers:
+		min_x = mini(min_x, int(pr[1]))
+		max_x = maxi(max_x, int(pr[1]))
+		min_z = mini(min_z, int(pr[2]))
+		max_z = maxi(max_z, int(pr[2]))
+	var span_x := max_x - min_x
+	var span_z := max_z - min_z
+	if span_x <= 0 and span_z <= 0:
+		return base
+	# +x is east and +z is south on this grid (see IsleTileMapScript ramp/bridge directions).
+	var use_x := span_x >= span_z
+	var lo := min_x if use_x else min_z
+	var hi := max_x if use_x else max_z
+	var v := int(target[1]) if use_x else int(target[2])
+	var side := "中间的"
+	if v == hi and v != lo:
+		side = "靠东边的" if use_x else "靠南边的"
+	elif v == lo and v != hi:
+		side = "靠西边的" if use_x else "靠北边的"
+	return "%s%s" % [side, base]
 
 
 func place_partner_in_cabin(
@@ -2849,7 +2909,7 @@ func tick(
 					p["seat_micro_cd"] = 2.2 if co_now else 4.5
 					if cid == "starter_uchi":
 						var spid_log := String(p.get("seat_pid", ""))
-						var seat_nm := _resolve_seat_display_name(spid_log, tile_map)
+						var seat_nm := String(resolve_seat_label(spid_log, tile_map).get("phrase", "椅子"))
 						if co_now:
 							_emit_life_event(cid, "sit", "和{player}一起坐在%s上待了会儿" % seat_nm, {"seat_pid": spid_log, "co_sit": true}, ["clover", cid], 90.0)
 						else:

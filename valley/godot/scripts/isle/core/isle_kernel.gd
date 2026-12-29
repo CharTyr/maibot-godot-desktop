@@ -1684,9 +1684,23 @@ func get_resident_home_id(cid: String) -> String:
 
 
 func get_home(home_id: String) -> IsleHomeScript:
+	var clean_hid := home_id.strip_edges()
+	if (is_visiting_home() or (session != null and session.is_ephemeral_scene)) and clean_hid == IsleHomesStoreScript.HERO_HOME_ID and home != null:
+		return home
 	if homes == null:
-		return home if home_id == IsleHomesStoreScript.HERO_HOME_ID else null
-	return homes.get_home(home_id.strip_edges())
+		return home if clean_hid == IsleHomesStoreScript.HERO_HOME_ID else null
+	return homes.get_home(clean_hid)
+
+
+func _furniture_provenance_for_cid(cid: String = "") -> String:
+	var key := cid.strip_edges().to_lower()
+	if key.is_empty():
+		key = controlled_cid.strip_edges().to_lower()
+	if key.is_empty() or key == "clover":
+		return "player"
+	if key == IsleVillagersScript.MANAGER_ID:
+		return "partner"
+	return "resident:" + key
 
 
 func get_home_by_id(home_id: String) -> IsleHomeScript:
@@ -11868,6 +11882,8 @@ func _open_profiles() -> void:
 var _partner_life_log_cds: Dictionary = {}
 var _partner_life_last_sig: String = ""
 var _partner_life_clock_base_utc: int = -1
+const PARTNER_SEAT_FIRST_USE_LANDMARK := "partner_seat_first_use"
+const PARTNER_SEAT_FIRST_USE_CAP := 256
 
 
 func _partner_life_now_s() -> float:
@@ -11898,6 +11914,42 @@ func _has_partner_sat_seat_in_diary(cid: String, seat_pid: String) -> bool:
 	return false
 
 
+func _partner_seat_first_use_store() -> Dictionary:
+	## Durable per-seat first-use memory. Lives in tile_map.landmarks so it commits and rolls back
+	## in the same transaction as the placements it describes (unlike the 160-entry diary window).
+	if tile_map == null:
+		return {}
+	var v: Variant = tile_map.landmarks.get(PARTNER_SEAT_FIRST_USE_LANDMARK, {})
+	return v as Dictionary if (v is Dictionary) else {}
+
+
+func _partner_seat_first_use_has(cid: String, seat_pid: String) -> bool:
+	return _partner_seat_first_use_store().has("%s|%s" % [cid, seat_pid])
+
+
+func _mark_partner_seat_first_use(cid: String, seat_pid: String) -> void:
+	if tile_map == null or tile_map.write_fence or seat_pid.is_empty():
+		return
+	var store := _partner_seat_first_use_store()
+	store["%s|%s" % [cid, seat_pid]] = true
+	while store.size() > PARTNER_SEAT_FIRST_USE_CAP:
+		store.erase(store.keys()[0])
+	tile_map.landmarks[PARTNER_SEAT_FIRST_USE_LANDMARK] = store
+
+
+func _partner_seat_placed_by(seat_pid: String) -> String:
+	if tile_map == null or seat_pid.is_empty() or not tile_map.placements.has(seat_pid):
+		return "unknown"
+	return IsleTileMapScript.placed_by_of(tile_map.placements[seat_pid] as Dictionary)
+
+
+func _partner_seat_is_named(seat_pid: String) -> bool:
+	if autonomy == null or not autonomy.has_method("resolve_seat_label"):
+		return false
+	var lbl: Variant = autonomy.call("resolve_seat_label", seat_pid, tile_map)
+	return lbl is Dictionary and bool((lbl as Dictionary).get("named", false))
+
+
 func _record_partner_life_event(cid: String, kind: String, summary: String, details: Dictionary = {}, participants: Array = [], cooldown_s: float = 180.0) -> void:
 	if villagers == null or not villagers.manager_only or villagers.life == null or clock == null:
 		return
@@ -11914,17 +11966,21 @@ func _record_partner_life_event(cid: String, kind: String, summary: String, deta
 	var now_s := _partner_life_now_s()
 	var cd_key := "%s:%s" % [kind, "co" if bool(details.get("co_sit", false)) else cid]
 	var seat_pid := String(details.get("seat_pid", "")) if kind == "sit" else ""
+	# First-time memory is credited ONLY to seats the player actually placed (positive provenance),
+	# never to world/preset, partner-placed or guest-placed furniture, and never twice for one seat:
+	# the durable landmark store is authoritative, the diary scan only covers pre-marker saves.
 	var is_first_placed_seat := (
 		kind == "sit"
-		and not bool(details.get("co_sit", false))
 		and not seat_pid.is_empty()
-		and seat_pid not in ["plaza_garden_bench", "plaza_bench"]
+		and _partner_seat_placed_by(seat_pid) == "player"
+		and _partner_seat_is_named(seat_pid)
+		and not _partner_seat_first_use_has(cid, seat_pid)
 		and not _has_partner_sat_seat_in_diary(cid, seat_pid)
 	)
 	var log_details := details.duplicate(true)
 	if is_first_placed_seat:
 		log_details["first_use"] = true
-		if text.begins_with("在"):
+		if text.begins_with("在") or text.begins_with("和"):
 			text = "第一次" + text
 	var sig := "%s|%s" % [cd_key, text]
 	if not is_first_placed_seat:
@@ -11936,6 +11992,8 @@ func _record_partner_life_event(cid: String, kind: String, summary: String, deta
 	_partner_life_last_sig = sig
 	var parts: Array = participants if not participants.is_empty() else [cid]
 	villagers.life.record(self, kind, text, log_details, parts)
+	if is_first_placed_seat:
+		_mark_partner_seat_first_use(cid, seat_pid)
 	if session != null:
 		session.mark_dirty()
 
@@ -13697,7 +13755,7 @@ func _on_pocket_action(action: String, slot_idx: int, extra: Dictionary) -> void
 							tile_map.update_placement(cr_pid, cr_e)
 						pockets.remove_slot(slot_idx, 1)
 					return cr_r
-				return trees.place_furniture_from_pocket(slot_idx, pc, fdir)
+				return trees.place_furniture_from_pocket(slot_idx, pc, fdir, 0, Vector2i(-99999, -99999), [], null, null, _furniture_provenance_for_cid(bound_cid))
 			"open_bag":
 				return pockets.open_bells_bag(slot_idx, wallet)
 			"redeem_voucher":
@@ -24735,7 +24793,7 @@ func _on_outdoor_place_committed(slot_idx: int, cell: Vector2i, rot_deg: int) ->
 				IsleTreesScript.Layout.consume(pockets, home, slot_idx)
 				planted.entry = tile_map.get_any_placement_at(cell.x, cell.y)
 			return planted
-		var pl_r := trees.place_furniture_from_pocket(slot_idx, pc, Vector2i.ZERO, rot_deg, cell, npc_cells, home, world_props.catalog if world_props != null else null)
+		var pl_r := trees.place_furniture_from_pocket(slot_idx, pc, Vector2i.ZERO, rot_deg, cell, npc_cells, home, world_props.catalog if world_props != null else null, _furniture_provenance_for_cid())
 		if bool(pl_r.get("ok", false)):
 			sync_decor_placed_peak()
 		return pl_r

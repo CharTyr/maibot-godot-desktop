@@ -77,6 +77,9 @@ func check(k: IsleKernel) -> void:
 	# P1-2 & P1-3: Harbor gift & bidirectional surface group protection (indoor + outdoor)
 	_check_harbor_gift_and_surface_group_protection(k)
 
+	# Guest furniture ownership: host deletes/moves anything, a guest only takes back its own.
+	_check_guest_furniture_ownership(k)
+
 	# Reset host mode before VISIT_HOME outdoor co-decor UI & diving regressions
 	k.home_visit.mode = ""
 	k.home_visit.ready = false
@@ -84,6 +87,132 @@ func check(k: IsleKernel) -> void:
 	k.home_visit.facts.clear()
 	_check_visit_home_outdoor_co_decor_ui(k)
 	_check_visit_home_diving(k)
+
+
+func _count_owned(k: IsleKernel, iid: String) -> int:
+	var n: int = k.pockets.count_item(iid)
+	for it_v in k.home.storage_items:
+		var it := it_v as Dictionary
+		if String(it.get("id", "")) == iid:
+			n += maxi(1, int(it.get("qty", 1)))
+	return n
+
+
+func _check_guest_furniture_ownership(k: IsleKernel) -> void:
+	## Ownership rule under test:
+	##   - the host may delete (stow) or move ANY furniture, including a guest's;
+	##   - a guest may only take back what that same guest placed, and the item returns to the
+	##     GUEST's pocket, never to the host's inventory;
+	##   - a guest can never stow host-owned furniture.
+	host(k, "full", "outdoors")
+	var tm := k.tile_map
+	var patch := _find_open_grass_patch(tm, 6, 3)
+	_assert(patch.x >= 0, "found open grass patch for guest ownership check")
+	if patch.x < 0:
+		return
+	var chair := "furn_wooden_chair"
+	var other_fp := "hb_fedcba9876543210"
+	k.home_visit.tiers[other_fp] = "full"
+	# Pick cells that are free, flat and clear of the host player and NPCs:
+	# cells[0] is the standing cell for the visiting guest(s), cells[1..3] are nearby target cells.
+	var cells: Array[Vector2i] = []
+	var npc_cells: Array = k.world_props.get_occupied_npc_cells() if k.world_props != null else []
+	var player_cell := k.get_player_cell()
+	for dz in range(3):
+		for dx in range(6):
+			var c := patch + Vector2i(dx, dz)
+			if c == player_cell or npc_cells.has(c):
+				continue
+			if not tm.can_place_footprint(c.x, c.y, 1, 1, true, false, "", true):
+				continue
+			cells.append(c)
+	_assert(cells.size() >= 4, "found four free cells for guest ownership check", cells.size())
+	if cells.size() < 4:
+		k.home_visit.tiers.erase(other_fp)
+		return
+	var stand_c := cells[0]
+	k.harbor_peers.add_or_update_peer({"fp_id": GUEST, "zone": "outdoors", "cx": stand_c.x, "cz": stand_c.y})
+	k.harbor_peers.add_or_update_peer({"fp_id": other_fp, "zone": "outdoors", "cx": stand_c.x, "cz": stand_c.y})
+	var host_before := _count_owned(k, chair)
+
+	# 1. Guest placement is stamped with guest provenance + that guest's fingerprint.
+	var c1 := cells[1]
+	var place1 := k.home_visit.ops.authorize({"t": "home_op_req", "op": "place", "zone": "outdoors", "guest_fp": GUEST, "req_id": "own_place_1", "cx": stand_c.x, "cz": stand_c.y, "args": {"item_id": chair, "cx": c1.x, "cz": c1.y, "rot": 0}})
+	var pid1 := String((place1.get("patch", {}) as Dictionary).get("pid", ""))
+	var meta1: Dictionary = {}
+	if tm.placements.has(pid1):
+		var mv1: Variant = (tm.placements[pid1] as Dictionary).get("meta", {})
+		if mv1 is Dictionary:
+			meta1 = mv1
+	_assert(bool(place1.get("ok", false)) and not pid1.is_empty() and String(meta1.get("placed_by", "")) == "guest" and String(meta1.get("placed_by_fp", "")) == GUEST,
+		"guest placement records guest provenance and fingerprint", [place1, meta1])
+	if pid1.is_empty():
+		k.home_visit.tiers.erase(other_fp)
+		k.harbor_peers.remove_peer(other_fp)
+		return
+
+	# 2. The same guest takes it back: placement leaves the host map, host inventory untouched.
+	var stow1 := k.home_visit.ops.authorize({"t": "home_op_req", "op": "stow", "zone": "outdoors", "guest_fp": GUEST, "req_id": "own_stow_1", "cx": stand_c.x, "cz": stand_c.y, "args": {"pid": pid1}})
+	var goods1: Array = stow1.get("items", [])
+	_assert(bool(stow1.get("ok", false)) and not tm.placements.has(pid1) and goods1.size() == 1 and String((goods1[0] as Dictionary).get("id", "")) == chair and _count_owned(k, chair) == host_before,
+		"guest take-back returns the item to the guest and never credits the host", [stow1, _count_owned(k, chair), host_before])
+
+	# 3. A different guest cannot take back the first guest's furniture.
+	var c2 := cells[2]
+	var place2 := k.home_visit.ops.authorize({"t": "home_op_req", "op": "place", "zone": "outdoors", "guest_fp": GUEST, "req_id": "own_place_2", "cx": stand_c.x, "cz": stand_c.y, "args": {"item_id": chair, "cx": c2.x, "cz": c2.y, "rot": 0}})
+	var pid2 := String((place2.get("patch", {}) as Dictionary).get("pid", ""))
+	var stow_other := k.home_visit.ops.authorize({"t": "home_op_req", "op": "stow", "zone": "outdoors", "guest_fp": other_fp, "req_id": "own_stow_other", "cx": stand_c.x, "cz": stand_c.y, "args": {"pid": pid2}})
+	_assert(bool(place2.get("ok", false)) and not pid2.is_empty() and not bool(stow_other.get("ok", false)) and String(stow_other.get("code", "")) == "not_yours" and tm.placements.has(pid2) and _count_owned(k, chair) == host_before,
+		"another guest cannot take back furniture it did not place", [place2, stow_other])
+
+	# 4. The host may still delete guest furniture, and it lands in the host's own inventory.
+	var host_stow: Dictionary = k.trees.pickup_placed_furniture(pid2, tm, k.pockets, k.db, k.home) if not pid2.is_empty() else {"ok": false}
+	_assert(bool(host_stow.get("ok", false)) and not tm.placements.has(pid2) and _count_owned(k, chair) == host_before + 1,
+		"host can delete guest furniture into the host inventory", [host_stow, _count_owned(k, chair), host_before])
+
+	# 5. A guest can never stow host-owned furniture.
+	var c3 := cells[3]
+	var host_pid := "own_host_chair"
+	tm.add_placement({"id": host_pid, "kind": "furniture", "item_id": chair, "cx": c3.x, "cz": c3.y, "w": 1, "h": 1, "rot": 0, "blocking": true, "meta": {}})
+	var stow_host := k.home_visit.ops.authorize({"t": "home_op_req", "op": "stow", "zone": "outdoors", "guest_fp": GUEST, "req_id": "own_stow_host", "cx": stand_c.x, "cz": stand_c.y, "args": {"pid": host_pid}})
+	_assert(not bool(stow_host.get("ok", false)) and String(stow_host.get("code", "")) == "not_yours" and tm.placements.has(host_pid) and _count_owned(k, chair) == host_before + 1,
+		"guest cannot stow host-owned furniture", [stow_host, _count_owned(k, chair)])
+	tm.remove_placement(host_pid)
+
+	# 6. Indoor guest ownership: stamp on place, reject other guest / host item / mixed surface group, allow own take-back.
+	host(k, "full", "home:main")
+	k.home_visit.tiers[other_fp] = "full"
+	k.harbor_peers.add_or_update_peer({"fp_id": GUEST, "zone": "home:main", "cx": 0, "cz": 0})
+	k.harbor_peers.add_or_update_peer({"fp_id": other_fp, "zone": "home:main", "cx": 0, "cz": 0})
+	var in_items: Array = k.home.rooms.main.items
+	var saved_in_items := in_items.duplicate(true)
+	in_items.clear()
+	var host_in_before := _count_owned(k, chair)
+	var in_pl := k.home_visit.ops.authorize({"t": "home_op_req", "op": "place", "zone": "home:main", "guest_fp": GUEST, "req_id": "own_in_place_1", "cx": 0.0, "cz": 0.0, "args": {"item_id": chair, "cx": 1.0, "cz": 1.0, "rot": 0}})
+	var cur_in_items: Array = k.home.rooms.main.items
+	var in_uid := String(cur_in_items[0].get("uid", "")) if cur_in_items.size() == 1 else ""
+	var in_meta: Dictionary = (cur_in_items[0].get("meta", {}) as Dictionary) if (cur_in_items.size() == 1 and cur_in_items[0].get("meta") is Dictionary) else {}
+	_assert(bool(in_pl.get("ok", false)) and not in_uid.is_empty() and String(in_meta.get("placed_by", "")) == "guest" and String(in_meta.get("placed_by_fp", "")) == GUEST,
+		"indoor guest placement records guest provenance and fingerprint", [in_pl, in_meta])
+	var in_stow_other := k.home_visit.ops.authorize({"t": "home_op_req", "op": "stow", "zone": "home:main", "guest_fp": other_fp, "req_id": "own_in_stow_other", "cx": 0.0, "cz": 0.0, "args": {"pid": in_uid}})
+	_assert(not bool(in_stow_other.get("ok", false)) and String(in_stow_other.get("code", "")) == "not_yours" and k.home.rooms.main.items.size() == 1,
+		"another guest cannot take back indoor furniture it did not place", in_stow_other)
+	k.home.rooms.main.items.append({"id": chair, "uid": "own_host_in_chair", "x2": -2, "z2": 2, "rot": 0, "meta": {}})
+	var in_stow_host := k.home_visit.ops.authorize({"t": "home_op_req", "op": "stow", "zone": "home:main", "guest_fp": GUEST, "req_id": "own_in_stow_host", "cx": 0.0, "cz": 0.0, "args": {"pid": "own_host_in_chair"}})
+	_assert(not bool(in_stow_host.get("ok", false)) and String(in_stow_host.get("code", "")) == "not_yours" and k.home.rooms.main.items.size() == 2,
+		"guest cannot take back host-owned indoor furniture", in_stow_host)
+	k.home.rooms.main.items.append({"id": "furn_wooden_table", "uid": "own_guest_tbl", "x2": -4, "z2": -4, "rot": 0, "meta": {"placed_by": "guest", "placed_by_fp": GUEST}})
+	k.home.rooms.main.items.append({"id": "furn_desk_lamp", "uid": "own_host_lamp_on_guest_tbl", "x2": -3, "z2": -3, "rot": 0, "meta": {}})
+	var in_stow_mixed := k.home_visit.ops.authorize({"t": "home_op_req", "op": "stow", "zone": "home:main", "guest_fp": GUEST, "req_id": "own_in_stow_mixed", "cx": -1.5, "cz": -1.5, "args": {"pid": "own_guest_tbl"}})
+	_assert(not bool(in_stow_mixed.get("ok", false)) and String(in_stow_mixed.get("code", "")) == "not_yours",
+		"guest cannot take back own table while a host item rests on it", in_stow_mixed)
+	var in_stow_self := k.home_visit.ops.authorize({"t": "home_op_req", "op": "stow", "zone": "home:main", "guest_fp": GUEST, "req_id": "own_in_stow_self", "cx": 0.0, "cz": 0.0, "args": {"pid": in_uid}})
+	var in_goods: Array = in_stow_self.get("items", [])
+	_assert(bool(in_stow_self.get("ok", false)) and in_goods.size() == 1 and String((in_goods[0] as Dictionary).get("id", "")) == chair and _count_owned(k, chair) == host_in_before,
+		"indoor guest take-back returns item in ACK without crediting host", [in_stow_self, _count_owned(k, chair), host_in_before])
+	k.home.rooms.main.items = saved_in_items
+	k.home_visit.tiers.erase(other_fp)
+	k.harbor_peers.remove_peer(other_fp)
 
 
 func _find_open_grass_patch(tm: IsleTileMapScript, w: int, h: int) -> Vector2i:
@@ -243,10 +372,15 @@ func _check_visit_home_outdoor_co_decor_ui(k: IsleKernel) -> void:
 	k.teleport_player_to_cell(Vector2i(bx, bz + 1))
 	_assert(k.tile_map.write_fence and orig_map.write_fence, "both temp and main maps remain write_fenced during VISIT_HOME")
 
-	# 1. Context menu offers move/stow for unlocked soft furniture, hides for harbor-gift & locked table
+	# 1. Ownership: a guest may move unlocked soft furniture but only take back what that guest placed.
 	var ok_acts := k._build_outdoor_placement_actions(k.tile_map, k.tile_map.placements["co_chair"], Vector2i(bx + 1, bz + 1), false, Vector3.ZERO, true)
 	var ok_kinds := ok_acts.map(func(a): return String(a.get("kind", "")))
-	_assert(ok_kinds.has("outdoor_decor_edit") and ok_kinds.has("outdoor_pickup_furniture"), "full-tier guest context menu includes move & stow for unlocked soft chair", ok_kinds)
+	_assert(ok_kinds.has("outdoor_decor_edit") and not ok_kinds.has("outdoor_pickup_furniture"), "full-tier guest menu offers move but no take-back on host-owned chair", ok_kinds)
+	k.tile_map.placements["co_chair"].meta = {"placed_by": "guest"}
+	var own_acts := k._build_outdoor_placement_actions(k.tile_map, k.tile_map.placements["co_chair"], Vector2i(bx + 1, bz + 1), false, Vector3.ZERO, true)
+	var own_kinds := own_acts.map(func(a): return String(a.get("kind", "")))
+	k.tile_map.placements["co_chair"].meta = {}
+	_assert(own_kinds.has("outdoor_decor_edit") and own_kinds.has("outdoor_pickup_furniture"), "full-tier guest menu offers take-back on the chair that guest placed", own_kinds)
 	for blocked_pid in ["co_gift_chair", "co_locked_tbl"]:
 		var bp_d: Dictionary = k.tile_map.placements[blocked_pid]
 		var blk_acts := k._build_outdoor_placement_actions(k.tile_map, bp_d, Vector2i(bp_d.cx, bp_d.cz), false, Vector3.ZERO, true)
@@ -788,7 +922,7 @@ func _check_r3_rect_host_and_indoor_decor_ux(k: IsleKernel) -> void:
 	k.home_visit.tier = "full"
 	_assert(k.home_visit.scene.install(k, visit_view), "P2-1/2 install guest visit scene for indoor decor")
 	k.home.rooms.main.items = [
-		{"id": "furn_camp_stool", "uid": "r3_guest_mv_stool", "x2": -4, "z2": -4, "rot": 45, "variant": "", "meta": {}},
+		{"id": "furn_camp_stool", "uid": "r3_guest_mv_stool", "x2": -4, "z2": -4, "rot": 45, "variant": "", "meta": {"placed_by": "guest"}},
 	]
 	Guest.bind_scene(k, true, false)
 	k.pockets.slots.fill({})
@@ -863,23 +997,28 @@ func _check_r3_rect_host_and_indoor_decor_ux(k: IsleKernel) -> void:
 	k.home_visit.ops.receive({"t": "home_op_ack", "req_id": req_id_3, "guest_fp": k.harbor_identity.fp_id, "ok": true})
 	_assert(dui._guest_pending_req_id.is_empty() and dui._mode == "none" and dui._ghost_node == null, "P2-2 ok:true ACK clears selection and ghost cleanly", [dui._guest_pending_req_id, dui._mode, dui._ghost_node])
 
-	# Also test guest move (initial 45° snaps to 90°!) & stow async lifecycle
+	# Also test guest move (initial 45° snaps to 90°!) & stow async lifecycle (including pocket delivery!)
+	var guest_stools_before_stow := k.pockets.count_item("furn_camp_stool")
 	dui._begin_move_existing("r3_guest_mv_stool")
 	_assert(dui._mode == "move" and dui._cand_rot % 90 == 0, "P2-1 existing 45° item aligned to 90° multiple on guest select", [dui._mode, dui._cand_rot])
 	dui._shake_t = 0.0
 	dui._commit_stow()
 	var req_id_stow: String = dui._guest_pending_req_id
 	_assert(not req_id_stow.is_empty() and is_equal_approx(dui._shake_t, 0.0), "P2-2 async indoor stow waits for ACK without premature failure")
-	k.home_visit.ops.receive({"t": "home_op_ack", "req_id": req_id_stow, "guest_fp": k.harbor_identity.fp_id, "ok": true})
-	_assert(dui._guest_pending_req_id.is_empty() and dui._mode == "none", "P2-2 ok:true stow ACK clears selection cleanly")
+	k.home_visit.ops.receive({"t": "home_op_ack", "req_id": req_id_stow, "guest_fp": k.harbor_identity.fp_id, "ok": true, "items": [{"id": "furn_camp_stool", "qty": 1}]})
+	_assert(dui._guest_pending_req_id.is_empty() and dui._mode == "none" and k.pockets.count_item("furn_camp_stool") == guest_stools_before_stow + 1, "P2-2 ok:true stow ACK clears selection and returns furniture to guest pocket", [k.pockets.count_item("furn_camp_stool"), guest_stools_before_stow])
 
-	# R4 P3-1: Indoor context menu stow visibility for guest tiers (assist hides decor & stow; full hides locked/in-use, allows free)
+	# R4 P3-1: Indoor context menu stow visibility for guest tiers (assist hides decor & stow; full hides locked/in-use/host-owned, allows guest-placed free)
 	k.home.rooms.main.items.append({"id": "furn_wooden_chair", "uid": "r4_vis_locked_ch", "x2": 2, "z2": 0, "rot": 0, "variant": "", "meta": {"locked": true}})
+	k.home.rooms.main.items.append({"id": "furn_camp_stool", "uid": "r4_vis_host_stool", "x2": 0, "z2": 2, "rot": 0, "variant": "", "meta": {}})
 	k.home_visit.tier = "assist"
 	_assert(not k._can_show_indoor_stow_action("main", "r3_guest_mv_stool"), "R4 P3-1 assist guest hides indoor stow action")
 	k.home_visit.tier = "full"
 	_assert(not k._can_show_indoor_stow_action("main", "r4_vis_locked_ch"), "R4 P3-1 full guest hides indoor stow on locked furniture")
+	_assert(not k._can_show_indoor_stow_action("main", "r4_vis_host_stool"), "R4 P3-1 full guest hides indoor stow on host-owned furniture")
 	_assert(k._can_show_indoor_stow_action("main", "r3_guest_mv_stool"), "R4 P3-1 full guest shows indoor stow on free soft furniture")
+	dui._begin_move_existing("r4_vis_host_stool")
+	_assert(dui._mode == "move", "R4 P3-1 full guest can still select and move host-owned soft furniture", dui._mode)
 
 	dui.close_mode()
 	k.home_visit.finish("室内装修测试结束")

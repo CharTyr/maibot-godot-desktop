@@ -10,6 +10,10 @@ const Layout = preload("res://scripts/isle/world/isle_room_layout.gd")
 const Specs = preload("res://scripts/isle/world/isle_interior_specs.gd")
 const Farming = preload("res://scripts/isle/activities/isle_farming.gd")
 const OWNERS := {"clover": "hero", "starter_uchi": "partner"}
+## Persisted undo buffer for a discarded yard draft (kept in tile_map.landmarks, i.e. inside the save).
+const DISMISSED_LANDMARK := "yard_drafts_dismissed"
+## A buffer older than this is treated as gone, so an abandoned draft never resurfaces weeks later.
+const DISMISSED_MAX_AGE_SEC := 86400
 
 
 static func fail(reason: String) -> Dictionary:
@@ -24,8 +28,8 @@ static func locked(p: Dictionary) -> bool:
 	return p.get("locked", false) or Life.protected(p)
 
 
-static func observe(tm: Map) -> Dictionary:
-	var yards := Yard.derive(tm)
+static func observe(tm: Map, homes_store: Variant = null) -> Dictionary:
+	var yards := Yard.derive(tm, homes_store)
 	var out := {}
 	for who in yards:
 		var y: Dictionary = yards[who]
@@ -181,7 +185,7 @@ static func plan(k, cid: String, ops: Array, draft := false) -> Dictionary:
 	if live.write_fence or live.is_harbor_bay() or k.is_away_from_main_island():
 		return fail("read_only_session")
 	var who: String = OWNERS[cid]
-	var yards := Yard.derive(live)
+	var yards := Yard.derive(live, k.get("homes"))
 	var cells: Dictionary = yards[who].cells
 	var tm := Map.new()
 	tm.import_state(live.export_state())
@@ -257,6 +261,7 @@ static func plan(k, cid: String, ops: Array, draft := false) -> Dictionary:
 		p.merge({"cx": c.x, "cz": c.y, "rot": rot, "w": fp.x, "h": fp.y, "meta": it.get("meta", {}).duplicate(true)}, true)
 		if group.is_empty():
 			p.meta.yard_owner = cid
+			p.meta.placed_by = "player" if cid == "clover" else ("partner" if cid == "starter_uchi" else ("resident:" + cid))
 		p.blocking = Yard.Trees.Layout.blocks(it.id, def, p.meta)
 		if op.has("host_pid") and (not op.host_pid is String or op.host_pid.is_empty()):
 			return fail("invalid_host")
@@ -392,6 +397,8 @@ static func propose(k, cid: String, payload: Dictionary) -> Dictionary:
 
 
 static func review(k, cid: String, draft: Dictionary, adopt: bool) -> Dictionary:
+	if not OWNERS.has(cid):
+		return fail("invalid_params")
 	var result: Dictionary = k.session.commit_op("player", "review_yard_layout", func() -> Dictionary:
 		var drafts: Dictionary = k.tile_map.landmarks.get("yard_drafts", {})
 		if draft.is_empty() or drafts.get(OWNERS[cid]) != draft:
@@ -399,11 +406,82 @@ static func review(k, cid: String, draft: Dictionary, adopt: bool) -> Dictionary
 		var r := apply(k, cid, draft.ops, true) if adopt else {"ok": true}
 		if r.ok:
 			drafts.erase(OWNERS[cid])
+			# The undo buffer is part of the same transaction as the dismissal, so it commits and
+			# rolls back together with it and survives a save/reload (see restore()).
+			if adopt:
+				var store_v: Variant = k.tile_map.landmarks.get(DISMISSED_LANDMARK, {})
+				if store_v is Dictionary:
+					(store_v as Dictionary).erase(OWNERS[cid])
+			else:
+				k.tile_map.landmarks.get_or_add(DISMISSED_LANDMARK, {})[OWNERS[cid]] = {
+					"cid": cid,
+					"ops": (draft.get("ops", []) as Array).duplicate(true),
+					"note": String(draft.get("note", "")).left(280),
+					"dismissed_unix": int(Time.get_unix_time_from_system()),
+				}
 		return r
 	)
 	if result.ok and adopt:
 		refresh(k, cid)
 	return result
+
+
+static func dismissed(k, cid: String) -> Dictionary:
+	## Persisted undo buffer for one yard, or {} when there is nothing (or nothing fresh) to undo.
+	if not OWNERS.has(cid) or k.tile_map == null:
+		return {}
+	var store_v: Variant = k.tile_map.landmarks.get(DISMISSED_LANDMARK, {})
+	if not (store_v is Dictionary):
+		return {}
+	var buf_v: Variant = (store_v as Dictionary).get(OWNERS[cid], {})
+	if not (buf_v is Dictionary):
+		return {}
+	var buf := buf_v as Dictionary
+	if String(buf.get("cid", "")) != cid or not (buf.get("ops") is Array):
+		return {}
+	var age := int(Time.get_unix_time_from_system()) - int(buf.get("dismissed_unix", 0))
+	if age < 0 or age > DISMISSED_MAX_AGE_SEC:
+		return {}
+	return buf.duplicate(true)
+
+
+static func drop_dismissed(k, cid: String) -> Dictionary:
+	## Final expiry: the in-session undo window ran out, so the buffer leaves the save too.
+	if not OWNERS.has(cid) or k.tile_map == null:
+		return fail("invalid_params")
+	return k.session.commit_op("player", "drop_yard_draft_undo", func() -> Dictionary:
+		var store_v: Variant = k.tile_map.landmarks.get(DISMISSED_LANDMARK, {})
+		if store_v is Dictionary:
+			(store_v as Dictionary).erase(OWNERS[cid])
+		return {"ok": true}
+	)
+
+
+static func restore(k, cid: String) -> Dictionary:
+	## Undo for review(..., false): puts a just-discarded draft back, non-destructively.
+	## Nothing is debited or placed here; preview()/adopt re-validate the ops as usual.
+	## Refuses when the yard already holds a draft, so a newer proposal is never overwritten.
+	if not OWNERS.has(cid):
+		return fail("invalid_params")
+	if k.tile_map == null or k.tile_map.write_fence or k.tile_map.is_harbor_bay() or k.is_away_from_main_island():
+		return fail("read_only_session")
+	if k.has_method("is_visiting_home") and bool(k.call("is_visiting_home")):
+		return fail("read_only_session")
+	var buf := dismissed(k, cid)
+	if buf.is_empty():
+		return fail("nothing_to_undo")
+	var restored := {"ops": (buf.get("ops") as Array).duplicate(true), "note": String(buf.get("note", "")).left(280)}
+	if JSON.stringify(restored).length() > 16384:
+		return fail("draft_too_large")
+	return k.session.commit_op("player", "restore_yard_layout", func() -> Dictionary:
+		var drafts: Dictionary = k.tile_map.landmarks.get_or_add("yard_drafts", {})
+		var store: Dictionary = k.tile_map.landmarks.get_or_add(DISMISSED_LANDMARK, {})
+		if drafts.has(OWNERS[cid]):
+			return fail("draft_exists")
+		drafts[OWNERS[cid]] = restored
+		store.erase(OWNERS[cid])
+		return {"ok": true, "draft": restored.duplicate(true)}
+	)
 
 
 static func upstairs(k, op: Dictionary) -> Dictionary:

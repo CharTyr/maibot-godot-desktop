@@ -5,7 +5,7 @@ const Map = preload("res://scripts/isle/world/isle_tile_map.gd")
 const Nav = preload("res://scripts/isle/world/isle_tile_nav.gd")
 const PERSONAL := ["agent_sell_pocket","agent_buy_display","pocket_equip","pocket_unequip","pocket_wear_wetsuit","pocket_wear_garment","pocket_sort","pocket_move_slot","catch_bug","reel_fish","dive_catch","otter_trade","equip_tool_ring","unequip_tool","cabin_trade","cabin_sell_batch","cabin_fitting_checkout","harbor_toggle_block","visit_cabin","enter_water","exit_water","equip_item","equip_tool"]
 const SHOP_FACT_OPS := ["cabin_trade","cabin_sell_batch","cabin_fitting_checkout","agent_sell_pocket","agent_buy_display"]
-const SWAP := ["session","tile_map","tile_nav","home","villagers","clock","town_hall","cafe","trees","rocks_dig","farming","flora_genetics","gyroids","designs","mailbox"]
+const SWAP := ["session","tile_map","tile_nav","homes","home","villagers","clock","town_hall","cafe","trees","rocks_dig","farming","flora_genetics","gyroids","designs","mailbox"]
 var original := {}
 var needs_bind := true
 var placement_patched := false
@@ -59,7 +59,14 @@ func install(k, data: Dictionary) -> bool:
 		world_id = slot_name
 		k.session = self
 		for key in SWAP.slice(3):
+			if key == "home":
+				continue
 			k.set(key,original[key].get_script().new())
+		if k.homes != null:
+			k.homes.setup(k.db)
+			k.home = k.homes.get_hero_home()
+		else:
+			k.home = original["home"].get_script().new()
 		k.tile_nav = Nav.new()
 		_visit_ref = weakref(k.home_visit) if k.get("home_visit") != null else null
 		if k.diving != null:
@@ -110,6 +117,8 @@ func install(k, data: Dictionary) -> bool:
 		for p in tm.placements.values():
 			if p.kind in ["villager_house","villager_tent"]:
 				k.villagers.roster.starter_uchi = {"house_cell":[p.cx,p.cz],"name":k.villagers.manager_name}
+	if k.homes != null and (needs_bind or outdoor or house or assets):
+		k.homes.sync_placements_from_world(tm, k.villagers)
 	if needs_bind or k.mailbox.bulletin_notes != interior.bulletin_notes:
 		k.mailbox.from_dict({"letters":[],"bulletin_notes":interior.bulletin_notes})
 		if not needs_bind and k.ui_root != null and k.ui_root.is_modal_open("mailbox_modal"):
@@ -167,6 +176,7 @@ static func bind_scene(k, visiting: bool, arrive: bool) -> void:
 	var tm = k.tile_map
 	if k.interior_stage != null:
 		k.interior_stage.home = k.home
+		k.interior_stage._default_home = k.home
 		k.interior_stage.villagers_ref = k.villagers
 		k.interior_stage.designs_ref = k.designs
 		k.interior_stage.visit_guard = k.home_visit.can_enter if visiting else Callable()
@@ -198,6 +208,7 @@ static func bind_scene(k, visiting: bool, arrive: bool) -> void:
 		k.terrain_chunks.set_active_window(acre,radius,true)
 	if k.world_props != null:
 		k.world_props.tile_map = tm
+		k.world_props._homes_ref = k.homes
 		k.world_props.clear_dynamic_props()
 		k.world_props.rebuild_landmarks(k.onboarding,k.town_hall,k.villagers,false,1 if tm.is_lake() else 0)
 		if visiting:

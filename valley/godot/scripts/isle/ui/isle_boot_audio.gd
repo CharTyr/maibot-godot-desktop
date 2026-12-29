@@ -459,7 +459,7 @@ static func synth_raster_reveal() -> AudioStreamWAV:
 			var svf_high := wn - svf_low - q_damp * svf_band
 			svf_band += f_coef * svf_high
 			svf_low += f_coef * svf_band
-			var sweep_env := sin(ts_u * PI) * 0.24
+			var sweep_env := sin(ts_u * PI) * 0.06
 			s += svf_band * sweep_env
 
 		out[i] = s

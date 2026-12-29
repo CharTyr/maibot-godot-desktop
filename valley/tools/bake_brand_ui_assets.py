@@ -27,9 +27,15 @@ GODOT_DIR = REPO_ROOT / "valley" / "godot"
 FONT_TTF_PATH = GODOT_DIR / "assets" / "fonts" / "fusion-pixel-12px-zh_hans.ttf"
 UI_ASSETS_DIR = GODOT_DIR / "assets" / "ui"
 ICON_PNG_PATH = UI_ASSETS_DIR / "maivalley_icon.png"
+ROBIN_MARK_PNG_PATH = UI_ASSETS_DIR / "maivalley_robin_mark.png"
 SPLASH_PNG_PATH = UI_ASSETS_DIR / "maivalley_boot_splash.png"
 ROOT_ICON_SVG_PATH = REPO_ROOT / "icon.svg"
 SHELL_HTML_PATH = REPO_ROOT / "valley" / "web" / "shell.html"
+
+# Candidate A (春枝知更 · Plump Robin Perched on Spring Leafy Twig), exact 48x48 RGBA8 lossless PNG (pure_black_px == 0).
+ROBIN_MARK_48_PNG_B64 = (
+    "iVBORw0KGgoAAAANSUhEUgAAADAAAAAwCAYAAABXAvmHAAAAAXNSR0IArs4c6QAABUpJREFUaIHtmGtsFFUYhp9CA5U7KlJkF2fblWBTYkiDBUmxEkkQQUHRRKgi0BR/qBgkAlGSKppITLj5Q0ACCSkJKZYWaqLSSMENhVaaVCFY1+3O0i5dSC8UaLa0AuOP7QwzOzN7mbaQ6L6/zpzLnOf9vnPmciChhBJKKKH/s5Lu52Qz7IJkVH+2yWeZ474YkME/Wj3fsH3r3uNId25bMjLgBmbYBckMXC2/10fxCTdnfJ64mAZZJotBscLLemPOZGYKTsNlZqYBNWBF09NHxGViwAzEE32/12d5nmTLI/tJSzZ+TaaQSf7cpwDYuuMVAF5ffFAal3QbgD1u8839QA3MT+kgU8gEoCBjDHsudgDQ3eahaG+20q8lP1kq/dt4cz8QA/NTOpRyzZqZSjlveCfdbR7lOtjmB2DPlomwHkMT/f4YzVG9rF6dm4EtTVDa/F4fBRljDMcFL4Vgf3/oBk/PGA1AwfrLSvuAZ0AG/3TdEqXuaLkr6jgZXFZ7USsFpZ2AObRa/ZKBHLsgqcHVOlru4slJjyjXcgbCwQEqS7xsG5IS18usTxkIj3pjoB0Av68RAG/zNfaveYllXxYzfmxKCHx4pyG4VVnOgDrq4eBGqneHIj5+bAqbMkYBIfC63vbKISGD8X5K9HkPxAIvNga42XOHY5+9yYvv72Ppn61KW9na2QQv+TlV3szpOOHBogF19P2+RjbtOxCx/8oX5irlsrWzrUxpqj5loOpMaAFsXvm2pl5sDBj27xY9ujp5M6/puQWCU4o3C3EbiPTEMQNvvdHD4XemxztVTOrXN7Fj0gRdndgY4Hp7l2F/9aP0+dfSOFQngU+fpUiK2UBW7yMzCPgbRGzpDtOIy2r2XacLOG6y7oc9YVNMrK6TOOJy9d8mzgr7f3132RylXH/eDYSWBsCjo4Zoxjb4rivl42tnM9ThjLj++yJDx1l2QVowyxlx4KTHRivlkhN/AChL5ZSn5l7HH3dFhbcafTDIQJZdkNTRBuNnfH3DVaakj2f5V9+w3ODG3V29b9zcPBALNW1q+MoSL6Q74ifvleESCgc2W+sL5713DzSSVhQCECzM11RXlng5lO6wHH0wWELRlk+4mW/LS6NOEuy8qaur/qWKffuLY4LPXLhA2Y8Xyn/Q9DfMgFnEX/71c6YCnsAVjuRsA+CtRavYXbSdYSNGRoVWgwMR4dXQhaUroHfew23XpNqq08o4nYHaJl/S4MFOacrjQwGob+7mY88WTR/nhFSmHcjj3IaKEETehxLA7qLtptAA86b18Nd3O7l7dRBlXjEivAwdTYYZqPF5kiB0tBEOD1BRdZ5zGyqQI6FEstdI8c5FnK34ia3ltzTj5k1bRPbiybh2mb+sIsGLYktsBgCCU6cQfiNP4Aqi2MKFmg5d/1y7ILX7mpTr6lI3d68OouMf4yOeXJNz0tawa3lOQBO0qAbkwc4JqZqbXKjp4NaR3xjZdFkD8UXhUs3Y7PxlZKOXwymw7hPz76KNm4s5VlZHRnYqF6uv0NbWSeBSF0knz+vgIcoPTdazs6TU5c8oN5C1Y9VzkYbhGNuCeG2cYVv13oNMnDMTW1oafq8XW1qaYb8PGtrZmf6wxtjgO7c5GXYAbGggUmSN5PdG/iUURf0ng7vWz+Qsm3LtcNh0fYzMbdxcjEv1ya0zkGsXpEjQ4bAynLtWD+npjv9j1zk0dBpnZu7n78/i6U5WTGgMGMGrgdWRdNf6owK6LPwi5sRwsKu+r47ACFiOrhY42RJgPHCxSNc5R3BKchrDIzwQwAOiHMEpxZLKhBL6D+hfasNr4x7kZvYAAAAASUVORK5CYII="
+)
 
 # Mandatory character inventory covering `shell.html` loader, stages, errors, drop banner, and common notices.
 WEB_LOADER_EXTRA_CHARS = (
@@ -128,6 +134,20 @@ class PixelCanvas:
                     span = min(in_ins - ins, max(1, (w - ins * 2) // 2))
                     self.fill_rect(x + ins, y + dy, span, 1, border_col)
                     self.fill_rect(x + w - ins - span, y + dy, span, 1, border_col)
+
+    def blit(self, src: "PixelCanvas", ox: int, oy: int) -> None:
+        for y in range(src.height):
+            dst_y = oy + y
+            if dst_y < 0 or dst_y >= self.height:
+                continue
+            src_off = y * src.width
+            dst_off = dst_y * self.width
+            for x in range(src.width):
+                dst_x = ox + x
+                if 0 <= dst_x < self.width:
+                    c = src.pixels[src_off + x]
+                    if c[3] > 0:
+                        self.pixels[dst_off + dst_x] = blend_over(self.pixels[dst_off + dst_x], c)
 
     def upscale_nearest(self, scale: int) -> "PixelCanvas":
         if scale <= 1:
@@ -817,27 +837,133 @@ def draw_cottage_emblem_24(cv: PixelCanvas, ox: int, oy: int) -> None:
     cv.fill_rect(ox + 13, oy + 11, 2, 2, win_glow)
 
 
-def build_icon_32() -> PixelCanvas:
-    """Builds the 32x32 master pixel-art icon matching `IsleMillenniumTheme.draw_chassis`."""
-    cv = PixelCanvas(32, 32, (0, 0, 0, 0))
+def _paeth_predictor(a: int, b: int, c: int) -> int:
+    p = a + b - c
+    pa = abs(p - a)
+    pb = abs(p - b)
+    pc = abs(p - c)
+    if pa <= pb and pa <= pc:
+        return a
+    return b if pb <= pc else c
+
+
+def decode_png_rgba_canvas(png_bytes: bytes) -> PixelCanvas:
+    """Minimal stdlib-only 8-bit PNG decoder (RGBA/RGB/indexed) returning a PixelCanvas."""
+    if not png_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
+        raise ValueError("Not a valid PNG byte stream")
+    pos = 8
+    w = h = bit_depth = color_type = 0
+    idat = bytearray()
+    palette: List[Tuple[int, int, int]] = []
+    trns: bytes = b""
+    while pos + 8 <= len(png_bytes):
+        length, tag = struct.unpack_from(">I4s", png_bytes, pos)
+        pos += 8
+        chunk = png_bytes[pos : pos + length]
+        pos += length + 4
+        if tag == b"IHDR":
+            w, h, bit_depth, color_type, _cm, _fm, _im = struct.unpack_from(">IIBBBBB", chunk, 0)
+            if bit_depth != 8:
+                raise ValueError(f"Unsupported PNG bit depth: {bit_depth}")
+        elif tag == b"PLTE":
+            palette = [(chunk[i], chunk[i + 1], chunk[i + 2]) for i in range(0, len(chunk), 3)]
+        elif tag == b"tRNS":
+            trns = chunk
+        elif tag == b"IDAT":
+            idat.extend(chunk)
+        elif tag == b"IEND":
+            break
+
+    bpp = {6: 4, 2: 3, 3: 1}.get(color_type, 0)
+    if bpp == 0:
+        raise ValueError(f"Unsupported PNG color type: {color_type}")
+    raw = zlib.decompress(bytes(idat))
+    stride = w * bpp
+    prev_row = bytearray(stride)
+    cv = PixelCanvas(w, h, (0, 0, 0, 0))
+    idx = 0
+    for y in range(h):
+        ftype = raw[idx]
+        idx += 1
+        row = bytearray(raw[idx : idx + stride])
+        idx += stride
+        if ftype == 1:
+            for i in range(bpp, stride):
+                row[i] = (row[i] + row[i - bpp]) & 0xFF
+        elif ftype == 2:
+            for i in range(stride):
+                row[i] = (row[i] + prev_row[i]) & 0xFF
+        elif ftype == 3:
+            for i in range(stride):
+                a = row[i - bpp] if i >= bpp else 0
+                row[i] = (row[i] + ((a + prev_row[i]) >> 1)) & 0xFF
+        elif ftype == 4:
+            for i in range(stride):
+                a = row[i - bpp] if i >= bpp else 0
+                b = prev_row[i]
+                c = prev_row[i - bpp] if i >= bpp else 0
+                row[i] = (row[i] + _paeth_predictor(a, b, c)) & 0xFF
+        elif ftype != 0:
+            raise ValueError(f"Unsupported PNG filter type: {ftype}")
+
+        dst_off = y * w
+        if color_type == 6:
+            for x in range(w):
+                o = x * 4
+                r, g, b, a = row[o], row[o + 1], row[o + 2], row[o + 3]
+                if a > 0 and r == 0 and g == 0 and b == 0:
+                    r, g, b = 35, 25, 24
+                cv.pixels[dst_off + x] = (r, g, b, a)
+        elif color_type == 2:
+            for x in range(w):
+                o = x * 3
+                r, g, b = row[o], row[o + 1], row[o + 2]
+                if r == 0 and g == 0 and b == 0:
+                    r, g, b = 35, 25, 24
+                cv.pixels[dst_off + x] = (r, g, b, 255)
+        elif color_type == 3:
+            for x in range(w):
+                pi = row[x]
+                r, g, b = palette[pi]
+                a = trns[pi] if pi < len(trns) else 255
+                if a > 0 and r == 0 and g == 0 and b == 0:
+                    r, g, b = 35, 25, 24
+                cv.pixels[dst_off + x] = (r, g, b, a)
+        prev_row = row
+    return cv
+
+
+def build_robin_mark_48() -> PixelCanvas:
+    """Decodes the canonical 48x48 Candidate A Spring Twig Robin transparent silhouette."""
+    cv = decode_png_rgba_canvas(base64.b64decode(ROBIN_MARK_48_PNG_B64))
+    if cv.width != 48 or cv.height != 48:
+        raise AssertionError(f"Expected 48x48 robin mark, got {cv.width}x{cv.height}")
+    return cv
+
+
+def build_icon_64(robin_48: PixelCanvas) -> PixelCanvas:
+    """Builds the 64x64 master pixel-art icon: Millennium rounded hardware tile + centered 48x48 Spring Twig Robin."""
+    cv = PixelCanvas(64, 64, (0, 0, 0, 0))
     rim = hex_rgba("#5A5044")
     lip = hex_rgba("#C6BAA2")
     shell = hex_rgba("#F5EFE0")
     hi = hex_rgba("#FFFDF7")
     lo = hex_rgba("#DDD3BE")
 
-    # Outer molded Millennium hardware tile with 2px lower extruded lip
-    cv.fill_stepped_box(1, 3, 30, 28, (3, 2, 1), lip, rim)
-    cv.fill_stepped_box(1, 1, 30, 28, (3, 2, 1), shell, rim)
-    cv.fill_rect(4, 2, 24, 1, hi)
-    cv.fill_rect(4, 27, 24, 1, lo)
+    # Outer molded Millennium hardware tile with 4px lower extruded lip & crisp 2px stepped border
+    insets = (6, 4, 3, 2, 1, 1)
+    cv.fill_stepped_box(2, 6, 60, 56, insets, lip, rim)
+    cv.fill_stepped_box(2, 2, 60, 56, insets, shell, rim)
+    cv.fill_stepped_box(3, 3, 58, 54, (5, 3, 2, 1, 1), shell, rim)
+    cv.fill_rect(8, 4, 48, 2, hi)
+    cv.fill_rect(8, 54, 48, 2, lo)
 
-    # Recessed 24x24 cozy island cottage window centered inside
-    draw_cottage_emblem_24(cv, 4, 3)
+    # Crisp 48x48 Spring Twig Robin centered cleanly inside the cream hardware tile
+    cv.blit(robin_48, 8, 7)
     return cv
 
 
-def build_boot_splash_2x(font: PixelTrueTypeFont) -> PixelCanvas:
+def build_boot_splash_2x(font: PixelTrueTypeFont, robin_48: PixelCanvas) -> PixelCanvas:
     """Builds a 260x116 base (520x232 @ 2x) Millennium hardware cartridge plaque on `#EDE4D3` linen."""
     w, h = 260, 116
     linen = hex_rgba("#EDE4D3")
@@ -915,9 +1041,7 @@ def build_boot_splash_2x(font: PixelTrueTypeFont) -> PixelCanvas:
     for px in range(lx + 4, lx + lw - 3, 6):
         cv.fill_rect(px, ly + 3, 1, lh - 6, grid_c)
 
-    # Cottage 24x24 pixel badge on left of LCD + status text + 12-segment pixel meter on right
-    draw_cottage_emblem_24(cv, lx + 10, ly + 14)
-
+    # Status text + 12-segment pixel meter on right of LCD (leaves crisp 48x48 Robin bay on left at 2x)
     tx = lx + 44
     font.draw_pixel_text(
         cv,
@@ -941,7 +1065,10 @@ def build_boot_splash_2x(font: PixelTrueTypeFont) -> PixelCanvas:
         scol = hex_rgba("#3FAE72") if i < 5 else hex_rgba("#D6D0C0")
         cv.fill_rect(sx, my + 2, seg_w, mh - 4, scol)
 
-    return cv.upscale_nearest(2)
+    out_2x = cv.upscale_nearest(2)
+    # Blit crisp 1:1 48x48 Spring Twig Robin silhouette centered vertically on left of LCD
+    out_2x.blit(robin_48, lx * 2 + 18, ly * 2 + (lh * 2 - robin_48.height) // 2)
+    return out_2x
 
 
 def collect_shell_codepoints(extra_files: Sequence[Path] = ()) -> Set[int]:
@@ -982,14 +1109,22 @@ def main() -> int:
         return 0
 
     UI_ASSETS_DIR.mkdir(parents=True, exist_ok=True)
-    icon_32 = build_icon_32()
-    icon_256 = icon_32.upscale_nearest(8)
-    ICON_PNG_PATH.write_bytes(icon_256.to_png_bytes())
-    ROOT_ICON_SVG_PATH.write_text(icon_32.to_crisp_svg(scale=8), encoding="utf-8")
+    robin_48 = build_robin_mark_48()
+    robin_bytes = robin_48.to_png_bytes()
+    ROBIN_MARK_PNG_PATH.write_bytes(robin_bytes)
 
-    splash_2x = build_boot_splash_2x(font)
+    icon_64 = build_icon_64(robin_48)
+    icon_256 = icon_64.upscale_nearest(4)
+    ICON_PNG_PATH.write_bytes(icon_256.to_png_bytes())
+    ROOT_ICON_SVG_PATH.write_text(icon_64.to_crisp_svg(scale=4), encoding="utf-8")
+
+    splash_2x = build_boot_splash_2x(font, robin_48)
     SPLASH_PNG_PATH.write_bytes(splash_2x.to_png_bytes())
 
+    print(
+        f"[Bake] Wrote {ROBIN_MARK_PNG_PATH.relative_to(REPO_ROOT)} "
+        f"({robin_48.width}x{robin_48.height}, {ROBIN_MARK_PNG_PATH.stat().st_size} B, pure_black={robin_48.count_pure_black()})"
+    )
     print(
         f"[Bake] Wrote {ICON_PNG_PATH.relative_to(REPO_ROOT)} "
         f"({icon_256.width}x{icon_256.height}, {ICON_PNG_PATH.stat().st_size} B, pure_black={icon_256.count_pure_black()})"
@@ -1010,8 +1145,16 @@ def main() -> int:
             updated, n = re.subn(r"data:font/woff;base64,[A-Za-z0-9+/=]+", uri, src, count=1)
             if n == 0:
                 raise RuntimeError("No font placeholder or existing data:font/woff;base64 URI found in shell.html")
+        robin_b64 = base64.b64encode(robin_bytes).decode("ascii")
+        updated, en = re.subn(
+            r'(<img[^>]*class="mv-emblem-icon"[^>]*src=")data:image/png;base64,[A-Za-z0-9+/=]+(")',
+            rf"\g<1>data:image/png;base64,{robin_b64}\g<2>",
+            updated,
+            count=1,
+            flags=re.DOTALL,
+        )
         SHELL_HTML_PATH.write_text(updated, encoding="utf-8")
-        print(f"[Bake] Injected WOFF1 subset into {SHELL_HTML_PATH.relative_to(REPO_ROOT)}")
+        print(f"[Bake] Injected WOFF1 subset & Robin emblem (matched={en}) into {SHELL_HTML_PATH.relative_to(REPO_ROOT)}")
 
     return 0
 

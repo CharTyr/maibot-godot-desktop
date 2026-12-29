@@ -15,7 +15,7 @@ const IsleMotionScript = preload("res://scripts/isle/ui/isle_motion.gd")
 const IsleBootAudioScript = preload("res://scripts/isle/ui/isle_boot_audio.gd")
 const IsleSaveManagerModalScript = preload("res://scripts/isle/ui/isle_save_manager_modal.gd")
 const RevealShader = preload("res://shaders/title_crt_reveal.gdshader")
-const AppIconTex = preload("res://assets/ui/maivalley_icon.png")
+const RobinMarkTex = preload("res://assets/ui/maivalley_robin_mark.png")
 
 signal continue_slot_requested(slot_id: String)
 signal recover_slot_requested(slot_id: String)
@@ -457,12 +457,19 @@ func _compute_layout() -> void:
 	col_w = minf(col_w, vp.x - margin_x * 2.0)
 	var col_x := roundf(vp.x - margin_x - col_w)
 
-	# Top-Right Compact Single-Row Millennium Nameplate: [LCD Icon Well] + [4-stripe Emblem] + [24px MaiValley]
-	var p_pad := 8.0 if is_ultra else (10.0 if (is_tiny or is_wide_short) else 12.0)
-	var icon_sz := 34.0 if is_ultra else (36.0 if (is_tiny or is_wide_short) else 40.0)
+	# Top-Right Compact Single-Row Millennium Nameplate: centered [Transparent Robin Silhouette] + [4-stripe Emblem] + [24px MaiValley]
+	var p_pad := 6.0 if (is_ultra or is_tiny or is_wide_short) else 8.0
+	var icon_sz := 36.0 if is_ultra else 48.0
 	var plaque_h := roundf(p_pad + icon_sz + p_pad)
 	_plaque_rect = Rect2(col_x, margin_y, col_w, plaque_h)
-	_icon_well_rect = Rect2(roundf(_plaque_rect.position.x + p_pad), roundf(_plaque_rect.position.y + p_pad), icon_sz, icon_sz)
+	var robin_gap := 8.0 if (is_ultra or is_tiny) else 10.0
+	var emb_w := 14.0
+	var emb_gap := 6.0 if is_ultra else 7.0
+	var max_brand_w := maxf(40.0, col_w - p_pad * 2.0 - icon_sz - robin_gap - emb_w - emb_gap)
+	var brand_w := M.measure_text_px(M.fit_text_px("MaiValley", max_brand_w, 24), 24)
+	var lockup_w := icon_sz + robin_gap + emb_w + emb_gap + brand_w
+	var lockup_x := roundf(_plaque_rect.position.x + maxf(p_pad, (_plaque_rect.size.x - lockup_w) * 0.5))
+	_icon_well_rect = Rect2(lockup_x, roundf(_plaque_rect.position.y + (_plaque_rect.size.y - icon_sz) * 0.5), icon_sz, icon_sz)
 
 	# Bottom-Right Tactile Keycap Menu Panel
 	var m_pad := 8.0 if is_ultra else (10.0 if (is_tiny or is_wide_short) else 12.0)
@@ -1066,30 +1073,24 @@ func _draw_settled_on_canvas(ci: CanvasItem) -> void:
 
 	var is_ultra := (size.x <= 460.0 or size.y <= 290.0)
 
-	# 1. Top-Right Compact Single-Row Millennium Nameplate: [LCD Icon Well] + [4-stripe Emblem] + [24px Bold MaiValley]
+	# 1. Top-Right Compact Single-Row Millennium Nameplate: [Transparent Robin Mark] + [4-stripe Emblem] + [24px Bold MaiValley]
 	var pr := _plaque_rect
 	M.draw_chassis(ci, pr, true, M.COL_PANEL)
 
 	var ir := _icon_well_rect
-	M.draw_lcd_screen(ci, ir, false, false)
-	if AppIconTex != null:
-		var inset := 3.0 if is_ultra else 4.0
-		var icon_r := Rect2(roundf(ir.position.x + inset), roundf(ir.position.y + inset), roundf(ir.size.x - inset * 2.0), roundf(ir.size.y - inset * 2.0))
-		ci.draw_texture_rect(AppIconTex, icon_r, false)
+	if RobinMarkTex != null:
+		ci.draw_texture_rect(RobinMarkTex, ir, false)
 
-	var p_pad := 8.0 if is_ultra else (10.0 if _tier != M.TIER_DESKTOP else 12.0)
-	var area_x0 := roundf(ir.end.x + (7.0 if is_ultra else 9.0))
-	var area_w := maxf(60.0, roundf(pr.end.x - p_pad - area_x0))
+	var p_pad := 6.0 if (is_ultra or _tier != M.TIER_DESKTOP) else 8.0
+	var robin_gap := 8.0 if (is_ultra or _tier == M.TIER_TINY) else 10.0
 	var emb_h := 12.0 if is_ultra else 14.0
 	var emb_w := 14.0
 	var emb_gap := 6.0 if is_ultra else 7.0
+	var gx := roundf(ir.end.x + robin_gap)
 	var brand_txt := "MaiValley"
 	var bold_f := M.get_bold_font()
-	var brand_avail := maxf(40.0, area_w - emb_w - emb_gap)
+	var brand_avail := maxf(40.0, roundf(pr.end.x - p_pad - (gx + emb_w + emb_gap)))
 	var fitted_brand := M.fit_text_px(brand_txt, brand_avail, 24)
-	var brand_w := M.measure_text_px(fitted_brand, 24)
-	var group_w := emb_w + emb_gap + brand_w
-	var gx := roundf(area_x0 + maxf(0.0, (area_w - group_w) * 0.5))
 	var emb_y := roundf(pr.position.y + (pr.size.y - (emb_h + 2.0)) * 0.5)
 	M.draw_rainbow_emblem(ci, Vector2(gx, emb_y), emb_h)
 	M.draw_text(ci, bold_f, Vector2(roundf(gx + emb_w + emb_gap), M.text_baseline_y(pr.position.y, pr.size.y, 24)), fitted_brand, HORIZONTAL_ALIGNMENT_LEFT, -1.0, 24, M.COL_INK_DEEP, true)

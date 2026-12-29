@@ -35,6 +35,7 @@ const IslePlant3D = preload("res://scripts/isle/world/isle_plant_3d.gd")
 const IsleTree3D = preload("res://scripts/isle/world/isle_tree_3d.gd")
 const IsleVillagerHousesScript = preload("res://scripts/isle/social/isle_villager_houses.gd")
 const IsleHouseBlueprintScript = preload("res://scripts/isle/facilities/isle_house_blueprint.gd")
+const IsleBuildingSitesScript = preload("res://scripts/isle/facilities/isle_building_sites.gd")
 const IsleClosetScript = preload("res://scripts/isle/player/isle_closet.gd")
 const IsleHabitatsScript = preload("res://scripts/isle/activities/isle_habitats.gd")
 const IsleFoodEcologyScript = preload("res://scripts/isle/activities/isle_food_ecology.gd")
@@ -156,6 +157,7 @@ var _stream_version: Array = []
 var _stream_pending := false
 var _anchor_scan: AnchorScan
 var _stream_refresh := false
+var _refreshing_adj_buildings := false
 var _stream_props: Array[String] = []
 var _stream_flora: Array[Vector2i] = []
 var _stream_retire: Array[String] = []
@@ -4126,10 +4128,145 @@ func _drain_camera_stream(deadline: int) -> void:
 
 func _remove_prop(pid: String) -> void:
 	var n := _prop_nodes.get(pid) as Node3D
+	var prev_rect := Rect2i()
+	var prev_lv := -1
+	var was_bldg := false
 	if is_instance_valid(n):
+		was_bldg = IsleBuildingSitesScript.BUILDING_KIND_SET.has(String(n.get_meta("prop_kind", "")))
+		if was_bldg and n.has_meta("bldg_rect"):
+			prev_rect = n.get_meta("bldg_rect") as Rect2i
+			prev_lv = int(n.get_meta("bldg_lv", -1))
 		n.queue_free()
 	_prop_nodes.erase(pid)
 	_unregister_prop_hotlists(pid)
+	if was_bldg and prev_rect.has_area() and not _refreshing_adj_buildings:
+		refresh_adjacent_buildings(prev_rect, prev_lv, pid)
+
+
+func refresh_adjacent_buildings(anchor_rect: Rect2i, lv: int = -1, exclude_pid: String = "") -> int:
+	## Localized hot-refresh for same-elevation buildings within <=2 tiles of a moved/added/removed building
+	## so shared street plinths, seam shrubs, and party-wall eaves immediately update!
+	if tile_map == null or not anchor_rect.has_area() or _refreshing_adj_buildings:
+		return 0
+	_refreshing_adj_buildings = true
+	var refreshed := 0
+	var search_rect := anchor_rect.grow_individual(2, 2, 2, 2)
+	for nb_pid_k in tile_map.placements.keys():
+		var nb_pid := String(nb_pid_k)
+		if nb_pid == exclude_pid or not _prop_nodes.has(nb_pid):
+			continue
+		var nb_p: Variant = tile_map.placements[nb_pid]
+		if not (nb_p is Dictionary):
+			continue
+		var nb_d := nb_p as Dictionary
+		if not IsleBuildingSitesScript.BUILDING_KIND_SET.has(String(nb_d.get("kind", ""))):
+			continue
+		var nb_cx := int(nb_d.get("cx", 0))
+		var nb_cz := int(nb_d.get("cz", 0))
+		if lv >= 0 and tile_map.get_height(nb_cx, nb_cz) != lv:
+			continue
+		var nb_rect := Rect2i(nb_cx, nb_cz, maxi(1, int(nb_d.get("w", 1))), maxi(1, int(nb_d.get("h", 1))))
+		if search_rect.intersects(nb_rect):
+			_sync_one_prop(nb_pid)
+			refreshed += 1
+	_refreshing_adj_buildings = false
+	return refreshed
+
+
+func _compute_prop_building_adjacency(p: Dictionary) -> Dictionary:
+	var pk := String(p.get("kind", ""))
+	if tile_map == null or not IsleBuildingSitesScript.BUILDING_KIND_SET.has(pk) or pk == "construction_site" or bool(p.get("on_plaza", false)):
+		return {}
+	var pid := String(p.get("id", ""))
+	var cx := int(p.get("cx", 0))
+	var cz := int(p.get("cz", 0))
+	var w := maxi(1, int(p.get("w", 1)))
+	var h := maxi(1, int(p.get("h", 1)))
+	var bp := IsleHouseBlueprintScript._get_placement_blueprint(p)
+	return IsleHouseBlueprintScript.compute_building_adjacency(tile_map, pid, cx, cz, w, h, bp)
+
+
+func _build_shared_street_plinth(fw: int, fh: int, cx: int, cz: int, adj: Dictionary) -> MeshInstance3D:
+	## Continuous low dressed-stone street terrace plinth (0.085~0.098m tall, non-blocking) fusing
+	## clustered or street-fronting buildings into a cohesive stone quay/town street!
+	if catalog == null or tile_map == null:
+		return null
+	var touch_l := bool(adj.get("touch_left", false))
+	var touch_r := bool(adj.get("touch_right", false))
+	var lv := tile_map.get_height(cx, cz)
+	var front_ok := true
+	for dx in range(fw):
+		if tile_map.is_water_cell(cx + dx, cz + fh) or tile_map.get_height(cx + dx, cz + fh) != lv:
+			front_ok = false
+			break
+	var x0 := -float(fw) if touch_l else (-float(fw) + 0.10)
+	var x1 := float(fw) if touch_r else (float(fw) - 0.10)
+	var z0 := -float(fh) + 0.14
+	var z1 := (float(fh) + 1.38) if front_ok else (float(fh) - 0.04)
+	var w_m := maxf(0.5, x1 - x0)
+	var d_m := maxf(0.5, z1 - z0)
+	var mx := (x0 + x1) * 0.5
+	var mz := (z0 + z1) * 0.5
+
+	var ctx := UgcProceduralAssetBuilder.BuildCtx.new(catalog)
+	# Main continuous stone slab (sunk -0.10m into turf, top flush at +0.085m)
+	ctx.add_box(Vector3(w_m, 0.185, d_m), Vector3(mx, -0.0075, mz), "stone_warm")
+	# Beveled outer curb coping along open street/rear/side edges (top at +0.098m)
+	ctx.add_box(Vector3(w_m, 0.10, 0.22), Vector3(mx, 0.048, z1 - 0.11), "stone_field")
+	ctx.add_box(Vector3(w_m, 0.10, 0.20), Vector3(mx, 0.048, z0 + 0.10), "stone_field")
+	if not touch_l and d_m > 0.50:
+		ctx.add_box(Vector3(0.20, 0.10, d_m - 0.42), Vector3(x0 + 0.10, 0.048, mz), "stone_field")
+	if not touch_r and d_m > 0.50:
+		ctx.add_box(Vector3(0.20, 0.10, d_m - 0.42), Vector3(x1 - 0.10, 0.048, mz), "stone_field")
+	if front_ok:
+		var n_pavers := maxi(2, fw)
+		var step_p := (w_m - 0.50) / float(n_pavers)
+		for pi in range(n_pavers):
+			var px_p := x0 + 0.25 + (float(pi) + 0.5) * step_p
+			ctx.add_box(Vector3(maxf(0.45, step_p * 0.72), 0.016, 0.56), Vector3(px_p, 0.086, float(fh) + 0.52), "stone_field")
+
+	var mi := MeshInstance3D.new()
+	mi.name = "SharedStreetPlinth"
+	mi.mesh = ctx.sts.palette.commit()
+	mi.material_override = catalog.get_surface_material("palette", "warm", {}, false)
+	return mi
+
+
+func _build_eave_seam_joiner(fw: int, fh: int, cx: int, cz: int, front_wall_root_z: float, adj: Dictionary) -> Node3D:
+	## Low stone planter + trimmed shrub cluster tucked 0.35m inside the south mouth of a ~0.9m
+	## non-joined inter-building eave seam, spawned solely by the western building!
+	if catalog == null:
+		return null
+	var ov_z: Array = adj.get("right_ov_z", []) as Array
+	var ov_south_z := float(fh)
+	if ov_z.size() >= 2:
+		ov_south_z = (float(int(ov_z[1])) - (float(cz) + float(fh) * 0.5)) * IsleTileMapScript.TILE_SIZE_M
+	var seam_x := float(fw)
+	if bool(adj.get("connect_right", false)) and not bool(adj.get("right_nb_rowhouse", false)):
+		seam_x += 0.26
+	elif bool(adj.get("right_nb_rowhouse", false)) and not bool(adj.get("connect_right", false)):
+		seam_x -= 0.26
+	var seam_z := minf(ov_south_z - 0.35, front_wall_root_z - 0.35)
+	var base_y := 0.085 if bool(adj.get("has_shared_plinth", false)) else 0.0
+
+	var ctx := UgcProceduralAssetBuilder.BuildCtx.new(catalog)
+	ctx.add_box(Vector3(0.62, 0.32, 0.68), Vector3(0.0, 0.16, 0.0), "stone_warm")
+	ctx.add_box(Vector3(0.68, 0.08, 0.74), Vector3(0.0, 0.33, 0.0), "stone_field")
+	ctx.add_box(Vector3(0.54, 0.05, 0.60), Vector3(0.0, 0.36, 0.0), "wood_dark")
+	ctx.add_box(Vector3(0.58, 0.44, 0.62), Vector3(0.0, 0.56, 0.0), "roof_moss_green")
+	ctx.add_box(Vector3(0.44, 0.22, 0.46), Vector3(0.0, 0.82, 0.0), "roof_moss_green")
+	ctx.add_box(Vector3(0.14, 0.12, 0.14), Vector3(-0.14, 0.76, 0.22), "fabric_coral")
+	ctx.add_box(Vector3(0.14, 0.12, 0.14), Vector3(0.14, 0.72, 0.24), "fabric_ochre")
+	ctx.add_box(Vector3(0.13, 0.12, 0.13), Vector3(0.0, 0.94, 0.06), "wall_cream")
+
+	var holder := Node3D.new()
+	holder.name = "EaveSeamJoiner"
+	holder.position = Vector3(seam_x, base_y, seam_z)
+	var mi := MeshInstance3D.new()
+	mi.mesh = ctx.sts.palette.commit()
+	mi.material_override = catalog.get_surface_material("palette", "warm", {}, false)
+	holder.add_child(mi)
+	return holder
 
 
 func _sync_one_prop(pid: String) -> void:
@@ -4146,7 +4283,9 @@ func _sync_one_prop(pid: String) -> void:
 	var uc_now := 1 if bool(p.get("under_construction", false)) else 0
 	var hs_style_now := int(p.get("house_style_idx", p.get("style_idx", 0)))
 	var on_plaza_now := 1 if bool(p.get("on_plaza", false)) else 0
-	var bp_sig := "%d|%d|%d|%d|%d|%d|%d|%d" % [bp_rev_now, uc_now, cx, cz, int(p.get("w", 1)), int(p.get("h", 1)), hs_style_now, on_plaza_now]
+	var adj_now := _compute_prop_building_adjacency(p)
+	var adj_sig := String(adj_now.get("sig", ""))
+	var bp_sig := "%d|%d|%d|%d|%d|%d|%d|%d|%s" % [bp_rev_now, uc_now, cx, cz, int(p.get("w", 1)), int(p.get("h", 1)), hs_style_now, on_plaza_now, adj_sig]
 	var cs_vis := String((_villagers_ref.get("campsite") as Dictionary).get("visitor_id", "")) if (pk_now == "campsite" and _villagers_ref != null) else ""
 	var m_d: Dictionary = p.get("meta", {}) as Dictionary if (p.get("meta") is Dictionary) else {}
 	var pl_d: Dictionary = m_d.get("planted", {}) as Dictionary if (m_d.get("planted") is Dictionary) else {}
@@ -4183,9 +4322,14 @@ func _sync_one_prop(pid: String) -> void:
 	if m_d.has("design_id") and _designs_ref != null:
 		m7_sig += str(_designs_ref.get_slot_by_id(m_d.design_id).hash())
 	var need_spawn := (not _prop_nodes.has(pid)) or (not is_instance_valid(_prop_nodes[pid]))
+	var prev_bldg_rect := Rect2i()
+	var prev_bldg_lv := -1
 	if not need_spawn:
 		var cur_n: Node3D = _prop_nodes[pid] as Node3D
 		if String(cur_n.get_meta("prop_kind", "")) != pk_now or int(cur_n.get_meta("house_stage", 0)) != hs_now or String(cur_n.get_meta("roof_color", "")) != rc_now or String(cur_n.get_meta("bp_sig", "")) != bp_sig or String(cur_n.get_meta("cs_vis", "")) != cs_vis or String(cur_n.get_meta("m7_visual_sig", "")) != m7_sig:
+			if cur_n.has_meta("bldg_rect"):
+				prev_bldg_rect = cur_n.get_meta("bldg_rect") as Rect2i
+				prev_bldg_lv = int(cur_n.get_meta("bldg_lv", -1))
 			cur_n.visible = false
 			if cur_n.get_parent() != null:
 				cur_n.get_parent().remove_child(cur_n)
@@ -4205,12 +4349,22 @@ func _sync_one_prop(pid: String) -> void:
 			node.set_meta("bp_sig", bp_sig)
 			node.set_meta("cs_vis", cs_vis)
 			node.set_meta("m7_visual_sig", m7_sig)
+			var is_bldg_now := IsleBuildingSitesScript.BUILDING_KIND_SET.has(pk_now)
+			var cur_bldg_rect := Rect2i(cx, cz, maxi(1, int(p.get("w", 1))), maxi(1, int(p.get("h", 1))))
+			var cur_bldg_lv := tile_map.get_height(cx, cz)
+			if is_bldg_now:
+				node.set_meta("bldg_rect", cur_bldg_rect)
+				node.set_meta("bldg_lv", cur_bldg_lv)
 			if not hidden_edit_pid.is_empty() and pid == hidden_edit_pid:
 				node.visible = false
 			_props_root.add_child(node)
 			_prop_nodes[pid] = node
 			_register_prop_hotlists(pid, node)
 			_register_subtree_outdoor_lights(node, pid)
+			if is_bldg_now and not _refreshing_adj_buildings:
+				if prev_bldg_rect.has_area() and (prev_bldg_rect != cur_bldg_rect or prev_bldg_lv != cur_bldg_lv):
+					refresh_adjacent_buildings(prev_bldg_rect, prev_bldg_lv, pid)
+				refresh_adjacent_buildings(cur_bldg_rect, cur_bldg_lv, pid)
 	else:
 		var keep_n: Node3D = _prop_nodes[pid] as Node3D
 		if not hidden_edit_pid.is_empty() and pid == hidden_edit_pid:
@@ -4600,7 +4754,7 @@ func hide_tent_ghost() -> void:
 		_ghost_node.visible = false
 
 
-func _populate_villager_house_visual(vh_piv: Node3D, st: Dictionary, bldg_id: String, on_plaza_vh: bool, is_ghost_preview: bool = false) -> void:
+func _populate_villager_house_visual(vh_piv: Node3D, st: Dictionary, bldg_id: String, on_plaza_vh: bool, is_ghost_preview: bool = false, adj_ctx: Dictionary = {}) -> void:
 	var v_spec := {
 		"id": bldg_id,
 		"pos": [0.0, 0.0, 0.0],
@@ -4660,7 +4814,9 @@ func _populate_villager_house_visual(vh_piv: Node3D, st: Dictionary, bldg_id: St
 			_attach_chimney_smoke(vh_piv, crn_pos, crn_sc)
 	var yp := "" if on_plaza_vh else String(st.get("yard_prop", "prop_flowerpots"))
 	if not yp.is_empty():
-		var yp_n := _add_catalog_piece(vh_piv, yp, Vector3(2.12, 0.0, fz + 0.60), -18.0, Vector3.ONE * 1.00, "default", is_ghost_preview)
+		var yp_x := 2.12 - (0.24 if bool(adj_ctx.get("touch_right", false)) else 0.0)
+		var yp_y := 0.085 if bool(adj_ctx.get("has_shared_plinth", false)) else 0.0
+		var yp_n := _add_catalog_piece(vh_piv, yp, Vector3(yp_x, yp_y, fz + 0.60), -18.0, Vector3.ONE * 1.00, "default", is_ghost_preview)
 		if yp_n != null and not is_ghost_preview:
 			_attach_model_solid_collider(vh_piv, yp_n, "VhYardPropSolid", 0.05, 1.40)
 
@@ -5237,12 +5393,22 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 		var on_plaza_vh := bool(p.get("on_plaza", false))
 		var sidx := int(p.get("house_style_idx", p.get("style_idx", 0)))
 		var st := IsleVillagerHousesScript.get_exterior_style(sidx)
+		var vh_adj := {} if on_plaza_vh else _compute_prop_building_adjacency(p)
 		if catalog != null:
+			if bool(vh_adj.get("has_shared_plinth", false)):
+				var vh_plinth := _build_shared_street_plinth(w, h, cx, cz, vh_adj)
+				if vh_plinth != null:
+					root.add_child(vh_plinth)
 			var vh_piv := Node3D.new()
 			vh_piv.name = "VillagerHousePivot"
-			vh_piv.position = Vector3(0.0, 0.0, -0.34 if on_plaza_vh else -0.48)
+			var vh_off_z := -0.34 if on_plaza_vh else -0.48
+			vh_piv.position = Vector3(0.0, 0.0, vh_off_z)
 			root.add_child(vh_piv)
-			_populate_villager_house_visual(vh_piv, st, "villager_house_%s" % str(p.get("npc_id", sidx)), on_plaza_vh, false)
+			_populate_villager_house_visual(vh_piv, st, "villager_house_%s" % str(p.get("npc_id", sidx)), on_plaza_vh, false, vh_adj)
+			if bool(vh_adj.get("seam_shrub_right", false)):
+				var vh_seam := _build_eave_seam_joiner(w, h, cx, cz, vh_off_z + 1.90, vh_adj)
+				if vh_seam != null:
+					root.add_child(vh_seam)
 		return root
 
 	if kind == "campsite":
@@ -5342,15 +5508,23 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 			bp = IsleHouseBlueprintScript.normalize_blueprint(bp_raw as Dictionary)
 		else:
 			bp = IsleHouseBlueprintScript.default_blueprint_for_stage(hs, rc)
-		var plan := IsleHouseBlueprintScript.build_outdoor_render_plan(bp)
+		var adj := _compute_prop_building_adjacency(p)
+		var plan := IsleHouseBlueprintScript.build_outdoor_render_plan(bp, adj)
 		if catalog != null and not bool(plan.get("is_tent", false)):
+			var has_plinth := bool(adj.get("has_shared_plinth", false))
+			if has_plinth:
+				var plinth_mi := _build_shared_street_plinth(w, h, cx, cz, adj)
+				if plinth_mi != null:
+					root.add_child(plinth_mi)
 			var hpiv := Node3D.new()
 			hpiv.name = "HousePlotPivot"
-			hpiv.position = plan.get("group_offset", Vector3.ZERO) as Vector3
+			var grp_off: Vector3 = plan.get("group_offset", Vector3.ZERO) as Vector3
+			hpiv.position = grp_off
 			root.add_child(hpiv)
 			var h_spec: Dictionary = plan["b_spec"] as Dictionary
 			hpiv.add_child(OutdoorBuildingBuilder.build_building_node(h_spec, catalog))
 			var fz := float(plan.get("front_z", 2.0))
+			var plinth_lift_y := 0.085 if has_plinth else 0.0
 			var ground_solid_bids := ["lantern_pole_wood", "prop_flowerpots", "env_bush_hydrangea", "prop_garden_bench", "outdoor_cafe_bistro_set"]
 			var piece_idx := 0
 			for pc_v in (plan.get("pieces", []) as Array):
@@ -5358,12 +5532,14 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 				var bid := String(pc.get("block", ""))
 				var var_s := String(pc.get("var", "default"))
 				var p_pos: Vector3 = pc.get("pos", Vector3.ZERO) as Vector3
+				if has_plinth and ground_solid_bids.has(bid) and p_pos.y <= 0.02:
+					p_pos.y += plinth_lift_y
 				var p_ry := float(pc.get("rot_y", 0.0))
 				var p_sc: Vector3 = pc.get("scale", Vector3.ONE) as Vector3
 				var p_inst := _add_catalog_piece(hpiv, bid, p_pos, p_ry, p_sc, var_s)
 				if p_inst != null and ground_solid_bids.has(bid):
 					if bid == "lantern_pole_wood":
-						_add_solid_box_collider(hpiv, "HouseLampSolid_%d" % piece_idx, Vector3(0.36, 2.05, 0.36), Vector3(p_pos.x, 1.02, p_pos.z))
+						_add_solid_box_collider(hpiv, "HouseLampSolid_%d" % piece_idx, Vector3(0.36, 2.05, 0.36), Vector3(p_pos.x, p_pos.y + 1.02, p_pos.z))
 					else:
 						_attach_model_solid_collider(hpiv, p_inst, "HousePieceSolid_%d" % piece_idx, 0.05, 1.65)
 				if bool(pc.get("add_flowerbox", false)):
@@ -5374,7 +5550,13 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 			if bool(plan.get("has_chimney", false)):
 				_attach_chimney_smoke(hpiv, plan.get("chimney_pos", Vector3.ZERO) as Vector3, 1.10)
 			var mb_pos: Vector3 = plan.get("mailbox_pos", Vector3(-2.35, 0.0, fz + 0.62)) as Vector3
+			if has_plinth:
+				mb_pos.y += plinth_lift_y
 			_mount_mailbox_with_flag(hpiv, mb_pos, 16.0)
+			if bool(adj.get("seam_shrub_right", false)):
+				var seam_n := _build_eave_seam_joiner(w, h, cx, cz, grp_off.z + fz, adj)
+				if seam_n != null:
+					root.add_child(seam_n)
 			# Soft warm amber porch glow (never bleaches winter snowdrifts!)
 			var hl := OmniLight3D.new()
 			hl.position = plan.get("light_pos", Vector3(1.18, 2.82, fz + 0.45)) as Vector3
@@ -5384,12 +5566,12 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 				# Cozy roadside renovation notice stake beside mailbox (original house remains 100% live!)
 				var sign_x := mb_pos.x - 0.62
 				var post := _make_palette_box(Vector3(0.14, 1.05, 0.14), "wood_dark")
-				post.position = Vector3(sign_x, 0.525, mb_pos.z); hpiv.add_child(post)
+				post.position = Vector3(sign_x, 0.525 + plinth_lift_y, mb_pos.z); hpiv.add_child(post)
 				var board := _make_palette_box(Vector3(0.84, 0.52, 0.10), "wood_oak")
-				board.position = Vector3(sign_x, 0.96, mb_pos.z + 0.04); hpiv.add_child(board)
+				board.position = Vector3(sign_x, 0.96 + plinth_lift_y, mb_pos.z + 0.04); hpiv.add_child(board)
 				var banner := _make_palette_box(Vector3(0.72, 0.34, 0.04), "fabric_ochre")
-				banner.position = Vector3(sign_x, 0.96, mb_pos.z + 0.10); hpiv.add_child(banner)
-				_add_solid_box_collider(hpiv, "RenoStakeSolid", Vector3(0.86, 1.20, 0.28), Vector3(sign_x, 0.60, mb_pos.z))
+				banner.position = Vector3(sign_x, 0.96 + plinth_lift_y, mb_pos.z + 0.10); hpiv.add_child(banner)
+				_add_solid_box_collider(hpiv, "RenoStakeSolid", Vector3(0.86, 1.20, 0.28), Vector3(sign_x, 0.60 + plinth_lift_y, mb_pos.z))
 		return root
 
 	if kind == "shop_t1":

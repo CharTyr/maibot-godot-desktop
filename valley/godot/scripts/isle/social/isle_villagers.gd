@@ -12,6 +12,7 @@ const IsleMailboxScript = preload("res://scripts/isle/meta/isle_mailbox.gd")
 const IsleShopScript = preload("res://scripts/isle/facilities/isle_shop.gd")
 const IsleRngScript = preload("res://scripts/isle/core/isle_rng.gd")
 const IsleFoodEcologyScript = preload("res://scripts/isle/activities/isle_food_ecology.gd")
+const IsleHouseBlueprintScript = preload("res://scripts/isle/facilities/isle_house_blueprint.gd")
 
 const MAX_VILLAGERS: int = 10
 const MAX_VILLAGER_INVENTORY: int = 8
@@ -1085,10 +1086,17 @@ static func can_place_partner_cabin_at(tile_map: IsleTileMapScript, cx: int, cz:
 		if not tile_map.get_walkable_land(cx, cz + 2) and not tile_map.get_walkable_land(cx + 1, cz + 2):
 			return {"ok": false, "reason": "plaza_door_blocked"}
 		return {"ok": true, "on_plaza": true, "w": 2, "h": 2, "cell": Vector2i(cx, cz)}
-	for x in range(cx - 1, cx + 4):
-		for z in range(cz - 1, cz + 4):
-			if tile_map.is_building_terraform_locked_cell(x, z, false, ignore_pid):
-				return {"ok": false, "reason": "building_too_close"}
+	var base_el := tile_map.get_height(cx, cz)
+	var adj_conflicts := IsleHouseBlueprintScript.check_building_adjacency_rules(
+		tile_map, Rect2i(cx, cz, 3, 3), base_el, {}, ignore_pid, false
+	)
+	if not adj_conflicts.is_empty():
+		var c0 := adj_conflicts[0] as Dictionary
+		return {
+			"ok": false,
+			"reason": String(c0.get("code", "building_too_close")),
+			"label": String(c0.get("label", "与邻近建筑过近")),
+		}
 	if not _can_place_house_at(tile_map, cx, cz, ignore_pid, true):
 		return {"ok": false, "reason": "invalid_grass_site"}
 	return {"ok": true, "on_plaza": false, "w": 3, "h": 3, "cell": Vector2i(cx, cz)}

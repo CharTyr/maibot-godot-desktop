@@ -128,6 +128,19 @@ func set_home_placement(home_id: String, placement_id: String, cabin_pending_ove
 	by_id[home_id] = entry
 
 
+func find_home_id_by_placement(placement_id: String) -> String:
+	var clean := placement_id.strip_edges()
+	if clean.is_empty():
+		return ""
+	for hid in order:
+		if not by_id.has(hid):
+			continue
+		var entry := by_id[hid] as Dictionary
+		if String(entry.get("placement_id", "")) == clean:
+			return hid
+	return ""
+
+
 func sync_placements_from_world(tile_map: Variant, villagers: Variant = null) -> void:
 	## Synchronizes placement_id metadata from live tile_map placements without ever fabricating buildings.
 	var hero_pid := ""

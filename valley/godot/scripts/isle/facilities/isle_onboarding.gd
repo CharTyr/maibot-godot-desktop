@@ -245,21 +245,32 @@ func _place_starter_villager_tents(tile_map: IsleTileMapScript) -> void:
 			placed += 1
 
 
+static func _has_no_paths_3x3(tile_map: IsleTileMapScript, cx: int, cz: int) -> bool:
+	for dz_p in range(3):
+		for dx_p in range(3):
+			if tile_map.get_path(cx + dx_p, cz + dz_p) != IsleTileMapScript.PathKind.NONE:
+				return false
+	return true
+
+
 static func find_starter_site(tile_map: IsleTileMapScript) -> Vector2i:
 	if tile_map == null:
 		return Vector2i(-1, -1)
-	# Legacy quick starts prefer the original four sites, then look beyond neighbouring tents.
+	# Legacy quick starts prefer the original four unpaved grass sites, then look beyond neighbouring tents.
 	var po := tile_map.get_plaza_origin()
-	for off in [Vector2i(-5, 4), Vector2i(8, 4), Vector2i(-5, -3), Vector2i(8, -3)]:
-		var cand: Vector2i = po + off
-		if tile_map.in_bounds(cand.x, cand.y) and can_pitch_tent_at(tile_map, cand.x, cand.y):
-			return cand
-	for r in range(1, maxi(IsleTileMapScript.WIDTH, IsleTileMapScript.HEIGHT)):
-		for i in range(-r, r):
-			for off in [Vector2i(i, -r), Vector2i(r, i), Vector2i(-i, r), Vector2i(-r, -i)]:
-				var cand2: Vector2i = po + off
-				if tile_map.in_bounds(cand2.x, cand2.y) and can_pitch_tent_at(tile_map, cand2.x, cand2.y):
-					return cand2
+	for avoid_paths in [true, false]:
+		for off in [Vector2i(-5, 4), Vector2i(8, 4), Vector2i(-5, -3), Vector2i(8, -3)]:
+			var cand: Vector2i = po + off
+			if tile_map.in_bounds(cand.x, cand.y) and can_pitch_tent_at(tile_map, cand.x, cand.y):
+				if not avoid_paths or _has_no_paths_3x3(tile_map, cand.x, cand.y):
+					return cand
+		for r in range(1, maxi(IsleTileMapScript.WIDTH, IsleTileMapScript.HEIGHT)):
+			for i in range(-r, r):
+				for off in [Vector2i(i, -r), Vector2i(r, i), Vector2i(-i, r), Vector2i(-r, -i)]:
+					var cand2: Vector2i = po + off
+					if tile_map.in_bounds(cand2.x, cand2.y) and can_pitch_tent_at(tile_map, cand2.x, cand2.y):
+						if not avoid_paths or _has_no_paths_3x3(tile_map, cand2.x, cand2.y):
+							return cand2
 	return Vector2i(-1, -1)
 
 
@@ -270,7 +281,7 @@ static func can_pitch_tent_at(tile_map: IsleTileMapScript, cx: int, cz: int) -> 
 	return HouseBlueprint.check_outdoor_footprint_site(tile_map, cx, cz, cx, cz, 3, 3, 3, 3, false).ok
 
 
-static func _tent_fits(tile_map: IsleTileMapScript, cx: int, cz: int) -> bool:
+static func _tent_fits(tile_map: IsleTileMapScript, cx: int, cz: int, avoid_paths: bool = false) -> bool:
 	if tile_map == null:
 		return false
 	# 3x3 clear tier-1 grass footprint + 1 clear front row for the tent entrance
@@ -278,11 +289,8 @@ static func _tent_fits(tile_map: IsleTileMapScript, cx: int, cz: int) -> bool:
 		return false
 	if tile_map.get_height(cx, cz) != 1:
 		return false
-	# Keep painted roads clear so the starter tent never lands on top of the main road
-	for dz_p in range(3):
-		for dx_p in range(3):
-			if tile_map.get_path(cx + dx_p, cz + dz_p) != IsleTileMapScript.PathKind.NONE:
-				return false
+	if avoid_paths and not _has_no_paths_3x3(tile_map, cx, cz):
+		return false
 	# Ensure entrance tile (cx+1, cz+3) is walkable land and entire front apron row has no outdoor furniture/fence
 	if not tile_map.get_walkable_land(cx + 1, cz + 3):
 		return false

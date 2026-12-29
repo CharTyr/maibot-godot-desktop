@@ -743,11 +743,40 @@ func get_start_settlement_preview() -> Dictionary:
 	}
 
 
+func _compute_preview_adjacency(pbp: Dictionary) -> Dictionary:
+	if bool(pbp.get("is_tent", false)):
+		return {}
+	var ext_p: Dictionary = pbp.get("exterior", {}) as Dictionary if pbp.get("exterior") is Dictionary else {}
+	var want_join := bool(ext_p.get("rowhouse_join", false))
+	var wing_m := String(ext_p.get("wing_mode", "none"))
+	var adj := {}
+	if kernel != null and kernel.get("tile_map") != null:
+		var tm = kernel.tile_map
+		var orig := _get_preview_origin()
+		var pid := ""
+		if tm.get("placements") is Dictionary:
+			for pk in (tm.placements as Dictionary).keys():
+				var pd := (tm.placements as Dictionary)[pk] as Dictionary
+				if String(pd.get("kind", "")) in ["player_house", "player_tent"]:
+					pid = String(pk)
+					if orig.x < 0:
+						orig = Vector2i(int(pd.get("cx", -1)), int(pd.get("cz", -1)))
+					break
+		if orig.x >= 0:
+			adj = Blueprint.compute_building_adjacency(tm, pid, orig.x, orig.y, int(pbp.get("footprint_w", 3)), int(pbp.get("footprint_h", 3)), pbp)
+	if want_join and not bool(adj.get("touch_left", false)) and not bool(adj.get("touch_right", false)):
+		adj["connect_left"] = (wing_m != "left_l")
+		adj["connect_right"] = (wing_m != "right_l")
+		adj["sig"] = "preview_join|%d%d" % [1 if bool(adj["connect_left"]) else 0, 1 if bool(adj["connect_right"]) else 0]
+	return adj
+
+
 func _rebuild_preview_geometry(force: bool = false) -> void:
 	if _preview_vp == null or _preview_model_holder == null or _preview_cam == null:
 		return
 	var pbp := _get_preview_blueprint()
-	var bp_sig := JSON.stringify(pbp)
+	var padj := _compute_preview_adjacency(pbp)
+	var bp_sig := JSON.stringify(pbp) + "|" + String(padj.get("sig", ""))
 	var geom_changed := (bp_sig != _last_preview_bp_sig) or (force and _preview_model_holder.get_child_count() == 0)
 	if geom_changed:
 		_last_preview_bp_sig = bp_sig
@@ -755,7 +784,7 @@ func _rebuild_preview_geometry(force: bool = false) -> void:
 			_preview_model_holder.remove_child(c)
 			c.queue_free()
 		if catalog != null and DisplayServer.get_name() != "headless":
-			var m := Blueprint.build_exterior_preview_node(pbp, catalog)
+			var m := Blueprint.build_exterior_preview_node(pbp, catalog, padj)
 			_preview_model_holder.add_child(m)
 		_last_preview_light_dusk = -1
 	_apply_preview_lighting_and_materials(geom_changed)
@@ -1022,6 +1051,8 @@ func _primary_cta_info() -> Dictionary:
 	if ch == "cosmetic":
 		if kernel.home.stage <= 0:
 			return {"action": "set_footprint", "payload": [3, 3], "style": "coral", "icon": "home", "label": "建正式屋"}
+		if not ok_q:
+			return {"action": "noop", "style": "locked", "icon": "alert", "label": "有冲突"}
 		return {"action": "apply_cosmetic", "style": "coral", "icon": "palette", "label": "焕新 %sG" % IsleWalletScript.format_number(fee)}
 	if not ok_q:
 		return {"action": "noop", "style": "locked", "icon": "alert", "label": "有冲突"}
@@ -1120,7 +1151,7 @@ func _layout_structure_tab(br: Rect2) -> void:
 	_add_btn(Rect2(cx + tw3 + 4.0, tg_y, tw3, tg_h), "toggle_garden_door", null, "mint" if gdoor_on else ("normal" if (not is_tent_w and _selected_room in ["left", "right"]) else "locked"), gdoor_on, "", "院门")
 	_add_btn(Rect2(cx + (tw3 + 4.0) * 2.0, tg_y, tw3, tg_h), "toggle_stairs", null, "locked" if is_tent_w else "normal", false, "", "梯·右" if st_side == "right" else "梯·左")
 
-	# Band 2b: Exterior Massing Pills (侧翼 & 门廊) cleanly below room card
+	# Band 2b: Exterior Massing Pills (侧翼 / 门廊 / 联排) cleanly below room card
 	var tier := Blueprint.get_footprint_tier(int(_working_bp.get("footprint_w", 3)), int(_working_bp.get("footprint_h", 3)))
 	var allow_wings: Array = tier.get("allow_wings", ["none"]) as Array
 	var can_wing := (not is_tent_w) and allow_wings.size() > 1
@@ -1128,12 +1159,17 @@ func _layout_structure_tab(br: Rect2) -> void:
 	var ext_d: Dictionary = _working_bp.get("exterior", {}) as Dictionary
 	var wing_m := String(ext_d.get("wing_mode", "none"))
 	var porch_on := bool(ext_d.get("recessed_porch", false))
+	var rowhouse_on := (not is_tent_w) and bool(ext_d.get("rowhouse_join", false))
 	var my_row := float(sm["row_y"])
-	var mw2 := floorf((iw - 6.0) * 0.5)
+	var mw3 := floorf((iw - 8.0) / 3.0)
+	var show_mass_ic := mw3 >= 84.0
 	var wing_sty := "locked" if not can_wing else ("mint" if wing_m != "none" else "normal")
 	var porch_sty := "locked" if not can_porch else ("mint" if porch_on else "normal")
-	_add_btn(Rect2(ix, my_row, mw2, tg_h), "cycle_wing", null, wing_sty, can_wing and wing_m != "none", "home", String(WING_ZH.get(wing_m, "无侧翼")))
-	_add_btn(Rect2(ix + mw2 + 6.0, my_row, mw2, tg_h), "toggle_porch", null, porch_sty, can_porch and porch_on, "arch", "凹门廊" if porch_on else "无门廊")
+	var row_sty := "locked" if is_tent_w else ("mint" if rowhouse_on else "normal")
+	var row_lbl := ("联排·共墙" if rowhouse_on else "独立·挑檐") if show_mass_ic else ("联排" if rowhouse_on else "独立")
+	_add_btn(Rect2(ix, my_row, mw3, tg_h), "cycle_wing", null, wing_sty, can_wing and wing_m != "none", "home" if show_mass_ic else "", String(WING_ZH.get(wing_m, "无侧翼")))
+	_add_btn(Rect2(ix + mw3 + 4.0, my_row, mw3, tg_h), "toggle_porch", null, porch_sty, can_porch and porch_on, "arch" if show_mass_ic else "", "凹门廊" if porch_on else "无门廊")
+	_add_btn(Rect2(ix + (mw3 + 4.0) * 2.0, my_row, mw3, tg_h), "toggle_rowhouse_join", null, row_sty, rowhouse_on, "home" if show_mass_ic else "", row_lbl)
 
 
 func _ext_sf_h() -> float:
@@ -1708,6 +1744,14 @@ func _handle_button(action: String, payload: Variant) -> void:
 			_working_bp["exterior"] = ext
 			_refresh_quote_and_preview(false)
 			ValleyPocketUiTheme.play_sfx("press", self)
+		"toggle_rowhouse_join":
+			if bool(_working_bp.get("is_tent", false)):
+				return
+			var ext_r := (_working_bp["exterior"] as Dictionary).duplicate(true)
+			ext_r["rowhouse_join"] = not bool(ext_r.get("rowhouse_join", false))
+			_working_bp["exterior"] = ext_r
+			_refresh_quote_and_preview(true)
+			ValleyPocketUiTheme.play_sfx("press", self)
 		"apply_style_family":
 			var fid := String(payload)
 			_working_bp = Blueprint.generate_style_proposal(_working_bp, fid, _style_seed, _locks)
@@ -2056,7 +2100,7 @@ static func _reason_zh(r: String) -> String:
 		"storage_max_tier", "max_storage": return "仓储已达上限"
 		"requires_house": return "需先建正式屋"
 		"escrow_empty": return "暂存区为空"
-		"site_conflict": return "占地有冲突"
+		"site_conflict", "blueprint_invalid": return "方案或占地有冲突"
 		"draft_not_found": return "草案不存在"
 		"reconfirmation_required": return "报价已变 · 请确认"
 		"wallet_and_abd_full": return "钱包与存款已满"
@@ -2109,7 +2153,7 @@ func _draw() -> void:
 			draw_texture_rect(tex, _preview_rect.grow(-3.0), false)
 	var pbp := _get_preview_blueprint()
 	var pv_area := int(roundf(Blueprint.compute_total_indoor_area_m2(pbp)))
-	var pv_badge := ("帐篷 · %dm²" % pv_area) if bool(pbp.get("is_tent", false)) else ("%d×%d · %d层 · %dm²" % [int(pbp["footprint_w"]), int(pbp["footprint_h"]), int(pbp["floors"]), pv_area])
+	var pv_badge := ("帐篷·%dm²" if _is_compact else "帐篷 · %dm²") % pv_area if bool(pbp.get("is_tent", false)) else (("%d×%d·%d层·%dm²" if _is_compact else "%d×%d · %d层 · %dm²") % [int(pbp["footprint_w"]), int(pbp["footprint_h"]), int(pbp["floors"]), pv_area])
 	var pv_bw := clampf(M.measure_text_px(pv_badge, 12) + 46.0, 74.0, _preview_rect.size.x - 38.0)
 	M.draw_badge_pill(self, Rect2(_preview_rect.position.x + 5.0, _preview_rect.position.y + 5.0, pv_bw, 19.0), "home", pv_badge)
 

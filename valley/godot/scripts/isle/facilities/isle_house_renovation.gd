@@ -157,7 +157,7 @@ func relocation_site(home, tile_map: IsleTileMapScript, onboarding: IsleOnboardi
 		return {"ok": false, "reason": "请在搭帐篷或扩建完工后迁移"}
 	var bp := get_effective_blueprint_readonly(home.stage, home.roof_color)
 	var chk := BlueprintScript.check_outdoor_footprint_site(tile_map, site.x, site.y, bounds.origin.x, bounds.origin.y,
-		bounds.w, bounds.h, bounds.w, bounds.h, true, bp)
+		bounds.w, bounds.h, bounds.w, bounds.h, true, bp, String(bounds.placement_id))
 	if not chk.ok:
 		chk.reason = chk.conflicts[0].label
 	chk.bounds = bounds
@@ -222,7 +222,7 @@ func quote_blueprint(
 	var items_snap := _room_items_snapshot(home)
 	return BlueprintScript.validate_and_quote(
 		cur_bp, target_bp_raw, blueprint_rev, items_snap,
-		tile_map, cur_origin, cur_w, cur_h, db, preferred_origin
+		tile_map, cur_origin, cur_w, cur_h, db, preferred_origin, String(bounds.get("placement_id", ""))
 	)
 
 
@@ -868,6 +868,8 @@ func apply_cosmetic(
 		return {"ok": false, "reason": "no_changes"}
 	if ch_kind != "cosmetic":
 		return {"ok": false, "reason": "structural_change_requires_project", "quote": quote}
+	if not bool(quote.get("ok", false)):
+		return {"ok": false, "reason": "blueprint_invalid", "quote": quote}
 
 	var fee := int(quote.get("fee_bells", 0))
 	if fee > 0 and not wallet.spend_any(fee):
@@ -1633,7 +1635,7 @@ func can_deliver_construction_now(
 	var fh := int(tgt_bp["footprint_h"])
 
 	if tile_map != null and ox >= 0:
-		var chk_fin := BlueprintScript.check_outdoor_footprint_site(tile_map, ox, oz, cur_origin.x, cur_origin.y, int(bounds["w"]), int(bounds["h"]), fw, fh, true, tgt_bp)
+		var chk_fin := BlueprintScript.check_outdoor_footprint_site(tile_map, ox, oz, cur_origin.x, cur_origin.y, int(bounds["w"]), int(bounds["h"]), fw, fh, true, tgt_bp, String(bounds.get("placement_id", "")))
 		if not bool(chk_fin["ok"]):
 			return {
 				"can_deliver": false,
@@ -1945,6 +1947,7 @@ func sync_tile_map_house_meta(tile_map: IsleTileMapScript, home_stage: int, home
 			else:
 				p.erase("construction_target_rect")
 			tile_map.placements[pk] = p
+			tile_map.placement_revision += 1
 			break
 
 

@@ -23,21 +23,37 @@ static func contains(cells: Dictionary, area: Rect2i) -> bool:
 	return true
 
 
-static func derive(tm: Map) -> Dictionary:
+static func _owner_priority_beats(a: String, b: String) -> bool:
+	var ra := 0 if a == "hero" else (1 if a == "partner" else 2)
+	var rb := 0 if b == "hero" else (1 if b == "partner" else 2)
+	if ra != rb:
+		return ra < rb
+	return a < b
+
+
+static func derive(tm: Map, homes_store: Variant = null) -> Dictionary:
 	var yards := {}
 	for who in COLORS:
 		yards[who] = {"cells": {}, "bounds": Rect2i(), "house": {}, "door": Vector2i.ZERO}
+	if tm == null:
+		return yards
 	for p in tm.placements.values():
+		if not (p is Dictionary):
+			continue
 		var who := ""
-		if p.get("kind") in ["player_house", "player_tent"]:
-			who = "hero"
-		elif p.id == "vhouse_starter_uchi" and not p.get("on_plaza", false) and rect(p).size == Vector2i(3, 3):
+		var pk := String(p.get("kind", ""))
+		if pk in ["player_house", "player_tent"]:
+			var hid := String(p.get("home_id", "")).strip_edges()
+			if hid.is_empty() and homes_store != null and homes_store.has_method("find_home_id_by_placement"):
+				hid = String(homes_store.call("find_home_id_by_placement", String(p.get("id", "")))).strip_edges()
+			who = "hero" if (hid.is_empty() or hid == "home_clover") else hid
+		elif String(p.get("id", "")) == "vhouse_starter_uchi" and not p.get("on_plaza", false) and rect(p).size == Vector2i(3, 3):
 			who = "partner"
 		else:
 			continue
 		var fp := rect(p)
 		var door := Vector2i(fp.get_center().x, fp.end.y)
-		var area := fp.grow_individual(2, 1, 2, 3 if who == "hero" else 2)
+		var area := fp.grow_individual(2, 1, 2, 2 if who == "partner" else 3)
 		var cells := {}
 		var lv := tm.get_height(int(p.cx), int(p.cz))
 		for x in range(area.position.x, area.end.x):
@@ -45,7 +61,7 @@ static func derive(tm: Map) -> Dictionary:
 				var c := Vector2i(x, z)
 				if not Map.in_bounds(x, z) or fp.has_point(c) or tm.is_boundary_ridge(x, z) or tm.is_gatehouse_cell(x, z):
 					continue
-				if tm.is_building_terraform_locked_cell(x, z, true, p.id) or tm.is_plaza_landmark_cell(x, z):
+				if tm.is_building_terraform_locked_cell(x, z, true, String(p.get("id", ""))) or tm.is_plaza_landmark_cell(x, z):
 					continue
 				var g := tm.get_ground(x, z)
 				if g not in [Map.Ground.GRASS, Map.Ground.BEACH, Map.Ground.ROCK_SHORE]:
@@ -53,11 +69,39 @@ static func derive(tm: Map) -> Dictionary:
 				if tm.get_height(x, z) == lv or (lv == 1 and c == door and tm.get_height(x, z) == 0 and g != Map.Ground.GRASS):
 					cells[c] = true
 		yards[who] = {"cells": cells, "bounds": area, "house": p, "door": door}
-	for c in yards.partner.cells.keys():
-		if yards.hero.cells.has(c):
-			var a: Vector2i = (c - yards.hero.door).abs()
-			var b: Vector2i = (c - yards.partner.door).abs()
-			yards["partner" if a.x + a.y <= b.x + b.y else "hero"].cells.erase(c)
+
+	# Multi-home overlap partition: nearest Manhattan distance to each house door wins;
+	# ties resolve deterministically by hero > partner > lexicographical home_id.
+	var winners: Dictionary = {} # Vector2i -> {"who": String, "dist": int}
+	for who_k in yards.keys():
+		var who := String(who_k)
+		var y: Dictionary = yards[who] as Dictionary
+		var y_cells: Dictionary = y.cells
+		if y_cells.is_empty():
+			continue
+		var y_door: Vector2i = y.door
+		for c_v in y_cells.keys():
+			var c: Vector2i = c_v as Vector2i
+			var d_vec: Vector2i = (c - y_door).abs()
+			var dist := d_vec.x + d_vec.y
+			if not winners.has(c):
+				winners[c] = {"who": who, "dist": dist}
+			else:
+				var cur_w: Dictionary = winners[c] as Dictionary
+				var cur_dist := int(cur_w["dist"])
+				var cur_who := String(cur_w["who"])
+				if dist < cur_dist or (dist == cur_dist and _owner_priority_beats(who, cur_who)):
+					winners[c] = {"who": who, "dist": dist}
+	for who_k in yards.keys():
+		var who := String(who_k)
+		var y: Dictionary = yards[who] as Dictionary
+		var y_cells: Dictionary = y.cells
+		if y_cells.is_empty():
+			continue
+		for c_v in y_cells.keys():
+			var c: Vector2i = c_v as Vector2i
+			if winners.has(c) and String((winners[c] as Dictionary)["who"]) != who:
+				y_cells.erase(c)
 	return yards
 
 

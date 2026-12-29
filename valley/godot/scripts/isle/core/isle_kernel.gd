@@ -11384,19 +11384,32 @@ func _explain_building_footprint_reason(
 	if check_house_upgrade:
 		var up_chk: Dictionary = IsleOnboardingScript.HouseBlueprint.check_outdoor_footprint_site(amap, site.x, site.y, site.x, site.y, w, h, w, h, false)
 		if not bool(up_chk.get("ok", true)):
+			var up_confs: Array = up_chk.get("conflicts", []) as Array
+			if not up_confs.is_empty() and up_confs[0] is Dictionary:
+				var up_lbl := String((up_confs[0] as Dictionary).get("label", ""))
+				if not up_lbl.is_empty():
+					return up_lbl
 			return "周边留空不足"
 	return "此处空间不足"
 
 
 func _explain_tent_invalid_reason(amap: IsleTileMapScript, site: Vector2i) -> String:
-	return _explain_building_footprint_reason(amap, site, 3, 3, "", true, true, true, true)
+	return _explain_building_footprint_reason(amap, site, 3, 3, "", true, true, false, true)
 
 
-func _explain_partner_cabin_invalid_reason(amap: IsleTileMapScript, site: Vector2i, reason: String, ignore_pid: String = "") -> String:
+func _explain_partner_cabin_invalid_reason(amap: IsleTileMapScript, site: Vector2i, reason: String, ignore_pid: String = "", explicit_label: String = "") -> String:
+	if not explicit_label.is_empty():
+		return explicit_label
 	match reason:
 		"plaza_blocked": return "广场区域被占用"
 		"plaza_door_blocked": return "广场门前被挡"
 		"invalid_plaza_site": return "需对齐广场中央"
+		"building_overlap": return "与邻近建筑占地重叠"
+		"building_porch": return "不可阻挡邻屋或自身门前通道"
+		"building_elevation": return "紧邻建筑地势高低不一，需留 1 格退距"
+		"side_door_blocked": return "侧院门需预留至少 1 格巷道"
+		"neighbor_side_door_blocked": return "不可封挡邻屋侧院门"
+		"building_sightline": return "同层前后排需留 3 格阳光街巷（或将后排建在高一层台地）"
 		_:
 			return _explain_building_footprint_reason(amap, site, 3, 3, ignore_pid, false, false, false, false)
 
@@ -11458,7 +11471,7 @@ func _update_building_place_hover(cell: Vector2i) -> void:
 		var on_plaza := footprint.size.x == 2
 		var chk := IsleVillagersScript.can_place_partner_cabin_at(tile_map, site.x, site.y, ignore_pid)
 		var ok := bool(chk.get("ok", false))
-		var reason := "" if ok else _explain_partner_cabin_invalid_reason(tile_map, site, String(chk.get("reason", "")), ignore_pid)
+		var reason := "" if ok else _explain_partner_cabin_invalid_reason(tile_map, site, String(chk.get("reason", "")), ignore_pid, String(chk.get("label", "")))
 		var style_idx := int(_building_place_mode.get("style_idx", 0))
 		_building_place_mode["site"] = site
 		_building_place_mode["on_plaza"] = on_plaza
@@ -11639,7 +11652,7 @@ func _do_place_partner_cabin(site: Vector2i, is_relocate: bool = false) -> Dicti
 	)
 	if not bool(res.get("ok", false)):
 		var ignore_pid := ("vhouse_%s" % IsleVillagersScript.MANAGER_ID) if is_relocate else ""
-		var err_c := _explain_partner_cabin_invalid_reason(tile_map, site, String(res.get("reason", "")), ignore_pid)
+		var err_c := _explain_partner_cabin_invalid_reason(tile_map, site, String(res.get("reason", "")), ignore_pid, String(res.get("label", "")))
 		if not _building_place_mode.is_empty():
 			_building_place_mode["had_error_toast"] = true
 		ui_root.show_toast(err_c)

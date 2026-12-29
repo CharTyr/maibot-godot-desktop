@@ -24,6 +24,9 @@ var _slot_primary_cache: Dictionary = {} # sanitized_slot -> {gen: int, size: in
 static var _canon_float_rx: RegEx = null
 static var _web_unconfirmed_slots: Dictionary = {} # normalized slot_dir -> {"slot_id", "origin", "source_slot", "token"}
 static var _web_unconfirmed_token_seq: int = 0
+static var _static_web_persist_ops: Dictionary = {} # op_id: int -> Dictionary (plain data + int IDs + in-flight js_cb)
+static var _static_web_persist_seq: int = 0
+static var _static_web_observer_ui_ids: Array[int] = [] # plain int instance IDs of live IsleUiRoot observers
 
 ## Fault-injection hooks strictly for automated verification tests (all false in production)
 var _test_fail_before_rename: bool = false
@@ -1499,7 +1502,7 @@ func clear_slot_web_unconfirmed(slot_name: String) -> void:
 		_web_unconfirmed_slots.erase(k)
 
 
-func confirm_slot_web_persisted(slot_name: String, expected_token: int = -1) -> bool:
+func confirm_slot_web_persisted(slot_name: String, expected_token: int = -1, update_last_active: bool = true) -> bool:
 	var clean := slot_name.strip_edges().to_lower()
 	var k := _web_unconfirmed_key(clean)
 	if k.is_empty() or not _web_unconfirmed_slots.has(k):
@@ -1511,8 +1514,180 @@ func confirm_slot_web_persisted(slot_name: String, expected_token: int = -1) -> 
 	_web_unconfirmed_slots.erase(k)
 	if _sanitize_slot(clean) != clean or not slot_exists(clean):
 		return false
-	set_last_active_slot(clean)
+	if update_last_active:
+		set_last_active_slot(clean)
+	else:
+		var cur_last := get_last_active_slot()
+		if cur_last.is_empty() or not slot_exists(cur_last) or is_slot_web_unconfirmed(cur_last):
+			set_last_active_slot(clean)
 	sync_web_idbfs("confirm_slot")
+	return true
+
+
+static func register_web_persist_observer(ui_root_id: int) -> void:
+	if ui_root_id == 0:
+		return
+	if not _static_web_observer_ui_ids.has(ui_root_id):
+		_static_web_observer_ui_ids.append(ui_root_id)
+
+
+static func unregister_web_persist_observer(ui_root_id: int) -> void:
+	_static_web_observer_ui_ids.erase(ui_root_id)
+
+
+static func register_static_web_persist_op(spec: Dictionary, use_real_web_bridge: bool = false, force_missing_bridge: bool = false) -> int:
+	_static_web_persist_seq += 1
+	var op_id := _static_web_persist_seq
+	var entry: Dictionary = {
+		"id": op_id,
+		"root_dir": String(spec.get("root_dir", DEFAULT_ROOT_DIR)),
+		"recovery_dir": String(spec.get("recovery_dir", DEFAULT_RECOVERY_DIR)),
+		"storage_slot_id": String(spec.get("storage_slot_id", "")),
+		"write_token": int(spec.get("write_token", -1)),
+		"has_storage_confirm": bool(spec.get("has_storage_confirm", false)),
+		"modal_id": int(spec.get("modal_id", 0)),
+		"open_gen": int(spec.get("open_gen", -1)),
+		"cue": String(spec.get("cue", "cart_write_seal")),
+		"reason": String(spec.get("reason", "save")),
+		"ok_msg": String(spec.get("ok_msg", "")),
+		"fail_msg": String(spec.get("fail_msg", "浏览器保存失败，请重试")),
+		"on_ok": spec.get("on_ok", Callable()),
+		"on_err": spec.get("on_err", Callable()),
+		"js_cb": null,
+	}
+	_static_web_persist_ops[op_id] = entry
+	if use_real_web_bridge or force_missing_bridge:
+		var win: Variant = JavaScriptBridge.get_interface("window") if (use_real_web_bridge and OS.has_feature("web")) else null
+		var has_bridge := (not force_missing_bridge) and win != null and bool(JavaScriptBridge.eval("typeof window._mvSyncIdbfs === 'function'", true))
+		if has_bridge:
+			var cb := JavaScriptBridge.create_callback(func(args: Array) -> void:
+				var ok_v := (not args.is_empty()) and bool(args[0])
+				var err_s := String(args[1]) if args.size() >= 2 and args[1] != null else ""
+				_settle_static_web_persist_op(op_id, ok_v, err_s)
+			)
+			entry["js_cb"] = cb
+			win._mvSyncIdbfs(String(entry["reason"]), cb)
+		else:
+			_settle_static_web_persist_op.call_deferred(op_id, false, "idbfs_bridge_unavailable")
+	return op_id
+
+
+static func detach_modal_from_pending_web_ops(modal_id: int) -> void:
+	if modal_id == 0:
+		return
+	for k in _static_web_persist_ops.keys():
+		var entry: Dictionary = _static_web_persist_ops[k] as Dictionary
+		if int(entry.get("modal_id", 0)) == modal_id:
+			entry["modal_id"] = 0
+			entry["on_ok"] = Callable()
+			entry["on_err"] = Callable()
+
+
+static func has_pending_web_persist_ops(modal_id: int = 0) -> bool:
+	if modal_id == 0:
+		return not _static_web_persist_ops.is_empty()
+	for k in _static_web_persist_ops.keys():
+		var entry: Dictionary = _static_web_persist_ops[k] as Dictionary
+		if int(entry.get("modal_id", 0)) == modal_id:
+			return true
+	return false
+
+
+static func get_last_pending_web_persist_op_id(modal_id: int = 0) -> int:
+	var best := -1
+	for k in _static_web_persist_ops.keys():
+		var oid := int(k)
+		var entry: Dictionary = _static_web_persist_ops[k] as Dictionary
+		if modal_id != 0 and int(entry.get("modal_id", 0)) != modal_id:
+			continue
+		if oid > best:
+			best = oid
+	return best
+
+
+static func clear_pending_web_persist_ops_for_test(modal_id: int = 0) -> void:
+	var rm_ids: Array[int] = []
+	for k in _static_web_persist_ops.keys():
+		var entry: Dictionary = _static_web_persist_ops[k] as Dictionary
+		if modal_id != 0 and int(entry.get("modal_id", 0)) != modal_id:
+			continue
+		entry["js_cb"] = null
+		entry["on_ok"] = Callable()
+		entry["on_err"] = Callable()
+		rm_ids.append(int(k))
+	for oid in rm_ids:
+		_static_web_persist_ops.erase(oid)
+
+
+static func resolve_next_web_persist_for_test(ok: bool, err_msg: String = "", target_op_id: int = -1, modal_id: int = 0) -> bool:
+	if target_op_id > 0:
+		return _settle_static_web_persist_op(target_op_id, ok, err_msg)
+	var oldest := -1
+	for k in _static_web_persist_ops.keys():
+		var oid := int(k)
+		var entry: Dictionary = _static_web_persist_ops[k] as Dictionary
+		if modal_id != 0 and int(entry.get("modal_id", 0)) != modal_id:
+			continue
+		if oldest < 0 or oid < oldest:
+			oldest = oid
+	if oldest < 0:
+		return false
+	return _settle_static_web_persist_op(oldest, ok, err_msg)
+
+
+static func _notify_web_persist_observers(p_root_dir: String, slot_id: String) -> void:
+	var alive: Array[int] = []
+	for uid in _static_web_observer_ui_ids:
+		var obj: Object = instance_from_id(uid)
+		if obj != null and is_instance_valid(obj):
+			alive.append(uid)
+	_static_web_observer_ui_ids = alive
+	for uid in alive:
+		var obj: Object = instance_from_id(uid)
+		if obj != null and is_instance_valid(obj) and obj.has_method("_on_background_web_persist_confirmed"):
+			obj.call("_on_background_web_persist_confirmed", p_root_dir, slot_id)
+
+
+static func _settle_static_web_persist_op(op_id: int, ok: bool, err_msg: String = "") -> bool:
+	if not _static_web_persist_ops.has(op_id):
+		return false
+	var entry: Dictionary = _static_web_persist_ops[op_id] as Dictionary
+	_static_web_persist_ops.erase(op_id)
+	entry["js_cb"] = null
+
+	var modal_id := int(entry.get("modal_id", 0))
+	var modal_obj: Object = instance_from_id(modal_id) if modal_id != 0 else null
+	var modal_valid := modal_obj != null and is_instance_valid(modal_obj) and (modal_obj is Node)
+	var same_open_gen := modal_valid and (modal_obj as Node).is_inside_tree() and bool(modal_obj.get("is_open")) and int(entry.get("open_gen", -1)) == int(modal_obj.get("_open_generation"))
+
+	var slot_id := String(entry.get("storage_slot_id", ""))
+	var write_tok := int(entry.get("write_token", -1))
+	var has_storage_confirm := bool(entry.get("has_storage_confirm", false))
+	var root_d := String(entry.get("root_dir", DEFAULT_ROOT_DIR))
+	var rec_d := String(entry.get("recovery_dir", DEFAULT_RECOVERY_DIR))
+
+	var storage_applied := true
+	if ok and has_storage_confirm and not slot_id.is_empty():
+		var st := IsleSave.new(root_d, rec_d)
+		if write_tok > 0:
+			storage_applied = st.confirm_slot_web_persisted(slot_id, write_tok, same_open_gen)
+		elif st.is_slot_web_unconfirmed(slot_id):
+			storage_applied = st.confirm_slot_web_persisted(slot_id, -1, same_open_gen)
+		else:
+			storage_applied = true
+		if not storage_applied:
+			if modal_valid and String(entry.get("reason", "")) == "recover_slot" and not has_pending_web_persist_ops(modal_id):
+				modal_obj.set("_slot_transition_pending", false)
+			return true
+
+	if same_open_gen and modal_valid and modal_obj.has_method("_handle_foreground_web_persist_settled"):
+		modal_obj.call("_handle_foreground_web_persist_settled", entry, ok, err_msg)
+		return true
+
+	if ok and has_storage_confirm and storage_applied:
+		if modal_valid and modal_obj.has_method("_handle_background_web_persist_confirmed"):
+			modal_obj.call("_handle_background_web_persist_confirmed", slot_id)
+		_notify_web_persist_observers(root_d, slot_id)
 	return true
 
 

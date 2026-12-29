@@ -860,6 +860,37 @@ func _handle_ui_pan_gesture_fallback(pg_local: InputEventPanGesture) -> void:
 
 func _ready() -> void:
 	_ensure_built()
+	IsleSave.register_web_persist_observer(get_instance_id())
+
+
+func _exit_tree() -> void:
+	IsleSave.unregister_web_persist_observer(get_instance_id())
+
+
+func _on_background_web_persist_confirmed(p_root_dir: String, _slot_id: String) -> void:
+	var st_ref: Variant = get_startup_save_store()
+	if st_ref == null and _ctx.get("kernel") != null and is_instance_valid(_ctx.get("kernel")):
+		st_ref = (_ctx.get("kernel") as Object).get("save_store")
+	if st_ref == null:
+		return
+	var norm_in := ProjectSettings.globalize_path(p_root_dir).trim_suffix("/")
+	var norm_cur := ProjectSettings.globalize_path(String(st_ref.get("root_dir"))).trim_suffix("/")
+	if norm_in != norm_cur:
+		return
+	var fresh_slots: Array[Dictionary] = st_ref.call("list_fixed_slots")
+	var sm_open := is_modal_open("save_manager_modal")
+	if has_modal_built("save_manager_modal"):
+		var sm = _peek_modal("save_manager_modal")
+		if sm != null and sm.has_method("apply_external_fresh_slots"):
+			sm.call("apply_external_fresh_slots", fresh_slots)
+	if is_title_screen_open():
+		var prev_focus := String(_title_screen.get("focused_slot_id"))
+		_title_screen.call("sync_slots", fresh_slots, prev_focus)
+		var next_focus := String(_title_screen.get("focused_slot_id"))
+		if not sm_open and next_focus != prev_focus:
+			var pref_s: Variant = _title_screen.call("get_preferred_slot")
+			var pref_d: Dictionary = (pref_s as Dictionary).duplicate(true) if (pref_s is Dictionary and bool((pref_s as Dictionary).get("exists", false)) and String((pref_s as Dictionary).get("status", "corrupt")) != "corrupt") else {}
+			save_preview_slot_changed.emit(pref_d)
 
 
 func _bind_idle_process_gate(ci_m: CanvasItem) -> void:
@@ -1224,20 +1255,21 @@ func _wire_modal_signals(key: String, m: Variant) -> void:
 				if is_title_screen_open():
 					_title_screen.call("sync_slots", m.slots, m.get_selected_slot_id())
 			)
-			m.web_persist_confirmed_background.connect(func(bg_sid: String) -> void:
-				if is_title_screen_open() and m.save_store != null:
-					var fresh_slots: Array[Dictionary] = m.save_store.list_fixed_slots()
-					_title_screen.call("sync_slots", fresh_slots, bg_sid)
-					if not m.is_open:
-						var pref_s: Variant = _title_screen.call("get_preferred_slot")
-						var pref_d: Dictionary = (pref_s as Dictionary).duplicate(true) if (pref_s is Dictionary and bool((pref_s as Dictionary).get("exists", false)) and String((pref_s as Dictionary).get("status", "corrupt")) != "corrupt") else {}
-						save_preview_slot_changed.emit(pref_d)
-			)
 			m.preview_biome_changed.connect(func(lk: bool, hm: String) -> void: save_preview_biome_changed.emit(lk, hm))
 			m.preview_slot_changed.connect(func(s_info: Dictionary) -> void: save_preview_slot_changed.emit(s_info))
 			m.closed.connect(func() -> void:
 				if is_title_screen_open():
-					_title_screen.call("sync_slots", m.slots, m.get_selected_slot_id())
+					var fresh_slots: Array[Dictionary] = m.save_store.list_fixed_slots() if m.save_store != null else m.slots
+					var prev_focus := String(_title_screen.get("focused_slot_id"))
+					var sel_id := String(m.get_selected_slot_id())
+					var sel_confirmed := false
+					if not sel_id.is_empty():
+						for fs in fresh_slots:
+							if String(fs.get("slot_id", "")) == sel_id and bool(fs.get("exists", false)) and not bool(fs.get("web_unconfirmed", false)) and String(fs.get("status", "ok")) != "web_unconfirmed":
+								sel_confirmed = true
+								break
+					var focus_for_title := sel_id if sel_confirmed else prev_focus
+					_title_screen.call("sync_slots", fresh_slots, focus_for_title)
 					_title_screen.call("set_overlay_covered", false)
 					var pref_s: Variant = _title_screen.call("get_preferred_slot")
 					var pref_d: Dictionary = (pref_s as Dictionary).duplicate(true) if (pref_s is Dictionary and bool((pref_s as Dictionary).get("exists", false)) and String((pref_s as Dictionary).get("status", "corrupt")) != "corrupt") else {}

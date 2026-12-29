@@ -374,7 +374,7 @@ func _check_frontend_input() -> void:
 	# P1-B: Generation-scoped Web persistence callbacks ignore stale op from before reopen, and missing bridge fails closed
 	ValleyPocketUiTheme._last_ui_sfx_kind = ""
 	deck._finish_import_result({"ok": true, "slot_id": "slot_1", "summary": {"player_name": "小满", "island_name": "海风岛"}}, "")
-	var stale_op_id := int(deck._pending_web_persist_ops[0]["id"])
+	var stale_op_id: int = deck.get_last_pending_web_persist_op_id()
 	deck.open_startup("slot_1", [], true) # increments _open_generation without clearing pending op
 	deck.set_feedback("全新界面提示", false)
 	ValleyPocketUiTheme._last_ui_sfx_kind = ""
@@ -441,18 +441,18 @@ func _check_frontend_input() -> void:
 	deck.slot_imported.connect(func(ns: String, sp: String) -> void: imp_events.append([ns, sp]))
 	deck.web_persist_confirmed_background.connect(func(bs: String) -> void: bg_events.append(bs))
 	deck.open_startup("slot_2", [], true)
-	deck._pending_web_persist_ops.clear()
+	IsleSaveScript.clear_pending_web_persist_ops_for_test()
 	var imp_a: Dictionary = deck.import_web_bundle_json(json_a)
-	var op_a_id: int = int(deck._pending_web_persist_ops.back()["id"])
+	var op_a_id: int = deck.get_last_pending_web_persist_op_id()
 	_assert(bool(imp_a.get("ok", false)) and String(imp_a.get("slot_id", "")) == "slot_3" and int(imp_a.get("web_confirm_token", -1)) > 0 and store.is_slot_web_unconfirmed("slot_3"), "R4-P1-1 Import A stages slot_3 as web_unconfirmed with monotonic token", imp_a)
 	# Delete slot_3 while Import A's IDBFS sync is still pending, then import B into slot_3
 	deck.select_slot_by_id("slot_3")
 	deck.request_delete_selected()
 	var del_mid: Dictionary = deck.confirm_delete_selected()
-	var op_del_id: int = int(deck._pending_web_persist_ops.back()["id"])
+	var op_del_id: int = deck.get_last_pending_web_persist_op_id()
 	_assert(bool(del_mid.get("ok", false)) and not store.is_slot_web_unconfirmed("slot_3"), "R4-P1-1 Deleting unconfirmed slot_3 while Import A is pending clears unconfirmed state")
 	var imp_b: Dictionary = deck.import_web_bundle_json(json_b)
-	var op_b_id: int = int(deck._pending_web_persist_ops.back()["id"])
+	var op_b_id: int = deck.get_last_pending_web_persist_op_id()
 	_assert(bool(imp_b.get("ok", false)) and String(imp_b.get("slot_id", "")) == "slot_3" and int(imp_b.get("web_confirm_token", -1)) > int(imp_a.get("web_confirm_token", -1)), "R4-P1-1 Replacement Import B into slot_3 receives a newer write_token", [imp_a, imp_b])
 	# Now settle stale Import A callback as true while Import B is still pending!
 	ValleyPocketUiTheme._last_ui_sfx_kind = ""
@@ -464,39 +464,129 @@ func _check_frontend_input() -> void:
 	_assert(not store.is_slot_web_unconfirmed("slot_3") and store.get_last_active_slot() == "slot_3" and imp_events.size() == 1 and ValleyPocketUiTheme._last_ui_sfx_kind == "cart_write_seal", "R4-P1-1 Matching Import B token confirms slot_3, promotes last_active_slot and plays seal", [store.is_slot_web_unconfirmed("slot_3"), store.get_last_active_slot(), imp_events, ValleyPocketUiTheme._last_ui_sfx_kind])
 	deck.resolve_web_persist_for_test(true, "", op_del_id)
 
-	# Round-4 P1-2a: Closing SaveManager BEFORE Web import IDBFS settles still unlocks slot_3 in storage without stale UI SFX
+	# Round-4 P1-2a: Closing SaveManager BEFORE Web import IDBFS settles still unlocks slot_3 in storage without stale UI SFX or hijacking last_active_slot
 	store.delete_slot("slot_3")
 	store.set_last_active_slot("slot_2")
 	deck.open_startup("slot_2", [], true)
-	deck._pending_web_persist_ops.clear()
+	IsleSaveScript.clear_pending_web_persist_ops_for_test()
 	imp_events.clear()
 	bg_events.clear()
 	var imp_close: Dictionary = deck.import_web_bundle_json(json_a)
-	var op_close_id: int = int(deck._pending_web_persist_ops.back()["id"])
+	var op_close_id: int = deck.get_last_pending_web_persist_op_id()
 	_assert(bool(imp_close.get("ok", false)) and String(imp_close.get("slot_id", "")) == "slot_3" and store.is_slot_web_unconfirmed("slot_3"), "R4-P1-2a Import into slot_3 armed before close_modal()")
 	deck.close_modal()
 	_assert(deck.has_pending_web_persist(), "R4-P1-2a close_modal() keeps pending Web persistence op alive for storage confirmation")
 	ValleyPocketUiTheme._last_ui_sfx_kind = ""
 	ValleyPocketUiTheme._last_ui_sfx_ms = 0
 	deck.resolve_web_persist_for_test(true, "", op_close_id)
-	_assert(not store.is_slot_web_unconfirmed("slot_3") and store.get_last_active_slot() == "slot_3" and ValleyPocketUiTheme._last_ui_sfx_kind != "cart_write_seal" and imp_events.is_empty() and bg_events == ["slot_3"], "R4-P1-2a Background IDBFS settle after close_modal() unlocks slot_3, suppresses stale SFX, and emits web_persist_confirmed_background", [store.is_slot_web_unconfirmed("slot_3"), store.get_last_active_slot(), ValleyPocketUiTheme._last_ui_sfx_kind, bg_events])
+	_assert(not store.is_slot_web_unconfirmed("slot_3") and store.get_last_active_slot() == "slot_2" and ValleyPocketUiTheme._last_ui_sfx_kind != "cart_write_seal" and imp_events.is_empty() and bg_events == ["slot_3"], "R4-P1-2a Background IDBFS settle after close_modal() unlocks slot_3, preserves last_active_slot, suppresses stale SFX, and emits web_persist_confirmed_background", [store.is_slot_web_unconfirmed("slot_3"), store.get_last_active_slot(), ValleyPocketUiTheme._last_ui_sfx_kind, bg_events])
 
 	# Round-4 P1-2b: Same-bundle Web import retry with 2 other slots occupied reuses unconfirmed slot_3 without slots_full!
 	store.delete_slot("slot_3")
 	store.set_last_active_slot("slot_2")
 	deck.open_startup("slot_2", [], true)
-	deck._pending_web_persist_ops.clear()
+	IsleSaveScript.clear_pending_web_persist_ops_for_test()
 	var imp_try1: Dictionary = deck.import_web_bundle_json(json_a)
-	var op_try1_id: int = int(deck._pending_web_persist_ops.back()["id"])
+	var op_try1_id: int = deck.get_last_pending_web_persist_op_id()
 	deck.resolve_web_persist_for_test(false, "quota_exceeded", op_try1_id)
 	_assert(store.is_slot_web_unconfirmed("slot_3") and store.get_last_active_slot() == "slot_2" and ValleyPocketUiTheme._last_ui_sfx_kind == "cancel", "R4-P1-2b Failed Web import keeps slot_3 unconfirmed and preserves last_active_slot")
 	ValleyPocketUiTheme._last_ui_sfx_kind = ""
 	ValleyPocketUiTheme._last_ui_sfx_ms = 0
 	var imp_try2: Dictionary = deck.import_web_bundle_json(json_a)
-	var op_try2_id: int = int(deck._pending_web_persist_ops.back()["id"])
+	var op_try2_id: int = deck.get_last_pending_web_persist_op_id()
 	_assert(bool(imp_try2.get("ok", false)) and bool(imp_try2.get("reused_unconfirmed", false)) and String(imp_try2.get("slot_id", "")) == "slot_3" and int(imp_try2.get("web_confirm_token", -1)) > int(imp_try1.get("web_confirm_token", -1)), "R4-P1-2b Retrying same bundle reuses unconfirmed slot_3 with fresh token instead of hitting slots_full", [imp_try1, imp_try2])
 	deck.resolve_web_persist_for_test(true, "", op_try2_id)
 	_assert(not store.is_slot_web_unconfirmed("slot_3") and store.get_last_active_slot() == "slot_3" and ValleyPocketUiTheme._last_ui_sfx_kind == "cart_write_seal", "R4-P1-2b Confirmed retry unlocks slot_3 and plays cart_write_seal")
+
+	# Round-5 P1-A (IDBFS settles mid-close BEFORE m.closed fires), R5-P2 (background settle preserves Title focus),
+	# and R5-P1-B (originating modal freed via free() before IDBFS settles still unlocks slot & updates surviving IsleUiRoot!)
+	var r5_store := IsleSaveScript.new(_tmp_root.path_join("r5_slots"), _tmp_root.path_join("r5_recovery"))
+	r5_store.save_slot_atomic("slot_1", seed_world, 1, 0)
+	r5_store.set_last_active_slot("slot_1")
+	var r5_ui := IsleUiRoot.new()
+	root.add_child(r5_ui)
+	r5_ui.open_title_screen(r5_store, "slot_1", true, r5_store.list_fixed_slots(), true)
+	r5_ui.open_save_manager_startup(r5_store, "slot_1", r5_ui.title_screen.slots, true, "slots")
+	var r5_sm: IsleSaveManagerModal = r5_ui.save_manager_modal
+	if r5_sm.size.x < 16.0:
+		r5_sm.size = Vector2(660, 414)
+	r5_sm.simulate_web_persist_for_test = true
+	IsleSaveScript.clear_pending_web_persist_ops_for_test()
+	var r5_imp2: Dictionary = r5_sm.import_web_bundle_json(json_a)
+	var r5_op2: int = r5_sm.get_last_pending_web_persist_op_id()
+	_assert(bool(r5_imp2.get("ok", false)) and String(r5_imp2.get("slot_id", "")) == "slot_2" and r5_store.is_slot_web_unconfirmed("slot_2"), "R5-P1-A Import into slot_2 staged as web_unconfirmed on IsleUiRoot")
+	# Simulate mid-close tween: close_modal sets is_open = false, IDBFS settles BEFORE m.closed fires!
+	var prev_imm_close := IsleMotionScript.force_immediate_close
+	var prev_hl_tw := IsleMotionScript._allow_tween_in_headless_for_test
+	IsleMotionScript.force_immediate_close = false
+	IsleMotionScript._allow_tween_in_headless_for_test = true
+	r5_sm.close_modal()
+	_assert(not r5_sm.is_open and r5_ui.title_screen._overlay_covered, "R5-P1-A Modal is mid-close tween (is_open=false, closed signal not yet emitted)")
+	IsleSaveScript.resolve_next_web_persist_for_test(true, "", r5_op2)
+	# Now finish the close tween so m.closed fires AFTER background settle!
+	IsleMotionScript.cancel_motion(r5_sm, true, true)
+	IsleMotionScript.force_immediate_close = prev_imm_close
+	IsleMotionScript._allow_tween_in_headless_for_test = prev_hl_tw
+	var ts_slot2_r5a: Dictionary = {}
+	for ts_s in r5_ui.title_screen.slots:
+		if String(ts_s.get("slot_id", "")) == "slot_2":
+			ts_slot2_r5a = ts_s
+			break
+	_assert(String(ts_slot2_r5a.get("status", "")) == "ok" and not bool(ts_slot2_r5a.get("web_unconfirmed", true)), "R5-P1-A m.closed after mid-close IDBFS settle keeps title_screen.slots fresh (slot_2=ok, never stale web_unconfirmed)", ts_slot2_r5a)
+	# Reopening SaveManager from Title Screen must show slot_2 unlocked & enterable!
+	r5_ui.open_save_manager_startup(r5_store, "slot_2", r5_ui.title_screen.slots, true, "slots")
+	var r5_cta2: Dictionary = r5_sm._primary_cta_spec(r5_sm.get_selected_slot())
+	_assert(bool(r5_cta2.get("enabled", false)) and String(r5_cta2.get("action", "")) == "enter", "R5-P1-A Reopening SaveManager from Title Screen shows slot_2 unlocked and enterable", r5_cta2)
+	r5_sm.close_modal()
+
+	# R5-P2: Background confirmation preserves Title Screen's current valid focused_slot_id ("slot_1") & dock preview!
+	r5_store.delete_slot("slot_2")
+	r5_store.set_last_active_slot("slot_1")
+	r5_ui.title_screen.sync_slots(r5_store.list_fixed_slots(), "slot_1")
+	var r5_preview_events: Array = []
+	r5_ui.save_preview_slot_changed.connect(func(d: Dictionary) -> void: r5_preview_events.append(d))
+	r5_ui.open_save_manager_startup(r5_store, "slot_1", r5_ui.title_screen.slots, true, "slots")
+	r5_sm.simulate_web_persist_for_test = true
+	IsleSaveScript.clear_pending_web_persist_ops_for_test()
+	var r5_imp_p2: Dictionary = r5_sm.import_web_bundle_json(json_a)
+	var r5_op_p2: int = r5_sm.get_last_pending_web_persist_op_id()
+	r5_sm.close_modal()
+	r5_preview_events.clear()
+	IsleSaveScript.resolve_next_web_persist_for_test(true, "", r5_op_p2)
+	var ts_slot2_p2: Dictionary = {}
+	for ts_s2 in r5_ui.title_screen.slots:
+		if String(ts_s2.get("slot_id", "")) == "slot_2":
+			ts_slot2_p2 = ts_s2
+			break
+	_assert(bool(r5_imp_p2.get("ok", false)) and String(r5_ui.title_screen.focused_slot_id) == "slot_1" and r5_ui.title_screen.get_saved_count() >= 2 and String(ts_slot2_p2.get("status", "")) == "ok" and r5_preview_events.is_empty(), "R5-P2 Background Web confirmation preserves Title Screen focused_slot_id ('slot_1') and dock preview while updating slot_2 to ok", [r5_ui.title_screen.focused_slot_id, r5_ui.title_screen.get_saved_count(), ts_slot2_p2, r5_preview_events])
+
+	# R5-P1-B: Freeing originating SaveManagerModal (simulating switch_isle_slot teardown) BEFORE IDBFS settles still unlocks slot_3 in static IsleSave & updates surviving IsleUiRoot!
+	var deck_temp := IsleSaveManagerModal.new()
+	deck_temp.size = Vector2(660, 414)
+	root.add_child(deck_temp)
+	deck_temp.setup(r5_store)
+	deck_temp.simulate_web_persist_for_test = true
+	deck_temp.open_startup("slot_1", [], true)
+	IsleSaveScript.clear_pending_web_persist_ops_for_test()
+	var r5_imp3: Dictionary = deck_temp.import_web_bundle_json(json_b)
+	var r5_op3: int = deck_temp.get_last_pending_web_persist_op_id()
+	_assert(bool(r5_imp3.get("ok", false)) and String(r5_imp3.get("slot_id", "")) == "slot_3" and r5_store.is_slot_web_unconfirmed("slot_3"), "R5-P1-B Temp modal stages slot_3 as web_unconfirmed before teardown")
+	root.remove_child(deck_temp)
+	deck_temp.free()
+	_assert(IsleSaveScript.has_pending_web_persist_ops(), "R5-P1-B Static IsleSave keeps pending Web persist op alive after originating modal is freed")
+	IsleSaveScript.resolve_next_web_persist_for_test(true, "", r5_op3)
+	var ts_slot3_p1b: Dictionary = {}
+	for ts_s3 in r5_ui.title_screen.slots:
+		if String(ts_s3.get("slot_id", "")) == "slot_3":
+			ts_slot3_p1b = ts_s3
+			break
+	r5_ui.open_save_manager_startup(r5_store, "slot_3", r5_ui.title_screen.slots, true, "slots")
+	var r5_cta3: Dictionary = r5_sm._primary_cta_spec(r5_sm.get_selected_slot())
+	_assert(not r5_store.is_slot_web_unconfirmed("slot_3") and r5_store.get_last_active_slot() == "slot_1" and String(ts_slot3_p1b.get("status", "")) == "ok" and bool(r5_cta3.get("enabled", false)) and String(r5_cta3.get("action", "")) == "enter", "R5-P1-B Resolving static op after modal teardown unlocks slot_3, preserves last_active_slot ('slot_1'), notifies surviving IsleUiRoot, and makes slot_3 enterable", [r5_store.is_slot_web_unconfirmed("slot_3"), r5_store.get_last_active_slot(), ts_slot3_p1b, r5_cta3])
+	r5_ui.close_all_modals(true)
+	root.remove_child(r5_ui)
+	r5_ui.free()
+	IsleSaveScript.clear_pending_web_persist_ops_for_test()
 
 	# Round-4 P2: IsleMotion.animate_modal_open & animate_modal_close respect system prefers-reduced-motion via is_reduced_motion()
 	var prev_im_rm: bool = IsleMotionScript.reduced_motion
@@ -1477,6 +1567,7 @@ func _run_all() -> void:
 	game.queue_free()
 	await process_frame
 	await process_frame
+	await create_timer(0.08).timeout
 	_rm_tree(_tmp_root)
 
 	print("ISLE_TITLE_SCREEN_CHECK pass=%d fail=%d" % [_pass, _fail])

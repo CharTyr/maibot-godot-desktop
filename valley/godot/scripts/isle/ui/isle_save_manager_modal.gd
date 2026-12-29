@@ -67,8 +67,6 @@ var _slot_transition_pending: bool = false
 var _pending_transition_sfx: String = ""
 var simulate_web_persist_for_test: bool = false
 var force_missing_web_bridge_for_test: bool = false
-var _web_persist_seq: int = 0
-var _pending_web_persist_ops: Array[Dictionary] = []
 var _last_import_per_page: int = BUNDLES_PER_PAGE
 var _cached_fixed_slots: Array[Dictionary] = []
 var _cached_fixed_slots_gen: int = -1
@@ -134,7 +132,7 @@ func _ready() -> void:
 func _exit_tree() -> void:
 	invalidate_slot_cache()
 	_cleanup_web_import()
-	_pending_web_persist_ops.clear()
+	IsleSaveScript.detach_modal_from_pending_web_ops(get_instance_id())
 	_portrait_cache.clear()
 
 
@@ -1149,7 +1147,37 @@ func _is_web_async_persist() -> bool:
 
 
 func has_pending_web_persist() -> bool:
-	return not _pending_web_persist_ops.is_empty()
+	return IsleSaveScript.has_pending_web_persist_ops(get_instance_id())
+
+
+func get_last_pending_web_persist_op_id() -> int:
+	return IsleSaveScript.get_last_pending_web_persist_op_id(get_instance_id())
+
+
+func apply_external_fresh_slots(fresh_slots: Array[Dictionary]) -> void:
+	invalidate_slot_cache()
+	var prev_id := get_selected_slot_id()
+	var keep_fb := _feedback_text
+	var keep_err := _feedback_is_error
+	slots = _clone_slot_summaries(fresh_slots)
+	_store_slot_cache(slots)
+	if not prev_id.is_empty():
+		var found := false
+		for i in range(slots.size()):
+			if String(slots[i].get("slot_id", "")) == prev_id:
+				selected_index = i
+				page = selected_index / CARDS_PER_PAGE
+				found = true
+				break
+		if not found:
+			selected_index = _preferred_slot_index()
+			page = maxi(0, selected_index) / CARDS_PER_PAGE
+	_feedback_text = keep_fb
+	_feedback_is_error = keep_err
+	if is_inside_tree() and is_open:
+		_layout_dirty = true
+		_compute_layout()
+		queue_redraw()
 
 
 func _dispatch_persist_completion(
@@ -1159,8 +1187,9 @@ func _dispatch_persist_completion(
 	fail_msg: String,
 	on_ok: Callable = Callable(),
 	on_err: Callable = Callable(),
-	on_storage_ok: Callable = Callable(),
-	storage_slot_id: String = ""
+	has_storage_confirm: bool = false,
+	storage_slot_id: String = "",
+	write_token: int = -1
 ) -> void:
 	if not _is_web_async_persist():
 		FrontendSfx.play_frontend_sfx(cue, self)
@@ -1169,10 +1198,14 @@ func _dispatch_persist_completion(
 			on_ok.call()
 		return
 	set_feedback("正在保存到浏览器…", false)
-	_web_persist_seq += 1
-	var op_id := _web_persist_seq
-	var entry: Dictionary = {
-		"id": op_id,
+	var st := save_store if save_store != null else IsleSaveScript.new()
+	IsleSaveScript.register_static_web_persist_op({
+		"root_dir": st.root_dir,
+		"recovery_dir": st.recovery_dir,
+		"storage_slot_id": storage_slot_id,
+		"write_token": write_token,
+		"has_storage_confirm": has_storage_confirm,
+		"modal_id": get_instance_id(),
 		"open_gen": _open_generation,
 		"cue": cue,
 		"reason": reason,
@@ -1180,63 +1213,10 @@ func _dispatch_persist_completion(
 		"fail_msg": fail_msg,
 		"on_ok": on_ok,
 		"on_err": on_err,
-		"on_storage_ok": on_storage_ok,
-		"storage_slot_id": storage_slot_id,
-		"js_cb": null,
-	}
-	_pending_web_persist_ops.append(entry)
-	if OS.has_feature("web") or force_missing_web_bridge_for_test:
-		var win: Variant = JavaScriptBridge.get_interface("window") if OS.has_feature("web") else null
-		var has_bridge := (not force_missing_web_bridge_for_test) and win != null and bool(JavaScriptBridge.eval("typeof window._mvSyncIdbfs === 'function'", true))
-		if has_bridge:
-			var cb := JavaScriptBridge.create_callback(func(args: Array) -> void:
-				var ok_v := (not args.is_empty()) and bool(args[0])
-				var err_s := String(args[1]) if args.size() >= 2 and args[1] != null else ""
-				_settle_web_persist_op(op_id, ok_v, err_s)
-			)
-			entry["js_cb"] = cb
-			win._mvSyncIdbfs(reason, cb)
-		else:
-			_settle_web_persist_op.call_deferred(op_id, false, "idbfs_bridge_unavailable")
+	}, OS.has_feature("web"), force_missing_web_bridge_for_test)
 
 
-func _settle_web_persist_op(op_id: int, ok: bool, err_msg: String = "") -> void:
-	var found_idx := -1
-	for i in range(_pending_web_persist_ops.size()):
-		if int(_pending_web_persist_ops[i].get("id", -1)) == op_id:
-			found_idx = i
-			break
-	if found_idx < 0:
-		return
-	var entry: Dictionary = _pending_web_persist_ops[found_idx]
-	_pending_web_persist_ops.remove_at(found_idx)
-
-	var storage_cb: Variant = entry.get("on_storage_ok", Callable())
-	var has_storage_cb := (storage_cb is Callable and (storage_cb as Callable).is_valid())
-	var storage_applied := true
-	if ok and has_storage_cb:
-		storage_applied = bool((storage_cb as Callable).call())
-		if not storage_applied:
-			if String(entry.get("reason", "")) == "recover_slot" and not has_pending_web_persist():
-				_slot_transition_pending = false
-			return
-
-	var same_open_gen := is_inside_tree() and is_open and int(entry.get("open_gen", -1)) == _open_generation
-	if not same_open_gen:
-		if ok and has_storage_cb and storage_applied:
-			invalidate_slot_cache()
-			if is_inside_tree() and is_open:
-				var keep_fb := _feedback_text
-				var keep_err := _feedback_is_error
-				refresh_slots(get_selected_slot_id(), true)
-				_feedback_text = keep_fb
-				_feedback_is_error = keep_err
-				_compute_layout()
-				queue_redraw()
-			if is_inside_tree():
-				web_persist_confirmed_background.emit(String(entry.get("storage_slot_id", "")))
-		return
-
+func _handle_foreground_web_persist_settled(entry: Dictionary, ok: bool, err_msg: String = "") -> void:
 	if ok:
 		var host_ctx: Node = get_tree().root if get_tree() != null else self
 		FrontendSfx.play_frontend_sfx(String(entry.get("cue", "cart_write_seal")), host_ctx)
@@ -1255,12 +1235,20 @@ func _settle_web_persist_op(op_id: int, ok: bool, err_msg: String = "") -> void:
 			(err_cb as Callable).call(err_msg)
 
 
+func _handle_background_web_persist_confirmed(slot_id: String) -> void:
+	invalidate_slot_cache()
+	if save_store != null:
+		apply_external_fresh_slots(save_store.list_fixed_slots())
+	if is_inside_tree():
+		web_persist_confirmed_background.emit(slot_id)
+
+
+func _settle_web_persist_op(op_id: int, ok: bool, err_msg: String = "") -> void:
+	IsleSaveScript._settle_static_web_persist_op(op_id, ok, err_msg)
+
+
 func resolve_web_persist_for_test(ok: bool, err_msg: String = "", target_op_id: int = -1) -> bool:
-	if _pending_web_persist_ops.is_empty():
-		return false
-	var op_id := target_op_id if target_op_id > 0 else int(_pending_web_persist_ops[0].get("id", -1))
-	_settle_web_persist_op(op_id, ok, err_msg)
-	return true
+	return IsleSaveScript.resolve_next_web_persist_for_test(ok, err_msg, target_op_id, get_instance_id())
 
 
 func _finish_import_result(res: Dictionary, src_label: String) -> Dictionary:
@@ -1288,15 +1276,9 @@ func _finish_import_result(res: Dictionary, src_label: String) -> Dictionary:
 					invalidate_slot_cache()
 					refresh_slots(new_id, true)
 					_emit_selected_biome_preview(),
-				func() -> bool:
-					if save_store == null:
-						return true
-					if write_tok > 0:
-						return save_store.confirm_slot_web_persisted(new_id, write_tok)
-					if save_store.is_slot_web_unconfirmed(new_id):
-						return save_store.confirm_slot_web_persisted(new_id, -1)
-					return true,
-				new_id
+				true,
+				new_id,
+				write_tok
 			)
 		else:
 			refresh_slots(new_id, true)
@@ -1350,15 +1332,9 @@ func trigger_recover_selected() -> Dictionary:
 					invalidate_slot_cache()
 					refresh_slots(sid, true)
 					_emit_selected_biome_preview(),
-				func() -> bool:
-					if save_store == null:
-						return true
-					if write_tok > 0:
-						return save_store.confirm_slot_web_persisted(new_id, write_tok)
-					if save_store.is_slot_web_unconfirmed(new_id):
-						return save_store.confirm_slot_web_persisted(new_id, -1)
-					return true,
-				new_id
+				true,
+				new_id,
+				write_tok
 			)
 		else:
 			refresh_slots(new_id, true)

@@ -163,7 +163,7 @@ static func shape_arrival_coast(tm: Map) -> void:
 		# Keep dry shoulders on the spit for the two coconut palms.
 		if absi(dx) <= 5:
 			shore = maxi(shore, dock.y - 1 - maxi(0, absi(dx) - 3))
-		var sand := 4 + roundi(1.3 * cos(dx * 0.6 + tm.layout_id))
+		var sand := 4 + roundi(1.3 * cos((0.0 if dx in [-1, 0] else float(dx)) * 0.6 + tm.layout_id))
 		for z in range(po.y + 11, 90):
 			var g := tm.get_ground(x, z)
 			if g == G.AIRPORT_DOCK or g == G.RIVER or g == G.POND:
@@ -179,13 +179,23 @@ static func shape_arrival_coast(tm: Map) -> void:
 			elif absi(dx) <= 5:
 				tm.set_ground(x, z, G.GRASS)
 				tm.set_height(x, z, 1)
-	# Curve inland around the deeper cove. Join adjacent rows on the bends.
+	# Curve inland around the deeper cove, then straighten back onto the dock centerline before the sand.
+	var start_z := po.y + 11
+	var grass_end_z := start_z
+	for z in range(start_z, dock.y):
+		if tm.get_ground(dock.x - 1, z) == G.GRASS and tm.get_ground(dock.x, z) == G.GRASS:
+			grass_end_z = z
+		else:
+			break
+	var bend_end := maxi(start_z + 2, grass_end_z - 1)
 	var prev := dock.x - 1
-	for z in range(po.y + 11, dock.y):
-		var t := float(z - po.y - 10) / (dock.y - po.y - 10)
-		var left := dock.x - 1 + turn * roundi(2.0 * sin(PI * t))
+	for z in range(start_z, dock.y):
+		var left := dock.x - 1
+		if z < bend_end:
+			var t := float(z - start_z + 1) / float(bend_end - start_z + 1)
+			left += turn * roundi(2.0 * sin(PI * t))
 		for x in range(dock.x - 4, dock.x + 5):
-			var on_trail := x >= mini(prev, left) and x <= maxi(prev, left) + 1
+			var on_trail := z <= grass_end_z and x >= mini(prev, left) and x <= maxi(prev, left) + 1
 			tm.set_path(x, z, Map.PathKind.DIRT if on_trail and tm.get_ground(x, z) == G.GRASS else Map.PathKind.NONE)
 		prev = left
 
@@ -314,7 +324,7 @@ static func lake_plan(p: Dictionary, phase: float) -> LakePlan:
 		plan.spur = Vector2i(32, 53) if plan.split else Vector2i(67, 69)
 		return plan
 	var center := 55 if plan.split else int([51, 56, 45, 56, 55, 54][layout])
-	var side := 1 if layout in [0, 2, 4] else -1
+	var side := 1 if (layout in [0, 4] or (layout == 2 and not plan.split)) else -1
 	var half := 12 if plan.split else 18
 	var dock_x := center + side * (9 if plan.split else 14)
 	plan.shore.resize(Map.WIDTH)
@@ -324,8 +334,18 @@ static func lake_plan(p: Dictionary, phase: float) -> LakePlan:
 	for x in range(6, 106):
 		var z: float
 		if plan.split:
-			var u := float(x - center) / 11.0
-			z = island_bank + 5.0 * u * u + side * u
+			var u := float(x - center) / 12.0
+			match layout:
+				0: # 松岚湖: opens west, sweeps south toward the eastern pine cape.
+					z = island_bank + 2.6 * u + 2.4 * u * u
+				1: # 双溪湖: balanced twin-wing bay.
+					z = island_bank + 3.4 * u * u - 1.0 * cos(clampf(u, -1.0, 1.0) * PI)
+				2: # 枫林湖: mirror of 松岚湖, sweeps south toward the western maple cape.
+					z = island_bank - 2.6 * u + 2.4 * u * u
+				4: # 千岛松汀: compact convex pine islet shore.
+					z = island_bank + 1.5 - 1.4 * u * u + 1.2 * u
+				_: # 叠翠半岛: recessed amphitheater cove framed by flanking headlands.
+					z = island_bank + 5.8 * u * u - 0.8 * u
 		else:
 			z = _shore_sample(LAKE_PROFILES[layout], x)
 		# Broad variations for the walk, smaller folds at the wooded tips.
@@ -338,6 +358,8 @@ static func lake_plan(p: Dictionary, phase: float) -> LakePlan:
 	var shift := 0.0 if plan.split else (target - total) / 100.0
 	for x in range(6, 106):
 		var z := roundi(profile[x - 6] + shift)
+		if plan.split and absi(x - center) <= half + 1:
+			z = maxi(z, 60)
 		plan.shore[x] = mini(z, 87 - roundi(1.5 * (1.0 + sin(x * 0.31 + phase))))
 	# Two-tile trail follows a continuous edge. Ease into a level ferry landing.
 	var landing := mini(plan.shore[dock_x], 84)
@@ -351,7 +373,8 @@ static func lake_plan(p: Dictionary, phase: float) -> LakePlan:
 			plan.shore[x] = last
 	plan.dock = Vector2i(dock_x, landing + 1)
 	var ridge_x := int([16, 87, 23, 87, 32, 23][layout])
-	plan.spur = Vector2i(32, 53) if plan.split else Vector2i(ridge_x, mini(65, plan.shore[ridge_x] - 5))
+	var split_spurs := [Vector2i(86, 62), Vector2i(55, 22), Vector2i(24, 60), Vector2i(32, 53), Vector2i(20, 27), Vector2i(22, 56)]
+	plan.spur = split_spurs[layout] if plan.split else Vector2i(ridge_x, mini(65, plan.shore[ridge_x] - 5))
 	# Leave the two-tile plaza buffer and the wider south-facing house apron free.
 	var px := center + (-1 if side < 0 else -5)
 	if not plan.split:
@@ -761,49 +784,194 @@ static func _is_l1_freshwater(tm: Map, cx: int, cz: int) -> bool:
 	return (g == G.RIVER or g == G.POND) and tm.get_height(cx, cz) == 1
 
 
+static func _seg_dist(p: Vector2, a: Vector2, b: Vector2) -> float:
+	var ab := b - a
+	var t := clampf((p - a).dot(ab) / maxf(0.001, ab.length_squared()), 0.0, 1.0)
+	return p.distance_to(a + ab * t)
+
+
 static func _islet_scores(p: Dictionary, plan: LakePlan, tips: Vector2i, budget: Budget) -> PackedFloat32Array:
-	# Keep the three narrows fixed and grow the northern forest and flanking
-	# islands with land scale. The main island has its own small crescent bay.
+	# Keep only the true functional village footprints, north bridge and pole narrows pinned,
+	# while curving the main island corners, channels and surrounding landforms organically per layout.
 	var scores := PackedFloat32Array()
 	scores.resize(8400)
 	var layout := int(p.layout_idx)
 	var width := plan.channel
+	var plaza_box := Rect2i(plan.plaza, Vector2i(6, 5)).grow(1)
+	var dock := plan.dock
 	for z in range(6, 90):
 		if budget != null and not await budget.checkpoint():
 			return scores
+		var fz := float(z)
+		var south_flare := smoothstep(53.0, 63.0, fz)
+		var north_curve := smoothstep(51.0, 42.0, fz)
 		for x in range(6, 106):
 			var idx := (z - 6) * 100 + x - 6
 			if _is_lake_seam_apron(x, z, tips.x, tips.y):
 				scores[idx] = -100.0
 				continue
-			var ch := _lake_channel_centers(x, z, layout)
-			var west := roundi(ch.x - 0.5)
-			var east := roundi(ch.y - 0.5)
-			var north := roundi(ch.z - 0.5)
-			if z >= 50 and z <= 54:
-				west = 39
-				east = 69
-			if absi(x - 54) <= 3:
-				north = 40
-			if z >= 44 and x >= 43 and x <= 67:
-				scores[idx] = -90.0 if z <= plan.shore[x] else 90.0
-				continue
-			if x >= west + width and x < east and z >= north + width:
-				var end := plan.shore[clampi(x, 43, 67)] - 4 * maxi(0, absi(x - 55) - 12)
-				scores[idx] = -80.0 if z <= end else 90.0
-				continue
-			if z >= 26 and ((x >= west and x < west + width) or (x >= east and x < east + width) or (x >= west and x <= east and z >= north)):
+			if z >= 85 or (absi(x - dock.x) <= 3 and z >= dock.y):
 				scores[idx] = 90.0
 				continue
-			if (z >= 50 and z <= 54 and x >= 32 and x <= 78) or (x >= 51 and x <= 57 and z >= 29 and z < 40):
-				scores[idx] = -80.0
+			# Keep open panoramic lakefront straight south of the village street & fishing jetty.
+			if x >= 43 and x <= 67 and z > plan.shore[x]:
+				scores[idx] = 90.0
 				continue
-			var rim := minf(z - 6.0, minf(x - 6.0, 105.0 - x) * 1.8 + z * 0.14)
-			var side := 32.0 if x < 55 else 79.0
-			var islet := Vector2(x - side, (z - 52) * 0.82).length() + 0.5
-			var knoll := Vector2((x - 54) * 0.87, z - 32).length()
-			var fold := 2.0 * sin(x * 0.18 + z * 0.13 + layout) + 1.25 * cos(x * 0.28 - z * 0.23)
-			scores[idx] = minf(rim, minf(islet, knoll)) + fold if z < 85 else 90.0
+			var fx := float(x)
+			var c := Vector2i(x, z)
+			var in_waterfront := x >= 43 and x <= 67 and z >= plan.shore[x] - 3 and z <= plan.shore[x]
+			var in_plaza_walk := x in [plan.plaza.x + 2, plan.plaza.x + 3] and z >= plan.plaza.y + 4 and z <= plan.shore[x]
+			var in_dock_pad := absi(x - dock.x) <= 2 and z >= dock.y - 4 and z < dock.y
+			var in_spine := (x >= 49 and x <= 60 and z >= 45 and z <= plan.shore[x]) or (x >= 47 and x <= 63 and z >= 53 and z <= plan.shore[x])
+			var on_bridge_south := x >= 53 and x <= 56 and z >= 40 + width and z <= 45
+			var in_village_core := plan.in_clearing(c) or plaza_box.has_point(c) or in_plaza_walk or in_waterfront or in_dock_pad or in_spine or on_bridge_south
+			if in_village_core:
+				scores[idx] = -90.0
+				continue
+			# Organic curving channels pinned strictly at the 3 crossings, flaring around village corners elsewhere.
+			var ch := _lake_channel_centers(x, z, layout)
+			var w_lean := (-3.8 * south_flare + (1.6 if layout in [0, 4] else -1.8) * north_curve)
+			var e_lean := (3.8 * south_flare + (-1.6 if layout in [2, 4] else 1.8) * north_curve)
+			var west := roundi(ch.x - 0.5 + w_lean)
+			var east := roundi(ch.y - 0.5 + e_lean)
+			# Curve the north channel gently down around the NW/NE shoulders away from meadow (49..60).
+			var nw_dip := smoothstep(49.0, 42.0, fx) * (5.2 if layout in [0, 1, 5] else 4.2)
+			var ne_dip := smoothstep(60.0, 67.0, fx) * (5.2 if layout in [1, 2, 5] else 4.2)
+			var north := roundi(ch.z - 0.5 + nw_dip + ne_dip)
+			if z >= 51 and z <= 53:
+				west = 39
+				east = 69
+			if absi(x - 54) <= 2:
+				north = 40
+			elif x >= 48 and x <= 61:
+				north = mini(north, 40)
+			var ch_top := 20 if layout == 1 else (28 if layout == 5 else 26)
+			var in_w_ch := z >= ch_top and x >= west and x < west + width
+			var in_e_ch := z >= ch_top and x >= east and x < east + width
+			var in_n_ch := x >= west and x <= east + width - 1 and z >= north and z < north + width
+			if in_w_ch or in_e_ch or in_n_ch:
+				scores[idx] = 90.0
+				continue
+			# Compact rounded landing pads for the north ramp knoll and flanking vault crossings.
+			var on_north_pad := (x >= 53 and x <= 55 and z >= 31 and z < 40) or (x >= 52 and x <= 56 and z >= 33 and z <= 38)
+			var on_west_pad := (z == 52 and ((x >= 32 and x < 39) or (x >= 39 + width and x <= 47))) or (absi(z - 52) == 1 and ((x >= 33 and x <= 37) or (x >= 40 + width and x <= 46)))
+			var on_east_pad := (z == 52 and ((x >= 63 and x < 69) or (x >= 69 + width and x <= 78))) or (absi(z - 52) == 1 and ((x >= 64 and x <= 67) or (x >= 70 + width and x <= 77)))
+			if on_north_pad or on_west_pad or on_east_pad:
+				scores[idx] = -85.0
+				continue
+			var fold := 1.65 * sin(fx * 0.19 + fz * 0.14 + layout * 1.7) + 1.0 * cos(fx * 0.31 - fz * 0.24 + layout * 0.9)
+			# Soft organic main-island silhouette rounding the village corners uniquely per layout
+			# (scaled so mini & small both render silky curved shores with ample mainland resource room).
+			var pt := Vector2(fx, fz)
+			var hub := 40.0
+			if x >= 38 and x <= 72 and z >= 42 and z <= 70:
+				var sw_lim := plan.shore[43] - maxi(0, 43 - x) * 2
+				var se_lim := plan.shore[67] - maxi(0, x - 67) * 2
+				var edge_lim := sw_lim if x < 43 else (se_lim if x > 67 else plan.shore[x])
+				if z <= edge_lim:
+					match layout:
+						0: # 松岚湖: tapered NW shoulder, fuller rounded SE headland toward east cape.
+							hub = Vector2((fx - 56.0) / 14.5, (fz - 56.0 + (fx - 55.0) * 0.16) / 10.8).length() * 6.2
+						1: # 双溪湖: rounded organic heart/leaf echoing the twin valleys.
+							hub = Vector2((fx - 55.0) / 14.2, (fz - 55.8) / 10.6).length() * 6.2 + 1.4 * exp(-pow((absf(fx - 55.0) - 9.5) / 3.8, 2.0)) * clampf((53.0 - fz) / 8.0, 0.0, 1.0)
+						2: # 枫林湖: fuller rounded SW headland toward west maple cape, tapered NE shoulder.
+							hub = Vector2((fx - 54.0) / 14.5, (fz - 56.0 - (fx - 55.0) * 0.16) / 10.8).length() * 6.2
+						4: # 千岛松汀: organic asymmetric curved lagoon isle (plump SW lobe + curving E hook).
+							hub = minf(_seg_dist(pt, Vector2(47.0, 56.2), Vector2(56.2, 52.8)) / 8.0, _seg_dist(pt, Vector2(56.2, 52.8), Vector2(64.5, 57.2)) / 7.4) * 6.4
+						_: # 叠翠半岛: broad rounded crescent isle cradling the sheltered amphitheater bay.
+							hub = Vector2((fx - 55.0) / 15.0, (fz - 56.5 - 0.016 * pow(fx - 55.0, 2.0)) / 10.2).length() * 6.2
+			var s := 30.0
+			match layout:
+				0: # 松岚湖: wide open western bay, long eastern pine cape sweeping south, broad NW forest shelf.
+					var east_cape := Vector2((fx - 89.0) / 14.5, (fz - 56.0) / 22.0).length() * 11.0
+					var east_tip := Vector2((fx - 85.5) / 10.5, (fz - 72.5) / 9.5).length() * 11.2
+					var east_rim := (105.0 - fx) * 1.12 + maxf(0.0, 38.0 - fz) * 0.9 + maxf(0.0, fz - 76.0) * 1.8
+					var nw_forest := Vector2((fx - 39.0) / 23.0, (fz - 22.0) / 14.0).length() * 10.8
+					var north_rim := (fz - 6.0) * 1.05 + maxf(0.0, fx - 64.0) * 0.34
+					var north_knoll := Vector2((fx - 52.5) / 7.2, (fz - 32.5) / 5.4).length() * 9.8 + 0.6
+					var west_step := _seg_dist(pt, Vector2(31.5, 54.0), Vector2(36.0, 50.5)) / 4.2 * 9.6 + 1.0
+					var west_thin := (fx - 6.0) * 3.0 + fz * 0.14
+					s = minf(minf(minf(east_cape, east_tip), east_rim), minf(minf(nw_forest, minf(north_rim, north_knoll)), minf(west_step, west_thin)))
+					if fx < 38.0 and fz > 36.0:
+						s += 5.5 * clampf((fz - 36.0) / 12.0, 0.0, 1.0) * clampf((Vector2((fx - 34.0) / 8.0, (fz - 52.0) / 7.5).length() - 0.85), 0.0, 1.0)
+				1: # 双溪湖: twin symmetric northern creek valleys & diagonal SW/SE swallow-wing islets.
+					var valley_cut := 13.5 * exp(-pow((fx - 31.5) / 7.2, 2.0)) * clampf((fz - 13.0) / 13.0, 0.0, 1.0)
+					valley_cut += 13.5 * exp(-pow((fx - 79.5) / 7.2, 2.0)) * clampf((fz - 13.0) / 13.0, 0.0, 1.0)
+					var n_tongue := Vector2((fx - 55.0) / 12.5, (fz - 25.0) / 15.0).length() * 10.0
+					var nw_spur := Vector2((fx - 13.5) / 10.0, (fz - 21.0) / 13.5).length() * 11.2
+					var ne_spur := Vector2((fx - 97.5) / 10.0, (fz - 21.0) / 13.5).length() * 11.2
+					var wx := fx - 28.5
+					var wz := fz - 56.5
+					var west_wing := Vector2((wx - wz) * 0.707 / 15.8, (wx + wz) * 0.707 / 6.2).length() * 9.8
+					var ex := fx - 82.5
+					var ez := fz - 56.5
+					var east_wing := Vector2((ex + ez) * 0.707 / 15.8, (ex - ez) * 0.707 / 6.2).length() * 9.8
+					var rim_thin := minf((fz - 6.0) * 1.45, minf(fx - 6.0, 105.0 - fx) * 2.5 + fz * 0.16)
+					s = minf(minf(n_tongue, minf(nw_spur, ne_spur)), minf(minf(west_wing, east_wing), rim_thin)) + valley_cut
+				2: # 枫林湖: long curved western maple cape, recessed open east bay & detached eastern wooded isle.
+					var west_cape := Vector2((fx - 22.0) / 14.5, (fz - 56.0) / 22.0).length() * 11.0
+					var west_hook := Vector2((fx - 26.0) / 11.0, (fz - 73.0) / 9.5).length() * 11.2
+					var west_rim := (fx - 6.0) * 1.12 + maxf(0.0, 38.0 - fz) * 0.9 + maxf(0.0, fz - 76.0) * 1.8
+					var ne_forest := Vector2((fx - 69.0) / 21.0, (fz - 21.0) / 13.0).length() * 10.8
+					var north_rim := (fz - 6.0) * 1.05 + maxf(0.0, 48.0 - fx) * 0.34
+					var north_knoll2 := Vector2((fx - 56.5) / 7.2, (fz - 32.5) / 5.4).length() * 9.8 + 0.6
+					var east_isle := Vector2((fx - 79.5) / 8.2, (fz - 50.0) / 8.8).length() * 10.8
+					var east_thin := (105.0 - fx) * 3.0 + fz * 0.14
+					s = minf(minf(minf(west_cape, west_hook), west_rim), minf(minf(ne_forest, minf(north_rim, north_knoll2)), minf(east_isle, east_thin)))
+					if fx > 72.0 and fz > 36.0:
+						s += 5.5 * clampf((fz - 36.0) / 12.0, 0.0, 1.0) * clampf((Vector2((fx - 79.5) / 10.5, (fz - 50.0) / 11.0).length() - 0.85), 0.0, 1.0)
+				4: # 千岛松汀: asymmetric natural archipelago — sweeping SW crescent isle, forked E twin-cape isle,
+					# broad NW-shifted north pine bench, plus 4 varied companion shoals/spits (zero polka-dot symmetry).
+					var d_west_arc := minf(
+						minf(_seg_dist(pt, Vector2(23.5, 36.0), Vector2(32.0, 51.0)) / 5.7, _seg_dist(pt, Vector2(32.0, 51.0), Vector2(18.5, 68.0)) / 5.9),
+						_seg_dist(pt, Vector2(18.5, 68.0), Vector2(13.0, 75.0)) / 3.9
+					)
+					var d_east_fork := minf(
+						_seg_dist(pt, Vector2(77.5, 52.0), Vector2(86.5, 48.0)) / 5.4,
+						minf(_seg_dist(pt, Vector2(86.5, 48.0), Vector2(94.5, 30.5)) / 5.7, _seg_dist(pt, Vector2(86.5, 48.0), Vector2(92.0, 67.5)) / 5.3)
+					)
+					var d_north_bench := minf(
+						_seg_dist(pt, Vector2(44.5, 27.5), Vector2(58.0, 31.5)) / 6.7,
+						_seg_dist(pt, Vector2(44.5, 27.5), Vector2(32.5, 21.5)) / 4.3
+					)
+					var d_sw_reef := _seg_dist(pt, Vector2(29.5, 76.5), Vector2(35.5, 74.5)) / 3.2
+					var d_se_reef := _seg_dist(pt, Vector2(77.5, 75.0), Vector2(82.5, 78.5)) / 3.1
+					var d_ne_reef := _seg_dist(pt, Vector2(73.0, 18.5), Vector2(79.0, 21.5)) / 3.6
+					var d_nw_reef := _seg_dist(pt, Vector2(14.5, 21.0), Vector2(19.0, 24.5)) / 3.4
+					var bodies := [
+						[d_west_arc, 0.0],
+						[d_east_fork, 0.1],
+						[d_north_bench, 0.0],
+						[d_sw_reef, 1.3],
+						[d_se_reef, 1.4],
+						[d_ne_reef, 1.0],
+						[d_nw_reef, 1.3],
+					]
+					var d1 := 99.0
+					var d2 := 99.0
+					var best_s := 99.0
+					for b_rec: Array in bodies:
+						var nd: float = b_rec[0]
+						var cs := nd * 9.5 + float(b_rec[1])
+						if nd < d1:
+							d2 = d1
+							d1 = nd
+						elif nd < d2:
+							d2 = nd
+						if cs < best_s:
+							best_s = cs
+					var strait_ridge := 5.6 * exp(-pow((d2 - d1) / 0.24, 2.0))
+					var rim_arch := minf(fz - 6.0, minf(fx - 6.0, 105.0 - fx)) * 3.2 + 8.5
+					s = minf(best_s + strait_ridge, rim_arch)
+				_: # 叠翠半岛: thick layered northern massif & twin terraced headlands embracing a clear south bay.
+					var north_massif := (fz - 6.0) * 0.72
+					var north_bastion := Vector2((fx - 55.0) / 28.0, (fz - 24.5) / 14.5).length() * 9.4
+					var west_arm := Vector2((fx - 22.0) / 18.5, (fz - 46.5) / 26.5).length() * 9.6
+					var west_wall := (fx - 6.0) * 0.86 + maxf(0.0, fz - 66.0) * 2.3
+					var east_arm := Vector2((fx - 89.0) / 18.5, (fz - 46.5) / 26.5).length() * 9.6
+					var east_wall := (105.0 - fx) * 0.86 + maxf(0.0, fz - 66.0) * 2.3
+					s = minf(minf(north_massif, north_bastion), minf(minf(west_arm, west_wall), minf(east_arm, east_wall))) + maxf(0.0, fz - 67.0) * 2.1
+			scores[idx] = minf(s, hub) + fold
 	return scores
 
 
@@ -869,10 +1037,17 @@ static func _lake_elevation(x: int, z: int, layout: int, hill: int, compact: boo
 		# The spurs run along the outside of the bay, stepping down before the water.
 		var axis := plan.spur.x
 		var end := plan.spur.y
-		var width := 5.0 if plan.split else 9.0 + hill
-		var dist := Vector2((x - axis + fold) / width, (z - end) / (6.0 if plan.split else 15.0)).length_squared()
+		var width := (6.5 if layout in [0, 2, 5] else 5.0) if plan.split else 9.0 + hill
+		var dist := Vector2((x - axis + fold) / width, (z - end) / ((8.5 if layout in [0, 2, 5] else 6.0) if plan.split else 15.0)).length_squared()
 		if dist < 1.0:
 			h = maxi(h, 3 if dist < 0.37 else 2)
+		if plan.split and layout == 5:
+			# 叠翠半岛: symmetric terraced eastern shoulder + thicker layered north amphitheater.
+			var east_dist := Vector2((x - 89.0 + fold) / 6.8, (z - 56.0) / 9.0).length_squared()
+			if east_dist < 1.0:
+				h = maxi(h, 3 if east_dist < 0.37 else 2)
+			if north < depth + 4.5:
+				h = maxi(h, 3 if north < depth - 4.5 else 2)
 		if not plan.split:
 			# Bring the pine woods down behind each garden, leaving the
 			# saddle and the two valleys beside the village open for water.

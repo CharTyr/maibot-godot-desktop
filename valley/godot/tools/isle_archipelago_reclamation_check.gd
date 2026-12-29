@@ -125,10 +125,48 @@ func _run() -> void:
 					for c: Vector2i in [Vector2i(33, 52), Vector2i(77, 52), Vector2i(54, 36)]:
 						check(nav.are_cells_connected(start, c, true, not lake), "pole access %s %s" % [c, label])
 				check(counts.get("rock", 0) == 6 and counts.get("fruit_tree", 0) >= 14 and counts.get("cedar_tree", 0) + counts.get("hardwood_tree", 0) >= 24, "resources " + label)
+	_check_lake_mini_distinctness()
 	_check_vault()
 	await _check_construction()
 	print("ISLE_ARCHIPELAGO_RECLAMATION failures: ", failures)
 	quit(1 if failures else 0)
+
+
+func _check_lake_mini_distinctness() -> void:
+	for cfg: Array in [["mini", 800, 0.72], ["small", 1000, 0.78]]:
+		var scale_name: String = cfg[0]
+		var min_hamming: int = cfg[1]
+		var max_iou: float = cfg[2]
+		var masks: Array[PackedByteArray] = []
+		for layout in 6:
+			var tm := Map.new()
+			Gen.generate_island(tm, 20261217, layout, "north", "Test", true, {"land_scale": scale_name, "relief": "balanced", "water_density": "balanced"})
+			var m := PackedByteArray()
+			m.resize(8400)
+			var idx := 0
+			for z in range(6, 90):
+				for x in range(6, 106):
+					m[idx] = 0 if tm.is_water_cell(x, z) else 1
+					idx += 1
+			masks.append(m)
+		for i in range(6):
+			for j in range(i + 1, 6):
+				var diff := 0
+				var inter := 0
+				var uni := 0
+				var mi := masks[i]
+				var mj := masks[j]
+				for k in 8400:
+					var a := mi[k]
+					var b := mj[k]
+					if a != b:
+						diff += 1
+					if a == 1 and b == 1:
+						inter += 1
+					if a == 1 or b == 1:
+						uni += 1
+				var iou := float(inter) / float(maxi(1, uni))
+				check(diff >= min_hamming and iou <= max_iou, "lake %s layout %d vs %d distinct (hamming=%d iou=%.3f)" % [scale_name, i, j, diff, iou])
 
 
 func _check_island_access(tm: Map, nav: Nav, label: String) -> void:
@@ -142,12 +180,22 @@ func _check_island_access(tm: Map, nav: Nav, label: String) -> void:
 			check(tm.get_ground(p.cx, p.cz) == G.BEACH and not tm.is_gatehouse_cell(p.cx, p.cz), "palm on dry sand " + label)
 	check(palms[0] and palms[1], "palms frame the island arrival " + label)
 	var bent := false
+	var last_dirt_z := -1
 	for z in range(tm.get_plaza_origin().y + 11, dock.y):
 		for x in range(dock.x - 4, dock.x + 5):
 			if tm.get_path(x, z) == Map.PathKind.DIRT:
+				last_dirt_z = maxi(last_dirt_z, z)
 				bent = bent or x < dock.x - 1 or x > dock.x
 				check(tm.get_ground(x, z) == G.GRASS and nav.are_cells_connected(dock, Vector2i(x, z)), "open beach path " + label)
 	check(bent, "arrival path curves around the inlet " + label)
+	check(last_dirt_z >= tm.get_plaza_origin().y + 12, "arrival path reaches beach transition " + label)
+	if last_dirt_z >= 0:
+		var south_cols: Array[int] = []
+		for x in range(dock.x - 4, dock.x + 5):
+			if tm.get_path(x, last_dirt_z) == Map.PathKind.DIRT:
+				south_cols.append(x)
+		check(south_cols == [dock.x - 1, dock.x], "arrival dirt south end aligns with dock axis %s got=%s" % [label, str(south_cols)])
+		check(tm.get_ground(dock.x - 1, last_dirt_z + 1) == G.BEACH and tm.get_ground(dock.x, last_dirt_z + 1) == G.BEACH, "arrival dirt meets beach cleanly on both columns " + label)
 	var pier: Array = tm.landmarks.pier_tile
 	check(nav.are_cells_connected(dock, Vector2i(pier[0], pier[1]), true, true), "reach fishing pier " + label)
 	for x in [50, 58]:

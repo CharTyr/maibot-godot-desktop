@@ -534,11 +534,29 @@ func _verify_phase4_grounded_autonomy_optimizations() -> void:
 		check(false, "skipped borrowed-rod auto-stow assertions because no shore_spot was found")
 
 	# 2. Autonomous local_work Walks Suppress Ghost Click-Ring & Spurious '走不过去' Toast
-	var pc_pos := k.player_actor.current_anchor_pos
-	k.player_controller.walk_and_interact(pc_pos + Vector3(1.5, 0.0, 0.0), pc_pos + Vector3(1.5, 0.0, 0.0), {"kind": "ground"})
+	var ring_from := k.tile_map.get_plaza_origin() + Vector2i(1, 3)
+	var ring_to := k.tile_map.get_plaza_origin() + Vector2i(3, 3)
+	if not (k.tile_nav.is_walkable(ring_from.x, ring_from.y) and k.tile_nav.is_walkable(ring_to.x, ring_to.y) and k.tile_nav.are_cells_connected(ring_from, ring_to)):
+		var po_r := k.tile_map.get_plaza_origin()
+		var open_r: Array[Vector2i] = []
+		for rz in range(po_r.y + 2, po_r.y + 7):
+			for rx in range(po_r.x, po_r.x + 6):
+				if k.tile_nav.is_walkable(rx, rz):
+					open_r.append(Vector2i(rx, rz))
+		for ca in open_r:
+			for cb in open_r:
+				if ca.distance_to(cb) >= 2.0 and k.tile_nav.are_cells_connected(ca, cb):
+					ring_from = ca
+					ring_to = cb
+					break
+			if ring_from != ring_to and k.tile_nav.is_walkable(ring_from.x, ring_from.y) and k.tile_nav.is_walkable(ring_to.x, ring_to.y) and k.tile_nav.are_cells_connected(ring_from, ring_to):
+				break
+	k.teleport_player_to_cell(ring_from)
+	var ring_dst: Vector3 = k.tile_map.cell_center_world(ring_to.x, ring_to.y)
+	k.player_controller.walk_and_interact(ring_dst, ring_dst, {"kind": "ground"})
 	check(k.player_controller._dest_ring_node != null and k.player_controller._dest_ring_node.visible,
 		"manual player click walk displays destination cursor ring")
-	k.player_controller.walk_and_interact(pc_pos + Vector3(1.5, 0.0, 0.0), pc_pos + Vector3(1.5, 0.0, 0.0), {"kind": "local_work"})
+	k.player_controller.walk_and_interact(ring_dst, ring_dst, {"kind": "local_work"})
 	check(k.player_controller._dest_ring_node == null or not k.player_controller._dest_ring_node.visible,
 		"autonomous local_work walk hides player click destination ring")
 	k.player_controller.cancel_click_walk()

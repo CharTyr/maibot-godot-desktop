@@ -326,12 +326,16 @@ func _commit_startup_choice() -> bool:
 	if not _startup_choice.is_valid():
 		return false
 	var was_save_modal: bool = (_startup_ui != null and bool(_startup_ui.is_modal_open("save_manager_modal")))
+	var was_title_screen: bool = (_startup_ui != null and not was_save_modal and bool(_startup_ui.is_title_screen_open()))
 	var result: Dictionary = _startup_choice.call()
 	_startup_choice = Callable()
-	if bool(result.get("ok", false)) and not bool(result.get("noop", false)) and was_save_modal:
+	if bool(result.get("ok", false)) and not bool(result.get("noop", false)):
 		var sfx_sc := load("res://scripts/isle/ui/isle_frontend_sfx.gd")
 		if sfx_sc != null:
-			sfx_sc.play_frontend_sfx("cart_insert_enter", self)
+			if was_save_modal:
+				sfx_sc.play_frontend_sfx("cart_insert_enter", self)
+			elif was_title_screen:
+				sfx_sc.play_frontend_sfx("title_depart", self)
 	if _startup_ui == null:
 		return true
 	if _startup_ui.is_modal_open("save_manager_modal"):

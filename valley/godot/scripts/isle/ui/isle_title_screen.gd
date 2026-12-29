@@ -62,6 +62,9 @@ var slots: Array[Dictionary] = []
 var focused_slot_id: String = ""
 var force_web_ui_for_test: bool = false
 var force_reduced_motion_for_test: bool = false
+var _web_rm_state_override_for_test: int = -1 # -1 unset, 0 false, 1 true (test hook for live Web matchMedia change)
+var _web_rm_mql: Variant = null
+var _web_rm_cb: Variant = null
 
 var _overlay_covered: bool = false
 var _transition_pending: bool = false
@@ -111,6 +114,7 @@ func _ready() -> void:
 
 
 func _exit_tree() -> void:
+	_detach_web_reduced_motion_listener()
 	if _boot_audio != null:
 		_boot_audio.stop_and_release_ambience()
 
@@ -166,12 +170,18 @@ func _show_quit_button() -> bool:
 	return not _is_web_ui()
 
 
+func _detect_effective_system_reduced_motion() -> bool:
+	if _web_rm_state_override_for_test >= 0:
+		return _web_rm_state_override_for_test == 1
+	return IsleMotionScript.detect_system_reduced_motion()
+
+
 func _is_reduced_motion_preferred() -> bool:
 	if force_reduced_motion_for_test:
 		return true
 	if IsleMotionScript.is_reduced_motion():
 		return true
-	if IsleMotionScript.detect_system_reduced_motion():
+	if _detect_effective_system_reduced_motion():
 		return true
 	if FileAccess.file_exists("user://audio_settings.json"):
 		var raw := FileAccess.get_file_as_string("user://audio_settings.json")
@@ -183,6 +193,40 @@ func _is_reduced_motion_preferred() -> bool:
 	return false
 
 
+func _attach_web_reduced_motion_listener() -> void:
+	if not OS.has_feature("web") or DisplayServer.get_name() == "headless":
+		return
+	if _web_rm_cb != null:
+		return
+	var win := JavaScriptBridge.get_interface("window")
+	if win == null or not bool(JavaScriptBridge.eval("Boolean(window.matchMedia)", true)):
+		return
+	var mql: Variant = win.matchMedia("(prefers-reduced-motion: reduce)")
+	if mql == null:
+		return
+	_web_rm_mql = mql
+	_web_rm_cb = JavaScriptBridge.create_callback(func(_args: Array) -> void:
+		refresh_effective_reduced_motion()
+	)
+	if bool(JavaScriptBridge.eval("Boolean(window.matchMedia && typeof window.matchMedia('(prefers-reduced-motion: reduce)').addEventListener === 'function')", true)):
+		mql.addEventListener("change", _web_rm_cb)
+
+
+func _detach_web_reduced_motion_listener() -> void:
+	if _web_rm_mql != null and _web_rm_cb != null and OS.has_feature("web"):
+		if bool(JavaScriptBridge.eval("Boolean(window.matchMedia && typeof window.matchMedia('(prefers-reduced-motion: reduce)').removeEventListener === 'function')", true)):
+			_web_rm_mql.removeEventListener("change", _web_rm_cb)
+	_web_rm_mql = null
+	_web_rm_cb = null
+
+
+func refresh_effective_reduced_motion() -> void:
+	if _perch_robin == null or not is_instance_valid(_perch_robin):
+		return
+	_perch_robin.set_reduced_motion(_is_reduced_motion_preferred())
+	_perch_robin.set_tracking_active(is_open and stage == STAGE_SETTLED and not _overlay_covered and not _transition_pending)
+
+
 func _should_skip_boot_automatically() -> bool:
 	if DisplayServer.get_name() == "headless":
 		return true
@@ -191,8 +235,7 @@ func _should_skip_boot_automatically() -> bool:
 
 func set_reduced_motion(enabled: bool) -> void:
 	IsleMotionScript.reduced_motion = enabled
-	if _perch_robin != null and is_instance_valid(_perch_robin):
-		_perch_robin.set_reduced_motion(_is_reduced_motion_preferred())
+	refresh_effective_reduced_motion()
 
 
 func open_title(p_slots: Array, p_focus_slot_id: String = "", skip_boot: bool = false, p_world_ready: bool = true, force_run_boot_for_test: bool = false) -> void:
@@ -205,6 +248,7 @@ func open_title(p_slots: Array, p_focus_slot_id: String = "", skip_boot: bool = 
 	_transition_msg = ""
 	world_vista_ready = p_world_ready
 	_kstate.reset(self)
+	_attach_web_reduced_motion_listener()
 	if _perch_robin != null and is_instance_valid(_perch_robin):
 		_perch_robin.ensure_scene()
 		_perch_robin.set_reduced_motion(_is_reduced_motion_preferred())
@@ -231,6 +275,7 @@ func open_title(p_slots: Array, p_focus_slot_id: String = "", skip_boot: bool = 
 
 
 func close_title() -> void:
+	_detach_web_reduced_motion_listener()
 	if _boot_audio != null:
 		_boot_audio.stop_and_release_ambience()
 	if _perch_robin != null and is_instance_valid(_perch_robin):
@@ -329,7 +374,9 @@ func finish_transition(result: Dictionary) -> void:
 	_transition_pending = false
 	if not bool(result.get("ok", false)):
 		_transition_msg = ""
+		ValleyPocketUiTheme.play_sfx("cancel", self)
 		if _perch_robin != null and is_instance_valid(_perch_robin):
+			_perch_robin.set_reduced_motion(_is_reduced_motion_preferred())
 			_perch_robin.set_tracking_active(is_open and stage == STAGE_SETTLED and not _overlay_covered)
 		if _settled_layer != null and is_instance_valid(_settled_layer):
 			_settled_layer.queue_redraw()
@@ -618,16 +665,22 @@ func _activate_hit(hit_id: String) -> void:
 			var spec := _primary_cta_spec()
 			var act := String(spec.get("action", "new"))
 			var sid := String(spec.get("slot_id", ""))
-			FrontendSfx.play_frontend_sfx("title_panel_open" if act in ["saves", "recover"] else "title_depart", self)
+			if act in ["saves", "recover"]:
+				FrontendSfx.play_frontend_sfx("title_panel_open", self)
+				if act == "recover":
+					recover_slot_requested.emit(sid)
+				else:
+					open_saves_requested.emit(sid, "slots")
+				return
 			match act:
 				"new":
 					new_homestead_requested.emit()
-				"recover":
-					recover_slot_requested.emit(sid)
-				"saves":
-					open_saves_requested.emit(sid, "slots")
 				_:
 					continue_slot_requested.emit(sid)
+			# Standalone widget (no host called begin_transition): play departure immediately.
+			# Hosted transitions play title_depart strictly after host validation succeeds.
+			if not _transition_pending:
+				FrontendSfx.play_frontend_sfx("title_depart", self)
 		"saves":
 			FrontendSfx.play_frontend_sfx("title_panel_open", self)
 			if get_saved_count() <= 0:
@@ -667,6 +720,9 @@ func _gui_input(event: InputEvent) -> void:
 		return
 
 	if event is InputEventMouseMotion and _perch_robin != null and is_instance_valid(_perch_robin):
+		var eff_rm := _is_reduced_motion_preferred()
+		if bool(_perch_robin.get_pose_state().get("reduced_motion", false)) != eff_rm:
+			refresh_effective_reduced_motion()
 		_perch_robin.set_pointer_screen_pos((event as InputEventMouseMotion).position)
 
 	var hits := _collect_hit_rects()

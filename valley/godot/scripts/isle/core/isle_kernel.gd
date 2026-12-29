@@ -16271,19 +16271,22 @@ func _on_web_lifecycle_flush(args: Array) -> void:
 	if tag == "storage_synced":
 		return
 	if tag in ["save_synced", "save_sync_failed"]:
-		var had_pending_seal := _pending_manual_save_seal
-		_pending_manual_save_seal = false
+		var had_pending_seal := _pending_manual_save_count > 0
+		var expected_modal_gen := _pending_manual_save_modal_gen
+		_pending_manual_save_count = 0
+		_pending_manual_save_modal_gen = -1
 		if ui_root != null:
 			var failed := tag == "save_sync_failed"
 			var msg := "浏览器保存失败，请重试或导出存档" if failed else "家园进度已保存"
 			ui_root.show_toast(msg)
 			if ui_root.is_modal_open("save_manager_modal"):
-				if failed:
-					if had_pending_seal:
+				var same_modal_gen := (expected_modal_gen >= 0 and int(ui_root.save_manager_modal._open_generation) == expected_modal_gen)
+				if had_pending_seal and same_modal_gen:
+					if failed:
 						ValleyPocketUiTheme.play_sfx("cancel", ui_root.save_manager_modal)
-				elif had_pending_seal:
-					ui_root.save_manager_modal.play_write_seal()
-				ui_root.save_manager_modal.set_feedback(msg, failed)
+					else:
+						ui_root.save_manager_modal.play_write_seal()
+					ui_root.save_manager_modal.set_feedback(msg, failed)
 		return
 	_tick_pomodoro_focus(0.0)
 	if _is_booted and not _startup_select_mode and session != null and not session.read_only and not session.volatile_mode and not session.is_ephemeral_scene:
@@ -16308,7 +16311,8 @@ func _notification(what: int) -> void:
 
 
 var _shutdown_done: bool = false
-var _pending_manual_save_seal: bool = false
+var _pending_manual_save_count: int = 0
+var _pending_manual_save_modal_gen: int = -1
 
 
 func is_desktop_pet_active() -> bool:
@@ -16515,9 +16519,11 @@ func manual_save_now() -> Dictionary:
 			ui_root.show_toast("正在保存到浏览器" if web_async_persist else "家园进度已立即保存")
 			if ui_root.is_modal_open("save_manager_modal"):
 				if web_async_persist:
-					_pending_manual_save_seal = true
+					_pending_manual_save_count += 1
+					_pending_manual_save_modal_gen = int(ui_root.save_manager_modal._open_generation)
 				else:
-					_pending_manual_save_seal = false
+					_pending_manual_save_count = 0
+					_pending_manual_save_modal_gen = -1
 					ui_root.save_manager_modal.play_write_seal()
 				ui_root.save_manager_modal.refresh_slots(session.slot_name)
 				ui_root.save_manager_modal.set_feedback("正在保存到浏览器" if web_async_persist else "当前家园进度已立即保存", false)
@@ -16591,7 +16597,12 @@ func _dispatch_title_slot_transition(request: Callable) -> void:
 		await get_tree().process_frame
 	if _shutdown_done or not is_inside_tree():
 		return
+	var host_ctx: Node = get_tree().root if get_tree() != null else self
 	var res: Dictionary = request.call()
+	if bool(res.get("ok", false)) and not bool(res.get("noop", false)):
+		var sfx_sc := load("res://scripts/isle/ui/isle_frontend_sfx.gd")
+		if sfx_sc != null and host_ctx != null and is_instance_valid(host_ctx):
+			sfx_sc.play_frontend_sfx("title_depart", host_ctx)
 	if is_inside_tree() and ui_root != null and ui_root.is_title_screen_open():
 		ui_root.title_screen.finish_transition(res)
 

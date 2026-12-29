@@ -65,8 +65,10 @@ var _open_generation: int = 0
 var _slot_transition_pending: bool = false
 var _pending_transition_sfx: String = ""
 var simulate_web_persist_for_test: bool = false
+var force_missing_web_bridge_for_test: bool = false
 var _web_persist_seq: int = 0
 var _pending_web_persist_ops: Array[Dictionary] = []
+var _last_import_per_page: int = BUNDLES_PER_PAGE
 var _cached_fixed_slots: Array[Dictionary] = []
 var _cached_fixed_slots_gen: int = -1
 var _cached_fixed_slots_store_id: int = 0
@@ -476,6 +478,10 @@ func close_modal() -> void:
 	if mode == "startup" and not can_return_to_title:
 		return
 	is_open = false
+	_open_generation += 1
+	_slot_transition_pending = false
+	_pending_transition_sfx = ""
+	_pending_web_persist_ops.clear()
 	can_return_to_title = false
 	set_process(false)
 	_confirm_delete_slot = ""
@@ -570,7 +576,7 @@ func refresh_bundles() -> void:
 		_bundle_page = 0
 	else:
 		_selected_bundle_idx = clampi(_selected_bundle_idx if _selected_bundle_idx >= 0 else 0, 0, _bundles.size() - 1)
-		_bundle_page = _selected_bundle_idx / BUNDLES_PER_PAGE
+		_bundle_page = _selected_bundle_idx / _effective_bundles_per_page()
 	if is_open:
 		_compute_layout()
 		queue_redraw()
@@ -794,10 +800,11 @@ func _compute_layout() -> void:
 	var lcd_bot := footer_y - M.SP_8 - (fb_strip_h + M.SP_4 if fb_strip_h > 0.0 else 0.0)
 	_lcd_rect = Rect2(roundf(_panel_rect.position.x + pad), lcd_top, roundf(_panel_rect.size.x - pad * 2.0), maxf(80.0, roundf(lcd_bot - lcd_top)))
 
+	var vp_changed := (_layout_vp_size != vp)
 	if _sub_mode == "slots":
 		_layout_slots_subview(footer_y, footer_h, pad)
 	else:
-		_layout_import_subview(footer_y, footer_h, pad)
+		_layout_import_subview(footer_y, footer_h, pad, vp_changed)
 	_layout_dirty = false
 	_layout_vp_size = vp
 
@@ -882,23 +889,51 @@ func _layout_slots_subview(footer_y: float, footer_h: float, pad: float) -> void
 
 
 func _effective_bundles_per_page() -> int:
+	if _lcd_rect.size.y < 1.0:
+		return 2 if size.y < 300.0 else BUNDLES_PER_PAGE
 	var inner_pad := 6.0 if _is_compact else 9.0
 	var header_note_h := 18.0 if _is_compact else 20.0
 	var pag_h := 22.0 if _bundles.size() > 2 else 0.0
-	var avail_h := _lcd_rect.size.y - inner_pad * 2.0 - header_note_h - (pag_h + 4.0 if pag_h > 0.0 else 0.0)
+	var avail_h := _lcd_rect.size.y - inner_pad * 2.0 - header_note_h - (pag_h + 6.0 if pag_h > 0.0 else 0.0)
 	if avail_h < 132.0:
 		return 2
 	return BUNDLES_PER_PAGE
 
 
-func _layout_import_subview(footer_y: float, footer_h: float, pad: float) -> void:
+func _calc_import_y_off(raw_y_off: float) -> float:
+	if _pag_prev_rect.has_area() and not _card_rects.is_empty():
+		var max_row_end_y := 0.0
+		for ce_lim in _card_rects:
+			max_row_end_y = maxf(max_row_end_y, (ce_lim["rect"] as Rect2).end.y)
+		var max_allowed := maxf(0.0, (_pag_prev_rect.position.y - 2.0) - max_row_end_y)
+		return minf(raw_y_off, max_allowed)
+	return raw_y_off
+
+
+func get_import_drawn_card_rects(tab_anim_s_override: float = -1.0) -> Array[Rect2]:
+	var anim_s := _tab_anim_s if tab_anim_s_override < 0.0 else tab_anim_s_override
+	var raw_off := IsleMotionScript.calc_tab_switch_offset_y(anim_s)
+	var eff_off := _calc_import_y_off(raw_off)
+	var out: Array[Rect2] = []
+	for c_entry in _card_rects:
+		var r_base: Rect2 = c_entry["rect"] as Rect2
+		out.append(Rect2(r_base.position.x, roundf(r_base.position.y + eff_off), r_base.size.x, r_base.size.y))
+	return out
+
+
+func _layout_import_subview(footer_y: float, footer_h: float, pad: float, vp_changed: bool = false) -> void:
 	var per_page := _effective_bundles_per_page()
 	var total_pages := maxi(1, int(ceilf(float(_bundles.size()) / float(per_page))))
+	if not _bundles.is_empty():
+		_selected_bundle_idx = clampi(_selected_bundle_idx if _selected_bundle_idx >= 0 else 0, 0, _bundles.size() - 1)
+		if per_page != _last_import_per_page or vp_changed:
+			_bundle_page = _selected_bundle_idx / per_page
+	_last_import_per_page = per_page
 	_bundle_page = clampi(_bundle_page, 0, total_pages - 1)
 	var pag_h := 22.0 if total_pages > 1 else 0.0
 	var inner_pad := 6.0 if _is_compact else 9.0
 	var header_note_h := 18.0 if _is_compact else 20.0
-	var pag_reserve := (pag_h + 4.0) if pag_h > 0.0 else 0.0
+	var pag_reserve := (pag_h + 6.0) if pag_h > 0.0 else 0.0
 	var avail_h := maxf(32.0, _lcd_rect.size.y - inner_pad * 2.0 - header_note_h - pag_reserve)
 	var gap_y := 4.0 if _is_compact else 5.0
 	var max_row_h := floorf((avail_h - gap_y * float(maxi(0, per_page - 1))) / float(per_page))
@@ -1093,33 +1128,46 @@ func trigger_export_selected(dest_path: String = "") -> Dictionary:
 
 
 func _is_web_async_persist() -> bool:
-	return OS.has_feature("web") or simulate_web_persist_for_test
+	return OS.has_feature("web") or simulate_web_persist_for_test or force_missing_web_bridge_for_test
 
 
 func has_pending_web_persist() -> bool:
 	return not _pending_web_persist_ops.is_empty()
 
 
-func _dispatch_persist_completion(cue: String, reason: String, ok_msg: String, fail_msg: String) -> void:
+func _dispatch_persist_completion(
+	cue: String,
+	reason: String,
+	ok_msg: String,
+	fail_msg: String,
+	on_ok: Callable = Callable(),
+	on_err: Callable = Callable()
+) -> void:
 	if not _is_web_async_persist():
 		FrontendSfx.play_frontend_sfx(cue, self)
 		set_feedback(ok_msg, false)
+		if on_ok.is_valid():
+			on_ok.call()
 		return
 	set_feedback("正在保存到浏览器…", false)
 	_web_persist_seq += 1
 	var op_id := _web_persist_seq
 	var entry: Dictionary = {
 		"id": op_id,
+		"open_gen": _open_generation,
 		"cue": cue,
 		"reason": reason,
 		"ok_msg": ok_msg,
 		"fail_msg": fail_msg,
+		"on_ok": on_ok,
+		"on_err": on_err,
 		"js_cb": null,
 	}
 	_pending_web_persist_ops.append(entry)
-	if OS.has_feature("web"):
-		var win := JavaScriptBridge.get_interface("window")
-		if win != null and bool(JavaScriptBridge.eval("typeof window._mvSyncIdbfs === 'function'", true)):
+	if OS.has_feature("web") or force_missing_web_bridge_for_test:
+		var win: Variant = JavaScriptBridge.get_interface("window") if OS.has_feature("web") else null
+		var has_bridge := (not force_missing_web_bridge_for_test) and win != null and bool(JavaScriptBridge.eval("typeof window._mvSyncIdbfs === 'function'", true))
+		if has_bridge:
 			var cb := JavaScriptBridge.create_callback(func(args: Array) -> void:
 				var ok_v := (not args.is_empty()) and bool(args[0])
 				var err_s := String(args[1]) if args.size() >= 2 and args[1] != null else ""
@@ -1128,7 +1176,7 @@ func _dispatch_persist_completion(cue: String, reason: String, ok_msg: String, f
 			entry["js_cb"] = cb
 			win._mvSyncIdbfs(reason, cb)
 		else:
-			_settle_web_persist_op.call_deferred(op_id, true, "")
+			_settle_web_persist_op.call_deferred(op_id, false, "idbfs_bridge_unavailable")
 
 
 func _settle_web_persist_op(op_id: int, ok: bool, err_msg: String = "") -> void:
@@ -1141,17 +1189,24 @@ func _settle_web_persist_op(op_id: int, ok: bool, err_msg: String = "") -> void:
 		return
 	var entry: Dictionary = _pending_web_persist_ops[found_idx]
 	_pending_web_persist_ops.remove_at(found_idx)
-	if not is_inside_tree() or not is_open:
+	if not is_inside_tree() or not is_open or int(entry.get("open_gen", -1)) != _open_generation:
 		return
 	if ok:
-		FrontendSfx.play_frontend_sfx(String(entry.get("cue", "cart_write_seal")), self)
+		var host_ctx: Node = get_tree().root if get_tree() != null else self
+		FrontendSfx.play_frontend_sfx(String(entry.get("cue", "cart_write_seal")), host_ctx)
 		set_feedback(String(entry.get("ok_msg", "")), false)
+		var ok_cb: Variant = entry.get("on_ok", Callable())
+		if ok_cb is Callable and (ok_cb as Callable).is_valid():
+			(ok_cb as Callable).call()
 	else:
 		ValleyPocketUiTheme.play_sfx("cancel", self)
 		var fm := String(entry.get("fail_msg", "浏览器保存失败，请重试"))
 		if not err_msg.is_empty():
 			fm = "%s（%s）" % [fm, err_msg]
 		set_feedback(fm, true)
+		var err_cb: Variant = entry.get("on_err", Callable())
+		if err_cb is Callable and (err_cb as Callable).is_valid():
+			(err_cb as Callable).call(err_msg)
 
 
 func resolve_web_persist_for_test(ok: bool, err_msg: String = "") -> bool:
@@ -1200,10 +1255,29 @@ func trigger_recover_selected() -> Dictionary:
 	var res := save_store.recover_slot_from_backup(sid)
 	if bool(res.get("ok", false)):
 		var new_id := String(res.get("restored_slot", ""))
-		refresh_slots(new_id, true)
-		_dispatch_persist_completion("cart_write_seal", "recover_slot", "已从备份恢复为可写新档（原异常档已保留未覆盖）", "浏览器保存恢复档失败，请重试")
-		_emit_selected_biome_preview()
-		slot_recovered.emit(sid, new_id)
+		if _is_web_async_persist():
+			_slot_transition_pending = true
+			_kstate.reset(self)
+			_dispatch_persist_completion(
+				"cart_write_seal",
+				"recover_slot",
+				"已从备份恢复为可写新档（原异常档已保留未覆盖）",
+				"浏览器保存恢复档失败，请重试",
+				func() -> void:
+					_slot_transition_pending = false
+					refresh_slots(new_id, true)
+					_emit_selected_biome_preview()
+					slot_recovered.emit(sid, new_id),
+				func(_err_s: String) -> void:
+					_slot_transition_pending = false
+					refresh_slots(sid, true)
+					_emit_selected_biome_preview()
+			)
+		else:
+			refresh_slots(new_id, true)
+			_dispatch_persist_completion("cart_write_seal", "recover_slot", "已从备份恢复为可写新档（原异常档已保留未覆盖）", "浏览器保存恢复档失败，请重试")
+			_emit_selected_biome_preview()
+			slot_recovered.emit(sid, new_id)
 	else:
 		ValleyPocketUiTheme.play_sfx("cancel", self)
 		var rec_reason := String(res.get("reason", "recover_failed"))
@@ -2205,7 +2279,7 @@ func _draw_slots_footer(f: Font) -> void:
 
 
 func _draw_import_lcd(f: Font, y_off: float) -> void:
-	var inner_pad := 7.0 if _is_compact else 9.0
+	var inner_pad := 6.0 if _is_compact else 9.0
 	var note_y := roundf(_lcd_rect.position.y + inner_pad)
 	var is_web_ui := _is_web_runtime()
 	var note_s := "选择存档文件，或直接将 .mvsave.json 拖入窗口" if is_web_ui else "本地存档包 · 导入后生成独立新档"
@@ -2233,13 +2307,14 @@ func _draw_import_lcd(f: Font, y_off: float) -> void:
 		)
 		return
 
+	var eff_y_off := _calc_import_y_off(y_off)
 	for c_entry in _card_rects:
 		var idx: int = int(c_entry["index"])
 		if idx < 0 or idx >= _bundles.size():
 			continue
 		var b: Dictionary = _bundles[idx]
 		var r_base: Rect2 = c_entry["rect"] as Rect2
-		var r := Rect2(r_base.position.x, roundf(r_base.position.y + y_off), r_base.size.x, r_base.size.y)
+		var r := Rect2(r_base.position.x, roundf(r_base.position.y + eff_y_off), r_base.size.x, r_base.size.y)
 		var is_sel := (idx == _selected_bundle_idx)
 		var hit_id := "card_%d" % idx
 		var is_hov := _kstate.is_hovered(hit_id)

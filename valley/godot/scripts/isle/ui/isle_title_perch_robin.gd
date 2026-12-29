@@ -38,6 +38,7 @@ var _wing_r_piv: Node3D = null
 
 var _is_headless: bool = false
 var _allow_headless_scene_for_test: bool = false
+var _allow_process_in_headless_for_test: bool = false
 var _reduced_motion: bool = false
 var _tracking_active: bool = false
 var _perch_parent_px: Vector2 = Vector2.ZERO
@@ -213,9 +214,13 @@ func _is_reduced_motion_active() -> bool:
 	return _reduced_motion or IsleMotionScript.is_reduced_motion() or IsleMotionScript.detect_system_reduced_motion()
 
 
+func _can_run_process() -> bool:
+	return (not _is_headless) or _allow_process_in_headless_for_test
+
+
 func set_reduced_motion(enabled: bool) -> void:
 	_reduced_motion = enabled
-	var should_tick := _tracking_active and not _is_headless and not _is_reduced_motion_active()
+	var should_tick := _tracking_active and _can_run_process() and not _is_reduced_motion_active()
 	set_process(should_tick)
 
 
@@ -223,7 +228,7 @@ func set_tracking_active(active: bool) -> void:
 	_tracking_active = active
 	if active:
 		_ensure_scene()
-	var should_tick := active and not _is_headless and not _is_reduced_motion_active()
+	var should_tick := active and _can_run_process() and not _is_reduced_motion_active()
 	set_process(should_tick)
 	if active:
 		_force_render_once = true
@@ -288,7 +293,7 @@ func step_motion(delta: float) -> void:
 
 
 func _process(delta: float) -> void:
-	if not _tracking_active or not visible or _is_headless or _is_reduced_motion_active():
+	if not _tracking_active or not visible or not _can_run_process() or _is_reduced_motion_active():
 		set_process(false)
 		return
 	step_motion(delta)

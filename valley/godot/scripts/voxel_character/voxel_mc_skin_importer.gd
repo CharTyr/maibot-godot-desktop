@@ -370,6 +370,22 @@ static func _dominant_color_from_samples(samples: Array[Color], fallback: Color)
 	return Atlas.sanitize_non_black(ref)
 
 
+static func _is_bare_skin_pixel(c: Color, skin_tone: Color) -> bool:
+	if c.a < 0.5:
+		return false
+	var d := _color_dist(c, skin_tone)
+	if d >= 0.044:
+		return false
+	# Prevent pale peach/ivory skin from swallowing neutral white shirts, sleeve stripes, or white stockings!
+	var s_lab := _srgb_to_oklab(skin_tone)
+	var c_lab := _srgb_to_oklab(c)
+	var s_chr := sqrt(s_lab.y * s_lab.y + s_lab.z * s_lab.z)
+	var c_chr := sqrt(c_lab.y * c_lab.y + c_lab.z * c_lab.z)
+	if s_chr >= 0.028 and c_chr < s_chr * 0.58 and c_lab.x > s_lab.x + 0.012:
+		return false
+	return true
+
+
 static func _is_natural_human_skin_candidate(c: Color) -> bool:
 	var lum := c.get_luminance()
 	if lum < 0.16 or lum > 0.95:
@@ -638,26 +654,32 @@ static func _analyze_head_and_hair(img: Image, skin_tone: Color) -> Dictionary:
 	var head_left := (img.get_region(_mc_face_rect(0, 0, 8, 8, 8, 2))) if has_outer_hat else _composite_face_grid(img, 0, 0, 32, 0, 8, 8, 8, 2, skip_eyewear_rows)
 
 	var hair_samples: Array[Color] = []
+	var all_crown_samples: Array[Color] = []
 	for y in range(8):
 		for x in range(8):
 			var ct := head_top.get_pixel(x, y)
-			if ct.a >= 0.5 and _color_dist(ct, skin_tone) >= 0.075:
-				hair_samples.append(ct)
+			if ct.a >= 0.5:
+				all_crown_samples.append(ct)
+				if _color_dist(ct, skin_tone) >= 0.075:
+					hair_samples.append(ct)
 			if y < 6:
 				var cb := head_back.get_pixel(x, y)
-				if cb.a >= 0.5 and _color_dist(cb, skin_tone) >= 0.075:
-					hair_samples.append(cb)
+				if cb.a >= 0.5:
+					all_crown_samples.append(cb)
+					if _color_dist(cb, skin_tone) >= 0.075:
+						hair_samples.append(cb)
 	for y in range(2):
 		for x in range(8):
 			var cf := head_front.get_pixel(x, y)
 			if cf.a >= 0.5 and _color_dist(cf, skin_tone) >= 0.075:
 				hair_samples.append(cf)
 
-	var is_full_head_skin := (hair_samples.size() < 26)
+	var crown_dom := _dominant_color_from_samples(all_crown_samples, skin_tone)
+	var is_full_head_skin := (hair_samples.size() < 52 or _color_dist(crown_dom, skin_tone) < 0.080)
 	var hair_dye := Color(P.DYES[0])
 	if not is_full_head_skin:
 		hair_dye = _dominant_color_from_samples(hair_samples, Color(P.DYES[0]))
-		if _color_dist(hair_dye, skin_tone) < 0.072:
+		if _color_dist(hair_dye, skin_tone) < 0.080:
 			is_full_head_skin = true
 
 	var fringe_rows_center := 0
@@ -890,9 +912,10 @@ static func _build_face_and_skin_sheets(img: Image, is_slim: bool, skin_tone: Co
 			var side_comp := (img.get_region(_mc_face_rect(0, 0, 8, 8, 8, side_s))) if has_outer_hat else _composite_face_grid(img, 0, 0, 32, 0, 8, 8, 8, side_s, skip_eyewear_rows)
 			var dst_side_r := P.rect("skin", "头部", side_s)
 			for my_s in range(4, 8):
+				var hair_thr := 0.095 if my_s >= 5 else 0.145
 				for mx_s in range(8):
 					var cs := side_comp.get_pixel(mx_s, my_s)
-					if cs.a >= 0.5 and _color_dist(cs, skin_tone) >= 0.088 and _color_dist(cs, hair_dye) >= 0.145:
+					if cs.a >= 0.5 and not _is_bare_skin_pixel(cs, skin_tone) and _color_dist(cs, skin_tone) >= 0.075 and _color_dist(cs, hair_dye) >= hair_thr:
 						skin_img.fill_rect(Rect2i(dst_side_r.position.x + mx_s * 2, dst_side_r.position.y + my_s * 2, 2, 2), Atlas.sanitize_non_black(cs))
 
 		# Check if hands (bottom row of arms) wear non-skin gloves
@@ -988,30 +1011,30 @@ static func _apply_mc_hair_shading_overlay(book: PaintBook, img: Image, skin_ton
 	var crown_samples: Array[Color] = []
 	var hi_samples: Array[Color] = []
 	var tip_samples: Array[Color] = []
+	var t_front := _composite_face_grid(img, 16, 16, 16, 32, 8, 12, 4, 0)
+	var body_dom := _dominant_garment_color(t_front, 4, 12, skin_tone, hair_dye, false)
 	for y in range(8):
 		for x in range(8):
 			var ct := h_top.get_pixel(x, y)
-			if ct.a >= 0.5 and _color_dist(ct, skin_tone) >= 0.08 and _color_dist(ct, hair_dye) <= 0.24:
+			if ct.a >= 0.5 and not _is_bare_skin_pixel(ct, skin_tone) and _color_dist(ct, skin_tone) >= 0.08:
 				crown_samples.append(ct)
 	for y in range(1, 4):
 		for x in range(8):
 			var cb := h_back.get_pixel(x, y)
-			if cb.a >= 0.5 and _color_dist(cb, skin_tone) >= 0.08 and _color_dist(cb, hair_dye) <= 0.24:
+			if cb.a >= 0.5 and not _is_bare_skin_pixel(cb, skin_tone) and _color_dist(cb, skin_tone) >= 0.08:
 				if cb.get_luminance() > hair_dye.get_luminance() + 0.045:
 					hi_samples.append(cb)
-	var back_rows := int(head_info.get("back_hair_rows", 0))
-	if back_rows >= 3:
-		for ty in range(maxi(1, back_rows - 3), mini(10, back_rows + 1)):
-			for tx in range(8):
-				var tc := t_back.get_pixel(tx, ty)
-				if tc.a >= 0.5 and _color_dist(tc, skin_tone) >= 0.08 and _color_dist(tc, hair_dye) <= 0.28:
-					tip_samples.append(tc)
-	else:
-		for y in range(5, 8):
-			for x in range(8):
-				var cb2 := h_back.get_pixel(x, y)
-				if cb2.a >= 0.5 and _color_dist(cb2, skin_tone) >= 0.08 and _color_dist(cb2, hair_dye) <= 0.26:
-					tip_samples.append(cb2)
+	# Sample lower head_back (y=5..7) + torso_back ombre hair tips (excluding torso fabric color)
+	for y in range(5, 8):
+		for x in range(8):
+			var cb2 := h_back.get_pixel(x, y)
+			if cb2.a >= 0.5 and not _is_bare_skin_pixel(cb2, skin_tone) and _color_dist(cb2, skin_tone) >= 0.08:
+				tip_samples.append(cb2)
+	for ty in range(0, 6):
+		for tx in range(8):
+			var tc := t_back.get_pixel(tx, ty)
+			if tc.a >= 0.5 and not _is_bare_skin_pixel(tc, skin_tone) and _color_dist(tc, body_dom) >= 0.12:
+				tip_samples.append(tc)
 
 	var crown_c := _dominant_color_from_samples(crown_samples, hair_dye)
 	var hi_c := _dominant_color_from_samples(hi_samples, hair_dye) if hi_samples.size() >= 3 else hair_dye
@@ -1133,7 +1156,14 @@ static func _quantize_grid_to_design(grid: Image, target_dim: int) -> PackedInt3
 				if src_c < 0.028 and _pal_chroma[i2] > 0.062:
 					continue
 				var p2 := _pal_oklab[i2]
-				if absf(p1.x - p2.x) > 0.30 or _oklab_dist(p1, p2) > 0.36:
+				if absf(p1.x - p2.x) > 0.28 or _oklab_dist(p1, p2) > 0.30:
+					continue
+				# Forbid opponent-hue checkerboard dithering (e.g. brown + blue cancelling out to fake grey!):
+				# require harmonious chroma proximity and non-opposing hue vectors.
+				var d_ab := sqrt((p1.y - p2.y) * (p1.y - p2.y) + (p1.z - p2.z) * (p1.z - p2.z))
+				if d_ab > 0.088:
+					continue
+				if _pal_chroma[i1] > 0.032 and _pal_chroma[i2] > 0.032 and (p1.y * p2.y + p1.z * p2.z) < 0.0:
 					continue
 				var vx := p2.x - p1.x
 				var vy := p2.y - p1.y
@@ -1170,7 +1200,7 @@ static func _quantize_grid_to_design(grid: Image, target_dim: int) -> PackedInt3
 static func _clean_torso_pixel(c: Color, tx: int, ty: int, fallback: Color, skin_tone: Color, hair_dye: Color, strip_hair_rows: int) -> Color:
 	if c.a < 0.5:
 		return fallback
-	if ty <= 1 and tx >= 2 and tx <= 5 and _color_dist(c, skin_tone) < 0.068:
+	if ty <= 1 and tx >= 2 and tx <= 5 and _is_bare_skin_pixel(c, skin_tone):
 		return fallback
 	if strip_hair_rows > 0 and ty < strip_hair_rows and _color_dist(c, hair_dye) < 0.125:
 		return fallback
@@ -1185,7 +1215,7 @@ static func _dominant_garment_color(grid: Image, y0: int, y1: int, skin_tone: Co
 			var c := grid.get_pixel(x, y)
 			if c.a < 0.5:
 				continue
-			if _color_dist(c, skin_tone) < 0.065:
+			if _is_bare_skin_pixel(c, skin_tone):
 				continue
 			if skip_hair and _color_dist(c, hair_dye) < 0.120:
 				continue
@@ -1277,24 +1307,32 @@ static func _build_outfit_canvas_32(img: Image, is_slim: bool, skin_tone: Color,
 				var lc := l_arm_front.get_pixel(ax, ay)
 				if rc.a >= 0.5:
 					forearm_total += 1
-					if _color_dist(rc, skin_tone) < 0.072:
+					if _is_bare_skin_pixel(rc, skin_tone):
 						forearm_skin_hits += 1
 				if lc.a >= 0.5:
 					forearm_total += 1
-					if _color_dist(lc, skin_tone) < 0.072:
+					if _is_bare_skin_pixel(lc, skin_tone):
 						forearm_skin_hits += 1
 	var is_short_sleeve := (not is_full_head) and forearm_total > 0 and (float(forearm_skin_hits) / float(forearm_total) >= 0.55)
-	var body_fb := _dominant_garment_color(torso_front, 3, 12, skin_tone, hair_dye, not is_full_head)
-	var r_slv_fb := _dominant_garment_color(r_arm_front, 0, 4 if is_short_sleeve else 6, skin_tone, hair_dye, not is_full_head)
+	var body_fb := _dominant_garment_color(torso_front, maxi(3, sh_hair_rows), 12, skin_tone, hair_dye, false)
+	var r_slv_fb := _dominant_garment_color(r_arm_front, 0, 4 if is_short_sleeve else 6, skin_tone, hair_dye, false)
 
 	# Detect richer starter silhouettes: cropped jacket, open coat, hoodie (folded back hood), sweater vest, or tee!
 	var garment_id := "base_daily"
 	if not is_short_sleeve:
 		var midriff_skin := 0
+		var upper_inner_samples: Array[Color] = []
+		for uy in range(3, 7):
+			for ux in [3, 4]:
+				var uc := torso_front.get_pixel(ux, uy)
+				if uc.a >= 0.5:
+					upper_inner_samples.append(uc)
+		var upper_inner_c := _dominant_color_from_samples(upper_inner_samples, body_fb)
 		if not is_full_head:
 			for my in [10, 11]:
 				for mx in range(2, 6):
-					if _color_dist(torso_front.get_pixel(mx, my), skin_tone) < 0.068:
+					var mc_px := torso_front.get_pixel(mx, my)
+					if _is_bare_skin_pixel(mc_px, skin_tone) and _color_dist(mc_px, upper_inner_c) >= 0.065:
 						midriff_skin += 1
 		var flank_cols: Array[Color] = []
 		var center_cols: Array[Color] = []
@@ -1311,14 +1349,14 @@ static func _build_outfit_canvas_32(img: Image, is_slim: bool, skin_tone: Color,
 			not flank_cols.is_empty() and not center_cols.is_empty()
 			and _color_dist(_dominant_color_from_samples(flank_cols, body_fb), _dominant_color_from_samples(center_cols, body_fb)) >= 0.165
 		)
-		# Check for folded hood on upper Jacket Back (y=0..4, x=1..6) while lower Jacket Back (y=7..11) is open
+		# Check for folded hood on upper Jacket Back (2nd layer y=0..4, x=1..6) while lower Jacket Back (y=7..11) is open
 		var jb_hood_op := 0
 		var jb_lower_op := 0
 		var jb_r := _mc_face_rect(16, 32, 8, 12, 4, 1)
 		for hy in range(5):
 			for hx in range(1, 7):
 				var hc := img.get_pixel(jb_r.position.x + hx, jb_r.position.y + hy)
-				if hc.a >= 0.5 and (is_full_head or _color_dist(hc, hair_dye) >= 0.135):
+				if hc.a >= 0.5 and (is_full_head or _color_dist(hc, body_fb) < 0.18 or _color_dist(hc, hair_dye) >= 0.135):
 					jb_hood_op += 1
 		for ly in range(7, 12):
 			for lx in range(8):
@@ -1356,7 +1394,7 @@ static func _build_outfit_canvas_32(img: Image, is_slim: bool, skin_tone: Color,
 	for side_i in range(2):
 		var arm_fr := r_arm_front if side_i == 0 else l_arm_front
 		var arm_ou := r_arm_outer if side_i == 0 else l_arm_outer
-		var slv_fb := _dominant_garment_color(arm_fr, 0, up_end, skin_tone, hair_dye, not is_full_head)
+		var slv_fb := _dominant_garment_color(arm_fr, 0, up_end, skin_tone, hair_dye, false)
 		var x_ou := 0 if side_i == 0 else 28
 		var x_fr := 4 if side_i == 0 else 24
 		for y in range(16):
@@ -1366,9 +1404,9 @@ static func _build_outfit_canvas_32(img: Image, is_slim: bool, skin_tone: Color,
 				var ax_fr := clampi(int(floorf((float(x) + 0.5) / 4.0 * float(arm_fr.get_width()))), 0, arm_fr.get_width() - 1)
 				var co := arm_ou.get_pixel(ax_ou, ay)
 				var cf := arm_fr.get_pixel(ax_fr, ay)
-				if co.a < 0.5 or (not is_full_head and _color_dist(co, skin_tone) < 0.062):
+				if co.a < 0.5 or (not is_full_head and _is_bare_skin_pixel(co, skin_tone)):
 					co = slv_fb
-				if cf.a < 0.5 or (not is_full_head and _color_dist(cf, skin_tone) < 0.062):
+				if cf.a < 0.5 or (not is_full_head and _is_bare_skin_pixel(cf, skin_tone)):
 					cf = slv_fb
 				canvas.set_pixel(x_ou + x, y, co)
 				canvas.set_pixel(x_fr + x, y, cf)
@@ -1379,9 +1417,9 @@ static func _build_outfit_canvas_32(img: Image, is_slim: bool, skin_tone: Color,
 				var ax_fr2 := clampi(int(floorf((float(x) + 0.5) / 4.0 * float(arm_fr.get_width()))), 0, arm_fr.get_width() - 1)
 				var co2 := arm_ou.get_pixel(ax_ou2, ay2)
 				var cf2 := arm_fr.get_pixel(ax_fr2, ay2)
-				if co2.a < 0.5 or (not is_full_head and _color_dist(co2, skin_tone) < 0.062):
+				if co2.a < 0.5 or (not is_full_head and _is_bare_skin_pixel(co2, skin_tone)):
 					co2 = slv_fb
-				if cf2.a < 0.5 or (not is_full_head and _color_dist(cf2, skin_tone) < 0.062):
+				if cf2.a < 0.5 or (not is_full_head and _is_bare_skin_pixel(cf2, skin_tone)):
 					cf2 = slv_fb
 				canvas.set_pixel(x_ou + x, 16 + y, co2)
 				canvas.set_pixel(x_fr + x, 16 + y, cf2)
@@ -1404,7 +1442,7 @@ static func _detect_shoe_split_y(r_leg: Image, l_leg: Image, skin_tone: Color, i
 		if lc.a >= 0.5:
 			bot_samples.append(lc)
 	var shoe_c := _dominant_color_from_samples(bot_samples, Color("422a2d"))
-	if not is_full_head and _color_dist(shoe_c, skin_tone) < 0.062:
+	if not is_full_head and _is_bare_skin_pixel(shoe_c, skin_tone):
 		return 12
 
 	# Compare against nearest non-shoe upper/calf reference (handling stockings cleanly!)
@@ -1462,9 +1500,9 @@ static func _build_bottom_and_shoes_designs(img: Image, skin_tone: Color, head_i
 		for ly in range(2, mini(10, shoe_y)):
 			var row_skin := 0
 			for lx in range(4):
-				if _color_dist(r_leg.get_pixel(lx, ly), skin_tone) < 0.070:
+				if _is_bare_skin_pixel(r_leg.get_pixel(lx, ly), skin_tone):
 					row_skin += 1
-				if _color_dist(l_leg.get_pixel(lx, ly), skin_tone) < 0.070:
+				if _is_bare_skin_pixel(l_leg.get_pixel(lx, ly), skin_tone):
 					row_skin += 1
 			if row_skin >= 5:
 				if gap_start < 0:
@@ -1479,9 +1517,9 @@ static func _build_bottom_and_shoes_designs(img: Image, skin_tone: Color, head_i
 		for ly in range(4, maxi(5, shoe_y)):
 			for lx in range(4):
 				mid_total += 2
-				if _color_dist(r_leg.get_pixel(lx, ly), skin_tone) < 0.070:
+				if _is_bare_skin_pixel(r_leg.get_pixel(lx, ly), skin_tone):
 					mid_skin_hits += 1
-				if _color_dist(l_leg.get_pixel(lx, ly), skin_tone) < 0.070:
+				if _is_bare_skin_pixel(l_leg.get_pixel(lx, ly), skin_tone):
 					mid_skin_hits += 1
 
 	var has_knee_socks := (gap_start >= 2 and gap_end > gap_start and gap_end < shoe_y and shoe_y < 12)
@@ -1505,10 +1543,10 @@ static func _build_bottom_and_shoes_designs(img: Image, skin_tone: Color, head_i
 				var tx := clampi(x / 4, 0, 7)
 				var tc := torso_front.get_pixel(tx, 11)
 				var leg0 := r_leg.get_pixel(clampi(tx, 0, 3), 0) if tx < 4 else l_leg.get_pixel(clampi(tx - 4, 0, 3), 0)
-				c = tc if (tc.a >= 0.5 and _color_dist(tc, skin_tone) >= 0.07) else leg0
+				c = tc if (tc.a >= 0.5 and not _is_bare_skin_pixel(tc, skin_tone)) else leg0
 			else:
 				c = r_leg.get_pixel(clampi(x / 4, 0, 3), ly) if x < 16 else l_leg.get_pixel(clampi((x - 16) / 4, 0, 3), ly)
-			if c.a < 0.5 or (not is_full_head and _color_dist(c, skin_tone) < 0.062):
+			if c.a < 0.5 or (not is_full_head and _is_bare_skin_pixel(c, skin_tone)):
 				c = pants_fb
 			bot_canvas.set_pixel(x, y, c)
 
@@ -1518,7 +1556,7 @@ static func _build_bottom_and_shoes_designs(img: Image, skin_tone: Color, head_i
 		var ly2 := clampi(shaft_y0 + int(floorf((float(y - 11) + 0.5) / 21.0 * float(shaft_span))), 0, leg_end_y - 1)
 		for x in range(32):
 			var c2 := r_leg.get_pixel(clampi(x / 4, 0, 3), ly2) if x < 16 else l_leg.get_pixel(clampi((x - 16) / 4, 0, 3), ly2)
-			if c2.a < 0.5 or (not is_full_head and _color_dist(c2, skin_tone) < 0.062):
+			if c2.a < 0.5 or (not is_full_head and _is_bare_skin_pixel(c2, skin_tone)):
 				c2 = pants_fb
 			bot_canvas.set_pixel(x, y, c2)
 
@@ -1535,9 +1573,9 @@ static func _build_bottom_and_shoes_designs(img: Image, skin_tone: Color, head_i
 			var toe_skin := 0
 			if not is_full_head:
 				for lx_t in range(4):
-					if _color_dist(r_leg.get_pixel(lx_t, 10), skin_tone) < 0.065:
+					if _is_bare_skin_pixel(r_leg.get_pixel(lx_t, 10), skin_tone):
 						toe_skin += 1
-					if _color_dist(l_leg.get_pixel(lx_t, 10), skin_tone) < 0.065:
+					if _is_bare_skin_pixel(l_leg.get_pixel(lx_t, 10), skin_tone):
 						toe_skin += 1
 			shoes_gid = "shoes_sandals" if toe_skin >= 3 else "shoes_canvas"
 
@@ -1545,7 +1583,14 @@ static func _build_bottom_and_shoes_designs(img: Image, skin_tone: Color, head_i
 		var shoe_fb := _dominant_garment_color(r_leg, shoe_y, 12, skin_tone, hair_dye, false)
 		var sock_y0 := gap_end if has_knee_socks else maxi(0, shoe_y - 1)
 		var sock_y1 := maxi(sock_y0 + 1, shoe_y)
-		var sock_fb := _dominant_garment_color(r_leg, sock_y0, sock_y1, skin_tone, hair_dye, false)
+		var sock_samples: Array[Color] = []
+		for sy_chk in range(sock_y0, sock_y1):
+			for sx_chk in range(4):
+				var rc_k := r_leg.get_pixel(sx_chk, sy_chk)
+				if rc_k.a >= 0.5 and (is_full_head or not _is_bare_skin_pixel(rc_k, skin_tone)):
+					sock_samples.append(rc_k)
+		# When bare knees sit directly above boots (no sock pixels), keep boot shaft in boot leather color (shoe_fb)!
+		var sock_fb := _dominant_color_from_samples(sock_samples, shoe_fb) if not sock_samples.is_empty() else shoe_fb
 		shoe_canvas.fill(shoe_fb)
 		# Upper half (y=0..7): stocking / sock / boot cuff
 		var sock_span := maxi(1, sock_y1 - sock_y0)
@@ -1553,7 +1598,7 @@ static func _build_bottom_and_shoes_designs(img: Image, skin_tone: Color, head_i
 			var sy := clampi(sock_y0 + int(floorf((float(y) + 0.5) / 8.0 * float(sock_span))), 0, 11)
 			for x in range(16):
 				var sc := r_leg.get_pixel(clampi(x / 4, 0, 3), sy) if x < 8 else l_leg.get_pixel(clampi((x - 8) / 2, 0, 3), sy)
-				if sc.a < 0.5 or (not is_full_head and _color_dist(sc, skin_tone) < 0.060):
+				if sc.a < 0.5 or (not is_full_head and _is_bare_skin_pixel(sc, skin_tone)):
 					sc = sock_fb
 				shoe_canvas.set_pixel(x, y, sc)
 		# Lower half (y=8..15): shoe vamp & sole
@@ -1562,7 +1607,7 @@ static func _build_bottom_and_shoes_designs(img: Image, skin_tone: Color, head_i
 			var sy2 := clampi(shoe_y + int(floorf((float(y - 8) + 0.5) / 8.0 * float(shoe_span))), 0, 11)
 			for x in range(16):
 				var sc2 := r_leg.get_pixel(clampi(x / 4, 0, 3), sy2)
-				if sc2.a < 0.5 or (not is_full_head and shoes_gid != "shoes_sandals" and _color_dist(sc2, skin_tone) < 0.060):
+				if sc2.a < 0.5 or (not is_full_head and shoes_gid != "shoes_sandals" and _is_bare_skin_pixel(sc2, skin_tone)):
 					sc2 = shoe_fb
 				shoe_canvas.set_pixel(x, y, sc2)
 		shoes_px = _quantize_grid_to_design(shoe_canvas, 16)

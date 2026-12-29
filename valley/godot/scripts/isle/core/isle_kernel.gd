@@ -21998,7 +21998,52 @@ func open_home_wardrobe() -> Dictionary:
 		return lm
 	if ui_root != null:
 		ui_root.open_tailor("wardrobe", _get_player_base_recipe())
+		if ui_root.tailor_modal != null:
+			ui_root.tailor_modal.mc_outfit_import_callback = _import_mc_outfit_for_wardrobe
 	return {"ok": true}
+
+
+func _import_mc_outfit_for_wardrobe(raw_skin: Image) -> Dictionary:
+	if not _require_hero_control() or designs == null:
+		return {"ok": false, "reason": "not_controlled"}
+	var mc_imp = load("res://scripts/voxel_character/voxel_mc_skin_importer.gd")
+	if mc_imp == null:
+		return {"ok": false, "reason": "importer_missing"}
+	var ext: Dictionary = mc_imp.extract_full_outfit_from_mc_skin(raw_skin)
+	if not bool(ext.get("ok", false)):
+		return ext
+	var ugc_map: Dictionary = ext.get("ugc_by_slot", {}) as Dictionary
+	var garments: Dictionary = ext.get("garment_by_slot", {}) as Dictionary
+	var res := session.commit_op("player", "import_mc_wardrobe_designs", func() -> Dictionary:
+		designs.ensure_presets()
+		var dids: Dictionary = {}
+		var slot_titles := {"outfit": "上装", "bottom": "下装", "shoes": "鞋袜", "hat": "帽饰", "back": "背饰"}
+		for slot_k in IsleClosetScript.DESIGNABLE_SLOTS:
+			if not ugc_map.has(slot_k):
+				continue
+			var ugc_d := (ugc_map[slot_k] as Dictionary).get("ugc", {}) as Dictionary
+			var kind_s := "p32" if String(ugc_d.get("kind", "s16")) == "p32" else "s16"
+			var px_s := String(ugc_d.get("px", "")).to_lower()
+			var dim := 32 if kind_s == "p32" else 16
+			if px_s.length() != dim * dim:
+				continue
+			var chosen_did := _find_matching_design_slot_id(kind_s, px_s)
+			if chosen_did.is_empty():
+				var d_name := "MC%s" % String(slot_titles.get(slot_k, "图案"))
+				var px_arr := IsleDesignsScript.hex_to_px_arr(px_s, dim)
+				var sv := designs.save_slot("", kind_s, d_name, px_arr)
+				if not bool(sv.get("ok", false)) and kind_s == "p32":
+					var px16 := IsleDesignsScript.downsample_32_to_16(px_arr)
+					chosen_did = _find_matching_design_slot_id("s16", IsleDesignsScript._px_arr_to_hex(px16, 16))
+					if chosen_did.is_empty():
+						sv = designs.save_slot("", "s16", d_name, px16)
+				if chosen_did.is_empty() and bool(sv.get("ok", false)):
+					chosen_did = String(sv.get("id", ""))
+			if not chosen_did.is_empty():
+				dids[slot_k] = chosen_did
+		return {"ok": true, "garments": garments.duplicate(true), "design_ids": dids}
+	)
+	return res
 
 
 func _on_wardrobe_apply(eq: Dictionary, ev: Dictionary, wd: Dictionary = {}) -> void:

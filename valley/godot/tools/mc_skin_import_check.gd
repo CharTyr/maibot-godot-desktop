@@ -150,27 +150,139 @@ static func _make_legacy_64x32_opaque_matte_skin() -> Image:
 
 
 static func _make_creeper_creature_skin() -> Image:
-	## 64x64 Full-head non-humanoid creature skin (uniform leaf-green head+body, iconic dark pixel face, zero hair).
+	## 64x64 Full-head non-humanoid creature skin (mottled 3-shade leaf-green head+body, iconic dark pixel face, zero hair).
 	var img := Image.create(64, 64, false, Image.FORMAT_RGBA8)
 	img.fill(Color.TRANSPARENT)
-	var green_a := Color.html("#6CB359")
-	var green_b := Color.html("#529442")
+	var green_hi := Color.html("#8AD46E")
+	var green_mid := Color.html("#6CB359")
+	var green_lo := Color.html("#3E7533")
 	var dark_f := Color.html("#1E241E")
-	_fill_mc_box(img, 0, 0, 8, 8, 8, green_a)
-	# mottled pixel detail on head sides/top
-	img.set_pixel(9, 2, green_b)
-	img.set_pixel(13, 5, green_b)
+	_fill_mc_box(img, 0, 0, 8, 8, 8, green_mid)
+	_fill_mc_box(img, 16, 16, 8, 12, 4, green_mid)
+	_fill_mc_box(img, 40, 16, 4, 12, 4, green_mid)
+	_fill_mc_box(img, 32, 48, 4, 12, 4, green_mid)
+	_fill_mc_box(img, 0, 16, 4, 12, 4, green_mid)
+	_fill_mc_box(img, 16, 48, 4, 12, 4, green_mid)
+	# Mottled Creeper pixel noise across head, torso, arms & legs
+	for y in range(64):
+		for x in range(64):
+			if img.get_pixel(x, y).a < 0.5:
+				continue
+			var h_noise := ((x * 73 + y * 37) % 11)
+			if h_noise <= 2:
+				img.set_pixel(x, y, green_hi)
+			elif h_noise >= 8:
+				img.set_pixel(x, y, green_lo)
 	# Iconic creature eyes & mouth on front (8..15, 8..15)
+	img.fill_rect(Rect2i(8, 8, 8, 8), green_mid)
+	img.set_pixel(8, 8, green_hi)
+	img.set_pixel(15, 9, green_lo)
 	img.fill_rect(Rect2i(9, 10, 2, 2), dark_f)
 	img.fill_rect(Rect2i(13, 10, 2, 2), dark_f)
 	img.fill_rect(Rect2i(11, 12, 2, 3), dark_f)
 	img.set_pixel(10, 14, dark_f)
 	img.set_pixel(13, 14, dark_f)
-	_fill_mc_box(img, 16, 16, 8, 12, 4, green_a)
-	_fill_mc_box(img, 40, 16, 4, 12, 4, green_a)
-	_fill_mc_box(img, 32, 48, 4, 12, 4, green_a)
-	_fill_mc_box(img, 0, 16, 4, 12, 4, green_b)
-	_fill_mc_box(img, 16, 48, 4, 12, 4, green_b)
+	return img
+
+
+static func _make_shaded_streetwear_skin() -> Image:
+	## 64x64 Slim skin with multi-tone ombre/highlighted hair, 2nd-layer gamer headphones,
+	## shaded navy-violet hoodie (with folded back hood & white outer-sleeve stripe), skirt + bare knees + white knee-high socks!
+	var img := Image.create(64, 64, false, Image.FORMAT_RGBA8)
+	img.fill(Color.TRANSPARENT)
+	var skin_c := Color.html("#FFE4CF")
+	var hair_crown := Color.html("#52488C")
+	var hair_hi := Color.html("#9E94E6")
+	var hair_tip := Color.html("#E69AC8")
+	var hp_c := Color.html("#E56B6F")
+	var hoodie_a := Color.html("#3A4F8A")
+	var hoodie_b := Color.html("#273663")
+	var stripe_c := Color.html("#FAF4E6")
+	var skirt_c := Color.html("#343952")
+	var sock_c := Color.html("#FAF4E6")
+	var shoe_c := Color.html("#4A3034")
+
+	_fill_mc_box(img, 0, 0, 8, 8, 8, skin_c)
+	img.fill_rect(McImporter._mc_face_rect(0, 0, 8, 8, 8, 4), hair_crown)
+	var hb := McImporter._mc_face_rect(0, 0, 8, 8, 8, 1)
+	img.fill_rect(hb, hair_crown)
+	img.fill_rect(Rect2i(hb.position.x, hb.position.y + 2, 8, 2), hair_hi)
+	img.fill_rect(Rect2i(hb.position.x, hb.position.y + 6, 8, 2), hair_tip)
+	img.fill_rect(Rect2i(0, 8, 8, 5), hair_crown)
+	img.fill_rect(Rect2i(16, 8, 8, 5), hair_crown)
+	img.fill_rect(Rect2i(8, 8, 8, 2), hair_crown)
+	# Anime violet eyes at y=4..5 + blush
+	for ex in [9, 14]:
+		img.set_pixel(ex, 12, Color.WHITE)
+		img.set_pixel(ex, 13, Color.WHITE)
+	for ix in [10, 13]:
+		img.set_pixel(ix, 12, Color.html("#5B4E9E"))
+		img.set_pixel(ix, 13, Color.html("#9E8CE8"))
+	# 2nd-layer Headphones on Hat Right (32..39, 8..15) & Hat Left (48..55, 8..15) + narrow top band
+	img.fill_rect(Rect2i(34, 11, 4, 4), hp_c)
+	img.fill_rect(Rect2i(50, 11, 4, 4), hp_c)
+	img.fill_rect(Rect2i(40, 3, 8, 2), hp_c)
+
+	# Shaded hoodie torso + long ombre hair tips on upper back + folded hood on 2nd-layer Jacket Back
+	_fill_mc_box(img, 16, 16, 8, 12, 4, hoodie_a)
+	var tf := McImporter._mc_face_rect(16, 16, 8, 12, 4, 0)
+	img.fill_rect(Rect2i(tf.position.x + 1, tf.position.y + 7, 6, 4), hoodie_b) # Kangaroo pocket shadow
+	img.fill_rect(Rect2i(tf.position.x + 2, tf.position.y + 2, 1, 4), stripe_c) # Hoodie drawstrings
+	img.fill_rect(Rect2i(tf.position.x + 5, tf.position.y + 2, 1, 4), stripe_c)
+	var tb := McImporter._mc_face_rect(16, 16, 8, 12, 4, 1)
+	img.fill_rect(Rect2i(tb.position.x + 1, tb.position.y, 6, 5), hair_tip)
+	var jb := McImporter._mc_face_rect(16, 32, 8, 12, 4, 1)
+	img.fill_rect(Rect2i(jb.position.x + 1, jb.position.y, 6, 3), hoodie_b) # Folded back hood!
+
+	# Slim 3px arms with white athletic stripe ONLY on Outer arm faces (side=3 right, side=2 left)!
+	for a_pair in [[40, 16, 3], [32, 48, 2]]:
+		_fill_mc_box(img, int(a_pair[0]), int(a_pair[1]), 3, 12, 4, hoodie_a)
+		var out_r := McImporter._mc_face_rect(int(a_pair[0]), int(a_pair[1]), 3, 12, 4, int(a_pair[2]))
+		img.fill_rect(Rect2i(out_r.position.x + 1, out_r.position.y + 1, 2, 8), stripe_c)
+		for s in [0, 1, 2, 3]:
+			var ar := McImporter._mc_face_rect(int(a_pair[0]), int(a_pair[1]), 3, 12, 4, s)
+			img.fill_rect(Rect2i(ar.position.x, ar.position.y + 10, ar.size.x, 2), skin_c)
+		img.fill_rect(McImporter._mc_face_rect(int(a_pair[0]), int(a_pair[1]), 3, 12, 4, 5), skin_c)
+
+	# Legs: y=0..2 mini-skirt, y=3..4 bare knees, y=5..9 white knee-high stockings, y=10..11 dark loafers!
+	for l_pos in [Vector2i(0, 16), Vector2i(16, 48)]:
+		_fill_mc_box(img, l_pos.x, l_pos.y, 4, 12, 4, skin_c)
+		for s in [0, 1, 2, 3]:
+			var lr := McImporter._mc_face_rect(l_pos.x, l_pos.y, 4, 12, 4, s)
+			img.fill_rect(Rect2i(lr.position.x, lr.position.y, 4, 3), skirt_c)
+			img.fill_rect(Rect2i(lr.position.x, lr.position.y + 5, 4, 5), sock_c)
+			img.fill_rect(Rect2i(lr.position.x, lr.position.y + 10, 4, 2), shoe_c)
+		img.fill_rect(McImporter._mc_face_rect(l_pos.x, l_pos.y, 4, 12, 4, 5), shoe_c)
+	return img
+
+
+static func _make_masked_glasses_backpack_skin() -> Image:
+	## 64x64 Classic skin with dark surgical face mask wrapping onto head sides, distinct eyebrows,
+	## 2nd-layer dark sunglasses over blinking eyes, and 2nd-layer leather backpack on Jacket Back!
+	var img := _make_classic_steve_skin()
+	var mask_c := Color.html("#262830")
+	var brow_c := Color.html("#3A2418")
+	var glass_c := Color.html("#1F222B")
+	var pack_c := Color.html("#B8733E")
+	var buckle_c := Color.html("#F2D16B")
+	# 1-row forehead skin at y=1 (row 9) so distinct eyebrows at y=2 (row 10) sit cleanly below hairline above eyes at y=4 (row 12)
+	img.fill_rect(Rect2i(8, 9, 8, 1), Color.html("#E5B492"))
+	img.fill_rect(Rect2i(9, 10, 2, 1), brow_c)
+	img.fill_rect(Rect2i(13, 10, 2, 1), brow_c)
+	# Dark surgical mask covering lower face fy=5..7 (rows 13..15) + chin bottom + head left/right lower straps!
+	img.fill_rect(Rect2i(9, 13, 6, 3), mask_c)
+	img.fill_rect(McImporter._mc_face_rect(0, 0, 8, 8, 8, 5), mask_c)
+	img.fill_rect(Rect2i(2, 13, 5, 2), mask_c)
+	img.fill_rect(Rect2i(17, 13, 5, 2), mask_c)
+	# 2nd-layer Sunglasses on Hat Front (40..47, 8..15) across y=3..4 (rows 11..12)
+	img.fill_rect(Rect2i(41, 11, 2, 2), glass_c)
+	img.fill_rect(Rect2i(45, 11, 2, 2), glass_c)
+	img.fill_rect(Rect2i(43, 11, 2, 1), glass_c)
+	# 2nd-layer Backpack on Jacket Back (side=1 of 16,32 => 32..39, 36..47)
+	var jb := McImporter._mc_face_rect(16, 32, 8, 12, 4, 1)
+	img.fill_rect(Rect2i(jb.position.x + 1, jb.position.y + 2, 6, 7), pack_c)
+	img.set_pixel(jb.position.x + 2, jb.position.y + 5, buckle_c)
+	img.set_pixel(jb.position.x + 5, jb.position.y + 5, buckle_c)
 	return img
 
 
@@ -230,6 +342,12 @@ func _run() -> void:
 		face_steve.get_region(Rect2i(0, 0, 16, 16)).get_data() != face_steve.get_region(Rect2i(16, 0, 16, 16)).get_data(),
 		"Imported MC face synthesizes distinct open vs closed blink frames"
 	)
+	var steve_lash_c := face_steve.get_pixel(16 + 4, 8)
+	check(
+		steve_lash_c.a > 0.5 and steve_lash_c.b <= steve_lash_c.r + 0.08,
+		"Closed eyelash color uses natural warm lid tone rather than bright blue iris pigment",
+		steve_lash_c
+	)
 
 	var b_anime := PaintBook.new()
 	var res_anime := McImporter.apply_mc_skin_to_book_and_styles(b_anime, anime, true)
@@ -276,7 +394,52 @@ func _run() -> void:
 		and int(b_creep.settings["rear"]) == (Patterns.OPTIONS["rear"] as Array).size() - 1,
 		"Creature MC skin disables 3D hair and preserves full 6-face head pixel art"
 	)
-	for b_chk in [b_steve, b_anime, b_creep]:
+	var creep_px_hex := String(((res_creep["ugc_by_slot"] as Dictionary)["outfit"]["ugc"] as Dictionary)["px"])
+	var creep_unique := {}
+	for ci_ch in range(creep_px_hex.length()):
+		creep_unique[creep_px_hex.substr(ci_ch, 1)] = true
+	check(
+		creep_unique.size() >= 2,
+		"Bayer 2x2 dithering + within-cluster shade relief preserves mottled Creeper pixel camouflage instead of flat fill",
+		creep_unique.keys()
+	)
+
+	# 2b. Shaded Streetwear Skin (ombre hair overlay, headphones, hoodie, outer-arm stripe, skirt + knee-high socks)
+	var street := _make_shaded_streetwear_skin()
+	var b_street := PaintBook.new()
+	var res_street := McImporter.apply_mc_skin_to_book_and_styles(b_street, street, true)
+	var street_g := res_street.get("garment_by_slot", {}) as Dictionary
+	var street_slv_out := (b_street.images["top"] as Image).get_pixelv(Patterns.rect("top", "右袖", 3).position + Vector2i(1, 0))
+	var street_slv_fr := (b_street.images["top"] as Image).get_pixelv(Patterns.rect("top", "右袖", 0).position + Vector2i(1, 0))
+	check(
+		String(street_g.get("outfit", "")) == "hoodie_casual"
+		and String(street_g.get("bottom", "")) == "skirt_pleated"
+		and String(street_g.get("shoes", "")) == "shoes_knee_socks"
+		and String(street_g.get("hat", "")) == "hat_headphones"
+		and not (b_street.overlays["hair"] as Image).is_invisible()
+		and street_slv_out.get_luminance() > street_slv_fr.get_luminance() + 0.20,
+		"Shaded streetwear skin detects ombre hair overlay, headphones, hoodie, outer-sleeve stripe & knee-high socks",
+		[street_g, street_slv_out, street_slv_fr]
+	)
+
+	# 2c. Masked + 2nd-Layer Sunglasses + Eyebrows + Backpack Skin
+	var masked := _make_masked_glasses_backpack_skin()
+	var b_masked := PaintBook.new()
+	var res_masked := McImporter.apply_mc_skin_to_book_and_styles(b_masked, masked, true)
+	var masked_g := res_masked.get("garment_by_slot", {}) as Dictionary
+	var masked_face := b_masked.images["face"] as Image
+	var masked_head_side := (b_masked.images["skin"] as Image).get_pixelv(Patterns.rect("skin", "头部", 3).position + Vector2i(6, 10))
+	check(
+		b_masked.tone.r > 0.72
+		and String(masked_g.get("glasses", "")) == "glasses_sunglasses"
+		and String(masked_g.get("back", "")) == "back_backpack"
+		and masked_face.get_pixel(16 + 2, 4).a > 0.5
+		and masked_head_side.get_luminance() < 0.30,
+		"Masked sunglasses backpack skin preserves peach skin tone, blinking eyes under 3D sunglasses, static brows, 3D side mask & 3D backpack",
+		[b_masked.tone, masked_g, masked_head_side]
+	)
+
+	for b_chk in [b_steve, b_anime, b_creep, b_street, b_masked]:
 		for pose_i in [0, 1, 2, 3, 6]:
 			var pim := Baker.render_book_pose(b_chk, pose_i, pose_i == 0)
 			check(_count_pure_black(pim) == 0, "Zero pure-black (#000000) pixels on baked pose %d" % pose_i)
@@ -362,12 +525,14 @@ func _run() -> void:
 	k.ui_root.character_studio._on_apply(false)
 	check(k.designs.slots.size() == slots_after_first, "Re-importing identical MC skin deduplicates IsleDesigns slots (0 bloat)")
 
-	# 5. IsleDesignModal per-slot extraction & multi-resolution layout audit (incl. 440x276!)
+	# 5. IsleDesignModal per-slot extraction, preset non-clobber protection & multi-resolution layout audit (incl. 440x276!)
 	var dm := DesignModalScript.new()
 	root.add_child(dm)
 	dm.set_anchors_preset(Control.PRESET_TOP_LEFT)
 	dm.setup(k.designs, k.closet)
 	dm.open_modal(k._get_player_base_recipe())
+	check(dm._selected_design_id == "des_preset_0", "IsleDesignModal opens on preset 0 initially")
+	check(dm.import_mc_skin_buffer(anime_png) and dm._selected_design_id.is_empty(), "IsleDesignModal MC import auto-advances to empty slot instead of overwriting built-in preset 0")
 	for ci in range(dm.SLOT_TABS.size()):
 		dm._select_category_tab(ci)
 		check(dm.import_mc_skin_buffer(anime_png), "IsleDesignModal extracts MC pattern for tab %s" % String(dm.SLOT_TABS[ci]["slot"]))
@@ -383,6 +548,39 @@ func _run() -> void:
 			aud
 		)
 	dm.queue_free()
+
+	# 6. Home Wardrobe (IsleTailorModal) Clothing-Only MC Skin Import (preserves Hero's face/skin/hair!)
+	var face_before_wardrobe := (k.player_actor.voxel_book.images["face"] as Image).get_data()
+	var hair_rear_before := int(k.player_actor.voxel_book.settings["rear"])
+	k.open_home_wardrobe()
+	var tm = k.ui_root.tailor_modal
+	check(tm.import_mc_outfit_buffer(street.save_png_to_buffer()), "Home Wardrobe imports MC outfit + decals without touching face/hair")
+	tm._decal_popup_open = true
+	for vp_sz2 in [Vector2(440, 276), Vector2(540, 360), Vector2(660, 414), Vector2(1320, 828)]:
+		tm.size = vp_sz2
+		var t_aud: Dictionary = tm.get_layout_audit()
+		check(
+			int(t_aud.get("overflow", 1)) == 0
+			and int(t_aud.get("internal_overlaps", 1)) == 0
+			and tm._decal_mc_import_rect.has_area(),
+			"Home Wardrobe decal popup with import_mc keycap has zero overflow/overlap at %s" % str(vp_sz2),
+			t_aud
+		)
+	tm._decal_popup_open = false
+	var wd_apply: Dictionary = {}
+	for dsk_w in Closet.DESIGNABLE_SLOTS:
+		wd_apply[dsk_w] = String(tm._draft_design.get(dsk_w, ""))
+	k._on_wardrobe_apply(tm._draft_eq.duplicate(true), tm._draft_var.duplicate(true), wd_apply)
+	tm.close_modal()
+	check(
+		String(k.closet.equipped.get("outfit", "")) == "hoodie_casual"
+		and String(k.closet.equipped.get("shoes", "")) == "shoes_knee_socks"
+		and String(k.closet.equipped.get("hat", "")) == "hat_headphones"
+		and (k.player_actor.voxel_book.images["face"] as Image).get_data() == face_before_wardrobe
+		and int(k.player_actor.voxel_book.settings["rear"]) == hair_rear_before,
+		"Applying MC outfit in Home Wardrobe equips hoodie, knee socks & headphones while preserving Hero's face & hair",
+		k.closet.equipped
+	)
 
 	k.queue_free()
 	await process_frame

@@ -19,6 +19,7 @@ const FittingStage = preload("res://scripts/isle/ui/isle_voxel_fitting_stage.gd"
 const Maker = preload("res://scripts/valley_character_maker.gd")
 const Wardrobe = preload("res://scripts/valley_character_wardrobe.gd")
 const VoxelBaker = preload("res://scripts/voxel_character/voxel_portrait_baker.gd")
+const McSkinImporter = preload("res://scripts/voxel_character/voxel_mc_skin_importer.gd")
 
 signal shop_checkout_requested(cart: Array)
 signal boutique_checkout_requested(cart: Array, equipped: Dictionary, equipped_variant: Dictionary, wear_now: bool)
@@ -99,7 +100,11 @@ var _decal_popup_rect: Rect2 = Rect2()
 var _decal_slot_rects: Array[Dictionary] = []
 var _decal_prev_rect: Rect2 = Rect2()
 var _decal_next_rect: Rect2 = Rect2()
+var _decal_mc_import_rect: Rect2 = Rect2()
 var _decal_tex_cache: Dictionary = {}
+var mc_outfit_import_callback: Callable = Callable()
+var _mc_file_dlg: FileDialog = null
+var _web_mc_cb: Variant = null
 
 var _fitting_stage: FittingStage = null
 var _preview_tex: ImageTexture = null
@@ -160,6 +165,8 @@ func _ready() -> void:
 			_compute_layout()
 			queue_redraw()
 	)
+	if get_window() != null and not get_window().files_dropped.is_connected(_on_window_files_dropped):
+		get_window().files_dropped.connect(_on_window_files_dropped)
 
 
 func _process(_delta: float) -> void:
@@ -444,6 +451,9 @@ func get_layout_audit() -> Dictionary:
 		interactive.append(dr)
 	if _decal_popup_open:
 		rects.append(_decal_popup_rect)
+		if _decal_mc_import_rect.has_area():
+			rects.append(_decal_mc_import_rect)
+			interactive.append(_decal_mc_import_rect)
 		for ds in _decal_slot_rects:
 			var dsr := ds["rect"] as Rect2
 			rects.append(dsr)
@@ -977,6 +987,7 @@ func _compute_layout() -> void:
 		_decal_slot_rects.clear()
 		_decal_prev_rect = Rect2()
 		_decal_next_rect = Rect2()
+		_decal_mc_import_rect = Rect2()
 
 
 func _layout_decal_popup(rx: float, ry: float, rw: float, rh: float) -> void:
@@ -990,6 +1001,8 @@ func _layout_decal_popup(rx: float, ry: float, rw: float, rh: float) -> void:
 	_decal_page = clampi(_decal_page, 0, _decal_total_pages - 1)
 	var pad_p := 8.0
 	var hdr_p := 22.0
+	var mc_w := 52.0 if _is_compact else 74.0
+	_decal_mc_import_rect = Rect2(roundf(rx + rw - pad_p - mc_w), roundf(ry + pad_p - 1.0), mc_w, hdr_p)
 	var pg_p := 22.0 if _decal_total_pages > 1 else 0.0
 	var gx := rx + pad_p
 	var gy := ry + pad_p + hdr_p + 4.0
@@ -1044,6 +1057,8 @@ func _collect_hit_rects() -> Dictionary:
 	for di in range(_dye_rects.size()):
 		hits["dye_%d" % di] = _dye_rects[di]
 	if _decal_popup_open:
+		if _decal_mc_import_rect.has_area():
+			hits["decal_mc_import"] = _decal_mc_import_rect
 		for si in range(_decal_slot_rects.size()):
 			hits["decal_slot_%d" % si] = _decal_slot_rects[si]["rect"] as Rect2
 		if _decal_prev_rect.has_area():
@@ -1146,6 +1161,11 @@ func _gui_input(event: InputEvent) -> void:
 			accept_event()
 			return
 		if _decal_popup_open:
+			if _decal_mc_import_rect.has_area() and _decal_mc_import_rect.has_point(mp):
+				ValleyPocketUiTheme.play_sfx("press", self)
+				_open_mc_outfit_file_picker()
+				accept_event()
+				return
 			if _decal_prev_rect.has_area() and _decal_prev_rect.has_point(mp):
 				if _decal_page > 0:
 					_decal_page -= 1
@@ -1611,7 +1631,10 @@ func _draw_decal_popup(f: Font) -> void:
 	var rx := _decal_popup_rect.position.x
 	var ry := _decal_popup_rect.position.y
 	var rw := _decal_popup_rect.size.x
-	M.draw_text(self, f, Vector2(rx + 10.0, M.text_baseline_y(ry + 6.0, 20.0, 12)), "选择自制印花", HORIZONTAL_ALIGNMENT_LEFT, rw - 20.0, 12, M.COL_INK_DEEP, true)
+	var hdr_txt_w := maxf(48.0, (_decal_mc_import_rect.position.x - (rx + 10.0) - 6.0) if _decal_mc_import_rect.has_area() else (rw - 20.0))
+	M.draw_text(self, f, Vector2(rx + 10.0, M.text_baseline_y(ry + 6.0, 20.0, 12)), M.fit_text_px("选择自制印花", hdr_txt_w, 12), HORIZONTAL_ALIGNMENT_LEFT, hdr_txt_w, 12, M.COL_INK_DEEP, true)
+	if _decal_mc_import_rect.has_area():
+		M.draw_icon_keycap(self, _decal_mc_import_rect, "folder", "导入" if _is_compact else "导入MC", "normal", _kstate.is_pressed("decal_mc_import"), _kstate.is_hovered("decal_mc_import"))
 	if _decal_slot_rects.is_empty():
 		M.draw_empty_state(self, Rect2(rx + 8.0, ry + 28.0, rw - 16.0, _decal_popup_rect.size.y - 34.0), "shirt_pen", "尚无自制图案", "可在手机设计应用中绘制")
 		return
@@ -1638,3 +1661,161 @@ func _draw_decal_popup(f: Font) -> void:
 		M.draw_lcd_screen(self, mid_r, false, false)
 		M.draw_text(self, f, Vector2(mid_r.position.x, M.text_baseline_y(mid_r.position.y, mid_r.size.y, 12)), "%d/%d" % [_decal_page + 1, _decal_total_pages], HORIZONTAL_ALIGNMENT_CENTER, mid_r.size.x, 12, M.COL_SCREEN_INK)
 		M.draw_icon_keycap(self, _decal_next_rect, "chevron_right", "", "normal" if _decal_page + 1 < _decal_total_pages else "locked", _kstate.is_pressed("decal_next"), _kstate.is_hovered("decal_next"))
+
+
+func _open_mc_outfit_file_picker() -> void:
+	if OS.has_feature("web"):
+		if ClassDB.class_exists("JavaScriptBridge"):
+			if _web_mc_cb == null:
+				_web_mc_cb = JavaScriptBridge.create_callback(_on_web_mc_png_uploaded)
+			var win := JavaScriptBridge.get_interface("window")
+			if win != null:
+				win._mvWardrobeMcPngCb = _web_mc_cb
+			JavaScriptBridge.eval("""
+				(function(maxBytes){
+					var id = '_mv_wardrobe_mc_png_input';
+					var inp = document.getElementById(id);
+					if (!inp) {
+						inp = document.createElement('input');
+						inp.id = id;
+						inp.type = 'file';
+						inp.accept = '.png,image/png';
+						inp.style.display = 'none';
+						inp.addEventListener('change', function(){
+							var f = inp.files && inp.files[0];
+							if (!f || f.size > maxBytes) {
+								if (window._mvWardrobeMcPngCb) window._mvWardrobeMcPngCb('');
+								return;
+							}
+							var r = new FileReader();
+							r.onload = function(){
+								var s = String(r.result || '');
+								var comma = s.indexOf(',');
+								if (window._mvWardrobeMcPngCb) window._mvWardrobeMcPngCb(comma >= 0 ? s.slice(comma + 1) : '');
+							};
+							r.onerror = function(){ if (window._mvWardrobeMcPngCb) window._mvWardrobeMcPngCb(''); };
+							r.readAsDataURL(f);
+						});
+						document.body.appendChild(inp);
+					}
+					if (inp) { inp.value = ''; inp.click(); }
+				})(%d);
+			""" % McSkinImporter.MAX_SKIN_FILE_BYTES, true)
+		return
+	if _mc_file_dlg == null:
+		_mc_file_dlg = FileDialog.new()
+		_mc_file_dlg.access = FileDialog.ACCESS_FILESYSTEM
+		_mc_file_dlg.file_mode = FileDialog.FILE_MODE_OPEN_FILE
+		_mc_file_dlg.use_native_dialog = true
+		_mc_file_dlg.filters = PackedStringArray(["*.png ; Minecraft Skin PNG"])
+		_mc_file_dlg.file_selected.connect(func(p: String) -> void: _on_window_files_dropped(PackedStringArray([p])))
+		add_child(_mc_file_dlg)
+	_mc_file_dlg.popup_centered_ratio(0.65)
+
+
+func _on_web_mc_png_uploaded(args: Array) -> void:
+	if not is_open or not visible or mode != "wardrobe" or args.is_empty():
+		return
+	var b64 := String(args[0]).strip_edges()
+	if b64.is_empty() or b64.length() > McSkinImporter.MAX_SKIN_FILE_BYTES * 2:
+		set_status("非有效 MC 皮肤 PNG")
+		ValleyPocketUiTheme.play_sfx("deny", self)
+		return
+	import_mc_outfit_buffer(Marshalls.base64_to_raw(b64))
+
+
+func _on_window_files_dropped(paths: PackedStringArray) -> void:
+	if not is_open or not visible or mode != "wardrobe":
+		return
+	for p in paths:
+		var f := FileAccess.open(p, FileAccess.READ)
+		if f == null or f.get_length() > McSkinImporter.MAX_SKIN_FILE_BYTES:
+			continue
+		if import_mc_outfit_buffer(f.get_buffer(f.get_length())):
+			return
+	set_status("请拖入 64×64 或 64×32 MC 皮肤")
+	ValleyPocketUiTheme.play_sfx("deny", self)
+
+
+func import_mc_outfit_buffer(buf: PackedByteArray) -> bool:
+	var decoded := McSkinImporter.decode_png_buffer_safe(buf)
+	if decoded == null:
+		return false
+	return import_mc_outfit_image(decoded)
+
+
+func import_mc_outfit_image(raw: Image) -> bool:
+	## Imports ONLY clothing & accessory silhouettes + decals from a Minecraft skin into the Wardrobe draft,
+	## preserving the resident's current MaiValley face, skin tone, and 3D hair!
+	if mode != "wardrobe" or not McSkinImporter.is_minecraft_skin(raw):
+		return false
+	var res: Dictionary = {}
+	if mc_outfit_import_callback.is_valid():
+		var cb_out: Variant = mc_outfit_import_callback.call(raw)
+		if cb_out is Dictionary:
+			res = cb_out as Dictionary
+	elif designs != null:
+		var ext := McSkinImporter.extract_full_outfit_from_mc_skin(raw)
+		if bool(ext.get("ok", false)):
+			designs.ensure_presets()
+			var ugc_map: Dictionary = ext["ugc_by_slot"] as Dictionary
+			var dids: Dictionary = {}
+			var titles := {"outfit": "MC上装", "bottom": "MC下装", "shoes": "MC鞋袜", "hat": "MC帽饰", "back": "MC背饰"}
+			for sk in IsleClosetScript.DESIGNABLE_SLOTS:
+				if not ugc_map.has(sk):
+					continue
+				var ud := (ugc_map[sk] as Dictionary)["ugc"] as Dictionary
+				var ks := String(ud.get("kind", "s16"))
+				var pxs := String(ud.get("px", "")).to_lower()
+				var found_id := ""
+				for sl_d in designs.slots:
+					if String(sl_d.get("kind", "s16")) == ks and String(sl_d.get("px", "")).to_lower() == pxs:
+						found_id = String(sl_d.get("id", ""))
+						break
+				if found_id.is_empty():
+					var dim := 32 if ks == "p32" else 16
+					var sv := designs.save_slot("", ks, String(titles.get(sk, "MC图案")), IsleDesignsScript.hex_to_px_arr(pxs, dim))
+					if not bool(sv.get("ok", false)) and ks == "p32":
+						sv = designs.save_slot("", "s16", String(titles.get(sk, "MC图案")), IsleDesignsScript.downsample_32_to_16(IsleDesignsScript.hex_to_px_arr(pxs, 32)))
+					if bool(sv.get("ok", false)):
+						found_id = String(sv.get("id", ""))
+				if not found_id.is_empty():
+					dids[sk] = found_id
+			res = {"ok": true, "garments": ext["garment_by_slot"], "design_ids": dids}
+	if not bool(res.get("ok", false)):
+		return false
+
+	var garments: Dictionary = res.get("garments", {}) as Dictionary
+	var design_ids: Dictionary = res.get("design_ids", {}) as Dictionary
+	for slot_k in ["outfit", "bottom", "shoes", "hat", "back", "glasses", "clip"]:
+		var gid := String(garments.get(slot_k, ""))
+		if gid.is_empty():
+			if slot_k in OPTIONAL_SLOTS and slot_k != "bottom":
+				select_garment_in_draft(slot_k, "", 0)
+			continue
+		if _owns_garment_dye(gid, 0) or _is_free_wardrobe_active():
+			select_garment_in_draft(slot_k, gid, 0)
+	for dsk in IsleClosetScript.DESIGNABLE_SLOTS:
+		var did_s := String(design_ids.get(dsk, ""))
+		if not did_s.is_empty() and not String(_draft_eq.get(dsk, "")).is_empty():
+			_draft_design[dsk] = did_s
+		else:
+			_draft_design.erase(dsk)
+
+	_decal_popup_open = false
+	_decal_tex_cache.clear()
+	_tab_id = "outfit"
+	_focus_edit_slot = "outfit"
+	_page = 0
+	_tab_items_dirty = true
+	_status_msg = "已提取 MC 服饰与印花"
+	_rebuild_preview("")
+	if _fitting_stage != null:
+		_fitting_stage.zoom_in = false
+		_fitting_stage.reset_front()
+		_fitting_stage.set_focus_slot("outfit", true)
+		_fitting_stage.trigger_reaction("outfit")
+	ValleyPocketUiTheme.play_sfx("confirm", self)
+	_compute_layout()
+	queue_redraw()
+	return true

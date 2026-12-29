@@ -6491,6 +6491,14 @@ func _pick_outdoor_volume_target(ro: Vector3, rd: Vector3, amap: IsleTileMapScri
 	var cz1 := mini(IsleTileMapScript.HEIGHT - 1, ground_cell.y + 7)
 	for gz in range(cz0, cz1 + 1):
 		for gx in range(cx0, cx1 + 1):
+			if world_props != null and not amap.surface_children.is_empty():
+				var vhost_k := "vox_surf_%d_%d" % [gx, gz]
+				if amap.surface_children.has(vhost_k):
+					for vsub_id in (amap.surface_children[vhost_k] as Array):
+						var vsub_t := _prop_mesh_hit(String(vsub_id), ro, rd)
+						if vsub_t >= 0.0 and vsub_t < best_t:
+							best_t = vsub_t
+							best = {"type": "placement", "cell": Vector2i(gx, gz), "pid": String(vsub_id), "pos": ro + rd * vsub_t}
 			for layer_i in range(2):
 				var p: Dictionary = amap.get_placement_at(gx, gz) if layer_i == 0 else amap.get_ground_placement_at(gx, gz)
 				if p.is_empty():
@@ -20423,11 +20431,11 @@ func _sync_terraform(res: Dictionary, before: Vector3i) -> void:
 				vac_arr.append(av as Vector2i)
 		if not vac_arr.is_empty():
 			world_props.rebuild_voxel_chunks(vac_arr)
+	if sea_field != null and not tile_map.is_lake() and res.get("sea_changed", false):
+		sea_field.rebuild(tile_map, tile_nav)
 	var t_acres_v: Variant = res.get("dirty_acres", [])
 	if (not (t_acres_v is Array) or (t_acres_v as Array).is_empty()) and v_acres_v is Array and not (v_acres_v as Array).is_empty():
 		return
-	if sea_field != null and not tile_map.is_lake() and res.get("sea_changed", false):
-		sea_field.rebuild(tile_map, tile_nav)
 	var drawing := terraform_strokes.drawing
 	# 同帧可再次拾取地形。道路和倒角不会改变碰撞行。
 	if drawing and terrain_chunks != null and before.y != tile_map.nav_revision:
@@ -20514,6 +20522,8 @@ func voxel_apply_op(
 	if bool(res.get("ok", false)):
 		if tile_nav != null:
 			tile_nav._ensure_synced()
+		if sea_field != null and not tile_map.is_lake() and bool(res.get("bridge_changed", false)):
+			sea_field.rebuild(tile_map, tile_nav)
 		var vac_v: Variant = res.get("voxel_acres", [])
 		if vac_v is Array and world_props != null:
 			var vac_arr: Array[Vector2i] = []
@@ -20581,6 +20591,8 @@ func _terraform_error(res: Dictionary) -> void:
 		elif rr == "bridge_abutment_locked" or rr == "incline_access_locked": ui_root.show_toast("桥坡范围不可施工")
 		elif rr == "plaza_protected" or rr == "landmark_protected": ui_root.show_toast("地标范围不可改造")
 		elif rr == "occupied_by_placement": ui_root.show_toast("请先清理地上物品")
+		elif rr == "supporting_placement": ui_root.show_toast("请先收起台面上的家具")
+		elif rr == "occupied_by_surface_item": ui_root.show_toast("上方已有摆件，请先收起")
 		elif rr == "has_voxel_blocks": ui_root.show_toast("请先拆除格上砌筑方块")
 		elif rr == "blocks_building_door": ui_root.show_toast("不可封挡建筑门口")
 		elif rr == "water_forbidden": ui_root.show_toast("水面不可砌筑")

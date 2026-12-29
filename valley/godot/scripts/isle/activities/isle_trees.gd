@@ -498,6 +498,7 @@ static func _explain_outdoor_block_reason(tm: IsleTileMapScript, cx: int, cz: in
 	if tm == null:
 		return {"reason": "not_ready", "label": "不可摆放"}
 	var base_lv := tm.get_height(cx, cz)
+	var base_sy := tm.cell_surface_y(cx, cz) if tm.in_bounds(cx, cz) else 0.0
 	for dz in range(h_t):
 		for dx in range(w_t):
 			var tx := cx + dx
@@ -508,15 +509,18 @@ static func _explain_outdoor_block_reason(tm: IsleTileMapScript, cx: int, cz: in
 				return {"reason": "boundary", "label": "不可摆在此区域"}
 			if tm.is_plaza_curb_clearance_cell(tx, tz):
 				return {"reason": "plaza_curb", "label": "广场边缘不可摆放"}
+			var is_vox_deck := tm.has_voxel_deck(tx, tz)
 			var g := tm.get_ground(tx, tz)
-			if g == IsleTileMapScript.Ground.SEA or g == IsleTileMapScript.Ground.RIVER or g == IsleTileMapScript.Ground.POND or g == IsleTileMapScript.Ground.WATERFALL:
+			if g == IsleTileMapScript.Ground.WATERFALL or (not is_vox_deck and (g == IsleTileMapScript.Ground.SEA or g == IsleTileMapScript.Ground.RIVER or g == IsleTileMapScript.Ground.POND)):
 				return {"reason": "water", "label": "不能摆在水面"}
 			if g == IsleTileMapScript.Ground.AIRPORT_DOCK:
 				return {"reason": "dock", "label": "码头栈桥不可摆放"}
-			if tm.get_height(tx, tz) != base_lv:
+			if (not is_vox_deck and tm.get_height(tx, tz) != base_lv) or absf(tm.cell_surface_y(tx, tz) - base_sy) > 0.04:
 				return {"reason": "uneven", "label": "地面高低不平"}
-			if not tm.get_ramp_at(tx, tz).is_empty() or tm.is_bridge_cell(tx, tz):
+			if not tm.get_ramp_at(tx, tz).is_empty() or tm.is_bridge_cell(tx, tz) or tm.is_voxel_stair(tx, tz):
 				return {"reason": "infra", "label": "不可挡住桥坡通道"}
+			if not is_vox_deck and tm.has_low_voxel_block_in_cell(tx, tz):
+				return {"reason": "has_voxel_blocks", "label": "此处已有砌块"}
 			if tm.is_building_doorway_or_apron_cell(tx, tz, ignore_pid):
 				return {"reason": "building_apron", "label": "不可挡住房屋门口"}
 			var occ := tm.get_any_placement_at(tx, tz)

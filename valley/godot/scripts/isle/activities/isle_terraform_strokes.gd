@@ -147,6 +147,7 @@ func apply_voxel(k: Variant, vpos: Vector3i, mat_id: int, shape_id: int, rot_q: 
 		wr["op"] = op_name
 		wr["cells"] = [wr["cell"] as Vector2i]
 		wr["voxel_acres"] = wr["dirty_acres"]
+		wr["sea_changed"] = bool(wr.get("bridge_changed", false))
 		wr["record"] = {
 			"kind": "voxel",
 			"vx": vpos.x,
@@ -271,6 +272,8 @@ func replay(k: Variant, forward: bool) -> Dictionary:
 				if not bool(wr.get("ok", false)):
 					skipped = wr
 					continue
+				if bool(wr.get("bridge_changed", false)):
+					sea = true
 				var bc := VoxelBlocks.voxel_to_big_cell(vpos.x, vpos.z)
 				cells.append(bc)
 				for vac in VoxelBlocks.dirty_acres_for_voxel(vpos.x, vpos.z):

@@ -40,6 +40,13 @@ static func clear_surface(md: Dictionary) -> void:
 
 static func position(tm, host: Dictionary, md: Dictionary) -> Vector3:
 	var o: Array = md.local_offset
+	var hp_id := String(md.get("host_pid", ""))
+	if host.is_empty() and tm != null and tm.is_voxel_surface_host(hp_id):
+		var vc: Vector2i = tm.parse_voxel_surface_host(hp_id)
+		if vc.x >= 0:
+			var xz: Vector2 = tm.cell_center_xz(vc.x, vc.y)
+			var by: float = tm.tier_y(tm.get_height(vc.x, vc.y))
+			return Vector3(xz.x + float(o[0]), by + float(o[1]), xz.y + float(o[2]))
 	var center: Vector3 = tm.cell_center_world(host.cx, host.cz) + Vector3(host.w - 1, 0, host.h - 1)
 	return center + Vector3(o[0], o[1], o[2]).rotated(Vector3.UP, deg_to_rad(host.get("rot", 0)))
 
@@ -53,6 +60,26 @@ static func snap(tm, db, catalog, iid: String, cell: Vector2i, ignore := "", pre
 	if db == null or db.get_item(iid).get("place") != "surface":
 		return {}
 	var host: Dictionary = tm.get_any_placement_at(cell.x, cell.y)
+	if host.is_empty():
+		# Fallback to 1m voxel block/pillar tabletop slots (`vox_surf_cx_cz`) when no furniture host occupies the cell.
+		var vslots: Array[Dictionary] = tm.get_voxel_surface_slots(cell.x, cell.y)
+		if vslots.is_empty():
+			return {}
+		var vhost_id: String = tm.voxel_surface_host_id(cell.x, cell.y)
+		var vbusy := {}
+		for vp in children(tm, vhost_id):
+			if vp.id != ignore:
+				vbusy[int(vp.meta.surface_slot)] = true
+		for sl in vslots:
+			var si := int(sl.get("slot", -1))
+			if si < 0 or vbusy.has(si) or (preferred_slot >= 0 and preferred_slot != si):
+				continue
+			return {
+				"host_pid": vhost_id,
+				"surface_slot": si,
+				"local_offset": (sl.get("local_offset", [0.0, 1.0, 0.0]) as Array).duplicate(),
+			}
+		return {}
 	if host.get("kind") != "furniture" or host.id == ignore or host.get("meta", {}).has("host_pid"):
 		return {}
 	var def: Dictionary = db.get_item(host.item_id)

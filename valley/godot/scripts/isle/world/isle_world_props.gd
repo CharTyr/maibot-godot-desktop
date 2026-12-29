@@ -6969,8 +6969,9 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 		var var_s := String(p.get("variant", ""))
 		var p_meta: Dictionary = (p.get("meta", {}) as Dictionary) if (p.get("meta") is Dictionary) else {}
 		root.rotation_degrees.y = float(p.get("rot", 0))
-		if p_meta.has("host_pid") and tile_map.placements.has(p_meta.host_pid):
-			root.position = Layout.position(tile_map, tile_map.placements[p_meta.host_pid], p_meta)
+		var hp_id := String(p_meta.get("host_pid", ""))
+		if not hp_id.is_empty() and (tile_map.placements.has(hp_id) or tile_map.is_voxel_surface_host(hp_id)):
+			root.position = Layout.position(tile_map, tile_map.placements.get(hp_id, {}) as Dictionary, p_meta)
 		if db != null and db.item_has_tag(iid, "landscape"):
 			var sculpt := Landscape.new()
 			sculpt.observer = self

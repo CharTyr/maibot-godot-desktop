@@ -121,14 +121,20 @@ static func world_to_voxel_xz(wx: float, wz: float) -> Vector2i:
 	return Vector2i(clampi(vx, 0, GRID_W - 1), clampi(vz, 0, GRID_H - 1))
 
 
+static func voxel_terrain_datum_y(tile_map: IsleTileMapScript, cx: int, cz: int) -> float:
+	## Pure terrain tier datum (NEVER calls world_surface_y!) so Phase 2 walkable voxel decks/bridges
+	## can override world_surface_y with zero recursion or double-offset!
+	if tile_map == null:
+		return 0.0
+	var ccx := clampi(cx, 0, IsleTileMapScript.WIDTH - 1)
+	var ccz := clampi(cz, 0, IsleTileMapScript.HEIGHT - 1)
+	return IsleTileMapScript.tier_y(tile_map.get_height(ccx, ccz))
+
+
 static func voxel_base_y(tile_map: IsleTileMapScript, vx: int, vz: int) -> float:
 	if tile_map == null:
 		return 0.0
-	var cx := clampi(vx >> 1, 0, IsleTileMapScript.WIDTH - 1)
-	var cz := clampi(vz >> 1, 0, IsleTileMapScript.HEIGHT - 1)
-	var bwx := IsleTileMapScript.ORIGIN_X + (float(cx) + 0.5) * IsleTileMapScript.TILE_SIZE_M
-	var bwz := IsleTileMapScript.ORIGIN_Z + (float(cz) + 0.5) * IsleTileMapScript.TILE_SIZE_M
-	return tile_map.world_surface_y(bwx, bwz)
+	return voxel_terrain_datum_y(tile_map, vx >> 1, vz >> 1)
 
 
 static func voxel_world_center(tile_map: IsleTileMapScript, vx: int, vy: int, vz: int) -> Vector3:
@@ -273,14 +279,10 @@ static func big_cell_has_low_blocker(tile_map: IsleTileMapScript, cx: int, cz: i
 	return false
 
 
-static func sync_nav_block_for_big_cell(tile_map: IsleTileMapScript, cx: int, cz: int) -> void:
+static func sync_nav_block_for_big_cell(tile_map: IsleTileMapScript, cx: int, cz: int) -> Dictionary:
 	if tile_map == null or not IsleTileMapScript.in_bounds(cx, cz):
-		return
-	var rkey := "vox_%d_%d" % [cx, cz]
-	if big_cell_has_low_blocker(tile_map, cx, cz):
-		tile_map.set_runtime_blocked_cell(rkey, Vector2i(cx, cz))
-	else:
-		tile_map.clear_runtime_blocked_cell(rkey)
+		return {"surface_changed": false, "bridge_changed": false}
+	return tile_map.sync_voxel_cell(cx, cz)
 
 
 static func sync_all_nav_blocks(tile_map: IsleTileMapScript) -> void:
@@ -335,7 +337,7 @@ static func set_block(tile_map: IsleTileMapScript, vx: int, vy: int, vz: int, pa
 		if store.is_empty():
 			tile_map.landmarks.erase(LANDMARK_KEY)
 	var bc := voxel_to_big_cell(vx, vz)
-	sync_nav_block_for_big_cell(tile_map, bc.x, bc.y)
+	var sync_res := sync_nav_block_for_big_cell(tile_map, bc.x, bc.y)
 	return {
 		"ok": true,
 		"vpos": Vector3i(vx, vy, vz),
@@ -343,6 +345,8 @@ static func set_block(tile_map: IsleTileMapScript, vx: int, vy: int, vz: int, pa
 		"packed": packed,
 		"cell": bc,
 		"dirty_acres": dirty_acres_for_voxel(vx, vz),
+		"surface_changed": bool(sync_res.get("surface_changed", false)),
+		"bridge_changed": bool(sync_res.get("bridge_changed", false)),
 	}
 
 
@@ -406,7 +410,8 @@ static func can_place_block(
 	var cz := bc.y
 	if tile_map.is_boundary_ridge(cx, cz) or cx < BORDER_MARGIN_CELLS or cx >= IsleTileMapScript.WIDTH - BORDER_MARGIN_CELLS or cz < BORDER_MARGIN_CELLS or cz >= IsleTileMapScript.HEIGHT - BORDER_MARGIN_CELLS:
 		return {"ok": false, "reason": "map_border_locked"}
-	if tile_map.is_water_cell(cx, cz):
+	var g := tile_map.get_ground(cx, cz)
+	if g == IsleTileMapScript.Ground.WATERFALL:
 		return {"ok": false, "reason": "water_forbidden"}
 	if _is_landmark_protected_cell(tile_map, cx, cz):
 		return {"ok": false, "reason": "landmark_protected"}
@@ -414,6 +419,22 @@ static func can_place_block(
 		return {"ok": false, "reason": "bridge_abutment_locked"}
 	if not tile_map.get_ramp_at(cx, cz).is_empty():
 		return {"ok": false, "reason": "incline_access_locked"}
+
+	# Anti-floating / surface-item protection: forbid stacking a block right on top of a vox_surf item!
+	var sx_s := vpos.x & 1
+	var sz_s := vpos.z & 1
+	var slot_i := sz_s * 2 + sx_s
+	var vhost_id := "vox_surf_%d_%d" % [cx, cz]
+	if vpos.y >= 1 and tile_map.surface_children.has(vhost_id):
+		for child_pid in (tile_map.surface_children[vhost_id] as Array):
+			var c_p: Dictionary = tile_map.placements.get(child_pid, {}) as Dictionary
+			if int((c_p.get("meta", {}) as Dictionary).get("surface_slot", -1)) == slot_i:
+				return {"ok": false, "reason": "occupied_by_surface_item"}
+	# Protect floor furniture resting on an elevated voxel deck (allow overhead roofs at vy >= deck_top_vy + 3!)
+	if tile_map.has_voxel_deck(cx, cz) and not tile_map.get_any_placement_at(cx, cz).is_empty():
+		var deck_top_vy := int(tile_map.get_voxel_surface(cx, cz).get("top_vy", 0))
+		if vpos.y >= deck_top_vy + 1 and vpos.y <= deck_top_vy + 2:
+			return {"ok": false, "reason": "occupied_by_placement"}
 
 	# Building footprints & doorway exit guards
 	for pv in tile_map.placements.values():
@@ -444,7 +465,8 @@ static func can_place_block(
 					return {"ok": false, "reason": "blocks_building_door"}
 
 	if vpos.y <= 2 and tile_map.is_cell_blocked_by_placement(cx, cz):
-		return {"ok": false, "reason": "occupied_by_placement"}
+		if not (tile_map.has_voxel_deck(cx, cz) and vpos.y > int(tile_map.get_voxel_surface(cx, cz).get("top_vy", 0)) + 2):
+			return {"ok": false, "reason": "occupied_by_placement"}
 	if vpos.y <= 2 and actor_cells.has(bc):
 		return {"ok": false, "reason": "actor_standing_on_cell"}
 	return {"ok": true}
@@ -460,6 +482,23 @@ static func can_remove_block(tile_map: IsleTileMapScript, vpos: Vector3i) -> Dic
 	var cur := get_block_v(tile_map, vpos)
 	if cur <= 0:
 		return {"ok": false, "reason": "empty_voxel"}
+	# Anti-floating guard 1: block supporting a `vox_surf_cx_cz` surface item on this 1m subcell
+	var bc := voxel_to_big_cell(vpos.x, vpos.z)
+	var sx := vpos.x & 1
+	var sz := vpos.z & 1
+	var slot_i := sz * 2 + sx
+	var vhost_id := "vox_surf_%d_%d" % [bc.x, bc.y]
+	if vpos.y <= 1 and tile_map.surface_children.has(vhost_id):
+		for child_pid in (tile_map.surface_children[vhost_id] as Array):
+			var c_p: Dictionary = tile_map.placements.get(child_pid, {}) as Dictionary
+			if int((c_p.get("meta", {}) as Dictionary).get("surface_slot", -1)) == slot_i:
+				if get_block(tile_map, vpos.x, vpos.y + 1, vpos.z) <= 0:
+					return {"ok": false, "reason": "supporting_placement"}
+	# Anti-floating guard 2: block supporting a floor/rug placement resting on a walkable voxel deck
+	if tile_map.has_voxel_deck(bc.x, bc.y) and not tile_map.get_any_placement_at(bc.x, bc.y).is_empty():
+		var deck_top_vy := int(tile_map.get_voxel_surface(bc.x, bc.y).get("top_vy", 0))
+		if vpos.y <= deck_top_vy:
+			return {"ok": false, "reason": "supporting_placement"}
 	return {"ok": true, "packed": cur}
 
 
@@ -915,7 +954,18 @@ func rebuild_chunk(ax: int, az: int) -> void:
 func _add_voxel_collider(parent: Node3D, vpos: Vector3i, origin: Vector3, shape_id: int, rot_q: int, snaps: Dictionary) -> void:
 	var sb := StaticBody3D.new()
 	sb.name = "VoxCol_%d_%d_%d" % [vpos.x, vpos.y, vpos.z]
-	sb.collision_layer = ValleyPhysicsContractScript.LAYER_WORLD_SOLID | ValleyPhysicsContractScript.LAYER_WALKABLE_SURFACE
+	# Physics Capsule Guard: supporting blocks inside a walkable voxel "deck" or "stair" drop LAYER_WORLD_SOLID
+	# so IsleMotor's 0.40m capsule glides smoothly onto bridges, terraces & cliff stairs while keeping 100% raycast picking!
+	var bc := voxel_to_big_cell(vpos.x, vpos.z)
+	var is_walk_support := false
+	if _tile_map != null and _tile_map.has_voxel_surface(bc.x, bc.y):
+		var vs := _tile_map.get_voxel_surface(bc.x, bc.y)
+		if vpos.y <= int(vs.get("top_vy", -1)):
+			is_walk_support = true
+	if is_walk_support:
+		sb.collision_layer = ValleyPhysicsContractScript.LAYER_WALKABLE_SURFACE
+	else:
+		sb.collision_layer = ValleyPhysicsContractScript.LAYER_WORLD_SOLID | ValleyPhysicsContractScript.LAYER_WALKABLE_SURFACE
 	sb.collision_mask = 0
 	sb.set_meta("voxel_coord", vpos)
 	sb.set_meta("voxel_shape", shape_id)
@@ -1163,8 +1213,13 @@ func _emit_voxel_geometry(
 
 	var sv := 0
 	var ev := 0
+	var in_water_base := (vpos.y == 0 and tile_map != null and tile_map.is_water_cell(vpos.x >> 1, vpos.z >> 1))
+	var pier_c := dark_c if mat_id == MAT_OAK else stone_c
 
 	if shape_id == SHAPE_FULL:
+		if in_water_base:
+			# Submerged bridge pier footing reaching down to riverbed/seabed (-0.48m) so piers never float!
+			sv += _emit_box_raw(st_s, origin + Vector3(x0, -0.48, z0), origin + Vector3(x1, 0.0, z1), pier_c["uv"], pier_c["col"], 62)
 		if is_lamp:
 			# Lantern block: warm dark timber/iron architectural frame + rich glowing amber glass core!
 			var warm_core := _uv_and_col("window_night", 4)
@@ -1209,6 +1264,8 @@ func _emit_voxel_geometry(
 
 	if shape_id == SHAPE_SLAB:
 		var is_upper := (rot_q & 1) == 1
+		if in_water_base and not is_upper:
+			sv += _emit_box_raw(st_s, origin + Vector3(x0 + 0.04, -0.48, z0 + 0.04), origin + Vector3(x1 - 0.04, 0.0, z1 - 0.04), pier_c["uv"], pier_c["col"], 62)
 		var y0 := 0.50 if is_upper else 0.0
 		var y1 := 1.00 if is_upper else 0.50
 		var fmask := 63
@@ -1255,16 +1312,42 @@ func _emit_voxel_geometry(
 			# Subtle top ridge trim roll
 			sv += _emit_rot_box(st_s, origin, rot_q, Vector3(-0.505, 0.94, -0.51), Vector3(0.505, 1.03, -0.35), tc["uv"], tc["col"])
 			return Vector2i(sv, ev)
-		# Architectural 2-riser walkable stone/brick/oak stairs with subtle tread nosings
-		sv += _emit_rot_box(st_s, origin, rot_q, Vector3(-0.50, 0.0, -0.50), Vector3(0.50, 0.44, 0.50), mc["uv"], mc["col"])
-		sv += _emit_rot_box(st_s, origin, rot_q, Vector3(-0.50, 0.44, -0.50), Vector3(0.50, 0.50, 0.52), tc["uv"], tc["col"])
-		sv += _emit_rot_box(st_s, origin, rot_q, Vector3(-0.50, 0.50, -0.50), Vector3(0.50, 0.94, 0.0), mc["uv"], mc["col"])
-		sv += _emit_rot_box(st_s, origin, rot_q, Vector3(-0.50, 0.94, -0.50), Vector3(0.50, 1.00, 0.02), tc["uv"], tc["col"])
+		# Architectural walkable stone/brick/oak stairs with subtle tread nosings.
+		# When 4 subcells form a 1-layer 2m staircase (`top_vy == 0`), seamlessly merge into
+		# 4 continuous ascending treads (0 -> 0.25 -> 0.50 -> 0.75 -> 1.00m, or 0 -> 1.32m at a cliff)!
+		var merged_stair := false
+		if tile_map != null and vpos.y == 0:
+			var s_bc := voxel_to_big_cell(vpos.x, vpos.z)
+			var s_vs := tile_map.get_voxel_surface(s_bc.x, s_bc.y)
+			if String(s_vs.get("kind", "")) == "stair" and int(s_vs.get("top_vy", 0)) == 0:
+				var is_cliff_s := bool(s_vs.get("is_cliff_stair", false))
+				var h_span := IsleTileMapScript.LAYER_HEIGHT_M if is_cliff_s else 1.00
+				var step_h := h_span * 0.25
+				var is_back_sub := false
+				match rot_q & 3:
+					0: is_back_sub = ((vpos.z & 1) == 0)
+					1: is_back_sub = ((vpos.x & 1) == 1)
+					2: is_back_sub = ((vpos.z & 1) == 1)
+					3: is_back_sub = ((vpos.x & 1) == 0)
+				var h_lo := step_h * (3.0 if is_back_sub else 1.0)
+				var h_hi := step_h * (4.0 if is_back_sub else 2.0)
+				sv += _emit_rot_box(st_s, origin, rot_q, Vector3(-0.50, 0.0, -0.50), Vector3(0.50, h_lo - 0.055, 0.50), mc["uv"], mc["col"])
+				sv += _emit_rot_box(st_s, origin, rot_q, Vector3(-0.50, h_lo - 0.055, -0.50), Vector3(0.50, h_lo, 0.52), tc["uv"], tc["col"])
+				sv += _emit_rot_box(st_s, origin, rot_q, Vector3(-0.50, h_lo, -0.50), Vector3(0.50, h_hi - 0.055, 0.0), mc["uv"], mc["col"])
+				sv += _emit_rot_box(st_s, origin, rot_q, Vector3(-0.50, h_hi - 0.055, -0.50), Vector3(0.50, h_hi, 0.02), tc["uv"], tc["col"])
+				merged_stair = true
+		if not merged_stair:
+			sv += _emit_rot_box(st_s, origin, rot_q, Vector3(-0.50, 0.0, -0.50), Vector3(0.50, 0.44, 0.50), mc["uv"], mc["col"])
+			sv += _emit_rot_box(st_s, origin, rot_q, Vector3(-0.50, 0.44, -0.50), Vector3(0.50, 0.50, 0.52), tc["uv"], tc["col"])
+			sv += _emit_rot_box(st_s, origin, rot_q, Vector3(-0.50, 0.50, -0.50), Vector3(0.50, 0.94, 0.0), mc["uv"], mc["col"])
+			sv += _emit_rot_box(st_s, origin, rot_q, Vector3(-0.50, 0.94, -0.50), Vector3(0.50, 1.00, 0.02), tc["uv"], tc["col"])
 		return Vector2i(sv, ev)
 
 	if shape_id == SHAPE_BEAM:
 		var mode := rot_q & 3
 		if mode == 0:
+			if in_water_base:
+				sv += _emit_box_raw(st_s, origin + Vector3(-0.26, -0.48, -0.26), origin + Vector3(0.26, 0.0, 0.26), pier_c["uv"], pier_c["col"], 62)
 			# Vertical pillar (0.38x1.0x0.38m) with automatic stone plinth base & decorative capital!
 			var has_below := do_cull and tile_map != null and vpos.y > 0 and get_block(tile_map, vpos.x, vpos.y - 1, vpos.z) > 0
 			var has_above := do_cull and tile_map != null and vpos.y + 1 < MAX_VY and get_block(tile_map, vpos.x, vpos.y + 1, vpos.z) > 0
@@ -1340,7 +1423,7 @@ func _emit_voxel_geometry(
 			1: arch_rq = 0; flip_x = true
 			2: arch_rq = 3; flip_x = false
 			_: arch_rq = 3; flip_x = true
-		sv += _emit_quarter_arch(st_s, origin, arch_rq, flip_x, mc["uv"], mc["col"], tc["uv"], tc["col"])
+		sv += _emit_quarter_arch(st_s, origin, arch_rq, flip_x, mc["uv"], mc["col"], tc["uv"], tc["col"], in_water_base, pier_c["uv"], pier_c["col"])
 		return Vector2i(sv, ev)
 
 	return Vector2i(sv, ev)
@@ -1354,7 +1437,10 @@ func _emit_quarter_arch(
 	main_uv: Vector2,
 	main_col: Color,
 	trim_uv: Vector2,
-	trim_col: Color
+	trim_col: Color,
+	in_water_base: bool = false,
+	pier_uv: Vector2 = Vector2.ZERO,
+	pier_col: Color = Color.WHITE
 ) -> int:
 	# Quarter-circle centered at (cx_a = +0.50, cy_a = 0.0) with radius r = 0.84 -> solid spandrel sits in
 	# upper-left corner (-0.50, 1.0), leaving a graceful circular arch cutout toward (+0.50, 0.0)!
@@ -1366,10 +1452,12 @@ func _emit_quarter_arch(
 
 	# Top horizontal lintel cap (y=0.84..1.0) so arch seamlessly meets overhead walls/eaves
 	verts += _emit_rot_box(st, origin, rot_q, Vector3(-0.50, 0.84, -hz), Vector3(0.50, 1.0, hz), main_uv, main_col)
-	# Vertical pier abutment strip on solid side (0.16m wide)
+	# Vertical pier abutment strip on solid side (0.16m wide) + submerged water pier footing ONLY on solid abutment side!
 	var px0 := 0.34 if flip_x else -0.50
 	var px1 := 0.50 if flip_x else -0.34
 	verts += _emit_rot_box(st, origin, rot_q, Vector3(px0, 0.0, -hz), Vector3(px1, 0.84, hz), main_uv, main_col)
+	if in_water_base:
+		verts += _emit_rot_box(st, origin, rot_q, Vector3(px0, -0.48, -hz), Vector3(px1, 0.0, hz), pier_uv, pier_col)
 
 	# 6 stepped/smooth circular spandrel wedges filling the curve from (x=-0.34, y=0) up to (x=+0.50, y=0.84)
 	for i in range(segs):

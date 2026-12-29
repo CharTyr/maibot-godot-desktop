@@ -16,6 +16,10 @@ const IsleOnboardingScript = preload("res://scripts/isle/facilities/isle_onboard
 const IsleInfrastructureScript = preload("res://scripts/isle/facilities/isle_infrastructure.gd")
 const IsleHomeSnapshotScript = preload("res://scripts/isle/social/isle_home_snapshot.gd")
 const IsleBuildMaterialsScript = preload("res://scripts/isle/activities/isle_build_materials.gd")
+const IsleTileNavScript = preload("res://scripts/isle/world/isle_tile_nav.gd")
+const IsleSeatingScript = preload("res://scripts/isle/world/isle_seating.gd")
+const IsleOutdoorLayoutScript = preload("res://scripts/isle/activities/isle_outdoor_layout.gd")
+const IsleOutdoorDecorUiScript = preload("res://scripts/isle/ui/isle_outdoor_decor_ui.gd")
 const M = preload("res://scripts/isle/ui/isle_millennium_theme.gd")
 
 var _passed: int = 0
@@ -539,6 +543,374 @@ func _run() -> void:
 			"Real UI clicks update voxel shape=4, mat=5, and rotate +90 deg at %dx%d" % [int(vp_sz.x), int(vp_sz.y)])
 
 	tf_bar.free()
+
+	# --------------------------------------------------------------------------
+	# 7. Phase 2: Walkable 3D Voxel Surfaces (Water Bridges, Cliff Stairs,
+	#    +1.00m Terraces, Tabletop/Pillar-Top Surface Placement & Anti-Float)
+	# --------------------------------------------------------------------------
+	var p2 := _prepare_open_grass_block(tm, 16, 12, 1)
+	if p2.x < 0:
+		# Fallback: clear a fresh 16x12 flat L1 grass arena on the far side of blk
+		p2 = Vector2i(blk.x, blk.y)
+	_assert(p2.x >= 0, "Phase 2: Prepared open test arena at %s" % str(p2))
+	# Ensure a clean 14x10 region inside p2 (avoiding Phase 1 blocks if reused)
+	var r_cz := p2.y + 2
+	var r_cx0 := p2.x + 2 # West bank = r_cx0, River = r_cx0+1..r_cx0+3, East bank = r_cx0+4
+	# Clear any Phase 1 voxel blocks in p2 region
+	for cz_c in range(p2.y, p2.y + 11):
+		for cx_c in range(p2.x, p2.x + 15):
+			for vy_c in range(6):
+				for sz_c in range(2):
+					for sx_c in range(2):
+						if IsleVoxelBlocksScript.get_block(tm, cx_c * 2 + sx_c, vy_c, cz_c * 2 + sz_c) > 0:
+							IsleVoxelBlocksScript.set_block(tm, cx_c * 2 + sx_c, vy_c, cz_c * 2 + sz_c, 0)
+			var op_c := tm.get_any_placement_at(cx_c, cz_c)
+			if not op_c.is_empty():
+				tm.remove_placement(String(op_c.get("id", "")))
+			tm.set_ground(cx_c, cz_c, IsleTileMapScript.Ground.GRASS)
+			tm.set_height(cx_c, cz_c, 1)
+
+	# 7a. Water placement boundaries & pure terrain datum (zero recursion!)
+	for dz_r in range(5):
+		for dx_r in range(1, 4):
+			tm.set_ground(r_cx0 + dx_r, r_cz + dz_r, IsleTileMapScript.Ground.RIVER)
+			tm.set_height(r_cx0 + dx_r, r_cz + dz_r, 1)
+	var pond_c := Vector2i(r_cx0 + 2, r_cz + 5)
+	tm.set_ground(pond_c.x, pond_c.y, IsleTileMapScript.Ground.POND)
+	tm.set_height(pond_c.x, pond_c.y, 1)
+	var wf_c := Vector2i(r_cx0 + 2, r_cz + 6)
+	tm.set_ground(wf_c.x, wf_c.y, IsleTileMapScript.Ground.WATERFALL)
+	tm.set_height(wf_c.x, wf_c.y, 1)
+
+	var chk_river := IsleVoxelBlocksScript.can_place_block(tm, Vector3i((r_cx0 + 1) * 2, 0, (r_cz + 2) * 2))
+	var chk_pond := IsleVoxelBlocksScript.can_place_block(tm, Vector3i(pond_c.x * 2, 0, pond_c.y * 2))
+	var chk_wf := IsleVoxelBlocksScript.can_place_block(tm, Vector3i(wf_c.x * 2, 0, wf_c.y * 2))
+	_assert(bool(chk_river.get("ok", false)) and bool(chk_pond.get("ok", false)),
+		"Phase 2: Inland RIVER and POND cells allow 1m voxel block placement")
+	_assert(not bool(chk_wf.get("ok", true)) and String(chk_wf.get("reason", "")) == "water_forbidden",
+		"Phase 2: WATERFALL cells strictly reject 1m voxel block placement")
+	var ap_c := tm.get_airport_tile()
+	var chk_ap := IsleVoxelBlocksScript.can_place_block(tm, Vector3i(ap_c.x * 2, 0, (ap_c.y + 1) * 2))
+	_assert(not bool(chk_ap.get("ok", true)),
+		"Phase 2: Airport channel strictly rejects 1m voxel block placement")
+	# Find a safe nearshore SEA cell to verify safe SEA allow + IsleSeaField exclusion
+	var sea_test_c := Vector2i(-1, -1)
+	if kernel.sea_field != null and not tm.is_lake():
+		kernel.sea_field.rebuild(tm, kernel.tile_nav)
+		for sz_s in range(10, IsleTileMapScript.HEIGHT - 10):
+			for sx_s in range(10, IsleTileMapScript.WIDTH - 10):
+				if kernel.sea_field.is_swimmable(sx_s, sz_s):
+					if bool(IsleVoxelBlocksScript.can_place_block(tm, Vector3i(sx_s * 2, 0, sz_s * 2)).get("ok", false)):
+						sea_test_c = Vector2i(sx_s, sz_s)
+						break
+			if sea_test_c.x >= 0:
+				break
+	if sea_test_c.x >= 0:
+		for sz_b in range(2):
+			for sx_b in range(2):
+				IsleVoxelBlocksScript.set_block(tm, sea_test_c.x * 2 + sx_b, 0, sea_test_c.y * 2 + sz_b,
+					IsleVoxelBlocksScript.pack_block(IsleVoxelBlocksScript.MAT_OAK, IsleVoxelBlocksScript.SHAPE_SLAB, 0))
+		kernel.tile_nav._ensure_synced()
+		kernel.sea_field.rebuild(tm, kernel.tile_nav)
+		_assert(tm.is_voxel_bridge_cell(sea_test_c.x, sea_test_c.y) and not kernel.sea_field.is_swimmable(sea_test_c.x, sea_test_c.y),
+			"Phase 2: Safe nearshore SEA voxel deck marks is_voxel_bridge_cell and excludes cell from IsleSeaField._swim_bits")
+		for sz_b in range(2):
+			for sx_b in range(2):
+				IsleVoxelBlocksScript.set_block(tm, sea_test_c.x * 2 + sx_b, 0, sea_test_c.y * 2 + sz_b, 0)
+		kernel.sea_field.rebuild(tm, kernel.tile_nav)
+
+	# 7b. Self-built 3-tile River Arch Bridge (SHAPE_ARCH over RIVER + SHAPE_SLAB approaches):
+	#     A* without vaulting pole + real IsleMotor physical traversal!
+	var br_cz := r_cz + 2
+	var bank_w := Vector2i(r_cx0 - 1, br_cz)
+	var bank_e := Vector2i(r_cx0 + 5, br_cz)
+	kernel.tile_nav._ensure_synced()
+	var pre_br_path := kernel.tile_nav.find_path_cells(bank_w, bank_e, false, false)
+	_assert(not bool(pre_br_path.get("ok", true)) or not (pre_br_path.get("cells", []) as Array).has(Vector2i(r_cx0 + 2, br_cz)),
+		"Phase 2: River center cell is unwalkable before building 1m voxel arch bridge")
+
+	# Build +0.50m slab approaches on r_cx0 and r_cx0+4, and +1.00m SHAPE_ARCH bridge deck across r_cx0+1..r_cx0+3
+	for ap_x in [r_cx0, r_cx0 + 4]:
+		for sz_b in range(2):
+			for sx_b in range(2):
+				IsleVoxelBlocksScript.set_block(tm, int(ap_x) * 2 + sx_b, 0, br_cz * 2 + sz_b,
+					IsleVoxelBlocksScript.pack_block(IsleVoxelBlocksScript.MAT_BLUESTONE, IsleVoxelBlocksScript.SHAPE_SLAB, 0))
+	for rx_b in range(r_cx0 + 1, r_cx0 + 4):
+		for sz_b in range(2):
+			for sx_b in range(2):
+				var arch_rot := 0 if sx_b == 0 else 1
+				IsleVoxelBlocksScript.set_block(tm, rx_b * 2 + sx_b, 0, br_cz * 2 + sz_b,
+					IsleVoxelBlocksScript.pack_block(IsleVoxelBlocksScript.MAT_BLUESTONE, IsleVoxelBlocksScript.SHAPE_ARCH, arch_rot))
+	kernel.tile_nav._ensure_synced()
+
+	# Pure terrain datum non-recursion check!
+	_assert(absf(IsleVoxelBlocksScript.voxel_base_y(tm, (r_cx0 + 2) * 2, br_cz * 2) - 0.0) < 0.001 \
+		and absf(tm.world_surface_y(IsleTileMapScript.cell_center_xz(r_cx0 + 2, br_cz).x, IsleTileMapScript.cell_center_xz(r_cx0 + 2, br_cz).y) - 1.0) < 0.001,
+		"Phase 2: voxel_base_y stays at pure terrain datum (0.0m) while world_surface_y reports +1.00m arch bridge deck (zero recursion)")
+	_assert(tm.is_voxel_bridge_cell(r_cx0 + 2, br_cz) and tm.get_walkable_land(r_cx0 + 2, br_cz),
+		"Phase 2: River SHAPE_ARCH deck registers as walkable voxel bridge cell")
+	var tf_fill_br := IsleTerraformingScript.can_terraform_cell("reclaim_grass", r_cx0 + 2, br_cz, tm, Vector2i(bank_w.x, bank_w.y), [])
+	_assert(not bool(tf_fill_br.get("ok", true)) and String(tf_fill_br.get("reason", "")) == "has_voxel_blocks",
+		"Phase 2: Reclaiming river cell under voxel bridge rejected with has_voxel_blocks")
+
+	var br_path := kernel.tile_nav.find_path_cells(bank_w, bank_e, false, false)
+	var br_cells_arr: Array = br_path.get("cells", []) as Array
+	_assert(bool(br_path.get("ok", false)) and br_cells_arr.has(Vector2i(r_cx0 + 1, br_cz)) and br_cells_arr.has(Vector2i(r_cx0 + 2, br_cz)) and br_cells_arr.has(Vector2i(r_cx0 + 3, br_cz)),
+		"Phase 2: IsleTileNav A* walks straight across 3-tile self-built river arch bridge without vaulting pole!")
+
+	# Rebuild terrain & voxel chunks and verify REAL IsleMotor drives player_actor across entire bridge!
+	var br_acres: Array[Vector2i] = []
+	for cx_a in range(bank_w.x, bank_e.x + 1):
+		var ac_b := IsleTileMapScript.cell_to_acre(cx_a, br_cz)
+		if not br_acres.has(ac_b):
+			br_acres.append(ac_b)
+	for ac_b in br_acres:
+		if kernel.terrain_chunks != null:
+			kernel.terrain_chunks.rebuild_acre(ac_b.x, ac_b.y)
+	wp.rebuild_voxel_chunks(br_acres)
+	# Verify supporting bridge voxel collider dropped LAYER_WORLD_SOLID (keeps LAYER_WALKABLE_SURFACE only)
+	var br_col_ac := IsleTileMapScript.cell_to_acre(r_cx0 + 2, br_cz)
+	var br_col := wp.get_voxel_blocks().get_chunk_node(br_col_ac.x, br_col_ac.y).find_child("VoxCol_%d_0_%d" % [(r_cx0 + 2) * 2, br_cz * 2], false, false) as StaticBody3D
+	_assert(br_col != null and (br_col.collision_layer & 1) == 0 and (br_col.collision_layer & 4) != 0,
+		"Phase 2: Walkable bridge support collider uses LAYER_WALKABLE_SURFACE only (zero capsule snag!)")
+	await physics_frame
+	await physics_frame
+	kernel.teleport_player_to_cell(bank_w)
+	kernel.player_controller.motor.reset()
+	var br_max_y := -99.0
+	var target_e_x := IsleTileMapScript.cell_center_xz(bank_e.x, bank_e.y).x
+	for _step_i in range(220):
+		var cur_p := kernel.player_actor.current_anchor_pos
+		if cur_p.x >= target_e_x - 0.25:
+			break
+		kernel.player_controller.motor.step(kernel.player_actor, tm, Vector2(1.0, 0.0), false, 0.033)
+		br_max_y = maxf(br_max_y, kernel.player_actor.current_anchor_pos.y)
+	var end_br_pos := kernel.player_actor.current_anchor_pos
+	_assert(end_br_pos.x >= target_e_x - 0.35 and absf(br_max_y - 1.00) < 0.06 and absf(end_br_pos.y - 0.0) < 0.06,
+		"Phase 2: Real IsleMotor walks player_actor across entire 3-tile river arch bridge smoothly (max_y=%.2f, end_y=%.2f)" % [br_max_y, end_br_pos.y])
+
+	# 7c. All 4 SHAPE_STAIR orientations, roof-tile exclusion & Self-Built L1->L2 Cliff Staircase!
+	var ori_c := Vector2i(r_cx0 + 7, r_cz + 4)
+	var expected_dirs: Array[String] = ["north", "east", "south", "west"]
+	var all_4_ok := true
+	for rq_i in range(4):
+		for sz_s in range(2):
+			for sx_s in range(2):
+				IsleVoxelBlocksScript.set_block(tm, ori_c.x * 2 + sx_s, 0, ori_c.y * 2 + sz_s,
+					IsleVoxelBlocksScript.pack_block(IsleVoxelBlocksScript.MAT_BLUESTONE, IsleVoxelBlocksScript.SHAPE_STAIR, rq_i))
+		var vs_o := tm.get_voxel_surface(ori_c.x, ori_c.y)
+		if String(vs_o.get("kind", "")) != "stair" or String(vs_o.get("dir", "")) != expected_dirs[rq_i]:
+			all_4_ok = false
+	_assert(all_4_ok, "Phase 2: All 4 SHAPE_STAIR rot_q orientations map accurately (0=N, 1=E, 2=S, 3=W)")
+	# Roof tile materials (MAT_RED_TILE=5, MAT_SLATE_TILE=6) MUST NOT derive as walkable stairs!
+	for sz_s in range(2):
+		for sx_s in range(2):
+			IsleVoxelBlocksScript.set_block(tm, ori_c.x * 2 + sx_s, 0, ori_c.y * 2 + sz_s,
+				IsleVoxelBlocksScript.pack_block(IsleVoxelBlocksScript.MAT_RED_TILE, IsleVoxelBlocksScript.SHAPE_STAIR, 0))
+	_assert(not tm.is_voxel_stair(ori_c.x, ori_c.y), "Phase 2: Roof-tile sloped eaves (MAT_RED_TILE) are excluded from walkable stairs")
+	for sz_s in range(2):
+		for sx_s in range(2):
+			IsleVoxelBlocksScript.set_block(tm, ori_c.x * 2 + sx_s, 0, ori_c.y * 2 + sz_s, 0)
+
+	# Carve a 3x3 L2 cliff plateau at (r_cx0+7..r_cx0+9, r_cz..r_cz+2) and build 1m cliff stairs at (r_cx0+8, r_cz+3) facing North!
+	var clf_cx := r_cx0 + 8
+	var clf_cz := r_cz + 2 # South rim of L2 plateau
+	var st_c := Vector2i(clf_cx, clf_cz + 1) # L1 cell directly south of L2 cliff
+	for dz_cl in range(3):
+		for dx_cl in range(-1, 2):
+			tm.set_ground(clf_cx + dx_cl, clf_cz - dz_cl, IsleTileMapScript.Ground.GRASS)
+			tm.set_height(clf_cx + dx_cl, clf_cz - dz_cl, 2)
+	kernel.tile_nav._ensure_synced()
+	var l1_start := Vector2i(clf_cx, clf_cz + 2)
+	var l2_goal := Vector2i(clf_cx, clf_cz)
+	var pre_clf := kernel.tile_nav.find_path_cells(l1_start, l2_goal, false, false)
+	_assert(not bool(pre_clf.get("ok", true)),
+		"Phase 2: L2 plateau is unreachable from L1 without ladder before building voxel cliff stairs")
+
+	for sz_s in range(2):
+		for sx_s in range(2):
+			IsleVoxelBlocksScript.set_block(tm, st_c.x * 2 + sx_s, 0, st_c.y * 2 + sz_s,
+				IsleVoxelBlocksScript.pack_block(IsleVoxelBlocksScript.MAT_BLUESTONE, IsleVoxelBlocksScript.SHAPE_STAIR, 0))
+	kernel.tile_nav._ensure_synced()
+	var st_surf := tm.get_voxel_surface(st_c.x, st_c.y)
+	_assert(String(st_surf.get("kind", "")) == "stair" and bool(st_surf.get("is_cliff_stair", false)) and absf(float(st_surf.get("high_y", 0.0)) - 1.32) < 0.01,
+		"Phase 2: Single-layer cliff stair derives is_cliff_stair=true with high_y=1.32m flush to L2 rim")
+	var post_clf := kernel.tile_nav.find_path_cells(l1_start, l2_goal, false, false)
+	_assert(bool(post_clf.get("ok", false)) and (post_clf.get("cells", []) as Array).has(st_c),
+		"Phase 2: IsleTileNav A* climbs L1->L2 via self-built 1m voxel cliff stairs WITHOUT ladder!")
+	# Cheek-wall guard: cannot enter/exit cliff stair sideways!
+	_assert(IsleTileNavScript.can_step_between_cells(tm, Vector2i(st_c.x - 1, st_c.y), st_c, false) == "" \
+		and IsleTileNavScript.can_step_between_cells(tm, st_c, Vector2i(st_c.x + 1, st_c.y), false) == "",
+		"Phase 2: Cheek-wall invariant strictly blocks stepping sideways onto/off voxel staircase")
+
+	# Also test 2-layer fine cliff stair (front vy=0 lower-slab, back vy=0 full + vy=1 lower-slab)
+	var st2_c := Vector2i(clf_cx + 1, clf_cz + 1)
+	IsleVoxelBlocksScript.set_block(tm, st2_c.x * 2, 0, st2_c.y * 2 + 1, IsleVoxelBlocksScript.pack_block(IsleVoxelBlocksScript.MAT_BLUESTONE, IsleVoxelBlocksScript.SHAPE_SLAB, 0))
+	IsleVoxelBlocksScript.set_block(tm, st2_c.x * 2 + 1, 0, st2_c.y * 2 + 1, IsleVoxelBlocksScript.pack_block(IsleVoxelBlocksScript.MAT_BLUESTONE, IsleVoxelBlocksScript.SHAPE_SLAB, 0))
+	IsleVoxelBlocksScript.set_block(tm, st2_c.x * 2, 0, st2_c.y * 2, IsleVoxelBlocksScript.pack_block(IsleVoxelBlocksScript.MAT_BLUESTONE, IsleVoxelBlocksScript.SHAPE_FULL, 0))
+	IsleVoxelBlocksScript.set_block(tm, st2_c.x * 2 + 1, 0, st2_c.y * 2, IsleVoxelBlocksScript.pack_block(IsleVoxelBlocksScript.MAT_BLUESTONE, IsleVoxelBlocksScript.SHAPE_FULL, 0))
+	IsleVoxelBlocksScript.set_block(tm, st2_c.x * 2, 1, st2_c.y * 2, IsleVoxelBlocksScript.pack_block(IsleVoxelBlocksScript.MAT_BLUESTONE, IsleVoxelBlocksScript.SHAPE_SLAB, 0))
+	IsleVoxelBlocksScript.set_block(tm, st2_c.x * 2 + 1, 1, st2_c.y * 2, IsleVoxelBlocksScript.pack_block(IsleVoxelBlocksScript.MAT_BLUESTONE, IsleVoxelBlocksScript.SHAPE_SLAB, 0))
+	var st2_surf := tm.get_voxel_surface(st2_c.x, st2_c.y)
+	_assert(String(st2_surf.get("kind", "")) == "stair" and bool(st2_surf.get("is_cliff_stair", false)) and int(st2_surf.get("top_vy", -1)) == 1,
+		"Phase 2: 2-layer fine cliff stair derives is_cliff_stair=true with top_vy=1 flush to L2 rim")
+	# Side-by-side same-direction cliff stairs allow lateral step between them!
+	_assert(IsleTileNavScript.can_step_between_cells(tm, st_c, st2_c, false) == "walk",
+		"Phase 2: Side-by-side same-direction voxel stairs allow smooth lateral step")
+
+	# Real IsleMotor climb L1 -> L2 over live CliffBody & VoxCol colliders!
+	var clf_ac := IsleTileMapScript.cell_to_acre(st_c.x, st_c.y)
+	if kernel.terrain_chunks != null:
+		kernel.terrain_chunks.rebuild_acre(clf_ac.x, clf_ac.y)
+	wp.rebuild_voxel_chunks([clf_ac])
+	await physics_frame
+	await physics_frame
+	kernel.teleport_player_to_cell(l1_start)
+	kernel.player_controller.motor.reset()
+	var target_l2_z := IsleTileMapScript.cell_center_xz(l2_goal.x, l2_goal.y).y
+	for _step_c in range(180):
+		if kernel.player_actor.current_anchor_pos.z <= target_l2_z + 0.18:
+			break
+		kernel.player_controller.motor.step(kernel.player_actor, tm, Vector2(0.0, -1.0), false, 0.033)
+	var end_clf_pos := kernel.player_actor.current_anchor_pos
+	_assert(end_clf_pos.z <= target_l2_z + 0.30 and absf(end_clf_pos.y - 1.32) < 0.05,
+		"Phase 2: Real IsleMotor climbs L1->L2 cliff staircase smoothly to y=%.2fm with zero CliffBody snag!" % end_clf_pos.y)
+
+	# 7d. +1.00m 2x2 Riverside Stone Terrace + Side Stairs + Deck Furniture Seating + Pillar-Top Lantern + Anti-Float Guard!
+	var ter_x := r_cx0 + 6
+	var ter_z := r_cz + 5
+	# Build 2x2 big-cell (4x4 1m blocks) +1.00m terrace, with 1 column even spanning POND water!
+	tm.set_ground(ter_x, ter_z, IsleTileMapScript.Ground.POND)
+	tm.set_height(ter_x, ter_z, 1)
+	for dz_t in range(2):
+		for dx_t in range(2):
+			for sz_t in range(2):
+				for sx_t in range(2):
+					IsleVoxelBlocksScript.set_block(tm, (ter_x + dx_t) * 2 + sx_t, 0, (ter_z + dz_t) * 2 + sz_t,
+						IsleVoxelBlocksScript.pack_block(IsleVoxelBlocksScript.MAT_WARMSTONE, IsleVoxelBlocksScript.SHAPE_FULL, 0))
+	# South access staircase at (ter_x + 1, ter_z + 2) facing North
+	for sz_s in range(2):
+		for sx_s in range(2):
+			IsleVoxelBlocksScript.set_block(tm, (ter_x + 1) * 2 + sx_s, 0, (ter_z + 2) * 2 + sz_s,
+				IsleVoxelBlocksScript.pack_block(IsleVoxelBlocksScript.MAT_BLUESTONE, IsleVoxelBlocksScript.SHAPE_STAIR, 0))
+	kernel.tile_nav._ensure_synced()
+
+	# Direct side climb from 0.0m grass onto +1.00m terrace MUST fail (1.00 > 0.58), stairs MUST succeed!
+	_assert(IsleTileNavScript.can_step_between_cells(tm, Vector2i(ter_x + 2, ter_z), Vector2i(ter_x + 1, ter_z), false) == "",
+		"Phase 2: Direct step from 0.0m grass onto +1.00m terrace wall (1.00 > 0.58) is strictly blocked")
+	var ter_path := kernel.tile_nav.find_path_cells(Vector2i(ter_x + 1, ter_z + 3), Vector2i(ter_x, ter_z), false, false)
+	_assert(bool(ter_path.get("ok", false)) and (ter_path.get("cells", []) as Array).has(Vector2i(ter_x + 1, ter_z + 2)),
+		"Phase 2: A* ascends 1m stairs cleanly onto +1.00m stone terrace (including over POND column!)")
+
+	# Uneven footprint spanning half terrace (+1.00m) and half grass (0.00m) MUST be rejected!
+	_assert(not tm.can_place_footprint(ter_x + 1, ter_z, 2, 1, true, false, "", true),
+		"Phase 2: Furniture footprint straddling +1.00m terrace and 0.0m grass is rejected cleanly")
+	# Uniform +1.00m terrace (even spanning POND column!) MUST allow placing chair & table!
+	_assert(tm.can_place_footprint(ter_x, ter_z, 2, 2, true, false, "", true),
+		"Phase 2: Uniform +1.00m terrace (including water-deck tile) allows floor furniture placement")
+
+	# Place wooden chair at (ter_x, ter_z) and verify world_surface_y & IsleSeating.outdoor height!
+	kernel.pockets.add_item("furn_wooden_chair", 1)
+	var ch_slot := -1
+	for si_c in range(kernel.pockets.slots.size()):
+		if String(kernel.pockets.peek_slot(si_c).get("id", "")) == "furn_wooden_chair":
+			ch_slot = si_c
+			break
+	var ch_res: Dictionary = kernel.trees.place_furniture_from_pocket(ch_slot, Vector2i(ter_x + 1, ter_z + 3), Vector2i(0, -1), 0, Vector2i(ter_x, ter_z), [], kernel.home, wp.catalog)
+	_assert(bool(ch_res.get("ok", false)), "Phase 2: Wooden chair places cleanly on +1.00m raised terrace deck")
+	var ch_entry: Dictionary = ch_res.get("entry", {}) as Dictionary
+	var ch_pid := String(ch_entry.get("id", ""))
+	var ch_xz := IsleTileMapScript.cell_center_xz(ter_x, ter_z)
+	_assert(absf(tm.world_surface_y(ch_xz.x, ch_xz.y) - 1.00) < 0.01,
+		"Phase 2: world_surface_y under terrace chair equals exact +1.00m")
+	var seat_info := IsleSeatingScript.outdoor(kernel.db, wp.catalog, tm, ch_entry, Vector3(ch_xz.x, 1.0, ch_xz.y + 1.0))
+	var seat_y := float((seat_info.get("anchor_pos", Vector3.ZERO) as Vector3).y)
+	var stand_y := float((seat_info.get("stand_front_pos", Vector3.ZERO) as Vector3).y)
+	_assert(seat_y > 1.35 and absf(stand_y - 1.00) < 0.01,
+		"Phase 2: IsleSeating.outdoor elevates terrace chair anchor_pos=%.2fm & stand_front_pos=%.2fm" % [seat_y, stand_y])
+
+	# Verify IsleOutdoorDecorUi._validate_cell rejects non-deck low voxel wall, rejects stair, and allows deck
+	var decor_ui := IsleOutdoorDecorUiScript.new()
+	decor_ui.kernel = kernel
+	decor_ui.tile_map = tm
+	decor_ui.db = kernel.db
+	decor_ui.catalog = wp.catalog
+	decor_ui.pockets = kernel.pockets
+	decor_ui.home = kernel.home
+	decor_ui.world_props = wp
+	decor_ui._item_id = "furn_wooden_chair"
+	decor_ui._mode = "place"
+	var dv_ter := decor_ui._validate_cell(Vector2i(ter_x + 1, ter_z), 0)
+	var dv_st := decor_ui._validate_cell(Vector2i(ter_x + 1, ter_z + 2), 0)
+	# Also test a non-deck single-block wall cell
+	var wall_c := Vector2i(ter_x + 3, ter_z)
+	IsleVoxelBlocksScript.set_block(tm, wall_c.x * 2, 0, wall_c.y * 2, IsleVoxelBlocksScript.pack_block(IsleVoxelBlocksScript.MAT_PLASTER, IsleVoxelBlocksScript.SHAPE_FULL, 0))
+	var dv_wall := decor_ui._validate_cell(wall_c, 0)
+	IsleVoxelBlocksScript.set_block(tm, wall_c.x * 2, 0, wall_c.y * 2, 0)
+	_assert(bool(dv_ter.get("ok", false)) and not bool(dv_st.get("ok", true)) and not bool(dv_wall.get("ok", true)) and String(dv_wall.get("reason", "")) == "has_voxel_blocks",
+		"Phase 2: IsleOutdoorDecorUi._validate_cell accepts +1.00m deck, rejects stair, and rejects non-deck wall with has_voxel_blocks")
+	decor_ui.free()
+
+	# Pillar-top `place == "surface"` lantern placement via virtual host `vox_surf_cx_cz`!
+	var pil_c := Vector2i(ter_x + 2, ter_z + 1)
+	var pil_v := Vector3i(pil_c.x * 2, 0, pil_c.y * 2) # subcell sx=0, sz=0 -> slot 0
+	kernel.pockets.add_item("stone", 4)
+	var pil_pl := kernel.voxel_apply_op(pil_v, false, IsleVoxelBlocksScript.MAT_BLUESTONE, IsleVoxelBlocksScript.SHAPE_BEAM, 0)
+	_assert(bool(pil_pl.get("ok", false)), "Phase 2: Placed 1m corner stone pillar at %s" % str(pil_v))
+	var pil_slots := tm.get_voxel_surface_slots(pil_c.x, pil_c.y)
+	_assert(pil_slots.size() == 1 and int(pil_slots[0]["slot"]) == 0,
+		"Phase 2: Pillar exposes exact tabletop surface slot 0 at pillar top")
+	kernel.pockets.add_item("furn_pinecone_lantern", 1)
+	var lan_slot := -1
+	for si_l in range(kernel.pockets.slots.size()):
+		if String(kernel.pockets.peek_slot(si_l).get("id", "")) == "furn_pinecone_lantern":
+			lan_slot = si_l
+			break
+	var lan_res: Dictionary = kernel.trees.place_furniture_from_pocket(lan_slot, Vector2i(pil_c.x, pil_c.y + 1), Vector2i(0, -1), 0, pil_c, [], kernel.home, wp.catalog)
+	var lan_entry: Dictionary = lan_res.get("entry", {}) as Dictionary
+	var lan_pid := String(lan_entry.get("id", ""))
+	var lan_meta: Dictionary = lan_entry.get("meta", {}) as Dictionary
+	var expected_vhost := IsleTileMapScript.voxel_surface_host_id(pil_c.x, pil_c.y)
+	_assert(bool(lan_res.get("ok", false)) and String(lan_meta.get("host_pid", "")) == expected_vhost and int(lan_meta.get("surface_slot", -1)) == 0,
+		"Phase 2: Pinecone lantern snaps onto 1m pillar top using virtual host '%s'" % expected_vhost)
+	var lan_wpos := IsleOutdoorLayoutScript.position(tm, {}, lan_meta)
+	_assert(absf(lan_wpos.y - 1.00) < 0.01,
+		"Phase 2: Virtual host Layout.position places lantern cleanly at pillar top y=%.2fm" % lan_wpos.y)
+	wp.sync_active_props(IsleTileMapScript.cell_to_acre(pil_c.x, pil_c.y), 1, true)
+	var lan_node: Node3D = wp._prop_nodes.get(lan_pid, null) as Node3D
+	_assert(lan_node != null and absf(lan_node.position.y - 1.00) < 0.01,
+		"Phase 2: IsleWorldProps renders pillar-top lantern node at exact y=%.2fm" % (lan_node.position.y if lan_node != null else -99.0))
+
+	# Anti-floating guards!
+	var brk_deck := kernel.voxel_apply_op(Vector3i(ter_x * 2, 0, ter_z * 2), true)
+	_assert(not bool(brk_deck.get("ok", true)) and String(brk_deck.get("reason", "")) == "supporting_placement",
+		"Phase 2: Anti-floating guard blocks breaking terrace deck under placed chair (supporting_placement)")
+	var brk_pil := kernel.voxel_apply_op(pil_v, true)
+	_assert(not bool(brk_pil.get("ok", true)) and String(brk_pil.get("reason", "")) == "supporting_placement",
+		"Phase 2: Anti-floating guard blocks breaking 1m pillar under snapped lantern (supporting_placement)")
+	var stack_pil := kernel.voxel_apply_op(pil_v + Vector3i(0, 1, 0), false, IsleVoxelBlocksScript.MAT_BLUESTONE, IsleVoxelBlocksScript.SHAPE_FULL, 0)
+	_assert(not bool(stack_pil.get("ok", true)) and String(stack_pil.get("reason", "")) == "occupied_by_surface_item",
+		"Phase 2: Anti-crush guard blocks stacking voxel directly on top of pillar-top lantern (occupied_by_surface_item)")
+
+	# Save/reload & IsleHomeSnapshot round-trip with walkable bridge + cliff stair + vox_surf lantern!
+	var snap2 := IsleHomeSnapshotScript.pack(kernel)
+	var dec2 := IsleHomeSnapshotScript.decode(snap2["manifest"] as Dictionary, snap2["blobs"] as Dictionary)
+	var vtm2 := IsleTileMapScript.new()
+	vtm2.import_state(dec2["terrain_chunk"] as Dictionary)
+	_assert(vtm2.is_voxel_bridge_cell(r_cx0 + 2, br_cz) and vtm2.is_voxel_stair(st_c.x, st_c.y) and vtm2.surface_children.has(expected_vhost),
+		"Phase 2: Visitor IsleHomeSnapshot restores voxel bridge, cliff stair & vox_surf pillar lantern losslessly!")
+
+	# Stow chair & lantern -> breaking deck & pillar now succeeds with 100% material refund!
+	var stow_lan: Dictionary = kernel.trees.pickup_placed_furniture(lan_pid, tm, kernel.pockets, kernel.db, kernel.home)
+	var stow_ch: Dictionary = kernel.trees.pickup_placed_furniture(ch_pid, tm, kernel.pockets, kernel.db, kernel.home)
+	_assert(bool(stow_lan.get("ok", false)) and bool(stow_ch.get("ok", false)),
+		"Phase 2: Stowing pillar-top lantern & terrace chair clears support locks cleanly")
+	var stone_pre_pil := int(ledger.available("stone"))
+	var brk_pil_ok := kernel.voxel_apply_op(pil_v, true)
+	var brk_deck_ok := kernel.voxel_apply_op(Vector3i(ter_x * 2, 0, ter_z * 2), true)
+	_assert(bool(brk_pil_ok.get("ok", false)) and bool(brk_deck_ok.get("ok", false)) and int(ledger.available("stone")) == stone_pre_pil + 2,
+		"Phase 2: After stowing furniture, breaking pillar & deck succeeds and refunds 100% stone!")
+
 	_shutdown_kernel(kernel)
 	print("ISLE_VOXEL_BLOCKS_CHECK passed=%d failed=%d" % [_passed, _failed])
 	quit(1 if _failed > 0 else 0)

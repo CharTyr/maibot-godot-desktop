@@ -1945,6 +1945,7 @@ static var _target_coast_pan: float = 0.0
 static var _target_call_pan: float = 0.0
 static var _window_background_mode: bool = false
 static var _sfx_current_duck_db: float = 0.0
+static var _amb_boot_duck_db: float = 0.0
 
 
 static func _ensure_spatial_sub_bus(bus_name: String, send_bus: String = "Ambience", initial_pan: float = 0.0) -> AudioEffectPanner:
@@ -2163,6 +2164,23 @@ static func tick_audio_bus_smoothing(dt: float) -> void:
 		_sync_sfx_bus_db()
 
 
+static func _base_amb_bus_db() -> float:
+	return -4.0 if ambience_volume_level == "soft" else (1.5 if ambience_volume_level == "medium" else 6.0)
+
+
+static func set_boot_ambience_duck_db(duck_db: float) -> void:
+	ensure_audio_buses()
+	_amb_boot_duck_db = clampf(duck_db, -24.0, 0.0)
+	var amb_idx: int = AudioServer.get_bus_index("Ambience")
+	if amb_idx >= 0:
+		AudioServer.set_bus_mute(amb_idx, ambience_volume_level == "off")
+		AudioServer.set_bus_volume_db(amb_idx, _base_amb_bus_db() + _amb_boot_duck_db)
+
+
+static func get_boot_ambience_duck_db() -> float:
+	return _amb_boot_duck_db
+
+
 static func apply_bus_volume_levels(amb_level: String, sfx_level: String) -> void:
 	ambience_volume_level = amb_level if amb_level in ["off", "soft", "medium", "full"] else "medium"
 	sfx_volume_level = sfx_level if sfx_level in ["off", "soft", "medium", "full"] else "medium"
@@ -2170,8 +2188,7 @@ static func apply_bus_volume_levels(amb_level: String, sfx_level: String) -> voi
 	if amb_idx >= 0:
 		var amb_off: bool = (ambience_volume_level == "off")
 		AudioServer.set_bus_mute(amb_idx, amb_off)
-		var amb_db: float = -4.0 if ambience_volume_level == "soft" else (1.5 if ambience_volume_level == "medium" else 6.0)
-		AudioServer.set_bus_volume_db(amb_idx, amb_db)
+		AudioServer.set_bus_volume_db(amb_idx, _base_amb_bus_db() + _amb_boot_duck_db)
 	var mus_idx: int = AudioServer.get_bus_index("Music")
 	if mus_idx >= 0:
 		var mus_off: bool = (ambience_volume_level == "off")

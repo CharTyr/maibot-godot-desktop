@@ -6,6 +6,7 @@ const MainValleyV3Script = preload("res://scripts/main_valley_v3.gd")
 const M = preload("res://scripts/isle/ui/isle_millennium_theme.gd")
 const IsleMotionScript = preload("res://scripts/isle/ui/isle_motion.gd")
 const IsleTitleScreenScript = preload("res://scripts/isle/ui/isle_title_screen.gd")
+const IsleBootAudioScript = preload("res://scripts/isle/ui/isle_boot_audio.gd")
 const IsleOnboardingScript = preload("res://scripts/isle/facilities/isle_onboarding.gd")
 const IsleSaveScript = preload("res://scripts/isle/core/isle_save.gd")
 
@@ -179,12 +180,96 @@ func _run_all() -> void:
 	_assert(ts.stage == IsleTitleScreenScript.STAGE_SETTLED and not ts.is_processing() and not cta_fired[0], "1.16 Space key skips boot cleanly without triggering CTA")
 	ts.new_homestead_requested.disconnect(on_new_probe)
 
-	# Reduced motion flag skips immediately
+	# Reduced motion flag skips immediately with 0 boot cues and 0 Ambience ducking
 	var prev_rm := IsleMotionScript.reduced_motion
 	IsleMotionScript.reduced_motion = true
 	ts.open_title(ts.slots, "", false, true)
 	_assert(ts.stage == IsleTitleScreenScript.STAGE_SETTLED and not ts.is_processing(), "1.17 reduced_motion auto-skips straight to STAGE_SETTLED")
+	_assert(ts._boot_audio != null and ts._boot_audio.fired_cues.is_empty() and absf(ValleyPocketUiTheme.get_boot_ambience_duck_db()) < 0.01, "1.17b reduced_motion fires 0 boot cues and applies 0 dB Ambience duck")
 	IsleMotionScript.reduced_motion = prev_rm
+
+	# 1.18 IsleBootAudio procedural WAV PCM contract audit (44.1kHz 16-bit mono, clean fade edges, headroom, distinct hashes)
+	var cue_ids := ["power_on", "diag_ok_0", "diag_ok_1", "diag_ok_2", "diag_ok_3", "meter_tick_0", "meter_tick_1", "raster_reveal", "vista_bloom"]
+	var pcm_hashes: Dictionary = {}
+	var wav_ok := true
+	var wav_err := ""
+	for cid in cue_ids:
+		var wav: AudioStreamWAV = IsleBootAudioScript.get_cached_cue(cid)
+		if wav == null or wav.format != AudioStreamWAV.FORMAT_16_BITS or wav.mix_rate != 44100 or wav.stereo or wav.loop_mode != AudioStreamWAV.LOOP_DISABLED or wav.data.size() < 400:
+			wav_ok = false
+			wav_err = "bad_header:%s" % cid
+			break
+		var n_s := wav.data.size() / 2
+		var first_s := absi(wav.data.decode_s16(0))
+		var last_s := absi(wav.data.decode_s16((n_s - 1) * 2))
+		var peak := 0
+		for si in range(n_s):
+			var av := absi(wav.data.decode_s16(si * 2))
+			if av > peak:
+				peak = av
+		var h := wav.data.hex_encode().sha256_text()
+		if first_s >= 40 or last_s >= 40 or peak <= 500 or peak >= 30000 or pcm_hashes.has(h):
+			wav_ok = false
+			wav_err = "bad_pcm:%s first=%d last=%d peak=%d dup=%s" % [cid, first_s, last_s, peak, str(pcm_hashes.has(h))]
+			break
+		pcm_hashes[h] = cid
+	_assert(wav_ok and pcm_hashes.size() == cue_ids.size(), "1.18 All 9 IsleBootAudio WAV streams pass 44.1kHz 16-bit mono PCM & distinct-hash audit", wav_err)
+
+	var mix_bytes: PackedByteArray = IsleBootAudioScript.render_boot_sequence_wav_bytes(4.0)
+	_assert(mix_bytes.size() == 44 + 44100 * 4 * 2 and mix_bytes.slice(0, 4).get_string_from_ascii() == "RIFF" and mix_bytes.slice(8, 12).get_string_from_ascii() == "WAVE", "1.19 Offline 4.0s RIFF/WAVE boot audio mix renders exact header & length", mix_bytes.size())
+
+	# 1.20 Live boot audio choreography timeline (0.0s -> 3.0s) + Ambience ducking & 1:1 restoration on settle, skip, and early free()
+	ValleyPocketUiTheme.ensure_audio_buses()
+	var amb_idx := AudioServer.get_bus_index("Ambience")
+	var base_amb_db := AudioServer.get_bus_volume_db(amb_idx)
+	ts.open_title(ts.slots, "", true, true, false)
+	_assert(ts._boot_audio.fired_cues.is_empty() and absf(AudioServer.get_bus_volume_db(amb_idx) - base_amb_db) < 0.02, "1.20a skip_boot=true fires 0 boot cues and leaves Ambience bus untouched")
+
+	ts.open_title(ts.slots, "", false, true, true)
+	var duck_stage0_db := AudioServer.get_bus_volume_db(amb_idx)
+	_assert(absf(duck_stage0_db - (base_amb_db - 14.0)) < 0.05, "1.20b Stage 0 ducks Ambience bus by -14.0 dB behind monitor glass", [base_amb_db, duck_stage0_db])
+	var saw_mid_swell := false
+	for _st in range(100):
+		if ts.stage == IsleTitleScreenScript.STAGE_SETTLED:
+			break
+		ts.step_boot_timeline(0.035)
+		if ts.stage == IsleTitleScreenScript.STAGE_REVEAL and ts.boot_elapsed_s > 1.70:
+			var mid_db := AudioServer.get_bus_volume_db(amb_idx)
+			if mid_db > duck_stage0_db + 1.0 and mid_db < base_amb_db - 0.5:
+				saw_mid_swell = true
+	var cues: Array[String] = ts._boot_audio.fired_cues
+	var idx_pow := cues.find("power_on")
+	var idx_d0 := cues.find("diag_ok_0")
+	var idx_d1 := cues.find("diag_ok_1")
+	var idx_d2 := cues.find("diag_ok_2")
+	var idx_d3 := cues.find("diag_ok_3")
+	var idx_rev := cues.find("raster_reveal")
+	var idx_blm := cues.find("vista_bloom")
+	var order_ok := (
+		idx_pow == 0
+		and idx_d0 > idx_pow and idx_d1 > idx_d0 and idx_d2 > idx_d1 and idx_d3 > idx_d2
+		and idx_rev > idx_d3 and idx_blm > idx_rev
+		and cues.count("power_on") == 1
+		and cues.count("raster_reveal") == 1
+		and cues.count("vista_bloom") == 1
+	)
+	_assert(order_ok and saw_mid_swell, "1.20c Full 0->3s boot triggers all stage cues once in exact order with smooth Ambience swell", cues)
+	_assert(absf(AudioServer.get_bus_volume_db(amb_idx) - base_amb_db) < 0.02 and absf(ValleyPocketUiTheme.get_boot_ambience_duck_db()) < 0.01, "1.20d Settling restores Ambience bus dB 1:1", [base_amb_db, AudioServer.get_bus_volume_db(amb_idx)])
+
+	# Mid-boot skip immediately restores Ambience bus dB 1:1
+	ts.open_title(ts.slots, "", false, true, true)
+	ts.step_boot_timeline(0.05)
+	ts.skip_boot_to_settled()
+	_assert(absf(AudioServer.get_bus_volume_db(amb_idx) - base_amb_db) < 0.02 and absf(ValleyPocketUiTheme.get_boot_ambience_duck_db()) < 0.01, "1.20e Mid-boot skip_boot_to_settled restores Ambience bus dB 1:1")
+
+	# Early free() of a standalone IsleTitleScreen mid-boot restores Ambience bus dB 1:1 via _exit_tree()
+	var tmp_ts := IsleTitleScreenScript.new()
+	root.add_child(tmp_ts)
+	tmp_ts.open_title([], "", false, true, true)
+	_assert(AudioServer.get_bus_volume_db(amb_idx) < base_amb_db - 10.0, "1.20f Standalone mid-boot title screen applies Ambience duck")
+	root.remove_child(tmp_ts)
+	tmp_ts.free()
+	_assert(absf(AudioServer.get_bus_volume_db(amb_idx) - base_amb_db) < 0.02 and absf(ValleyPocketUiTheme.get_boot_ambience_duck_db()) < 0.01, "1.20g Early free() mid-boot restores Ambience bus dB 1:1 cleanly")
 
 	# =========================================================================
 	# 2. Title -> Save Manager (0 extra disk reads) & Title -> Settings Guards

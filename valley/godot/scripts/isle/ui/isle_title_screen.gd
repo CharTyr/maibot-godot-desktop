@@ -12,6 +12,7 @@ class_name IsleTitleScreen
 
 const M = preload("res://scripts/isle/ui/isle_millennium_theme.gd")
 const IsleMotionScript = preload("res://scripts/isle/ui/isle_motion.gd")
+const IsleBootAudioScript = preload("res://scripts/isle/ui/isle_boot_audio.gd")
 const IsleSaveManagerModalScript = preload("res://scripts/isle/ui/isle_save_manager_modal.gd")
 const RevealShader = preload("res://shaders/title_crt_reveal.gdshader")
 const AppIconTex = preload("res://assets/ui/maivalley_icon.png")
@@ -32,6 +33,7 @@ const STAGE_SETTLED: int = 3
 const T_TERMINAL_END: float = 1.30
 const T_REVEAL_END: float = 2.20
 const T_PUSH_END: float = 2.90
+const DIAG_REVEAL_TIMES: Array[float] = [0.08, 0.30, 0.54, 0.78]
 
 const COL_BOOT_BACKDROP := Color("#26231F")
 const COL_CRT_BG := Color("#2D2924")
@@ -65,6 +67,7 @@ var _layout_vp_size: Vector2 = Vector2(-1.0, -1.0)
 var _reveal_rect: ColorRect = null
 var _reveal_mat: ShaderMaterial = null
 var _settled_layer: Control = null
+var _boot_audio: IsleBootAudioScript = null
 
 
 class _SettledTitleLayer extends Control:
@@ -93,7 +96,19 @@ func _ready() -> void:
 	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	set_process(false)
 	_ensure_reveal_overlay()
+	_ensure_boot_audio()
 	resized.connect(_on_resized)
+
+
+func _exit_tree() -> void:
+	if _boot_audio != null:
+		_boot_audio.stop_and_release_ambience()
+
+
+func _ensure_boot_audio() -> void:
+	if _boot_audio == null:
+		_boot_audio = IsleBootAudioScript.new()
+	_boot_audio.attach_to_host(self)
 
 
 func _ensure_reveal_overlay() -> void:
@@ -154,8 +169,9 @@ func _should_skip_boot_automatically() -> bool:
 	return false
 
 
-func open_title(p_slots: Array, p_focus_slot_id: String = "", skip_boot: bool = false, p_world_ready: bool = true) -> void:
+func open_title(p_slots: Array, p_focus_slot_id: String = "", skip_boot: bool = false, p_world_ready: bool = true, force_run_boot_for_test: bool = false) -> void:
 	_ensure_reveal_overlay()
+	_ensure_boot_audio()
 	is_open = true
 	visible = true
 	_overlay_covered = false
@@ -167,7 +183,8 @@ func open_title(p_slots: Array, p_focus_slot_id: String = "", skip_boot: bool = 
 	_layout_dirty = true
 	_compute_layout()
 
-	if skip_boot or _should_skip_boot_automatically():
+	if skip_boot or (not force_run_boot_for_test and _should_skip_boot_automatically()):
+		_boot_audio.reset_sequence(false)
 		stage = STAGE_SETTLED
 		boot_elapsed_s = T_PUSH_END
 		set_process(false)
@@ -177,12 +194,16 @@ func open_title(p_slots: Array, p_focus_slot_id: String = "", skip_boot: bool = 
 	else:
 		stage = STAGE_TERMINAL
 		boot_elapsed_s = 0.0
+		_boot_audio.reset_sequence(true)
+		_boot_audio.tick_boot_choreography(0.0, stage, DIAG_REVEAL_TIMES, T_TERMINAL_END, T_REVEAL_END, T_PUSH_END, world_vista_ready)
 		set_process(true)
 		_sync_reveal_overlay()
 		queue_redraw()
 
 
 func close_title() -> void:
+	if _boot_audio != null:
+		_boot_audio.stop_and_release_ambience()
 	if not is_open:
 		return
 	is_open = false
@@ -283,20 +304,26 @@ func finish_transition(result: Dictionary) -> void:
 
 func skip_boot_to_settled() -> void:
 	if stage == STAGE_SETTLED:
+		if _boot_audio != null:
+			_boot_audio.stop_and_release_ambience()
 		return
+	if _boot_audio != null:
+		_boot_audio.stop_and_release_ambience()
 	stage = STAGE_SETTLED
 	boot_elapsed_s = T_PUSH_END
 	set_process(false)
 	_kstate.reset(self)
 	_sync_reveal_overlay()
-	ValleyPocketUiTheme.play_sfx("tab", self)
+	ValleyPocketUiTheme.play_sfx("confirm", self)
 	queue_redraw()
 	boot_settled.emit()
 
 
 func set_boot_time_for_preview(t_sec: float) -> void:
-	## Deterministic scrubber for QA inspection across Stages 0..3.
+	## Deterministic visual scrubber for QA inspection across Stages 0..3.
 	_ensure_reveal_overlay()
+	if _boot_audio != null:
+		_boot_audio.stop_and_release_ambience()
 	boot_elapsed_s = clampf(t_sec, 0.0, T_PUSH_END + 0.05)
 	if boot_elapsed_s < T_TERMINAL_END:
 		stage = STAGE_TERMINAL
@@ -313,7 +340,7 @@ func set_boot_time_for_preview(t_sec: float) -> void:
 	queue_redraw()
 
 
-func _process(delta: float) -> void:
+func step_boot_timeline(delta: float) -> void:
 	if not is_open or stage == STAGE_SETTLED:
 		set_process(false)
 		return
@@ -322,6 +349,8 @@ func _process(delta: float) -> void:
 	if not world_vista_ready and boot_elapsed_s >= T_TERMINAL_END - 0.06:
 		boot_elapsed_s = T_TERMINAL_END - 0.06
 		stage = STAGE_TERMINAL
+		if _boot_audio != null:
+			_boot_audio.tick_boot_choreography(boot_elapsed_s, stage, DIAG_REVEAL_TIMES, T_TERMINAL_END, T_REVEAL_END, T_PUSH_END, world_vista_ready)
 		_sync_reveal_overlay()
 		queue_redraw()
 		return
@@ -335,12 +364,21 @@ func _process(delta: float) -> void:
 		stage = STAGE_SETTLED
 		boot_elapsed_s = T_PUSH_END
 		set_process(false)
+		if _boot_audio != null:
+			_boot_audio.tick_boot_choreography(boot_elapsed_s, stage, DIAG_REVEAL_TIMES, T_TERMINAL_END, T_REVEAL_END, T_PUSH_END, world_vista_ready)
+			_boot_audio.release_ambience_duck()
 		_sync_reveal_overlay()
 		queue_redraw()
 		boot_settled.emit()
 		return
+	if _boot_audio != null:
+		_boot_audio.tick_boot_choreography(boot_elapsed_s, stage, DIAG_REVEAL_TIMES, T_TERMINAL_END, T_REVEAL_END, T_PUSH_END, world_vista_ready)
 	_sync_reveal_overlay()
 	queue_redraw()
+
+
+func _process(delta: float) -> void:
+	step_boot_timeline(delta)
 
 
 func _sync_reveal_overlay() -> void:
@@ -964,11 +1002,10 @@ func _draw_terminal_contents(f: Font, scr_r: Rect2) -> void:
 	# 4 staggered diagnostic lines with green "OK" status pill
 	var diag_lines := _build_terminal_lines()
 	var diag_rects: Array = tl["diag_rects"] as Array
-	var reveal_times := [0.08, 0.30, 0.54, 0.78]
 	var pill_w: float = float(tl["pill_w"])
 	var pill_h: float = float(tl["pill_h"])
 	for i in range(mini(diag_lines.size(), diag_rects.size())):
-		if boot_elapsed_s < float(reveal_times[i]):
+		if boot_elapsed_s < DIAG_REVEAL_TIMES[i]:
 			continue
 		var dr: Rect2 = diag_rects[i] as Rect2
 		var pr := Rect2(ix, roundf(dr.position.y + (dr.size.y - pill_h) * 0.5), pill_w, pill_h)

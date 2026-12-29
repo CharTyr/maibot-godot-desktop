@@ -1139,16 +1139,23 @@ static func _building_wall_insets(tile_map: IsleTileMapScript, pd: Dictionary, h
 		b_d = float(b_spec.get("depth_m", b_d))
 		off_x = goff.x
 		off_z = goff.z
-	elif pk == "villager_house":
-		b_w = 5.24; b_d = 3.80; off_x = 0.0; off_z = -0.48
-	elif pk == "shop_t1":
-		b_w = 6.60; b_d = 4.10; off_x = 0.0; off_z = -0.58
-	elif pk == "shop_t2":
-		b_w = 6.85; b_d = 4.20; off_x = 0.0; off_z = -0.58
-	elif pk == "tailor_shop":
-		b_w = 6.50; b_d = 4.00; off_x = 0.0; off_z = -0.42
-	elif pk == "cafe_cabin":
-		b_w = 6.60; b_d = 3.90; off_x = 0.0; off_z = -0.66
+	elif IsleHouseBlueprintScript.STREET_FACADE_KINDS.has(pk) and not bool(pd.get("on_plaza", false)):
+		var base_w := 5.24
+		if pk == "villager_house":
+			base_w = 5.24; b_d = 3.80; off_z = -0.48
+		elif pk == "shop_t1":
+			base_w = 6.60; b_d = 4.10; off_z = -0.58
+		elif pk == "shop_t2":
+			base_w = 6.85; b_d = 4.20; off_z = -0.58
+		elif pk == "tailor_shop":
+			base_w = 6.50; b_d = 4.00; off_z = -0.42
+		elif pk == "cafe_cabin":
+			base_w = 6.60; b_d = 3.90; off_z = -0.66
+		var pid_s := String(pd.get("id", ""))
+		var adj_s := IsleHouseBlueprintScript.compute_building_adjacency(tile_map, pid_s, bx, bz, bw, bh, {}, homes_store)
+		var span_s := IsleHouseBlueprintScript.resolve_street_building_span(base_w, float(bw) * 2.0, bool(adj_s["connect_left"]), bool(adj_s["connect_right"]))
+		b_w = float(span_s["width_m"])
+		off_x = float(span_s["offset_x"])
 	else:
 		return {"n": 0.48, "e": 0.48, "s": 0.48, "w": 0.48}
 	return {
@@ -1201,16 +1208,23 @@ static func _building_solid_wall_rects_world(tile_map: IsleTileMapScript, pd: Di
 			var w_cx := plot_cx + off_x + float(w_info["cx"])
 			var w_cz := plot_cz + off_z + float(w_info["cz"])
 			rects.append(Rect2(w_cx - w_w * 0.5, w_cz - w_d * 0.5, w_w, w_d))
-	elif pk == "villager_house":
-		b_w = 5.24; b_d = 3.80; off_x = 0.0; off_z = -0.48
-	elif pk == "shop_t1":
-		b_w = 6.60; b_d = 4.10; off_x = 0.0; off_z = -0.58
-	elif pk == "shop_t2":
-		b_w = 6.85; b_d = 4.20; off_x = 0.0; off_z = -0.58
-	elif pk == "tailor_shop":
-		b_w = 6.50; b_d = 4.00; off_x = 0.0; off_z = -0.42
-	elif pk == "cafe_cabin":
-		b_w = 6.60; b_d = 3.90; off_x = 0.0; off_z = -0.66
+	elif IsleHouseBlueprintScript.STREET_FACADE_KINDS.has(pk) and not bool(pd.get("on_plaza", false)):
+		var base_w := 5.24
+		if pk == "villager_house":
+			base_w = 5.24; b_d = 3.80; off_z = -0.48
+		elif pk == "shop_t1":
+			base_w = 6.60; b_d = 4.10; off_z = -0.58
+		elif pk == "shop_t2":
+			base_w = 6.85; b_d = 4.20; off_z = -0.58; floors = 2
+		elif pk == "tailor_shop":
+			base_w = 6.50; b_d = 4.00; off_z = -0.42
+		elif pk == "cafe_cabin":
+			base_w = 6.60; b_d = 3.90; off_z = -0.66
+		var pid_s := String(pd.get("id", ""))
+		var adj_s := IsleHouseBlueprintScript.compute_building_adjacency(tile_map, pid_s, bx, bz, bw, bh, {}, homes_store)
+		var span_s := IsleHouseBlueprintScript.resolve_street_building_span(base_w, float(bw) * 2.0, bool(adj_s["connect_left"]), bool(adj_s["connect_right"]))
+		b_w = float(span_s["width_m"])
+		off_x = float(span_s["offset_x"])
 	var main_rect := Rect2(plot_cx + off_x - b_w * 0.5, plot_cz + off_z - b_d * 0.5, b_w, b_d)
 	rects.insert(0, main_rect)
 	return {

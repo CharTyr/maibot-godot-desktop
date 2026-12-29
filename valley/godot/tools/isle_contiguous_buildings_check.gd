@@ -28,6 +28,10 @@ const IsleWalletScript = preload("res://scripts/isle/player/isle_wallet.gd")
 const IsleStaminaScript = preload("res://scripts/isle/player/isle_stamina.gd")
 const IsleTreesScript = preload("res://scripts/isle/activities/isle_trees.gd")
 const IsleDiyScript = preload("res://scripts/isle/activities/isle_diy.gd")
+const IsleVoxelBlocksScript = preload("res://scripts/isle/world/isle_voxel_blocks.gd")
+const IsleHomeSnapshotScript = preload("res://scripts/isle/social/isle_home_snapshot.gd")
+const IsleInteriorSpecsScript = preload("res://scripts/isle/world/isle_interior_specs.gd")
+const IsleUiRootScript = preload("res://scripts/isle/ui/isle_ui_root.gd")
 const M = preload("res://scripts/isle/ui/isle_millennium_theme.gd")
 
 var _passed: int = 0
@@ -124,6 +128,8 @@ func _run() -> void:
 	_test_world_props_plinth_seam_and_hot_refresh()
 	_test_breezeway_recipe_collision_and_nav()
 	await _test_modal_ui_and_yard_actions_guard()
+	await _test_street_rowhouse_remodel_and_signboards()
+	await _test_indoor_party_wall_alignment_and_alcoves()
 
 	_remove_dir_recursive(_tmp_root)
 	print("=== Contiguous Building Check Done: passed=%d failed=%d ===" % [_passed, _failed])
@@ -785,6 +791,327 @@ func _test_modal_ui_and_yard_actions_guard() -> void:
 	var chair_slot2 := k.pockets.slots.find_custom(func(it): return it is Dictionary and String(it.get("id", "")) == chair_id)
 	var player_street := k.trees.place_furniture_from_pocket(chair_slot2, Vector2i.ZERO, Vector2i.ZERO, 0, Vector2i(h.x, h.y + 4))
 	_assert(bool(player_street.get("ok", false)), "Player manual placement on shared street row 2 stays unrestricted", player_street)
+
+	k.queue_free()
+	await process_frame
+
+
+func _test_street_rowhouse_remodel_and_signboards() -> void:
+	print("[7/8] Batch B Item 5: Street Buildings Rowhouse Join, Signboard Clearance, Modal 5-Viewport Audit & Snapshot")
+	_assert(IsleUiRootScript.MODAL_DEFS.size() == 34, "MODAL_DEFS stays strictly at 34 (zero new modals)", IsleUiRootScript.MODAL_DEFS.size())
+
+	var tm := _make_flat_tm(1)
+	var catalog := ValleyCatalog.new()
+	catalog.load_all()
+	var db := IsleContentDBScript.new()
+	db.load_all()
+
+	# Place contiguous 6-building commercial street: player_house(3x3) + cafe_cabin(4x3) + tailor_shop(4x3) + shop_t2(4x3) + shop_t1(4x3) + villager_house(3x3)
+	var bp_ph := IsleHouseBlueprintScript.default_blueprint_for_stage(1, "terracotta")
+	(bp_ph["exterior"] as Dictionary)["rowhouse_join"] = true
+	tm.add_placement({"id": "ph_st", "kind": "player_house", "cx": 20, "cz": 20, "w": 3, "h": 3, "blocking": true, "house_stage": 1, "blueprint": bp_ph})
+	tm.add_placement({"id": "cafe_st", "kind": "cafe_cabin", "cx": 23, "cz": 20, "w": 4, "h": 3, "blocking": true})
+	tm.add_placement({"id": "tailor_st", "kind": "tailor_shop", "cx": 27, "cz": 20, "w": 4, "h": 3, "blocking": true})
+	tm.add_placement({"id": "shop2_st", "kind": "shop_t2", "cx": 31, "cz": 20, "w": 4, "h": 3, "blocking": true})
+	tm.add_placement({"id": "shop1_st", "kind": "shop_t1", "cx": 35, "cz": 20, "w": 4, "h": 3, "blocking": true})
+	tm.add_placement({"id": "vh_st", "kind": "villager_house", "npc_id": "v_pip", "house_style_idx": 2, "cx": 39, "cz": 20, "w": 3, "h": 3, "blocking": true})
+
+	for spid in ["cafe_st", "tailor_st", "shop2_st", "shop1_st", "vh_st"]:
+		var r_set := IsleHouseBlueprintScript.set_street_facade_override(tm, spid, {
+			"rowhouse_join": true,
+			"theme": "red_brick_guild" if spid == "vh_st" else ("harbor_navy_inn" if spid == "cafe_st" else "timber_cream"),
+			"roof_type": "gable_wide" if spid != "shop2_st" else "mansard",
+			"roof_color": "slate_blue" if spid == "cafe_st" else "terracotta",
+			"crown_style": "skylight_glass",
+			"awning_style": "cafe_teal",
+		})
+		_assert(bool(r_set.get("ok", false)), "set_street_facade_override succeeds for %s" % spid, r_set)
+	var errs_v := tm.validate_state()
+	var has_sf_err: bool = errs_v.any(func(e): return String(e).find("street_facade") >= 0)
+	_assert(not has_sf_err, "IsleTileMap.validate_state reports zero street_facades_v1 errors", errs_v)
+
+	# Adjacency & Voxel wall insets verify 0.00m party-wall flush across all 5 street kinds!
+	var adj_cafe := IsleHouseBlueprintScript.compute_building_adjacency(tm, "cafe_st", 23, 20, 4, 3)
+	var adj_tailor := IsleHouseBlueprintScript.compute_building_adjacency(tm, "tailor_st", 27, 20, 4, 3)
+	var adj_shop2 := IsleHouseBlueprintScript.compute_building_adjacency(tm, "shop2_st", 31, 20, 4, 3)
+	var adj_shop1 := IsleHouseBlueprintScript.compute_building_adjacency(tm, "shop1_st", 35, 20, 4, 3)
+	var adj_vh := IsleHouseBlueprintScript.compute_building_adjacency(tm, "vh_st", 39, 20, 3, 3)
+	_assert(bool(adj_cafe["connect_left"]) and bool(adj_cafe["connect_right"]), "cafe_cabin triggers bilateral connect_left & connect_right", adj_cafe)
+	_assert(bool(adj_tailor["connect_left"]) and bool(adj_tailor["connect_right"]), "tailor_shop triggers bilateral connect_left & connect_right", adj_tailor)
+	_assert(bool(adj_shop2["connect_left"]) and bool(adj_shop2["connect_right"]), "shop_t2 triggers bilateral connect_left & connect_right", adj_shop2)
+	_assert(bool(adj_shop1["connect_left"]) and bool(adj_shop1["connect_right"]), "shop_t1 triggers bilateral connect_left & connect_right", adj_shop1)
+	_assert(bool(adj_vh["connect_left"]) and not bool(adj_vh["connect_right"]), "villager_house triggers connect_left only at row east end", adj_vh)
+
+	for chk_id in ["cafe_st", "tailor_st", "shop2_st", "shop1_st", "vh_st"]:
+		var ins := IsleVoxelBlocksScript._building_wall_insets(tm, tm.placements[chk_id] as Dictionary, null)
+		_assert(absf(float(ins["w"])) <= 0.01, "IsleVoxelBlocks wall inset west == 0.0m for rowhouse %s" % chk_id, ins)
+		if chk_id != "vh_st":
+			_assert(absf(float(ins["e"])) <= 0.01, "IsleVoxelBlocks wall inset east == 0.0m for rowhouse %s" % chk_id, ins)
+
+	# Spawn in IsleWorldProps: check SharedStreetPlinth, party-wall bounds & south-relocated signboards (zero piercing!)
+	var wp := IsleWorldPropsScript.new()
+	root.add_child(wp)
+	wp.setup(tm, catalog, db, "summer", false)
+	wp.sync_active_props(IsleTileMapScript.cell_to_acre(30, 20), 2, true)
+	for sp_chk in [
+		{"pid": "cafe_st", "piv": "CafeCabinPivot", "sign": "CafeHangingCupPivot", "hw": 4.0},
+		{"pid": "tailor_st", "piv": "TailorShopPivot", "sign": "ShopSignboard", "hw": 4.0},
+		{"pid": "shop2_st", "piv": "ShopT2Pivot", "sign": "ShopSignboard", "hw": 4.0},
+		{"pid": "shop1_st", "piv": "ShopT1Pivot", "sign": "ShopSignboard", "hw": 4.0},
+		{"pid": "vh_st", "piv": "VillagerHousePivot", "sign": "", "hw": 3.0},
+	]:
+		var spid := String(sp_chk["pid"])
+		var rn: Node3D = wp._prop_nodes.get(spid, null) as Node3D
+		_assert(rn != null and rn.get_node_or_null("SharedStreetPlinth") != null, "%s spawns SharedStreetPlinth in rowhouse street" % spid)
+		var piv_n: Node3D = rn.get_node_or_null(String(sp_chk["piv"])) as Node3D
+		_assert(piv_n != null, "%s has expected pivot %s" % [spid, sp_chk["piv"]])
+		var xb := _measure_mesh_x_bounds(piv_n) + Vector2(piv_n.position.x, piv_n.position.x)
+		var hw := float(sp_chk["hw"])
+		_assert(xb.x <= -hw + 0.08 and xb.x >= -hw - 0.05, "%s west wall reaches plot edge -%.1fm cleanly" % [spid, hw], xb)
+		if spid != "vh_st":
+			_assert(xb.y >= hw - 0.08 and xb.y <= hw + 0.05, "%s east wall reaches plot edge +%.1fm with zero overflow" % [spid, hw], xb)
+		var sign_nm := String(sp_chk["sign"])
+		if not sign_nm.is_empty():
+			var sn := piv_n.find_child(sign_nm, true, false) as Node3D
+			var sign_root_x := (piv_n.position.x + sn.position.x) if sn != null else 99.0
+			_assert(sn != null and bool(sn.get_meta("signboard_relocated", false)) and sign_root_x <= hw - 0.20, "%s hanging sign relocated south inside plot X<=%.1f" % [spid, hw], sign_root_x)
+	# Verify snapshot whitelist sanitization preserves valid street_facades_v1 & strips garbage
+	var raw_snap := {
+		"cafe_st": {"rowhouse_join": true, "theme": "harbor_navy_inn", "roof_type": "gable_wide", "roof_color": "slate_blue", "crown_style": "skylight_glass", "awning_style": "cafe_teal", "evil_key": 123},
+		"bad_entry": "not_a_dict",
+	}
+	var clean_snap := IsleHomeSnapshotScript._sanitize_street_facades(raw_snap)
+	_assert(clean_snap.has("cafe_st") and not clean_snap.has("bad_entry") and not (clean_snap["cafe_st"] as Dictionary).has("evil_key") and bool((clean_snap["cafe_st"] as Dictionary)["rowhouse_join"]), "IsleHomeSnapshot._sanitize_street_facades preserves valid fields & strips unknown keys", clean_snap)
+	# Verify remove_placement cleans up street_facades_v1[pid]
+	tm.remove_placement("shop1_st")
+	_assert(not (tm.landmarks.get("street_facades_v1", {}) as Dictionary).has("shop1_st"), "remove_placement automatically cleans street_facades_v1[pid]")
+	wp.free()
+
+	# Kernel integration: world actions, hosting_home guard, and 5-viewport modal truncation/bounds audit!
+	var k := IsleKernelScript.new()
+	root.add_child(k)
+	var boot_res := k.boot(null, PackedStringArray(["--isle-slot=streetb", "--isle-seed=20260405", "--isle-sim-utc=1781488800", "--no-resident-gateway"]), _tmp_root)
+	_assert(bool(boot_res.get("ok", false)), "isolated kernel booted for street facade modal & guard check")
+	k.player_controller.set_process(false)
+	k._on_checkin_completed("小满", "clover", "north", 1)
+	k.ui_root.dialogue.close_dialogue()
+
+	var ktm: IsleTileMapScript = k.tile_map
+	var po := ktm.get_plaza_origin()
+	var base_c := po - Vector2i(8, 12)
+	for x in range(base_c.x - 2, base_c.x + 12):
+		for z in range(base_c.y - 2, base_c.y + 6):
+			for _g in range(4):
+				var p_rm := ktm.get_any_placement_at(x, z)
+				if p_rm.is_empty() or IsleTileMapScript.is_building_placement_kind(String(p_rm.get("kind", ""))):
+					break
+				ktm.remove_placement(String(p_rm.get("id", "")))
+			ktm.set_ground(x, z, IsleTileMapScript.Ground.GRASS)
+			ktm.set_height(x, z, 1)
+	k.tile_nav.setup(ktm)
+	if k.villagers.cabin_pending:
+		k._do_place_partner_cabin(ktm.get_plaza_cabin_cell())
+	var cab_k := k._do_place_partner_cabin(base_c + Vector2i(4, 0), true)
+	_assert(bool(cab_k.get("ok", false)), "placed real grass partner cabin cleanly for street remodel check", cab_k)
+	var vh_pid := String(ktm.get_placement_at(base_c.x + 4, base_c.y).get("id", ""))
+	ktm.add_placement({"id": "test_cafe_k", "kind": "cafe_cabin", "cx": base_c.x, "cz": base_c.y, "w": 4, "h": 3, "blocking": true})
+	k.world_props.sync_active_props(IsleTileMapScript.cell_to_acre(base_c.x, base_c.y), 2, true)
+
+	# World actions expose remodel_street_facade on street buildings!
+	var act_vh := k._build_outdoor_placement_actions(ktm, ktm.placements[vh_pid] as Dictionary, base_c + Vector2i(4, 0), false, Vector3.ZERO, false)
+	var has_remodel_vh: bool = act_vh.any(func(a): return String(a.get("kind", "")) == "remodel_street_facade")
+	_assert(has_remodel_vh, "resolve_world_actions exposes remodel_street_facade on grass villager_house", act_vh)
+	var act_cf := k._build_outdoor_placement_actions(ktm, ktm.placements["test_cafe_k"] as Dictionary, base_c, false, Vector3.ZERO, false)
+	var has_remodel_cf: bool = act_cf.any(func(a): return String(a.get("kind", "")) == "remodel_street_facade")
+	_assert(has_remodel_cf, "resolve_world_actions exposes remodel_street_facade on cafe_cabin", act_cf)
+
+	# hosting_home blocks street_facade_remodel!
+	k.session.hosting_home = true
+	var res_host_blk := k.remodel_street_facade_op("test_cafe_k", {"rowhouse_join": true})
+	_assert(not bool(res_host_blk.get("ok", false)) and String(res_host_blk.get("reason", "")) == "home_construction_paused", "hosting_home write guard blocks street_facade_remodel", res_host_blk)
+	k.session.hosting_home = false
+
+	# Modal 5-viewport truncation & bounds audit!
+	var rm = k.ui_root.renovation_modal
+	rm.open_for_street_building(k, "test_cafe_k")
+	_assert(rm.is_open and rm.is_street_mode(), "open_for_street_building activates street remodel mode")
+	var viewports := [Vector2(1320, 828), Vector2(660, 414), Vector2(640, 360), Vector2(540, 360), Vector2(440, 276)]
+	var street_ui_ok := true
+	var street_ui_errs: Array[String] = []
+	for vp_sz in viewports:
+		rm.size = vp_sz
+		rm._compute_layout_and_buttons()
+		for b in rm._buttons:
+			var br: Rect2 = b["rect"] as Rect2
+			if not rm._panel_rect.encloses(br):
+				street_ui_ok = false
+				street_ui_errs.append("overflow_%dx%d:%s" % [int(vp_sz.x), int(vp_sz.y), String(b.get("action", ""))])
+		M.truncation_audit_hits.clear()
+		M.truncation_audit_tag = "StreetModal_%dx%d" % [int(vp_sz.x), int(vp_sz.y)]
+		M.truncation_audit_enabled = true
+		rm.queue_redraw()
+		await process_frame
+		await process_frame
+		M.truncation_audit_enabled = false
+		if not M.truncation_audit_hits.is_empty():
+			street_ui_ok = false
+			for h_t in M.truncation_audit_hits:
+				street_ui_errs.append(str(h_t))
+		M.truncation_audit_hits.clear()
+	_assert(street_ui_ok, "Street Facade Remodel modal zero truncation & zero button overflow across all 5 viewports", street_ui_errs)
+
+	# Apply + Reset round-trip via modal buttons
+	rm._handle_button("street_toggle_join", null)
+	rm._handle_button("street_theme", "red_brick_guild")
+	rm._handle_button("street_apply", null)
+	var applied_cfg := IsleHouseBlueprintScript.get_street_facade_config(ktm, ktm.placements["test_cafe_k"] as Dictionary)
+	_assert(bool(applied_cfg["rowhouse_join"]) and String(applied_cfg["theme"]) == "red_brick_guild", "street_apply persists street_facades_v1 override", applied_cfg)
+	_assert(ktm.validate_state().is_empty(), "Real booted IsleTileMap.validate_state() passes with street_facades_v1 populated", ktm.validate_state())
+	rm._handle_button("street_reset", null)
+	_assert(not (ktm.landmarks.get("street_facades_v1", {}) as Dictionary).has("test_cafe_k"), "street_reset restores default & erases street_facades_v1 override")
+	rm.close_modal()
+
+	k.queue_free()
+	await process_frame
+
+
+func _test_indoor_party_wall_alignment_and_alcoves() -> void:
+	print("[8/8] Batch B Item 6: Indoor-Outdoor Party-Wall Window Stripping & Recessed Warm-Lit Arched Alcoves")
+	# 1. Pure spec attribution across room graph (main, left, right, upstairs, upstairs_left, upstairs_right, basement, villager)
+	var bp_single := IsleHouseBlueprintScript.default_blueprint_for_stage(1, "terracotta")
+	(bp_single["rooms"]["main"] as Dictionary)["windows"] = [
+		{"wall": "back", "offset": 0.0, "y": 2.82},
+		{"wall": "left", "offset": 0.0, "y": 2.82},
+		{"wall": "right", "offset": 0.0, "y": 2.82},
+	]
+	var spec_s_both := IsleInteriorSpecsScript.room_spec_from_blueprint(bp_single, "main", {}, "", {"left": true, "right": true})
+	var s_sides: Array = spec_s_both.get("party_wall_sides", []) as Array
+	var s_wins: Array = spec_s_both.get("windows", []) as Array
+	_assert(s_sides.has("left") and s_sides.has("right") and s_wins.size() == 1 and String((s_wins[0] as Dictionary)["wall"]) == "back", "Single-room main strips left+right exterior windows on bilateral party walls & preserves back window", spec_s_both)
+
+	var bp_multi := IsleHouseBlueprintScript.default_blueprint_for_stage(6, "terracotta")
+	(bp_multi["rooms"] as Dictionary)["upstairs_left"] = {"width_m": 11.5, "depth_m": 9.0, "windows": [{"wall": "left", "offset": 0.0, "y": 2.82}, {"wall": "back", "offset": 0.0, "y": 2.82}]}
+	(bp_multi["rooms"] as Dictionary)["upstairs_right"] = {"width_m": 11.5, "depth_m": 9.0, "windows": [{"wall": "right", "offset": 0.0, "y": 2.82}, {"wall": "back", "offset": 0.0, "y": 2.82}]}
+	(bp_multi["rooms"]["left"] as Dictionary)["windows"] = [{"wall": "left", "offset": 0.0, "y": 2.82}, {"wall": "back", "offset": 0.0, "y": 2.82}]
+	(bp_multi["rooms"]["right"] as Dictionary)["windows"] = [{"wall": "right", "offset": 0.0, "y": 2.82}, {"wall": "back", "offset": 0.0, "y": 2.82}]
+	var pw_both := {"left": true, "right": true}
+	_assert((IsleInteriorSpecsScript.room_spec_from_blueprint(bp_multi, "main", {}, "", pw_both).get("party_wall_sides", []) as Array).is_empty(), "Multi-room main has NO party_wall_sides when left+right annexes exist")
+	var sp_l := IsleInteriorSpecsScript.room_spec_from_blueprint(bp_multi, "left", {}, "", pw_both)
+	var sp_r := IsleInteriorSpecsScript.room_spec_from_blueprint(bp_multi, "right", {}, "", pw_both)
+	var sp_u := IsleInteriorSpecsScript.room_spec_from_blueprint(bp_multi, "upstairs", {}, "", pw_both)
+	var sp_ul := IsleInteriorSpecsScript.room_spec_from_blueprint(bp_multi, "upstairs_left", {}, "", pw_both)
+	var sp_ur := IsleInteriorSpecsScript.room_spec_from_blueprint(bp_multi, "upstairs_right", {}, "", pw_both)
+	var sp_base := IsleInteriorSpecsScript.room_spec_from_blueprint(bp_multi, "basement", {}, "", pw_both)
+	_assert((sp_l.get("party_wall_sides", []) as Array) == ["left"] and (sp_l["windows"] as Array).size() == 1, "Left annex inherits left party wall & strips left exterior window", sp_l)
+	_assert((sp_r.get("party_wall_sides", []) as Array) == ["right"] and (sp_r["windows"] as Array).size() == 1, "Right annex inherits right party wall & strips right exterior window", sp_r)
+	_assert((sp_u.get("party_wall_sides", []) as Array).is_empty(), "Upstairs hall has NO party_wall_sides when upstairs_left+upstairs_right exist")
+	_assert((sp_ul.get("party_wall_sides", []) as Array) == ["left"] and (sp_ul["windows"] as Array).size() == 1, "upstairs_left inherits left party wall & strips left window", sp_ul)
+	_assert((sp_ur.get("party_wall_sides", []) as Array) == ["right"] and (sp_ur["windows"] as Array).size() == 1, "upstairs_right inherits right party wall & strips right window", sp_ur)
+	_assert((sp_base.get("party_wall_sides", []) as Array).is_empty(), "Basement is underground and NEVER gets party_wall_sides")
+
+	var sp_vil := IsleInteriorSpecsScript.site_room_spec("villager:v_pip", "main", {
+		"title_zh": "皮皮的家",
+		"theme": "oak_warm",
+		"party_wall_left": true,
+		"windows": [{"wall": "back", "offset": 0.0, "y": 2.82}, {"wall": "left", "offset": 0.0, "y": 2.82}],
+	})
+	_assert((sp_vil.get("party_wall_sides", []) as Array) == ["left"] and (sp_vil["windows"] as Array).size() == 1, "Villager interior inherits left party wall & strips left exterior window", sp_vil)
+
+	# 2. Live IsleInteriorStage 3D verification in booted kernel!
+	var k := IsleKernelScript.new()
+	root.add_child(k)
+	var boot_res := k.boot(null, PackedStringArray(["--isle-slot=partyin", "--isle-seed=20260406", "--isle-sim-utc=1781488800", "--no-resident-gateway"]), _tmp_root)
+	_assert(bool(boot_res.get("ok", false)), "isolated kernel booted for indoor party-wall alcove check")
+	k.player_controller.set_process(false)
+	k._on_checkin_completed("小满", "clover", "north", 1)
+	k.ui_root.dialogue.close_dialogue()
+
+	var tm: IsleTileMapScript = k.tile_map
+	var po := tm.get_plaza_origin()
+	var h := po - Vector2i(6, 12)
+	for x in range(h.x - 3, h.x + 10):
+		for z in range(h.y - 2, h.y + 6):
+			for _g in range(4):
+				var p_rm := tm.get_any_placement_at(x, z)
+				if p_rm.is_empty() or IsleTileMapScript.is_building_placement_kind(String(p_rm.get("kind", ""))):
+					break
+				tm.remove_placement(String(p_rm.get("id", "")))
+			tm.set_ground(x, z, IsleTileMapScript.Ground.GRASS)
+			tm.set_height(x, z, 1)
+	k.tile_nav.setup(tm)
+	_assert(k._do_pitch_tent(h), "pitched hero tent for indoor alcove test")
+	var bp_h := IsleHouseBlueprintScript.default_blueprint_for_stage(1, "terracotta")
+	(bp_h["exterior"] as Dictionary)["rowhouse_join"] = true
+	(bp_h["rooms"]["main"] as Dictionary)["windows"] = [
+		{"wall": "back", "offset": -2.6, "y": 2.82},
+		{"wall": "back", "offset": 2.6, "y": 2.82},
+		{"wall": "right", "offset": 0.0, "y": 2.82},
+	]
+	k.home.stage = 1
+	k.home.renovation.blueprint_rev = 1
+	k.home.renovation.current_blueprint = bp_h
+	k.home.renovation.invalidate_cache()
+	var hp_id := String(tm.get_placement_at(h.x, h.y).get("id", ""))
+	if tm.placements.has(hp_id):
+		var hpd := tm.placements[hp_id] as Dictionary
+		hpd["kind"] = "player_house"
+		hpd["house_stage"] = 1
+		tm.placements[hp_id] = hpd
+	k.home.renovation.sync_tile_map_house_meta(tm, k.home.stage, k.home.roof_color)
+
+	# Baseline: enter WITHOUT east neighbor -> right window present, NO alcove!
+	var cat_in := ValleyCatalog.new()
+	cat_in.load_all()
+	var stg_pre = k._ensure_interior_stage()
+	stg_pre.catalog = cat_in
+	var ent_solo := k.enter_player_home("main")
+	_assert(bool(ent_solo.get("ok", false)), "entered player home solo baseline", ent_solo)
+	var stg = k.interior_stage
+	var walk_solo_cnt := 0
+	for b_w in stg.walk._grid:
+		if b_w == 1:
+			walk_solo_cnt += 1
+	var solo_has_rwin: bool = stg._window_records.any(func(wr): return String(wr.get("wall", "")) == "right")
+	_assert(solo_has_rwin and stg._alcoves_holder.get_node_or_null("PartyWallAlcove_right") == null, "Solo home keeps right exterior window & spawns NO party-wall alcove")
+	stg.exit()
+
+	# Add 0-tile flush east neighbor -> re-enter home -> right window stripped, PartyWallAlcove_right spawned (<= 0.14m protrusion) & walk count unchanged!
+	tm.add_placement({"id": "nb_east_in", "kind": "cafe_cabin", "cx": h.x + 3, "cz": h.y, "w": 4, "h": 3, "blocking": true})
+	var ent_join := k.enter_player_home("main")
+	_assert(bool(ent_join.get("ok", false)), "entered rowhouse-joined player home", ent_join)
+	var join_has_rwin: bool = stg._window_records.any(func(wr): return String(wr.get("wall", "")) == "right")
+	var alc_r := stg._alcoves_holder.get_node_or_null("PartyWallAlcove_right") as Node3D
+	_assert(not join_has_rwin and alc_r != null, "Rowhouse-joined home strips right exterior window & spawns PartyWallAlcove_right")
+	if alc_r != null:
+		var alc_xb := _measure_mesh_x_bounds(alc_r)
+		var max_prot := maxf(absf(alc_xb.x), absf(alc_xb.y))
+		_assert(max_prot <= 0.141, "PartyWallAlcove_right protrusion <= 0.14m (measured=%.4fm)" % max_prot, alc_xb)
+		_assert(alc_r.get_node_or_null("AlcoveSconceGlow") != null and alc_r.get_node_or_null("AlcoveSconceLight") != null, "PartyWallAlcove_right includes warm glowing sconce & OmniLight3D")
+	var walk_join_cnt := 0
+	for b_w2 in stg.walk._grid:
+		if b_w2 == 1:
+			walk_join_cnt += 1
+	_assert(walk_join_cnt == walk_solo_cnt, "PartyWallAlcove_right causes ZERO shrinkage to IsleInteriorWalk walkable cells (%d == %d)" % [walk_join_cnt, walk_solo_cnt])
+	stg.exit()
+
+	# Remove east neighbor -> re-enter -> right window restored & alcove removed!
+	tm.remove_placement("nb_east_in")
+	k.enter_player_home("main")
+	var rest_has_rwin: bool = stg._window_records.any(func(wr): return String(wr.get("wall", "")) == "right")
+	_assert(rest_has_rwin and stg._alcoves_holder.get_node_or_null("PartyWallAlcove_right") == null, "Removing east neighbor restores right exterior window & removes PartyWallAlcove_right")
+	stg.exit()
+
+	# Villager house custom room with party_wall_left=true -> spawns PartyWallAlcove_left!
+	var vres: Dictionary = stg.enter_custom_room("villager:v_pip", "皮皮的家", {
+		"theme": "oak_warm",
+		"width_m": 12.4,
+		"depth_m": 9.0,
+		"wall_height_m": 5.5,
+		"party_wall_left": true,
+		"items": [],
+	}, false)
+	_assert(bool(vres.get("ok", false)) and stg._alcoves_holder.get_node_or_null("PartyWallAlcove_left") != null, "Villager interior with party_wall_left spawns PartyWallAlcove_left", vres)
+	stg.exit()
 
 	k.queue_free()
 	await process_frame

@@ -1119,6 +1119,12 @@ func remove_placement(pid: String) -> Dictionary:
 	if String(old.get("kind", "")) == "player_house":
 		rebuild_rooftop_surfaces(_rooftop_homes_ref)
 		_resync_voxel_around_rect(cx, cz, w, h)
+	if landmarks.has("street_facades_v1"):
+		var sf_v: Variant = landmarks.get("street_facades_v1", null)
+		if sf_v is Dictionary and (sf_v as Dictionary).has(pid):
+			(sf_v as Dictionary).erase(pid)
+			if (sf_v as Dictionary).is_empty():
+				landmarks.erase("street_facades_v1")
 	return old
 
 
@@ -2298,4 +2304,30 @@ func validate_state() -> Array[String]:
 				if int(sza[0]) < 1 or int(sza[0]) > 6 or int(sza[1]) < 1 or int(sza[1]) > 6 or int(sza[2]) < 1 or int(sza[2]) > 6 or (bl_v as Array).size() > 216:
 					errs.append("voxel_stamp_bounds_invalid")
 					break
+	if landmarks.has("street_facades_v1"):
+		var sf_val: Variant = landmarks.get("street_facades_v1", null)
+		if not (sf_val is Dictionary):
+			errs.append("invalid_street_facades_type")
+		else:
+			var sf_dict := sf_val as Dictionary
+			if sf_dict.size() > 64:
+				errs.append("street_facades_over_limit")
+			for sf_k in sf_dict.keys():
+				var sf_ent: Variant = sf_dict[sf_k]
+				if not (sf_ent is Dictionary):
+					errs.append("invalid_street_facade_entry")
+					break
+				var sf_ed := sf_ent as Dictionary
+				for fkey in sf_ed.keys():
+					if not (String(fkey) in ["rowhouse_join", "theme", "roof_type", "roof_color", "crown_style", "awning_style"]):
+						errs.append("invalid_street_facade_field")
+						break
+					var fval: Variant = sf_ed[fkey]
+					if String(fkey) == "rowhouse_join":
+						if not (fval is bool):
+							errs.append("invalid_street_facade_bool")
+							break
+					elif not (fval is String) or String(fval).length() > 48:
+						errs.append("invalid_street_facade_str")
+						break
 	return errs

@@ -18,6 +18,7 @@ const IsleContentDBScript = preload("res://scripts/isle/core/isle_content_db.gd"
 const IsleRngScript = preload("res://scripts/isle/core/isle_rng.gd")
 const ValleyRoomFinishesScript = preload("res://scripts/valley_room_finishes.gd")
 const IsleInteriorSpecsScript = preload("res://scripts/isle/world/isle_interior_specs.gd")
+const IsleVillagerHousesScript = preload("res://scripts/isle/social/isle_villager_houses.gd")
 static func _rsb() -> Script: return load("res://scripts/room_shell_builder.gd") as Script
 
 # =============================================================================
@@ -442,6 +443,233 @@ static func _find_opt(list: Array[Dictionary], opt_id: String) -> Dictionary:
 		if String(d["id"]) == opt_id:
 			return d
 	return list[0]
+
+
+const STREET_FACADE_LANDMARK_KEY: String = "street_facades_v1"
+const STREET_FACADE_KINDS := {
+	"villager_house": true,
+	"shop_t1": true,
+	"shop_t2": true,
+	"tailor_shop": true,
+	"cafe_cabin": true,
+}
+const RAMP_TO_ROOF_COLOR := {
+	"roof_terracotta": "terracotta",
+	"roof_moss_green": "moss_green",
+	"roof_slate_blue": "slate_blue",
+	"roof_berry_red": "berry_red",
+	"roof_honey_ochre": "honey_ochre",
+	"roof_honey_thatch": "honey_ochre",
+	"roof_lavender": "lavender",
+}
+
+
+static func get_crown_option(crown_id: String) -> Dictionary:
+	return _find_opt(CROWN_OPTIONS, crown_id)
+
+
+static func get_awning_option(awning_id: String) -> Dictionary:
+	return _find_opt(AWNING_OPTIONS, awning_id)
+
+
+static func _match_opt_id(list: Array[Dictionary], block_id: String, var_s: String, fallback_id: String) -> String:
+	if block_id.is_empty():
+		return "none"
+	for d in list:
+		if String(d["block"]) == block_id and String(d["var"]) == var_s:
+			return String(d["id"])
+	for d in list:
+		if String(d["block"]) == block_id:
+			return String(d["id"])
+	return fallback_id
+
+
+static func default_street_facade_config(pd: Dictionary) -> Dictionary:
+	## Authoritative default exterior facade config for non-player street buildings
+	## (`villager_house`, `shop_t1`, `shop_t2`, `tailor_shop`, `cafe_cabin`).
+	var kind := String(pd.get("kind", ""))
+	if kind == "villager_house":
+		var sidx := int(pd.get("house_style_idx", pd.get("style_idx", 0)))
+		var st := IsleVillagerHousesScript.get_exterior_style(sidx)
+		var r_col := String(RAMP_TO_ROOF_COLOR.get(String(st.get("roof_ramp", "roof_terracotta")), "terracotta"))
+		var crn_id := _match_opt_id(CROWN_OPTIONS, String(st.get("crown", "chimney_stone")), String(st.get("crown_var", "default")), "chimney_stone")
+		var awn_id := _match_opt_id(AWNING_OPTIONS, String(st.get("awning", "")), String(st.get("awning_var", "default")), "none")
+		var th_s := String(st.get("theme", "timber_cream"))
+		if not EXTERIOR_THEME_OPTIONS.has(th_s):
+			th_s = "timber_cream"
+		var rt_s := String(st.get("roof_type", "gable"))
+		if not ROOF_TYPE_OPTIONS.has(rt_s):
+			rt_s = "gable"
+		return {
+			"rowhouse_join": false,
+			"theme": th_s,
+			"roof_type": rt_s,
+			"roof_color": r_col,
+			"crown_style": crn_id,
+			"awning_style": awn_id,
+		}
+	if kind == "shop_t1":
+		return {
+			"rowhouse_join": false,
+			"theme": "butter_bakery",
+			"roof_type": "gable_wide",
+			"roof_color": "moss_green",
+			"crown_style": "spire_teal",
+			"awning_style": "cafe_teal",
+		}
+	if kind == "shop_t2":
+		return {
+			"rowhouse_join": false,
+			"theme": "butter_bakery",
+			"roof_type": "mansard",
+			"roof_color": "slate_blue",
+			"crown_style": "spire_teal",
+			"awning_style": "cafe_ochre",
+		}
+	if kind == "tailor_shop":
+		return {
+			"rowhouse_join": false,
+			"theme": "blush_townhouse",
+			"roof_type": "gambrel",
+			"roof_color": "berry_red",
+			"crown_style": "none",
+			"awning_style": "cafe_default",
+		}
+	if kind == "cafe_cabin":
+		return {
+			"rowhouse_join": false,
+			"theme": "butter_bakery",
+			"roof_type": "gable_wide",
+			"roof_color": "moss_green",
+			"crown_style": "chimney_brick",
+			"awning_style": "cafe_teal",
+		}
+	return {
+		"rowhouse_join": false,
+		"theme": "timber_cream",
+		"roof_type": "gable",
+		"roof_color": "terracotta",
+		"crown_style": "none",
+		"awning_style": "none",
+	}
+
+
+static func normalize_street_facade_config(raw: Variant, base_cfg: Dictionary) -> Dictionary:
+	var out := {
+		"rowhouse_join": bool(base_cfg.get("rowhouse_join", false)),
+		"theme": String(base_cfg.get("theme", "timber_cream")),
+		"roof_type": String(base_cfg.get("roof_type", "gable")),
+		"roof_color": String(base_cfg.get("roof_color", "terracotta")),
+		"crown_style": String(base_cfg.get("crown_style", "none")),
+		"awning_style": String(base_cfg.get("awning_style", "none")),
+	}
+	if not (raw is Dictionary):
+		return out
+	var d := raw as Dictionary
+	if d.has("rowhouse_join"):
+		out["rowhouse_join"] = bool(d["rowhouse_join"])
+	var th := String(d.get("theme", "")).strip_edges()
+	if not th.is_empty() and EXTERIOR_THEME_OPTIONS.has(th):
+		out["theme"] = th
+	var rt := String(d.get("roof_type", "")).strip_edges()
+	if not rt.is_empty() and ROOF_TYPE_OPTIONS.has(rt):
+		out["roof_type"] = rt
+	var rc := String(d.get("roof_color", "")).strip_edges()
+	if not rc.is_empty() and ROOF_COLOR_TO_RAMP.has(rc):
+		out["roof_color"] = rc
+	var crn := String(d.get("crown_style", "")).strip_edges()
+	if not crn.is_empty() and _has_opt(CROWN_OPTIONS, crn):
+		out["crown_style"] = crn
+	var awn := String(d.get("awning_style", "")).strip_edges()
+	if not awn.is_empty() and _has_opt(AWNING_OPTIONS, awn):
+		out["awning_style"] = awn
+	# Dormers cannot mount on shed / flat_parapet / hip_pavilion roofs
+	if String(out["roof_type"]) in ["shed", "flat_parapet", "hip_pavilion"] and String(out["crown_style"]).begins_with("dormer_"):
+		out["crown_style"] = "spire_teal"
+	return out
+
+
+static func _has_opt(list: Array[Dictionary], opt_id: String) -> bool:
+	for d in list:
+		if String(d["id"]) == opt_id:
+			return true
+	return false
+
+
+static func get_street_facade_config(tile_map: IsleTileMapScript, pd: Dictionary) -> Dictionary:
+	var base_cfg := default_street_facade_config(pd)
+	if tile_map == null or pd.is_empty():
+		return base_cfg
+	var pid := String(pd.get("id", ""))
+	if pid.is_empty():
+		return base_cfg
+	var store_v: Variant = tile_map.landmarks.get(STREET_FACADE_LANDMARK_KEY, null)
+	if not (store_v is Dictionary):
+		return base_cfg
+	var raw_ov: Variant = (store_v as Dictionary).get(pid, null)
+	if not (raw_ov is Dictionary):
+		return base_cfg
+	return normalize_street_facade_config(raw_ov, base_cfg)
+
+
+static func set_street_facade_override(tile_map: IsleTileMapScript, pid: String, cfg: Dictionary) -> Dictionary:
+	if tile_map == null or pid.is_empty() or not tile_map.placements.has(pid):
+		return {"ok": false, "reason": "building_not_found"}
+	var pd := tile_map.placements[pid] as Dictionary
+	if not STREET_FACADE_KINDS.has(String(pd.get("kind", ""))):
+		return {"ok": false, "reason": "not_street_building"}
+	var base_cfg := default_street_facade_config(pd)
+	var clean := normalize_street_facade_config(cfg, base_cfg)
+	var is_default := (
+		bool(clean["rowhouse_join"]) == bool(base_cfg["rowhouse_join"])
+		and String(clean["theme"]) == String(base_cfg["theme"])
+		and String(clean["roof_type"]) == String(base_cfg["roof_type"])
+		and String(clean["roof_color"]) == String(base_cfg["roof_color"])
+		and String(clean["crown_style"]) == String(base_cfg["crown_style"])
+		and String(clean["awning_style"]) == String(base_cfg["awning_style"])
+	)
+	var store_v: Variant = tile_map.landmarks.get(STREET_FACADE_LANDMARK_KEY, null)
+	var store: Dictionary = (store_v as Dictionary) if (store_v is Dictionary) else {}
+	if is_default:
+		store.erase(pid)
+		if store.is_empty():
+			tile_map.landmarks.erase(STREET_FACADE_LANDMARK_KEY)
+		else:
+			tile_map.landmarks[STREET_FACADE_LANDMARK_KEY] = store
+	else:
+		store[pid] = clean
+		tile_map.landmarks[STREET_FACADE_LANDMARK_KEY] = store
+	tile_map.placement_revision += 1
+	return {"ok": true, "pid": pid, "config": clean, "is_default": is_default}
+
+
+static func clear_street_facade_override(tile_map: IsleTileMapScript, pid: String) -> Dictionary:
+	if tile_map == null or pid.is_empty():
+		return {"ok": false, "reason": "building_not_found"}
+	var store_v: Variant = tile_map.landmarks.get(STREET_FACADE_LANDMARK_KEY, null)
+	if store_v is Dictionary:
+		var store := store_v as Dictionary
+		store.erase(pid)
+		if store.is_empty():
+			tile_map.landmarks.erase(STREET_FACADE_LANDMARK_KEY)
+	tile_map.placement_revision += 1
+	var pd: Dictionary = tile_map.placements.get(pid, {}) as Dictionary
+	return {"ok": true, "pid": pid, "config": default_street_facade_config(pd), "is_default": true}
+
+
+static func resolve_street_building_span(base_w: float, plot_w: float, connect_left: bool, connect_right: bool) -> Dictionary:
+	## Single source of truth for rowhouse lateral expansion on villager houses & commercial shops
+	## (shared by IsleWorldProps, IsleVoxelBlocks & IsleHouseRenovationModal!).
+	var x_min := -base_w * 0.5
+	var x_max := base_w * 0.5
+	if connect_left:
+		x_min = -plot_w * 0.5
+	if connect_right:
+		x_max = plot_w * 0.5
+	return {
+		"width_m": x_max - x_min,
+		"offset_x": (x_min + x_max) * 0.5,
+	}
 
 
 static func roof_color_to_ramp(rc: String) -> String:
@@ -1247,11 +1475,28 @@ static func compute_building_adjacency(
 	if tile_map == null or cx < 0 or cz < 0:
 		return out
 	var lv := tile_map.get_height(cx, cz)
-	var self_is_tent := bool(bp.get("is_tent", false))
+	var self_pd: Dictionary = tile_map.placements.get(placement_id, {}) as Dictionary if (not placement_id.is_empty() and tile_map.placements.has(placement_id)) else {}
+	var self_kind := String(self_pd.get("kind", "player_house"))
+	var self_is_street := STREET_FACADE_KINDS.has(self_kind)
+	var self_is_player_house := (not self_is_street) and (self_kind == "player_house" or self_kind.is_empty())
+	var self_is_tent := bool(bp.get("is_tent", false)) or NON_SOLID_TENT_KINDS.has(self_kind)
 	var ext_self: Dictionary = bp.get("exterior", {}) as Dictionary if bp.get("exterior") is Dictionary else {}
-	var want_join := (not self_is_tent) and bool(ext_self.get("rowhouse_join", false))
-	var self_is_flat := (not self_is_tent) and String(ext_self.get("roof_type", "gable")) == "flat_parapet"
+	var want_join := false
+	var self_is_flat := false
 	var self_floors := maxi(1, int(bp.get("floors", 1)))
+	if not self_is_tent:
+		if ext_self.has("rowhouse_join"):
+			want_join = bool(ext_self.get("rowhouse_join", false))
+			self_is_flat = self_is_player_house and String(ext_self.get("roof_type", "gable")) == "flat_parapet"
+		elif self_is_street:
+			var sf_self := get_street_facade_config(tile_map, self_pd)
+			want_join = bool(sf_self.get("rowhouse_join", false))
+			self_is_flat = false
+			self_floors = 2 if self_kind == "shop_t2" else 1
+		else:
+			want_join = bool(ext_self.get("rowhouse_join", false))
+			self_is_flat = self_is_player_house and String(ext_self.get("roof_type", "gable")) == "flat_parapet"
+	var self_roof_y := IsleTileMapScript.tier_y(lv) + (4.88 if self_floors == 1 else 8.16)
 
 	for pv in tile_map.placements.values():
 		if not (pv is Dictionary):
@@ -1278,11 +1523,23 @@ static func compute_building_adjacency(
 		if (ov_z1 - ov_z0) < 2:
 			continue
 		var nb_is_tent := NON_SOLID_TENT_KINDS.has(nb_kind)
-		var nb_bp := _get_placement_blueprint(pd, homes_store)
-		var nb_ext: Dictionary = nb_bp.get("exterior", {}) as Dictionary if nb_bp.get("exterior") is Dictionary else {}
-		var nb_rowhouse := (not nb_is_tent) and bool(nb_ext.get("rowhouse_join", false))
-		var nb_is_flat := (not nb_is_tent) and nb_kind == "player_house" and String(nb_ext.get("roof_type", "gable")) == "flat_parapet"
-		var nb_floors := maxi(1, int(nb_bp.get("floors", 1)))
+		var nb_rowhouse := false
+		var nb_is_flat := false
+		var nb_floors := 1
+		if not nb_is_tent:
+			if STREET_FACADE_KINDS.has(nb_kind):
+				var nb_sf := get_street_facade_config(tile_map, pd)
+				nb_rowhouse = bool(nb_sf.get("rowhouse_join", false))
+				nb_is_flat = false
+				nb_floors = 2 if nb_kind == "shop_t2" else 1
+			else:
+				var nb_bp := _get_placement_blueprint(pd, homes_store)
+				var nb_ext: Dictionary = nb_bp.get("exterior", {}) as Dictionary if nb_bp.get("exterior") is Dictionary else {}
+				nb_rowhouse = bool(nb_ext.get("rowhouse_join", false))
+				nb_is_flat = (nb_kind == "player_house") and String(nb_ext.get("roof_type", "gable")) == "flat_parapet"
+				nb_floors = maxi(1, int(nb_bp.get("floors", 1)))
+		var nb_roof_y := IsleTileMapScript.tier_y(lv) + (4.88 if nb_floors == 1 else 8.16)
+		var can_merge_roof := self_is_player_house and self_is_flat and nb_is_flat and nb_rowhouse and absf(self_roof_y - nb_roof_y) <= 0.25
 
 		var gap_l := cx - (nb_cx + nb_w)
 		if gap_l == 0 or (gap_l == 1 and not bool(out["touch_left"])):
@@ -1297,7 +1554,7 @@ static func compute_building_adjacency(
 				out["touch_left"] = true
 				if want_join and not nb_is_tent:
 					out["connect_left"] = true
-					if self_is_flat and nb_is_flat and nb_rowhouse and self_floors == nb_floors:
+					if can_merge_roof:
 						out["merge_roof_left"] = true
 
 		var gap_r := nb_cx - (cx + fw)
@@ -1313,7 +1570,7 @@ static func compute_building_adjacency(
 				out["touch_right"] = true
 				if want_join and not nb_is_tent:
 					out["connect_right"] = true
-					if self_is_flat and nb_is_flat and nb_rowhouse and self_floors == nb_floors:
+					if can_merge_roof:
 						out["merge_roof_right"] = true
 
 	if self_is_flat:

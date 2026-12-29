@@ -2228,6 +2228,14 @@ func open_renovation(tab: String = "structure") -> void:
 	_sync_hud_modal_flags()
 
 
+func open_street_facade_remodel(placement_id: String) -> void:
+	close_all_modals(true)
+	renovation_modal.open_for_street_building(_ctx.get("kernel"), placement_id)
+	if renovation_modal.is_open:
+		_animate_modal_open_if_idle(renovation_modal)
+	_sync_hud_modal_flags()
+
+
 func open_bulletin() -> void:
 	close_all_modals(true)
 	mailbox_modal.open_bulletin(_ctx.kernel.home_visit)

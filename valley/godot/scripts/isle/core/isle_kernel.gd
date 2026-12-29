@@ -43,6 +43,7 @@ const IsleCritterpediaScript = preload("res://scripts/isle/meta/isle_critterpedi
 const IsleMailboxScript = preload("res://scripts/isle/meta/isle_mailbox.gd")
 const IsleOnboardingScript = preload("res://scripts/isle/facilities/isle_onboarding.gd")
 const IsleHomeScript = preload("res://scripts/isle/facilities/isle_home.gd")
+const IsleHouseBlueprintScript = preload("res://scripts/isle/facilities/isle_house_blueprint.gd")
 const IsleShopScript = preload("res://scripts/isle/facilities/isle_shop.gd")
 const IsleNookStopScript = preload("res://scripts/isle/facilities/isle_nook_stop.gd")
 const IsleItemThumbBakerScript = preload("res://scripts/isle/world/isle_item_thumb_baker.gd")
@@ -7032,8 +7033,16 @@ func _build_outdoor_placement_actions(amap: IsleTileMapScript, bp: Dictionary, c
 		var v_face := amap.cell_center_world(vhx + int(vhw / 2), vhz + vhh - 1)
 		if villagers.manager_only and h_vid == IsleVillagersScript.MANAGER_ID:
 			actions.append({"kind": "shop", "label": "进入：搭档小屋", "icon": "home", "stand_pos": v_door, "face_pos": v_face})
-			return actions
-		actions.append({"kind": "visit_villager_house", "npc_id": h_vid, "label": "进入：%s家" % db.get_npc_name(h_vid), "icon": "home", "stand_pos": v_door, "face_pos": v_face})
+		else:
+			actions.append({"kind": "visit_villager_house", "npc_id": h_vid, "label": "进入：%s家" % db.get_npc_name(h_vid), "icon": "home", "stand_pos": v_door, "face_pos": v_face})
+		var vh_rm := _make_remodel_street_action(amap, bp)
+		if not vh_rm.is_empty():
+			actions.append(vh_rm)
+		return actions
+	if not on_tour and IsleHouseBlueprintScript.STREET_FACADE_KINDS.has(bk):
+		var st_rm := _make_remodel_street_action(amap, bp)
+		if not st_rm.is_empty():
+			actions.append(st_rm)
 		return actions
 	if bk == "harbor_photo_stage_wing" and is_on_harbor():
 		var wing_s := String(bp.get("wing", "w"))
@@ -7669,7 +7678,7 @@ func resolve_world_actions(hit: Dictionary, for_hover: bool = false, for_cid: St
 			return actions
 
 		# 5. General Store T1 / T2 & Legacy Tailor (disabled in 2-resident core mode; pure-UI shop actions stripped!)
-		if not villagers.manager_only and shop != null and shop.stage >= IsleShopScript.STAGE_T2 and shop.building_cell.x >= 0:
+		if not villagers.manager_only and shop != null and shop.stage >= IsleShopScript.STAGE_T1 and shop.building_cell.x >= 0:
 			var sc := shop.building_cell
 			var sr := Rect2i(sc.x, sc.y, 4, 3)
 			var sdoor := Vector2i(sc.x + 2, sc.y + 3)
@@ -7677,10 +7686,14 @@ func resolve_world_actions(hit: Dictionary, for_hover: bool = false, for_cid: St
 				var hr_now := int(clock.get_datetime().get("hour", 10))
 				var renov_now := shop.is_renovating_on_day(clock.get_current_day_key())
 				var open_now := (not renov_now) and IsleShopScript.is_store_open(hr_now, town_hall)
-				if open_now:
+				if shop.stage >= IsleShopScript.STAGE_T2 and open_now:
 					var stand_s := _find_building_front_door_pos(amap, sc.x, sc.y, 4, 3)
 					var face_s := amap.cell_center_world(sc.x + 2, sc.y + 2)
 					actions.append({"kind": "enter_shop_t2", "label": "进入：杂货铺", "icon": "shop", "stand_pos": stand_s, "face_pos": face_s})
+				var shop_rm := _make_remodel_street_action(amap, amap.get_placement_at(sc.x, sc.y))
+				if not shop_rm.is_empty():
+					actions.append(shop_rm)
+				if not actions.is_empty():
 					return actions
 
 		if not villagers.manager_only and tailor != null and tailor.stage >= IsleTailorScript.STAGE_OPEN and tailor.site_cell.x >= 0:
@@ -7693,6 +7706,9 @@ func resolve_world_actions(hit: Dictionary, for_hover: bool = false, for_cid: St
 				var stand_t := _find_building_front_door_pos(amap, tc_s.x, tc_s.y, 4, 3)
 				var face_t := amap.cell_center_world(tc_s.x + 2, tc_s.y + 2)
 				actions.append({"kind": "enter_tailor_shop", "label": "进入：云锦衣坊" if open_t else "衣坊已打烊", "icon": "scissors", "disabled": not open_t, "stand_pos": stand_t, "face_pos": face_t})
+				var tl_rm := _make_remodel_street_action(amap, amap.get_placement_at(tc_s.x, tc_s.y))
+				if not tl_rm.is_empty():
+					actions.append(tl_rm)
 				return actions
 
 		if cafe != null and cafe.is_open and cafe.building_cell.x >= 0:
@@ -7703,6 +7719,9 @@ func resolve_world_actions(hit: Dictionary, for_hover: bool = false, for_cid: St
 				var stand_hcf := _find_building_front_door_pos(amap, hcf_c.x, hcf_c.y, 4, 3)
 				var face_hcf := amap.cell_center_world(hcf_c.x + 2, hcf_c.y + 2)
 				actions.append({"kind": "enter_cafe_shop", "label": "进入潮音咖啡角", "icon": "coffee", "stand_pos": stand_hcf, "face_pos": face_hcf})
+				var cf_rm := _make_remodel_street_action(amap, amap.get_placement_at(hcf_c.x, hcf_c.y))
+				if not cf_rm.is_empty():
+					actions.append(cf_rm)
 				return actions
 
 	# 5b. Harbor North Plaza "潮音咖啡馆" (Always enterable on Harbor!)
@@ -8499,6 +8518,10 @@ func _execute_world_action(act: Dictionary) -> void:
 		ui_root.open_bulletin()
 		return
 	if is_visiting_home() and home_visit.ops.intercept(k,act):
+		return
+	if k == "remodel_street_facade":
+		if ui_root != null and not is_away_from_main_island() and not is_visiting_home():
+			ui_root.open_street_facade_remodel(String(act.get("pid", "")))
 		return
 	if k == "enter_tailor_shop":
 		enter_tailor_shop()
@@ -13393,6 +13416,8 @@ func enter_player_home(room_id: String = "main") -> Dictionary:
 	if ui_root != null and ui_root.hud != null:
 		ui_root.hud.clear_toast()
 	_stand_up_if_seated()
+	var home_pid := _get_player_house_placement_id()
+	interior_stage.set_home_party_walls(_compute_building_party_walls(home_pid))
 	var res = interior_stage.enter("home:player", room_id, "front")
 	if bool(res.get("ok", false)):
 		play_actor_interaction(player_actor, "interact_touch")
@@ -14615,6 +14640,7 @@ func _refresh_after_house_visual_change(rebuild_nav: bool = false, woke_bed: boo
 		_sync_world_visual_hooks()
 	_reconcile_runtime_home_refs_after_delivery(woke_bed)
 	if is_interior_active() and interior_stage.site_id == "home:player":
+		interior_stage.set_home_party_walls(_compute_building_party_walls(_get_player_house_placement_id()))
 		if concert == null or concert.active_indoor_song_id.is_empty() or not _house_has_any_jukebox():
 			_stop_indoor_jukebox_midi()
 		if not home.get_unlocked_rooms().has(interior_stage.room_id):
@@ -14681,6 +14707,97 @@ func check_and_deliver_house_renovation() -> Dictionary:
 	if bool(res.get("ok", false)) and bool(deliv.get("delivered", false)):
 		_on_house_renovation_delivered_visual(deliv)
 	return deliv
+
+
+func _make_remodel_street_action(amap: IsleTileMapScript, pd: Dictionary) -> Dictionary:
+	if amap == null or amap != tile_map or is_away_from_main_island() or is_visiting_home() or pd.is_empty():
+		return {}
+	var pk := String(pd.get("kind", ""))
+	if not IsleHouseBlueprintScript.STREET_FACADE_KINDS.has(pk) or bool(pd.get("on_plaza", false)):
+		return {}
+	var pid := String(pd.get("id", ""))
+	if pid.is_empty():
+		return {}
+	return {"kind": "remodel_street_facade", "pid": pid, "label": "街坊风貌改造", "icon": "palette", "immediate": true}
+
+
+func _get_player_house_placement_id() -> String:
+	if tile_map == null:
+		return ""
+	if onboarding != null and onboarding.player_tent_cell.x >= 0:
+		var pt := tile_map.get_placement_at(onboarding.player_tent_cell.x, onboarding.player_tent_cell.y)
+		var pt_id := String(pt.get("id", ""))
+		if not pt_id.is_empty():
+			return pt_id
+	for pk in tile_map.placements.keys():
+		var pd := tile_map.placements[pk] as Dictionary
+		if String(pd.get("kind", "")) == "player_house":
+			return String(pk)
+	return ""
+
+
+func _compute_building_party_walls(pid: String) -> Dictionary:
+	var amap := _active_outdoor_map()
+	if amap == null or pid.is_empty() or not amap.placements.has(pid):
+		return {"left": false, "right": false}
+	var pd := amap.placements[pid] as Dictionary
+	var cx := int(pd.get("cx", 0))
+	var cz := int(pd.get("cz", 0))
+	var bw := maxi(1, int(pd.get("w", 1)))
+	var bh := maxi(1, int(pd.get("h", 1)))
+	var bp := IsleHouseBlueprintScript._get_placement_blueprint(pd, homes)
+	var adj := IsleHouseBlueprintScript.compute_building_adjacency(amap, pid, cx, cz, bw, bh, bp, homes)
+	return {
+		"left": bool(adj.get("connect_left", false)),
+		"right": bool(adj.get("connect_right", false)),
+	}
+
+
+func remodel_street_facade_op(pid: String, cfg: Dictionary) -> Dictionary:
+	if is_away_from_main_island() or is_visiting_home() or tile_map == null:
+		return {"ok": false, "reason": "not_on_home_island"}
+	if pid.is_empty() or not tile_map.placements.has(pid):
+		return {"ok": false, "reason": "building_not_found"}
+	var pd := tile_map.placements[pid] as Dictionary
+	if not IsleHouseBlueprintScript.STREET_FACADE_KINDS.has(String(pd.get("kind", ""))) or bool(pd.get("on_plaza", false)):
+		return {"ok": false, "reason": "not_street_building"}
+	var res := session.commit_op("player", "street_facade_remodel", func() -> Dictionary:
+		return IsleHouseBlueprintScript.set_street_facade_override(tile_map, pid, cfg)
+	)
+	if bool(res.get("ok", false)):
+		if world_props != null:
+			world_props.call("_sync_one_prop", pid)
+			var cx := int(pd.get("cx", 0))
+			var cz := int(pd.get("cz", 0))
+			var bw := maxi(1, int(pd.get("w", 1)))
+			var bh := maxi(1, int(pd.get("h", 1)))
+			world_props.refresh_adjacent_buildings(Rect2i(cx, cz, bw, bh), tile_map.get_height(cx, cz), pid)
+		if ui_root != null:
+			ui_root.show_toast("街坊风貌已更新")
+		ValleyPocketUiTheme.play_sfx("confirm", self)
+	return res
+
+
+func reset_street_facade_op(pid: String) -> Dictionary:
+	if is_away_from_main_island() or is_visiting_home() or tile_map == null:
+		return {"ok": false, "reason": "not_on_home_island"}
+	if pid.is_empty() or not tile_map.placements.has(pid):
+		return {"ok": false, "reason": "building_not_found"}
+	var pd := tile_map.placements[pid] as Dictionary
+	var res := session.commit_op("player", "street_facade_remodel", func() -> Dictionary:
+		return IsleHouseBlueprintScript.clear_street_facade_override(tile_map, pid)
+	)
+	if bool(res.get("ok", false)):
+		if world_props != null:
+			world_props.call("_sync_one_prop", pid)
+			var cx := int(pd.get("cx", 0))
+			var cz := int(pd.get("cz", 0))
+			var bw := maxi(1, int(pd.get("w", 1)))
+			var bh := maxi(1, int(pd.get("h", 1)))
+			world_props.refresh_adjacent_buildings(Rect2i(cx, cz, bw, bh), tile_map.get_height(cx, cz), pid)
+		if ui_root != null:
+			ui_root.show_toast("已恢复默认街坊风貌")
+	return res
 
 
 func renovation_quote(bp: Dictionary, preferred_origin: Vector2i = Vector2i(-999, -999)) -> Dictionary:
@@ -16972,6 +17089,16 @@ func _on_visit_villager_house(vid: String) -> void:
 	var vrec := villagers.roster[vid] as Dictionary
 	var ugc_ids: Array = vrec.get("ugc_crafted", []) as Array
 	var rdict := IsleVillagerHousesScript.build_villager_interior_room_dict(vdef, ugc_ids)
+	var v_pid := ""
+	if tile_map != null:
+		for pk in tile_map.placements.keys():
+			var vpd := tile_map.placements[pk] as Dictionary
+			if String(vpd.get("kind", "")) == "villager_house" and String(vpd.get("npc_id", "")) == vid:
+				v_pid = String(pk)
+				break
+	var v_pw := _compute_building_party_walls(v_pid)
+	rdict["party_wall_left"] = bool(v_pw["left"])
+	rdict["party_wall_right"] = bool(v_pw["right"])
 	ui_root.close_all_modals()
 	var res = interior_stage.enter_custom_room("villager:%s" % vid, "%s的家" % db.get_npc_name(vid), rdict, false)
 	if bool(res.get("ok", false)):

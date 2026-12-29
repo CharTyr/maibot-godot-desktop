@@ -4374,6 +4374,8 @@ func _sync_one_prop(pid: String) -> void:
 			if ren_s != null:
 				bp_rev_now = maxi(bp_rev_now, int(ren_s.get("blueprint_rev")))
 			home_bp_sig = str(_resolve_player_house_blueprint(p).hash())
+	elif IsleHouseBlueprintScript.STREET_FACADE_KINDS.has(pk_now):
+		home_bp_sig = JSON.stringify(IsleHouseBlueprintScript.get_street_facade_config(tile_map, p))
 	var uc_now := 1 if bool(p.get("under_construction", false)) else 0
 	var hs_style_now := int(p.get("house_style_idx", p.get("style_idx", 0)))
 	var on_plaza_now := 1 if bool(p.get("on_plaza", false)) else 0
@@ -4861,22 +4863,97 @@ func hide_tent_ghost() -> void:
 		_ghost_node.visible = false
 
 
-func _populate_villager_house_visual(vh_piv: Node3D, st: Dictionary, bldg_id: String, on_plaza_vh: bool, is_ghost_preview: bool = false, adj_ctx: Dictionary = {}) -> void:
+func _mount_street_crown(piv: Node3D, spec: Dictionary, crown_id: String, is_preview: bool = false, default_sc: float = 1.08) -> void:
+	var opt := IsleHouseBlueprintScript.get_crown_option(crown_id)
+	var crn_blk := String(opt.get("block", ""))
+	var crn_var := String(opt.get("var", "default"))
+	if crn_blk.is_empty():
+		return
+	var rt := String(spec.get("roof_type", "gable"))
+	if crn_blk == "roof_dormer_gable" and rt in ["shed", "flat_parapet", "hip_pavilion", "dome_kasbah"]:
+		crn_blk = "roof_weathervane_spire"
+		crn_var = "verdigris_teal"
+	var crn_sc := default_sc if crn_blk == "chimney_stone" else (0.94 if crn_blk == "roof_dormer_gable" else (1.0 if crn_blk == "roof_skylight_glass" else 1.12))
+	var crn_p := OutdoorBuildingBuilder.compute_crown_placement(spec, crn_blk, crn_sc)
+	var crn_pos: Vector3 = crn_p["pos"] as Vector3
+	var crn_rot_y: float = float(crn_p["rot_y"])
+	var crn_px: float = float(crn_p.get("pitch_x_deg", 0.0))
+	var crn_rz: float = float(crn_p.get("rot_z_deg", 0.0))
+	if crn_blk == "roof_skylight_glass":
+		var sky := IsleHouseBlueprintScript.build_skylight_glass_node(catalog, false)
+		sky.position = crn_pos
+		sky.rotation_degrees = Vector3(crn_px, crn_rot_y, crn_rz)
+		sky.scale = Vector3.ONE * crn_sc
+		piv.add_child(sky)
+	else:
+		var inst := _add_catalog_piece(piv, crn_blk, crn_pos, crn_rot_y, Vector3.ONE * crn_sc, crn_var, is_preview)
+		if inst != null and (absf(crn_px) > 0.01 or absf(crn_rz) > 0.01):
+			inst.rotation_degrees = Vector3(crn_px, crn_rot_y, crn_rz)
+		if crn_blk == "chimney_stone" and not is_preview:
+			_attach_chimney_smoke(piv, crn_pos, crn_sc)
+
+
+func _mount_street_awning(
+	piv: Node3D,
+	awning_id: String,
+	door_x: float,
+	plinth_h: float,
+	fz: float,
+	cafe_y: float,
+	cafe_sx: float,
+	cafe_sz: float,
+	porch_sx: float,
+	is_preview: bool = false
+) -> Dictionary:
+	var opt := IsleHouseBlueprintScript.get_awning_option(awning_id)
+	var blk := String(opt.get("block", ""))
+	var v_s := String(opt.get("var", "default"))
+	if blk.is_empty():
+		return {"block": "", "porch_sx": 0.0}
+	if blk == "awning_striped_cafe_3m":
+		_add_catalog_piece(piv, blk, Vector3(door_x, cafe_y, fz + 0.04), 0.0, Vector3(cafe_sx, 1.00, cafe_sz), v_s, is_preview)
+	else:
+		_add_catalog_piece(piv, blk, Vector3(door_x, plinth_h, fz + 0.03), 0.0, Vector3(porch_sx, 0.98, 1.00), v_s, is_preview)
+	return {"block": blk, "porch_sx": porch_sx}
+
+
+func _populate_villager_house_visual(
+	vh_piv: Node3D,
+	st: Dictionary,
+	bldg_id: String,
+	on_plaza_vh: bool,
+	is_ghost_preview: bool = false,
+	adj_ctx: Dictionary = {},
+	facade_cfg: Dictionary = {}
+) -> void:
+	var connect_l := (not on_plaza_vh) and bool(adj_ctx.get("connect_left", false))
+	var connect_r := (not on_plaza_vh) and bool(adj_ctx.get("connect_right", false))
+	var base_w := 3.76 if on_plaza_vh else 5.24
+	var span := IsleHouseBlueprintScript.resolve_street_building_span(base_w, 6.0, connect_l, connect_r) if not on_plaza_vh else {"width_m": base_w, "offset_x": 0.0}
+	var eff_theme := String(facade_cfg.get("theme", st.get("theme", "timber_cream"))) if (not on_plaza_vh and not facade_cfg.is_empty()) else String(st.get("theme", "timber_cream"))
+	var eff_roof_type := String(facade_cfg.get("roof_type", st.get("roof_type", "gable"))) if (not on_plaza_vh and not facade_cfg.is_empty()) else String(st.get("roof_type", "gable"))
+	var eff_roof_ramp := String(st.get("roof_ramp", "roof_terracotta"))
+	if not on_plaza_vh and not facade_cfg.is_empty():
+		var rc_k := String(facade_cfg.get("roof_color", ""))
+		if IsleHouseBlueprintScript.ROOF_COLOR_TO_RAMP.has(rc_k):
+			eff_roof_ramp = String(IsleHouseBlueprintScript.ROOF_COLOR_TO_RAMP[rc_k])
 	var v_spec := {
 		"id": bldg_id,
 		"pos": [0.0, 0.0, 0.0],
-		"width_m": 3.76 if on_plaza_vh else 5.24,
+		"width_m": float(span["width_m"]),
 		"depth_m": 3.60 if on_plaza_vh else 3.80,
 		"floors": 1,
 		"floor_height_m": 4.00,
 		"plinth_height_m": 0.68,
-		"roof_type": String(st.get("roof_type", "gable")),
+		"roof_type": eff_roof_type,
 		"roof_height_m": 2.25,
 		"wing_mode": "none",
 		"recessed_porch": false,
-		"theme": String(st.get("theme", "timber_cream")),
-		"roof_ramp": String(st.get("roof_ramp", "roof_terracotta")),
+		"theme": eff_theme,
+		"roof_ramp": eff_roof_ramp,
 		"skip_facade_windows": true,
+		"connect_left": connect_l,
+		"connect_right": connect_r,
 	}
 	vh_piv.add_child(OutdoorBuildingBuilder.build_building_node(v_spec, catalog, false, is_ghost_preview))
 	var fz := OutdoorBuildingBuilder.compute_front_wall_local_z(v_spec, 0)
@@ -4886,46 +4963,576 @@ func _populate_villager_house_visual(vh_piv: Node3D, st: Dictionary, bldg_id: St
 	var door_hw := (1.34 * door_sc) if is_fr else (0.983 * door_sc)
 	_add_catalog_piece(vh_piv, door_bid, Vector3(0.0, 0.68, fz), 0.0, Vector3.ONE * door_sc, String(st.get("door_var", "default")), is_ghost_preview)
 	_add_catalog_piece(vh_piv, "stone_steps_2m", Vector3(0.0, 0.0, fz + 0.56), 0.0, Vector3(0.92, 0.70, 0.54), "default", is_ghost_preview)
-	var awn := String(st.get("awning", ""))
-	if not awn.is_empty():
-		if awn == "awning_striped_cafe_3m":
-			var awn_sx := clampf((door_hw * 2.02) / 3.24, 0.64, 0.84)
-			_add_catalog_piece(vh_piv, awn, Vector3(0.0, 3.52, fz + 0.03), 0.0, Vector3(awn_sx, 0.98, 1.00), String(st.get("awning_var", "default")), is_ghost_preview)
-		else:
-			var p_sx := 0.92 if is_fr else 0.86
+	if not on_plaza_vh and not facade_cfg.is_empty():
+		var awn_id := String(facade_cfg.get("awning_style", "none"))
+		var awn_sx := clampf((door_hw * 2.02) / 3.24, 0.64, 0.84)
+		var p_sx := 0.92 if is_fr else 0.86
+		var awn_res := _mount_street_awning(vh_piv, awn_id, 0.0, 0.68, fz, 3.52, awn_sx, 1.00, p_sx, is_ghost_preview)
+		if String(awn_res["block"]) == "porch_awning_2m":
 			door_hw = maxf(door_hw, 1.334 * p_sx + 0.03)
-			_add_catalog_piece(vh_piv, awn, Vector3(0.0, 0.68, fz + 0.03), 0.0, Vector3(p_sx, 0.98, 1.00), String(st.get("awning_var", "default")), is_ghost_preview)
+	else:
+		var awn := String(st.get("awning", ""))
+		if not awn.is_empty():
+			if awn == "awning_striped_cafe_3m":
+				var awn_sx := clampf((door_hw * 2.02) / 3.24, 0.64, 0.84)
+				_add_catalog_piece(vh_piv, awn, Vector3(0.0, 3.52, fz + 0.03), 0.0, Vector3(awn_sx, 0.98, 1.00), String(st.get("awning_var", "default")), is_ghost_preview)
+			else:
+				var p_sx := 0.92 if is_fr else 0.86
+				door_hw = maxf(door_hw, 1.334 * p_sx + 0.03)
+				_add_catalog_piece(vh_piv, awn, Vector3(0.0, 0.68, fz + 0.03), 0.0, Vector3(p_sx, 0.98, 1.00), String(st.get("awning_var", "default")), is_ghost_preview)
 	var win := String(st.get("window", "window_shutters_flowerbox"))
 	var win_v := String(st.get("window_var", "default"))
 	var raw_hw := 1.157 if win == "window_bay_oriel" else (0.92 if win == "window_shutters_flowerbox" else (0.815 if win == "window_round_rose" else 0.60))
 	var in_x := door_hw + 0.06
-	var out_x := float(v_spec.width_m) * 0.5 - 0.12
-	var wx_abs := (in_x + out_x) * 0.5
-	var avail_hw := maxf(0.32, (out_x - in_x) * 0.5)
+	var half_bw := float(v_spec.width_m) * 0.5
 	var win_sc_y := 0.76 if win == "window_round_rose" else (0.84 if win == "window_bay_oriel" else 0.94)
-	var win_sc_x := clampf(avail_hw / maxf(raw_hw, 0.35), 0.20 if on_plaza_vh else 0.50, win_sc_y)
 	var win_y := 2.38 if win == "window_bay_oriel" else 2.52
-	_add_catalog_piece(vh_piv, win, Vector3(-wx_abs, win_y, fz), 0.0, Vector3(win_sc_x, win_sc_y, win_sc_y), win_v, is_ghost_preview)
-	_add_catalog_piece(vh_piv, win, Vector3(wx_abs, win_y, fz), 0.0, Vector3(win_sc_x, win_sc_y, win_sc_y), win_v, is_ghost_preview)
+	for sgn in [-1.0, 1.0]:
+		var side_conn := connect_l if sgn < 0.0 else connect_r
+		var out_x := half_bw - (0.34 if side_conn else 0.12)
+		var wx_abs := (in_x + out_x) * 0.5
+		var avail_hw := maxf(0.32, (out_x - in_x) * 0.5)
+		var win_sc_x := clampf(avail_hw / maxf(raw_hw, 0.35), 0.20 if on_plaza_vh else 0.50, win_sc_y)
+		_add_catalog_piece(vh_piv, win, Vector3(sgn * wx_abs, win_y, fz), 0.0, Vector3(win_sc_x, win_sc_y, win_sc_y), win_v, is_ghost_preview)
 	var rear_win := "window_shutters_flowerbox" if win == "window_bay_oriel" else win
 	var rear_var := "default" if win == "window_bay_oriel" else win_v
 	_add_catalog_piece(vh_piv, rear_win, Vector3(0.0, 2.52, -fz), 180.0, Vector3.ONE * 0.86, rear_var, is_ghost_preview)
-	var crown := String(st.get("crown", "chimney_stone"))
-	if not crown.is_empty():
-		var crn_sc := 1.08 if crown != "roof_dormer_gable" else 0.94
-		var crn_p := OutdoorBuildingBuilder.compute_crown_placement(v_spec, crown, crn_sc)
-		var crn_pos: Vector3 = crn_p["pos"] as Vector3
-		var crn_rot_y: float = float(crn_p["rot_y"])
-		_add_catalog_piece(vh_piv, crown, crn_pos, crn_rot_y, Vector3.ONE * crn_sc, String(st.get("crown_var", "default")), is_ghost_preview)
-		if crown == "chimney_stone" and not is_ghost_preview:
-			_attach_chimney_smoke(vh_piv, crn_pos, crn_sc)
+	if not on_plaza_vh and not facade_cfg.is_empty():
+		_mount_street_crown(vh_piv, v_spec, String(facade_cfg.get("crown_style", "chimney_stone")), is_ghost_preview, 1.08)
+	else:
+		var crown := String(st.get("crown", "chimney_stone"))
+		if not crown.is_empty():
+			var crn_sc := 1.08 if crown != "roof_dormer_gable" else 0.94
+			var crn_p := OutdoorBuildingBuilder.compute_crown_placement(v_spec, crown, crn_sc)
+			var crn_pos: Vector3 = crn_p["pos"] as Vector3
+			var crn_rot_y: float = float(crn_p["rot_y"])
+			_add_catalog_piece(vh_piv, crown, crn_pos, crn_rot_y, Vector3.ONE * crn_sc, String(st.get("crown_var", "default")), is_ghost_preview)
+			if crown == "chimney_stone" and not is_ghost_preview:
+				_attach_chimney_smoke(vh_piv, crn_pos, crn_sc)
 	var yp := "" if on_plaza_vh else String(st.get("yard_prop", "prop_flowerpots"))
 	if not yp.is_empty():
-		var yp_x := 2.12 - (0.24 if bool(adj_ctx.get("touch_right", false)) else 0.0)
+		var yp_x := minf(2.12, half_bw - 0.52) - (0.24 if bool(adj_ctx.get("touch_right", false)) else 0.0)
 		var yp_y := 0.085 if bool(adj_ctx.get("has_shared_plinth", false)) else 0.0
 		var yp_n := _add_catalog_piece(vh_piv, yp, Vector3(yp_x, yp_y, fz + 0.60), -18.0, Vector3.ONE * 1.00, "default", is_ghost_preview)
 		if yp_n != null and not is_ghost_preview:
 			_attach_model_solid_collider(vh_piv, yp_n, "VhYardPropSolid", 0.05, 1.40)
+
+
+func _populate_shop_t1_visual(s1_piv: Node3D, facade_cfg: Dictionary, adj_ctx: Dictionary, is_preview: bool = false) -> void:
+	var connect_l := bool(adj_ctx.get("connect_left", false))
+	var connect_r := bool(adj_ctx.get("connect_right", false))
+	var touch_r := bool(adj_ctx.get("touch_right", false))
+	var has_plinth := bool(adj_ctx.get("has_shared_plinth", false))
+	var plinth_y := 0.085 if has_plinth else 0.0
+	var span := IsleHouseBlueprintScript.resolve_street_building_span(6.60, 8.0, connect_l, connect_r)
+	var eff_w := float(span["width_m"])
+	var half_w := eff_w * 0.5
+	var eff_theme := String(facade_cfg.get("theme", "butter_bakery"))
+	var eff_rt := String(facade_cfg.get("roof_type", "gable_wide"))
+	var eff_rr := String(IsleHouseBlueprintScript.ROOF_COLOR_TO_RAMP.get(String(facade_cfg.get("roof_color", "moss_green")), "roof_moss_green"))
+	var fz_s1 := 2.05
+	if catalog != null:
+		var s_spec := {
+			"id": "shop_t1_bldg",
+			"pos": [0.0, 0.0, 0.0],
+			"width_m": eff_w,
+			"depth_m": 4.1,
+			"floors": 1,
+			"floor_height_m": 4.15,
+			"plinth_height_m": 0.72,
+			"roof_type": eff_rt,
+			"roof_height_m": 2.45,
+			"theme": eff_theme,
+			"roof_ramp": eff_rr,
+			"connect_left": connect_l,
+			"connect_right": connect_r,
+		}
+		s1_piv.add_child(OutdoorBuildingBuilder.build_building_node(s_spec, catalog, false, is_preview))
+		fz_s1 = OutdoorBuildingBuilder.compute_front_wall_local_z(s_spec, 0)
+		_mount_street_crown(s1_piv, s_spec, String(facade_cfg.get("crown_style", "spire_teal")), is_preview, 1.12)
+		_add_catalog_piece(s1_piv, "door_double_glass_french", Vector3(-0.58, 0.72, fz_s1), 0.0, Vector3.ONE * 1.00, "sage_conservatory", is_preview)
+		_add_catalog_piece(s1_piv, "stone_steps_2m", Vector3(-0.58, 0.0, fz_s1 + 0.64), 0.0, Vector3(1.02, 0.74, 0.62), "default", is_preview)
+		_mount_street_awning(s1_piv, String(facade_cfg.get("awning_style", "cafe_teal")), -0.58, 0.72, fz_s1, 3.74, 0.96, 1.04, 1.02, is_preview)
+		_add_catalog_piece(s1_piv, "window_bay_oriel", Vector3(2.08, 2.32, fz_s1), 0.0, Vector3(0.86, 0.98, 0.98), "moss_roof", is_preview)
+		_add_catalog_piece(s1_piv, "window_shutters_flowerbox", Vector3(0.0, 2.58, -fz_s1), 180.0, Vector3.ONE * 0.96, "default", is_preview)
+		var sign_pos := Vector3(half_w - 0.34, 3.25, fz_s1 + 0.02) if connect_r else Vector3(half_w + 0.08, 3.16, 0.90)
+		var sign_ry := -36.0 if connect_r else 90.0
+		var sign_n := _add_catalog_piece(s1_piv, "wall_shop_signboard", sign_pos, sign_ry, Vector3.ONE * 1.14, "tea_house", is_preview)
+		if sign_n != null:
+			sign_n.name = "ShopSignboard"
+			sign_n.set_meta("signboard_relocated", connect_r)
+		var lamp_x := (half_w - 0.44) if connect_r else ((half_w - 0.12) if touch_r else (half_w + 0.16))
+		_add_catalog_piece(s1_piv, "lantern_pole_wood", Vector3(lamp_x, plinth_y, fz_s1 + 0.66), -145.0, Vector3.ONE * 1.12, "default", is_preview)
+		if not is_preview:
+			_add_solid_box_collider(s1_piv, "ShopT1LampSolid", Vector3(0.36, 2.05, 0.36), Vector3(lamp_x, plinth_y + 1.02, fz_s1 + 0.66))
+		var s1_bread := _add_catalog_piece(s1_piv, "prop_bread_basket", Vector3(1.95, plinth_y, fz_s1 + 0.72), -12.0, Vector3.ONE * 1.12, "default", is_preview)
+		if s1_bread != null and not is_preview:
+			_attach_model_solid_collider(s1_piv, s1_bread, "ShopT1BreadSolid", 0.04, 1.10)
+		var s1_pots := _add_catalog_piece(s1_piv, "prop_flowerpots", Vector3(-2.00, plinth_y, fz_s1 + 0.66), 14.0, Vector3.ONE * 1.06, "default", is_preview)
+		if s1_pots != null and not is_preview:
+			_attach_model_solid_collider(s1_piv, s1_pots, "ShopT1PotsSolid", 0.05, 1.15)
+		if not is_preview:
+			var sl := OmniLight3D.new()
+			sl.position = Vector3(-0.38, 3.05, fz_s1 + 0.55)
+			sl.light_color = Color("#FFB454"); sl.light_energy = 0.46; sl.omni_range = 3.8; sl.omni_attenuation = 1.80
+			s1_piv.add_child(sl)
+	var db_body := _make_box_mesh(Vector3(0.84, 0.96, 0.66), Color(0.36, 0.58, 0.68))
+	db_body.position = Vector3(-2.88, plinth_y + 0.48, fz_s1 + 0.54); s1_piv.add_child(db_body)
+	var db_lid := _make_box_mesh(Vector3(0.92, 0.14, 0.74), Color(0.54, 0.40, 0.26))
+	db_lid.position = Vector3(-2.88, plinth_y + 1.00, fz_s1 + 0.54); db_lid.rotation.x = 0.12; s1_piv.add_child(db_lid)
+	var db_slot := _make_box_mesh(Vector3(0.54, 0.10, 0.08), Color(0.92, 0.78, 0.44))
+	db_slot.position = Vector3(-2.88, plinth_y + 0.76, fz_s1 + 0.87); s1_piv.add_child(db_slot)
+	if not is_preview:
+		_add_solid_box_collider(s1_piv, "ShopT1DropBoxSolid", Vector3(0.92, 1.12, 0.74), Vector3(-2.88, plinth_y + 0.56, fz_s1 + 0.54))
+
+
+func _populate_shop_t2_visual(s2_piv: Node3D, facade_cfg: Dictionary, adj_ctx: Dictionary, is_preview: bool = false) -> void:
+	var connect_l := bool(adj_ctx.get("connect_left", false))
+	var connect_r := bool(adj_ctx.get("connect_right", false))
+	var touch_l := bool(adj_ctx.get("touch_left", false))
+	var touch_r := bool(adj_ctx.get("touch_right", false))
+	var has_plinth := bool(adj_ctx.get("has_shared_plinth", false))
+	var plinth_y := 0.085 if has_plinth else 0.0
+	var span := IsleHouseBlueprintScript.resolve_street_building_span(6.85, 8.0, connect_l, connect_r)
+	var eff_w := float(span["width_m"])
+	var half_w := eff_w * 0.5
+	var eff_theme := String(facade_cfg.get("theme", "butter_bakery"))
+	var eff_rt := String(facade_cfg.get("roof_type", "mansard"))
+	var eff_rr := String(IsleHouseBlueprintScript.ROOF_COLOR_TO_RAMP.get(String(facade_cfg.get("roof_color", "slate_blue")), "roof_slate_blue"))
+	var eff_crown := String(facade_cfg.get("crown_style", "spire_teal"))
+	var fz0 := 2.10
+	if catalog != null:
+		var t2_spec := {
+			"id": "shop_t2_bldg",
+			"pos": [0.0, 0.0, 0.0],
+			"width_m": eff_w,
+			"depth_m": 4.2,
+			"floors": 2,
+			"floor_height_m": 3.25,
+			"plinth_height_m": 0.74,
+			"jetty_2f": true,
+			"roof_type": eff_rt,
+			"roof_height_m": 2.30,
+			"wing_mode": "none",
+			"theme": eff_theme,
+			"roof_ramp": eff_rr,
+			"connect_left": connect_l,
+			"connect_right": connect_r,
+		}
+		if eff_theme == "butter_bakery":
+			t2_spec["wall_ramp"] = "wall_butter"
+			t2_spec["trim_ramp"] = "wood_cedar"
+		s2_piv.add_child(OutdoorBuildingBuilder.build_building_node(t2_spec, catalog, false, is_preview))
+		fz0 = OutdoorBuildingBuilder.compute_front_wall_local_z(t2_spec, 0)
+		var fz1 := fz0 + 0.14
+		_add_catalog_piece(s2_piv, "door_double_glass_french", Vector3(-0.62, 0.74, fz0), 0.0, Vector3.ONE * 0.98, "oak_classic", is_preview)
+		_add_catalog_piece(s2_piv, "stone_steps_2m", Vector3(-0.62, 0.0, fz0 + 0.64), 0.0, Vector3(1.02, 0.74, 0.62), "default", is_preview)
+		_mount_street_awning(s2_piv, String(facade_cfg.get("awning_style", "cafe_ochre")), -0.62, 0.74, fz0, 3.74, 0.96, 1.04, 1.02, is_preview)
+		var sb_frm := _make_palette_box(Vector3(2.22, 0.80, 0.12), "wood_dark")
+		sb_frm.position = Vector3(0.0, 4.98, fz1 + 0.11); s2_piv.add_child(sb_frm)
+		var sb_in := _make_palette_box(Vector3(1.98, 0.58, 0.12), "wall_cream")
+		sb_in.position = Vector3(0.0, 4.98, fz1 + 0.13); s2_piv.add_child(sb_in)
+		var sb_emb := _make_palette_box(Vector3(0.40, 0.40, 0.12), "brass_gold")
+		sb_emb.position = Vector3(0.0, 4.98, fz1 + 0.16); s2_piv.add_child(sb_emb)
+		var sign_pos := Vector3(half_w - 0.34, 4.10, fz1 + 0.02) if connect_r else Vector3(half_w + 0.095, 4.35, 0.90)
+		var sign_ry := -36.0 if connect_r else 90.0
+		var sign_n := _add_catalog_piece(s2_piv, "wall_shop_signboard", sign_pos, sign_ry, Vector3.ONE * 1.20, "tea_house", is_preview)
+		if sign_n != null:
+			sign_n.name = "ShopSignboard"
+			sign_n.set_meta("signboard_relocated", connect_r)
+		for sx_w in [-2.22, 2.22]:
+			_add_catalog_piece(s2_piv, "window_arched_2f", Vector3(sx_w, 5.06, fz1), 0.0, Vector3.ONE * 1.04, "oak_light", is_preview)
+			_add_catalog_piece(s2_piv, "wall_balcony_wood_2m", Vector3(sx_w, 4.12, fz1 + 0.06), 0.0, Vector3.ONE * 0.80, "sage_rail", is_preview)
+		if eff_crown == "spire_teal" and eff_rt == "mansard":
+			var s2_dormer := OutdoorBuildingBuilder.compute_crown_placement(t2_spec, "roof_dormer_gable", 0.96)
+			_add_catalog_piece(s2_piv, "roof_dormer_gable", s2_dormer["pos"] as Vector3, 0.0, Vector3.ONE * 0.96, "slate_blue", is_preview)
+			var s2_spire := OutdoorBuildingBuilder.compute_crown_placement(t2_spec, "roof_weathervane_spire", 1.14)
+			_add_catalog_piece(s2_piv, "roof_weathervane_spire", s2_spire["pos"] as Vector3, 0.0, Vector3.ONE * 1.14, "verdigris_teal", is_preview)
+		else:
+			_mount_street_crown(s2_piv, t2_spec, eff_crown, is_preview, 1.12)
+		_add_catalog_piece(s2_piv, "window_bay_oriel", Vector3(2.12, 2.30, fz0), 0.0, Vector3(0.86, 0.98, 0.98), "terracotta_roof", is_preview)
+		_add_catalog_piece(s2_piv, "window_shutters_flowerbox", Vector3(0.0, 2.58, -fz0), 180.0, Vector3.ONE * 0.96, "default", is_preview)
+		_add_catalog_piece(s2_piv, "window_arched_2f", Vector3(0.0, 5.06, -fz1), 180.0, Vector3.ONE * 0.98, "oak_light", is_preview)
+		var stand_b := _make_palette_box(Vector3(1.72, 0.62, 0.72), "wood_oak")
+		stand_b.position = Vector3(2.08, plinth_y + 0.31, fz0 + 0.68); s2_piv.add_child(stand_b)
+		if not is_preview:
+			_add_solid_box_collider(s2_piv, "ShopT2StandSolid", Vector3(1.74, 0.96, 0.74), Vector3(2.08, plinth_y + 0.48, fz0 + 0.68))
+		_add_catalog_piece(s2_piv, "prop_bread_basket", Vector3(1.66, plinth_y + 0.62, fz0 + 0.68), -10.0, Vector3.ONE * 0.94, "default", is_preview)
+		_add_catalog_piece(s2_piv, "prop_flowerpots", Vector3(2.48, plinth_y + 0.62, fz0 + 0.68), 14.0, Vector3.ONE * 0.90, "default", is_preview)
+		_add_catalog_piece(s2_piv, "lantern_wall_iron", Vector3(-2.18, 2.74, fz0 + 0.05), 0.0, Vector3.ONE * 1.04, "default", is_preview)
+		_add_catalog_piece(s2_piv, "lantern_wall_iron", Vector3(0.90, 2.74, fz0 + 0.05), 0.0, Vector3.ONE * 1.04, "default", is_preview)
+		var lamp_l_x := -(half_w - 0.44) if connect_l else (-(half_w - 0.185) if touch_l else -(half_w + 0.095))
+		var lamp_r_x := (half_w - 0.44) if connect_r else ((half_w - 0.185) if touch_r else (half_w + 0.095))
+		_add_catalog_piece(s2_piv, "lantern_pole_wood", Vector3(lamp_l_x, plinth_y, fz0 + 0.66), 25.0, Vector3.ONE * 1.12, "default", is_preview)
+		_add_catalog_piece(s2_piv, "lantern_pole_wood", Vector3(lamp_r_x, plinth_y, fz0 + 0.66), -145.0, Vector3.ONE * 1.12, "default", is_preview)
+		if not is_preview:
+			_add_solid_box_collider(s2_piv, "ShopT2LampLSolid", Vector3(0.36, 2.05, 0.36), Vector3(lamp_l_x, plinth_y + 1.02, fz0 + 0.66))
+			_add_solid_box_collider(s2_piv, "ShopT2LampRSolid", Vector3(0.36, 2.05, 0.36), Vector3(lamp_r_x, plinth_y + 1.02, fz0 + 0.66))
+			var l_t2 := OmniLight3D.new()
+			l_t2.position = Vector3(-0.56, 3.22, fz0 + 0.65)
+			l_t2.light_color = Color("#FFBA5E"); l_t2.light_energy = 0.52; l_t2.omni_range = 4.4; l_t2.omni_attenuation = 1.75
+			s2_piv.add_child(l_t2)
+	var db2 := _make_palette_box(Vector3(0.86, 1.02, 0.66), "fabric_teal")
+	db2.position = Vector3(-2.90, plinth_y + 0.51, fz0 + 0.54); s2_piv.add_child(db2)
+	var db2_top := _make_palette_box(Vector3(0.94, 0.14, 0.74), "wood_cedar")
+	db2_top.position = Vector3(-2.90, plinth_y + 1.06, fz0 + 0.54); db2_top.rotation.x = 0.12; s2_piv.add_child(db2_top)
+	var db2_slot := _make_palette_box(Vector3(0.54, 0.10, 0.08), "brass_gold")
+	db2_slot.position = Vector3(-2.90, plinth_y + 0.78, fz0 + 0.87); s2_piv.add_child(db2_slot)
+	if not is_preview:
+		_add_solid_box_collider(s2_piv, "ShopT2DropBoxSolid", Vector3(0.94, 1.16, 0.74), Vector3(-2.90, plinth_y + 0.58, fz0 + 0.54))
+
+
+func _populate_tailor_shop_visual(ts_piv: Node3D, facade_cfg: Dictionary, adj_ctx: Dictionary, is_preview: bool = false) -> void:
+	if catalog == null:
+		return
+	var connect_l := bool(adj_ctx.get("connect_left", false))
+	var connect_r := bool(adj_ctx.get("connect_right", false))
+	var has_plinth := bool(adj_ctx.get("has_shared_plinth", false))
+	var plinth_y := 0.085 if has_plinth else 0.0
+	var span := IsleHouseBlueprintScript.resolve_street_building_span(6.50, 8.0, connect_l, connect_r)
+	var eff_w := float(span["width_m"])
+	var half_w := eff_w * 0.5
+	var eff_theme := String(facade_cfg.get("theme", "blush_townhouse"))
+	var eff_rt := String(facade_cfg.get("roof_type", "gambrel"))
+	var eff_rr := String(IsleHouseBlueprintScript.ROOF_COLOR_TO_RAMP.get(String(facade_cfg.get("roof_color", "berry_red")), "roof_berry_red"))
+	var t_spec := {
+		"id": "tailor_shop_bldg",
+		"pos": [0.0, 0.0, 0.0],
+		"width_m": eff_w,
+		"depth_m": 4.0,
+		"floors": 1,
+		"floor_height_m": 4.20,
+		"plinth_height_m": 0.72,
+		"roof_type": eff_rt,
+		"roof_height_m": 2.50,
+		"wing_mode": "none",
+		"recessed_porch": false,
+		"theme": eff_theme,
+		"roof_ramp": eff_rr,
+		"connect_left": connect_l,
+		"connect_right": connect_r,
+	}
+	if eff_theme == "blush_townhouse":
+		t_spec["wall_ramp"] = "wall_blush"
+		t_spec["trim_ramp"] = "wood_cedar"
+	ts_piv.add_child(OutdoorBuildingBuilder.build_building_node(t_spec, catalog, false, is_preview))
+	var fz := OutdoorBuildingBuilder.compute_front_wall_local_z(t_spec, 0)
+	for wx_b in [-2.06, 2.06]:
+		var wain := _make_palette_box(Vector3(2.22, 0.86, 0.14), "terracotta_pot")
+		wain.position = Vector3(wx_b, 1.15, fz + 0.02); ts_piv.add_child(wain)
+	_add_catalog_piece(ts_piv, "door_oak_entry", Vector3(0.0, 0.72, fz), 0.0, Vector3.ONE * 1.04, "berry_door", is_preview)
+	_add_catalog_piece(ts_piv, "stone_steps_2m", Vector3(0.0, 0.0, fz + 0.64), 0.0, Vector3(1.00, 0.74, 0.62), "default", is_preview)
+	_mount_street_awning(ts_piv, String(facade_cfg.get("awning_style", "cafe_default")), 0.0, 0.72, fz, 3.68, 0.74, 1.04, 0.92, is_preview)
+	_add_catalog_piece(ts_piv, "window_shutters_flowerbox", Vector3(0.0, 2.58, -fz), 180.0, Vector3.ONE * 0.96, "coral_shutter", is_preview)
+	for wi in range(2):
+		var xw := -2.06 if wi == 0 else 2.06
+		var w_bk := _make_palette_box(Vector3(1.42, 1.62, 0.05), "wall_cream")
+		w_bk.position = Vector3(xw, 2.24, fz + 0.035); ts_piv.add_child(w_bk)
+		var w_stage := _make_palette_box(Vector3(1.38, 0.08, 0.20), "wood_oak")
+		w_stage.position = Vector3(xw, 1.48, fz + 0.16); ts_piv.add_child(w_stage)
+		for j_s in [-1.0, 1.0]:
+			var w_jamb := _make_palette_box(Vector3(0.12, 1.60, 0.30), "wood_cedar")
+			w_jamb.position = Vector3(xw + j_s * 0.75, 2.24, fz + 0.15); ts_piv.add_child(w_jamb)
+		var w_top := _make_palette_box(Vector3(1.66, 0.13, 0.32), "wood_cedar")
+		w_top.position = Vector3(xw, 3.105, fz + 0.16); ts_piv.add_child(w_top)
+		var w_bot := _make_palette_box(Vector3(1.66, 0.13, 0.32), "wood_cedar")
+		w_bot.position = Vector3(xw, 1.375, fz + 0.16); ts_piv.add_child(w_bot)
+		var m_post := _make_palette_box(Vector3(0.10, 1.08, 0.10), "wood_oak")
+		m_post.position = Vector3(xw, 2.02, fz + 0.16); ts_piv.add_child(m_post)
+		if wi == 0:
+			var bust := _make_palette_box(Vector3(0.42, 0.44, 0.18), "fabric_cream")
+			bust.position = Vector3(xw, 2.28, fz + 0.16); ts_piv.add_child(bust)
+			var dress := _make_palette_box(Vector3(0.52, 0.50, 0.20), "fabric_coral")
+			dress.position = Vector3(xw, 1.88, fz + 0.165); ts_piv.add_child(dress)
+		else:
+			var coat := _make_palette_box(Vector3(0.48, 0.62, 0.19), "fabric_teal")
+			coat.position = Vector3(xw, 2.12, fz + 0.16); ts_piv.add_child(coat)
+			var scarf := _make_palette_box(Vector3(0.28, 0.15, 0.21), "fabric_navy")
+			scarf.position = Vector3(xw, 2.40, fz + 0.165); ts_piv.add_child(scarf)
+		var glass := _make_box_mesh(Vector3(1.36, 1.58, 0.02), Color("#CBE8F6", 0.28), true)
+		glass.position = Vector3(xw, 2.24, fz + 0.285); ts_piv.add_child(glass)
+		if not is_preview:
+			var wl := OmniLight3D.new()
+			wl.position = Vector3(xw, 2.74, fz + 0.32)
+			wl.light_color = Color("#FFC978"); wl.light_energy = 0.36; wl.omni_range = 2.6; wl.omni_attenuation = 1.8
+			ts_piv.add_child(wl)
+	var g_pl_y := 4.55 if eff_rt in ["hip_pavilion", "mansard", "shed"] else 5.18
+	var g_pl_z := fz + (0.11 if g_pl_y < 4.90 else 0.18)
+	var g_pl := _make_palette_box(Vector3(1.58, 0.68, 0.10), "wood_dark")
+	g_pl.position = Vector3(0.0, g_pl_y, g_pl_z); ts_piv.add_child(g_pl)
+	var sc1 := _make_palette_box(Vector3(0.64, 0.10, 0.06), "brass_gold")
+	sc1.position = Vector3(0.0, g_pl_y, g_pl_z + 0.06); sc1.rotation_degrees.z = 28.0; ts_piv.add_child(sc1)
+	var sc2 := _make_palette_box(Vector3(0.64, 0.10, 0.06), "brass_gold")
+	sc2.position = Vector3(0.0, g_pl_y, g_pl_z + 0.06); sc2.rotation_degrees.z = -28.0; ts_piv.add_child(sc2)
+	_mount_street_crown(ts_piv, t_spec, String(facade_cfg.get("crown_style", "none")), is_preview, 1.08)
+	var sign_pos := Vector3(half_w - 0.34, 3.45, fz + 0.02) if connect_r else Vector3(half_w + 0.07, 3.22, 0.85)
+	var sign_ry := -36.0 if connect_r else 90.0
+	var sign_n := _add_catalog_piece(ts_piv, "wall_shop_signboard", sign_pos, sign_ry, Vector3.ONE * 1.08, "berry_inn", is_preview)
+	if sign_n != null:
+		sign_n.name = "ShopSignboard"
+		sign_n.set_meta("signboard_relocated", connect_r)
+	var sw_rig := Node3D.new()
+	sw_rig.name = "SpinningWheelRig"
+	sw_rig.position = Vector3(-2.40, plinth_y, fz + 0.64)
+	sw_rig.rotation_degrees.y = 18.0
+	var sw_base := _make_palette_box(Vector3(0.78, 0.10, 0.36), "wood_oak")
+	sw_base.position = Vector3(0.0, 0.38, 0.0); sw_rig.add_child(sw_base)
+	for lx in [-0.28, 0.28]:
+		var leg := _make_palette_box(Vector3(0.08, 0.42, 0.08), "wood_dark")
+		leg.position = Vector3(lx, 0.21, 0.0); sw_rig.add_child(leg)
+	var wpiv := Node3D.new()
+	wpiv.name = "WheelPivot"
+	wpiv.position = Vector3(-0.16, 0.78, 0.0)
+	for seg in range(8):
+		var sa := float(seg) * TAU / 8.0
+		var rim := _make_palette_box(Vector3(0.28, 0.055, 0.055), "wood_cedar")
+		rim.position = Vector3(cos(sa) * 0.34, sin(sa) * 0.34, 0.0)
+		rim.rotation.z = sa + PI * 0.5
+		wpiv.add_child(rim)
+	for spk in [0.0, PI * 0.25, PI * 0.5, PI * 0.75]:
+		var s_bar := _make_palette_box(Vector3(0.66, 0.045, 0.045), "wood_cedar")
+		s_bar.rotation.z = spk; wpiv.add_child(s_bar)
+	_merge_static_landmark_meshes(wpiv, "WheelSpokesStatic")
+	sw_rig.add_child(wpiv)
+	if not is_preview:
+		_spinning_wheel_pivot = wpiv
+	var yarn := _make_palette_box(Vector3(0.16, 0.14, 0.14), "fabric_cream")
+	yarn.position = Vector3(0.24, 0.54, 0.0); sw_rig.add_child(yarn)
+	if not is_preview:
+		_add_solid_box_collider(sw_rig, "SpinningWheelSolid", Vector3(0.84, 1.15, 0.46), Vector3(0.0, 0.58, 0.0))
+	_merge_static_landmark_meshes(sw_rig, "SpinWheelFrameStatic", [wpiv])
+	ts_piv.add_child(sw_rig)
+	var fb_rig := Node3D.new()
+	fb_rig.name = "FabricBoltRack"
+	fb_rig.position = Vector3(2.44, plinth_y, fz + 0.64)
+	fb_rig.rotation_degrees.y = -16.0
+	var rack_f := _make_palette_box(Vector3(0.96, 1.12, 0.10), "wood_cedar")
+	rack_f.position = Vector3(0.0, 0.56, -0.18); fb_rig.add_child(rack_f)
+	var bolt_ramps := ["fabric_coral", "fabric_teal", "fabric_ochre"]
+	for bi in range(3):
+		var bx := -0.28 + float(bi) * 0.28
+		var bolt := _make_palette_box(Vector3(0.22, 0.92, 0.22), bolt_ramps[bi])
+		bolt.position = Vector3(bx, 0.48, 0.04); bolt.rotation_degrees.x = -12.0; fb_rig.add_child(bolt)
+		var core := _make_palette_box(Vector3(0.12, 0.94, 0.12), "fabric_cream")
+		core.position = Vector3(bx, 0.48, 0.04); core.rotation_degrees.x = -12.0; fb_rig.add_child(core)
+	if not is_preview:
+		_add_solid_box_collider(fb_rig, "FabricRackSolid", Vector3(1.00, 1.15, 0.54), Vector3(0.0, 0.58, 0.0))
+	_merge_static_landmark_meshes(fb_rig, "FabricRackStatic")
+	ts_piv.add_child(fb_rig)
+	var ts_excl: Array[Node] = [sw_rig, fb_rig]
+	if sign_n != null:
+		ts_excl.append(sign_n)
+	_merge_static_landmark_meshes(ts_piv, "TailorShopStatic", ts_excl)
+
+
+func _populate_cafe_cabin_visual(cf_piv: Node3D, p: Dictionary, facade_cfg: Dictionary, adj_ctx: Dictionary, is_preview: bool = false) -> void:
+	if catalog == null:
+		return
+	var connect_l := bool(adj_ctx.get("connect_left", false))
+	var connect_r := bool(adj_ctx.get("connect_right", false))
+	var has_plinth := bool(adj_ctx.get("has_shared_plinth", false))
+	var plinth_y := 0.085 if has_plinth else 0.0
+	var span := IsleHouseBlueprintScript.resolve_street_building_span(6.60, 8.0, connect_l, connect_r)
+	var eff_w := float(span["width_m"])
+	var half_w := eff_w * 0.5
+	var eff_theme := String(facade_cfg.get("theme", "butter_bakery"))
+	var eff_rt := String(facade_cfg.get("roof_type", "gable_wide"))
+	var eff_rr := String(IsleHouseBlueprintScript.ROOF_COLOR_TO_RAMP.get(String(facade_cfg.get("roof_color", "moss_green")), "roof_moss_green"))
+	var cafe_spec := {
+		"id": "cafe_shop_bldg",
+		"pos": [0.0, 0.0, 0.0],
+		"width_m": eff_w,
+		"depth_m": 3.9,
+		"floors": 1,
+		"floor_height_m": 4.20,
+		"plinth_height_m": 0.72,
+		"roof_type": eff_rt,
+		"roof_height_m": 2.45,
+		"wing_mode": "none",
+		"recessed_porch": false,
+		"theme": eff_theme,
+		"roof_ramp": eff_rr,
+		"connect_left": connect_l,
+		"connect_right": connect_r,
+	}
+	if eff_theme == "butter_bakery":
+		cafe_spec["wall_ramp"] = "wall_cream"
+		cafe_spec["trim_ramp"] = "wood_dark"
+	cf_piv.add_child(OutdoorBuildingBuilder.build_building_node(cafe_spec, catalog, false, is_preview))
+	var fz := OutdoorBuildingBuilder.compute_front_wall_local_z(cafe_spec, 0)
+	for wx_c in [-2.06, 2.06]:
+		var w_c := _make_palette_box(Vector3(2.22, 0.90, 0.14), "wood_cedar")
+		w_c.position = Vector3(wx_c, 1.17, fz + 0.02); cf_piv.add_child(w_c)
+	_add_catalog_piece(cf_piv, "door_double_glass_french", Vector3(-0.12, 0.72, fz), 0.0, Vector3.ONE * 0.95, "oak_classic", is_preview)
+	_add_catalog_piece(cf_piv, "stone_steps_2m", Vector3(-0.12, 0.0, fz + 0.64), 0.0, Vector3(0.98, 0.74, 0.62), "default", is_preview)
+	_mount_street_awning(cf_piv, String(facade_cfg.get("awning_style", "cafe_teal")), -0.12, 0.72, fz, 3.66, 0.80, 0.76, 0.98, is_preview)
+	var sb_out := _make_palette_box(Vector3(2.36, 0.56, 0.12), "wood_dark")
+	sb_out.position = Vector3(-0.12, 4.48, fz + 0.11); cf_piv.add_child(sb_out)
+	var sb_in := _make_palette_box(Vector3(2.14, 0.40, 0.12), "wood_cedar")
+	sb_in.position = Vector3(-0.12, 4.48, fz + 0.13); cf_piv.add_child(sb_in)
+	var bean_l := _make_palette_box(Vector3(0.16, 0.26, 0.12), "brass_gold")
+	bean_l.position = Vector3(-0.22, 4.48, fz + 0.16); bean_l.rotation_degrees.z = 14.0; cf_piv.add_child(bean_l)
+	var bean_r := _make_palette_box(Vector3(0.16, 0.26, 0.12), "brass_gold")
+	bean_r.position = Vector3(-0.02, 4.48, fz + 0.16); bean_r.rotation_degrees.z = -14.0; cf_piv.add_child(bean_r)
+	# Swinging Cast-Iron Hanging Cup Sign (projects south from front-right pilaster when connect_right!)
+	var arm_c: MeshInstance3D
+	var piv_c := Node3D.new()
+	piv_c.name = "CafeHangingCupPivot"
+	piv_c.set_meta("signboard_relocated", connect_r)
+	if connect_r:
+		arm_c = _make_palette_box(Vector3(0.09, 0.09, 0.56), "iron_dark")
+		arm_c.position = Vector3(half_w - 0.68, 3.52, fz + 0.30)
+		piv_c.position = Vector3(half_w - 0.68, 3.48, fz + 0.52)
+	else:
+		arm_c = _make_palette_box(Vector3(0.66, 0.09, 0.09), "iron_dark")
+		arm_c.position = Vector3(half_w + 0.22, 3.52, 0.90)
+		piv_c.position = Vector3(half_w + 0.44, 3.48, 0.90)
+	cf_piv.add_child(arm_c)
+	var h_saucer := _make_palette_box(Vector3(0.46, 0.07, 0.46), "wall_cream")
+	h_saucer.position = Vector3(0.0, -0.36, 0.0); piv_c.add_child(h_saucer)
+	var h_cup := _make_palette_box(Vector3(0.34, 0.26, 0.34), "wall_cream")
+	h_cup.position = Vector3(0.0, -0.22, 0.0); piv_c.add_child(h_cup)
+	var h_st := _make_palette_box(Vector3(0.07, 0.15, 0.07), "brass_gold")
+	h_st.position = Vector3(0.0, -0.05, 0.0); piv_c.add_child(h_st)
+	_merge_static_landmark_meshes(piv_c, "CafeCupSignStatic")
+	cf_piv.add_child(piv_c)
+	if not is_preview:
+		_cafe_sign_pivot = piv_c
+	_add_catalog_piece(cf_piv, "window_bay_oriel", Vector3(2.24, 2.34, fz), 0.0, Vector3(0.78, 0.96, 0.96), "moss_roof", is_preview)
+	_add_catalog_piece(cf_piv, "window_shutters_flowerbox", Vector3(-2.42, 2.52, fz), 0.0, Vector3(0.76, 0.96, 0.96), "default", is_preview)
+	_add_catalog_piece(cf_piv, "window_shutters_flowerbox", Vector3(0.0, 2.54, -fz), 180.0, Vector3.ONE * 0.94, "default", is_preview)
+	_mount_street_crown(cf_piv, cafe_spec, String(facade_cfg.get("crown_style", "chimney_brick")), is_preview, 1.10)
+	_add_catalog_piece(cf_piv, "lantern_wall_iron", Vector3(-1.56, 2.72, fz + 0.05), 0.0, Vector3.ONE * 0.98, "default", is_preview)
+	if not is_preview:
+		var cl := OmniLight3D.new()
+		cl.position = Vector3(-1.54, 2.88, fz + 0.55)
+		cl.light_color = Color("#FFB85C"); cl.light_energy = 0.48; cl.omni_range = 4.0; cl.omni_attenuation = 1.8
+		cf_piv.add_child(cl)
+	var cafe_meta: Dictionary = p.get("meta", {}) as Dictionary if (p.get("meta") is Dictionary) else {}
+	var is_harbor_cafe := (not is_preview) and (bool(cafe_meta.get("harbor_cafe", false)) or (tile_map != null and tile_map.is_harbor_bay()))
+	if not is_harbor_cafe:
+		var bt_z := fz + 0.96
+		var bt_post := _make_palette_box(Vector3(0.12, 0.66, 0.12), "iron_dark")
+		bt_post.position = Vector3(2.18, plinth_y + 0.33, bt_z); cf_piv.add_child(bt_post)
+		var bt_top := _make_palette_box(Vector3(0.84, 0.07, 0.84), "wood_cedar")
+		bt_top.position = Vector3(2.18, plinth_y + 0.68, bt_z); cf_piv.add_child(bt_top)
+		var bt_cup := _make_palette_box(Vector3(0.18, 0.14, 0.18), "wall_cream")
+		bt_cup.position = Vector3(2.10, plinth_y + 0.78, bt_z); cf_piv.add_child(bt_cup)
+		for ch_x in [1.56, 2.80]:
+			var ch_s := _make_palette_box(Vector3(0.42, 0.06, 0.42), "wood_oak")
+			ch_s.position = Vector3(ch_x, plinth_y + 0.42, bt_z); cf_piv.add_child(ch_s)
+			var ch_b := _make_palette_box(Vector3(0.06, 0.46, 0.40), "wood_dark")
+			ch_b.position = Vector3(ch_x + (-0.18 if ch_x < 2.18 else 0.18), plinth_y + 0.66, bt_z); cf_piv.add_child(ch_b)
+			var ch_l := _make_palette_box(Vector3(0.10, 0.42, 0.10), "wood_dark")
+			ch_l.position = Vector3(ch_x, plinth_y + 0.21, bt_z); cf_piv.add_child(ch_l)
+		if not is_preview:
+			_add_solid_box_collider(cf_piv, "CafeBistroSolid", Vector3(1.66, 0.90, 0.92), Vector3(2.18, plinth_y + 0.45, bt_z))
+	var ab_f := _make_palette_box(Vector3(0.54, 0.72, 0.08), "wood_dark")
+	ab_f.position = Vector3(-1.72, plinth_y + 0.36, fz + 0.68); ab_f.rotation_degrees = Vector3(-12.0, 16.0, 0.0); cf_piv.add_child(ab_f)
+	var ab_b := _make_palette_box(Vector3(0.44, 0.58, 0.10), "roof_moss_green")
+	ab_b.position = Vector3(-1.72, plinth_y + 0.36, fz + 0.68); ab_b.rotation_degrees = Vector3(-12.0, 16.0, 0.0); cf_piv.add_child(ab_b)
+	if not is_preview:
+		_add_solid_box_collider(cf_piv, "CafeBoardSolid", Vector3(0.56, 0.78, 0.34), Vector3(-1.72, plinth_y + 0.39, fz + 0.68))
+
+	var occ_excl: Array[Node] = [piv_c]
+	if is_harbor_cafe:
+		_harbor_cafe_window_panes.clear()
+		_harbor_cafe_window_lights.clear()
+		var pane_specs := [
+			{"name": "CafeWindowGlowPane_L", "pos": Vector3(-2.42, 2.52, fz + 0.16), "sz": Vector3(0.92, 1.02, 0.06)},
+			{"name": "CafeWindowGlowPane_R", "pos": Vector3(2.24, 2.38, fz + 0.34), "sz": Vector3(1.16, 1.12, 0.06)},
+		]
+		for ps in pane_specs:
+			var gp := MeshInstance3D.new()
+			gp.name = String(ps["name"])
+			var bm_gp := BoxMesh.new()
+			bm_gp.size = ps["sz"] as Vector3
+			gp.mesh = bm_gp
+			var gmat := StandardMaterial3D.new()
+			gmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+			gmat.albedo_color = Color("#FFD07A")
+			gmat.emission_enabled = true
+			gmat.emission = Color("#FFB85C")
+			gmat.emission_energy_multiplier = 1.35
+			gp.material_override = gmat
+			gp.position = ps["pos"] as Vector3
+			gp.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			cf_piv.add_child(gp)
+			_harbor_cafe_window_panes.append(gp)
+			occ_excl.append(gp)
+
+			var wlt := OmniLight3D.new()
+			wlt.name = String(ps["name"]).replace("Pane", "Light")
+			wlt.position = (ps["pos"] as Vector3) + Vector3(0.0, 0.05, 0.58)
+			wlt.light_color = Color("#FFBF62")
+			wlt.light_energy = 0.0
+			wlt.omni_range = 5.4
+			wlt.omni_attenuation = 1.55
+			wlt.shadow_enabled = false
+			wlt.visible = false
+			wlt.set_meta("harbor_cafe_occ_light", true)
+			cf_piv.add_child(wlt)
+			_harbor_cafe_window_lights.append(wlt)
+
+		var plaque := Node3D.new()
+		plaque.name = "CafeOccupancyPlaque"
+		plaque.position = Vector3(-0.12, 4.08, fz + 0.56)
+		plaque.visible = false
+		var p_frame := _make_box_mesh(Vector3(1.76, 0.44, 0.09), Color("#3A2A22"))
+		plaque.add_child(p_frame)
+		var p_face := _make_box_mesh(Vector3(1.62, 0.34, 0.10), Color("#5B3F30"))
+		p_face.position = Vector3(0.0, 0.0, 0.01)
+		plaque.add_child(p_face)
+		var p_dot := _make_box_mesh(Vector3(0.11, 0.11, 0.12), Color("#FFB85C"), true)
+		p_dot.position = Vector3(-0.62, 0.0, 0.02)
+		plaque.add_child(p_dot)
+		var lbl := Label3D.new()
+		lbl.name = "CafeOccupancyLabel"
+		lbl.position = Vector3(0.10, 0.0, 0.08)
+		lbl.text = ""
+		lbl.pixel_size = 0.014
+		lbl.font_size = 24
+		lbl.outline_size = 6
+		lbl.modulate = Color("#FAF3E3")
+		lbl.outline_modulate = Color("#3A2A22")
+		lbl.shaded = false
+		var px_f := ValleyPocketUiTheme.get_pixel_font()
+		if px_f != null:
+			lbl.font = px_f
+		plaque.add_child(lbl)
+		cf_piv.add_child(plaque)
+		_harbor_cafe_occ_plaque = plaque
+		_harbor_cafe_occ_label = lbl
+		occ_excl.append(plaque)
+		set_harbor_cafe_occupancy(_harbor_cafe_occ_count, _harbor_cafe_render_hour)
+
+	_merge_static_landmark_meshes(cf_piv, "CafeCabinStatic", occ_excl)
+
+
+func build_street_building_preview_node(pd: Dictionary, facade_cfg: Dictionary, adj_ctx: Dictionary = {}) -> Node3D:
+	## Shared live 3D turntable builder for IsleHouseRenovationModal street-facade mode (Preview == Built!).
+	var root := Node3D.new()
+	root.name = "StreetBuildingPreview"
+	if catalog == null or pd.is_empty():
+		return root
+	var kind := String(pd.get("kind", ""))
+	var piv := Node3D.new()
+	piv.name = "StreetPreviewPivot"
+	root.add_child(piv)
+	if kind == "villager_house":
+		var on_plaza_vh := bool(pd.get("on_plaza", false))
+		var sidx := int(pd.get("house_style_idx", pd.get("style_idx", 0)))
+		var st := IsleVillagerHousesScript.get_exterior_style(sidx)
+		_populate_villager_house_visual(piv, st, "preview_vh", on_plaza_vh, true, adj_ctx, facade_cfg)
+	elif kind == "shop_t1":
+		_populate_shop_t1_visual(piv, facade_cfg, adj_ctx, true)
+	elif kind == "shop_t2":
+		_populate_shop_t2_visual(piv, facade_cfg, adj_ctx, true)
+	elif kind == "tailor_shop":
+		_populate_tailor_shop_visual(piv, facade_cfg, adj_ctx, true)
+	elif kind == "cafe_cabin":
+		_populate_cafe_cabin_visual(piv, pd, facade_cfg, adj_ctx, true)
+	return root
 
 
 func show_partner_cabin_ghost(cell: Vector2i, on_plaza: bool, is_valid: bool, style_idx: int = 0) -> void:
@@ -5500,11 +6107,12 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 		return root
 
 	if kind == "villager_house":
-		# Carbon's 10-Theme Zero-Clone OutdoorBuildingBuilder Villager House (centered cleanly inside 3x3 = 6x6m!)
+		# Carbon's 10-Theme Zero-Clone OutdoorBuildingBuilder Villager House + Rowhouse & Street Facade Remodel!
 		var on_plaza_vh := bool(p.get("on_plaza", false))
 		var sidx := int(p.get("house_style_idx", p.get("style_idx", 0)))
 		var st := IsleVillagerHousesScript.get_exterior_style(sidx)
 		var vh_adj := {} if on_plaza_vh else _compute_prop_building_adjacency(p)
+		var vh_cfg := {} if on_plaza_vh else IsleHouseBlueprintScript.get_street_facade_config(tile_map, p)
 		if catalog != null:
 			if bool(vh_adj.get("has_shared_plinth", false)):
 				var vh_plinth := _build_shared_street_plinth(w, h, cx, cz, vh_adj)
@@ -5513,9 +6121,10 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 			var vh_piv := Node3D.new()
 			vh_piv.name = "VillagerHousePivot"
 			var vh_off_z := -0.34 if on_plaza_vh else -0.48
-			vh_piv.position = Vector3(0.0, 0.0, vh_off_z)
+			var vh_span := IsleHouseBlueprintScript.resolve_street_building_span(5.24, float(w) * 2.0, bool(vh_adj.get("connect_left", false)), bool(vh_adj.get("connect_right", false))) if not on_plaza_vh else {"offset_x": 0.0}
+			vh_piv.position = Vector3(float(vh_span["offset_x"]), 0.0, vh_off_z)
 			root.add_child(vh_piv)
-			_populate_villager_house_visual(vh_piv, st, "villager_house_%s" % str(p.get("npc_id", sidx)), on_plaza_vh, false, vh_adj)
+			_populate_villager_house_visual(vh_piv, st, "villager_house_%s" % str(p.get("npc_id", sidx)), on_plaza_vh, false, vh_adj, vh_cfg)
 			if bool(vh_adj.get("seam_shrub_right", false)):
 				var vh_seam := _build_eave_seam_joiner(w, h, cx, cz, vh_off_z + 1.90, vh_adj)
 				if vh_seam != null:
@@ -5692,130 +6301,41 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 		return root
 
 	if kind == "shop_t1":
-		# Genuine OutdoorBuildingBuilder General Store T1 (strictly aligned inside 4x3 = 8x6m!)
+		var s1_adj := _compute_prop_building_adjacency(p)
+		var s1_cfg := IsleHouseBlueprintScript.get_street_facade_config(tile_map, p)
+		var s1_span := IsleHouseBlueprintScript.resolve_street_building_span(6.60, float(w) * 2.0, bool(s1_adj.get("connect_left", false)), bool(s1_adj.get("connect_right", false)))
+		if bool(s1_adj.get("has_shared_plinth", false)):
+			var s1_plinth := _build_shared_street_plinth(w, h, cx, cz, s1_adj)
+			if s1_plinth != null:
+				root.add_child(s1_plinth)
 		var s1_piv := Node3D.new()
 		s1_piv.name = "ShopT1Pivot"
-		s1_piv.position = Vector3(0.0, 0.0, -0.58)
+		s1_piv.position = Vector3(float(s1_span["offset_x"]), 0.0, -0.58)
 		root.add_child(s1_piv)
-		var fz_s1 := 2.05
-		if catalog != null:
-			var s_spec := {
-				"id": "shop_t1_bldg",
-				"pos": [0.0, 0.0, 0.0],
-				"width_m": 6.6,
-				"depth_m": 4.1,
-				"floors": 1,
-				"floor_height_m": 4.15,
-				"plinth_height_m": 0.72,
-				"roof_type": "gable_wide",
-				"roof_height_m": 2.45,
-				"theme": "butter_bakery",
-				"roof_ramp": "roof_moss_green",
-			}
-			s1_piv.add_child(OutdoorBuildingBuilder.build_building_node(s_spec, catalog))
-			fz_s1 = OutdoorBuildingBuilder.compute_front_wall_local_z(s_spec, 0)
-			var s1_spire := OutdoorBuildingBuilder.compute_crown_placement(s_spec, "roof_weathervane_spire", 1.14)
-			_add_catalog_piece(s1_piv, "roof_weathervane_spire", s1_spire["pos"] as Vector3, 0.0, Vector3.ONE * 1.14, "verdigris_teal")
-			_add_catalog_piece(s1_piv, "door_double_glass_french", Vector3(-0.58, 0.72, fz_s1), 0.0, Vector3.ONE * 1.00, "sage_conservatory")
-			_add_catalog_piece(s1_piv, "stone_steps_2m", Vector3(-0.58, 0.0, fz_s1 + 0.64), 0.0, Vector3(1.02, 0.74, 0.62))
-			_add_catalog_piece(s1_piv, "awning_striped_cafe_3m", Vector3(-0.58, 3.74, fz_s1 + 0.04), 0.0, Vector3(0.96, 1.02, 1.04), "teal_stripe")
-			_add_catalog_piece(s1_piv, "window_bay_oriel", Vector3(2.08, 2.32, fz_s1), 0.0, Vector3(0.86, 0.98, 0.98), "moss_roof")
-			_add_catalog_piece(s1_piv, "window_shutters_flowerbox", Vector3(0.0, 2.58, -fz_s1), 180.0, Vector3.ONE * 0.96, "default")
-			_add_catalog_piece(s1_piv, "wall_shop_signboard", Vector3(3.38, 3.16, 0.90), 90.0, Vector3.ONE * 1.14, "tea_house")
-			_add_catalog_piece(s1_piv, "lantern_pole_wood", Vector3(3.46, 0.0, fz_s1 + 0.66), -145.0, Vector3.ONE * 1.12)
-			_add_solid_box_collider(s1_piv, "ShopT1LampSolid", Vector3(0.36, 2.05, 0.36), Vector3(3.46, 1.02, fz_s1 + 0.66))
-			var s1_bread := _add_catalog_piece(s1_piv, "prop_bread_basket", Vector3(1.95, 0.0, fz_s1 + 0.72), -12.0, Vector3.ONE * 1.12)
-			if s1_bread != null:
-				_attach_model_solid_collider(s1_piv, s1_bread, "ShopT1BreadSolid", 0.04, 1.10)
-			var s1_pots := _add_catalog_piece(s1_piv, "prop_flowerpots", Vector3(-2.00, 0.0, fz_s1 + 0.66), 14.0, Vector3.ONE * 1.06)
-			if s1_pots != null:
-				_attach_model_solid_collider(s1_piv, s1_pots, "ShopT1PotsSolid", 0.05, 1.15)
-			var sl := OmniLight3D.new()
-			sl.position = Vector3(-0.38, 3.05, fz_s1 + 0.55)
-			sl.light_color = Color("#FFB454"); sl.light_energy = 0.46; sl.omni_range = 3.8; sl.omni_attenuation = 1.80
-			s1_piv.add_child(sl)
-		# Sculpted teal timber 24h Drop-Off Box flanking left side of store
-		var db_body := _make_box_mesh(Vector3(0.84, 0.96, 0.66), Color(0.36, 0.58, 0.68))
-		db_body.position = Vector3(-2.88, 0.48, fz_s1 + 0.54); s1_piv.add_child(db_body)
-		var db_lid := _make_box_mesh(Vector3(0.92, 0.14, 0.74), Color(0.54, 0.40, 0.26))
-		db_lid.position = Vector3(-2.88, 1.00, fz_s1 + 0.54); db_lid.rotation.x = 0.12; s1_piv.add_child(db_lid)
-		var db_slot := _make_box_mesh(Vector3(0.54, 0.10, 0.08), Color(0.92, 0.78, 0.44))
-		db_slot.position = Vector3(-2.88, 0.76, fz_s1 + 0.87); s1_piv.add_child(db_slot)
-		_add_solid_box_collider(s1_piv, "ShopT1DropBoxSolid", Vector3(0.92, 1.12, 0.74), Vector3(-2.88, 0.56, fz_s1 + 0.54))
+		_populate_shop_t1_visual(s1_piv, s1_cfg, s1_adj, false)
+		if bool(s1_adj.get("seam_shrub_right", false)):
+			var s1_seam := _build_eave_seam_joiner(w, h, cx, cz, -0.58 + 2.05, s1_adj)
+			if s1_seam != null:
+				root.add_child(s1_seam)
 		return root
 
 	if kind == "shop_t2":
-		# Carbon §1.3: True 2-Floor General Store T2 (strictly aligned inside 4x3 = 8x6m!)
+		var s2_adj := _compute_prop_building_adjacency(p)
+		var s2_cfg := IsleHouseBlueprintScript.get_street_facade_config(tile_map, p)
+		var s2_span := IsleHouseBlueprintScript.resolve_street_building_span(6.85, float(w) * 2.0, bool(s2_adj.get("connect_left", false)), bool(s2_adj.get("connect_right", false)))
+		if bool(s2_adj.get("has_shared_plinth", false)):
+			var s2_plinth := _build_shared_street_plinth(w, h, cx, cz, s2_adj)
+			if s2_plinth != null:
+				root.add_child(s2_plinth)
 		var s2_piv := Node3D.new()
 		s2_piv.name = "ShopT2Pivot"
-		s2_piv.position = Vector3(0.0, 0.0, -0.58)
+		s2_piv.position = Vector3(float(s2_span["offset_x"]), 0.0, -0.58)
 		root.add_child(s2_piv)
-		var fz0 := 2.10
-		if catalog != null:
-			var t2_spec := {
-				"id": "shop_t2_bldg",
-				"pos": [0.0, 0.0, 0.0],
-				"width_m": 6.85,
-				"depth_m": 4.2,
-				"floors": 2,
-				"floor_height_m": 3.25,
-				"plinth_height_m": 0.74,
-				"jetty_2f": true,
-				"roof_type": "mansard",
-				"roof_height_m": 2.30,
-				"wing_mode": "none",
-				"theme": "butter_bakery",
-				"wall_ramp": "wall_butter",
-				"trim_ramp": "wood_cedar",
-				"roof_ramp": "roof_slate_blue",
-			}
-			s2_piv.add_child(OutdoorBuildingBuilder.build_building_node(t2_spec, catalog))
-			fz0 = OutdoorBuildingBuilder.compute_front_wall_local_z(t2_spec, 0)
-			var fz1 := fz0 + 0.14
-			_add_catalog_piece(s2_piv, "door_double_glass_french", Vector3(-0.62, 0.74, fz0), 0.0, Vector3.ONE * 0.98, "oak_classic")
-			_add_catalog_piece(s2_piv, "stone_steps_2m", Vector3(-0.62, 0.0, fz0 + 0.64), 0.0, Vector3(1.02, 0.74, 0.62))
-			_add_catalog_piece(s2_piv, "awning_striped_cafe_3m", Vector3(-0.62, 3.74, fz0 + 0.05), 0.0, Vector3(0.96, 1.02, 1.04), "ochre_stripe")
-			# 2F Carved Relief Signboard + Bell Emblem (sized cleanly inside twin balcony rails)
-			var sb_frm := _make_palette_box(Vector3(2.22, 0.80, 0.12), "wood_dark")
-			sb_frm.position = Vector3(0.0, 4.98, fz1 + 0.11); s2_piv.add_child(sb_frm)
-			var sb_in := _make_palette_box(Vector3(1.98, 0.58, 0.12), "wall_cream")
-			sb_in.position = Vector3(0.0, 4.98, fz1 + 0.13); s2_piv.add_child(sb_in)
-			var sb_emb := _make_palette_box(Vector3(0.40, 0.40, 0.12), "brass_gold")
-			sb_emb.position = Vector3(0.0, 4.98, fz1 + 0.16); s2_piv.add_child(sb_emb)
-			_add_catalog_piece(s2_piv, "wall_shop_signboard", Vector3(3.52, 4.35, 0.90), 90.0, Vector3.ONE * 1.20, "tea_house")
-			for sx_w in [-2.22, 2.22]:
-				_add_catalog_piece(s2_piv, "window_arched_2f", Vector3(sx_w, 5.06, fz1), 0.0, Vector3.ONE * 1.04, "oak_light")
-				_add_catalog_piece(s2_piv, "wall_balcony_wood_2m", Vector3(sx_w, 4.12, fz1 + 0.06), 0.0, Vector3.ONE * 0.80, "sage_rail")
-			var s2_dormer := OutdoorBuildingBuilder.compute_crown_placement(t2_spec, "roof_dormer_gable", 0.96)
-			_add_catalog_piece(s2_piv, "roof_dormer_gable", s2_dormer["pos"] as Vector3, 0.0, Vector3.ONE * 0.96, "slate_blue")
-			var s2_spire := OutdoorBuildingBuilder.compute_crown_placement(t2_spec, "roof_weathervane_spire", 1.14)
-			_add_catalog_piece(s2_piv, "roof_weathervane_spire", s2_spire["pos"] as Vector3, 0.0, Vector3.ONE * 1.14, "verdigris_teal")
-			_add_catalog_piece(s2_piv, "window_bay_oriel", Vector3(2.12, 2.30, fz0), 0.0, Vector3(0.86, 0.98, 0.98), "terracotta_roof")
-			_add_catalog_piece(s2_piv, "window_shutters_flowerbox", Vector3(0.0, 2.58, -fz0), 180.0, Vector3.ONE * 0.96, "default")
-			_add_catalog_piece(s2_piv, "window_arched_2f", Vector3(0.0, 5.06, -fz1), 180.0, Vector3.ONE * 0.98, "oak_light")
-			var stand_b := _make_palette_box(Vector3(1.72, 0.62, 0.72), "wood_oak")
-			stand_b.position = Vector3(2.08, 0.31, fz0 + 0.68); s2_piv.add_child(stand_b)
-			_add_solid_box_collider(s2_piv, "ShopT2StandSolid", Vector3(1.74, 0.96, 0.74), Vector3(2.08, 0.48, fz0 + 0.68))
-			_add_catalog_piece(s2_piv, "prop_bread_basket", Vector3(1.66, 0.62, fz0 + 0.68), -10.0, Vector3.ONE * 0.94)
-			_add_catalog_piece(s2_piv, "prop_flowerpots", Vector3(2.48, 0.62, fz0 + 0.68), 14.0, Vector3.ONE * 0.90)
-			_add_catalog_piece(s2_piv, "lantern_wall_iron", Vector3(-2.18, 2.74, fz0 + 0.05), 0.0, Vector3.ONE * 1.04)
-			_add_catalog_piece(s2_piv, "lantern_wall_iron", Vector3(0.90, 2.74, fz0 + 0.05), 0.0, Vector3.ONE * 1.04)
-			_add_catalog_piece(s2_piv, "lantern_pole_wood", Vector3(-3.52, 0.0, fz0 + 0.66), 25.0, Vector3.ONE * 1.12)
-			_add_solid_box_collider(s2_piv, "ShopT2LampLSolid", Vector3(0.36, 2.05, 0.36), Vector3(-3.52, 1.02, fz0 + 0.66))
-			_add_catalog_piece(s2_piv, "lantern_pole_wood", Vector3(3.52, 0.0, fz0 + 0.66), -145.0, Vector3.ONE * 1.12)
-			_add_solid_box_collider(s2_piv, "ShopT2LampRSolid", Vector3(0.36, 2.05, 0.36), Vector3(3.52, 1.02, fz0 + 0.66))
-			var l_t2 := OmniLight3D.new()
-			l_t2.position = Vector3(-0.56, 3.22, fz0 + 0.65)
-			l_t2.light_color = Color("#FFBA5E"); l_t2.light_energy = 0.52; l_t2.omni_range = 4.4; l_t2.omni_attenuation = 1.75
-			s2_piv.add_child(l_t2)
-		# Upgraded Brass-Trimmed Teal 24h Drop-Off Box
-		var db2 := _make_palette_box(Vector3(0.86, 1.02, 0.66), "fabric_teal")
-		db2.position = Vector3(-2.90, 0.51, fz0 + 0.54); s2_piv.add_child(db2)
-		var db2_top := _make_palette_box(Vector3(0.94, 0.14, 0.74), "wood_cedar")
-		db2_top.position = Vector3(-2.90, 1.06, fz0 + 0.54); db2_top.rotation.x = 0.12; s2_piv.add_child(db2_top)
-		var db2_slot := _make_palette_box(Vector3(0.54, 0.10, 0.08), "brass_gold")
-		db2_slot.position = Vector3(-2.90, 0.78, fz0 + 0.87); s2_piv.add_child(db2_slot)
-		_add_solid_box_collider(s2_piv, "ShopT2DropBoxSolid", Vector3(0.94, 1.16, 0.74), Vector3(-2.90, 0.58, fz0 + 0.54))
+		_populate_shop_t2_visual(s2_piv, s2_cfg, s2_adj, false)
+		if bool(s2_adj.get("seam_shrub_right", false)):
+			var s2_seam := _build_eave_seam_joiner(w, h, cx, cz, -0.58 + 2.10, s2_adj)
+			if s2_seam != null:
+				root.add_child(s2_seam)
 		return root
 
 	if kind == "tailor_site":
@@ -5831,299 +6351,43 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 		return root
 
 	if kind == "tailor_shop":
-		# Carbon §1.2: 云锦衣坊 (strictly aligned inside 4x3 = 8x6m!)
 		if catalog != null:
+			var ts_adj := _compute_prop_building_adjacency(p)
+			var ts_cfg := IsleHouseBlueprintScript.get_street_facade_config(tile_map, p)
+			var ts_span := IsleHouseBlueprintScript.resolve_street_building_span(6.50, float(w) * 2.0, bool(ts_adj.get("connect_left", false)), bool(ts_adj.get("connect_right", false)))
+			if bool(ts_adj.get("has_shared_plinth", false)):
+				var ts_plinth := _build_shared_street_plinth(w, h, cx, cz, ts_adj)
+				if ts_plinth != null:
+					root.add_child(ts_plinth)
 			var ts_piv := Node3D.new()
 			ts_piv.name = "TailorShopPivot"
-			ts_piv.position = Vector3(0.0, 0.0, -0.42)
+			ts_piv.position = Vector3(float(ts_span["offset_x"]), 0.0, -0.42)
 			root.add_child(ts_piv)
-			var t_spec := {
-				"id": "tailor_shop_bldg",
-				"pos": [0.0, 0.0, 0.0],
-				"width_m": 6.5,
-				"depth_m": 4.0,
-				"floors": 1,
-				"floor_height_m": 4.20,
-				"plinth_height_m": 0.72,
-				"roof_type": "gambrel",
-				"roof_height_m": 2.50,
-				"wing_mode": "none",
-				"recessed_porch": false,
-				"theme": "blush_townhouse",
-				"wall_ramp": "wall_blush",
-				"trim_ramp": "wood_cedar",
-				"roof_ramp": "roof_berry_red",
-			}
-			ts_piv.add_child(OutdoorBuildingBuilder.build_building_node(t_spec, catalog))
-			var fz := OutdoorBuildingBuilder.compute_front_wall_local_z(t_spec, 0)
-			# Lower Terracotta Brick Wainscot
-			for wx_b in [-2.06, 2.06]:
-				var wain := _make_palette_box(Vector3(2.22, 0.86, 0.14), "terracotta_pot")
-				wain.position = Vector3(wx_b, 1.15, fz + 0.02); ts_piv.add_child(wain)
-			_add_catalog_piece(ts_piv, "door_oak_entry", Vector3(0.0, 0.72, fz), 0.0, Vector3.ONE * 1.04, "berry_door")
-			_add_catalog_piece(ts_piv, "stone_steps_2m", Vector3(0.0, 0.0, fz + 0.64), 0.0, Vector3(1.00, 0.74, 0.62))
-			_add_catalog_piece(ts_piv, "awning_striped_cafe_3m", Vector3(0.0, 3.68, fz + 0.04), 0.0, Vector3(0.74, 1.02, 1.04), "default")
-			_add_catalog_piece(ts_piv, "window_shutters_flowerbox", Vector3(0.0, 2.58, -fz), 180.0, Vector3.ONE * 0.96, "coral_shutter")
-			# Twin Hollow Shadowbox Vitrine Windows w/ Clearly Visible Mannequins & Zero Z-Fighting
-			for wi in range(2):
-				var xw := -2.06 if wi == 0 else 2.06
-				var w_bk := _make_palette_box(Vector3(1.42, 1.62, 0.05), "wall_cream")
-				w_bk.position = Vector3(xw, 2.24, fz + 0.035); ts_piv.add_child(w_bk)
-				var w_stage := _make_palette_box(Vector3(1.38, 0.08, 0.20), "wood_oak")
-				w_stage.position = Vector3(xw, 1.48, fz + 0.16); ts_piv.add_child(w_stage)
-				for j_s in [-1.0, 1.0]:
-					var w_jamb := _make_palette_box(Vector3(0.12, 1.60, 0.30), "wood_cedar")
-					w_jamb.position = Vector3(xw + j_s * 0.75, 2.24, fz + 0.15); ts_piv.add_child(w_jamb)
-				var w_top := _make_palette_box(Vector3(1.66, 0.13, 0.32), "wood_cedar")
-				w_top.position = Vector3(xw, 3.105, fz + 0.16); ts_piv.add_child(w_top)
-				var w_bot := _make_palette_box(Vector3(1.66, 0.13, 0.32), "wood_cedar")
-				w_bot.position = Vector3(xw, 1.375, fz + 0.16); ts_piv.add_child(w_bot)
-				var m_post := _make_palette_box(Vector3(0.10, 1.08, 0.10), "wood_oak")
-				m_post.position = Vector3(xw, 2.02, fz + 0.16); ts_piv.add_child(m_post)
-				if wi == 0:
-					var bust := _make_palette_box(Vector3(0.42, 0.44, 0.18), "fabric_cream")
-					bust.position = Vector3(xw, 2.28, fz + 0.16); ts_piv.add_child(bust)
-					var dress := _make_palette_box(Vector3(0.52, 0.50, 0.20), "fabric_coral")
-					dress.position = Vector3(xw, 1.88, fz + 0.165); ts_piv.add_child(dress)
-				else:
-					var coat := _make_palette_box(Vector3(0.48, 0.62, 0.19), "fabric_teal")
-					coat.position = Vector3(xw, 2.12, fz + 0.16); ts_piv.add_child(coat)
-					var scarf := _make_palette_box(Vector3(0.28, 0.15, 0.21), "fabric_navy")
-					scarf.position = Vector3(xw, 2.40, fz + 0.165); ts_piv.add_child(scarf)
-				var glass := _make_box_mesh(Vector3(1.36, 1.58, 0.02), Color("#CBE8F6", 0.28), true)
-				glass.position = Vector3(xw, 2.24, fz + 0.285); ts_piv.add_child(glass)
-				var wl := OmniLight3D.new()
-				wl.position = Vector3(xw, 2.74, fz + 0.32)
-				wl.light_color = Color("#FFC978"); wl.light_energy = 0.36; wl.omni_range = 2.6; wl.omni_attenuation = 1.8
-				ts_piv.add_child(wl)
-			# Crossed Brass Scissors Gable Signboard
-			var g_pl := _make_palette_box(Vector3(1.58, 0.68, 0.10), "wood_dark")
-			g_pl.position = Vector3(0.0, 5.18, fz + 0.18); ts_piv.add_child(g_pl)
-			var sc1 := _make_palette_box(Vector3(0.64, 0.10, 0.06), "brass_gold")
-			sc1.position = Vector3(0.0, 5.18, fz + 0.24); sc1.rotation_degrees.z = 28.0; ts_piv.add_child(sc1)
-			var sc2 := _make_palette_box(Vector3(0.64, 0.10, 0.06), "brass_gold")
-			sc2.position = Vector3(0.0, 5.18, fz + 0.24); sc2.rotation_degrees.z = -28.0; ts_piv.add_child(sc2)
-			_add_catalog_piece(ts_piv, "wall_shop_signboard", Vector3(3.32, 3.22, 0.85), 90.0, Vector3.ONE * 1.08, "berry_inn")
-			# Outdoor Slow-Rotating Wooden Spinning Wheel (`SpinningWheelRig`)
-			var sw_rig := Node3D.new()
-			sw_rig.name = "SpinningWheelRig"
-			sw_rig.position = Vector3(-2.40, 0.0, fz + 0.64)
-			sw_rig.rotation_degrees.y = 18.0
-			var sw_base := _make_palette_box(Vector3(0.78, 0.10, 0.36), "wood_oak")
-			sw_base.position = Vector3(0.0, 0.38, 0.0); sw_rig.add_child(sw_base)
-			for lx in [-0.28, 0.28]:
-				var leg := _make_palette_box(Vector3(0.08, 0.42, 0.08), "wood_dark")
-				leg.position = Vector3(lx, 0.21, 0.0); sw_rig.add_child(leg)
-			var wpiv := Node3D.new()
-			wpiv.name = "WheelPivot"
-			wpiv.position = Vector3(-0.16, 0.78, 0.0)
-			for seg in range(8):
-				var sa := float(seg) * TAU / 8.0
-				var rim := _make_palette_box(Vector3(0.28, 0.055, 0.055), "wood_cedar")
-				rim.position = Vector3(cos(sa) * 0.34, sin(sa) * 0.34, 0.0)
-				rim.rotation.z = sa + PI * 0.5
-				wpiv.add_child(rim)
-			for spk in [0.0, PI * 0.25, PI * 0.5, PI * 0.75]:
-				var s_bar := _make_palette_box(Vector3(0.66, 0.045, 0.045), "wood_cedar")
-				s_bar.rotation.z = spk; wpiv.add_child(s_bar)
-			_merge_static_landmark_meshes(wpiv, "WheelSpokesStatic")
-			sw_rig.add_child(wpiv)
-			_spinning_wheel_pivot = wpiv
-			var yarn := _make_palette_box(Vector3(0.16, 0.14, 0.14), "fabric_cream")
-			yarn.position = Vector3(0.24, 0.54, 0.0); sw_rig.add_child(yarn)
-			_add_solid_box_collider(sw_rig, "SpinningWheelSolid", Vector3(0.84, 1.15, 0.46), Vector3(0.0, 0.58, 0.0))
-			_merge_static_landmark_meshes(sw_rig, "SpinWheelFrameStatic", [wpiv])
-			ts_piv.add_child(sw_rig)
-			# Outdoor 3-Color Fabric Bolt Rack (`FabricBoltRack`)
-			var fb_rig := Node3D.new()
-			fb_rig.name = "FabricBoltRack"
-			fb_rig.position = Vector3(2.44, 0.0, fz + 0.64)
-			fb_rig.rotation_degrees.y = -16.0
-			var rack_f := _make_palette_box(Vector3(0.96, 1.12, 0.10), "wood_cedar")
-			rack_f.position = Vector3(0.0, 0.56, -0.18); fb_rig.add_child(rack_f)
-			var bolt_ramps := ["fabric_coral", "fabric_teal", "fabric_ochre"]
-			for bi in range(3):
-				var bx := -0.28 + float(bi) * 0.28
-				var bolt := _make_palette_box(Vector3(0.22, 0.92, 0.22), bolt_ramps[bi])
-				bolt.position = Vector3(bx, 0.48, 0.04); bolt.rotation_degrees.x = -12.0; fb_rig.add_child(bolt)
-				var core := _make_palette_box(Vector3(0.12, 0.94, 0.12), "fabric_cream")
-				core.position = Vector3(bx, 0.48, 0.04); core.rotation_degrees.x = -12.0; fb_rig.add_child(core)
-			_add_solid_box_collider(fb_rig, "FabricRackSolid", Vector3(1.00, 1.15, 0.54), Vector3(0.0, 0.58, 0.0))
-			_merge_static_landmark_meshes(fb_rig, "FabricRackStatic")
-			ts_piv.add_child(fb_rig)
-			_merge_static_landmark_meshes(ts_piv, "TailorShopStatic", [sw_rig, fb_rig])
+			_populate_tailor_shop_visual(ts_piv, ts_cfg, ts_adj, false)
+			if bool(ts_adj.get("seam_shrub_right", false)):
+				var ts_seam := _build_eave_seam_joiner(w, h, cx, cz, -0.42 + 2.00, ts_adj)
+				if ts_seam != null:
+					root.add_child(ts_seam)
 		return root
 
 	if kind == "cafe_cabin":
-		# Carbon M7 §3.1: Timber Cafe Cabin (strictly aligned inside 4x3 = 8x6m, incl. outdoor patio bistro!)
 		if catalog != null:
+			var cf_adj := _compute_prop_building_adjacency(p)
+			var cf_cfg := IsleHouseBlueprintScript.get_street_facade_config(tile_map, p)
+			var cf_span := IsleHouseBlueprintScript.resolve_street_building_span(6.60, float(w) * 2.0, bool(cf_adj.get("connect_left", false)), bool(cf_adj.get("connect_right", false)))
+			if bool(cf_adj.get("has_shared_plinth", false)):
+				var cf_plinth := _build_shared_street_plinth(w, h, cx, cz, cf_adj)
+				if cf_plinth != null:
+					root.add_child(cf_plinth)
 			var cf_piv := Node3D.new()
 			cf_piv.name = "CafeCabinPivot"
-			cf_piv.position = Vector3(0.0, 0.0, -0.66)
+			cf_piv.position = Vector3(float(cf_span["offset_x"]), 0.0, -0.66)
 			root.add_child(cf_piv)
-			var cafe_spec := {
-				"id": "cafe_shop_bldg",
-				"pos": [0.0, 0.0, 0.0],
-				"width_m": 6.6,
-				"depth_m": 3.9,
-				"floors": 1,
-				"floor_height_m": 4.20,
-				"plinth_height_m": 0.72,
-				"roof_type": "gable_wide",
-				"roof_height_m": 2.45,
-				"wing_mode": "none",
-				"recessed_porch": false,
-				"theme": "butter_bakery",
-				"wall_ramp": "wall_cream",
-				"trim_ramp": "wood_dark",
-				"roof_ramp": "roof_moss_green",
-			}
-			cf_piv.add_child(OutdoorBuildingBuilder.build_building_node(cafe_spec, catalog))
-			var fz := OutdoorBuildingBuilder.compute_front_wall_local_z(cafe_spec, 0)
-			for wx_c in [-2.06, 2.06]:
-				var w_c := _make_palette_box(Vector3(2.22, 0.90, 0.14), "wood_cedar")
-				w_c.position = Vector3(wx_c, 1.17, fz + 0.02); cf_piv.add_child(w_c)
-			_add_catalog_piece(cf_piv, "door_double_glass_french", Vector3(-0.12, 0.72, fz), 0.0, Vector3.ONE * 0.95, "oak_classic")
-			_add_catalog_piece(cf_piv, "stone_steps_2m", Vector3(-0.12, 0.0, fz + 0.64), 0.0, Vector3(0.98, 0.74, 0.62))
-			# Compact striped facade awning covering ONLY the doorway/window strip (never overhanging forecourt seating!)
-			_add_catalog_piece(cf_piv, "awning_striped_cafe_3m", Vector3(-0.12, 3.66, fz + 0.04), 0.0, Vector3(0.80, 1.00, 0.76), "teal_stripe")
-			# Mahogany Signboard w/ Brass Coffee Bean Emblem (seated cleanly below 4.92m roof eave & above awning)
-			var sb_out := _make_palette_box(Vector3(2.36, 0.56, 0.12), "wood_dark")
-			sb_out.position = Vector3(-0.12, 4.48, fz + 0.11); cf_piv.add_child(sb_out)
-			var sb_in := _make_palette_box(Vector3(2.14, 0.40, 0.12), "wood_cedar")
-			sb_in.position = Vector3(-0.12, 4.48, fz + 0.13); cf_piv.add_child(sb_in)
-			var bean_l := _make_palette_box(Vector3(0.16, 0.26, 0.12), "brass_gold")
-			bean_l.position = Vector3(-0.22, 4.48, fz + 0.16); bean_l.rotation_degrees.z = 14.0; cf_piv.add_child(bean_l)
-			var bean_r := _make_palette_box(Vector3(0.16, 0.26, 0.12), "brass_gold")
-			bean_r.position = Vector3(-0.02, 4.48, fz + 0.16); bean_r.rotation_degrees.z = -14.0; cf_piv.add_child(bean_r)
-			# Swinging Cast-Iron Hanging Cup Sign
-			var arm_c := _make_palette_box(Vector3(0.66, 0.09, 0.09), "iron_dark")
-			arm_c.position = Vector3(3.52, 3.52, 0.90); cf_piv.add_child(arm_c)
-			var piv_c := Node3D.new()
-			piv_c.name = "CafeHangingCupPivot"
-			piv_c.position = Vector3(3.74, 3.48, 0.90)
-			var h_saucer := _make_palette_box(Vector3(0.46, 0.07, 0.46), "wall_cream")
-			h_saucer.position = Vector3(0.0, -0.36, 0.0); piv_c.add_child(h_saucer)
-			var h_cup := _make_palette_box(Vector3(0.34, 0.26, 0.34), "wall_cream")
-			h_cup.position = Vector3(0.0, -0.22, 0.0); piv_c.add_child(h_cup)
-			var h_st := _make_palette_box(Vector3(0.07, 0.15, 0.07), "brass_gold")
-			h_st.position = Vector3(0.0, -0.05, 0.0); piv_c.add_child(h_st)
-			_merge_static_landmark_meshes(piv_c, "CafeCupSignStatic")
-			cf_piv.add_child(piv_c)
-			_cafe_sign_pivot = piv_c
-			_add_catalog_piece(cf_piv, "window_bay_oriel", Vector3(2.24, 2.34, fz), 0.0, Vector3(0.78, 0.96, 0.96), "moss_roof")
-			_add_catalog_piece(cf_piv, "window_shutters_flowerbox", Vector3(-2.42, 2.52, fz), 0.0, Vector3(0.76, 0.96, 0.96), "default")
-			_add_catalog_piece(cf_piv, "window_shutters_flowerbox", Vector3(0.0, 2.54, -fz), 180.0, Vector3.ONE * 0.94, "default")
-			var cafe_chim := OutdoorBuildingBuilder.compute_crown_placement(cafe_spec, "chimney_stone", 1.10)
-			var cafe_chim_pos: Vector3 = cafe_chim["pos"] as Vector3
-			_add_catalog_piece(cf_piv, "chimney_stone", cafe_chim_pos, 0.0, Vector3.ONE * 1.10, "warm_brick")
-			_attach_chimney_smoke(cf_piv, cafe_chim_pos, 1.10)
-			_add_catalog_piece(cf_piv, "lantern_wall_iron", Vector3(-1.56, 2.72, fz + 0.05), 0.0, Vector3.ONE * 0.98)
-			var cl := OmniLight3D.new()
-			cl.position = Vector3(-1.54, 2.88, fz + 0.55)
-			cl.light_color = Color("#FFB85C"); cl.light_energy = 0.48; cl.omni_range = 4.0; cl.omni_attenuation = 1.8
-			cf_piv.add_child(cl)
-			# Anti-occlusion outdoor patio rule: NEVER place a parasol-covered bistro under the eave!
-			# On Harbor, real seatable open-air bistro tables & chairs sit south of the awning on the cobblestone forecourt (cz=54).
-			# On home island (self-contained 4x3 plot), render an open-air parasol-free bistro table + chairs clear of the awning.
-			var cafe_meta: Dictionary = p.get("meta", {}) as Dictionary if (p.get("meta") is Dictionary) else {}
-			var is_harbor_cafe := bool(cafe_meta.get("harbor_cafe", false)) or (tile_map != null and tile_map.is_harbor_bay())
-			if not is_harbor_cafe:
-				var bt_z := fz + 0.96
-				var bt_post := _make_palette_box(Vector3(0.12, 0.66, 0.12), "iron_dark")
-				bt_post.position = Vector3(2.18, 0.33, bt_z); cf_piv.add_child(bt_post)
-				var bt_top := _make_palette_box(Vector3(0.84, 0.07, 0.84), "wood_cedar")
-				bt_top.position = Vector3(2.18, 0.68, bt_z); cf_piv.add_child(bt_top)
-				var bt_cup := _make_palette_box(Vector3(0.18, 0.14, 0.18), "wall_cream")
-				bt_cup.position = Vector3(2.10, 0.78, bt_z); cf_piv.add_child(bt_cup)
-				for ch_x in [1.56, 2.80]:
-					var ch_s := _make_palette_box(Vector3(0.42, 0.06, 0.42), "wood_oak")
-					ch_s.position = Vector3(ch_x, 0.42, bt_z); cf_piv.add_child(ch_s)
-					var ch_b := _make_palette_box(Vector3(0.06, 0.46, 0.40), "wood_dark")
-					ch_b.position = Vector3(ch_x + (-0.18 if ch_x < 2.18 else 0.18), 0.66, bt_z); cf_piv.add_child(ch_b)
-					var ch_l := _make_palette_box(Vector3(0.10, 0.42, 0.10), "wood_dark")
-					ch_l.position = Vector3(ch_x, 0.21, bt_z); cf_piv.add_child(ch_l)
-				_add_solid_box_collider(cf_piv, "CafeBistroSolid", Vector3(1.66, 0.90, 0.92), Vector3(2.18, 0.45, bt_z))
-			var ab_f := _make_palette_box(Vector3(0.54, 0.72, 0.08), "wood_dark")
-			ab_f.position = Vector3(-1.72, 0.36, fz + 0.68); ab_f.rotation_degrees = Vector3(-12.0, 16.0, 0.0); cf_piv.add_child(ab_f)
-			var ab_b := _make_palette_box(Vector3(0.44, 0.58, 0.10), "roof_moss_green")
-			ab_b.position = Vector3(-1.72, 0.36, fz + 0.68); ab_b.rotation_degrees = Vector3(-12.0, 16.0, 0.0); cf_piv.add_child(ab_b)
-			_add_solid_box_collider(cf_piv, "CafeBoardSolid", Vector3(0.56, 0.78, 0.34), Vector3(-1.72, 0.39, fz + 0.68))
-
-			# Phase 5 Outdoor Presence Awareness: Warm Interior Window Glow + Live "屋内 N 人" Entrance Plaque
-			var occ_excl: Array[Node] = [piv_c]
-			if is_harbor_cafe:
-				_harbor_cafe_window_panes.clear()
-				_harbor_cafe_window_lights.clear()
-				var pane_specs := [
-					{"name": "CafeWindowGlowPane_L", "pos": Vector3(-2.42, 2.52, fz + 0.16), "sz": Vector3(0.92, 1.02, 0.06)},
-					{"name": "CafeWindowGlowPane_R", "pos": Vector3(2.24, 2.38, fz + 0.34), "sz": Vector3(1.16, 1.12, 0.06)},
-				]
-				for ps in pane_specs:
-					var gp := MeshInstance3D.new()
-					gp.name = String(ps["name"])
-					var bm_gp := BoxMesh.new()
-					bm_gp.size = ps["sz"] as Vector3
-					gp.mesh = bm_gp
-					var gmat := StandardMaterial3D.new()
-					gmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-					gmat.albedo_color = Color("#FFD07A")
-					gmat.emission_enabled = true
-					gmat.emission = Color("#FFB85C")
-					gmat.emission_energy_multiplier = 1.35
-					gp.material_override = gmat
-					gp.position = ps["pos"] as Vector3
-					gp.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-					cf_piv.add_child(gp)
-					_harbor_cafe_window_panes.append(gp)
-					occ_excl.append(gp)
-
-					var wlt := OmniLight3D.new()
-					wlt.name = String(ps["name"]).replace("Pane", "Light")
-					wlt.position = (ps["pos"] as Vector3) + Vector3(0.0, 0.05, 0.58)
-					wlt.light_color = Color("#FFBF62")
-					wlt.light_energy = 0.0
-					wlt.omni_range = 5.4
-					wlt.omni_attenuation = 1.55
-					wlt.shadow_enabled = false
-					wlt.visible = false
-					wlt.set_meta("harbor_cafe_occ_light", true)
-					cf_piv.add_child(wlt)
-					_harbor_cafe_window_lights.append(wlt)
-
-				var plaque := Node3D.new()
-				plaque.name = "CafeOccupancyPlaque"
-				plaque.position = Vector3(-0.12, 4.08, fz + 0.56)
-				plaque.visible = false
-				var p_frame := _make_box_mesh(Vector3(1.76, 0.44, 0.09), Color("#3A2A22"))
-				plaque.add_child(p_frame)
-				var p_face := _make_box_mesh(Vector3(1.62, 0.34, 0.10), Color("#5B3F30"))
-				p_face.position = Vector3(0.0, 0.0, 0.01)
-				plaque.add_child(p_face)
-				var p_dot := _make_box_mesh(Vector3(0.11, 0.11, 0.12), Color("#FFB85C"), true)
-				p_dot.position = Vector3(-0.62, 0.0, 0.02)
-				plaque.add_child(p_dot)
-				var lbl := Label3D.new()
-				lbl.name = "CafeOccupancyLabel"
-				lbl.position = Vector3(0.10, 0.0, 0.08)
-				lbl.text = ""
-				lbl.pixel_size = 0.014
-				lbl.font_size = 24
-				lbl.outline_size = 6
-				lbl.modulate = Color("#FAF3E3")
-				lbl.outline_modulate = Color("#3A2A22")
-				lbl.shaded = false
-				var px_f := ValleyPocketUiTheme.get_pixel_font()
-				if px_f != null:
-					lbl.font = px_f
-				plaque.add_child(lbl)
-				cf_piv.add_child(plaque)
-				_harbor_cafe_occ_plaque = plaque
-				_harbor_cafe_occ_label = lbl
-				occ_excl.append(plaque)
-				set_harbor_cafe_occupancy(_harbor_cafe_occ_count, _harbor_cafe_render_hour)
-
-			_merge_static_landmark_meshes(cf_piv, "CafeCabinStatic", occ_excl)
+			_populate_cafe_cabin_visual(cf_piv, p, cf_cfg, cf_adj, false)
+			if bool(cf_adj.get("seam_shrub_right", false)):
+				var cf_seam := _build_eave_seam_joiner(w, h, cx, cz, -0.66 + 1.95, cf_adj)
+				if cf_seam != null:
+					root.add_child(cf_seam)
 		return root
 
 	if kind == "harbor_arch_wing" or kind == "harbor_pavilion_backdrop":

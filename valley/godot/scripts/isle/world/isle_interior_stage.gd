@@ -68,7 +68,9 @@ var visual_light_preview_idx: int = -1 # -1 = real clock hour, 0..3 = 晨/昼/�
 var _shell_node: Node3D = null
 var _window_rig: Node3D = null
 var _windows_holder: Node3D = null
+var _alcoves_holder: Node3D = null
 var _stairs_holder: Node3D = null
+var _home_party_walls: Dictionary = {}
 var _furniture_holder: Node3D = null
 var _exhibition_holder: Node3D = null
 var _partner_gift_holder: Node3D = null
@@ -258,6 +260,13 @@ func switch_room(new_room_id: String, entry: String = "front") -> Dictionary:
 	return {"ok": true, "room_id": room_id, "spawn": sp}
 
 
+func set_home_party_walls(pw: Dictionary) -> void:
+	_home_party_walls = {
+		"left": bool(pw.get("left", false)),
+		"right": bool(pw.get("right", false)),
+	}
+
+
 func enter_custom_room(p_site_id: String, title_zh: String, room_dict: Dictionary, editable: bool = false) -> Dictionary:
 	_custom_site_ctx = {
 		"title_zh": title_zh,
@@ -266,7 +275,11 @@ func enter_custom_room(p_site_id: String, title_zh: String, room_dict: Dictionar
 		"depth_m": float(room_dict.get("depth_m", 7.2)),
 		"wall_height_m": float(room_dict.get("wall_height_m", 4.6)),
 		"editable": editable,
+		"party_wall_left": bool(room_dict.get("party_wall_left", false)),
+		"party_wall_right": bool(room_dict.get("party_wall_right", false)),
 	}
+	if room_dict.get("windows") is Array:
+		_custom_site_ctx["windows"] = (room_dict["windows"] as Array).duplicate(true)
 	_custom_room_items = (room_dict.get("items", []) as Array).duplicate(true)
 	return enter(p_site_id, "main", "front")
 
@@ -287,6 +300,7 @@ func exit(p_keep_free_camera: bool = false) -> Dictionary:
 	clear_room_draft_preview()
 	_custom_site_ctx = {}
 	_custom_room_items = []
+	_home_party_walls = {}
 	_lamp_states.clear()
 	_hearth_states.clear()
 
@@ -1102,7 +1116,7 @@ func tick(delta: float) -> void:
 
 
 static func _compute_shell_signature(spec: Dictionary) -> String:
-	return "%s|%s|%s|%s|%s|%s|%s|%s|%s|%s" % [
+	return "%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s" % [
 		String(spec.get("style", "")),
 		str(spec.get("width_m", 0)),
 		str(spec.get("depth_m", 0)),
@@ -1113,12 +1127,13 @@ static func _compute_shell_signature(spec: Dictionary) -> String:
 		JSON.stringify(spec.get("partition", {})),
 		JSON.stringify(spec.get("room_doors", [])),
 		JSON.stringify(spec.get("windows", [])),
+		JSON.stringify(spec.get("party_wall_sides", [])),
 	]
 
 
 func _resolve_current_spec() -> Dictionary:
 	if site_id == "home:player" and home != null:
-		return home.get_room_spec(room_id)
+		return home.get_room_spec(room_id, _home_party_walls)
 	return IsleInteriorSpecsScript.site_room_spec(site_id, room_id, _custom_site_ctx)
 
 
@@ -1143,6 +1158,11 @@ func _rebuild_room_scene(rebuild_shell: bool, defer_lighting_sync: bool = false)
 			_windows_holder.name = "InteriorWindows"
 			add_child(_windows_holder)
 			_spawn_room_windows()
+
+			_alcoves_holder = Node3D.new()
+			_alcoves_holder.name = "InteriorPartyWallAlcoves"
+			add_child(_alcoves_holder)
+			_spawn_party_wall_alcoves()
 
 			_stairs_holder = Node3D.new()
 			_stairs_holder.name = "InteriorLoftStairs"
@@ -1365,6 +1385,179 @@ func _spawn_room_windows() -> void:
 			"light": wl,
 			"closed": is_closed,
 		})
+
+
+func _spawn_party_wall_alcoves() -> void:
+	## Spawns recessed brick-and-timber arched book & warm sconce alcoves flush (<= 0.14m protrusion)
+	## along shared rowhouse party walls (`party_wall_sides`), cleanly avoiding side doors & stairs!
+	if _alcoves_holder == null or catalog == null:
+		return
+	var p_sides: Array = current_spec.get("party_wall_sides", []) as Array if current_spec.get("party_wall_sides") is Array else []
+	if p_sides.is_empty():
+		return
+	var w_m := float(current_spec.get("width_m", 12.4))
+	var d_m := float(current_spec.get("depth_m", 9.0))
+	var wh_m := float(current_spec.get("wall_height_m", 5.5))
+	var hx := w_m * 0.5
+	var hz := d_m * 0.5
+	var seg_d := d_m * 0.25
+	var th_id := String(current_spec.get("theme", "oak_warm"))
+	var th: Dictionary = RoomShellBuilderScript.get_theme_by_id(th_id)
+	var trim_ramp := String(th.get("trim", "wood_dark"))
+	var wood_ramp := String(th.get("floor_a", "wood_oak"))
+	var stone_ramp := "stone_slate" if th_id in ["slate_studio", "navy_library"] else "stone_warm"
+	var brick_ramp := "terracotta_pot"
+	var mat := catalog.get_surface_material("palette", "warm", {}, false)
+
+	var alc_w := clampf(seg_d - 0.24, 1.66, 2.04)
+	var half_aw := alc_w * 0.5
+	var top_y := minf(3.62, wh_m * 0.74 - 0.18)
+
+	for s_v in p_sides:
+		var side := String(s_v).strip_edges().to_lower()
+		if side != "left" and side != "right":
+			continue
+		var sign_in := 1.0 if side == "left" else -1.0
+		var wall_x := -hx if side == "left" else hx
+		var openings: Array[Vector2] = RoomShellBuilderScript.side_door_openings_z(current_spec, side)
+		# Prefer Segment 1 (center -hz*0.25, wall height = 0.74*wall_h) so alcove never straddles cutaway step;
+		# fall back to Segment 0 (center -hz*0.75, full wall_h) if a side room_door overlaps Segment 1!
+		var z_cands: Array[float] = [-hz * 0.25, -hz * 0.75]
+		var alc_z := z_cands[0]
+		for zc in z_cands:
+			var clear_z := true
+			for op in openings:
+				if zc + half_aw + 0.14 > op.x and zc - half_aw - 0.14 < op.y:
+					clear_z = false
+					break
+			if clear_z:
+				alc_z = zc
+				break
+
+		var ctx := UgcProceduralAssetBuilder.BuildCtx.new(catalog)
+		var _box := func(depth_in: float, h: float, w_z: float, x_in_center: float, y_c: float, z_off: float, ramp: String) -> void:
+			ctx.add_box(Vector3(depth_in, h, w_z), Vector3(sign_in * x_in_center, y_c, z_off), ramp)
+
+		# 1. Recessed warm brick masonry backing (flush 0.00..0.036m) + horizontal mortar courses
+		var inner_w := alc_w - 0.34
+		var arch_spring_y := minf(2.94, top_y - 0.64)
+		var sill_y := 1.00
+		var back_h := maxf(1.20, arch_spring_y + 0.36 - (sill_y + 0.08))
+		_box.call(0.030, back_h, inner_w, 0.015, sill_y + 0.08 + back_h * 0.5, 0.0, brick_ramp)
+		for ci in range(4):
+			var cy := sill_y + 0.36 + float(ci) * 0.48
+			if cy < arch_spring_y + 0.12:
+				_box.call(0.038, 0.032, inner_w - 0.06, 0.019, cy, 0.0, stone_ramp)
+
+		# 2. Corbeled timber & stone sill ledge (max protrusion = 0.134m <= 0.14m!)
+		_box.call(0.134, 0.10, alc_w + 0.14, 0.067, sill_y, 0.0, trim_ramp)
+		_box.call(0.120, 0.045, alc_w + 0.06, 0.060, sill_y + 0.072, 0.0, wood_ramp)
+		for cor_s in [-1.0, 1.0]:
+			_box.call(0.105, 0.14, 0.16, 0.0525, sill_y - 0.11, cor_s * (half_aw - 0.16), stone_ramp)
+
+		# 3. Twin pilasters + stepped stone/wood arch crown & brass keystone
+		var pil_h := maxf(1.20, arch_spring_y - (sill_y + 0.05))
+		for ps in [-1.0, 1.0]:
+			_box.call(0.118, pil_h, 0.17, 0.059, sill_y + 0.05 + pil_h * 0.5, ps * (half_aw - 0.085), trim_ramp)
+			_box.call(0.090, pil_h - 0.10, 0.08, 0.045, sill_y + 0.05 + pil_h * 0.5, ps * (half_aw - 0.19), stone_ramp)
+		# 4-tier stepped arch surround
+		var arch_tiers := [
+			{"y": arch_spring_y + 0.09, "h": 0.16, "span_in": inner_w - 0.10},
+			{"y": arch_spring_y + 0.25, "h": 0.16, "span_in": inner_w - 0.38},
+			{"y": arch_spring_y + 0.41, "h": 0.15, "span_in": inner_w - 0.78},
+		]
+		for at in arch_tiers:
+			var ay := float(at["y"])
+			var ah := float(at["h"])
+			var sp_in := maxf(0.24, float(at["span_in"]))
+			var cheek_w := maxf(0.16, (alc_w - sp_in) * 0.5)
+			for ps in [-1.0, 1.0]:
+				_box.call(0.116, ah, cheek_w, 0.058, ay, ps * (half_aw - cheek_w * 0.5), trim_ramp)
+				_box.call(0.088, ah, 0.09, 0.044, ay, ps * (sp_in * 0.5 + 0.045), stone_ramp)
+		var crown_y := arch_spring_y + 0.55
+		_box.call(0.124, 0.16, alc_w - 0.34, 0.062, crown_y, 0.0, trim_ramp)
+		_box.call(0.132, 0.22, 0.24, 0.066, crown_y + 0.02, 0.0, stone_ramp)
+		_box.call(0.135, 0.10, 0.10, 0.0675, crown_y + 0.02, 0.0, "brass_gold")
+
+		# 4. Two recessed oak bookshelves w/ colorful pixel hardcover books & ceramic jar!
+		var sh1_y := sill_y + 0.62
+		var sh2_y := sill_y + 1.24
+		_box.call(0.120, 0.065, inner_w + 0.04, 0.060, sh1_y, 0.0, wood_ramp)
+		_box.call(0.120, 0.065, inner_w + 0.04, 0.060, sh2_y, 0.0, wood_ramp)
+		var lower_books := [
+			{"z": -0.56, "w": 0.11, "h": 0.34, "r": "fabric_coral"},
+			{"z": -0.43, "w": 0.10, "h": 0.30, "r": "fabric_teal"},
+			{"z": -0.31, "w": 0.11, "h": 0.36, "r": "fabric_navy"},
+			{"z": -0.18, "w": 0.10, "h": 0.28, "r": "fabric_ochre"},
+			{"z": -0.05, "w": 0.10, "h": 0.32, "r": "roof_moss_green"},
+			{"z": 0.22, "w": 0.11, "h": 0.31, "r": "roof_berry_red"},
+			{"z": 0.35, "w": 0.10, "h": 0.27, "r": "wood_cedar"},
+		]
+		for bk in lower_books:
+			var bh_b := float(bk["h"])
+			_box.call(0.088, bh_b, float(bk["w"]), 0.066, sh1_y + 0.032 + bh_b * 0.5, float(bk["z"]), String(bk["r"]))
+		# Cozy glazed ceramic jar on lower-right shelf
+		_box.call(0.092, 0.20, 0.18, 0.068, sh1_y + 0.132, 0.56, "wall_cream")
+		_box.call(0.072, 0.07, 0.12, 0.068, sh1_y + 0.255, 0.56, "terracotta_pot")
+		# Upper shelf flanking books + mini potted sprout (center clear for warm wall sconce!)
+		var upper_books := [
+			{"z": -0.58, "w": 0.11, "h": 0.30, "r": "fabric_ochre"},
+			{"z": -0.45, "w": 0.10, "h": 0.35, "r": "fabric_teal"},
+			{"z": -0.33, "w": 0.10, "h": 0.26, "r": "roof_berry_red"},
+		]
+		for ub in upper_books:
+			var ubh := float(ub["h"])
+			_box.call(0.088, ubh, float(ub["w"]), 0.066, sh2_y + 0.032 + ubh * 0.5, float(ub["z"]), String(ub["r"]))
+		_box.call(0.088, 0.15, 0.16, 0.066, sh2_y + 0.107, 0.50, "terracotta_pot")
+		_box.call(0.096, 0.16, 0.20, 0.068, sh2_y + 0.245, 0.50, "roof_moss_green")
+
+		# 5. Central warm brass wall sconce bracket + glowing amber lantern core
+		var sconce_y := minf(sh2_y + 0.44, arch_spring_y - 0.06)
+		_box.call(0.044, 0.26, 0.16, 0.022, sconce_y, 0.0, "iron_dark")
+		_box.call(0.116, 0.06, 0.07, 0.058, sconce_y - 0.05, 0.0, "brass_gold")
+		_box.call(0.124, 0.05, 0.18, 0.068, sconce_y + 0.17, 0.0, "iron_dark")
+
+		var alc_root := Node3D.new()
+		alc_root.name = "PartyWallAlcove_%s" % side
+		alc_root.position = Vector3(wall_x, 0.0, alc_z)
+		alc_root.set_meta("party_wall_side", side)
+		alc_root.set_meta("max_protrusion_m", 0.135)
+
+		var mi := MeshInstance3D.new()
+		mi.name = "AlcoveMasonryMesh"
+		mi.mesh = ctx.sts.palette.commit()
+		mi.material_override = mat
+		alc_root.add_child(mi)
+
+		# Glowing warm amber sconce lantern (zero #000000!)
+		var glow_mi := MeshInstance3D.new()
+		glow_mi.name = "AlcoveSconceGlow"
+		var bm := BoxMesh.new()
+		bm.size = Vector3(0.088, 0.20, 0.14)
+		glow_mi.mesh = bm
+		glow_mi.position = Vector3(sign_in * 0.074, sconce_y + 0.06, 0.0)
+		var gmat := StandardMaterial3D.new()
+		gmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		gmat.albedo_color = Color("#FFE29C")
+		gmat.emission_enabled = true
+		gmat.emission = Color("#FFBE5C")
+		gmat.emission_energy_multiplier = 1.45
+		glow_mi.material_override = gmat
+		glow_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		alc_root.add_child(glow_mi)
+
+		# Gentle warm indoor sconce light pool
+		var slt := OmniLight3D.new()
+		slt.name = "AlcoveSconceLight"
+		slt.position = Vector3(sign_in * 0.56, sconce_y + 0.06, 0.0)
+		slt.light_color = Color("#FFCA78")
+		slt.light_energy = 0.42
+		slt.omni_range = 4.2
+		slt.omni_attenuation = 1.65
+		slt.shadow_enabled = false
+		alc_root.add_child(slt)
+
+		_alcoves_holder.add_child(alc_root)
 
 
 func _spawn_loft_stairs() -> void:
@@ -1714,6 +1907,7 @@ func _teardown_interior_nodes() -> void:
 	_shell_node = null
 	_window_rig = null
 	_windows_holder = null
+	_alcoves_holder = null
 	_stairs_holder = null
 	_furniture_holder = null
 	_exhibition_holder = null

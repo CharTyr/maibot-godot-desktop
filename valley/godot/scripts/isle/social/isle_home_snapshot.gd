@@ -2,6 +2,7 @@ extends RefCounted
 ## Public wire model. Never serialize a save module or copy arbitrary metadata.
 const Map = preload("res://scripts/isle/world/isle_tile_map.gd")
 const VoxelBlocks = preload("res://scripts/isle/world/isle_voxel_blocks.gd")
+const HouseBlueprint = preload("res://scripts/isle/facilities/isle_house_blueprint.gd")
 const Schema = preload("res://scripts/isle/tabletop/isle_tabletop_schema.gd")
 const Pockets = preload("res://scripts/isle/player/isle_pockets.gd")
 const RoomLayout = preload("res://scripts/isle/world/isle_room_layout.gd")
@@ -178,6 +179,46 @@ static func _sanitize_voxel_blocks(raw: Variant) -> Dictionary:
 	return clean
 
 
+static func _sanitize_street_facades(raw: Variant) -> Dictionary:
+	var clean: Dictionary = {}
+	if not (raw is Dictionary):
+		return clean
+	var src := raw as Dictionary
+	var count := 0
+	for pid_v in src.keys():
+		if count >= 64:
+			break
+		var pid := String(pid_v).strip_edges()
+		if pid.is_empty() or pid.length() > 64:
+			continue
+		var entry_v: Variant = src[pid_v]
+		if not (entry_v is Dictionary):
+			continue
+		var ent := entry_v as Dictionary
+		var cm: Dictionary = {}
+		if ent.has("rowhouse_join") and ent["rowhouse_join"] is bool:
+			cm["rowhouse_join"] = bool(ent["rowhouse_join"])
+		var th := String(ent.get("theme", "")).strip_edges()
+		if not th.is_empty() and HouseBlueprint.EXTERIOR_THEME_OPTIONS.has(th):
+			cm["theme"] = th
+		var rt := String(ent.get("roof_type", "")).strip_edges()
+		if not rt.is_empty() and HouseBlueprint.ROOF_TYPE_OPTIONS.has(rt):
+			cm["roof_type"] = rt
+		var rc := String(ent.get("roof_color", "")).strip_edges()
+		if not rc.is_empty() and HouseBlueprint.ROOF_COLOR_TO_RAMP.has(rc):
+			cm["roof_color"] = rc
+		var crn := String(ent.get("crown_style", "")).strip_edges()
+		if not crn.is_empty() and HouseBlueprint._has_opt(HouseBlueprint.CROWN_OPTIONS, crn):
+			cm["crown_style"] = crn
+		var awn := String(ent.get("awning_style", "")).strip_edges()
+		if not awn.is_empty() and HouseBlueprint._has_opt(HouseBlueprint.AWNING_OPTIONS, awn):
+			cm["awning_style"] = awn
+		if not cm.is_empty():
+			clean[pid] = cm
+			count += 1
+	return clean
+
+
 static func _terrain(tm) -> Dictionary:
 	var land := pick(tm.landmarks, "layout_name region lake_gen_v2 pier_side plaza_props_movable open_plaza_center")
 	for key in ["plaza_origin","plaza_size","airport_tile","pier_tile","lake_jetty_tile","secret_beach_tile","spawn_tile","shop_cell","tailor_cell","cafe_cell"]:
@@ -194,6 +235,9 @@ static func _terrain(tm) -> Dictionary:
 	var vox_clean := _sanitize_voxel_blocks(tm.landmarks.get(VoxelBlocks.LANDMARK_KEY, null))
 	if not vox_clean.is_empty():
 		land[VoxelBlocks.LANDMARK_KEY] = vox_clean
+	var sf_clean := _sanitize_street_facades(tm.landmarks.get(HouseBlueprint.STREET_FACADE_LANDMARK_KEY, null))
+	if not sf_clean.is_empty():
+		land[HouseBlueprint.STREET_FACADE_LANDMARK_KEY] = sf_clean
 	var t := {"island_name":tm.island_name,"layout_id":tm.layout_id,"hemisphere":tm.hemisphere,"native_fruit":tm.native_fruit,"native_flower":tm.native_flower,"landmarks":land,"bridges":{},"ramps":{}}
 	for key in ["ground","height","path","chamfer"]:
 		t[key] = tm.get(key + "_arr").duplicate()
@@ -536,6 +580,12 @@ static func decode(root: Dictionary, cache: Dictionary, previous := {}) -> Dicti
 			dec_land.erase(VoxelBlocks.LANDMARK_KEY)
 		else:
 			dec_land[VoxelBlocks.LANDMARK_KEY] = dec_vox
+	if dec_land.has(HouseBlueprint.STREET_FACADE_LANDMARK_KEY):
+		var dec_sf := _sanitize_street_facades(dec_land[HouseBlueprint.STREET_FACADE_LANDMARK_KEY])
+		if dec_sf.is_empty():
+			dec_land.erase(HouseBlueprint.STREET_FACADE_LANDMARK_KEY)
+		else:
+			dec_land[HouseBlueprint.STREET_FACADE_LANDMARK_KEY] = dec_sf
 	var inside: Dictionary = out.interiors_and_shop_chunk
 	var assets: Dictionary = out.assets
 	for key in ["boxes","patterns","blueprints","ground","people"]:

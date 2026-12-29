@@ -113,10 +113,22 @@ const MAT_SHORT_ZH := {
 	"iron_nugget": "铁矿",
 }
 
+const STREET_KIND_ZH := {
+	"villager_house": "村民小屋",
+	"shop_t1": "杂货铺",
+	"shop_t2": "双层杂货铺",
+	"tailor_shop": "云锦衣坊",
+	"cafe_cabin": "潮音咖啡馆",
+}
+
 var kernel: Node = null
 var catalog: ValleyCatalog = null
 
 var is_open: bool = false
+var _street_pid: String = ""
+var _street_pd: Dictionary = {}
+var _street_cfg: Dictionary = {}
+var _street_default_cfg: Dictionary = {}
 var _tab: String = "structure"
 var _project_subtab: String = "build" # "build" | "assets"
 var _is_compact: bool = false
@@ -454,9 +466,55 @@ func _isolate_and_light_preview_node(root_node: Node) -> void:
 			stack.append(ch)
 
 
+func is_street_mode() -> bool:
+	return not _street_pid.is_empty()
+
+
+func open_for_street_building(p_kernel: Node, placement_id: String) -> void:
+	if p_kernel != null:
+		kernel = p_kernel
+	if kernel == null or kernel.get("tile_map") == null:
+		return
+	if catalog == null and kernel.get("world_props") != null:
+		catalog = kernel.world_props.catalog
+	var tm: Variant = kernel.get("tile_map")
+	if not (tm.placements is Dictionary) or not (tm.placements as Dictionary).has(placement_id):
+		return
+	var pd: Dictionary = (tm.placements as Dictionary)[placement_id] as Dictionary
+	var pk := String(pd.get("kind", ""))
+	if not Blueprint.STREET_FACADE_KINDS.has(pk) or bool(pd.get("on_plaza", false)):
+		return
+	_street_pid = placement_id
+	_street_pd = pd.duplicate(true)
+	_street_default_cfg = Blueprint.default_street_facade_config(_street_pd)
+	_street_cfg = Blueprint.get_street_facade_config(tm, _street_pd)
+	_tab = "exterior"
+	_pending_procure = {}
+	_status_banner = ""
+	_status_banner_t = 0.0
+	_dragging_orbit = false
+	_orbit_cam_dirty = false
+	_layout_dirty = true
+	_kstate.reset(self)
+	is_open = true
+	visible = true
+	set_process(true)
+	if DisplayServer.get_name() != "headless":
+		_ensure_preview_viewport()
+	_compute_layout_and_buttons()
+	_sync_preview_vp_size()
+	_rebuild_preview_geometry(true)
+	ValleyPocketUiTheme.play_sfx("open", self)
+	queue_redraw()
+
+
 func open_modal(initial_tab: String = "structure") -> void:
 	if kernel == null:
 		return
+	_street_pid = ""
+	_street_pd = {}
+	_street_cfg = {}
+	_street_default_cfg = {}
 	_tab = initial_tab if initial_tab in ["structure", "exterior", "drafts", "project"] else "structure"
 	var home: Variant = kernel.get("home")
 	if home == null:
@@ -771,8 +829,42 @@ func _compute_preview_adjacency(pbp: Dictionary) -> Dictionary:
 	return adj
 
 
+func _compute_street_preview_adjacency() -> Dictionary:
+	if kernel == null or kernel.get("tile_map") == null or _street_pd.is_empty():
+		return {}
+	var tm = kernel.tile_map
+	var cx := int(_street_pd.get("cx", 0))
+	var cz := int(_street_pd.get("cz", 0))
+	var fw := maxi(1, int(_street_pd.get("w", 3)))
+	var fh := maxi(1, int(_street_pd.get("h", 3)))
+	var want_join := bool(_street_cfg.get("rowhouse_join", false))
+	var adj := Blueprint.compute_building_adjacency(tm, _street_pid, cx, cz, fw, fh, {"exterior": {"rowhouse_join": want_join}}, kernel.get("homes"))
+	if want_join and not bool(adj.get("touch_left", false)) and not bool(adj.get("touch_right", false)):
+		adj["connect_left"] = true
+		adj["connect_right"] = true
+		adj["sig"] = "street_preview_join|11"
+	return adj
+
+
 func _rebuild_preview_geometry(force: bool = false) -> void:
 	if _preview_vp == null or _preview_model_holder == null or _preview_cam == null:
+		return
+	if is_street_mode():
+		var sadj := _compute_street_preview_adjacency()
+		var s_sig := "street|%s|%s|%s" % [_street_pid, JSON.stringify(_street_cfg), String(sadj.get("sig", ""))]
+		var s_changed := (s_sig != _last_preview_bp_sig) or (force and _preview_model_holder.get_child_count() == 0)
+		if s_changed:
+			_last_preview_bp_sig = s_sig
+			for c in _preview_model_holder.get_children():
+				_preview_model_holder.remove_child(c)
+				c.queue_free()
+			if DisplayServer.get_name() != "headless" and kernel != null and kernel.get("world_props") != null and kernel.world_props.has_method("build_street_building_preview_node"):
+				var sm: Node3D = kernel.world_props.call("build_street_building_preview_node", _street_pd, _street_cfg, sadj) as Node3D
+				if sm != null:
+					_preview_model_holder.add_child(sm)
+			_last_preview_light_dusk = -1
+		_apply_preview_lighting_and_materials(s_changed)
+		_update_preview_camera()
 		return
 	var pbp := _get_preview_blueprint()
 	var padj := _compute_preview_adjacency(pbp)
@@ -809,10 +901,17 @@ func _apply_preview_lighting_and_materials(force_mats: bool = false) -> void:
 func _update_preview_camera(pbp_in: Dictionary = {}) -> void:
 	if _preview_vp == null or _preview_cam == null:
 		return
-	var pbp := pbp_in if not pbp_in.is_empty() else _get_preview_blueprint()
-	var fw := int(pbp.get("footprint_w", 3))
-	var floors := int(pbp.get("floors", 1))
-	var is_t := bool(pbp.get("is_tent", false))
+	var fw := 3
+	var floors := 1
+	var is_t := false
+	if is_street_mode():
+		fw = maxi(3, int(_street_pd.get("w", 4)))
+		floors = 2 if String(_street_pd.get("kind", "")) == "shop_t2" else 1
+	else:
+		var pbp := pbp_in if not pbp_in.is_empty() else _get_preview_blueprint()
+		fw = int(pbp.get("footprint_w", 3))
+		floors = int(pbp.get("floors", 1))
+		is_t = bool(pbp.get("is_tent", false))
 	var focus_y := 1.9 if is_t else (3.1 if floors == 1 else 4.55)
 	var cam_ortho := 7.4 if is_t else (9.1 + float(fw - 3) * 1.15 + float(floors - 1) * 1.85)
 	_preview_cam.size = cam_ortho
@@ -958,7 +1057,6 @@ func _compute_layout_and_buttons() -> void:
 
 	var pad := 8.0 if _is_compact else 10.0
 	var hdr_h := 24.0 if _is_compact else 26.0
-	_move_home_rect = Rect2(px + pad + 120.0, py + pad, 94.0, hdr_h)
 	_close_rect = Rect2(px + pw - pad - 24.0, py + pad, 24.0, hdr_h)
 
 	var content_y := py + pad + hdr_h + 9.0
@@ -967,6 +1065,27 @@ func _compute_layout_and_buttons() -> void:
 	var gap := 8.0 if _is_compact else 10.0
 	var right_x := px + pad + left_w + gap
 	var right_w := px + pw - pad - right_x
+
+	if is_street_mode():
+		_move_home_rect = Rect2()
+		_preview_rect = Rect2(px + pad, content_y, left_w, content_h)
+		_floorplan_rect = Rect2()
+		_tab_rects.clear()
+		_buttons.clear()
+		_add_btn(Rect2(_preview_rect.position.x + 5.0, _preview_rect.end.y - 24.0, 22.0, 19.0), "orbit", -30.0, "normal", false, "chevron_left", "")
+		_add_btn(Rect2(_preview_rect.end.x - 27.0, _preview_rect.end.y - 24.0, 22.0, 19.0), "orbit", 30.0, "normal", false, "chevron_right", "")
+		_add_btn(Rect2(_preview_rect.end.x - 27.0, _preview_rect.position.y + 5.0, 22.0, 19.0), "toggle_dusk", null, "gold" if _preview_dusk else "normal", _preview_dusk, "moon" if _preview_dusk else "sun", "")
+		var s_foot_h := 24.0
+		var s_body_r := Rect2(right_x, content_y, right_w, content_h - s_foot_h - 6.0)
+		_layout_street_exterior_tab(s_body_r)
+		var sfy := s_body_r.end.y + 6.0
+		var s_rst_w := floorf((right_w - 6.0) * 0.40)
+		var s_app_w := right_w - s_rst_w - 6.0
+		_add_btn(Rect2(right_x, sfy, s_rst_w, s_foot_h), "street_reset", null, "normal", false, "undo", "恢复默认")
+		_add_btn(Rect2(right_x + s_rst_w + 6.0, sfy, s_app_w, s_foot_h), "street_apply", null, "coral", false, "palette", "应用风貌")
+		return
+
+	_move_home_rect = Rect2(px + pad + 120.0, py + pad, 94.0, hdr_h)
 
 	# Left Column: 58% Scenic 3D Diorama + 42% Interactive 2D Blueprint
 	var prev_h := roundf(content_h * 0.58)
@@ -1187,6 +1306,82 @@ func _ext_row_gap() -> float:
 func _ext_lbl_w() -> float:
 	## Shared label column width for the 屋瓦 / 镶边 / 外墙 rows (buttons and labels must agree).
 	return 34.0
+
+
+func _layout_street_exterior_tab(br: Rect2) -> void:
+	var ix := br.position.x + 8.0
+	var iw := br.size.x - 16.0
+	var y := br.position.y + 6.0
+	var gap := 3.0
+	var sf_h := 22.0 if _is_compact else 27.0
+	var sw_h := 19.0 if _is_compact else 22.0
+	var rg := 5.0 if _is_compact else 8.0
+	var lbl_w := _ext_lbl_w()
+
+	# Row 1: 6 Dual-Tone Style Mood Cards
+	var sf_w := floorf((iw - gap * 5.0) / 6.0)
+	for i in range(Blueprint.STYLE_FAMILIES.size()):
+		var fam := Blueprint.STYLE_FAMILIES[i]
+		var fid := String(fam["id"])
+		var act := (String(_street_cfg.get("theme", "")) == String((fam["themes"] as Array)[0]) and String(_street_cfg.get("roof_color", "")) == String((fam["roof_colors"] as Array)[0]))
+		_add_btn(
+			Rect2(ix + float(i) * (sf_w + gap), y, sf_w, sf_h),
+			"street_mood", fid,
+			"mint" if act else "normal", act, "", String(fam["label"]).left(2),
+			{"kind": "style_swatch", "fid": fid}
+		)
+
+	# Row 2: Direct 6-Color Roof Tile Swatches
+	var ry2 := y + sf_h + rg
+	var cur_rc := String(_street_cfg.get("roof_color", "terracotta"))
+	var r_sw_w := floorf((iw - lbl_w - 5.0 * 3.0) / 6.0)
+	for ri in range(ROOF_ORDER.size()):
+		var rcid := ROOF_ORDER[ri]
+		_add_btn(
+			Rect2(ix + lbl_w + float(ri) * (r_sw_w + 3.0), ry2, r_sw_w, sw_h),
+			"street_roof_color", rcid,
+			"normal", rcid == cur_rc, "", "",
+			{"kind": "roof_swatch", "col": ROOF_SWATCH_COLORS[rcid]}
+		)
+
+	# Row 3: Direct 10 Dual-Tone Wall Theme Swatches
+	var ry3 := ry2 + sw_h + rg
+	var cur_th := String(_street_cfg.get("theme", "timber_cream"))
+	var n_th := Blueprint.EXTERIOR_THEME_OPTIONS.size()
+	var t_sw_w := floorf((iw - lbl_w - float(n_th - 1) * 2.0) / float(n_th))
+	for ti in range(n_th):
+		var th_id := String(Blueprint.EXTERIOR_THEME_OPTIONS[ti])
+		var swd: Dictionary = EXT_THEME_SWATCH.get(th_id, {"wall": Color("#F4EBD7"), "trim": Color("#6E503B")})
+		_add_btn(
+			Rect2(ix + lbl_w + float(ti) * (t_sw_w + 2.0), ry3, t_sw_w, sw_h),
+			"street_theme", th_id,
+			"normal", th_id == cur_th, "", "",
+			{"kind": "wall_swatch", "wall": swd["wall"], "trim": swd["trim"]}
+		)
+
+	# Rows 4..5: 2x2 Clean Architectural Detail Pills (联排 / 屋顶 / 屋顶饰 / 雨棚)
+	var ry4 := ry3 + sw_h + (7.0 if _is_compact else 11.0)
+	var pr_h := 20.0 if _is_compact else 24.0
+	var pr_gap := 4.0 if _is_compact else 6.0
+	var col_w := floorf((iw - 6.0) * 0.5)
+	var show_ic := col_w >= 108.0
+	var rj_on := bool(_street_cfg.get("rowhouse_join", false))
+	var cur_rt := String(_street_cfg.get("roof_type", "gable"))
+	var cur_crn := String(_street_cfg.get("crown_style", "none"))
+	var cur_awn := String(_street_cfg.get("awning_style", "none"))
+	var s_slots := [
+		{"act": "street_toggle_join", "p": null, "sty": "mint" if rj_on else "normal", "on": rj_on, "ic": "home", "lbl": "联排·共墙" if rj_on else "独立·挑檐"},
+		{"act": "street_cycle_slot", "p": "roof_type", "sty": "normal", "on": false, "ic": "roof", "lbl": String(ROOF_TYPE_ZH.get(cur_rt, "山墙顶"))},
+		{"act": "street_cycle_slot", "p": "crown_style", "sty": "normal", "on": false, "ic": "fire", "lbl": _opt_label(Blueprint.CROWN_OPTIONS, cur_crn)},
+		{"act": "street_cycle_slot", "p": "awning_style", "sty": "normal", "on": false, "ic": "curtain", "lbl": _opt_label(Blueprint.AWNING_OPTIONS, cur_awn)},
+	]
+	for si in range(s_slots.size()):
+		var sd: Dictionary = s_slots[si]
+		var col := si % 2
+		var row := si / 2
+		var sx := ix + float(col) * (col_w + 6.0)
+		var sy := ry4 + float(row) * (pr_h + pr_gap)
+		_add_btn(Rect2(sx, sy, col_w, pr_h), String(sd["act"]), sd["p"], String(sd["sty"]), bool(sd["on"]), String(sd["ic"]) if show_ic else "", String(sd["lbl"]))
 
 
 func _layout_exterior_tab(br: Rect2) -> void:
@@ -1447,7 +1642,8 @@ func _layout_project_assets(br: Rect2, ix: float, iw: float, top_y: float) -> vo
 
 func _collect_hit_rects() -> Dictionary:
 	var h := {}
-	h["move_home"] = _move_home_rect
+	if _move_home_rect.has_area():
+		h["move_home"] = _move_home_rect
 	h["close"] = _close_rect
 	for ti in range(_tab_rects.size()):
 		h["tab_%d" % ti] = _tab_rects[ti]
@@ -1507,7 +1703,7 @@ func _gui_input(event: InputEvent) -> void:
 			if _layout_dirty:
 				_compute_layout_and_buttons()
 			_kstate.update(self, event, _collect_hit_rects())
-			if _move_home_rect.has_point(mp):
+			if _move_home_rect.has_area() and _move_home_rect.has_point(mp):
 				kernel.begin_home_relocation()
 				accept_event()
 				return
@@ -1561,6 +1757,7 @@ const MUTATING_ACTIONS: Array[String] = [
 	"save_draft", "apply_cosmetic", "create_project", "draft_approve", "draft_review", "draft_delete",
 	"deposit_g", "deposit_g_all", "supply_mat", "procure_confirm", "retry_delivery", "cancel_project",
 	"start_construction", "pay_loan", "pay_loan_all", "upgrade_storage", "withdraw_escrow",
+	"street_apply", "street_reset",
 ]
 
 
@@ -1584,6 +1781,70 @@ func _handle_button(action: String, payload: Variant) -> void:
 			_apply_preview_lighting_and_materials(true)
 			_layout_dirty = true
 			ValleyPocketUiTheme.play_sfx("tab", self)
+		"street_mood":
+			var fid_s := String(payload)
+			for fam in Blueprint.STYLE_FAMILIES:
+				if String(fam["id"]) == fid_s:
+					_street_cfg["theme"] = String((fam["themes"] as Array)[0])
+					_street_cfg["roof_type"] = String((fam["roof_types"] as Array)[0])
+					_street_cfg["roof_color"] = String((fam["roof_colors"] as Array)[0])
+					_street_cfg["crown_style"] = String((fam["crowns"] as Array)[0])
+					_street_cfg["awning_style"] = String((fam["awnings"] as Array)[0])
+					_street_cfg = Blueprint.normalize_street_facade_config(_street_cfg, _street_default_cfg)
+					break
+			_layout_dirty = true
+			_rebuild_preview_geometry(true)
+			ValleyPocketUiTheme.play_sfx("press", self)
+		"street_roof_color":
+			_street_cfg["roof_color"] = String(payload)
+			_street_cfg = Blueprint.normalize_street_facade_config(_street_cfg, _street_default_cfg)
+			_layout_dirty = true
+			_rebuild_preview_geometry(true)
+			ValleyPocketUiTheme.play_sfx("press", self)
+		"street_theme":
+			_street_cfg["theme"] = String(payload)
+			_street_cfg = Blueprint.normalize_street_facade_config(_street_cfg, _street_default_cfg)
+			_layout_dirty = true
+			_rebuild_preview_geometry(true)
+			ValleyPocketUiTheme.play_sfx("press", self)
+		"street_toggle_join":
+			_street_cfg["rowhouse_join"] = not bool(_street_cfg.get("rowhouse_join", false))
+			_layout_dirty = true
+			_rebuild_preview_geometry(true)
+			ValleyPocketUiTheme.play_sfx("press", self)
+		"street_cycle_slot":
+			var s_sk := String(payload)
+			match s_sk:
+				"roof_type":
+					_street_cfg["roof_type"] = _cycle_str(Blueprint.ROOF_TYPE_OPTIONS, String(_street_cfg.get("roof_type", "gable")))
+				"crown_style":
+					var nxt_c := _cycle_opt(Blueprint.CROWN_OPTIONS, String(_street_cfg.get("crown_style", "none")))
+					if String(_street_cfg.get("roof_type", "gable")) in ["shed", "flat_parapet", "hip_pavilion"]:
+						for _ci in range(Blueprint.CROWN_OPTIONS.size()):
+							if not nxt_c.begins_with("dormer_"):
+								break
+							nxt_c = _cycle_opt(Blueprint.CROWN_OPTIONS, nxt_c)
+					_street_cfg["crown_style"] = nxt_c
+				"awning_style":
+					_street_cfg["awning_style"] = _cycle_opt(Blueprint.AWNING_OPTIONS, String(_street_cfg.get("awning_style", "none")))
+			_street_cfg = Blueprint.normalize_street_facade_config(_street_cfg, _street_default_cfg)
+			_layout_dirty = true
+			_rebuild_preview_geometry(true)
+			ValleyPocketUiTheme.play_sfx("press", self)
+		"street_reset":
+			_street_cfg = _street_default_cfg.duplicate(true)
+			var res_rst: Dictionary = kernel.call("reset_street_facade_op", _street_pid) as Dictionary
+			_set_banner("已恢复默认风貌" if bool(res_rst.get("ok", false)) else _reason_zh(String(res_rst.get("reason", ""))))
+			_layout_dirty = true
+			_rebuild_preview_geometry(true)
+			ValleyPocketUiTheme.play_sfx("tab", self)
+		"street_apply":
+			var res_app: Dictionary = kernel.call("remodel_street_facade_op", _street_pid, _street_cfg) as Dictionary
+			_set_banner("风貌已应用" if bool(res_app.get("ok", false)) else _reason_zh(String(res_app.get("reason", ""))))
+			if bool(res_app.get("ok", false)):
+				_layout_dirty = true
+				_rebuild_preview_geometry(true)
+				ValleyPocketUiTheme.play_sfx("confirm", self)
 		"project_subtab":
 			_project_subtab = String(payload)
 			_pending_procure = {}
@@ -2132,6 +2393,40 @@ func _draw() -> void:
 	# Hardware Header with Rainbow Emblem, Cooling Louvers, Wallet Pill & Engraved Groove
 	var hdr_h := 24.0 if _is_compact else 26.0
 	var emb_w := M.draw_rainbow_emblem(self, Vector2(px + pad, roundf(py + pad + (hdr_h - 12.0) * 0.5)), 10.0)
+	if is_street_mode():
+		var sk_lbl := String(STREET_KIND_ZH.get(String(_street_pd.get("kind", "")), "街坊建筑"))
+		var s_ttl := "街坊风貌 · %s" % sk_lbl
+		var ttl_x := px + pad + emb_w + 8.0
+		var ttl_w := maxf(80.0, _close_rect.position.x - ttl_x - 8.0)
+		M.draw_text(self, f, Vector2(ttl_x, M.text_baseline_y(py + pad, hdr_h, 12 if _is_compact else 14)), M.fit_text_px(s_ttl, ttl_w, 12 if _is_compact else 14), HORIZONTAL_ALIGNMENT_LEFT, ttl_w, 12 if _is_compact else 14, M.COL_INK_DEEP, true)
+		M.draw_icon_keycap(self, _close_rect, "close", "", "normal", _kstate.is_pressed("close"), _kstate.is_hovered("close"))
+		M.draw_engraved_groove(self, px + pad, py + pad + hdr_h + 4.0, _panel_rect.size.x - pad * 2.0)
+
+		M.draw_lcd_screen(self, _preview_rect, false, false)
+		if _preview_vp != null and DisplayServer.get_name() != "headless":
+			var s_tex := _preview_vp.get_texture()
+			if s_tex != null:
+				draw_texture_rect(s_tex, _preview_rect.grow(-3.0), false)
+		var s_badge := "%s · %s" % [sk_lbl, "联排" if bool(_street_cfg.get("rowhouse_join", false)) else "独立"]
+		var s_bw := clampf(M.measure_text_px(s_badge, 12) + 46.0, 74.0, _preview_rect.size.x - 38.0)
+		M.draw_badge_pill(self, Rect2(_preview_rect.position.x + 5.0, _preview_rect.position.y + 5.0, s_bw, 19.0), "home", s_badge)
+
+		var s_content_y := py + pad + hdr_h + 9.0
+		var s_content_h := py + _panel_rect.size.y - pad - s_content_y
+		var s_right_x := _preview_rect.end.x + (8.0 if _is_compact else 10.0)
+		var s_right_w := _panel_rect.end.x - pad - s_right_x
+		var s_body_r := Rect2(s_right_x, s_content_y, s_right_w, s_content_h - 24.0 - 6.0)
+		M.draw_lcd_screen(self, s_body_r, false, true)
+		_draw_street_exterior_info(f, s_body_r)
+
+		for b in _buttons:
+			_draw_button_item(f, b)
+		if not _status_banner.is_empty():
+			var sw_s := clampf(M.measure_text_px(_status_banner, 12) + 46.0, 118.0, _panel_rect.size.x - 160.0)
+			var sr_s := Rect2(roundf(_panel_rect.position.x + (_panel_rect.size.x - sw_s) * 0.5), _panel_rect.position.y + 8.0, sw_s, 20.0)
+			M.draw_badge_pill(self, sr_s, "sparkle", _status_banner, Color("#FFF7E4"), M.COL_GOLD, M.COL_INK_DEEP)
+		return
+
 	M.draw_text(self, f, Vector2(px + pad + emb_w + 8.0, M.text_baseline_y(py + pad, hdr_h, 12 if _is_compact else 14)), "住宅改建", HORIZONTAL_ALIGNMENT_LEFT, 100.0, 12 if _is_compact else 14, M.COL_INK_DEEP, true)
 
 	var total_g: int = int(kernel.wallet.pocket_bells) + int(kernel.wallet.abd_bells)
@@ -2491,6 +2786,24 @@ func _draw_structure_info(f: Font, br: Rect2) -> void:
 				M.draw_text(self, f, Vector2(cr.position.x + tsz + 2.0, M.text_baseline_y(cr.position.y, chip_h, 12)), "%d" % qty, HORIZONTAL_ALIGNMENT_CENTER, cr.size.x - tsz - 4.0, 12, M.COL_INK_DEEP)
 			else:
 				M.draw_text(self, f, Vector2(cr.position.x + 2.0, M.text_baseline_y(cr.position.y, chip_h, 12)), "%s%d" % [String(MAT_SHORT_ZH.get(mid, mid)).left(1), qty], HORIZONTAL_ALIGNMENT_CENTER, cr.size.x - 4.0, 12, M.COL_INK_DEEP)
+
+
+func _draw_street_exterior_info(f: Font, br: Rect2) -> void:
+	var ix := br.position.x + 8.0
+	var iw := br.size.x - 16.0
+	var y := br.position.y + 6.0
+	var sf_h := 22.0 if _is_compact else 27.0
+	var sw_h := 19.0 if _is_compact else 22.0
+	var rg := 5.0 if _is_compact else 8.0
+	var lbl_w := _ext_lbl_w()
+	var ry2 := y + sf_h + rg
+	M.draw_text(self, f, Vector2(ix, M.text_baseline_y(ry2, sw_h, 12)), "屋瓦", HORIZONTAL_ALIGNMENT_LEFT, lbl_w - 2.0, 12, M.COL_SCREEN_DIM)
+	var ry3 := ry2 + sw_h + rg
+	M.draw_text(self, f, Vector2(ix, M.text_baseline_y(ry3, sw_h, 12)), "外墙", HORIZONTAL_ALIGNMENT_LEFT, lbl_w - 2.0, 12, M.COL_SCREEN_DIM)
+	var qy := br.end.y - 22.0
+	M.draw_hairline(self, ix, qy - 5.0, iw)
+	var txt := "联排共墙 · 岛主免费即时生效" if bool(_street_cfg.get("rowhouse_join", false)) else "街坊美化 · 免工期即时生效"
+	M.draw_text(self, f, Vector2(ix, qy + 11.0), M.fit_text_px(txt, iw, 12), HORIZONTAL_ALIGNMENT_LEFT, iw, 12, M.COL_ACCENT_TEXT, true)
 
 
 func _draw_exterior_info(f: Font, br: Rect2) -> void:

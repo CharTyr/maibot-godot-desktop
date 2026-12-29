@@ -184,6 +184,9 @@ func _run() -> void:
 	early_setm._handle_maibot_tab_click(early_setm._mb_open_chat_rect.get_center())
 	early_setm._handle_maibot_tab_click(early_setm._mb_open_pet_rect.get_center())
 	_check(not early_chat_fired[0] and not early_pet_fired[0] and "请先进入家园存档" in early_setm._feedback_text, "P2-3: Early Settings Tab 1 blocks chat/pet actions while kernel is null")
+	var audio_cfg_path := "user://audio_settings.json"
+	var had_audio_cfg := FileAccess.file_exists(audio_cfg_path)
+	var orig_audio_bytes: PackedByteArray = FileAccess.get_file_as_bytes(audio_cfg_path) if had_audio_cfg else PackedByteArray()
 	var prev_quality_mode: String = early_setm.quality_mode
 	early_setm._set_quality_mode("turbo")
 	early_setm.close_modal()
@@ -191,6 +194,13 @@ func _run() -> void:
 	_check(thost.isle_kernel.save_store != null and thost.isle_kernel.save_store == thost._startup_ui.get_startup_save_store(), "P1-1: Kernel adopts authoritative startup save_store when SaveManager was never opened")
 	_check(thost.performance_tier == "turbo" and thost.sun_light != null and not thost.sun_light.shadow_enabled and early_setm.kernel == thost.isle_kernel, "P2-3: Early quality toggle and Settings kernel setup survive staged handoff")
 	early_setm._set_quality_mode(prev_quality_mode if prev_quality_mode in ["quality", "turbo"] else "quality")
+	if had_audio_cfg:
+		var wf_s := FileAccess.open(audio_cfg_path, FileAccess.WRITE)
+		if wf_s != null:
+			wf_s.store_buffer(orig_audio_bytes)
+			wf_s.close()
+	else:
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(audio_cfg_path))
 	ts_early._activate_hit("primary")
 	await process_frame
 	await process_frame

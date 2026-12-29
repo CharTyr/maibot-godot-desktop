@@ -207,12 +207,30 @@ func _run_all() -> void:
 	setm._issue_token_for_selected()
 	_assert("进入家园存档" in setm._feedback_text, "2.7 Startup Settings Tab 0 token action shows friendly guard message", setm._feedback_text)
 	# P2-4: Live Ambience mute/unmute from "off" updates game.nature.muted immediately on Title Screen
+	# Snapshot & restore user://audio_settings.json 1:1 to preserve developer settings cleanly.
+	var audio_cfg_path := "user://audio_settings.json"
+	var had_audio_cfg := FileAccess.file_exists(audio_cfg_path)
+	var orig_audio_bytes: PackedByteArray = FileAccess.get_file_as_bytes(audio_cfg_path) if had_audio_cfg else PackedByteArray()
 	var prev_amb: String = setm.ambience_level
+	var prev_sfx: String = setm.sfx_level
 	setm._set_ambience_level("off", false)
 	_assert(game.nature != null and game.nature.muted, "2.7b Setting Ambience to 'off' mutes live nature audio")
 	setm._set_ambience_level("medium", false)
 	_assert(game.nature != null and not game.nature.muted, "2.7c Unmuting Ambience from 'off' unmutes live nature.muted immediately")
-	setm._set_ambience_level(prev_amb if prev_amb in ["off", "low", "medium", "high"] else "medium", false)
+	var valid_vol_levels := ["off", "soft", "medium", "full"]
+	var restore_amb := prev_amb if (prev_amb in valid_vol_levels) else "medium"
+	var restore_sfx := prev_sfx if (prev_sfx in valid_vol_levels) else "medium"
+	setm._set_ambience_level(restore_amb, false)
+	setm._set_sfx_level(restore_sfx, false)
+	if had_audio_cfg:
+		var wf := FileAccess.open(audio_cfg_path, FileAccess.WRITE)
+		if wf != null:
+			wf.store_buffer(orig_audio_bytes)
+			wf.close()
+	else:
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(audio_cfg_path))
+	var audio_restored_ok := (FileAccess.file_exists(audio_cfg_path) == had_audio_cfg) and ((not had_audio_cfg) or FileAccess.get_file_as_bytes(audio_cfg_path) == orig_audio_bytes)
+	_assert(audio_restored_ok, "2.7d user://audio_settings.json restored byte-for-byte after audio test")
 	setm.set_active_tab(1)
 	await process_frame
 	setm.close_modal()
@@ -295,6 +313,7 @@ func _run_all() -> void:
 	await process_frame
 	await process_frame
 	_assert(game.isle_kernel == k and not k._startup_select_mode and k.onboarding.phase == "checkin", "4.5 P2-5 failed draft delete keeps user safely in Boarding Pass without silently jumping away")
+	_assert(k.ui_root.onboarding_ui.feedback_is_error and "未能删除登记草稿" in k.ui_root.onboarding_ui.feedback_text, "4.5b P2-5 failed draft delete shows visible error feedback directly on Boarding Pass UI", k.ui_root.onboarding_ui.feedback_text)
 	_assert(game.isle_kernel.save_store.delete_slot(fail_slot).ok, "4.6 P2-5 clean up simulated conflict slot")
 	game.open_isle_startup_title("", _tmp_root, true)
 	await process_frame
@@ -436,8 +455,16 @@ func _run_all() -> void:
 	var prev_reg_ids: Array[String] = k._startup_dock_preview_reg_ids.duplicate()
 	var shared_reg := ValleyCharacterRegistry.get_shared(game.catalog)
 	_assert(prev_reg_ids.size() == 4 and shared_reg.has_character(prev_reg_ids[0]), "6.12c P2-6 Preview registry IDs are tracked while staged on dock", prev_reg_ids)
+
+	# P2-1 edge case: highlighting an EMPTY slot ('slot_3') while SaveManager is open switches vista to default North Island + 0 dock actors,
+	# and closing SaveManager back to TitleScreen restores the existing South Lake slot + 4 dock actors!
+	sm.select_slot_by_id("slot_3")
+	await process_frame
+	_assert(not k.tile_map.is_lake() and k.tile_map.hemisphere == "north" and k.get_startup_dock_preview_actors().is_empty(), "6.12d P2-1 Selecting empty slot_3 in SaveManager resets vista to North Island + 0 dock actors", [k.tile_map.is_lake(), k.tile_map.hemisphere, k.get_startup_dock_preview_actors().size()])
 	sm.close_modal()
 	await process_frame
+	_assert(k.tile_map.is_lake() and k.tile_map.hemisphere == "south" and k.get_startup_dock_preview_actors().size() == 4, "6.12e P2-1 Closing SaveManager back to TitleScreen restores South Lake slot + 4 dock actors", [k.tile_map.is_lake(), k.tile_map.hemisphere, k.get_startup_dock_preview_actors().size()])
+	prev_reg_ids = k._startup_dock_preview_reg_ids.duplicate()
 
 	# Clicking primary CTA enters Lake slot directly and tears down preview dock actors & temporary registry entries with 0 leaks
 	ts._activate_hit("primary")

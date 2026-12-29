@@ -16615,8 +16615,11 @@ func _on_onboarding_return_to_saves() -> void:
 		if should_discard and store_ref_t != null:
 			var disc_t := store_ref_t.delete_unstarted_slot(cur_slot, draft_generation)
 			if not bool(disc_t.get("ok", false)):
+				var err_msg := "未能删除登记草稿，%s" % String(disc_t.get("reason", "unknown"))
 				if ui_root != null:
-					ui_root.show_toast("未能删除登记草稿，%s" % String(disc_t.get("reason", "unknown")))
+					if ui_root.has_modal_built("onboarding_ui") and ui_root.onboarding_ui.visible:
+						ui_root.onboarding_ui.set_feedback(err_msg, true)
+					ui_root.show_toast(err_msg)
 				return
 		var res_t := game.call("open_isle_startup_title", "", _custom_save_root, true) as Dictionary
 		if not res_t.get("ok", false):
@@ -21780,14 +21783,14 @@ func _resolve_live_startup_preview_slot(ui: IsleUiRootScript) -> Dictionary:
 	if ui == null:
 		return {}
 	if ui.has_modal_built("save_manager_modal") and ui.save_manager_modal.is_open:
-		return ui.save_manager_modal.get_effective_preview_slot()
+		return ui.save_manager_modal.get_effective_preview_slot(false)
 	if ui.is_title_screen_open():
 		var pref: Dictionary = ui.title_screen.get_preferred_slot()
 		if not pref.is_empty() and bool(pref.get("exists", false)) and String(pref.get("status", "corrupt")) != "corrupt":
 			return pref.duplicate(true)
 		return {}
 	if ui.has_modal_built("save_manager_modal"):
-		return ui.save_manager_modal.get_effective_preview_slot()
+		return ui.save_manager_modal.get_effective_preview_slot(false)
 	return {}
 
 

@@ -1227,6 +1227,9 @@ func _wire_modal_signals(key: String, m: Variant) -> void:
 				if is_title_screen_open():
 					_title_screen.call("sync_slots", m.slots, m.get_selected_slot_id())
 					_title_screen.call("set_overlay_covered", false)
+					var pref_s: Variant = _title_screen.call("get_preferred_slot")
+					var pref_d: Dictionary = (pref_s as Dictionary).duplicate(true) if (pref_s is Dictionary and bool((pref_s as Dictionary).get("exists", false)) and String((pref_s as Dictionary).get("status", "corrupt")) != "corrupt") else {}
+					save_preview_slot_changed.emit(pref_d)
 				_sync_hud_modal_flags()
 			)
 		"town_hall_modal":

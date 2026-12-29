@@ -72,6 +72,8 @@ var custom_partner_recipe: Dictionary = {}
 var use_live_3d_backdrop: bool = false
 var can_return_to_saves: bool = false
 var dev_free_wardrobe: bool = false
+var feedback_text: String = ""
+var feedback_is_error: bool = false
 
 const CANDIDATE_SLICE_USEC := 3200
 const CANDIDATE_CACHE_SETS := 2
@@ -589,9 +591,17 @@ func _sync_fitting_stage() -> void:
 			_fitting_stage.trigger_reaction(react)
 
 
+func set_feedback(msg: String, is_err: bool = false) -> void:
+	feedback_text = msg.strip_edges()
+	feedback_is_error = is_err
+	queue_redraw()
+
+
 func open_checkin() -> void:
 	_release_candidates()
 	_ensure_controls()
+	feedback_text = ""
+	feedback_is_error = false
 	mode = "checkin"
 	step = 0
 	chosen_name = "麦麦"
@@ -652,6 +662,8 @@ func close_ui() -> void:
 	_release_candidates()
 	var was_checkin := (mode == "checkin")
 	mode = "none"
+	feedback_text = ""
+	feedback_is_error = false
 	visible = false
 	_hide_fitting_stage()
 	set_process(false)
@@ -687,6 +699,8 @@ func _on_back() -> void:
 	if mode == "checkin":
 		if step > 0:
 			step -= 1
+			feedback_text = ""
+			feedback_is_error = false
 			_sync_process_state()
 			_kstate.reset(self)
 			ValleyPocketUiTheme.play_sfx("tab", self)
@@ -727,6 +741,8 @@ func _on_next() -> void:
 					_island_name_custom = false
 					_sync_island_name_edit()
 			step += 1
+			feedback_text = ""
+			feedback_is_error = false
 			_kstate.reset(self)
 			if step == 3:
 				_sync_island_name_edit()
@@ -1487,6 +1503,25 @@ func _draw() -> void:
 			M.draw_text(self, f, Vector2(vx, ty), M.fit_text_px(String(rd["val"]), stub_box.end.x - vx - 10.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP if i < summary_rows.size() - 1 else M.COL_ACCENT_TEXT)
 			if i < summary_rows.size() - 1:
 				M.draw_hairline(self, stub_box.position.x + 10.0, ry + rh, stub_box.size.x - 20.0, false, Color("#E3DCC9"))
+
+	if not feedback_text.is_empty():
+		var fb_bg := Color("#FBE8E2") if feedback_is_error else Color("#EAF5EA")
+		var fb_bd := Color("#D46A4E") if feedback_is_error else Color("#6FA87A")
+		var fb_fg := Color("#8C2F1C") if feedback_is_error else M.COL_INK_DEEP
+		var fb_h := 22.0
+		var left_lim := (_back_btn.position.x + _back_btn.size.x + 8.0) if (_back_btn != null and _back_btn.visible) else (cx + pad)
+		var right_lim := (_next_btn.position.x - 8.0) if (_next_btn != null and _next_btn.visible) else (cx + cw - pad)
+		var gap_w := right_lim - left_lim
+		var fb_r: Rect2
+		if gap_w >= 132.0 and _next_btn != null:
+			fb_r = Rect2(roundf(left_lim), roundf(_next_btn.position.y + (_next_btn.size.y - fb_h) * 0.5), roundf(gap_w), fb_h)
+		else:
+			var fb_w := roundf(cw - pad * 2.0)
+			var fb_y := roundf((_next_btn.position.y - fb_h - 4.0) if _next_btn != null else (_card_rect.end.y - pad - fb_h))
+			fb_r = Rect2(roundf(cx + pad), fb_y, fb_w, fb_h)
+		M._draw_round_box(self, fb_r, fb_bg, fb_bd, 1, 5)
+		var fitted_fb := M.fit_text_px(feedback_text, maxf(40.0, fb_r.size.x - 14.0), 12)
+		M.draw_text(self, f, Vector2(fb_r.position.x + 7.0, M.text_baseline_y(fb_r.position.y, fb_r.size.y, 12)), fitted_fb, HORIZONTAL_ALIGNMENT_CENTER, fb_r.size.x - 14.0, 12, fb_fg)
 
 
 func _draw_stepper_key(f: Font, r: Rect2, glyph: String, tag: String) -> void:

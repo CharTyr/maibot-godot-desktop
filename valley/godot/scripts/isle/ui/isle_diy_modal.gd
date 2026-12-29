@@ -1155,9 +1155,9 @@ func _compute_layout() -> void:
 	if freeform_mode:
 		_studio_btn_rect = Rect2()
 		_tabletop_btn_rect = Rect2()
-		var ft_w := 64.0 if is_tiny else 84.0
-		_freeform_toggle_rect = Rect2(_close_rect.position.x - ft_w - M.SP_8, py + pad, ft_w, hdr_h)
-		var wh_w := 64.0 if is_tiny else 84.0
+		var ft_w := 60.0 if is_tiny else 80.0
+		_freeform_toggle_rect = Rect2(_close_rect.position.x - ft_w - 6.0, py + pad, ft_w, hdr_h)
+		var wh_w := 60.0 if is_tiny else 80.0
 		_free_whim_rect = Rect2(_freeform_toggle_rect.position.x - wh_w - M.SP_4, py + pad, wh_w, hdr_h)
 	elif station_mode != "stove":
 		_free_whim_rect = Rect2()
@@ -1181,19 +1181,37 @@ func _compute_layout() -> void:
 			_freeform_toggle_rect = Rect2()
 
 	_tab_rects.clear()
-	var ty := py + pad + hdr_h + M.SP_8
-	var th := M.H_KEY_SM
-	var tab_gap := M.SP_4
 	var inner_w := pw - pad * 2.0
-	var n_tabs := IsleProceduralCookingScript.METHODS.size() if freeform_mode else CAT_TABS.size()
-	var tw := floorf((inner_w - tab_gap * float(n_tabs - 1)) / float(n_tabs))
-	var tx := px + pad
-	for ti in range(n_tabs):
-		var cur_tw := tw if ti < n_tabs - 1 else (px + pw - pad - tx)
-		_tab_rects.append(Rect2(tx, ty, cur_tw, th))
-		tx += cur_tw + tab_gap
+	var body_y := 0.0
+	if freeform_mode:
+		# Single-row unified top toolbar (no redundant "自由创菜" title row!):
+		# [emblem] [炖煮][煎烤][烘焙][凉拌][冲泡]  ...  [随手配][食谱簿][×]
+		var show_emb := (vs.x >= 480.0)
+		var tx0 := px + pad + (20.0 if (show_emb and is_tiny) else (24.0 if show_emb else 0.0))
+		var tx_end := _free_whim_rect.position.x - (8.0 if is_tiny else 12.0)
+		var avail_tabs_w := maxf(140.0, tx_end - tx0)
+		var n_mtabs := IsleProceduralCookingScript.METHODS.size()
+		var m_gap := M.SP_4
+		var m_tw := floorf((avail_tabs_w - m_gap * float(n_mtabs - 1)) / float(n_mtabs))
+		var mtx := tx0
+		for ti_f in range(n_mtabs):
+			var cur_mtw := m_tw if ti_f < n_mtabs - 1 else (tx_end - mtx)
+			_tab_rects.append(Rect2(mtx, py + pad, cur_mtw, hdr_h))
+			mtx += cur_mtw + m_gap
+		body_y = py + pad + hdr_h + M.SP_8
+	else:
+		var ty := py + pad + hdr_h + M.SP_8
+		var th := M.H_KEY_SM
+		var tab_gap := M.SP_4
+		var n_tabs := CAT_TABS.size()
+		var tw := floorf((inner_w - tab_gap * float(n_tabs - 1)) / float(n_tabs))
+		var tx := px + pad
+		for ti in range(n_tabs):
+			var cur_tw := tw if ti < n_tabs - 1 else (px + pw - pad - tx)
+			_tab_rects.append(Rect2(tx, ty, cur_tw, th))
+			tx += cur_tw + tab_gap
+		body_y = ty + th + M.SP_8
 
-	var body_y := ty + th + M.SP_8
 	var body_h := py + ph - pad - body_y
 	var split_gap := M.SP_12 if (_tier != M.TIER_DESKTOP or vs.x < 740.0) else M.SP_16
 
@@ -1797,9 +1815,12 @@ func _draw() -> void:
 	var pw := _panel_rect.size.x
 	var ph := _panel_rect.size.y
 
-	M.draw_rainbow_emblem(self, Vector2(px + pad, roundf(py + pad + (_close_rect.size.y - 14.0) * 0.5)), 10.0)
-	var title: String = "自由创菜" if freeform_mode else ("料理灶台" if station_mode == "stove" else ("工作台工坊" if at_workbench else "配方手帐"))
-	M.draw_text(self, f, Vector2(px + pad + 24.0, M.text_baseline_y(py + pad, _close_rect.size.y, 12)), title, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
+	if not freeform_mode:
+		M.draw_rainbow_emblem(self, Vector2(px + pad, roundf(py + pad + (_close_rect.size.y - 14.0) * 0.5)), 10.0)
+		var title: String = "料理灶台" if station_mode == "stove" else ("工作台工坊" if at_workbench else "配方手帐")
+		M.draw_text(self, f, Vector2(px + pad + 24.0, M.text_baseline_y(py + pad, _close_rect.size.y, 12)), title, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
+	elif size.x >= 480.0:
+		M.draw_rainbow_emblem(self, Vector2(px + pad, roundf(py + pad + (_close_rect.size.y - 14.0) * 0.5)), 10.0)
 
 	if _free_whim_rect.has_area():
 		var can_whim := not _cached_free_ingredients.is_empty()
@@ -1831,7 +1852,9 @@ func _draw() -> void:
 			var md_m := IsleProceduralCookingScript.METHODS[ti_m]
 			var mid_m := String(md_m["id"])
 			var tk_m := "tab_%d" % ti_m
-			M.draw_icon_keycap(self, _tab_rects[ti_m], String(md_m["icon"]), String(md_m["label"]), "mint" if mid_m == _free_method else "normal", _kstate.is_pressed(tk_m), _kstate.is_hovered(tk_m))
+			var tr_m := _tab_rects[ti_m]
+			var ic_m := String(md_m["icon"]) if tr_m.size.x >= 54.0 else ""
+			M.draw_icon_keycap(self, tr_m, ic_m, String(md_m["label"]), "mint" if mid_m == _free_method else "normal", _kstate.is_pressed(tk_m), _kstate.is_hovered(tk_m))
 	else:
 		for ti in range(CAT_TABS.size()):
 			var tid := String(CAT_TABS[ti]["id"])
@@ -2129,7 +2152,7 @@ func _draw_freeform_composer(f: Font, left_r: Rect2, _right_r: Rect2, pag_r: Rec
 
 	# Center Hero: Recessed 3D Culinary Hearth & Dish Turntable Stage Bezel
 	if _free_stage_rect.has_area():
-		M._draw_round_box(self, _free_stage_rect, Color("#EAE1CF"), M.COL_LO, 2, 5)
+		M._draw_round_box(self, _free_stage_rect, Color("#F2ECE0"), M.COL_LO, 2, 5)
 		if _culinary_stage == null or not _culinary_stage.visible or DisplayServer.get_name() == "headless":
 			var live_dna_fb := _current_freeform_dna()
 			if not live_dna_fb.is_empty():
@@ -2221,7 +2244,7 @@ func _draw_fg_overlay() -> void:
 		M._draw_round_box(_fg_overlay, _free_stage_rect, Color(0.0, 0.0, 0.0, 0.0), border_c, 2, 5)
 		if drop_hot:
 			var inner_glow := _free_stage_rect.grow(-2.0)
-			M._draw_round_box(_fg_overlay, inner_glow, Color(0.54, 0.84, 0.62, 0.12), M.COL_ON, 1, 4)
+			M._draw_round_box(_fg_overlay, inner_glow, Color(0.54, 0.84, 0.62, 0.14), M.COL_ON, 1, 4)
 
 		# 4 Tactile Ceramic Glaze Swatches nestled along the top-left stage margin
 		for gi in range(mini(_free_glaze_rects.size(), IsleProceduralCookingScript.GLAZES.size())):
@@ -2280,7 +2303,7 @@ func _draw_fg_overlay() -> void:
 			if _free_stage_rect.size.y >= 88.0 and not drop_hot:
 				var spin_hint := "⇄ 旋看" if _free_stage_rect.size.x < 240.0 else "⇄ 拖拽旋看"
 				var sh_w := M.measure_text_px(spin_hint, 12)
-				M.draw_text(_fg_overlay, f, Vector2(roundf(_free_stage_rect.end.x - sh_w - 7.0), roundf(_free_stage_rect.end.y - 6.0)), spin_hint, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color(0.37, 0.34, 0.29, 0.72))
+				M.draw_text(_fg_overlay, f, Vector2(roundf(_free_stage_rect.end.x - sh_w - 7.0), roundf(_free_stage_rect.end.y - 6.0)), spin_hint, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color(0.36, 0.33, 0.28, 0.76))
 
 	# Pot Splash / Aroma Puffs
 	for pf_v in _pot_puffs:

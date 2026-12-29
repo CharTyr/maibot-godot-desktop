@@ -2334,11 +2334,174 @@ static func _build_cooked_dish(root: Node3D, item_id: String) -> void:
 		_attach_coffee_steam_quads(root, Vector3(0.0, 0.34, 0.0), 0.88)
 
 
+static func _make_culinary_mat(col: Color, rough: float = 0.42, metallic: float = 0.0, em_energy: float = 0.0) -> StandardMaterial3D:
+	var mat := StandardMaterial3D.new()
+	var safe_c := _m7_safe_col(col)
+	mat.albedo_color = safe_c
+	mat.roughness = clampf(rough, 0.10, 0.95)
+	mat.metallic = clampf(metallic, 0.0, 0.85)
+	if em_energy > 0.01:
+		mat.emission_enabled = true
+		mat.emission = safe_c
+		mat.emission_energy_multiplier = em_energy
+	return mat
+
+
+static func _add_culinary_cyl(
+	parent: Node3D,
+	pos: Vector3,
+	top_r: float,
+	bot_r: float,
+	h: float,
+	col: Color,
+	rot_deg: Vector3 = Vector3.ZERO,
+	segs: int = 16,
+	rough: float = 0.34,
+	metallic: float = 0.0,
+	em_e: float = 0.0
+) -> MeshInstance3D:
+	var mi := MeshInstance3D.new()
+	var cm := CylinderMesh.new()
+	cm.top_radius = top_r
+	cm.bottom_radius = bot_r
+	cm.height = h
+	cm.radial_segments = segs
+	mi.mesh = cm
+	mi.position = pos
+	mi.rotation_degrees = rot_deg
+	mi.material_override = _make_culinary_mat(col, rough, metallic, em_e)
+	parent.add_child(mi)
+	return mi
+
+
+static func _add_culinary_box(
+	parent: Node3D,
+	pos: Vector3,
+	sz: Vector3,
+	col: Color,
+	rot_deg: Vector3 = Vector3.ZERO,
+	rough: float = 0.46,
+	metallic: float = 0.0,
+	em_e: float = 0.0
+) -> MeshInstance3D:
+	var mi := MeshInstance3D.new()
+	var bm := BoxMesh.new()
+	bm.size = sz
+	mi.mesh = bm
+	mi.position = pos
+	mi.rotation_degrees = rot_deg
+	mi.material_override = _make_culinary_mat(col, rough, metallic, em_e)
+	parent.add_child(mi)
+	return mi
+
+
+static func _add_culinary_sphere(
+	parent: Node3D,
+	pos: Vector3,
+	r: float,
+	sc: Vector3,
+	col: Color,
+	rot_deg: Vector3 = Vector3.ZERO,
+	rough: float = 0.38,
+	metallic: float = 0.0,
+	em_e: float = 0.0
+) -> MeshInstance3D:
+	var mi := MeshInstance3D.new()
+	var sm := SphereMesh.new()
+	sm.radius = r
+	sm.height = r * 2.0
+	sm.radial_segments = 12
+	sm.rings = 7
+	mi.mesh = sm
+	mi.position = pos
+	mi.scale = sc
+	mi.rotation_degrees = rot_deg
+	mi.material_override = _make_culinary_mat(col, rough, metallic, em_e)
+	parent.add_child(mi)
+	return mi
+
+
+static func _add_hollow_ring(
+	parent: Node3D,
+	y0: float,
+	r0_in: float,
+	r0_out: float,
+	y1: float,
+	r1_in: float,
+	r1_out: float,
+	col: Color,
+	segs: int = 18,
+	rough: float = 0.26,
+	metallic: float = 0.0,
+	offset: Vector3 = Vector3.ZERO
+) -> MeshInstance3D:
+	## Watertight single-sided (CULL_BACK) hollow revolution frustum ring with true concave inner wall,
+	## convex outer wall, and top/bottom annular caps — merges cleanly into PaletteMeshBatcher!
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var n_seg: int = maxi(8, segs)
+	for i in range(n_seg):
+		var a0: float = float(i) * TAU / float(n_seg)
+		var a1: float = float(i + 1) * TAU / float(n_seg)
+		var c0 := cos(a0)
+		var s0 := sin(a0)
+		var c1 := cos(a1)
+		var s1 := sin(a1)
+
+		var p0_out := Vector3(c0 * r0_out, y0, s0 * r0_out)
+		var p1_out := Vector3(c1 * r0_out, y0, s1 * r0_out)
+		var q0_out := Vector3(c0 * r1_out, y1, s0 * r1_out)
+		var q1_out := Vector3(c1 * r1_out, y1, s1 * r1_out)
+
+		var p0_in := Vector3(c0 * r0_in, y0, s0 * r0_in)
+		var p1_in := Vector3(c1 * r0_in, y0, s1 * r0_in)
+		var q0_in := Vector3(c0 * r1_in, y1, s0 * r1_in)
+		var q1_in := Vector3(c1 * r1_in, y1, s1 * r1_in)
+
+		var am: float = (a0 + a1) * 0.5
+		var out_dir := Vector3(cos(am), 0.0, sin(am))
+		_emit_culinary_quad(st, p0_out, p1_out, q1_out, q0_out, out_dir)
+		_emit_culinary_quad(st, p1_in, p0_in, q0_in, q1_in, -out_dir)
+		_emit_culinary_quad(st, q0_in, q0_out, q1_out, q1_in, Vector3.UP)
+		_emit_culinary_quad(st, p0_out, p0_in, p1_in, p1_out, Vector3.DOWN)
+
+	st.index()
+	var mi := MeshInstance3D.new()
+	mi.mesh = st.commit()
+	mi.position = offset
+	mi.material_override = _make_culinary_mat(col, rough, metallic)
+	parent.add_child(mi)
+	return mi
+
+
+static func _emit_culinary_quad(st: SurfaceTool, v0: Vector3, v1: Vector3, v2: Vector3, v3: Vector3, outward_hint: Vector3) -> void:
+	var n := (v1 - v0).cross(v2 - v0)
+	var nl := n.length()
+	if nl <= 1e-7:
+		return
+	n /= nl
+	if n.dot(outward_hint) >= 0.0:
+		for v in [v0, v1, v2, v0, v2, v3]:
+			st.set_normal(n)
+			st.add_vertex(v)
+	else:
+		var nf := -n
+		for v in [v0, v2, v1, v0, v3, v2]:
+			st.set_normal(nf)
+			st.add_vertex(v)
+
+
+static func _add_scallion_ring(parent: Node3D, pos: Vector3, sc: float = 1.0) -> void:
+	_add_hollow_ring(parent, -0.004 * sc, 0.011 * sc, 0.023 * sc, 0.006 * sc, 0.011 * sc, 0.023 * sc, Color("#56AE52"), 10, 0.42, 0.0, pos)
+
+
 static func _build_procedural_custom_dish(root: Node3D, dna_variant: String, db: IsleContentDBScript = null) -> void:
-	## Procedural 3D Culinary Plating Grammar:
-	## Synthesizes vessel + glaze + anchor body + 2..5 distinct 3D ingredient motifs + steam wisps from Recipe DNA.
+	## Procedural 3D Culinary Plating Grammar v2:
+	## True hollow double-walled glazed vessels, glossy broths/jams, crimped pastry crusts,
+	## and 17 multi-part sculpted Ghibli/Nintendo miniature food motifs + steam wisps.
 	var ev := ProceduralCookingScript.evaluate_dna(dna_variant, db)
 	var glaze_d := ProceduralCookingScript.get_glaze_def(String(ev.get("glaze", "cream")))
+	var glaze_id := String(glaze_d.get("id", "cream"))
 	var vessel_c := Color.html(String(glaze_d.get("vessel_hex", "#FAF6EE")))
 	var rim_c := Color.html(String(glaze_d.get("rim_hex", "#E8C058")))
 	var tray_c := Color.html(String(glaze_d.get("tray_hex", "#B88454")))
@@ -2350,134 +2513,269 @@ static func _build_procedural_custom_dish(root: Node3D, dna_variant: String, db:
 	var profiles: Array = ev.get("profiles", []) as Array
 	var cream_w := Color("#FAF6EE")
 	var herb_g := Color("#5CA654")
+	var inner_wall_c := vessel_c.darkened(0.24) if glaze_id != "iron" else Color("#2F323C")
+	var rim_metal := 0.35 if glaze_id in ["cream", "iron"] else 0.08
 
 	match form_kind:
 		"jam_jar":
-			_add_m7_cyl(root, Vector3(0.0, 0.17, 0.0), 0.165, 0.155, 0.31, base_c, Vector3.ZERO, 14)
-			_add_m7_cyl(root, Vector3(0.0, 0.345, 0.0), 0.176, 0.176, 0.058, rim_c, Vector3.ZERO, 14)
-			_add_m7_cyl(root, Vector3(0.0, 0.380, 0.0), 0.145, 0.145, 0.018, vessel_c, Vector3.ZERO, 12)
-			_add_m7_petal_box(root, Vector3(0.0, 0.175, 0.158), Vector3(0.15, 0.105, 0.022), cream_w)
+			# Faceted artisanal glass preserve jar + jewel fruit chunks inside + pleated cloth bonnet + twine & fresh garnish
+			var jam_deep := base_c.darkened(0.14)
+			var jam_glow := base_c.lightened(0.16)
+			_add_culinary_cyl(root, Vector3(0.0, 0.018, 0.0), 0.148, 0.136, 0.032, Color("#DCECF2"), Vector3.ZERO, 12, 0.16)
+			_add_culinary_cyl(root, Vector3(0.0, 0.165, 0.0), 0.158, 0.148, 0.275, jam_deep, Vector3.ZERO, 12, 0.16, 0.0, 0.06)
+			_add_hollow_ring(root, 0.025, 0.150, 0.166, 0.305, 0.154, 0.170, jam_glow.lerp(Color("#E6F4F8"), 0.38), 12, 0.14)
+			# Pleated gingham/linen fabric bonnet draped over lid + golden twine tie
+			_add_culinary_cyl(root, Vector3(0.0, 0.334, 0.0), 0.164, 0.178, 0.056, vessel_c, Vector3.ZERO, 14, 0.62)
+			for fi in range(10):
+				var fa: float = float(fi) * TAU / 10.0
+				_add_culinary_sphere(root, Vector3(cos(fa) * 0.168, 0.312, sin(fa) * 0.168), 0.026, Vector3(1.0, 0.72, 1.0), vessel_c.darkened(0.06 if fi % 2 == 0 else 0.0), Vector3.ZERO, 0.64)
+			_add_hollow_ring(root, 0.324, 0.160, 0.182, 0.340, 0.160, 0.182, rim_c, 14, 0.38, rim_metal)
+			_add_culinary_sphere(root, Vector3(0.0, 0.364, 0.0), 0.152, Vector3(1.0, 0.22, 1.0), vessel_c.lightened(0.08), Vector3.ZERO, 0.60)
+			# Front cream parchment label with stamped fruit dot
+			_add_culinary_box(root, Vector3(0.0, 0.168, 0.164), Vector3(0.154, 0.112, 0.016), cream_w, Vector3.ZERO, 0.72)
+			_add_culinary_box(root, Vector3(0.0, 0.168, 0.170), Vector3(0.132, 0.088, 0.008), rim_c.lightened(0.22), Vector3.ZERO, 0.68)
+			_add_culinary_sphere(root, Vector3(0.0, 0.170, 0.175), 0.024, Vector3(1.0, 1.0, 0.45), base_c, Vector3.ZERO, 0.32)
 			if not profiles.is_empty():
-				_add_culinary_motif(root, profiles[0] as Dictionary, Vector3(0.19, 0.055, 0.11), 18.0 + float(seed_idx) * 24.0, 0.86)
+				_add_culinary_motif(root, profiles[0] as Dictionary, Vector3(0.205, 0.048, 0.115), 18.0 + float(seed_idx) * 24.0, 0.92)
 			return
 
 		"teapot_set":
-			_add_m7_petal_box(root, Vector3(0.0, 0.022, 0.0), Vector3(0.58, 0.042, 0.40), tray_c)
-			_add_m7_petal_box(root, Vector3(0.0, 0.044, 0.0), Vector3(0.52, 0.014, 0.34), tray_c.lightened(0.10))
-			_add_m7_sphere_scaled(root, Vector3(-0.11, 0.165, -0.02), 0.135, Vector3(1.06, 0.88, 1.06), vessel_c)
-			_add_m7_cyl(root, Vector3(-0.11, 0.275, -0.02), 0.072, 0.088, 0.042, cream_w, Vector3.ZERO, 12)
-			_add_m7_sphere_scaled(root, Vector3(-0.11, 0.312, -0.02), 0.030, Vector3.ONE, rim_c)
-			_add_m7_cyl(root, Vector3(0.035, 0.185, -0.02), 0.022, 0.036, 0.13, cream_w, Vector3(0.0, 0.0, -56.0), 8)
-			_add_m7_petal_box(root, Vector3(-0.265, 0.175, -0.02), Vector3(0.075, 0.125, 0.032), rim_c)
-			_add_m7_cyl(root, Vector3(0.16, 0.058, 0.05), 0.105, 0.078, 0.022, cream_w, Vector3.ZERO, 14)
-			_add_m7_cyl(root, Vector3(0.16, 0.115, 0.05), 0.078, 0.058, 0.095, vessel_c, Vector3.ZERO, 14)
-			_add_m7_cyl(root, Vector3(0.16, 0.158, 0.05), 0.068, 0.068, 0.016, base_c, Vector3.ZERO, 12)
-			_add_m7_cyl(root, Vector3(0.16, 0.166, 0.05), 0.080, 0.080, 0.010, rim_c, Vector3.ZERO, 12)
+			# Molded hollow-rimmed wooden tea tray + plump teapot with curved 2-joint spout & arched handle + hollow filled teacup!
+			var tray_bed := tray_c.darkened(0.14)
+			_add_culinary_box(root, Vector3(0.0, 0.016, 0.0), Vector3(0.56, 0.026, 0.39), tray_bed, Vector3.ZERO, 0.58)
+			for rail in [
+				[Vector3(0.0, 0.030, -0.185), Vector3(0.58, 0.024, 0.028)],
+				[Vector3(0.0, 0.030, 0.185), Vector3(0.58, 0.024, 0.028)],
+				[Vector3(-0.276, 0.030, 0.0), Vector3(0.028, 0.024, 0.342)],
+				[Vector3(0.276, 0.030, 0.0), Vector3(0.028, 0.024, 0.342)],
+			]:
+				_add_culinary_box(root, rail[0] as Vector3, rail[1] as Vector3, tray_c.lightened(0.08), Vector3.ZERO, 0.52)
+			# Plump glazed teapot (-0.115, y, -0.015)
+			_add_culinary_cyl(root, Vector3(-0.115, 0.044, -0.015), 0.095, 0.088, 0.030, rim_c, Vector3.ZERO, 14, 0.28, rim_metal)
+			_add_culinary_sphere(root, Vector3(-0.115, 0.158, -0.015), 0.138, Vector3(1.08, 0.86, 1.08), vessel_c, Vector3.ZERO, 0.22)
+			_add_hollow_ring(root, 0.246, 0.064, 0.092, 0.264, 0.068, 0.096, rim_c, 14, 0.26, rim_metal, Vector3(-0.115, 0.0, -0.015))
+			_add_culinary_sphere(root, Vector3(-0.115, 0.268, -0.015), 0.070, Vector3(1.0, 0.42, 1.0), vessel_c.lightened(0.10), Vector3.ZERO, 0.22)
+			_add_culinary_sphere(root, Vector3(-0.115, 0.304, -0.015), 0.026, Vector3.ONE, rim_c, Vector3.ZERO, 0.24, 0.38)
+			# Curved 2-segment pouring spout (+X) & 3-bar arched loop handle (-X)
+			_add_culinary_cyl(root, Vector3(0.018, 0.158, -0.015), 0.026, 0.040, 0.095, vessel_c, Vector3(0.0, 0.0, -54.0), 10, 0.22)
+			_add_culinary_cyl(root, Vector3(0.062, 0.205, -0.015), 0.018, 0.024, 0.065, vessel_c.lightened(0.08), Vector3(0.0, 0.0, -26.0), 10, 0.22)
+			_add_culinary_box(root, Vector3(-0.246, 0.214, -0.015), Vector3(0.065, 0.024, 0.028), rim_c, Vector3(0.0, 0.0, 14.0), 0.32, rim_metal)
+			_add_culinary_box(root, Vector3(-0.274, 0.158, -0.015), Vector3(0.024, 0.105, 0.028), rim_c, Vector3.ZERO, 0.32, rim_metal)
+			_add_culinary_box(root, Vector3(-0.244, 0.106, -0.015), Vector3(0.062, 0.024, 0.028), rim_c, Vector3(0.0, 0.0, -14.0), 0.32, rim_metal)
+			# Matching saucer + TRUE HOLLOW porcelain teacup (+0.145, y, +0.045) with recessed gleaming tea liquor
+			var cup_p := Vector3(0.145, 0.0, 0.045)
+			_add_culinary_cyl(root, cup_p + Vector3(0.0, 0.040, 0.0), 0.102, 0.068, 0.020, cream_w, Vector3.ZERO, 14, 0.24)
+			_add_hollow_ring(root, 0.046, 0.086, 0.108, 0.056, 0.092, 0.112, rim_c, 14, 0.26, rim_metal, cup_p)
+			_add_culinary_cyl(root, cup_p + Vector3(0.0, 0.092, 0.0), 0.074, 0.054, 0.076, vessel_c, Vector3.ZERO, 14, 0.22)
+			_add_hollow_ring(root, 0.128, 0.064, 0.078, 0.168, 0.072, 0.086, vessel_c, 14, 0.22, 0.0, cup_p)
+			_add_hollow_ring(root, 0.130, 0.061, 0.066, 0.164, 0.068, 0.073, inner_wall_c, 14, 0.28, 0.0, cup_p)
+			_add_hollow_ring(root, 0.165, 0.070, 0.088, 0.174, 0.071, 0.088, rim_c, 14, 0.24, rim_metal, cup_p)
+			var tea_liq := base_c.lerp(Color("#D87E38"), 0.25)
+			_add_culinary_cyl(root, cup_p + Vector3(0.0, 0.144, 0.0), 0.066, 0.064, 0.012, tea_liq, Vector3.ZERO, 12, 0.14, 0.0, 0.08)
 			for ti in range(mini(2, profiles.size())):
-				var tpos := Vector3(0.13 + float(ti) * 0.07, 0.072, -0.10 + float(ti) * 0.03)
-				_add_culinary_motif(root, profiles[ti] as Dictionary, tpos, float(seed_idx * 35 + ti * 48), 0.76)
+				var tpos := Vector3(0.115 + float(ti) * 0.085, 0.058, -0.095 + float(ti) * 0.025)
+				_add_culinary_motif(root, profiles[ti] as Dictionary, tpos, float(seed_idx * 35 + ti * 48), 0.80)
 			if is_hot:
-				_attach_coffee_steam_quads(root, Vector3(0.14, 0.31, 0.04), 0.78)
+				_attach_coffee_steam_quads(root, Vector3(0.145, 0.30, 0.045), 0.78)
 			return
 
 		"parfait_goblet":
-			_add_m7_cyl(root, Vector3(0.0, 0.018, 0.0), 0.14, 0.14, 0.026, rim_c, Vector3.ZERO, 14)
-			_add_m7_cyl(root, Vector3(0.0, 0.075, 0.0), 0.036, 0.095, 0.10, Color("#DCEEF4"), Vector3.ZERO, 12)
-			_add_m7_cyl(root, Vector3(0.0, 0.165, 0.0), 0.112, 0.084, 0.095, Color("#C68E4E"), Vector3.ZERO, 14)
-			var mid_c := vessel_c if glaze_d["id"] != "iron" else cream_w
-			_add_m7_cyl(root, Vector3(0.0, 0.245, 0.0), 0.132, 0.112, 0.078, mid_c, Vector3.ZERO, 14)
-			_add_m7_cyl(root, Vector3(0.0, 0.312, 0.0), 0.145, 0.132, 0.065, base_c, Vector3.ZERO, 14)
-			_add_m7_sphere_scaled(root, Vector3(0.0, 0.375, 0.0), 0.125, Vector3(1.0, 0.72, 1.0), Color("#FFFDF6"))
-			_add_m7_sphere_scaled(root, Vector3(0.0, 0.445, 0.0), 0.072, Vector3(0.95, 0.85, 0.95), Color("#FFFDF6"))
-			_scatter_culinary_motifs(root, profiles, seed_idx, 0.415, 0.075, 0.78)
+			# Fluted crystal coupe goblet with true clear hollow rim collar, 4 dessert strata, whipped peaks & crispy wafer roll!
+			_add_culinary_cyl(root, Vector3(0.0, 0.016, 0.0), 0.125, 0.138, 0.024, Color("#DCEEF6"), Vector3.ZERO, 16, 0.14)
+			_add_hollow_ring(root, 0.024, 0.105, 0.138, 0.033, 0.108, 0.136, rim_c, 16, 0.24, rim_metal)
+			_add_culinary_cyl(root, Vector3(0.0, 0.078, 0.0), 0.036, 0.052, 0.092, Color("#E4F2F8"), Vector3.ZERO, 12, 0.14)
+			_add_culinary_sphere(root, Vector3(0.0, 0.082, 0.0), 0.046, Vector3(1.0, 0.62, 1.0), rim_c, Vector3.ZERO, 0.24, rim_metal)
+			# 4 colorful layered dessert strata + scalloped clear coupe lip collar
+			_add_culinary_cyl(root, Vector3(0.0, 0.156, 0.0), 0.106, 0.068, 0.076, Color("#C88A48"), Vector3.ZERO, 16, 0.42)
+			var mid_c := vessel_c if glaze_id != "iron" else cream_w
+			_add_culinary_cyl(root, Vector3(0.0, 0.222, 0.0), 0.128, 0.106, 0.062, mid_c, Vector3.ZERO, 16, 0.28)
+			_add_culinary_cyl(root, Vector3(0.0, 0.282, 0.0), 0.148, 0.128, 0.060, base_c, Vector3.ZERO, 16, 0.18, 0.0, 0.05)
+			_add_hollow_ring(root, 0.308, 0.142, 0.160, 0.352, 0.156, 0.172, Color("#E4F4FA"), 16, 0.12)
+			# Swirled whipped-cream tiers + glossy berry coulis cap + crispy rolled wafer stick (`脆皮蛋卷`)
+			_add_culinary_sphere(root, Vector3(0.0, 0.352, 0.0), 0.132, Vector3(1.0, 0.66, 1.0), Color("#FFFDF6"), Vector3.ZERO, 0.34)
+			_add_culinary_sphere(root, Vector3(0.0, 0.418, 0.0), 0.086, Vector3(0.96, 0.78, 0.96), Color("#FFF9EE"), Vector3.ZERO, 0.34)
+			_add_culinary_sphere(root, Vector3(0.0, 0.470, 0.0), 0.044, Vector3(0.90, 0.95, 0.90), base_c.lightened(0.10), Vector3.ZERO, 0.20)
+			_add_culinary_cyl(root, Vector3(0.072, 0.448, -0.032), 0.019, 0.019, 0.185, Color("#D6964A"), Vector3(16.0, float(seed_idx) * 20.0, -26.0), 10, 0.52)
+			_add_culinary_cyl(root, Vector3(0.072, 0.448, -0.032), 0.0205, 0.0205, 0.052, Color("#96562C"), Vector3(16.0, float(seed_idx) * 20.0, -26.0), 10, 0.52)
+			_scatter_culinary_motifs(root, profiles, seed_idx, 0.415, 0.102, 0.88)
 			return
 
 		"cookie_plate":
-			_add_m7_cyl(root, Vector3(0.0, 0.030, 0.0), 0.28, 0.22, 0.052, vessel_c, Vector3.ZERO, 14)
-			_add_m7_cyl(root, Vector3(0.0, 0.056, 0.0), 0.24, 0.24, 0.012, rim_c, Vector3.ZERO, 14)
-			var biscuit_c := base_c.lerp(Color("#DFAD6A"), 0.52)
-			for ci in range(4):
-				var ca := float(ci) * TAU / 4.0 + float(seed_idx) * 0.42
-				var cpos := Vector3(cos(ca) * 0.088, 0.086 + float(ci % 2) * 0.036, sin(ca) * 0.088)
-				_add_m7_cyl(root, cpos, 0.084, 0.084, 0.038, biscuit_c, Vector3(float(ci % 2) * 8.0, 0.0, 0.0), 10)
+			# Scalloped rimmed dessert plate + artisanal jam-thumbprint & duo-tone shortbread cookies!
+			_build_plated_dish_base(root, vessel_c, rim_c, inner_wall_c, rim_metal, 0.285)
+			var biscuit_c := Color("#E4B06A").lerp(base_c, 0.24)
+			var jam_dot_c := base_c.darkened(0.12)
+			for ci in range(5):
+				var ca: float = float(ci) * TAU / 5.0 + float(seed_idx) * 0.42
+				var rad_c: float = 0.098 if ci < 4 else 0.015
+				var cy_c: float = (0.074 + float(ci % 2) * 0.028) if ci < 4 else 0.126
+				var tilt_c := Vector3(float((ci % 2) * 10 - 4), rad_to_deg(-ca), float(((ci + 1) % 2) * 9))
+				var cpos := Vector3(cos(ca) * rad_c, cy_c, sin(ca) * rad_c)
+				_add_culinary_cyl(root, cpos, 0.074, 0.078, 0.032, biscuit_c, tilt_c, 12, 0.58)
+				_add_culinary_cyl(root, cpos + Vector3(0.0, 0.012, 0.0), 0.064, 0.064, 0.012, biscuit_c.lightened(0.14), tilt_c, 12, 0.55)
+				_add_culinary_sphere(root, cpos + Vector3(0.0, 0.018, 0.0), 0.028, Vector3(1.0, 0.46, 1.0), jam_dot_c, tilt_c, 0.18)
 			if not profiles.is_empty():
-				_add_culinary_motif(root, profiles[0] as Dictionary, Vector3(0.0, 0.145, 0.0), float(seed_idx) * 40.0, 0.76)
+				_add_culinary_motif(root, profiles[0] as Dictionary, Vector3(0.11, 0.088, 0.09), float(seed_idx) * 40.0, 0.74)
 			return
 
 		"pancake_stack":
-			_add_m7_cyl(root, Vector3(0.0, 0.030, 0.0), 0.28, 0.22, 0.052, vessel_c, Vector3.ZERO, 14)
-			_add_m7_cyl(root, Vector3(0.0, 0.056, 0.0), 0.24, 0.24, 0.012, rim_c, Vector3.ZERO, 14)
+			# 3 plump duo-tone fluffy pancakes (pale fluffy sides + golden-brown seared tops) + cascading syrup drips & melting butter!
+			_build_plated_dish_base(root, vessel_c, rim_c, inner_wall_c, rim_metal, 0.285)
+			var syrup_c := base_c.darkened(0.22).lerp(Color("#9E4E24"), 0.55)
 			for li in range(3):
-				_add_m7_cyl(root, Vector3(0.0, 0.082 + float(li) * 0.062, 0.0), 0.17, 0.17, 0.052, Color("#E8AC5E"), Vector3.ZERO, 14)
-			_add_m7_cyl(root, Vector3(0.0, 0.250, 0.0), 0.145, 0.145, 0.024, base_c.darkened(0.14), Vector3.ZERO, 12)
-			_add_m7_petal_box(root, Vector3(0.0, 0.282, 0.0), Vector3(0.078, 0.042, 0.078), Color("#FCE47C"), Vector3(0.0, float(seed_idx) * 22.0, 0.0))
+				var py_l: float = 0.078 + float(li) * 0.058
+				var pr_l: float = 0.176 - float(li) * 0.008
+				_add_culinary_cyl(root, Vector3(0.0, py_l, 0.0), pr_l, pr_l * 0.98, 0.048, Color("#F4D496"), Vector3.ZERO, 16, 0.62)
+				_add_culinary_sphere(root, Vector3(0.0, py_l + 0.018, 0.0), pr_l * 0.96, Vector3(1.0, 0.18, 1.0), Color("#D88A3C"), Vector3.ZERO, 0.46)
+			# Glossy syrup pool + 4 cascading syrup drips down the stack sides
+			_add_culinary_sphere(root, Vector3(0.0, 0.226, 0.0), 0.148, Vector3(1.0, 0.18, 1.0), syrup_c, Vector3.ZERO, 0.16, 0.0, 0.05)
+			for di in range(4):
+				var da: float = float(di) * 1.35 + 0.4 + float(seed_idx) * 0.5
+				var dh: float = 0.065 + float(di % 2) * 0.045
+				_add_culinary_cyl(root, Vector3(cos(da) * 0.164, 0.215 - dh * 0.5, sin(da) * 0.164), 0.016, 0.012, dh, syrup_c, Vector3.ZERO, 8, 0.16)
+			# Melting golden butter pat + fresh garnish
+			_add_culinary_box(root, Vector3(-0.01, 0.252, 0.01), Vector3(0.078, 0.036, 0.078), Color("#FCE67A"), Vector3(0.0, 22.0 + float(seed_idx) * 18.0, 0.0), 0.28)
+			if profiles.size() > 0:
+				_add_culinary_motif(root, profiles[0] as Dictionary, Vector3(0.085, 0.246, 0.045), float(seed_idx) * 35.0, 0.72)
 			if is_hot:
 				_attach_coffee_steam_quads(root, Vector3(0.0, 0.34, 0.0), 0.82)
 			return
 
 		"fruit_tart":
-			_add_m7_cyl(root, Vector3(0.0, 0.026, 0.0), 0.28, 0.22, 0.046, vessel_c, Vector3.ZERO, 14)
-			_add_m7_cyl(root, Vector3(0.0, 0.098, 0.0), 0.225, 0.195, 0.098, Color("#E2AD64"), Vector3.ZERO, 14)
-			_add_m7_cyl(root, Vector3(0.0, 0.148, 0.0), 0.195, 0.195, 0.028, Color("#FAF4E2"), Vector3.ZERO, 12)
-			_scatter_culinary_motifs(root, profiles, seed_idx, 0.186, 0.092, 0.92)
+			# 14-flute scalloped golden sablé tart crust + glossy vanilla custard dome + jewel fruit fan & cream rosette!
+			_build_plated_dish_base(root, vessel_c, rim_c, inner_wall_c, rim_metal, 0.285)
+			var crust_c := Color("#DF9E4C")
+			_add_culinary_cyl(root, Vector3(0.0, 0.086, 0.0), 0.215, 0.188, 0.064, crust_c, Vector3.ZERO, 16, 0.58)
+			_add_hollow_ring(root, 0.104, 0.186, 0.222, 0.142, 0.194, 0.232, crust_c.lightened(0.08), 16, 0.56)
+			for fi in range(14):
+				var fa: float = float(fi) * TAU / 14.0
+				_add_culinary_cyl(root, Vector3(cos(fa) * 0.218, 0.112, sin(fa) * 0.218), 0.024, 0.020, 0.066, crust_c.lightened(0.10 if fi % 2 == 0 else -0.04), Vector3.ZERO, 8, 0.56)
+			# Glossy pastry custard bed + fruit glaze sheen
+			_add_culinary_sphere(root, Vector3(0.0, 0.128, 0.0), 0.192, Vector3(1.0, 0.22, 1.0), Color("#FFF6DC"), Vector3.ZERO, 0.24)
+			_scatter_culinary_motifs(root, profiles, seed_idx, 0.168, 0.098, 0.94)
+			_add_culinary_sphere(root, Vector3(0.0, 0.188, 0.0), 0.042, Vector3(1.0, 0.72, 1.0), Color("#FFFDF8"), Vector3.ZERO, 0.30)
+			_add_culinary_box(root, Vector3(0.04, 0.196, -0.02), Vector3(0.068, 0.016, 0.036), herb_g, Vector3(12.0, 28.0, -14.0), 0.42)
 			return
 
 		"pie_tart":
-			_add_m7_cyl(root, Vector3(0.0, 0.076, 0.0), 0.27, 0.21, 0.13, vessel_c, Vector3.ZERO, 16)
-			_add_m7_cyl(root, Vector3(0.0, 0.142, 0.0), 0.28, 0.272, 0.024, rim_c, Vector3.ZERO, 16)
-			_add_m7_cyl(root, Vector3(0.0, 0.145, 0.0), 0.24, 0.24, 0.024, base_c, Vector3.ZERO, 14)
-			_add_m7_sphere_scaled(root, Vector3(0.0, 0.160, 0.0), 0.23, Vector3(1.04, 0.26, 1.04), Color("#E2A44C"))
-			var lat_rot := float(seed_idx) * 22.5
-			for lx in [-0.09, 0.0, 0.09]:
-				_add_m7_petal_box(root, Vector3(lx, 0.194, 0.0), Vector3(0.034, 0.022, 0.37), Color("#F2C268"), Vector3(0.0, lat_rot, 0.0))
-				_add_m7_petal_box(root, Vector3(0.0, 0.200, lx), Vector3(0.37, 0.022, 0.034), Color("#EAB458"), Vector3(0.0, lat_rot, 0.0))
+			# Hollow ceramic baking dish + 14-bead crimped golden pie rim + woven egg-wash lattice crust + bubbling filling!
+			_add_culinary_cyl(root, Vector3(0.0, 0.064, 0.0), 0.248, 0.202, 0.108, vessel_c, Vector3.ZERO, 18, 0.24)
+			_add_hollow_ring(root, 0.112, 0.226, 0.258, 0.156, 0.240, 0.276, rim_c, 18, 0.24, rim_metal)
+			# Bubbling rich filling recessed inside crust
+			var fill_c := base_c.darkened(0.22).lerp(Color("#B85830"), 0.35)
+			_add_culinary_cyl(root, Vector3(0.0, 0.138, 0.0), 0.232, 0.222, 0.028, fill_c, Vector3.ZERO, 16, 0.22)
+			_add_culinary_sphere(root, Vector3(0.0, 0.148, 0.0), 0.220, Vector3(1.0, 0.20, 1.0), Color("#C47A2C"), Vector3.ZERO, 0.52)
+			# Woven golden egg-wash lattice strips
+			var lat_rot: float = float(seed_idx) * 22.5
+			var lat_basis := Basis.from_euler(Vector3(0.0, deg_to_rad(lat_rot), 0.0))
+			for lx in [-0.095, 0.0, 0.095]:
+				var sl: float = sqrt(maxf(0.04, 0.222 * 0.222 - lx * lx)) * 1.84
+				_add_culinary_box(root, lat_basis * Vector3(lx, 0.182, 0.0), Vector3(0.034, 0.018, sl), Color("#E29A3E"), Vector3(0.0, lat_rot, 0.0), 0.42)
+				_add_culinary_box(root, lat_basis * Vector3(0.0, 0.188, lx), Vector3(sl, 0.018, 0.034), Color("#D28630"), Vector3(0.0, lat_rot, 0.0), 0.42)
+			# 12 plump crimped pastry beads ringing the outer pie lip!
+			for bi in range(12):
+				var ba: float = float(bi) * TAU / 12.0
+				_add_culinary_sphere(root, Vector3(cos(ba) * 0.242, 0.162, sin(ba) * 0.242), 0.036, Vector3(1.18, 0.56, 0.96), Color("#DA8E36"), Vector3(0.0, rad_to_deg(-ba), 0.0), 0.46)
 			if not profiles.is_empty():
-				_add_culinary_motif(root, profiles[0] as Dictionary, Vector3(0.0, 0.224, 0.0), lat_rot, 0.88)
-			_add_m7_petal_box(root, Vector3(0.10, 0.215, 0.08), Vector3(0.072, 0.018, 0.040), herb_g, Vector3(0.0, 24.0, 8.0))
+				_add_culinary_motif(root, profiles[0] as Dictionary, Vector3(0.0, 0.208, 0.0), lat_rot, 0.96)
+			_add_culinary_box(root, Vector3(0.105, 0.205, 0.075), Vector3(0.075, 0.016, 0.038), herb_g, Vector3(8.0, 26.0, 10.0), 0.42)
 			if is_hot:
 				_attach_coffee_steam_quads(root, Vector3(0.0, 0.36, 0.0), 0.86)
 			return
 
 		"salad_bowl":
-			_add_m7_cyl(root, Vector3(0.0, 0.055, 0.0), 0.27, 0.19, 0.095, vessel_c, Vector3.ZERO, 16)
-			_add_m7_cyl(root, Vector3(0.0, 0.102, 0.0), 0.276, 0.270, 0.020, rim_c, Vector3.ZERO, 16)
-			_add_m7_cyl(root, Vector3(0.0, 0.096, 0.0), 0.23, 0.23, 0.022, Color("#84C274"), Vector3.ZERO, 14)
-			_scatter_culinary_motifs(root, profiles, seed_idx, 0.142, 0.105, 0.96)
-			_add_m7_cyl(root, Vector3(0.24, 0.052, 0.17), 0.058, 0.046, 0.062, cream_w, Vector3.ZERO, 12)
-			_add_m7_cyl(root, Vector3(0.24, 0.084, 0.17), 0.046, 0.046, 0.014, base_c, Vector3.ZERO, 10)
+			# Deep turned hollow glazed bowl + multi-shade tossed crisp greens + jewel motifs + porcelain dressing pitcher!
+			_add_culinary_cyl(root, Vector3(0.0, 0.016, 0.0), 0.145, 0.135, 0.028, rim_c, Vector3.ZERO, 16, 0.28, rim_metal)
+			_add_culinary_cyl(root, Vector3(0.0, 0.056, 0.0), 0.232, 0.145, 0.062, vessel_c, Vector3.ZERO, 18, 0.24)
+			_add_hollow_ring(root, 0.082, 0.216, 0.238, 0.138, 0.248, 0.274, vessel_c, 18, 0.24)
+			_add_hollow_ring(root, 0.084, 0.210, 0.218, 0.134, 0.240, 0.249, inner_wall_c, 18, 0.28)
+			_add_hollow_ring(root, 0.135, 0.244, 0.278, 0.146, 0.246, 0.278, rim_c, 18, 0.24, rim_metal)
+			# Multi-leaf tossed crisp greens bed recessed inside the hollow bowl
+			_add_culinary_sphere(root, Vector3(0.0, 0.102, 0.0), 0.214, Vector3(1.0, 0.22, 1.0), Color("#6EAE5A"), Vector3.ZERO, 0.48)
+			for li_s in range(7):
+				var la: float = float(li_s) * TAU / 7.0 + float(seed_idx) * 0.35
+				var leaf_c := Color("#8CD074") if li_s % 2 == 0 else Color("#589E52")
+				_add_culinary_sphere(root, Vector3(cos(la) * 0.155, 0.128 + float(li_s % 2) * 0.010, sin(la) * 0.155), 0.068, Vector3(1.25, 0.32, 0.82), leaf_c, Vector3(14.0, rad_to_deg(-la), -12.0), 0.46)
+			_scatter_culinary_motifs(root, profiles, seed_idx, 0.150, 0.108, 0.96)
+			# Mini hollow dressing pitcher beside the bowl
+			var dp := Vector3(0.248, 0.0, 0.175)
+			_add_culinary_cyl(root, dp + Vector3(0.0, 0.038, 0.0), 0.052, 0.042, 0.068, cream_w, Vector3.ZERO, 12, 0.22)
+			_add_hollow_ring(root, 0.068, 0.042, 0.056, 0.088, 0.046, 0.060, cream_w, 12, 0.22, 0.0, dp)
+			_add_culinary_cyl(root, dp + Vector3(0.0, 0.074, 0.0), 0.043, 0.043, 0.010, base_c, Vector3.ZERO, 10, 0.16)
 			return
 
 		"sear_plate":
-			_add_m7_cyl(root, Vector3(0.0, 0.030, 0.0), 0.29, 0.22, 0.054, vessel_c, Vector3.ZERO, 16)
-			_add_m7_cyl(root, Vector3(0.0, 0.056, 0.0), 0.245, 0.245, 0.013, rim_c, Vector3.ZERO, 16)
+			# Wide rimmed bistro plate with hollow well + glossy pan-jus glaze + richly sculpted seared centerpiece + lemon & rosemary!
+			_build_plated_dish_base(root, vessel_c, rim_c, inner_wall_c, rim_metal, 0.295)
+			var jus_c := base_c.darkened(0.18).lerp(Color("#B85E2E"), 0.38)
+			_add_culinary_cyl(root, Vector3(-0.01, 0.054, 0.01), 0.188, 0.188, 0.008, jus_c, Vector3.ZERO, 16, 0.16, 0.0, 0.04)
 			var has_starch_bed := false
 			for pf_s in profiles:
 				if String((pf_s as Dictionary).get("role", "")) == "starch":
 					has_starch_bed = true
 					break
 			if has_starch_bed and profiles.size() >= 2:
-				_add_m7_sphere_scaled(root, Vector3(0.0, 0.095, 0.0), 0.195, Vector3(1.05, 0.38, 1.05), base_c.lerp(Color("#F2D684"), 0.55))
-				_scatter_culinary_motifs(root, profiles, seed_idx, 0.155, 0.095, 0.98)
+				_add_culinary_sphere(root, Vector3(0.0, 0.088, 0.0), 0.185, Vector3(1.06, 0.34, 0.98), base_c.lerp(Color("#F4D886"), 0.58), Vector3.ZERO, 0.46)
+				_scatter_culinary_motifs(root, profiles, seed_idx, 0.142, 0.095, 1.02)
 			else:
-				_scatter_culinary_motifs(root, profiles, seed_idx, 0.115, 0.098, 1.08)
-			_add_m7_petal_box(root, Vector3(-0.11, 0.145, -0.07), Vector3(0.075, 0.020, 0.044), herb_g, Vector3(0.0, 26.0, 10.0))
+				_scatter_culinary_motifs(root, profiles, seed_idx, 0.098, 0.096, 1.12)
+			# Crisp rosemary/herb sprig & citrus accent
+			_add_culinary_box(root, Vector3(-0.115, 0.122, -0.075), Vector3(0.11, 0.014, 0.022), herb_g, Vector3(8.0, 32.0, 12.0), 0.44)
+			_add_culinary_box(root, Vector3(-0.095, 0.128, -0.058), Vector3(0.075, 0.014, 0.020), herb_g.lightened(0.14), Vector3(12.0, 8.0, 16.0), 0.44)
 			if is_hot:
-				_attach_coffee_steam_quads(root, Vector3(0.0, 0.33, 0.0), 0.84)
+				_attach_coffee_steam_quads(root, Vector3(0.0, 0.32, 0.0), 0.84)
 			return
 
 		_:
-			# "stew_pot": cozy trivet + glazed donabe / cast-iron pot + rich broth + floating motifs + steam!
-			_add_m7_cyl(root, Vector3(0.0, 0.018, 0.0), 0.235, 0.235, 0.030, tray_c, Vector3.ZERO, 14)
-			_add_m7_cyl(root, Vector3(0.0, 0.115, 0.0), 0.258, 0.218, 0.168, vessel_c, Vector3.ZERO, 16)
-			_add_m7_cyl(root, Vector3(0.0, 0.198, 0.0), 0.268, 0.258, 0.026, rim_c, Vector3.ZERO, 16)
-			for hx in [-0.275, 0.275]:
-				_add_m7_petal_box(root, Vector3(hx, 0.162, 0.0), Vector3(0.078, 0.040, 0.105), rim_c)
-			_add_m7_cyl(root, Vector3(0.0, 0.192, 0.0), 0.228, 0.228, 0.024, base_c, Vector3.ZERO, 14)
-			_add_m7_cyl(root, Vector3(-0.02, 0.205, 0.01), 0.105, 0.105, 0.010, base_c.lightened(0.22), Vector3.ZERO, 12)
-			_scatter_culinary_motifs(root, profiles, seed_idx, 0.216, 0.098, 0.96)
-			_add_m7_petal_box(root, Vector3(-0.05, 0.224, -0.09), Vector3(0.082, 0.018, 0.046), herb_g, Vector3(0.0, 28.0, 8.0))
+			# "stew_pot": True hollow clay/enamel donabe pot on wooden trivet + recessed glistening broth + wooden ladle + chunky motifs!
+			_add_culinary_cyl(root, Vector3(0.0, 0.014, 0.0), 0.228, 0.236, 0.024, tray_c, Vector3.ZERO, 16, 0.58)
+			_add_hollow_ring(root, 0.024, 0.196, 0.238, 0.034, 0.198, 0.236, tray_c.lightened(0.10), 16, 0.56)
+			# Lower pot belly (up to recessed broth line y=0.164)
+			_add_culinary_cyl(root, Vector3(0.0, 0.096, 0.0), 0.252, 0.206, 0.136, vessel_c, Vector3.ZERO, 18, 0.24)
+			# TRUE HOLLOW upper pot wall (y=0.156..0.206) + dark concave inner glaze liner + plump overhanging ceramic lip!
+			_add_hollow_ring(root, 0.156, 0.222, 0.254, 0.204, 0.228, 0.262, vessel_c, 18, 0.22)
+			_add_hollow_ring(root, 0.158, 0.216, 0.224, 0.202, 0.221, 0.229, inner_wall_c, 18, 0.28)
+			_add_hollow_ring(root, 0.202, 0.218, 0.272, 0.216, 0.222, 0.270, rim_c, 18, 0.22, rim_metal)
+			# Sculpted looped ear handles on left & right
+			for h_side in [-1.0, 1.0]:
+				_add_culinary_box(root, Vector3(h_side * 0.276, 0.174, -0.038), Vector3(0.056, 0.024, 0.024), rim_c, Vector3.ZERO, 0.26, rim_metal)
+				_add_culinary_box(root, Vector3(h_side * 0.276, 0.174, 0.038), Vector3(0.056, 0.024, 0.024), rim_c, Vector3.ZERO, 0.26, rim_metal)
+				_add_culinary_box(root, Vector3(h_side * 0.296, 0.174, 0.0), Vector3(0.024, 0.028, 0.100), rim_c, Vector3.ZERO, 0.26, rim_metal)
+			# Deep glossy simmering broth recessed 4.2 cm BELOW the pot lip!
+			var broth_c := base_c.darkened(0.14).lerp(Color("#C87428"), 0.36)
+			var col_dist: float = Vector3(broth_c.r - vessel_c.r, broth_c.g - vessel_c.g, broth_c.b - vessel_c.b).length()
+			if col_dist < 0.22:
+				broth_c = broth_c.lightened(0.20) if vessel_c.v < 0.65 else broth_c.darkened(0.22)
+			_add_culinary_cyl(root, Vector3(0.0, 0.166, 0.0), 0.218, 0.214, 0.016, broth_c, Vector3.ZERO, 16, 0.20)
+			_add_hollow_ring(root, 0.172, 0.115, 0.168, 0.175, 0.118, 0.166, broth_c.lightened(0.16), 14, 0.20)
+			# Wooden soup ladle (`木汤勺`) resting across the back-right hollow pot lip!
+			var ladle_c := Color("#8C5430")
+			_add_culinary_sphere(root, Vector3(0.095, 0.176, -0.065), 0.046, Vector3(1.10, 0.42, 0.92), ladle_c.darkened(0.10), Vector3(12.0, -32.0, 18.0), 0.48)
+			_add_culinary_box(root, Vector3(0.205, 0.226, -0.135), Vector3(0.22, 0.018, 0.026), ladle_c, Vector3(0.0, 32.0, 22.0), 0.48)
+			# Floating motifs half-submerged in the recessed broth + fresh scallion rings!
+			_scatter_culinary_motifs(root, profiles, seed_idx, 0.194, 0.096, 1.02)
+			_add_scallion_ring(root, Vector3(-0.075, 0.178, 0.095), 1.0)
+			_add_scallion_ring(root, Vector3(0.045, 0.179, 0.112), 0.88)
+			_add_scallion_ring(root, Vector3(-0.115, 0.178, -0.045), 0.92)
 			if is_hot:
 				_attach_coffee_steam_quads(root, Vector3(0.0, 0.36, 0.0), 0.88)
+
+
+static func _build_plated_dish_base(
+	root: Node3D,
+	vessel_c: Color,
+	rim_c: Color,
+	inner_wall_c: Color,
+	rim_metal: float,
+	outer_r: float = 0.285
+) -> void:
+	## True recessed bistro porcelain plate: foot ring + inner well floor + sloped hollow flange + accent rim band.
+	var well_r: float = outer_r * 0.72
+	_add_culinary_cyl(root, Vector3(0.0, 0.014, 0.0), well_r * 0.92, well_r * 0.88, 0.024, vessel_c.darkened(0.10), Vector3.ZERO, 18, 0.28)
+	_add_culinary_cyl(root, Vector3(0.0, 0.036, 0.0), well_r, well_r * 0.94, 0.026, vessel_c, Vector3.ZERO, 18, 0.22)
+	_add_hollow_ring(root, 0.036, well_r * 0.96, well_r + 0.018, 0.064, outer_r - 0.016, outer_r, vessel_c, 18, 0.22)
+	_add_hollow_ring(root, 0.045, well_r * 0.95, well_r * 0.99, 0.052, well_r * 0.98, well_r * 1.02, inner_wall_c.lerp(rim_c, 0.5), 18, 0.26)
+	_add_hollow_ring(root, 0.062, outer_r - 0.020, outer_r + 0.004, 0.070, outer_r - 0.018, outer_r + 0.004, rim_c, 18, 0.22, rim_metal)
 
 
 static func _scatter_culinary_motifs(
@@ -2499,7 +2797,6 @@ static func _scatter_culinary_motifs(
 	if visual_profs.is_empty():
 		visual_profs.append(profiles[0] as Dictionary)
 
-	# Expand to 2..5 motif placements depending on ingredient count & quantities
 	var placements: Array[Dictionary] = []
 	for vp in visual_profs:
 		placements.append(vp)
@@ -2511,23 +2808,27 @@ static func _scatter_culinary_motifs(
 		placements.append(visual_profs[0])
 
 	var n := placements.size()
-	var yaw_off := float(seed_idx) * 0.785398 # 45 deg per seed
+	var yaw_off := float(seed_idx) * 0.785398
 	for i in range(n):
 		var pf := placements[i]
+		var is_hero_fish: bool = (i == 0 and String(pf.get("motif", "")) in ["whole_fish", "fish_fillet"])
 		var pos := Vector3(0.0, base_y, 0.0)
-		var rot_y := float(i * 52 + seed_idx * 37)
-		if seed_idx == 2 and i == 0 and n >= 3:
-			# Seed 2: Central crown hero motif surrounded by outer crescent
-			pos = Vector3(0.0, base_y + 0.014, -0.01)
-		elif seed_idx == 1:
-			# Seed 1: Gourmet diagonal arc
+		var rot_y := float(i * 58 + seed_idx * 37)
+		if is_hero_fish:
+			pos = Vector3(-0.01, base_y + 0.016, -0.015)
+			rot_y = -18.0 + float(seed_idx) * 24.0
+		elif (seed_idx == 2 and i == 0 and n >= 3):
+			pos = Vector3(0.0, base_y + 0.016, -0.01)
+		elif seed_idx == 1 and not is_hero_fish:
 			var t := (float(i) / float(maxi(1, n - 1))) - 0.5
-			pos = Vector3(t * radius * 2.05, base_y + float(i % 2) * 0.008, -t * radius * 1.35 + sin(float(i) * 2.1) * 0.03)
+			pos = Vector3(t * radius * 2.02, base_y + float(i % 2) * 0.010, -t * radius * 1.28 + sin(float(i) * 2.1) * 0.032)
 		else:
-			var ang := yaw_off + float(i) * TAU / float(n)
-			var r_cur := radius * (0.76 if (seed_idx == 3 and i % 2 == 1) else 1.0)
-			pos = Vector3(cos(ang) * r_cur, base_y + float(i % 2) * 0.008, sin(ang) * r_cur)
-		_add_culinary_motif(root, pf, pos, rot_y, scale_mult)
+			var ring_i: int = (i - 1) if (i > 0 and (String((placements[0] as Dictionary).get("motif", "")) in ["whole_fish", "fish_fillet"])) else i
+			var ring_n: int = maxi(1, (n - 1) if (String((placements[0] as Dictionary).get("motif", "")) in ["whole_fish", "fish_fillet"] and n > 1) else n)
+			var ang := yaw_off + float(ring_i) * TAU / float(ring_n) + (0.45 if ring_n < n else 0.0)
+			var r_cur := radius * (1.06 if ring_n < n else (0.78 if (seed_idx == 3 and i % 2 == 1) else 1.0))
+			pos = Vector3(cos(ang) * r_cur, base_y + float(i % 2) * 0.009, sin(ang) * r_cur)
+		_add_culinary_motif(root, pf, pos, rot_y, scale_mult * (1.05 if is_hero_fish else 0.94))
 
 
 static func _add_culinary_motif(root: Node3D, prof: Dictionary, pos: Vector3, yaw_deg: float, sc: float = 1.0) -> void:
@@ -2536,58 +2837,139 @@ static func _add_culinary_motif(root: Node3D, prof: Dictionary, pos: Vector3, ya
 	var a_hex := String(prof.get("accent_hex", "#5CA654"))
 	var col := Color.html(m_hex) if Color.html_is_valid(m_hex) else Color("#E68E3C")
 	var acc := Color.html(a_hex) if Color.html_is_valid(a_hex) else Color("#5CA654")
+	var piv := Node3D.new()
+	piv.position = pos
+	piv.rotation_degrees = Vector3(0.0, yaw_deg, 0.0)
+	root.add_child(piv)
 
 	match motif:
 		"whole_fish":
-			_add_m7_sphere_scaled(root, pos, 0.088 * sc, Vector3(1.65, 0.54, 0.72), col, Vector3(0.0, yaw_deg, 0.0))
-			_add_m7_cyl(root, pos + Vector3(0.09 * sc, 0.012, 0.03 * sc), 0.042 * sc, 0.042 * sc, 0.016 * sc, acc, Vector3(12.0, yaw_deg, 14.0), 10)
+			# Sculpted golden-seared whole fish: plump torso, silver-cream belly, forked tail fin, dorsal fin, 3 char grill bars & lemon wheel!
+			var skin_c := col.lerp(Color("#C86E38"), 0.42)
+			var sear_c := Color("#5A3424")
+			_add_culinary_sphere(piv, Vector3(-0.012 * sc, 0.012 * sc, 0.0), 0.078 * sc, Vector3(1.62, 0.56, 0.76), skin_c, Vector3(6.0, 0.0, 4.0), 0.42)
+			_add_culinary_sphere(piv, Vector3(-0.010 * sc, 0.001 * sc, 0.008 * sc), 0.072 * sc, Vector3(1.48, 0.36, 0.74), Color("#F6EAD2"), Vector3(6.0, 0.0, 4.0), 0.48)
+			# Forked V-tail fin (+X) & crisp dorsal ridge + dark plum eye (-X)
+			_add_culinary_box(piv, Vector3(0.118 * sc, 0.022 * sc, -0.018 * sc), Vector3(0.056 * sc, 0.014 * sc, 0.042 * sc), skin_c.darkened(0.14), Vector3(14.0, 26.0, 18.0), 0.50)
+			_add_culinary_box(piv, Vector3(0.118 * sc, 0.016 * sc, 0.022 * sc), Vector3(0.056 * sc, 0.014 * sc, 0.042 * sc), skin_c.darkened(0.14), Vector3(-12.0, -24.0, 14.0), 0.50)
+			_add_culinary_box(piv, Vector3(-0.005 * sc, 0.044 * sc, -0.012 * sc), Vector3(0.078 * sc, 0.022 * sc, 0.014 * sc), skin_c.darkened(0.12), Vector3(12.0, 0.0, 0.0), 0.48)
+			_add_culinary_sphere(piv, Vector3(-0.088 * sc, 0.022 * sc, 0.032 * sc), 0.013 * sc, Vector3.ONE, Color("#362628"), Vector3.ZERO, 0.25)
+			# 3 diagonal charcoal sear marks across the golden skin
+			for si_f in [-1, 0, 1]:
+				_add_culinary_box(piv, Vector3(float(si_f) * 0.036 * sc, 0.048 * sc, 0.004 * sc), Vector3(0.013 * sc, 0.010 * sc, 0.074 * sc), sear_c, Vector3(6.0, 24.0, 0.0), 0.62)
+			# Two-tone lemon slice (rind + bright juicy pulp)
+			_add_culinary_cyl(piv, Vector3(0.055 * sc, 0.026 * sc, 0.062 * sc), 0.040 * sc, 0.040 * sc, 0.014 * sc, Color("#F4C438"), Vector3(22.0, 14.0, -18.0), 12, 0.36)
+			_add_culinary_cyl(piv, Vector3(0.055 * sc, 0.028 * sc, 0.062 * sc), 0.031 * sc, 0.031 * sc, 0.015 * sc, Color("#FFF49C"), Vector3(22.0, 14.0, -18.0), 10, 0.26)
+
 		"fish_fillet":
-			_add_m7_petal_box(root, pos, Vector3(0.18 * sc, 0.046 * sc, 0.095 * sc), col, Vector3(0.0, yaw_deg, 0.0))
-			_add_m7_cyl(root, pos + Vector3(0.06 * sc, 0.022 * sc, 0.02 * sc), 0.040 * sc, 0.040 * sc, 0.015 * sc, acc, Vector3(10.0, yaw_deg, 12.0), 10)
+			# Thick golden-crusted fish steak with flaky coral-cream flesh, grill char bars & melting herb-butter pat!
+			_add_culinary_box(piv, Vector3(0.0, 0.010 * sc, 0.0), Vector3(0.165 * sc, 0.038 * sc, 0.088 * sc), Color("#F4D4B4"), Vector3(4.0, 0.0, 0.0), 0.48)
+			_add_culinary_box(piv, Vector3(0.0, 0.028 * sc, 0.0), Vector3(0.168 * sc, 0.016 * sc, 0.090 * sc), col.lerp(Color("#C46234"), 0.45), Vector3(4.0, 0.0, 0.0), 0.38)
+			for si_k in [-1, 0, 1]:
+				_add_culinary_box(piv, Vector3(float(si_k) * 0.042 * sc, 0.036 * sc, 0.0), Vector3(0.012 * sc, 0.008 * sc, 0.082 * sc), Color("#5C3424"), Vector3(4.0, 26.0, 0.0), 0.60)
+			_add_culinary_box(piv, Vector3(0.025 * sc, 0.042 * sc, 0.008 * sc), Vector3(0.038 * sc, 0.018 * sc, 0.038 * sc), Color("#FCE67A"), Vector3(4.0, 22.0, 0.0), 0.26)
+			_add_culinary_box(piv, Vector3(0.022 * sc, 0.052 * sc, 0.006 * sc), Vector3(0.036 * sc, 0.010 * sc, 0.020 * sc), Color("#58A852"), Vector3(8.0, -18.0, 10.0), 0.44)
+
 		"clam_shell":
-			_add_m7_sphere_scaled(root, pos, 0.064 * sc, Vector3(1.14, 0.52, 0.82), col, Vector3(8.0, yaw_deg, 0.0))
-			_add_m7_sphere_scaled(root, pos + Vector3(0.0, 0.014 * sc, 0.0), 0.034 * sc, Vector3(1.0, 0.65, 0.9), Color("#FAF0DC"))
+			# Hinged V-open twin sea-blue shells revealing plump ivory clam pearl & coral roe!
+			var sh_c := col.lerp(Color("#76A4B8"), 0.35)
+			_add_culinary_sphere(piv, Vector3(0.0, 0.004 * sc, 0.008 * sc), 0.058 * sc, Vector3(1.16, 0.34, 0.88), sh_c.darkened(0.10), Vector3(6.0, 0.0, 0.0), 0.36)
+			_add_culinary_sphere(piv, Vector3(0.0, 0.028 * sc, -0.016 * sc), 0.058 * sc, Vector3(1.16, 0.34, 0.88), sh_c.lightened(0.10), Vector3(-36.0, 0.0, 0.0), 0.34)
+			_add_culinary_sphere(piv, Vector3(0.0, 0.016 * sc, 0.006 * sc), 0.032 * sc, Vector3(1.08, 0.68, 0.92), Color("#FCF0D8"), Vector3.ZERO, 0.28)
+			_add_culinary_sphere(piv, Vector3(0.018 * sc, 0.018 * sc, 0.016 * sc), 0.018 * sc, Vector3(1.1, 0.65, 0.9), Color("#EE7A56"), Vector3.ZERO, 0.26)
+
 		"prawn_curl":
-			_add_m7_sphere_scaled(root, pos, 0.056 * sc, Vector3(1.22, 0.58, 0.82), col, Vector3(0.0, yaw_deg, 10.0))
-			_add_m7_sphere_scaled(root, pos + Vector3(0.035 * sc, 0.008 * sc, 0.02 * sc), 0.036 * sc, Vector3.ONE, Color("#FAF4E6"))
+			# 4-part articulated C-curved coral shrimp with ivory band & twin crimson tail fan!
+			var pr_c := Color("#EE7458")
+			_add_culinary_sphere(piv, Vector3(-0.028 * sc, 0.016 * sc, -0.014 * sc), 0.034 * sc, Vector3(1.25, 0.82, 0.88), pr_c, Vector3(0.0, 22.0, 8.0), 0.28)
+			_add_culinary_sphere(piv, Vector3(0.012 * sc, 0.018 * sc, -0.022 * sc), 0.030 * sc, Vector3(1.18, 0.78, 0.84), Color("#FAF0E2"), Vector3(0.0, -14.0, 6.0), 0.30)
+			_add_culinary_sphere(piv, Vector3(0.038 * sc, 0.015 * sc, 0.006 * sc), 0.025 * sc, Vector3(1.15, 0.74, 0.80), pr_c, Vector3(0.0, -58.0, 4.0), 0.28)
+			_add_culinary_box(piv, Vector3(0.032 * sc, 0.014 * sc, 0.036 * sc), Vector3(0.036 * sc, 0.010 * sc, 0.024 * sc), Color("#D8443C"), Vector3(8.0, 28.0, 0.0), 0.34)
+
 		"mushroom_cap":
-			_add_m7_cyl(root, pos, 0.056 * sc, 0.022 * sc, 0.062 * sc, col, Vector3(10.0, yaw_deg, 12.0), 10)
-			_add_m7_cyl(root, pos + Vector3(0.0, -0.020 * sc, 0.0), 0.020 * sc, 0.022 * sc, 0.036 * sc, Color("#EFE2C8"), Vector3.ZERO, 8)
+			# Plump domed shiitake / chanterelle cap with iconic ivory cross-scored star cut (`十字花刀`)!
+			var cap_c := col.darkened(0.06)
+			var tilt_m := Vector3(14.0, 0.0, -10.0)
+			_add_culinary_cyl(piv, Vector3(0.0, -0.006 * sc, 0.0), 0.020 * sc, 0.024 * sc, 0.034 * sc, Color("#F4E8D2"), tilt_m, 8, 0.55)
+			_add_culinary_sphere(piv, Vector3(0.0, 0.016 * sc, 0.0), 0.056 * sc, Vector3(1.06, 0.56, 1.06), cap_c, tilt_m, 0.44)
+			_add_culinary_box(piv, Vector3(0.0, 0.042 * sc, 0.0), Vector3(0.068 * sc, 0.010 * sc, 0.014 * sc), Color("#FAF0DA"), tilt_m + Vector3(0.0, 18.0, 0.0), 0.50)
+			_add_culinary_box(piv, Vector3(0.0, 0.042 * sc, 0.0), Vector3(0.014 * sc, 0.010 * sc, 0.068 * sc), Color("#FAF0DA"), tilt_m + Vector3(0.0, 18.0, 0.0), 0.50)
+
 		"pumpkin_dice":
-			_add_m7_petal_box(root, pos, Vector3(0.072 * sc, 0.052 * sc, 0.072 * sc), col, Vector3(6.0, yaw_deg, -6.0))
-			_add_m7_petal_box(root, pos + Vector3(0.0, 0.030 * sc, 0.0), Vector3(0.032 * sc, 0.014 * sc, 0.022 * sc), acc, Vector3(0.0, yaw_deg + 25.0, 0.0))
+			# Golden-orange kabocha wedge with dark forest-green outer rind skin!
+			_add_culinary_box(piv, Vector3(0.0, 0.016 * sc, 0.0), Vector3(0.084 * sc, 0.044 * sc, 0.054 * sc), col, Vector3(10.0, 0.0, -8.0), 0.48)
+			_add_culinary_box(piv, Vector3(0.0, 0.014 * sc, 0.026 * sc), Vector3(0.086 * sc, 0.042 * sc, 0.014 * sc), Color("#3E6E42"), Vector3(10.0, 0.0, -8.0), 0.52)
+
 		"tomato_wedge":
-			_add_m7_sphere_scaled(root, pos, 0.052 * sc, Vector3(1.12, 0.76, 0.92), col, Vector3(0.0, yaw_deg, 8.0))
+			# Plump ruby tomato wedge + lighter juicy heart + tiny green calyx leaf!
+			_add_culinary_sphere(piv, Vector3(0.0, 0.016 * sc, 0.0), 0.048 * sc, Vector3(1.16, 0.78, 0.86), col, Vector3(8.0, 0.0, 10.0), 0.24)
+			_add_culinary_sphere(piv, Vector3(0.008 * sc, 0.022 * sc, 0.012 * sc), 0.032 * sc, Vector3(1.05, 0.65, 0.70), col.lightened(0.22), Vector3(8.0, 0.0, 10.0), 0.20)
+			_add_culinary_box(piv, Vector3(-0.018 * sc, 0.044 * sc, 0.0), Vector3(0.034 * sc, 0.012 * sc, 0.022 * sc), acc, Vector3(0.0, 24.0, 14.0), 0.44)
+
 		"carrot_coin":
-			_add_m7_cyl(root, pos, 0.048 * sc, 0.048 * sc, 0.024 * sc, col, Vector3(10.0, yaw_deg, -8.0), 10)
+			# Decorative 5-petal flower-notched carrot medallion (`梅花胡萝卜`)!
+			var cr_t := Vector3(12.0, 0.0, -10.0)
+			for ci_p in range(5):
+				var ca_p: float = float(ci_p) * TAU / 5.0
+				_add_culinary_cyl(piv, Vector3(cos(ca_p) * 0.022 * sc, 0.012 * sc, sin(ca_p) * 0.022 * sc), 0.026 * sc, 0.026 * sc, 0.022 * sc, col, cr_t, 8, 0.36)
+			_add_culinary_cyl(piv, Vector3(0.0, 0.014 * sc, 0.0), 0.022 * sc, 0.022 * sc, 0.024 * sc, Color("#F8BC54"), cr_t, 8, 0.34)
+
 		"potato_wedge":
-			_add_m7_sphere_scaled(root, pos, 0.060 * sc, Vector3(1.26, 0.72, 0.84), col, Vector3(0.0, yaw_deg, 6.0))
-			_add_m7_petal_box(root, pos + Vector3(0.0, 0.034 * sc, 0.0), Vector3(0.038 * sc, 0.020 * sc, 0.038 * sc), acc)
+			# Russet skin-on roasted potato boat with fluffy golden interior & melting butter!
+			_add_culinary_sphere(piv, Vector3(0.0, 0.014 * sc, 0.0), 0.056 * sc, Vector3(1.30, 0.62, 0.84), Color("#A86E3E"), Vector3(6.0, 0.0, 6.0), 0.58)
+			_add_culinary_sphere(piv, Vector3(0.0, 0.022 * sc, 0.0), 0.048 * sc, Vector3(1.22, 0.52, 0.74), Color("#F6DF96"), Vector3(6.0, 0.0, 6.0), 0.48)
+			_add_culinary_box(piv, Vector3(0.0, 0.040 * sc, 0.0), Vector3(0.028 * sc, 0.014 * sc, 0.028 * sc), acc, Vector3(0.0, 20.0, 0.0), 0.44)
+
 		"berry_cluster":
-			_add_m7_sphere_scaled(root, pos, 0.044 * sc, Vector3.ONE, col)
-			_add_m7_sphere_scaled(root, pos + Vector3(0.032 * sc, -0.006 * sc, 0.022 * sc), 0.036 * sc, Vector3.ONE, col.darkened(0.14))
+			# Trio of glossy plump jewel berries + tiny fresh mint leaf!
+			_add_culinary_sphere(piv, Vector3(-0.014 * sc, 0.018 * sc, 0.008 * sc), 0.038 * sc, Vector3.ONE, col, Vector3.ZERO, 0.20)
+			_add_culinary_sphere(piv, Vector3(0.024 * sc, 0.014 * sc, 0.014 * sc), 0.033 * sc, Vector3.ONE, col.darkened(0.16), Vector3.ZERO, 0.20)
+			_add_culinary_sphere(piv, Vector3(0.006 * sc, 0.024 * sc, -0.020 * sc), 0.031 * sc, Vector3.ONE, col.lightened(0.10), Vector3.ZERO, 0.20)
+			_add_culinary_box(piv, Vector3(-0.026 * sc, 0.032 * sc, -0.016 * sc), Vector3(0.044 * sc, 0.012 * sc, 0.024 * sc), acc, Vector3(14.0, -28.0, 18.0), 0.42)
+
 		"fruit_slice":
-			_add_m7_sphere_scaled(root, pos, 0.054 * sc, Vector3(1.15, 0.72, 0.90), col, Vector3(8.0, yaw_deg, 0.0))
+			# Layered peel + juicy cream-gold flesh fruit wedge!
+			_add_culinary_sphere(piv, Vector3(0.0, 0.016 * sc, 0.008 * sc), 0.052 * sc, Vector3(1.22, 0.62, 0.72), col, Vector3(14.0, 0.0, -10.0), 0.28)
+			_add_culinary_sphere(piv, Vector3(0.0, 0.020 * sc, -0.004 * sc), 0.045 * sc, Vector3(1.14, 0.54, 0.64), Color("#FFF4D4").lerp(col, 0.28), Vector3(14.0, 0.0, -10.0), 0.24)
+
 		"coconut_shard":
-			_add_m7_petal_box(root, pos, Vector3(0.088 * sc, 0.064 * sc, 0.022 * sc), col, Vector3(-14.0, yaw_deg, -18.0))
+			# Brown cocoa-shell outer backing + snow-white coconut flesh slice!
+			var ct_r := Vector3(-16.0, 0.0, -20.0)
+			_add_culinary_box(piv, Vector3(0.0, 0.020 * sc, 0.009 * sc), Vector3(0.088 * sc, 0.062 * sc, 0.014 * sc), Color("#7A4E32"), ct_r, 0.60)
+			_add_culinary_box(piv, Vector3(0.0, 0.022 * sc, -0.003 * sc), Vector3(0.084 * sc, 0.058 * sc, 0.018 * sc), Color("#FFFDF8"), ct_r, 0.36)
+
 		"kelp_ribbon":
-			_add_m7_petal_box(root, pos, Vector3(0.14 * sc, 0.024 * sc, 0.078 * sc), col, Vector3(0.0, yaw_deg, 0.0))
-			_add_m7_petal_box(root, pos + Vector3(0.045 * sc, 0.016 * sc, 0.03 * sc), Vector3(0.054 * sc, 0.034 * sc, 0.054 * sc), Color("#FAF6EE"))
+			# Tied deep-jade kombu knot + silky ivory tofu cube with scallion!
+			_add_culinary_box(piv, Vector3(-0.015 * sc, 0.012 * sc, 0.0), Vector3(0.125 * sc, 0.022 * sc, 0.058 * sc), col, Vector3(4.0, 12.0, 0.0), 0.36)
+			_add_culinary_box(piv, Vector3(-0.015 * sc, 0.016 * sc, 0.0), Vector3(0.024 * sc, 0.028 * sc, 0.064 * sc), Color("#ECD8A8"), Vector3(4.0, 12.0, 0.0), 0.48)
+			_add_culinary_box(piv, Vector3(0.048 * sc, 0.020 * sc, 0.026 * sc), Vector3(0.052 * sc, 0.036 * sc, 0.052 * sc), Color("#FFFDF6"), Vector3(0.0, -16.0, 0.0), 0.34)
+
 		"sea_grapes":
-			for gi in range(3):
-				var ga := float(gi) * TAU / 3.0 + deg_to_rad(yaw_deg)
-				_add_m7_sphere_scaled(root, pos + Vector3(cos(ga) * 0.026 * sc, float(gi % 2) * 0.012 * sc, sin(ga) * 0.026 * sc), 0.036 * sc, Vector3.ONE, col)
+			# Upright jade stem with 6 glistening emerald caviar-grape beads!
+			_add_culinary_cyl(piv, Vector3(0.0, 0.020 * sc, 0.0), 0.009 * sc, 0.011 * sc, 0.052 * sc, Color("#4C8E52"), Vector3(10.0, 0.0, 8.0), 6, 0.40)
+			for gi in range(6):
+				var ga: float = float(gi) * TAU / 5.0
+				var gy: float = (0.012 + float(gi) * 0.007) * sc
+				var gr: float = (0.026 - float(gi % 2) * 0.004) * sc
+				_add_culinary_sphere(piv, Vector3(cos(ga) * 0.024 * sc, gy, sin(ga) * 0.024 * sc), gr, Vector3.ONE, col.lightened(0.08 if gi % 2 == 0 else -0.06), Vector3.ZERO, 0.16)
+
 		"flower_blossom":
-			for pi in range(4):
-				var pa := float(pi) * TAU / 4.0 + deg_to_rad(yaw_deg)
-				_add_m7_sphere_scaled(root, pos + Vector3(cos(pa) * 0.026 * sc, 0.0, sin(pa) * 0.026 * sc), 0.028 * sc, Vector3(1.1, 0.55, 1.1), col)
-			_add_m7_sphere_scaled(root, pos + Vector3(0.0, 0.010 * sc, 0.0), 0.018 * sc, Vector3.ONE, Color("#F6D458"))
+			# 5 sculpted tilted petals around a golden stamen crown + green sepal!
+			_add_culinary_box(piv, Vector3(-0.026 * sc, 0.006 * sc, 0.016 * sc), Vector3(0.048 * sc, 0.010 * sc, 0.024 * sc), acc, Vector3(8.0, -28.0, 10.0), 0.44)
+			for pi in range(5):
+				var pa: float = float(pi) * TAU / 5.0
+				_add_culinary_sphere(piv, Vector3(cos(pa) * 0.028 * sc, 0.014 * sc, sin(pa) * 0.028 * sc), 0.025 * sc, Vector3(1.18, 0.48, 0.92), col, Vector3(12.0, rad_to_deg(-pa), 0.0), 0.34)
+			_add_culinary_sphere(piv, Vector3(0.0, 0.022 * sc, 0.0), 0.018 * sc, Vector3(1.0, 0.75, 1.0), Color("#F8D452"), Vector3.ZERO, 0.30)
+
 		"acorn_nut":
-			_add_m7_sphere_scaled(root, pos, 0.044 * sc, Vector3(0.95, 1.12, 0.95), col)
-			_add_m7_cyl(root, pos + Vector3(0.0, 0.026 * sc, 0.0), 0.046 * sc, 0.042 * sc, 0.018 * sc, acc.darkened(0.22), Vector3.ZERO, 8)
+			_add_culinary_sphere(piv, Vector3(0.0, 0.016 * sc, 0.0), 0.040 * sc, Vector3(0.96, 1.14, 0.96), col, Vector3(10.0, 0.0, -8.0), 0.32)
+			_add_culinary_sphere(piv, Vector3(0.0, 0.036 * sc, 0.0), 0.044 * sc, Vector3(1.04, 0.48, 1.04), acc.darkened(0.28), Vector3(10.0, 0.0, -8.0), 0.58)
+			_add_culinary_cyl(piv, Vector3(0.0, 0.052 * sc, 0.0), 0.007 * sc, 0.009 * sc, 0.018 * sc, acc.darkened(0.32), Vector3(10.0, 0.0, -8.0), 6, 0.58)
+
 		_:
-			_add_m7_petal_box(root, pos, Vector3(0.068 * sc, 0.032 * sc, 0.068 * sc), col, Vector3(0.0, yaw_deg, 0.0))
-			_add_m7_petal_box(root, pos + Vector3(0.02 * sc, 0.020 * sc, 0.0), Vector3(0.062 * sc, 0.016 * sc, 0.038 * sc), acc, Vector3(0.0, yaw_deg + 28.0, 8.0))
+			_add_culinary_box(piv, Vector3(0.0, 0.014 * sc, 0.0), Vector3(0.064 * sc, 0.030 * sc, 0.054 * sc), col, Vector3(6.0, 0.0, -6.0), 0.42)
+			_add_culinary_sphere(piv, Vector3(0.018 * sc, 0.028 * sc, 0.006 * sc), 0.032 * sc, Vector3(1.35, 0.32, 0.72), acc, Vector3(10.0, 28.0, 12.0), 0.42)
+			_add_culinary_sphere(piv, Vector3(-0.012 * sc, 0.026 * sc, -0.012 * sc), 0.026 * sc, Vector3(1.25, 0.32, 0.68), acc.lightened(0.14), Vector3(-8.0, -24.0, 14.0), 0.42)
 
 
 static func _build_gyroid_fragment(root: Node3D) -> void:

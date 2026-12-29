@@ -1725,6 +1725,9 @@ FORBIDDEN_CONSUMER_ONLY_UI_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
     ("Shift modifier jargon", re.compile(r"\bShift\b")),
     ("angle degree symbol (°)", re.compile(r"°")),
     ("floor abbreviation (%dF)", re.compile(r"%dF")),
+    ("instructional click-here helper copy", re.compile(r"点击此[^\n]{0,16}(?:即可|直接|开启|开始)")),
+    ("pseudo-OS / slogan filler", re.compile(r"(?://\s*[A-Z][A-Z0-9 _-]*\bOS\b|人机共居(?:像素世界|网关))")),
+    ("parenthetical tutorial toast suffix", re.compile(r"[（(](?:点地板|点击地板|抛在鱼影|点其他位置|按住拖动)[^）)]{0,16}[）)]")),
 )
 WORKBENCH_DEV_ONLY_FUNCS: Set[str] = {
     "_build_dev_ui",
@@ -1863,10 +1866,15 @@ def check_m6_consumer_ui_anti_slop_and_keycaps(valley_root: Path) -> List[str]:
             internal_user_path_line_re = re.compile(
                 r"(?:\bconst\s+[A-Z0-9_]*(?:PATH|DIR)\b|\btmp_path\s*:?=|\b(?:FileAccess|DirAccess)\.|ProjectSettings\.globalize_path\s*\()"
             )
+            raw_os_tooltip_re = re.compile(r"""(?:\b|\.)tooltip_text\s*=\s*(?!""|'')(\S)""")
             for l_idx, raw_ln in enumerate(lines, 1):
                 code_ln = strip_gdscript_comment(raw_ln)
                 if re.match(r"^\s*(class_name|extends|signal)\b", code_ln) or "preload(" in code_ln:
                     continue
+                if raw_os_tooltip_re.search(code_ln):
+                    errors.append(
+                        f"{rel_f}:{l_idx}: Forbidden raw Godot OS tooltip_text assignment in Isle UI (use _hover_chip_layer)"
+                    )
                 for lit in extract_string_literals(code_ln):
                     if lit.startswith("res://") or lit.startswith("uid://"):
                         continue

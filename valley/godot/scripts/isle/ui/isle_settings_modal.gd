@@ -232,7 +232,7 @@ func _on_maibot_screen_changed(_en: Variant = null, _rd: Variant = null, err_tex
 		queue_redraw()
 
 
-func open_modal(initial_tab: String = "") -> void:
+func open_modal(initial_tab: String = "", play_open_sound: bool = true) -> void:
 	_ensure_maibot_inputs()
 	_load_saved_settings(false)
 	_sync_from_live_theme()
@@ -248,7 +248,8 @@ func open_modal(initial_tab: String = "") -> void:
 	_compute_layout()
 	_sync_maibot_input_visibility()
 	IsleMotionScript.animate_modal_open(self)
-	ValleyPocketUiTheme.play_sfx("open", self)
+	if play_open_sound:
+		ValleyPocketUiTheme.play_sfx("open", self)
 	queue_redraw()
 
 

@@ -6,6 +6,8 @@ const MainValleyV3Script = preload("res://scripts/main_valley_v3.gd")
 const M = preload("res://scripts/isle/ui/isle_millennium_theme.gd")
 const IsleMotionScript = preload("res://scripts/isle/ui/isle_motion.gd")
 const IsleTitleScreenScript = preload("res://scripts/isle/ui/isle_title_screen.gd")
+const Frontend = preload("res://scripts/isle/ui/isle_frontend_sfx.gd")
+const Showcase = preload("res://tools/isle_frontend_sfx_export.gd")
 const IsleBootAudioScript = preload("res://scripts/isle/ui/isle_boot_audio.gd")
 const IsleCritterBug3DScript = preload("res://scripts/isle/world/isle_critter_bug_3d.gd")
 const IsleOnboardingScript = preload("res://scripts/isle/facilities/isle_onboarding.gd")
@@ -103,6 +105,184 @@ func _check_pairwise_spacing(actors: Array, min_dist: float, min_y: float = -0.2
 	return {"ok": min_found >= min_dist and all_above_water, "min_dist": min_found, "min_y": min_y_found, "above_water": all_above_water}
 
 
+# Eight windows of relative loudness and high-frequency energy. Quantizing both
+# ignores minor PCM differences such as a change to the deterministic noise seed.
+static func _audio_fingerprint(pcm: PackedByteArray) -> String:
+	var n := pcm.size() / 2
+	var power := 0.0
+	var bins: Array[float] = []
+	var brightness: Array[float] = []
+	for j in range(8):
+		var e := 0.0
+		var d := 0.0
+		for i in range(j * n / 8, (j + 1) * n / 8):
+			var x := float(pcm.decode_s16(i * 2))
+			var dx := x - pcm.decode_s16(maxi(0, i - 1) * 2)
+			e += x * x
+			d += dx * dx
+		bins.append(e)
+		brightness.append(sqrt(d / maxf(e, 1.0)))
+		power += e
+	var fingerprint := PackedInt32Array()
+	for j in range(8):
+		var level := roundi(32.0 * sqrt(bins[j] / maxf(power, 1.0)))
+		fingerprint.append(level)
+		fingerprint.append(roundi(80.0 * brightness[j]) if level > 0 else 0)
+	return fingerprint.to_byte_array().hex_encode()
+
+
+func _check_pcm(label: String, pcm: PackedByteArray, hashes: Dictionary) -> void:
+	var n := pcm.size() / 2
+	var peak := 0
+	var sum := 0.0
+	var energy := 0.0
+	for i in range(n):
+		var sample := pcm.decode_s16(i * 2)
+		sum += sample
+		energy += sample * sample
+		peak = maxi(peak, absi(sample))
+	var rms := sqrt(energy / n) / 32767.0
+	var h := _audio_fingerprint(pcm)
+	_assert(is_finite(rms) and rms > 0.001 and peak <= 0.88 * 32767 and absf(sum / n) < 1.0, label + " RMS, peak and DC", [rms, peak, sum / n])
+	_assert(pcm.decode_s16(0) == 0 and pcm.decode_s16(pcm.size() - 2) == 0, label + " silent edges")
+	_assert(not hashes.has(h), label + " distinct acoustic fingerprint", hashes.get(h, ""))
+	hashes[h] = label
+
+
+func _check_frontend_audio() -> void:
+	var hashes := {}
+	var ids := ["power_on", "raster_reveal", "vista_bloom"]
+	for i in range(4):
+		ids.append("diag_ok_%d" % i)
+	for i in range(5):
+		ids.append("meter_tick_%d" % i)
+	for cid in ids + Showcase.TITLE.slice(1) + Showcase.DECK:
+		var wav := IsleBootAudioScript.get_cached_cue(cid) if cid in ids else Frontend.get_cached_cue(cid)
+		var valid := wav != null and wav.format == AudioStreamWAV.FORMAT_16_BITS and wav.mix_rate == 44100 and not wav.stereo and wav.loop_mode == AudioStreamWAV.LOOP_DISABLED and wav.data.size() > 400
+		_assert(valid, cid + " 44.1 kHz mono non-looping PCM16")
+		if valid:
+			_check_pcm(cid, wav.data, hashes)
+	_assert(hashes.size() == 24, "12 boot variants and 12 title/deck cues")
+	var mixes := {
+		"boot": IsleBootAudioScript.render_boot_sequence_wav_bytes(),
+		"title": Showcase.showcase(Showcase.TITLE),
+		"deck": Showcase.showcase(Showcase.DECK),
+	}
+	_assert(mixes.boot.size() == 44 + 44100 * 4 * 2, "Exactly four seconds of boot audio")
+	for label in mixes:
+		var riff: PackedByteArray = mixes[label]
+		var ok := (
+			riff.size() > 44 and riff.slice(0, 4).get_string_from_ascii() == "RIFF"
+			and riff.decode_u32(4) == riff.size() - 8 and riff.slice(8, 16).get_string_from_ascii() == "WAVEfmt "
+			and riff.decode_u32(16) == 16 and riff.decode_u16(20) == 1 and riff.decode_u16(22) == 1
+			and riff.decode_u32(24) == 44100 and riff.decode_u32(28) == 88200
+			and riff.decode_u16(32) == 2 and riff.decode_u16(34) == 16
+			and riff.slice(36, 40).get_string_from_ascii() == "data" and riff.decode_u32(40) == riff.size() - 44
+		)
+		_assert(ok, label + " valid RIFF/WAVE header")
+		if ok:
+			_check_pcm(label, riff.slice(44), hashes)
+
+
+func _check_frontend_input() -> void:
+	# Exercise the real player ring on the silent Dummy driver, with no world
+	# transition listeners attached. Restore the normal headless guard afterwards.
+	var title := IsleTitleScreenScript.new()
+	title.size = Vector2(660, 414)
+	root.add_child(title)
+	title.open_title([], "", true)
+	var ring := ValleyPocketUiTheme._sfx_ring_idx
+	Frontend.play_frontend_sfx("title_depart", title)
+	_assert(ValleyPocketUiTheme._sfx_ring_idx == ring, "Headless SFX guard")
+	var allowed := ValleyPocketUiTheme._sfx_audio_allowed
+	var muted := ValleyPocketUiTheme.sfx_muted
+	var level := ValleyPocketUiTheme.sfx_volume_level
+	ValleyPocketUiTheme._sfx_audio_allowed = 1
+	ValleyPocketUiTheme.sfx_muted = true
+	Frontend.play_frontend_sfx("title_depart", title)
+	ValleyPocketUiTheme.sfx_muted = false
+	ValleyPocketUiTheme.sfx_volume_level = "off"
+	Frontend.play_frontend_sfx("title_depart", title)
+	_assert(ValleyPocketUiTheme._sfx_ring_idx == ring, "Mute and off prevent playback")
+	ValleyPocketUiTheme.sfx_volume_level = "medium"
+	title.open_title([], "", false, true, true)
+	_assert(title._boot_audio._players.size() == 3 and title._boot_audio._players[0].playing, "Power switch starts on forced boot")
+	title.skip_boot_to_settled()
+	_assert(not title._boot_audio._players[0].playing and ValleyPocketUiTheme._sfx_ring_idx == ring, "Skip stops the boot without a replacement sound")
+	var motion := InputEventMouseMotion.new()
+	motion.position = title._btn_primary_rect.get_center()
+	title._gui_input(motion)
+	motion.position = title._btn_saves_rect.get_center()
+	title._gui_input(motion)
+	_assert(ValleyPocketUiTheme._sfx_ring_idx == ring + 1 and ValleyPocketUiTheme._last_ui_sfx_kind == "title_hover", "Rapid key hover throttled")
+	var click := InputEventMouseButton.new()
+	click.button_index = MOUSE_BUTTON_LEFT
+	click.position = title._icon_well_rect.get_center()
+	click.pressed = true
+	title._gui_input(click)
+	click.pressed = false
+	title._gui_input(click)
+	_assert(ValleyPocketUiTheme._last_ui_sfx_kind == "title_robin_chirp" and ValleyPocketUiTheme._last_ui_sfx_player.bus == &"SFX" and float(title._perch_robin.get_pose_state().get("hop_t", 0.0)) > 0.5, "Robin perch click triggers 3D hop and routes title_robin_chirp to SFX")
+	title.set_overlay_covered(true)
+	_assert(not title._settled_layer.visible, "Title settled layer hides cleanly when overlay_covered=true")
+	title.set_overlay_covered(false)
+	_assert(title._settled_layer.visible, "Title settled layer restores cleanly when overlay_covered=false")
+	title._activate_hit("settings")
+	_assert(ValleyPocketUiTheme._last_ui_sfx_kind == "title_panel_open", "Title panel latch")
+	title._activate_hit("primary")
+	title.free()
+	_assert(ValleyPocketUiTheme._last_ui_sfx_kind == "title_depart" and ValleyPocketUiTheme._last_ui_sfx_player.is_inside_tree(), "Departure survives title teardown")
+
+	var deck := IsleSaveManagerModal.new()
+	deck.size = Vector2(660, 414)
+	root.add_child(deck)
+	var store := IsleSaveScript.new(_tmp_root.path_join("sound_slots"), _tmp_root.path_join("sound_recovery"))
+	deck.setup(store)
+	DirAccess.make_dir_recursive_absolute(store.slot_dir("slot_1"))
+	deck.open_startup("slot_1", [{"slot_id": "slot_1", "exists": true, "status": "ok"}, {"slot_id": "slot_2", "exists": false}], true)
+	_assert(ValleyPocketUiTheme._last_ui_sfx_kind == "save_deck_open", "Deck open")
+	_assert(deck._btn_primary_rect.has_area() and deck._btn_delete_rect.has_area() and deck._btn_export_rect.has_area(), "Occupied slot footer exposes primary, delete and export controls")
+	var key := InputEventKey.new()
+	key.pressed = true
+	key.keycode = KEY_RIGHT
+	deck._unhandled_input(key)
+	_assert(ValleyPocketUiTheme._last_ui_sfx_kind == "cart_focus_empty", "Horizontal KEY_RIGHT focus on empty bay")
+	_assert(not deck._btn_primary_rect.has_area() and not deck._btn_delete_rect.has_area() and not deck._btn_export_rect.has_area() and deck._btn_new_rect.has_area() and deck._hit_id_at(deck._btn_new_rect.get_center()) == "new_slot", "Empty slot footer omits delete/export/right-CTA and keeps single 新建家园 CTA")
+	key.keycode = KEY_LEFT
+	deck._unhandled_input(key)
+	_assert(ValleyPocketUiTheme._last_ui_sfx_kind == "cart_focus_occupied", "Horizontal KEY_LEFT focus back on occupied bay")
+	key.keycode = KEY_DOWN
+	deck._unhandled_input(key)
+	_assert(ValleyPocketUiTheme._last_ui_sfx_kind == "cart_focus_empty", "Arrow KEY_DOWN focus on empty bay")
+	key.keycode = KEY_ENTER
+	deck._unhandled_input(key)
+	_assert(ValleyPocketUiTheme._last_ui_sfx_kind == "cart_insert_enter", "Enter on empty bay")
+	click.position = (deck._card_rects[0].rect as Rect2).get_center()
+	click.pressed = true
+	deck._gui_input(click)
+	click.pressed = false
+	deck._gui_input(click)
+	_assert(ValleyPocketUiTheme._last_ui_sfx_kind == "cart_focus_occupied", "Mouse selects occupied cartridge")
+	deck._activate_hit("primary_cta")
+	_assert(ValleyPocketUiTheme._last_ui_sfx_kind == "cart_insert_enter", "Enter occupied slot")
+	deck.request_delete_selected()
+	_assert(ValleyPocketUiTheme._last_ui_sfx_kind == "cart_delete_arm", "Delete arm")
+	var deletion := deck.confirm_delete_selected()
+	_assert(deletion.ok and ValleyPocketUiTheme._last_ui_sfx_kind == "cart_delete_eject", "Successful deletion ejects")
+	deck._finish_import_result({"ok": false}, "")
+	_assert(ValleyPocketUiTheme._last_ui_sfx_kind != "cart_write_seal", "Failed import has no seal")
+	deck._finish_import_result({"ok": true, "slot_id": "slot_1"}, "")
+	_assert(ValleyPocketUiTheme._last_ui_sfx_kind == "cart_write_seal", "Import completion seal")
+	deck.close_modal()
+	_assert(ValleyPocketUiTheme._last_ui_sfx_kind == "save_deck_close", "Deck close")
+	deck.free()
+	for player in ValleyPocketUiTheme._sfx_players:
+		player.stop()
+	ValleyPocketUiTheme.sfx_muted = muted
+	ValleyPocketUiTheme.sfx_volume_level = level
+	ValleyPocketUiTheme._sfx_audio_allowed = allowed
+
+
 func _initialize() -> void:
 	call_deferred("_run_all")
 
@@ -112,6 +292,9 @@ func _run_all() -> void:
 	_tmp_root = OS.get_user_data_dir().path_join("mv_title_chk_%s" % stamp)
 	DirAccess.make_dir_recursive_absolute(_tmp_root)
 
+	var audio_cfg_path := "user://audio_settings.json"
+	var had_audio_cfg := FileAccess.file_exists(audio_cfg_path)
+	var orig_audio_bytes: PackedByteArray = FileAccess.get_file_as_bytes(audio_cfg_path) if had_audio_cfg else PackedByteArray()
 	var test_port := 29890 + int(Time.get_ticks_usec() % 300)
 	var game := MainValleyV3Script.new()
 	game.name = "MainValleyTitleTestHost"
@@ -246,35 +429,12 @@ func _run_all() -> void:
 	_assert(ts._boot_audio != null and ts._boot_audio.fired_cues.is_empty() and absf(ValleyPocketUiTheme.get_boot_ambience_duck_db()) < 0.01, "1.17b reduced_motion fires 0 boot cues and applies 0 dB Ambience duck")
 	IsleMotionScript.reduced_motion = prev_rm
 
-	# 1.18 IsleBootAudio procedural WAV PCM contract audit (44.1kHz 16-bit mono, clean fade edges, headroom, distinct hashes)
-	var cue_ids := ["power_on", "diag_ok_0", "diag_ok_1", "diag_ok_2", "diag_ok_3", "meter_tick_0", "meter_tick_1", "raster_reveal", "vista_bloom"]
-	var pcm_hashes: Dictionary = {}
-	var wav_ok := true
-	var wav_err := ""
-	for cid in cue_ids:
-		var wav: AudioStreamWAV = IsleBootAudioScript.get_cached_cue(cid)
-		if wav == null or wav.format != AudioStreamWAV.FORMAT_16_BITS or wav.mix_rate != 44100 or wav.stereo or wav.loop_mode != AudioStreamWAV.LOOP_DISABLED or wav.data.size() < 400:
-			wav_ok = false
-			wav_err = "bad_header:%s" % cid
-			break
-		var n_s := wav.data.size() / 2
-		var first_s := absi(wav.data.decode_s16(0))
-		var last_s := absi(wav.data.decode_s16((n_s - 1) * 2))
-		var peak := 0
-		for si in range(n_s):
-			var av := absi(wav.data.decode_s16(si * 2))
-			if av > peak:
-				peak = av
-		var h := wav.data.hex_encode().sha256_text()
-		if first_s >= 40 or last_s >= 40 or peak <= 500 or peak >= 30000 or pcm_hashes.has(h):
-			wav_ok = false
-			wav_err = "bad_pcm:%s first=%d last=%d peak=%d dup=%s" % [cid, first_s, last_s, peak, str(pcm_hashes.has(h))]
-			break
-		pcm_hashes[h] = cid
-	_assert(wav_ok and pcm_hashes.size() == cue_ids.size(), "1.18 All 9 IsleBootAudio WAV streams pass 44.1kHz 16-bit mono PCM & distinct-hash audit", wav_err)
-
-	var mix_bytes: PackedByteArray = IsleBootAudioScript.render_boot_sequence_wav_bytes(4.0)
-	_assert(mix_bytes.size() == 44 + 44100 * 4 * 2 and mix_bytes.slice(0, 4).get_string_from_ascii() == "RIFF" and mix_bytes.slice(8, 12).get_string_from_ascii() == "WAVE", "1.19 Offline 4.0s RIFF/WAVE boot audio mix renders exact header & length", mix_bytes.size())
+	_check_frontend_input()
+	var prewarm_deadline := Time.get_ticks_msec() + 3000
+	while IsleBootAudioScript._arrival_task != -1 and Time.get_ticks_msec() < prewarm_deadline:
+		await process_frame
+	_assert(IsleBootAudioScript._arrival_task == -1 and IsleBootAudioScript._wav_cache.has("raster_reveal") and IsleBootAudioScript._wav_cache.has("vista_bloom"), "Desktop pre-render completes safely after skip and title teardown")
+	_check_frontend_audio()
 
 	# 1.20 Live boot audio choreography timeline (0.0s -> 3.0s) + Ambience ducking & 1:1 restoration on settle, skip, and early free()
 	ValleyPocketUiTheme.ensure_audio_buses()
@@ -354,10 +514,8 @@ func _run_all() -> void:
 	setm._issue_token_for_selected()
 	_assert("进入家园存档" in setm._feedback_text, "2.7 Startup Settings Tab 0 token action shows friendly guard message", setm._feedback_text)
 	# P2-4: Live Ambience mute/unmute from "off" updates game.nature.muted immediately on Title Screen
-	# Snapshot & restore user://audio_settings.json 1:1 to preserve developer settings cleanly.
-	var audio_cfg_path := "user://audio_settings.json"
-	var had_audio_cfg := FileAccess.file_exists(audio_cfg_path)
-	var orig_audio_bytes: PackedByteArray = FileAccess.get_file_as_bytes(audio_cfg_path) if had_audio_cfg else PackedByteArray()
+	_assert(FileAccess.file_exists(audio_cfg_path) == had_audio_cfg and (not had_audio_cfg or FileAccess.get_file_as_bytes(audio_cfg_path) == orig_audio_bytes), "Boot, skip and UI sound cues leave audio settings untouched")
+	# Restore the settings after explicitly exercising the persistence controls.
 	var prev_amb: String = setm.ambience_level
 	var prev_sfx: String = setm.sfx_level
 	setm._set_ambience_level("off", false)
@@ -763,6 +921,27 @@ func _run_all() -> void:
 			leaked_reg_ids.append(pid)
 	_assert(leaked_reg_ids.is_empty(), "6.13b P2-6 All temporary isle_title_prev_* records evicted from ValleyCharacterRegistry on exit", leaked_reg_ids)
 	_assert(_count_world_roots(game.sub_viewport) == 1, "6.14 Exactly 1 world root in SubViewport after entering Lake slot", _count_world_roots(game.sub_viewport))
+
+	# The header save goes through the live kernel commit. Only successful writes
+	# should acknowledge a seal. Export the same world inside the temporary root.
+	var allowed := ValleyPocketUiTheme._sfx_audio_allowed
+	var muted := ValleyPocketUiTheme.sfx_muted
+	var level := ValleyPocketUiTheme.sfx_volume_level
+	ValleyPocketUiTheme._sfx_audio_allowed = 1
+	ValleyPocketUiTheme.sfx_muted = false
+	ValleyPocketUiTheme.sfx_volume_level = "medium"
+	k.open_save_manager()
+	sm = k.ui_root.save_manager_modal
+	var generation: int = k.session.save_generation
+	sm._activate_hit("hdr_save")
+	_assert(k.session.save_generation > generation and ValleyPocketUiTheme._last_ui_sfx_kind == "cart_write_seal", "6.15 Committed manual save plays a seal")
+	sm.select_slot_by_id(slot_island)
+	var export_result: Dictionary = sm.trigger_export_selected(_tmp_root.path_join("audio_check.mvsave.json"))
+	_assert(export_result.ok and ValleyPocketUiTheme._last_ui_sfx_kind == "cart_write_seal", "6.16 Export success plays a seal", export_result)
+	sm.close_modal()
+	ValleyPocketUiTheme.sfx_muted = muted
+	ValleyPocketUiTheme.sfx_volume_level = level
+	ValleyPocketUiTheme._sfx_audio_allowed = allowed
 
 	# Clean up
 	game.queue_free()

@@ -16505,6 +16505,7 @@ func manual_save_now() -> Dictionary:
 				ui_root.hud.pulse_autosave("正在保存" if OS.has_feature("web") else "已手动保存", 1.8)
 			ui_root.show_toast("正在保存到浏览器" if OS.has_feature("web") else "家园进度已立即保存")
 			if ui_root.is_modal_open("save_manager_modal"):
+				ui_root.save_manager_modal.play_write_seal()
 				ui_root.save_manager_modal.refresh_slots(session.slot_name)
 				ui_root.save_manager_modal.set_feedback("正在保存到浏览器" if OS.has_feature("web") else "当前家园进度已立即保存", false)
 	else:

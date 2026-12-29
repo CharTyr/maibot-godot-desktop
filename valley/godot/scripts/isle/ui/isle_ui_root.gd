@@ -2030,7 +2030,7 @@ func open_almanac() -> void:
 
 func open_settings(initial_tab: String = "") -> void:
 	close_all_modals(true)
-	settings_modal.open_modal(initial_tab)
+	settings_modal.open_modal(initial_tab, not is_title_screen_open())
 	_animate_modal_open_if_idle(settings_modal, IsleMotionScript.MODAL_COMPACT_OPEN_DUR_S)
 	_sync_hud_modal_flags()
 

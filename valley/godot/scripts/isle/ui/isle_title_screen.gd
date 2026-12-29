@@ -10,6 +10,7 @@ class_name IsleTitleScreen
 ##     left 3D dock vista, Top-Right Millennium Title Plaque, and Bottom-Right Tactile Keycap Menu
 ##     (strictly ONE Coral primary CTA per view).
 
+const FrontendSfx = preload("res://scripts/isle/ui/isle_frontend_sfx.gd")
 const M = preload("res://scripts/isle/ui/isle_millennium_theme.gd")
 const IsleMotionScript = preload("res://scripts/isle/ui/isle_motion.gd")
 const IsleBootAudioScript = preload("res://scripts/isle/ui/isle_boot_audio.gd")
@@ -287,11 +288,8 @@ func set_overlay_covered(covered: bool) -> void:
 	_overlay_covered = covered
 	if covered:
 		_kstate.reset(self)
-	if _perch_robin != null and is_instance_valid(_perch_robin):
-		_perch_robin.set_tracking_active(is_open and stage == STAGE_SETTLED and not _overlay_covered and not _transition_pending)
+	_sync_reveal_overlay()
 	if is_open:
-		if _settled_layer != null and is_instance_valid(_settled_layer):
-			_settled_layer.queue_redraw()
 		queue_redraw()
 
 
@@ -334,7 +332,6 @@ func skip_boot_to_settled() -> void:
 	set_process(false)
 	_kstate.reset(self)
 	_sync_reveal_overlay()
-	ValleyPocketUiTheme.play_sfx("confirm", self)
 	queue_redraw()
 	boot_settled.emit()
 
@@ -404,7 +401,7 @@ func _process(delta: float) -> void:
 func _sync_reveal_overlay() -> void:
 	if _settled_layer != null and is_instance_valid(_settled_layer):
 		_settled_layer.size = size
-		if not is_open:
+		if not is_open or _overlay_covered:
 			_settled_layer.visible = false
 		elif stage == STAGE_SETTLED:
 			_settled_layer.visible = true
@@ -581,14 +578,13 @@ func _collect_hit_rects() -> Dictionary:
 	if stage != STAGE_SETTLED or _overlay_covered or _transition_pending:
 		return {}
 	var out: Dictionary = {
+		"robin": _icon_well_rect if _icon_well_rect.has_area() else _plaque_rect,
 		"primary": _btn_primary_rect,
 		"saves": _btn_saves_rect,
 		"settings": _btn_settings_rect,
 	}
 	if _btn_quit_rect.has_area():
 		out["quit"] = _btn_quit_rect
-	if _icon_well_rect.has_area():
-		out["robin"] = _icon_well_rect
 	return out
 
 
@@ -599,13 +595,13 @@ func _activate_hit(hit_id: String) -> void:
 		"robin":
 			if _perch_robin != null and is_instance_valid(_perch_robin):
 				_perch_robin.trigger_click_hop()
-			ValleyPocketUiTheme.play_sfx("cursor", self)
+			FrontendSfx.play_frontend_sfx("title_robin_chirp", self)
 			robin_clicked.emit()
 		"primary":
 			var spec := _primary_cta_spec()
 			var act := String(spec.get("action", "new"))
 			var sid := String(spec.get("slot_id", ""))
-			ValleyPocketUiTheme.play_sfx("confirm", self)
+			FrontendSfx.play_frontend_sfx("title_panel_open" if act in ["saves", "recover"] else "title_depart", self)
 			match act:
 				"new":
 					new_homestead_requested.emit()
@@ -616,14 +612,14 @@ func _activate_hit(hit_id: String) -> void:
 				_:
 					continue_slot_requested.emit(sid)
 		"saves":
-			ValleyPocketUiTheme.play_sfx("open", self)
+			FrontendSfx.play_frontend_sfx("title_panel_open", self)
 			if get_saved_count() <= 0:
 				open_saves_requested.emit("", "import")
 			else:
 				var pref := get_preferred_slot()
 				open_saves_requested.emit(String(pref.get("slot_id", "")), "slots")
 		"settings":
-			ValleyPocketUiTheme.play_sfx("open", self)
+			FrontendSfx.play_frontend_sfx("title_panel_open", self)
 			open_settings_requested.emit()
 		"quit":
 			ValleyPocketUiTheme.play_sfx("close", self)
@@ -660,6 +656,8 @@ func _gui_input(event: InputEvent) -> void:
 	var prev_h := _kstate.hover_id
 	var prev_p := _kstate.pressed_id
 	var clicked := _kstate.update_click(self, event, hits)
+	if event is InputEventMouseMotion and prev_h != _kstate.hover_id and _kstate.hover_id in ["primary", "saves", "settings", "quit"]:
+		FrontendSfx.play_frontend_sfx("title_hover", self)
 	if (_kstate.hover_id != prev_h or _kstate.pressed_id != prev_p) and _settled_layer != null and is_instance_valid(_settled_layer):
 		_settled_layer.queue_redraw()
 	if event is InputEventMouseButton:

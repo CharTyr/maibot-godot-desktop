@@ -13,6 +13,7 @@ class_name IsleSaveManagerModal
 ## - Strictly `<= 2` container layers (`Chassis -> Recessed LCD`), zero pure-black pixels, zero keycap shortcut clutter,
 ##   and zero overflow/overlap across `1320x828` (`660x414`), `1920x1080` (`640x360`), `800x500`, and `540x360`.
 
+const FrontendSfx = preload("res://scripts/isle/ui/isle_frontend_sfx.gd")
 const M = preload("res://scripts/isle/ui/isle_millennium_theme.gd")
 const IsleMotionScript = preload("res://scripts/isle/ui/isle_motion.gd")
 const IsleSaveScript = preload("res://scripts/isle/core/isle_save.gd")
@@ -419,7 +420,7 @@ func open_startup(focus_slot_id: String = "", preloaded_slots: Array = [], p_can
 	_enable_web_drop_zone()
 	set_process(DisplayServer.get_name() != "headless")
 	IsleMotionScript.animate_modal_open(self, IsleMotionScript.MODAL_OPEN_DUR_S)
-	ValleyPocketUiTheme.play_sfx("open", self)
+	FrontendSfx.play_frontend_sfx("save_deck_open", self)
 	_emit_selected_biome_preview()
 	queue_redraw()
 
@@ -460,7 +461,7 @@ func open_ingame(p_active_slot: String, p_read_only: bool = false, p_recovered_b
 	_enable_web_drop_zone()
 	set_process(DisplayServer.get_name() != "headless")
 	IsleMotionScript.animate_modal_open(self, IsleMotionScript.MODAL_COMPACT_OPEN_DUR_S)
-	ValleyPocketUiTheme.play_sfx("open", self)
+	FrontendSfx.play_frontend_sfx("save_deck_open", self)
 	queue_redraw()
 
 
@@ -477,7 +478,7 @@ func close_modal() -> void:
 	_cleanup_web_import()
 	_portrait_cache.clear()
 	_kstate.reset(self)
-	ValleyPocketUiTheme.play_sfx("close", self)
+	FrontendSfx.play_frontend_sfx("save_deck_close", self)
 	IsleMotionScript.animate_modal_close(self, func() -> void:
 		closed.emit()
 	)
@@ -581,15 +582,31 @@ func get_selected_slot_id() -> String:
 	return String(s.get("slot_id", ""))
 
 
+func _play_slot_focus() -> void:
+	var occupied := bool(get_selected_slot().get("exists", false))
+	FrontendSfx.play_frontend_sfx("cart_focus_occupied" if occupied else "cart_focus_empty", self)
+
+
+func play_write_seal() -> void:
+	FrontendSfx.play_frontend_sfx("cart_write_seal", self)
+
+
+func _select_slot_index(index: int) -> void:
+	var changed := selected_index != index
+	selected_index = index
+	if changed and is_open:
+		_play_slot_focus()
+	page = index / CARDS_PER_PAGE
+	_confirm_delete_slot = ""
+	_compute_layout()
+	_emit_selected_biome_preview()
+	queue_redraw()
+
+
 func select_slot_by_id(slot_id: String) -> bool:
 	for i in range(slots.size()):
 		if String(slots[i].get("slot_id", "")) == slot_id:
-			selected_index = i
-			page = i / CARDS_PER_PAGE
-			_confirm_delete_slot = ""
-			_compute_layout()
-			_emit_selected_biome_preview()
-			queue_redraw()
+			_select_slot_index(i)
 			return true
 	return false
 
@@ -826,7 +843,7 @@ func _layout_slots_subview(footer_y: float, footer_h: float, pad: float) -> void
 	var left_gap := M.SP_8
 	var del_detent := M.SP_12
 	var has_pri := not sel.is_empty() and bool(sel.get("exists", false))
-	var need_w := new_w + left_gap + imp_w + M.SP_8 + (del_w + del_detent + exp_w if not sel.is_empty() else 0.0) + (M.SP_8 + pri_w if has_pri else 0.0)
+	var need_w := new_w + left_gap + imp_w + (M.SP_8 + del_w + del_detent + exp_w + M.SP_8 + pri_w if has_pri else 0.0)
 	if need_w > right_x - left_x:
 		# Narrow windows: tighten footer keycaps so the 5-key footer never overlaps.
 		new_w = 78.0
@@ -836,7 +853,7 @@ func _layout_slots_subview(footer_y: float, footer_h: float, pad: float) -> void
 		del_w = 54.0
 		left_gap = 6.0
 		del_detent = M.SP_8
-		var need_w2 := new_w + left_gap + imp_w + 6.0 + (del_w + del_detent + exp_w if not sel.is_empty() else 0.0) + (6.0 + pri_w if has_pri else 0.0)
+		var need_w2 := new_w + left_gap + imp_w + (6.0 + del_w + del_detent + exp_w + 6.0 + pri_w if has_pri else 0.0)
 		if need_w2 > right_x - left_x:
 			new_w = 70.0
 			imp_w = 70.0
@@ -848,13 +865,12 @@ func _layout_slots_subview(footer_y: float, footer_h: float, pad: float) -> void
 	_btn_new_rect = Rect2(left_x, footer_y, new_w, footer_h)
 	_btn_import_rect = Rect2(roundf(_btn_new_rect.end.x + left_gap), footer_y, imp_w, footer_h)
 
-	if not sel.is_empty():
+	if has_pri:
 		var right_cursor := right_x
-		# MV-06: the right-side Coral CTA exists ONLY for a real save. An empty selected slot keeps the
-		# single `新建家园` keycap on the left as the one primary action (never two `新建家园` buttons).
-		if bool(sel.get("exists", false)):
-			_btn_primary_rect = Rect2(roundf(right_cursor - pri_w), footer_y, pri_w, footer_h)
-			right_cursor = _btn_primary_rect.position.x - (6.0 if new_w <= 72.0 else M.SP_8)
+		# MV-06: the right-side Coral CTA, Export, and Delete controls exist ONLY for a real save.
+		# An empty selected slot omits Delete/Export and elevates the left `新建家园` keycap to the single Coral CTA.
+		_btn_primary_rect = Rect2(roundf(right_cursor - pri_w), footer_y, pri_w, footer_h)
+		right_cursor = _btn_primary_rect.position.x - (6.0 if new_w <= 72.0 else M.SP_8)
 		_btn_export_rect = Rect2(roundf(right_cursor - exp_w), footer_y, exp_w, footer_h)
 		# Destructive Action Quarantine: spatial detent separating [删除] from [导出 / 继续游戏]
 		_btn_delete_rect = Rect2(roundf(_btn_export_rect.position.x - del_detent - del_w), footer_y, del_w, footer_h)
@@ -1032,7 +1048,7 @@ func trigger_export_selected(dest_path: String = "") -> Dictionary:
 				live_g = int(ld.get("generation", 1))
 	var res := save_store.export_slot_bundle(sid, dest_path, live_w, live_g)
 	if bool(res.get("ok", false)):
-		ValleyPocketUiTheme.play_sfx("success", self)
+		play_write_seal()
 		var fn := String(res.get("filename", res.get("path", "")))
 		var out_p := String(res.get("path", ""))
 		if OS.has_feature("web") and not out_p.is_empty() and FileAccess.file_exists(out_p):
@@ -1055,7 +1071,7 @@ func _finish_import_result(res: Dictionary, src_label: String) -> Dictionary:
 	invalidate_slot_cache()
 	if bool(res.get("ok", false)):
 		var new_id := String(res.get("slot_id", ""))
-		ValleyPocketUiTheme.play_sfx("success", self)
+		play_write_seal()
 		_sub_mode = "slots"
 		_tab_anim_s = 0.0
 		refresh_slots(new_id, true)
@@ -1089,7 +1105,7 @@ func trigger_recover_selected() -> Dictionary:
 	var res := save_store.recover_slot_from_backup(sid)
 	if bool(res.get("ok", false)):
 		var new_id := String(res.get("restored_slot", ""))
-		ValleyPocketUiTheme.play_sfx("success", self)
+		play_write_seal()
 		refresh_slots(new_id, true)
 		set_feedback("已从备份恢复为可写新档（原异常档已保留未覆盖）", false)
 		_emit_selected_biome_preview()
@@ -1108,7 +1124,7 @@ func request_delete_selected() -> bool:
 			set_feedback("正在游玩的当前家园不可直接删除，请先切换或返回选档页", true)
 		return false
 	_confirm_delete_slot = String(sel.get("slot_id", ""))
-	ValleyPocketUiTheme.play_sfx("tab", self)
+	FrontendSfx.play_frontend_sfx("cart_delete_arm", self)
 	_compute_layout()
 	queue_redraw()
 	return true
@@ -1136,7 +1152,7 @@ func confirm_delete_selected() -> Dictionary:
 	var res := save_store.delete_slot(sid)
 	_confirm_delete_slot = ""
 	if bool(res.get("ok", false)):
-		ValleyPocketUiTheme.play_sfx("close", self)
+		FrontendSfx.play_frontend_sfx("cart_delete_eject", self)
 		refresh_slots("", true)
 		set_feedback("已删除存档「%s」" % isl_nm, false)
 		_emit_selected_biome_preview()
@@ -1314,11 +1330,11 @@ func _activate_hit(hit_id: String) -> void:
 					invalidate_slot_cache()
 					_compute_layout()
 					queue_redraw()
-					ValleyPocketUiTheme.play_sfx("confirm", self)
+					FrontendSfx.play_frontend_sfx("cart_insert_enter", self)
 					create_new_slot_requested.emit()
 					return
 				if changed:
-					ValleyPocketUiTheme.play_sfx("cursor", self)
+					_play_slot_focus()
 					_emit_selected_biome_preview()
 				_compute_layout()
 				queue_redraw()
@@ -1335,7 +1351,6 @@ func _activate_hit(hit_id: String) -> void:
 		"hdr_save":
 			if not active_read_only and not active_volatile:
 				invalidate_slot_cache()
-				ValleyPocketUiTheme.play_sfx("confirm", self)
 				manual_save_requested.emit()
 			else:
 				set_feedback("当前会话为只读模式，无法直接覆盖原档", true)
@@ -1348,7 +1363,7 @@ func _activate_hit(hit_id: String) -> void:
 				page -= 1
 				selected_index = page * CARDS_PER_PAGE
 				_confirm_delete_slot = ""
-				ValleyPocketUiTheme.play_sfx("tab", self)
+				_play_slot_focus()
 				_compute_layout()
 				_emit_selected_biome_preview()
 				queue_redraw()
@@ -1365,7 +1380,7 @@ func _activate_hit(hit_id: String) -> void:
 					page += 1
 					selected_index = mini(slots.size() - 1, page * CARDS_PER_PAGE)
 					_confirm_delete_slot = ""
-					ValleyPocketUiTheme.play_sfx("tab", self)
+					_play_slot_focus()
 					_compute_layout()
 					_emit_selected_biome_preview()
 					queue_redraw()
@@ -1383,7 +1398,7 @@ func _activate_hit(hit_id: String) -> void:
 				set_feedback("3 个存档槽已满，请先删除一个空位再新建", true)
 				return
 			invalidate_slot_cache()
-			ValleyPocketUiTheme.play_sfx("confirm", self)
+			FrontendSfx.play_frontend_sfx("cart_insert_enter", self)
 			create_new_slot_requested.emit()
 		"open_import":
 			_sub_mode = "import"
@@ -1412,17 +1427,16 @@ func _activate_hit(hit_id: String) -> void:
 				trigger_recover_selected()
 			elif act == "save":
 				invalidate_slot_cache()
-				ValleyPocketUiTheme.play_sfx("confirm", self)
 				manual_save_requested.emit()
 			elif act in ["enter", "switch"]:
 				var sid := String(sel.get("slot_id", ""))
 				if not sid.is_empty():
 					invalidate_slot_cache()
-					ValleyPocketUiTheme.play_sfx("confirm", self)
+					FrontendSfx.play_frontend_sfx("cart_insert_enter", self)
 					enter_slot_requested.emit(sid)
 			elif act == "create_slot":
 				invalidate_slot_cache()
-				ValleyPocketUiTheme.play_sfx("confirm", self)
+				FrontendSfx.play_frontend_sfx("cart_insert_enter", self)
 				create_new_slot_requested.emit()
 		"imp_back":
 			_sub_mode = "slots"
@@ -1562,13 +1576,7 @@ func _unhandled_input(event: InputEvent) -> void:
 				get_viewport().set_input_as_handled()
 		KEY_LEFT, KEY_UP:
 			if _sub_mode == "slots" and slots.size() > 1:
-				selected_index = maxi(0, selected_index - 1)
-				page = selected_index / CARDS_PER_PAGE
-				_confirm_delete_slot = ""
-				ValleyPocketUiTheme.play_sfx("cursor", self)
-				_compute_layout()
-				_emit_selected_biome_preview()
-				queue_redraw()
+				_select_slot_index(maxi(0, selected_index - 1))
 				get_viewport().set_input_as_handled()
 			elif _sub_mode == "import" and _bundles.size() > 1:
 				_selected_bundle_idx = maxi(0, _selected_bundle_idx - 1)
@@ -1579,13 +1587,7 @@ func _unhandled_input(event: InputEvent) -> void:
 				get_viewport().set_input_as_handled()
 		KEY_RIGHT, KEY_DOWN:
 			if _sub_mode == "slots" and slots.size() > 1:
-				selected_index = mini(slots.size() - 1, selected_index + 1)
-				page = selected_index / CARDS_PER_PAGE
-				_confirm_delete_slot = ""
-				ValleyPocketUiTheme.play_sfx("cursor", self)
-				_compute_layout()
-				_emit_selected_biome_preview()
-				queue_redraw()
+				_select_slot_index(mini(slots.size() - 1, selected_index + 1))
 				get_viewport().set_input_as_handled()
 			elif _sub_mode == "import" and _bundles.size() > 1:
 				_selected_bundle_idx = mini(_bundles.size() - 1, _selected_bundle_idx + 1)
@@ -2033,11 +2035,13 @@ func _draw_slots_footer(f: Font) -> void:
 		return
 
 	# MV-06: strictly ONE Coral primary CTA per view.
-	# - No saves at all  -> `新建家园` is the single Coral primary.
-	# - Saves exist      -> `新建家园` drops to a neutral secondary (locked when all 3 slots are taken)
-	#                       and the selected save's `继续` CTA owns the Coral role.
+	# - No saves at all, OR startup mode focused on an empty bay -> `新建家园` is the single Coral primary,
+	#   and Delete/Export are omitted since an empty slot has nothing to delete or export.
+	# - Occupied save selected -> `新建家园` drops to neutral secondary (locked when 3/3 full)
+	#   and the selected save's right-side CTA owns the Coral role.
 	var can_create := _has_free_slot()
-	var create_is_primary := can_create and not _has_saved_slot()
+	var sel_exists := not sel.is_empty() and bool(sel.get("exists", false))
+	var create_is_primary := can_create and (not _has_saved_slot() or (mode == "startup" and not sel_exists))
 	M.draw_icon_keycap(
 		self,
 		_btn_new_rect,
@@ -2057,7 +2061,7 @@ func _draw_slots_footer(f: Font) -> void:
 		_kstate.is_hovered("open_import")
 	)
 
-	if not sel.is_empty():
+	if sel_exists:
 		var can_del := _can_delete_slot(sel)
 		if _btn_delete_rect.has_area():
 			M.draw_icon_keycap(
@@ -2080,8 +2084,7 @@ func _draw_slots_footer(f: Font) -> void:
 				can_exp and _kstate.is_pressed("export_slot"),
 				can_exp and _kstate.is_hovered("export_slot")
 			)
-		# MV-06: right-side CTA is drawn ONLY for a real (existing) selected save.
-		if _btn_primary_rect.has_area() and bool(sel.get("exists", false)):
+		if _btn_primary_rect.has_area():
 			var cta := _primary_cta_spec(sel)
 			var cta_ok := bool(cta.get("enabled", false))
 			M.draw_icon_keycap(

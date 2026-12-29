@@ -152,7 +152,9 @@ cannot join, mutate, or replace a live player. Use `gift_ack` for durable gift d
 ```bash
 npm ci
 npm run typecheck      # tsc --noEmit (src + tests)
-npm test               # unit/DO/tabletop parity tests + live wrangler dev --local E2E
+npm test               # 8 test files / 79 tests: unit/DO/tabletop parity + live wrangler dev --local E2E
 npm run dev            # local single-IP mode (strict 4 conns/IP)
 npm run dev:multi      # local multi-client mode (loopback bypass enabled)
 ```
+
+> Keep the repository free of `node_modules` and `.wrangler`: copy `valley/harbor-worker` to a temporary directory alongside sibling `tools/tabletop_parity_fixtures.json` and `godot/assets/tabletop/starter_tidebridge.json` under the same temp parent before running `npm ci && npm run typecheck && npm test`.

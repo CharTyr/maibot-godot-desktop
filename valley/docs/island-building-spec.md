@@ -1,7 +1,7 @@
 # MaiValley 家园营造（岛建）系统完整实现规格书
 
-> 状态：**家园营造工程规格** · 2026-12-26 · [实现与验收记录](acnh_phase_progress.md#家园营造)
-> 适用基线：`valley` 主线（`IsleSave v8` 38 模块、`MODAL_DEFS == 34`、`APPS == 16`、`lint_valley_contracts.py` `M1..M8` 7 项机械门禁）  
+> 状态：**批次 A–D 已完成验收** · 2026-12-26（2026-12-29 同步主线基线；后续联排共墙、天台登顶与 `224×192×12` 1m 方块自由砌筑 `IsleVoxelBlocks` 演进见 [acnh_phase_progress.md](acnh_phase_progress.md#世界操作与表现)）
+> 适用基线：`valley` 1.0 主线（现 `IsleSave v9` `34` 持久化模块 + `5` 临时模块、`MODAL_DEFS == 34`、`APPS == 16`、`lint_valley_contracts.py` `M1..M8` 7 项机械门禁；本规格首版在 v8 落地，随后随多角色 Phase 1–5 平滑升至 v9）  
 > 关联文档：[工程准则](../AGENTS.md) · [原创玩法决定](maivalley-gameplay.md) · [实现进度账本](acnh_phase_progress.md) · [角色接入说明](../tools/resident_agent/README.md)
 
 ---
@@ -19,7 +19,7 @@
 
 实现全过程必须 100% 遵守以下硬约束，严禁突破：
 
-- **存档模块数不变（`M5 Gate A`）**：`IsleSave.CURRENT_VERSION` 保持 `8`（或平滑升版但**持久化顶层模块严格保持现行 38 个，零新增、零删减**）。保留 `"construction"` 模块槽位作为旧档迁移与兼容壳；新增状态全部内聚在既有 `tile_map`（`landmarks` / `placements` / `bridges` / `ramps`）、`home`、`villagers`、`nook_miles`、`terraforming` 模块内。
+- **存档模块零新增（`M5 Gate A`）**：本功能不新增顶层存档模块（现主线随多角色 Phase 1–5 升至 `IsleSave v9`，固定 `34` 个持久化模块 + `5` 个临时模块）。保留 `"construction"` 模块槽位作为旧档迁移与兼容壳；新增状态全部内聚在既有 `tile_map`（`landmarks` / `placements` / `bridges` / `ramps`）、`homes`、`villagers`、`nook_miles`、`terraforming` 模块内。
 - **弹窗与掌机应用上限不变（`M8`）**：`IsleUiRoot.MODAL_DEFS` 严格 **`<= 34`**，`IsleNookPhone.APPS` 严格 **`== 16`**。不新增弹窗类到 `MODAL_DEFS`，不新增掌机 App；统一复用掌机第 2 页既有 `designer`（「施工」）浮动底栏 `IsleTerraformingBar` 与既有全屏覆盖层 `IsleOutdoorDecorUi`。
 - **固定镜头面南舞台铁律（`-28.5°` 朝北斜俯视）**：所有新增户外带顶建筑（凉亭、花廊、市集摊位）严禁整顶透明淡出/抖动，严禁突破 4 焦点 X-Ray 预算；可走入/可落座区必须位于南檐可视带内（站立 `<= 1.5 m`、落座 `<= 2.9 m`），可穿行拱门（`pass_through_arch`）进深必须 **`<= 1.5 m`** 且采用左右双柱复合碰撞盒。
 - **跨端渲染与纯黑禁令（`M1` & `M2`）**：所有新 JSON 颜色、材质、Shader、UI 绘制严禁出现不透明纯黑 `#000000`；Shader 改动须同时兼容桌面 `forward_plus` 与 Web `gl_compatibility`（`instance uniform == 0`，无有符号负数底 `pow()`）。

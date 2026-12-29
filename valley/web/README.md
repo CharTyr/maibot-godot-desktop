@@ -1,6 +1,6 @@
 # MaiValley 网页版（Godot 4.7.2 WebGL2 · Cloudflare Pages）
 
-在 HTTPS 或本机回环地址上，用支持 Web Locks 的浏览器打开 3 槽选档台。选档可操作后，海湾或湖畔实景继续分阶段加载。同一浏览器配置、同一来源的三个槽共用一份存档目录，同时只能有一个页面打开游戏。换页前请在原页面保存并关闭，再在新页面点重试。
+在 HTTPS 或本机回环地址上，用支持 Web Locks 的浏览器打开复古主界面与 3 槽卡带选档台。主界面与选档可操作后，海湾或湖畔实景继续分阶段加载。同一浏览器配置、同一来源的三个槽共用一份存档目录，同时只能有一个页面打开游戏。换页前请在原页面保存并关闭，再在新页面点重试。
 
 - **新建家园**：进度会同步至浏览器本地 `IndexedDB`。手动保存请等到「家园进度已保存」再关闭标签页；同步失败时请留在当前页面重试或导出存档。
 - **玩自己的桌面存档**：在选档页点「导入存档」选择，或直接将桌面端导出的 `.mvsave.json` 存档包拖入浏览器窗口，角色外观、衣柜、自制 3D 家具蓝图与海港 RSA-2048 身份指纹 `fp_id` 均 100% 无损继承。
@@ -59,4 +59,4 @@ python3 -m http.server 8080 --directory valley/web-dist
 无需重新构建，也可直接通过链接参数覆盖单次会话配置：
 
 - `?harbor_url=https://...`（或 `?harbor=https://...`）：优先于构建期 `MAIVALLEY_HARBOR_URL`；
-- `?free_wardrobe=1`（或 `true`）：仅本次会话开启 120 服饰 + 9 染色 + 23 发型自由选搭，不改写本地 `audio_settings.json`；当构建期已开启 `MAIVALLEY_FREE_WARDROBE=1` 时，也可显式传 `?free_wardrobe=0`（或 `false`）在本次会话覆盖关闭。
+- `?free_wardrobe=1`（或 `true`）：仅本次会话开启 `120` 服饰（`9` 色衣物染）+ `23` 发型（`15` 色发染）自由选搭，不改写本地 `audio_settings.json`；当构建期已开启 `MAIVALLEY_FREE_WARDROBE=1` 时，也可显式传 `?free_wardrobe=0`（或 `false`）在本次会话覆盖关闭。

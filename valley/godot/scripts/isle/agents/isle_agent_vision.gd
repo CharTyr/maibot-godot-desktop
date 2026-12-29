@@ -100,9 +100,31 @@ func describe_capture_mode(k: Node, cid: String) -> Dictionary:
 	var stage_site: String = String(stage.get("site_id")) if stage_active else ""
 	var stage_room: String = String(stage.get("room_id")) if stage_active else ""
 	var on_harbor: bool = k.has_method("is_on_harbor") and bool(k.call("is_on_harbor"))
+	var visiting_home: bool = k.has_method("is_visiting_home") and bool(k.call("is_visiting_home"))
 	var on_tour: bool = k.get("mystery_tour") != null and bool(k.mystery_tour.is_active)
-	var away_main: bool = on_tour or on_harbor
+	var is_travel_away: bool = on_harbor or visiting_home
+	var is_traveler: bool = is_travel_away and (bool(k.call("is_traveling_resident", key)) if k.has_method("is_traveling_resident") else (key == "clover"))
+	var is_stay_behind: bool = is_travel_away and not is_traveler
+	var away_main: bool = on_tour or is_travel_away
 	var iw: Variant = k.get("indoor_world")
+
+	# Phase 5B: Stay-behind resident on main island while another resident is at Harbor or Guest Island
+	if is_stay_behind:
+		if iw != null and bool(iw.is_indoors(key)):
+			var sb_hid := String(iw.get_home_id(key))
+			var sb_rid := String(iw.get_room_id(key))
+			return {"mode": "offstage_indoor", "site": IndoorWorld.canonical_home_site_id(sb_hid), "room": sb_rid, "home_id": sb_hid}
+		return {"mode": "unavailable", "reason": "outdoor_look_unavailable_during_travel", "active_site": "harbor" if on_harbor else "home_visit"}
+
+	# Phase 5B: Active traveling resident (Clover OR non-hero) on Harbor or Guest Island
+	if is_traveler:
+		if stage_active:
+			if is_instance_valid(k.player_actor) and k.player_actor.is_visible_in_tree():
+				return {"mode": "indoor_stage_shared", "site": stage_site, "room": stage_room, "home_id": "", "actor": k.player_actor}
+			return {"mode": "unavailable", "reason": "resident_not_in_scene", "active_site": stage_site}
+		if is_instance_valid(k.player_actor) and k.player_actor.is_visible_in_tree():
+			return {"mode": "outdoor_shared", "site": "harbor" if on_harbor else "outdoors", "room": "", "home_id": "", "actor": k.player_actor}
+		return {"mode": "unavailable", "reason": "resident_not_in_scene", "active_site": "harbor" if on_harbor else "outdoors"}
 
 	# Case A: Resident is inside ANY player_home tracked by IsleIndoorWorld!
 	if (not away_main) and iw != null and bool(iw.is_indoors(key)):
@@ -413,7 +435,13 @@ static func _project_ortho_markers(
 
 
 func look(k: Node, cid: String, lease: String, params: Dictionary) -> Dictionary:
-	if k == null or k.game == null or DisplayServer.get_name() == "headless":
+	if k == null or k.game == null:
+		return {"ok": false, "reason": "render_unavailable"}
+	var pre_cap := describe_capture_mode(k, cid)
+	if String(pre_cap.get("mode", "")) == "unavailable" and String(pre_cap.get("reason", "")) == "outdoor_look_unavailable_during_travel":
+		clear(cid)
+		return {"ok": false, "reason": "outdoor_look_unavailable_during_travel", "active_site": String(pre_cap.get("active_site", "outdoors"))}
+	if DisplayServer.get_name() == "headless":
 		return {"ok": false, "reason": "render_unavailable"}
 	var playable_ok: bool = bool(k.call("is_playable_resident", cid)) if k.has_method("is_playable_resident") else (cid in ["clover", "starter_uchi"])
 	if not k.villagers.manager_only or k.onboarding.phase != "active" or not playable_ok:

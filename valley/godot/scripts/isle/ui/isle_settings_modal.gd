@@ -599,7 +599,12 @@ func _set_reduced_motion(enabled: bool) -> void:
 func _resident_ids() -> Array[String]:
 	var out: Array[String] = []
 	if villagers != null and bool(villagers.get("manager_only")):
-		if kernel != null and is_instance_valid(kernel) and kernel.has_method("list_resident_ids"):
+		if kernel != null and is_instance_valid(kernel) and kernel.has_method("list_playable_residents"):
+			for k_v in kernel.call("list_playable_residents"):
+				var ks := String(k_v).strip_edges().to_lower()
+				if not ks.is_empty() and not out.has(ks):
+					out.append(ks)
+		elif kernel != null and is_instance_valid(kernel) and kernel.has_method("list_resident_ids"):
 			for k_v in kernel.call("list_resident_ids"):
 				var ks := String(k_v).strip_edges().to_lower()
 				if not ks.is_empty() and not out.has(ks):
@@ -1649,7 +1654,8 @@ func _draw_maibot_tab(f: Font, ix: float, iw: float, is_large: bool) -> void:
 
 	var bind_rid := String(mc.get("bound_resident_id")) if mc != null else "clover"
 	var bind_nm := _resident_display_name(bind_rid)
-	_draw_mb_key("mb_bind", _mb_bind_rect, "users", "绑定:%s" % bind_nm, "normal")
+	var bind_cap := M.fit_text_px("绑定:%s" % bind_nm, maxf(36.0, _mb_bind_rect.size.x - 28.0), 12)
+	_draw_mb_key("mb_bind", _mb_bind_rect, "users", bind_cap, "normal")
 
 	var conn_en := active_conn or can_conn
 	_draw_mb_key("mb_connect", _mb_connect_rect, "", "断开" if active_conn else "连接", "coral" if (not active_conn and can_conn) else ("normal" if active_conn else "locked"))

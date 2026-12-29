@@ -219,6 +219,7 @@ CORE_ISLE_CHECKS=(
   isle_multi_resident_phase2_check
   isle_multi_resident_phase3_check
   isle_multi_resident_phase4_check
+  isle_multi_resident_phase5_check
   isle_nintendo_pathfinding_check
   isle_nintendo_autonomy_check
   isle_autonomy_pacing_check

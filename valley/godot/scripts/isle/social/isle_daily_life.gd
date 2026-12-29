@@ -107,7 +107,8 @@ static func is_valid_participant_id(raw: Variant) -> bool:
 
 func record(k: Node, kind: String, summary: String, details := {}, participants := [HERO]) -> void:
 	_bind_eco_from_kernel(k)
-	if not k.villagers.manager_only:
+	var main_vil: Variant = k.call("get_main_module", "villagers") if (k != null and k.has_method("get_main_module")) else (k.villagers if k != null else null)
+	if main_vil == null or not bool(main_vil.manager_only):
 		return
 	var res_store: Variant = k.get("residents") if k != null else null
 	var clean_parts: Array = []
@@ -123,8 +124,9 @@ func record(k: Node, kind: String, summary: String, details := {}, participants 
 	if clean_parts.is_empty():
 		clean_parts.append(HERO)
 	serial += 1
-	var dt: Dictionary = k.clock.get_datetime()
-	entries.append({"id": serial, "time": k.clock.get_effective_utc_sec(),
+	var clk_r: Variant = k.call("get_main_module", "clock") if (k != null and k.has_method("get_main_module")) else k.clock
+	var dt: Dictionary = clk_r.get_datetime()
+	entries.append({"id": serial, "time": clk_r.get_effective_utc_sec(),
 		"stamp": "%02d/%02d  %02d:%02d" % [dt.month, dt.day, dt.hour, dt.minute],
 		"participants": clean_parts, "kind": kind, "summary": summary, "details": details.duplicate(true)})
 	if entries.size() > HISTORY:

@@ -127,20 +127,37 @@ func release_room(scope: String) -> void:
 			ledger.erase(key)
 
 
+func _acting_traveler_cid() -> String:
+	if k != null and k.has_method("is_visiting_home") and bool(k.call("is_visiting_home")) and k.has_method("get_traveler_cid"):
+		var tr := String(k.call("get_traveler_cid")).strip_edges().to_lower()
+		if not tr.is_empty():
+			return tr
+	if k != null and k.has_method("is_playable_resident"):
+		var ctl := String(k.get("controlled_cid")).strip_edges().to_lower()
+		if bool(k.call("is_playable_resident", ctl)):
+			return ctl
+	return "clover"
+
+
 func request(op: String, args: Dictionary) -> Dictionary:
 	var zone: String = k.multiplayer_zone()
 	if not allowed(op,zone,"full" if v.mode == v.HOST else v.tier):
 		v.toast("主人尚未授予这项权限")
 		return {"ok":false,"reason":"forbidden"}
-	if TOOLS.has(op) and not k._is_tool_equipped(TOOLS[op]):
+	var actor_cid := _acting_traveler_cid()
+	var tool_ok: bool = bool(k.call("_is_tool_equipped_for", actor_cid, TOOLS[op])) if (TOOLS.has(op) and k.has_method("_is_tool_equipped_for")) else (not TOOLS.has(op) or k._is_tool_equipped(TOOLS[op]))
+	if TOOLS.has(op) and not tool_ok:
 		v.toast("请先手持对应工具")
 		return {"ok":false,"reason":"need_tool"}
 	var id := Crypto.new().generate_random_bytes(16).hex_encode()
 	var slot := int(args.get("slot",-1))
 	args.erase("slot")
 	if op == "place":
-		var item: Dictionary = k.pockets.get_slot(slot)
-		if item.is_empty() or k.pockets.is_slot_protected(slot) or Pockets.is_harbor_gift_slot(item) or not item.get("meta",{}).is_empty() or not String(item.get("variant","")).is_empty() or not _soft(item.id):
+		var act_pk: Variant = k.call("get_resident_pockets", actor_cid) if k.has_method("get_resident_pockets") else k.pockets
+		if act_pk == null:
+			act_pk = k.pockets
+		var item: Dictionary = act_pk.get_slot(slot)
+		if item.is_empty() or act_pk.is_slot_protected(slot) or Pockets.is_harbor_gift_slot(item) or not item.get("meta",{}).is_empty() or not String(item.get("variant","")).is_empty() or not _soft(item.id):
 			return {"ok":false,"reason":"protected_item"}
 		args.item_id = item.id
 	if op in ["place","move","rotate"]:
@@ -164,7 +181,7 @@ func request(op: String, args: Dictionary) -> Dictionary:
 			var fp_dim: Vector2i = Trees.compute_outdoor_tile_footprint(dim_iid, k.db, dim_rot_q * 90) if zone == "outdoors" else RoomLayout.get_item_footprint(dim_iid, k.db, dim_rot_q * 90)
 			args.w = clampi(fp_dim.x, 1, 24)
 			args.h = clampi(fp_dim.y, 1, 24)
-	return _queue(id,{"t":"home_op_req","req_id":id,"op":op,"zone":zone,"args":args},slot if op == "place" else -1)
+	return _queue(id,{"t":"home_op_req","req_id":id,"op":op,"zone":zone,"args":args},slot if op == "place" else -1,"",actor_cid)
 
 
 func buy(iid: String, uid: String) -> Dictionary:
@@ -172,32 +189,46 @@ func buy(iid: String, uid: String) -> Dictionary:
 	var c = k.villagers.cabin
 	if not store_open() or zone not in ["cabin:left","cabin:right"] or zone != "cabin:"+c.sales_room(iid) or c.stock.get(iid) != uid:
 		return {"ok":false,"reason":"stock_changed_or_closed"}
+	var actor_cid := _acting_traveler_cid()
+	var act_pk: Variant = k.call("get_resident_pockets", actor_cid) if k.has_method("get_resident_pockets") else k.pockets
+	if act_pk == null:
+		act_pk = k.pockets
 	var price := int(k.db.get_item(iid).get("buy_price",0))
-	if price <= 0 or not k.pockets.can_add(iid,1,"",{"stock_id":uid}):
+	if price <= 0 or not act_pk.can_add(iid,1,"",{"stock_id":uid}):
 		return {"ok":false,"reason":"pocket_full"}
 	var tx := Crypto.new().generate_random_bytes(16).hex_encode()
-	return _queue(tx,{"t":"shop_buy_req","tx_id":tx,"unit_id":uid,"price_g":price,"zone":zone},-1,iid)
+	return _queue(tx,{"t":"shop_buy_req","tx_id":tx,"unit_id":uid,"price_g":price,"zone":zone},-1,iid,actor_cid)
 
 
-func _queue(id: String, wire: Dictionary, slot := -1, expected := "") -> Dictionary:
+func _queue(id: String, wire: Dictionary, slot := -1, expected := "", explicit_cid: String = "") -> Dictionary:
 	if not v.ready or not v.host_online or not k.harbor_net.is_connected_online():
 		v.toast("等待主人恢复连接")
 		return {"ok":false,"reason":"host_offline"}
 	var pending: Dictionary = k.nook_miles.home_pending
 	if pending.size() >= 24:
 		return {"ok":false,"reason":"pending_limit"}
-	var res: Dictionary = _local().commit_op("player","home_reserve",func():
-		var entry := {"room":_room(),"room_id":k.harbor_net.current_room_id,"wire":wire,"expected":expected}
-		if wire.has("price_g") and not k.wallet.spend_any(wire.price_g):
+	var actor_cid := explicit_cid.strip_edges().to_lower()
+	if actor_cid.is_empty():
+		actor_cid = _acting_traveler_cid()
+	var act_pk: Variant = k.call("get_resident_pockets", actor_cid) if k.has_method("get_resident_pockets") else k.pockets
+	if act_pk == null:
+		act_pk = k.pockets
+	var act_wl: Variant = k.call("get_resident_wallet", actor_cid) if k.has_method("get_resident_wallet") else k.wallet
+	if act_wl == null:
+		act_wl = k.wallet
+	var commit_actor := "player" if actor_cid == "clover" else actor_cid
+	var res: Dictionary = _local().commit_op(commit_actor,"home_reserve",func():
+		var entry := {"room":_room(),"room_id":k.harbor_net.current_room_id,"wire":wire,"expected":expected,"owner_cid":actor_cid}
+		if wire.has("price_g") and not act_wl.spend_any(wire.price_g):
 			return {"ok":false,"reason":"insufficient_funds"}
 		if slot >= 0:
-			entry.item = k.pockets.get_slot(slot).duplicate(true)
+			entry.item = act_pk.get_slot(slot).duplicate(true)
 			entry.item.qty = 1
-			var removed: Dictionary = k.pockets.remove_slot(slot,1)
+			var removed: Dictionary = act_pk.remove_slot(slot,1)
 			if not removed.ok:
 				return removed
 		pending[id] = entry
-		return {"ok":true,"pending":true,"id":id})
+		return {"ok":true,"pending":true,"id":id,"owner_cid":actor_cid})
 	if res.ok:
 		_send_durable(wire)
 	return res
@@ -220,7 +251,14 @@ func receive(ack: Dictionary) -> void:
 	if not entry.is_empty():
 		if entry.room != _room() or not entry.wire.has(key):
 			return
-		var result: Dictionary = _local().commit_op("player","home_settle",func():
+		var owner_cid := String(entry.get("owner_cid", "clover")).strip_edges().to_lower()
+		if owner_cid.is_empty() or (k.has_method("is_playable_resident") and not bool(k.call("is_playable_resident", owner_cid))):
+			owner_cid = "clover"
+		var dst_wl: Variant = k.call("get_resident_wallet", owner_cid) if k.has_method("get_resident_wallet") else k.wallet
+		if dst_wl == null:
+			dst_wl = k.wallet
+		var commit_actor := "player" if owner_cid == "clover" else owner_cid
+		var result: Dictionary = _local().commit_op(commit_actor,"home_settle",func():
 			if ack.ok:
 				var goods: Array = ack.get("items",[])
 				if key == "tx_id":
@@ -237,19 +275,20 @@ func receive(ack: Dictionary) -> void:
 						md.stock_id = entry.wire.unit_id
 					elif not _valid_yield(entry.wire.op,item.id):
 						return {"ok":false,"reason":"unexpected_item"}
-					var delivered: Dictionary = k.harbor_shared_items._deliver_snapshot_to_pockets_or_storage({"id":item.id,"qty":int(item.qty),"meta":md})
+					var delivered: Dictionary = k.harbor_shared_items._deliver_snapshot_to_pockets_or_storage({"id":item.id,"qty":int(item.qty),"meta":md}, owner_cid)
 					if not delivered.ok:
 						return delivered
 			elif key == "tx_id":
-				var refund: Dictionary = k.wallet.credit_bells(int(entry.wire.price_g),false)
-				if not refund.ok:
+				var refund_amt := int(entry.wire.price_g)
+				var refund: Dictionary = dst_wl.credit_bells(refund_amt, false)
+				if not bool(refund.get("ok", false)):
 					return refund
 			elif entry.has("item"):
-				var restored: Dictionary = k.harbor_shared_items._deliver_snapshot_to_pockets_or_storage(entry.item)
+				var restored: Dictionary = k.harbor_shared_items._deliver_snapshot_to_pockets_or_storage(entry.item, owner_cid)
 				if not restored.ok:
 					return restored
 			k.nook_miles.home_pending.erase(id)
-			return {"ok":true})
+			return {"ok":true,"owner_cid":owner_cid})
 		if not result.ok:
 			push_warning("Home receipt remains pending: %s" % result.get("reason","commit_failed"))
 			return
@@ -456,13 +495,19 @@ func _outdoor_group_blocked(tm, pid: String) -> bool:
 	return false
 
 
-func can_guest_place_pocket_slot(slot_idx: int) -> bool:
-	if v == null or v.mode != v.VISIT or not v.ready or v.tier != "full" or k == null or k.pockets == null:
+func can_guest_place_pocket_slot(slot_idx: int, explicit_cid: String = "") -> bool:
+	var actor_cid := explicit_cid.strip_edges().to_lower()
+	if actor_cid.is_empty():
+		actor_cid = _acting_traveler_cid()
+	var act_pk: Variant = k.call("get_resident_pockets", actor_cid) if (k != null and k.has_method("get_resident_pockets")) else (k.pockets if k != null else null)
+	if act_pk == null and k != null:
+		act_pk = k.pockets
+	if v == null or v.mode != v.VISIT or not v.ready or v.tier != "full" or k == null or act_pk == null:
 		return false
-	if slot_idx < 0 or slot_idx >= k.pockets.slots.size():
+	if slot_idx < 0 or slot_idx >= act_pk.slots.size():
 		return false
-	var item: Dictionary = k.pockets.get_slot(slot_idx)
-	if item.is_empty() or k.pockets.is_slot_protected(slot_idx) or Pockets.is_harbor_gift_slot(item):
+	var item: Dictionary = act_pk.get_slot(slot_idx)
+	if item.is_empty() or act_pk.is_slot_protected(slot_idx) or Pockets.is_harbor_gift_slot(item):
 		return false
 	return item.get("meta", {}).is_empty() and String(item.get("variant", "")).is_empty() and _soft(String(item.get("id", "")))
 
@@ -701,7 +746,7 @@ func _indoor(req: Dictionary) -> Dictionary:
 	var z := float(a.get("cz",0))
 	if req.op in ["move","place"] and not _near(req,x,z):
 		return {"ok":false,"reason":"too_far"}
-	var op := {"kind":req.op,"room_id":rid,"source":"pocket","source_idx":0,"uid":pid,"x2":roundi(x*2),"z2":roundi(z*2),"rot":int(a.get("rot",0))*90,"occupied_uids":k._sync_runtime_occupied_uids_for_room(rid)}
+	var op := {"kind":req.op,"room_id":rid,"source":"pocket","source_idx":0,"uid":pid,"x2":roundi(x*2),"z2":roundi(z*2),"rot":int(a.get("rot",0))*90,"occupied_uids":k._sync_runtime_occupied_uids_for_room(rid, "home_clover")}
 	var items: Array = k.home.rooms[rid].items
 	if req.op != "place":
 		var idx: int = k.home._find_room_item_index(items,pid)

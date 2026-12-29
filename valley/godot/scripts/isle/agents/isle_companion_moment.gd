@@ -237,6 +237,8 @@ func can_trigger_moment(k: Node, trigger_kind: String, ignore_cooldown: bool = f
 			return false
 	if k.get("mystery_tour") != null and bool(k.mystery_tour.get("is_active")):
 		return false
+	if (k.has_method("is_visiting_home") and bool(k.call("is_visiting_home"))) or (k.has_method("is_on_harbor") and bool(k.call("is_on_harbor"))):
+		return false
 	if k.get("swim_state") != null and k.swim_state.has_method("is_in_water") and bool(k.swim_state.call("is_in_water")):
 		return false
 	if k.get("nook_miles") != null and k.nook_miles.has_method("is_co_focus_active") and bool(k.nook_miles.call("is_co_focus_active")):

@@ -3,7 +3,7 @@ extends "res://scripts/isle/core/isle_session.gd"
 ## module is registered with the local store, even during rollback or shutdown.
 const Map = preload("res://scripts/isle/world/isle_tile_map.gd")
 const Nav = preload("res://scripts/isle/world/isle_tile_nav.gd")
-const PERSONAL := ["agent_sell_pocket","agent_buy_display","pocket_equip","pocket_unequip","pocket_wear_wetsuit","pocket_wear_garment","pocket_sort","pocket_move_slot","catch_bug","reel_fish","dive_catch","otter_trade","equip_tool_ring","unequip_tool","cabin_trade","cabin_sell_batch","cabin_fitting_checkout","harbor_toggle_block","visit_cabin","enter_water","exit_water","equip_item","equip_tool"]
+const PERSONAL := ["agent_sell_pocket","agent_buy_display","pocket_equip","pocket_unequip","pocket_wear_wetsuit","pocket_wear_garment","pocket_sort","pocket_move_slot","catch_bug","cast_line","agent_cast_line","stow_borrowed_rod","reel_fish","dive_catch","otter_trade","equip_tool_ring","unequip_tool","cabin_trade","cabin_sell_batch","cabin_fitting_checkout","harbor_toggle_block","visit_cabin","enter_water","exit_water","equip_item","equip_tool"]
 const SHOP_FACT_OPS := ["cabin_trade","cabin_sell_batch","cabin_fitting_checkout","agent_sell_pocket","agent_buy_display"]
 const SWAP := ["session","tile_map","tile_nav","home","villagers","clock","town_hall","cafe","trees","rocks_dig","farming","flora_genetics","gyroids","designs","mailbox"]
 var original := {}
@@ -16,11 +16,18 @@ var _visit_ref: WeakRef = null
 
 
 func commit_op(actor_id: String, op_name: String, fn: Callable, request_id: String = "", request_args: Dictionary = {}, defer_disk_write: bool = false, touched_modules: PackedStringArray = PackedStringArray()) -> Dictionary:
-	if op_name in PERSONAL and original.has("session") and actor_id in ["player","clover"]:
+	var visit_obj = _visit_ref.get_ref() if _visit_ref != null else null
+	var active_traveler_cid := "clover"
+	if visit_obj != null and visit_obj.get("k") != null and visit_obj.k.has_method("get_traveler_cid"):
+		active_traveler_cid = String(visit_obj.k.call("get_traveler_cid")).strip_edges().to_lower()
+		if active_traveler_cid.is_empty():
+			active_traveler_cid = "clover"
+	var clean_actor := actor_id.strip_edges().to_lower()
+	var actor_allowed := (clean_actor == "player") or (clean_actor == active_traveler_cid) or (clean_actor == "clover" and active_traveler_cid == "clover")
+	if op_name in PERSONAL and original.has("session") and actor_allowed:
 		var scoped_id := (world_id + ":" + request_id).sha256_text() if not request_id.is_empty() else ""
 		var res: Dictionary = original.session.commit_op(actor_id,op_name,fn,scoped_id,request_args,false,touched_modules)
 		if op_name in SHOP_FACT_OPS and bool(res.get("ok",false)) and String(res.get("status","")) != "rolled_back" and not bool(res.get("rolled_back",false)) and original.session._tx_depth == 0:
-			var visit_obj = _visit_ref.get_ref() if _visit_ref != null else null
 			if visit_obj != null:
 				visit_obj.facts["购物"] = true
 		return res
@@ -50,6 +57,8 @@ func install(k, data: Dictionary) -> bool:
 		if not tm.validate_state().is_empty():
 			return false
 	if original.is_empty():
+		if k != null and k.has_method("_capture_stay_behind_positions"):
+			k.call("_capture_stay_behind_positions")
 		for key in SWAP:
 			original[key] = k.get(key)
 		original.tile_map.write_fence = true
@@ -65,7 +74,8 @@ func install(k, data: Dictionary) -> bool:
 		if k.diving != null:
 			k.diving.reset_runtime()
 		k._clear_outdoor_critter_runtime()
-		k._stand_up_if_seated(true)
+		var tr_inst: String = String(k.call("get_traveler_cid")) if k.has_method("get_traveler_cid") else "clover"
+		k._stand_up_if_seated(true, tr_inst)
 		if k.player_controller != null:
 			k.player_controller.cancel_click_walk(true)
 	if needs_bind:
@@ -80,7 +90,8 @@ func install(k, data: Dictionary) -> bool:
 	var clock_changed: bool = needs_bind or world_seed != int(interior.weather_seed) or k.clock.timezone_offset_sec != int(interior.timezone_offset_sec) or k.clock.fixed_offset_sec != int(interior.fixed_offset_sec)
 	if clock_changed:
 		world_seed = int(interior.weather_seed)
-		k.clock.initialize_fresh(tm.hemisphere)
+		var sim_utc: int = int(original.clock.sim_now_utc_override) if (original.has("clock") and original.clock != null) else -1
+		k.clock.initialize_fresh(tm.hemisphere, sim_utc)
 		k.clock.timezone_offset_sec = int(interior.timezone_offset_sec)
 		k.clock.fixed_offset_sec = int(interior.fixed_offset_sec)
 		k.clock.high_water_day_key = k.clock.get_current_day_key()
@@ -141,7 +152,10 @@ func install(k, data: Dictionary) -> bool:
 				var cell: Vector2i = k.get_player_cell()
 				k.world_props.sync_active_props(Map.cell_to_acre(cell.x,cell.y),k._get_stream_radius(),true)
 		if clock_changed:
+			var prev_sup_clk := bool(k.get("_harbor_suppress_held_sync"))
+			k.set("_harbor_suppress_held_sync", true)
 			k._apply_season_visuals()
+			k.set("_harbor_suppress_held_sync", prev_sup_clk)
 		if outdoor or flora or landmarks or clock_changed:
 			k._sync_world_visual_hooks()
 	return true
@@ -198,6 +212,10 @@ static func bind_scene(k, visiting: bool, arrive: bool) -> void:
 		k.terrain_chunks.set_active_window(acre,radius,true)
 	if k.world_props != null:
 		k.world_props.tile_map = tm
+		k.world_props._homes_ref = null if visiting else k.homes
+		k.world_props._residents_ref = null if visiting else k.residents
+		if k.world_props.has_method("set_guest_hero_home"):
+			k.world_props.call("set_guest_hero_home", k.home if visiting else null)
 		k.world_props.clear_dynamic_props()
 		k.world_props.rebuild_landmarks(k.onboarding,k.town_hall,k.villagers,false,1 if tm.is_lake() else 0)
 		if visiting:
@@ -207,8 +225,23 @@ static func bind_scene(k, visiting: bool, arrive: bool) -> void:
 		k.world_props.set_camera_view_acre(acre,radius,true)
 		k.world_props.sync_m5_world_effects(k.diving,k.designs)
 	k._refresh_fauna_and_water_anchors(acre)
+	if visiting and k.has_method("_sync_stay_behind_actors"):
+		k.call("_sync_stay_behind_actors")
+	var prev_sup_bind := bool(k.get("_harbor_suppress_held_sync"))
+	if visiting:
+		k.set("_harbor_suppress_held_sync", true)
+		var trav_cid: String = String(k.call("get_traveler_cid")) if k.has_method("get_traveler_cid") else "clover"
+		if k.player_actor != null and k.has_method("bake_resident_appearance_onto_actor"):
+			k.call("bake_resident_appearance_onto_actor", k.player_actor, trav_cid)
+		if k.has_method("_sync_player_handheld_prop"):
+			k.call("_sync_player_handheld_prop")
+		if k.player_actor != null:
+			k.player_actor.visible = (k.interior_stage == null or not k.interior_stage.is_active or bool(k.interior_stage.player_actor_placed))
 	if arrive:
-		k.teleport_player_to_cell(cell)
+		if not visiting and k.has_method("_finish_travel_return_placement"):
+			k.call("_finish_travel_return_placement", cell)
+		else:
+			k.teleport_player_to_cell(cell)
 	if not visiting and k.diving != null:
 		if not tm.is_lake() and k.sea_field != null:
 			var anchor: Vector3 = k.player_actor.current_anchor_pos if k.player_actor != null else Vector3.ZERO
@@ -228,3 +261,5 @@ static func bind_scene(k, visiting: bool, arrive: bool) -> void:
 		k.call("_rebind_resident_movers", true)
 	k._sync_world_visual_hooks()
 	k._trigger_critter_refresh(true)
+	if visiting:
+		k.set("_harbor_suppress_held_sync", prev_sup_bind)

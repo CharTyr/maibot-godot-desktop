@@ -50,42 +50,57 @@ static func clear_cache() -> void:
 	_try_on_cache.clear()
 
 
-static func _recipe_sig(k: Node) -> String:
-	var base: Dictionary = k._get_player_base_recipe()
+static func _recipe_sig(k: Node, cid: String = "") -> String:
+	var key := _active_shopper_cid(k, cid)
+	var base: Dictionary = k._get_player_base_recipe() if key == "clover" else (k.call("get_resident_recipe", key) as Dictionary if k.has_method("get_resident_recipe") else {})
+	if base.is_empty():
+		base = k._get_player_base_recipe()
+	var cl: Variant = k.call("get_resident_closet", key) if k.has_method("get_resident_closet") else k.closet
+	if cl == null:
+		cl = k.closet
+	var des: Variant = k.call("get_main_module", "designs") if k.has_method("get_main_module") else k.designs
+	if des == null:
+		des = k.designs
 	var parts: PackedStringArray = [
+		key,
 		JSON.stringify(base, "", true),
-		JSON.stringify(k.closet.equipped, "", true),
-		JSON.stringify(k.closet.equipped_variant, "", true),
-		JSON.stringify(k.closet.worn_design, "", true),
+		JSON.stringify(cl.equipped, "", true),
+		JSON.stringify(cl.equipped_variant, "", true),
+		JSON.stringify(cl.worn_design, "", true),
 	]
-	if k.designs != null and k.closet.worn_design is Dictionary and not (k.closet.worn_design as Dictionary).is_empty():
-		var wkeys := (k.closet.worn_design as Dictionary).keys()
+	if des != null and cl.worn_design is Dictionary and not (cl.worn_design as Dictionary).is_empty():
+		var wkeys := (cl.worn_design as Dictionary).keys()
 		wkeys.sort()
 		for wk in wkeys:
-			var did := String((k.closet.worn_design as Dictionary).get(wk, ""))
-			if not did.is_empty() and k.designs.has_method("get_design"):
-				var dd: Dictionary = k.designs.call("get_design", did) as Dictionary
+			var did := String((cl.worn_design as Dictionary).get(wk, ""))
+			if not did.is_empty() and des.has_method("get_design"):
+				var dd: Dictionary = des.call("get_design", did) as Dictionary
 				parts.append("%s:%s:%s" % [String(wk), did, String(dd.get("px", ""))])
 	return "|".join(parts)
 
 
-static func _cached_try_on_tex(k: Node, id: String, pose: int, dye: int = 0) -> ImageTexture:
-	var key := "%s|%s|%d|%d" % [_recipe_sig(k), id, dye, pose]
+static func _cached_try_on_tex(k: Node, id: String, pose: int, dye: int = 0, cid: String = "") -> ImageTexture:
+	var shop_cid := _active_shopper_cid(k, cid)
+	var key := "%s|%s|%d|%d" % [_recipe_sig(k, shop_cid), id, dye, pose]
 	if _try_on_cache.has(key):
 		return _try_on_cache[key] as ImageTexture
 	if _try_on_cache.size() >= 160:
 		_try_on_cache.clear()
-	var look := _try_on(k, id, dye)
+	var look := _try_on(k, id, dye, shop_cid)
 	var maker: Variant = _get_maker()
 	var tex := ImageTexture.create_from_image(maker.render(look, pose))
 	_try_on_cache[key] = tex
 	return tex
 
 
-static func _default_shop_dye(k: Node, id: String) -> int:
+static func _default_shop_dye(k: Node, id: String, cid: String = "") -> int:
+	var key := _active_shopper_cid(k, cid)
+	var cl: Variant = k.call("get_resident_closet", key) if k.has_method("get_resident_closet") else k.closet
+	if cl == null:
+		cl = k.closet
 	var legal := Cabin.legal_dyes_for_item(k.db, id)
 	for dv in legal:
-		if not k.closet.owns(id, dv):
+		if not cl.owns(id, dv):
 			return dv
 	return legal[0] if not legal.is_empty() else 0
 
@@ -117,6 +132,8 @@ static func enter(k: Node) -> void:
 	k._manage_cabin()
 	k.ui_root.close_all_modals(true)
 	k._deactivate_terraforming_helmet()
+	if k.has_method("_cancel_active_player_cast_if_any"):
+		k.call("_cancel_active_player_cast_if_any")
 	if k.interior_stage.enter(Cabin.SITE).ok:
 		if k.nook_miles != null and k.nook_miles.get_stat("cabin_visited") < 1 and k.session != null and not k.session.read_only and not k.session.commit_unknown_locked:
 			k.session.commit_op("player", "visit_cabin", func() -> Dictionary:
@@ -178,35 +195,52 @@ static func _try_on(k: Node, id: String, dye: int = 0, cid: String = "clover") -
 		preview.worn_design = src_cl.worn_design.duplicate()
 	preview.grant_garment(id, dye)
 	preview.equip_garment_smart(Closet.slot_for_garment(id), id, dye)
-	return preview.apply_to_recipe(base_rec, k.designs)
+	var des: Variant = k.call("get_main_module", "designs") if k.has_method("get_main_module") else k.designs
+	if des == null:
+		des = k.designs
+	return preview.apply_to_recipe(base_rec, des)
 
 
-static func _quote(k: Node, act: Dictionary) -> Dictionary:
+static func _quote(k: Node, act: Dictionary, cid: String = "") -> Dictionary:
+	var shop_cid := _active_shopper_cid(k, cid)
+	var wl: Variant = k.call("get_resident_wallet", shop_cid) if k.has_method("get_resident_wallet") else k.wallet
+	if wl == null:
+		wl = k.wallet
+	var cl: Variant = k.call("get_resident_closet", shop_cid) if k.has_method("get_resident_closet") else k.closet
+	if cl == null:
+		cl = k.closet
+	var pk: Variant = k.call("get_resident_pockets", shop_cid) if k.has_method("get_resident_pockets") else k.pockets
+	if pk == null:
+		pk = k.pockets
 	var iid := String(act.get("id", ""))
 	var is_wearable := not Closet.slot_for_garment(iid).is_empty()
 	var sel_dye := int(act.get("dye", 0))
 	var price: int = int(k.db.get_item(iid).get("buy_price", 0))
-	var left: int = k.wallet.pocket_bells + k.wallet.abd_bells - price
+	var left: int = int(wl.pocket_bells) + int(wl.abd_bells) - price
 	var status := ""
 	if k.villagers.cabin.stock.get(iid) != act.uid:
 		status = "已售罄"
-	elif is_wearable and k.closet.owns(iid, sel_dye):
+	elif is_wearable and cl.owns(iid, sel_dye):
 		status = "已拥有"
 	elif left < 0:
 		status = "余额不足"
-	elif not is_wearable and not k.pockets.can_add(iid, 1, "", {"stock_id": act.uid}):
+	elif not is_wearable and not pk.can_add(iid, 1, "", {"stock_id": act.uid}):
 		status = "口袋满了"
 	var balance := ("还差 " if left < 0 else "买后余 ") + Wallet.format_number(absi(left)) + " G"
 	return {"price": Wallet.format_number(price) + " G", "balance": balance, "status": status}
 
 
-static func ticket(k: Node, act: Dictionary) -> Dictionary:
+static func ticket(k: Node, act: Dictionary, cid: String = "") -> Dictionary:
+	var shop_cid := _active_shopper_cid(k, cid)
+	var cl: Variant = k.call("get_resident_closet", shop_cid) if k.has_method("get_resident_closet") else k.closet
+	if cl == null:
+		cl = k.closet
 	var iid := String(act.get("id", ""))
 	var is_wearable := not Closet.slot_for_garment(iid).is_empty()
 	if is_wearable and not act.has("dye_initialized"):
-		act["dye"] = _default_shop_dye(k, iid)
+		act["dye"] = _default_shop_dye(k, iid, shop_cid)
 		act["dye_initialized"] = true
-	var data := _quote(k, act)
+	var data := _quote(k, act, shop_cid)
 	data.name = k.db.get_item_name(iid)
 	if k.villagers.cabin.last_shown.get(iid) == k.clock.high_water_day_key:
 		data.name = "新到 · " + data.name
@@ -217,28 +251,28 @@ static func ticket(k: Node, act: Dictionary) -> Dictionary:
 		data.slot_badge = _wearable_slot_badge(iid)
 		data.dyes = legal
 		data.selected_dye = cur_dye
-		data.owned_dyes = (k.closet.owned.get(iid, []) as Array).duplicate()
+		data.owned_dyes = (cl.owned.get(iid, []) as Array).duplicate()
 		data.views = []
 		for pose in [0, 2, 3]:
-			data.views.append(_cached_try_on_tex(k, iid, pose, cur_dye))
+			data.views.append(_cached_try_on_tex(k, iid, pose, cur_dye, shop_cid))
 		_recolor_live_display(k, uid_s, iid, cur_dye)
 		data.on_dye_select = func(new_dye: int) -> void:
 			if k == null or k.ui_root == null or k.ui_root.context_menu == null:
 				return
 			_recolor_live_display(k, uid_s, iid, new_dye)
 			var probe := {"id": iid, "uid": uid_s, "dye": new_dye}
-			var q2 := _quote(k, probe)
+			var q2 := _quote(k, probe, shop_cid)
 			q2["selected_dye"] = new_dye
-			q2["owned_dyes"] = (k.closet.owned.get(iid, []) as Array).duplicate()
+			q2["owned_dyes"] = (cl.owned.get(iid, []) as Array).duplicate()
 			q2["views"] = [
-				_cached_try_on_tex(k, iid, 0, new_dye),
-				_cached_try_on_tex(k, iid, 2, new_dye),
-				_cached_try_on_tex(k, iid, 3, new_dye),
+				_cached_try_on_tex(k, iid, 0, new_dye, shop_cid),
+				_cached_try_on_tex(k, iid, 2, new_dye, shop_cid),
+				_cached_try_on_tex(k, iid, 3, new_dye, shop_cid),
 			]
 			k.ui_root.context_menu.update_quote(q2)
 		data.on_open_fitting = func(picked_dye: int) -> void:
 			if k != null:
-				open_fitting_room(k, iid, picked_dye)
+				open_fitting_room(k, iid, picked_dye, shop_cid)
 	elif k.db.item_has_tag(act.id, "music_record"):
 		var sid := String(k.db.get_item(act.id).get("song_id", act.id.trim_prefix("music_")))
 		var sdef: Dictionary = k.db.get_song_def(sid) as Dictionary
@@ -254,7 +288,11 @@ static func ticket(k: Node, act: Dictionary) -> Dictionary:
 	return data
 
 
-static func _cabinet_entries(k: Node, department: String) -> Array[Dictionary]:
+static func _cabinet_entries(k: Node, department: String, cid: String = "") -> Array[Dictionary]:
+	var shop_cid := _active_shopper_cid(k, cid)
+	var cl: Variant = k.call("get_resident_closet", shop_cid) if k.has_method("get_resident_closet") else k.closet
+	if cl == null:
+		cl = k.closet
 	var stock: Dictionary = k.villagers.cabin.stock
 	var entries: Array[Dictionary] = []
 	var wearable := department in ["clothes", "accessories"]
@@ -269,25 +307,25 @@ static func _cabinet_entries(k: Node, department: String) -> Array[Dictionary]:
 			"badge": "新到" if k.villagers.cabin.last_shown.get(id) == k.clock.high_water_day_key else "",
 		}
 		if wearable:
-			var init_dye := _default_shop_dye(k, id)
+			var init_dye := _default_shop_dye(k, id, shop_cid)
 			entry["wearable"] = true
 			entry["dye"] = init_dye
 			entry["dyes"] = Cabin.legal_dyes_for_item(k.db, id)
-			entry["owned_dyes"] = (k.closet.owned.get(id, []) as Array).duplicate()
-			entry["preview"] = _cached_try_on_tex(k, id, 0, init_dye)
+			entry["owned_dyes"] = (cl.owned.get(id, []) as Array).duplicate()
+			entry["preview"] = _cached_try_on_tex(k, id, 0, init_dye, shop_cid)
 			entry["views"] = [
 				entry["preview"],
-				_cached_try_on_tex(k, id, 2, init_dye),
-				_cached_try_on_tex(k, id, 3, init_dye),
+				_cached_try_on_tex(k, id, 2, init_dye, shop_cid),
+				_cached_try_on_tex(k, id, 3, init_dye, shop_cid),
 			]
 			entry["on_recolor"] = func(en_ref: Dictionary, new_dye: int) -> void:
 				var gid := String(en_ref.get("id", ""))
-				en_ref["owned_dyes"] = (k.closet.owned.get(gid, []) as Array).duplicate()
-				en_ref["preview"] = _cached_try_on_tex(k, gid, 0, new_dye)
+				en_ref["owned_dyes"] = (cl.owned.get(gid, []) as Array).duplicate()
+				en_ref["preview"] = _cached_try_on_tex(k, gid, 0, new_dye, shop_cid)
 				en_ref["views"] = [
 					en_ref["preview"],
-					_cached_try_on_tex(k, gid, 2, new_dye),
-					_cached_try_on_tex(k, gid, 3, new_dye),
+					_cached_try_on_tex(k, gid, 2, new_dye, shop_cid),
+					_cached_try_on_tex(k, gid, 3, new_dye, shop_cid),
 				]
 		entries.append(entry)
 	return entries
@@ -346,7 +384,7 @@ static func open_cabinet(k: Node, department: String, actor_cid: String = "") ->
 	var bound_cid := _resolve_open_cid(k, actor_cid)
 	var bound_seq := _capture_control_seq(k)
 	var wl: Variant = k.call("get_resident_wallet", bound_cid) if k.has_method("get_resident_wallet") else k.wallet
-	var entries := _cabinet_entries(k, department)
+	var entries := _cabinet_entries(k, department, bound_cid)
 	var anchor_ui := _project_cabinet_anchor_ui(k, department)
 	var wallet_total: int = (int(wl.pocket_bells) + int(wl.abd_bells)) if wl != null else 0
 	k.ui_root.open_cabin_shelf_tray(
@@ -521,7 +559,7 @@ static func sell_batch(k: Node, entries_arr: Array, actor_cid: String = "clover"
 		if k.has_method("is_visiting_home") and bool(k.is_visiting_home()) and k.get("home_visit") != null:
 			k.home_visit.facts["购物"] = true
 		refresh(k)
-		if bound_cid == "clover":
+		if bound_cid == "clover" or (k.has_method("is_traveling_resident") and bool(k.call("is_traveling_resident", bound_cid))):
 			k._sync_player_handheld_prop()
 		k.ui_root.refresh_all_views()
 		ValleyPocketUiTheme.play_sfx("confirm", k)
@@ -564,7 +602,7 @@ static func refresh(k: Node) -> void:
 			var t_cid := String(tray.get("bound_cid")) if tray.get("bound_cid") != null else "clover"
 			var t_wl: Variant = k.call("get_resident_wallet", t_cid) if k.has_method("get_resident_wallet") else k.wallet
 			var t_bal: int = (int(t_wl.pocket_bells) + int(t_wl.abd_bells)) if t_wl != null else 0
-			tray.refresh_entries(_cabinet_entries(k, String(tray.department)), t_bal)
+			tray.refresh_entries(_cabinet_entries(k, String(tray.department), t_cid), t_bal)
 	if k.ui_root != null and k.ui_root.has_modal_built("cabin_ledger_modal"):
 		var ledger_m: Variant = k.ui_root.cabin_ledger_modal
 		if ledger_m != null and ledger_m.is_open:
@@ -624,12 +662,12 @@ static func trade(k: Node, entry: Dictionary, p_allow_settlement: bool = false, 
 	var iid_t := String(entry.get("id", ""))
 	if k.is_visiting_home() and bool(entry.get("catalog", false)):
 		return
-	var is_wearable_buy := (not selling) and (not order) and (not Closet.slot_for_garment(iid_t).is_empty()) and bound_cid == "clover"
+	var is_wearable_buy := (not selling) and (not order) and (not Closet.slot_for_garment(iid_t).is_empty()) and (bound_cid == "clover" or (k.has_method("is_playable_resident") and bool(k.call("is_playable_resident", bound_cid))))
 	if k.is_visiting_home() and not selling and not is_wearable_buy:
 		var order_result: Dictionary = k.home_visit.ops.buy(iid_t, String(entry.get("uid", "")))
 		k.ui_root.show_toast("已预扣，等待店主确认" if order_result.ok else "请检查营业时间、余额和口袋空间")
 		return
-	var buy_dye := int(entry.get("dye", _default_shop_dye(k, iid_t))) if is_wearable_buy else int(entry.get("dye", 0))
+	var buy_dye := int(entry.get("dye", _default_shop_dye(k, iid_t, bound_cid))) if is_wearable_buy else int(entry.get("dye", 0))
 	var wear_now := bool(entry.get("wear_now", true))
 	var result: Dictionary = k.session.commit_op(bound_cid, "cabin_trade", func() -> Dictionary:
 		if selling:
@@ -641,10 +679,14 @@ static func trade(k: Node, entry: Dictionary, p_allow_settlement: bool = false, 
 	if bool(result.get("ok", false)) and String(result.get("status", "")) != "rolled_back" and not bool(result.get("rolled_back", false)):
 		if k.has_method("is_visiting_home") and bool(k.is_visiting_home()) and k.get("home_visit") != null:
 			k.home_visit.facts["购物"] = true
-		if bool(result.get("to_closet", false)) and bound_cid == "clover":
-			k._refresh_player_closet_appearance()
-			if bool(result.get("wore", false)) and k.player_actor != null and k.player_actor.get("voxel_rig") != null:
-				k.player_actor.voxel_rig.trigger_fitting_reaction("confirm")
+		if bool(result.get("to_closet", false)):
+			if k.has_method("refresh_resident_closet_appearance"):
+				k.call("refresh_resident_closet_appearance", bound_cid)
+			elif bound_cid == "clover":
+				k._refresh_player_closet_appearance()
+			var fit_act: Variant = k.call("get_resident_actor", bound_cid) if k.has_method("get_resident_actor") else k.player_actor
+			if bool(result.get("wore", false)) and fit_act != null and is_instance_valid(fit_act) and fit_act.get("voxel_rig") != null:
+				fit_act.voxel_rig.trigger_fitting_reaction("confirm")
 		if k.has_method("play_actor_interaction") and not bool(result.get("wore", false)):
 			var act_tr: Variant = k.call("get_resident_actor", bound_cid) if k.has_method("get_resident_actor") else k.player_actor
 			var p_act: Variant = stg_t._indoor_npc_actors.get("starter_uchi", null) if (stg_t != null and stg_t.is_active) else null
@@ -656,7 +698,7 @@ static func trade(k: Node, entry: Dictionary, p_allow_settlement: bool = false, 
 			else:
 				k.play_actor_interaction(act_tr, "pickup_surface", disp_wp + Vector3(0.0, 0.45, 0.0), String(entry.get("id", "")), "", "pickup")
 		refresh(k)
-		if bound_cid == "clover":
+		if bound_cid == "clover" or (k.has_method("is_traveling_resident") and bool(k.call("is_traveling_resident", bound_cid))):
 			k._sync_player_handheld_prop()
 		k.ui_root.refresh_all_views()
 		if not selling and k.ui_root != null:
@@ -680,11 +722,29 @@ static func trade(k: Node, entry: Dictionary, p_allow_settlement: bool = false, 
 			k.ui_root.show_toast(err_s)
 
 
-static func open_fitting_room(k: Node, initial_garment: String = "", initial_dye: int = -1) -> Dictionary:
+static func _active_shopper_cid(k: Node, explicit_cid: String = "") -> String:
+	var clean := explicit_cid.strip_edges().to_lower()
+	if not clean.is_empty():
+		return clean
+	if k != null and k.has_method("is_visiting_home") and bool(k.is_visiting_home()) and k.has_method("get_traveler_cid"):
+		var tr := String(k.call("get_traveler_cid")).strip_edges().to_lower()
+		if not tr.is_empty():
+			return tr
+	if k != null and k.has_method("is_playable_resident"):
+		var ctl := String(k.get("controlled_cid")).strip_edges().to_lower()
+		if bool(k.call("is_playable_resident", ctl)):
+			return ctl
+	return "clover"
+
+
+static func open_fitting_room(k: Node, initial_garment: String = "", initial_dye: int = -1, actor_cid: String = "") -> Dictionary:
 	var stg_fr: Variant = k.get("_interior_stage")
 	if stg_fr == null or not stg_fr.is_active or stg_fr.site_id != Cabin.SITE:
 		return {"ok": false, "reason": "not_in_cabin"}
-	if k.closet.is_wearing_wetsuit():
+	var cid := _active_shopper_cid(k, actor_cid)
+	var cl: Variant = k.call("get_resident_closet", cid) if k.has_method("get_resident_closet") else k.closet
+	var wl: Variant = k.call("get_resident_wallet", cid) if k.has_method("get_resident_wallet") else k.wallet
+	if cl != null and cl.is_wearing_wetsuit():
 		if k.ui_root != null:
 			k.ui_root.show_toast("请先换下潜水服再进试衣间")
 		ValleyPocketUiTheme.play_sfx("deny", k)
@@ -695,21 +755,27 @@ static func open_fitting_room(k: Node, initial_garment: String = "", initial_dye
 			var gid := String(id)
 			if k.villagers.cabin.stock.has(gid) and not Closet.slot_for_garment(gid).is_empty():
 				stock_map[gid] = String(k.villagers.cabin.stock[gid])
-	var wallet_total: int = k.wallet.pocket_bells + k.wallet.abd_bells
+	var wallet_total: int = (int(wl.pocket_bells) + int(wl.abd_bells)) if wl != null else 0
+	var base_rec: Dictionary = k._get_player_base_recipe() if cid == "clover" else (k.call("get_resident_recipe", cid) as Dictionary if k.has_method("get_resident_recipe") else k._get_player_base_recipe())
 	if k.ui_root != null:
-		k.ui_root.open_boutique_fitting(k._get_player_base_recipe(), stock_map, wallet_total, initial_garment, initial_dye)
-	return {"ok": true, "available_styles": stock_map.size()}
+		k.ui_root.open_boutique_fitting(base_rec, stock_map, wallet_total, initial_garment, initial_dye)
+	return {"ok": true, "available_styles": stock_map.size(), "actor_cid": cid}
 
 
-static func checkout_fitting_room(k: Node, cart: Array, eq: Dictionary, ev: Dictionary, wear_now: bool) -> Dictionary:
+static func checkout_fitting_room(k: Node, cart: Array, eq: Dictionary, ev: Dictionary, wear_now: bool, actor_cid: String = "") -> Dictionary:
 	k._guard_clock_before_economic_op()
-	var result: Dictionary = k.session.commit_op("player", "cabin_fitting_checkout", func() -> Dictionary:
-		return k.villagers.cabin.buy_fitting_room_cart(k, cart, eq, ev, wear_now)
+	var cid := _active_shopper_cid(k, actor_cid)
+	var commit_actor := "player" if cid == "clover" else cid
+	var result: Dictionary = k.session.commit_op(commit_actor, "cabin_fitting_checkout", func() -> Dictionary:
+		return k.villagers.cabin.buy_fitting_room_cart(k, cart, eq, ev, wear_now, cid)
 	)
 	if bool(result.get("ok", false)) and String(result.get("status", "")) != "rolled_back" and not bool(result.get("rolled_back", false)):
 		if k.has_method("is_visiting_home") and bool(k.is_visiting_home()) and k.get("home_visit") != null:
 			k.home_visit.facts["购物"] = true
-		k._refresh_player_closet_appearance()
+		if k.has_method("refresh_resident_closet_appearance"):
+			k.call("refresh_resident_closet_appearance", cid)
+		elif cid == "clover":
+			k._refresh_player_closet_appearance()
 		refresh(k)
 		k._sync_player_handheld_prop()
 		if k.ui_root != null:

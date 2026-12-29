@@ -11,8 +11,27 @@ const Map = preload("res://scripts/isle/world/isle_tile_map.gd")
 const TALK_DISTANCE := 2.5 * Map.TILE_SIZE_M
 
 
+static func _is_stay_behind(k: Node, cid: String) -> bool:
+	if k == null:
+		return false
+	var away := (k.has_method("is_on_harbor") and bool(k.call("is_on_harbor"))) or (k.has_method("is_visiting_home") and bool(k.call("is_visiting_home")))
+	if not away:
+		return false
+	var key := cid.strip_edges().to_lower()
+	if key.is_empty():
+		key = HERO
+	return not (k.has_method("is_traveling_resident") and bool(k.call("is_traveling_resident", key)))
+
+
 static func _resident_actor_in_scene(k: Node, cid: String) -> Variant:
 	var key := cid.strip_edges().to_lower()
+	if k == null:
+		return null
+	var away := (k.has_method("is_on_harbor") and bool(k.call("is_on_harbor"))) or (k.has_method("is_visiting_home") and bool(k.call("is_visiting_home")))
+	if away:
+		if k.has_method("is_traveling_resident") and bool(k.call("is_traveling_resident", key)):
+			return k.player_actor
+		return k.call("get_stay_behind_actor", key) if k.has_method("get_stay_behind_actor") else null
 	if key == HERO:
 		return k.player_actor
 	if k.is_interior_active():
@@ -26,13 +45,17 @@ static func _manager_actor(k: Node) -> Variant:
 
 static func earshot_candidates(k: Node, cid: String = HERO) -> Array[String]:
 	var out: Array[String] = []
-	if k == null or k.mystery_tour.is_active or (k.has_method("is_on_harbor") and bool(k.call("is_on_harbor"))):
+	if k == null or k.mystery_tour.is_active:
 		return out
 	var key := cid.strip_edges().to_lower()
 	if key.is_empty():
 		key = HERO
+	var away := (k.has_method("is_on_harbor") and bool(k.call("is_on_harbor"))) or (k.has_method("is_visiting_home") and bool(k.call("is_visiting_home")))
+	var stay_behind := _is_stay_behind(k, key)
+	if away and not stay_behind:
+		return out
 	var iw: Variant = k.get("indoor_world")
-	# Phase 4B: off-stage OR on-stage residents inside the SAME (home_id, room_id) can talk directly!
+	# Phase 4B / 5B: off-stage OR on-stage residents inside the SAME (home_id, room_id) can talk directly!
 	if iw != null and bool(iw.is_indoors(key)):
 		var hid := String(iw.get_home_id(key))
 		var rid := String(iw.get_room_id(key))
@@ -40,10 +63,12 @@ static func earshot_candidates(k: Node, cid: String = HERO) -> Array[String]:
 		for other in iw.list_residents_in_room(hid, rid):
 			if other == key:
 				continue
+			if away and k.has_method("is_traveling_resident") and bool(k.call("is_traveling_resident", other)):
+				continue
 			var opos: Vector3 = (iw.get_presence(other) as Dictionary).get("local_pos", Vector3.ZERO) as Vector3
 			if opos.distance_to(self_pos) <= TALK_DISTANCE:
 				out.append(other)
-		if hid == "home_clover" and rid == "main" and k.is_interior_active() and k.interior_stage != null and k.interior_stage.site_id == "home:player" and k.interior_stage.room_id == "main":
+		if (not stay_behind) and hid == "home_clover" and rid == "main" and k.is_interior_active() and k.interior_stage != null and k.interior_stage.site_id == "home:player" and k.interior_stage.room_id == "main":
 			for st_other in k.interior_stage._indoor_npc_actors.keys():
 				var os := String(st_other).strip_edges().to_lower()
 				if os == key or out.has(os):
@@ -53,18 +78,20 @@ static func earshot_candidates(k: Node, cid: String = HERO) -> Array[String]:
 					out.append(os)
 		return out
 	var self_actor = _resident_actor_in_scene(k, key)
-	if not is_instance_valid(self_actor) or not self_actor.is_visible_in_tree():
+	if not is_instance_valid(self_actor) or ((not stay_behind) and not self_actor.is_visible_in_tree()):
 		return out
 	var all_ids: Array = k.call("list_resident_ids") if k.has_method("list_resident_ids") else [HERO, MANAGER]
 	for raw_other in all_ids:
 		var other := String(raw_other).strip_edges().to_lower()
 		if other.is_empty() or other == key:
 			continue
+		if away and k.has_method("is_traveling_resident") and bool(k.call("is_traveling_resident", other)):
+			continue
 		if iw != null and bool(iw.is_indoors(other)):
 			continue
 		var other_actor = _resident_actor_in_scene(k, other)
-		if is_instance_valid(other_actor) and other_actor.is_visible_in_tree() \
-			and other_actor.global_position.distance_to(self_actor.global_position) <= TALK_DISTANCE:
+		if is_instance_valid(other_actor) and (stay_behind or other_actor.is_visible_in_tree()) \
+			and other_actor.position.distance_to(self_actor.position) <= TALK_DISTANCE:
 			out.append(other)
 	return out
 
@@ -176,8 +203,13 @@ static func talk(k: Node, cid: String, args: Dictionary) -> Dictionary:
 		target_id = cands[0]
 	if target_id != HERO and k.autonomy.get_owner(target_id) == "player":
 		return {"ok": false, "reason": "player_priority_active"}
+	var main_vil: Variant = k.call("get_main_module", "villagers") if (_is_stay_behind(k, cid) and k.has_method("get_main_module")) else k.villagers
+	if main_vil == null:
+		main_vil = k.villagers
+	var main_clk: Variant = k.call("get_main_module", "clock") if (_is_stay_behind(k, cid) and k.has_method("get_main_module")) else k.clock
+	var main_sess: Variant = k.call("get_main_session") if (_is_stay_behind(k, cid) and k.has_method("get_main_session")) else k.session
 	if (cid == HERO and target_id == MANAGER) or (cid == MANAGER and target_id == HERO):
-		var result: Dictionary = k.villagers.talk_to_villager(MANAGER, k.clock.get_current_day_key(), k.db, k.session.world_seed, k.nook_miles)
+		var result: Dictionary = main_vil.talk_to_villager(MANAGER, main_clk.get_current_day_key(), k.db, main_sess.world_seed, k.nook_miles)
 		if not result.ok:
 			return result
 	var online: bool = k.is_resident_ai_online_fast(target_id)
@@ -185,8 +217,8 @@ static func talk(k: Node, cid: String, args: Dictionary) -> Dictionary:
 	if not online:
 		turn.reply_emote = _reaction(text)
 	var name: String = String(k.call("get_resident_display_name", cid)) if k.has_method("get_resident_display_name") else (k.onboarding.player_name if cid == HERO else k.db.get_npc_name(cid))
-	k.villagers.life.record(k, "talk", name + "说「" + text.left(22) + "」", turn, [cid, target_id])
-	return {"ok": true, "turn_id": k.villagers.life.serial}.merged(turn)
+	main_vil.life.record(k, "talk", name + "说「" + text.left(22) + "」", turn, [cid, target_id])
+	return {"ok": true, "turn_id": main_vil.life.serial}.merged(turn)
 
 
 static func show_turn(k: Node, result: Dictionary) -> void:
@@ -304,13 +336,16 @@ static func wear(k: Node, args: Dictionary, cid: String = HERO) -> Dictionary:
 		if not args.get("garment_id") is String or not args.get("part") is String or not k.resident_gateway._is_int_like(dye) or dye < 0 or dye >= Closet.Maker.DYES.size():
 			return {"ok": false, "reason": "invalid_params"}
 		var gid_s := String(args.garment_id)
-		if k.tile_map != null and k.tile_map.is_lake() and gid_s in Closet.WETSUIT_IDS:
+		var wear_tm: Variant = k.call("get_main_tile_map") if (_is_stay_behind(k, key) and k.has_method("get_main_tile_map")) else k.tile_map
+		if wear_tm != null and wear_tm.is_lake() and gid_s in Closet.WETSUIT_IDS:
 			return {"ok": false, "reason": "lake_no_diving"}
 		result = cl.equip_garment(args.part, gid_s, int(dye))
 	if result.ok:
 		var id: String = result.garment_id
 		result["actor_cid"] = key
-		k.villagers.life.record(k, "wear", "换了装扮" if id.is_empty() else "换上了" + k.db.get_item_name(id), result, [key])
+		var wear_vil: Variant = k.call("get_main_module", "villagers") if (_is_stay_behind(k, key) and k.has_method("get_main_module")) else k.villagers
+		if wear_vil != null and wear_vil.get("life") != null:
+			wear_vil.life.record(k, "wear", "换了装扮" if id.is_empty() else "换上了" + k.db.get_item_name(id), result, [key])
 	return result
 
 

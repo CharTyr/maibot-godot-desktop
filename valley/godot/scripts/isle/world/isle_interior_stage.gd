@@ -157,8 +157,10 @@ func _resolve_kernel() -> Variant:
 
 func _resolve_home_for_site(p_site_id: String) -> IsleHomeScript:
 	if IsleInteriorSpecsScript.is_player_home_site(p_site_id):
-		var hid := IsleInteriorSpecsScript.home_id_from_site_id(p_site_id)
 		var k: Variant = _resolve_kernel()
+		if k != null and k.has_method("is_visiting_home") and bool(k.call("is_visiting_home")):
+			return (k.home as IsleHomeScript) if k.get("home") != null else (_default_home if _default_home != null else home)
+		var hid := IsleInteriorSpecsScript.home_id_from_site_id(p_site_id)
 		if k != null and k.has_method("get_home_by_id"):
 			var resolved := k.call("get_home_by_id", hid) as IsleHomeScript
 			if resolved != null:
@@ -1129,7 +1131,8 @@ func tick(delta: float) -> void:
 	if decor_mode or not player_actor.visible or not player_actor_placed:
 		return
 	var k_chk: Variant = _resolve_kernel()
-	var is_ph_tick := IsleInteriorSpecsScript.is_player_home_site(site_id)
+	var is_visiting_guest: bool = k_chk != null and is_instance_valid(k_chk) and k_chk.has_method("is_visiting_home") and bool(k_chk.call("is_visiting_home"))
+	var is_ph_tick: bool = (not is_visiting_guest) and IsleInteriorSpecsScript.is_player_home_site(site_id)
 	var follow_clover := true
 	if is_ph_tick and k_chk != null and is_instance_valid(k_chk):
 		follow_clover = IsleIndoorWorldScript.stage_follows_resident(k_chk, "clover")

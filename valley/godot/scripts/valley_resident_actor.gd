@@ -2359,7 +2359,21 @@ func set_force_blink_preview(enabled: bool) -> void:
 	_sync_voxel_rig(0.0, true)
 
 
+var _cam_angles_synced_once: bool = false
+var _last_shadow_opacity_scale: float = -1.0
+
+
+func _set_shadow_opacity(val: float) -> void:
+	if shadow_mat == null or is_equal_approx(val, _last_shadow_opacity_scale):
+		return
+	_last_shadow_opacity_scale = val
+	shadow_mat.set_shader_parameter("opacity_scale", val)
+
+
 func sync_to_camera(p_pitch_deg: float, p_yaw_deg: float) -> void:
+	if _cam_angles_synced_once and is_equal_approx(p_pitch_deg, cam_pitch_deg) and is_equal_approx(p_yaw_deg, cam_yaw_deg):
+		return
+	_cam_angles_synced_once = true
 	cam_pitch_deg = p_pitch_deg
 	cam_yaw_deg = p_yaw_deg
 	if (state == State.STANDING or (state == State.DRIVEN and not _driven_moving)) and _has_world_facing:
@@ -2546,8 +2560,7 @@ func apply_driven_motion(new_anchor: Vector3, facing_xz: Vector2, moved_m: float
 	position = current_anchor_pos
 	if shadow_mi != null:
 		shadow_mi.position.y = 0.022
-	if shadow_mat != null:
-		shadow_mat.set_shader_parameter("opacity_scale", 1.0)
+	_set_shadow_opacity(1.0)
 	_voxel_squash_scale = Vector3.ONE
 	_sync_selection_ring_position(0.0)
 	var cur_f: int = Engine.get_process_frames()
@@ -2586,8 +2599,7 @@ func apply_cliff_hop_pose(world_pos: Vector3, facing_xz: Vector2, u: float, is_u
 	sprite_mi.position = Vector3.ZERO
 	var h_above := maxf(0.0, world_pos.y - ground_y_below)
 	shadow_mi.position.y = clampf(ground_y_below - world_pos.y, -4.2, 0.0) + 0.022
-	if shadow_mat != null:
-		shadow_mat.set_shader_parameter("opacity_scale", clampf(1.0 - minf(h_above * 0.24, 0.56), 0.36, 1.0))
+	_set_shadow_opacity(clampf(1.0 - minf(h_above * 0.24, 0.56), 0.36, 1.0))
 	if t >= 0.999:
 		_voxel_squash_scale = Vector3.ONE
 	else:
@@ -3189,7 +3201,7 @@ func _process(delta: float) -> void:
 		sprite_mi.position = Vector3(cos(yaw), 0, -sin(yaw)) * weight
 		position = current_anchor_pos
 		shadow_mi.position.y = 0.022
-		shadow_mat.set_shader_parameter("opacity_scale", 1.0)
+		_set_shadow_opacity(1.0)
 		_sync_selection_ring_position(0.0)
 		_apply_camera_orientation(0.0)
 		_sync_attachments_transform()
@@ -3275,7 +3287,7 @@ func _process(delta: float) -> void:
 		# 锁定 1.0 整数纹理比例，杜绝非整数缩放导致最近邻采样在眼部/嘴部吃掉 1px 像素行
 		sprite_mi.scale = Vector3.ONE
 		shadow_mi.position.y = 0.022 - hop_y * 0.92
-		shadow_mat.set_shader_parameter("opacity_scale", clampf(1.0 - hop_y * 1.4, 0.35, 1.0))
+		_set_shadow_opacity(clampf(1.0 - hop_y * 1.4, 0.35, 1.0))
 		_sync_selection_ring_position(hop_y)
 		_apply_camera_orientation(0.0)
 		_sync_attachments_transform(0.0)

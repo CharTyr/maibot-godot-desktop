@@ -647,7 +647,7 @@ func _build_viewport_pipeline() -> void:
 func _build_environment_and_lights() -> void:
 	var env: Environment = Environment.new()
 	env.background_mode = Environment.BG_COLOR
-	env.background_color = Color("#171210")
+	env.background_color = Color("#221A17")
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
 	env.ambient_light_sky_contribution = 0.0
 	env.reflected_light_source = Environment.REFLECTION_SOURCE_DISABLED
@@ -1649,7 +1649,8 @@ func sync_atmosphere_uniforms(override_hour: float = -1.0) -> void:
 	if world_env != null and world_env.environment != null:
 		var bg_col: Color
 		if is_in:
-			bg_col = Color("#1B1513").lerp(Color("#191312"), dusk_w).lerp(Color("#120F12"), night_w)
+			# Warm charcoal indoor surround (#221A17) synced in lockstep with outline_post.gdshader indoorRoomMask
+			bg_col = Color("#221A17").lerp(Color("#201815"), dusk_w).lerp(Color("#1F1716"), night_w)
 		else:
 			var day_bg := ValleyBlockMaterialBinder.get_biome_bg_color(b_id)
 			var rain_bg := day_bg.darkened(0.18).lerp(Color("#4E6878"), 0.32)

@@ -1592,11 +1592,26 @@ void light() {
 			SPECULAR_LIGHT += sun_glint_col * (wet_sun_spark * clean_sh * 0.46);
 		}
 	} else {
+		// Crisp 3-band Bayer-dithered warm hearth pools matching toon_palette.gdshader,
+		// attenuated smoothly in bright midday sun so campfires/lamps never paint blurry lime halos on green grass.
 		float a = clamp(ATTENUATION, 0.0, 1.0);
 		float s_att = (a * a * (3.0 - 2.0 * a));
-		float gloss_boost = 1.0 + wet_gloss * 0.42;
-		vec3 raw_e = LIGHT_COLOR * (s_att * 0.78 * gloss_boost);
-		DIFFUSE_LIGHT += raw_e / (vec3(1.0) + raw_e * 0.92);
+		float bayer_p = mv_bayer4x4_norm(ivec2(FRAGCOORD.xy)) * 0.075;
+		float qi = s_att + bayer_p;
+		float band = 0.0;
+		if (qi > 0.56) {
+			band = 0.84;
+		} else if (qi > 0.28) {
+			band = 0.46;
+		} else if (qi > 0.12) {
+			band = 0.19;
+		}
+		if (band > 0.0) {
+			float day_damp = mix(0.26, 1.0, smoothstep(0.08, 0.48, time_shade_bias));
+			float gloss_boost = 1.0 + wet_gloss * 0.42;
+			vec3 raw_e = LIGHT_COLOR * (band * 0.76 * gloss_boost * day_damp);
+			DIFFUSE_LIGHT += raw_e / (vec3(1.0) + raw_e * 0.92);
+		}
 		if (wet_gloss > 0.02) {
 			float ac_u = LIGHT.x * 3.8;
 			float across = exp(-(ac_u * ac_u));

@@ -117,6 +117,10 @@ var _plaque_tex_cache: Dictionary = {} # "did|rev" -> ImageTexture
 var _water_time: float = 0.0
 var _tracked_hero: Variant = null
 var _tracked_npcs_ref: Dictionary = {}
+var _door_pts_buf: Array[Vector3] = []
+var _last_door_actor_sig: Vector3 = Vector3(INF, INF, INF)
+var _last_door_actor_cnt: int = -1
+var _doors_animating: bool = false
 var _bound_map_id: int = 0
 var _bound_reset_epoch: int = -1
 var _ghost_node: Node3D = null
@@ -1422,18 +1426,28 @@ func _process(delta: float) -> void:
 			var pulse := 0.70 + sin(_water_time * 4.2) * 0.08
 			_mat_water.albedo_color = Color("#74D2E4", pulse)
 	if not _door_entries.is_empty():
-		var pts: Array[Vector3] = []
+		_door_pts_buf.clear()
+		var pos_sum := Vector3.ZERO
 		if _tracked_hero != null and is_instance_valid(_tracked_hero):
-			pts.append(_tracked_hero.get("current_anchor_pos") as Vector3)
+			var hp: Vector3 = _tracked_hero.get("current_anchor_pos") as Vector3
+			_door_pts_buf.append(hp)
+			pos_sum += hp
 		for nv in _tracked_npcs_ref.values():
 			if nv != null and is_instance_valid(nv) and bool(nv.get("visible")):
-				pts.append(nv.get("current_anchor_pos") as Vector3)
-		tick_doors_for_actors(pts, dt)
+				var np: Vector3 = nv.get("current_anchor_pos") as Vector3
+				_door_pts_buf.append(np)
+				pos_sum += np
+		var cnt := _door_pts_buf.size()
+		if _doors_animating or cnt != _last_door_actor_cnt or pos_sum.distance_squared_to(_last_door_actor_sig) > 0.0001:
+			_last_door_actor_cnt = cnt
+			_last_door_actor_sig = pos_sum
+			tick_doors_for_actors(_door_pts_buf, dt)
 
 
 func tick_doors_for_actors(actor_positions: Array[Vector3], delta: float) -> void:
 	## Smoothly swings unbolted `SHAPE_DOOR` leaves open to 82 deg when any actor approaches <= 1.55m!
 	var k := 1.0 - exp(-10.5 * maxf(0.001, delta))
+	var any_moving := false
 	for ck_k in _door_entries.keys():
 		var arr: Array = _door_entries[ck_k] as Array
 		for rec_v in arr:
@@ -1446,8 +1460,9 @@ func tick_doors_for_actors(actor_positions: Array[Vector3], delta: float) -> voi
 			var target_a := 0.0
 			if not bolted:
 				for ap in actor_positions:
-					var d_xz := Vector2(ap.x - wp.x, ap.z - wp.z).length()
-					if d_xz <= 1.55 and absf(ap.y - (wp.y - 0.5)) <= 1.65:
+					var dx := ap.x - wp.x
+					var dz := ap.z - wp.z
+					if (dx * dx + dz * dz) <= 2.4025 and absf(ap.y - (wp.y - 0.5)) <= 1.65:
 						target_a = deg_to_rad(82.0)
 						break
 			var cur_a := float(rec.get("cur_angle", 0.0))
@@ -1455,8 +1470,11 @@ func tick_doors_for_actors(actor_positions: Array[Vector3], delta: float) -> voi
 				cur_a = lerpf(cur_a, target_a, k)
 				if absf(cur_a - target_a) <= 0.004:
 					cur_a = target_a
+				else:
+					any_moving = true
 				rec["cur_angle"] = cur_a
 				leaf_n.rotation.y = float(rec["base_yaw"]) + cur_a
+	_doors_animating = any_moving
 
 
 func get_door_swing_deg(vpos: Vector3i) -> float:

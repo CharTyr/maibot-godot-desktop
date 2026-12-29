@@ -13,6 +13,7 @@ class_name IsleHarborPeers
 const IsleTileMapScript = preload("res://scripts/isle/world/isle_tile_map.gd")
 const IsleHarborGenScript = preload("res://scripts/isle/world/isle_harbor_gen.gd")
 const IsleHarborIdentityScript = preload("res://scripts/isle/social/isle_harbor_identity.gd")
+const IsleHarborNetClientScript = preload("res://scripts/isle/social/isle_harbor_net_client.gd")
 const IsleItemModelForgeScript = preload("res://scripts/isle/world/isle_item_model_forge.gd")
 const Seating = preload("res://scripts/isle/world/isle_seating.gd")
 const VoxelPaintBookScript = preload("res://scripts/voxel_character/voxel_paint_book.gd")
@@ -47,8 +48,11 @@ var _spawn_queue := {} # fp_id -> pending peer state, updated by live events bef
 var _hydration_queue: Array[String] = [] # fp_id waiting to apply downloaded VoxelPaintBook
 var _plain_template_book: RefCounted = null
 var _plain_template_recipe: Dictionary = {}
+var _shared_books_by_hash: Dictionary = {} # appearance_hash -> immutable VoxelPaintBook (bounded LRU 48)
+var _shared_books_lru: Array[String] = []
 var _cam_pitch_deg: float = -28.5
 var _cam_yaw_deg: float = 0.0
+var _cam_angles_dirty: bool = true
 var _last_emitted_cafe_count: int = -1
 
 # Observability counters for automated performance regression checks
@@ -87,7 +91,7 @@ func ensure_peers_root(parent_node: Node3D) -> Node3D:
 
 
 static func normalize_zone(raw_zone: String) -> String:
-	return preload("res://scripts/isle/social/isle_harbor_net_client.gd").normalize_zone(raw_zone)
+	return IsleHarborNetClientScript.normalize_zone(raw_zone)
 
 
 func get_local_zone() -> String:
@@ -173,7 +177,7 @@ func _zone_coords_to_world(zone_id: String, cx: float, cz: float) -> Vector3:
 	if zone_id != "outdoors":
 		var wp := Vector3(clampf(cx, -14.5, 14.5), 0.0, clampf(cz, -11.5, 11.5))
 		if get_local_zone() == zone_id and kernel != null and is_instance_valid(kernel):
-			var ist: Variant = kernel.get("interior_stage")
+			var ist: Variant = kernel.get("_interior_stage")
 			if ist != null and is_instance_valid(ist) and bool(ist.get("is_active")):
 				var walk_v: Variant = ist.get("walk")
 				if walk_v != null and walk_v.has_method("clamp_to_nearest_walkable"):
@@ -379,6 +383,9 @@ func is_seat_occupied_by_peer(seat_uid: String) -> bool:
 
 
 func sync_camera_angles(pitch_deg: float, yaw_deg: float) -> void:
+	if not _cam_angles_dirty and is_equal_approx(pitch_deg, _cam_pitch_deg) and is_equal_approx(yaw_deg, _cam_yaw_deg):
+		return
+	_cam_angles_dirty = false
 	_cam_pitch_deg = pitch_deg
 	_cam_yaw_deg = yaw_deg
 	for pd_v in _peers.values():
@@ -428,15 +435,15 @@ func _get_harbor_nav() -> RefCounted:
 func _ensure_plain_default_book() -> RefCounted:
 	if _plain_template_book == null:
 		_plain_template_book = VoxelBridgeScript.book_for_builtin("clover")
+		_plain_template_book.set_meta("_shared_tex_key", "plain_clover")
 		_plain_template_recipe = VoxelBridgeScript.default_maimai_recipe()
 	return _plain_template_book
 
 
 func _clone_plain_default_book() -> RefCounted:
-	var tmpl := _ensure_plain_default_book()
-	var fresh := VoxelPaintBookScript.new(false)
-	fresh.restore(tmpl.call("snapshot") as Dictionary)
-	return fresh
+	## Remote peers never mutate their plain VoxelPaintBook in-place (hydration/blocking replaces voxel_book),
+	## so sharing the immutable template + its GPU ImageTexture bundle avoids 60x snapshot/restore & VRAM bloat.
+	return _ensure_plain_default_book()
 
 
 func _apply_plain_default_book(pd: Dictionary) -> void:
@@ -752,9 +759,9 @@ func apply_peer_move(msg: Dictionary) -> void:
 			for item in (wire_wps_v as Array):
 				if item is Array and (item as Array).size() >= 2:
 					path_wps.append(_zone_coords_to_world(next_zone, float((item as Array)[0]), float((item as Array)[1])))
-		if path_wps.is_empty() and get_local_zone() == next_zone and kernel != null:
-			var ist: Variant = kernel.get("interior_stage")
-			if ist != null and bool(ist.get("is_active")):
+		if path_wps.is_empty() and get_local_zone() == next_zone and kernel != null and is_instance_valid(kernel):
+			var ist: Variant = kernel.get("_interior_stage")
+			if ist != null and is_instance_valid(ist) and bool(ist.get("is_active")):
 				var walk_v: Variant = ist.get("walk")
 				if walk_v != null and walk_v.has_method("find_path_world"):
 					var ir: Dictionary = walk_v.call("find_path_world", cur_wp, target_wp) as Dictionary
@@ -910,7 +917,7 @@ func _resolve_harbor_seat_uid(seat_uid: String, zone_id: String = "outdoors") ->
 	if (parts.size() >= 2 and parts[0] == "cafe") or zone_id != "outdoors":
 		if get_local_zone() != zone_id or kernel == null or not is_instance_valid(kernel):
 			return {}
-		var ist: Variant = kernel.get("interior_stage")
+		var ist: Variant = kernel.get("_interior_stage")
 		if ist == null or not is_instance_valid(ist) or not bool(ist.get("is_active")):
 			return {}
 		if zone_id != "cafe":
@@ -1212,10 +1219,21 @@ func step_hydration_budget(cam_world_pos: Vector3, budget := MAX_HYDRATIONS_PER_
 		var blob_d: Dictionary = net_client.call("get_cached_blob", ahash) as Dictionary
 		if blob_d.is_empty():
 			continue
-		var book := VoxelPaintBookScript.new(false)
-		if not book.from_voxel_dict(blob_d, true):
-			pd["hydrated_hash"] = ahash # Mark bad blob handled so we don't spin forever
-			continue
+		var book: RefCounted = _shared_books_by_hash.get(ahash, null) as RefCounted
+		if book == null:
+			var fresh_b := VoxelPaintBookScript.new(false)
+			if not fresh_b.from_voxel_dict(blob_d, true):
+				pd["hydrated_hash"] = ahash # Mark bad blob handled so we don't spin forever
+				continue
+			fresh_b.set_meta("_shared_tex_key", "hb:" + ahash)
+			if _shared_books_by_hash.size() >= 48 and not _shared_books_lru.is_empty():
+				_shared_books_by_hash.erase(_shared_books_lru.pop_front())
+			_shared_books_by_hash[ahash] = fresh_b
+			_shared_books_lru.append(ahash)
+			book = fresh_b
+		else:
+			_shared_books_lru.erase(ahash)
+			_shared_books_lru.append(ahash)
 		var act := _safe_actor(pd.get("actor", null))
 		if act != null:
 			act.voxel_book = book
@@ -1296,21 +1314,51 @@ func _is_world_pos_on_screen(cam: Camera3D, wp: Vector3) -> bool:
 func update_visibility_sleep(cam_override: Camera3D = null, changed: Array = []) -> void:
 	var cam := cam_override if cam_override != null else _get_active_camera()
 	var local_z := get_local_zone()
+	var has_cam := cam != null and is_instance_valid(cam)
+	var is_ortho := has_cam and cam.projection == Camera3D.PROJECTION_ORTHOGONAL
+	var cam_inv := Transform3D.IDENTITY
+	var half_w := 18.0
+	var half_h := 14.0
+	var cam_far := 120.0
+	var focus := Vector3.ZERO
+	if is_ortho:
+		cam_inv = cam.global_transform.affine_inverse()
+		half_h = cam.size * 0.5 + OFFSCREEN_MARGIN_M
+		var aspect := 1.59
+		var vp := cam.get_viewport()
+		if vp != null:
+			var vr := vp.get_visible_rect().size
+			if vr.y > 1.0:
+				aspect = vr.x / vr.y
+		half_w = cam.size * 0.5 * aspect + OFFSCREEN_MARGIN_M
+		cam_far = cam.far
+	elif not has_cam:
+		focus = _get_camera_focus_pos()
 	for pd_v in (_peers.values() if changed.is_empty() else changed):
 		var pd := pd_v as Dictionary
 		var pz := normalize_zone(String(pd.get("zone", "outdoors")))
 		var same_zone := (pz == local_z)
 		var wp: Vector3 = pd["world_pos"] as Vector3
-		var on_scr := same_zone and _is_world_pos_on_screen(cam, wp)
+		var on_scr := false
+		if same_zone:
+			if is_ortho:
+				var local_p := cam_inv * wp
+				on_scr = absf(local_p.x) <= half_w and absf(local_p.y) <= half_h and local_p.z <= 12.0 and local_p.z >= -cam_far
+			elif has_cam:
+				on_scr = (not cam.is_position_behind(wp)) and cam.is_position_in_frustum(wp)
+			else:
+				on_scr = absf(wp.x - focus.x) <= 18.0 and absf(wp.z - focus.z) <= 14.0
 		var want_sleep := not on_scr
 		var was_sleep := bool(pd.get("sleeping", false))
 		pd["sleeping"] = want_sleep
 		var act := _safe_actor(pd.get("actor", null))
 		if act != null:
-			act.visible = same_zone
+			if act.visible != same_zone:
+				act.visible = same_zone
 			var want_occ := (not want_sleep) and local_z == "outdoors"
 			if want_sleep:
-				act.set_occlusion_hint(false)
+				if act._voxel_occlusion_enabled:
+					act.set_occlusion_hint(false)
 				if not was_sleep or act.is_processing():
 					act.set_process(false)
 					act.set_meta("harbor_sleeping", true)
@@ -1325,6 +1373,9 @@ func update_visibility_sleep(cam_override: Camera3D = null, changed: Array = [])
 					act.sync_to_camera(_cam_pitch_deg, _cam_yaw_deg)
 					if not act.is_seated_or_seating():
 						act.apply_driven_motion(wp, pd["facing_xz"] as Vector2, 0.0, 0.0)
+						pd["_last_driven_pos"] = wp
+						pd["_last_driven_facing"] = pd["facing_xz"]
+						pd["_was_moving"] = false
 					var bub_v: Variant = act.get("active_bubble_info")
 					if bub_v is Dictionary and not (bub_v as Dictionary).is_empty() and kernel != null and kernel.get("ui_root") != null:
 						var wbo: Variant = kernel.get("ui_root").get("world_bubble_overlay")
@@ -1332,7 +1383,8 @@ func update_visibility_sleep(cam_override: Camera3D = null, changed: Array = [])
 							wbo.call("notify_actors_changed")
 				# Couple voxel_occlusion.gdshader silhouette strictly to on-screen awake outdoor peers
 				# (0 overlay draw passes off-screen or indoors; auto-updates actor_floor_y across elevation tiers!)
-				act.set_occlusion_hint(want_occ)
+				if act._voxel_occlusion_enabled != want_occ or (want_occ and not is_equal_approx(wp.y, act._last_voxel_occ_floor_y)):
+					act.set_occlusion_hint(want_occ)
 		var bob := _safe_node3d(pd.get("bobber_node", null))
 		if bob != null:
 			bob.visible = same_zone and (not want_sleep)
@@ -1447,10 +1499,21 @@ func tick_peers(delta: float, cam_override: Camera3D = null) -> void:
 		if act != null:
 			var wp_now: Vector3 = pd["world_pos"] as Vector3
 			if sleeping:
-				act.position = wp_now
-				act.current_anchor_pos = wp_now
+				if not act.position.is_equal_approx(wp_now):
+					act.position = wp_now
+					act.current_anchor_pos = wp_now
 			elif not act.is_seated_or_seating():
-				act.apply_driven_motion(wp_now, pd["facing_xz"] as Vector2, moved_m, run_ratio)
+				var fac_now: Vector2 = pd["facing_xz"] as Vector2
+				var moving_now := moved_m > 0.0008
+				var was_moving := bool(pd.get("_was_moving", true))
+				var last_p: Variant = pd.get("_last_driven_pos", null)
+				var last_f: Variant = pd.get("_last_driven_facing", null)
+				var dirty_motion := moving_now or was_moving or not (last_p is Vector3 and (last_p as Vector3).is_equal_approx(wp_now)) or not (last_f is Vector2 and (last_f as Vector2).is_equal_approx(fac_now))
+				if dirty_motion:
+					act.apply_driven_motion(wp_now, fac_now, moved_m, run_ratio)
+					pd["_last_driven_pos"] = wp_now
+					pd["_last_driven_facing"] = fac_now
+					pd["_was_moving"] = moving_now
 
 	# 2. Update off-screen sleep state from live camera frustum
 	update_visibility_sleep(cam_override)

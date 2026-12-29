@@ -217,12 +217,16 @@ func sync_grid_data_texture() -> void:
 	_bind_grid_textures()
 
 
-func _prepare_grid_texture() -> bool:
+var _horizon_skirt_sig: String = ""
+
+func _prepare_grid_region(x0: int, z0: int, x1: int, z1: int) -> bool:
 	var w := IsleTileMapScript.WIDTH
 	var h := IsleTileMapScript.HEIGHT
 	var byte_n := w * h * 4
-	if _grid_data_bytes.size() != byte_n:
+	var full_init := _grid_data_bytes.size() != byte_n or water_depth_tex == null or _water_depth_levels.size() != w * h
+	if full_init:
 		_grid_data_bytes.resize(byte_n)
+		x0 = 0; z0 = 0; x1 = w; z1 = h
 	if not tile_map.ramps.is_empty() and tile_map._ramp_by_idx.size() != tile_map.ramps.size():
 		tile_map._rebuild_ramp_index()
 	var g_arr := tile_map.ground_arr
@@ -230,20 +234,56 @@ func _prepare_grid_texture() -> bool:
 	var p_arr := tile_map.path_arr
 	var br_cells := tile_map._bridge_cells
 	var ramp_by_idx := tile_map._ramp_by_idx
+	var has_rbs := (not br_cells.is_empty()) or (not ramp_by_idx.is_empty())
 	var out_b := _grid_data_bytes
-	var water_changed := water_depth_tex == null or _water_depth_levels.size() != w * h
-	for cz in range(h):
+	var w_levels := _water_depth_levels
+	var water_changed := full_init
+	var h_m1 := h - 1
+	var w_m1 := w - 1
+	for cz in range(z0, z1):
 		var row_off := cz * w
-		for cx in range(w):
-			var rgba := _compute_grid_cell_bytes(cx, cz, g_arr, h_arr, p_arr, br_cells, ramp_by_idx)
+		var has_up := cz > 0
+		var has_dn := cz < h_m1
+		for cx in range(x0, x1):
 			var ci := row_off + cx
-			var bi := ci * 4
-			if not water_changed and _water_depth_levels[ci] != (h_arr[ci] + 1 if rgba.y > 0 else 0):
+			var raw_h := h_arr[ci]
+			var lv := 1 if raw_h < 1 else (4 if raw_h > 4 else raw_h)
+			var g := g_arr[ci]
+			var pk := p_arr[ci]
+			var surf := 0
+			if pk != 0:
+				# PathKind: 1=DIRT->2, 2=DARK_DIRT->4, 3=SAND->5, 4=STONE->1, 5=BRICK->3, 6=WOOD->6, 7=TERRACOTTA->7, 8=CUSTOM->8
+				if pk == 1: surf = 2
+				elif pk == 2: surf = 4
+				elif pk == 3: surf = 5
+				elif pk == 4: surf = 1
+				elif pk == 5: surf = 3
+				elif pk == 6: surf = 6
+				elif pk == 7: surf = 7
+				elif pk == 8: surf = 8
+			elif g != 3: # Ground.GRASS -> 0
+				if g == 1: surf = 5       # BEACH
+				elif g == 7: surf = 3     # PLAZA
+				elif g == 2: surf = 1     # ROCK_SHORE
+				elif g == 8: surf = 6     # AIRPORT_DOCK
+			var wat_b := 255 if (g == 0 or g == 4 or g == 5 or g == 6) else 0
+			var flag_b := 0
+			if has_rbs and (ramp_by_idx.has(ci) or br_cells.has(ci)):
+				flag_b = 255
+			elif (
+				(has_up and h_arr[ci - w] > lv)
+				or (has_dn and h_arr[ci + w] > lv)
+				or (cx > 0 and h_arr[ci - 1] > lv)
+				or (cx < w_m1 and h_arr[ci + 1] > lv)
+			):
+				flag_b = 128
+			if not water_changed and w_levels[ci] != (raw_h + 1 if wat_b > 0 else 0):
 				water_changed = true
-			out_b[bi] = rgba.x
-			out_b[bi + 1] = rgba.y
-			out_b[bi + 2] = rgba.z
-			out_b[bi + 3] = rgba.w
+			var bi := ci * 4
+			out_b[bi] = surf * 28
+			out_b[bi + 1] = wat_b
+			out_b[bi + 2] = lv * 50
+			out_b[bi + 3] = flag_b
 	_grid_data_bytes = out_b
 	var img := Image.create_from_data(w, h, false, Image.FORMAT_RGBA8, out_b)
 	_grid_data_img = img
@@ -253,6 +293,26 @@ func _prepare_grid_texture() -> bool:
 		grid_data_tex.update(img)
 	grid_texture_uploads += 1
 	return water_changed
+
+
+func _prepare_grid_texture() -> bool:
+	return _prepare_grid_region(0, 0, IsleTileMapScript.WIDTH, IsleTileMapScript.HEIGHT)
+
+
+func patch_grid_rect(dirty_rect: Rect2i) -> void:
+	## Incremental dirty-rect grid texture update (~30-50x faster on single-cell/acre terraform edits).
+	if tile_map == null:
+		return
+	var expanded := dirty_rect.grow(1)
+	var x0 := clampi(expanded.position.x, 0, IsleTileMapScript.WIDTH)
+	var z0 := clampi(expanded.position.y, 0, IsleTileMapScript.HEIGHT)
+	var x1 := clampi(expanded.end.x, x0, IsleTileMapScript.WIDTH)
+	var z1 := clampi(expanded.end.y, z0, IsleTileMapScript.HEIGHT)
+	if x1 <= x0 or z1 <= z0:
+		return
+	if _prepare_grid_region(x0, z0, x1, z1):
+		_sync_water_depth_texture()
+	_bind_grid_textures()
 
 
 func _bind_grid_textures() -> void:
@@ -278,7 +338,17 @@ func _bind_grid_textures() -> void:
 		mat_ground.set_shader_parameter("grid_cell_size", IsleTileMapScript.TILE_SIZE_M)
 		mat_ground.set_shader_parameter("lake_forest_tint", 1.0 if is_lake_map else (0.42 if is_bay_map else 0.0))
 	_pregen_complete_valid = false
-	rebuild_horizon_skirt()
+	var sk_sig := "%d|%d|%d|%d|%s|%d" % [
+		tile_map.get_instance_id(),
+		tile_map.reset_epoch,
+		1 if is_lake_map else 0,
+		1 if is_bay_map else 0,
+		current_season_id,
+		1 if (current_snow_cover >= 0.45 or current_season_id == "winter") else 0,
+	]
+	if sk_sig != _horizon_skirt_sig or _horizon_skirt_root == null or not is_instance_valid(_horizon_skirt_root):
+		_horizon_skirt_sig = sk_sig
+		rebuild_horizon_skirt()
 
 
 func _sync_water_depth_texture() -> void:

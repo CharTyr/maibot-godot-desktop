@@ -84,6 +84,7 @@ float wallpaper_tint(int motif, vec2 wall) {
 }
 varying float v_local_y;
 varying float v_world_y;
+varying flat float v_tier_y;
 varying vec3 v_world_pos;
 
 float bayer2x2_norm(ivec2 sp) {
@@ -129,7 +130,7 @@ vec2 evalIndoorFurnitureDaylight(vec3 world_p, bool need_direct_sun) {
 		}
 		vec3 wp = indoor_win_pos_rot[i].xyz;
 		float wyaw = indoor_win_pos_rot[i].w;
-		vec2 wn_xz = vec2(sin(wyaw), cos(wyaw));
+		vec2 wn_xz = vec2(mv_fast_sin(wyaw), mv_fast_cos(wyaw));
 		vec2 wt_xz = vec2(wn_xz.y, -wn_xz.x);
 		vec4 wsz = indoor_win_size[i];
 
@@ -209,6 +210,22 @@ void vertex() {
 	vec3 world_pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	v_world_y = world_pos.y;
 	v_world_pos = world_pos;
+	float base_y = (MODEL_MATRIX * vec4(0.0, 0.0, 0.0, 1.0)).y;
+	if (base_y < -0.08) {
+		v_tier_y = -0.18;
+	} else if (base_y < 0.66) {
+		v_tier_y = 0.0;
+	} else if (base_y < 3.10) {
+		v_tier_y = round(base_y / 1.32) * 1.32;
+	} else if (abs(base_y - 3.28) < 0.24) {
+		v_tier_y = 3.28;
+	} else if (abs(base_y - 4.88) < 0.30 || abs(base_y - 6.20) < 0.30 || abs(base_y - 7.52) < 0.30) {
+		v_tier_y = round((base_y - 4.88) / 1.32) * 1.32 + 4.88;
+	} else if (abs(base_y - 8.16) < 0.30 || abs(base_y - 9.48) < 0.30) {
+		v_tier_y = round((base_y - 8.16) / 1.32) * 1.32 + 8.16;
+	} else {
+		v_tier_y = -999.0;
+	}
 
 	if (wind_sway) {
 		float clk = mv_climate.w;
@@ -355,9 +372,14 @@ void light() {
 			vec3 gb_lin = mv_srgb_to_lin(ground_bounce.rgb);
 			ramp_col *= mix(vec3(1.0), vec3(0.76, 0.79, 0.84), crevice * 0.64);
 			ramp_col = mix(ramp_col, ramp_col * 0.62 + gb_lin * 0.46, bounce * 0.50);
-		} else if (ghost_mix < 0.01 && emissive_strength < 0.05 && v_world_y >= -0.02 && v_world_y < 0.16) {
-			float ground_anchor = 1.0 - smoothstep(0.0, 0.16, v_world_y);
-			ramp_col *= mix(vec3(1.0), vec3(0.90, 0.91, 0.96), ground_anchor * 0.36);
+		} else if (ghost_mix < 0.01 && emissive_strength < 0.05 && v_local_y < 0.22 && v_tier_y > -100.0) {
+			// Elevation-independent 1-2px contact crevice AO across Beach (-0.18m), L1 (0.0m), L2 (1.32m), L3 (2.64m),
+			// and flat-parapet rooftops (3.28m / 4.88m..9.48m) using vertex-computed MODEL_MATRIX[3].y tier floor.
+			float h_tier = v_world_y - v_tier_y;
+			if (h_tier >= -0.04 && h_tier < 0.20) {
+				float ground_anchor = 1.0 - smoothstep(0.0, 0.20, max(h_tier, 0.0));
+				ramp_col *= mix(vec3(1.0), vec3(0.82, 0.84, 0.90), ground_anchor * 0.52);
+			}
 		}
 		if (!indoor_gi_active && emissive_strength < 0.05) {
 			ramp_col *= mix(vec3(1.0), vec3(0.70, 0.80, 0.94), valley_cloud(v_world_pos.xz));

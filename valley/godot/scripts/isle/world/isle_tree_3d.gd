@@ -351,7 +351,7 @@ static func _add_rooted_trunk_base(
 		Vector2(base_r * 1.32,  0.02),
 		Vector2(base_r * 1.12,  0.16),
 		Vector2(base_r * 0.96,  0.38),
-	], bark_ramp, 12, Vector3(0.0, rad_to_deg(yaw_off), 0.0), ribs, 0.11, "palette", false, false)
+	], bark_ramp, 8, Vector3(0.0, rad_to_deg(yaw_off), 0.0), ribs, 0.11, "palette", false, false)
 
 	var n_shoulders: int = mini(3, maxi(2, spur_count - 1))
 	for i in range(n_shoulders):
@@ -365,7 +365,7 @@ static func _add_rooted_trunk_base(
 			orig + Vector3(ca * reach, -0.09, sa * reach),
 		]
 		var rads: Array[float] = [base_r * 0.44, base_r * 0.34, base_r * 0.19]
-		Sculpt.add_tube_path(sctx, pts, rads, bark_ramp, 7, 2, false, false, Vector2(1.0, 0.72), "palette")
+		Sculpt.add_tube_path(sctx, pts, rads, bark_ramp, 5, 2, false, false, Vector2(1.0, 0.72), "palette")
 
 
 static func _add_snow_cap(sctx: Sculpt.SculptCtx, center: Vector3, radii: Vector3, phase: float) -> void:
@@ -377,8 +377,8 @@ static func _add_snow_cap(sctx: Sculpt.SculptCtx, center: Vector3, radii: Vector
 		Vector3(radii.x * 0.78, maxf(radii.y * 0.42, 0.16), radii.z * 0.78),
 		"wall_sky",
 		Vector3.ZERO,
-		5,
-		9,
+		4,
+		6,
 		0.08,
 		phase,
 		0.55,
@@ -440,7 +440,7 @@ static func _build_lake_spruce(sctx: Sculpt.SculptCtx, r_top: String, r_mid: Str
 		Vector3(-0.04 * flip, 3.65, 0.03),
 		Vector3(0.02 * flip, 5.55, 0.0),
 	]
-	Sculpt.add_tube_path(sctx, trunk_pts, [0.40, 0.31, 0.19, 0.07], "wood_dark", 8, 3, false, true, Vector2.ONE, "palette")
+	Sculpt.add_tube_path(sctx, trunk_pts, [0.40, 0.31, 0.19, 0.07], "wood_dark", 6, 2, false, true, Vector2.ONE, "palette")
 
 	# 4 lush sweeping bough tiers (5 broad overlapping angled wing-puffs per whorl — zero rigid cone!)
 	var tier_specs: Array[Array] = [
@@ -460,7 +460,7 @@ static func _build_lake_spruce(sctx: Sculpt.SculptCtx, r_top: String, r_mid: Str
 		var ramp_lo: String = String(ts[6])
 		var ramp_hi: String = String(ts[7])
 		# Core heart puff inside the whorl prevents hollow gaps between drooping boughs
-		Plant3D.add_foliage_puff(sctx, Vector3(0.0, ty + 0.12, 0.0), Vector3(ring_r * 0.72, ry * 0.92, ring_r * 0.70), ramp_lo, Vector3.ZERO, 5, 9, 0.08, float(ti) * 1.4, 0.78, "foliage")
+		Plant3D.add_foliage_puff(sctx, Vector3(0.0, ty + 0.12, 0.0), Vector3(ring_r * 0.72, ry * 0.92, ring_r * 0.70), ramp_lo, Vector3.ZERO, 4, 6, 0.08, float(ti) * 1.4, 0.78, "foliage")
 		for bi in range(cnt):
 			var ang: float = a0 + TAU * float(bi) / float(cnt) + sin(float(ti * 3 + bi)) * 0.12
 			var ca: float = cos(ang)
@@ -469,14 +469,14 @@ static func _build_lake_spruce(sctx: Sculpt.SculptCtx, r_top: String, r_mid: Str
 			var bpos := Vector3(ca * reach * 0.74, ty - 0.10 + (0.08 if bi % 2 == 0 else -0.05), sa * reach * 0.74)
 			var use_r: String = ramp_hi if (bi % 2 == 0 or sa < 0.0) else ramp_lo
 			var yaw_d: float = rad_to_deg(-ang)
-			Plant3D.add_foliage_puff(sctx, bpos, Vector3(rx * 1.08, ry, rx * 0.88), use_r, Vector3(0.0, yaw_d, -14.0), 6, 9, 0.10, float(ti * 5 + bi), 0.74, "foliage")
+			Plant3D.add_foliage_puff(sctx, bpos, Vector3(rx * 1.08, ry, rx * 0.88), use_r, Vector3(0.0, yaw_d, -14.0), 4, 6, 0.10, float(ti * 5 + bi), 0.74, "foliage")
 		# Broad velvety winter snow shelf crowning each spruce tier smoothly (zero polka-dot speckles!)
 		if snow:
 			_add_snow_cap(sctx, Vector3(0.0, ty + 0.10, 0.02), Vector3(ring_r * 1.08, ry * 0.82, ring_r * 1.02), float(ti) * 2.7)
 
 	# Graceful asymmetric spire leader tip
 	var tip_c := Vector3(0.04 * flip, 6.26, 0.0)
-	Plant3D.add_foliage_puff(sctx, tip_c, Vector3(0.46, 0.84, 0.44), r_top, Vector3(0.0, 0.0, -4.0 * flip), 6, 9, 0.09, 9.2, 0.76, "foliage")
+	Plant3D.add_foliage_puff(sctx, tip_c, Vector3(0.46, 0.84, 0.44), r_top, Vector3(0.0, 0.0, -4.0 * flip), 4, 6, 0.09, 9.2, 0.76, "foliage")
 	if snow:
 		_add_snow_cap(sctx, tip_c + Vector3(0.0, 0.16, 0.0), Vector3(0.42, 0.48, 0.40), 11.4)
 
@@ -518,7 +518,7 @@ static func _build_lake_scots_pine(sctx: Sculpt.SculptCtx, r_top: String, r_mid:
 		var pr: Vector3 = p_sp[1] as Vector3
 		var pramp: String = String(p_sp[2])
 		var pph: float = float(p_sp[3])
-		Plant3D.add_foliage_puff(sctx, pc, pr, pramp, Vector3.ZERO, 6, 10, 0.09, pph, 0.66, "foliage")
+		Plant3D.add_foliage_puff(sctx, pc, pr, pramp, Vector3.ZERO, 4, 7, 0.09, pph, 0.66, "foliage")
 		if snow and pramp == r_top:
 			_add_snow_cap(sctx, pc, pr, pph + 1.0)
 
@@ -532,7 +532,7 @@ static func _build_lake_fir(sctx: Sculpt.SculptCtx, r_top: String, r_mid: String
 		Vector3( 0.03 * flip, 4.70, -0.02),
 		Vector3( 0.0, 6.45, 0.0),
 	]
-	Sculpt.add_tube_path(sctx, tr, [0.35, 0.24, 0.14, 0.05], "wood_dark", 7, 3, false, true, Vector2.ONE, "palette")
+	Sculpt.add_tube_path(sctx, tr, [0.35, 0.24, 0.14, 0.05], "wood_dark", 6, 2, false, true, Vector2.ONE, "palette")
 
 	var whorls: Array[Array] = [
 		[1.76, 1.24, 0.78, r_deep],
@@ -547,14 +547,14 @@ static func _build_lake_fir(sctx: Sculpt.SculptCtx, r_top: String, r_mid: String
 		var wr: float = float(w[1])
 		var wh: float = float(w[2])
 		var w_r: String = String(w[3])
-		Plant3D.add_foliage_puff(sctx, Vector3(0.0, wy, 0.0), Vector3(wr, wh, wr * 0.94), w_r, Vector3(0.0, float(wi) * 32.0 * flip, 0.0), 6, 10, 0.10, float(wi) * 2.1, 0.74, "foliage")
+		Plant3D.add_foliage_puff(sctx, Vector3(0.0, wy, 0.0), Vector3(wr, wh, wr * 0.94), w_r, Vector3(0.0, float(wi) * 32.0 * flip, 0.0), 4, 6, 0.10, float(wi) * 2.1, 0.74, "foliage")
 		for k in range(4):
 			var ang: float = float(wi) * 0.95 + TAU * float(k) / 4.0
 			var lp := Vector3(cos(ang) * wr * 0.54, wy - 0.12, sin(ang) * wr * 0.54)
-			Plant3D.add_foliage_puff(sctx, lp, Vector3(wr * 0.58, wh * 0.72, wr * 0.54), r_top if (k % 2 == 0) else w_r, Vector3.ZERO, 5, 8, 0.09, float(wi * 4 + k), 0.76, "foliage")
+			Plant3D.add_foliage_puff(sctx, lp, Vector3(wr * 0.58, wh * 0.72, wr * 0.54), r_top if (k % 2 == 0) else w_r, Vector3.ZERO, 3, 5, 0.09, float(wi * 4 + k), 0.76, "foliage")
 		if snow and wi >= 1:
 			_add_snow_cap(sctx, Vector3(0.0, wy + 0.12, 0.02), Vector3(wr * 0.96, wh * 0.68, wr * 0.92), float(wi) * 3.0)
-	Plant3D.add_foliage_puff(sctx, Vector3(0.0, 6.38, 0.0), Vector3(0.38, 0.82, 0.36), r_top, Vector3.ZERO, 5, 8, 0.08, 12.0, 0.80, "foliage")
+	Plant3D.add_foliage_puff(sctx, Vector3(0.0, 6.38, 0.0), Vector3(0.38, 0.82, 0.36), r_top, Vector3.ZERO, 4, 6, 0.08, 12.0, 0.80, "foliage")
 	if snow:
 		_add_snow_cap(sctx, Vector3(0.0, 6.46, 0.0), Vector3(0.34, 0.44, 0.32), 14.0)
 
@@ -621,7 +621,7 @@ static func _build_lake_birch(sctx: Sculpt.SculptCtx, r_top: String, r_mid: Stri
 		var cr: Vector3 = cl[1] as Vector3
 		var cram: String = String(cl[2])
 		var cph: float = float(cl[3])
-		Plant3D.add_foliage_puff(sctx, cc, cr, cram, Vector3.ZERO, 6, 10, 0.11, cph, 0.82, "foliage")
+		Plant3D.add_foliage_puff(sctx, cc, cr, cram, Vector3.ZERO, 4, 7, 0.11, cph, 0.82, "foliage")
 		if snow and cc.y >= 4.4:
 			_add_snow_cap(sctx, cc, cr, cph + 0.7)
 
@@ -659,7 +659,7 @@ static func _build_lake_maple(sctx: Sculpt.SculptCtx, r_top: String, r_mid: Stri
 		var tr: Vector3 = t_sp[1] as Vector3
 		var tramp: String = String(t_sp[2])
 		var tph: float = float(t_sp[3])
-		Plant3D.add_foliage_puff(sctx, tc, tr, tramp, Vector3.ZERO, 6, 10, 0.10, tph, 0.68, "foliage")
+		Plant3D.add_foliage_puff(sctx, tc, tr, tramp, Vector3.ZERO, 4, 7, 0.10, tph, 0.68, "foliage")
 		if snow and tc.y >= 4.1:
 			_add_snow_cap(sctx, tc, tr, tph + 0.5)
 
@@ -692,7 +692,7 @@ static func _build_lake_willow(sctx: Sculpt.SculptCtx, r_top: String, r_mid: Str
 		var dr: Vector3 = d_sp[1] as Vector3
 		var dram: String = String(d_sp[2])
 		var dph: float = float(d_sp[3])
-		Plant3D.add_foliage_puff(sctx, dc, dr, dram, Vector3.ZERO, 6, 10, 0.09, dph, 0.88, "foliage")
+		Plant3D.add_foliage_puff(sctx, dc, dr, dram, Vector3.ZERO, 4, 7, 0.09, dph, 0.88, "foliage")
 		if snow and dc.y >= 4.4:
 			_add_snow_cap(sctx, dc, dr, dph + 0.6)
 
@@ -706,7 +706,7 @@ static func _build_lake_willow(sctx: Sculpt.SculptCtx, r_top: String, r_mid: Str
 		var len_c: float = 1.66 + (0.36 if (ci % 3 == 0) else 0.0)
 		var yaw_c: float = rad_to_deg(atan2(ca, sa))
 		var use_r: String = r_top if (ci % 2 == 0) else r_mid
-		Plant3D.add_curved_leaf(sctx, orig_c, len_c, 0.46, 0.24, -0.10, Vector3(74.0, yaw_c, 0.0), use_r, "foliage", 5, 0.048, 0.16)
+		Plant3D.add_curved_leaf(sctx, orig_c, len_c, 0.46, 0.24, -0.10, Vector3(74.0, yaw_c, 0.0), use_r, "foliage", 3, 0.048, 0.16)
 
 
 # ==============================================================================
@@ -742,7 +742,7 @@ static func _build_island_oak(sctx: Sculpt.SculptCtx, r_top: String, r_mid: Stri
 		var pr: Vector3 = pf[1] as Vector3
 		var pramp: String = String(pf[2])
 		var pph: float = float(pf[3])
-		Plant3D.add_foliage_puff(sctx, pc, pr, pramp, Vector3.ZERO, 7, 11, 0.10, pph, 0.78, "foliage")
+		Plant3D.add_foliage_puff(sctx, pc, pr, pramp, Vector3.ZERO, 5, 8, 0.10, pph, 0.78, "foliage")
 		if snow and pc.y >= 4.4:
 			_add_snow_cap(sctx, pc, pr, pph + 0.6)
 
@@ -780,7 +780,7 @@ static func _build_island_banyan(sctx: Sculpt.SculptCtx, r_top: String, r_mid: S
 		var pr: Vector3 = pf[1] as Vector3
 		var pramp: String = String(pf[2])
 		var pph: float = float(pf[3])
-		Plant3D.add_foliage_puff(sctx, pc, pr, pramp, Vector3.ZERO, 6, 10, 0.10, pph, 0.74, "foliage")
+		Plant3D.add_foliage_puff(sctx, pc, pr, pramp, Vector3.ZERO, 4, 7, 0.10, pph, 0.74, "foliage")
 		if snow and pc.y >= 3.7:
 			_add_snow_cap(sctx, pc, pr, pph + 0.5)
 
@@ -811,7 +811,7 @@ static func _build_island_linden(sctx: Sculpt.SculptCtx, r_top: String, r_mid: S
 		var pr: Vector3 = pf[1] as Vector3
 		var pramp: String = String(pf[2])
 		var pph: float = float(pf[3])
-		Plant3D.add_foliage_puff(sctx, pc, pr, pramp, Vector3.ZERO, 6, 10, 0.09, pph, 0.82, "foliage")
+		Plant3D.add_foliage_puff(sctx, pc, pr, pramp, Vector3.ZERO, 4, 7, 0.09, pph, 0.82, "foliage")
 		if snow and pc.y >= 4.5:
 			_add_snow_cap(sctx, pc, pr, pph + 0.5)
 
@@ -848,7 +848,7 @@ static func _build_island_black_pine(sctx: Sculpt.SculptCtx, r_top: String, r_mi
 		var pr: Vector3 = p_sp[1] as Vector3
 		var pramp: String = String(p_sp[2])
 		var pph: float = float(p_sp[3])
-		Plant3D.add_foliage_puff(sctx, pc, pr, pramp, Vector3.ZERO, 6, 10, 0.09, pph, 0.62, "foliage")
+		Plant3D.add_foliage_puff(sctx, pc, pr, pramp, Vector3.ZERO, 4, 7, 0.09, pph, 0.62, "foliage")
 		if snow and pramp == r_top:
 			_add_snow_cap(sctx, pc, pr, pph + 0.5)
 
@@ -876,14 +876,14 @@ static func _build_island_cedar(sctx: Sculpt.SculptCtx, r_top: String, r_mid: St
 		var th: float = float(t[2])
 		var r_lo: String = String(t[3])
 		var r_hi: String = String(t[4])
-		Plant3D.add_foliage_puff(sctx, Vector3(0.0, ty + 0.10, 0.0), Vector3(tr_w * 0.88, th * 0.96, tr_w * 0.84), r_lo, Vector3.ZERO, 6, 10, 0.09, float(ti) * 1.7, 0.76, "foliage")
+		Plant3D.add_foliage_puff(sctx, Vector3(0.0, ty + 0.10, 0.0), Vector3(tr_w * 0.88, th * 0.96, tr_w * 0.84), r_lo, Vector3.ZERO, 4, 7, 0.09, float(ti) * 1.7, 0.76, "foliage")
 		for k in range(4):
 			var ang: float = 0.45 * flip + float(ti) * 0.8 + TAU * float(k) / 4.0
 			var lp := Vector3(cos(ang) * tr_w * 0.56, ty - 0.04, sin(ang) * tr_w * 0.54)
-			Plant3D.add_foliage_puff(sctx, lp, Vector3(tr_w * 0.54, th * 0.78, tr_w * 0.50), r_hi if (k % 2 == 0) else r_lo, Vector3.ZERO, 5, 9, 0.09, float(ti * 5 + k), 0.76, "foliage")
+			Plant3D.add_foliage_puff(sctx, lp, Vector3(tr_w * 0.54, th * 0.78, tr_w * 0.50), r_hi if (k % 2 == 0) else r_lo, Vector3.ZERO, 4, 6, 0.09, float(ti * 5 + k), 0.76, "foliage")
 		if snow:
 			_add_snow_cap(sctx, Vector3(0.0, ty + 0.16, 0.0), Vector3(tr_w * 0.78, th * 0.62, tr_w * 0.74), float(ti) * 2.5)
-	Plant3D.add_foliage_puff(sctx, Vector3(0.0, 5.56, 0.0), Vector3(0.62, 0.68, 0.58), r_top, Vector3.ZERO, 6, 9, 0.08, 9.5, 0.82, "foliage")
+	Plant3D.add_foliage_puff(sctx, Vector3(0.0, 5.56, 0.0), Vector3(0.62, 0.68, 0.58), r_top, Vector3.ZERO, 4, 6, 0.08, 9.5, 0.82, "foliage")
 	if snow:
 		_add_snow_cap(sctx, Vector3(0.0, 5.66, 0.0), Vector3(0.50, 0.40, 0.48), 11.2)
 
@@ -916,7 +916,7 @@ static func _build_orchard_tree(sctx: Sculpt.SculptCtx, r_top: String, r_mid: St
 		var pr: Vector3 = pf[1] as Vector3
 		var pramp: String = String(pf[2])
 		var pph: float = float(pf[3])
-		Plant3D.add_foliage_puff(sctx, pc, pr, pramp, Vector3.ZERO, 6, 10, 0.09, pph, 0.80, "foliage")
+		Plant3D.add_foliage_puff(sctx, pc, pr, pramp, Vector3.ZERO, 4, 7, 0.09, pph, 0.80, "foliage")
 		if snow and pc.y >= 4.1:
 			_add_snow_cap(sctx, pc, pr, pph + 0.4)
 
@@ -939,7 +939,7 @@ static func _add_palm_trunk(sctx: Sculpt.SculptCtx, r_top: String, r_mid: String
 		Vector3(0.76 * flip, 4.26, 0.18),
 		Vector3(0.64 * flip, 5.26, 0.14),
 	]
-	Sculpt.add_tube_path(sctx, tr_pts, [0.35, 0.28, 0.24, 0.20, 0.17], "wood_oak", 8, 4, false, true, Vector2.ONE, "palette")
+	Sculpt.add_tube_path(sctx, tr_pts, [0.35, 0.28, 0.24, 0.20, 0.17], "wood_oak", 6, 3, false, true, Vector2.ONE, "palette")
 	# Exact trunk-centered palm bark ring bands (interpolated right along tr_pts — zero detached nubs!)
 	var ring_segs: Array[Array] = [
 		[tr_pts[0].lerp(tr_pts[1], 0.55), 0.315, -9.0],
@@ -954,12 +954,12 @@ static func _add_palm_trunk(sctx: Sculpt.SculptCtx, r_top: String, r_mid: String
 		var rz: float = float(rs[2]) * flip
 		Plant3D.add_lathe(sctx, rp, [
 			Vector2(rr * 0.96, 0.0), Vector2(rr * 1.10, 0.055), Vector2(rr * 0.96, 0.11)
-		], "wood_cedar", 8, Vector3(0.0, 0.0, rz), 0, 0.0, "palette", false, false)
+		], "wood_cedar", 6, Vector3(0.0, 0.0, rz), 0, 0.0, "palette", false, false)
 
 	var crown := Vector3(0.64 * flip, 5.20, 0.14)
 	# Cozy rounded central crown rosette (uses resolved evergreen ramps so autumn never yellows palms!)
-	Plant3D.add_foliage_puff(sctx, crown + Vector3(0.0, 0.16, 0.0), Vector3(0.72, 0.38, 0.70), r_top, Vector3.ZERO, 5, 9, 0.07, 0.5, 0.76, "foliage")
-	Plant3D.add_foliage_puff(sctx, crown + Vector3(0.0, -0.04, 0.0), Vector3(0.60, 0.30, 0.60), r_mid, Vector3.ZERO, 5, 8, 0.06, 1.8, 0.74, "foliage")
+	Plant3D.add_foliage_puff(sctx, crown + Vector3(0.0, 0.16, 0.0), Vector3(0.72, 0.38, 0.70), r_top, Vector3.ZERO, 4, 6, 0.07, 0.5, 0.76, "foliage")
+	Plant3D.add_foliage_puff(sctx, crown + Vector3(0.0, -0.04, 0.0), Vector3(0.60, 0.30, 0.60), r_mid, Vector3.ZERO, 4, 6, 0.06, 1.8, 0.74, "foliage")
 
 
 static func sculpt_palm_part(sctx: Sculpt.SculptCtx, r_top: String, r_mid: String, r_deep: String, flip: float, part: int) -> void:
@@ -989,7 +989,7 @@ static func sculpt_palm_part(sctx: Sculpt.SculptCtx, r_top: String, r_mid: Strin
 			var lp := crown + dir_xz * (frond_len * frac) + Vector3(0.0, dy, 0.0)
 			var lrad := Vector3(float(ls[2]), float(ls[3]), float(ls[4]))
 			var pitch_z: float = float(ls[5])
-			Plant3D.add_foliage_puff(sctx, lp, lrad, String(ls[6]), Vector3(0.0, yaw_d, pitch_z), 5, 8, 0.05, float(fi * 7 + li) * 1.3, 0.78, "foliage")
+			Plant3D.add_foliage_puff(sctx, lp, lrad, String(ls[6]), Vector3(0.0, yaw_d, pitch_z), 3, 5, 0.05, float(fi * 7 + li) * 1.3, 0.78, "foliage")
 
 	# Upper sunlit crown ring of 4 graceful rounded arching fronds
 	else:
@@ -1007,4 +1007,4 @@ static func sculpt_palm_part(sctx: Sculpt.SculptCtx, r_top: String, r_mid: Strin
 			var uls: Array = u_lobes[uli]
 			var up := crown + dir_u * (u_len * float(uls[0])) + Vector3(0.0, float(uls[1]), 0.0)
 			var urad := Vector3(float(uls[2]), float(uls[3]), float(uls[4]))
-			Plant3D.add_foliage_puff(sctx, up, urad, String(uls[6]), Vector3(0.0, yaw_u, float(uls[5])), 5, 8, 0.05, float(ui * 5 + uli) * 1.7 + 12.0, 0.78, "foliage")
+			Plant3D.add_foliage_puff(sctx, up, urad, String(uls[6]), Vector3(0.0, yaw_u, float(uls[5])), 3, 5, 0.05, float(ui * 5 + uli) * 1.7 + 12.0, 0.78, "foliage")

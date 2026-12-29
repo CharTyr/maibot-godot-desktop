@@ -829,9 +829,9 @@ func _prepare_ugc_blueprint_blob_hash(iid: String, required_blobs: Variant = nul
 func is_in_harbor_interior() -> bool:
 	if kernel != null and kernel.has_method("is_in_harbor_cafe") and bool(kernel.call("is_in_harbor_cafe")):
 		return true
-	if kernel != null:
-		var ist: Variant = kernel.get("interior_stage")
-		if ist != null and bool(ist.get("is_active")):
+	if kernel != null and is_instance_valid(kernel):
+		var ist: Variant = kernel.get("_interior_stage")
+		if ist != null and is_instance_valid(ist) and bool(ist.get("is_active")):
 			return true
 	return false
 

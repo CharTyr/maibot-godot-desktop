@@ -421,7 +421,8 @@ void fragment() {
 	float dusk_approx = clamp(time_shade_bias * 1.4, 0.0, 1.0) * (1.0 - clamp((time_shade_bias - 0.55) * 2.0, 0.0, 1.0));
 	float night_approx = clamp((time_shade_bias - 0.55) * 1.8, 0.0, 1.0);
 	ivec2 land_ext = textureSize(land_cells, 0);
-	v_mtn_sh = valley_mountain_shadow(v_world_pos);
+	bool in_mtn_bounds = (abs(v_world_pos.x) < 126.0 && abs(v_world_pos.z) < 116.0);
+	v_mtn_sh = in_mtn_bounds ? valley_mountain_shadow(v_world_pos) : 0.0;
 
 	if (v_col.r >= 0.5) {
 		// M7 glsl-studies pixel-quantized multi-speed waterfall curtain + Voronoi plunge pool apron
@@ -680,7 +681,7 @@ void fragment() {
 				on_float_flora = true;
 			}
 		}
-		if ((autumn_pond || lake_lily_enabled) && shorePx > 1.5) {
+		if ((autumn_pond || lake_lily_enabled) && shorePx > 3.5 && (!lake_mode || shorePx < 36.0)) {
 			vec2 span = lake_mode ? vec2(21.0, 15.0) : vec2(17.0, 12.0);
 			vec2 pad_id = floor(wp / span);
 			float seed = hash21(pad_id + vec2(1.0, 7.4));
@@ -691,7 +692,10 @@ void fragment() {
 				vec2 local = wp - centre;
 				if (dot(local, local) < 64.0) {
 					float bank_min = lake_mode ? 7.0 : 10.0;
-					float c_bank = bank_distance(centre / vec2(16.0, 8.0), land_ext);
+					// Reuse current shorePx when far from threshold; only fetch exact pad-center bank_distance near band edges
+					float c_bank = (shorePx > bank_min + 6.0 && (!lake_mode || shorePx < 24.0))
+						? shorePx
+						: bank_distance(centre / vec2(16.0, 8.0), land_ext);
 					bool pad_in_band = (c_bank > bank_min) && (!lake_mode || c_bank < 30.5 || seed > 0.93);
 					if (pad_in_band) {
 						vec2 uv = local * vec2(1.0, 1.55);

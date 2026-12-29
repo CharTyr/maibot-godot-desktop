@@ -105,8 +105,11 @@ var _mailbox_flag_tween: Tween = null
 var _mailbox_wobble_t: float = 0.0
 var _campfire_nodes: Array[Node3D] = []
 var _campfire_embers: Array[Dictionary] = []
+var _campfire_ember_pool_hi: Array[MeshInstance3D] = []
+var _campfire_ember_pool_lo: Array[MeshInstance3D] = []
 var _campfire_ember_acc: float = 0.0
 var _campfire_crackle_cd: float = 0.9
+var _outdoor_glow_fac: float = 0.0
 var _ceremony_puffs: Array[Dictionary] = []
 var _chimney_smoke_shader: Shader = null
 var _bug_shadow_shader: Shader = null
@@ -1926,6 +1929,7 @@ func _build_dressed_bulletin_board(parent: Node3D, board_pos: Vector3) -> void:
 	fl.shadow_enabled = false
 	fl.position = Vector3(0.0, 2.04, 0.16)
 	holder.add_child(fl)
+	_register_subtree_outdoor_lights(holder, "")
 	_add_solid_box_collider(holder, "BulletinBoardSolid", Vector3(1.66, 1.90, 0.48), Vector3(0.0, 0.95, 0.0))
 	_merge_static_landmark_meshes(holder, "BulletinBoardStatic")
 
@@ -5690,7 +5694,10 @@ func _process(delta: float) -> void:
 		var s := 0.92 + sin(_time_acc * 9.5) * 0.12
 		_campfire_flame.scale = Vector3(1.0, s, 1.0)
 		if _campfire_light != null and is_instance_valid(_campfire_light):
-			_campfire_light.light_energy = 0.72 + sin(_time_acc * 7.2) * 0.10
+			# Attenuate campfire OmniLight3D gently in bright daylight so sunlit midday turf stays crisp (full cozy glow at dusk/night!)
+			var base_e := 0.18 + 0.54 * _outdoor_glow_fac
+			var pulse_a := 0.03 + 0.07 * _outdoor_glow_fac
+			_campfire_light.light_energy = base_e + sin(_time_acc * 7.2) * pulse_a
 	# Rising warm campfire ember sparks & distance-attenuated (<= 12m) crackle foley
 	if not _campfire_nodes.is_empty():
 		for fi in range(_campfire_nodes.size() - 1, -1, -1):
@@ -5709,14 +5716,30 @@ func _process(delta: float) -> void:
 					if _campfire_embers.size() >= 10:
 						break
 					var h_e := fposmod(sin(_time_acc * 17.3 + float(_campfire_embers.size()) * 5.7) * 43758.5453, 1.0)
-					var em := _make_shared_campfire_ember(h_e > 0.45)
-					em.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-					em.rotation_degrees = Vector3(45.0, 45.0, 0.0)
+					var is_hi := h_e > 0.45
+					var pool_arr: Array[MeshInstance3D] = _campfire_ember_pool_hi if is_hi else _campfire_ember_pool_lo
+					var em: MeshInstance3D = null
+					while not pool_arr.is_empty():
+						var cand := pool_arr.pop_back() as MeshInstance3D
+						if cand != null and is_instance_valid(cand):
+							em = cand
+							break
+					if em == null:
+						em = _make_shared_campfire_ember(is_hi)
+						em.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+						em.rotation_degrees = Vector3(45.0, 45.0, 0.0)
+						_fx_root.add_child(em)
+					elif em.get_parent() != _fx_root:
+						if em.get_parent() != null:
+							em.get_parent().remove_child(em)
+						_fx_root.add_child(em)
 					var ang_e := h_e * TAU
 					em.position = cf_n.global_position + Vector3(cos(ang_e) * 0.20, 0.46, sin(ang_e) * 0.20)
-					_fx_root.add_child(em)
+					em.scale = Vector3.ONE
+					em.visible = true
 					_campfire_embers.append({
 						"node": em,
+						"hi": is_hi,
 						"vel": Vector3(cos(ang_e) * 0.14, 0.95 + h_e * 0.42, sin(ang_e) * 0.14),
 						"t": 0.0,
 						"dur": 1.15 + h_e * 0.45,
@@ -5732,12 +5755,17 @@ func _process(delta: float) -> void:
 	if not _campfire_embers.is_empty():
 		for ei in range(_campfire_embers.size() - 1, -1, -1):
 			var em_d: Dictionary = _campfire_embers[ei]
-			var en: Node3D = em_d["node"] as Node3D
+			var en: MeshInstance3D = em_d["node"] as MeshInstance3D
 			var et := float(em_d["t"]) + delta
 			var edur := float(em_d["dur"])
 			if et >= edur or en == null or not is_instance_valid(en):
 				if en != null and is_instance_valid(en):
-					en.queue_free()
+					en.visible = false
+					var dst_pool: Array[MeshInstance3D] = _campfire_ember_pool_hi if bool(em_d.get("hi", false)) else _campfire_ember_pool_lo
+					if dst_pool.size() < 12:
+						dst_pool.append(en)
+					else:
+						en.queue_free()
 				_campfire_embers.remove_at(ei)
 			else:
 				var eu := et / edur
@@ -5961,14 +5989,18 @@ func _process(delta: float) -> void:
 				cr_model.rotation.z = sin(_time_acc * 4.2 + ph_c) * 0.045
 		for sk in stale_cr:
 			_animated_creel_props.erase(sk)
-	# G8 Low-tide intertidal rock pool subtle calm water breath
+	# G8 Low-tide intertidal rock pool subtle calm water breath (cached RockPoolWater ref, 0 per-frame tree lookups)
 	if not _rock_pool_nodes.is_empty():
 		for rpi in range(_rock_pool_nodes.size() - 1, -1, -1):
 			var rpn := _rock_pool_nodes[rpi]
 			if rpn == null or not is_instance_valid(rpn):
 				_rock_pool_nodes.remove_at(rpi)
 				continue
-			var water_disc := rpn.get_node_or_null("RockPoolWater") as Node3D
+			var water_disc: Node3D = (rpn.get_meta("_mv_rock_water") as Node3D) if rpn.has_meta("_mv_rock_water") else null
+			if water_disc == null or not is_instance_valid(water_disc):
+				water_disc = rpn.get_node_or_null("RockPoolWater") as Node3D
+				if water_disc != null:
+					rpn.set_meta("_mv_rock_water", water_disc)
 			if water_disc != null:
 				var breath := 1.0 + sin(_time_acc * 1.45 + float(rpi) * 2.1) * 0.015
 				water_disc.scale = Vector3(breath, 1.0, breath)
@@ -7681,7 +7713,11 @@ func sync_living_critters_and_sky(fishing: Variant, bugs: Variant, sky_gifts: Va
 					eact = player_actor
 				var etip := eb_live + Vector3(0.0, 1.8, 1.2)
 				if eact != null and is_instance_valid(eact):
-					var etip_node := eact.find_child("RodTipAnchor", true, false) as Node3D
+					var etip_node: Node3D = (eact.get_meta("_mv_rod_tip_ref") as Node3D) if eact.has_meta("_mv_rod_tip_ref") else null
+					if etip_node == null or not is_instance_valid(etip_node) or not eact.is_ancestor_of(etip_node):
+						etip_node = eact.find_child("RodTipAnchor", true, false) as Node3D
+						if etip_node != null:
+							eact.set_meta("_mv_rod_tip_ref", etip_node)
 					etip = etip_node.global_position if (etip_node != null and etip_node.is_inside_tree()) else (eact.current_anchor_pos + Vector3(0.0, 1.85, 0.0))
 					if eact.has_method("set_fishing_motion_phase") and ecstate != String(rig.get("last_state", "")):
 						var eph := ""
@@ -10154,6 +10190,9 @@ func sync_outdoor_light_budget(focus_pos: Vector3, dusk_w: float, night_w: float
 	## Daytime lamp sleep + distance-prioritized cluster budget (Web/gl_compatibility <= 6+2=8 OmniLights, desktop <= 28).
 	## Uses compact _managed_outdoor_lights registry (0 find_children tree walks!) & respects placement_id manual toggle!
 	var glow_fac := clampf(maxf(night_w, maxf(dusk_w * 0.72, 0.34 if is_rain else 0.0)), 0.0, 1.0)
+	_outdoor_glow_fac = glow_fac
+	if _campfire_light != null and is_instance_valid(_campfire_light) and (_campfire_flame == null or (is_instance_valid(_campfire_flame) and _campfire_flame.visible)):
+		_campfire_light.light_energy = 0.18 + 0.54 * glow_fac
 	if _voxel_blocks != null and is_instance_valid(_voxel_blocks):
 		_voxel_blocks.update_lamp_light_energy(lerpf(0.35, 1.25, glow_fac))
 	var is_web_gl := OS.has_feature("web") or RenderingServer.get_current_rendering_method() == "gl_compatibility"

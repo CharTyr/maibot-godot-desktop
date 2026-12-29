@@ -53,6 +53,7 @@ const SEAT_RING_HEX: PackedStringArray = [
 
 const BOARD_WOOD_SHADER_CODE := """shader_type spatial;
 render_mode cull_disabled, diffuse_lambert, specular_schlick_ggx;
+#include "res://shaders/nature.gdshaderinc"
 uniform vec4 ramp[64];
 varying vec3 p;
 void vertex() {
@@ -60,15 +61,16 @@ void vertex() {
 }
 void fragment() {
 	int row = clamp(int(UV.y * 64.0), 0, 63);
-	vec3 c = ramp[row].rgb;
+	vec3 c = mv_srgb_lit(ramp[row].rgb);
 	float grain = sin(p.z * 139.0 + p.y * 55.0 + sin(p.x * 1.3 + sin(p.z * 53.0)) * 2.4);
-	ALBEDO = max(c * (0.98 + 0.021 * grain), vec3(0.05, 0.04, 0.04));
+	ALBEDO = max(c * (0.98 + 0.021 * grain), mv_srgb_lit(vec3(0.05, 0.04, 0.04)));
 	ROUGHNESS = 0.85;
 	SPECULAR = 0.22;
 }
 """
 
 const TABLE_CLOTH_SHADER_CODE := """shader_type spatial;
+#include "res://shaders/nature.gdshaderinc"
 varying vec3 p;
 void vertex() {
 	p = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
@@ -80,7 +82,7 @@ void fragment() {
 	float n_raw = sin(dot(floor(p.xz * 26.0), vec2(72.38, 11.56))) * 7491.8;
 	float noise = fract(abs(n_raw));
 	float weave = sin(c.x * 95.0) * sin(c.y * 95.0);
-	ALBEDO = max(tone * (0.956 + noise * 0.06 + weave * 0.02), vec3(0.055, 0.095, 0.105));
+	ALBEDO = mv_srgb_lit(max(tone * (0.956 + noise * 0.06 + weave * 0.02), vec3(0.055, 0.095, 0.105)));
 	ROUGHNESS = 1.0;
 	SPECULAR = 0.0;
 }
@@ -490,6 +492,10 @@ func _build_voxel_3d_board(sk_map: Dictionary, inst_arr: Array) -> void:
 			sk_dims[sk_id] = int(ed.get("dim", 12))
 			compiled_sketch_count += 1
 
+	# Group static sketch instances by sketch_id into MultiMeshInstance3D (e.g. 198 -> 17 draw calls)
+	# while preserving movable preview pawns as standalone named MeshInstance3D nodes for live toggling.
+	var batched_xforms: Dictionary = {} # ref_id -> Array[Transform3D]
+	var batch_order: Array[String] = []
 	for inst_v in inst_arr:
 		if not (inst_v is Dictionary):
 			continue
@@ -503,24 +509,57 @@ func _build_voxel_3d_board(sk_map: Dictionary, inst_arr: Array) -> void:
 		var at := at_v as Array
 		var dim := int(sk_dims.get(ref_id, 12))
 		var cell_m := W.studio_cell_m(dim)
-		var mi := MeshInstance3D.new()
-		mi.mesh = _compiled_meshes[ref_id] as ArrayMesh
-		mi.material_override = mat
-		mi.position = Vector3(float(at[0]), float(at[1]), float(at[2]))
+		var pos_v := Vector3(float(at[0]), float(at[1]), float(at[2]))
 		var cs_v: Variant = inst.get("cell_size", 1.0)
+		var sc_v: Vector3
 		if cs_v is Array and (cs_v as Array).size() >= 3:
 			var csa := cs_v as Array
-			mi.scale = Vector3(float(csa[0]), float(csa[1]), float(csa[2])) / cell_m
+			sc_v = Vector3(float(csa[0]), float(csa[1]), float(csa[2])) / cell_m
 		else:
-			var u := float(cs_v)
-			mi.scale = Vector3.ONE * (u / cell_m)
-		mi.rotation_degrees.y = float(inst.get("yaw", 0.0))
-		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		# Movable demo pawn is rendered dynamically by engine pieces when a match runs; hide duplicate static pawn once pieces exist
+			sc_v = Vector3.ONE * (float(cs_v) / cell_m)
+		var yaw_rad := deg_to_rad(float(inst.get("yaw", 0.0)))
 		if bool(inst.get("movable", false)):
+			var mi := MeshInstance3D.new()
 			mi.name = "StaticMovablePreviewPawn"
-		board_root.add_child(mi)
+			mi.mesh = _compiled_meshes[ref_id] as ArrayMesh
+			mi.material_override = mat
+			mi.position = pos_v
+			mi.scale = sc_v
+			mi.rotation.y = yaw_rad
+			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			board_root.add_child(mi)
+		else:
+			if not batched_xforms.has(ref_id):
+				batched_xforms[ref_id] = [] as Array[Transform3D]
+				batch_order.append(ref_id)
+			var xf := Transform3D(Basis(Vector3.UP, yaw_rad).scaled(sc_v), pos_v)
+			(batched_xforms[ref_id] as Array[Transform3D]).append(xf)
 		placed_instance_count += 1
+
+	for ref_id in batch_order:
+		var xfs: Array[Transform3D] = batched_xforms[ref_id] as Array[Transform3D]
+		var mesh_ref := _compiled_meshes[ref_id] as ArrayMesh
+		if xfs.size() == 1:
+			var mi1 := MeshInstance3D.new()
+			mi1.name = "BoardSketch_" + ref_id
+			mi1.mesh = mesh_ref
+			mi1.material_override = mat
+			mi1.transform = xfs[0]
+			mi1.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			board_root.add_child(mi1)
+		else:
+			var mm := MultiMesh.new()
+			mm.transform_format = MultiMesh.TRANSFORM_3D
+			mm.mesh = mesh_ref
+			mm.instance_count = xfs.size()
+			for idx in range(xfs.size()):
+				mm.set_instance_transform(idx, xfs[idx])
+			var mmi := MultiMeshInstance3D.new()
+			mmi.name = "BoardBatch_" + ref_id
+			mmi.multimesh = mm
+			mmi.material_override = mat
+			mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			board_root.add_child(mmi)
 
 
 func _build_flat_board(board_d: Dictionary) -> void:

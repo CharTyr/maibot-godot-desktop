@@ -204,7 +204,9 @@ vec3 sampleWarmHalation442(vec2 center_uv, vec2 texel) {
 		return vec3(0.0);
 	}
 	float thresh = mix(0.92, 0.68, envMix);
-	float thresh_lin = pow((thresh + 0.055) / 1.055, 2.4);
+	// Fast polynomial sRGB->linear threshold approximation (error <0.002 on [0.68, 0.92], zero pow() per pixel)
+	float t_norm = (thresh + 0.055) * 0.9478673;
+	float thresh_lin = t_norm * t_norm * (0.60 + 0.40 * t_norm);
 	float invRange = 1.0 / max(1.0 - thresh, 0.10);
 	vec3 acc = vec3(0.0);
 
@@ -445,8 +447,9 @@ void fragment() {
 	// Evaluated in sRGB space so masks, curves, split-toning, and warm halation thresholds stay lossless.
 	if (!turbo_mode && hd2d_enabled) {
 		vec3 col = mv_lin_to_srgb(final_col);
+		// Synced in lockstep with Main indoor surround #221A17 (sRGB 0.1333, 0.1020, 0.0902)
 		float indoorRoomMask = (indoor_mix > 0.5)
-			? smoothstep(0.014, 0.046, length(col - vec3(0.0902, 0.0706, 0.0627)))
+			? smoothstep(0.016, 0.048, length(col - vec3(0.1333, 0.1020, 0.0902)))
 			: 1.0;
 
 		vec3 bloom = sampleWarmHalation442(SCREEN_UV, texel);

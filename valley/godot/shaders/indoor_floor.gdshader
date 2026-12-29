@@ -99,7 +99,7 @@ vec2 evalIndoorDaylightField(vec3 world_p, bool need_direct_sun) {
 		}
 		vec3 wp = indoor_win_pos_rot[i].xyz;
 		float wyaw = indoor_win_pos_rot[i].w;
-		vec2 wn_xz = vec2(sin(wyaw), cos(wyaw));
+		vec2 wn_xz = vec2(mv_fast_sin(wyaw), mv_fast_cos(wyaw));
 		vec2 wt_xz = vec2(wn_xz.y, -wn_xz.x);
 		vec4 wsz = indoor_win_size[i];
 

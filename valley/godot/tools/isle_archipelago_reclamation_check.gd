@@ -133,6 +133,21 @@ func _run() -> void:
 
 func _check_island_access(tm: Map, nav: Nav, label: String) -> void:
 	var dock := tm.get_airport_tile()
+	var secret: Array = tm.landmarks.secret_beach_tile
+	check(tm.get_ground(secret[0], secret[1]) == G.BEACH, "secret beach follows the inlet " + label)
+	var palms := [false, false]
+	for p: Dictionary in tm.placements.values():
+		if p.kind == "palm_tree" and absi(p.cx - dock.x) <= 6 and absi(p.cz - dock.y) <= 6:
+			palms[int(p.cx > dock.x)] = true
+			check(tm.get_ground(p.cx, p.cz) == G.BEACH and not tm.is_gatehouse_cell(p.cx, p.cz), "palm on dry sand " + label)
+	check(palms[0] and palms[1], "palms frame the island arrival " + label)
+	var bent := false
+	for z in range(tm.get_plaza_origin().y + 11, dock.y):
+		for x in range(dock.x - 4, dock.x + 5):
+			if tm.get_path(x, z) == Map.PathKind.DIRT:
+				bent = bent or x < dock.x - 1 or x > dock.x
+				check(tm.get_ground(x, z) == G.GRASS and nav.are_cells_connected(dock, Vector2i(x, z)), "open beach path " + label)
+	check(bent, "arrival path curves around the inlet " + label)
 	var pier: Array = tm.landmarks.pier_tile
 	check(nav.are_cells_connected(dock, Vector2i(pier[0], pier[1]), true, true), "reach fishing pier " + label)
 	for x in [50, 58]:

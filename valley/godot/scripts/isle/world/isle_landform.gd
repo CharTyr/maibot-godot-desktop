@@ -36,23 +36,48 @@ static func _shape_island(tm: Map, p: Dictionary, budget: Budget) -> void:
 	var inner := Rect2i(6, 6, 100, 84)
 	var west := 38 - layout % 3
 	var east := 70 + layout % 3
+	# Keep a straight crossing at each marked landing. Away from
+	# those points the channels follow the outer headlands.
+	var north_cut := PackedInt32Array()
+	for x in Map.WIDTH:
+		north_cut.append(40 + roundi(2.4 * sin((x - 54) * 0.21) * sin((x - 54) * 0.09 + layout)))
 	for z in range(6, 90):
 		if budget != null and not await budget.checkpoint():
 			return
+		var dz := (z - 49.0) / 41.0
+		var bend := sin(z * 0.16 + layout) * 0.065
+		var drift := sin((z - 52) * 0.13)
+		var west_cut := west + roundi(2.6 * drift * cos(z * 0.11 + layout))
+		var east_cut := east + roundi(2.6 * drift * sin(z * 0.12 + layout))
 		for x in range(6, 106):
 			var dx := (x - 55.0) / 49.0
-			var dz := (z - 49.0) / 41.0
-			var bend := sin(z * 0.16 + layout) * 0.065
 			var score := (dx + bend) * (dx + bend) + dz * dz
 			score += 0.036 * sin(x * 0.21 + layout * 2.0) + 0.025 * cos(z * 0.31 + x * 0.12)
-			if layout == 5 and Vector2((x - 55.0) / 10.0, (z - 30.0) / 5.0).length_squared() < 1.0:
-				score = 9.0
-			if split and ((x >= west and x < west + channel) or (x >= east and x < east + channel) or (x >= west and x < east and z >= 40 and z < 40 + channel)):
+			# The area quantile below compensates for each inlet by growing
+			# the opposite shore. Keep the central crossing corridor intact.
+			match layout:
+				0: # Broad twin estuaries around a central spit.
+					score += 0.16 * maxf(dz, 0.0) * cos((x - 35) * 0.16)
+				1: # A hooked eastern headland above a sheltered bay.
+					score += 0.35 * maxf(dx, 0.0) * cos((z - 57) * 0.14)
+				2: # Two western promontories and a long eastern ridge.
+					score += 0.46 * maxf(-dx, 0.0) * cos((z - 44) * 0.18) + 0.24 * dx * dz
+				3: # A deep northern bite between two arms.
+					score += 0.76 * maxf(-dz, 0.0) * exp(-dx * dx * 12.0)
+				4: # Scalloped reef islands.
+					score += 0.15 * sin(x * 0.24) * cos(z * 0.22) * minf(1.0, score * 3.0)
+				5: # Lagoon behind a broad southern sandbar.
+					score += 0.44 * absf(dx) * cos((z - 37) * 0.16)
+					if Vector2((x - 55.0) / 10.0, (z - 29.0 + 1.2 * sin(x * 0.32)) / 5.0).length_squared() < 1.0:
+						score = 9.0
+			if split and ((x >= west_cut and x < west_cut + channel) or (x >= east_cut and x < east_cut + channel) or (x >= west_cut and x < east_cut and z >= north_cut[x] and z < north_cut[x] + channel)):
 				score = 9.0
 			scores.append(score)
 	var sorted := scores.duplicate()
 	sorted.sort()
-	var cutoff := sorted[int(float(AREA[p.land_scale]) * scores.size()) + 62 + density * 23]
+	# Larger footprints lose more dry ground to the longer rivers and coves.
+	var reserve := int({"mini": 40, "small": 92, "medium": 156, "large": 225}[p.land_scale])
+	var cutoff := sorted[int(float(AREA[p.land_scale]) * scores.size()) + reserve + density * 50]
 	for z in range(Map.HEIGHT):
 		if budget != null and not await budget.checkpoint():
 			return
@@ -101,20 +126,68 @@ static func _shape_island(tm: Map, p: Dictionary, budget: Budget) -> void:
 				tm.set_path(x, z, Map.PathKind.WOOD)
 	# Lowland creek with two clear banks for the existing bridge finder.
 	for z in range(47, 61):
-		for x in range(46, 50):
+		var bank := 46 + roundi(cos((z - 52) * 0.64))
+		for x in range(bank - 1, bank + 3):
 			tm.set_height(x, z, 1)
-			tm.set_ground(x, z, G.RIVER if x in [47, 48] else G.GRASS)
+			tm.set_ground(x, z, G.RIVER if x == bank or x == bank + 1 else G.GRASS)
 	for i in range(density + 1):
 		var center := Vector2i(62 + i % 2 * 3, 46 + i * 6)
 		for z in range(center.y - 1, center.y + 2):
 			for x in range(center.x - 2, center.x + 3):
-				if tm.get_ground(x, z) == G.GRASS and not Rect2i(58, po.y + 7, 3, 3).has_point(Vector2i(x, z)):
+				if (x - center.x) ** 2 + 2 * (z - center.y) ** 2 <= 4 and tm.get_ground(x, z) == G.GRASS and not Rect2i(58, po.y + 7, 3, 3).has_point(Vector2i(x, z)):
 					tm.set_ground(x, z, G.POND)
 	if density > 0:
 		for x in range(43, 48):
 			if tm.get_ground(x, 49) == G.GRASS:
 				tm.set_ground(x, 49, G.RIVER)
 	_stamp_island_pier(tm)
+
+
+# The inlet depths differ on the two sides of the seaplane landing.
+const ISLAND_COVES := [Vector2i(8, 6), Vector2i(5, 13), Vector2i(12, 4),
+	Vector2i(6, 15), Vector2i(11, 9), Vector2i(13, 13)]
+
+
+static func shape_arrival_coast(tm: Map) -> void:
+	var po := tm.get_plaza_origin()
+	var dock := tm.get_airport_tile()
+	var depths: Vector2i = ISLAND_COVES[tm.layout_id]
+	var turn := 1 if depths.x > depths.y else -1
+	# Taper the two sandy coves into the existing coast before the river mouths.
+	for dx in range(-13, 14):
+		var x := dock.x + dx
+		var side_depth := depths.x if dx < 0 else depths.y
+		var t := clampf((absf(dx) - 3.0) / 10.0, 0.0, 1.0)
+		var inlet := sin(t * PI)
+		var shore := dock.y - 1 - roundi(side_depth * inlet * inlet)
+		# Keep dry shoulders on the spit for the two coconut palms.
+		if absi(dx) <= 5:
+			shore = maxi(shore, dock.y - 1 - maxi(0, absi(dx) - 3))
+		var sand := 4 + roundi(1.3 * cos(dx * 0.6 + tm.layout_id))
+		for z in range(po.y + 11, 90):
+			var g := tm.get_ground(x, z)
+			if g == G.AIRPORT_DOCK or g == G.RIVER or g == G.POND:
+				continue
+			if absi(dx) > 5 and g == G.SEA:
+				continue
+			if z > shore:
+				tm.set_ground(x, z, G.SEA)
+				tm.set_height(x, z, 0)
+			elif z > shore - sand or (absi(dx) >= 3 and z >= dock.y - 4):
+				tm.set_ground(x, z, G.BEACH)
+				tm.set_height(x, z, 0)
+			elif absi(dx) <= 5:
+				tm.set_ground(x, z, G.GRASS)
+				tm.set_height(x, z, 1)
+	# Curve inland around the deeper cove. Join adjacent rows on the bends.
+	var prev := dock.x - 1
+	for z in range(po.y + 11, dock.y):
+		var t := float(z - po.y - 10) / (dock.y - po.y - 10)
+		var left := dock.x - 1 + turn * roundi(2.0 * sin(PI * t))
+		for x in range(dock.x - 4, dock.x + 5):
+			var on_trail := x >= mini(prev, left) and x <= maxi(prev, left) + 1
+			tm.set_path(x, z, Map.PathKind.DIRT if on_trail and tm.get_ground(x, z) == G.GRASS else Map.PathKind.NONE)
+		prev = left
 
 
 static func _lake_border_tips(layout: int) -> Vector2i:
@@ -822,9 +895,11 @@ static func streams(tm: Map, p: Dictionary, budget: Budget, plan: LakePlan) -> v
 	for i in range(density + 1):
 		if budget != null and not await budget.checkpoint():
 			return
-		var x := 59 if i == 0 else (31 if i == 1 else 79)
+		var center := 59 if i == 0 else (29 if i == 1 else 81)
+		var prev := center
 		var started := false
 		for z in range(17, 84):
+			var x := center + roundi(2.2 * sin(z * 0.21 + tm.layout_id + i) + sin(z * 0.39 + i))
 			if tm.get_ground(x, z) == G.SEA:
 				if started:
 					break
@@ -834,6 +909,11 @@ static func streams(tm: Map, p: Dictionary, budget: Budget, plan: LakePlan) -> v
 			var h := tm.get_height(x, z)
 			if not started and h < 1:
 				continue
+			# Fill the inside corner so a bend never leaves two diagonal water tiles.
+			if started and x != prev and tm.get_ground(prev, z) in [G.GRASS, G.BEACH, G.ROCK_SHORE]:
+				tm.set_ground(prev, z, G.RIVER)
+				tm.set_height(prev, z, maxi(1, tm.get_height(prev, z)))
+			prev = x
 			started = true
 			var falls := h > 1 and tm.get_height(x, z + 1) < h
 			tm.set_ground(x, z, G.WATERFALL if falls else G.RIVER)

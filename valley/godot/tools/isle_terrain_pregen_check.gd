@@ -754,11 +754,17 @@ func _check_large_viewports(boot_args: PackedStringArray, save_root: String) -> 
 	var kernel: IsleKernelScript = game.isle_kernel
 	var chunks := kernel.terrain_chunks
 	var cam := kernel.camera_rig
-	# The quick-start tent can shift the initial camera across an acre boundary.
+	# A tent near the acre center needs fewer chunks than one near the edge.
+	_assert(chunks._active_center_acre == cam.current_cam_acre
+		and chunks.camera_ground_ready(cam.locked_target_pos, cam.ground_view_half_span())
+		and kernel.world_props._camera_view_radius == chunks._active_radius,
+		"1080p direct boot covers the actual tent view")
+	# Pan to a fixed boundary so this always exercises the second northern row.
+	cam.focus_world_pos(Vector3(-13.0, 1.15, 37.25), true)
 	var north := cam.current_cam_acre + Vector2i.UP * 2
 	_assert(chunks._active_center_acre == cam.current_cam_acre and chunks._active_radius == 2
 		and chunks.is_chunk_ready(north) and chunks._chunks[north].root.visible and _chunk_has_visual_mesh(chunks, north)
-		and kernel.world_props._camera_view_radius == 2, "1080p starts with terrain and props covering the first pan",
+		and kernel.world_props._camera_view_radius == 2, "1080p terrain and props cover the first pan",
 		"focus=%s terrain=%d props=%d" % [cam.locked_target_pos, chunks._active_radius, kernel.world_props._camera_view_radius])
 
 	# The northern row enters the viewport before the camera leaves the dock acre.

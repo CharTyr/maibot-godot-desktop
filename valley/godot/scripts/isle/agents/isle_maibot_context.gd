@@ -92,8 +92,8 @@ static func _describe_location(k: Node, cid: String) -> String:
 	var visiting_home := k.has_method("is_visiting_home") and bool(k.call("is_visiting_home"))
 	var is_away := on_harbor or visiting_home
 	var is_traveler := _is_resident_away_traveler(k, cid)
-	var stage: Variant = k.get("interior_stage")
-	var stage_active := stage != null and bool(stage.get("is_active"))
+	var stage: Variant = k.get("_interior_stage")
+	var stage_active := stage != null and is_instance_valid(stage) and bool(stage.get("is_active"))
 
 	if is_away and is_traveler:
 		if on_harbor:

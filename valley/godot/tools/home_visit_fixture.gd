@@ -12,7 +12,18 @@ func _run_all() -> void:
 	var k := _boot_ready_kernel("slot_1",base,cat)
 	if k != null:
 		k.harbor_identity.ensure_identity()
-		k.clock.fixed_offset_sec += (12 - int(k.clock.get_datetime().hour)) * 3600
+		# Pin fixture clock to deterministic 12:00 noon of the booted game-day so running between
+		# 00:00-04:59 local wall clock never shifts across the 05:00 rollover boundary!
+		var dk: int = k.clock.get_current_day_key()
+		var noon_local_sec: int = dk * IsleClock.SEC_PER_DAY + IsleClock.ROLLOVER_SEC_OF_DAY + 7 * 3600
+		k.clock.fixed_offset_sec = 0
+		k.clock.sim_now_utc_override = noon_local_sec - k.clock.timezone_offset_sec
+		var eff_utc: int = k.clock.get_effective_utc_sec()
+		k.clock.last_day_key = dk
+		k.clock.high_water_day_key = dk
+		k.clock.last_seen_local_sec = noon_local_sec
+		k.clock.last_observed_utc_sec = eff_utc
+		k.clock.high_water_utc_sec = eff_utc
 		check(k)
 		_free_kernel(k)
 	await process_frame

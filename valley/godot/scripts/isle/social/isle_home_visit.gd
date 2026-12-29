@@ -53,6 +53,9 @@ var _recover_until := 0
 var _recovered := false
 var _gift_retry := false
 var _sync_after := 0
+var _pre_visit_controlled_cid := ""
+var _pre_visit_view_cid := ""
+var _captured_departure_prep := false
 
 
 func setup(kernel: Node) -> void:
@@ -103,7 +106,7 @@ func start(host: bool, code := "", manual := false, explicit_cid: String = "") -
 		else:
 			var cur_ctl := String(k.get("controlled_cid")).strip_edges().to_lower()
 			depart_cid = cur_ctl if k.is_playable_resident(cur_ctl) else "clover"
-	var stage_busy: bool = (k.interior_stage != null and bool(k.interior_stage.is_active))
+	var stage_busy: bool = k.is_interior_active()
 	var depart_swim: bool = bool(k.is_resident_swimming(depart_cid)) if (not host and k.has_method("is_resident_swimming")) else bool(k.swim_state.is_in_water())
 	if _recovering != "" or mode != "" or k.harbor_net.net_state != k._harbor_net_script().STATE_OFFLINE or k.is_away_from_main_island() or k.onboarding.phase != "active" or k.onboarding.tent_pending or k.villagers.cabin_pending or stage_busy:
 		return {"ok":false,"reason":"home_unavailable"}
@@ -137,6 +140,9 @@ func start(host: bool, code := "", manual := false, explicit_cid: String = "") -
 	if k.ui_root != null:
 		k.ui_root.close_all_modals()
 	if not host:
+		_pre_visit_controlled_cid = String(k.get("controlled_cid")).strip_edges().to_lower()
+		_pre_visit_view_cid = String(k.get("view_cid")).strip_edges().to_lower()
+		_captured_departure_prep = true
 		if depart_cid == "clover" and k.hero_life != null:
 			k.hero_life.interrupt(k,false)
 		if k.has_method("_prepare_resident_for_island_departure"):
@@ -150,6 +156,9 @@ func start(host: bool, code := "", manual := false, explicit_cid: String = "") -
 			k.bake_resident_appearance_onto_actor(k.player_actor, depart_cid)
 			k._sync_player_handheld_prop()
 	elif k.hero_life != null:
+		_pre_visit_controlled_cid = ""
+		_pre_visit_view_cid = ""
+		_captured_departure_prep = false
 		k.hero_life.interrupt(k,false)
 	mode = HOST if host else VISIT
 	k.session.hosting_home = host
@@ -454,14 +463,14 @@ func _blob(h: String, obj: Dictionary) -> void:
 
 
 func partner_actor():
-	if k.interior_stage != null and k.interior_stage.is_active and k.interior_stage._indoor_npc_actors.has("starter_uchi"):
-		return k.interior_stage._indoor_npc_actors.starter_uchi
+	if k.is_interior_active() and k._interior_stage._indoor_npc_actors.has("starter_uchi"):
+		return k._interior_stage._indoor_npc_actors.starter_uchi
 	return k.world_props.get_npc_actor("starter_uchi") if k.world_props != null else null
 
 
 func _sync_npc() -> void:
 	var actor = partner_actor()
-	var indoor: bool = k.interior_stage != null and k.interior_stage.is_active and k.interior_stage._indoor_npc_actors.has("starter_uchi")
+	var indoor: bool = k.is_interior_active() and k._interior_stage._indoor_npc_actors.has("starter_uchi")
 	var zone: String = k.multiplayer_zone() if indoor else "outdoors"
 	if not indoor and k.autonomy != null and k.autonomy.is_partner_in_cabin("starter_uchi"):
 		zone = "cabin:main"
@@ -760,7 +769,7 @@ func finish(reason := "已结束串门") -> void:
 		k.ui_root.close_all_modals()
 	var swapped := not scene.original.is_empty()
 	if swapped:
-		if k.interior_stage != null and k.interior_stage.is_active:
+		if k.is_interior_active():
 			k.exit_interior()
 		k._stand_up_if_seated(true, returning_cid)
 		if k.player_controller != null:
@@ -802,11 +811,19 @@ func finish(reason := "已结束串门") -> void:
 	elif not hosted:
 		if k.has_method("_clear_stay_behind_actors"):
 			k.call("_clear_stay_behind_actors")
+		var saved_sb: Variant = k.get("_saved_stay_behind_positions")
+		if saved_sb is Dictionary:
+			(saved_sb as Dictionary).clear()
 		k._pending_travel_return_cid = ""
+		if _captured_departure_prep:
+			var restore_ctl := _pre_visit_controlled_cid if (not _pre_visit_controlled_cid.is_empty() and k.has_method("is_playable_resident") and bool(k.call("is_playable_resident", _pre_visit_controlled_cid))) else "clover"
+			var restore_view := _pre_visit_view_cid if (not _pre_visit_view_cid.is_empty() and k.has_method("is_playable_resident") and bool(k.call("is_playable_resident", _pre_visit_view_cid))) else restore_ctl
+			k.controlled_cid = restore_ctl
+			k.view_cid = restore_view
 		if k.player_actor != null and is_instance_valid(k.player_actor):
 			var cl_in_early: bool = k.get("indoor_world") != null and bool(k.indoor_world.is_indoors("clover"))
 			k.player_actor.visible = not cl_in_early
-			if not cl_in_early and k.get("_saved_main_clover_pos") is Vector3 and (k._saved_main_clover_pos as Vector3).is_finite():
+			if _captured_departure_prep and not cl_in_early and k.get("_saved_main_clover_pos") is Vector3 and (k._saved_main_clover_pos as Vector3).is_finite() and (k._saved_main_clover_pos as Vector3) != Vector3.ZERO:
 				k.player_actor.current_anchor_pos = k._saved_main_clover_pos
 				k.player_actor.position = k._saved_main_clover_pos
 		if returning_cid != "clover":
@@ -816,6 +833,9 @@ func finish(reason := "已结束串门") -> void:
 		if k.has_method("_sync_view_target_and_hud"):
 			k.call("_sync_view_target_and_hud", true)
 		k.check_and_apply_day_rollover()
+	_pre_visit_controlled_cid = ""
+	_pre_visit_view_cid = ""
+	_captured_departure_prep = false
 	if was_ready:
 		var names := "、".join(people.values())
 		var summary := ("开门迎客：" + (names if names != "" else "暂无来客")) if hosted else ("前往" + island + "做客" + ("，见到" + names if names != "" else ""))

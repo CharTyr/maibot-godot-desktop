@@ -477,8 +477,8 @@ func _is_slot_occupied_externally(k: Node, cid: String, home_id: String, room_id
 				return true
 	# 3. Check on-stage legacy Clover / NPC / Harbor peer occupancy if this room is currently mounted
 	if k != null and k.has_method("is_interior_active") and bool(k.call("is_interior_active")):
-		var stg: Variant = k.get("interior_stage")
-		if stg != null and home_id_from_site_id(String(stg.site_id)) == home_id and String(stg.room_id) == room_id:
+		var stg: Variant = k.get("_interior_stage")
+		if stg != null and is_instance_valid(stg) and home_id_from_site_id(String(stg.site_id)) == home_id and String(stg.room_id) == room_id:
 			var sock_uid := "%s:%d" % [furn_uid, slot]
 			if key != "clover" and k.get("player_actor") != null and is_instance_valid(k.player_actor) and k.player_actor.visible and String(k.player_actor.occupied_socket_uid) == sock_uid:
 				return true
@@ -606,8 +606,8 @@ func unregister_clover(k: Node) -> void:
 func sync_clover_from_stage(k: Node) -> void:
 	if k == null or not k.has_method("is_interior_active") or not bool(k.call("is_interior_active")):
 		return
-	var stg: Variant = k.get("interior_stage")
-	if stg == null or not is_player_home_site(String(stg.site_id)):
+	var stg: Variant = k.get("_interior_stage")
+	if stg == null or not is_instance_valid(stg) or not is_player_home_site(String(stg.site_id)):
 		return
 	var stage_hid := home_id_from_site_id(String(stg.site_id))
 	var stage_rid := String(stg.room_id)
@@ -865,7 +865,7 @@ func enter_home_for(
 	elif key == "clover":
 		if k.player_actor != null and is_instance_valid(k.player_actor):
 			out_return = k.player_actor.current_anchor_pos
-			if not (k.is_interior_active() and is_player_home_site(String(k.interior_stage.site_id)) and home_id_from_site_id(String(k.interior_stage.site_id)) == hid and String(k.interior_stage.room_id) == rid):
+			if not (k.is_interior_active() and is_player_home_site(String(k._interior_stage.site_id)) and home_id_from_site_id(String(k._interior_stage.site_id)) == hid and String(k._interior_stage.room_id) == rid):
 				k.player_actor.visible = false
 	else:
 		var out_act: Variant = k._outdoor_resident_actor(key) if k.has_method("_outdoor_resident_actor") else null
@@ -912,8 +912,8 @@ func enter_home_for(
 			k.call("_sync_player_handheld_prop")
 
 	# Materialize / follow stage symmetrically for ALL residents when stage follows `key`!
-	var stg_after: Variant = k.get("interior_stage")
-	var stage_is_target := k.has_method("is_interior_active") and bool(k.call("is_interior_active")) and stg_after != null and String(stg_after.site_id) == site_s and String(stg_after.room_id) == rid
+	var stg_after: Variant = k.get("_interior_stage")
+	var stage_is_target := k.has_method("is_interior_active") and bool(k.call("is_interior_active")) and stg_after != null and is_instance_valid(stg_after) and String(stg_after.site_id) == site_s and String(stg_after.room_id) == rid
 	if follow_stage and not stage_is_target and k.has_method("_mount_stage_for_view"):
 		k.call("_mount_stage_for_view", hid, rid)
 	elif stage_is_target:
@@ -987,8 +987,8 @@ func switch_room_for(k: Node, cid: String, new_room_id: String, entry: String = 
 	stand_up_for(k, key, true)
 
 	# If Clover is on stage in old_rid AND stage follows Clover, delegate room transition to kernel
-	var stg: Variant = k.get("interior_stage")
-	var stage_on_old := k.has_method("is_interior_active") and bool(k.call("is_interior_active")) and stg != null and String(stg.site_id) == canonical_home_site_id(hid) and String(stg.room_id) == old_rid
+	var stg: Variant = k.get("_interior_stage")
+	var stage_on_old := k.has_method("is_interior_active") and bool(k.call("is_interior_active")) and stg != null and is_instance_valid(stg) and String(stg.site_id) == canonical_home_site_id(hid) and String(stg.room_id) == old_rid
 	var follow_stage := _stage_follows_resident(k, key)
 	if key == "clover" and stage_on_old and follow_stage:
 		return k.switch_interior_room(rid, eff_entry)
@@ -1059,8 +1059,8 @@ func exit_home_for(k: Node, cid: String, skip_stage_exit: bool = false) -> Dicti
 	var site_s := canonical_home_site_id(hid)
 
 	# If Clover is on stage in this room AND stage follows Clover, use kernel.exit_interior()
-	var stg: Variant = k.get("interior_stage") if k != null else null
-	var stage_showing_this := k != null and k.has_method("is_interior_active") and bool(k.call("is_interior_active")) and stg != null and String(stg.site_id) == site_s and String(stg.room_id) == rid
+	var stg: Variant = k.get("_interior_stage") if k != null else null
+	var stage_showing_this := k != null and k.has_method("is_interior_active") and bool(k.call("is_interior_active")) and stg != null and is_instance_valid(stg) and String(stg.site_id) == site_s and String(stg.room_id) == rid
 	var follow_stage := (not skip_stage_exit) and _stage_follows_resident(k, key)
 	if key == "clover" and stage_showing_this and follow_stage:
 		return k.exit_interior()
@@ -1220,8 +1220,8 @@ func rest_for(k: Node, cid: String, mode: String = "rest", furn_uid: String = ""
 		stand_up_for(k, key, true)
 		return commit_r
 	if not _is_travel_away(k):
-		var stg: Variant = k.get("interior_stage")
-		if k.has_method("is_interior_active") and bool(k.call("is_interior_active")) and stg != null and String(stg.site_id) == canonical_home_site_id(String(bed_loc["home_id"])) and String(stg.room_id) == String(bed_loc["room"]):
+		var stg: Variant = k.get("_interior_stage")
+		if k.has_method("is_interior_active") and bool(k.call("is_interior_active")) and stg != null and is_instance_valid(stg) and String(stg.site_id) == canonical_home_site_id(String(bed_loc["home_id"])) and String(stg.room_id) == String(bed_loc["room"]):
 			sync_stage_residents(k)
 	commit_r["bed"] = bed_loc
 	return commit_r
@@ -1410,8 +1410,8 @@ func sit_for(
 	_presence[key] = rec
 
 	# Sync live 3D actor if (hid, rid) is currently mounted on interior_stage!
-	var stg: Variant = k.get("interior_stage")
-	var on_stage := k.has_method("is_interior_active") and bool(k.call("is_interior_active")) and stg != null and String(stg.site_id) == canonical_home_site_id(hid) and String(stg.room_id) == rid
+	var stg: Variant = k.get("_interior_stage")
+	var on_stage := k.has_method("is_interior_active") and bool(k.call("is_interior_active")) and stg != null and is_instance_valid(stg) and String(stg.site_id) == canonical_home_site_id(hid) and String(stg.room_id) == rid
 	if on_stage:
 		if key == "clover" and k.player_actor != null and is_instance_valid(k.player_actor) and k.player_actor.visible:
 			k._indoor_stand_pos = stand_p
@@ -1490,8 +1490,8 @@ func read_book_for(k: Node, cid: String, bookshelf_uid: String = "", seat_uid: S
 	var stand_p := shelf_pos + Vector3(0.0, 0.0, 1.0).rotated(Vector3.UP, deg_to_rad(float(found_shelf.get("rot", 0))))
 	if walk_obj != null:
 		stand_p = walk_obj.clamp_to_nearest_walkable(stand_p, rec.get("local_pos", Vector3.ZERO) as Vector3)
-	var stg_rd: Variant = k.get("interior_stage")
-	var on_stage_rd := k.has_method("is_interior_active") and bool(k.call("is_interior_active")) and stg_rd != null and String(stg_rd.site_id) == canonical_home_site_id(hid) and String(stg_rd.room_id) == rid
+	var stg_rd: Variant = k.get("_interior_stage")
+	var on_stage_rd := k.has_method("is_interior_active") and bool(k.call("is_interior_active")) and stg_rd != null and is_instance_valid(stg_rd) and String(stg_rd.site_id) == canonical_home_site_id(hid) and String(stg_rd.room_id) == rid
 	if key == "clover" and on_stage_rd and bool(k.get("_indoor_seated")):
 		k._stand_up_if_seated(true)
 	release_slots_for(k, key)
@@ -1541,8 +1541,8 @@ func stand_up_for(k: Node, cid: String, clear_actor_visuals: bool = true) -> voi
 
 	if not clear_actor_visuals or k == null or _is_stay_behind(k, key):
 		return
-	var stg: Variant = k.get("interior_stage")
-	var on_stage := k.has_method("is_interior_active") and bool(k.call("is_interior_active")) and stg != null and String(stg.site_id) == canonical_home_site_id(hid) and String(stg.room_id) == rid
+	var stg: Variant = k.get("_interior_stage")
+	var on_stage := k.has_method("is_interior_active") and bool(k.call("is_interior_active")) and stg != null and is_instance_valid(stg) and String(stg.site_id) == canonical_home_site_id(hid) and String(stg.room_id) == rid
 	if not on_stage:
 		if key == "clover" and k.player_actor != null and is_instance_valid(k.player_actor):
 			if k.get("hero_life") != null:
@@ -1597,8 +1597,8 @@ func tick(k: Node, delta: float) -> void:
 	var away_tick := _is_travel_away(k)
 	if not away_tick:
 		sync_clover_from_stage(k)
-	var stg: Variant = k.get("interior_stage")
-	var stage_active := (not away_tick) and k.has_method("is_interior_active") and bool(k.call("is_interior_active")) and stg != null and is_player_home_site(String(stg.site_id))
+	var stg: Variant = k.get("_interior_stage")
+	var stage_active := (not away_tick) and k.has_method("is_interior_active") and bool(k.call("is_interior_active")) and stg != null and is_instance_valid(stg) and is_player_home_site(String(stg.site_id))
 	var stage_hid := home_id_from_site_id(String(stg.site_id)) if stage_active else ""
 	var stage_rid := String(stg.room_id) if stage_active else ""
 
@@ -1675,8 +1675,8 @@ func tick(k: Node, delta: float) -> void:
 func sync_stage_residents(k: Node, force_apply_clover_pos: bool = false) -> void:
 	if k == null or not k.has_method("is_interior_active") or not bool(k.call("is_interior_active")):
 		return
-	var stg: Variant = k.get("interior_stage")
-	if stg == null or not is_player_home_site(String(stg.site_id)):
+	var stg: Variant = k.get("_interior_stage")
+	if stg == null or not is_instance_valid(stg) or not is_player_home_site(String(stg.site_id)):
 		return
 	var stage_hid := home_id_from_site_id(String(stg.site_id))
 	var stage_rid := String(stg.room_id)
@@ -1935,6 +1935,6 @@ func reconcile_home_after_mutation(k: Node, home_id: String) -> void:
 			if clamped_now or wps_stale:
 				_presence[cid] = rec
 	sync_all_homes_runtime_occupancy(k)
-	var stg: Variant = k.get("interior_stage")
-	if k.has_method("is_interior_active") and bool(k.call("is_interior_active")) and stg != null and home_id_from_site_id(String(stg.site_id)) == hid:
+	var stg: Variant = k.get("_interior_stage")
+	if k.has_method("is_interior_active") and bool(k.call("is_interior_active")) and stg != null and is_instance_valid(stg) and home_id_from_site_id(String(stg.site_id)) == hid:
 		sync_stage_residents(k, clover_relocated)

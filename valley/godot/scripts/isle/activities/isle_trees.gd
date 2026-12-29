@@ -108,7 +108,7 @@ func find_free_drop_cells(cx: int, cz: int, count: int) -> Array[Vector2i]:
 		Vector2i(0, 1), Vector2i(-1, 1), Vector2i(1, 1),
 		Vector2i(-1, 0), Vector2i(1, 0),
 		Vector2i(0, -1), Vector2i(-1, -1), Vector2i(1, -1),
-		Vector2i(0, 2), Vector2i(-2, 0), Vector2i(2, 0),
+		Vector2i(0, 2), Vector2i(-2, 0), Vector2i(2, 0), Vector2i(0, -2),
 	]
 	var out: Array[Vector2i] = []
 	var base_lv := tile_map.get_height(cx, cz)

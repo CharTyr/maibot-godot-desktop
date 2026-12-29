@@ -405,7 +405,7 @@ func request_rest(k: Node, mode: String, auto_home := false, bed_uid := "", hint
 	var seat := {}
 	var bed := {}
 	if not bed_uid.is_empty():
-		var entry: Dictionary = k.interior_stage.get_furniture_entry(bed_uid) if (clover_on_stg and k.interior_stage != null) else {}
+		var entry: Dictionary = stg_r.get_furniture_entry(bed_uid) if (clover_on_stg and stg_r != null and is_instance_valid(stg_r)) else {}
 		if not at_home or not clover_on_stg or not entry.has("world_pos") or not k.db.item_has_tag(entry.id, "bed"):
 			return {"ok": false, "reason": "missing_bed"}
 		var bed_hint: Vector3 = hint if hint.is_finite() else k.player_actor.current_anchor_pos
@@ -1525,7 +1525,7 @@ func arrive(k: Node, action: Dictionary) -> void:
 		indoors = false
 		var is_ph_dep: bool = InteriorSpecs.is_player_home_site(String(action.site))
 		var dep_ok := false
-		if not interrupts(k) and k.interior_stage != null and k.interior_stage.site_id == action.site and k.interior_stage.room_id == "main":
+		if not interrupts(k) and k.is_interior_active() and k._interior_stage.site_id == action.site and k._interior_stage.room_id == "main":
 			if is_ph_dep:
 				dep_ok = bool((k.exit_interior_for_clover() if k.has_method("exit_interior_for_clover") else k.indoor_world.exit_home_for(k, "clover", false)).get("ok", false))
 			elif _stage_follows_clover(k):
@@ -1539,7 +1539,7 @@ func arrive(k: Node, action: Dictionary) -> void:
 		indoors = false
 		var is_ph_br: bool = InteriorSpecs.is_player_home_site(String(action.site))
 		var br_ok := false
-		if not interrupts(k) and k.interior_stage != null and k.interior_stage.site_id == action.site:
+		if not interrupts(k) and k.is_interior_active() and k._interior_stage.site_id == action.site:
 			if is_ph_br and k.get("indoor_world") != null:
 				br_ok = bool(k.indoor_world.switch_room_for(k, "clover", action.room, action.entry).get("ok", false))
 			elif _stage_follows_clover(k):
@@ -2510,7 +2510,8 @@ static func classify_vignette_item(k: Node, iid: String, uid: String = "") -> St
 	if k.db.item_has_tag(iid, "vanity") or k.db.item_has_tag(iid, "mirror") or low.find("vanity") >= 0 or low.find("mirror") >= 0:
 		return "mirror"
 	if k.db.item_has_tag(iid, "hearth") or iid == "furn_campfire":
-		if uid.is_empty() or k.interior_stage == null or k.interior_stage.is_furniture_hearth_lit(uid):
+		var stg_h: Variant = k.get("_interior_stage")
+		if uid.is_empty() or stg_h == null or not is_instance_valid(stg_h) or stg_h.is_furniture_hearth_lit(uid):
 			return "hearth"
 	if iid == "furn_diy_workbench" or k.db.item_has_tag(iid, "workbench"):
 		return "workbench"
@@ -2599,8 +2600,8 @@ func _try_start_room_vignette(k: Node, current_room_only: bool) -> bool:
 
 func _collect_tomodachi_room_spots(k: Node, r: RandomNumberGenerator) -> Array[Dictionary]:
 	var spots: Array[Dictionary] = []
-	var stage = k.interior_stage
-	if stage == null or not stage.is_active or not InteriorSpecs.is_player_home_site(String(stage.site_id)) or stage.walk == null:
+	var stage: Variant = k.get("_interior_stage")
+	if stage == null or not is_instance_valid(stage) or not stage.is_active or not InteriorSpecs.is_player_home_site(String(stage.site_id)) or stage.walk == null:
 		return spots
 	var cur_room: String = stage.room_id
 	# 1. Rug or open living-room floor spot for carefree floor_roll (ゴロゴロ) / floor_sit_relax
@@ -2878,8 +2879,9 @@ func _replay_vignette_beat(k: Node, target_pos := Vector3.INF) -> void:
 			k.player_actor.show_pixel_bubble("book", "", 2.3)
 		"guest_chat":
 			var gf := _vignette_focus
-			if k.interior_stage != null and k.interior_stage._indoor_npc_actors.has(Living.MANAGER):
-				var live_g: ValleyResidentActor = k.interior_stage._indoor_npc_actors[Living.MANAGER] as ValleyResidentActor
+			var stg_gc: Variant = k.get("_interior_stage")
+			if stg_gc != null and is_instance_valid(stg_gc) and stg_gc._indoor_npc_actors.has(Living.MANAGER):
+				var live_g: ValleyResidentActor = stg_gc._indoor_npc_actors[Living.MANAGER] as ValleyResidentActor
 				if live_g != null and is_instance_valid(live_g):
 					gf = live_g.current_anchor_pos
 			if gf.is_finite():

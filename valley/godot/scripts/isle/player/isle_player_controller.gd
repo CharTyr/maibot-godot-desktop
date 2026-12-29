@@ -932,22 +932,28 @@ func _unhandled_input(event: InputEvent) -> void:
 				lhit["is_double_click"] = is_fast_dbl
 				## R2-S: verify hero control RIGHT NOW (never wait for the next frame's
 				## `rod_hold_enabled` refresh, which a control switch may not have applied yet).
+				## ZP-1: only arm hold-to-charge on water within cast reach so trackpad presses on
+				## dry land/doors/villagers and distant water clicks cleanly walk/interact instead of
+				## misfiring a red dry-land charge!
 				if rod_hold_enabled and not use_in_ray and swim_field == null and is_hero_key_interaction_allowed():
-					_hover_mouse_pos = mb.position
-					_has_hover_mouse_pos = true
-					_lmb_down_pos = mb.position
-					_lmb_down_ms = now_lmb_ms
-					_lmb_down_hit = lhit
 					var lc: Vector2i = lhit.get("cell", Vector2i(-1, -1)) as Vector2i
 					var is_water_press := tile_map != null and tile_map.in_bounds(lc.x, lc.y) and not tile_map.is_bridge_cell(lc.x, lc.y) and tile_map.get_ground(lc.x, lc.y) in [IsleTileMapScript.Ground.RIVER, IsleTileMapScript.Ground.SEA, IsleTileMapScript.Ground.POND]
-					if is_water_press:
+					var within_cast_reach := false
+					if is_water_press and actor != null and is_instance_valid(actor) and lhit.has("pos"):
+						var hp_w := lhit["pos"] as Vector3
+						var ap_w := actor.current_anchor_pos
+						within_cast_reach = Vector2(hp_w.x - ap_w.x, hp_w.z - ap_w.z).length() <= 9.2
+					if is_water_press and within_cast_reach:
+						_hover_mouse_pos = mb.position
+						_has_hover_mouse_pos = true
+						_lmb_down_pos = mb.position
+						_lmb_down_ms = now_lmb_ms
+						_lmb_down_hit = lhit
 						_rod_charge_active = true
 						_rod_key_charging = false
 						_lmb_hold_pending = false
 						rod_charge_started.emit(mb.position, lhit)
-					else:
-						_lmb_hold_pending = true
-					return
+						return
 				world_left_clicked.emit(mb.position, lhit)
 			else:
 				if _rod_charge_active and not _rod_key_charging:

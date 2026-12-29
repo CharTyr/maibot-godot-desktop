@@ -40,7 +40,10 @@ class MockKernel extends Node:
 	var fishing := {"cast_state": "idle"}
 	var _is_booted: bool = true
 	var onboarding := MockOnboarding.new()
-	var interior_stage := MockInteriorStage.new()
+	var _interior_stage := MockInteriorStage.new()
+	var interior_stage: MockInteriorStage:
+		get:
+			return _interior_stage
 	var concert := MockConcert.new()
 	var _live_song_steps_left: int = 0
 	var raining: bool = false

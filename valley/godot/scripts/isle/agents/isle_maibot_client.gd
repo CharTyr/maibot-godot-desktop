@@ -239,6 +239,10 @@ func _ws_url_for_bot(target_bot_id: String) -> String:
 	return "%s://%s%s/ws" % [ws_scheme, auth, _full_path(_remote_pet_path(target_bot_id))]
 
 
+static func is_transport_supported() -> bool:
+	return not OS.has_feature("web")
+
+
 func is_ready() -> bool:
 	return state == ConnState.READY and _ws != null and _ws.get_ready_state() == WebSocketPeer.STATE_OPEN and not connection_id.is_empty()
 
@@ -251,6 +255,10 @@ func is_connecting_or_active() -> bool:
 # WebUI Login & Bot Discovery Flow (GET auth/check -> POST auth/verify -> GET host/bots)
 # =============================================================================
 func start_login(raw_addr: String, password: String) -> Dictionary:
+	if not is_transport_supported():
+		var web_err := "网页版暂不支持直连 MaiBot WebUI，请使用桌面端"
+		login_completed.emit(false, [], web_err)
+		return {"ok": false, "error": web_err}
 	var cfg := configure_host(raw_addr)
 	if not bool(cfg.get("ok", false)):
 		var err_s := String(cfg.get("error", "无效的地址"))
@@ -343,6 +351,8 @@ func _finish_login(ok: bool, bots: Array, error_text: String) -> void:
 # Remote Desktop Pet WebSocket Lifecycle & Messaging
 # =============================================================================
 func connect_pet(p_bot_id: String, p_client_id: String, p_screen_read_allowed: bool = false, p_wait_prev: bool = false) -> Dictionary:
+	if not is_transport_supported():
+		return {"ok": false, "error": "网页版暂不支持直连 MaiBot WebUI，请使用桌面端"}
 	if _parsed_host.is_empty():
 		return {"ok": false, "error": "请先配置并登录 MaiBot WebUI"}
 	if not is_valid_uuid_n(p_bot_id) or not is_valid_uuid_n(p_client_id):
@@ -654,6 +664,27 @@ func _poll_ws(dt: float) -> void:
 func _enqueue_http(kind: String, method: int, path: String, payload: Dictionary, conn_id_hdr: String, ctx: Dictionary) -> Dictionary:
 	var tid := _next_task_id
 	_next_task_id += 1
+	if not is_transport_supported():
+		var web_task := {
+			"id": tid,
+			"kind": kind,
+			"method": method,
+			"path": path,
+			"payload": payload,
+			"conn_id_hdr": conn_id_hdr,
+			"ctx": ctx,
+			"hc": null,
+			"sent": false,
+			"elapsed": 0.0,
+			"body": PackedByteArray(),
+			"status_code": 0,
+			"headers_parsed": false,
+			"content_type": "",
+			"immediate_err": true,
+			"immediate_err_msg": "网页版暂不支持直连 MaiBot WebUI，请使用桌面端",
+		}
+		_http_tasks.append(web_task)
+		return web_task
 	var hc := HTTPClient.new()
 	var tls_opts: TLSOptions = TLSOptions.client() if bool(_parsed_host.get("is_tls", false)) else null
 	var host := String(_parsed_host.get("host", ""))
@@ -694,12 +725,13 @@ func _poll_http_tasks(dt: float) -> void:
 	var idx := 0
 	while idx < _http_tasks.size():
 		var t: Dictionary = _http_tasks[idx]
-		var hc: HTTPClient = t["hc"] as HTTPClient
+		var hc: HTTPClient = t.get("hc", null) as HTTPClient
 		t["elapsed"] = float(t["elapsed"]) + dt
-		if bool(t.get("immediate_err", false)):
-			hc.close()
+		if bool(t.get("immediate_err", false)) or hc == null:
+			if hc != null:
+				hc.close()
 			_http_tasks.remove_at(idx)
-			_complete_http_task(t, false, 0, null, "无法连接到 MaiBot WebUI")
+			_complete_http_task(t, false, 0, null, String(t.get("immediate_err_msg", "无法连接到 MaiBot WebUI")))
 			continue
 		if float(t["elapsed"]) >= HTTP_TIMEOUT_SEC:
 			hc.close()

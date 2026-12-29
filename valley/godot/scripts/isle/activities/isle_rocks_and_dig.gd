@@ -23,6 +23,7 @@ const TARGET_ROCKS: int = 6
 const DAILY_CLAMS: int = 4
 const STUMP_REGROW_DAYS: int = 3
 const ROCK_COMBO_WINDOW_MS: int = 10000
+const PLAYER_CLICK_COMBO_GRACE_MS: int = 5000
 const MONEY_ROCK_SEQ: Array[int] = [100, 200, 300, 500, 1000, 2000, 4000, 8000]
 
 var daily_day_key: int = -1
@@ -193,7 +194,7 @@ func on_day_rollover(tile_map: IsleTileMapScript, world_seed: int, day_key: int,
 
 
 # Read-only, shared by observation and the actual strike. A reload keeps the original window.
-func remaining_rock_hits(pid: String, now_ms := -1, now_unix_sec := -1) -> int:
+func remaining_rock_hits(pid: String, now_ms := -1, now_unix_sec := -1, combo_grace_ms: int = 0) -> int:
 	var hits := int(rock_hits_today.get(pid, 0))
 	if hits == 0:
 		return 8
@@ -203,7 +204,8 @@ func remaining_rock_hits(pid: String, now_ms := -1, now_unix_sec := -1) -> int:
 	elif rock_combo_start_unix.has(pid):
 		var now := int(Time.get_unix_time_from_system()) if now_unix_sec < 0 else now_unix_sec
 		elapsed_ms = (now - int(rock_combo_start_unix[pid])) * 1000
-	return 8 - hits if elapsed_ms >= 0 and elapsed_ms <= ROCK_COMBO_WINDOW_MS else 0
+	var limit_ms := ROCK_COMBO_WINDOW_MS + maxi(0, combo_grace_ms)
+	return 8 - hits if elapsed_ms >= 0 and elapsed_ms <= limit_ms else 0
 
 
 func hit_rock(
@@ -217,7 +219,8 @@ func hit_rock(
 	nook_miles: IsleNookMilesScript,
 	now_ms: int,
 	world_seed: int,
-	now_unix_sec: int = -1
+	now_unix_sec: int = -1,
+	combo_grace_ms: int = 0
 ) -> Dictionary:
 	if tile_map == null or not tile_map.placements.has(rock_pid):
 		return {"ok": false, "reason": "not_found"}
@@ -257,7 +260,7 @@ func hit_rock(
 	if hits_done >= 8:
 		return {"ok": false, "reason": "rock_exhausted"}
 	if hits_done > 0:
-		if remaining_rock_hits(rock_pid, now_ms, eff_unix) == 0:
+		if remaining_rock_hits(rock_pid, now_ms, eff_unix, combo_grace_ms) == 0:
 			rock_hits_today[rock_pid] = 8
 			rock_combo_start_ms.erase(rock_pid)
 			rock_combo_start_unix.erase(rock_pid)

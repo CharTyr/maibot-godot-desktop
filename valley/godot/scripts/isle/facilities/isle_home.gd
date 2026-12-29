@@ -586,13 +586,26 @@ func buy_independent_storage_upgrade(wallet: IsleWalletScript) -> Dictionary:
 	return {"ok": true, "capacity": get_storage_capacity(), "cost": cost, "label": String(next_tier.get("label", ""))}
 
 
-func deliver_workbench_item(pockets: IslePocketsScript, db: IsleContentDBScript, iid: String, qty: int, meta: Dictionary) -> String:
-	if pockets.can_add(iid, qty, "", meta) and pockets.add_item(iid, qty, -1, "", meta).ok:
+func deliver_workbench_item(pockets: IslePocketsScript, db: IsleContentDBScript, iid: String, qty: int, meta: Dictionary, variant: String = "") -> String:
+	if pockets.can_add(iid, qty, variant, meta) and pockets.add_item(iid, qty, -1, variant, meta).ok:
 		return "pockets"
-	if can_store_item(iid, qty, "", meta, db):
-		_append_or_merge_storage(iid, qty, -1, "", meta, db)
+	if can_store_item(iid, qty, variant, meta, db):
+		_append_or_merge_storage(iid, qty, -1, variant, meta, db)
 		return "storage"
-	migration_overflow.append({"id": iid, "qty": qty, "variant": "", "meta": meta.duplicate(true), "durability": -1})
+	migration_overflow.append({"id": iid, "qty": qty, "variant": variant, "meta": meta.duplicate(true), "durability": -1})
+	return "overflow"
+
+
+func deliver_cooked_item(pockets: IslePocketsScript, db: IsleContentDBScript, iid: String, qty: int, variant: String, meta: Dictionary) -> String:
+	if pockets.can_add(iid, qty, variant, meta) and pockets.add_item(iid, qty, -1, variant, meta).ok:
+		return "pockets"
+	if is_fridge_eligible_item(iid, db) and get_fridge_used_count() + calc_fridge_slots_needed(iid, qty, variant, meta, db) <= FRIDGE_CAPACITY:
+		_append_or_merge_fridge(iid, qty, -1, variant, meta, db)
+		return "fridge"
+	if can_store_item(iid, qty, variant, meta, db):
+		_append_or_merge_storage(iid, qty, -1, variant, meta, db)
+		return "storage"
+	migration_overflow.append({"id": iid, "qty": qty, "variant": variant, "meta": meta.duplicate(true), "durability": -1})
 	return "overflow"
 
 
@@ -739,7 +752,7 @@ func deposit_to_fridge(slot_idx: int, pockets: IslePocketsScript, db: IsleConten
 	var qty := maxi(1, int(sd.get("qty", 1)))
 	var variant := String(sd.get("variant", ""))
 	var meta: Dictionary = sd.get("meta", {}) as Dictionary if (sd.get("meta") is Dictionary) else {}
-	if IsleFoodEcologyScript.is_perishable(iid, db) and not meta.has("fresh_u"):
+	if IsleFoodEcologyScript.is_perishable(iid, db, meta, variant) and not meta.has("fresh_u"):
 		meta = IsleFoodEcologyScript.make_fresh_meta(iid, qty, db, meta)
 	if get_fridge_used_count() + calc_fridge_slots_needed(iid, qty, variant, meta, db) > FRIDGE_CAPACITY:
 		return {"ok": false, "reason": "fridge_full"}

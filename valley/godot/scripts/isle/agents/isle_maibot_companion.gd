@@ -717,7 +717,16 @@ func revoke_all_desktop_permissions() -> void:
 # =============================================================================
 # Login, Bot Selection & Connection Lifecycle
 # =============================================================================
+static func is_connection_supported() -> bool:
+	return not OS.has_feature("web")
+
+
 func login(raw_addr: String, password: String) -> Dictionary:
+	if not is_connection_supported():
+		last_error = "网页版暂不支持直连麦麦，请使用桌面端"
+		login_finished.emit(false, last_error)
+		status_changed.emit(ClientScript.ConnState.DISCONNECTED, "仅桌面端支持")
+		return {"ok": false, "error": last_error}
 	_ensure_client()
 	if logging_in:
 		return {"ok": false, "error": "正在登录中"}
@@ -793,6 +802,8 @@ func get_selected_bot() -> Dictionary:
 
 
 func can_connect() -> bool:
+	if not is_connection_supported():
+		return false
 	if not signed_in or logging_in:
 		return false
 	var b := get_selected_bot()
@@ -873,6 +884,8 @@ func has_live_agent_connection() -> bool:
 
 
 func get_status_label() -> String:
+	if not is_connection_supported():
+		return "仅桌面端支持"
 	if logging_in:
 		return "登录中"
 	if client == null:

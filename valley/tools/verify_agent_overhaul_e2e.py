@@ -431,7 +431,7 @@ func _process(_delta: float) -> bool:
         info1 = _wait_json(ready1, proc=p1, log_path=log1_path)
         assert info1["boot_ok"] and info1["ws_connected"], f"Phase 1 WS boot failed: {info1}"
         assert info1["pre_checkin_ids"] == ["clover", "starter_uchi"], info1
-        assert info1["empty_hero_name_fallback"] == "主角", info1
+        assert info1["empty_hero_name_fallback"] == "麦麦", info1
         assert info1["readonly_blocked"] and info1["readonly_feedback"] == "只读保护", info1
         assert info1["tcp_not_listening"] and info1["tcp_disabled_badge_ok"], info1
         tok_clover = str(info1["clover_token"])
@@ -523,6 +523,9 @@ func _process(_delta: float) -> bool:
         print("[PASS] 4. Symmetric Hero create_ugc_item, wear/clear_design, manage_pocket, craft_diy, claim_mail & store_item")
 
         # Partner rules: shake_tree 3/day cap, doorway block guard on place_item, invalid walk guard (#5)
+        # Lease acquisition is side-effect-free (Phase 3A), so stop any in-flight post-checkin arrival walk first.
+        stop_r = partner.action_submit("stop", {}, request_id="p_stop_pre_shake")
+        assert stop_r["ok"], stop_r
         tx, tz = info1["tree_cell"]
         for i in range(3):
             sr = partner.action_submit("shake_tree", {"cx": tx, "cz": tz}, request_id=f"sh_{i}")
@@ -537,9 +540,9 @@ func _process(_delta: float) -> bool:
         bad_walk = partner.walk_to_cell(0, 0, request_id="bad_walk_sea")
         assert (not bad_walk["ok"]) and bad_walk["reason"] == "invalid_target_cell", bad_walk
         fish_r = partner.fish(request_id="p_fish_1")
-        assert fish_r["ok"], fish_r
+        assert (not fish_r["ok"]) and fish_r["reason"] == "use_cast_line", fish_r
         checks += 1
-        print("[PASS] 5. Partner shake_tree 3/day cap, cabin porch doorway protection, walk validation & journal recording")
+        print("[PASS] 5. Partner shake_tree 3/day cap, cabin porch doorway protection, walk validation & legacy fish -> use_cast_line guard")
 
         hero.release()
         partner.release()

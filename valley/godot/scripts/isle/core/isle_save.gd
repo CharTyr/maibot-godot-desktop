@@ -21,7 +21,6 @@ var root_dir: String = DEFAULT_ROOT_DIR
 var recovery_dir: String = DEFAULT_RECOVERY_DIR
 var migrations: Dictionary = {} # int from_ver -> Callable(world: Dictionary) -> Dictionary
 var _slot_primary_cache: Dictionary = {} # sanitized_slot -> {gen: int, size: int, raw_sha256: String}
-static var _canon_float_rx: RegEx = null
 static var _web_unconfirmed_slots: Dictionary = {} # normalized slot_dir -> {"slot_id", "origin", "source_slot", "token"}
 static var _web_unconfirmed_token_seq: int = 0
 static var _static_web_persist_ops: Dictionary = {} # op_id: int -> Dictionary (plain data + int IDs + in-flight js_cb)
@@ -744,51 +743,104 @@ static func _canonical_str(v: Variant) -> String:
 			return JSON.stringify(String(v))
 		TYPE_ARRAY, TYPE_DICTIONARY:
 			## S1-P0-11: Use C++ JSON.stringify(..., "", true) for deterministic sorted-key serialization,
-			## then normalize only out-of-string JSON floats for bit-exact parity across JSON int/float round-trips.
+			## then jump directly across '.' characters via C++ String.find() (zero PCRE2 RegEx scans or
+			## RegExMatch allocations; Godot's JSON.stringify emits decimal '.' on all finite floats) to
+			## normalize only out-of-string JSON floats for byte-exact parity across int/float round-trips.
 			var raw := JSON.stringify(v, "", true)
-			if _canon_float_rx == null:
-				var rx := RegEx.new()
-				rx.compile("(?:(?<=[\\[:,])|^)(-?\\d+(?:\\.\\d+(?:[eE][+-]?\\d+)?|[eE][+-]?\\d+))(?=[,\\]\\}]|$)")
-				_canon_float_rx = rx
-			var matches := _canon_float_rx.search_all(raw)
-			if matches.is_empty():
+			var pos := raw.find(".", 0)
+			if pos < 0:
 				return raw
-			var has_double_bs := raw.find("\\\\") != -1
+			var n := raw.length()
+			var has_bs := raw.find("\\", 0) != -1
+			var has_double_bs := has_bs and (raw.find("\\\\", 0) != -1)
 			var parts := PackedStringArray()
 			var cursor := 0
 			var in_str := false
 			var scan_pos := 0
-			for m in matches:
-				var num_start := m.get_start(1)
-				var num_end := m.get_end(1)
-				if not has_double_bs:
-					if num_start > scan_pos:
-						var q_cnt := raw.count("\"", scan_pos, num_start) - raw.count("\\\"", scan_pos, num_start)
-						if (q_cnt & 1) == 1:
-							in_str = not in_str
-					scan_pos = num_end
-				else:
-					while scan_pos < num_start:
-						var q := raw.find("\"", scan_pos)
-						if q == -1 or q >= num_start:
-							scan_pos = num_start
-							break
-						var bs := 0
-						var bi := q - 1
-						while bi >= 0 and raw.unicode_at(bi) == 92:
-							bs += 1
-							bi -= 1
-						if (bs & 1) == 0:
-							in_str = not in_str
-						scan_pos = q + 1
-					scan_pos = num_end
-				if not in_str:
-					var num_s := raw.substr(num_start, num_end - num_start)
-					var repl := _fmt_canon_float(num_s.to_float())
-					if repl != num_s:
-						parts.append(raw.substr(cursor, num_start - cursor))
-						parts.append(repl)
-						cursor = num_end
+			while pos >= 0:
+				var next_pos := raw.find(".", pos + 1)
+				if pos > 0 and pos + 1 < n:
+					var c_prev := raw.unicode_at(pos - 1)
+					var c_next := raw.unicode_at(pos + 1)
+					if c_prev >= 48 and c_prev <= 57 and c_next >= 48 and c_next <= 57:
+						var num_start := pos - 1
+						while num_start > 0:
+							var cp := raw.unicode_at(num_start - 1)
+							if cp >= 48 and cp <= 57:
+								num_start -= 1
+							else:
+								break
+						if num_start > 0 and raw.unicode_at(num_start - 1) == 45:
+							num_start -= 1
+						var ok_before := (num_start == 0)
+						if not ok_before:
+							var cb := raw.unicode_at(num_start - 1)
+							ok_before = (cb == 58 or cb == 44 or cb == 91)
+						if ok_before:
+							var num_end := pos + 2
+							while num_end < n:
+								var cd := raw.unicode_at(num_end)
+								if cd >= 48 and cd <= 57:
+									num_end += 1
+								else:
+									break
+							if num_end < n:
+								var ce := raw.unicode_at(num_end)
+								if ce == 101 or ce == 69:
+									var ei := num_end + 1
+									if ei < n and (raw.unicode_at(ei) == 43 or raw.unicode_at(ei) == 45):
+										ei += 1
+									var d0 := ei
+									while ei < n and raw.unicode_at(ei) >= 48 and raw.unicode_at(ei) <= 57:
+										ei += 1
+									if ei > d0:
+										num_end = ei
+							var ok_after := (num_end == n)
+							if not ok_after:
+								var ca := raw.unicode_at(num_end)
+								ok_after = (ca == 44 or ca == 93 or ca == 125)
+							if ok_after:
+								if not has_bs:
+									if num_start > scan_pos and (raw.count("\"", scan_pos, num_start) & 1) == 1:
+										in_str = not in_str
+									scan_pos = num_end
+								elif not has_double_bs:
+									if num_start > scan_pos:
+										var q_cnt := raw.count("\"", scan_pos, num_start) - raw.count("\\\"", scan_pos, num_start)
+										if (q_cnt & 1) == 1:
+											in_str = not in_str
+									scan_pos = num_end
+								else:
+									while scan_pos < num_start:
+										var q := raw.find("\"", scan_pos)
+										if q == -1 or q >= num_start:
+											scan_pos = num_start
+											break
+										var bs := 0
+										var bi := q - 1
+										while bi >= 0 and raw.unicode_at(bi) == 92:
+											bs += 1
+											bi -= 1
+										if (bs & 1) == 0:
+											in_str = not in_str
+										scan_pos = q + 1
+									scan_pos = num_end
+								if not in_str:
+									# Fast-path common ".0" whole floats (e.g. 75.0, 0.0) without to_float/sprintf
+									var repl: String
+									var int_len := pos - num_start
+									if num_end == pos + 2 and c_next == 48 and int_len <= 15 and not (int_len == 2 and raw.unicode_at(num_start) == 45 and c_prev == 48):
+										repl = raw.substr(num_start, int_len)
+									else:
+										var num_s := raw.substr(num_start, num_end - num_start)
+										repl = _fmt_canon_float(num_s.to_float())
+										if repl == num_s:
+											pos = next_pos
+											continue
+									parts.append(raw.substr(cursor, num_start - cursor))
+									parts.append(repl)
+									cursor = num_end
+				pos = next_pos
 			if parts.is_empty():
 				return raw
 			parts.append(raw.substr(cursor))
@@ -1260,6 +1312,7 @@ func write_index(data: Dictionary) -> bool:
 	if rn_err != OK:
 		DirAccess.remove_absolute(abs_tmp)
 		return false
+	sync_web_idbfs("save_index")
 	return true
 
 

@@ -645,12 +645,12 @@ func _test_astra_security_and_forge_regressions() -> void:
 	var cp2: Dictionary = tm.placements.get(cpid2, {}) as Dictionary
 	var csh2 := tr.shake_tree_at(int(cp2["cx"]), int(cp2["cz"]), 500, 123)
 	_check(String(csh2.get("outcome", "")) == "wallet_full" and tr.daily_coin_trees.has(cpid2), "astra_p1_coin_tree_both_full_preserves_eligibility")
-	# Surround a furniture tree on ALL 11 drop offsets -> blocked_drop keeps eligibility!
+	# Surround a furniture tree on ALL 12 drop offsets -> blocked_drop keeps eligibility!
 	var fpid := String(tr.daily_furniture_trees.keys()[0])
 	var fp_d: Dictionary = tm.placements.get(fpid, {}) as Dictionary
 	var fcx := int(fp_d["cx"])
 	var fcz := int(fp_d["cz"])
-	for off in [Vector2i(0,1), Vector2i(-1,1), Vector2i(1,1), Vector2i(-1,0), Vector2i(1,0), Vector2i(0,-1), Vector2i(-1,-1), Vector2i(1,-1), Vector2i(0,2), Vector2i(-2,0), Vector2i(2,0)]:
+	for off in [Vector2i(0,1), Vector2i(-1,1), Vector2i(1,1), Vector2i(-1,0), Vector2i(1,0), Vector2i(0,-1), Vector2i(-1,-1), Vector2i(1,-1), Vector2i(0,2), Vector2i(0,-2), Vector2i(-2,0), Vector2i(2,0)]:
 		var off_v: Vector2i = off as Vector2i
 		var bx: int = fcx + off_v.x
 		var bz: int = fcz + off_v.y

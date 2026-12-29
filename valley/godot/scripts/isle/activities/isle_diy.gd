@@ -605,7 +605,7 @@ func _can_craft_recipe_dict(recipe: Dictionary, pockets: IslePocketsScript, stat
 	var out_qty := maxi(1, int(recipe.get("qty", 1))) * batch_qty
 	var lim := maxi(1, db.get_stack_limit(out_id)) if db != null else 1
 	var needed_slots := out_qty if lim <= 1 else int(ceil(float(out_qty) / float(lim)))
-	if free_slots >= needed_slots or (home != null and req_station == "craft"):
+	if free_slots >= needed_slots or (home != null and req_station in ["craft", "cooking"]):
 		return {"ok": true, "station_kind": req_station}
 	var sim_meta: Dictionary = {}
 	var gift_taint_sim: Dictionary = {}
@@ -712,17 +712,25 @@ func _execute_craft_recipe_dict(recipe: Dictionary, pockets: IslePocketsScript, 
 	var c_res := {"ok": true} if (linked_craft or linked_cook) else pockets.consume_items(req, eff_excl, true)
 	if not bool(c_res.get("ok", false)):
 		return c_res
+	var delivered_to := "pockets"
 	for o in outs:
 		var od := o as Dictionary
 		var od_qty := int(od["qty"])
 		var od_var := String(od.get("variant", ""))
 		var add_meta: Dictionary = {}
-		if is_cook and not is_shelf_out and IsleFoodEcologyScript.is_perishable(String(od["id"]), db):
+		if is_cook and not is_shelf_out and IsleFoodEcologyScript.is_perishable(String(od["id"]), db, base_meta, od_var):
 			add_meta = IsleFoodEcologyScript.make_fresh_meta(String(od["id"]), od_qty, db, base_meta)
 		elif not base_meta.is_empty():
 			add_meta = base_meta.duplicate(true)
 		if linked_craft:
-			home.deliver_workbench_item(pockets, db, String(od.id), od_qty, add_meta)
+			var dest_w: String = home.deliver_workbench_item(pockets, db, String(od.id), od_qty, add_meta, od_var)
+			if dest_w != "pockets":
+				delivered_to = dest_w
+			continue
+		if linked_cook and home.has_method("deliver_cooked_item"):
+			var dest_c: String = home.deliver_cooked_item(pockets, db, String(od["id"]), od_qty, od_var, add_meta)
+			if dest_c != "pockets":
+				delivered_to = dest_c
 			continue
 		var a_res := pockets.add_item(String(od["id"]), od_qty, int(od.get("durability", -1)), od_var, add_meta)
 		if not bool(a_res.get("ok", false)):
@@ -746,6 +754,7 @@ func _execute_craft_recipe_dict(recipe: Dictionary, pockets: IslePocketsScript, 
 		"variant": out_var,
 		"qty": total_out_qty,
 		"cooked": is_cook,
+		"delivered_to": delivered_to,
 	}
 	if is_cook:
 		if base_meta.has("dish_name"):

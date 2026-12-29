@@ -1350,9 +1350,15 @@ func _test_section_6_almanac_critterpedia_phone_tri_res(kernel: Node) -> void:
 			s_btns.append(a_d["rect"] as Rect2)
 		for s_d in set_m._sfx_rects:
 			s_btns.append(s_d["rect"] as Rect2)
-		s_btns.append_array([set_m._quality_rect, set_m._motion_rect, set_m._wardrobe_rect, set_m._quick_wardrobe_rect])
+		s_btns.append_array([set_m._quality_rect, set_m._motion_rect, set_m._wardrobe_rect])
+		if set_m._quick_wardrobe_rect.has_area():
+			s_btns.append(set_m._quick_wardrobe_rect)
 		for si in range(s_btns.size()):
+			if not s_btns[si].has_area():
+				continue
 			for sj in range(si + 1, s_btns.size()):
+				if not s_btns[sj].has_area():
+					continue
 				if s_btns[si].grow(-0.5).intersects(s_btns[sj].grow(-0.5)):
 					s_ov += 1
 		_assert(bool(sa.get("ok", false)) and int(sa.get("overflow_count", -1)) == 0 and s_ov == 0, "6.23 Settings modal audit clean at %s (overflow=%s, overlaps=%d, issues=%s)" % [rtag, str(sa.get("overflow_count", -1)), s_ov, str(sa.get("issues", []))])
@@ -1369,6 +1375,12 @@ func _test_section_6_almanac_critterpedia_phone_tri_res(kernel: Node) -> void:
 			sv_m.close_modal()
 
 	# P1-2 & P1-3 Regression checks: Outdoor NPC overlap rejection + Camera F3 hotkey & JSON sidecar lifecycle
+	# Section 6's synthetic ob_ui.open_checkin() tri-res audit triggers checkin pier preview which calls
+	# world_props.clear_all_npcs(); restore main-island NPC actors cleanly before checking live occupancy.
+	if kernel.has_method("_sync_main_island_npcs"):
+		kernel.call("_sync_main_island_npcs")
+	if kernel.autonomy != null and kernel.autonomy.is_partner_in_cabin("starter_uchi"):
+		kernel.autonomy.emerge_partner_from_cabin("starter_uchi", kernel.world_props, 180.0)
 	var npc_cells: Array[Vector2i] = kernel.world_props.get_occupied_npc_cells()
 	_assert(not npc_cells.is_empty(), "6.24 world_props.get_occupied_npc_cells() reports live NPC tile positions")
 	if not npc_cells.is_empty():

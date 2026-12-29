@@ -139,9 +139,9 @@ func install(k, data: Dictionary) -> bool:
 	_blueprints = data.assets.blueprints
 	placement_patched = false
 	if not needs_bind:
-		if (house or shop or assets) and k.interior_stage != null and k.interior_stage.is_active:
-			k.interior_stage.reconcile(true)
-			if shop and k.interior_stage.site_id == k.Cabin.SITE:
+		if (house or shop or assets) and k.is_interior_active():
+			k._interior_stage.reconcile(true)
+			if shop and k._interior_stage.site_id == k.Cabin.SITE:
 				preload("res://scripts/isle/ui/isle_cabin_ui.gd").refresh(k)
 		if k.world_props != null:
 			if landmarks:
@@ -179,14 +179,15 @@ func restore(k) -> void:
 
 static func bind_scene(k, visiting: bool, arrive: bool) -> void:
 	var tm = k.tile_map
-	if k.interior_stage != null:
-		k.interior_stage.home = k.home
-		k.interior_stage._default_home = k.home
-		k.interior_stage.villagers_ref = k.villagers
-		k.interior_stage.designs_ref = k.designs
-		k.interior_stage.visit_guard = k.home_visit.can_enter if visiting else Callable()
-		if k.interior_stage.is_active:
-			k.interior_stage.reconcile(true)
+	var stg: Variant = k.get("_interior_stage")
+	if stg != null and is_instance_valid(stg):
+		stg.home = k.home
+		stg._default_home = k.home
+		stg.villagers_ref = k.villagers
+		stg.designs_ref = k.designs
+		stg.visit_guard = k.home_visit.can_enter if visiting else Callable()
+		if stg.is_active:
+			stg.reconcile(true)
 	if k.ui_root != null:
 		for key in ["home","villagers","mailbox","clock","town_hall","designs","tile_map","session"]:
 			k.ui_root._ctx[key] = k.get(key)
@@ -237,7 +238,7 @@ static func bind_scene(k, visiting: bool, arrive: bool) -> void:
 		if k.has_method("_sync_player_handheld_prop"):
 			k.call("_sync_player_handheld_prop")
 		if k.player_actor != null:
-			k.player_actor.visible = (k.interior_stage == null or not k.interior_stage.is_active or bool(k.interior_stage.player_actor_placed))
+			k.player_actor.visible = (not k.is_interior_active() or bool(k._interior_stage.player_actor_placed))
 	if arrive:
 		if not visiting and k.has_method("_finish_travel_return_placement"):
 			k.call("_finish_travel_return_placement", cell)

@@ -962,9 +962,9 @@ func _refresh(delta: Dictionary) -> void:
 		if k.ui_root != null and k.ui_root.is_modal_open("mailbox_modal"):
 			k.ui_root.mailbox_modal.refresh_notes()
 		return
-	if k.interior_stage != null and k.interior_stage.is_active:
-		k.interior_stage.reconcile()
-		if k.interior_stage.site_id == k.Cabin.SITE:
+	if k.is_interior_active():
+		k._interior_stage.reconcile()
+		if k._interior_stage.site_id == k.Cabin.SITE:
 			CabinUi.refresh(k)
 		elif k.ui_root != null and k.ui_root.is_modal_open("decor_ui"):
 			k.ui_root.decor_ui.refresh()

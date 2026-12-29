@@ -541,7 +541,7 @@ func _collect_harbor_cafe_seats() -> Array[Dictionary]:
 	var out: Array[Dictionary] = []
 	if isle_kernel == null or not isle_kernel.has_method("is_in_harbor_cafe") or not bool(isle_kernel.call("is_in_harbor_cafe")):
 		return out
-	var ist: Variant = isle_kernel.get("interior_stage")
+	var ist: Variant = isle_kernel.get("_interior_stage")
 	var db_v: Variant = isle_kernel.get("db")
 	var hp_v: Variant = isle_kernel.get("harbor_peers")
 	var my_seat := String(isle_kernel.get("_harbor_active_seat_uid"))
@@ -582,9 +582,9 @@ func _collect_harbor_cafe_seats() -> Array[Dictionary]:
 func _sit_clover_in_harbor_cafe(target_uid: String = "any") -> Dictionary:
 	if isle_kernel == null or not bool(isle_kernel.call("is_in_harbor_cafe")):
 		return {"ok": false, "reason": "not_in_cafe"}
-	var ist: Variant = isle_kernel.get("interior_stage")
+	var ist: Variant = isle_kernel.get("_interior_stage")
 	var db_v: Variant = isle_kernel.get("db")
-	if ist == null or db_v == null:
+	if ist == null or not is_instance_valid(ist) or db_v == null:
 		return {"ok": false, "reason": "not_ready"}
 	var want_u := target_uid.strip_edges()
 	var pick_uid := ""
@@ -942,8 +942,10 @@ func _cancel_resident_activity(cid: String, reason: String) -> Dictionary:
 
 func _needs_action_busy(k: Node, verb: String, args: Dictionary) -> bool:
 	var waking: bool = verb == "set_rest" and args.get("mode") == "awake" and k.villagers.life.mode != "awake"
-	var clover_on_stg: bool = bool(k.call("is_clover_on_active_stage")) if k.has_method("is_clover_on_active_stage") else (k.interior_stage != null and k.interior_stage.is_active)
-	var stage_blocks: bool = clover_on_stg and k.interior_stage != null and not IsleIndoorWorldScript.is_player_home_site(String(k.interior_stage.site_id))
+	var stg_nb: Variant = k.get("_interior_stage")
+	var stg_ok: bool = stg_nb != null and is_instance_valid(stg_nb)
+	var clover_on_stg: bool = bool(k.call("is_clover_on_active_stage")) if k.has_method("is_clover_on_active_stage") else (stg_ok and bool(stg_nb.is_active))
+	var stage_blocks: bool = clover_on_stg and stg_ok and not IsleIndoorWorldScript.is_player_home_site(String(stg_nb.site_id))
 	return k.hero_life.blocked(k, waking) or k.fishing.cast_state != "idle" or stage_blocks
 
 
@@ -1190,8 +1192,8 @@ func _handle_look(cid: String, lease: String, params: Dictionary) -> Dictionary:
 		if not params.try_on is Dictionary:
 			return {"ok": false, "reason": "invalid_params"}
 		if cid == "clover":
-			var stage = isle_kernel.interior_stage
-			if stage == null or not stage.is_active or stage.site_id != isle_kernel.Cabin.SITE or stage.room_id != "clothes":
+			var stage: Variant = isle_kernel.get("_interior_stage")
+			if stage == null or not is_instance_valid(stage) or not stage.is_active or stage.site_id != isle_kernel.Cabin.SITE or stage.room_id != "clothes":
 				return {"ok": false, "reason": "wrong_shop_room", "required_room": "clothes"}
 		else:
 			if isle_kernel.villagers.cabin_pending:
@@ -1829,7 +1831,7 @@ func _household_verb(cid: String, verb: String, args: Dictionary) -> Dictionary:
 				if required.is_empty():
 					return {"ok": false, "reason": "unknown_item"}
 			if cid == "clover" or _is_cid_visiting_home(cid):
-				if not k.interior_stage.is_active or k.interior_stage.site_id != k.Cabin.SITE or k.interior_stage.room_id != required:
+				if not k.is_interior_active() or k._interior_stage.site_id != k.Cabin.SITE or k._interior_stage.room_id != required:
 					return {"ok": false, "reason": "wrong_shop_room", "required_room": required}
 			else:
 				if k.villagers.cabin_pending:
@@ -1848,7 +1850,7 @@ func _household_verb(cid: String, verb: String, args: Dictionary) -> Dictionary:
 								near_cab = true
 					if not near_cab:
 						return {"ok": false, "reason": "wrong_shop_room", "required_room": required}
-		if verb == "arrange_display" and k.interior_stage.is_active and k.interior_stage.site_id == k.Cabin.SITE:
+		if verb == "arrange_display" and k.is_interior_active() and k._interior_stage.site_id == k.Cabin.SITE:
 			return {"ok": false, "reason": "shop_occupied"}
 		k._guard_clock_before_economic_op()
 		if verb == "set_rest" and k.hero_life.elapsed >= 1.0:
@@ -2029,7 +2031,7 @@ func _household_verb(cid: String, verb: String, args: Dictionary) -> Dictionary:
 									"slot": int(chosen_seat.get("slot", 0)),
 								}
 					elif cid == "clover":
-						at_home_r = k.is_clover_physically_indoors() and k.is_clover_on_active_stage() and k.interior_stage != null and IsleIndoorWorldScript.is_player_home_site(String(k.interior_stage.site_id))
+						at_home_r = k.is_clover_physically_indoors() and k.is_clover_on_active_stage() and k.is_interior_active() and IsleIndoorWorldScript.is_player_home_site(String(k._interior_stage.site_id))
 					else:
 						at_home_r = k.autonomy != null and (bool(k.autonomy.is_partner_in_cabin(cid)) or bool(k.autonomy.is_partner_visiting_home(cid)))
 				var rest_r: Dictionary = bd_r.change_rest(k, mode_req, at_home_r, bed_loc, cid)
@@ -2986,7 +2988,7 @@ func _exec_place_item(cid: String, args: Dictionary) -> Dictionary:
 	var porch := IsleVillagerAutonomyScript.resolve_cabin_porch_cell(isle_kernel.villagers, isle_kernel.tile_map, null, "starter_uchi")
 	if porch.x >= 0 and area.has_point(porch):
 		return Yards.fail("blocks_doorway")
-	if not isle_kernel.interior_stage.is_active and area.has_point(isle_kernel.get_player_cell()):
+	if not isle_kernel.is_interior_active() and area.has_point(isle_kernel.get_player_cell()):
 		return Yards.fail("overlaps_player")
 	var op := args.duplicate(true)
 	op.kind = "place"
@@ -3153,7 +3155,7 @@ func _require_hero_ready(cid: String, allow_indoor: bool = true) -> Dictionary:
 		return {"ok": false, "reason": "player_priority_active"}
 	var clover_indoors: bool = k.is_clover_physically_indoors() if k.has_method("is_clover_physically_indoors") else (
 		(k.get("indoor_world") != null and bool(k.indoor_world.is_indoors("clover")))
-		or (k.interior_stage != null and k.interior_stage.is_active and bool(k.interior_stage.get("player_actor_placed")))
+		or (k.is_interior_active() and bool(k._interior_stage.get("player_actor_placed")))
 	)
 	if not allow_indoor and clover_indoors:
 		return {"ok": false, "reason": "must_be_outdoors"}
@@ -3443,8 +3445,8 @@ func _has_nearby_crafting_station(k: Node, st_kind: String, cid: String = "clove
 				if not want_stove and (k.db.item_has_tag(iid, "workbench") or "workbench" in iid):
 					return true
 		return false
-	if key == "clover" and k.interior_stage != null and k.interior_stage.is_active and bool(k.interior_stage.get("player_actor_placed")):
-		for item in k.interior_stage.get_room_items():
+	if key == "clover" and k.is_interior_active() and bool(k._interior_stage.get("player_actor_placed")):
+		for item in k._interior_stage.get_room_items():
 			var iid := String(item.get("id", ""))
 			if want_stove and (k.db.item_has_tag(iid, "stove") or "stove" in iid or "oven" in iid or "kitchen" in iid):
 				return true
@@ -4041,7 +4043,7 @@ func _exec_store_item(cid: String, args: Dictionary) -> Dictionary:
 	var in_target_home: bool = false
 	if k.get("indoor_world") != null and bool(k.indoor_world.is_indoors(cid)) and String(k.indoor_world.get_home_id(cid)) == action_hid:
 		in_target_home = true
-	elif cid == "clover" and k.interior_stage != null and k.interior_stage.is_active and bool(k.interior_stage.get("player_actor_placed")) and IsleIndoorWorldScript.is_player_home_site(String(k.interior_stage.site_id)) and IsleIndoorWorldScript.home_id_from_site_id(String(k.interior_stage.site_id)) == action_hid:
+	elif cid == "clover" and k.is_interior_active() and bool(k._interior_stage.get("player_actor_placed")) and IsleIndoorWorldScript.is_player_home_site(String(k._interior_stage.site_id)) and IsleIndoorWorldScript.home_id_from_site_id(String(k._interior_stage.site_id)) == action_hid:
 		in_target_home = true
 	if not in_target_home:
 		return {"ok": false, "reason": "must_be_at_home"}
@@ -4211,8 +4213,9 @@ func _resolve_valley_catalog(k: Node) -> ValleyCatalog:
 			cat = k.game.get("catalog") as ValleyCatalog
 		if cat == null and k.get("thumb_baker") != null and k.thumb_baker.get("catalog") is ValleyCatalog:
 			cat = k.thumb_baker.get("catalog") as ValleyCatalog
-		if cat == null and k.get("interior_stage") != null and k.interior_stage.get("catalog") is ValleyCatalog:
-			cat = k.interior_stage.get("catalog") as ValleyCatalog
+		var stg_cat: Variant = k.get("_interior_stage")
+		if cat == null and stg_cat != null and is_instance_valid(stg_cat) and stg_cat.get("catalog") is ValleyCatalog:
+			cat = stg_cat.get("catalog") as ValleyCatalog
 	if cat == null:
 		cat = ValleyCatalog.new()
 		cat.load_all()
@@ -4245,8 +4248,8 @@ func _locate_furniture_target(k: Node, target_uid: String, room_hint: String = "
 	var hint := room_hint.strip_edges()
 	var tm: Variant = k.get("tile_map")
 	var home_r: Variant = k.get("home")
-	var stage_r: Variant = k.get("interior_stage")
-	var stage_active := stage_r != null and bool(stage_r.get("is_active"))
+	var stage_r: Variant = k.get("_interior_stage")
+	var stage_active := stage_r != null and is_instance_valid(stage_r) and bool(stage_r.get("is_active"))
 	var stage_site := String(stage_r.get("site_id")) if stage_active else ""
 	var stage_room := String(stage_r.get("room_id")) if stage_active else ""
 
@@ -4549,8 +4552,8 @@ func _exec_tend_extended(cid: String, args: Dictionary) -> Dictionary:
 	, _commit_req_id_for(cid, ctx), payload)
 
 	if bool(res.get("ok", false)) and not bool(res.get("replayed", false)):
-		if String(res.get("location", "")) == "home" and k.get("interior_stage") != null and bool(k.interior_stage.get("is_active")) and String(k.interior_stage.get("site_id")) == "home:player":
-			k.interior_stage.reconcile(false)
+		if String(res.get("location", "")) == "home" and k.is_interior_active() and String(k._interior_stage.get("site_id")) == "home:player":
+			k._interior_stage.reconcile(false)
 		elif k.get("world_props") != null and k.world_props.has_method("sync_active_props"):
 			var pc_t: Vector2i = k.get_player_cell()
 			k.world_props.sync_active_props(IsleTileMapScript.cell_to_acre(pc_t.x, pc_t.y), 1, true)
@@ -4569,7 +4572,7 @@ func _find_open_table_cell_for_dish(k: Node, room_id: String, dish_id: String, a
 	var r_items: Array = rd.get("items", []) as Array
 	var mask_info: Dictionary = k.home.get_room_mask_info(room_id)
 	var player_cell2 := Vector2i(99999, 99999)
-	if k.get("interior_stage") != null and bool(k.interior_stage.get("is_active")) and String(k.interior_stage.get("site_id")) == "home:player" and String(k.interior_stage.get("room_id")) == room_id and k.get("player_actor") != null:
+	if k.is_interior_active() and String(k._interior_stage.get("site_id")) == "home:player" and String(k._interior_stage.get("room_id")) == room_id and k.get("player_actor") != null:
 		var p_pos: Vector3 = k.player_actor.current_anchor_pos
 		player_cell2 = IsleRoomLayoutScript.world_to_cell2(p_pos.x, p_pos.z)
 
@@ -4669,8 +4672,8 @@ func _exec_share_meal(cid: String, args: Dictionary) -> Dictionary:
 	if not bool(rdy.get("ok", false)):
 		return rdy
 
-	var stage_m: Variant = k.get("interior_stage")
-	var is_indoor := stage_m != null and bool(stage_m.get("is_active"))
+	var stage_m: Variant = k.get("_interior_stage")
+	var is_indoor := stage_m != null and is_instance_valid(stage_m) and bool(stage_m.get("is_active"))
 	var is_outdoor_room := (room_s == "outdoors")
 	if is_outdoor_room and is_indoor:
 		return {"ok": false, "reason": "must_be_outdoors"}
@@ -5153,8 +5156,8 @@ func _exec_social_cue(cid: String, args: Dictionary) -> Dictionary:
 		"island_name": String(k.onboarding.island_name) if k.get("onboarding") != null else "",
 		"subjects": [],
 		"is_duo_shot": false,
-		"site": String(k.interior_stage.site_id) if (k.get("interior_stage") != null and bool(k.interior_stage.get("is_active"))) else "outdoors",
-		"room": String(k.interior_stage.room_id) if (k.get("interior_stage") != null and bool(k.interior_stage.get("is_active"))) else "",
+		"site": String(k._interior_stage.site_id) if k.is_interior_active() else "outdoors",
+		"room": String(k._interior_stage.room_id) if k.is_interior_active() else "",
 		"weather": "",
 	}
 	var sidecar_path := p_file.get_basename() + ".json"
@@ -5616,7 +5619,7 @@ func _exec_curate_space(cid: String, args: Dictionary) -> Dictionary:
 			var cab_t: Variant = k.villagers.get("cabin")
 			if cab_t == null:
 				return {"ok": false, "reason": "cabin_unavailable"}
-			var shop_occ: bool = bool(k.get("interior_stage") != null and bool(k.interior_stage.get("is_active")) and String(k.interior_stage.get("site_id")) == String(k.Cabin.SITE))
+			var shop_occ: bool = bool(k.is_interior_active() and String(k._interior_stage.get("site_id")) == String(k.Cabin.SITE))
 			if shop_occ:
 				return {"ok": false, "reason": "shop_occupied"}
 			var is_lake_t := k.get("tile_map") != null and bool(k.tile_map.call("is_lake"))
@@ -5897,8 +5900,8 @@ func _detect_tabletop_venue(cid: String) -> String:
 		if isle_kernel.has_method("is_in_harbor_cafe") and bool(isle_kernel.call("is_in_harbor_cafe")):
 			return "harbor_cafe_pocket"
 		return "harbor_outdoor"
-	var stage: Variant = isle_kernel.get("interior_stage")
-	if (not _is_cid_stay_behind(cid)) and (cid == "clover" or _is_cid_visiting_home(cid)) and stage != null and bool(stage.get("is_active")):
+	var stage: Variant = isle_kernel.get("_interior_stage")
+	if (not _is_cid_stay_behind(cid)) and (cid == "clover" or _is_cid_visiting_home(cid)) and stage != null and is_instance_valid(stage) and bool(stage.get("is_active")):
 		return "home_indoor"
 	return "home_outdoor"
 

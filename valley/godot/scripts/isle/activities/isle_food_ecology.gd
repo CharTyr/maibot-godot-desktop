@@ -128,7 +128,8 @@ const NON_EDIBLE_SEA_IDS := {
 }
 
 # Active gentle temporary food buff (runtime only, zero penalty when absent)
-var active_buff: Dictionary = {} # {id, label, speed_mult, effort_mult, remaining_sec}
+var active_buff: Dictionary = {} # Clover active buff {id, label, speed_mult, effort_mult, remaining_sec}
+var active_buffs_by_cid: Dictionary = {} # Non-Clover playable residents: cid -> buff dict
 var _accum_ambient_sec: float = 0.0
 var _accum_fridge_raw_sec: float = 0.0
 var _accum_fridge_dish_sec: float = 0.0
@@ -137,6 +138,7 @@ var _accum_fridge_produce_sec: float = 0.0
 
 func reset_runtime() -> void:
 	active_buff.clear()
+	active_buffs_by_cid.clear()
 	_accum_ambient_sec = 0.0
 	_accum_fridge_raw_sec = 0.0
 	_accum_fridge_dish_sec = 0.0
@@ -165,7 +167,9 @@ static func get_freshness_tier(item_id: String, db: IsleContentDBScript = null) 
 	return TIER_SHELF
 
 
-static func is_perishable(item_id: String, db: IsleContentDBScript = null) -> bool:
+static func is_perishable(item_id: String, db: IsleContentDBScript = null, meta: Dictionary = {}, variant_str: String = "") -> bool:
+	if (not variant_str.is_empty() or not meta.is_empty()) and IsleProceduralCookingScript.is_variant_shelf_stable(variant_str, meta, db):
+		return false
 	return get_freshness_tier(item_id, db) != TIER_SHELF
 
 
@@ -861,12 +865,26 @@ static func _is_rainy_weather(weather_id: String, is_raining: bool) -> bool:
 	return RAINY_WEATHER_IDS.has(wl)
 
 
+func _norm_buff_cid(cid: String) -> String:
+	var clean := cid.strip_edges().to_lower()
+	return "clover" if clean.is_empty() else clean
+
+
+func _buff_dict_for(cid: String = "clover") -> Dictionary:
+	var key := _norm_buff_cid(cid)
+	if key == "clover":
+		return active_buff
+	var v: Variant = active_buffs_by_cid.get(key, null)
+	return (v as Dictionary) if (v is Dictionary) else {}
+
+
 func apply_eat_buff(
 	item_id: String,
 	consumed_slot: Dictionary,
 	db: IsleContentDBScript,
 	weather_id: String = "",
-	is_raining: bool = false
+	is_raining: bool = false,
+	cid: String = "clover"
 ) -> Dictionary:
 	## Grants a gentle temporary food buff when eating fresh dishes/produce (zero penalty on aging!).
 	## Peak-season/rare-cut dishes gain x1.30 buff duration; weather resonance grants "rainy_cozy" or "breezy_pace".
@@ -928,54 +946,76 @@ func apply_eat_buff(
 	if bool(slot_md.get("rare_cut", false)):
 		buff["rare_cut"] = true
 	buff["speed_mult"] = clampf(float(buff["speed_mult"]), 1.04, 1.08)
-	active_buff = buff
+	var b_cid := _norm_buff_cid(cid)
+	if b_cid == "clover":
+		active_buff = buff
+	else:
+		active_buffs_by_cid[b_cid] = buff
 	return {"granted": true, "buff": buff.duplicate(true)}
 
 
 func tick_buff(delta: float) -> void:
-	if active_buff.is_empty() or is_nan(delta) or not is_finite(delta) or delta <= 0.0:
+	if is_nan(delta) or not is_finite(delta) or delta <= 0.0:
 		return
-	var rem := float(active_buff.get("remaining_sec", 0.0)) - delta
-	if rem <= 0.0:
-		active_buff.clear()
-	else:
-		active_buff["remaining_sec"] = rem
+	if not active_buff.is_empty():
+		var rem := float(active_buff.get("remaining_sec", 0.0)) - delta
+		if rem <= 0.0:
+			active_buff.clear()
+		else:
+			active_buff["remaining_sec"] = rem
+	if not active_buffs_by_cid.is_empty():
+		var expired_cids: Array[String] = []
+		for ck in active_buffs_by_cid.keys():
+			var bd_v: Variant = active_buffs_by_cid[ck]
+			if not (bd_v is Dictionary) or (bd_v as Dictionary).is_empty():
+				expired_cids.append(String(ck))
+				continue
+			var bd := bd_v as Dictionary
+			var r_c := float(bd.get("remaining_sec", 0.0)) - delta
+			if r_c <= 0.0:
+				expired_cids.append(String(ck))
+			else:
+				bd["remaining_sec"] = r_c
+		for ek in expired_cids:
+			active_buffs_by_cid.erase(ek)
 
 
-func has_active_buff() -> bool:
-	return not active_buff.is_empty() and float(active_buff.get("remaining_sec", 0.0)) > 0.0
+func has_active_buff(cid: String = "clover") -> bool:
+	var bd := _buff_dict_for(cid)
+	return not bd.is_empty() and float(bd.get("remaining_sec", 0.0)) > 0.0
 
 
-func get_move_speed_multiplier() -> float:
-	if not has_active_buff():
+func get_move_speed_multiplier(cid: String = "clover") -> float:
+	if not has_active_buff(cid):
 		return 1.0
-	return clampf(float(active_buff.get("speed_mult", 1.0)), 1.0, 1.08)
+	return clampf(float(_buff_dict_for(cid).get("speed_mult", 1.0)), 1.0, 1.08)
 
 
-func get_effort_multiplier() -> float:
-	if not has_active_buff():
+func get_effort_multiplier(cid: String = "clover") -> float:
+	if not has_active_buff(cid):
 		return 1.0
-	return clampf(float(active_buff.get("effort_mult", 1.0)), 0.5, 1.0)
+	return clampf(float(_buff_dict_for(cid).get("effort_mult", 1.0)), 0.5, 1.0)
 
 
-func get_buff_resonance() -> String:
-	if not has_active_buff():
+func get_buff_resonance(cid: String = "clover") -> String:
+	if not has_active_buff(cid):
 		return ""
-	return String(active_buff.get("resonance", ""))
+	return String(_buff_dict_for(cid).get("resonance", ""))
 
 
-func get_fishing_bite_bonus_sec() -> float:
-	if not has_active_buff():
+func get_fishing_bite_bonus_sec(cid: String = "clover") -> float:
+	if not has_active_buff(cid):
 		return 0.0
-	if get_buff_resonance() == "breezy_pace" or String(active_buff.get("id", "")) == "breezy_pace":
+	var bd := _buff_dict_for(cid)
+	if get_buff_resonance(cid) == "breezy_pace" or String(bd.get("id", "")) == "breezy_pace":
 		return BREEZY_PACE_FISHING_BONUS_SEC
-	return clampf(float(active_buff.get("fishing_bite_bonus_sec", 0.0)), 0.0, 0.25)
+	return clampf(float(bd.get("fishing_bite_bonus_sec", 0.0)), 0.0, 0.25)
 
 
-func get_active_buff_summary() -> Dictionary:
-	if not has_active_buff():
+func get_active_buff_summary(cid: String = "clover") -> Dictionary:
+	if not has_active_buff(cid):
 		return {}
-	return active_buff.duplicate(true)
+	return _buff_dict_for(cid).duplicate(true)
 
 
 func consume_served_dish_portion(
@@ -1003,8 +1043,8 @@ func consume_served_dish_portion(
 	md["last_eaten_by"] = eater_cid
 	dish_record["meta"] = md
 	var buff_res := {}
-	if eater_cid == "clover":
-		buff_res = apply_eat_buff(iid, dish_record, db, weather_id, is_raining)
+	if not eater_cid.strip_edges().is_empty():
+		buff_res = apply_eat_buff(iid, dish_record, db, weather_id, is_raining, eater_cid)
 	return {
 		"ok": true,
 		"item_id": iid,
@@ -1387,8 +1427,8 @@ static func _deposit_spoiled_safely(arr: Variant, qty: int, max_slots: int, over
 	return rem
 
 
-static func _decay_single_served_dish_meta(iid: String, md: Dictionary, step_sec: int, db: IsleContentDBScript) -> Dictionary:
-	var eff_sec := get_effective_shelf_life_sec(iid, md, db)
+static func _decay_single_served_dish_meta(iid: String, md: Dictionary, step_sec: int, db: IsleContentDBScript, variant_str: String = "") -> Dictionary:
+	var eff_sec := get_effective_shelf_life_sec(iid, md, db, variant_str)
 	if eff_sec <= 0:
 		return {"changed": false, "spoiled": false, "state_changed": false, "meta": md}
 	var old_state := String(md.get("fresh_state", STATE_FRESH))
@@ -1441,7 +1481,7 @@ static func _decay_tabletop_and_picnic_dishes(
 				if bool(md.get("keepsake", false)):
 					continue
 				var iid := String(it.get("id", ""))
-				var d_res := _decay_single_served_dish_meta(iid, md, step_sec, db)
+				var d_res := _decay_single_served_dish_meta(iid, md, step_sec, db, String(it.get("variant", "")))
 				if not bool(d_res["changed"]):
 					continue
 				changed = true
@@ -1485,7 +1525,7 @@ static func _decay_tabletop_and_picnic_dishes(
 					if bool(dmd.get("keepsake", false)):
 						continue
 					var diid := String(dd.get("id", ""))
-					var dr := _decay_single_served_dish_meta(diid, dmd, step_sec, db)
+					var dr := _decay_single_served_dish_meta(diid, dmd, step_sec, db, String(dd.get("variant", "")))
 					if not bool(dr["changed"]):
 						continue
 					changed = true
@@ -1515,7 +1555,7 @@ static func _decay_tabletop_and_picnic_dishes(
 				var pmd: Dictionary = pd.get("meta", {}) as Dictionary
 				if bool(pmd.get("keepsake", false)):
 					continue
-				var pr := _decay_single_served_dish_meta(piid, pmd, step_sec, db)
+				var pr := _decay_single_served_dish_meta(piid, pmd, step_sec, db, String(pd.get("variant", "")))
 				if not bool(pr["changed"]):
 					continue
 				changed = true
@@ -1565,7 +1605,7 @@ static func _decay_pocket_slots(pockets: Variant, step_sec: int, db: IsleContent
 		var iid := String(sd.get("id", ""))
 		var raw_md: Variant = sd.get("meta", {})
 		var cur_md: Dictionary = (raw_md as Dictionary) if (raw_md is Dictionary) else {}
-		var base_sec := get_effective_shelf_life_sec(iid, cur_md, db)
+		var base_sec := get_effective_shelf_life_sec(iid, cur_md, db, String(sd.get("variant", "")))
 		if base_sec <= 0:
 			continue
 		var old_state := String(cur_md.get("fresh_state", STATE_FRESH))
@@ -1660,7 +1700,7 @@ static func _decay_item_list(
 		var tier := get_freshness_tier(iid, db)
 		var raw_md: Variant = sd.get("meta", {})
 		var cur_md: Dictionary = (raw_md as Dictionary) if (raw_md is Dictionary) else {}
-		var base_sec := get_effective_shelf_life_sec(iid, cur_md, db)
+		var base_sec := get_effective_shelf_life_sec(iid, cur_md, db, String(sd.get("variant", "")))
 		if base_sec <= 0:
 			continue
 		var eff_step := step_sec

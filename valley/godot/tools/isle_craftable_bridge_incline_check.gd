@@ -191,7 +191,7 @@ func test_sites() -> void:
 
 func test_house() -> void:
 	var m := flat()
-	m.add_placement({"id": "tent", "kind": "player_tent", "cx": 20, "cz": 20, "w": 3, "h": 3, "blocking": true})
+	m.add_placement({"id": "tent", "kind": "player_tent", "home_id": "home_clover", "cx": 20, "cz": 20, "w": 3, "h": 3, "blocking": true})
 	m.add_placement({"id": "wild", "kind": "weed", "cx": 25, "cz": 25, "blocking": false})
 	var before := k.wallet.to_dict()
 	var site := Vector2i(25, 25)

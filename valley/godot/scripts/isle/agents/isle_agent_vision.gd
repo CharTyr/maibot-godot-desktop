@@ -95,8 +95,8 @@ func describe_capture_mode(k: Node, cid: String) -> Dictionary:
 	var key := cid.strip_edges().to_lower()
 	if k == null:
 		return {"mode": "unavailable", "reason": "not_ready"}
-	var stage: Variant = k.get("interior_stage")
-	var stage_active: bool = stage != null and bool(stage.get("is_active"))
+	var stage: Variant = k.get("_interior_stage")
+	var stage_active: bool = stage != null and is_instance_valid(stage) and bool(stage.get("is_active"))
 	var stage_site: String = String(stage.get("site_id")) if stage_active else ""
 	var stage_room: String = String(stage.get("room_id")) if stage_active else ""
 	var on_harbor: bool = k.has_method("is_on_harbor") and bool(k.call("is_on_harbor"))
@@ -525,8 +525,8 @@ func look(k: Node, cid: String, lease: String, params: Dictionary) -> Dictionary
 
 	# Case 1 & 2: Shared World3D capture (outdoor_shared or indoor_stage_shared)
 	var actor: Node3D = cap_info.get("actor", null) as Node3D
-	var stage: Variant = k.get("interior_stage")
-	var stage_active: bool = (mode == "indoor_stage_shared")
+	var stage: Variant = k.get("_interior_stage")
+	var stage_active: bool = (mode == "indoor_stage_shared") and stage != null and is_instance_valid(stage)
 	var on_harbor: bool = k.has_method("is_on_harbor") and bool(k.call("is_on_harbor"))
 	var away_main: bool = k.mystery_tour.is_active or on_harbor
 	var focus := actor.global_position + Vector3.UP

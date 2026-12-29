@@ -90,8 +90,8 @@ static func snapshot(k: Node, cid: String, weather: Dictionary, dt: Dictionary) 
 			scene.conversation.push_front({"turn_id": entry.id, "stamp": entry.stamp}.merged(entry.details))
 			if scene.conversation.size() >= 6:
 				break
-	var stage = k.interior_stage
-	var inside: bool = stage != null and stage.is_active
+	var stage: Variant = k.get("_interior_stage")
+	var inside: bool = stage != null and is_instance_valid(stage) and stage.is_active
 	var on_tour_global: bool = k.get("mystery_tour") != null and bool(k.mystery_tour.is_active)
 	var iw: Variant = k.get("indoor_world")
 	var in_home_world: bool = (not on_tour_global) and (not is_traveler) and iw != null and bool(iw.is_indoors(cid))

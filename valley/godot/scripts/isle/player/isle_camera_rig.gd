@@ -357,6 +357,9 @@ func end_mouse_pan() -> void:
 
 func set_indoor_constraints(bounds_rect: Rect2, peek_limit: float = 14.0, zoom_target: float = 1.0, pitch_deg: float = BASE_PITCH_DEG, target_y: float = 1.25, p_shop_framing: bool = false, p_shop_min_w_px: float = 496.0, p_fit_w_px: float = 0.0, p_fit_h_px: float = 0.0) -> void:
 	harbor_group_photo_framing = false
+	if overhead_view_active:
+		overhead_view_active = false
+		overhead_view_changed.emit(false)
 	shop_framing = p_shop_framing
 	shop_framing_min_w_px = maxf(240.0, p_shop_min_w_px)
 	indoor_fit_w_px = maxf(0.0, p_fit_w_px)
@@ -367,6 +370,7 @@ func set_indoor_constraints(bounds_rect: Rect2, peek_limit: float = 14.0, zoom_t
 	follow_bounds_rect = bounds_rect
 	max_peek_limit_deg = clampf(peek_limit, 6.0, MAX_PEEK_YAW_DEG)
 	pitch_override_deg = pitch_deg
+	current_pitch_deg = pitch_deg
 	indoor_target_y = target_y
 	latched_yaw_offset_deg = clampf(latched_yaw_offset_deg, -max_peek_limit_deg, max_peek_limit_deg)
 	drag_yaw_offset_deg = 0.0
@@ -380,6 +384,9 @@ func set_indoor_constraints(bounds_rect: Rect2, peek_limit: float = 14.0, zoom_t
 
 func clear_indoor_constraints(restore_zoom: float = DEFAULT_OUTDOOR_ZOOM_REF, restore_peek: float = 0.0) -> void:
 	harbor_group_photo_framing = false
+	if overhead_view_active:
+		overhead_view_active = false
+		overhead_view_changed.emit(false)
 	shop_framing = false
 	indoor_fit_w_px = 0.0
 	indoor_fit_h_px = 0.0
@@ -389,6 +396,7 @@ func clear_indoor_constraints(restore_zoom: float = DEFAULT_OUTDOOR_ZOOM_REF, re
 	follow_bounds_rect = Rect2()
 	max_peek_limit_deg = MAX_PEEK_YAW_DEG
 	pitch_override_deg = BASE_PITCH_DEG
+	current_pitch_deg = BASE_PITCH_DEG
 	latched_yaw_offset_deg = clampf(restore_peek, -MAX_PEEK_YAW_DEG, MAX_PEEK_YAW_DEG)
 	drag_yaw_offset_deg = 0.0
 	_desired_zoom_ref = clampf(restore_zoom, _min_zoom_ref(), _max_zoom_ref())

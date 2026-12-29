@@ -925,7 +925,7 @@ func _build_comp_table(allow_vault: bool, allow_ladder: bool, mode_idx: int, bud
 						_bfs_queue[q_tail] = n_idx
 						q_tail += 1
 				elif allow_vault:
-					if _bridge_bits[cur_idx] == 0 and _ramp_bits[cur_idx] == RAMP_NONE and not tile_map._voxel_surface_by_idx.has(cur_idx):
+					if _bridge_bits[cur_idx] == 0 and _ramp_bits[cur_idx] == RAMP_NONE and not tile_map._voxel_surface_by_idx.has(cur_idx) and not tile_map._rooftop_surface_by_idx.has(cur_idx):
 
 						if tile_map.is_vault_water(cx + dx, cz + dz):
 							var cur_h: int = h_arr[cur_idx]
@@ -941,7 +941,7 @@ func _build_comp_table(allow_vault: bool, allow_ladder: bool, mode_idx: int, bud
 										continue
 									break
 								var lh: int = h_arr[l_idx]
-								if _bridge_bits[l_idx] == 0 and _ramp_bits[l_idx] == RAMP_NONE and not tile_map._voxel_surface_by_idx.has(l_idx) and cur_h <= 1 and lh <= 1:
+								if _bridge_bits[l_idx] == 0 and _ramp_bits[l_idx] == RAMP_NONE and not tile_map._voxel_surface_by_idx.has(l_idx) and not tile_map._rooftop_surface_by_idx.has(l_idx) and cur_h <= 1 and lh <= 1:
 									if comp[l_idx] == 0:
 										comp[l_idx] = cid
 										_bfs_queue[q_tail] = l_idx
@@ -1041,7 +1041,9 @@ func find_path_cells(start_c: Vector2i, goal_c: Vector2i, allow_vault: bool = fa
 		var cur_h_c: int = h_arr[cur_idx]
 		var no_ramps: bool = not _has_any_ramps
 		var has_vox_surf: bool = not tile_map._voxel_surface_by_idx.is_empty()
-		var no_special: bool = no_ramps and not has_vox_surf
+		var has_rooftop: bool = not tile_map._rooftop_surface_by_idx.is_empty()
+		var has_bridges: bool = not tile_map._bridge_cells.is_empty()
+		var no_special: bool = no_ramps and not has_vox_surf and not has_rooftop and not has_bridges
 
 		# 4 cardinal neighbors: (+1,0), (-1,0), (0,+1), (0,-1)
 		for dir_i in 4:
@@ -1072,7 +1074,7 @@ func find_path_cells(start_c: Vector2i, goal_c: Vector2i, allow_vault: bool = fa
 						_heap_push(cand_g + h_est, push_seq, n_idx)
 						push_seq += 1
 			elif allow_vault:
-				if _bridge_bits[cur_idx] == 0 and _ramp_bits[cur_idx] == RAMP_NONE and (not has_vox_surf or not tile_map._voxel_surface_by_idx.has(cur_idx)):
+				if _bridge_bits[cur_idx] == 0 and _ramp_bits[cur_idx] == RAMP_NONE and (not has_vox_surf or not tile_map._voxel_surface_by_idx.has(cur_idx)) and (not has_rooftop or not tile_map._rooftop_surface_by_idx.has(cur_idx)):
 					if tile_map.is_vault_water(cx + dx, cz + dz):
 						var cur_h := h_arr[cur_idx]
 						for span: int in [2, 3, 4, 5]:
@@ -1086,7 +1088,7 @@ func find_path_cells(start_c: Vector2i, goal_c: Vector2i, allow_vault: bool = fa
 									continue
 								break
 							var lh := h_arr[l_idx]
-							if _bridge_bits[l_idx] == 0 and _ramp_bits[l_idx] == RAMP_NONE and (not has_vox_surf or not tile_map._voxel_surface_by_idx.has(l_idx)) and cur_h <= 1 and lh <= 1:
+							if _bridge_bits[l_idx] == 0 and _ramp_bits[l_idx] == RAMP_NONE and (not has_vox_surf or not tile_map._voxel_surface_by_idx.has(l_idx)) and (not has_rooftop or not tile_map._rooftop_surface_by_idx.has(l_idx)) and cur_h <= 1 and lh <= 1:
 								if _closed_stamp[l_idx] != sid:
 									var cand_g := cur_g + float(span) + 1.8
 									if _seen_stamp[l_idx] != sid or cand_g < _g_buf[l_idx]:
@@ -1254,7 +1256,9 @@ func find_path_to_any_cell(start_c: Vector2i, candidates: Array, allow_vault: bo
 		var cur_h_c: int = h_arr[cur_idx]
 		var no_ramps: bool = not _has_any_ramps
 		var has_vox_surf: bool = not tile_map._voxel_surface_by_idx.is_empty()
-		var no_special: bool = no_ramps and not has_vox_surf
+		var has_rooftop: bool = not tile_map._rooftop_surface_by_idx.is_empty()
+		var has_bridges: bool = not tile_map._bridge_cells.is_empty()
+		var no_special: bool = no_ramps and not has_vox_surf and not has_rooftop and not has_bridges
 
 		for dir_i in 4:
 			var dx := 1 if dir_i == 0 else (-1 if dir_i == 1 else 0)
@@ -1288,7 +1292,7 @@ func find_path_to_any_cell(start_c: Vector2i, candidates: Array, allow_vault: bo
 						_heap_push(cand_g + min_h, push_seq, n_idx)
 						push_seq += 1
 			elif allow_vault:
-				if _bridge_bits[cur_idx] == 0 and _ramp_bits[cur_idx] == RAMP_NONE and (not has_vox_surf or not tile_map._voxel_surface_by_idx.has(cur_idx)):
+				if _bridge_bits[cur_idx] == 0 and _ramp_bits[cur_idx] == RAMP_NONE and (not has_vox_surf or not tile_map._voxel_surface_by_idx.has(cur_idx)) and (not has_rooftop or not tile_map._rooftop_surface_by_idx.has(cur_idx)):
 					if tile_map.is_vault_water(cx + dx, cz + dz):
 						var cur_h := h_arr[cur_idx]
 						for span: int in [2, 3, 4, 5]:
@@ -1302,7 +1306,7 @@ func find_path_to_any_cell(start_c: Vector2i, candidates: Array, allow_vault: bo
 									continue
 								break
 							var lh := h_arr[l_idx]
-							if _bridge_bits[l_idx] == 0 and _ramp_bits[l_idx] == RAMP_NONE and (not has_vox_surf or not tile_map._voxel_surface_by_idx.has(l_idx)) and cur_h <= 1 and lh <= 1:
+							if _bridge_bits[l_idx] == 0 and _ramp_bits[l_idx] == RAMP_NONE and (not has_vox_surf or not tile_map._voxel_surface_by_idx.has(l_idx)) and (not has_rooftop or not tile_map._rooftop_surface_by_idx.has(l_idx)) and cur_h <= 1 and lh <= 1:
 								if _closed_stamp[l_idx] != sid:
 									var cand_g := cur_g + float(span) + 1.8
 									if _seen_stamp[l_idx] != sid or cand_g < _g_buf[l_idx]:
@@ -1404,6 +1408,9 @@ func clamp_subtile_safe(world_pt: Vector3, cell: Vector2i, margin_m: float = SUB
 	# Also protect convex inner corners where two orthogonal neighbors are walkable, yet the diagonal corner is water/blocked/cliff/ramp!
 	var ch_here := h_arr[ci]
 	var cur_is_ramp := _has_any_ramps and _ramp_bits[ci] != RAMP_NONE
+	var cur_is_rt := tile_map._rooftop_surface_by_idx.has(ci)
+	var cur_is_vox := tile_map._voxel_surface_by_idx.has(ci)
+	var cur_is_br := _bridge_bits[ci] != 0
 	for diag_v in DIRS_DIAG:
 		var dv: Vector2i = diag_v as Vector2i
 		var dx_c := cell.x + dv.x
@@ -1412,6 +1419,8 @@ func clamp_subtile_safe(world_pt: Vector3, cell: Vector2i, margin_m: float = SUB
 		if not diag_blocked:
 			var di := dz_c * w + dx_c
 			if _walkable_bits[di] != 1 or cur_is_ramp or (_has_any_ramps and _ramp_bits[di] != RAMP_NONE):
+				diag_blocked = true
+			elif cur_is_rt != tile_map._rooftop_surface_by_idx.has(di) or cur_is_vox != tile_map._voxel_surface_by_idx.has(di) or cur_is_br != (_bridge_bits[di] != 0):
 				diag_blocked = true
 			else:
 				var dh_d := absi(h_arr[di] - ch_here)
@@ -1517,7 +1526,8 @@ func _probe_outdoor_corridor_pt(
 		return false
 	var c_idx := cz * w + cx
 	var vox_surfs := tile_map._voxel_surface_by_idx
-	if _walkable_bits[c_idx] != 1 or h_arr[c_idx] != base_height or _ramp_bits[c_idx] != RAMP_NONE or _bridge_bits[c_idx] != 0 or vox_surfs.has(c_idx):
+	var rt_surfs := tile_map._rooftop_surface_by_idx
+	if _walkable_bits[c_idx] != 1 or h_arr[c_idx] != base_height or _ramp_bits[c_idx] != RAMP_NONE or _bridge_bits[c_idx] != 0 or vox_surfs.has(c_idx) or rt_surfs.has(c_idx):
 		return false
 	if has_temp and _active_temp_penalty(c_idx, now_ms) > 0.0:
 		return false
@@ -1530,7 +1540,7 @@ func _probe_outdoor_corridor_pt(
 	if lx < 0 or lx >= w or lz < 0 or lz >= h:
 		return false
 	var l_idx := lz * w + lx
-	if _walkable_bits[l_idx] != 1 or h_arr[l_idx] != base_height or _ramp_bits[l_idx] != RAMP_NONE or _bridge_bits[l_idx] != 0 or vox_surfs.has(l_idx):
+	if _walkable_bits[l_idx] != 1 or h_arr[l_idx] != base_height or _ramp_bits[l_idx] != RAMP_NONE or _bridge_bits[l_idx] != 0 or vox_surfs.has(l_idx) or rt_surfs.has(l_idx):
 		return false
 	if has_temp and _active_temp_penalty(l_idx, now_ms) > 0.0:
 		return false
@@ -1539,7 +1549,7 @@ func _probe_outdoor_corridor_pt(
 	if rx < 0 or rx >= w or rz < 0 or rz >= h:
 		return false
 	var r_idx := rz * w + rx
-	if _walkable_bits[r_idx] != 1 or h_arr[r_idx] != base_height or _ramp_bits[r_idx] != RAMP_NONE or _bridge_bits[r_idx] != 0 or vox_surfs.has(r_idx):
+	if _walkable_bits[r_idx] != 1 or h_arr[r_idx] != base_height or _ramp_bits[r_idx] != RAMP_NONE or _bridge_bits[r_idx] != 0 or vox_surfs.has(r_idx) or rt_surfs.has(r_idx):
 		return false
 	if has_temp and _active_temp_penalty(r_idx, now_ms) > 0.0:
 		return false
@@ -1674,7 +1684,7 @@ func find_path_world(from_world: Vector3, to_world: Vector3, allow_vault: bool =
 	for i in range(n_cells):
 		var ci_v: Vector2i = cells[i] as Vector2i
 		var c_idx := ci_v.y * w + ci_v.x
-		if _ramp_bits[c_idx] != RAMP_NONE or tile_map.is_bridge_cell(ci_v.x, ci_v.y) or tile_map.has_voxel_surface(ci_v.x, ci_v.y):
+		if _ramp_bits[c_idx] != RAMP_NONE or tile_map.is_bridge_cell(ci_v.x, ci_v.y) or tile_map.has_voxel_surface(ci_v.x, ci_v.y) or tile_map.has_rooftop_surface(ci_v.x, ci_v.y):
 			hard_anchor[i] = true
 			if i > 0:
 				hard_anchor[i - 1] = true
@@ -1720,7 +1730,7 @@ func find_path_world(from_world: Vector3, to_world: Vector3, allow_vault: bool =
 		var c_first: Vector2i = typed_cells[0]
 		var c_second: Vector2i = typed_cells[1]
 		var second_idx := c_second.y * w + c_second.x
-		if tile_map.is_bridge_cell(c_second.x, c_second.y) or _ramp_bits[second_idx] != RAMP_NONE or tile_map.has_voxel_surface(c_second.x, c_second.y):
+		if tile_map.is_bridge_cell(c_second.x, c_second.y) or _ramp_bits[second_idx] != RAMP_NONE or tile_map.has_voxel_surface(c_second.x, c_second.y) or tile_map.has_rooftop_surface(c_second.x, c_second.y):
 			var c0_center := tile_map.cell_center_world(c_first.x, c_first.y)
 			var c1_center := tile_map.cell_center_world(c_second.x, c_second.y)
 			var bridge_axis := Vector2(c1_center.x - c0_center.x, c1_center.z - c0_center.z).normalized()

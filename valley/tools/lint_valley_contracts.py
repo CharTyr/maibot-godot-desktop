@@ -1726,6 +1726,10 @@ FORBIDDEN_CONSUMER_ONLY_UI_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
     ("angle degree symbol (°)", re.compile(r"°")),
     ("floor abbreviation (%dF)", re.compile(r"%dF")),
     ("instructional click-here helper copy", re.compile(r"点击此[^\n]{0,16}(?:即可|直接|开启|开始)")),
+    ("instructional directional click-copy", re.compile(r"点击(?:上方|下方|左侧|右侧|此处|按钮|高亮|格位|取出|回正)")),
+    ("instructional pick-and-drop tutorial copy", re.compile(r"点选[^\n]{0,24}(?:即可|投入|入锅)")),
+    ("parenthetical tutorial hint", re.compile(r"[（(][^）)]*(?:点击|实时预览|保鲜)[^）)]*[）)]")),
+    ("persistent mouse-button tutorial banner", re.compile(r"左键[^\n]{0,24}右键")),
     ("pseudo-OS / slogan filler", re.compile(r"(?://\s*[A-Z][A-Z0-9 _-]*\bOS\b|人机共居(?:像素世界|网关))")),
     ("parenthetical tutorial toast suffix", re.compile(r"[（(](?:点地板|点击地板|抛在鱼影|点其他位置|按住拖动)[^）)]{0,16}[）)]")),
 )
@@ -1857,16 +1861,32 @@ def check_m6_consumer_ui_anti_slop_and_keycaps(valley_root: Path) -> List[str]:
                 "M.draw_rich_text_line",
             ),
         )
+        # Ban unthemed raw Godot native controls & .set_item_tooltip( in scripts/isle/ui/*.gd & valley_character_studio.gd
+        if fn.startswith("isle/ui/") or fn == "valley_character_studio.gd":
+            raw_native_ctrl_re = re.compile(
+                r"\b(?:ItemList|PopupMenu|OptionButton|ColorPickerButton|AcceptDialog|ConfirmationDialog|TabContainer|Tree)\.new\s*\(|\.set_item_tooltip\s*\("
+            )
+            for l_idx_n, raw_ln_n in enumerate(lines, 1):
+                code_ln_n = strip_gdscript_comment(raw_ln_n)
+                m_nc = raw_native_ctrl_re.search(code_ln_n)
+                if m_nc:
+                    errors.append(
+                        f"{rel_f}:{l_idx_n}: Forbidden unthemed Godot native UI API '{m_nc.group(0).strip()}' (use Millennium custom controls)"
+                    )
+
         # Also audit ALL player-visible string literals inside isle/ui/*.gd (including const/var tables!) with full _audit_ui_string rules!
         if fn.startswith("isle/ui/"):
             banned_rx = re.compile(
                 r"(\b(?:19770|19780|127\.0\.0\.1|localhost|Lloid|Nook|JSON-RPC|TODO|FIXME|inst_uid|mvpm(?:_v\d+)?)\b|#000000\b|#000\b|\bsha256:|\b(?:1\.0x|1\.4x|1\.9x)\b)",
                 re.I,
             )
+            retired_durability_re = re.compile(r"耐久(?:\s|[:：])")
             internal_user_path_line_re = re.compile(
                 r"(?:\bconst\s+[A-Z0-9_]*(?:PATH|DIR)\b|\btmp_path\s*:?=|\b(?:FileAccess|DirAccess)\.|ProjectSettings\.globalize_path\s*\()"
             )
             raw_os_tooltip_re = re.compile(r"""(?:\b|\.)tooltip_text\s*=\s*(?!""|'')(\S)""")
+            ease_in_re = re.compile(r"\bTween\.EASE_IN\b")
+            stylebox_flat_re = re.compile(r"\bStyleBoxFlat\.new\s*\(")
             for l_idx, raw_ln in enumerate(lines, 1):
                 code_ln = strip_gdscript_comment(raw_ln)
                 if re.match(r"^\s*(class_name|extends|signal)\b", code_ln) or "preload(" in code_ln:
@@ -1874,6 +1894,14 @@ def check_m6_consumer_ui_anti_slop_and_keycaps(valley_root: Path) -> List[str]:
                 if raw_os_tooltip_re.search(code_ln):
                     errors.append(
                         f"{rel_f}:{l_idx}: Forbidden raw Godot OS tooltip_text assignment in Isle UI (use _hover_chip_layer)"
+                    )
+                if ease_in_re.search(code_ln):
+                    errors.append(
+                        f"{rel_f}:{l_idx}: Forbidden Tween.EASE_IN in Isle UI (use ease-out / EASE_OUT)"
+                    )
+                if stylebox_flat_re.search(code_ln):
+                    errors.append(
+                        f"{rel_f}:{l_idx}: Forbidden StyleBoxFlat.new() in Isle UI (use Millennium M.draw_* / M.make_pixel_input_style)"
                     )
                 for lit in extract_string_literals(code_ln):
                     if lit.startswith("res://") or lit.startswith("uid://"):
@@ -1884,6 +1912,10 @@ def check_m6_consumer_ui_anti_slop_and_keycaps(valley_root: Path) -> List[str]:
                     if "user://" in lit and not internal_user_path_line_re.search(code_ln):
                         errors.append(
                             f"{rel_f}:{l_idx}: Forbidden leaked engine path 'user://' in UI literal {lit!r}"
+                        )
+                    if retired_durability_re.search(lit):
+                        errors.append(
+                            f"{rel_f}:{l_idx}: Forbidden retired tool durability copy in Isle UI literal {lit!r}"
                         )
                     m_ban = banned_rx.search(lit)
                     if m_ban:
@@ -1968,6 +2000,68 @@ def check_m6_consumer_ui_anti_slop_and_keycaps(valley_root: Path) -> List[str]:
                         errors,
                         strict_consumer=strict_c,
                     )
+
+    # 3. Static Icon Atlas (ICONS_20 / ICONS_12 / EXTRA_PIXEL_ICONS_12 / ICON_DUOTONE),
+    #    IsleNookPhone.APPS, and 24px draw_empty_state anti-mixel integrity gate
+    atlas_p = scripts_dir / "isle/ui/isle_pixel_icon_atlas.gd"
+    mtheme_p = scripts_dir / "isle/ui/isle_millennium_theme.gd"
+    phone_p = scripts_dir / "isle/ui/isle_nook_phone.gd"
+    if not atlas_p.is_file() or not mtheme_p.is_file() or not phone_p.is_file():
+        errors.append("Missing icon atlas / millennium theme / nook phone scripts for M6 icon gate")
+    else:
+        def _extract_const_dict_keys(src_txt: str, const_name: str) -> Optional[Set[str]]:
+            m_c = re.search(rf"const\s+{const_name}\b[^=]*=\s*\{{(.*?)\n\}}", src_txt, re.S)
+            if not m_c:
+                return None
+            return set(re.findall(r'^\t"([a-z0-9_]+)"\s*:', m_c.group(1), re.M))
+
+        atlas_txt = atlas_p.read_text(encoding="utf-8")
+        mtheme_txt = mtheme_p.read_text(encoding="utf-8")
+        phone_txt = phone_p.read_text(encoding="utf-8")
+        icons_20 = _extract_const_dict_keys(atlas_txt, "ICONS_20")
+        icons_12 = _extract_const_dict_keys(atlas_txt, "ICONS_12")
+        extra_12 = _extract_const_dict_keys(mtheme_txt, "EXTRA_PIXEL_ICONS_12")
+        icon_duo = _extract_const_dict_keys(mtheme_txt, "ICON_DUOTONE")
+
+        if icons_20 is None or icons_12 is None:
+            errors.append("isle_pixel_icon_atlas.gd: missing const ICONS_20 or ICONS_12")
+        if extra_12 is None or icon_duo is None:
+            errors.append("isle_millennium_theme.gd: missing const EXTRA_PIXEL_ICONS_12 or ICON_DUOTONE")
+        if icons_20 is not None and icons_12 is not None and extra_12 is not None and icon_duo is not None:
+            for ic_k in sorted((icons_20 | icons_12 | extra_12) - icon_duo):
+                errors.append(
+                    f"isle_millennium_theme.gd: icon '{ic_k}' exists in atlas/extra sprites but is missing from ICON_DUOTONE"
+                )
+            m_apps = re.search(r"const\s+APPS\s*:?=\s*\[(.*?)\n\]", phone_txt, re.S)
+            if not m_apps:
+                errors.append("isle_nook_phone.gd: could not locate const APPS for M6 icon gate")
+            else:
+                for app_ic in re.findall(r'"icon"\s*:\s*"([a-z0-9_]+)"', m_apps.group(1)):
+                    if app_ic not in icons_20:
+                        errors.append(
+                            f"isle_nook_phone.gd: APPS icon '{app_ic}' missing native 20x20 sprite in IslePixelIconAtlas.ICONS_20"
+                        )
+                    if app_ic not in icon_duo:
+                        errors.append(
+                            f"isle_nook_phone.gd: APPS icon '{app_ic}' missing color pair in ICON_DUOTONE"
+                        )
+            for igd in sorted((scripts_dir / "isle/ui").rglob("*.gd")):
+                rel_ig = f"godot/scripts/{igd.relative_to(scripts_dir).as_posix()}"
+                ig_txt = igd.read_text(encoding="utf-8")
+                for cname, lno, arg_str in extract_balanced_calls(ig_txt, ("M.draw_empty_state", "draw_empty_state")):
+                    args = split_top_level_args(arg_str)
+                    if len(args) >= 3:
+                        m_ic = re.match(r'^"([a-z0-9_]+)"$', args[2].strip())
+                        if m_ic:
+                            emp_ic = m_ic.group(1)
+                            if emp_ic not in icons_20:
+                                errors.append(
+                                    f"{rel_ig}:{lno}: {cname} renders 24px icon '{emp_ic}' missing native 20x20 sprite in ICONS_20 (would 2x-mixel upscale)"
+                                )
+                            if emp_ic not in icon_duo:
+                                errors.append(
+                                    f"{rel_ig}:{lno}: {cname} icon '{emp_ic}' missing from ICON_DUOTONE"
+                                )
 
     return errors
 
@@ -2323,7 +2417,16 @@ def check_m7_scene_topology_and_budgets(valley_root: Path) -> List[str]:
 # =============================================================================
 M8_MAX_MODAL_DEFS = 34
 M8_MAX_PHONE_APPS = 16
-M8_RETIRED_IDS: Set[str] = {"tool_slingshot", "turnip", "turnips"}
+M8_RETIRED_IDS: Set[str] = {"tool_slingshot", "turnip", "turnips", "tool_ladder", "diy_ladder"}
+# Intentional save-migration strip allowlists for retired ladder IDs:
+M8_RETIRED_LADDER_SCRIPT_ALLOWLIST: Set[str] = {
+    "godot/scripts/isle/activities/isle_diy.gd",
+    "godot/scripts/isle/facilities/isle_cabin.gd",
+    "godot/scripts/isle/facilities/isle_home.gd",
+    "godot/scripts/isle/player/isle_pockets.gd",
+    "godot/scripts/isle/player/isle_tool_ring.gd",
+    "godot/scripts/isle/world/isle_tile_map.gd",
+}
 # Known legacy cross-file ID overlaps pending Batch 2 IsleContentDB deduplication (`V-P1-09`):
 M8_LEGACY_CROSS_FILE_OVERLAPS: Set[str] = {
     "hat_bopper_heart",
@@ -2710,6 +2813,42 @@ def check_m8_isle_data_and_modal_registry_contract(valley_root: Path) -> List[st
             errors.append(
                 f"assets/isle_data/nook_miles.json: miles_plus_pool '{mp_id}' has reward={mp_rew} (must be 1..200 to preserve 700/day cap)"
             )
+
+    # 8. Retired tool_ladder / diy_ladder must not appear in runtime scripts outside save-migration strips
+    # 9. Native-only APIs (HTTPClient.new/connect_to_host, TCPServer, StreamPeerTCP, UDPServer,
+    #    WorkerThreadPool, OS.execute, OS.shell_open) in runtime scripts require an explicit Web guard
+    scripts_root = godot_dir / "scripts"
+    retired_ladder_re = re.compile(r'"(?:tool_ladder|diy_ladder)"')
+    native_api_re = re.compile(
+        r"\b(?:HTTPClient\.new\s*\(|connect_to_host\s*\(|TCPServer\b|StreamPeerTCP\b|UDPServer\b|WorkerThreadPool\.|OS\.execute\s*\(|OS\.shell_open\s*\()"
+    )
+    web_guard_re = re.compile(r"""OS\.has_feature\(\s*["']web["']\s*\)|ValleyDesktopCaps""")
+    if scripts_root.is_dir():
+        for gd_p in sorted(scripts_root.rglob("*.gd")):
+            rel_gd = f"godot/{gd_p.relative_to(godot_dir).as_posix()}"
+            gd_txt = gd_p.read_text(encoding="utf-8")
+            gd_lines = gd_txt.splitlines()
+            code_lines = [strip_gdscript_comment(ln) for ln in gd_lines]
+            code_joined = "\n".join(code_lines)
+            if rel_gd not in M8_RETIRED_LADDER_SCRIPT_ALLOWLIST:
+                for lno, cln in enumerate(code_lines, 1):
+                    m_lad = retired_ladder_re.search(cln)
+                    if m_lad:
+                        errors.append(
+                            f"{rel_gd}:{lno}: Forbidden retired ladder id {m_lad.group(0)} outside migration strip allowlist"
+                        )
+            native_hit_lno = 0
+            native_hit_tok = ""
+            for lno, cln in enumerate(code_lines, 1):
+                m_nat = native_api_re.search(cln)
+                if m_nat:
+                    native_hit_lno = lno
+                    native_hit_tok = m_nat.group(0).strip()
+                    break
+            if native_hit_lno > 0 and not web_guard_re.search(code_joined):
+                errors.append(
+                    f"{rel_gd}:{native_hit_lno}: Native-only API '{native_hit_tok}' requires OS.has_feature(\"web\") or ValleyDesktopCaps guard"
+                )
 
     return errors
 

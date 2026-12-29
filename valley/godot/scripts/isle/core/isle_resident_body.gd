@@ -62,11 +62,11 @@ func body() -> Dictionary:
 	return {"fullness": fullness, "energy": energy, "mode": mode, "home_rest": home_rest}
 
 
-func effort(cost: float, food_eco_override: Variant = null) -> void:
+func effort(cost: float, food_eco_override: Variant = null, actor_cid: String = "clover") -> void:
 	var eco: Variant = food_eco_override if food_eco_override != null else food_ecology
 	var mult := 1.0
 	if eco != null and eco.has_method("get_effort_multiplier"):
-		mult = clampf(float(eco.call("get_effort_multiplier")), 0.5, 1.0)
+		mult = clampf(float(eco.call("get_effort_multiplier", actor_cid)), 0.5, 1.0)
 	var eff_cost := maxf(0.0, cost) * mult
 	energy = maxf(0.0, energy - eff_cost)
 	fullness = maxf(0.0, fullness - eff_cost * 0.15)
@@ -167,7 +167,9 @@ func _advance_non_hero(k: Node, seconds: float, loading: bool, actor_cid: String
 	var in_cabin := false
 	var is_seated := false
 	var is_sleep_hour := false
+	var is_player_controlled := false
 	if k != null:
+		is_player_controlled = String(k.get("controlled_cid")).strip_edges().to_lower() == actor_cid.strip_edges().to_lower()
 		if k.has_method("is_resident_swimming"):
 			is_swimming = bool(k.call("is_resident_swimming", actor_cid))
 		var pc: Variant = k.get("player_controller")
@@ -200,7 +202,7 @@ func _advance_non_hero(k: Node, seconds: float, loading: bool, actor_cid: String
 		if is_moving:
 			fullness = maxf(0.0, fullness - dt / 540.0)
 			energy = maxf(0.0, energy - dt / 480.0)
-			if energy <= TIRED and not is_swimming:
+			if energy <= TIRED and not is_swimming and not is_player_controlled:
 				mode = "rest"
 				home_rest = in_cabin
 				bed = {}

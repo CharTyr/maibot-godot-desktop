@@ -630,8 +630,8 @@ func move_resident_home(
 			var src_site := "home:player" if src_hid == IsleHomesStoreScript.HERO_HOME_ID else ("home:" + src_hid)
 			if (int(tx_res.get("moved_personal_items", 0)) > 0 or vacated_src_indoor) \
 				and k.has_method("is_interior_active") and bool(k.call("is_interior_active")) \
-				and k.get("interior_stage") != null and String(k.interior_stage.site_id) == src_site:
-				k.interior_stage.reconcile(true)
+				and k.get("_interior_stage") != null and is_instance_valid(k.get("_interior_stage")) and String(k._interior_stage.site_id) == src_site:
+				k._interior_stage.reconcile(true)
 				if k.get("indoor_world") != null:
 					k.indoor_world.sync_stage_residents(k)
 		if k.get("indoor_world") != null:

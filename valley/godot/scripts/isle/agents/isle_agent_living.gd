@@ -257,8 +257,8 @@ static func preview(k: Node, args: Dictionary, cid: String = HERO) -> Dictionary
 	var key := cid.strip_edges().to_lower()
 	if key.is_empty():
 		key = HERO
-	var stage = k.interior_stage
-	if key == HERO and (not stage.is_active or stage.site_id != k.Cabin.SITE or stage.room_id != "clothes"):
+	var stage: Variant = k.get("_interior_stage")
+	if key == HERO and (stage == null or not is_instance_valid(stage) or not stage.is_active or stage.site_id != k.Cabin.SITE or stage.room_id != "clothes"):
 		return {"ok": false, "reason": "wrong_shop_room", "required_room": "clothes"}
 	if not args.get("item_id") is String or not args.get("stock_id") is String:
 		return {"ok": false, "reason": "invalid_params"}
@@ -357,14 +357,14 @@ static func set_light(k: Node, args: Dictionary, cid: String = HERO) -> Dictiona
 	var key := cid.strip_edges().to_lower()
 	if key.is_empty():
 		key = HERO
-	var stage = k.interior_stage
+	var stage: Variant = k.get("_interior_stage")
 	var iw: Variant = k.get("indoor_world")
 	var hid := ""
 	var rid := ""
 	if iw != null and bool(iw.is_indoors(key)):
 		hid = String(iw.get_home_id(key))
 		rid = String(iw.get_room_id(key))
-	elif key == HERO and k.has_method("is_clover_on_active_stage") and bool(k.call("is_clover_on_active_stage")) and stage != null and IndoorWorld.is_player_home_site(String(stage.site_id)):
+	elif key == HERO and k.has_method("is_clover_on_active_stage") and bool(k.call("is_clover_on_active_stage")) and stage != null and is_instance_valid(stage) and IndoorWorld.is_player_home_site(String(stage.site_id)):
 		hid = IndoorWorld.home_id_from_site_id(String(stage.site_id))
 		rid = String(stage.room_id)
 	else:
@@ -406,7 +406,7 @@ static func decorate(k: Node, args: Dictionary, cid := "clover") -> Dictionary:
 	var in_iw := iw != null and bool(iw.is_indoors(key))
 	if key == "starter_uchi" and not in_iw:
 		return Yards.upstairs(k, args)
-	var stage = k.interior_stage
+	var stage: Variant = k.get("_interior_stage")
 	var hid := ""
 	var rid := ""
 	var local_pos := Vector3.ZERO
@@ -417,10 +417,10 @@ static func decorate(k: Node, args: Dictionary, cid := "clover") -> Dictionary:
 		rid = String(prec.get("room_id", ""))
 		local_pos = prec.get("local_pos", Vector3.ZERO) as Vector3
 		is_seated_here = not (prec.get("seat", {}) as Dictionary).is_empty()
-		if key == HERO and k.has_method("is_clover_on_active_stage") and bool(k.call("is_clover_on_active_stage")) and stage != null and IndoorWorld.home_id_from_site_id(String(stage.site_id)) == hid and stage.room_id == rid:
+		if key == HERO and k.has_method("is_clover_on_active_stage") and bool(k.call("is_clover_on_active_stage")) and stage != null and is_instance_valid(stage) and IndoorWorld.home_id_from_site_id(String(stage.site_id)) == hid and stage.room_id == rid:
 			local_pos = k.player_actor.current_anchor_pos
 			is_seated_here = is_seated_here or k._indoor_seated or k.player_actor.is_seated_or_seating() or k.player_actor.is_getting_up()
-	elif key == HERO and k.has_method("is_clover_on_active_stage") and bool(k.call("is_clover_on_active_stage")) and stage != null and IndoorWorld.is_player_home_site(String(stage.site_id)):
+	elif key == HERO and k.has_method("is_clover_on_active_stage") and bool(k.call("is_clover_on_active_stage")) and stage != null and is_instance_valid(stage) and IndoorWorld.is_player_home_site(String(stage.site_id)):
 		hid = IndoorWorld.home_id_from_site_id(String(stage.site_id))
 		rid = String(stage.room_id)
 		local_pos = k.player_actor.current_anchor_pos

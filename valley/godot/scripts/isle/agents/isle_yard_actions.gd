@@ -133,7 +133,7 @@ static func decor(k, iid: String) -> bool:
 
 
 static func actor_overlap(k, area: Rect2i) -> bool:
-	if not k.interior_stage.is_active and area.has_point(k.get_player_cell()):
+	if not k.is_interior_active() and area.has_point(k.get_player_cell()):
 		return true
 	if k.world_props != null:
 		for c in k.world_props.get_occupied_npc_cells():
@@ -507,8 +507,8 @@ static func upstairs(k, op: Dictionary) -> Dictionary:
 	if op.get("room") != "upstairs" or op.get("kind") not in ["place", "move", "stow"]:
 		return fail("wrong_role")
 	var cabin = k.villagers.cabin
-	var stage = k.interior_stage
-	var inside: bool = stage.is_active and stage.site_id == cabin.SITE and stage.room_id == "upstairs"
+	var stage: Variant = k.get("_interior_stage")
+	var inside: bool = stage != null and is_instance_valid(stage) and stage.is_active and stage.site_id == cabin.SITE and stage.room_id == "upstairs"
 	if inside and (k._indoor_seated or k.player_actor.is_seated_or_seating()):
 		return fail("occupied")
 	var items: Array = cabin.upstairs_decor

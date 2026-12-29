@@ -108,6 +108,16 @@ static func cost(op: String, ground: int, path: int) -> Dictionary:
 	return {}
 
 
+static func _ledger_for(k: Variant) -> Ledger:
+	var cid := String(k.get("controlled_cid")).strip_edges().to_lower()
+	if not cid.is_empty() and cid != "clover" and k.has_method("get_resident_pockets"):
+		var rpk: Variant = k.call("get_resident_pockets", cid)
+		var rhm: Variant = k.call("get_resident_home", cid) if k.has_method("get_resident_home") else null
+		if rpk != null:
+			return Ledger.new(rpk, rhm)
+	return Ledger.new(k.pockets, k.home)
+
+
 func apply_voxel(k: Variant, vpos: Vector3i, mat_id: int, shape_id: int, rot_q: int, removing: bool) -> Dictionary:
 	var tm: Map = k.tile_map
 	var pc: Vector2i = k.get_player_cell()
@@ -137,7 +147,7 @@ func apply_voxel(k: Variant, vpos: Vector3i, mat_id: int, shape_id: int, rot_q: 
 			if prev_packed == next_packed:
 				return {"ok": false, "reason": "unchanged"}
 			net = VoxelBlocks.material_cost(mat_id)
-		var payment := Ledger.new(k.pockets, k.home).consume_build_materials(net)
+		var payment := _ledger_for(k).consume_build_materials(net)
 		if not payment.ok:
 			return payment
 		var wr := VoxelBlocks.set_block(tm, vpos.x, vpos.y, vpos.z, next_packed)
@@ -186,7 +196,7 @@ func apply_voxel_stamp(k: Variant, origin_vpos: Vector3i, stamp: Dictionary, rot
 			return {"ok": false, "reason": String(plan.get("reason", "stamp_blocked"))}
 		var to_place: Array = plan["blocks_to_place"] as Array
 		var total_cost: Dictionary = plan["cost"] as Dictionary
-		var payment := Ledger.new(k.pockets, k.home).consume_build_materials(total_cost)
+		var payment := _ledger_for(k).consume_build_materials(total_cost)
 		if not payment.ok:
 			return payment
 		var entries: Array[Dictionary] = []
@@ -271,7 +281,7 @@ func apply(k: Variant, c: Vector2i, raise_cliff: bool, bit: int) -> Dictionary:
 		if ROAD.has(before.path) and (before.path != after.path or edit.op == "path"):
 			var old: String = ROAD[before.path]
 			net[old] = int(net.get(old, 0)) - 1
-		var payment := Ledger.new(k.pockets, k.home).consume_build_materials(net)
+		var payment := _ledger_for(k).consume_build_materials(net)
 		if not payment.ok:
 			return payment
 		edit.record = {"cx": c.x, "cz": c.y, "before": before, "after": after, "net_materials_spent": net, "receipt": payment.receipt, "op": edit.op}
@@ -300,7 +310,7 @@ func replay(k: Variant, forward: bool) -> Dictionary:
 	batch.reverse()
 	var moved := []
 	var tm: Map = k.tile_map
-	var ledger := Ledger.new(k.pockets, k.home)
+	var ledger := _ledger_for(k)
 	var actors: Array[Vector2i] = k._collect_active_npc_cells()
 	var result: Dictionary = k.session.commit_op("player", "terraform_history", func() -> Dictionary:
 		var cells := []

@@ -6,7 +6,12 @@ const Map = preload("res://scripts/isle/world/isle_tile_map.gd")
 const ProceduralCooking = preload("res://scripts/isle/activities/isle_procedural_cooking.gd")
 const CASH_BUFFER := 2400
 const FREE_SLOTS := 5
-const AUTO_GARDEN_OFFSETS: Array[Vector2i] = [Vector2i(5, 1), Vector2i(6, 1), Vector2i(5, 2), Vector2i(6, 2)]
+const AUTO_GARDEN_OFFSETS: Array[Vector2i] = [
+	Vector2i(5, 1), Vector2i(6, 1), Vector2i(5, 2), Vector2i(6, 2),
+	Vector2i(-2, 1), Vector2i(-3, 1), Vector2i(-2, 2), Vector2i(-3, 2),
+	Vector2i(5, 0), Vector2i(6, 0), Vector2i(5, -1), Vector2i(6, -1),
+	Vector2i(0, -2), Vector2i(1, -2), Vector2i(2, -2), Vector2i(3, -2),
+]
 
 
 static func funds(k: Node) -> int:
@@ -124,7 +129,7 @@ static func tidy(k: Node) -> Dictionary:
 	var stored := 0
 	var contents := []
 	var catches := []
-	if not plan.store.is_empty() and (not k.interior_stage.is_active or k.interior_stage.site_id != "home:player"):
+	if not plan.store.is_empty() and (not k.is_interior_active() or k._interior_stage.site_id != "home:player"):
 		return {"ok": false, "reason": "not_home"}
 	for i in plan.store:
 		var moved: Dictionary = k.home.deposit_from_pocket(i, k.pockets, k.db)
@@ -275,6 +280,8 @@ static func plot(k: Node) -> Dictionary:
 	if supply.is_empty():
 		return {}
 	# A small patch beside the house, clear of the entrance and existing paths.
+	var porch := Vector2i(home.x + 1, home.y + 3)
+	var check_reach: bool = bool(k.tile_nav.is_walkable(porch.x, porch.y))
 	for offset in AUTO_GARDEN_OFFSETS:
 		var cell: Vector2i = home + offset
 		if not free_plot(k, cell):
@@ -282,7 +289,8 @@ static func plot(k: Node) -> Dictionary:
 		for step in [Vector2i.DOWN, Vector2i.RIGHT, Vector2i.LEFT, Vector2i.UP]:
 			var stand: Vector2i = cell + step
 			if k.tile_nav.is_walkable(stand.x, stand.y) and k.tile_map.get_height(stand.x, stand.y) == k.tile_map.get_height(cell.x, cell.y):
-				return {"cell": cell, "stand": stand, "seed": supply}
+				if not check_reach or bool(k.tile_nav.find_path_cells(porch, stand, false, false).get("ok", false)):
+					return {"cell": cell, "stand": stand, "seed": supply}
 	return {}
 
 

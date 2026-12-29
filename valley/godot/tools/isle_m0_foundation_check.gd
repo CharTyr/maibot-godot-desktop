@@ -182,7 +182,14 @@ func _run_all() -> void:
 		out["migrated_flag"] = true
 		return out
 	)
-	var mig_res := mig_store.run_migrations({"world_id": "test"}, 0)
+	var mig_res := mig_store.run_migrations({
+		"world_id": "test",
+		"modules": {
+			"wallet": {},
+			"pockets": {},
+			"stamina": {},
+		},
+	}, 0)
 	_check(bool(mig_res.get("ok", false)) and bool((mig_res["world"] as Dictionary).get("migrated_flag", false)), "explicit_migration_chain_executes")
 
 	# === 2. 4 Candidate 112x96 Islands + Serialization Size ===

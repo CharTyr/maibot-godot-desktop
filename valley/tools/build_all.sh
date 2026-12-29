@@ -34,7 +34,40 @@ resolve_godot() {
   exit 1
 }
 
+resolve_python() {
+  if [ -n "${PYTHON_BIN:-}" ]; then
+    echo "$PYTHON_BIN"
+    return
+  fi
+  local cands=()
+  local cand
+  while IFS= read -r cand; do
+    [ -n "$cand" ] && cands+=("$cand")
+  done < <(type -aP python3 2>/dev/null || true)
+  for cand in /opt/zerobrew/bin/python3 /opt/homebrew/bin/python3 /usr/local/bin/python3 "$HOME/.local/bin/python3" /usr/bin/python3; do
+    [ -x "$cand" ] && cands+=("$cand")
+  done
+  for cand in "${cands[@]}"; do
+    if [ -x "$cand" ] && "$cand" -c "import PIL" >/dev/null 2>&1; then
+      echo "$cand"
+      return
+    fi
+  done
+  for cand in "${cands[@]}"; do
+    if [ -x "$cand" ]; then
+      echo "$cand"
+      return
+    fi
+  done
+  echo "ERROR: python3 binary not found. Set PYTHON_BIN=/path/to/python3" >&2
+  exit 1
+}
+
 resolve_blender() {
+  if [ "${SKIP_BLENDER:-0}" = "1" ]; then
+    echo ""
+    return
+  fi
   if [ -n "${BLENDER_BIN:-}" ]; then
     echo "$BLENDER_BIN"
     return
@@ -59,7 +92,7 @@ run_with_timeout() {
   elif command -v gtimeout >/dev/null 2>&1; then
     gtimeout -k 5s "${secs}s" "$@"
   else
-    python3 - "$secs" "$@" <<'PY'
+    "$PYTHON_BIN" - "$secs" "$@" <<'PY'
 import subprocess, sys
 timeout_s = float(sys.argv[1])
 cmd = sys.argv[2:]
@@ -79,6 +112,7 @@ PY
   fi
 }
 
+PYTHON_BIN="$(resolve_python)"
 GODOT_BIN="$(resolve_godot)"
 BLENDER_BIN="$(resolve_blender)"
 WORK_TMP="$(mktemp -d "${TMPDIR:-/tmp}/mai_valley_build.XXXXXX")"
@@ -123,6 +157,7 @@ run_isolated() {
     APPDATA="$iso_home/appdata" \
     LOCALAPPDATA="$iso_home/localappdata" \
     GODOT_BIN="$GODOT_BIN" \
+    PYTHON_BIN="$PYTHON_BIN" \
     bash -c '
       secs="$1"; shift
       if command -v timeout >/dev/null 2>&1; then
@@ -130,7 +165,7 @@ run_isolated() {
       elif command -v gtimeout >/dev/null 2>&1; then
         gtimeout -k 5s "${secs}s" "$@"
       else
-        python3 - "$secs" "$@" <<'\''PY'\''
+        "$PYTHON_BIN" - "$secs" "$@" <<'\''PY'\''
 import subprocess, sys
 timeout_s = float(sys.argv[1])
 proc = subprocess.Popen(sys.argv[2:])
@@ -152,10 +187,10 @@ PY
 }
 
 echo "=== [1/7] Compiling 39x5 Palette Texture, Fonts & Verifying 46px Residents ==="
-python3 "$ROOT_DIR/tools/01_compile_palette_and_sync.py"
+"$PYTHON_BIN" "$ROOT_DIR/tools/01_compile_palette_and_sync.py"
 
 echo "=== [2/7] Compiling 6,898-Glyph 12px 1-Bit Pixel Speech Bubble Atlas (Full GB2312 L1+L2) ==="
-python3 "$ROOT_DIR/tools/04_build_pixel_bubble_atlas.py"
+"$PYTHON_BIN" "$ROOT_DIR/tools/04_build_pixel_bubble_atlas.py"
 
 if [ -n "$BLENDER_BIN" ]; then
   echo "=== [3/7] Building Built-in Sculpted Blocks & Auto-Catalog via Blender ==="
@@ -172,6 +207,8 @@ if [ -n "$BLENDER_BIN" ]; then
   "$BLENDER_BIN" --background --python "$ROOT_DIR/tools/03_ingest_external_glb.py" > "$LAST_LOG" 2>&1
   grep "\[OK\]" "$LAST_LOG"
   LAST_LOG=""
+elif [ "${SKIP_BLENDER:-0}" = "1" ]; then
+  echo "=== [3-4/7] SKIP_BLENDER=1 set; using pre-built godot/assets/blocks/*.glb ==="
 else
   echo "=== [3-4/7] Blender CLI not installed; using pre-built godot/assets/blocks/*.glb ==="
 fi
@@ -185,8 +222,8 @@ if [ -f "$ROOT_DIR/godot/tools/audit_r21_meshes.gd" ]; then
 fi
 
 echo "=== [6/7] Running 7-Gate Mechanical Contract Linter & Pure-Python Tool Unit Tests ==="
-GODOT_BIN="$GODOT_BIN" python3 "$ROOT_DIR/tools/lint_valley_contracts.py" --with-godot
-python3 -m unittest discover -s "$ROOT_DIR/tools" -p "test_ws_relay_and_sdk.py"
+GODOT_BIN="$GODOT_BIN" "$PYTHON_BIN" "$ROOT_DIR/tools/lint_valley_contracts.py" --with-godot
+"$PYTHON_BIN" -m unittest discover -s "$ROOT_DIR/tools" -p "test_ws_relay_and_sdk.py"
 
 echo "=== [7/7] Running Mai Valley Isle Headless Verification Suite & Agent Bundle ==="
 CORE_ISLE_CHECKS=(
@@ -237,6 +274,10 @@ CORE_ISLE_CHECKS=(
   isle_biome_expedition_check
   isle_cabin_theme_exhibition_check
   isle_creative_cocreation_check
+  isle_v1_ha_cozy_polish_check
+  isle_ui_text_truncation_check
+  isle_thumb_cache_check
+  isle_perf_smoke_check
 )
 EXTRA_ISLE_CHECKS=(
   isle_daily_life_check
@@ -275,10 +316,10 @@ if [ "$FULL_SUITE" -eq 1 ]; then
   run_isolated "isle_full_day_check" 120 "$GODOT_BIN" --headless --audio-driver Dummy --path "$ROOT_DIR/godot" -s tools/isle_full_day_check.gd -- --no-resident-gateway
   run_isolated "character_maker_check" 90 "$GODOT_BIN" --headless --audio-driver Dummy --path "$ROOT_DIR/godot" -s tools/character_maker_check.gd -- --no-resident-gateway
   run_isolated "midi_sequencer_check" 90 "$GODOT_BIN" --headless --audio-driver Dummy --path "$ROOT_DIR/godot" -s tools/midi_sequencer_check.gd -- --no-resident-gateway
-  run_isolated "verify_isle_agent" 180 python3 "$ROOT_DIR/tools/verify_isle_agent.py"
-  run_isolated "verify_isle_m4_sdk" 180 python3 "$ROOT_DIR/tools/verify_isle_m4_sdk.py"
-  run_isolated "verify_agent_overhaul_e2e" 180 python3 "$ROOT_DIR/tools/verify_agent_overhaul_e2e.py"
+  run_isolated "verify_isle_agent" 180 "$PYTHON_BIN" "$ROOT_DIR/tools/verify_isle_agent.py"
+  run_isolated "verify_isle_m4_sdk" 180 "$PYTHON_BIN" "$ROOT_DIR/tools/verify_isle_m4_sdk.py"
+  run_isolated "verify_agent_overhaul_e2e" 180 "$PYTHON_BIN" "$ROOT_DIR/tools/verify_agent_overhaul_e2e.py"
 fi
 
-python3 "$ROOT_DIR/tools/build_resident_agent.py"
+"$PYTHON_BIN" "$ROOT_DIR/tools/build_resident_agent.py"
 echo "=== [DONE] Mai Valley Build, Contract Gate & Isle Verification Pipeline Passed! ==="

@@ -445,14 +445,21 @@ func _test_g4_photo_cache_keepsake_and_partner_gifts(k: IsleKernelScript, photo_
 
 	# 3.3 IsleVillagers.get_partner_gift_display_items <= 2 Clover-gifted items without mutating manager_recipe
 	var recipe_before: String = JSON.stringify(k.villagers.manager_recipe)
-	var p_rec: Dictionary = (k.villagers.roster["starter_uchi"] as Dictionary).duplicate(true)
-	p_rec["inventory"] = [
+	var sample_gifts: Array[Dictionary] = [
 		{"id": "furn_ceramic_vase", "qty": 1, "variant": "", "meta": {"gift_from": "clover"}},
 		{"id": "furn_tea_set", "qty": 1, "variant": "", "meta": {"gift_from": "clover"}},
 		{"id": "furn_desk_lamp", "qty": 1, "variant": "", "meta": {"gift_from": "clover"}},
 		{"id": "furn_floor_lamp", "qty": 1, "variant": "", "meta": {}},
 	]
-	k.villagers.roster["starter_uchi"] = p_rec
+	var pp = k.villagers.get_partner_pockets()
+	if pp != null:
+		pp.reset_fresh()
+		for g_ent in sample_gifts:
+			pp.add_item(String(g_ent["id"]), int(g_ent["qty"]), -1, String(g_ent["variant"]), (g_ent["meta"] as Dictionary).duplicate(true))
+	else:
+		var p_rec: Dictionary = (k.villagers.roster["starter_uchi"] as Dictionary).duplicate(true)
+		p_rec["inventory"] = sample_gifts
+		k.villagers.roster["starter_uchi"] = p_rec
 	var disp_items: Array[Dictionary] = k.villagers.get_partner_gift_display_items(k.db, 5, "starter_uchi")
 	_assert(disp_items.size() <= 2 and disp_items.size() == 2, "3.17 get_partner_gift_display_items clamps strictly to <= 2 Clover-gifted items", disp_items.size())
 	for di in disp_items:

@@ -65,6 +65,8 @@ static func _validate(m: Map, e: Dictionary, ignore: String) -> String:
 			var g := m.get_ground(c.x, c.y)
 			var occ := m.get_any_placement_at(c.x, c.y)
 			var own: bool = not ignore.is_empty() and occ.get("id") == ignore
+			if m.has_any_voxel_block_in_cell(c.x, c.y):
+				return "此处已有砌筑方块，请先拆除"
 			if not own and (m.is_bridge_cell(c.x, c.y) or not m.get_ramp_at(c.x, c.y).is_empty() or m.is_runtime_blocked_cell(c.x, c.y)):
 				return "与已有桥坡或障碍重叠"
 			if g == G.AIRPORT_DOCK or m.is_building_doorway_or_apron_cell(c.x, c.y):

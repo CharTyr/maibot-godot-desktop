@@ -859,9 +859,10 @@ func _compute_layout() -> void:
 	_btn_vox_mode = Rect2()
 	_btn_vox_rot = Rect2()
 	if _active_mode() == "voxel":
-		# Row 1: 6 1m shapes + [放置/拆除] + [旋R] (fits cleanly down to 440x276 with 0 text truncation!)
-		var s_gap := 3.0 if vs.x >= 600.0 else 2.0
-		var s_w := 48.0 if vs.x >= 600.0 else 44.0
+		# Row 1: 6 1m shapes + [放置/拆除] + [旋R] (376px at 660x414 -> clears BOTH clock & minimap with 0 truncation!)
+		var wide_sub := vs.x >= 760.0
+		var s_gap := 3.0 if wide_sub else 2.0
+		var s_w := 48.0 if wide_sub else 44.0
 		var s_h := 24.0
 		var sp_w := 10.0 + float(VoxelBlocks.SHAPE_COUNT + 2) * s_w + float(VoxelBlocks.SHAPE_COUNT + 1) * s_gap
 		var sp_h := s_h + 6.0
@@ -881,10 +882,10 @@ func _compute_layout() -> void:
 		_btn_vox_mode = Rect2(sx, sp_y + 3.0, s_w, s_h)
 		sx += s_w + s_gap
 		_btn_vox_rot = Rect2(sx, sp_y + 3.0, s_w, s_h)
-		# Row 2: 8 Base Material Swatches
+		# Row 2: 8 Base Material Swatches (matched 376px width at 660x414 -> zero minimap overlap & zero truncation!)
 		var show_mat_lbl := vs.x >= 600.0
-		var m_gap := 3.0
-		var m_w := 50.0 if show_mat_lbl else 32.0
+		var m_gap := 3.0 if (wide_sub or not show_mat_lbl) else 2.0
+		var m_w := 50.0 if wide_sub else (44.0 if show_mat_lbl else 32.0)
 		var m_h := 24.0
 		var mp_w := 10.0 + float(VoxelBlocks.MAT_COUNT) * m_w + float(VoxelBlocks.MAT_COUNT - 1) * m_gap
 		var mp_h := m_h + 6.0
@@ -1027,8 +1028,8 @@ func _draw() -> void:
 			var mf2 := M.draw_keycap(self, mr, "mint" if is_sel_m else "normal", is_sel_m or _kstate.is_pressed(mk), _kstate.is_hovered(mk))
 			if is_sel_m:
 				M.draw_focus_brackets(self, mr, 0.0, M.COL_HOT)
-			var cs_sz := 10.0 if show_mat_lbl else 14.0
-			var cs_x := roundf(mf2.position.x + (3.0 if show_mat_lbl else (mf2.size.x - cs_sz) * 0.5))
+			var cs_sz := 8.0 if (show_mat_lbl and size.x < 760.0) else (10.0 if show_mat_lbl else 14.0)
+			var cs_x := roundf(mf2.position.x + (2.0 if (show_mat_lbl and size.x < 760.0) else (3.0 if show_mat_lbl else (mf2.size.x - cs_sz) * 0.5)))
 			var cs_y := roundf(mf2.position.y + (mf2.size.y - cs_sz) * 0.5)
 			var c1 := Color(String(md["c1"]))
 			var c2 := Color(String(md["c2"]))
@@ -1036,8 +1037,8 @@ func _draw() -> void:
 			draw_rect(Rect2(cs_x, cs_y, floorf(cs_sz * 0.5), cs_sz), c2, true)
 			draw_rect(Rect2(cs_x, cs_y, cs_sz, cs_sz), M.COL_LINE, false, 1.0)
 			if show_mat_lbl:
-				var mlbl := M.fit_text_px(String(md["short"]), maxf(10.0, mf2.end.x - (cs_x + cs_sz + 3.0)), 12)
-				M.draw_text(self, f, Vector2(cs_x + cs_sz + 3.0, M.text_baseline_y(mf2.position.y, mf2.size.y, 12)), mlbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ON_INK if is_sel_m else M.COL_INK_DEEP)
+				var mlbl := M.fit_text_px(String(md["short"]), maxf(10.0, mf2.end.x - (cs_x + cs_sz + 2.0)), 12)
+				M.draw_text(self, f, Vector2(cs_x + cs_sz + 2.0, M.text_baseline_y(mf2.position.y, mf2.size.y, 12)), mlbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ON_INK if is_sel_m else M.COL_INK_DEEP)
 
 	if not _stock.is_empty():
 		var sy := _swatch_pop_rect.position.y if _swatch_open else (_vox_mat_panel.position.y if (mode == "voxel" and _vox_mat_panel.has_area()) else _bar_rect.position.y - (30 if not _tools.is_empty() else 0))

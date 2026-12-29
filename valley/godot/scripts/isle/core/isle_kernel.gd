@@ -2458,7 +2458,7 @@ func _validate_cross_module_consistency() -> String:
 		if not tf_errs.is_empty():
 			return "corrupt_m7_terraforming_%s" % tf_errs[0]
 		if island_eval != null and not island_eval.island_designer_unlocked:
-			if terraforming.helmet_on:
+			if terraforming.helmet_on and String(terraforming.active_mode) != "voxel":
 				return "corrupt_helmet_without_designer"
 			if not terraforming.unlocked_permits.is_empty():
 				return "corrupt_permits_without_designer"
@@ -20280,6 +20280,9 @@ func _tick_m7_outdoor_runtime(pc: Vector2i, on_tour_live: bool) -> void:
 		if ui_root != null:
 			ui_root.sync_terraforming_bar(false, false)
 		return
+	var des_live: bool = island_eval != null and bool(island_eval.island_designer_unlocked) \
+		and (onboarding == null or onboarding.is_app_unlocked("designer"))
+	terraforming.designer_unlocked_cached = des_live
 	if terraforming.active_mode == "voxel":
 		world_props.update_terraform_cursor(false, Vector2i(-1, -1), "build", 0)
 		var is_rm := bool(terraforming.voxel_remove_mode) or Input.is_key_pressed(KEY_ALT) or Input.is_key_pressed(KEY_SHIFT)
@@ -20326,6 +20329,13 @@ func _tick_m7_outdoor_runtime(pc: Vector2i, on_tour_live: bool) -> void:
 
 func _on_terraform_mode_selected(mode: String) -> void:
 	if terraforming == null:
+		return
+	var des_ok: bool = island_eval != null and bool(island_eval.island_designer_unlocked) \
+		and (onboarding == null or onboarding.is_app_unlocked("designer"))
+	terraforming.designer_unlocked_cached = des_ok
+	if mode != "voxel" and not des_ok:
+		if ui_root != null:
+			ui_root.show_toast("需先解锁岛屿施工许可")
 		return
 	terraforming.set_active_mode(mode)
 	if ui_root != null and ui_root.has_modal_built("terraforming_bar"):
@@ -20529,6 +20539,9 @@ func terraform_apply_op(target_cell: Vector2i = Vector2i(-1, -1), cliff_raise: b
 		return lm
 	if terraforming == null or not terraforming.helmet_on:
 		return {"ok": false, "reason": "helmet_off"}
+	var des_live: bool = island_eval != null and bool(island_eval.island_designer_unlocked) \
+		and (onboarding == null or onboarding.is_app_unlocked("designer"))
+	terraforming.designer_unlocked_cached = des_live
 	if terraforming.active_mode == "voxel":
 		return voxel_apply_op(_voxel_hover_vpos, _voxel_hover_removing)
 	var pc := get_player_cell()

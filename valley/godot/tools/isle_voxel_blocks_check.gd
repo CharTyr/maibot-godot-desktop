@@ -10,6 +10,11 @@ const IsleVoxelBlocksScript = preload("res://scripts/isle/world/isle_voxel_block
 const IsleTerraformingScript = preload("res://scripts/isle/activities/isle_terraforming.gd")
 const IsleTerraformingBarScript = preload("res://scripts/isle/ui/isle_terraforming_bar.gd")
 const IsleHouseBlueprintScript = preload("res://scripts/isle/facilities/isle_house_blueprint.gd")
+const IsleBuildingSitesScript = preload("res://scripts/isle/facilities/isle_building_sites.gd")
+const IsleVillagersScript = preload("res://scripts/isle/social/isle_villagers.gd")
+const IsleOnboardingScript = preload("res://scripts/isle/facilities/isle_onboarding.gd")
+const IsleInfrastructureScript = preload("res://scripts/isle/facilities/isle_infrastructure.gd")
+const IsleHomeSnapshotScript = preload("res://scripts/isle/social/isle_home_snapshot.gd")
 const IsleBuildMaterialsScript = preload("res://scripts/isle/activities/isle_build_materials.gd")
 const M = preload("res://scripts/isle/ui/isle_millennium_theme.gd")
 
@@ -105,6 +110,24 @@ func _run() -> void:
 	var day1_open := kernel.toggle_terraforming_helmet_op(-1, true)
 	_assert(bool(day1_open.get("ok", false)) and kernel.terraforming.helmet_on and kernel.terraforming.active_mode == "voxel",
 		"Day-1 B-key toggle opens construction bar directly in [砌筑] mode without permits")
+
+	# P0-1: Day-1 voxel helmet passes validate_save_integrity(), locked terrain modes reject switching,
+	# and hosting_home pauses voxel_build cleanly!
+	_assert(kernel._validate_cross_module_consistency() == "",
+		"P0-1: _validate_cross_module_consistency() accepts helmet_on=true when active_mode=='voxel' on Day-1")
+	kernel._on_terraform_mode_selected("path")
+	kernel._on_terraform_mode_selected("cliff")
+	_assert(kernel.terraforming.active_mode == "voxel",
+		"P0-1: Locked terrain mode clicks never switch active_mode away from 'voxel' before designer unlock")
+	kernel.terraforming.set_active_mode("path")
+	_assert(kernel._validate_cross_module_consistency() == "corrupt_helmet_without_designer",
+		"P0-1: _validate_cross_module_consistency() still rejects non-voxel helmet without designer unlock")
+	kernel.terraforming.set_active_mode("voxel")
+	kernel.session.hosting_home = true
+	var host_blk := kernel.voxel_apply_op(Vector3i((blk.x + 1) * 2, 0, (blk.y + 1) * 2), false, IsleVoxelBlocksScript.MAT_BLUESTONE, IsleVoxelBlocksScript.SHAPE_FULL, 0)
+	kernel.session.hosting_home = false
+	_assert(not bool(host_blk.get("ok", false)) and String(host_blk.get("reason", "")) == "home_construction_paused",
+		"P0-1: session.hosting_home blocks voxel_build with home_construction_paused")
 
 	# Verify packing & bounds
 	for m_id in range(1, IsleVoxelBlocksScript.MAT_COUNT + 1):
@@ -348,6 +371,127 @@ func _run() -> void:
 	var bs_retracted := ((col_retracted.get_child(0) as CollisionShape3D).shape as BoxShape3D).size
 	_assert(absf(bs_retracted.x - 1.0) < 0.02,
 		"Removing adjacent building hot-refreshes voxel chunk and retracts snap back to %.2fm" % bs_retracted.x)
+
+	# --------------------------------------------------------------------------
+	# 5b. P1-1: Exact b_spec + group_offset wall inset for 5x4 mansion & rowhouse_join party wall
+	# --------------------------------------------------------------------------
+	var m54_bp := IsleHouseBlueprintScript.default_blueprint_for_stage(6, "terracotta")
+	m54_bp["footprint_w"] = 5
+	m54_bp["footprint_h"] = 4
+	(m54_bp["exterior"] as Dictionary)["wing_mode"] = "none"
+	var m54_pd := {
+		"id": "vox_mansion_5x4",
+		"kind": "player_house",
+		"cx": blk.x + 5, "cz": blk.y + 1, "w": 5, "h": 4,
+		"house_stage": 6, "roof_color": "terracotta", "blueprint": m54_bp,
+	}
+	tm.add_placement(m54_pd)
+	var snap_5x4_v := Vector3i((blk.x + 5) * 2 - 1, 0, (blk.y + 2) * 2)
+	var reaches_5x4 := IsleVoxelBlocksScript.compute_wall_snap_reaches(tm, snap_5x4_v, IsleVoxelBlocksScript.SHAPE_FULL, kernel.homes)
+	# 5x4 tier has ext_w_m=8.8m inside 10.0m plot -> exact inset_w=0.60m -> reach = 0.65m (NOT old 1.45m!)
+	_assert(reaches_5x4.has(1) and absf(float(reaches_5x4[1]) - 0.65) < 0.04,
+		"P1-1: 5x4 mansion uses b_spec.width_m=8.8m for exact 0.65m wall snap (got %.2fm)" % float(reaches_5x4.get(1, 0.0)))
+	tm.remove_placement("vox_mansion_5x4")
+
+	# Contiguous rowhouse_join pair: connected party-wall side inset == 0.0m, free outer side inset > 0.25m
+	var rh_l_bp := IsleHouseBlueprintScript.default_blueprint_for_stage(3, "terracotta")
+	(rh_l_bp["exterior"] as Dictionary)["rowhouse_join"] = true
+	(rh_l_bp["exterior"] as Dictionary)["wing_mode"] = "none"
+	var rh_r_bp := IsleHouseBlueprintScript.default_blueprint_for_stage(3, "slate")
+	(rh_r_bp["exterior"] as Dictionary)["rowhouse_join"] = true
+	(rh_r_bp["exterior"] as Dictionary)["wing_mode"] = "none"
+	var rh_l_pd := {"id": "vox_rh_l", "kind": "player_house", "cx": blk.x + 2, "cz": blk.y + 1, "w": 4, "h": 3, "house_stage": 3, "roof_color": "terracotta", "blueprint": rh_l_bp}
+	var rh_r_pd := {"id": "vox_rh_r", "kind": "player_house", "cx": blk.x + 6, "cz": blk.y + 1, "w": 4, "h": 3, "house_stage": 3, "roof_color": "slate", "blueprint": rh_r_bp}
+	tm.add_placement(rh_l_pd)
+	tm.add_placement(rh_r_pd)
+	var rh_insets_l := IsleVoxelBlocksScript._building_wall_insets(tm, rh_l_pd, kernel.homes)
+	var rh_insets_r := IsleVoxelBlocksScript._building_wall_insets(tm, rh_r_pd, kernel.homes)
+	_assert(float(rh_insets_l["e"]) <= 0.01 and float(rh_insets_r["w"]) <= 0.01 and float(rh_insets_l["w"]) > 0.25,
+		"P1-1: rowhouse_join party-wall insets resolve to 0.00m (e=%.2f, w_r=%.2f) while free flank stays %.2fm" % [float(rh_insets_l["e"]), float(rh_insets_r["w"]), float(rh_insets_l["w"])])
+	tm.remove_placement("vox_rh_l")
+	tm.remove_placement("vox_rh_r")
+
+	# --------------------------------------------------------------------------
+	# 5c. P1-2: Cross-system tiered occupancy (vy=0 wall blocks all; vy=3 roof blocks buildings/trees but ALLOWS tea table!)
+	# --------------------------------------------------------------------------
+	var low_cx := blk.x + 1
+	var low_cz := blk.y + 6
+	IsleVoxelBlocksScript.set_block(tm, low_cx * 2, 0, low_cz * 2, IsleVoxelBlocksScript.pack_block(IsleVoxelBlocksScript.MAT_PLASTER, IsleVoxelBlocksScript.SHAPE_FULL, 0))
+	var hc_low := IsleHouseBlueprintScript.check_outdoor_footprint_site(tm, low_cx, low_cz, -1, -1, 0, 0, 3, 3, true, {}, "", kernel.homes)
+	_assert(not bool(hc_low.get("ok", true)) and (hc_low.get("conflicts", []) as Array).any(func(c: Dictionary) -> bool: return String(c.get("kind", "")) == "voxel"),
+		"P1-2: House site check rejects vy=0 voxel wall with explicit voxel conflict")
+	_assert(not IsleBuildingSitesScript.can_place_4x3(tm, low_cx, low_cz),
+		"P1-2: 4x3 facility site check rejects vy=0 voxel wall")
+	var pcab_low := IsleVillagersScript.can_place_partner_cabin_at(tm, low_cx, low_cz, "", kernel.homes)
+	_assert(not bool(pcab_low.get("ok", true)) and String(pcab_low.get("reason", "")) == "has_voxel_blocks",
+		"P1-2: Partner cabin site check rejects vy=0 voxel wall with has_voxel_blocks")
+	_assert(not IsleOnboardingScript._tent_fits(tm, low_cx, low_cz),
+		"P1-2: Starter tent check rejects vy=0 voxel wall")
+	_assert(not tm.can_place_footprint(low_cx, low_cz, 1, 1, true, false, "", true),
+		"P1-2: Ground furniture can_place_footprint rejects cell blocked by vy=0 voxel wall")
+
+	# Overhead vy=3 pavilion cell (vy=0..2 completely empty!): blocks house & tree, ALLOWS tea table!
+	var pav_cx := blk.x + 6
+	var pav_cz := blk.y + 6
+	IsleVoxelBlocksScript.set_block(tm, pav_cx * 2, 3, pav_cz * 2, IsleVoxelBlocksScript.pack_block(IsleVoxelBlocksScript.MAT_SLATE_TILE, IsleVoxelBlocksScript.SHAPE_STAIR, 0))
+	IsleVoxelBlocksScript.set_block(tm, pav_cx * 2 + 1, 3, pav_cz * 2, IsleVoxelBlocksScript.pack_block(IsleVoxelBlocksScript.MAT_SLATE_TILE, IsleVoxelBlocksScript.SHAPE_STAIR, 0))
+	var hc_pav := IsleHouseBlueprintScript.check_outdoor_footprint_site(tm, pav_cx, pav_cz, -1, -1, 0, 0, 3, 3, true, {}, "", kernel.homes)
+	_assert(not bool(hc_pav.get("ok", true)) and (hc_pav.get("conflicts", []) as Array).any(func(c: Dictionary) -> bool: return String(c.get("kind", "")) == "voxel"),
+		"P1-2: House site check rejects vy=3 overhead pavilion roof (all-height building guard)")
+	# Tree sapling MUST be rejected under vy=3 pavilion roof
+	var sap_add := kernel.pockets.add_item("sapling_hardwood", 1)
+	var sap_slot := -1
+	for si_p in range(kernel.pockets.slots.size()):
+		if String(kernel.pockets.peek_slot(si_p).get("id", "")) == "sapling_hardwood":
+			sap_slot = si_p
+			break
+	var sap_res: Dictionary = kernel.rocks_dig.plant_from_pocket(sap_slot, Vector2i(pav_cx, pav_cz), tm, kernel.pockets, kernel.db, kernel.nook_miles, kernel.get_player_cell(), kernel.flora_genetics, kernel.farming, kernel.gyroids)
+	_assert(bool(sap_add.get("ok", false)) and not bool(sap_res.get("ok", true)) and String(sap_res.get("reason", "")) == "has_voxel_blocks",
+		"P1-2: Tall tree sapling planting rejected under vy=3 overhead pavilion roof")
+	# Bridge/incline validation rejects voxel cell
+	var inf_err := IsleInfrastructureScript._validate(tm, {"id": "t_inf", "kind": "incline_furniture", "cx": pav_cx, "cz": pav_cz, "w": 2, "h": 1, "meta": {"dir": "north", "span": 0}}, "")
+	_assert(inf_err == "此处已有砌筑方块，请先拆除",
+		"P1-2: Infrastructure bridge/incline check rejects cell containing voxel blocks")
+	# Ground tea table + tabletop tea set MUST BE ALLOWED directly under the vy=3 overhead pavilion roof!
+	_assert(tm.can_place_footprint(pav_cx, pav_cz, 2, 2, true, false, "", true),
+		"P1-2: Ground furniture can_place_footprint ALLOWS placing under vy>=3 overhead pavilion roof!")
+	kernel.pockets.add_item("furn_wooden_table", 1)
+	var tbl_slot := -1
+	for si_t in range(kernel.pockets.slots.size()):
+		if String(kernel.pockets.peek_slot(si_t).get("id", "")) == "furn_wooden_table":
+			tbl_slot = si_t
+			break
+	var tbl_place: Dictionary = kernel.trees.place_furniture_from_pocket(tbl_slot, Vector2i(pav_cx, pav_cz + 2), Vector2i(0, -1), 0, Vector2i(pav_cx, pav_cz), [], kernel.home, wp.catalog)
+	_assert(bool(tbl_place.get("ok", false)),
+		"P1-2: Real outdoor tea table places cleanly directly underneath vy>=3 1m-voxel pavilion roof!")
+	kernel.pockets.add_item("furn_tea_set", 1)
+	var tea_slot := -1
+	for si_ts in range(kernel.pockets.slots.size()):
+		if String(kernel.pockets.peek_slot(si_ts).get("id", "")) == "furn_tea_set":
+			tea_slot = si_ts
+			break
+	var tea_place: Dictionary = kernel.trees.place_furniture_from_pocket(tea_slot, Vector2i(pav_cx, pav_cz + 2), Vector2i(0, -1), 0, Vector2i(pav_cx, pav_cz), [], kernel.home, wp.catalog)
+	_assert(bool(tea_place.get("ok", false)),
+		"P1-2: Tabletop tea set snaps cleanly onto outdoor table under vy>=3 1m-voxel pavilion roof!")
+
+	# --------------------------------------------------------------------------
+	# 5d. P1-3: IsleHomeSnapshot live visit snapshot sanitization & lossless visitor restore
+	# --------------------------------------------------------------------------
+	# Inject a bogus chunk key to prove strict whitelist sanitization strips invalid entries!
+	(tm.landmarks[IsleVoxelBlocksScript.LANDMARK_KEY] as Dictionary)["99,99"] = {"0,0,0": 999999}
+	var snap_pkt := IsleHomeSnapshotScript.pack(kernel)
+	_assert(not snap_pkt.is_empty(), "P1-3: IsleHomeSnapshot.pack() succeeds with voxel blocks present")
+	var decoded_snap := IsleHomeSnapshotScript.decode(snap_pkt["manifest"] as Dictionary, snap_pkt["blobs"] as Dictionary)
+	_assert(not decoded_snap.is_empty(), "P1-3: IsleHomeSnapshot.decode() validates cleanly with voxel_blocks_v1")
+	var visitor_tm := IsleTileMapScript.new()
+	visitor_tm.import_state(decoded_snap["terrain_chunk"] as Dictionary)
+	var visitor_vox: Dictionary = visitor_tm.landmarks.get(IsleVoxelBlocksScript.LANDMARK_KEY, {}) as Dictionary
+	_assert(not visitor_vox.has("99,99"), "P1-3: Whitelist sanitizer strips out-of-range chunk keys from live visit snapshot")
+	_assert(IsleVoxelBlocksScript.get_block(visitor_tm, arch_cx * 2, 3, arch_cz * 2) == IsleVoxelBlocksScript.pack_block(IsleVoxelBlocksScript.MAT_WARMSTONE, IsleVoxelBlocksScript.SHAPE_ARCH, 0),
+		"P1-3: Visitor IsleTileMap restores exact 1m archway block bit-for-bit")
+	_assert(not visitor_tm.get_walkable_land(arch_cx - 1, arch_cz) and visitor_tm.get_walkable_land(arch_cx, arch_cz),
+		"P1-3: Visitor IsleTileMap restores vy<=2 pier blocking while keeping vy>=3 archway walkable")
+	(tm.landmarks[IsleVoxelBlocksScript.LANDMARK_KEY] as Dictionary).erase("99,99")
 
 	# --------------------------------------------------------------------------
 	# 6. IsleTerraformingBar [砌筑] Zero Overflow & Zero Truncation across 4 Viewports

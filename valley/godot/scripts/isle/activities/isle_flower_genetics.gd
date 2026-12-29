@@ -452,7 +452,7 @@ static func _is_flower_cell_protected(tile_map: IsleTileMapScript, cx: int, cz: 
 		return true
 	if tile_map.is_plaza_curb_clearance_cell(cx, cz) or tile_map.is_building_doorway_or_apron_cell(cx, cz):
 		return true
-	if tile_map.is_bridge_cell(cx, cz) or not tile_map.get_ramp_at(cx, cz).is_empty():
+	if tile_map.is_bridge_cell(cx, cz) or not tile_map.get_ramp_at(cx, cz).is_empty() or tile_map.has_low_voxel_block_in_cell(cx, cz):
 		return true
 	return false
 

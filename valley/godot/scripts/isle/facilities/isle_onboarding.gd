@@ -288,6 +288,10 @@ static func _tent_fits(tile_map: IsleTileMapScript, cx: int, cz: int, avoid_path
 	# 3x3 clear tier-1 grass footprint + 1 clear front row for the tent entrance
 	if not tile_map.can_place_footprint(cx, cz, 3, 3, false, false):
 		return false
+	for vz_t in range(cz, cz + 3):
+		for vx_t in range(cx, cx + 3):
+			if tile_map.has_any_voxel_block_in_cell(vx_t, vz_t):
+				return false
 	if tile_map.get_height(cx, cz) != 1:
 		return false
 	if avoid_paths and not _has_no_paths_3x3(tile_map, cx, cz):

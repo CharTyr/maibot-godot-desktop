@@ -2104,6 +2104,9 @@ static func check_outdoor_footprint_site(
 			if tile_map.is_bridge_or_abutment_cell(tx, tz) or tile_map.is_ramp_or_approach_cell(tx, tz):
 				conflicts.append({"kind": "infra", "cell": [tx, tz], "label": "与桥梁或坡道冲突"})
 				continue
+			if tile_map.has_any_voxel_block_in_cell(tx, tz):
+				conflicts.append({"kind": "voxel", "cell": [tx, tz], "label": "此处已有砌筑方块，请先拆除"})
+				continue
 			if in_cur:
 				continue
 			if tile_map.is_gatehouse_cell(tx, tz) or tile_map.is_plaza_curb_clearance_cell(tx, tz):
@@ -2137,6 +2140,9 @@ static func check_outdoor_footprint_site(
 			if dek in ["furniture", "fence"]:
 				conflicts.append({"kind": "doorway_furniture", "cell": [dtx, dtz], "label": "门前庭院有家具或围栏，请先移开"})
 		if dtx != mid_x:
+			continue
+		if tile_map.has_low_voxel_block_in_cell(dtx, dtz):
+			conflicts.append({"kind": "voxel", "cell": [dtx, dtz], "label": "此处已有砌筑方块，请先拆除"})
 			continue
 		if tile_map.is_bridge_cell(dtx, dtz) or not tile_map.get_ramp_at(dtx, dtz).is_empty():
 			continue

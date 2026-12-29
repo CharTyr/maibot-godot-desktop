@@ -169,6 +169,8 @@ static func _can_place_4x3_with_rects(
 				return false
 			if tile_map.is_gatehouse_cell(tx, tz) or tile_map.is_plaza_curb_clearance_cell(tx, tz):
 				return false
+			if tile_map.has_any_voxel_block_in_cell(tx, tz):
+				return false
 			var ex := tile_map.get_any_placement_at(tx, tz)
 			if not ex.is_empty():
 				if not allow_clear_foliage or not is_clearable_wild(ex):
@@ -180,7 +182,7 @@ static func _can_place_4x3_with_rects(
 			var tz: int = cz + int(dz)
 			if tile_map.is_bridge_cell(tx, tz) or not tile_map.get_ramp_at(tx, tz).is_empty():
 				return false
-			if tile_map.is_gatehouse_cell(tx, tz):
+			if tile_map.is_gatehouse_cell(tx, tz) or tile_map.has_low_voxel_block_in_cell(tx, tz):
 				return false
 			if tile_map.get_height(tx, tz) != el:
 				return false

@@ -545,10 +545,12 @@ static func _building_wall_insets(tile_map: IsleTileMapScript, pd: Dictionary, h
 			bp = IsleHouseBlueprintScript.default_blueprint_for_stage(clampi(int(pd.get("house_stage", 1)), 1, 7), String(pd.get("roof_color", "terracotta")))
 		var adj := IsleHouseBlueprintScript.compute_building_adjacency(tile_map, pid, bx, bz, bw, bh, bp, homes_store)
 		var plan := IsleHouseBlueprintScript.build_outdoor_render_plan(bp, adj)
-		b_w = float(plan.get("width_m", 5.8))
-		b_d = float(plan.get("depth_m", 4.1))
-		off_x = float(plan.get("group_offset_x", 0.0))
-		off_z = float(plan.get("group_offset_z", -0.35))
+		var b_spec: Dictionary = plan.get("b_spec", {}) as Dictionary
+		var goff: Vector3 = plan.get("group_offset", Vector3.ZERO) as Vector3
+		b_w = float(b_spec.get("width_m", b_w))
+		b_d = float(b_spec.get("depth_m", b_d))
+		off_x = goff.x
+		off_z = goff.z
 	elif pk == "villager_house":
 		b_w = 5.24; b_d = 3.80; off_x = 0.0; off_z = -0.48
 	elif pk == "shop_t1":

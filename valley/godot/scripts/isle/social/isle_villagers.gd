@@ -1098,6 +1098,12 @@ static func can_place_partner_cabin_at(tile_map: IsleTileMapScript, cx: int, cz:
 			"label": String(c0.get("label", "与邻近建筑过近")),
 		}
 	if not _can_place_house_at(tile_map, cx, cz, ignore_pid, true):
+		for vx_z in range(cz, cz + 3):
+			for vx_x in range(cx, cx + 3):
+				if tile_map.has_any_voxel_block_in_cell(vx_x, vx_z):
+					return {"ok": false, "reason": "has_voxel_blocks", "label": "此处已有砌筑方块，请先拆除"}
+		if tile_map.has_low_voxel_block_in_cell(cx + 1, cz + 3):
+			return {"ok": false, "reason": "has_voxel_blocks", "label": "此处已有砌筑方块，请先拆除"}
 		return {"ok": false, "reason": "invalid_grass_site"}
 	return {"ok": true, "on_plaza": false, "w": 3, "h": 3, "cell": Vector2i(cx, cz)}
 
@@ -1148,6 +1154,10 @@ func place_partner_cabin(tile_map: IsleTileMapScript, pockets: Variant, cx: int,
 
 
 static func _can_place_house_at(tile_map: IsleTileMapScript, cx: int, cz: int, ignore_pid: String = "", clear_weeds := false) -> bool:
+	for vx_x in range(cx, cx + 3):
+		for vx_z in range(cz, cz + 3):
+			if tile_map.has_any_voxel_block_in_cell(vx_x, vx_z):
+				return false
 	if clear_weeds:
 		for x in range(cx, cx + 3):
 			for z in range(cz, cz + 3):

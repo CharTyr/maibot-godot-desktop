@@ -786,7 +786,7 @@ func can_place_footprint(cx: int, cz: int, w: int, h: int, allow_beach: bool = f
 					return false
 				if _ground_by_cell.has(ci) and (ignore_pid.is_empty() or String(_ground_by_cell[ci]) != ignore_pid):
 					return false
-				if is_runtime_blocked_cell(tx, tz):
+				if is_runtime_blocked_cell(tx, tz) or has_low_voxel_block_in_cell(tx, tz):
 					return false
 				if is_building_doorway_or_apron_cell(tx, tz, ignore_pid):
 					return false
@@ -1160,6 +1160,62 @@ func get_airport_tile() -> Vector2i:
 	if p is Vector2i:
 		return p as Vector2i
 	return Vector2i(56, 86)
+
+
+func has_any_voxel_block_in_cell(cx: int, cz: int) -> bool:
+	## Returns true if big cell (cx, cz) contains ANY 1m voxel block across vy ∈ 0..11.
+	## Used to prevent tall buildings, bridges, inclines & trees from clipping through voxel structures!
+	if not in_bounds(cx, cz):
+		return false
+	var store_v: Variant = landmarks.get("voxel_blocks_v1", null)
+	if not (store_v is Dictionary):
+		return false
+	var store := store_v as Dictionary
+	if store.is_empty():
+		return false
+	var ac := cell_to_acre(cx, cz)
+	var ch_v: Variant = store.get("%d,%d" % [ac.x, ac.y], null)
+	if not (ch_v is Dictionary):
+		return false
+	var ch := ch_v as Dictionary
+	if ch.is_empty():
+		return false
+	var base_lvx := (cx % ACRE_SIZE) * 2
+	var base_lvz := (cz % ACRE_SIZE) * 2
+	for vy in range(12):
+		for sz in range(2):
+			for sx in range(2):
+				if int(ch.get("%d,%d,%d" % [base_lvx + sx, vy, base_lvz + sz], 0)) > 0:
+					return true
+	return false
+
+
+func has_low_voxel_block_in_cell(cx: int, cz: int) -> bool:
+	## Returns true if big cell (cx, cz) contains a low 1m voxel block in vy ∈ {0, 1, 2} (0..3m).
+	## Overhead roofs/beams strictly at vy >= 3 return false so furniture, rugs & walking pass underneath!
+	if not in_bounds(cx, cz):
+		return false
+	var store_v: Variant = landmarks.get("voxel_blocks_v1", null)
+	if not (store_v is Dictionary):
+		return false
+	var store := store_v as Dictionary
+	if store.is_empty():
+		return false
+	var ac := cell_to_acre(cx, cz)
+	var ch_v: Variant = store.get("%d,%d" % [ac.x, ac.y], null)
+	if not (ch_v is Dictionary):
+		return false
+	var ch := ch_v as Dictionary
+	if ch.is_empty():
+		return false
+	var base_lvx := (cx % ACRE_SIZE) * 2
+	var base_lvz := (cz % ACRE_SIZE) * 2
+	for vy in range(3):
+		for sz in range(2):
+			for sx in range(2):
+				if int(ch.get("%d,%d,%d" % [base_lvx + sx, vy, base_lvz + sz], 0)) > 0:
+					return true
+	return false
 
 
 func sync_voxel_runtime_blocks_from_landmarks() -> void:

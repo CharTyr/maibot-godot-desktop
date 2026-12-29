@@ -1,6 +1,7 @@
 extends RefCounted
 ## Public wire model. Never serialize a save module or copy arbitrary metadata.
 const Map = preload("res://scripts/isle/world/isle_tile_map.gd")
+const VoxelBlocks = preload("res://scripts/isle/world/isle_voxel_blocks.gd")
 const Schema = preload("res://scripts/isle/tabletop/isle_tabletop_schema.gd")
 const Pockets = preload("res://scripts/isle/player/isle_pockets.gd")
 const RoomLayout = preload("res://scripts/isle/world/isle_room_layout.gd")
@@ -97,6 +98,56 @@ static func _section(blobs: Dictionary, bands: Array, index := {}, previous := {
 	return _blob(blobs, index)
 
 
+static func _sanitize_voxel_blocks(raw: Variant) -> Dictionary:
+	## Strict structural whitelist for live visit multiplayer snapshots (`landmarks["voxel_blocks_v1"]`).
+	var clean: Dictionary = {}
+	if not (raw is Dictionary):
+		return clean
+	var src := raw as Dictionary
+	var total := 0
+	for ck_v in src.keys():
+		var ck := String(ck_v)
+		var cp := ck.split(",")
+		if cp.size() != 2 or not cp[0].is_valid_int() or not cp[1].is_valid_int():
+			continue
+		var ax := int(cp[0])
+		var az := int(cp[1])
+		if ax < 0 or ax >= Map.ACRES_X or az < 0 or az >= Map.ACRES_Z:
+			continue
+		var ch_v: Variant = src[ck_v]
+		if not (ch_v is Dictionary):
+			continue
+		var ch_clean: Dictionary = {}
+		for lk_v in (ch_v as Dictionary).keys():
+			if total >= VoxelBlocks.MAX_ISLAND_VOXEL_BLOCKS:
+				break
+			var lk := String(lk_v)
+			var lp := lk.split(",")
+			if lp.size() != 3 or not lp[0].is_valid_int() or not lp[1].is_valid_int() or not lp[2].is_valid_int():
+				continue
+			var lx := int(lp[0])
+			var vy := int(lp[1])
+			var lz := int(lp[2])
+			if lx < 0 or lx >= VoxelBlocks.CHUNK_VOXELS or vy < 0 or vy >= VoxelBlocks.MAX_VY or lz < 0 or lz >= VoxelBlocks.CHUNK_VOXELS:
+				continue
+			var raw_p := int((ch_v as Dictionary)[lk_v])
+			if raw_p <= 0:
+				continue
+			var unp := VoxelBlocks.unpack_block(raw_p)
+			var mid := int(unp["mat_id"])
+			var sid := int(unp["shape_id"])
+			var rq := int(unp["rot_q"])
+			if mid < 1 or mid > VoxelBlocks.MAT_COUNT or sid < 0 or sid >= VoxelBlocks.SHAPE_COUNT:
+				continue
+			ch_clean["%d,%d,%d" % [lx, vy, lz]] = VoxelBlocks.pack_block(mid, sid, rq)
+			total += 1
+		if not ch_clean.is_empty():
+			clean["%d,%d" % [ax, az]] = ch_clean
+		if total >= VoxelBlocks.MAX_ISLAND_VOXEL_BLOCKS:
+			break
+	return clean
+
+
 static func _terrain(tm) -> Dictionary:
 	var land := pick(tm.landmarks, "layout_name region lake_gen_v2 pier_side plaza_props_movable open_plaza_center")
 	for key in ["plaza_origin","plaza_size","airport_tile","pier_tile","lake_jetty_tile","secret_beach_tile","spawn_tile","shop_cell","tailor_cell","cafe_cell"]:
@@ -110,6 +161,9 @@ static func _terrain(tm) -> Dictionary:
 			land.river_mouths.append([int(v[0]),int(v[1])])
 		elif v is Dictionary:
 			land.river_mouths.append(pick(v, "cx cz side dir x z width"))
+	var vox_clean := _sanitize_voxel_blocks(tm.landmarks.get(VoxelBlocks.LANDMARK_KEY, null))
+	if not vox_clean.is_empty():
+		land[VoxelBlocks.LANDMARK_KEY] = vox_clean
 	var t := {"island_name":tm.island_name,"layout_id":tm.layout_id,"hemisphere":tm.hemisphere,"native_fruit":tm.native_fruit,"native_flower":tm.native_flower,"landmarks":land,"bridges":{},"ramps":{}}
 	for key in ["ground","height","path","chamfer"]:
 		t[key] = tm.get(key + "_arr").duplicate()
@@ -445,6 +499,13 @@ static func decode(root: Dictionary, cache: Dictionary, previous := {}) -> Dicti
 				return {}
 	if not t.get("landmarks") is Dictionary or not t.get("bridges") is Dictionary or not t.get("ramps") is Dictionary:
 		return {}
+	var dec_land: Dictionary = t["landmarks"] as Dictionary
+	if dec_land.has(VoxelBlocks.LANDMARK_KEY):
+		var dec_vox := _sanitize_voxel_blocks(dec_land[VoxelBlocks.LANDMARK_KEY])
+		if dec_vox.is_empty():
+			dec_land.erase(VoxelBlocks.LANDMARK_KEY)
+		else:
+			dec_land[VoxelBlocks.LANDMARK_KEY] = dec_vox
 	var inside: Dictionary = out.interiors_and_shop_chunk
 	var assets: Dictionary = out.assets
 	for key in ["boxes","patterns","blueprints","ground","people"]:

@@ -293,7 +293,7 @@ func _draw_grid(r: Rect2) -> void:
 						continue
 					var mid := r.position + (Vector2(c) + Vector2(0.5, 0.5) + Vector2(dir) * 0.5) * step
 					var d := Vector2(-dir.y, dir.x) * step * 0.32
-					draw_line(mid - d, mid + d, Yard.COLORS[who], 1.5)
+					draw_line(mid - d, mid + d, Yard.color_for(String(who)), 1.5)
 
 
 func _cell_center(c: Vector2i) -> Vector2:

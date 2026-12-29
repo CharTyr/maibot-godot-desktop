@@ -5181,7 +5181,7 @@ func _process(delta: float) -> void:
 			cn.scale = Vector3.ONE * maxf(0.08, sin(u * PI) * float(cp.get("base_scale", 1.0)))
 
 
-func _mount_mailbox_with_flag(parent: Node3D, pos: Vector3, rot_y: float) -> void:
+func _mount_mailbox_with_flag(parent: Node3D, pos: Vector3, rot_y: float, bind_hero_mailbox: bool = true) -> void:
 	var mb_holder := Node3D.new()
 	mb_holder.name = "PlayerMailboxRig"
 	mb_holder.position = pos
@@ -5194,15 +5194,33 @@ func _mount_mailbox_with_flag(parent: Node3D, pos: Vector3, rot_y: float) -> voi
 	var piv := Node3D.new()
 	piv.name = "MailboxFlagPivot"
 	piv.position = Vector3(0.28, 1.24, 0.06)
-	piv.rotation_degrees = Vector3(0.0, 0.0, -3.0) if _mailbox_flag_raised else Vector3(0.0, 0.0, 84.0)
+	var flag_up := _mailbox_flag_raised if bind_hero_mailbox else false
+	piv.rotation_degrees = Vector3(0.0, 0.0, -3.0) if flag_up else Vector3(0.0, 0.0, 84.0)
 	mb_holder.add_child(piv)
 	var stem := _make_box_mesh(Vector3(0.05, 0.34, 0.05), Color("#F4EDE0"))
 	stem.position = Vector3(0.0, 0.17, 0.0); piv.add_child(stem)
 	var pennant := _make_box_mesh(Vector3(0.22, 0.14, 0.04), Color("#E25A4E"), true)
 	pennant.position = Vector3(0.11, 0.28, 0.0); piv.add_child(pennant)
 	_add_solid_box_collider(mb_holder, "MailboxSolid", Vector3(0.46, 1.25, 0.46), Vector3(0.0, 0.62, 0.0))
-	_mailbox_holder = mb_holder
-	_mailbox_flag_pivot = piv
+	if bind_hero_mailbox:
+		_mailbox_holder = mb_holder
+		_mailbox_flag_pivot = piv
+
+
+func _resolve_home_for_placement(p: Dictionary) -> Dictionary:
+	var pid := String(p.get("id", "")).strip_edges()
+	var phid := String(p.get("home_id", "")).strip_edges()
+	if phid.is_empty() and _homes_ref != null and _homes_ref.has_method("find_home_id_by_placement"):
+		phid = String(_homes_ref.call("find_home_id_by_placement", pid))
+	if phid.is_empty():
+		phid = "home_clover"
+	var h_obj: Variant = null
+	if _homes_ref != null and _homes_ref.has_method("get_home") and _homes_ref.has_method("get_home_entry"):
+		var hent: Dictionary = _homes_ref.call("get_home_entry", phid) as Dictionary
+		var hpid := String(hent.get("placement_id", "")).strip_edges()
+		if not hent.is_empty() and (hpid == pid or (phid == "home_clover" and hpid.is_empty())):
+			h_obj = _homes_ref.call("get_home", phid)
+	return {"home_id": phid, "is_hero": phid == "home_clover", "home": h_obj}
 
 
 func _spawn_prop_node(p: Dictionary) -> Node3D:
@@ -5229,7 +5247,8 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 		if tpots != null:
 			_attach_model_solid_collider(root, tpots, "TentPotsSolid", 0.05, 1.15)
 		if kind == "player_tent":
-			_mount_mailbox_with_flag(root, Vector3(-2.30, 0.0, 2.52), 14.0)
+			var th_info := _resolve_home_for_placement(p)
+			_mount_mailbox_with_flag(root, Vector3(-2.30, 0.0, 2.52), 14.0, bool(th_info["is_hero"]))
 		return root
 
 	if kind == "villager_house":
@@ -5333,15 +5352,23 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 		return root
 
 	if kind == "player_house":
-		# Unified Procedural Blueprint Outdoor House Builder (exact parity: Preview == Built == Reloaded!)
-		var hs := clampi(int(p.get("house_stage", 1)), 1, 7)
-		var rc := String(p.get("roof_color", "terracotta"))
-		var bp_raw: Variant = p.get("blueprint", {})
+		# Unified Procedural Blueprint Outdoor House Builder (resolves each placement's own IsleHome via homes.get_home!)
+		var h_info := _resolve_home_for_placement(p)
+		var h_obj: Variant = h_info["home"]
+		var hs := clampi(int(h_obj.get("stage")) if (h_obj != null and int(h_obj.get("stage")) >= 1) else int(p.get("house_stage", 1)), 1, 7)
+		var rc := String(h_obj.get("roof_color")) if (h_obj != null and not String(h_obj.get("roof_color")).is_empty()) else String(p.get("roof_color", "terracotta"))
 		var bp: Dictionary
-		if bp_raw is Dictionary and not (bp_raw as Dictionary).is_empty():
-			bp = IsleHouseBlueprintScript.normalize_blueprint(bp_raw as Dictionary)
+		if h_obj != null and h_obj.has_method("get_effective_blueprint_readonly"):
+			bp = (h_obj.call("get_effective_blueprint_readonly") as Dictionary).duplicate(true)
 		else:
-			bp = IsleHouseBlueprintScript.default_blueprint_for_stage(hs, rc)
+			var bp_raw: Variant = p.get("blueprint", {})
+			if bp_raw is Dictionary and not (bp_raw as Dictionary).is_empty():
+				bp = IsleHouseBlueprintScript.normalize_blueprint(bp_raw as Dictionary)
+			else:
+				bp = IsleHouseBlueprintScript.default_blueprint_for_stage(hs, rc)
+		var under_c := bool(p.get("under_construction", false))
+		if h_obj != null and h_obj.get("renovation") != null and h_obj.get("renovation").has_method("is_under_construction"):
+			under_c = bool(h_obj.get("renovation").call("is_under_construction"))
 		var plan := IsleHouseBlueprintScript.build_outdoor_render_plan(bp)
 		if catalog != null and not bool(plan.get("is_tent", false)):
 			var hpiv := Node3D.new()
@@ -5374,13 +5401,13 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 			if bool(plan.get("has_chimney", false)):
 				_attach_chimney_smoke(hpiv, plan.get("chimney_pos", Vector3.ZERO) as Vector3, 1.10)
 			var mb_pos: Vector3 = plan.get("mailbox_pos", Vector3(-2.35, 0.0, fz + 0.62)) as Vector3
-			_mount_mailbox_with_flag(hpiv, mb_pos, 16.0)
+			_mount_mailbox_with_flag(hpiv, mb_pos, 16.0, bool(h_info["is_hero"]))
 			# Soft warm amber porch glow (never bleaches winter snowdrifts!)
 			var hl := OmniLight3D.new()
 			hl.position = plan.get("light_pos", Vector3(1.18, 2.82, fz + 0.45)) as Vector3
 			hl.light_color = Color("#FFAD4E"); hl.light_energy = 0.42; hl.omni_range = 3.4; hl.omni_attenuation = 1.85
 			hpiv.add_child(hl)
-			if bool(p.get("under_construction", false)):
+			if under_c:
 				# Cozy roadside renovation notice stake beside mailbox (original house remains 100% live!)
 				var sign_x := mb_pos.x - 0.62
 				var post := _make_palette_box(Vector3(0.14, 1.05, 0.14), "wood_dark")

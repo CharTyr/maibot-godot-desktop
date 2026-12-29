@@ -1123,10 +1123,12 @@ func advance_running_freshness(
 	has_powered_fridge: bool,
 	max_slots: int = 40,
 	tile_map: Variant = null,
-	extra_pockets: Array = []
+	extra_pockets: Array = [],
+	extra_homes: Array = []
 ) -> Dictionary:
 	## Advances shelf life ONLY during active gameplay runtime (NEVER called for offline catchup!).
-	## Covers pockets, storage, fridge, and active-runtime served tabletop & picnic dishes (non-keepsake, served_portions > 0).
+	## Covers pockets, storage, fridge, and active-runtime served tabletop & picnic dishes (non-keepsake, served_portions > 0)
+	## across the hero home AND any secondary player_home instances passed via `extra_homes`.
 	if is_nan(dt_sec) or not is_finite(dt_sec) or dt_sec <= 0.0 or db == null:
 		return {"changed": false, "spoiled_count": 0, "spoiled_names": [], "state_changed": false, "overflow_count": 0}
 	_accum_ambient_sec += dt_sec
@@ -1134,26 +1136,23 @@ func advance_running_freshness(
 	if amb_step > 0:
 		_accum_ambient_sec -= float(amb_step)
 
-	if has_powered_fridge:
-		_accum_fridge_raw_sec += dt_sec / FRIDGE_MULT_RAW
-		_accum_fridge_dish_sec += dt_sec / FRIDGE_MULT_DISH
-		_accum_fridge_produce_sec += dt_sec / FRIDGE_MULT_PRODUCE
-	else:
-		_accum_fridge_raw_sec += dt_sec
-		_accum_fridge_dish_sec += dt_sec
-		_accum_fridge_produce_sec += dt_sec
-	var frg_raw_step := int(floor(_accum_fridge_raw_sec))
-	if frg_raw_step > 0:
-		_accum_fridge_raw_sec -= float(frg_raw_step)
-	var frg_dish_step := int(floor(_accum_fridge_dish_sec))
-	if frg_dish_step > 0:
-		_accum_fridge_dish_sec -= float(frg_dish_step)
-	var frg_prod_step := int(floor(_accum_fridge_produce_sec))
-	if frg_prod_step > 0:
-		_accum_fridge_produce_sec -= float(frg_prod_step)
+	# Always advance chilled accumulators at chilled rates; unchilled fridges use `amb_step`.
+	# This ensures multi-home worlds with mixed chilled/unchilled fridges advance accurately in one pass.
+	_accum_fridge_raw_sec += dt_sec / FRIDGE_MULT_RAW
+	_accum_fridge_dish_sec += dt_sec / FRIDGE_MULT_DISH
+	_accum_fridge_produce_sec += dt_sec / FRIDGE_MULT_PRODUCE
+	var chill_raw_step := int(floor(_accum_fridge_raw_sec))
+	if chill_raw_step > 0:
+		_accum_fridge_raw_sec -= float(chill_raw_step)
+	var chill_dish_step := int(floor(_accum_fridge_dish_sec))
+	if chill_dish_step > 0:
+		_accum_fridge_dish_sec -= float(chill_dish_step)
+	var chill_prod_step := int(floor(_accum_fridge_produce_sec))
+	if chill_prod_step > 0:
+		_accum_fridge_produce_sec -= float(chill_prod_step)
 
-	var any_frg_step := (frg_raw_step > 0 or frg_dish_step > 0 or frg_prod_step > 0)
-	if amb_step <= 0 and not any_frg_step:
+	var any_chill_step := (chill_raw_step > 0 or chill_dish_step > 0 or chill_prod_step > 0)
+	if amb_step <= 0 and not any_chill_step:
 		return {"changed": false, "spoiled_count": 0, "spoiled_names": [], "state_changed": false, "overflow_count": 0}
 
 	var total_spoiled := 0
@@ -1184,14 +1183,18 @@ func advance_running_freshness(
 			any_changed = any_changed or bool(r_s["changed"])
 			any_state_changed = any_state_changed or bool(r_s["state_changed"])
 		var fr_arr: Variant = home.get("fridge_items")
-		if fr_arr is Array and any_frg_step and has_any_perishable(fr_arr as Array, db):
+		var fr_r_s := chill_raw_step if has_powered_fridge else amb_step
+		var fr_d_s := chill_dish_step if has_powered_fridge else amb_step
+		var fr_p_s := chill_prod_step if has_powered_fridge else amb_step
+		var any_fr_home := (fr_r_s > 0 or fr_d_s > 0 or fr_p_s > 0)
+		if fr_arr is Array and any_fr_home and has_any_perishable(fr_arr as Array, db):
 			var fr_cap := mini(40, max_slots) if max_slots > 0 else 40
 			var tier_steps := {
-				TIER_RAW: frg_raw_step,
-				TIER_DISH: frg_dish_step,
-				TIER_PRODUCE: frg_prod_step,
+				TIER_RAW: fr_r_s,
+				TIER_DISH: fr_d_s,
+				TIER_PRODUCE: fr_p_s,
 			}
-			var r_f := _decay_item_list(fr_arr as Array, maxi(frg_raw_step, maxi(frg_dish_step, frg_prod_step)), has_powered_fridge, db, fr_cap, overflow_arr_ref, tier_steps)
+			var r_f := _decay_item_list(fr_arr as Array, maxi(fr_r_s, maxi(fr_d_s, fr_p_s)), has_powered_fridge, db, fr_cap, overflow_arr_ref, tier_steps)
 			total_spoiled += int(r_f["spoiled_count"])
 			total_overflow += int(r_f.get("overflow_count", 0))
 			for nm_f: String in (r_f["spoiled_names"] as Array[String]):
@@ -1199,6 +1202,64 @@ func advance_running_freshness(
 					spoiled_names.append(nm_f)
 			any_changed = any_changed or bool(r_f["changed"])
 			any_state_changed = any_state_changed or bool(r_f["state_changed"])
+
+	for eh_v in extra_homes:
+		var eh_obj: Variant = eh_v
+		var eh_chilled := false
+		var eh_max_slots := 40
+		if eh_v is Dictionary:
+			var ehd := eh_v as Dictionary
+			eh_obj = ehd.get("home", null)
+			eh_chilled = bool(ehd.get("chilled", false))
+			eh_max_slots = int(ehd.get("max_slots", 40))
+		elif eh_obj != null and eh_obj.has_method("has_placed_fridge"):
+			eh_chilled = bool(eh_obj.call("has_placed_fridge", db, tile_map))
+		if eh_obj == null or eh_obj == home:
+			continue
+		var eh_ov: Variant = eh_obj.get("migration_overflow")
+		var eh_st: Variant = eh_obj.get("storage_items")
+		var eh_cap := eh_max_slots
+		if eh_obj.has_method("get_storage_capacity"):
+			var ehc := int(eh_obj.call("get_storage_capacity"))
+			if ehc > 0:
+				eh_cap = ehc
+		var eh_spoil := false
+		if eh_st is Array and amb_step > 0 and has_any_perishable(eh_st as Array, db):
+			var r_es := _decay_item_list(eh_st as Array, amb_step, false, db, eh_cap, eh_ov)
+			total_spoiled += int(r_es["spoiled_count"])
+			eh_spoil = eh_spoil or int(r_es["spoiled_count"]) > 0
+			total_overflow += int(r_es.get("overflow_count", 0))
+			for nm_es: String in (r_es["spoiled_names"] as Array[String]):
+				if not spoiled_names.has(nm_es):
+					spoiled_names.append(nm_es)
+			any_changed = any_changed or bool(r_es["changed"])
+			any_state_changed = any_state_changed or bool(r_es["state_changed"])
+		var eh_fr: Variant = eh_obj.get("fridge_items")
+		var efr_r := chill_raw_step if eh_chilled else amb_step
+		var efr_d := chill_dish_step if eh_chilled else amb_step
+		var efr_p := chill_prod_step if eh_chilled else amb_step
+		if eh_fr is Array and (efr_r > 0 or efr_d > 0 or efr_p > 0) and has_any_perishable(eh_fr as Array, db):
+			var eh_tiers := {TIER_RAW: efr_r, TIER_DISH: efr_d, TIER_PRODUCE: efr_p}
+			var r_ef := _decay_item_list(eh_fr as Array, maxi(efr_r, maxi(efr_d, efr_p)), eh_chilled, db, 40, eh_ov, eh_tiers)
+			total_spoiled += int(r_ef["spoiled_count"])
+			total_overflow += int(r_ef.get("overflow_count", 0))
+			for nm_ef: String in (r_ef["spoiled_names"] as Array[String]):
+				if not spoiled_names.has(nm_ef):
+					spoiled_names.append(nm_ef)
+			any_changed = any_changed or bool(r_ef["changed"])
+			any_state_changed = any_state_changed or bool(r_ef["state_changed"])
+		if amb_step > 0 and has_any_perishable_tabletop(eh_obj, null, db):
+			var r_etb := _decay_tabletop_and_picnic_dishes(eh_obj, null, amb_step, db, eh_st, eh_cap, eh_ov)
+			total_spoiled += int(r_etb["spoiled_count"])
+			eh_spoil = eh_spoil or int(r_etb["spoiled_count"]) > 0
+			total_overflow += int(r_etb.get("overflow_count", 0))
+			for nm_etb: String in (r_etb["spoiled_names"] as Array[String]):
+				if not spoiled_names.has(nm_etb):
+					spoiled_names.append(nm_etb)
+			any_changed = any_changed or bool(r_etb["changed"])
+			any_state_changed = any_state_changed or bool(r_etb["state_changed"])
+		if eh_spoil and eh_st is Array:
+			eh_obj.set("storage_items", eh_st)
 
 	if pockets != null and amb_step > 0 and has_any_perishable(pockets.slots as Array, db):
 		var r_p := _decay_pocket_slots(pockets, amb_step, db, st_arr_ref, st_cap_resolved, overflow_arr_ref)

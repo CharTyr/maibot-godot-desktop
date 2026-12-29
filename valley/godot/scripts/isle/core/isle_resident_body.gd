@@ -126,6 +126,8 @@ func _advance_non_hero(k: Node, seconds: float, loading: bool, actor_cid: String
 			sleep_at = 0
 			home_rest = false
 			bed = {}
+			if k != null and k.get("indoor_world") != null:
+				k.indoor_world.stand_up_for(k, actor_cid, true)
 			_clear_non_hero_rest_visuals(k, actor_cid)
 		return {"ok": true, "mode": mode}
 	var dt := maxf(0.0, seconds)
@@ -169,6 +171,8 @@ func _advance_non_hero(k: Node, seconds: float, loading: bool, actor_cid: String
 			mode = "awake"
 			home_rest = false
 			bed = {}
+			if k != null and k.get("indoor_world") != null:
+				k.indoor_world.stand_up_for(k, actor_cid, true)
 			_clear_non_hero_rest_visuals(k, actor_cid)
 	else:
 		if is_moving:
@@ -231,6 +235,21 @@ static func _whole(v: Variant) -> bool:
 	return false
 
 
+static func _is_valid_bed_home_id(raw: Variant) -> bool:
+	if not (raw is String):
+		return false
+	var s := String(raw)
+	if s.is_empty() or s.length() > 64:
+		return false
+	for i in range(s.length()):
+		var cp := s.unicode_at(i)
+		var is_lower := cp >= 0x61 and cp <= 0x7A
+		var is_digit := cp >= 0x30 and cp <= 0x39
+		if not (is_lower or is_digit or cp == 0x5F or cp == 0x2D):
+			return false
+	return true
+
+
 func restore(data: Variant) -> bool:
 	if not (data is Dictionary):
 		return false
@@ -259,6 +278,8 @@ func restore(data: Variant) -> bool:
 			var kv: Variant = loc_d.get(key)
 			if not (kv is String) or String(kv).is_empty():
 				return false
+		if loc_d.has("home_id") and not _is_valid_bed_home_id(loc_d.get("home_id")):
+			return false
 	for key in ["fullness", "energy"]:
 		var v: Variant = d.get(key)
 		if not (v is float or v is int):
@@ -302,9 +323,14 @@ func validate_state() -> Array[String]:
 		if not home_rest or not _whole(bed.get("slot")):
 			errs.append("invalid_body_bed")
 		else:
+			var bed_ok := true
 			for key in ["room", "uid"]:
 				var kv: Variant = bed.get(key)
 				if not (kv is String) or String(kv).is_empty():
-					errs.append("invalid_body_bed")
+					bed_ok = false
 					break
+			if bed_ok and bed.has("home_id") and not _is_valid_bed_home_id(bed.get("home_id")):
+				bed_ok = false
+			if not bed_ok:
+				errs.append("invalid_body_bed")
 	return errs

@@ -26,6 +26,7 @@ const IsleClockScript = preload("res://scripts/isle/world/isle_clock.gd")
 const IsleRoomLayoutScript = preload("res://scripts/isle/world/isle_room_layout.gd")
 const IsleInteriorSpecsScript = preload("res://scripts/isle/world/isle_interior_specs.gd")
 const IsleBuildingSitesScript = preload("res://scripts/isle/facilities/isle_building_sites.gd")
+const IsleResidentStateScript = preload("res://scripts/isle/core/isle_resident_state.gd")
 
 const MAX_DRAFTS: int = 16
 const MAX_CRITIQUE_PINS_PER_DRAFT: int = 8
@@ -131,33 +132,77 @@ func get_remaining_construction_sec(clock: IsleClockScript) -> int:
 	return maxi(0, int(active_project.get("finish_utc", 0)) - now_utc)
 
 
-static func _house_placement_bounds(tile_map: IsleTileMapScript, onboarding: IsleOnboardingScript) -> Dictionary:
+static func normalize_actor_cid(actor: String) -> String:
+	var s := actor.strip_edges().to_lower()
+	if s == "player":
+		return "clover"
+	if IsleResidentStateScript.is_valid_char_id(s):
+		return s
+	return ""
+
+
+static func is_valid_contributor_actor(actor: String) -> bool:
+	var s := actor.strip_edges().to_lower()
+	return s == "player" or IsleResidentStateScript.is_valid_char_id(s)
+
+
+static func _is_strict_nonneg_int(raw: Variant) -> bool:
+	if raw is int:
+		return int(raw) >= 0
+	if raw is float:
+		var fv := float(raw)
+		return is_finite(fv) and fv >= 0.0 and fv == floor(fv)
+	return false
+
+
+static func _home_bound_id(home: Variant) -> String:
+	if home == null:
+		return "home_clover"
+	var hid_v: Variant = home.get("bound_home_id")
+	var hid := String(hid_v).strip_edges() if hid_v != null else ""
+	return hid if not hid.is_empty() else "home_clover"
+
+
+static func _is_hero_home(home: Variant) -> bool:
+	return _home_bound_id(home) == "home_clover"
+
+
+static func _house_placement_bounds(tile_map: IsleTileMapScript, onboarding: IsleOnboardingScript, home: Variant = null) -> Dictionary:
 	var origin := Vector2i(-1, -1)
 	var pw := 3
 	var ph := 3
 	var pk_found := ""
 	if tile_map != null:
-		for pk in tile_map.placements.keys():
-			var p := tile_map.placements[pk] as Dictionary
-			var k := String(p.get("kind", ""))
-			if k == "player_house" or k == "player_tent":
-				origin = Vector2i(int(p.get("cx", -1)), int(p.get("cz", -1)))
-				pw = maxi(3, int(p.get("w", 3)))
-				ph = maxi(3, int(p.get("h", 3)))
-				pk_found = String(pk)
-				break
-	if origin.x < 0 and onboarding != null and onboarding.player_tent_cell.x >= 0:
+		if home != null and home.has_method("find_own_placement_key"):
+			var own_pk := String(home.call("find_own_placement_key", tile_map))
+			if not own_pk.is_empty() and tile_map.placements.has(own_pk):
+				var p_own := tile_map.placements[own_pk] as Dictionary
+				origin = Vector2i(int(p_own.get("cx", -1)), int(p_own.get("cz", -1)))
+				pw = maxi(3, int(p_own.get("w", 3)))
+				ph = maxi(3, int(p_own.get("h", 3)))
+				pk_found = own_pk
+		else:
+			for pk in tile_map.placements.keys():
+				var p := tile_map.placements[pk] as Dictionary
+				var k := String(p.get("kind", ""))
+				if k == "player_house" or k == "player_tent":
+					origin = Vector2i(int(p.get("cx", -1)), int(p.get("cz", -1)))
+					pw = maxi(3, int(p.get("w", 3)))
+					ph = maxi(3, int(p.get("h", 3)))
+					pk_found = String(pk)
+					break
+	if origin.x < 0 and _is_hero_home(home) and onboarding != null and onboarding.player_tent_cell.x >= 0:
 		origin = onboarding.player_tent_cell
 	return {"origin": origin, "w": pw, "h": ph, "placement_id": pk_found}
 
 
 func relocation_site(home, tile_map: IsleTileMapScript, onboarding: IsleOnboardingScript, site: Vector2i) -> Dictionary:
-	var bounds := _house_placement_bounds(tile_map, onboarding)
+	var bounds := _house_placement_bounds(tile_map, onboarding, home)
 	if bounds.placement_id.is_empty() or is_under_construction() or tile_map.is_harbor_bay():
 		return {"ok": false, "reason": "请在搭帐篷或扩建完工后迁移"}
 	var bp := get_effective_blueprint_readonly(home.stage, home.roof_color)
 	var chk := BlueprintScript.check_outdoor_footprint_site(tile_map, site.x, site.y, bounds.origin.x, bounds.origin.y,
-		bounds.w, bounds.h, bounds.w, bounds.h, true, bp)
+		bounds.w, bounds.h, bounds.w, bounds.h, true, bp, String(bounds.placement_id))
 	if not chk.ok:
 		chk.reason = chk.conflicts[0].label
 	chk.bounds = bounds
@@ -171,11 +216,15 @@ func relocate_home(home, tile_map: IsleTileMapScript, onboarding: IsleOnboarding
 	if not chk.ok:
 		return chk
 	var pid := String(chk.bounds.placement_id)
+	var hid := _home_bound_id(home)
+	var yard_key := "hero" if hid == "home_clover" else hid
 	const Yard = preload("res://scripts/isle/world/isle_personal_yard.gd")
-	var before := Yard.capture(tile_map, "hero", move_yard)
+	var before := Yard.capture(tile_map, yard_key, move_yard)
 	var entry: Dictionary = tile_map.placements[pid].duplicate(true)
 	entry.cx = site.x
 	entry.cz = site.y
+	if hid != "home_clover" or entry.has("home_id"):
+		entry["home_id"] = hid
 	var cleared := []
 	for c in chk.wild_clear_cells:
 		cleared.append(tile_map.remove_placement(tile_map.get_any_placement_at(c.x, c.y).id))
@@ -183,7 +232,8 @@ func relocate_home(home, tile_map: IsleTileMapScript, onboarding: IsleOnboarding
 		for old in cleared:
 			tile_map.add_placement(old)
 		return {"ok": false, "reason": "住宅位置已被占用"}
-	onboarding.player_tent_cell = site
+	if hid == "home_clover" and onboarding != null:
+		onboarding.player_tent_cell = site
 	if is_preparing():
 		active_project.target_origin = [site.x, site.y]
 	return {"ok": true, "entry": entry, "site": site, "yard": Yard.finish(tile_map, home, before)}
@@ -215,14 +265,14 @@ func quote_blueprint(
 	var h_stage := int(home.get("stage")) if home != null else 0
 	var h_roof := String(home.get("roof_color")) if home != null else "terracotta"
 	var cur_bp := get_effective_blueprint(h_stage, h_roof)
-	var bounds := _house_placement_bounds(tile_map, onboarding)
+	var bounds := _house_placement_bounds(tile_map, onboarding, home)
 	var cur_origin: Vector2i = bounds["origin"] as Vector2i
 	var cur_w := int(bounds["w"])
 	var cur_h := int(bounds["h"])
 	var items_snap := _room_items_snapshot(home)
 	return BlueprintScript.validate_and_quote(
 		cur_bp, target_bp_raw, blueprint_rev, items_snap,
-		tile_map, cur_origin, cur_w, cur_h, db, preferred_origin
+		tile_map, cur_origin, cur_w, cur_h, db, preferred_origin, String(bounds.get("placement_id", ""))
 	)
 
 
@@ -242,25 +292,26 @@ func save_draft(
 	clock: IsleClockScript,
 	preferred_origin: Vector2i = Vector2i(-999, -999)
 ) -> Dictionary:
-	if not VALID_DRAFT_AUTHORS.has(author):
+	if not is_valid_contributor_actor(author):
 		return {"ok": false, "reason": "unauthorized_author"}
-	if onboarding != null and onboarding.tent_pending:
+	if _is_hero_home(home) and onboarding != null and onboarding.tent_pending:
 		return {"ok": false, "reason": "home_site_missing"}
 	var quote := quote_blueprint(target_bp_raw, home, tile_map, onboarding, db, preferred_origin)
 	var now_utc := clock.get_effective_utc_sec() if clock != null else int(Time.get_unix_time_from_system())
 	var clean_title := title.strip_edges().left(32)
 	if clean_title.is_empty():
-		clean_title = "主角改建提案" if author == "clover" else "改建草案"
+		clean_title = "改建草案" if author == "player" else "居民改建提案"
 	var clean_note := note.strip_edges().left(180)
 	var pref_arr: Array = [preferred_origin.x, preferred_origin.y] if preferred_origin.x >= 0 else []
+	var norm_author := normalize_actor_cid(author)
 
 	# Update existing draft if draft_id matches
 	if not draft_id.is_empty():
 		for i in range(drafts.size()):
 			var d := drafts[i]
 			if String(d.get("id", "")) == draft_id:
-				if author == "clover":
-					if String(d.get("author", "")) != "clover":
+				if author != "player":
+					if normalize_actor_cid(String(d.get("author", ""))) != norm_author:
 						return {"ok": false, "reason": "cannot_edit_other_draft"}
 					if String(d.get("status", "")) == "approved":
 						return {"ok": false, "reason": "draft_already_approved"}
@@ -344,7 +395,7 @@ static func _sanitize_critique_pins(raw_v: Variant) -> Array[Dictionary]:
 			continue
 		var pd := pv as Dictionary
 		var auth := String(pd.get("author", "player")).strip_edges()
-		if not VALID_CRITIQUE_PIN_AUTHORS.has(auth):
+		if not is_valid_contributor_actor(auth):
 			continue
 		var txt := _sanitize_single_line_text(String(pd.get("note", "")), 120)
 		if txt.is_empty():
@@ -378,7 +429,7 @@ func add_draft_critique_pin(
 ) -> Dictionary:
 	## Advisory spatial critique pin on a renovation draft (<= 8 pins FIFO).
 	## Partner ("starter_uchi") may post advisory comments here, NEVER approve/modify blueprints/spend G!
-	if not VALID_CRITIQUE_PIN_AUTHORS.has(actor):
+	if not is_valid_contributor_actor(actor):
 		return {"ok": false, "reason": "unauthorized_actor"}
 	var clean_note := _sanitize_single_line_text(note, 120)
 	if clean_note.is_empty():
@@ -892,7 +943,7 @@ func apply_cosmetic(
 			rd["floor_pattern"] = int(rbp.get("floor_pattern", rd.get("floor_pattern", -1)))
 			home_rooms[rid] = rd
 	home.set("rooms", home_rooms)
-	sync_tile_map_house_meta(tile_map, int(home.get("stage")), new_roof)
+	sync_tile_map_house_meta(tile_map, int(home.get("stage")), new_roof, home)
 	return {"ok": true, "fee_bells": fee, "blueprint_rev": blueprint_rev, "blueprint": current_blueprint.duplicate(true)}
 
 
@@ -927,6 +978,100 @@ func approve_draft_to_project(
 	return res
 
 
+func _ensure_project_ledgers() -> void:
+	if active_project.is_empty():
+		return
+	if not active_project.has("refundable_bells_by_cid") or not (active_project["refundable_bells_by_cid"] is Dictionary):
+		var rb := maxi(0, int(active_project.get("reserve_bells", 0)))
+		active_project["refundable_bells_by_cid"] = {"clover": rb} if rb > 0 else {}
+	var orders_v: Variant = active_project.get("procurement_orders", [])
+	if orders_v is Array:
+		var orders_arr := orders_v as Array
+		for i in range(orders_arr.size()):
+			if orders_arr[i] is Dictionary:
+				var od := orders_arr[i] as Dictionary
+				if not od.has("payer_cid") or String(od.get("payer_cid", "")).strip_edges().is_empty():
+					od["payer_cid"] = "clover"
+					orders_arr[i] = od
+		active_project["procurement_orders"] = orders_arr
+
+
+static func _resolve_wallet_for_cid(wallet_or_resolver: Variant, cid: String) -> IsleWalletScript:
+	var key := normalize_actor_cid(cid)
+	if key.is_empty():
+		return null
+	if wallet_or_resolver is IsleWalletScript:
+		return (wallet_or_resolver as IsleWalletScript) if key == "clover" else null
+	if wallet_or_resolver is Dictionary:
+		var wd := wallet_or_resolver as Dictionary
+		var wv: Variant = wd.get(key, null)
+		return wv as IsleWalletScript if (wv is IsleWalletScript) else null
+	if wallet_or_resolver is Callable:
+		var cb := wallet_or_resolver as Callable
+		if cb.is_valid():
+			var wv2: Variant = cb.call(key)
+			return wv2 as IsleWalletScript if (wv2 is IsleWalletScript) else null
+	return null
+
+
+static func _allocate_excess_proportionally(balances: Dictionary, excess: int) -> Dictionary:
+	## Deterministic largest-remainder proportional allocation over sorted char_ids.
+	## Guarantees 0 <= alloc[cid] <= balances[cid] and sum(alloc.values()) == min(excess, total).
+	var alloc: Dictionary = {}
+	if excess <= 0 or balances.is_empty():
+		return alloc
+	var cids: Array = []
+	var total := 0
+	for k in balances.keys():
+		var cid := String(k)
+		var bal := maxi(0, int(balances[k]))
+		if bal > 0:
+			cids.append(cid)
+			total += bal
+	cids.sort()
+	if total <= 0:
+		return alloc
+	if excess >= total:
+		for cid_v in cids:
+			alloc[String(cid_v)] = int(balances[cid_v])
+		return alloc
+	var assigned := 0
+	var cands: Array[Dictionary] = []
+	for cid_v in cids:
+		var cid := String(cid_v)
+		var bal := int(balances[cid])
+		var prod := bal * excess
+		var share := mini(bal, int(prod / total))
+		var rem := prod % total
+		if share > 0:
+			alloc[cid] = share
+		assigned += share
+		cands.append({"cid": cid, "rem": rem, "cap_left": bal - share})
+	var leftover := excess - assigned
+	if leftover > 0:
+		cands.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+			var ra := int(a["rem"])
+			var rb := int(b["rem"])
+			if ra != rb:
+				return ra > rb
+			return String(a["cid"]) < String(b["cid"])
+		)
+		while leftover > 0:
+			var progressed := false
+			for ci in range(cands.size()):
+				if leftover <= 0:
+					break
+				if int(cands[ci]["cap_left"]) > 0:
+					var cid := String(cands[ci]["cid"])
+					alloc[cid] = int(alloc.get(cid, 0)) + 1
+					cands[ci]["cap_left"] = int(cands[ci]["cap_left"]) - 1
+					leftover -= 1
+					progressed = true
+			if not progressed:
+				break
+	return alloc
+
+
 func create_project_from_blueprint(
 	actor: String,
 	title: String,
@@ -942,7 +1087,9 @@ func create_project_from_blueprint(
 ) -> Dictionary:
 	if actor != "player":
 		return {"ok": false, "reason": "player_only"}
-	if onboarding != null and onboarding.tent_pending:
+	if _is_hero_home(home) and onboarding != null and onboarding.tent_pending:
+		return {"ok": false, "reason": "home_site_missing"}
+	if not _is_hero_home(home) and tile_map != null and String(_house_placement_bounds(tile_map, onboarding, home).get("placement_id", "")).is_empty():
 		return {"ok": false, "reason": "home_site_missing"}
 	if has_active_project():
 		return {"ok": false, "reason": "project_already_active"}
@@ -971,6 +1118,7 @@ func create_project_from_blueprint(
 		"required_materials": (quote["materials"] as Dictionary).duplicate(true),
 		"duration_sec": int(quote["duration_sec"]),
 		"reserve_bells": 0,
+		"refundable_bells_by_cid": {},
 		"reserve_materials": {},
 		"procurement_orders": [],
 		"contributions": [],
@@ -984,13 +1132,17 @@ func create_project_from_blueprint(
 
 
 func deposit_funds(actor: String, amount: int, wallet: IsleWalletScript, clock: IsleClockScript = null) -> Dictionary:
-	## Player OR connected Hero Agent ("clover") deposits funds into an already-approved preparing project.
-	if not VALID_DRAFT_AUTHORS.has(actor):
+	## Player OR any valid playable resident voluntarily deposits funds into an already-approved preparing project.
+	if not is_valid_contributor_actor(actor):
 		return {"ok": false, "reason": "unauthorized_actor"}
 	if not is_preparing():
 		return {"ok": false, "reason": "no_preparing_project"}
 	if wallet == null or amount <= 0:
 		return {"ok": false, "reason": "invalid_amount"}
+	var payer := normalize_actor_cid(actor)
+	if payer.is_empty():
+		return {"ok": false, "reason": "unauthorized_actor"}
+	_ensure_project_ledgers()
 	var fee := int(active_project.get("fee_bells", 0))
 	var cur_res := int(active_project.get("reserve_bells", 0))
 	var need := maxi(0, fee - cur_res)
@@ -1000,8 +1152,17 @@ func deposit_funds(actor: String, amount: int, wallet: IsleWalletScript, clock: 
 	if not wallet.spend_any(take):
 		return {"ok": false, "reason": "insufficient_bells"}
 	active_project["reserve_bells"] = cur_res + take
-	_record_contribution(actor, "bells", "", 0, take, clock)
-	return {"ok": true, "deposited": take, "reserve_bells": int(active_project["reserve_bells"]), "remaining_bells": maxi(0, fee - int(active_project["reserve_bells"]))}
+	var rb_map: Dictionary = (active_project.get("refundable_bells_by_cid", {}) as Dictionary).duplicate(true)
+	rb_map[payer] = int(rb_map.get(payer, 0)) + take
+	active_project["refundable_bells_by_cid"] = rb_map
+	_record_contribution(payer, "bells", "", 0, take, clock)
+	return {
+		"ok": true,
+		"payer_cid": payer,
+		"deposited": take,
+		"reserve_bells": int(active_project["reserve_bells"]),
+		"remaining_bells": maxi(0, fee - int(active_project["reserve_bells"])),
+	}
 
 
 static func _is_protected_item_entry(entry: Dictionary) -> bool:
@@ -1023,16 +1184,18 @@ func deposit_materials(
 	pockets: IslePocketsScript,
 	home: Variant,
 	_db: IsleContentDBScript,
-	clock: IsleClockScript = null
+	clock: IsleClockScript = null,
+	allow_home_sources: bool = true
 ) -> Dictionary:
-	## Player OR connected Hero Agent ("clover") supplies required materials to an already-approved preparing project.
-	## Pulls from: 1) owned_building_materials -> 2) unprotected pockets -> 3) unprotected home storage.
-	if not VALID_DRAFT_AUTHORS.has(actor):
+	## Player OR any valid playable resident supplies required materials to an already-approved preparing project.
+	## Pulls from: 1) owned_building_materials (if allow_home_sources) -> 2) unprotected pockets -> 3) unprotected home storage (if allow_home_sources).
+	if not is_valid_contributor_actor(actor):
 		return {"ok": false, "reason": "unauthorized_actor"}
 	if not is_preparing():
 		return {"ok": false, "reason": "no_preparing_project"}
 	if qty <= 0 or item_id.is_empty():
 		return {"ok": false, "reason": "invalid_qty"}
+	var payer := normalize_actor_cid(actor)
 
 	var req_d: Dictionary = active_project.get("required_materials", {}) as Dictionary
 	if not req_d.has(item_id):
@@ -1050,16 +1213,17 @@ func deposit_materials(
 	var from_pockets := 0
 	var from_storage := 0
 
-	# 1. Dedicated hero-owned building materials stash first (free & already off personal storage!)
-	var avail_owned := int(owned_building_materials.get(item_id, 0))
-	if avail_owned > 0 and pulled < want:
-		var take_o := mini(want - pulled, avail_owned)
-		if take_o >= avail_owned:
-			owned_building_materials.erase(item_id)
-		else:
-			owned_building_materials[item_id] = avail_owned - take_o
-		pulled += take_o
-		from_owned += take_o
+	# 1. Dedicated house-owned building materials stash first (only when resident/player draws from home sources)
+	if allow_home_sources:
+		var avail_owned := int(owned_building_materials.get(item_id, 0))
+		if avail_owned > 0 and pulled < want:
+			var take_o := mini(want - pulled, avail_owned)
+			if take_o >= avail_owned:
+				owned_building_materials.erase(item_id)
+			else:
+				owned_building_materials[item_id] = avail_owned - take_o
+			pulled += take_o
+			from_owned += take_o
 
 	# 2. Unprotected pockets (never take equipped tool or locked/gift/keepsake stacks!)
 	if pockets != null and pulled < want:
@@ -1079,8 +1243,8 @@ func deposit_materials(
 			pulled += take_p
 			from_pockets += take_p
 
-	# 3. Unprotected personal home storage
-	if home != null and pulled < want:
+	# 3. Unprotected personal home storage (only when resident/player draws from home sources)
+	if allow_home_sources and home != null and pulled < want:
 		var st_items: Array = home.get("storage_items") as Array
 		var si := 0
 		while si < st_items.size() and pulled < want:
@@ -1106,9 +1270,10 @@ func deposit_materials(
 
 	res_d[item_id] = have_res + pulled
 	active_project["reserve_materials"] = res_d
-	_record_contribution(actor, "material", item_id, pulled, 0, clock)
+	_record_contribution(payer, "material", item_id, pulled, 0, clock)
 	return {
 		"ok": true,
+		"payer_cid": payer,
 		"item_id": item_id,
 		"deposited": pulled,
 		"from_owned": from_owned,
@@ -1135,11 +1300,18 @@ func commission_procurement(
 	item_id: String,
 	qty: int,
 	wallet: IsleWalletScript,
-	clock: IsleClockScript
+	clock: IsleClockScript,
+	payer_cid_override: String = ""
 ) -> Dictionary:
-	## PLAYER ONLY: Commissions manager bulk material procurement arriving via morning boat batches.
+	## Commissions bulk material procurement arriving via morning boat batches, recording authoritative `payer_cid`.
+	## Legacy 5-arg calls enforce `actor == "player"`; authorized multi-resident co-funding passes `payer_cid_override`.
+	var clean_override := payer_cid_override.strip_edges().to_lower()
 	if actor != "player":
-		return {"ok": false, "reason": "player_only"}
+		if clean_override.is_empty() or clean_override != normalize_actor_cid(actor):
+			return {"ok": false, "reason": "player_only"}
+	var payer := normalize_actor_cid(clean_override if not clean_override.is_empty() else actor)
+	if payer.is_empty():
+		return {"ok": false, "reason": "unauthorized_actor"}
 	if not is_preparing():
 		return {"ok": false, "reason": "no_preparing_project"}
 	if wallet == null or qty <= 0:
@@ -1162,6 +1334,7 @@ func commission_procurement(
 	if not wallet.spend_any(total_cost):
 		return {"ok": false, "reason": "insufficient_bells", "cost": total_cost}
 
+	_ensure_project_ledgers()
 	var cur_day := clock.high_water_day_key if clock != null else 0
 	var orders: Array = (active_project.get("procurement_orders", []) as Array).duplicate(true)
 	var oid := _next_id("proc")
@@ -1172,12 +1345,13 @@ func commission_procurement(
 		"qty_delivered": 0,
 		"refunded_qty": 0,
 		"unit_price": unit_p,
+		"payer_cid": payer,
 		"placed_day": cur_day,
 		"next_due_day": cur_day + 1,
 	}
 	orders.append(rec)
 	active_project["procurement_orders"] = orders
-	return {"ok": true, "order": rec.duplicate(true), "cost": total_cost}
+	return {"ok": true, "order": rec.duplicate(true), "cost": total_cost, "payer_cid": payer}
 
 
 func settle_boat_deliveries(day_key: int, cabin: Variant = null, cabin_used_by_day: Dictionary = {}) -> Dictionary:
@@ -1236,6 +1410,7 @@ func settle_boat_deliveries(day_key: int, cabin: Variant = null, cabin_used_by_d
 	var res_d: Dictionary = (active_project.get("reserve_materials", {}) as Dictionary).duplicate(true)
 	var delivered_total := 0
 	var by_item: Dictionary = {}
+	var delivered_by_day: Dictionary = {}
 
 	for d in range(start_day, day_key + 1):
 		var cabin_used := maxi(0, int(used_map.get(d, 0)))
@@ -1243,6 +1418,7 @@ func settle_boat_deliveries(day_key: int, cabin: Variant = null, cabin_used_by_d
 		var boat_budget := mini(free_slots, BlueprintScript.PROCUREMENT_BOAT_MAX_PER_DAY)
 		if boat_budget <= 0:
 			continue
+		var day_delivered := 0
 		for i in range(orders.size()):
 			if boat_budget <= 0:
 				break
@@ -1260,6 +1436,7 @@ func settle_boat_deliveries(day_key: int, cabin: Variant = null, cabin_used_by_d
 				o["next_due_day"] = d + 1
 			orders[i] = o
 			boat_budget -= take
+			day_delivered += take
 			delivered_total += take
 			by_item[iid] = int(by_item.get(iid, 0)) + take
 
@@ -1272,32 +1449,36 @@ func settle_boat_deliveries(day_key: int, cabin: Variant = null, cabin_used_by_d
 				res_d[iid] = cur_r + to_proj
 			if to_owned > 0:
 				owned_building_materials[iid] = int(owned_building_materials.get(iid, 0)) + to_owned
+		if day_delivered > 0:
+			delivered_by_day[d] = int(delivered_by_day.get(d, 0)) + day_delivered
+			used_map[d] = cabin_used + day_delivered
 
 	active_project["procurement_orders"] = orders
 	active_project["reserve_materials"] = res_d
-	return {"settled": true, "delivered_total": delivered_total, "by_item": by_item}
+	return {"settled": true, "delivered_total": delivered_total, "by_item": by_item, "delivered_by_day": delivered_by_day}
 
 
 func revise_active_project(
 	actor: String,
 	new_bp_raw: Dictionary,
 	home: Variant,
-	wallet: IsleWalletScript,
+	wallet_or_resolver: Variant,
 	tile_map: IsleTileMapScript,
 	onboarding: IsleOnboardingScript,
 	db: IsleContentDBScript,
 	preferred_origin: Vector2i = Vector2i(-999, -999)
 ) -> Dictionary:
-	## PLAYER ONLY (preparing stage): Revises blueprint & quote, refunds excess reserve G and
-	## trims/refunds ONLY undelivered procurement units. Already-delivered materials stay hero-owned!
-	## Refuses BEFORE mutating if wallet+ABD cannot receive the full refund (zero lost G!).
+	## PLAYER ONLY (preparing stage): Revises blueprint & quote, refunds excess reserve G (proportionally
+	## via deterministic largest-remainder over refundable_bells_by_cid) and trims/refunds ONLY undelivered
+	## procurement units to each order's original payer_cid. Already-delivered materials stay owned!
+	## Phase 1 prechecks EVERY payee's wallet+ABD capacity BEFORE mutating ANY state (all-or-nothing!).
 	if actor != "player":
 		return {"ok": false, "reason": "player_only"}
 	if not has_active_project():
 		return {"ok": false, "reason": "no_active_project"}
 	if not is_preparing():
 		return {"ok": false, "reason": "project_locked_under_construction"}
-	if wallet == null:
+	if wallet_or_resolver == null:
 		return {"ok": false, "reason": "missing_dep"}
 
 	var quote := quote_blueprint(new_bp_raw, home, tile_map, onboarding, db, preferred_origin)
@@ -1306,12 +1487,15 @@ func revise_active_project(
 	if not bool(quote.get("ok", false)):
 		return {"ok": false, "reason": "blueprint_invalid", "quote": quote}
 
+	_ensure_project_ledgers()
 	var new_fee := int(quote["fee_bells"])
 	var new_req := (quote["materials"] as Dictionary).duplicate(true)
 
-	# Pre-calculate exact refund BEFORE mutating ANY state so wallet/ABD cap never destroys G!
+	# Pre-calculate exact per-cid refunds BEFORE mutating ANY state so wallet/ABD cap never destroys G!
 	var cur_res_b := int(active_project.get("reserve_bells", 0))
 	var excess_b := maxi(0, cur_res_b - new_fee)
+	var rb_map: Dictionary = (active_project.get("refundable_bells_by_cid", {}) as Dictionary).duplicate(true)
+	var excess_alloc := _allocate_excess_proportionally(rb_map, excess_b) if excess_b > 0 else {}
 
 	var res_m_sim: Dictionary = (active_project.get("reserve_materials", {}) as Dictionary).duplicate(true)
 	for mid_k in res_m_sim.keys():
@@ -1323,6 +1507,11 @@ func revise_active_project(
 	var orders_sim: Array = (active_project.get("procurement_orders", []) as Array).duplicate(true)
 	var kept_pending_by_item: Dictionary = {}
 	var trim_refund_total := 0
+	var refunds_by_cid: Dictionary = {}
+	for cid_e in excess_alloc.keys():
+		var amt_e := int(excess_alloc[cid_e])
+		if amt_e > 0:
+			refunds_by_cid[String(cid_e)] = amt_e
 	var trim_plan: Array[Dictionary] = []
 	for i in range(orders_sim.size()):
 		var o := (orders_sim[i] as Dictionary).duplicate(true)
@@ -1337,19 +1526,49 @@ func revise_active_project(
 		if trim_q > 0:
 			var ref_amt := trim_q * int(o.get("unit_price", 0))
 			trim_refund_total += ref_amt
+			var pcid := normalize_actor_cid(String(o.get("payer_cid", "clover")))
+			if pcid.is_empty():
+				pcid = "clover"
+			refunds_by_cid[pcid] = int(refunds_by_cid.get(pcid, 0)) + ref_amt
 			trim_plan.append({"idx": i, "trim_q": trim_q})
 
 	var total_refund := excess_b + trim_refund_total
-	if total_refund > 0 and not wallet.can_credit_bells(total_refund):
-		return {"ok": false, "reason": "wallet_and_abd_full", "refund_needed": total_refund}
-	if total_refund > 0:
-		var cred := wallet.credit_bells(total_refund, false)
-		if not bool(cred.get("ok", false)):
-			return {"ok": false, "reason": String(cred.get("reason", "wallet_and_abd_full")), "refund_needed": total_refund}
+	# Phase 1: All-payee precheck BEFORE ANY mutation!
+	var sorted_cids: Array = refunds_by_cid.keys()
+	sorted_cids.sort()
+	var resolved_wallets: Dictionary = {}
+	for cid_v in sorted_cids:
+		var pcid := String(cid_v)
+		var amt := int(refunds_by_cid[pcid])
+		if amt <= 0:
+			continue
+		var w := _resolve_wallet_for_cid(wallet_or_resolver, pcid)
+		if w == null:
+			return {"ok": false, "reason": "missing_contributor_wallet", "blocked_cid": pcid, "refund_needed": amt}
+		if not w.can_credit_bells(amt):
+			return {"ok": false, "reason": "wallet_and_abd_full", "blocked_cid": pcid, "refund_needed": amt}
+		resolved_wallets[pcid] = w
 
-	# Commit reserve_bells, returned materials, and trimmed procurement orders now that refund succeeded!
+	# Phase 2: Atomic credit ALL payees!
+	for cid_v in sorted_cids:
+		var pcid := String(cid_v)
+		var amt := int(refunds_by_cid[pcid])
+		if amt <= 0:
+			continue
+		var w := resolved_wallets[pcid] as IsleWalletScript
+		w.credit_bells(amt, false)
+
+	# Commit reserve_bells, refundable_bells_by_cid, returned materials, and trimmed procurement orders!
 	if excess_b > 0:
 		active_project["reserve_bells"] = new_fee
+		for cid_e in excess_alloc.keys():
+			var ck := String(cid_e)
+			var rem_b := maxi(0, int(rb_map.get(ck, 0)) - int(excess_alloc[ck]))
+			if rem_b <= 0:
+				rb_map.erase(ck)
+			else:
+				rb_map[ck] = rem_b
+		active_project["refundable_bells_by_cid"] = rb_map
 
 	var returned_materials: Dictionary = {}
 	var res_m: Dictionary = (active_project.get("reserve_materials", {}) as Dictionary).duplicate(true)
@@ -1388,38 +1607,72 @@ func revise_active_project(
 		"project": active_project.duplicate(true),
 		"quote": quote,
 		"refunded_bells": total_refund,
+		"refunds_by_cid": refunds_by_cid,
 		"returned_materials": returned_materials,
 	}
 
 
-func cancel_active_project(actor: String, wallet: IsleWalletScript) -> Dictionary:
-	## PLAYER ONLY (preparing stage): Cancels project, refunds reserve G + ONLY undelivered procurement G,
-	## returns all reserved/delivered materials to hero-owned building materials stash (ZERO double-refund!).
-	## Refuses BEFORE mutating if wallet+ABD cannot receive the full refund (zero lost G!).
+func cancel_active_project(actor: String, wallet_or_resolver: Variant) -> Dictionary:
+	## PLAYER ONLY (preparing stage): Cancels project, refunds exact refundable_bells_by_cid + ONLY
+	## undelivered procurement G back to each original payer_cid (even after moving or >40 deposits!).
+	## Phase 1 prechecks ALL payees BEFORE ANY mutation (all-or-nothing, zero lost G!).
 	if actor != "player":
 		return {"ok": false, "reason": "player_only"}
 	if not has_active_project():
 		return {"ok": false, "reason": "no_active_project"}
 	if not is_preparing():
 		return {"ok": false, "reason": "project_locked_under_construction"}
-	if wallet == null:
+	if wallet_or_resolver == null:
 		return {"ok": false, "reason": "missing_dep"}
 
+	_ensure_project_ledgers()
 	var refund_reserve := maxi(0, int(active_project.get("reserve_bells", 0)))
 	var refund_unshipped := 0
+	var refunds_by_cid: Dictionary = {}
+	var rb_map: Dictionary = active_project.get("refundable_bells_by_cid", {}) as Dictionary
+	for cid_k in rb_map.keys():
+		var amt_r := maxi(0, int(rb_map[cid_k]))
+		if amt_r > 0:
+			var pcid_r := normalize_actor_cid(String(cid_k))
+			if pcid_r.is_empty():
+				pcid_r = "clover"
+			refunds_by_cid[pcid_r] = int(refunds_by_cid.get(pcid_r, 0)) + amt_r
 	for ov in (active_project.get("procurement_orders", []) as Array):
 		var o := ov as Dictionary
 		var undeliv := maxi(0, int(o.get("qty_ordered", 0)) - int(o.get("qty_delivered", 0)) - int(o.get("refunded_qty", 0)))
 		if undeliv > 0:
-			refund_unshipped += undeliv * int(o.get("unit_price", 0))
+			var u_amt := undeliv * int(o.get("unit_price", 0))
+			refund_unshipped += u_amt
+			var pcid_o := normalize_actor_cid(String(o.get("payer_cid", "clover")))
+			if pcid_o.is_empty():
+				pcid_o = "clover"
+			refunds_by_cid[pcid_o] = int(refunds_by_cid.get(pcid_o, 0)) + u_amt
 
 	var total_refund := refund_reserve + refund_unshipped
-	if total_refund > 0 and not wallet.can_credit_bells(total_refund):
-		return {"ok": false, "reason": "wallet_and_abd_full", "refund_needed": total_refund}
-	if total_refund > 0:
-		var cred := wallet.credit_bells(total_refund, false)
-		if not bool(cred.get("ok", false)):
-			return {"ok": false, "reason": String(cred.get("reason", "wallet_and_abd_full")), "refund_needed": total_refund}
+	# Phase 1: All-payee precheck BEFORE ANY mutation!
+	var sorted_cids: Array = refunds_by_cid.keys()
+	sorted_cids.sort()
+	var resolved_wallets: Dictionary = {}
+	for cid_v in sorted_cids:
+		var pcid := String(cid_v)
+		var amt := int(refunds_by_cid[pcid])
+		if amt <= 0:
+			continue
+		var w := _resolve_wallet_for_cid(wallet_or_resolver, pcid)
+		if w == null:
+			return {"ok": false, "reason": "missing_contributor_wallet", "blocked_cid": pcid, "refund_needed": amt}
+		if not w.can_credit_bells(amt):
+			return {"ok": false, "reason": "wallet_and_abd_full", "blocked_cid": pcid, "refund_needed": amt}
+		resolved_wallets[pcid] = w
+
+	# Phase 2: Atomic credit ALL payees!
+	for cid_v in sorted_cids:
+		var pcid := String(cid_v)
+		var amt := int(refunds_by_cid[pcid])
+		if amt <= 0:
+			continue
+		var w := resolved_wallets[pcid] as IsleWalletScript
+		w.credit_bells(amt, false)
 
 	var returned_mats: Dictionary = {}
 	var res_m: Dictionary = active_project.get("reserve_materials", {}) as Dictionary
@@ -1445,6 +1698,7 @@ func cancel_active_project(actor: String, wallet: IsleWalletScript) -> Dictionar
 		"refunded_reserve_bells": refund_reserve,
 		"refunded_unshipped_bells": refund_unshipped,
 		"refunded_total_bells": total_refund,
+		"refunds_by_cid": refunds_by_cid,
 		"returned_materials": returned_mats,
 	}
 
@@ -1457,20 +1711,26 @@ func start_construction(
 	expected_quote_hash: String,
 	use_loan: bool,
 	home: Variant,
-	wallet: IsleWalletScript,
+	wallet_or_resolver: Variant,
 	tile_map: IsleTileMapScript,
 	onboarding: IsleOnboardingScript,
 	db: IsleContentDBScript,
-	clock: IsleClockScript
+	clock: IsleClockScript,
+	payer_cid: String = "clover"
 ) -> Dictionary:
 	if actor != "player":
 		return {"ok": false, "reason": "player_only"}
 	if not is_preparing():
 		return {"ok": false, "reason": "no_preparing_project"}
-	if home == null or wallet == null or clock == null:
+	if home == null or wallet_or_resolver == null or clock == null:
 		return {"ok": false, "reason": "missing_dep"}
 	if clock.is_clock_rolled_back():
 		return {"ok": false, "reason": "clock_rolled_back"}
+
+	var eff_payer := normalize_actor_cid(payer_cid)
+	if eff_payer.is_empty():
+		eff_payer = "clover"
+	_ensure_project_ledgers()
 
 	var pref_arr: Array = active_project.get("target_origin", []) as Array if active_project.get("target_origin") is Array else []
 	var pref_v := Vector2i(int(pref_arr[0]), int(pref_arr[1])) if pref_arr.size() >= 2 else Vector2i(-999, -999)
@@ -1478,10 +1738,6 @@ func start_construction(
 	if String(live_quote.get("change_kind", "none")) != "structural" or not bool(live_quote.get("ok", false)):
 		return {"ok": false, "reason": "site_or_blueprint_invalid", "quote": live_quote}
 
-	# Reconfirmation check:
-	# - If caller supplies `expected_quote_hash`, it MUST equal the live `quote_hash` (allows explicit
-	#   confirmation with a fresh quote even after a previous `reconfirmation_required` rollback!).
-	# - If caller omits `expected_quote_hash`, live `quote_hash` must still match stored `quote_hash`.
 	var live_hash := String(live_quote["quote_hash"])
 	var stored_hash := String(active_project.get("quote_hash", ""))
 	var hash_ok := (expected_quote_hash == live_hash) if not expected_quote_hash.is_empty() else (live_hash == stored_hash)
@@ -1501,20 +1757,30 @@ func start_construction(
 	if not missing.is_empty():
 		return {"ok": false, "reason": "materials_incomplete", "missing_materials": missing}
 
-	# Pre-calculate ALL wallet debits & refunds BEFORE mutating state, netting into a single op!
+	# Pre-calculate ALL per-cid refunds & eff_payer shortfall BEFORE mutating ANY state!
 	var fee := int(live_quote["fee_bells"])
 	var have_res_b := int(active_project.get("reserve_bells", 0))
 	var loan_amt := 0
 	var refund_excess_b := maxi(0, have_res_b - fee)
 	var wallet_need_spend := 0
+	var rb_map: Dictionary = (active_project.get("refundable_bells_by_cid", {}) as Dictionary).duplicate(true)
+	var excess_alloc := _allocate_excess_proportionally(rb_map, refund_excess_b) if refund_excess_b > 0 else {}
 
 	var orders: Array = (active_project.get("procurement_orders", []) as Array).duplicate(true)
-	var refund_unshipped := 0
+	var refunds_by_cid: Dictionary = {}
+	for cid_e in excess_alloc.keys():
+		var amt_e := int(excess_alloc[cid_e])
+		if amt_e > 0:
+			refunds_by_cid[String(cid_e)] = amt_e
 	for ov in orders:
 		var o := ov as Dictionary
 		var undeliv := maxi(0, int(o.get("qty_ordered", 0)) - int(o.get("qty_delivered", 0)) - int(o.get("refunded_qty", 0)))
 		if undeliv > 0:
-			refund_unshipped += undeliv * int(o.get("unit_price", 0))
+			var u_amt := undeliv * int(o.get("unit_price", 0))
+			var pcid_o := normalize_actor_cid(String(o.get("payer_cid", "clover")))
+			if pcid_o.is_empty():
+				pcid_o = "clover"
+			refunds_by_cid[pcid_o] = int(refunds_by_cid.get(pcid_o, 0)) + u_amt
 
 	if use_loan:
 		var cur_loan := int(home.get("loan_balance"))
@@ -1530,26 +1796,56 @@ func start_construction(
 		if have_res_b < fee:
 			wallet_need_spend = fee - have_res_b
 
-	var total_refund := refund_excess_b + refund_unshipped
-	var net_delta := total_refund - wallet_need_spend
+	# Phase 1: All-payee + eff_payer precheck BEFORE ANY mutation!
+	var payer_refund := int(refunds_by_cid.get(eff_payer, 0))
+	var net_payer_delta := payer_refund - wallet_need_spend
+	var payer_wallet: IsleWalletScript = null
+	if net_payer_delta != 0:
+		payer_wallet = _resolve_wallet_for_cid(wallet_or_resolver, eff_payer)
+		if payer_wallet == null:
+			return {"ok": false, "reason": "missing_contributor_wallet", "blocked_cid": eff_payer}
+		if net_payer_delta < 0:
+			var need_sp := -net_payer_delta
+			if (payer_wallet.pocket_bells + payer_wallet.abd_bells) < need_sp:
+				if use_loan:
+					return {"ok": false, "reason": "insufficient_down_payment", "min_down_payment": int(live_quote["min_loan_down_payment"]), "shortfall": need_sp}
+				return {"ok": false, "reason": "insufficient_bells", "shortfall": need_sp}
+		elif not payer_wallet.can_credit_bells(net_payer_delta):
+			return {"ok": false, "reason": "wallet_and_abd_full", "blocked_cid": eff_payer, "refund_needed": net_payer_delta}
+
+	var other_cids: Array = []
+	for cid_k in refunds_by_cid.keys():
+		var ck := String(cid_k)
+		if ck != eff_payer and int(refunds_by_cid[ck]) > 0:
+			other_cids.append(ck)
+	other_cids.sort()
+	var other_wallets: Dictionary = {}
+	for cid_v in other_cids:
+		var ocid := String(cid_v)
+		var amt_o := int(refunds_by_cid[ocid])
+		var ow := _resolve_wallet_for_cid(wallet_or_resolver, ocid)
+		if ow == null:
+			return {"ok": false, "reason": "missing_contributor_wallet", "blocked_cid": ocid, "refund_needed": amt_o}
+		if not ow.can_credit_bells(amt_o):
+			return {"ok": false, "reason": "wallet_and_abd_full", "blocked_cid": ocid, "refund_needed": amt_o}
+		other_wallets[ocid] = ow
+
+	# Phase 2: Atomic debits & credits!
 	var wallet_spent := 0
 	var net_refunded := 0
-	if net_delta < 0:
-		var net_spend := -net_delta
-		if (wallet.pocket_bells + wallet.abd_bells) < net_spend:
-			if use_loan:
-				return {"ok": false, "reason": "insufficient_down_payment", "min_down_payment": int(live_quote["min_loan_down_payment"]), "shortfall": net_spend}
-			return {"ok": false, "reason": "insufficient_bells", "shortfall": net_spend}
-		if not wallet.spend_any(net_spend):
+	if net_payer_delta < 0:
+		var net_spend := -net_payer_delta
+		if not payer_wallet.spend_any(net_spend):
 			return {"ok": false, "reason": "insufficient_bells", "shortfall": net_spend}
 		wallet_spent = net_spend
-	elif net_delta > 0:
-		if not wallet.can_credit_bells(net_delta):
-			return {"ok": false, "reason": "wallet_and_abd_full", "refund_needed": net_delta}
-		var cred_s := wallet.credit_bells(net_delta, false)
-		if not bool(cred_s.get("ok", false)):
-			return {"ok": false, "reason": String(cred_s.get("reason", "wallet_and_abd_full")), "refund_needed": net_delta}
-		net_refunded = net_delta
+	elif net_payer_delta > 0:
+		payer_wallet.credit_bells(net_payer_delta, false)
+		net_refunded += net_payer_delta
+	for cid_v in other_cids:
+		var ocid := String(cid_v)
+		var amt_o := int(refunds_by_cid[ocid])
+		(other_wallets[ocid] as IsleWalletScript).credit_bells(amt_o, false)
+		net_refunded += amt_o
 
 	if use_loan and loan_amt > 0:
 		home.set("loan_balance", int(home.get("loan_balance")) + loan_amt)
@@ -1582,12 +1878,13 @@ func start_construction(
 	active_project["target_origin"] = (live_quote["target_origin"] as Array).duplicate(true)
 	active_project["status"] = "under_construction"
 	active_project["reserve_bells"] = 0
+	active_project["refundable_bells_by_cid"] = {}
 	active_project["reserve_materials"] = {}
 	active_project["use_loan"] = use_loan and loan_amt > 0
 	active_project["loan_amount"] = loan_amt
 	active_project["started_utc"] = now_utc
 	active_project["finish_utc"] = now_utc + dur_s
-	sync_tile_map_house_meta(tile_map, int(home.get("stage")), String(home.get("roof_color")))
+	sync_tile_map_house_meta(tile_map, int(home.get("stage")), String(home.get("roof_color")), home)
 
 	return {
 		"ok": true,
@@ -1595,6 +1892,7 @@ func start_construction(
 		"loan_amount": loan_amt,
 		"wallet_spent": wallet_spent,
 		"refunded_bells": net_refunded,
+		"refunds_by_cid": refunds_by_cid,
 		"finish_utc": now_utc + dur_s,
 		"duration_sec": dur_s,
 	}
@@ -1625,7 +1923,7 @@ func can_deliver_construction_now(
 
 	var tgt_bp := BlueprintScript.normalize_blueprint(active_project.get("blueprint", {}) as Dictionary)
 	var tgt_origin_arr: Array = active_project.get("target_origin", []) as Array if active_project.get("target_origin") is Array else []
-	var bounds := _house_placement_bounds(tile_map, onboarding)
+	var bounds := _house_placement_bounds(tile_map, onboarding, home)
 	var cur_origin: Vector2i = bounds["origin"] as Vector2i
 	var ox := int(tgt_origin_arr[0]) if tgt_origin_arr.size() >= 2 else cur_origin.x
 	var oz := int(tgt_origin_arr[1]) if tgt_origin_arr.size() >= 2 else cur_origin.y
@@ -1633,7 +1931,7 @@ func can_deliver_construction_now(
 	var fh := int(tgt_bp["footprint_h"])
 
 	if tile_map != null and ox >= 0:
-		var chk_fin := BlueprintScript.check_outdoor_footprint_site(tile_map, ox, oz, cur_origin.x, cur_origin.y, int(bounds["w"]), int(bounds["h"]), fw, fh, true, tgt_bp)
+		var chk_fin := BlueprintScript.check_outdoor_footprint_site(tile_map, ox, oz, cur_origin.x, cur_origin.y, int(bounds["w"]), int(bounds["h"]), fw, fh, true, tgt_bp, String(bounds["placement_id"]))
 		if not bool(chk_fin["ok"]):
 			return {
 				"can_deliver": false,
@@ -1666,7 +1964,7 @@ func check_and_deliver_construction(
 		var r := String(pre.get("reason", "not_ready"))
 		if r == "already_settled":
 			active_project = {}
-			sync_tile_map_house_meta(tile_map, int(home.get("stage")), String(home.get("roof_color")))
+			sync_tile_map_house_meta(tile_map, int(home.get("stage")), String(home.get("roof_color")), home)
 		return {
 			"delivered": false,
 			"reason": r,
@@ -1680,18 +1978,21 @@ func check_and_deliver_construction(
 	var proj_id := String(active_project.get("id", ""))
 	var tgt_bp := BlueprintScript.normalize_blueprint(active_project.get("blueprint", {}) as Dictionary)
 	var tgt_origin_arr: Array = pre.get("target_origin", []) as Array
-	var bounds := _house_placement_bounds(tile_map, onboarding)
+	var bounds := _house_placement_bounds(tile_map, onboarding, home)
 	var cur_origin: Vector2i = bounds["origin"] as Vector2i
 	var ox := int(tgt_origin_arr[0]) if tgt_origin_arr.size() >= 2 else cur_origin.x
 	var oz := int(tgt_origin_arr[1]) if tgt_origin_arr.size() >= 2 else cur_origin.y
 	var fw := int(tgt_bp["footprint_w"])
 	var fh := int(tgt_bp["footprint_h"])
+	var hid := _home_bound_id(home)
+	var is_hero := (hid == "home_clover")
+	var yard_key := "hero" if is_hero else hid
 
 	const Yard = preload("res://scripts/isle/world/isle_personal_yard.gd")
 	# Legacy footprint expansion may shift one tile specifically to spare a
 	# planted flower. Only an explicit choice turns that into a yard move.
 	var same_size := fw == int(bounds.w) and fh == int(bounds.h)
-	var yard_before := Yard.capture(tile_map, "hero", active_project.get("move_yard", same_size)) if tile_map != null and cur_origin != Vector2i(ox, oz) else {}
+	var yard_before := Yard.capture(tile_map, yard_key, active_project.get("move_yard", same_size)) if tile_map != null and cur_origin != Vector2i(ox, oz) else {}
 	# Update tile_map player_house placement FIRST so if anything blocks placement, ZERO state changes!
 	var new_roof := String((tgt_bp["exterior"] as Dictionary).get("roof_color", "terracotta"))
 	var next_stage := int(home.get("stage"))
@@ -1715,8 +2016,8 @@ func check_and_deliver_construction(
 		var old_backup: Dictionary = tile_map.placements.get(old_pid, {}).duplicate(true) if not old_pid.is_empty() else {}
 		if not old_pid.is_empty():
 			tile_map.remove_placement(old_pid)
-		var pid_use := old_pid if not old_pid.is_empty() else "player_house"
-		var added_ok := tile_map.add_placement({
+		var pid_use := old_pid if not old_pid.is_empty() else ("player_house" if is_hero else ("player_" + hid))
+		var new_pl := {
 			"id": pid_use,
 			"kind": "player_tent" if bool(tgt_bp["is_tent"]) else "player_house",
 			"cx": ox,
@@ -1729,7 +2030,10 @@ func check_and_deliver_construction(
 			"blueprint_rev": next_rev,
 			"blueprint": tgt_bp.duplicate(true),
 			"under_construction": false,
-		})
+		}
+		if not is_hero or old_backup.has("home_id"):
+			new_pl["home_id"] = hid
+		var added_ok := tile_map.add_placement(new_pl)
 		if not added_ok:
 			# Strictly restore untouched old placement AND cleared wild foliage (NEVER lose flora or lie!)
 			if not old_backup.is_empty():
@@ -1752,7 +2056,7 @@ func check_and_deliver_construction(
 	var pend_st := int(home.get("pending_upgrade_stage"))
 	if pend_st != -1 and next_stage >= pend_st:
 		home.set("pending_upgrade_stage", -1)
-	if onboarding != null and next_stage >= 1:
+	if is_hero and onboarding != null and next_stage >= 1:
 		onboarding.relocation_paid = true
 		onboarding.relocation_debt_miles = 0
 		onboarding.relocation_debt_bells = 0
@@ -1760,7 +2064,7 @@ func check_and_deliver_construction(
 			onboarding.unlock_app("designer")
 			if island_eval != null:
 				island_eval.set("island_designer_unlocked", true)
-	if onboarding != null and ox >= 0:
+	if is_hero and onboarding != null and ox >= 0:
 		onboarding.player_tent_cell = Vector2i(ox, oz)
 
 	# Reconcile rooms & evacuate displaced furniture into FREE temp_escrow_items (ZERO loss!)
@@ -1776,6 +2080,7 @@ func check_and_deliver_construction(
 
 	return {
 		"delivered": true,
+		"home_id": hid,
 		"project_id": proj_id,
 		"title": proj_title,
 		"blueprint_rev": blueprint_rev,
@@ -1921,7 +2226,7 @@ func withdraw_escrow_item(idx: int, to_storage: bool, home: Variant, pockets: Is
 	return {"ok": true, "item_id": iid, "qty": qty, "dest": dest, "remaining_escrow": temp_escrow_items.size()}
 
 
-func sync_tile_map_house_meta(tile_map: IsleTileMapScript, home_stage: int, home_roof_color: String) -> void:
+func sync_tile_map_house_meta(tile_map: IsleTileMapScript, home_stage: int, home_roof_color: String, home: Variant = null) -> void:
 	if tile_map == null:
 		return
 	var eff_bp := get_effective_blueprint(home_stage, home_roof_color)
@@ -1932,20 +2237,30 @@ func sync_tile_map_house_meta(tile_map: IsleTileMapScript, home_stage: int, home
 		var t_bp := BlueprintScript.normalize_blueprint(active_project.get("blueprint", {}) as Dictionary)
 		if t_orig.size() >= 2:
 			tgt_rect = [int(t_orig[0]), int(t_orig[1]), int(t_bp["footprint_w"]), int(t_bp["footprint_h"])]
-	for pk in tile_map.placements.keys():
-		var p := tile_map.placements[pk] as Dictionary
-		var k := String(p.get("kind", ""))
-		if k == "player_house" or k == "player_tent":
-			p["roof_color"] = home_roof_color
-			p["blueprint_rev"] = blueprint_rev
-			p["blueprint"] = eff_bp.duplicate(true)
-			p["under_construction"] = under_c
-			if not tgt_rect.is_empty():
-				p["construction_target_rect"] = tgt_rect
-			else:
-				p.erase("construction_target_rect")
-			tile_map.placements[pk] = p
-			break
+	var target_pk := ""
+	if home != null and home.has_method("find_own_placement_key"):
+		target_pk = String(home.call("find_own_placement_key", tile_map))
+	else:
+		for pk in tile_map.placements.keys():
+			var p0 := tile_map.placements[pk] as Dictionary
+			var k0 := String(p0.get("kind", ""))
+			if k0 == "player_house" or k0 == "player_tent":
+				var p0_hid := String(p0.get("home_id", "")).strip_edges()
+				if p0_hid.is_empty() or p0_hid == "home_clover":
+					target_pk = String(pk)
+					break
+	if target_pk.is_empty() or not tile_map.placements.has(target_pk):
+		return
+	var p := (tile_map.placements[target_pk] as Dictionary).duplicate(true)
+	p["roof_color"] = home_roof_color
+	p["blueprint_rev"] = blueprint_rev
+	p["blueprint"] = eff_bp.duplicate(true)
+	p["under_construction"] = under_c
+	if not tgt_rect.is_empty():
+		p["construction_target_rect"] = tgt_rect
+	else:
+		p.erase("construction_target_rect")
+	tile_map.placements[target_pk] = p
 
 
 func _record_contribution(actor: String, kind: String, item_id: String, qty: int, amount: int, clock: IsleClockScript) -> void:
@@ -2015,6 +2330,7 @@ func build_observation_summary(home: Variant, clock: IsleClockScript, include_pr
 			proj_sum["reserve_bells"] = int(active_project.get("reserve_bells", 0))
 			proj_sum["remaining_bells"] = maxi(0, int(active_project.get("fee_bells", 0)) - int(active_project.get("reserve_bells", 0)))
 			proj_sum["min_loan_down_payment"] = int(active_project.get("min_loan_down_payment", 0))
+			proj_sum["refundable_bells_by_cid"] = (active_project.get("refundable_bells_by_cid", {}) as Dictionary).duplicate(true) if active_project.get("refundable_bells_by_cid") is Dictionary else {}
 			proj_sum["reserve_materials"] = res_m.duplicate(true)
 			proj_sum["procurement_orders"] = (active_project.get("procurement_orders", []) as Array).duplicate(true)
 	var out := {
@@ -2121,6 +2437,19 @@ func from_dict(d: Dictionary, fallback_stage: int, fallback_roof: String) -> voi
 	if ap_in is Dictionary:
 		if not (ap_in as Dictionary).is_empty():
 			active_project = (ap_in as Dictionary).duplicate(true)
+			# Backward-compatible migration for pre-Phase-4 saves ONLY when fields are absent
+			# (never overwrite tampered fields so validate_state() fails closed!).
+			if not active_project.has("refundable_bells_by_cid"):
+				var leg_rb := maxi(0, int(active_project.get("reserve_bells", 0)))
+				active_project["refundable_bells_by_cid"] = {"clover": leg_rb} if leg_rb > 0 else {}
+			if active_project.get("procurement_orders") is Array:
+				var leg_orders := active_project["procurement_orders"] as Array
+				for oi in range(leg_orders.size()):
+					if leg_orders[oi] is Dictionary and not (leg_orders[oi] as Dictionary).has("payer_cid"):
+						var lo := (leg_orders[oi] as Dictionary).duplicate(true)
+						lo["payer_cid"] = "clover"
+						leg_orders[oi] = lo
+				active_project["procurement_orders"] = leg_orders
 	elif d.has("active_project"):
 		_import_errors.append("invalid_active_project_type")
 	owned_building_materials.clear()
@@ -2205,6 +2534,26 @@ func validate_state() -> Array[String]:
 			errs.append("negative_project_loan_amount")
 		if int(active_project.get("duration_sec", 0)) < 0:
 			errs.append("negative_project_duration")
+		if active_project.has("refundable_bells_by_cid"):
+			var rb_v: Variant = active_project["refundable_bells_by_cid"]
+			if not (rb_v is Dictionary):
+				errs.append("invalid_project_refundable_bells_type")
+			else:
+				var rb_d := rb_v as Dictionary
+				var rb_sum := 0
+				var rb_bad := false
+				for rk in rb_d.keys():
+					if not IsleResidentStateScript.is_valid_char_id(rk):
+						errs.append("invalid_project_refundable_bells_cid")
+						rb_bad = true
+						break
+					if not _is_strict_nonneg_int(rb_d[rk]):
+						errs.append("invalid_project_refundable_bells_amount")
+						rb_bad = true
+						break
+					rb_sum += int(rb_d[rk])
+				if not rb_bad and rb_sum != int(active_project.get("reserve_bells", 0)):
+					errs.append("corrupt_project_refundable_bells_mismatch")
 		var res_m: Variant = active_project.get("reserve_materials", {})
 		if res_m is Dictionary:
 			for mk in (res_m as Dictionary).keys():
@@ -2234,6 +2583,9 @@ func validate_state() -> Array[String]:
 				var q_ref := int(o.get("refunded_qty", 0))
 				if up != expected_p or q_ord < 1 or q_ord > MAX_PROCUREMENT_QTY_PER_ORDER or q_del < 0 or q_ref < 0 or (q_del + q_ref) > q_ord:
 					errs.append("invalid_procurement_order_bounds")
+					break
+				if o.has("payer_cid") and not IsleResidentStateScript.is_valid_char_id(o["payer_cid"]):
+					errs.append("invalid_procurement_payer_cid")
 					break
 		elif active_project.has("procurement_orders"):
 			errs.append("invalid_procurement_orders_type")

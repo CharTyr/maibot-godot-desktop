@@ -117,6 +117,7 @@ var kernel: Node = null
 var catalog: ValleyCatalog = null
 
 var is_open: bool = false
+var _target_home_id: String = ""
 var _tab: String = "structure"
 var _project_subtab: String = "build" # "build" | "assets"
 var _is_compact: bool = false
@@ -454,13 +455,45 @@ func _isolate_and_light_preview_node(root_node: Node) -> void:
 			stack.append(ch)
 
 
-func open_modal(initial_tab: String = "structure") -> void:
+func _resolve_bound_home_id() -> String:
+	if not _target_home_id.is_empty():
+		return _target_home_id
+	if kernel != null:
+		if kernel.has_method("is_interior_active") and bool(kernel.call("is_interior_active")) and kernel.has_method("get_active_stage_home_id"):
+			var shid := String(kernel.call("get_active_stage_home_id")).strip_edges()
+			if not shid.is_empty():
+				return shid
+		if kernel.has_method("get_resident_home_id"):
+			var eff_cid := String(kernel.get("controlled_cid")).strip_edges().to_lower()
+			if eff_cid.is_empty():
+				eff_cid = "clover"
+			var rhid := String(kernel.call("get_resident_home_id", eff_cid)).strip_edges()
+			if not rhid.is_empty():
+				return rhid
+	return "home_clover"
+
+
+func _resolve_bound_home() -> Variant:
+	if kernel == null:
+		return null
+	var hid := _resolve_bound_home_id()
+	if kernel.has_method("get_home_by_id"):
+		var h_obj: Variant = kernel.call("get_home_by_id", hid)
+		if h_obj != null:
+			return h_obj
+	return kernel.get("home")
+
+
+func open_modal(initial_tab: String = "structure", target_home_id: String = "") -> void:
 	if kernel == null:
 		return
+	_target_home_id = target_home_id.strip_edges()
 	_tab = initial_tab if initial_tab in ["structure", "exterior", "drafts", "project"] else "structure"
-	var home: Variant = kernel.get("home")
+	var home: Variant = _resolve_bound_home()
 	if home == null:
 		return
+	if _target_home_id.is_empty() and home.get("bound_home_id") != null:
+		_target_home_id = String(home.get("bound_home_id")).strip_edges()
 	var ren: Variant = home.get("renovation")
 	_move_yard = true
 	if ren != null and bool(ren.call("is_preparing")):
@@ -564,7 +597,7 @@ func _process(delta: float) -> void:
 		if _status_banner_t <= 0.0:
 			_status_banner = ""
 			need_draw = true
-	var home: Variant = kernel.get("home")
+	var home: Variant = _resolve_bound_home()
 	if home != null and home.renovation != null and home.renovation.is_under_construction():
 		_timer_acc += delta
 		if _timer_acc >= 1.0:
@@ -582,9 +615,10 @@ func _set_banner(msg: String) -> void:
 
 
 func _get_selected_draft() -> Dictionary:
-	if kernel == null or _selected_draft_id.is_empty():
+	var h_ref: Variant = _resolve_bound_home()
+	if h_ref == null or h_ref.get("renovation") == null or _selected_draft_id.is_empty():
 		return {}
-	var ren: Variant = kernel.home.renovation
+	var ren: Variant = h_ref.renovation
 	for d in (ren.drafts as Array):
 		if String((d as Dictionary).get("id", "")) == _selected_draft_id:
 			return d as Dictionary
@@ -609,8 +643,9 @@ func _compute_preview_blueprint() -> Dictionary:
 		var dd := _get_selected_draft()
 		if not dd.is_empty():
 			return Blueprint.normalize_blueprint(dd.get("blueprint", {}) as Dictionary)
-	if _tab == "project" and kernel != null and kernel.home.renovation.has_active_project():
-		var ap: Dictionary = kernel.home.renovation.active_project as Dictionary
+	var h_pb: Variant = _resolve_bound_home()
+	if _tab == "project" and h_pb != null and h_pb.renovation != null and h_pb.renovation.has_active_project():
+		var ap: Dictionary = h_pb.renovation.active_project as Dictionary
 		return Blueprint.normalize_blueprint(ap.get("blueprint", {}) as Dictionary)
 	return Blueprint.normalize_blueprint(_working_bp)
 
@@ -623,11 +658,12 @@ func _get_preview_blueprint() -> Dictionary:
 
 func _refresh_deliver_pre_cache() -> void:
 	_cached_deliver_pre = {}
-	if kernel == null or kernel.home == null or kernel.home.renovation == null:
+	var h_dp: Variant = _resolve_bound_home()
+	if kernel == null or h_dp == null or h_dp.renovation == null:
 		return
-	var ren: Variant = kernel.home.renovation
+	var ren: Variant = h_dp.renovation
 	if ren.is_under_construction():
-		_cached_deliver_pre = ren.can_deliver_construction_now(kernel.home, kernel.tile_map, kernel.onboarding, kernel.clock)
+		_cached_deliver_pre = ren.can_deliver_construction_now(h_dp, kernel.tile_map, kernel.onboarding, kernel.clock)
 
 
 func _sync_preview_vp_size() -> void:
@@ -642,6 +678,19 @@ func _sync_preview_vp_size() -> void:
 			_preview_vp.render_target_update_mode = SubViewport.UPDATE_ONCE
 
 
+func _get_bound_home_origin() -> Vector2i:
+	if kernel == null:
+		return Vector2i(-1, -1)
+	var hid := _resolve_bound_home_id()
+	if kernel.get("homes") != null and kernel.get("tile_map") != null:
+		var pl: Dictionary = kernel.homes.get_home_placement(hid, kernel.tile_map)
+		if not pl.is_empty():
+			return Vector2i(int(pl.get("cx", -1)), int(pl.get("cz", -1)))
+	if hid == "home_clover" and kernel.get("onboarding") != null:
+		return kernel.onboarding.player_tent_cell
+	return Vector2i(-1, -1)
+
+
 func _get_preview_origin() -> Vector2i:
 	if _tab == "drafts":
 		var dd := _get_selected_draft()
@@ -654,8 +703,9 @@ func _get_preview_origin() -> Vector2i:
 			if ta.size() >= 2:
 				return Vector2i(int(ta[0]), int(ta[1]))
 		return Vector2i(-999, -999)
-	if _tab == "project" and kernel != null and kernel.home.renovation.has_active_project():
-		var ap: Dictionary = kernel.home.renovation.active_project as Dictionary
+	var h_po: Variant = _resolve_bound_home()
+	if _tab == "project" and h_po != null and h_po.renovation != null and h_po.renovation.has_active_project():
+		var ap: Dictionary = h_po.renovation.active_project as Dictionary
 		var ta2: Array = ap.get("target_origin", []) as Array if ap.get("target_origin") is Array else []
 		if ta2.size() >= 2:
 			return Vector2i(int(ta2[0]), int(ta2[1]))
@@ -673,7 +723,7 @@ func _refresh_quote_and_preview(force_3d: bool = false) -> void:
 	_refresh_deliver_pre_cache()
 	var pbp := _cached_preview_bp
 	var porigin := _get_preview_origin()
-	_quote_cache = kernel.call("renovation_quote", pbp, porigin) as Dictionary
+	_quote_cache = kernel.call("renovation_quote", pbp, porigin, _resolve_bound_home_id()) as Dictionary
 	_sync_loan_toggle_for_active_project()
 	_layout_dirty = true
 	_rebuild_preview_geometry(force_3d)
@@ -681,13 +731,14 @@ func _refresh_quote_and_preview(force_3d: bool = false) -> void:
 
 func _sync_loan_toggle_for_active_project() -> void:
 	## Ensures a newly created or switched project NEVER inherits a previous project's loan toggle.
-	if kernel == null or kernel.home == null or kernel.home.renovation == null:
+	var h_sl: Variant = _resolve_bound_home()
+	if kernel == null or h_sl == null or h_sl.renovation == null:
 		_use_loan = false
 		_loan_project_id = ""
 		_reconfirm_hash = ""
 		_reconfirm_quote = {}
 		return
-	var ren: Variant = kernel.home.renovation
+	var ren: Variant = h_sl.renovation
 	if not ren.is_preparing():
 		_use_loan = false
 		_loan_project_id = ""
@@ -701,16 +752,17 @@ func _sync_loan_toggle_for_active_project() -> void:
 		_reconfirm_hash = ""
 		_reconfirm_quote = {}
 		_project_subtab = "build"
-	if int(kernel.home.loan_balance) > 0:
+	if int(h_sl.loan_balance) > 0:
 		_use_loan = false
 
 
 func get_start_settlement_preview() -> Dictionary:
 	## Exact pre-start payment & loan preview matching IsleHouseRenovation.start_construction().
-	if kernel == null or kernel.home == null or kernel.home.renovation == null:
+	var h_sp: Variant = _resolve_bound_home()
+	if kernel == null or h_sp == null or h_sp.renovation == null:
 		return {}
 	_sync_loan_toggle_for_active_project()
-	var ren: Variant = kernel.home.renovation
+	var ren: Variant = h_sp.renovation
 	if not ren.is_preparing():
 		return {}
 	var ap: Dictionary = ren.active_project as Dictionary
@@ -718,7 +770,7 @@ func get_start_settlement_preview() -> Dictionary:
 	var fee := int(q_src.get("fee_bells", ap.get("fee_bells", 0)))
 	var min_down := int(q_src.get("min_loan_down_payment", ap.get("min_loan_down_payment", 0)))
 	var res_b := int(ap.get("reserve_bells", 0))
-	var can_loan := (int(kernel.home.loan_balance) == 0)
+	var can_loan := (int(h_sp.loan_balance) == 0)
 	var use_l := _use_loan and can_loan
 	var pay_now := 0
 	var borrow_amt := 0
@@ -929,7 +981,7 @@ func _compute_layout_and_buttons() -> void:
 
 	var pad := 8.0 if _is_compact else 10.0
 	var hdr_h := 24.0 if _is_compact else 26.0
-	_move_home_rect = Rect2(px + pad + 120.0, py + pad, 94.0, hdr_h)
+	_move_home_rect = Rect2(px + pad + 120.0, py + pad, 94.0, hdr_h) if _can_mutate_bound_home() else Rect2()
 	_close_rect = Rect2(px + pw - pad - 24.0, py + pad, 24.0, hdr_h)
 
 	var content_y := py + pad + hdr_h + 9.0
@@ -965,7 +1017,8 @@ func _compute_layout_and_buttons() -> void:
 	_add_btn(Rect2(_preview_rect.end.x - 27.0, _preview_rect.position.y + 5.0, 22.0, 19.0), "toggle_dusk", null, "gold" if _preview_dusk else "normal", _preview_dusk, "moon" if _preview_dusk else "sun", "")
 
 	var origin := _get_preview_origin()
-	if _tab != "project" and origin.x >= 0 and kernel != null and origin != kernel.onboarding.player_tent_cell:
+	var cur_origin := _get_bound_home_origin()
+	if _tab != "project" and origin.x >= 0 and cur_origin.x >= 0 and origin != cur_origin:
 		_add_btn(Rect2(_preview_rect.get_center().x - 62, _preview_rect.end.y - 24, 124, 19), "move_yard", null, "mint" if _move_yard else "normal", _move_yard, "", "✓ 连同庭院移走" if _move_yard else "□ 连同庭院移走")
 
 	# Interactive 2D Blueprint Room Tiles (directly clickable when editing Structure/Exterior!)
@@ -1007,20 +1060,21 @@ func _compute_layout_and_buttons() -> void:
 
 
 func _primary_cta_info() -> Dictionary:
-	if kernel == null:
+	var h_cta: Variant = _resolve_bound_home()
+	if h_cta == null or h_cta.renovation == null:
 		return {"action": "noop", "style": "locked", "icon": "check", "label": "确认"}
-	var ren: Variant = kernel.home.renovation
+	var ren: Variant = h_cta.renovation
 	if ren.is_under_construction():
 		return {"action": "noop", "style": "locked", "icon": "hardhat", "label": "施工中"}
 	var ch := String(_quote_cache.get("change_kind", "none"))
 	var ok_q := bool(_quote_cache.get("ok", false))
 	var fee := int(_quote_cache.get("fee_bells", 0))
 	if ch == "none":
-		if kernel.home.stage <= 0 and bool(_working_bp.get("is_tent", false)):
+		if h_cta.stage <= 0 and bool(_working_bp.get("is_tent", false)):
 			return {"action": "set_footprint", "payload": [3, 3], "style": "coral", "icon": "home", "label": "建正式屋"}
 		return {"action": "noop", "style": "locked", "icon": "check", "label": "无变更"}
 	if ch == "cosmetic":
-		if kernel.home.stage <= 0:
+		if h_cta.stage <= 0:
 			return {"action": "set_footprint", "payload": [3, 3], "style": "coral", "icon": "home", "label": "建正式屋"}
 		return {"action": "apply_cosmetic", "style": "coral", "icon": "palette", "label": "焕新 %sG" % IsleWalletScript.format_number(fee)}
 	if not ok_q:
@@ -1255,7 +1309,8 @@ func _layout_exterior_tab(br: Rect2) -> void:
 
 
 func _layout_drafts_tab(br: Rect2) -> void:
-	var ren: Variant = kernel.home.renovation
+	var h_dt: Variant = _resolve_bound_home()
+	var ren: Variant = h_dt.renovation
 	var d_arr: Array = ren.drafts as Array
 	var ix := br.position.x + 8.0
 	var iw := br.size.x - 16.0
@@ -1297,7 +1352,8 @@ func _layout_drafts_tab(br: Rect2) -> void:
 
 
 func _layout_project_tab(br: Rect2) -> void:
-	var ren: Variant = kernel.home.renovation
+	var h_pt: Variant = _resolve_bound_home()
+	var ren: Variant = h_pt.renovation
 	var ix := br.position.x + 8.0
 	var iw := br.size.x - 16.0
 	var y := br.position.y + 7.0
@@ -1306,7 +1362,7 @@ func _layout_project_tab(br: Rect2) -> void:
 
 	# Clean 2-pill subtab switch separating Current Build vs Loan & Storage Assets!
 	var esc_n := (ren.temp_escrow_items as Array).size()
-	var loan_n := int(kernel.home.loan_balance)
+	var loan_n := int(h_pt.loan_balance)
 	var assets_lbl := "房贷与仓"
 	if esc_n > 0:
 		assets_lbl = "房贷·收纳%d" % esc_n
@@ -1365,7 +1421,7 @@ func _layout_project_tab(br: Rect2) -> void:
 
 		# Bottom Pre-Start Action Row (right below settlement preview pill)
 		var ay := br.end.y - 28.0
-		var can_loan := (int(kernel.home.loan_balance) == 0)
+		var can_loan := (int(h_pt.loan_balance) == 0)
 		var lw := 76.0
 		var cw := 48.0
 		var sw := iw - lw - cw - 8.0
@@ -1386,8 +1442,9 @@ func _layout_project_tab(br: Rect2) -> void:
 
 
 func _layout_project_assets(br: Rect2, ix: float, iw: float, top_y: float) -> void:
-	var ren: Variant = kernel.home.renovation
-	var has_loan := (int(kernel.home.loan_balance) > 0)
+	var h_pa: Variant = _resolve_bound_home()
+	var ren: Variant = h_pa.renovation
+	var has_loan := (int(h_pa.loan_balance) > 0)
 	# Card 1: No-Interest Loan Repayment
 	var loan_y := top_y
 	var loan_h := 54.0 if _is_compact else 62.0
@@ -1398,9 +1455,9 @@ func _layout_project_assets(br: Rect2, ix: float, iw: float, top_y: float) -> vo
 	# Card 2: Independent Personal Storage Expansion
 	var st_y := loan_y + loan_h + 8.0
 	var st_h := 62.0 if _is_compact else 70.0
-	var next_st := Blueprint.get_next_storage_tier(kernel.home.get_storage_capacity())
+	var next_st := Blueprint.get_next_storage_tier(h_pa.get_storage_capacity())
 	var st_lbl := "扩至 %d格 · %sG" % [int(next_st.get("capacity", 0)), IsleWalletScript.format_number(int(next_st.get("cost", 0)))] if not next_st.is_empty() else "已达最大容量"
-	_add_btn(Rect2(ix + 8.0, st_y + st_h - 28.0, iw - 16.0, 22.0), "upgrade_storage", null, "mint" if (not next_st.is_empty() and kernel.home.stage >= 1) else "locked", false, "package", st_lbl)
+	_add_btn(Rect2(ix + 8.0, st_y + st_h - 28.0, iw - 16.0, 22.0), "upgrade_storage", null, "mint" if (not next_st.is_empty() and h_pa.stage >= 1) else "locked", false, "package", st_lbl)
 
 	# Card 3: Free Temporary Furniture Escrow
 	var esc_y := st_y + st_h + 8.0
@@ -1411,7 +1468,8 @@ func _layout_project_assets(br: Rect2, ix: float, iw: float, top_y: float) -> vo
 
 func _collect_hit_rects() -> Dictionary:
 	var h := {}
-	h["move_home"] = _move_home_rect
+	if _move_home_rect.has_area():
+		h["move_home"] = _move_home_rect
 	h["close"] = _close_rect
 	for ti in range(_tab_rects.size()):
 		h["tab_%d" % ti] = _tab_rects[ti]
@@ -1471,8 +1529,15 @@ func _gui_input(event: InputEvent) -> void:
 			if _layout_dirty:
 				_compute_layout_and_buttons()
 			_kstate.update(self, event, _collect_hit_rects())
-			if _move_home_rect.has_point(mp):
-				kernel.begin_home_relocation()
+			if _move_home_rect.has_area() and _move_home_rect.has_point(mp):
+				if not _can_mutate_bound_home():
+					var ctl_mv := _active_actor_cid()
+					_set_banner("非本屋居民，无法迁移他人住宅" if not ctl_mv.is_empty() else "请先切回操控主角")
+					ValleyPocketUiTheme.play_sfx("deny", kernel if kernel != null else self)
+					queue_redraw()
+					accept_event()
+					return
+				kernel.begin_home_relocation(_resolve_bound_home_id())
 				accept_event()
 				return
 			if _close_rect.has_point(mp) or not _panel_rect.has_point(mp):
@@ -1486,10 +1551,11 @@ func _gui_input(event: InputEvent) -> void:
 						_tab = next_t
 					_pending_procure = {}
 					_set_banner("")
-					if _tab == "drafts" and kernel != null and _get_selected_draft().is_empty() and not (kernel.home.renovation.drafts as Array).is_empty():
-						_selected_draft_id = String(((kernel.home.renovation.drafts as Array)[0] as Dictionary).get("id", ""))
-					if _tab == "project" and kernel != null:
-						_project_subtab = "build" if kernel.home.renovation.has_active_project() else "assets"
+					var h_tab: Variant = _resolve_bound_home()
+					if _tab == "drafts" and h_tab != null and _get_selected_draft().is_empty() and not (h_tab.renovation.drafts as Array).is_empty():
+						_selected_draft_id = String(((h_tab.renovation.drafts as Array)[0] as Dictionary).get("id", ""))
+					if _tab == "project" and h_tab != null:
+						_project_subtab = "build" if h_tab.renovation.has_active_project() else "assets"
 					_refresh_quote_and_preview(false)
 					ValleyPocketUiTheme.play_sfx("tab", self)
 					queue_redraw()
@@ -1509,20 +1575,33 @@ func _gui_input(event: InputEvent) -> void:
 				return
 
 
-func _hero_control_ok() -> bool:
-	## R2-F: renovation payments / materials / procurement / escrow are HERO-PERSONAL player UI
-	## mutations. The kernel ops themselves stay open for the Agent gateway; only this player UI
-	## entry point is gated.
+func _active_actor_cid() -> String:
+	if kernel == null or not is_instance_valid(kernel):
+		return ""
+	var ctl_v: Variant = kernel.get("controlled_cid")
+	return String(ctl_v).strip_edges().to_lower() if ctl_v != null else ""
+
+
+func _can_mutate_bound_home() -> bool:
+	## R2-P2-2 / R2-P1-1: renovation mutations require an actively controlled resident who is
+	## authorized to manage `bound_home_id` (`can_actor_manage_home(controlled_cid, bound_home_id)`).
 	if kernel == null or not is_instance_valid(kernel):
 		return false
-	if kernel.has_method("_require_hero_control"):
-		return bool(kernel.call("_require_hero_control"))
-	var ctl: Variant = kernel.get("controlled_cid")
-	return ctl == null or String(ctl) == "clover"
+	var ctl := _active_actor_cid()
+	if ctl.is_empty():
+		return false
+	var hid_b := _resolve_bound_home_id()
+	if kernel.has_method("can_actor_manage_home"):
+		return bool(kernel.call("can_actor_manage_home", ctl, hid_b))
+	return ctl == "clover"
+
+
+func _hero_control_ok() -> bool:
+	return _can_mutate_bound_home()
 
 
 const MUTATING_ACTIONS: Array[String] = [
-	"save_draft", "apply_cosmetic", "create_project", "draft_approve", "draft_review", "draft_delete",
+	"save_draft", "apply_cosmetic", "create_project", "revise_project", "draft_approve", "draft_review", "draft_delete",
 	"deposit_g", "deposit_g_all", "supply_mat", "procure_confirm", "retry_delivery", "cancel_project",
 	"start_construction", "pay_loan", "pay_loan_all", "upgrade_storage", "withdraw_escrow",
 ]
@@ -1531,10 +1610,16 @@ const MUTATING_ACTIONS: Array[String] = [
 func _handle_button(action: String, payload: Variant) -> void:
 	if kernel == null or action == "noop":
 		return
-	if action in MUTATING_ACTIONS and not _hero_control_ok():
-		_set_banner("请先切回操控主角")
+	if action in MUTATING_ACTIONS and not _can_mutate_bound_home():
+		var ctl_blk := _active_actor_cid()
+		_set_banner("非本屋居民，无法改建" if not ctl_blk.is_empty() else "请先切回操控主角")
 		return
-	var home: Variant = kernel.home
+	var home: Variant = _resolve_bound_home()
+	var hid_b := _resolve_bound_home_id()
+	var act_cid := _active_actor_cid()
+	var pass_cid := "" if act_cid == "clover" else act_cid
+	if home == null or home.renovation == null:
+		return
 	var ren: Variant = home.renovation
 	_set_banner("")
 
@@ -1771,20 +1856,20 @@ func _handle_button(action: String, payload: Variant) -> void:
 			_refresh_quote_and_preview(false)
 			ValleyPocketUiTheme.play_sfx("press", self)
 		"save_draft":
-			var res: Dictionary = kernel.call("renovation_save_draft_op", "", "玩家改建草案", "", _working_bp, _preferred_origin)
+			var res: Dictionary = kernel.call("renovation_save_draft_op", "", "玩家改建草案", "", _working_bp, _preferred_origin, hid_b, pass_cid)
 			_set_banner("已存草案" if bool(res.get("ok", false)) else _reason_zh(String(res.get("reason", ""))))
 			if bool(res.get("ok", false)):
 				_selected_draft_id = String((res.get("draft", {}) as Dictionary).get("id", ""))
 				_layout_dirty = true
 				ValleyPocketUiTheme.play_sfx("confirm", self)
 		"apply_cosmetic":
-			var res: Dictionary = kernel.call("renovation_apply_cosmetic_op", _working_bp)
+			var res: Dictionary = kernel.call("renovation_apply_cosmetic_op", _working_bp, hid_b, pass_cid)
 			_set_banner("外观已焕新" if bool(res.get("ok", false)) else _reason_zh(String(res.get("reason", ""))))
 			if bool(res.get("ok", false)):
 				ValleyPocketUiTheme.play_sfx("confirm", self)
 			_refresh_quote_and_preview(false)
 		"create_project":
-			var res: Dictionary = kernel.call("renovation_create_project_op", "住宅改建工程", _working_bp, _preferred_origin, _move_yard)
+			var res: Dictionary = kernel.call("renovation_create_project_op", "住宅改建工程", _working_bp, _preferred_origin, _move_yard, hid_b)
 			if bool(res.get("ok", false)):
 				_use_loan = false
 				_reconfirm_hash = ""
@@ -1798,7 +1883,7 @@ func _handle_button(action: String, payload: Variant) -> void:
 				_set_banner(_reason_zh(String(res.get("reason", ""))))
 			_refresh_quote_and_preview(false)
 		"revise_project":
-			var res: Dictionary = kernel.call("renovation_revise_project_op", _working_bp, _preferred_origin, _move_yard)
+			var res: Dictionary = kernel.call("renovation_revise_project_op", _working_bp, _preferred_origin, _move_yard, hid_b)
 			if bool(res.get("ok", false)):
 				_reconfirm_hash = ""
 				_reconfirm_quote = {}
@@ -1833,7 +1918,7 @@ func _handle_button(action: String, payload: Variant) -> void:
 					ValleyPocketUiTheme.play_sfx("tab", self)
 					break
 		"draft_approve":
-			var res: Dictionary = kernel.call("renovation_approve_draft_op", String(payload), _move_yard)
+			var res: Dictionary = kernel.call("renovation_approve_draft_op", String(payload), _move_yard, hid_b)
 			if bool(res.get("ok", false)):
 				_use_loan = false
 				_reconfirm_hash = ""
@@ -1860,19 +1945,19 @@ func _handle_button(action: String, payload: Variant) -> void:
 				locked_keys.sort()
 				if not locked_keys.is_empty():
 					rev_comment = ("保留:" + ",".join(locked_keys)).left(120)
-			var res: Dictionary = kernel.call("renovation_review_draft_op", String(pa[0]), dec, rev_comment)
+			var res: Dictionary = kernel.call("renovation_review_draft_op", String(pa[0]), dec, rev_comment, hid_b)
 			_set_banner("已更新状态" if bool(res.get("ok", false)) else _reason_zh(String(res.get("reason", ""))))
 			_layout_dirty = true
 			ValleyPocketUiTheme.play_sfx("press", self)
 		"draft_delete":
-			var res: Dictionary = kernel.call("renovation_delete_draft_op", String(payload))
+			var res: Dictionary = kernel.call("renovation_delete_draft_op", String(payload), hid_b)
 			if bool(res.get("ok", false)):
 				_selected_draft_id = ""
 				_set_banner("已删除草案")
 				ValleyPocketUiTheme.play_sfx("cancel", self)
 				_refresh_quote_and_preview(false)
 		"deposit_g":
-			var res: Dictionary = kernel.call("renovation_deposit_funds_op", int(payload))
+			var res: Dictionary = kernel.call("renovation_deposit_funds_op", int(payload), hid_b, pass_cid)
 			_set_banner("已存专款" if bool(res.get("ok", false)) else _reason_zh(String(res.get("reason", ""))))
 			if bool(res.get("ok", false)):
 				_layout_dirty = true
@@ -1881,7 +1966,7 @@ func _handle_button(action: String, payload: Variant) -> void:
 			if ren.is_preparing():
 				var rem_b := maxi(0, int(ren.active_project["fee_bells"]) - int(ren.active_project["reserve_bells"]))
 				if rem_b > 0:
-					var res: Dictionary = kernel.call("renovation_deposit_funds_op", rem_b)
+					var res: Dictionary = kernel.call("renovation_deposit_funds_op", rem_b, hid_b, pass_cid)
 					_set_banner("专款已存足" if bool(res.get("ok", false)) else _reason_zh(String(res.get("reason", ""))))
 					if bool(res.get("ok", false)):
 						_layout_dirty = true
@@ -1890,7 +1975,7 @@ func _handle_button(action: String, payload: Variant) -> void:
 			if not (payload is Array) or (payload as Array).size() < 2:
 				return
 			var pa := payload as Array
-			var res: Dictionary = kernel.call("renovation_deposit_materials_op", String(pa[0]), int(pa[1]))
+			var res: Dictionary = kernel.call("renovation_deposit_materials_op", String(pa[0]), int(pa[1]), hid_b, pass_cid)
 			_set_banner("已自备 %d 份" % int(res.get("deposited", 0)) if bool(res.get("ok", false)) else _reason_zh(String(res.get("reason", ""))))
 			if bool(res.get("ok", false)):
 				_layout_dirty = true
@@ -1922,14 +2007,14 @@ func _handle_button(action: String, payload: Variant) -> void:
 			if not _pending_procure.is_empty():
 				var mid_c := String(_pending_procure["item_id"])
 				var qty_c := int(_pending_procure["qty"])
-				var res: Dictionary = kernel.call("renovation_commission_procurement_op", mid_c, qty_c)
+				var res: Dictionary = kernel.call("renovation_commission_procurement_op", mid_c, qty_c, hid_b, pass_cid)
 				_pending_procure = {}
 				_layout_dirty = true
 				_set_banner("已代购 %s×%d · %sG" % [String(MAT_SHORT_ZH.get(mid_c, mid_c)), qty_c, IsleWalletScript.format_number(int(res.get("cost", 0)))] if bool(res.get("ok", false)) else _reason_zh(String(res.get("reason", ""))))
 				if bool(res.get("ok", false)):
 					ValleyPocketUiTheme.play_sfx("confirm", self)
 		"retry_delivery":
-			var rd_res: Dictionary = kernel.call("check_and_deliver_house_renovation")
+			var rd_res: Dictionary = kernel.call("check_and_deliver_house_renovation", hid_b)
 			if bool(rd_res.get("delivered", false)):
 				_set_banner("改建已完工交付")
 				ValleyPocketUiTheme.play_sfx("confirm", self)
@@ -1945,7 +2030,7 @@ func _handle_button(action: String, payload: Variant) -> void:
 				_layout_dirty = true
 				ValleyPocketUiTheme.play_sfx("press", self)
 		"cancel_project":
-			var res: Dictionary = kernel.call("renovation_cancel_project_op")
+			var res: Dictionary = kernel.call("renovation_cancel_project_op", hid_b)
 			if bool(res.get("ok", false)):
 				_use_loan = false
 				_loan_project_id = ""
@@ -1957,7 +2042,7 @@ func _handle_button(action: String, payload: Variant) -> void:
 		"start_construction":
 			_sync_loan_toggle_for_active_project()
 			var use_hash := _reconfirm_hash if not _reconfirm_hash.is_empty() else String(ren.active_project.get("quote_hash", ""))
-			var res: Dictionary = kernel.call("renovation_start_construction_op", use_hash, _use_loan)
+			var res: Dictionary = kernel.call("renovation_start_construction_op", use_hash, _use_loan, hid_b, pass_cid)
 			if bool(res.get("ok", false)):
 				_use_loan = false
 				_loan_project_id = ""
@@ -1988,7 +2073,7 @@ func _handle_button(action: String, payload: Variant) -> void:
 					_layout_dirty = true
 					ValleyPocketUiTheme.play_sfx("confirm", self)
 		"upgrade_storage":
-			var res_s: Dictionary = kernel.call("renovation_upgrade_storage_op")
+			var res_s: Dictionary = kernel.call("renovation_upgrade_storage_op", hid_b, pass_cid)
 			_set_banner("扩至 %d 格" % home.get_storage_capacity() if bool(res_s.get("ok", false)) else _reason_zh(String(res_s.get("reason", ""))))
 			if bool(res_s.get("ok", false)):
 				_layout_dirty = true
@@ -1997,7 +2082,7 @@ func _handle_button(action: String, payload: Variant) -> void:
 					ur_s.call("refresh_all_views")
 				ValleyPocketUiTheme.play_sfx("confirm", self)
 		"withdraw_escrow":
-			var res_e: Dictionary = kernel.call("renovation_withdraw_escrow_op", 0, true)
+			var res_e: Dictionary = kernel.call("renovation_withdraw_escrow_op", 0, true, hid_b, pass_cid)
 			_set_banner("已取回 1 件" if bool(res_e.get("ok", false)) else _reason_zh(String(res_e.get("reason", ""))))
 			if bool(res_e.get("ok", false)):
 				_layout_dirty = true
@@ -2006,15 +2091,17 @@ func _handle_button(action: String, payload: Variant) -> void:
 
 
 func _execute_pay_loan(amount: int, op_name: String) -> Dictionary:
-	if kernel == null or kernel.home == null:
+	var home: Variant = _resolve_bound_home()
+	if kernel == null or home == null:
 		return {"ok": false, "reason": "invalid_state"}
+	var act_cid := _active_actor_cid()
+	var pass_cid := "" if act_cid == "clover" else act_cid
 	if kernel.has_method("renovation_pay_loan_op"):
-		return kernel.call("renovation_pay_loan_op", amount) as Dictionary
+		return kernel.call("renovation_pay_loan_op", amount, _resolve_bound_home_id(), pass_cid) as Dictionary
 	if kernel.has_method("_guard_clock_before_economic_op"):
 		var cg: Dictionary = kernel.call("_guard_clock_before_economic_op") as Dictionary
 		if not bool(cg.get("ok", true)):
 			return cg
-	var home: Variant = kernel.home
 	var res: Dictionary = kernel.session.commit_op("player", op_name, func() -> Dictionary:
 		if home.has_method("pay_loan_any"):
 			return home.call("pay_loan_any", amount, kernel.wallet, kernel.nook_miles) as Dictionary
@@ -2090,14 +2177,19 @@ func _draw() -> void:
 	var emb_w := M.draw_rainbow_emblem(self, Vector2(px + pad, roundf(py + pad + (hdr_h - 12.0) * 0.5)), 10.0)
 	M.draw_text(self, f, Vector2(px + pad + emb_w + 8.0, M.text_baseline_y(py + pad, hdr_h, 12 if _is_compact else 14)), "住宅改建", HORIZONTAL_ALIGNMENT_LEFT, 100.0, 12 if _is_compact else 14, M.COL_INK_DEEP, true)
 
-	var total_g: int = int(kernel.wallet.pocket_bells) + int(kernel.wallet.abd_bells)
+	var hdr_cid := _active_actor_cid()
+	var w_hdr: Variant = kernel.call("get_resident_wallet", hdr_cid) if (not hdr_cid.is_empty() and kernel.has_method("get_resident_wallet")) else kernel.wallet
+	if w_hdr == null:
+		w_hdr = kernel.wallet
+	var total_g: int = int(w_hdr.pocket_bells) + int(w_hdr.abd_bells)
 	var g_str := "%sG" % IsleWalletScript.format_number(total_g)
 	var g_w := clampf(M.measure_text_px(g_str, 12) + 46.0, 86.0, 152.0)
 	var wallet_r := Rect2(_close_rect.position.x - g_w - 6.0, py + pad + 1.0, g_w, hdr_h - 2.0)
 	if not _is_compact:
 		M.draw_vent_louvers(self, wallet_r.position.x - 10.0, roundf(py + pad + (hdr_h - 10.0) * 0.5), 5, 10.0)
 	M.draw_badge_pill(self, wallet_r, "coin", g_str)
-	M.draw_icon_keycap(self, _move_home_rect, "home", "住宅迁移", "normal", _kstate.is_pressed("move_home"), _kstate.is_hovered("move_home"))
+	if _move_home_rect.has_area():
+		M.draw_icon_keycap(self, _move_home_rect, "home", "住宅迁移", "normal", _kstate.is_pressed("move_home"), _kstate.is_hovered("move_home"))
 	M.draw_icon_keycap(self, _close_rect, "close", "", "normal", _kstate.is_pressed("close"), _kstate.is_hovered("close"))
 	M.draw_engraved_groove(self, px + pad, py + pad + hdr_h + 4.0, _panel_rect.size.x - pad * 2.0)
 
@@ -2109,8 +2201,8 @@ func _draw() -> void:
 			draw_texture_rect(tex, _preview_rect.grow(-3.0), false)
 	var pbp := _get_preview_blueprint()
 	var pv_area := int(roundf(Blueprint.compute_total_indoor_area_m2(pbp)))
-	var pv_badge := ("帐篷 · %dm²" % pv_area) if bool(pbp.get("is_tent", false)) else ("%d×%d · %d层 · %dm²" % [int(pbp["footprint_w"]), int(pbp["footprint_h"]), int(pbp["floors"]), pv_area])
-	var pv_bw := clampf(M.measure_text_px(pv_badge, 12) + 46.0, 74.0, _preview_rect.size.x - 38.0)
+	var pv_badge := (("帐篷·%dm²" if _is_compact else "帐篷 · %dm²") % pv_area) if bool(pbp.get("is_tent", false)) else (("%d×%d·%d层·%dm²" if _is_compact else "%d×%d · %d层 · %dm²") % [int(pbp["footprint_w"]), int(pbp["footprint_h"]), int(pbp["floors"]), pv_area])
+	var pv_bw := clampf(M.measure_text_px(pv_badge, 12) + (36.0 if _is_compact else 46.0), 74.0, _preview_rect.size.x - 34.0)
 	M.draw_badge_pill(self, Rect2(_preview_rect.position.x + 5.0, _preview_rect.position.y + 5.0, pv_bw, 19.0), "home", pv_badge)
 
 	# Left Column Bottom: Interactive 2D Blueprint Map
@@ -2118,7 +2210,8 @@ func _draw() -> void:
 	_draw_floorplan_schematic(f, _floorplan_rect, pbp)
 
 	# Right Column Tabs
-	var ren: Variant = kernel.home.renovation
+	var h_dr: Variant = _resolve_bound_home()
+	var ren: Variant = h_dr.renovation
 	for ti in range(TABS.size()):
 		var td := TABS[ti]
 		var tid := String(td["id"])
@@ -2483,7 +2576,8 @@ func _draw_exterior_info(f: Font, br: Rect2) -> void:
 
 
 func _draw_drafts_info(f: Font, br: Rect2) -> void:
-	var ren: Variant = kernel.home.renovation
+	var h_di: Variant = _resolve_bound_home()
+	var ren: Variant = h_di.renovation
 	var ix := br.position.x + 8.0
 	var iw := br.size.x - 16.0
 	var d_arr: Array = ren.drafts as Array
@@ -2546,7 +2640,8 @@ static func _sorted_material_keys(req_m: Dictionary, res_m: Dictionary) -> Array
 
 
 func _draw_project_info(f: Font, br: Rect2) -> void:
-	var ren: Variant = kernel.home.renovation
+	var h_pi: Variant = _resolve_bound_home()
+	var ren: Variant = h_pi.renovation
 	var ix := br.position.x + 8.0
 	var iw := br.size.x - 16.0
 	var sub_h := 20.0 if _is_compact else 22.0
@@ -2676,8 +2771,9 @@ func _draw_project_info(f: Font, br: Rect2) -> void:
 
 
 func _draw_project_assets_info(f: Font, br: Rect2, ix: float, iw: float, top_y: float) -> void:
-	var ren: Variant = kernel.home.renovation
-	var loan_b := int(kernel.home.loan_balance)
+	var h_ai: Variant = _resolve_bound_home()
+	var ren: Variant = h_ai.renovation
+	var loan_b := int(h_ai.loan_balance)
 	# Card 1: Loan Status
 	var loan_h := 54.0 if _is_compact else 62.0
 	M.draw_cozy_card(self, Rect2(ix, top_y, iw, loan_h), Color("#FDF4EC") if loan_b > 0 else Color("#F4F8F4"), Color("#E6C4AA") if loan_b > 0 else Color("#B8D4BE"), Color("#E2DAC8"), 4.0)
@@ -2691,8 +2787,8 @@ func _draw_project_assets_info(f: Font, br: Rect2, ix: float, iw: float, top_y: 
 	var st_y := top_y + loan_h + 8.0
 	var st_h := 62.0 if _is_compact else 70.0
 	M.draw_cozy_card(self, Rect2(ix, st_y, iw, st_h), Color("#F6F1E4"), Color("#D8CEB9"), Color("#E2DAC8"), 4.0)
-	var used_s := int(kernel.home.get_storage_used_count())
-	var cap_s := int(kernel.home.get_storage_capacity())
+	var used_s := int(h_ai.get_storage_used_count())
+	var cap_s := int(h_ai.get_storage_capacity())
 	M.draw_text(self, f, Vector2(ix + 10.0, st_y + 18.0), "个人仓储", HORIZONTAL_ALIGNMENT_LEFT, 80.0, 12, M.COL_INK_DEEP, true)
 	M.draw_text(self, f, Vector2(ix + iw - 90.0, st_y + 18.0), "%d / %d格" % [used_s, cap_s], HORIZONTAL_ALIGNMENT_RIGHT, 80.0, 12, M.COL_ACCENT_TEXT)
 	M.draw_segmented_meter(self, Rect2(ix + 10.0, st_y + 24.0, iw - 20.0, 10.0), clampf(float(used_s) / float(maxi(1, cap_s)), 0.0, 1.0), 12, M.COL_METER)

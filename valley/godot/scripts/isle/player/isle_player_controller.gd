@@ -750,7 +750,7 @@ func _unhandled_input(event: InputEvent) -> void:
 				else:
 					disarm_building_press()
 			elif was_tap and not camera_framing_only:
-				var thit := raycast_indoor_floor_from_screen(st.position, 0.0) if interior_walk != null else raycast_terrain_from_screen(st.position)
+				var thit := raycast_indoor_floor_from_screen(st.position, 0.0) if _use_indoor_floor_raycast() else raycast_terrain_from_screen(st.position)
 				if bool(thit.get("ok", false)):
 					world_left_clicked.emit(st.position, thit)
 			if _touch_points.size() < 2:
@@ -894,7 +894,7 @@ func _unhandled_input(event: InputEvent) -> void:
 				if camera_rig.is_mouse_peeking:
 					camera_rig.end_mouse_peek(mb.shift_pressed)
 				if not camera_framing_only and not was_drag and elapsed_ms <= RMB_CLICK_MAX_MS:
-					var rhit := raycast_indoor_floor_from_screen(mb.position, 0.0) if interior_walk != null else raycast_terrain_from_screen(mb.position)
+					var rhit := raycast_indoor_floor_from_screen(mb.position, 0.0) if _use_indoor_floor_raycast() else raycast_terrain_from_screen(mb.position)
 					if bool(rhit.get("ok", false)):
 						world_right_clicked.emit(mb.position, rhit)
 		elif not camera_framing_only and mb.button_index == MOUSE_BUTTON_LEFT:
@@ -907,7 +907,8 @@ func _unhandled_input(event: InputEvent) -> void:
 			if mb.pressed:
 				if _touch_pan_active or not _touch_points.is_empty() or Time.get_ticks_msec() < _suppress_touch_click_until_ms:
 					return
-				var lhit := raycast_indoor_floor_from_screen(mb.position, 0.0) if interior_walk != null else raycast_terrain_from_screen(mb.position)
+				var use_in_ray := _use_indoor_floor_raycast()
+				var lhit := raycast_indoor_floor_from_screen(mb.position, 0.0) if use_in_ray else raycast_terrain_from_screen(mb.position)
 				if not bool(lhit.get("ok", false)):
 					return
 				var now_lmb_ms := Time.get_ticks_msec()
@@ -917,7 +918,7 @@ func _unhandled_input(event: InputEvent) -> void:
 				lhit["is_double_click"] = is_fast_dbl
 				## R2-S: verify hero control RIGHT NOW (never wait for the next frame's
 				## `rod_hold_enabled` refresh, which a control switch may not have applied yet).
-				if rod_hold_enabled and interior_walk == null and swim_field == null and is_hero_key_interaction_allowed():
+				if rod_hold_enabled and not use_in_ray and swim_field == null and is_hero_key_interaction_allowed():
 					_hover_mouse_pos = mb.position
 					_has_hover_mouse_pos = true
 					_lmb_down_pos = mb.position
@@ -1059,6 +1060,19 @@ func _tick_camera_pan(delta: float) -> void:
 			camera_rig.pan_by_input(cam_pan, Input.is_key_pressed(KEY_SHIFT), delta)
 
 
+func _use_indoor_floor_raycast() -> bool:
+	if interior_walk != null:
+		return true
+	var p: Variant = get_parent()
+	if p != null and p.has_method("is_interior_active") and bool(p.call("is_interior_active")):
+		return true
+	if game != null and game.get("isle_kernel") != null:
+		var gk: Variant = game.get("isle_kernel")
+		if gk.has_method("is_interior_active") and bool(gk.call("is_interior_active")):
+			return true
+	return false
+
+
 func _tick_hover_picking() -> void:
 	if input_blocked or camera_framing_only or not _has_hover_mouse_pos:
 		return
@@ -1079,5 +1093,5 @@ func _tick_hover_picking() -> void:
 		_hover_last_cam_pos = camera_rig.locked_target_pos
 		_hover_last_cam_yaw = camera_rig.current_yaw_offset_deg
 		_hover_last_cam_step = camera_rig.pixel_scale_step
-	var hhit := raycast_indoor_floor_from_screen(_hover_mouse_pos, 0.0) if interior_walk != null else raycast_terrain_from_screen(_hover_mouse_pos)
+	var hhit := raycast_indoor_floor_from_screen(_hover_mouse_pos, 0.0) if _use_indoor_floor_raycast() else raycast_terrain_from_screen(_hover_mouse_pos)
 	world_hovered.emit(_hover_mouse_pos, hhit)

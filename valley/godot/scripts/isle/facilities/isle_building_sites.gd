@@ -69,19 +69,31 @@ static func is_clearable_wild(ex: Dictionary) -> bool:
 	return false
 
 
-static func extract_building_rects(tile_map: IsleTileMapScript, exclude_player_home: bool = false) -> Array[Rect2i]:
+static func extract_building_rects(
+	tile_map: IsleTileMapScript,
+	exclude_player_home: bool = false,
+	exclude_placement_id: String = ""
+) -> Array[Rect2i]:
 	## Single-pass O(P) pre-extraction of <= 15 building rects for fast site scans (100x-500x speedup).
+	## When exclude_placement_id is provided, excludes ONLY that exact placement so sibling player homes
+	## continue to enforce neighbor spacing against each other!
 	var out: Array[Rect2i] = []
 	if tile_map == null:
 		return out
-	for pv in tile_map.placements.values():
+	var ex_pid := exclude_placement_id.strip_edges()
+	for pk in tile_map.placements.keys():
+		var pv: Variant = tile_map.placements[pk]
 		if not (pv is Dictionary):
 			continue
 		var pd := pv as Dictionary
-		var pk := String(pd.get("kind", ""))
-		if exclude_player_home and (pk == "player_tent" or pk == "player_house"):
+		var pk_kind := String(pd.get("kind", ""))
+		var pid := String(pd.get("id", pk)).strip_edges()
+		if not ex_pid.is_empty():
+			if pid == ex_pid:
+				continue
+		elif exclude_player_home and (pk_kind == "player_tent" or pk_kind == "player_house"):
 			continue
-		if BUILDING_KIND_SET.has(pk):
+		if BUILDING_KIND_SET.has(pk_kind):
 			out.append(Rect2i(int(pd.get("cx", 0)), int(pd.get("cz", 0)), maxi(1, int(pd.get("w", 1))), maxi(1, int(pd.get("h", 1)))))
 	return out
 

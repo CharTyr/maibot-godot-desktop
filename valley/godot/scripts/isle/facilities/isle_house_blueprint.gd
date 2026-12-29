@@ -1703,7 +1703,8 @@ static func check_outdoor_footprint_site(
 	tgt_w: int,
 	tgt_h: int,
 	allow_clear_wild: bool = true,
-	blueprint := {}
+	blueprint := {},
+	exclude_placement_id: String = ""
 ) -> Dictionary:
 	## Validates whether a `tgt_w x tgt_h` house at `(origin_cx, origin_cz)` fits cleanly on tile_map,
 	## allowing overlap with the existing player home footprint `(cur_cx, cur_cz, cur_w, cur_h)` and
@@ -1724,9 +1725,11 @@ static func check_outdoor_footprint_site(
 	if plaza_apron.intersects(site_with_porch):
 		conflicts.append({"kind": "plaza", "cell": [po.x, po.y], "label": "与广场前庭重叠"})
 
-	# Check spacing against OTHER buildings (exclude player's own tent/house!)
+	# Check spacing against OTHER buildings (excluding ONLY this home's own placement when renovating/relocating!)
 	var pad_rect := Rect2i(origin_cx - 1, origin_cz - 1, tgt_w + 2, tgt_h + 3)
-	for br in IsleBuildingSitesScript.extract_building_rects(tile_map, true):
+	var ex_pid := exclude_placement_id.strip_edges()
+	var legacy_ex_player := ex_pid.is_empty() and cur_cx >= 0 and cur_w > 0 and cur_h > 0
+	for br in IsleBuildingSitesScript.extract_building_rects(tile_map, legacy_ex_player, ex_pid):
 		if pad_rect.intersects(br):
 			conflicts.append({"kind": "building", "cell": [br.position.x, br.position.y], "label": "与邻近建筑过近"})
 
@@ -1764,7 +1767,10 @@ static func check_outdoor_footprint_site(
 			var ex := tile_map.get_any_placement_at(tx, tz)
 			if not ex.is_empty():
 				var ek := String(ex.get("kind", ""))
-				if ek in ["player_tent", "player_house"]:
+				var ex_id := String(ex.get("id", "")).strip_edges()
+				var is_own_home := (not ex_pid.is_empty() and ex_id == ex_pid) \
+					or (legacy_ex_player and ek in ["player_tent", "player_house"] and cur_rect.has_point(Vector2i(tx, tz)))
+				if is_own_home:
 					continue
 				if dz >= 0 and allow_clear_wild and IsleBuildingSitesScript.is_clearable_wild(ex) and not ex.get("meta", {}).get("locked", false) and not ex.get("meta", {}).get("player_planted", false):
 					wild_cells.append(Vector2i(tx, tz))
@@ -1796,7 +1802,9 @@ static func check_outdoor_footprint_site(
 		var beach := ground == IsleTileMapScript.Ground.BEACH and base_el == 1 and height == 0
 		if not level_grass and not beach:
 			continue
-		if tile_map.get_walkable_land(dtx, dtz) or String(dex.get("kind", "")) in ["player_tent", "player_house"]:
+		var dex_is_own := (not ex_pid.is_empty() and String(dex.get("id", "")).strip_edges() == ex_pid) \
+			or (legacy_ex_player and String(dex.get("kind", "")) in ["player_tent", "player_house"] and cur_rect.has_point(Vector2i(dtx, dtz)))
+		if tile_map.get_walkable_land(dtx, dtz) or dex_is_own:
 			center_door_ok = true
 	if not center_door_ok:
 		conflicts.append({"kind": "doorway_blocked", "cell": [mid_x, origin_cz + tgt_h], "label": "正门出口无法通行"})
@@ -1820,7 +1828,8 @@ static func validate_and_quote(
 	cur_w: int,
 	cur_h: int,
 	db: IsleContentDBScript,
-	preferred_origin: Vector2i = Vector2i(-999, -999)
+	preferred_origin: Vector2i = Vector2i(-999, -999),
+	exclude_placement_id: String = ""
 ) -> Dictionary:
 	## Complete validation + conflict analysis + suggested site adjustment + deterministic quote!
 	var cur := normalize_blueprint(current_bp_raw)
@@ -1873,7 +1882,7 @@ static func validate_and_quote(
 		tgt.exterior.wing_mode == "rear_t" or change_kind == "structural" or fw != cur_w or fh != cur_h or use_origin != cur_origin
 	)
 	if needs_site_check:
-		site_chk = check_outdoor_footprint_site(tile_map, use_origin.x, use_origin.y, cur_origin.x, cur_origin.y, cur_w, cur_h, fw, fh, true, tgt)
+		site_chk = check_outdoor_footprint_site(tile_map, use_origin.x, use_origin.y, cur_origin.x, cur_origin.y, cur_w, cur_h, fw, fh, true, tgt, exclude_placement_id)
 		if not bool(site_chk["ok"]):
 			# Search nearby 1-tile shifts to offer an actionable alternative
 			var shift_cands: Array[Vector2i] = [
@@ -1882,7 +1891,7 @@ static func validate_and_quote(
 			]
 			for sh in shift_cands:
 				var sc := cur_origin + sh
-				var alt := check_outdoor_footprint_site(tile_map, sc.x, sc.y, cur_origin.x, cur_origin.y, cur_w, cur_h, fw, fh, true, tgt)
+				var alt := check_outdoor_footprint_site(tile_map, sc.x, sc.y, cur_origin.x, cur_origin.y, cur_w, cur_h, fw, fh, true, tgt, exclude_placement_id)
 				if bool(alt["ok"]):
 					suggested_origin = [sc.x, sc.y]
 					suggestions.append({"kind": "shift_origin", "origin": suggested_origin, "label": "可将宅基微调至 (%d, %d) 避开障碍" % [sc.x, sc.y]})

@@ -20,6 +20,8 @@ signal companion_settings_requested()
 signal follow_resident_requested(vid: String, follow: bool)
 signal control_resident_requested(vid: String, take: bool)
 signal create_resident_requested()
+signal move_home_requested(vid: String, target_home_id: String)
+signal build_home_requested(move_resident_cid: String)
 signal closed()
 
 const PERSONALITY_ZH := {
@@ -67,6 +69,14 @@ var _cfg_rect: Rect2 = Rect2()
 var _follow_rect: Rect2 = Rect2()
 var _control_rect: Rect2 = Rect2()
 var _add_resident_rect: Rect2 = Rect2()
+var _build_home_rect: Rect2 = Rect2()
+var _move_home_rect: Rect2 = Rect2()
+var _move_picker_open: bool = false
+var _move_page: int = 0
+var _move_prev_rect: Rect2 = Rect2()
+var _move_next_rect: Rect2 = Rect2()
+var _move_choice_hits: Array[Dictionary] = []
+var _selected_create_home_id: String = "home_clover"
 var _page_prev_rect: Rect2 = Rect2()
 var _page_next_rect: Rect2 = Rect2()
 var _list_page: int = 0
@@ -130,6 +140,90 @@ func _dual_resident_ids() -> Array[String]:
 			if not out_rs.is_empty():
 				return out_rs
 	return ["clover", "starter_uchi"]
+
+
+func _can_build_new_home() -> bool:
+	if not _is_dual_resident_mode():
+		return false
+	if onboarding != null and String(onboarding.get("phase")) != "active":
+		return false
+	if kernel != null and is_instance_valid(kernel):
+		var sess: Variant = kernel.get("session")
+		if sess != null and (bool(sess.get("read_only")) or bool(sess.get("commit_unknown_locked"))):
+			return false
+		var ieval: Variant = kernel.get("island_eval")
+		if ieval != null and not bool(ieval.get("island_designer_unlocked")):
+			return false
+		if kernel.has_method("list_player_home_ids"):
+			var ph_ids: Array = kernel.call("list_player_home_ids") as Array
+			if ph_ids.size() >= 8:
+				return false
+	return true
+
+
+func _resident_home_id(vid: String) -> String:
+	if kernel != null and is_instance_valid(kernel) and kernel.has_method("get_resident_home_id"):
+		return String(kernel.call("get_resident_home_id", vid)).strip_edges()
+	return "home_partner_cabin" if vid == "starter_uchi" else "home_clover"
+
+
+func _resident_home_display_name(vid: String) -> String:
+	var hid := _resident_home_id(vid)
+	if kernel != null and is_instance_valid(kernel) and kernel.has_method("get_home_display_name"):
+		var hn := String(kernel.call("get_home_display_name", hid)).strip_edges()
+		if not hn.is_empty():
+			return hn
+	return "搭档小屋" if hid == "home_partner_cabin" else "主宅"
+
+
+func _eligible_move_homes(vid: String) -> Array[String]:
+	var out: Array[String] = []
+	if kernel == null or not is_instance_valid(kernel):
+		return out
+	var hs: Variant = kernel.get("homes")
+	var tm: Variant = kernel.get("tile_map")
+	if hs == null or tm == null:
+		return out
+	var cur_hid := _resident_home_id(vid)
+	var is_mgr := (vid == "starter_uchi")
+	var ord_v: Variant = hs.get("order")
+	if not (ord_v is Array):
+		return out
+	for hid_v in (ord_v as Array):
+		var hid := String(hid_v).strip_edges()
+		if hid.is_empty() or hid == cur_hid:
+			continue
+		var hent: Dictionary = hs.call("get_home_entry", hid) as Dictionary
+		var hkind := String(hent.get("kind", ""))
+		var hpid := String(hent.get("placement_id", "")).strip_edges()
+		if hpid.is_empty() or not (tm.placements as Dictionary).has(hpid):
+			continue
+		if hkind == "partner_cabin":
+			if not is_mgr or bool(hent.get("cabin_pending", false)):
+				continue
+			out.append(hid)
+		elif hkind == "player_home":
+			out.append(hid)
+	return out
+
+
+func get_selected_create_home_id() -> String:
+	if kernel != null and is_instance_valid(kernel) and kernel.get("homes") != null:
+		var hs: Variant = kernel.get("homes")
+		if not _selected_create_home_id.is_empty() and bool(hs.call("has_home", _selected_create_home_id)):
+			var ent: Dictionary = hs.call("get_home_entry", _selected_create_home_id) as Dictionary
+			if String(ent.get("kind", "")) == "player_home" and not String(ent.get("placement_id", "")).is_empty():
+				return _selected_create_home_id
+		var sel_hid := _resident_home_id(_selected_vid)
+		if not sel_hid.is_empty() and bool(hs.call("has_home", sel_hid)):
+			var sent: Dictionary = hs.call("get_home_entry", sel_hid) as Dictionary
+			if String(sent.get("kind", "")) == "player_home" and not String(sent.get("placement_id", "")).is_empty():
+				return sel_hid
+	return "home_clover"
+
+
+func set_selected_create_home_id(home_id: String) -> void:
+	_selected_create_home_id = home_id.strip_edges()
 
 
 func _can_create_resident() -> bool:
@@ -258,6 +352,11 @@ func open_modal(focus_vid: String = "") -> void:
 	if sel_i >= 4:
 		_list_page = sel_i / 4
 	_selected_ugc_slot = 0
+	_move_picker_open = false
+	_move_page = 0
+	_move_prev_rect = Rect2()
+	_move_next_rect = Rect2()
+	_move_choice_hits.clear()
 	_layout_dirty = true
 	_compute_layout()
 	ValleyPocketUiTheme.play_sfx("open", self)
@@ -270,6 +369,11 @@ func close_modal(immediate: bool = false) -> void:
 	is_open = false
 	_tile_hits.clear()
 	_ugc_hits.clear()
+	_move_choice_hits.clear()
+	_move_picker_open = false
+	_move_page = 0
+	_move_prev_rect = Rect2()
+	_move_next_rect = Rect2()
 	_kstate.reset(self)
 	if immediate:
 		IsleMotionScript.cancel_motion(self, true, false)
@@ -410,7 +514,7 @@ func _compute_layout() -> void:
 			ph = minf(vs.y - 16.0, 324.0 if is_tiny else (336.0 if not is_desk else 356.0))
 		else:
 			pw = minf(vs.x - 16.0, 412.0 if is_tiny else (436.0 if not is_desk else 468.0))
-			ph = minf(vs.y - 16.0, 232.0 if not is_desk else 258.0)
+			ph = minf(vs.y - 16.0, 268.0 if not is_desk else 294.0)
 	else:
 		pw = minf(vs.x - 16.0, 516.0 if is_tiny else (596.0 if not is_desk else (760.0 if vs.x >= 800.0 else 616.0)))
 		ph = minf(vs.y - 16.0, 336.0 if not is_desk else (456.0 if vs.y >= 490.0 else 380.0))
@@ -423,12 +527,22 @@ func _compute_layout() -> void:
 	var cw := 26.0 if not is_desk else 28.0
 	var ch := 24.0 if not is_desk else 26.0
 	_close_rect = Rect2(roundf(px + pw - pad - cw), roundf(py + (hdr_h - ch) * 0.5), cw, ch)
+	var hdr_right_x := _close_rect.position.x
+	var hdr_gap := 8.0 if is_desk else 6.0
 	if dual and _can_create_resident():
 		var add_w := 92.0 if is_desk else 86.0
-		var add_h := ch
-		_add_resident_rect = Rect2(roundf(_close_rect.position.x - 8.0 - add_w), roundf(py + (hdr_h - add_h) * 0.5), add_w, add_h)
+		_add_resident_rect = Rect2(roundf(hdr_right_x - hdr_gap - add_w), roundf(py + (hdr_h - ch) * 0.5), add_w, ch)
+		hdr_right_x = _add_resident_rect.position.x
 	else:
 		_add_resident_rect = Rect2()
+	if dual and _can_build_new_home():
+		var bh_w := 78.0 if is_desk else 74.0
+		_build_home_rect = Rect2(roundf(hdr_right_x - hdr_gap - bh_w), roundf(py + (hdr_h - ch) * 0.5), bh_w, ch)
+	else:
+		_build_home_rect = Rect2()
+	_move_home_rect = Rect2()
+	_move_prev_rect = Rect2()
+	_move_next_rect = Rect2()
 	_page_prev_rect = Rect2()
 	_page_next_rect = Rect2()
 	_lcd_rect = Rect2(roundf(px + pad), roundf(py + hdr_h + 8.0), roundf(pw - pad * 2.0), roundf(ph - hdr_h - pad - 8.0))
@@ -478,18 +592,29 @@ func _collect_hit_rects() -> Dictionary:
 	## R2-X: the gift keycap is only hit-tested when it actually has area AND is really drawn.
 	## In dual-resident mode Clover never gets a gift keycap, so an invisible rectangle must not
 	## swallow hover / press state.
-	if not _selected_vid.is_empty() and _cta_rect.has_area() and not (_is_dual_resident_mode() and _selected_vid == "clover"):
+	var picker_hides_actions := _is_dual_resident_mode() and _move_picker_open
+	if not picker_hides_actions and not _selected_vid.is_empty() and _cta_rect.has_area() and not (_is_dual_resident_mode() and _selected_vid == "clover"):
 		hits["cta"] = _cta_rect
-	if _chat_rect.has_area():
+	if not picker_hides_actions and _chat_rect.has_area():
 		hits["chat"] = _chat_rect
-	if _cfg_rect.has_area():
+	if not picker_hides_actions and _cfg_rect.has_area():
 		hits["cfg"] = _cfg_rect
-	if _follow_rect.has_area():
+	if not picker_hides_actions and _follow_rect.has_area():
 		hits["follow"] = _follow_rect
-	if _control_rect.has_area():
+	if not picker_hides_actions and _control_rect.has_area():
 		hits["control"] = _control_rect
 	if _add_resident_rect.has_area():
 		hits["add_res"] = _add_resident_rect
+	if _build_home_rect.has_area():
+		hits["build_home"] = _build_home_rect
+	if _move_home_rect.has_area():
+		hits["move_home"] = _move_home_rect
+	for i in range(_move_choice_hits.size()):
+		hits["mv_choice_%d" % i] = _move_choice_hits[i]["rect"]
+	if _move_prev_rect.has_area():
+		hits["mv_prev"] = _move_prev_rect
+	if _move_next_rect.has_area():
+		hits["mv_next"] = _move_next_rect
 	if _page_prev_rect.has_area():
 		hits["page_prev"] = _page_prev_rect
 	if _page_next_rect.has_area():
@@ -504,6 +629,16 @@ func _gui_input(event: InputEvent) -> void:
 	if event is InputEventMouseButton and (event as InputEventMouseButton).pressed:
 		var mb := event as InputEventMouseButton
 		if mb.button_index == MOUSE_BUTTON_WHEEL_DOWN or mb.button_index == MOUSE_BUTTON_WHEEL_UP:
+			var mp_w := mb.position
+			if _is_dual_resident_mode() and _move_picker_open and _lcd_rect.has_point(mp_w):
+				var elig_w := _eligible_move_homes(_selected_vid)
+				var per_mv := _move_picker_per_page()
+				var mv_pages := maxi(1, ceili(float(elig_w.size()) / float(maxi(1, per_mv))))
+				if mv_pages > 1:
+					_move_page = clampi(_move_page + (1 if mb.button_index == MOUSE_BUTTON_WHEEL_DOWN else -1), 0, mv_pages - 1)
+					queue_redraw()
+					accept_event()
+					return
 			var ids_w := _dual_resident_ids()
 			if _is_dual_resident_mode() and ids_w.size() > 4:
 				var pages_w := ceili(float(ids_w.size()) / 4.0)
@@ -530,6 +665,50 @@ func _gui_input(event: InputEvent) -> void:
 			create_resident_requested.emit()
 			accept_event()
 			return
+		if _build_home_rect.has_area() and _build_home_rect.has_point(mp):
+			ValleyPocketUiTheme.play_sfx("confirm", self)
+			close_modal(true)
+			build_home_requested.emit("")
+			accept_event()
+			return
+		if _move_prev_rect.has_area() and _move_prev_rect.has_point(mp):
+			_move_page = maxi(0, _move_page - 1)
+			ValleyPocketUiTheme.play_sfx("tab", self)
+			queue_redraw()
+			accept_event()
+			return
+		if _move_next_rect.has_area() and _move_next_rect.has_point(mp):
+			var elig_np := _eligible_move_homes(_selected_vid)
+			var mv_pages_n := maxi(1, ceili(float(elig_np.size()) / float(maxi(1, _move_picker_per_page()))))
+			_move_page = mini(mv_pages_n - 1, _move_page + 1)
+			ValleyPocketUiTheme.play_sfx("tab", self)
+			queue_redraw()
+			accept_event()
+			return
+		for mch in _move_choice_hits:
+			if (mch["rect"] as Rect2).has_point(mp):
+				var chosen_hid := String(mch["home_id"])
+				_move_picker_open = false
+				_move_page = 0
+				ValleyPocketUiTheme.play_sfx("confirm", self)
+				move_home_requested.emit(_selected_vid, chosen_hid)
+				queue_redraw()
+				accept_event()
+				return
+		if _move_home_rect.has_area() and _move_home_rect.has_point(mp):
+			var elig := _eligible_move_homes(_selected_vid)
+			if elig.size() == 1:
+				_move_picker_open = false
+				_move_page = 0
+				ValleyPocketUiTheme.play_sfx("confirm", self)
+				move_home_requested.emit(_selected_vid, elig[0])
+			elif elig.size() >= 2:
+				_move_picker_open = not _move_picker_open
+				_move_page = 0
+				ValleyPocketUiTheme.play_sfx("tab", self)
+			queue_redraw()
+			accept_event()
+			return
 		if _page_prev_rect.has_area() and _page_prev_rect.has_point(mp):
 			_list_page = maxi(0, _list_page - 1)
 			ValleyPocketUiTheme.play_sfx("tab", self)
@@ -547,6 +726,8 @@ func _gui_input(event: InputEvent) -> void:
 			if (th["rect"] as Rect2).has_point(mp):
 				_selected_vid = String(th["vid"])
 				_selected_ugc_slot = 0
+				_move_picker_open = false
+				_move_page = 0
 				ValleyPocketUiTheme.play_sfx("tab", self)
 				queue_redraw()
 				accept_event()
@@ -558,31 +739,32 @@ func _gui_input(event: InputEvent) -> void:
 				queue_redraw()
 				accept_event()
 				return
-		if _chat_rect.has_area() and _chat_rect.has_point(mp):
+		var picker_blocks := _is_dual_resident_mode() and _move_picker_open
+		if not picker_blocks and _chat_rect.has_area() and _chat_rect.has_point(mp):
 			ValleyPocketUiTheme.play_sfx("confirm", self)
 			close_modal()
 			companion_chat_requested.emit()
 			accept_event()
 			return
-		if _cfg_rect.has_area() and _cfg_rect.has_point(mp):
+		if not picker_blocks and _cfg_rect.has_area() and _cfg_rect.has_point(mp):
 			ValleyPocketUiTheme.play_sfx("tab", self)
 			close_modal()
 			companion_settings_requested.emit()
 			accept_event()
 			return
-		if _follow_rect.has_area() and _follow_rect.has_point(mp):
+		if not picker_blocks and _follow_rect.has_area() and _follow_rect.has_point(mp):
 			ValleyPocketUiTheme.play_sfx("confirm", self)
 			follow_resident_requested.emit(_selected_vid, not is_camera_following_resident(_selected_vid))
 			queue_redraw()
 			accept_event()
 			return
-		if _control_rect.has_area() and _control_rect.has_point(mp):
+		if not picker_blocks and _control_rect.has_area() and _control_rect.has_point(mp):
 			ValleyPocketUiTheme.play_sfx("confirm", self)
 			control_resident_requested.emit(_selected_vid, not _is_controlling_resident(_selected_vid))
 			queue_redraw()
 			accept_event()
 			return
-		if not _selected_vid.is_empty():
+		if not picker_blocks and not _selected_vid.is_empty():
 			var is_camper := (not _is_dual_resident_mode()) and (villagers != null and not villagers.roster.has(_selected_vid))
 			var self_gift_blocked := _is_dual_resident_mode() and _selected_vid == "clover"
 			if _cta_rect.has_area() and _cta_rect.has_point(mp) and not self_gift_blocked:
@@ -605,6 +787,10 @@ func _draw() -> void:
 		_compute_layout()
 	_tile_hits.clear()
 	_ugc_hits.clear()
+	_move_choice_hits.clear()
+	_move_home_rect = Rect2()
+	_move_prev_rect = Rect2()
+	_move_next_rect = Rect2()
 	var f := M.get_body_font()
 	if f == null:
 		return
@@ -627,9 +813,12 @@ func _draw() -> void:
 	hx += ew + 7.0
 	M.draw_text(self, f, Vector2(hx, M.text_baseline_y(_panel_rect.position.y, hdr_h, 12)), hdr, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
 	if is_desk:
-		var vent_anchor_x := _add_resident_rect.position.x if _add_resident_rect.has_area() else _close_rect.position.x
+		var vent_anchor_x := _build_home_rect.position.x if _build_home_rect.has_area() else (_add_resident_rect.position.x if _add_resident_rect.has_area() else _close_rect.position.x)
 		M.draw_vent_louvers(self, vent_anchor_x - 10.0, roundf(y_mid - 5.0), 5, 10.0)
 	M.draw_engraved_groove(self, _panel_rect.position.x + 10.0, roundf(_panel_rect.position.y + hdr_h), _panel_rect.size.x - 20.0)
+	if _build_home_rect.has_area():
+		var face_bh := M.draw_keycap(self, _build_home_rect, "normal", _kstate.is_pressed("build_home"), _kstate.is_hovered("build_home"))
+		M.draw_text(self, f, Vector2(face_bh.position.x, M.text_baseline_y(face_bh.position.y, face_bh.size.y, 12)), M.fit_text_px("+ 建新屋", face_bh.size.x - 4.0, 12), HORIZONTAL_ALIGNMENT_CENTER, face_bh.size.x, 12, M.COL_INK_DEEP)
 	if _add_resident_rect.has_area():
 		var face_add := M.draw_keycap(self, _add_resident_rect, "mint", _kstate.is_pressed("add_res"), _kstate.is_hovered("add_res"))
 		var add_lbl := "+ 新增居民"
@@ -637,16 +826,29 @@ func _draw() -> void:
 		M.draw_text(self, f, Vector2(face_add.position.x, M.text_baseline_y(face_add.position.y, face_add.size.y, add_fs)), M.fit_text_px(add_lbl, face_add.size.x - 4.0, add_fs), HORIZONTAL_ALIGNMENT_CENTER, face_add.size.x, add_fs, M.COL_ON_INK)
 	M.draw_icon_keycap(self, _close_rect, "close", "", "normal", _kstate.is_pressed("close"), _kstate.is_hovered("close"))
 
-	# Single Recessed LCD split by 1px vertical hairline
+	# Single Recessed LCD split by 1px vertical hairline (hidden while full-width move-home picker subview is open)
 	M.draw_lcd_screen(self, _lcd_rect, false, true)
 	var div_x := _lcd_rect.position.x + _left_w
-	M.draw_hairline(self, div_x, _lcd_rect.position.y + 8.0, _lcd_rect.size.y - 16.0, true)
+	if not (dual and _move_picker_open):
+		M.draw_hairline(self, div_x, _lcd_rect.position.y + 8.0, _lcd_rect.size.y - 16.0, true)
 
 	var reg: ValleyCharacterRegistry = ValleyCharacterRegistry.get_shared(catalog)
 	if dual:
 		_draw_dual_resident_card(f, reg, div_x, is_desk)
 	else:
 		_draw_legacy_roster_card(f, reg, div_x, is_desk)
+
+
+func _move_picker_per_page() -> int:
+	var is_desk := (_ui_tier == M.TIER_DESKTOP)
+	var pad_p := 12.0 if is_desk else 8.0
+	var hdr_h := 24.0 if is_desk else 22.0
+	var y_pick := _lcd_rect.position.y + pad_p + hdr_h + 8.0
+	var avail_h := _lcd_rect.end.y - pad_p - y_pick
+	var row_h := 26.0 if is_desk else 24.0
+	var row_gap := 5.0 if is_desk else 4.0
+	var nav_h := (22.0 if is_desk else 20.0) + 6.0
+	return maxi(2, int(floor((avail_h - nav_h + row_gap) / (row_h + row_gap))))
 
 
 func _draw_dual_resident_card(f: Font, reg: ValleyCharacterRegistry, div_x: float, is_desk: bool) -> void:
@@ -656,6 +858,59 @@ func _draw_dual_resident_card(f: Font, reg: ValleyCharacterRegistry, div_x: floa
 
 	var vdef := db.get_villager_def(_selected_vid) if db != null else {}
 	var disp_name := _resident_display_name(_selected_vid)
+	var elig_top := _eligible_move_homes(_selected_vid)
+	if elig_top.size() < 2:
+		_move_picker_open = false
+		_move_page = 0
+	if _move_picker_open and elig_top.size() >= 2:
+		# R2-P3-2: Full-LCD-width single-column move-home picker with pagination so even max-length
+		# 24-CJK-char home names render with 0 truncation and 0 overlap at both 1320x828 and 540x360!
+		_page_prev_rect = Rect2()
+		_page_next_rect = Rect2()
+		var pad_p := 12.0 if is_desk else 8.0
+		var px0 := _lcd_rect.position.x + pad_p
+		var pw_p := _lcd_rect.size.x - pad_p * 2.0
+		var py0 := _lcd_rect.position.y + pad_p
+		var hdr_h := 24.0 if is_desk else 22.0
+		var mv_w := 52.0
+		_move_home_rect = Rect2(roundf(px0 + pw_p - mv_w), roundf(py0), mv_w, hdr_h)
+		var face_mv := M.draw_keycap(self, _move_home_rect, "mint", _kstate.is_pressed("move_home"), _kstate.is_hovered("move_home") or true)
+		M.draw_text(self, f, Vector2(face_mv.position.x, M.text_baseline_y(face_mv.position.y, face_mv.size.y, 12)), "收起", HORIZONTAL_ALIGNMENT_CENTER, face_mv.size.x, 12, M.COL_ON_INK)
+		var title_mv := "选择新住所 · %s" % disp_name
+		M.draw_text(self, f, Vector2(px0, M.text_baseline_y(py0, hdr_h, 12)), M.fit_text_px(title_mv, maxf(80.0, pw_p - mv_w - 8.0), 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
+		M.draw_hairline(self, px0, py0 + hdr_h + 3.0, pw_p)
+
+		var y_pick := py0 + hdr_h + 8.0
+		var bot_lim := _lcd_rect.end.y - pad_p
+		var avail_h := bot_lim - y_pick
+		var row_h := 26.0 if is_desk else 24.0
+		var row_gap := 5.0 if is_desk else 4.0
+		var nav_h := 22.0 if is_desk else 20.0
+		var fits_all := float(elig_top.size()) * row_h + float(maxi(0, elig_top.size() - 1)) * row_gap <= avail_h
+		var per_pg := elig_top.size() if fits_all else maxi(2, int(floor((avail_h - nav_h - 6.0 + row_gap) / (row_h + row_gap))))
+		var mv_pages := maxi(1, ceili(float(elig_top.size()) / float(per_pg)))
+		_move_page = clampi(_move_page, 0, mv_pages - 1)
+		var start_m := _move_page * per_pg
+		var end_m := mini(elig_top.size(), start_m + per_pg)
+		for ci in range(end_m - start_m):
+			var ch_hid := elig_top[start_m + ci]
+			var ch_rect := Rect2(roundf(px0), roundf(y_pick + float(ci) * (row_h + row_gap)), pw_p, row_h)
+			var ch_key := "mv_choice_%d" % ci
+			var ch_face := M.draw_keycap(self, ch_rect, "normal", _kstate.is_pressed(ch_key), _kstate.is_hovered(ch_key))
+			var ch_nm := String(kernel.call("get_home_display_name", ch_hid)) if (kernel != null and kernel.has_method("get_home_display_name")) else "住宅"
+			M.draw_text(self, f, Vector2(ch_face.position.x + 8.0, M.text_baseline_y(ch_face.position.y, ch_face.size.y, 12)), M.fit_text_px(ch_nm, ch_face.size.x - 16.0, 12), HORIZONTAL_ALIGNMENT_LEFT, ch_face.size.x - 16.0, 12, M.COL_INK_DEEP)
+			_move_choice_hits.append({"rect": ch_rect, "home_id": ch_hid})
+		if mv_pages > 1:
+			var rows_m := end_m - start_m
+			var nav_y := y_pick + float(rows_m) * row_h + float(maxi(0, rows_m - 1)) * row_gap + 6.0
+			var nav_w := 28.0
+			_move_prev_rect = Rect2(roundf(px0), roundf(nav_y), nav_w, nav_h)
+			_move_next_rect = Rect2(roundf(px0 + pw_p - nav_w), roundf(nav_y), nav_w, nav_h)
+			M.draw_icon_keycap(self, _move_prev_rect, "chevron_left", "", "normal", _kstate.is_pressed("mv_prev"), _kstate.is_hovered("mv_prev"))
+			M.draw_icon_keycap(self, _move_next_rect, "chevron_right", "", "normal", _kstate.is_pressed("mv_next"), _kstate.is_hovered("mv_next"))
+			var mv_pg_lbl := "%d/%d" % [_move_page + 1, mv_pages]
+			M.draw_text(self, f, Vector2(px0 + nav_w, M.text_baseline_y(nav_y, nav_h, 12)), mv_pg_lbl, HORIZONTAL_ALIGNMENT_CENTER, pw_p - nav_w * 2.0, 12, M.COL_SCREEN_DIM)
+		return
 	var ai_live := _is_ai_online(_selected_vid)
 	var loc_lbl := "在线协作" if ai_live else _resident_activity_label(_selected_vid)
 	loc_lbl = loc_lbl.replace("海岛", "家园")
@@ -780,6 +1035,20 @@ func _draw_dual_resident_card(f: Font, reg: ValleyCharacterRegistry, div_x: floa
 	else:
 		M.draw_colored_led(self, Vector2(st_r.position.x + 9.0, roundf(st_r.position.y + (pill_h - 6.0) * 0.5)), true, M.COL_GOLD, Color("#FFF7CC"))
 	M.draw_text(self, f, Vector2(st_r.position.x + 21.0, M.text_baseline_y(st_r.position.y, pill_h, 12)), M.fit_text_px(loc_lbl, rw - 28.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT if ai_live else Color("#6C4F1A"))
+
+	# Housing row: displays resident's current home name + crisp "搬家" action when other built homes exist
+	var y_home := pill_y + pill_h + (6.0 if is_desk else 5.0)
+	var home_row_h := 24.0 if is_desk else 22.0
+	var elig_homes := elig_top
+	var home_lbl := "住所·" + _resident_home_display_name(_selected_vid)
+	var home_lbl_w := rw
+	if not elig_homes.is_empty():
+		var mv_w := 46.0
+		_move_home_rect = Rect2(roundf(rx + rw - mv_w), roundf(y_home), mv_w, home_row_h)
+		home_lbl_w = maxf(48.0, rw - mv_w - 4.0)
+		var face_mv := M.draw_keycap(self, _move_home_rect, "normal", _kstate.is_pressed("move_home"), _kstate.is_hovered("move_home"))
+		M.draw_text(self, f, Vector2(face_mv.position.x, M.text_baseline_y(face_mv.position.y, face_mv.size.y, 12)), "搬家", HORIZONTAL_ALIGNMENT_CENTER, face_mv.size.x, 12, M.COL_INK_DEEP)
+	M.draw_text(self, f, Vector2(rx, M.text_baseline_y(y_home, home_row_h, 12)), M.fit_text_px(home_lbl, home_lbl_w, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
 
 	# Row 1: camera follow / player control (both are explicit intent; a tile click is only a view).
 	if _follow_rect.has_area():

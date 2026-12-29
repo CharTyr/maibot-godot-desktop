@@ -1320,8 +1320,12 @@ class TestMcpAndPackagerAndLinter(unittest.TestCase):
         m4_errs = linter.check_m4_catalog_capability_rpc_sdk_parity(vroot)
         self.assertEqual(m4_errs, [], f"M4b parity errors: {m4_errs}")
 
-        # 2. All 6 consolidated capabilities (5 singleplayer + tabletop) must exist with exact schema parity
-        expected_verbs = {"tend", "share_meal", "social_cue", "sketch_studio", "curate_space", "tabletop"}
+        # 2. All consolidated capabilities (5 singleplayer + tabletop + Phase 4A/4B multi-home/indoor/renovation) must exist with exact schema parity
+        expected_verbs = {
+            "tend", "share_meal", "social_cue", "sketch_studio", "curate_space", "tabletop",
+            "home_invite", "home_respond", "move_home", "renovation",
+            "enter_home", "leave_home", "go_room", "sit", "read_book",
+        }
         self.assertEqual(set(MaiValleyResidentClient.ISLE_VERB_SCHEMAS.keys()), expected_verbs)
         self.assertEqual(set(mcp.VERB_SCHEMAS.keys()), expected_verbs)
         self.assertEqual(MaiValleyResidentClient.ISLE_VERB_SCHEMAS, mcp.VERB_SCHEMAS)
@@ -1910,12 +1914,15 @@ class TestMcpAndPackagerAndLinter(unittest.TestCase):
             "walk", "pickup", "buy_display", "sell_pocket", "talk", "gift", "edit_document", "manage_pocket",
             "chop_tree", "hit_rock", "craft_diy", "wear", "wear_design", "clear_design",
             "eat_meal", "set_rest", "cast_line", "enter_water", "exit_water", "dive",
+            "enter_home", "leave_home", "go_room", "sit", "read_book",
+            "set_light", "store_item", "decorate",
+            "home_invite", "home_respond", "move_home", "renovation",
         )
         for expected in phase3b_shared:
             self.assertIn(expected, res_verbs)
             self.assertIn(expected, uchi_verbs)
             self.assertIn(expected, clover_verbs)
-        for forbidden in ("order_display", "arrange_display", "place_partner_cabin", "start_activity", "set_light", "fish", "decorate"):
+        for forbidden in ("order_display", "arrange_display", "place_partner_cabin", "start_activity", "fish"):
             self.assertNotIn(forbidden, res_verbs)
         self.assertNotIn("fish", uchi_verbs)
 
@@ -1927,7 +1934,9 @@ class TestMcpAndPackagerAndLinter(unittest.TestCase):
         self.assertEqual(res_tools["wait_action"]["inputSchema"]["required"], [])
         self.assertNotIn("fish {}", res_tools["act"]["description"])
         self.assertNotIn("fish {}", uchi_tools["act"]["description"])
-        self.assertNotIn("decorate", res_tools["act"]["description"])
+        for doc_tok in ("enter_home", "leave_home", "go_room", "sit", "read_book", "set_light", "store_item", "decorate"):
+            self.assertIn(doc_tok, res_tools["act"]["description"])
+            self.assertIn(doc_tok, uchi_tools["act"]["description"])
 
         # Manager-only, hero-only, & hero_or_manager-only ops rejected locally for created resident
         self.assertEqual(
@@ -2029,6 +2038,78 @@ class TestMcpAndPackagerAndLinter(unittest.TestCase):
                 ("c", "enter_water", {"cx": 5, "cz": 90}),
                 ("c", "dive", {}),
                 ("c", "exit_water", {"cx": 5, "cz": 89}),
+            ],
+        )
+
+    def test_phase4a_housing_and_renovation_mcp_and_sdk_parity(self) -> None:
+        """Phase 4A/4B + P2-7: Verify housing, indoor life, set_light/store_item/decorate, and renovation
+        parity + validation across clover, starter_uchi, res_*, and both."""
+        all_p4_verbs = (
+            "home_invite", "home_respond", "move_home", "renovation",
+            "enter_home", "leave_home", "go_room", "sit", "read_book",
+            "set_light", "store_item", "decorate",
+        )
+        for cid in ("clover", "starter_uchi", "res_000001", "both"):
+            verbs = set(mcp._verbs_for(cid))
+            for v in all_p4_verbs:
+                self.assertIn(v, verbs, f"{v} missing from MCP verbs for {cid}")
+            desc = mcp.tools_for(cid)["act"]["description"]
+            for doc_tok in ("enter_home", "leave_home", "go_room", "sit", "read_book", "home_invite", "home_respond", "move_home", "renovation", "set_light", "store_item", "decorate"):
+                self.assertIn(doc_tok, desc, f"{doc_tok} missing from tools_for({cid}) description")
+
+        self.assertIsNone(mcp.validate_verb_args("res_000001", "home_invite", {"target": "clover", "home_id": "home_000001"}))
+        self.assertEqual(mcp.validate_verb_args("res_000001", "home_invite", {"target": ""})["reason"], "invalid_params")
+        self.assertIsNone(mcp.validate_verb_args("res_000001", "home_respond", {"invite_id": "hinv_0001", "accept": True}))
+        self.assertEqual(mcp.validate_verb_args("res_000001", "home_respond", {"invite_id": "hinv_0001", "accept": "yes"})["reason"], "invalid_params")
+        self.assertIsNone(mcp.validate_verb_args("res_000001", "move_home", {"home_id": "home_000001"}))
+        self.assertIsNone(mcp.validate_verb_args("res_000001", "enter_home", {"home_id": "home_000001", "room_id": "main"}))
+        self.assertIsNone(mcp.validate_verb_args("res_000001", "leave_home", {}))
+        self.assertIsNone(mcp.validate_verb_args("res_000001", "go_room", {"room_id": "back"}))
+        self.assertEqual(mcp.validate_verb_args("res_000001", "go_room", {"room_id": ""})["reason"], "invalid_params")
+        self.assertIsNone(mcp.validate_verb_args("res_000001", "sit", {"uid": "chair_1", "slot": 0}))
+        self.assertEqual(mcp.validate_verb_args("res_000001", "sit", {"uid": "chair_1", "slot": -1})["reason"], "invalid_params")
+        self.assertIsNone(mcp.validate_verb_args("res_000001", "read_book", {"bookshelf_uid": "bs_1", "seat_uid": "chair_1"}))
+        # P2-7: renovation argument validation across all ops
+        self.assertIsNone(mcp.validate_verb_args("res_000001", "renovation", {"op": "observe_renovation", "home_id": "home_clover"}))
+        self.assertIsNone(mcp.validate_verb_args("res_000001", "renovation", {"op": "preview_renovation", "style_family": "cottage", "seed": 42, "count": 2}))
+        self.assertEqual(mcp.validate_verb_args("res_000001", "renovation", {"op": "preview_renovation", "blueprint": "bad"})["reason"], "invalid_params")
+        self.assertIsNone(mcp.validate_verb_args("res_000001", "renovation", {"op": "propose_renovation", "blueprint": {"rooms": {"main": {}}}, "move_yard": False}))
+        self.assertEqual(mcp.validate_verb_args("res_000001", "renovation", {"op": "propose_renovation", "blueprint": {}})["reason"], "invalid_params")
+        self.assertEqual(mcp.validate_verb_args("res_000001", "renovation", {"op": "revise_project", "blueprint": {"rooms": {}}, "move_yard": "yes"})["reason"], "invalid_params")
+        self.assertIsNone(mcp.validate_verb_args("res_000001", "renovation", {"op": "deposit_funds", "home_id": "home_clover", "amount": 500}))
+        self.assertIsNone(mcp.validate_verb_args("res_000001", "renovation", {"op": "deposit_funds", "home_id": "home_clover", "bells": 500}))
+        self.assertEqual(mcp.validate_verb_args("res_000001", "renovation", {"op": "deposit_funds", "amount": 0})["reason"], "invalid_params")
+        self.assertEqual(mcp.validate_verb_args("res_000001", "renovation", {"op": "deposit_funds", "amount": True})["reason"], "invalid_params")
+        self.assertIsNone(mcp.validate_verb_args("res_000001", "renovation", {"op": "deposit_materials", "item_id": "wood_hard", "qty": 3}))
+        self.assertEqual(mcp.validate_verb_args("res_000001", "renovation", {"op": "deposit_materials", "item_id": "", "qty": 3})["reason"], "invalid_params")
+        self.assertEqual(mcp.validate_verb_args("res_000001", "renovation", {"op": "commission_procurement", "item_id": "wood_hard", "qty": 0})["reason"], "invalid_params")
+        self.assertIsNone(mcp.validate_verb_args("res_000001", "renovation", {"op": "start_construction", "use_loan": True, "expected_quote_hash": "abc"}))
+        self.assertEqual(mcp.validate_verb_args("res_000001", "renovation", {"op": "start_construction", "use_loan": "yes"})["reason"], "invalid_params")
+        self.assertEqual(mcp.validate_verb_args("res_000001", "renovation", {"op": "bogus_op"})["reason"], "invalid_params")
+
+        c = MaiValleyResidentClient(port=19780)
+        c.char_id, c.lease_id = "res_000001", "lease_c"
+        captured: list[tuple[str, dict]] = []
+        c.action_submit = lambda verb, args=None, **kw: (captured.append((verb, dict(args or {}))) or {"ok": True})  # type: ignore[method-assign]
+        c.home_invite("starter_uchi", home_id="home_000001", request_id="hi1")
+        c.home_respond("hinv_0001", True, request_id="hr1")
+        c.move_home("home_000001", request_id="mh1")
+        c.renovation("deposit_funds", home_id="home_clover", amount=1200, request_id="rn1")
+        c.renovation("commission_procurement", home_id="home_clover", item_id="wood_hard", qty=4, request_id="rn2")
+        c.store_item("deposit", 0, qty=2, home_id="home_000001", request_id="st1")
+        c.set_light("main", "lamp_1", True, request_id="sl1")
+        c.decorate("main", "stow", uid="chair_1", request_id="dc1")
+        self.assertEqual(
+            captured,
+            [
+                ("home_invite", {"target": "starter_uchi", "home_id": "home_000001"}),
+                ("home_respond", {"invite_id": "hinv_0001", "accept": True}),
+                ("move_home", {"home_id": "home_000001"}),
+                ("renovation", {"op": "deposit_funds", "home_id": "home_clover", "amount": 1200}),
+                ("renovation", {"op": "commission_procurement", "home_id": "home_clover", "item_id": "wood_hard", "qty": 4}),
+                ("store_item", {"mode": "deposit", "slot": 0, "qty": 2, "home_id": "home_000001"}),
+                ("set_light", {"room": "main", "uid": "lamp_1", "on": True}),
+                ("decorate", {"room": "main", "kind": "stow", "uid": "chair_1"}),
             ],
         )
 

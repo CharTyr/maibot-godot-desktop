@@ -10,6 +10,7 @@ const IsleHomeScript = preload("res://scripts/isle/facilities/isle_home.gd")
 const IsleContentDBScript = preload("res://scripts/isle/core/isle_content_db.gd")
 const IsleRoomLayoutScript = preload("res://scripts/isle/world/isle_room_layout.gd")
 const IsleInteriorSpecsScript = preload("res://scripts/isle/world/isle_interior_specs.gd")
+const IsleIndoorWorldScript = preload("res://scripts/isle/core/isle_indoor_world.gd")
 const IsleInteriorWalkScript = preload("res://scripts/isle/world/isle_interior_walk.gd")
 const IsleItemModelForgeScript = preload("res://scripts/isle/world/isle_item_model_forge.gd")
 const ValleyCurtainsScript = preload("res://scripts/valley_curtains.gd")
@@ -47,6 +48,8 @@ var game: Node = null
 var catalog: ValleyCatalog = null
 var db: IsleContentDBScript = null
 var home: IsleHomeScript = null
+var _default_home: IsleHomeScript = null
+var _kernel_ref: Node = null
 var villagers_ref: Variant = null
 var ugc_registry_ref: Variant = null
 var designs_ref: Variant = null
@@ -57,6 +60,7 @@ var _critter_anim_time: float = 0.0
 var camera_rig: Node = null
 
 var is_active: bool = false
+var player_actor_placed: bool = false
 var site_id: String = ""
 var room_id: String = "main"
 var current_spec: Dictionary = {}
@@ -126,6 +130,7 @@ func setup(
 	catalog = p_catalog
 	db = p_db
 	home = p_home
+	_default_home = p_home
 	outdoor_root = p_outdoor_root
 	player_actor = p_actor
 	player_controller = p_controller
@@ -143,9 +148,32 @@ func bind_stage_context(p_villagers: Variant = null, p_ugc_registry: Variant = n
 
 
 func _resolve_kernel() -> Variant:
+	if _kernel_ref != null and is_instance_valid(_kernel_ref):
+		return _kernel_ref
 	if game != null:
 		return game.get("isle_kernel")
 	return null
+
+
+func _resolve_home_for_site(p_site_id: String) -> IsleHomeScript:
+	if IsleInteriorSpecsScript.is_player_home_site(p_site_id):
+		var hid := IsleInteriorSpecsScript.home_id_from_site_id(p_site_id)
+		var k: Variant = _resolve_kernel()
+		if k != null and k.has_method("get_home_by_id"):
+			var resolved := k.call("get_home_by_id", hid) as IsleHomeScript
+			if resolved != null:
+				return resolved
+	return _default_home if _default_home != null else home
+
+
+func _sync_active_home_binding(p_site_id: String) -> void:
+	if IsleInteriorSpecsScript.is_player_home_site(p_site_id):
+		home = _resolve_home_for_site(p_site_id)
+	elif _default_home != null:
+		home = _default_home
+	var dui: Variant = _resolve_interior_decor_ui()
+	if dui != null:
+		dui.set("home", home)
 
 
 func _resolve_villagers() -> Variant:
@@ -176,17 +204,21 @@ func _resolve_interior_decor_ui() -> Variant:
 	return null
 
 
-func enter(p_site_id: String, p_room_id: String = "main", entry: String = "front") -> Dictionary:
+func enter(p_site_id: String, p_room_id: String = "main", entry: String = "front", p_opts: Dictionary = {}) -> Dictionary:
 	if visit_guard.is_valid() and not visit_guard.call(p_site_id, p_room_id):
 		return {"ok":false,"reason":"private_room"}
-	if home == null and p_site_id == "home:player":
+	var is_ph := IsleInteriorSpecsScript.is_player_home_site(p_site_id)
+	_sync_active_home_binding(p_site_id)
+	if home == null and is_ph:
 		return {"ok": false, "reason": "missing_home"}
 	var target_room := p_room_id
-	if p_site_id == "home:player":
+	if is_ph:
 		var unlocked := home.get_unlocked_rooms()
 		if not unlocked.has(target_room):
 			target_room = "main"
 
+	var was_player_placed := player_actor_placed
+	var place_player := bool(p_opts.get("place_player_actor", true))
 	if not is_active:
 		if player_actor != null:
 			_outdoor_return_pos = player_actor.current_anchor_pos
@@ -199,6 +231,7 @@ func enter(p_site_id: String, p_room_id: String = "main", entry: String = "front
 		_disable_outdoor_world()
 
 	is_active = true
+	player_actor_placed = place_player
 	site_id = p_site_id
 	room_id = target_room
 	decor_mode = false
@@ -209,14 +242,23 @@ func enter(p_site_id: String, p_room_id: String = "main", entry: String = "front
 
 	_rebuild_room_scene(true, game != null)
 
-	# Place player safely on indoor walkable floor
+	# Place player safely on indoor walkable floor ONLY when Clover actually enters this room.
+	# NEVER bind `set_interior_walk` (which force-lands swimming & cancels outdoor routes) when
+	# mounting a view-only stage for another resident (`place_player == false`)!
 	var sp := IsleInteriorSpecsScript.get_spawn_pos(current_spec, current_mask_info, entry)
 	sp = walk.clamp_to_nearest_walkable(sp)
 	if player_actor != null:
-		player_actor.clear_pixel_bubble()
-		_place_player_actor(sp, Vector2(0.0, -1.0) if entry == "front" else Vector2(0.0, 1.0))
+		if place_player:
+			player_actor.visible = true
+			player_actor.clear_pixel_bubble()
+			_place_player_actor(sp, Vector2(0.0, -1.0) if entry == "front" else Vector2(0.0, 1.0))
+		else:
+			player_actor.visible = false
 	if player_controller != null and player_controller.has_method("set_interior_walk"):
-		player_controller.call("set_interior_walk", walk)
+		if place_player:
+			player_controller.call("set_interior_walk", walk)
+		elif was_player_placed:
+			player_controller.call("set_interior_walk", null)
 	_apply_indoor_camera_constraints(false)
 	_apply_indoor_environment(true)
 
@@ -229,7 +271,7 @@ func switch_room(new_room_id: String, entry: String = "front") -> Dictionary:
 		return {"ok":false,"reason":"private_room"}
 	if not is_active:
 		return {"ok": false, "reason": "not_in_interior"}
-	if site_id == "home:player" and (home == null or not home.get_unlocked_rooms().has(new_room_id)):
+	if IsleInteriorSpecsScript.is_player_home_site(site_id) and (home == null or not home.get_unlocked_rooms().has(new_room_id)):
 		return {"ok": false, "reason": "room_locked"}
 	if site_id == Cabin.SITE:
 		var connected := false
@@ -248,9 +290,13 @@ func switch_room(new_room_id: String, entry: String = "front") -> Dictionary:
 	_rebuild_room_scene(true, game != null)
 	var sp := walk.clamp_to_nearest_walkable(IsleInteriorSpecsScript.get_spawn_pos(current_spec, current_mask_info, entry))
 	if player_actor != null:
-		player_actor.clear_pixel_bubble()
-		_place_player_actor(sp, Vector2(0.0, -1.0))
-	if player_controller != null and player_controller.has_method("set_interior_walk"):
+		if player_actor_placed:
+			player_actor.visible = true
+			player_actor.clear_pixel_bubble()
+			_place_player_actor(sp, Vector2(0.0, -1.0))
+		else:
+			player_actor.visible = false
+	if player_actor_placed and player_controller != null and player_controller.has_method("set_interior_walk"):
 		player_controller.call("set_interior_walk", walk)
 	_apply_indoor_camera_constraints(decor_mode)
 	_apply_indoor_environment(true)
@@ -278,10 +324,12 @@ func set_outdoor_follow_override(p_follow: bool) -> void:
 		_outdoor_follow = p_follow
 
 
-func exit(p_keep_free_camera: bool = false) -> Dictionary:
+func exit(p_keep_free_camera: bool = false, p_restore_player_pos: bool = true, p_custom_return_pos: Vector3 = Vector3.INF) -> Dictionary:
 	if not is_active:
 		return {"ok": false, "reason": "not_in_interior"}
+	var had_player_placed := player_actor_placed
 	is_active = false
+	player_actor_placed = false
 	decor_mode = false
 	visual_light_preview_idx = -1
 	clear_room_draft_preview()
@@ -291,13 +339,19 @@ func exit(p_keep_free_camera: bool = false) -> Dictionary:
 	_hearth_states.clear()
 
 	_teardown_interior_nodes()
+	_sync_active_home_binding("")
 	_restore_outdoor_world()
 
-	if player_controller != null and player_controller.has_method("set_interior_walk"):
+	var eff_return := p_custom_return_pos if p_custom_return_pos.is_finite() else _outdoor_return_pos
+	# Only detach Clover's interior walk when Clover was actually placed on this stage (or explicitly restoring Clover's outdoor pos).
+	# Exiting a view-only stage back outdoors must NEVER reset or cancel outdoor/swimming Clover's mover!
+	if (had_player_placed or p_restore_player_pos or p_custom_return_pos.is_finite()) and player_controller != null and player_controller.has_method("set_interior_walk"):
 		player_controller.call("set_interior_walk", null)
 	if player_actor != null:
-		player_actor.clear_pixel_bubble()
-		_place_player_actor(_outdoor_return_pos, _outdoor_return_facing)
+		if p_restore_player_pos or p_custom_return_pos.is_finite():
+			player_actor.visible = true
+			player_actor.clear_pixel_bubble()
+			_place_player_actor(eff_return, _outdoor_return_facing)
 	if camera_rig != null:
 		if camera_rig.has_method("clear_indoor_constraints"):
 			camera_rig.call("clear_indoor_constraints", _outdoor_return_zoom, _outdoor_return_peek)
@@ -307,12 +361,12 @@ func exit(p_keep_free_camera: bool = false) -> Dictionary:
 			camera_rig.call("set_follow_actor", false if p_keep_free_camera else _outdoor_follow)
 		if p_keep_free_camera:
 			camera_rig.target_actor = null
-		elif player_actor != null and camera_rig.has_method("snap_immediate"):
+		elif player_actor != null and player_actor.visible and camera_rig.has_method("snap_immediate"):
 			camera_rig.call("snap_immediate", player_actor.current_anchor_pos)
 
 	_apply_indoor_environment(false)
 	interior_changed.emit(false, "", "")
-	return {"ok": true, "return_pos": _outdoor_return_pos}
+	return {"ok": true, "return_pos": eff_return}
 
 
 func reconcile(force_shell_rebuild: bool = false) -> void:
@@ -329,9 +383,9 @@ func reconcile(force_shell_rebuild: bool = false) -> void:
 		current_mask_info = IsleInteriorSpecsScript.build_mask_info(current_spec)
 		_rebuild_furniture_nodes()
 		walk.rebuild(current_mask_info, get_room_items(), db, _collect_indoor_solid_rects())
-		if player_controller != null and player_controller.has_method("set_interior_walk"):
+		if player_actor_placed and player_controller != null and player_controller.has_method("set_interior_walk"):
 			player_controller.call("set_interior_walk", walk)
-		if player_actor != null and not walk.is_point_walkable(player_actor.current_anchor_pos.x, player_actor.current_anchor_pos.z):
+		if player_actor_placed and player_actor != null and not walk.is_point_walkable(player_actor.current_anchor_pos.x, player_actor.current_anchor_pos.z):
 			_place_player_actor(walk.clamp_to_nearest_walkable(player_actor.current_anchor_pos), Vector2(0.0, 1.0))
 
 
@@ -371,7 +425,7 @@ func set_visual_light_preview(preset_idx: int) -> void:
 func get_room_items() -> Array:
 	if site_id == Cabin.SITE:
 		return cabin_items.call(room_id)
-	if site_id == "home:player" and home != null and home.rooms.has(room_id):
+	if IsleInteriorSpecsScript.is_player_home_site(site_id) and home != null and home.rooms.has(room_id):
 		return (home.rooms[room_id] as Dictionary).get("items", []) as Array
 	return _custom_room_items
 
@@ -477,7 +531,7 @@ func get_furniture_entry(uid: String) -> Dictionary:
 func is_furniture_light_on(uid: String) -> bool:
 	if _lamp_states.has(uid):
 		return bool(_lamp_states[uid])
-	if site_id == "home:player" and home != null:
+	if IsleInteriorSpecsScript.is_player_home_site(site_id) and home != null:
 		return home.get_lamp_state(room_id, uid, true)
 	return true
 
@@ -485,7 +539,7 @@ func is_furniture_light_on(uid: String) -> bool:
 func is_furniture_hearth_lit(uid: String) -> bool:
 	if _hearth_states.has(uid):
 		return bool(_hearth_states[uid])
-	if site_id == "home:player" and home != null:
+	if IsleInteriorSpecsScript.is_player_home_site(site_id) and home != null:
 		return home.get_hearth_state(room_id, uid, true)
 	return true
 
@@ -886,7 +940,7 @@ func toggle_window_curtain(win_idx: int, session: Variant = null) -> Dictionary:
 	if win_idx < 0 or win_idx >= wins.size():
 		return {"ok": false, "reason": "invalid_window_index"}
 	var next_closed := not _is_window_closed(win_idx)
-	if site_id == "home:player" and home != null:
+	if IsleInteriorSpecsScript.is_player_home_site(site_id) and home != null:
 		var sess: Variant = session if session != null else _resolve_session()
 		if sess == null:
 			return {"ok": false, "reason": "missing_session"}
@@ -988,13 +1042,13 @@ func has_open_window() -> bool:
 
 
 func is_ceiling_light_on() -> bool:
-	if site_id == "home:player" and home != null:
+	if IsleInteriorSpecsScript.is_player_home_site(site_id) and home != null:
 		return home.is_ceiling_light_on(room_id)
 	return true
 
 
 func apply_ceiling_light_visual(play_sfx: bool = true) -> void:
-	if not is_active or site_id != "home:player" or home == null:
+	if not is_active or not IsleInteriorSpecsScript.is_player_home_site(site_id) or home == null:
 		return
 	var is_on := is_ceiling_light_on()
 	if play_sfx and game != null:
@@ -1010,7 +1064,7 @@ func apply_ceiling_light_visual(play_sfx: bool = true) -> void:
 
 
 func toggle_ceiling_light(session: Variant = null) -> Dictionary:
-	if not is_active or site_id != "home:player" or home == null:
+	if not is_active or not IsleInteriorSpecsScript.is_player_home_site(site_id) or home == null:
 		return {"ok": false, "reason": "not_own_home"}
 	var next_on := not is_ceiling_light_on()
 	var sess: Variant = session if session != null else _resolve_session()
@@ -1072,8 +1126,13 @@ func tick(delta: float) -> void:
 	if _entry_cooldown_s > 0.0:
 		_entry_cooldown_s = maxf(0.0, _entry_cooldown_s - delta)
 		return
-	if decor_mode:
+	if decor_mode or not player_actor.visible or not player_actor_placed:
 		return
+	var k_chk: Variant = _resolve_kernel()
+	var is_ph_tick := IsleInteriorSpecsScript.is_player_home_site(site_id)
+	var follow_clover := true
+	if is_ph_tick and k_chk != null and is_instance_valid(k_chk):
+		follow_clover = IsleIndoorWorldScript.stage_follows_resident(k_chk, "clover")
 	var p := player_actor.current_anchor_pos
 	var p2 := Vector2(p.x, p.z)
 
@@ -1086,7 +1145,13 @@ func tick(delta: float) -> void:
 	if exit_rect.has_area() and exit_rect.has_point(p2) and (pending_kind.is_empty() or pending_kind == "exit_interior"):
 		if player_controller == null or player_controller.call("is_moving"):
 			_entry_cooldown_s = 0.5
-			exit_requested.emit()
+			if follow_clover:
+				exit_requested.emit()
+			elif k_chk != null and is_instance_valid(k_chk):
+				var hl_ex: Variant = k_chk.get("hero_life")
+				if not (hl_ex != null and bool(hl_ex.get("indoors")) and String(hl_ex.get("travel_phase")) == "exit"):
+					if k_chk.has_method("exit_interior_for_clover"):
+						k_chk.call("exit_interior_for_clover")
 			return
 
 	# Check inter-room doorway / stair triggers (never hijack when walking toward furniture or NPCs!)
@@ -1097,7 +1162,16 @@ func tick(delta: float) -> void:
 		if lr.has_area() and lr.has_point(p2) and (pending_kind.is_empty() or pending_kind == "switch_room"):
 			if player_controller == null or player_controller.call("is_moving"):
 				_entry_cooldown_s = 0.5
-				room_switch_requested.emit(String(lk.get("target_room", "main")), String(lk.get("entry", "front")))
+				var tr_s := String(lk.get("target_room", "main"))
+				var ent_s := String(lk.get("entry", "front"))
+				if follow_clover:
+					room_switch_requested.emit(tr_s, ent_s)
+				elif k_chk != null and is_instance_valid(k_chk):
+					var hl_sw: Variant = k_chk.get("hero_life")
+					if not (hl_sw != null and bool(hl_sw.get("indoors")) and String(hl_sw.get("travel_phase")) == "door"):
+						var iw_sw: Variant = k_chk.get("indoor_world")
+						if iw_sw != null:
+							iw_sw.switch_room_for(k_chk, "clover", tr_s, ent_s)
 				return
 
 
@@ -1117,7 +1191,7 @@ static func _compute_shell_signature(spec: Dictionary) -> String:
 
 
 func _resolve_current_spec() -> Dictionary:
-	if site_id == "home:player" and home != null:
+	if IsleInteriorSpecsScript.is_player_home_site(site_id) and home != null:
 		return home.get_room_spec(room_id)
 	return IsleInteriorSpecsScript.site_room_spec(site_id, room_id, _custom_site_ctx)
 
@@ -1275,7 +1349,7 @@ func _collect_indoor_solid_rects() -> Array[Rect2]:
 
 
 func _is_window_closed(win_idx: int) -> bool:
-	if site_id == "home:player" and home != null:
+	if IsleInteriorSpecsScript.is_player_home_site(site_id) and home != null:
 		return home.is_window_curtain_closed(room_id, win_idx)
 	for rec in _window_records:
 		if int(rec.get("idx", -1)) == win_idx:
@@ -1489,7 +1563,7 @@ func _rebuild_furniture_nodes() -> void:
 	_live_bug_nodes.clear()
 	_live_habitats.clear()
 	_furniture_lights.clear()
-	if site_id == "home:player":
+	if IsleInteriorSpecsScript.is_player_home_site(site_id):
 		_lamp_states.clear()
 		_hearth_states.clear()
 	_hearth_flames.clear()
@@ -1794,12 +1868,15 @@ func _apply_indoor_camera_constraints(in_decor: bool) -> void:
 		var shop_span_m := room_w_m + (5.0 if (site_id == Cabin.SITE and room_id == "main") else 3.0)
 		camera_rig.call("set_indoor_constraints", brect, peek_lim, zoom_t, pitch_d, target_y, is_wide_venue, shop_span_m * 16.0, fit_w_m * 16.0, fit_h_m * 16.0)
 	if player_actor != null and camera_rig.has_method("snap_immediate"):
-		camera_rig.call("set_follow_actor", not in_decor)
-		var focus_p: Vector3 = Vector3(0.0, 0.0, 0.25) if in_decor else (camera_rig.call("_target_for_actor") as Vector3)
+		var k_cam: Variant = _resolve_kernel()
+		var keep_free_cam: bool = k_cam != null and String(k_cam.get("view_cid")).strip_edges().is_empty()
+		camera_rig.call("set_follow_actor", false if keep_free_cam else (not in_decor))
+		var focus_p: Vector3 = Vector3(0.0, 0.0, 0.25) if (in_decor or keep_free_cam) else (camera_rig.call("_target_for_actor") as Vector3)
 		var wide_focus := (site_id == Cabin.SITE) or (site_id == "cafe_shop" and float(current_spec.get("width_m", 0.0)) >= 22.0)
 		if wide_focus:
 			focus_p = Vector3.ZERO
-			camera_rig.set_follow_actor(true)
+			if not keep_free_cam:
+				camera_rig.set_follow_actor(true)
 		camera_rig.call("snap_immediate", focus_p)
 
 

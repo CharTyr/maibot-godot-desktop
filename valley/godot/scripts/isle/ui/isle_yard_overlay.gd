@@ -44,14 +44,14 @@ func _process(_delta: float) -> void:
 		return
 	revision = rev
 	var mesh := ImmediateMesh.new()
-	var yards := Yard.derive(tm)
+	var yards := Yard.derive(tm, k.get("homes"))
 	for who in yards:
 		var cells: Dictionary = yards[who].cells
 		if cells.is_empty():
 			continue
 		var mat := StandardMaterial3D.new()
 		mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-		mat.albedo_color = Yard.COLORS[who]
+		mat.albedo_color = Yard.color_for(String(who))
 		mat.cull_mode = BaseMaterial3D.CULL_DISABLED
 		mesh.surface_begin(Mesh.PRIMITIVE_TRIANGLES, mat)
 		for c in cells:

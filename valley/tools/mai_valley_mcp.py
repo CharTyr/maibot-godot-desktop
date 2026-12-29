@@ -22,17 +22,20 @@ RESIDENT_ID_RE = re.compile(r"^[a-z0-9_-]{1,64}$")
 SHARED_VERBS = (
     "edit_document", "talk", "gift", "create_ugc_item", "react", "post_letter",
     "social_cue", "sketch_studio", "curate_space", "tabletop", "decorate",
+    "set_light", "store_item",
     "pickup", "buy_display", "sell_pocket",
     "chop_tree", "hit_rock", "craft_diy",
     "wear", "wear_design", "clear_design",
     "eat_meal", "set_rest", "cast_line",
     "enter_water", "exit_water", "dive",
+    "home_invite", "home_respond", "move_home",
+    "enter_home", "leave_home", "go_room", "sit", "read_book",
+    "renovation",
 )
 HERO = (
-    "set_light",
     "start_activity", "finish_activity", "cancel_activity", "walk",
     "tend", "share_meal",
-    "place_partner_cabin", "store_item", "manage_pocket", "claim_mail",
+    "place_partner_cabin", "manage_pocket", "claim_mail",
     "preview_renovation", "propose_renovation", "contribute_renovation",
 )
 MANAGER = (
@@ -86,6 +89,78 @@ VERB_SCHEMAS = {
             "curate_exhibit": "shared",
             "admire_exhibit": "shared",
         },
+    },
+    "home_invite": {
+        "role": "shared",
+        "required": ["target"],
+        "fields": ["target", "home_id"],
+    },
+    "home_respond": {
+        "role": "shared",
+        "required": ["invite_id", "accept"],
+        "fields": ["invite_id", "accept"],
+    },
+    "move_home": {
+        "role": "shared",
+        "required": ["home_id"],
+        "fields": ["home_id"],
+    },
+    "enter_home": {
+        "role": "shared",
+        "fields": ["home_id", "room_id"],
+    },
+    "leave_home": {
+        "role": "shared",
+        "fields": [],
+    },
+    "go_room": {
+        "role": "shared",
+        "required": ["room_id"],
+        "fields": ["room_id"],
+    },
+    "sit": {
+        "role": "shared",
+        "fields": ["uid", "slot"],
+    },
+    "read_book": {
+        "role": "shared",
+        "fields": ["bookshelf_uid", "seat_uid"],
+    },
+    "renovation": {
+        "role": "shared",
+        "ops": [
+            "observe_renovation",
+            "preview_renovation",
+            "propose_renovation",
+            "deposit_funds",
+            "deposit_materials",
+            "commission_procurement",
+            "revise_project",
+            "cancel_project",
+            "start_construction",
+        ],
+        "required": ["op"],
+        "fields": [
+            "op",
+            "home_id",
+            "blueprint",
+            "title",
+            "note",
+            "draft_id",
+            "preferred_origin",
+            "style_family",
+            "locks",
+            "seed",
+            "count",
+            "bells",
+            "coins",
+            "amount",
+            "item_id",
+            "qty",
+            "expected_quote_hash",
+            "use_loan",
+            "move_yard",
+        ],
     },
     "tabletop": {
         "role": "shared",
@@ -168,9 +243,9 @@ def _verbs_for(cid: str) -> tuple[str, ...]:
         return SHARED_VERBS + HERO
     if cid == "starter_uchi":
         return SHARED_VERBS + MANAGER
-    # Created N-resident (`role == "resident"`, e.g. res_000001): everyday verbs only (no hero/shop-manager ops).
+    # Created N-resident (`role == "resident"`, e.g. res_000001): full shared indoor/outdoor everyday verbs (no hero/shop-manager ops).
     seen_r = []
-    for v in tuple(v for v in SHARED_VERBS if v != "decorate") + RESIDENT_VERBS:
+    for v in SHARED_VERBS + RESIDENT_VERBS:
         if v not in seen_r:
             seen_r.append(v)
     return tuple(seen_r)
@@ -225,6 +300,10 @@ def tools_for(cid: str):
         "sketch_studio {op:inspect/comment/revise/craft, sketch_id, expected_rev?, note?, delta?}（inspect 只读物理遥测；comment/revise 带 rev 乐观锁；craft 仅主角且需在工作台旁并消耗真实材料）；"
         "curate_space {op:curate_exhibit/admire_exhibit/propose_room_layout/propose_yard_layout/advise_renovation/set_cabin_theme, payload}（set_cabin_theme/advise_renovation 仅搭档；propose_room_layout 仅主角；propose_yard_layout 仅主角/搭档；展台仅写入 ugc_registry.exhibition）；"
         "react {reaction} 气泡表情，post_letter {body,title?} 投递信件；"
+        "合住与搬家：home_invite {target, home_id?} 邀请合住，home_respond {invite_id, accept} 由被邀请人亲自回应，move_home {home_id} 迁居；"
+        "多屋室内生活：enter_home {home_id?, room_id?} 进门入室，leave_home {} 出门，go_room {room_id} 换房，sit {uid?, slot?} 落座，read_book {bookshelf_uid?, seat_uid?} 取书阅读，"
+        "在自己住所室内可用 set_light {room, uid?, on} 开关灯、store_item {mode:deposit/withdraw/fridge_deposit/fridge_withdraw, slot, qty?, home_id?} 存取仓储/冰箱、decorate {room, kind:place/move/stow, ...} 布置房间；"
+        "住宅改建共资：renovation {op:observe_renovation/preview_renovation/propose_renovation/deposit_funds/deposit_materials/commission_procurement/revise_project/cancel_project/start_construction, home_id?, ...} 支持任意居民用本人钱包自愿合资；"
         "当 can_talk 为真，talk {text, target?} 和身边的常住居民当面说话（最多100字，附近多人时传 target）；edit_document {text,revision} 更新自己的角色文档。重试同一请求沿用 request_id。"
     )
     if cid == "clover":
@@ -346,9 +425,91 @@ def validate_verb_args(cid: str, verb: str, args: dict):
                 return error("invalid_muted")
         return None
 
+    if verb == "home_invite":
+        if not isinstance(args.get("target"), str) or not args["target"].strip():
+            return error("invalid_params")
+        if "home_id" in args and args["home_id"] is not None and not isinstance(args["home_id"], str):
+            return error("invalid_params")
+        return None
+
+    if verb == "home_respond":
+        if not isinstance(args.get("invite_id"), str) or not args["invite_id"].strip():
+            return error("invalid_params")
+        if type(args.get("accept")) is not bool:
+            return error("invalid_params")
+        return None
+
+    if verb == "move_home":
+        if not isinstance(args.get("home_id"), str) or not args["home_id"].strip():
+            return error("invalid_params")
+        return None
+
+    if verb == "enter_home":
+        if "home_id" in args and args["home_id"] is not None and not isinstance(args["home_id"], str):
+            return error("invalid_params")
+        if "room_id" in args and args["room_id"] is not None and not isinstance(args["room_id"], str):
+            return error("invalid_params")
+        return None
+
+    if verb == "leave_home":
+        return None
+
+    if verb == "go_room":
+        if not isinstance(args.get("room_id"), str) or not args["room_id"].strip():
+            return error("invalid_params")
+        return None
+
+    if verb == "sit":
+        if "uid" in args and args["uid"] is not None and not isinstance(args["uid"], str):
+            return error("invalid_params")
+        if "slot" in args and args["slot"] is not None:
+            if type(args["slot"]) is not int or args["slot"] < 0:
+                return error("invalid_params")
+        return None
+
+    if verb == "read_book":
+        if "bookshelf_uid" in args and args["bookshelf_uid"] is not None and not isinstance(args["bookshelf_uid"], str):
+            return error("invalid_params")
+        if "seat_uid" in args and args["seat_uid"] is not None and not isinstance(args["seat_uid"], str):
+            return error("invalid_params")
+        return None
+
     op = args.get("op")
     if not isinstance(op, str) or op not in schema["ops"]:
         return error("invalid_params")
+    if verb == "renovation":
+        if "home_id" in args and args["home_id"] is not None and not isinstance(args["home_id"], str):
+            return error("invalid_params")
+        if op == "preview_renovation":
+            if "blueprint" in args and args["blueprint"] is not None and not isinstance(args["blueprint"], dict):
+                return error("invalid_params")
+            if "locks" in args and args["locks"] is not None and not isinstance(args["locks"], dict):
+                return error("invalid_params")
+            if "seed" in args and args["seed"] is not None and type(args["seed"]) is not int:
+                return error("invalid_params")
+            if "count" in args and args["count"] is not None and (type(args["count"]) is not int or args["count"] < 1):
+                return error("invalid_params")
+        elif op in ("propose_renovation", "revise_project"):
+            bp_v = args.get("blueprint")
+            if not isinstance(bp_v, dict) or not bp_v:
+                return error("invalid_params")
+            if "move_yard" in args and args["move_yard"] is not None and type(args["move_yard"]) is not bool:
+                return error("invalid_params")
+        elif op == "deposit_funds":
+            raw_amt = args.get("amount", args.get("bells", args.get("coins")))
+            if type(raw_amt) is not int or raw_amt <= 0:
+                return error("invalid_params")
+        elif op in ("deposit_materials", "commission_procurement"):
+            iid = args.get("item_id")
+            qty = args.get("qty")
+            if not isinstance(iid, str) or not iid.strip() or type(qty) is not int or qty <= 0:
+                return error("invalid_params")
+        elif op == "start_construction":
+            if "use_loan" in args and args["use_loan"] is not None and type(args["use_loan"]) is not bool:
+                return error("invalid_params")
+            if "expected_quote_hash" in args and args["expected_quote_hash"] is not None and not isinstance(args["expected_quote_hash"], str):
+                return error("invalid_params")
+        return None
     op_role = schema.get("role_by_op", {}).get(op)
     if op_role == "hero" and cid != "clover":
         return error("wrong_role")
@@ -784,7 +945,7 @@ class _SingleSlot:
             return {"ok": True, **{k: world[k] for k in ("displays", "prices", "inbound", "catalog", "shop", "names", "sales_rooms") if k in world}}
         view = {"ok": True, "char_id": self.cid, **world["scene"]}
         for key in (
-            "name", "role", "home_id", "region", "cabin_pending", "tent_pending", "in_cabin", "cell",
+            "name", "role", "home_id", "homes", "region", "cabin_pending", "tent_pending", "in_cabin", "cell",
             "inventory", "ugc_remaining_today", "ugc_crafted", "known_recipes",
             "cooking_unlocked", "mailbox", "unwatered_flowers_count", "unwatered_crops_count",
             "nearest_unwatered_flora", "document", "wallet", "body", "targets", "fishing_spots",

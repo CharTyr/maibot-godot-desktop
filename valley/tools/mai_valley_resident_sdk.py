@@ -143,6 +143,17 @@ class MaiValleyResidentClient:
     TABLETOP_LICENSES: tuple[str, ...] = ("play_only", "allow_copy", "allow_remix")
     TABLETOP_PLAY_MODES: tuple[str, ...] = ("free", "rules")
     TABLETOP_JOIN_ROLES: tuple[str, ...] = ("seat", "spectator")
+    RENOVATION_OPS: tuple[str, ...] = (
+        "observe_renovation",
+        "preview_renovation",
+        "propose_renovation",
+        "deposit_funds",
+        "deposit_materials",
+        "commission_procurement",
+        "revise_project",
+        "cancel_project",
+        "start_construction",
+    )
 
     ISLE_VERB_SCHEMAS: Dict[str, Dict[str, Any]] = {
         "tend": {
@@ -186,6 +197,78 @@ class MaiValleyResidentClient:
                 "curate_exhibit": "shared",
                 "admire_exhibit": "shared",
             },
+        },
+        "home_invite": {
+            "role": "shared",
+            "required": ["target"],
+            "fields": ["target", "home_id"],
+        },
+        "home_respond": {
+            "role": "shared",
+            "required": ["invite_id", "accept"],
+            "fields": ["invite_id", "accept"],
+        },
+        "move_home": {
+            "role": "shared",
+            "required": ["home_id"],
+            "fields": ["home_id"],
+        },
+        "enter_home": {
+            "role": "shared",
+            "fields": ["home_id", "room_id"],
+        },
+        "leave_home": {
+            "role": "shared",
+            "fields": [],
+        },
+        "go_room": {
+            "role": "shared",
+            "required": ["room_id"],
+            "fields": ["room_id"],
+        },
+        "sit": {
+            "role": "shared",
+            "fields": ["uid", "slot"],
+        },
+        "read_book": {
+            "role": "shared",
+            "fields": ["bookshelf_uid", "seat_uid"],
+        },
+        "renovation": {
+            "role": "shared",
+            "ops": [
+                "observe_renovation",
+                "preview_renovation",
+                "propose_renovation",
+                "deposit_funds",
+                "deposit_materials",
+                "commission_procurement",
+                "revise_project",
+                "cancel_project",
+                "start_construction",
+            ],
+            "required": ["op"],
+            "fields": [
+                "op",
+                "home_id",
+                "blueprint",
+                "title",
+                "note",
+                "draft_id",
+                "preferred_origin",
+                "style_family",
+                "locks",
+                "seed",
+                "count",
+                "bells",
+                "coins",
+                "amount",
+                "item_id",
+                "qty",
+                "expected_quote_hash",
+                "use_loan",
+                "move_yard",
+            ],
         },
         "tabletop": {
             "role": "shared",
@@ -711,10 +794,11 @@ class MaiValleyResidentClient:
             params["control_gen"] = int(cg)
         return self.call("action.resume", params)
 
-    # ---- House Renovation Helpers (Hero Agent: Draft / Preview / Voluntary Contribution) ----
+    # ---- House Renovation & Co-living Helpers ----
     def preview_renovation(
         self,
         *,
+        home_id: str = "",
         blueprint: Optional[Dict[str, Any]] = None,
         style_family: Optional[str] = None,
         locks: Optional[Dict[str, bool]] = None,
@@ -726,6 +810,8 @@ class MaiValleyResidentClient:
         lease_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         args: Dict[str, Any] = {}
+        if home_id:
+            args["home_id"] = str(home_id)
         if blueprint is not None:
             args["blueprint"] = dict(blueprint)
         if style_family is not None:
@@ -747,6 +833,7 @@ class MaiValleyResidentClient:
         blueprint: Dict[str, Any],
         title: str,
         *,
+        home_id: str = "",
         note: str = "",
         draft_id: str = "",
         preferred_origin: Optional[List[int]] = None,
@@ -759,6 +846,8 @@ class MaiValleyResidentClient:
             "title": str(title),
             "note": str(note),
         }
+        if home_id:
+            args["home_id"] = str(home_id)
         if draft_id:
             args["draft_id"] = str(draft_id)
         if preferred_origin is not None:
@@ -770,6 +859,7 @@ class MaiValleyResidentClient:
     def contribute_renovation(
         self,
         *,
+        home_id: str = "",
         bells: int = 0,
         coins: int = 0,
         item_id: str = "",
@@ -779,6 +869,8 @@ class MaiValleyResidentClient:
         lease_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         args: Dict[str, Any] = {}
+        if home_id:
+            args["home_id"] = str(home_id)
         amt = int(coins if coins > 0 else bells)
         if amt > 0:
             args["bells"] = amt
@@ -787,6 +879,190 @@ class MaiValleyResidentClient:
             args["qty"] = int(qty)
         return self.action_submit(
             "contribute_renovation", args, request_id=request_id, epoch=epoch, lease_id=lease_id
+        )
+
+    def home_invite(
+        self,
+        target: str,
+        *,
+        home_id: str = "",
+        request_id: str,
+        epoch: Optional[int] = None,
+        lease_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        args: Dict[str, Any] = {"target": str(target)}
+        if home_id:
+            args["home_id"] = str(home_id)
+        return self.action_submit(
+            "home_invite", args, request_id=request_id, epoch=epoch, lease_id=lease_id
+        )
+
+    def home_respond(
+        self,
+        invite_id: str,
+        accept: bool,
+        *,
+        request_id: str,
+        epoch: Optional[int] = None,
+        lease_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        args: Dict[str, Any] = {"invite_id": str(invite_id), "accept": bool(accept)}
+        return self.action_submit(
+            "home_respond", args, request_id=request_id, epoch=epoch, lease_id=lease_id
+        )
+
+    def move_home(
+        self,
+        home_id: str,
+        *,
+        request_id: str,
+        epoch: Optional[int] = None,
+        lease_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        args: Dict[str, Any] = {"home_id": str(home_id)}
+        return self.action_submit(
+            "move_home", args, request_id=request_id, epoch=epoch, lease_id=lease_id
+        )
+
+    def enter_home(
+        self,
+        *,
+        home_id: str = "",
+        room_id: str = "",
+        request_id: str,
+        epoch: Optional[int] = None,
+        lease_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        args: Dict[str, Any] = {}
+        if home_id:
+            args["home_id"] = str(home_id)
+        if room_id:
+            args["room_id"] = str(room_id)
+        return self.action_submit(
+            "enter_home", args, request_id=request_id, epoch=epoch, lease_id=lease_id
+        )
+
+    def leave_home(
+        self,
+        *,
+        request_id: str,
+        epoch: Optional[int] = None,
+        lease_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        return self.action_submit(
+            "leave_home", {}, request_id=request_id, epoch=epoch, lease_id=lease_id
+        )
+
+    def go_room(
+        self,
+        room_id: str,
+        *,
+        request_id: str,
+        epoch: Optional[int] = None,
+        lease_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        return self.action_submit(
+            "go_room", {"room_id": str(room_id)}, request_id=request_id, epoch=epoch, lease_id=lease_id
+        )
+
+    def sit(
+        self,
+        *,
+        uid: str = "",
+        slot: Optional[int] = None,
+        request_id: str,
+        epoch: Optional[int] = None,
+        lease_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        args: Dict[str, Any] = {}
+        if uid:
+            args["uid"] = str(uid)
+        if slot is not None:
+            args["slot"] = int(slot)
+        return self.action_submit(
+            "sit", args, request_id=request_id, epoch=epoch, lease_id=lease_id
+        )
+
+    def read_book(
+        self,
+        *,
+        bookshelf_uid: str = "",
+        seat_uid: str = "",
+        request_id: str,
+        epoch: Optional[int] = None,
+        lease_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        args: Dict[str, Any] = {}
+        if bookshelf_uid:
+            args["bookshelf_uid"] = str(bookshelf_uid)
+        if seat_uid:
+            args["seat_uid"] = str(seat_uid)
+        return self.action_submit(
+            "read_book", args, request_id=request_id, epoch=epoch, lease_id=lease_id
+        )
+
+    def renovation(
+        self,
+        op: str,
+        *,
+        home_id: str = "",
+        blueprint: Optional[Dict[str, Any]] = None,
+        title: str = "",
+        note: str = "",
+        draft_id: str = "",
+        preferred_origin: Optional[List[int]] = None,
+        style_family: Optional[str] = None,
+        locks: Optional[Dict[str, bool]] = None,
+        seed: Optional[int] = None,
+        count: Optional[int] = None,
+        bells: int = 0,
+        coins: int = 0,
+        amount: int = 0,
+        item_id: str = "",
+        qty: int = 0,
+        expected_quote_hash: str = "",
+        use_loan: bool = False,
+        move_yard: Optional[bool] = None,
+        request_id: str,
+        epoch: Optional[int] = None,
+        lease_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        args: Dict[str, Any] = {"op": str(op)}
+        if home_id:
+            args["home_id"] = str(home_id)
+        if blueprint is not None:
+            args["blueprint"] = dict(blueprint)
+        if title:
+            args["title"] = str(title)
+        if note:
+            args["note"] = str(note)
+        if draft_id:
+            args["draft_id"] = str(draft_id)
+        if preferred_origin is not None:
+            args["preferred_origin"] = list(preferred_origin)
+        if style_family is not None:
+            args["style_family"] = str(style_family)
+        if locks is not None:
+            args["locks"] = dict(locks)
+        if seed is not None:
+            args["seed"] = int(seed)
+        if count is not None:
+            args["count"] = int(count)
+        amt = int(amount if amount > 0 else (coins if coins > 0 else bells))
+        if amt > 0:
+            args["amount"] = amt
+        if item_id:
+            args["item_id"] = str(item_id)
+        if qty > 0:
+            args["qty"] = int(qty)
+        if expected_quote_hash:
+            args["expected_quote_hash"] = str(expected_quote_hash)
+        if use_loan:
+            args["use_loan"] = True
+        if move_yard is not None:
+            args["move_yard"] = bool(move_yard)
+        return self.action_submit(
+            "renovation", args, request_id=request_id, epoch=epoch, lease_id=lease_id
         )
 
     def pickup(
@@ -1953,12 +2229,16 @@ class MaiValleyResidentClient:
         slot: int,
         *,
         qty: int = 1,
+        home_id: Optional[str] = None,
         request_id: str,
         epoch: Optional[int] = None,
         lease_id: Optional[str] = None,
     ) -> Dict[str, Any]:
+        args: Dict[str, Any] = {"mode": str(mode), "slot": int(slot), "qty": int(qty)}
+        if home_id is not None:
+            args["home_id"] = str(home_id)
         return self.action_submit(
-            "store_item", {"mode": str(mode), "slot": int(slot), "qty": int(qty)},
+            "store_item", args,
             request_id=request_id, epoch=epoch, lease_id=lease_id,
         )
 

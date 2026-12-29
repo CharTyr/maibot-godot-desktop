@@ -4,6 +4,7 @@ const Closet = preload("res://scripts/isle/player/isle_closet.gd")
 const Life = preload("res://scripts/isle/social/isle_daily_life.gd")
 const Lines = preload("res://scripts/isle/social/isle_manager_lines.gd")
 const FoodEcology = preload("res://scripts/isle/activities/isle_food_ecology.gd")
+const IndoorWorld = preload("res://scripts/isle/core/isle_indoor_world.gd")
 const HERO := "clover"
 const MANAGER := "starter_uchi"
 const Map = preload("res://scripts/isle/world/isle_tile_map.gd")
@@ -30,6 +31,27 @@ static func earshot_candidates(k: Node, cid: String = HERO) -> Array[String]:
 	var key := cid.strip_edges().to_lower()
 	if key.is_empty():
 		key = HERO
+	var iw: Variant = k.get("indoor_world")
+	# Phase 4B: off-stage OR on-stage residents inside the SAME (home_id, room_id) can talk directly!
+	if iw != null and bool(iw.is_indoors(key)):
+		var hid := String(iw.get_home_id(key))
+		var rid := String(iw.get_room_id(key))
+		var self_pos: Vector3 = (iw.get_presence(key) as Dictionary).get("local_pos", Vector3.ZERO) as Vector3
+		for other in iw.list_residents_in_room(hid, rid):
+			if other == key:
+				continue
+			var opos: Vector3 = (iw.get_presence(other) as Dictionary).get("local_pos", Vector3.ZERO) as Vector3
+			if opos.distance_to(self_pos) <= TALK_DISTANCE:
+				out.append(other)
+		if hid == "home_clover" and rid == "main" and k.is_interior_active() and k.interior_stage != null and k.interior_stage.site_id == "home:player" and k.interior_stage.room_id == "main":
+			for st_other in k.interior_stage._indoor_npc_actors.keys():
+				var os := String(st_other).strip_edges().to_lower()
+				if os == key or out.has(os):
+					continue
+				var oact = k.interior_stage._indoor_npc_actors[st_other]
+				if is_instance_valid(oact) and oact.is_visible_in_tree() and oact.global_position.distance_to(self_pos) <= TALK_DISTANCE:
+					out.append(os)
+		return out
 	var self_actor = _resident_actor_in_scene(k, key)
 	if not is_instance_valid(self_actor) or not self_actor.is_visible_in_tree():
 		return out
@@ -37,6 +59,8 @@ static func earshot_candidates(k: Node, cid: String = HERO) -> Array[String]:
 	for raw_other in all_ids:
 		var other := String(raw_other).strip_edges().to_lower()
 		if other.is_empty() or other == key:
+			continue
+		if iw != null and bool(iw.is_indoors(other)):
 			continue
 		var other_actor = _resident_actor_in_scene(k, other)
 		if is_instance_valid(other_actor) and other_actor.is_visible_in_tree() \
@@ -234,19 +258,20 @@ static func _norm_item_snapshot(it: Dictionary) -> Dictionary:
 	return JSON.parse_string(JSON.stringify(copy)) as Dictionary
 
 
-static func _source(k: Node, args: Dictionary, storage: bool, cid: String = HERO) -> Dictionary:
+static func _source(k: Node, args: Dictionary, storage: bool, cid: String = HERO, target_home: Variant = null) -> Dictionary:
 	if not k.resident_gateway._is_int_like(args.get("slot")) or not args.get("item") is Dictionary:
 		return {}
 	var key := cid.strip_edges().to_lower()
 	if key.is_empty():
 		key = HERO
+	var h_ref: Variant = target_home if target_home != null else k.home
 	var pk: Variant = k.call("get_resident_pockets", key) if k.has_method("get_resident_pockets") else (k.pockets if key == HERO else null)
 	if not storage and pk == null:
 		return {}
 	var index := int(args.slot)
-	if index < 0 or index >= (k.home.storage_items.size() if storage else pk.capacity):
+	if index < 0 or index >= (h_ref.storage_items.size() if storage else pk.capacity):
 		return {}
-	var item: Dictionary = k.home.storage_items[index] if storage else pk.get_slot(index)
+	var item: Dictionary = h_ref.storage_items[index] if storage else pk.get_slot(index)
 	if item.is_empty() or Life.protected(item) or (not storage and pk.equipped_slot == index):
 		return {}
 	if item != args.item and JSON.parse_string(JSON.stringify(item)) != args.item:
@@ -293,78 +318,140 @@ static func is_lamp(k: Node, id: String) -> bool:
 	return id in ["camp_lantern", "furn_desk_lamp", "furn_campfire"] or (k.db.item_has_tag(id, "light") and not k.db.item_has_tag(id, "hearth"))
 
 
-static func set_light(k: Node, args: Dictionary) -> Dictionary:
+static func set_light(k: Node, args: Dictionary, cid: String = HERO) -> Dictionary:
+	var key := cid.strip_edges().to_lower()
+	if key.is_empty():
+		key = HERO
 	var stage = k.interior_stage
-	if not stage.is_active or stage.site_id != "home:player" or args.get("room") != stage.room_id:
+	var iw: Variant = k.get("indoor_world")
+	var hid := ""
+	var rid := ""
+	if iw != null and bool(iw.is_indoors(key)):
+		hid = String(iw.get_home_id(key))
+		rid = String(iw.get_room_id(key))
+	elif key == HERO and k.has_method("is_clover_on_active_stage") and bool(k.call("is_clover_on_active_stage")) and stage != null and IndoorWorld.is_player_home_site(String(stage.site_id)):
+		hid = IndoorWorld.home_id_from_site_id(String(stage.site_id))
+		rid = String(stage.room_id)
+	else:
 		return {"ok": false, "reason": "wrong_location"}
+	if args.has("home_id") and not String(args.get("home_id", "")).strip_edges().is_empty() and String(args.get("home_id", "")).strip_edges() != hid:
+		return {"ok": false, "reason": "wrong_location"}
+	if args.get("room") != rid:
+		return {"ok": false, "reason": "wrong_location"}
+	if k.has_method("get_resident_home_id") and String(k.call("get_resident_home_id", key)).strip_edges() != hid:
+		return {"ok": false, "reason": "not_home_resident"}
 	if not args.get("uid") is String or not args.get("on") is bool:
 		return {"ok": false, "reason": "invalid_params"}
-	var entry: Dictionary = stage.get_furniture_entry(args.uid)
-	if not entry.has("world_pos") or not is_lamp(k, entry.id):
+	var target_home: Variant = k.call("get_home_by_id", hid) if k.has_method("get_home_by_id") else k.home
+	if target_home == null:
+		return {"ok": false, "reason": "unknown_home"}
+	var entry: Dictionary = target_home.find_room_item(rid, String(args.uid))
+	if entry.is_empty() or not is_lamp(k, String(entry.get("id", ""))):
 		return {"ok": false, "reason": "not_light"}
-	var changed: bool = stage.is_furniture_light_on(args.uid) != args.on
+	var prev_on: bool = target_home.get_lamp_state(rid, String(args.uid), true)
+	var changed: bool = prev_on != bool(args.on)
 	if changed:
-		k.home.set_lamp_state(stage.room_id, args.uid, args.on)
-		k.villagers.life.record(k, "light", ("打开" if args.on else "关掉") + k.db.get_item_name(entry.id), {"room":stage.room_id, "uid":args.uid, "on":args.on})
-	return {"ok": true, "uid": args.uid, "is_on": args.on, "changed": changed}
+		target_home.set_lamp_state(rid, String(args.uid), bool(args.on))
+		k.villagers.life.record(k, "light", ("打开" if args.on else "关掉") + k.db.get_item_name(String(entry.id)), {"home_id": hid, "room": rid, "uid": args.uid, "on": args.on}, [key])
+	return {"ok": true, "home_id": hid, "room": rid, "uid": args.uid, "is_on": args.on, "changed": changed}
 
 
 static func decorate(k: Node, args: Dictionary, cid := "clover") -> Dictionary:
 	const Yards = preload("res://scripts/isle/agents/isle_yard_actions.gd")
+	var key := cid.strip_edges().to_lower()
+	if key.is_empty():
+		key = HERO
+	if args.has("home_id") and not String(args.get("home_id", "")).strip_edges().is_empty():
+		var req_hid := String(args.get("home_id", "")).strip_edges()
+		if k.has_method("get_resident_home_id") and String(k.call("get_resident_home_id", key)).strip_edges() != req_hid:
+			return {"ok": false, "reason": "not_home_resident"}
 	if args.get("room") in ["yard:hero", "yard:partner"]:
-		return Yards.apply(k, cid, [args])
-	if cid == "starter_uchi":
+		return Yards.apply(k, key, [args])
+	var iw: Variant = k.get("indoor_world")
+	var in_iw := iw != null and bool(iw.is_indoors(key))
+	if key == "starter_uchi" and not in_iw:
 		return Yards.upstairs(k, args)
 	var stage = k.interior_stage
-	if not stage.is_active or stage.site_id != "home:player" or stage.room_id != args.get("room"):
+	var hid := ""
+	var rid := ""
+	var local_pos := Vector3.ZERO
+	var is_seated_here := false
+	if in_iw:
+		var prec: Dictionary = iw.get_presence(key) as Dictionary
+		hid = String(prec.get("home_id", ""))
+		rid = String(prec.get("room_id", ""))
+		local_pos = prec.get("local_pos", Vector3.ZERO) as Vector3
+		is_seated_here = not (prec.get("seat", {}) as Dictionary).is_empty()
+		if key == HERO and k.has_method("is_clover_on_active_stage") and bool(k.call("is_clover_on_active_stage")) and stage != null and IndoorWorld.home_id_from_site_id(String(stage.site_id)) == hid and stage.room_id == rid:
+			local_pos = k.player_actor.current_anchor_pos
+			is_seated_here = is_seated_here or k._indoor_seated or k.player_actor.is_seated_or_seating() or k.player_actor.is_getting_up()
+	elif key == HERO and k.has_method("is_clover_on_active_stage") and bool(k.call("is_clover_on_active_stage")) and stage != null and IndoorWorld.is_player_home_site(String(stage.site_id)):
+		hid = IndoorWorld.home_id_from_site_id(String(stage.site_id))
+		rid = String(stage.room_id)
+		local_pos = k.player_actor.current_anchor_pos
+		is_seated_here = k._indoor_seated or k.player_actor.is_seated_or_seating() or k.player_actor.is_getting_up()
+	else:
 		return {"ok": false, "reason": "wrong_location"}
-	if k._indoor_seated or k.player_actor.is_seated_or_seating() or k.player_actor.is_getting_up():
+	if k.has_method("get_resident_home_id") and String(k.call("get_resident_home_id", key)).strip_edges() != hid:
+		return {"ok": false, "reason": "not_home_resident"}
+	if args.get("room") != rid:
+		return {"ok": false, "reason": "wrong_location"}
+	if is_seated_here:
 		return {"ok": false, "reason": "occupied"}
+	var target_home: Variant = k.call("get_home_by_id", hid) if k.has_method("get_home_by_id") else k.home
+	if target_home == null or not target_home.rooms.has(rid):
+		return {"ok": false, "reason": "wrong_location"}
 	var kind = args.get("kind")
 	if kind not in ["place", "move", "stow"]:
 		return {"ok": false, "reason": "invalid_params"}
-	var op := {"kind": kind, "room_id": stage.room_id}
+	var op := {"kind": kind, "room_id": rid}
 	if kind != "stow":
-		for key in ["x2", "z2", "rot"]:
-			var value = args.get(key, 0 if key == "rot" else null)
+		for k_f in ["x2", "z2", "rot"]:
+			var value = args.get(k_f, 0 if k_f == "rot" else null)
 			if not k.resident_gateway._is_int_like(value) or absf(value) > 512:
 				return {"ok": false, "reason": "invalid_params"}
-			op[key] = int(value)
+			op[k_f] = int(value)
 		if op.rot not in [0, 45, 90, 135, 180, 225, 270, 315]:
 			return {"ok": false, "reason": "invalid_rot"}
 	var id: String
-	var room_items_live: Array = stage.get_room_items()
-	op["occupied_uids"] = k._sync_runtime_occupied_uids_for_room(stage.room_id)
+	var room_items_live: Array = (target_home.rooms[rid] as Dictionary).get("items", []) as Array
+	op["occupied_uids"] = k._sync_runtime_occupied_uids_for_room(rid, hid)
+	var pk_use: Variant = k.call("get_resident_pockets", key) if k.has_method("get_resident_pockets") else k.pockets
 	if kind == "place":
 		op.source = args.get("source", "pocket")
 		if op.source not in ["pocket", "storage"]:
 			return {"ok": false, "reason": "invalid_source"}
-		var item := _source(k, args, op.source == "storage")
+		var item := _source(k, args, op.source == "storage", key, target_home)
 		if item.is_empty():
 			return {"ok": false, "reason": "item_changed"}
 		id = item.id
 		op.source_idx = int(args.slot)
-		if k.is_home_multiplayer() and k.home_visit != null and k.home_visit.ops.is_indoor_rect_in_use_for_host(stage.room_id, room_items_live, id, int(op.x2), int(op.z2), int(op.rot), ""):
+		if hid == "home_clover" and k.is_home_multiplayer() and k.home_visit != null and k.home_visit.ops.is_indoor_rect_in_use_for_host(rid, room_items_live, id, int(op.x2), int(op.z2), int(op.rot), ""):
 			return {"ok": false, "reason": "occupied"}
 	else:
 		var index := room_items_live.find_custom(func(item): return item.uid == args.get("uid"))
 		if index < 0 or Life.protected(room_items_live[index]):
 			return {"ok": false, "reason": "item_changed"}
-		for gj in k.home.room_item_group_indices(room_items_live, index, k.db):
+		for gj in target_home.room_item_group_indices(room_items_live, index, k.db):
 			if gj != index and Life.protected(room_items_live[gj]):
 				return {"ok": false, "reason": "protected_surface"}
-		if k.is_home_multiplayer() and k.home_visit != null:
-			if k.home_visit.ops.is_indoor_group_in_use_for_host(stage.room_id, room_items_live, index):
+		if hid == "home_clover" and k.is_home_multiplayer() and k.home_visit != null:
+			if k.home_visit.ops.is_indoor_group_in_use_for_host(rid, room_items_live, index):
 				return {"ok": false, "reason": "occupied"}
-			if kind == "move" and k.home_visit.ops.is_indoor_rect_in_use_for_host(stage.room_id, room_items_live, String(room_items_live[index].id), int(op.x2), int(op.z2), int(op.rot), String(room_items_live[index].uid)):
+			if kind == "move" and k.home_visit.ops.is_indoor_rect_in_use_for_host(rid, room_items_live, String(room_items_live[index].id), int(op.x2), int(op.z2), int(op.rot), String(room_items_live[index].uid)):
 				return {"ok": false, "reason": "occupied"}
 		op.uid = room_items_live[index].uid
 		id = room_items_live[index].id
-	var pos: Vector3 = k.player_actor.current_anchor_pos
-	var result: Dictionary = k.home.apply_interior_op(op, k.pockets, k.db, k.IsleRoomLayoutScript.world_to_cell2(pos.x, pos.z), k.tile_map, k.nook_miles)
+	var result: Dictionary = target_home.apply_interior_op(op, pk_use, k.db, k.IsleRoomLayoutScript.world_to_cell2(local_pos.x, local_pos.z), k.tile_map, k.nook_miles)
 	if result.ok:
+		if iw != null:
+			iw.invalidate_room_walk(hid, rid)
 		if kind == "place" and k.has_method("sync_decor_placed_peak"):
 			k.call("sync_decor_placed_peak")
 		var label: String = {"place":"摆好", "move":"挪动", "stow":"收起"}[kind]
-		k.villagers.life.record(k, "decorate", label + k.db.get_item_name(id), {"room": stage.room_id, "kind": kind, "item_id": id})
+		k.villagers.life.record(k, "decorate", label + k.db.get_item_name(id), {"home_id": hid, "room": rid, "kind": kind, "item_id": id}, [key])
+		var out_d := result.duplicate(true)
+		out_d["home_id"] = hid
+		out_d["room"] = rid
+		return out_d
 	return result.duplicate(true)

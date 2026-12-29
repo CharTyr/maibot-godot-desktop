@@ -93,28 +93,28 @@ static func local_need(k: Node, task: String, cid: String = "clover") -> bool:
 	var avail_funds: int = int(wl.pocket_bells) + int(wl.abd_bells)
 	if missing and (not k.villagers.cabin.stock.has(need_tool_id) or avail_funds < House.CASH_BUFFER + int(k.db.get_item(need_tool_id).buy_price)):
 		return false
-	var ren = k.home.renovation
+	var res_home: Variant = k.call("get_resident_home", key) if k.has_method("get_resident_home") else (k.home if key == "clover" else null)
+	var ren: Variant = res_home.renovation if (res_home != null and res_home.get("renovation") != null) else (k.home.renovation if k.home != null else null)
 	var ids := WOOD if task == "chop_tree" else MINERALS
 	var total := 0
 	var counts := {}
 	for id in ids:
-		counts[id] = int(ren.owned_building_materials.get(id, 0)) if key == "clover" else 0
+		counts[id] = int(ren.owned_building_materials.get(id, 0)) if (res_home != null and ren != null) else 0
 	var sources := [pk.slots]
-	var home_id: String = String(k.call("get_resident_home_id", key)) if k.has_method("get_resident_home_id") else ("home_clover" if key == "clover" else "")
-	if home_id == "home_clover" and k.home != null:
-		sources.append(k.home.storage_items)
+	if res_home != null:
+		sources.append(res_home.storage_items)
 	for items in sources:
 		for item in items:
 			if item.get("id") in ids and not House.Life.protected(item):
 				counts[item.id] += int(item.qty)
 	for id in ids:
-		if key == "clover" and ren.is_preparing():
+		if res_home != null and ren != null and ren.is_preparing():
 			var required := int(ren.active_project.required_materials.get(id, 0))
 			var supplied := int(ren.active_project.reserve_materials.get(id, 0)) + int(ren.get_pending_procurement_qty(id))
 			if required > supplied + counts[id]:
 				return true
 		total += counts[id]
-	return (key != "clover" or not ren.is_preparing()) and total < 3
+	return (res_home == null or ren == null or not ren.is_preparing()) and total < 3
 
 
 static func strike(k: Node, p: Dictionary, task: String, automatic: bool, cid: String = "clover") -> Dictionary:

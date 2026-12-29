@@ -1140,11 +1140,13 @@ func place_partner_cabin(tile_map: IsleTileMapScript, pockets: Variant, cx: int,
 
 
 static func _can_place_house_at(tile_map: IsleTileMapScript, cx: int, cz: int, ignore_pid: String = "", clear_weeds := false) -> bool:
-	if clear_weeds:
-		for x in range(cx, cx + 3):
-			for z in range(cz, cz + 3):
+	for x in range(cx, cx + 3):
+		for z in range(cz, cz + 3):
+			if tile_map.is_bridge_or_abutment_cell(x, z) or tile_map.is_ramp_or_approach_cell(x, z):
+				return false
+			if clear_weeds:
 				var occ := tile_map.get_any_placement_at(x, z)
-				if tile_map.get_ground(x, z) != IsleTileMapScript.Ground.GRASS or tile_map.is_runtime_blocked_cell(x, z) or tile_map.is_building_doorway_or_apron_cell(x, z, ignore_pid) or tile_map.is_bridge_or_abutment_cell(x, z) or tile_map.is_ramp_or_approach_cell(x, z):
+				if tile_map.get_ground(x, z) != IsleTileMapScript.Ground.GRASS or tile_map.is_runtime_blocked_cell(x, z) or tile_map.is_building_doorway_or_apron_cell(x, z, ignore_pid):
 					return false
 				if not occ.is_empty() and occ.id != ignore_pid and (occ.kind != "weed" or occ.get("meta", {}).get("locked", false)):
 					return false

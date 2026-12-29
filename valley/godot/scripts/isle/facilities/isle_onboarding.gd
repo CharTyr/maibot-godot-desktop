@@ -266,8 +266,9 @@ static func find_starter_site(tile_map: IsleTileMapScript) -> Vector2i:
 static func can_pitch_tent_at(tile_map: IsleTileMapScript, cx: int, cz: int) -> bool:
 	if not _tent_fits(tile_map, cx, cz):
 		return false
-	# The player must be able to build the first house in place without clearing a neighbour.
-	return HouseBlueprint.check_outdoor_footprint_site(tile_map, cx, cz, cx, cz, 3, 3, 3, 3, false).ok
+	# The player must be able to build the first house in place without clearing a neighbour
+	# (and any additional home must maintain spacing against existing player homes too!).
+	return HouseBlueprint.check_outdoor_footprint_site(tile_map, cx, cz, -1, -1, 0, 0, 3, 3, false).ok
 
 
 static func _tent_fits(tile_map: IsleTileMapScript, cx: int, cz: int) -> bool:

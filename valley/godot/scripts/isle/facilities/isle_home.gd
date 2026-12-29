@@ -80,6 +80,41 @@ var _furn_seq: int = 0
 var _db_ref: IsleContentDBScript = null
 var _import_errors: Array[String] = []
 var _runtime_occupied_uids: Dictionary = {} # Pure runtime (0 save impact): room_id -> {uid: true}
+## Runtime-only binding synced by IsleHomesStore (never serialized into home dict so v9 schema stays 100% compatible).
+var bound_home_id: String = "home_clover"
+var bound_placement_id: String = ""
+
+
+func find_own_placement_key(tile_map: IsleTileMapScript) -> String:
+	## Resolves THIS IsleHome's own placement key on tile_map strictly by bound_placement_id
+	## or explicit p.home_id == bound_home_id; legacy unlabelled fallback applies ONLY to home_clover.
+	if tile_map == null:
+		return ""
+	var pid := bound_placement_id.strip_edges()
+	if not pid.is_empty() and tile_map.placements.has(pid):
+		var pv: Variant = tile_map.placements[pid]
+		if pv is Dictionary and String((pv as Dictionary).get("kind", "")) in ["player_tent", "player_house"]:
+			return pid
+	var hid := bound_home_id.strip_edges()
+	if not hid.is_empty():
+		for pk in tile_map.placements.keys():
+			var pv2: Variant = tile_map.placements[pk]
+			if not (pv2 is Dictionary):
+				continue
+			var p2 := pv2 as Dictionary
+			if String(p2.get("kind", "")) in ["player_tent", "player_house"] and String(p2.get("home_id", "")).strip_edges() == hid:
+				return String(pk)
+	if (hid.is_empty() or hid == "home_clover") and pid.is_empty():
+		for pk3 in tile_map.placements.keys():
+			var pv3: Variant = tile_map.placements[pk3]
+			if not (pv3 is Dictionary):
+				continue
+			var p3 := pv3 as Dictionary
+			if String(p3.get("kind", "")) in ["player_tent", "player_house"]:
+				var p3_hid := String(p3.get("home_id", "")).strip_edges()
+				if p3_hid.is_empty() or p3_hid == "home_clover":
+					return String(pk3)
+	return ""
 
 
 func _init() -> void:
@@ -328,7 +363,8 @@ func get_room_spec(room_id: String) -> Dictionary:
 	var unlocked: Array[String] = get_unlocked_rooms()
 	var rid := room_id if unlocked.has(room_id) else "main"
 	var bp := get_effective_blueprint()
-	return IsleInteriorSpecsScript.site_room_spec("home:player", rid, {
+	var site_s := IsleInteriorSpecsScript.canonical_home_site_id(bound_home_id)
+	return IsleInteriorSpecsScript.site_room_spec(site_s, rid, {
 		"home_stage": stage,
 		"blueprint": bp,
 		"rooms": rooms,
@@ -363,9 +399,10 @@ func pay_relocation_fee(onboarding: IsleOnboardingScript, wallet: IsleWalletScri
 
 
 func request_house_upgrade(onboarding: IsleOnboardingScript, immediate: bool = false, tile_map: IsleTileMapScript = null, nook_miles: IsleNookMilesScript = null) -> Dictionary:
-	if onboarding != null and onboarding.tent_pending:
+	var is_hero_h := bound_home_id.strip_edges().is_empty() or bound_home_id == "home_clover"
+	if is_hero_h and onboarding != null and onboarding.tent_pending:
 		return {"ok": false, "reason": "home_site_missing"}
-	if onboarding == null or not onboarding.relocation_paid:
+	if onboarding == null or (is_hero_h and not onboarding.relocation_paid):
 		return {"ok": false, "reason": "relocation_unpaid"}
 	if renovation != null and (renovation.has_active_project() or renovation.blueprint_rev > 0):
 		return {"ok": false, "reason": "renovation_managed_house"}
@@ -450,18 +487,18 @@ func complete_pending_upgrade(tile_map: IsleTileMapScript = null, nook_miles: Is
 			main_d["items"] = _reanchor_room_wall_items("main", main_items, db_ref, main_d)
 			rooms["main"] = main_d
 	if tile_map != null:
-		for pk in tile_map.placements.keys():
-			var p := tile_map.placements[pk] as Dictionary
-			var k := String(p.get("kind", ""))
-			if k == "player_tent" or k == "player_house":
-				p["kind"] = "player_house"
-				p["house_stage"] = stage
-				p["roof_color"] = roof_color
-				if renovation != null:
-					p["blueprint_rev"] = renovation.blueprint_rev
-					p["blueprint"] = get_effective_blueprint()
-				tile_map.placements[pk] = p
-				break
+		var own_pk := find_own_placement_key(tile_map)
+		if not own_pk.is_empty() and tile_map.placements.has(own_pk):
+			var p := (tile_map.placements[own_pk] as Dictionary).duplicate(true)
+			p["kind"] = "player_house"
+			p["house_stage"] = stage
+			p["roof_color"] = roof_color
+			if not bound_home_id.is_empty() and (bound_home_id != "home_clover" or p.has("home_id")):
+				p["home_id"] = bound_home_id
+			if renovation != null:
+				p["blueprint_rev"] = renovation.blueprint_rev
+				p["blueprint"] = get_effective_blueprint()
+			tile_map.placements[own_pk] = p
 	if nook_miles != null:
 		nook_miles.record_stat("homestead_projects_built", 1)
 	return {"ok": true, "stage": stage, "loan_balance": loan_balance, "storage_capacity": get_storage_capacity()}
@@ -1036,14 +1073,14 @@ func apply_interior_op(
 			renovation.invalidate_cache()
 		if tile_map != null:
 			if renovation != null:
-				renovation.sync_tile_map_house_meta(tile_map, stage, roof_color)
+				renovation.sync_tile_map_house_meta(tile_map, stage, roof_color, self)
 			else:
-				for pk in tile_map.placements.keys():
-					var p := tile_map.placements[pk] as Dictionary
+				var own_pk_rc := find_own_placement_key(tile_map)
+				if not own_pk_rc.is_empty() and tile_map.placements.has(own_pk_rc):
+					var p := (tile_map.placements[own_pk_rc] as Dictionary).duplicate(true)
 					if String(p.get("kind", "")) == "player_house":
 						p["roof_color"] = roof_color
-						tile_map.placements[pk] = p
-						break
+						tile_map.placements[own_pk_rc] = p
 		return {"ok": true, "roof_color": roof_color}
 
 	if not get_unlocked_rooms().has(room_id):

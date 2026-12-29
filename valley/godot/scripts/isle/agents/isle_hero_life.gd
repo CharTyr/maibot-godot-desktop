@@ -15,6 +15,8 @@ const Seating = preload("res://scripts/isle/world/isle_seating.gd")
 const ToyboxSfx = preload("res://scripts/valley_toybox_sfx.gd")
 const Quirks = preload("res://scripts/isle/agents/isle_personality_quirks.gd")
 const RoomLayout = preload("res://scripts/isle/world/isle_room_layout.gd")
+const InteriorSpecs = preload("res://scripts/isle/world/isle_interior_specs.gd")
+const IndoorWorld = preload("res://scripts/isle/core/isle_indoor_world.gd")
 const FoodEcology = preload("res://scripts/isle/activities/isle_food_ecology.gd")
 const IDLE_SECONDS := 45.0
 const CAN := "tool_flimsy_watering_can"
@@ -160,7 +162,8 @@ func direct(k: Node, verb: String, args: Dictionary) -> Dictionary:
 		return {"ok": false, "reason": "invalid_params"}
 	var option := {"kind": kind}
 	var stage: Variant = k.get("_interior_stage")
-	if stage != null and stage.is_active and stage.site_id not in [Cabin.SITE, "home:player"]:
+	var clover_on_stage_dir: bool = bool(k.call("is_clover_on_active_stage")) if k.has_method("is_clover_on_active_stage") else (stage != null and stage.is_active)
+	if clover_on_stage_dir and stage != null and stage.site_id != Cabin.SITE and not InteriorSpecs.is_player_home_site(String(stage.site_id)):
 		return {"ok": false, "reason": "wrong_location"}
 	if kind == "shop":
 		if bool(k.villagers.get("cabin_pending")):
@@ -169,12 +172,19 @@ func direct(k: Node, verb: String, args: Dictionary) -> Dictionary:
 		if not option.room is String or not Cabin.TITLES.has(option.room):
 			return {"ok": false, "reason": "wrong_location"}
 	elif kind in AT_HOME:
-		var at_home: bool = stage != null and stage.is_active and stage.site_id == "home:player"
-		option.room = args.get("room", stage.room_id if at_home and kind != "decorate" else "main")
-		if k.onboarding.player_tent_cell.x < 0 or not option.room is String or option.room not in k.home.get_unlocked_rooms():
+		var clover_in_iw_dir: bool = k.get("indoor_world") != null and bool(k.indoor_world.is_indoors("clover"))
+		var at_home: bool = (clover_on_stage_dir and stage != null and InteriorSpecs.is_player_home_site(String(stage.site_id))) or clover_in_iw_dir
+		var target_h_dir: Variant = (
+			k.get_active_stage_home() if (clover_on_stage_dir and k.has_method("get_active_stage_home"))
+			else (k.call("get_home_by_id", k.indoor_world.get_home_id("clover")) if (clover_in_iw_dir and k.has_method("get_home_by_id")) else _clover_home(k))
+		)
+		var cur_room_dir: String = stage.room_id if (clover_on_stage_dir and stage != null) else (String(k.indoor_world.get_room_id("clover")) if clover_in_iw_dir else "main")
+		option.room = args.get("room", cur_room_dir if at_home and kind != "decorate" else "main")
+		var hdoor_dir: Vector2i = k.call("get_home_door_cell", _clover_home_id(k)) as Vector2i if k.has_method("get_home_door_cell") else k.onboarding.player_tent_cell
+		if hdoor_dir.x < 0 or target_h_dir == null or not option.room is String or option.room not in target_h_dir.get_unlocked_rooms():
 			return {"ok": false, "reason": "wrong_location"}
 		if kind != "decorate":
-			for item in k.home.rooms[option.room].items:
+			for item in target_h_dir.rooms[option.room].items:
 				if args.get("uid", "") != "" and item.uid != args.uid:
 					continue
 				if kind == "read" and item.id == "furn_bookshelf":
@@ -229,12 +239,19 @@ func interrupt(k: Node, player := false) -> void:
 			request_rest(k, "awake")
 
 
+func _is_clover_seated_now(k: Node) -> bool:
+	if not _clover_on_active_stage(k) and k != null and k.get("indoor_world") != null and bool(k.indoor_world.is_indoors("clover")):
+		var c_pres: Dictionary = k.indoor_world.get_presence("clover")
+		return not (c_pres.get("seat", {}) as Dictionary).is_empty()
+	return k != null and k.player_actor != null and k.player_actor.is_seated_or_seating()
+
+
 func blocked(k: Node, waking := false) -> bool:
 	var ui_blk: bool = k.ui_root == null or (bool(k.ui_root.call("is_autonomy_blocked")) if k.ui_root.has_method("is_autonomy_blocked") else bool(k.ui_root.is_input_blocked()))
 	var on_harbor: bool = k.has_method("is_on_harbor") and bool(k.call("is_on_harbor"))
 	return k.onboarding.phase != "active" or ui_blk \
 		or k.mystery_tour.is_active or on_harbor or k.swim_state.is_in_water() or k.terraforming.helmet_on \
-		or (not waking and k.player_actor.is_seated_or_seating() and activity not in ["read", "sit", "stroll", "vignette", "micro_stroll"]) or player_hold > 0.0
+		or (not waking and _is_clover_seated_now(k) and activity not in ["read", "sit", "stroll", "vignette", "micro_stroll"]) or player_hold > 0.0
 
 
 func interrupts(k: Node, waking := false) -> bool:
@@ -242,11 +259,56 @@ func interrupts(k: Node, waking := false) -> bool:
 	var on_harbor: bool = k.has_method("is_on_harbor") and bool(k.call("is_on_harbor"))
 	return k.onboarding.phase != "active" or ui_intr \
 		or k.mystery_tour.is_active or on_harbor or k.swim_state.is_in_water() or k.terraforming.helmet_on \
-		or (not waking and k.player_actor.is_seated_or_seating() and activity not in ["read", "sit", "stroll", "vignette", "micro_stroll"]) or player_hold > 0.0
+		or (not waking and _is_clover_seated_now(k) and activity not in ["read", "sit", "stroll", "vignette", "micro_stroll"]) or player_hold > 0.0
+
+
+func _clover_home_id(k: Node) -> String:
+	if k != null and k.has_method("get_resident_home_id"):
+		var hid := String(k.call("get_resident_home_id", "clover")).strip_edges()
+		if not hid.is_empty():
+			return hid
+	return "home_clover"
+
+
+func _clover_home(k: Node) -> Variant:
+	if k != null and k.has_method("get_resident_home"):
+		var rh: Variant = k.call("get_resident_home", "clover")
+		if rh != null:
+			return rh
+	return k.home if k != null else null
+
+
+func _clover_physically_indoors(k: Node) -> bool:
+	if k == null:
+		return false
+	if k.has_method("is_clover_physically_indoors"):
+		return bool(k.call("is_clover_physically_indoors"))
+	return bool(k.is_interior_active())
+
+
+func _clover_on_active_stage(k: Node) -> bool:
+	if k == null:
+		return false
+	if k.has_method("is_clover_on_active_stage"):
+		return bool(k.call("is_clover_on_active_stage"))
+	return bool(k.is_interior_active())
+
+
+func _stage_follows_clover(k: Node) -> bool:
+	if k == null:
+		return false
+	return IndoorWorld.stage_follows_resident(k, "clover")
+
+
+func _clover_can_walk_on_stage(k: Node) -> bool:
+	if not _clover_on_active_stage(k):
+		return false
+	var stg: Variant = k.get("_interior_stage")
+	return stg != null and bool(stg.get("player_actor_placed"))
 
 
 func busy(k: Node, allow_indoor_needs := false) -> bool:
-	return blocked(k) or (not allow_indoor_needs and k.is_interior_active()) or k.fishing.cast_state != "idle" or k.villagers.life.mode != "awake"
+	return blocked(k) or (not allow_indoor_needs and _clover_physically_indoors(k)) or k.fishing.cast_state != "idle" or k.villagers.life.mode != "awake"
 
 
 func resume(k: Node) -> void:
@@ -264,13 +326,22 @@ func resume(k: Node) -> void:
 			push_warning("sleep_recovery slot=%s result=%s" % [k.session.slot_name, recovery])
 			return
 	if life.mode != "awake":
-		if life.home_rest and k.onboarding.player_tent_cell.x >= 0 and k.onboarding.phase == "active":
-			var room: String = life.bed.get("room", "main")
-			if not k.home.get_unlocked_rooms().has(room):
-				room = "main"
-			resume_after_rest = k.enter_player_home(room).ok
-			if resume_after_rest:
-				k._restore_bed(life.bed)
+		if life.home_rest and k.onboarding.phase == "active":
+			var bed_hid := String(life.bed.get("home_id", k.get_resident_home_id("clover") if k.has_method("get_resident_home_id") else "home_clover")).strip_edges()
+			if bed_hid.is_empty():
+				bed_hid = "home_clover"
+			var target_h: Variant = k.call("get_home_by_id", bed_hid) if k.has_method("get_home_by_id") else k.home
+			var has_door: bool = (k.call("get_home_door_cell", bed_hid) as Vector2i).x >= 0 if k.has_method("get_home_door_cell") else (k.onboarding.player_tent_cell.x >= 0)
+			if target_h != null and has_door:
+				var room: String = life.bed.get("room", "main")
+				if not target_h.get_unlocked_rooms().has(room):
+					room = "main"
+				if k.get("indoor_world") != null and not _stage_follows_clover(k):
+					resume_after_rest = bool(k.indoor_world.enter_home_for(k, "clover", bed_hid, room, "front", true).get("ok", false))
+				else:
+					resume_after_rest = k.enter_player_home(room, bed_hid).ok
+					if resume_after_rest:
+						k._restore_bed(life.bed)
 		_show_rest(k)
 
 
@@ -280,7 +351,10 @@ func _show_rest(k: Node) -> void:
 	var on_bed: bool = mode != "awake" and k._indoor_seated and k.villagers.life.home_rest
 	k.player_actor.set_meta("resting_on_bed", on_bed)
 	if mode == "awake":
-		k._stand_up_if_seated(false)
+		var instant_stand_r: bool = (k.player_actor != null and not k.player_actor.visible) or (_clover_physically_indoors(k) and not _clover_on_active_stage(k))
+		k._stand_up_if_seated(instant_stand_r)
+		if k.get("indoor_world") != null and bool(k.indoor_world.is_indoors("clover")) and not _clover_on_active_stage(k):
+			k.indoor_world.stand_up_for(k, "clover", false)
 		k.player_actor.clear_activity_posture()
 		k.player_actor.clear_pixel_bubble()
 		wake_grace = 180.0
@@ -302,23 +376,37 @@ func request_rest(k: Node, mode: String, auto_home := false, bed_uid := "", hint
 	if not k.villagers.manager_only or k.onboarding.phase != "active":
 		return {"ok": false, "reason": "not_resident"}
 	var stg_r: Variant = k.get("_interior_stage")
-	var in_act_r: bool = stg_r != null and stg_r.is_active
-	var at_home: bool = in_act_r and stg_r.site_id == "home:player"
+	var clover_on_stg: bool = _clover_on_active_stage(k)
+	var clover_in_iw: bool = k.get("indoor_world") != null and bool(k.indoor_world.is_indoors("clover"))
+	var clover_indoors: bool = clover_in_iw or clover_on_stg
+	var at_home: bool = clover_in_iw or (clover_on_stg and stg_r != null and InteriorSpecs.is_player_home_site(String(stg_r.site_id)))
 	var charging_rod: bool = bool(k.get("_fish_charge_active"))
 	var placing_bld: bool = k.has_method("is_building_place_mode") and bool(k.call("is_building_place_mode"))
 	var helmet_on: bool = k.terraforming != null and bool(k.terraforming.helmet_on)
-	var seated_or_hop: bool = bool(k.get("_outdoor_seated")) or bool(k.get("_indoor_seated")) or bool(k.player_actor.is_seated_or_seating()) or bool(k.player_actor.is_getting_up()) or (k.player_controller != null and bool(k.player_controller.is_cliff_hopping()))
+	if k.player_actor != null and (not k.player_actor.visible or ( clover_in_iw and not clover_on_stg)) and bool(k.player_actor.is_getting_up()):
+		k.player_actor.stand_up_to(k.player_actor.current_anchor_pos, true)
+	var seated_or_hop: bool = bool(k.get("_outdoor_seated")) or bool(k.get("_indoor_seated")) or bool(k.player_actor.is_seated_or_seating()) or (k.player_actor.visible and bool(k.player_actor.is_getting_up())) or (k.player_controller != null and bool(k.player_controller.is_cliff_hopping()))
 	var on_harbor_r: bool = k.has_method("is_on_harbor") and bool(k.call("is_on_harbor"))
-	if mode != "awake" and (k.mystery_tour.is_active or on_harbor_r or k.swim_state.is_in_water() or k.fishing.cast_state != "idle" or charging_rod or placing_bld or helmet_on or (in_act_r and not at_home) or seated_or_hop):
+	if mode != "awake" and (k.mystery_tour.is_active or on_harbor_r or k.swim_state.is_in_water() or k.fishing.cast_state != "idle" or charging_rod or placing_bld or helmet_on or (clover_indoors and not at_home) or seated_or_hop):
 		return {"ok": false, "reason": "busy"}
 	var seat := {}
 	var bed := {}
 	if not bed_uid.is_empty():
-		var entry: Dictionary = k.interior_stage.get_furniture_entry(bed_uid)
-		if not at_home or not entry.has("world_pos") or not k.db.item_has_tag(entry.id, "bed"):
+		var entry: Dictionary = k.interior_stage.get_furniture_entry(bed_uid) if (clover_on_stg and k.interior_stage != null) else {}
+		if not at_home or not clover_on_stg or not entry.has("world_pos") or not k.db.item_has_tag(entry.id, "bed"):
 			return {"ok": false, "reason": "missing_bed"}
-		seat = k._bed_seat(entry, hint if hint.is_finite() else k.player_actor.current_anchor_pos)
-		bed = {"room": k.interior_stage.room_id, "uid": bed_uid, "slot": seat.slot}
+		var bed_hint: Vector3 = hint if hint.is_finite() else k.player_actor.current_anchor_pos
+		if k.has_method("_resolve_free_indoor_bed_seat"):
+			var free_bed_r: Dictionary = k.call("_resolve_free_indoor_bed_seat", entry, bed_hint) as Dictionary
+			if not bool(free_bed_r.get("ok", false)):
+				if not auto_home and k.ui_root != null:
+					k.ui_root.show_toast("这张床已经有人在休息了")
+				return {"ok": false, "reason": String(free_bed_r.get("reason", "bed_occupied"))}
+			seat = free_bed_r["seat"] as Dictionary
+		else:
+			seat = k._bed_seat(entry, bed_hint)
+		var bed_hid := InteriorSpecs.home_id_from_site_id(String(k.interior_stage.site_id))
+		bed = {"home_id": bed_hid, "room": k.interior_stage.room_id, "uid": bed_uid, "slot": seat.slot}
 	if not auto_home:
 		player_hold = 1.0
 	if elapsed >= 1.0:
@@ -368,7 +456,10 @@ func tick(k: Node, delta: float) -> void:
 			_refresh_rest_dream_bubble(k)
 		return
 	if k.player_actor.is_getting_up():
-		return
+		if not k.player_actor.visible or (_clover_physically_indoors(k) and not _clover_on_active_stage(k)):
+			k.player_actor.stand_up_to(k.player_actor.current_anchor_pos, true)
+		else:
+			return
 	if not pending.is_empty():
 		var option := pending
 		pending = {}
@@ -398,25 +489,45 @@ func tick(k: Node, delta: float) -> void:
 			_finish_activity(k)
 		return
 	var stg_t: Variant = k.get("_interior_stage")
-	var in_act_t: bool = stg_t != null and stg_t.is_active
+	var clover_on_stage: bool = _clover_on_active_stage(k)
+	var clover_indoors_t: bool = _clover_physically_indoors(k)
 	if (leave_home or (resume_after_rest and local(k))) and not blocked(k) and not walking_to_bed and not indoors and activity != "vignette":
-		# A rested resident can stay in for the rest of the night.
-		if local(k) and in_act_t and stg_t.site_id == "home:player" and k.clock.get_datetime().hour < 6:
-			if life.fullness > Life.HUNGRY or _meal(k):
-				return
-		var can_leave: bool = in_act_t and (stg_t.site_id == "home:player" or (leave_home and stg_t.site_id == Cabin.SITE))
-		resume_after_rest = false
-		leave_home = false
-		if can_leave:
-			k.exit_interior()
-			in_act_t = false
+		if not clover_indoors_t:
+			resume_after_rest = false
+			leave_home = false
+		else:
+			var in_ph_leave: bool = (k.get("indoor_world") != null and bool(k.indoor_world.is_indoors("clover"))) or (clover_on_stage and stg_t != null and InteriorSpecs.is_player_home_site(String(stg_t.site_id)))
+			if in_ph_leave:
+				# A rested resident can stay in for the rest of the night.
+				if local(k) and k.clock.get_datetime().hour < 6:
+					if life.fullness > Life.HUNGRY or _meal(k):
+						return
+				resume_after_rest = false
+				leave_home = false
+				if k.has_method("exit_interior_for_clover"):
+					k.exit_interior_for_clover()
+				elif k.get("indoor_world") != null:
+					k.indoor_world.exit_home_for(k, "clover", false)
+				elif _stage_follows_clover(k):
+					k.exit_interior()
+				clover_on_stage = _clover_on_active_stage(k)
+				clover_indoors_t = _clover_physically_indoors(k)
+			elif clover_on_stage and stg_t != null and leave_home and stg_t.site_id == Cabin.SITE:
+				resume_after_rest = false
+				leave_home = false
+				if _stage_follows_clover(k):
+					k.exit_interior()
+				clover_on_stage = _clover_on_active_stage(k)
+				clover_indoors_t = _clover_physically_indoors(k)
 	if walking_to_bed or indoors:
-		if interrupts(k) or not _continuing(k) or not in_act_t or not k.player_controller.is_moving():
+		if interrupts(k) or not _continuing(k) or not clover_on_stage or not k.player_controller.is_moving():
 			interrupt(k)
 		return
-	# An idle resident left at home or in the shop can still eat and rest.
-	var inside: bool = in_act_t and stg_t.site_id in ["home:player", Cabin.SITE]
-	var intr_now: bool = interrupts(k) or (not inside and k.is_interior_active()) or k.fishing.cast_state != "idle" or k.villagers.life.mode != "awake"
+	# An idle resident left at home (on-stage OR off-stage in indoor_world!) or in the shop can still eat and rest.
+	var inside_ph: bool = (k.get("indoor_world") != null and bool(k.indoor_world.is_indoors("clover"))) or (clover_on_stage and stg_t != null and InteriorSpecs.is_player_home_site(String(stg_t.site_id)))
+	var inside_cabin: bool = clover_on_stage and stg_t != null and stg_t.site_id == Cabin.SITE
+	var inside: bool = inside_ph or inside_cabin
+	var intr_now: bool = interrupts(k) or (not inside and clover_indoors_t) or k.fishing.cast_state != "idle" or k.villagers.life.mode != "awake"
 	if intr_now:
 		if walking:
 			interrupt(k)
@@ -465,10 +576,19 @@ func tick(k: Node, delta: float) -> void:
 	var night := hour >= 22 or hour < 6
 	var tired := _needs_rest(k, night)
 	if inside:
-		if tired and k.interior_stage.site_id == "home:player":
-			_find_bed(k, "sleep" if night else "rest")
+		if tired and inside_ph:
+			if _clover_can_walk_on_stage(k):
+				_find_bed(k, "sleep" if night else "rest")
+			else:
+				_find_bed_offstage(k, "sleep" if night else "rest")
 		elif tired or life.fullness <= Life.HUNGRY:
-			k.exit_interior()
+			if inside_ph:
+				if k.has_method("exit_interior_for_clover"):
+					k.exit_interior_for_clover()
+				elif k.get("indoor_world") != null:
+					k.indoor_world.exit_home_for(k, "clover", false)
+			elif _stage_follows_clover(k):
+				k.exit_interior()
 		return
 	if tired:
 		_go_home(k, "sleep" if night else "rest")
@@ -618,10 +738,15 @@ func start(k: Node, option: Dictionary) -> bool:
 
 
 func _launch(k: Node, option: Dictionary) -> bool:
-	var stg_l: Variant = k.get("_interior_stage")
-	if stg_l != null and stg_l.is_active and option.kind in LEISURE:
+	if _clover_can_walk_on_stage(k) and option.kind in LEISURE:
 		_browse(k, option)
 		return not plan.is_empty()
+	if k.get("indoor_world") != null and bool(k.indoor_world.is_indoors("clover")) and option.kind in LEISURE:
+		if option.kind in AT_HOME or option.kind in ["tidy", "cook"]:
+			_perform_offstage_home_option(k, option)
+			return not plan.is_empty() or (not outcomes.is_empty() and outcomes.front().get("state") == "done")
+		if not bool((k.exit_interior_for_clover() if k.has_method("exit_interior_for_clover") else k.indoor_world.exit_home_for(k, "clover", false)).get("ok", false)):
+			return false
 	travel_phase = "walking"
 	match option.kind:
 		"fish":
@@ -637,7 +762,7 @@ func _launch(k: Node, option: Dictionary) -> bool:
 		"read", "sit", "rest", "sleep", "decorate", "cook":
 			return _visit_home(k, {"visit": option})
 		"shop":
-			if bool(k.villagers.get("cabin_pending")):
+			if bool(k.villagers.get("cabin_pending")) or not _stage_follows_clover(k):
 				return false
 			var house: Array = k.villagers.roster.starter_uchi.house_cell
 			if house.size() < 2 or int(house[0]) < 0:
@@ -660,6 +785,8 @@ func _launch(k: Node, option: Dictionary) -> bool:
 func _outdoors(k: Node, kind: String) -> bool:
 	_stroll_context = ""
 	_stroll_focus = Vector3.INF
+	if routine.rng == null:
+		routine.seed_for_today(k)
 	var here: Vector2i = k.get_player_cell()
 	var first := routine.rng.randi_range(0, 7)
 	if kind == "stroll" and local(k):
@@ -696,14 +823,26 @@ func _enter(k: Node, option: Dictionary) -> void:
 	_vignette_done_this_visit = false
 	_shop_resume_rem = 0.0
 	if option.kind == "shop":
+		if not _stage_follows_clover(k):
+			_end_plan("failed", "stage_busy")
+			return
 		CabinUi.enter(k)
 		if not k.is_interior_active() or k.interior_stage.site_id != Cabin.SITE:
 			_end_plan("failed", "entry_failed")
 			return
 		_browse(k, option)
 		return
-	elif not k.enter_player_home().ok:
+	var target_hid := _clover_home_id(k)
+	var enter_res: Dictionary = (
+		k.indoor_world.enter_home_for(k, "clover", target_hid, "main", "front", false)
+		if k.get("indoor_world") != null
+		else k.enter_player_home("main", target_hid)
+	)
+	if not bool(enter_res.get("ok", false)):
 		_end_plan("failed")
+		return
+	if not _clover_can_walk_on_stage(k):
+		_perform_offstage_home_option(k, option)
 		return
 	if option.kind in AT_HOME or (option.kind == "cook" and String(option.get("room", "main")) != k.interior_stage.room_id):
 		_browse(k, option)
@@ -720,11 +859,127 @@ func _enter(k: Node, option: Dictionary) -> void:
 		leave_home = true
 
 
+func _perform_offstage_home_option(k: Node, option: Dictionary) -> void:
+	if k == null or k.get("indoor_world") == null or not bool(k.indoor_world.is_indoors("clover")):
+		_end_plan("failed", "not_indoors")
+		return
+	var want_room := String(option.get("room", "")).strip_edges()
+	if not want_room.is_empty() and String(k.indoor_world.get_room_id("clover")) != want_room:
+		var sw_r: Dictionary = k.indoor_world.switch_room_for(k, "clover", want_room)
+		if not bool(sw_r.get("ok", false)):
+			_end_plan("failed", "door_blocked")
+			leave_home = true
+			return
+		if _clover_can_walk_on_stage(k):
+			_browse(k, option)
+			return
+	var kind := String(option.get("kind", ""))
+	var req_uid := String(option.get("uid", ""))
+	var cur_hid := String(k.indoor_world.get_home_id("clover"))
+	var cur_rid := String(k.indoor_world.get_room_id("clover"))
+	var cur_h: Variant = k.call("get_home_by_id", cur_hid) if k.has_method("get_home_by_id") else _clover_home(k)
+	if kind == "tidy":
+		if _tidy(k):
+			activity = "tidy"
+			remaining = 6.0
+		else:
+			leave_home = true
+		return
+	if kind == "decorate":
+		activity = "decorate"
+		remaining = 600.0
+		return
+	if kind in ["rest", "sleep"]:
+		var rr_bed: Dictionary = k.indoor_world.rest_for(k, "clover", kind, req_uid, -1, "clover")
+		if bool(rr_bed.get("ok", false)):
+			walking = false
+			walking_to_bed = false
+			_active_local_rest = false
+			leave_home = false
+			resume_after_rest = true
+			_show_rest(k)
+			var bed_d: Dictionary = rr_bed.get("bed", {}) as Dictionary
+			plan.uid = String(bed_d.get("uid", req_uid))
+			_end_plan("done")
+		else:
+			_end_plan("failed", String(rr_bed.get("reason", "missing_bed")))
+			leave_home = true
+		return
+	if kind == "sit":
+		var sr: Dictionary = k.indoor_world.sit_for(k, "clover", req_uid, -1, "sit", "", false)
+		if bool(sr.get("ok", false)):
+			var sit_uid := String(sr.get("uid", req_uid))
+			var sit_iid := ""
+			if cur_h != null and cur_h.has_method("find_room_item"):
+				var it_s: Dictionary = cur_h.call("find_room_item", cur_rid, sit_uid) as Dictionary
+				sit_iid = String(it_s.get("id", ""))
+			_pause(k, "sit", sit_iid)
+		else:
+			_end_plan("failed", String(sr.get("reason", "unreachable_furniture")))
+			leave_home = true
+		return
+	if kind == "read":
+		var rd_r: Dictionary = k.indoor_world.read_book_for(k, "clover", req_uid, "")
+		if bool(rd_r.get("ok", false)):
+			book_source = String(rd_r.get("book_source", req_uid))
+			_pause(k, "read", "furn_bookshelf")
+		else:
+			_end_plan("failed", String(rd_r.get("reason", "unreachable_furniture")))
+			leave_home = true
+		return
+	if kind == "cook":
+		var cook_r: Dictionary = k.session.commit_op("clover", "cook", func(): return House.cook(k, option.recipe))
+		if bool(cook_r.get("ok", false)):
+			activity = "cook"
+			remaining = 12.0
+			if k.ui_root != null:
+				k.ui_root.refresh_all_views()
+		else:
+			leave_home = true
+		return
+	_end_plan("failed", "offstage")
+	leave_home = true
+
+
+func _find_bed_offstage(k: Node, mode: String) -> void:
+	walking_to_bed = false
+	_active_local_rest = false
+	if k == null or k.get("indoor_world") == null or not bool(k.indoor_world.is_indoors("clover")):
+		request_rest(k, mode, true)
+		return
+	var res: Dictionary = k.indoor_world.rest_for(k, "clover", mode, "", -1, "clover")
+	if not bool(res.get("ok", false)):
+		var cur_hid := String(k.indoor_world.get_home_id("clover"))
+		var cur_rid := String(k.indoor_world.get_room_id("clover"))
+		var target_h: Variant = k.call("get_home_by_id", cur_hid) if k.has_method("get_home_by_id") else _clover_home(k)
+		if target_h != null:
+			for rid_v in target_h.get_unlocked_rooms():
+				var rid := String(rid_v)
+				if rid == cur_rid:
+					continue
+				var r_items: Array = (target_h.rooms.get(rid, {}) as Dictionary).get("items", []) as Array
+				if r_items.any(func(item): return k.db != null and k.db.item_has_tag(String(item.get("id", "")), "bed")):
+					var sw_r: Dictionary = k.indoor_world.switch_room_for(k, "clover", rid)
+					if bool(sw_r.get("ok", false)):
+						res = k.indoor_world.rest_for(k, "clover", mode, "", -1, "clover")
+						if bool(res.get("ok", false)):
+							break
+	if bool(res.get("ok", false)):
+		walking = false
+		leave_home = false
+		resume_after_rest = true
+		_show_rest(k)
+	else:
+		request_rest(k, mode, true)
+
+
 func _browse(k: Node, option: Dictionary) -> void:
 	var stage = k.interior_stage
 	# Leave through the main room, then continue the same plan on the outdoor map.
 	var home_dest: bool = option.kind in AT_HOME or option.kind in ["cook", "vignette"]
-	var destination := Cabin.SITE if option.kind == "shop" else ("home:player" if home_dest else "outdoors")
+	var cur_site_s := String(stage.site_id)
+	var active_home_site := cur_site_s if InteriorSpecs.is_player_home_site(cur_site_s) else "home:player"
+	var destination := Cabin.SITE if option.kind == "shop" else (active_home_site if home_dest else "outdoors")
 	var leaving: bool = stage.site_id != destination
 	var room: String = "main" if leaving else option.get("room", stage.room_id)
 	if leaving and stage.room_id == "main":
@@ -742,8 +997,9 @@ func _browse(k: Node, option: Dictionary) -> void:
 		plan["room"] = room
 	if stage.room_id != room:
 		var next: String = room if stage.room_id == "main" else "main"
-		if stage.site_id == "home:player" and k.home != null and k.home.has_method("find_room_path"):
-			var rpath: Array[String] = k.home.find_room_path(stage.room_id, room)
+		var browse_home: Variant = k.get_active_stage_home() if k.has_method("get_active_stage_home") else k.home
+		if InteriorSpecs.is_player_home_site(String(stage.site_id)) and browse_home != null and browse_home.has_method("find_room_path"):
+			var rpath: Array[String] = browse_home.find_room_path(stage.room_id, room)
 			if rpath.size() >= 2:
 				next = rpath[1]
 		for link in stage.current_mask_info.links:
@@ -770,6 +1026,8 @@ func _browse(k: Node, option: Dictionary) -> void:
 		if displays.is_empty():
 			displays = stage.get_room_items()
 		if not displays.is_empty():
+			if routine.rng == null:
+				routine.seed_for_today(k)
 			var first := routine.rng.randi_range(0, displays.size() - 1)
 			for offset in displays.size():
 				var display: Dictionary = displays[(first + offset) % displays.size()]
@@ -806,7 +1064,7 @@ func _walk_furniture(k: Node, option: Dictionary) -> bool:
 
 func _read_nearby(k: Node) -> void:
 	var shelf: Dictionary = k.interior_stage.get_furniture_entry(book_source)
-	if shelf.get("id") != "furn_bookshelf" or k.interior_stage.site_id != "home:player":
+	if shelf.get("id") != "furn_bookshelf" or not InteriorSpecs.is_player_home_site(String(k.interior_stage.site_id)):
 		_finish_activity(k, true)
 		return
 	var seats := []
@@ -836,7 +1094,8 @@ func _tidy(k: Node) -> bool:
 func _at_furniture(k: Node, option: Dictionary) -> void:
 	var entry: Dictionary = k.interior_stage.get_furniture_entry(option.uid)
 	var shop: bool = option.kind == "shop"
-	if k.interior_stage.site_id != (Cabin.SITE if shop else "home:player") or not entry.has("world_pos") or k.player_actor.current_anchor_pos.distance_to(entry.world_pos) > _furniture_max_reach(k, entry, true):
+	var site_ok: bool = (k.interior_stage.site_id == Cabin.SITE) if shop else InteriorSpecs.is_player_home_site(String(k.interior_stage.site_id))
+	if not site_ok or not entry.has("world_pos") or k.player_actor.current_anchor_pos.distance_to(entry.world_pos) > _furniture_max_reach(k, entry, true):
 		_finish_activity(k, true)
 		return
 	if option.kind == "vignette":
@@ -912,6 +1171,8 @@ func _pause(k: Node, kind: String, item := "") -> void:
 	activity = kind
 	var span: Vector2 = {"read": Vector2(480, 1080), "sit": Vector2(210, 540), "view": Vector2(240, 660),
 		"stroll": Vector2(60, 180), "shop": Vector2(60, 180)}[kind]
+	if routine.rng == null:
+		routine.seed_for_today(k)
 	remaining = routine.rng.randf_range(span.x, span.y)
 	if kind in ["sit", "read", "view"]:
 		remaining = minf(remaining * 2.0, 1800.0)
@@ -961,12 +1222,15 @@ func _finish_activity(k: Node, interrupted := false) -> void:
 	k.player_actor.clear_curiosity_gaze()
 	k.player_actor.clear_activity_posture()
 	k.player_actor.clear_pixel_bubble()
-	k._stand_up_if_seated(false)
-	if return_book and k.interior_stage.site_id == "home:player":
+	var instant_stand_fa: bool = (k.player_actor != null and not k.player_actor.visible) or (_clover_physically_indoors(k) and not _clover_on_active_stage(k))
+	k._stand_up_if_seated(instant_stand_fa)
+	if k.get("indoor_world") != null and bool(k.indoor_world.is_indoors("clover")) and not _clover_on_active_stage(k):
+		k.indoor_world.stand_up_for(k, "clover", false)
+	if return_book and _clover_can_walk_on_stage(k) and InteriorSpecs.is_player_home_site(String(k.interior_stage.site_id)):
 		if _walk_furniture(k, {"kind": "return_book", "uid": book_source}):
 			return
 		interrupted = true
-	if not interrupted and finished_kind == "sit" and local(k) and k.is_interior_active() and k.interior_stage.site_id == "home:player" and not _vignette_done_this_visit:
+	if not interrupted and finished_kind == "sit" and local(k) and _clover_can_walk_on_stage(k) and InteriorSpecs.is_player_home_site(String(k.interior_stage.site_id)) and not _vignette_done_this_visit:
 		var life: Life = k.villagers.life
 		if life.fullness > Life.HUNGRY and life.energy > Life.TIRED:
 			if _try_start_room_vignette(k, true):
@@ -977,7 +1241,7 @@ func _finish_activity(k: Node, interrupted := false) -> void:
 		_end_plan("done")
 	book_source = ""
 	k._sync_player_handheld_prop()
-	leave_home = k.is_interior_active() and (was_auto_visit or finished_kind != "vignette")
+	leave_home = _clover_physically_indoors(k) and (was_auto_visit or finished_kind != "vignette")
 
 
 func _go_home(k: Node, mode: String) -> void:
@@ -993,7 +1257,7 @@ func on_rest_path_blocked(k: Node, action: Dictionary) -> void:
 		return
 	# The dock's solid props can block a direct return from a fishing spot.
 	# Try its boarding aisle once, then use the usual unreachable-home fallback.
-	if not k.is_interior_active() and not action.has("dock_step"):
+	if not _clover_physically_indoors(k) and not action.has("dock_step"):
 		var here: Vector2i = k.get_player_cell()
 		if k.tile_map.get_ground(here.x, here.y) == TileMapData.Ground.AIRPORT_DOCK:
 			var aisle: Vector3 = k._find_dock_stand_pos(k.tile_map)
@@ -1016,19 +1280,26 @@ func _find_bed(k: Node, mode: String) -> void:
 		var entry: Dictionary = stage.get_furniture_entry(item.uid)
 		if not entry.has("world_pos"):
 			continue
+		if k.has_method("_resolve_free_indoor_bed_seat"):
+			var chk_bed: Dictionary = k.call("_resolve_free_indoor_bed_seat", entry, k.player_actor.current_anchor_pos) as Dictionary
+			if not bool(chk_bed.get("ok", false)):
+				continue
 		var stand: Vector3 = k._seat_approach(entry, k.player_actor.current_anchor_pos)
 		if _walk(k, stand, entry.world_pos, {"bed": item.uid, "rest": mode}):
 			return
 	# Follow shortest BFS hop through room connections to any unlocked bedroom containing a bed!
 	var bed_next_room := ""
-	if k.home != null and k.home.has_method("find_room_path"):
-		for rid in k.home.get_unlocked_rooms():
+	var active_h: Variant = k.call("get_active_stage_home") if (k.has_method("get_active_stage_home") and _clover_on_active_stage(k)) else _clover_home(k)
+	if active_h == null:
+		active_h = _clover_home(k)
+	if active_h != null and active_h.has_method("find_room_path"):
+		for rid in active_h.get_unlocked_rooms():
 			if rid == stage.room_id:
 				continue
-			var room_d: Dictionary = k.home.rooms.get(rid, {})
+			var room_d: Dictionary = active_h.rooms.get(rid, {})
 			var r_items: Array = room_d.get("items", [])
 			if r_items.any(func(item): return k.db.item_has_tag(item.id, "bed")):
-				var rpath: Array[String] = k.home.find_room_path(stage.room_id, rid)
+				var rpath: Array[String] = active_h.find_room_path(stage.room_id, rid)
 				if rpath.size() >= 2:
 					bed_next_room = rpath[1]
 					break
@@ -1045,17 +1316,34 @@ func _find_bed(k: Node, mode: String) -> void:
 	request_rest(k, mode, true)
 
 
-func home_door(k: Node) -> Vector3:
+func _clover_home_placement(k: Node) -> Dictionary:
+	var hid := _clover_home_id(k)
+	if k != null and k.get("homes") != null and k.tile_map != null:
+		var pl: Dictionary = k.homes.get_home_placement(hid, k.tile_map)
+		if not pl.is_empty():
+			return pl
 	var cell: Vector2i = k.onboarding.player_tent_cell
-	var house: Dictionary = k.tile_map.get_placement_at(cell.x, cell.y)
-	var w := maxi(3, int(house.get("w", 4 if k.home.stage >= 1 else 3)))
+	if cell.x >= 0 and k.tile_map != null:
+		return k.tile_map.get_placement_at(cell.x, cell.y)
+	return {}
+
+
+func home_door(k: Node) -> Vector3:
+	var ch: Variant = _clover_home(k)
+	var ch_stage: int = int(ch.stage) if ch != null else (int(k.home.stage) if k.home != null else 0)
+	var house: Dictionary = _clover_home_placement(k)
+	var cx: int = int(house.get("cx", k.onboarding.player_tent_cell.x))
+	var cz: int = int(house.get("cz", k.onboarding.player_tent_cell.y))
+	var w := maxi(3, int(house.get("w", 4 if ch_stage >= 1 else 3)))
 	var h := maxi(3, int(house.get("h", 3)))
-	return k._find_building_front_door_pos(k.tile_map, cell.x, cell.y, w, h)
+	return k._find_building_front_door_pos(k.tile_map, cx, cz, w, h)
 
 
 func _visit_home(k: Node, action: Dictionary) -> bool:
-	var cell: Vector2i = k.onboarding.player_tent_cell
-	return cell.x >= 0 and _walk(k, home_door(k), k.tile_map.cell_center_world(cell.x, cell.y), action)
+	var house: Dictionary = _clover_home_placement(k)
+	var cx: int = int(house.get("cx", k.onboarding.player_tent_cell.x))
+	var cz: int = int(house.get("cz", k.onboarding.player_tent_cell.y))
+	return cx >= 0 and cz >= 0 and _walk(k, home_door(k), k.tile_map.cell_center_world(cx, cz), action)
 
 
 func _meal(k: Node) -> bool:
@@ -1220,45 +1508,70 @@ func arrive(k: Node, action: Dictionary) -> void:
 		return
 	if action.has("depart"):
 		indoors = false
-		if interrupts(k) or k.interior_stage.site_id != action.site or k.interior_stage.room_id != "main" or not k.exit_interior().ok:
+		var is_ph_dep: bool = InteriorSpecs.is_player_home_site(String(action.site))
+		var dep_ok := false
+		if not interrupts(k) and k.interior_stage != null and k.interior_stage.site_id == action.site and k.interior_stage.room_id == "main":
+			if is_ph_dep:
+				dep_ok = bool((k.exit_interior_for_clover() if k.has_method("exit_interior_for_clover") else k.indoor_world.exit_home_for(k, "clover", false)).get("ok", false))
+			elif _stage_follows_clover(k):
+				dep_ok = bool(k.exit_interior().get("ok", false))
+		if not dep_ok:
 			_end_plan("failed", "exit_blocked")
 		elif not _launch(k, action.depart):
 			_end_plan("failed", "unreachable")
 		return
 	if action.has("browse"):
 		indoors = false
-		if not interrupts(k) and k.interior_stage.site_id == action.site and k.switch_interior_room(action.room, action.entry).ok:
-			_browse(k, action.browse)
+		var is_ph_br: bool = InteriorSpecs.is_player_home_site(String(action.site))
+		var br_ok := false
+		if not interrupts(k) and k.interior_stage != null and k.interior_stage.site_id == action.site:
+			if is_ph_br and k.get("indoor_world") != null:
+				br_ok = bool(k.indoor_world.switch_room_for(k, "clover", action.room, action.entry).get("ok", false))
+			elif _stage_follows_clover(k):
+				br_ok = bool(k.switch_interior_room(action.room, action.entry).get("ok", false))
+		if br_ok:
+			if _clover_can_walk_on_stage(k):
+				_browse(k, action.browse)
+			else:
+				_perform_offstage_home_option(k, action.browse)
 		else:
 			_end_plan("failed", "door_blocked")
 			leave_home = true
 		return
 	if action.has("micro_excursion"):
-		if (_active_local_excursion or local(k)) and not interrupts(k) and not k.is_interior_active():
+		if (_active_local_excursion or local(k)) and not interrupts(k) and not _clover_physically_indoors(k):
 			_begin_outdoor_micro_excursion_at(k, action.micro_excursion as Dictionary)
 		else:
 			_finish_activity(k, true)
 		return
 	if action.has("spot_vignette"):
 		indoors = false
-		if _continuing(k) and not interrupts(k) and k.is_interior_active() and k.interior_stage.site_id == "home:player":
+		if _continuing(k) and not interrupts(k) and _clover_on_active_stage(k) and InteriorSpecs.is_player_home_site(String(k.interior_stage.site_id)):
 			_begin_spot_vignette_at(k, action.spot_vignette as Dictionary)
 		else:
 			_finish_activity(k, true)
 		return
 	if action.has("inside"):
 		indoors = false
-		if _continuing(k) and not interrupts(k) and k.is_interior_active():
+		if _continuing(k) and not interrupts(k) and _clover_on_active_stage(k):
 			_at_furniture(k, action.inside)
 		else:
 			_finish_activity(k, true)
 		return
 	if action.has("bedroom") or action.has("bed"):
 		walking_to_bed = false
-		if not interrupts(k) and _continuing(k) and k.is_interior_active() and k.interior_stage.site_id == "home:player":
+		if not interrupts(k) and _continuing(k) and _clover_on_active_stage(k) and InteriorSpecs.is_player_home_site(String(k.interior_stage.site_id)):
 			if action.has("bedroom"):
-				if k.switch_interior_room(action.bedroom, action.entry).ok:
-					_find_bed(k, action.rest)
+				var sw_bed_res: Dictionary = (
+					k.indoor_world.switch_room_for(k, "clover", action.bedroom, action.entry)
+					if k.get("indoor_world") != null
+					else k.switch_interior_room(action.bedroom, action.entry)
+				)
+				if bool(sw_bed_res.get("ok", false)):
+					if _clover_can_walk_on_stage(k):
+						_find_bed(k, action.rest)
+					else:
+						_find_bed_offstage(k, action.rest)
 				else:
 					_active_local_rest = false
 					leave_home = true
@@ -1269,7 +1582,7 @@ func arrive(k: Node, action: Dictionary) -> void:
 		else:
 			_active_local_rest = false
 		return
-	var intr_fin: bool = interrupts(k) or k.is_interior_active() or k.fishing.cast_state != "idle" or k.villagers.life.mode != "awake"
+	var intr_fin: bool = interrupts(k) or _clover_physically_indoors(k) or k.fishing.cast_state != "idle" or k.villagers.life.mode != "awake"
 	if intr_fin or not _continuing(k):
 		_end_plan("interrupted")
 		_active_local_excursion = false
@@ -1290,11 +1603,21 @@ func arrive(k: Node, action: Dictionary) -> void:
 			if not _visit_home(k, {"rest": action.rest, "dock_step": "return"}):
 				_active_local_rest = false
 				request_rest(k, action.rest, true)
-		elif k.enter_player_home().ok:
-			_find_bed(k, action.rest)
 		else:
-			_active_local_rest = false
-			request_rest(k, action.rest, true)
+			var target_hid_r := _clover_home_id(k)
+			var enter_r: Dictionary = (
+				k.indoor_world.enter_home_for(k, "clover", target_hid_r, "main", "front", false)
+				if k.get("indoor_world") != null
+				else k.enter_player_home("main", target_hid_r)
+			)
+			if bool(enter_r.get("ok", false)):
+				if _clover_can_walk_on_stage(k):
+					_find_bed(k, action.rest)
+				else:
+					_find_bed_offstage(k, action.rest)
+			else:
+				_active_local_rest = false
+				request_rest(k, action.rest, true)
 		return
 	if action.has("pause"):
 		if action.has("stroll_context"):
@@ -1906,6 +2229,8 @@ func _tick_idle_micro_life(k: Node, delta: float, inside: bool) -> void:
 	_tick_fourth_wall_and_duo_timers(k, delta)
 	if delta >= 0.5 or k.player_actor == null or blocked(k) or angling:
 		return
+	if inside and not _clover_on_active_stage(k):
+		return
 	var r := _rng_micro(k)
 	var serene_focus := is_co_focus_serene(k)
 	if serene_focus:
@@ -1937,7 +2262,7 @@ func _tick_idle_micro_life(k: Node, delta: float, inside: bool) -> void:
 		if focus.is_finite():
 			var near_partner := _is_partner_near_pos(k, focus, 0.9)
 			k.player_actor.look_at_curiosity(focus, r.randf_range(2.2, 3.6), near_partner)
-	if inside and k.interior_stage.site_id == "home:player" and not resume_after_rest:
+	if inside and _clover_can_walk_on_stage(k) and InteriorSpecs.is_player_home_site(String(k.interior_stage.site_id)) and not resume_after_rest:
 		_indoor_roam_cd -= delta
 		if _indoor_roam_cd <= 0.0:
 			_indoor_roam_cd = r.randf_range(18.0, 28.0)
@@ -1990,7 +2315,7 @@ func _scan_curiosity_target(k: Node) -> Vector3:
 		return Vector3.INF
 	var origin: Vector3 = k.player_actor.current_anchor_pos
 	var stg_sc: Variant = k.get("_interior_stage")
-	if stg_sc != null and stg_sc.is_active:
+	if _clover_on_active_stage(k) and stg_sc != null:
 		var near_npcs: Array[Dictionary] = stg_sc.get_nearby_indoor_npcs(origin, 4.5)
 		if not near_npcs.is_empty():
 			return (near_npcs[0]["pos"] as Vector3) + Vector3(0.0, 0.95, 0.0)
@@ -2052,7 +2377,7 @@ func _scan_curiosity_target(k: Node) -> Vector3:
 
 func _is_partner_near_pos(k: Node, pos: Vector3, tol: float) -> bool:
 	var stg_pn: Variant = k.get("_interior_stage")
-	if stg_pn != null and stg_pn.is_active:
+	if _clover_on_active_stage(k) and stg_pn != null:
 		return not stg_pn.get_nearby_indoor_npcs(pos, tol).is_empty()
 	if k.world_props != null:
 		var mgr: ValleyResidentActor = k.world_props.get_npc_actor(Living.MANAGER)
@@ -2210,18 +2535,19 @@ func _pick_pastime(k: Node, candidates: Array[Dictionary], key: String) -> Dicti
 
 
 func _try_start_room_vignette(k: Node, current_room_only: bool) -> bool:
-	if k == null or not k.is_interior_active() or k.interior_stage.site_id != "home:player":
+	if k == null or not _clover_can_walk_on_stage(k) or not InteriorSpecs.is_player_home_site(String(k.interior_stage.site_id)):
 		return false
 	var cur_room: String = k.interior_stage.room_id
 	var cands: Array[Dictionary] = []
 	var rooms_to_check: Array[String] = [cur_room]
-	if not current_room_only and k.home != null:
-		for rid_v in k.home.get_unlocked_rooms():
+	var vig_home: Variant = k.get_active_stage_home() if k.has_method("get_active_stage_home") else k.home
+	if not current_room_only and vig_home != null:
+		for rid_v in vig_home.get_unlocked_rooms():
 			var rs := String(rid_v)
 			if not rooms_to_check.has(rs):
 				rooms_to_check.append(rs)
 	for rid in rooms_to_check:
-		var r_items: Array = k.interior_stage.get_room_items() if rid == cur_room else ((k.home.rooms.get(rid, {}) as Dictionary).get("items", []) as Array)
+		var r_items: Array = k.interior_stage.get_room_items() if rid == cur_room else ((vig_home.rooms.get(rid, {}) as Dictionary).get("items", []) as Array)
 		for it_v in r_items:
 			var it := it_v as Dictionary
 			var iid := String(it.get("id", ""))
@@ -2257,7 +2583,7 @@ func _try_start_room_vignette(k: Node, current_room_only: bool) -> bool:
 func _collect_tomodachi_room_spots(k: Node, r: RandomNumberGenerator) -> Array[Dictionary]:
 	var spots: Array[Dictionary] = []
 	var stage = k.interior_stage
-	if stage == null or not stage.is_active or stage.site_id != "home:player" or stage.walk == null:
+	if stage == null or not stage.is_active or not InteriorSpecs.is_player_home_site(String(stage.site_id)) or stage.walk == null:
 		return spots
 	var cur_room: String = stage.room_id
 	# 1. Rug or open living-room floor spot for carefree floor_roll (ゴロゴロ) / floor_sit_relax
@@ -2408,7 +2734,7 @@ func _try_start_co_focus_vignette(k: Node, inside: bool) -> bool:
 	_co_focus_active_style = style
 	var r := _rng_micro(k)
 	var pref_vigs: Array = style.get("preferred_vignettes", ["window_peek", "sit"]) as Array
-	if inside and k.is_interior_active() and k.interior_stage.site_id == "home:player":
+	if inside and _clover_can_walk_on_stage(k) and InteriorSpecs.is_player_home_site(String(k.interior_stage.site_id)):
 		var cur_room: String = k.interior_stage.room_id
 		var room_items: Array = k.interior_stage.get_room_items()
 		var spots := _collect_tomodachi_room_spots(k, r)
@@ -2553,7 +2879,7 @@ func try_start_outdoor_micro_excursion(k: Node) -> bool:
 func _try_start_outdoor_micro_excursion(k: Node) -> bool:
 	if k == null or k.tile_map == null or k.tile_nav == null or k.player_actor == null:
 		return false
-	if not local(k) or blocked(k) or walking or angling or not activity.is_empty() or k.is_interior_active():
+	if not local(k) or blocked(k) or walking or angling or not activity.is_empty() or _clover_physically_indoors(k):
 		return false
 	var r := _rng_micro(k)
 	var origin: Vector3 = k.player_actor.current_anchor_pos

@@ -83,6 +83,8 @@ signal recenter_camera_requested()
 signal offscreen_indicator_requested()
 signal resident_follow_requested(vid: String, follow: bool)
 signal resident_control_requested(vid: String, take: bool)
+signal resident_move_home_requested(vid: String, target_home_id: String)
+signal build_home_requested(move_resident_cid: String)
 signal pocket_action_requested(action: String, slot_idx: int, extra: Dictionary)
 signal phone_app_requested(app_id: String)
 signal claim_plus_requested(slot_idx: int)
@@ -1157,7 +1159,12 @@ func _wire_modal_signals(key: String, m: Variant) -> void:
 			m.withdraw_fridge_requested.connect(func(i: int) -> void: home_fridge_withdraw_requested.emit(i))
 			m.enter_interior_decor_requested.connect(func() -> void: enter_interior_decor_requested.emit())
 			m.set_roof_color_requested.connect(func(rc: String) -> void: home_roof_color_requested.emit(rc))
-			m.open_renovation_requested.connect(func(tab_s: String) -> void: open_renovation(tab_s))
+			m.open_renovation_requested.connect(func(tab_s: String) -> void:
+				var hm_hid := ""
+				if m.get("home") != null and m.home.get("bound_home_id") != null:
+					hm_hid = String(m.home.get("bound_home_id")).strip_edges()
+				open_renovation(tab_s, hm_hid)
+			)
 			m.closed.connect(_sync_hud_modal_flags)
 		"mailbox_modal":
 			m.mark_read_requested.connect(func(id: String) -> void: mailbox_mark_read_requested.emit(id))
@@ -1217,6 +1224,10 @@ func _wire_modal_signals(key: String, m: Variant) -> void:
 			m.follow_resident_requested.connect(func(vid: String, p_follow: bool) -> void: resident_follow_requested.emit(vid, p_follow))
 			m.control_resident_requested.connect(func(vid: String, p_take: bool) -> void: resident_control_requested.emit(vid, p_take))
 			m.create_resident_requested.connect(func() -> void: studio_open_requested.emit("create_resident"))
+			if m.has_signal("move_home_requested"):
+				m.move_home_requested.connect(func(vid: String, hid: String) -> void: resident_move_home_requested.emit(vid, hid))
+			if m.has_signal("build_home_requested"):
+				m.build_home_requested.connect(func(move_cid: String) -> void: build_home_requested.emit(move_cid))
 			m.closed.connect(_sync_hud_modal_flags)
 		"gift_picker_modal":
 			m.gift_confirmed.connect(func(vid: String, sl: int, aw: bool) -> void: villager_gift_requested.emit(vid, sl, aw))
@@ -1976,6 +1987,12 @@ func open_save_manager_ingame(store: Variant, active_slot: String, read_only: bo
 
 
 func _is_player_resting() -> bool:
+	var k_ref: Variant = _ctx.get("kernel", null)
+	if k_ref != null and is_instance_valid(k_ref):
+		var ctl := String(k_ref.get("controlled_cid")).strip_edges().to_lower()
+		if not ctl.is_empty() and ctl != "clover" and k_ref.has_method("get_resident_body"):
+			var bd: Variant = k_ref.call("get_resident_body", ctl)
+			return bd != null and String(bd.mode) != "awake"
 	return hud != null and hud.villagers != null and bool(hud.villagers.get("manager_only")) and hud.villagers.life != null and String(hud.villagers.life.mode) != "awake"
 
 
@@ -2151,13 +2168,56 @@ func open_airport() -> void:
 	_sync_hud_modal_flags()
 
 
+func _resolve_active_home_for_ui() -> Variant:
+	var k_ref: Variant = _ctx.get("kernel", null)
+	if k_ref != null:
+		if k_ref.has_method("is_interior_active") and bool(k_ref.call("is_interior_active")) and k_ref.has_method("get_active_stage_home"):
+			var stg_h: Variant = k_ref.call("get_active_stage_home")
+			if stg_h != null:
+				return stg_h
+		if k_ref.has_method("get_resident_home"):
+			var eff_cid := String(k_ref.get("controlled_cid")).strip_edges().to_lower()
+			if eff_cid.is_empty():
+				eff_cid = "clover"
+			var rh: Variant = k_ref.call("get_resident_home", eff_cid)
+			if rh != null:
+				return rh
+	return _ctx.get("home")
+
+
 func open_decor_mode() -> void:
 	if _is_player_resting():
 		show_toast("需先起身")
 		return
+	var k_ref: Variant = _ctx.get("kernel", null)
+	var target_h: Variant = _resolve_active_home_for_ui()
+	var actor_cid := "clover"
+	if k_ref != null and target_h != null:
+		var is_guest_vis: bool = k_ref.has_method("is_visiting_home") and bool(k_ref.call("is_visiting_home"))
+		if k_ref.has_method("get_controlled_cid"):
+			actor_cid = String(k_ref.call("get_controlled_cid")).strip_edges().to_lower()
+		if actor_cid.is_empty():
+			show_toast("当前无人受控")
+			return
+		if not is_guest_vis and k_ref.has_method("is_controlled_resident_on_active_stage") and not bool(k_ref.call("is_controlled_resident_on_active_stage")):
+			show_toast("当前仅在观望他人房间")
+			return
+		if not is_guest_vis and k_ref.has_method("can_actor_manage_home"):
+			var thid := String(target_h.get("bound_home_id")) if target_h.get("bound_home_id") != null else "home_clover"
+			if not bool(k_ref.call("can_actor_manage_home", actor_cid, thid)):
+				show_toast("非本屋居民，无法布置他人住宅")
+				return
 	close_all_modals(true)
-	decor_ui.kernel = _ctx.get("kernel")
-	decor_ui.home = _ctx.get("home")
+	decor_ui.kernel = k_ref
+	decor_ui.home = target_h
+	if k_ref != null and k_ref.has_method("get_resident_pockets"):
+		var pk_d: Variant = k_ref.call("get_resident_pockets", actor_cid)
+		if pk_d != null:
+			decor_ui.pockets = pk_d
+	if k_ref != null and k_ref.has_method("get_resident_actor"):
+		var act_d: Variant = k_ref.call("get_resident_actor", actor_cid)
+		if act_d != null:
+			decor_ui.player_actor = act_d
 	decor_ui.open_mode()
 	_sync_hud_modal_flags()
 
@@ -2206,16 +2266,61 @@ func open_nook_stop(tab: String = "abd") -> void:
 	_sync_hud_modal_flags()
 
 
-func open_home(tab: String = "storage") -> void:
+func open_home(tab: String = "storage", home_id: String = "") -> void:
+	var k_ref: Variant = _ctx.get("kernel", null)
+	var target_h: Variant = null
+	var req_hid := home_id.strip_edges()
+	if not req_hid.is_empty() and k_ref != null and k_ref.has_method("get_home_by_id"):
+		target_h = k_ref.call("get_home_by_id", req_hid)
+	if target_h == null:
+		target_h = _resolve_active_home_for_ui()
+	var actor_cid := "clover"
+	if k_ref != null and target_h != null:
+		if k_ref.has_method("get_controlled_cid"):
+			actor_cid = String(k_ref.call("get_controlled_cid")).strip_edges().to_lower()
+		if actor_cid.is_empty():
+			show_toast("当前无人受控")
+			return
+		if k_ref.has_method("can_actor_manage_home"):
+			var thid := String(target_h.get("bound_home_id")) if target_h.get("bound_home_id") != null else "home_clover"
+			if not bool(k_ref.call("can_actor_manage_home", actor_cid, thid)):
+				show_toast("非本屋居民，无法打开他人住宅仓库")
+				return
 	close_all_modals(true)
+	if target_h != null:
+		home_modal.home = target_h
+	if k_ref != null and k_ref.has_method("get_resident_pockets"):
+		var pk_h: Variant = k_ref.call("get_resident_pockets", actor_cid)
+		if pk_h != null:
+			home_modal.pockets = pk_h
+	if k_ref != null and k_ref.has_method("get_resident_wallet"):
+		var wl_h: Variant = k_ref.call("get_resident_wallet", actor_cid)
+		if wl_h != null:
+			home_modal.wallet = wl_h
 	home_modal.open_modal(tab)
 	_animate_modal_open_if_idle(home_modal)
 	_sync_hud_modal_flags()
 
 
-func open_renovation(tab: String = "structure") -> void:
+func open_renovation(tab: String = "structure", home_id: String = "") -> void:
+	var k_ref: Variant = _ctx.get("kernel", null)
+	var eff_hid := home_id.strip_edges()
+	if eff_hid.is_empty():
+		var target_h: Variant = _resolve_active_home_for_ui()
+		if target_h != null and target_h.get("bound_home_id") != null:
+			eff_hid = String(target_h.get("bound_home_id")).strip_edges()
+	if eff_hid.is_empty():
+		eff_hid = "home_clover"
+	if k_ref != null:
+		var actor_cid := String(k_ref.call("get_controlled_cid")).strip_edges().to_lower() if k_ref.has_method("get_controlled_cid") else "clover"
+		if actor_cid.is_empty():
+			show_toast("当前无人受控")
+			return
+		if k_ref.has_method("can_actor_manage_home") and not bool(k_ref.call("can_actor_manage_home", actor_cid, eff_hid)):
+			show_toast("非本屋居民，无法改建他人住宅")
+			return
 	close_all_modals(true)
-	renovation_modal.open_modal(tab)
+	renovation_modal.open_modal(tab, eff_hid)
 	_animate_modal_open_if_idle(renovation_modal)
 	_sync_hud_modal_flags()
 
@@ -2280,7 +2385,9 @@ func open_diy(at_workbench: bool = true, initial_tab: String = "", station_mode:
 			ctl_seq = int(k_ref.get("control_switch_seq"))
 		if k_ref.has_method("get_resident_display_name"):
 			r_name = String(k_ref.call("get_resident_display_name", ctl))
-		if k_ref.has_method("get_resident_home_id"):
+		if k_ref.has_method("get_resident_home"):
+			h_bind = k_ref.call("get_resident_home", ctl)
+		elif k_ref.has_method("get_resident_home_id"):
 			var hid := String(k_ref.call("get_resident_home_id", ctl))
 			h_bind = k_ref.get("home") if hid == "home_clover" else null
 	if pk_bind != null and diy_modal.has_method("open_modal_for"):
@@ -2722,11 +2829,11 @@ func _unhandled_input(event: InputEvent) -> void:
 				toggle_reactions(true)
 				get_viewport().set_input_as_handled()
 		KEY_H:
-			if hud.in_interior and hud.interior_editable and not any_modal and _is_hero_interaction_allowed():
+			if hud.in_interior and hud.interior_editable and not any_modal and _is_controlled_resident_on_active_stage():
 				open_decor_mode()
 				get_viewport().set_input_as_handled()
 		KEY_L:
-			if hud.in_interior and hud.interior_editable and not any_modal and _is_hero_interaction_allowed():
+			if hud.in_interior and hud.interior_editable and not any_modal and _is_controlled_resident_on_active_stage():
 				room_ceiling_light_toggle_requested.emit()
 				get_viewport().set_input_as_handled()
 		KEY_F, KEY_SPACE:
@@ -2757,6 +2864,15 @@ func _is_any_resident_controlled() -> bool:
 	if ctl == null:
 		return true
 	return not String(ctl).is_empty()
+
+
+func _is_controlled_resident_on_active_stage() -> bool:
+	var k: Variant = _ctx.get("kernel")
+	if k == null or not is_instance_valid(k):
+		return true
+	if k.has_method("is_controlled_resident_on_active_stage"):
+		return bool(k.call("is_controlled_resident_on_active_stage"))
+	return _is_hero_interaction_allowed()
 
 
 func _ensure_character_studio() -> Control:

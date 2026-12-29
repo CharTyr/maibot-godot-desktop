@@ -126,4 +126,4 @@ func _check_bedroom() -> void:
 			k._dispatch_rimworld_action(action)
 			break
 	_frames(150)
-	check(k.villagers.life.bed == {"room": "back", "uid": item.uid, "slot": 1}, "choose second bed right cushion", k.villagers.life.bed)
+	check(k.villagers.life.bed == {"home_id": "home_clover", "room": "back", "uid": item.uid, "slot": 1}, "choose second bed right cushion", k.villagers.life.bed)

@@ -84,6 +84,13 @@ static func _describe_location(k: Node, cid: String) -> String:
 	var island_nm := String(onb.get("island_name")).strip_edges() if onb != null else ""
 	if island_nm.is_empty():
 		island_nm = region_zh
+	var iw: Variant = k.get("indoor_world")
+	if iw != null and bool(iw.is_indoors(cid)):
+		var iw_hid := String(iw.get_home_id(cid))
+		var iw_rid := String(iw.get_room_id(cid))
+		var h_nm := String(k.call("get_home_display_name", iw_hid)) if k.has_method("get_home_display_name") else "家中"
+		var r_zh := "主屋" if iw_rid == "main" else iw_rid
+		return "%s·%s（%s）" % [island_nm, h_nm, r_zh]
 	if cid == "clover":
 		if stage != null and bool(stage.get("is_active")):
 			var site_v: Variant = stage.get("site_id")
@@ -135,6 +142,14 @@ static func _describe_location(k: Node, cid: String) -> String:
 
 static func _describe_activity(k: Node, cid: String) -> String:
 	var vil: Variant = k.get("villagers")
+	if cid != "clover":
+		var iw_a: Variant = k.get("indoor_world")
+		if iw_a != null and bool(iw_a.is_indoors(cid)):
+			var prec_a: Dictionary = iw_a.get_presence(cid) as Dictionary
+			var act_a := String(prec_a.get("activity", ""))
+			if not act_a.is_empty():
+				return String(ACTIVITY_ZH.get(act_a, "正在%s" % act_a))
+			return "在屋里待着"
 	if cid == "clover":
 		if vil != null and vil.get("life") != null:
 			var lmode := String(vil.life.mode)

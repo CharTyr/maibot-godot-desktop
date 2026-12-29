@@ -32,18 +32,47 @@ const ROOM_LABELS_ZH := {
 }
 
 
+static func canonical_home_site_id(home_id: String) -> String:
+	var hid := home_id.strip_edges()
+	if hid.is_empty() or hid == "home_clover":
+		return "home:player"
+	return "home:" + hid
+
+
+static func is_player_home_site(site_id: String) -> bool:
+	var s := site_id.strip_edges()
+	if s == "home:player":
+		return true
+	if s.begins_with("home:"):
+		return not s.trim_prefix("home:").is_empty()
+	return false
+
+
+static func home_id_from_site_id(site_id: String) -> String:
+	var s := site_id.strip_edges()
+	if s == "home:player":
+		return "home_clover"
+	if s.begins_with("home:"):
+		return s.trim_prefix("home:")
+	return ""
+
+
 static func room_spec_from_blueprint(
 	bp_raw: Dictionary,
 	room_id: String,
 	room_runtime_data: Dictionary = {},
-	title_override: String = ""
+	title_override: String = "",
+	site_id_override: String = "home:player"
 ) -> Dictionary:
 	## Authoritative blueprint -> RoomShellBuilder spec generator for Player Home.
 	## Drives BOTH live indoor rendering AND renovation conflict preview so Preview == Built == Reloaded!
+	var eff_site_id := site_id_override.strip_edges()
+	if eff_site_id.is_empty():
+		eff_site_id = "home:player"
 	var is_tent := bool(bp_raw.get("is_tent", false))
 	if is_tent:
 		return {
-			"site_id": "home:player",
+			"site_id": eff_site_id,
 			"room_id": "main",
 			"style": "camp_tent",
 			"title_zh": title_override if not title_override.is_empty() else "我的露营帐篷",
@@ -205,7 +234,7 @@ static func room_spec_from_blueprint(
 	var ortho_h := clampf(maxf(w_m * 0.92, d_m * 1.38) + 2.2, 12.6, 21.5)
 	var lbl_room := String(ROOM_LABELS_ZH.get(rid, rid))
 	var spec := {
-		"site_id": "home:player",
+		"site_id": eff_site_id,
 		"room_id": rid,
 		"style": "house_room",
 		"title_zh": title_override if not title_override.is_empty() else ("我的家 · " + lbl_room),
@@ -254,17 +283,17 @@ static func site_room_spec(site_id: String, room_id: String, ctx: Dictionary = {
 	var floor_pat := int(room_data.get("floor_pattern", -1))
 
 	# Blueprint-driven Player Home (supports custom room sizes, partitions, carved room_doors & 2F annexes!)
-	if site_id == "home:player" and ctx.get("blueprint") is Dictionary and not (ctx["blueprint"] as Dictionary).is_empty():
+	if is_player_home_site(site_id) and ctx.get("blueprint") is Dictionary and not (ctx["blueprint"] as Dictionary).is_empty():
 		var bp_dict := ctx["blueprint"] as Dictionary
-		return room_spec_from_blueprint(bp_dict, room_id, room_data, String(ctx.get("title_zh", "")))
+		return room_spec_from_blueprint(bp_dict, room_id, room_data, String(ctx.get("title_zh", "")), site_id)
 
 	# Player Camping Tent (Stage 0): Spacious A-Frame Canvas Interior comfortably scaled to 2.875m residents!
-	if site_id == "home:player" and home_stage <= 0:
+	if is_player_home_site(site_id) and home_stage <= 0:
 		return {
 			"site_id": site_id,
 			"room_id": "main",
 			"style": "camp_tent",
-			"title_zh": "我的露营帐篷",
+			"title_zh": String(ctx.get("title_zh", "我的露营帐篷")),
 			"width_m": 10.4,
 			"depth_m": 8.0,
 			"wall_height_m": 5.0,
@@ -393,7 +422,7 @@ static func site_room_spec(site_id: String, room_id: String, ctx: Dictionary = {
 		return c_spec
 
 	# Player House (Stages 1..7) — 6 Spacious Enterable Rooms!
-	if site_id == "home:player":
+	if is_player_home_site(site_id):
 		var w_m := 13.0
 		var d_m := 9.6
 		var wh_m := 5.7

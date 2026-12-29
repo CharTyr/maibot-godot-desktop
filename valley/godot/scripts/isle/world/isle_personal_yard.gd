@@ -5,6 +5,33 @@ extends RefCounted
 const Map = preload("res://scripts/isle/world/isle_tile_map.gd")
 const Trees = preload("res://scripts/isle/activities/isle_trees.gd")
 const COLORS := {"hero": Color("#F08A5D"), "partner": Color("#5F8EA8")}
+const EXTRA_HOME_COLORS: Array[Color] = [
+	Color("#7DA87B"),
+	Color("#B982A8"),
+	Color("#D4A359"),
+	Color("#6EA5A0"),
+	Color("#C97B7B"),
+	Color("#8991C6"),
+]
+
+
+static func color_for(who: String) -> Color:
+	var key := _resolve_yard_key(who)
+	if COLORS.has(key):
+		return COLORS[key] as Color
+	var h := 0
+	for i in range(key.length()):
+		h = (h * 31 + key.unicode_at(i)) & 0x7FFFFFFF
+	return EXTRA_HOME_COLORS[h % EXTRA_HOME_COLORS.size()]
+
+
+static func _resolve_yard_key(who: String) -> String:
+	var key := who.strip_edges()
+	if key == "home_clover":
+		return "hero"
+	if key == "home_partner_cabin":
+		return "partner"
+	return key
 
 
 static func cell(p: Dictionary) -> Vector2i:
@@ -23,21 +50,35 @@ static func contains(cells: Dictionary, area: Rect2i) -> bool:
 	return true
 
 
-static func derive(tm: Map) -> Dictionary:
+static func _yard_tie_rank(key: String) -> int:
+	if key == "hero":
+		return 0
+	if key == "partner":
+		return 1
+	return 2
+
+
+static func derive(tm: Map, homes_store: Variant = null) -> Dictionary:
 	var yards := {}
 	for who in COLORS:
 		yards[who] = {"cells": {}, "bounds": Rect2i(), "house": {}, "door": Vector2i.ZERO}
+	if tm == null:
+		return yards
 	for p in tm.placements.values():
 		var who := ""
-		if p.get("kind") in ["player_house", "player_tent"]:
-			who = "hero"
-		elif p.id == "vhouse_starter_uchi" and not p.get("on_plaza", false) and rect(p).size == Vector2i(3, 3):
+		var pkind := String(p.get("kind", ""))
+		if pkind in ["player_house", "player_tent"]:
+			var hid := String(p.get("home_id", "")).strip_edges()
+			if hid.is_empty() and homes_store != null and homes_store.has_method("find_home_id_by_placement"):
+				hid = String(homes_store.call("find_home_id_by_placement", String(p.get("id", ""))))
+			who = "hero" if (hid.is_empty() or hid == "home_clover") else hid
+		elif String(p.get("id", "")) == "vhouse_starter_uchi" and not bool(p.get("on_plaza", false)) and rect(p).size == Vector2i(3, 3):
 			who = "partner"
 		else:
 			continue
 		var fp := rect(p)
 		var door := Vector2i(fp.get_center().x, fp.end.y)
-		var area := fp.grow_individual(2, 1, 2, 3 if who == "hero" else 2)
+		var area := fp.grow_individual(2, 1, 2, 2 if who == "partner" else 3)
 		var cells := {}
 		var lv := tm.get_height(int(p.cx), int(p.cz))
 		for x in range(area.position.x, area.end.x):
@@ -45,7 +86,7 @@ static func derive(tm: Map) -> Dictionary:
 				var c := Vector2i(x, z)
 				if not Map.in_bounds(x, z) or fp.has_point(c) or tm.is_boundary_ridge(x, z) or tm.is_gatehouse_cell(x, z):
 					continue
-				if tm.is_building_terraform_locked_cell(x, z, true, p.id) or tm.is_plaza_landmark_cell(x, z):
+				if tm.is_building_terraform_locked_cell(x, z, true, String(p.get("id", ""))) or tm.is_plaza_landmark_cell(x, z):
 					continue
 				var g := tm.get_ground(x, z)
 				if g not in [Map.Ground.GRASS, Map.Ground.BEACH, Map.Ground.ROCK_SHORE]:
@@ -53,11 +94,47 @@ static func derive(tm: Map) -> Dictionary:
 				if tm.get_height(x, z) == lv or (lv == 1 and c == door and tm.get_height(x, z) == 0 and g != Map.Ground.GRASS):
 					cells[c] = true
 		yards[who] = {"cells": cells, "bounds": area, "house": p, "door": door}
-	for c in yards.partner.cells.keys():
-		if yards.hero.cells.has(c):
-			var a: Vector2i = (c - yards.hero.door).abs()
-			var b: Vector2i = (c - yards.partner.door).abs()
-			yards["partner" if a.x + a.y <= b.x + b.y else "hero"].cells.erase(c)
+
+	# Resolve overlapping yard cells across ALL homes by closest door Manhattan distance
+	# (deterministic tie-break: hero > partner > lexicographical home_id).
+	var cell_owners: Dictionary = {} # Vector2i -> Array[String]
+	var y_keys: Array = yards.keys()
+	y_keys.sort_custom(func(a_v: Variant, b_v: Variant) -> bool:
+		var a := String(a_v)
+		var b := String(b_v)
+		var ra := _yard_tie_rank(a)
+		var rb := _yard_tie_rank(b)
+		if ra != rb:
+			return ra < rb
+		return a < b
+	)
+	for yk_v in y_keys:
+		var yk := String(yk_v)
+		var y_cells: Dictionary = (yards[yk] as Dictionary).get("cells", {}) as Dictionary
+		for c_v in y_cells.keys():
+			if not cell_owners.has(c_v):
+				cell_owners[c_v] = [yk]
+			else:
+				(cell_owners[c_v] as Array).append(yk)
+	for c_v in cell_owners.keys():
+		var owners: Array = cell_owners[c_v] as Array
+		if owners.size() <= 1:
+			continue
+		var c := c_v as Vector2i
+		var winner := String(owners[0])
+		var best_dist := 999999
+		for ok_v in owners:
+			var ok := String(ok_v)
+			var door_o: Vector2i = (yards[ok] as Dictionary).get("door", Vector2i.ZERO) as Vector2i
+			var d_vec: Vector2i = (c - door_o).abs()
+			var dist := d_vec.x + d_vec.y
+			if dist < best_dist:
+				best_dist = dist
+				winner = ok
+		for ok_v in owners:
+			var ok := String(ok_v)
+			if ok != winner:
+				((yards[ok] as Dictionary)["cells"] as Dictionary).erase(c)
 	return yards
 
 
@@ -65,10 +142,14 @@ static func children(tm: Map, pid: String) -> Array:
 	return Trees.Layout.children(tm, pid)
 
 
-static func capture(tm: Map, who: String, enabled := true) -> Dictionary:
+static func capture(tm: Map, who: String, enabled := true, homes_store: Variant = null) -> Dictionary:
 	if not enabled:
 		return {}
-	var yard: Dictionary = derive(tm)[who]
+	var key := _resolve_yard_key(who)
+	var yards := derive(tm, homes_store)
+	if not yards.has(key):
+		return {}
+	var yard: Dictionary = yards[key] as Dictionary
 	if yard.cells.is_empty():
 		return {}
 	var groups := []
@@ -79,7 +160,7 @@ static func capture(tm: Map, who: String, enabled := true) -> Dictionary:
 		var planted: bool = p.get("player_planted", md.get("player_planted", false))
 		if p.kind in ["furniture", "fence", "crop", "shrub", "flower_pot"] or (p.kind == "flower" and (planted or p.id.begins_with("flw_") or p.id.begins_with("lily_p_"))) or (planted and Trees.is_tree_kind(p.kind)):
 			groups.append([p] + children(tm, p.id))
-	return {"origin": cell(yard.house), "who": who, "groups": groups.duplicate(true)}
+	return {"origin": cell(yard.house), "who": key, "groups": groups.duplicate(true)}
 
 
 static func inventory_item(p: Dictionary) -> Dictionary:
@@ -98,11 +179,14 @@ static func inventory_item(p: Dictionary) -> Dictionary:
 	return {"id": iid, "qty": 1, "variant": p.get("variant", ""), "durability": 0, "meta": md}
 
 
-static func finish(tm: Map, home, snapshot: Dictionary, villagers = null) -> Dictionary:
+static func finish(tm: Map, home, snapshot: Dictionary, villagers = null, homes_store: Variant = null) -> Dictionary:
 	if snapshot.is_empty() or tm.write_fence:
 		return {}
-	var who: String = snapshot.who
-	var yard: Dictionary = derive(tm)[who]
+	var who := _resolve_yard_key(String(snapshot.get("who", "")))
+	var yards := derive(tm, homes_store)
+	if not yards.has(who):
+		return {}
+	var yard: Dictionary = yards[who] as Dictionary
 	var house: Dictionary = tm.placements.get("vhouse_starter_uchi", {}) if who == "partner" else yard.house
 	if house.is_empty() or cell(house) == snapshot.origin:
 		return {}
@@ -140,13 +224,13 @@ static func finish(tm: Map, home, snapshot: Dictionary, villagers = null) -> Dic
 				if p.get("meta", {}).has(key):
 					it.meta.yard_origin[key] = p.meta[key]
 			stored += 1
-			if who == "hero":
-				it.merge({"from_room": "yard:hero", "reason": "yard_conflict"})
+			if who != "partner" and home != null and home.get("renovation") != null:
+				it.merge({"from_room": "yard:%s" % who, "reason": "yard_conflict"})
 				home.renovation.temp_escrow_items.append(it)
 			elif villagers != null and it.meta.get("yard_owner", p.get("owner", "")) == "starter_uchi" and villagers.add_item_to_villager_inventory("starter_uchi", it.id, false, it.variant, it.meta).ok:
 				continue
-			elif home.get_storage_used_count() < home.get_storage_capacity():
+			elif home != null and home.get_storage_used_count() < home.get_storage_capacity():
 				home.edit_storage().append(it)
-			else:
+			elif home != null:
 				home.migration_overflow.append(it)
 	return {"moved": moved, "stored": stored, "message": "已随屋迁入 %d 件庭院陈设（%d 件因地形限制已收入暂存箱）" % [moved, stored]}

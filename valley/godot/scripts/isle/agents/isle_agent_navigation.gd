@@ -58,7 +58,7 @@ static func shop_door(k: Node) -> Vector3:
 	return k._find_building_front_door_pos(k.tile_map, int(house[0]), int(house[1]), int(building.get("w", 3)), int(building.get("h", 3)))
 
 
-static func landmarks(k: Node) -> Dictionary:
+static func landmarks(k: Node, cid: String = "clover") -> Dictionary:
 	var out := {}
 	if k != null and k.has_method("is_on_harbor") and bool(k.call("is_on_harbor")):
 		var amap = _active_map(k)
@@ -145,15 +145,26 @@ static func landmarks(k: Node) -> Dictionary:
 	var po_wb: Vector2i = k.tile_map.get_plaza_origin() + Vector2i(5, 2)
 	if k.tile_nav.is_walkable(po_wb.x, po_wb.y):
 		out.diy_workbench = [po_wb.x, po_wb.y]
-	var home: Vector2i = k.onboarding.player_tent_cell
-	if home.x >= 0:
-		var porch: Vector3 = k.hero_life.home_door(k)
-		var hdoor := Map.world_to_cell(porch.x, porch.z)
+	var eff_cid := cid.strip_edges().to_lower()
+	if eff_cid.is_empty():
+		eff_cid = "clover"
+	var hdoor := Vector2i(-1, -1)
+	if k != null and k.has_method("get_resident_home_id") and k.has_method("get_home_door_cell"):
+		var own_hid := String(k.call("get_resident_home_id", eff_cid)).strip_edges()
+		if not own_hid.is_empty():
+			hdoor = k.call("get_home_door_cell", own_hid) as Vector2i
+	if hdoor.x >= 0:
 		out.home = [hdoor.x, hdoor.y]
+	else:
+		var home: Vector2i = k.onboarding.player_tent_cell
+		if home.x >= 0:
+			var porch: Vector3 = k.hero_life.home_door(k)
+			var hd2 := Map.world_to_cell(porch.x, porch.z)
+			out.home = [hd2.x, hd2.y]
 	return out
 
 
-static func describe(k: Node, here: Vector2i) -> Dictionary:
+static func describe(k: Node, here: Vector2i, cid: String = "clover") -> Dictionary:
 	var rows := []
 	var symbols := {"outside": " ", "mountain": "^", "lake": "~", "sea": "~", "pond": "o",
 		"river": "=", "bridge": "+", "blocked": "#", "land": "."}
@@ -162,7 +173,7 @@ static func describe(k: Node, here: Vector2i) -> Dictionary:
 		for x in range(-6, 7):
 			line += "@" if x == 0 and z == 0 else symbols[terrain(k, here + Vector2i(x, z))]
 		rows.append(line)
-	return {"cell_m": Map.TILE_SIZE_M, "bounds": [0, 0, Map.WIDTH - 1, Map.HEIGHT - 1], "landmarks": landmarks(k),
+	return {"cell_m": Map.TILE_SIZE_M, "bounds": [0, 0, Map.WIDTH - 1, Map.HEIGHT - 1], "landmarks": landmarks(k, cid),
 		"origin": [here.x - 6, here.y - 6], "rows": rows,
 		"legend": "左上起，向右 x 增，向下 z 增。@自己 .陆地 +桥 ~湖海 o池塘 =河 ^山 #障碍 空格越界"}
 
@@ -217,15 +228,22 @@ static func _is_harbor_gate_apron(k: Node, c: Vector2i) -> bool:
 
 
 static func _resident_here_cell(k: Node, cid: String) -> Vector2i:
-	## R2-T.3 / R4-08 / R6-03: `here` is computed from THIS resident's authoritative outdoor cell:
+	## R2-T.3 / R4-08 / R6-03 / Phase 4B: `here` is computed from THIS resident's authoritative outdoor cell:
+	## - Resident indoors in `indoor_world` -> that home's outdoor door cell (NEVER indoor stage local coords!)
 	## - Partner in main-island cabin -> cabin porch cell
-	## - Partner visiting `home:player` -> player's home door cell (NEVER indoor stage local coords!)
+	## - Partner visiting `home:player` -> player's home door cell
 	## - Otherwise -> resident's outdoor body on THIS resident's active outdoor map
 	var key := String(cid).strip_edges().to_lower()
+	var on_tour := k.get("mystery_tour") != null and bool(k.mystery_tour.is_active)
+	if not on_tour and k.get("indoor_world") != null and bool(k.indoor_world.is_indoors(key if not key.is_empty() else "clover")):
+		var hid: String = String(k.indoor_world.get_home_id(key if not key.is_empty() else "clover"))
+		if k.has_method("get_home_door_cell"):
+			var h_dc: Vector2i = k.call("get_home_door_cell", hid) as Vector2i
+			if h_dc.x >= 0:
+				return h_dc
 	if key.is_empty() or key == "clover" or not k.has_method("get_resident_actor"):
 		return k.get_player_cell()
 	var aut: Variant = k.get("autonomy")
-	var on_tour := k.get("mystery_tour") != null and bool(k.mystery_tour.is_active)
 	var tm: Variant = _resident_map(k, key)
 	var nav: Variant = _resident_nav(k, key)
 	var is_manager: bool = bool(k.call("is_shop_manager", key)) if k.has_method("is_shop_manager") else (key == "starter_uchi")
@@ -398,7 +416,7 @@ static func destination(k: Node, args: Dictionary, coords: Dictionary, cid: Stri
 		return {"ok": false, "reason": "manager_not_nearby"}
 	if name in ["shop", "partner_cabin"] and bool(k.villagers.get("cabin_pending")):
 		return {"ok": false, "reason": "cabin_pending"}
-	var doors := landmarks(k)
+	var doors := landmarks(k, key)
 	if doors.has(name):
 		return {"ok": true, "cell": Vector2i(doors[name][0], doors[name][1])}
 	return {"ok": false, "reason": "unknown_destination"}

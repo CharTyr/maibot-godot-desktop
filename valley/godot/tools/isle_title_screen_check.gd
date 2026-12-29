@@ -419,7 +419,130 @@ func _check_frontend_input() -> void:
 	_assert(bool(rec_web_ok.get("ok", false)) and bool(rec_web_ok.get("reused_unconfirmed", false)) and String(rec_web_ok.get("restored_slot", "")) == staged_rec_id and rec_events.is_empty(), "P1-A Retrying Web recovery reuses unconfirmed slot_3 without hitting slots_full", rec_web_ok)
 	deck.resolve_web_persist_for_test(true)
 	_assert(not deck._slot_transition_pending and not store.is_slot_web_unconfirmed(staged_rec_id) and store.get_last_active_slot() == staged_rec_id and rec_events.size() == 1 and ValleyPocketUiTheme._last_ui_sfx_kind == "cart_write_seal", "P1-A Confirmed Web recovery promotes slot_3, emits slot_recovered and plays cart_write_seal", [store.is_slot_web_unconfirmed(staged_rec_id), store.get_last_active_slot(), rec_events, ValleyPocketUiTheme._last_ui_sfx_kind])
-	for cl_sid in ["slot_2", staged_rec_id]:
+
+	# Round-4 P1-1: Import A -> Delete -> Import B into same slot_3 token race
+	if store.slot_exists("slot_3"):
+		store.delete_slot("slot_3")
+	store.save_slot_atomic("slot_1", seed_world, 1, 0)
+	store.save_slot_atomic("slot_2", seed_world, 1, 0)
+	store.set_last_active_slot("slot_2")
+	var world_a: Dictionary = seed_world.duplicate(true)
+	(world_a["modules"]["onboarding"] as Dictionary)["island_name"] = "晨雾岛"
+	(world_a["modules"]["tile_map"] as Dictionary)["island_name"] = "晨雾岛"
+	var world_b: Dictionary = seed_world.duplicate(true)
+	(world_b["modules"]["onboarding"] as Dictionary)["island_name"] = "晚霞岛"
+	(world_b["modules"]["tile_map"] as Dictionary)["island_name"] = "晚霞岛"
+	var exp_a: Dictionary = store.export_slot_bundle("slot_1", _tmp_root.path_join("bundle_a.mvsave.json"), world_a, 1)
+	var exp_b: Dictionary = store.export_slot_bundle("slot_1", _tmp_root.path_join("bundle_b.mvsave.json"), world_b, 1)
+	var json_a: String = FileAccess.get_file_as_string(String(exp_a.get("abs_path", "")))
+	var json_b: String = FileAccess.get_file_as_string(String(exp_b.get("abs_path", "")))
+	var imp_events: Array = []
+	var bg_events: Array[String] = []
+	deck.slot_imported.connect(func(ns: String, sp: String) -> void: imp_events.append([ns, sp]))
+	deck.web_persist_confirmed_background.connect(func(bs: String) -> void: bg_events.append(bs))
+	deck.open_startup("slot_2", [], true)
+	deck._pending_web_persist_ops.clear()
+	var imp_a: Dictionary = deck.import_web_bundle_json(json_a)
+	var op_a_id: int = int(deck._pending_web_persist_ops.back()["id"])
+	_assert(bool(imp_a.get("ok", false)) and String(imp_a.get("slot_id", "")) == "slot_3" and int(imp_a.get("web_confirm_token", -1)) > 0 and store.is_slot_web_unconfirmed("slot_3"), "R4-P1-1 Import A stages slot_3 as web_unconfirmed with monotonic token", imp_a)
+	# Delete slot_3 while Import A's IDBFS sync is still pending, then import B into slot_3
+	deck.select_slot_by_id("slot_3")
+	deck.request_delete_selected()
+	var del_mid: Dictionary = deck.confirm_delete_selected()
+	var op_del_id: int = int(deck._pending_web_persist_ops.back()["id"])
+	_assert(bool(del_mid.get("ok", false)) and not store.is_slot_web_unconfirmed("slot_3"), "R4-P1-1 Deleting unconfirmed slot_3 while Import A is pending clears unconfirmed state")
+	var imp_b: Dictionary = deck.import_web_bundle_json(json_b)
+	var op_b_id: int = int(deck._pending_web_persist_ops.back()["id"])
+	_assert(bool(imp_b.get("ok", false)) and String(imp_b.get("slot_id", "")) == "slot_3" and int(imp_b.get("web_confirm_token", -1)) > int(imp_a.get("web_confirm_token", -1)), "R4-P1-1 Replacement Import B into slot_3 receives a newer write_token", [imp_a, imp_b])
+	# Now settle stale Import A callback as true while Import B is still pending!
+	ValleyPocketUiTheme._last_ui_sfx_kind = ""
+	ValleyPocketUiTheme._last_ui_sfx_ms = 0
+	deck.resolve_web_persist_for_test(true, "", op_a_id)
+	_assert(store.is_slot_web_unconfirmed("slot_3") and store.get_last_active_slot() == "slot_2" and ValleyPocketUiTheme._last_ui_sfx_kind != "cart_write_seal" and imp_events.is_empty(), "R4-P1-1 Stale Import A callback cannot unlock replacement Import B, touch last_active_slot, or play seal", [store.is_slot_web_unconfirmed("slot_3"), store.get_last_active_slot(), ValleyPocketUiTheme._last_ui_sfx_kind, imp_events])
+	# Settle Import B callback as true -> slot_3 unlocks cleanly
+	deck.resolve_web_persist_for_test(true, "", op_b_id)
+	_assert(not store.is_slot_web_unconfirmed("slot_3") and store.get_last_active_slot() == "slot_3" and imp_events.size() == 1 and ValleyPocketUiTheme._last_ui_sfx_kind == "cart_write_seal", "R4-P1-1 Matching Import B token confirms slot_3, promotes last_active_slot and plays seal", [store.is_slot_web_unconfirmed("slot_3"), store.get_last_active_slot(), imp_events, ValleyPocketUiTheme._last_ui_sfx_kind])
+	deck.resolve_web_persist_for_test(true, "", op_del_id)
+
+	# Round-4 P1-2a: Closing SaveManager BEFORE Web import IDBFS settles still unlocks slot_3 in storage without stale UI SFX
+	store.delete_slot("slot_3")
+	store.set_last_active_slot("slot_2")
+	deck.open_startup("slot_2", [], true)
+	deck._pending_web_persist_ops.clear()
+	imp_events.clear()
+	bg_events.clear()
+	var imp_close: Dictionary = deck.import_web_bundle_json(json_a)
+	var op_close_id: int = int(deck._pending_web_persist_ops.back()["id"])
+	_assert(bool(imp_close.get("ok", false)) and String(imp_close.get("slot_id", "")) == "slot_3" and store.is_slot_web_unconfirmed("slot_3"), "R4-P1-2a Import into slot_3 armed before close_modal()")
+	deck.close_modal()
+	_assert(deck.has_pending_web_persist(), "R4-P1-2a close_modal() keeps pending Web persistence op alive for storage confirmation")
+	ValleyPocketUiTheme._last_ui_sfx_kind = ""
+	ValleyPocketUiTheme._last_ui_sfx_ms = 0
+	deck.resolve_web_persist_for_test(true, "", op_close_id)
+	_assert(not store.is_slot_web_unconfirmed("slot_3") and store.get_last_active_slot() == "slot_3" and ValleyPocketUiTheme._last_ui_sfx_kind != "cart_write_seal" and imp_events.is_empty() and bg_events == ["slot_3"], "R4-P1-2a Background IDBFS settle after close_modal() unlocks slot_3, suppresses stale SFX, and emits web_persist_confirmed_background", [store.is_slot_web_unconfirmed("slot_3"), store.get_last_active_slot(), ValleyPocketUiTheme._last_ui_sfx_kind, bg_events])
+
+	# Round-4 P1-2b: Same-bundle Web import retry with 2 other slots occupied reuses unconfirmed slot_3 without slots_full!
+	store.delete_slot("slot_3")
+	store.set_last_active_slot("slot_2")
+	deck.open_startup("slot_2", [], true)
+	deck._pending_web_persist_ops.clear()
+	var imp_try1: Dictionary = deck.import_web_bundle_json(json_a)
+	var op_try1_id: int = int(deck._pending_web_persist_ops.back()["id"])
+	deck.resolve_web_persist_for_test(false, "quota_exceeded", op_try1_id)
+	_assert(store.is_slot_web_unconfirmed("slot_3") and store.get_last_active_slot() == "slot_2" and ValleyPocketUiTheme._last_ui_sfx_kind == "cancel", "R4-P1-2b Failed Web import keeps slot_3 unconfirmed and preserves last_active_slot")
+	ValleyPocketUiTheme._last_ui_sfx_kind = ""
+	ValleyPocketUiTheme._last_ui_sfx_ms = 0
+	var imp_try2: Dictionary = deck.import_web_bundle_json(json_a)
+	var op_try2_id: int = int(deck._pending_web_persist_ops.back()["id"])
+	_assert(bool(imp_try2.get("ok", false)) and bool(imp_try2.get("reused_unconfirmed", false)) and String(imp_try2.get("slot_id", "")) == "slot_3" and int(imp_try2.get("web_confirm_token", -1)) > int(imp_try1.get("web_confirm_token", -1)), "R4-P1-2b Retrying same bundle reuses unconfirmed slot_3 with fresh token instead of hitting slots_full", [imp_try1, imp_try2])
+	deck.resolve_web_persist_for_test(true, "", op_try2_id)
+	_assert(not store.is_slot_web_unconfirmed("slot_3") and store.get_last_active_slot() == "slot_3" and ValleyPocketUiTheme._last_ui_sfx_kind == "cart_write_seal", "R4-P1-2b Confirmed retry unlocks slot_3 and plays cart_write_seal")
+
+	# Round-4 P2: IsleMotion.animate_modal_open & animate_modal_close respect system prefers-reduced-motion via is_reduced_motion()
+	var prev_im_rm: bool = IsleMotionScript.reduced_motion
+	var prev_im_sys: int = IsleMotionScript._system_reduced_motion_override_for_test
+	var prev_im_hl: bool = IsleMotionScript._allow_tween_in_headless_for_test
+	var m_ctrl := Control.new()
+	m_ctrl.size = Vector2(200, 120)
+	m_ctrl.position = Vector2(10, 40)
+	root.add_child(m_ctrl)
+	IsleMotionScript.reduced_motion = false
+	IsleMotionScript._allow_tween_in_headless_for_test = true
+	IsleMotionScript._system_reduced_motion_override_for_test = 1
+	IsleMotionScript.animate_modal_open(m_ctrl, 0.20)
+	_assert(is_equal_approx(m_ctrl.position.y, 40.0) and is_equal_approx(m_ctrl.modulate.a, 0.0), "R4-P2 animate_modal_open uses opacity-only (0px slide) when system prefers-reduced-motion=1 & app reduced_motion=false", [m_ctrl.position.y, m_ctrl.modulate.a])
+	IsleMotionScript.cancel_motion(m_ctrl, true, false)
+	IsleMotionScript._system_reduced_motion_override_for_test = 0
+	IsleMotionScript.animate_modal_open(m_ctrl, 0.20)
+	_assert(is_equal_approx(m_ctrl.position.y, 52.0), "R4-P2 animate_modal_open applies +12px slide when system prefers-reduced-motion=0", m_ctrl.position.y)
+	IsleMotionScript.cancel_motion(m_ctrl, true, false)
+	m_ctrl.position = Vector2(10, 40)
+	m_ctrl.visible = true
+	IsleMotionScript._system_reduced_motion_override_for_test = 1
+	IsleMotionScript.animate_modal_close(m_ctrl, Callable(), 0.12)
+	var tw_close_rm := m_ctrl.get_meta("_isle_motion_tw") as Tween
+	if tw_close_rm != null and tw_close_rm.is_valid():
+		tw_close_rm.custom_step(0.04)
+	_assert(is_equal_approx(m_ctrl.position.y, 40.0) and m_ctrl.modulate.a < 0.95, "R4-P2 animate_modal_close uses opacity-only (0px drop) when system prefers-reduced-motion=1", [m_ctrl.position.y, m_ctrl.modulate.a])
+	IsleMotionScript.cancel_motion(m_ctrl, true, false)
+	m_ctrl.position = Vector2(10, 40)
+	m_ctrl.visible = true
+	IsleMotionScript._system_reduced_motion_override_for_test = 0
+	IsleMotionScript.animate_modal_close(m_ctrl, Callable(), 0.12)
+	var tw_close_std := m_ctrl.get_meta("_isle_motion_tw") as Tween
+	if tw_close_std != null and tw_close_std.is_valid():
+		tw_close_std.custom_step(0.04)
+	_assert(m_ctrl.position.y > 40.0 and m_ctrl.modulate.a < 0.95, "R4-P2 animate_modal_close applies downward tuck when system prefers-reduced-motion=0", [m_ctrl.position.y, m_ctrl.modulate.a])
+	IsleMotionScript.cancel_motion(m_ctrl, true, false)
+	m_ctrl.free()
+	IsleMotionScript._system_reduced_motion_override_for_test = 1
+	var tf_bar_sc := load("res://scripts/isle/ui/isle_terraforming_bar.gd")
+	_assert(tf_bar_sc != null and bool(tf_bar_sc.call("_is_reduced_motion")), "R4-P2 IsleTerraformingBar._is_reduced_motion respects system prefers-reduced-motion")
+	IsleMotionScript.reduced_motion = prev_im_rm
+	IsleMotionScript._system_reduced_motion_override_for_test = prev_im_sys
+	IsleMotionScript._allow_tween_in_headless_for_test = prev_im_hl
+
+	for cl_sid in ["slot_2", staged_rec_id, "slot_3"]:
 		if not cl_sid.is_empty() and store.slot_exists(cl_sid):
 			store.delete_slot(cl_sid)
 	# Re-seed slot_1 & test desktop (non-Web) immediate delete eject + import seal

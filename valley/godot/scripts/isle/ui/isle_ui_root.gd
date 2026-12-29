@@ -1224,6 +1224,15 @@ func _wire_modal_signals(key: String, m: Variant) -> void:
 				if is_title_screen_open():
 					_title_screen.call("sync_slots", m.slots, m.get_selected_slot_id())
 			)
+			m.web_persist_confirmed_background.connect(func(bg_sid: String) -> void:
+				if is_title_screen_open() and m.save_store != null:
+					var fresh_slots: Array[Dictionary] = m.save_store.list_fixed_slots()
+					_title_screen.call("sync_slots", fresh_slots, bg_sid)
+					if not m.is_open:
+						var pref_s: Variant = _title_screen.call("get_preferred_slot")
+						var pref_d: Dictionary = (pref_s as Dictionary).duplicate(true) if (pref_s is Dictionary and bool((pref_s as Dictionary).get("exists", false)) and String((pref_s as Dictionary).get("status", "corrupt")) != "corrupt") else {}
+						save_preview_slot_changed.emit(pref_d)
+			)
 			m.preview_biome_changed.connect(func(lk: bool, hm: String) -> void: save_preview_biome_changed.emit(lk, hm))
 			m.preview_slot_changed.connect(func(s_info: Dictionary) -> void: save_preview_slot_changed.emit(s_info))
 			m.closed.connect(func() -> void:

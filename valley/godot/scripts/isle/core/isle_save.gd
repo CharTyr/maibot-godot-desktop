@@ -22,7 +22,8 @@ var recovery_dir: String = DEFAULT_RECOVERY_DIR
 var migrations: Dictionary = {} # int from_ver -> Callable(world: Dictionary) -> Dictionary
 var _slot_primary_cache: Dictionary = {} # sanitized_slot -> {gen: int, size: int, raw_sha256: String}
 static var _canon_float_rx: RegEx = null
-static var _web_unconfirmed_slots: Dictionary = {} # normalized slot_dir -> {"slot_id", "origin", "source_slot"}
+static var _web_unconfirmed_slots: Dictionary = {} # normalized slot_dir -> {"slot_id", "origin", "source_slot", "token"}
+static var _web_unconfirmed_token_seq: int = 0
 
 ## Fault-injection hooks strictly for automated verification tests (all false in production)
 var _test_fail_before_rename: bool = false
@@ -1460,15 +1461,31 @@ func _web_unconfirmed_key(slot_name: String) -> String:
 	return ProjectSettings.globalize_path(slot_dir(clean)).trim_suffix("/")
 
 
-func mark_slot_web_unconfirmed(slot_name: String, origin: String, source_slot: String = "") -> void:
+func mark_slot_web_unconfirmed(slot_name: String, origin: String, source_slot: String = "") -> int:
 	var k := _web_unconfirmed_key(slot_name)
 	if k.is_empty():
-		return
+		return -1
+	_web_unconfirmed_token_seq += 1
+	var tok := _web_unconfirmed_token_seq
 	_web_unconfirmed_slots[k] = {
 		"slot_id": slot_name.strip_edges().to_lower(),
 		"origin": origin.strip_edges(),
 		"source_slot": source_slot.strip_edges().to_lower(),
+		"token": tok,
 	}
+	return tok
+
+
+func rebind_slot_web_unconfirmed_token(slot_name: String) -> int:
+	var k := _web_unconfirmed_key(slot_name)
+	if k.is_empty() or not _web_unconfirmed_slots.has(k):
+		return -1
+	_web_unconfirmed_token_seq += 1
+	var tok := _web_unconfirmed_token_seq
+	var meta: Dictionary = (_web_unconfirmed_slots[k] as Dictionary).duplicate()
+	meta["token"] = tok
+	_web_unconfirmed_slots[k] = meta
+	return tok
 
 
 func is_slot_web_unconfirmed(slot_name: String) -> bool:
@@ -1482,12 +1499,21 @@ func clear_slot_web_unconfirmed(slot_name: String) -> void:
 		_web_unconfirmed_slots.erase(k)
 
 
-func confirm_slot_web_persisted(slot_name: String) -> void:
+func confirm_slot_web_persisted(slot_name: String, expected_token: int = -1) -> bool:
 	var clean := slot_name.strip_edges().to_lower()
-	clear_slot_web_unconfirmed(clean)
-	if not clean.is_empty() and _sanitize_slot(clean) == clean and slot_exists(clean):
-		set_last_active_slot(clean)
-		sync_web_idbfs("confirm_slot")
+	var k := _web_unconfirmed_key(clean)
+	if k.is_empty() or not _web_unconfirmed_slots.has(k):
+		return false
+	var meta: Dictionary = _web_unconfirmed_slots[k] as Dictionary
+	var cur_tok := int(meta.get("token", -1))
+	if expected_token > 0 and cur_tok != expected_token:
+		return false
+	_web_unconfirmed_slots.erase(k)
+	if _sanitize_slot(clean) != clean or not slot_exists(clean):
+		return false
+	set_last_active_slot(clean)
+	sync_web_idbfs("confirm_slot")
+	return true
 
 
 func find_unconfirmed_recovery_slot(source_slot: String) -> String:
@@ -1500,6 +1526,22 @@ func find_unconfirmed_recovery_slot(source_slot: String) -> String:
 			continue
 		var meta: Dictionary = _web_unconfirmed_slots[k] as Dictionary
 		if String(meta.get("origin", "")) == "recover_slot" and String(meta.get("source_slot", "")) == clean_src:
+			if slot_exists(fid) and bool(parse_and_validate_file(primary_path(fid)).get("ok", false)):
+				return fid
+			_web_unconfirmed_slots.erase(k)
+	return ""
+
+
+func find_unconfirmed_import_slot(bundle_checksum: String) -> String:
+	var clean_cs := bundle_checksum.strip_edges().to_lower()
+	if clean_cs.is_empty():
+		return ""
+	for fid in FIXED_SLOT_IDS:
+		var k := _web_unconfirmed_key(fid)
+		if k.is_empty() or not _web_unconfirmed_slots.has(k):
+			continue
+		var meta: Dictionary = _web_unconfirmed_slots[k] as Dictionary
+		if String(meta.get("origin", "")) == "import_slot" and String(meta.get("source_slot", "")) == clean_cs:
 			if slot_exists(fid) and bool(parse_and_validate_file(primary_path(fid)).get("ok", false)):
 				return fid
 			_web_unconfirmed_slots.erase(k)
@@ -1854,7 +1896,7 @@ func _publish_new_slot_locked(dst: String, world: Dictionary, blobs: Dictionary,
 		result = _save_slot_locked(dst, world, 1, 0)
 	if result.ok:
 		if defer_web_confirm:
-			mark_slot_web_unconfirmed(dst, origin, source_slot)
+			result["web_confirm_token"] = mark_slot_web_unconfirmed(dst, origin, source_slot)
 		else:
 			set_last_active_slot(dst)
 			sync_web_idbfs(origin)
@@ -1892,11 +1934,13 @@ func recover_slot_from_backup(slot_name: String, target_slot: String = "", defer
 	if defer_web_confirm:
 		var existing_dst := find_unconfirmed_recovery_slot(src)
 		if not existing_dst.is_empty():
+			var reuse_tok := rebind_slot_web_unconfirmed_token(existing_dst)
 			return {
 				"ok": true,
 				"reused_unconfirmed": true,
 				"source_slot": src,
 				"restored_slot": existing_dst,
+				"web_confirm_token": reuse_tok,
 				"generation": 1,
 				"summary": inspect_slot_summary(existing_dst),
 			}
@@ -1946,6 +1990,7 @@ func recover_slot_from_backup(slot_name: String, target_slot: String = "", defer
 		"ok": true,
 		"source_slot": src,
 		"restored_slot": dst,
+		"web_confirm_token": int(s_res.get("web_confirm_token", -1)),
 		"generation": 1,
 		"ugc_count": copied_blobs.size(),
 		"missing_ugc_hashes": missing_ugc_hashes,
@@ -2099,6 +2144,7 @@ func inspect_bundle_text(raw: String, clean_p: String = "", abs_p: String = "") 
 		"abs_path": abs_p,
 		"filename": abs_p.get_file() if not abs_p.is_empty() else "web_upload.mvsave.json",
 		"exported_at_unix": exp_ts,
+		"bundle_checksum": expected_bcs,
 		"source_slot": String(payload.get("source_slot", "imported")),
 		"world": world_d,
 		"ugc_blobs": blobs,
@@ -2125,7 +2171,22 @@ func inspect_bundle_file(src_path: String) -> Dictionary:
 func _import_validated_bundle(chk: Dictionary, target_slot: String = "", defer_web_confirm: bool = false) -> Dictionary:
 	if not bool(chk.get("ok", false)):
 		return chk
-	var dst := target_slot.strip_edges().to_lower()
+	var bundle_cs := String(chk.get("bundle_checksum", "")).strip_edges().to_lower()
+	var req_dst := target_slot.strip_edges().to_lower()
+	if defer_web_confirm and not bundle_cs.is_empty():
+		var existing_imp := find_unconfirmed_import_slot(bundle_cs)
+		if not existing_imp.is_empty() and (req_dst.is_empty() or req_dst == existing_imp):
+			var reuse_tok := rebind_slot_web_unconfirmed_token(existing_imp)
+			return {
+				"ok": true,
+				"reused_unconfirmed": true,
+				"slot_id": existing_imp,
+				"web_confirm_token": reuse_tok,
+				"ugc_count": (chk["ugc_blobs"] as Dictionary).size(),
+				"missing_ugc_hashes": chk.get("missing_ugc_hashes", []),
+				"summary": inspect_slot_summary(existing_imp),
+			}
+	var dst := req_dst
 	if dst.is_empty() or _sanitize_slot(dst) != dst or slot_exists(dst) or DirAccess.dir_exists_absolute(ProjectSettings.globalize_path(slot_dir(dst))):
 		var base_hint := _sanitize_slot(String(chk.get("source_slot", "imported")))
 		dst = alloc_new_slot_id(base_hint if not base_hint.is_empty() else "imported")
@@ -2134,12 +2195,13 @@ func _import_validated_bundle(chk: Dictionary, target_slot: String = "", defer_w
 
 	var blobs: Dictionary = chk["ugc_blobs"] as Dictionary
 	var world_d: Dictionary = (chk["world"] as Dictionary).duplicate(true)
-	var s_res := _publish_new_slot(dst, world_d, blobs, "import_slot", defer_web_confirm, "")
+	var s_res := _publish_new_slot(dst, world_d, blobs, "import_slot", defer_web_confirm, bundle_cs)
 	if not s_res.ok:
 		return s_res
 	return {
 		"ok": true,
 		"slot_id": dst,
+		"web_confirm_token": int(s_res.get("web_confirm_token", -1)),
 		"ugc_count": blobs.size(),
 		"missing_ugc_hashes": chk.get("missing_ugc_hashes", []),
 		"summary": inspect_slot_summary(dst),

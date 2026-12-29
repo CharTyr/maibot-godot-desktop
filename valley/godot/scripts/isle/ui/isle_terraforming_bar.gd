@@ -163,9 +163,7 @@ static func _toybox_pop(t: float, c1: float = 2.05) -> float:
 
 
 static func _is_reduced_motion() -> bool:
-	var motion_obj: Object = IsleMotionScript
-	var v: Variant = motion_obj.get("reduced_motion")
-	return (v is bool) and (v as bool)
+	return IsleMotionScript.is_reduced_motion()
 
 
 func _on_resized() -> void:

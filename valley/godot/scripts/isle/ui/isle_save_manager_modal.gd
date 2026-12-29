@@ -32,6 +32,7 @@ signal slot_exported(slot_id: String, out_path: String)
 signal slot_deleted(slot_id: String)
 signal preview_biome_changed(is_lake: bool, hemisphere: String)
 signal preview_slot_changed(slot_info: Dictionary)
+signal web_persist_confirmed_background(slot_id: String)
 signal closed()
 
 const CARDS_PER_PAGE: int = 3
@@ -487,7 +488,6 @@ func close_modal() -> void:
 	_open_generation += 1
 	_slot_transition_pending = false
 	_pending_transition_sfx = ""
-	_pending_web_persist_ops.clear()
 	can_return_to_title = false
 	set_process(false)
 	_confirm_delete_slot = ""
@@ -1158,7 +1158,9 @@ func _dispatch_persist_completion(
 	ok_msg: String,
 	fail_msg: String,
 	on_ok: Callable = Callable(),
-	on_err: Callable = Callable()
+	on_err: Callable = Callable(),
+	on_storage_ok: Callable = Callable(),
+	storage_slot_id: String = ""
 ) -> void:
 	if not _is_web_async_persist():
 		FrontendSfx.play_frontend_sfx(cue, self)
@@ -1178,6 +1180,8 @@ func _dispatch_persist_completion(
 		"fail_msg": fail_msg,
 		"on_ok": on_ok,
 		"on_err": on_err,
+		"on_storage_ok": on_storage_ok,
+		"storage_slot_id": storage_slot_id,
 		"js_cb": null,
 	}
 	_pending_web_persist_ops.append(entry)
@@ -1206,8 +1210,33 @@ func _settle_web_persist_op(op_id: int, ok: bool, err_msg: String = "") -> void:
 		return
 	var entry: Dictionary = _pending_web_persist_ops[found_idx]
 	_pending_web_persist_ops.remove_at(found_idx)
-	if not is_inside_tree() or not is_open or int(entry.get("open_gen", -1)) != _open_generation:
+
+	var storage_cb: Variant = entry.get("on_storage_ok", Callable())
+	var has_storage_cb := (storage_cb is Callable and (storage_cb as Callable).is_valid())
+	var storage_applied := true
+	if ok and has_storage_cb:
+		storage_applied = bool((storage_cb as Callable).call())
+		if not storage_applied:
+			if String(entry.get("reason", "")) == "recover_slot" and not has_pending_web_persist():
+				_slot_transition_pending = false
+			return
+
+	var same_open_gen := is_inside_tree() and is_open and int(entry.get("open_gen", -1)) == _open_generation
+	if not same_open_gen:
+		if ok and has_storage_cb and storage_applied:
+			invalidate_slot_cache()
+			if is_inside_tree() and is_open:
+				var keep_fb := _feedback_text
+				var keep_err := _feedback_is_error
+				refresh_slots(get_selected_slot_id(), true)
+				_feedback_text = keep_fb
+				_feedback_is_error = keep_err
+				_compute_layout()
+				queue_redraw()
+			if is_inside_tree():
+				web_persist_confirmed_background.emit(String(entry.get("storage_slot_id", "")))
 		return
+
 	if ok:
 		var host_ctx: Node = get_tree().root if get_tree() != null else self
 		FrontendSfx.play_frontend_sfx(String(entry.get("cue", "cart_write_seal")), host_ctx)
@@ -1226,10 +1255,10 @@ func _settle_web_persist_op(op_id: int, ok: bool, err_msg: String = "") -> void:
 			(err_cb as Callable).call(err_msg)
 
 
-func resolve_web_persist_for_test(ok: bool, err_msg: String = "") -> bool:
+func resolve_web_persist_for_test(ok: bool, err_msg: String = "", target_op_id: int = -1) -> bool:
 	if _pending_web_persist_ops.is_empty():
 		return false
-	var op_id := int(_pending_web_persist_ops[0].get("id", -1))
+	var op_id := target_op_id if target_op_id > 0 else int(_pending_web_persist_ops[0].get("id", -1))
 	_settle_web_persist_op(op_id, ok, err_msg)
 	return true
 
@@ -1238,6 +1267,7 @@ func _finish_import_result(res: Dictionary, src_label: String) -> Dictionary:
 	invalidate_slot_cache()
 	if bool(res.get("ok", false)):
 		var new_id := String(res.get("slot_id", ""))
+		var write_tok := int(res.get("web_confirm_token", -1))
 		_sub_mode = "slots"
 		_tab_anim_s = 0.0
 		var sum_d: Dictionary = res.get("summary", {}) as Dictionary
@@ -1250,8 +1280,6 @@ func _finish_import_result(res: Dictionary, src_label: String) -> Dictionary:
 				ok_msg,
 				"浏览器保存导入存档失败，请重试",
 				func() -> void:
-					if save_store != null:
-						save_store.confirm_slot_web_persisted(new_id)
 					invalidate_slot_cache()
 					refresh_slots(new_id, true)
 					_emit_selected_biome_preview()
@@ -1259,7 +1287,16 @@ func _finish_import_result(res: Dictionary, src_label: String) -> Dictionary:
 				func(_err_s: String) -> void:
 					invalidate_slot_cache()
 					refresh_slots(new_id, true)
-					_emit_selected_biome_preview()
+					_emit_selected_biome_preview(),
+				func() -> bool:
+					if save_store == null:
+						return true
+					if write_tok > 0:
+						return save_store.confirm_slot_web_persisted(new_id, write_tok)
+					if save_store.is_slot_web_unconfirmed(new_id):
+						return save_store.confirm_slot_web_persisted(new_id, -1)
+					return true,
+				new_id
 			)
 		else:
 			refresh_slots(new_id, true)
@@ -1293,6 +1330,7 @@ func trigger_recover_selected() -> Dictionary:
 	var res := save_store.recover_slot_from_backup(sid, "", defer_web)
 	if bool(res.get("ok", false)):
 		var new_id := String(res.get("restored_slot", ""))
+		var write_tok := int(res.get("web_confirm_token", -1))
 		if defer_web:
 			_slot_transition_pending = true
 			_kstate.reset(self)
@@ -1303,8 +1341,6 @@ func trigger_recover_selected() -> Dictionary:
 				"浏览器保存恢复档失败，请重试",
 				func() -> void:
 					_slot_transition_pending = false
-					if save_store != null:
-						save_store.confirm_slot_web_persisted(new_id)
 					invalidate_slot_cache()
 					refresh_slots(new_id, true)
 					_emit_selected_biome_preview()
@@ -1313,7 +1349,16 @@ func trigger_recover_selected() -> Dictionary:
 					_slot_transition_pending = false
 					invalidate_slot_cache()
 					refresh_slots(sid, true)
-					_emit_selected_biome_preview()
+					_emit_selected_biome_preview(),
+				func() -> bool:
+					if save_store == null:
+						return true
+					if write_tok > 0:
+						return save_store.confirm_slot_web_persisted(new_id, write_tok)
+					if save_store.is_slot_web_unconfirmed(new_id):
+						return save_store.confirm_slot_web_persisted(new_id, -1)
+					return true,
+				new_id
 			)
 		else:
 			refresh_slots(new_id, true)

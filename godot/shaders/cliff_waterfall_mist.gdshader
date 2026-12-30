@@ -1,5 +1,5 @@
 shader_type spatial;
-render_mode unshaded, blend_mix, depth_draw_never, cull_disabled;
+render_mode unshaded, blend_mix, depth_draw_never, cull_disabled, fog_disabled;
 #include "res://shaders/nature.gdshaderinc"
 
 // MaiValley M7 · Cliff Waterfall Rising Mist & Parabolic Droplets (glsl-studies pixel-quantized FBM)

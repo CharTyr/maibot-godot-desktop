@@ -7,7 +7,14 @@ class_name ValleySceneLoader
 const SOLID_RAIN_CANOPY_BLOCKS: Array[String] = ValleyBlockMaterialBinder.SOLID_RAIN_CANOPY_BLOCKS
 
 var catalog: ValleyCatalog = null
-var character_registry: ValleyCharacterRegistry = null
+var _character_registry: ValleyCharacterRegistry = null
+var character_registry: ValleyCharacterRegistry:
+	get:
+		if _character_registry == null and catalog != null:
+			_character_registry = ValleyCharacterRegistry.get_shared(catalog)
+		return _character_registry
+	set(v):
+		_character_registry = v
 var window_shaft_mat: ShaderMaterial = null
 var capability_bus = null
 
@@ -40,7 +47,6 @@ var resident_mats: Array[ShaderMaterial] = []
 
 func setup(p_catalog: ValleyCatalog) -> void:
 	catalog = p_catalog
-	character_registry = ValleyCharacterRegistry.get_shared(catalog)
 	if window_shaft_mat == null:
 		window_shaft_mat = ShaderMaterial.new()
 		window_shaft_mat.shader = load("res://shaders/window_light_shaft.gdshader")

@@ -118,6 +118,7 @@ var desktop_pet_mode_active: bool = false
 var _desktop_pet_saved_win_size: Vector2 = Vector2(1320.0, 828.0)
 var _desktop_pet_saved_subvp_size: Vector2i = Vector2i(VP_W, VP_H)
 var _modal_3d_paused: bool = false
+var _startup_3d_paused: bool = false
 
 
 func _exit_tree() -> void:
@@ -226,7 +227,15 @@ func _start_with_selector(args: PackedStringArray) -> void:
 		_report_boot_failure({"reason": "warmup_load_failed"})
 		return
 	var pins: Array[Script] = []
-	for path in warmup.WEB_FRAME_ORDER:
+	var warm_order: Array = warmup.WEB_FRAME_ORDER
+	var warm_total: int = maxi(1, warm_order.size())
+	var slice_budget_us: int = 45000
+	var slice_t0: int = Time.get_ticks_usec()
+	for idx in range(warm_order.size()):
+		if _commit_startup_choice():
+			pins.clear()
+			return
+		var path: String = String(warm_order[idx])
 		if ResourceLoader.has_cached(path):
 			continue
 		var leaf := load(path) as Script
@@ -234,32 +243,56 @@ func _start_with_selector(args: PackedStringArray) -> void:
 			_report_boot_failure({"reason": "warmup_failed %s" % path.get_file()})
 			return
 		pins.append(leaf)
-		if not await _next_startup_turn(tree):
-			return
+		if Time.get_ticks_usec() - slice_t0 >= slice_budget_us:
+			_report_staged_progress(0.06 + 0.36 * float(idx + 1) / float(warm_total))
+			if not await _next_startup_turn(tree) or _commit_startup_choice():
+				pins.clear()
+				return
+			slice_t0 = Time.get_ticks_usec()
+	_report_staged_progress(0.44)
+	if not await _next_startup_turn(tree) or _commit_startup_choice():
+		pins.clear()
+		return
 	_kernel_script = load("res://scripts/isle/core/isle_kernel.gd") as Script
 	pins.clear()
 	if _kernel_script == null or not _kernel_script.can_instantiate():
 		_report_boot_failure({"reason": "kernel_load_failed"})
 		return
 	_mark_boot_stage("kernel_loaded")
-	if not await _next_startup_turn(tree):
+	_report_staged_progress(0.52)
+	if not await _next_startup_turn(tree) or _commit_startup_choice():
 		return
-	_build_world_host()
+	if sub_viewport == null:
+		_build_world_host()
+	_startup_3d_paused = true
+	_sync_sub_viewport_update_mode()
 	_kill_upscaler_reveal_tween()
 	upscaler_rect.hide()
 	_mark_boot_stage("world_host_ready")
 	_apply_saved_audio_settings()
 	sync_viewport_aspect()
+	_report_staged_progress(0.58)
 	if not await _next_startup_turn(tree) or _commit_startup_choice():
 		return
 	var result := boot_isle_kernel(args, _isle_custom_save_root, _startup_ui)
 	if result.get("preview_pending", false):
 		_mark_boot_stage("preview_data_ready")
+		_report_staged_progress(0.64)
 		if not await _next_startup_turn(tree) or _commit_startup_choice():
 			return
 		var visuals: Dictionary = isle_kernel.mount_scene_landmarks()
 		_mark_boot_stage("preview_landmarks_ready")
+		_report_staged_progress(0.70)
 		if not await _next_startup_turn(tree) or _commit_startup_choice():
+			return
+		isle_kernel.prepare_startup_preview_scene(visuals)
+		var stream_step := 0
+		while _startup_active() and isle_kernel != null and is_instance_valid(isle_kernel) and isle_kernel.step_startup_preview_stream(14000):
+			stream_step += 1
+			_report_staged_progress(minf(0.80, 0.71 + float(stream_step) * 0.015))
+			if not await _next_startup_turn(tree) or _commit_startup_choice():
+				return
+		if not _startup_active() or isle_kernel == null or not is_instance_valid(isle_kernel):
 			return
 		_startup_ui.save_create_new_slot_requested.disconnect(_choose_new_slot)
 		_startup_ui.save_enter_slot_requested.disconnect(_choose_existing_slot)
@@ -267,16 +300,142 @@ func _start_with_selector(args: PackedStringArray) -> void:
 			_startup_ui.settings_quality_changed.disconnect(set_performance_tier)
 		if _startup_ui.settings_audio_changed.is_connected(apply_live_audio_levels):
 			_startup_ui.settings_audio_changed.disconnect(apply_live_audio_levels)
-		result = isle_kernel.finish_startup_preview(_startup_ui, visuals)
+		var do_web_shader_warm := OS.has_feature("web") and DisplayServer.get_name() != "headless"
+		result = isle_kernel.finish_startup_preview(_startup_ui, visuals, true, do_web_shader_warm)
 		_apply_saved_audio_settings()
 		sync_viewport_aspect()
+		if result.get("ok", false) and do_web_shader_warm:
+			if not await _warm_startup_shaders_staged(tree):
+				return
 	if not result.get("ok", false):
+		_startup_3d_paused = false
+		_sync_sub_viewport_update_mode()
 		_report_boot_failure(result)
 		return
+	_startup_3d_paused = false
+	_sync_sub_viewport_update_mode()
+	if OS.has_feature("web") and DisplayServer.get_name() != "headless":
+		# Let the real 442x278 SubViewport render one complete, shader-warmed dock frame before reveal.
+		if not await _next_startup_turn(tree) or _commit_startup_choice():
+			return
 	_reveal_upscaler_rect(true)
 	if staged_title and _startup_ui != null and _startup_ui.is_title_screen_open():
 		_startup_ui.title_screen.mark_world_vista_ready()
 	_mark_boot_stage("preview_ready")
+
+
+func _report_staged_progress(frac: float) -> void:
+	if _startup_ui != null and is_instance_valid(_startup_ui) and _startup_ui.is_title_screen_open():
+		if _startup_ui.title_screen != null and _startup_ui.title_screen.has_method("set_staged_boot_progress"):
+			_startup_ui.title_screen.call("set_staged_boot_progress", frac)
+
+
+func _warm_startup_shaders_staged(tree: SceneTree) -> bool:
+	## Compiles the dock-vista WebGL2 shader programs ONE shader per browser frame on a tiny 4x4
+	## SubViewport matching the exact dock lighting (directional sun, zero stray campfire OmniLight3D)
+	## so slow ANGLE D3D11/FXC backends never freeze the browser tab in a monolithic 50-shader burst.
+	if isle_kernel == null or not is_instance_valid(isle_kernel):
+		return false
+	var tc: Variant = isle_kernel.get("terrain_chunks")
+	var slices: Array[Dictionary] = []
+	if outline_quad != null and outline_quad.material_override != null:
+		slices.append({"mat": outline_quad.material_override, "shadow": false, "inst": false, "name": "outline_post"})
+	if catalog != null:
+		var pal_mat: Material = catalog.get_surface_material("palette", "warm", {}, false)
+		if pal_mat != null:
+			slices.append({"mat": pal_mat, "shadow": true, "inst": true, "name": "toon_palette_opaque"})
+	if tc != null and tc.get("mat_water") is Material:
+		slices.append({"mat": tc.get("mat_water") as Material, "shadow": false, "inst": false, "name": "acnh_water"})
+	if tc != null and tc.get("mat_ground") is Material:
+		slices.append({"mat": tc.get("mat_ground") as Material, "shadow": true, "inst": false, "name": "meadow_grass"})
+	if isle_kernel.has_method("get_startup_dock_preview_actors"):
+		var dock_actors: Variant = isle_kernel.call("get_startup_dock_preview_actors")
+		if dock_actors is Array and not (dock_actors as Array).is_empty():
+			var rig_sc: Variant = load("res://scripts/voxel_character/voxel_actor_rig.gd")
+			if rig_sc != null and rig_sc.get("PaintShader") is Shader:
+				var actor_mat := ShaderMaterial.new()
+				actor_mat.shader = rig_sc.get("PaintShader") as Shader
+				actor_mat.set_shader_parameter("solid", true)
+				slices.append({"mat": actor_mat, "shadow": true, "inst": false, "name": "voxel_character"})
+	if slices.is_empty():
+		return true
+
+	var warm_vp := SubViewport.new()
+	warm_vp.name = "StagedShaderWarmup"
+	warm_vp.size = Vector2i(4, 4)
+	warm_vp.own_world_3d = true
+	warm_vp.msaa_3d = Viewport.MSAA_DISABLED
+	warm_vp.screen_space_aa = Viewport.SCREEN_SPACE_AA_DISABLED
+	warm_vp.use_taa = false
+	warm_vp.use_debanding = false
+	warm_vp.positional_shadow_atlas_size = 0
+	warm_vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
+	add_child(warm_vp)
+
+	var warm_cam := Camera3D.new()
+	warm_cam.projection = Camera3D.PROJECTION_ORTHOGONAL
+	warm_cam.size = 2.0
+	warm_cam.near = 0.1
+	warm_cam.far = 10.0
+	warm_cam.position = Vector3(0.0, 0.0, 2.0)
+	warm_vp.add_child(warm_cam)
+
+	if world_env != null and world_env.environment != null:
+		var we := WorldEnvironment.new()
+		we.environment = world_env.environment.duplicate(false)
+		warm_vp.add_child(we)
+	if sun_light != null:
+		var sun := DirectionalLight3D.new()
+		sun.rotation_degrees = sun_light.rotation_degrees
+		sun.light_color = sun_light.light_color
+		sun.light_energy = sun_light.light_energy
+		sun.shadow_enabled = sun_light.shadow_enabled
+		sun.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL
+		sun.directional_shadow_max_distance = 8.0
+		warm_vp.add_child(sun)
+
+	var quad := QuadMesh.new()
+	quad.size = Vector2(0.8, 0.8)
+	var batch := MultiMesh.new()
+	batch.transform_format = MultiMesh.TRANSFORM_3D
+	batch.mesh = quad
+	batch.instance_count = 1
+	batch.set_instance_transform(0, Transform3D.IDENTITY)
+
+	var active_nodes: Array[Node] = []
+	var ok := true
+	for i in range(slices.size()):
+		for an in active_nodes:
+			if is_instance_valid(an):
+				if an.get_parent() == warm_vp:
+					warm_vp.remove_child(an)
+				an.free()
+		active_nodes.clear()
+		var sl: Dictionary = slices[i]
+		var mat: Material = sl["mat"] as Material
+		var mi := MeshInstance3D.new()
+		mi.mesh = quad
+		mi.material_override = mat
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if bool(sl["shadow"]) else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		mi.position = Vector3(0.0, 0.0, 0.2)
+		warm_vp.add_child(mi)
+		active_nodes.append(mi)
+		if bool(sl["inst"]):
+			var mmi := MultiMeshInstance3D.new()
+			mmi.multimesh = batch
+			mmi.material_override = mat
+			mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if bool(sl["shadow"]) else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			mmi.position = Vector3(0.0, 0.0, 0.0)
+			warm_vp.add_child(mmi)
+			active_nodes.append(mmi)
+		warm_vp.render_target_update_mode = SubViewport.UPDATE_ONCE
+		_report_staged_progress(0.81 + 0.10 * float(i + 1) / float(slices.size()))
+		if not await _next_startup_turn(tree) or _commit_startup_choice():
+			ok = false
+			break
+	if is_instance_valid(warm_vp):
+		warm_vp.queue_free()
+	return ok
 
 
 func _kill_upscaler_reveal_tween() -> void:
@@ -512,7 +671,14 @@ func boot_isle_kernel(p_args: PackedStringArray, p_custom_save_root: String = ""
 		remove_child(_startup_ui)
 		_startup_ui.queue_free()
 		_startup_ui = null
-		_reveal_upscaler_rect(false)
+		_startup_3d_paused = false
+		if sub_viewport != null:
+			_sync_sub_viewport_update_mode()
+			_reveal_upscaler_rect(false)
+	if sub_viewport == null:
+		_build_world_host()
+		_apply_saved_audio_settings()
+		sync_viewport_aspect()
 	if not p_custom_save_root.is_empty():
 		_isle_custom_save_root = p_custom_save_root
 	if isle_kernel != null and is_instance_valid(isle_kernel):
@@ -1340,8 +1506,17 @@ func set_desktop_pet_mode(active: bool) -> void:
 		if sub_viewport != null:
 			if _desktop_pet_saved_subvp_size.x >= 16 and _desktop_pet_saved_subvp_size.y >= 16:
 				sub_viewport.size = _desktop_pet_saved_subvp_size
-			sub_viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED if _modal_3d_paused else SubViewport.UPDATE_ALWAYS
+			_sync_sub_viewport_update_mode()
 		sync_viewport_aspect()
+
+
+func _sync_sub_viewport_update_mode() -> void:
+	if sub_viewport == null:
+		return
+	if desktop_pet_mode_active or _modal_3d_paused or _startup_3d_paused:
+		sub_viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED
+	else:
+		sub_viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
 
 
 func set_modal_3d_paused(paused: bool) -> void:
@@ -1352,7 +1527,7 @@ func set_modal_3d_paused(paused: bool) -> void:
 	_modal_3d_paused = paused
 	if desktop_pet_mode_active or sub_viewport == null:
 		return
-	sub_viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED if paused else SubViewport.UPDATE_ALWAYS
+	_sync_sub_viewport_update_mode()
 
 
 func get_base_pixel_scale(win_sz: Vector2 = Vector2.ZERO) -> int:

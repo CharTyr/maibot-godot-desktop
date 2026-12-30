@@ -123,6 +123,7 @@ func _run() -> void:
 			break
 		await process_frame
 	_check(not host.isle_kernel._is_booted and not host.upscaler_rect.visible, "Hide the partial outdoor scene")
+	_check(host._startup_3d_paused and host.sub_viewport != null and host.sub_viewport.render_target_update_mode == SubViewport.UPDATE_DISABLED, "Pause hidden 3D SubViewport during staged background assembly")
 	var old_world: WeakRef = weakref(host.isle_kernel.world_props)
 	host._startup_ui.save_manager_modal.select_slot_by_id("slot_2")
 	host._startup_ui.save_manager_modal._activate_hit("primary_cta")
@@ -130,7 +131,7 @@ func _run() -> void:
 	_check(host.boot_count == 1 and host._startup_ui != null, "Present feedback before the next synchronous load")
 	await process_frame
 	await process_frame
-	_check(host.isle_kernel.session.slot_name == "slot_2" and host.upscaler_rect.visible and old_world.get_ref() == null, "A late choice cancels and releases partial scenery")
+	_check(host.isle_kernel.session.slot_name == "slot_2" and host.upscaler_rect.visible and not host._startup_3d_paused and host.sub_viewport.render_target_update_mode == SubViewport.UPDATE_ALWAYS and old_world.get_ref() == null, "A late choice cancels, unpauses 3D SubViewport and releases partial scenery")
 	host.free()
 	await process_frame
 
@@ -239,6 +240,31 @@ func _run() -> void:
 	await process_frame
 
 	_check(not store.slot_exists("slot_1") and not store.slot_exists("slot_2"), "Final fixture cleanup")
+
+	# Web boot freeze regressions: lazy character_registry, deferred Perch Robin during STAGE_TERMINAL,
+	# and monotonic set_staged_boot_progress() while world_vista_ready == false.
+	var lazy_cat := ValleyCatalog.new()
+	lazy_cat.load_all()
+	var lazy_loader := ValleySceneLoader.new()
+	lazy_loader.setup(lazy_cat)
+	_check(lazy_loader._character_registry == null, "ValleySceneLoader.setup keeps character_registry lazy until first access")
+	lazy_loader.free()
+
+	var ts_sc := load("res://scripts/isle/ui/isle_title_screen.gd") as Script
+	var ts_prog = ts_sc.new()
+	root.add_child(ts_prog)
+	ts_prog._perch_robin._allow_headless_scene_for_test = true
+	ts_prog.open_title([], "", false, false, true)
+	_check(ts_prog.stage == ts_sc.STAGE_TERMINAL and not ts_prog.world_vista_ready, "Staged title starts in STAGE_TERMINAL while world_vista_ready is false")
+	_check(ts_prog._perch_robin != null and not ts_prog._perch_robin.has_live_scene(), "Perch Robin 3D viewport stays deferred during STAGE_TERMINAL")
+	ts_prog.set_staged_boot_progress(0.45)
+	ts_prog.set_staged_boot_progress(0.30)
+	ts_prog.set_staged_boot_progress(0.99)
+	_check(is_equal_approx(float(ts_prog._staged_boot_progress), 0.92), "set_staged_boot_progress advances monotonically and caps at 0.92 until vista ready")
+	ts_prog.skip_boot_to_settled()
+	_check(ts_prog.stage == ts_sc.STAGE_SETTLED and ts_prog._perch_robin.has_live_scene(), "skip_boot_to_settled immediately settles and mounts Perch Robin")
+	ts_prog.free()
+
 	await process_frame
 	print("ISLE_STAGED_STARTUP checks=%d failed=%d" % [checks, failures])
 	quit(0 if failures == 0 else 1)

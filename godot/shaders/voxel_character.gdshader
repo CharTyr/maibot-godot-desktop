@@ -1,5 +1,5 @@
 shader_type spatial;
-render_mode diffuse_toon, specular_disabled, cull_back;
+render_mode diffuse_toon, specular_disabled, cull_back, fog_disabled;
 #include "res://shaders/nature.gdshaderinc"
 
 // Mai Valley Voxel Character Shader · Nearest-Neighbor Layered Texture + Warm Non-Black Toon Shading

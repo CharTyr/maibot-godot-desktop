@@ -1,5 +1,5 @@
 shader_type spatial;
-render_mode diffuse_toon, specular_disabled, cull_back;
+render_mode diffuse_toon, specular_disabled, cull_back, fog_disabled;
 #include "res://shaders/nature.gdshaderinc"
 
 // Mai Valley v3 · 39x5 调色板零噪斑查表 + 全墙位动态窗户天光漫射 GI / 真实 4 格窗影 + 4x4 Bayer 有序透明 + 多居民 X-Ray 镂空透视

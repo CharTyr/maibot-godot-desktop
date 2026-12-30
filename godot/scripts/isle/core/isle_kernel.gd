@@ -483,6 +483,7 @@ var _checkin_pier_preview_reg_ids: Array[String] = []
 var _checkin_pier_preview_sig: String = ""
 var _checkin_pier_preview_yaw_deg: float = 0.0
 var _startup_preview_regen_count: int = 0
+var _startup_stream_acre: Vector2i = Vector2i.ZERO
 var _created_from_save_select: bool = false
 var _startup_preview_hemi: String = "north"
 var _custom_save_root: String = ""
@@ -1420,10 +1421,37 @@ func boot(p_game: Node, args: PackedStringArray = PackedStringArray(), p_custom_
 	return {"ok": true, "slot": slot, "seed": session.world_seed, "layout_id": tile_map.layout_id, "phase": onboarding.phase, "migrated_from": int(open_res.get("migrated_from", 0))}
 
 
-func finish_startup_preview(startup_ui: IsleUiRootScript, visuals: Dictionary) -> Dictionary:
+func prepare_startup_preview_scene(visuals: Dictionary) -> void:
+	if not _startup_select_mode or _is_booted or _shutdown_done:
+		return
+	_mount_scene_objects(visuals, true)
+
+
+func step_startup_preview_stream(budget_usec: int = 12000) -> bool:
+	if not _startup_select_mode or _is_booted or _shutdown_done:
+		return false
+	var start_us := Time.get_ticks_usec()
+	if terrain_chunks != null and terrain_chunks.has_pending_window():
+		if not terrain_chunks.step_camera_stream(budget_usec):
+			if world_props != null and bool(world_props.get_camera_stream_stats().get("pending", false)):
+				world_props.step_camera_stream(budget_usec)
+			elif terrain_chunks.has_pending_window():
+				terrain_chunks.step_camera_stream(budget_usec)
+		return terrain_chunks.has_pending_window() or (world_props != null and bool(world_props.get_camera_stream_stats().get("pending", false)))
+	if world_props != null and bool(world_props.get_camera_stream_stats().get("pending", false)):
+		var rem_us := maxi(1000, budget_usec - (Time.get_ticks_usec() - start_us))
+		world_props.step_camera_stream(rem_us)
+		if bool(world_props.get_camera_stream_stats().get("pending", false)):
+			return true
+		_refresh_fauna_and_water_anchors(_startup_stream_acre)
+		return false
+	return false
+
+
+func finish_startup_preview(startup_ui: IsleUiRootScript, visuals: Dictionary, scene_prepared: bool = false, defer_vista_ready: bool = false) -> Dictionary:
 	if not _startup_select_mode or _is_booted or _shutdown_done:
 		return {"ok": false, "reason": "invalid_startup_preview"}
-	_mount_world_and_ui("", visuals, startup_ui)
+	_mount_world_and_ui("", visuals, startup_ui, scene_prepared, defer_vista_ready)
 	return _startup_result()
 
 
@@ -1510,8 +1538,9 @@ func _draw_outdoor_variants(preview: SubViewport) -> void:
 			preview.add_child(group)
 
 
-func _mount_world_and_ui(focus_slot_arg: String, visuals: Dictionary, startup_ui: IsleUiRootScript = null) -> void:
-	_mount_scene_objects(visuals)
+func _mount_world_and_ui(focus_slot_arg: String, visuals: Dictionary, startup_ui: IsleUiRootScript = null, scene_prepared: bool = false, defer_vista_ready: bool = false) -> void:
+	if not scene_prepared:
+		_mount_scene_objects(visuals)
 	if villagers.manager_only:
 		camera_rig.set_follow_actor(true)
 	if not _startup_select_mode and session != null and not session.volatile_mode and _has_saved_maibot_config(session.slot_name):
@@ -1530,7 +1559,7 @@ func _mount_world_and_ui(focus_slot_arg: String, visuals: Dictionary, startup_ui
 				ui_root.title_screen.sync_slots(ui_root.save_manager_modal.slots, ui_root.save_manager_modal.get_selected_slot_id())
 			var live_slot := _resolve_live_startup_preview_slot(ui_root)
 			_apply_startup_save_preview_slot(live_slot)
-			if _startup_title_mode and ui_root.is_title_screen_open():
+			if not defer_vista_ready and _startup_title_mode and ui_root.is_title_screen_open():
 				ui_root.title_screen.mark_world_vista_ready()
 		else:
 			frame_checkin_harbor_vista(true)
@@ -3959,7 +3988,7 @@ func mount_scene_landmarks() -> Dictionary:
 	return init_vis
 
 
-func _mount_scene_objects(init_vis: Dictionary) -> void:
+func _mount_scene_objects(init_vis: Dictionary, stream_chunks: bool = false) -> void:
 	var loader: ValleySceneLoader = game.get("scene_loader") as ValleySceneLoader if game != null else null
 	var cat: ValleyCatalog = game.get("catalog") as ValleyCatalog if game != null else null
 	if cat == null and world_props != null and world_props.catalog != null:
@@ -3988,9 +4017,14 @@ func _mount_scene_objects(init_vis: Dictionary) -> void:
 		var vista_cell0 := IsleTileMapScript.world_to_cell(vista_anchor0.x, vista_anchor0.z)
 		init_acre = IsleTileMapScript.cell_to_acre(vista_cell0.x, vista_cell0.y)
 		init_rad = _get_stream_radius()
-	terrain_chunks.set_active_window(init_acre, init_rad)
-	world_props.set_camera_view_acre(init_acre, init_rad, true)
-	_refresh_fauna_and_water_anchors(init_acre)
+	_startup_stream_acre = init_acre
+	if stream_chunks:
+		terrain_chunks.set_active_window(init_acre, init_rad, false, true)
+		world_props.request_camera_stream(init_acre, init_rad, true)
+	else:
+		terrain_chunks.set_active_window(init_acre, init_rad)
+		world_props.set_camera_view_acre(init_acre, init_rad, true)
+		_refresh_fauna_and_water_anchors(init_acre)
 	if is_vista_boot:
 		_last_vista_frame_sig = "%d|%d|%s|%.3f|%d|%d,%d|%d" % [
 			tile_map.get_instance_id(), tile_map.reset_epoch, init_season,

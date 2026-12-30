@@ -3466,7 +3466,9 @@ func sync_npcs(onboarding: IsleOnboardingScript, _museum: Variant = null, villag
 				layout_spots[rcid] = chosen_c
 				r_slot_idx += 1
 
-	var reg: ValleyCharacterRegistry = ValleyCharacterRegistry.get_shared(catalog)
+	var reg: ValleyCharacterRegistry = null
+	if not layout_spots.is_empty():
+		reg = ValleyCharacterRegistry.get_shared(catalog)
 	# Remove stale NPCs not in layout_spots (e.g. switching into/out of Mystery Island!)
 	var stale_npcs: Array = []
 	for old_id in _npc_actors.keys():

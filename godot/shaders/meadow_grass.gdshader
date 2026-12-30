@@ -1,5 +1,5 @@
 shader_type spatial;
-render_mode diffuse_toon, specular_disabled;
+render_mode diffuse_toon, specular_disabled, fog_disabled;
 #include "res://shaders/nature.gdshaderinc"
 
 // Mai Valley Nintendo Edition · 40x Faster Meadow Grass Shader
@@ -154,13 +154,28 @@ vec3 evalPixelBaseWind(vec2 worldXZ) {
 	);
 }
 
-vec2 sampleBuildingChemistry(vec2 world_xz) {
+float evalSingleBldgBoxD(vec2 world_xz, vec4 br, vec2 axis) {
+	vec2 delta = world_xz - br.xy;
+	if (dot(delta, delta) > 256.0) {
+		return 16.0;
+	}
+	vec2 q = abs(vec2(dot(delta, axis), dot(delta, vec2(-axis.y, axis.x)))) - br.zw;
+	return length(max(q, vec2(0.0))) + min(max(q.x, q.y), 0.0);
+}
+
+vec2 sampleBuildingChemistry(vec2 world_xz, out vec4 out_br0, out vec2 out_ax0, out vec4 out_br1, out vec2 out_ax1) {
+	out_br0 = vec4(0.0);
+	out_ax0 = vec2(1.0, 0.0);
+	out_br1 = vec4(0.0);
+	out_ax1 = vec2(1.0, 0.0);
 	int b_cnt = min(bldg_count, 8);
 	if (b_cnt <= 0) {
 		return vec2(0.0);
 	}
 	float chem = 0.0;
 	float inside = 0.0;
+	float best_d0 = 1e6;
+	float best_d1 = 1e6;
 	for (int i = 0; i < 8; i++) {
 		if (i >= b_cnt) {
 			break;
@@ -173,10 +188,38 @@ vec2 sampleBuildingChemistry(vec2 world_xz) {
 		vec2 axis = footprint_axis[i];
 		vec2 q = abs(vec2(dot(delta, axis), dot(delta, vec2(-axis.y, axis.x)))) - br.zw;
 		float box_d = length(max(q, vec2(0.0))) + min(max(q.x, q.y), 0.0);
+		if (box_d < best_d0) {
+			best_d1 = best_d0;
+			out_br1 = out_br0;
+			out_ax1 = out_ax0;
+			best_d0 = box_d;
+			out_br0 = br;
+			out_ax0 = axis;
+		} else if (box_d < best_d1) {
+			best_d1 = box_d;
+			out_br1 = br;
+			out_ax1 = axis;
+		}
 		if (box_d < 0.05) {
 			inside = 1.0;
 		}
 		chem = max(chem, 1.0 - smoothstep(-0.1, 1.45, box_d));
+	}
+	return vec2(chem, inside);
+}
+
+vec2 sampleBuildingPairChemistry(vec2 world_xz, vec4 br0, vec2 ax0, vec4 br1, vec2 ax1) {
+	float chem = 0.0;
+	float inside = 0.0;
+	if (br0.z > 0.0 || br0.w > 0.0) {
+		float d0 = evalSingleBldgBoxD(world_xz, br0, ax0);
+		if (d0 < 0.05) inside = 1.0;
+		chem = max(chem, 1.0 - smoothstep(-0.1, 1.45, d0));
+	}
+	if (br1.z > 0.0 || br1.w > 0.0) {
+		float d1 = evalSingleBldgBoxD(world_xz, br1, ax1);
+		if (d1 < 0.05) inside = 1.0;
+		chem = max(chem, 1.0 - smoothstep(-0.1, 1.45, d1));
 	}
 	return vec2(chem, inside);
 }
@@ -219,7 +262,7 @@ vec4 sampleTreeChemistry(ivec2 cell, vec2 world_xz, float world_y, vec2 wp, out 
 	ivec2 blocks = ivec2(grid_dims) / 4;
 	ivec2 block = clamp(cell / 4, ivec2(0), blocks - ivec2(1));
 	int row = block.y * blocks.x + block.x;
-	int t_cnt = int(texelFetch(tree_bases, ivec2(0, row), 0).r);
+	int t_cnt = min(int(texelFetch(tree_bases, ivec2(0, row), 0).r), 32);
 	float root_soil = 0.0;
 	float contact_ao = 0.0;
 	float canopy_shade = 0.0;
@@ -228,7 +271,10 @@ vec4 sampleTreeChemistry(ivec2 cell, vec2 world_xz, float world_y, vec2 wp, out 
 	// Hoist loop-invariant canopy dapple vnoise() out of tree loop (evaluated lazily at most once per pixel!)
 	float dapple = -1.0;
 
-	for (int i = 0; i < t_cnt; i++) {
+	for (int i = 0; i < 32; i++) {
+		if (i >= t_cnt) {
+			break;
+		}
 		vec4 tb = texelFetch(tree_bases, ivec2(i + 1, row), 0);
 		vec2 dt = world_xz - tb.xy;
 		float d2 = dot(dt, dt);
@@ -720,6 +766,10 @@ void fragment() {
 
 	float chemNear = 0.0;
 	bool insideBldg = false;
+	vec4 near_bldg_r0 = vec4(0.0);
+	vec2 near_bldg_a0 = vec2(1.0, 0.0);
+	vec4 near_bldg_r1 = vec4(0.0);
+	vec2 near_bldg_a1 = vec2(1.0, 0.0);
 	int treeStyle = 0;
 	float treeRimLush = 0.0;
 	float treeRootSoil = 0.0;
@@ -728,7 +778,7 @@ void fragment() {
 	float treeSnowShelter = 0.0;
 	float eaveShelter = 0.0;
 	if (!far_apron) {
-		vec2 bldg_chem = sampleBuildingChemistry(v_world_pos.xz);
+		vec2 bldg_chem = sampleBuildingChemistry(v_world_pos.xz, near_bldg_r0, near_bldg_a0, near_bldg_r1, near_bldg_a1);
 		chemNear = bldg_chem.x;
 		insideBldg = (bldg_chem.y > 0.5);
 		vec4 treeChem = sampleTreeChemistry(tc, v_world_pos.xz, v_world_pos.y, wp, treeStyle, treeRimLush);
@@ -1079,11 +1129,14 @@ void fragment() {
 		}
 	}
 
-	// 3. Multi-resident grass parting & pre-compacted nearby actor contacts (<=4 registers vs 3x16 scans!)
+	// 3. Multi-resident grass parting & pre-compacted nearby actor contacts (scalar registers avoid FXC x0[] temp arrays!)
 	const float CELL = 6.0;
 	ivec2 baseCell = ivec2(floor(wp / CELL));
-	vec4 near_actors[4];
-	bool near_actor_fp[4];
+	vec4 na0 = vec4(0.0);
+	vec4 na1 = vec4(0.0);
+	vec4 na2 = vec4(0.0);
+	vec4 na3 = vec4(0.0);
+	int na_fp_mask = 0;
 	int near_actor_cnt = 0;
 	int a_cnt = min(actor_contact_count, 16);
 	if (!far_apron && a_cnt > 0) {
@@ -1098,8 +1151,11 @@ void fragment() {
 			float eGate = 1.0 - smoothstep(0.24, 0.46, abs(ac.y - v_world_pos.y));
 			if (eGate <= 0.001) continue;
 			if (near_actor_cnt < 4) {
-				near_actors[near_actor_cnt] = ac;
-				near_actor_fp[near_actor_cnt] = (ak >= 1);
+				if (near_actor_cnt == 0) na0 = ac;
+				else if (near_actor_cnt == 1) na1 = ac;
+				else if (near_actor_cnt == 2) na2 = ac;
+				else na3 = ac;
+				if (ak >= 1) na_fp_mask |= (1 << near_actor_cnt);
 				near_actor_cnt++;
 			}
 			// Restrict turf contact darkening strictly to the live actor's feet (ak == 0) so wake trail NEVER leaves dark dots on dry grass!
@@ -1155,8 +1211,8 @@ void fragment() {
 				float fpDepth = 0.0;
 				for (int na = 0; na < 4; na++) {
 					if (na >= near_actor_cnt) break;
-					if (!near_actor_fp[na]) continue;
-					vec4 ac = near_actors[na];
+					if ((na_fp_mask & (1 << na)) == 0) continue;
+					vec4 ac = (na == 0) ? na0 : ((na == 1) ? na1 : ((na == 2) ? na2 : na3));
 					if (ac.w <= 0.025) continue;
 					vec2 df = v_world_pos.xz - ac.xz;
 					if (dot(df, df) < 0.11 && abs(ac.y - v_world_pos.y) < 0.45) {
@@ -1223,7 +1279,10 @@ void fragment() {
 
 		// Removed mathematically dead dy == 2 iteration (for dy=2, quickRelY >= 7.0 > 6.6 always!)
 		for (int dy = 0; dy <= 1; dy++) {
-			for (int dx = dx_min; dx <= dx_max; dx++) {
+			for (int dx = -1; dx <= 1; dx++) {
+				if (dx < dx_min || dx > dx_max) {
+					continue;
+				}
 				ivec2 cid = baseCell + ivec2(dx, dy);
 				vec2 cf = vec2(cid);
 				vec2 rnd = hash22(cf);
@@ -1301,7 +1360,7 @@ void fragment() {
 
 				float rootChem = chemNear;
 				if (chemNear > 0.01) {
-					vec2 rBldg = sampleBuildingChemistry(root_world_xz);
+					vec2 rBldg = sampleBuildingPairChemistry(root_world_xz, near_bldg_r0, near_bldg_a0, near_bldg_r1, near_bldg_a1);
 					if (rBldg.y > 0.5) {
 						continue;
 					}
@@ -1337,7 +1396,7 @@ void fragment() {
 				if (hasNearbyActor) {
 					for (int na = 0; na < 4; na++) {
 						if (na >= near_actor_cnt) break;
-						vec4 ac = near_actors[na];
+						vec4 ac = (na == 0) ? na0 : ((na == 1) ? na1 : ((na == 2) ? na2 : na3));
 						float elev_gate = 1.0 - smoothstep(0.24, 0.46, abs(ac.y - root_y));
 						if (elev_gate <= 0.001) continue;
 						vec2 d_act_m = root_world_xz - ac.xz;

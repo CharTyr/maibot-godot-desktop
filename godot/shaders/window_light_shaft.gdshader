@@ -1,5 +1,5 @@
 shader_type spatial;
-render_mode unshaded, blend_add, depth_draw_never, cull_disabled;
+render_mode unshaded, blend_add, depth_draw_never, cull_disabled, fog_disabled;
 #include "res://shaders/nature.gdshaderinc"
 
 // Mai Valley v3 (r19) · 绑定真实 3D 窗户坐标的像素对齐丁达尔体积光锥着色器

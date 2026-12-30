@@ -1,5 +1,5 @@
 shader_type spatial;
-render_mode diffuse_toon, specular_disabled, cull_back;
+render_mode diffuse_toon, specular_disabled, cull_back, fog_disabled;
 #include "res://shaders/nature.gdshaderinc"
 
 // Mai Valley v3 (r21) · 1:1 像素锁定室内精雕拼花/错缝木地板 + 多房间局部地板分区混刷 + 朝向门控四格窗影与午夜归零 GI 着色器

@@ -1,5 +1,5 @@
 shader_type spatial;
-render_mode diffuse_toon, specular_disabled, cull_back;
+render_mode diffuse_toon, specular_disabled, cull_back, fog_disabled;
 #include "res://shaders/nature.gdshaderinc"
 
 // Mai Valley Nintendo Edition · Zero-Discard Early-Z Opaque Toon Palette Shader

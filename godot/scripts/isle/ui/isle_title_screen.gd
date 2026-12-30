@@ -58,6 +58,8 @@ var is_open: bool = false
 var stage: int = STAGE_SETTLED
 var boot_elapsed_s: float = T_PUSH_END
 var world_vista_ready: bool = true
+var _staged_boot_progress: float = 0.0
+var _terminal_wait_s: float = 0.0
 var slots: Array[Dictionary] = []
 var focused_slot_id: String = ""
 var force_web_ui_for_test: bool = false
@@ -257,26 +259,28 @@ func open_title(p_slots: Array, p_focus_slot_id: String = "", skip_boot: bool = 
 	_transition_pending = false
 	_transition_msg = ""
 	world_vista_ready = p_world_ready
+	_staged_boot_progress = 0.0
+	_terminal_wait_s = 0.0
 	_kstate.reset(self)
 	_attach_web_reduced_motion_listener()
+	var settle_now := skip_boot or (not force_run_boot_for_test and _should_skip_boot_automatically())
+	stage = STAGE_SETTLED if settle_now else STAGE_TERMINAL
+	boot_elapsed_s = T_PUSH_END if settle_now else 0.0
 	if _perch_robin != null and is_instance_valid(_perch_robin):
-		_perch_robin.ensure_scene()
+		if settle_now:
+			_perch_robin.ensure_scene()
 		_perch_robin.set_reduced_motion(_is_reduced_motion_preferred())
 	sync_slots(p_slots, p_focus_slot_id)
 	_layout_dirty = true
 	_compute_layout()
 
-	if skip_boot or (not force_run_boot_for_test and _should_skip_boot_automatically()):
+	if settle_now:
 		_boot_audio.reset_sequence(false)
-		stage = STAGE_SETTLED
-		boot_elapsed_s = T_PUSH_END
 		set_process(false)
 		_sync_reveal_overlay()
 		queue_redraw()
 		boot_settled.emit()
 	else:
-		stage = STAGE_TERMINAL
-		boot_elapsed_s = 0.0
 		_boot_audio.reset_sequence(true)
 		_boot_audio.tick_boot_choreography(0.0, stage, DIAG_REVEAL_TIMES, T_TERMINAL_END, T_REVEAL_END, T_PUSH_END, world_vista_ready)
 		set_process(true)
@@ -349,8 +353,21 @@ func get_preferred_slot() -> Dictionary:
 	return IsleSaveManagerModalScript.pick_preview_slot(slots)
 
 
+func set_staged_boot_progress(p_frac: float) -> void:
+	if world_vista_ready or not is_open:
+		return
+	var next_p := clampf(p_frac, 0.0, 0.92)
+	if next_p <= _staged_boot_progress + 0.005:
+		return
+	_staged_boot_progress = next_p
+	if stage == STAGE_TERMINAL:
+		queue_redraw()
+
+
 func mark_world_vista_ready() -> void:
 	world_vista_ready = true
+	_staged_boot_progress = 1.0
+	_terminal_wait_s = 0.0
 	if is_open and stage < STAGE_SETTLED:
 		set_process(true)
 		queue_redraw()
@@ -385,6 +402,8 @@ func set_overlay_covered(covered: bool) -> void:
 		_settled_layer.visible = true
 		_settled_layer.queue_redraw()
 	if _perch_robin != null and is_instance_valid(_perch_robin):
+		if is_open and stage >= STAGE_PUSH:
+			_perch_robin.ensure_scene()
 		var robin_box := Vector2(52.0, 52.0) if (size.x <= 460.0 or size.y <= 290.0) else Vector2(64.0, 64.0)
 		_perch_robin.set_perch_anchor_in_parent(_perch_anchor_px, robin_box)
 		_perch_robin.set_reduced_motion(_is_reduced_motion_preferred())
@@ -438,8 +457,11 @@ func skip_boot_to_settled() -> void:
 		_boot_audio.stop_and_release_ambience()
 	stage = STAGE_SETTLED
 	boot_elapsed_s = T_PUSH_END
+	_terminal_wait_s = 0.0
 	set_process(false)
 	_kstate.reset(self)
+	if _perch_robin != null and is_instance_valid(_perch_robin):
+		_perch_robin.ensure_scene()
 	_sync_reveal_overlay()
 	queue_redraw()
 	boot_settled.emit()
@@ -450,6 +472,7 @@ func set_boot_time_for_preview(t_sec: float) -> void:
 	_ensure_reveal_overlay()
 	if _boot_audio != null:
 		_boot_audio.stop_and_release_ambience()
+	_terminal_wait_s = 0.0
 	boot_elapsed_s = clampf(t_sec, 0.0, T_PUSH_END + 0.05)
 	if boot_elapsed_s < T_TERMINAL_END:
 		stage = STAGE_TERMINAL
@@ -459,6 +482,8 @@ func set_boot_time_for_preview(t_sec: float) -> void:
 		stage = STAGE_PUSH
 	else:
 		stage = STAGE_SETTLED
+	if stage >= STAGE_PUSH and _perch_robin != null and is_instance_valid(_perch_robin):
+		_perch_robin.ensure_scene()
 	_layout_dirty = true
 	_compute_layout()
 	_sync_reveal_overlay()
@@ -470,10 +495,12 @@ func step_boot_timeline(delta: float) -> void:
 	if not is_open or stage == STAGE_SETTLED:
 		set_process(false)
 		return
-	var dt := clampf(delta, 0.0, 0.06)
+	var max_dt := 0.25 if (stage == STAGE_TERMINAL and not world_vista_ready) else 0.06
+	var dt := clampf(delta, 0.0, max_dt)
 	boot_elapsed_s += dt
 	if not world_vista_ready and boot_elapsed_s >= T_TERMINAL_END - 0.06:
 		boot_elapsed_s = T_TERMINAL_END - 0.06
+		_terminal_wait_s += clampf(delta, 0.0, 0.25)
 		stage = STAGE_TERMINAL
 		if _boot_audio != null:
 			_boot_audio.tick_boot_choreography(boot_elapsed_s, stage, DIAG_REVEAL_TIMES, T_TERMINAL_END, T_REVEAL_END, T_PUSH_END, world_vista_ready)
@@ -536,6 +563,8 @@ func _sync_reveal_overlay() -> void:
 		else:
 			_settled_layer.visible = false
 	if _perch_robin != null and is_instance_valid(_perch_robin):
+		if is_open and stage >= STAGE_PUSH:
+			_perch_robin.ensure_scene()
 		var robin_box := Vector2(52.0, 52.0) if (size.x <= 460.0 or size.y <= 290.0) else Vector2(64.0, 64.0)
 		_perch_robin.set_perch_anchor_in_parent(_perch_anchor_px, robin_box)
 		_perch_robin.set_reduced_motion(_is_reduced_motion_preferred())
@@ -1212,7 +1241,7 @@ func _draw_terminal_contents(f: Font, scr_r: Rect2) -> void:
 	var prompt_avail := maxf(80.0, iw - 14.0)
 	var fitted_prompt := M.fit_text_px(prompt_s, prompt_avail, 12)
 	M.draw_text(self, f, Vector2(ix, M.text_baseline_y(prompt_r.position.y, prompt_r.size.y, 12)), fitted_prompt, HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, COL_CRT_MINT)
-	var blink_on := int(floorf(boot_elapsed_s * 5.0)) % 2 == 0
+	var blink_on := int(floorf((boot_elapsed_s + _terminal_wait_s) * 5.0)) % 2 == 0
 	if blink_on:
 		var cx := roundf(ix + M.measure_text_px(fitted_prompt, 12) + 4.0)
 		if cx + 6.0 <= ix + iw:
@@ -1223,7 +1252,7 @@ func _draw_terminal_contents(f: Font, scr_r: Rect2) -> void:
 	var seg_count := 12
 	var frac := clampf(boot_elapsed_s / maxf(0.01, T_TERMINAL_END), 0.0, 1.0)
 	if not world_vista_ready:
-		frac = minf(frac, 0.92)
+		frac = minf(maxf(frac, _staged_boot_progress), 0.92)
 	var lit_segs := int(roundf(frac * float(seg_count)))
 	var seg_gap := 2.0
 	var inner_w := bar_r.size.x - 6.0

@@ -1,5 +1,5 @@
 shader_type spatial;
-render_mode unshaded, depth_draw_never, depth_test_disabled, cull_disabled;
+render_mode unshaded, depth_draw_never, depth_test_disabled, cull_disabled, fog_disabled;
 #include "res://shaders/nature.gdshaderinc"
 
 // Mai Valley Nintendo Edition · Zero-Prepass Depth-Reconstructed 1px Ink Outline + Cavity AO + Fused 442x278 HD-2D Pass

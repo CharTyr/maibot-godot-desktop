@@ -1,5 +1,5 @@
 shader_type spatial;
-render_mode diffuse_toon, specular_disabled, cull_disabled, depth_draw_never;
+render_mode diffuse_toon, specular_disabled, cull_disabled, depth_draw_never, fog_disabled;
 #include "res://shaders/nature.gdshaderinc"
 
 // Mai Valley v3 · 100% GPU 顶点闭式模拟像素天气粒子与雨滴涟漪着色器 (昼夜/街灯自然受光调制 + 暂停帧时钟确定性)

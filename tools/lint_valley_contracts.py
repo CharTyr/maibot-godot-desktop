@@ -803,12 +803,15 @@ def check_m2_pixel_viewport_and_font_contract(valley_root: Path) -> List[str]:
     # WebGL2 / gl_compatibility shader safety contract:
     # 1. instance uniform == 0 across ALL .gdshader / .gdshaderinc (prevents WebGL2 UBO overflow)
     # 2. Zero potentially signed pow(base, exp) calls (undefined / NaN black pixels in WebGL2 / GLES3)
+    # 3. Constant integer bounds on `for (int ...)` loops (prevents Windows ANGLE D3D11/FXC compile hangs)
     shaders_dir = godot_dir / "shaders"
     shader_files = sorted(list(shaders_dir.glob("*.gdshader")) + list(shaders_dir.glob("*.gdshaderinc")))
     safe_pow_wrapper_re = re.compile(
         r"^(?:max|clamp|abs|smoothstep|mix|fract|length|step|distance|saturate|exp|sqrt)\s*\("
     )
     signed_fn_re = re.compile(r"^(?:sin|cos|tan|dot)\s*\(")
+    for_int_re = re.compile(r"\bfor\s*\(\s*int\s+\w+\s*=\s*([^;]+);\s*\w+\s*(?:<=|<|>=|>)\s*([^;]+);")
+    const_int_re = re.compile(r"^-?\d+$")
 
     def _strip_outer_parens(expr: str) -> str:
         s = expr.strip()
@@ -847,6 +850,13 @@ def check_m2_pixel_viewport_and_font_contract(valley_root: Path) -> List[str]:
         for lno, raw_ln in enumerate(clean_sh.splitlines(), 1):
             if re.search(r"\binstance\s+uniform\b", raw_ln):
                 errors.append(f"{rel_sh}:{lno}: forbidden 'instance uniform' breaks WebGL2 gl_compatibility UBO budget")
+            m_for = for_int_re.search(raw_ln)
+            if m_for:
+                lo_s, hi_s = m_for.group(1).strip(), m_for.group(2).strip()
+                if not const_int_re.match(lo_s) or not const_int_re.match(hi_s):
+                    errors.append(
+                        f"{rel_sh}:{lno}: non-constant for-loop bounds ({lo_s} .. {hi_s}) — use constant int bounds with break/continue for Windows ANGLE FXC safety"
+                    )
         for _cname, lno, arg_str in extract_balanced_calls(clean_sh, ("pow",)):
             pargs = split_top_level_args(arg_str)
             if len(pargs) < 2:

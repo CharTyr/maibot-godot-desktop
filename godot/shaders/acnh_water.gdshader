@@ -1,5 +1,5 @@
 shader_type spatial;
-render_mode diffuse_toon, specular_disabled, cull_disabled;
+render_mode diffuse_toon, specular_disabled, cull_disabled, fog_disabled;
 #include "res://shaders/nature.gdshaderinc"
 
 // Mai Valley Nintendo Edition · Optimized Water Shader + Interactive Player Stone/Bobber 3D Ripples
@@ -189,13 +189,7 @@ bool is_drop_near_bank(vec2 xz, ivec2 extent) {
 		if (f.y > 0.86 && (sm & 8) != 0) return true;
 		return false;
 	}
-	if (solid_bank_ext(c, extent)) return true;
-	vec2 f = fract(grid);
-	if (f.x < 0.14 && solid_bank_ext(c + ivec2(-1, 0), extent)) return true;
-	if (f.x > 0.86 && solid_bank_ext(c + ivec2( 1, 0), extent)) return true;
-	if (f.y < 0.14 && solid_bank_ext(c + ivec2( 0,-1), extent)) return true;
-	if (f.y > 0.86 && solid_bank_ext(c + ivec2( 0, 1), extent)) return true;
-	return false;
+	return solid_bank_ext(c, extent);
 }
 
 float _dist_to_chamfered_quad(vec2 aq, float c_u) {
@@ -213,150 +207,25 @@ float smin_surf(float a, float b, float k) {
 	return mix(b, a, h) - k * h * (1.0 - h);
 }
 
-float bank_distance(vec2 xz, ivec2 extent) {
+float bank_distance_fallback(vec2 xz, ivec2 extent) {
 	vec2 grid = (xz - land_origin) / land_step;
 	float step_px = land_step * 16.0;
-	// O(1) open-water early-out: water_depth_tex stores d_tiles / 10.0 (max plunge-adjacent boosted value is 1.414 + 2.2 = 3.614 -> 0.361)
 	if (has_water_depth_tex) {
 		vec2 cell_dims = max(vec2(extent), vec2(1.0));
 		if (grid.x < -1.5 || grid.y < -1.5 || grid.x > cell_dims.x + 1.5 || grid.y > cell_dims.y + 1.5) {
 			return step_px;
 		}
 		float raw_d = textureLod(water_depth_tex, clamp(grid / cell_dims, vec2(0.0), vec2(1.0)), 0.0).r;
-		if (raw_d > 0.38) {
-			return step_px;
-		}
+		return clamp(raw_d * 10.0, 0.0, 1.0) * step_px;
 	}
-
 	ivec2 c = ivec2(floor(grid));
-	vec2 f = fract(grid) - 0.5;
-	float c_u = clamp(chamfer_cut_m / max(land_step, 0.001), 0.0, 0.49);
-	float f_u = clamp(fillet_cut_m / max(land_step, 0.001), 0.0, 0.49);
-
-	bool c_in = !any(lessThan(c, ivec2(0))) && !any(greaterThanEqual(c, extent));
-	vec4 raw_c = fetch_land_clamped(c, extent);
-	if (raw_c.g < 0.5) {
-		if (c_in && raw_is_beach(raw_c)) {
-			// Ocean swash apron overlapping a sloped coastal beach cell -> smooth continuous negative shore distance
-			bool w_w = !solid_bank_ext(c + ivec2(-1, 0), extent);
-			bool w_e = !solid_bank_ext(c + ivec2(1, 0), extent);
-			bool w_n = !solid_bank_ext(c + ivec2(0, -1), extent);
-			bool w_s = !solid_bank_ext(c + ivec2(0, 1), extent);
-			float dx_w = w_w ? (0.5 + f.x) : 2.0;
-			float dx_e = w_e ? (0.5 - f.x) : 2.0;
-			float dz_n = w_n ? (0.5 + f.y) : 2.0;
-			float dz_s = w_s ? (0.5 - f.y) : 2.0;
-			float in_beach_d = smin_surf(min(dx_w, dx_e), min(dz_n, dz_s), 0.36);
-			if (!solid_bank_ext(c + ivec2(-1, -1), extent)) in_beach_d = min(in_beach_d, length(vec2(0.5 + f.x, 0.5 + f.y)));
-			if (!solid_bank_ext(c + ivec2(1, -1), extent))  in_beach_d = min(in_beach_d, length(vec2(0.5 - f.x, 0.5 + f.y)));
-			if (!solid_bank_ext(c + ivec2(-1, 1), extent))  in_beach_d = min(in_beach_d, length(vec2(0.5 + f.x, 0.5 - f.y)));
-			if (!solid_bank_ext(c + ivec2(1, 1), extent))   in_beach_d = min(in_beach_d, length(vec2(0.5 - f.x, 0.5 - f.y)));
-			if (in_beach_d < 1.9) {
-				return -max(in_beach_d, 0.0) * step_px;
-			}
-		}
-		if (chamfer_banks) {
-			// Water triangle filling a 45-degree chamfered peninsula corner: matches exterior chamfer distance with 0 jump!
-			float d_ch = max(0.0, ((abs(f.x) + abs(f.y)) - (1.0 - c_u)) * 0.70710678);
-			return d_ch * step_px;
-		}
-		return 0.0;
-	}
-
-	// Cache 4 cardinal neighbors once (reused for both 3x3 Euclidean bank distance and concave beach/grass fillets!)
-	vec4 raw_w = fetch_land_clamped(c + ivec2(-1,  0), extent);
-	vec4 raw_e = fetch_land_clamped(c + ivec2( 1,  0), extent);
-	vec4 raw_n = fetch_land_clamped(c + ivec2( 0, -1), extent);
-	vec4 raw_s = fetch_land_clamped(c + ivec2( 0,  1), extent);
-	bool sol_w = raw_w.g < 0.5;
-	bool sol_e = raw_e.g < 0.5;
-	bool sol_n = raw_n.g < 0.5;
-	bool sol_s = raw_s.g < 0.5;
-	bool b_w = (c.x - 1 >= 0 && c.x - 1 < extent.x && c.y >= 0 && c.y < extent.y) && raw_is_beach(raw_w);
-	bool b_e = (c.x + 1 >= 0 && c.x + 1 < extent.x && c.y >= 0 && c.y < extent.y) && raw_is_beach(raw_e);
-	bool b_n = (c.x >= 0 && c.x < extent.x && c.y - 1 >= 0 && c.y - 1 < extent.y) && raw_is_beach(raw_n);
-	bool b_s = (c.x >= 0 && c.x < extent.x && c.y + 1 >= 0 && c.y + 1 < extent.y) && raw_is_beach(raw_s);
-
-	// Continuous 3x3 Euclidean bank distance (capped cleanly at 1.0 tile = step_px -> guaranteed C0 continuous across ALL cell edges & midlines!)
+	if (solid_bank_ext(c, extent)) return 0.0;
+	vec2 f = fract(grid);
 	float min_d = 1.0;
-	for (int dy = -1; dy <= 1; dy++) {
-		for (int dx = -1; dx <= 1; dx++) {
-			if (dx == 0 && dy == 0) continue;
-			ivec2 nb = c + ivec2(dx, dy);
-			bool nb_solid = false;
-			bool nb_beach = false;
-			if (dy == 0 && dx == -1) { nb_solid = sol_w; nb_beach = b_w; }
-			else if (dy == 0 && dx == 1) { nb_solid = sol_e; nb_beach = b_e; }
-			else if (dx == 0 && dy == -1) { nb_solid = sol_n; nb_beach = b_n; }
-			else if (dx == 0 && dy == 1) { nb_solid = sol_s; nb_beach = b_s; }
-			else {
-				vec4 r_nb = fetch_land_clamped(nb, extent);
-				nb_solid = r_nb.g < 0.5;
-				if (nb_solid && !any(lessThan(nb, ivec2(0))) && !any(greaterThanEqual(nb, extent))) {
-					nb_beach = raw_is_beach(r_nb);
-				}
-			}
-			if (!nb_solid) continue;
-			vec2 q = grid - (vec2(nb) + 0.5);
-			vec2 aq = abs(q);
-			float bd = length(max(aq - vec2(0.5), vec2(0.0)));
-			if (chamfer_banks && !nb_beach) {
-				int sx = (q.x >= 0.0) ? 1 : -1;
-				int sz = (q.y >= 0.0) ? 1 : -1;
-				if (!solid_bank_ext(nb + ivec2(sx, 0), extent) && !solid_bank_ext(nb + ivec2(0, sz), extent)) {
-					bd = _dist_to_chamfered_quad(aq, c_u);
-				}
-			}
-			min_d = min(min_d, bd);
-		}
-	}
-
-	if (chamfer_banks) {
-		// Smooth concave coastal beach cove corners so ocean surf waves round gently instead of sharp 90-degree L-angles!
-		float d_w = 0.5 + f.x;
-		float d_e = 0.5 - f.x;
-		float d_n = 0.5 + f.y;
-		float d_s = 0.5 - f.y;
-		if ((b_w || b_e) && (b_n || b_s)) {
-			float bx = min(b_w ? d_w : 2.0, b_e ? d_e : 2.0);
-			float bz = min(b_n ? d_n : 2.0, b_s ? d_s : 2.0);
-			min_d = min(min_d, max(0.0, smin_surf(bx, bz, 0.42)));
-		}
-		// Inner 45-degree concave grass fillets inside this water cell (matches _emit_water_cell)
-		bool s_w = sol_w && !b_w;
-		bool s_e = sol_e && !b_e;
-		bool s_n = sol_n && !b_n;
-		bool s_s = sol_s && !b_s;
-		if (s_n && s_w) {
-			if (d_w + d_n <= f_u) min_d = 0.0;
-			else {
-				float tf = clamp((d_w - d_n + f_u) / max(2.0 * f_u, 0.001), 0.0, 1.0);
-				min_d = min(min_d, length(vec2(d_w, d_n) - vec2(f_u * tf, f_u * (1.0 - tf))));
-			}
-		}
-		if (s_n && s_e) {
-			if (d_e + d_n <= f_u) min_d = 0.0;
-			else {
-				float tf = clamp((d_e - d_n + f_u) / max(2.0 * f_u, 0.001), 0.0, 1.0);
-				min_d = min(min_d, length(vec2(d_e, d_n) - vec2(f_u * tf, f_u * (1.0 - tf))));
-			}
-		}
-		if (s_s && s_e) {
-			if (d_e + d_s <= f_u) min_d = 0.0;
-			else {
-				float tf = clamp((d_e - d_s + f_u) / max(2.0 * f_u, 0.001), 0.0, 1.0);
-				min_d = min(min_d, length(vec2(d_e, d_s) - vec2(f_u * tf, f_u * (1.0 - tf))));
-			}
-		}
-		if (s_s && s_w) {
-			if (d_w + d_s <= f_u) min_d = 0.0;
-			else {
-				float tf = clamp((d_w - d_s + f_u) / max(2.0 * f_u, 0.001), 0.0, 1.0);
-				min_d = min(min_d, length(vec2(d_w, d_s) - vec2(f_u * tf, f_u * (1.0 - tf))));
-			}
-		}
-	}
-
+	if (solid_bank_ext(c + ivec2(-1, 0), extent)) min_d = min(min_d, f.x);
+	if (solid_bank_ext(c + ivec2( 1, 0), extent)) min_d = min(min_d, 1.0 - f.x);
+	if (solid_bank_ext(c + ivec2( 0,-1), extent)) min_d = min(min_d, f.y);
+	if (solid_bank_ext(c + ivec2( 0, 1), extent)) min_d = min(min_d, 1.0 - f.y);
 	return min_d * step_px;
 }
 
@@ -368,10 +237,7 @@ float bank_distance_fast(vec2 xz, ivec2 extent, out bool out_in_beach) {
 	bool c_in = !any(lessThan(c, ivec2(0))) && !any(greaterThanEqual(c, extent));
 	if (!c_in) {
 		out_in_beach = false;
-		if (c.x < -1 || c.y < -1 || c.x > extent.x || c.y > extent.y) {
-			return step_px;
-		}
-		return bank_distance(xz, extent);
+		return step_px;
 	}
 	vec4 mk = texelFetch(water_bank_mask_tex, c, 0);
 	int sm = int(round(mk.r * 255.0));
@@ -672,7 +538,7 @@ void fragment() {
 		bool in_beach_tile = false;
 		float baseBankPx = has_water_bank_mask_tex
 			? bank_distance_fast(q_xz, land_ext, in_beach_tile)
-			: bank_distance(q_xz, land_ext);
+			: bank_distance_fallback(q_xz, land_ext);
 		if (!has_water_bank_mask_tex) {
 			in_beach_tile = is_beach_cell_ext(ivec2(floor(grid_pos)), land_ext);
 		}
@@ -873,10 +739,11 @@ void fragment() {
 				vec2 local = wp - centre;
 				if (dot(local, local) < 64.0) {
 					float bank_min = lake_mode ? 7.0 : 10.0;
-					// Reuse current shorePx when far from threshold; only fetch exact pad-center bank_distance near band edges
+					// Reuse current shorePx when far from threshold; only fetch exact pad-center bank distance near band edges
+					bool pad_in_beach_unused = false;
 					float c_bank = (shorePx > bank_min + 6.0 && (!lake_mode || shorePx < 24.0))
 						? shorePx
-						: bank_distance(centre / vec2(16.0, 8.0), land_ext);
+						: (has_water_bank_mask_tex ? bank_distance_fast(centre / vec2(16.0, 8.0), land_ext, pad_in_beach_unused) : bank_distance_fallback(centre / vec2(16.0, 8.0), land_ext));
 					bool pad_in_band = (c_bank > bank_min) && (!lake_mode || c_bank < 30.5 || seed > 0.93);
 					if (pad_in_band) {
 						vec2 uv = local * vec2(1.0, 1.55);

@@ -50,6 +50,8 @@ const COL_CRT_TEXT := Color("#E8E1CE")
 const COL_CRT_DIM := Color("#A49C8C")
 const COL_CRT_MINT := Color("#7CE8A2")
 const COL_CRT_OK_BG := Color("#254434")
+const COL_CRT_AMBER := Color("#F0C869")
+const COL_CRT_WORK_BG := Color("#463822")
 const COL_CRT_TRACK := Color("#3A352E")
 const COL_BEZEL_DARK := Color("#4A443A")
 const COL_BEZEL_INNER := Color("#2F2B25")
@@ -59,6 +61,9 @@ var stage: int = STAGE_SETTLED
 var boot_elapsed_s: float = T_PUSH_END
 var world_vista_ready: bool = true
 var _staged_boot_progress: float = 0.0
+var _staged_progress_active: bool = false
+var _staged_boot_label: String = ""
+var _staged_boot_stage: int = 0
 var _terminal_wait_s: float = 0.0
 var slots: Array[Dictionary] = []
 var focused_slot_id: String = ""
@@ -260,6 +265,9 @@ func open_title(p_slots: Array, p_focus_slot_id: String = "", skip_boot: bool = 
 	_transition_msg = ""
 	world_vista_ready = p_world_ready
 	_staged_boot_progress = 0.0
+	_staged_progress_active = not p_world_ready
+	_staged_boot_label = "正在准备海湾" if not p_world_ready else ""
+	_staged_boot_stage = 0
 	_terminal_wait_s = 0.0
 	_kstate.reset(self)
 	_attach_web_reduced_motion_listener()
@@ -353,24 +361,40 @@ func get_preferred_slot() -> Dictionary:
 	return IsleSaveManagerModalScript.pick_preview_slot(slots)
 
 
-func set_staged_boot_progress(p_frac: float) -> void:
+func set_staged_boot_progress(p_frac: float, p_label: String = "", p_stage: int = -1) -> void:
 	if world_vista_ready or not is_open:
 		return
-	var next_p := clampf(p_frac, 0.0, 0.92)
-	if next_p <= _staged_boot_progress + 0.005:
+	_staged_progress_active = true
+	var next_p := clampf(p_frac, 0.0, 0.98)
+	var changed := false
+	if next_p > _staged_boot_progress + 0.004:
+		_staged_boot_progress = next_p
+		changed = true
+	if not p_label.is_empty() and p_label != _staged_boot_label:
+		_staged_boot_label = p_label
+		changed = true
+	if p_stage >= 0 and p_stage > _staged_boot_stage:
+		_staged_boot_stage = mini(p_stage, 4)
+		changed = true
+	if not changed:
 		return
-	_staged_boot_progress = next_p
 	if stage == STAGE_TERMINAL:
 		queue_redraw()
+	elif stage == STAGE_SETTLED and _settled_layer != null and is_instance_valid(_settled_layer):
+		_settled_layer.queue_redraw()
 
 
 func mark_world_vista_ready() -> void:
 	world_vista_ready = true
 	_staged_boot_progress = 1.0
+	_staged_boot_stage = 4
+	_staged_progress_active = false
 	_terminal_wait_s = 0.0
 	if is_open and stage < STAGE_SETTLED:
 		set_process(true)
 		queue_redraw()
+	elif is_open and stage == STAGE_SETTLED and _settled_layer != null and is_instance_valid(_settled_layer):
+		_settled_layer.queue_redraw()
 
 
 func set_overlay_covered(covered: bool) -> void:
@@ -425,6 +449,8 @@ func begin_transition(msg: String = "正在进入家园") -> bool:
 	_transition_pending = true
 	_transition_msg = msg
 	_kstate.reset(self)
+	if OS.has_feature("web") and DisplayServer.get_name() != "headless":
+		JavaScriptBridge.eval("typeof window._mvSetBusyStatus === 'function' && window._mvSetBusyStatus(true, %s, -1)" % JSON.stringify(msg), true)
 	if _perch_robin != null and is_instance_valid(_perch_robin):
 		_perch_robin.set_tracking_active(false)
 	if _settled_layer != null and is_instance_valid(_settled_layer):
@@ -438,6 +464,8 @@ func finish_transition(result: Dictionary) -> void:
 		return
 	_transition_pending = false
 	if not bool(result.get("ok", false)):
+		if OS.has_feature("web") and DisplayServer.get_name() != "headless":
+			JavaScriptBridge.eval("typeof window._mvSetBusyStatus === 'function' && window._mvSetBusyStatus(false)", true)
 		_transition_msg = ""
 		ValleyPocketUiTheme.play_sfx("cancel", self)
 		if _perch_robin != null and is_instance_valid(_perch_robin):
@@ -473,6 +501,7 @@ func set_boot_time_for_preview(t_sec: float) -> void:
 	if _boot_audio != null:
 		_boot_audio.stop_and_release_ambience()
 	_terminal_wait_s = 0.0
+	_staged_progress_active = false
 	boot_elapsed_s = clampf(t_sec, 0.0, T_PUSH_END + 0.05)
 	if boot_elapsed_s < T_TERMINAL_END:
 		stage = STAGE_TERMINAL
@@ -1216,28 +1245,59 @@ func _draw_terminal_contents(f: Font, scr_r: Rect2) -> void:
 		M.draw_text(self, f, Vector2(roundf(ix + iw - ver_w), M.text_baseline_y(hdr_r.position.y, hdr_r.size.y, 12)), ver_s, HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, COL_CRT_MINT)
 	draw_rect(Rect2(ix, sep_y, iw, 1.0), COL_CRT_RIM_HI, true)
 
-	# 4 staggered diagnostic lines with green "OK" status pill
+	# 4 diagnostic lines: live staged [..] -> [OK] check-off while Web builds, or timed choreography on Desktop
 	var diag_lines := _build_terminal_lines()
 	var diag_rects: Array = tl["diag_rects"] as Array
 	var pill_w: float = float(tl["pill_w"])
 	var pill_h: float = float(tl["pill_h"])
+	var use_live_staged := (not world_vista_ready) and _staged_progress_active
+	var dot_tick := int(floorf((boot_elapsed_s + _terminal_wait_s) * 4.0)) % 3
+	var work_pill_txt := "." if dot_tick == 0 else (".." if dot_tick == 1 else "...")
 	for i in range(mini(diag_lines.size(), diag_rects.size())):
-		if boot_elapsed_s < DIAG_REVEAL_TIMES[i]:
-			continue
 		var dr: Rect2 = diag_rects[i] as Rect2
 		var pr := Rect2(ix, roundf(dr.position.y + (dr.size.y - pill_h) * 0.5), pill_w, pill_h)
-		M._draw_round_box(self, pr, COL_CRT_OK_BG, M.COL_LED, 1, 4)
-		M.draw_text(self, f, Vector2(pr.position.x, M.text_baseline_y(pr.position.y, pr.size.y, 12)), "OK", HORIZONTAL_ALIGNMENT_CENTER, pr.size.x, 12, COL_CRT_MINT)
 		var txt_x := roundf(pr.end.x + 8.0)
 		var txt_w := maxf(40.0, (ix + iw) - txt_x)
-		M.draw_text(self, f, Vector2(txt_x, M.text_baseline_y(dr.position.y, dr.size.y, 12)), M.fit_text_px(diag_lines[i], txt_w, 12), HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, COL_CRT_TEXT)
+		if use_live_staged:
+			var is_done := i < _staged_boot_stage
+			var is_curr := i == _staged_boot_stage
+			var row_txt := diag_lines[i]
+			if not is_done:
+				row_txt = row_txt.trim_suffix("已就绪").trim_suffix("已校准").trim_suffix("已同步")
+			if is_done:
+				M._draw_round_box(self, pr, COL_CRT_OK_BG, M.COL_LED, 1, 4)
+				M.draw_text(self, f, Vector2(pr.position.x, M.text_baseline_y(pr.position.y, pr.size.y, 12)), "OK", HORIZONTAL_ALIGNMENT_CENTER, pr.size.x, 12, COL_CRT_MINT)
+				M.draw_text(self, f, Vector2(txt_x, M.text_baseline_y(dr.position.y, dr.size.y, 12)), M.fit_text_px(row_txt, txt_w, 12), HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, COL_CRT_TEXT)
+			elif is_curr:
+				M._draw_round_box(self, pr, COL_CRT_WORK_BG, COL_CRT_AMBER, 1, 4)
+				M.draw_text(self, f, Vector2(pr.position.x, M.text_baseline_y(pr.position.y, pr.size.y, 12)), work_pill_txt, HORIZONTAL_ALIGNMENT_CENTER, pr.size.x, 12, COL_CRT_AMBER)
+				M.draw_text(self, f, Vector2(txt_x, M.text_baseline_y(dr.position.y, dr.size.y, 12)), M.fit_text_px(row_txt, txt_w, 12), HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, COL_CRT_TEXT)
+			else:
+				M._draw_round_box(self, pr, COL_CRT_TRACK, COL_CRT_RIM_HI, 1, 4)
+				M.draw_text(self, f, Vector2(pr.position.x, M.text_baseline_y(pr.position.y, pr.size.y, 12)), "--", HORIZONTAL_ALIGNMENT_CENTER, pr.size.x, 12, COL_CRT_DIM)
+				M.draw_text(self, f, Vector2(txt_x, M.text_baseline_y(dr.position.y, dr.size.y, 12)), M.fit_text_px(row_txt, txt_w, 12), HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, COL_CRT_DIM)
+		else:
+			if boot_elapsed_s < DIAG_REVEAL_TIMES[i]:
+				continue
+			M._draw_round_box(self, pr, COL_CRT_OK_BG, M.COL_LED, 1, 4)
+			M.draw_text(self, f, Vector2(pr.position.x, M.text_baseline_y(pr.position.y, pr.size.y, 12)), "OK", HORIZONTAL_ALIGNMENT_CENTER, pr.size.x, 12, COL_CRT_MINT)
+			M.draw_text(self, f, Vector2(txt_x, M.text_baseline_y(dr.position.y, dr.size.y, 12)), M.fit_text_px(diag_lines[i], txt_w, 12), HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, COL_CRT_TEXT)
 
-	# Bottom section: "正在显影像素场景" + 12-segment pixel progress bar + "点击跳过"
+	# Bottom section: live stage status + percentage + 12-segment pixel progress bar + "点击跳过"
 	var prompt_r: Rect2 = tl["prompt_r"] as Rect2
 	var bar_r: Rect2 = tl["bar_r"] as Rect2
 	var skip_r: Rect2 = tl["skip_r"] as Rect2
 	var skip_txt: String = String(tl["skip_txt"])
+	var frac := clampf(boot_elapsed_s / maxf(0.01, T_TERMINAL_END), 0.0, 1.0)
+	if use_live_staged:
+		frac = clampf(maxf(0.04, _staged_boot_progress), 0.04, 0.98)
+	elif not world_vista_ready:
+		frac = minf(frac, 0.92)
+	var pct_i := clampi(int(roundf(frac * 100.0)), 1, 99 if not world_vista_ready else 100)
 	var prompt_s := "正在显影像素场景"
+	if use_live_staged:
+		var lbl_now := _staged_boot_label if not _staged_boot_label.is_empty() else "正在准备海湾"
+		prompt_s = "%s · %d%%" % [lbl_now, pct_i]
 	var prompt_avail := maxf(80.0, iw - 14.0)
 	var fitted_prompt := M.fit_text_px(prompt_s, prompt_avail, 12)
 	M.draw_text(self, f, Vector2(ix, M.text_baseline_y(prompt_r.position.y, prompt_r.size.y, 12)), fitted_prompt, HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, COL_CRT_MINT)
@@ -1247,13 +1307,12 @@ func _draw_terminal_contents(f: Font, scr_r: Rect2) -> void:
 		if cx + 6.0 <= ix + iw:
 			draw_rect(Rect2(cx, prompt_r.position.y + 3.0, 6.0, 10.0), COL_CRT_MINT, true)
 
-	# 12-segment green pixel progress bar
+	# 12-segment green pixel progress bar (with pulsing active leading segment during staged load)
 	M._draw_round_box(self, bar_r, COL_CRT_RIM_DARK, COL_CRT_RIM_HI, 1, 3)
 	var seg_count := 12
-	var frac := clampf(boot_elapsed_s / maxf(0.01, T_TERMINAL_END), 0.0, 1.0)
-	if not world_vista_ready:
-		frac = minf(maxf(frac, _staged_boot_progress), 0.92)
-	var lit_segs := int(roundf(frac * float(seg_count)))
+	var lit_segs := int(floorf(frac * float(seg_count))) if use_live_staged else int(roundf(frac * float(seg_count)))
+	if use_live_staged:
+		lit_segs = clampi(lit_segs, 1, seg_count - 1)
 	var seg_gap := 2.0
 	var inner_w := bar_r.size.x - 6.0
 	var seg_w := maxf(4.0, floorf((inner_w - float(seg_count - 1) * seg_gap) / float(seg_count)))
@@ -1265,6 +1324,9 @@ func _draw_terminal_contents(f: Font, scr_r: Rect2) -> void:
 		if si < lit_segs:
 			draw_rect(sr, M.COL_METER, true)
 			draw_rect(Rect2(sr.position.x, sr.position.y, sr.size.x, 1.0), COL_CRT_MINT, true)
+		elif use_live_staged and si == lit_segs and blink_on:
+			draw_rect(sr, COL_CRT_OK_BG, true)
+			draw_rect(Rect2(sr.position.x, sr.position.y, sr.size.x, 1.0), COL_CRT_AMBER, true)
 		else:
 			draw_rect(sr, COL_CRT_TRACK, true)
 
@@ -1339,3 +1401,14 @@ func _draw_settled_on_canvas(ci: CanvasItem) -> void:
 			can_act and _kstate.is_pressed("quit"),
 			can_act and _kstate.is_hovered("quit")
 		)
+
+	# Restrained bottom-left loading pill when user skipped early on non-Web builds (Web uses compositor #mv-busy-pill)
+	if not world_vista_ready and _staged_progress_active and not _is_web_ui() and not _overlay_covered:
+		var pct_s := clampi(int(roundf(clampf(_staged_boot_progress, 0.04, 0.98) * 100.0)), 1, 99)
+		var pill_lbl := "%s · %d%%" % [_staged_boot_label if not _staged_boot_label.is_empty() else "准备海湾画面", pct_s]
+		var pill_w_s := clampf(M.measure_text_px(pill_lbl, 12) + 26.0, 110.0, maxf(110.0, _menu_rect.position.x - 24.0))
+		if pill_w_s < _menu_rect.position.x - 16.0:
+			var pr_s := Rect2(14.0, roundf(size.y - 14.0 - 26.0), pill_w_s, 26.0)
+			M.draw_chassis(ci, pr_s, false, M.COL_PANEL)
+			ci.draw_rect(Rect2(pr_s.position.x + 8.0, roundf(pr_s.position.y + 10.0), 6.0, 6.0), M.COL_LED, true)
+			M.draw_text(ci, f, Vector2(pr_s.position.x + 19.0, M.text_baseline_y(pr_s.position.y, pr_s.size.y, 12)), M.fit_text_px(pill_lbl, pill_w_s - 25.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, M.COL_INK)

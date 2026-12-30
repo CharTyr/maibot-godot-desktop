@@ -229,6 +229,7 @@ func _start_with_selector(args: PackedStringArray) -> void:
 	var pins: Array[Script] = []
 	var warm_order: Array = warmup.WEB_FRAME_ORDER
 	var warm_total: int = maxi(1, warm_order.size())
+	_report_staged_progress(0.06, "加载核心模块", 0)
 	var slice_budget_us: int = 45000
 	var slice_t0: int = Time.get_ticks_usec()
 	for idx in range(warm_order.size()):
@@ -244,12 +245,12 @@ func _start_with_selector(args: PackedStringArray) -> void:
 			return
 		pins.append(leaf)
 		if Time.get_ticks_usec() - slice_t0 >= slice_budget_us:
-			_report_staged_progress(0.06 + 0.36 * float(idx + 1) / float(warm_total))
+			_report_staged_progress(0.06 + 0.36 * float(idx + 1) / float(warm_total), "加载核心模块", 0)
 			if not await _next_startup_turn(tree) or _commit_startup_choice():
 				pins.clear()
 				return
 			slice_t0 = Time.get_ticks_usec()
-	_report_staged_progress(0.44)
+	_report_staged_progress(0.45, "初始化家园核心", 1)
 	if not await _next_startup_turn(tree) or _commit_startup_choice():
 		pins.clear()
 		return
@@ -259,7 +260,7 @@ func _start_with_selector(args: PackedStringArray) -> void:
 		_report_boot_failure({"reason": "kernel_load_failed"})
 		return
 	_mark_boot_stage("kernel_loaded")
-	_report_staged_progress(0.52)
+	_report_staged_progress(0.54, "创建场景视口", 1)
 	if not await _next_startup_turn(tree) or _commit_startup_choice():
 		return
 	if sub_viewport == null:
@@ -271,25 +272,25 @@ func _start_with_selector(args: PackedStringArray) -> void:
 	_mark_boot_stage("world_host_ready")
 	_apply_saved_audio_settings()
 	sync_viewport_aspect()
-	_report_staged_progress(0.58)
+	_report_staged_progress(0.60, "读取存档与世界", 2)
 	if not await _next_startup_turn(tree) or _commit_startup_choice():
 		return
 	var result := boot_isle_kernel(args, _isle_custom_save_root, _startup_ui)
 	if result.get("preview_pending", false):
 		_mark_boot_stage("preview_data_ready")
-		_report_staged_progress(0.64)
+		_report_staged_progress(0.66, "搭建海湾地标", 2)
 		if not await _next_startup_turn(tree) or _commit_startup_choice():
 			return
 		var visuals: Dictionary = isle_kernel.mount_scene_landmarks()
 		_mark_boot_stage("preview_landmarks_ready")
-		_report_staged_progress(0.70)
+		_report_staged_progress(0.71, "生成海湾与岸线", 2)
 		if not await _next_startup_turn(tree) or _commit_startup_choice():
 			return
 		isle_kernel.prepare_startup_preview_scene(visuals)
 		var stream_step := 0
 		while _startup_active() and isle_kernel != null and is_instance_valid(isle_kernel) and isle_kernel.step_startup_preview_stream(14000):
 			stream_step += 1
-			_report_staged_progress(minf(0.80, 0.71 + float(stream_step) * 0.015))
+			_report_staged_progress(minf(0.79, 0.72 + float(stream_step) * 0.014), "生成海湾与岸线", 2)
 			if not await _next_startup_turn(tree) or _commit_startup_choice():
 				return
 		if not _startup_active() or isle_kernel == null or not is_instance_valid(isle_kernel):
@@ -311,8 +312,10 @@ func _start_with_selector(args: PackedStringArray) -> void:
 	if not result.get("ok", false):
 		_startup_3d_paused = false
 		_sync_sub_viewport_update_mode()
+		_set_web_busy_status(false)
 		_report_boot_failure(result)
 		return
+	_report_staged_progress(0.97, "显影像素场景", 3)
 	_startup_3d_paused = false
 	_sync_sub_viewport_update_mode()
 	if OS.has_feature("web") and DisplayServer.get_name() != "headless":
@@ -322,13 +325,28 @@ func _start_with_selector(args: PackedStringArray) -> void:
 	_reveal_upscaler_rect(true)
 	if staged_title and _startup_ui != null and _startup_ui.is_title_screen_open():
 		_startup_ui.title_screen.mark_world_vista_ready()
+	_set_web_busy_status(false)
 	_mark_boot_stage("preview_ready")
 
 
-func _report_staged_progress(frac: float) -> void:
+func _set_web_busy_status(active: bool, label: String = "", pct: int = -1) -> void:
+	if not OS.has_feature("web") or DisplayServer.get_name() == "headless":
+		return
+	if not active:
+		JavaScriptBridge.eval("typeof window._mvSetBusyStatus === 'function' && window._mvSetBusyStatus(false)", true)
+		return
+	JavaScriptBridge.eval(
+		"typeof window._mvSetBusyStatus === 'function' && window._mvSetBusyStatus(true, %s, %d)" % [JSON.stringify(label), pct],
+		true
+	)
+
+
+func _report_staged_progress(frac: float, label: String = "", stage_idx: int = -1) -> void:
 	if _startup_ui != null and is_instance_valid(_startup_ui) and _startup_ui.is_title_screen_open():
 		if _startup_ui.title_screen != null and _startup_ui.title_screen.has_method("set_staged_boot_progress"):
-			_startup_ui.title_screen.call("set_staged_boot_progress", frac)
+			_startup_ui.title_screen.call("set_staged_boot_progress", frac, label, stage_idx)
+	var pct_i := clampi(int(roundf(clampf(frac, 0.04, 0.98) * 100.0)), 1, 99)
+	_set_web_busy_status(true, label if not label.is_empty() else "正在准备海湾", pct_i)
 
 
 static func _aabb_intersects_frustum(planes: Array[Plane], aabb: AABB) -> bool:
@@ -682,7 +700,8 @@ func _warm_startup_shaders_staged(tree: SceneTree) -> bool:
 			warm_vp.add_child(mi)
 			active_node = mi
 		warm_vp.render_target_update_mode = SubViewport.UPDATE_ONCE
-		_report_staged_progress(0.81 + 0.10 * float(i + 1) / float(slices.size()))
+		var sh_lbl := "编译光影 (%d/%d)" % [i + 1, slices.size()]
+		_report_staged_progress(0.80 + 0.15 * float(i + 1) / float(slices.size()), sh_lbl, 3)
 		if not await _next_startup_turn(tree) or _commit_startup_choice():
 			ok = false
 			break
@@ -770,6 +789,7 @@ func _queue_startup_choice(choice: Callable) -> void:
 		began = _startup_ui.title_screen.begin_transition()
 	if began:
 		_mark_boot_stage("selector_choice")
+		_set_web_busy_status(true, "正在进入家园", -1)
 		_choice_needs_draw = true
 		_startup_choice = choice
 
@@ -800,8 +820,11 @@ func _commit_startup_choice() -> bool:
 				sfx_sc.play_frontend_sfx("title_depart", self)
 	if _startup_ui == null:
 		if not ok:
+			_set_web_busy_status(false)
 			ValleyPocketUiTheme.play_sfx("cancel", self)
 		return true
+	if not ok:
+		_set_web_busy_status(false)
 	if _startup_ui.is_modal_open("save_manager_modal"):
 		_startup_ui.save_manager_modal.finish_slot_transition(result)
 	elif _startup_ui.is_title_screen_open():
@@ -998,6 +1021,7 @@ func switch_isle_slot(slot_id: String, extra_args: PackedStringArray = PackedStr
 			args.append(ea)
 	var result := boot_isle_kernel(args, p_custom_save_root if not p_custom_save_root.is_empty() else _isle_custom_save_root)
 	if not result.get("ok", false):
+		_set_web_busy_status(false)
 		var reason := String(result.get("reason", "invalid_boot_result"))
 		if result.has("module"):
 			reason += " (%s)" % result.module
@@ -1020,6 +1044,8 @@ func switch_isle_slot(slot_id: String, extra_args: PackedStringArray = PackedStr
 			else:
 				_report_boot_failure(recovery)
 	else:
+		if OS.has_feature("web") and DisplayServer.get_name() != "headless":
+			RenderingServer.frame_post_draw.connect(func() -> void: _set_web_busy_status(false), CONNECT_ONE_SHOT)
 		_mark_boot_stage("slot_ready")
 	return result
 

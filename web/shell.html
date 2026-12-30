@@ -748,7 +748,124 @@
 			}
 		}
 
+		/* Compositor-thread non-freezing loading status pill (transform/opacity only -> 60 FPS even during WASM stalls) */
+		@keyframes mv-dot-hop {
+			0%, 70%, 100% {
+				transform: translateY(0);
+				opacity: 0.42;
+			}
+			35% {
+				transform: translateY(-3px);
+				opacity: 1;
+			}
+		}
+
+		.mv-busy-pill {
+			position: fixed;
+			left: max(16px, env(safe-area-inset-left, 0px));
+			bottom: max(14px, env(safe-area-inset-bottom, 0px));
+			z-index: 20;
+			pointer-events: none;
+			opacity: 0;
+			visibility: hidden;
+			transform: translateY(6px);
+			transition: opacity 150ms var(--mv-ease-out), transform 150ms var(--mv-ease-out), visibility 0s linear 150ms;
+		}
+
+		.mv-busy-pill.is-active {
+			opacity: 1;
+			visibility: visible;
+			transform: translateY(0);
+			transition: opacity 150ms var(--mv-ease-out), transform 150ms var(--mv-ease-out), visibility 0s linear;
+		}
+
+		.mv-busy-rim {
+			background: var(--mv-rim);
+			padding: 2px;
+			clip-path: var(--mv-step-md);
+		}
+
+		.mv-busy-body {
+			position: relative;
+			display: flex;
+			align-items: center;
+			gap: 8px;
+			padding: 7px 12px 9px;
+			background: var(--mv-shell);
+			clip-path: var(--mv-step-sm);
+			box-shadow:
+				inset 0 2px 0 var(--mv-hi),
+				inset 0 -2px 0 var(--mv-bevel-lo);
+			font-size: 12px;
+			line-height: 14px;
+			color: var(--mv-ink-deep);
+			white-space: nowrap;
+		}
+
+		.mv-busy-dots {
+			display: inline-flex;
+			align-items: center;
+			gap: 3px;
+			height: 10px;
+			flex-shrink: 0;
+		}
+
+		.mv-busy-dots > i {
+			display: block;
+			width: 4px;
+			height: 4px;
+			background: var(--mv-led-on);
+			border: 1px solid var(--mv-line);
+			will-change: transform, opacity;
+			animation: mv-dot-hop 900ms ease-in-out infinite;
+		}
+
+		.mv-busy-dots > i:nth-child(2) {
+			animation-delay: 150ms;
+		}
+
+		.mv-busy-dots > i:nth-child(3) {
+			animation-delay: 300ms;
+		}
+
+		.mv-busy-pct {
+			color: var(--mv-line);
+			font-variant-numeric: tabular-nums;
+		}
+
+		.mv-busy-bar-track {
+			position: absolute;
+			left: 6px;
+			right: 6px;
+			bottom: 3px;
+			height: 2px;
+			background: rgba(94, 84, 72, 0.22);
+			overflow: hidden;
+		}
+
+		.mv-busy-bar-fill {
+			width: 100%;
+			height: 100%;
+			background: var(--mv-led-on);
+			transform-origin: left center;
+			transform: scaleX(0.06);
+			will-change: transform;
+			transition: transform 180ms var(--mv-ease-out);
+		}
+
 		@media (prefers-reduced-motion: reduce) {
+			.mv-busy-pill,
+			.mv-busy-pill.is-active {
+				transform: none;
+				transition: opacity 110ms ease-out, visibility 0s linear;
+			}
+			.mv-busy-dots > i {
+				animation: none;
+				opacity: 0.9;
+			}
+			.mv-busy-bar-fill {
+				transition: none;
+			}
 			.mv-overlay-stage {
 				transition: opacity 110ms ease-out, visibility 0s linear;
 			}
@@ -865,6 +982,17 @@
 		</div>
 	</div>
 
+	<div id="mv-busy-pill" class="mv-busy-pill" role="status" aria-live="polite" aria-hidden="true">
+		<div class="mv-busy-rim">
+			<div class="mv-busy-body">
+				<span class="mv-busy-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+				<span id="mv-busy-text">正在加载海湾</span>
+				<span id="mv-busy-pct" class="mv-busy-pct"></span>
+				<span class="mv-busy-bar-track" aria-hidden="true"><span id="mv-busy-bar-fill" class="mv-busy-bar-fill"></span></span>
+			</div>
+		</div>
+	</div>
+
 	<div id="mv-drop-banner" class="mv-drop-banner" aria-hidden="true">
 		<div class="mv-console-stack mv-drop-card">
 			<div class="mv-console-shadow-far"></div>
@@ -924,7 +1052,34 @@
 	const retrySlotEl = document.getElementById('mv-retry-slot');
 	const retryBtn = document.getElementById('mv-retry-btn');
 	const dropBannerEl = document.getElementById('mv-drop-banner');
+	const busyPillEl = document.getElementById('mv-busy-pill');
+	const busyTextEl = document.getElementById('mv-busy-text');
+	const busyPctEl = document.getElementById('mv-busy-pct');
+	const busyFillEl = document.getElementById('mv-busy-bar-fill');
 	canvas.inert = true;
+
+	window._mvSetBusyStatus = function (active, label, pct) {
+		if (!busyPillEl) return;
+		const on = !!active && !window._mvBootError;
+		if (!on) {
+			busyPillEl.classList.remove('is-active');
+			if (typeof busyPillEl.setAttribute === 'function') busyPillEl.setAttribute('aria-hidden', 'true');
+			return;
+		}
+		if (typeof label === 'string' && label.trim() && busyTextEl) {
+			busyTextEl.textContent = label.trim();
+		}
+		const hasPct = typeof pct === 'number' && Number.isFinite(pct) && pct >= 0;
+		if (busyPctEl) {
+			busyPctEl.textContent = hasPct ? (Math.max(0, Math.min(100, Math.round(pct))) + '%') : '';
+		}
+		if (busyFillEl && busyFillEl.style) {
+			const frac = hasPct ? Math.max(0.04, Math.min(1, pct / 100)) : 0.35;
+			busyFillEl.style.transform = 'scaleX(' + frac.toFixed(3) + ')';
+		}
+		busyPillEl.classList.add('is-active');
+		if (typeof busyPillEl.removeAttribute === 'function') busyPillEl.removeAttribute('aria-hidden');
+	};
 
 	function focusCanvas() {
 		if (!canvas || canvas.inert) return;
@@ -1121,6 +1276,7 @@
 		bootEnded = true;
 		window._mvReady = false;
 		window._mvInputReady = false;
+		if (typeof window._mvSetBusyStatus === 'function') window._mvSetBusyStatus(false);
 		console.error('[MaiValley Web]', err);
 		let msg = '启动失败，请刷新重试。';
 		if (err instanceof Error && err.message) {

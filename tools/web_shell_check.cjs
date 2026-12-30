@@ -106,6 +106,8 @@ async function check() {
     assert.match(shell, /#mv-retry-btn\s*\{[^}]*touch-action:\s*manipulation;/);
     assert.doesNotMatch(shell, /\.mv-title\s*\{[^}]*text-overflow:\s*ellipsis;/);
     assert.match(shell, /<strong>松开导入家园存档<\/strong>/);
+    assert.match(shell, /id="mv-busy-pill"[^>]*role="status"[^>]*aria-live="polite"/);
+    assert.match(shell, /@keyframes\s+mv-dot-hop/);
 
     const busy = await boot({locks: {request: async (name, opts, run) => {
         assert.equal(name, 'mai-valley-idbfs');
@@ -113,7 +115,18 @@ async function check() {
         return run(null);
     }}});
     failed(busy, /另一个标签页/);
-    assert.deepEqual(busy.calls, []);
+    assert.equal(busy.calls.length, 0);
+    // Verify compositor-thread busy status pill lifecycle
+    assert.equal(typeof busy.window._mvSetBusyStatus, 'function');
+    busy.window._mvBootError = '';
+    busy.elements['mv-busy-bar-fill'].style = {};
+    busy.window._mvSetBusyStatus(true, '编译光影 (3/9)', 84);
+    assert.ok(busy.elements['mv-busy-pill'].classList.has('is-active'));
+    assert.equal(busy.elements['mv-busy-text'].textContent, '编译光影 (3/9)');
+    assert.equal(busy.elements['mv-busy-pct'].textContent, '84%');
+    assert.equal(busy.elements['mv-busy-bar-fill'].style.transform, 'scaleX(0.840)');
+    busy.window._mvSetBusyStatus(false);
+    assert.ok(!busy.elements['mv-busy-pill'].classList.has('is-active'));
     const unsupported = await boot({locks: null});
     failed(unsupported, /Web Locks/);
     assert.deepEqual(unsupported.calls, []);

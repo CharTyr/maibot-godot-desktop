@@ -1333,6 +1333,18 @@ func _get_rest_state() -> Dictionary:
 	return {"mode": mode, "energy": clampi(roundi(float(body.get("energy", 100.0))), 0, 100)}
 
 
+func _resolve_active_whisper_hint() -> String:
+	if modal_blocking or dialogue_open or in_interior:
+		return ""
+	if kernel_ref != null and is_instance_valid(kernel_ref) and kernel_ref.has_method("get_partner_stroll_whisper"):
+		var sh: String = String(kernel_ref.call("get_partner_stroll_whisper"))
+		if not sh.is_empty() and _place_banner.is_empty() and _get_rest_state().is_empty() and not (_catch_vis_t > 0.02 and not _catch_card.is_empty()):
+			return sh
+	if onboarding != null and onboarding.phase != IsleOnboardingScript.PHASE_ACTIVE and onboarding.phase != IsleOnboardingScript.PHASE_CHECKIN:
+		return onboarding.get_current_objective_hint(pockets)
+	return ""
+
+
 func _compute_top_banners(redraw_proxies: bool = true) -> void:
 	_banners_dirty = false
 	var vs := size
@@ -1417,6 +1429,29 @@ func _compute_top_banners(redraw_proxies: bool = true) -> void:
 				cy_base = roundf(sr_st.end.y + 6.0)
 		_last_catch_card_rect = Rect2(cx_c, roundf(cy_base + c_slide), cw_c, ch_c)
 
+	_last_whisper_rect = Rect2()
+	var whisper_s: String = _resolve_active_whisper_hint()
+	if not whisper_s.is_empty():
+		var w_tokens: Array[Dictionary] = M.tokenize_rich_text(whisper_s)
+		var has_w_key: bool = false
+		for wt_v in w_tokens:
+			if String((wt_v as Dictionary).get("kind", "")) == "key":
+				has_w_key = true
+				break
+		var text_px: float = M.measure_rich_tokens_px(w_tokens, 12)
+		var hw: float = minf(vs.x - m * 2.0, roundf(text_px + 38.0))
+		var hh_w: float = 30.0 if has_w_key else 28.0
+		var hy_top: float = (_derby_pill_rect.end.y + M.SP_8) if _derby_pill_rect.size.y > 0.0 else m
+		var hr := Rect2(roundf((vs.x - hw) * 0.5), hy_top, hw, hh_w)
+		for tb in top_btns:
+			if tb != null and tb.visible and hr.intersects(Rect2(tb.position, tb.size).grow(M.SP_4)):
+				hr.position.y = maxf(hr.position.y, roundf(tb.position.y + tb.size.y + M.SP_8))
+		if stamina != null and stamina.current > 0 and _chrome_alpha > 0.05:
+			var sr_st_w := _compute_stamina_rect()
+			if hr.intersects(sr_st_w.grow(M.SP_4)):
+				hr.position.y = maxf(hr.position.y, roundf(sr_st_w.end.y + M.SP_8))
+		_last_whisper_rect = hr
+
 	_last_toast_rect = Rect2()
 	if _toast_vis_t > 0.02 and not _toast_text.is_empty() and _last_catch_card_rect.size.y <= 0.0:
 		var t_ease := IsleMotionScript.ease_out_ui(_toast_vis_t)
@@ -1430,6 +1465,8 @@ func _compute_top_banners(redraw_proxies: bool = true) -> void:
 		var th := 24.0 if _is_pixel_desktop() else 30.0
 		var tx_t := roundf((vs.x - tw) * 0.5)
 		var ty_base := maxf(toast_base, m + (30.0 if (onboarding != null and onboarding.phase != IsleOnboardingScript.PHASE_ACTIVE) else 2.0))
+		if _last_whisper_rect.has_area():
+			ty_base = maxf(ty_base, _last_whisper_rect.end.y + 6.0)
 		var tr_settled := Rect2(tx_t, ty_base, tw, th)
 		# Keep long toast banners cleanly below ALL top-left toolbar buttons so nothing overlaps!
 		var top_clear_y := ty_base
@@ -2025,7 +2062,8 @@ func _process(delta: float) -> void:
 	var rst_sig: Dictionary = _get_rest_state()
 	var rst_h: int = (String(rst_sig.get("mode", "")).hash() * 17) ^ int(rst_sig.get("energy", -1)) ^ (String(_place_banner.get("text", "")).hash() * 7) ^ (1 if bool(_place_banner.get("valid", false)) else 0)
 	var stam_cur: int = stamina.current if stamina != null else 0
-	var hint_h: int = onboarding.get_current_objective_hint(pockets).hash() if (onboarding != null and onboarding.phase != IsleOnboardingScript.PHASE_ACTIVE and onboarding.phase != IsleOnboardingScript.PHASE_CHECKIN) else 0
+	var active_whisper_s: String = _resolve_active_whisper_hint()
+	var hint_h: int = active_whisper_s.hash()
 	var offscreen_vis: bool = _offscreen_vis_t > 0.001
 	var offscreen_anim: bool = offscreen_vis and ((_offscreen_vis_t < 0.999) or (_offscreen_press_t > 0.001 and _offscreen_press_t < 0.999))
 	var offscreen_h: int = 0
@@ -2309,21 +2347,22 @@ func _draw() -> void:
 		elif not _is_compact:
 			M.draw_segmented_meter(self, Rect2(roundf(r.position.x + 68.0), roundf(r.position.y + 13.0), 78.0, 14.0), float(stamina.current) / 10.0, 10, M.COL_METER)
 
-	# 2. Day-1 gentle onboarding objective whisper inside Millennium LCD bezel
-	_last_whisper_rect = Rect2()
-	if not dialogue_open and onboarding != null and onboarding.phase != IsleOnboardingScript.PHASE_ACTIVE and onboarding.phase != IsleOnboardingScript.PHASE_CHECKIN:
-		var hint := onboarding.get_current_objective_hint(pockets)
-		if not hint.is_empty():
-			var hw := roundf(f.get_string_size(hint, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x + 38.0)
-			var hx := roundf((vs.x - hw) * 0.5)
-			var hr := Rect2(hx, m, hw, 28.0)
-			_last_whisper_rect = hr
+	# 2. Gentle onboarding or Partner Guided Stroll whisper inside Millennium LCD bezel
+	var whisper_s: String = _resolve_active_whisper_hint()
+	if whisper_s.is_empty():
+		_last_whisper_rect = Rect2()
+	else:
+		if not _last_whisper_rect.has_area():
+			_compute_top_banners(false)
+		if _last_whisper_rect.has_area():
+			var hr: Rect2 = _last_whisper_rect
+			var w_tokens: Array[Dictionary] = M.tokenize_rich_text(whisper_s)
 			M.draw_chassis(self, hr, false, M.COL_PANEL)
-			M.draw_led(self, Vector2(hr.position.x + 8.0, hr.position.y + 10.0), true)
-			var lcd_h := Rect2(hr.position.x + 20.0, hr.position.y + 4.0, hw - 26.0, 20.0)
+			M.draw_led(self, Vector2(hr.position.x + 8.0, roundf(hr.position.y + (hr.size.y - 6.0) * 0.5)), true)
+			var lcd_h := Rect2(hr.position.x + 20.0, hr.position.y + 4.0, hr.size.x - 26.0, hr.size.y - 8.0)
 			M.draw_lcd_screen(self, lcd_h, false, false)
-			var hy := roundf(lcd_h.position.y + (20.0 + f.get_ascent(12) - f.get_descent(12)) * 0.5)
-			M.draw_text(self, f, Vector2(roundf(lcd_h.position.x + 7.0), hy), hint, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_INK)
+			var hy: float = M.text_baseline_y(lcd_h.position.y, lcd_h.size.y, 12)
+			M.draw_rich_text_line(self, f, Vector2(roundf(lcd_h.position.x + 7.0), hy), w_tokens, 12, M.COL_SCREEN_INK)
 
 	# 3. Bottom-left Warm Light Millennium Clock / Date / Weather Console (cozy daylight/snow harmony!)
 	if not dialogue_open and clock != null:

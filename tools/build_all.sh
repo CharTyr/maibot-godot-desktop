@@ -229,6 +229,7 @@ echo "=== [7/7] Running Mai Valley Isle Headless Verification Suite & Agent Bund
 CORE_ISLE_CHECKS=(
   isle_m0_foundation_check
   isle_m1_arrival_check
+  isle_partner_stroll_check
   isle_m2_activities_check
   isle_m3_economy_check
   isle_m4_community_check

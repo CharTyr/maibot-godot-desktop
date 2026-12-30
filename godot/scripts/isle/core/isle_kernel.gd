@@ -84,6 +84,7 @@ static func _concert_script() -> Script: return load("res://scripts/isle/facilit
 static func _home_eval_script() -> Script: return load("res://scripts/isle/meta/isle_home_eval.gd") as Script
 static func _companion_moment_script() -> Script: return load("res://scripts/isle/agents/isle_companion_moment.gd") as Script
 static func _duo_micro_events_script() -> Script: return load("res://scripts/isle/agents/isle_duo_micro_events.gd") as Script
+static func _partner_stroll_script() -> Script: return load("res://scripts/isle/agents/isle_partner_stroll.gd") as Script
 static func _lighting_preview_script() -> Script: return load("res://scripts/valley_lighting_preview.gd") as Script
 static func _bubble_layout_script() -> Script: return load("res://scripts/bubble_layout.gd") as Script
 
@@ -312,6 +313,10 @@ var _duo_micro_events: RefCounted = null
 var duo_micro_events: RefCounted:
 	get: return _ensure_duo_micro_events()
 	set(v): _duo_micro_events = v
+var _partner_stroll: RefCounted = null
+var partner_stroll: RefCounted:
+	get: return _ensure_partner_stroll()
+	set(v): _partner_stroll = v
 var camera_rig: IsleCameraRigScript
 var player_controller: IslePlayerControllerScript
 var player_actor: ValleyResidentActor = null
@@ -786,6 +791,18 @@ func _ensure_duo_micro_events() -> RefCounted:
 	return _duo_micro_events
 
 
+func _ensure_partner_stroll() -> RefCounted:
+	if _partner_stroll == null:
+		_partner_stroll = _partner_stroll_script().new()
+	return _partner_stroll
+
+
+func get_partner_stroll_whisper() -> String:
+	if _partner_stroll == null:
+		return ""
+	return String(_partner_stroll.call("get_hud_whisper_text"))
+
+
 func _ensure_lighting_preview() -> RefCounted:
 	if _lighting_preview == null:
 		_lighting_preview = _lighting_preview_script().new()
@@ -1064,6 +1081,7 @@ func boot(p_game: Node, args: PackedStringArray = PackedStringArray(), p_custom_
 	# Pure-runtime companion & emergent duo coordinators (0 save modules; materialized lazily on PHASE_ACTIVE)
 	_companion_moment = null
 	_duo_micro_events = null
+	_partner_stroll = null
 	_gateway_module_proxy = _DeferredGatewayModule.new(self)
 	_rebind_resident_and_home_aliases()
 
@@ -3206,6 +3224,8 @@ func execute_resident_pickup(
 			world_props.sync_active_props(IsleTileMapScript.cell_to_acre(cell.x, cell.y), 1, true)
 		if ui_root != null:
 			ui_root.refresh_all_views()
+		if _partner_stroll != null and bool(_partner_stroll.call("is_active")):
+			_partner_stroll.call("notify_item_picked", self, key, pk_iid, maxi(1, int(res.get("qty", 1))))
 	return res
 
 
@@ -3591,6 +3611,8 @@ func _on_session_world_imported() -> void:
 		_companion_moment.reset_runtime()
 	if _duo_micro_events != null:
 		_duo_micro_events.reset_runtime()
+	if _partner_stroll != null:
+		_partner_stroll.call("reset_runtime", self)
 	_sync_exhibition_season_runtime()
 	_refresh_player_closet_appearance()
 	_sync_almanac_context()
@@ -10497,6 +10519,8 @@ func _on_rod_charge_released(_screen_pos: Vector2, hit: Dictionary) -> void:
 			harbor_net.send_fish("cast", wg_c.x, wg_c.y)
 		if world_props != null:
 			world_props.sync_living_critters_and_sky(fishing, bugs, null, player_actor)
+		if _partner_stroll != null and bool(_partner_stroll.call("is_active")):
+			_partner_stroll.call("notify_rod_cast", self, cast_cid, bpos_rc)
 	else:
 		player_actor.set_fishing_motion_phase("ended")
 
@@ -11054,6 +11078,8 @@ func _process(delta: float) -> void:
 			companion_moment.tick(self, delta)
 		if duo_micro_events != null:
 			duo_micro_events.tick(self, delta, _build_duo_env_ctx())
+		if _partner_stroll != null and bool(_partner_stroll.call("is_active")):
+			_partner_stroll.call("tick", self, delta)
 	var blocked := ui_root != null and ui_root.is_input_blocked()
 	var pet_active := is_desktop_pet_active()
 	var framing_only := (not pet_active) and ui_root != null and ui_root.is_camera_framing_mode()
@@ -12250,6 +12276,8 @@ func _execute_context_target_action(ctx_target: Dictionary) -> void:
 				harbor_net.send_fish("cast", wg_c2.x, wg_c2.y)
 			if world_props != null:
 				world_props.sync_living_critters_and_sky(fishing, bugs, null, player_actor)
+			if _partner_stroll != null and bool(_partner_stroll.call("is_active")):
+				_partner_stroll.call("notify_rod_cast", self, cr_cid, bpos_cr)
 	elif k == "reel_fish":
 		var on_harbor_rf := is_on_harbor()
 		var rf_cid := get_traveler_cid() if (on_harbor_rf or is_visiting_home()) else "clover"
@@ -12369,6 +12397,8 @@ func _execute_context_target_action(ctx_target: Dictionary) -> void:
 				harbor_net.send_fish("cancel", wg_rc.x, wg_rc.y)
 		if world_props != null:
 			world_props.sync_living_critters_and_sky(fishing, bugs, null, player_actor)
+		if _partner_stroll != null and bool(_partner_stroll.call("is_active")):
+			_partner_stroll.call("notify_rod_reel", self, rf_cid, bool(r_res.get("ok", false)), String(r_res.get("name", "")))
 	elif k == "swing_net":
 		player_actor.play_tool_action(k)
 		_play_world_foley("tool_whoosh")
@@ -12723,6 +12753,8 @@ func _execute_context_target_action(ctx_target: Dictionary) -> void:
 				"wallet_full": ui_root.show_toast("钱包已满")
 			world_props.sync_active_props(IsleTileMapScript.cell_to_acre(cc.x, cc.y), 1, true)
 			ui_root.refresh_all_views()
+			if _partner_stroll != null and bool(_partner_stroll.call("is_active")):
+				_partner_stroll.call("notify_tree_shaken", self, cc, res)
 		else:
 			ValleyPocketUiTheme.play_sfx("deny", self)
 
@@ -12988,9 +13020,17 @@ func _trigger_arrival_greeting() -> void:
 		if host != null and player_actor != null:
 			host.face_towards_world_pos(player_actor.current_anchor_pos)
 			player_actor.face_towards_world_pos(host.current_anchor_pos)
+		var ask_line: String = ManagerLines.ARRIVAL_STROLL_INVITE_LAKE if (tile_map != null and tile_map.is_lake()) else ManagerLines.ARRIVAL_STROLL_INVITE_ISLAND
 		ui_root.open_dialogue([
 			{"speaker_id": IsleVillagersScript.MANAGER_ID, "text": ManagerLines.ARRIVAL},
-			{"speaker_id": IsleVillagersScript.MANAGER_ID, "text": ManagerLines.ARRIVAL_GUIDE},
+			{
+				"speaker_id": IsleVillagersScript.MANAGER_ID,
+				"text": ask_line,
+				"choices": [
+					{"id": "start_stroll", "label": ManagerLines.ARRIVAL_STROLL_CHOICE_YES},
+					{"id": "skip_stroll", "label": ManagerLines.ARRIVAL_STROLL_CHOICE_NO},
+				],
+			},
 		], _finish_manager_arrival)
 		return
 	ui_root.open_dialogue([
@@ -13000,7 +13040,7 @@ func _trigger_arrival_greeting() -> void:
 	])
 
 
-func _finish_manager_arrival(_choice: String) -> void:
+func _finish_manager_arrival(choice: String) -> void:
 	if not villagers.manager_only or onboarding.phase != IsleOnboardingScript.PHASE_LANDED_DOCK:
 		return
 	var res := session.commit_op("player", "accept_arrival_supplies", func() -> Dictionary:
@@ -13021,16 +13061,23 @@ func _finish_manager_arrival(_choice: String) -> void:
 		return
 	tile_nav.setup(tile_map)
 	_sync_main_island_npcs()
-	if autonomy != null and clock != null:
-		var dt_arr := clock.get_datetime()
-		if villagers.cabin_pending:
-			autonomy.walk_partner_to_plaza(IsleVillagersScript.MANAGER_ID, tile_map, tile_nav, world_props, clock.get_current_day_key(), int(dt_arr.get("hour", 10)))
-		else:
-			autonomy.send_to_cabin(IsleVillagersScript.MANAGER_ID, villagers, tile_map, tile_nav, world_props, clock.get_current_day_key(), int(dt_arr.get("hour", 10)))
 	world_props.sync_m5_world_effects(diving, designs)
 	_sync_nook_miles_context(false)
 	_last_miles_claimable_n = nook_miles.count_claimable_total() if nook_miles != null else 0
 	ui_root.refresh_all_views()
+	if choice == "start_stroll":
+		partner_stroll.call("start", self, true)
+	else:
+		if autonomy != null and clock != null:
+			var dt_arr := clock.get_datetime()
+			if villagers.cabin_pending:
+				autonomy.walk_partner_to_plaza(IsleVillagersScript.MANAGER_ID, tile_map, tile_nav, world_props, clock.get_current_day_key(), int(dt_arr.get("hour", 10)))
+			else:
+				autonomy.send_to_cabin(IsleVillagersScript.MANAGER_ID, villagers, tile_map, tile_nav, world_props, clock.get_current_day_key(), int(dt_arr.get("hour", 10)))
+		if choice == "skip_stroll" and world_props != null:
+			var mgr_act: ValleyResidentActor = world_props.get_npc_actor(IsleVillagersScript.MANAGER_ID)
+			if mgr_act != null and is_instance_valid(mgr_act):
+				mgr_act.show_dialogue_bubble(ManagerLines.ARRIVAL_STROLL_SKIP_BUBBLE, 4.2)
 
 
 func _open_profiles() -> void:
@@ -13432,16 +13479,28 @@ func _open_partner_dialogue() -> void:
 	elif in_cabin:
 		intro = "来啦！我平时在这儿顺手帮大家代售些家具、衣服和工具，两边房间都能随便逛逛。今天想办什么事？"
 	var sit_act := _find_partner_sit_together_action()
+	var stroll_on: bool = (not is_visiting_home()) and (not is_away_from_main_island()) and (_partner_stroll != null and bool(_partner_stroll.call("is_active")))
+	if stroll_on:
+		intro = "走累了吗？前面还有好玩的地方，想接着逛还是先停在这儿？"
+		if world_props != null and world_props._npc_actors.has(vid):
+			var out_pa_s: ValleyResidentActor = world_props._npc_actors[vid] as ValleyResidentActor
+			if out_pa_s != null and is_instance_valid(out_pa_s):
+				out_pa_s.show_pixel_bubble("happy", "", 1.8)
 	var choices: Array = []
 	if is_visiting_home():
 		if in_cabin_shop_floor and not villagers.cabin_pending:
 			choices.append({"id": "sell_items", "label": "出售物品"})
 	else:
+		if stroll_on:
+			choices.append({"id": "stroll_remind", "label": "接下来去哪儿？"})
+			choices.append({"id": "stroll_stop", "label": "先逛到这儿吧"})
 		if villagers.cabin_pending:
 			choices.append({"id": "place_cabin", "label": "搭档小屋选址"})
 		choices.append({"id": "greet", "label": "打个招呼"})
 		if not sit_act.is_empty():
 			choices.append({"id": "sit_together", "label": "一起坐下"})
+		if not stroll_on and not is_away_from_main_island():
+			choices.append({"id": "partner_stroll", "label": "带我四处走走"})
 		if in_cabin_shop_floor and not villagers.cabin_pending:
 			choices.append({"id": "sell_items", "label": "出售物品"})
 			choices.append({"id": "shop_management", "label": "店务管理"})
@@ -13467,7 +13526,15 @@ func _open_partner_dialogue() -> void:
 		"text": intro,
 		"choices": choices,
 	}], func(cid: String) -> void:
-		if cid == "place_cabin":
+		if cid == "partner_stroll":
+			partner_stroll.call("start", self, false)
+		elif cid == "stroll_remind":
+			if _partner_stroll != null:
+				_partner_stroll.call("remind_current_step", self)
+		elif cid == "stroll_stop":
+			if _partner_stroll != null:
+				_partner_stroll.call("stop", self, "player_stopped", true)
+		elif cid == "place_cabin":
 			_open_partner_cabin_placement(false, false)
 		elif cid == "greet":
 			_talk_to_npc(vid)
@@ -15716,6 +15783,8 @@ func _on_diy_craft(recipe_id: String, batch_qty: int) -> void:
 			world_props.spawn_craft_puffs(act_c.current_anchor_pos)
 		if thumb_baker != null and thumb_baker.has_method("queue_bake_item"):
 			thumb_baker.call("queue_bake_item", out_iid, out_var)
+		if _partner_stroll != null and bool(_partner_stroll.call("is_active")):
+			_partner_stroll.call("notify_diy_crafted", self, bound_cid, recipe_id, out_iid)
 		if ui_root != null:
 			var deliv_c := String(res.get("delivered_to", "pockets"))
 			if deliv_c == "fridge":
@@ -19966,6 +20035,8 @@ func shutdown_kernel() -> void:
 		_companion_moment.reset_runtime()
 	if _duo_micro_events != null:
 		_duo_micro_events.reset_runtime()
+	if _partner_stroll != null:
+		_partner_stroll.call("reset_runtime", self)
 	_free_stashed_main_terrain_chunks()
 	_invalidate_live_atmos_cache()
 	if _active_midi_dialog != null and is_instance_valid(_active_midi_dialog):
@@ -20678,6 +20749,8 @@ func depart_mystery_tour_route(route: Dictionary) -> Dictionary:
 
 
 func _prepare_clover_for_island_departure() -> void:
+	if _partner_stroll != null and bool(_partner_stroll.call("is_active")):
+		_partner_stroll.call("stop", self, "island_departure", false)
 	## R4-P0-2: Unconditionally evacuate Clover from indoor_world (whether on-stage or off-stage),
 	## unmount ANY still-active interior_stage so _outdoor_root & player_actor are visible on the
 	## trip, and re-anchor control/view cleanly to Clover without touching stay-behind residents.

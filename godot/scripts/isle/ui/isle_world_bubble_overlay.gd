@@ -883,6 +883,8 @@ func _draw() -> void:
 		var fsize := 12
 		var is_bang_badge: bool = (not is_wish_bubble) and ((text_s == "!") or (emote_l == "alert" and text_s.is_empty()))
 		var lines := PackedStringArray()
+		var has_rich_keys: bool = false
+		var rich_lines: Array = []
 		var has_icon := not em_icon.is_empty()
 		var pad_x := 10.0
 		var pad_y := 6.0
@@ -899,22 +901,50 @@ func _draw() -> void:
 			box_w = 30.0
 			box_h = 26.0
 		else:
-			var max_box_w := 156.0 if is_compact else 212.0
-			var est_icon_span := (16.0 if not text_s.is_empty() else 12.0) if has_icon else 0.0
-			var hard_text_w := maxf(48.0, max_box_w - pad_x * 2.0 - est_icon_span)
-			var eff_wrap_w := minf(wrap_max_w, hard_text_w)
-			lines = _wrap_pixel_lines(font, text_s, fsize, eff_wrap_w, hard_text_w)
-			var text_w := 0.0
-			for ln in lines:
-				text_w = maxf(text_w, font.get_string_size(ln, HORIZONTAL_ALIGNMENT_LEFT, -1, fsize).x)
-			icon_span = (16.0 if lines.size() > 0 else 12.0) if has_icon else 0.0
-			box_w = roundf(clampf(pad_x * 2.0 + icon_span + text_w, 34.0, max_box_w))
-			if int(box_w) % 2 == 1:
-				box_w += 1.0
-			var content_h := maxf(14.0, float(maxi(1, lines.size())) * line_h)
-			box_h = roundf(pad_y * 2.0 + content_h)
-			if int(box_h) % 2 == 1:
-				box_h += 1.0
+			var rich_tokens: Array[Dictionary] = []
+			if text_s.find("[") >= 0:
+				rich_tokens = M.tokenize_rich_text(text_s)
+				for rt_v in rich_tokens:
+					if String((rt_v as Dictionary).get("kind", "")) == "key":
+						has_rich_keys = true
+						break
+			if has_rich_keys:
+				var max_box_w_r: float = 188.0 if is_compact else 248.0
+				var wrap_w_r: float = 156.0 if tier == M.TIER_TINY else 192.0
+				line_h = 18.0
+				var est_icon_span_r: float = (16.0 if not text_s.is_empty() else 12.0) if has_icon else 0.0
+				var hard_text_w_r: float = maxf(64.0, max_box_w_r - pad_x * 2.0 - est_icon_span_r)
+				rich_lines = M.wrap_rich_tokens(rich_tokens, minf(wrap_w_r, hard_text_w_r), fsize)
+				if rich_lines.size() > 3:
+					rich_lines.resize(3)
+				var text_w_r: float = 0.0
+				for rln in rich_lines:
+					text_w_r = maxf(text_w_r, M.measure_rich_tokens_px(rln as Array, fsize))
+				icon_span = (16.0 if rich_lines.size() > 0 else 12.0) if has_icon else 0.0
+				box_w = roundf(clampf(pad_x * 2.0 + icon_span + text_w_r, 34.0, max_box_w_r))
+				if int(box_w) % 2 == 1:
+					box_w += 1.0
+				var content_h_r: float = maxf(16.0, float(maxi(1, rich_lines.size())) * line_h)
+				box_h = roundf(pad_y * 2.0 + content_h_r)
+				if int(box_h) % 2 == 1:
+					box_h += 1.0
+			else:
+				var max_box_w := 156.0 if is_compact else 212.0
+				var est_icon_span := (16.0 if not text_s.is_empty() else 12.0) if has_icon else 0.0
+				var hard_text_w := maxf(48.0, max_box_w - pad_x * 2.0 - est_icon_span)
+				var eff_wrap_w := minf(wrap_max_w, hard_text_w)
+				lines = _wrap_pixel_lines(font, text_s, fsize, eff_wrap_w, hard_text_w)
+				var text_w := 0.0
+				for ln in lines:
+					text_w = maxf(text_w, font.get_string_size(ln, HORIZONTAL_ALIGNMENT_LEFT, -1, fsize).x)
+				icon_span = (16.0 if lines.size() > 0 else 12.0) if has_icon else 0.0
+				box_w = roundf(clampf(pad_x * 2.0 + icon_span + text_w, 34.0, max_box_w))
+				if int(box_w) % 2 == 1:
+					box_w += 1.0
+				var content_h := maxf(14.0, float(maxi(1, lines.size())) * line_h)
+				box_h = roundf(pad_y * 2.0 + content_h)
+				if int(box_h) % 2 == 1:
+					box_h += 1.0
 
 		var ainfo_s: Dictionary = anchor_cache.get(act.get_instance_id(), act.get_bubble_anchor_info()) as Dictionary
 		var anchor_w_s: Vector3 = ainfo_s.get("anchor_world", act.global_position + Vector3(0.0, 2.6, 0.0)) as Vector3
@@ -1081,17 +1111,23 @@ func _draw() -> void:
 				draw_texture(bang_ic, Vector2(roundf(rx + (rw - 12.0) * 0.5), roundf(ry + (rh - 12.0) * 0.5)), Color(1.0, 1.0, 1.0, alpha))
 		else:
 			var content_x := rx + pad_x
+			var no_text: bool = rich_lines.is_empty() if has_rich_keys else lines.is_empty()
 			if has_icon:
 				var ic_tex := _resolve_icon_texture(em_icon, em_col, true)
 				if ic_tex != null:
-					var ic_x := roundf(rx + (rw - 12.0) * 0.5) if lines.is_empty() else roundf(content_x)
+					var ic_x := roundf(rx + (rw - 12.0) * 0.5) if no_text else roundf(content_x)
 					draw_texture(ic_tex, Vector2(ic_x, roundf(ry + (rh - 12.0) * 0.5)), Color(1.0, 1.0, 1.0, alpha))
 				content_x += icon_span
 
 			var text_col := Color(M.COL_INK_DEEP.r, M.COL_INK_DEEP.g, M.COL_INK_DEEP.b, alpha)
 			var asc := font.get_ascent(fsize)
-			for li in range(lines.size()):
-				var ly := roundf(ry + pad_y + float(li) * line_h + asc - 1.0)
-				M.draw_text(self, font, Vector2(roundf(content_x), ly), lines[li], HORIZONTAL_ALIGNMENT_LEFT, -1.0, fsize, text_col)
+			if has_rich_keys:
+				for li in range(rich_lines.size()):
+					var ly: float = roundf(ry + pad_y + float(li) * line_h + asc)
+					M.draw_rich_text_line(self, font, Vector2(roundf(content_x), ly), rich_lines[li] as Array, fsize, text_col)
+			else:
+				for li in range(lines.size()):
+					var ly := roundf(ry + pad_y + float(li) * line_h + asc - 1.0)
+					M.draw_text(self, font, Vector2(roundf(content_x), ly), lines[li], HORIZONTAL_ALIGNMENT_LEFT, -1.0, fsize, text_col)
 
 		draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)

@@ -1371,23 +1371,29 @@ static func wrap_text_px(text: String, max_px: float, font_size: int = 12) -> Pa
 	return lines
 
 
-const KEY_BADGE_TOKENS := ["左键", "右键", "滚轮", "WASD", "Tab", "B", "T", "N", "E", "Home"]
+const KEY_BADGE_TOKENS := ["左键", "右键", "滚轮", "WASD", "Tab", "I", "B", "T", "P", "N", "E", "Home"]
 
 
-static func _draw_pixel_mouse_glyph(ci: CanvasItem, pos: Vector2, mode: String, px: float) -> void:
+static func _draw_pixel_mouse_glyph(ci: CanvasItem, pos: Vector2, mode: String, px: float, alpha: float = 1.0) -> void:
 	## Draws a crisp 9x11 pixel-art mouse button icon with left/right/wheel lit in warm Coral.
+	var a: float = clampf(alpha, 0.0, 1.0)
 	var x := roundf(pos.x)
 	var y := roundf(pos.y)
+	var line_c := Color(COL_LINE.r, COL_LINE.g, COL_LINE.b, COL_LINE.a * a)
 	# Outer dark pixel silhouette (rounded top & bottom)
-	ci.draw_rect(Rect2(x + 2.0 * px, y, 5.0 * px, 1.0 * px), COL_LINE, true)
-	ci.draw_rect(Rect2(x + 1.0 * px, y + 1.0 * px, 7.0 * px, 1.0 * px), COL_LINE, true)
-	ci.draw_rect(Rect2(x, y + 2.0 * px, 9.0 * px, 7.0 * px), COL_LINE, true)
-	ci.draw_rect(Rect2(x + 1.0 * px, y + 9.0 * px, 7.0 * px, 1.0 * px), COL_LINE, true)
-	ci.draw_rect(Rect2(x + 2.0 * px, y + 10.0 * px, 5.0 * px, 1.0 * px), COL_LINE, true)
+	ci.draw_rect(Rect2(x + 2.0 * px, y, 5.0 * px, 1.0 * px), line_c, true)
+	ci.draw_rect(Rect2(x + 1.0 * px, y + 1.0 * px, 7.0 * px, 1.0 * px), line_c, true)
+	ci.draw_rect(Rect2(x, y + 2.0 * px, 9.0 * px, 7.0 * px), line_c, true)
+	ci.draw_rect(Rect2(x + 1.0 * px, y + 9.0 * px, 7.0 * px, 1.0 * px), line_c, true)
+	ci.draw_rect(Rect2(x + 2.0 * px, y + 10.0 * px, 5.0 * px, 1.0 * px), line_c, true)
 	# Creamy shell body
-	var shell := Color("#FAF6EA")
-	var lit := COL_HOT
-	var lit_hi := Color("#F7B398")
+	var shell_raw := Color("#FAF6EA")
+	var shell := Color(shell_raw.r, shell_raw.g, shell_raw.b, shell_raw.a * a)
+	var lit := Color(COL_HOT.r, COL_HOT.g, COL_HOT.b, COL_HOT.a * a)
+	var lit_hi_raw := Color("#F7B398")
+	var lit_hi := Color(lit_hi_raw.r, lit_hi_raw.g, lit_hi_raw.b, lit_hi_raw.a * a)
+	var div_raw := Color("#9B917E")
+	var div_c := Color(div_raw.r, div_raw.g, div_raw.b, div_raw.a * a)
 	ci.draw_rect(Rect2(x + 2.0 * px, y + 1.0 * px, 5.0 * px, 9.0 * px), shell, true)
 	ci.draw_rect(Rect2(x + 1.0 * px, y + 2.0 * px, 7.0 * px, 7.0 * px), shell, true)
 	# Active highlight zone
@@ -1400,8 +1406,8 @@ static func _draw_pixel_mouse_glyph(ci: CanvasItem, pos: Vector2, mode: String, 
 		ci.draw_rect(Rect2(x + 5.0 * px, y + 1.0 * px, 2.0 * px, 1.0 * px), lit, true)
 		ci.draw_rect(Rect2(x + 6.0 * px, y + 2.0 * px, 1.0 * px, 1.0 * px), lit_hi, true)
 	# Button divider cross + scroll wheel
-	ci.draw_rect(Rect2(x + 4.0 * px, y + 1.0 * px, 1.0 * px, 4.0 * px), COL_LINE, true)
-	ci.draw_rect(Rect2(x + 1.0 * px, y + 5.0 * px, 7.0 * px, 1.0 * px), Color("#9B917E"), true)
+	ci.draw_rect(Rect2(x + 4.0 * px, y + 1.0 * px, 1.0 * px, 4.0 * px), line_c, true)
+	ci.draw_rect(Rect2(x + 1.0 * px, y + 5.0 * px, 7.0 * px, 1.0 * px), div_c, true)
 	if mode == "wheel":
 		ci.draw_rect(Rect2(x + 4.0 * px, y + 2.0 * px, 1.0 * px, 3.0 * px), lit, true)
 		ci.draw_rect(Rect2(x + 3.0 * px, y + 3.0 * px, 3.0 * px, 1.0 * px), lit_hi, true)
@@ -1420,8 +1426,9 @@ static func measure_pixel_key_badge(token: String, font_size: int = 12) -> float
 	return roundf(kw + 4.0 * s)
 
 
-static func draw_pixel_key_badge(ci: CanvasItem, token: String, pos_x: float, baseline_y: float, font_size: int = 12) -> float:
+static func draw_pixel_key_badge(ci: CanvasItem, token: String, pos_x: float, baseline_y: float, font_size: int = 12, alpha: float = 1.0) -> float:
 	## Draws a tactile raised 3D pixel keycap / pixel mouse button aligned inline with text.
+	var a: float = clampf(alpha, 0.0, 1.0)
 	var sz := snap_font_size(font_size)
 	var s := 2.0 if sz >= 24 else 1.0
 	var f := get_bold_font() if sz >= 24 else get_body_font()
@@ -1429,45 +1436,57 @@ static func draw_pixel_key_badge(ci: CanvasItem, token: String, pos_x: float, ba
 	var ky := roundf(baseline_y - float(sz) * 0.86 - 1.5 * s)
 	var x0 := roundf(pos_x + 2.0 * s)
 	var rad := 3 if sz < 24 else 5
+	var line_c := Color(COL_LINE.r, COL_LINE.g, COL_LINE.b, COL_LINE.a * a)
+	var hi_c := Color(1.0, 1.0, 1.0, 0.9 * a)
+	var ink_deep_c := Color(COL_INK_DEEP.r, COL_INK_DEEP.g, COL_INK_DEEP.b, COL_INK_DEEP.a * a)
+	var base_def_raw := Color("#CEC5AE")
+	var base_def := Color(base_def_raw.r, base_def_raw.g, base_def_raw.b, base_def_raw.a * a)
 
 	if token == "WASD":
 		var letters := ["W", "A", "S", "D"]
 		var cw := 13.0 * s
 		var gap := 1.0 * s
+		var face_w_raw := Color("#FCF9EE")
+		var face_w := Color(face_w_raw.r, face_w_raw.g, face_w_raw.b, face_w_raw.a * a)
 		for i in range(4):
 			var kr_w := Rect2(roundf(x0 + float(i) * (cw + gap)), ky, cw, kh)
-			_draw_round_box(ci, Rect2(kr_w.position.x, kr_w.position.y + 1.5 * s, kr_w.size.x, kr_w.size.y), Color("#CEC5AE"), COL_LINE, 1, rad)
-			_draw_round_box(ci, kr_w, Color("#FCF9EE"), COL_LINE, 1, rad)
-			ci.draw_rect(Rect2(kr_w.position.x + 2.0 * s, kr_w.position.y + 1.0 * s, kr_w.size.x - 4.0 * s, 1.0 * s), Color("#FFFFFF", 0.9), true)
+			_draw_round_box(ci, Rect2(kr_w.position.x, kr_w.position.y + 1.5 * s, kr_w.size.x, kr_w.size.y), base_def, line_c, 1, rad)
+			_draw_round_box(ci, kr_w, face_w, line_c, 1, rad)
+			ci.draw_rect(Rect2(kr_w.position.x + 2.0 * s, kr_w.position.y + 1.0 * s, kr_w.size.x - 4.0 * s, 1.0 * s), hi_c, true)
 			if f != null:
 				var ly := text_baseline_y(kr_w.position.y, kr_w.size.y, sz)
-				draw_text(ci, f, Vector2(kr_w.position.x, ly), letters[i], HORIZONTAL_ALIGNMENT_CENTER, kr_w.size.x, sz, COL_INK_DEEP)
+				draw_text(ci, f, Vector2(kr_w.position.x, ly), letters[i], HORIZONTAL_ALIGNMENT_CENTER, kr_w.size.x, sz, ink_deep_c)
 		return measure_pixel_key_badge(token, sz)
 
 	if token in ["左键", "右键", "滚轮"]:
 		var tw := measure_text_px(token, sz)
 		var bw := roundf(tw + 9.0 * s + 12.0 * s)
 		var kr_m := Rect2(x0, ky, bw, kh)
-		_draw_round_box(ci, Rect2(kr_m.position.x, kr_m.position.y + 1.5 * s, kr_m.size.x, kr_m.size.y), Color("#CEC5AE"), COL_LINE, 1, rad)
-		_draw_round_box(ci, kr_m, Color("#FDF8EC"), COL_LINE, 1, rad)
-		ci.draw_rect(Rect2(kr_m.position.x + 2.0 * s, kr_m.position.y + 1.0 * s, kr_m.size.x - 4.0 * s, 1.0 * s), Color("#FFFFFF", 0.9), true)
+		var face_m_raw := Color("#FDF8EC")
+		var face_m := Color(face_m_raw.r, face_m_raw.g, face_m_raw.b, face_m_raw.a * a)
+		_draw_round_box(ci, Rect2(kr_m.position.x, kr_m.position.y + 1.5 * s, kr_m.size.x, kr_m.size.y), base_def, line_c, 1, rad)
+		_draw_round_box(ci, kr_m, face_m, line_c, 1, rad)
+		ci.draw_rect(Rect2(kr_m.position.x + 2.0 * s, kr_m.position.y + 1.0 * s, kr_m.size.x - 4.0 * s, 1.0 * s), hi_c, true)
 		var m_mode := "left" if token == "左键" else ("right" if token == "右键" else "wheel")
-		_draw_pixel_mouse_glyph(ci, Vector2(kr_m.position.x + 4.0 * s, roundf(kr_m.position.y + (kh - 11.0 * s) * 0.5)), m_mode, s)
+		_draw_pixel_mouse_glyph(ci, Vector2(kr_m.position.x + 4.0 * s, roundf(kr_m.position.y + (kh - 11.0 * s) * 0.5)), m_mode, s, a)
 		if f != null:
 			var ly := text_baseline_y(kr_m.position.y, kr_m.size.y, sz)
-			draw_text(ci, f, Vector2(kr_m.position.x + 15.0 * s, ly), token, HORIZONTAL_ALIGNMENT_LEFT, -1.0, sz, COL_INK_DEEP)
+			draw_text(ci, f, Vector2(kr_m.position.x + 15.0 * s, ly), token, HORIZONTAL_ALIGNMENT_LEFT, -1.0, sz, ink_deep_c)
 		return measure_pixel_key_badge(token, sz)
 
-	# Single mechanical keyboard keycap (Tab, B, N, E, Home)
+	# Single mechanical keyboard keycap (Tab, I, B, T, P, N, E, Home)
 	var kw := roundf(maxf(15.0 * s, measure_text_px(token, sz) + 9.0 * s))
 	var kr_k := Rect2(x0, ky, kw, kh)
-	var is_mint := token in ["Tab", "B", "T"]
-	var face_c := Color("#EAF5EC") if is_mint else Color("#FCF9EE")
-	var base_c := Color("#B9D8C0") if is_mint else Color("#CEC5AE")
-	var ink_c := COL_ACCENT_TEXT if is_mint else COL_INK_DEEP
-	_draw_round_box(ci, Rect2(kr_k.position.x, kr_k.position.y + 1.5 * s, kr_k.size.x, kr_k.size.y), base_c, COL_LINE, 1, rad)
-	_draw_round_box(ci, kr_k, face_c, COL_LINE, 1, rad)
-	ci.draw_rect(Rect2(kr_k.position.x + 2.0 * s, kr_k.position.y + 1.0 * s, kr_k.size.x - 4.0 * s, 1.0 * s), Color("#FFFFFF", 0.9), true)
+	var is_mint := token in ["Tab", "I", "B", "T", "P"]
+	var face_raw := Color("#EAF5EC") if is_mint else Color("#FCF9EE")
+	var base_raw := Color("#B9D8C0") if is_mint else Color("#CEC5AE")
+	var ink_raw := COL_ACCENT_TEXT if is_mint else COL_INK_DEEP
+	var face_c := Color(face_raw.r, face_raw.g, face_raw.b, face_raw.a * a)
+	var base_c := Color(base_raw.r, base_raw.g, base_raw.b, base_raw.a * a)
+	var ink_c := Color(ink_raw.r, ink_raw.g, ink_raw.b, ink_raw.a * a)
+	_draw_round_box(ci, Rect2(kr_k.position.x, kr_k.position.y + 1.5 * s, kr_k.size.x, kr_k.size.y), base_c, line_c, 1, rad)
+	_draw_round_box(ci, kr_k, face_c, line_c, 1, rad)
+	ci.draw_rect(Rect2(kr_k.position.x + 2.0 * s, kr_k.position.y + 1.0 * s, kr_k.size.x - 4.0 * s, 1.0 * s), hi_c, true)
 	if f != null:
 		var ly := text_baseline_y(kr_k.position.y, kr_k.size.y, sz)
 		draw_text(ci, f, Vector2(kr_k.position.x, ly), token, HORIZONTAL_ALIGNMENT_CENTER, kr_k.size.x, sz, ink_c)
@@ -1568,7 +1587,7 @@ static func draw_rich_text_line(ci: CanvasItem, f: Font, pos: Vector2, line_toke
 				draw_text(ci, f, Vector2(cx, by), run, HORIZONTAL_ALIGNMENT_LEFT, -1.0, font_size, color)
 				cx += measure_text_px(run, font_size)
 				run = ""
-			cx += draw_pixel_key_badge(ci, String(t.get("id", "")), cx, by, font_size)
+			cx += draw_pixel_key_badge(ci, String(t.get("id", "")), cx, by, font_size, color.a)
 		elif k == "char":
 			run += String(t.get("text", ""))
 	if not run.is_empty():

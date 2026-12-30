@@ -1,6 +1,11 @@
 extends RefCounted
 
-const ARRIVAL := "终于到了！露营装备和小屋选址包我都帮你收在口袋里了，按 [B] 就能翻出来看看。"
+const ARRIVAL := "终于到啦！露营装备和我的小屋选址包都帮你收进口袋了，按 [Tab] 就能翻出来看。"
+const ARRIVAL_STROLL_INVITE_ISLAND := "刚下飞机，海风吹着正好——需要我先带你顺着小路走一走、认认地方吗？"
+const ARRIVAL_STROLL_INVITE_LAKE := "刚下渡船，湖风吹着正好——需要我先带你顺着小路走一走、认认地方吗？"
+const ARRIVAL_STROLL_CHOICE_YES := "好呀，带我走走"
+const ARRIVAL_STROLL_CHOICE_NO := "不用啦，我自己逛"
+const ARRIVAL_STROLL_SKIP_BUBBLE := "好嘞，那我先去前面广场等你，有事随时叫我！"
 const ARRIVAL_GUIDE := "我们先给搭档小屋挑个好地方安下来吧，回头再去草坪上把你的帐篷支起来。平时随便逛逛、钓钓鱼，有事随时找我聊就行。"
 const CABIN_SITE := "我的小屋还没定地方呢，广场那儿或者挑块喜欢的空地都可以，随时帮我安下来吧。"
 const NEW_STOCK := "今天新到了一批%s，已经摆在展区里了。"

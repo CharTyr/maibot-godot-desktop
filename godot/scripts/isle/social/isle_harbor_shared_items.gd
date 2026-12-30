@@ -1332,7 +1332,10 @@ func drop_gift_from_pocket(slot_idx: int, player_cell: Vector2i, facing_dir: Vec
 		return {"ok": false, "reason": "no_place_zone", "toast": "此处不可放下礼物（栈桥、主干道与海面禁摆）"}
 
 	var iid := String(sd.get("id", ""))
-	var drop_qty := clampi(int(sd.get("qty", 1)), 1, 99)
+	var raw_drop_qty := int(sd.get("qty", 0))
+	if raw_drop_qty <= 0:
+		return {"ok": false, "reason": "invalid_qty"}
+	var drop_qty := clampi(raw_drop_qty, 1, 99)
 	var var_s := String(sd.get("variant", ""))
 	var raw_meta: Variant = sd.get("meta", {})
 	var wire_meta := _sanitize_drop_meta_for_wire(raw_meta as Dictionary if (raw_meta is Dictionary) else {})
@@ -1650,7 +1653,8 @@ func claim_ground_drop(drop_uid: String, player_cell: Vector2i, actor_cid: Strin
 		var iid := String(item_d.get("id", ""))
 		var qty := maxi(1, int(item_d.get("qty", 1)))
 		var var_s := String(item_d.get("variant", ""))
-		if db == null or not bool(db.call("has_item", iid)) or not bool(act_pk.call("can_add", iid, qty, var_s, {})):
+		var pre_meta: Dictionary = {"harbor_gift": true, "sell_price_override": 0} if rec.get("owner_fp") != _my_fp_id() else {}
+		if db == null or not bool(db.call("has_item", iid)) or not bool(act_pk.call("can_add", iid, qty, var_s, pre_meta)):
 			return {"ok": false, "reason": "pocket_full", "toast": "口袋已满，请先腾出空位再拾取海港礼物"}
 
 	# Flush live position before item_claim so server proximity check agrees
@@ -1764,7 +1768,8 @@ func on_drop_claimed(msg: Dictionary) -> void:
 			# Only the authenticated winner gets the playable rules. Seal them locally
 			# before recording the pending gift, never fetch the original from public CAS.
 			var rules = msg.private_rules
-			var ref = granted_item.get("meta",{}).get("tabletop_box_ref")
+			var meta_raw_pr: Variant = granted_item.get("meta", {})
+			var ref: Variant = (meta_raw_pr as Dictionary).get("tabletop_box_ref") if (meta_raw_pr is Dictionary) else null
 			if not rules is Dictionary or not ref is Dictionary or rules.get("box_id") != ref.get("box_id") or rules.get("license") != "play_only" or ref.get("license") != "play_only":
 				return
 			var checked := IsleTabletopSchemaScript.validate_box_manifest(rules,true)

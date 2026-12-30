@@ -1,4 +1,5 @@
 import { FP_ID_RE, HOME_CAP, jsonResponse, type ParsedRoomMeta, type WsAttachment } from "./protocol";
+import { isBannedDropItemId } from "./harbor_map_bounds";
 import { homePosition, record, token, type HomeView, type Tier, type Frame } from "./home_snapshot";
 
 type HomeData = {
@@ -42,7 +43,8 @@ function cleanArgs(op: string, raw: Frame, att: WsAttachment, data: HomeData, no
     return { text, note: { note_id: crypto.randomUUID(), author_fp: att.fp, author_name: att.nm,
       author_home: att.hm, utc_ms: now, text } };
   }
-  if (att.zn === "outdoors" && typeof raw.pid === "string" && data.view.protectedIds.includes(raw.pid)) return null;
+  const normPid = typeof raw.pid === "string" ? raw.pid : (Number.isSafeInteger(raw.pid) ? String(raw.pid) : "");
+  if (att.zn === "outdoors" && normPid && data.view.protectedIds.includes(normPid)) return null;
   const args: Frame = {};
   if (raw.cx !== undefined || raw.cz !== undefined) {
     if (typeof raw.cx !== "number" || typeof raw.cz !== "number"
@@ -142,7 +144,7 @@ export class HomeRoom {
     const replies = this.receipts(fp);
     if (!Array.isArray(probes)) return replies;
     const sql = this.storage.sql;
-    for (const probe of probes.slice(0, 24)) {
+    for (const probe of probes.slice(0, 32)) {
       if (!record(probe)) continue;
       const key = requestKey({...probe, t: "home_receipt_ack"});
       if (!key) continue;
@@ -248,7 +250,7 @@ export class HomeRoom {
     if (req.t === "shop_buy_req") {
       Object.assign(reply, { tx_id: req.tx_id, unit_id: req.unit_id, price_g: req.price_g });
       if (msg.ok) {
-        if (!record(msg.item) || msg.item.id !== req.item_id || msg.item.qty !== 1) return null;
+        if (!record(msg.item) || msg.item.id !== req.item_id || msg.item.qty !== 1 || isBannedDropItemId(String(req.item_id))) return null;
         reply.item = { id: req.item_id, qty: 1, ...(token(msg.item.variant) ? { variant: msg.item.variant } : {}) };
         patch = { ...patch, unit_id: req.unit_id, sold_out: true };
       }
@@ -256,6 +258,7 @@ export class HomeRoom {
       Object.assign(reply, { req_id: req.req_id, op: req.op });
       if (msg.ok && Array.isArray(msg.items)) {
         if (msg.items.length > 6 || msg.items.some(item => !record(item) || !token(item.id)
+          || isBannedDropItemId(String(item.id))
           || !Number.isInteger(item.qty) || Number(item.qty) < 1 || Number(item.qty) > 4)) return null;
         reply.items = msg.items.map(item => ({ id: item.id, qty: item.qty }));
       }

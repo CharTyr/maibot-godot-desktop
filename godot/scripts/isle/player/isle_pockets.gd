@@ -816,7 +816,7 @@ func open_bells_bag(idx: int, wallet: IsleWalletScript) -> Dictionary:
 	var val := int(def.get("bells_value", 0))
 	if val <= 0:
 		return {"ok": false, "reason": "not_bells_bag"}
-	if wallet.pocket_bells + val > IsleWalletScript.POCKET_BELLS_CAP:
+	if val > IsleWalletScript.POCKET_BELLS_CAP - wallet.pocket_bells:
 		return {"ok": false, "reason": "pocket_bells_full"}
 	var rm := remove_slot(idx, 1)
 	if not bool(rm.get("ok", false)):
@@ -854,7 +854,7 @@ func _read_strict_int(d: Dictionary, key: String, default_val: int, err_label: S
 		return int(raw)
 	if raw is float:
 		var fv := float(raw)
-		if is_nan(fv) or is_inf(fv) or fv != floor(fv):
+		if is_nan(fv) or is_inf(fv) or fv != floor(fv) or absf(fv) > 9007199254740992.0:
 			_import_errors.append("non_integer_%s" % (err_label if not err_label.is_empty() else key))
 			return default_val
 		return int(fv)

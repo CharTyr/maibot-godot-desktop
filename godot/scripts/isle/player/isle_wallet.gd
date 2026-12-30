@@ -96,7 +96,7 @@ func add_abd_bells(amount: int, count_as_earned: bool = false) -> bool:
 func withdraw_abd_to_pocket(amount: int) -> Dictionary:
 	if amount <= 0 or abd_bells < amount:
 		return {"ok": false, "reason": "insufficient_abd"}
-	if pocket_bells + amount > POCKET_BELLS_CAP:
+	if amount > POCKET_BELLS_CAP - pocket_bells:
 		return {"ok": false, "reason": "pocket_bells_full"}
 	abd_bells -= amount
 	pocket_bells += amount
@@ -161,7 +161,7 @@ func _read_strict_int(d: Dictionary, key: String, default_val: int) -> int:
 		return int(raw)
 	if raw is float:
 		var fv := float(raw)
-		if is_nan(fv) or is_inf(fv) or fv != floor(fv):
+		if is_nan(fv) or is_inf(fv) or fv != floor(fv) or absf(fv) > 9007199254740992.0:
 			_import_errors.append("non_integer_%s" % key)
 			return default_val
 		return int(fv)

@@ -265,7 +265,8 @@ func receive(ack: Dictionary) -> void:
 			if ack.ok:
 				var goods: Array = ack.get("items",[])
 				if key == "tx_id":
-					if ack.get("item",{}).get("id") != entry.expected or ack.get("unit_id") != entry.wire.unit_id or int(ack.get("price_g",0)) != int(entry.wire.price_g):
+					var ack_item: Variant = ack.get("item", {})
+					if not (ack_item is Dictionary) or (ack_item as Dictionary).get("id") != entry.expected or ack.get("unit_id") != entry.wire.unit_id or int(ack.get("price_g",0)) != int(entry.wire.price_g):
 						return {"ok":false,"reason":"receipt_mismatch"}
 					goods = [{"id":entry.expected,"qty":1}]
 				if goods.size() > 6:

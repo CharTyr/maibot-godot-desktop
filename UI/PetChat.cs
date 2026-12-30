@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Net.Http;
@@ -20,22 +21,33 @@ public partial class PetChat : PanelContainer
 {
 	private const string Preferences = "user://connection.cfg";
 	private const string SavedSession = "protected_session";
-	private const int HistoryLimit = 160;
+	private const int MaxMessages = 160;
+	private const int MaxMessageRunes = 10_000;
+	private const int MaxDisplayMessageChars = 16_000;
+	private static readonly TimeSpan ScreenReadWatchdogTimeout = TimeSpan.FromSeconds(30);
+
 	private readonly ConcurrentQueue<Action> _updates = new();
 	private readonly CancellationTokenSource _lifetime = new();
 	private readonly ConfigFile _preferences = new();
 	private readonly List<ChatMessage> _messages = new();
-	private readonly Dictionary<ChatMessage, MessageBubble> _messageBubbles = new(ReferenceEqualityComparer.Instance);
-	private readonly Dictionary<string, string> _drafts = new();
-	private int _renderIndex = -1;
-	private HashSet<ChatMessage>? _historyBaseline;
+	private readonly List<RenderedMessage> _renderedMessages = new();
 	private IReadOnlyList<BotInstance> _bots = Array.Empty<BotInstance>();
 	private MaiBotHostClient? _host;
 	private DesktopPetConnection? _connection;
 	private CancellationTokenSource? _session;
+	private ChatMessage? _pendingDraft;
+	private HashSet<ChatMessage>? _historyBaseline;
+	private readonly Dictionary<string, string> _drafts = new();
+	private StyleBoxFlat _mineBubbleStyle = null!;
+	private StyleBoxFlat _otherBubbleStyle = null!;
 	private string _clientId = "";
 	private string _conversation = "";
 	private string? _screenReadTarget;
+	private long _screenReadStartedAt;
+	private int _activeUiTasks;
+	private int _lifetimeDisposed;
+	private volatile bool _exited;
+	private bool _disconnecting;
 	private bool _restartForScreenPermission;
 	private bool _remoteScreenEnabled;
 	private bool _readingScreen;
@@ -66,13 +78,16 @@ public partial class PetChat : PanelContainer
 	private VBoxContainer _log = null!;
 
 	private sealed record ChatMessage(string Id, string Text, bool Mine);
-	private sealed record MessageBubble(HBoxContainer Row, Label Label, float Width);
+	private sealed record RenderedMessage(HBoxContainer Row, Label Label, float Width);
 
 	public event Action<bool, bool>? ConversationChanged;
 	public event Action<string>? PreviewChanged;
 	public event Action? PageChanged;
 
 	public bool SettingsVisible => _settingsPage.Visible;
+
+	private bool IsShuttingDown => _exited ||
+		(Volatile.Read(ref _lifetimeDisposed) == 0 && _lifetime.IsCancellationRequested);
 
 	public override void _Ready()
 	{
@@ -95,6 +110,8 @@ public partial class PetChat : PanelContainer
 		_activity = GetNode<Label>("%Activity");
 		_scroll = GetNode<ScrollContainer>("%HistoryScroll");
 		_log = GetNode<VBoxContainer>("%MessageLog");
+		_mineBubbleStyle = PetPalette.Box("#f5dcc1", "#d7bfa5", 14, 12, 8);
+		_otherBubbleStyle = PetPalette.Box("#f7ede0", "#d7bfa5", 14, 12, 8);
 
 		_preferences.Load(Preferences);
 		_address.Text = _preferences.GetValue("host", "address", "http://127.0.0.1:8001").AsString();
@@ -129,17 +146,38 @@ public partial class PetChat : PanelContainer
 	{
 		while (_updates.TryDequeue(out var update))
 			update();
-		if (_renderIndex >= 0)
-			RenderBubbleBatch();
+
+		if (_readingScreen && _screenReadStartedAt != 0 &&
+			Stopwatch.GetElapsedTime(_screenReadStartedAt) >= ScreenReadWatchdogTimeout)
+		{
+			SetReadingScreen(false);
+			ShowError("读屏响应超时，请稍后重试");
+			UpdateControls();
+		}
 	}
 
 	public override void _ExitTree()
 	{
+		_exited = true;
 		GetViewport().SizeChanged -= ResizeMessageBubbles;
-		_lifetime.Cancel();
-		_session?.Cancel();
 		_speech?.Kill();
+		try
+		{
+			_lifetime.Cancel();
+		}
+		catch (ObjectDisposedException)
+		{
+		}
+		try
+		{
+			_session?.Cancel();
+		}
+		catch (ObjectDisposedException)
+		{
+		}
 		_host?.Dispose();
+		if (Volatile.Read(ref _activeUiTasks) == 0)
+			TryDisposeLifetime();
 	}
 
 	public void ShowSettings()
@@ -162,7 +200,44 @@ public partial class PetChat : PanelContainer
 			_composer.GrabFocus();
 	}
 
-	public async void NotifyClick()
+	public void NotifyClick() => RunUiTask(NotifyClickAsync, showError: false);
+
+	private async void RunUiTask(Func<Task> action, bool showError = true)
+	{
+		if (_exited)
+			return;
+		Interlocked.Increment(ref _activeUiTasks);
+		try
+		{
+			await action();
+		}
+		catch (OperationCanceledException) when (IsShuttingDown)
+		{
+			// Shutting down.
+		}
+		catch (Exception exception)
+		{
+			GD.PushError($"[PetChat] {exception}");
+			if (showError && !IsShuttingDown && IsInsideTree())
+			{
+				ShowError(DisplayError(exception));
+				UpdateControls();
+			}
+		}
+		finally
+		{
+			if (Interlocked.Decrement(ref _activeUiTasks) == 0 && _exited)
+				TryDisposeLifetime();
+		}
+	}
+
+	private void TryDisposeLifetime()
+	{
+		if (Interlocked.Exchange(ref _lifetimeDisposed, 1) == 0)
+			_lifetime.Dispose();
+	}
+
+	private async Task NotifyClickAsync()
 	{
 		if (!_ready || _connection is null || _session is null)
 			return;
@@ -176,7 +251,9 @@ public partial class PetChat : PanelContainer
 		}
 	}
 
-	private async void Login(bool restoreSession = false)
+	private void Login(bool restoreSession = false) => RunUiTask(() => LoginAsync(restoreSession));
+
+	private async Task LoginAsync(bool restoreSession = false)
 	{
 		if (_loggingIn || _session is not null)
 			return;
@@ -207,7 +284,7 @@ public partial class PetChat : PanelContainer
 					throw new UnauthorizedAccessException("WebUI 会话已失效，请重新输入密码");
 			}
 			_bots = await _host.LoginAsync(password, _lifetime.Token);
-			if (_lifetime.IsCancellationRequested)
+			if (IsShuttingDown)
 				return;
 			_signedIn = true;
 			_password.PlaceholderText = "输入密码";
@@ -231,14 +308,14 @@ public partial class PetChat : PanelContainer
 			_preferences.SetValue("host", "client_id", _clientId);
 			SaveLoginPreferences();
 		}
-		catch (UnauthorizedAccessException) when (restoreSession && !_lifetime.IsCancellationRequested)
+		catch (UnauthorizedAccessException) when (restoreSession && !IsShuttingDown)
 		{
 			_password.PlaceholderText = "请重新输入密码";
 			UpdateStatus(PetConnectionState.LoginRequired, "WebUI 会话已失效，请重新输入密码", showFeedback: false);
 		}
 		catch (Exception exception) when (IsConnectionFailure(exception) || exception is ArgumentException)
 		{
-			if (_lifetime.IsCancellationRequested)
+			if (IsShuttingDown)
 				return;
 			if (restoreSession)
 			{
@@ -253,7 +330,7 @@ public partial class PetChat : PanelContainer
 		finally
 		{
 			_loggingIn = false;
-			if (!_lifetime.IsCancellationRequested)
+			if (!IsShuttingDown)
 				UpdateControls();
 		}
 	}
@@ -298,6 +375,9 @@ public partial class PetChat : PanelContainer
 	{
 		if (_session is not null)
 		{
+			if (_disconnecting)
+				return;
+			_disconnecting = true;
 			_restartForScreenPermission = false;
 			_session.Cancel();
 			UpdateStatus(PetConnectionState.Connecting, "正在断开");
@@ -320,15 +400,15 @@ public partial class PetChat : PanelContainer
 		{
 			if (_conversation.Length > 0 && _composer.Text.Length > 0)
 				_drafts[_conversation] = _composer.Text;
-			_composer.Text = _drafts.Remove(key, out var draft) ? draft : "";
+			_composer.Text = _drafts.Remove(key, out var saved) ? saved : "";
 			_conversation = key;
 			_historyBaseline = null;
-			_messages.Clear();
-			RenderHistory();
+			ClearMessages();
 			PreviewChanged?.Invoke("");
 		}
 		_preferences.SetValue("host", "bot", bot.Id);
 		_preferences.Save(Preferences);
+		_disconnecting = false;
 		_connection = new DesktopPetConnection(_host, bot, _clientId);
 		_session = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
 		if (!refreshScreenPermission)
@@ -344,7 +424,7 @@ public partial class PetChat : PanelContainer
 			return;
 
 		_screenReadTarget = allowed ? target : null;
-		if (_session is not null)
+		if (_session is not null && !_disconnecting && !_session.IsCancellationRequested)
 		{
 			_restartForScreenPermission = true;
 			_session.Cancel();
@@ -356,13 +436,15 @@ public partial class PetChat : PanelContainer
 		}
 	}
 
-	private async void ReadScreen()
+	private void ReadScreen() => RunUiTask(ReadScreenAsync);
+
+	private async Task ReadScreenAsync()
 	{
 		if (_readScreen.Disabled || _connection is null || _session is null)
 			return;
 
 		var session = _session;
-		_readingScreen = true;
+		SetReadingScreen(true);
 		_error.Hide();
 		UpdateControls();
 		try
@@ -373,14 +455,18 @@ public partial class PetChat : PanelContainer
 		{
 			if (session == _session && !session.IsCancellationRequested)
 			{
-				_readingScreen = false;
+				SetReadingScreen(false);
 				ShowError(DisplayError(exception));
 				UpdateControls();
 			}
 		}
 	}
 
-	private async void ObserveConnection(DesktopPetConnection connection, CancellationTokenSource session,
+	private void ObserveConnection(DesktopPetConnection connection, CancellationTokenSource session,
+		bool screenReadAllowed, bool refreshScreenPermission) =>
+		RunUiTask(() => ObserveConnectionAsync(connection, session, screenReadAllowed, refreshScreenPermission));
+
+	private async Task ObserveConnectionAsync(DesktopPetConnection connection, CancellationTokenSource session,
 		bool screenReadAllowed, bool refreshScreenPermission)
 	{
 		try
@@ -394,12 +480,12 @@ public partial class PetChat : PanelContainer
 		}
 		catch (Exception exception) when (IsConnectionFailure(exception))
 		{
-			if (!_lifetime.IsCancellationRequested)
+			if (!IsShuttingDown)
 				ShowError(DisplayError(exception));
 		}
 		finally
 		{
-			if (_lifetime.IsCancellationRequested)
+			if (IsShuttingDown)
 				session.Dispose();
 			else
 				_updates.Enqueue(() => FinishConnection(session));
@@ -412,9 +498,10 @@ public partial class PetChat : PanelContainer
 		{
 			_session = null;
 			_connection = null;
+			_disconnecting = false;
 			_ready = false;
 			_remoteScreenEnabled = false;
-			_readingScreen = false;
+			SetReadingScreen(false);
 			ClearActivity();
 			if (session.IsCancellationRequested)
 				_status.Text = "未连接";
@@ -453,7 +540,7 @@ public partial class PetChat : PanelContainer
 		else
 		{
 			_remoteScreenEnabled = false;
-			_readingScreen = false;
+			SetReadingScreen(false);
 			ClearActivity();
 			if (showFeedback && state != PetConnectionState.Connecting)
 				ShowError(detail);
@@ -461,7 +548,9 @@ public partial class PetChat : PanelContainer
 		UpdateControls();
 	}
 
-	private async void RefreshHistory()
+	private void RefreshHistory() => RunUiTask(RefreshHistoryAsync);
+
+	private async Task RefreshHistoryAsync()
 	{
 		if (_connection is null || _session is null)
 			return;
@@ -472,19 +561,21 @@ public partial class PetChat : PanelContainer
 		}
 		catch (Exception exception) when (IsConnectionFailure(exception))
 		{
-			if (_ready && !_lifetime.IsCancellationRequested)
+			if (_ready && !IsShuttingDown)
 				ShowError("聊天记录同步失败");
 		}
 	}
 
-	private async void SendMessage()
+	private void SendMessage() => RunUiTask(SendMessageAsync);
+
+	private async Task SendMessageAsync()
 	{
 		var text = _composer.Text.Trim();
 		if (text.Length == 0 || !_ready || _sending || _connection is null || _session is null)
 			return;
-		if (text.Length > DesktopPetConnection.MaxChatLength)
+		if (CountRunes(text) > MaxMessageRunes)
 		{
-			ShowError($"消息过长，请缩短后再发送（上限 {DesktopPetConnection.MaxChatLength}，部分表情占两位）");
+			ShowError($"请输入 1 至 {MaxMessageRunes} 字的消息");
 			return;
 		}
 		var session = _session;
@@ -492,7 +583,10 @@ public partial class PetChat : PanelContainer
 		var conversation = _conversation;
 		var pending = new ChatMessage("", text + "（发送中…）", true);
 		_sending = true;
+		_pendingDraft = draft;
 		_error.Hide();
+		AppendMessage(draft);
+		UpdateControls();
 
 		try
 		{
@@ -500,7 +594,7 @@ public partial class PetChat : PanelContainer
 			RenderHistory();
 			UpdateControls();
 			var receipt = await connection.SendChatAsync(text, session.Token);
-			if (_lifetime.IsCancellationRequested)
+			if (IsShuttingDown)
 				return;
 			if (_conversation != conversation)
 			{
@@ -508,24 +602,38 @@ public partial class PetChat : PanelContainer
 				return;
 			}
 			_composer.Clear();
+			var index = _messages.IndexOf(draft);
+			if (index >= 0)
+			{
+				if (_messages.Any(message => message.Id == receipt.MessageId))
+					RemoveMessageAt(index);
+				else
+					_messages[index] = draft with { Id = receipt.MessageId };
+			}
+			_composer.Clear();
 			var index = _messages.IndexOf(pending);
 			if (index >= 0 && !_messages.Any(message => message.Id == receipt.MessageId))
 				_messages[index] = new ChatMessage(receipt.MessageId, text, true);
 		}
-		catch (Exception exception) when (IsConnectionFailure(exception))
+		catch (Exception exception) when (IsConnectionFailure(exception) || exception is ArgumentException)
 		{
-			if (!_lifetime.IsCancellationRequested && _conversation == conversation)
+			if (!IsShuttingDown && _conversation == conversation)
 			{
+				var index = _messages.IndexOf(draft);
+				if (index >= 0)
+					RemoveMessageAt(index);
 				ShowError($"发送未确认：{DisplayError(exception)}");
 			}
 		}
 		finally
 		{
+			if (ReferenceEquals(_pendingDraft, draft))
+				_pendingDraft = null;
 			_sending = false;
-			if (!_lifetime.IsCancellationRequested)
+			if (!IsShuttingDown)
 			{
-				_messages.Remove(pending);
-				RenderHistory();
+				while (_messages.Count > HistoryLimit)
+					RemoveMessageAt(0);
 				UpdateControls();
 			}
 		}
@@ -543,22 +651,8 @@ public partial class PetChat : PanelContainer
 				return ReadApplicationsAsync(cancellationToken);
 		}
 
-		// Decode large payloads on the connection loop, before entering the scene tree.
-		string? reply = null;
-		List<ChatMessage>? history = null;
-		try
-		{
-			if (type is "reply" or "notice")
-				reply = ReadParts(message);
-			else if (type == "history" && message.TryGetProperty("items", out var items) &&
-				items.ValueKind == JsonValueKind.Array)
-				history = ReadHistory(items);
-		}
-		catch (Exception exception) when (exception is InvalidOperationException or JsonException)
-		{
-			return Task.FromResult(new DesktopPetCommandResult(Error: "无法解析桌宠消息"));
-		}
-
+		// Clone only UI commands handed across to the main-thread queue so JsonDocument can be disposed safely.
+		var ownedMessage = message.Clone();
 		var acknowledgement = new TaskCompletionSource<DesktopPetCommandResult>(
 			TaskCreationOptions.RunContinuationsAsynchronously);
 		_updates.Enqueue(() =>
@@ -570,7 +664,7 @@ public partial class PetChat : PanelContainer
 			}
 			try
 			{
-				acknowledgement.TrySetResult(new DesktopPetCommandResult(Error: HandleCommand(message, reply, history)));
+				acknowledgement.TrySetResult(new DesktopPetCommandResult(Error: HandleCommand(ownedMessage)));
 			}
 			catch (Exception exception)
 			{
@@ -583,12 +677,15 @@ public partial class PetChat : PanelContainer
 	private async Task<DesktopPetCommandResult> CaptureScreenAsync(bool allowed, CancellationToken cancellationToken)
 	{
 		if (!allowed)
+		{
+			ResetReadingScreenOnError();
 			return new(Error: "请在 Godot 桌宠设置中允许读取主屏");
+		}
 
 		try
 		{
 			var shot = await _screenCapture.CaptureAsync(cancellationToken).ConfigureAwait(false);
-			return DesktopPetCommandResult.ScreenCapture(shot.Png, shot.CapturedAt);
+			return DesktopPetCommandResult.ScreenCaptureBase64Utf8(shot.Base64Utf8, shot.CapturedAt);
 		}
 		catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
 		{
@@ -596,8 +693,21 @@ public partial class PetChat : PanelContainer
 		}
 		catch (Exception exception)
 		{
+			ResetReadingScreenOnError();
 			return new(Error: "截屏失败：" + exception.Message);
 		}
+	}
+
+	private void ResetReadingScreenOnError()
+	{
+		_updates.Enqueue(() =>
+		{
+			if (_readingScreen && !IsShuttingDown)
+			{
+				SetReadingScreen(false);
+				UpdateControls();
+			}
+		});
 	}
 
 	private static async Task<DesktopPetCommandResult> ReadApplicationsAsync(CancellationToken cancellationToken)
@@ -643,7 +753,7 @@ public partial class PetChat : PanelContainer
 					return "消息中没有可显示的内容";
 				var id = ReadText(message, "message_id");
 				if (id.Length == 0 || !_messages.Any(row => row.Id == id))
-					_messages.Add(new ChatMessage(id, text, false));
+					AppendMessage(new ChatMessage(id, text, false));
 				PreviewChanged?.Invoke(text);
 				_activity.Hide();
 				_speech?.Kill();
@@ -651,7 +761,6 @@ public partial class PetChat : PanelContainer
 				_speech = CreateTween();
 				_speech.TweenInterval(Math.Clamp(text.Length * 0.06, 1.2, 5));
 				_speech.TweenCallback(Callable.From(() => ConversationChanged?.Invoke(false, false)));
-				RenderHistory();
 				break;
 			case "history":
 				var historyError = ReadText(message, "error");
@@ -665,7 +774,8 @@ public partial class PetChat : PanelContainer
 				break;
 			case "screen_state":
 				_remoteScreenEnabled = IsTrue(message, "enabled");
-				_readingScreen = IsTrue(message, "busy") || IsTrue(message, "reading");
+				var reading = IsTrue(message, "busy") || IsTrue(message, "reading");
+				SetReadingScreen(reading);
 				var screenError = ReadText(message, "error");
 				if (_screenRead.ButtonPressed && screenError.Length > 0)
 					ShowError(screenError);
@@ -681,55 +791,85 @@ public partial class PetChat : PanelContainer
 		return null;
 	}
 
-	private static List<ChatMessage> ReadHistory(JsonElement items)
+	private void SetReadingScreen(bool reading)
 	{
-		var history = new List<ChatMessage>();
-		var seen = new HashSet<string>();
-		foreach (var item in items.EnumerateArray().TakeLast(HistoryLimit))
+		if (reading && !_readingScreen)
+			_screenReadStartedAt = Stopwatch.GetTimestamp();
+		else if (!reading)
+			_screenReadStartedAt = 0;
+		_readingScreen = reading;
+	}
+
+	private void MergeHistory(JsonElement message)
+	{
+		var error = ReadText(message, "error");
+		if (error.Length > 0)
+		{
+			ShowError(error);
+			return;
+		}
+		if (!message.TryGetProperty("items", out var items) || items.ValueKind != JsonValueKind.Array)
+			return;
+
+		var serverHistory = new List<ChatMessage>();
+		var seen = new HashSet<string>(StringComparer.Ordinal);
+		foreach (var item in items.EnumerateArray())
 		{
 			var id = ReadText(item, "id");
 			if (id.Length == 0 || seen.Contains(id))
 				continue;
 			var text = ReadParts(item);
-			if (text.Length > 0 && seen.Add(id))
-				history.Add(new ChatMessage(id, text, ReadText(item, "who") == "me"));
+			if (id.Length > 0 && text.Length > 0 && seen.Add(id))
+				serverHistory.Add(new ChatMessage(id, text, ReadText(item, "who") == "me"));
 		}
-		return history;
-	}
 
-	private void MergeHistory(List<ChatMessage> history)
-	{
-		// Preserve gaps in a lagging snapshot: local A,B,C + remote A,C must keep B before C.
-		var seen = history.Select(row => row.Id).ToHashSet();
+		// Insert local gaps before their next known neighbour; live arrivals follow a disjoint snapshot.
+		var merged = serverHistory;
 		var firstShared = _messages.FindIndex(row => seen.Contains(row.Id));
-		var insertAt = history.Count;
+		var insertAt = merged.Count;
 		for (var i = _messages.Count - 1; i >= 0; i--)
 		{
 			var row = _messages[i];
 			if (seen.Contains(row.Id))
 			{
-				insertAt = history.FindIndex(item => item.Id == row.Id);
-				if (history[insertAt] == row)
-					history[insertAt] = row;
+				insertAt = merged.FindIndex(item => item.Id == row.Id);
 				continue;
 			}
-			var isOldPrefix = (firstShared < 0 || i < firstShared) &&
-				(_historyBaseline?.Contains(row) ?? true) && !(row.Mine && row.Id.Length == 0);
-			history.Insert(isOldPrefix ? 0 : insertAt, row);
+			var older = (firstShared < 0 || i < firstShared) &&
+				(_historyBaseline?.Contains(row) ?? true) && !ReferenceEquals(row, _pendingDraft);
+			merged.Insert(older ? 0 : insertAt, row);
 		}
-		_messages.Clear();
-		_messages.AddRange(history);
 		_historyBaseline = null;
-		RenderHistory();
+
+		if (merged.Count > HistoryLimit)
+			merged.RemoveRange(0, merged.Count - HistoryLimit);
+
+		if (merged.Count == _messages.Count)
+		{
+			var unchanged = true;
+			for (var i = 0; i < merged.Count; i++)
+			{
+				if (merged[i] != _messages[i])
+				{
+					unchanged = false;
+					break;
+				}
+			}
+			if (unchanged)
+				return;
+		}
+
+		_messages.Clear();
+		_messages.AddRange(merged);
+		RebuildHistoryView();
 	}
 
-	private void RenderHistory()
+	private void ClearMessages()
 	{
-		var limit = HistoryLimit + (_messages.Any(row => row.Mine && row.Id.Length == 0) ? 1 : 0);
-		if (_messages.Count > limit)
-			_messages.RemoveRange(0, _messages.Count - limit);
-		var visible = new HashSet<ChatMessage>(_messages, ReferenceEqualityComparer.Instance);
-		foreach (var (message, existing) in _messageBubbles)
+		_pendingDraft = null;
+		_messages.Clear();
+		_renderedMessages.Clear();
+		foreach (var child in _log.GetChildren())
 		{
 			if (visible.Contains(message))
 				continue;
@@ -737,57 +877,103 @@ public partial class PetChat : PanelContainer
 			existing.Row.QueueFree();
 			_messageBubbles.Remove(message);
 		}
-		_empty.Visible = _messages.Count == 0;
-		_scroll.Visible = _messages.Count > 0;
-		_renderIndex = 0;
+		UpdateEmptyVisibility();
 	}
 
-	private void RenderBubbleBatch()
+	// An unacknowledged draft must not evict a confirmed message on failure.
+	private int HistoryLimit => MaxMessages + (_pendingDraft is null ? 0 : 1);
+
+	private void AppendMessage(ChatMessage message)
 	{
-		// Bound both the number of scene nodes and text shaping work per frame.
-		var rowsLeft = 16;
-		var charactersLeft = 12000;
-		while (_renderIndex < _messages.Count && rowsLeft > 0 && charactersLeft > 0)
-		{
-			var index = _renderIndex++;
-			var message = _messages[index];
-			if (_messageBubbles.TryGetValue(message, out var existing))
-			{
-				if (existing.Row.GetIndex() != index)
-					_log.MoveChild(existing.Row, index);
-				continue;
-			}
-			rowsLeft--;
-			charactersLeft -= message.Text.Length;
-			var row = new HBoxContainer
-			{
-				Alignment = message.Mine ? BoxContainer.AlignmentMode.End : BoxContainer.AlignmentMode.Begin
-			};
-			var bubble = new PanelContainer();
-			bubble.AddThemeStyleboxOverride("panel", PetPalette.Box(message.Mine ? "#f5dcc1" : "#f7ede0", "#d7bfa5", 14, 12, 8));
-			var label = new Label { Text = message.Text, AutowrapMode = TextServer.AutowrapMode.WordSmart };
-			var fontSize = GetThemeDefaultFontSize();
-			var font = GetThemeDefaultFont();
-			var width = message.Text.Length > 512 ? 540 :
-				font.GetMultilineStringSize(message.Text, fontSize: fontSize).X;
-			_messageBubbles.Add(message, new MessageBubble(row, label, width + 2));
-			bubble.AddChild(label);
-			row.AddChild(bubble);
-			_log.AddChild(row);
-			if (row.GetIndex() != index)
-				_log.MoveChild(row, index);
-		}
-		ResizeMessageBubbles();
-		if (_renderIndex == _messages.Count)
-			_renderIndex = -1;
+		_messages.Add(message);
+		var rendered = CreateMessageRow(message, CurrentMaxBubbleWidth());
+		_renderedMessages.Add(rendered);
+		_log.AddChild(rendered.Row);
+		while (_messages.Count > HistoryLimit)
+			RemoveMessageAt(0);
+		UpdateEmptyVisibility();
 		_scroll.SetDeferred(ScrollContainer.PropertyName.ScrollVertical, int.MaxValue);
 	}
 
+	private void RemoveMessageAt(int index)
+	{
+		_messages.RemoveAt(index);
+		if (index < _renderedMessages.Count)
+		{
+			var row = _renderedMessages[index].Row;
+			_renderedMessages.RemoveAt(index);
+			_log.RemoveChild(row);
+			row.QueueFree();
+		}
+		UpdateEmptyVisibility();
+	}
+
+	private void RebuildHistoryView()
+	{
+		_renderedMessages.Clear();
+		foreach (var child in _log.GetChildren())
+		{
+			_log.RemoveChild(child);
+			child.QueueFree();
+		}
+		if (_messages.Count > HistoryLimit)
+			_messages.RemoveRange(0, _messages.Count - HistoryLimit);
+		var maxWidth = CurrentMaxBubbleWidth();
+		foreach (var message in _messages)
+		{
+			var rendered = CreateMessageRow(message, maxWidth);
+			_renderedMessages.Add(rendered);
+			_log.AddChild(rendered.Row);
+		}
+		UpdateEmptyVisibility();
+		_scroll.SetDeferred(ScrollContainer.PropertyName.ScrollVertical, int.MaxValue);
+	}
+
+	private RenderedMessage CreateMessageRow(ChatMessage message, float maxWidth)
+	{
+		var row = new HBoxContainer
+		{
+			Alignment = message.Mine ? BoxContainer.AlignmentMode.End : BoxContainer.AlignmentMode.Begin
+		};
+		var bubble = new PanelContainer();
+		bubble.AddThemeStyleboxOverride("panel", message.Mine ? _mineBubbleStyle : _otherBubbleStyle);
+		var label = new Label { Text = message.Text, AutowrapMode = TextServer.AutowrapMode.WordSmart };
+		var fontSize = GetThemeDefaultFontSize();
+		var font = GetThemeDefaultFont();
+		var maxLineWidth = 0f;
+		var span = message.Text.AsSpan();
+		while (true)
+		{
+			var newline = span.IndexOf('\n');
+			var line = newline >= 0 ? span[..newline] : span;
+			var lineWidth = font.GetStringSize(line.ToString(), fontSize: fontSize).X;
+			if (lineWidth > maxLineWidth)
+				maxLineWidth = lineWidth;
+			if (newline < 0)
+				break;
+			span = span[(newline + 1)..];
+		}
+		var width = maxLineWidth + 2f;
+		label.CustomMinimumSize = new Vector2(Math.Clamp(width, 29f, maxWidth), 0);
+		bubble.AddChild(label);
+		row.AddChild(bubble);
+		return new RenderedMessage(row, label, width);
+	}
+
+	private void UpdateEmptyVisibility()
+	{
+		_empty.Visible = _messages.Count == 0;
+		_scroll.Visible = _messages.Count > 0;
+	}
+
+	private float CurrentMaxBubbleWidth() =>
+		Math.Clamp((GetViewportRect().Size.X - 500) * 0.7f + 305, 305, 540);
+
 	private void ResizeMessageBubbles()
 	{
-		var maxWidth = Math.Clamp((GetViewportRect().Size.X - 500) * 0.7f + 305, 305, 540);
-		foreach (var (_, label, width) in _messageBubbles.Values)
-			label.CustomMinimumSize = new Vector2(Math.Clamp(width, 29, maxWidth), 0);
+		var maxWidth = CurrentMaxBubbleWidth();
+		foreach (var rendered in _renderedMessages)
+			rendered.Label.CustomMinimumSize = new Vector2(Math.Clamp(rendered.Width, 29f, maxWidth), 0);
 	}
 
 	private void ClearActivity()
@@ -812,10 +998,10 @@ public partial class PetChat : PanelContainer
 		_rememberLogin.Disabled = _loggingIn;
 		_login.Text = _loggingIn ? "登录中…" : "登录";
 		_botPicker.Disabled = _bots.Count == 0 || _loggingIn || _session is not null;
-		_connect.Disabled = _session is null && !HasSelectedBot();
-		_connect.Text = _session is null ? "连接" : "断开";
+		_connect.Disabled = _disconnecting || (_session is null && !HasSelectedBot());
+		_connect.Text = _disconnecting ? "断开中…" : _session is null ? "连接" : "断开";
 		var target = ScreenReadTarget();
-		_screenRead.Disabled = !_screenCapture.IsSupported || target is null || _loggingIn;
+		_screenRead.Disabled = !_screenCapture.IsSupported || target is null || _loggingIn || _disconnecting;
 		_screenRead.SetPressedNoSignal(!_screenRead.Disabled && _screenReadTarget == target);
 		_readScreen.Disabled = !_ready || !_screenRead.ButtonPressed || !_remoteScreenEnabled || _readingScreen;
 		_readScreen.TooltipText = _ready && _screenRead.ButtonPressed && !_remoteScreenEnabled
@@ -829,41 +1015,69 @@ public partial class PetChat : PanelContainer
 
 	private void ShowError(string message)
 	{
-		_error.Text = message.Length > 220 ? message[..220] + "…" : message;
+		if (message.Length > 220)
+		{
+			var take = char.IsHighSurrogate(message[219]) ? 219 : 220;
+			_error.Text = message[..take] + "…";
+		}
+		else
+		{
+			_error.Text = message;
+		}
 		_error.TooltipText = message;
 		_error.Show();
+	}
+
+	private static int CountRunes(string text)
+	{
+		var count = 0;
+		foreach (var _ in text.EnumerateRunes())
+			count++;
+		return count;
 	}
 
 	private static string ReadParts(JsonElement message)
 	{
 		if (!message.TryGetProperty("parts", out var parts) || parts.ValueKind != JsonValueKind.Array)
 			return "";
-		const int maxLines = 100;
-		var lines = 1;
-		var result = new StringBuilder();
+
+		var builder = new StringBuilder();
+		var truncated = false;
 		foreach (var part in parts.EnumerateArray())
 		{
-			var text = ReadText(part, "kind") switch
+			var segment = ReadText(part, "kind") switch
 			{
 				"text" => ReadText(part, "text"),
 				"image" => "[图片]",
 				_ => ""
 			};
-			var length = 0;
-			foreach (var rune in text.EnumerateRunes())
+			if (segment.Length == 0)
+				continue;
+			var remaining = MaxDisplayMessageChars - builder.Length;
+			if (remaining <= 0)
 			{
-				if (result.Length + length + rune.Utf16SequenceLength > DesktopPetConnection.MaxChatLength ||
-					(rune.Value == '\n' && ++lines > maxLines))
-					return result.Append(text, 0, length).Append("…（内容过长，已截断）").ToString();
-				length += rune.Utf16SequenceLength;
+				truncated = true;
+				break;
 			}
-			result.Append(text);
+			if (segment.Length > remaining)
+			{
+				var take = remaining;
+				if (take > 0 && char.IsHighSurrogate(segment[take - 1]))
+					take--;
+				builder.Append(segment, 0, take);
+				truncated = true;
+				break;
+			}
+			builder.Append(segment);
 		}
-		return result.ToString();
+		if (truncated)
+			builder.Append('…');
+		return builder.ToString();
 	}
 
 	private static bool IsTrue(JsonElement node, string key) =>
-		node.TryGetProperty(key, out var value) && value.ValueKind == JsonValueKind.True;
+		node.ValueKind == JsonValueKind.Object && node.TryGetProperty(key, out var value) &&
+		value.ValueKind == JsonValueKind.True;
 
 	private static string ReadText(JsonElement node, string key) =>
 		node.ValueKind == JsonValueKind.Object && node.TryGetProperty(key, out var value) &&

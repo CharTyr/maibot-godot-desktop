@@ -1,0 +1,15 @@
+extends RefCounted
+
+const ARRIVAL := "终于到了！露营装备和小屋选址包我都帮你收在口袋里了，按 [B] 就能翻出来看看。"
+const ARRIVAL_GUIDE := "我们先给搭档小屋挑个好地方安下来吧，回头再去草坪上把你的帐篷支起来。平时随便逛逛、钓钓鱼，有事随时找我聊就行。"
+const CABIN_SITE := "我的小屋还没定地方呢，广场那儿或者挑块喜欢的空地都可以，随时帮我安下来吧。"
+const NEW_STOCK := "今天新到了一批%s，已经摆在展区里了。"
+const NO_NEW_STOCK := "今天还没上新，展区里还是先前那几样。"
+const ROD := "工具区那边还有简陋钓竿，%d G 一根，想钓鱼的话可以顺手带走。"
+const ROD_SOLD := "简陋钓竿已经卖空啦。"
+const CLOTHES := "右边第一个门进去就是服装区，喜欢的衣服帽子都能直接试。"
+const FURNITURE := "左边那间是家具区，看中哪件在跟前挑就行，不用专门跑回柜台。"
+const SUPPLIES := "右边第二个门是工具与杂货区，常用的工具和种子都在里面。"
+const FISHING := "拿着鱼竿长按水面就能蓄力抛竿，等鱼影游过来把浮标拉沉再收竿。"
+const SERVICES := "想一起商量哪边的事？"
+const PITCH := "帐篷在口袋里，找块空草地搭起来就行。"

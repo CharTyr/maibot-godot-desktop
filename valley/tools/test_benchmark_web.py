@@ -1,0 +1,173 @@
+"""Regression checks without a Web export or browser."""
+from pathlib import Path
+import subprocess
+import sys
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import benchmark_web as bench  # noqa: E402
+
+
+class BenchmarkTests(unittest.TestCase):
+    def test_pan_tracks_each_axis_and_flags_a_reversed_step(self):
+        from PIL import Image, ImageChops
+        source = Image.new("L", (196, 158))
+        source.putpixel((90, 66), 255)
+        for key, (x, y) in zip("wdsa", [(0, 1), (-1, 0), (0, -1), (1, 0)]):
+            frames = [(ms, ImageChops.offset(source, x * n, y * n))
+                      for ms, n in [(0, 0), (250, -3), (300, 2), (310, 1), (320, 1), (1790, 2)]]
+            with self.subTest(key=key):
+                result = bench.pan_motion(frames, key)
+                self.assertEqual((result["pairs"], result["max_step_px"], result["still"]), (3, 5, 1))
+                self.assertEqual(result["reverse_candidates"],
+                                 [{"frame": 3, "at_ms": 310, "gap_ms": 10, "px": -1, "error": 0}])
+
+    def test_pan_rejects_incomplete_static_or_reordered_samples(self):
+        from PIL import Image
+        image = Image.new("L", (196, 158))
+        for times in [[], [0, 1200], [0, 500, 1700], [0, 600, 500, 1700]]:
+            with self.subTest(times=times), self.assertRaises(RuntimeError):
+                bench.pan_motion([(t, image) for t in times], "d")
+
+    def test_nearest_rank_and_strict_thresholds(self):
+        stamps = [0]
+        for gap in [8] * 95 + [25, 26, 50, 51, 72]:
+            stamps.append(stamps[-1] + gap)
+        result = bench.summarize(stamps, 900)
+        self.assertEqual(result["intervals"], 100)
+        self.assertEqual(result["fps"], round(100000 / stamps[-1], 2))
+        self.assertEqual([result[k] for k in ("p50_ms", "p95_ms", "p99_ms", "max_ms")],
+                         [8, 8, 51, 72])
+        self.assertEqual((result["over_25ms"], result["over_50ms"]), (4, 2))
+        self.assertEqual(result["slowest"]["nearby_ms"], [50, 51, 72])
+
+    def test_reject_incomplete_or_reversed_time(self):
+        for stamps in ([], [0], [0, 8], [0, 8, 7, 900]):
+            with self.subTest(stamps=stamps), self.assertRaises(RuntimeError):
+                bench.summarize(stamps, 900)
+
+    def test_both_startups_precede_checkin(self):
+        events = []
+        context = SimpleNamespace(add_init_script=lambda **kw: None,
+                                  new_cdp_session=lambda page: SimpleNamespace(send=lambda *args: None),
+                                  new_page=lambda: SimpleNamespace(on=lambda *args: None,
+                                                                  close=lambda: events.append("close")))
+
+        def load(page, url, warm):
+            events.append("warm" if warm else "cold")
+            return {"ms": 42}, {"dpr": 2}
+
+        with patch.object(bench, "load", side_effect=load), \
+                patch.object(bench, "check_selector", side_effect=lambda page: events.append("empty")), \
+                patch.object(bench, "renderer_rss", return_value=12), \
+                patch.object(bench, "outdoors", side_effect=lambda *args: events.append("checkin") or {}):
+            bench.sample(context, "local", SimpleNamespace(dpr=2, seed=None, minute=False, startup_only=False, check_pan=False))
+        self.assertEqual(events, ["cold", "empty", "close", "warm", "empty", "checkin", "close"])
+
+    def test_startup_only_separates_direct_load_and_skips_interaction(self):
+        context = Mock()
+        page = context.new_page.return_value
+        page.evaluate.return_value = True
+        args = SimpleNamespace(dpr=1, seed=42, sim_utc=123, startup_only=True)
+        times = [({"ms": ms}, {"dpr": 1}) for ms in (5000, 1200, 3000)]
+        with patch.object(bench, "load", side_effect=times), patch.object(bench, "check_selector"), \
+                patch.object(bench, "renderer_rss", return_value=12), patch.object(bench, "outdoors") as play:
+            row = bench.sample(context, "local", args)
+        self.assertEqual([row[k] for k in ("cold_ms", "warm_ms", "direct_ms")], [5000, 1200, 3000])
+        self.assertEqual(page.close.call_count, 3)
+        play.assert_not_called()
+
+    def test_cache_partial_hit_or_missing_chunk_is_invalid(self):
+        page = Mock()
+        for chunks in [[["a", 21, 0]], [["a", 21, 0], ["b", 24, 12]]]:
+            page.evaluate.return_value = [{"ms": 80}, chunks, ["a", "b"], {}]
+            with self.subTest(chunks=chunks), self.assertRaises(RuntimeError):
+                bench.load(page, "local", True)
+
+    def test_only_marked_renderer_contributes_to_rss(self):
+        page = Mock()
+        cdp = page.context.new_cdp_session.return_value
+        handlers = {}
+        cdp.on.side_effect = handlers.__setitem__
+
+        def send(command, *args):
+            if command == "Tracing.end":
+                handlers["Tracing.dataCollected"]({"value": [
+                    {"pid": 33, "name": "mv-renderer"}, {"pid": 44, "name": "unrelated"}]})
+                handlers["Tracing.tracingComplete"]({})
+
+        cdp.send.side_effect = send
+        with patch.object(subprocess, "check_output", return_value="4096") as ps:
+            self.assertEqual(bench.renderer_rss(page), 4)
+        ps.assert_called_once_with(["ps", "-o", "rss=", "-p", "33"], text=True)
+
+    def test_dialogue_clicks_stop_as_soon_as_hud_appears(self):
+        page = Mock()
+        with patch.object(bench, "hud_visible", side_effect=[False, False, False, True]), \
+                patch.object(bench, "measure", return_value={}):
+            bench.outdoors(page, True)
+        self.assertEqual(page.mouse.click.call_count, 5 + 3)
+
+    def test_wait_for_staged_slot_before_checkin(self):
+        page = Mock()
+        events = []
+        page.mouse.click.side_effect = lambda x, y: events.append(x)
+        page.wait_for_function.side_effect = lambda expr, timeout: events.append(expr)
+        with patch.object(bench, "hud_visible", return_value=True), \
+                patch.object(bench, "measure", return_value={}):
+            bench.outdoors(page, False)
+        self.assertEqual(events[0], 200)
+        self.assertIn("mv:slot_ready", events[1])
+        self.assertEqual(events[2:], [1090] * 5)
+
+    def test_minute_repeats_same_route_and_releases_final_key(self):
+        page = Mock()
+        page.evaluate.return_value = {"focused": True, "webgl": [0, 60000], "raf": [0, 60000]}
+        with patch.object(bench, "hud_visible", return_value=True):
+            bench.measure(page, "sustained")
+        self.assertEqual(sum(call.args[0] for call in page.wait_for_timeout.call_args_list), 60000)
+        self.assertEqual(page.keyboard.down.call_args_list, page.keyboard.up.call_args_list)
+        self.assertEqual("".join(call.args[0] for call in page.keyboard.down.call_args_list), "wdsa" * 8 + "wd")
+
+    def test_distinguish_browser_ticks_and_canvas_draws(self):
+        script = """
+        const assert = require('node:assert/strict');
+        global.window = global;
+        global.addEventListener = () => {};
+        global.PerformanceObserver = class { observe() {} };
+        let tick, now = 0;
+        global.performance = {now: () => now};
+        global.requestAnimationFrame = cb => { tick = cb; };
+        const gl = {
+            READ_FRAMEBUFFER: 1, DRAW_FRAMEBUFFER: 2, COLOR_BUFFER_BIT: 4,
+            getParameter: () => null, bindFramebuffer() {}, deleteFramebuffer() {},
+            drawArrays() {}, drawElements() {}, blitFramebuffer() {}
+        };
+        global.document = {hasFocus: () => true, querySelector: () => ({getContext: () => gl}),
+                           addEventListener: () => {}};
+        require(process.argv[1]);
+        mvBench.observeCanvas();
+        mvBench.start();
+        tick(0);
+        gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, {});
+        gl.drawArrays();
+        tick(16);
+        gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
+        gl.bindFramebuffer(gl.READ_FRAMEBUFFER, {});
+        now = 19; gl.drawArrays();
+        now = 24; gl.drawElements();
+        tick(32);
+        now = 39; gl.blitFramebuffer(0,0,0,0,0,0,0,0,0,0);
+        tick(48);
+        now = 58; gl.blitFramebuffer(0,0,0,0,0,0,0,0,gl.COLOR_BUFFER_BIT,0);
+        const result = mvBench.stop();
+        assert.deepEqual(result.raf, [0,16,32,48]);
+        assert.deepEqual(result.webgl, [24,58]);
+        """
+        subprocess.run(["node", "-e", script, str(bench.PROBE.resolve())], check=True, timeout=10)
+
+
+if __name__ == "__main__":
+    unittest.main()

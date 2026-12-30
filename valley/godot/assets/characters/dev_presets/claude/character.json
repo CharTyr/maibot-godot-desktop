@@ -1,0 +1,162 @@
+{
+	"anchors": {
+		"hand_front_m": [
+			0.52,
+			0.78,
+			0.28
+		],
+		"hand_side_m": [
+			0.46,
+			0.78,
+			0.22
+		],
+		"hand_sit_m": [
+			0.48,
+			0.24,
+			0.56
+		],
+		"head_top_row": 0,
+		"sit_hip_from_bottom_px": 7.0
+	},
+	"anim": {
+		"blinkOffset": 1.55,
+		"blinkPeriod": 4.15,
+		"idlePhase": 1.15,
+		"tapPhase": 1.6
+	},
+	"appearance": {
+		"bangs": 14,
+		"brows": 0,
+		"dye": 0,
+		"ear_color": 0,
+		"ears": 0,
+		"eye_gap": 0,
+		"eye_level": 0,
+		"eye_shape": 0,
+		"eyes": "b85832",
+		"face": 0,
+		"hair": 13,
+		"hair_color": "de7236",
+		"left_eye": 0,
+		"locks": 0,
+		"mouth": 0,
+		"pixels": {},
+		"right_eye": 0,
+		"skin": 0,
+		"swaps": {},
+		"tips": 0,
+		"version": 2
+	},
+	"devPreset": true,
+	"gameplayHidden": true,
+	"hand_side": 1,
+	"hasTail": false,
+	"id": "claude",
+	"name": "Claude",
+	"persona": {
+		"drink": "book",
+		"fav_roles": [
+			"study_craft",
+			"culinary_tea",
+			"window_nature"
+		],
+		"habits": {
+			"fish": 0.4,
+			"forage": 0.65,
+			"gaze": 0.95,
+			"gift": 0.85,
+			"water": 0.8
+		}
+	},
+	"rig": {
+		"back": [
+			18,
+			25,
+			42
+		],
+		"diag": [
+			20,
+			24,
+			41
+		],
+		"diag_left": [
+			19,
+			23,
+			41
+		],
+		"front": [
+			18,
+			25,
+			41
+		],
+		"side": [
+			21,
+			24,
+			41
+		],
+		"side_left": [
+			19,
+			22,
+			41
+		]
+	},
+	"schema": "mai_valley_character_v2",
+	"shortLabel": "Claude",
+	"textures": {
+		"back": "claude_back.png",
+		"diag": "claude_diag.png",
+		"diag_blink": "claude_diag_blink.png",
+		"diag_left": "claude_diag_left.png",
+		"diag_left_blink": "claude_diag_left_blink.png",
+		"front": "claude_front.png",
+		"front_blink": "claude_front_blink.png",
+		"side": "claude_side.png",
+		"side_blink": "claude_side_blink.png",
+		"side_left": "claude_side_left.png",
+		"side_left_blink": "claude_side_left_blink.png",
+		"sit": "claude_sit.png",
+		"sit_blink": "claude_sit_blink.png"
+	},
+	"umbrella_ramp": "fabric_amber",
+	"vfx": {
+		"bubbleColors": [
+			"rgba(217, 107, 56, 1.0)",
+			"rgba(142, 61, 36, 1.0)",
+			"rgba(247, 235, 216, 1.0)"
+		],
+		"bubbleIcon": "ribbon",
+		"emoteBurst": [
+			"#e8783e",
+			"#f7efe4",
+			"#b85228"
+		],
+		"greetBurst": [
+			"#f4975c",
+			"#f7efe4",
+			"#d96b38"
+		],
+		"ribbonCore": "rgba(255, 249, 238, 1.0)",
+		"ribbonPrimary": "rgba(217, 107, 56, 1.0)",
+		"ribbonSecondary": "rgba(158, 71, 42, 1.0)",
+		"slashBurst": [
+			"#e8783e",
+			"#ffb878",
+			"#f7efe4",
+			"#c45a2c",
+			"#8f3d22"
+		],
+		"wandTip": "rgba(232, 120, 62, 1.0)"
+	},
+	"wardrobe": {
+		"equipped": {
+			"hat": "hat_sunflower_bow",
+			"outfit": "dress_scholar"
+		},
+		"styles": {
+			"shoes_boots": {
+				"boots": "dfd0bc"
+			}
+		},
+		"version": 1
+	}
+}

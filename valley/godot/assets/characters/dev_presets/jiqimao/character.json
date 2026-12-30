@@ -1,0 +1,162 @@
+{
+	"anchors": {
+		"hand_front_m": [
+			0.52,
+			0.78,
+			0.28
+		],
+		"hand_side_m": [
+			0.46,
+			0.78,
+			0.22
+		],
+		"hand_sit_m": [
+			0.48,
+			0.24,
+			0.56
+		],
+		"head_top_row": 0,
+		"sit_hip_from_bottom_px": 7.0
+	},
+	"anim": {
+		"blinkOffset": 0.75,
+		"blinkPeriod": 3.7,
+		"idlePhase": 0.45,
+		"tapPhase": 0.9
+	},
+	"appearance": {
+		"bangs": 13,
+		"brows": 0,
+		"dye": 0,
+		"ear_color": 0,
+		"ears": 0,
+		"eye_gap": 0,
+		"eye_level": 0,
+		"eye_shape": 1,
+		"eyes": "e2487c",
+		"face": 2,
+		"hair": 12,
+		"hair_color": "6a78e2",
+		"left_eye": "f2ac34",
+		"locks": 0,
+		"mouth": 0,
+		"pixels": {},
+		"right_eye": 0,
+		"skin": 0,
+		"swaps": {},
+		"tips": "f08ad8",
+		"version": 2
+	},
+	"devPreset": true,
+	"gameplayHidden": true,
+	"hand_side": 1,
+	"hasTail": true,
+	"id": "jiqimao",
+	"name": "极其猫",
+	"persona": {
+		"drink": "tea_cup",
+		"fav_roles": [
+			"musical_stage",
+			"window_nature",
+			"rest_seat"
+		],
+		"habits": {
+			"fish": 0.85,
+			"forage": 0.75,
+			"gaze": 0.9,
+			"gift": 0.9,
+			"water": 0.55
+		}
+	},
+	"rig": {
+		"back": [
+			18,
+			25,
+			42
+		],
+		"diag": [
+			20,
+			24,
+			41
+		],
+		"diag_left": [
+			19,
+			23,
+			41
+		],
+		"front": [
+			18,
+			25,
+			41
+		],
+		"side": [
+			21,
+			24,
+			41
+		],
+		"side_left": [
+			19,
+			22,
+			41
+		]
+	},
+	"schema": "mai_valley_character_v2",
+	"shortLabel": "极其猫",
+	"textures": {
+		"back": "jiqimao_back.png",
+		"diag": "jiqimao_diag.png",
+		"diag_blink": "jiqimao_diag_blink.png",
+		"diag_left": "jiqimao_diag_left.png",
+		"diag_left_blink": "jiqimao_diag_left_blink.png",
+		"front": "jiqimao_front.png",
+		"front_blink": "jiqimao_front_blink.png",
+		"side": "jiqimao_side.png",
+		"side_blink": "jiqimao_side_blink.png",
+		"side_left": "jiqimao_side_left.png",
+		"side_left_blink": "jiqimao_side_left_blink.png",
+		"sit": "jiqimao_sit.png",
+		"sit_blink": "jiqimao_sit_blink.png"
+	},
+	"umbrella_ramp": "roof_lavender",
+	"vfx": {
+		"bubbleColors": [
+			"rgba(95, 110, 232, 1.0)",
+			"rgba(215, 130, 245, 1.0)"
+		],
+		"bubbleIcon": "star",
+		"emoteBurst": [
+			"#8c74f2",
+			"#e482f5",
+			"#ffe275"
+		],
+		"greetBurst": [
+			"#8c74f2",
+			"#ff94d8",
+			"#ffe275"
+		],
+		"ribbonCore": "rgba(255, 248, 224, 1.0)",
+		"ribbonPrimary": "rgba(140, 116, 242, 1.0)",
+		"ribbonSecondary": "rgba(215, 130, 245, 1.0)",
+		"slashBurst": [
+			"#5f6ee8",
+			"#8c74f2",
+			"#d782f5",
+			"#ffe275",
+			"#fff6d6"
+		],
+		"wandTip": "rgba(255, 226, 117, 1.0)"
+	},
+	"wardrobe": {
+		"equipped": {
+			"hat": "hat_starcat",
+			"outfit": "dress_starcat",
+			"shoes": "shoes_maryjane"
+		},
+		"styles": {
+			"shoes_maryjane": {
+				"boots": "524e9a"
+			}
+		},
+		"version": 1
+	}
+}

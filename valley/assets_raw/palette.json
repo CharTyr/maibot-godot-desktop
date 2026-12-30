@@ -1,0 +1,356 @@
+{
+  "primaryOutline": "#422A2D",
+  "ramps": {
+    "outline": {
+      "colors": [
+        "#6E4F52",
+        "#4E3333",
+        "#422A2D",
+        "#36395D",
+        "#39324A"
+      ]
+    },
+    "grass_bounce": {
+      "colors": [
+        "#8DA86C",
+        "#637C55",
+        "#4D664B",
+        "#395244",
+        "#2B4036"
+      ]
+    },
+    "wood_oak": {
+      "colors": [
+        "#E6C490",
+        "#C99862",
+        "#A87448",
+        "#7D513B",
+        "#583733"
+      ]
+    },
+    "wood_cedar": {
+      "colors": [
+        "#E2B484",
+        "#C48556",
+        "#9D6040",
+        "#734237",
+        "#532F30"
+      ]
+    },
+    "wood_dark": {
+      "colors": [
+        "#A8886E",
+        "#876652",
+        "#694C42",
+        "#4F3839",
+        "#3D292E"
+      ]
+    },
+    "wood_drift": {
+      "colors": [
+        "#D8CCB8",
+        "#B8A894",
+        "#948477",
+        "#6E6261",
+        "#4E444A"
+      ]
+    },
+    "stone_field": {
+      "colors": [
+        "#D9D4C7",
+        "#B8B3A8",
+        "#928F8B",
+        "#6B6B74",
+        "#4B4C5C"
+      ]
+    },
+    "stone_warm": {
+      "colors": [
+        "#EAE0CB",
+        "#CFC0A5",
+        "#AD9C86",
+        "#82736B",
+        "#5C5053"
+      ]
+    },
+    "stone_slate": {
+      "colors": [
+        "#BCC4CE",
+        "#94A0B0",
+        "#6E7B90",
+        "#505B73",
+        "#394058"
+      ]
+    },
+    "wall_cream": {
+      "colors": [
+        "#FAF4E6",
+        "#EFE4CE",
+        "#D9CAB4",
+        "#B2A39A",
+        "#86787D"
+      ]
+    },
+    "wall_butter": {
+      "colors": [
+        "#FCF2D2",
+        "#F2DFAB",
+        "#D9C08B",
+        "#B09572",
+        "#826C5E"
+      ]
+    },
+    "wall_blush": {
+      "colors": [
+        "#FAE8DF",
+        "#EED1C6",
+        "#D5B2AB",
+        "#AC898C",
+        "#7F626D"
+      ]
+    },
+    "wall_sage": {
+      "colors": [
+        "#EBF2E2",
+        "#D4E0C8",
+        "#B3C3A8",
+        "#899B89",
+        "#61726A"
+      ]
+    },
+    "wall_sky": {
+      "colors": [
+        "#EAF3F8",
+        "#CFE1EE",
+        "#ACC4D8",
+        "#829AB6",
+        "#5D7291"
+      ]
+    },
+    "wall_lavender": {
+      "colors": [
+        "#F1ECF6",
+        "#DCD3EA",
+        "#BDB2D1",
+        "#9287AC",
+        "#696085"
+      ]
+    },
+    "roof_terracotta": {
+      "colors": [
+        "#E7A37B",
+        "#CE7856",
+        "#AE5843",
+        "#833F3D",
+        "#5C2C34"
+      ]
+    },
+    "roof_slate_blue": {
+      "colors": [
+        "#9BB4C9",
+        "#7591AD",
+        "#577090",
+        "#3F5273",
+        "#2E3A59"
+      ]
+    },
+    "roof_moss_green": {
+      "colors": [
+        "#A3B874",
+        "#7C985A",
+        "#5B784C",
+        "#415946",
+        "#2D403B"
+      ]
+    },
+    "roof_berry_red": {
+      "colors": [
+        "#EA988C",
+        "#D26563",
+        "#B1474F",
+        "#833244",
+        "#5B2336"
+      ]
+    },
+    "roof_honey_thatch": {
+      "colors": [
+        "#F2DE9B",
+        "#DCBC6C",
+        "#BC964E",
+        "#906D3E",
+        "#674B34"
+      ]
+    },
+    "roof_lavender": {
+      "colors": [
+        "#C5BED6",
+        "#A199B9",
+        "#7E7699",
+        "#5D567B",
+        "#423D5D"
+      ]
+    },
+    "fabric_cream": {
+      "colors": [
+        "#FDFBF4",
+        "#F0EAD8",
+        "#D6CEBC",
+        "#AEA69F",
+        "#80797B"
+      ]
+    },
+    "fabric_coral": {
+      "colors": [
+        "#F9B7A2",
+        "#E5816E",
+        "#C45C54",
+        "#943F44",
+        "#692C36"
+      ]
+    },
+    "fabric_teal": {
+      "colors": [
+        "#98CFC8",
+        "#68AEA8",
+        "#498A89",
+        "#35666D",
+        "#274954"
+      ]
+    },
+    "fabric_navy": {
+      "colors": [
+        "#86A4D1",
+        "#5E7EB2",
+        "#445D8E",
+        "#33446D",
+        "#273152"
+      ]
+    },
+    "fabric_ochre": {
+      "colors": [
+        "#F6DC8C",
+        "#DFB553",
+        "#BC8D3B",
+        "#8F6532",
+        "#64452B"
+      ]
+    },
+    "foliage_meadow": {
+      "colors": [
+        "#C6CC62",
+        "#95B04C",
+        "#6A8F44",
+        "#466E44",
+        "#2D4D3D"
+      ]
+    },
+    "foliage_pine": {
+      "colors": [
+        "#ABB671",
+        "#7A975D",
+        "#4E7859",
+        "#395855",
+        "#293E43"
+      ]
+    },
+    "foliage_flower": {
+      "colors": [
+        "#F292AF",
+        "#F5D65E",
+        "#8BACEC",
+        "#FAF4E2",
+        "#E26258"
+      ]
+    },
+    "skin_light": {
+      "colors": [
+        "#FFF3EA",
+        "#FFEADB",
+        "#F2C6AC",
+        "#D49883",
+        "#A66C65"
+      ]
+    },
+    "skin_warm": {
+      "colors": [
+        "#FFE8D4",
+        "#F8D2B4",
+        "#E0AD8B",
+        "#BC816B",
+        "#8E5A52"
+      ]
+    },
+    "skin_tan": {
+      "colors": [
+        "#F0C6A2",
+        "#DBA57C",
+        "#BE8460",
+        "#965F4C",
+        "#6D423B"
+      ]
+    },
+    "skin_deep": {
+      "colors": [
+        "#C7916E",
+        "#A87153",
+        "#885540",
+        "#663C33",
+        "#492928"
+      ]
+    },
+    "sky_water": {
+      "colors": [
+        "#D8F0FA",
+        "#9CCEE8",
+        "#68A4CD",
+        "#4879A6",
+        "#33547D"
+      ]
+    },
+    "window_day": {
+      "colors": [
+        "#CBE8F6",
+        "#84B5D4",
+        "#5784A6",
+        "#3D5D7C",
+        "#2B3F59"
+      ]
+    },
+    "window_night": {
+      "colors": [
+        "#FFF9D6",
+        "#FFE58F",
+        "#FFBE55",
+        "#E88B38",
+        "#BA5B28"
+      ]
+    },
+    "brass_gold": {
+      "colors": [
+        "#FFF1B5",
+        "#EAC465",
+        "#C79642",
+        "#946834",
+        "#64442B"
+      ]
+    },
+    "iron_dark": {
+      "colors": [
+        "#8B93A3",
+        "#676F82",
+        "#4D5366",
+        "#3A3E52",
+        "#2B2C3E"
+      ]
+    },
+    "terracotta_pot": {
+      "colors": [
+        "#E6A27C",
+        "#CC7955",
+        "#A95941",
+        "#7E3E37",
+        "#582B2E"
+      ]
+    }
+  }
+}

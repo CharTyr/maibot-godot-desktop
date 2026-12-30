@@ -888,40 +888,50 @@ void fragment() {
 					water = mix(water, mv_srgb_lit(rbCol), 0.52 * rainbow_mix * openGate * arcFade);
 				}
 			}
-			if (meteor_mix > 0.01) {
-				// Reflected night stars twinkling across all water + view-space staggered shooting-star reflections
+			float eff_meteor = clamp(meteor_mix, 0.0, 1.0) * smoothstep(0.20, 0.55, night_approx);
+			if (eff_meteor > 0.01) {
+				// Reflected night stars twinkling across all water + crisp pixel-art shooting-star water reflections
 				vec2 starCell = floor(wp / vec2(4.0, 3.0));
 				float starH = hash21(starCell + vec2(41.7, 19.3));
 				if (starH > 0.945) {
 					float tw = 0.55 + 0.45 * sin(TIME * 3.1 + starH * 43.0);
-					water = mix(water, mv_srgb_lit(vec3(0.98, 0.95, 0.84)), tw * 0.74 * meteor_mix * openGate);
+					water = mix(water, mv_srgb_lit(vec3(0.98, 0.95, 0.84)), tw * 0.74 * eff_meteor * openGate);
 				}
-				vec2 suv_rip = SCREEN_UV + vec2(h0 * 0.004, sin(wp.x * 0.24 - TIME * 1.6) * 0.003);
+				float rowRipple = (hash11(floor(wp.y) * 1.37 + floor(TIME * 5.0) * 0.23) - 0.5) * 0.0038 + h0 * 0.0022;
+				vec2 suv_rip = SCREEN_UV + vec2(rowRipple, 0.0);
 				vec2 m_dir = normalize(vec2(-0.88, 0.48));
 				for (int mi = 0; mi < 2; mi++) {
-					float period = 2.8;
-					float tShift = TIME + float(mi) * 1.4;
+					float period = 3.2;
+					float tShift = TIME + float(mi) * 1.6;
 					float tCycle = fract(tShift / period);
 					float epoch = floor(tShift / period);
-					if (tCycle < 0.74) {
-						float u = tCycle / 0.74;
+					if (tCycle < 0.62) {
+						float u = tCycle / 0.62;
 						vec2 seedP = hash22(vec2(epoch * 7.3 + float(mi) * 19.1, 13.7));
 						vec2 baseUV = vec2(mix(0.24, 0.84, seedP.x), mix(0.18, 0.72, seedP.y));
-						vec2 headUV = baseUV + m_dir * (u * 0.26 - 0.08);
+						vec2 headUV = baseUV + m_dir * (u * 0.22 - 0.06);
 						vec2 rel = (suv_rip - headUV) * vec2(1.45, 1.0);
 						float along = dot(rel, -m_dir);
 						float perp = abs(rel.x * m_dir.y - rel.y * m_dir.x);
-						if (along >= -0.012 && along <= 0.22 && perp < 0.018) {
-							float tailFade = max(1.0 - clamp(along / 0.22, 0.0, 1.0), 1e-5);
-							float coreFade = 1.0 - smoothstep(0.003, 0.014, perp);
-							float env = (0.35 + 0.65 * sin(u * PI)) * coreFade;
-							vec3 stCol = mix(mv_srgb_lit(vec3(0.62, 0.86, 0.95)), mv_srgb_lit(vec3(1.00, 0.976, 0.894)), pow(tailFade, 1.35));
-							water = mix(water, stCol, clamp(env * tailFade * 0.96 * meteor_mix * openGate, 0.0, 0.96));
+						if (along >= -0.004 && along <= 0.095 && perp < 0.0046) {
+							float tailFade = max(1.0 - clamp(along / 0.095, 0.0, 1.0), 0.0);
+							float width_cap = mix(0.0018, 0.0044, tailFade);
+							if (perp < width_cap) {
+								float env = (0.35 + 0.65 * sin(u * PI)) * eff_meteor * openGate;
+								float rippleBreak = step(0.18, fract(wp.y * 0.5 + along * 18.0));
+								float ditherGate = step(bayer * 0.72, tailFade * (0.55 + 0.45 * rippleBreak));
+								if (ditherGate > 0.5 || along < 0.012) {
+									bool isHead = (along < 0.014 && perp < 0.0028);
+									vec3 stCol = isHead ? mv_srgb_lit(vec3(1.00, 0.976, 0.894)) : mix(mv_srgb_lit(vec3(0.62, 0.86, 0.95)), mv_srgb_lit(vec3(0.96, 0.95, 0.86)), step(0.52, tailFade));
+									float a_star = isHead ? clamp(env * 0.92, 0.0, 0.92) : clamp(env * (0.42 + 0.36 * tailFade), 0.0, 0.78);
+									water = mix(water, stCol, a_star);
+								}
+							}
 						}
 					}
 				}
 			}
-			float moon_m = clamp(moon_glow_mix, 0.0, 1.0);
+			float moon_m = clamp(moon_glow_mix, 0.0, 1.0) * smoothstep(0.18, 0.52, night_approx);
 			if (moon_m > 0.01) {
 				// Analytic lunar sheen & pixel-snapped moon-path sparkles (gl_compatibility safe, zero signed pow)
 				float moonWave = sin(wp.y * 0.24 - TIME * 1.45) * 0.014 + h0 * 0.012;
@@ -1045,7 +1055,13 @@ void light() {
 		}
 		if (band > 0.0) {
 			vec3 raw_e = LIGHT_COLOR * (band * 0.82 * day_damp);
-			DIFFUSE_LIGHT += raw_e / (vec3(1.0) + raw_e * 0.95);
+			vec3 rolled_e = raw_e / (vec3(1.0) + raw_e * 0.95);
+#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
+			vec3 base_lin = ALBEDO * (max(1.0 - time_shade_bias * 0.20, 0.48) * 0.82) * mv_srgb_to_lin(night_tint);
+			DIFFUSE_LIGHT += mv_compat_point_radiance(base_lin, ALBEDO * rolled_e) / max(ALBEDO, vec3(0.02));
+#else
+			DIFFUSE_LIGHT += rolled_e;
+#endif
 		}
 	}
 }

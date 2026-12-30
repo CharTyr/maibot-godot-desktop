@@ -113,6 +113,12 @@ void light() {
 		float a = clamp(ATTENUATION, 0.0, 1.0);
 		float smooth_a = (a * a * (3.0 - 2.0 * a)) * wrap;
 		vec3 raw_e = LIGHT_COLOR * smooth_a * 0.42;
-		DIFFUSE_LIGHT += raw_e / (vec3(1.0) + raw_e * 1.65);
+		vec3 rolled_e = raw_e / (vec3(1.0) + raw_e * 1.65);
+#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
+		vec3 base_lin = ALBEDO * mv_srgb_to_lin(night_ambient_floor) * 0.86;
+		DIFFUSE_LIGHT += mv_compat_point_radiance(base_lin, ALBEDO * rolled_e) / max(ALBEDO, vec3(0.02));
+#else
+		DIFFUSE_LIGHT += rolled_e;
+#endif
 	}
 }

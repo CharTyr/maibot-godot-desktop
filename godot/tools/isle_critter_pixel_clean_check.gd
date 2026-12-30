@@ -66,6 +66,20 @@ func _check_pixel_clean_contracts() -> void:
 	_check(outline_src.contains("bool is_thin_1px") and outline_src.contains("vec3 thin_ink_col") and outline_src.contains("is_thin_1px"), "outline keeps thin one-pixel palette preservation")
 	_check(outline_src.contains("bool crease_has_support") and outline_src.contains("crease_has_support && (dn > normal_threshold)") and outline_src.contains("crease_has_support && z_c < 160.0"), "outline gates crease and cavity AO on neighborhood support")
 
+	var nature_inc_src := _read_source("res://shaders/nature.gdshaderinc")
+	_check(nature_inc_src.contains("vec3 mv_compat_point_radiance(vec3 base_lin, vec3 add_lin)"), "nature.gdshaderinc defines WebGL2 additive point-light sRGB parity helper")
+	for sh_rel in [
+		"res://shaders/meadow_grass.gdshader",
+		"res://shaders/toon_palette_opaque.gdshader",
+		"res://shaders/toon_palette.gdshader",
+		"res://shaders/indoor_floor.gdshader",
+		"res://shaders/acnh_water.gdshader",
+		"res://shaders/voxel_character.gdshader",
+		"res://shaders/resident_sprite3d.gdshader",
+	]:
+		var sh_src := _read_source(sh_rel)
+		_check(sh_src.contains("mv_compat_point_radiance("), sh_rel + " guards RENDERER_COMPATIBILITY point-light pass against additive sRGB blowout")
+
 	var rig_src := _read_source("res://scripts/voxel_character/voxel_actor_rig.gd")
 	var head_top_u := 8.0
 	var scalp_u := head_top_u + Rig.HAIR_SHELL_OFFSET_U

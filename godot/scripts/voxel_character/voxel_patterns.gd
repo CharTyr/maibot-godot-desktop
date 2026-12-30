@@ -114,7 +114,7 @@ const OPTIONS := {
 		"蝴蝶结发箍","针织毛线帽","巫师尖顶帽",
 		"星夜猫耳","太阳花发结","圣白龙角","古典发冠","狼耳眼罩",
 		"星芒发光箍","暖心发光箍","跨年丝绸帽","祥瑞醒狮帽","蓝鲸蕾丝箍","霜蔷发花",
-		"渔夫帽","头戴耳机","飞行员帽","垂耳兔耳","竹编斗笠","迷你皇冠"
+		"渔夫帽","头戴耳机","飞行员帽","垂耳兔耳","竹编斗笠","迷你皇冠","织纹便帽"
 	],
 	"pin": ["无配饰","四叶草","圆框眼镜","花夹与眼镜"],
 	"top": [
@@ -122,7 +122,8 @@ const OPTIONS := {
 		"无袖背心","长袖圆领衫","水手学院衫","泡泡袖衬衫","宽松风衣","挂脖露肩衫",
 		"星夜广袖衫","古典披肩衫","仙女垂袖裙","国风广袖袍","哥特灯笼衫",
 		"条纹潜水服","树叶潜水服","蓝鲸女仆衫","日常打底","格纹大衣","霜蔷旗袍衫",
-		"斗篷披肩","背带长裤","围巾毛衣","和风羽织","围裙衬衫","短款夹克","一字露肩","斜肩单袖","无上装"
+		"斗篷披肩","背带长裤","围巾毛衣","和风羽织","围裙衬衫","短款夹克","一字露肩","斜肩单袖",
+		"织纹短衫","织纹卫衣","织纹连衣","四叶开衫","旅人猎装","紫巾风衣","鲸浪水手","无上装"
 	],
 	"bottom": [
 		"百褶短裙","基础短裤","基础长裤",
@@ -169,8 +170,8 @@ const PARTS := ["前发","侧发","后发","头顶","发束"]
 const HAIR_SLOTS := {"bangs": ["前发"], "sides": ["侧发"], "rear": ["后发","头顶"], "locks": ["发束"]}
 const MATERIALS := ["hair","top","bottom","shoes","hat","back"]
 
-const FULL_CROWN_HATS := [1, 2, 3, 6, 7, 15, 16, 19, 21, 23]
-const FULL_DRESS_TOPS := [4, 16, 17, 23]
+const FULL_CROWN_HATS := [1, 2, 3, 6, 7, 15, 16, 19, 21, 23, 25]
+const FULL_DRESS_TOPS := [4, 16, 17, 23, 32]
 
 const HATS := [
 	{},
@@ -197,7 +198,8 @@ const HATS := [
 	{"帽身": "7C4B32", "帽顶": "8E583D", "帽带": "563324", "猫耳": "74452E", "内耳": "F4EAD8", "饰件": "E5BE64", "眼罩": "86C2E4"},
 	{"帽带": "5C4B58", "猫耳": "F6F1EB", "内耳": "F4B8C8", "饰件": "78A8DC"},
 	{"帽檐": "CAA662", "帽身": "D8B874", "帽顶": "E4C684", "帽钮": "9C7842", "帽带": "3B4E74"},
-	{"帽带": "E6BA4E", "帽顶": "8C3044", "帽钮": "FFF6D8", "角饰": "F2CC64", "饰件": "D4485C"}
+	{"帽带": "E6BA4E", "帽顶": "8C3044", "帽钮": "FFF6D8", "角饰": "F2CC64", "饰件": "D4485C"},
+	{"帽身": "D8C4A4", "帽檐": "C2AC8A", "帽顶": "E6D6BC", "帽带": "A68B6B", "帽钮": "7A5A3E"}
 ]
 
 
@@ -1723,7 +1725,7 @@ static func _paint_top_style(img: Image, style: int, regions: Dictionary) -> voi
 						for rx2 in range(0, sr_c.size.x, 2):
 							img.set_pixel(sr_c.position.x + rx2, sr_c.end.y - 1, white_sh)
 					img.fill_rect(rect("top", p, 5), white_sh)
-		19: # 日常打底 (base_daily / canvas_tee): tailored oatmeal-linen crewneck short-sleeve tee with ribbed trim, chest pocket & micro-button
+		19: # 日常打底 (base_daily): tailored oatmeal-linen crewneck short-sleeve tee with ribbed trim, chest pocket & micro-button
 			var bd_mid := Color("e6d9c5")
 			var bd_hi := Color("f3ead9")
 			var bd_sh := Color("c8b89f")
@@ -2239,6 +2241,377 @@ static func _paint_top_style(img: Image, style: int, regions: Dictionary) -> voi
 					for s in 4:
 						var s29 := rect("top", p, s)
 						img.fill_rect(Rect2i(s29.position.x, s29.end.y - 1, s29.size.x, 1), as_silv)
+		30: # 自制织纹短衫 (canvas_tee): handwoven bamboo-celadon & warm-ecru slub linen Henley tunic with walnut wooden buttons & woven split-hem trim
+			var ct_mid := Color("7ba38e")
+			var ct_hi := Color("97bda8")
+			var ct_dk := Color("597d6a")
+			var ct_ecru := Color("f3e8d3")
+			var ct_ecru_sh := Color("d9cab0")
+			var ct_wood := Color("744930")
+			for p: String in regions:
+				_fill_part(img, "top", p, "7ba38e")
+			for s in 4:
+				var tr30 := rect("top", "衣身", s)
+				img.fill_rect(tr30, ct_mid if s <= 1 else ct_dk)
+				# Tactile handwoven cross-slub texture (clean flat canvas ideal for custom prints!)
+				for wy in range(1, tr30.size.y - 2, 2):
+					for wx in range(1, tr30.size.x - 1, 3):
+						img.set_pixel(tr30.position.x + wx, tr30.position.y + wy, ct_hi if ((wx + wy) % 2 == 0) else ct_dk)
+				img.fill_rect(Rect2i(tr30.position.x, tr30.position.y, tr30.size.x, 1), ct_ecru)
+				img.fill_rect(Rect2i(tr30.position.x, tr30.end.y - 2, tr30.size.x, 1), ct_ecru)
+				img.fill_rect(Rect2i(tr30.position.x, tr30.end.y - 1, tr30.size.x, 1), ct_dk)
+			var tf30 := rect("top", "衣身", 0)
+			# Square woven ecru neckline & Henley placket framing
+			img.fill_rect(Rect2i(tf30.position.x + 2, tf30.position.y, 8, 1), ct_ecru)
+			img.fill_rect(Rect2i(tf30.position.x + 5, tf30.position.y + 1, 2, 4), ct_ecru)
+			img.set_pixel(tf30.position.x + 5, tf30.position.y + 2, ct_wood)
+			img.set_pixel(tf30.position.x + 5, tf30.position.y + 4, ct_wood)
+			if regions.has("领饰"):
+				_fill_part(img, "top", "领饰", "f3e8d3")
+				for s in 4:
+					var l30 := rect("top", "领饰", s)
+					img.fill_rect(l30, ct_ecru if s <= 1 else ct_ecru_sh)
+					img.fill_rect(Rect2i(l30.position.x, l30.end.y - 1, l30.size.x, 1), ct_dk)
+				var lf30 := rect("top", "领饰", 0)
+				if lf30.size.x >= 6 and lf30.size.y >= 4:
+					img.set_pixel(lf30.position.x + 2, lf30.position.y + 1, ct_wood)
+					img.set_pixel(lf30.position.x + 2, lf30.position.y + 3, ct_wood)
+			if regions.has("衣摆"):
+				_fill_part(img, "top", "衣摆", "f3e8d3")
+				for s in 4:
+					var h30 := rect("top", "衣摆", s)
+					img.fill_rect(h30, ct_ecru if s <= 1 else ct_ecru_sh)
+					for hx in range(0, h30.size.x, 2):
+						img.set_pixel(h30.position.x + hx, h30.end.y - 1, ct_dk)
+			for p: String in ["右袖", "左袖"]:
+				if regions.has(p):
+					_fill_part(img, "top", p, "7ba38e")
+					for s in 4:
+						var s30 := rect("top", p, s)
+						img.fill_rect(Rect2i(s30.position.x, s30.end.y - 1, s30.size.x, 1), ct_ecru)
+		31: # 自制织纹卫衣 (canvas_coat): coarse-spun oat-apricot flax toggle-button open-front hooded cardigan with walnut toggles & ribbed folded cuffs
+			var cc_mid := Color("dec5a4")
+			var cc_hi := Color("efe0c6")
+			var cc_dk := Color("b89872")
+			var cc_rib := Color("947452")
+			var cc_wood := Color("5d3a26")
+			var cc_cord := Color("7e5b42")
+			var cc_in := Color("faf4e8")
+			for p: String in regions:
+				_fill_part(img, "top", p, "dec5a4")
+			if regions.has("领饰"):
+				_fill_part(img, "top", "领饰", "cfb28e")
+				for s in 4:
+					var l31 := rect("top", "领饰", s)
+					img.fill_rect(l31, cc_mid if s <= 1 else cc_dk)
+					img.fill_rect(Rect2i(l31.position.x, l31.position.y, l31.size.x, 1), cc_hi)
+					img.fill_rect(Rect2i(l31.position.x, l31.end.y - 1, l31.size.x, 1), cc_rib)
+				var lf31 := rect("top", "领饰", 0)
+				if lf31.size.x >= 4 and lf31.size.y >= 3:
+					img.fill_rect(Rect2i(lf31.position.x + 1, lf31.position.y + 1, lf31.size.x - 2, lf31.size.y - 2), cc_in)
+			for s in 4:
+				var tr31 := rect("top", "衣身", s)
+				img.fill_rect(tr31, cc_mid if s <= 1 else cc_dk)
+				# Coarse handspun oat-flax weave texture + ribbed waist hem
+				for wy in range(1, tr31.size.y - 2, 2):
+					for wx in range(1, tr31.size.x - 1, 3):
+						img.set_pixel(tr31.position.x + wx, tr31.position.y + wy, cc_hi if ((wx + wy) % 2 == 0) else cc_dk)
+				img.fill_rect(Rect2i(tr31.position.x, tr31.end.y - 2, tr31.size.x, 1), cc_dk)
+				img.fill_rect(Rect2i(tr31.position.x, tr31.end.y - 1, tr31.size.x, 1), cc_rib)
+			var tf31 := rect("top", "衣身", 0)
+			# Center toggle-button open placket with 3 walnut duffle toggles & hemp loops
+			img.fill_rect(Rect2i(tf31.position.x + 5, tf31.position.y, 2, 10), cc_rib)
+			for ty31 in [2, 5, 8]:
+				img.fill_rect(Rect2i(tf31.position.x + 4, tf31.position.y + ty31, 4, 1), cc_cord)
+				img.fill_rect(Rect2i(tf31.position.x + 5, tf31.position.y + ty31, 2, 1), cc_wood)
+			if regions.has("衣摆"):
+				_fill_part(img, "top", "衣摆", "d4b792")
+				for s in 4:
+					var h31 := rect("top", "衣摆", s)
+					img.fill_rect(h31, cc_mid if s <= 1 else cc_dk)
+					img.fill_rect(Rect2i(h31.position.x, h31.end.y - 1, h31.size.x, 1), cc_dk)
+					if s == 0 and h31.size.x >= 6:
+						img.fill_rect(Rect2i(h31.position.x + 2, h31.position.y, 4, 1), cc_hi)
+						img.set_pixel(h31.position.x + 3, h31.position.y + 1, cc_wood)
+						img.set_pixel(h31.position.x + 4, h31.position.y + 1, cc_wood)
+			for p: String in ["右袖口", "左袖口"]:
+				if regions.has(p):
+					_fill_part(img, "top", p, "b89872")
+					for s in 4:
+						var s31 := rect("top", p, s)
+						img.fill_rect(Rect2i(s31.position.x, s31.position.y, s31.size.x, 1), cc_hi)
+						for rx in range(0, s31.size.x, 2):
+							img.set_pixel(s31.position.x + rx, s31.end.y - 1, cc_wood)
+		32: # 自制织纹连衣裙 (canvas_dress): madder-blush & natural ecru woven brocade square-neck long dress with sage botanical trim & cream waist sash
+			var cd_mid := Color("d88a8e")
+			var cd_hi := Color("ecaeb2")
+			var cd_dk := Color("b06268")
+			var cd_ecru := Color("f5ece0")
+			var cd_ecru_sh := Color("dcd0be")
+			var cd_sage := Color("6f926e")
+			for p: String in regions:
+				_fill_part(img, "top", p, "d88a8e")
+			if regions.has("领饰"):
+				_fill_part(img, "top", "领饰", "f5ece0")
+				for s in 4:
+					var l32 := rect("top", "领饰", s)
+					img.fill_rect(l32, cd_ecru if s <= 1 else cd_ecru_sh)
+					for lx in range(0, l32.size.x, 2):
+						img.set_pixel(l32.position.x + lx, l32.end.y - 1, cd_sage)
+			for s in 4:
+				var tr32 := rect("top", "衣身", s)
+				img.fill_rect(tr32, cd_mid if s <= 1 else cd_dk)
+				# Woven linen square-neck yoke & delicate cream brocade tapestry diamonds
+				img.fill_rect(Rect2i(tr32.position.x, tr32.position.y, tr32.size.x, 2), cd_ecru if s <= 1 else cd_ecru_sh)
+				for bx in range(2, tr32.size.x - 1, 3):
+					img.set_pixel(tr32.position.x + bx, tr32.position.y + 4, cd_ecru)
+					img.set_pixel(tr32.position.x + bx, tr32.position.y + 6, cd_hi)
+				img.fill_rect(Rect2i(tr32.position.x, tr32.end.y - 2, tr32.size.x, 1), cd_ecru)
+				img.fill_rect(Rect2i(tr32.position.x, tr32.end.y - 1, tr32.size.x, 1), cd_dk)
+			var tf32 := rect("top", "衣身", 0)
+			img.fill_rect(Rect2i(tf32.position.x + 3, tf32.position.y + 2, 6, 1), cd_sage)
+			img.set_pixel(tf32.position.x + 5, tf32.position.y + 4, cd_ecru)
+			img.set_pixel(tf32.position.x + 6, tf32.position.y + 4, cd_ecru)
+			if regions.has("衣摆"):
+				_fill_part(img, "top", "衣摆", "d88a8e")
+				for s in 4:
+					var h32 := rect("top", "衣摆", s)
+					img.fill_rect(h32, cd_mid if s <= 1 else cd_dk)
+					for hx in range(0, h32.size.x, 3):
+						img.set_pixel(h32.position.x + hx, h32.position.y, cd_dk)
+					for hx2 in range(h32.size.x):
+						if hx2 % 4 == 1:
+							img.set_pixel(h32.position.x + hx2, h32.end.y - 1, cd_ecru)
+						elif hx2 % 4 == 3:
+							img.set_pixel(h32.position.x + hx2, h32.end.y - 1, cd_sage)
+						else:
+							img.set_pixel(h32.position.x + hx2, h32.end.y - 1, cd_dk)
+			for p: String in ["右袖", "左袖"]:
+				if regions.has(p):
+					_fill_part(img, "top", p, "f5ece0")
+					for s in 4:
+						var sr32 := rect("top", p, s)
+						img.fill_rect(Rect2i(sr32.position.x, sr32.end.y - 1, sr32.size.x, 1), cd_mid)
+			for p: String in ["右袖口", "左袖口"]:
+				if regions.has(p):
+					_fill_part(img, "top", p, "ecaeb2")
+					for s in 4:
+						var sc32 := rect("top", p, s)
+						img.fill_rect(Rect2i(sc32.position.x, sc32.end.y - 1, sc32.size.x, 1), cd_ecru)
+		33: # 四叶草学院开衫 (coat_clover): warm academy forest-sage knit V-neck cardigan with cream argyle accents, crisp shirt + crimson bow, wooden buttons & bright clover emblem
+			var cl_mid := Color("547d5e")
+			var cl_hi := Color("6e9c78")
+			var cl_dk := Color("3b5c44")
+			var cl_cream := Color("f5ecd8")
+			var cl_cream_sh := Color("dfd2ba")
+			var cl_red := Color("bd424e")
+			var cl_wood := Color("7a4d32")
+			var cl_leaf := Color("7ce064")
+			for p: String in regions:
+				_fill_part(img, "top", p, "547d5e")
+			if regions.has("领饰"):
+				_fill_part(img, "top", "领饰", "486e52")
+				for s in 4:
+					var l33 := rect("top", "领饰", s)
+					img.fill_rect(l33, cl_dk if s > 1 else Color("486e52"))
+					img.fill_rect(Rect2i(l33.position.x, l33.position.y, l33.size.x, 1), cl_cream)
+			if regions.has("衣摆"):
+				_fill_part(img, "top", "衣摆", "3b5c44")
+				for s in 4:
+					var h33 := rect("top", "衣摆", s)
+					img.fill_rect(h33, cl_dk)
+					img.fill_rect(Rect2i(h33.position.x, h33.position.y, h33.size.x, 1), cl_cream)
+					for rx in range(0, h33.size.x, 2):
+						img.set_pixel(h33.position.x + rx, h33.end.y - 1, cl_hi)
+			for s in 4:
+				var tr33 := rect("top", "衣身", s)
+				img.fill_rect(tr33, cl_mid if s <= 1 else cl_dk)
+				# Cozy knit cable ribbing & subtle cream argyle dots
+				for kx in range(1, tr33.size.x, 3):
+					img.fill_rect(Rect2i(tr33.position.x + kx, tr33.position.y + 1, 1, tr33.size.y - 3), cl_hi if s <= 1 else cl_mid)
+				img.fill_rect(Rect2i(tr33.position.x, tr33.end.y - 2, tr33.size.x, 1), cl_cream)
+				img.fill_rect(Rect2i(tr33.position.x, tr33.end.y - 1, tr33.size.x, 1), cl_dk)
+			var tf33 := rect("top", "衣身", 0)
+			var cx33 := tf33.position.x
+			var cy33 := tf33.position.y
+			# Deep V-neck inner cream academy shirt + crimson ribbon bow + wooden cardigan buttons + bright clover chest badge
+			img.fill_rect(Rect2i(cx33 + 3, cy33, 6, 3), cl_cream)
+			img.fill_rect(Rect2i(cx33 + 4, cy33 + 3, 4, 1), cl_cream_sh)
+			img.fill_rect(Rect2i(cx33 + 4, cy33 + 1, 4, 2), cl_red)
+			img.fill_rect(Rect2i(cx33 + 5, cy33 + 4, 2, 5), cl_dk)
+			img.set_pixel(cx33 + 5, cy33 + 5, cl_wood)
+			img.set_pixel(cx33 + 5, cy33 + 7, cl_wood)
+			# Bright four-leaf clover pin on character's left chest (viewer right)
+			img.set_pixel(cx33 + 8, cy33 + 4, cl_leaf)
+			img.set_pixel(cx33 + 9, cy33 + 4, cl_leaf)
+			img.set_pixel(cx33 + 8, cy33 + 5, cl_leaf)
+			img.set_pixel(cx33 + 9, cy33 + 5, cl_cream)
+			for p: String in ["右袖口", "左袖口"]:
+				if regions.has(p):
+					_fill_part(img, "top", p, "547d5e")
+					for s in 4:
+						var s33 := rect("top", p, s)
+						img.fill_rect(Rect2i(s33.position.x, s33.position.y, s33.size.x, 1), cl_cream)
+						img.fill_rect(Rect2i(s33.position.x, s33.end.y - 1, s33.size.x, 1), cl_dk)
+		34: # 旅人条纹围巾猎装 (coat_asya): olive-umber safari hunting coat with belted leather waist, brass snaps & terracotta-cream striped 3D scarf
+			var as_mid := Color("6e7348")
+			var as_hi := Color("8a905e")
+			var as_dk := Color("4e5332")
+			var as_lth := Color("6b412a")
+			var as_brass := Color("efc86c")
+			var sc_cr := Color("f4e8d4")
+			var sc_rust := Color("c45d3a")
+			var sc_och := Color("e6a456")
+			var sc_dk := Color("5a3428")
+			for p: String in regions:
+				_fill_part(img, "top", p, "6e7348")
+			if regions.has("领饰"):
+				# Bold cream + terracotta-rust + warm-ochre striped traveler scarf across neck ring & hanging tails!
+				_fill_part(img, "top", "领饰", "c45d3a")
+				for s in 4:
+					var l34 := rect("top", "领饰", s)
+					img.fill_rect(l34, sc_rust if s <= 1 else sc_dk)
+					if l34.size.y >= 4:
+						img.fill_rect(Rect2i(l34.position.x, l34.position.y, l34.size.x, 1), sc_cr)
+						img.fill_rect(Rect2i(l34.position.x, l34.position.y + 1, l34.size.x, 1), sc_rust)
+						img.fill_rect(Rect2i(l34.position.x, l34.position.y + 2, l34.size.x, 1), sc_och)
+						img.fill_rect(Rect2i(l34.position.x, l34.position.y + 3, l34.size.x, 1), sc_cr)
+					for sx_st in range(0, l34.size.x, 2):
+						img.set_pixel(l34.position.x + sx_st, l34.end.y - 1, sc_dk)
+				img.fill_rect(rect("top", "领饰", 4), sc_och)
+				img.fill_rect(rect("top", "领饰", 5), sc_cr)
+			for s in [1, 2, 3]:
+				var tr34 := rect("top", "衣身", s)
+				img.fill_rect(tr34, as_mid if s == 1 else as_dk)
+				img.fill_rect(Rect2i(tr34.position.x, tr34.position.y, tr34.size.x, 2), as_hi if s == 1 else as_mid)
+				img.fill_rect(Rect2i(tr34.position.x, tr34.end.y - 3, tr34.size.x, 2), as_lth)
+			var tf34 := rect("top", "衣身", 0)
+			img.fill_rect(tf34, as_mid)
+			img.fill_rect(Rect2i(tf34.position.x + 5, tf34.position.y + 1, 2, 6), as_dk)
+			img.set_pixel(tf34.position.x + 5, tf34.position.y + 3, as_brass)
+			img.set_pixel(tf34.position.x + 5, tf34.position.y + 5, as_brass)
+			img.fill_rect(Rect2i(tf34.position.x, tf34.position.y + 7, 12, 2), as_lth)
+			img.fill_rect(Rect2i(tf34.position.x + 5, tf34.position.y + 7, 2, 2), as_brass)
+			if regions.has("衣摆"):
+				_fill_part(img, "top", "衣摆", "656a42")
+				for s in 4:
+					var h34 := rect("top", "衣摆", s)
+					img.fill_rect(h34, as_mid if s <= 1 else as_dk)
+					img.fill_rect(Rect2i(h34.position.x, h34.position.y, h34.size.x, 1), as_hi)
+					img.fill_rect(Rect2i(h34.position.x, h34.end.y - 1, h34.size.x, 1), as_dk)
+					if s == 0 and h34.size.x >= 6:
+						img.set_pixel(h34.position.x + 3, h34.position.y, as_brass)
+			for p: String in ["右袖口", "左袖口"]:
+				if regions.has(p):
+					_fill_part(img, "top", p, "5c613b")
+					for s in 4:
+						var s34 := rect("top", p, s)
+						img.fill_rect(Rect2i(s34.position.x, s34.position.y, s34.size.x, 1), as_lth)
+						img.set_pixel(s34.position.x + 1, s34.position.y, as_brass)
+		35: # 烟紫围巾格纹风衣 (coat_marina): smoky lavender-slate plaid trench coat with 3D storm cape & lush smoky-plum thick scarf
+			var mr_mid := Color("766885")
+			var mr_hi := Color("9284a3")
+			var mr_dk := Color("554965")
+			var mr_pl_lt := Color("b9b4cb")
+			var mr_pl_dk := Color("433752")
+			var mr_belt := Color("3b3148")
+			var mr_silv := Color("e2e5f2")
+			var ms_mid := Color("9c668d")
+			var ms_hi := Color("bc88ad")
+			var ms_dk := Color("6f4265")
+			var ms_fringe := Color("e0c6d9")
+			for p: String in regions:
+				_fill_part(img, "top", p, "766885")
+			if regions.has("领饰"):
+				# Lush smoky-plum scarf with subtle ribbed weave & pale lilac fringe ends
+				_fill_part(img, "top", "领饰", "9c668d")
+				for s in 4:
+					var l35 := rect("top", "领饰", s)
+					img.fill_rect(l35, ms_mid if s <= 1 else ms_dk)
+					img.fill_rect(Rect2i(l35.position.x, l35.position.y, l35.size.x, 1), ms_hi if s <= 1 else ms_mid)
+					for fx in range(0, l35.size.x, 2):
+						img.set_pixel(l35.position.x + fx, l35.end.y - 1, ms_fringe)
+				img.fill_rect(rect("top", "领饰", 5), ms_fringe)
+			# Classic smoky-lavender check plaid across both torso (衣身) and storm-cape + trench skirt (衣摆)!
+			for part_m: String in ["衣身", "衣摆"]:
+				if not regions.has(part_m):
+					continue
+				for s in 4:
+					var rm := rect("top", part_m, s)
+					img.fill_rect(rm, mr_mid if s <= 1 else mr_dk)
+					for cy in range(rm.size.y):
+						for cx in range(rm.size.x):
+							var hl := (cy % 3 == 1)
+							var vl := (cx % 3 == 1)
+							if hl and vl:
+								img.set_pixel(rm.position.x + cx, rm.position.y + cy, mr_pl_dk)
+							elif hl or vl:
+								img.set_pixel(rm.position.x + cx, rm.position.y + cy, mr_pl_lt if ((cx + cy) % 2 == 0) else mr_pl_dk)
+					img.fill_rect(Rect2i(rm.position.x, rm.end.y - 1, rm.size.x, 1), mr_pl_dk)
+			for s in [1, 2, 3]:
+				var tr35 := rect("top", "衣身", s)
+				img.fill_rect(Rect2i(tr35.position.x, tr35.end.y - 3, tr35.size.x, 2), mr_belt)
+			var tf35 := rect("top", "衣身", 0)
+			img.fill_rect(Rect2i(tf35.position.x + 4, tf35.position.y, 4, 4), Color("343242"))
+			img.fill_rect(Rect2i(tf35.position.x, tf35.position.y + 7, 12, 2), mr_belt)
+			img.fill_rect(Rect2i(tf35.position.x + 5, tf35.position.y + 7, 2, 2), mr_silv)
+			for p: String in ["右袖口", "左袖口"]:
+				if regions.has(p):
+					_fill_part(img, "top", p, "5e516e")
+					for s in 4:
+						var s35 := rect("top", p, s)
+						img.fill_rect(Rect2i(s35.position.x, s35.position.y, s35.size.x, 1), mr_belt)
+						img.set_pixel(s35.position.x + 1, s35.position.y, mr_silv)
+		36: # 鲸浪水手女仆衫 (dress_whale): crisp white short-puff-sleeve sailor maid blouse with wide ocean-cerulean sailor shawl collar, whale-tail bow & scalloped wave peplum
+			var wh_w := Color("f6f9fd")
+			var wh_sh := Color("d6e2f2")
+			var wh_sea := Color("3f7fd0")
+			var wh_sea_hi := Color("62a4f0")
+			var wh_sea_dk := Color("2b5b9c")
+			var wh_aqua := Color("9ce0fa")
+			var wh_gold := Color("f0ce74")
+			for p: String in regions:
+				_fill_part(img, "top", p, "f6f9fd")
+			if regions.has("领饰"):
+				# Wide ocean-cerulean sailor shawl collar & sculpted chest whale-tail bow with twin white stripes!
+				_fill_part(img, "top", "领饰", "3f7fd0")
+				for s in 4:
+					var l36 := rect("top", "领饰", s)
+					img.fill_rect(l36, wh_sea if s <= 1 else wh_sea_dk)
+					if l36.size.y >= 3:
+						img.fill_rect(Rect2i(l36.position.x, l36.position.y + 1, l36.size.x, 1), wh_w)
+						img.fill_rect(Rect2i(l36.position.x, l36.end.y - 1, l36.size.x, 1), wh_aqua)
+				var lf36 := rect("top", "领饰", 0)
+				if lf36.size.x >= 6 and lf36.size.y >= 3:
+					img.fill_rect(Rect2i(lf36.position.x + 2, lf36.position.y + 1, 2, 1), wh_gold)
+			for s in 4:
+				var tr36 := rect("top", "衣身", s)
+				img.fill_rect(tr36, wh_w if s <= 1 else wh_sh)
+				# Crisp cinched marine-blue sailor waistband + pleated bodice seams
+				img.fill_rect(Rect2i(tr36.position.x, tr36.end.y - 2, tr36.size.x, 2), wh_sea if s <= 1 else wh_sea_dk)
+				img.fill_rect(Rect2i(tr36.position.x, tr36.end.y - 2, tr36.size.x, 1), wh_aqua)
+				if s == 0:
+					img.fill_rect(Rect2i(tr36.position.x + 1, tr36.position.y, 2, 3), wh_sea)
+					img.fill_rect(Rect2i(tr36.position.x + 9, tr36.position.y, 2, 3), wh_sea)
+					img.set_pixel(tr36.position.x + 4, tr36.end.y - 1, wh_gold)
+					img.set_pixel(tr36.position.x + 7, tr36.end.y - 1, wh_gold)
+					for py36 in range(2, 7):
+						img.set_pixel(tr36.position.x + 3, tr36.position.y + py36, wh_sh)
+						img.set_pixel(tr36.position.x + 8, tr36.position.y + py36, wh_sh)
+			if regions.has("衣摆"):
+				# Crisp white ruffled peplum with clean ocean-cerulean hem border
+				_fill_part(img, "top", "衣摆", "f6f9fd")
+				for s in 4:
+					var h36 := rect("top", "衣摆", s)
+					img.fill_rect(h36, wh_w if s <= 1 else wh_sh)
+					for hx in range(h36.size.x):
+						img.set_pixel(h36.position.x + hx, h36.end.y - 1, wh_aqua if (hx % 3 == 1) else wh_sea)
+			for p: String in ["右袖", "左袖"]:
+				if regions.has(p):
+					_fill_part(img, "top", p, "f6f9fd")
+					for s in 4:
+						var s36 := rect("top", p, s)
+						img.fill_rect(Rect2i(s36.position.x, s36.end.y - 1, s36.size.x, 1), wh_sea_hi if s <= 1 else wh_sea)
 
 
 static func _paint_bottom_style(img: Image, style: int, regions: Dictionary) -> void:
@@ -3463,6 +3836,8 @@ static func _hat_dye_parts(style: int) -> Array[String]:
 			return ["帽檐", "帽身", "帽顶", "帽钮"]
 		24:
 			return ["帽顶", "饰件"]
+		25:
+			return ["帽身", "帽檐", "帽顶", "帽带", "帽钮"]
 		_:
 			return ["帽身", "帽檐", "帽顶", "猫耳", "眼罩", "饰件", "角饰", "帽带"]
 
@@ -3738,6 +4113,41 @@ static func _paint_hat_style(img: Image, style: int, regions: Dictionary, dye_he
 				var gm24 := rect("hat", "饰件", 0)
 				var gbase24 := img.get_pixelv(gm24.position)
 				img.set_pixel(gm24.position.x + 1, gm24.position.y + 1, Atlas.sanitize_non_black(gbase24.lightened(0.32)))
+		25: # 自制织纹便帽 (canvas_cap): vintage oat-flax diagonal herringbone weave, 8-panel crown seams, rich walnut band & curved peak piping
+			for part_n25: String in ["帽身", "帽顶"]:
+				if not regions.has(part_n25):
+					continue
+				var b25 := img.get_pixelv(rect("hat", part_n25, 0).position)
+				var tw_hi := Atlas.sanitize_non_black(b25.lightened(0.08))
+				var tw_dk := Atlas.sanitize_non_black(b25.darkened(0.11))
+				var seam25 := Atlas.sanitize_non_black(b25.darkened(0.18))
+				for s in 5:
+					var r25 := rect("hat", part_n25, s)
+					for y in range(r25.size.y):
+						for x in range(r25.size.x):
+							if (x + y) % 4 == 0:
+								img.set_pixel(r25.position.x + x, r25.position.y + y, tw_dk)
+							elif (x + y) % 4 == 2 and s == 4:
+								img.set_pixel(r25.position.x + x, r25.position.y + y, tw_hi)
+					if s < 4:
+						img.fill_rect(Rect2i(r25.position.x + r25.size.x / 2, r25.position.y, 1, r25.size.y), seam25)
+			if regions.has("帽带"):
+				var bd25 := img.get_pixelv(rect("hat", "帽带", 0).position)
+				var bd_dk := Atlas.sanitize_non_black(bd25.darkened(0.24)) if is_dyed else Color("634832")
+				var bd_hi := Atlas.sanitize_non_black(bd25.lightened(0.22)) if is_dyed else Color("efe3ce")
+				for s in 4:
+					var br25 := rect("hat", "帽带", s)
+					if is_dyed:
+						img.fill_rect(br25, bd_dk)
+					img.fill_rect(Rect2i(br25.position.x, br25.position.y, br25.size.x, 1), bd_hi)
+			if regions.has("帽檐"):
+				var vp25 := img.get_pixelv(rect("hat", "帽檐", 0).position)
+				var vp_dk := Atlas.sanitize_non_black(vp25.darkened(0.22))
+				for s in 4:
+					var vr25 := rect("hat", "帽檐", s)
+					if is_dyed:
+						img.fill_rect(vr25, vp_dk)
+					img.fill_rect(Rect2i(vr25.position.x, vr25.end.y - 1, vr25.size.x, 1), Atlas.sanitize_non_black(vp25.darkened(0.30)))
 
 
 static func garment(layer: String, style: int, dye_hex: String = "") -> Image:

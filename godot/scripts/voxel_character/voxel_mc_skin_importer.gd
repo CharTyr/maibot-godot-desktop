@@ -1829,9 +1829,10 @@ static func apply_mc_skin_to_book_and_styles(book: PaintBook, raw: Image, includ
 		var cl_gid := String(garment_by_slot.get("clip", ""))
 
 		var top_map := {
-			"canvas_tee": 19, "base_daily": 19, "top_long_tee": 6, "coat_post": 3,
-			"hoodie_casual": 2, "canvas_coat": 2, "vest_shirt": 5, "top_cropped_jacket": 27,
+			"canvas_tee": 30, "base_daily": 19, "top_long_tee": 6, "coat_post": 3,
+			"hoodie_casual": 2, "canvas_coat": 31, "canvas_dress": 32, "vest_shirt": 5, "top_cropped_jacket": 27,
 			"dress_sundress": 4, "dress_overalls": 23,
+			"coat_clover": 33, "coat_asya": 34, "coat_marina": 35, "dress_whale": 36,
 		}
 		var bot_map := {"skirt_pleated": 0, "pants_short": 1, "pants_long": 2}
 		var sh_map := {
@@ -1839,7 +1840,7 @@ static func apply_mc_skin_to_book_and_styles(book: PaintBook, raw: Image, includ
 			"shoes_mid_boots": 4, "shoes_knee_socks": 5, "shoes_barefoot": 16,
 		}
 		var hat_map := {
-			"": 0, "beret_clover": 1, "cap_casual": 2, "hat_straw": 3,
+			"": 0, "beret_clover": 1, "cap_casual": 2, "canvas_cap": 25, "hat_straw": 3,
 			"band_lace": 5, "hat_beanie": 6, "hat_bucket": 19, "hat_headphones": 20,
 		}
 		var back_map := {

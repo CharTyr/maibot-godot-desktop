@@ -11,7 +11,7 @@ const MAX_VOXEL_TOTAL_BYTES := 524288
 const LAYERS := ["face", "skin", "hair", "top", "bottom", "shoes", "hat", "back"]
 const V2_LAYERS := ["face", "skin", "hair", "top", "bottom", "shoes", "hat"]
 const OLD_LAYERS := ["skin", "hair", "top", "bottom", "shoes"]
-const VERSION := 8
+const VERSION := 9
 const MARK := "4d5633"
 const CACHED := ["bangs", "sides", "rear", "locks", "top", "bottom", "shoes", "hat", "back"]
 const V2_EMPTY := {"bangs": 7, "sides": 5, "rear": 5, "top": 5, "bottom": 3, "shoes": 3}
@@ -20,6 +20,19 @@ const V4_EMPTY := {"bangs": 14, "sides": 11, "rear": 12, "top": 19, "bottom": 13
 const V5_EMPTY := {"bangs": 14, "sides": 11, "rear": 12, "top": 21, "bottom": 13, "shoes": 11}
 const V6_EMPTY := {"bangs": 15, "sides": 12, "rear": 13, "top": 22, "bottom": 14, "shoes": 12}
 const V7_EMPTY := {"bangs": 15, "sides": 12, "rear": 13, "top": 30, "bottom": 20, "shoes": 16}
+const V8_EMPTY := {"bangs": 21, "sides": 17, "rear": 18, "top": 30, "bottom": 20, "shoes": 16}
+const V8_SHARED_TOP_UPGRADE := {
+	"canvas_tee": [19, 30],
+	"canvas_coat": [2, 31],
+	"canvas_dress": [4, 32],
+	"coat_clover": [0, 33],
+	"coat_asya": [3, 34],
+	"coat_marina": [9, 35],
+	"dress_whale": [18, 36],
+}
+const V8_SHARED_HAT_UPGRADE := {
+	"canvas_cap": [2, 25],
+}
 
 var images: Dictionary = {}
 var bases: Dictionary = {}
@@ -674,6 +687,8 @@ static func _map_legacy_slot(slot: String, idx: int, ver: int) -> int:
 		return (P.OPTIONS[slot] as Array).size() - 1
 	if ver == 7 and V7_EMPTY.has(slot) and idx == int(V7_EMPTY[slot]):
 		return (P.OPTIONS[slot] as Array).size() - 1
+	if ver == 8 and V8_EMPTY.has(slot) and idx == int(V8_EMPTY[slot]):
+		return (P.OPTIONS[slot] as Array).size() - 1
 	return idx
 
 
@@ -744,7 +759,7 @@ func load_layer(raw: Image, record := true) -> String:
 	var ver: int = tag.r8
 	var old := ver == 1
 	var strokes := tag.b8 == 128
-	if ver not in [1, 2, 3, 4, 5, 6, 7, VERSION]:
+	if ver not in [1, 2, 3, 4, 5, 6, 7, 8, VERSION]:
 		return ""
 	var expected_layers: Array = OLD_LAYERS if ver == 1 else (V2_LAYERS if ver == 2 else LAYERS)
 	if tag.g8 != expected_layers.find(layer):
@@ -926,6 +941,17 @@ func from_voxel_dict(d: Dictionary, rebuild_now: bool = true) -> bool:
 				var gv := String((gids_raw as Dictionary)[gk_v]).strip_edges()
 				if not gv.is_empty() and gv.length() <= 48:
 					garment_ids[gk] = gv
+	if ver <= 8:
+		var out_gid := String(garment_ids.get("outfit", ""))
+		if V8_SHARED_TOP_UPGRADE.has(out_gid):
+			var up_top: Array = V8_SHARED_TOP_UPGRADE[out_gid]
+			if int(settings.get("top", -1)) == int(up_top[0]):
+				settings["top"] = int(up_top[1])
+		var hat_gid := String(garment_ids.get("hat", ""))
+		if V8_SHARED_HAT_UPGRADE.has(hat_gid):
+			var up_hat: Array = V8_SHARED_HAT_UPGRADE[hat_gid]
+			if int(settings.get("hat", -1)) == int(up_hat[0]):
+				settings["hat"] = int(up_hat[1])
 	clip_id = String(d.get("clip_id", "pin_clover")).strip_edges()
 	if clip_id.is_empty():
 		clip_id = "pin_clover"

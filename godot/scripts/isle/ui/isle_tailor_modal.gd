@@ -1569,8 +1569,8 @@ func _draw_garment_grid(f: Font, div_x: float) -> void:
 		if is_worn:
 			M.draw_focus_brackets(self, cr, 0.0, M.COL_HOT)
 			M.draw_led(self, Vector2(cf.end.x - 10.0, cf.position.y + 5.0), true)
-		var txt_x := cr.position.x + card_pad_x
-		var txt_w := maxf(16.0, cr.size.x - card_pad_x * 2.0)
+		var txt_x := cf.position.x + card_pad_x
+		var txt_w := maxf(16.0, cf.size.x - card_pad_x * 2.0)
 		var has_price_row := (mode == "boutique_fitting" and not is_unequip)
 		var icon_card := cr.size.x < 68.0 and not is_unequip
 		var name_y := (cf.end.y - 18.0) if has_price_row else (cf.end.y - 5.0)

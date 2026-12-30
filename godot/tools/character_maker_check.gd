@@ -57,6 +57,14 @@ func _count_pure_black(img: Image) -> int:
 	return cnt
 
 
+func _sha256_image(img: Image) -> String:
+	var h := HashingContext.new()
+	h.start(HashingContext.HASH_SHA256)
+	h.update(("%dx%d:" % [img.get_width(), img.get_height()]).to_utf8_buffer())
+	h.update(img.get_data())
+	return h.finish().hex_encode()
+
+
 func _check_voxel_core(reg: ValleyCharacterRegistry) -> void:
 	var maker := reg.character_maker()
 
@@ -132,7 +140,64 @@ func _check_voxel_core(reg: ValleyCharacterRegistry) -> void:
 		and int(v7_legacy.settings["top"]) == int(P.Wardrobe.EMPTY["top"])
 		and int(v7_legacy.settings["bottom"]) == int(P.Wardrobe.EMPTY["bottom"])
 		and int(v7_legacy.settings["shoes"]) == int(P.Wardrobe.EMPTY["shoes"]),
-		"v7 legacy empty hair/garment indices migrate losslessly to v8"
+		"v7 legacy empty hair/garment indices migrate losslessly to v9"
+	)
+	var v8_empty := Book.new()
+	check(v8_empty.from_voxel_dict({"v": 8, "settings": {"bangs": 21, "sides": 17, "rear": 18, "top": 30, "bottom": 20, "shoes": 16}}), "v8 legacy empty-slot voxel dict parses cleanly")
+	check(
+		int(v8_empty.settings["bangs"]) == (P.OPTIONS["bangs"] as Array).size() - 1
+		and int(v8_empty.settings["sides"]) == (P.OPTIONS["sides"] as Array).size() - 1
+		and int(v8_empty.settings["rear"]) == (P.OPTIONS["rear"] as Array).size() - 1
+		and int(v8_empty.settings["top"]) == 37
+		and int(v8_empty.settings["top"]) == int(P.Wardrobe.EMPTY["top"])
+		and int(v8_empty.settings["bottom"]) == int(P.Wardrobe.EMPTY["bottom"])
+		and int(v8_empty.settings["shoes"]) == int(P.Wardrobe.EMPTY["shoes"]),
+		"v8 empty top=30 migrates losslessly to v9 empty top=37"
+	)
+	var v8_ov_src := P.blank("top")
+	var v8_chest_pt := P.rect("top", "衣身", 0).position + Vector2i(4, 4)
+	v8_ov_src.set_pixelv(v8_chest_pt, Color("e55284"))
+	var v8_ov_b64 := Marshalls.raw_to_base64(v8_ov_src.save_png_to_buffer())
+	var v8_coat := Book.new()
+	check(
+		v8_coat.from_voxel_dict({
+			"v": 8,
+			"settings": {"top": 2, "hat": 2},
+			"garment_ids": {"outfit": "canvas_coat", "hat": "canvas_cap"},
+			"dyes": {"top": "678ac1", "hat": "d66a78"},
+			"overlays": {"top": v8_ov_b64},
+		}),
+		"v8 shared-cut canvas_coat + canvas_cap dict parses cleanly"
+	)
+	check(
+		int(v8_coat.settings["top"]) == 31
+		and int(v8_coat.settings["hat"]) == 25
+		and String(v8_coat.dyes.get("top", "")) == "678ac1"
+		and String(v8_coat.dyes.get("hat", "")) == "d66a78"
+		and (v8_coat.overlays["top"] as Image).get_pixelv(v8_chest_pt).to_html(false) == "e55284",
+		"v8 -> v9 upgrades canvas_coat (2->31) & canvas_cap (2->25) while preserving dyes & painted overlays"
+	)
+	for up_case in [
+		["canvas_tee", 19, 30], ["canvas_coat", 2, 31], ["canvas_dress", 4, 32],
+		["coat_clover", 0, 33], ["coat_asya", 3, 34], ["coat_marina", 9, 35], ["dress_whale", 18, 36],
+	]:
+		var ub := Book.new()
+		check(
+			ub.from_voxel_dict({"v": 8, "settings": {"top": int(up_case[1])}, "garment_ids": {"outfit": String(up_case[0])}})
+			and int(ub.settings["top"]) == int(up_case[2]),
+			"v8 -> v9 upgrades %s (%d -> %d)" % [String(up_case[0]), int(up_case[1]), int(up_case[2])]
+		)
+	var v8_keep_hoodie := Book.new()
+	check(
+		v8_keep_hoodie.from_voxel_dict({"v": 8, "settings": {"top": 2}, "garment_ids": {"outfit": "hoodie_casual"}})
+		and int(v8_keep_hoodie.settings["top"]) == 2,
+		"v8 -> v9 preserves hoodie_casual on top=2 without false upgrade"
+	)
+	var v8_keep_custom_top := Book.new()
+	check(
+		v8_keep_custom_top.from_voxel_dict({"v": 8, "settings": {"top": 5}, "garment_ids": {"outfit": "canvas_coat"}})
+		and int(v8_keep_custom_top.settings["top"]) == 5,
+		"v8 -> v9 does not override manually switched top index when not matching old shared index"
 	)
 
 	# 1c. Verify all 23 new non-duplicate 3D hairstyle silhouettes render distinctly (StudioThumbs + Rig + crown-hat auto-hide)
@@ -415,12 +480,17 @@ func _check_p0_p1_regressions(reg: ValleyCharacterRegistry) -> void:
 	host_sv.free()
 
 	# S1-P0-41: Boutique garment & hat dyes preserved + skin preserved on top=0 + monotonic side hair
-	for chk_g in [["top", 0], ["top", 18], ["top", 11], ["top", 21], ["bottom", 0], ["bottom", 12], ["shoes", 0], ["hat", 3], ["hat", 6], ["hat", 9], ["hat", 18]]:
+	for chk_g in [
+		["top", 0], ["top", 18], ["top", 11], ["top", 21],
+		["top", 30], ["top", 31], ["top", 32], ["top", 33], ["top", 34], ["top", 35], ["top", 36],
+		["bottom", 0], ["bottom", 12], ["shoes", 0],
+		["hat", 3], ["hat", 6], ["hat", 9], ["hat", 18], ["hat", 25],
+	]:
 		var g_lay: String = chk_g[0]
 		var g_st: int = chk_g[1]
 		var im_raw := P.garment(g_lay, g_st, "")
 		var im_dyed := P.garment(g_lay, g_st, "678ac1")
-		check(im_raw.get_data() != im_dyed.get_data(), "S1-P0-41 paid dye visibly tints %s style %d" % [g_lay, g_st])
+		check(im_raw.get_data() != im_dyed.get_data() and _count_pure_black(im_raw) == 0 and _count_pure_black(im_dyed) == 0, "S1-P0-41 paid dye visibly tints %s style %d with 0 pure-black px" % [g_lay, g_st])
 	var top0_raw := P.garment("top", 0, "")
 	var top0_dyed := P.garment("top", 0, "678ac1")
 	var tf0 := P.rect("top", "衣身", 0)
@@ -649,8 +719,93 @@ func _run() -> void:
 	var ugc_px := ""
 	for _ui in range(256):
 		ugc_px += "5"
-	ugc_book.apply_ugc_design("top", {"kind": "s16", "px": ugc_px}, preload("res://scripts/isle/facilities/isle_town_hall.gd").FLAG_PALETTE_HEX)
+	var ugc_pal := preload("res://scripts/isle/facilities/isle_town_hall.gd").FLAG_PALETTE_HEX
+	ugc_book.apply_ugc_design("top", {"kind": "s16", "px": ugc_px}, ugc_pal)
 	check((ugc_book.images["top"] as Image).get_data() != pre_ugc, "custom UGC pattern projects cleanly onto new 3D poncho silhouette")
+	for c_pair in [["top", "canvas_tee", 30], ["top", "canvas_coat", 31], ["top", "canvas_dress", 32], ["hat", "canvas_cap", 25]]:
+		var c_lay: String = c_pair[0]
+		var c_gid: String = c_pair[1]
+		var c_idx: int = int(c_pair[2])
+		var cb := Book.new()
+		cb.settings[c_lay] = c_idx
+		cb.rebuild(c_lay)
+		var pre_c := (cb.images[c_lay] as Image).get_data()
+		cb.apply_ugc_design(c_lay, {"kind": "s16", "px": ugc_px}, ugc_pal)
+		check((cb.images[c_lay] as Image).get_data() != pre_c and _count_pure_black(cb.images[c_lay] as Image) == 0, "custom UGC pattern projects cleanly onto %s (%s=%d) with 0 pure-black px" % [c_gid, c_lay, c_idx])
+
+	# 2c. Hard gate: 100% injective clothing_m5.json -> 3D voxel index mapping & 100% distinct SHA-256 thumbnails + 0 pure-black px
+	check(32 in P.FULL_DRESS_TOPS and 25 in P.FULL_CROWN_HATS and P.Wardrobe.EMPTY["top"] == 37 and Bridge.TOP_TO_OUTFIT_ID.size() == 38 and Bridge.HAT_TO_ID.size() == 26, "canvas_dress in FULL_DRESS_TOPS, canvas_cap in FULL_CROWN_HATS, and canonical bridge tables aligned")
+	var cm5_parsed: Variant = JSON.parse_string(FileAccess.get_file_as_string("res://assets/isle_data/clothing_m5.json"))
+	check(cm5_parsed is Dictionary and (cm5_parsed as Dictionary).get("garments") is Array, "clothing_m5.json loads cleanly for injective garment gate")
+	if cm5_parsed is Dictionary:
+		var cm5_garments: Array = (cm5_parsed as Dictionary).get("garments", []) as Array
+		var voxel_maps_by_slot: Dictionary = {
+			"outfit": Bridge.OUTFIT_ID_TO_TOP,
+			"bottom": Bridge.BOTTOM_ID_TO_VOXEL,
+			"shoes": Bridge.SHOES_ID_TO_VOXEL,
+			"hat": Bridge.HAT_ID_TO_VOXEL,
+			"back": Bridge.BACK_ID_TO_VOXEL,
+		}
+		var seen_voxel_by_slot: Dictionary = {}
+		var seen_studio_sha_by_slot: Dictionary = {}
+		var seen_baker_sha_by_slot: Dictionary = {}
+		var voxel_collisions: Array[String] = []
+		var studio_collisions: Array[String] = []
+		var baker_collisions: Array[String] = []
+		var total_pb_studio := 0
+		var total_pb_baker := 0
+		var modeled_count := 0
+		for gv in cm5_garments:
+			var g: Dictionary = gv as Dictionary
+			var gid := String(g.get("id", ""))
+			var slot := String(g.get("slot", ""))
+			var mid := String(g.get("maker_id", gid))
+			if voxel_maps_by_slot.has(slot):
+				var vmap: Dictionary = voxel_maps_by_slot[slot] as Dictionary
+				var vidx := int(vmap.get(gid, vmap.get(mid, -1)))
+				if vidx < 0:
+					voxel_collisions.append("%s:%s missing voxel index" % [slot, gid])
+				else:
+					if not seen_voxel_by_slot.has(slot):
+						seen_voxel_by_slot[slot] = {}
+					var smap: Dictionary = seen_voxel_by_slot[slot] as Dictionary
+					if smap.has(vidx):
+						voxel_collisions.append("%s:%s collides with %s on idx=%d" % [slot, gid, String(smap[vidx]), vidx])
+					else:
+						smap[vidx] = gid
+			if gid == "shoes_barefoot":
+				continue
+			modeled_count += 1
+			var st_tex := StudioThumbs.get_garment_thumb(slot, gid, 0)
+			if st_tex == null or st_tex.get_image() == null or st_tex.get_image().is_empty():
+				studio_collisions.append("%s:%s null studio thumb" % [slot, gid])
+			else:
+				var st_im := st_tex.get_image()
+				total_pb_studio += _count_pure_black(st_im)
+				var st_sha := _sha256_image(st_im)
+				if not seen_studio_sha_by_slot.has(slot):
+					seen_studio_sha_by_slot[slot] = {}
+				var sh_map: Dictionary = seen_studio_sha_by_slot[slot] as Dictionary
+				if sh_map.has(st_sha):
+					studio_collisions.append("%s:%s matches %s studio thumb sha=%s" % [slot, gid, String(sh_map[st_sha]), st_sha.substr(0, 12)])
+				else:
+					sh_map[st_sha] = gid
+			var bk_im := Baker.render_garment_icon(gid, slot, 0)
+			if bk_im == null or bk_im.is_empty():
+				baker_collisions.append("%s:%s null baker icon" % [slot, gid])
+			else:
+				total_pb_baker += _count_pure_black(bk_im)
+				var bk_sha := _sha256_image(bk_im)
+				if not seen_baker_sha_by_slot.has(slot):
+					seen_baker_sha_by_slot[slot] = {}
+				var bh_map: Dictionary = seen_baker_sha_by_slot[slot] as Dictionary
+				if bh_map.has(bk_sha):
+					baker_collisions.append("%s:%s matches %s baker icon sha=%s" % [slot, gid, String(bh_map[bk_sha]), bk_sha.substr(0, 12)])
+				else:
+					bh_map[bk_sha] = gid
+		check(voxel_collisions.is_empty(), "clothing_m5.json 100%% injective slot->voxel mapping (0 collisions): %s" % str(voxel_collisions))
+		check(studio_collisions.is_empty() and total_pb_studio == 0 and modeled_count == 119, "all %d modeled garments have 100%% distinct StudioThumbs SHA-256 hashes & 0 pure-black px (pb=%d): %s" % [modeled_count, total_pb_studio, str(studio_collisions)])
+		check(baker_collisions.is_empty() and total_pb_baker == 0, "all %d modeled garments have 100%% distinct VoxelPortraitBaker SHA-256 hashes & 0 pure-black px (pb=%d): %s" % [modeled_count, total_pb_baker, str(baker_collisions)])
 
 	# 3. v4 -> v5 legacy empty-slot migration
 	var v4_book := Book.new()

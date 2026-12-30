@@ -3,6 +3,25 @@ extends "res://tools/isle_daily_life_check.gd"
 const Closet = preload("res://scripts/isle/player/isle_closet.gd")
 const Bridge = Closet.Bridge
 const Maker = Closet.Maker
+const StudioThumbs = preload("res://scripts/isle/ui/isle_character_studio_thumbs.gd")
+
+
+static func _sha256_img(img: Image) -> String:
+	var h := HashingContext.new()
+	h.start(HashingContext.HASH_SHA256)
+	h.update(("%dx%d:" % [img.get_width(), img.get_height()]).to_utf8_buffer())
+	h.update(img.get_data())
+	return h.finish().hex_encode()
+
+
+static func _pure_black_count(img: Image) -> int:
+	var n := 0
+	for y in img.get_height():
+		for x in img.get_width():
+			var c := img.get_pixel(x, y)
+			if c.a > 0.5 and c.r8 == 0 and c.g8 == 0 and c.b8 == 0:
+				n += 1
+	return n
 
 
 func _run() -> void:
@@ -236,8 +255,77 @@ func _check_nintendo_boutique_and_starter_recipes() -> void:
 	check(k.closet.worn_design.is_empty(), "wardrobe atomic commit clears all decals cleanly")
 
 	# E. True Top/Bottom Split (1:1 WYSIWYG) + New 32-Cut Non-Duplicate Silhouettes + Full-Body 3D Mirror Framing + 4-Resolution Layout Audit!
-	check(Closet.is_full_dress("dress_overalls") and not Closet.is_full_dress("top_poncho") and not Closet.is_full_dress("top_haori"), "dress_overalls is full-body while poncho/haori remain mix-and-match tops")
+	check(Closet.is_full_dress("dress_overalls") and Closet.is_full_dress("canvas_dress") and not Closet.is_full_dress("top_poncho") and not Closet.is_full_dress("top_haori"), "dress_overalls & canvas_dress are full-body while poncho/haori remain mix-and-match tops")
+	# Verify all 8 formerly-duplicated pairs now have independent 3D voxel IDs and distinct thumbnails (0 pure-black)
+	for dedup_pair in [
+		["outfit", "base_daily", "canvas_tee", 19, 30],
+		["outfit", "hoodie_casual", "canvas_coat", 2, 31],
+		["outfit", "dress_sundress", "canvas_dress", 4, 32],
+		["outfit", "coat_school", "coat_clover", 0, 33],
+		["outfit", "coat_post", "coat_asya", 3, 34],
+		["outfit", "top_trench", "coat_marina", 9, 35],
+		["outfit", "dress_whale_maid", "dress_whale", 18, 36],
+		["hat", "cap_casual", "canvas_cap", 2, 25],
+	]:
+		var d_slot: String = dedup_pair[0]
+		var g_keep: String = dedup_pair[1]
+		var g_new: String = dedup_pair[2]
+		var idx_keep: int = int(dedup_pair[3])
+		var idx_new: int = int(dedup_pair[4])
+		var vmap_d: Dictionary = Bridge.OUTFIT_ID_TO_TOP if d_slot == "outfit" else Bridge.HAT_ID_TO_VOXEL
+		var t_keep := StudioThumbs.get_garment_thumb(d_slot, g_keep, 0)
+		var t_new := StudioThumbs.get_garment_thumb(d_slot, g_new, 0)
+		var i_keep := t_keep.get_image() if t_keep != null else null
+		var i_new := t_new.get_image() if t_new != null else null
+		check(
+			int(vmap_d.get(g_keep, -1)) == idx_keep
+			and int(vmap_d.get(g_new, -1)) == idx_new
+			and i_keep != null and i_new != null
+			and _sha256_img(i_keep) != _sha256_img(i_new)
+			and _pure_black_count(i_keep) == 0 and _pure_black_count(i_new) == 0,
+			"dedup pair %s (%d) vs %s (%d) have distinct 3D models & SHA-256 thumbs with 0 pure-black px" % [g_keep, idx_keep, g_new, idx_new]
+		)
+	# Verify v8 -> v9 PaintBook migration inside wardrobe pipeline (empty top=30 -> 37 & canvas_coat 2 -> 31)
+	var pb_v8 := Bridge.PaintBook.new()
+	check(
+		pb_v8.from_voxel_dict({"v": 8, "settings": {"top": 30}})
+		and int(pb_v8.settings["top"]) == Bridge.P.Wardrobe.EMPTY["top"]
+		and Bridge.P.Wardrobe.EMPTY["top"] == 37,
+		"v8 empty top=30 migrates to v9 empty top=37"
+	)
+	var pb_v8_coat := Bridge.PaintBook.new()
+	check(
+		pb_v8_coat.from_voxel_dict({"v": 8, "settings": {"top": 2}, "garment_ids": {"outfit": "canvas_coat"}, "dyes": {"top": "5e9d89"}})
+		and int(pb_v8_coat.settings["top"]) == 31
+		and String(pb_v8_coat.dyes.get("top", "")) == "5e9d89",
+		"v8 canvas_coat top=2 migrates to top=31 preserving dye"
+	)
+	# Verify TailorModal card text respects cf inner padding (>= 4 uipx each side, 7-char names never hug right border)
+	tm.size = Vector2(660.0, 414.0)
+	tm._tab_id = "outfit"
+	tm._compute_layout()
+	var M_ui = preload("res://scripts/isle/ui/isle_millennium_theme.gd")
+	var pad_cards: Array = tm._card_rects as Array
+	var pad_ok: bool = not pad_cards.is_empty()
+	for card_d in pad_cards:
+		var cr: Rect2 = (card_d as Dictionary)["rect"] as Rect2
+		var it_d: Dictionary = (card_d as Dictionary)["item"] as Dictionary
+		if bool(it_d.get("unequip", false)) or cr.size.x < 68.0:
+			continue
+		var cf_w: float = roundf(cr.size.x) - 2.0
+		var txt_w: float = maxf(16.0, cf_w - 8.0)
+		var full_nm: String = String(it_d.get("name", ""))
+		var short_nm: String = String(it_d.get("short", full_nm))
+		var shown: String = short_nm if (bool(tm._is_compact) or float(M_ui.measure_text_px(full_nm, 12)) > txt_w) else full_nm
+		var fitted: String = String(M_ui.fit_text_px(shown, txt_w, 12))
+		if float(M_ui.measure_text_px(fitted, 12)) > cf_w - 8.0 + 0.01 or fitted.ends_with(".."):
+			pad_ok = false
+	check(pad_ok, "TailorModal garment card labels stay within cf inner 4 uipx padding with 0 truncation")
 	tm.select_garment_in_draft("bottom", "pants_cargo", 0)
+	tm.select_garment_in_draft("outfit", "canvas_dress", 0)
+	check(String(tm._draft_eq.get("bottom", "")) == "", "trying canvas_dress hides separate bottom")
+	tm.select_garment_in_draft("outfit", "canvas_tee", 0)
+	check(String(tm._draft_eq.get("bottom", "")) == "pants_cargo", "switching from canvas_dress to canvas_tee restores pants_cargo")
 	tm.select_garment_in_draft("outfit", "dress_overalls", 0)
 	check(String(tm._draft_eq.get("bottom", "")) == "", "trying dress_overalls hides separate bottom")
 	tm.select_garment_in_draft("outfit", "top_cropped_jacket", 0)

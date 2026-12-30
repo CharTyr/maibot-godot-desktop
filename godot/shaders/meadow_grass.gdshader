@@ -1669,13 +1669,25 @@ void light() {
 			float day_damp = mix(0.26, 1.0, smoothstep(0.08, 0.48, time_shade_bias));
 			float gloss_boost = 1.0 + wet_gloss * 0.42;
 			vec3 raw_e = LIGHT_COLOR * (band * 0.76 * gloss_boost * day_damp);
-			DIFFUSE_LIGHT += raw_e / (vec3(1.0) + raw_e * 0.92);
+			vec3 rolled_e = raw_e / (vec3(1.0) + raw_e * 0.92);
+#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
+			vec3 base_lin = ALBEDO * (max(1.0 - time_shade_bias * 0.21, 0.45) * 0.84) * mv_srgb_to_lin(night_tint);
+			DIFFUSE_LIGHT += mv_compat_point_radiance(base_lin, ALBEDO * rolled_e) / max(ALBEDO, vec3(0.02));
+#else
+			DIFFUSE_LIGHT += rolled_e;
+#endif
 		}
 		if (wet_gloss > 0.02) {
 			float ac_u = LIGHT.x * 3.8;
 			float across = exp(-(ac_u * ac_u));
 			float light_streak = wet_gloss * across * smoothstep(0.04, 0.62, LIGHT.z);
-			SPECULAR_LIGHT += min(vec3(0.52), LIGHT_COLOR * a * light_streak * 0.56);
+			vec3 spec_e = min(vec3(0.52), LIGHT_COLOR * a * light_streak * 0.56);
+#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
+			vec3 spec_base = ALBEDO * (max(1.0 - time_shade_bias * 0.21, 0.45) * 0.84) * mv_srgb_to_lin(night_tint);
+			SPECULAR_LIGHT += mv_compat_point_radiance(spec_base, spec_e);
+#else
+			SPECULAR_LIGHT += spec_e;
+#endif
 		}
 	}
 }

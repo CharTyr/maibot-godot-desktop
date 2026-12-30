@@ -22,7 +22,7 @@
     {"id": "dress_maid", "slot": "outfit", "name": "夜狐哥特灯笼衫", "short": "夜狐上衣", "price": 2300, "starter": false, "dyes": [0,1,2,3,4,5,6,7,8]},
     {"id": "coat_clover", "slot": "outfit", "name": "四叶草学院开衫", "short": "四叶开衫", "price": 1960, "starter": false, "dyes": [0,1,2,3,4,5,6,7,8]},
     {"id": "dress_whale_maid", "slot": "outfit", "name": "蓝鲸蕾丝女仆衫", "short": "蓝鲸上衣", "price": 2380, "starter": false, "dyes": [0,1,2,3,4,5,6,7,8]},
-    {"id": "coat_asya", "slot": "outfit", "name": "旅人条纹围巾猎装", "short": "旅人围巾", "price": 1880, "starter": false, "dyes": [0,1,2,3,4,5,6,7,8]},
+    {"id": "coat_asya", "slot": "outfit", "name": "旅人条纹围巾猎装", "short": "围巾猎装", "price": 1880, "starter": false, "dyes": [0,1,2,3,4,5,6,7,8]},
     {"id": "coat_marina", "slot": "outfit", "name": "烟紫围巾格纹风衣", "short": "紫巾风衣", "price": 1920, "starter": false, "dyes": [0,1,2,3,4,5,6,7,8]},
     {"id": "top_long_tee", "slot": "outfit", "name": "燕麦长袖圆领衫", "short": "长袖圆领", "price": 840, "starter": true, "dyes": [0,1,2,3,4,5,6,7,8]},
     {"id": "top_sailor", "slot": "outfit", "name": "海军领学院水手衫", "short": "水手学院", "price": 1180, "starter": true, "dyes": [0,1,2,3,4,5,6,7,8]},

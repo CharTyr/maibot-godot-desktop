@@ -487,7 +487,13 @@ void light() {
 		}
 		if (band > 0.0) {
 			vec3 raw_e = LIGHT_COLOR * (band * 0.82);
-			DIFFUSE_LIGHT += raw_e / (vec3(1.0) + raw_e * 0.92);
+			vec3 rolled_e = raw_e / (vec3(1.0) + raw_e * 0.92);
+#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
+			vec3 base_lin = ALBEDO * (max(1.0 - time_of_day_shade_bias * 0.20, 0.50) * 0.88) * mv_srgb_to_lin(night_tint);
+			DIFFUSE_LIGHT += mv_compat_point_radiance(base_lin, ALBEDO * rolled_e) / max(ALBEDO, vec3(0.02));
+#else
+			DIFFUSE_LIGHT += rolled_e;
+#endif
 		}
 	}
 }

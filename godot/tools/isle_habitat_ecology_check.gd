@@ -314,6 +314,50 @@ func _test_g3_gyroids_midi_concert_pentatonic(k: IsleKernelScript) -> void:
 	var played_hz := bar.play_key(3) # +7 semitones above 440 Hz
 	var exp_hz := 440.0 * pow(2.0, 7.0 / 12.0)
 	_assert(absf(played_hz - exp_hz) < 0.25 and absf(emitted_hz[0] - exp_hz) < 0.25 and emitted_pos[0] == Vector3(3.0, 0.0, 4.0), "1.28 PentatonicBar quantizes play_key to sequencer root_hz and emits note_played", [played_hz, exp_hz, emitted_hz[0]])
+
+	# 1.6 Regression: PentatonicBar touchscreen input, gramophone timbre & audio mute/spatial guards
+	bar.set_anchors_preset(Control.PRESET_TOP_LEFT)
+	bar.size = Vector2(660.0, 414.0)
+	var kr1 := bar.get_key_rect(1)
+	var touch_ev := InputEventScreenTouch.new()
+	touch_ev.index = 0
+	touch_ev.pressed = true
+	touch_ev.position = kr1.position + kr1.size * 0.5
+	emitted_hz[0] = 0.0
+	bar._input(touch_ev)
+	var exp_touch_hz := 440.0 * pow(2.0, 2.0 / 12.0)
+	_assert(absf(emitted_hz[0] - exp_touch_hz) < 0.25, "1.28b PentatonicBar handles InputEventScreenTouch on mobile/Web", [emitted_hz[0], exp_touch_hz])
+
+	var sfx_sc: Script = load("res://scripts/valley_toybox_sfx.gd") as Script
+	var ui_theme_sc: Script = load("res://scripts/valley_pocket_ui_theme.gd") as Script
+	var gramo_wav: AudioStreamWAV = sfx_sc.call("_get_or_build_pentatonic_gramophone_root_wav") as AudioStreamWAV
+	var piano_wav: AudioStreamWAV = sfx_sc.call("_get_or_build_pentatonic_piano_root_wav") as AudioStreamWAV
+	var max_pcm_s16 := 0
+	if gramo_wav != null:
+		var gpcm := gramo_wav.data
+		for bi in range(0, gpcm.size(), 2):
+			max_pcm_s16 = maxi(max_pcm_s16, absi(gpcm.decode_s16(bi)))
+	_assert(gramo_wav != null and piano_wav != null and max_pcm_s16 >= 14000, "1.28c Pentatonic piano & gramophone root WAVs have clear audible amplitude (>= 14000/32767)", max_pcm_s16)
+
+	var saved_allowed: int = int(ui_theme_sc.get("_sfx_audio_allowed"))
+	var saved_amb_lv: String = String(ui_theme_sc.get("ambience_volume_level"))
+	var saved_sfx_lv: String = String(ui_theme_sc.get("sfx_volume_level"))
+	var saved_sfx_m: bool = bool(ui_theme_sc.get("sfx_muted"))
+	ui_theme_sc.set("_sfx_audio_allowed", 1)
+	ui_theme_sc.call("apply_bus_volume_levels", "off", "medium")
+	ui_theme_sc.set("sfx_muted", false)
+	var allow_amb_off: bool = bool(sfx_sc.call("_is_pentatonic_audio_allowed", bar, true))
+	ui_theme_sc.call("apply_bus_volume_levels", "medium", "off")
+	ui_theme_sc.set("sfx_muted", true)
+	var allow_sfx_off: bool = bool(sfx_sc.call("_is_pentatonic_audio_allowed", bar, true))
+	ui_theme_sc.call("apply_bus_volume_levels", "off", "off")
+	ui_theme_sc.set("sfx_muted", true)
+	var allow_both_off: bool = bool(sfx_sc.call("_is_pentatonic_audio_allowed", bar, true))
+	ui_theme_sc.call("apply_bus_volume_levels", saved_amb_lv, saved_sfx_lv)
+	ui_theme_sc.set("sfx_muted", saved_sfx_m)
+	ui_theme_sc.set("_sfx_audio_allowed", saved_allowed)
+	_assert(allow_amb_off and allow_sfx_off and not allow_both_off, "1.28d Direct player PentatonicBar plays unless BOTH Ambience and SFX are turned off", [allow_amb_off, allow_sfx_off, allow_both_off])
+
 	bar.close_bar()
 	bar.free()
 	seq.free()

@@ -14,29 +14,29 @@ const MAKER_SKIN_HEX: Array[String] = [
 	"ffdbc0", "ffede4", "ffd9bc", "fcc69c", "f1b178", "de945f", "bb7452", "a85e43", "88493c"
 ]
 
-# Garment ID -> VoxelPatterns top index (0..21)
+# Garment ID -> VoxelPatterns top index (0..36; 37 = empty)
 const OUTFIT_ID_TO_TOP: Dictionary = {
 	"": 19,
 	"base_daily": 19,
-	"coat_clover": 0,
+	"coat_clover": 33,
 	"coat_school": 0,
 	"tee_stripe": 1,
-	"canvas_tee": 19,
+	"canvas_tee": 30,
 	"hoodie_casual": 2,
-	"canvas_coat": 2,
+	"canvas_coat": 31,
 	"coat_post": 3,
 	"coat_check": 20,
-	"coat_asya": 3,
+	"coat_asya": 34,
 	"dress_sundress": 4,
-	"canvas_dress": 4,
-	"dress_whale": 18,
+	"canvas_dress": 32,
+	"dress_whale": 36,
 	"dress_whale_maid": 18,
 	"vest_shirt": 5,
 	"top_tank": 5,
 	"top_long_tee": 6,
 	"top_sailor": 7,
 	"top_puff_blouse": 8,
-	"coat_marina": 9,
+	"coat_marina": 35,
 	"top_trench": 9,
 	"top_halter": 10,
 	"dress_starcat": 11,
@@ -111,12 +111,12 @@ const SHOES_ID_TO_VOXEL: Dictionary = {
 	"shoes_barefoot": 16,
 }
 
-# Hat ID -> VoxelPatterns hat index (0..24)
+# Hat ID -> VoxelPatterns hat index (0..25)
 const HAT_ID_TO_VOXEL: Dictionary = {
 	"": 0,
 	"beret_clover": 1,
 	"cap_casual": 2,
-	"canvas_cap": 2,
+	"canvas_cap": 25,
 	"hat_straw": 3,
 	"hat_cat_basic": 4,
 	"band_lace": 5,
@@ -169,7 +169,8 @@ const TOP_TO_OUTFIT_ID: Array[String] = [
 	"dress_starcat", "dress_scholar", "dress_dragon", "dress_lady", "dress_maid",
 	"wetsuit_stripe", "wetsuit_leaf", "dress_whale_maid", "", "coat_check", "dress_silver_rose",
 	"top_poncho", "dress_overalls", "top_scarf_knit", "top_haori", "top_apron_shirt",
-	"top_cropped_jacket", "top_off_shoulder", "top_asymmetric", "",
+	"top_cropped_jacket", "top_off_shoulder", "top_asymmetric",
+	"canvas_tee", "canvas_coat", "canvas_dress", "coat_clover", "coat_asya", "coat_marina", "dress_whale", "",
 ]
 const BOTTOM_TO_ID: Array[String] = [
 	"skirt_pleated", "pants_short", "pants_long", "skirt_midi", "skirt_cake", "pants_wide", "skirt_floor",
@@ -186,7 +187,7 @@ const HAT_TO_ID: Array[String] = [
 	"band_lace", "hat_beanie", "hat_wizard",
 	"hat_starcat", "hat_sunflower_bow", "hat_dragon_horns", "hat_lady_bonnet", "hat_maid_mask",
 	"bopper_star", "bopper_heart", "nye_silk_top", "lion_dance_hood", "hat_whale_maid", "hat_silver_rose",
-	"hat_bucket", "hat_headphones", "hat_aviator", "hat_bunny_floppy", "hat_bamboo_cone", "hat_crown",
+	"hat_bucket", "hat_headphones", "hat_aviator", "hat_bunny_floppy", "hat_bamboo_cone", "hat_crown", "canvas_cap",
 ]
 const BACK_TO_ID: Array[String] = [
 	"", "back_cat_tail", "back_dragon_wings", "back_dragon_set",
@@ -592,8 +593,7 @@ static func book_for_builtin(char_id: String) -> PaintBook:
 			book.settings["sides"] = 3
 			book.settings["rear"] = 3
 			book.settings["locks"] = 6
-			book.settings["top"] = 3
-			book.dyes["top"] = "b56847"
+			book.settings["top"] = 34
 			book.settings["bottom"] = 2
 			book.dyes["bottom"] = "4b4450"
 			book.settings["shoes"] = 0
@@ -607,8 +607,7 @@ static func book_for_builtin(char_id: String) -> PaintBook:
 			book.settings["sides"] = 5
 			book.settings["rear"] = 5
 			book.settings["locks"] = 0
-			book.settings["top"] = 9
-			book.dyes["top"] = "7c638c"
+			book.settings["top"] = 35
 			book.settings["bottom"] = 2
 			book.dyes["bottom"] = "423b4a"
 			book.settings["shoes"] = 0

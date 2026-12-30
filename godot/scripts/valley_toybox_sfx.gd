@@ -249,9 +249,28 @@ static func resolve_listener_world_pos(ctx: Node) -> Vector3:
 	if ik != null and is_instance_valid(ik) and bool(ch.get("isle_mode_active")):
 		var in_st: Variant = ik.get("_interior_stage")
 		if in_st != null and is_instance_valid(in_st) and bool(in_st.get("is_active")):
+			var view_id := ""
+			if ik.has_method("get_view_cid"):
+				view_id = String(ik.call("get_view_cid")).strip_edges().to_lower()
+			if view_id.is_empty() and ik.get("controlled_cid") != null:
+				view_id = String(ik.get("controlled_cid")).strip_edges().to_lower()
+			if not view_id.is_empty() and view_id != "clover":
+				var in_npcs: Variant = (in_st as Node).get("_indoor_npc_actors")
+				if in_npcs is Dictionary and (in_npcs as Dictionary).has(view_id):
+					var npc_in: Variant = (in_npcs as Dictionary)[view_id]
+					if npc_in != null and is_instance_valid(npc_in) and npc_in.get("current_anchor_pos") is Vector3:
+						return npc_in.get("current_anchor_pos") as Vector3
+				if ik.has_method("get_resident_actor"):
+					var r_act: Variant = ik.call("get_resident_actor", view_id)
+					if r_act != null and is_instance_valid(r_act) and (in_st as Node).is_ancestor_of(r_act as Node) and r_act.get("current_anchor_pos") is Vector3:
+						return r_act.get("current_anchor_pos") as Vector3
+				return Vector3.ZERO
 			var pa_in: Variant = ik.get("player_actor")
 			if pa_in != null and is_instance_valid(pa_in) and pa_in.get("current_anchor_pos") is Vector3:
-				return pa_in.get("current_anchor_pos") as Vector3
+				var pa_pos := pa_in.get("current_anchor_pos") as Vector3
+				# Guard against outdoor coordinates when viewing an active interior stage (rooms span <= 26x20m around origin).
+				if absf(pa_pos.x) <= 18.0 and absf(pa_pos.z) <= 18.0:
+					return pa_pos
 			return Vector3.ZERO
 		var cr: Variant = ik.get("camera_rig")
 		if cr != null and is_instance_valid(cr) and cr.get("locked_target_pos") is Vector3:
@@ -1707,7 +1726,7 @@ static func _build_instrument_note_wav(timbre: String, freq: float) -> AudioStre
 			ph += TAU * freq * inv_sr
 			var env_r: float = exp(-t * 10.8) * minf(1.0, t / 0.007)
 			s = (sin(ph) * 0.64 + sin(ph * 2.0) * 0.20 + sin(ph * 3.0) * 0.09) * env_r
-		buf[i] = clampf(s * 0.32 * rel, -0.9, 0.9)
+		buf[i] = clampf(s * 0.72 * rel, -0.92, 0.92)
 	return _pack_pcm(buf)
 
 
@@ -2119,6 +2138,36 @@ static func _get_or_build_pentatonic_piano_root_wav() -> AudioStreamWAV:
 	return wav
 
 
+static func _get_or_build_pentatonic_gramophone_root_wav() -> AudioStreamWAV:
+	var cache_key := "pentatonic_gramophone_root"
+	var existing := _wav_cache.get(cache_key, null) as AudioStreamWAV
+	if existing != null:
+		return existing
+	var wav := _build_instrument_note_wav("gramophone", PENTATONIC_PIANO_ROOT_HZ)
+	_wav_cache[cache_key] = wav
+	return wav
+
+
+static func _is_pentatonic_audio_allowed(ctx: Node, player_direct: bool) -> bool:
+	if ctx == null or not ctx.is_inside_tree():
+		return false
+	if not player_direct:
+		return not _is_explicitly_muted(ctx) and UI._is_audio_enabled(ctx)
+	# Direct player-operated keyboard UI: check headless/Dummy initialization first,
+	# then allow playback whenever EITHER SFX or Ambience/Music is enabled in Settings!
+	var _probe: bool = UI._is_audio_enabled(ctx)
+	if UI._sfx_audio_allowed == 0 and not _probe:
+		return false
+	var sfx_off: bool = UI.sfx_muted or (UI.sfx_volume_level == "off")
+	var host := _resolve_host_node(ctx)
+	if host != null:
+		var ws: Variant = host.get("world_session")
+		if ws != null and ws.get("settings") is Dictionary and bool((ws.get("settings") as Dictionary).get("sfx_muted", false)):
+			sfx_off = true
+	var amb_off: bool = (UI.ambience_volume_level == "off")
+	return not (sfx_off and amb_off)
+
+
 static func play_pentatonic_voice(
 	instrument_id: String,
 	root_hz: float,
@@ -2126,57 +2175,71 @@ static func play_pentatonic_voice(
 	ctx: Node,
 	world_pos: Vector3 = Vector3.INF,
 	vol_offset_db: float = 0.0,
-	bus_name: String = "Music"
+	bus_name: String = "Music",
+	player_direct: bool = false
 ) -> float:
 	## Plays a quantized pentatonic instrument note from root_hz + semitone_offset.
 	## Returns the quantized frequency in Hz (or 0.0 when suppressed/muted).
 	var hz := compute_pentatonic_hz(root_hz, semitone_offset)
-	if ctx == null or not ctx.is_inside_tree() or _is_explicitly_muted(ctx) or not UI._is_audio_enabled(ctx):
+	if not _is_pentatonic_audio_allowed(ctx, player_direct):
 		return 0.0
-	var far_m: float = 11.0 if UI.is_background_companion_mode() else GYROID_OUTDOOR_FAR_M
-	var spatial_db := compute_spatial_atten_db(world_pos, ctx, 4.0, far_m)
-	if spatial_db <= -900.0:
-		return 0.0
+	var spatial_db := 0.0
+	if not player_direct:
+		var far_m: float = 11.0 if UI.is_background_companion_mode() else GYROID_OUTDOOR_FAR_M
+		spatial_db = compute_spatial_atten_db(world_pos, ctx, 4.0, far_m)
+		if spatial_db <= -900.0:
+			return 0.0
 	UI.ensure_audio_buses()
 	var pl: AudioStreamPlayer = _acquire_player(ctx.get_tree().root)
 	if pl == null:
 		return 0.0
 
 	var target_bus := _resolve_music_or_sfx_bus(bus_name)
+	if player_direct:
+		var t_idx: int = AudioServer.get_bus_index(target_bus)
+		var sfx_idx: int = AudioServer.get_bus_index("SFX")
+		if (t_idx < 0 or AudioServer.is_bus_mute(t_idx)) and sfx_idx >= 0 and not AudioServer.is_bus_mute(sfx_idx):
+			target_bus = "SFX"
 	var bid := instrument_id.strip_edges().to_lower()
 	var voice_wav: AudioStreamWAV = null
 	var voice_root_hz: float = PENTATONIC_PIANO_ROOT_HZ
-	var base_db: float = -9.5
+	var base_db: float = -8.5
 
 	if "guitar" in bid or "ukulele" in bid or "harp" in bid or "lute" in bid or "banjo" in bid:
 		var is_bass := hz < 220.0
 		voice_wav = _get_or_build_guitar_root_wav(is_bass)
 		voice_root_hz = _GUITAR_ROOT_BASS_HZ if is_bass else _GUITAR_ROOT_MELODY_HZ
-		base_db = -7.5 if is_bass else -6.8
+		base_db = -6.8 if is_bass else -6.0
 	elif "marimba" in bid or "xylophone" in bid or "kalimba" in bid or "noteblock" in bid:
 		voice_root_hz = float(_GYROID_ROOT_HZ["marimba"])
 		voice_wav = _get_or_build_gyroid_root_wav("marimba", voice_root_hz)
-		base_db = -8.5
+		base_db = -7.5
 	elif "ocarina" in bid or "flute" in bid or "panpipe" in bid:
 		voice_root_hz = float(_GYROID_ROOT_HZ["ocarina_hoot"])
 		voice_wav = _get_or_build_gyroid_root_wav("ocarina_hoot", voice_root_hz)
-		base_db = -9.0
+		base_db = -8.0
 	elif "bell" in bid or "chime" in bid or "celesta" in bid or "music_box" in bid:
 		voice_root_hz = float(_GYROID_ROOT_HZ["brass_bell"])
 		voice_wav = _get_or_build_gyroid_root_wav("brass_bell", voice_root_hz)
-		base_db = -9.5
+		base_db = -8.5
 	elif "drum" in bid or "bongo" in bid or "taiko" in bid:
 		voice_root_hz = float(_GYROID_ROOT_HZ["woodblock"])
 		voice_wav = _get_or_build_gyroid_root_wav("woodblock", voice_root_hz)
-		base_db = -8.5
+		base_db = -7.5
+	elif "record" in bid or "gramophone" in bid or "phonograph" in bid or "vinyl" in bid:
+		voice_root_hz = PENTATONIC_PIANO_ROOT_HZ
+		voice_wav = _get_or_build_pentatonic_gramophone_root_wav()
+		base_db = -7.8
 	else:
 		voice_root_hz = PENTATONIC_PIANO_ROOT_HZ
 		voice_wav = _get_or_build_pentatonic_piano_root_wav()
-		base_db = -9.5
+		base_db = -8.2
 
+	var direct_boost_db: float = 4.5 if player_direct else 0.0
+	var duck_db: float = 0.0 if player_direct else _companion_focus_duck_db(target_bus)
 	pl.bus = target_bus
 	pl.stream = voice_wav
 	pl.pitch_scale = clampf(hz / maxf(20.0, voice_root_hz), 0.25, 4.0)
-	pl.volume_db = base_db + vol_offset_db + spatial_db + _companion_focus_duck_db(target_bus)
+	pl.volume_db = clampf(base_db + direct_boost_db + vol_offset_db + spatial_db + duck_db, -48.0, -1.5)
 	pl.play()
 	return hz

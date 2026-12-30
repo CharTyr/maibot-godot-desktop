@@ -247,7 +247,8 @@ func _trigger_key_now(idx: int) -> float:
 		self,
 		actor_world_pos,
 		0.0,
-		"Music"
+		"Music",
+		true
 	)
 	_key_flash[idx] = 1.0
 	_wake_flash_process()
@@ -308,6 +309,14 @@ func _input(event: InputEvent) -> void:
 	if event is InputEventMouseMotion:
 		var mm := event as InputEventMouseMotion
 		_kstate.update(self, mm, _collect_hit_rects())
+		return
+	if event is InputEventScreenTouch:
+		var st := event as InputEventScreenTouch
+		if st.pressed and hit_test_point(st.position):
+			if handle_click(st.position):
+				var vp_t := get_viewport()
+				if vp_t != null:
+					vp_t.set_input_as_handled()
 		return
 	if event is InputEventMouseButton:
 		var mb := event as InputEventMouseButton

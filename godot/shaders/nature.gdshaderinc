@@ -23,6 +23,18 @@ vec3 mv_srgb_lit(vec3 c) {
 #endif
 }
 
+// Compensates gl_compatibility's per-OmniLight3D separate sRGB encode + GL_ONE additive blend
+// so WebGL2 / OpenGL3 point lights match Forward+ single-pass linear accumulation & 3-band toon falloff.
+vec3 mv_compat_point_radiance(vec3 base_lin, vec3 add_lin) {
+#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
+	vec3 b = max(base_lin, vec3(0.02));
+	vec3 delta_srgb = max(mv_lin_to_srgb(b + max(add_lin, vec3(0.0))) - mv_lin_to_srgb(b), vec3(0.0));
+	return mv_srgb_to_lin(delta_srgb);
+#else
+	return add_lin;
+#endif
+}
+
 float mv_bayer4x4_unit(ivec2 sp) {
 	int x = sp.x & 3;
 	int y = sp.y & 3;

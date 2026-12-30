@@ -12,6 +12,7 @@ const P = preload("res://scripts/voxel_character/voxel_patterns.gd")
 const Atlas = preload("res://scripts/voxel_character/voxel_clover_atlas.gd")
 const Wardrobe = preload("res://scripts/voxel_character/voxel_wardrobe.gd")
 const PaintBook = preload("res://scripts/voxel_character/voxel_paint_book.gd")
+const Bridge = preload("res://scripts/voxel_character/voxel_recipe_bridge.gd")
 
 const U := 0.125 # Exact VoxelPatchMesh.UNIT_M
 const MANNEQUIN_SKIN := Color("#EFE4D2")
@@ -1497,6 +1498,38 @@ static func get_wardrobe_thumb(slot: String, idx: int, dye_hex: String = "", cli
 		})
 		_schedule_queue_drain()
 	return _get_placeholder_tex()
+
+
+static func get_garment_thumb(slot: String, gid: String, dye: int = 0) -> ImageTexture:
+	if gid.is_empty():
+		return null
+	var dye_hex := Bridge._color_hex_from_maker(dye, false)
+	match slot:
+		"outfit":
+			if not Bridge.OUTFIT_ID_TO_TOP.has(gid):
+				return null
+			return get_wardrobe_thumb("top", int(Bridge.OUTFIT_ID_TO_TOP[gid]), dye_hex)
+		"bottom":
+			if not Bridge.BOTTOM_ID_TO_VOXEL.has(gid):
+				return null
+			return get_wardrobe_thumb("bottom", int(Bridge.BOTTOM_ID_TO_VOXEL[gid]), dye_hex)
+		"shoes":
+			if not Bridge.SHOES_ID_TO_VOXEL.has(gid):
+				return null
+			return get_wardrobe_thumb("shoes", int(Bridge.SHOES_ID_TO_VOXEL[gid]), dye_hex)
+		"hat":
+			if not Bridge.HAT_ID_TO_VOXEL.has(gid):
+				return null
+			return get_wardrobe_thumb("hat", int(Bridge.HAT_ID_TO_VOXEL[gid]), dye_hex)
+		"back":
+			if not Bridge.BACK_ID_TO_VOXEL.has(gid):
+				return null
+			return get_wardrobe_thumb("back", int(Bridge.BACK_ID_TO_VOXEL[gid]), "")
+		"glasses":
+			return get_wardrobe_thumb("pin", 2, "", "pin_clover", "", gid)
+		"clip":
+			return get_wardrobe_thumb("pin", 1, "", gid, dye_hex, "glasses_round")
+	return null
 
 
 # =============================================================================

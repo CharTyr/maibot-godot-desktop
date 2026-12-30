@@ -426,11 +426,17 @@ void light() {
 			vec3 warm_pal = texelFetch(palette_tex, ivec2(lit_step, v_ramp_row), 0).rgb;
 #if CURRENT_RENDERER == RENDERER_COMPATIBILITY
 			warm_pal = mv_srgb_to_lin(warm_pal);
-#endif
+			// Apply soft-knee Reinhard in reflected radiance BEFORE dividing by ALBEDO so dark palette rows never shift blue/magenta!
+			vec3 rad = warm_pal * v_paper_tint * LIGHT_COLOR * (band * 0.76);
+			vec3 rolled = rad / (vec3(1.0) + rad * 0.88);
+			vec3 base_pal = mv_srgb_to_lin(texelFetch(palette_tex, ivec2(1, v_ramp_row), 0).rgb) * v_paper_tint * mv_srgb_to_lin(night_tint);
+			DIFFUSE_LIGHT += mv_compat_point_radiance(base_pal, rolled) / max(ALBEDO, vec3(0.02));
+#else
 			// Apply soft-knee Reinhard in reflected radiance BEFORE dividing by ALBEDO so dark palette rows never shift blue/magenta!
 			vec3 rad = warm_pal * v_paper_tint * LIGHT_COLOR * (band * 0.76);
 			vec3 rolled = rad / (vec3(1.0) + rad * 0.88);
 			DIFFUSE_LIGHT += rolled / max(ALBEDO, vec3(0.02));
+#endif
 		}
 	}
 }

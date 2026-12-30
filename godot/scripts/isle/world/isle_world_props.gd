@@ -1705,7 +1705,7 @@ func _get_island_flag_shader() -> Shader:
 	var sh := Shader.new()
 	sh.code = """
 shader_type spatial;
-render_mode cull_disabled;
+render_mode cull_disabled, fog_disabled;
 
 uniform sampler2D flag_tex : source_color, filter_nearest, repeat_disable;
 uniform float wind_speed = 4.6;

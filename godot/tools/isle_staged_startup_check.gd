@@ -236,6 +236,27 @@ func _run() -> void:
 	_check(await _wait_for_boot(thost2), "P1-2: Background preview completes after mid-handoff delete")
 	_check(not thost2.isle_kernel.tile_map.is_lake() and thost2.isle_kernel.get_startup_dock_preview_actors().is_empty(), "P1-2: Handoff reconciles deleted slot to empty Ocean Island with 0 dock residents")
 	_check(String(thost2._startup_ui.title_screen.get_layout_audit().get("primary_label", "")) == "开启新家园", "P1-2: TitleScreen CTA matches empty save state after handoff")
+	var dyn_slices: Array[Dictionary] = thost2._collect_startup_shader_slices()
+	var saw_water_s := false
+	var saw_grass_s := false
+	var saw_toon_s := false
+	var saw_std_s := false
+	var saw_air_s := false
+	for sl in dyn_slices:
+		var sm: Variant = sl.get("mat", null)
+		if sm is StandardMaterial3D:
+			saw_std_s = true
+		elif sm is ShaderMaterial and (sm as ShaderMaterial).shader != null:
+			var rp: String = (sm as ShaderMaterial).shader.resource_path
+			if rp.ends_with("acnh_water.gdshader"):
+				saw_water_s = true
+			elif rp.ends_with("meadow_grass.gdshader"):
+				saw_grass_s = true
+			elif rp.ends_with("toon_palette_opaque.gdshader"):
+				saw_toon_s = true
+			elif rp.ends_with("weather_particle.gdshader"):
+				saw_air_s = true
+	_check(saw_water_s and saw_grass_s and saw_toon_s and saw_std_s and saw_air_s, "Dynamic dock warmup discovers water, grass, toon, buoy StandardMaterial3D and AirWeatherParticles")
 	thost2.free()
 	await process_frame
 

@@ -307,6 +307,7 @@ func _start_with_selector(args: PackedStringArray) -> void:
 		if result.get("ok", false) and do_web_shader_warm:
 			if not await _warm_startup_shaders_staged(tree):
 				return
+			_mark_boot_stage("warmup_shaders_done")
 	if not result.get("ok", false):
 		_startup_3d_paused = false
 		_sync_sub_viewport_update_mode()
@@ -330,33 +331,260 @@ func _report_staged_progress(frac: float) -> void:
 			_startup_ui.title_screen.call("set_staged_boot_progress", frac)
 
 
+static func _aabb_intersects_frustum(planes: Array[Plane], aabb: AABB) -> bool:
+	for pl in planes:
+		var n := pl.normal
+		var px := aabb.position.x if n.x > 0.0 else aabb.end.x
+		var py := aabb.position.y if n.y > 0.0 else aabb.end.y
+		var pz := aabb.position.z if n.z > 0.0 else aabb.end.z
+		if pl.distance_to(Vector3(px, py, pz)) > 0.0:
+			return false
+	return true
+
+
+static func _warmup_material_key(mat: Material) -> String:
+	if mat == null:
+		return "default"
+	if mat is ShaderMaterial:
+		var sm := mat as ShaderMaterial
+		if sm.shader == null:
+			return ""
+		return "shader:%d" % sm.shader.get_instance_id()
+	if mat is StandardMaterial3D:
+		var st := mat as StandardMaterial3D
+		return "std:%d:%d:%d:%d:%d:%d:%d:%d" % [
+			st.shading_mode, st.cull_mode, int(st.vertex_color_use_as_albedo),
+			st.transparency, int(st.emission_enabled), int(st.albedo_texture != null),
+			int(st.disable_fog), st.texture_filter
+		]
+	return "mat:%s:%d" % [mat.get_class(), mat.get_instance_id()]
+
+
+static func _warmup_slice_weight(mat: Material) -> int:
+	# Order: tiny shadow-caster first (primes Godot's shared default shadow shader on a cheap frame),
+	# then heaviest shaders (meadow_grass / acnh_water / toon_palette) so trailing lightweight slices
+	# absorb async GPU-process compilation before the real 442x278 SubViewport unpauses.
+	if mat is ShaderMaterial:
+		var sm := mat as ShaderMaterial
+		var rp := sm.shader.resource_path if sm.shader != null else ""
+		if rp.ends_with("meadow_grass.gdshader"):
+			return 20
+		if rp.ends_with("acnh_water.gdshader"):
+			return 30
+		if rp.ends_with("toon_palette_opaque.gdshader") or rp.ends_with("toon_palette.gdshader"):
+			return 40
+		if rp.ends_with("voxel_character.gdshader"):
+			return 45
+		if rp.ends_with("weather_particle.gdshader"):
+			return 50
+		if rp.ends_with("outline_post.gdshader"):
+			return 60
+		return 55
+	return 10
+
+
+func _collect_startup_shader_slices() -> Array[Dictionary]:
+	## Dynamically discovers every unique WebGL2 shader/material + instancing + shadow + OmniLight3D
+	## combination that will be drawn on the first real 442x278 SubViewport frame (camera frustum
+	## plus directional SHADOW_ORTHOGONAL bounding sphere) so the real first frame compiles 0 shaders.
+	if sub_viewport == null or pixel_cam == null:
+		return []
+	var planes: Array[Plane] = pixel_cam.get_frustum()
+	var sun_shadows_on: bool = (sun_light != null and sun_light.is_visible_in_tree() and sun_light.shadow_enabled)
+	var sun_inv := Transform3D.IDENTITY
+	var sun_center_l := Vector3.ZERO
+	var sun_radius: float = 0.0
+	if sun_shadows_on:
+		var far_d := minf(pixel_cam.far, maxf(1.0, sun_light.directional_shadow_max_distance))
+		var half_h := pixel_cam.size * 0.5
+		var vp_aspect := float(maxi(1, sub_viewport.size.x)) / float(maxi(1, sub_viewport.size.y))
+		var half_w := half_h * vp_aspect
+		var center_w := pixel_cam.global_transform * Vector3(0.0, 0.0, -(pixel_cam.near + far_d) * 0.5)
+		sun_radius = center_w.distance_to(pixel_cam.global_transform * Vector3(half_w, half_h, -far_d)) + 2.5
+		sun_inv = sun_light.global_transform.affine_inverse()
+		sun_center_l = sun_inv * center_w
+
+	var active_omnis: Array[Dictionary] = []
+	var air_node: Node = weather_system.get("air_mm_inst") as Node if (weather_system != null) else null
+	var stack: Array[Node] = [sub_viewport]
+	var geom_nodes: Array[GeometryInstance3D] = []
+	while not stack.is_empty():
+		var n: Node = stack.pop_back()
+		if n is Node3D and not (n as Node3D).visible:
+			continue
+		for ch in n.get_children():
+			stack.append(ch)
+		if n is OmniLight3D:
+			var ol := n as OmniLight3D
+			if ol.light_energy > 0.005 and ol.omni_range > 0.05:
+				var r := ol.omni_range
+				var oaabb := AABB(ol.global_position - Vector3(r, r, r), Vector3(r * 2.0, r * 2.0, r * 2.0))
+				if _aabb_intersects_frustum(planes, oaabb):
+					active_omnis.append({"pos": ol.global_position, "range": r, "aabb": oaabb})
+		elif n is GeometryInstance3D:
+			geom_nodes.append(n as GeometryInstance3D)
+
+	var buckets := {}
+	for gi in geom_nodes:
+		var local_aabb := gi.get_aabb()
+		var has_aabb := local_aabb.size != Vector3.ZERO
+		var world_aabb := gi.global_transform * local_aabb if has_aabb else AABB(gi.global_position, Vector3.ZERO)
+		if gi.extra_cull_margin > 0.0:
+			world_aabb = world_aabb.grow(gi.extra_cull_margin)
+		var is_air := (air_node != null and gi == air_node)
+		var in_cam := (gi.extra_cull_margin >= 100.0) or is_air or (has_aabb and _aabb_intersects_frustum(planes, world_aabb))
+		var in_shadow := false
+		if sun_shadows_on and gi.cast_shadow != GeometryInstance3D.SHADOW_CASTING_SETTING_OFF:
+			if in_cam:
+				in_shadow = true
+			elif has_aabb:
+				var la: AABB = sun_inv * world_aabb
+				if la.end.x >= sun_center_l.x - sun_radius and la.position.x <= sun_center_l.x + sun_radius \
+						and la.end.y >= sun_center_l.y - sun_radius and la.position.y <= sun_center_l.y + sun_radius \
+						and la.end.z >= sun_center_l.z - sun_radius:
+					in_shadow = true
+		if not in_cam and not in_shadow:
+			continue
+
+		var is_mm := gi is MultiMeshInstance3D
+		var mm_custom := false
+		var mm_colors := false
+		var mats: Array[Material] = []
+		if gi.material_override != null:
+			mats.append(gi.material_override)
+		elif gi is MeshInstance3D:
+			var mi := gi as MeshInstance3D
+			if mi.mesh != null:
+				for si in range(mi.mesh.get_surface_count()):
+					mats.append(mi.get_active_material(si))
+		elif is_mm:
+			var mmi := gi as MultiMeshInstance3D
+			if mmi.multimesh != null:
+				if mmi.multimesh.instance_count <= 0 and not is_air:
+					continue
+				mm_custom = mmi.multimesh.use_custom_data
+				mm_colors = mmi.multimesh.use_colors
+				if mmi.multimesh.mesh != null:
+					for si in range(mmi.multimesh.mesh.get_surface_count()):
+						mats.append(mmi.multimesh.mesh.surface_get_material(si))
+		if is_mm and gi.material_override != null:
+			var mmi_ov := gi as MultiMeshInstance3D
+			if mmi_ov.multimesh != null:
+				mm_custom = mmi_ov.multimesh.use_custom_data
+				mm_colors = mmi_ov.multimesh.use_colors
+
+		var hits_omni := false
+		if in_cam and not active_omnis.is_empty():
+			for od in active_omnis:
+				if (od["aabb"] as AABB).intersects(world_aabb):
+					hits_omni = true
+					break
+
+		for m in mats:
+			if m == null:
+				continue
+			var key := _warmup_material_key(m)
+			if key.is_empty():
+				continue
+			if not buckets.has(key):
+				buckets[key] = {
+					"mat": m,
+					"weight": _warmup_slice_weight(m),
+					"in_cam": false,
+					"reg": false,
+					"inst": false,
+					"inst_custom": false,
+					"inst_colors": false,
+					"sh_reg": false,
+					"sh_inst": false,
+					"omni_reg": false,
+					"unlit_reg": false,
+					"omni_inst": false,
+					"unlit_inst": false,
+				}
+			var b: Dictionary = buckets[key]
+			if in_cam:
+				b["in_cam"] = true
+				if is_mm:
+					b["inst"] = true
+					b["inst_custom"] = bool(b["inst_custom"]) or mm_custom
+					b["inst_colors"] = bool(b["inst_colors"]) or mm_colors
+					if hits_omni:
+						b["omni_inst"] = true
+					else:
+						b["unlit_inst"] = true
+				else:
+					b["reg"] = true
+					if hits_omni:
+						b["omni_reg"] = true
+					else:
+						b["unlit_reg"] = true
+			if in_shadow:
+				if is_mm:
+					b["sh_inst"] = true
+					b["inst_custom"] = bool(b["inst_custom"]) or mm_custom
+					b["inst_colors"] = bool(b["inst_colors"]) or mm_colors
+				else:
+					b["sh_reg"] = true
+
+	var bucket_list: Array[Dictionary] = []
+	for bk in buckets.keys():
+		bucket_list.append(buckets[bk] as Dictionary)
+	bucket_list.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		return int(a["weight"]) < int(b["weight"])
+	)
+
+	var slices: Array[Dictionary] = []
+	for b in bucket_list:
+		var mat: Material = b["mat"] as Material
+		var has_reg: bool = bool(b["reg"]) or bool(b["sh_reg"])
+		var has_inst: bool = bool(b["inst"]) or bool(b["sh_inst"])
+		if has_reg:
+			var reg_shadow_only: bool = (not bool(b["reg"])) and bool(b["sh_reg"])
+			if reg_shadow_only:
+				slices.append({
+					"mat": mat, "inst": false, "shadow": true, "shadow_only": true,
+					"omni": false, "custom": false, "colors": false,
+				})
+			else:
+				if bool(b["unlit_reg"]) or not bool(b["omni_reg"]):
+					slices.append({
+						"mat": mat, "inst": false, "shadow": bool(b["sh_reg"]), "shadow_only": false,
+						"omni": false, "custom": false, "colors": false,
+					})
+				if bool(b["omni_reg"]):
+					slices.append({
+						"mat": mat, "inst": false, "shadow": bool(b["sh_reg"]) and not bool(b["unlit_reg"]), "shadow_only": false,
+						"omni": true, "custom": false, "colors": false,
+					})
+		if has_inst:
+			var inst_shadow_only: bool = (not bool(b["inst"])) and bool(b["sh_inst"])
+			if inst_shadow_only:
+				slices.append({
+					"mat": mat, "inst": true, "shadow": true, "shadow_only": true,
+					"omni": false, "custom": bool(b["inst_custom"]), "colors": bool(b["inst_colors"]),
+				})
+			else:
+				if bool(b["unlit_inst"]) or not bool(b["omni_inst"]):
+					slices.append({
+						"mat": mat, "inst": true, "shadow": bool(b["sh_inst"]), "shadow_only": false,
+						"omni": false, "custom": bool(b["inst_custom"]), "colors": bool(b["inst_colors"]),
+					})
+				if bool(b["omni_inst"]):
+					slices.append({
+						"mat": mat, "inst": true, "shadow": bool(b["sh_inst"]) and not bool(b["unlit_inst"]), "shadow_only": false,
+						"omni": true, "custom": bool(b["inst_custom"]), "colors": bool(b["inst_colors"]),
+					})
+	return slices
+
+
 func _warm_startup_shaders_staged(tree: SceneTree) -> bool:
-	## Compiles the dock-vista WebGL2 shader programs ONE shader per browser frame on a tiny 4x4
-	## SubViewport matching the exact dock lighting (directional sun, zero stray campfire OmniLight3D)
-	## so slow ANGLE D3D11/FXC backends never freeze the browser tab in a monolithic 50-shader burst.
+	## Compiles every dock-vista WebGL2 shader variant ONE slice per browser frame on a tiny 4x4
+	## SubViewport matching the exact dock lighting/shadow/OmniLight3D pipeline so slow ANGLE
+	## D3D11/FXC backends never freeze the browser tab on the first real 442x278 frame.
 	if isle_kernel == null or not is_instance_valid(isle_kernel):
 		return false
-	var tc: Variant = isle_kernel.get("terrain_chunks")
-	var slices: Array[Dictionary] = []
-	if outline_quad != null and outline_quad.material_override != null:
-		slices.append({"mat": outline_quad.material_override, "shadow": false, "inst": false, "name": "outline_post"})
-	if catalog != null:
-		var pal_mat: Material = catalog.get_surface_material("palette", "warm", {}, false)
-		if pal_mat != null:
-			slices.append({"mat": pal_mat, "shadow": true, "inst": true, "name": "toon_palette_opaque"})
-	if tc != null and tc.get("mat_water") is Material:
-		slices.append({"mat": tc.get("mat_water") as Material, "shadow": false, "inst": false, "name": "acnh_water"})
-	if tc != null and tc.get("mat_ground") is Material:
-		slices.append({"mat": tc.get("mat_ground") as Material, "shadow": true, "inst": false, "name": "meadow_grass"})
-	if isle_kernel.has_method("get_startup_dock_preview_actors"):
-		var dock_actors: Variant = isle_kernel.call("get_startup_dock_preview_actors")
-		if dock_actors is Array and not (dock_actors as Array).is_empty():
-			var rig_sc: Variant = load("res://scripts/voxel_character/voxel_actor_rig.gd")
-			if rig_sc != null and rig_sc.get("PaintShader") is Shader:
-				var actor_mat := ShaderMaterial.new()
-				actor_mat.shader = rig_sc.get("PaintShader") as Shader
-				actor_mat.set_shader_parameter("solid", true)
-				slices.append({"mat": actor_mat, "shadow": true, "inst": false, "name": "voxel_character"})
+	var slices := _collect_startup_shader_slices()
 	if slices.is_empty():
 		return true
 
@@ -364,11 +592,11 @@ func _warm_startup_shaders_staged(tree: SceneTree) -> bool:
 	warm_vp.name = "StagedShaderWarmup"
 	warm_vp.size = Vector2i(4, 4)
 	warm_vp.own_world_3d = true
-	warm_vp.msaa_3d = Viewport.MSAA_DISABLED
-	warm_vp.screen_space_aa = Viewport.SCREEN_SPACE_AA_DISABLED
-	warm_vp.use_taa = false
-	warm_vp.use_debanding = false
-	warm_vp.positional_shadow_atlas_size = 0
+	warm_vp.msaa_3d = sub_viewport.msaa_3d if sub_viewport != null else Viewport.MSAA_DISABLED
+	warm_vp.screen_space_aa = sub_viewport.screen_space_aa if sub_viewport != null else Viewport.SCREEN_SPACE_AA_DISABLED
+	warm_vp.use_taa = sub_viewport.use_taa if sub_viewport != null else false
+	warm_vp.use_debanding = sub_viewport.use_debanding if sub_viewport != null else false
+	warm_vp.positional_shadow_atlas_size = sub_viewport.positional_shadow_atlas_size if sub_viewport != null else 0
 	warm_vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
 	add_child(warm_vp)
 
@@ -384,55 +612,91 @@ func _warm_startup_shaders_staged(tree: SceneTree) -> bool:
 		var we := WorldEnvironment.new()
 		we.environment = world_env.environment.duplicate(false)
 		warm_vp.add_child(we)
-	if sun_light != null:
+	if sun_light != null and sun_light.is_visible_in_tree():
 		var sun := DirectionalLight3D.new()
 		sun.rotation_degrees = sun_light.rotation_degrees
 		sun.light_color = sun_light.light_color
 		sun.light_energy = sun_light.light_energy
 		sun.shadow_enabled = sun_light.shadow_enabled
-		sun.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL
+		sun.directional_shadow_mode = sun_light.directional_shadow_mode
 		sun.directional_shadow_max_distance = 8.0
 		warm_vp.add_child(sun)
+	var warm_omni := OmniLight3D.new()
+	warm_omni.position = Vector3(0.0, 0.0, 0.8)
+	warm_omni.omni_range = 3.0
+	warm_omni.light_energy = 1.0
+	warm_omni.shadow_enabled = false
+	warm_omni.visible = false
+	warm_vp.add_child(warm_omni)
 
 	var quad := QuadMesh.new()
 	quad.size = Vector2(0.8, 0.8)
-	var batch := MultiMesh.new()
-	batch.transform_format = MultiMesh.TRANSFORM_3D
-	batch.mesh = quad
-	batch.instance_count = 1
-	batch.set_instance_transform(0, Transform3D.IDENTITY)
-
-	var active_nodes: Array[Node] = []
+	var mm_cache := {}
+	var active_node: Node = null
 	var ok := true
 	for i in range(slices.size()):
-		for an in active_nodes:
-			if is_instance_valid(an):
-				if an.get_parent() == warm_vp:
-					warm_vp.remove_child(an)
-				an.free()
-		active_nodes.clear()
+		if active_node != null and is_instance_valid(active_node):
+			if active_node.get_parent() == warm_vp:
+				warm_vp.remove_child(active_node)
+			active_node.free()
+			active_node = null
 		var sl: Dictionary = slices[i]
 		var mat: Material = sl["mat"] as Material
-		var mi := MeshInstance3D.new()
-		mi.mesh = quad
-		mi.material_override = mat
-		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if bool(sl["shadow"]) else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		mi.position = Vector3(0.0, 0.0, 0.2)
-		warm_vp.add_child(mi)
-		active_nodes.append(mi)
+		var shadow_mode := GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		if bool(sl["shadow_only"]):
+			shadow_mode = GeometryInstance3D.SHADOW_CASTING_SETTING_SHADOWS_ONLY
+		elif bool(sl["shadow"]):
+			shadow_mode = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+		warm_omni.visible = bool(sl["omni"])
 		if bool(sl["inst"]):
+			var mm_key := "%d:%d" % [int(bool(sl["custom"])), int(bool(sl["colors"]))]
+			var batch: MultiMesh
+			if mm_cache.has(mm_key):
+				batch = mm_cache[mm_key] as MultiMesh
+			else:
+				batch = MultiMesh.new()
+				batch.transform_format = MultiMesh.TRANSFORM_3D
+				batch.use_custom_data = bool(sl["custom"])
+				batch.use_colors = bool(sl["colors"])
+				batch.mesh = quad
+				batch.instance_count = 1
+				batch.set_instance_transform(0, Transform3D.IDENTITY)
+				if batch.use_custom_data:
+					batch.set_instance_custom_data(0, Color(0.5, 0.5, 0.5, 1.0))
+				if batch.use_colors:
+					batch.set_instance_color(0, Color(1.0, 1.0, 1.0, 1.0))
+				mm_cache[mm_key] = batch
 			var mmi := MultiMeshInstance3D.new()
 			mmi.multimesh = batch
 			mmi.material_override = mat
-			mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if bool(sl["shadow"]) else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-			mmi.position = Vector3(0.0, 0.0, 0.0)
+			mmi.cast_shadow = shadow_mode
+			mmi.position = Vector3(0.0, 0.0, 0.1)
 			warm_vp.add_child(mmi)
-			active_nodes.append(mmi)
+			active_node = mmi
+		else:
+			var mi := MeshInstance3D.new()
+			mi.mesh = quad
+			mi.material_override = mat
+			mi.cast_shadow = shadow_mode
+			mi.position = Vector3(0.0, 0.0, 0.2)
+			warm_vp.add_child(mi)
+			active_node = mi
 		warm_vp.render_target_update_mode = SubViewport.UPDATE_ONCE
 		_report_staged_progress(0.81 + 0.10 * float(i + 1) / float(slices.size()))
 		if not await _next_startup_turn(tree) or _commit_startup_choice():
 			ok = false
 			break
+		# Give Chrome's GPU process one pure-2D breather frame after the heaviest shaders so
+		# main-thread terminal animation & skip input stay responsive without blocking GL syncs.
+		var w := _warmup_slice_weight(mat)
+		if w == 20 or w == 30:
+			if not await _next_startup_turn(tree) or _commit_startup_choice():
+				ok = false
+				break
+	if active_node != null and is_instance_valid(active_node):
+		if active_node.get_parent() == warm_vp:
+			warm_vp.remove_child(active_node)
+		active_node.free()
 	if is_instance_valid(warm_vp):
 		warm_vp.queue_free()
 	return ok

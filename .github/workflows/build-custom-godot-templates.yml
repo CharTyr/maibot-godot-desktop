@@ -46,7 +46,7 @@ jobs:
 
       - name: Validate custom.py syntax
         run: |
-          python3 -c "import ast; ast.parse(open('valley/tools/godot_templates/custom.py').read()); print('CUSTOM_PY_OK')"
+          python3 -c "import ast; ast.parse(open('tools/godot_templates/custom.py').read()); print('CUSTOM_PY_OK')"
 
       - name: Set up Python & SCons
         uses: actions/setup-python@v5
@@ -72,7 +72,7 @@ jobs:
         run: |
           emcc --version
           scons platform=web target=template_release threads=no lto=full \
-            custom_py="${GITHUB_WORKSPACE}/valley/tools/godot_templates/custom.py" \
+            custom_py="${GITHUB_WORKSPACE}/tools/godot_templates/custom.py" \
             -j"$(nproc)"
 
       - name: Package web_nothreads_release.zip & compare WASM size
@@ -143,7 +143,7 @@ jobs:
         working-directory: godot-src
         run: |
           scons platform=macos target=template_release arch="${{ matrix.arch }}" lto=full \
-            custom_py="${GITHUB_WORKSPACE}/valley/tools/godot_templates/custom.py" \
+            custom_py="${GITHUB_WORKSPACE}/tools/godot_templates/custom.py" \
             -j"$(sysctl -n hw.ncpu)"
 
       - name: Package macos_${{ matrix.arch }}_release.zip (standard Godot .app skeleton)
@@ -193,7 +193,7 @@ jobs:
           # Note: lto=none avoids MinGW-w64 cross-compile LTO linker pitfalls while
           # custom.py (`optimize=size`, `debug_symbols=no`) + strip keep size minimal.
           scons platform=windows target=template_release arch=x86_64 use_mingw=yes lto=none \
-            custom_py="${GITHUB_WORKSPACE}/valley/tools/godot_templates/custom.py" \
+            custom_py="${GITHUB_WORKSPACE}/tools/godot_templates/custom.py" \
             -j"$(nproc)"
 
       - name: Strip & stage windows_release_x86_64.exe
@@ -246,7 +246,7 @@ jobs:
           from pathlib import Path
 
           assets_dir = Path("release-assets")
-          custom_py = Path("valley/tools/godot_templates/custom.py")
+          custom_py = Path("tools/godot_templates/custom.py")
           godot_ver = os.environ["GODOT_VERSION"]
           official_wasm_bytes = int(os.environ["OFFICIAL_WEB_WASM_BYTES"])
 
@@ -314,7 +314,7 @@ jobs:
           cat > release-notes.md <<EOF
           ## MaiValley Trimmed Godot ${GODOT_VERSION} Export Templates
 
-          Built from \`valley/tools/godot_templates/custom.py\` (fallback TextServer, 0-ref modules stripped, \`optimize=size\`).
+          Built from \`tools/godot_templates/custom.py\` (fallback TextServer, 0-ref modules stripped, \`optimize=size\`).
 
           - \`web_nothreads_release.zip\`: Single-threaded WebGL2 release template
           - \`macos_arm64_release.zip\`: macOS Apple Silicon release template

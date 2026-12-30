@@ -7,7 +7,7 @@
         "rule": "wide-tracking",
         "value": "*",
         "files": [
-          "valley/web/shell.html"
+          "web/shell.html"
         ],
         "createdAt": "2026-12-26T17:13:37.181Z",
         "reason": "Codex: 加载台像素字体与重新加载键沿用 valley_pocket_ui_theme.gd 的 spacing_glyph = 1 和 bake_brand_ui_assets.py 的 1 px 字距。"
@@ -16,7 +16,7 @@
         "rule": "cream-palette",
         "value": "*",
         "files": [
-          "valley/web/shell.html"
+          "web/shell.html"
         ],
         "createdAt": "2026-12-26T17:13:37.217Z",
         "reason": "Codex: 加载台背景 #EDE4D3 与 project.godot 的 boot_splash/bg_color 和 phase_progress.md 第 14 项的启动配色一致。"

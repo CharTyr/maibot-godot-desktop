@@ -62,7 +62,7 @@ jobs:
           if [ "${USE_CUSTOM}" = "false" ]; then
             EXTRA_ARGS="--official-only"
           fi
-          python3 valley/tools/build_desktop_release.py prepare-macos-template \
+          python3 tools/build_desktop_release.py prepare-macos-template \
             --cache-dir .macos-build-cache \
             --godot-version "${GODOT_VERSION}" \
             --repo "${GITHUB_REPOSITORY}" \
@@ -72,7 +72,7 @@ jobs:
       - name: Export MaiValley macOS arm64 & x86_64
         run: |
           mkdir -p upload-macos
-          python3 valley/tools/build_macos_app.py \
+          python3 tools/build_macos_app.py \
             --arch arm64 \
             --godot-bin "${GODOT_BIN}" \
             --godot-version "${GODOT_VERSION}" \
@@ -80,7 +80,7 @@ jobs:
             --out-dir dist-macos-arm64
           cp dist-macos-arm64/MaiValley-macos-arm64.zip upload-macos/MaiValley-macOS-arm64.zip
 
-          python3 valley/tools/build_macos_app.py \
+          python3 tools/build_macos_app.py \
             --arch x86_64 \
             --godot-bin "${GODOT_BIN}" \
             --godot-version "${GODOT_VERSION}" \
@@ -114,14 +114,14 @@ jobs:
           import os
           from pathlib import Path
           import sys
-          sys.path.insert(0, "valley/tools")
+          sys.path.insert(0, "tools")
           import build_desktop_release as bdr
 
           tag = os.environ.get("INPUT_TAG", "").strip()
           if not tag and os.environ.get("GITHUB_REF_TYPE") == "tag":
               tag = os.environ.get("GITHUB_REF_NAME", "").strip()
           if not tag:
-              _, proj_ver = bdr.read_project_version(Path("valley/godot"))
+              _, proj_ver = bdr.read_project_version(Path("godot"))
               tag = proj_ver if proj_ver.startswith("v") else f"v{proj_ver}"
           version = bdr.sanitize_version_token(tag)
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
@@ -139,7 +139,7 @@ jobs:
           if [ "${USE_CUSTOM}" = "false" ]; then
             EXTRA_ARGS="--no-custom-template"
           fi
-          python3 valley/tools/build_desktop_release.py export-windows \
+          python3 tools/build_desktop_release.py export-windows \
             --install-godot-if-missing \
             --godot-version "${GODOT_VERSION}" \
             --repo "${GITHUB_REPOSITORY}" \
@@ -150,7 +150,7 @@ jobs:
 
       - name: Export standalone cross-platform MaiValley-data-${{ steps.meta.outputs.release_version }}.pck
         run: |
-          python3 valley/tools/build_desktop_release.py export-pck \
+          python3 tools/build_desktop_release.py export-pck \
             --install-godot-if-missing \
             --godot-version "${GODOT_VERSION}" \
             --version "${{ steps.meta.outputs.release_version }}" \
@@ -162,7 +162,7 @@ jobs:
           python3 - <<'PY'
           from pathlib import Path
           import sys
-          sys.path.insert(0, "valley/tools")
+          sys.path.insert(0, "tools")
           import build_resident_agent
 
           out = build_resident_agent.build(Path("upload-win-pck/MaiValley-Agent.zip"))
@@ -203,20 +203,20 @@ jobs:
           RELEASE_TAG="$(python3 - <<'PY'
           import os, sys
           from pathlib import Path
-          sys.path.insert(0, "valley/tools")
+          sys.path.insert(0, "tools")
           import build_desktop_release as bdr
 
           tag = os.environ.get("INPUT_TAG", "").strip()
           if not tag and os.environ.get("GITHUB_REF_TYPE") == "tag":
               tag = os.environ.get("GITHUB_REF_NAME", "").strip()
           if not tag:
-              _, proj_ver = bdr.read_project_version(Path("valley/godot"))
+              _, proj_ver = bdr.read_project_version(Path("godot"))
               tag = proj_ver if proj_ver.startswith("v") else f"v{proj_ver}"
           print(bdr.sanitize_version_token(tag))
           PY
           )"
 
-          python3 valley/tools/build_desktop_release.py build-manifest \
+          python3 tools/build_desktop_release.py build-manifest \
             --dist-dir release-dist \
             --version "${RELEASE_TAG}" \
             --release-tag "${RELEASE_TAG}" \

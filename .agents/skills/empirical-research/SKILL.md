@@ -43,22 +43,22 @@ description: >-
 
 ```sh
 # 1. 按改动面单点秒测机械契约（M1 纯黑 | M2 视口/字体/WebGL2 | M4 三端动词/色带 | M5 .uid/存档链/禁词 | M6 反Slop/字号/双层图标 | M8 配表/0耐久/MODAL_DEFS/Web原生API守卫）
-python3 valley/tools/lint_valley_contracts.py --no-godot --only M6
+python3 tools/lint_valley_contracts.py --no-godot --only M6
 
 # 2. Web 壳层触控/焦点/反截断 & .gzp <24MiB 分片缓存 & 脚步声 .fstep 无损核验
-node valley/tools/web_shell_check.cjs
-python3 -m unittest valley/tools/test_web_pages_chunk_cache.py
-python3 valley/tools/pack_footsteps_zstd.py --verify
+node tools/web_shell_check.cjs
+python3 -m unittest tools/test_web_pages_chunk_cache.py
+python3 tools/pack_footsteps_zstd.py --verify
 
 # 3. 网关 WS 中继/SDK/MaiBot 单测（对接远端服务前先做 Step 0 真实端点最小握手验证）
-python3 -m unittest valley/tools/test_ws_relay_and_sdk.py
-pytest valley/tools/maibot_plugin/maivalley_companion/tests
+python3 -m unittest tools/test_ws_relay_and_sdk.py
+pytest tools/maibot_plugin/maivalley_companion/tests
 
 # 4. Harbor Worker / 桌游双端黄金回放 + room_busy 保宽限与弹性限流单测（/tmp 隔离，仓库零 node_modules）
 TMP_W="$(mktemp -d)" && mkdir -p "$TMP_W/tools" "$TMP_W/godot/assets/tabletop" \
-  && cp -R valley/harbor-worker "$TMP_W/harbor-worker" \
-  && cp valley/tools/tabletop_parity_fixtures.json "$TMP_W/tools/" \
-  && cp valley/godot/assets/tabletop/starter_tidebridge.json "$TMP_W/godot/assets/tabletop/" \
+  && cp -R harbor-worker "$TMP_W/harbor-worker" \
+  && cp tools/tabletop_parity_fixtures.json "$TMP_W/tools/" \
+  && cp godot/assets/tabletop/starter_tidebridge.json "$TMP_W/godot/assets/tabletop/" \
   && (cd "$TMP_W/harbor-worker" && npm ci --prefer-offline --silent && npx vitest run) \
   ; rm -rf "$TMP_W"
 ```
@@ -73,7 +73,7 @@ TMP_HOME="$(mktemp -d)"
 OUT_LOG="$TMP_HOME/run.log"
 HOME="$TMP_HOME" XDG_DATA_HOME="$TMP_HOME/d" XDG_CONFIG_HOME="$TMP_HOME/c" XDG_CACHE_HOME="$TMP_HOME/k" \
   /Applications/Godot.app/Contents/MacOS/Godot --headless --audio-driver Dummy \
-  --path valley/godot -s tools/<single_target_check>.gd -- --no-resident-gateway >"$OUT_LOG" 2>&1
+  --path godot -s tools/<single_target_check>.gd -- --no-resident-gateway >"$OUT_LOG" 2>&1
 RC=$?; cat "$OUT_LOG"; grep -q "SCRIPT ERROR" "$OUT_LOG" && exit 1; rm -rf "$TMP_HOME"; exit $RC
 ```
 
@@ -104,12 +104,12 @@ TMP_HOME="$(mktemp -d)" && OUT_DIR="$TMP_HOME/shots" && mkdir -p "$OUT_DIR"
 for RM in forward_plus gl_compatibility; do
   HOME="$TMP_HOME" /Applications/Godot.app/Contents/MacOS/Godot \
     --rendering-method "$RM" --audio-driver Dummy --windowed --resolution 1320x828 \
-    --path valley/godot -s /tmp/mv_single_shot_probe.gd -- \
+    --path godot -s /tmp/mv_single_shot_probe.gd -- \
     --volatile-world --isle-skip-onboarding --no-resident-gateway --harbor-offline \
     --isle-seed=20261223 --isle-sim-utc=1798257600 --out-dir="$OUT_DIR/$RM"
 done
 python3 - "$OUT_DIR" <<'PY'
-import sys; from pathlib import Path; sys.path.insert(0, "valley/tools")
+import sys; from pathlib import Path; sys.path.insert(0, "tools")
 from lint_valley_contracts import load_rgba_png, count_opaque_pure_black
 root = Path(sys.argv[1])
 for fp in sorted((root / "forward_plus").glob("*.png")):
@@ -148,6 +148,6 @@ rm -rf "$TMP_HOME"
 
 ## 第四步：机械门禁棘轮固化（防止历史错误二次返潮）
 
-1. **转成可执行门禁**：把本次验证过的新边界直接补入对应 `valley/godot/tools/*_check.gd`（同步登记进 `valley/tools/build_all.sh`）或 `valley/tools/lint_valley_contracts.py`，严禁只写散文文档不加断言。
-2. **合并前收口验证**：清理后台预览进程与临时快照，跑通 `python3 valley/tools/lint_valley_contracts.py --with-godot`（`7/7 PASS`）与受影响专项回归；前端/Web/着色器改动在真实浏览器 WebGL2 走通端到端交互。
-3. **同步单一真相文档**：若刷新了性能基线或系统配额，以实测代码真值同步更新 [project-goals/SKILL.md](../project-goals/SKILL.md)、[phase_progress.md](../../../valley/docs/phase_progress.md) 与 [valley/AGENTS.md](../../../valley/AGENTS.md)（未修完的既有违背项即时记入 [TODO.md](../../../valley/docs/TODO.md)）。
+1. **转成可执行门禁**：把本次验证过的新边界直接补入对应 `godot/tools/*_check.gd`（同步登记进 `tools/build_all.sh`）或 `tools/lint_valley_contracts.py`，严禁只写散文文档不加断言。
+2. **合并前收口验证**：清理后台预览进程与临时快照，跑通 `python3 tools/lint_valley_contracts.py --with-godot`（`7/7 PASS`）与受影响专项回归；前端/Web/着色器改动在真实浏览器 WebGL2 走通端到端交互。
+3. **同步单一真相文档**：若刷新了性能基线或系统配额，以实测代码真值同步更新 [project-goals/SKILL.md](../project-goals/SKILL.md)、[phase_progress.md](../../../docs/phase_progress.md) 与 [AGENTS.md](../../../AGENTS.md)（未修完的既有违背项即时记入 [TODO.md](../../../docs/TODO.md)）。

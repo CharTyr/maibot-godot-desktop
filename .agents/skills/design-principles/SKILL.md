@@ -6,7 +6,7 @@ description: >-
 
 # MaiValley 真实设计原则（8 条代码铁律与历次纠偏红线）
 
-本技能提炼自 `MaiValley` 全仓 `779` 次提交、PR `#1–#8`、三代原型复盘、`3,172` 行机械契约，以及 GUI 与 Antigravity ACP 超过 `2,100` 轮历史会话中反复打回并收口的真实问题。动手设计、重构或调用 [empirical-research](../empirical-research/SKILL.md) 检验新想法前，逐条核对以下 **8 条真实原则与历史踩坑红线**；详规见 [valley/AGENTS.md](../../../valley/AGENTS.md) 与 [aesthetic-foundation.md](../../../valley/docs/aesthetic-foundation.md)。
+本技能提炼自 `MaiValley` 全仓 `779` 次提交、PR `#1–#8`、三代原型复盘、`3,172` 行机械契约，以及 GUI 与 Antigravity ACP 超过 `2,100` 轮历史会话中反复打回并收口的真实问题。动手设计、重构或调用 [empirical-research](../empirical-research/SKILL.md) 检验新想法前，逐条核对以下 **8 条真实原则与历史踩坑红线**；详规见 [AGENTS.md](../../../AGENTS.md) 与 [aesthetic-foundation.md](../../../docs/aesthetic-foundation.md)。
 
 ---
 

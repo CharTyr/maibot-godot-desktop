@@ -1,25 +1,61 @@
-# Godot 4+ specific ignores
+# Godot 4+ local editor/shader/import cache (DO NOT ignore *.import or *.uid)
+godot/.godot/
 .godot/
 /android/
+*.translation
+godot/export_presets.cfg
 
-# .NET build outputs
+# Build & release outputs and template caches
+/dist/
+/web-dist/
+/macos-dist/
+/desktop-dist/
+/.web-build-cache/
+/.macos-build-cache/
+/.desktop-build-cache/
+builds/
+exports/
+
+# Harbor Cloudflare Worker local artifacts
+harbor-worker/node_modules/
+harbor-worker/.wrangler/
+harbor-worker/dist/
+
+# Local verification render dumps & logs
+/renders/
+results-*/
+*.log
+
+# Blender automatic backup files
+*.blend1
+*.blend2
+*.blend3
+*.blend@
+
+# Python bytecode & virtual environments
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.pytest_cache/
+
+# Archived legacy .NET build outputs
 bin/
 obj/
 .vs/
 
-.idea/
-/dist/
-valley/dist/
-valley/web-dist/
-valley/macos-dist/
-valley/desktop-dist/
-.web-build-cache/
-valley/.web-build-cache/
-.macos-build-cache/
-valley/.macos-build-cache/
-.desktop-build-cache/
-valley/.desktop-build-cache/
-valley/harbor-worker/node_modules/
-valley/harbor-worker/.wrangler/
-valley/harbor-worker/dist/
+# Temporary scratch files
+*.tmp
+/tmp_*
+
+# macOS / Windows / Linux OS metadata & IDE local settings
 .DS_Store
+.AppleDouble
+.LSOverride
+._*
+Thumbs.db
+Desktop.ini
+*~
+.vscode/
+.idea/

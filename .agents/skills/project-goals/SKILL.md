@@ -6,7 +6,7 @@ description: >-
 
 # MaiValley 项目与子系统量化指标账本（当前值 / 目标值与硬红线）
 
-本技能汇总 `MaiValley` 1.0 主线（`valley` 分支，2026-12-30 基线）在 `lint_valley_contracts.py`、`98` 套 `*_check.gd`、实机 GPU 双渲染器与多轮 ACP 试玩验收中锁定的真实量化指标。配合 [empirical-research](../empirical-research/SKILL.md) 评估任何新想法或优化时，以本账本作为 `Before → After` 裁决准绳；演进记录见 [phase_progress.md](../../../valley/docs/phase_progress.md) 与 [TODO.md](../../../valley/docs/TODO.md)。
+本技能汇总 `MaiValley` 1.0 主线（`main` 主分支，2026-12-30 基线）在 `lint_valley_contracts.py`、`98` 套 `*_check.gd`、实机 GPU 双渲染器与多轮 ACP 试玩验收中锁定的真实量化指标。配合 [empirical-research](../empirical-research/SKILL.md) 评估任何新想法或优化时，以本账本作为 `Before → After` 裁决准绳；演进记录见 [phase_progress.md](../../../docs/phase_progress.md) 与 [TODO.md](../../../docs/TODO.md)。
 
 ---
 
@@ -14,8 +14,8 @@ description: >-
 
 | 指标项 | 当前实测值（Current） | 目标值 / 硬红线（Target） | 测量入口 |
 | --- | --- | --- | --- |
-| 机械契约门禁（`M1, M2, M4+M4b, M5+A/B, M6, M7, M8`） | **`7 / 7 PASS`**（`0` errors，静态 `~1 s` / 含 Godot 1-shot 全编译 `~11–13 s`） | **`7 / 7 PASS`**（`0` errors / `0` GDScript `WARNING:` / `0` `Variant :=` 解析错，`< 15 s`） | `python3 valley/tools/lint_valley_contracts.py --with-godot` |
-| Godot 专项回归全集与反假绿防线 | **`98 / 98 PASS`**（`100%`，`BUILD_ALL_JOBS=4` 隔离并行 + 4 串行套 `~529 s`，无 `--fixed-fps 60` 依赖） | **`100% PASS`**（日志 `SCRIPT ERROR == 0` / `0` 静默跳过 / 测试前后 `audio_settings.json` 字节 `1:1`） | `SKIP_BLENDER=1 ./valley/tools/build_all.sh --full` |
+| 机械契约门禁（`M1, M2, M4+M4b, M5+A/B, M6, M7, M8`） | **`7 / 7 PASS`**（`0` errors，静态 `~1 s` / 含 Godot 1-shot 全编译 `~11–13 s`） | **`7 / 7 PASS`**（`0` errors / `0` GDScript `WARNING:` / `0` `Variant :=` 解析错，`< 15 s`） | `python3 tools/lint_valley_contracts.py --with-godot` |
+| Godot 专项回归全集与反假绿防线 | **`98 / 98 PASS`**（`100%`，`BUILD_ALL_JOBS=4` 隔离并行 + 4 串行套 `~529 s`，无 `--fixed-fps 60` 依赖） | **`100% PASS`**（日志 `SCRIPT ERROR == 0` / `0` 静默跳过 / 测试前后 `audio_settings.json` 字节 `1:1`） | `SKIP_BLENDER=1 ./tools/build_all.sh --full` |
 | 存档顶层模块 / 弹窗活性 / 掌机定容 | **`IsleSave v9 = 34` 持久 + `5` 临时 · `MODAL_DEFS = 34`（`34/34` 解析与按钮点击活性全通）· `APPS = 16`（`8+8`）** | **持久模块恒 `== 34`（`M5 Gate A`）· `MODAL_DEFS <= 34`（`0` 动作拼写哑火）· `APPS == 16`（`M8`）** | `lint_valley_contracts.py` · `isle_save_system_check.gd` |
 | 3D 资产网格精度、全 SKU 辨识度与色板定容 | **`169` 资产 / `230` 网格 / `105,753` 三角面 `0` 缺陷；`palette_lookup` `39` 色带 × `5` 阶；工具/服饰/商品/节庆物全独立造型** | **退化面（`area2<=1e-7`）`= 0` · 反法线（`dot<-0.15`）`= 0` · 多偏航角共面 Z-fighting `= 0` · 不同 SKU 同模复刻 `= 0%`** | `godot/tools/audit_r21_meshes.gd` · `isle_voxel_wardrobe_check.gd` · `M4` |
 | 惰性舞台/引用零泄漏、分发包与文档单一真相 | **HA-8 清零 `116` 处惰性 `interior_stage` 泄漏；6 轮切档 `WeakRef` 旧会话/地图残留 `0`；`25` 份 `.md` `0/328` 断链、`0` 外部作品比附词** | **停机懒舞台 `= 0` · 退出 `ObjectDB`/离树子道具残留 `= 0` · `MaiValley-Agent.zip` 字节漂移 `= 0` · 活文档计数偏差与外部 IP 比附词 `= 0`** | `isle_v1_ha_cozy_polish_check.gd` · `isle_save_system_check.gd` · 文档审计脚本 |
@@ -93,7 +93,7 @@ description: >-
 
 | 子系统指标 | 当前实测值（Current） | 目标值 / 硬红线（Target） | 测量入口 |
 | --- | --- | --- | --- |
-| `valley/harbor-worker` 房间服与弹性准入 | **本地 `/tmp` `8/8` 文件（`79/79 PASS`）· 容量 `24`（弹性 `HARBOR_HARD_CAP 2..99` 联动同 IP 限流与客户端同伴池，单帧 `<= 32 KiB` / 路点 `<= 32` / 发言 `0.5/s` / 动作 `8/s`）· `16` 禁摆区 `10,752/10,752` 格 1:1 · 听觉户外 `14.0` 格 / 咖啡馆 `26×20m` `7.2 m`（`28/28` 座射线可点且一屏全览）· 合影 `48` 席+`8–11m` 烟花同框 · `50s` 保位重连 · 共享家具 `<= 2`/人** | **`ping/pong` 零 DO 唤醒 · `room_busy` 误删 `grace_sessions == 0` · 非已连态换装 `404 == 0` · 跨区语音/座位泄漏 `== 0` · 修复并保持 GitHub PR Cloudflare Worker 预览构建 `100%` 绿灯** | `/tmp` `npm run typecheck && npm test` · `verify_harbor_multiplayer_e2e.py` · `isle_harbor_phase5_buildings_check.gd` |
+| `harbor-worker` 房间服与弹性准入 | **本地 `/tmp` `8/8` 文件（`79/79 PASS`）· 容量 `24`（弹性 `HARBOR_HARD_CAP 2..99` 联动同 IP 限流与客户端同伴池，单帧 `<= 32 KiB` / 路点 `<= 32` / 发言 `0.5/s` / 动作 `8/s`）· `16` 禁摆区 `10,752/10,752` 格 1:1 · 听觉户外 `14.0` 格 / 咖啡馆 `26×20m` `7.2 m`（`28/28` 座射线可点且一屏全览）· 合影 `48` 席+`8–11m` 烟花同框 · `50s` 保位重连 · 共享家具 `<= 2`/人** | **`ping/pong` 零 DO 唤醒 · `room_busy` 误删 `grace_sessions == 0` · 非已连态换装 `404 == 0` · 跨区语音/座位泄漏 `== 0` · 修复并保持 GitHub PR Cloudflare Worker 预览构建 `100%` 绿灯** | `/tmp` `npm run typecheck && npm test` · `verify_harbor_multiplayer_e2e.py` · `isle_harbor_phase5_buildings_check.gd` |
 | 实时串门（`IsleHomeVisit` V1–V4）隐私、双时钟与共装对账 | **公开根清单 `< 2,048 B`（首建 `<= 48` 分包）· CAS `POST /blobs/missing`（`<=60`/批，`<=4` 并发，`45s`）· 单客 `3` 档权限 · 协同半径 `<= 3.5` 格 · 跨区双向旋转承托 + 访客 `placed_by_fp` 归属 + 双端 `SIGKILL` 对账全绿** | **隐私审计 `177 / 177 PASS`（`0` 私钥/档案/私仓/信件/钱包外泄）· 跨时区跨 `05:00` 污染访客本岛日历/捕获记录 `== 0` · 协助档伐倒房主树 `== 0` · 反向大桌覆盖活跃桌游放行 `== 0` · 孤品唯一赢家** | `isle_home_visit_{session,snapshot_privacy,permissions,commerce_bulletin}_check.gd` · `verify_home_visit_multiplayer_e2e.py` |
 | UGC 棋牌桌游双端一致性、真 UI 联调与两阶段防丢礼 | **Godot ↔ TS `6 / 6` 黄金回放逐帧一致 · 真 UI 挂载联机 E2E `31 / 31 PASS` · 每盒 `<= 8` 游戏 / `<= 4+4` 分包（`<= 24 KB`） / `<= 256` 实例 / `<= 48` 规则 / `64` 步回滚 · 3D 棋盘 `MultiMesh 198 → 17` 节点 · 两阶段持久待交付表（`128` 幂等 + GC 白名单）** | **双端回放分歧 `== 0` · 断流重启赠礼丢失与退化木凳 `== 0` · `play_only` 原哈希公开 CAS 恒 `404` · 旁观暗牌外泄 `== 0` · 离线自治抢占在线 Agent 回合 `== 0`** | `isle_tabletop_{core,ui_and_harbor,agent}_check.gd` · `verify_tabletop_harbor_e2e.py` |
 

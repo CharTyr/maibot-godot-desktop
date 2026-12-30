@@ -376,7 +376,7 @@ MCP 工具型宿主主动接管会话，通过 `wait_action` 或 `wait_event` �
 
 | 原规划项 | 当前状态 | 对应实现与回归 |
 |---|---|---|
-| 独立正式开局与露营成长 | **已完成** | 正式开局隔离开发场景（仅 `--dev-mode` / `--dev-scene=N` 访问），提供 4 套荒岛格局、4 阶段动森式登岛仪式、可进出露营帐篷、10 项「岛上小事」与 800 币原地升级晴窗小屋；新档从空手帐与无预设台词起步（`formal_start_check`、`onboarding_camping_check`、`camping_upgrade_check`）。 |
+| 独立正式开局与露营成长 | **已完成** | 正式开局隔离开发场景（仅 `--dev-mode` / `--dev-scene=N` 访问），提供 4 套荒岛格局、4 阶段轻休闲登岛仪式、可进出露营帐篷、10 项「岛上小事」与 800 币原地升级晴窗小屋；新档从空手帐与无预设台词起步（`formal_start_check`、`onboarding_camping_check`、`camping_upgrade_check`）。 |
 | 轻触、选中、指令与伙伴卡分离 | **已完成** | 左键轻触仅回应并选中（不打断阅读与落座），点头像开伙伴卡，右键轻点开动作菜单、`Shift` + 右键追加队列并显示世界编号标点，右键拖动转视角（`resident_touch_check`、`action_queue_check`、`consumer_ux_check`）。 |
 | 真实物品账本与持久手帐 | **已完成** | `valley_item_ledger.gd` 统一管理独立 `item_id`、8 种位置与 `<=3` 层容器；`valley_journal_ledger.gd` 按真实动作与结果持久化并合并同次阅读进度，支持本角色 / 全岛 / 收藏视角（`book_item_check`、`item_ownership_check`、`reading_cycle_check`、`journal_facts_check`）。 |
 | 核心生活玩法与经济闭环 | **已完成** | 严格工具前置（鱼竿/洒水壶）、6 拍垂钓/池塘放养/共享图鉴、前向落果采集、菜地生长、篝火与灶台烹饪、冷菜复热与餐桌围坐共餐、5 分类杂货摊与再购、暖浅色自有物品装修台与纯视觉光线预览、1:1 现实时钟/确定性天气与 4 种自然奇观（`fishing_check`、`garden_check`、`cooking_check`、`cohabitation_check`、`economy_check`、`owned_decor_check`、`gameplay_loops_3d_check`、`world_clock_check`、`lighting_preview_check`）。 |

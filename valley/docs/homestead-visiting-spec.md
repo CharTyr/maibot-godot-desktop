@@ -78,7 +78,7 @@
   - 家园元信息：`island_name`、`hemisphere`、当前时钟偏移/季节快照与确定性天气种子、`landmarks`（含 `gen_params`、码头/广场/建筑锚点、动态 `river_mouths`）、`town_hall`（岛旗 `16×16` 像素、16 拍岛歌、当前生效条例 `active_ordinance`）。
   - 地形与基建：`112×96` 4 张网格（`ground` / `height` / `path` / `chamfer`）、`bridges`、`ramps`。
   - 建筑与室内：主角住宅外立面与各室公开布局（房间尺寸、壁纸地板、顶灯/窗帘开关、室内陈设列表并剥离储物柜内部物品）、搭档小屋位置/五室陈列架实时库存快照（含售罄状态与展位价格）、自家咖啡馆位置。
-  - 户外物体与生态：`tile_map.placements`（户外家具、栅栏门开关态、`host_pid` 桌面承物子槽位、桥梁/坡道家具，保留 `meta.locked` 作为客户端只读提示）、`trees`（树种、4 阶树龄、`growth_locked`、挂果态）、`flora_genetics`（花色与湿润态）、`farming`（作物阶段与干湿土态）、`rocks_dig`（矿石位与 `cleared_ambient_flora`）、`gyroids`。
+  - 户外物体与生态：`tile_map.placements`（户外家具、栅栏门开关态、`host_pid` 桌面承物子槽位、桥梁/坡道家具，保留 `meta.locked` 作为客户端只读提示）、`trees`（树种、4 阶树龄、挂果态）、`flora_genetics`（花色与湿润态）、`farming`（作物阶段与干湿土态）、`rocks_dig`（矿石位与 `cleared_ambient_flora`）、`gyroids`。
   - 创作与角色外观引用：场上实际引用到的 `designs`（铺地/岛旗/路标/摊棚图案）、`ugc_registry` 木雕蓝图哈希、`tabletop_boxes` 公开摘要哈希（若为 `play_only` 严格不传编辑源包）、房主主角与搭档的公开名片字段及 `VoxelPaintBook` 外观哈希。
   - 广场公告栏：`mailbox.bulletin_notes` 公开便签列表。
 - **物理剔除字段（绝对黑名单）**：

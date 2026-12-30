@@ -1,10 +1,10 @@
 # MaiValley 还要决定的玩法
 
-2026-12-29 · [已确认的玩法](maivalley-gameplay.md)单独维护。以下仅保留 1.0 主线尚未最终拍板或需实机继续验证的议题；已全量落地的公共海港（Phase 1–6）、UGC 棋牌桌游与实时串门（V1–V4）规格已归位至 [maivalley-gameplay.md](maivalley-gameplay.md)、[homestead-visiting-spec.md](homestead-visiting-spec.md) 与 [acnh_phase_progress.md](acnh_phase_progress.md)。
+2026-12-29 · [已确认的玩法](maivalley-gameplay.md)单独维护。以下仅保留 1.0 主线尚未最终拍板或需实机继续验证的议题；已全量落地的公共海港（Phase 1–6）、UGC 棋牌桌游与实时串门（V1–V4）规格已归位至 [maivalley-gameplay.md](maivalley-gameplay.md)、[homestead-visiting-spec.md](homestead-visiting-spec.md) 与 [phase_progress.md](phase_progress.md)。
 
 ### 仍需实机确认的体验目标
 
-前台连续移镜以 60 FPS 为基础目标，高刷新设备追加 120 FPS 目标。按设备记录首访、复走、缩放及一分钟长测的绘制间隔、卡顿次数和失焦情况。测试口径见[验收账本](acnh_phase_progress.md)。后台和桌宠沿用独立的省电策略。
+前台连续移镜以 60 FPS 为基础目标，高刷新设备追加 120 FPS 目标。按设备记录首访、复走、缩放及一分钟长测的绘制间隔、卡顿次数和失焦情况。测试口径见[验收账本](phase_progress.md)。后台和桌宠沿用独立的省电策略。
 
 ## 1. 居民平时怎样相处，玩家怎样加入
 
@@ -26,7 +26,7 @@
 
 ## 3. 远期多人联机：主人离线时的异步快照参观
 
-- **已落地并关闭讨论**：公共海港（Phase 1–6，含潮音咖啡馆、港务钟楼、48 席跨年合影台与照片认人）、家园与海港通用 UGC 棋牌桌游系统（《潮桥湾》）、以及主人在家开门迎客的实时串门（V1–V4）均已全量落地并通过 `valley/harbor-worker`（8 文件 `79/79`）与多 Godot 实机端到端验收；正式规格见 [maivalley-gameplay.md](maivalley-gameplay.md#公共海港多人联机场景)、[homestead-visiting-spec.md](homestead-visiting-spec.md) 与 [acnh_phase_progress.md](acnh_phase_progress.md)。
+- **已落地并关闭讨论**：公共海港（Phase 1–6，含潮音咖啡馆、港务钟楼、48 席跨年合影台与照片认人）、家园与海港通用 UGC 棋牌桌游系统（《潮桥湾》）、以及主人在家开门迎客的实时串门（V1–V4）均已全量落地并通过 `valley/harbor-worker`（8 文件 `79/79`）与多 Godot 实机端到端验收；正式规格见 [maivalley-gameplay.md](maivalley-gameplay.md#公共海港多人联机场景)、[homestead-visiting-spec.md](homestead-visiting-spec.md) 与 [phase_progress.md](phase_progress.md)。
 - **待后续版本拍板**：主人不在线时的**异步快照参观**（类似梦境门牌的持久化只读参观）需要评估长期快照存储（如 Cloudflare R2）成本、过期清理与留言回传策略，暂不纳入 1.0 范围。
 
 ## 可以沿用或留到具体玩法时处理

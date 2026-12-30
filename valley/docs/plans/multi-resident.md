@@ -1,6 +1,6 @@
 # 多角色与独立操控改造方案
 
-> **状态：Phase 1–5 已全量合入 `valley` 主线**（`IsleSave v9` / `34` 持久化模块，`isle_multi_resident_phase1..5_check.gd` 已接入 `valley/tools/build_all.sh`）。本文保留作为设计与分步实施记录，现行规则见 [原创玩法决定](../maivalley-gameplay.md) 与 [实现进度账本](../acnh_phase_progress.md)。
+> **状态：Phase 1–5 已全量合入 `valley` 主线**（`IsleSave v9` / `34` 持久化模块，`isle_multi_resident_phase1..5_check.gd` 已接入 `valley/tools/build_all.sh`）。本文保留作为设计与分步实施记录，现行规则见 [原创玩法决定](../maivalley-gameplay.md) 与 [实现进度账本](../phase_progress.md)。
 
 原基于 `valley` 分支 `4c8beebd` 起草的设计提案；以下保留当时的代码入口分析与分步验收方案。
 

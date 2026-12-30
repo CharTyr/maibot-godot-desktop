@@ -8,11 +8,11 @@
 
 | 里程碑 | 状态 | 规格与验收记录 |
 | --- | --- | --- |
-| **家园营造（岛建）批次 A–D**（6 布局/地貌参数、造陆、自由镜头耗材施工、5 桥 4 坡家具化、连墙栅栏门、室外桌面、10 款景观件、树龄定格/灌木/岩石园、个人庭院与规划雷达） | 已完成 | [家园营造规格](island-building-spec.md) · [验收账本](acnh_phase_progress.md#家园营造) |
-| **多人联机「前往他人家园（实时串门）」批次 V1–V4**（`home-<CODE>` 迎客房、白名单公开快照分块与 `/blobs/missing`、单客三档权限、搭档小屋孤品交易与前厅收购、家园桌游与广场公告栏留言） | 已完成 | [实时串门规格](homestead-visiting-spec.md) · [wire 协议](../godot/home_visit_protocol.md) · [验收账本](acnh_phase_progress.md#实时串门-v1v4) |
-| **多角色独立操控与多住宅（Phase 1–5）**（最多 8 位常驻居民 / 8 栋住宅、`IsleSave v9`、合住合资与桌宠/MaiBot/海港/串门三向解耦） | 已完成 | [改造记录](plans/multi-resident.md) · [验收账本](acnh_phase_progress.md#世界操作与表现) |
-| **联排建筑与 1m 方块砌筑 / 自由创菜 / MC 皮肤直导 / 复古主界面与卡带选档** | 已完成 | [玩法决定](maivalley-gameplay.md) · [验收账本](acnh_phase_progress.md#世界操作与表现) |
-| **1.0 美学基线、双层级像素图标、触感动效、热点性能、高可用/减压与永久 M6/M8 门禁** | 已完成 | [美学规范](aesthetic-foundation.md) · [验收账本](acnh_phase_progress.md#10-视觉规范性能与高可用收口2026-12-30) |
+| **家园营造（岛建）批次 A–D**（6 布局/地貌参数、造陆、自由镜头耗材施工、5 桥 4 坡家具化、连墙栅栏门、室外桌面、10 款景观件、4 阶自然生长/灌木/岩石园、个人庭院与规划雷达） | 已完成 | [家园营造规格](island-building-spec.md) · [验收账本](phase_progress.md#家园营造) |
+| **多人联机「前往他人家园（实时串门）」批次 V1–V4**（`home-<CODE>` 迎客房、白名单公开快照分块与 `/blobs/missing`、单客三档权限、搭档小屋孤品交易与前厅收购、家园桌游与广场公告栏留言） | 已完成 | [实时串门规格](homestead-visiting-spec.md) · [wire 协议](../godot/home_visit_protocol.md) · [验收账本](phase_progress.md#实时串门-v1v4) |
+| **多角色独立操控与多住宅（Phase 1–5）**（最多 8 位常驻居民 / 8 栋住宅、`IsleSave v9`、合住合资与桌宠/MaiBot/海港/串门三向解耦） | 已完成 | [改造记录](plans/multi-resident.md) · [验收账本](phase_progress.md#世界操作与表现) |
+| **联排建筑与 1m 方块砌筑 / 自由创菜 / 体素角色皮肤 PNG 直导 / 复古主界面与卡带选档** | 已完成 | [玩法决定](maivalley-gameplay.md) · [验收账本](phase_progress.md#世界操作与表现) |
+| **1.0 美学基线、双层级像素图标、触感动效、热点性能、高可用/减压与永久 M6/M8 门禁** | 已完成 | [美学规范](aesthetic-foundation.md) · [验收账本](phase_progress.md#10-视觉规范性能与高可用收口2026-12-30) |
 
 ---
 

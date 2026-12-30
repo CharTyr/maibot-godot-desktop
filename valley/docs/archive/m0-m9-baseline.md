@@ -1,6 +1,6 @@
-# MaiValley × ACNH M0–M9 里程碑基线归档
+# MaiValley M0–M9 里程碑基线归档
 
-> 合并自原 `acnh_phases/M0.md`–`M9.md`（保留历史实施明细与后续变更标注；总体架构见 [acnh_master_design.md](acnh_master_design.md)，现行实现见 [acnh_phase_progress.md](../acnh_phase_progress.md)）。
+> 合并自原 M0–M9 阶段设计文档（保留历史实施明细与后续变更标注；总体架构见 [milestone_master_design.md](milestone_master_design.md)，现行实现见 [phase_progress.md](../phase_progress.md)）。
 
 目录：[M0](#m0) · [M1](#m1) · [M2](#m2) · [M3](#m3) · [M4](#m4) · [M5](#m5) · [M6](#m6) · [M7](#m7) · [M8](#m8) · [M9](#m9)
 
@@ -12,8 +12,8 @@
 **M0 阶段实施文档 · 绞杀者底座（Strangler Foundation）**
 
 > **前置依赖**：旧自创玩法已归档至 `archive/custom-gameplay-stage8` (`306f9b1`)
-> **主线演进对齐说明（必读）**：本阶段早期用于验证底层移动的 `WASD` 直控角色与锁定跟随镜头，已在 M3+ 主线升级为**类 RimWorld 自由漫游镜头**（`WASD`/方向键/中键平移镜头、`Q`/`E`/`,`/`.` 或右键 `±18°` 斜看，左键点击地面 A* 寻路移动，严禁将 `WASD` 绑回角色移动），海岸与高崖亦已在 M9 升级为 `4×4` 斜坡湿沙涌浪过渡与扇形自然崖边；`c65c4e6` 移除旧 `M3` 门禁后，`lint_valley_contracts.py` 现为 6 项门禁。
-> **目标**：在不破坏现有旧场景运行的前提下，搭好全套 ACNH 底层骨架（`--isle` 模式）：递归 lint 门禁、独立安全存档与原子事务、`112×96` (42-acre) 分块地形与解析寻路、纹素锁步玩家角色与自由镜头底座，让玩家能在完整 `112×96` 海岛上零抖动自由漫游、上下崖、跨区流式加载并进出房屋。
+> **主线演进对齐说明（必读）**：本阶段早期用于验证底层移动的 `WASD` 直控角色与锁定跟随镜头，已在 M3+ 主线升级为**自由漫游镜头**（`WASD`/方向键/中键平移镜头、`Q`/`E`/`,`/`.` 或右键 `±18°` 斜看，左键点击地面 A* 寻路移动，严禁将 `WASD` 绑回角色移动），海岸与高崖亦已在 M9 升级为 `4×4` 斜坡湿沙涌浪过渡与扇形自然崖边；`c65c4e6` 移除旧 `M3` 门禁后，`lint_valley_contracts.py` 现为 6 项门禁。
+> **目标**：在不破坏现有旧场景运行的前提下，搭好全套海岛底层骨架（`--isle` 模式）：递归 lint 门禁、独立安全存档与原子事务、`112×96` (42-acre) 分块地形与解析寻路、纹素锁步玩家角色与自由镜头底座，让玩家能在完整 `112×96` 海岛上零抖动自由漫游、上下崖、跨区流式加载并进出房屋。
 
 ---
 
@@ -34,7 +34,7 @@
   - `isle_tile_map.gd` (+ `.uid`): 112×96 tile（2.0m/格，7×6 = 42 acres，每 acre 16×16），存储 `ground`（sea/beach/rock_shore/grass/river/pond/waterfall/plaza）、`height`（0..3 崖层，每层 1.32m）、`path`（none/dirt/dark_dirt/sand/stone/brick/wood/terracotta/custom）、`chamfer`（4角倒角掩码）、`ramps`（坡道）、`bridges`（桥梁）、`placements`（稀疏多格物体/建筑/树/花/洞占位表），支持 base64 `PackedByteArray` 高效序列化；
   - `isle_terrain_chunks.gd` (+ `.uid`): 复用 `ValleyCatalog` 调色板与 `meadow_grass`/`acnh_water` 着色器，按 `16×16` acre 分块构建草地/沙滩/岩岸/3层悬崖/45°倒角/河海湖水面/跌水瀑布/坡道网格与静态碰撞体，提供 `rebuild_acre(ax, az)`（硬目标单 acre `< 50 ms`）与 `set_active_window(center_acre, radius=1)`（3×3 acre 活跃池）；
   - `isle_tile_nav.gd` (+ `.uid`): 直接从 `IsleTileMap` 解析生成 A* 邻接（零物理射线全岛重烘！），支持同层步行、坡道/桥梁连通、工具门控边（`vault` 跨河、`ladder` 上下崖）、`patch_acre(ax, az)` 增量刷新（`< 20 ms`）以及严格入口可达性校验（不误吸附到墙外）；
-  - `isle_island_gen.gd` (+ `.uid`): 确定性种子生成 4 套不同风格 112×96 ACNH 完整海岛（南+东双河口 / 双南河口 / 南+西双河口 / 弯月高崖），包含四周海域、沙滩、北侧岩岸与秘密海滩、南侧机场码头、中央服务处广场、1 个高崖池塘、2 层与 3 层瀑布高地、初始果树与初始建筑留空区。
+  - `isle_island_gen.gd` (+ `.uid`): 确定性种子生成 4 套不同风格 112×96 完整海岛（南+东双河口 / 双南河口 / 南+西双河口 / 弯月高崖），包含四周海域、沙滩、北侧岩岸与秘密海滩、南侧机场码头、中央服务处广场、1 个高崖池塘、2 层与 3 层瀑布高地、初始果树与初始建筑留空区。
 
 - [x] **M0.4 玩家直控主角色与像素锁跟随镜头 (`valley/godot/scripts/isle/player/`)**
   - `valley_resident_actor.gd` 最小增量改动：新增 `State.DRIVEN` 与 `apply_driven_motion(new_anchor, facing_xz, moved_m)`，复用既有 5 档朝向、步幅曲线与脚步声，零改动旧状态；
@@ -55,18 +55,18 @@
 
 **M1 阶段实施文档 · 登岛头几天、栈式口袋、双屏掌机、千禧圆润 UI 与正式切换**
 
-> 本页保留阶段基线。**后续变更标注（至 `d9ea560`）**：双屏掌机 `APPS` 已增至 15 项（第 1 页 8 / 第 2 页 7，其中 `guide` 当前未解锁）；登记名长度限制为主角 ≤10 字、搭档与家园 ≤12 字；`c65c4e6` 后 `lint_valley_contracts.py` 为 6 项门禁。码头交付、帐篷选址和原址建房检查见[双人居住地的第一天](../acnh_phase_progress.md#双人居住地的第一天)。海岛与湖区选择、两人自定义见[双人居住地的日常](../acnh_phase_progress.md#双人居住地的日常)。
+> 本页保留阶段基线。**后续变更标注（至 `d9ea560`）**：双屏掌机 `APPS` 已增至 15 项（第 1 页 8 / 第 2 页 7，其中 `guide` 当前未解锁）；登记名长度限制为主角 ≤10 字、搭档与家园 ≤12 字；`c65c4e6` 后 `lint_valley_contracts.py` 为 6 项门禁。码头交付、帐篷选址和原址建房检查见[双人居住地的第一天](../phase_progress.md#双人居住地的第一天)。海岛与湖区选择、两人自定义见[双人居住地的日常](../phase_progress.md#双人居住地的日常)。
 
 > **前置依赖**：M0 绞杀者底座已验收提交（`2cf784a`）
 > **状态**：✅ 已验收通过（**GPT-6.3 Astra 终验 PASS** · `lint 7/7` · `M0 32/32` · `M1 100/100` · `16/16` 实机 Metal 原图 `pure_black_px == 0`）
-> **目标**：打造开箱即玩的完整 ACNH 登岛头几天体验与正式默认入口，严格遵循 **100% 动森完整玩法与 UI 交互 + 100% MaiValley 原创角色与 HD-2D 像素美学 + 圆润化 MaiBot 千禧硬件 UI + 双色点缀像素图标 + 真实 3D 物品模型缩略图 + 对称双屏翻盖掌机**。
+> **目标**：打造开箱即玩的完整登岛头几天体验与正式默认入口，严格遵循 **100% 完整海岛生活玩法与 UI 交互 + 100% MaiValley 原创角色与 HD-2D 像素美学 + 圆润化 MaiBot 千禧硬件 UI + 双色点缀像素图标 + 真实 3D 物品模型缩略图 + 对称双屏翻盖掌机**。
 
 ---
 
 ### 交付清单
 
 - [x] **M1.1 原创数据与中文本地化 (`valley/godot/assets/isle_data/`)**
-  - `localization_zh.json`：原创海岛居民与职能 NPC 名录（麦叔、栗子、松果、小葵、墨羽、星澜、云翼、风舵、青禾、菜芽、弦、织云、绣岚、2 名初始同伴朝霞/阿奔）与全套登岛剧情文案（零任天堂角色名）；
+  - `localization_zh.json`：原创海岛居民与职能 NPC 名录（麦叔、栗子、松果、小葵、墨羽、星澜、云翼、风舵、青禾、菜芽、弦、织云、绣岚、2 名初始同伴朝霞/阿奔）与全套登岛剧情文案（零第三方专有角色名）；
   - `items_core.json`：水果（6 种，本土 100 / 外来 500 `G`）、素材（树枝/杂草/木材/矿石/贝壳）、`G 钱袋`、露营道具、基础家具与全系零耐久工具权威定义表；
   - `nook_miles.json`：16 组 5 档集章里程碑（含护照称号词条解锁）+ 12 种每日里程+ 任务模板。
 
@@ -79,7 +79,7 @@
   - `player/isle_pockets.gd` (+ `.uid`)：20→30→40 可堆叠口袋（原子替换预演 `can_replace_items`、合并堆叠、整理保手持变体、分出 1 个、`G 钱袋`拆分/存入、手持槽绑定）；
   - `activities/isle_trees.gd` (+ `.uid`)：摇树掉果/树枝/硬币（满包入 ABD 零吞钱）/家具（落点受阻保资格）/蜂巢、拾取地面物（防丢弃再捡刷里程）、拔草、拾贝、放置/丢下、吃水果加体力；
   - `meta/isle_nook_miles.gd` (+ `.uid`)：5 档印章里程碑追踪/领奖/护照称号持久化恢复与防重领 + 5 张每日里程+ 暖金卡（首轮 ×5/×2 翻倍，领取即刻补发新卡）；
-  - `facilities/isle_onboarding.gd` (+ `.uid`)：完整动森露营登岛状态机（海运船票 4 选 1 岛型 + 半球 + 形象 → 机场栈道着陆 → 领帐篷自选落位搭建 → 拾 10 树枝 + 6 果子篝火派对 → 岛屿命名 → 帐篷入睡迎来第 2 天 + 获赠双屏掌机与移居账单）。
+  - `facilities/isle_onboarding.gd` (+ `.uid`)：完整露营登岛状态机（海运船票 4 选 1 岛型 + 半球 + 形象 → 机场栈道着陆 → 领帐篷自选落位搭建 → 拾 10 树枝 + 6 果子篝火派对 → 岛屿命名 → 帐篷入睡迎来第 2 天 + 获赠双屏掌机与移居账单）。
 
 - [x] **M1.3 程序化 3D 地标、物品模型工坊与实机 3D 缩略图烘焙 (`valley/godot/scripts/isle/world/`)**
   - `isle_item_model_forge.gd` (+ `.uid`)：为全量道具雕刻辨识度模型（6 种水果、6 种贝壳、`G 钱袋`、露营装备、家具等；M8 起全部生物与手持工具统一升级为 `IsleCritterSpriteForge` 2D 面向摄像机像素纸片）；
@@ -88,7 +88,7 @@
 
 - [x] **M1.4 圆润化 MaiBot 千禧（Millennium）硬件 UI & 对称双屏掌机 (`valley/godot/scripts/isle/ui/`)**
   - `isle_millennium_theme.gd` (+ `.uid`) & `isle_millennium_button.gd` (+ `.uid`)：圆润 4px 阶梯像素米白塑料外壳、2px 切角点阵 LCD / 深色示波器、立体机械键帽、4 色复古徽标、绿色 LED 与精选双色点缀像素图标（`get_duotone_icon`）；
-  - `isle_hud.gd` (+ `.uid`)：>95% 无遮挡动森四角 HUD（左上掌机键 + 仅 >0 时弹出的水果体力、左下时钟日期、右下实时像素小地图 + 口袋/工具双微键 + 贴近实物上下文提示胶囊，540×360 隐藏小地图并支持 5s 静默淡隐）；
+  - `isle_hud.gd` (+ `.uid`)：>95% 无遮挡四角 HUD（左上掌机键 + 仅 >0 时弹出的水果体力、左下时钟日期、右下实时像素小地图 + 口袋/工具双微键 + 贴近实物上下文提示胶囊，540×360 隐藏小地图并支持 5s 静默淡隐）；
   - `isle_dialogue_box.gd` (+ `.uid`)：底部圆润千禧对话盒 + 角色配色悬浮名牌 + 逐字打出 + 跳动珊瑚续读三角 + 右侧悬浮分支选项框；
   - `isle_pocket_modal.gd` (+ `.uid`)：10×2/3/4 堆叠网格，每格渲染真实物品缩略图，模型区与右下数量角标严格分区实现 `540×360` 40 格零遮挡、`G 钱袋`拆分与快捷操作弹出菜单；
   - `isle_nook_phone.gd` (+ `.uid`)：对称式翻盖双屏掌机（上下屏等宽精准对齐、上屏实时预览小岛雷达/实时穿搭头像/`G` 与里程余额、下屏 14 应用原生圆角着色 `draw_tinted_keycap` 触控格与 3 枚硬件快捷键、**280ms 翻盖展开 + LCD 背光唤醒动画**，适配 `1320×828`、`800×500`、`540×360` 零溢出）；
@@ -98,7 +98,7 @@
   - `isle_onboarding_ui.gd` (+ `.uid`)：暖奶油双栏登岛船票（唯一初始形象「麦麦」+「角色自定义」入口 + 实时 3D 海港栈桥与水上飞机透景框景 + 南北半球实时 3D 季节预览 + 4 岛型实时小地图选择）+ 篝火命名弹窗。
 
 - [x] **M1.5 存档安全加固、默认入口切换与终验签字**
-  - `main_valley_v3.gd` 默认正常启动直入新 ACNH Isle 主模式（旧场景仅通过 `--legacy-world` / `--dev-scene` 访问）；
+  - `main_valley_v3.gd` 默认正常启动直入新 Isle 主模式（旧场景仅通过 `--legacy-world` / `--dev-scene` 访问）；
   - `IsleSave` / `IsleSession` / `IsleKernel` 全链路安全加固：拒绝非法/负数/小数 `generation`、运行期主档丢失/损坏/代际偏离拒写、`.bak` 逐字节校验、`.tmp` 与写后读回代际+校验和校验、跨模块阶段与帐篷入口越界校验、拍照 PNG 落盘成功后才记数；
   - `isle_m1_arrival_check.gd` **100/100 PASS**，`isle_m0_foundation_check.gd` **32/32 PASS**，`lint_valley_contracts.py --with-godot` **7/7 PASS**；
   - 实机 Metal Forward+ 16 张原图（`12,994,560` 像素，`pure_black_px == 0`）+ 代码安全经 **GPT-6.3 Astra 终验正式签字 PASS**。
@@ -110,7 +110,7 @@
 
 **M2 阶段实施文档 · 工具环、DIY、6 岩石、化石、完整钓鱼、程序化昆虫与博物馆帐篷**
 
-> 双人存档的取木、采矿、寻找鱼影、抛竿、收竿与渔获去留见[主角的自主生活](../acnh_phase_progress.md#主角的自主生活)。
+> 双人存档的取木、采矿、寻找鱼影、抛竿、收竿与渔获去留见[主角的自主生活](../phase_progress.md#主角的自主生活)。
 > **前置依赖**：M1 登岛头几天、圆润千禧 UI、对称双屏掌机与默认入口切换已获 Astra PASS 并提交（`40c4cf5`）
 > **状态**：✅ 已验收通过（`lint 7/7` · `M0 32/32` · `M1 100/100` · `M2 79/79` · 实机 Metal 原图 `pure_black_px == 0`）
 > **主线演进对齐说明（必读）**：① 工具体系永久锁定为**零耐久**（`durability_max = 0`，工具永不磨损损坏，UI 零耐久条）；② 博物馆按范围决策暂缓关闭（`MUSEUM_ENABLED = false`）；③ 鱼类与衣物图标保持 2D 像素管线，角色/工具/虫/海产已转为 3D；④ 货币单位统一为 **`G`**；⑤ 截至 `d9ea560`，`items_core.json` 为 172 项（19 工具）、`recipes_diy.json` 为 53 条（不含烹饪与弹弓）、`critters_fish.json` 为 36 种，气球与弹弓已于 `1dfbb29` / `c65c4e6` 下线（`VOXEL_TOOL_IDS` 尚余 2 条旧弹弓模型定义待清），`lint` 门禁现为 6 项。
@@ -121,7 +121,7 @@
 ### 交付清单
 
 - [x] **M2.1 权威内容数据表与全物品 3D 模型 (`valley/godot/assets/isle_data/` & `scripts/isle/world/`)**
-  - `recipes_diy.json`：36 套 ACNH 全工具（简陋/普通/金色）、实用道具（鱼饵/药/篝火/工作台）、家具与栅栏 DIY 配方；
+  - `recipes_diy.json`：36 套海岛全工具（简陋/普通/金色）、实用道具（鱼饵/药/篝火/工作台）、家具与栅栏 DIY 配方；
   - `critters_fish.json`：32 种分季节/分时段/分栖息地（溪流/悬崖河/河口/池塘/大海/栈桥）/分鱼影（1–7）鱼类及雨天腔棘鱼，自动按南半球 `+6` 月偏移；
   - `critters_bugs.json`：30 种分季节/分时段/分栖息地（花丛/飞行/树干/树桩/岩石/水面/地面）昆虫与程序化 3D 振翅原型；
   - `fossils.json`：24 件独立与多段拼接化石及馆长墨羽专属科普词条；
@@ -163,8 +163,8 @@
 
 **M3 阶段实施与整改蓝图 — 经济核心、真 3D 室内软装与全量工艺回归**
 
-> 双人存档的回家收纳、使用座椅与床铺见[主角的自主生活](../acnh_phase_progress.md#主角的自主生活)。
-> 本页保留阶段基线。**后续变更标注（至 `d9ea560`）**：`isle_shop_modal.gd` 已于 `c65c4e6` 删除；玩家室内尺寸已更新为帐篷 `10.4×8.0m` / S1 `13.0×9.6m` / S2 `16.0×11.6m` / S3–S5 侧室 `12.6×9.4m` / S6–S7 二楼与地下室 `16.0×10.8m`（仓库 `80→5,000`，冰箱 `40`）；顶灯切换已于 `c65c4e6` 改为 commit-first。搭档小屋的房门连接、家具占地预览、展台购买、库存编号、仓库预留、展位轮换与共用船位见[双人居住地的日常](../acnh_phase_progress.md#双人居住地的日常)。
+> 双人存档的回家收纳、使用座椅与床铺见[主角的自主生活](../phase_progress.md#主角的自主生活)。
+> 本页保留阶段基线。**后续变更标注（至 `d9ea560`）**：`isle_shop_modal.gd` 已于 `c65c4e6` 删除；玩家室内尺寸已更新为帐篷 `10.4×8.0m` / S1 `13.0×9.6m` / S2 `16.0×11.6m` / S3–S5 侧室 `12.6×9.4m` / S6–S7 二楼与地下室 `16.0×10.8m`（仓库 `80→5,000`，冰箱 `40`）；顶灯切换已于 `c65c4e6` 改为 commit-first。搭档小屋的房门连接、家具占地预览、展台购买、库存编号、仓库预留、展位轮换与共用船位见[双人居住地的日常](../phase_progress.md#双人居住地的日常)。
 
 - **目标**：完整落地 M3 经济、6 房间住宅扩建、杂货铺/终端机、邮箱与家具改色闭环，**并 100% 接回 MaiValley 既有 30+ 轮打磨的精品 3D 资产与交互工艺**（零降级、零纯黑像素；注：大头菜与博物馆按范围决策由 `TURNIPS_ENABLED = false` / `MUSEUM_ENABLED = false` 暂缓隔离，手持工具于 M8 统一升级为 2D 面向摄像机像素管线，室内于 M8/M9 全面扩容并接回三面墙可交互 `ValleyCurtains` 窗帘与室外 `IsleOutdoorDecorUi`）。
 - **三方顾问联合定调**：
@@ -172,7 +172,7 @@
   - **Claude Opus 5.5（户外 ↔ 3D 室内统一架构接缝）**：三分节点树 `IsleOutdoorRoot / IsleInteriorRoot / IslePlayerAvatar`、`IsleRoomLayout + IsleInteriorSpecs + IsleInteriorWalk + IsleInteriorStage`、`IsleHome` 向后兼容 `_v=2` 坐标与 `meta` 保真、UTC 高水位时钟防夏令时误腐。
   - **Gemini 4 Carbon（复用 vs 另行打磨总纲 + 18 图美学严审）**：
     - `[直接复用]`：`RoomShellBuilder`（真 3D 露营帐篷 + 6 房间住宅 + 8 套主题 + 4 种拼花地板 + 动态窗光束）、`block_catalog.json` 全部 144 件调色板 `.glb`/UGC 资产、`OutdoorBuildingBuilder`（10 套带 0.56–0.68m 石基座参数化建筑）、`ValleyCharacterMaker.from_seed()`（彻底消灭主角撞脸）、`ValleyPropForge`（11×11 像素表情气泡 + 手持道具）、`ValleyWorldVisuals` 鱼线/浮漂/信箱红旗/落果弧线逻辑。
-    - `[复用底座 + 融合打磨]`：`valley_owned_decor.gd` 实时 3D 装修交互（2.4m 局部沙地网格、2px 绿/红占地框+冲突抖动、0.88 虚影、悬浮三键胶囊、四时试光）换装为 `IsleMillenniumTheme` 圆润千禧键帽；全弹窗统一 `M.fit_text_px()` + `M.wrap_text_px()` + `M.draw_pagination_bar()`；`IsleDiyModal` 新增「改造配色」Tab；补齐 6 把 ACNH 手持 3D 工具；修复冬日小地图、大头菜坐标图、拍立得滤镜烘培与全部 18 图美学缺陷。
+    - `[复用底座 + 融合打磨]`：`valley_owned_decor.gd` 实时 3D 装修交互（2.4m 局部沙地网格、2px 绿/红占地框+冲突抖动、0.88 虚影、悬浮三键胶囊、四时试光）换装为 `IsleMillenniumTheme` 圆润千禧键帽；全弹窗统一 `M.fit_text_px()` + `M.wrap_text_px()` + `M.draw_pagination_bar()`；`IsleDiyModal` 新增「改造配色」Tab；补齐 6 把手持 3D 工具；修复冬日小地图、大头菜坐标图、拍立得滤镜烘培与全部 18 图美学缺陷。
 
 ### 1. 后端安全与经济闭环整改（Astra 10×P1 + 13×P2）
 1. **P1-01 资产守恒**：`IsleWallet` 新增 `credit_bells(amt, count_as_earned)`（超 99,999 自动顺延进 ABD，并严格校验上限，绝不静默丢钱）与 `spend_any(cost)`；商店出售、邮箱 `G` 附件、收购箱次日结算与月息全部接入。
@@ -202,7 +202,7 @@
 ### 4. 验收门槛（严禁走捷径）
 - `lint 7/7 PASS`、`M0 32/32`、`M1 100/100`、`M2 63/63`、`M3` 扩充全覆盖自动化测试（含 Astra 全部 13 个测试缺口 + Opus 3D 室内进出/行走/摆转收/换房/读档往返）100% PASS。
 - 实机 Metal 双分辨率（`1320×828` + `540×360`，含晴冬 10:30 暖阳、3D 帐篷室内、3D 木屋室内+实时 3D 装修、手持工具+气泡、改造配色、分页商店/仓库/信箱、带坐标大头菜图、清透拍立得）全量 `pure_black_px == 0` 且亲自逐张目检通过。
-- **GPT-6.3 Astra 六轮终验（`acnh-m3-astra-recheck-v6`）正式 PASS ✅**（`isle_m3_economy_check.gd 79/79`）后提交 M3（`4d087a3`），再进入 M4。
+- **GPT-6.3 Astra 六轮终验（`m3-astra-recheck-v6`）正式 PASS ✅**（`isle_m3_economy_check.gd 79/79`）后提交 M3（`4d087a3`），再进入 M4。
 
 ### 入座和休息
 
@@ -245,8 +245,8 @@
 
 ### 阶段基线
 
-> 双人存档的本地活动节奏、身体状态、事实手帐、七天收支回归及 Agent 行动接口见[主角的自主生活](../acnh_phase_progress.md#主角的自主生活)。
-> 本页保留阶段基线。管理者名册、服务与实物赠礼见[双人居住地的第一天](../acnh_phase_progress.md#双人居住地的第一天)。档案写入、主角自主生活和 Agent 接管见[双人居住地的日常](../acnh_phase_progress.md#双人居住地的日常)。
+> 双人存档的本地活动节奏、身体状态、事实手帐、七天收支回归及 Agent 行动接口见[主角的自主生活](../phase_progress.md#主角的自主生活)。
+> 本页保留阶段基线。管理者名册、服务与实物赠礼见[双人居住地的第一天](../phase_progress.md#双人居住地的第一天)。档案写入、主角自主生活和 Agent 接管见[双人居住地的日常](../phase_progress.md#双人居住地的日常)。
 
 > **三方顾问定稿**：
 > - **架构（Claude Opus 5.5）**：`IsleUgcValidator`（S0–S7 静态+光栅安全门禁，防嵌套 repeat DoS、禁止纯黑、`0 G` 防刷币、独立内容寻址蓝图文件）、`IsleUgcRegistry`（首个注册防 G4 吞物，单岛 256 件 / 每人每日 3 件，坏文件隔离成安全木箱代理）、`IsleResidentGateway`（继承 `valley_resident_gateway.gd` 监听 `127.0.0.1:19780`，单行 `_is_verb_allowed` 钩子 + SDK `create_ugc_item` + lint M4b `resident_verb_parity`）、`IsleVillagerAutonomy`（`control_gen` 严格 `player > agent > autonomy` 租约无缝交接）、`IsleVillagers`（10 户原创岛民 8 性格 + 解包版 0–255 好感/包装 +1/`>=750 G` 相框 RNG + 露营地）、`IsleTownHall`（升级市政厅/小葵/16 拍岛歌/16×16 岛旗/4 条例整数算法）、`IsleConstruction`（5 桥 4 坡道各上限 10 座，原创「晴风木工募捐桩」，严格方向归一化与侧向防爬坡导航）、`IsleMysteryTour`（`tile_map.write_fence` + 离岛/返岛校验和双保险，4 种程序化素材离岛）、单步 `IsleSave` v3→v4 迁移。
@@ -283,14 +283,14 @@
 
 ## M5
 
-**MaiValley ACNH M5 阶段设计文档 — 云锦衣坊、自制图案、大海潜水、五位周常访客与杂货铺 T2**
+**MaiValley M5 阶段设计文档 — 云锦衣坊、自制图案、大海潜水、五位周常访客与杂货铺 T2**
 
-> 本页保留阶段基线。**后续变更标注（至 `d9ea560`）**：`isle_visitor_modal.gd` 已于 `c65c4e6` 删除；`clothing_m5.json` 当前含 84 件服饰、58 个日常目录位；湖区模式全链路过滤潜水服；`lint` 门禁现为 6 项。双人居住地的服装间见[搭档小屋](../acnh_phase_progress.md#双人居住地的日常)。假人显示角色编辑器生成的服装图，点假人可以从三个角度试穿。假人和柜台的试穿都沿用主角当前外形和衣橱配方，预览不改动实际穿着。七个假人和服装柜台读取同一份陈列清单，轮换后按新款和对应的实物编号销售。
+> 本页保留阶段基线。**后续变更标注（至 `d9ea560`）**：`isle_visitor_modal.gd` 已于 `c65c4e6` 删除；`clothing_m5.json` 当前含 84 件服饰、58 个日常目录位；湖区模式全链路过滤潜水服；`lint` 门禁现为 6 项。双人居住地的服装间见[搭档小屋](../phase_progress.md#双人居住地的日常)。假人显示角色编辑器生成的服装图，点假人可以从三个角度试穿。假人和柜台的试穿都沿用主角当前外形和衣橱配方，预览不改动实际穿着。七个假人和服装柜台读取同一份陈列清单，轮换后按新款和对应的实物编号销售。
 
-> **定位**：紧接 M4 社区与 AI-Native 底座，完整落地《集合啦！动物森友会》中后期核心日常多样性循环，100% 保持 MaiValley 原生 HD-2D 暖色像素美学（`pure_black_px == 0`）、原创角色群与程序化生成理念。
+> **定位**：紧接 M4 社区与 AI-Native 底座，完整落地中后期核心日常多样性循环，100% 保持 MaiValley 原生 HD-2D 暖色像素美学（`pure_black_px == 0`）、原创角色群与程序化生成理念。
 > **架构审定**：Claude Opus 5.5
 > **美学与 UI 审定**：Gemini 4 Carbon
-> **范围约束**：零工具耐久（`durability_max == 0`）；大头菜与博物馆按用户指示维持 `TURNIPS_ENABLED = false` / `MUSEUM_ENABLED = false`；严禁任何任天堂官方命名。
+> **范围约束**：零工具耐久（`durability_max == 0`）；大头菜与博物馆按用户指示维持 `TURNIPS_ENABLED = false` / `MUSEUM_ENABLED = false`；严禁任何第三方专有命名。
 
 ---
 
@@ -305,7 +305,7 @@
 ### 1. 四项拍板决策（沿用 Opus 推荐）
 1. **杂货铺 T1 即可购买基础条纹潜水服 (`wetsuit_stripe`, `3,000 G`)**，晴风终端机可兑换树叶潜水服 (`wetsuit_leaf`, 800 里数)，杂货铺 T2 扩充多款季节配色，避免潜水被 30 天锁死。
 2. **纺纱摆摊访问计数**：仅统计产生消费的不同 `visit_id`（`stall_purchase_visits >= 2` 且 `stall_spent_bells >= 5000`），下次来访交谈通过**信箱附件**发放「云锦衣坊施工包」（避免满口袋死锁）。
-3. **周常访客防旱算法**：采用动森真实两周优先级队列（`REPEAT_P = 0.5`）：上周缺席的有资格访客本周 100% 保底出场且避开同工作日，上周来过的 50% 概率入选；任意连续两周内每位有资格访客至少出现 1 次、每周至多 1 次。
+3. **周常访客防旱算法**：采用两周优先级队列（`REPEAT_P = 0.5`）：上周缺席的有资格访客本周 100% 保底出场且避开同工作日，上周来过的 50% 概率入选；任意连续两周内每位有资格访客至少出现 1 次、每周至多 1 次。
 4. **上下水边界**：仅允许从四邻接 `_swim_bits` 且 `tile_nav.is_walkable` 的 `BEACH`（或码头梯子）上下水，保证上岸落点 100% 位于陆地导航图上，永不卡死悬崖或礁石。
 
 ---
@@ -355,7 +355,7 @@
 ---
 
 ### 5. 验收门禁与最终签字（✅ PASS）
-- `lint_valley_contracts.py --with-godot`：**7/7 PASS**（0 errors，含新增模块注册与迁移键完备校验 + M5 零任天堂命名校验）。
+- `lint_valley_contracts.py --with-godot`：**7/7 PASS**（0 errors，含新增模块注册与迁移键完备校验 + M5 零第三方专有命名校验）。
 - 自动化无头测试：**821/821 PASS (0 FAIL)**：`M0 32/32`、`M1 100/100`、`M2 79/79`、`M3 79/79`、`M4 108/108`、`isle_m5_ocean_check.gd 113/113`、`isle_m5_couture_check.gd 80/80`、`isle_m5_visitors_check.gd 220/220`、`verify_isle_m4_sdk.py 10/10`。
 - 实机 Metal Forward+ 原图（20 张 `1320×828` + `540×360`，共 `18,264,960 px`，**`pure_black_px == 0`**）+ 120 帧 H.264 `.mp4` 潜水/流星/衣坊/二代店实机动态视频审看通过。
 - **GPT-6.3 Astra 最终签字**：**M5 Final Sign-Off v4 — PASS ✅**（v1 8×P1/5×P2 → v2 3×P1 → v3 2×回归补强 → v4 全部闭环清零）。
@@ -365,12 +365,12 @@
 
 ## M6
 
-**MaiValley ACNH M6 阶段设计文档 — 1–5★ 岛屿评价、周六原声吉他夜演与周日晴风美家评鉴**
+**MaiValley M6 阶段设计文档 — 1–5★ 岛屿评价、周六原声吉他夜演与周日室内评鉴**
 
-> **定位**：完成 ACNH 核心长线口碑与美学闭环（1–5★ 双轴评星 → 3★ 周六广场木吉他夜演与工程帽前置解锁 → 5★ 悬崖铃兰与零耐久金水壶 → 周日 05:00 美家评鉴会与 7 阶渐进奖杯），100% 保持 MaiValley 原生 HD-2D 暖色像素美学（`pure_black_px == 0`）、原创角色与零任天堂命名契约。
+> **定位**：完成核心长线口碑与美学闭环（1–5★ 双轴评星 → 3★ 周六广场木吉他夜演与工程帽前置解锁 → 5★ 悬崖铃兰与零耐久金水壶 → 周日 05:00 室内评鉴会与 7 阶渐进奖杯），100% 保持 MaiValley 原生 HD-2D 暖色像素美学（`pure_black_px == 0`）、原创角色与零第三方专有命名契约。
 > **后续变更标注（至 `d9ea560`）**：`isle_concert_modal.gd` 已于 `c65c4e6` 删除；运行代码与配表已移除「晴风」旧名；`lint` 门禁现为 6 项。
 > **架构与美学双审定**：Gemini 4 Carbon（`carbon_m6_arch_blueprint.md` & `carbon_m6_visual_blueprint.md`）
-> **范围约束**：零工具耐久（`tool_golden_watering_can.durability_max == 0`）；`TURNIPS_ENABLED = false` / `MUSEUM_ENABLED = false`；严禁任何任天堂官方命名与 `#000000` 纯黑像素。
+> **范围约束**：零工具耐久（`tool_golden_watering_can.durability_max == 0`）；`TURNIPS_ENABLED = false` / `MUSEUM_ENABLED = false`；严禁任何第三方专有命名与 `#000000` 纯黑像素。
 
 ---
 
@@ -388,7 +388,7 @@
   - 单调 `last_record_week_id` 防刷黑胶守卫：每周首听获赠实体黑胶唱片 `music_song_01`..`music_song_12`（满口袋自动走信箱兜底）；首次演出完结同步原子解锁 `island_eval.island_designer_unlocked = true` 与手机 `designer` 应用（供 M7 使用）。
   - 室内唱片机/收音机支持登记黑胶并自由点播（复用 `IsleConcertModal` 的 `"jukebox"` 模式）。
 - **`IsleHomeEval`** (`scripts/isle/meta/isle_home_eval.gd`)：
-  - 晴风美家评鉴会全房间纯整数评鉴：基于 `0.5m` `x2/z2` 网格的精确 4 子格三墙风水带（东 `+X` 红 / 西 `-X` 黄 / 南 `+Z` 绿，每墙 `+500`，单房上限 `+1,500`，**地下室严格排除**）。
+  - 晴风室内评鉴会全房间纯整数评鉴：基于 `0.5m` `x2/z2` 网格的精确 4 子格三墙风水带（东 `+X` 红 / 西 `-X` 黄 / 南 `+Z` 绿，每墙 `+500`，单房上限 `+1,500`，**地下室严格排除**）。
   - 房间家具数阶梯（6/10/15/20 件各 `+1,000`）、挂墙装饰（`+400` 上限 3 件/房）、生活四件套（床+桌+椅 `seat/chair`+衣柜 `+2,500`）、同系列/套装/品类/色系统一（≥70%/90%）/幸运物（`+777`），以及杂物/背墙扣分。
   - 按解锁房间数分档 `B / A / S` 评级 + 7 阶渐进一次性奖杯（`10k` 三角旗 → `20k/30k/50k` 铜银金挂匾 → `70k/100k/150k` 铜银金奖杯，按升序逐周发放不跳档，时钟回拨免疫）。
 
@@ -396,7 +396,7 @@
 
 ### 2. 视觉工艺、程序化 3D 与千禧 UI
 - **广场周六木吉他夜舞台 (`PlazaConcertStage`)**：篝火协同右移至 `(3.15, 0, 4.55)`；中央编织暖毯 + 橡木高脚凳 + 敞开琴盒 + 黄铜谱架 + 7 枚爱迪生暖琥珀悬链串灯 + `OmniLight3D` (`#FFB868`) + 4 把听众折椅（常驻岛民围坐鼓掌）+ 3D 像素八分音符上浮粒子与暖夜焦外光斑。
-- **3D 锻造模型 (`IsleItemModelForge` + `ValleyPropForge`)**：手持/舞台木吉他 `acoustic_guitar`、弓茎垂坠乳白铃兰 `flower_lily_of_valley`、三阶金属 7 款美家奖杯/挂匾/燕尾旗、12 张 16×16 粉彩几何像素封面 + 暖炭梅黑 `#2F282A` 唱盘黑胶唱片、三色阶锻金浇水壶。
+- **3D 锻造模型 (`IsleItemModelForge` + `ValleyPropForge`)**：手持/舞台木吉他 `acoustic_guitar`、弓茎垂坠乳白铃兰 `flower_lily_of_valley`、三阶金属 7 款评鉴奖杯/挂匾/燕尾旗、12 张 16×16 粉彩几何像素封面 + 暖炭梅黑 `#2F282A` 唱盘黑胶唱片、三色阶锻金浇水壶。
 - **三大千禧双分辨率零溢出 UI（`1320×828` & `540×360`）**：
   - `IsleTownHallModal` 第 5 页签「岛屿星级」（5 枚星印章 `$animate` 错峰落印 + 双 12 段进度槽 + 小葵单行建议）。
   - `IsleConcertModal` 双模式点歌台 & 室内唱片机（4×3 12 曲粉彩封面卡 + 12 段 2px 阶梯实时示波均衡器 + 黑胶收藏 LED）。
@@ -407,7 +407,7 @@
 
 ### 3. 验收与 Astra 终审闭环记录（v4 PASS ✅）
 - **自动化契约与全量回归**：
-  - `lint_valley_contracts.py --with-godot`：**7/7 PASS (0 errors)**（含 Zero-Nintendo-Naming 扫描与 `.gd.uid` 全覆盖）。
+  - `lint_valley_contracts.py --with-godot`：**7/7 PASS (0 errors)**（含零第三方专有命名扫描与 `.gd.uid` 全覆盖）。
   - `isle_m6_rating_check.gd`：**98/98 PASS**（真实 v5 落盘迁移、金水壶防漂流瓶/气球/空池/配方卡旁路、丢弃栅栏与手丢树枝杂物、44/45 拥堵、220/221 树、100/101/130 杂草、铃兰 15 上限与 8 物种 1-to-1 挖取、踩花真落盘失败回滚、服务处星级无副作用实时重算与点击一致、近整数浮点 `5.000001` 拦截）。
   - `isle_m6_hha_concert_check.gd`：**117/117 PASS**（非周六 64 步首演真生命周期、跨日随机锁曲结算、同日回拨 `high_water_utc_sec` 拦截、离岛中止与返航舞台重建、双未登记唱片优先选中登记、非玩家屋唱机静音、100% 真实规范家具经 `apply_interior_op` 非重叠达 300k+ S 级、真实周六 04:59→周日 05:00 日结发奖、双向跨模块一致性与跳阶奖杯拒绝）。
   - 全量 `M0..M6 + SDK E2E`：**1,036 / 1,036 PASS (0 FAIL)**。
@@ -418,14 +418,14 @@
 
 ## M7
 
-**MaiValley ACNH M7 阶段设计文档 — 3D 地形改造、8 物种孟德尔花卉遗传、2.0 农耕料理、雨天音乐陶俑与潮音咖啡角**
+**MaiValley M7 阶段设计文档 — 3D 地形改造、8 物种孟德尔花卉遗传、农耕料理、雨天音乐陶俑与潮音咖啡角**
 
-> 双人存档的庭院种植、浇水、采收及保护食材的烹饪流程见[主角的自主生活](../acnh_phase_progress.md#主角的自主生活)。
-> 本页保留阶段基线。**后续变更标注（至 `d9ea560`）**：`isle_cafe_modal.gd` 已于 `c65c4e6` 删除；`m7_flora_farm_cafe.json` 的 `cooking_recipes` 现为 22 道（M7 基线为 16 道），共含 129 项物品；`d9ea560` 优化铺路与石堤/广场/码头/海滩/引道无缝贴合；`lint` 门禁现为 6 项。新存档的地形规划入口见[双人居住地的第一天](../acnh_phase_progress.md#双人居住地的第一天)。湖区山体边界和自主浇水见[双人居住地的日常](../acnh_phase_progress.md#双人居住地的日常)。
+> 双人存档的庭院种植、浇水、采收及保护食材的烹饪流程见[主角的自主生活](../phase_progress.md#主角的自主生活)。
+> 本页保留阶段基线。**后续变更标注（至 `d9ea560`）**：`isle_cafe_modal.gd` 已于 `c65c4e6` 删除；`m7_flora_farm_cafe.json` 的 `cooking_recipes` 现为 22 道（M7 基线为 16 道），共含 129 项物品；`d9ea560` 优化铺路与石堤/广场/码头/海滩/引道无缝贴合；`lint` 门禁现为 6 项。新存档的地形规划入口见[双人居住地的第一天](../phase_progress.md#双人居住地的第一天)。湖区山体边界和自主浇水见[双人居住地的日常](../phase_progress.md#双人居住地的日常)。
 
-> **定位**：完成 ACNH 1.0–2.0 深度沙盒与生活匠艺终极闭环——「晴风岛屿规划师」3D 地形重塑、8 物种真实孟德尔花卉遗传（含蓝玫瑰 `2220` 与金水壶黑玫瑰产金玫瑰）、2.0 六大农作物种植与 16 道厨房灶台料理、雨雪天音乐陶俑合奏、3★ 自动落成的「潮音咖啡角」（咖啡师「焙豆」`barista_beidou` + 7 阶防回拨常客里程碑），以及最多 5 名独立 AI 居民浇花/浇菜加成（基础 5% 最高升至 80%）与 `water_crop` SDK 完整接入。
+> **定位**：完成深度沙盒与生活匠艺终极闭环——「晴风岛屿规划师」3D 地形重塑、8 物种真实孟德尔花卉遗传（含蓝玫瑰 `2220` 与金水壶黑玫瑰产金玫瑰）、六大农作物种植与 16 道厨房灶台料理、雨雪天音乐陶俑合奏、3★ 自动落成的「潮音咖啡角」（咖啡师「焙豆」`barista_beidou` + 7 阶防回拨常客里程碑），以及最多 5 名独立 AI 居民浇花/浇菜加成（基础 5% 最高升至 80%）与 `water_crop` SDK 完整接入。
 > **架构与美学双审定**：Gemini 4 Carbon（`carbon_m7_arch_blueprint.md` & `carbon_m7_visual_blueprint.md`）
-> **硬门禁**：Zero-Nintendo-Naming（全代码/JSON/注释 0 命中）· Zero Tool Durability (`durability_max == 0`) · `MUSEUM_ENABLED = false` / `TURNIPS_ENABLED = false` · `pure_black_px == 0` · Dual-Res (`1320×828` & `540×360`) Zero Overflow · `IsleSave v6 → v7` 迁移与故障注入原子回滚 · M4b 三方动词集合全等。
+> **硬门禁**：零第三方专有命名（全代码/JSON/注释 0 命中）· Zero Tool Durability (`durability_max == 0`) · `MUSEUM_ENABLED = false` / `TURNIPS_ENABLED = false` · `pure_black_px == 0` · Dual-Res (`1320×828` & `540×360`) Zero Overflow · `IsleSave v6 → v7` 迁移与故障注入原子回滚 · M4b 三方动词集合全等。
 
 ---
 
@@ -455,7 +455,7 @@
 
 ### 3. 验收与 Astra 终审闭环记录（v5 PASS ✅）
 - **自动化契约与全量回归**：
-  - `lint_valley_contracts.py --with-godot`：**7/7 PASS (0 errors)**（M5 Gate A 严格限定 `register_migration(...)` 覆盖全部 39 模块；M5 Gate B 下划线边界感知 + 缺文件报错，覆盖 31 个 M5+ 文件零任天堂禁词）。
+  - `lint_valley_contracts.py --with-godot`：**7/7 PASS (0 errors)**（M5 Gate A 严格限定 `register_migration(...)` 覆盖全部 39 模块；M5 Gate B 下划线边界感知 + 缺文件报错，覆盖 31 个 M5+ 文件零第三方禁词）。
   - `isle_m7_terraforming_check.gd`：**94/94 PASS**（单次地形+导航重建 `<50ms`、10 类禁区全覆盖、9 色板含自定义地砖与第 7/8 自制图案分页、真实 `root.push_input(mb)` 双分辨率零溢出点击链、顶部 HUD 零重叠）。
   - `isle_m7_genetics_farm_check.gd`：**56/56 PASS**（8 物种真实孟德尔基因与蓝玫瑰 `2220`、金水壶 3×3 浇黑玫瑰产金玫瑰、金玫瑰与铃兰严格不育、6 作物 4d/2d 再生与 1/2/3 产量、200 作物 / 300 花卉上限、全 16 道料理可达性与 1.80×–2.00× 经济比值、20/20 满包原子烹饪与 `+5` 体力、7 页签灶台弹窗双分辨率零溢出）。
   - `isle_m7_gyroids_cafe_check.gd`：**73/73 PASS**（真实 v6 落盘迁移与旧档 `windflower_yellow -> windflower_orange (020)` 回填、埋藏浇水陶俑成熟与雨天上限 4、16 步室内合奏同步、3★ 潮音咖啡角自动落成与野生 `tree_branch` 白名单保护、真实 `check_and_apply_day_rollover()` 非 `no_4x3_site` 失败原子回滚、7 阶防回拨里程碑与满包信箱保底、严格花卉 `item_id/def_id/seed_id/waterers` 与 `gyroid_beidou` 防旁路、冬季晴天 `soft_snow` 降水一致性、铃兰三路径免浇水、`IsleCafeModal` 三分辨率零溢出）。
@@ -468,13 +468,13 @@
 
 ## M8
 
-**MaiValley ACNH M8 阶段设计文档 — 全年节庆旗舰闭环（春节/跨年主导）、2D 始终面向摄像机角色资产管线、5 项实机体验打磨与全量发布加固**
+**MaiValley M8 阶段设计文档 — 全年节庆旗舰闭环（春节/跨年主导）、2D 始终面向摄像机角色资产管线、5 项实机体验打磨与全量发布加固**
 
-> **定位**：完成 MaiValley ACNH Baseline **M0–M8 终版发布闭环**——以「迎春灯会（春节）」与「跨年倒计时 2027」为双旗舰领衔的全年 9 大季节活动体系、全量生物与角色随身资产 2D 程序化始终面向摄像机像素管线（`IsleCritterSpriteForge`）、5 项实机试玩核心体验全面修复（单选项直触、真 3D 包围盒拾取、室内扩容与帐篷门框防穿模、南侧正门寻路、极克制游戏文案）、三分辨率零溢出千禧节庆弹窗（`1320×828` / `800×500` / `540×360`）、`IsleSave v7 → v8` 迁移与严格防篡改守卫、365 天全年度压测与 AI 居民实时 TCP 共居演示。
+> **定位**：完成 MaiValley **M0–M8 基线终版发布闭环**——以「迎春灯会（春节）」与「跨年倒计时 2027」为双旗舰领衔的全年 9 大季节活动体系、全量生物与角色随身资产 2D 程序化始终面向摄像机像素管线（`IsleCritterSpriteForge`）、5 项实机试玩核心体验全面修复（单选项直触、真 3D 包围盒拾取、室内扩容与帐篷门框防穿模、南侧正门寻路、极克制游戏文案）、三分辨率零溢出千禧节庆弹窗（`1320×828` / `800×500` / `540×360`）、`IsleSave v7 → v8` 迁移与严格防篡改守卫、365 天全年度压测与 AI 居民实时 TCP 共居演示。
 > **后续变更标注（至 `d9ea560`）**：角色、手持工具/节庆道具/雨伞、虫、海产及环境鸟/蝴蝶已改为 3D 体素/程序化建模，仅鱼类与衣物图标保持 2D；`c65c4e6` 删除 `character_validator.gd` 与旧 `M3` 门禁（`lint` 现为 6 项，里程碑基线回归 15 套）；运行代码与配表已移除「晴风」旧名。
 > **架构与美学审定**：Gemini 4 Carbon（M8 节庆架构与烟花着色器蓝图）
 > **终验签字**：**GPT-6.3 Astra M8 Final Sign-Off v7 — PASS ✅**
-> **硬门禁**：Zero-Nintendo-Naming（0 命中）· Zero Tool Durability (`durability_max == 0`) · `MUSEUM_ENABLED = false` / `TURNIPS_ENABLED = false` · `pure_black_px == 0`（`28/28 PNG`，`24,724,160 px`）· Tri-Res Zero Overflow · `IsleSave v7 → v8` 原子迁移与全模块跨校验 · 14 套 Godot 自动化套件 `1,418/1,418 PASS` + SDK `11/11` + AI Demo `8/8` + Contracts Lint `7/7`。
+> **硬门禁**：零第三方专有命名（0 命中）· Zero Tool Durability (`durability_max == 0`) · `MUSEUM_ENABLED = false` / `TURNIPS_ENABLED = false` · `pure_black_px == 0`（`28/28 PNG`，`24,724,160 px`）· Tri-Res Zero Overflow · `IsleSave v7 → v8` 原子迁移与全模块跨校验 · 14 套 Godot 自动化套件 `1,418/1,418 PASS` + SDK `11/11` + AI Demo `8/8` + Contracts Lint `7/7`。
 
 ---
 
@@ -512,7 +512,7 @@
 - **全量 14 套 Godot Headless 自动化回归**：**`1,418 / 1,418 PASS (0 FAIL)`**
   - M0 `32/32` · M1 `100/100` · M2 `79/79` · M3 `79/79` · M4 `108/108`
   - M5 Couture `80/80` · Ocean `113/113` · Visitors `220/220`
-  - M6 Rating `98/98` · HHA & Concert `117/117`
+  - M6 Rating `98/98` · 室内评鉴与夜演 `117/117`
   - M7 Terraforming `94/94` · Genetics & Farm `56/56` · Gyroids & Café `73/73`
   - **M8 Soak, Events & UX `169/169`**（含 365 日全年度跨年压测、故障注入原子回滚、春节/冬夜双矩阵同日招募+冷读档、严格整数与三向地块校验、丰收宴 0/1/2 空槽双奖励分流真实 UI 反馈、40/40 活动期锁定 CTA 零信号、2D 像素管线与 `1.041` vs `1.042` 锦鲤形态缓存差异、单选项 8 米真实步行打开终端机、多选项与浪哲交易防误触、S6 两层屋顶与咖啡吧台两端射线拾取、旧档帐篷挂钟迁移与多格旋转贴墙）。
 - **外部 AI 居民 SDK 与实时 TCP 演示**：
@@ -529,12 +529,12 @@
 
 ## M9
 
-**MaiValley ACNH M9 阶段设计文档 — 归档精品资产全量融合、实时穿搭烘焙、室内外 3D 软装工坊、动态自然着色器与掌机触感精修**
+**MaiValley M9 阶段设计文档 — 归档精品资产全量融合、实时穿搭烘焙、室内外 3D 软装工坊、动态自然着色器与掌机触感精修**
 
-> **定位**：在 M0–M8 完整动森玩法闭环与 AI-Native 双模底座之上，系统性盘点并全量接回 `archive/custom-gameplay-stage8`（`306f9b1`）与 `archive/mai-valley-v1-prototype` 中已高水准打磨的原生工艺系统——实现**唯一初始形象「麦麦」与 28 键「角色自定义」及实时穿搭/自制图案衫/4 顶节庆帽全姿态像素烘焙**、**实时 3D 海港栈桥与水上飞机登岛船票实景**、**海岸 `4×4` 斜坡湿沙与双层 Voronoi 涌浪过渡 + 扇形自然崖边**、**全游戏 UI 解释/注释废话清零与圆角按钮原生着色 + 咖啡角堂食/外带各 4 款独立 3D 杯具 + 全局货币剥离动森词统一为 `G`**、**三面墙可交互 `ValleyCurtains` 布艺窗帘与动态窗格日光/浮尘（彻底修复室外日光泄漏）**、**室内外统一 3D 幽灵预览与桌面叠放软装工坊**、**跟随镜头的 `weather_particle.gdshader` 雨雪落叶着色器与水面涟漪/2D 像素飞鸟蜻蜓三花猫生态**、**每日晨报双栏剪报、活态生物图鉴剪影与呼吸动画、拍立得快门相册软木板、系统设置与 AI 网关控制台**，以及全套千禧实体键帽悬停/按压微动效与材质脚步声效。
+> **定位**：在 M0–M8 完整生活玩法闭环与 AI-Native 双模底座之上，系统性盘点并全量接回 `archive/custom-gameplay-stage8`（`306f9b1`）与 `archive/mai-valley-v1-prototype` 中已高水准打磨的原生工艺系统——实现**唯一初始形象「麦麦」与 28 键「角色自定义」及实时穿搭/自制图案衫/4 顶节庆帽全姿态像素烘焙**、**实时 3D 海港栈桥与水上飞机登岛船票实景**、**海岸 `4×4` 斜坡湿沙与双层 Voronoi 涌浪过渡 + 扇形自然崖边**、**全游戏 UI 解释/注释废话清零与圆角按钮原生着色 + 咖啡角堂食/外带各 4 款独立 3D 杯具 + 全局货币统一为 `G`**、**三面墙可交互 `ValleyCurtains` 布艺窗帘与动态窗格日光/浮尘（彻底修复室外日光泄漏）**、**室内外统一 3D 幽灵预览与桌面叠放软装工坊**、**跟随镜头的 `weather_particle.gdshader` 雨雪落叶着色器与水面涟漪/2D 像素飞鸟蜻蜓三花猫生态**、**每日晨报双栏剪报、活态生物图鉴剪影与呼吸动画、拍立得快门相册软木板、系统设置与 AI 网关控制台**，以及全套千禧实体键帽悬停/按压微动效与材质脚步声效。
 > **后续变更标注（至 `d9ea560`）**：`c65c4e6` 删除 `isle_cafe_modal.gd` 与 `character_validator.gd`，并移除旧 `M3` 门禁（`lint` 现为 6 项，里程碑基线回归 15 套）；角色工坊已演进为 3D 体素工作室 `valley_character_studio.gd`（4 页签、8 朝向、6 姿势、8 图层手绘）；掌机 `APPS` 增至 15 项（`guide` 未解锁）；`cooking_recipes` 现为 22 道；护照册已于 `591dc28` 重做为双生态皮面册与实时 3D 证件照；运行代码与配表已移除「晴风」旧名。
 > **执行与终审**：Gemini 4 Carbon（总控编排与像素精修）+ **Gemini 4 Neon (XHigh)**（考古审计、4 轨并行实现、245 项无头验收套件、实机多分辨率与动态 `.mp4` 捕获、只读终审）
-> **硬门禁**：Zero-Nintendo-Naming & Zero-ACNH-Currency-Term（统一为 `G`，0 命中）· Zero Tool Durability (`durability_max == 0`) · `pure_black_px == 0` · Tri-Res Zero Overflow (`1320×828` / `800×500` / `540×360`) · `v1..v8` 旧档无损向后兼容 · 16 套 Godot 无头回归 **`1,667/1,667 PASS`** + SDK `11/11` + AI Demo `8/8` + Contracts Lint `7/7`。
+> **硬门禁**：零第三方专有命名与统一货币门禁（统一为 `G`，0 命中）· Zero Tool Durability (`durability_max == 0`) · `pure_black_px == 0` · Tri-Res Zero Overflow (`1320×828` / `800×500` / `540×360`) · `v1..v8` 旧档无损向后兼容 · 16 套 Godot 无头回归 **`1,667/1,667 PASS`** + SDK `11/11` + AI Demo `8/8` + Contracts Lint `7/7`。
 
 ---
 
@@ -545,11 +545,11 @@
   - **实时 3D 海港栈桥与水上飞机登岛船票实景 (`IsleOnboardingUi` + `IsleWorldProps` + `IsleKernel`)**：撤除早期纯色矩形 2D 背景板，将暖奶油双栏「登岛船票」直接叠加在实时运转的 3D 南岸海港闸楼（风向标、暖灯、绣球花丛、候船长椅）、立体木纹栈桥与铜帽桩柱、救生圈立柱、随风飘动的条纹风向袋、海面摇曳双浮筒水上飞机（螺旋桨旋转与实时扩散水波纹）、远海航标浮标以及自然斜滩涌浪微缩实景之上；在半球选择页支持实时切换南北半球 3D 季节光影与地貌预览。
 - **自然斜坡湿沙海岸线、双层涌浪白沫与扇形自然崖边 (`IsleTerrainChunks` + `acnh_water.gdshader` + `meadow_grass.gdshader`)**：
   - 海岸沙滩（`Ground.BEACH`）采用 `4×4` 细分斜坡前滩与水下延伸沙裙，消除笔直生硬的垂直暗色挡墙与草沙割裂边（`tilesConnectFlush` 沙滩/礁岸/木栈桥与水面无缝衔接）；结合世界坐标有机波形高度场与向内覆叠的水体涌浪带，由 3D 深度缓冲自然裁出蜿蜒起伏的潮线，呈现「干暖金沙 → 潮润琥珀沙 → 湿沙天光反射与退潮沫迹 → 浅滩清透碧水 → 双层滚动 Voronoi 浪花白沫」的层次过渡；全岛高崖草檐同步升级为确定性世界坐标扇形自然轮廓。
-- **全游戏 UI 解释副标题与注释废话彻底清零、圆角键帽原生着色、咖啡角 4 款独立杯具与货币去动森化 (`G`)**：
+- **全游戏 UI 解释副标题与注释废话彻底清零、圆角键帽原生着色、咖啡角 4 款独立杯具与统一货币 (`G`)**：
   - 全量清理 26+ 个 UI 面板（登岛船票、双屏手机、服务处、居家/仓库/评鉴、终端机、杂货铺、手作/料理、图案工坊、航空港、护照、地图、里程、咖啡角、季节庆典、信箱/晨报、访客、伙伴名录、赠礼、衣坊/衣柜、相册、图鉴、音乐会、设置、口袋与角色自定义）中的解释性副标题、操作提示行与机制注释废话，只保留图标、真实 3D 缩略图、核心名称、数值价格与 2–4 字干练按钮词，并重平衡三端留白与光学居中。
   - 新增 `IsleMillenniumTheme.draw_tinted_keycap` 原生圆角按钮着色与圆角插槽内胆，消除手机 14 应用图标与选中格直角底色刺出圆角边框的问题；统一调优服务处、音乐会、伙伴名录、航空港、地图、里程、赠礼等弹窗顶部分隔槽线与页签/内容屏的呼吸间距。
   - 为潮音咖啡角 4 款堂食（深烘青瓷浓缩杯组、海盐燕麦三层拿铁高杯、晴风蜜柑琥珀手冲壶杯、蔗香奶油肉桂陶杯）与 4 款外带饮品分别锻造独立 3D 模型并预烘焙 `48×48` 缩略图，同步将 `IsleCafeModal` 收紧至匀称紧凑比例，彻底消除卡片大块空白。
-  - 全游戏货币单位由动森专有词剥离并统一为 **`G`**（含 `G 钱袋`、`金币兑换券`、`金币石`、`商业繁荣条例`），同步写入 `lint_valley_contracts.py` 机械门禁防止回退。
+  - 全游戏货币单位全面清理外部专有词并统一为 **`G`**（含 `G 钱袋`、`金币兑换券`、`金币石`、`商业繁荣条例`），同步写入 `lint_valley_contracts.py` 机械门禁防止回退。
 - **实时衣橱穿搭 + 4 顶 M8 节庆帽 + 自制像素衫合成 (`IsleCloset.bake_live_player_record`)**：
   - 修复 `IsleCloset.from_dict()` 末尾误重置 `bootstrapped = false` 导致读档后重复塞入初始衣物的缺陷；修复 `_build_chest_pixel_overlay` 墨水坐标字典格式与 `ValleyCharacterMaker.POSES` 全朝向键名对齐，并将 `#000000` 自动抬升至暖墨 `#231918`。
   - `ValleyCharacterWardrobe` 与 `ValleyCharacterClothes` 原生扩展 4 顶节庆帽像素绘制（`bopper_star` 星芒发箍、`bopper_heart` 爱心发箍、`nye_silk_top` 跨年丝绒礼帽、`lion_dance_hood` 迎春醒狮头套），支持 7 朝向 + 眨眼帧实时烘焙并同步刷新 3D 玩家角色、`IslePassportModal` 护照立绘（含居中精排生日/特产/半球/资产四卡）与 `IsleNookPhone` 顶屏头像；`IsleTailorModal` 衣柜页支持一键卸下当前部位并实时预览立绘。
@@ -603,7 +603,7 @@
 - **16 套 Godot Headless 自动化回归套件**：**`1,667 / 1,667 PASS (0 FAIL)`**
   - `character_validator` `4/4` · M0 `32/32` · M1 `100/100` · M2 `79/79` · M3 `79/79` · M4 `108/108`
   - M5 Couture `80/80` · Ocean `113/113` · Visitors `220/220`
-  - M6 Rating `98/98` · HHA & Concert `117/117`
+  - M6 Rating `98/98` · 室内评鉴与夜演 `117/117`
   - M7 Terraforming `94/94` (`<20ms` 增量重建) · Genetics & Farm `56/56` · Gyroids & Café `73/73`
   - M8 Soak, Events & UX `169/169`
   - **M9 Archive Heritage Polish `245/245`**（`valley/godot/tools/isle_m9_heritage_polish_check.gd`，全量覆盖实时穿搭/节庆帽/图案衫烘焙、唯一初始形象「麦麦」与 28 键「角色自定义」及实时 3D 海港登岛船票、相机自由构图与非破坏光影预览、快门侧车与软木板相册、跟随镜头天气着色器/水波纹/2D 野生动物/脚步声、三面墙窗帘与日光泄漏清理、桌面叠放原子移动/收起、室外 3D 软装工坊、晨报明日预报与信箱一键全领、活态图鉴、14 应用掌机与设置网关台，以及 `1320×828` / `800×500` / `540×360` 三分辨率零溢出审计）。

@@ -1,12 +1,12 @@
 # 2026-12-18 原型对照与复用实验归档
 
-> 合并自原 `maivalley-baseline-review.md` 与 `maivalley-prototype-reuse.md`（均基于 `2026-12-18` / `5a92550` 快照，仅作历史对照；现行规则见 [maivalley-gameplay.md](../maivalley-gameplay.md)，现行实现见 [acnh_phase_progress.md](../acnh_phase_progress.md)）。
+> 合并自原 `maivalley-baseline-review.md` 与 `maivalley-prototype-reuse.md`（均基于 `2026-12-18` / `5a92550` 快照，仅作历史对照；现行规则见 [maivalley-gameplay.md](../maivalley-gameplay.md)，现行实现见 [phase_progress.md](../phase_progress.md)）。
 
 ---
 
 ## 角色成长从哪里开始
 
-2026-12-18 · 对照 `valley` 分支 `5a92550` 和[原创玩法决定](../maivalley-gameplay.md)。下文保留改动前的行为和基线行号。新建存档的差异见[当前进度](../acnh_phase_progress.md#双人居住地的第一天)。
+2026-12-18 · 对照 `valley` 分支 `5a92550` 和[原创玩法决定](../maivalley-gameplay.md)。下文保留改动前的行为和基线行号。新建存档的差异见[当前进度](../phase_progress.md#双人居住地的第一天)。
 
 ## 先看一条鱼的去向
 
@@ -31,10 +31,10 @@
 
 | 关心的问题 | 默认游戏已有的基础 | 同一仓库里值得取用的早期实现 |
 |---|---|---|
-| 谁在行动 | [控制权](../../godot/scripts/isle/agents/isle_villager_autonomy.gd#L146) 能处理接管与过期，交还给本地后按当前小时重排。打开送礼窗口也会[临时占用岛民控制权](../../godot/scripts/isle/core/isle_kernel.gd#L4729)。占用交互对象和指挥她做事需要区分。 | [动作调度](../../godot/scripts/valley_action_scheduler.gd#L81) 按角色分队列，[钓鱼过程](../../godot/scripts/valley_fishing_activity.gd#L286) 有抵达、接手和交还。可参考其如何保留同一次活动。 |
-| 为什么做这件事 | 岛民记录有性格、爱好和住所。场景已有寻路、座位占用、天气道具和社交表现。 | [旧自主行为](../../godot/scripts/valley_autonomous_life.gd#L2228) 先找实际可做的事，再按习惯选择。可提取选目标的办法，保留主线导航和表现。[旧需求模型](../../godot/scripts/valley_resident_needs.gd) 同时考虑多种体感，新设计只取饱腹与精力。 |
-| 什么能跨天保留 | [存档事务](../../godot/scripts/isle/core/isle_session.gd#L239) 支持去重、回滚、校验和持久化。[模块注册](../../godot/scripts/isle/core/isle_kernel.gd#L308) 只有一套主角背包、钱包、住宅、DIY 和图鉴。岛民另有简化库存。[创作登记](../../godot/scripts/isle/agents/isle_ugc_registry.gd#L25) 已保留作者。 | [物品账本](../../godot/scripts/valley_item_ledger.gd#L535) 分开记录单件身份与分组展示，[旧鱼类图鉴](../../godot/scripts/valley_fish_encyclopedia.gd#L70) 保留首获者、最大个体和捕获者，[钓鱼结算](../../godot/scripts/valley_fishing_activity.gd#L428) 关联实物。 |
-| 哪些是她自己的经历 | [配方和制作次数](../../godot/scripts/isle/activities/isle_diy.gd#L184) 已落盘，按配方统计，未区分两位角色。[里程统计](../../godot/scripts/isle/meta/isle_nook_miles.gd#L46) 面向整个进度。作品、学会的做法、实际练习和个人偏好是不同信息。 | [事实手帐](../../godot/scripts/valley_journal_ledger.gd#L322) 合并连续事件，保留参与者与批注。晚到的人只看到参与后的部分。这对拜访和共同活动很有用。 |
+| 谁在行动 | [控制权](../../godot/scripts/isle/agents/isle_villager_autonomy.gd#L146) 能处理接管与过期，交还给本地后按当前小时重排。打开送礼窗口也会[临时占用岛民控制权](../../godot/scripts/isle/core/isle_kernel.gd#L4729)。占用交互对象和指挥她做事需要区分。 | 动作调度（`valley_action_scheduler.gd#L81`）按角色分队列，钓鱼过程（`valley_fishing_activity.gd#L286`）有抵达、接手和交还。可参考其如何保留同一次活动。 |
+| 为什么做这件事 | 岛民记录有性格、爱好和住所。场景已有寻路、座位占用、天气道具和社交表现。 | 旧自主行为（`valley_autonomous_life.gd#L2228`）先找实际可做的事，再按习惯选择。可提取选目标的办法，保留主线导航和表现。旧需求模型（`valley_resident_needs.gd`）同时考虑多种体感，新设计只取饱腹与精力。 |
+| 什么能跨天保留 | [存档事务](../../godot/scripts/isle/core/isle_session.gd#L239) 支持去重、回滚、校验和持久化。[模块注册](../../godot/scripts/isle/core/isle_kernel.gd#L308) 只有一套主角背包、钱包、住宅、DIY 和图鉴。岛民另有简化库存。[创作登记](../../godot/scripts/isle/agents/isle_ugc_registry.gd#L25) 已保留作者。 | 物品账本（`valley_item_ledger.gd#L535`）分开记录单件身份与分组展示，旧鱼类图鉴（`valley_fish_encyclopedia.gd#L70`）保留首获者、最大个体和捕获者，钓鱼结算（`valley_fishing_activity.gd#L428`）关联实物。 |
+| 哪些是她自己的经历 | [配方和制作次数](../../godot/scripts/isle/activities/isle_diy.gd#L184) 已落盘，按配方统计，未区分两位角色。[里程统计](../../godot/scripts/isle/meta/isle_nook_miles.gd#L46) 面向整个进度。作品、学会的做法、实际练习和个人偏好是不同信息。 | 事实手帐（`valley_journal_ledger.gd#L322`）合并连续事件，保留参与者与批注。晚到的人只看到参与后的部分。这对拜访和共同活动很有用。 |
 
 建议把需要的能力接入当前 [v8 存档](../../godot/scripts/isle/core/isle_save.gd#L11) 的后续迁移和事务，避免让两套世界同时结算。旧档知道某个配方已解锁，并不能说明管理者亲手做过。迁移可以保留使用权，无须编造个人经历。
 
@@ -63,8 +63,8 @@
 
 - [项目契约检查](../../tools/lint_valley_contracts.py) 启用 Godot 后 7/7 通过。
 - Godot 4.7.2，在项目副本和临时存档中，以无头方式运行 M0–M9 的 15 套检查，1,663 项通过。角色校验另有 4 项通过。M5 的窗口尺寸检查产生 8 条锚点警告，断言均通过。命令见[验证矩阵](../README.md)。
-- [居民 SDK](../../tools/verify_isle_m4_sdk.py) 11/11，[Agent 生活演示](../../tools/demo_ai_resident_life.py) 8/8。演示以岛民身份完成浇水、创作、摆放、赠送和重启验证。
-- 早期路径使用 `--legacy-world --volatile-world --no-resident-gateway`。[钓鱼](../../godot/tools/fishing_check.gd) 112/112，[书与物品](../../godot/tools/book_item_check.gd) 68/68，[事实手帐](../../godot/tools/journal_facts_check.gd) 67/67。结果只适用于各自的运行路径。
+- [居民 SDK](../../tools/verify_isle_m4_sdk.py) 11/11，Agent 生活演示（`valley/tools/demo_ai_resident_life.py`，已归档移除）8/8。演示以岛民身份完成浇水、创作、摆放、赠送和重启验证。
+- 早期路径使用 `--legacy-world --volatile-world --no-resident-gateway`。钓鱼（`fishing_check.gd`）112/112，书与物品（`book_item_check.gd`）68/68，事实手帐（`journal_facts_check.gd`）67/67。结果只适用于各自的运行路径。
 - 对照实验使用临时脚本。主场景以 `--volatile-world --isle-skip-onboarding --no-resident-gateway` 启动，室外、帐篷内、返回室外各调用内核更新 50 次，每次 0.1 秒。物品实验使用独立目录、种子 `20260404`、模拟 UTC 秒 `1781488800`，直接调用网关执行函数。为对照同种鱼，玩家路径从已咬钩状态调用收竿逻辑。反向赠礼前将测试好感设为 50。无帐篷测试只在内存中移除帐篷后调用一致性校验。
 
 ---
@@ -81,9 +81,9 @@
 
 ### 一把椅子从管理小屋到主角家
 
-早期有两种购物方式。[普通商店](../../godot/scripts/valley_trade_service.gd#L97)付款后生成一件新品。[居民摊位](../../godot/scripts/valley_trade_service.gd#L397)交付陈列的原件，保留制作者和流转记录。后者更贴合现在的管理小屋。复购资格可参考[按购买者解锁的目录](../../godot/scripts/valley_shop_catalog.gd#L216)，从仓库取货和运输时间仍需按新设计实现。
+早期有两种购物方式。普通商店（`valley_trade_service.gd#L97`）付款后生成一件新品。居民摊位（`valley_trade_service.gd#L397`）交付陈列的原件，保留制作者和流转记录。后者更贴合现在的管理小屋。复购资格可参考按购买者解锁的目录（`valley_shop_catalog.gd#L216`），从仓库取货和运输时间仍需按新设计实现。
 
-在隔离的 Isle 工程副本中，将旧[物品账本](../../godot/scripts/valley_item_ledger.gd#L614)用于未售库存，以测试适配器把摊位扣款接到现有钱包，单独记录经营收款。成交后移除库存原件，将实例编号、作者、现任所有者和流转记录转入当前背包的元数据。全程使用 [IsleSession 的提交与回滚](../../godot/scripts/isle/core/isle_session.gd#L239)。
+在隔离的 Isle 工程副本中，将旧物品账本（`valley_item_ledger.gd#L614`）用于未售库存，以测试适配器把摊位扣款接到现有钱包，单独记录经营收款。成交后移除库存原件，将实例编号、作者、现任所有者和流转记录转入当前背包的元数据。全程使用 [IsleSession 的提交与回滚](../../godot/scripts/isle/core/isle_session.gd#L239)。
 
 | 操作 | 实测结果 |
 |---|---|
@@ -93,23 +93,23 @@
 | 重试成功，再换请求编号购买同一把椅子 | 余额 2,320 G，经营收款 180 G。第二次购买被拒绝，未重复扣款。 |
 | 用主线[室内摆放](../../godot/scripts/isle/facilities/isle_home.gd#L423)把椅子摆进帐篷，重开后重放原订单，再收回并重开 | 原订单返回已有结果。椅子仍是 `test_chair_01`，保留作者、胡桃木变体和制作、上架、成交三条记录。房间摆件编号与实物编号各自独立。 |
 
-这条路径验证的是交易、室内摆放和持久化。购买由测试函数触发，尚需接入可点击的实际陈列、仓库与目录并发取货、库存上限、补货、运输和无空位时的交付。实验给单件家具附加元数据；[现有背包](../../godot/scripts/isle/player/isle_pockets.gd#L38)按完整元数据判断能否叠放，若给每个苹果都附上不同编号就无法成组。批量物品应采用[独立实例与分组展示](../../godot/scripts/valley_item_ledger.gd#L535)分离的思路。
+这条路径验证的是交易、室内摆放和持久化。购买由测试函数触发，尚需接入可点击的实际陈列、仓库与目录并发取货、库存上限、补货、运输和无空位时的交付。实验给单件家具附加元数据；[现有背包](../../godot/scripts/isle/player/isle_pockets.gd#L38)按完整元数据判断能否叠放，若给每个苹果都附上不同编号就无法成组。批量物品应采用独立实例与分组展示（`valley_item_ledger.gd#L535`）分离的思路。
 
 ### 一次钓获能留下哪些事实
 
-将[主线收竿](../../godot/scripts/isle/activities/isle_fishing.gd#L618)返回的个体数据补入鱼种和实例编号，交给[旧图鉴](../../godot/scripts/valley_fish_encyclopedia.gd#L70)，同时写入[事实手帐](../../godot/scripts/valley_journal_ledger.gd#L322)，并调用[活动消耗](../../godot/scripts/valley_resident_needs.gd#L249)。从已咬钩状态开始，获得一条 497 毫米的鲤鱼。重开后，现有图鉴与旧图鉴各记一次，旧图鉴代表鱼编号与背包一致，主角能查到购买和钓获两条事实，未参与的岛民查不到，精力变化也保留了。
+将[主线收竿](../../godot/scripts/isle/activities/isle_fishing.gd#L618)返回的个体数据补入鱼种和实例编号，交给旧图鉴（`valley_fish_encyclopedia.gd#L70`），同时写入事实手帐（`valley_journal_ledger.gd#L322`），并调用活动消耗（`valley_resident_needs.gd#L249`）。从已咬钩状态开始，获得一条 497 毫米的鲤鱼。重开后，现有图鉴与旧图鉴各记一次，旧图鉴代表鱼编号与背包一致，主角能查到购买和钓获两条事实，未参与的岛民查不到，精力变化也保留了。
 
-**正式接入建议保留一份捕获结果。** 让玩家、Agent、本地模拟都提交同一类完成事件，从中更新主线图鉴、角色个人纪录和手帐。保留主线的水域、时令、鱼影与咬钩判定，参考旧版的[交接](../../godot/scripts/valley_fishing_activity.gd#L297)和[实物关联](../../godot/scripts/valley_fishing_activity.gd#L428)。两套图鉴同时记数只用于核对。旧图鉴是全岛共享的，仍需区分个人首获与全岛纪录。
+**正式接入建议保留一份捕获结果。** 让玩家、Agent、本地模拟都提交同一类完成事件，从中更新主线图鉴、角色个人纪录和手帐。保留主线的水域、时令、鱼影与咬钩判定，参考旧版的交接（`valley_fishing_activity.gd#L297`）和实物关联（`valley_fishing_activity.gd#L428`）。两套图鉴同时记数只用于核对。旧图鉴是全岛共享的，仍需区分个人首获与全岛纪录。
 
 ## 发现的冲突
 
 | 实测或代码证据 | 接入要求 |
 |---|---|
-| [旧心愿判定](../../godot/scripts/valley_gameplay_runtime.gd#L3272)发现桌上已有热菜就完成心愿，[完成逻辑](../../godot/scripts/valley_gameplay_runtime.gd#L3212)先写手帐再尝试开餐。只提供菜品编号，旧模块就返回“在桌边开心地享用了刚端上的热菜”。 | 环境变化只能说明桌上有菜。实际取用成功后才记吃了什么。是否开心、喜欢这道菜或感谢对方，由玩家或 Agent 表达。 |
+| 旧心愿判定（`valley_gameplay_runtime.gd#L3272`）发现桌上已有热菜就完成心愿，完成逻辑（`valley_gameplay_runtime.gd#L3212`）先写手帐再尝试开餐。只提供菜品编号，旧模块就返回“在桌边开心地享用了刚端上的热菜”。 | 环境变化只能说明桌上有菜。实际取用成功后才记吃了什么。是否开心、喜欢这道菜或感谢对方，由玩家或 Agent 表达。 |
 | 单独调用旧身体模块的 `cook` 效果 5 秒，饱腹度从 0.2 上升到 0.6，没有消耗任何食物。 | 只取饱腹、精力及按角色保存的方式。做饭不能代替吃饭。关闭期间仅结算已开始的睡眠恢复。 |
-| 旧[直接出售](../../godot/scripts/valley_trade_service.gd#L289)检查保护标记。实测[摊位上架](../../godot/scripts/valley_trade_service.gd#L314)仍接受标有 `protected` 的鱼。 | 上架、出售、赠予、烹饪、收纳等入口按各自动作统一检查保护与玩家锁定，不能只在按钮上判断。 |
-| [旧手帐](../../godot/scripts/valley_journal_ledger.gd#L467)第 161 条会挤掉首条，首条已收藏也一样。同秒读档并新增事实可产生重复编号。共同参与者的查询结果含另一人的批注字段。 | 长期成果与收藏独立于近期流水。使用可持久化的唯一编号。公开事实与私有想法分开，按参与范围提供给 Agent。不要直接把旧查询结果当作个人记忆。 |
-| [旧换日](../../godot/scripts/valley_daily_cycle.gd#L217)有津贴与生活费，[旧运行时](../../godot/scripts/valley_gameplay_runtime.gd#L593)还会补发离线礼物。 | 沿用主线时钟和换日，不恢复关机经营、离线送礼或固定生活费。 |
+| 旧直接出售（`valley_trade_service.gd#L289`）检查保护标记。实测摊位上架（`valley_trade_service.gd#L314`）仍接受标有 `protected` 的鱼。 | 上架、出售、赠予、烹饪、收纳等入口按各自动作统一检查保护与玩家锁定，不能只在按钮上判断。 |
+| 旧手帐（`valley_journal_ledger.gd#L467`）第 161 条会挤掉首条，首条已收藏也一样。同秒读档并新增事实可产生重复编号。共同参与者的查询结果含另一人的批注字段。 | 长期成果与收藏独立于近期流水。使用可持久化的唯一编号。公开事实与私有想法分开，按参与范围提供给 Agent。不要直接把旧查询结果当作个人记忆。 |
+| 旧换日（`valley_daily_cycle.gd#L217`）有津贴与生活费，旧运行时（`valley_gameplay_runtime.gd#L593`）还会补发离线礼物。 | 沿用主线时钟和换日，不恢复关机经营、离线送礼或固定生活费。 |
 
 ## 其他原型能力如何取舍
 
@@ -117,11 +117,11 @@
 
 | 方向 | 值得复用的行为 | 需要衔接的当前规则 |
 |---|---|---|
-| 本地自主生活 | [从现实条件中找候选活动](../../godot/scripts/valley_autonomous_life.gd#L2206)，读取已设定的习惯；[动作队列](../../godot/scripts/valley_action_scheduler.gd#L278)支持排队、插入和跳过依赖失败的动作。 | 保留 Isle 的控制权和寻路。玩家、Agent、本地只改变同一个角色的行动来源。管理者不接受玩家直控。角色更新与镜头所在房间分开。 |
-| 阅读与创作 | [拿书、找座位、阅读、归还](../../godot/scripts/valley_autonomous_life.gd#L711)的连续动作可作为跨场景样例。进度跟着具体那本书，作品保留创作者。 | 取用当前场景的家具、座位和真实库存。主线已具备的程序化创作与外观工具继续使用。 |
-| 烹饪与共餐 | [食材预留、暂停、续做](../../godot/scripts/valley_cooking_activity.gd#L296)和[按份取餐、座位与中途加入](../../godot/scripts/valley_shared_activity.gd#L133)。 | 接到主线配方与厨房，避免开始时预留、主线合成和完成时各扣一次。按实际吃到的份数改变身体状态。旧饮品温度不等同于新鲜度。 |
-| 园艺与采集 | [自主播种前核对真实种子与权限](../../godot/scripts/valley_garden_service.gd#L347)、[范围采集计划](../../godot/scripts/valley_foraging_activity.gd#L402)。 | 主线地图、作物和花卉遗传继续负责生长。旧代码只帮助决定做什么，避免出现两份种植数据。 |
-| 管理小屋、赠礼与借用 | [房间准入和物品使用分开](../../godot/scripts/valley_household_service.gd#L469)，[送出、借用、展示与归还](../../godot/scripts/valley_item_policy.gd#L316)。 | 能逛店不等于可以取走管理者私人物品。两人互赠都要转交实物，不能只结算好感和回礼。 |
+| 本地自主生活 | 从现实条件中找候选活动（`valley_autonomous_life.gd#L2206`），读取已设定的习惯；动作队列（`valley_action_scheduler.gd#L278`）支持排队、插入和跳过依赖失败的动作。 | 保留 Isle 的控制权和寻路。玩家、Agent、本地只改变同一个角色的行动来源。管理者不接受玩家直控。角色更新与镜头所在房间分开。 |
+| 阅读与创作 | 拿书、找座位、阅读、归还（`valley_autonomous_life.gd#L711`）的连续动作可作为跨场景样例。进度跟着具体那本书，作品保留创作者。 | 取用当前场景的家具、座位和真实库存。主线已具备的程序化创作与外观工具继续使用。 |
+| 烹饪与共餐 | 食材预留、暂停、续做（`valley_cooking_activity.gd#L296`）和按份取餐、座位与中途加入（`valley_shared_activity.gd#L133`）。 | 接到主线配方与厨房，避免开始时预留、主线合成和完成时各扣一次。按实际吃到的份数改变身体状态。旧饮品温度不等同于新鲜度。 |
+| 园艺与采集 | 自主播种前核对真实种子与权限（`valley_garden_service.gd#L347`）、范围采集计划（`valley_foraging_activity.gd#L402`）。 | 主线地图、作物和花卉遗传继续负责生长。旧代码只帮助决定做什么，避免出现两份种植数据。 |
+| 管理小屋、赠礼与借用 | 房间准入和物品使用分开（`valley_household_service.gd#L469`），送出、借用、展示与归还（`valley_item_policy.gd#L316`）。 | 能逛店不等于可以取走管理者私人物品。两人互赠都要转交实物，不能只结算好感和回礼。 |
 | Agent 重连与拜访 | 主线网关已继承[居民事件游标](../../godot/scripts/valley_resident_gateway.gd#L544)。[家园包](../../godot/scripts/valley_home_package.gd#L320)可以参考资产去重、访客只读和缺失资源占位。 | 事件流只用于补看近期变化，个人纪录另存。家园包能展示他人住所，实时拜访还要处理身份、行动、携带物品和归还。 |
 
 ## 建议先验证的一段生活

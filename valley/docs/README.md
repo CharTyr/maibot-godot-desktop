@@ -2,18 +2,18 @@
 
 > **当前玩法设计**见 [MaiValley 原创玩法决定](maivalley-gameplay.md)；[待讨论的玩法](maivalley-open-questions.md) 记录未拍板远期议题；[待办](TODO.md) 记录 1.0 收尾与后续跟踪项。
 >
-> **现行实现与详细规格**见 [acnh_phase_progress.md](acnh_phase_progress.md)（对齐 `valley` 1.0 主线：`IsleSave v9` 多角色与多住宅全栈、联排建筑与 1m 方块砌筑、3D 转盘自由创菜、MC 皮肤直导、复古主界面与卡带选档、家园营造 A–D、实时串门 V1–V4、公共海港 Phase 1–6、UGC 棋牌桌游、官方同局桌宠/MaiBot 伴随及 WebGL2 分片构建）。**网页版部署**见 [web/README.md](../web/README.md)；**外部 Agent 接入**见 [tools/resident_agent/README.md](../tools/resident_agent/README.md)；**MaiBot 伴随插件**见 [tools/maibot_plugin/maivalley_companion/README.md](../tools/maibot_plugin/maivalley_companion/README.md)；**海港与串门房间服**见 [harbor-worker/README.md](../harbor-worker/README.md)。
+> **现行实现与详细规格**见 [phase_progress.md](phase_progress.md)（对齐 `valley` 1.0 主线：`IsleSave v9` 多角色与多住宅全栈、联排建筑与 1m 方块砌筑、3D 转盘自由创菜、体素角色皮肤 PNG 直导、复古主界面与卡带选档、家园营造 A–D、实时串门 V1–V4、公共海港 Phase 1–6、UGC 棋牌桌游、官方同局桌宠/MaiBot 伴随及 WebGL2 分片构建）。**网页版部署**见 [web/README.md](../web/README.md)；**外部 Agent 接入**见 [tools/resident_agent/README.md](../tools/resident_agent/README.md)；**MaiBot 伴随插件**见 [tools/maibot_plugin/maivalley_companion/README.md](../tools/maibot_plugin/maivalley_companion/README.md)；**海港与串门房间服**见 [harbor-worker/README.md](../harbor-worker/README.md)。
 
 ## 一、现行文档（`valley/docs/` 顶层共 8 份）
 
-- [未接入 Agent 时的日常](acnh_phase_progress.md#主角的自主生活) 介绍短活动、进食与休息、日程间隔和接管规则。
+- [未接入 Agent 时的日常](phase_progress.md#主角的自主生活) 介绍短活动、进食与休息、日程间隔和接管规则。
 - [工程准则与门禁红线](../AGENTS.md) — 跨会话必须遵守的设计、交互、渲染、音景、动效、文案、存档与验证规范。
 - [美学与像素视觉规范](aesthetic-foundation.md) — 1.0 色彩、千禧掌机 UI、图标、动效与 HD-2D 场景视觉基线。
 - [MaiValley 原创玩法决定](maivalley-gameplay.md) — 「屏幕外的陪伴者」、多角色与多住宅、海岛/湖区、公共海港（Phase 1–6）、实时串门（V1–V4）、UGC 棋牌桌游盒、联排与 1m 方块砌筑、自由创菜、住宅改建、搭档小屋与成长规则。
 - [待讨论的玩法](maivalley-open-questions.md) — 角色主动分享/邀约、异地物种采集归属、离线异步快照参观等远期议题。
-- [实现进度与规格账本](acnh_phase_progress.md) — 现行系统数值、多角色 v9、联排/砌筑、自由创菜、MC 皮肤导入、主界面/卡带选档、实时串门 V1–V4、公共海港 Phase 1–6、UGC 桌游、性能/分发实测与 M0–M9 摘要。
+- [实现进度与规格账本](phase_progress.md) — 现行系统数值、多角色 v9、联排/砌筑、自由创菜、体素角色皮肤 PNG 导入、主界面/卡带选档、实时串门 V1–V4、公共海港 Phase 1–6、UGC 桌游、性能/分发实测与 M0–M9 摘要。
 - [家园营造规格](island-building-spec.md) — 海岛与湖区各六种布局、造陆与施工记账、桥坡家具、户外桌面与栅栏、植物和庭院共建的数据契约。
-- [待办](TODO.md) — 已完工里程碑索引及 1.0 实机/远期跟踪项。操作方式见[营造、1m 方块砌筑与个人庭院](maivalley-gameplay.md#营造1m-方块砌筑与个人庭院)，回归入口见[验收账本](acnh_phase_progress.md#家园营造)。
+- [待办](TODO.md) — 已完工里程碑索引及 1.0 实机/远期跟踪项。操作方式见[营造、1m 方块砌筑与个人庭院](maivalley-gameplay.md#营造1m-方块砌筑与个人庭院)，回归入口见[验收账本](phase_progress.md#家园营造)。
 - [多人联机「前往他人家园（实时串门）」实现规格书](homestead-visiting-spec.md) — 已接入的实时开门迎客（共用海港通行证、8 位客人上限、任意可控居民出行、主人主角+搭档在场）、白名单公开家园快照分块、单客 `默认/协助/完全` 三档授权、搭档小屋孤品交易与前厅收购、家园桌游及广场公告栏留言规格。
 - [网页版与 Cloudflare Pages 构建说明](../web/README.md) — Godot 4.7.2 WebGL2 单线程 v3 预压缩 gzip-9 `.gzp` + `DecompressionStream('gzip')` 构建（`< 25 MiB`、`/chunks/*` 1 年 `immutable`、两代保留）、定制精简模板自动优先回退、`IndexedDB` 存档流转与运行时 URL 参数覆盖。
 - [定制精简 Godot 模板与 GitHub Releases 桌面分发](../tools/godot_templates/README.md) — `custom.py` 裁剪审计表、按需模板构建与 GitHub Releases 桌面多架构（macOS `arm64`/`x86_64`、Windows `x86_64`、独立 `.pck` 更新包）说明。
@@ -28,18 +28,18 @@
 
 ## 二、历史归档（`valley/docs/archive/`）
 
-- [acnh_master_design.md](archive/acnh_master_design.md) — M0–M9 总体架构、D1–D13 决策与演进接缝。
-- [acnh-m0-m9-baseline.md](archive/acnh-m0-m9-baseline.md) — 原 `acnh_phases/M0.md`–`M9.md` 合并归档。
+- [milestone_master_design.md](archive/milestone_master_design.md) — M0–M9 总体架构、D1–D13 决策与演进接缝。
+- [m0-m9-baseline.md](archive/m0-m9-baseline.md) — 原 M0–M9 阶段设计文档合并归档。
 - [maivalley-v1-roadmap-and-architecture.md](archive/maivalley-v1-roadmap-and-architecture.md) — 2026-12-20 架构、跨端渲染、显存/性能压缩与 Agent 审计报告。
 - [2026-12-18-prototype-audit.md](archive/2026-12-18-prototype-audit.md) — 2026-12-18 原型对照与复用实验合并归档（基准 `5a92550` / `306f9b1`）。
-- [gameplay-foundation.md](archive/gameplay-foundation.md) · [gameplay-phase-1.md](archive/gameplay-phase-1.md) — Pre-ACNH Stage 1–8 早期设计记录（对应分支 `archive/custom-gameplay-stage8`）。
+- [gameplay-foundation.md](archive/gameplay-foundation.md) · [gameplay-phase-1.md](archive/gameplay-phase-1.md) — 早期原型 Stage 1–8 设计记录（对应分支 `archive/custom-gameplay-stage8`）。
 
 ## 三、自动化验证矩阵
 
 - [实时串门协议](../godot/home_visit_protocol.md) — 清单确认、限玩桌游、联动物件与断线对账；运行 `python3 valley/tools/verify_home_visit_multiplayer_e2e.py` 验证本地三实例，以及隔离访客强杀后的双房对账。
 - [Web 交易持久化专项](../tools/verify_home_visit_web.py) — 隔离导出与 Chrome 关页重启，参数见[验证矩阵](../AGENTS.md#targeted-verification-matrix)。
 
-> 备注：`character_validator.gd` 与旧 `M3` 契约门禁已于 `c65c4e6` 移除，Legacy V2 引擎/旧场景/旧导演守护进程已于 PR #3（`874c616`）物理清理；`lint_valley_contracts.py` 当前共 **7 项**门禁（`M1`、`M2`、`M4` 含 `M4b`、`M5`、`M6`、`M7`、`M8`）。`valley/tools/build_all.sh` 为现行一键验收与打包流水线。`isle_nintendo_pathfinding_check.gd` 与 `isle_m0_foundation_check.gd` 已改为 `dt` 驱动，无需再强制加 `--fixed-fps 60`。全仓现行共 **92 套** `isle_*_check.gd`（另含 6 套非 `isle_*` 专项检查与 15 个联机驱动/辅助脚本，合计 `godot/tools/` 下 **113** 个 `.gd` 脚本）。
+> 备注：`character_validator.gd` 与旧 `M3` 契约门禁已于 `c65c4e6` 移除，Legacy V2 引擎/旧场景/旧导演守护进程已于 PR #3（`874c616`）物理清理；`lint_valley_contracts.py` 当前共 **7 项**门禁（`M1`、`M2`、`M4` 含 `M4b`、`M5`、`M6`、`M7`、`M8`）。`valley/tools/build_all.sh` 为现行一键验收与打包流水线。`isle_nintendo_pathfinding_check.gd` 与 `isle_m0_foundation_check.gd` 已改为 `dt` 驱动，无需再强制加 `--fixed-fps 60`。全仓现行共 **92 套** `isle_*_check.gd`（另含 6 套非 `isle_*` 专项检查，**98 套全部接入 `build_all.sh --full`**，以及 15 个联机驱动/辅助脚本，合计 `godot/tools/` 下 **113** 个 `.gd` 脚本）。
 
 ```sh
 # 0. 一键跑契约门禁 + 核心回归 + 重新打包角色接入包（可加 --full 跑全量检查）

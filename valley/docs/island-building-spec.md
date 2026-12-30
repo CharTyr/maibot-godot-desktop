@@ -1,8 +1,8 @@
 # MaiValley 家园营造（岛建）系统完整实现规格书
 
-> 状态：**批次 A–D 已完成验收** · 2026-12-26（2026-12-29 同步主线基线；后续联排共墙、天台登顶与 `224×192×12` 1m 方块自由砌筑 `IsleVoxelBlocks` 演进见 [acnh_phase_progress.md](acnh_phase_progress.md#世界操作与表现)）
+> 状态：**批次 A–D 已完成验收** · 2026-12-26（2026-12-29 同步主线基线；后续联排共墙、天台登顶与 `224×192×12` 1m 方块自由砌筑 `IsleVoxelBlocks` 演进见 [phase_progress.md](phase_progress.md#世界操作与表现)）
 > 适用基线：`valley` 1.0 主线（现 `IsleSave v9` `34` 持久化模块 + `5` 临时模块、`MODAL_DEFS == 34`、`APPS == 16`、`lint_valley_contracts.py` `M1..M8` 7 项机械门禁；本规格首版在 v8 落地，随后随多角色 Phase 1–5 平滑升至 v9）  
-> 关联文档：[工程准则](../AGENTS.md) · [原创玩法决定](maivalley-gameplay.md) · [实现进度账本](acnh_phase_progress.md) · [角色接入说明](../tools/resident_agent/README.md)
+> 关联文档：[工程准则](../AGENTS.md) · [原创玩法决定](maivalley-gameplay.md) · [实现进度账本](phase_progress.md) · [角色接入说明](../tools/resident_agent/README.md)
 
 ---
 
@@ -11,7 +11,7 @@
 ### 0.1 已锁定的四大产品决策
 
 1. **画布与群岛造陆**：底层保持 **`112 × 96` 格**（`7 × 6 = 42` 个 `16 × 16` acre，单格 `2.0 m`，层高 `1.32 m`，高程 `L0..L3`）不变；开局提供**地貌（海岛 / 湖区，各 6 套模板）+ 有效陆地占比（迷你 / 小型 / 中型 / 大型 4 档）+ 山势起伏 + 水系丰沛度**生成参数；施工支持**向海面/湖面填地块造陆**与**挖陆成海/成湖**，小陆地占比存档天然呈现「小群岛」体验并允许玩家自由扩岛、连岛或切分群岛水道。
-2. **自由镜头直刷 + 直接消耗资源施工**：开启营造模式后，全程采用 **RimWorld 自由漫游镜头 + 鼠标光标直刷 / 按住拖拽连铺 + 64 步事务级 Undo/Redo**（彻底取消“远距必须主角 A* 走过去逐格挥铲”的限制）；耗材类施工**直接从「主角随身口袋 + 家庭仓库（非锁定格）」自动扣减材料**，Undo 原路无损退回。
+2. **自由镜头直刷 + 直接消耗资源施工**：开启营造模式后，全程采用 **自由漫游镜头 + 鼠标光标直刷 / 按住拖拽连铺 + 64 步事务级 Undo/Redo**（彻底取消“远距必须主角 A* 走过去逐格挥铲”的限制）；耗材类施工**直接从「主角随身口袋 + 家庭仓库（非锁定格）」自动扣减材料**，Undo 原路无损退回。
 3. **印记解锁许可 + 桥坡彻底改为工作台家具**：保留掌机「生活印记」4 项地形打包许可（清理废弃的旧 10 项单买 JSON）；**桥梁（5 款）与坡道（4 款）彻底改为 DIY 工作台可制作、户外摆设工作台可直接 3D 预览摆放 / 旋转 / 拖拽挪动 / 收回的家具型物品**，废除旧版「木工募捐桩 + 次日 `05:00` 落成 + 自动盲拍选址」流程（旧存档无损自动迁移）。
 4. **「公共格局归玩家，个人庭院可共建」**：地形水系、造陆、公共路网、桥坡、住宅搬迁严格仅限玩家操作；主角住宅与草地搭档小屋各自拥有固定划界、随屋迁移的**个人庭院（`yard:hero` / `yard:partner`）**，支持户外摆件一键**锁定（`locked`）**，外部 Agent / MaiBot 可在对应角色个人庭院内布置未锁定软装、照料花木或提交庭院草案。
 
@@ -343,10 +343,9 @@
 
 ## 4. 植被、农畦与岩石园（石头阵）造景精控
 
-1. **水果直种果树 & 4 阶段树龄 + 一键定格树形**：
+1. **水果直种果树 & 4 阶段每日自然生长**：
    - `IsleRocksAndDig.plant_from_pocket` 新增支持直接埋种 `fruit_apple / fruit_pear / fruit_peach / fruit_cherry / fruit_orange`（限 `GRASS`）与 `fruit_coconut`（限 `BEACH` 或 `PathKind.SAND`），种下生成对应果树幼苗。
    - **树木 4 阶真实生长**：所有新种树苗（`sapling_hardwood`、`sapling_cedar`、果树苗）写入 `growth_stage = 1`（`1: 幼苗 0.35x → 2: 小树 0.58x → 3: 中树 0.80x → 4: 成年大树 1.00x`；仅 `stage == 4` 结果实与可砍 3 次木材；连根移栽的 `potted_tree` 完整保留原 `growth_stage`）。每日 `05:00` 若周围 `3×3` 内无紧贴的其他 `stage >= 3` 大树则自动 `+1` 阶（若紧贴排种则自然停在 `stage 3` 防树冠重度穿模；种树预览时若 `3×3` 有大树显示柔和琥珀色提示但不禁止种下）。
-   - **定格树形（造景核心痛点解决）**：点击任意树苗或树木的交互胶囊新增**「定格树形 / 恢复生长」**（切换 `placement.meta["growth_locked"] = true/false`，无需塞水果卡格子即可做出错落有致的矮树灌丛林带！）。
 2. **4 款四季开花灌木苗（`1×1` 可移栽矮灌木）**：
    - 在 `items_core.json` 新增 4 款灌木苗（搭档小屋右翼花木架轮换售卖，`buy_price: 280 G, sell_price: 70 G`，种下 `3` 天成年，持铲可无需体力直接连根铲起移栽）：
      - `shrub_camellia`（山茶灌木：冬末至初春盛开暖红花朵，其余季节翠绿圆润叶丛）
@@ -424,7 +423,7 @@
    - 新增专项检查：`godot/tools/isle_craftable_bridge_incline_check.gd`（覆盖工作台联仓制作 5 桥 4 坡、`2..5` 格内河与群岛海峡动态跨度摆放、挪动/收回与在途角色保护、旧存档桥坡与未完募捐款自动迁移、主角住宅免费即时搬迁、`rear_t` 与 `garden_door` 室外几何）。
 3. **批次 C · 户外工作台联仓、室外桌面叠放、连墙栅栏门、10 款日常景观件与植物岩石精控（§2.2 + §3.1 + §3.2 + §4）**
    - 改动范围：`isle_outdoor_decor_ui.gd`、`isle_world_props.gd`、`items_core.json`、`recipes_diy.json`、`outdoor_building_builder.gd`、`isle_custom_woodcraft.gd`、`isle_ugc_validator.gd`、`ugc_context_chemistry.gd`、`isle_rocks_and_dig.gd`、`isle_farming.gd`、`isle_flower_genetics.gd`、`isle_tile_nav.gd`。
-   - 新增专项检查：`godot/tools/isle_outdoor_landscaping_craft_check.gd`（覆盖 `open_workbench()` 联仓存取、户外餐桌/摊台叠放小物与联动挪移、7 款栅栏四邻位掩码拼接与栅栏门自动通行、可穿行拱门/木雕双柱复合碰撞、图案木路标、水果种树 + 4 阶树龄定格、4 季灌木、深土路种菜、锁定花株防蔓延、0 体力敲石防误碎与石头园确定性补石）+ Metal `Forward+` 实机录屏核验 `-28.5°` 敞亭/拱门零遮挡。
+   - 新增专项检查：`godot/tools/isle_outdoor_landscaping_craft_check.gd`（覆盖 `open_workbench()` 联仓存取、户外餐桌/摊台叠放小物与联动挪移、7 款栅栏四邻位掩码拼接与栅栏门自动通行、可穿行拱门/木雕双柱复合碰撞、图案木路标、水果种树 + 4 阶每日自然生长、4 季灌木、深土路种菜、锁定花株防蔓延、0 体力敲石防误碎与石头园确定性补石）+ Metal `Forward+` 实机录屏核验 `-28.5°` 敞亭/拱门零遮挡。
 4. **批次 D · 双人个人庭院、随屋搬迁、Agent 庭院共建动词与地图规划雷达（§5 + 文档总账同步）**
-   - 改动范围：`isle_resident_gateway.gd`、`isle_agent_living.gd`、`isle_villager_autonomy.gd`、`mai_valley_resident_sdk.py`、`mai_valley_mcp.py`、`isle_map_modal.gd`；全部验收通过后同步更新 `valley/AGENTS.md`、`valley/docs/maivalley-gameplay.md`、`valley/docs/acnh_phase_progress.md`、`valley/docs/README.md` 与 `valley/tools/resident_agent/README.md`。
+   - 改动范围：`isle_resident_gateway.gd`、`isle_agent_living.gd`、`isle_villager_autonomy.gd`、`mai_valley_resident_sdk.py`、`mai_valley_mcp.py`、`isle_map_modal.gd`；全部验收通过后同步更新 `valley/AGENTS.md`、`valley/docs/maivalley-gameplay.md`、`valley/docs/phase_progress.md`、`valley/docs/README.md` 与 `valley/tools/resident_agent/README.md`。
    - 新增专项检查：`godot/tools/isle_personal_yard_co_build_check.gd`（覆盖 `yard:hero` / `yard:partner` 划界、迁屋连同庭院平移与冲突暂存箱、Agent 庭院 `decorate` 越界/`locked`/堵门/玩家施工抢占四重拦截、庭院布置草案预览采纳、搭档离线真实浇花、地图桥坡渲染与点击跳镜）。

@@ -22950,7 +22950,9 @@ func _tick_m5_outdoor_runtime(delta: float, pc: Vector2i, dt_live: Dictionary, o
 			_sync_main_island_npcs()
 	var starry_now := false
 	_active_meteor_idx = -1
-	if not on_tour_live and (hr_now >= 19 or hr_now < 5):
+	var eff_hr_m := _get_effective_isle_render_hour()
+	var is_visual_night_m := (not _is_checkin_vista_open()) and (not is_interior_active()) and (eff_hr_m >= 19.0 or eff_hr_m < 5.0)
+	if not on_tour_live and is_visual_night_m and (hr_now >= 19 or hr_now < 5):
 		var winfo := IsleWeatherScript.day(session.world_seed, cur_dk, clock.hemisphere)
 		if int(winfo.get("meteor", 0)) > 0:
 			starry_now = true
@@ -26853,7 +26855,11 @@ func _sync_isle_atmosphere(force: bool = false) -> void:
 	var rain_amt_f := float(w_sample.get("rain_amount", 1.0 if rain_now else 0.0)) if rain_now else 0.0
 	var rainbow_amt_f := float(w_sample.get("rainbow_mix", 0.0)) if (not is_in and not checkin_open) else 0.0
 	var tide_lvl_f := float(w_sample.get("tide_level", 0.0))
-	var moon_glow_f := float(w_sample.get("moon_glow_mix", 0.0))
+	var night_ev_chk := smoothstep(18.25, 20.10, eff_h)
+	var night_mo_chk := 1.0 - smoothstep(5.05, 6.65, eff_h)
+	var night_w_chk := clampf(maxf(night_ev_chk, night_mo_chk), 0.0, 1.0)
+	var moon_glow_f := float(w_sample.get("moon_glow_mix", 0.0)) if (not is_in and not checkin_open and night_w_chk > 0.05) else 0.0
+	var meteor_env_f := float(w_sample.get("meteor_mix", 0.0)) if (not is_in and not checkin_open and night_w_chk > 0.15) else 0.0
 	var lake_mist_f := float(w_sample.get("lake_mist_mix", 0.0))
 	var prev_active := checkin_open or (_lighting_preview != null and bool(_lighting_preview.call("is_active")))
 	var in_win_sig := ""
@@ -26929,7 +26935,12 @@ func _sync_isle_atmosphere(force: bool = false) -> void:
 	var night_tint := Color(1.0, 1.0, 1.0).lerp(Color(0.98, 0.82, 0.68), dusk_w * 0.65).lerp(Color(0.56, 0.68, 0.90), night_w * 0.88)
 	if terrain_chunks != null:
 		terrain_chunks.apply_time_of_day(shade_bias, night_tint, rain_amt_f, night_w * 0.72, rainbow_amt_f, tide_lvl_f, moon_glow_f)
-		terrain_chunks.apply_weather_environment(w_sample)
+		var water_env_sample := w_sample.duplicate(false)
+		water_env_sample["rainbow_mix"] = rainbow_amt_f
+		water_env_sample["tide_level"] = tide_lvl_f
+		water_env_sample["moon_glow_mix"] = moon_glow_f
+		water_env_sample["meteor_mix"] = meteor_env_f
+		terrain_chunks.apply_weather_environment(water_env_sample)
 		if world_props != null:
 			world_props.sync_design_weather(rain_amt_f, terrain_chunks.current_snow_cover)
 		var rp_seed := HARBOR_WEATHER_SEED_CONST if is_on_harbor() else session.world_seed

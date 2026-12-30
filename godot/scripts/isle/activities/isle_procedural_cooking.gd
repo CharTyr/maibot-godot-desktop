@@ -172,6 +172,13 @@ static func is_culinary_ingredient(item_id: String, db: IsleContentDBScript = nu
 		return false
 	if item_id == "flower_lily_of_valley":
 		return false
+	if db != null:
+		if not db.has_item(item_id):
+			return false
+		if db.is_key_item(item_id):
+			return false
+		if db.item_has_tag(item_id, "unsellable") or db.item_has_tag(item_id, "no_sell") or db.item_has_tag(item_id, "keepsake") or db.item_has_tag(item_id, "ugc"):
+			return false
 	if item_id in [
 		"food_flour", "food_sugar", "food_brown_sugar",
 		"ing_fresh_fish_fillet", "ing_fresh_seafood_meat",
@@ -183,8 +190,6 @@ static func is_culinary_ingredient(item_id: String, db: IsleContentDBScript = nu
 	if item_id.begins_with("forage_"):
 		return not NON_CULINARY_FORAGE_IDS.has(item_id)
 	if db != null:
-		if db.is_key_item(item_id):
-			return false
 		var cat := db.get_item_category(item_id)
 		if cat in ["crop", "fruit", "fish", "flower"]:
 			return true
@@ -408,6 +413,18 @@ static func get_ingredient_stem_zh(item_id: String, db: IsleContentDBScript = nu
 	return "时蔬"
 
 
+static func _safe_pos_qty(raw: Variant) -> int:
+	if raw is int:
+		var iv := int(raw)
+		return mini(iv, MAX_UNITS_PER_INGREDIENT) if iv > 0 else 0
+	if raw is float:
+		var fv := float(raw)
+		if is_nan(fv) or not is_finite(fv) or fv < 1.0:
+			return 0
+		return mini(int(floor(minf(fv, float(MAX_UNITS_PER_INGREDIENT)))), MAX_UNITS_PER_INGREDIENT)
+	return 0
+
+
 static func canonicalize_ingredients(raw_ingredients: Variant, db: IsleContentDBScript = null) -> Array[Dictionary]:
 	## Normalizes Dictionary {item_id: qty} or Array [{id, qty} / item_id] into canonical ordered [{id, qty}].
 	## Slot 0 is the highest-priority anchor ingredient; up to 4 distinct valid culinary ingredients.
@@ -416,21 +433,21 @@ static func canonicalize_ingredients(raw_ingredients: Variant, db: IsleContentDB
 		var rd := raw_ingredients as Dictionary
 		for k in rd.keys():
 			var iid := String(k).strip_edges()
-			var q := int(rd[k])
+			var q := _safe_pos_qty(rd[k])
 			if q > 0 and is_culinary_ingredient(iid, db):
-				tally[iid] = clampi(int(tally.get(iid, 0)) + q, 1, MAX_UNITS_PER_INGREDIENT)
+				tally[iid] = mini(int(tally.get(iid, 0)) + q, MAX_UNITS_PER_INGREDIENT)
 	elif raw_ingredients is Array:
 		for entry in (raw_ingredients as Array):
 			if entry is String:
 				var sid := String(entry).strip_edges()
 				if is_culinary_ingredient(sid, db):
-					tally[sid] = clampi(int(tally.get(sid, 0)) + 1, 1, MAX_UNITS_PER_INGREDIENT)
+					tally[sid] = mini(int(tally.get(sid, 0)) + 1, MAX_UNITS_PER_INGREDIENT)
 			elif entry is Dictionary:
 				var ed := entry as Dictionary
 				var eid := String(ed.get("id", ed.get("item_id", ""))).strip_edges()
-				var eq := maxi(1, int(ed.get("qty", 1)))
-				if is_culinary_ingredient(eid, db):
-					tally[eid] = clampi(int(tally.get(eid, 0)) + eq, 1, MAX_UNITS_PER_INGREDIENT)
+				var eq := _safe_pos_qty(ed.get("qty", 1)) if ed.has("qty") else 1
+				if eq > 0 and is_culinary_ingredient(eid, db):
+					tally[eid] = mini(int(tally.get(eid, 0)) + eq, MAX_UNITS_PER_INGREDIENT)
 	if tally.is_empty():
 		return []
 
@@ -594,7 +611,7 @@ static func evaluate_dna(
 			"default_name_zh": "私房料理",
 			"edible_stamina": 5,
 			"served_portions": 2,
-			"sell_price": 800,
+			"sell_price": 0,
 			"buff_kind": "hearty_vigor",
 			"resonance_affinity": "hearty",
 			"flavor_tags_zh": ["家常"],
@@ -720,26 +737,44 @@ static func evaluate_dna(
 	elif n_types >= 3 or total_u >= 4:
 		served_portions = 3
 
-	# 6. Pure-Function Emergent Valuation (rounded to 10 G)
+	# 6. Pure-Function Emergent Valuation (rounded to 10 G, zero weed alchemy / zero buy->cook->sell arbitrage)
 	var raw_val := 0
+	var raw_buy_val := 0
+	var all_buyable := not profiles.is_empty()
+	var only_weed := not profiles.is_empty()
 	for pf2 in profiles:
 		var iid2 := String(pf2["id"])
 		var q2 := int(pf2["qty"])
-		var unit_p := 200
+		if iid2 != "weed_clump":
+			only_weed = false
+		var unit_p := 0
+		var buy_p := 0
 		if db != null:
-			unit_p = maxi(80, db.get_sell_price(iid2, native_fruit))
+			unit_p = maxi(0, db.get_sell_price(iid2, native_fruit))
+			buy_p = maxi(0, int(db.get_item(iid2).get("buy_price", 0)))
+			if buy_p > 0:
+				unit_p = mini(unit_p, buy_p)
+				raw_buy_val += buy_p * q2
+			else:
+				all_buyable = false
+		else:
+			unit_p = 200
+			all_buyable = false
 		# Gentle diminishing marginal cap above 3,000 G on ultra-rare trophy fish
 		if unit_p > 3000:
 			unit_p = 3000 + int(floor(float(unit_p - 3000) * 0.5))
 		raw_val += unit_p * q2
-	var mult := 1.75
-	if n_types == 2:
-		mult = 2.00
-	elif n_types == 3:
-		mult = 2.15
-	elif n_types >= 4:
-		mult = 2.30
-	var sell_price := maxi(160, int(round(float(raw_val) * mult / 10.0)) * 10)
+	var mult := 1.0 if only_weed else 1.75
+	if not only_weed:
+		if n_types == 2:
+			mult = 2.00
+		elif n_types == 3:
+			mult = 2.15
+		elif n_types >= 4:
+			mult = 2.30
+	var sell_price := maxi(0, int(round(float(raw_val) * mult / 10.0)) * 10)
+	if all_buyable and raw_buy_val > 0 and sell_price > raw_buy_val:
+		sell_price = int(floor(float(raw_buy_val) / 10.0)) * 10
 
 	# 7. Natural Procedural Chinese Culinary Name
 	var default_name := _synthesize_default_name_zh(m, form_kind, profiles)
@@ -893,6 +928,8 @@ static func quote_procedural_unit_sell(slot: Dictionary, db: IsleContentDBScript
 	var md: Dictionary = (slot.get("meta", {}) as Dictionary) if (slot.get("meta") is Dictionary) else {}
 	var use_dna := var_s if var_s.begins_with(DNA_PREFIX + "|") else String(md.get("cook_dna", ""))
 	if use_dna.is_empty():
-		return db.get_sell_price(CUSTOM_DISH_ITEM_ID, native_fruit) if db != null else 800
+		return 0
 	var ev := evaluate_dna(use_dna, db, native_fruit)
-	return int(ev.get("sell_price", 800))
+	if not bool(ev.get("ok", false)):
+		return 0
+	return maxi(0, int(ev.get("sell_price", 0)))

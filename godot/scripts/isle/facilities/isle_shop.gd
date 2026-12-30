@@ -486,13 +486,19 @@ func sell_slots(
 	var total_payout := 0
 	var sold_count := 0
 	for sv in slot_indices:
+		if not (sv is int):
+			continue
 		var idx := int(sv)
-		if seen.has(idx):
+		if idx < 0 or seen.has(idx):
 			continue
 		seen[idx] = true
 		var sd := pockets.get_slot(idx)
+		if sd.is_empty():
+			continue
 		var val := quote_slot_sell(sd, db, native_fruit, use_dropoff, th)
 		if val > 0:
+			if val > IsleWalletScript.ABD_CAP - total_payout:
+				return {"ok": false, "reason": "payout_overflow"}
 			valid_slots.append(idx)
 			total_payout += val
 			sold_count += maxi(1, int(sd.get("qty", 1)))
@@ -511,7 +517,7 @@ func sell_slots(
 		var sd := pockets.get_slot(idx)
 		pockets.remove_slot(idx, maxi(1, int(sd.get("qty", 1))))
 
-	lifetime_volume_bells += total_payout
+	lifetime_volume_bells = mini(IsleWalletScript.ABD_CAP, lifetime_volume_bells + total_payout)
 	var to_pocket := 0
 	var to_abd := 0
 	if use_dropoff:

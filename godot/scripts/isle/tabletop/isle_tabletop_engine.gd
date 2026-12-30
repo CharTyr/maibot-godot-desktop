@@ -18,6 +18,12 @@ const Schema = preload("res://scripts/isle/tabletop/isle_tabletop_schema.gd")
 const MAX_PUBLIC_LOG: int = 64
 const MAX_PRIVATE_NOTICES: int = 32
 const MAX_PROCESSED_REQS: int = 128
+const MAX_DICE_MODS: int = 64
+const MAX_HAND_SIZE: int = 10
+const MAX_ROLLS_PER_TURN: int = 1
+const MAX_DRAWS_PER_TURN: int = 2
+const MAX_CARD_PLAYS_PER_TURN: int = 2
+const MAX_SCORE_DELTA: int = 1000000
 
 var _box_manifest: Dictionary = {}
 var _box_version_hash: String = ""
@@ -35,6 +41,31 @@ var _emitted_events: Array[Dictionary] = []
 var _session_active: bool = false
 
 static var _runtime_seed_seq: int = 0
+
+
+static func _is_strict_nonneg_int(v: Variant) -> bool:
+	if v is int:
+		return int(v) >= 0
+	if v is float:
+		var fv := float(v)
+		return is_finite(fv) and not is_nan(fv) and fv >= 0.0 and fv <= 9007199254740991.0 and fv == floor(fv)
+	return false
+
+
+static func _is_finite_value(v: Variant) -> bool:
+	if v is float:
+		var fv := float(v)
+		return is_finite(fv) and not is_nan(fv)
+	return true
+
+
+static func _sanitize_rng_float(fv: Variant) -> float:
+	if not (fv is int or fv is float):
+		return 0.0
+	var f := float(fv)
+	if is_nan(f) or not is_finite(f):
+		return 0.0
+	return clampf(f, 0.0, 0.99999994)
 
 
 static func _generate_runtime_seed_u32() -> int:
@@ -55,12 +86,12 @@ func is_active() -> bool:
 func inject_rng_floats(floats: Array) -> void:
 	_injected_rng.clear()
 	for fv in floats:
-		_injected_rng.append(clampf(float(fv), 0.0, 0.99999994))
+		_injected_rng.append(_sanitize_rng_float(fv))
 
 
 func append_rng_floats(floats: Array) -> void:
 	for fv in floats:
-		_injected_rng.append(clampf(float(fv), 0.0, 0.99999994))
+		_injected_rng.append(_sanitize_rng_float(fv))
 
 
 func _next_rng_float() -> float:
@@ -649,17 +680,28 @@ func apply_action(action: Dictionary) -> Dictionary:
 	if not _session_active:
 		return {"ok": false, "error": "session_not_active"}
 
+	var raw_seat := String(action.get("seat_id", action.get("player_id", ""))).strip_edges()
+	var seat_id := _resolve_seat_for_viewer(raw_seat)
+
 	var req_id := String(action.get("req_id", "")).strip_edges()
+	var cache_key := ("%s:%s" % [seat_id, req_id]) if (not seat_id.is_empty() and not req_id.is_empty()) else ""
 	var proc_reqs: Dictionary = _state["processed_reqs"] as Dictionary
-	if not req_id.is_empty() and proc_reqs.has(req_id):
-		var cached := (proc_reqs[req_id] as Dictionary).duplicate(true)
+	if not cache_key.is_empty() and proc_reqs.has(cache_key):
+		var cached := (proc_reqs[cache_key] as Dictionary).duplicate(true)
 		var res_copy := (cached.get("result", {}) as Dictionary).duplicate(true)
 		res_copy["replayed"] = true
 		return res_copy
 
 	if action.has("expected_rev"):
+		if not _is_strict_nonneg_int(action["expected_rev"]):
+			return {
+				"ok": false,
+				"error": "invalid_expected_rev",
+				"current_rev": int(_state["state_rev"]),
+				"state_rev": int(_state["state_rev"]),
+			}
 		var exp_rev := int(action["expected_rev"])
-		if exp_rev >= 0 and exp_rev != int(_state["state_rev"]):
+		if exp_rev != int(_state["state_rev"]):
 			return {
 				"ok": false,
 				"error": "rev_conflict",
@@ -668,15 +710,20 @@ func apply_action(action: Dictionary) -> Dictionary:
 				"state_rev": int(_state["state_rev"]),
 			}
 
-	var raw_seat := String(action.get("seat_id", action.get("player_id", ""))).strip_edges()
-	var seat_id := _resolve_seat_for_viewer(raw_seat)
 	if seat_id.is_empty():
 		return {"ok": false, "error": "unknown_seat", "seat_id": raw_seat, "state_rev": int(_state["state_rev"])}
 
 	var seat_rec := (_state["seats"] as Dictionary)[seat_id] as Dictionary
 	if action.has("control_gen"):
+		if not _is_strict_nonneg_int(action["control_gen"]):
+			return {
+				"ok": false,
+				"error": "invalid_control_gen",
+				"current_control_gen": int(seat_rec.get("control_gen", 0)),
+				"state_rev": int(_state["state_rev"]),
+			}
 		var cg := int(action["control_gen"])
-		if cg >= 0 and cg != int(seat_rec.get("control_gen", 0)):
+		if cg != int(seat_rec.get("control_gen", 0)):
 			return {
 				"ok": false,
 				"error": "preempted_by_player",
@@ -726,11 +773,11 @@ func apply_action(action: Dictionary) -> Dictionary:
 		if exec_res.has(extra_k):
 			final_res[extra_k] = exec_res[extra_k]
 
-	if not req_id.is_empty():
+	if not cache_key.is_empty():
 		var pr_d: Dictionary = _state["processed_reqs"] as Dictionary
 		var pr_ord: Array = _state["processed_req_order"] as Array
-		pr_d[req_id] = {"state_rev": int(_state["state_rev"]), "result": final_res.duplicate(true)}
-		pr_ord.append(req_id)
+		pr_d[cache_key] = {"state_rev": int(_state["state_rev"]), "result": final_res.duplicate(true)}
+		pr_ord.append(cache_key)
 		while pr_ord.size() > MAX_PROCESSED_REQS:
 			var old_req := String(pr_ord[0])
 			pr_ord.remove_at(0)
@@ -761,7 +808,11 @@ func apply_world_event(event_type: String, payload: Dictionary = {}) -> Dictiona
 		"world_tide_changed":
 			ws["tide"] = String(payload.get("tide", payload.get("value", "mid"))).strip_edges().to_lower()
 		"world_wind_changed":
-			ws["wind"] = float(payload.get("wind", payload.get("value", 0.0)))
+			var raw_w: Variant = payload.get("wind", payload.get("value", 0.0))
+			if (raw_w is int or raw_w is float) and is_finite(float(raw_w)) and not is_nan(float(raw_w)):
+				ws["wind"] = clampf(float(raw_w), 0.0, 100.0)
+			else:
+				return {"ok": false, "error": "invalid_world_wind", "state_rev": int(_state["state_rev"])}
 		"world_actor_emote":
 			ws["last_emote"] = String(payload.get("emote", payload.get("value", ""))).strip_edges().to_lower()
 		"world_actor_action":
@@ -910,6 +961,12 @@ func _execute_rules_op(op: String, seat_id: String, action: Dictionary) -> Dicti
 			return {"ok": true, "piece_uid": puid}
 
 		"play_card":
+			var has_win_rules := (_game_def.get("win_rules", []) is Array) and not (_game_def.get("win_rules", []) as Array).is_empty()
+			var turn_flags := _state["rules_fired_this_turn"] as Dictionary
+			var plays_done := int(turn_flags.get("_card_plays", 0))
+			var card_cap := 1 if (has_win_rules and int(_state.get("turn_number", 1)) == 1 and bool(turn_flags.get("_free_rolled", false))) else MAX_CARD_PLAYS_PER_TURN
+			if has_win_rules and plays_done >= card_cap:
+				return {"ok": false, "error": "card_play_limit_reached", "max_card_plays": card_cap}
 			var cuid := String(action.get("card_uid", "")).strip_edges()
 			var target_id := String(action.get("target_id", "")).strip_edges()
 			var hand: Array = (_state["hands"] as Dictionary)[seat_id] as Array
@@ -923,6 +980,13 @@ func _execute_rules_op(op: String, seat_id: String, action: Dictionary) -> Dicti
 			if not bool(targ_chk["ok"]):
 				return targ_chk
 			var resolved_target := String(targ_chk.get("resolved_target", target_id))
+			if tk == "player" and resolved_target == seat_id and (_state["seat_order"] as Array).size() > 1:
+				var eff_list: Array = tpl.get("effects", []) as Array if tpl.get("effects") is Array else []
+				for efv in eff_list:
+					if efv is Dictionary:
+						var efd := efv as Dictionary
+						if String(efd.get("op", "")) == "discard_card" and String(efd.get("seat", "$target")) == "$target":
+							return {"ok": false, "error": "cannot_target_self"}
 			var actor_piece := _find_first_piece_for_seat(seat_id)
 			var ctx := {
 				"actor": seat_id,
@@ -940,6 +1004,8 @@ func _execute_rules_op(op: String, seat_id: String, action: Dictionary) -> Dicti
 			hand.remove_at(h_idx)
 			card_rec["owner_seat"] = ""
 			(_state["discard"] as Array).append(cuid)
+			if has_win_rules:
+				turn_flags["_card_plays"] = plays_done + 1
 			# 已打出的牌随弃牌堆洗回，历史只写入有界公开日志。
 			_append_public_log("%s 打出了《%s》" % [
 				String(((_state["seats"] as Dictionary)[seat_id] as Dictionary).get("display_name", seat_id)),
@@ -955,10 +1021,19 @@ func _execute_rules_op(op: String, seat_id: String, action: Dictionary) -> Dicti
 			return {"ok": true}
 
 		"draw_card":
+			var my_hand_draw: Array = (_state["hands"] as Dictionary)[seat_id] as Array
+			if my_hand_draw.size() >= MAX_HAND_SIZE:
+				return {"ok": false, "error": "hand_limit_reached", "max_hand_size": MAX_HAND_SIZE}
+			var has_win_rules_d := (_game_def.get("win_rules", []) is Array) and not (_game_def.get("win_rules", []) as Array).is_empty()
+			var draws_done := int((_state["rules_fired_this_turn"] as Dictionary).get("_draws", 0))
+			if has_win_rules_d and draws_done >= MAX_DRAWS_PER_TURN:
+				return {"ok": false, "error": "draw_limit_reached", "max_draws": MAX_DRAWS_PER_TURN}
 			var deck_id := String(action.get("deck_id", "")).strip_edges()
 			var dr := _draw_single_card_internal(seat_id, deck_id, false)
 			if not bool(dr["ok"]):
 				return dr
+			if has_win_rules_d:
+				(_state["rules_fired_this_turn"] as Dictionary)["_draws"] = draws_done + 1
 			var ctx := {"actor": seat_id, "card_uid": String(dr["card_uid"]), "deck_id": String(dr["deck_id"])}
 			var ev_r := _dispatch_event("card_draw", ctx)
 			if not bool(ev_r["ok"]):
@@ -967,6 +1042,9 @@ func _execute_rules_op(op: String, seat_id: String, action: Dictionary) -> Dicti
 			return {"ok": true, "drawn_card_uid": String(dr["card_uid"])}
 
 		"roll_dice":
+			var rolls_done := int((_state["rules_fired_this_turn"] as Dictionary).get("_player_rolls", 0))
+			if rolls_done >= MAX_ROLLS_PER_TURN:
+				return {"ok": false, "error": "already_rolled_this_turn"}
 			var die_id := String(action.get("die_id", "")).strip_edges()
 			if die_id.is_empty() and not _dice_templates.is_empty():
 				var dks := _dice_templates.keys()
@@ -975,6 +1053,8 @@ func _execute_rules_op(op: String, seat_id: String, action: Dictionary) -> Dicti
 			var rr := _roll_die_internal(die_id, seat_id)
 			if not bool(rr["ok"]):
 				return rr
+			(_state["rules_fired_this_turn"] as Dictionary)["_player_rolls"] = rolls_done + 1
+			(_state["rules_fired_this_turn"] as Dictionary)["_free_rolled"] = true
 			var ctx := {"actor": seat_id, "roll": rr["roll"], "piece_uid": _find_first_piece_for_seat(seat_id)}
 			var face_effs: Array = rr.get("effects", []) as Array
 			if not face_effs.is_empty():
@@ -1069,10 +1149,11 @@ func _execute_free_op(op: String, seat_id: String, action: Dictionary) -> Dictio
 		"free_set_piece_attr":
 			var puid := String(action.get("piece_uid", "")).strip_edges()
 			var attr := String(action.get("attr", "")).strip_edges()
-			if not (_state["pieces"] as Dictionary).has(puid) or attr.is_empty():
+			var aval: Variant = action.get("value", 0)
+			if not (_state["pieces"] as Dictionary).has(puid) or attr.is_empty() or not _is_finite_value(aval):
 				return {"ok": false, "error": "invalid_piece_attr"}
 			var prec := (_state["pieces"] as Dictionary)[puid] as Dictionary
-			(prec["attrs"] as Dictionary)[attr] = action.get("value", 0)
+			(prec["attrs"] as Dictionary)[attr] = aval
 			return {"ok": true}
 
 		"free_draw_card":
@@ -1146,10 +1227,12 @@ func _execute_free_op(op: String, seat_id: String, action: Dictionary) -> Dictio
 				})
 				_append_public_log("%s 亮出了《%s》" % [s_name, String(tpl.get("name", cuid))])
 				return {"ok": true}
-			# Or flip an already face-down table card face-up
+			# Or flip own already face-down table card face-up (blocks peeking opponent's card!)
 			for tcv in (_state["table_cards"] as Array):
 				var tcd := tcv as Dictionary
 				if String(tcd.get("card_uid", "")) == cuid:
+					if not bool(tcd.get("face_up", true)) and String(tcd.get("played_by", "")) != seat_id:
+						return {"ok": false, "error": "not_card_owner"}
 					tcd["face_up"] = true
 					_append_public_log("%s 翻开了桌面上的《%s》" % [s_name, String(tcd.get("name", cuid))])
 					return {"ok": true}
@@ -1192,19 +1275,23 @@ func _execute_free_op(op: String, seat_id: String, action: Dictionary) -> Dictio
 			var target_s := _resolve_seat_for_viewer(String(action.get("target_seat", seat_id)))
 			if target_s.is_empty():
 				target_s = seat_id
-			var delta := int(action.get("delta", 0))
+			var raw_d: Variant = action.get("delta", 0)
+			if not (raw_d is int or raw_d is float) or not _is_finite_value(raw_d):
+				return {"ok": false, "error": "invalid_score_delta"}
+			var delta := clampi(int(raw_d), -MAX_SCORE_DELTA, MAX_SCORE_DELTA)
 			var scores := _state["scores"] as Dictionary
 			scores[target_s] = int(scores.get(target_s, 0)) + delta
 			return {"ok": true}
 
 		"free_set_var":
 			var k := String(action.get("key", "")).strip_edges()
-			if k.is_empty():
+			var val_v: Variant = action.get("value", 0)
+			if k.is_empty() or not _is_finite_value(val_v):
 				return {"ok": false, "error": "invalid_var_key"}
 			var vars_d := _state["vars"] as Dictionary
 			if not vars_d.has(k) and vars_d.size() >= Schema.MAX_VARS:
 				return {"ok": false, "error": "too_many_vars"}
-			vars_d[k] = action.get("value", 0)
+			vars_d[k] = val_v
 			return {"ok": true}
 
 		"free_next_turn":
@@ -1478,7 +1565,7 @@ func _exec_rule_action(ad: Dictionary, ctx: Dictionary) -> Dictionary:
 			var from_st := String(prec["stop_id"])
 			var to_st := ""
 			if ad.has("steps"):
-				var steps_n := maxi(0, int(ad["steps"]))
+				var steps_n := clampi(int(ad["steps"]), 0, Schema.MAX_STOPS)
 				var cur_st := from_st
 				for _si in range(steps_n):
 					var sd_c := (_state["board_stops"] as Dictionary).get(cur_st, {}) as Dictionary
@@ -1516,28 +1603,31 @@ func _exec_rule_action(ad: Dictionary, ctx: Dictionary) -> Dictionary:
 		"set_piece_attr":
 			var puid := _resolve_piece_ref(String(ad.get("piece", "$piece")), ctx)
 			var attr := String(ad.get("attr", ""))
-			if not puid.is_empty() and not attr.is_empty():
+			var av_set: Variant = ad.get("value", 0)
+			if not puid.is_empty() and not attr.is_empty() and _is_finite_value(av_set):
 				var attrs := ((_state["pieces"] as Dictionary)[puid] as Dictionary)["attrs"] as Dictionary
-				attrs[attr] = ad.get("value", 0)
+				attrs[attr] = av_set
 			return {"ok": true}
 
 		"add_piece_attr":
 			var puid := _resolve_piece_ref(String(ad.get("piece", "$piece")), ctx)
 			var attr := String(ad.get("attr", ""))
-			if not puid.is_empty() and not attr.is_empty():
+			var raw_ad_d: Variant = ad.get("delta", 0.0)
+			if not puid.is_empty() and not attr.is_empty() and (raw_ad_d is int or raw_ad_d is float) and _is_finite_value(raw_ad_d):
 				var attrs := ((_state["pieces"] as Dictionary)[puid] as Dictionary)["attrs"] as Dictionary
-				var cur_v := float(attrs.get(attr, 0.0)) + float(ad.get("delta", 0.0))
-				if ad.has("min"):
+				var cur_v := float(attrs.get(attr, 0.0)) + float(raw_ad_d)
+				if ad.has("min") and _is_finite_value(ad["min"]):
 					cur_v = maxf(float(ad["min"]), cur_v)
-				if ad.has("max"):
+				if ad.has("max") and _is_finite_value(ad["max"]):
 					cur_v = minf(float(ad["max"]), cur_v)
-				attrs[attr] = int(round(cur_v)) if absf(cur_v - roundf(cur_v)) < 0.000001 else cur_v
+				if is_finite(cur_v) and not is_nan(cur_v):
+					attrs[attr] = int(round(cur_v)) if absf(cur_v - roundf(cur_v)) < 0.000001 else cur_v
 			return {"ok": true}
 
 		"draw_card":
 			var sid := _resolve_seat_ref(String(ad.get("seat", "$actor")), ctx)
 			var deck_id := String(ad.get("deck_id", ""))
-			var cnt := maxi(1, int(ad.get("count", 1)))
+			var cnt := clampi(int(ad.get("count", 1)), 1, Schema.MAX_DECK_CARDS)
 			for _i in range(cnt):
 				var dr := _draw_single_card_internal(sid, deck_id, false)
 				if not bool(dr["ok"]):
@@ -1559,7 +1649,7 @@ func _exec_rule_action(ad: Dictionary, ctx: Dictionary) -> Dictionary:
 					((_state["cards"] as Dictionary)[specific] as Dictionary)["owner_seat"] = ""
 					(_state["discard"] as Array).append(specific)
 			else:
-				var cnt := maxi(1, int(ad.get("count", 1)))
+				var cnt := clampi(int(ad.get("count", 1)), 1, Schema.MAX_DECK_CARDS)
 				for _i in range(cnt):
 					if hand.is_empty():
 						break
@@ -1618,6 +1708,8 @@ func _exec_rule_action(ad: Dictionary, ctx: Dictionary) -> Dictionary:
 			var rr := _roll_die_internal(die_id, sid)
 			if not bool(rr["ok"]):
 				return rr
+			var tf_r := _state["rules_fired_this_turn"] as Dictionary
+			tf_r["_player_rolls"] = int(tf_r.get("_player_rolls", 0)) + 1
 			var r_ctx := ctx.duplicate(true)
 			r_ctx["actor"] = sid
 			r_ctx["roll"] = rr["roll"]
@@ -1652,7 +1744,10 @@ func _exec_rule_action(ad: Dictionary, ctx: Dictionary) -> Dictionary:
 			var sid := _resolve_seat_ref(String(ad.get("seat", "$actor")), ctx)
 			if sid.is_empty():
 				return {"ok": true}
-			var delta := int(ad.get("delta", 0))
+			var raw_sd: Variant = ad.get("delta", 0)
+			if not (raw_sd is int or raw_sd is float) or not _is_finite_value(raw_sd):
+				return {"ok": true}
+			var delta := clampi(int(raw_sd), -MAX_SCORE_DELTA, MAX_SCORE_DELTA)
 			var scores := _state["scores"] as Dictionary
 			scores[sid] = int(scores.get(sid, 0)) + delta
 			var s_ctx := ctx.duplicate(true)
@@ -1662,40 +1757,49 @@ func _exec_rule_action(ad: Dictionary, ctx: Dictionary) -> Dictionary:
 
 		"set_var":
 			var k := String(ad.get("key", "")).strip_edges()
-			if k.is_empty():
+			var sv_val: Variant = ad.get("value", 0)
+			if k.is_empty() or not _is_finite_value(sv_val):
 				return {"ok": true}
 			var vars_d := _state["vars"] as Dictionary
 			if not vars_d.has(k) and vars_d.size() >= Schema.MAX_VARS:
 				return {"ok": false, "error": "too_many_vars"}
-			vars_d[k] = ad.get("value", 0)
+			vars_d[k] = sv_val
 			var v_ctx := ctx.duplicate(true)
 			v_ctx["var_key"] = k
 			return _dispatch_event("var_change", v_ctx)
 
 		"add_var":
 			var k := String(ad.get("key", "")).strip_edges()
-			if k.is_empty():
+			var raw_vd: Variant = ad.get("delta", 0.0)
+			if k.is_empty() or not (raw_vd is int or raw_vd is float) or not _is_finite_value(raw_vd):
 				return {"ok": true}
 			var vars_d := _state["vars"] as Dictionary
 			if not vars_d.has(k) and vars_d.size() >= Schema.MAX_VARS:
 				return {"ok": false, "error": "too_many_vars"}
-			var nv := float(vars_d.get(k, 0.0)) + float(ad.get("delta", 0.0))
-			vars_d[k] = int(round(nv)) if absf(nv - roundf(nv)) < 0.000001 else nv
+			var nv := float(vars_d.get(k, 0.0)) + float(raw_vd)
+			if is_finite(nv) and not is_nan(nv):
+				vars_d[k] = int(round(nv)) if absf(nv - roundf(nv)) < 0.000001 else nv
 			var v_ctx := ctx.duplicate(true)
 			v_ctx["var_key"] = k
 			return _dispatch_event("var_change", v_ctx)
 
 		"set_dice_mod":
+			var raw_dm_d: Variant = ad.get("delta", 0.0)
+			if not (raw_dm_d is int or raw_dm_d is float) or not _is_finite_value(raw_dm_d):
+				return {"ok": true}
+			var mods_arr: Array = _state["dice_modifiers"] as Array
+			if mods_arr.size() >= MAX_DICE_MODS:
+				return {"ok": true}
 			var mod_rec := {
 				"id": _alloc_uid("dm"),
 				"die_id": String(ad.get("die_id", "")).strip_edges(),
 				"face_id": String(ad.get("face_id", "")).strip_edges(),
 				"face_tag": String(ad.get("face_tag", "")).strip_edges(),
-				"delta": float(ad.get("delta", 0.0)),
+				"delta": clampf(float(raw_dm_d), -1000.0, 1000.0),
 				"expires": String(ad.get("expires", "roll")).strip_edges(),
 				"source": String(ad.get("source", "rule")).strip_edges(),
 			}
-			(_state["dice_modifiers"] as Array).append(mod_rec)
+			mods_arr.append(mod_rec)
 			return {"ok": true}
 
 		"next_turn":
@@ -2152,11 +2256,17 @@ func get_legal_actions(seat_id: String) -> Array[Dictionary]:
 			var can_pay := true
 			var cost_d: Dictionary = skd.get("cost", {}) as Dictionary if skd.get("cost") is Dictionary else {}
 			for ck in cost_d.keys():
+				var ck_s := String(ck)
 				var need := int(cost_d[ck])
-				if String(ck) == "score":
+				if need <= 0:
+					continue
+				if ck_s == "score":
 					if int((_state["scores"] as Dictionary).get(sid, 0)) < need:
 						can_pay = false
-				elif int(attrs.get(String(ck), 0)) < need:
+				elif ck_s.begins_with("var:"):
+					if int((_state["vars"] as Dictionary).get(ck_s.substr(4), 0)) < need:
+						can_pay = false
+				elif int(attrs.get(ck_s, 0)) < need:
 					can_pay = false
 			if not can_pay:
 				continue
@@ -2172,65 +2282,84 @@ func get_legal_actions(seat_id: String) -> Array[Dictionary]:
 				"params_hint": "piece_uid, skill_id",
 			})
 
-	# Playable cards in my hand
+	# Playable cards in my hand (bounded per turn in competitive matches with win_rules)
 	var my_hand: Array = (_state["hands"] as Dictionary)[sid] as Array
-	for cuid_v in my_hand:
-		var cuid := String(cuid_v)
-		var crec := (_state["cards"] as Dictionary)[cuid] as Dictionary
-		var tpl := _card_templates[String(crec["template_id"])] as Dictionary
-		var tk := String(tpl.get("target_kind", "none"))
-		var c_targets: Array[String] = []
-		match tk:
-			"stop":
-				for st_v in (_state["board_stop_order"] as Array):
-					c_targets.append(String(st_v))
-			"piece":
-				for p_v in (_state["piece_order"] as Array):
-					c_targets.append(String(p_v))
-			"player":
-				for s_v in (_state["seat_order"] as Array):
-					c_targets.append(String(s_v))
-			"card":
-				c_targets = _visible_card_targets(sid)
-		out.append({
-			"op": "play_card",
-			"label": "打出《%s》" % String(tpl.get("name", cuid)),
-			"card_uid": cuid,
-			"template_id": String(crec["template_id"]),
-			"target_kind": tk,
-			"targets": c_targets,
-			"cost": (tpl.get("cost", {}) as Dictionary).duplicate(true) if tpl.get("cost") is Dictionary else {},
-			"params_hint": "card_uid" + (", target_id" if tk != "none" else ""),
-		})
-
-	# Draw card if any deck (or discard) has cards
-	var decks_d := _state["decks"] as Dictionary
-	var has_disc := not (_state["discard"] as Array).is_empty()
-	var d_keys := decks_d.keys()
-	d_keys.sort()
-	for dk_v in d_keys:
-		var dk := String(dk_v)
-		if not (decks_d[dk] as Array).is_empty() or has_disc:
+	var has_win_rules_la := (_game_def.get("win_rules", []) is Array) and not (_game_def.get("win_rules", []) as Array).is_empty()
+	var turn_flags_la := _state["rules_fired_this_turn"] as Dictionary
+	var plays_done_la := int(turn_flags_la.get("_card_plays", 0))
+	var card_cap_la := 1 if (has_win_rules_la and int(_state.get("turn_number", 1)) == 1 and bool(turn_flags_la.get("_free_rolled", false))) else MAX_CARD_PLAYS_PER_TURN
+	if (not has_win_rules_la) or plays_done_la < card_cap_la:
+		for cuid_v in my_hand:
+			var cuid := String(cuid_v)
+			var crec := (_state["cards"] as Dictionary)[cuid] as Dictionary
+			var tpl := _card_templates[String(crec["template_id"])] as Dictionary
+			var tk := String(tpl.get("target_kind", "none"))
+			var c_targets: Array[String] = []
+			match tk:
+				"stop":
+					for st_v in (_state["board_stop_order"] as Array):
+						c_targets.append(String(st_v))
+				"piece":
+					for p_v in (_state["piece_order"] as Array):
+						c_targets.append(String(p_v))
+				"player":
+					var is_self_discard := false
+					if (_state["seat_order"] as Array).size() > 1:
+						var effs_c: Array = tpl.get("effects", []) as Array if tpl.get("effects") is Array else []
+						for ef_c in effs_c:
+							if ef_c is Dictionary and String((ef_c as Dictionary).get("op", "")) == "discard_card" and String((ef_c as Dictionary).get("seat", "$target")) == "$target":
+								is_self_discard = true
+								break
+					for s_v in (_state["seat_order"] as Array):
+						var ss := String(s_v)
+						if is_self_discard and ss == sid:
+							continue
+						c_targets.append(ss)
+				"card":
+					c_targets = _visible_card_targets(sid)
 			out.append({
-				"op": "draw_card",
-				"label": "摸牌",
-				"deck_id": dk,
-				"params_hint": "deck_id",
+				"op": "play_card",
+				"label": "打出《%s》" % String(tpl.get("name", cuid)),
+				"card_uid": cuid,
+				"template_id": String(crec["template_id"]),
+				"target_kind": tk,
+				"targets": c_targets,
+				"cost": (tpl.get("cost", {}) as Dictionary).duplicate(true) if tpl.get("cost") is Dictionary else {},
+				"params_hint": "card_uid" + (", target_id" if tk != "none" else ""),
 			})
 
-	# Roll dice (only dice with positive effective total weight!)
-	var die_keys := _dice_templates.keys()
-	die_keys.sort()
-	for did_v in die_keys:
-		var did := String(did_v)
-		var eff := Schema.compute_effective_dice(_dice_templates[did] as Dictionary, _state["dice_modifiers"] as Array)
-		if bool(eff.get("ok", false)):
-			out.append({
-				"op": "roll_dice",
-				"label": "掷【%s】" % String(eff.get("name", did)),
-				"die_id": did,
-				"params_hint": "die_id",
-			})
+	# Draw card if any deck (or discard) has cards and hand/turn draw is below cap
+	var draws_done_la := int(turn_flags_la.get("_draws", 0))
+	if my_hand.size() < MAX_HAND_SIZE and ((not has_win_rules_la) or draws_done_la < MAX_DRAWS_PER_TURN):
+		var decks_d := _state["decks"] as Dictionary
+		var has_disc := not (_state["discard"] as Array).is_empty()
+		var d_keys := decks_d.keys()
+		d_keys.sort()
+		for dk_v in d_keys:
+			var dk := String(dk_v)
+			if not (decks_d[dk] as Array).is_empty() or has_disc:
+				out.append({
+					"op": "draw_card",
+					"label": "摸牌",
+					"deck_id": dk,
+					"params_hint": "deck_id",
+				})
+
+	# Roll dice (only dice with positive effective total weight and within per-turn limit!)
+	var rolls_done := int((_state["rules_fired_this_turn"] as Dictionary).get("_player_rolls", 0))
+	if rolls_done < MAX_ROLLS_PER_TURN:
+		var die_keys := _dice_templates.keys()
+		die_keys.sort()
+		for did_v in die_keys:
+			var did := String(did_v)
+			var eff := Schema.compute_effective_dice(_dice_templates[did] as Dictionary, _state["dice_modifiers"] as Array)
+			if bool(eff.get("ok", false)):
+				out.append({
+					"op": "roll_dice",
+					"label": "掷【%s】" % String(eff.get("name", did)),
+					"die_id": did,
+					"params_hint": "die_id",
+				})
 
 	out.append({"op": "end_turn", "label": "结束回合", "params_hint": ""})
 	return out

@@ -30,7 +30,11 @@ Cloudflare Workers + SQLite Durable Objects (`LobbyDO`, `RoomDO`) multiplayer ba
 
 ## Homestead wire v1
 
-**Admission.** Use the same base URL and identity as Harbor. Upload all dependencies with
+> Canonical wire contract for real-time homestead visits (`IsleHomeVisit` ↔ `LobbyDO` / `RoomDO`).
+
+**Preflight & Blob Dedup (`/blobs/missing`).** Install the Worker with `/blobs/missing` before upgrading hosts (`HTTP 404` or `405` stops publication and prompts service upgrade; new guests read legacy design blobs while older guests must upgrade for grouped designs). Before opening or publishing a snapshot, `POST /blobs/missing` `{hashes:[...]}` with `1–60` distinct SHA-256 hashes per request (`4,096` UTF-8 bytes max). `LobbyDO` checks SQLite directly and returns `{ok:true, missing:[...]}` in request order (`0` write tokens consumed). `PUT /blob/<hash>` only for absent entries (`1` write token per new blob, `0` for duplicates; `HTTP 429` includes `retry_after_ms`). The host shares one **`45 s` deadline** across preflight, rate-limit waits, and uploads with at most **`4` concurrent `PUT`s**; successful probes count as recent accesses for `45 s` during eviction, and hosts re-probe even locally confirmed hashes.
+
+**Admission.** Use the same base URL and identity as Harbor. Upload all missing dependencies with
 `PUT /blob/:sha256` and wait for HTTP 200. Sign `host_open:<snapshot_manifest_hash>` in place
 of the room code using the existing Harbor signature format. POST `/host_open` with
 `host_fp`, `snapshot_manifest_hash`, `fp_id` (= host_fp), `pub_spki_b64`, `sig_b64`, `nonce`,
@@ -49,7 +53,8 @@ The last four values are SHA-256 references to indices with ordered `parts` hash
 Each part is `{band,seq,data}` with base64-encoded UTF-8 fragments: concatenate **bytes**
 before decoding JSON, six Acre row bands outdoors, band 0 elsewhere. Terrain uses
 [value,count] pairs flattened into each of four 10,752-cell arrays. The interiors
-index carries `tables:[{zone,furn_uid,manifest_hash}]` and `notes:[{note_id,author_fp}]`.
+index carries `tables:[{zone,furn_uid,manifest_hash}]`, `bulletin:boolean`, and `notes:[{note_id,author_fp}]`.
+The `assets.patterns` map associates each visible design ID with a blob hash: each blob holds either one legacy `{id,kind,name,px,rev}` design or `{patterns:[design,...]}` packed to `<= 24,576` UTF-8 bytes (resolve each unique hash once; every ID occurs once in its referenced blob, validated by both lobby and guest for `256` `s16` or `1024` `p32` hex palette indices). Optional root `doors:{home:{cx,cz},cabin:{cx,cz},cafe_shop:{cx,cz}}` and secondary player houses export only the 4 public exterior keys (`house_stage`, `roof_color`, `siding_style`, `door_style`).
 The cabin stock, prices, physical bulletin, tile mask, private room dimensions,
 weather and optional `table_world` are derived from the uploaded public projection.
 Do not upload private save data or play-only editor sources; the generic blob cache

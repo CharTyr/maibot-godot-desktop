@@ -1,5 +1,5 @@
 extends SceneTree
-## Phase 5 end-to-end regression & benchmark suite for `valley/docs/plans/multi-resident.md`
+## Phase 5 end-to-end regression & benchmark suite for `valley/docs/archive/multi-resident-plan.md`
 ## ("5. 接回桌宠、MaiBot、海港和串门").
 ##
 ## Covers:

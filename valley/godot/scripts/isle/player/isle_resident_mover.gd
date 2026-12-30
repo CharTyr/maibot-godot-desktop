@@ -1,6 +1,6 @@
 extends RefCounted
 class_name IsleResidentMover
-## Per-resident locomotion deep module (Phase 1 of docs/plans/multi-resident.md).
+## Per-resident locomotion deep module (Phase 1 of docs/archive/multi-resident-plan.md).
 ##
 ## Owns everything that used to be hard-wired to the single hero inside IslePlayerController:
 ## A* waypoint following, actor-to-actor passing, cliff hops, river vaults, arrival/abort

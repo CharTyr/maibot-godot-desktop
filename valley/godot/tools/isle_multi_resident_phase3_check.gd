@@ -1,5 +1,5 @@
 extends "res://tools/isle_household_check.gd"
-## Phase 3A regression gate for docs/plans/multi-resident.md ("3. 创建第三位居民，允许独立接入").
+## Phase 3A regression gate for docs/archive/multi-resident-plan.md ("3. 创建第三位居民，允许独立接入").
 ##
 ## Proves:
 ##   1. Atomic N-resident creation (`IsleKernel.create_resident`) + validation + disk-fault rollback (zero leak)

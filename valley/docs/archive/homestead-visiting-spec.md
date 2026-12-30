@@ -1,9 +1,9 @@
 # MaiValley 多人联机「前往他人家园（实时串门）」实现规格书
 
-> 状态：**V1–V4 已完成本地联调、四轮独立审查与多角色 Phase 5 扩展（线上 Worker `/blobs/missing` 已就绪）** · 2026-12-29
+> **归档状态**：V1–V4 原始实施规格归档（现行多角色串门规则见 [../maivalley-gameplay.md](../maivalley-gameplay.md#实时串门) 与 [../phase_progress.md](../phase_progress.md#实时串门-v1v4)，权威 wire 协议已合并至 [../../harbor-worker/README.md](../../harbor-worker/README.md#homestead-wire-v1)）
 > 适用基线：`valley` 1.0 主线（现 `IsleSave v9` `34` 持久化模块 + `5` 临时模块、`MODAL_DEFS == 34`、`APPS == 16`、`lint_valley_contracts.py` `M1..M8` 7 项机械门禁）  
-> 前置衔接：建立在 [家园营造（岛建）系统完整实现规格书](island-building-spec.md) 与 [多角色 Phase 1–5](plans/multi-resident.md) 数据结构之上  
-> 关联文档：[工程准则](../AGENTS.md) · [原创玩法决定](maivalley-gameplay.md) · [待讨论的玩法](maivalley-open-questions.md) · [海港房间服说明](../harbor-worker/README.md) · [wire 协议](../godot/home_visit_protocol.md)
+> 前置衔接：建立在 [家园营造（岛建）系统完整实现规格书](island-building-spec.md) 与 [多角色 Phase 1–5](multi-resident-plan.md) 数据结构之上  
+> 关联文档：[工程准则](../../AGENTS.md) · [原创玩法决定](../maivalley-gameplay.md) · [待讨论的玩法](../TODO.md) · [海港房间服说明](../../harbor-worker/README.md) · [wire 协议](../../harbor-worker/README.md#homestead-wire-v1)
 
 ---
 

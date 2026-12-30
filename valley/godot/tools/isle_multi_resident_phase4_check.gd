@@ -1,5 +1,5 @@
 extends "res://tools/isle_household_check.gd"
-## Phase 4A regression gate for docs/plans/multi-resident.md ("4. 多栋住宅、合住和共同出资").
+## Phase 4A regression gate for docs/archive/multi-resident-plan.md ("4. 多栋住宅、合住和共同出资").
 ##
 ## Proves:
 ##   1. Multi-home creation (`build_new_home_op`) & full isolation:

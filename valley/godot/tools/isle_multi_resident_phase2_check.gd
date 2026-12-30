@@ -1,5 +1,5 @@
 extends "res://tools/isle_household_check.gd"
-## Phase 2 regression gate for docs/plans/multi-resident.md ("2. 让同一动作对两人产生各自的结果").
+## Phase 2 regression gate for docs/archive/multi-resident-plan.md ("2. 让同一动作对两人产生各自的结果").
 ##
 ## Proves:
 ##   1. Single source of truth & zero dual-write in IsleSave v9 ("residents" + "homes")

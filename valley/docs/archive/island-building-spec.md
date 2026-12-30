@@ -1,8 +1,8 @@
 # MaiValley 家园营造（岛建）系统完整实现规格书
 
-> 状态：**批次 A–D 已完成验收** · 2026-12-26（2026-12-29 同步主线基线；后续联排共墙、天台登顶与 `224×192×12` 1m 方块自由砌筑 `IsleVoxelBlocks` 演进见 [phase_progress.md](phase_progress.md#世界操作与表现)）
+> **归档状态**：批次 A–D 原始实施规格归档（2026-12-26 落地；后续月牙湖湾、联排共墙、天台登顶、透视屋顶与 `224×192×12` 1m 方块砌筑现行规则见 [../maivalley-gameplay.md](../maivalley-gameplay.md) 与 [../phase_progress.md](../phase_progress.md#家园营造)）
 > 适用基线：`valley` 1.0 主线（现 `IsleSave v9` `34` 持久化模块 + `5` 临时模块、`MODAL_DEFS == 34`、`APPS == 16`、`lint_valley_contracts.py` `M1..M8` 7 项机械门禁；本规格首版在 v8 落地，随后随多角色 Phase 1–5 平滑升至 v9）  
-> 关联文档：[工程准则](../AGENTS.md) · [原创玩法决定](maivalley-gameplay.md) · [实现进度账本](phase_progress.md) · [角色接入说明](../tools/resident_agent/README.md)
+> 关联文档：[工程准则](../../AGENTS.md) · [原创玩法决定](../maivalley-gameplay.md) · [实现进度账本](../phase_progress.md) · [角色接入说明](../../tools/resident_agent/README.md)
 
 ---
 
@@ -378,7 +378,7 @@
 
 ### 5.2 AI Agent / MaiBot 个人庭院共建与草案协议（`M4b` 三端对齐）
 
-严格兑现 [maivalley-gameplay.md](maivalley-gameplay.md) 第 4 节边界：**Agent 只可调整本人室内软装与本人个人庭院软装/花草，严禁改地形、铺公共路、摆拆桥坡或搬迁建筑，严禁触碰任何 `locked` 物品**。
+严格兑现 [maivalley-gameplay.md](../maivalley-gameplay.md) 第 4 节边界：**Agent 只可调整本人室内软装与本人个人庭院软装/花草，严禁改地形、铺公共路、摆拆桥坡或搬迁建筑，严禁触碰任何 `locked` 物品**。
 
 1. **扩展 `decorate` 动词支持个人庭院（`clover` → `"yard:hero"`，`starter_uchi` → `"yard:partner"`）**：
    - 搭档（`starter_uchi`）同步开放受控 `decorate` 权限（仅限 `room == "yard:partner"` 或其二楼生活区；主角 `clover` 限 `home:player` 各房间与 `"yard:hero"`）；同时废弃并兼容重定向旧版割裂的 `_exec_place_item`（修复原代码误扣搭档物品栏且缺 `rot` 的 Bug）。
@@ -400,7 +400,7 @@
 
 ### 5.3 家园地图（`IsleMapModal`）升级为「营造规划雷达」
 
-不新增弹窗，直接在既有 [isle_map_modal.gd](../godot/scripts/isle/ui/isle_map_modal.gd) 上增强：
+不新增弹窗，直接在既有 [isle_map_modal.gd](../../godot/scripts/isle/ui/isle_map_modal.gd) 上增强：
 
 1. **完整地物像素渲染（`_pack_tile_map_rgba`）**：
    - 补绘 **桥梁**（按朝向与跨度绘制暖木 `#C89862` / 青石 `#9EA4A8` 桥面像素与深色护栏边）、**坡道**（阶梯条纹高亮像素）、**大型户外水景/亭廊地标**以及可选开关的**主角/搭档个人庭院虚线框**。

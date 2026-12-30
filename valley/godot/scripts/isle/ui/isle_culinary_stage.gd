@@ -3,7 +3,7 @@ class_name IsleCulinaryStage
 ## Embedded 3D Pixel-Cel Culinary Hearth & Dish Turntable for Freeform Cooking UI.
 ## - Integer 2x pixel-art SubViewport sampling + miniature-calibrated depth/normal ink outlines
 ##   so 3D cookware & dishes share the exact pixel grain of MaiValley's 32x32 icons & world.
-## - Stepped cel-toon shading (DIFFUSE_TOON + SPECULAR_TOON) against a cozy dark hearth recess (#463E39)
+## - Stepped cel-toon shading (DIFFUSE_TOON + SPECULAR_TOON) against a bright warm cream stage (#F2ECE0)
 ##   with a sculpted tabletop cassette stove (hot methods) or walnut ice-stone platter (chill).
 ## - On-demand SubViewport rendering (UPDATE_DISABLED when settled -> zero idle GPU cost).
 

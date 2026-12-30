@@ -1,6 +1,6 @@
-# MaiValley 麦麦岛伴随桥接（MaiBot 1.x 插件与 MCP 配置说明）
+# MaiValley 伴随桥接（MaiBot 1.x 插件与 MCP 配置说明）
 
-本目录提供 MaiBot 与正式版麦麦岛（`valley/godot`）联动执行岛上行动、读取实时生活实况与接收被动经历事件的配套实现。
+本目录提供 MaiBot 与正式版 MaiValley（`valley/godot`）联动执行家园行动、读取实时生活实况与接收被动经历事件的配套实现。
 
 > **为什么需要桥接？**
 > MaiBot 原生 Remote Desktop Pet WebSocket 协议仅承载聊天、思考态、点击与桌面感知指令，并不向游戏下发自定义游戏动作事件；同时游戏端严禁把聊天自然语言文本直接当作任意命令执行。

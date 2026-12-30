@@ -4,9 +4,10 @@
 
 采用「屏幕外的陪伴者」设计：每个家园从主角（`clover`）与搭档（`starter_uchi`）起步，支持扩展至最多 **8 位常驻可控居民**与 **8 栋玩家住宅**（`IsleSave v9`），集**外部 AI Agent 实时共居 + 官方同局桌宠 / MaiBot 伴随 + 公共海港多人联机与实时串门 + 家园/海港通用 UGC 棋牌桌游 + 联排建筑与 1m 方块砌筑 + 离线克制自治**于一体。
 
+- 项目设计铁律、量化指标与实证工作流：[../.agents/skills/design-principles/SKILL.md](../.agents/skills/design-principles/SKILL.md) · [../.agents/skills/project-goals/SKILL.md](../.agents/skills/project-goals/SKILL.md) · [../.agents/skills/empirical-research/SKILL.md](../.agents/skills/empirical-research/SKILL.md)
 - 美学与像素视觉规范：[docs/aesthetic-foundation.md](docs/aesthetic-foundation.md)
 - 玩法决定：[docs/maivalley-gameplay.md](docs/maivalley-gameplay.md)
-- 实现进度与详细规格：[docs/phase_progress.md](docs/phase_progress.md)
+- 实现进度与详细规格：[docs/phase_progress.md](docs/phase_progress.md) · 待办与远期议题：[docs/TODO.md](docs/TODO.md)
 - 文档总索引与测试矩阵：[docs/README.md](docs/README.md)
 - 网页版与 Cloudflare Pages 构建：[web/README.md](web/README.md)
 - 公共海港与串门房间服：[harbor-worker/README.md](harbor-worker/README.md)
@@ -31,7 +32,7 @@
 
 ## 概览
 
-- **主界面、双地貌开局与分职穿搭体系**：冷启动呈现复古显示器自检、实时 3D 港湾标题远景（3D 体素画眉鸟停栖字标）与 3 槽金手指卡带选档页，新建家园镜头平滑推向码头衔接 3D 登记舞台。支持海岛/湖区（各 **6 种布局** × 4 档陆地 / 3 档山势 / 3 档水系，`112×96` 格）与 3D 体素骨架 `VoxelActorRig`；日常换装与印花叠印走家用衣柜（`IsleTailorModal` + `IsleVoxelFittingStage`），容貌发型走梳妆台（`ValleyCharacterStudio`），纹样绘制走图案工坊（`IsleDesignModal`），并支持 **标准 64×64 / 64×32 体素角色皮肤 PNG 直导**（Classic/Slim/旧版/高清自动转二头身面容、3D 发型配饰与「我的设计」印花）。涵盖 `120` 件服饰（9 色衣物染，含 31 款独立 3D 廓形/镜饰）与 `23` 款模块化 3D 发型（15 色发染，`VoxelPaintBook v8`），另提供默认关闭的开发选项「全服饰选搭（开发）」（系统设置 / 登记页 / `--free-wardrobe` / Web `?free_wardrobe=1`）。
+- **主界面、双地貌开局与分职穿搭体系**：冷启动呈现千禧显示器自检、实时 3D 港湾标题远景（3D 体素知更鸟停栖无框字标）与 3 槽金手指卡带选档页，新建家园镜头平滑推向码头衔接 3D 登记舞台。支持海岛/湖区（各 **6 种布局** × 4 档陆地 / 3 档山势 / 3 档水系，`112×96` 格）与 3D 体素骨架 `VoxelActorRig`；日常换装与印花叠印走家用衣柜（`IsleTailorModal` + `IsleVoxelFittingStage`），容貌发型走梳妆台（`ValleyCharacterStudio`），纹样绘制走图案工坊（`IsleDesignModal`），并支持 **标准 64×64 / 64×32 体素角色皮肤 PNG 直导**（Classic/Slim/旧版/高清自动转二头身面容、3D 发型配饰与「我的设计」印花）。涵盖 `120` 件服饰（9 色衣物染，含 31 款独立 3D 廓形/镜饰）与 `23` 款模块化 3D 发型（15 色发染，`VoxelPaintBook v8`），另提供默认关闭的开发选项「全服饰选搭（开发）」（系统设置 / 登记页 / `--free-wardrobe` / Web `?free_wardrobe=1`）。
 - **多角色独立操控、多住宅与 1m 方块自由砌筑**：支持最多 `8` 位常驻可控居民与 `8` 栋玩家住宅（独立钱包/背包/衣柜/体力/档案、合住搬家、多居民合资改建与并发室内生活，操控角色 / 桌宠镜像 / MaiBot 绑定三向解耦）。家园营造支持自由镜头直刷铺路/造陆/筑崖/圆角（64 步 Undo/Redo、口袋+家仓自动联扣）、工作台直造 5 桥 4 坡与自动连墙栅栏门、个人庭院随屋搬迁、住宅联排共墙与天台登顶、首日开放的全岛 `224×192×12` **1m 方块砌筑**（9 材质 × 10 形态、`6×6×6` 结构印章、`U` 键透视屋顶（涵盖实体坡顶/穹顶屋舍阁楼透视与 1m 方块屋顶）、`V` 键 `-75°` 垂直营造视角），以及从 DIY 工作台进入的全屏 **3D 体素木雕工坊**（`IsleWoodcraftStudioModal`）。
 - **核心生态、自由创菜与双屏掌机**：零耐久工具手持使用（`items_core` **`201`** 项含 `18` 工具、`recipes_diy` **`81`** 条，1 阶高崖免工具直跳，持铲先清采集地表草花再挖坑，农作物具干/湿土视觉且雨天自动浇水）；灶台除 32 道经典料理外默认开放 **3D 灶火转盘自由创菜**（`dish_custom`，5 手法 × 4 釉色 × 4 摆盘 × 1–4 食材跨口袋/冰箱/仓库直取，自动涌现 10 类立体器皿与耐储属性，支持 48 道私房食谱）；蓝图 v2 宽敞微缩室内（`7` 款玩家屋顶样式、屋顶镶边色与按占用格计费的储物/冰箱）、五房间搭档小屋（**`236`** SKU / `200` 仓容 / `24` 船位 / `58` 展位 / `40` 实体陈列，含步入式试衣间）；固定 3 槽 `.mvsave.json` 存档（**`IsleSave v9`**，`34` 持久化 + `5` 临时模块）；双屏掌机共 **16 个应用**（`MODAL_DEFS = 34`，第 2 页含「专注」与「桌宠」，底栏居中保留「聊天」），`生活印记` v3（`6/28/23`，`MILES_CATALOG` **`21`** 项）与纯单页 ABD 储蓄终端。
 - **操作、寻路与镜头**：自由漫游镜头（`WASD`/方向键/中键平移、`Q`/`E`/`,`/`.`/右键 `±18°` 斜看、滚轮/触控板捏合与双指纵滑缩放、`Home` 回中，含离屏主角指示与 12s 自动回跟）；轻快模式静止稳定 `60 FPS`（后台失焦 `30 FPS`）；五层语义寻路与窄桥礼让、非本家建筑与他户住宅左键直入前门（右键弹出进屋/街坊风貌改造菜单）、单选项直触 / 快速双击（`400ms` / `24px`）直达首项互动、3D 包围盒拾取、口袋拖出面板直接丢弃/赠礼与可拖动滑条（`IsleScrollbarDrag`）。

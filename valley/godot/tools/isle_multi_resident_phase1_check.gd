@@ -1,5 +1,5 @@
 extends "res://tools/isle_household_check.gd"
-## Phase 1 regression gate for docs/plans/multi-resident.md.
+## Phase 1 regression gate for docs/archive/multi-resident-plan.md.
 ##
 ## Covers EVERY Round-1 review finding: unified mover ownership, runtime ownership switch, hands-off
 ## world clicks, control_gen / execution_id validation, hero-personal mutation guards, per-resident

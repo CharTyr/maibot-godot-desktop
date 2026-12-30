@@ -48,7 +48,7 @@ python3 -m http.server 8080 --directory valley/web-dist
 | --- | --- |
 | Build command | `python3 valley/tools/build_web_pages.py --install-godot-if-missing` |
 | Build output directory | `valley/web-dist` |
-| 环境变量 `MAIVALLEY_HARBOR_URL`（可选，兼容 `HARBOR_WORKER_URL`） | 海港 Workers 地址，如 `https://maivalley-harbor.xxx.workers.dev`（未配置时自动退回「海港 · 单人漫步」） |
+| 环境变量 `MAIVALLEY_HARBOR_URL`（可选，兼容 `HARBOR_WORKER_URL`） | 海港 Workers 地址，如 `https://maivalley-harbor.xxx.workers.dev`（未配置时自动退回离线单人海港漫步，界面不挂冗余离线状态胶囊） |
 | 环境变量 `MAIVALLEY_FREE_WARDROBE`（可选） | `1` 或 `true`，开启会话级全服饰选搭（不污染本地设置） |
 | 环境变量 `GODOT_VERSION`（可选） | 默认 `4.7.2-stable` |
 | 环境变量 `MAIVALLEY_CUSTOM_WEB_TEMPLATE_URL` / `MAIVALLEY_CUSTOM_TEMPLATE_URL`（可选） | 自定义精简 `web_nothreads_release.zip` 直链（未设置时自动尝试 `MAIVALLEY_CUSTOM_TEMPLATE_REPO` 默认 `Majowaveon/MaiValley` 的 `godot-templates-<GODOT_VERSION>` Release，失败无缝回退官方模板） |

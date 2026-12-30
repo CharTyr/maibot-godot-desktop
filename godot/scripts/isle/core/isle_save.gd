@@ -868,7 +868,10 @@ func parse_and_validate_envelope(env: Dictionary) -> Dictionary:
 	var sc: String = String(env.get("schema", ""))
 	if sc != SCHEMA:
 		return {"ok": false, "reason": "foreign_schema", "found_schema": sc}
-	var ver: int = int(env.get("version", 0))
+	var raw_ver: Variant = env.get("version", null)
+	if not (raw_ver is int or (raw_ver is float and is_finite(float(raw_ver)) and float(raw_ver) == floor(float(raw_ver)) and absf(float(raw_ver)) <= 9007199254740992.0)):
+		return {"ok": false, "reason": "unsupported_version", "version": raw_ver}
+	var ver: int = int(raw_ver)
 	if ver > CURRENT_VERSION:
 		return {"ok": false, "reason": "future_version", "version": ver}
 	if ver < MIN_SUPPORTED_VERSION:
@@ -884,7 +887,7 @@ func parse_and_validate_envelope(env: Dictionary) -> Dictionary:
 	if not (raw_gen is int or raw_gen is float):
 		return {"ok": false, "reason": "invalid_generation"}
 	var gen_f: float = float(raw_gen)
-	if gen_f < 1.0 or gen_f != floor(gen_f):
+	if not is_finite(gen_f) or gen_f < 1.0 or gen_f != floor(gen_f) or gen_f > 9007199254740992.0:
 		return {"ok": false, "reason": "invalid_generation"}
 	var gen_v: int = int(gen_f)
 	var actual_cs: String = canonical_checksum(world_d)

@@ -46,6 +46,58 @@ const REQUIRED_FRUITS: int = 6
 const RELOCATION_FEE_BELLS: int = 49800
 const RELOCATION_FEE_MILES: int = 5000
 
+# Variant 1 (Coastal Pulse): Zero-Popup Invisible Tutorial Affordance Specs (gaze/sound/pulse -> auto-retire on mastery)
+const AFFORDANCE_SPECS: Dictionary = {
+	"move_explore": {
+		"mastery_threshold": 2,
+		"gaze_offset": Vector3(0.0, 0.35, 2.4),
+		"sound_cue_id": "step_grass",
+		"sound_priority": 2,
+		"pulse_freq_hz": 1.15,
+		"context_tag": "explore",
+	},
+	"tool_cycle": {
+		"mastery_threshold": 2,
+		"gaze_offset": Vector3(0.45, 0.85, 0.35),
+		"sound_cue_id": "wood_tap",
+		"sound_priority": 1,
+		"pulse_freq_hz": 1.60,
+		"context_tag": "tool",
+	},
+	"gather_interact": {
+		"mastery_threshold": 2,
+		"gaze_offset": Vector3(0.0, 0.65, 1.35),
+		"sound_cue_id": "tree_rustle",
+		"sound_priority": 1,
+		"pulse_freq_hz": 1.45,
+		"context_tag": "interact",
+	},
+	"fish_cast": {
+		"mastery_threshold": 2,
+		"gaze_offset": Vector3(0.0, 0.05, 3.2),
+		"sound_cue_id": "water_plop",
+		"sound_priority": 1,
+		"pulse_freq_hz": 0.95,
+		"context_tag": "water",
+	},
+	"cook_serve": {
+		"mastery_threshold": 1,
+		"gaze_offset": Vector3(0.0, 0.90, 1.10),
+		"sound_cue_id": "cook_chime",
+		"sound_priority": 1,
+		"pulse_freq_hz": 1.25,
+		"context_tag": "kitchen",
+	},
+	"shelter_door": {
+		"mastery_threshold": 1,
+		"gaze_offset": Vector3(0.0, 1.15, 1.60),
+		"sound_cue_id": "door_step",
+		"sound_priority": 1,
+		"pulse_freq_hz": 1.05,
+		"context_tag": "door",
+	},
+}
+
 var phase: String = PHASE_CHECKIN
 var player_name: String = "麦麦"
 var player_preset: String = "clover"
@@ -69,6 +121,10 @@ var relocation_paid: bool = false
 var _invalid_saved_birth_date: bool = false
 var _invalid_saved_player_recipe: bool = false
 var _import_errors: Array[String] = []
+var _skill_mastery_counts: Dictionary = {} # skill_id -> int (runtime/opt-in export; never breaks IsleSave v9)
+var _skill_retired: Dictionary = {}        # skill_id -> bool
+var _popup_emitted_count: int = 0
+
 
 
 static func days_in_birth_month(m: int) -> int:
@@ -640,3 +696,156 @@ func validate_state() -> Array[String]:
 	if birth_day < 1 or birth_day > days_in_birth_month(clampi(birth_month, 1, 12)):
 		errs.append("invalid_onboarding_birth_day")
 	return errs
+
+
+# =============================================================================
+# Variant 1 (Coastal Pulse): Zero-Popup Invisible Tutorial & Mastery Retirement
+# =============================================================================
+
+func reset_mastery_state() -> void:
+	_skill_mastery_counts.clear()
+	_skill_retired.clear()
+	_popup_emitted_count = 0
+
+
+func is_skill_mastered(skill_id: String) -> bool:
+	return bool(_skill_retired.get(skill_id, false))
+
+
+func record_skill_action(skill_id: String, count: int = 1) -> Dictionary:
+	## Records a genuine player skill execution. Once threshold is reached,
+	## the diegetic affordance permanently auto-retires (never nags again!).
+	if not AFFORDANCE_SPECS.has(skill_id) or count <= 0:
+		return {"ok": false, "reason": "unknown_skill_or_count"}
+	var spec: Dictionary = AFFORDANCE_SPECS[skill_id] as Dictionary
+	var threshold := int(spec.get("mastery_threshold", 2))
+	var prev_c := int(_skill_mastery_counts.get(skill_id, 0))
+	var next_c := prev_c + count
+	_skill_mastery_counts[skill_id] = next_c
+	var was_retired := bool(_skill_retired.get(skill_id, false))
+	var now_retired := next_c >= threshold
+	if now_retired:
+		_skill_retired[skill_id] = true
+	return {
+		"ok": true,
+		"skill_id": skill_id,
+		"count": next_c,
+		"threshold": threshold,
+		"just_retired": (not was_retired) and now_retired,
+		"retired": now_retired,
+		"popup_text": "",
+	}
+
+
+func get_active_affordance(skill_id: String, context: Dictionary = {}) -> Dictionary:
+	## Returns a zero-popup diegetic affordance (gaze offset + spatial sound + gentle pulse).
+	## Smoothly fades opacity as the player approaches mastery and retires completely at threshold.
+	if not AFFORDANCE_SPECS.has(skill_id):
+		return {"active": false, "reason": "unknown_skill", "popup_text": ""}
+	if is_skill_mastered(skill_id):
+		return {"active": false, "reason": "mastered", "skill_id": skill_id, "pulse_alpha": 0.0, "popup_text": ""}
+	var spec: Dictionary = AFFORDANCE_SPECS[skill_id] as Dictionary
+	var threshold := maxi(1, int(spec.get("mastery_threshold", 2)))
+	var cur := int(_skill_mastery_counts.get(skill_id, 0))
+	var progress := clampf(float(cur) / float(threshold), 0.0, 1.0)
+	var fade_alpha := clampf(1.0 - progress * 0.55, 0.0, 1.0)
+	var player_pos: Vector3 = context.get("player_pos", Vector3.ZERO) as Vector3
+	var gaze_off: Vector3 = spec.get("gaze_offset", Vector3.ZERO) as Vector3
+	return {
+		"active": true,
+		"mode": "diegetic",
+		"skill_id": skill_id,
+		"popup_text": "", # Hard zero-popup invariant
+		"gaze_target_pos": context.get("target_pos", player_pos + gaze_off) as Vector3,
+		"sound_cue_id": String(spec.get("sound_cue_id", "")),
+		"sound_priority": int(spec.get("sound_priority", 1)),
+		"pulse_alpha": fade_alpha,
+		"pulse_freq_hz": float(spec.get("pulse_freq_hz", 1.2)),
+		"mastery_progress": progress,
+		"context_tag": String(spec.get("context_tag", "")),
+	}
+
+
+func evaluate_contextual_affordances(context: Dictionary = {}) -> Array[Dictionary]:
+	## Returns at most 1 primary active diegetic cue matching the player's current context (zero clutter).
+	var out: Array[Dictionary] = []
+	var ctx_tag := String(context.get("context_tag", "")).strip_edges().to_lower()
+	var order: Array[String] = []
+	if not ctx_tag.is_empty():
+		for sk in AFFORDANCE_SPECS.keys():
+			if String((AFFORDANCE_SPECS[sk] as Dictionary).get("context_tag", "")) == ctx_tag:
+				order.append(String(sk))
+	if order.is_empty():
+		if bool(context.get("near_water", false)):
+			order.append("fish_cast")
+		if bool(context.get("near_door", false)) or bool(context.get("is_raining", false)):
+			order.append("shelter_door")
+		if bool(context.get("near_kitchen", false)):
+			order.append("cook_serve")
+		if bool(context.get("near_interactable", false)):
+			order.append("gather_interact")
+		order.append("tool_cycle")
+		order.append("move_explore")
+	for sid in order:
+		var aff := get_active_affordance(sid, context)
+		if bool(aff.get("active", false)):
+			out.append(aff)
+			break # Strictly 1 quiet diegetic cue at a time
+	return out
+
+
+func get_zero_popup_objective_signal(pockets: IslePocketsScript, context: Dictionary = {}) -> Dictionary:
+	## Diegetic replacement for preachy tutorial text hints.
+	var ctx := context.duplicate(true)
+	if not ctx.has("context_tag"):
+		match phase:
+			PHASE_PITCH_TENT:
+				ctx["context_tag"] = "explore"
+			PHASE_GATHER_CAMPFIRE:
+				var prog := get_campfire_gather_progress(pockets)
+				ctx["context_tag"] = "door" if bool(prog.get("ready", false)) else "interact"
+			PHASE_DAY1_SLEEP:
+				ctx["context_tag"] = "door"
+	var cands := evaluate_contextual_affordances(ctx)
+	if cands.is_empty():
+		return {"active": false, "mode": "diegetic", "popup_text": "", "reason": "all_mastered"}
+	return cands[0]
+
+
+func export_mastery_state() -> Dictionary:
+	return {
+		"counts": _skill_mastery_counts.duplicate(true),
+		"retired": _skill_retired.duplicate(true),
+	}
+
+
+func import_mastery_state(d: Dictionary) -> void:
+	reset_mastery_state()
+	if d.get("counts") is Dictionary:
+		for k in (d["counts"] as Dictionary).keys():
+			var sk := String(k)
+			if AFFORDANCE_SPECS.has(sk):
+				_skill_mastery_counts[sk] = maxi(0, int((d["counts"] as Dictionary)[k]))
+	if d.get("retired") is Dictionary:
+		for k in (d["retired"] as Dictionary).keys():
+			var sk := String(k)
+			if AFFORDANCE_SPECS.has(sk) and bool((d["retired"] as Dictionary)[k]):
+				_skill_retired[sk] = true
+
+
+func get_tutorial_telemetry() -> Dictionary:
+	var total := AFFORDANCE_SPECS.size()
+	var mastered: Array[String] = []
+	for sk in AFFORDANCE_SPECS.keys():
+		if is_skill_mastered(String(sk)):
+			mastered.append(String(sk))
+	mastered.sort()
+	return {
+		"total_skills": total,
+		"mastered_count": mastered.size(),
+		"mastered_skills": mastered,
+		"active_affordance_count": total - mastered.size(),
+		"retired_ratio": float(mastered.size()) / float(maxi(1, total)),
+		"popup_count": _popup_emitted_count,
+	}
+

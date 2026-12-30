@@ -25,8 +25,27 @@ const RETIRED_TOOL_IDS: Array[String] = [
 	"tool_ladder",
 ]
 
+# Tactile 3C: 140ms buffered tool-switch queue + tool-switch Coyote fluidity (runtime-only, never persisted)
+const SWITCH_BUFFER_WINDOW_SEC: float = 0.140
+const TOOL_SWITCH_COYOTE_SEC: float = 0.140
+const SWITCH_BUFFER_CAPACITY: int = 32
+
 var ring_slots: Array[String] = [] # 8 entries: item_id or ""
 var _import_errors: Array[String] = []
+
+var _switch_queue: Array[Dictionary] = []
+var _switch_clock_sec: float = 0.0
+var _switch_seq: int = 0
+var _switch_recovery_rem_sec: float = 0.0
+var _coyote_prev_tool_id: String = ""
+var _coyote_prev_tool_kind: String = ""
+var _coyote_prev_slot: int = -1
+var _coyote_switch_rem_sec: float = 0.0
+var _stat_switch_enqueued: int = 0
+var _stat_switch_executed: int = 0
+var _stat_switch_dropped: int = 0
+var _stat_switch_expired: int = 0
+var _stat_coyote_chain_hits: int = 0
 
 
 func _init() -> void:
@@ -38,6 +57,7 @@ func reset_fresh(_seed: int = 0) -> void:
 	for _i in range(RING_SIZE):
 		ring_slots.append("")
 	_import_errors.clear()
+	reset_switch_buffer()
 
 
 static func _tool_tier_rank(def: Dictionary) -> int:
@@ -194,7 +214,167 @@ func cycle_tool(pockets: IslePocketsScript, dir: int = 1) -> Dictionary:
 			cur_pos = k
 			break
 	var next_pos := posmod(cur_pos + (1 if dir >= 0 else -1), valid_indices.size()) if cur_pos >= 0 else 0
-	return equip_from_ring(valid_indices[next_pos], pockets)
+	var prev_id := cur_id
+	var prev_slot := pockets.equipped_slot
+	var res := equip_from_ring(valid_indices[next_pos], pockets)
+	if bool(res.get("ok", false)) and not prev_id.is_empty():
+		_coyote_prev_tool_id = prev_id
+		_coyote_prev_slot = prev_slot
+		_coyote_switch_rem_sec = TOOL_SWITCH_COYOTE_SEC
+	return res
+
+
+# =============================================================================
+# Tactile 3C: 140ms Buffered Tool-Switch Queue & Coyote Fluidity
+# =============================================================================
+func reset_switch_buffer() -> void:
+	_switch_queue.clear()
+	_switch_clock_sec = 0.0
+	_switch_seq = 0
+	_switch_recovery_rem_sec = 0.0
+	_coyote_prev_tool_id = ""
+	_coyote_prev_tool_kind = ""
+	_coyote_prev_slot = -1
+	_coyote_switch_rem_sec = 0.0
+	_stat_switch_enqueued = 0
+	_stat_switch_executed = 0
+	_stat_switch_dropped = 0
+	_stat_switch_expired = 0
+	_stat_coyote_chain_hits = 0
+
+
+func set_switch_recovery(duration_sec: float) -> void:
+	_switch_recovery_rem_sec = maxf(_switch_recovery_rem_sec, maxf(0.0, duration_sec))
+
+
+func get_switch_recovery_remaining() -> float:
+	return _switch_recovery_rem_sec
+
+
+func queue_ring_equip(ring_idx: int, pockets: IslePocketsScript) -> Dictionary:
+	## Queues a direct ring-slot equip inside the 140ms window. Executes immediately when not in recovery.
+	_switch_seq += 1
+	_stat_switch_enqueued += 1
+	var req := {
+		"seq": _switch_seq,
+		"kind": "equip",
+		"ring_idx": ring_idx,
+		"dir": 0,
+		"enqueued_sec": _switch_clock_sec,
+		"expires_sec": _switch_clock_sec + SWITCH_BUFFER_WINDOW_SEC,
+	}
+	if _switch_recovery_rem_sec <= 0.0001 and _switch_queue.is_empty():
+		return _execute_queued_switch(req, pockets)
+	_push_switch_request(req)
+	return {"ok": true, "queued": true, "seq": _switch_seq, "pending": _switch_queue.size()}
+
+
+func queue_cycle_tool(pockets: IslePocketsScript, dir: int = 1) -> Dictionary:
+	## Queues a cycle-next/prev tool command inside the 140ms window. Executes immediately when not in recovery.
+	_switch_seq += 1
+	_stat_switch_enqueued += 1
+	var req := {
+		"seq": _switch_seq,
+		"kind": "cycle",
+		"ring_idx": -1,
+		"dir": 1 if dir >= 0 else -1,
+		"enqueued_sec": _switch_clock_sec,
+		"expires_sec": _switch_clock_sec + SWITCH_BUFFER_WINDOW_SEC,
+	}
+	if _switch_recovery_rem_sec <= 0.0001 and _switch_queue.is_empty():
+		return _execute_queued_switch(req, pockets)
+	_push_switch_request(req)
+	return {"ok": true, "queued": true, "seq": _switch_seq, "pending": _switch_queue.size()}
+
+
+func _push_switch_request(req: Dictionary) -> void:
+	# Preserve zero-drop guarantee under rapid bursts up to SWITCH_BUFFER_CAPACITY (and beyond without silent loss).
+	if _switch_queue.size() >= SWITCH_BUFFER_CAPACITY:
+		# Purge already-expired items first before admitting new ones.
+		var kept: Array[Dictionary] = []
+		for item in _switch_queue:
+			if float(item["expires_sec"]) >= _switch_clock_sec:
+				kept.append(item)
+			else:
+				_stat_switch_expired += 1
+		_switch_queue = kept
+	_switch_queue.append(req)
+
+
+func _execute_queued_switch(req: Dictionary, pockets: IslePocketsScript) -> Dictionary:
+	var prev_eq := pockets.get_equipped_item() if pockets != null else {}
+	var prev_id := String(prev_eq.get("id", ""))
+	var prev_slot := pockets.equipped_slot if pockets != null else -1
+	var res: Dictionary
+	if String(req.get("kind", "")) == "cycle":
+		res = cycle_tool(pockets, int(req.get("dir", 1)))
+	else:
+		res = equip_from_ring(int(req.get("ring_idx", 0)), pockets)
+	_stat_switch_executed += 1
+	if bool(res.get("ok", false)):
+		if not prev_id.is_empty():
+			_coyote_prev_tool_id = prev_id
+			_coyote_prev_slot = prev_slot
+			_coyote_switch_rem_sec = TOOL_SWITCH_COYOTE_SEC
+		res["queued_seq"] = int(req.get("seq", 0))
+		res["latency_ms"] = maxf(0.0, (_switch_clock_sec - float(req.get("enqueued_sec", _switch_clock_sec))) * 1000.0)
+	return res
+
+
+func flush_queued_switch(pockets: IslePocketsScript, delta: float = 0.0) -> Array[Dictionary]:
+	## Advances the tool-switch buffer clock & Coyote grace timer, draining all ready buffered switches in FIFO order.
+	var dt := maxf(0.0, delta)
+	_switch_clock_sec += dt
+	if _switch_recovery_rem_sec > 0.0:
+		_switch_recovery_rem_sec = maxf(0.0, _switch_recovery_rem_sec - dt)
+	if _coyote_switch_rem_sec > 0.0:
+		_coyote_switch_rem_sec = maxf(0.0, _coyote_switch_rem_sec - dt)
+		if _coyote_switch_rem_sec <= 0.0:
+			_coyote_prev_tool_id = ""
+			_coyote_prev_tool_kind = ""
+			_coyote_prev_slot = -1
+	var out: Array[Dictionary] = []
+	if _switch_recovery_rem_sec > 0.0001 or _switch_queue.is_empty():
+		return out
+	while not _switch_queue.is_empty():
+		var req: Dictionary = _switch_queue.pop_front()
+		if _switch_clock_sec > float(req.get("expires_sec", 0.0)) + 0.0001:
+			_stat_switch_expired += 1
+			continue
+		out.append(_execute_queued_switch(req, pockets))
+	return out
+
+
+func is_switch_coyote_active() -> bool:
+	return _coyote_switch_rem_sec > 0.0 and not _coyote_prev_tool_id.is_empty()
+
+
+func consume_coyote_previous_tool() -> Dictionary:
+	if not is_switch_coyote_active():
+		return {}
+	_stat_coyote_chain_hits += 1
+	return {
+		"item_id": _coyote_prev_tool_id,
+		"tool_kind": _coyote_prev_tool_kind,
+		"slot": _coyote_prev_slot,
+		"remaining_sec": _coyote_switch_rem_sec,
+	}
+
+
+func get_switch_telemetry() -> Dictionary:
+	var drop_rate := float(_stat_switch_dropped) / float(maxi(1, _stat_switch_enqueued))
+	return {
+		"window_ms": int(roundf(SWITCH_BUFFER_WINDOW_SEC * 1000.0)),
+		"enqueued": _stat_switch_enqueued,
+		"executed": _stat_switch_executed,
+		"dropped": _stat_switch_dropped,
+		"expired": _stat_switch_expired,
+		"pending": _switch_queue.size(),
+		"drop_rate": drop_rate,
+		"coyote_active": is_switch_coyote_active(),
+		"coyote_chain_hits": _stat_coyote_chain_hits,
+		"recovery_rem_sec": _switch_recovery_rem_sec,
+	}
 
 
 static func get_equipped_tool_info(pockets: IslePocketsScript, db: IsleContentDBScript) -> Dictionary:

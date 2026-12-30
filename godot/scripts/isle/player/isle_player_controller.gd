@@ -42,10 +42,33 @@ signal resident_route_terminated(cid: String, reason: String)
 ## R2-O: the ONE terminal lifecycle event per execution id ("done" / "cancelled" / "aborted" / "replaced").
 signal resident_execution_finished(cid: String, execution_id: int, state: String, action: Dictionary, reason: String)
 
+## Tactile 3C (Variant 2): 140ms Ring Input Buffer & Coyote Fluidity signals
+signal buffered_action_dispatched(action_kind: String, payload: Dictionary, latency_ms: float)
+signal input_buffer_stats_updated(stats: Dictionary)
+
 const RMB_DRAG_THRESHOLD_PX: float = 6.0
 const RMB_CLICK_MAX_MS: int = 280
 const ROD_HOLD_START_MS: int = 175
 const HERO_CID: String = "clover"
+
+# Tactile 3C: 140ms ring input buffer & recovery-window pre-queue + Coyote grace constants
+const INPUT_BUFFER_WINDOW_MS: int = 140
+const INPUT_BUFFER_WINDOW_SEC: float = 0.140
+const BUFFER_RING_CAPACITY: int = 64
+const COYOTE_LEDGE_SEC: float = 0.120
+const COYOTE_DOOR_SEC: float = 0.150
+const COYOTE_PICKUP_SEC: float = 0.135
+const COYOTE_TOOL_SWITCH_SEC: float = 0.140
+const CHAIN_ACTION_TABLE := {
+	"tool_swing": ["tool_swing", "tool_switch", "tool_cycle", "interact", "door_enter", "pickup", "move"],
+	"tool_switch": ["tool_swing", "rod_cast", "interact", "tool_switch", "tool_cycle", "move"],
+	"tool_cycle": ["tool_swing", "rod_cast", "interact", "tool_cycle", "move"],
+	"interact": ["interact", "pickup", "door_enter", "tool_swing", "tool_switch", "move"],
+	"pickup": ["pickup", "interact", "tool_swing", "move"],
+	"door_enter": ["interact", "move"],
+	"rod_cast": ["interact", "tool_switch", "tool_cycle", "move"],
+	"cliff_hop": ["interact", "pickup", "tool_swing", "door_enter", "move"],
+}
 
 var game: Node = null
 var tile_map: IsleTileMapScript = null
@@ -168,6 +191,34 @@ var _touch_multi_gesture: bool = false
 var _touch_down_pos: Vector2 = Vector2.ZERO
 var _touch_pinch_dist: float = 0.0
 var _suppress_touch_click_until_ms: int = 0
+
+# --- Tactile 3C: 140ms fixed-capacity ring input buffer & Coyote fluidity (pure runtime) ---
+var _ring_buf: Array[Dictionary] = []
+var _ring_head: int = 0
+var _ring_tail: int = 0
+var _ring_count: int = 0
+var _ring_seq: int = 0
+var _tactile_clock_sec: float = 0.0
+var _recovery_rem_sec: float = 0.0
+var _recovery_action_kind: String = ""
+var _last_dispatched_kind: String = ""
+var _coyote_rem: Dictionary = {
+	"ledge": 0.0,
+	"door": 0.0,
+	"pickup": 0.0,
+	"tool_switch": 0.0,
+}
+var _coyote_ctx: Dictionary = {}
+var _buf_enqueued: int = 0
+var _buf_dispatched: int = 0
+var _buf_dropped: int = 0
+var _buf_expired: int = 0
+var _buf_coyote_saves: int = 0
+var _buf_chain_count: int = 0
+var _buf_latency_sum_ms: float = 0.0
+var _buf_max_latency_ms: float = 0.0
+var _buf_dispatched_log: Array[Dictionary] = []
+var _buf_record_log: bool = false
 
 
 # =============================================================================
@@ -810,7 +861,10 @@ func _unhandled_input(event: InputEvent) -> void:
 					var aim_w := in_actor.current_anchor_pos + Vector3(motor.facing_xz.x * 4.0, 0.0, motor.facing_xz.y * 4.0)
 					rod_charge_started.emit(Vector2.ZERO, {"ok": true, "pos": aim_w, "cell": IsleTileMapScript.world_to_cell(aim_w.x, aim_w.z), "keyboard": true})
 				elif not _rod_charge_active:
-					interact_requested.emit(get_facing_tile(), motor.facing_xz)
+					if is_in_action_recovery():
+						buffer_input("interact", {"target_cell": get_facing_tile(), "facing_xz": motor.facing_xz, "key": "SPACE"}, 2)
+					else:
+						interact_requested.emit(get_facing_tile(), motor.facing_xz)
 				_mark_input_handled()
 			elif not ke.pressed and _rod_key_charging:
 				_rod_charge_active = false
@@ -822,7 +876,10 @@ func _unhandled_input(event: InputEvent) -> void:
 		if ke.pressed and not ke.echo:
 			if not camera_framing_only and (ke.keycode == KEY_ENTER or ke.keycode == KEY_F):
 				if is_hero_key_interaction_allowed():
-					interact_requested.emit(get_facing_tile(), motor.facing_xz)
+					if is_in_action_recovery():
+						buffer_input("interact", {"target_cell": get_facing_tile(), "facing_xz": motor.facing_xz, "key": "F" if ke.keycode == KEY_F else "ENTER"}, 2)
+					else:
+						interact_requested.emit(get_facing_tile(), motor.facing_xz)
 				_mark_input_handled()
 			elif camera_rig != null:
 				match ke.keycode:
@@ -954,7 +1011,10 @@ func _unhandled_input(event: InputEvent) -> void:
 						_lmb_hold_pending = false
 						rod_charge_started.emit(mb.position, lhit)
 						return
-				world_left_clicked.emit(mb.position, lhit)
+				if is_in_action_recovery():
+					buffer_input("world_click", {"screen_pos": mb.position, "hit": lhit}, 2)
+				else:
+					world_left_clicked.emit(mb.position, lhit)
 			else:
 				if _rod_charge_active and not _rod_key_charging:
 					_rod_charge_active = false
@@ -1017,6 +1077,7 @@ func _process(delta: float) -> void:
 	## resident mover is stepped here so Clover and Partner advance on the exact same clock.
 	_sync_movers_context()
 	delta = minf(maxf(0.0, delta), IsleMotorScript.MAX_STEP_DELTA_S)
+	advance_tactile_clock(delta)
 	var in_actor := actor
 	var has_actor := in_actor != null and is_instance_valid(in_actor) and tile_map != null
 	if has_actor:
@@ -1024,6 +1085,302 @@ func _process(delta: float) -> void:
 		_tick_camera_pan(delta)
 		_tick_hover_picking()
 	step_resident_movers(delta)
+
+
+# =============================================================================
+# Tactile 3C (Variant 2): 140ms Fixed-Capacity Ring Input Buffer & Coyote Fluidity
+# =============================================================================
+func _ensure_ring_allocated() -> void:
+	if _ring_buf.size() == BUFFER_RING_CAPACITY:
+		return
+	_ring_buf.resize(BUFFER_RING_CAPACITY)
+	for i in range(BUFFER_RING_CAPACITY):
+		_ring_buf[i] = {}
+	_ring_head = 0
+	_ring_tail = 0
+	_ring_count = 0
+
+
+func reset_input_buffer(record_log: bool = false) -> void:
+	_ensure_ring_allocated()
+	for i in range(BUFFER_RING_CAPACITY):
+		_ring_buf[i] = {}
+	_ring_head = 0
+	_ring_tail = 0
+	_ring_count = 0
+	_ring_seq = 0
+	_tactile_clock_sec = 0.0
+	_recovery_rem_sec = 0.0
+	_recovery_action_kind = ""
+	_last_dispatched_kind = ""
+	_coyote_rem = {"ledge": 0.0, "door": 0.0, "pickup": 0.0, "tool_switch": 0.0}
+	_coyote_ctx.clear()
+	_buf_enqueued = 0
+	_buf_dispatched = 0
+	_buf_dropped = 0
+	_buf_expired = 0
+	_buf_coyote_saves = 0
+	_buf_chain_count = 0
+	_buf_latency_sum_ms = 0.0
+	_buf_max_latency_ms = 0.0
+	_buf_dispatched_log.clear()
+	_buf_record_log = record_log
+
+
+func set_action_recovery(duration_sec: float, action_kind: String = "tool_swing") -> void:
+	## Marks an active animation/action recovery window during which incoming commands pre-queue cleanly.
+	_recovery_rem_sec = maxf(0.0, duration_sec)
+	_recovery_action_kind = action_kind if _recovery_rem_sec > 0.0 else ""
+
+
+func is_in_action_recovery() -> bool:
+	return _recovery_rem_sec > 0.0001
+
+
+func get_recovery_remaining_sec() -> float:
+	return _recovery_rem_sec
+
+
+func can_chain_action(from_kind: String, to_kind: String) -> bool:
+	if from_kind.is_empty():
+		return true
+	var allowed: Variant = CHAIN_ACTION_TABLE.get(from_kind, null)
+	if allowed is Array:
+		return (allowed as Array).has(to_kind)
+	return true
+
+
+func notify_coyote_context(kind: String, context_data: Dictionary = {}) -> void:
+	var k := kind.strip_edges().to_lower()
+	var dur := 0.0
+	match k:
+		"ledge": dur = COYOTE_LEDGE_SEC
+		"door": dur = COYOTE_DOOR_SEC
+		"pickup": dur = COYOTE_PICKUP_SEC
+		"tool_switch": dur = COYOTE_TOOL_SWITCH_SEC
+		_: return
+	_coyote_rem[k] = dur
+	_coyote_ctx[k] = context_data.duplicate(true)
+
+
+func is_coyote_active(kind: String) -> bool:
+	return float(_coyote_rem.get(kind.strip_edges().to_lower(), 0.0)) > 0.0
+
+
+func get_coyote_context(kind: String) -> Dictionary:
+	var k := kind.strip_edges().to_lower()
+	if not is_coyote_active(k):
+		return {}
+	return (_coyote_ctx.get(k, {}) as Dictionary).duplicate(true)
+
+
+func _coyote_kind_for_action(action_kind: String) -> String:
+	match action_kind:
+		"cliff_hop", "ledge_hop": return "ledge"
+		"door_enter", "door": return "door"
+		"pickup": return "pickup"
+		"tool_switch", "tool_cycle": return "tool_switch"
+		_: return ""
+
+
+func buffer_input(action_kind: String, payload: Dictionary = {}, priority: int = 1) -> int:
+	## Enqueues an input into the fixed-capacity 140ms ring buffer.
+	## Returns the monotonic sequence ID (>0), never silently drops an unconsumed live input.
+	_ensure_ring_allocated()
+	var kind_clean := action_kind.strip_edges().to_lower()
+	if kind_clean.is_empty():
+		return -1
+	_ring_seq += 1
+	_buf_enqueued += 1
+	# If ring is momentarily full, purge expired slots first; then prioritize keeping highest-priority live slots.
+	if _ring_count >= BUFFER_RING_CAPACITY:
+		_purge_expired_ring_slots()
+	if _ring_count >= BUFFER_RING_CAPACITY:
+		# Guaranteed zero-drop overflow safety: flush oldest ready entry immediately rather than dropping it.
+		var evicted := _ring_buf[_ring_head]
+		_ring_buf[_ring_head] = {}
+		_ring_head = (_ring_head + 1) % BUFFER_RING_CAPACITY
+		_ring_count -= 1
+		if not evicted.is_empty():
+			_dispatch_ring_entry(evicted, true)
+	var entry := {
+		"seq": _ring_seq,
+		"action": kind_clean,
+		"payload": payload.duplicate(true),
+		"priority": priority,
+		"timestamp_sec": _tactile_clock_sec,
+		"timestamp_ms": int(roundf(_tactile_clock_sec * 1000.0)),
+		"expires_sec": _tactile_clock_sec + INPUT_BUFFER_WINDOW_SEC,
+	}
+	_ring_buf[_ring_tail] = entry
+	_ring_tail = (_ring_tail + 1) % BUFFER_RING_CAPACITY
+	_ring_count += 1
+	return _ring_seq
+
+
+func _purge_expired_ring_slots() -> void:
+	while _ring_count > 0:
+		var head_entry := _ring_buf[_ring_head]
+		if head_entry.is_empty():
+			_ring_head = (_ring_head + 1) % BUFFER_RING_CAPACITY
+			_ring_count -= 1
+			continue
+		if _tactile_clock_sec > float(head_entry.get("expires_sec", 0.0)) + 0.0001:
+			_ring_buf[_ring_head] = {}
+			_ring_head = (_ring_head + 1) % BUFFER_RING_CAPACITY
+			_ring_count -= 1
+			_buf_expired += 1
+		else:
+			break
+
+
+func _dispatch_ring_entry(entry: Dictionary, forced_flush: bool = false) -> Dictionary:
+	var action_kind := String(entry.get("action", ""))
+	var payload: Dictionary = (entry.get("payload", {}) as Dictionary).duplicate(true)
+	var enq_sec := float(entry.get("timestamp_sec", _tactile_clock_sec))
+	var latency_ms := maxf(0.0, (_tactile_clock_sec - enq_sec) * 1000.0)
+	_buf_dispatched += 1
+	_buf_latency_sum_ms += latency_ms
+	_buf_max_latency_ms = maxf(_buf_max_latency_ms, latency_ms)
+
+	# Record action-chain fluidity (recovery -> buffered follow-up).
+	var prev_kind := _last_dispatched_kind if not _last_dispatched_kind.is_empty() else _recovery_action_kind
+	if not prev_kind.is_empty() and can_chain_action(prev_kind, action_kind):
+		_buf_chain_count += 1
+	_last_dispatched_kind = action_kind
+
+	# Check Coyote grace save for ledge / door / pickup / tool_switch.
+	var c_kind := _coyote_kind_for_action(action_kind)
+	var coyote_saved := false
+	if not c_kind.is_empty() and is_coyote_active(c_kind):
+		coyote_saved = true
+		_buf_coyote_saves += 1
+		payload["coyote_saved"] = true
+		payload["coyote_kind"] = c_kind
+		payload["coyote_context"] = get_coyote_context(c_kind)
+		_coyote_rem[c_kind] = 0.0
+
+	if _buf_record_log:
+		_buf_dispatched_log.append({
+			"seq": int(entry.get("seq", 0)),
+			"action": action_kind,
+			"latency_ms": latency_ms,
+			"coyote_saved": coyote_saved,
+			"forced_flush": forced_flush,
+		})
+	buffered_action_dispatched.emit(action_kind, payload, latency_ms)
+	if action_kind == "interact" and payload.has("target_cell") and payload.has("facing_xz"):
+		interact_requested.emit(payload["target_cell"] as Vector2i, payload["facing_xz"] as Vector2)
+	elif action_kind == "world_click" and payload.has("screen_pos") and payload.has("hit"):
+		world_left_clicked.emit(payload["screen_pos"] as Vector2, payload["hit"] as Dictionary)
+	return {
+		"seq": int(entry.get("seq", 0)),
+		"action": action_kind,
+		"payload": payload,
+		"latency_ms": latency_ms,
+		"coyote_saved": coyote_saved,
+	}
+
+
+func consume_buffered_action(action_kind: String = "") -> Dictionary:
+	## Pops the oldest valid (unexpired) buffered input matching action_kind (or any when empty).
+	_ensure_ring_allocated()
+	_purge_expired_ring_slots()
+	if _ring_count <= 0:
+		return {}
+	var want := action_kind.strip_edges().to_lower()
+	if want.is_empty():
+		var entry := _ring_buf[_ring_head]
+		_ring_buf[_ring_head] = {}
+		_ring_head = (_ring_head + 1) % BUFFER_RING_CAPACITY
+		_ring_count -= 1
+		return _dispatch_ring_entry(entry)
+	# Scan ring in FIFO order to extract matching action cleanly while compacting head/tail.
+	var found_idx := -1
+	for off in range(_ring_count):
+		var idx := (_ring_head + off) % BUFFER_RING_CAPACITY
+		if String(_ring_buf[idx].get("action", "")) == want:
+			found_idx = idx
+			break
+	if found_idx < 0:
+		return {}
+	var chosen := _ring_buf[found_idx]
+	# Shift subsequent entries left by one slot in the ring to keep FIFO order strict.
+	var cur := found_idx
+	var end_off := (_ring_head + _ring_count - 1) % BUFFER_RING_CAPACITY
+	while cur != end_off:
+		var nxt := (cur + 1) % BUFFER_RING_CAPACITY
+		_ring_buf[cur] = _ring_buf[nxt]
+		cur = nxt
+	_ring_buf[end_off] = {}
+	_ring_tail = end_off
+	_ring_count -= 1
+	return _dispatch_ring_entry(chosen)
+
+
+func peek_buffered_count() -> int:
+	return _ring_count
+
+
+func advance_tactile_clock(delta: float, auto_dispatch: bool = true) -> Array[Dictionary]:
+	## Advances the 140ms ring buffer clock, recovery timer, and all 4 Coyote grace timers.
+	## When recovery completes, drains all valid buffered actions immediately with 0% drops.
+	_ensure_ring_allocated()
+	var dt := maxf(0.0, delta)
+	_tactile_clock_sec += dt
+	if _recovery_rem_sec > 0.0:
+		_recovery_rem_sec = maxf(0.0, _recovery_rem_sec - dt)
+		if _recovery_rem_sec <= 0.0001:
+			_recovery_rem_sec = 0.0
+	for ck in _coyote_rem.keys():
+		var rem := float(_coyote_rem[ck]) - dt
+		_coyote_rem[ck] = maxf(0.0, rem)
+		if rem <= 0.0:
+			_coyote_ctx.erase(ck)
+	var dispatched: Array[Dictionary] = []
+	if auto_dispatch and _recovery_rem_sec <= 0.0001 and _ring_count > 0:
+		# Drain all unexpired buffered actions in deterministic FIFO order on the exact recovery exit frame.
+		while _ring_count > 0:
+			_purge_expired_ring_slots()
+			if _ring_count <= 0:
+				break
+			var out := consume_buffered_action()
+			if not out.is_empty():
+				dispatched.append(out)
+		if not dispatched.is_empty():
+			_recovery_action_kind = ""
+			input_buffer_stats_updated.emit(get_input_buffer_telemetry())
+	elif not auto_dispatch:
+		_purge_expired_ring_slots()
+	return dispatched
+
+
+func get_dispatched_log() -> Array[Dictionary]:
+	return _buf_dispatched_log.duplicate(true)
+
+
+func get_input_buffer_telemetry() -> Dictionary:
+	var drop_rate := float(_buf_dropped) / float(maxi(1, _buf_enqueued))
+	var avg_lat := (_buf_latency_sum_ms / float(_buf_dispatched)) if _buf_dispatched > 0 else 0.0
+	return {
+		"window_ms": INPUT_BUFFER_WINDOW_MS,
+		"ring_capacity": BUFFER_RING_CAPACITY,
+		"enqueued": _buf_enqueued,
+		"dispatched": _buf_dispatched,
+		"dropped": _buf_dropped,
+		"expired": _buf_expired,
+		"pending": _ring_count,
+		"drop_rate": drop_rate,
+		"avg_latency_ms": avg_lat,
+		"max_latency_ms": _buf_max_latency_ms,
+		"coyote_saves": _buf_coyote_saves,
+		"chain_count": _buf_chain_count,
+		"recovery_rem_sec": _recovery_rem_sec,
+		"coyote_ledge_sec": float(_coyote_rem.get("ledge", 0.0)),
+		"coyote_door_sec": float(_coyote_rem.get("door", 0.0)),
+		"coyote_pickup_sec": float(_coyote_rem.get("pickup", 0.0)),
+		"coyote_tool_switch_sec": float(_coyote_rem.get("tool_switch", 0.0)),
+	}
 
 
 func _tick_rod_charge_gesture(delta: float) -> void:

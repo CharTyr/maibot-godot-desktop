@@ -227,8 +227,10 @@ func _active_temp_penalty(cell_idx: int, now_ms: int) -> float:
 
 
 var _height_snap: PackedByteArray = PackedByteArray()
+var _special_surf_bits: PackedByteArray = PackedByteArray()
 var _rect_prev_w: PackedByteArray = PackedByteArray()
 var _rect_prev_br: PackedByteArray = PackedByteArray()
+var _rect_prev_spec: PackedByteArray = PackedByteArray()
 var _last_patch_topo_changed: bool = true
 
 
@@ -244,6 +246,10 @@ func _fill_walkable_rect(x0: int, z0: int, x1: int, z1: int, track_diff: bool = 
 	var h_arr := tile_map.height_arr
 	var w_bits := _walkable_bits
 	var br_bits := _bridge_bits
+	if _special_surf_bits.size() != IsleTileMapScript.CELL_COUNT:
+		_special_surf_bits.resize(IsleTileMapScript.CELL_COUNT)
+		_special_surf_bits.fill(0)
+	var sp_bits := _special_surf_bits
 	var topo_changed: bool = not track_diff
 	if track_diff:
 		if _height_snap.size() != IsleTileMapScript.CELL_COUNT:
@@ -252,6 +258,7 @@ func _fill_walkable_rect(x0: int, z0: int, x1: int, z1: int, track_diff: bool = 
 			if _rect_prev_w.size() < rect_area:
 				_rect_prev_w.resize(rect_area)
 				_rect_prev_br.resize(rect_area)
+				_rect_prev_spec.resize(rect_area)
 			var si := 0
 			for cz in range(z0, z1):
 				var ci: int = cz * w + x0
@@ -259,6 +266,7 @@ func _fill_walkable_rect(x0: int, z0: int, x1: int, z1: int, track_diff: bool = 
 				while ci < ci_end:
 					_rect_prev_w[si] = w_bits[ci]
 					_rect_prev_br[si] = br_bits[ci]
+					_rect_prev_spec[si] = sp_bits[ci]
 					si += 1
 					ci += 1
 
@@ -270,6 +278,7 @@ func _fill_walkable_rect(x0: int, z0: int, x1: int, z1: int, track_diff: bool = 
 			var g: int = g_arr[ci]
 			w_bits[ci] = 1 if ((g >= 1 and g <= 3) or g >= 7) else 0
 			br_bits[ci] = 0
+			sp_bits[ci] = 0
 			ci += 1
 
 	# 2. Sparse occupied cells stamp (direct rect scan for local patches, dict scan for full map!)
@@ -333,6 +342,7 @@ func _fill_walkable_rect(x0: int, z0: int, x1: int, z1: int, track_diff: bool = 
 					w_bits[vci] = 1
 				if vox_br.has(vci):
 					br_bits[vci] = 1
+				sp_bits[vci] |= 1
 				topo_changed = true
 
 	# 3c. Walkable flat_parapet house rooftop terraces (walkable unless blocked by rooftop furniture or rooftop voxels!)
@@ -345,6 +355,7 @@ func _fill_walkable_rect(x0: int, z0: int, x1: int, z1: int, track_diff: bool = 
 			var rcx: int = rci - rcz * w
 			if rcx >= x0 and rcx < x1 and rcz >= z0 and rcz < z1:
 				w_bits[rci] = 0 if (rt_occ.has(rci) or rt_blocked.has(rci)) else 1
+				sp_bits[rci] |= 2
 				topo_changed = true
 
 	# 4. Landmark & lake-ridge border exclusions (exact precedence match)
@@ -370,6 +381,7 @@ func _fill_walkable_rect(x0: int, z0: int, x1: int, z1: int, track_diff: bool = 
 				w_bits[rb + lcx] = 0
 	_walkable_bits = w_bits
 	_bridge_bits = br_bits
+	_special_surf_bits = sp_bits
 	if track_diff and _height_snap.size() == IsleTileMapScript.CELL_COUNT:
 		var h_sn := _height_snap
 		var si2 := 0
@@ -378,7 +390,7 @@ func _fill_walkable_rect(x0: int, z0: int, x1: int, z1: int, track_diff: bool = 
 			var ci_end: int = cz * w + x1
 			while ci < ci_end:
 				if not topo_changed:
-					if w_bits[ci] != _rect_prev_w[si2] or br_bits[ci] != _rect_prev_br[si2] or h_sn[ci] != h_arr[ci]:
+					if w_bits[ci] != _rect_prev_w[si2] or br_bits[ci] != _rect_prev_br[si2] or sp_bits[ci] != _rect_prev_spec[si2] or h_sn[ci] != h_arr[ci]:
 						topo_changed = true
 				h_sn[ci] = h_arr[ci]
 				si2 += 1
@@ -481,6 +493,8 @@ func rebuild_all() -> float:
 	if tile_map == null or tile_map.ground_arr.size() != IsleTileMapScript.CELL_COUNT:
 		_walkable_bits.fill(0)
 		_bridge_bits.fill(0)
+		_special_surf_bits.resize(IsleTileMapScript.CELL_COUNT)
+		_special_surf_bits.fill(0)
 		_cost_buf.fill(COST_DEFAULT_LAND)
 		_road_bits.fill(0)
 		_flower_bits.fill(0)
@@ -635,9 +649,12 @@ func patch_acres(acres: Array) -> float:
 	if _built_reset_epoch != tile_map.reset_epoch or _walkable_bits.size() != IsleTileMapScript.CELL_COUNT or _bridge_bits.size() != IsleTileMapScript.CELL_COUNT or _synced_acre_revs.size() != total_acres or _synced_acre_sem_revs.size() != total_acres:
 		return rebuild_all()
 	var total_ms := 0.0
+	var ramp_changed := false
 	if _built_ramp_revision != tile_map.ramp_revision:
 		_rebuild_ramp_bits()
 		_built_ramp_revision = tile_map.ramp_revision
+		_comp_valid = [false, false, false, false]
+		ramp_changed = true
 	var seen_ac: Dictionary = {}
 	for a in acres:
 		if a is Vector2i:
@@ -646,6 +663,9 @@ func patch_acres(acres: Array) -> float:
 				continue
 			seen_ac[av] = true
 			total_ms += patch_acre(av.x, av.y, false)
+	if ramp_changed:
+		_last_patch_topo_changed = true
+		_comp_valid = [false, false, false, false]
 	if _dirty_acres.is_empty():
 		_try_advance_global_revisions()
 	last_patch_ms = total_ms
@@ -1485,8 +1505,14 @@ func clamp_subtile_safe(world_pt: Vector3, cell: Vector2i, margin_m: float = SUB
 	if cell.y + 1 >= h or _walkable_bits[ci + w] != 1 or _can_step_fast_idx(ci, ci + w, 0, 1, h_arr, false) != EDGE_WALK:
 		z_max = IsleTileMapScript.ORIGIN_Z + float(cell.y + 1) * ts - margin_m
 
-	var cx_w := (IsleTileMapScript.ORIGIN_X + (float(cell.x) + 0.5) * ts) if x_min > x_max else clampf(world_pt.x, x_min, x_max)
-	var cz_w := (IsleTileMapScript.ORIGIN_Z + (float(cell.y) + 0.5) * ts) if z_min > z_max else clampf(world_pt.z, z_min, z_max)
+	var cx_w: float
+	var cz_w: float
+	if not (is_finite(world_pt.x) and is_finite(world_pt.z)):
+		cx_w = IsleTileMapScript.ORIGIN_X + (float(cell.x) + 0.5) * ts
+		cz_w = IsleTileMapScript.ORIGIN_Z + (float(cell.y) + 0.5) * ts
+	else:
+		cx_w = (IsleTileMapScript.ORIGIN_X + (float(cell.x) + 0.5) * ts) if x_min > x_max else clampf(world_pt.x, x_min, x_max)
+		cz_w = (IsleTileMapScript.ORIGIN_Z + (float(cell.y) + 0.5) * ts) if z_min > z_max else clampf(world_pt.z, z_min, z_max)
 
 	# Also protect convex inner corners where two orthogonal neighbors are walkable, yet the diagonal corner is water/blocked/cliff/ramp!
 	var ch_here := h_arr[ci]
@@ -1514,8 +1540,9 @@ func clamp_subtile_safe(world_pt: Vector3, cell: Vector2i, margin_m: float = SUB
 			var corner_z := IsleTileMapScript.ORIGIN_Z + float(cell.y + (1 if dv.y > 0 else 0)) * ts
 			var away := Vector2(cx_w - corner_x, cz_w - corner_z)
 			var d_len := away.length()
-			if d_len < margin_m and d_len > 0.0001:
-				var pushed := Vector2(corner_x, corner_z) + (away / d_len) * margin_m
+			if d_len < margin_m:
+				var away_dir := (away / d_len) if d_len > 0.0001 else Vector2(-float(dv.x), -float(dv.y)).normalized()
+				var pushed := Vector2(corner_x, corner_z) + away_dir * margin_m
 				cx_w = clampf(pushed.x, minf(x_min, x_max), maxf(x_min, x_max))
 				cz_w = clampf(pushed.y, minf(z_min, z_max), maxf(z_min, z_max))
 
@@ -1532,7 +1559,7 @@ func resolve_reachable_world_goal(
 	## Projects an off-edge click (pond bank, river shore, cliff lip, furniture skirt) onto the closest
 	## reachable safe sub-tile point on the SAME connected component in O(1) per ring cell!
 	_ensure_synced()
-	if tile_map == null:
+	if tile_map == null or not (is_finite(from_world.x) and is_finite(from_world.z) and is_finite(desired_world.x) and is_finite(desired_world.z)):
 		return {"ok": false}
 	var w := IsleTileMapScript.WIDTH
 	var h := IsleTileMapScript.HEIGHT
@@ -1720,6 +1747,8 @@ func _smooth_outdoor_subchain(raw_pts: Array[Vector3], raw_cells: Array[Vector2i
 
 
 func find_path_world(from_world: Vector3, to_world: Vector3, allow_vault: bool = false, allow_ladder: bool = false, smooth_path: bool = true) -> Dictionary:
+	if not (is_finite(from_world.x) and is_finite(from_world.z) and is_finite(to_world.x) and is_finite(to_world.z)):
+		return {"ok": false, "waypoints": [], "edges": []}
 	var c0 := IsleTileMapScript.world_to_cell(from_world.x, from_world.z)
 	var c1 := IsleTileMapScript.world_to_cell(to_world.x, to_world.z)
 	var res := find_path_cells(c0, c1, allow_vault, allow_ladder)

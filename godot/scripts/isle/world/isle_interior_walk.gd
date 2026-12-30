@@ -153,8 +153,9 @@ func _is_solid_blocked(wx: float, wz: float, r_eff: float) -> bool:
 
 
 func is_point_walkable(wx: float, wz: float, radius_m: float = 0.24) -> bool:
-	if _w <= 0 or _h <= 0:
+	if _w <= 0 or _h <= 0 or not (is_finite(wx) and is_finite(wz) and is_finite(radius_m)):
 		return false
+	radius_m = maxf(0.0, radius_m)
 	var cix := int(floor(wx * INV_CELL_M)) - _ox
 	var ciz := int(floor(wz * INV_CELL_M)) - _oz
 	if cix < 0 or ciz < 0 or cix >= _w or ciz >= _h or _grid[ciz * _w + cix] == 0:
@@ -178,15 +179,21 @@ func is_point_walkable(wx: float, wz: float, radius_m: float = 0.24) -> bool:
 
 
 func clamp_to_nearest_walkable(pos: Vector3, prefer_near: Vector3 = Vector3.INF) -> Vector3:
+	if not (is_finite(pos.x) and is_finite(pos.z)):
+		var sf := mask_info.get("spawn_front", Vector3.ZERO) as Vector3
+		return sf if sf.is_finite() else Vector3.ZERO
 	if is_point_walkable(pos.x, pos.z):
 		return Vector3(pos.x, 0.0, pos.z)
 	var c0 := IsleRoomLayoutScript.world_to_cell2(pos.x, pos.z)
+	if _w > 0 and _h > 0:
+		c0.x = clampi(c0.x, _ox, _ox + _w - 1)
+		c0.y = clampi(c0.y, _oz, _oz + _h - 1)
 	var best_pt := Vector3(INF, 0.0, INF)
 	var best_score := INF
 	var cell_fallback := Vector3(INF, 0.0, INF)
 	var fallback_score := INF
 	var has_pref := prefer_near.is_finite()
-	for r in range(1, 16):
+	for r in range(0, 16):
 		var found_in_ring := false
 		for dz in range(-r, r + 1):
 			for dx in range(-r, r + 1):
@@ -327,6 +334,8 @@ func _smooth_indoor_waypoints(raw: Array[Vector3]) -> Array[Vector3]:
 
 func find_path_world(start_pos: Vector3, goal_pos: Vector3, smooth_path: bool = true) -> Dictionary:
 	if _w <= 0 or _h <= 0 or _grid.size() != _w * _h:
+		return {"ok": false, "waypoints": []}
+	if not (is_finite(start_pos.x) and is_finite(start_pos.z) and is_finite(goal_pos.x) and is_finite(goal_pos.z)):
 		return {"ok": false, "waypoints": []}
 	var safe_start := Vector3(start_pos.x, 0.0, start_pos.z) if is_point_walkable(start_pos.x, start_pos.z) else clamp_to_nearest_walkable(start_pos)
 	var safe_goal := Vector3(goal_pos.x, 0.0, goal_pos.z) if is_point_walkable(goal_pos.x, goal_pos.z) else clamp_to_nearest_walkable(goal_pos)

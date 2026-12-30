@@ -742,7 +742,7 @@ export interface TabletopSessionState {
   dice_mods: TabletopDiceMod[];
   last_dice: TabletopLastDiceRoll | null;
   last_answer?: { seat_id: string; text: string } | null;
-  rules_fired_this_turn?: Record<string, boolean>;
+  rules_fired_this_turn?: Record<string, boolean | number>;
   vars: Record<string, PrimitiveValue>;
   world: TabletopWorldSnapshot;
   public_log: TabletopPublicLogEntry[];
@@ -4358,7 +4358,7 @@ function executeRuleAction(
     case "draw_card": {
       const seatIds = resolveSeatIds(session, action.seat ?? "$actor", ev);
       const deckId = action.deck_id ?? "";
-      const count = Math.max(1, action.count ?? 1);
+      const count = Math.max(1, Math.min(MAX_DECK_CARDS, Math.trunc(action.count ?? 1)));
       for (const sid of seatIds) {
         const seat = getSeatById(session, sid);
         if (!seat) continue;
@@ -4391,7 +4391,7 @@ function executeRuleAction(
         }
       }
       const seatIds = resolveSeatIds(session, action.seat ?? "$target", ev);
-      const count = Math.max(1, action.count ?? 1);
+      const count = Math.max(1, Math.min(MAX_DECK_CARDS, Math.trunc(action.count ?? 1)));
       for (const sid of seatIds) {
         const seat = getSeatById(session, sid);
         if (!seat || seat.hand.length === 0) continue;
@@ -4513,6 +4513,8 @@ function executeRuleAction(
             ? getSeatById(session, ev.actor_seat_id)
             : undefined;
       const rr = rollDieInternal(session, action.die_id ?? "", actorSeat, tracker);
+      const firedRollRule = (session.rules_fired_this_turn ??= {});
+      firedRollRule._player_rolls = true;
       const rCtx: RuleEventContext = {
         ...ev,
         event_type: "dice_roll",
@@ -4553,15 +4555,16 @@ function executeRuleAction(
 
     case "add_score": {
       if (typeof action.delta !== "number" || !Number.isFinite(action.delta)) return;
+      const safeDelta = Math.max(-1_000_000, Math.min(1_000_000, Math.trunc(action.delta)));
       const seatIds = resolveSeatIds(session, action.seat ?? "$actor", ev);
       for (const sid of seatIds) {
         const seat = getSeatById(session, sid);
         if (!seat) continue;
-        seat.score += Math.trunc(action.delta);
+        seat.score += safeDelta;
         appendPublicLog(session, {
           type: "score_change",
           seat_id: seat.seat_id,
-          data: { delta: Math.trunc(action.delta), score: seat.score },
+          data: { delta: safeDelta, score: seat.score },
         });
         dispatchEventSync(
           session,
@@ -4575,6 +4578,7 @@ function executeRuleAction(
     case "set_var": {
       const k = (action.key ?? action.var ?? "").trim();
       if (!k || !SAFE_ID_RE.test(k) || action.value === undefined) return;
+      if (typeof action.value === "number" && !Number.isFinite(action.value)) return;
       if (!(k in session.vars) && Object.keys(session.vars).length >= MAX_VARS) {
         throw new TabletopEngineError("too_many_vars");
       }
@@ -4589,12 +4593,13 @@ function executeRuleAction(
 
     case "add_var": {
       const k = (action.key ?? action.var ?? "").trim();
-      if (!k || !SAFE_ID_RE.test(k) || typeof action.delta !== "number") return;
+      if (!k || !SAFE_ID_RE.test(k) || typeof action.delta !== "number" || !Number.isFinite(action.delta)) return;
       if (!(k in session.vars) && Object.keys(session.vars).length >= MAX_VARS) {
         throw new TabletopEngineError("too_many_vars");
       }
-      const cur = typeof session.vars[k] === "number" ? (session.vars[k] as number) : 0;
+      const cur = typeof session.vars[k] === "number" && Number.isFinite(session.vars[k] as number) ? (session.vars[k] as number) : 0;
       const nv = cur + action.delta;
+      if (!Number.isFinite(nv)) return;
       session.vars[k] = Math.abs(nv - Math.round(nv)) < 1e-6 ? Math.round(nv) : nv;
       dispatchEventSync(
         session,
@@ -5109,7 +5114,8 @@ export function applyTabletopAction(
     if (
       typeof input.control_gen !== "number" ||
       !Number.isInteger(input.control_gen) ||
-      input.control_gen < 0
+      input.control_gen < 0 ||
+      input.control_gen > 1_000_000
     ) {
       return { ok: false, error: "invalid_control_gen", rev: session.rev, state_rev: session.rev };
     }
@@ -5334,6 +5340,14 @@ export function applyTabletopAction(
 
         case "play_card": {
           if (!isMyTurn) throw new TabletopEngineError("not_your_turn");
+          const hasWinRules = (session.game.win_rules?.length ?? 0) > 0;
+          const firedTurnCards = (session.rules_fired_this_turn ??= {});
+          const cardPlaysDone = typeof firedTurnCards._card_plays === "number" ? firedTurnCards._card_plays : 0;
+          const turnNum = session.turn_number ?? Math.max(1, session.round);
+          const cardCap = hasWinRules && turnNum === 1 && Boolean(firedTurnCards._free_rolled) ? 1 : 2;
+          if (hasWinRules && cardPlaysDone >= cardCap) {
+            throw new TabletopEngineError("card_play_limit_reached");
+          }
           if (typeof input.card_uid !== "string" || !input.card_uid.trim()) {
             throw new TabletopEngineError("invalid_params");
           }
@@ -5357,6 +5371,14 @@ export function applyTabletopAction(
                     : "";
 
           const validatedTarget = validateCardTarget(session, liveActor, tpl?.target_kind, rawTarget);
+          if (
+            tpl?.target_kind === "player" &&
+            validatedTarget.targetSeatId === liveActor.seat_id &&
+            session.seats.length > 1 &&
+            (tpl.effects ?? []).some((ef) => ef.op === "discard_card" && (ef.seat ?? "$target") === "$target")
+          ) {
+            throw new TabletopEngineError("cannot_target_self");
+          }
           const actorPiece = findFirstPieceForSeat(session, liveActor.seat_id);
 
           const cardCtx: RuleEventContext = {
@@ -5381,6 +5403,9 @@ export function applyTabletopAction(
 
           // Commit removal from hand
           liveActor.hand.splice(cardIdx, 1);
+          if (hasWinRules) {
+            (firedTurnCards as Record<string, unknown>)._card_plays = cardPlaysDone + 1;
+          }
           const revealed = input.face_up !== undefined ? input.face_up : input.reveal !== false;
           card.revealed = revealed;
           card.owner_seat_id = liveActor.seat_id;
@@ -5431,19 +5456,28 @@ export function applyTabletopAction(
 
         case "draw_card": {
           if (!isMyTurn) throw new TabletopEngineError("not_your_turn");
+          if (liveActor.hand.length >= 10) throw new TabletopEngineError("hand_limit_reached");
+          const hasWinRulesD = (session.game.win_rules?.length ?? 0) > 0;
+          const firedTurnDraws = (session.rules_fired_this_turn ??= {});
+          const drawsDone = typeof firedTurnDraws._draws === "number" ? firedTurnDraws._draws : 0;
+          if (hasWinRulesD && drawsDone >= 2) throw new TabletopEngineError("draw_limit_reached");
           const deckId = input.deck_id ?? "";
           const count =
             typeof input.count === "number" && Number.isInteger(input.count)
               ? Math.max(1, Math.min(5, input.count))
               : 1;
+          const allowedCount = Math.min(count, 10 - liveActor.hand.length);
           const { drawn, lastCardUid, resolvedDeckId } = drawCardsToSeat(
             session,
             liveActor,
             deckId,
-            count,
+            allowedCount,
             tracker,
             true,
           );
+          if (hasWinRulesD && drawn > 0) {
+            firedTurnDraws._draws = drawsDone + 1;
+          }
           resultSummary.drawn = drawn;
           resultSummary.deck_id = resolvedDeckId;
           if (lastCardUid) resultSummary.drawn_card_uid = lastCardUid;
@@ -5459,7 +5493,11 @@ export function applyTabletopAction(
 
         case "roll_dice": {
           if (!isMyTurn) throw new TabletopEngineError("not_your_turn");
+          const firedTurn = (session.rules_fired_this_turn ??= {});
+          if (firedTurn._player_rolls) throw new TabletopEngineError("already_rolled_this_turn");
           const rr = rollDieInternal(session, input.die_id ?? "", liveActor, tracker);
+          firedTurn._player_rolls = true;
+          firedTurn._free_rolled = true;
           resultSummary.die_id = rr.roll.die_id;
           resultSummary.face_id = rr.roll.face_id;
           resultSummary.value = rr.roll.value;
@@ -5699,7 +5737,7 @@ export function applyTabletopAction(
             session.table_cards.push(card!);
           } else {
             const tCard = session.table_cards.find(
-              (c) => c.card_uid === input.card_uid && (c.owner_seat_id === liveActor.seat_id || session.game.is_godot_format),
+              (c) => c.card_uid === input.card_uid && (c.revealed || c.owner_seat_id === liveActor.seat_id),
             );
             if (tCard) {
               tCard.revealed = true;
@@ -5766,13 +5804,14 @@ export function applyTabletopAction(
           if (typeof input.delta !== "number" || !Number.isFinite(input.delta)) {
             throw new TabletopEngineError("invalid_params");
           }
+          const safeDelta = Math.max(-1_000_000, Math.min(1_000_000, Math.trunc(input.delta)));
           const targetSeat =
             input.target_seat !== undefined
               ? resolveSeatBySelector(session, input.target_seat) ?? liveActor
               : input.seat_id !== undefined
                 ? resolveSeatBySelector(session, input.seat_id) ?? liveActor
                 : liveActor;
-          targetSeat.score += Math.trunc(input.delta);
+          targetSeat.score += safeDelta;
           resultSummary.seat_id = targetSeat.seat_id;
           resultSummary.score = targetSeat.score;
           break;
@@ -6196,13 +6235,18 @@ function buildLegalActionsForSeat(
         });
       }
     }
-    if (myCardUids.length > 0) {
+    const hasWinRulesLa = (session.game.win_rules?.length ?? 0) > 0;
+    const turnNumLa = session.turn_number ?? Math.max(1, session.round);
+    const cardPlaysLa = typeof session.rules_fired_this_turn?._card_plays === "number" ? session.rules_fired_this_turn._card_plays : 0;
+    const cardCapLa = hasWinRulesLa && turnNumLa === 1 && Boolean(session.rules_fired_this_turn?._free_rolled) ? 1 : 2;
+    if (myCardUids.length > 0 && (!hasWinRulesLa || cardPlaysLa < cardCapLa)) {
       hints.push({ op: "play_card", card_uids: myCardUids });
     }
-    if (nonEmptyDeckIds.length > 0) {
+    const drawsLa = typeof session.rules_fired_this_turn?._draws === "number" ? session.rules_fired_this_turn._draws : 0;
+    if (nonEmptyDeckIds.length > 0 && seat.hand.length < 10 && (!hasWinRulesLa || drawsLa < 2)) {
       hints.push({ op: "draw_card", deck_ids: nonEmptyDeckIds });
     }
-    if (validDieIds.length > 0) {
+    if (validDieIds.length > 0 && !session.rules_fired_this_turn?._player_rolls) {
       hints.push({ op: "roll_dice", die_ids: validDieIds });
     }
     hints.push({ op: "end_turn" });

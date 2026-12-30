@@ -1519,7 +1519,7 @@ export class RoomDO implements DurableObject {
       removed_furn_uids: purged.removedFurnUids });
   }
 
-  private async closeHome(reason: string): Promise<void> {
+  private async closeHome(reason: string, excludeWs?: WebSocket): Promise<void> {
     const home = this.home!;
     if (home.data.closed) return;
     home.data.closed = true;
@@ -1527,6 +1527,7 @@ export class RoomDO implements DurableObject {
     this.ctx.storage.sql.exec("DELETE FROM home_table_rules");
     this.markReturned();
     for (const ws of this.getOpenWebSockets()) {
+      if (ws === excludeWs) continue;
       const att = this.readAttachment(ws);
       if (att?.fp) this.sendJson(ws, { t: "home_closed", reason, ...this.settlement(att.fp) });
       this.closedSockets.add(ws);
@@ -1756,8 +1757,11 @@ export class RoomDO implements DurableObject {
         return reject("furn_not_found");
       }
       const checked = validateTabletopBoxManifest(msg.manifest);
-      if (!checked.ok || checked.manifest.license !== "play_only") return reject("invalid_manifest");
-      this.ctx.storage.sql.exec("INSERT OR REPLACE INTO home_table_rules VALUES (?, ?)", hash, JSON.stringify(msg.manifest));
+      if (!checked.ok || checked.manifest.license !== "play_only" || !record(msg.manifest)) return reject("invalid_manifest");
+      const storedRules: Frame = { ...msg.manifest };
+      delete storedRules.editor_notes;
+      delete storedRules.author_draft;
+      this.ctx.storage.sql.exec("INSERT OR REPLACE INTO home_table_rules VALUES (?, ?)", hash, JSON.stringify(storedRules));
       return true;
     }
     if (type === "home_receipt_ack") {
@@ -1772,7 +1776,9 @@ export class RoomDO implements DurableObject {
         return reject("rate_limited");
       }
       const owner = this.hostSocket();
-      const pid = record(msg.args) && typeof msg.args.pid === "string" ? msg.args.pid : "";
+      const pid = record(msg.args)
+        ? (typeof msg.args.pid === "string" ? msg.args.pid : (Number.isSafeInteger(msg.args.pid) ? String(msg.args.pid) : ""))
+        : "";
       let occupied = this.homeGroupBlocked(att.zn, pid, now);
       if (!occupied && type === "home_op_req" && (msg.op === "place" || msg.op === "move" || msg.op === "rotate") && record(msg.args)) {
         for (const targetUid of this.homeCandidateRectTargets(att.zn, msg.op, pid, msg.args)) {
@@ -1844,7 +1850,7 @@ export class RoomDO implements DurableObject {
       if (!this.getAuthenticatedSockets().some(p => p.att.fp === fp)
         && !this.getValidGraceRows(now).some(r => r.fp_id === fp)) return reject("guest_not_present");
       if (type === "kick_peer") {
-        data.kicked.push(fp);
+        if (!data.kicked.includes(fp)) data.kicked.push(fp);
         delete data.guest_tiers[fp];
         home.save("kicked", "guest_tiers");
         this.evict(fp, "kicked");
@@ -1951,7 +1957,10 @@ export class RoomDO implements DurableObject {
       if (now - postAuthAtt.act_ms >= AUTH_HANDSHAKE_TIMEOUT_MS) {
         return this.rejectAndCloseUnauth(ws, 4002, "auth_timeout");
       }
-      if (home && this.homeExpired(now)) return this.closeHome("host_timeout");
+      if (home && this.homeExpired(now)) {
+        // Close expired home before admitting ws, keeping ws open for explicit error or immediate recover_only welcome.
+        await this.closeHome("host_timeout", ws);
+      }
       if (home && msg.recover_only !== true) {
         const denied = home.denied(fpId) || home.data.closed;
         const absent = fpId !== home.data.host_fp && !this.hostSocket()
@@ -2380,6 +2389,9 @@ export class RoomDO implements DurableObject {
           home.save("blocked");
           for (const guest of this.getAuthenticatedSockets()) {
             if (home.denied(guest.att.fp)) this.evict(guest.att.fp, "blocked");
+          }
+          for (const row of this.getValidGraceRows(now)) {
+            if (home.denied(row.fp_id)) this.evict(row.fp_id, "blocked");
           }
         }
         for (const req of home.pending()) this.sendJson(ws, req);
@@ -3251,31 +3263,34 @@ export class RoomDO implements DurableObject {
 
     const clientDropId = sanitizeIdToken(msg.client_drop_id, 64);
     if (this.home) {
-      if (!clientDropId || this.ctx.storage.sql.exec("SELECT 1 FROM home_drops WHERE fp=? AND id=?",
-        att.fp, clientDropId).toArray().length) {
+      if (!clientDropId || typeof msg.client_drop_id !== "string" || clientDropId !== msg.client_drop_id
+        || this.ctx.storage.sql.exec("SELECT 1 FROM home_drops WHERE fp=? AND id=?",
+          att.fp, clientDropId).toArray().length) {
         this.sendJson(ws, { t: "error", code: "invalid_drop_id", client_drop_id: clientDropId });
         return;
       }
-      this.ctx.storage.sql.exec("INSERT INTO home_drops(fp,id) VALUES (?,?)", att.fp, clientDropId);
     }
     const dropUid = `d_${crypto.randomUUID().replace(/-/g, "").slice(0, 12)}`;
-    if (privateManifest) this.ctx.storage.sql.exec("INSERT INTO home_gift_rules VALUES (?,?)", dropUid, privateManifest);
-
-    this.ctx.storage.sql.exec(
-      `INSERT INTO ground_drops
-        (drop_uid, client_drop_id, owner_fp, owner_name, owner_home, item_json, gx, gz, dropped_ms, tracked)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      dropUid,
-      clientDropId,
-      att.fp,
-      att.nm,
-      att.hm,
-      itemJson,
-      rGx,
-      rGz,
-      now,
-      this.home || msg.gift_receipts === true ? 1 : 0,
-    );
+    const sql = this.ctx.storage.sql;
+    this.ctx.storage.transactionSync(() => {
+      if (this.home) sql.exec("INSERT INTO home_drops(fp,id) VALUES (?,?)", att.fp, clientDropId);
+      if (privateManifest) sql.exec("INSERT INTO home_gift_rules VALUES (?,?)", dropUid, privateManifest);
+      sql.exec(
+        `INSERT INTO ground_drops
+          (drop_uid, client_drop_id, owner_fp, owner_name, owner_home, item_json, gx, gz, dropped_ms, tracked)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        dropUid,
+        clientDropId,
+        att.fp,
+        att.nm,
+        att.hm,
+        itemJson,
+        rGx,
+        rGz,
+        now,
+        this.home || msg.gift_receipts === true ? 1 : 0,
+      );
+    });
 
     att.act_ms = now;
     serializeAttachmentChecked(ws, att);

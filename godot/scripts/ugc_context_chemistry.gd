@@ -10,11 +10,67 @@ class_name UgcContextChemistry
 
 const Bug3D = preload("res://scripts/isle/world/isle_critter_bug_3d.gd")
 
+const CURIOSITY_MIN_INTERVAL_SEC: float = 28.0
+const CURIOSITY_MAX_INTERVAL_SEC: float = 40.0
+const CURIOSITY_TARGET_CADENCE_SEC: float = 35.0
+
+const RAINY_WEATHER_IDS := {
+	"rain": true,
+	"light_rain": true,
+	"heavy_rain": true,
+	"summer_rain": true,
+	"shower": true,
+	"drizzle": true,
+	"storm": true,
+}
+const SNOWY_WEATHER_IDS := {
+	"snow": true,
+	"soft_snow": true,
+	"blizzard": true,
+}
+
+const SHELTER_SOURCE_OPEN := "open_sky"
+const SHELTER_SOURCE_TREE := "tree_canopy"
+const SHELTER_SOURCE_CANOPY := "canopy_prop"
+const SHELTER_SOURCE_EAVE := "building_eave"
+const SHELTER_SOURCE_VOXEL := "voxel_roof"
+const SHELTER_SOURCE_INDOOR := "indoor"
+
+const ACRE_SIZE_CELLS: int = 16
+const MAX_AROMA_SOURCES: int = 16
+const MAX_CURIOSITY_HISTORY: int = 64
+
 var enabled: bool = true
 var active_summary: String = "0处"
 var active_count: int = 0
 var cam_pitch_deg: float = -28.5
 var cam_yaw_deg: float = 0.0
+
+# Pure-runtime Systemic World Chemistry state (0 persistent save fields)
+var active_chemistry_tags: Array[String] = []
+var active_aroma_sources: Dictionary = {} # source_id -> Dictionary
+var wind_dir_xz: Vector2 = Vector2(0.85, 0.52).normalized()
+var wind_strength: float = 0.25
+var _chem_rng: RandomNumberGenerator = null
+var _aroma_seq: int = 0
+
+# 40-Second Curiosity Pacer (pure runtime, non-intrusive diegetic anchors)
+var _curiosity_elapsed_sec: float = 0.0
+var _curiosity_next_target_sec: float = CURIOSITY_TARGET_CADENCE_SEC
+var _curiosity_event_count: int = 0
+var _curiosity_intervals_sec: Array[float] = []
+var _last_curiosity_anchor: Dictionary = {}
+var _curiosity_rotation_idx: int = 0
+
+# Invisible Tutorial diegetic mastery state (zero text popups)
+var _mastered_affordances: Dictionary = {} # cue_id -> int count
+var _affordance_thresholds: Dictionary = {
+	"rain_shelter": 1,
+	"hot_aroma_dish": 1,
+	"sheltered_soil_water": 1,
+	"bench_lamp_nook": 1,
+	"weather_ecology_cue": 1,
+}
 
 var _anim_birds: Array[Node3D] = []
 var _anim_cats: Array[Node3D] = []
@@ -457,3 +513,611 @@ func _spawn_welcome_moss_stones(catalog: ValleyCatalog, pos: Vector3, yaw_deg: f
 		mesh = _commit_ctx_to_mesh(ctx)
 		_chem_mesh_cache[key] = mesh
 	return _instantiate_cached_chem_node(catalog, mesh, pos, yaw_deg, play_pop)
+
+
+# =============================================================================
+# Variant 3 · Systemic World Chemistry (Weather × Shelter × Aroma × Ecology)
+# =============================================================================
+
+func reset_chemistry_runtime(seed_override: int = 20261230) -> void:
+	active_chemistry_tags.clear()
+	active_aroma_sources.clear()
+	_aroma_seq = 0
+	_curiosity_elapsed_sec = 0.0
+	_curiosity_event_count = 0
+	_curiosity_intervals_sec.clear()
+	_last_curiosity_anchor.clear()
+	_curiosity_rotation_idx = 0
+	_mastered_affordances.clear()
+	_chem_rng = RandomNumberGenerator.new()
+	_chem_rng.seed = seed_override
+	_curiosity_next_target_sec = _chem_rng.randf_range(31.0, 38.0)
+
+
+func _ensure_chem_rng() -> RandomNumberGenerator:
+	if _chem_rng == null:
+		_chem_rng = RandomNumberGenerator.new()
+		_chem_rng.seed = 20261230
+	return _chem_rng
+
+
+static func is_liquid_rain_weather(weather_id: String, is_raining: bool = false) -> bool:
+	var wl := weather_id.strip_edges().to_lower()
+	if SNOWY_WEATHER_IDS.has(wl):
+		return false
+	if is_raining:
+		return true
+	return RAINY_WEATHER_IDS.has(wl)
+
+
+static func _get_voxel_store(tile_map: Variant) -> Dictionary:
+	if tile_map == null:
+		return {}
+	var lm_v: Variant = tile_map.get("landmarks")
+	if not (lm_v is Dictionary):
+		return {}
+	var st_v: Variant = (lm_v as Dictionary).get("voxel_blocks_v1", null)
+	return (st_v as Dictionary) if (st_v is Dictionary) else {}
+
+
+static func _has_voxel_at_lv(store: Dictionary, lvx: int, vy: int, lvz: int) -> bool:
+	if store.is_empty() or lvx < 0 or lvz < 0 or vy < 0 or vy >= 12:
+		return false
+	var cx := lvx >> 1
+	var cz := lvz >> 1
+	var ac_x := int(cx / ACRE_SIZE_CELLS)
+	var ac_z := int(cz / ACRE_SIZE_CELLS)
+	var ch_v: Variant = store.get("%d,%d" % [ac_x, ac_z], null)
+	if not (ch_v is Dictionary):
+		return false
+	var rel_x := lvx - ac_x * ACRE_SIZE_CELLS * 2
+	var rel_z := lvz - ac_z * ACRE_SIZE_CELLS * 2
+	return int((ch_v as Dictionary).get("%d,%d,%d" % [rel_x, vy, rel_z], 0)) > 0
+
+
+static func compute_rain_shelter_at(tile_map: Variant, world_pos: Vector3, is_indoor: bool = false) -> Dictionary:
+	## Evaluates exact overhead shelter factor [0..1] from indoor roof, 1m-voxel roof (vy >= 3),
+	## building eaves, canopy props, and adjacent tree canopies.
+	if is_indoor:
+		return {
+			"shelter_factor": 1.0,
+			"source": SHELTER_SOURCE_INDOOR,
+			"blocks_rain": true,
+			"soil_rain_rate": 0.0,
+			"evap_mult": 0.35,
+			"roof_vy": -1,
+			"overhead_voxels": 0,
+		}
+	if tile_map == null or not world_pos.is_finite():
+		return {
+			"shelter_factor": 0.0,
+			"source": SHELTER_SOURCE_OPEN,
+			"blocks_rain": false,
+			"soil_rain_rate": 1.0,
+			"evap_mult": 1.0,
+			"roof_vy": -1,
+			"overhead_voxels": 0,
+		}
+
+	var cell: Vector2i = Vector2i(int(floor(world_pos.x)), int(floor(world_pos.z)))
+	if tile_map.has_method("world_to_cell"):
+		cell = tile_map.call("world_to_cell", world_pos.x, world_pos.z) as Vector2i
+	elif tile_map.has_method("cell_to_world"):
+		cell = Vector2i(int(floor(world_pos.x * 0.5)), int(floor(world_pos.z * 0.5)))
+
+	# 1. Exact 1m-voxel overhead roof check (vy >= 3 allows walking/furniture underneath)
+	var v_store := _get_voxel_store(tile_map)
+	if not v_store.is_empty():
+		var base_lvx := cell.x * 2
+		var base_lvz := cell.y * 2
+		var covered_cols := 0
+		var lowest_vy := 99
+		for sz in range(2):
+			for sx in range(2):
+				for vy in range(3, 12):
+					if _has_voxel_at_lv(v_store, base_lvx + sx, vy, base_lvz + sz):
+						covered_cols += 1
+						if vy < lowest_vy:
+							lowest_vy = vy
+						break
+		if covered_cols > 0:
+			var cov_ratio := float(covered_cols) / 4.0
+			var s_factor := clampf(lerpf(0.72, 1.0, cov_ratio), 0.72, 1.0)
+			return {
+				"shelter_factor": s_factor,
+				"source": SHELTER_SOURCE_VOXEL,
+				"blocks_rain": true,
+				"soil_rain_rate": maxf(0.0, 1.0 - s_factor),
+				"evap_mult": 0.45,
+				"roof_vy": lowest_vy,
+				"overhead_voxels": covered_cols,
+			}
+
+	# 2. Building eaves (1-cell apron around buildings) & canopy props & tree canopy drip
+	var pls_v: Variant = tile_map.get("placements")
+	if pls_v is Dictionary:
+		var pls := pls_v as Dictionary
+		var best_source := SHELTER_SOURCE_OPEN
+		var best_factor := 0.0
+		for pv in pls.values():
+			if not (pv is Dictionary):
+				continue
+			var pd := pv as Dictionary
+			var pk := String(pd.get("kind", ""))
+			var iid := String(pd.get("item_id", "")).to_lower()
+			var cx := int(pd.get("cx", -999))
+			var cz := int(pd.get("cz", -999))
+			var pw := maxi(1, int(pd.get("w", 1)))
+			var ph := maxi(1, int(pd.get("h", pd.get("d", 1))))
+			if pk in ["player_house", "villager_house", "shop", "tailor", "cafe", "player_tent", "villager_tent"]:
+				var inside_footprint := cell.x >= cx and cell.x < cx + pw and cell.y >= cz and cell.y < cz + ph
+				var in_eave_apron := cell.x >= cx - 1 and cell.x <= cx + pw and cell.y >= cz - 1 and cell.y <= cz + ph
+				if inside_footprint:
+					return {
+						"shelter_factor": 0.96,
+						"source": SHELTER_SOURCE_EAVE,
+						"blocks_rain": true,
+						"soil_rain_rate": 0.0,
+						"evap_mult": 0.42,
+						"roof_vy": 4,
+						"overhead_voxels": 0,
+					}
+				if in_eave_apron and best_factor < 0.80:
+					best_factor = 0.80
+					best_source = SHELTER_SOURCE_EAVE
+			elif pk in ["outdoor_item", "furniture"]:
+				var is_canopy := (
+					iid.find("gazebo") >= 0
+					or iid.find("awning") >= 0
+					or iid.find("pergola") >= 0
+					or iid.find("umbrella") >= 0
+					or iid.find("parasol") >= 0
+					or iid.find("canopy") >= 0
+					or iid.find("stall") >= 0
+					or iid.find("arch") >= 0
+				)
+				if is_canopy:
+					var dx := absi(cell.x - cx)
+					var dz := absi(cell.y - cz)
+					if dx <= 1 and dz <= 1 and best_factor < 0.78:
+						best_factor = 0.78
+						best_source = SHELTER_SOURCE_CANOPY
+			elif pk in ["tree", "fruit_tree", "cedar", "pine", "palm_tree"]:
+				var tdx := absi(cell.x - cx)
+				var tdz := absi(cell.y - cz)
+				if tdx <= 1 and tdz <= 1 and best_factor < 0.38:
+					best_factor = 0.38
+					best_source = SHELTER_SOURCE_TREE
+		if best_factor > 0.0:
+			var blocks := best_factor >= 0.72
+			return {
+				"shelter_factor": best_factor,
+				"source": best_source,
+				"blocks_rain": blocks,
+				"soil_rain_rate": 0.0 if blocks else clampf(1.0 - best_factor, 0.25, 1.0),
+				"evap_mult": 0.48 if blocks else 0.76,
+				"roof_vy": -1,
+				"overhead_voxels": 0,
+			}
+
+	return {
+		"shelter_factor": 0.0,
+		"source": SHELTER_SOURCE_OPEN,
+		"blocks_rain": false,
+		"soil_rain_rate": 1.0,
+		"evap_mult": 1.0,
+		"roof_vy": -1,
+		"overhead_voxels": 0,
+	}
+
+
+static func evaluate_soil_weather_interaction(
+	tile_map: Variant,
+	cx: int,
+	cz: int,
+	weather_id: String,
+	is_raining: bool = false,
+	dt_sec: float = 1.0
+) -> Dictionary:
+	## Overhead 1m-voxel/eave roofs keep soil dry (needs hand-watering!) while open-sky soil
+	## absorbs natural rain moisture automatically. Tree canopy softens rain into light drip.
+	var wp := Vector3(float(cx) * 2.0 + 1.0, 0.0, float(cz) * 2.0 + 1.0)
+	if tile_map != null and tile_map.has_method("cell_center_world"):
+		wp = tile_map.call("cell_center_world", cx, cz) as Vector3
+	var shelter := compute_rain_shelter_at(tile_map, wp, false)
+	var raining_liquid := is_liquid_rain_weather(weather_id, is_raining)
+	var rain_rate := float(shelter["soil_rain_rate"])
+	var should_water := raining_liquid and not bool(shelter["blocks_rain"]) and rain_rate >= 0.25
+	var wetness_gain := clampf(rain_rate * maxf(0.0, dt_sec) * (1.35 if weather_id.find("heavy") >= 0 or weather_id.find("storm") >= 0 else 1.0), 0.0, 2.0) if should_water else 0.0
+	var growth_mult := 1.0
+	if should_water:
+		growth_mult = 1.25 if rain_rate >= 0.9 else 1.12
+	elif raining_liquid and bool(shelter["blocks_rain"]):
+		growth_mult = 1.0
+	return {
+		"cell": Vector2i(cx, cz),
+		"raining_liquid": raining_liquid,
+		"shelter_factor": float(shelter["shelter_factor"]),
+		"shelter_source": String(shelter["source"]),
+		"blocks_rain": bool(shelter["blocks_rain"]),
+		"should_water": should_water,
+		"needs_manual_water": bool(shelter["blocks_rain"]) or not raining_liquid,
+		"wetness_gain": wetness_gain,
+		"evap_mult": float(shelter["evap_mult"]),
+		"growth_mult": growth_mult,
+	}
+
+
+static func evaluate_farm_plot_shelter_batch(
+	tile_map: Variant,
+	cells: Array,
+	weather_id: String,
+	is_raining: bool = false
+) -> Dictionary:
+	var sheltered: Array[Vector2i] = []
+	var open_wet: Array[Vector2i] = []
+	var tree_drip: Array[Vector2i] = []
+	for cv in cells:
+		if not (cv is Vector2i):
+			continue
+		var c := cv as Vector2i
+		var r := evaluate_soil_weather_interaction(tile_map, c.x, c.y, weather_id, is_raining, 1.0)
+		var src := String(r["shelter_source"])
+		if bool(r["blocks_rain"]):
+			sheltered.append(c)
+		elif src == SHELTER_SOURCE_TREE and bool(r["raining_liquid"]):
+			tree_drip.append(c)
+		elif bool(r["should_water"]):
+			open_wet.append(c)
+	return {
+		"sheltered_cells": sheltered,
+		"open_wet_cells": open_wet,
+		"tree_drip_cells": tree_drip,
+		"chemistry_summary": "shelter=%d wet=%d drip=%d" % [sheltered.size(), open_wet.size(), tree_drip.size()],
+	}
+
+
+static func compute_voxel_occlusion(
+	tile_map: Variant,
+	src_pos: Vector3,
+	listener_pos: Vector3,
+	is_indoor: bool = false,
+	door_open_ratio: float = 0.0
+) -> Dictionary:
+	## Ray-marches between src_pos and listener_pos through 1m-voxel walls (vy in 1..3) and cliff steps.
+	## Returns physically grounded LPF cutoff Hz & dB attenuation for ValleyToyboxSfx & ValleyNature.
+	var v_store := _get_voxel_store(tile_map)
+	var blocked_voxels := 0
+	var cliff_steps := 0
+	var prev_lv := Vector3i(-999, -999, -999)
+	var prev_cell := Vector2i(-999, -999)
+	var prev_h := -1
+
+	if tile_map != null and src_pos.is_finite() and listener_pos.is_finite():
+		var ox_v: Variant = tile_map.get("ORIGIN_X")
+		var oz_v: Variant = tile_map.get("ORIGIN_Z")
+		var ox := float(ox_v) if ox_v != null else -112.0
+		var oz := float(oz_v) if oz_v != null else -96.0
+		var dist := Vector2(src_pos.x - listener_pos.x, src_pos.z - listener_pos.z).length()
+		var steps := clampi(int(ceilf(dist / 0.85)), 1, 28)
+		for i in range(1, steps):
+			var t := float(i) / float(steps)
+			var p := src_pos.lerp(listener_pos, t)
+			var lvx := int(floor(p.x - ox))
+			var lvz := int(floor(p.z - oz))
+			var lvy := clampi(int(floor(p.y)) + 1, 1, 3)
+			var key_lv := Vector3i(lvx, lvy, lvz)
+			if key_lv != prev_lv and not v_store.is_empty():
+				prev_lv = key_lv
+				if _has_voxel_at_lv(v_store, lvx, 1, lvz) or _has_voxel_at_lv(v_store, lvx, 2, lvz):
+					blocked_voxels += 1
+			var cx := lvx >> 1
+			var cz := lvz >> 1
+			var c_now := Vector2i(cx, cz)
+			if c_now != prev_cell and tile_map.has_method("get_height") and tile_map.has_method("in_bounds") and bool(tile_map.call("in_bounds", cx, cz)):
+				var h_now := int(tile_map.call("get_height", cx, cz))
+				if prev_h >= 0 and absi(h_now - prev_h) >= 1:
+					cliff_steps += absi(h_now - prev_h)
+				prev_h = h_now
+				prev_cell = c_now
+
+	var listener_shelter := compute_rain_shelter_at(tile_map, listener_pos, is_indoor)
+	var shelter_f := float(listener_shelter["shelter_factor"])
+	var open_r := clampf(door_open_ratio, 0.0, 1.0)
+	var base_cutoff := 18000.0
+	var atten_db := 0.0
+	if is_indoor:
+		base_cutoff = lerpf(1150.0, 9500.0, open_r)
+		atten_db = lerpf(-11.5, -2.0, open_r)
+	elif shelter_f >= 0.72:
+		base_cutoff = lerpf(18000.0, 3200.0, shelter_f)
+		atten_db = lerpf(0.0, -4.2, shelter_f)
+	if blocked_voxels > 0:
+		base_cutoff *= pow(0.62, float(mini(blocked_voxels, 6)))
+		atten_db -= 3.8 * float(mini(blocked_voxels, 5))
+	if cliff_steps > 0:
+		base_cutoff *= pow(0.76, float(mini(cliff_steps, 4)))
+		atten_db -= 2.8 * float(mini(cliff_steps, 4))
+	return {
+		"blocked_voxels": blocked_voxels,
+		"cliff_steps": cliff_steps,
+		"shelter_factor": shelter_f,
+		"shelter_source": String(listener_shelter["source"]),
+		"cutoff_hz": clampf(base_cutoff, 650.0, 18000.0),
+		"atten_db": clampf(atten_db, -24.0, 0.0),
+	}
+
+
+# --- Aroma Field Registry (Hot Custom-Dish Plumes x Shelter x Rain) ---
+
+func register_aroma_source(profile: Dictionary) -> String:
+	if profile.is_empty():
+		return ""
+	var sid := String(profile.get("source_id", ""))
+	if sid.is_empty():
+		_aroma_seq += 1
+		sid = "aroma_%d" % _aroma_seq
+	if active_aroma_sources.size() >= MAX_AROMA_SOURCES and not active_aroma_sources.has(sid):
+		var weakest_k := ""
+		var weakest_i := INF
+		for k in active_aroma_sources.keys():
+			var d := active_aroma_sources[k] as Dictionary
+			var inten := float(d.get("intensity", 0.0))
+			if inten < weakest_i:
+				weakest_i = inten
+				weakest_k = String(k)
+		if not weakest_k.is_empty():
+			active_aroma_sources.erase(weakest_k)
+	var rec := profile.duplicate(true)
+	rec["source_id"] = sid
+	if not rec.has("remaining_sec"):
+		rec["remaining_sec"] = float(rec.get("duration_sec", 120.0))
+	active_aroma_sources[sid] = rec
+	if not active_chemistry_tags.has("aroma_plume"):
+		active_chemistry_tags.append("aroma_plume")
+	return sid
+
+
+func remove_aroma_source(source_id: String) -> void:
+	active_aroma_sources.erase(source_id)
+
+
+func get_active_aroma_sources() -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	for v in active_aroma_sources.values():
+		if v is Dictionary:
+			out.append((v as Dictionary).duplicate(true))
+	return out
+
+
+func sample_aroma_at(
+	world_pos: Vector3,
+	weather_id: String = "",
+	is_raining: bool = false,
+	shelter_factor: float = 0.0
+) -> Dictionary:
+	## Computes strongest aroma scent vector at world_pos including wind drift & shelter trapping!
+	if active_aroma_sources.is_empty() or not world_pos.is_finite():
+		return {"strength": 0.0, "source_id": "", "dish_id": "", "aroma_tag": "", "is_hot": false, "world_pos": Vector3.INF}
+	var raining_liquid := is_liquid_rain_weather(weather_id, is_raining)
+	var best_strength := 0.0
+	var best_rec: Dictionary = {}
+	for v in active_aroma_sources.values():
+		if not (v is Dictionary):
+			continue
+		var d := v as Dictionary
+		var spos: Vector3 = d.get("world_pos", Vector3.INF) as Vector3
+		if not spos.is_finite():
+			continue
+		var src_shelter := clampf(maxf(float(d.get("shelter_factor", 0.0)), shelter_factor), 0.0, 1.0)
+		var base_rad := maxf(1.0, float(d.get("radius_m", 6.5)))
+		var eff_rad := base_rad
+		var env_mult := 1.0
+		if raining_liquid and src_shelter < 0.72:
+			eff_rad *= 0.65
+			env_mult *= 0.72
+		elif src_shelter >= 0.72 and bool(d.get("is_hot", false)):
+			eff_rad *= 1.15
+			env_mult *= 1.25 if raining_liquid else 1.12
+		var drift := wind_dir_xz * (wind_strength * (0.35 if src_shelter >= 0.72 else 1.2))
+		var eff_origin := Vector2(spos.x + drift.x, spos.z + drift.y)
+		var dist := Vector2(world_pos.x - eff_origin.x, world_pos.z - eff_origin.y).length()
+		if dist >= eff_rad:
+			continue
+		var u := 1.0 - clampf(dist / eff_rad, 0.0, 1.0)
+		var falloff := u * u * (3.0 - 2.0 * u)
+		var strength := float(d.get("intensity", 0.8)) * falloff * env_mult
+		if strength > best_strength:
+			best_strength = strength
+			best_rec = d
+	if best_rec.is_empty():
+		return {"strength": 0.0, "source_id": "", "dish_id": "", "aroma_tag": "", "is_hot": false, "world_pos": Vector3.INF}
+	return {
+		"strength": clampf(best_strength, 0.0, 1.8),
+		"source_id": String(best_rec.get("source_id", "")),
+		"dish_id": String(best_rec.get("dish_id", "")),
+		"aroma_tag": String(best_rec.get("aroma_tag", "savory_broth")),
+		"delight_emote": String(best_rec.get("delight_emote", "happy")),
+		"is_hot": bool(best_rec.get("is_hot", false)),
+		"is_custom": bool(best_rec.get("is_custom", false)),
+		"world_pos": best_rec.get("world_pos", Vector3.INF),
+	}
+
+
+func evaluate_ecology_chemistry(
+	tile_map: Variant,
+	player_pos: Vector3,
+	weather_id: String,
+	is_raining: bool = false,
+	hour: int = 12,
+	season_id: String = "summer",
+	is_indoor: bool = false
+) -> Dictionary:
+	## Derives emergent weather × shelter × time × ecology cues in O(1)/bounded scan.
+	active_chemistry_tags.clear()
+	var shelter := compute_rain_shelter_at(tile_map, player_pos, is_indoor)
+	var raining_liquid := is_liquid_rain_weather(weather_id, is_raining)
+	var snowy := SNOWY_WEATHER_IDS.has(weather_id.strip_edges().to_lower())
+	var cues: Array[String] = []
+	if raining_liquid:
+		if bool(shelter["blocks_rain"]):
+			cues.append("eave_drip_bead")
+			cues.append("cozy_shelter_glow")
+		else:
+			cues.append("raindrop_ripple")
+			cues.append("worm_surface")
+			cues.append("snail_leaf")
+			if season_id == "summer" or season_id == "spring":
+				cues.append("frog_ripple")
+	elif snowy:
+		cues.append("snow_crystal_glint")
+		if hour >= 17 or hour < 7:
+			cues.append("frost_steam")
+	else:
+		if hour >= 6 and hour < 17:
+			cues.append("pollinator_butterfly")
+			if hour < 10:
+				cues.append("dew_sparkle")
+		elif hour >= 17 or hour < 6:
+			cues.append("firefly_drift")
+			cues.append("reading_tea_warmth")
+	if not active_aroma_sources.is_empty():
+		cues.append("aroma_plume")
+	for c in cues:
+		if not active_chemistry_tags.has(c):
+			active_chemistry_tags.append(c)
+	return {
+		"shelter": shelter,
+		"raining_liquid": raining_liquid,
+		"snowy": snowy,
+		"cues": cues,
+		"aroma_count": active_aroma_sources.size(),
+	}
+
+
+func tick_aroma_and_chemistry(delta: float, weather_id: String = "", is_raining: bool = false) -> Dictionary:
+	## Advances active hot-dish aroma decay & rain cooling with zero save writes.
+	if is_nan(delta) or not is_finite(delta) or delta <= 0.0:
+		return {"expired": 0, "active": active_aroma_sources.size()}
+	var raining_liquid := is_liquid_rain_weather(weather_id, is_raining)
+	var expired: Array[String] = []
+	for k in active_aroma_sources.keys():
+		var rec := active_aroma_sources[k] as Dictionary
+		var s_f := float(rec.get("shelter_factor", 0.0))
+		var is_hot := bool(rec.get("is_hot", false))
+		var cool_mult := 1.0
+		if is_hot and raining_liquid and s_f < 0.72:
+			cool_mult = 1.45 # Open rain cools hot soup faster!
+		elif is_hot and s_f >= 0.72:
+			cool_mult = 0.80 # 1m-voxel roof/eave keeps warmth & aroma lingering!
+		var rem := float(rec.get("remaining_sec", 0.0)) - delta * cool_mult
+		if rem <= 0.0:
+			expired.append(String(k))
+		else:
+			rec["remaining_sec"] = rem
+			var dur := maxf(1.0, float(rec.get("duration_sec", 120.0)))
+			rec["fade_ratio"] = clampf(rem / dur, 0.0, 1.0)
+	for ek in expired:
+		active_aroma_sources.erase(ek)
+	return {"expired": expired.size(), "active": active_aroma_sources.size()}
+
+
+# --- 40-Second Curiosity Pacer & Invisible Tutorial Hooks ---
+
+func tick_curiosity_pacer(delta: float, player_pos: Vector3, env_ctx: Dictionary = {}) -> Dictionary:
+	## Guarantees one subtle, non-intrusive diegetic curiosity anchor every [28s .. 40s].
+	if is_nan(delta) or not is_finite(delta) or delta <= 0.0:
+		return {}
+	_curiosity_elapsed_sec += delta
+	if _curiosity_elapsed_sec < _curiosity_next_target_sec:
+		return {}
+	var actual_gap := _curiosity_elapsed_sec
+	_curiosity_elapsed_sec = 0.0
+	var rng := _ensure_chem_rng()
+	_curiosity_next_target_sec = clampf(rng.randf_range(31.0, 38.5), CURIOSITY_MIN_INTERVAL_SEC, CURIOSITY_MAX_INTERVAL_SEC)
+	_curiosity_event_count += 1
+	_curiosity_intervals_sec.append(actual_gap)
+	if _curiosity_intervals_sec.size() > MAX_CURIOSITY_HISTORY:
+		_curiosity_intervals_sec.remove_at(0)
+
+	var kind := "songbird_hop"
+	var aroma := sample_aroma_at(player_pos, String(env_ctx.get("weather_id", "")), bool(env_ctx.get("is_raining", false)))
+	if float(aroma.get("strength", 0.0)) >= 0.25:
+		kind = "aroma_waft"
+	elif is_liquid_rain_weather(String(env_ctx.get("weather_id", "")), bool(env_ctx.get("is_raining", false))):
+		kind = "eave_drip_bead" if bool(env_ctx.get("sheltered", false)) else "raindrop_ripple"
+	else:
+		var pool := ["songbird_hop", "butterfly_drift", "book_tea_glint", "wind_chime_breeze"]
+		kind = pool[_curiosity_rotation_idx % pool.size()]
+		_curiosity_rotation_idx += 1
+
+	_last_curiosity_anchor = {
+		"kind": kind,
+		"interval_sec": actual_gap,
+		"seq": _curiosity_event_count,
+		"world_pos": player_pos + Vector3(2.4, 0.4, -1.6),
+		"diegetic": true,
+		"popup": false,
+	}
+	return _last_curiosity_anchor.duplicate(true)
+
+
+func get_curiosity_pacer_stats() -> Dictionary:
+	var max_gap := 0.0
+	var min_gap := 999.0 if not _curiosity_intervals_sec.is_empty() else 0.0
+	var sum_gap := 0.0
+	for g in _curiosity_intervals_sec:
+		if g > max_gap:
+			max_gap = g
+		if g < min_gap:
+			min_gap = g
+		sum_gap += g
+	var avg_gap := (sum_gap / float(_curiosity_intervals_sec.size())) if not _curiosity_intervals_sec.is_empty() else 0.0
+	return {
+		"event_count": _curiosity_event_count,
+		"min_interval_sec": min_gap,
+		"max_interval_sec": max_gap,
+		"avg_interval_sec": avg_gap,
+		"next_target_sec": _curiosity_next_target_sec,
+		"last_anchor": _last_curiosity_anchor.duplicate(true),
+	}
+
+
+func record_affordance_mastered(cue_id: String, amount: int = 1) -> bool:
+	if cue_id.is_empty() or amount <= 0:
+		return false
+	var next_n := int(_mastered_affordances.get(cue_id, 0)) + amount
+	_mastered_affordances[cue_id] = next_n
+	var need := int(_affordance_thresholds.get(cue_id, 1))
+	return next_n >= need
+
+
+func is_affordance_mastered(cue_id: String) -> bool:
+	var need := int(_affordance_thresholds.get(cue_id, 1))
+	return int(_mastered_affordances.get(cue_id, 0)) >= need
+
+
+func evaluate_diegetic_affordance(cue_id: String, context: Dictionary = {}) -> Dictionary:
+	## Zero-popup contextual cue (gaze + pulse + spatial chime). Auto-retires on mastery.
+	if is_affordance_mastered(cue_id):
+		return {"cue_id": cue_id, "active": false, "mastered": true, "show_popup": false, "pulse_strength": 0.0, "sound_cue": ""}
+	var sound_cue := "curiosity_ping"
+	match cue_id:
+		"rain_shelter":
+			sound_cue = "eave_drip"
+		"hot_aroma_dish":
+			sound_cue = "aroma_chime"
+		"sheltered_soil_water":
+			sound_cue = "water_pour"
+		"bench_lamp_nook":
+			sound_cue = "book_rustle"
+	return {
+		"cue_id": cue_id,
+		"active": true,
+		"mastered": false,
+		"show_popup": false,
+		"gaze_target": context.get("target_pos", Vector3.INF),
+		"pulse_strength": 0.42,
+		"sound_cue": sound_cue,
+	}
+

@@ -247,6 +247,7 @@ var first_tree_spawn_sakura: bool = false
 var first_horizon_season: String = ""
 var first_horizon_sakura: bool = false
 var _m8_fw_shader: Shader = null
+var _stale_keys_buf: Array = []
 
 const PREWARM_IDLE_DEADZONE_M: float = 0.15
 const PREWARM_TELEPORT_JUMP_M: float = 24.0
@@ -1869,19 +1870,6 @@ func _add_catalog_piece(parent: Node3D, bid: String, pos: Vector3, rot_y_deg: fl
 	inst.scale = scale_v
 	if is_ghost:
 		_disable_shadows_recursive(inst)
-	parent.add_child(inst)
-	return inst
-
-
-func _add_remapped_catalog_piece(parent: Node3D, bid: String, pos: Vector3, rot_y_deg: float, scale_v: Vector3, custom_remap: Dictionary) -> Node3D:
-	if catalog == null or bid.is_empty():
-		return null
-	var inst := IsleItemModelForgeScript.instantiate_catalog_block(catalog, bid, "default", custom_remap, true)
-	if inst == null:
-		return null
-	inst.position = pos
-	inst.rotation_degrees.y = rot_y_deg
-	inst.scale = scale_v
 	parent.add_child(inst)
 	return inst
 
@@ -3984,11 +3972,6 @@ func request_camera_stream(acre: Vector2i, radius: int = 1, force: bool = false)
 	)
 	_camera_view_radius = maxi(1, radius)
 	_queue_prop_window(_camera_view_acre, _camera_view_radius, force)
-
-
-func clear_camera_view_anchor() -> void:
-	_camera_view_acre = Vector2i(-99, -99)
-	_camera_view_radius = 1
 
 
 func set_hidden_edit_prop(pid: String) -> void:
@@ -6095,37 +6078,37 @@ func _process(delta: float) -> void:
 				ws["t"] = wt
 	if not _animated_sea_props.is_empty():
 		var s_idx := 0
-		var stale_sea: Array = []
+		_stale_keys_buf.clear()
 		for pid_s in _animated_sea_props:
 			var ls := _animated_sea_props[pid_s] as Node3D
 			if ls != null and is_instance_valid(ls):
 				IsleCritterSea3DScript.animate_sea_3d(ls, _time_acc, float(s_idx) * 1.37)
 			else:
-				stale_sea.append(pid_s)
+				_stale_keys_buf.append(pid_s)
 			s_idx += 1
-		for sk in stale_sea:
+		for sk in _stale_keys_buf:
 			_animated_sea_props.erase(sk)
 	if not _animated_bug_props.is_empty():
 		var b_idx := 0
-		var stale_bug: Array = []
+		_stale_keys_buf.clear()
 		for pid_b in _animated_bug_props:
 			var bd: Dictionary = _animated_bug_props[pid_b] as Dictionary
 			var lb := bd.get("node", null) as Node3D
 			if lb != null and is_instance_valid(lb):
 				IsleCritterBug3D.animate_bug_3d(lb, _time_acc, float(b_idx) * 1.37, NAN, bool(bd.get("is_fly", false)), false, "idle")
 			else:
-				stale_bug.append(pid_b)
+				_stale_keys_buf.append(pid_b)
 			b_idx += 1
-		for sk in stale_bug:
+		for sk in _stale_keys_buf:
 			_animated_bug_props.erase(sk)
 	# G5 Outdoor Habitats & Koi Basins (2D Lissajous fish + 3D bugs + 3D sea creatures)
 	if not _animated_habitat_props.is_empty():
-		var stale_hab: Array = []
+		_stale_keys_buf.clear()
 		for pid_h in _animated_habitat_props:
 			var hrec: Dictionary = _animated_habitat_props[pid_h] as Dictionary
 			var hn := hrec.get("node", null) as Node3D
 			if hn == null or not is_instance_valid(hn):
-				stale_hab.append(pid_h)
+				_stale_keys_buf.append(pid_h)
 				continue
 			var hbounds: AABB = hrec.get("bounds", AABB()) as AABB
 			var act_pct: int = clampi(int(hrec.get("activity_pct", 100)), 25, 100)
@@ -6163,17 +6146,17 @@ func _process(delta: float) -> void:
 					if bvel.x * bvel.x + bvel.z * bvel.z > 0.0001:
 						yaw_h = atan2(bvel.x, bvel.z)
 				IsleCritterBug3D.animate_bug_3d(b3d, _time_acc * act_mult, float(be.get("phase", 0.0)), yaw_h, is_fly_h, is_fly_h, "idle")
-		for sk in stale_hab:
+		for sk in _stale_keys_buf:
 			_animated_habitat_props.erase(sk)
 	# G7 Placed Lake Creel subtle buoy bob / ready-to-collect cue
 	if not _animated_creel_props.is_empty():
-		var stale_cr: Array = []
+		_stale_keys_buf.clear()
 		for pid_c in _animated_creel_props:
 			var crec: Dictionary = _animated_creel_props[pid_c] as Dictionary
 			var cr_buoy := crec.get("buoy", null) as Node3D
 			var cr_model := crec.get("model", null) as Node3D
 			if cr_buoy == null or not is_instance_valid(cr_buoy):
-				stale_cr.append(pid_c)
+				_stale_keys_buf.append(pid_c)
 				continue
 			var ph_c := float(crec.get("phase", 0.0))
 			var is_rdy := bool(crec.get("ready", false))
@@ -6183,7 +6166,7 @@ func _process(delta: float) -> void:
 			cr_buoy.rotation.z = sin(_time_acc * (freq * 0.72) + ph_c) * (0.14 if is_rdy else 0.04)
 			if is_rdy and cr_model != null and is_instance_valid(cr_model):
 				cr_model.rotation.z = sin(_time_acc * 4.2 + ph_c) * 0.045
-		for sk in stale_cr:
+		for sk in _stale_keys_buf:
 			_animated_creel_props.erase(sk)
 	# G8 Low-tide intertidal rock pool subtle calm water breath (cached RockPoolWater ref, 0 per-frame tree lookups)
 	if not _rock_pool_nodes.is_empty():
@@ -6201,18 +6184,18 @@ func _process(delta: float) -> void:
 				var breath := 1.0 + sin(_time_acc * 1.45 + float(rpi) * 2.1) * 0.015
 				water_disc.scale = Vector3(breath, 1.0, breath)
 	if not _shake_anims.is_empty():
-		var done: Array = []
-		for pid in _shake_anims.keys():
+		_stale_keys_buf.clear()
+		for pid in _shake_anims:
 			var rem := float(_shake_anims[pid]) - delta
 			if rem <= 0.0:
-				done.append(pid)
+				_stale_keys_buf.append(pid)
 				if _prop_nodes.has(pid) and is_instance_valid(_prop_nodes[pid]):
 					(_prop_nodes[pid] as Node3D).rotation.z = 0.0
 			else:
 				_shake_anims[pid] = rem
 				if _prop_nodes.has(pid) and is_instance_valid(_prop_nodes[pid]):
 					(_prop_nodes[pid] as Node3D).rotation.z = sin(rem * 42.0) * 0.12 * (rem / 0.42)
-		for d_pid in done:
+		for d_pid in _stale_keys_buf:
 			_shake_anims.erase(d_pid)
 	if not _tree_fall_anims.is_empty():
 		for tfi in range(_tree_fall_anims.size() - 1, -1, -1):
@@ -9531,31 +9514,6 @@ func sync_predictive_prewarm_camera_pos(cur_world_pos: Vector3) -> void:
 	_prewarm_has_last_pos = true
 
 
-func get_tree_prewarm_stats() -> Dictionary:
-	return {
-		"total_builds": prewarm_total_builds,
-		"tree_builds": prewarm_tree_builds,
-		"root_builds": prewarm_root_builds,
-		"palm_builds": prewarm_palm_builds,
-		"total_build_ms": prewarm_total_build_ms,
-		"last_build_ms": prewarm_last_build_ms,
-		"max_build_ms": prewarm_max_build_ms,
-		"last_key": prewarm_last_key,
-		"last_kind": prewarm_last_kind,
-		"last_acre": prewarm_last_acre,
-		"last_look_acre": _prewarm_last_look_acre,
-		"last_dir_xz": _prewarm_last_dir_xz,
-		"teleport_resets": prewarm_teleport_resets,
-		"budget_guard_skips": prewarm_budget_guard_skips,
-		"cooldown_frames": _prewarm_cooldown_frames,
-		"tree_cache_size": IsleTree3D._mesh_cache.size(),
-		"root_cache_size": IslePlant3D._mesh_cache.size(),
-		"seasonal_tree_rebuilds": seasonal_tree_rebuild_count,
-		"first_tree_spawn_season": first_tree_spawn_season,
-		"first_tree_spawn_sakura": first_tree_spawn_sakura,
-	}
-
-
 func step_predictive_tree_mesh_prewarm(
 	cur_world_pos: Vector3,
 	desired_world_pos: Vector3,
@@ -11023,12 +10981,6 @@ func sync_tour_crate_visual(mystery_tour: Variant = null) -> Node3D:
 	return crate
 
 
-func get_tour_crate_world_pos() -> Vector3:
-	if _tour_crate_node != null and is_instance_valid(_tour_crate_node):
-		return _tour_crate_node.position
-	return _tour_crate_world_pos
-
-
 func _clear_low_tide_rock_pools() -> void:
 	for rpn in _rock_pool_nodes:
 		if rpn != null and is_instance_valid(rpn):
@@ -11129,10 +11081,6 @@ func sync_low_tide_rock_pools(tide_level: float, world_seed: int = 101, day_key:
 
 func get_low_tide_rock_pool_cells() -> Array[Vector2i]:
 	return _rock_pool_cells.duplicate()
-
-
-func get_low_tide_rock_pool_count() -> int:
-	return _rock_pool_nodes.size()
 
 
 static func _sanitize_easel_image(src: Image) -> Image:

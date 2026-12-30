@@ -101,7 +101,7 @@ function readShop(view: HomeView, cabin: unknown): void {
       requireValid(token(id));
       const unit = cabin.stock[id], price = cabin.prices[id];
       if (unit === undefined) continue;
-      requireValid(token(unit) && !(unit in view.units) && typeof price === "number" && Number.isSafeInteger(price));
+      requireValid(token(unit) && !Object.hasOwn(view.units, unit) && typeof price === "number" && Number.isSafeInteger(price));
       view.units[unit] = { zone: key === "furniture" ? "cabin:left" : "cabin:right", id, price_g: price };
     }
   }
@@ -210,7 +210,7 @@ export function inspectSnapshot(hash: string, load: (hash: string) => string | n
       if (record(data.boxes)) for (const box of Object.values(data.boxes)) {
         requireValid(record(box));
         if (box.license === "play_only") {
-          requireValid(!["source_manifest_hash", "sketch_bundle_hashes", "layout_bundle_hashes", "source", "lineage"]
+          requireValid(!["source_manifest_hash", "sketch_bundle_hashes", "layout_bundle_hashes", "source", "lineage", "private_rules", "editor_notes", "author_draft"]
             .some(field => Object.hasOwn(box, field)));
         }
       }

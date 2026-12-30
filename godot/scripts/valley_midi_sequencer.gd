@@ -115,6 +115,11 @@ var _channel_volume: PackedFloat32Array = PackedFloat32Array()
 var _channel_pan: PackedFloat32Array = PackedFloat32Array()
 var _channel_pedal: Array[bool] = []
 var _voices: Array[Dictionary] = []
+const ToyboxSfx = preload("res://scripts/valley_toybox_sfx.gd")
+var _priority_duck_db: float = 0.0
+var _music_target_cutoff_hz: float = 7600.0
+var _music_current_cutoff_hz: float = 7600.0
+var _last_music_occlusion: Dictionary = {}
 
 
 func _ready() -> void:
@@ -207,6 +212,30 @@ static func set_music_indoor_muffle(is_outdoor_distant: bool) -> void:
 			if fx is AudioEffectLowPassFilter:
 				(fx as AudioEffectLowPassFilter).cutoff_hz = 2800.0 if is_outdoor_distant else 7600.0
 				break
+
+
+func apply_spatial_music_occlusion(source_pos: Vector3, listener_pos: Vector3, zone_ctx: Dictionary = {}, immediate: bool = false) -> Dictionary:
+	## Smoothly drives Music-bus LPF cutoff Hz & priority ducking across doors, windows, walls, and cliffs.
+	var occl := ToyboxSfx.compute_sound_occlusion(source_pos, listener_pos, zone_ctx)
+	var target_hz := clampf(float(occl["cutoff_hz"]), 520.0, 7600.0)
+	_music_target_cutoff_hz = target_hz
+	_last_music_occlusion = occl
+	ToyboxSfx.apply_bus_occlusion_state(target_hz, float(occl["atten_db"]), ToyboxSfx.PRIORITY_P3_MUSIC, immediate)
+	if immediate:
+		_music_current_cutoff_hz = target_hz
+		UI.ensure_audio_buses()
+		var idx: int = AudioServer.get_bus_index("Music")
+		if idx >= 0:
+			for ei in range(AudioServer.get_bus_effect_count(idx)):
+				var fx: AudioEffect = AudioServer.get_bus_effect(idx, ei)
+				if fx is AudioEffectLowPassFilter:
+					(fx as AudioEffectLowPassFilter).cutoff_hz = _music_current_cutoff_hz
+					break
+	return occl
+
+
+func get_last_music_occlusion() -> Dictionary:
+	return _last_music_occlusion.duplicate(true)
 
 
 static func ensure_soundbank_warm() -> void:
@@ -1328,7 +1357,23 @@ func _trigger_live_voice(ch: int, pitch: int, vel: int) -> void:
 
 
 func _tick_voice_envelopes(dt: float) -> void:
+	var target_duck: float = ToyboxSfx.get_tier_duck_db(ToyboxSfx.PRIORITY_P3_MUSIC)
+	var k_duck: float = 1.0 - exp(-dt * 14.0)
+	_priority_duck_db = lerpf(_priority_duck_db, target_duck, k_duck)
+	if absf(_priority_duck_db - target_duck) < 0.02:
+		_priority_duck_db = target_duck
+	if absf(_music_current_cutoff_hz - _music_target_cutoff_hz) > 1.5:
+		_music_current_cutoff_hz = lerpf(_music_current_cutoff_hz, _music_target_cutoff_hz, 1.0 - exp(-dt * 6.5))
+		var m_idx: int = AudioServer.get_bus_index("Music")
+		if m_idx >= 0:
+			for ei in range(AudioServer.get_bus_effect_count(m_idx)):
+				var fx: AudioEffect = AudioServer.get_bus_effect(m_idx, ei)
+				if fx is AudioEffectLowPassFilter:
+					(fx as AudioEffectLowPassFilter).cutoff_hz = _music_current_cutoff_hz
+					break
 	var fade_db: float = linear_to_db(maxf(0.001, _fade_gain_lin))
+	var active_count: int = 0
+	var soft_cap: int = 16 if target_duck <= -4.0 else MAX_VOICES
 	for v in _voices:
 		if not bool(v["active"]):
 			continue
@@ -1344,11 +1389,13 @@ func _tick_voice_envelopes(dt: float) -> void:
 		var ch_v: int = clampi(int(v["ch"]), 0, 15)
 		var dyn_lin: float = float(v.get("vel_lin", 0.7)) * maxf(0.05, _channel_volume[ch_v])
 		var dyn_base_db: float = clampf(linear_to_db(maxf(0.001, dyn_lin)) + master_volume_db - 4.5, -52.0, 2.0)
-		var cur_db: float = dyn_base_db + float(v["release_db"]) + fade_db
-		if cur_db <= -58.0:
+		var cur_db: float = dyn_base_db + float(v["release_db"]) + fade_db + _priority_duck_db
+		if cur_db <= -58.0 or (active_count >= soft_cap and bool(v["releasing"])):
 			if pl.playing:
 				pl.stop()
 			v["active"] = false
 			v["releasing"] = false
 		else:
 			pl.volume_db = cur_db
+			active_count += 1
+	ToyboxSfx.report_tier_active_voices(ToyboxSfx.PRIORITY_P3_MUSIC, mini(active_count, 4))

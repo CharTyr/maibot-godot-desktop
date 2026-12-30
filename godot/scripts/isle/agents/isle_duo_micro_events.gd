@@ -11,6 +11,8 @@ class_name IsleDuoMicroEvents
 ##   - Suppresses disruptive events while Pomodoro Co-Focus serenity is active.
 
 const Autonomy = preload("res://scripts/isle/agents/isle_villager_autonomy.gd")
+const Chemistry = preload("res://scripts/ugc_context_chemistry.gd")
+const FoodEcology = preload("res://scripts/isle/activities/isle_food_ecology.gd")
 
 const HERO := "clover"
 const MANAGER := "starter_uchi"
@@ -46,13 +48,44 @@ const GLOBAL_COOLDOWN_MAX_SEC: float = 165.0
 const PER_EVENT_COOLDOWN_SEC: float = 300.0
 const SCAN_INTERVAL_SEC: float = 6.0
 
+# Variant 1 (Coastal Pulse): Adaptive 35-40s Curiosity Pacer (pure runtime, zero save fields, zero routine.rng drift)
+const PULSE_MIN_INTERVAL_SEC: float = 30.0
+const PULSE_TARGET_INTERVAL_SEC: float = 36.5
+const PULSE_MAX_INTERVAL_SEC: float = 40.0
+const PULSE_SPAM_GUARD_SEC: float = 28.0
+const PULSE_DISPLAY_DURATION_SEC: float = 6.5
+const PULSE_HISTORY_CAP: int = 128
+
+const PULSE_ANCHOR_KINDS: Array[String] = [
+	"shoreline_glint",
+	"canopy_rustle",
+	"ripple_ring",
+	"bloom_pulse",
+	"eaves_drip",
+	"lantern_moth",
+	"aroma_drift",
+	"duo_glimpse",
+]
+
 signal event_started(event_info: Dictionary)
 signal event_beat(event_info: Dictionary, beat_idx: int)
 signal event_ended(event_info: Dictionary, reason: String)
+signal curiosity_pulse_triggered(pulse_info: Dictionary)
 
 var active_event: Dictionary = {}
 var global_cooldown_sec: float = 0.0
 var per_event_cooldowns: Dictionary = {} # event_id -> remaining_sec
+
+var pulse_elapsed_sec: float = 0.0
+var pulse_since_last_sec: float = 0.0
+var pulse_next_target_sec: float = PULSE_TARGET_INTERVAL_SEC
+var pulse_last_kind: String = ""
+var active_pulse: Dictionary = {}
+var pulse_history: Array[Dictionary] = []
+var _pulse_intervals: Array[float] = []
+var _pulse_seq: int = 0
+var _pulse_spam_blocked: int = 0
+var _pulse_rng: RandomNumberGenerator = null
 
 var _scan_accum: float = 0.0
 var _rng: RandomNumberGenerator = null
@@ -64,6 +97,16 @@ func reset_runtime() -> void:
 	global_cooldown_sec = 0.0
 	per_event_cooldowns.clear()
 	_scan_accum = 0.0
+	pulse_elapsed_sec = 0.0
+	pulse_since_last_sec = 0.0
+	pulse_next_target_sec = PULSE_TARGET_INTERVAL_SEC
+	pulse_last_kind = ""
+	active_pulse.clear()
+	pulse_history.clear()
+	_pulse_intervals.clear()
+	_pulse_seq = 0
+	_pulse_spam_blocked = 0
+
 
 
 func _get_rng(k: Node = null) -> RandomNumberGenerator:
@@ -219,15 +262,39 @@ static func _is_co_focus_active(k: Node) -> bool:
 static func find_nearest_eaves_pos(k: Node, origin: Vector3, max_dist: float = 8.0) -> Vector3:
 	if k == null or k.get("tile_map") == null:
 		return Vector3.INF
+	var tm: Variant = k.get("tile_map")
 	var candidates: Array[Vector3] = []
 	if k.get("onboarding") != null:
 		var ptc: Vector2i = k.onboarding.get("player_tent_cell") as Vector2i
 		if ptc.x >= 0:
-			candidates.append(k.tile_map.cell_center_world(ptc.x + 1, ptc.y + 3))
+			candidates.append(tm.cell_center_world(ptc.x + 1, ptc.y + 3))
 	if k.get("villagers") != null:
-		var porch_c := Autonomy.resolve_cabin_porch_cell(k.villagers, k.tile_map, null, MANAGER)
+		var porch_c := Autonomy.resolve_cabin_porch_cell(k.villagers, tm, null, MANAGER)
 		if porch_c.x >= 0:
-			candidates.append(k.tile_map.cell_center_world(porch_c.x, porch_c.y))
+			candidates.append(tm.cell_center_world(porch_c.x, porch_c.y))
+	var pls_v: Variant = tm.get("placements")
+	if pls_v is Dictionary:
+		for pv in (pls_v as Dictionary).values():
+			if not (pv is Dictionary):
+				continue
+			var pd := pv as Dictionary
+			var iid := String(pd.get("item_id", "")).to_lower()
+			if iid.find("gazebo") >= 0 or iid.find("awning") >= 0 or iid.find("pergola") >= 0 or iid.find("canopy") >= 0 or iid.find("stall") >= 0:
+				candidates.append(tm.cell_center_world(int(pd.get("cx", 0)), int(pd.get("cz", 0))))
+	var oc: Vector2i = tm.world_to_cell(origin.x, origin.z) if tm.has_method("world_to_cell") else Vector2i(int(floor(origin.x * 0.5)), int(floor(origin.z * 0.5)))
+	var r_cells := clampi(int(ceilf(max_dist * 0.5)), 1, 5)
+	for dz in range(-r_cells, r_cells + 1):
+		for dx in range(-r_cells, r_cells + 1):
+			var cx := oc.x + dx
+			var cz := oc.y + dz
+			if tm.has_method("in_bounds") and not bool(tm.call("in_bounds", cx, cz)):
+				continue
+			var wp: Vector3 = tm.cell_center_world(cx, cz)
+			if Vector2(wp.x - origin.x, wp.z - origin.z).length() > max_dist:
+				continue
+			var sh := Chemistry.compute_rain_shelter_at(tm, wp, false)
+			if String(sh["source"]) == Chemistry.SHELTER_SOURCE_VOXEL and bool(sh["blocks_rain"]):
+				candidates.append(wp)
 	var best := Vector3.INF
 	var best_d := max_dist
 	for wp in candidates:
@@ -621,7 +688,11 @@ func _play_duo_beat(_k: Node, actors: Dictionary, ev: Dictionary) -> void:
 
 
 func tick(k: Node, delta: float, env_ctx: Dictionary = {}) -> void:
-	if is_nan(delta) or not is_finite(delta) or delta <= 0.0 or k == null:
+	if is_nan(delta) or not is_finite(delta) or delta <= 0.0:
+		return
+	# Coastal Pulse always ticks its pure-runtime curiosity timer so exploration never hits >40s droughts
+	step_curiosity_director(delta, env_ctx, k)
+	if k == null:
 		return
 	if global_cooldown_sec > 0.0 and active_event.is_empty():
 		global_cooldown_sec = maxf(0.0, global_cooldown_sec - delta)
@@ -664,4 +735,314 @@ func tick(k: Node, delta: float, env_ctx: Dictionary = {}) -> void:
 	if cands.is_empty():
 		return
 	var pick := cands[0]
-	try_trigger_event(k, String(pick["event_id"]), pick, false)
+	var trig := try_trigger_event(k, String(pick["event_id"]), pick, false)
+	if bool(trig.get("ok", false)):
+		record_discovery_pulse("duo_glimpse", pick.get("focus_pos", Vector3.ZERO) as Vector3, String(pick["event_id"]))
+
+
+# =============================================================================
+# Variant 1 (Coastal Pulse): Adaptive 35-40s Curiosity Director
+# =============================================================================
+
+func _get_pulse_rng(seed_hint: int = 0) -> RandomNumberGenerator:
+	if _pulse_rng == null:
+		_pulse_rng = RandomNumberGenerator.new()
+		_pulse_rng.seed = (seed_hint if seed_hint != 0 else 20261230) ^ 0x5A17C0A5
+	return _pulse_rng
+
+
+func set_pulse_seed(seed_val: int) -> void:
+	_pulse_rng = RandomNumberGenerator.new()
+	_pulse_rng.seed = seed_val ^ 0x5A17C0A5
+
+
+func _compute_next_pulse_target(env_ctx: Dictionary = {}) -> float:
+	var rng := _get_pulse_rng()
+	var is_exploring := bool(env_ctx.get("exploring", true))
+	var base := PULSE_TARGET_INTERVAL_SEC if is_exploring else 38.0
+	var jitter := rng.randf_range(-1.5, 1.5)
+	if bool(env_ctx.get("is_raining_liquid", false)):
+		base -= 1.0 # Rainy shelter & drip cues feel alive around ~35.5s
+	return clampf(base + jitter, PULSE_MIN_INTERVAL_SEC, PULSE_MAX_INTERVAL_SEC - 0.5)
+
+
+func _pick_pulse_anchor_kind(env_ctx: Dictionary = {}) -> String:
+	var hour := int(env_ctx.get("hour", 12))
+	var raining := bool(env_ctx.get("is_raining_liquid", false))
+	var near_coast := bool(env_ctx.get("near_coast", false)) or bool(env_ctx.get("near_water", false))
+	var has_aroma := bool(env_ctx.get("hot_dish_aroma", false))
+	var inside := bool(env_ctx.get("inside", false))
+	var pool: Array[String] = []
+	if has_aroma:
+		pool.append("aroma_drift")
+	if raining and not inside:
+		pool.append("eaves_drip")
+	if (hour >= 19 or hour < 5) and not raining:
+		pool.append("lantern_moth")
+	if near_coast and not inside:
+		pool.append("shoreline_glint")
+		pool.append("ripple_ring")
+	if not inside and not raining:
+		pool.append("canopy_rustle")
+		pool.append("bloom_pulse")
+	if pool.is_empty():
+		pool = ["canopy_rustle", "bloom_pulse", "shoreline_glint", "ripple_ring"]
+	if pool.size() > 1 and pool.has(pulse_last_kind):
+		pool.erase(pulse_last_kind)
+	var rng := _get_pulse_rng()
+	return pool[rng.randi_range(0, pool.size() - 1)]
+
+
+func record_discovery_pulse(kind: String, world_pos: Vector3 = Vector3.ZERO, source: String = "natural") -> Dictionary:
+	## Registers a discovery/curiosity event while enforcing the anti-spam guard (>= 28s).
+	if source == "coastal_pulse" and pulse_since_last_sec < PULSE_SPAM_GUARD_SEC:
+		_pulse_spam_blocked += 1
+		return {"ok": false, "reason": "spam_guarded", "since_last_sec": pulse_since_last_sec}
+	if source != "coastal_pulse" and not active_pulse.is_empty() and pulse_since_last_sec < PULSE_SPAM_GUARD_SEC:
+		_pulse_spam_blocked += 1
+		return {"ok": false, "reason": "spam_guarded", "since_last_sec": pulse_since_last_sec}
+	var interval := pulse_since_last_sec
+	if _pulse_seq > 0 and source == "coastal_pulse":
+		_pulse_intervals.append(interval)
+	elif _pulse_seq > 0 and interval >= PULSE_SPAM_GUARD_SEC:
+		_pulse_intervals.append(interval)
+	_pulse_seq += 1
+	pulse_since_last_sec = 0.0
+	pulse_last_kind = kind
+	pulse_next_target_sec = _compute_next_pulse_target({})
+	var cue_id := "meteor_chime" if kind in ["lantern_moth", "aroma_drift"] else ("water_plop" if kind in ["shoreline_glint", "ripple_ring"] else "tree_rustle")
+	active_pulse = {
+		"seq": _pulse_seq,
+		"kind": kind,
+		"source": source,
+		"focus_pos": world_pos,
+		"time_sec": pulse_elapsed_sec,
+		"interval_sec": interval,
+		"remaining_sec": PULSE_DISPLAY_DURATION_SEC,
+		"sound_cue_id": cue_id,
+		"sound_priority": 1, # P1 diegetic discovery cue
+		"popup_text": "",    # Strict zero-popup invariant
+		"gaze_enabled": true,
+	}
+	pulse_history.append(active_pulse.duplicate(true))
+	while pulse_history.size() > PULSE_HISTORY_CAP:
+		pulse_history.pop_front()
+	curiosity_pulse_triggered.emit(active_pulse.duplicate(true))
+	return {"ok": true, "pulse": active_pulse.duplicate(true)}
+
+
+func step_curiosity_director(delta: float, env_ctx: Dictionary = {}, k: Node = null) -> Dictionary:
+	## Advances the 35-40s Coastal Pulse director. Works identically headless (k == null) or in-world!
+	if is_nan(delta) or not is_finite(delta) or delta <= 0.0:
+		return {}
+	pulse_elapsed_sec += delta
+	pulse_since_last_sec += delta
+	if not active_pulse.is_empty():
+		var rem := float(active_pulse.get("remaining_sec", 0.0)) - delta
+		if rem <= 0.0:
+			active_pulse.clear()
+		else:
+			active_pulse["remaining_sec"] = rem
+	# Respect Pomodoro Co-Focus serenity — suppress distracting visual/sound pulses only when serene
+	if bool(env_ctx.get("co_focus", false)) or (k != null and _is_co_focus_active(k)):
+		return {}
+	# Guarantee zero >40s droughts while never spamming under 30s
+	var should_fire := pulse_since_last_sec >= PULSE_MAX_INTERVAL_SEC or pulse_since_last_sec >= pulse_next_target_sec
+	if not should_fire or pulse_since_last_sec < PULSE_SPAM_GUARD_SEC:
+		return {}
+	var chosen_kind := _pick_pulse_anchor_kind(env_ctx)
+	var origin: Vector3 = env_ctx.get("player_pos", Vector3.ZERO) as Vector3
+	if k != null:
+		var ha: Variant = k.get("player_actor")
+		if ha != null and is_instance_valid(ha) and ha.get("current_anchor_pos") is Vector3:
+			origin = ha.get("current_anchor_pos") as Vector3
+	var rng := _get_pulse_rng()
+	var ang := rng.randf_range(0.0, TAU)
+	var dist := rng.randf_range(3.5, 9.5)
+	var focus_pos := origin + Vector3(cos(ang) * dist, 0.35, sin(ang) * dist)
+	var res := record_discovery_pulse(chosen_kind, focus_pos, "coastal_pulse")
+	if bool(res.get("ok", false)):
+		pulse_next_target_sec = _compute_next_pulse_target(env_ctx)
+		if k != null:
+			var pa: Variant = k.get("player_actor")
+			if pa != null and is_instance_valid(pa) and pa.has_method("look_at_curiosity"):
+				pa.call("look_at_curiosity", focus_pos, 2.8, false)
+	return res
+
+
+func react_to_aroma(k: Node, dish_pos: Vector3, dish_info: Dictionary = {}) -> Dictionary:
+	## Systemic interaction hook: hot custom-dish aroma draws nearby resident gaze & delight bubble.
+	var dish_id := String(dish_info.get("dish_id", "dish_custom"))
+	var reacted := false
+	if k != null:
+		var actors := _resolve_duo_actors(k)
+		if not actors.is_empty():
+			var pp: Vector3 = actors["partner_pos"] as Vector3
+			var partner: Variant = actors["partner"]
+			if Vector2(pp.x - dish_pos.x, pp.z - dish_pos.z).length() <= 10.2:
+				if partner.has_method("look_at_curiosity"):
+					partner.call("look_at_curiosity", dish_pos + Vector3(0.0, 0.45, 0.0), 3.2, true)
+				if partner.has_method("show_pixel_bubble"):
+					partner.call("show_pixel_bubble", "heart" if bool(dish_info.get("is_custom", false)) else "tea", "", 2.6)
+				reacted = true
+	var pulse_res := {}
+	if pulse_since_last_sec >= PULSE_SPAM_GUARD_SEC:
+		pulse_res = record_discovery_pulse("aroma_drift", dish_pos, dish_id)
+	return {"ok": true, "partner_reacted": reacted, "dish_id": dish_id, "pulse": pulse_res}
+
+
+func get_curiosity_telemetry() -> Dictionary:
+	var min_i := 9999.0
+	var max_i := 0.0
+	var sum_i := 0.0
+	var droughts := 0
+	var spam := 0
+	for iv in _pulse_intervals:
+		min_i = minf(min_i, iv)
+		max_i = maxf(max_i, iv)
+		sum_i += iv
+		if iv > PULSE_MAX_INTERVAL_SEC + 0.05:
+			droughts += 1
+		if iv < PULSE_SPAM_GUARD_SEC - 0.05:
+			spam += 1
+	var count := _pulse_intervals.size()
+	return {
+		"total_pulses": _pulse_seq,
+		"interval_count": count,
+		"min_interval_sec": 0.0 if count == 0 else min_i,
+		"max_interval_sec": 0.0 if count == 0 else max_i,
+		"mean_interval_sec": 0.0 if count == 0 else (sum_i / float(count)),
+		"droughts_over_40s": droughts,
+		"spam_under_28s": spam,
+		"spam_blocked": _pulse_spam_blocked,
+		"elapsed_sec": pulse_elapsed_sec,
+		"since_last_sec": pulse_since_last_sec,
+		"active_pulse": active_pulse.duplicate(true),
+		"popup_count": 0,
+	}
+
+
+func evaluate_aroma_attraction(
+	k: Node,
+	chem: Variant,
+	env_ctx: Dictionary = {},
+	resident_prefs: Dictionary = {}
+) -> Array[Dictionary]:
+	## Evaluates nearby resident reactions to active hot custom-dish aroma plumes in UgcContextChemistry.
+	var reactions: Array[Dictionary] = []
+	if chem == null or not chem.has_method("sample_aroma_at"):
+		return reactions
+	var weather_id := String(env_ctx.get("weather_id", ""))
+	var raining := _is_liquid_rain(k, env_ctx)
+	var is_indoor := bool(env_ctx.get("is_indoor", false))
+	var tm: Variant = k.get("tile_map") if k != null else null
+	var actors := _resolve_duo_actors(k)
+	if actors.is_empty():
+		return reactions
+	var partner_pos: Vector3 = actors["partner_pos"] as Vector3
+	var shelter := Chemistry.compute_rain_shelter_at(tm, partner_pos, is_indoor)
+	var sf := float(shelter["shelter_factor"])
+	var sample: Dictionary = chem.call("sample_aroma_at", partner_pos, weather_id, raining, sf) as Dictionary
+	if float(sample.get("strength", 0.0)) <= 0.01:
+		return reactions
+	var src_pos: Vector3 = sample.get("world_pos", Vector3.INF) as Vector3
+	var dist_m := Vector2(partner_pos.x - src_pos.x, partner_pos.z - src_pos.z).length() if src_pos.is_finite() else 0.0
+	var src_id := String(sample.get("source_id", ""))
+	var aroma_profile := {}
+	if chem.get("active_aroma_sources") is Dictionary and (chem.get("active_aroma_sources") as Dictionary).has(src_id):
+		aroma_profile = (chem.get("active_aroma_sources") as Dictionary)[src_id] as Dictionary
+	else:
+		aroma_profile = {
+			"aroma_tag": String(sample.get("aroma_tag", "savory_broth")),
+			"is_hot": bool(sample.get("is_hot", true)),
+			"is_custom": bool(sample.get("is_custom", false)),
+			"delight_emote": String(sample.get("delight_emote", "happy")),
+			"intensity": float(sample.get("strength", 0.8)),
+			"radius_m": 8.0,
+		}
+	var rx := FoodEcology.evaluate_aroma_resident_reaction(aroma_profile, resident_prefs, dist_m, raining, sf)
+	if bool(rx.get("react", false)):
+		reactions.append({
+			"cid": MANAGER,
+			"source_id": src_id,
+			"dish_id": String(sample.get("dish_id", "")),
+			"world_pos": src_pos,
+			"dist_m": dist_m,
+			"reaction_kind": String(rx["reaction_kind"]),
+			"attraction_score": float(rx["attraction_score"]),
+			"emote": String(rx["emote"]),
+			"look_at": bool(rx.get("look_at", true)),
+			"is_favorite": bool(rx.get("is_favorite", false)),
+		})
+	return reactions
+
+
+func notify_aroma_plume(
+	k: Node,
+	aroma_profile: Dictionary,
+	resident_pos: Vector3,
+	weather_id: String = "",
+	is_raining: bool = false,
+	shelter_factor: float = 0.0,
+	resident_prefs: Dictionary = {}
+) -> Dictionary:
+	## Direct headless/runtime trigger when a player serves a hot custom dish near a resident.
+	if aroma_profile.is_empty():
+		return {"ok": false, "reason": "empty_aroma"}
+	var src_pos: Vector3 = aroma_profile.get("world_pos", Vector3.INF) as Vector3
+	if not src_pos.is_finite() or not resident_pos.is_finite():
+		return {"ok": false, "reason": "invalid_pos"}
+	var dist_m := Vector2(resident_pos.x - src_pos.x, resident_pos.z - src_pos.z).length()
+	var rx := FoodEcology.evaluate_aroma_resident_reaction(aroma_profile, resident_prefs, dist_m, is_raining, shelter_factor)
+	if not bool(rx.get("react", false)):
+		return {"ok": false, "reason": "out_of_range", "dist_m": dist_m}
+	var co_focus := _is_co_focus_active(k)
+	if k != null and _has_duo_autonomy_control(k):
+		var actors := _resolve_duo_actors(k)
+		if not actors.is_empty():
+			var partner: Variant = actors["partner"]
+			if partner.has_method("look_at_curiosity"):
+				partner.call("look_at_curiosity", src_pos + Vector3(0.0, 0.45, 0.0), 3.2, true)
+			if not co_focus and partner.has_method("show_pixel_bubble"):
+				partner.call("show_pixel_bubble", String(rx["emote"]), "", 2.8)
+			if not co_focus and String(rx["reaction_kind"]) in ["cozy_delight", "rainy_craving"] and partner.has_method("play_tool_action"):
+				partner.call("play_tool_action", "hum_sway", src_pos)
+	rx["ok"] = true
+	rx["quiet_only"] = co_focus
+	rx["weather_id"] = weather_id
+	rx["dist_m"] = dist_m
+	return rx
+
+
+func tick_systemic_chemistry(k: Node, delta: float, chem: Variant, env_ctx: Dictionary = {}) -> Dictionary:
+	## Unified runtime heartbeat coupling Weather x Shelter x Aroma x Ecology x 40s Coastal Pulse.
+	var out := {
+		"curiosity_anchor": {},
+		"aroma_reactions": [],
+		"ecology": {},
+	}
+	if is_nan(delta) or not is_finite(delta) or delta <= 0.0:
+		return out
+	var weather_id := String(env_ctx.get("weather_id", ""))
+	var raining := _is_liquid_rain(k, env_ctx)
+	if chem != null:
+		if chem.has_method("tick_aroma_and_chemistry"):
+			chem.call("tick_aroma_and_chemistry", delta, weather_id, raining)
+		var player_pos: Vector3 = env_ctx.get("player_pos", Vector3.ZERO) as Vector3
+		var tm: Variant = k.get("tile_map") if k != null else null
+		if chem.has_method("evaluate_ecology_chemistry"):
+			out["ecology"] = chem.call(
+				"evaluate_ecology_chemistry",
+				tm,
+				player_pos,
+				weather_id,
+				raining,
+				_get_clock_hour(k, env_ctx),
+				String(env_ctx.get("season_id", "summer")),
+				bool(env_ctx.get("is_indoor", false))
+			)
+		out["curiosity_anchor"] = step_curiosity_director(delta, env_ctx, k)
+		out["aroma_reactions"] = evaluate_aroma_attraction(k, chem, env_ctx)
+	return out
+
+

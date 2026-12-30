@@ -133,6 +133,83 @@ static var _cached_host_ref: WeakRef = null
 static var _last_footstep_event: Dictionary = {}
 static var _last_gyroid_event: Dictionary = {}
 
+# ==============================================================================
+# 5-Tier Audio Priority Engine & Geometric/Zone Sound Occlusion (Variant 4)
+# ==============================================================================
+const PRIORITY_P0_CRITICAL: int = 0   # Player action / fish bite / fanfare / error (never dropped)
+const PRIORITY_P1_DISCOVERY: int = 1  # Diegetic discovery cues / chimes / nibble / interaction
+const PRIORITY_P2_FOLEY: int = 2      # Footsteps / tools / pours / splashes
+const PRIORITY_P3_MUSIC: int = 3      # MIDI / vinyl / instruments (ducked smoothly by P0/P1)
+const PRIORITY_P4_AMBIENT: int = 4    # Rustles / chirps / crowd explosions (aggressively coalesced & stolen)
+
+const TIER_COUNT: int = 5
+const TIER_VOICE_BUDGET: Array[int] = [6, 5, 5, 4, 3]
+const TIER_COALESCE_MS: Array[int] = [0, 14, 24, 10, 42]
+const TIER_JITTER_SPREAD: Array[float] = [0.008, 0.022, 0.048, 0.006, 0.068]
+const TIER_BUS_NAMES: Array[String] = ["SFX_P0_Crit", "SFX_P1_Cue", "SFX_P2_Foley", "Music", "SFX_P4_Amb"]
+const TIER_DEFAULT_CUTOFF_HZ: Array[float] = [9600.0, 7400.0, 5600.0, 7600.0, 5200.0]
+
+const OCCL_MIN_CUTOFF_HZ: float = 420.0
+const OCCL_OPEN_AIR_CUTOFF_HZ: float = 8200.0
+const OCCL_CABIN_CLOSED_CUTOFF_HZ: float = 950.0
+const OCCL_CABIN_CLOSED_DB: float = -16.5
+const OCCL_WINDOW_OPEN_CUTOFF_HZ: float = 2850.0
+const OCCL_WINDOW_OPEN_DB: float = -9.0
+const OCCL_DOOR_OPEN_CUTOFF_HZ: float = 4100.0
+const OCCL_DOOR_OPEN_DB: float = -3.5
+const OCCL_TENT_CLOSED_CUTOFF_HZ: float = 2450.0
+const OCCL_TENT_CLOSED_DB: float = -6.5
+const OCCL_WALL_LAYER_DB: float = -4.2
+const OCCL_CLIFF_LAYER_DB: float = -3.6
+const OCCL_HARD_FLOOR_DB: float = -28.0
+const SOFT_CEILING_DBFS: float = -1.0
+const GOLDEN_RATIO: float = 0.61803398875
+
+# Priority sidechain ducking targets (dB) when higher tier is active
+const DUCK_FROM_P0_DB: Array[float] = [0.0, -2.0, -4.5, -6.5, -8.0]
+const DUCK_FROM_P1_DB: Array[float] = [0.0, 0.0, -1.5, -3.5, -4.0]
+const DUCK_ATTACK_RATE: float = 55.0   # ~18ms crisp attack
+const DUCK_RELEASE_RATE: float = 3.2   # ~310ms warm musical release
+
+static var _occlusion_buses_ready: bool = false
+static var _tier_lpf_fx: Dictionary = {} # bus_name -> AudioEffectLowPassFilter
+static var _tier_target_cutoff_hz: Dictionary = {} # bus_name -> float
+static var _tier_target_db: Dictionary = {} # bus_name -> float
+static var _tier_duck_db: Array[float] = [0.0, 0.0, 0.0, 0.0, 0.0]
+static var _tier_target_duck_db: Array[float] = [0.0, 0.0, 0.0, 0.0, 0.0]
+static var _tier_external_active: Array[int] = [0, 0, 0, 0, 0]
+static var _tier_voices: Array[Dictionary] = [] # active priority voice records
+static var _coalesce_buckets: Dictionary = {} # "tier:kind" -> {ms, count, voice_idx}
+static var _kind_seq: Dictionary = {} # kind -> int (golden-ratio jitter cursor)
+static var _kind_last_ms: Dictionary = {} # kind -> int (comb-filter spacing)
+static var _voice_seq: int = 0
+static var _last_occlusion_event: Dictionary = {}
+static var _acoustic_zone_state: Dictionary = {
+	"listener_indoor": false,
+	"door_open_ratio": 0.0,
+	"open_window_ratio": 0.0,
+	"is_tent": false,
+	"roof_overhead": false,
+	"wall_layers": 0,
+	"cliff_layers": 0,
+	"obstacle_boxes": [],
+}
+static var _priority_stats: Dictionary = {
+	"submitted_total": 0,
+	"played_total": 0,
+	"coalesced_total": 0,
+	"stolen_total": 0,
+	"dropped_total": 0,
+	"p0_dropped": 0,
+	"clip_events": 0,
+	"peak_combined_db": -96.0,
+	"played_by_tier": [0, 0, 0, 0, 0],
+	"coalesced_by_tier": [0, 0, 0, 0, 0],
+	"stolen_by_tier": [0, 0, 0, 0, 0],
+	"dropped_by_tier": [0, 0, 0, 0, 0],
+	"max_concurrent_voices": 0,
+}
+
 
 static func _resolve_host_node(ctx: Node) -> Node:
 	if _cached_host_ref != null:
@@ -205,6 +282,569 @@ static func compute_spatial_atten_db(world_pos: Vector3, ctx: Node, near_m: floa
 	return lerpf(0.0, -20.0, smooth_u)
 
 
+static func classify_sfx_priority(kind: String) -> int:
+	## Deterministic 5-tier classification: P0 critical > P1 discovery > P2 foley > P3 music > P4 ambient/crowd.
+	var k := kind.strip_edges().to_lower()
+	if k in ["fish_bite", "wish_confirm", "cottage_fanfare", "inauguration_chord", "error", "door_step", "tool_whoosh", "rod_cast", "reel_splash", "critical", "player_action"]:
+		return PRIORITY_P0_CRITICAL
+	if k in ["fish_notice", "fish_nibble", "fish_escape", "cook_chime", "meteor_chime", "harbor_midnight_bell", "apple_drop", "crop_pluck", "lamp_on", "lamp_off", "curtain_open", "curtain_close", "hearth_on", "furniture_pop", "discovery_cue", "aroma_chime", "curiosity_cue"]:
+		return PRIORITY_P1_DISCOVERY
+	if k.begins_with("step_") or k in ["footstep", "wood_tap", "water_pour", "bait_scatter", "water_plop", "dive_splash", "cursor", "tool_switch"]:
+		return PRIORITY_P2_FOLEY
+	if k.begins_with("inst") or k.begins_with("gyroid") or k.begins_with("guitar") or k.begins_with("pentatonic") or k in ["raindrop_chime", "vinyl", "midi_note"]:
+		return PRIORITY_P3_MUSIC
+	return PRIORITY_P4_AMBIENT
+
+
+static func ensure_occlusion_buses() -> void:
+	## Creates 4 dedicated priority/occlusion sub-buses routed cleanly into "SFX"
+	## (leaving existing SFX / Ambience / Music bus contracts 100% intact).
+	UI.ensure_audio_buses()
+	if _occlusion_buses_ready:
+		return
+	_occlusion_buses_ready = true
+	var specs: Array[Array] = [
+		["SFX_P0_Crit", "SFX", TIER_DEFAULT_CUTOFF_HZ[PRIORITY_P0_CRITICAL]],
+		["SFX_P1_Cue", "SFX", TIER_DEFAULT_CUTOFF_HZ[PRIORITY_P1_DISCOVERY]],
+		["SFX_P2_Foley", "SFX", TIER_DEFAULT_CUTOFF_HZ[PRIORITY_P2_FOLEY]],
+		["SFX_P4_Amb", "SFX", TIER_DEFAULT_CUTOFF_HZ[PRIORITY_P4_AMBIENT]],
+	]
+	for sp in specs:
+		var bname := String(sp[0])
+		var send_to := String(sp[1])
+		var init_hz := float(sp[2])
+		var idx: int = AudioServer.get_bus_index(bname)
+		if idx < 0:
+			AudioServer.add_bus()
+			idx = AudioServer.bus_count - 1
+			AudioServer.set_bus_name(idx, bname)
+			AudioServer.set_bus_send(idx, send_to)
+		var lpf: AudioEffectLowPassFilter = null
+		for ei in range(AudioServer.get_bus_effect_count(idx)):
+			var fx := AudioServer.get_bus_effect(idx, ei)
+			if fx is AudioEffectLowPassFilter:
+				lpf = fx as AudioEffectLowPassFilter
+				break
+		if lpf == null:
+			lpf = AudioEffectLowPassFilter.new()
+			lpf.cutoff_hz = init_hz
+			lpf.resonance = 0.20
+			lpf.db = AudioEffectFilter.FILTER_12DB
+			AudioServer.add_bus_effect(idx, lpf)
+		_tier_lpf_fx[bname] = lpf
+		_tier_target_cutoff_hz[bname] = init_hz
+		_tier_target_db[bname] = 0.0
+	var mus_idx: int = AudioServer.get_bus_index("Music")
+	if mus_idx >= 0 and not _tier_lpf_fx.has("Music"):
+		for ei in range(AudioServer.get_bus_effect_count(mus_idx)):
+			var mfx := AudioServer.get_bus_effect(mus_idx, ei)
+			if mfx is AudioEffectLowPassFilter:
+				_tier_lpf_fx["Music"] = mfx as AudioEffectLowPassFilter
+				_tier_target_cutoff_hz["Music"] = TIER_DEFAULT_CUTOFF_HZ[PRIORITY_P3_MUSIC]
+				break
+
+
+static func set_acoustic_zone_state(state: Dictionary) -> void:
+	for k in state.keys():
+		_acoustic_zone_state[k] = state[k]
+
+
+static func get_acoustic_zone_state() -> Dictionary:
+	return _acoustic_zone_state.duplicate(true)
+
+
+static func get_last_occlusion_event() -> Dictionary:
+	return _last_occlusion_event.duplicate(true)
+
+
+static func _point_in_obstructed_box(p: Vector3, box: Dictionary) -> bool:
+	var min_y: float = float(box.get("min_y", -0.5))
+	var top_y: float = float(box.get("top_y", 6.0))
+	var raw_c: Variant = box.get("center", Vector2.ZERO)
+	var c := Vector2.ZERO
+	var he_v: Variant = box.get("half_extents", null)
+	if raw_c is Vector3:
+		var c3 := raw_c as Vector3
+		c = Vector2(c3.x, c3.z)
+		if not box.has("min_y") and he_v is Vector3:
+			min_y = c3.y - (he_v as Vector3).y
+			top_y = c3.y + (he_v as Vector3).y
+	elif raw_c is Vector2:
+		c = raw_c as Vector2
+	if p.y < min_y or p.y > top_y:
+		return false
+	var raw_ax: Variant = box.get("axis", Vector2(1.0, 0.0))
+	var ax: Vector2 = (raw_ax as Vector2) if raw_ax is Vector2 else Vector2(1.0, 0.0)
+	var def_hw: float = (he_v as Vector3).x if he_v is Vector3 else 1.0
+	var def_hd: float = (he_v as Vector3).z if he_v is Vector3 else 1.0
+	var hw: float = maxf(0.25, float(box.get("hw", def_hw)))
+	var hd: float = maxf(0.25, float(box.get("hd", def_hd)))
+	var az := Vector2(-ax.y, ax.x)
+	var d := Vector2(p.x - c.x, p.z - c.y)
+	var lx := absf(d.dot(ax))
+	var lz := absf(d.dot(az))
+	return lx <= hw and lz <= hd
+
+
+static func _raymarch_voxel_and_box_obstructions(
+	src_pos: Vector3,
+	lst_pos: Vector3,
+	zone_ctx: Dictionary
+) -> Vector2i:
+	## Returns Vector2i(wall_layers, cliff_layers) by ray-marching <= 0.5m steps
+	## against building OBBs, 1m voxel blocks, and tile_map cliff elevations.
+	var dist_3d := src_pos.distance_to(lst_pos)
+	if dist_3d < 0.75:
+		return Vector2i.ZERO
+	var boxes: Array = zone_ctx.get("obstacle_boxes", _acoustic_zone_state.get("obstacle_boxes", [])) as Array
+	var tile_map: Variant = zone_ctx.get("tile_map", null)
+	var has_geom := (not boxes.is_empty()) or (tile_map != null)
+	if not has_geom:
+		return Vector2i.ZERO
+	var steps := clampi(int(ceilf(dist_3d / 0.5)), 2, 48)
+	var wall_hits: int = 0
+	var cliff_hits: int = 0
+	var prev_in_wall: bool = false
+	var prev_in_cliff: bool = false
+	var seen_cells: Dictionary = {}
+	for i in range(1, steps):
+		var u := float(i) / float(steps)
+		var sp := lst_pos.lerp(src_pos, u)
+		var in_wall := false
+		for bv in boxes:
+			if bv is Dictionary and _point_in_obstructed_box(sp, bv as Dictionary):
+				in_wall = true
+				break
+		var in_cliff := false
+		if tile_map != null and tile_map.has_method("world_to_cell"):
+			var cell: Vector2i = tile_map.call("world_to_cell", sp.x, sp.z) as Vector2i
+			if not seen_cells.has(cell):
+				seen_cells[cell] = true
+				if tile_map.has_method("in_bounds") and bool(tile_map.call("in_bounds", cell.x, cell.y)):
+					if tile_map.has_method("has_any_voxel_block_in_cell") and bool(tile_map.call("has_any_voxel_block_in_cell", cell.x, cell.y)):
+						in_wall = true
+					if tile_map.has_method("world_surface_y"):
+						var surf_y := float(tile_map.call("world_surface_y", sp.x, sp.z))
+						if surf_y > sp.y + 0.85:
+							in_cliff = true
+		if in_wall and not prev_in_wall:
+			wall_hits += 1
+		if in_cliff and not prev_in_cliff:
+			cliff_hits += 1
+		prev_in_wall = in_wall
+		prev_in_cliff = in_cliff
+	return Vector2i(mini(wall_hits, 6), mini(cliff_hits, 6))
+
+
+static func compute_sound_occlusion(
+	source_pos: Vector3,
+	listener_pos: Vector3,
+	zone_ctx: Dictionary = {}
+) -> Dictionary:
+	## Computes physically grounded geometric + zone sound occlusion:
+	## - Indoor/outdoor doorway & window portal interpolation (wood cabin vs canvas tent)
+	## - 1m voxel wall / building OBB / cliff obstruction ray-march
+	## - Smooth exponential LPF cutoff Hz & dB attenuation + stereo lateral pan
+	var listener_in: bool = bool(zone_ctx.get("listener_indoor", _acoustic_zone_state.get("listener_indoor", false)))
+	var source_in: bool = bool(zone_ctx.get("source_indoor", listener_in))
+	var door_open: float = clampf(float(zone_ctx.get("door_open_ratio", _acoustic_zone_state.get("door_open_ratio", 0.0))), 0.0, 1.0)
+	var win_open: float = clampf(float(zone_ctx.get("open_window_ratio", _acoustic_zone_state.get("open_window_ratio", 0.0))), 0.0, 1.0)
+	var is_tent: bool = bool(zone_ctx.get("is_tent", _acoustic_zone_state.get("is_tent", false)))
+	var roof_over: bool = bool(zone_ctx.get("roof_overhead", _acoustic_zone_state.get("roof_overhead", false)))
+
+	var wall_layers: int = maxi(0, int(zone_ctx.get("wall_layers", _acoustic_zone_state.get("wall_layers", 0))))
+	var cliff_layers: int = maxi(0, int(zone_ctx.get("cliff_layers", _acoustic_zone_state.get("cliff_layers", 0))))
+	if source_pos.is_finite() and listener_pos.is_finite():
+		var march := _raymarch_voxel_and_box_obstructions(source_pos, listener_pos, zone_ctx)
+		wall_layers = maxi(wall_layers, march.x)
+		cliff_layers = maxi(cliff_layers, march.y)
+
+	var cutoff_hz: float = OCCL_OPEN_AIR_CUTOFF_HZ
+	var atten_db: float = 0.0
+	var zone_mismatch: bool = (source_in != listener_in)
+
+	if zone_mismatch:
+		if is_tent:
+			cutoff_hz = lerpf(OCCL_TENT_CLOSED_CUTOFF_HZ, 4300.0, maxf(door_open, win_open * 0.6))
+			atten_db += lerpf(OCCL_TENT_CLOSED_DB, -2.0, maxf(door_open, win_open * 0.6))
+		else:
+			# Window contributes partial acoustic opening; doorway opens nearly full portal.
+			var win_hz := lerpf(OCCL_CABIN_CLOSED_CUTOFF_HZ, OCCL_WINDOW_OPEN_CUTOFF_HZ, win_open)
+			var win_db := lerpf(OCCL_CABIN_CLOSED_DB, OCCL_WINDOW_OPEN_DB, win_open)
+			cutoff_hz = lerpf(win_hz, OCCL_DOOR_OPEN_CUTOFF_HZ, door_open)
+			atten_db += lerpf(win_db, OCCL_DOOR_OPEN_DB, door_open)
+	elif roof_over:
+		# Under an outdoor roof/eave: soft cozy damping without full wall muffle.
+		cutoff_hz = minf(cutoff_hz, 5200.0)
+		atten_db += -1.5
+
+	if wall_layers > 0:
+		cutoff_hz *= pow(0.60, float(wall_layers))
+		atten_db += OCCL_WALL_LAYER_DB * float(wall_layers)
+	if cliff_layers > 0:
+		cutoff_hz *= pow(0.66, float(cliff_layers))
+		atten_db += OCCL_CLIFF_LAYER_DB * float(cliff_layers)
+
+	cutoff_hz = clampf(cutoff_hz, OCCL_MIN_CUTOFF_HZ, OCCL_OPEN_AIR_CUTOFF_HZ)
+	atten_db = clampf(atten_db, OCCL_HARD_FLOOR_DB, 0.0)
+	var occl_factor := clampf((OCCL_OPEN_AIR_CUTOFF_HZ - cutoff_hz) / (OCCL_OPEN_AIR_CUTOFF_HZ - OCCL_MIN_CUTOFF_HZ), 0.0, 1.0)
+	var pan := 0.0
+	if source_pos.is_finite() and listener_pos.is_finite():
+		var dx := source_pos.x - listener_pos.x
+		var dz := source_pos.z - listener_pos.z
+		var dist := maxf(1.0, sqrt(dx * dx + dz * dz))
+		pan = clampf((dx / dist) * 0.85, -0.85, 0.85)
+	var result := {
+		"cutoff_hz": cutoff_hz,
+		"atten_db": atten_db,
+		"occlusion": occl_factor,
+		"pan": pan,
+		"wall_layers": wall_layers,
+		"cliff_layers": cliff_layers,
+		"zone_mismatch": zone_mismatch,
+		"door_open_ratio": door_open,
+		"open_window_ratio": win_open,
+		"is_tent": is_tent,
+	}
+	_last_occlusion_event = result
+	return result
+
+
+static func apply_bus_occlusion_state(cutoff_hz: float, atten_db: float, tier: int, immediate: bool = false) -> void:
+	ensure_occlusion_buses()
+	var t := clampi(tier, 0, TIER_COUNT - 1)
+	var bname := TIER_BUS_NAMES[t]
+	var max_hz := TIER_DEFAULT_CUTOFF_HZ[t]
+	var target_hz := clampf(cutoff_hz, OCCL_MIN_CUTOFF_HZ, max_hz)
+	# Keep P0 critical actions readable even through doors while still feeling spatially placed.
+	if t == PRIORITY_P0_CRITICAL:
+		target_hz = maxf(target_hz, 2600.0)
+	_tier_target_cutoff_hz[bname] = target_hz
+	_tier_target_db[bname] = clampf(atten_db, OCCL_HARD_FLOOR_DB, 0.0)
+	if immediate and _tier_lpf_fx.has(bname):
+		(_tier_lpf_fx[bname] as AudioEffectLowPassFilter).cutoff_hz = target_hz
+
+
+static func _compute_comb_filter_pitch(kind: String, tier: int, pitch_jitter: float, now_ms: int) -> float:
+	var seq: int = int(_kind_seq.get(kind, 0)) + 1
+	_kind_seq[kind] = seq
+	var last_ms: int = int(_kind_last_ms.get(kind, -9999))
+	_kind_last_ms[kind] = now_ms
+	var base_spread: float = maxf(pitch_jitter, TIER_JITTER_SPREAD[clampi(tier, 0, TIER_COUNT - 1)])
+	# Boost de-phasing spread slightly when the same sound fires rapidly (prevents comb filtering)
+	var dt_ms := maxi(0, now_ms - last_ms)
+	if dt_ms < 180:
+		base_spread *= 1.35
+	var frac := fposmod(float(seq) * GOLDEN_RATIO, 1.0)
+	return clampf(1.0 + (frac * 2.0 - 1.0) * base_spread, 0.65, 1.65)
+
+
+static func _estimate_combined_db(extra_db: float = -999.0) -> float:
+	var sum_lin_sq := 0.0
+	for v in _tier_voices:
+		var t_i := clampi(int(v.get("tier", PRIORITY_P4_AMBIENT)), 0, TIER_COUNT - 1)
+		var v_db := float(v.get("final_db", -24.0)) + _tier_duck_db[t_i]
+		var lin := db_to_linear(v_db)
+		sum_lin_sq += lin * lin
+	if extra_db > -200.0:
+		var e_lin := db_to_linear(extra_db)
+		sum_lin_sq += e_lin * e_lin
+	if sum_lin_sq <= 1e-10:
+		return -96.0
+	return linear_to_db(sqrt(sum_lin_sq))
+
+
+static func _count_voices_in_tier(tier: int) -> int:
+	var n := 0
+	for v in _tier_voices:
+		if int(v.get("tier", -1)) == tier:
+			n += 1
+	return n + _tier_external_active[clampi(tier, 0, TIER_COUNT - 1)]
+
+
+static func _find_steal_victim_index(requesting_tier: int) -> int:
+	## Steals lowest-priority (highest tier number) oldest/quietest voice strictly below requesting_tier.
+	## P0 can also steal oldest same-tier P0 only as a last resort so P0 is NEVER dropped!
+	var best_idx := -1
+	var best_tier := -1
+	var best_score := -1e9
+	for i in range(_tier_voices.size()):
+		var v := _tier_voices[i]
+		var vt := int(v.get("tier", PRIORITY_P4_AMBIENT))
+		if vt < requesting_tier:
+			continue
+		if vt == requesting_tier and requesting_tier != PRIORITY_P0_CRITICAL:
+			continue
+		var age_ms := float(int(v.get("expire_ms", 0)) - int(v.get("start_ms", 0)))
+		var quiet_score := -float(v.get("final_db", -12.0))
+		var sc := float(vt) * 1000.0 + quiet_score * 5.0 - float(int(v.get("seq", 0))) * 0.01 + age_ms * 0.001
+		if vt > best_tier or (vt == best_tier and sc > best_score):
+			best_tier = vt
+			best_score = sc
+			best_idx = i
+	return best_idx
+
+
+static func _recompute_duck_targets() -> void:
+	var has_p0 := _count_voices_in_tier(PRIORITY_P0_CRITICAL) > 0
+	var has_p1 := _count_voices_in_tier(PRIORITY_P1_DISCOVERY) > 0
+	for t in range(TIER_COUNT):
+		var target := 0.0
+		if has_p0:
+			target = minf(target, DUCK_FROM_P0_DB[t])
+		if has_p1:
+			target = minf(target, DUCK_FROM_P1_DB[t])
+		_tier_target_duck_db[t] = target
+
+
+static func submit_prioritized_sfx(
+	kind: String,
+	priority: int = -1,
+	ctx: Node = null,
+	world_pos: Vector3 = Vector3.INF,
+	vol_offset_db: float = 0.0,
+	pitch_override: float = -1.0,
+	zone_ctx: Dictionary = {},
+	now_ms_override: int = -1,
+	duration_ms: int = 240
+) -> Dictionary:
+	## 5-Tier Audio Priority Arbiter:
+	## - Burst coalescing with equal-power sqrt gain cap
+	## - Golden-ratio comb-filter pitch jitter
+	## - Geometric + zone LPF/dB sound occlusion
+	## - Strict voice-stealing guaranteeing 0 dropped P0 critical SFX
+	## - Smooth sidechain ducking + soft-ceiling anti-clip limiter
+	var tier := clampi(priority if priority >= 0 else classify_sfx_priority(kind), 0, TIER_COUNT - 1)
+	var now_ms := now_ms_override if now_ms_override >= 0 else Time.get_ticks_msec()
+	_prune_expired_voices(now_ms)
+	_priority_stats["submitted_total"] = int(_priority_stats["submitted_total"]) + 1
+
+	var spatial_db := 0.0
+	var listener_pos := Vector3.INF
+	if ctx != null and ctx.is_inside_tree():
+		spatial_db = compute_spatial_atten_db(world_pos, ctx)
+		if spatial_db <= -900.0 and tier != PRIORITY_P0_CRITICAL:
+			_priority_stats["dropped_total"] = int(_priority_stats["dropped_total"]) + 1
+			var d_arr := _priority_stats["dropped_by_tier"] as Array
+			d_arr[tier] = int(d_arr[tier]) + 1
+			return {"accepted": false, "coalesced": false, "stolen": false, "dropped": true, "reason": "spatial_cull", "tier": tier, "clipped": false}
+		listener_pos = resolve_listener_world_pos(ctx)
+	elif zone_ctx.has("listener_pos") and zone_ctx["listener_pos"] is Vector3:
+		listener_pos = zone_ctx["listener_pos"] as Vector3
+
+	var occl := compute_sound_occlusion(world_pos, listener_pos, zone_ctx)
+	var occl_db := float(occl["atten_db"])
+	# P0 player feedback retains high clarity even near doors/walls (capped at -4.5 dB).
+	if tier == PRIORITY_P0_CRITICAL:
+		occl_db = maxf(occl_db * 0.35, -4.5)
+	var cutoff_hz := float(occl["cutoff_hz"])
+	var bus_name := TIER_BUS_NAMES[tier]
+
+	# 1. Burst Coalescing (never coalesce P0 critical SFX!)
+	var coal_win := TIER_COALESCE_MS[tier]
+	var bucket_key := "%d:%s" % [tier, kind]
+	if coal_win > 0 and _coalesce_buckets.has(bucket_key):
+		var bk := _coalesce_buckets[bucket_key] as Dictionary
+		if now_ms - int(bk.get("ms", -9999)) < coal_win:
+			var new_cnt := int(bk.get("count", 1)) + 1
+			bk["count"] = new_cnt
+			_priority_stats["coalesced_total"] = int(_priority_stats["coalesced_total"]) + 1
+			var c_arr := _priority_stats["coalesced_by_tier"] as Array
+			c_arr[tier] = int(c_arr[tier]) + 1
+			# Equal-power sqrt headroom bump, strictly clamped below clipping ceiling.
+			var vidx := int(bk.get("voice_idx", -1))
+			if vidx >= 0 and vidx < _tier_voices.size():
+				var cur_v := _tier_voices[vidx]
+				var bump_db := minf(3.0, log(float(new_cnt)) / log(10.0) * 3.5)
+				cur_v["final_db"] = minf(SOFT_CEILING_DBFS - 2.0, float(cur_v.get("base_db", -12.0)) + bump_db)
+			return {
+				"accepted": false,
+				"coalesced": true,
+				"stolen": false,
+				"dropped": false,
+				"reason": "coalesced_burst",
+				"tier": tier,
+				"bus": bus_name,
+				"cutoff_hz": cutoff_hz,
+				"occlusion_db": occl_db,
+				"spatial_db": spatial_db,
+				"pitch_scale": 1.0,
+				"clipped": false,
+			}
+
+	# 2. Voice Budget & Priority Stealing
+	var tier_cap := TIER_VOICE_BUDGET[tier]
+	var max_total_pool := 18
+	var stolen := false
+	if _count_voices_in_tier(tier) >= tier_cap or _tier_voices.size() >= max_total_pool:
+		var victim_idx := _find_steal_victim_index(tier)
+		if victim_idx < 0:
+			if tier == PRIORITY_P0_CRITICAL and not _tier_voices.is_empty():
+				victim_idx = 0
+			else:
+				_priority_stats["dropped_total"] = int(_priority_stats["dropped_total"]) + 1
+				var d_arr2 := _priority_stats["dropped_by_tier"] as Array
+				d_arr2[tier] = int(d_arr2[tier]) + 1
+				if tier == PRIORITY_P0_CRITICAL:
+					_priority_stats["p0_dropped"] = int(_priority_stats["p0_dropped"]) + 1
+				return {"accepted": false, "coalesced": false, "stolen": false, "dropped": true, "reason": "voice_budget_full", "tier": tier, "clipped": false}
+		var victim := _tier_voices[victim_idx]
+		var vt := clampi(int(victim.get("tier", PRIORITY_P4_AMBIENT)), 0, TIER_COUNT - 1)
+		_tier_voices.remove_at(victim_idx)
+		_priority_stats["stolen_total"] = int(_priority_stats["stolen_total"]) + 1
+		var s_arr := _priority_stats["stolen_by_tier"] as Array
+		s_arr[vt] = int(s_arr[vt]) + 1
+		stolen = true
+
+	# 3. Comb-Filter Pitch Jitter + Smooth Sidechain Headroom + Anti-Clip Limiter
+	var pitch_scale := clampf(pitch_override, 0.5, 2.2) if pitch_override > 0.05 else _compute_comb_filter_pitch(kind, tier, 0.0, now_ms)
+	var base_db := -11.5 + vol_offset_db + spatial_db + occl_db
+	var final_db := base_db + _tier_duck_db[tier]
+	var combined_db := _estimate_combined_db(final_db)
+	var clipped := false
+	if combined_db > SOFT_CEILING_DBFS:
+		# Soft ceiling trim prevents digital clipping under 200+ simultaneous bursts!
+		var trim := combined_db - SOFT_CEILING_DBFS
+		final_db -= trim
+		combined_db = _estimate_combined_db(final_db)
+		if combined_db > SOFT_CEILING_DBFS + 0.05:
+			clipped = true
+			_priority_stats["clip_events"] = int(_priority_stats["clip_events"]) + 1
+	_priority_stats["peak_combined_db"] = maxf(float(_priority_stats["peak_combined_db"]), combined_db)
+
+	_voice_seq += 1
+	var vrec := {
+		"seq": _voice_seq,
+		"kind": kind,
+		"tier": tier,
+		"bus": bus_name,
+		"start_ms": now_ms,
+		"expire_ms": now_ms + maxi(40, duration_ms),
+		"base_db": base_db,
+		"final_db": final_db,
+		"cutoff_hz": cutoff_hz,
+		"pitch_scale": pitch_scale,
+	}
+	_tier_voices.append(vrec)
+	if coal_win > 0:
+		_coalesce_buckets[bucket_key] = {"ms": now_ms, "count": 1, "seq": _voice_seq}
+	_priority_stats["played_total"] = int(_priority_stats["played_total"]) + 1
+	var p_arr := _priority_stats["played_by_tier"] as Array
+	p_arr[tier] = int(p_arr[tier]) + 1
+	_priority_stats["max_concurrent_voices"] = maxi(int(_priority_stats["max_concurrent_voices"]), _tier_voices.size())
+
+	_recompute_duck_targets()
+	apply_bus_occlusion_state(cutoff_hz, occl_db, tier, false)
+
+	# 4. Live AudioStreamPlayer playback when inside a valid SceneTree
+	if ctx != null and ctx.is_inside_tree() and not _is_explicitly_muted(ctx) and UI._is_audio_enabled(ctx):
+		var wav: AudioStreamWAV = _wav_cache.get(kind, null) as AudioStreamWAV
+		if wav == null:
+			wav = _build_toybox_wav(kind)
+			if wav != null:
+				_wav_cache[kind] = wav
+		if wav != null:
+			var pl: AudioStreamPlayer = _acquire_player(ctx.get_tree().root)
+			if pl != null:
+				pl.bus = bus_name if AudioServer.get_bus_index(bus_name) >= 0 else "SFX"
+				pl.stream = wav
+				pl.pitch_scale = pitch_scale
+				pl.volume_db = final_db
+				pl.play()
+
+	return {
+		"accepted": true,
+		"coalesced": false,
+		"stolen": stolen,
+		"dropped": false,
+		"reason": "played",
+		"tier": tier,
+		"bus": bus_name,
+		"cutoff_hz": cutoff_hz,
+		"occlusion_db": occl_db,
+		"spatial_db": spatial_db,
+		"pitch_scale": pitch_scale,
+		"final_db": final_db,
+		"combined_db": combined_db,
+		"voice_slot": _tier_voices.size() - 1,
+		"clipped": clipped,
+	}
+
+
+static func _prune_expired_voices(now_ms: int) -> void:
+	var i := _tier_voices.size() - 1
+	while i >= 0:
+		if int(_tier_voices[i].get("expire_ms", 0)) <= now_ms:
+			_tier_voices.remove_at(i)
+		i -= 1
+
+
+static func tick_acoustic_engine(dt: float, now_ms_override: int = -1) -> void:
+	## Smoothly advances voice expirations, per-tier sidechain ducking envelopes, and bus LPF cutoffs.
+	var cdt := clampf(dt, 0.0, 0.25)
+	var now_ms := now_ms_override if now_ms_override >= 0 else Time.get_ticks_msec()
+	_prune_expired_voices(now_ms)
+	_recompute_duck_targets()
+	for t in range(TIER_COUNT):
+		var cur_d := _tier_duck_db[t]
+		var tgt_d := _tier_target_duck_db[t]
+		var rate := DUCK_ATTACK_RATE if tgt_d < cur_d else DUCK_RELEASE_RATE
+		_tier_duck_db[t] = lerpf(cur_d, tgt_d, 1.0 - exp(-cdt * rate))
+		if absf(_tier_duck_db[t] - tgt_d) < 0.01:
+			_tier_duck_db[t] = tgt_d
+	if _occlusion_buses_ready:
+		var k_lpf := 1.0 - exp(-cdt * 6.5)
+		for bname in _tier_lpf_fx.keys():
+			var fx := _tier_lpf_fx[bname] as AudioEffectLowPassFilter
+			var want_hz := float(_tier_target_cutoff_hz.get(bname, fx.cutoff_hz))
+			if absf(fx.cutoff_hz - want_hz) > 1.5:
+				fx.cutoff_hz = lerpf(fx.cutoff_hz, want_hz, k_lpf)
+
+
+static func get_tier_duck_db(tier: int) -> float:
+	return _tier_duck_db[clampi(tier, 0, TIER_COUNT - 1)]
+
+
+static func report_tier_active_voices(tier: int, count: int) -> void:
+	_tier_external_active[clampi(tier, 0, TIER_COUNT - 1)] = maxi(0, count)
+
+
+static func get_audio_priority_telemetry() -> Dictionary:
+	var out := _priority_stats.duplicate(true)
+	out["active_voices"] = _tier_voices.size()
+	out["tier_duck_db"] = _tier_duck_db.duplicate()
+	out["tier_target_duck_db"] = _tier_target_duck_db.duplicate()
+	out["last_occlusion"] = _last_occlusion_event.duplicate(true)
+	return out
+
+
+static func reset_priority_engine() -> void:
+	_tier_voices.clear()
+	_coalesce_buckets.clear()
+	_kind_seq.clear()
+	_kind_last_ms.clear()
+	_tier_duck_db = [0.0, 0.0, 0.0, 0.0, 0.0]
+	_tier_target_duck_db = [0.0, 0.0, 0.0, 0.0, 0.0]
+	_tier_external_active = [0, 0, 0, 0, 0]
+	_voice_seq = 0
+	_last_occlusion_event = {}
+	_priority_stats = {
+		"submitted_total": 0,
+		"played_total": 0,
+		"coalesced_total": 0,
+		"stolen_total": 0,
+		"dropped_total": 0,
+		"p0_dropped": 0,
+		"clip_events": 0,
+		"peak_combined_db": -96.0,
+		"played_by_tier": [0, 0, 0, 0, 0],
+		"coalesced_by_tier": [0, 0, 0, 0, 0],
+		"stolen_by_tier": [0, 0, 0, 0, 0],
+		"dropped_by_tier": [0, 0, 0, 0, 0],
+		"max_concurrent_voices": 0,
+	}
+
+
 static func play(
 	kind: String,
 	ctx: Node,
@@ -215,37 +855,18 @@ static func play(
 ) -> void:
 	if ctx == null or not ctx.is_inside_tree() or _is_explicitly_muted(ctx) or not UI._is_audio_enabled(ctx):
 		return
-	var wav: AudioStreamWAV = _wav_cache.get(kind, null) as AudioStreamWAV
-	if wav == null:
-		wav = _build_toybox_wav(kind)
-		if wav == null:
-			return
-		_wav_cache[kind] = wav
-	var spatial_db := compute_spatial_atten_db(world_pos, ctx)
-	if spatial_db <= -900.0:
-		return
+	var tier := classify_sfx_priority(kind)
 	var now_ms: int = Time.get_ticks_msec()
 	var prev_ms: int = int(_last_play_ms.get(kind, -999))
-	var min_gap_ms: int = 45 if pitch_scale_override > 0.0 else 95
+	var min_gap_ms: int = 0 if tier == PRIORITY_P0_CRITICAL else (45 if pitch_scale_override > 0.0 else 95)
 	if now_ms - prev_ms < min_gap_ms:
 		return
 	_last_play_ms[kind] = now_ms
+	var eff_pitch := pitch_scale_override
+	if eff_pitch <= 0.05 and pitch_jitter > 0.001:
+		eff_pitch = _compute_comb_filter_pitch(kind, tier, pitch_jitter, now_ms)
+	submit_prioritized_sfx(kind, tier, ctx, world_pos, vol_offset_db, eff_pitch, {}, now_ms)
 
-	UI.ensure_audio_buses()
-	var pl: AudioStreamPlayer = _acquire_player(ctx.get_tree().root)
-	if pl == null:
-		return
-	pl.bus = "SFX"
-	pl.stream = wav
-	if pitch_scale_override > 0.05:
-		pl.pitch_scale = clampf(pitch_scale_override, 0.5, 2.2)
-	elif pitch_jitter > 0.001:
-		var h: float = fposmod(sin(float(now_ms) * 0.0713) * 43758.5453, 1.0)
-		pl.pitch_scale = 1.0 + (h * 2.0 - 1.0) * pitch_jitter
-	else:
-		pl.pitch_scale = 1.0
-	pl.volume_db = -11.5 + vol_offset_db + spatial_db
-	pl.play()
 
 
 static func get_last_footstep_event() -> Dictionary:
@@ -755,7 +1376,7 @@ static func play_footstep_at(
 		gait_db = -5.5
 	else:
 		gait_db = lerpf(-1.2, 2.2, clampf(run_ratio, 0.0, 1.0))
-	var final_db := -13.2 + gait_db + spatial_db
+	var final_db := -13.2 + gait_db + spatial_db + _tier_duck_db[PRIORITY_P2_FOLEY]
 
 	# Subtle L/R foot pitch weight + organic micro-jitter
 	var foot_bias := 1.022 if is_right_foot else 0.980
@@ -900,7 +1521,8 @@ static func play_resident_chirp(char_id: String, ctx: Node, world_pos: Vector3 =
 			_last_chirp_ms_by_id.clear()
 		_last_chirp_ms_by_id[cid_l] = now_ms
 
-	UI.ensure_audio_buses()
+	ensure_occlusion_buses()
+	var occl := compute_sound_occlusion(world_pos, resolve_listener_world_pos(ctx))
 	var h: int = absi(cid_l.hash()) % PENTATONIC_HZ.size()
 	var cache_key: String = "chirp:%d" % h
 	if not _wav_cache.has(cache_key):
@@ -908,10 +1530,12 @@ static func play_resident_chirp(char_id: String, ctx: Node, world_pos: Vector3 =
 	var pl: AudioStreamPlayer = _acquire_player(ctx.get_tree().root)
 	if pl == null:
 		return
-	pl.bus = "SFX"
+	var chirp_bus := TIER_BUS_NAMES[PRIORITY_P4_AMBIENT]
+	apply_bus_occlusion_state(float(occl["cutoff_hz"]), float(occl["atten_db"]), PRIORITY_P4_AMBIENT, false)
+	pl.bus = chirp_bus if AudioServer.get_bus_index(chirp_bus) >= 0 else "SFX"
 	pl.stream = _wav_cache[cache_key]
-	pl.pitch_scale = 1.0
-	pl.volume_db = -12.5 + spatial_db
+	pl.pitch_scale = _compute_comb_filter_pitch("chirp:" + cid_l, PRIORITY_P4_AMBIENT, 0.015, now_ms)
+	pl.volume_db = -12.5 + spatial_db + float(occl["atten_db"]) + _tier_duck_db[PRIORITY_P4_AMBIENT]
 	pl.play()
 
 

@@ -34,9 +34,32 @@ const ACTOR_SEP_INDOOR_M: float = 0.56
 const ACTOR_SEP_INDOOR_SEATED_M: float = 0.44
 const ACTOR_SEP_MAX_DY_M: float = 0.85
 
+# Tactile 3C: corner correction / doorway funnel / Coyote fluidity / 140ms move-intent buffer
+const CORNER_NUDGE_MAX_M: float = 0.36
+const CORNER_NUDGE_PROBES_M: Array[float] = [0.12, 0.24, 0.36]
+const COYOTE_LEDGE_SEC: float = 0.120
+const COYOTE_DOOR_SEC: float = 0.150
+const MOVE_INTENT_BUFFER_SEC: float = 0.140
+const PIVOT_BOOST_DURATION_SEC: float = 0.085
+const PIVOT_BOOST_ACCEL_MULT: float = 1.45
+
 var current_velocity_xz: Vector2 = Vector2.ZERO
 var facing_xz: Vector2 = Vector2(0.0, 1.0)
 var food_ecology: Variant = null # Runtime-only binding for G6 gentle food move-speed buff (1.04-1.08)
+
+var coyote_ledge_sec: float = 0.0
+var coyote_door_sec: float = 0.0
+var last_valid_ground_pos: Vector3 = Vector3.ZERO
+var last_door_cell: Vector2i = Vector2i(-1, -1)
+var _pivot_boost_sec: float = 0.0
+var _buffered_move_xz: Vector2 = Vector2.ZERO
+var _buffered_move_run: bool = false
+var _buffered_move_rem_sec: float = 0.0
+var _stat_corner_nudges: int = 0
+var _stat_pivot_snaps: int = 0
+var _stat_coyote_saves: int = 0
+var _stat_move_intents_buffered: int = 0
+var _stat_move_intents_consumed: int = 0
 
 
 func bind_food_ecology(p_food_ecology: Variant) -> void:
@@ -51,6 +74,98 @@ func get_food_speed_multiplier() -> float:
 
 func reset() -> void:
 	current_velocity_xz = Vector2.ZERO
+	coyote_ledge_sec = 0.0
+	coyote_door_sec = 0.0
+	last_door_cell = Vector2i(-1, -1)
+	_pivot_boost_sec = 0.0
+	_buffered_move_xz = Vector2.ZERO
+	_buffered_move_run = false
+	_buffered_move_rem_sec = 0.0
+
+
+func reset_tactile_telemetry() -> void:
+	_stat_corner_nudges = 0
+	_stat_pivot_snaps = 0
+	_stat_coyote_saves = 0
+	_stat_move_intents_buffered = 0
+	_stat_move_intents_consumed = 0
+
+
+func queue_move_intent(dir_xz: Vector2, is_running: bool = false) -> void:
+	## Buffers directional intent inside the 140ms window so recovery exits immediately into responsive movement.
+	_buffered_move_xz = dir_xz.normalized() if dir_xz.length_squared() > 0.001 else Vector2.ZERO
+	_buffered_move_run = is_running
+	_buffered_move_rem_sec = MOVE_INTENT_BUFFER_SEC if _buffered_move_xz.length_squared() > 0.001 else 0.0
+	if _buffered_move_rem_sec > 0.0:
+		_stat_move_intents_buffered += 1
+
+
+func consume_move_intent() -> Dictionary:
+	if _buffered_move_rem_sec <= 0.0 or _buffered_move_xz.length_squared() <= 0.001:
+		return {"valid": false, "dir_xz": Vector2.ZERO, "running": false}
+	var out := {
+		"valid": true,
+		"dir_xz": _buffered_move_xz,
+		"running": _buffered_move_run,
+		"remaining_sec": _buffered_move_rem_sec,
+	}
+	_buffered_move_xz = Vector2.ZERO
+	_buffered_move_rem_sec = 0.0
+	_stat_move_intents_consumed += 1
+	return out
+
+
+func update_coyote_timers(delta: float, near_ledge: bool = false, near_door: bool = false, door_cell: Vector2i = Vector2i(-1, -1)) -> void:
+	var dt := maxf(0.0, delta)
+	if near_ledge:
+		coyote_ledge_sec = COYOTE_LEDGE_SEC
+	else:
+		coyote_ledge_sec = maxf(0.0, coyote_ledge_sec - dt)
+	if near_door:
+		coyote_door_sec = COYOTE_DOOR_SEC
+		if door_cell.x >= 0:
+			last_door_cell = door_cell
+	else:
+		coyote_door_sec = maxf(0.0, coyote_door_sec - dt)
+		if coyote_door_sec <= 0.0:
+			last_door_cell = Vector2i(-1, -1)
+	if _buffered_move_rem_sec > 0.0:
+		_buffered_move_rem_sec = maxf(0.0, _buffered_move_rem_sec - dt)
+		if _buffered_move_rem_sec <= 0.0:
+			_buffered_move_xz = Vector2.ZERO
+	if _pivot_boost_sec > 0.0:
+		_pivot_boost_sec = maxf(0.0, _pivot_boost_sec - dt)
+
+
+func consume_ledge_coyote() -> bool:
+	if coyote_ledge_sec <= 0.0:
+		return false
+	coyote_ledge_sec = 0.0
+	_stat_coyote_saves += 1
+	return true
+
+
+func consume_door_coyote() -> Vector2i:
+	if coyote_door_sec <= 0.0 or last_door_cell.x < 0:
+		return Vector2i(-1, -1)
+	var out := last_door_cell
+	coyote_door_sec = 0.0
+	last_door_cell = Vector2i(-1, -1)
+	_stat_coyote_saves += 1
+	return out
+
+
+func get_tactile_telemetry() -> Dictionary:
+	return {
+		"corner_nudges": _stat_corner_nudges,
+		"pivot_snaps": _stat_pivot_snaps,
+		"coyote_saves": _stat_coyote_saves,
+		"coyote_ledge_active": coyote_ledge_sec > 0.0,
+		"coyote_door_active": coyote_door_sec > 0.0,
+		"move_intents_buffered": _stat_move_intents_buffered,
+		"move_intents_consumed": _stat_move_intents_consumed,
+		"pivot_boost_active": _pivot_boost_sec > 0.0,
+	}
 
 
 static func rotate_dir_smooth(cur_dir: Vector2, want_dir: Vector2, delta: float, base_rate: float = TURN_RATE_RAD_S) -> Vector2:
@@ -195,12 +310,22 @@ func step(
 	var has_input := input_xz.length_squared() > 0.001 and speed_scale > 0.005
 	var want_dir := input_xz.normalized() if input_xz.length_squared() > 0.001 else Vector2.ZERO
 	if want_dir.length_squared() > 0.001:
+		if current_velocity_xz.length_squared() > 0.25 and current_velocity_xz.normalized().dot(want_dir) < -0.34:
+			_pivot_boost_sec = PIVOT_BOOST_DURATION_SEC
+			_stat_pivot_snaps += 1
 		facing_xz = rotate_dir_smooth(facing_xz, want_dir, delta)
 	var target_vel := want_dir * max_spd if has_input else Vector2.ZERO
+	var eff_accel := ACCEL_RATE * (PIVOT_BOOST_ACCEL_MULT if _pivot_boost_sec > 0.0 else 1.0)
 	if has_input:
-		current_velocity_xz = current_velocity_xz.move_toward(target_vel, ACCEL_RATE * delta)
+		current_velocity_xz = current_velocity_xz.move_toward(target_vel, eff_accel * delta)
 	else:
 		current_velocity_xz = current_velocity_xz.move_toward(Vector2.ZERO, DECEL_RATE * delta)
+	if _pivot_boost_sec > 0.0:
+		_pivot_boost_sec = maxf(0.0, _pivot_boost_sec - delta)
+	if _buffered_move_rem_sec > 0.0:
+		_buffered_move_rem_sec = maxf(0.0, _buffered_move_rem_sec - delta)
+		if _buffered_move_rem_sec <= 0.0:
+			_buffered_move_xz = Vector2.ZERO
 
 	var step_xz := current_velocity_xz * delta
 	var step_len_sq := step_xz.length_squared()
@@ -257,6 +382,9 @@ func _resolve_interior_substep(actor: ValleyResidentActor, interior_walk: Varian
 	cands.append(Vector2(0.0, step_xz.y))
 	cands.append(step_xz.rotated(0.56) * 0.88)
 	cands.append(step_xz.rotated(-0.56) * 0.88)
+	var in_nudge := compute_interior_corner_nudge_xz(interior_walk, cur_pos, step_xz)
+	if in_nudge.length_squared() > 0.000001:
+		cands.push_front(in_nudge)
 	for cand: Vector2 in cands:
 		if cand.length_squared() < 0.0000001:
 			continue
@@ -266,10 +394,30 @@ func _resolve_interior_substep(actor: ValleyResidentActor, interior_walk: Varian
 		if not other_actors.is_empty() and find_blocking_actor(actor, cur_pos, cand_p, other_actors, ACTOR_SEP_INDOOR_M, ACTOR_SEP_INDOOR_SEATED_M) != null:
 			continue
 		if bool(interior_walk.call("is_point_walkable", tx, tz, INDOOR_ACTOR_RADIUS_M)):
+			if in_nudge.length_squared() > 0.000001 and cand == in_nudge:
+				_stat_corner_nudges += 1
 			return cand_p
 		if not cur_ok and bool(interior_walk.call("is_point_walkable", tx, tz, 0.12)):
 			return cand_p
 	return cur_pos
+
+
+func compute_interior_corner_nudge_xz(interior_walk: Variant, cur_pos: Vector3, step_xz: Vector2) -> Vector2:
+	## Indoor doorway & furniture corner funnel: smoothly nudges past jambs without relaxing solid radius.
+	var slen := step_xz.length()
+	if interior_walk == null or slen < 0.002:
+		return Vector2.ZERO
+	var fwd := step_xz / slen
+	var perp := Vector2(-fwd.y, fwd.x)
+	for off_m: float in [0.10, 0.20, 0.30]:
+		for sgn: float in [1.0, -1.0]:
+			var px := cur_pos.x + step_xz.x + perp.x * off_m * sgn
+			var pz := cur_pos.z + step_xz.y + perp.y * off_m * sgn
+			if bool(interior_walk.call("is_point_walkable", px, pz, INDOOR_ACTOR_RADIUS_M)):
+				var lat_s := perp * sgn * minf(off_m, slen * 0.92)
+				if bool(interior_walk.call("is_point_walkable", cur_pos.x + lat_s.x, cur_pos.z + lat_s.y, INDOOR_ACTOR_RADIUS_M)):
+					return lat_s
+	return Vector2.ZERO
 
 
 func step_interior(
@@ -550,6 +698,10 @@ func _resolve_tile_safe_move(actor: ValleyResidentActor, tile_map: IsleTileMapSc
 	cands.append(step_xz.rotated(-0.58) * 0.90)
 	cands.append(step_xz.rotated(1.08) * 0.78)
 	cands.append(step_xz.rotated(-1.08) * 0.78)
+	# Tactile 3C: lateral corner-correction / doorway funnel assist when brushing tile corners head-on.
+	var nudge_xz := compute_corner_nudge_xz(tile_map, cur_pos, step_xz, cur_cell)
+	if nudge_xz.length_squared() > 0.000001:
+		cands.push_front(nudge_xz)
 	if not cur_tile_ok and cur_escape_dir.length_squared() > 0.0001:
 		var slen := maxf(step_xz.length(), 0.08)
 		var glide := (step_xz.normalized() * 0.55 + cur_escape_dir * 0.85)
@@ -571,8 +723,34 @@ func _resolve_tile_safe_move(actor: ValleyResidentActor, tile_map: IsleTileMapSc
 			continue
 		if not _accept_solid_move(w3d, cur_solid_ok, cur_clear_r, out_normal_xz, cand_xz, out_p):
 			continue
+		if nudge_xz.length_squared() > 0.000001 and cand_xz == nudge_xz:
+			_stat_corner_nudges += 1
+		last_valid_ground_pos = out_p
 		return out_p
 	return cur_pos
+
+
+func compute_corner_nudge_xz(tile_map: IsleTileMapScript, cur_pos: Vector3, step_xz: Vector2, from_cell: Vector2i) -> Vector2:
+	## Probes perpendicular offsets up to CORNER_NUDGE_MAX_M so players brushing a cliff/corner/door jamb
+	## smoothly slide past instead of halting dead. Strictly preserves tile walkability invariants.
+	var slen := step_xz.length()
+	if tile_map == null or slen < 0.002:
+		return Vector2.ZERO
+	var fwd := step_xz / slen
+	var perp := Vector2(-fwd.y, fwd.x)
+	for off_m: float in CORNER_NUDGE_PROBES_M:
+		for sgn: float in [1.0, -1.0]:
+			var probe_x := cur_pos.x + step_xz.x + perp.x * off_m * sgn
+			var probe_z := cur_pos.z + step_xz.y + perp.y * off_m * sgn
+			if _is_point_walkable_from(tile_map, from_cell, probe_x, probe_z):
+				# Step laterally toward the clear opening while preserving forward feel.
+				var lat_step := perp * sgn * minf(off_m, slen * 0.92)
+				if _is_point_walkable_from(tile_map, from_cell, cur_pos.x + lat_step.x, cur_pos.z + lat_step.y):
+					return lat_step
+				var diag_step := (fwd * 0.35 + perp * sgn * 0.93).normalized() * slen
+				if _is_point_walkable_from(tile_map, from_cell, cur_pos.x + diag_step.x, cur_pos.z + diag_step.y):
+					return diag_step
+	return Vector2.ZERO
 
 
 func _is_point_walkable_from(tile_map: IsleTileMapScript, from_cell: Vector2i, wx: float, wz: float) -> bool:

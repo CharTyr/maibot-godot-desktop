@@ -1750,3 +1750,196 @@ static func _decay_item_list(
 	if spoiled_gift > 0:
 		overflow_count += _deposit_spoiled_safely(arr, spoiled_gift, max_slots, overflow_arr, {"harbor_gift": true, "sell_price_override": 0})
 	return {"changed": changed, "spoiled_count": spoiled_normal + spoiled_gift, "spoiled_names": spoiled_names, "state_changed": state_changed, "overflow_count": overflow_count}
+
+
+# =============================================================================
+# Variant 3 · Hot Custom-Dish Aroma & Weather-Coupled Ecology Chemistry
+# =============================================================================
+
+static func _infer_dish_aroma_tag_and_heat(item_id: String, proc_eval: Dictionary = {}) -> Dictionary:
+	var id_l := item_id.strip_edges().to_lower()
+	var bk := String(proc_eval.get("buff_kind", ""))
+	if not proc_eval.is_empty() and bool(proc_eval.get("ok", false)):
+		match bk:
+			"warm_stride":
+				return {"tag": "savory_broth", "is_hot": true, "emote": "tea"}
+			"sweet_cheer":
+				return {"tag": "sweet_bake", "is_hot": true, "emote": "sparkle"}
+			_:
+				return {"tag": "spiced_comfort", "is_hot": true, "emote": "heart"}
+	if "tea" in id_l or "coffee" in id_l:
+		return {"tag": "floral_tea", "is_hot": true, "emote": "tea"}
+	if "dashi" in id_l or "stew" in id_l or "potage" in id_l or "chowder" in id_l or "risotto" in id_l or "gnocchi" in id_l:
+		return {"tag": "savory_broth", "is_hot": true, "emote": "heart"}
+	if "grilled" in id_l or "seared" in id_l or "ajillo" in id_l or "pie" in id_l:
+		return {"tag": "smoky_grill", "is_hot": true, "emote": "star"}
+	if "tart" in id_l or "pancake" in id_l or "cookie" in id_l or "shortbread" in id_l:
+		return {"tag": "sweet_bake", "is_hot": not ("cookie" in id_l or "shortbread" in id_l), "emote": "sparkle"}
+	if "salad" in id_l or "parfait" in id_l or "jam" in id_l or "jelly" in id_l:
+		return {"tag": "fresh_herb", "is_hot": false, "emote": "happy"}
+	if id_l.begins_with("dish_"):
+		return {"tag": "spiced_comfort", "is_hot": true, "emote": "heart"}
+	return {"tag": "", "is_hot": false, "emote": ""}
+
+
+static func compute_dish_aroma_profile(
+	item_id: String,
+	slot_meta: Dictionary = {},
+	db: IsleContentDBScript = null,
+	variant_str: String = "",
+	weather_id: String = "",
+	is_raining: bool = false,
+	shelter_factor: float = 0.0
+) -> Dictionary:
+	## Computes emergent aroma plume properties for any standard or procedural `pc1|` custom dish.
+	if item_id.is_empty() or item_id == "spoiled_food":
+		return {"ok": false, "reason": "not_aromatic_dish"}
+	var is_custom := IsleProceduralCookingScript.is_procedural_dish(item_id, variant_str, slot_meta)
+	if not is_dish_item(item_id, db) and item_id != "cafe_takeout_coffee" and not is_custom:
+		return {"ok": false, "reason": "not_dish"}
+	var proc_eval: Dictionary = {}
+	if is_custom:
+		var use_dna := variant_str if variant_str.begins_with("pc1|") else String(slot_meta.get("cook_dna", ""))
+		if not use_dna.is_empty():
+			proc_eval = IsleProceduralCookingScript.evaluate_dna(use_dna, db)
+	var base := _infer_dish_aroma_tag_and_heat(item_id, proc_eval)
+	var is_hot := bool(base["is_hot"])
+	var peak := bool(slot_meta.get("peak_season", false)) or bool(slot_meta.get("rare_cut", false))
+	var radius_m := 6.5 if is_hot else 4.2
+	var intensity := 0.92 if is_hot else 0.45
+	var duration_sec := 150.0 if is_hot else 75.0
+	if is_custom:
+		radius_m += 1.2
+		intensity += 0.18
+	if peak:
+		radius_m += 0.85
+		intensity += 0.16
+		duration_sec *= 1.18
+	var rainy := _is_rainy_weather(weather_id, is_raining)
+	var sf := clampf(shelter_factor, 0.0, 1.0)
+	if is_hot and sf >= 0.72:
+		intensity *= 1.22 if rainy else 1.10
+		radius_m *= 1.12
+		duration_sec *= 1.20
+	elif is_hot and rainy and sf < 0.72:
+		radius_m *= 0.68
+		intensity *= 0.78
+		duration_sec *= 0.72
+	return {
+		"ok": true,
+		"dish_id": item_id,
+		"aroma_tag": String(base["tag"]),
+		"is_hot": is_hot,
+		"is_custom": is_custom,
+		"peak_season": peak,
+		"delight_emote": String(base["emote"]),
+		"radius_m": clampf(radius_m, 2.5, 10.5),
+		"intensity": clampf(intensity, 0.2, 1.5),
+		"steam_rate": clampf(intensity * (0.85 if is_hot else 0.0), 0.0, 1.0),
+		"duration_sec": duration_sec,
+		"shelter_factor": sf,
+		"cooked_by": String(slot_meta.get("cooked_by", "clover")),
+		"weather_resonance": "rainy_cozy" if (rainy and is_hot and sf >= 0.72) else ("breezy_fresh" if (not rainy and not is_hot) else "neutral"),
+	}
+
+
+static func build_aroma_plume_for_served_dish(
+	dish_record: Dictionary,
+	world_pos: Vector3,
+	db: IsleContentDBScript = null,
+	weather_id: String = "",
+	is_raining: bool = false,
+	shelter_factor: float = 0.0
+) -> Dictionary:
+	if dish_record.is_empty() or not world_pos.is_finite():
+		return {}
+	var iid := String(dish_record.get("id", dish_record.get("item_id", "")))
+	var var_s := String(dish_record.get("variant", ""))
+	var md: Dictionary = (dish_record.get("meta", {}) as Dictionary) if (dish_record.get("meta") is Dictionary) else {}
+	var prof := compute_dish_aroma_profile(iid, md, db, var_s, weather_id, is_raining, shelter_factor)
+	if not bool(prof.get("ok", false)):
+		return {}
+	prof["world_pos"] = world_pos
+	prof["remaining_sec"] = float(prof["duration_sec"])
+	prof["fade_ratio"] = 1.0
+	return prof
+
+
+static func evaluate_aroma_resident_reaction(
+	aroma_profile: Dictionary,
+	resident_prefs: Dictionary,
+	dist_m: float,
+	is_raining: bool = false,
+	shelter_factor: float = 0.0
+) -> Dictionary:
+	## Deterministic reaction scorer for a nearby resident catching a hot custom dish's aroma.
+	if aroma_profile.is_empty() or dist_m < 0.0:
+		return {"react": false, "reaction_kind": "none", "attraction_score": 0.0, "emote": ""}
+	var eff_rad := float(aroma_profile.get("radius_m", 6.5))
+	if dist_m >= eff_rad:
+		return {"react": false, "reaction_kind": "none", "attraction_score": 0.0, "emote": ""}
+	var u := 1.0 - clampf(dist_m / maxf(0.1, eff_rad), 0.0, 1.0)
+	var falloff := u * u * (3.0 - 2.0 * u)
+	var score := float(aroma_profile.get("intensity", 0.8)) * falloff
+	var tag := String(aroma_profile.get("aroma_tag", ""))
+	var fav_tags: Array = resident_prefs.get("favorite_aromas", []) if (resident_prefs.get("favorite_aromas") is Array) else []
+	var is_fav := fav_tags.has(tag)
+	if is_fav:
+		score *= 1.32
+	if bool(aroma_profile.get("is_custom", false)):
+		score *= 1.15
+	if is_raining and bool(aroma_profile.get("is_hot", false)) and shelter_factor >= 0.72:
+		score *= 1.25
+	var reaction_kind := "none"
+	var emote := String(aroma_profile.get("delight_emote", "happy"))
+	if score >= 0.72:
+		reaction_kind = "rainy_craving" if (is_raining and bool(aroma_profile.get("is_hot", false))) else "cozy_delight"
+		emote = "tea" if reaction_kind == "rainy_craving" else ("heart" if is_fav else emote)
+	elif score >= 0.35:
+		reaction_kind = "aroma_approach"
+	elif score >= 0.14:
+		reaction_kind = "gaze_curiosity"
+	return {
+		"react": reaction_kind != "none",
+		"reaction_kind": reaction_kind,
+		"attraction_score": clampf(score, 0.0, 2.0),
+		"emote": emote,
+		"look_at": true if reaction_kind != "none" else false,
+		"is_favorite": is_fav,
+	}
+
+
+static func compute_outdoor_dish_weather_decay_mult(
+	is_raining: bool,
+	shelter_factor: float,
+	is_hot_dish: bool,
+	weather_id: String = ""
+) -> float:
+	## Unsheltered hot dishes cool & lose aroma faster in rain; roof/eave shelter preserves warmth.
+	var rainy := _is_rainy_weather(weather_id, is_raining)
+	var sf := clampf(shelter_factor, 0.0, 1.0)
+	if not rainy:
+		return 0.95 if sf >= 0.72 else 1.0
+	if is_hot_dish:
+		return 0.85 if sf >= 0.72 else 1.35
+	return 1.0 if sf >= 0.72 else 1.08
+
+
+static func compute_soil_watering_outcome(
+	is_raining: bool,
+	shelter_factor: float,
+	weather_id: String = "",
+	dt_sec: float = 1.0
+) -> Dictionary:
+	var rainy := _is_rainy_weather(weather_id, is_raining)
+	var sf := clampf(shelter_factor, 0.0, 1.0)
+	var blocks_rain := sf >= 0.72
+	var auto_watered := rainy and not blocks_rain
+	var moisture_gain := (1.0 - sf) * maxf(0.0, dt_sec) if auto_watered else 0.0
+	return {
+		"auto_watered": auto_watered,
+		"blocks_rain": blocks_rain,
+		"moisture_gain": moisture_gain,
+		"needs_manual_water": blocks_rain or not rainy,
+	}
+

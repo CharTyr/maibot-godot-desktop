@@ -123,6 +123,12 @@ var _cached_ctrl: Variant = null
 var _cached_ctrl_has_is_running: bool = false
 var _fauna_player_pos: Vector3 = Vector3.INF
 var _fauna_player_running: bool = false
+const ToyboxSfx = preload("res://scripts/valley_toybox_sfx.gd")
+var _indoor_door_open_ratio := 0.0
+var _occlusion_wall_layers: int = 0
+var _occlusion_cliff_layers: int = 0
+var _cached_building_boxes: Array[Dictionary] = []
+var _last_zone_occlusion: Dictionary = {}
 
 
 func _exit_tree() -> void:
@@ -303,16 +309,95 @@ func _apply_acoustic_profile_if_dirty(is_in: bool, open_ratio: float, is_tent: b
 	UITheme.set_ambience_acoustic_profile(is_in, open_ratio, is_tent, is_snow, study_open, immediate)
 
 
+func compute_zone_occlusion_profile(
+	is_in: bool,
+	door_open_ratio: float = 0.0,
+	open_window_ratio: float = 0.0,
+	is_tent: bool = false,
+	is_snow: bool = false,
+	study_open: bool = false,
+	wall_layers: int = 0,
+	cliff_layers: int = 0
+) -> Dictionary:
+	## Unified geometric + zone LPF/dB occlusion profile shared by Ambience and SFX buses.
+	var occl := ToyboxSfx.compute_sound_occlusion(Vector3.INF, Vector3.INF, {
+		"listener_indoor": is_in,
+		"source_indoor": false,
+		"door_open_ratio": door_open_ratio,
+		"open_window_ratio": open_window_ratio,
+		"is_tent": is_tent,
+		"wall_layers": wall_layers,
+		"cliff_layers": cliff_layers,
+	})
+	var target_hz := 5800.0
+	var target_wet := 0.13
+	if is_in:
+		if is_tent:
+			target_hz = lerpf(2750.0, 4200.0, clampf(door_open_ratio, 0.0, 1.0))
+			target_wet = 0.10
+		else:
+			var win_hz := lerpf(2150.0, 3450.0, clampf(open_window_ratio, 0.0, 1.0))
+			target_hz = lerpf(win_hz, 4350.0, clampf(door_open_ratio, 0.0, 1.0))
+			target_wet = lerpf(0.16, 0.12, maxf(clampf(open_window_ratio, 0.0, 1.0), clampf(door_open_ratio, 0.0, 1.0)))
+	elif is_snow:
+		target_hz = 4200.0
+		target_wet = 0.10
+	elif study_open:
+		target_hz = 4500.0
+		target_wet = 0.12
+	if wall_layers > 0:
+		target_hz *= pow(0.68, float(wall_layers))
+	if cliff_layers > 0:
+		target_hz *= pow(0.74, float(cliff_layers))
+	target_hz = clampf(target_hz, ToyboxSfx.OCCL_MIN_CUTOFF_HZ, 5800.0)
+	_last_zone_occlusion = {
+		"cutoff_hz": target_hz,
+		"sfx_cutoff_hz": float(occl["cutoff_hz"]),
+		"atten_db": float(occl["atten_db"]),
+		"reverb_wet": target_wet,
+		"door_open_ratio": clampf(door_open_ratio, 0.0, 1.0),
+		"open_window_ratio": clampf(open_window_ratio, 0.0, 1.0),
+		"wall_layers": wall_layers,
+		"cliff_layers": cliff_layers,
+	}
+	return _last_zone_occlusion.duplicate(true)
+
+
 func sync_isle_indoor_acoustics(
 	p_open_window_ratio: float,
 	p_lit_hearth: bool,
 	p_is_tent: bool = false,
-	p_study_modal: bool = false
+	p_study_modal: bool = false,
+	p_door_open_ratio: float = 0.0,
+	p_wall_layers: int = 0,
+	p_cliff_layers: int = 0
 ) -> void:
 	_indoor_open_window_ratio = clampf(p_open_window_ratio, 0.0, 1.0)
+	_indoor_door_open_ratio = clampf(p_door_open_ratio, 0.0, 1.0)
+	_occlusion_wall_layers = maxi(0, p_wall_layers)
+	_occlusion_cliff_layers = maxi(0, p_cliff_layers)
 	_indoor_lit_hearth = p_lit_hearth
 	_indoor_is_tent = p_is_tent
 	_study_modal_open = p_study_modal
+	ToyboxSfx.set_acoustic_zone_state({
+		"listener_indoor": _is_indoor_now(),
+		"door_open_ratio": _indoor_door_open_ratio,
+		"open_window_ratio": _indoor_open_window_ratio,
+		"is_tent": _indoor_is_tent,
+		"wall_layers": _occlusion_wall_layers,
+		"cliff_layers": _occlusion_cliff_layers,
+		"obstacle_boxes": _cached_building_boxes,
+	})
+	var prof := compute_zone_occlusion_profile(
+		_is_indoor_now(),
+		_indoor_door_open_ratio,
+		_indoor_open_window_ratio,
+		_indoor_is_tent,
+		_weather_now() == SNOW,
+		_study_modal_open,
+		_occlusion_wall_layers,
+		_occlusion_cliff_layers
+	)
 	_apply_acoustic_profile_if_dirty(
 		_is_indoor_now(),
 		_indoor_open_window_ratio,
@@ -321,11 +406,40 @@ func sync_isle_indoor_acoustics(
 		_study_modal_open,
 		false
 	)
+	if UITheme._ambience_lpf_fx != null and (_indoor_door_open_ratio > 0.001 or _occlusion_wall_layers > 0 or _occlusion_cliff_layers > 0):
+		UITheme._ambience_target_cutoff_hz = float(prof["cutoff_hz"])
+
+
+func emit_curiosity_sound_cue(world_pos: Vector3, kind: String = "curiosity_cue", ctx: Node = null) -> Dictionary:
+	## Non-intrusive P1 spatial sound attraction cue with full occlusion & priority handling.
+	var use_ctx: Node = ctx if ctx != null else self
+	var zone_ctx := {
+		"listener_indoor": _is_indoor_now(),
+		"source_indoor": false,
+		"door_open_ratio": _indoor_door_open_ratio,
+		"open_window_ratio": _indoor_open_window_ratio,
+		"is_tent": _indoor_is_tent,
+		"wall_layers": _occlusion_wall_layers,
+		"cliff_layers": _occlusion_cliff_layers,
+		"obstacle_boxes": _cached_building_boxes,
+	}
+	return ToyboxSfx.submit_prioritized_sfx(
+		kind,
+		ToyboxSfx.PRIORITY_P1_DISCOVERY,
+		use_ctx,
+		world_pos,
+		-3.5,
+		-1.0,
+		zone_ctx
+	)
 
 
 func _poll_live_isle_acoustic_context() -> void:
 	if not _isle_climate_active or game == null:
 		_indoor_open_window_ratio = 0.0
+		_indoor_door_open_ratio = 0.0
+		_occlusion_wall_layers = 0
+		_occlusion_cliff_layers = 0
 		_indoor_lit_hearth = false
 		_indoor_is_tent = false
 		_study_modal_open = false
@@ -338,11 +452,13 @@ func _poll_live_isle_acoustic_context() -> void:
 	if _isle_is_indoor:
 		if in_st != null and is_instance_valid(in_st) and bool(in_st.get("is_active")):
 			_indoor_open_window_ratio = float(in_st.call("get_open_window_ratio")) if in_st.has_method("get_open_window_ratio") else (1.0 if bool(in_st.call("has_open_window")) else 0.0)
+			_indoor_door_open_ratio = float(in_st.call("get_open_door_ratio")) if in_st.has_method("get_open_door_ratio") else (1.0 if (in_st.get("door_open") is bool and bool(in_st.get("door_open"))) else 0.0)
 			_indoor_lit_hearth = bool(in_st.call("has_lit_hearth")) if in_st.has_method("has_lit_hearth") else false
 			_indoor_is_tent = bool(in_st.call("is_camp_tent")) if in_st.has_method("is_camp_tent") else false
 		_outdoor_campfire_prox = 0.0
 	else:
 		_indoor_open_window_ratio = 0.0
+		_indoor_door_open_ratio = 0.0
 		_indoor_lit_hearth = false
 		_indoor_is_tent = false
 		var wp_mod: Variant = ik.get("world_props")
@@ -359,6 +475,15 @@ func _poll_live_isle_acoustic_context() -> void:
 				book_open = true
 				break
 	_study_modal_open = book_open
+	ToyboxSfx.set_acoustic_zone_state({
+		"listener_indoor": _isle_is_indoor,
+		"door_open_ratio": _indoor_door_open_ratio,
+		"open_window_ratio": _indoor_open_window_ratio,
+		"is_tent": _indoor_is_tent,
+		"wall_layers": _occlusion_wall_layers,
+		"cliff_layers": _occlusion_cliff_layers,
+		"obstacle_boxes": _cached_building_boxes,
+	})
 
 
 func apply_isle_climate(weather_id: String, season_id: String, is_indoor: bool, solar_h: float = 12.0) -> void:
@@ -523,6 +648,8 @@ func sync_isle_spatial_anchors(anchors: Dictionary) -> void:
 	var nav_grid: Variant = anchors.get("tile_map", anchors.get("terrain_grid", null))
 	if nav_grid == null and game != null:
 		nav_grid = game.get("terrain_grid")
+	_cached_building_boxes = bldg_boxes.duplicate(true)
+	ToyboxSfx.set_acoustic_zone_state({"obstacle_boxes": _cached_building_boxes})
 	fauna.set_environment_obstacles(nav_grid, bldg_boxes)
 	if game != null and game.get("catalog") != null:
 		fauna.set_catalog(game.get("catalog") as ValleyCatalog)
@@ -715,6 +842,7 @@ func _process(delta: float) -> void:
 	advance(dt)
 	_mix(dt)
 	UITheme.tick_audio_bus_smoothing(dt)
+	ToyboxSfx.tick_acoustic_engine(dt)
 
 
 func advance(dt: float) -> void:
@@ -1739,6 +1867,10 @@ func get_status_snapshot() -> Dictionary:
 		"lake_gain": snappedf(lake_gain, 0.001),
 		"hearth_gain": snappedf(hearth_gain, 0.001),
 		"open_window_ratio": snappedf(_indoor_open_window_ratio, 0.001),
+		"door_open_ratio": snappedf(_indoor_door_open_ratio, 0.001),
+		"occlusion_wall_layers": _occlusion_wall_layers,
+		"occlusion_cliff_layers": _occlusion_cliff_layers,
+		"zone_occlusion": _last_zone_occlusion.duplicate(true),
 		"water_pan": snappedf(water_pan, 0.001),
 		"coast_pan": snappedf(coast_pan, 0.001),
 		"background_companion_mode": UITheme.is_background_companion_mode(),

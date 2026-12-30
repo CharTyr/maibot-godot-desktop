@@ -52,7 +52,8 @@ var _split_item_snap: Dictionary = {}
 var _split_qty: int = 1
 var _split_max: int = 1
 var _split_pop_rect: Rect2 = Rect2()
-var _split_btn_rects: Dictionary = {} # minus, plus, q_one, q_half, q_keep1, cancel, confirm
+var _split_btn_rects: Dictionary = {} # minus, plus, slider, confirm
+var _split_slider_dragging: bool = false
 
 # Direct drag-and-drop reordering / stacking / swapping across pocket slots
 var _drag_press_slot: int = -1
@@ -62,7 +63,11 @@ var _drag_press_snap: Dictionary = {}
 var _drag_active: bool = false
 var _drag_pos: Vector2 = Vector2.ZERO
 var _drag_target_slot: int = -1
+var _drag_lift_t: float = 0.0
+var _settle_ghosts: Array[Dictionary] = []
 const DRAG_THRESHOLD_PX: float = 6.0
+const DRAG_LIFT_DUR_S: float = 0.075
+const DRAG_SETTLE_DUR_S: float = 0.11
 
 var _panel_rect: Rect2 = Rect2()
 var _slot_rects: Array[Rect2] = []
@@ -200,6 +205,7 @@ func open_modal() -> void:
 	visible = true
 	_selected_slot = -1
 	_hover_slot = -1
+	_settle_ghosts.clear()
 	_reset_drag()
 	_close_popovers()
 	_layout_dirty = true
@@ -213,6 +219,7 @@ func close_modal() -> void:
 	if not is_open:
 		return
 	is_open = false
+	_settle_ghosts.clear()
 	_reset_drag()
 	_close_popovers()
 	IsleMotionScript.animate_modal_close(self, func() -> void:
@@ -248,12 +255,76 @@ static func _slot_drag_sig(sd: Dictionary) -> String:
 	return "%s|%d|%s" % [String(sd.get("id", "")), int(sd.get("qty", 1)), String(sd.get("variant", ""))]
 
 
+func _sync_process_state() -> void:
+	if not is_open or DisplayServer.get_name() == "headless":
+		set_process(false)
+		return
+	var need := (
+		_pop_animating
+		or (_drag_active and _drag_lift_t < 1.0 and not IsleMotionScript.is_reduced_motion())
+		or (not _settle_ghosts.is_empty())
+	)
+	set_process(need)
+
+
+func _sync_drag_cursor() -> void:
+	if not _drag_active or _drag_press_slot < 0:
+		mouse_default_cursor_shape = Control.CURSOR_ARROW
+		return
+	if _drag_target_slot >= 0 and _drag_target_slot != _drag_press_slot:
+		mouse_default_cursor_shape = Control.CURSOR_CAN_DROP
+		return
+	if _drag_target_slot < 0:
+		var od := _resolve_outside_drop_state(_drag_press_slot, _drag_pos)
+		var od_m := String(od.get("mode", ""))
+		if od_m == "blocked":
+			mouse_default_cursor_shape = Control.CURSOR_FORBIDDEN
+			return
+		if od_m in ["drop", "harbor_drop"]:
+			mouse_default_cursor_shape = Control.CURSOR_CAN_DROP
+			return
+	mouse_default_cursor_shape = Control.CURSOR_DRAG
+
+
+func _current_drag_ghost_pos(src_slot: int) -> Vector2:
+	if src_slot < 0 or src_slot >= _slot_rects.size():
+		return _drag_pos.round()
+	var lift_dy := 0.0 if IsleMotionScript.is_reduced_motion() else roundf(-3.0 * IsleMotionScript.ease_out_ui(_drag_lift_t))
+	return (_slot_rects[src_slot].position + _drag_pos - _drag_press_pos + Vector2(0.0, lift_dy)).round()
+
+
+func _spawn_settle_ghost(sd: Dictionary, from_pos: Vector2, to_slot: int) -> void:
+	if sd.is_empty() or DisplayServer.get_name() == "headless" or IsleMotionScript.is_reduced_motion():
+		return
+	if to_slot < 0 or to_slot >= _slot_rects.size():
+		return
+	var dst_pos := _slot_rects[to_slot].position.round()
+	if from_pos.distance_squared_to(dst_pos) < 4.0:
+		return
+	if _settle_ghosts.size() >= 4:
+		_settle_ghosts.pop_front()
+	_settle_ghosts.append({
+		"id": String(sd.get("id", "")),
+		"variant": String(sd.get("variant", "")),
+		"qty": int(sd.get("qty", 1)),
+		"from_pos": from_pos.round(),
+		"to_pos": dst_pos,
+		"size": _slot_rects[to_slot].size,
+		"elapsed": 0.0,
+	})
+	_sync_process_state()
+
+
 func _reset_drag() -> void:
 	_drag_press_slot = -1
 	_drag_press_sig = ""
 	_drag_press_snap = {}
 	_drag_active = false
 	_drag_target_slot = -1
+	_drag_lift_t = 0.0
+	_split_slider_dragging = false
+	mouse_default_cursor_shape = Control.CURSOR_ARROW
+	_sync_process_state()
 
 
 func _close_popovers() -> void:
@@ -268,9 +339,10 @@ func _close_popovers() -> void:
 	_split_slot = -1
 	_split_item_snap = {}
 	_split_btn_rects.clear()
+	_split_slider_dragging = false
 	_hit_rects_dirty = true
 	_pop_animating = false
-	set_process(false)
+	_sync_process_state()
 
 
 func _start_popover_pop(anchor: Vector2) -> void:
@@ -278,21 +350,38 @@ func _start_popover_pop(anchor: Vector2) -> void:
 	if DisplayServer.get_name() == "headless" or IsleMotionScript.is_reduced_motion():
 		_pop_elapsed = 1.0
 		_pop_animating = false
-		set_process(false)
+		_sync_process_state()
 	else:
 		_pop_elapsed = 0.0
 		_pop_animating = true
-		set_process(true)
+		_sync_process_state()
 
 
 func _process(delta: float) -> void:
-	if not is_open or not _pop_animating:
+	if not is_open:
+		_settle_ghosts.clear()
 		set_process(false)
 		return
-	_pop_elapsed += delta
-	if _pop_elapsed >= IsleMotionScript.POPOVER_DUR_S:
-		_pop_animating = false
-		set_process(false)
+	var dt := maxf(delta, 0.0)
+	if _pop_animating:
+		_pop_elapsed += dt
+		if _pop_elapsed >= IsleMotionScript.POPOVER_DUR_S:
+			_pop_animating = false
+	if _drag_active and _drag_lift_t < 1.0:
+		if IsleMotionScript.is_reduced_motion():
+			_drag_lift_t = 1.0
+		else:
+			_drag_lift_t = minf(1.0, _drag_lift_t + dt / DRAG_LIFT_DUR_S)
+	if not _settle_ghosts.is_empty():
+		var kept: Array[Dictionary] = []
+		for sg in _settle_ghosts:
+			var next_e := float(sg.get("elapsed", 0.0)) + dt
+			if not IsleMotionScript.is_reduced_motion() and next_e < DRAG_SETTLE_DUR_S:
+				var upd := sg.duplicate()
+				upd["elapsed"] = next_e
+				kept.append(upd)
+		_settle_ghosts = kept
+	_sync_process_state()
 	queue_redraw()
 
 
@@ -600,19 +689,26 @@ func _open_split_popover(slot_idx: int, initial_snap: Dictionary = {}) -> void:
 		"plus": Rect2(ix + iw - btn_sq, y1, btn_sq, step_h),
 	}
 	var y2 := y1 + step_h + rgap
-	var cg := 5.0
-	var cw := floorf((iw - cg * 2.0) / 3.0)
-	_split_btn_rects["q_one"] = Rect2(ix, y2, cw, chip_h)
-	_split_btn_rects["q_half"] = Rect2(ix + cw + cg, y2, cw, chip_h)
-	_split_btn_rects["q_keep1"] = Rect2(ix + (cw + cg) * 2.0, y2, iw - (cw + cg) * 2.0, chip_h)
+	_split_btn_rects["slider"] = Rect2(ix, y2, iw, chip_h)
 
 	var y3 := y2 + chip_h + rgap
 	_split_btn_rects["confirm"] = Rect2(ix, y3, iw, foot_h)
 
+	_split_slider_dragging = false
 	_hit_rects_dirty = true
 	_start_popover_pop(sr.get_center())
 	ValleyPocketUiTheme.play_sfx("tab", self)
 	queue_redraw()
+
+
+func _split_qty_at_x(mx: float) -> int:
+	var sr := _split_btn_rects.get("slider", Rect2()) as Rect2
+	if not sr.has_area() or _split_max <= 1:
+		return 1
+	var x0 := sr.position.x + 8.0
+	var span := maxf(1.0, sr.size.x - 16.0)
+	var u := clampf((mx - x0) / span, 0.0, 1.0)
+	return clampi(1 + int(roundf(u * float(_split_max - 1))), 1, _split_max)
 
 
 func _confirm_split_popover() -> void:
@@ -793,6 +889,19 @@ func _gui_input(event: InputEvent) -> void:
 	if event is InputEventMouseMotion:
 		var mm := event as InputEventMouseMotion
 		var mp: Vector2 = mm.position
+		if _split_pop_open and _split_slider_dragging:
+			if (mm.button_mask & MOUSE_BUTTON_MASK_LEFT) == 0:
+				_split_slider_dragging = false
+				queue_redraw()
+				accept_event()
+				return
+			var next_sq := _split_qty_at_x(mp.x)
+			if next_sq != _split_qty:
+				_split_qty = next_sq
+				ValleyPocketUiTheme.play_sfx("tab" if (_split_qty == 1 or _split_qty == _split_max) else "press", self)
+				queue_redraw()
+			accept_event()
+			return
 		if _drag_press_slot >= 0:
 			if (mm.button_mask & MOUSE_BUTTON_MASK_LEFT) == 0:
 				_reset_drag()
@@ -802,10 +911,13 @@ func _gui_input(event: InputEvent) -> void:
 			_drag_pos = mp
 			if not _drag_active and _drag_pos.distance_to(_drag_press_pos) >= DRAG_THRESHOLD_PX:
 				_drag_active = true
+				_drag_lift_t = 1.0 if (DisplayServer.get_name() == "headless" or IsleMotionScript.is_reduced_motion()) else 0.0
 				_close_popovers()
 				ValleyPocketUiTheme.play_sfx("tab", self)
 			_drag_target_slot = _slot_at_point(mp)
 			_hover_slot = _drag_target_slot
+			_sync_drag_cursor()
+			_sync_process_state()
 			queue_redraw()
 			accept_event()
 			return
@@ -831,6 +943,21 @@ func _gui_input(event: InputEvent) -> void:
 			queue_redraw()
 			accept_event()
 			return
+		if _split_pop_open and mb.button_index == MOUSE_BUTTON_LEFT:
+			if mb.pressed and (_split_btn_rects.get("slider", Rect2()) as Rect2).grow(2.0).has_point(mb.position):
+				_split_slider_dragging = true
+				var next_sq := _split_qty_at_x(mb.position.x)
+				if next_sq != _split_qty:
+					_split_qty = next_sq
+				ValleyPocketUiTheme.play_sfx("tab" if (_split_qty == 1 or _split_qty == _split_max) else "press", self)
+				queue_redraw()
+				accept_event()
+				return
+			if not mb.pressed and _split_slider_dragging:
+				_split_slider_dragging = false
+				queue_redraw()
+				accept_event()
+				return
 		# Slots start a drag on press. Only matching releases activate menu and purse keys.
 		var menu_key := _split_pop_open or _popover_open or _bells_pop_open or _bells_bar_rect.has_point(mb.position)
 		if mb.pressed and mb.button_index == MOUSE_BUTTON_LEFT and menu_key and not _kstate.pressed_id.is_empty():
@@ -846,10 +973,16 @@ func _gui_input(event: InputEvent) -> void:
 				var sig_valid := (not expected_sig.is_empty()) and (cur_sig == expected_sig)
 				var dst_s := _slot_at_point(mb.position)
 				var outside_drop := _resolve_outside_drop_state(src_s, mb.position) if (was_drag and sig_valid and dst_s < 0) else {}
+				var ghost_from := _current_drag_ghost_pos(src_s) if was_drag else Vector2.ZERO
+				var dst_prev_sd := _peek_slot(dst_s).duplicate(true) if (was_drag and sig_valid and dst_s >= 0 and dst_s != src_s) else {}
+				var pre_mode := _drag_drop_mode(src_s, dst_s) if (was_drag and sig_valid and dst_s >= 0 and dst_s != src_s) else ""
 				_reset_drag()
 				if was_drag:
 					if sig_valid and dst_s >= 0 and dst_s != src_s:
-						var mode := _drag_drop_mode(src_s, dst_s)
+						var mode := pre_mode
+						_spawn_settle_ghost(drag_snap, ghost_from, dst_s)
+						if mode == "swap" and not dst_prev_sd.is_empty() and src_s >= 0 and src_s < _slot_rects.size():
+							_spawn_settle_ghost(dst_prev_sd, _slot_rects[dst_s].position, src_s)
 						ValleyPocketUiTheme.play_sfx("confirm" if mode == "merge" else "tab", self)
 						_selected_slot = dst_s
 						action_requested.emit("move_slot", src_s, {"target_slot": dst_s, "bound_cid": bound_cid, "bound_control_seq": bound_control_seq, "expected": drag_snap})
@@ -862,10 +995,13 @@ func _gui_input(event: InputEvent) -> void:
 							ValleyPocketUiTheme.play_sfx("confirm", self)
 							action_requested.emit("harbor_drop", src_s, {"keep_open": true, "bound_cid": bound_cid, "bound_control_seq": bound_control_seq, "expected": drag_snap})
 						elif od_mode == "blocked":
+							_spawn_settle_ghost(drag_snap, ghost_from, src_s)
 							ValleyPocketUiTheme.play_sfx("deny", self)
 							var od_toast := String(outside_drop.get("toast", ""))
 							if not od_toast.is_empty():
 								action_requested.emit("drop_blocked_toast", src_s, {"toast": od_toast, "bound_cid": bound_cid, "bound_control_seq": bound_control_seq})
+					elif sig_valid:
+						_spawn_settle_ghost(drag_snap, ghost_from, src_s)
 				elif sig_valid and dst_s == src_s:
 					ValleyPocketUiTheme.play_sfx("press", self)
 					_open_slot_popover(src_s)
@@ -874,6 +1010,8 @@ func _gui_input(event: InputEvent) -> void:
 			return
 		if mb.button_index == MOUSE_BUTTON_RIGHT:
 			if _drag_active or _drag_press_slot >= 0:
+				if _drag_active and _drag_press_slot >= 0:
+					_spawn_settle_ghost(_drag_press_snap, _current_drag_ghost_pos(_drag_press_slot), _drag_press_slot)
 				_reset_drag()
 				queue_redraw()
 			elif _split_pop_open or _popover_open or _bells_pop_open:
@@ -891,15 +1029,6 @@ func _gui_input(event: InputEvent) -> void:
 				ValleyPocketUiTheme.play_sfx("press", self); queue_redraw(); accept_event(); return
 			if (_split_btn_rects.get("plus", Rect2()) as Rect2).has_point(mb.position):
 				_split_qty = mini(_split_max, _split_qty + 1)
-				ValleyPocketUiTheme.play_sfx("press", self); queue_redraw(); accept_event(); return
-			if (_split_btn_rects.get("q_one", Rect2()) as Rect2).has_point(mb.position):
-				_split_qty = 1
-				ValleyPocketUiTheme.play_sfx("press", self); queue_redraw(); accept_event(); return
-			if (_split_btn_rects.get("q_half", Rect2()) as Rect2).has_point(mb.position):
-				_split_qty = clampi((_split_max + 1) / 2, 1, _split_max)
-				ValleyPocketUiTheme.play_sfx("press", self); queue_redraw(); accept_event(); return
-			if (_split_btn_rects.get("q_keep1", Rect2()) as Rect2).has_point(mb.position):
-				_split_qty = _split_max
 				ValleyPocketUiTheme.play_sfx("press", self); queue_redraw(); accept_event(); return
 			if (_split_btn_rects.get("confirm", Rect2()) as Rect2).has_point(mb.position):
 				_confirm_split_popover(); accept_event(); return
@@ -1174,7 +1303,8 @@ func _draw() -> void:
 
 		if is_drag_dst and not drag_mode.is_empty():
 			var ring_col: Color = Color("#42A868") if drag_mode == "merge" else (Color("#E67A45") if drag_mode == "swap" else M.COL_ON_SIDE)
-			M._draw_round_box(self, sr.grow(1.0), Color(ring_col.r, ring_col.g, ring_col.b, 0.14), ring_col, 2, 7)
+			M._draw_round_box(self, sr.grow(1.0), Color(ring_col.r, ring_col.g, ring_col.b, 0.16), ring_col, 2, 7)
+			M._draw_round_box(self, sr.grow(-2.0), Color(1.0, 0.99, 0.95, 0.18), Color(1.0, 0.99, 0.95, 0.85), 1, 5)
 
 	# Bottom-Left Warm Recessed Bells Purse Module (balanced visual weight w/ right meter!)
 	M.draw_lcd_screen(self, _bells_bar_rect, false, false)
@@ -1276,21 +1406,62 @@ func _draw() -> void:
 		M.draw_lcd_screen(self, lcd_q, false, false)
 		M.draw_text(self, f, Vector2(lcd_q.position.x, M.text_baseline_y(lcd_q.position.y, lcd_q.size.y, 12)), "分出 %d" % _split_qty, HORIZONTAL_ALIGNMENT_CENTER, lcd_q.size.x, 12, M.COL_ACCENT_TEXT, true)
 
-		var half_v := clampi(sp_tot / 2, 1, _split_max)
-		for chip_d in [
-			{"k": "q_one", "lbl": "1个", "active": _split_qty == 1},
-			{"k": "q_half", "lbl": "一半", "active": _split_qty == half_v and half_v != 1},
-			{"k": "q_keep1", "lbl": "留1个", "active": _split_qty == _split_max and _split_max != half_v},
-		]:
-			var ck := String(chip_d["k"])
-			var cr := _split_btn_rects.get(ck, Rect2()) as Rect2
-			var c_act := bool(chip_d["active"])
-			M.draw_keycap(self, cr, "mint" if c_act else "normal", _kstate.is_pressed("sp_" + ck), _kstate.is_hovered("sp_" + ck))
-			M.draw_text(self, f, Vector2(cr.position.x, M.text_baseline_y(cr.position.y, cr.size.y, 12)), String(chip_d["lbl"]), HORIZONTAL_ALIGNMENT_CENTER, cr.size.x, 12, M.COL_ON_INK if c_act else M.COL_INK_DEEP)
+		var sl_r := _split_btn_rects.get("slider", Rect2()) as Rect2
+		var sl_mid := roundf(sl_r.get_center().y)
+		var rail_x0 := roundf(sl_r.position.x + 8.0)
+		var rail_x1 := roundf(sl_r.end.x - 8.0)
+		var rail_w := maxf(8.0, rail_x1 - rail_x0)
+		var rail := Rect2(rail_x0, sl_mid - 2.0, rail_w, 4.0)
+		M._draw_round_box(self, rail.grow(1.0), M.COL_METER_TRACK, M.COL_RULE, 1, 2)
+		var frac_s := 0.0 if _split_max <= 1 else clampf(float(_split_qty - 1) / float(_split_max - 1), 0.0, 1.0)
+		var knob_cx := roundf(lerpf(rail_x0, rail_x1, frac_s))
+		if knob_cx > rail.position.x + 0.5:
+			draw_rect(Rect2(rail.position, Vector2(knob_cx - rail.position.x, rail.size.y)), M.COL_METER)
+		draw_rect(Rect2(rail_x0, sl_mid - 5.0, 1.0, 10.0), M.COL_RULE)
+		draw_rect(Rect2(rail_x1 - 1.0, sl_mid - 5.0, 1.0, 10.0), M.COL_RULE)
+		if _split_max >= 3:
+			var mid_x := roundf((rail_x0 + rail_x1) * 0.5)
+			draw_rect(Rect2(mid_x, sl_mid - 4.0, 1.0, 8.0), M.COL_RULE)
+		var kh := minf(sl_r.size.y - 2.0, 20.0)
+		var can_slide := _split_max > 1
+		M.draw_keycap(
+			self,
+			Rect2(knob_cx - 7.0, roundf(sl_mid - kh * 0.5), 14.0, kh),
+			"mint" if can_slide else "locked",
+			can_slide and _split_slider_dragging,
+			can_slide and (_kstate.is_hovered("sp_slider") and not _split_slider_dragging)
+		)
 
 		var r_ok := _split_btn_rects.get("confirm", Rect2()) as Rect2
 		M.draw_icon_keycap(self, r_ok, "check", "确认拆分", "coral", _kstate.is_pressed("sp_confirm"), _kstate.is_hovered("sp_confirm"))
 		draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+
+	# Non-blocking Release / Swap / Cancel Settle Proxies (110ms ease-out integer landing)
+	if not _settle_ghosts.is_empty():
+		for sg in _settle_ghosts:
+			var sg_u := IsleMotionScript.ease_out_ui(clampf(float(sg.get("elapsed", 0.0)) / DRAG_SETTLE_DUR_S, 0.0, 1.0))
+			var sg_pos := (sg["from_pos"] as Vector2).lerp(sg["to_pos"] as Vector2, sg_u).round()
+			var sg_rect := Rect2(sg_pos, sg["size"] as Vector2)
+			var sg_sh := Vector2(roundf(lerpf(2.0, 0.0, sg_u)), roundf(lerpf(5.0, 1.0, sg_u)))
+			M._draw_round_box(self, Rect2(sg_rect.position + sg_sh, sg_rect.size), Color(M.COL_FLOAT_SHADOW.r, M.COL_FLOAT_SHADOW.g, M.COL_FLOAT_SHADOW.b, M.COL_FLOAT_SHADOW.a * (1.0 - 0.55 * sg_u)), Color(0, 0, 0, 0), 0, 9)
+			M._draw_round_box(self, sg_rect, Color("#FFFDF7"), M.COL_ON_SIDE, 2, 9)
+			var sg_id := String(sg.get("id", ""))
+			var sg_var := String(sg.get("variant", ""))
+			var sg_qty := int(sg.get("qty", 1))
+			var sg_thumb := _get_item_thumb(sg_id, sg_var)
+			if sg_thumb != null:
+				M.draw_pixel_thumb(self, sg_thumb, sg_rect.grow(-2.0))
+			else:
+				var sg_def := db.get_item(sg_id) if db != null else {}
+				var sg_ic := M.get_duotone_icon(String(sg_def.get("icon", "leaf_item")), 24, false)
+				if sg_ic != null:
+					draw_texture(sg_ic, Vector2(roundf(sg_rect.position.x + (sg_rect.size.x - 24.0) * 0.5), roundf(sg_rect.position.y + (sg_rect.size.y - 24.0) * 0.5)))
+			if sg_qty > 1:
+				var sg_qs := str(sg_qty)
+				var sg_qw := M.measure_text_px(sg_qs, 12)
+				var sg_qr := Rect2(roundf(sg_rect.end.x - sg_qw - 6.0), roundf(sg_rect.end.y - 14.0), sg_qw + 6.0, 13.0)
+				M._draw_round_box(self, sg_qr, M.COL_SCREEN, M.COL_LINE, 1, 4)
+				M.draw_text(self, f, Vector2(roundf(sg_qr.position.x + 3.0), M.text_baseline_y(sg_qr.position.y, sg_qr.size.y, 12)), sg_qs, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
 
 	# Floating Lifted Item Ghost Following Cursor While Dragging!
 	if _drag_active and _drag_press_slot >= 0 and pockets != null:
@@ -1300,11 +1471,13 @@ func _draw() -> void:
 			var d_var := String(dsd.get("variant", ""))
 			var d_qty := int(dsd.get("qty", 1))
 			var gr := _slot_rects[_drag_press_slot]
-			gr.position = (gr.position + _drag_pos - _drag_press_pos).round()
+			gr.position = _current_drag_ghost_pos(_drag_press_slot)
 			var outside_drop := _resolve_outside_drop_state(_drag_press_slot, _drag_pos) if drag_mode.is_empty() else {}
 			var od_mode_draw := String(outside_drop.get("mode", ""))
 			var ghost_bd := Color("#42A868") if od_mode_draw in ["drop", "harbor_drop"] else (Color("#D9534F") if od_mode_draw == "blocked" else M.COL_ON_SIDE)
-			M._draw_round_box(self, Rect2(gr.position + Vector2(2.0, 5.0), gr.size), M.COL_FLOAT_SHADOW, Color(0, 0, 0, 0), 0, 9)
+			var lift_k := 0.0 if IsleMotionScript.is_reduced_motion() else IsleMotionScript.ease_out_ui(_drag_lift_t)
+			var sh_off := Vector2(roundf(lerpf(2.0, 3.0, lift_k)), roundf(lerpf(4.0, 7.0, lift_k)))
+			M._draw_round_box(self, Rect2(gr.position + sh_off, gr.size), M.COL_FLOAT_SHADOW, Color(0, 0, 0, 0), 0, 9)
 			M._draw_round_box(self, gr, Color("#FFFDF7"), ghost_bd, 2, 9)
 			var d_thumb := _get_item_thumb(d_iid, d_var)
 			if d_thumb != null:

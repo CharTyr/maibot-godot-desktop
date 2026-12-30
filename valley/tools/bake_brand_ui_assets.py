@@ -1502,7 +1502,7 @@ def build_boot_splash_2x(font: PixelTrueTypeFont, robin_48: PixelCanvas) -> Pixe
         cv,
         hx + 20,
         hy + 10,
-        "麦麦谷·MaiValley",
+        "MaiValley",
         hex_rgba("#2F2B25"),
         scale=1,
         spacing_px=1,

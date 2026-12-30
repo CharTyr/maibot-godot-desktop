@@ -72,6 +72,7 @@ var _cand_check: Dictionary = {"ok": false, "reason": "", "label": ""}
 var _shake_t: float = 0.0
 var _pending_conflict_revert: bool = false
 var _undo_stack: Array[Dictionary] = []
+var _redo_stack: Array[Dictionary] = []
 var _undo_room_id: String = ""
 var _pending_op_ctx: Dictionary = {}
 var _guest_pending_req_id: String = ""
@@ -126,6 +127,7 @@ var _floor_btn_r: Rect2 = Rect2()
 var _tr_rect: Rect2 = Rect2()
 var _light_rect := Rect2()
 var _undo_btn_r: Rect2 = Rect2()
+var _redo_btn_r: Rect2 = Rect2()
 var _done_btn_r: Rect2 = Rect2()
 
 var _shelf_rect: Rect2 = Rect2()
@@ -240,7 +242,9 @@ func _push_undo(rec: Dictionary) -> void:
 	var rid := String(rec.get("room_id", stage.room_id if stage != null else "main"))
 	if _undo_room_id != rid:
 		_undo_stack.clear()
+		_redo_stack.clear()
 		_undo_room_id = rid
+	_redo_stack.clear()
 	_undo_stack.append(rec)
 	if _undo_stack.size() > MAX_UNDO:
 		_undo_stack.remove_at(0)
@@ -262,6 +266,7 @@ func open_mode() -> void:
 	_guest_selection_gen += 1
 	_shelf_page = 0
 	_undo_stack.clear()
+	_redo_stack.clear()
 	_undo_room_id = stage.room_id
 	_kstate.reset(self)
 	clear_room_draft_preview()
@@ -291,6 +296,7 @@ func close_mode() -> void:
 	_clear_guest_pending_op()
 	_guest_selection_gen += 1
 	_undo_stack.clear()
+	_redo_stack.clear()
 	_undo_room_id = ""
 	_shelf_card_rects.clear()
 	_shelf_pag_rects.clear()
@@ -306,6 +312,7 @@ func refresh() -> void:
 		return
 	if stage != null and stage.room_id != _undo_room_id:
 		_undo_stack.clear()
+		_redo_stack.clear()
 		_undo_room_id = stage.room_id
 		clear_room_draft_preview()
 	_rebuild_shelf_entries()
@@ -604,6 +611,8 @@ func _rebuild_shelf_entries() -> void:
 	if not guest_co:
 		for si in range(home.storage_items.size()):
 			var st := home.storage_items[si]
+			if IsleHomeScript.is_explicitly_user_locked(st):
+				continue
 			var iid := String(st.get("id", ""))
 			if not _matches_shelf_filter(iid):
 				continue
@@ -621,6 +630,8 @@ func _rebuild_shelf_entries() -> void:
 				continue
 			var sd := _peek_pocket_slot(pi)
 			if sd.is_empty():
+				continue
+			if IsleHomeScript.is_explicitly_user_locked(sd):
 				continue
 			var iid := String(sd.get("id", ""))
 			if not _matches_shelf_filter(iid):
@@ -1375,26 +1386,41 @@ func _commit_stow() -> void:
 		queue_redraw()
 
 
-func _find_source_slot_for_undo(iid: String, var_s: String) -> Dictionary:
+func _find_source_slot_for_undo(iid: String, var_s: String, allow_locked: bool = false) -> Dictionary:
 	if home != null:
 		for si in range(home.storage_items.size() - 1, -1, -1):
 			var st := home.storage_items[si]
+			if not allow_locked and IsleHomeScript.is_explicitly_user_locked(st):
+				continue
 			if String(st.get("id", "")) == iid and String(st.get("variant", "")) == var_s:
 				return {"source": "storage", "source_idx": si}
 	if pockets != null:
 		for pi in range(pockets.slots.size() - 1, -1, -1):
 			var sd := _peek_pocket_slot(pi)
-			if not sd.is_empty() and String(sd.get("id", "")) == iid and String(sd.get("variant", "")) == var_s:
+			if sd.is_empty() or (not allow_locked and IsleHomeScript.is_explicitly_user_locked(sd)):
+				continue
+			if String(sd.get("id", "")) == iid and String(sd.get("variant", "")) == var_s:
 				return {"source": "pocket", "source_idx": pi}
+	if not allow_locked:
+		return _find_source_slot_for_undo(iid, var_s, true)
 	return {}
 
 
 func _remap_undo_uid(old_uid: String, new_uid: String) -> void:
 	if old_uid.is_empty() or new_uid.is_empty() or old_uid == new_uid:
 		return
-	for urec in _undo_stack:
-		if String(urec.get("uid", "")) == old_uid:
-			urec["uid"] = new_uid
+	for stack_ref in [_undo_stack, _redo_stack]:
+		for urec in stack_ref:
+			if String(urec.get("uid", "")) == old_uid:
+				urec["uid"] = new_uid
+			var item_v: Variant = urec.get("item", null)
+			if item_v is Dictionary and String((item_v as Dictionary).get("uid", "")) == old_uid:
+				(item_v as Dictionary)["uid"] = new_uid
+			var st_v: Variant = urec.get("stacked", null)
+			if st_v is Array:
+				for sj_v in (st_v as Array):
+					if sj_v is Dictionary and String((sj_v as Dictionary).get("uid", "")) == old_uid:
+						(sj_v as Dictionary)["uid"] = new_uid
 
 
 func _snapshot_room_uids() -> Dictionary:
@@ -1416,41 +1442,85 @@ func _find_newly_placed_uid(before_uids: Dictionary) -> String:
 	return ""
 
 
-func _trigger_undo() -> void:
+func _trigger_undo(redo: bool = false) -> void:
 	_reset_drag_state(true)
 	_cancel_selection()
-	if _undo_stack.is_empty() or stage == null:
+	var src_stack: Array[Dictionary] = _redo_stack if redo else _undo_stack
+	var dst_stack: Array[Dictionary] = _undo_stack if redo else _redo_stack
+	if src_stack.is_empty() or stage == null:
 		return
 	if stage.room_id != _undo_room_id:
 		_undo_stack.clear()
+		_redo_stack.clear()
 		_undo_room_id = stage.room_id
 		queue_redraw()
 		return
-	var rec: Dictionary = _undo_stack.pop_back() as Dictionary
+	var rec: Dictionary = src_stack.pop_back() as Dictionary
 	var ukind := String(rec.get("undo_kind", rec.get("kind", "")))
 	var rid := String(rec.get("room_id", stage.room_id))
 	if rid != stage.room_id:
 		_undo_stack.clear()
+		_redo_stack.clear()
 		_undo_room_id = stage.room_id
 		queue_redraw()
 		return
 	_pending_op_ctx = {"from_undo": true}
+	var inverse_rec: Dictionary = {}
 	match ukind:
 		"place":
 			var uid := String(rec.get("uid", ""))
-			if not uid.is_empty():
-				interior_op_requested.emit({
-					"kind": "stow",
-					"room_id": rid,
-					"uid": uid,
-					"prefer_pocket": bool(rec.get("prefer_pocket", false)),
-				})
+			if uid.is_empty():
+				_pending_op_ctx.clear()
+				return
+			var saved_main: Dictionary = {}
+			var saved_stacked: Array[Dictionary] = []
+			var r_items := stage.get_room_items()
+			var host_idx := -1
+			for ri in range(r_items.size()):
+				var it := r_items[ri] as Dictionary
+				if String(it.get("uid", "")) == uid:
+					saved_main = it.duplicate(true)
+					host_idx = ri
+					break
+			if saved_main.is_empty():
+				_pending_op_ctx.clear()
+				src_stack.append(rec)
+				ValleyPocketUiTheme.play_sfx("deny", self)
+				queue_redraw()
+				return
+			if host_idx >= 0 and IsleRoomLayoutScript.item_is_table_host(String(saved_main.get("id", "")), db):
+				for cj in IsleHomeScript.surface_indices(r_items, host_idx, db):
+					saved_stacked.append((r_items[cj] as Dictionary).duplicate(true))
+			interior_op_requested.emit({
+				"kind": "stow",
+				"room_id": rid,
+				"uid": uid,
+				"prefer_pocket": bool(rec.get("prefer_pocket", false)),
+			})
+			var still_there := false
+			for it_after_v in stage.get_room_items():
+				if String((it_after_v as Dictionary).get("uid", "")) == uid:
+					still_there = true
+					break
+			if still_there:
+				_pending_op_ctx.clear()
+				src_stack.append(rec)
+				ValleyPocketUiTheme.play_sfx("deny", self)
+				queue_redraw()
+				return
+			inverse_rec = {
+				"undo_kind": "stow",
+				"room_id": rid,
+				"item": saved_main,
+				"stacked": saved_stacked,
+				"prefer_pocket": bool(rec.get("prefer_pocket", false)),
+			}
 		"stow":
 			var main_it := rec.get("item", {}) as Dictionary
 			var src := _find_source_slot_for_undo(String(main_it.get("id", "")), String(main_it.get("variant", "")))
 			if src.is_empty():
 				_pending_op_ctx.clear()
-				_undo_stack.append(rec)
+				src_stack.append(rec)
 				ValleyPocketUiTheme.play_sfx("deny", self)
 				queue_redraw()
 				return
@@ -1468,7 +1538,7 @@ func _trigger_undo() -> void:
 			if restored_main_uid.is_empty():
 				# Table host restore failed (e.g. player standing on cell) — NEVER dump tabletop items onto bare floor!
 				_pending_op_ctx.clear()
-				_undo_stack.append(rec)
+				src_stack.append(rec)
 				ValleyPocketUiTheme.play_sfx("deny", self)
 				queue_redraw()
 				return
@@ -1490,13 +1560,78 @@ func _trigger_undo() -> void:
 					})
 					var restored_st_uid := _find_newly_placed_uid(before_st)
 					_remap_undo_uid(String(sj.get("uid", "")), restored_st_uid)
+			inverse_rec = {
+				"undo_kind": "place",
+				"room_id": rid,
+				"uid": restored_main_uid,
+				"prefer_pocket": bool(rec.get("prefer_pocket", String(src["source"]) == "pocket")),
+			}
+		"move":
+			var m_uid := String(rec.get("uid", ""))
+			var cur_x2 := 0
+			var cur_z2 := 0
+			var cur_rot := 0
+			var found_m := false
+			for it_v in stage.get_room_items():
+				var it := it_v as Dictionary
+				if String(it.get("uid", "")) == m_uid:
+					cur_x2 = int(it.get("x2", 0))
+					cur_z2 = int(it.get("z2", 0))
+					cur_rot = int(it.get("rot", 0))
+					found_m = true
+					break
+			if not found_m:
+				_pending_op_ctx.clear()
+				src_stack.append(rec)
+				ValleyPocketUiTheme.play_sfx("deny", self)
+				queue_redraw()
+				return
+			interior_op_requested.emit({
+				"kind": "move",
+				"room_id": rid,
+				"uid": m_uid,
+				"x2": int(rec.get("x2", cur_x2)),
+				"z2": int(rec.get("z2", cur_z2)),
+				"rot": int(rec.get("rot", cur_rot)),
+			})
+			var move_applied := false
+			for it_after_v in stage.get_room_items():
+				var it_a := it_after_v as Dictionary
+				if String(it_a.get("uid", "")) == m_uid:
+					move_applied = (int(it_a.get("x2", 0)) == int(rec.get("x2", cur_x2)) and int(it_a.get("z2", 0)) == int(rec.get("z2", cur_z2)) and posmod(int(it_a.get("rot", 0)), 360) == posmod(int(rec.get("rot", cur_rot)), 360))
+					break
+			if not move_applied:
+				_pending_op_ctx.clear()
+				src_stack.append(rec)
+				ValleyPocketUiTheme.play_sfx("deny", self)
+				queue_redraw()
+				return
+			inverse_rec = {
+				"undo_kind": "move",
+				"kind": "move",
+				"room_id": rid,
+				"uid": m_uid,
+				"x2": cur_x2,
+				"z2": cur_z2,
+				"rot": cur_rot,
+			}
 		"set_theme":
+			var prev_th := String(stage.current_spec.get("theme", "oak_warm"))
 			interior_op_requested.emit({"kind": "set_theme", "room_id": rid, "theme": String(rec.get("theme", "oak_warm"))})
+			inverse_rec = {"undo_kind": "set_theme", "room_id": rid, "theme": prev_th}
 		"set_floor_pattern":
+			var rd_cur := home.rooms.get(rid, {}) as Dictionary if home != null else {}
+			var prev_fp := int(rd_cur.get("floor_pattern", -1))
 			interior_op_requested.emit({"kind": "set_floor_pattern", "room_id": rid, "floor_pattern": int(rec.get("floor_pattern", -1))})
+			inverse_rec = {"undo_kind": "set_floor_pattern", "room_id": rid, "floor_pattern": prev_fp}
 		_:
 			interior_op_requested.emit(rec)
+	if not inverse_rec.is_empty():
+		dst_stack.append(inverse_rec)
+		if dst_stack.size() > MAX_UNDO:
+			dst_stack.remove_at(0)
 	_pending_op_ctx.clear()
+	_rebuild_shelf_entries()
 	ValleyPocketUiTheme.play_sfx("tab", self)
 	queue_redraw()
 
@@ -1527,16 +1662,18 @@ func _compute_layout() -> void:
 	_theme_btn_r = Rect2(x, ky, th_w, k_h)
 	_floor_btn_r = Rect2(x + th_w + 6.0, ky, fl_w, k_h)
 
-	# 2. Top-Right Lighting Preview | [undo] [check 完成]
+	# 2. Top-Right Lighting Preview | [undo] [redo] [check 完成]
 	var light_w := 80.0 if not is_large else 92.0
 	var undo_w := 24.0 if not is_large else 32.0
+	var redo_w := undo_w
 	var done_w := 28.0 if _is_compact else (60.0 if not is_large else 68.0)
-	var tr_w := 12.0 + light_w + 10.0 + undo_w + 6.0 + done_w
+	var tr_w := 12.0 + light_w + 10.0 + undo_w + 4.0 + redo_w + 6.0 + done_w
 	_tr_rect = Rect2(vs.x - m - tr_w, m, tr_w, top_h)
 	_light_rect = Rect2(_tr_rect.position.x + 6.0, ky, light_w, k_h)
 	var lx := _light_rect.end.x + 10.0
 	_undo_btn_r = Rect2(lx, ky, undo_w, k_h)
-	_done_btn_r = Rect2(_undo_btn_r.end.x + 6.0, ky, done_w, k_h)
+	_redo_btn_r = Rect2(_undo_btn_r.end.x + 4.0, ky, redo_w, k_h)
+	_done_btn_r = Rect2(_redo_btn_r.end.x + 6.0, ky, done_w, k_h)
 
 	# 3. Bottom Centered Merged Storage + Pocket Shelf (labeled tabs unlocked on 640 & 660!)
 	var cell_sz := 44.0 if _is_compact else (46.0 if not is_large else 56.0)
@@ -1590,10 +1727,10 @@ func _compute_layout() -> void:
 	if _mode != "none" and stage != null and not _active_item_id.is_empty():
 		var tray_pad := 5.0 if _is_compact else 7.0
 		var btn_gap := 5.0 if _is_compact else 6.0
-		var w_place := 62.0 if _is_compact else 74.0
-		var w_rot := 62.0 if _is_compact else 74.0
-		var w_stow := 62.0 if _is_compact else 74.0
 		var bh := 26.0 if _is_compact else 30.0
+		var w_place := 62.0 if _is_compact else 74.0
+		var w_rot := bh
+		var w_stow := (62.0 if _is_compact else 74.0) if _mode == "move" else bh
 		var cap_w := tray_pad * 2.0 + w_place + btn_gap + w_rot + btn_gap + w_stow
 		var cap_h := bh + tray_pad * 2.0
 		var cap_x := clampf(roundf((vs.x - cap_w) * 0.5), m, vs.x - m - cap_w)
@@ -1695,6 +1832,7 @@ func _collect_hit_rects() -> Dictionary:
 		"theme": _theme_btn_r,
 		"floor": _floor_btn_r,
 		"undo": _undo_btn_r,
+		"redo": _redo_btn_r,
 		"done": _done_btn_r,
 	}
 	hits["light"] = _light_rect
@@ -1824,7 +1962,11 @@ func _gui_input(event: InputEvent) -> void:
 			close_mode(); accept_event(); return
 		if _undo_btn_r.has_point(mp):
 			if not _is_guest_co_decor():
-				_trigger_undo()
+				_trigger_undo(false)
+			accept_event(); return
+		if _redo_btn_r.has_point(mp):
+			if not _is_guest_co_decor():
+				_trigger_undo(true)
 			accept_event(); return
 		if _light_rect.has_point(mp) and stage != null:
 			stage.set_visual_light_preview(M.next_light_preview(stage.visual_light_preview_idx))
@@ -1842,6 +1984,7 @@ func _gui_input(event: InputEvent) -> void:
 					_clear_guest_pending_op()
 					clear_room_draft_preview()
 					_undo_stack.clear()
+					_redo_stack.clear()
 					_undo_room_id = nxt
 					room_switch_requested.emit(nxt)
 					ValleyPocketUiTheme.play_sfx("tab", self)
@@ -1994,7 +2137,11 @@ func _unhandled_input(event: InputEvent) -> void:
 					get_viewport().set_input_as_handled()
 			KEY_Z:
 				if ((event as InputEventKey).ctrl_pressed or (event as InputEventKey).meta_pressed) and not _is_guest_co_decor() and not _has_guest_pending_op():
-					_trigger_undo()
+					_trigger_undo((event as InputEventKey).shift_pressed)
+					get_viewport().set_input_as_handled()
+			KEY_Y:
+				if ((event as InputEventKey).ctrl_pressed or (event as InputEventKey).meta_pressed) and not _is_guest_co_decor() and not _has_guest_pending_op():
+					_trigger_undo(true)
 					get_viewport().set_input_as_handled()
 			KEY_Q:
 				if player_controller != null and player_controller.get("camera_rig") != null:
@@ -2069,8 +2216,10 @@ func _draw() -> void:
 	M.draw_chassis(self, _tr_rect, true, M.COL_PANEL)
 	M.draw_light_key(self, _light_rect, stage.visual_light_preview_idx, _kstate)
 	M.draw_hairline(self, _undo_btn_r.position.x - 4.0, _undo_btn_r.position.y + 2.0, _undo_btn_r.size.y - 4.0, true, M.COL_LO)
-	var can_undo := not _undo_stack.is_empty()
+	var can_undo := (not _is_guest_co_decor()) and (not _undo_stack.is_empty())
 	M.draw_icon_keycap(self, _undo_btn_r, "undo", "", "normal" if can_undo else "locked", can_undo and _kstate.is_pressed("undo"), can_undo and _kstate.is_hovered("undo"))
+	var can_redo := (not _is_guest_co_decor()) and (not _redo_stack.is_empty())
+	M.draw_icon_keycap(self, _redo_btn_r, "redo", "", "normal" if can_redo else "locked", can_redo and _kstate.is_pressed("redo"), can_redo and _kstate.is_hovered("redo"))
 	M.draw_icon_keycap(self, _done_btn_r, "check", "" if _is_compact else "完成", "mint", _kstate.is_pressed("done"), _kstate.is_hovered("done"))
 
 	# 4. Floating 3-Key Action Tray (ONLY Coral CTA = [check 放这] OR [check 应用]!)
@@ -2079,8 +2228,8 @@ func _draw() -> void:
 		if _mode != "none":
 			var valid_ok := bool(_cand_check.get("ok", false))
 			M.draw_icon_keycap(self, _cap_place_r, "check", "放这", "coral" if valid_ok else "locked", valid_ok and _kstate.is_pressed("cap_place"), valid_ok and _kstate.is_hovered("cap_place"))
-			M.draw_icon_keycap(self, _cap_rot_r, "rotate_45", "旋转", "normal", _kstate.is_pressed("cap_rot"), _kstate.is_hovered("cap_rot"))
-			M.draw_icon_keycap(self, _cap_stow_r, "package" if _mode == "move" else "close", "收回" if _mode == "move" else "取消", "normal", _kstate.is_pressed("cap_stow"), _kstate.is_hovered("cap_stow"))
+			M.draw_icon_keycap(self, _cap_rot_r, "rotate_45", "", "normal", _kstate.is_pressed("cap_rot"), _kstate.is_hovered("cap_rot"))
+			M.draw_icon_keycap(self, _cap_stow_r, "package" if _mode == "move" else "close", "收回" if _mode == "move" else "", "normal", _kstate.is_pressed("cap_stow"), _kstate.is_hovered("cap_stow"))
 		elif not _preview_draft_id.is_empty():
 			var d_title := String(_preview_draft.get("title", "布置草案")).strip_edges()
 			if d_title.is_empty():

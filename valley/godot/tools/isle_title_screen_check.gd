@@ -941,9 +941,9 @@ func _run_all() -> void:
 	var setm = k.ui_root.settings_modal
 	_assert(setm != null and setm.is_open and ts._overlay_covered, "2.5 Settings button opens IsleSettingsModal over Title Screen")
 	_assert(not ResourceLoader.has_cached("res://scripts/isle/agents/isle_resident_gateway.gd"), "2.6 Opening Settings on Title Screen keeps resident gateway uncached")
-	setm.set_active_tab(0)
+	setm.set_active_tab(1)
 	setm._issue_token_for_selected()
-	_assert("进入家园存档" in setm._feedback_text, "2.7 Startup Settings Tab 0 token action shows friendly guard message", setm._feedback_text)
+	_assert("进入家园存档" in setm._feedback_text, "2.7 Startup Settings Tab 1 token action shows friendly guard message", setm._feedback_text)
 	# P2-4: Live Ambience mute/unmute from "off" updates game.nature.muted immediately on Title Screen
 	_assert(FileAccess.file_exists(audio_cfg_path) == had_audio_cfg and (not had_audio_cfg or FileAccess.get_file_as_bytes(audio_cfg_path) == orig_audio_bytes), "Boot, skip and UI sound cues leave audio settings untouched")
 	# Restore the settings after explicitly exercising the persistence controls.

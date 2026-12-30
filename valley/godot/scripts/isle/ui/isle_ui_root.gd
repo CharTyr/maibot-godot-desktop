@@ -69,6 +69,50 @@ const MODAL_DEFS: Dictionary = {
 	"companion_chat_modal": ["res://scripts/isle/ui/isle_companion_chat_modal.gd", "IsleCompanionChatModal"],
 }
 
+## 25 MODAL_DEFS surfaces safe to pause the unseen main-world 3D SubViewport behind
+## (paired with `_character_studio` and `_tabletop_modal` = 27 total paused surfaces;
+## live-world overlays such as camera_mode, onboarding_ui, title_screen, save_manager_modal,
+## decor_ui, outdoor_decor_ui, terraforming_bar, tool_ring_ui, reactions_ui, cabin_shelf_tray,
+## dialogue, context_menu, pentatonic_bar, and harbor_overlay stay strictly UPDATE_ALWAYS).
+const MODAL_3D_PAUSE_WHITELIST: Array[String] = [
+	"woodcraft_studio_modal",
+	"diy_modal",
+	"passport_modal",
+	"renovation_modal",
+	"pocket_modal",
+	"nook_phone",
+	"miles_modal",
+	"map_modal",
+	"critterpedia_modal",
+	"nook_stop_modal",
+	"home_modal",
+	"mailbox_modal",
+	"town_hall_modal",
+	"villager_modal",
+	"gift_picker_modal",
+	"airport_modal",
+	"tailor_modal",
+	"design_modal",
+	"event_modal",
+	"photo_album_modal",
+	"settings_modal",
+	"daily_book",
+	"profile_editor",
+	"companion_chat_modal",
+	"cabin_ledger_modal",
+]
+
+const MODAL_3D_LIVE_WORLD_GUARDS: Array[String] = [
+	"camera_mode",
+	"onboarding_ui",
+	"save_manager_modal",
+	"decor_ui",
+	"outdoor_decor_ui",
+	"tool_ring_ui",
+	"reactions_ui",
+	"cabin_shelf_tray",
+]
+
 signal interact_requested()
 signal nearby_entry_selected(index: int, anchor_screen_pos: Vector2)
 signal world_context_action_selected(action: Dictionary)
@@ -869,6 +913,9 @@ func _ready() -> void:
 
 func _exit_tree() -> void:
 	IsleSave.unregister_web_persist_observer(get_instance_id())
+	var game_host := _resolve_game_host()
+	if game_host != null:
+		game_host.call("set_modal_3d_paused", false)
 
 
 func _on_background_web_persist_confirmed(p_root_dir: String, _slot_id: String) -> void:
@@ -907,6 +954,7 @@ func _bind_idle_process_gate(ci_m: CanvasItem, wake_on_show: bool = false) -> vo
 			ci_m.set_process(false)
 		elif wake_on_show and not _desktop_pet_suspended:
 			ci_m.set_process(true)
+		_sync_modal_3d_pause_state()
 	)
 	if not ci_m.visible:
 		ci_m.set_process(false)
@@ -1835,6 +1883,7 @@ func set_startup_mode(enabled: bool) -> void:
 	var sm = _peek_modal("settings_modal")
 	if sm != null and sm.has_method("set_startup_preview_mode"):
 		sm.call("set_startup_preview_mode", enabled)
+	_sync_modal_3d_pause_state()
 
 
 func set_startup_save_store(store: Variant) -> void:
@@ -1981,6 +2030,7 @@ func set_active_world_map(p_tile_map: Variant, is_tour: bool = false, tour_name:
 	if cm != null:
 		cm.harbor_excursion = _ctx.get("harbor_excursion", null)
 		cm.kernel_ref = _ctx.get("kernel", null)
+	_sync_modal_3d_pause_state()
 
 
 func _sync_pocket_modal_context(pm: Variant) -> void:
@@ -2043,7 +2093,7 @@ func close_all_modals(immediate: bool = false) -> void:
 				m.close_tray()
 		elif k == "nook_phone":
 			if m.is_open:
-				m.close_phone()
+				m.close_phone(immediate or IsleMotionScript.force_immediate_close)
 		elif k == "tool_ring_ui":
 			if m.is_open:
 				m.close_ring()
@@ -2327,6 +2377,7 @@ func close_character_studio(immediate: bool = false) -> void:
 			IsleMotionScript.animate_modal_close(_character_studio, func() -> void:
 				_sync_hud_modal_flags()
 			)
+			_sync_modal_3d_pause_state()
 		return
 	if _character_studio != null and is_instance_valid(_character_studio):
 		IsleMotionScript.cancel_motion(_character_studio, true, false)
@@ -2343,13 +2394,18 @@ func open_cafe(_initial_mode: String = "dine_in") -> void:
 	pass
 
 
+var _terraform_toggle_immediate: bool = false
+
+
 func sync_terraforming_bar(active: bool, target_ok: bool = true) -> void:
+	var use_imm := _terraform_toggle_immediate
+	_terraform_toggle_immediate = false
 	if not active and not has_modal_built("terraforming_bar"):
 		return
 	var want_active := active and not is_any_modal_open() and (dialogue == null or not dialogue.is_open)
 	if hud != null:
 		terraforming_bar.set_roof_cutaway_active(hud.roof_cutaway_active)
-	terraforming_bar.set_bar_state(want_active, target_ok)
+	terraforming_bar.set_bar_state(want_active, target_ok, use_imm)
 
 
 func open_concert(_p_mode: String = "live_concert") -> void:
@@ -2901,6 +2957,7 @@ func run_room_transition(swap_cb: Callable) -> void:
 		_room_wipe_tw.kill()
 	room_wipe_rect.visible = true
 	room_wipe_rect.mouse_filter = Control.MOUSE_FILTER_STOP
+	_sync_modal_3d_pause_state()
 	var reduced := _is_reduced_motion()
 	if not reduced and _room_wipe_mat != null:
 		var asp := _sync_room_wipe_aspect()
@@ -2927,6 +2984,7 @@ func run_room_transition(swap_cb: Callable) -> void:
 			_set_room_wipe_iris_radius(open_r)
 			_room_wipe_active = false
 			_room_wipe_swapped = false
+			_sync_modal_3d_pause_state()
 		)
 	else:
 		_set_room_wipe_iris_mode(0.0)
@@ -2948,6 +3006,7 @@ func run_room_transition(swap_cb: Callable) -> void:
 			room_wipe_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
 			_room_wipe_active = false
 			_room_wipe_swapped = false
+			_sync_modal_3d_pause_state()
 		)
 
 
@@ -2958,6 +3017,7 @@ func pulse_room_reveal() -> void:
 		_room_wipe_tw.kill()
 	room_wipe_rect.visible = true
 	room_wipe_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_sync_modal_3d_pause_state()
 	var reduced := _is_reduced_motion()
 	if not reduced and _room_wipe_mat != null:
 		var asp := _sync_room_wipe_aspect()
@@ -2971,6 +3031,7 @@ func pulse_room_reveal() -> void:
 			room_wipe_rect.visible = false
 			room_wipe_rect.color.a = 0.0
 			_set_room_wipe_iris_radius(open_r)
+			_sync_modal_3d_pause_state()
 		)
 	else:
 		_set_room_wipe_iris_mode(0.0)
@@ -2980,11 +3041,65 @@ func pulse_room_reveal() -> void:
 		_room_wipe_tw.tween_property(room_wipe_rect, "color:a", 0.0, 0.16).set_trans(Tween.TRANS_QUINT).set_ease(Tween.EASE_OUT)
 		_room_wipe_tw.tween_callback(func() -> void:
 			room_wipe_rect.visible = false
+			_sync_modal_3d_pause_state()
 		)
+
+
+func _resolve_game_host() -> Node:
+	var k_v: Variant = _ctx.get("kernel", null)
+	if k_v is Node and is_instance_valid(k_v):
+		var g_v: Variant = (k_v as Node).get("game")
+		if g_v is Node and is_instance_valid(g_v) and (g_v as Node).has_method("set_modal_3d_paused"):
+			return g_v as Node
+	var p := get_parent()
+	if p != null and is_instance_valid(p) and p.has_method("set_modal_3d_paused"):
+		return p
+	return null
+
+
+func _should_pause_main_3d_viewport() -> bool:
+	if _desktop_pet_suspended or startup_mode or _room_wipe_active:
+		return false
+	if room_wipe_rect != null and is_instance_valid(room_wipe_rect) and room_wipe_rect.visible:
+		return false
+	if is_title_screen_open() or is_onboarding_checkin_open():
+		return false
+	if dialogue != null and is_instance_valid(dialogue) and dialogue.is_open:
+		return false
+	var k_v: Variant = _ctx.get("kernel", null)
+	if k_v is Node and is_instance_valid(k_v):
+		if (k_v as Node).has_method("is_multiplayer_active") and bool((k_v as Node).call("is_multiplayer_active")):
+			return false
+		if bool((k_v as Node).get("_startup_select_mode")):
+			return false
+	var atm_v: Variant = _ctx.get("active_tile_map", null)
+	if atm_v != null and atm_v.has_method("is_harbor_bay") and bool(atm_v.call("is_harbor_bay")):
+		return false
+	for live_k in MODAL_3D_LIVE_WORLD_GUARDS:
+		if is_modal_open(live_k):
+			return false
+	if is_tabletop_modal_open() and _tabletop_modal.visible and String(_tabletop_modal.get_meta("_isle_motion_dir", "")) != "close":
+		return true
+	if _character_studio != null and is_instance_valid(_character_studio) and _character_studio.visible and String(_character_studio.get_meta("_isle_motion_dir", "")) != "close":
+		return true
+	for pk in MODAL_3D_PAUSE_WHITELIST:
+		if is_modal_open(pk):
+			var pm = _peek_modal(pk)
+			if pm is CanvasItem and (pm as CanvasItem).visible and String((pm as Object).get_meta("_isle_motion_dir", "")) != "close":
+				return true
+	return false
+
+
+func _sync_modal_3d_pause_state() -> void:
+	var game_host := _resolve_game_host()
+	if game_host == null:
+		return
+	game_host.call("set_modal_3d_paused", _should_pause_main_3d_viewport())
 
 
 func _sync_hud_modal_flags() -> void:
 	if hud == null:
+		_sync_modal_3d_pause_state()
 		return
 	var cm_p = _peek_modal("camera_mode")
 	var cm_capturing := cm_p != null and bool(cm_p.get("_is_capturing"))
@@ -3003,6 +3118,7 @@ func _sync_hud_modal_flags() -> void:
 			harbor_overlay.call("set_polaroid_reveal_active", cm_polaroid_reveal)
 	hud._layout_controls()
 	hud.queue_redraw()
+	_sync_modal_3d_pause_state()
 
 
 func _play_close_sfx() -> void:
@@ -3045,7 +3161,7 @@ func _unhandled_input(event: InputEvent) -> void:
 				_play_close_sfx()
 			get_viewport().set_input_as_handled()
 		return
-	if is_harbor_chat_focused():
+	if is_harbor_chat_focused() or (harbor_overlay != null and harbor_overlay.visible and harbor_overlay.has_method("is_chat_expanded") and harbor_overlay.call("is_chat_expanded") == true):
 		if ke.keycode == KEY_ESCAPE and harbor_overlay != null:
 			harbor_overlay.release_chat_focus()
 			get_viewport().set_input_as_handled()
@@ -3099,7 +3215,9 @@ func _unhandled_input(event: InputEvent) -> void:
 				_play_close_sfx()
 				get_viewport().set_input_as_handled()
 			elif is_modal_open("terraforming_bar"):
+				_terraform_toggle_immediate = true
 				terraform_exit_requested.emit()
+				_terraform_toggle_immediate = false
 				_play_close_sfx()
 				get_viewport().set_input_as_handled()
 			elif is_pentatonic_bar_open():
@@ -3108,7 +3226,9 @@ func _unhandled_input(event: InputEvent) -> void:
 				get_viewport().set_input_as_handled()
 		KEY_B:
 			if not any_modal and not hud.in_interior and not ke.is_command_or_control_pressed():
+				_terraform_toggle_immediate = true
 				build_command.emit("toggle")
+				_terraform_toggle_immediate = false
 				get_viewport().set_input_as_handled()
 		KEY_V:
 			if not any_modal and not ke.is_command_or_control_pressed():

@@ -326,7 +326,7 @@ func _build_child_controls() -> void:
 	_answer_input = _make_line_edit("输入桌内作答…", 48)
 	_answer_input.text_submitted.connect(func(_t: String) -> void: _submit_answer_from_input())
 
-	_studio_title_input = _make_line_edit("输入桌游盒名称", 24)
+	_studio_title_input = _make_line_edit("桌游盒名称", 24)
 	_studio_title_input.text_changed.connect(func(t: String) -> void:
 		if not _draft_box.is_empty():
 			_draft_box["title"] = t.strip_edges()
@@ -1170,7 +1170,7 @@ func _layout_lobby_screen(is_tiny: bool) -> void:
 	var pw := _panel_rect.size.x
 	var ph := _panel_rect.size.y
 
-	var close_w := 56.0 if is_tiny else 66.0
+	var close_w := 26.0
 	_register_hit("close_modal", Rect2(px + pw - pad - close_w, py + pad, close_w, hdr_h))
 
 	var body_y := py + pad + hdr_h + (11.0 if is_tiny else 14.0)
@@ -1187,7 +1187,7 @@ func _layout_lobby_screen(is_tiny: bool) -> void:
 	_register_hit("new_box", Rect2(_lobby_list_rect.position.x + M.SP_8, list_bot_y, _lobby_list_rect.size.x - M.SP_16, btn_h))
 
 	# Left column scrollable list items (Boxes + Active Room Tables)
-	var list_top := _lobby_list_rect.position.y + 24.0
+	var list_top := _lobby_list_rect.position.y + M.SP_8
 	var list_vis_h := maxf(40.0, list_bot_y - M.SP_4 - list_top)
 	var row_h := 34.0 if is_tiny else 40.0
 	var total_rows := _box_list.size() + _room_tables.size()
@@ -1214,7 +1214,7 @@ func _layout_lobby_screen(is_tiny: bool) -> void:
 	var dx := _lobby_detail_rect.position.x + M.SP_8
 	var dw := _lobby_detail_rect.size.x - M.SP_16
 	var sum_s_lay := String(_selected_box_assembled.get("summary", ""))
-	var max_sum_lines := 3 if (not is_tiny and _lobby_detail_rect.size.y >= 260.0) else (2 if _lobby_detail_rect.size.y >= 220.0 else 1)
+	var max_sum_lines := _max_lobby_summary_lines(is_tiny)
 	var sum_lines_lay := M.wrap_text_px(sum_s_lay, dw, 12) if not sum_s_lay.is_empty() else PackedStringArray()
 	var sum_vis_n := mini(max_sum_lines, sum_lines_lay.size())
 	var cur_y := _lobby_detail_rect.position.y + (64.0 if is_tiny else 70.0) + float(maxi(0, sum_vis_n - 1)) * 14.0
@@ -1229,10 +1229,9 @@ func _layout_lobby_screen(is_tiny: bool) -> void:
 			_register_hit("pick_game_%d" % gi, Rect2(dx + float(gi) * (gw + M.SP_4), cur_y, gw, btn_h), {"game_id": String(gd.get("game_id", ""))})
 		cur_y += btn_h + M.SP_8
 
-	# Mode toggle pills (规则模式 / 自由模式 — strictly independent!)
-	var mw := floorf((dw - M.SP_4) * 0.5)
-	_register_hit("mode_rules", Rect2(dx, cur_y, mw, btn_h))
-	_register_hit("mode_free", Rect2(dx + mw + M.SP_4, cur_y, dw - mw - M.SP_4, btn_h))
+	# Single Mode cycle toggle (模式：规则 / 模式：自由 — hit key swaps between mode_free & mode_rules for driver compat!)
+	var mode_toggle_key := "mode_free" if _selected_play_mode == "rules" else "mode_rules"
+	_register_hit(mode_toggle_key, Rect2(dx, cur_y, dw, btn_h))
 	cur_y += btn_h + M.SP_8
 
 	# Optional quick invite peer row when peers exist
@@ -1304,15 +1303,15 @@ func _layout_play_screen(is_tiny: bool) -> void:
 	var pw := _panel_rect.size.x
 	var ph := _panel_rect.size.y
 
-	# Header buttons right-to-left: [离席退桌] --12px detent-- [收起] [说明书]
+	# Header buttons right-to-left: [×] --8px-- [退桌] [说明书]
+	var hide_w := 26.0
 	var leave_w := 56.0 if is_tiny else 68.0
-	var hide_w := 44.0 if is_tiny else 56.0
 	var man_w := 52.0 if is_tiny else 60.0
-	var leave_r := Rect2(px + pw - pad - leave_w, py + pad, leave_w, hdr_h)
-	var hide_r := Rect2(leave_r.position.x - M.SP_12 - hide_w, py + pad, hide_w, hdr_h)
-	var man_r := Rect2(hide_r.position.x - M.SP_4 - man_w, py + pad, man_w, hdr_h)
-	_register_hit("leave_or_end_playtest", leave_r)
+	var hide_r := Rect2(px + pw - pad - hide_w, py + pad, hide_w, hdr_h)
+	var leave_r := Rect2(hide_r.position.x - M.SP_8 - leave_w, py + pad, leave_w, hdr_h)
+	var man_r := Rect2(leave_r.position.x - M.SP_4 - man_w, py + pad, man_w, hdr_h)
 	_register_hit("hide_window", hide_r)
+	_register_hit("leave_or_end_playtest", leave_r)
 	_register_hit("toggle_manual", man_r)
 
 	var body_y := py + pad + hdr_h + (11.0 if is_tiny else 14.0)
@@ -1322,10 +1321,7 @@ func _layout_play_screen(is_tiny: bool) -> void:
 	var board_w := floorf((inner_w - split_g) * (0.52 if is_tiny else 0.56))
 	var cam_h := 20.0
 	var cam_y := body_y
-	var cam_w := floorf((board_w - M.SP_4 * 3.0) / 4.0)
-	for ci in range(3):
-		_register_hit("cam_view_%d" % ci, Rect2(px + pad + float(ci) * (cam_w + M.SP_4), cam_y, cam_w, cam_h), {"idx": ci})
-	_register_hit("cam_reset", Rect2(px + pad + 3.0 * (cam_w + M.SP_4), cam_y, board_w - 3.0 * (cam_w + M.SP_4), cam_h))
+	_register_hit("cam_cycle", Rect2(px + pad, cam_y, minf(board_w, 108.0 if is_tiny else 124.0), cam_h))
 
 	_board_rect = Rect2(px + pad, body_y + cam_h + M.SP_4, board_w, maxf(56.0, body_h - cam_h - M.SP_4))
 	_dock_rect = Rect2(_board_rect.end.x + split_g, body_y, maxf(120.0, px + pw - pad - (_board_rect.end.x + split_g)), body_h)
@@ -1369,7 +1365,7 @@ func _layout_play_screen(is_tiny: bool) -> void:
 		var mw_s := minf(_panel_rect.size.x - 24.0, 420.0)
 		var mh_s := minf(_panel_rect.size.y - 24.0, 260.0)
 		_manual_rect = Rect2(roundf(_panel_rect.get_center().x - mw_s * 0.5), roundf(_panel_rect.get_center().y - mh_s * 0.5), mw_s, mh_s)
-		_register_hit("close_manual", Rect2(_manual_rect.end.x - 58.0, _manual_rect.position.y + 8.0, 50.0, 22.0))
+		_register_hit("close_manual", Rect2(_manual_rect.end.x - 34.0, _manual_rect.position.y + 6.0, 26.0, 24.0))
 		var m_body := _get_manual_body_rect()
 		var manual_s := String(_active_view.get("manual", "轮流行动，率先达成目标获胜。"))
 		var m_lines := M.wrap_text_px(manual_s, maxf(40.0, m_body.size.x - 22.0), 12)
@@ -1383,6 +1379,23 @@ func _layout_play_screen(is_tiny: bool) -> void:
 		_manual_max = 0.0
 		_manual_scroll = 0.0
 		_manual_sb.clear_geometry()
+
+
+func _max_lobby_summary_lines(is_tiny: bool) -> int:
+	var btn_h := 22.0 if is_tiny else M.H_KEY_SM
+	var row2_y := _lobby_detail_rect.end.y - M.SP_8 - btn_h
+	var row1_y := row2_y - M.SP_4 - btn_h
+	var base_y := _lobby_detail_rect.position.y + (64.0 if is_tiny else 70.0)
+	var avail_extra := row1_y - (btn_h * 2.0 + M.SP_8 * 2.0 + 4.0) - base_y
+	return clampi(1 + int(floorf(maxf(0.0, avail_extra) / 14.0)), 1, 4)
+
+
+func _hand_card_height(hd: Dictionary, item_w: float, is_tiny: bool) -> float:
+	var front_txt := String(hd.get("front_text", "")).strip_edges()
+	var inner_w := maxf(40.0, item_w - 14.0)
+	if not front_txt.is_empty() and M.wrap_text_px(front_txt, inner_w, 12).size() >= 2:
+		return 52.0 if is_tiny else 56.0
+	return 38.0 if is_tiny else 44.0
 
 
 func _get_manual_body_rect() -> Rect2:
@@ -1440,21 +1453,22 @@ func _layout_play_dock_items(is_tiny: bool) -> void:
 
 			# Private hand cards
 			var hand: Array = _active_view.get("my_hand", []) as Array if _active_view.get("my_hand") is Array else []
-			var card_h := 38.0 if is_tiny else 44.0
 			for hi in range(hand.size()):
 				var hd := hand[hi] as Dictionary
+				var card_h := _hand_card_height(hd, item_w, is_tiny)
 				var hr := Rect2(cr.position.x, cy, item_w, card_h)
 				if hr.end.y >= cr.position.y and hr.position.y <= cr.end.y:
 					_register_hit("hand_card_%d" % hi, hr.intersection(cr), hd.duplicate(true))
 				cy += card_h + M.SP_4
 				total_h += card_h + M.SP_4
 
-			# Submit answer box if legal
+			# Submit answer box ONLY if legal AND the active game's rules actually listen to answer submission!
 			var has_ans := false
-			for la_a in (_active_view.get("legal_actions", []) as Array):
-				if la_a is Dictionary and String((la_a as Dictionary).get("op", "")) == "submit_answer":
-					has_ans = true
-					break
+			if _active_game_uses_answer_input():
+				for la_a in (_active_view.get("legal_actions", []) as Array):
+					if la_a is Dictionary and String((la_a as Dictionary).get("op", "")) == "submit_answer":
+						has_ans = true
+						break
 			if has_ans:
 				var ans_r := Rect2(cr.position.x, cy, item_w, bh)
 				if ans_r.position.y >= cr.position.y - 2.0 and ans_r.end.y <= cr.end.y + 2.0 and _answer_input != null and not _show_manual_sheet:
@@ -1483,7 +1497,7 @@ func _layout_play_dock_items(is_tiny: bool) -> void:
 
 	elif _play_dock_tab == "free":
 		var free_ops: Array[Dictionary] = [
-			{"id": "free_move", "label": "点选棋子再点格位移动"},
+			{"id": "free_move", "label": "移动棋子"},
 			{"id": "free_draw", "label": "自由摸一张牌"},
 			{"id": "free_reveal", "label": "亮出首张手牌"},
 			{"id": "free_shuffle", "label": "洗牌"},
@@ -1521,9 +1535,9 @@ func _layout_studio_screen(is_tiny: bool) -> void:
 	var ph := _panel_rect.size.y
 
 	var back_w := 56.0 if is_tiny else 66.0
-	var close_w := 44.0 if is_tiny else 52.0
+	var close_w := 26.0
 	_register_hit("close_modal", Rect2(px + pw - pad - close_w, py + pad, close_w, hdr_h))
-	_register_hit("studio_back", Rect2(px + pw - pad - close_w - M.SP_4 - back_w, py + pad, back_w, hdr_h))
+	_register_hit("studio_back", Rect2(px + pw - pad - close_w - M.SP_8 - back_w, py + pad, back_w, hdr_h))
 
 	# 4 Studio tabs (>=5px compact / >=8px desktop breathing clearance below 2px engraved groove at hdr_h + 4..6)
 	var tab_y := py + pad + hdr_h + (11.0 if is_tiny else 14.0)
@@ -2247,6 +2261,57 @@ func get_layout_audit() -> Array[String]:
 	return violations
 
 
+func _active_game_uses_answer_input() -> bool:
+	var box_d: Dictionary = _playtest_box_clone if (_is_playtest_session and not _playtest_box_clone.is_empty()) else _selected_box_assembled
+	if box_d.is_empty():
+		return false
+	var games_v: Variant = box_d.get("games", [])
+	if not (games_v is Array):
+		return false
+	var cur_gid := String(_active_view.get("game_id", _selected_game_id)).strip_edges()
+	var cur_gnm := String(_active_view.get("game_name", "")).strip_edges()
+	var matched_any := false
+	for gv in (games_v as Array):
+		if not (gv is Dictionary):
+			continue
+		var gd := gv as Dictionary
+		if not cur_gid.is_empty() and String(gd.get("game_id", "")) != cur_gid:
+			continue
+		if cur_gid.is_empty() and not cur_gnm.is_empty() and String(gd.get("name", "")) != cur_gnm:
+			continue
+		matched_any = true
+		var rules_v: Variant = gd.get("rules", [])
+		if rules_v is Array:
+			for rv in (rules_v as Array):
+				if rv is Dictionary:
+					var rd := rv as Dictionary
+					var ev_s := String(rd.get("event", rd.get("on", rd.get("trigger", "")))).strip_edges()
+					if ev_s in ["table_answer_submitted", "answer_submitted"]:
+						return true
+	if not matched_any:
+		for gv2 in (games_v as Array):
+			if gv2 is Dictionary and (gv2 as Dictionary).get("rules") is Array:
+				for rv2 in ((gv2 as Dictionary)["rules"] as Array):
+					if rv2 is Dictionary:
+						var rd2 := rv2 as Dictionary
+						var ev2 := String(rd2.get("event", rd2.get("on", rd2.get("trigger", "")))).strip_edges()
+						if ev2 in ["table_answer_submitted", "answer_submitted"]:
+							return true
+	return false
+
+
+func _input(event: InputEvent) -> void:
+	if not is_open or not visible or not _show_manual_sheet:
+		return
+	if event is InputEventKey:
+		var ke := event as InputEventKey
+		if ke.pressed and not ke.echo and ke.keycode == KEY_ESCAPE:
+			_show_manual_sheet = false
+			_compute_layout()
+			queue_redraw()
+			get_viewport().set_input_as_handled()
+
+
 # ==============================================================================
 # Input Handling
 # ==============================================================================
@@ -2330,7 +2395,12 @@ func _gui_input(event: InputEvent) -> void:
 				return
 		if mb.pressed and mb.button_index == MOUSE_BUTTON_LEFT:
 			if not _panel_rect.has_point(mp):
-				close_modal()
+				if _show_manual_sheet:
+					_show_manual_sheet = false
+					_compute_layout()
+					queue_redraw()
+				else:
+					close_modal()
 				accept_event()
 				return
 			_handle_click(mp)
@@ -2379,10 +2449,17 @@ func _handle_click(mp: Vector2) -> void:
 			open_studio("new")
 		"mode_rules":
 			_selected_play_mode = "rules"
+			_compute_layout()
 			queue_redraw()
 		"mode_free":
 			_selected_play_mode = "free"
+			_compute_layout()
 			queue_redraw()
+		"cam_cycle":
+			if board_stage != null:
+				board_stage.rotation_offset = 0.0
+				board_stage.zoom_factor = 1.0
+				board_stage.cycle_view_preset()
 		"open_or_resume":
 			var cancel_lob_tid := String(payload.get("cancel_lobby_tid", "")).strip_edges()
 			if not cancel_lob_tid.is_empty():
@@ -2790,9 +2867,9 @@ func _handle_dynamic_hit(hit_key: String, payload: Dictionary) -> void:
 			_pending_action_kind = "play_card"
 			_pending_card_uid = cuid
 			_pending_card_target_kind = tk
-			_status_banner = "请点选目标（%s）以打出《%s》" % [
-				"落子位" if tk == "stop" else ("棋子" if tk == "piece" else "席位"),
+			_status_banner = "《%s》· 选择%s" % [
 				String(payload.get("name", "")),
+				"落子位" if tk == "stop" else ("棋子" if tk == "piece" else "席位"),
 			]
 			_sync_board_highlights()
 			_compute_layout()
@@ -2809,7 +2886,7 @@ func _handle_dynamic_hit(hit_key: String, payload: Dictionary) -> void:
 		var fid := String(payload.get("id", ""))
 		match fid:
 			"free_move":
-				_status_banner = "在棋盘上点选任意棋子再点目标格位"
+				_status_banner = "选择棋子与目标格位"
 				queue_redraw()
 			"free_draw":
 				_dispatch_game_action({"op": "free_draw_card"})
@@ -3112,11 +3189,10 @@ func _draw_lobby_screen(f: Font) -> void:
 	M.draw_text(self, f, Vector2(px + pad + 22.0, M.text_baseline_y(py + pad, hdr_h, 12)), "棋牌桌游室", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
 	var close_x := (_hit_rects["close_modal"] as Rect2).position.x - M.SP_8 if _hit_rects.has("close_modal") else (_panel_rect.end.x - 80.0)
 	_draw_screen_header_chrome(hdr_h, close_x, px + pad + 22.0 + M.measure_text_px("棋牌桌游室", 12) + M.SP_12)
-	_draw_btn("close_modal", "收起", "normal", "close")
+	_draw_btn("close_modal", "", "normal", "close")
 
 	# Left column: Box library
 	M.draw_lcd_screen(self, _lobby_list_rect, false, true)
-	M.draw_text(self, f, Vector2(_lobby_list_rect.position.x + M.SP_8, _lobby_list_rect.position.y + 16.0), "桌游盒收藏 (%d)" % _box_list.size(), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
 	for bi in range(_box_list.size()):
 		var k := "box_%d" % bi
 		if not _hit_rects.has(k):
@@ -3164,7 +3240,7 @@ func _draw_lobby_screen(f: Font) -> void:
 	M.draw_text(self, f, Vector2(dx, dy + 32.0), M.fit_text_px(credit_s, dw, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
 	var sum_s := String(_selected_box_assembled.get("summary", ""))
 	if not sum_s.is_empty():
-		var max_sum_lines := 3 if (not is_tiny and _lobby_detail_rect.size.y >= 260.0) else (2 if _lobby_detail_rect.size.y >= 220.0 else 1)
+		var max_sum_lines := _max_lobby_summary_lines(is_tiny)
 		var sum_lines := M.wrap_text_px(sum_s, dw, 12)
 		var show_n := mini(max_sum_lines, sum_lines.size())
 		for li in range(show_n):
@@ -3182,8 +3258,8 @@ func _draw_lobby_screen(f: Font) -> void:
 		var active_g := String(gd.get("game_id", "")) == _selected_game_id
 		_draw_btn("pick_game_%d" % gi, String(gd.get("name", "玩法")), "mint" if active_g else "normal")
 
-	_draw_btn("mode_rules", "规则模式", "mint" if _selected_play_mode == "rules" else "normal")
-	_draw_btn("mode_free", "自由模式", "gold" if _selected_play_mode == "free" else "normal")
+	var mode_draw_key := "mode_free" if _selected_play_mode == "rules" else "mode_rules"
+	_draw_cycle_key(mode_draw_key, "模式：自由" if _selected_play_mode == "free" else "模式：规则", "gold" if _selected_play_mode == "free" else "mint")
 
 	for pi in range(mini(_invitable_peers.size(), 2)):
 		var pk := "invite_peer_%d" % pi
@@ -3233,15 +3309,13 @@ func _draw_play_screen(f: Font) -> void:
 	_draw_screen_header_chrome(M.H_KEY_SM, left_lim, px + pad + 22.0 + M.measure_text_px(fit_hdr, 12) + M.SP_12)
 
 	_draw_btn("toggle_manual", "说明书", "gold" if _show_manual_sheet else "normal", "book")
-	_draw_btn("hide_window", "收起", "normal", "close")
 	_draw_btn("leave_or_end_playtest", "回工坊" if _is_playtest_session else "退桌", "normal", "chevron_left" if _is_playtest_session else "logout")
+	_draw_btn("hide_window", "", "normal", "close")
 
-	# Camera preset strip buttons drawn on panel (top-left of board)
+	# Single camera cycle toggle (top-left of board; also resets orbit/zoom)
 	var cam_labels := ["斜视", "正面", "俯视"]
-	var cur_vi := board_stage.view_idx if board_stage != null else 0
-	for ci in range(3):
-		_draw_btn("cam_view_%d" % ci, cam_labels[ci], "mint" if ci == cur_vi else "normal")
-	_draw_btn("cam_reset", "复位", "normal")
+	var cur_vi := clampi(board_stage.view_idx if board_stage != null else 0, 0, cam_labels.size() - 1)
+	_draw_cycle_key("cam_cycle", "视角：" + cam_labels[cur_vi], "normal")
 
 	# Right dock
 	M.draw_lcd_screen(self, _dock_rect, false, true)
@@ -3304,19 +3378,34 @@ func _draw_play_dock_content(f: Font) -> void:
 					cy += M.H_KEY_SM + M.SP_4
 					sk_i += 1
 			var hand: Array = _active_view.get("my_hand", []) as Array if _active_view.get("my_hand") is Array else []
-			var card_h := 38.0 if _is_compact else 44.0
+			var is_tiny_play := (_tier == M.TIER_TINY)
 			if hand.is_empty() and sk_i == 0:
 				M.draw_text(self, f, Vector2(cr.position.x + 4.0, cr.position.y + 18.0), "当前无手牌", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
 			for hi in range(hand.size()):
+				var hd := hand[hi] as Dictionary
+				var card_h := _hand_card_height(hd, item_w, is_tiny_play)
 				var hk := "hand_card_%d" % hi
 				if _hit_rects.has(hk):
 					var hr: Rect2 = _hit_rects[hk] as Rect2
-					var hd := hand[hi] as Dictionary
 					var is_sel_c := String(hd.get("card_uid", "")) == _pending_card_uid
 					var face := M.draw_tinted_keycap(self, hr, Color("#F4ECD8") if not is_sel_c else M.COL_ON, _kstate.is_pressed(hk), _kstate.is_hovered(hk))
-					M.draw_text(self, f, Vector2(face.position.x + 6.0, face.position.y + 14.0), M.fit_text_px(String(hd.get("name", "卡牌")), face.size.x - 12.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
-					if face.size.y >= 28.0:
-						M.draw_text(self, f, Vector2(face.position.x + 6.0, face.end.y - 3.0), M.fit_text_px(String(hd.get("front_text", "")), face.size.x - 12.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP if is_sel_c else M.COL_SCREEN_DIM)
+					var inner_w := maxf(40.0, face.size.x - 12.0)
+					if face.size.y >= 16.0:
+						M.draw_text(self, f, Vector2(face.position.x + 6.0, face.position.y + 13.0), M.fit_text_px(String(hd.get("name", "卡牌")), inner_w, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
+					var front_txt := String(hd.get("front_text", "")).strip_edges()
+					if not front_txt.is_empty() and face.size.y >= 28.0:
+						var f_col := M.COL_INK_DEEP if is_sel_c else M.COL_SCREEN_DIM
+						var f_lines := M.wrap_text_px(front_txt, inner_w, 12)
+						if face.size.y >= 44.0 and f_lines.size() >= 2:
+							M.draw_text(self, f, Vector2(face.position.x + 6.0, face.position.y + 28.0), String(f_lines[0]), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, f_col)
+							var l2 := String(f_lines[1])
+							if f_lines.size() > 2:
+								for ri_c in range(2, f_lines.size()):
+									l2 += String(f_lines[ri_c])
+								l2 = M.fit_text_px(l2, inner_w, 12)
+							M.draw_text(self, f, Vector2(face.position.x + 6.0, face.end.y - 3.0), l2, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, f_col)
+						else:
+							M.draw_text(self, f, Vector2(face.position.x + 6.0, face.end.y - 3.0), M.fit_text_px(front_txt, inner_w, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, f_col)
 				cy += card_h + M.SP_4
 			if _hit_rects.has("submit_answer"):
 				_draw_btn("submit_answer", "提交", "mint")
@@ -3391,7 +3480,7 @@ func _draw_play_dock_content(f: Font) -> void:
 func _draw_manual_overlay(f: Font) -> void:
 	M.draw_chassis(self, _manual_rect, true, M.COL_PANEL)
 	M.draw_text(self, f, Vector2(_manual_rect.position.x + 12.0, _manual_rect.position.y + 22.0), "玩法说明书", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
-	_draw_btn("close_manual", "关闭", "normal")
+	_draw_btn("close_manual", "", "normal", "close")
 	var body_r := _get_manual_body_rect()
 	M.draw_lcd_screen(self, body_r, false, false)
 	var manual_s := String(_active_view.get("manual", "轮流行动，率先达成目标获胜。"))
@@ -3411,13 +3500,13 @@ func _draw_studio_screen(f: Font) -> void:
 	var pad := M.SP_8 if _is_compact else M.SP_12
 	var px := _panel_rect.position.x
 	var py := _panel_rect.position.y
-	var title_s := "二创工坊（署名不可改）" if _studio_mode == "remix" else ("编辑桌游盒" if _studio_mode == "edit" else "新建桌游盒")
+	var title_s := "二创工坊" if _studio_mode == "remix" else ("编辑桌游盒" if _studio_mode == "edit" else "新建桌游盒")
 	M.draw_rainbow_emblem(self, Vector2(px + pad, roundf(py + pad + (M.H_KEY_SM - 12.0) * 0.5)), 10.0)
 	M.draw_text(self, f, Vector2(px + pad + 22.0, M.text_baseline_y(py + pad, M.H_KEY_SM, 12)), title_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
 	var back_x := (_hit_rects["studio_back"] as Rect2).position.x - M.SP_8 if _hit_rects.has("studio_back") else (_panel_rect.end.x - 140.0)
 	_draw_screen_header_chrome(M.H_KEY_SM, back_x, px + pad + 22.0 + M.measure_text_px(title_s, 12) + M.SP_12)
 	_draw_btn("studio_back", "回大厅", "normal", "chevron_left")
-	_draw_btn("close_modal", "收起", "normal", "close")
+	_draw_btn("close_modal", "", "normal", "close")
 
 	for td in STUDIO_TABS:
 		var tid := String(td["id"])

@@ -471,6 +471,11 @@ class _StudioStyleCanvas extends Control:
 	var items: Array[Dictionary] = [] # [{id, rect, kind, payload, ...}]
 	var hit_map: Dictionary = {}
 	var ratio_dragging := false
+	var _ratio_knob_t: float = -1.0
+	var _ratio_from_t: float = -1.0
+	var _ratio_anim_t: float = 1.0
+	var _last_seen_ratio: int = -1
+	const RATIO_GLIDE_DUR_S: float = 0.09
 
 	func _init(p_owner: PanelContainer) -> void:
 		owner_studio = p_owner
@@ -479,6 +484,7 @@ class _StudioStyleCanvas extends Control:
 		custom_minimum_size = Vector2(220.0, 176.0)
 		mouse_filter = Control.MOUSE_FILTER_STOP
 		texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+		set_process(false)
 
 	func _add_item(id: String, r: Rect2, kind: String, payload: Variant = null, extra: Dictionary = {}) -> void:
 		var d: Dictionary = {"id": id, "rect": r, "kind": kind, "payload": payload}
@@ -985,10 +991,53 @@ class _StudioStyleCanvas extends Control:
 				best = i
 		return best
 
+	func _stop_x_at(stops: Array[float], t: float) -> float:
+		if stops.is_empty():
+			return 0.0
+		var cl := clampf(t, 0.0, float(stops.size() - 1))
+		var i0 := int(floorf(cl))
+		var i1 := mini(stops.size() - 1, i0 + 1)
+		return lerpf(stops[i0], stops[i1], cl - float(i0))
+
+	func _kick_ratio_glide(prev_idx: int, next_idx: int) -> void:
+		_last_seen_ratio = next_idx
+		if prev_idx == next_idx or not is_visible_in_tree() or DisplayServer.get_name() == "headless" or IsleMotionScript.is_reduced_motion():
+			_ratio_knob_t = float(next_idx)
+			_ratio_from_t = _ratio_knob_t
+			_ratio_anim_t = 1.0
+			set_process(false)
+			return
+		_ratio_from_t = _ratio_knob_t if _ratio_knob_t >= 0.0 else float(prev_idx)
+		_ratio_anim_t = 0.0
+		set_process(true)
+
+	func _process(delta: float) -> void:
+		if not is_visible_in_tree() or DisplayServer.get_name() == "headless" or IsleMotionScript.is_reduced_motion():
+			_ratio_anim_t = 1.0
+			set_process(false)
+			queue_redraw()
+			return
+		_ratio_anim_t = minf(1.0, _ratio_anim_t + maxf(delta, 0.0) / RATIO_GLIDE_DUR_S)
+		queue_redraw()
+		if _ratio_anim_t >= 1.0:
+			set_process(false)
+
 	func _draw_ratio_slider(f: Font, dy: float, cur: int) -> void:
 		var track := _ratio_track()
 		track.position.y += dy
 		var stops := _ratio_stops(track)
+		if _last_seen_ratio < 0 or _ratio_knob_t < 0.0:
+			_last_seen_ratio = cur
+			_ratio_knob_t = float(cur)
+			_ratio_from_t = float(cur)
+			_ratio_anim_t = 1.0
+		elif cur != _last_seen_ratio:
+			_kick_ratio_glide(_last_seen_ratio, cur)
+		var draw_t := float(cur)
+		if _ratio_anim_t < 1.0 and _ratio_from_t >= 0.0 and not IsleMotionScript.is_reduced_motion():
+			draw_t = lerpf(_ratio_from_t, float(cur), IsleMotionScript.ease_out_ui(_ratio_anim_t))
+		_ratio_knob_t = draw_t
+		var draw_x := roundf(_stop_x_at(stops, draw_t))
 		var hovered := false
 		for it in items:
 			if String(it["kind"]) == "ratio":
@@ -996,18 +1045,23 @@ class _StudioStyleCanvas extends Control:
 		var mid := roundf(track.get_center().y)
 		var rail := Rect2(stops[0], mid - 2.0, stops.back() - stops[0], 4.0)
 		M._draw_round_box(self, rail.grow(1.0), M.COL_METER_TRACK, M.COL_RULE, 1, 2)
-		draw_rect(Rect2(rail.position, Vector2(stops[cur] - rail.position.x, rail.size.y)), M.COL_METER)
+		if draw_x > rail.position.x:
+			draw_rect(Rect2(rail.position, Vector2(draw_x - rail.position.x, rail.size.y)), M.COL_METER)
 		for i in stops.size():
-			if i != cur:
-				draw_rect(Rect2(stops[i] - 1.0, mid - 5.0, 2.0, 10.0), M.COL_METER if i < cur else M.COL_LO)
+			if absf(stops[i] - draw_x) > 4.0:
+				draw_rect(Rect2(stops[i] - 1.0, mid - 5.0, 2.0, 10.0), M.COL_METER if stops[i] <= draw_x else M.COL_LO)
 		var knob_h := minf(track.size.y - 4.0, 20.0)
-		M.draw_keycap(self, Rect2(stops[cur] - 7.0, roundf(mid - knob_h * 0.5), 14.0, knob_h), "mint", ratio_dragging, hovered and not ratio_dragging)
+		M.draw_keycap(self, Rect2(draw_x - 7.0, roundf(mid - knob_h * 0.5), 14.0, knob_h), "mint", ratio_dragging, hovered and not ratio_dragging)
 		M.draw_text(self, f, Vector2(track.end.x + 6.0, M.text_baseline_y(track.position.y, track.size.y, 12)), String(P.OPTIONS["ratio"][cur]), HORIZONTAL_ALIGNMENT_LEFT, RATIO_VALUE_W, 12, M.COL_ACCENT_TEXT)
 
 	func _notification(what: int) -> void:
-		if what == NOTIFICATION_VISIBILITY_CHANGED and not is_visible_in_tree() and ratio_dragging:
-			ratio_dragging = false
-			owner_studio.call("_end_ratio_drag")
+		if what == NOTIFICATION_VISIBILITY_CHANGED and not is_visible_in_tree():
+			_last_seen_ratio = -1
+			_ratio_anim_t = 1.0
+			set_process(false)
+			if ratio_dragging:
+				ratio_dragging = false
+				owner_studio.call("_end_ratio_drag")
 
 	func _cur_ratio() -> int:
 		var bk: Variant = owner_studio.get("book")
@@ -1543,10 +1597,23 @@ func _ready() -> void:
 	_on_visibility_changed()
 
 
+func _sync_stage_renderer_parity() -> void:
+	var is_gl_compat := RenderingServer.get_current_rendering_method() == "gl_compatibility"
+	if cam != null and cam.environment != null:
+		cam.environment.ambient_light_energy = 0.52 * (0.05 if is_gl_compat else 1.0)
+	if stage_ctrl != null and stage_ctrl.get("post") != null:
+		var post_mesh := stage_ctrl.get("post") as MeshInstance3D
+		if post_mesh != null and post_mesh.material_override is ShaderMaterial:
+			var sm := post_mesh.material_override as ShaderMaterial
+			sm.set_shader_parameter("hd2d_enabled", false)
+			sm.set_shader_parameter("turbo_mode", false)
+
+
 func _on_visibility_changed() -> void:
 	if view != null:
 		view.render_target_update_mode = SubViewport.UPDATE_ALWAYS if visible else SubViewport.UPDATE_DISABLED
 	if visible:
+		_sync_stage_renderer_parity()
 		_update_camera()
 		if _board != null:
 			_board.recalc_bounds(_uv)
@@ -1580,8 +1647,6 @@ func _context_title() -> String:
 
 
 func _context_hint() -> String:
-	if _source_tag == "onboarding":
-		return "全服饰选搭" if _allow_full_wardrobe else "初始衣橱"
 	return ""
 
 
@@ -1689,6 +1754,7 @@ func _build_ui() -> void:
 	display.gui_input.connect(_on_stage_gui_input)
 	display.resized.connect(_update_camera)
 	stage_ctrl.prepare(view, cam, display)
+	_sync_stage_renderer_parity()
 
 	_stage_overlay = _StageOverlay.new(self)
 	_stage_frame = _StageBezel.new(display, _stage_overlay)
@@ -1742,15 +1808,13 @@ func _build_ui() -> void:
 	_root_col.add_child(_foot_row)
 
 	_name_lbl = Label.new()
-	_name_lbl.text = "名字"
-	_name_lbl.add_theme_font_override("font", M.get_body_font())
-	_name_lbl.add_theme_font_size_override("font_size", 12)
-	_name_lbl.add_theme_color_override("font_color", M.COL_INK)
-	_name_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_name_lbl.text = ""
+	_name_lbl.visible = false
 	_foot_row.add_child(_name_lbl)
 
 	name_input = LineEdit.new()
 	name_input.text = "麦麦"
+	name_input.placeholder_text = "称呼"
 	name_input.max_length = 12
 	name_input.custom_minimum_size = Vector2(92, 26)
 	name_input.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST

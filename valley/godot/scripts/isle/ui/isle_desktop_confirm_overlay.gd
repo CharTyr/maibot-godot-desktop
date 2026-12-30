@@ -200,7 +200,7 @@ func _compute_layout() -> void:
 	var foot_y := py + ph - pad - foot_h
 	var btn_w := 92.0 if not is_desk else 108.0
 	_confirm_rect = Rect2(px + pw - pad - btn_w, foot_y, btn_w, foot_h)
-	_cancel_rect = Rect2(_confirm_rect.position.x - M.SP_8 - btn_w, foot_y, btn_w, foot_h)
+	_cancel_rect = Rect2()
 
 	var prev_y := py + pad + hdr_h + M.SP_8
 	var hint_h := 18.0
@@ -211,7 +211,6 @@ func _compute_layout() -> void:
 func _collect_hit_rects() -> Dictionary:
 	return {
 		"close": _close_rect,
-		"cancel": _cancel_rect,
 		"confirm": _confirm_rect,
 	}
 
@@ -243,7 +242,7 @@ func _gui_input(event: InputEvent) -> void:
 			approve()
 			accept_event()
 			return
-		if _cancel_rect.has_point(mp) or _close_rect.has_point(mp) or not _panel_rect.has_point(mp):
+		if _close_rect.has_point(mp) or not _panel_rect.has_point(mp):
 			reject()
 			accept_event()
 			return
@@ -292,7 +291,7 @@ func _draw() -> void:
 			draw_texture_rect(_preview_tex, dr, false)
 			draw_rect(dr, M.COL_RULE, false, 1.0)
 		else:
-			M.draw_empty_state(self, inner, "camera", "预览图已就绪", "确认后将发送当前截图")
+			M.draw_empty_state(self, inner, "camera", "", "")
 		var slbl := String(_pending.get("screen_label", "主屏"))
 		var sw := int(_pending.get("width", 0))
 		var sh := int(_pending.get("height", 0))
@@ -318,5 +317,4 @@ func _draw() -> void:
 		var hint_y2 := _preview_rect.end.y + 3.0
 		M.draw_text(self, f, Vector2(_panel_rect.position.x + pad, M.text_baseline_y(hint_y2, 15.0, 12)), M.fit_text_px(app_hint, _panel_rect.size.x - pad * 2.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
 
-	M.draw_icon_keycap(self, _cancel_rect, "close", "取消", "normal", _kstate.is_pressed("cancel"), _kstate.is_hovered("cancel"))
 	M.draw_icon_keycap(self, _confirm_rect, "check", "确认发送", "coral", _kstate.is_pressed("confirm"), _kstate.is_hovered("confirm"))

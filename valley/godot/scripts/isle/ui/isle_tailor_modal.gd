@@ -1382,7 +1382,7 @@ func _draw() -> void:
 	var px := _panel_rect.position.x
 	var py := _panel_rect.position.y
 	M.draw_rainbow_emblem(self, Vector2(px + pad, roundf(py + pad + (hdr_h - 14.0) * 0.5)), 10.0)
-	var hdr_title := "试衣间" if mode == "boutique_fitting" else ("全服饰衣柜" if _is_free_wardrobe_active() else "我的衣柜")
+	var hdr_title := "试衣间" if mode == "boutique_fitting" else "我的衣柜"
 	var icon_tabs := _tab_rects[0].size.x < 64.0
 	if icon_tabs:
 		for tab in _tab_defs:
@@ -1393,7 +1393,7 @@ func _draw() -> void:
 	if mode == "boutique_fitting":
 		var w_txt := "余 %s G" % IsleWalletScript.format_number(_wallet_available())
 		var w_w := clampf(M.measure_text_px(w_txt, 12) + 38.0, 86.0, 168.0)
-		M.draw_badge_pill(self, Rect2(_close_rect.position.x - w_w - 8.0, py + pad + 2.0, w_w, hdr_h - 4.0), "coin", w_txt, Color("#EDF6EE"), Color("#A9D2B2"), M.COL_ACCENT_TEXT)
+		M.draw_status_pill(self, Rect2(_close_rect.position.x - w_w - 8.0, py + pad + 2.0, w_w, hdr_h - 4.0), "coin", w_txt, "ok")
 	M.draw_icon_keycap(self, _close_rect, "close", "", "normal", _kstate.is_pressed("close"), _kstate.is_hovered("close"))
 
 	for ti in range(_tab_rects.size()):
@@ -1480,22 +1480,22 @@ func _draw() -> void:
 		var st_max_w := maxf(48.0, _undo_rect.position.x - st_x - 8.0)
 		var pill_r := Rect2(st_x, _cta_rect.position.y + 3.0, st_max_w, _cta_rect.size.y - 6.0)
 		if not _status_msg.is_empty():
-			M.draw_badge_pill(self, pill_r, "alert", _status_msg, Color("#FCECE8"), Color("#DDA092"), M.COL_DANGER, false)
-		elif cart.is_empty():
-			M.draw_badge_pill(self, pill_r, "shirt", "自由混搭今日现货", Color("#F3EFE4"), M.COL_RULE, M.COL_SCREEN_DIM, false)
-		elif w_avail < cart_tot:
+			M.draw_status_pill(self, pill_r, "alert", _status_msg, "danger", false)
+		elif not cart.is_empty() and w_avail < cart_tot:
 			var diff_s := "%d 件 · 差 %s G" % [cart.size(), IsleWalletScript.format_number(cart_tot - w_avail)]
-			M.draw_badge_pill(self, pill_r, "alert", diff_s, Color("#FCECE8"), Color("#DDA092"), M.COL_DANGER, false)
-		else:
+			M.draw_status_pill(self, pill_r, "alert", diff_s, "danger", false)
+		elif not cart.is_empty():
 			var tot_s := "已选 %d 件 · %s G" % [cart.size(), IsleWalletScript.format_number(cart_tot)]
-			M.draw_badge_pill(self, pill_r, "bag", tot_s, Color("#EDF6EE"), Color("#A9D2B2"), M.COL_ACCENT_TEXT, false)
+			if M.measure_text_px(tot_s, 12) + 28.0 > st_max_w:
+				tot_s = "%d 件 · %s G" % [cart.size(), IsleWalletScript.format_number(cart_tot)]
+			M.draw_status_pill(self, pill_r, "bag", tot_s, "ok", false)
 		M.draw_icon_keycap(self, _undo_rect, "undo", "", "normal", _kstate.is_pressed("undo"), _kstate.is_hovered("undo"))
 		M.draw_icon_keycap(self, _secondary_cta_rect, "package" if can_pay else "", "收入衣柜", "normal" if can_pay else "locked", can_pay and _kstate.is_pressed("sec_cta"), can_pay and _kstate.is_hovered("sec_cta"))
 		M.draw_icon_keycap(self, _cta_rect, "check" if can_pay else "", "换上买下", "coral" if can_pay else "locked", can_pay and _kstate.is_pressed("cta"), can_pay and _kstate.is_hovered("cta"))
 	else:
 		if not _status_msg.is_empty():
 			var st_w := maxf(48.0, _undo_rect.position.x - (px + pad) - 8.0)
-			M.draw_badge_pill(self, Rect2(px + pad, _cta_rect.position.y + 3.0, st_w, _cta_rect.size.y - 6.0), "sparkle", _status_msg, Color("#EDF6EE"), Color("#A9D2B2"), M.COL_ACCENT_TEXT, false)
+			M.draw_status_pill(self, Rect2(px + pad, _cta_rect.position.y + 3.0, st_w, _cta_rect.size.y - 6.0), "sparkle", _status_msg, "ok", false)
 		M.draw_icon_keycap(self, _undo_rect, "undo", "", "normal", _kstate.is_pressed("undo"), _kstate.is_hovered("undo"))
 		M.draw_icon_keycap(self, _cta_rect, "check", "换上穿搭", "coral", _kstate.is_pressed("cta"), _kstate.is_hovered("cta"))
 
@@ -1621,7 +1621,7 @@ func _draw_garment_grid(f: Font, div_x: float) -> void:
 				M.draw_text(self, f, Vector2(p_box.position.x, M.text_baseline_y(p_box.position.y, p_box.size.y, 12)), "已拥有", HORIZONTAL_ALIGNMENT_CENTER, p_box.size.x, 12, M.COL_ACCENT_TEXT)
 			else:
 				var pr := _garment_price(gid)
-				M.draw_price_tag(self, p_box, "%sG" % IsleWalletScript.format_number(pr), _wallet_available() >= pr, true, false)
+				M.draw_price_tag(self, p_box, "%s G" % IsleWalletScript.format_number(pr), _wallet_available() >= pr, true, false)
 
 	M.draw_pagination_bar(self, _pag_bar_rect, _page, _total_pages, _is_compact, _kstate)
 
@@ -1636,7 +1636,7 @@ func _draw_decal_popup(f: Font) -> void:
 	if _decal_mc_import_rect.has_area():
 		M.draw_icon_keycap(self, _decal_mc_import_rect, "folder", "导入" if _is_compact else "导入MC", "normal", _kstate.is_pressed("decal_mc_import"), _kstate.is_hovered("decal_mc_import"))
 	if _decal_slot_rects.is_empty():
-		M.draw_empty_state(self, Rect2(rx + 8.0, ry + 28.0, rw - 16.0, _decal_popup_rect.size.y - 34.0), "shirt_pen", "尚无自制图案", "可在手机设计应用中绘制")
+		M.draw_empty_state(self, Rect2(rx + 8.0, ry + 28.0, rw - 16.0, _decal_popup_rect.size.y - 34.0), "shirt_pen", "尚无自制图案", "")
 		return
 	var cur_did := String(_draft_design.get(_active_slot(), ""))
 	for si in range(_decal_slot_rects.size()):

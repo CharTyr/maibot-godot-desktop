@@ -1388,8 +1388,9 @@ func _draw_right_today(f: Font, inner: Rect2) -> void:
 	var f_active := nook_miles != null and nook_miles.focus_active
 	var pref_m := nook_miles.preferred_focus_minutes if nook_miles != null else 25
 	var sess_td := nook_miles.get_focus_sessions_today(cur_dk_f) if nook_miles != null else 0
-	var f_head_r := "进行中" if f_active else ("今日 %d 次" % sess_td if sess_td > 0 else "后台静默计时")
-	M.draw_text(self, f, Vector2(fx, fy + 12.0), f_head_r, HORIZONTAL_ALIGNMENT_RIGHT, fw, 12, Color("#246E44") if f_active else M.COL_SCREEN_DIM)
+	var f_head_r := "进行中" if f_active else ("今日 %d 次" % sess_td if sess_td > 0 else "")
+	if not f_head_r.is_empty():
+		M.draw_text(self, f, Vector2(fx, fy + 12.0), f_head_r, HORIZONTAL_ALIGNMENT_RIGHT, fw, 12, Color("#246E44") if f_active else M.COL_SCREEN_DIM)
 
 	if f_active:
 		var lcd_y := fy + (22.0 if tight_rp else 26.0)
@@ -1413,18 +1414,9 @@ func _draw_right_today(f: Font, inner: Rect2) -> void:
 	else:
 		var pill_y := fy + (22.0 if tight_rp else 26.0)
 		var pill_h := 26.0 if tight_rp else 28.0
-		var p_gap := 6.0
-		var presets := IsleNookMilesScript.FOCUS_PRESET_ORDER
-		var pw_p := floorf((fw - float(presets.size() - 1) * p_gap) / float(presets.size()))
-		for pi in range(presets.size()):
-			var pm := presets[pi]
-			var cur_pw := pw_p if pi < presets.size() - 1 else (fx + fw - (fx + float(pi) * (pw_p + p_gap)))
-			var pr_f := Rect2(fx + float(pi) * (pw_p + p_gap), pill_y, cur_pw, pill_h)
-			var is_p_sel := (pm == pref_m)
-			var pid_h := "foc_p_%d" % pm
-			M._draw_round_box(self, pr_f, Color("#EAF6ED") if is_p_sel else (Color("#FFFBF0") if _kstate.is_hovered(pid_h) else Color("#F5EFE1")), Color("#549668") if is_p_sel else Color("#CFC4AE"), 1, 6)
-			M.draw_text(self, f, Vector2(pr_f.position.x, M.text_baseline_y(pr_f.position.y, pill_h, 12)), "%d分" % pm, HORIZONTAL_ALIGNMENT_CENTER, cur_pw, 12, Color("#1D5232") if is_p_sel else M.COL_INK_DEEP)
-			_right_hit_items.append({"id": pid_h, "kind": "focus_preset", "minutes": pm, "rect_global": pr_f})
+		var cyc_r := Rect2(fx, pill_y, fw, pill_h)
+		M.draw_icon_keycap(self, cyc_r, "cycle", "时长 · %d 分钟" % pref_m, "normal", _kstate.is_pressed("foc_cycle"), _kstate.is_hovered("foc_cycle"))
+		_right_hit_items.append({"id": "foc_cycle", "kind": "focus_cycle_preset", "rect_global": cyc_r})
 
 		var start_h := 26.0 if tight_rp else 28.0
 		var start_r := Rect2(fx, foc_r.end.y - start_h - (8.0 if tight_rp else 10.0), fw, start_h)
@@ -1448,7 +1440,6 @@ func _draw_right_today(f: Font, inner: Rect2) -> void:
 		M.draw_text(self, f, Vector2(sx + 16.0, sy + 12.0), "印记一览", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
 
 		var cur_miles_ov := wallet.miles if wallet != null else 0
-		M.draw_text(self, f, Vector2(sx, sy + 12.0), "%s 印记" % IsleWalletScript.format_number(cur_miles_ov), HORIZONTAL_ALIGNMENT_RIGHT, sw, 12, Color("#246E44"))
 
 		# Gather concrete factual counters
 		var is_arr_ov := nook_miles != null and nook_miles.is_arrival_guide_active()
@@ -1458,7 +1449,7 @@ func _draw_right_today(f: Font, inner: Rect2) -> void:
 			if is_arr_ov:
 				total_today_n = db.arrival_guide_steps.size() if db != null else 6
 				for ag_v in (db.arrival_guide_steps if db != null else []):
-					if nook_miles.is_arrival_step_claimed(String((ag_v as Dictionary).get("id", ""))):
+					if nook_miles.claimed_arrival_steps.has(String((ag_v as Dictionary).get("id", ""))):
 						done_today_n += 1
 			else:
 				total_today_n = nook_miles.active_plus_cards.size()
@@ -1691,10 +1682,8 @@ func _draw_right_redeem_counter(f: Font, inner: Rect2) -> void:
 	if info_r.end.y < inner.end.y - 40.0:
 		M._draw_round_box(self, info_r, Color("#F5EFE0"), Color("#DDD3BE"), 1, 7)
 		if done:
-			M.draw_text(self, f, Vector2(info_r.position.x + 8.0, info_r.position.y + 16.0), "当前状态", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
-			M.draw_text(self, f, Vector2(info_r.position.x + 8.0, info_r.position.y + 16.0), "已永久解锁", HORIZONTAL_ALIGNMENT_RIGHT, cw - 16.0, 12, Color("#246E44"))
-			M.draw_text(self, f, Vector2(info_r.position.x + 8.0, info_r.position.y + 34.0), "下一步", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
-			M.draw_text(self, f, Vector2(info_r.position.x + 8.0, info_r.position.y + 34.0), M.fit_text_px(_offer_unlocked_next_step(sel), cw - 68.0, 12), HORIZONTAL_ALIGNMENT_RIGHT, cw - 16.0, 12, M.COL_INK_DEEP)
+			M.draw_text(self, f, Vector2(info_r.position.x + 8.0, info_r.position.y + 16.0), "已永久解锁", HORIZONTAL_ALIGNMENT_CENTER, cw - 16.0, 12, Color("#246E44"), true)
+			M.draw_text(self, f, Vector2(info_r.position.x + 8.0, info_r.position.y + 34.0), M.fit_text_px(_offer_unlocked_next_step(sel), cw - 16.0, 12), HORIZONTAL_ALIGNMENT_CENTER, cw - 16.0, 12, M.COL_INK_DEEP)
 		else:
 			M.draw_text(self, f, Vector2(info_r.position.x + 8.0, info_r.position.y + 16.0), "所需印记", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
 			M.draw_text(self, f, Vector2(info_r.position.x + 8.0, info_r.position.y + 16.0), "%s 印记" % IsleWalletScript.format_number(cost), HORIZONTAL_ALIGNMENT_RIGHT, cw - 16.0, 12, M.COL_INK_DEEP)

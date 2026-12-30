@@ -345,11 +345,10 @@ func _recompute_layout() -> void:
 		var qr := Rect2(rx + float(c_i) * (qw + q_gap), q_y + float(r_i) * (qh + q_gap), qw, qh)
 		_quick_rects.append({"id": "q_%d" % qi, "rect": qr, "color": Color(String(presets[qi]))})
 
-	var ok_w := 44.0 if compact else 50.0
-	var cancel_w := 42.0 if compact else 46.0
+	var ok_w := 48.0 if compact else 54.0
 	_btn_ok_rect = Rect2(_card_rect.end.x - pad - ok_w, foot_y, ok_w, foot_h)
-	_btn_cancel_rect = Rect2(_btn_ok_rect.position.x - cancel_w - 4.0, foot_y, cancel_w, foot_h)
-	var hex_w := maxf(68.0, _btn_cancel_rect.position.x - (_card_rect.position.x + pad) - 6.0)
+	_btn_cancel_rect = Rect2()
+	var hex_w := maxf(68.0, _btn_ok_rect.position.x - (_card_rect.position.x + pad) - 6.0)
 	_hex_box_rect = Rect2(_card_rect.position.x + pad, foot_y, hex_w, foot_h)
 	if _hex_input != null:
 		_hex_input.position = _hex_box_rect.position + _current_pop_offset()
@@ -357,7 +356,6 @@ func _recompute_layout() -> void:
 
 	_hit_map.clear()
 	_hit_map["close"] = _btn_close_rect
-	_hit_map["cancel"] = _btn_cancel_rect
 	_hit_map["ok"] = _btn_ok_rect
 	_hit_map["old_chip"] = _old_chip_rect
 	for qd in _quick_rects:
@@ -442,11 +440,27 @@ func _draw() -> void:
 		var rim := M.COL_HOT if is_match else (M.COL_INK_DEEP if _kstate.is_hovered(qid) else M.COL_LINE)
 		M._draw_round_box(self, qr, qc, rim, 2 if is_match else 1, 3)
 
-	# Footer Action Keycaps
-	M.draw_icon_keycap(self, _btn_cancel_rect, "", "取消", "normal", _kstate.is_pressed("cancel"), _kstate.is_hovered("cancel"))
+	# Footer Confirm Keycap (Esc / right-click / outside-click cancels cleanly)
 	M.draw_icon_keycap(self, _btn_ok_rect, "", "确定", "coral", _kstate.is_pressed("ok"), _kstate.is_hovered("ok"))
 	if pop_off != Vector2.ZERO:
 		draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+
+
+func _unhandled_input(ev: InputEvent) -> void:
+	if not is_open or not visible:
+		return
+	if ev is InputEventKey and (ev as InputEventKey).pressed and not (ev as InputEventKey).echo:
+		var kc := (ev as InputEventKey).keycode
+		if kc == KEY_ESCAPE:
+			if _hex_input != null and _hex_input.has_focus():
+				_hex_input.release_focus()
+				_sync_hex_input()
+			else:
+				ValleyPocketUiTheme.play_sfx("close", self)
+				close_cancel()
+			var vp := get_viewport()
+			if vp != null:
+				vp.set_input_as_handled()
 
 
 func _update_sv_from_pos(pos: Vector2) -> void:
@@ -489,13 +503,19 @@ func _gui_input(ev: InputEvent) -> void:
 		return
 	if ev is InputEventMouseButton:
 		var mb := ev as InputEventMouseButton
+		if mb.button_index == MOUSE_BUTTON_RIGHT:
+			if mb.pressed:
+				ValleyPocketUiTheme.play_sfx("close", self)
+				close_cancel()
+			accept_event()
+			return
 		if mb.button_index != MOUSE_BUTTON_LEFT:
 			accept_event()
 			return
 		if mb.pressed:
 			if not _card_rect.has_point(mb.position):
-				ValleyPocketUiTheme.play_sfx("confirm", self)
-				close_confirm()
+				ValleyPocketUiTheme.play_sfx("close", self)
+				close_cancel()
 				accept_event()
 				return
 			if _hex_input != null and _hex_input.has_focus() and not _hex_box_rect.has_point(mb.position):
@@ -522,8 +542,8 @@ func _gui_input(ev: InputEvent) -> void:
 		var prev_p := _kstate.pressed_id
 		_kstate.update(self, ev, _hit_map)
 		if not prev_p.is_empty() and _hit_map.has(prev_p) and (_hit_map[prev_p] as Rect2).has_point(mb.position):
-			if prev_p == "close" or prev_p == "cancel":
-				ValleyPocketUiTheme.play_sfx("press", self)
+			if prev_p == "close":
+				ValleyPocketUiTheme.play_sfx("close", self)
 				close_cancel()
 			elif prev_p == "ok":
 				ValleyPocketUiTheme.play_sfx("confirm", self)

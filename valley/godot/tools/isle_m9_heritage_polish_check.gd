@@ -1345,7 +1345,7 @@ func _test_section_6_almanac_critterpedia_phone_tri_res(kernel: Node) -> void:
 		set_m.open_modal()
 		var sa: Dictionary = set_m.get_layout_audit()
 		var s_ov := 0
-		var s_btns: Array[Rect2] = [set_m._close_rect, set_m._res_prev_rect, set_m._res_next_rect, set_m._issue_rect, set_m._revoke_rect]
+		var s_btns: Array[Rect2] = [set_m._close_rect]
 		for a_d in set_m._amb_rects:
 			s_btns.append(a_d["rect"] as Rect2)
 		for s_d in set_m._sfx_rects:
@@ -1361,7 +1361,9 @@ func _test_section_6_almanac_critterpedia_phone_tri_res(kernel: Node) -> void:
 					continue
 				if s_btns[si].grow(-0.5).intersects(s_btns[sj].grow(-0.5)):
 					s_ov += 1
-		_assert(bool(sa.get("ok", false)) and int(sa.get("overflow_count", -1)) == 0 and s_ov == 0, "6.23 Settings modal audit clean at %s (overflow=%s, overlaps=%d, issues=%s)" % [rtag, str(sa.get("overflow_count", -1)), s_ov, str(sa.get("issues", []))])
+		set_m.set_active_tab(1)
+		var sa1: Dictionary = set_m.get_layout_audit()
+		_assert(bool(sa.get("ok", false)) and bool(sa1.get("ok", false)) and int(sa.get("overflow_count", -1)) == 0 and s_ov == 0, "6.23 Settings modal audit clean at %s (overflow=%s, overlaps=%d, issues=%s, tab1=%s)" % [rtag, str(sa.get("overflow_count", -1)), s_ov, str(sa.get("issues", [])), str(sa1.get("issues", []))])
 		set_m.close_modal()
 
 		var sv_m = kernel.ui_root.save_manager_modal

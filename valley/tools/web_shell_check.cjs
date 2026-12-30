@@ -13,19 +13,53 @@ const entry = {encoding: 'identity', size: 3, compressedBytes: 3,
 const manifest = {version: 3, files: {'index.pck': entry}};
 
 async function boot({config = {requiredChunkFiles: ['index.pck']}, files = manifest,
-    response, part = new Response('pck'), start,
+    response, part = new Response('pck'), start, reducedMotion = false,
+    computedLoaderOpacity = () => '1', AudioCtx,
     locks = {request: async (name, opts, run) => run({name})}} = {}) {
-    const calls = [], elements = {}, timers = [], listeners = {};
+    const calls = [], elements = {}, timers = [], rafs = [], listeners = {}, docListeners = {};
+    const vvListeners = {};
     class Classes extends Set { remove(name) { this.delete(name); } }
-    const document = {body: {appendChild(el) { el.isConnected = true; }}, getElementById(id) {
-        return elements[id] ??= {classList: new Classes(), hasAttribute: () => true,
-            isConnected: true, remove() { this.isConnected = false; },
-            focus() { document.activeElement = this; },
-            removeAttribute() {}, addEventListener(name, cb) { this[name] = cb; }};
-    }};
+    const document = {
+        visibilityState: 'visible',
+        activeElement: null,
+        body: {appendChild(el) { el.isConnected = true; }},
+        addEventListener(name, cb) { (docListeners[name] ??= []).push(cb); },
+        getElementById(id) {
+            return elements[id] ??= {
+                id,
+                classList: new Classes(),
+                elListeners: {},
+                lastFocusOpts: null,
+                hasAttribute: () => true,
+                isConnected: true,
+                remove() { this.isConnected = false; },
+                focus(opts) { this.lastFocusOpts = opts ?? null; document.activeElement = this; },
+                removeAttribute() {},
+                addEventListener(name, cb) {
+                    (this.elListeners[name] ??= []).push(cb);
+                    this[name] = cb;
+                },
+                dispatch(name, ev = {}) {
+                    for (const cb of (this.elListeners[name] || [])) cb(ev);
+                },
+            };
+        },
+    };
     const window = {
-        MAIVALLEY_CONFIG: config, location: {href: 'https://site.test/game/', reload() { calls.push('reload'); }},
-        addEventListener(name, cb) { (listeners[name] ??= []).push(cb); }, setTimeout(cb) { timers.push(cb); },
+        MAIVALLEY_CONFIG: config,
+        scrollX: 0,
+        scrollY: 0,
+        scrollTo(x, y) { this.scrollX = x; this.scrollY = y; calls.push(`scrollTo:${x},${y}`); },
+        visualViewport: {
+            addEventListener(name, cb) { (vvListeners[name] ??= []).push(cb); },
+        },
+        matchMedia: (q) => ({matches: reducedMotion && /prefers-reduced-motion:\s*reduce/.test(q)}),
+        getComputedStyle: (el) => ({opacity: el === elements['mv-loader'] ? String(computedLoaderOpacity()) : '1'}),
+        requestAnimationFrame(cb) { rafs.push(cb); return rafs.length; },
+        AudioContext: AudioCtx,
+        location: {href: 'https://site.test/game/', reload() { calls.push('reload'); }},
+        addEventListener(name, cb) { (listeners[name] ??= []).push(cb); },
+        setTimeout(cb) { timers.push(cb); },
         async fetch(input) {
             const key = new URL(input, this.location.href).pathname.slice('/game/'.length);
             calls.push(key);
@@ -43,7 +77,7 @@ async function boot({config = {requiredChunkFiles: ['index.pck']}, files = manif
     }
     launch(window, document, {locks}, Engine, {}, false, {warn() {}, error() {}});
     await tick();
-    return {window, document, calls, elements, timers, listeners};
+    return {window, document, calls, elements, timers, rafs, listeners, docListeners, vvListeners};
 }
 
 function failed(page, reason) {
@@ -60,6 +94,10 @@ async function check() {
     assert.doesNotMatch(shell, /user-scalable\s*=\s*no/i);
     assert.doesNotMatch(shell, /maximum-scale\s*=\s*1(\.0)?\b/i);
     assert.match(shell, /height:\s*100dvh;/);
+    assert.match(shell, /#canvas\s*\{[^}]*position:\s*fixed;[^}]*inset:\s*0;/);
+    assert.match(shell, /<canvas id="canvas"[^>]*tabindex="0"[^>]*\binert\b/);
+    assert.match(shell, /<span id="mv-status-bytes"[^>]*aria-hidden="true">/);
+    assert.match(shell, /<div id="mv-notice"[^>]*role="alert">/);
     assert.match(shell, /-webkit-text-size-adjust:\s*100%;/);
     assert.match(shell, /@media\s*\(hover:\s*hover\)\s*and\s*\(pointer:\s*fine\)/);
     assert.match(shell, /@media\s*\(pointer:\s*coarse\)[\s\S]*?#mv-retry-btn[\s\S]*?min-height:\s*44px;/);
@@ -110,17 +148,44 @@ async function check() {
 
     // Completion can arrive in either order. No timer can replace a successful signal.
     const slow = valid.window;
+    assert.equal(valid.elements.canvas.inert, true);
+    assert.notEqual(valid.document.activeElement, valid.elements.canvas);
     valid.timers.forEach(cb => cb());
     assert.equal(slow._mvEngineStarted, true);
     assert.equal(slow._mvFirstFrameReady, false);
     assert.equal(slow._mvReady, false);
     slow._mvNotifyFirstFrame();
     assert.equal(slow._mvReady, false);
+    assert.equal(valid.elements.canvas.inert, true);
     slow._mvNotifyInputReady();
     assert.equal(slow._mvReady, true);
+    assert.equal(valid.elements.canvas.inert, false);
+    assert.equal(valid.document.activeElement, valid.elements.canvas);
+    assert.deepEqual(valid.elements.canvas.lastFocusOpts, {preventScroll: true});
+    assert.equal(valid.elements['mv-progress'].value, 100);
     assert.ok(valid.elements['mv-loader'].classList.has('is-hidden'));
     valid.timers.splice(0).forEach(cb => cb());
     assert.equal(valid.elements['mv-loader'].isConnected, false);
+
+    // Double-rAF + transitionend removes #mv-loader immediately after compositor fade or main-thread hitch.
+    let loaderOpacity = '0.45';
+    const hitched = await boot({computedLoaderOpacity: () => loaderOpacity});
+    hitched.window._mvNotifyFirstFrame();
+    hitched.window._mvNotifyInputReady();
+    assert.equal(hitched.elements['mv-loader'].isConnected, true);
+    assert.equal(hitched.rafs.length, 1);
+    hitched.rafs.shift()();
+    assert.equal(hitched.rafs.length, 1);
+    loaderOpacity = '0';
+    hitched.rafs.shift()();
+    assert.equal(hitched.elements['mv-loader'].isConnected, false);
+
+    const viaTransitionEnd = await boot();
+    viaTransitionEnd.window._mvNotifyFirstFrame();
+    viaTransitionEnd.window._mvNotifyInputReady();
+    assert.equal(viaTransitionEnd.elements['mv-loader'].isConnected, true);
+    viaTransitionEnd.elements['mv-loader'].dispatch('transitionend', {target: viaTransitionEnd.elements['mv-loader']});
+    assert.equal(viaTransitionEnd.elements['mv-loader'].isConnected, false);
 
     // The selector is usable before the background island finishes booting.
     const emitDrag = (type) => {
@@ -173,7 +238,7 @@ async function check() {
         w._mvNotifyInputReady();
     }});
     failed(broken, /missing_module/);
-    assert.equal(broken.elements['mv-status-text'].textContent, '未能启动麦麦谷');
+    assert.equal(broken.elements['mv-status-text'].textContent, '未能启动 MaiValley');
     assert.equal(broken.window._mvFirstFrameReady, false);
     assert.equal(broken.window._mvInputReady, false);
     broken.elements['mv-retry-btn'].click();
@@ -197,5 +262,58 @@ async function check() {
     failed(broken, /missing_module/);
     const rejected = await boot({start() { throw new Error('bad wasm'); }});
     failed(rejected, /bad wasm/);
+
+    // WebAudio ('suspended' & iOS 'interrupted'), visualViewport scroll reset, and WebGL2 context loss lifecycle.
+    let resumes = 0;
+    function FakeAudioCtx() {
+        this.state = 'suspended';
+        this.resume = () => {
+            resumes += 1;
+            this.state = 'running';
+            return Promise.resolve();
+        };
+    }
+    const lifecycle = await boot({AudioCtx: FakeAudioCtx});
+    const ctx1 = new lifecycle.window.AudioContext();
+    const ctxClosed = new lifecycle.window.AudioContext();
+    ctxClosed.state = 'closed';
+    // Foreground focus/visibility before any user gesture must NOT call resume() (zero autoplay console warnings).
+    for (const cb of (lifecycle.listeners.focus || [])) cb();
+    for (const cb of (lifecycle.docListeners.visibilitychange || [])) cb();
+    assert.equal(resumes, 0);
+    // First user gesture unlocks and resumes suspended context, and prunes closed contexts.
+    for (const cb of (lifecycle.listeners.pointerdown || [])) cb();
+    assert.equal(resumes, 1);
+    assert.equal(ctx1.state, 'running');
+    // Simulate iOS Safari lock-screen / phone-call interruption -> tab foreground auto-resumes!
+    ctx1.state = 'interrupted';
+    lifecycle.document.visibilityState = 'hidden';
+    for (const cb of (lifecycle.docListeners.visibilitychange || [])) cb();
+    assert.equal(resumes, 1);
+    lifecycle.window.scrollX = 0;
+    lifecycle.window.scrollY = 18;
+    lifecycle.document.visibilityState = 'visible';
+    for (const cb of (lifecycle.docListeners.visibilitychange || [])) cb();
+    assert.equal(resumes, 2);
+    assert.equal(ctx1.state, 'running');
+    assert.equal(lifecycle.window.scrollY, 0);
+    assert.ok(lifecycle.calls.includes('scrollTo:0,0'));
+    // Mobile virtualViewport keyboard scroll drift snaps back to (0, 0).
+    lifecycle.window.scrollY = 24;
+    for (const cb of (lifecycle.vvListeners.scroll || [])) cb();
+    assert.equal(lifecycle.window.scrollY, 0);
+    // WebGL2 context loss flushes kernel lifecycle hook, marks canvas inert, and surfaces Millennium recovery notice.
+    lifecycle.window._mvNotifyFirstFrame();
+    lifecycle.window._mvNotifyInputReady();
+    assert.equal(lifecycle.window._mvReady, true);
+    const lifecycleEvents = [];
+    lifecycle.window._mvKernelLifecycleCb = (tag) => lifecycleEvents.push(tag);
+    let lostPrevented = false;
+    lifecycle.elements.canvas.dispatch('webglcontextlost', {preventDefault() { lostPrevented = true; }});
+    assert.equal(lostPrevented, true);
+    assert.deepEqual(lifecycleEvents, ['visibility_hidden']);
+    failed(lifecycle, /WebGL2 画面连接已中断/);
+    assert.equal(lifecycle.elements.canvas.inert, true);
+    assert.equal(lifecycle.document.activeElement, lifecycle.elements['mv-retry-btn']);
 }
 check().catch(err => { console.error(err); process.exitCode = 1; });

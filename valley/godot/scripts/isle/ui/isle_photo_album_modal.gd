@@ -931,7 +931,7 @@ func _compute_layout() -> void:
 	var w_frame := 64.0 if not is_large else 86.0
 	var w_exp := 64.0 if not is_large else 86.0
 	var w_del := (84.0 if _confirm_delete else 64.0) if not is_large else (112.0 if _confirm_delete else 86.0)
-	var w_back := 60.0 if not is_large else 86.0
+	var w_back := w_nav
 	var tot_lb_w := w_nav * 2.0 + w_frame + w_exp + w_del + w_back + lb_gap * 5.0
 	var lx := roundf(_cork_rect.position.x + (_cork_rect.size.x - tot_lb_w) * 0.5)
 	_lb_prev_rect = Rect2(lx, lb_btn_y, w_nav, lb_btn_h); lx += w_nav + lb_gap
@@ -1354,7 +1354,7 @@ func _draw() -> void:
 		M.draw_icon_keycap(self, _lb_frame_btn_rect, "camera_album", "装裱", "coral" if not _confirm_delete else "normal", _pressed_tag == "lb_frame", _hover_tag == "lb_frame")
 		M.draw_icon_keycap(self, _lb_export_rect, "save", "导出", "mint", _pressed_tag == "lb_export", _hover_tag == "lb_export")
 		M.draw_icon_keycap(self, _lb_del_rect, "trash", "确认删除" if _confirm_delete else "删除", "coral" if _confirm_delete else "danger", _pressed_tag == "lb_del", _hover_tag == "lb_del")
-		M.draw_icon_keycap(self, _lb_back_rect, "undo", "返回", "normal", _pressed_tag == "lb_back", _hover_tag == "lb_back")
+		M.draw_icon_keycap(self, _lb_back_rect, "chevron_left", "", "normal", _pressed_tag == "lb_back", _hover_tag == "lb_back")
 		M.draw_icon_keycap(self, _lb_next_rect, "chevron_right", "", "normal" if _selected_idx + 1 < _photos.size() else "locked", _pressed_tag == "lb_next", _hover_tag == "lb_next")
 		return
 

@@ -289,10 +289,7 @@ func _resolve_icon_texture(icon_id: String, col: Color, use_custom_tint: bool = 
 		return null
 	# Always keep cached duotone icons opaque (apply fade alpha at draw_texture time so cache never explodes!)
 	var tint_opaque := Color(col.r, col.g, col.b, 1.0)
-	var dt := M.get_duotone_icon(icon_id, 12, false, tint_opaque if use_custom_tint else Color(0, 0, 0, 0))
-	if dt != null:
-		return dt
-	return UI.get_icon(icon_id, tint_opaque, 12)
+	return M.get_duotone_icon(icon_id, 12, false, tint_opaque if use_custom_tint else Color(0, 0, 0, 0))
 
 
 func _ui_scale_f() -> float:

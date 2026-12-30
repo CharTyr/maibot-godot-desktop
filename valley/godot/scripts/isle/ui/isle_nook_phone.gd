@@ -264,7 +264,7 @@ func _process(delta: float) -> void:
 		set_process(false)
 
 
-func close_phone() -> void:
+func close_phone(immediate: bool = false) -> void:
 	if not is_open:
 		return
 	is_open = false
@@ -272,6 +272,12 @@ func close_phone() -> void:
 	_tile_hop_t = 1.0
 	set_process(false)
 	_kstate.reset(self)
+	if immediate or IsleMotionScript.force_immediate_close or DisplayServer.get_name() == "headless":
+		IsleMotionScript.cancel_motion(self, true, false)
+		visible = false
+		modulate.a = 1.0
+		closed.emit()
+		return
 	IsleMotionScript.animate_modal_close(self, func() -> void:
 		modulate.a = 1.0
 		closed.emit()
@@ -303,10 +309,7 @@ func _launch_idx(idx: int) -> void:
 	if _is_app_unlocked(aid):
 		ValleyPocketUiTheme.play_sfx("confirm", self)
 		# Synchronous close before launching target app prevents 115ms fade-over & reopen races!
-		var prev_imm := IsleMotionScript.force_immediate_close
-		IsleMotionScript.force_immediate_close = true
-		close_phone()
-		IsleMotionScript.force_immediate_close = prev_imm
+		close_phone(true)
 		app_selected.emit(aid)
 		app_launched.emit(aid)
 	else:

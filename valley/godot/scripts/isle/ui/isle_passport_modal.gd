@@ -1879,7 +1879,7 @@ func _draw_left_identity_page(f: Font, is_large: bool, ct: Dictionary) -> void:
 		var r_home_pre := String(_remote_peer_info.get("home_name", "远方家园"))
 		island_has_hint = (M.measure_text_px(r_home_pre, 12) > ftw_pre)
 	else:
-		var i_name_pre := onboarding.island_name if onboarding != null else "麦麦谷"
+		var i_name_pre := onboarding.island_name if onboarding != null else "MaiValley"
 		var hemi_pre := "南半球" if (onboarding != null and onboarding.hemisphere == "south") else "北半球"
 		island_has_hint = (M.measure_text_px(i_name_pre, 12) > ftw_pre) or (M.measure_text_px("%s·%s" % [biome_s, hemi_pre], 12) > ftw_pre)
 	var island_hov := (_hover_info_id == "island_tag" and island_has_hint)
@@ -1916,7 +1916,7 @@ func _draw_left_identity_page(f: Font, is_large: bool, ct: Dictionary) -> void:
 		if flag_tex != null:
 			draw_texture_rect(flag_tex, Rect2(flag_box.position.x + 2.0, flag_box.position.y + 2.0, flag_sz, flag_sz), false)
 
-		var i_name := onboarding.island_name if onboarding != null else "麦麦谷"
+		var i_name := onboarding.island_name if onboarding != null else "MaiValley"
 		var is_south := (onboarding != null and onboarding.hemisphere == "south")
 		var hemi_s := "南半球" if is_south else "北半球"
 		var hemi_short := "南" if is_south else "北"

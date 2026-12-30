@@ -1133,10 +1133,14 @@ func _compute_layout_and_buttons() -> void:
 		var s_body_r := Rect2(right_x, content_y, right_w, content_h - s_foot_h - 6.0)
 		_layout_street_exterior_tab(s_body_r)
 		var sfy := s_body_r.end.y + 6.0
-		var s_rst_w := floorf((right_w - 6.0) * 0.40)
-		var s_app_w := right_w - s_rst_w - 6.0
-		_add_btn(Rect2(right_x, sfy, s_rst_w, s_foot_h), "street_reset", null, "normal", false, "undo", "恢复默认")
-		_add_btn(Rect2(right_x + s_rst_w + 6.0, sfy, s_app_w, s_foot_h), "street_apply", null, "coral", false, "palette", "应用风貌")
+		var street_modified := (_street_cfg != Blueprint.normalize_street_facade_config(_street_default_cfg, _street_default_cfg))
+		if street_modified:
+			var s_rst_w := floorf((right_w - 6.0) * 0.40)
+			var s_app_w := right_w - s_rst_w - 6.0
+			_add_btn(Rect2(right_x, sfy, s_rst_w, s_foot_h), "street_reset", null, "normal", false, "undo", "恢复默认")
+			_add_btn(Rect2(right_x + s_rst_w + 6.0, sfy, s_app_w, s_foot_h), "street_apply", null, "coral", false, "palette", "应用风貌")
+		else:
+			_add_btn(Rect2(right_x, sfy, right_w, s_foot_h), "street_apply", null, "coral", false, "palette", "应用风貌")
 		return
 
 	# Left Column: 58% Scenic 3D Diorama + 42% Interactive 2D Blueprint
@@ -1346,15 +1350,15 @@ func _layout_structure_tab(br: Rect2) -> void:
 
 
 func _ext_sf_h() -> float:
-	return 24.0 if _is_compact else 27.0
+	return 19.0 if size.y <= 310.0 else (24.0 if _is_compact else 27.0)
 
 
 func _ext_sw_h() -> float:
-	return 20.0 if _is_compact else 22.0
+	return 16.0 if size.y <= 310.0 else (20.0 if _is_compact else 22.0)
 
 
 func _ext_row_gap() -> float:
-	return 6.0 if _is_compact else 8.0
+	return 3.0 if size.y <= 310.0 else (6.0 if _is_compact else 8.0)
 
 
 func _ext_lbl_w() -> float:
@@ -1441,7 +1445,8 @@ func _layout_street_exterior_tab(br: Rect2) -> void:
 func _layout_exterior_tab(br: Rect2) -> void:
 	var ix := br.position.x + 8.0
 	var iw := br.size.x - 16.0
-	var y := br.position.y + 7.0
+	var ultra_short := size.y <= 310.0
+	var y := br.position.y + (4.0 if ultra_short else 7.0)
 	var gap := 3.0
 
 	# Row 1: 6 Dual-Tone Style Mood Cards + Sparkle Shuffle Button
@@ -1463,7 +1468,7 @@ func _layout_exterior_tab(br: Rect2) -> void:
 	_add_btn(Rect2(ix + iw - shuf_w, y, shuf_w, sf_h), "shuffle_style", null, "coral", false, "sparkle", "" if _is_compact else "换")
 
 	# Row 2: Direct 6-Color Roof Tile Swatches + Lock Pin
-	var ry2 := y + sf_h + (7.0 if _is_compact else 9.0)
+	var ry2 := y + sf_h + (4.0 if ultra_short else (7.0 if _is_compact else 9.0))
 	var sw_h := _ext_sw_h()
 	var lbl_w := _ext_lbl_w()
 	var lock_w := 20.0
@@ -1513,9 +1518,9 @@ func _layout_exterior_tab(br: Rect2) -> void:
 	_add_btn(Rect2(ix + iw - lock_w, ry3, lock_w, sw_h), "toggle_lock", "theme", "gold" if th_locked else "normal", th_locked, "pin", "", {"kind": "lock_pin"})
 
 	# Rows 5..8: 8 Clean Icon-Led Architectural Detail Pills (2x4 Grid + Mini Lock Pin!)
-	var ry4 := ry3 + sw_h + (8.0 if _is_compact else 11.0)
-	var pr_h := 20.0 if _is_compact else 23.0
-	var pr_gap := 4.0 if _is_compact else 5.0
+	var ry4 := ry3 + sw_h + (4.0 if ultra_short else (8.0 if _is_compact else 11.0))
+	var pr_h := 17.0 if ultra_short else (20.0 if _is_compact else 23.0)
+	var pr_gap := 2.0 if ultra_short else (4.0 if _is_compact else 5.0)
 	var detail_slots := [
 		{"k": "roof_type", "ic": "roof", "lbl": String(ROOF_TYPE_ZH.get(String(ext_d.get("roof_type", "gable")), "山墙顶"))},
 		{"k": "door_style", "ic": "arch", "lbl": _opt_label(Blueprint.DOOR_OPTIONS, String(ext_d.get("door_style", "oak_classic")))},
@@ -1624,11 +1629,10 @@ func _layout_project_tab(br: Rect2) -> void:
 			var py_c := mat_top + 36.0
 			_add_btn(Rect2(ix + 8.0, py_c, 24.0, 22.0), "procure_qty", -1, "normal", false, "", "-")
 			_add_btn(Rect2(ix + 76.0, py_c, 24.0, 22.0), "procure_qty", 1, "normal", false, "", "+")
-			var rem_w := iw - 114.0
-			var cf_w := floorf(rem_w * 0.62)
-			var cc_w := rem_w - cf_w - 4.0
+			var cc_w := 24.0
+			var cf_w := maxf(48.0, iw - 106.0 - cc_w - 4.0)
 			_add_btn(Rect2(ix + 106.0, py_c, cf_w, 22.0), "procure_confirm", null, "coral", false, "check", "确认代购")
-			_add_btn(Rect2(ix + 106.0 + cf_w + 4.0, py_c, cc_w, 22.0), "procure_cancel", null, "normal", false, "", "取消")
+			_add_btn(Rect2(ix + 106.0 + cf_w + 4.0, py_c, cc_w, 22.0), "procure_cancel", null, "normal", false, "close", "")
 		else:
 			var req_m: Dictionary = ap.get("required_materials", {}) as Dictionary
 			var res_m: Dictionary = ap.get("reserve_materials", {}) as Dictionary
@@ -1677,22 +1681,24 @@ func _layout_project_assets(br: Rect2, ix: float, iw: float, top_y: float) -> vo
 	var ren: Variant = h_pa.renovation
 	var has_loan := (int(h_pa.loan_balance) > 0)
 	# Card 1: No-Interest Loan Repayment
+	var ultra_short := size.y <= 310.0
+	var c_gap := 4.0 if ultra_short else 8.0
 	var loan_y := top_y
-	var loan_h := 54.0 if _is_compact else 62.0
+	var loan_h := 44.0 if ultra_short else (54.0 if _is_compact else 62.0)
 	var bw2 := 60.0 if _is_compact else 68.0
 	_add_btn(Rect2(ix + iw - bw2 * 2.0 - 12.0, loan_y + floorf((loan_h - 22.0) * 0.5), bw2, 22.0), "pay_loan", 10000, "normal" if has_loan else "locked", false, "", "还1万")
 	_add_btn(Rect2(ix + iw - bw2 - 8.0, loan_y + floorf((loan_h - 22.0) * 0.5), bw2, 22.0), "pay_loan_all", null, "mint" if has_loan else "locked", false, "", "结清")
 
 	# Card 2: Independent Personal Storage Expansion
-	var st_y := loan_y + loan_h + 8.0
-	var st_h := 62.0 if _is_compact else 70.0
+	var st_y := loan_y + loan_h + c_gap
+	var st_h := 54.0 if ultra_short else (62.0 if _is_compact else 70.0)
 	var next_st := Blueprint.get_next_storage_tier(h_pa.get_storage_capacity())
-	var st_lbl := "扩至 %d格 · %sG" % [int(next_st.get("capacity", 0)), IsleWalletScript.format_number(int(next_st.get("cost", 0)))] if not next_st.is_empty() else "已达最大容量"
-	_add_btn(Rect2(ix + 8.0, st_y + st_h - 28.0, iw - 16.0, 22.0), "upgrade_storage", null, "mint" if (not next_st.is_empty() and h_pa.stage >= 1) else "locked", false, "package", st_lbl)
+	var st_lbl := "扩至 %d格 · %s G" % [int(next_st.get("capacity", 0)), IsleWalletScript.format_number(int(next_st.get("cost", 0)))] if not next_st.is_empty() else "已达最大容量"
+	_add_btn(Rect2(ix + 8.0, st_y + st_h - (25.0 if ultra_short else 28.0), iw - 16.0, 22.0), "upgrade_storage", null, "mint" if (not next_st.is_empty() and h_pa.stage >= 1) else "locked", false, "package", st_lbl)
 
 	# Card 3: Free Temporary Furniture Escrow
-	var esc_y := st_y + st_h + 8.0
-	var esc_h := maxf(46.0, br.end.y - 8.0 - esc_y)
+	var esc_y := st_y + st_h + c_gap
+	var esc_h := maxf(36.0 if ultra_short else 46.0, br.end.y - c_gap - esc_y)
 	var esc_n := (ren.temp_escrow_items as Array).size()
 	_add_btn(Rect2(ix + iw - 74.0, esc_y + floorf((esc_h - 22.0) * 0.5), 66.0, 22.0), "withdraw_escrow", null, "coral" if esc_n > 0 else "locked", false, "withdraw", "取回")
 
@@ -1709,6 +1715,19 @@ func _collect_hit_rects() -> Dictionary:
 		if act != "noop" and String(b.get("style", "")) != "locked":
 			h[String(b["id"])] = b["rect"] as Rect2
 	return h
+
+
+func _input(event: InputEvent) -> void:
+	if not is_open or not visible or _pending_procure.is_empty():
+		return
+	if event is InputEventKey:
+		var ke := event as InputEventKey
+		if ke.pressed and not ke.echo and ke.keycode == KEY_ESCAPE:
+			_pending_procure = {}
+			_layout_dirty = true
+			ValleyPocketUiTheme.play_sfx("cancel", self)
+			queue_redraw()
+			get_viewport().set_input_as_handled()
 
 
 func _gui_input(event: InputEvent) -> void:
@@ -1772,7 +1791,13 @@ func _gui_input(event: InputEvent) -> void:
 				accept_event()
 				return
 			if _close_rect.has_point(mp) or not _panel_rect.has_point(mp):
-				close_modal()
+				if not _pending_procure.is_empty() and not _close_rect.has_point(mp):
+					_pending_procure = {}
+					_layout_dirty = true
+					ValleyPocketUiTheme.play_sfx("cancel", self)
+					queue_redraw()
+				else:
+					close_modal()
 				accept_event()
 				return
 			for ti in range(_tab_rects.size()):
@@ -1799,6 +1824,13 @@ func _gui_input(event: InputEvent) -> void:
 						_handle_button(String(b["action"]), b["payload"])
 					accept_event()
 					return
+			if not _pending_procure.is_empty():
+				_pending_procure = {}
+				_layout_dirty = true
+				ValleyPocketUiTheme.play_sfx("cancel", self)
+				queue_redraw()
+				accept_event()
+				return
 			if _preview_rect.has_point(mp):
 				_dragging_orbit = true
 				_drag_last_x = mp.x
@@ -2514,7 +2546,7 @@ func _draw() -> void:
 		if not _status_banner.is_empty():
 			var sw_s := clampf(M.measure_text_px(_status_banner, 12) + 46.0, 118.0, _panel_rect.size.x - 160.0)
 			var sr_s := Rect2(roundf(_panel_rect.position.x + (_panel_rect.size.x - sw_s) * 0.5), _panel_rect.position.y + 8.0, sw_s, 20.0)
-			M.draw_badge_pill(self, sr_s, "sparkle", _status_banner, Color("#FFF7E4"), M.COL_GOLD, M.COL_INK_DEEP)
+			M.draw_status_pill(self, sr_s, "sparkle", _status_banner, "warn")
 		return
 
 	M.draw_text(self, f, Vector2(px + pad + emb_w + 8.0, M.text_baseline_y(py + pad, hdr_h, 12)), "住宅改建", HORIZONTAL_ALIGNMENT_LEFT, 100.0, 12, M.COL_INK_DEEP, true)
@@ -2524,8 +2556,8 @@ func _draw() -> void:
 	if w_hdr == null:
 		w_hdr = kernel.wallet
 	var total_g: int = int(w_hdr.pocket_bells) + int(w_hdr.abd_bells)
-	var g_str := "%sG" % IsleWalletScript.format_number(total_g)
-	var g_w := clampf(M.measure_text_px(g_str, 12) + 46.0, 86.0, 152.0)
+	var g_str := "%s G" % IsleWalletScript.format_number(total_g)
+	var g_w := clampf(M.measure_text_px(g_str, 12) + 46.0, 86.0, 158.0)
 	var wallet_r := Rect2(_close_rect.position.x - g_w - 6.0, py + pad + 1.0, g_w, hdr_h - 2.0)
 	if not _is_compact:
 		M.draw_vent_louvers(self, wallet_r.position.x - 10.0, roundf(py + pad + (hdr_h - 10.0) * 0.5), 5, 10.0)
@@ -2583,12 +2615,17 @@ func _draw() -> void:
 	# Draw all interactive tactile buttons & visual swatch chips
 	for b in _buttons:
 		_draw_button_item(f, b)
+	for b_h in _buttons:
+		var k_h := String(b_h.get("kind", ""))
+		if k_h in ["style_swatch", "ext_default_swatch"] and (b_h["rect"] as Rect2).size.x < 28.0 and _kstate.is_hovered(String(b_h["id"])):
+			M.draw_key_hint(self, b_h["rect"] as Rect2, String(b_h.get("label", "")))
+			break
 
 	# Transient feedback toast pill (top-center of modal, never covers bottom CTAs)
 	if not _status_banner.is_empty():
 		var sw := clampf(M.measure_text_px(_status_banner, 12) + 46.0, 118.0, _panel_rect.size.x - 160.0)
 		var sr := Rect2(roundf(_panel_rect.position.x + (_panel_rect.size.x - sw) * 0.5), _panel_rect.position.y + 8.0, sw, 20.0)
-		M.draw_badge_pill(self, sr, "sparkle", _status_banner, Color("#FFF7E4"), M.COL_GOLD, M.COL_INK_DEEP)
+		M.draw_status_pill(self, sr, "sparkle", _status_banner, "warn")
 
 
 func _draw_button_item(f: Font, b: Dictionary) -> void:
@@ -2656,12 +2693,19 @@ func _draw_button_item(f: Font, b: Dictionary) -> void:
 		"style_swatch":
 			var rf := M.draw_keycap(self, r, sty, prs, hov)
 			var cols: Array = STYLE_SWATCH.get(String(b.get("fid", "cottage")), [Color("#D16D4A"), Color("#F4EBD7")]) as Array
-			var sw_w := maxf(8.0, rf.size.x - 8.0)
-			var sx := roundf(rf.position.x + 4.0)
-			var sy := roundf(rf.position.y + 2.0)
-			draw_rect(Rect2(sx, sy, floorf(sw_w * 0.5), 4.0), cols[0] as Color, true)
-			draw_rect(Rect2(sx + floorf(sw_w * 0.5), sy, ceilf(sw_w * 0.5), 4.0), cols[1] as Color, true)
-			M.draw_text(self, f, Vector2(rf.position.x, rf.end.y - 2.0), String(b["label"]), HORIZONTAL_ALIGNMENT_CENTER, rf.size.x, 12, M.COL_ON_INK if act_b else M.COL_INK_DEEP)
+			if rf.size.x < 26.0:
+				var sw_c_w := maxf(8.0, rf.size.x - 4.0)
+				var sx_c := roundf(rf.position.x + (rf.size.x - sw_c_w) * 0.5)
+				var sy_c := roundf(rf.position.y + (rf.size.y - 10.0) * 0.5)
+				draw_rect(Rect2(sx_c, sy_c, floorf(sw_c_w * 0.5), 10.0), cols[0] as Color, true)
+				draw_rect(Rect2(sx_c + floorf(sw_c_w * 0.5), sy_c, ceilf(sw_c_w * 0.5), 10.0), cols[1] as Color, true)
+			else:
+				var sw_w := maxf(8.0, rf.size.x - 8.0)
+				var sx := roundf(rf.position.x + 4.0)
+				var sy := roundf(rf.position.y + 2.0)
+				draw_rect(Rect2(sx, sy, floorf(sw_w * 0.5), 4.0), cols[0] as Color, true)
+				draw_rect(Rect2(sx + floorf(sw_w * 0.5), sy, ceilf(sw_w * 0.5), 4.0), cols[1] as Color, true)
+				M.draw_text(self, f, Vector2(rf.position.x, rf.end.y - 2.0), M.fit_text_px(String(b["label"]), rf.size.x, 12), HORIZONTAL_ALIGNMENT_CENTER, rf.size.x, 12, M.COL_ON_INK if act_b else M.COL_INK_DEEP)
 		"roof_swatch":
 			var base_c: Color = b["col"] as Color
 			var rf := M.draw_tinted_keycap(self, r, base_c, prs or act_b, hov)
@@ -2672,7 +2716,10 @@ func _draw_button_item(f: Font, b: Dictionary) -> void:
 				draw_rect(Rect2(cx - 2.0, cy - 2.0, 4.0, 4.0), base_c.darkened(0.28), true)
 		"ext_default_swatch":
 			var rf := M.draw_keycap(self, r, sty, prs or act_b, hov)
-			M.draw_text(self, f, Vector2(rf.position.x, M.text_baseline_y(rf.position.y, rf.size.y, 12)), String(b["label"]), HORIZONTAL_ALIGNMENT_CENTER, rf.size.x, 12, M.COL_ON_INK if act_b else M.COL_INK_DEEP)
+			var def_lbl := String(b["label"])
+			if M.measure_text_px(def_lbl, 12) > rf.size.x:
+				def_lbl = "默"
+			M.draw_text(self, f, Vector2(rf.position.x, M.text_baseline_y(rf.position.y, rf.size.y, 12)), def_lbl, HORIZONTAL_ALIGNMENT_CENTER, rf.size.x, 12, M.COL_ON_INK if act_b else M.COL_INK_DEEP)
 		"wall_swatch":
 			var w_c: Color = b["wall"] as Color
 			var t_c: Color = b["trim"] as Color
@@ -2707,7 +2754,7 @@ func _draw_button_item(f: Font, b: Dictionary) -> void:
 			# Status badge + Price on right
 			var st_s := String(DRAFT_STATUS_ZH.get(String(dd.get("status", "draft")), "待审"))
 			var q_d: Dictionary = dd.get("quote", {}) as Dictionary if dd.get("quote") is Dictionary else {}
-			var fee_s := "%sG" % IsleWalletScript.format_number(int(q_d.get("fee_bells", 0)))
+			var fee_s := "%s G" % IsleWalletScript.format_number(int(q_d.get("fee_bells", 0)))
 			var right_w_s := M.measure_text_px(fee_s, 12) + 34.0
 			var ttl_x := dx + 46.0
 			var ttl_w := maxf(32.0, rf.end.x - ttl_x - right_w_s - 6.0)
@@ -2843,7 +2890,7 @@ func _draw_structure_info(f: Font, br: Rect2) -> void:
 	var mats: Dictionary = _quote_cache.get("materials", {}) as Dictionary if _quote_cache.get("materials") is Dictionary else {}
 	var dur_txt := _format_dur_zh(dur)
 	var dur_w := f.get_string_size(dur_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x + 4.0
-	var quote_txt := "%s · %sG" % [ch_zh, IsleWalletScript.format_number(fee)]
+	var quote_txt := "%s · %s G" % [ch_zh, IsleWalletScript.format_number(fee)]
 	if tight:
 		# One line in short windows: change · fee · materials ........ duration
 		var mat_bits: PackedStringArray = []
@@ -2851,7 +2898,8 @@ func _draw_structure_info(f: Font, br: Rect2) -> void:
 		mk.sort()
 		for mid in mk:
 			mat_bits.append("%s%d" % [String(MAT_SHORT_ZH.get(String(mid), String(mid))), int(mats[mid])])
-		quote_txt += " · " + ("无需建材" if mat_bits.is_empty() else " ".join(mat_bits))
+		if not mat_bits.is_empty():
+			quote_txt += " · " + " ".join(mat_bits)
 		var qw := iw - 16.0 - dur_w
 		M.draw_text(self, f, Vector2(ix + 16.0, qy + 11.0), M.fit_text_px(quote_txt, qw, 12), HORIZONTAL_ALIGNMENT_LEFT, qw, 12, M.COL_INK_DEEP, true)
 		M.draw_text(self, f, Vector2(ix + iw - dur_w, qy + 11.0), dur_txt, HORIZONTAL_ALIGNMENT_RIGHT, dur_w, 12, M.COL_ACCENT_TEXT)
@@ -2905,12 +2953,13 @@ func _draw_street_exterior_info(f: Font, br: Rect2) -> void:
 func _draw_exterior_info(f: Font, br: Rect2) -> void:
 	var ix := br.position.x + 8.0
 	var iw := br.size.x - 16.0
-	var y := br.position.y + 7.0
+	var ultra_short := size.y <= 310.0
+	var y := br.position.y + (4.0 if ultra_short else 7.0)
 	var sf_h := _ext_sf_h()
 	var sw_h := _ext_sw_h()
 	var lbl_w := _ext_lbl_w()
 
-	var ry2 := y + sf_h + (7.0 if _is_compact else 9.0)
+	var ry2 := y + sf_h + (4.0 if ultra_short else (7.0 if _is_compact else 9.0))
 	M.draw_text(self, f, Vector2(ix, M.text_baseline_y(ry2, sw_h, 12)), "屋瓦", HORIZONTAL_ALIGNMENT_LEFT, lbl_w - 2.0, 12, M.COL_SCREEN_DIM)
 
 	var ry2b := ry2 + sw_h + _ext_row_gap()
@@ -2927,10 +2976,14 @@ func _draw_exterior_info(f: Font, br: Rect2) -> void:
 	var txt := "无外观变更"
 	var col := M.COL_SCREEN_DIM
 	if ch == "cosmetic":
-		txt = "纯外观 · %sG · 即时生效" % IsleWalletScript.format_number(fee)
+		txt = "纯外观 · %s G · 即时生效" % IsleWalletScript.format_number(fee)
+		if M.measure_text_px(txt, 12) > iw:
+			txt = "外观 · %s G · 即时" % IsleWalletScript.format_number(fee)
 		col = M.COL_ACCENT_TEXT
 	elif ch == "structural":
-		txt = "含结构变更 · %sG · 需立项" % IsleWalletScript.format_number(fee)
+		txt = "含结构变更 · %s G · 需立项" % IsleWalletScript.format_number(fee)
+		if M.measure_text_px(txt, 12) > iw:
+			txt = "结构 · %s G · 需立项" % IsleWalletScript.format_number(fee)
 		col = M.COL_INK_DEEP
 	M.draw_text(self, f, Vector2(ix, qy + 12.0), M.fit_text_px(txt, iw, 12), HORIZONTAL_ALIGNMENT_LEFT, iw, 12, col, true)
 
@@ -2974,7 +3027,7 @@ func _draw_drafts_info(f: Font, br: Rect2) -> void:
 			M.draw_text(self, f, Vector2(ix, iy + 8.0), M.fit_text_px(note, iw, 12), HORIZONTAL_ALIGNMENT_LEFT, iw, 12, M.COL_INK_DEEP)
 		var disp_n := (_quote_cache.get("displaced_furniture", []) as Array).size()
 		var ok_q := bool(_quote_cache.get("ok", false))
-		var qline := "%sG · %s" % [IsleWalletScript.format_number(int(_quote_cache.get("fee_bells", 0))), "合规" if ok_q else "有冲突"]
+		var qline := "%s G · %s" % [IsleWalletScript.format_number(int(_quote_cache.get("fee_bells", 0))), "合规" if ok_q else "有冲突"]
 		if disp_n > 0:
 			qline += " · 暂存%d件" % disp_n
 		M.draw_text(self, f, Vector2(ix, iy + (24.0 if not note.is_empty() else 16.0)), M.fit_text_px(qline, iw, 12), HORIZONTAL_ALIGNMENT_LEFT, iw, 12, M.COL_ACCENT_TEXT if ok_q else M.COL_DANGER, true)
@@ -3022,8 +3075,10 @@ func _draw_project_info(f: Font, br: Rect2) -> void:
 		var meter_w := floorf(iw * 0.42)
 		var frac_f := clampf(float(res_b) / float(maxi(1, fee)), 0.0, 1.0)
 		M.draw_segmented_meter(self, Rect2(ix, body_top + 1.0, meter_w, 12.0), frac_f, 10, M.COL_METER)
-		var fund_txt := "%s/%sG" % [IsleWalletScript.format_number(res_b), IsleWalletScript.format_number(fee)]
-		M.draw_text(self, f, Vector2(ix + meter_w + 6.0, body_top + 12.0), fund_txt, HORIZONTAL_ALIGNMENT_LEFT, iw - meter_w - 6.0, 12, M.COL_INK_DEEP, true)
+		var fund_txt := "%s / %s G" % [IsleWalletScript.format_number(res_b), IsleWalletScript.format_number(fee)]
+		if M.measure_text_px(fund_txt, 12) > iw - meter_w - 6.0:
+			fund_txt = "%s/%s G" % [IsleWalletScript.format_number(res_b), IsleWalletScript.format_number(fee)]
+		M.draw_text(self, f, Vector2(ix + meter_w + 6.0, body_top + 12.0), M.fit_text_px(fund_txt, iw - meter_w - 6.0, 12), HORIZONTAL_ALIGNMENT_LEFT, iw - meter_w - 6.0, 12, M.COL_INK_DEEP, true)
 
 		var rh := 19.0 if _is_compact else 21.0
 		var mat_top := body_top + (18.0 if _is_compact else 20.0) + rh + (5.0 if _is_compact else 6.0)
@@ -3041,8 +3096,8 @@ func _draw_project_info(f: Font, br: Rect2) -> void:
 			if p_th != null:
 				draw_texture_rect(p_th, Rect2(tx0, mat_top + 6.0, 24.0, 24.0), false)
 				tx0 += 28.0
-			M.draw_text(self, f, Vector2(tx0, mat_top + 17.0), "%s · %dG/份" % [String(MAT_SHORT_ZH.get(p_mid, p_mid)), p_unit], HORIZONTAL_ALIGNMENT_LEFT, iw * 0.55, 12, M.COL_INK_DEEP, true)
-			M.draw_text(self, f, Vector2(ix + iw - 96.0, mat_top + 17.0), "共 %sG" % IsleWalletScript.format_number(p_tot), HORIZONTAL_ALIGNMENT_RIGHT, 88.0, 12, M.COL_ACCENT_TEXT, true)
+			M.draw_text(self, f, Vector2(tx0, mat_top + 17.0), "%s · %d G/份" % [String(MAT_SHORT_ZH.get(p_mid, p_mid)), p_unit], HORIZONTAL_ALIGNMENT_LEFT, iw * 0.55, 12, M.COL_INK_DEEP, true)
+			M.draw_text(self, f, Vector2(ix + iw - 96.0, mat_top + 17.0), "共 %s G" % IsleWalletScript.format_number(p_tot), HORIZONTAL_ALIGNMENT_RIGHT, 88.0, 12, M.COL_ACCENT_TEXT, true)
 			M.draw_text(self, f, Vector2(ix + 34.0, mat_top + 51.0), "×%d" % p_qty, HORIZONTAL_ALIGNMENT_CENTER, 40.0, 12, M.COL_INK_DEEP, true)
 		else:
 			var req_m: Dictionary = ap.get("required_materials", {}) as Dictionary
@@ -3080,19 +3135,20 @@ func _draw_project_info(f: Font, br: Rect2) -> void:
 		var bor_n := int(settle.get("borrow_amount", 0))
 		var ref_n := int(settle.get("refund_excess", 0))
 		var use_l := bool(settle.get("use_loan", false))
-		var s_bg := Color("#FFF6E3") if (use_l and bor_n > 0) else Color("#EEF5EE")
-		var s_bd := M.COL_GOLD if (use_l and bor_n > 0) else Color("#B7D5BD")
-		M._draw_round_box(self, Rect2(ix, pill_y, iw, 21.0), s_bg, s_bd, 1, 5)
+		var warn_loan := (use_l and bor_n > 0)
+		M._draw_round_box(self, Rect2(ix, pill_y, iw, 21.0), M.STATUS_WARN_BG if warn_loan else M.STATUS_OK_BG, M.STATUS_WARN_BORDER if warn_loan else M.STATUS_OK_BORDER, 1, 5)
 		var s_line := ""
 		var s_col := M.COL_INK_DEEP
 		if use_l:
-			s_line = "另付 %sG · 无息借 %sG (首付不少于%sG)" % [IsleWalletScript.format_number(pay_n), IsleWalletScript.format_number(bor_n), IsleWalletScript.format_number(min_d)]
-			s_col = Color("#8C5D24") if bor_n > 0 else M.COL_ACCENT_TEXT
+			s_line = "另付 %s G · 无息借 %s G · 最低首付 %s G" % [IsleWalletScript.format_number(pay_n), IsleWalletScript.format_number(bor_n), IsleWalletScript.format_number(min_d)]
+			if M.measure_text_px(s_line, 12) > iw - 16.0:
+				s_line = "付 %s G · 借 %s G" % [IsleWalletScript.format_number(pay_n), IsleWalletScript.format_number(bor_n)]
+			s_col = M.STATUS_WARN_FG if bor_n > 0 else M.STATUS_OK_FG
 		else:
-			s_line = "另付 %sG · 借款 0G" % IsleWalletScript.format_number(pay_n)
-			s_col = M.COL_ACCENT_TEXT if pay_n == 0 else M.COL_INK_DEEP
+			s_line = "另付 %s G · 借款 0 G" % IsleWalletScript.format_number(pay_n)
+			s_col = M.STATUS_OK_FG if pay_n == 0 else M.COL_INK_DEEP
 		if ref_n > 0:
-			s_line += " · 退%sG" % IsleWalletScript.format_number(ref_n)
+			s_line += " · 退 %s G" % IsleWalletScript.format_number(ref_n)
 		M.draw_text(self, f, Vector2(ix + 8.0, M.text_baseline_y(pill_y, 21.0, 12)), M.fit_text_px(s_line, iw - 16.0, 12), HORIZONTAL_ALIGNMENT_LEFT, iw - 16.0, 12, s_col, true)
 
 	elif ren.is_under_construction():
@@ -3134,33 +3190,36 @@ func _draw_project_assets_info(f: Font, br: Rect2, ix: float, iw: float, top_y: 
 	var h_ai: Variant = _resolve_bound_home()
 	var ren: Variant = h_ai.renovation
 	var loan_b := int(h_ai.loan_balance)
+	var ultra_short := size.y <= 310.0
+	var c_gap := 4.0 if ultra_short else 8.0
 	# Card 1: Loan Status
-	var loan_h := 54.0 if _is_compact else 62.0
-	M.draw_cozy_card(self, Rect2(ix, top_y, iw, loan_h), Color("#FDF4EC") if loan_b > 0 else Color("#F4F8F4"), Color("#E6C4AA") if loan_b > 0 else Color("#B8D4BE"), Color("#E2DAC8"), 4.0)
+	var loan_h := 44.0 if ultra_short else (54.0 if _is_compact else 62.0)
+	M.draw_cozy_card(self, Rect2(ix, top_y, iw, loan_h), M.STATUS_WARN_BG if loan_b > 0 else M.STATUS_OK_BG, M.STATUS_WARN_BORDER if loan_b > 0 else M.STATUS_OK_BORDER, Color("#E2DAC8"), 4.0)
 	var ic_l := M.get_duotone_icon("coin" if loan_b > 0 else "check", 12, false)
 	if ic_l != null:
-		draw_texture(ic_l, Vector2(ix + 10.0, top_y + 10.0))
-	M.draw_text(self, f, Vector2(ix + 26.0, top_y + 20.0), "无息房贷", HORIZONTAL_ALIGNMENT_LEFT, 90.0, 12, M.COL_SCREEN_DIM)
-	M.draw_text(self, f, Vector2(ix + 10.0, top_y + loan_h - 12.0), ("%sG" % IsleWalletScript.format_number(loan_b)) if loan_b > 0 else "已清零", HORIZONTAL_ALIGNMENT_LEFT, 120.0, 12 if _is_compact else 14, M.COL_DANGER if loan_b > 0 else M.COL_ACCENT_TEXT, true)
+		draw_texture(ic_l, Vector2(ix + 10.0, top_y + (6.0 if ultra_short else 10.0)))
+	M.draw_text(self, f, Vector2(ix + 26.0, top_y + (16.0 if ultra_short else 20.0)), "无息房贷", HORIZONTAL_ALIGNMENT_LEFT, 90.0, 12, M.COL_SCREEN_DIM)
+	var loan_lbl := ("%s G" % IsleWalletScript.format_number(loan_b)) if loan_b > 0 else "已清零"
+	M.draw_text(self, f, Vector2(ix + 10.0, top_y + loan_h - (8.0 if ultra_short else 12.0)), M.fit_text_px(loan_lbl, iw - 20.0, 12), HORIZONTAL_ALIGNMENT_LEFT, iw - 20.0, 12, M.STATUS_DANGER_FG if loan_b > 0 else M.STATUS_OK_FG, true)
 
 	# Card 2: Independent Personal Storage + Segmented Usage Meter
-	var st_y := top_y + loan_h + 8.0
-	var st_h := 62.0 if _is_compact else 70.0
+	var st_y := top_y + loan_h + c_gap
+	var st_h := 54.0 if ultra_short else (62.0 if _is_compact else 70.0)
 	M.draw_cozy_card(self, Rect2(ix, st_y, iw, st_h), Color("#F6F1E4"), Color("#D8CEB9"), Color("#E2DAC8"), 4.0)
 	var used_s := int(h_ai.get_storage_used_count())
 	var cap_s := int(h_ai.get_storage_capacity())
-	M.draw_text(self, f, Vector2(ix + 10.0, st_y + 18.0), "个人仓储", HORIZONTAL_ALIGNMENT_LEFT, 80.0, 12, M.COL_INK_DEEP, true)
-	M.draw_text(self, f, Vector2(ix + iw - 90.0, st_y + 18.0), "%d / %d格" % [used_s, cap_s], HORIZONTAL_ALIGNMENT_RIGHT, 80.0, 12, M.COL_ACCENT_TEXT)
-	M.draw_segmented_meter(self, Rect2(ix + 10.0, st_y + 24.0, iw - 20.0, 10.0), clampf(float(used_s) / float(maxi(1, cap_s)), 0.0, 1.0), 12, M.COL_METER)
+	M.draw_text(self, f, Vector2(ix + 10.0, st_y + (15.0 if ultra_short else 18.0)), "个人仓储", HORIZONTAL_ALIGNMENT_LEFT, 80.0, 12, M.COL_INK_DEEP, true)
+	M.draw_text(self, f, Vector2(ix + iw - 90.0, st_y + (15.0 if ultra_short else 18.0)), "%d / %d格" % [used_s, cap_s], HORIZONTAL_ALIGNMENT_RIGHT, 80.0, 12, M.COL_ACCENT_TEXT)
+	M.draw_segmented_meter(self, Rect2(ix + 10.0, st_y + (19.0 if ultra_short else 24.0), iw - 20.0, 8.0 if ultra_short else 10.0), clampf(float(used_s) / float(maxi(1, cap_s)), 0.0, 1.0), 12, M.COL_METER)
 
 	# Card 3: Free Temp Escrow with 3D Thumbnails of Escrowed Items!
-	var esc_y := st_y + st_h + 8.0
-	var esc_h := maxf(46.0, br.end.y - 8.0 - esc_y)
+	var esc_y := st_y + st_h + c_gap
+	var esc_h := maxf(36.0 if ultra_short else 46.0, br.end.y - c_gap - esc_y)
 	var esc_arr: Array = ren.temp_escrow_items as Array
 	M.draw_cozy_card(self, Rect2(ix, esc_y, iw, esc_h), Color("#FFF7E6") if not esc_arr.is_empty() else Color("#F6F1E4"), M.COL_GOLD if not esc_arr.is_empty() else Color("#D8CEB9"), Color("#E2DAC8"), 4.0)
-	M.draw_text(self, f, Vector2(ix + 10.0, esc_y + 18.0), "临时收纳 · %d件" % esc_arr.size(), HORIZONTAL_ALIGNMENT_LEFT, iw - 90.0, 12, M.COL_INK_DEEP, true)
+	M.draw_text(self, f, Vector2(ix + 10.0, esc_y + (15.0 if ultra_short else 18.0)), "临时收纳 · %d件" % esc_arr.size(), HORIZONTAL_ALIGNMENT_LEFT, iw - 90.0, 12, M.COL_INK_DEEP, true)
 	if esc_arr.is_empty():
-		M.draw_text(self, f, Vector2(ix + 10.0, esc_y + 36.0), "空", HORIZONTAL_ALIGNMENT_LEFT, 60.0, 12, M.COL_SCREEN_DIM)
+		M.draw_text(self, f, Vector2(ix + 10.0, esc_y + (29.0 if ultra_short else 36.0)), "空", HORIZONTAL_ALIGNMENT_LEFT, 60.0, 12, M.COL_SCREEN_DIM)
 	else:
 		var tx_e := ix + 10.0
 		for ei in range(mini(esc_arr.size(), 6)):

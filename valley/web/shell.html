@@ -7,7 +7,7 @@
 	<meta name="theme-color" content="#EDE4D3">
 	<meta name="mobile-web-app-capable" content="yes">
 	<meta name="apple-mobile-web-app-capable" content="yes">
-	<title>麦麦谷 · MaiValley</title>
+	<title>MaiValley</title>
 	<style>
 		@font-face {
 			font-family: "MaiValleyPixel";
@@ -120,6 +120,8 @@
 		}
 
 		#canvas {
+			position: fixed;
+			inset: 0;
 			display: block;
 			width: 100%;
 			height: 100%;
@@ -165,7 +167,7 @@
 				radial-gradient(rgba(255, 253, 247, 0.35) 1px, transparent 0);
 			background-size: 20px 20px;
 			background-position: 0 0, 10px 10px;
-			transition: opacity 180ms var(--mv-ease-out), visibility 0s linear;
+			transition: opacity 160ms var(--mv-ease-out), visibility 0s linear;
 		}
 
 		#mv-loader.is-error {
@@ -176,7 +178,7 @@
 			opacity: 0;
 			visibility: hidden;
 			pointer-events: none;
-			transition: opacity 180ms var(--mv-ease-out), visibility 0s linear 180ms;
+			transition: opacity 160ms var(--mv-ease-out), visibility 0s linear 160ms;
 		}
 
 		/* Grounded 2-step warm pixel contact shadow + extruded lower lip (ZERO blurry CSS shadow) */
@@ -748,10 +750,10 @@
 
 		@media (prefers-reduced-motion: reduce) {
 			.mv-overlay-stage {
-				transition: opacity 140ms ease-out, visibility 0s linear;
+				transition: opacity 110ms ease-out, visibility 0s linear;
 			}
 			#mv-loader.is-hidden {
-				transition: opacity 140ms ease-out, visibility 0s linear 140ms;
+				transition: opacity 110ms ease-out, visibility 0s linear 110ms;
 			}
 			.mv-drop-banner {
 				transition: opacity 110ms ease-out, visibility 0s linear 110ms;
@@ -785,7 +787,7 @@
 	$GODOT_HEAD_INCLUDE
 </head>
 <body>
-	<canvas id="canvas" tabindex="0">当前浏览器不支持 WebGL2 画布。</canvas>
+	<canvas id="canvas" tabindex="0" inert>当前浏览器不支持 WebGL2 画布。</canvas>
 
 	<noscript>
 		<div class="mv-overlay-stage">
@@ -796,7 +798,7 @@
 						<div class="mv-header">
 							<div class="mv-brand">
 								<span class="mv-rainbow" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
-								<h1 class="mv-title">麦麦谷·MaiValley</h1>
+								<h1 class="mv-title">MaiValley</h1>
 							</div>
 							<span class="mv-led is-error" aria-hidden="true"></span>
 						</div>
@@ -822,7 +824,7 @@
 					<div class="mv-header">
 						<div class="mv-brand">
 							<span class="mv-rainbow" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
-							<h1 class="mv-title">麦麦谷·MaiValley</h1>
+							<h1 class="mv-title">MaiValley</h1>
 						</div>
 						<div class="mv-hw-cluster" aria-hidden="true">
 							<span class="mv-vents"></span>
@@ -842,7 +844,7 @@
 								<div class="mv-lcd-col">
 									<div class="mv-status-row">
 										<span id="mv-status-text">正在准备海湾与家园…</span>
-										<span id="mv-status-bytes">0.0 MB</span>
+										<span id="mv-status-bytes" aria-hidden="true">0.0 MB</span>
 									</div>
 									<div class="mv-meter-rim">
 										<div class="mv-meter-well">
@@ -851,7 +853,7 @@
 									</div>
 								</div>
 							</div>
-							<div id="mv-notice"></div>
+							<div id="mv-notice" role="alert"></div>
 							<div id="mv-retry-slot" class="mv-retry-slot">
 								<div class="mv-retry-skirt" aria-hidden="true"></div>
 								<button id="mv-retry-btn" type="button"><span>重新加载</span></button>
@@ -922,6 +924,20 @@
 	const retrySlotEl = document.getElementById('mv-retry-slot');
 	const retryBtn = document.getElementById('mv-retry-btn');
 	const dropBannerEl = document.getElementById('mv-drop-banner');
+	canvas.inert = true;
+
+	function focusCanvas() {
+		if (!canvas || canvas.inert) return;
+		if (document.activeElement !== canvas) {
+			try { canvas.focus({ preventScroll: true }); } catch (_e) { try { canvas.focus(); } catch (_e2) {} }
+		}
+	}
+
+	function stabilizeViewport() {
+		if (typeof window.scrollTo === 'function' && (window.scrollX || window.scrollY)) {
+			try { window.scrollTo(0, 0); } catch (_e) {}
+		}
+	}
 
 	retryBtn.addEventListener('click', function () {
 		window.location.reload();
@@ -931,11 +947,21 @@
 	canvas.addEventListener('contextmenu', function (ev) {
 		ev.preventDefault();
 	});
-	canvas.addEventListener('pointerdown', function () {
-		if (document.activeElement !== canvas) {
-			try { canvas.focus({ preventScroll: true }); } catch (_e) { canvas.focus(); }
+	canvas.addEventListener('pointerdown', focusCanvas);
+	canvas.addEventListener('webglcontextlost', function (ev) {
+		if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
+		if (window._mvKernelLifecycleCb) {
+			try { window._mvKernelLifecycleCb('visibility_hidden'); } catch (_e) {}
 		}
+		showError('WebGL2 画面连接已中断，本地存档已同步保护，请重新加载恢复画面。', true);
 	});
+
+	window.addEventListener('resize', stabilizeViewport, { passive: true });
+	window.addEventListener('orientationchange', stabilizeViewport, { passive: true });
+	if (window.visualViewport && typeof window.visualViewport.addEventListener === 'function') {
+		window.visualViewport.addEventListener('resize', stabilizeViewport, { passive: true });
+		window.visualViewport.addEventListener('scroll', stabilizeViewport, { passive: true });
+	}
 
 	// Show a Millennium hardware drop prompt while dragging a .mvsave.json file over Save Manager,
 	// and always prevent browser file-navigation jumps when files are dropped during gameplay.
@@ -983,8 +1009,10 @@
 		}
 	});
 
-	// Track WebAudio AudioContexts and auto-resume on first user gesture.
+	// Track WebAudio AudioContexts and auto-resume on user gesture & foreground tab return
+	// (including iOS/WebKit 'interrupted' state, gated on first user gesture to avoid autoplay console warnings).
 	const trackedAudioContexts = [];
+	let audioGestureUnlocked = false;
 	const NativeAudioCtx = window.AudioContext || window.webkitAudioContext;
 	if (typeof NativeAudioCtx === 'function') {
 		const WrappedAudioCtx = function () {
@@ -999,17 +1027,43 @@
 			if (window.webkitAudioContext) window.webkitAudioContext = WrappedAudioCtx;
 		} catch (_e) {}
 	}
+	function isAudioCtxBlocked(state) {
+		return state === 'suspended' || state === 'interrupted';
+	}
 	function unlockWebAudio() {
-		for (let i = 0; i < trackedAudioContexts.length; i++) {
+		for (let i = trackedAudioContexts.length - 1; i >= 0; i--) {
 			const ctx = trackedAudioContexts[i];
-			if (ctx && ctx.state === 'suspended' && typeof ctx.resume === 'function') {
-				try { ctx.resume().catch(function () {}); } catch (_e) {}
+			if (!ctx || ctx.state === 'closed') {
+				trackedAudioContexts.splice(i, 1);
+				continue;
+			}
+			if (isAudioCtxBlocked(ctx.state) && typeof ctx.resume === 'function') {
+				try {
+					const p = ctx.resume();
+					if (p && typeof p.catch === 'function') p.catch(function () {});
+				} catch (_e) {}
 			}
 		}
 	}
-	window.addEventListener('pointerdown', unlockWebAudio, { passive: true });
-	window.addEventListener('touchstart', unlockWebAudio, { passive: true });
-	window.addEventListener('keydown', unlockWebAudio, { passive: true });
+	function onAudioUserGesture() {
+		audioGestureUnlocked = true;
+		unlockWebAudio();
+	}
+	function onWindowForeground() {
+		stabilizeViewport();
+		if (audioGestureUnlocked) unlockWebAudio();
+	}
+	window.addEventListener('pointerdown', onAudioUserGesture, { passive: true });
+	window.addEventListener('touchstart', onAudioUserGesture, { passive: true });
+	window.addEventListener('keydown', onAudioUserGesture, { passive: true });
+	window.addEventListener('focus', onWindowForeground, { passive: true });
+	if (typeof document.addEventListener === 'function') {
+		document.addEventListener('visibilitychange', function () {
+			if (document.visibilityState === 'visible') {
+				onWindowForeground();
+			}
+		});
+	}
 
 	// Request persistent browser storage so IndexedDB saves are protected from eviction.
 	try {
@@ -1025,10 +1079,16 @@
 	let bestLoaded = 0;
 	let bestTotal = 0;
 
+	function setTextIfChanged(el, nextText) {
+		if (el && typeof nextText === 'string' && el.textContent !== nextText) {
+			el.textContent = nextText;
+		}
+	}
+
 	function updateProgress(current, total, stageLabel) {
 		if (bootEnded) return;
-		if (stageLabel && statusTextEl) {
-			statusTextEl.textContent = stageLabel;
+		if (stageLabel) {
+			setTextIfChanged(statusTextEl, stageLabel);
 		}
 		if (typeof total === 'number' && total > 0) {
 			bestTotal = Math.max(bestTotal, total);
@@ -1040,17 +1100,18 @@
 			const clamped = Math.min(bestLoaded, bestTotal);
 			const pct = Math.max(4, Math.min(100, (clamped / bestTotal) * 100));
 			if (progressEl) {
-				progressEl.value = Number(pct.toFixed(2));
+				const nextPct = Number(pct.toFixed(2));
+				if (progressEl.value !== nextPct) progressEl.value = nextPct;
 			}
-			statusBytesEl.textContent = (clamped / (1024 * 1024)).toFixed(1) + ' / ' + formatMb(bestTotal);
-			if (clamped >= bestTotal && statusTextEl) {
-				statusTextEl.textContent = '正在唤醒海湾与选档台…';
+			setTextIfChanged(statusBytesEl, (clamped / (1024 * 1024)).toFixed(1) + ' / ' + formatMb(bestTotal));
+			if (clamped >= bestTotal) {
+				setTextIfChanged(statusTextEl, '正在唤醒海湾与选档台…');
 			}
 		} else {
 			if (progressEl) {
 				progressEl.removeAttribute('value');
 			}
-			statusBytesEl.textContent = bestLoaded > 0 ? formatMb(bestLoaded) : '准备中';
+			setTextIfChanged(statusBytesEl, bestLoaded > 0 ? formatMb(bestLoaded) : '准备中');
 		}
 	}
 
@@ -1074,7 +1135,7 @@
 		loaderEl.classList.add('is-error');
 		loaderEl.classList.remove('is-hidden');
 		ledEl.classList.add('is-error');
-		statusTextEl.textContent = '未能启动麦麦谷';
+		statusTextEl.textContent = '未能启动 MaiValley';
 		if (progressEl) {
 			progressEl.classList.add('is-error');
 			if (!progressEl.hasAttribute('value')) {
@@ -1087,14 +1148,46 @@
 		retryBtn.focus();
 	}
 
+	function removeLoaderIfReady() {
+		if (!window._mvReady || window._mvBootError || !loaderEl.isConnected) return;
+		loaderEl.remove();
+	}
+
+	loaderEl.addEventListener('transitionend', function (ev) {
+		if (!ev || !ev.target || ev.target === loaderEl) {
+			removeLoaderIfReady();
+		}
+	});
+
 	function finishBootIfReady() {
 		if (bootEnded || !window._mvEngineStarted || !window._mvFirstFrameReady || !window._mvInputReady) return;
 		bootEnded = true;
 		window._mvReady = true;
+		if (progressEl) progressEl.value = 100;
+		canvas.inert = false;
+		focusCanvas();
 		loaderEl.classList.add('is-hidden');
-		window.setTimeout(function () {
-			if (window._mvReady) loaderEl.remove();
-		}, 240);
+		const reducedMotion = typeof window.matchMedia === 'function'
+			&& window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+		const raf = typeof window.requestAnimationFrame === 'function'
+			? window.requestAnimationFrame.bind(window)
+			: null;
+		if (raf) {
+			raf(function () {
+				raf(function () {
+					let alreadyTransparent = false;
+					if (typeof window.getComputedStyle === 'function') {
+						try { alreadyTransparent = Number(window.getComputedStyle(loaderEl).opacity) === 0; } catch (_e) {}
+					}
+					if (alreadyTransparent) {
+						removeLoaderIfReady();
+					} else {
+						window.setTimeout(removeLoaderIfReady, reducedMotion ? 120 : 180);
+					}
+				});
+			});
+		}
+		window.setTimeout(removeLoaderIfReady, reducedMotion ? 140 : 220);
 	}
 
 	// Main can signal from inside startGame before its Promise has resolved.
@@ -1738,7 +1831,7 @@
 			throw new Error('无法锁定本地存档。请通过 HTTPS 或 localhost 使用支持 Web Locks 的浏览器。');
 		}
 		await navigator.locks.request('mai-valley-idbfs', {ifAvailable: true}, async lock => {
-			if (!lock) throw new Error('另一个标签页正在使用麦麦谷存档。请在那里保存并关闭后重试。');
+			if (!lock) throw new Error('另一个标签页正在使用 MaiValley 存档。请在那里保存并关闭后重试。');
 			await startGame();
 			// startGame resolves at boot. A hidden tab still runs save callbacks.
 			return new Promise(() => {});

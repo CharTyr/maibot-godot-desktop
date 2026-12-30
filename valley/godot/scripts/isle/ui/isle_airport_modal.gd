@@ -690,9 +690,7 @@ func _draw() -> void:
 		if ic_h != null:
 			draw_texture(ic_h, Vector2(roundf(med_r_h.position.x + (med_sz_h - 24.0) * 0.5), roundf(med_r_h.position.y + (med_sz_h - 24.0) * 0.5)))
 		M.draw_text(self, bf, Vector2(px0, M.text_baseline_y(med_r_h.end.y + 10.0, 18.0, 12)), "海港 · 公共海湾", HORIZONTAL_ALIGNMENT_CENTER, rw, 12, M.COL_INK_DEEP, true)
-		M.draw_text(self, f, Vector2(px0, M.text_baseline_y(med_r_h.end.y + 32.0, 16.0, 12)), "永久通行证免费往返", HORIZONTAL_ALIGNMENT_CENTER, rw, 12, M.COL_SCREEN_DIM)
-		var foot_pill_h := Rect2(lcd_r.position.x, cta_r.position.y, cta_r.position.x - lcd_r.position.x - 10.0, cta_r.size.y)
-		M.draw_badge_pill(self, foot_pill_h, "passport", "当前停靠：海港双泊位栈桥", Color("#EAF4FA"), Color("#94BFD8"), M.COL_INK_DEEP)
+		M.draw_text(self, f, Vector2(px0, M.text_baseline_y(med_r_h.end.y + 32.0, 16.0, 12)), "通行证免费往返", HORIZONTAL_ALIGNMENT_CENTER, rw, 12, M.COL_SCREEN_DIM)
 		M.draw_icon_keycap(self, cta_r, "home", "返航回家", "coral", _kstate.is_pressed("cta"), _kstate.is_hovered("cta"))
 	elif on_tour:
 		var iname: String = String(mystery_tour.tour_info.get("name", "素材秘境"))
@@ -711,8 +709,6 @@ func _draw() -> void:
 			var crate_w := minf(rw, 260.0)
 			var crate_r := Rect2(roundf(lcd_r.position.x + (lcd_r.size.x - crate_w) * 0.5), med_r.end.y + 54.0, crate_w, 22.0)
 			M.draw_badge_pill(self, crate_r, "package", "营地箱 %d/12 格 · 返航自动入仓" % crate_n, Color("#EDF6EE"), Color("#9ACBA8"), M.COL_ACCENT_TEXT)
-		var foot_pill := Rect2(lcd_r.position.x, cta_r.position.y, cta_r.position.x - lcd_r.position.x - 10.0, cta_r.size.y)
-		M.draw_badge_pill(self, foot_pill, "plane", "远行途中 · 可随时返航", Color("#EAF4FA"), Color("#94BFD8"), M.COL_INK_DEEP)
 		M.draw_icon_keycap(self, cta_r, "home", "返航", "coral", _kstate.is_pressed("cta"), _kstate.is_hovered("cta"))
 	else:
 		var top_in := 7.0 if not is_large else 9.0
@@ -738,10 +734,10 @@ func _draw() -> void:
 			Color("#9ACBA8") if t_cnt > 0 else Color("#DDA092"),
 			M.COL_ACCENT_TEXT if t_cnt > 0 else M.COL_DANGER
 		)
-		if not is_manager_only and not _is_compact:
+		if has_plot and not _is_compact:
 			var plot_w := 88.0
 			var plot_r := Rect2(tix_r.position.x - 6.0 - plot_w, sy0 + 1.0, plot_w, hdr_h - 2.0)
-			M.draw_badge_pill(self, plot_r, "home", "有空宅地" if has_plot else "宅地已满", Color("#F7F2E2"), M.COL_RULE, M.COL_ACCENT_TEXT if has_plot else M.COL_SCREEN_DIM)
+			M.draw_badge_pill(self, plot_r, "home", "有空宅地", Color("#F7F2E2"), M.COL_RULE, M.COL_ACCENT_TEXT)
 
 		var hl_y := sy0 + hdr_h + gap_y
 		M.draw_hairline(self, px0, hl_y, rw)
@@ -763,8 +759,8 @@ func _draw() -> void:
 		var hb_title_w := M.measure_text_px(hb_title, 12) + 26.0
 		var hb_note_x := hx0 + hb_title_w
 		var hb_note_w := maxf(40.0, _harbor_btn_rect.position.x - hb_note_x - 8.0)
-		var hb_note_full := "永久免费 · 独自出行 · 双生态海湾" if harbor_ok else "需在印记目录兑换海港航线通行证"
-		var hb_note_cands: Array[String] = [hb_note_full, "永久免费 · 双生态海湾", "永久免费往返"]
+		var hb_note_full := "免费往返 · 双生态海湾" if harbor_ok else "需在印记目录兑换海港航线通行证"
+		var hb_note_cands: Array[String] = [hb_note_full, "双生态海湾", "免费往返"]
 		if not harbor_ok:
 			hb_note_cands = [hb_note_full, "需在印记目录兑换通行证", "印记目录兑换通行证"]
 		var hb_note := _pick_fit(hb_note_cands, hb_note_w)
@@ -806,15 +802,14 @@ func _draw() -> void:
 		var foot_pill := _foot_pill_rect
 		var foot_avail := maxf(40.0, foot_pill.size.x - 40.0)
 		if harbor_selected:
-			var hb_foot_full := "海港航线通行证 · 0 券免费直达" if harbor_ok else "需在印记目录兑换海港航线通行证"
-			var hb_foot_cands: Array[String] = [hb_foot_full, "海港通行证 · 0 券免费直达", "通行证免费直达"]
 			if not harbor_ok:
-				hb_foot_cands = [hb_foot_full, "需在印记目录兑换通行证", "印记目录兑换通行证"]
-			var hb_foot := _pick_fit(hb_foot_cands, foot_avail)
-			var foot_hov_h := (_hover_info_id == "foot_pill" and hb_foot != hb_foot_full)
-			M.draw_badge_pill(self, foot_pill, "passport", hb_foot, Color("#EAF4FA") if harbor_ok else Color("#F3EFE2"), (Color("#7AA8C4") if harbor_ok else Color("#9A8B74")) if foot_hov_h else (Color("#94BFD8") if harbor_ok else M.COL_RULE), M.COL_INK_DEEP if harbor_ok else M.COL_SCREEN_DIM, false)
-			if hb_foot != hb_foot_full or M.measure_text_px(hb_foot, 12) > foot_avail:
-				_hover_hint_entries["foot_pill"] = {"rect": foot_pill, "text": _fit_hint_label(hb_foot_full)}
+				var hb_foot_full := "需在印记目录兑换海港航线通行证"
+				var hb_foot_cands: Array[String] = [hb_foot_full, "需在印记目录兑换通行证", "印记目录兑换通行证"]
+				var hb_foot := _pick_fit(hb_foot_cands, foot_avail)
+				var foot_hov_h := (_hover_info_id == "foot_pill" and hb_foot != hb_foot_full)
+				M.draw_badge_pill(self, foot_pill, "passport", hb_foot, Color("#F3EFE2"), Color("#9A8B74") if foot_hov_h else M.COL_RULE, M.COL_SCREEN_DIM, false)
+				if hb_foot != hb_foot_full or M.measure_text_px(hb_foot, 12) > foot_avail:
+					_hover_hint_entries["foot_pill"] = {"rect": foot_pill, "text": _fit_hint_label(hb_foot_full)}
 			M.draw_icon_keycap(self, cta_r, "plane", "前往海港", "coral" if harbor_ok else "locked", _kstate.is_pressed("cta"), _kstate.is_hovered("cta"))
 		else:
 			var sel_title: String = String(sel_route.get("title_zh", "素材秘境"))

@@ -369,7 +369,8 @@ func set_pet_resident(cid: String) -> Dictionary:
 	if is_active:
 		var root_win := _get_root_window()
 		if root_win != null:
-			root_win.title = "%s · 桌面陪伴" % get_pet_resident_name()
+			var pet_title := get_pet_resident_name().strip_edges()
+			root_win.title = pet_title if not pet_title.is_empty() else "MaiValley"
 		var src := _resolve_pet_source_actor(true)
 		var cat: ValleyCatalog = game.get("catalog") as ValleyCatalog if game != null else null
 		if _mirror_actor != null and is_instance_valid(_mirror_actor):
@@ -451,8 +452,9 @@ func _sync_standby_source_actor(force_rebake: bool = false) -> ValleyResidentAct
 		var act_s := String(prec.get("activity", "")).strip_edges().to_lower()
 		var seat_v: Variant = prec.get("seat", {})
 		var seat_d: Dictionary = (seat_v as Dictionary) if (seat_v is Dictionary) else {}
-		var wpath_v: Variant = prec.get("walk_path", [])
-		var is_walking := (wpath_v is Array) and not (wpath_v as Array).is_empty()
+		var wpath_v: Variant = prec.get("waypoints", prec.get("walk_path", []))
+		var wp_idx_i := int(prec.get("wp_idx", 0))
+		var is_walking := (wpath_v is Array) and wp_idx_i < (wpath_v as Array).size()
 		var seat_is_bed := String(seat_d.get("kind", "")).to_lower() == "bed" or String(seat_d.get("furniture_kind", "")).to_lower() == "bed"
 		resting_bed = (act_s in ["sleep", "rest"]) or (body_mode in ["sleep", "rest"]) or seat_is_bed
 		var is_reading := (act_s == "read") or (act_s == "reading")
@@ -838,7 +840,7 @@ func enter_mode(target_cid: String = "") -> Dictionary:
 	var onb: Variant = kernel.get("onboarding")
 	if bool(kernel.get("_startup_select_mode")) or (onb != null and String(onb.get("phase")) != "active"):
 		if kernel.get("ui_root") != null:
-			kernel.get("ui_root").call("show_toast", "登岛后即可开启桌宠")
+			kernel.get("ui_root").call("show_toast", "进入家园后可开启桌宠")
 		return {"ok": false, "reason": "not_active_homestead"}
 	if not is_platform_supported(allow_headless_sim_for_test):
 		if kernel.get("ui_root") != null:
@@ -852,6 +854,10 @@ func enter_mode(target_cid: String = "") -> Dictionary:
 	_transitioning = true
 
 	# Cancel transient world-editing/aiming modes cleanly without interrupting hero_life or autonomy
+	if kernel.has_method("_deactivate_terraforming_helmet"):
+		var tf_ent: Variant = kernel.get("terraforming")
+		if tf_ent != null and bool(tf_ent.get("helmet_on")):
+			kernel.call("_deactivate_terraforming_helmet")
 	if kernel.has_method("is_building_place_mode") and bool(kernel.call("is_building_place_mode")):
 		if kernel.has_method("cancel_building_place_mode"):
 			kernel.call("cancel_building_place_mode", false)
@@ -936,9 +942,9 @@ func enter_mode(target_cid: String = "") -> Dictionary:
 		var margin := Vector2i(48 * _screen_scale_i, 36 * _screen_scale_i)
 		target_pos = _clamp_window_pos_to_screen(usable.end - pet_sz - margin, pet_sz)
 
-	var pet_nm := get_pet_resident_name()
+	var pet_nm := get_pet_resident_name().strip_edges()
 
-	root_win.title = "%s · 桌面陪伴" % pet_nm
+	root_win.title = pet_nm if not pet_nm.is_empty() else "MaiValley"
 	root_win.content_scale_size = Vector2i.ZERO
 	root_win.content_scale_mode = Window.CONTENT_SCALE_MODE_DISABLED
 	root_win.content_scale_factor = 1.0
@@ -1095,7 +1101,7 @@ func exit_mode(immediate: bool = false) -> Dictionary:
 			root_win.always_on_top = bool(_saved_win.get("always_on_top", false))
 			root_win.borderless = bool(_saved_win.get("borderless", false))
 			root_win.unresizable = bool(_saved_win.get("unresizable", false))
-			root_win.title = String(_saved_win.get("title", "Mai Valley"))
+			root_win.title = String(_saved_win.get("title", "MaiValley"))
 			root_win.content_scale_mode = int(_saved_win.get("content_scale_mode", Window.CONTENT_SCALE_MODE_DISABLED))
 			root_win.content_scale_factor = float(_saved_win.get("content_scale_factor", 1.0))
 			root_win.content_scale_size = _saved_win.get("content_scale_size", Vector2i.ZERO) as Vector2i
@@ -1113,7 +1119,7 @@ func exit_mode(immediate: bool = false) -> Dictionary:
 				else:
 					call_deferred("_restore_window_mode_deferred", prev_mode)
 		elif not _saved_win.is_empty():
-			root_win.title = String(_saved_win.get("title", "Mai Valley"))
+			root_win.title = String(_saved_win.get("title", "MaiValley"))
 		if not _saved_win.is_empty():
 			var base_fps := int(_saved_win.get("max_fps", 0))
 			var bg_fps := _get_game_unfocused_bg_fps()
@@ -1579,23 +1585,28 @@ func _compute_control_layout() -> void:
 	_btn_zoom_out_ui = Rect2(_btn_return_ui.end.x + gap, bar_y + pad_y, zm_w, btn_h)
 	_btn_zoom_in_ui = Rect2(_btn_zoom_out_ui.end.x + gap, bar_y + pad_y, zm_w, btn_h)
 
+	var ov_vs := _get_overlay_size()
 	var has_confirm := _has_desktop_confirm()
 	if has_confirm:
+		var qm := 4.0 if ov_vs.y < 216.0 else 12.0
 		var qx := roundf(stage_vs.x + 4.0)
-		var qy := 12.0
 		var qw := float(CHAT_DRAWER_BASE_W)
-		var qh := maxf(184.0, stage_vs.y - 24.0)
+		if qx + qw > ov_vs.x:
+			qx = maxf(4.0, roundf(ov_vs.x - qw - 4.0))
+			qw = minf(qw, maxf(120.0, ov_vs.x - qx - 4.0))
+		var qy := qm
+		var max_qh := maxf(120.0, ov_vs.y - qm * 2.0)
+		var qh := clampf(maxf(184.0, stage_vs.y - qm * 2.0), minf(184.0, max_qh), max_qh)
 		_confirm_rect_ui = Rect2(qx, qy, qw, qh)
 		var qpad := 8.0
 		var qhdr_h := 24.0
 		_confirm_close_rect_ui = Rect2(qx + qw - qpad - 24.0, qy + qpad, 24.0, qhdr_h)
 		var qfoot_h := 26.0
 		var qfoot_y := qy + qh - qpad - qfoot_h
-		var qbtn_w := floorf((qw - qpad * 2.0 - 6.0) * 0.5)
-		_confirm_cancel_rect_ui = Rect2(qx + qpad, qfoot_y, qbtn_w, qfoot_h)
-		_confirm_approve_rect_ui = Rect2(_confirm_cancel_rect_ui.end.x + 6.0, qfoot_y, qw - qpad * 2.0 - qbtn_w - 6.0, qfoot_h)
+		_confirm_cancel_rect_ui = Rect2()
+		_confirm_approve_rect_ui = Rect2(qx + qpad, qfoot_y, qw - qpad * 2.0, qfoot_h)
 		var qprev_y := qy + qpad + qhdr_h + 6.0
-		var qprev_h := maxf(72.0, qfoot_y - 22.0 - qprev_y)
+		var qprev_h := maxf(32.0, qfoot_y - 22.0 - qprev_y)
 		_confirm_preview_rect_ui = Rect2(qx + qpad, qprev_y, qw - qpad * 2.0, qprev_h)
 	else:
 		_confirm_rect_ui = Rect2()
@@ -1605,10 +1616,15 @@ func _compute_control_layout() -> void:
 		_confirm_approve_rect_ui = Rect2()
 
 	if _chat_open:
+		var cm := 4.0 if ov_vs.y < 216.0 else 12.0
 		var cx := roundf(stage_vs.x + 4.0)
-		var cy := 12.0
 		var cw := float(CHAT_DRAWER_BASE_W)
-		var ch := maxf(168.0, stage_vs.y - 24.0)
+		if cx + cw > ov_vs.x:
+			cx = maxf(4.0, roundf(ov_vs.x - cw - 4.0))
+			cw = minf(cw, maxf(120.0, ov_vs.x - cx - 4.0))
+		var cy := cm
+		var max_ch := maxf(120.0, ov_vs.y - cm * 2.0)
+		var ch := clampf(maxf(168.0, stage_vs.y - cm * 2.0), minf(168.0, max_ch), max_ch)
 		_chat_rect_ui = Rect2(cx, cy, cw, ch)
 		var pad := 8.0
 		var hdr_h := 24.0
@@ -1629,22 +1645,22 @@ func _compute_control_layout() -> void:
 		var cur_x := cx + pad
 		var show_scr := comp != null and bool(comp.call("is_ready")) and bool(comp.call("is_screen_read_authorized_for_active_target")) and bool(comp.get("remote_screen_enabled"))
 		if show_scr:
-			var scr_w := 36.0
+			var scr_w := foot_h
 			_chat_screen_rect_ui = Rect2(cur_x, foot_y, scr_w, foot_h)
 			cur_x = _chat_screen_rect_ui.end.x + 4.0
 		else:
 			_chat_screen_rect_ui = Rect2()
 		var show_apps := comp != null and bool(comp.call("is_ready")) and bool(comp.call("is_app_read_authorized_for_active_target"))
 		if show_apps:
-			var app_w := 36.0
+			var app_w := foot_h
 			_chat_apps_rect_ui = Rect2(cur_x, foot_y, app_w, foot_h)
 			cur_x = _chat_apps_rect_ui.end.x + 4.0
 		else:
 			_chat_apps_rect_ui = Rect2()
-		var inp_w := maxf(72.0, _chat_send_rect_ui.position.x - 4.0 - cur_x)
+		var inp_w := maxf(44.0, _chat_send_rect_ui.position.x - 4.0 - cur_x)
 		_chat_composer_rect_ui = Rect2(cur_x, foot_y, inp_w, foot_h)
 		var log_y := cy + pad + hdr_h + 6.0
-		var log_h := maxf(80.0, foot_y - 6.0 - log_y)
+		var log_h := maxf(24.0, foot_y - 6.0 - log_y)
 		_chat_log_rect_ui = Rect2(cx + pad, log_y, cw - pad * 2.0, log_h)
 		if _chat_composer != null:
 			var rname_ph := String(comp.call("get_bound_resident_name")).strip_edges() if (comp != null and comp.has_method("get_bound_resident_name")) else "麦麦"
@@ -2100,16 +2116,20 @@ func _on_overlay_gui_input(event: InputEvent) -> void:
 					_sync_chrome_layers()
 					_request_passthrough_refresh(1)
 					_queue_overlay_redraw()
-				# 1a. Desktop pre-send confirmation card takes top priority
-				if _has_desktop_confirm() and _confirm_rect_ui.has_point(mp):
-					if _confirm_approve_rect_ui.has_point(mp):
-						_approve_desktop_confirm()
+				# 1a. Desktop pre-send confirmation card takes top priority (light-dismiss on outside click)
+				if _has_desktop_confirm():
+					if _confirm_rect_ui.has_point(mp):
+						if _confirm_approve_rect_ui.has_point(mp):
+							_approve_desktop_confirm()
+							_overlay_ctrl.accept_event()
+							return
+						if _confirm_close_rect_ui.has_point(mp):
+							_reject_desktop_confirm()
+							_overlay_ctrl.accept_event()
+							return
 						_overlay_ctrl.accept_event()
 						return
-					if _confirm_cancel_rect_ui.has_point(mp) or _confirm_close_rect_ui.has_point(mp):
-						_reject_desktop_confirm()
-						_overlay_ctrl.accept_event()
-						return
+					_reject_desktop_confirm()
 					_overlay_ctrl.accept_event()
 					return
 				# 1b. Floating chat drawer interactions
@@ -2771,7 +2791,7 @@ func _resolve_icon_texture(icon_id: String, col: Color) -> Texture2D:
 	var dt := M.get_duotone_icon(icon_id, 12, false)
 	if dt != null:
 		return dt
-	return UI.get_icon(icon_id, col, 12)
+	return M.get_duotone_icon("sparkle", 12, false, col, col)
 
 
 func _wrap_pixel_lines(font: Font, text_s: String, fsize: int, max_w: float) -> PackedStringArray:
@@ -3093,19 +3113,24 @@ func _draw_desktop_chat_drawer(ci: Control, font: Font) -> void:
 	var ready_now := comp != null and bool(comp.call("is_ready"))
 	var st_lbl := String(comp.call("get_status_label")) if (comp != null and comp.has_method("get_status_label")) else "未连接"
 
-	# Header
+	# Header (hide offline "未连接" status suffix & dot — only display active/connecting/error status)
 	var hx := _chat_rect_ui.position.x + 10.0
 	var hy := _chat_rect_ui.position.y + 8.0
-	var dot_col: Color = M.COL_LED if ready_now else M.COL_HOT_SIDE
-	M._draw_round_box(ci, Rect2(hx, hy + 8.0, 7.0, 7.0), dot_col, M.COL_LINE, 1, 3)
-	var title_txt := "%s · %s" % [rname, st_lbl]
+	var show_status := ready_now or (not st_lbl.is_empty() and st_lbl != "未连接")
+	var title_x := hx
+	var title_txt := rname
+	if show_status:
+		var dot_col: Color = M.COL_LED if ready_now else M.COL_HOT_SIDE
+		M._draw_round_box(ci, Rect2(hx, hy + 8.0, 7.0, 7.0), dot_col, M.COL_LINE, 1, 3)
+		title_x = hx + 12.0
+		title_txt = "%s · %s" % [rname, st_lbl]
 	var right_lim := _chat_bind_rect_ui.position.x if _chat_bind_rect_ui.has_area() else _chat_settings_rect_ui.position.x
-	var max_tw := maxf(40.0, right_lim - (hx + 12.0) - 4.0)
-	M.draw_text(ci, font, Vector2(hx + 12.0, M.text_baseline_y(hy, 24.0, 12)), M.fit_text_px(title_txt, max_tw, 12), HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, M.COL_INK_DEEP)
+	var max_tw := maxf(40.0, right_lim - title_x - 4.0)
+	M.draw_text(ci, font, Vector2(title_x, M.text_baseline_y(hy, 24.0, 12)), M.fit_text_px(title_txt, max_tw, 12), HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, M.COL_INK_DEEP)
 	if _chat_bind_rect_ui.has_area():
 		M.draw_icon_keycap(ci, _chat_bind_rect_ui, "", "切换", "normal", _kstate.is_pressed("chat_bind"), _kstate.is_hovered("chat_bind"))
 	M.draw_icon_keycap(ci, _chat_settings_rect_ui, "", "设置", "normal", _kstate.is_pressed("chat_settings"), _kstate.is_hovered("chat_settings"))
-	M.draw_icon_keycap(ci, _chat_close_rect_ui, "", "×", "normal", _kstate.is_pressed("chat_close"), _kstate.is_hovered("chat_close"))
+	M.draw_icon_keycap(ci, _chat_close_rect_ui, "close", "", "normal", _kstate.is_pressed("chat_close"), _kstate.is_hovered("chat_close"))
 
 	# Log screen well
 	M._draw_round_box(ci, _chat_log_rect_ui, M.COL_SCREEN, M.COL_LINE, 1, 8)
@@ -3168,11 +3193,11 @@ func _draw_desktop_chat_drawer(ci: Control, font: Font) -> void:
 		M._draw_round_box(ci, fb_r, Color("#FDF2EC"), Color("#DCA38A"), 1, 4)
 		M.draw_text(ci, font, Vector2(fb_r.position.x + 5.0, M.text_baseline_y(fb_r.position.y, fb_r.size.y, 12)), M.fit_text_px(fb_s, fb_r.size.x - 10.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, M.COL_HOT_SIDE)
 
-	# Footer buttons
+	# Footer buttons (compact icon-only duotone keys for camera / app_window)
 	if _chat_screen_rect_ui.has_area():
-		M.draw_icon_keycap(ci, _chat_screen_rect_ui, "", "看屏", "normal", _kstate.is_pressed("chat_screen"), _kstate.is_hovered("chat_screen"))
+		M.draw_icon_keycap(ci, _chat_screen_rect_ui, "camera", "", "normal", _kstate.is_pressed("chat_screen"), _kstate.is_hovered("chat_screen"))
 	if _chat_apps_rect_ui.has_area():
-		M.draw_icon_keycap(ci, _chat_apps_rect_ui, "", "应用", "normal", _kstate.is_pressed("chat_apps"), _kstate.is_hovered("chat_apps"))
+		M.draw_icon_keycap(ci, _chat_apps_rect_ui, "app_window", "", "normal", _kstate.is_pressed("chat_apps"), _kstate.is_hovered("chat_apps"))
 	var can_send := ready_now and not (comp != null and bool(comp.get("sending")))
 	M.draw_icon_keycap(ci, _chat_send_rect_ui, "", "发送", "mint" if can_send else "locked", can_send and _kstate.is_pressed("chat_send"), can_send and _kstate.is_hovered("chat_send"))
 
@@ -3193,7 +3218,7 @@ func _draw_desktop_confirm_card(ci: Control, font: Font) -> void:
 		title_s += " · %d秒" % maxi(1, int(ceilf(rem_s)))
 	var max_tw := maxf(48.0, _confirm_close_rect_ui.position.x - hx - 4.0)
 	M.draw_text(ci, font, Vector2(hx, M.text_baseline_y(hy, 24.0, 12)), M.fit_text_px(title_s, max_tw, 12), HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, M.COL_INK_DEEP)
-	M.draw_icon_keycap(ci, _confirm_close_rect_ui, "", "×", "normal", _kstate.is_pressed("confirm_close"), _kstate.is_hovered("confirm_close"))
+	M.draw_icon_keycap(ci, _confirm_close_rect_ui, "close", "", "normal", _kstate.is_pressed("confirm_close"), _kstate.is_hovered("confirm_close"))
 
 	M._draw_round_box(ci, _confirm_preview_rect_ui, M.COL_SCREEN, M.COL_LINE, 1, 8)
 	var inner := Rect2(_confirm_preview_rect_ui.position + Vector2(6.0, 6.0), _confirm_preview_rect_ui.size - Vector2(12.0, 12.0))
@@ -3225,7 +3250,6 @@ func _draw_desktop_confirm_card(ci: Control, font: Font) -> void:
 		var meta_a := "共 %d 个进程，仅发摘要" % int(pending.get("total_count", entries.size()))
 		M.draw_text(ci, font, Vector2(_confirm_preview_rect_ui.position.x + 2.0, _confirm_preview_rect_ui.end.y + 15.0), M.fit_text_px(meta_a, _confirm_preview_rect_ui.size.x - 4.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, M.COL_SCREEN_DIM)
 
-	M.draw_icon_keycap(ci, _confirm_cancel_rect_ui, "", "取消", "normal", _kstate.is_pressed("confirm_cancel"), _kstate.is_hovered("confirm_cancel"))
 	M.draw_icon_keycap(ci, _confirm_approve_rect_ui, "", "确认发送", "coral", _kstate.is_pressed("confirm_approve"), _kstate.is_hovered("confirm_approve"))
 
 

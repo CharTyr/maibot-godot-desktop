@@ -288,13 +288,7 @@ func _resident_control_badge(vid: String) -> String:
 	return "自主生活"
 
 
-func _fit_font_px(txt: String, avail_w: float, base_px: float = 12.0, min_px: float = 12.0) -> float:
-	## Strict Zpix pixel-font floor: NEVER shrink below 12px.
-	var floor_px := maxf(12.0, min_px)
-	var fs := maxf(floor_px, base_px)
-	while fs > floor_px and M.measure_text_px(txt, fs) > avail_w:
-		fs -= 1.0
-	return fs
+const BODY_FS: int = 12
 
 
 func _resident_activity_label(vid: String) -> String:
@@ -939,14 +933,11 @@ func _draw_dual_resident_card(f: Font, reg: ValleyCharacterRegistry, div_x: floa
 			var tx := face_t.position.x + 4.0
 			var avail_w := face_t.size.x - 8.0
 			var nm_s := _resident_display_name(vid)
-			var nm_fs := _fit_font_px(nm_s, avail_w, 12.0, 12.0)
-			M.draw_text(self, f, Vector2(tx, M.text_baseline_y(face_t.position.y + 3.0, 14.0, nm_fs)), M.fit_text_px(nm_s, avail_w, nm_fs), HORIZONTAL_ALIGNMENT_LEFT, -1, nm_fs, M.COL_ON_INK if is_sel else M.COL_INK_DEEP)
+			M.draw_text(self, f, Vector2(tx, M.text_baseline_y(face_t.position.y + 3.0, 14.0, BODY_FS)), M.fit_text_px(nm_s, avail_w, BODY_FS), HORIZONTAL_ALIGNMENT_LEFT, -1, BODY_FS, M.COL_ON_INK if is_sel else M.COL_INK_DEEP)
 			var bd_s := _resident_control_badge(vid)
-			var bd_fs := _fit_font_px(bd_s, avail_w, 12.0, 12.0)
-			M.draw_text(self, f, Vector2(tx, M.text_baseline_y(face_t.position.y + 17.0, 14.0, bd_fs)), M.fit_text_px(bd_s, avail_w, bd_fs), HORIZONTAL_ALIGNMENT_LEFT, -1, bd_fs, M.COL_INK_DEEP if is_sel else M.COL_SCREEN_DIM)
+			M.draw_text(self, f, Vector2(tx, M.text_baseline_y(face_t.position.y + 17.0, 14.0, BODY_FS)), M.fit_text_px(bd_s, avail_w, BODY_FS), HORIZONTAL_ALIGNMENT_LEFT, -1, BODY_FS, M.COL_INK_DEEP if is_sel else M.COL_SCREEN_DIM)
 			var follow_lbl := "跟随中" if is_camera_following_resident(vid) else "未跟随"
-			var fl_fs := _fit_font_px(follow_lbl, avail_w, 12.0, 12.0)
-			M.draw_text(self, f, Vector2(tx, M.text_baseline_y(face_t.position.y + 31.0, 14.0, fl_fs)), M.fit_text_px(follow_lbl, avail_w, fl_fs), HORIZONTAL_ALIGNMENT_LEFT, -1, fl_fs, M.COL_ACCENT_TEXT if is_camera_following_resident(vid) else M.COL_SCREEN_DIM)
+			M.draw_text(self, f, Vector2(tx, M.text_baseline_y(face_t.position.y + 31.0, 14.0, BODY_FS)), M.fit_text_px(follow_lbl, avail_w, BODY_FS), HORIZONTAL_ALIGNMENT_LEFT, -1, BODY_FS, M.COL_ACCENT_TEXT if is_camera_following_resident(vid) else M.COL_SCREEN_DIM)
 			_tile_hits.append({"rect": tr, "vid": vid})
 		tiles_bottom = ty + tile_h
 	else:
@@ -1024,10 +1015,9 @@ func _draw_dual_resident_card(f: Font, reg: ValleyCharacterRegistry, div_x: floa
 
 	var y_loc := ry + (40.0 if is_desk else 36.0)
 	M.draw_hairline(self, rx, y_loc - 6.0, rw)
-	M.draw_text(self, f, Vector2(rx, M.text_baseline_y(y_loc, 14.0, 12)), "当前位置", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
 
 	var pill_h := 24.0 if is_desk else 22.0
-	var pill_y := y_loc + 18.0
+	var pill_y := y_loc + 2.0
 	var st_r := Rect2(rx, pill_y, rw, pill_h)
 	M._draw_round_box(self, st_r, Color("#EDF6EE") if ai_live else Color("#FAF3DF"), M.COL_METER if ai_live else M.COL_GOLD, 1, 8)
 	if ai_live:

@@ -276,7 +276,7 @@ func _ready() -> void:
 	_board.add_child(_notes)
 	var row := HBoxContainer.new()
 	_board.add_child(row)
-	_text.placeholder_text = "留一句话 · 最多 120 字"
+	_text.placeholder_text = "写下留言…"
 	M.style_compact_input(_text)
 	_text.max_length = 120
 	_text.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -1089,7 +1089,7 @@ func _draw_inbox_tab(f: Font, tab_dy: float, uncl_total: int) -> void:
 		# One empty inbox, one message: two side-by-side empty panels read as two separate problems.
 		var all_r := lr.merge(rr)
 		M.draw_lcd_screen(self, all_r, false, false)
-		M.draw_empty_state(self, all_r, "mail", "信箱空空的", "家园寄来的信件与包裹会出现在这里")
+		M.draw_empty_state(self, all_r, "mail", "信箱空空的", "")
 		return
 	M.draw_lcd_screen(self, lr, false, true)
 	M.draw_lcd_screen(self, rr, false, false)

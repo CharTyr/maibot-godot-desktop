@@ -501,17 +501,8 @@ func _draw() -> void:
 			M.draw_text(self, f, Vector2(roundf(face.position.x + 18.0), ly), M.fit_text_px(lbl, face.size.x - 24.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ON_INK if sel else M.COL_INK_DEEP)
 
 
-func _wrap_text(f: Font, txt: String, fsz: int, max_w: float) -> Array[String]:
+func _wrap_text(_f: Font, txt: String, fsz: int, max_w: float) -> Array[String]:
 	var out: Array[String] = []
-	for para in txt.split("\n"):
-		var cur := ""
-		for i in range(para.length()):
-			var ch := para.substr(i, 1)
-			var test := cur + ch
-			if not cur.is_empty() and f.get_string_size(test, HORIZONTAL_ALIGNMENT_LEFT, -1, fsz).x > max_w:
-				out.append(cur)
-				cur = ch
-			else:
-				cur = test
-		out.append(cur)
+	for ln in M.wrap_text_px(txt, max_w, fsz):
+		out.append(ln)
 	return out

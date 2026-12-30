@@ -1397,11 +1397,13 @@ func _draw() -> void:
 	M.draw_chassis(self, _panel_rect, true, M.COL_PANEL)
 
 	var is_tiny := (_tier == M.TIER_TINY)
+	var is_desk_hdr := (_tier == M.TIER_DESKTOP and size.x >= 600.0 and size.y >= 380.0)
 	var is_large := (_tier == M.TIER_DESKTOP and size.x >= 860.0 and size.y >= 540.0)
 	var pad := 6.0 if is_tiny else (14.0 if is_large else 8.0)
 	var px := _panel_rect.position.x
 	var py := _panel_rect.position.y
-	M.draw_rainbow_emblem(self, Vector2(px + pad, roundf(py + pad + (_close_rect.size.y - 14.0) * 0.5)), 10.0)
+	var eh_d := 12.0 if is_desk_hdr else 10.0
+	M.draw_rainbow_emblem(self, Vector2(px + pad, roundf(py + pad + (_close_rect.size.y - (eh_d + 2.0)) * 0.5)), eh_d)
 	M.draw_text(self, f, Vector2(px + pad + 28.0, M.text_baseline_y(py + pad, _close_rect.size.y, 12)), "图案工坊", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
 	var dim_lbl := "32×32" if _active_kind == "p32" else "16×16"
 	var dim_w := maxf(80.0, M.measure_text_px(dim_lbl, 12) + 46.0)
@@ -1409,7 +1411,7 @@ func _draw() -> void:
 	M.draw_icon_keycap(self, _close_rect, "close", "", "normal", _kstate.is_pressed("close"), _kstate.is_hovered("close"))
 
 	M.draw_lcd_screen(self, _body_rect, false, true)
-	var left_w := 198.0 if is_tiny else (202.0 if _tier == M.TIER_WIDE_SHORT else (340.0 if is_large else 240.0))
+	var left_w := 198.0 if is_tiny else (202.0 if _tier == M.TIER_WIDE_SHORT else (340.0 if is_large else 232.0))
 	M.draw_hairline(self, _body_rect.position.x + left_w, _body_rect.position.y + 8.0, _body_rect.size.y - 16.0, true)
 
 	# Pixel Canvas + Grid + Mirror Guide + Adaptive UV Guides + Line Preview + Hover Reticle

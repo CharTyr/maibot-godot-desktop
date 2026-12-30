@@ -56,6 +56,7 @@ const WATER_OPS := ["carve_freshwater", "reclaim_grass", "reclaim_shore", "recla
 var _extra := {}
 var _tools := {}
 var _stock := ""
+var _stock_display := ""
 var _stock_op := ""
 var _stock_ground_path := Vector2i.ZERO
 var _pocket_id := 0
@@ -150,9 +151,16 @@ func sync_stock(pockets: IslePockets, home: IsleHome, op: String, ground: int, p
 		_storage_counts = Strokes.Ledger.count_available(home.storage_items, costs)
 		storage_scans += int(not costs.is_empty())
 	var labels := PackedStringArray()
+	var disp_labels := PackedStringArray()
 	for id: String in costs:
-		labels.append("%s ×%d / %d" % [pockets.db.get_item_name(id), costs[id], _pocket_counts[id] + _storage_counts[id]])
-	set_stock("口袋+仓  " + "   ".join(labels) if not labels.is_empty() else "")
+		var item_nm := pockets.db.get_item_name(id)
+		var cost_n := int(costs[id])
+		var avail_n := int(_pocket_counts[id]) + int(_storage_counts[id])
+		labels.append("%s ×%d / %d" % [item_nm, cost_n, avail_n])
+		disp_labels.append("%s %d / %d" % [item_nm, avail_n, cost_n])
+	var raw_s := "口袋+仓  " + "   ".join(labels) if not labels.is_empty() else ""
+	var disp_s := "口袋+仓库  " + "   ".join(disp_labels) if not disp_labels.is_empty() else ""
+	set_stock(raw_s, disp_s)
 
 
 func sync_stock_dict(pockets: IslePockets, home: IsleHome, costs: Dictionary, prefix: String = "") -> void:
@@ -164,15 +172,27 @@ func sync_stock_dict(pockets: IslePockets, home: IsleHome, costs: Dictionary, pr
 	var p_cnt := Strokes.Ledger.count_available(pockets.slots, costs, pockets.equipped_slot)
 	var s_cnt := Strokes.Ledger.count_available(home.storage_items, costs)
 	var labels := PackedStringArray()
+	var disp_labels := PackedStringArray()
 	for id: String in costs:
-		labels.append("%s ×%d/%d" % [pockets.db.get_item_name(id), int(costs[id]), int(p_cnt.get(id, 0)) + int(s_cnt.get(id, 0))])
-	set_stock((prefix + " " if not prefix.is_empty() else "") + "  ".join(labels))
+		var item_nm := pockets.db.get_item_name(id)
+		var cost_n := int(costs[id])
+		var avail_n := int(p_cnt.get(id, 0)) + int(s_cnt.get(id, 0))
+		labels.append("%s ×%d/%d" % [item_nm, cost_n, avail_n])
+		disp_labels.append("%s %d / %d" % [item_nm, avail_n, cost_n])
+	var pfx := (prefix + " ") if not prefix.is_empty() else ""
+	set_stock(pfx + "  ".join(labels), pfx + "  ".join(disp_labels))
 
 
-func set_stock(label: String) -> void:
-	if label != _stock:
+func set_stock(label: String, display_override: String = "") -> void:
+	var next_disp := label if display_override.is_empty() else display_override
+	if label != _stock or next_disp != _stock_display:
 		_stock = label
+		_stock_display = next_disp
 		queue_redraw()
+
+
+func get_stock_display_text() -> String:
+	return _stock_display
 
 
 func set_roof_cutaway_active(active: bool) -> void:
@@ -368,6 +388,12 @@ func _input(event: InputEvent) -> void:
 					if (vs_d["rect"] as Rect2).has_point(mp):
 						next_vtip = String(vs_d["name"])
 						break
+			if next_vtip.is_empty():
+				if _btn_vox_cutaway.has_area() and _btn_vox_cutaway.has_point(mp):
+					next_vtip = "透视屋顶：开" if roof_cutaway_active else "透视屋顶"
+				elif _btn_vox_rot.has_area() and _btn_vox_rot.has_point(mp):
+					var rq_tip := _voxel_rot_q() & 3
+					next_vtip = "旋转朝向" if rq_tip == 0 else ("旋转朝向 · %d" % (rq_tip * 90))
 		if next_tip != _hover_swatch_name or next_vtip != _hover_vox_tip:
 			_hover_swatch_name = next_tip
 			_hover_vox_tip = next_vtip
@@ -391,16 +417,16 @@ func _input(event: InputEvent) -> void:
 				_set_swatch_open(false)
 
 
-func set_bar_state(active: bool, target_ok: bool) -> void:
+func set_bar_state(active: bool, target_ok: bool, immediate: bool = false) -> void:
 	var prev_valid := target_valid
 	target_valid = target_ok
 	if active != is_active:
-		set_bar_active(active)
+		set_bar_active(active, immediate)
 	elif active and prev_valid != target_ok:
 		queue_redraw()
 
 
-func set_bar_active(active: bool) -> void:
+func set_bar_active(active: bool, immediate: bool = false) -> void:
 	if active == is_active:
 		return
 	is_active = active
@@ -413,14 +439,31 @@ func set_bar_active(active: bool) -> void:
 	_kstate.reset(self)
 	set_process(false)
 	_sync_swatch_proxy()
+	var use_imm := (
+		immediate
+		or DisplayServer.get_name() == "headless"
+		or (active and IsleMotionScript.force_immediate_open)
+		or (not active and IsleMotionScript.force_immediate_close)
+	)
 	if active:
 		visible = true
 		_compute_layout()
-		IsleMotionScript.animate_modal_open(self, IsleMotionScript.TERRAFORM_BAR_IN_DUR_S)
+		if use_imm:
+			IsleMotionScript.cancel_motion(self, true, false)
+			modulate.a = 1.0
+			position.y = 0.0
+		else:
+			IsleMotionScript.animate_modal_open(self, IsleMotionScript.TERRAFORM_BAR_IN_DUR_S)
 		queue_redraw()
 	else:
 		_design_thumb_cache.clear()
-		IsleMotionScript.animate_modal_close(self, Callable(), IsleMotionScript.TERRAFORM_BAR_OUT_DUR_S)
+		if use_imm:
+			IsleMotionScript.cancel_motion(self, true, false)
+			visible = false
+			modulate.a = 1.0
+			position.y = 0.0
+		else:
+			IsleMotionScript.animate_modal_close(self, Callable(), IsleMotionScript.TERRAFORM_BAR_OUT_DUR_S)
 
 
 func get_panel_rect() -> Rect2:
@@ -993,12 +1036,13 @@ func _compute_layout() -> void:
 		var wide_sub := vs.x >= 760.0
 		var s_gap := 3.0 if wide_sub else 2.0
 		var s_h := 24.0
+		var rot_w := 28.0
 		var top_y_ref := by
 		if subtab == "stamp":
-			# Row 1 (Stamp subtab): [印1][印2][印3] + [采样] + [盖印] + [旋R]
+			# Row 1 (Stamp subtab): [印1][印2][印3] + [采样] + [盖印] + [rotate_90 icon]
 			var st_w := 50.0 if wide_sub else 46.0
-			var st_cnt := VoxelBlocks.MAX_STAMP_SLOTS + 3
-			var sp_w := 10.0 + float(st_cnt) * st_w + float(st_cnt - 1) * s_gap
+			var st_cnt := VoxelBlocks.MAX_STAMP_SLOTS + 2
+			var sp_w := 10.0 + float(st_cnt) * st_w + rot_w + float(st_cnt) * s_gap
 			var sp_h := s_h + 6.0
 			var sp_x := clampf(roundf(bx + (bw - sp_w) * 0.5), 6.0, vs.x - sp_w - 6.0)
 			var sp_y := by - sp_h - 4.0
@@ -1011,16 +1055,16 @@ func _compute_layout() -> void:
 			sx += st_w + s_gap
 			_btn_vox_stamp_apply = Rect2(sx, sp_y + 3.0, st_w, s_h)
 			sx += st_w + s_gap
-			_btn_vox_rot = Rect2(sx, sp_y + 3.0, st_w, s_h)
+			_btn_vox_rot = Rect2(sx, sp_y + 3.0, rot_w, s_h)
 			top_y_ref = sp_y
 		else:
-			# Row 1 (Basic or Func shapes) + [放置/拆除] + [旋R]
+			# Row 1 (Basic or Func shapes) + [放置/拆除] + [rotate_90 icon]
 			var vis_shapes: Array[Dictionary] = []
 			for sh_d in VoxelBlocks.SHAPES:
 				if String(sh_d.get("group", "basic")) == subtab:
 					vis_shapes.append(sh_d)
 			var s_w := 48.0 if wide_sub else (44.0 if vis_shapes.size() >= 6 else 48.0)
-			var sp_w := 10.0 + float(vis_shapes.size() + 2) * s_w + float(vis_shapes.size() + 1) * s_gap
+			var sp_w := 10.0 + float(vis_shapes.size() + 1) * s_w + rot_w + float(vis_shapes.size() + 1) * s_gap
 			var sp_h := s_h + 6.0
 			var sp_x := clampf(roundf(bx + (bw - sp_w) * 0.5), 6.0, vs.x - sp_w - 6.0)
 			var sp_y := by - sp_h - 4.0
@@ -1036,7 +1080,7 @@ func _compute_layout() -> void:
 				sx += s_w + s_gap
 			_btn_vox_mode = Rect2(sx, sp_y + 3.0, s_w, s_h)
 			sx += s_w + s_gap
-			_btn_vox_rot = Rect2(sx, sp_y + 3.0, s_w, s_h)
+			_btn_vox_rot = Rect2(sx, sp_y + 3.0, rot_w, s_h)
 			# Row 2: 9 Base Material Swatches (40px labeled at 600..759 -> 386px; 30px swatch-only at <600 -> 296px!)
 			var show_mat_lbl := vs.x >= 600.0
 			var m_gap := 2.0
@@ -1060,11 +1104,12 @@ func _compute_layout() -> void:
 				})
 				mx += m_w + m_gap
 			top_y_ref = mp_y
-		# Compact 3-tab selector strip + [揭顶] cutaway toggle centered cleanly above active voxel sub-panel!
+		# Compact 3-tab selector strip + [roof_cutaway icon] cutaway toggle centered cleanly above active voxel sub-panel!
 		var t_w := 46.0 if wide_sub else 42.0
+		var cut_w := 28.0
 		var t_h := 22.0
 		var t_gap := 3.0
-		var tp_w := 10.0 + 4.0 * t_w + 3.0 * t_gap
+		var tp_w := 10.0 + 3.0 * t_w + cut_w + 3.0 * t_gap
 		var tp_h := t_h + 6.0
 		var tp_x := clampf(roundf(bx + (bw - tp_w) * 0.5), 6.0, vs.x - tp_w - 6.0)
 		var tp_y := top_y_ref - tp_h - 4.0
@@ -1077,7 +1122,7 @@ func _compute_layout() -> void:
 		]:
 			_vox_tab_rects.append({"id": String(td["id"]), "short": String(td["short"]), "name": String(td["name"]), "rect": Rect2(tx, tp_y + 3.0, t_w, t_h)})
 			tx += t_w + t_gap
-		_btn_vox_cutaway = Rect2(tx, tp_y + 3.0, t_w, t_h)
+		_btn_vox_cutaway = Rect2(tx, tp_y + 3.0, cut_w, t_h)
 	else:
 		var labels := WATER_TOOLS if _active_mode() == "water" else (["筑高 +1", "削平 -1"] if _active_mode() == "cliff" else [])
 		for i in range(labels.size()):
@@ -1182,8 +1227,7 @@ func _draw() -> void:
 		var sel_shape := _voxel_shape_id()
 		var sel_mat := _voxel_mat_id()
 		var is_rm := _voxel_remove_mode()
-		var rot_q := _voxel_rot_q()
-		var rot_lbl := "旋%d" % ((rot_q & 3) * 90)
+		var rot_q := _voxel_rot_q() & 3
 		if _vox_tab_panel.has_area():
 			M.draw_chassis(self, _vox_tab_panel, true, M.COL_PANEL)
 			for ti in range(_vox_tab_rects.size()):
@@ -1191,7 +1235,7 @@ func _draw() -> void:
 				var is_sel_t := String(td["id"]) == subtab
 				M.draw_icon_keycap(self, td["rect"] as Rect2, "", String(td["short"]), "mint" if is_sel_t else "normal", is_sel_t or _kstate.is_pressed("vt_%d" % ti), _kstate.is_hovered("vt_%d" % ti))
 			if _btn_vox_cutaway.has_area():
-				M.draw_icon_keycap(self, _btn_vox_cutaway, "", "揭顶", "mint" if roof_cutaway_active else "normal", roof_cutaway_active or _kstate.is_pressed("vox_cutaway"), _kstate.is_hovered("vox_cutaway"))
+				M.draw_icon_keycap(self, _btn_vox_cutaway, "roof_cutaway", "", "mint" if roof_cutaway_active else "normal", roof_cutaway_active or _kstate.is_pressed("vox_cutaway"), _kstate.is_hovered("vox_cutaway"))
 		M.draw_chassis(self, _vox_shape_panel, true, M.COL_PANEL)
 		if subtab == "stamp":
 			var sel_slot := _voxel_stamp_slot()
@@ -1202,7 +1246,7 @@ func _draw() -> void:
 				M.draw_icon_keycap(self, std["rect"] as Rect2, "", String(std["short"]), "mint" if is_sel_st else "normal", is_sel_st or _kstate.is_pressed("vst_%d" % si), _kstate.is_hovered("vst_%d" % si))
 			M.draw_icon_keycap(self, _btn_vox_stamp_sample, "", "采样", "coral" if is_samp else "normal", is_samp or _kstate.is_pressed("vox_stamp_sample"), _kstate.is_hovered("vox_stamp_sample"))
 			M.draw_icon_keycap(self, _btn_vox_stamp_apply, "", "盖印", "mint" if not is_samp else "normal", (not is_samp) or _kstate.is_pressed("vox_stamp_apply"), _kstate.is_hovered("vox_stamp_apply"))
-			M.draw_icon_keycap(self, _btn_vox_rot, "", "旋R" if rot_q == 0 else rot_lbl, "normal", _kstate.is_pressed("vox_rot"), _kstate.is_hovered("vox_rot"))
+			M.draw_icon_keycap(self, _btn_vox_rot, "rotate_90", "", "mint" if rot_q != 0 else "normal", _kstate.is_pressed("vox_rot"), _kstate.is_hovered("vox_rot"))
 		else:
 			for si in range(_vox_shape_rects.size()):
 				var sd := _vox_shape_rects[si]
@@ -1210,7 +1254,16 @@ func _draw() -> void:
 				var is_sel_s := int(sd["id"]) == sel_shape
 				M.draw_icon_keycap(self, sr, "", String(sd["short"]), "mint" if is_sel_s else "normal", is_sel_s or _kstate.is_pressed("vs_%d" % si), _kstate.is_hovered("vs_%d" % si))
 			M.draw_icon_keycap(self, _btn_vox_mode, "", "拆除" if is_rm else "放置", "coral" if is_rm else "mint", _kstate.is_pressed("vox_mode"), _kstate.is_hovered("vox_mode"))
-			M.draw_icon_keycap(self, _btn_vox_rot, "", "旋R" if rot_q == 0 else rot_lbl, "normal", _kstate.is_pressed("vox_rot"), _kstate.is_hovered("vox_rot"))
+			M.draw_icon_keycap(self, _btn_vox_rot, "rotate_90", "", "mint" if rot_q != 0 else "normal", _kstate.is_pressed("vox_rot"), _kstate.is_hovered("vox_rot"))
+		if rot_q != 0 and _btn_vox_rot.has_area():
+			var ang_s := str(rot_q * 90)
+			var ang_w := M.measure_text_px(ang_s, 12) + 8.0
+			var ang_x := minf(size.x - ang_w - 4.0, roundf(_vox_shape_panel.end.x + 4.0))
+			var ang_y := roundf(_btn_vox_rot.position.y + (_btn_vox_rot.size.y - 16.0) * 0.5)
+			var ang_r := Rect2(ang_x, ang_y, ang_w, 16.0)
+			M._draw_round_box(self, ang_r, M.COL_SCREEN, M.COL_LINE, 1, 4)
+			M.draw_text(self, f, Vector2(ang_r.position.x, M.text_baseline_y(ang_r.position.y, ang_r.size.y, 12)), ang_s, HORIZONTAL_ALIGNMENT_CENTER, ang_r.size.x, 12, M.COL_INK_DEEP)
+		if subtab != "stamp":
 			if _vox_mat_panel.has_area():
 				M.draw_chassis(self, _vox_mat_panel, true, M.COL_PANEL)
 				var show_mat_lbl := size.x >= 600.0
@@ -1235,10 +1288,11 @@ func _draw() -> void:
 						M.draw_text(self, f, Vector2(cs_x + cs_sz + 2.0, M.text_baseline_y(mf2.position.y, mf2.size.y, 12)), mlbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ON_INK if is_sel_m else M.COL_INK_DEEP)
 
 	var vox_top_y := _vox_tab_panel.position.y if _vox_tab_panel.has_area() else (_vox_mat_panel.position.y if _vox_mat_panel.has_area() else _vox_shape_panel.position.y)
-	if not _stock.is_empty():
+	var stock_shown := _stock_display if not _stock_display.is_empty() else _stock
+	if not stock_shown.is_empty():
 		var sy := _swatch_pop_rect.position.y if _swatch_open else (vox_top_y if (mode == "voxel" and _vox_shape_panel.has_area()) else _bar_rect.position.y - (30 if not _tools.is_empty() else 0))
-		var width := M.measure_text_px(_stock, 12) + 28
-		M.draw_badge_pill(self, Rect2(clampf(_bar_rect.get_center().x - width * 0.5, 4.0, maxf(4.0, size.x - width - 4.0)), sy - 24, width, 21), "", _stock, M.COL_PANEL, M.COL_LINE, M.COL_INK_DEEP)
+		var width := M.measure_text_px(stock_shown, 12) + 28
+		M.draw_badge_pill(self, Rect2(clampf(_bar_rect.get_center().x - width * 0.5, 4.0, maxf(4.0, size.x - width - 4.0)), sy - 24, width, 21), "", stock_shown, M.COL_PANEL, M.COL_LINE, M.COL_INK_DEEP)
 	elif mode == "voxel" and not _hover_vox_tip.is_empty() and _vox_shape_panel.has_area():
 		var vtw := roundf(M.measure_text_px(_hover_vox_tip, 12) + 22.0)
 		var vtr := Rect2(roundf(_vox_shape_panel.get_center().x - vtw * 0.5), vox_top_y - 24.0, vtw, 20.0)

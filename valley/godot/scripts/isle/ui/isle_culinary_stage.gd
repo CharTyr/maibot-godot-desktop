@@ -212,6 +212,7 @@ func _ensure_scene() -> void:
 	_view.add_child(_cam)
 
 	if not _is_headless:
+		var rm := RenderingServer.get_current_rendering_method()
 		var env := Environment.new()
 		env.background_mode = Environment.BG_COLOR
 		env.background_color = Color(STAGE_BG_HEX)
@@ -219,7 +220,7 @@ func _ensure_scene() -> void:
 		env.ambient_light_sky_contribution = 0.0
 		env.reflected_light_source = Environment.REFLECTION_SOURCE_DISABLED
 		env.ambient_light_color = Color("#96867E")
-		env.ambient_light_energy = 0.46
+		env.ambient_light_energy = 0.46 * (0.08 if rm == "gl_compatibility" else 1.0)
 		env.tonemap_mode = Environment.TONE_MAPPER_LINEAR
 		env.glow_enabled = false
 		_cam.environment = env
@@ -246,7 +247,6 @@ func _ensure_scene() -> void:
 		rim_sun.shadow_enabled = false
 		_view.add_child(rim_sun)
 
-		var rm := RenderingServer.get_current_rendering_method()
 		if rm in ["forward_plus", "gl_compatibility", "mobile"]:
 			var post := MeshInstance3D.new()
 			var quad := QuadMesh.new()
@@ -270,7 +270,7 @@ func _ensure_scene() -> void:
 			ink.set_shader_parameter("dusk_mix", 0.0)
 			ink.set_shader_parameter("night_mix", 0.0)
 			ink.set_shader_parameter("hd2d_enabled", false)
-			ink.set_shader_parameter("turbo_mode", rm == "gl_compatibility")
+			ink.set_shader_parameter("turbo_mode", false)
 			post.material_override = ink
 			_cam.add_child(post)
 

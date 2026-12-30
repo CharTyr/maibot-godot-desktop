@@ -1084,14 +1084,14 @@ func _filtered_recipes() -> Array[Dictionary]:
 
 func _empty_state_copy() -> Dictionary:
 	if db == null or diy == null:
-		return {"title": "暂无配方", "sub": "探索家园可学会新配方"}
+		return {"title": "暂无配方", "sub": ""}
 	var cat_list := _category_recipes()
 	if cat_list.is_empty():
 		if _cat_filter == "cooking" and not diy.cooking_unlocked:
-			return {"title": "尚未解锁料理", "sub": "在生活印记页兑换料理配方册后解锁"}
+			return {"title": "尚未解锁料理", "sub": ""}
 		if diy.learned_recipes.is_empty():
-			return {"title": "暂无配方", "sub": "拾取漂流瓶或探索家园可学会新配方"}
-		return {"title": "此分类暂无配方", "sub": "切换其他分类，或探索收集更多配方"}
+			return {"title": "暂无配方", "sub": ""}
+		return {"title": "此分类暂无配方", "sub": ""}
 	if _only_craftable:
 		var cur_st := "cooking" if station_mode == "stove" else "craft"
 		var n_wrong_station := 0
@@ -1110,14 +1110,14 @@ func _empty_state_copy() -> Dictionary:
 				_: n_missing += 1
 		if n_wrong_station == cat_list.size():
 			if station_mode == "stove":
-				return {"title": "灶台仅支持料理", "sub": "切换至「料理」分类，或前往工作台制作"}
-			return {"title": "料理需在灶台制作", "sub": "前往料理灶台烹饪，或关闭「可制」浏览配方"}
+				return {"title": "灶台仅支持料理", "sub": ""}
+			return {"title": "料理需在灶台制作", "sub": ""}
 		if n_locked > 0:
-			return {"title": "材料锁定或装备中", "sub": "有 %d 个配方因材料已锁定或装备中暂不可制，请先解锁或卸下" % n_locked}
+			return {"title": "材料锁定或装备中", "sub": "%d 项配方材料已锁定" % n_locked}
 		if n_full > 0 and n_missing == 0:
-			return {"title": "口袋空间不足", "sub": "清理口袋空位后再试，或关闭「可制」查看"}
-		return {"title": "当前材料不足", "sub": "已学会 %d 个配方，备齐材料或关闭「可制」查看" % cat_list.size()}
-	return {"title": "暂无配方", "sub": "拾取漂流瓶或探索家园可学会新配方"}
+			return {"title": "口袋空间不足", "sub": ""}
+		return {"title": "当前材料不足", "sub": "已学会 %d 项配方" % cat_list.size()}
+	return {"title": "暂无配方", "sub": ""}
 
 
 func _ensure_valid_selection() -> void:
@@ -1321,9 +1321,10 @@ func _compute_layout() -> void:
 
 		var sw_sz := 12.0 if stg_h < 68.0 else (15.0 if is_tiny else 17.0)
 		var sw_gap := 3.0
-		var sx0 := _free_stage_rect.position.x + 6.0
-		var sy0 := _free_stage_rect.position.y + 6.0
-		if stg_h >= sw_sz * 4.0 + sw_gap * 3.0 + 12.0:
+		# Offset by 8.0 so the selected swatch's +2px outer ring aligns to exact (6, 6) uipx stage inset!
+		var sx0 := _free_stage_rect.position.x + 8.0
+		var sy0 := _free_stage_rect.position.y + 8.0
+		if stg_h >= sw_sz * 4.0 + sw_gap * 3.0 + 16.0:
 			for gi in range(IsleProceduralCookingScript.GLAZES.size()):
 				_free_glaze_rects.append(Rect2(sx0, sy0 + float(gi) * (sw_sz + sw_gap), sw_sz, sw_sz))
 		else:
@@ -1963,7 +1964,7 @@ func _draw() -> void:
 	M.draw_text(self, f, Vector2(ix0, ry + 14.0), M.fit_text_px(s_disp_name, tw_info, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
 	var qty_s := "×%d" % (out_qty * _batch_qty)
 	var qty_w := minf(tw_info, maxf(62.0, M.measure_text_px(qty_s, 12) + 42.0))
-	M.draw_badge_pill(self, Rect2(ix0, ry + 21.0, qty_w, 19.0), "cube_plus", qty_s, Color("#EDF6EE"), Color("#A9D2B2"), M.COL_ACCENT_TEXT)
+	M.draw_status_pill(self, Rect2(ix0, ry + 21.0, qty_w, 19.0), "cube_plus", qty_s, "ok")
 	var ed_pts := int(srec.get("edible_stamina", db.get_edible_stamina(sout))) if s_is_custom else db.get_edible_stamina(sout)
 	if s_is_custom and _custom_rec_edit_rect.has_area() and _custom_rec_del_rect.has_area():
 		M.draw_icon_keycap(self, _custom_rec_edit_rect, "", "改版", "gold", _kstate.is_pressed("crec_edit"), _kstate.is_hovered("crec_edit"))
@@ -1972,9 +1973,9 @@ func _draw() -> void:
 		var ed_s := "体力+%d" % ed_pts
 		var ed_w := maxf(76.0, M.measure_text_px(ed_s, 12) + 42.0)
 		if ix0 + qty_w + 5.0 + ed_w <= rx + rw + 2.0:
-			M.draw_badge_pill(self, Rect2(ix0 + qty_w + 5.0, ry + 21.0, ed_w, 19.0), "apple", ed_s, Color("#FDF3E7"), Color("#E6B08E"), M.COL_HOT_SIDE)
+			M.draw_status_pill(self, Rect2(ix0 + qty_w + 5.0, ry + 21.0, ed_w, 19.0), "apple", ed_s, "warn")
 		elif pbox >= 54.0:
-			M.draw_badge_pill(self, Rect2(ix0, ry + 42.0, minf(tw_info, ed_w), 19.0), "apple", ed_s, Color("#FDF3E7"), Color("#E6B08E"), M.COL_HOT_SIDE)
+			M.draw_status_pill(self, Rect2(ix0, ry + 42.0, minf(tw_info, ed_w), 19.0), "apple", ed_s, "warn")
 	else:
 		var sp_v := db.get_sell_price(sout)
 		if sp_v > 0:
@@ -2117,7 +2118,7 @@ func _draw_freeform_composer(f: Font, left_r: Rect2, _right_r: Rect2, pag_r: Rec
 	_fg_hover_text = ""
 
 	if _cached_free_ingredients.is_empty():
-		M.draw_empty_state(self, Rect2(left_r.position.x, left_r.position.y, left_r.size.x, left_r.size.y - pag_h), "cooking_pot", "暂无可入锅食材", "采集果蔬、农作或鱼获后可自由搭配")
+		M.draw_empty_state(self, Rect2(left_r.position.x, left_r.position.y, left_r.size.x, left_r.size.y - pag_h), "cooking_pot", "暂无可入锅食材", "")
 	else:
 		for ci in range(_card_rects.size()):
 			var cd := _card_rects[ci]
@@ -2296,7 +2297,7 @@ func _draw_fg_overlay() -> void:
 					badge_bd = Color("#9CCAA8")
 					badge_fg = M.COL_ACCENT_TEXT
 			else:
-				badge_lbl = "点选或拖入食材"
+				badge_lbl = ""
 			if not badge_lbl.is_empty():
 				var bw := M.measure_text_px(badge_lbl, 12) + 12.0
 				var br := Rect2(roundf(_free_stage_rect.end.x - bw - 6.0), _free_stage_rect.position.y + 6.0, bw, 18.0)

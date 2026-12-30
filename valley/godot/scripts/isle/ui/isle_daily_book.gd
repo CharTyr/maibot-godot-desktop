@@ -534,7 +534,7 @@ func _draw() -> void:
 			var wh_n := (cab.warehouse as Dictionary).size() if cab.get("warehouse") is Dictionary else 0
 			sec_val = "在架 %d · 仓库 %d" % [stock_n, wh_n]
 		var p_cards := [
-			{"ic": "sun", "lbl": "当前", "val": act_lbl},
+			{"ic": "sun", "lbl": "", "val": act_lbl},
 			{"ic": sec_ic, "lbl": sec_lbl, "val": sec_val},
 		]
 		for i in range(2):
@@ -546,8 +546,11 @@ func _draw() -> void:
 			if ic != null:
 				draw_texture(ic, Vector2(kx, roundf(kr.position.y + (kr.size.y - 12.0) * 0.5)))
 				kx += 16.0
-			M.draw_text(self, f, Vector2(kx, M.text_baseline_y(kr.position.y, kr.size.y, 12)), String(pc["lbl"]), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
-			var vx := kx + 32.0
+			var lbl_p := String(pc["lbl"])
+			var vx := kx
+			if not lbl_p.is_empty():
+				M.draw_text(self, f, Vector2(kx, M.text_baseline_y(kr.position.y, kr.size.y, 12)), lbl_p, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+				vx = kx + 32.0
 			M.draw_text(self, f, Vector2(vx, M.text_baseline_y(kr.position.y, kr.size.y, 12)), M.fit_text_px(String(pc["val"]), maxf(36.0, kr.end.x - vx - 8.0), 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
 	else:
 		for i in range(2):
@@ -588,19 +591,16 @@ func _draw() -> void:
 			fx += 16.0
 		var f_title := "番茄专注"
 		M.draw_text(self, f, Vector2(fx, M.text_baseline_y(fy, fh, 12)), f_title, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
-		var f_stat_x := fx + M.measure_text_px(f_title, 12) + 10.0
-		var f_stat_w := maxf(48.0, co_focus_btn.position.x - f_stat_x - 8.0)
-		var f_stat := ""
 		if f_on and nm_d.has_method("format_focus_mm_ss"):
-			f_stat = "进行中 %s · %s" % [String(nm_d.call("format_focus_mm_ss")), "静心同在" if f_cp_on else "各自忙碌"]
-		else:
-			f_stat = "专注时轻声相伴" if f_cp_on else "专注时不切换动作"
-		M.draw_text(self, f, Vector2(f_stat_x, M.text_baseline_y(fy, fh, 12)), M.fit_text_px(f_stat, f_stat_w, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color("#246E44") if f_on else M.COL_SCREEN_DIM)
+			var f_stat_x := fx + M.measure_text_px(f_title, 12) + 10.0
+			var f_stat_w := maxf(48.0, co_focus_btn.position.x - f_stat_x - 8.0)
+			var f_stat := "进行中 %s · %s" % [String(nm_d.call("format_focus_mm_ss")), "静心同在" if f_cp_on else "各自忙碌"]
+			M.draw_text(self, f, Vector2(f_stat_x, M.text_baseline_y(fy, fh, 12)), M.fit_text_px(f_stat, f_stat_w, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color("#246E44"))
 
 	# Recessed Dot-Matrix LCD Status & Activity Feed
 	M.draw_lcd_screen(self, _paper_rect, false, true)
 	if records.is_empty():
-		M.draw_empty_state(self, _paper_rect, "status_heart", "今天还没有新动态", "散步、采摘、下厨或小憩都会记录在这里")
+		M.draw_empty_state(self, _paper_rect, "status_heart", "今天还没有新动态", "")
 	else:
 		var count := mini(per_page, records.size() - page * per_page)
 		var stamp_w := 98.0 if is_desk else 90.0
@@ -634,21 +634,3 @@ func _draw() -> void:
 	var pages := maxi(1, ceili(float(records.size()) / float(maxi(1, per_page))))
 	M.draw_lcd_screen(self, _page_lcd_rect, false, false)
 	M.draw_text(self, f, Vector2(_page_lcd_rect.position.x, M.text_baseline_y(_page_lcd_rect.position.y, _page_lcd_rect.size.y, 12)), "%d / %d" % [page + 1, pages], HORIZONTAL_ALIGNMENT_CENTER, _page_lcd_rect.size.x, 12, M.COL_SCREEN_INK)
-	var hint_x := scope_btn.position.x + scope_btn.size.x + 10.0
-	var hint_right := nap.position.x if nap.visible else (card.end.x - pad)
-	var hint_w := hint_right - hint_x - 10.0
-	if hint_w >= 64.0:
-		var rest_hint := ""
-		if is_non_hero_tab:
-			if nh_draw_mode != "awake":
-				rest_hint = "睡梦中 · 右侧可唤醒" if nh_draw_mode == "sleep" else "休息中 · 右侧可唤醒"
-				if M.measure_text_px(rest_hint, 12) > hint_w:
-					rest_hint = "右侧可唤醒"
-			else:
-				rest_hint = "搭档自主安排日常" if is_manager_tab else "居民自主安排日常"
-				if M.measure_text_px(rest_hint, 12) > hint_w:
-					rest_hint = "自主安排日常"
-		else:
-			rest_hint = "实时恢复精力" if cur_mode == "awake" else "恢复中 · 顶部可随时唤醒"
-		if M.measure_text_px(rest_hint, 12) <= hint_w:
-			M.draw_text(self, f, Vector2(hint_x, M.text_baseline_y(_page_lcd_rect.position.y, _page_lcd_rect.size.y, 12)), rest_hint, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)

@@ -706,10 +706,11 @@ func _draw() -> void:
 		var fp_tag := ("露营帐篷 · %dm²" % tot_area_now) if is_t_now else ("%d×%d · %d层 · %dm²" % [int(bp_now.get("footprint_w", 3)), int(bp_now.get("footprint_h", 3)), int(bp_now.get("floors", 1)), tot_area_now])
 		M.draw_text(self, f, Vector2(ix + 17.0, top_y + 12.0), M.fit_text_px(fp_tag, left_w - 18.0, 12), HORIZONTAL_ALIGNMENT_LEFT, left_w - 18.0, 12, M.COL_INK_DEEP, true)
 
+		var has_loan_h := home.loan_balance > 0
 		var debt_h := 22.0 if not is_large else 26.0
 		var debt_y := top_y + split_h - debt_h
 		var map_y := top_y + 20.0
-		var map_h := maxf(44.0, debt_y - map_y - 8.0)
+		var map_h := maxf(44.0, (debt_y - map_y - 8.0) if has_loan_h else (top_y + split_h - map_y))
 		var map_r := Rect2(ix, map_y, left_w, map_h)
 		M.draw_cozy_card(self, map_r, Color("#F6F1E4"), Color("#D8CEB9"), Color("#E2DAC8"), 4.0)
 		var unl := home.get_unlocked_rooms()
@@ -768,10 +769,8 @@ func _draw() -> void:
 			var rlbl_m := String(room_labels_map.get(rk, rk))
 			M.draw_text(self, f, Vector2(rr_m.position.x, M.text_baseline_y(rr_m.position.y, rr_m.size.y, 12)), rlbl_m, HORIZONTAL_ALIGNMENT_CENTER, rr_m.size.x, 12, M.COL_ON_INK if is_on else Color("#9C9486"))
 
-		if home.loan_balance > 0:
+		if has_loan_h:
 			M.draw_badge_pill(self, Rect2(ix, debt_y, left_w, debt_h), "coin", "无息贷 %sG" % IsleWalletScript.format_number(home.loan_balance), Color("#FDF1EA"), Color("#E6B094"), M.COL_DANGER)
-		else:
-			M.draw_badge_pill(self, Rect2(ix, debt_y, left_w, debt_h), "check", "无房贷", Color("#EDF6EE"), Color("#A9D2B2"), M.COL_ACCENT_TEXT)
 
 		# CENTER VERTICAL HAIRLINE
 		M.draw_hairline(self, mid_x, top_y, split_h, true)

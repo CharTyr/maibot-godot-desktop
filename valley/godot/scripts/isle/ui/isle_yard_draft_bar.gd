@@ -63,15 +63,22 @@ func reset() -> void:
 	ghosts = null
 	current = {}
 	author = ""
-	adopt.hide()
-	close_preview.hide()
-	dismiss.hide()
+	if adopt != null:
+		adopt.hide()
+	if close_preview != null:
+		close_preview.hide()
+	if dismiss != null:
+		dismiss.hide()
 	_sync_undo()
+	var can_show_views := k != null and k.tile_map != null and (not k.has_method("is_visiting_home") or not bool(k.call("is_visiting_home")))
+	var yard_drafts: Dictionary = (k.tile_map.landmarks.get("yard_drafts", {}) as Dictionary) if can_show_views else {}
 	for cid in views:
-		views[cid].visible = (k == null or not k.has_method("is_visiting_home") or not bool(k.call("is_visiting_home"))) and k.tile_map.landmarks.get("yard_drafts", {}).has(Actions.OWNERS[cid])
+		views[cid].visible = can_show_views and yard_drafts.has(Actions.OWNERS[cid])
 
 
 func _pending_cid() -> String:
+	if k == null or k.tile_map == null:
+		return ""
 	var drafts: Dictionary = k.tile_map.landmarks.get("yard_drafts", {}) as Dictionary
 	for cid in Actions.OWNERS:
 		if drafts.has(Actions.OWNERS[cid]):
@@ -87,13 +94,17 @@ func _sync_undo() -> void:
 	var cid := "" if author != "" or k == null else _pending_cid()
 	if cid.is_empty() or (k.has_method("is_visiting_home") and bool(k.call("is_visiting_home"))):
 		_undo = {}
-		undo_timer.stop()
-		undo.visible = false
+		if undo_timer != null:
+			undo_timer.stop()
+		if undo != null:
+			undo.visible = false
 		return
 	if String(_undo.get("cid", "")) != cid:
 		_undo = {"cid": cid}
-		undo_timer.start(UNDO_SEC)
-	undo.visible = true
+		if undo_timer != null:
+			undo_timer.start(UNDO_SEC)
+	if undo != null:
+		undo.visible = true
 
 
 func _on_undo_expired() -> void:
@@ -136,6 +147,8 @@ func preview(cid: String) -> void:
 	if not result.ok:
 		k.ui_root.show_toast("方案已失效：" + result.reason)
 		return
+	if bench == null or bench.outdoor_root == null or not is_instance_valid(bench.outdoor_root):
+		return
 	bench._clear_selection(true)
 	adopt.show()
 	ghosts = Node3D.new()
@@ -152,9 +165,10 @@ func preview(cid: String) -> void:
 		model.rotation_degrees.y = p.get("rot", 0)
 		var center: Vector3 = bench.Layout.position(k.tile_map, host, p.meta) if p.meta.has("host_pid") else k._placement_center_world(k.tile_map, p)
 		model.position = center + Vector3.UP * 0.04
-	k.camera_rig.set_follow_actor(false)
-	if ghosts.get_child_count() > 0:
-		k.camera_rig.focus_world_pos(ghosts.get_child(0).position, false)
+	if k != null and k.camera_rig != null and is_instance_valid(k.camera_rig):
+		k.camera_rig.set_follow_actor(false)
+		if ghosts.get_child_count() > 0:
+			k.camera_rig.focus_world_pos(ghosts.get_child(0).position, false)
 	var note := String(current.get("note", "")).strip_edges()
 	if not note.is_empty():
 		k.ui_root.show_toast(note)

@@ -714,7 +714,8 @@ func _draw() -> void:
 	var confirm_ic := "withdraw" if is_wd else "deposit"
 	M.draw_icon_keycap(self, _confirm_rect, confirm_ic, confirm_lbl, "coral" if can_confirm else "locked", can_confirm and _kstate.is_pressed("confirm"), can_confirm and _kstate.is_hovered("confirm"))
 
-	M.draw_hairline(self, ix, _hl_y, iw)
+	if has_loan or needs_reloc:
+		M.draw_hairline(self, ix, _hl_y, iw)
 	var sec_y := _loan_section_y
 	if has_loan and not needs_reloc:
 		var orig_loan := maxi(1, int(IsleHomeScript.HOUSE_STAGES[clampi(home.stage, 1, 7)]["loan"]))
@@ -742,6 +743,3 @@ func _draw() -> void:
 		M.draw_icon_keycap(self, _alt_reloc_rect, "coin", "付 %s G" % IsleWalletScript.format_number(onboarding.relocation_debt_bells), "mint" if can_bells else "locked", can_bells and _kstate.is_pressed("alt_reloc"), can_bells and _kstate.is_hovered("alt_reloc"))
 		var can_mi := wallet.miles >= onboarding.relocation_debt_miles
 		M.draw_icon_keycap(self, _cta_rect, "nook_stamp", "付 %s 印记" % IsleWalletScript.format_number(onboarding.relocation_debt_miles), "coral" if can_mi else "locked", can_mi and _kstate.is_pressed("cta"), can_mi and _kstate.is_hovered("cta"))
-	else:
-		var ok_r := Rect2(ix, sec_y + 4.0, iw, clampf(_body_rect.end.y - sec_y - 12.0, 24.0, 32.0))
-		M.draw_badge_pill(self, ok_r, "nook_stop", "当前无待还房贷", Color("#EDF6EE"), Color("#A9D2B2"), M.COL_ACCENT_TEXT)

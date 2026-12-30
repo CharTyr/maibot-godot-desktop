@@ -972,6 +972,7 @@ func _rotate_candidate(delta_deg: int) -> void:
 		_rot_deg = posmod(_rot_deg + (90 if delta_deg > 0 else -90), 360)
 		_revalidate()
 		_sync_ghost_transform()
+		ValleyPocketUiTheme.play_sfx("tab", self)
 		queue_redraw()
 		return
 	if not _has_rot_pivot:
@@ -1050,7 +1051,24 @@ func _trigger_undo(redo := false) -> void:
 			kernel._sync_infra(result)
 			if kernel.sea_field != null:
 				kernel.sea_field.rebuild(tile_map, kernel.tile_nav)
-		world_props.sync_active_props(IsleTileMapScript.cell_to_acre(cells.back().x, cells.back().y), 1, true)
+		var sync_acres: Array[Vector2i] = []
+		var ta_v: Variant = result.get("touched_acres", [])
+		if ta_v is Array:
+			for ac_v in (ta_v as Array):
+				if ac_v is Vector2i and not sync_acres.has(ac_v as Vector2i):
+					sync_acres.append(ac_v as Vector2i)
+		var focus_cell: Vector2i = cells.back()
+		if kernel.camera_rig != null and is_instance_valid(kernel.camera_rig):
+			var cam_p: Vector3 = kernel.camera_rig.locked_target_pos
+			focus_cell = IsleTileMapScript.world_to_cell(cam_p.x, cam_p.z)
+		var focus_ac := IsleTileMapScript.cell_to_acre(focus_cell.x, focus_cell.y)
+		if not sync_acres.has(focus_ac):
+			sync_acres.append(focus_ac)
+		var player_ac := IsleTileMapScript.cell_to_acre(cells.back().x, cells.back().y)
+		if not sync_acres.has(player_ac):
+			sync_acres.append(player_ac)
+		for ac in sync_acres:
+			world_props.sync_active_props(ac, 1, true)
 	else:
 		kernel.ui_root.show_toast(result.get("label", "无法还原"))
 	refresh()
@@ -1088,11 +1106,13 @@ func _finish_stroke() -> void:
 	var iid := _item_id
 	var variant := _variant
 	var angle := _rot_deg
+	var npc_cells := _get_occupied_npc_cells()
 	for c in _stroke:
 		var index := _find_pocket_slot(iid, variant)
 		if index < 0:
 			break
-		if tile_map.can_place_footprint(c.x, c.y, 1, 1, true, false, "", true):
+		var vchk := _validate_cell(c, angle, npc_cells)
+		if bool(vchk.get("ok", false)):
 			commit_place_requested.emit(index, c, angle)
 	_stroke.clear()
 	_record(before)
@@ -1163,6 +1183,15 @@ func _ui_pixel_scale() -> float:
 	if ur != null and ur.get("ui_pixel_scale") != null:
 		return float(maxi(1, int(ur.get("ui_pixel_scale"))))
 	return 1.0
+
+
+func _is_world_in_front_of_camera(wp: Vector3) -> bool:
+	if game == null:
+		return true
+	var pcam: Camera3D = game.get("pixel_cam") as Camera3D
+	if pcam == null or not is_instance_valid(pcam):
+		return true
+	return not pcam.is_position_behind(wp)
 
 
 func _project_world(wp: Vector3) -> Vector2:
@@ -1268,10 +1297,10 @@ func _compute_layout() -> void:
 	if _mode != "none" and not _item_id.is_empty():
 		var tray_pad := 5.0 if _is_compact else 7.0
 		var btn_gap := 5.0 if _is_compact else 6.0
-		var w_place := 62.0 if _is_compact else 74.0
-		var w_rot := 62.0 if _is_compact else 74.0
-		var w_stow := 62.0 if _is_compact else 74.0
 		var bh := 24.0 if _is_compact else 30.0
+		var w_place := 62.0 if _is_compact else 74.0
+		var w_rot := bh
+		var w_stow := (62.0 if _is_compact else 74.0) if _mode == "edit" else bh
 		var cap_w := tray_pad * 2.0 + w_place + btn_gap + w_rot + btn_gap + w_stow
 		var cap_h := bh + tray_pad * 2.0
 		var cap_x := clampf(roundf((vs.x - cap_w) * 0.5), m, vs.x - m - cap_w)
@@ -1679,6 +1708,30 @@ func _draw() -> void:
 		for hi in range(4):
 			draw_line(hpts[hi], hpts[(hi + 1) % 4], M.COL_ON, 2.0)
 
+	# 0b. Multi-cell drag-paint preview for fences/mats so every cell's validity is clear before mouse-up
+	if _mode == "place" and _stroke.size() > 1 and not _item_id.is_empty():
+		var stroke_npcs := _get_occupied_npc_cells()
+		for sc in _stroke:
+			var sx0 := ox + float(sc.x) * ts
+			var sz0 := oz + float(sc.y) * ts
+			var sx1 := sx0 + ts
+			var sz1 := sz0 + ts
+			var swy := tile_map.world_surface_y((sx0 + sx1) * 0.5, (sz0 + sz1) * 0.5) + 0.06
+			var s_mid := Vector3((sx0 + sx1) * 0.5, swy, (sz0 + sz1) * 0.5)
+			if not _is_world_in_front_of_camera(s_mid):
+				continue
+			var s_ok := bool(_validate_cell(sc, _rot_deg, stroke_npcs).get("ok", false))
+			var s_col := M.COL_ON if s_ok else M.COL_DANGER
+			var spts := PackedVector2Array([
+				_project_world(Vector3(sx0, swy, sz0)).round(),
+				_project_world(Vector3(sx1, swy, sz0)).round(),
+				_project_world(Vector3(sx1, swy, sz1)).round(),
+				_project_world(Vector3(sx0, swy, sz1)).round(),
+			])
+			draw_colored_polygon(spts, Color(s_col.r, s_col.g, s_col.b, 0.24))
+			for si in range(4):
+				draw_line(spts[si], spts[(si + 1) % 4], s_col, 2.0)
+
 	# 1-3. Local 2-tile warm-sand ruler grid, 2px footprint quad + facing chevron, and floating label pill
 	if _mode != "none" and not _item_id.is_empty():
 		var fp := _get_tile_footprint(_rot_deg)
@@ -1787,17 +1840,29 @@ func _draw() -> void:
 	for p in tile_map.placements.values():
 		if not Layout.locked(p):
 			continue
-		var pos := _project_world(tile_map.cell_center_world(p.cx, p.cz) + Vector3.UP * 1.2)
-		draw_arc(pos, 4, PI, TAU, 10, Color("#AE743D"), 2)
-		draw_rect(Rect2(pos - Vector2(6, 0), Vector2(12, 8)), Color("#DDA14D"))
+		var lock_wpos: Vector3
+		var p_meta: Dictionary = p.get("meta", {}) as Dictionary if (p.get("meta") is Dictionary) else {}
+		var h_pid := String(p_meta.get("host_pid", ""))
+		if not h_pid.is_empty() and tile_map.placements.has(h_pid):
+			lock_wpos = Layout.position(tile_map, tile_map.placements[h_pid] as Dictionary, p_meta) + Vector3.UP * 0.85
+		elif kernel != null and kernel.has_method("_placement_center_world"):
+			lock_wpos = (kernel.call("_placement_center_world", tile_map, p) as Vector3) + Vector3.UP * 1.2
+		else:
+			lock_wpos = tile_map.cell_center_world(int(p.get("cx", 0)), int(p.get("cz", 0))) + Vector3.UP * 1.2
+		if not _is_world_in_front_of_camera(lock_wpos):
+			continue
+		var pos := _project_world(lock_wpos).round()
+		var badge_r := Rect2(pos.x - 9.0, pos.y - 9.0, 18.0, 18.0)
+		M._draw_round_box(self, badge_r, M.COL_SCREEN, M.COL_LINE, 1, 5)
+		M.draw_icon(self, Vector2(badge_r.position.x + 3.0, badge_r.position.y + 3.0), "lock", 12, false)
 	M.draw_icon_keycap(self, _top_close_r, "check", "完成", "mint", _kstate.is_pressed("close"), _kstate.is_hovered("close"))
 
-	# 5. Floating 3-pill action tray: [放这] / [旋转] / [收回|取消]
+	# 5. Floating compact action tray: [放这] / [rotate_45] / [收回|close]
 	if _capsule_rect.has_area():
 		M.draw_chassis(self, _capsule_rect, true, M.COL_PANEL)
 		M.draw_icon_keycap(self, _cap_place_r, "check", "放这", "coral" if _cand_ok else "locked", _cand_ok and _kstate.is_pressed("place"), _cand_ok and _kstate.is_hovered("place"))
-		M.draw_icon_keycap(self, _cap_rot_r, "rotate_45", "旋转", "normal", _kstate.is_pressed("rot"), _kstate.is_hovered("rot"))
-		M.draw_icon_keycap(self, _cap_stow_r, "package" if _mode == "edit" else "close", "收回" if _mode == "edit" else "取消", "normal", _kstate.is_pressed("stow"), _kstate.is_hovered("stow"))
+		M.draw_icon_keycap(self, _cap_rot_r, "rotate_45", "", "normal", _kstate.is_pressed("rot"), _kstate.is_hovered("rot"))
+		M.draw_icon_keycap(self, _cap_stow_r, "package" if _mode == "edit" else "close", "收回" if _mode == "edit" else "", "normal", _kstate.is_pressed("stow"), _kstate.is_hovered("stow"))
 
 	# 6. Centered Bottom Owned Pocket Furniture Shelf (valley_owned_decor.gd craft!)
 	M.draw_chassis(self, _shelf_rect, true, M.COL_PANEL)

@@ -8,6 +8,7 @@ class_name ValleyPocketUiTheme
 ##   4. 严格 pure_black_px == 0: 最深暖墨色为 #231918 (RGB 35, 25, 24)，全链路绝不出现 #000000。
 
 const IsleMotionScript = preload("res://scripts/isle/ui/isle_motion.gd")
+const IconAtlas = preload("res://scripts/isle/ui/isle_pixel_icon_atlas.gd")
 
 # --- 暖墨与公共色板 (严格 r8>=35, g8>=25, b8>=24) ---
 const COL_INK: Color = Color("#422A2D")
@@ -2681,18 +2682,18 @@ static func get_character_face_icon(reg: RefCounted, char_id: String) -> Texture
 	if clean_id.is_empty():
 		clean_id = "marina"
 	if reg == null:
-		return get_icon("users", COL_INK, 24)
+		return IconAtlas.render_native_24("users", false)
 	var rec: Dictionary = reg.get_character_record(clean_id, true)
 	var texs: Dictionary = rec.get("textures", {}) if rec.get("textures", null) is Dictionary else {}
 	var front_tex: Texture2D = texs.get("front", null)
 	if front_tex == null:
-		return get_icon("users", COL_INK, 24)
+		return IconAtlas.render_native_24("users", false)
 	var cache_key := "%s_%d" % [clean_id, front_tex.get_rid().get_id()]
 	if _face_cache.has(cache_key):
 		return _face_cache[cache_key]
 	var src_img := front_tex.get_image()
 	if src_img == null or src_img.is_empty():
-		return get_icon("users", COL_INK, 24)
+		return IconAtlas.render_native_24("users", false)
 
 	var w := src_img.get_width()
 	var h := src_img.get_height()
@@ -2759,36 +2760,45 @@ static func get_character_face_icon(reg: RefCounted, char_id: String) -> Texture
 # =============================================================================
 # 原生 12x12 像素图标渲染器 (严格 1x=12px 或 2x=24px 整数倍最近邻缩放)
 # =============================================================================
-static func get_icon(name: String, col: Color = COL_LIGHT_TEXT, px_size: int = 24) -> ImageTexture:
+static func _render_atlas_icon(name: String, col: Color = COL_LIGHT_TEXT, px_size: int = 24, muted: bool = false) -> ImageTexture:
+	if name.is_empty():
+		return null
+	if px_size >= 20 and IconAtlas.has_icon_20(name):
+		return IconAtlas.render_native_24(name, muted)
 	var scale_i := 1 if px_size <= 15 else 2
 	var out_sz := 12 * scale_i
-	var key := "%s_%s_%d" % [name, col.to_html(true), out_sz]
+	var p_col := Color("#8E877B") if muted else Color(maxf(col.r, 0.16), maxf(col.g, 0.12), maxf(col.b, 0.12), 1.0)
+	var a_col := Color("#ACA598") if muted else p_col.lightened(0.28)
+	var key := "atlas_%s_%s_%d_%d" % [name, p_col.to_html(false), out_sz, 1 if muted else 0]
 	if _icon_cache.has(key):
 		return _icon_cache[key]
-
-	var rows: Array = PIXEL_ICONS_12.get(name, PIXEL_ICONS_12["cube"])
+	var rows_v: Variant = IconAtlas.ICONS_12.get(name, PIXEL_ICONS_12.get(name, null))
+	if not (rows_v is Array):
+		return null
+	var rows: Array = rows_v as Array
 	var img := Image.create(out_sz, out_sz, false, Image.FORMAT_RGBA8)
-	img.fill(Color(0, 0, 0, 0))
-	var soft_col := Color(col.r, col.g, col.b, col.a * 0.48)
-
+	img.fill(Color(0.2, 0.2, 0.2, 0.0))
 	for ry in range(mini(12, rows.size())):
 		var line_s := String(rows[ry])
 		for rx in range(mini(12, line_s.length())):
 			var ch := line_s.unicode_at(rx)
 			var c_out := Color(0, 0, 0, 0)
 			if ch == 35: # '#'
-				c_out = col
+				c_out = p_col
 			elif ch == 43: # '+'
-				c_out = soft_col
+				c_out = a_col
 			else:
 				continue
 			for sy in range(scale_i):
 				for sx in range(scale_i):
 					img.set_pixel(rx * scale_i + sx, ry * scale_i + sy, c_out)
-
 	var tex := ImageTexture.create_from_image(img)
 	_icon_cache[key] = tex
 	return tex
+
+
+static func get_icon(name: String, col: Color = COL_LIGHT_TEXT, px_size: int = 24) -> ImageTexture:
+	return _render_atlas_icon(name, col, px_size, false)
 
 
 static func category_icon_name(cat_id: String) -> String:
@@ -3174,9 +3184,9 @@ class PocketKeyButton extends Button:
 			if bottom_accent_color.a > 0.01:
 				draw_rect(Rect2(4.0, roundf(y_shift + cap_h - 4.0), maxf(4.0, size.x - 8.0), 2.0), bottom_accent_color, true)
 		elif show_txt and f != null:
-			# Use crisp 1x (12x12) or 2x (24x24) integer pixel icon beside label, tightening padding on compact keycaps
+			# Use crisp 1x (12x12) or native 20x20 (24x24) pixel icon beside label
 			var ic_px := 12 if cap_h <= 32.0 else 24
-			var ic_tex := ValleyPocketUiTheme.get_icon(eff_icon, ink_c, ic_px) if not eff_icon.is_empty() else null
+			var ic_tex := ValleyPocketUiTheme._render_atlas_icon(eff_icon, ink_c, ic_px, disabled) if not eff_icon.is_empty() else null
 			var txt_sz := f.get_string_size(display_label, HORIZONTAL_ALIGNMENT_LEFT, -1, 12)
 			var gap_px := 6.0 if (size.x >= txt_sz.x + float(ic_px) + 18.0) else 3.0
 			var gap := (float(ic_px) + gap_px) if ic_tex != null else 0.0
@@ -3190,7 +3200,7 @@ class PocketKeyButton extends Button:
 			draw_string(f, Vector2(sx, ty), display_label, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, ink_c)
 		else:
 			var ic_sz := 12 if minf(size.x, cap_h) <= 34.0 else 24
-			var ic_only_tex := ValleyPocketUiTheme.get_icon(eff_icon, ink_c, ic_sz)
+			var ic_only_tex := ValleyPocketUiTheme._render_atlas_icon(eff_icon, ink_c, ic_sz, disabled)
 			if ic_only_tex != null:
 				var ip := Vector2(roundf((size.x - float(ic_sz)) * 0.5), roundf(y_shift + (cap_h - float(ic_sz)) * 0.5))
 				draw_texture(ic_only_tex, ip)

@@ -32,6 +32,11 @@ const TOOL_SPECS: Array[Dictionary] = [
 	{"id": "pick", "label": "吸取", "icon": "paint_pick"},
 ]
 
+const SHAPE_ICON_OVERRIDES: Dictionary = {
+	IsleCustomWoodcraftScript.SHAPE_BOX: "cube",
+	IsleCustomWoodcraftScript.SHAPE_CYL: "piece",
+}
+
 const SYM_SPECS: Array[Dictionary] = [
 	{"id": 0, "label": "单点"},
 	{"id": 1, "label": "左右"},
@@ -47,16 +52,13 @@ const NUDGE_SPECS: Array[Dictionary] = [
 	{"id": "nz", "label": "后移", "short": "后", "delta": Vector3i(0, 0, -1)},
 ]
 
-const CAM_PRESETS: Array[Dictionary] = [
-	{"id": "rot_l", "label": "左转", "short": "左"},
-	{"id": "free", "label": "自由", "short": "自", "yaw": -32.0, "pitch": 26.0},
-	{"id": "front", "label": "正视", "short": "正", "yaw": 0.0, "pitch": 8.0},
-	{"id": "side", "label": "侧视", "short": "侧", "yaw": 90.0, "pitch": 8.0},
-	{"id": "top", "label": "顶视", "short": "顶", "yaw": 0.0, "pitch": 78.0},
-	{"id": "rot_r", "label": "右转", "short": "右"},
-	{"id": "zoom_out", "label": "远", "short": "-"},
-	{"id": "zoom_in", "label": "近", "short": "+"},
-]
+const CAM_VIEW_ORDER: Array[String] = ["free", "front", "side", "top"]
+const CAM_VIEW_SPECS: Dictionary = {
+	"free": {"label": "自由", "yaw": -32.0, "pitch": 26.0},
+	"front": {"label": "正视", "yaw": 0.0, "pitch": 8.0},
+	"side": {"label": "侧视", "yaw": 90.0, "pitch": 8.0},
+	"top": {"label": "顶视", "yaw": 0.0, "pitch": 78.0},
+}
 
 const MAX_UNDO_STEPS: int = 32
 
@@ -146,6 +148,7 @@ var _mat_pool: Dictionary = {}
 var _ghost_mat_add: StandardMaterial3D = null
 var _ghost_mat_carve: StandardMaterial3D = null
 var _ghost_mat_paint: StandardMaterial3D = null
+var _board_shader: Shader = null
 var _cpu_preview_tex: ImageTexture = null
 var _last_board_sig: String = ""
 var _last_ghost_sig: String = ""
@@ -229,7 +232,7 @@ func _build_name_edit() -> void:
 	_name_edit = LineEdit.new()
 	_name_edit.name = "WoodcraftNameEdit"
 	_name_edit.max_length = 16
-	_name_edit.placeholder_text = "输入家具名称"
+	_name_edit.placeholder_text = "家具名称"
 	_name_edit.alignment = HORIZONTAL_ALIGNMENT_LEFT
 	_name_edit.context_menu_enabled = false
 	_name_edit.visible = false
@@ -673,20 +676,22 @@ func _ensure_studio_viewport() -> void:
 	_studio_world.name = "WoodcraftStudioWorld"
 	_studio_vp.add_child(_studio_world)
 
+	var rm := RenderingServer.get_current_rendering_method()
 	var env_node := WorldEnvironment.new()
 	var env := Environment.new()
 	env.background_mode = Environment.BG_COLOR
-	env.background_color = Color("#E5EEF2")
+	env.background_color = Color("#EDE6D6")
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
 	env.ambient_light_sky_contribution = 0.0
 	env.reflected_light_source = Environment.REFLECTION_SOURCE_DISABLED
 	env.ambient_light_color = Color("#7E8C9E")
-	env.ambient_light_energy = 0.62
+	env.ambient_light_energy = 0.62 * (0.05 if rm == "gl_compatibility" else 1.0)
 	env.tonemap_mode = Environment.TONE_MAPPER_LINEAR
 	env.glow_enabled = false
 	env_node.environment = env
 	_studio_world.add_child(env_node)
 
+	# Single directional sun for toon_palette.gdshader (prevents 2x directional DIFFUSE_LIGHT blowout).
 	var sun := DirectionalLight3D.new()
 	sun.rotation_degrees = Vector3(-48.0, -34.0, 0.0)
 	sun.light_color = Color("#FFF6EB")
@@ -697,13 +702,6 @@ func _ensure_studio_viewport() -> void:
 	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL
 	sun.directional_shadow_max_distance = 22.0
 	_studio_world.add_child(sun)
-
-	var fill_light := DirectionalLight3D.new()
-	fill_light.rotation_degrees = Vector3(-24.0, 142.0, 0.0)
-	fill_light.light_color = Color("#D8E6F2")
-	fill_light.light_energy = 0.28
-	fill_light.shadow_enabled = false
-	_studio_world.add_child(fill_light)
 
 	_board_holder = Node3D.new()
 	_board_holder.name = "GridBoardHolder"
@@ -746,7 +744,7 @@ func _ensure_studio_viewport() -> void:
 		_outline_mat.set_shader_parameter("mist_basin_strength", 0.0)
 		_outline_mat.set_shader_parameter("dusk_mix", 0.0)
 		_outline_mat.set_shader_parameter("night_mix", 0.0)
-		_outline_mat.set_shader_parameter("hd2d_enabled", true)
+		_outline_mat.set_shader_parameter("hd2d_enabled", false)
 		_outline_mat.set_shader_parameter("turbo_mode", false)
 		oq.material_override = _outline_mat
 		_studio_cam.add_child(oq)
@@ -824,6 +822,34 @@ func _isolate_preview_materials(root_node: Node) -> void:
 			stack.append(ch)
 
 
+func _make_board_material(col: Color, use_vcol: bool = false) -> ShaderMaterial:
+	if _board_shader == null:
+		_board_shader = Shader.new()
+		_board_shader.code = """shader_type spatial;
+render_mode ambient_light_disabled, specular_disabled, cull_back;
+uniform vec4 base_col : source_color = vec4(1.0, 1.0, 1.0, 1.0);
+uniform bool use_vcol = false;
+void fragment() {
+	ALBEDO = use_vcol ? COLOR.rgb : base_col.rgb;
+}
+void light() {
+	float ndl = 0.24 + 0.76 * max(dot(NORMAL, LIGHT), 0.0);
+#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
+	float sh = mix(0.71, 1.0, clamp(ATTENUATION, 0.0, 1.0));
+	DIFFUSE_LIGHT += LIGHT_COLOR * (ndl * sh * 1.03);
+#else
+	float sh = mix(0.48, 1.0, clamp(ATTENUATION, 0.0, 1.0));
+	DIFFUSE_LIGHT += LIGHT_COLOR * (ndl * sh * 0.90);
+#endif
+}
+"""
+	var sm := ShaderMaterial.new()
+	sm.shader = _board_shader
+	sm.set_shader_parameter("base_col", col)
+	sm.set_shader_parameter("use_vcol", use_vcol)
+	return sm
+
+
 func _rebuild_grid_board_if_needed() -> void:
 	if _board_holder == null:
 		return
@@ -847,11 +873,7 @@ func _rebuild_grid_board_if_needed() -> void:
 	var base_box := BoxMesh.new()
 	base_box.size = Vector3(span_x + 0.10, 0.055, span_z + 0.10)
 	base_mi.mesh = base_box
-	var base_mat := StandardMaterial3D.new()
-	base_mat.albedo_color = Color("#C4B396")
-	base_mat.roughness = 1.0
-	base_mat.specular_mode = BaseMaterial3D.SPECULAR_DISABLED
-	base_mi.material_override = base_mat
+	base_mi.material_override = _make_board_material(Color("#C4B396"), false)
 	base_mi.position = Vector3(0.0, -0.030, center_z)
 	_board_holder.add_child(base_mi)
 
@@ -860,11 +882,7 @@ func _rebuild_grid_board_if_needed() -> void:
 	var front_box := BoxMesh.new()
 	front_box.size = Vector3(span_x * 0.48, 0.024, 0.036)
 	front_mi.mesh = front_box
-	var front_mat := StandardMaterial3D.new()
-	front_mat.albedo_color = Color("#EA865A")
-	front_mat.roughness = 1.0
-	front_mat.specular_mode = BaseMaterial3D.SPECULAR_DISABLED
-	front_mi.material_override = front_mat
+	front_mi.material_override = _make_board_material(Color("#EA865A"), false)
 	front_mi.position = Vector3(0.0, -0.008, org.z + span_z + 0.032)
 	_board_holder.add_child(front_mi)
 
@@ -899,11 +917,7 @@ func _rebuild_grid_board_if_needed() -> void:
 		var wall_box := BoxMesh.new()
 		wall_box.size = Vector3(span_x + 0.10, span_y + 0.08, 0.045)
 		wall_mi.mesh = wall_box
-		var wall_mat := StandardMaterial3D.new()
-		wall_mat.albedo_color = Color("#CEC3AC")
-		wall_mat.roughness = 1.0
-		wall_mat.specular_mode = BaseMaterial3D.SPECULAR_DISABLED
-		wall_mi.material_override = wall_mat
+		wall_mi.material_override = _make_board_material(Color("#CEC3AC"), false)
 		wall_mi.position = Vector3(0.0, span_y * 0.5, org.z - 0.026)
 		_board_holder.add_child(wall_mi)
 
@@ -921,11 +935,7 @@ func _rebuild_grid_board_if_needed() -> void:
 
 	var grid_mi := MeshInstance3D.new()
 	grid_mi.mesh = st.commit()
-	var vcol_mat := StandardMaterial3D.new()
-	vcol_mat.vertex_color_use_as_albedo = true
-	vcol_mat.roughness = 1.0
-	vcol_mat.specular_mode = BaseMaterial3D.SPECULAR_DISABLED
-	grid_mi.material_override = vcol_mat
+	grid_mi.material_override = _make_board_material(Color.WHITE, true)
 	grid_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_board_holder.add_child(grid_mi)
 
@@ -1542,54 +1552,48 @@ func _compute_layout() -> void:
 	var col_gap := 6.0 if is_tiny else (8.0 if _is_compact else 12.0)
 	var inner_w := pw - pad * 2.0
 
-	var left_w := 112.0 if is_tiny else (134.0 if vs.x < 740.0 else (150.0 if not is_large else 214.0))
-	var right_w := 136.0 if is_tiny else (156.0 if vs.x < 740.0 else (182.0 if not is_large else 278.0))
+	var left_w := 112.0 if is_tiny else (138.0 if vs.x < 600.0 else (146.0 if not is_large else 214.0))
+	var right_w := 136.0 if is_tiny else (156.0 if vs.x < 600.0 else (168.0 if not is_large else 278.0))
 	var stage_w := maxf(180.0, inner_w - left_w - right_w - col_gap * 2.0)
 
 	_left_pane_rect = Rect2(px + pad, body_y, left_w, body_h)
 	_stage_pane_rect = Rect2(_left_pane_rect.end.x + col_gap, body_y, stage_w, body_h)
 	_right_pane_rect = Rect2(_stage_pane_rect.end.x + col_gap, body_y, px + pw - pad - (_stage_pane_rect.end.x + col_gap), body_h)
 
-	# === Left Pane: 6 Tools (2x3) + 5 Shapes & Rotate (2x3) + Symmetry (1x3) + 6-Way Nudge (2x3) ===
+	# === Left Pane: 6 Tools (2x3) + 5 Shapes & Rotate (2x3) + Symmetry (1 Toggle) + 6-Way Nudge (2x3) ===
 	_tool_btn_rects.clear()
 	_shape_btn_rects.clear()
 	_sym_btn_rects.clear()
 	_nudge_btn_rects.clear()
 
-	var lpad := 5.0 if is_tiny else (6.0 if (_is_compact or vs.x < 740.0) else 10.0)
+	var lpad := 5.0 if is_tiny else (6.0 if _is_compact else 8.0)
 	var lx := _left_pane_rect.position.x + lpad
 	var lw := _left_pane_rect.size.x - lpad * 2.0
-	var g_sm := 3.0 if (_is_compact or vs.x < 740.0) else 5.0
+	var g_sm := 3.0 if _is_compact else 4.0
 	var row_h := 23.0 if vs.y < 380.0 else (26.0 if _is_compact else 34.0)
 	var half_lw := floorf((lw - g_sm) * 0.5)
 	var sym_h := 21.0 if vs.y < 380.0 else (24.0 if _is_compact else 30.0)
 	var nd_h := 20.0 if vs.y < 380.0 else (22.0 if _is_compact else 28.0)
-	# Fit the left deck against the real pane height: the roomy layout is kept whenever it fits;
-	# short windows first tighten vertical gaps, then drop section labels, then shrink rows (>= 18px).
 	var lv_gap := g_sm
-	var l_trail := g_sm
-	var l_hdr1 := 16.0 if _is_compact else 22.0
-	var l_hdr2 := 13.0 if _is_compact else 20.0
-	var l_gap_a := 5.0 if _is_compact else 12.0
-	var l_gap_b := 5.0 if _is_compact else 14.0
+	var l_trail := 0.0
+	var l_hdr1 := lpad
+	var l_hdr2 := 7.0 if _is_compact else 8.0
+	var l_gap_a := 6.0 if _is_compact else 8.0
+	var l_gap_b := 6.0 if _is_compact else 8.0
 	var l_avail := _left_pane_rect.size.y - lpad
-	_left_hdr_visible = true
+	_left_hdr_visible = false
 	var l_rows_h := 6.0 * row_h + sym_h + 2.0 * nd_h
-	if l_hdr1 + l_rows_h + 5.0 * lv_gap + 2.0 * l_trail + l_hdr2 + l_gap_a + l_gap_b > l_avail:
+	if l_hdr1 + l_rows_h + 5.0 * lv_gap + l_hdr2 + l_gap_a + l_gap_b > l_avail:
 		lv_gap = 2.0
-		l_trail = 0.0
+		l_hdr2 = 4.0
 		l_gap_a = 4.0
 		l_gap_b = 4.0
-		if l_hdr1 + l_rows_h + 5.0 * lv_gap + l_hdr2 + l_gap_a + l_gap_b > l_avail:
-			_left_hdr_visible = false
-			l_hdr1 = lpad
-			l_hdr2 = 4.0
-			var l_fixed := l_hdr1 + 5.0 * lv_gap + l_hdr2 + l_gap_a + l_gap_b
-			if l_fixed + l_rows_h > l_avail:
-				var l_fit := _fit_row_heights([row_h, sym_h, nd_h], [6.0, 1.0, 2.0], [18.0, 18.0, 18.0], l_avail - l_fixed)
-				row_h = l_fit[0]
-				sym_h = l_fit[1]
-				nd_h = l_fit[2]
+		var l_fixed := l_hdr1 + 5.0 * lv_gap + l_hdr2 + l_gap_a + l_gap_b
+		if l_fixed + l_rows_h > l_avail:
+			var l_fit := _fit_row_heights([row_h, sym_h, nd_h], [6.0, 1.0, 2.0], [18.0, 18.0, 18.0], l_avail - l_fixed)
+			row_h = l_fit[0]
+			sym_h = l_fit[1]
+			nd_h = l_fit[2]
 	var ly := _left_pane_rect.position.y + l_hdr1
 
 	for ti in range(TOOL_SPECS.size()):
@@ -1616,10 +1620,7 @@ func _compute_layout() -> void:
 
 	ly += 3.0 * row_h + 2.0 * lv_gap + l_gap_a + l_trail
 	var third_lw := floorf((lw - g_sm * 2.0) / 3.0)
-	for mi_s in range(SYM_SPECS.size()):
-		var smx := lx + float(mi_s) * (third_lw + g_sm)
-		var smw := third_lw if mi_s < 2 else (lx + lw - smx)
-		_sym_btn_rects.append({"id": int(SYM_SPECS[mi_s]["id"]), "label": String(SYM_SPECS[mi_s]["label"]), "rect": Rect2(smx, ly, smw, sym_h)})
+	_sym_btn_rects.append({"id": _sym_mode, "rect": Rect2(lx, ly, lw, sym_h)})
 
 	ly += sym_h + l_gap_b
 	for ni in range(NUDGE_SPECS.size()):
@@ -1630,7 +1631,7 @@ func _compute_layout() -> void:
 		var nby := ly + float(row_n) * (nd_h + lv_gap)
 		_nudge_btn_rects.append({"id": String(NUDGE_SPECS[ni]["id"]), "rect": Rect2(nbx, nby, nbw, nd_h), "spec": NUDGE_SPECS[ni]})
 
-	# === Center Stage Pane: Camera Preset Strip + Expansive 3D Turntable + Bottom Functional Status Bar ===
+	# === Center Stage Pane: 4 Turntable Controls ([<] [视角] [远近] [>]) + Expansive 3D Turntable + Bottom Functional Status Bar ===
 	_cam_btn_rects.clear()
 	var spad := 6.0 if _is_compact else 10.0
 	var cam_h := 21.0 if _is_compact else 26.0
@@ -1639,14 +1640,15 @@ func _compute_layout() -> void:
 	var sw0 := _stage_pane_rect.size.x - spad * 2.0
 	var sy0 := _stage_pane_rect.position.y + spad
 
-	var n_cam := CAM_PRESETS.size()
 	var cam_gap := 3.0 if _is_compact else 4.0
-	var cw_each := floorf((sw0 - cam_gap * float(n_cam - 1)) / float(n_cam))
-	var cx_cur := sx0
-	for ci in range(n_cam):
-		var c_w := cw_each if ci < n_cam - 1 else (sx0 + sw0 - cx_cur)
-		_cam_btn_rects.append({"id": String(CAM_PRESETS[ci]["id"]), "rect": Rect2(cx_cur, sy0, c_w, cam_h), "spec": CAM_PRESETS[ci]})
-		cx_cur += c_w + cam_gap
+	var side_cw := 22.0 if _is_compact else 26.0
+	var mid_tot := maxf(72.0, sw0 - side_cw * 2.0 - cam_gap * 3.0)
+	var view_cw := floorf(mid_tot * 0.58)
+	var zoom_cw := mid_tot - view_cw
+	_cam_btn_rects.append({"id": "rot_l", "rect": Rect2(sx0, sy0, side_cw, cam_h)})
+	_cam_btn_rects.append({"id": "view_cycle", "rect": Rect2(sx0 + side_cw + cam_gap, sy0, view_cw, cam_h)})
+	_cam_btn_rects.append({"id": "zoom_toggle", "rect": Rect2(sx0 + side_cw + cam_gap + view_cw + cam_gap, sy0, zoom_cw, cam_h)})
+	_cam_btn_rects.append({"id": "rot_r", "rect": Rect2(sx0 + sw0 - side_cw, sy0, side_cw, cam_h)})
 
 	var st_top := sy0 + cam_h + 5.0
 	var st_bot := _stage_pane_rect.end.y - spad - status_h - 4.0
@@ -1655,7 +1657,7 @@ func _compute_layout() -> void:
 	# === Right Pane: 5 Functional Soul Voxels (3+2) + 10 Materials (2x5) + Flower/Author + Name + Cost + Craft CTA ===
 	_func_mat_rects.clear()
 	_struct_mat_rects.clear()
-	var rpad := 5.0 if is_tiny else (6.0 if (_is_compact or vs.x < 740.0) else 10.0)
+	var rpad := 5.0 if is_tiny else (6.0 if _is_compact else 8.0)
 	var rx := _right_pane_rect.position.x + rpad
 	var rw := _right_pane_rect.size.x - rpad * 2.0
 	var half_rw := floorf((rw - g_sm) * 0.5)
@@ -1665,10 +1667,7 @@ func _compute_layout() -> void:
 	var flw_h := 19.0 if vs.y < 380.0 else (21.0 if _is_compact else 25.0)
 	var nm_h := 22.0 if _is_compact else 26.0
 	var cta_h := 25.0 if vs.y < 380.0 else (28.0 if _is_compact else 36.0)
-	# Fit the right deck against the real pane height. The roomy stack (header, flower row, name row,
-	# two cost rows, CTA) is kept whenever it fits; short windows merge flower+name into one row,
-	# tighten gaps, then drop the header, then keep a single cost row, then shrink keys (>= 18px).
-	var r_hdr := 16.0 if _is_compact else 22.0
+	var r_hdr := rpad
 	var f_gap := 3.0
 	var r_gap_a := 3.0 if _is_compact else 8.0
 	var r_gap_b := 3.0 if _is_compact else 6.0
@@ -1676,7 +1675,7 @@ func _compute_layout() -> void:
 	var c_rows_r := 2.0
 	var c_rh_r := 18.0
 	var r_avail := _right_pane_rect.size.y - rpad
-	_right_hdr_visible = true
+	_right_hdr_visible = false
 	_flower_inline = false
 	var r_need := r_hdr + 2.0 * (func_h + f_gap) + r_gap_a + 5.0 * (mat_h + mat_vgap) + r_gap_b + flw_h + r_gap_c + nm_h \
 		+ r_gap_c + c_rows_r * c_rh_r + (c_rows_r - 1.0) * 2.0 + r_gap_c + cta_h
@@ -1920,7 +1919,7 @@ func _hit_keycap_key(pt: Vector2) -> String:
 		if (sd["rect"] as Rect2).has_point(pt): return "shape_%d" % int(sd["id"])
 	if _rot_shape_rect.has_point(pt): return "rot_shape"
 	for smd in _sym_btn_rects:
-		if (smd["rect"] as Rect2).has_point(pt): return "sym_%d" % int(smd["id"])
+		if (smd["rect"] as Rect2).has_point(pt): return "sym_cycle"
 	for nd in _nudge_btn_rects:
 		if (nd["rect"] as Rect2).has_point(pt): return "nudge_" + String(nd["id"])
 	for cd in _cam_btn_rects:
@@ -2247,10 +2246,16 @@ func _handle_button_click(hk: String) -> void:
 		return
 
 	if hk.begins_with("sym_"):
-		var target_sym := int(hk.trim_prefix("sym_"))
-		if target_sym == 2 and _mount_mode == "wall":
-			return
-		_sym_mode = target_sym
+		var max_sym := 1 if _mount_mode == "wall" else 2
+		if hk == "sym_cycle":
+			_sym_mode = (_sym_mode + 1) % (max_sym + 1)
+		else:
+			var target_sym := int(hk.trim_prefix("sym_"))
+			if target_sym > max_sym:
+				return
+			_sym_mode = target_sym
+		if not _sym_btn_rects.is_empty():
+			_sym_btn_rects[0]["id"] = _sym_mode
 		_last_board_sig = ""
 		_rebuild_grid_board_if_needed()
 		_rebuild_ghost_meshes(true)
@@ -2283,17 +2288,28 @@ func _handle_button_click(hk: String) -> void:
 		elif cid == "rot_r":
 			_cam_preset = "free"
 			_cam_yaw_deg = fposmod(_cam_yaw_deg + 45.0 + 180.0, 360.0) - 180.0
+		elif cid == "view_cycle":
+			var cur_vi := CAM_VIEW_ORDER.find(_cam_preset)
+			var next_vid := String(CAM_VIEW_ORDER[(cur_vi + 1) % CAM_VIEW_ORDER.size()])
+			_cam_preset = next_vid
+			var vspec: Dictionary = CAM_VIEW_SPECS[next_vid] as Dictionary
+			if next_vid == "free" and _mount_mode == "wall":
+				_cam_yaw_deg = -16.0
+				_cam_pitch_deg = 16.0
+			else:
+				_cam_yaw_deg = float(vspec["yaw"])
+				_cam_pitch_deg = float(vspec["pitch"])
+		elif cid == "zoom_toggle":
+			_cam_zoom_mul = 1.0 if _cam_zoom_mul > 1.05 else 1.32
 		elif cid == "zoom_in":
 			_cam_zoom_mul = clampf(_cam_zoom_mul * 1.15, 0.65, 1.75)
 		elif cid == "zoom_out":
 			_cam_zoom_mul = clampf(_cam_zoom_mul / 1.15, 0.65, 1.75)
-		else:
-			for cp in CAM_PRESETS:
-				if String(cp["id"]) == cid and cp.has("yaw"):
-					_cam_preset = cid
-					_cam_yaw_deg = float(cp["yaw"])
-					_cam_pitch_deg = float(cp["pitch"])
-					break
+		elif CAM_VIEW_SPECS.has(cid):
+			var cspec_d: Dictionary = CAM_VIEW_SPECS[cid] as Dictionary
+			_cam_preset = cid
+			_cam_yaw_deg = float(cspec_d["yaw"])
+			_cam_pitch_deg = float(cspec_d["pitch"])
 		_update_camera_transform()
 		_request_vp_render()
 		ValleyPocketUiTheme.play_sfx("cursor", self)
@@ -2355,44 +2371,45 @@ func _draw() -> void:
 
 
 func _draw_left_sculpt_deck(f: Font, is_tiny: bool) -> void:
-	var lpad := 5.0 if is_tiny else (6.0 if (_is_compact or size.x < 740.0) else 10.0)
+	var lpad := 5.0 if is_tiny else (6.0 if _is_compact else 8.0)
 	var lx := _left_pane_rect.position.x + lpad
-	if _left_hdr_visible:
-		M.draw_text(self, f, Vector2(lx, _left_pane_rect.position.y + (13.0 if _is_compact else 16.0)), "雕刻工具", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
 
 	for td in _tool_btn_rects:
 		var tid := String(td["id"])
 		var tr: Rect2 = td["rect"] as Rect2
 		var spec: Dictionary = td["spec"] as Dictionary
 		var tk := "tool_" + tid
-		var ic := "" if size.x < 740.0 else String(spec["icon"])
+		var ic := String(spec["icon"]) if tr.size.x >= 42.0 else ""
 		M.draw_icon_keycap(self, tr, ic, String(spec["label"]), "mint" if _tool_id == tid else "normal", _kstate.is_pressed(tk), _kstate.is_hovered(tk))
 
-	if _left_hdr_visible and not _shape_btn_rects.is_empty():
-		var sh_top := (_shape_btn_rects[0]["rect"] as Rect2).position.y
-		var rot_hint := IsleCustomWoodcraftScript.rot_label_zh(_shape_id, _rot_q)
-		var hdr_sh := "积木" if is_tiny else ("积木 · " + rot_hint)
-		M.draw_text(self, f, Vector2(lx, sh_top - 3.0), hdr_sh, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+	if _tool_btn_rects.size() >= 5 and not _shape_btn_rects.is_empty():
+		var t_bot := (_tool_btn_rects[4]["rect"] as Rect2).end.y
+		var s_top := (_shape_btn_rects[0]["rect"] as Rect2).position.y
+		if s_top - t_bot >= 6.0:
+			var div_y := roundf((t_bot + s_top) * 0.5)
+			M.draw_hairline(self, lx + 2.0, div_y, _left_pane_rect.size.x - lpad * 2.0 - 4.0)
 
 	for sd in _shape_btn_rects:
 		var sid := int(sd["id"])
 		var sr: Rect2 = sd["rect"] as Rect2
 		var sspec: Dictionary = sd["spec"] as Dictionary
 		var sk := "shape_%d" % sid
-		var sic := "" if size.x < 740.0 else String(sspec["icon"])
+		var raw_sic := String(SHAPE_ICON_OVERRIDES.get(sid, String(sspec["icon"])))
+		var sic := raw_sic if sr.size.x >= 42.0 else ""
 		M.draw_icon_keycap(self, sr, sic, String(sspec["label"]), "mint" if _shape_id == sid else "normal", _kstate.is_pressed(sk), _kstate.is_hovered(sk))
 
 	var rotatable_sh := bool(IsleCustomWoodcraftScript.get_shape_def(_shape_id).get("rotatable", false))
 	var r_lbl := IsleCustomWoodcraftScript.rot_label_zh(_shape_id, _rot_q) if rotatable_sh else "转向"
-	M.draw_icon_keycap(self, _rot_shape_rect, "" if size.x < 740.0 else "rotate_90", r_lbl, "gold" if rotatable_sh else "locked", _kstate.is_pressed("rot_shape"), _kstate.is_hovered("rot_shape"))
+	M.draw_icon_keycap(self, _rot_shape_rect, "rotate_90" if _rot_shape_rect.size.x >= 42.0 else "", r_lbl, "gold" if rotatable_sh else "locked", _kstate.is_pressed("rot_shape"), _kstate.is_hovered("rot_shape"))
 
+	var sym_names: Array[String] = ["关", "左右", "四角"]
+	var sym_txt_val := sym_names[clampi(_sym_mode, 0, 2)]
 	for smd in _sym_btn_rects:
-		var sm_id := int(smd["id"])
 		var sm_r: Rect2 = smd["rect"] as Rect2
-		var sm_k := "sym_%d" % sm_id
-		var disabled_4 := (sm_id == 2 and _mount_mode == "wall")
-		var tone_s := "locked" if disabled_4 else ("mint" if _sym_mode == sm_id else "normal")
-		M.draw_icon_keycap(self, sm_r, "", String(smd["label"]), tone_s, _kstate.is_pressed(sm_k), _kstate.is_hovered(sm_k))
+		var sym_ic := "paint_mirror" if sm_r.size.x >= 84.0 else ""
+		var sym_lbl := ("对称：" + sym_txt_val) if sm_r.size.x >= 72.0 else ("对称·" + sym_txt_val)
+		var tone_s := "mint" if _sym_mode > 0 else "normal"
+		M.draw_icon_keycap(self, sm_r, sym_ic, sym_lbl, tone_s, _kstate.is_pressed("sym_cycle"), _kstate.is_hovered("sym_cycle"))
 
 	for nd in _nudge_btn_rects:
 		var nid := String(nd["id"])
@@ -2403,15 +2420,23 @@ func _draw_left_sculpt_deck(f: Font, is_tiny: bool) -> void:
 		M.draw_icon_keycap(self, nr, "", nlbl, "normal", _kstate.is_pressed(nk), _kstate.is_hovered(nk))
 
 
-func _draw_center_3d_stage(f: Font, is_tiny: bool) -> void:
+func _draw_center_3d_stage(f: Font, _is_tiny: bool) -> void:
+	var preset_info: Dictionary = CAM_VIEW_SPECS.get(_cam_preset, CAM_VIEW_SPECS["free"]) as Dictionary
+	var preset_zh := String(preset_info.get("label", "自由"))
+	var is_zoomed := (_cam_zoom_mul > 1.05)
 	for cd in _cam_btn_rects:
 		var cid := String(cd["id"])
 		var cr: Rect2 = cd["rect"] as Rect2
-		var cspec: Dictionary = cd["spec"] as Dictionary
 		var ck := "cam_" + cid
-		var clbl := String(cspec["short"]) if (is_tiny or cr.size.x < 36.0) else String(cspec["label"])
-		var active_c := (cid == _cam_preset and cspec.has("yaw"))
-		M.draw_icon_keycap(self, cr, "", clbl, "mint" if active_c else "normal", _kstate.is_pressed(ck), _kstate.is_hovered(ck))
+		if cid == "rot_l":
+			M.draw_icon_keycap(self, cr, "chevron_left", "", "normal", _kstate.is_pressed(ck), _kstate.is_hovered(ck))
+		elif cid == "rot_r":
+			M.draw_icon_keycap(self, cr, "chevron_right", "", "normal", _kstate.is_pressed(ck), _kstate.is_hovered(ck))
+		elif cid == "view_cycle":
+			var v_lbl := ("视角·" + preset_zh) if cr.size.x >= 68.0 else preset_zh
+			M.draw_icon_keycap(self, cr, "", v_lbl, "mint" if _cam_preset != "free" else "normal", _kstate.is_pressed(ck), _kstate.is_hovered(ck))
+		elif cid == "zoom_toggle":
+			M.draw_icon_keycap(self, cr, "", "远景" if is_zoomed else "近景", "mint" if is_zoomed else "normal", _kstate.is_pressed(ck), _kstate.is_hovered(ck))
 
 	# Stage Viewport Frame
 	draw_rect(_stage_rect.grow(1.0), M.COL_RULE, true)
@@ -2472,31 +2497,49 @@ func _draw_center_3d_stage(f: Font, is_tiny: bool) -> void:
 
 
 func _draw_right_material_and_craft_deck(f: Font, is_tiny: bool) -> void:
-	var rpad := 5.0 if is_tiny else (6.0 if (_is_compact or size.x < 740.0) else 10.0)
+	var rpad := 5.0 if is_tiny else (6.0 if _is_compact else 8.0)
 	var rx := _right_pane_rect.position.x + rpad
 	var rw := _right_pane_rect.size.x - rpad * 2.0
 
-	if _right_hdr_visible:
-		M.draw_text(self, f, Vector2(rx, _right_pane_rect.position.y + (13.0 if _is_compact else 16.0)), "功能与材质", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
-
 	# 5 Functional Soul Voxels (highlighted badges!)
+	var hovered_func_rect := Rect2()
+	var hovered_func_hint := ""
 	for fmd in _func_mat_rects:
 		var mid := int(fmd["id"])
 		var fr: Rect2 = fmd["rect"] as Rect2
 		var fspec: Dictionary = fmd["spec"] as Dictionary
 		var fk := "mat_%d" % mid
 		var is_sel := (_mat_id == mid)
-		var face := M.draw_keycap(self, fr, "mint" if is_sel else "gold", _kstate.is_pressed(fk), _kstate.is_hovered(fk))
+		var is_hov_f := _kstate.is_hovered(fk)
+		var face := M.draw_keycap(self, fr, "mint" if is_sel else "gold", _kstate.is_pressed(fk), is_hov_f)
 		var tight_chip := face.size.x < 48.0
 		var sw_s := minf(8.0 if tight_chip else 12.0, face.size.y - 4.0)
 		var sw_pad := 2.0 if tight_chip else 3.0
-		var sw_r := Rect2(face.position.x + sw_pad, roundf(face.position.y + (face.size.y - sw_s) * 0.5), sw_s, sw_s)
-		draw_rect(sw_r.grow(1.0), M.COL_LINE, true)
-		draw_rect(sw_r, Color.html(String(fspec["hex"])), true)
-		var flbl := String(fspec["label"]) if (is_tiny or face.size.x < 74.0) else ("%s·%s" % [String(fspec["label"]), String(fspec["badge"])])
-		var tx_x := sw_r.end.x + (2.0 if tight_chip else 3.0)
+		var base_lbl := String(fspec["label"])
+		var badge_lbl := String(fspec["badge"])
+		var full_flbl := "%s·%s" % [base_lbl, badge_lbl]
+		var tx_x := face.position.x + sw_pad + sw_s + (2.0 if tight_chip else 3.0)
 		var tx_w := face.end.x - tx_x - (1.0 if tight_chip else 4.0)
-		M.draw_text(self, f, Vector2(tx_x, M.text_baseline_y(face.position.y, face.size.y, 12)), M.fit_text_px(flbl, tx_w, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ON_INK if is_sel else M.COL_INK_DEEP)
+		if tx_w < 25.0:
+			var c_sw_r := Rect2(roundf(face.position.x + (face.size.x - sw_s) * 0.5), roundf(face.position.y + (face.size.y - sw_s) * 0.5), sw_s, sw_s)
+			draw_rect(c_sw_r.grow(1.0), M.COL_LINE, true)
+			draw_rect(c_sw_r, Color.html(String(fspec["hex"])), true)
+			if is_hov_f:
+				hovered_func_rect = fr
+				hovered_func_hint = "%s · %s" % [base_lbl, badge_lbl]
+		else:
+			var sw_r := Rect2(face.position.x + sw_pad, roundf(face.position.y + (face.size.y - sw_s) * 0.5), sw_s, sw_s)
+			draw_rect(sw_r.grow(1.0), M.COL_LINE, true)
+			draw_rect(sw_r, Color.html(String(fspec["hex"])), true)
+			var flbl := base_lbl
+			if not is_tiny and M.measure_text_px(full_flbl, 12) <= tx_w:
+				flbl = full_flbl
+			elif flbl == "画板面" and M.measure_text_px(flbl, 12) > tx_w:
+				flbl = "画板"
+			M.draw_text(self, f, Vector2(tx_x, M.text_baseline_y(face.position.y, face.size.y, 12)), M.fit_text_px(flbl, tx_w, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ON_INK if is_sel else M.COL_INK_DEEP)
+			if flbl != full_flbl and is_hov_f:
+				hovered_func_rect = fr
+				hovered_func_hint = "%s · %s" % [base_lbl, badge_lbl]
 
 	# 10 Structural Materials (color chip + 2-char Chinese name!)
 	for smd in _struct_mat_rects:
@@ -2553,8 +2596,8 @@ func _draw_right_material_and_craft_deck(f: Font, is_tiny: bool) -> void:
 				var have := pockets.count_unlocked_item(mk, true)
 				var m_short := db.get_item_name(mk).replace("木材", "木").substr(0, 2)
 				r_ok.append(have >= need)
-				r_txt.append("%s %d/%d" % [m_short, have, need])
-				r_tight.append("%s%d/%d" % [m_short, have, need])
+				r_txt.append("%s %d / %d" % [m_short, have, need])
+				r_tight.append("%s %d/%d" % [m_short, have, need] if c_cw >= 52.0 else ("%s%d/%d" % [m_short, have, need]))
 			# Equal-width pills by default; narrow panes size pills to their text so "硬木0/2" stays whole.
 			var r_w: Array[float] = []
 			for k in range(i1 - i0):
@@ -2579,12 +2622,14 @@ func _draw_right_material_and_craft_deck(f: Font, is_tiny: bool) -> void:
 			for k in range(i1 - i0):
 				var last_col := (i0 + k) % c_cols == c_cols - 1 or (c_gap <= 2.0 and k == i1 - i0 - 1)
 				var pill_r := Rect2(cc_x, cc_y, (rx + rw - cc_x) if last_col else r_w[k], c_rh)
-				draw_rect(pill_r, Color("#EAF4EC") if r_ok[k] else Color("#FBECE8"), true)
+				M._draw_round_box(self, pill_r, M.STATUS_OK_BG if r_ok[k] else M.STATUS_DANGER_BG, M.STATUS_OK_BORDER if r_ok[k] else M.STATUS_DANGER_BORDER, 1, 3)
 				var txt_m := r_txt[k]
 				if M.measure_text_px(txt_m, 12) > pill_r.size.x - c_tx - 2.0:
 					txt_m = r_tight[k]
-				M.draw_text(self, f, Vector2(pill_r.position.x + c_tx, M.text_baseline_y(pill_r.position.y, pill_r.size.y, 12)), M.fit_text_px(txt_m, pill_r.size.x - c_tx - 2.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT if r_ok[k] else M.COL_DANGER)
+				M.draw_text(self, f, Vector2(pill_r.position.x + c_tx, M.text_baseline_y(pill_r.position.y, pill_r.size.y, 12)), M.fit_text_px(txt_m, pill_r.size.x - c_tx - 2.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.STATUS_OK_FG if r_ok[k] else M.STATUS_DANGER_FG)
 				cc_x += pill_r.size.x + c_gap
+	if not hovered_func_hint.is_empty() and hovered_func_rect.has_area():
+		M.draw_key_hint(self, hovered_func_rect, hovered_func_hint)
 
 	# Primary Craft CTA Button
 	if _craft_anim_t >= 0.0:

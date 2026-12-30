@@ -313,7 +313,7 @@ func _draw() -> void:
 
 	draw_rect(Rect2(Vector2.ZERO, size), M.COL_BACKDROP, true)
 	M.draw_chassis(self, _panel_rect, true, M.COL_PANEL)
-	var title_s := "赠礼 · %s" % target_name
+	var title_s := "送给 %s" % target_name
 	M.draw_module_header(self, _panel_rect, title_s, f, not is_large, _close_rect.position.x - 10.0, true, is_large)
 	M.draw_icon_keycap(self, _close_rect, "close", "", "normal", _kstate.is_pressed("close"), _kstate.is_hovered("close"))
 
@@ -325,7 +325,7 @@ func _draw() -> void:
 			any_occ = true
 			break
 	if not any_occ:
-		M.draw_empty_state(self, _lcd_rect, "gift", "暂无可赠送的物品", "口袋暂无可赠物品")
+		M.draw_empty_state(self, _lcd_rect, "gift", "暂无可赠物品", "")
 	else:
 		for i in range(_slot_rects.size()):
 			var sr := _slot_rects[i]
@@ -382,7 +382,10 @@ func _draw() -> void:
 	var sel_st := _peek_slot(_selected_slot) if _selected_slot >= 0 else {}
 	var sel_name := db.get_item_name(String(sel_st.get("id", ""))) if (not sel_st.is_empty() and db != null) else ""
 	var already_wrapped := not sel_st.is_empty() and bool((sel_st.get("meta", {}) as Dictionary).get("wrapped", false))
-	var info_w := _wrap_rect.position.x - _lcd_rect.position.x - 8.0
+	var can_wrap := _can_auto_wrap_selected()
+	var show_wrap_ctrl := already_wrapped or can_wrap
+	var info_right := _wrap_rect.position.x if show_wrap_ctrl else _cta_rect.position.x
+	var info_w := info_right - _lcd_rect.position.x - 8.0
 	var show_hint := (not _hint_msg.is_empty()) and Time.get_ticks_msec() <= _hint_until_ms
 	if show_hint and info_w >= 64.0:
 		M.draw_badge_pill(self, Rect2(_lcd_rect.position.x, _cta_rect.position.y, info_w, _cta_rect.size.y), "lock", _hint_msg, Color("#FDF2CF"), Color("#C98E2B"), Color("#7A5314"))
@@ -393,10 +396,8 @@ func _draw() -> void:
 
 	if already_wrapped:
 		M.draw_badge_pill(self, _wrap_rect, "sparkle", "已包装", Color("#FFF6DF"), M.COL_GOLD, Color("#5F4820"))
-	elif _can_auto_wrap_selected():
+	elif can_wrap:
 		M.draw_icon_keycap(self, _wrap_rect, "gift", "包装纸", "mint" if _auto_wrap else "normal", _kstate.is_pressed("wrap"), _kstate.is_hovered("wrap"))
-	else:
-		M.draw_badge_pill(self, _wrap_rect, "gift", "无包装", Color("#F0ECE0"), M.COL_RULE, M.COL_SCREEN_DIM)
 
 	var can_give := _is_slot_giftable(_selected_slot)
 	M.draw_icon_keycap(self, _cta_rect, "heart", "赠送", "coral" if can_give else "locked", can_give and _kstate.is_pressed("cta"), can_give and _kstate.is_hovered("cta"))

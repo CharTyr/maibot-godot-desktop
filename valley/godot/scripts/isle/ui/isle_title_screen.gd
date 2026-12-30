@@ -67,6 +67,8 @@ var _web_rm_mql: Variant = null
 var _web_rm_cb: Variant = null
 
 var _overlay_covered: bool = false
+var _overlay_cover_tw: Tween = null
+const OVERLAY_COVER_FADE_DUR_S: float = 0.13
 var _transition_pending: bool = false
 var _transition_msg: String = ""
 var _tier: int = M.TIER_DESKTOP
@@ -114,9 +116,16 @@ func _ready() -> void:
 
 
 func _exit_tree() -> void:
+	_kill_overlay_cover_tween()
 	_detach_web_reduced_motion_listener()
 	if _boot_audio != null:
 		_boot_audio.stop_and_release_ambience()
+
+
+func _kill_overlay_cover_tween() -> void:
+	if _overlay_cover_tw != null and is_instance_valid(_overlay_cover_tw):
+		_overlay_cover_tw.kill()
+	_overlay_cover_tw = null
 
 
 func _ensure_boot_audio() -> void:
@@ -239,6 +248,7 @@ func set_reduced_motion(enabled: bool) -> void:
 
 
 func open_title(p_slots: Array, p_focus_slot_id: String = "", skip_boot: bool = false, p_world_ready: bool = true, force_run_boot_for_test: bool = false) -> void:
+	_kill_overlay_cover_tween()
 	_ensure_reveal_overlay()
 	_ensure_boot_audio()
 	is_open = true
@@ -275,6 +285,7 @@ func open_title(p_slots: Array, p_focus_slot_id: String = "", skip_boot: bool = 
 
 
 func close_title() -> void:
+	_kill_overlay_cover_tween()
 	_detach_web_reduced_motion_listener()
 	if _boot_audio != null:
 		_boot_audio.stop_and_release_ambience()
@@ -346,10 +357,45 @@ func mark_world_vista_ready() -> void:
 
 
 func set_overlay_covered(covered: bool) -> void:
+	var changed := (_overlay_covered != covered)
 	_overlay_covered = covered
 	if covered:
 		_kstate.reset(self)
-	_sync_reveal_overlay()
+	var can_crossfade := (
+		changed
+		and is_open
+		and stage == STAGE_SETTLED
+		and is_inside_tree()
+		and DisplayServer.get_name() != "headless"
+		and not _is_reduced_motion_preferred()
+		and _settled_layer != null
+		and is_instance_valid(_settled_layer)
+	)
+	_kill_overlay_cover_tween()
+	if not can_crossfade:
+		_sync_reveal_overlay()
+		if is_open:
+			queue_redraw()
+		return
+	_settled_layer.size = size
+	_settled_layer.position = Vector2.ZERO
+	if not covered:
+		if not _settled_layer.visible:
+			_settled_layer.modulate = Color(1.0, 1.0, 1.0, 0.0)
+		_settled_layer.visible = true
+		_settled_layer.queue_redraw()
+	if _perch_robin != null and is_instance_valid(_perch_robin):
+		var robin_box := Vector2(52.0, 52.0) if (size.x <= 460.0 or size.y <= 290.0) else Vector2(64.0, 64.0)
+		_perch_robin.set_perch_anchor_in_parent(_perch_anchor_px, robin_box)
+		_perch_robin.set_reduced_motion(_is_reduced_motion_preferred())
+		_perch_robin.set_tracking_active(is_open and stage == STAGE_SETTLED and not _overlay_covered and not _transition_pending)
+	var target_a := 0.0 if covered else 1.0
+	_overlay_cover_tw = create_tween()
+	_overlay_cover_tw.tween_property(_settled_layer, "modulate:a", target_a, OVERLAY_COVER_FADE_DUR_S).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	_overlay_cover_tw.tween_callback(func() -> void:
+		_overlay_cover_tw = null
+		_sync_reveal_overlay()
+	)
 	if is_open:
 		queue_redraw()
 
@@ -464,8 +510,13 @@ func _process(delta: float) -> void:
 func _sync_reveal_overlay() -> void:
 	if _settled_layer != null and is_instance_valid(_settled_layer):
 		_settled_layer.size = size
-		if not is_open or _overlay_covered:
+		var cover_tween_live := _overlay_cover_tw != null and is_instance_valid(_overlay_cover_tw)
+		if cover_tween_live and is_open and stage == STAGE_SETTLED:
+			_settled_layer.position = Vector2.ZERO
+			_settled_layer.queue_redraw()
+		elif not is_open or _overlay_covered:
 			_settled_layer.visible = false
+			_settled_layer.modulate = Color(1.0, 1.0, 1.0, 0.0)
 		elif stage == STAGE_SETTLED:
 			_settled_layer.visible = true
 			_settled_layer.position = Vector2.ZERO

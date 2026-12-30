@@ -86,6 +86,11 @@ var _feedback_text: String = ""
 var _feedback_is_error: bool = false
 var _tab_anim_s: float = 1.0
 var _cursor_phase_s: float = 0.0
+var _slot_seat_px: Array[float] = []
+const CARTRIDGE_FOCUS_SEAT_PX: float = 3.0
+const CARTRIDGE_INSERT_SEAT_PX: float = 7.0
+const CARTRIDGE_FOCUS_DUR_S: float = 0.095
+const CARTRIDGE_INSERT_DUR_S: float = 0.11
 var _web_upload_cb: Variant = null
 var _web_upload_owner_id: int = 0
 var force_web_ui_for_test: bool = false
@@ -571,16 +576,25 @@ func refresh_slots(prefer_slot_id: String = "", force_disk: bool = true) -> void
 			if String(slots[i].get("slot_id", "")) == prev_id:
 				selected_index = i
 				break
-	if slots.is_empty():
-		selected_index = -1
-		page = 0
-	else:
-		selected_index = clampi(selected_index, 0, slots.size() - 1)
-		page = selected_index / CARDS_PER_PAGE
+	selected_index = clampi(selected_index, 0, slots.size() - 1) if not slots.is_empty() else -1
+	if not is_open or _slot_seat_px.size() != slots.size() or DisplayServer.get_name() == "headless" or IsleMotionScript.is_reduced_motion():
+		_seed_slot_seating()
 	_confirm_delete_slot = ""
 	if is_open:
 		_compute_layout()
 		queue_redraw()
+
+
+func _target_slot_seat_px(idx: int) -> float:
+	if idx != selected_index:
+		return 0.0
+	return CARTRIDGE_INSERT_SEAT_PX if _slot_transition_pending else CARTRIDGE_FOCUS_SEAT_PX
+
+
+func _seed_slot_seating() -> void:
+	_slot_seat_px.resize(slots.size())
+	for i in range(slots.size()):
+		_slot_seat_px[i] = _target_slot_seat_px(i)
 
 
 func refresh_bundles() -> void:
@@ -669,6 +683,29 @@ func _process(delta: float) -> void:
 	if _tab_anim_s < IsleMotionScript.TAB_SWITCH_DUR_S:
 		_tab_anim_s = IsleMotionScript.TAB_SWITCH_DUR_S if rm else minf(IsleMotionScript.TAB_SWITCH_DUR_S, _tab_anim_s + delta)
 		dirty = true
+	if DisplayServer.get_name() == "headless" or rm:
+		if _slot_seat_px.size() != slots.size():
+			_seed_slot_seating()
+		else:
+			for si in range(_slot_seat_px.size()):
+				var snap_s := _target_slot_seat_px(si)
+				if _slot_seat_px[si] != snap_s:
+					_slot_seat_px[si] = snap_s
+					dirty = true
+	else:
+		if _slot_seat_px.size() != slots.size():
+			_seed_slot_seating()
+		for si in range(_slot_seat_px.size()):
+			var tgt_seat := _target_slot_seat_px(si)
+			var cur_seat := _slot_seat_px[si]
+			if absf(cur_seat - tgt_seat) > 0.01:
+				var step_spd := (4.0 / CARTRIDGE_INSERT_DUR_S) if tgt_seat > CARTRIDGE_FOCUS_SEAT_PX + 0.1 else (3.0 / CARTRIDGE_FOCUS_DUR_S)
+				var next_seat := move_toward(cur_seat, tgt_seat, delta * step_spd)
+				if roundf(next_seat) != roundf(cur_seat):
+					dirty = true
+				_slot_seat_px[si] = next_seat
+			elif cur_seat != tgt_seat:
+				_slot_seat_px[si] = tgt_seat
 	if DisplayServer.get_name() != "headless" and not rm:
 		var prev_pulse := sin(_cursor_phase_s * TAU * 2.1) > 0.15
 		_cursor_phase_s += delta
@@ -863,7 +900,7 @@ func _layout_slots_subview(footer_y: float, footer_h: float, pad: float) -> void
 	var sel_id := String(sel.get("slot_id", ""))
 
 	if not _confirm_delete_slot.is_empty() and _confirm_delete_slot == sel_id:
-		var cancel_w := 68.0 if _tier == M.TIER_TINY else 74.0
+		var cancel_w := footer_h
 		var conf_w := 96.0 if _tier == M.TIER_TINY else 102.0
 		_btn_cancel_del_rect = Rect2(roundf(right_x - cancel_w), footer_y, cancel_w, footer_h)
 		_btn_confirm_del_rect = Rect2(roundf(_btn_cancel_del_rect.position.x - 6.0 - conf_w), footer_y, conf_w, footer_h)
@@ -1787,14 +1824,24 @@ func _gui_input(event: InputEvent) -> void:
 			_activate_hit("pag_next")
 			accept_event()
 			return
+		if mb.button_index == MOUSE_BUTTON_RIGHT and mb.pressed:
+			if not _confirm_delete_slot.is_empty():
+				cancel_delete_confirm()
+				accept_event()
+			return
 		if mb.button_index != MOUSE_BUTTON_LEFT:
 			return
 		var hid := _hit_id_at(mb.position)
 		if mb.pressed:
-			if (mode == "ingame" or can_return_to_title) and not _panel_rect.has_point(mb.position):
-				close_modal()
-				accept_event()
-				return
+			if not _panel_rect.has_point(mb.position):
+				if not _confirm_delete_slot.is_empty():
+					cancel_delete_confirm()
+					accept_event()
+					return
+				if mode == "ingame" or can_return_to_title:
+					close_modal()
+					accept_event()
+					return
 			_kstate.update(self, event, hit_map)
 			# Double-click on a healthy slot card enters/switches directly!
 			if mb.double_click and hid.begins_with("card_") and _sub_mode == "slots":
@@ -1895,32 +1942,17 @@ func _draw() -> void:
 	M.draw_chassis(self, _panel_rect, true, M.COL_PANEL)
 
 	var header_title := "导入家园存档包" if _sub_mode == "import" else ("选择家园存档" if mode == "startup" else "家园存档管理")
-	var saved_count_hdr := 0
-	var cnt_txt_hdr := ""
-	var pill_w_hdr := 0.0
-	if mode == "startup":
-		for slot_info in slots:
-			saved_count_hdr += 1 if bool(slot_info.get("exists", false)) else 0
-		cnt_txt_hdr = "暂无存档" if saved_count_hdr == 0 else ("已保存 %d / 3" % saved_count_hdr)
-		pill_w_hdr = roundf(M.measure_text_px(cnt_txt_hdr, 12) + 42.0)
 	var right_lim := _panel_rect.end.x - 16.0
 	if _header_save_rect.size.x > 0.0:
 		right_lim = _header_save_rect.position.x - 6.0
 	elif _header_title_return_rect.size.x > 0.0:
 		right_lim = _header_title_return_rect.position.x - 6.0
-	elif mode == "startup":
-		var pill_right := (_close_rect.position.x - M.SP_8) if _close_rect.size.x > 0.0 else (_panel_rect.end.x - 14.0)
-		right_lim = pill_right - pill_w_hdr - 8.0
 	elif _close_rect.size.x > 0.0:
 		right_lim = _close_rect.position.x - 6.0
 	M.draw_module_header(self, _panel_rect, header_title, f, _is_compact, right_lim, true, mode == "ingame" and not _is_compact and _header_save_rect.size.x <= 0.0)
 
-	# Top-right controls / startup counter pill
+	# Top-right controls (zero redundant slot-count pill over 3 visible bays)
 	if mode == "startup":
-		var header_h := 36.0 if _is_compact else M.SP_48
-		var pill_right_x := (_close_rect.position.x - M.SP_8) if _close_rect.size.x > 0.0 else (_panel_rect.end.x - 14.0)
-		var pill_r := Rect2(roundf(pill_right_x - pill_w_hdr), roundf(_panel_rect.position.y + (header_h - 22.0) * 0.5), pill_w_hdr, 22.0)
-		M.draw_badge_pill(self, pill_r, "save_card", cnt_txt_hdr, Color("#EFE8D6"), Color("#CFC5AE"), M.COL_INK_DEEP)
 		if _close_rect.size.x > 0.0:
 			M.draw_icon_keycap(
 				self,
@@ -2036,18 +2068,19 @@ func _draw_empty_cartridge_socket(f: Font, r: Rect2, is_sel: bool, is_hov: bool)
 
 	var text_w := maxf(40.0, cw - 16.0)
 	var mid_y := roundf(sy + (ch - 14.0) * 0.5)
-	M.draw_text(self, f, Vector2(sx + 8.0, M.text_baseline_y(mid_y - 16.0, 16.0, 12)), M.fit_text_px("空存档位", text_w, 12), HORIZONTAL_ALIGNMENT_CENTER, text_w, 12, Color("#4A443A"))
-	M.draw_text(self, f, Vector2(sx + 8.0, M.text_baseline_y(mid_y + 2.0, 16.0, 12)), M.fit_text_px("可新建或导入", text_w, 12), HORIZONTAL_ALIGNMENT_CENTER, text_w, 12, Color("#6E6658"))
+	M.draw_text(self, f, Vector2(sx + 8.0, M.text_baseline_y(mid_y - 8.0, 16.0, 12)), M.fit_text_px("空存档位", text_w, 12), HORIZONTAL_ALIGNMENT_CENTER, text_w, 12, Color("#4A443A"))
 	if is_sel or is_hov:
 		M.draw_focus_brackets(self, Rect2(sx, sy, cw, ch), _cursor_phase_s, M.COL_HOT)
 
 
-func _draw_warm_cartridge(f: Font, r: Rect2, s: Dictionary, is_sel: bool, is_hov: bool, is_active_live: bool) -> void:
+func _draw_warm_cartridge(f: Font, r: Rect2, s: Dictionary, is_sel: bool, is_hov: bool, is_active_live: bool, seat_offset_px: float = -1.0) -> void:
 	var x := roundf(r.position.x)
 	var y := roundf(r.position.y)
 	var w := roundf(r.size.x)
 	var h := roundf(r.size.y)
-	var cy := y + (3.0 if is_sel else 0.0)
+	var default_seat := (CARTRIDGE_INSERT_SEAT_PX if (_slot_transition_pending and is_sel) else (CARTRIDGE_FOCUS_SEAT_PX if is_sel else 0.0))
+	var eff_seat := default_seat if (seat_offset_px < 0.0 or DisplayServer.get_name() == "headless" or IsleMotionScript.is_reduced_motion()) else roundf(clampf(seat_offset_px, 0.0, CARTRIDGE_INSERT_SEAT_PX))
+	var cy := y + eff_seat
 	var st := String(s.get("status", "ok"))
 	var is_lk := bool(s.get("is_lake", false))
 
@@ -2061,7 +2094,7 @@ func _draw_warm_cartridge(f: Font, r: Rect2, s: Dictionary, is_sel: bool, is_hov
 		shell = Color("#F8ECE8") if is_sel else Color("#EFE1DC")
 	var shell_hi := Color("#FFFDF8")
 	var bd := M.COL_DANGER if (st == "corrupt" and is_sel) else Color("#5A544A")
-	var body_h := maxf(54.0, h - 6.0)
+	var body_h := minf(maxf(54.0, h - 6.0), maxf(50.0, (y + h - 2.0) - cy))
 
 	draw_rect(Rect2(x + 2.0, cy, w - 8.0, body_h), bd, true)
 	draw_rect(Rect2(x, cy + 2.0, w - 2.0, body_h - 2.0), bd, true)
@@ -2084,12 +2117,14 @@ func _draw_warm_cartridge(f: Font, r: Rect2, s: Dictionary, is_sel: bool, is_hov
 	# Bottom brass connector pins seated into socket mouth
 	var pin_w := maxf(24.0, w - 24.0)
 	var pin_x := roundf(x + (w - pin_w) * 0.5)
-	var pin_y := roundf(cy + body_h - 1.0)
+	var pin_y := minf(roundf(cy + body_h - 1.0), y + h - 5.0)
 	draw_rect(Rect2(pin_x, pin_y, pin_w, 5.0), Color("#574E42"), true)
 	var pxi := pin_x + 4.0
 	while pxi + 3.0 <= pin_x + pin_w - 4.0:
 		draw_rect(Rect2(pxi, pin_y + 1.0, 3.0, 3.0), Color("#DFB553"), true)
 		pxi += 6.0
+	if eff_seat > CARTRIDGE_FOCUS_SEAT_PX + 0.5:
+		draw_rect(Rect2(x - 2.0, y + h - 2.0, w + 4.0, 2.0), Color("#A89E87"), true)
 
 	# Crisp White Sticker Label on Cartridge Belly
 	var lx := x + 7.0
@@ -2198,7 +2233,7 @@ func _draw_warm_cartridge(f: Font, r: Rect2, s: Dictionary, is_sel: bool, is_hov
 			M.draw_text(self, f, Vector2(lx + 5.0, M.text_baseline_y(row_c_y, 15.0, 12)), M.fit_text_px(ts_s, meta_w, 12), HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, Color("#8D8474"))
 
 	if is_sel:
-		M.draw_focus_brackets(self, Rect2(x, cy, w, maxf(54.0, h - 4.0)), _cursor_phase_s, M.COL_HOT)
+		M.draw_focus_brackets(self, Rect2(x, cy, w, body_h + 2.0), _cursor_phase_s, M.COL_HOT)
 
 
 func _draw_slots_lcd(f: Font, y_off: float) -> void:
@@ -2259,7 +2294,8 @@ func _draw_slots_lcd(f: Font, y_off: float) -> void:
 		if not exists:
 			_draw_empty_cartridge_socket(f, cart_r, is_sel, is_hov)
 		else:
-			_draw_warm_cartridge(f, cart_r, s, is_sel, is_hov, is_active_live)
+			var seat_v := _slot_seat_px[idx] if idx < _slot_seat_px.size() else -1.0
+			_draw_warm_cartridge(f, cart_r, s, is_sel, is_hov, is_active_live, seat_v)
 
 	var total_pages := maxi(1, int(ceilf(float(slots.size()) / float(CARDS_PER_PAGE))))
 	if total_pages > 1:
@@ -2298,7 +2334,7 @@ func _draw_slots_footer(f: Font) -> void:
 			self,
 			_btn_cancel_del_rect,
 			"close",
-			"取消",
+			"",
 			"normal",
 			_kstate.is_pressed("cancel_del"),
 			_kstate.is_hovered("cancel_del")

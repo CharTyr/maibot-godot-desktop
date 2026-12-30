@@ -120,6 +120,7 @@ func _ensure_scene() -> void:
 	view.add_child(cam)
 
 	if not _is_headless:
+		var rm := RenderingServer.get_current_rendering_method()
 		var env := Environment.new()
 		env.background_mode = Environment.BG_COLOR
 		env.background_color = bg_color
@@ -127,7 +128,7 @@ func _ensure_scene() -> void:
 		env.ambient_light_sky_contribution = 0.0
 		env.reflected_light_source = Environment.REFLECTION_SOURCE_DISABLED
 		env.ambient_light_color = Color("#8C8690")
-		env.ambient_light_energy = 0.64
+		env.ambient_light_energy = 0.64 * (0.05 if rm == "gl_compatibility" else 1.0)
 		env.tonemap_mode = Environment.TONE_MAPPER_LINEAR
 		env.glow_enabled = false
 		cam.environment = env
@@ -140,7 +141,6 @@ func _ensure_scene() -> void:
 		sun.shadow_enabled = false
 		view.add_child(sun)
 
-		var rm := RenderingServer.get_current_rendering_method()
 		if rm in ["forward_plus", "gl_compatibility", "mobile"]:
 			var post := MeshInstance3D.new()
 			var quad := QuadMesh.new()
@@ -158,9 +158,9 @@ func _ensure_scene() -> void:
 			ink.set_shader_parameter("mist_basin_strength", 0.0)
 			ink.set_shader_parameter("dusk_mix", 0.0)
 			ink.set_shader_parameter("night_mix", 0.0)
-			# Crisp swatch-accurate outline without 13-tap HD2D bloom/fog distortion!
+			# Crisp swatch-accurate outline without 13-tap HD2D bloom/fog distortion; UPDATE_ONCE has zero idle GPU cost.
 			ink.set_shader_parameter("hd2d_enabled", false)
-			ink.set_shader_parameter("turbo_mode", rm == "gl_compatibility")
+			ink.set_shader_parameter("turbo_mode", false)
 			post.material_override = ink
 			cam.add_child(post)
 
@@ -284,9 +284,10 @@ func _apply_stage_theme() -> void:
 	if _is_headless:
 		return
 	if cam != null and cam.environment != null:
+		var rm := RenderingServer.get_current_rendering_method()
 		cam.environment.background_color = bg_color
 		cam.environment.ambient_light_color = Color("#8C8690")
-		cam.environment.ambient_light_energy = 0.64
+		cam.environment.ambient_light_energy = 0.64 * (0.05 if rm == "gl_compatibility" else 1.0)
 
 
 func set_bg_color(c: Color) -> void:

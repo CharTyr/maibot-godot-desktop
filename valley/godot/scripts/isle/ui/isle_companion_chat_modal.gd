@@ -279,9 +279,9 @@ func _compute_layout() -> void:
 	if vs.x < 10.0 or vs.y < 10.0:
 		return
 	_tier = M.ui_tier(vs)
-	var is_desk := (_tier == M.TIER_DESKTOP and vs.x >= 720.0 and vs.y >= 460.0)
+	var is_desk := (_tier == M.TIER_DESKTOP and vs.x >= 600.0 and vs.y >= 380.0)
 	var pw := minf(vs.x - M.SP_16, 512.0 if _tier == M.TIER_TINY else (568.0 if not is_desk else 640.0))
-	var ph := minf(vs.y - M.SP_16, 344.0 if _tier != M.TIER_DESKTOP else (464.0 if is_desk else 392.0))
+	var ph := minf(vs.y - M.SP_16, 344.0 if _tier != M.TIER_DESKTOP else (396.0 if vs.y < 476.0 else 464.0))
 	var px := roundf((vs.x - pw) * 0.5)
 	var py := roundf((vs.y - ph) * 0.5)
 	_panel_rect = Rect2(px, py, pw, ph)
@@ -298,12 +298,19 @@ func _compute_layout() -> void:
 	var pet_w := close_w
 	_pet_rect = Rect2(_settings_rect.position.x - M.SP_4 - pet_w, hdr_y, pet_w, hdr_h)
 
-	var st_w := 68.0 if not is_desk else 76.0
-	_status_rect = Rect2(_pet_rect.position.x - M.SP_8 - st_w, hdr_y + 2.0, st_w, hdr_h - 4.0)
+	var ready_l := companion != null and bool(companion.call("is_ready"))
+	var st_lbl_l := String(companion.call("get_status_label")) if (companion != null and companion.has_method("get_status_label")) else "未连接"
+	var show_status := ready_l or (not st_lbl_l.is_empty() and st_lbl_l != "未连接")
+	if show_status:
+		var st_w := 68.0 if not is_desk else 76.0
+		_status_rect = Rect2(_pet_rect.position.x - M.SP_8 - st_w, hdr_y + 2.0, st_w, hdr_h - 4.0)
+	else:
+		_status_rect = Rect2()
 
+	var bind_anchor_x := _status_rect.position.x if _status_rect.has_area() else _pet_rect.position.x
 	if _playable_resident_ids().size() > 1:
 		var bind_w := 44.0 if not is_desk else 52.0
-		_bind_rect = Rect2(_status_rect.position.x - M.SP_4 - bind_w, hdr_y, bind_w, hdr_h)
+		_bind_rect = Rect2(bind_anchor_x - M.SP_4 - bind_w, hdr_y, bind_w, hdr_h)
 	else:
 		_bind_rect = Rect2()
 
@@ -311,22 +318,20 @@ func _compute_layout() -> void:
 	var foot_y := py + ph - pad - foot_h
 	_footer_rect = Rect2(px + pad, foot_y, pw - pad * 2.0, foot_h)
 
-	var pat_w := 56.0 if not is_desk else 64.0
-	_pat_rect = Rect2(_footer_rect.position.x, foot_y, pat_w, foot_h)
+	var icon_btn_w := foot_h
+	_pat_rect = Rect2(_footer_rect.position.x, foot_y, icon_btn_w, foot_h)
 
 	var cur_x := _pat_rect.end.x
 	var show_scr := companion != null and bool(companion.call("is_screen_read_authorized_for_active_target"))
 	if show_scr:
-		var scr_w := 54.0 if not is_desk else 64.0
-		_screen_rect = Rect2(cur_x + M.SP_4, foot_y, scr_w, foot_h)
+		_screen_rect = Rect2(cur_x + M.SP_4, foot_y, icon_btn_w, foot_h)
 		cur_x = _screen_rect.end.x
 	else:
 		_screen_rect = Rect2()
 
 	var show_apps := companion != null and bool(companion.call("is_app_read_authorized_for_active_target"))
 	if show_apps:
-		var app_w := 54.0 if not is_desk else 64.0
-		_apps_rect = Rect2(cur_x + M.SP_4, foot_y, app_w, foot_h)
+		_apps_rect = Rect2(cur_x + M.SP_4, foot_y, icon_btn_w, foot_h)
 		cur_x = _apps_rect.end.x
 	else:
 		_apps_rect = Rect2()
@@ -531,7 +536,7 @@ func _draw() -> void:
 	draw_rect(Rect2(Vector2.ZERO, size), M.COL_BACKDROP, true)
 	M.draw_chassis(self, _panel_rect, true, M.COL_PANEL)
 
-	var is_desk := (_tier == M.TIER_DESKTOP and size.x >= 720.0 and size.y >= 460.0)
+	var is_desk := (_tier == M.TIER_DESKTOP and size.x >= 600.0 and size.y >= 380.0)
 	var pad := M.SP_12 if not is_desk else M.SP_16
 	var hdr_y := _panel_rect.position.y + pad
 	var hdr_h := M.H_KEY_SM if not is_desk else M.H_KEY_MD
@@ -539,19 +544,20 @@ func _draw() -> void:
 	var ew := M.draw_rainbow_emblem(self, Vector2(hx, roundf(hdr_y + (hdr_h - 12.0) * 0.5)), 10.0)
 	hx += ew + M.SP_8
 	var rname := String(companion.call("get_bound_resident_name")) if (companion != null and companion.has_method("get_bound_resident_name")) else "麦麦"
-	var title_right := _bind_rect.position.x if _bind_rect.has_area() else _status_rect.position.x
+	var title_right := _bind_rect.position.x if _bind_rect.has_area() else (_status_rect.position.x if _status_rect.has_area() else _pet_rect.position.x)
 	var title_w := maxf(48.0, title_right - hx - M.SP_8)
-	M.draw_text(self, f, Vector2(hx, M.text_baseline_y(hdr_y, hdr_h, 12)), M.fit_text_px("%s · 对话" % rname, title_w, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
+	M.draw_text(self, f, Vector2(hx, M.text_baseline_y(hdr_y, hdr_h, 12)), M.fit_text_px(rname, title_w, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
 
 	if _bind_rect.has_area():
 		M.draw_icon_keycap(self, _bind_rect, "", "切换", "normal", _kstate.is_pressed("bind"), _kstate.is_hovered("bind"))
 
-	# Status badge pill
+	# Status badge pill (only shown when ready or actively connecting — hidden when offline)
 	var ready := companion != null and bool(companion.call("is_ready"))
-	var st_lbl := String(companion.call("get_status_label")) if (companion != null and companion.has_method("get_status_label")) else "未连接"
-	M._draw_round_box(self, _status_rect, Color("#EDF6EE") if ready else Color("#F3EFE2"), Color("#A9D2B2") if ready else M.COL_RULE, 1, 8)
-	M.draw_led(self, Vector2(_status_rect.position.x + 7.0, roundf(_status_rect.position.y + (_status_rect.size.y - 6.0) * 0.5)), ready)
-	M.draw_text(self, f, Vector2(_status_rect.position.x + 17.0, M.text_baseline_y(_status_rect.position.y, _status_rect.size.y, 12)), M.fit_text_px(st_lbl, _status_rect.size.x - 22.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT if ready else M.COL_SCREEN_DIM)
+	if _status_rect.has_area():
+		var st_lbl := String(companion.call("get_status_label")) if (companion != null and companion.has_method("get_status_label")) else ""
+		M._draw_round_box(self, _status_rect, Color("#EDF6EE") if ready else Color("#F3EFE2"), Color("#A9D2B2") if ready else M.COL_RULE, 1, 8)
+		M.draw_led(self, Vector2(_status_rect.position.x + 7.0, roundf(_status_rect.position.y + (_status_rect.size.y - 6.0) * 0.5)), ready)
+		M.draw_text(self, f, Vector2(_status_rect.position.x + 17.0, M.text_baseline_y(_status_rect.position.y, _status_rect.size.y, 12)), M.fit_text_px(st_lbl, _status_rect.size.x - 22.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT if ready else M.COL_SCREEN_DIM)
 
 	M.draw_icon_keycap(self, _pet_rect, "desktop_pet", "", "normal", _kstate.is_pressed("pet"), _kstate.is_hovered("pet"))
 	M.draw_icon_keycap(self, _settings_rect, "gear", "", "normal", _kstate.is_pressed("settings"), _kstate.is_hovered("settings"))
@@ -561,14 +567,14 @@ func _draw() -> void:
 	M.draw_lcd_screen(self, _log_rect, false, true)
 	_draw_message_log(f, ready)
 
-	# Footer controls
-	M.draw_icon_keycap(self, _pat_rect, "heart", "轻拍", "normal", _kstate.is_pressed("pat"), _kstate.is_hovered("pat"))
+	# Footer controls (compact icon-only action keys + send CTA)
+	M.draw_icon_keycap(self, _pat_rect, "heart", "", "normal", _kstate.is_pressed("pat"), _kstate.is_hovered("pat"))
 	if _screen_rect.has_area():
 		var can_scr := ready and companion != null and bool(companion.get("remote_screen_enabled")) and not bool(companion.get("reading_screen"))
-		M.draw_icon_keycap(self, _screen_rect, "camera", "看屏", "normal" if can_scr else "locked", can_scr and _kstate.is_pressed("screen"), can_scr and _kstate.is_hovered("screen"))
+		M.draw_icon_keycap(self, _screen_rect, "camera", "", "normal" if can_scr else "locked", can_scr and _kstate.is_pressed("screen"), can_scr and _kstate.is_hovered("screen"))
 	if _apps_rect.has_area():
 		var can_apps := ready and companion != null and not bool(companion.get("sending"))
-		M.draw_icon_keycap(self, _apps_rect, "app_window", "应用", "normal" if can_apps else "locked", can_apps and _kstate.is_pressed("apps"), can_apps and _kstate.is_hovered("apps"))
+		M.draw_icon_keycap(self, _apps_rect, "app_window", "", "normal" if can_apps else "locked", can_apps and _kstate.is_pressed("apps"), can_apps and _kstate.is_hovered("apps"))
 	var can_send := ready and _composer != null and not _composer.text.strip_edges().is_empty() and not (companion != null and bool(companion.get("sending")))
 	M.draw_icon_keycap(self, _send_rect, "", "发送", "coral" if can_send else "locked", can_send and _kstate.is_pressed("send"), can_send and _kstate.is_hovered("send"))
 
@@ -576,6 +582,12 @@ func _draw() -> void:
 		M.draw_key_hint(self, _settings_rect, "接入设置")
 	elif _kstate.is_hovered("pet"):
 		M.draw_key_hint(self, _pet_rect, "桌宠")
+	elif _kstate.is_hovered("pat"):
+		M.draw_key_hint(self, _pat_rect, "轻拍")
+	elif _screen_rect.has_area() and _kstate.is_hovered("screen"):
+		M.draw_key_hint(self, _screen_rect, "发送截图")
+	elif _apps_rect.has_area() and _kstate.is_hovered("apps"):
+		M.draw_key_hint(self, _apps_rect, "分享应用")
 
 
 func _draw_message_log(f: Font, ready: bool) -> void:

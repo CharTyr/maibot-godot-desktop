@@ -13,6 +13,7 @@ class_name IsleOnboardingUi
 
 const M = preload("res://scripts/isle/ui/isle_millennium_theme.gd")
 const MBtn = preload("res://scripts/isle/ui/isle_millennium_button.gd")
+const IsleMotionScript = preload("res://scripts/isle/ui/isle_motion.gd")
 const IsleContentDBScript = preload("res://scripts/isle/core/isle_content_db.gd")
 const IsleTileMapScript = preload("res://scripts/isle/world/isle_tile_map.gd")
 const IsleIslandGenScript = preload("res://scripts/isle/world/isle_island_gen.gd")
@@ -82,7 +83,15 @@ var custom_player_recipe: Dictionary = {}
 var custom_partner_preview_tex: Texture2D = null
 var custom_partner_recipe: Dictionary = {}
 var use_live_3d_backdrop: bool = false
-var can_return_to_saves: bool = false
+var can_return_to_saves: bool = false:
+	set(value):
+		if can_return_to_saves == value:
+			return
+		can_return_to_saves = value
+		_layout_dirty = true
+		if visible and _back_btn != null:
+			_sync_controls()
+			queue_redraw()
 var dev_free_wardrobe: bool = false
 var feedback_text: String = ""
 var feedback_is_error: bool = false
@@ -119,6 +128,13 @@ var _ui_tier: int = M.TIER_DESKTOP
 var _is_compact: bool = false
 var _anim_t: float = 0.0
 var _kstate: M.KeycapState = M.KeycapState.new()
+
+const STEP_SETTLE_DUR_S: float = 0.110
+const STEP_SETTLE_TRAVEL_PX: float = 6.0
+var _step_settle_elapsed: float = 0.110
+var _step_settle_dir: float = 0.0
+var _step_settle_px: int = 0
+var _lcd_ctrl_base_x: Dictionary = {}
 
 var _name_edit: LineEdit
 var _partner_name_edit: LineEdit
@@ -183,7 +199,7 @@ func _ensure_controls() -> void:
 
 	_island_name_edit = LineEdit.new()
 	_island_name_edit.max_length = 12
-	_island_name_edit.placeholder_text = "输入家园名称"
+	_island_name_edit.placeholder_text = "家园名称"
 	_island_name_edit.add_theme_font_override("font", ValleyPocketUiTheme.get_pixel_font())
 	_island_name_edit.add_theme_font_size_override("font_size", 12)
 	_island_name_edit.add_theme_color_override("font_color", M.COL_SCREEN_INK)
@@ -239,9 +255,49 @@ func _ensure_controls() -> void:
 	)
 
 
+func _is_step_settling() -> bool:
+	return _step_settle_elapsed < STEP_SETTLE_DUR_S
+
+
+func _begin_step_settle(dir: float) -> void:
+	if DisplayServer.get_name() == "headless" or IsleMotionScript.is_reduced_motion():
+		_step_settle_elapsed = STEP_SETTLE_DUR_S
+		_step_settle_dir = 0.0
+		_step_settle_px = 0
+		return
+	_step_settle_elapsed = 0.0
+	_step_settle_dir = dir
+	_step_settle_px = int(roundf(dir * STEP_SETTLE_TRAVEL_PX))
+
+
+func _record_and_apply_lcd_settle_controls() -> void:
+	_lcd_ctrl_base_x.clear()
+	var ctrls: Array = [_name_edit, _partner_name_edit, _island_name_edit, _region_btn, _fitting_stage]
+	for p in _params:
+		ctrls.append(p)
+	for cv in ctrls:
+		if cv is Control and is_instance_valid(cv):
+			var c := cv as Control
+			_lcd_ctrl_base_x[c.get_instance_id()] = c.position.x
+			if _step_settle_px != 0:
+				c.position.x = roundf(c.position.x + float(_step_settle_px))
+
+
+func _apply_lcd_settle_controls() -> void:
+	var ctrls: Array = [_name_edit, _partner_name_edit, _island_name_edit, _region_btn, _fitting_stage]
+	for p in _params:
+		ctrls.append(p)
+	for cv in ctrls:
+		if cv is Control and is_instance_valid(cv):
+			var c := cv as Control
+			var cid := c.get_instance_id()
+			if _lcd_ctrl_base_x.has(cid):
+				c.position.x = roundf(float(_lcd_ctrl_base_x[cid]) + float(_step_settle_px))
+
+
 func _sync_process_state() -> void:
 	var animate := not use_live_3d_backdrop and DisplayServer.get_name() != "headless"
-	set_process(visible and mode == "checkin" and (animate or _has_candidate_work()))
+	set_process(visible and mode == "checkin" and (animate or _has_candidate_work() or _is_step_settling()))
 
 
 func _get_maker() -> Maker:
@@ -333,7 +389,7 @@ func _sync_island_name_edit() -> void:
 	if _island_name_edit == null:
 		return
 	var def_nm := default_island_name_for(chosen_lake, chosen_layout)
-	_island_name_edit.placeholder_text = "留空默认「%s」" % def_nm
+	_island_name_edit.placeholder_text = def_nm
 	if _island_name_custom:
 		return
 	_updating_island_name_edit = true
@@ -739,9 +795,13 @@ func open_checkin() -> void:
 	_stage_sync_sig = ""
 	_stage_last_step = -1
 	_pending_stage_reaction = ""
+	_step_settle_elapsed = STEP_SETTLE_DUR_S
+	_step_settle_dir = 0.0
+	_step_settle_px = 0
 	visible = true
 	_layout_dirty = true
 	_sync_controls()
+	IsleMotionScript.animate_modal_open(self)
 	_sync_process_state()
 	checkin_opened.emit()
 	step_changed.emit(step)
@@ -768,11 +828,15 @@ func open_naming(default_island: String = "MaiValley") -> void:
 
 
 func close_ui() -> void:
+	IsleMotionScript.cancel_motion(self, true, false)
 	_release_candidates()
 	var was_checkin := (mode == "checkin")
 	mode = "none"
 	feedback_text = ""
 	feedback_is_error = false
+	_step_settle_elapsed = STEP_SETTLE_DUR_S
+	_step_settle_dir = 0.0
+	_step_settle_px = 0
 	visible = false
 	_hide_fitting_stage()
 	set_process(false)
@@ -810,10 +874,12 @@ func _on_back() -> void:
 			step -= 1
 			feedback_text = ""
 			feedback_is_error = false
-			_sync_process_state()
+			_begin_step_settle(-1.0)
 			_kstate.reset(self)
 			ValleyPocketUiTheme.play_sfx("tab", self)
+			_layout_dirty = true
 			_sync_controls()
+			_sync_process_state()
 			step_changed.emit(step)
 			queue_redraw()
 		elif can_return_to_saves:
@@ -853,6 +919,7 @@ func _on_next() -> void:
 			step += 1
 			feedback_text = ""
 			feedback_is_error = false
+			_begin_step_settle(1.0)
 			_kstate.reset(self)
 			if step == 3:
 				_sync_island_name_edit()
@@ -860,6 +927,7 @@ func _on_next() -> void:
 			ValleyPocketUiTheme.play_sfx("confirm", self)
 			_layout_dirty = true
 			_sync_controls()
+			_sync_process_state()
 			step_changed.emit(step)
 			queue_redraw()
 		elif not _next_btn.disabled:
@@ -874,6 +942,8 @@ static func _rects_overlap(a: Rect2, b: Rect2) -> bool:
 
 
 func get_layout_audit() -> Dictionary:
+	var saved_px := _step_settle_px
+	_step_settle_px = 0
 	_sync_controls()
 	var vp := Rect2(Vector2.ZERO, size)
 	var rects: Array[Rect2] = [_card_rect, Rect2(_next_btn.position, _next_btn.size)]
@@ -947,7 +1017,7 @@ func get_layout_audit() -> Dictionary:
 		for j in range(i + 1, interactive.size()):
 			if _rects_overlap(interactive[i], interactive[j]):
 				internal_overlaps += 1
-	return {
+	var out_audit := {
 		"compact": _is_compact,
 		"mode": mode,
 		"step": step,
@@ -958,6 +1028,10 @@ func get_layout_audit() -> Dictionary:
 		"turn_btn_rect": _turn_btn_rect,
 		"feedback_rect": _feedback_rect,
 	}
+	if saved_px != 0:
+		_step_settle_px = saved_px
+		_apply_lcd_settle_controls()
+	return out_audit
 
 
 func _sync_controls_right_docked(vs: Vector2, is_tiny: bool, is_ultra: bool, is_wide_short: bool, is_wide_raw: bool) -> void:
@@ -1026,8 +1100,8 @@ func _sync_controls_right_docked(vs: Vector2, is_tiny: bool, is_ultra: bool, is_
 		var st_y := roundf(minf(rbot - st_h, bday_y + row_h + (30.0 if is_ultra else 38.0)))
 		var chip_h0 := 20.0 if is_ultra else 22.0
 		var chip_y0 := roundf(maxf(bday_y + row_h + 4.0, st_y - chip_h0 - (4.0 if is_ultra else 6.0)))
-		var dw_w0 := minf(rw * 0.54, 74.0 if is_ultra else (88.0 if _is_compact else 98.0))
-		if chip_y0 + chip_h0 <= st_y - 2.0 and dw_w0 >= 56.0:
+		var dw_w0 := minf(rw - 58.0, 96.0 if is_ultra else 108.0)
+		if dev_free_wardrobe and chip_y0 + chip_h0 <= st_y - 2.0 and dw_w0 >= 56.0:
 			_dev_wardrobe_rect = Rect2(roundf(rx + rw - dw_w0), chip_y0, roundf(dw_w0), chip_h0)
 		var has_custom0 := (not custom_player_recipe.is_empty()) or (custom_player_preview_tex != null)
 		if has_custom0:
@@ -1059,10 +1133,11 @@ func _sync_controls_right_docked(vs: Vector2, is_tiny: bool, is_ultra: bool, is_
 
 		var chip_h1 := 20.0 if is_ultra else 22.0
 		var chip_y1 := roundf(p_edit_y + edit_h1 + (4.0 if is_ultra else 6.0))
-		var dw_w1 := minf(rw * 0.54, 74.0 if is_ultra else (88.0 if _is_compact else 98.0))
-		_dev_wardrobe_rect = Rect2(roundf(rx + rw - dw_w1), chip_y1, roundf(dw_w1), chip_h1)
+		var dw_w1 := minf(rw - 58.0, 96.0 if is_ultra else 108.0)
+		if dev_free_wardrobe:
+			_dev_wardrobe_rect = Rect2(roundf(rx + rw - dw_w1), chip_y1, roundf(dw_w1), chip_h1)
 
-		var grid_top1 := roundf(chip_y1 + chip_h1 + (4.0 if is_ultra else 6.0))
+		var grid_top1 := roundf((chip_y1 + chip_h1 + (4.0 if is_ultra else 6.0)) if dev_free_wardrobe else (chip_y1 + 16.0))
 		var grid_bot1 := roundf(p_btn_y - (6.0 if is_ultra else 8.0))
 		var g_gap := 4.0 if is_ultra else 6.0
 		var tw := floorf((rw - g_gap * 3.0) / 4.0)
@@ -1128,11 +1203,11 @@ func _sync_controls_right_docked(vs: Vector2, is_tiny: bool, is_ultra: bool, is_
 	_region_btn.visible = (step == 3)
 	_sync_region_button_label()
 	var has_back := (step > 0 or can_return_to_saves)
-	var back_w := (58.0 if is_ultra else (72.0 if is_tiny else 78.0)) if has_back else 0.0
+	var back_w := (64.0 if is_ultra else 78.0) if has_back else 0.0
 	var next_w := 76.0 if is_ultra else (96.0 if is_tiny else 108.0)
 	_back_btn.visible = has_back
 	if step == 0 and can_return_to_saves:
-		_back_btn.display_label = "返回" if back_w < 68.0 else "返回存档"
+		_back_btn.display_label = "返回" if back_w < 62.0 else "返回存档"
 	else:
 		_back_btn.display_label = "上一步"
 	_back_btn.icon_name = "" if back_w < 74.0 else "chevron_left"
@@ -1145,6 +1220,7 @@ func _sync_controls_right_docked(vs: Vector2, is_tiny: bool, is_ultra: bool, is_
 	_next_btn.position = Vector2(roundf(_card_rect.end.x - pad - next_w), btn_y)
 	_sync_departure_button()
 	_sync_fitting_stage()
+	_record_and_apply_lcd_settle_controls()
 	_layout_dirty = false
 	_layout_vp_size = vs
 
@@ -1159,7 +1235,7 @@ func _sync_controls() -> void:
 	var is_tiny := (_ui_tier == M.TIER_TINY)
 	var is_ultra := (vs.x <= 460.0 or vs.y <= 290.0)
 	var is_wide_short := (_ui_tier == M.TIER_WIDE_SHORT)
-	var is_wide_raw := (vs.x >= 780.0 and vs.y >= 480.0)
+	var is_wide_raw := (vs.x >= 600.0 and vs.y >= 380.0)
 	var is_right_docked := (mode == "checkin" and use_live_3d_backdrop)
 
 	_bday_rects.clear()
@@ -1254,8 +1330,9 @@ func _sync_controls() -> void:
 			if not custom_player_recipe.is_empty() or custom_player_preview_tex != null:
 				var rst_w := 108.0 if is_desk else 100.0
 				_reset_avatar_rect = Rect2(rx, _studio_rect.position.y, rst_w, st_h)
-			var dw_wc0 := 108.0 if is_desk else 96.0
-			_dev_wardrobe_rect = Rect2(roundf(cx + cw - pad - dw_wc0), _studio_rect.position.y, dw_wc0, st_h)
+			if dev_free_wardrobe:
+				var dw_wc0 := 108.0
+				_dev_wardrobe_rect = Rect2(roundf(cx + cw - pad - dw_wc0), _studio_rect.position.y, dw_wc0, st_h)
 		elif step == 1:
 			var body_top1 := roundf(stub_y + (12.0 if is_desk else 8.0))
 			var body_bot1 := roundf(btn_y - (10.0 if is_desk else 8.0))
@@ -1295,8 +1372,9 @@ func _sync_controls() -> void:
 			var rw1 := roundf(cx + cw - pad - rx1)
 			var chip_hc1 := 20.0
 			var dw_wc1 := minf(rw1 * 0.5, 108.0 if is_desk else 96.0)
-			_dev_wardrobe_rect = Rect2(roundf(rx1 + rw1 - dw_wc1), body_top1, roundf(dw_wc1), chip_hc1)
-			var grid_top := roundf(body_top1 + chip_hc1 + 4.0)
+			if dev_free_wardrobe:
+				_dev_wardrobe_rect = Rect2(roundf(rx1 + rw1 - dw_wc1), body_top1, roundf(dw_wc1), chip_hc1)
+			var grid_top := roundf(body_top1 + (chip_hc1 + 4.0 if dev_free_wardrobe else 18.0))
 			var grid_avail_h := maxf(80.0, body_bot1 - grid_top)
 			var g_gap := 8.0 if is_desk else 6.0
 			var tw := floorf((rw1 - g_gap * 3.0) / 4.0)
@@ -1390,6 +1468,7 @@ func _sync_controls() -> void:
 	_next_btn.position = Vector2(roundf(cx + cw - pad - next_w), btn_y)
 	_sync_departure_button()
 	_sync_fitting_stage()
+	_record_and_apply_lcd_settle_controls()
 	_layout_dirty = false
 	_layout_vp_size = vs
 
@@ -1398,6 +1477,16 @@ func _process(delta: float) -> void:
 	if not visible or mode != "checkin":
 		set_process(false)
 		return
+	if _is_step_settling():
+		_step_settle_elapsed = minf(STEP_SETTLE_DUR_S, _step_settle_elapsed + minf(delta, 0.05))
+		var u_s := IsleMotionScript.ease_out_ui(_step_settle_elapsed / STEP_SETTLE_DUR_S)
+		var next_px := 0 if _step_settle_elapsed >= STEP_SETTLE_DUR_S else int(roundf(_step_settle_dir * STEP_SETTLE_TRAVEL_PX * (1.0 - u_s)))
+		if next_px != _step_settle_px:
+			_step_settle_px = next_px
+			_apply_lcd_settle_controls()
+			queue_redraw()
+		if not _is_step_settling():
+			_sync_process_state()
 	if _has_candidate_work():
 		_step_candidates()
 		_sync_process_state()
@@ -1556,18 +1645,17 @@ func _draw() -> void:
 	else:
 		draw_rect(Rect2(Vector2.ZERO, size), M.COL_BACKDROP, true)
 
-	# Bottom-left `↺ 转身` keycap pill over live pier vista
+	# Bottom-left pixel `rotate_90` keycap pill over live pier vista
 	if mode == "checkin" and _turn_btn_rect.has_area():
 		var ang_lbl: String = PREVIEW_YAW_LABELS[clampi(preview_yaw_idx, 0, PREVIEW_YAW_LABELS.size() - 1)]
-		var turn_txt := "↺ 转身" if _turn_btn_rect.size.x < 96.0 else ("↺ 转身 · %s" % ang_lbl)
-		var tface := M.draw_keycap(self, _turn_btn_rect, "normal", _kstate.is_pressed("turn_yaw"), _kstate.is_hovered("turn_yaw"))
-		M.draw_text(self, f, Vector2(tface.position.x, M.text_baseline_y(tface.position.y, tface.size.y, 12)), M.fit_text_px(turn_txt, tface.size.x - 6.0, 12), HORIZONTAL_ALIGNMENT_CENTER, tface.size.x, 12, M.COL_INK_DEEP)
+		var turn_txt := "转身" if _turn_btn_rect.size.x < 96.0 else ("转身 · %s" % ang_lbl)
+		M.draw_icon_keycap(self, _turn_btn_rect, "rotate_90", turn_txt, "normal", _kstate.is_pressed("turn_yaw"), _kstate.is_hovered("turn_yaw"))
 
 	# Warm-Cream Millennium Hardware Chassis (same warm family as Title Menu & Save Deck)
 	M.draw_chassis(self, _card_rect, true, M.COL_PANEL)
 	var is_desk := (_ui_tier == M.TIER_DESKTOP)
 	var is_ultra := (size.x <= 460.0 or size.y <= 290.0)
-	var is_wide_raw := (size.x >= 780.0 and size.y >= 480.0)
+	var is_wide_raw := (size.x >= 600.0 and size.y >= 380.0)
 	var is_right_docked := (mode == "checkin" and use_live_3d_backdrop)
 	var pad := (8.0 if is_ultra else (10.0 if _is_compact else 12.0)) if is_right_docked else (18.0 if is_wide_raw else (14.0 if is_desk else 12.0))
 	var cx := _card_rect.position.x
@@ -1585,10 +1673,8 @@ func _draw() -> void:
 	if mode == "checkin":
 		right_lim = _draw_step_leds(right_lim, cy + hdr_band_h * 0.5)
 	var step_names: PackedStringArray = PackedStringArray(["你的信息", "同行搭档", "选择半球", "选择地形", "确认信息"])
-	var title := ("新建家园 · %s" % step_names[clampi(step, 0, LAST_CHECKIN_STEP)]) if mode == "checkin" else "家园名称"
+	var title := String(step_names[clampi(step, 0, LAST_CHECKIN_STEP)]) if mode == "checkin" else "家园名称"
 	var title_avail := maxf(48.0, right_lim - hx)
-	if mode == "checkin" and M.measure_text_px(title, 12) > title_avail:
-		title = step_names[clampi(step, 0, LAST_CHECKIN_STEP)]
 	M.draw_text(self, f, Vector2(hx, M.text_baseline_y(cy, hdr_band_h, 12)), M.fit_text_px(title, title_avail, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, is_desk)
 
 	# Engraved 2px Millennium chassis groove (NO dashed boarding-pass tear line!)
@@ -1599,12 +1685,15 @@ func _draw() -> void:
 	if _lcd_rect.has_area():
 		M.draw_lcd_screen(self, _lcd_rect, false, true)
 
+	if mode == "checkin" and _step_settle_px != 0:
+		draw_set_transform(Vector2(float(_step_settle_px), 0.0), 0.0, Vector2.ONE)
+
 	if mode == "checkin" and step in [0, 1] and _dev_wardrobe_rect.has_area():
-		var dw_lbl := ("全服饰：开启" if dev_free_wardrobe else "全服饰：关闭") if _dev_wardrobe_rect.size.x >= 96.0 else (("全服饰：开" if dev_free_wardrobe else "全服饰：关") if _dev_wardrobe_rect.size.x >= 82.0 else ("全服饰开" if dev_free_wardrobe else "全服饰关"))
+		var dw_lbl := ("全服饰：开启" if dev_free_wardrobe else "全服饰：关闭") if _dev_wardrobe_rect.size.x >= 88.0 else ("全服饰·开" if dev_free_wardrobe else "全服饰·关")
 		M.draw_icon_keycap(
 			self,
 			_dev_wardrobe_rect,
-			"" if _dev_wardrobe_rect.size.x < 78.0 else "shirt",
+			"" if _dev_wardrobe_rect.size.x < 104.0 else "shirt",
 			dw_lbl,
 			"mint" if dev_free_wardrobe else "normal",
 			_kstate.is_pressed("dev_wardrobe"),
@@ -1612,7 +1701,6 @@ func _draw() -> void:
 		)
 
 	if mode == "naming":
-		M.draw_text(self, f, Vector2(roundf(cx + pad), roundf(_name_edit.position.y - 8.0)), "为你的新家园取一个喜欢的名字", HORIZONTAL_ALIGNMENT_LEFT, cw - pad * 2.0, 12, M.COL_SCREEN_DIM)
 		return
 
 	if step == 0:
@@ -1721,7 +1809,7 @@ func _draw() -> void:
 			if sel:
 				M.draw_focus_brackets(self, r, 0.0, M.COL_HOT)
 			var nm := "北半球" if hid == "north" else "南半球"
-			var desc := "与当前历法同步，绿树晴湾" if hid == "north" else "与北半球季节相反，静谧雪岸"
+			var desc := "与现实月份季节同步" if hid == "north" else "与北半球季节相反"
 			var tag_str := "%d月 · %s" % [cur_m, String(sinfo["tag"])]
 			if is_right_docked:
 				M.draw_led(self, Vector2(face.position.x + 10.0, face.position.y + 12.0), sel)
@@ -1893,6 +1981,9 @@ func _draw() -> void:
 			M.draw_text(self, f, Vector2(vx, ty), M.fit_text_px(String(rd["val"]), maxf(40.0, stub_box.end.x - vx - 6.0), 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
 			if not is_right_docked and i < summary_rows.size() - 1:
 				M.draw_hairline(self, stub_box.position.x + 10.0, ry + rh, stub_box.size.x - 20.0, false, Color("#E3DCC9"))
+
+	if mode == "checkin" and _step_settle_px != 0:
+		draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 
 	if not feedback_text.is_empty() and _feedback_rect.has_area():
 		var fb_bg := Color("#FBE8E2") if feedback_is_error else Color("#EAF5EA")

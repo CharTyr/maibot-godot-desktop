@@ -123,6 +123,9 @@ var _toast_text: String = ""
 var _toast_tokens: Array = []
 var _toast_ttl: float = 0.0
 var _toast_vis_t: float = 0.0
+var _toast_draw_w: float = 0.0
+var _toast_morph_from_w: float = 0.0
+var _toast_morph_t: float = 1.0
 var _toast_proxy: Control = null
 var _autosave_label: String = "已自动保存"
 var _autosave_ttl: float = 0.0
@@ -231,7 +234,7 @@ func _sync_cutaway_btn_state() -> void:
 	_cutaway_btn.show_led = true
 	_cutaway_btn.tone = "mint" if roof_cutaway_active else "normal"
 	_cutaway_btn.led_active = roof_cutaway_active
-	_cutaway_btn.hover_label = "揭顶开启中" if roof_cutaway_active else "揭顶透视"
+	_cutaway_btn.hover_label = "透视屋顶：开" if roof_cutaway_active else "透视屋顶"
 	_cutaway_btn.tooltip_text = ""
 	_cutaway_btn.queue_redraw()
 	if _hovered_icon_btn == _cutaway_btn:
@@ -699,7 +702,7 @@ func _ready() -> void:
 	_cutaway_btn.visible = false
 	_cutaway_btn.pressed.connect(func() -> void: roof_cutaway_pressed.emit())
 	add_child(_cutaway_btn)
-	_bind_hud_button_hover(_cutaway_btn, "揭顶透视")
+	_bind_hud_button_hover(_cutaway_btn, "透视屋顶")
 	_sync_cutaway_btn_state()
 
 	_settings_btn = MBtn.new("gear", "", "normal", Vector2(36, 34), true, "")
@@ -971,12 +974,20 @@ func _sync_banner_proxies(redraw: bool = true) -> void:
 
 
 func show_toast(msg: String, duration: float = 2.6) -> void:
-	if _toast_text != msg:
+	var was_showing := (_toast_vis_t > 0.15 and not _toast_text.is_empty() and _toast_draw_w > 0.0)
+	var text_changed := (_toast_text != msg)
+	if text_changed:
 		_toast_text = msg
 		_toast_tokens = M.tokenize_rich_text(msg) if not msg.is_empty() else []
 	_toast_ttl = duration if not _toast_text.is_empty() else 0.0
 	if DisplayServer.get_name() == "headless":
 		_toast_vis_t = 1.0 if (not _toast_text.is_empty() and _toast_ttl > 0.0) else 0.0
+		_toast_morph_t = 1.0
+	elif was_showing and text_changed and not _toast_text.is_empty() and not IsleMotionScript.is_reduced_motion():
+		_toast_morph_from_w = _toast_draw_w
+		_toast_morph_t = 0.0
+	elif _toast_text.is_empty() or not was_showing or IsleMotionScript.is_reduced_motion():
+		_toast_morph_t = 1.0
 	_banners_dirty = true
 	if size.x >= 10.0 and size.y >= 10.0:
 		_compute_top_banners()
@@ -990,6 +1001,9 @@ func clear_toast() -> void:
 	_toast_tokens.clear()
 	_toast_ttl = 0.0
 	_toast_vis_t = 0.0
+	_toast_draw_w = 0.0
+	_toast_morph_from_w = 0.0
+	_toast_morph_t = 1.0
 	_last_toast_rect = Rect2()
 	_catch_card.clear()
 	_catch_card_ttl = 0.0
@@ -1408,7 +1422,11 @@ func _compute_top_banners(redraw_proxies: bool = true) -> void:
 		var t_ease := IsleMotionScript.ease_out_ui(_toast_vis_t)
 		var t_slide := 0.0 if IsleMotionScript.is_reduced_motion() else roundf((1.0 - t_ease) * -8.0)
 		var toast_base := (_place_banner_rect.end.y + 6.0) if _place_banner_rect.size.y > 0.0 else ((_sleep_pill_rect.end.y + 6.0) if _sleep_pill_rect.size.y > 0.0 else ((_derby_pill_rect.end.y + 8.0) if _derby_pill_rect.size.y > 0.0 else (m + 2.0)))
-		var tw := roundf(M.measure_rich_tokens_px(_toast_tokens, 12) + 32.0)
+		var target_tw := roundf(M.measure_rich_tokens_px(_toast_tokens, 12) + 32.0)
+		var tw := target_tw
+		if _toast_morph_t < 0.999 and _toast_morph_from_w > 0.0 and not IsleMotionScript.is_reduced_motion():
+			tw = roundf(lerpf(_toast_morph_from_w, target_tw, IsleMotionScript.ease_out_ui(_toast_morph_t)))
+		_toast_draw_w = tw
 		var th := 24.0 if _is_pixel_desktop() else 30.0
 		var tx_t := roundf((vs.x - tw) * 0.5)
 		var ty_base := maxf(toast_base, m + (30.0 if (onboarding != null and onboarding.phase != IsleOnboardingScript.PHASE_ACTIVE) else 2.0))
@@ -1436,8 +1454,7 @@ func _notification(what: int) -> void:
 		_idle_sec = maxf(_idle_sec, 0.0)
 		_offscreen_hovered = false
 		if _hovered_icon_btn != null:
-			_hovered_icon_btn = null
-			_redraw_hover_chip()
+			_set_hovered_icon_btn(null)
 		if _offscreen_touch_idx < 0:
 			_offscreen_pressed = false
 	elif what == NOTIFICATION_WM_MOUSE_ENTER:
@@ -1815,19 +1832,30 @@ func _process(delta: float) -> void:
 		if is_headless:
 			if _toast_ttl <= 0.0:
 				_toast_vis_t = 0.0
+				_toast_draw_w = 0.0
+				_toast_morph_from_w = 0.0
+				_toast_morph_t = 1.0
 				_toast_text = ""
 				_toast_tokens.clear()
 				_last_toast_rect = Rect2()
 				_banners_dirty = true
 			else:
 				_toast_vis_t = 1.0 if not _toast_text.is_empty() else 0.0
+				_toast_morph_t = 1.0
 		else:
 			_toast_vis_t = move_toward(_toast_vis_t, 1.0, delta / 0.17)
+			if _toast_morph_t < 1.0:
+				_toast_morph_t = 1.0 if IsleMotionScript.is_reduced_motion() else minf(1.0, _toast_morph_t + delta / 0.12)
 	else:
 		_toast_vis_t = 0.0 if is_headless else move_toward(_toast_vis_t, 0.0, delta / 0.12)
+		if not is_headless and _toast_morph_t < 1.0 and _toast_vis_t > 0.01:
+			_toast_morph_t = 1.0 if IsleMotionScript.is_reduced_motion() else minf(1.0, _toast_morph_t + delta / 0.12)
 		if _toast_vis_t <= 0.01:
 			var cleared_toast := (_toast_vis_t > 0.0) or (not _toast_text.is_empty()) or _last_toast_rect.has_area()
 			_toast_vis_t = 0.0
+			_toast_draw_w = 0.0
+			_toast_morph_from_w = 0.0
+			_toast_morph_t = 1.0
 			_toast_text = ""
 			_toast_tokens.clear()
 			_last_toast_rect = Rect2()
@@ -1984,7 +2012,10 @@ func _process(delta: float) -> void:
 		if _minimap_ping_layer != null and is_instance_valid(_minimap_ping_layer):
 			_minimap_ping_layer.visible = mm_ping_vis
 			_minimap_ping_layer.queue_redraw()
-	var autosave_led_bit: int = ((int(now_ms / 220) & 1) * 262143) if (_autosave_vis_t > 0.02 and not dialogue_open) else 0
+	var autosave_led_bit: int = 0
+	if _autosave_vis_t > 0.02 and not dialogue_open:
+		var autosave_lit := IsleMotionScript.is_reduced_motion() or _autosave_ttl > 0.4 or ((int(now_ms / 220) % 2) == 0)
+		autosave_led_bit = 262143 if autosave_lit else 131071
 	var derby_sig: int = 0
 	if seasonal_events != null and bool(seasonal_events.get("derby_active")) and not modal_blocking:
 		derby_sig = (int(maxf(0.0, float(seasonal_events.get("derby_time_left_s")))) * 37) ^ (int(seasonal_events.get("derby_catches_round")) * 101) ^ 524287
@@ -2009,12 +2040,13 @@ func _process(delta: float) -> void:
 			^ (32 if _offscreen_hovered else 0)
 			^ (64 if _offscreen_pressed else 0)
 		)
-	var anim_active: bool = offscreen_anim or (_autosave_vis_t > 0.001 and _autosave_vis_t < 0.999) or (_toast_vis_t > 0.001 and _toast_vis_t < 0.999) or (_catch_vis_t > 0.001 and _catch_vis_t < 0.999) or (_catch_celebrate_t < 0.999 and _catch_vis_t > 0.02) or not is_equal_approx(_chrome_vis_t, target_a)
+	var anim_active: bool = offscreen_anim or (_autosave_vis_t > 0.001 and _autosave_vis_t < 0.999) or (_toast_vis_t > 0.001 and _toast_vis_t < 0.999) or (_toast_morph_t < 0.999 and _toast_vis_t > 0.02) or (_catch_vis_t > 0.001 and _catch_vis_t < 0.999) or (_catch_celebrate_t < 0.999 and _catch_vis_t > 0.02) or not is_equal_approx(_chrome_vis_t, target_a)
 	var sig: int = (
 		(stam_cur * 31) ^ hint_h ^ rst_h ^ offscreen_h ^ clock_sig ^ autosave_led_bit ^ derby_sig ^ fish_sig
 		^ (int(roundf(_chrome_alpha * 100.0)) * 97)
 		^ (int(roundf(_autosave_vis_t * 100.0)) * 193)
 		^ (int(roundf(_toast_vis_t * 100.0)) * 389)
+		^ (int(roundf(_toast_morph_t * 100.0)) * 1553)
 		^ _toast_text.hash()
 		^ (int(roundf(_catch_vis_t * 100.0)) * 769)
 		^ (int(roundf(_catch_celebrate_t * 100.0)) * 24593)
@@ -2454,7 +2486,7 @@ func _draw() -> void:
 		var bg_c := Color(0.96, 0.94, 0.88, 0.94 * a_ease)
 		var bd_c := Color(0.42, 0.39, 0.34, 0.88 * a_ease)
 		M._draw_round_box(self, ar, bg_c, bd_c, 1, 7)
-		var led_on := (int(Time.get_ticks_msec() / 220) % 2) == 0 or _autosave_ttl > 0.4
+		var led_on := IsleMotionScript.is_reduced_motion() or (int(Time.get_ticks_msec() / 220) % 2) == 0 or _autosave_ttl > 0.4
 		var led_c := Color(M.COL_LED.r, M.COL_LED.g, M.COL_LED.b, a_ease)
 		M._draw_round_box(self, Rect2(roundf(ar.position.x + 6.0), roundf(ar.position.y + (ah - 6.0) * 0.5), 6.0, 6.0), led_c if led_on else Color(0.55, 0.72, 0.60, a_ease), bd_c, 1, 2)
 		var ic_s := M.get_duotone_icon("save_card", 12, false)
@@ -2589,7 +2621,17 @@ func _draw_toast_proxy() -> void:
 	M.draw_chassis(ci, tr, true, M.COL_PANEL)
 	M.draw_led(ci, Vector2(tr.position.x + 8.0, roundf(tr.position.y + (tr.size.y - 6.0) * 0.5)), true)
 	var base_y := M.text_baseline_y(tr.position.y, tr.size.y, 12)
-	M.draw_rich_text_line(ci, f, Vector2(roundf(tr.position.x + 19.0), base_y), _toast_tokens, 12, M.COL_INK_DEEP)
+	var avail_tw := maxf(8.0, tr.size.x - 32.0)
+	var full_tw := M.measure_rich_tokens_px(_toast_tokens, 12)
+	var text_col := M.COL_INK_DEEP
+	if _toast_morph_t < 0.999 and not IsleMotionScript.is_reduced_motion():
+		text_col = Color(M.COL_INK_DEEP.r, M.COL_INK_DEEP.g, M.COL_INK_DEEP.b, clampf(0.45 + 0.55 * IsleMotionScript.ease_out_ui(_toast_morph_t), 0.0, 1.0))
+	if full_tw > avail_tw + 1.0 and _toast_text.find("[") < 0:
+		var fitted_t := M.fit_text_px(_toast_text, avail_tw, 12)
+		M.draw_text(ci, f, Vector2(roundf(tr.position.x + 19.0), base_y), fitted_t, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, text_col)
+	else:
+		var tx_toast := roundf(tr.position.x + 19.0 + maxf(0.0, (avail_tw - full_tw) * 0.5))
+		M.draw_rich_text_line(ci, f, Vector2(tx_toast, base_y), _toast_tokens, 12, text_col)
 
 
 func _draw_offscreen_hero_indicator() -> void:

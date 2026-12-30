@@ -1397,7 +1397,7 @@ run().catch((err) => {{
     def test_08_millennium_web_shell_brand_assets_and_ui_style_parity(self) -> None:
         """Verifies Millennium pixel Web loader, WOFF1 subset, boot splash/icon config, and 0 StyleBoxFlat UI drift."""
         shell_src = SHELL_HTML_PATH.read_text(encoding="utf-8")
-        self.assertIn("<title>麦麦谷 · MaiValley</title>", shell_src)
+        self.assertIn("<title>MaiValley</title>", shell_src)
         self.assertIn('font-family: "MaiValleyPixel"', shell_src)
         self.assertIn("data:font/woff;base64,", shell_src)
         self.assertIn('<progress id="mv-progress"', shell_src)

@@ -387,7 +387,7 @@ func _draw() -> void:
 	var eh := 12.0 if is_desk else 10.0
 	var ew := M.draw_rainbow_emblem(self, Vector2(hx, roundf(y_mid - (eh + 2.0) * 0.5)), eh)
 	hx += ew + 7.0
-	M.draw_text(self, f, Vector2(hx, M.text_baseline_y(_panel_rect.position.y, hdr_h, 12)), M.fit_text_px("%s · 地图" % iname, maxf(48.0, bio_r.position.x - hx - 8.0), 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
+	M.draw_text(self, f, Vector2(hx, M.text_baseline_y(_panel_rect.position.y, hdr_h, 12)), M.fit_text_px(iname, maxf(48.0, bio_r.position.x - hx - 8.0), 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
 	M.draw_engraved_groove(self, _panel_rect.position.x + 10.0, roundf(_panel_rect.position.y + hdr_h), _panel_rect.size.x - 20.0)
 
 	# Dark Oscilloscope Radar Bezel around Live Terrain Map
@@ -466,7 +466,6 @@ func _draw() -> void:
 		var ed: Dictionary = entries[i]
 		if i == 0:
 			_draw_player_marker(Vector2(lx + 15, ey + row_h * 0.5))
-			ed["t"] = "当前位置 %02d, %02d" % [clamped_pc.x, clamped_pc.y]
 		else:
 			M._draw_round_box(self, Rect2(lx + 10.0, roundf(ey + (row_h - 10.0) * 0.5), 10.0, 10.0), ed["c"] as Color, M.COL_LINE, 1, 3)
 		M.draw_text(self, f, Vector2(lx + 26.0, M.text_baseline_y(ey, row_h, 12)), M.fit_text_px(String(ed["t"]), lw - 34.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_INK)

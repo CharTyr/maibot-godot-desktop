@@ -617,7 +617,7 @@ func _draw() -> void:
 	var bal_txt := "%s G" % IsleWalletScript.format_number(total_b)
 	var bal_w := maxf(104.0, M.measure_text_px(bal_txt, 12) + 46.0)
 	var bal_r := Rect2(_close_rect.position.x - bal_w - 8.0, _close_rect.position.y + 1.0, bal_w, _close_rect.size.y - 2.0)
-	var is_large_hdr := (_tier == M.TIER_DESKTOP and size.x >= 860.0 and size.y >= 540.0)
+	var is_large_hdr := (_tier == M.TIER_DESKTOP and size.x >= 600.0 and size.y >= 380.0)
 	M.draw_module_header(self, _panel_rect, title_s, f, not is_large_hdr, bal_r.position.x - 8.0, true, false)
 
 	M.draw_badge_pill(self, bal_r, "bell_bag", bal_txt, Color("#FAF3DF"), M.COL_GOLD, M.COL_INK_DEEP)
@@ -912,8 +912,7 @@ func _draw_infra_tab(f: Font) -> void:
 	var meter_h := 12.0 if tight else (16.0 if not _is_compact else 14.0)
 	var sec_gap := 10.0 if tight else (18.0 if is_large else 14.0)
 	var tile_h := 52.0 if tight else (84.0 if is_large else (74.0 if not _is_compact else 62.0))
-	var show_sub_tip := _body_rect.size.y >= 184.0
-	var note_h := 26.0 if tight else (52.0 if show_sub_tip else 32.0)
+	var note_h := 26.0 if tight else 32.0
 
 	var block_h := hdr_h + meter_gap + meter_h + sec_gap + tile_h + sec_gap + note_h
 	var y_cur := roundf(_body_rect.position.y + maxf(6.0, (_body_rect.size.y - block_h) * 0.5))
@@ -960,14 +959,5 @@ func _draw_infra_tab(f: Font) -> void:
 
 	var nx := note_r.position.x + 10.0
 	var nw := note_r.size.x - 20.0
-	if show_sub_tip:
-		var line1_y := note_r.position.y + 6.0
-		var line_h := 18.0
-		M.draw_icon(self, Vector2(nx, roundf(line1_y + (line_h - 12.0) * 0.5)), note_icon, 12)
-		M.draw_text(self, f, Vector2(nx + 16.0, M.text_baseline_y(line1_y, line_h, 12)), M.fit_text_px(note_line1, nw - 16.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
-		var line2_y := line1_y + line_h + 4.0
-		M.draw_icon(self, Vector2(nx, roundf(line2_y + (line_h - 12.0) * 0.5)), "bridge", 12)
-		M.draw_text(self, f, Vector2(nx + 16.0, M.text_baseline_y(line2_y, line_h, 12)), M.fit_text_px("桥坡设施请前往 DIY 工作台的「营造」页制作", nw - 16.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
-	else:
-		M.draw_icon(self, Vector2(nx, roundf(note_r.position.y + (note_r.size.y - 12.0) * 0.5)), note_icon, 12)
-		M.draw_text(self, f, Vector2(nx + 16.0, M.text_baseline_y(note_r.position.y, note_r.size.y, 12)), M.fit_text_px(note_line1, nw - 16.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
+	M.draw_icon(self, Vector2(nx, roundf(note_r.position.y + (note_r.size.y - 12.0) * 0.5)), note_icon, 12)
+	M.draw_text(self, f, Vector2(nx + 16.0, M.text_baseline_y(note_r.position.y, note_r.size.y, 12)), M.fit_text_px(note_line1, nw - 16.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)

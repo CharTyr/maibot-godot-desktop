@@ -324,14 +324,15 @@ func _compute_layout() -> void:
 		return
 	_ui_tier = M.ui_tier(vs)
 	var is_tiny := (_ui_tier == M.TIER_TINY)
+	var is_ultra := (vs.x <= 460.0)
 	var is_short := (_ui_tier != M.TIER_DESKTOP)
-	var pw := minf(vs.x - 16.0, 516.0 if is_tiny else (608.0 if is_short else 624.0))
+	var pw := minf(vs.x - (8.0 if is_ultra else 16.0), 516.0 if is_tiny else (608.0 if is_short else 624.0))
 	var ph := minf(vs.y - 16.0, 342.0 if is_short else 388.0)
 	var px := roundf((vs.x - pw) * 0.5)
 	var py := roundf((vs.y - ph) * 0.5)
 	_panel_rect = Rect2(px, py, pw, ph)
 
-	var pad := 10.0 if is_tiny else 12.0
+	var pad := 8.0 if is_ultra else (10.0 if is_tiny else 12.0)
 	var hdr_h := 24.0
 	_close_rect = Rect2(px + pw - pad - 24.0, py + pad, 24.0, hdr_h)
 
@@ -353,7 +354,7 @@ func _compute_layout() -> void:
 	_body_rect = Rect2(px + pad, body_y, pw - pad * 2.0, maxf(80.0, body_end - body_y))
 
 	_card_rects.clear()
-	var lpad := 8.0
+	var lpad := 6.0 if is_ultra else 8.0
 	var pag_h := 22.0
 	var top_inset := (34.0 if active_tab == "ledger" else 0.0)
 	var grid_y := _body_rect.position.y + lpad + top_inset
@@ -367,7 +368,7 @@ func _compute_layout() -> void:
 		_total_pages = maxi(1, int(ceil(float(maxi(1, ledger_entries.size())) / float(per_p))))
 		_page = clampi(_page, 0, _total_pages - 1)
 		var grid_h := _body_rect.end.y - grid_y - lpad - (pag_h + 4.0 if _total_pages > 1 else 0.0)
-		var gap := 6.0
+		var gap := 4.0 if is_ultra else 6.0
 		var cw := floorf((grid_w - gap * float(cols - 1)) / float(cols))
 		var ch := floorf((grid_h - gap * float(rows_n - 1)) / float(rows_n))
 		var s0 := _page * per_p
@@ -387,7 +388,7 @@ func _compute_layout() -> void:
 		_total_pages = maxi(1, int(ceil(float(maxi(1, list.size())) / float(per_p))))
 		_page = clampi(_page, 0, _total_pages - 1)
 		var grid_h := _body_rect.end.y - grid_y - lpad - (pag_h + 4.0 if _total_pages > 1 else 0.0)
-		var gap := 6.0
+		var gap := 4.0 if is_ultra else 6.0
 		var cw := floorf((grid_w - gap * float(cols - 1)) / float(cols))
 		var ch := floorf((grid_h - gap * float(rows_n - 1)) / float(rows_n))
 		var s0 := _page * per_p
@@ -634,11 +635,11 @@ func _draw() -> void:
 		var ship_s := "明早到货 %d 件 · 余 %d 补给位" % [ledger_incoming_count, ledger_free_slots]
 		if M.measure_text_px(ship_s, 12) + 32.0 > ship_pill_w:
 			ship_s = "明早到货 %d · 空位 %d" % [ledger_incoming_count, ledger_free_slots]
-		M.draw_badge_pill(self, Rect2(sx + left_w + 10.0, sy + 1.0, ship_pill_w, 22.0), "package", ship_s, Color("#F3EFE2"), M.COL_RULE, M.COL_SCREEN_INK)
+		M.draw_badge_pill(self, Rect2(sx + left_w + 10.0, sy + 1.0, ship_pill_w, 22.0), "package", ship_s, M.COL_CHASSIS_CREAM, M.COL_RULE, M.COL_SCREEN_INK)
 		M.draw_hairline(self, sx, sy + 28.0, sw)
 
 		if ledger_entries.is_empty():
-			M.draw_empty_state(self, Rect2(_body_rect.position.x, sy + 32.0, _body_rect.size.x, _body_rect.end.y - sy - 36.0), "book", "仓库暂无待补货记录", "所有货架均已陈列完毕")
+			M.draw_empty_state(self, Rect2(_body_rect.position.x, sy + 32.0, _body_rect.size.x, _body_rect.end.y - sy - 36.0), "book", "仓库暂无待补货记录", "")
 		else:
 			for cd in _card_rects:
 				var r := cd["rect"] as Rect2
@@ -678,7 +679,7 @@ func _draw() -> void:
 
 	if active_tab == "sell":
 		if sell_entries.is_empty():
-			M.draw_empty_state(self, _body_rect, "bag", "口袋里暂无可出售物品", "采集水果、贝壳或鱼虫后可找搭档出售")
+			M.draw_empty_state(self, _body_rect, "bag", "口袋里暂无可出售物品", "")
 		else:
 			for ci in range(_card_rects.size()):
 				var cd := _card_rects[ci]
@@ -719,7 +720,7 @@ func _draw() -> void:
 					M._draw_round_box(self, lp_r, Color("#FDF2CF"), Color("#C98E2B"), 1, 3)
 					M.draw_text(self, f, Vector2(lp_r.position.x, M.text_baseline_y(lp_r.position.y, lp_r.size.y, 12)), "已锁定", HORIZONTAL_ALIGNMENT_CENTER, lp_r.size.x, 12, Color("#7A5314"))
 				else:
-					M.draw_price_tag(self, Rect2(cf.position.x + 3.0, cf.end.y - 14.0, cf.size.x - 6.0, 13.0), "+%sG" % IsleWalletScript.format_number(int(en.get("price", 0))), true, false, false)
+					M.draw_price_tag(self, Rect2(cf.position.x + 3.0, cf.end.y - 14.0, cf.size.x - 6.0, 13.0), "+%s G" % IsleWalletScript.format_number(int(en.get("price", 0))), true, false, false)
 			if _total_pages > 1:
 				M.draw_pagination_bar(self, pag_r, _page, _total_pages, is_tiny, _kstate)
 
@@ -736,9 +737,7 @@ func _draw() -> void:
 		if cnt_s > 0:
 			M.draw_price_tag(self, pay_r, "+%s G" % IsleWalletScript.format_number(tot_s), true, true, true)
 		elif has_fb:
-			M.draw_badge_pill(self, pay_r, "check" if _feedback_ok else "alert", _feedback_text, Color("#EDF6EE") if _feedback_ok else Color("#FCECE8"), Color("#A9D2B2") if _feedback_ok else Color("#DDA092"), M.COL_ACCENT_TEXT if _feedback_ok else M.COL_DANGER, false)
-		else:
-			M.draw_badge_pill(self, pay_r, "coin", "点选要卖出的物品", Color("#F3EFE2"), M.COL_RULE, M.COL_SCREEN_DIM, false)
+			M.draw_status_pill(self, pay_r, "check" if _feedback_ok else "alert", _feedback_text, "ok" if _feedback_ok else "danger", false)
 		if _aux_btn_rect.has_area():
 			var unlocked_cnt := _count_unlocked_sell_entries()
 			var all_sel := unlocked_cnt > 0 and _selected_sell_slots.size() >= unlocked_cnt
@@ -749,7 +748,7 @@ func _draw() -> void:
 
 	# Tab 2: Catalog (订购目录)
 	if catalog_entries.is_empty():
-		M.draw_empty_state(self, _body_rect, "package", "还没有购买过商品", "在小屋买过的家具、服装与工具会自动录入目录")
+		M.draw_empty_state(self, _body_rect, "package", "还没有购买过商品", "")
 		M.draw_icon_keycap(self, _cta_rect, "", "暂无目录", "locked", false, false)
 		return
 
@@ -777,7 +776,7 @@ func _draw() -> void:
 		var nm := db.get_item_name(iid) if db != null else iid
 		M.draw_text(self, f, Vector2(cf.position.x + 2.0, cf.end.y - 16.0), M.fit_text_px(nm, cf.size.x - 4.0, 12), HORIZONTAL_ALIGNMENT_CENTER, cf.size.x - 4.0, 12, M.COL_ON_INK if is_sel else M.COL_INK_DEEP)
 		var pv := int(en.get("price", 0))
-		M.draw_price_tag(self, Rect2(cf.position.x + 3.0, cf.end.y - 14.0, cf.size.x - 6.0, 13.0), "%sG" % IsleWalletScript.format_number(pv), wallet_total >= pv, true, false)
+		M.draw_price_tag(self, Rect2(cf.position.x + 3.0, cf.end.y - 14.0, cf.size.x - 6.0, 13.0), "%s G" % IsleWalletScript.format_number(pv), wallet_total >= pv, true, false)
 
 	if _total_pages > 1:
 		M.draw_pagination_bar(self, pag_r, _page, _total_pages, is_tiny, _kstate)
@@ -794,11 +793,14 @@ func _draw() -> void:
 	var p_r := Rect2(_cta_rect.position.x - p_w - 8.0, fy2 + 2.0, p_w, fh2 - 4.0)
 	M.draw_price_tag(self, p_r, p_str, sc_aff, true, true)
 	var note_w := maxf(48.0, p_r.position.x - (px + pad) - 8.0)
+	var note_r := Rect2(px + pad, fy2 + 2.0, note_w, fh2 - 4.0)
 	var has_fb2 := (not _feedback_text.is_empty()) and Time.get_ticks_msec() <= _feedback_until_ms
 	if has_fb2:
-		M.draw_badge_pill(self, Rect2(px + pad, fy2 + 2.0, note_w, fh2 - 4.0), "check" if _feedback_ok else "alert", _feedback_text, Color("#EDF6EE") if _feedback_ok else Color("#FCECE8"), Color("#A9D2B2") if _feedback_ok else Color("#DDA092"), M.COL_ACCENT_TEXT if _feedback_ok else M.COL_DANGER, false)
-	else:
-		var note_s := "小屋现货 · 即刻带走" if sc_stock else ("明早送达 · 余 %d 补给位" % ledger_free_slots if ledger_free_slots > 0 else "明早补给位已满")
-		M.draw_badge_pill(self, Rect2(px + pad, fy2 + 2.0, note_w, fh2 - 4.0), "package", note_s, Color("#EDF6EE") if sc_stock else Color("#F3EFE2"), Color("#A9D2B2") if sc_stock else M.COL_RULE, M.COL_ACCENT_TEXT if sc_stock else M.COL_SCREEN_INK, false)
+		M.draw_status_pill(self, note_r, "check" if _feedback_ok else "alert", _feedback_text, "ok" if _feedback_ok else "danger", false)
+	elif not sc_stock:
+		var note_s := ("明早送达 · 余 %d 补给位" % ledger_free_slots) if ledger_free_slots > 0 else "明早补给位已满"
+		if ledger_free_slots > 0 and M.measure_text_px(note_s, 12) + 28.0 > note_w:
+			note_s = "明早送达 · 余 %d" % ledger_free_slots
+		M.draw_badge_pill(self, note_r, "package", note_s, M.COL_CHASSIS_CREAM, M.COL_RULE, M.COL_SCREEN_INK, false)
 	var cta_s := "余额不足" if not sc_aff else ("立即买下" if sc_stock else ("订购 · 明早送达" if ledger_free_slots > 0 else "补给位已满"))
 	M.draw_icon_keycap(self, _cta_rect, "package" if can_buy else "", cta_s, "coral" if can_buy else "locked", can_buy and _kstate.is_pressed("cta"), can_buy and _kstate.is_hovered("cta"))

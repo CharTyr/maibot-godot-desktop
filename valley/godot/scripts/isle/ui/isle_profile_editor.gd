@@ -9,7 +9,6 @@ const DOCUMENT_LIMIT: int = 8192
 
 var editor := TextEdit.new()
 var close_btn := Key.new("close", "关闭", "normal", Vector2(28, 26), true)
-var cancel := Key.new("chevron_left", "返回", "normal", Vector2(86, 28), false, "返回")
 var apply := Key.new("check", "保存档案", "coral", Vector2(96, 28), false, "保存")
 var title := ""
 var card := Rect2()
@@ -28,7 +27,6 @@ var _editor_bezel: Rect2 = Rect2()
 func _init() -> void:
 	add_child(editor)
 	add_child(close_btn)
-	add_child(cancel)
 	add_child(apply)
 
 
@@ -39,7 +37,6 @@ func _ready() -> void:
 	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	set_process(false)
 	close_btn.pressed.connect(_request_close)
-	cancel.pressed.connect(_request_close)
 	apply.pressed.connect(_try_save)
 	editor.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	editor.wrap_mode = TextEdit.LINE_WRAPPING_BOUNDARY
@@ -142,9 +139,7 @@ func _layout() -> void:
 	editor.size = _editor_bezel.size - Vector2(6.0, 6.0)
 
 	var btn_w := 86.0 if is_desk else 78.0
-	cancel.set_key_size(Vector2(btn_w, footer_h))
 	apply.set_key_size(Vector2(btn_w + 8.0, footer_h))
-	cancel.position = Vector2(roundf(card.position.x + pad), footer_y)
 	apply.position = Vector2(roundf(card.end.x - pad - apply.size.x), footer_y)
 	queue_redraw()
 
@@ -182,6 +177,12 @@ func _unhandled_input(event: InputEvent) -> void:
 		return
 	if event is InputEventKey and (event as InputEventKey).pressed and not (event as InputEventKey).echo:
 		var ek := event as InputEventKey
+		if ek.keycode == KEY_ESCAPE:
+			_request_close()
+			var vp_esc := get_viewport()
+			if vp_esc != null:
+				vp_esc.set_input_as_handled()
+			return
 		if ek.keycode == KEY_S and (ek.ctrl_pressed or ek.meta_pressed):
 			_try_save()
 			var vp := get_viewport()
@@ -243,10 +244,10 @@ func _draw() -> void:
 	# Recessed hardware LCD surround behind TextEdit
 	M.draw_lcd_screen(self, _editor_bezel, false, false)
 
-	# Center footer state warning (only drawn when actionable warning/error exists)
-	var mid_x0 := cancel.position.x + cancel.size.x + 10.0
+	# Left/center footer state warning (only drawn when actionable warning/error exists)
+	var mid_x0 := card.position.x + pad
 	var mid_w := apply.position.x - 10.0 - mid_x0
 	if mid_w >= 88.0:
 		var hint := "字数已超出上限，请精简后再保存" if over_lim else (_save_err_hint if not _save_err_hint.is_empty() else ("有未保存修改 · 再点一次放弃" if _discard_armed else ""))
 		if not hint.is_empty():
-			M.draw_text(self, f, Vector2(mid_x0, M.text_baseline_y(cancel.position.y, cancel.size.y, 12)), M.fit_text_px(hint, mid_w, 12), HORIZONTAL_ALIGNMENT_CENTER, mid_w, 12, M.COL_DANGER)
+			M.draw_text(self, f, Vector2(mid_x0, M.text_baseline_y(apply.position.y, apply.size.y, 12)), M.fit_text_px(hint, mid_w, 12), HORIZONTAL_ALIGNMENT_LEFT, mid_w, 12, M.COL_DANGER)

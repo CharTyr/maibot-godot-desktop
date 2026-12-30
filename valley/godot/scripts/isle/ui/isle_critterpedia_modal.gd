@@ -510,7 +510,7 @@ func _draw() -> void:
 	M.draw_lcd_screen(self, right_r, false, true)
 
 	if _cell_rects.is_empty():
-		M.draw_empty_state(self, left_r, "clock", "此刻暂无出没", "切换时段或关闭「此刻可捕」查看全部")
+		M.draw_empty_state(self, left_r, "clock", "此刻暂无出没", "")
 
 	# Specimen Grid: Real 32x32 Pixel Sprites (caught) & Authentic Warm Silhouettes (uncaught)!
 	var cold_budget := 3
